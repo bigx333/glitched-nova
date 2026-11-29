@@ -401,7 +401,7 @@ func runGUI(args []string) error {
 		win.OnReadyToShow(win.Show)
 
 		// Wire native folder & file pickers on a background goroutine so the UI thread never blocks.
-		pg.OnBrowseFolder = func(onPick func(path string)) {
+		pickProjectFolder := func(onPick func(path string)) {
 			if onPick == nil {
 				return
 			}
@@ -422,6 +422,8 @@ func runGUI(args []string) error {
 				})
 			}()
 		}
+		pg.OnBrowseFolder = pickProjectFolder
+		thread.OnAddProjectFolder = pickProjectFolder
 
 		pickFile := func(title, buttonLabel string, onPick func(path string)) {
 			if onPick == nil {
@@ -506,6 +508,7 @@ func runGUI(args []string) error {
 			bgCancel()
 			backend.SetTraySyncFunc(nil)
 			thread.OnPickAttachmentFile = nil
+			thread.OnAddProjectFolder = nil
 			_ = shell.SaveShellPrefs(st)
 			paneMgr.Close()
 			if cli := backend.Client(); cli != nil {

@@ -805,3 +805,143 @@ func TestOverviewTodosPersistenceAcrossSQLiteReloadAndAttachmentUpload(t *testin
 		t.Fatalf("expected 0 todos after clearing, got %+v", cleared.Todos)
 	}
 }
+
+func TestWorktreeHydrationAndLiveCDCSyncOnThreadMove(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	repoDir := initIntegrationGitRepo(t)
+	srv, err := server.New(server.Config{
+		DataDir:    t.TempDir(),
+		ListenAddr: "127.0.0.1:0",
+		Version:    "0.1.0-wt-sync-test",
+		BuildID:    "wt-sync-test",
+		Registry:   provider.NewRegistry(provider.NewMockAdapter(provider.MockTurnScript{Outcome: "settled"})),
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("server.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shutCancel()
+		_ = srv.Shutdown(shutCtx)
+	})
+
+	cfg := protocol.BootstrapConfig{
+		HTTPURL:         srv.URL(),
+		WSURL:           srv.WSURL(),
+		Token:           srv.Tokens().Full,
+		Scope:           protocol.ScopeFull,
+		ProtocolVersion: protocol.ProtocolVersion,
+	}
+	cli, err := client.New(client.Options{StaticConfig: &cfg})
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	if err := cli.Connect(ctx); err != nil {
+		t.Fatalf("client.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = cli.Close() })
+
+	var queue uiQueue
+	backend := newClientBackend(cli)
+	backend.SetDispatcher(queue.Post)
+
+	st := state.NewAppState(backend)
+	st.Sound.SetMuted(true)
+
+	proj, err := backend.CreateProject(ctx, protocol.ProjectCreateParams{
+		Name:     "Worktree Sync Repo",
+		Code:     "WTS",
+		RootPath: repoDir,
+	})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	// Start with a projectless scratch thread.
+	scratchThread, err := backend.CreateThread(ctx, protocol.ThreadCreateParams{
+		Title: "Scratch To Worktree",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread scratch: %v", err)
+	}
+	if scratchThread.WorktreeMode != "scratch" || scratchThread.WorktreePath == "" {
+		t.Fatalf("expected scratch workspace, got %+v", scratchThread)
+	}
+
+	if err := backend.Hydrate(ctx, st); err != nil {
+		t.Fatalf("initial Hydrate: %v", err)
+	}
+	queue.Drain()
+	if len(st.WorktreesForProject(proj.ID)) != 0 {
+		t.Fatalf("expected 0 worktrees before move, got %+v", st.Worktrees)
+	}
+
+	// Start live event stream so TableWorktrees CDC hints update st.Worktrees automatically.
+	streamCtx, streamCancel := context.WithCancel(ctx)
+	streamDone := make(chan struct{})
+	go func() {
+		defer close(streamDone)
+		_ = backend.RunEventStream(streamCtx, st, st.Sound)
+	}()
+	t.Cleanup(func() {
+		streamCancel()
+		<-streamDone
+	})
+	time.Sleep(80 * time.Millisecond)
+
+	// Move scratch thread into the git project with WorktreeMode="worktree".
+	projID := proj.ID
+	wtMode := "worktree"
+	moved, err := backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
+		ID:           scratchThread.ID,
+		ProjectID:    &projID,
+		WorktreeMode: &wtMode,
+	})
+	if err != nil {
+		t.Fatalf("UpdateThread move to worktree: %v", err)
+	}
+	if moved.ProjectID != proj.ID || moved.WorktreePath == "" || moved.Branch == "" {
+		t.Fatalf("expected moved thread with project/worktree/branch, got %+v", moved)
+	}
+
+	// Wait for live CDC refresh to populate st.Worktrees via TableWorktrees hint.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		queue.Drain()
+		if wts := st.WorktreesForProject(proj.ID); len(wts) == 1 && wts[0].Path == moved.WorktreePath {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	liveWTs := st.WorktreesForProject(proj.ID)
+	if len(liveWTs) != 1 || liveWTs[0].Path != moved.WorktreePath || liveWTs[0].Branch != moved.Branch {
+		t.Fatalf("expected live CDC sync to populate AppState.Worktrees for project %s, got %+v", proj.ID, liveWTs)
+	}
+
+	// Verify fresh Hydrate also loads Worktrees into a brand-new AppState.
+	freshState := state.NewAppState(backend)
+	if err := backend.Hydrate(ctx, freshState); err != nil {
+		t.Fatalf("fresh Hydrate: %v", err)
+	}
+	queue.Drain()
+	hydratedWTs := freshState.WorktreesForProject(proj.ID)
+	if len(hydratedWTs) != 1 || hydratedWTs[0].Path != moved.WorktreePath {
+		t.Fatalf("expected Hydrate to populate AppState.Worktrees, got %+v", hydratedWTs)
+	}
+	if len(freshState.WorktreesForProject("")) != 0 {
+		t.Fatalf("expected empty slice for WorktreesForProject(\"\"), got %+v", freshState.WorktreesForProject(""))
+	}
+
+	// Verify UpsertWorktree updates existing entry by ID/Path and prepends new ones.
+	updatedWT := hydratedWTs[0]
+	updatedWT.Dirty = true
+	freshState.UpsertWorktree(updatedWT)
+	if got := freshState.WorktreesForProject(proj.ID); len(got) != 1 || !got[0].Dirty {
+		t.Fatalf("expected UpsertWorktree to update in place, got %+v", got)
+	}
+}

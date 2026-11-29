@@ -191,12 +191,12 @@ func TestRootViewLightDarkSidebarPaletteTabsAndTiles(t *testing.T) {
 	st.Sidebar.ActiveSplitTab = state.SplitTabThreads
 	st.Sidebar.ThreadGrouping = state.GroupProjects
 	tt.Frame()
-	if !tt.HasText("CAPY-SWARM") {
+	if !tt.HasText("capy-swarm") {
 		t.Fatalf("expected Projects grouping header; texts=%q", tt.Texts())
 	}
 	st.Sidebar.ThreadGrouping = state.GroupFolders
 	tt.Frame()
-	if !tt.HasText("CORE UI") {
+	if !tt.HasText("Core UI") {
 		t.Fatalf("expected Folders grouping header; texts=%q", tt.Texts())
 	}
 
@@ -645,19 +645,19 @@ func TestSidebarFolderDragAndDropPersistence(t *testing.T) {
 	}
 	tt := ui.NewTester(view, 1440, 900)
 
-	// Verify both populated folder, empty folder, and UNFILED drop target render.
-	if !tt.HasText("CORE UI") || !tt.HasText("BACKEND") || !tt.HasText("UNFILED") {
-		t.Fatalf("expected folder sections CORE UI, BACKEND, UNFILED; texts=%q", tt.Texts())
+	// Verify both populated folder, empty folder, and Unfiled drop target render.
+	if !tt.HasText("Core UI") || !tt.HasText("Backend") || !tt.HasText("Unfiled") {
+		t.Fatalf("expected folder sections Core UI, Backend, Unfiled; texts=%q", tt.Texts())
 	}
 
-	// 1. Drag unfiled thread th-2 ("Approve database migration") onto empty folder BACKEND ("fld-2").
+	// 1. Drag unfiled thread th-2 ("Approve database migration") onto empty folder Backend ("fld-2").
 	th2Rect, ok := tt.Find("Approve database migration")
 	if !ok {
 		t.Fatalf("could not find thread row 'Approve database migration'; texts=%q", tt.Texts())
 	}
-	backendRect, ok := tt.Find("BACKEND")
+	backendRect, ok := tt.Find("Backend")
 	if !ok {
-		t.Fatalf("could not find folder header 'BACKEND'; texts=%q", tt.Texts())
+		t.Fatalf("could not find folder header 'Backend'; texts=%q", tt.Texts())
 	}
 	dragBetween(tt, th2Rect, backendRect)
 
@@ -674,20 +674,20 @@ func TestSidebarFolderDragAndDropPersistence(t *testing.T) {
 		t.Fatalf("unexpected assign params: %+v", calls[0].Params)
 	}
 
-	// 2. Drag filed thread th-1 ("Native shell foundation", in fld-1) onto UNFILED to unassign it.
+	// 2. Drag filed thread th-1 ("Native shell foundation", in fld-1) onto Unfiled to unassign it.
 	th1Rect, ok := tt.Find("Native shell foundation")
 	if !ok {
 		t.Fatalf("could not find thread row 'Native shell foundation'; texts=%q", tt.Texts())
 	}
-	unfiledRect, ok := tt.Find("UNFILED")
+	unfiledRect, ok := tt.Find("Unfiled")
 	if !ok {
-		t.Fatalf("could not find UNFILED drop target; texts=%q", tt.Texts())
+		t.Fatalf("could not find Unfiled drop target; texts=%q", tt.Texts())
 	}
 	dragBetween(tt, th1Rect, unfiledRect)
 
 	th1, found := st.FindThread("th-1")
 	if !found || th1.FolderID != "" {
-		t.Fatalf("expected th-1 FolderID='' after drop on UNFILED, got %q", th1.FolderID)
+		t.Fatalf("expected th-1 FolderID='' after drop on Unfiled, got %q", th1.FolderID)
 	}
 	calls = rec.snapshotCalls()
 	if len(calls) != 2 || calls[1].Method != protocol.MethodFolderUnassign {
@@ -700,7 +700,7 @@ func TestSidebarFolderDragAndDropPersistence(t *testing.T) {
 }
 
 func TestSidebarCaptainsHybridAndSplitModes(t *testing.T) {
-	// 1. Default Hybrid mode with empty Captains shows CAPTAINS header + "Create a Captain…" row.
+	// 1. Default Hybrid mode with empty Captains shows Captains header + "Create a Captain…" row.
 	st := state.NewAppState(nil)
 	st.Sound.SetMuted(true)
 	if st.Sidebar.Mode != state.SidebarHybrid {
@@ -712,8 +712,8 @@ func TestSidebarCaptainsHybridAndSplitModes(t *testing.T) {
 	}
 	tt := ui.NewTester(view, 1440, 900)
 
-	if !tt.HasText("CAPTAINS") || !tt.HasText("Create a Captain…") {
-		t.Fatalf("expected CAPTAINS section and Create a Captain… row in default Hybrid mode; texts=%q", tt.Texts())
+	if !tt.HasText("Captains") || !tt.HasText("Create a Captain…") {
+		t.Fatalf("expected Captains section and Create a Captain… row in default Hybrid mode; texts=%q", tt.Texts())
 	}
 
 	// Clicking "Create a Captain…" opens RouteCaptains.
@@ -766,21 +766,21 @@ func TestSidebarCaptainsHybridAndSplitModes(t *testing.T) {
 		t.Fatalf("expected crew count and active state badges on captain rows; texts=%q", tt.Texts())
 	}
 
-	// Verify CAPTAINS renders above PINNED.
-	capHdrRect, ok := tt.Find("CAPTAINS")
+	// Verify Captains renders above Pinned.
+	capHdrRect, ok := tt.Find("Captains")
 	if !ok {
-		t.Fatalf("could not find CAPTAINS header; texts=%q", tt.Texts())
+		t.Fatalf("could not find Captains header; texts=%q", tt.Texts())
 	}
-	pinnedHdrRect, ok := tt.Find("PINNED")
+	pinnedHdrRect, ok := tt.Find("Pinned")
 	if !ok {
-		t.Fatalf("could not find PINNED header; texts=%q", tt.Texts())
+		t.Fatalf("could not find Pinned header; texts=%q", tt.Texts())
 	}
 	if capHdrRect.Y >= pinnedHdrRect.Y {
-		t.Fatalf("expected CAPTAINS (Y=%.1f) above PINNED (Y=%.1f)", capHdrRect.Y, pinnedHdrRect.Y)
+		t.Fatalf("expected Captains (Y=%.1f) above Pinned (Y=%.1f)", capHdrRect.Y, pinnedHdrRect.Y)
 	}
 
-	// Verify captain in st.Threads is not duplicated into regular thread groups (RECENT would appear if it were).
-	if tt.HasText("RECENT") {
+	// Verify captain in st.Threads is not duplicated into regular thread groups (Recent would appear if it were).
+	if tt.HasText("Recent") {
 		t.Fatalf("expected captain in st.Threads to be excluded from regular thread groups; texts=%q", tt.Texts())
 	}
 
@@ -800,24 +800,26 @@ func TestSidebarCaptainsHybridAndSplitModes(t *testing.T) {
 		t.Fatalf("expected Manage Captains click to open RouteCaptains, got %+v", st.ActiveRoute())
 	}
 
-	// 3. Collapsing and expanding CAPTAINS in Hybrid mode.
-	if err := tt.Click("CAPTAINS"); err != nil {
-		t.Fatalf("failed to collapse CAPTAINS section: %v", err)
+	// 3. Collapsing and expanding Captains in Hybrid mode.
+	st.Navigate(state.Route{Kind: state.RouteNew})
+	tt.Frame()
+	if err := tt.Click("Captains"); err != nil {
+		t.Fatalf("failed to collapse Captains section: %v", err)
 	}
 	if !st.Sidebar.CollapsedGroups["captains"] {
 		t.Fatal("expected captains group to be marked collapsed")
 	}
 	if tt.HasText("Release Captain") {
-		t.Fatal("expected captain rows hidden while CAPTAINS section is collapsed")
+		t.Fatal("expected captain rows hidden while Captains section is collapsed")
 	}
-	if err := tt.Click("CAPTAINS"); err != nil {
-		t.Fatalf("failed to expand CAPTAINS section: %v", err)
+	if err := tt.Click("Captains"); err != nil {
+		t.Fatalf("failed to expand Captains section: %v", err)
 	}
 	if st.Sidebar.CollapsedGroups["captains"] {
 		t.Fatal("expected captains group to be expanded after second click")
 	}
 	if !tt.HasText("Release Captain") {
-		t.Fatal("expected captain rows visible after re-expanding CAPTAINS section")
+		t.Fatal("expected captain rows visible after re-expanding Captains section")
 	}
 
 	// 4. Split mode switching works seamlessly alongside Hybrid mode.
@@ -842,10 +844,135 @@ func TestSidebarCaptainsHybridAndSplitModes(t *testing.T) {
 		t.Fatalf("expected captains and crew badge in Split mode Captains tab; texts=%q", tt.Texts())
 	}
 
-	// Switching back to Hybrid restores both CAPTAINS and Threads together.
+	// Switching back to Hybrid restores both Captains and Threads together.
 	st.Sidebar.Mode = state.SidebarHybrid
 	tt.Frame()
-	if !tt.HasText("CAPTAINS") || !tt.HasText("Release Captain") || !tt.HasText("Pinned workstream") {
+	if !tt.HasText("Captains") || !tt.HasText("Release Captain") || !tt.HasText("Pinned workstream") {
 		t.Fatalf("expected both captains and threads after switching back to Hybrid; texts=%q", tt.Texts())
+	}
+}
+
+func TestCapyChromeSurfaceLadderAndFooterFitAt240(t *testing.T) {
+	st := seedTestState()
+	st.Sidebar.Open = true
+	st.Sidebar.Width = theme.SidebarDefaultWidth
+	// Add a pinned tab and normal tab to exercise both tab treatments.
+	st.Tabs[0].Pinned = true
+	st.NewTab(state.Route{Kind: state.RouteNew})
+
+	view := func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}
+	tt := ui.NewTester(view, 1280, 800)
+
+	// Verify exact Capy Light chrome (#F2F2F4) in outer frame and panel (#FAFAFB) inside inset card.
+	lightImg := tt.Image()
+	chromePx := lightImg.RGBAAt(2, 2)
+	if chromePx.R != 0xF2 || chromePx.G != 0xF2 || chromePx.B != 0xF4 {
+		t.Fatalf("expected Light bg-chrome #F2F2F4 at (2,2), got #%02X%02X%02X", chromePx.R, chromePx.G, chromePx.B)
+	}
+	// Right 8px margin outside MainPanel must also be bg-chrome.
+	rightMarginPx := lightImg.RGBAAt(1277, 400)
+	if rightMarginPx.R != 0xF2 || rightMarginPx.G != 0xF2 || rightMarginPx.B != 0xF4 {
+		t.Fatalf("expected Light bg-chrome #F2F2F4 in right margin, got #%02X%02X%02X", rightMarginPx.R, rightMarginPx.G, rightMarginPx.B)
+	}
+	// Sidebar footer Settings button must fit completely within 240px width.
+	settingsRect, ok := tt.Find("Settings (⌘,)")
+	if !ok {
+		t.Fatalf("could not find sidebar footer Settings button; texts=%q", tt.Texts())
+	}
+	if settingsRect.X+settingsRect.W > theme.SidebarDefaultWidth {
+		t.Fatalf("sidebar footer Settings button clips past 240px: right=%.1f", settingsRect.X+settingsRect.W)
+	}
+
+	// Verify exact Capy Dark chrome (#09090A) in outer frame.
+	tt.SetDark(true)
+	tt.Frame()
+	darkImg := tt.Image()
+	darkChromePx := darkImg.RGBAAt(2, 2)
+	if darkChromePx.R != 0x09 || darkChromePx.G != 0x09 || darkChromePx.B != 0x0A {
+		t.Fatalf("expected Dark bg-chrome #09090A at (2,2), got #%02X%02X%02X", darkChromePx.R, darkChromePx.G, darkChromePx.B)
+	}
+}
+
+type projectMoveMockBackend struct {
+	state.BaseBackend
+	mu      sync.Mutex
+	updates []protocol.ThreadUpdateParams
+}
+
+func (m *projectMoveMockBackend) UpdateThread(_ context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.updates = append(m.updates, p)
+	th := protocol.Thread{
+		ID:     p.ID,
+		Title:  "Native shell foundation",
+		Status: protocol.ThreadStatusWorking,
+		Pinned: true,
+	}
+	if p.ProjectID != nil {
+		th.ProjectID = *p.ProjectID
+	}
+	if p.WorktreeMode != nil {
+		th.WorktreeMode = *p.WorktreeMode
+	}
+	if p.BaseBranch != nil {
+		th.Branch = *p.BaseBranch
+	}
+	return th, nil
+}
+
+func TestSidebarThreadContextMenuMoveToProject(t *testing.T) {
+	mb := &projectMoveMockBackend{}
+	st := seedTestState()
+	st.Backend = mb
+	st.Projects = append(st.Projects, protocol.Project{
+		ID:            "proj-2",
+		Name:          "backend-api",
+		RootPath:      "/Users/dev/backend-api",
+		DefaultBranch: "main",
+	})
+
+	view := func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}
+	tt := ui.NewTester(view, 1280, 800)
+
+	// 1. Right-click thread row and move to backend-api in New worktree mode.
+	if err := tt.RightClick("Native shell foundation"); err != nil {
+		t.Fatalf("right-click sidebar thread failed: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Move to Project", "backend-api", "New worktree"); err != nil {
+		t.Fatalf("choose Move to Project -> backend-api -> New worktree failed: %v", err)
+	}
+	if len(mb.updates) != 1 {
+		t.Fatalf("expected 1 UpdateThread call, got %d", len(mb.updates))
+	}
+	u0 := mb.updates[0]
+	if u0.ID != "th-1" || u0.ProjectID == nil || *u0.ProjectID != "proj-2" || u0.WorktreeMode == nil || *u0.WorktreeMode != "worktree" {
+		t.Fatalf("unexpected UpdateThread params: %+v", u0)
+	}
+	if th, ok := st.FindThread("th-1"); !ok || th.ProjectID != "proj-2" || th.WorktreeMode != "worktree" {
+		t.Fatalf("expected th-1 updated in AppState, got %+v (ok=%v)", th, ok)
+	}
+
+	// 2. Right-click again and move to Scratch (no project).
+	tt.Frame()
+	if err := tt.RightClick("Native shell foundation"); err != nil {
+		t.Fatalf("second right-click sidebar thread failed: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Move to Project", "Scratch (no project)"); err != nil {
+		t.Fatalf("choose Move to Project -> Scratch (no project) failed: %v", err)
+	}
+	if len(mb.updates) != 2 {
+		t.Fatalf("expected 2 UpdateThread calls, got %d", len(mb.updates))
+	}
+	u1 := mb.updates[1]
+	if u1.ProjectID == nil || *u1.ProjectID != "" || u1.WorktreeMode == nil || *u1.WorktreeMode != "scratch" {
+		t.Fatalf("unexpected Scratch UpdateThread params: %+v", u1)
+	}
+	if th, ok := st.FindThread("th-1"); !ok || th.ProjectID != "" || th.WorktreeMode != "scratch" {
+		t.Fatalf("expected th-1 moved to Scratch in AppState, got %+v (ok=%v)", th, ok)
 	}
 }

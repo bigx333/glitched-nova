@@ -947,3 +947,310 @@ func TestServer_KeepAwakeSettingsAndRuntimeWiring(t *testing.T) {
 		t.Fatalf("expected keepAwake disabled via settings.update, prefs=%+v enabled=%v err=%v", prefs, ka.Enabled(), err)
 	}
 }
+
+func TestServer_ThreadCreateWorktreePersistenceErrorsAndExisting(t *testing.T) {
+	ctx := context.Background()
+	repoDir := initTempGitRepo(t)
+	nonGitDir := t.TempDir()
+
+	srv := startTestServer(t)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+
+	gitProj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Git Repo",
+		Code:     "GIT",
+		RootPath: repoDir,
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate git: %v", err)
+	}
+	nonGitProj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Plain Folder",
+		Code:     "PLN",
+		RootPath: nonGitDir,
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate non-git: %v", err)
+	}
+
+	// Subscribe to TableWorktrees hints before creating a worktree thread.
+	wtStream, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{
+		Tables: []string{protocol.TableWorktrees},
+	})
+	if err != nil {
+		t.Fatalf("SubscribeEvents: %v", err)
+	}
+	defer wtStream.Cancel()
+
+	// 1. thread.create with worktree mode on a real git project creates a real git worktree,
+	// persists it in worktrees table, and emits TableWorktrees.
+	wtThread, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID:    gitProj.ID,
+		Title:        "Feature Worktree",
+		WorktreeMode: "worktree",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate(worktree): %v", err)
+	}
+	if wtThread.WorktreePath == "" || wtThread.WorktreePath == repoDir {
+		t.Fatalf("expected managed worktree path separate from repoDir, got %q", wtThread.WorktreePath)
+	}
+	if wtThread.Branch == "" {
+		t.Fatalf("expected created worktree branch to be populated, got empty")
+	}
+	if _, statErr := os.Stat(filepath.Join(wtThread.WorktreePath, ".git")); statErr != nil {
+		t.Fatalf("expected real git worktree at %q (.git missing: %v)", wtThread.WorktreePath, statErr)
+	}
+
+	wtList, err := cli.WorktreeList(ctx, protocol.WorktreeListParams{ProjectID: gitProj.ID})
+	if err != nil || len(wtList.Worktrees) != 1 || wtList.Worktrees[0].Path != wtThread.WorktreePath || wtList.Worktrees[0].ThreadID != wtThread.ID {
+		t.Fatalf("expected persisted worktree in worktree.list, got %+v err=%v", wtList, err)
+	}
+
+	hintCtx, hintCancel := context.WithTimeout(ctx, 3*time.Second)
+	defer hintCancel()
+	var hintEv protocol.RealtimeEvent
+	ok, err := wtStream.NextContext(hintCtx, &hintEv)
+	if err != nil || !ok || hintEv.Type != protocol.RealtimeHint || hintEv.Hint == nil || hintEv.Hint.Table != protocol.TableWorktrees || hintEv.Hint.Op != protocol.HintInsert {
+		t.Fatalf("expected TableWorktrees HintInsert, got ok=%v ev=%+v err=%v", ok, hintEv, err)
+	}
+
+	// 2. thread.create with worktree mode on a non-git project returns an RPC error
+	// instead of silently succeeding with empty WorktreePath.
+	_, err = cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID:    nonGitProj.ID,
+		Title:        "Should Fail Worktree",
+		WorktreeMode: "worktree",
+	})
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeGitError {
+		t.Fatalf("expected ErrCodeGitError for worktree on non-git project, got %v", err)
+	}
+	nonGitThreads, err := cli.ThreadList(ctx, protocol.ThreadListParams{ProjectID: nonGitProj.ID})
+	if err != nil || len(nonGitThreads.Threads) != 0 {
+		t.Fatalf("expected no thread persisted after failed worktree creation, got %+v err=%v", nonGitThreads, err)
+	}
+
+	// 3. thread.create with existing_worktree validates path existence and detects branch.
+	_, err = cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID:    gitProj.ID,
+		Title:        "Missing Existing WT",
+		WorktreeMode: "existing_worktree",
+		WorktreePath: filepath.Join(t.TempDir(), "does-not-exist"),
+	})
+	rpcErr = nil
+	if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeInvalidRequest {
+		t.Fatalf("expected ErrCodeInvalidRequest for missing existing_worktree path, got %v", err)
+	}
+
+	existingAttached, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID:    gitProj.ID,
+		Title:        "Attach Existing WT",
+		WorktreeMode: "existing_worktree",
+		WorktreePath: wtThread.WorktreePath,
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate(existing_worktree): %v", err)
+	}
+	if existingAttached.WorktreePath != wtThread.WorktreePath || existingAttached.Branch != wtThread.Branch {
+		t.Fatalf("expected existing_worktree to attach path=%q branch=%q, got path=%q branch=%q",
+			wtThread.WorktreePath, wtThread.Branch, existingAttached.WorktreePath, existingAttached.Branch)
+	}
+
+	// 4. thread.create with empty ProjectID and empty WorktreeMode defaults to scratch with a real dir.
+	scratchThread, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		Title: "Scratch Default",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate(default scratch): %v", err)
+	}
+	if scratchThread.WorktreeMode != "scratch" || scratchThread.WorktreePath == "" {
+		t.Fatalf("expected WorktreeMode=scratch and non-empty WorktreePath, got %+v", scratchThread)
+	}
+	if info, statErr := os.Stat(scratchThread.WorktreePath); statErr != nil || !info.IsDir() {
+		t.Fatalf("expected scratch dir to exist on disk at %q: %v", scratchThread.WorktreePath, statErr)
+	}
+}
+
+func TestServer_ThreadUpdateMoveProjectWorktreeAndEvictSession(t *testing.T) {
+	ctx := context.Background()
+	repoDir := initTempGitRepo(t)
+	nonGitDir := t.TempDir()
+
+	mock := provider.NewMockAdapter(
+		provider.MockTurnScript{TextChunks: []string{"turn 1 in scratch"}, Outcome: "settled"},
+		provider.MockTurnScript{TextChunks: []string{"turn 2 in worktree"}, Outcome: "settled"},
+	)
+	srv := startTestServer(t, mock)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+
+	gitProj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Move Target Repo",
+		Code:     "MOV",
+		RootPath: repoDir,
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate git: %v", err)
+	}
+	nonGitProj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Non-Git Target",
+		Code:     "NGT",
+		RootPath: nonGitDir,
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate non-git: %v", err)
+	}
+
+	// Start with a scratch thread and run one turn so a live idle provider session exists in scratch cwd.
+	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		Title:      "Moveable Scratch Thread",
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-fast",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate scratch: %v", err)
+	}
+	scratchPath := th.WorktreePath
+	if th.WorktreeMode != "scratch" || scratchPath == "" {
+		t.Fatalf("expected initial scratch workspace, got mode=%q path=%q", th.WorktreeMode, scratchPath)
+	}
+
+	if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{
+		ThreadID: th.ID,
+		Text:     "first turn in scratch",
+	}); err != nil {
+		t.Fatalf("MessageSend #1: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		cur, gerr := cli.ThreadGet(ctx, th.ID)
+		if gerr == nil && cur.Status == protocol.ThreadStatusIdle && len(mock.Sessions()) >= 1 {
+			msgs, _ := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: th.ID})
+			if msgs != nil && len(msgs.Messages) >= 2 && msgs.Messages[len(msgs.Messages)-1].Status == "complete" {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(mock.Sessions()) != 1 || mock.Sessions()[0].Request().Cwd != scratchPath {
+		t.Fatalf("expected 1 mock session in scratch cwd %q, got count=%d", scratchPath, len(mock.Sessions()))
+	}
+
+	// Subscribe to TableWorktrees hints before moving thread into git project worktree.
+	wtStream, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{
+		Tables: []string{protocol.TableWorktrees},
+	})
+	if err != nil {
+		t.Fatalf("SubscribeEvents: %v", err)
+	}
+	defer wtStream.Cancel()
+
+	// Moving scratch thread to a non-git project with worktree mode must fail with RPC error.
+	nonGitID := nonGitProj.ID
+	wtMode := "worktree"
+	_, err = cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{
+		ID:           th.ID,
+		ProjectID:    &nonGitID,
+		WorktreeMode: &wtMode,
+	})
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeGitError {
+		t.Fatalf("expected ErrCodeGitError moving to non-git worktree, got %v", err)
+	}
+
+	// Move scratch thread into the real git project with WorktreeMode="worktree".
+	gitProjID := gitProj.ID
+	moved, err := cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{
+		ID:           th.ID,
+		ProjectID:    &gitProjID,
+		WorktreeMode: &wtMode,
+	})
+	if err != nil {
+		t.Fatalf("ThreadUpdate move to worktree: %v", err)
+	}
+	if moved.ProjectID != gitProj.ID || moved.WorktreeMode != "worktree" || moved.WorktreePath == "" || moved.WorktreePath == scratchPath || moved.WorktreePath == repoDir {
+		t.Fatalf("unexpected moved thread workspace: %+v", moved)
+	}
+	if moved.Branch == "" {
+		t.Fatalf("expected non-empty Branch after moving to worktree, got %+v", moved)
+	}
+	if _, statErr := os.Stat(filepath.Join(moved.WorktreePath, ".git")); statErr != nil {
+		t.Fatalf("expected real git worktree on disk at %q: %v", moved.WorktreePath, statErr)
+	}
+
+	// Verify persistence in SQLite via ThreadGet and WorktreeList.
+	reloaded, err := cli.ThreadGet(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("ThreadGet: %v", err)
+	}
+	if reloaded.ProjectID != gitProj.ID || reloaded.WorktreePath != moved.WorktreePath || reloaded.WorktreeMode != "worktree" || reloaded.Branch != moved.Branch {
+		t.Fatalf("SQLite thread state mismatch: got %+v want project=%q path=%q branch=%q", reloaded, gitProj.ID, moved.WorktreePath, moved.Branch)
+	}
+	wtList, err := cli.WorktreeList(ctx, protocol.WorktreeListParams{ProjectID: gitProj.ID})
+	if err != nil || len(wtList.Worktrees) != 1 || wtList.Worktrees[0].Path != moved.WorktreePath {
+		t.Fatalf("expected moved worktree persisted in worktree.list, got %+v err=%v", wtList, err)
+	}
+
+	// Verify TableWorktrees CDC hint was emitted.
+	hintCtx, hintCancel := context.WithTimeout(ctx, 3*time.Second)
+	defer hintCancel()
+	var hintEv protocol.RealtimeEvent
+	ok, err := wtStream.NextContext(hintCtx, &hintEv)
+	if err != nil || !ok || hintEv.Type != protocol.RealtimeHint || hintEv.Hint == nil || hintEv.Hint.Table != protocol.TableWorktrees {
+		t.Fatalf("expected TableWorktrees hint on ThreadUpdate, got ok=%v ev=%+v err=%v", ok, hintEv, err)
+	}
+
+	// Run a second turn and verify a brand-new provider session starts in the NEW worktree cwd!
+	if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{
+		ThreadID: th.ID,
+		Text:     "second turn in moved worktree",
+	}); err != nil {
+		t.Fatalf("MessageSend #2: %v", err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(mock.Sessions()) >= 2 {
+			cur, gerr := cli.ThreadGet(ctx, th.ID)
+			if gerr == nil && cur.Status == protocol.ThreadStatusIdle {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	sessions := mock.Sessions()
+	if len(sessions) < 2 {
+		t.Fatalf("expected stale idle session to be evicted and new session created, got %d session(s)", len(sessions))
+	}
+	if gotCwd := sessions[len(sessions)-1].Request().Cwd; gotCwd != moved.WorktreePath {
+		t.Fatalf("expected second turn session cwd=%q, got %q", moved.WorktreePath, gotCwd)
+	}
+
+	// Switch thread to checkout mode -> WorktreePath=repoDir and resolved branch="main".
+	checkoutMode := "checkout"
+	inCheckout, err := cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{
+		ID:           th.ID,
+		WorktreeMode: &checkoutMode,
+	})
+	if err != nil {
+		t.Fatalf("ThreadUpdate checkout: %v", err)
+	}
+	if inCheckout.WorktreePath != repoDir || inCheckout.Branch != "main" {
+		t.Fatalf("expected checkout mode path=%q branch=main, got path=%q branch=%q", repoDir, inCheckout.WorktreePath, inCheckout.Branch)
+	}
+
+	// Clear ProjectID to "" -> returns thread to scratch with a real scratch dir.
+	emptyProj := ""
+	backScratch, err := cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{
+		ID:        th.ID,
+		ProjectID: &emptyProj,
+	})
+	if err != nil {
+		t.Fatalf("ThreadUpdate clear project: %v", err)
+	}
+	if backScratch.ProjectID != "" || backScratch.WorktreeMode != "scratch" || backScratch.WorktreePath == "" || backScratch.WorktreePath == repoDir {
+		t.Fatalf("expected cleared thread to return to scratch, got %+v", backScratch)
+	}
+	if info, statErr := os.Stat(backScratch.WorktreePath); statErr != nil || !info.IsDir() {
+		t.Fatalf("expected scratch dir on disk at %q: %v", backScratch.WorktreePath, statErr)
+	}
+}

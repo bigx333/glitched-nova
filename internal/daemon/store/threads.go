@@ -275,6 +275,18 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 		if p.FolderID != nil {
 			thr.FolderID = *p.FolderID
 		}
+		if p.ProjectID != nil {
+			thr.ProjectID = strings.TrimSpace(*p.ProjectID)
+		}
+		if p.WorktreePath != nil {
+			thr.WorktreePath = strings.TrimSpace(*p.WorktreePath)
+		}
+		if p.WorktreeMode != nil {
+			thr.WorktreeMode = strings.TrimSpace(*p.WorktreeMode)
+		}
+		if p.Branch != nil {
+			thr.Branch = strings.TrimSpace(*p.Branch)
+		}
 		if p.ProviderID != nil {
 			thr.ProviderID = *p.ProviderID
 		}
@@ -316,12 +328,16 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 		stmts := []sqlite.Statement{
 			{
 				SQL: `UPDATE threads
-				      SET title = ?, title_custom = ?, folder_id = ?, provider_id = ?, model_id = ?,
-				          effort = ?, permission_mode = ?, context_usage_json = ?, todos_json = ?, pane_layout_json = ?, updated_at = ?
+				      SET title = ?, title_custom = ?, folder_id = ?, project_id = ?,
+				          worktree_path = ?, worktree_mode = ?, branch = ?,
+				          provider_id = ?, model_id = ?, effort = ?, permission_mode = ?,
+				          context_usage_json = ?, todos_json = ?, pane_layout_json = ?, updated_at = ?
 				      WHERE id = ?`,
 				Args: []any{
-					thr.Title, boolToInt(thr.TitleCustom), nullString(thr.FolderID), thr.ProviderID, thr.ModelID,
-					string(thr.Effort), string(thr.PermissionMode), ctxUsageJSON, todosJSON, paneJSON, nowNS, thr.ID,
+					thr.Title, boolToInt(thr.TitleCustom), nullString(thr.FolderID), nullString(thr.ProjectID),
+					thr.WorktreePath, thr.WorktreeMode, thr.Branch,
+					thr.ProviderID, thr.ModelID, string(thr.Effort), string(thr.PermissionMode),
+					ctxUsageJSON, todosJSON, paneJSON, nowNS, thr.ID,
 				},
 			},
 		}

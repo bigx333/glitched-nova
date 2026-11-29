@@ -192,6 +192,7 @@ type AppState struct {
 
 	// Synced Domain Caches
 	Projects        []protocol.Project
+	Worktrees       []protocol.Worktree
 	Threads         []protocol.Thread
 	ActiveMessages  map[string][]protocol.Message
 	ActiveTurnItems map[string][]protocol.TurnItem
@@ -415,6 +416,34 @@ func (s *AppState) PruneExpiredToasts(now time.Time) {
 	s.Toasts = slices.DeleteFunc(s.Toasts, func(t Toast) bool {
 		return !t.ExpiresAt.IsZero() && now.After(t.ExpiresAt)
 	})
+}
+
+// WorktreesForProject returns all cached non-archived worktrees belonging to projectID.
+func (s *AppState) WorktreesForProject(projectID string) []protocol.Worktree {
+	if projectID == "" {
+		return nil
+	}
+	out := make([]protocol.Worktree, 0, len(s.Worktrees))
+	for _, wt := range s.Worktrees {
+		if wt.ArchivedAt != nil {
+			continue
+		}
+		if wt.ProjectID == projectID {
+			out = append(out, wt)
+		}
+	}
+	return out
+}
+
+// UpsertWorktree inserts or updates a worktree in the local cache by ID or Path.
+func (s *AppState) UpsertWorktree(wt protocol.Worktree) {
+	if idx := slices.IndexFunc(s.Worktrees, func(c protocol.Worktree) bool {
+		return (wt.ID != "" && c.ID == wt.ID) || (wt.Path != "" && c.Path == wt.Path)
+	}); idx >= 0 {
+		s.Worktrees[idx] = wt
+		return
+	}
+	s.Worktrees = append([]protocol.Worktree{wt}, s.Worktrees...)
 }
 
 // FindThread returns a pointer to the cached thread by ID (searching Threads and Captains).

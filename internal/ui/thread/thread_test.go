@@ -36,14 +36,18 @@ type mockBackend struct {
 	forkCalls        []protocol.ThreadForkParams
 	rollbackCalls    []protocol.ThreadRollbackParams
 
-	fullToolOutput string
-	searchFiles    []string
-	searchErr      error
-	branchesRes    protocol.GitBranchesResult
-	branchesErr    error
-	checkpoints    []protocol.Checkpoint
-	forkedThread   protocol.Thread
+	fullToolOutput  string
+	searchFiles     []string
+	searchErr       error
+	branchesRes     protocol.GitBranchesResult
+	branchesErr     error
+	checkpoints     []protocol.Checkpoint
+	forkedThread    protocol.Thread
 	probedProviders []protocol.ProviderInfo
+	worktrees       []protocol.Worktree
+	createThreadErr error
+	updateThreadErr error
+	updateThreadFn  func(protocol.ThreadUpdateParams) (protocol.Thread, error)
 }
 
 func (m *mockBackend) Call(_ context.Context, method string, params any, result any) error {
@@ -113,6 +117,10 @@ func (m *mockBackend) Call(_ context.Context, method string, params any, result 
 		if p, ok := params.(protocol.ThreadRollbackParams); ok {
 			m.rollbackCalls = append(m.rollbackCalls, p)
 		}
+	case protocol.MethodWorktreeList:
+		if out, ok := result.(*protocol.WorktreeListResult); ok {
+			out.Worktrees = slices.Clone(m.worktrees)
+		}
 	}
 	return nil
 }
@@ -121,7 +129,29 @@ func (m *mockBackend) UpdateThread(_ context.Context, p protocol.ThreadUpdatePar
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.updatedThreads = append(m.updatedThreads, p)
-	return protocol.Thread{ID: p.ID}, nil
+	if m.updateThreadErr != nil {
+		return protocol.Thread{}, m.updateThreadErr
+	}
+	if m.updateThreadFn != nil {
+		return m.updateThreadFn(p)
+	}
+	out := protocol.Thread{ID: p.ID}
+	if p.ProjectID != nil {
+		out.ProjectID = *p.ProjectID
+	}
+	if p.WorktreeMode != nil {
+		out.WorktreeMode = *p.WorktreeMode
+	}
+	if p.WorktreePath != nil {
+		out.WorktreePath = *p.WorktreePath
+	}
+	if p.BaseBranch != nil {
+		out.Branch = *p.BaseBranch
+	}
+	if p.Branch != nil {
+		out.Branch = *p.Branch
+	}
+	return out, nil
 }
 
 type uploadCall struct {
@@ -185,6 +215,9 @@ func (m *mockBackend) CreateThread(_ context.Context, p protocol.ThreadCreatePar
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.createdThreads = append(m.createdThreads, p)
+	if m.createThreadErr != nil {
+		return protocol.Thread{}, m.createThreadErr
+	}
 	return protocol.Thread{
 		ID:           "th-new-1",
 		Kind:         protocol.ThreadKindThread,
@@ -195,6 +228,7 @@ func (m *mockBackend) CreateThread(_ context.Context, p protocol.ThreadCreatePar
 		ModelID:      p.ModelID,
 		Effort:       p.Effort,
 		WorktreeMode: p.WorktreeMode,
+		WorktreePath: p.WorktreePath,
 		Branch:       p.BaseBranch,
 		CreatedAt:    time.Now(),
 		UpdatedAt:    time.Now(),
@@ -275,9 +309,12 @@ func TestHomeViewEmptyProjectPickerModelAndSubmit(t *testing.T) {
 
 	tt := ui.NewTester(view, 1280, 840)
 
-	// 1. Empty project welcome picker should appear.
-	if !tt.HasText("Link your first local repository") || !tt.HasText("Start a new thread") {
+	// 1. Empty project welcome picker should appear without a hero greeting headline.
+	if !tt.HasText("Link your first local repository") {
 		t.Fatalf("expected HomeWelcome empty project card; texts=%q", tt.Texts())
+	}
+	if tt.HasText("Start a new thread") {
+		t.Fatalf("expected no hero greeting headline on Capy /new; texts=%q", tt.Texts())
 	}
 	lightImg := tt.Image()
 	assertValidRGBA(t, lightImg)
@@ -737,7 +774,7 @@ func TestComposerMentionsSlashCommandsContextMeterAndEnterNewline(t *testing.T) 
 	tt := ui.NewTester(view, 920, 800)
 
 	// 1. Focus composer TextArea and trigger @ mention popup (backed by search.files RPC).
-	if err := tt.Click("Ask Capy to build, review, or debug... (@ mention, / commands)"); err != nil {
+	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
 		t.Fatalf("focus composer textarea failed: %v", err)
 	}
 	tt.Type("Inspect @README")
@@ -771,7 +808,7 @@ func TestComposerMentionsSlashCommandsContextMeterAndEnterNewline(t *testing.T) 
 	}
 
 	// 2. Trigger / slash command picker and execute /diff.
-	if err := tt.Click("Queue a follow-up message... (@ mention, / commands)"); err != nil {
+	if err := tt.Click("Queue a follow-up message... (/ for commands, @ for context)"); err != nil {
 		t.Fatalf("re-focus composer failed: %v", err)
 	}
 	tt.Type("/di")
@@ -829,7 +866,7 @@ func TestMentionFallbackOnlyTouchedPathsWhenOffline(t *testing.T) {
 	}
 
 	tt := ui.NewTester(view, 920, 800)
-	if err := tt.Click("Ask Capy to build, review, or debug... (@ mention, / commands)"); err != nil {
+	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
 		t.Fatalf("focus composer failed: %v", err)
 	}
 	tt.Type("@")
@@ -1100,7 +1137,7 @@ func TestSlashPlanSkillForkAndRollbackActions(t *testing.T) {
 	tt := ui.NewTester(view, 960, 820)
 
 	// 1. Dynamic skill slash command discovery & execution.
-	if err := tt.Click("Ask Capy to build, review, or debug... (@ mention, / commands)"); err != nil {
+	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
 		t.Fatalf("focus composer failed: %v", err)
 	}
 	tt.Type("/au")
@@ -1118,7 +1155,7 @@ func TestSlashPlanSkillForkAndRollbackActions(t *testing.T) {
 	}
 
 	// 2. /plan toggles PermissionPlan and persists via UpdateThread.
-	if err := tt.Click("Queue a follow-up message... (@ mention, / commands)"); err != nil {
+	if err := tt.Click("Queue a follow-up message... (/ for commands, @ for context)"); err != nil {
 		t.Fatalf("re-focus composer failed: %v", err)
 	}
 	tt.Type("/plan")
@@ -1145,7 +1182,7 @@ func TestSlashPlanSkillForkAndRollbackActions(t *testing.T) {
 	}
 
 	// 4. /fork command calls thread.fork and navigates to the forked thread.
-	if err := tt.Click("Queue a follow-up message... (@ mention, / commands)"); err != nil {
+	if err := tt.Click("Queue a follow-up message... (/ for commands, @ for context)"); err != nil {
 		t.Fatalf("re-focus composer before /fork failed: %v", err)
 	}
 	tt.Type("/fork")
@@ -1278,5 +1315,288 @@ func TestHomeViewProviderScopedFallbackWhenAuthenticatedZeroModels(t *testing.T)
 	}
 	if tt.HasText("CLI Default") {
 		t.Fatalf("generic CLI Default must not appear; texts=%q", tt.Texts())
+	}
+}
+
+func TestHomeViewScratchHidesRunOnBranchExistingWorktreesAndCreateError(t *testing.T) {
+	origHook := thread.OnAddProjectFolder
+	t.Cleanup(func() { thread.OnAddProjectFolder = origHook })
+
+	mb := &mockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.SetProviders([]protocol.ProviderInfo{
+		{
+			ID:            "claude",
+			Name:          "Claude Code",
+			Available:     true,
+			Authenticated: true,
+			DefaultModel:  "claude-sonnet-4-6",
+			Models: []protocol.ModelInfo{
+				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true},
+			},
+		},
+	})
+
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.HomeView(c, st)
+	}
+	tt := ui.NewTester(view, 1280, 840)
+
+	// 1. Scratch mode (ProjectID == "") hides RunOn and Branch pickers and shows Scratch label.
+	if tt.HasText("Local Worktree") || tt.HasText("Current Checkout") {
+		t.Fatalf("expected RunOn picker hidden in Scratch mode; texts=%q", tt.Texts())
+	}
+	if _, ok := tt.Find("Base branch: main"); ok {
+		t.Fatalf("expected Branch picker hidden in Scratch mode")
+	}
+	if !tt.HasText("Scratch workspace") {
+		t.Fatalf("expected Scratch workspace label when ProjectID is empty; texts=%q", tt.Texts())
+	}
+
+	// 2. "+ Add project folder…" inside ProjectSelect invokes OnAddProjectFolder and creates project.
+	thread.OnAddProjectFolder = func(cb func(path string)) {
+		cb("/tmp/demo-repo")
+	}
+	if err := tt.Click("Project: No project (Scratch)"); err != nil {
+		t.Fatalf("click ProjectSelect failed: %v", err)
+	}
+	if err := tt.ChooseMenuItem("+ Add project folder…"); err != nil {
+		t.Fatalf("choose + Add project folder… failed: %v", err)
+	}
+	tt.Frame()
+	if len(mb.createdProjects) != 1 || mb.createdProjects[0].RootPath != "/tmp/demo-repo" {
+		t.Fatalf("expected CreateProject for /tmp/demo-repo, got %+v", mb.createdProjects)
+	}
+	if len(st.Projects) != 1 || st.Projects[0].ID != "proj-created" {
+		t.Fatalf("expected project upserted into st.Projects, got %+v", st.Projects)
+	}
+	if !tt.HasText("Local Worktree") || !tt.HasText("main") {
+		t.Fatalf("expected RunOn and Branch pickers revealed after selecting project; texts=%q", tt.Texts())
+	}
+
+	// 3. Existing Worktree mode: empty state first, then real st.WorktreesForProject dropdown.
+	if err := tt.Click("Run on: Local Worktree"); err != nil {
+		t.Fatalf("click RunOnSelect failed: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Existing Worktree"); err != nil {
+		t.Fatalf("choose Existing Worktree failed: %v", err)
+	}
+	if !tt.HasText("No worktrees for this project yet — choose Local Worktree to create one") {
+		t.Fatalf("expected empty worktree state message; texts=%q", tt.Texts())
+	}
+
+	st.Worktrees = []protocol.Worktree{
+		{
+			ID:        "wt-1",
+			ProjectID: "proj-created",
+			Name:      "payments-wt",
+			Path:      "/tmp/capy/worktrees/payments-wt",
+			Branch:    "feat/payments",
+			Dirty:     true,
+		},
+		{
+			ID:        "wt-2",
+			ProjectID: "proj-created",
+			Name:      "login-wt",
+			Path:      "/tmp/capy/worktrees/login-wt",
+			Branch:    "fix/login",
+		},
+	}
+	tt.Frame()
+	if err := tt.Click("Existing worktree: Select worktree…"); err != nil {
+		t.Fatalf("click existing worktree dropdown failed: %v", err)
+	}
+	if err := tt.ChooseMenuItem("payments-wt (feat/payments) · dirty"); err != nil {
+		t.Fatalf("choose dirty worktree item failed: %v", err)
+	}
+	if !tt.HasText("dirty") || !tt.HasText("feat/payments") {
+		t.Fatalf("expected dirty badge and branch updated from selected worktree; texts=%q", tt.Texts())
+	}
+
+	// 4. Switching back to Scratch hides RunOn/Branch and stays hidden on subsequent frames.
+	if err := tt.Click("Project: demo-repo"); err != nil {
+		t.Fatalf("click ProjectSelect to return to Scratch failed: %v", err)
+	}
+	if err := tt.ChooseMenuItem("No project (Scratch)"); err != nil {
+		t.Fatalf("choose No project (Scratch) failed: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("Existing Worktree") || tt.HasText("Local Worktree") || tt.HasText("feat/payments") {
+		t.Fatalf("expected RunOn/Branch/worktree controls hidden in Scratch mode; texts=%q", tt.Texts())
+	}
+
+	// 5. CreateThread error must show ToastError, keep draft intact, and NEVER fabricate a ghost thread.
+	if err := tt.Click("Project: No project (Scratch)"); err != nil {
+		t.Fatalf("re-open ProjectSelect failed: %v", err)
+	}
+	if err := tt.ChooseMenuItem("demo-repo"); err != nil {
+		t.Fatalf("re-select demo-repo failed: %v", err)
+	}
+	mb.createThreadErr = errors.New("not a git repository")
+	if err := tt.Click("Review uncommitted diff"); err != nil {
+		t.Fatalf("click starter chip failed: %v", err)
+	}
+	if err := tt.Click("Start"); err != nil {
+		t.Fatalf("click Start failed: %v", err)
+	}
+	if len(st.Threads) != 0 {
+		t.Fatalf("expected ZERO ghost threads on CreateThread error, got %+v", st.Threads)
+	}
+	if st.ActiveRoute().Kind != state.RouteNew {
+		t.Fatalf("expected route to stay on RouteNew on CreateThread error, got %+v", st.ActiveRoute())
+	}
+	foundErrToast := false
+	for _, toast := range st.Toasts {
+		if toast.Kind == state.ToastError && strings.Contains(toast.Body, "not a git repository") {
+			foundErrToast = true
+			break
+		}
+	}
+	if !foundErrToast {
+		t.Fatalf("expected ToastError containing daemon error, got toasts=%+v", st.Toasts)
+	}
+	// Draft must remain intact so clicking Start again (once backend succeeds) submits the exact same prompt.
+	mb.createThreadErr = nil
+	if err := tt.Click("Start"); err != nil {
+		t.Fatalf("retry click Start failed: %v", err)
+	}
+	if len(mb.createdThreads) != 2 || !strings.Contains(mb.createdThreads[1].InitialPrompt, "Review my uncommitted changes") {
+		t.Fatalf("expected user draft preserved in composer after CreateThread error, got createdThreads=%+v", mb.createdThreads)
+	}
+	if st.ActiveRoute().Kind != state.RouteThread || st.ActiveRoute().ID != "th-new-1" {
+		t.Fatalf("expected navigation to real thread after retry succeeded, got %+v", st.ActiveRoute())
+	}
+}
+
+func TestComposerFooterProjectWorktreeMenuAndUpdateThread(t *testing.T) {
+	origHook := thread.OnAddProjectFolder
+	t.Cleanup(func() { thread.OnAddProjectFolder = origHook })
+
+	mb := &mockBackend{
+		worktrees: []protocol.Worktree{
+			{
+				ID:        "wt-payments",
+				ProjectID: "proj-1",
+				Name:      "payments-wt",
+				Path:      "/tmp/capy/worktrees/payments-wt",
+				Branch:    "feat/payments",
+				Dirty:     true,
+			},
+		},
+	}
+	mb.updateThreadFn = func(p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+		th := protocol.Thread{
+			ID:     p.ID,
+			Title:  "Scratch chat",
+			Status: protocol.ThreadStatusIdle,
+		}
+		if p.ProjectID != nil {
+			th.ProjectID = *p.ProjectID
+		}
+		if p.WorktreeMode != nil {
+			th.WorktreeMode = *p.WorktreeMode
+		}
+		if p.WorktreePath != nil {
+			th.WorktreePath = *p.WorktreePath
+		} else if th.WorktreeMode == "worktree" {
+			th.WorktreePath = "/tmp/capy/worktrees/new-wt"
+		}
+		if p.BaseBranch != nil {
+			th.Branch = *p.BaseBranch
+		}
+		return th, nil
+	}
+
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.Projects = []protocol.Project{
+		{ID: "proj-1", Name: "capy-swarm", RootPath: "/Users/dev/capy-swarm", DefaultBranch: "main"},
+	}
+	st.Worktrees = slices.Clone(mb.worktrees)
+	tid := "th-scratch-1"
+	st.UpsertThread(protocol.Thread{
+		ID:           tid,
+		Title:        "Scratch chat",
+		Status:       protocol.ThreadStatusIdle,
+		WorktreeMode: "scratch",
+	})
+
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}
+	tt := ui.NewTester(view, 960, 760)
+
+	// 1. Attach scratch thread to a new worktree in capy-swarm.
+	if err := tt.Click("Workspace Scratch workspace"); err != nil {
+		t.Fatalf("click footer workspace chip failed: %v", err)
+	}
+	if err := tt.ChooseMenuItem("capy-swarm", "New worktree in capy-swarm"); err != nil {
+		t.Fatalf("choose New worktree in capy-swarm failed: %v", err)
+	}
+	if len(mb.updatedThreads) != 1 {
+		t.Fatalf("expected 1 UpdateThread call, got %d", len(mb.updatedThreads))
+	}
+	u0 := mb.updatedThreads[0]
+	if u0.ID != tid || u0.ProjectID == nil || *u0.ProjectID != "proj-1" || u0.WorktreeMode == nil || *u0.WorktreeMode != "worktree" {
+		t.Fatalf("unexpected UpdateThread params: %+v", u0)
+	}
+	th, _ := st.FindThread(tid)
+	if th.ProjectID != "proj-1" || th.WorktreeMode != "worktree" || th.WorktreePath != "/tmp/capy/worktrees/new-wt" {
+		t.Fatalf("expected thread upserted with worktree metadata, got %+v", th)
+	}
+
+	// 2. Switch to an existing worktree via the footer menu.
+	tt.Frame()
+	if err := tt.Click("Workspace Worktree · new-wt"); err != nil {
+		t.Fatalf("click updated footer workspace chip failed: %v", err)
+	}
+	if err := tt.ChooseMenuItem("capy-swarm", "payments-wt (feat/payments) · dirty"); err != nil {
+		t.Fatalf("choose existing worktree in footer failed: %v", err)
+	}
+	if len(mb.updatedThreads) != 2 {
+		t.Fatalf("expected 2 UpdateThread calls, got %d", len(mb.updatedThreads))
+	}
+	u1 := mb.updatedThreads[1]
+	if u1.WorktreeMode == nil || *u1.WorktreeMode != "existing_worktree" || u1.WorktreePath == nil || *u1.WorktreePath != "/tmp/capy/worktrees/payments-wt" {
+		t.Fatalf("unexpected existing_worktree UpdateThread params: %+v", u1)
+	}
+
+	// 3. Move back to Scratch and verify error surfacing on failure.
+	tt.Frame()
+	if err := tt.Click("Workspace Worktree · payments-wt"); err != nil {
+		t.Fatalf("click payments-wt footer chip failed: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Move to Scratch"); err != nil {
+		t.Fatalf("choose Move to Scratch failed: %v", err)
+	}
+	if len(mb.updatedThreads) != 3 {
+		t.Fatalf("expected 3 UpdateThread calls, got %d", len(mb.updatedThreads))
+	}
+	u2 := mb.updatedThreads[2]
+	if u2.ProjectID == nil || *u2.ProjectID != "" || u2.WorktreeMode == nil || *u2.WorktreeMode != "scratch" {
+		t.Fatalf("unexpected Move to Scratch UpdateThread params: %+v", u2)
+	}
+
+	// 4. Error from UpdateThread surfaces cleanly via ToastError.
+	mb.updateThreadErr = errors.New("branch checkout failed")
+	tt.Frame()
+	if err := tt.Click("Workspace Scratch workspace"); err != nil {
+		t.Fatalf("click footer chip for error test failed: %v", err)
+	}
+	if err := tt.ChooseMenuItem("capy-swarm", "Current checkout in capy-swarm"); err != nil {
+		t.Fatalf("choose Current checkout failed: %v", err)
+	}
+	foundErr := false
+	for _, toast := range st.Toasts {
+		if toast.Kind == state.ToastError && strings.Contains(toast.Body, "branch checkout failed") {
+			foundErr = true
+			break
+		}
+	}
+	if !foundErr {
+		t.Fatalf("expected ToastError with branch checkout failed, got %+v", st.Toasts)
 	}
 }

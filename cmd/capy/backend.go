@@ -519,6 +519,8 @@ func (b *clientBackend) UploadAttachment(ctx context.Context, threadID, filename
 type hydrateSnapshot struct {
 	projects      []protocol.Project
 	hasProjects   bool
+	worktrees     []protocol.Worktree
+	hasWorktrees  bool
 	threads       []protocol.Thread
 	hasThreads    bool
 	folders       []protocol.Folder
@@ -595,6 +597,18 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		mu.Lock()
 		snap.projects = res.Projects
 		snap.hasProjects = true
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
+		res, err := cli.WorktreeList(c, protocol.WorktreeListParams{})
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.worktrees = res.Worktrees
+		snap.hasWorktrees = true
 		mu.Unlock()
 		return nil
 	})
@@ -800,6 +814,9 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	b.dispatchUI(st, func() {
 		if snap.hasProjects {
 			st.Projects = snap.projects
+		}
+		if snap.hasWorktrees {
+			st.Worktrees = snap.worktrees
 		}
 		if snap.hasThreads {
 			st.Threads = snap.threads
@@ -1145,10 +1162,18 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 	defer cancel()
 
 	switch h.Table {
-	case protocol.TableProjects, protocol.TableProjectRepos, protocol.TableProjectSetups, protocol.TableEnvVars, protocol.TableWorktrees:
+	case protocol.TableProjects, protocol.TableProjectRepos, protocol.TableProjectSetups, protocol.TableEnvVars:
 		res, err := cli.ProjectList(ctx, protocol.ProjectListParams{})
 		if err == nil && res != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.Projects = res.Projects })
+		}
+
+	case protocol.TableWorktrees:
+		if res, err := cli.WorktreeList(ctx, protocol.WorktreeListParams{}); err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.Worktrees = res.Worktrees })
+		}
+		if pres, err := cli.ProjectList(ctx, protocol.ProjectListParams{}); err == nil && pres != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.Projects = pres.Projects })
 		}
 
 	case protocol.TableThreads, protocol.TableRuns:

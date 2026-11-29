@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -393,33 +394,99 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		// Resolve worktree or scratch path if requested.
+		p.ProjectID = strings.TrimSpace(p.ProjectID)
+		p.WorktreeMode = strings.TrimSpace(p.WorktreeMode)
+		p.WorktreePath = strings.TrimSpace(p.WorktreePath)
+		p.BaseBranch = strings.TrimSpace(p.BaseBranch)
+
+		// Resolve worktree or scratch path without swallowing failures.
 		var createdWT *protocol.Worktree
-		if p.WorktreePath == "" {
+		switch {
+		case p.WorktreeMode == "existing_worktree" || (p.WorktreeMode == "worktree" && p.WorktreePath != ""):
+			wtPath, verr := validateExistingWorktreeDir(p.WorktreePath)
+			if verr != nil {
+				return nil, verr
+			}
+			p.WorktreePath = wtPath
 			if p.ProjectID != "" {
-				if proj, perr := s.store.GetProject(ctx, p.ProjectID); perr == nil && proj.RootPath != "" {
-					switch p.WorktreeMode {
-					case "worktree":
-						if wt, werr := s.worktrees.Ensure(ctx, git.EnsureWorktreeParams{
-							RepoPath:   proj.RootPath,
-							ProjectID:  proj.ID,
-							Name:       p.Title,
-							BaseBranch: firstString(p.BaseBranch, proj.DefaultBranch),
-						}); werr == nil {
-							p.WorktreePath = wt.Path
-							createdWT = &wt
-						}
-					default:
-						p.WorktreePath = proj.RootPath
-						if p.WorktreeMode == "" {
-							p.WorktreeMode = "checkout"
-						}
-					}
+				if _, perr := s.store.GetProject(ctx, p.ProjectID); perr != nil {
+					return nil, perr
 				}
-			} else if p.WorktreeMode == "scratch" {
-				if scratchDir, serr := s.worktrees.EnsureScratch(""); serr == nil {
-					p.WorktreePath = scratchDir
+			}
+			if p.BaseBranch == "" {
+				p.BaseBranch = s.detectBranch(ctx, wtPath)
+			}
+
+		case p.WorktreePath != "":
+			if p.ProjectID != "" {
+				if _, perr := s.store.GetProject(ctx, p.ProjectID); perr != nil {
+					return nil, perr
 				}
+			}
+			if p.BaseBranch == "" {
+				p.BaseBranch = s.detectBranch(ctx, p.WorktreePath)
+			}
+
+		case p.ProjectID != "":
+			proj, perr := s.store.GetProject(ctx, p.ProjectID)
+			if perr != nil {
+				return nil, perr
+			}
+			if strings.TrimSpace(proj.RootPath) == "" {
+				return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, fmt.Sprintf("project %q has no rootPath configured", proj.Name), false)
+			}
+			switch p.WorktreeMode {
+			case "worktree":
+				if s.worktrees == nil {
+					return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "worktree manager unavailable", false)
+				}
+				wt, werr := s.worktrees.Ensure(ctx, git.EnsureWorktreeParams{
+					RepoPath:   proj.RootPath,
+					ProjectID:  proj.ID,
+					Name:       p.Title,
+					BaseBranch: firstString(p.BaseBranch, proj.DefaultBranch),
+				})
+				if werr != nil {
+					return nil, protocol.NewRPCError(protocol.ErrCodeGitError, fmt.Sprintf("failed to create worktree: %v", werr), false)
+				}
+				p.WorktreePath = wt.Path
+				p.BaseBranch = wt.Branch
+				createdWT = &wt
+			case "scratch":
+				if s.worktrees == nil {
+					return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "worktree manager unavailable", false)
+				}
+				scratchDir, serr := s.worktrees.EnsureScratch("")
+				if serr != nil {
+					return nil, protocol.NewRPCError(protocol.ErrCodeFSError, fmt.Sprintf("failed to create scratch directory: %v", serr), false)
+				}
+				p.WorktreePath = scratchDir
+			default:
+				p.WorktreePath = proj.RootPath
+				if p.WorktreeMode == "" {
+					p.WorktreeMode = "checkout"
+				}
+				if p.BaseBranch == "" {
+					p.BaseBranch = firstString(s.detectBranch(ctx, proj.RootPath), proj.DefaultBranch)
+				}
+			}
+
+		default:
+			if p.WorktreeMode == "worktree" {
+				return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "projectId or worktreePath is required for worktree mode", false)
+			}
+			if p.WorktreeMode == "" {
+				p.WorktreeMode = "scratch"
+			}
+			if p.WorktreeMode == "scratch" {
+				if s.worktrees == nil {
+					return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "worktree manager unavailable", false)
+				}
+				scratchDir, serr := s.worktrees.EnsureScratch("")
+				if serr != nil {
+					return nil, protocol.NewRPCError(protocol.ErrCodeFSError, fmt.Sprintf("failed to create scratch directory: %v", serr), false)
+				}
+				p.WorktreePath = scratchDir
 			}
 		}
 
@@ -429,9 +496,18 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		if createdWT != nil {
 			createdWT.ThreadID = th.ID
-			_, _ = s.store.UpsertWorktree(ctx, *createdWT)
-			_ = s.store.UpdateThreadWorktree(ctx, th.ID, createdWT.Path, "worktree", createdWT.Branch)
-			th.Branch = createdWT.Branch
+			savedWT, werr := s.store.UpsertWorktree(ctx, *createdWT)
+			if werr != nil {
+				return nil, werr
+			}
+			_ = s.store.UpdateThreadWorktree(ctx, th.ID, savedWT.Path, "worktree", savedWT.Branch)
+			th.WorktreePath = savedWT.Path
+			th.WorktreeMode = "worktree"
+			th.Branch = savedWT.Branch
+			s.engine.EmitHint(ctx, protocol.TableWorktrees, protocol.HintInsert, savedWT.ID, protocol.HintScopes{
+				ProjectID: savedWT.ProjectID,
+				ThreadID:  th.ID,
+			})
 		}
 		if p.CaptainID != "" && th.Kind != protocol.ThreadKindCaptain {
 			_ = s.store.AddCaptainCrew(ctx, p.CaptainID, th.ID)
@@ -464,9 +540,165 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
+
+		workspaceChangeRequested := p.ProjectID != nil || p.WorktreeMode != nil || p.WorktreePath != nil || p.Branch != nil || p.BaseBranch != nil
+		var (
+			existing  protocol.Thread
+			createdWT *protocol.Worktree
+		)
+		if workspaceChangeRequested {
+			existing, err = s.store.GetThread(ctx, p.ID)
+			if err != nil {
+				return nil, err
+			}
+
+			targetProjectID := existing.ProjectID
+			projectChanged := false
+			if p.ProjectID != nil {
+				targetProjectID = strings.TrimSpace(*p.ProjectID)
+				p.ProjectID = &targetProjectID
+				projectChanged = targetProjectID != existing.ProjectID
+			}
+
+			targetMode := existing.WorktreeMode
+			modeChanged := false
+			if p.WorktreeMode != nil {
+				targetMode = strings.TrimSpace(*p.WorktreeMode)
+				p.WorktreeMode = &targetMode
+				modeChanged = targetMode != existing.WorktreeMode
+			}
+
+			explicitPath := ""
+			hasExplicitPath := false
+			if p.WorktreePath != nil {
+				explicitPath = strings.TrimSpace(*p.WorktreePath)
+				hasExplicitPath = explicitPath != ""
+			}
+
+			baseBranch := ""
+			if p.BaseBranch != nil {
+				baseBranch = strings.TrimSpace(*p.BaseBranch)
+			}
+
+			explicitBranch := ""
+			if p.Branch != nil {
+				explicitBranch = strings.TrimSpace(*p.Branch)
+			}
+
+			titleForWT := existing.Title
+			if p.Title != nil && strings.TrimSpace(*p.Title) != "" {
+				titleForWT = strings.TrimSpace(*p.Title)
+			}
+
+			switch {
+			case hasExplicitPath || targetMode == "existing_worktree":
+				wtPath, verr := validateExistingWorktreeDir(explicitPath)
+				if verr != nil {
+					return nil, verr
+				}
+				if targetProjectID != "" {
+					if _, perr := s.store.GetProject(ctx, targetProjectID); perr != nil {
+						return nil, perr
+					}
+				}
+				p.WorktreePath = &wtPath
+				if p.WorktreeMode == nil && (existing.WorktreeMode == "" || existing.WorktreeMode == "scratch") {
+					mode := "existing_worktree"
+					p.WorktreeMode = &mode
+				}
+				if explicitBranch == "" {
+					br := firstString(s.detectBranch(ctx, wtPath), baseBranch)
+					p.Branch = &br
+				}
+
+			case (p.ProjectID != nil && targetProjectID == "") || (targetMode == "scratch" && (modeChanged || projectChanged || existing.WorktreePath == "")):
+				if s.worktrees == nil {
+					return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "worktree manager unavailable", false)
+				}
+				scratchDir := existing.WorktreePath
+				if existing.WorktreeMode != "scratch" || strings.TrimSpace(scratchDir) == "" || projectChanged {
+					var serr error
+					scratchDir, serr = s.worktrees.EnsureScratch(existing.ID)
+					if serr != nil {
+						return nil, protocol.NewRPCError(protocol.ErrCodeFSError, fmt.Sprintf("failed to create scratch directory: %v", serr), false)
+					}
+				}
+				mode := "scratch"
+				p.WorktreeMode = &mode
+				p.WorktreePath = &scratchDir
+				if p.Branch == nil {
+					empty := ""
+					p.Branch = &empty
+				}
+
+			case targetProjectID != "" && (projectChanged || modeChanged || p.BaseBranch != nil || (targetMode == "worktree" && existing.WorktreePath == "")):
+				proj, perr := s.store.GetProject(ctx, targetProjectID)
+				if perr != nil {
+					return nil, perr
+				}
+				if strings.TrimSpace(proj.RootPath) == "" {
+					return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, fmt.Sprintf("project %q has no rootPath configured", proj.Name), false)
+				}
+				if targetMode == "" || (projectChanged && p.WorktreeMode == nil && targetMode == "scratch") {
+					targetMode = "checkout"
+					p.WorktreeMode = &targetMode
+				}
+				switch targetMode {
+				case "worktree":
+					if s.worktrees == nil {
+						return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "worktree manager unavailable", false)
+					}
+					wt, werr := s.worktrees.Ensure(ctx, git.EnsureWorktreeParams{
+						RepoPath:   proj.RootPath,
+						ProjectID:  proj.ID,
+						ThreadID:   existing.ID,
+						Name:       titleForWT,
+						Branch:     explicitBranch,
+						BaseBranch: firstString(baseBranch, proj.DefaultBranch),
+					})
+					if werr != nil {
+						return nil, protocol.NewRPCError(protocol.ErrCodeGitError, fmt.Sprintf("failed to create worktree: %v", werr), false)
+					}
+					wtPath := wt.Path
+					wtBranch := wt.Branch
+					wtMode := "worktree"
+					p.WorktreePath = &wtPath
+					p.WorktreeMode = &wtMode
+					p.Branch = &wtBranch
+					createdWT = &wt
+				default:
+					wtPath := proj.RootPath
+					p.WorktreePath = &wtPath
+					if p.Branch == nil {
+						br := firstString(s.detectBranch(ctx, proj.RootPath), proj.DefaultBranch)
+						p.Branch = &br
+					}
+				}
+
+			case targetProjectID == "" && targetMode == "worktree":
+				return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "projectId or worktreePath is required for worktree mode", false)
+			}
+		}
+
 		th, err := s.store.UpdateThread(ctx, p)
 		if err != nil {
 			return nil, err
+		}
+		if createdWT != nil {
+			createdWT.ThreadID = th.ID
+			savedWT, werr := s.store.UpsertWorktree(ctx, *createdWT)
+			if werr != nil {
+				return nil, werr
+			}
+			s.engine.EmitHint(ctx, protocol.TableWorktrees, protocol.HintInsert, savedWT.ID, protocol.HintScopes{
+				ProjectID: savedWT.ProjectID,
+				ThreadID:  th.ID,
+			})
+		}
+		if workspaceChangeRequested && existing.WorktreePath != th.WorktreePath {
+			if existing.ActiveRunID == "" && existing.Status != protocol.ThreadStatusWorking && existing.Status != protocol.ThreadStatusWaiting {
+				_ = s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: th.ID, Teardown: true})
+			}
 		}
 		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, th.ID, protocol.HintScopes{
 			ProjectID: th.ProjectID,
@@ -1040,6 +1272,31 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		return protocol.OKResult{OK: true}, nil
 	}
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+func (s *Server) detectBranch(ctx context.Context, dir string) string {
+	if s.git == nil || strings.TrimSpace(dir) == "" {
+		return ""
+	}
+	if st, err := s.git.Status(ctx, dir); err == nil && strings.TrimSpace(st.Branch) != "" {
+		return strings.TrimSpace(st.Branch)
+	}
+	if br, err := s.git.Branches(ctx, dir); err == nil && strings.TrimSpace(br.Current) != "" {
+		return strings.TrimSpace(br.Current)
+	}
+	return ""
+}
+
+func validateExistingWorktreeDir(wtPath string) (string, error) {
+	wtPath = strings.TrimSpace(wtPath)
+	if wtPath == "" {
+		return "", protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "worktreePath is required", false)
+	}
+	info, err := os.Stat(wtPath)
+	if err != nil || !info.IsDir() {
+		return "", protocol.NewRPCError(protocol.ErrCodeInvalidRequest, fmt.Sprintf("worktree path does not exist or is not a directory: %s", wtPath), false)
+	}
+	return filepath.Clean(wtPath), nil
 }
 
 func firstString(vals ...string) string {

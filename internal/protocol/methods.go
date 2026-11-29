@@ -472,7 +472,7 @@ type ThreadCreateParams struct {
 	ModelID        string          `json:"modelId,omitempty"`
 	Effort         ReasoningEffort `json:"effort,omitempty"`
 	PermissionMode PermissionMode  `json:"permissionMode,omitempty"`
-	WorktreeMode   string          `json:"worktreeMode,omitempty"` // "worktree" | "checkout" | "scratch"
+	WorktreeMode   string          `json:"worktreeMode,omitempty"` // "worktree" | "checkout" | "existing_worktree" | "scratch"
 	WorktreePath   string          `json:"worktreePath,omitempty"`
 	BaseBranch     string          `json:"baseBranch,omitempty"`
 	InitialPrompt  string          `json:"initialPrompt,omitempty"`
@@ -485,6 +485,11 @@ type ThreadUpdateParams struct {
 	Title          *string          `json:"title,omitempty"`
 	TitleCustom    *bool            `json:"titleCustom,omitempty"`
 	FolderID       *string          `json:"folderId,omitempty"`
+	ProjectID      *string          `json:"projectId,omitempty"`
+	WorktreePath   *string          `json:"worktreePath,omitempty"`
+	WorktreeMode   *string          `json:"worktreeMode,omitempty"`
+	Branch         *string          `json:"branch,omitempty"`
+	BaseBranch     *string          `json:"baseBranch,omitempty"`
 	ProviderID     *string          `json:"providerId,omitempty"`
 	ModelID        *string          `json:"modelId,omitempty"`
 	Effort         *ReasoningEffort `json:"effort,omitempty"`
