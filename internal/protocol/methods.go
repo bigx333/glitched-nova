@@ -1,0 +1,1365 @@
+package protocol
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// RPC method constants organized by domain namespace.
+const (
+	// daemon.*
+	MethodDaemonInfo     = "daemon.info"
+	MethodDaemonHealth   = "daemon.health"
+	MethodDaemonShutdown = "daemon.shutdown"
+
+	// project.*
+	MethodProjectList         = "project.list"
+	MethodProjectGet          = "project.get"
+	MethodProjectCreate       = "project.create"
+	MethodProjectUpdate       = "project.update"
+	MethodProjectDelete       = "project.delete"
+	MethodProjectRestore      = "project.restore"
+	MethodProjectFindCheckout = "project.findCheckouts"
+	MethodProjectClone        = "project.clone"
+	MethodProjectSetupGet     = "project.setupGet"
+	MethodProjectSetupUpdate  = "project.setupUpdate"
+	MethodProjectSetupRun     = "project.setupRun"
+	MethodProjectEnvList      = "project.envList"
+	MethodProjectEnvSet       = "project.envSet"
+	MethodProjectEnvDelete    = "project.envDelete"
+
+	// worktree.*
+	MethodWorktreeList    = "worktree.list"
+	MethodWorktreeEnsure  = "worktree.ensure"
+	MethodWorktreeArchive = "worktree.archive"
+	MethodWorktreeRestore = "worktree.restore"
+	MethodWorktreeDelete  = "worktree.delete"
+
+	// thread.*
+	MethodThreadList            = "thread.list"
+	MethodThreadGet             = "thread.get"
+	MethodThreadCreate          = "thread.create"
+	MethodThreadUpdate          = "thread.update"
+	MethodThreadDelete          = "thread.delete"
+	MethodThreadArchive         = "thread.archive"
+	MethodThreadPin             = "thread.pin"
+	MethodThreadSettle          = "thread.settle"
+	MethodThreadMarkRead        = "thread.markRead"
+	MethodThreadFork            = "thread.fork"
+	MethodThreadCreateSide      = "thread.createSide"
+	MethodThreadChildren        = "thread.children"
+	MethodThreadStop            = "thread.stop"
+	MethodThreadCompact         = "thread.compact"
+	MethodThreadRegenerateTitle = "thread.regenerateTitle"
+	MethodThreadRollback        = "thread.rollback"
+	MethodThreadReadToolOutput  = "thread.readToolOutput"
+	MethodThreadContextPreview  = "thread.contextPreview"
+
+	// message.*
+	MethodMessageList        = "message.list"
+	MethodMessageSend        = "message.send"
+	MethodMessageSteer       = "message.steer"
+	MethodMessageEdit        = "message.edit"
+	MethodMessageRetry       = "message.retry"
+	MethodMessageSwitchVer   = "message.switchVersion"
+	MethodMessageQueueList   = "message.queueList"
+	MethodMessageQueueCancel = "message.queueCancel"
+	MethodMessageQueueNow    = "message.queueSendNow"
+
+	// request.* (interactive takeovers: clarify, permission, env_request)
+	MethodRequestList    = "request.list"
+	MethodRequestResolve = "request.resolve"
+	MethodRequestDismiss = "request.dismiss"
+
+	// folder.*
+	MethodFolderList       = "folder.list"
+	MethodFolderCreate     = "folder.create"
+	MethodFolderUpdate     = "folder.update"
+	MethodFolderDelete     = "folder.delete"
+	MethodFolderReorder    = "folder.reorder"
+	MethodFolderAssign     = "folder.assignThread"
+	MethodFolderUnassign   = "folder.unassignThread"
+
+	// tag.*
+	MethodTagList     = "tag.list"
+	MethodTagCreate   = "tag.create"
+	MethodTagUpdate   = "tag.update"
+	MethodTagDelete   = "tag.delete"
+	MethodTagAssign   = "tag.assign"
+	MethodTagUnassign = "tag.unassign"
+
+	// captain.*
+	MethodCaptainList          = "captain.list"
+	MethodCaptainCreate        = "captain.create"
+	MethodCaptainUpdate        = "captain.update"
+	MethodCaptainPromoteThread = "captain.promoteThread"
+	MethodCaptainDemote        = "captain.demote"
+	MethodCaptainCrewList      = "captain.crewList"
+	MethodCaptainCrewAdd       = "captain.crewAdd"
+	MethodCaptainCrewRemove    = "captain.crewRemove"
+	MethodCaptainCrewMove      = "captain.crewMove"
+
+	// provider.*
+	MethodProviderList          = "provider.list"
+	MethodProviderProbe         = "provider.probe"
+	MethodProviderModels        = "provider.models"
+	MethodProviderSetModelFlags = "provider.setModelFlags"
+	MethodProviderPrewarm       = "provider.prewarm"
+
+	// import.*
+	MethodImportScan = "import.scan"
+	MethodImportRun  = "import.run"
+
+	// terminal.*
+	MethodTerminalList   = "terminal.list"
+	MethodTerminalCreate = "terminal.create"
+	MethodTerminalAttach = "terminal.attach" // streaming
+	MethodTerminalWrite  = "terminal.write"
+	MethodTerminalResize = "terminal.resize"
+	MethodTerminalClose  = "terminal.close"
+
+	// git.*
+	MethodGitStatus      = "git.status"
+	MethodGitBranches    = "git.branches"
+	MethodGitCheckout    = "git.checkout"
+	MethodGitDiff        = "git.diff"
+	MethodGitTurns       = "git.turns"
+	MethodGitCheckpoints = "git.checkpoints"
+	MethodGitCommit      = "git.commit"
+	MethodGitPush        = "git.push"
+	MethodGitLog         = "git.log"
+
+	// fs.*
+	MethodFSList   = "fs.list"
+	MethodFSRead   = "fs.read"
+	MethodFSWrite  = "fs.write"
+	MethodFSDelete = "fs.delete"
+	MethodFSMkdir  = "fs.mkdir"
+	MethodFSRename = "fs.rename"
+	MethodFSStat   = "fs.stat"
+
+	// search.*
+	MethodSearchFiles   = "search.files"
+	MethodSearchContent = "search.content"
+	MethodSearchGlobal  = "search.global" // Cmd+K unified search
+
+	// ports.*
+	MethodPortsList  = "ports.list"
+	MethodPortsProbe = "ports.probe"
+
+	// pr.*
+	MethodPRList       = "pr.list"
+	MethodPRGet        = "pr.get"
+	MethodPRDiff       = "pr.diff"
+	MethodPRChecks     = "pr.checks"
+	MethodPRComments   = "pr.comments"
+	MethodPRCreate     = "pr.create"
+	MethodPRComment    = "pr.comment"
+	MethodPRReview     = "pr.review"
+	MethodPRMerge      = "pr.merge"
+	MethodPRAction     = "pr.action" // close | reopen | ready | draft | refresh
+	MethodPRMarkViewed = "pr.markViewed"
+
+	// issue.*
+	MethodIssueList           = "issue.list"
+	MethodIssueGet            = "issue.get"
+	MethodIssueCreate         = "issue.create"
+	MethodIssueUpdate         = "issue.update"
+	MethodIssueDelete         = "issue.delete"
+	MethodIssueMove           = "issue.move"
+	MethodIssueComments       = "issue.comments"
+	MethodIssueAddComment     = "issue.addComment"
+	MethodIssueRelationAdd    = "issue.relationAdd"
+	MethodIssueRelationDelete = "issue.relationDelete"
+	MethodIssueStateList      = "issue.stateList"
+	MethodIssueStateUpsert    = "issue.stateUpsert"
+	MethodIssueStateDelete    = "issue.stateDelete"
+	MethodIssueStateReorder   = "issue.stateReorder"
+	MethodIssueLabelList      = "issue.labelList"
+	MethodIssueLabelUpsert    = "issue.labelUpsert"
+	MethodIssueLabelDelete    = "issue.labelDelete"
+
+	// automation.*
+	MethodAutomationList      = "automation.list"
+	MethodAutomationGet       = "automation.get"
+	MethodAutomationCreate    = "automation.create"
+	MethodAutomationUpdate    = "automation.update"
+	MethodAutomationDelete    = "automation.delete"
+	MethodAutomationToggle    = "automation.toggle"
+	MethodAutomationTrigger   = "automation.trigger"
+	MethodAutomationRuns      = "automation.runs"
+	MethodAutomationCancelRun = "automation.cancelRun"
+
+	// drive.*
+	MethodDriveVolumeList    = "drive.volumeList"
+	MethodDriveVolumeCreate  = "drive.volumeCreate"
+	MethodDriveTree          = "drive.tree"
+	MethodDriveRead          = "drive.read"
+	MethodDriveWrite         = "drive.write"
+	MethodDriveDelete        = "drive.delete"
+	MethodDriveVersions      = "drive.versions"
+	MethodDriveRestore       = "drive.restore"
+
+	// memory.*
+	MethodMemoryList    = "memory.list"
+	MethodMemoryGet     = "memory.get"
+	MethodMemorySave    = "memory.save"
+	MethodMemoryForget  = "memory.forget"
+	MethodMemoryRestore = "memory.restore"
+
+	// skill.*
+	MethodSkillList    = "skill.list"
+	MethodSkillGet     = "skill.get"
+	MethodSkillSave    = "skill.save"
+	MethodSkillDelete  = "skill.delete"
+	MethodSkillToggle  = "skill.toggle"
+	MethodSkillInstall = "skill.install"
+
+	// mcp.*
+	MethodMCPList    = "mcp.list"
+	MethodMCPGet     = "mcp.get"
+	MethodMCPUpsert  = "mcp.upsert"
+	MethodMCPDelete  = "mcp.delete"
+	MethodMCPToggle  = "mcp.toggle"
+	MethodMCPProbe   = "mcp.probe"
+	MethodMCPTools   = "mcp.tools"
+	MethodMCPCall    = "mcp.call"
+
+	// settings.*
+	MethodSettingsGet           = "settings.get"
+	MethodSettingsUpdate        = "settings.update"
+	MethodSettingsThemeList     = "settings.themeList"
+	MethodSettingsThemeUpsert   = "settings.themeUpsert"
+	MethodSettingsThemeDelete   = "settings.themeDelete"
+	MethodSettingsNotifList     = "settings.notificationList"
+	MethodSettingsNotifMarkRead = "settings.notificationMarkRead"
+
+	// usage.*
+	MethodUsageSummary = "usage.summary"
+	MethodUsageThread  = "usage.thread"
+
+	// subscribe.* (streaming endpoints)
+	MethodSubscribeEvents        = "subscribe.events"
+	MethodSubscribeThread        = "subscribe.thread"
+	MethodSubscribeCommandOutput = "subscribe.commandOutput"
+	MethodSubscribeGit           = "subscribe.git"
+	MethodSubscribeFS            = "subscribe.fs"
+)
+
+// agentAllowedMethods defines the strict RPC allowlist callable with ipc-token-agent
+// (injected MCP servers). All other methods require ScopeFull.
+var agentAllowedMethods = map[string]bool{
+	MethodDaemonHealth:      true,
+	MethodThreadGet:         true,
+	MethodThreadChildren:    true,
+	MethodMemoryList:        true,
+	MethodMemoryGet:         true,
+	MethodMemorySave:        true,
+	MethodDriveTree:         true,
+	MethodDriveRead:         true,
+	MethodDriveWrite:        true,
+	MethodIssueList:         true,
+	MethodIssueGet:          true,
+	MethodIssueCreate:       true,
+	MethodIssueUpdate:       true,
+	MethodIssueAddComment:   true,
+	MethodSearchFiles:       true,
+	MethodSearchContent:     true,
+	MethodGitStatus:         true,
+	MethodGitDiff:           true,
+	MethodPortsList:         true,
+	MethodSkillList:         true,
+}
+
+// RequiredScope returns the minimum Scope required to invoke method.
+func RequiredScope(method string) Scope {
+	if agentAllowedMethods[method] {
+		return ScopeAgent
+	}
+	return ScopeFull
+}
+
+// --- Common helper structs ---
+
+// OKResult is returned by mutation methods that have no richer payload.
+type OKResult struct {
+	OK bool `json:"ok"`
+}
+
+// IDParams addresses a single resource by ID.
+type IDParams struct {
+	ID string `json:"id"`
+}
+
+// --- daemon.* ---
+
+type DaemonShutdownParams struct {
+	Force bool `json:"force,omitempty"`
+}
+
+// --- project.* ---
+
+type ProjectListParams struct {
+	IncludeArchived bool `json:"includeArchived,omitempty"`
+}
+
+type ProjectListResult struct {
+	Projects []Project `json:"projects"`
+}
+
+type ProjectCreateParams struct {
+	Name          string `json:"name"`
+	Code          string `json:"code,omitempty"`
+	Description   string `json:"description,omitempty"`
+	RootPath      string `json:"rootPath"`
+	DefaultBranch string `json:"defaultBranch,omitempty"`
+	Icon          string `json:"icon,omitempty"`
+	Color         string `json:"color,omitempty"`
+}
+
+type ProjectUpdateParams struct {
+	ID            string  `json:"id"`
+	Name          *string `json:"name,omitempty"`
+	Code          *string `json:"code,omitempty"`
+	Description   *string `json:"description,omitempty"`
+	DefaultBranch *string `json:"defaultBranch,omitempty"`
+	Icon          *string `json:"icon,omitempty"`
+	Color         *string `json:"color,omitempty"`
+	LogoPath      *string `json:"logoPath,omitempty"`
+}
+
+type ProjectFindCheckoutsParams struct {
+	SearchRoots []string `json:"searchRoots,omitempty"`
+	RepoFilter  string   `json:"repoFilter,omitempty"`
+	MaxDepth    int      `json:"maxDepth,omitempty"`
+}
+
+type ProjectFindCheckoutsResult struct {
+	Checkouts []CheckoutInfo `json:"checkouts"`
+}
+
+type ProjectCloneParams struct {
+	RemoteURL string `json:"remoteUrl"`
+	TargetDir string `json:"targetDir,omitempty"`
+	Branch    string `json:"branch,omitempty"`
+}
+
+type ProjectCloneResult struct {
+	Path    string       `json:"path"`
+	Checkout CheckoutInfo `json:"checkout"`
+}
+
+type ProjectSetupUpdateParams struct {
+	ProjectID     string             `json:"projectId"`
+	Hooks         []ProjectSetupHook `json:"hooks,omitempty"`
+	InstallScript string             `json:"installScript,omitempty"`
+	RunScript     string             `json:"runScript,omitempty"`
+}
+
+type ProjectSetupRunParams struct {
+	ProjectID    string `json:"projectId"`
+	WorktreePath string `json:"worktreePath,omitempty"`
+}
+
+type ProjectEnvListParams struct {
+	Scope   EnvVarScope `json:"scope"`
+	ScopeID string      `json:"scopeId,omitempty"`
+	Reveal  bool        `json:"reveal,omitempty"`
+}
+
+type ProjectEnvListResult struct {
+	Vars []EnvVar `json:"vars"`
+}
+
+type ProjectEnvSetParams struct {
+	Scope   EnvVarScope `json:"scope"`
+	ScopeID string      `json:"scopeId,omitempty"`
+	Key     string      `json:"key"`
+	Value   string      `json:"value"`
+	Secret  bool        `json:"secret,omitempty"`
+}
+
+type ProjectEnvDeleteParams struct {
+	Scope   EnvVarScope `json:"scope"`
+	ScopeID string      `json:"scopeId,omitempty"`
+	Key     string      `json:"key"`
+}
+
+// --- worktree.* ---
+
+type WorktreeListParams struct {
+	ProjectID       string `json:"projectId,omitempty"`
+	IncludeArchived bool   `json:"includeArchived,omitempty"`
+}
+
+type WorktreeListResult struct {
+	Worktrees []Worktree `json:"worktrees"`
+}
+
+type WorktreeEnsureParams struct {
+	ProjectID  string `json:"projectId"`
+	ThreadID   string `json:"threadId,omitempty"`
+	Name       string `json:"name,omitempty"`
+	BaseBranch string `json:"baseBranch,omitempty"`
+	Branch     string `json:"branch,omitempty"`
+}
+
+type WorktreeDeleteParams struct {
+	ID           string `json:"id"`
+	Force        bool   `json:"force,omitempty"`
+	DeleteBranch bool   `json:"deleteBranch,omitempty"`
+}
+
+// --- thread.* ---
+
+type ThreadListParams struct {
+	ProjectID       string       `json:"projectId,omitempty"`
+	FolderID        string       `json:"folderId,omitempty"`
+	TagID           string       `json:"tagId,omitempty"`
+	CaptainID       string       `json:"captainId,omitempty"`
+	Kind            ThreadKind   `json:"kind,omitempty"`
+	Status          ThreadStatus `json:"status,omitempty"`
+	Query           string       `json:"query,omitempty"`
+	IncludeArchived bool         `json:"includeArchived,omitempty"`
+	IncludeSubagent bool         `json:"includeSubagents,omitempty"`
+	Limit           int          `json:"limit,omitempty"`
+	Offset          int          `json:"offset,omitempty"`
+}
+
+type ThreadListResult struct {
+	Threads []Thread `json:"threads"`
+	Total   int      `json:"total"`
+}
+
+type ThreadCreateParams struct {
+	Kind           ThreadKind      `json:"kind,omitempty"`
+	ProjectID      string          `json:"projectId,omitempty"`
+	ParentThreadID string          `json:"parentThreadId,omitempty"`
+	CaptainID      string          `json:"captainId,omitempty"`
+	FolderID       string          `json:"folderId,omitempty"`
+	Tags           []string        `json:"tags,omitempty"`
+	Title          string          `json:"title,omitempty"`
+	ProviderID     string          `json:"providerId,omitempty"`
+	ModelID        string          `json:"modelId,omitempty"`
+	Effort         ReasoningEffort `json:"effort,omitempty"`
+	PermissionMode PermissionMode  `json:"permissionMode,omitempty"`
+	WorktreeMode   string          `json:"worktreeMode,omitempty"` // "worktree" | "checkout" | "scratch"
+	WorktreePath   string          `json:"worktreePath,omitempty"`
+	BaseBranch     string          `json:"baseBranch,omitempty"`
+	InitialPrompt  string          `json:"initialPrompt,omitempty"`
+	AttachmentIDs  []string        `json:"attachmentIds,omitempty"`
+	CaptainMeta    *CaptainMeta    `json:"captainMeta,omitempty"`
+}
+
+type ThreadUpdateParams struct {
+	ID             string           `json:"id"`
+	Title          *string          `json:"title,omitempty"`
+	TitleCustom    *bool            `json:"titleCustom,omitempty"`
+	FolderID       *string          `json:"folderId,omitempty"`
+	ProviderID     *string          `json:"providerId,omitempty"`
+	ModelID        *string          `json:"modelId,omitempty"`
+	Effort         *ReasoningEffort `json:"effort,omitempty"`
+	PermissionMode *PermissionMode  `json:"permissionMode,omitempty"`
+	CompactAt      *int64           `json:"compactAt,omitempty"`
+	PaneLayoutJSON json.RawMessage  `json:"paneLayoutJson,omitempty"`
+}
+
+type ThreadToggleParams struct {
+	ID    string `json:"id"`
+	Value bool   `json:"value"`
+}
+
+type ThreadMarkReadParams struct {
+	ID     string `json:"id"`
+	Unread bool   `json:"unread,omitempty"`
+}
+
+type ThreadForkParams struct {
+	ThreadID      string `json:"threadId"`
+	FromMessageID string `json:"fromMessageId,omitempty"`
+	Title         string `json:"title,omitempty"`
+	NewWorktree   bool   `json:"newWorktree,omitempty"`
+}
+
+type ThreadCreateSideParams struct {
+	ParentThreadID string `json:"parentThreadId"`
+	Title          string `json:"title,omitempty"`
+	InitialPrompt  string `json:"initialPrompt,omitempty"`
+}
+
+type ThreadChildrenResult struct {
+	Children []Thread `json:"children"`
+}
+
+type ThreadStopParams struct {
+	ThreadID string `json:"threadId"`
+	Teardown bool   `json:"teardown,omitempty"` // false = TurnControl.StopTurn, true = full runtime kill
+}
+
+type ThreadCompactParams struct {
+	ThreadID     string `json:"threadId"`
+	Instructions string `json:"instructions,omitempty"`
+}
+
+type ThreadRollbackParams struct {
+	ThreadID     string `json:"threadId"`
+	CheckpointID string `json:"checkpointId"`
+}
+
+type ThreadReadToolOutputParams struct {
+	ThreadID string `json:"threadId"`
+	ItemID   string `json:"itemId"`
+	Offset   int64  `json:"offset,omitempty"`
+	Limit    int64  `json:"limit,omitempty"`
+}
+
+type ThreadReadToolOutputResult struct {
+	Content    string `json:"content"`
+	NextOffset int64  `json:"nextOffset"`
+	EOF        bool   `json:"eof"`
+}
+
+type ThreadContextPreviewResult struct {
+	SystemPrompt string   `json:"systemPrompt"`
+	Files        []string `json:"files,omitempty"`
+	Skills       []string `json:"skills,omitempty"`
+	MemoryCount  int      `json:"memoryCount"`
+}
+
+// --- message.* ---
+
+type MessageListParams struct {
+	ThreadID string `json:"threadId"`
+	BeforeID string `json:"beforeId,omitempty"`
+	Limit    int    `json:"limit,omitempty"`
+}
+
+type MessageListResult struct {
+	Messages  []Message        `json:"messages"`
+	TurnItems []TurnItem       `json:"turnItems,omitempty"`
+	Requests  []RuntimeRequest `json:"requests,omitempty"`
+	Queue     []QueuedMessage  `json:"queue,omitempty"`
+	HasMore   bool             `json:"hasMore"`
+	HighSeq   int64            `json:"highSeq"`
+}
+
+type MessageSendParams struct {
+	ThreadID       string          `json:"threadId"`
+	Text           string          `json:"text"`
+	AttachmentIDs  []string        `json:"attachmentIds,omitempty"`
+	Delivery       string          `json:"delivery,omitempty"` // "auto" | "queue" | "steer" | "interrupt"
+	ProviderID     string          `json:"providerId,omitempty"`
+	ModelID        string          `json:"modelId,omitempty"`
+	Effort         ReasoningEffort `json:"effort,omitempty"`
+	PermissionMode PermissionMode  `json:"permissionMode,omitempty"`
+}
+
+type MessageSendResult struct {
+	Message *Message       `json:"message,omitempty"`
+	Queued  *QueuedMessage `json:"queued,omitempty"`
+	Run     *Run           `json:"run,omitempty"`
+}
+
+type MessageEditParams struct {
+	ThreadID  string `json:"threadId"`
+	MessageID string `json:"messageId"`
+	Text      string `json:"text"`
+}
+
+type MessageRetryParams struct {
+	ThreadID  string `json:"threadId"`
+	MessageID string `json:"messageId"`
+	ModelID   string `json:"modelId,omitempty"`
+}
+
+type MessageSwitchVersionParams struct {
+	ThreadID  string `json:"threadId"`
+	MessageID string `json:"messageId"`
+	Version   int    `json:"version"`
+}
+
+type MessageQueueListResult struct {
+	Items []QueuedMessage `json:"items"`
+}
+
+type MessageQueueItemParams struct {
+	ThreadID string `json:"threadId"`
+	ItemID   string `json:"itemId"`
+}
+
+// --- request.* ---
+
+type RequestListParams struct {
+	ThreadID string               `json:"threadId,omitempty"`
+	Status   RuntimeRequestStatus `json:"status,omitempty"`
+}
+
+type RequestListResult struct {
+	Requests []RuntimeRequest `json:"requests"`
+}
+
+type RequestResolveParams struct {
+	ID         string                   `json:"id"`
+	Resolution RuntimeRequestResolution `json:"resolution"`
+}
+
+// --- folder.* ---
+
+type FolderListResult struct {
+	Folders []Folder `json:"folders"`
+}
+
+type FolderCreateParams struct {
+	Name  string `json:"name"`
+	Icon  string `json:"icon,omitempty"`
+	Color string `json:"color,omitempty"`
+}
+
+type FolderUpdateParams struct {
+	ID        string  `json:"id"`
+	Name      *string `json:"name,omitempty"`
+	Icon      *string `json:"icon,omitempty"`
+	Color     *string `json:"color,omitempty"`
+	Collapsed *bool   `json:"collapsed,omitempty"`
+}
+
+type FolderReorderParams struct {
+	FolderIDs []string `json:"folderIds"`
+}
+
+type FolderThreadParams struct {
+	FolderID string `json:"folderId"`
+	ThreadID string `json:"threadId"`
+	Position int    `json:"position,omitempty"`
+}
+
+// --- tag.* ---
+
+type TagListResult struct {
+	Tags []Tag `json:"tags"`
+}
+
+type TagCreateParams struct {
+	Name  string `json:"name"`
+	Color string `json:"color,omitempty"`
+}
+
+type TagUpdateParams struct {
+	ID    string  `json:"id"`
+	Name  *string `json:"name,omitempty"`
+	Color *string `json:"color,omitempty"`
+}
+
+type TagThreadParams struct {
+	TagID    string `json:"tagId"`
+	ThreadID string `json:"threadId"`
+}
+
+// --- captain.* ---
+
+type CaptainListResult struct {
+	Captains []Thread `json:"captains"`
+}
+
+type CaptainCreateParams struct {
+	Title      string      `json:"title"`
+	ProjectID  string      `json:"projectId,omitempty"`
+	ProviderID string      `json:"providerId,omitempty"`
+	ModelID    string      `json:"modelId,omitempty"`
+	Meta       CaptainMeta `json:"meta"`
+}
+
+type CaptainUpdateParams struct {
+	ID    string      `json:"id"`
+	Title *string     `json:"title,omitempty"`
+	Meta  CaptainMeta `json:"meta"`
+}
+
+type CaptainPromoteThreadParams struct {
+	ThreadID string      `json:"threadId"`
+	Meta     CaptainMeta `json:"meta"`
+}
+
+type CaptainCrewParams struct {
+	CaptainID string `json:"captainId"`
+	ThreadID  string `json:"threadId"`
+}
+
+type CaptainCrewMoveParams struct {
+	FromCaptainID string `json:"fromCaptainId"`
+	ToCaptainID   string `json:"toCaptainId"`
+	ThreadID      string `json:"threadId"`
+}
+
+// --- provider.* ---
+
+type ProviderListResult struct {
+	Providers []ProviderInfo `json:"providers"`
+}
+
+type ProviderProbeParams struct {
+	ProviderID string `json:"providerId,omitempty"` // empty probes all registered providers
+}
+
+type ProviderModelsParams struct {
+	ProviderID string `json:"providerId,omitempty"`
+}
+
+type ProviderModelsResult struct {
+	Models []ModelInfo `json:"models"`
+}
+
+type ProviderSetModelFlagsParams struct {
+	ProviderID string `json:"providerId"`
+	ModelID    string `json:"modelId"`
+	Enabled    *bool  `json:"enabled,omitempty"`
+	Favorite   *bool  `json:"favorite,omitempty"`
+}
+
+type ProviderPrewarmParams struct {
+	ProviderID string `json:"providerId"`
+	Cwd        string `json:"cwd,omitempty"`
+}
+
+// --- import.* ---
+
+type ImportScanParams struct {
+	Sources []string `json:"sources,omitempty"` // ["claude", "codex"]; empty scans all
+}
+
+type ImportScanResult struct {
+	Candidates []ImportCandidate `json:"candidates"`
+}
+
+type ImportRunParams struct {
+	CandidateIDs []string `json:"candidateIds"`
+	ProjectID    string   `json:"projectId,omitempty"`
+}
+
+// --- terminal.* ---
+
+type TerminalListParams struct {
+	ThreadID string `json:"threadId,omitempty"`
+}
+
+type TerminalListResult struct {
+	Sessions []TerminalSession `json:"sessions"`
+}
+
+type TerminalCreateParams struct {
+	ThreadID string            `json:"threadId,omitempty"`
+	Cwd      string            `json:"cwd,omitempty"`
+	Title    string            `json:"title,omitempty"`
+	Shell    string            `json:"shell,omitempty"`
+	Cols     int               `json:"cols,omitempty"`
+	Rows     int               `json:"rows,omitempty"`
+	Env      map[string]string `json:"env,omitempty"`
+}
+
+type TerminalAttachParams struct {
+	TerminalID string `json:"terminalId"`
+	AfterSeq   int64  `json:"afterSeq,omitempty"`
+	Cols       int    `json:"cols,omitempty"`
+	Rows       int    `json:"rows,omitempty"`
+}
+
+type TerminalWriteParams struct {
+	TerminalID string `json:"terminalId"`
+	DataBase64 string `json:"dataBase64"`
+	ClientID   string `json:"clientId,omitempty"`
+	InputSeq   uint64 `json:"inputSeq,omitempty"`
+}
+
+type TerminalResizeParams struct {
+	TerminalID string `json:"terminalId"`
+	Cols       int    `json:"cols"`
+	Rows       int    `json:"rows"`
+	ClientID   string `json:"clientId,omitempty"`
+}
+
+// --- git.* ---
+
+type GitStatusParams struct {
+	WorktreePath string `json:"worktreePath,omitempty"`
+	ThreadID     string `json:"threadId,omitempty"`
+}
+
+type GitBranchesResult struct {
+	Current  string   `json:"current"`
+	Branches []string `json:"branches"`
+}
+
+type GitCheckoutParams struct {
+	WorktreePath string `json:"worktreePath,omitempty"`
+	ThreadID     string `json:"threadId,omitempty"`
+	Branch       string `json:"branch"`
+	Create       bool   `json:"create,omitempty"`
+}
+
+type GitDiffParams struct {
+	WorktreePath string    `json:"worktreePath,omitempty"`
+	ThreadID     string    `json:"threadId,omitempty"`
+	Scope        DiffScope `json:"scope,omitempty"`
+	FromSHA      string    `json:"fromSha,omitempty"`
+	ToSHA        string    `json:"toSha,omitempty"`
+	Path         string    `json:"path,omitempty"`
+}
+
+type GitDiffResult struct {
+	Scope    DiffScope  `json:"scope"`
+	FromSHA  string     `json:"fromSha,omitempty"`
+	ToSHA    string     `json:"toSha,omitempty"`
+	Files    []DiffFile `json:"files"`
+	DiffStat DiffStat   `json:"diffStat"`
+}
+
+type GitTurnsResult struct {
+	Turns []TurnDiff `json:"turns"`
+}
+
+type GitCheckpointsResult struct {
+	Checkpoints []Checkpoint `json:"checkpoints"`
+}
+
+type GitCommitParams struct {
+	WorktreePath string   `json:"worktreePath,omitempty"`
+	ThreadID     string   `json:"threadId,omitempty"`
+	Message      string   `json:"message"`
+	Paths        []string `json:"paths,omitempty"` // empty stages all changes
+}
+
+type GitCommitResult struct {
+	SHA string `json:"sha"`
+}
+
+type GitPushParams struct {
+	WorktreePath string `json:"worktreePath,omitempty"`
+	ThreadID     string `json:"threadId,omitempty"`
+	Remote       string `json:"remote,omitempty"`
+	Branch       string `json:"branch,omitempty"`
+	SetUpstream  bool   `json:"setUpstream,omitempty"`
+}
+
+type GitLogParams struct {
+	WorktreePath string `json:"worktreePath,omitempty"`
+	ThreadID     string `json:"threadId,omitempty"`
+	Limit        int    `json:"limit,omitempty"`
+}
+
+type GitCommitSummary struct {
+	SHA     string    `json:"sha"`
+	Author  string    `json:"author"`
+	Subject string    `json:"subject"`
+	Date    time.Time `json:"date"`
+}
+
+type GitLogResult struct {
+	Commits []GitCommitSummary `json:"commits"`
+}
+
+// --- fs.* ---
+
+type FSListParams struct {
+	RootPath string `json:"rootPath"`
+	RelPath  string `json:"relPath,omitempty"`
+	Depth    int    `json:"depth,omitempty"`
+}
+
+type FSListResult struct {
+	Entries []FileEntry `json:"entries"`
+}
+
+type FSReadParams struct {
+	RootPath string `json:"rootPath"`
+	RelPath  string `json:"relPath"`
+	MaxBytes int64  `json:"maxBytes,omitempty"`
+}
+
+type FSWriteParams struct {
+	RootPath    string `json:"rootPath"`
+	RelPath     string `json:"relPath"`
+	Content     string `json:"content"`
+	ExpectedSHA string `json:"expectedSha,omitempty"`
+}
+
+type FSWriteResult struct {
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+}
+
+type FSPathParams struct {
+	RootPath string `json:"rootPath"`
+	RelPath  string `json:"relPath"`
+}
+
+type FSRenameParams struct {
+	RootPath string `json:"rootPath"`
+	FromPath string `json:"fromPath"`
+	ToPath   string `json:"toPath"`
+}
+
+// --- search.* ---
+
+type SearchFilesParams struct {
+	RootPath string `json:"rootPath"`
+	Query    string `json:"query"`
+	Limit    int    `json:"limit,omitempty"`
+}
+
+type SearchContentParams struct {
+	RootPath      string   `json:"rootPath"`
+	Query         string   `json:"query"`
+	Globs         []string `json:"globs,omitempty"`
+	CaseSensitive bool     `json:"caseSensitive,omitempty"`
+	Regex         bool     `json:"regex,omitempty"`
+	Limit         int      `json:"limit,omitempty"`
+}
+
+type SearchGlobalParams struct {
+	Query string `json:"query"`
+	Limit int    `json:"limit,omitempty"`
+}
+
+type SearchGlobalResult struct {
+	Threads     []Thread      `json:"threads,omitempty"`
+	Captains    []Thread      `json:"captains,omitempty"`
+	Issues      []Issue       `json:"issues,omitempty"`
+	Pulls       []PullRequest `json:"pulls,omitempty"`
+	Automations []Automation  `json:"automations,omitempty"`
+	Projects    []Project     `json:"projects,omitempty"`
+}
+
+// --- ports.* ---
+
+type PortsListParams struct {
+	WorktreePath string `json:"worktreePath,omitempty"`
+	ThreadID     string `json:"threadId,omitempty"`
+}
+
+type PortsListResult struct {
+	Ports []ListeningPort `json:"ports"`
+}
+
+type PortsProbeParams struct {
+	Port int `json:"port"`
+}
+
+type PortsProbeResult struct {
+	Reachable bool   `json:"reachable"`
+	URL       string `json:"url"`
+}
+
+// --- pr.* ---
+
+type PRListParams struct {
+	ProjectID string    `json:"projectId,omitempty"`
+	RepoPath  string    `json:"repoPath,omitempty"`
+	State     PullState `json:"state,omitempty"`
+	Author    string    `json:"author,omitempty"`
+	Refresh   bool      `json:"refresh,omitempty"`
+}
+
+type PRListResult struct {
+	Pulls []PullRequest `json:"pulls"`
+}
+
+type PRGetParams struct {
+	RepoPath string `json:"repoPath,omitempty"`
+	RepoFull string `json:"repoFullName,omitempty"`
+	Number   int    `json:"number"`
+	Refresh  bool   `json:"refresh,omitempty"`
+}
+
+type PRDiffResult struct {
+	Files []PullDiffFile `json:"files"`
+}
+
+type PRChecksResult struct {
+	Checks []PullCheck `json:"checks"`
+}
+
+type PRCommentsResult struct {
+	Comments []PullComment `json:"comments"`
+}
+
+type PRCreateParams struct {
+	RepoPath   string `json:"repoPath"`
+	Title      string `json:"title"`
+	Body       string `json:"body,omitempty"`
+	BaseBranch string `json:"baseBranch,omitempty"`
+	HeadBranch string `json:"headBranch,omitempty"`
+	Draft      bool   `json:"draft,omitempty"`
+	ThreadID   string `json:"threadId,omitempty"`
+}
+
+type PRCommentParams struct {
+	RepoPath string `json:"repoPath"`
+	Number   int    `json:"number"`
+	Body     string `json:"body"`
+	Path     string `json:"path,omitempty"`
+	Line     int    `json:"line,omitempty"`
+	Side     string `json:"side,omitempty"`
+}
+
+type PRReviewParams struct {
+	RepoPath string `json:"repoPath"`
+	Number   int    `json:"number"`
+	Event    string `json:"event"` // "APPROVE" | "REQUEST_CHANGES" | "COMMENT"
+	Body     string `json:"body,omitempty"`
+}
+
+type PRMergeParams struct {
+	RepoPath     string `json:"repoPath"`
+	Number       int    `json:"number"`
+	Method       string `json:"method,omitempty"` // "merge" | "squash" | "rebase"
+	DeleteBranch bool   `json:"deleteBranch,omitempty"`
+	Auto         bool   `json:"auto,omitempty"`
+}
+
+type PRActionParams struct {
+	RepoPath string `json:"repoPath"`
+	Number   int    `json:"number"`
+	Action   string `json:"action"` // "close" | "reopen" | "ready" | "draft" | "refresh"
+}
+
+type PRMarkViewedParams struct {
+	PullID string `json:"pullId"`
+	Path   string `json:"path"`
+	Viewed bool   `json:"viewed"`
+}
+
+// --- issue.* ---
+
+type IssueListParams struct {
+	ProjectID       string        `json:"projectId,omitempty"`
+	CaptainID       string        `json:"captainId,omitempty"`
+	StateID         string        `json:"stateId,omitempty"`
+	LabelID         string        `json:"labelId,omitempty"`
+	Priority        *IssuePriority `json:"priority,omitempty"`
+	Query           string        `json:"query,omitempty"`
+	IncludeArchived bool          `json:"includeArchived,omitempty"`
+}
+
+type IssueListResult struct {
+	Issues []Issue      `json:"issues"`
+	States []IssueState `json:"states"`
+	Labels []IssueLabel `json:"labels"`
+}
+
+type IssueCreateParams struct {
+	ProjectID   string        `json:"projectId,omitempty"`
+	CaptainID   string        `json:"captainId,omitempty"`
+	Title       string        `json:"title"`
+	Description string        `json:"description,omitempty"`
+	StateID     string        `json:"stateId,omitempty"`
+	Priority    IssuePriority `json:"priority,omitempty"`
+	Assignee    string        `json:"assignee,omitempty"`
+	LabelIDs    []string      `json:"labelIds,omitempty"`
+	DueDate     *time.Time    `json:"dueDate,omitempty"`
+}
+
+type IssueUpdateParams struct {
+	ID              string         `json:"id"`
+	Title           *string        `json:"title,omitempty"`
+	Description     *string        `json:"description,omitempty"`
+	StateID         *string        `json:"stateId,omitempty"`
+	Priority        *IssuePriority `json:"priority,omitempty"`
+	Assignee        *string        `json:"assignee,omitempty"`
+	LabelIDs        []string       `json:"labelIds,omitempty"`
+	LinkedThreadIDs []string       `json:"linkedThreadIds,omitempty"`
+	LinkedPRURLs    []string       `json:"linkedPrUrls,omitempty"`
+	DueDate         *time.Time     `json:"dueDate,omitempty"`
+	Unread          *bool          `json:"unread,omitempty"`
+}
+
+type IssueMoveParams struct {
+	ID       string `json:"id"`
+	StateID  string `json:"stateId"`
+	Position int    `json:"position"`
+}
+
+type IssueCommentsResult struct {
+	Comments []IssueComment `json:"comments"`
+}
+
+type IssueAddCommentParams struct {
+	IssueID string `json:"issueId"`
+	Author  string `json:"author,omitempty"`
+	Body    string `json:"body"`
+}
+
+type IssueRelationAddParams struct {
+	IssueID       string            `json:"issueId"`
+	TargetIssueID string            `json:"targetIssueId"`
+	Kind          IssueRelationKind `json:"kind"`
+}
+
+type IssueStateListResult struct {
+	States []IssueState `json:"states"`
+}
+
+type IssueStateReorderParams struct {
+	StateIDs []string `json:"stateIds"`
+}
+
+type IssueLabelListResult struct {
+	Labels []IssueLabel `json:"labels"`
+}
+
+// --- automation.* ---
+
+type AutomationListParams struct {
+	ProjectID string `json:"projectId,omitempty"`
+}
+
+type AutomationListResult struct {
+	Automations []Automation `json:"automations"`
+}
+
+type AutomationCreateParams struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	ProjectID   string          `json:"projectId,omitempty"`
+	Prompt      string          `json:"prompt"`
+	CronExpr    string          `json:"cronExpr,omitempty"`
+	Timezone    string          `json:"timezone,omitempty"`
+	Enabled     bool            `json:"enabled"`
+	ProviderID  string          `json:"providerId,omitempty"`
+	ModelID     string          `json:"modelId,omitempty"`
+	Effort      ReasoningEffort `json:"effort,omitempty"`
+}
+
+type AutomationUpdateParams struct {
+	ID          string           `json:"id"`
+	Name        *string          `json:"name,omitempty"`
+	Description *string          `json:"description,omitempty"`
+	ProjectID   *string          `json:"projectId,omitempty"`
+	Prompt      *string          `json:"prompt,omitempty"`
+	CronExpr    *string          `json:"cronExpr,omitempty"`
+	Timezone    *string          `json:"timezone,omitempty"`
+	Enabled     *bool            `json:"enabled,omitempty"`
+	ProviderID  *string          `json:"providerId,omitempty"`
+	ModelID     *string          `json:"modelId,omitempty"`
+	Effort      *ReasoningEffort `json:"effort,omitempty"`
+}
+
+type AutomationToggleParams struct {
+	ID      string `json:"id"`
+	Enabled bool   `json:"enabled"`
+}
+
+type AutomationRunsParams struct {
+	AutomationID string `json:"automationId"`
+	Limit        int    `json:"limit,omitempty"`
+}
+
+type AutomationRunsResult struct {
+	Runs []AutomationRun `json:"runs"`
+}
+
+// --- drive.* ---
+
+type DriveVolumeListParams struct {
+	Scope   DriveVolumeScope `json:"scope,omitempty"`
+	ScopeID string           `json:"scopeId,omitempty"`
+}
+
+type DriveVolumeListResult struct {
+	Volumes []DriveVolume `json:"volumes"`
+}
+
+type DriveVolumeCreateParams struct {
+	Scope   DriveVolumeScope `json:"scope"`
+	ScopeID string           `json:"scopeId,omitempty"`
+	Name    string           `json:"name"`
+}
+
+type DriveTreeParams struct {
+	VolumeID string `json:"volumeId"`
+	Prefix   string `json:"prefix,omitempty"`
+}
+
+type DriveTreeResult struct {
+	Entries []DriveEntry `json:"entries"`
+}
+
+type DriveReadParams struct {
+	VolumeID string `json:"volumeId"`
+	Path     string `json:"path"`
+	Version  int    `json:"version,omitempty"` // 0 = latest
+}
+
+type DriveWriteParams struct {
+	VolumeID string `json:"volumeId"`
+	Path     string `json:"path"`
+	Content  string `json:"content"`
+	Message  string `json:"message,omitempty"`
+}
+
+type DriveDeleteParams struct {
+	VolumeID string `json:"volumeId"`
+	Path     string `json:"path"`
+	Message  string `json:"message,omitempty"`
+}
+
+type DriveVersionsResult struct {
+	Versions []DriveVersion `json:"versions"`
+}
+
+type DriveRestoreParams struct {
+	VolumeID string `json:"volumeId"`
+	Version  int    `json:"version"`
+}
+
+// --- memory.* ---
+
+type MemoryListParams struct {
+	Scope            MemoryScope `json:"scope,omitempty"`
+	ProjectID        string      `json:"projectId,omitempty"`
+	Query            string      `json:"query,omitempty"`
+	IncludeForgotten bool        `json:"includeForgotten,omitempty"`
+}
+
+type MemoryListResult struct {
+	Topics []MemoryTopic `json:"topics"`
+}
+
+type MemorySaveParams struct {
+	ID             string      `json:"id,omitempty"`
+	Scope          MemoryScope `json:"scope"`
+	ProjectID      string      `json:"projectId,omitempty"`
+	File           string      `json:"file"`
+	Title          string      `json:"title"`
+	Description    string      `json:"description,omitempty"`
+	Body           string      `json:"body"`
+	SourceThreadID string      `json:"sourceThreadId,omitempty"`
+}
+
+// --- skill.* ---
+
+type SkillListParams struct {
+	ProjectID string `json:"projectId,omitempty"`
+	Scope     string `json:"scope,omitempty"`
+}
+
+type SkillListResult struct {
+	Skills []Skill `json:"skills"`
+}
+
+type SkillSaveParams struct {
+	ID          string   `json:"id,omitempty"`
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	Scope       string   `json:"scope"`
+	ProjectID   string   `json:"projectId,omitempty"`
+	Globs       []string `json:"globs,omitempty"`
+	AlwaysApply bool     `json:"alwaysApply,omitempty"`
+	Content     string   `json:"content"`
+}
+
+type SkillToggleParams struct {
+	ID      string `json:"id"`
+	Enabled bool   `json:"enabled"`
+}
+
+type SkillInstallParams struct {
+	SourceURL string `json:"sourceUrl"`
+	Scope     string `json:"scope"`
+	ProjectID string `json:"projectId,omitempty"`
+}
+
+// --- mcp.* ---
+
+type MCPListParams struct {
+	ProjectID string `json:"projectId,omitempty"`
+	Scope     string `json:"scope,omitempty"`
+}
+
+type MCPListResult struct {
+	Servers []MCPServer `json:"servers"`
+}
+
+type MCPToggleParams struct {
+	ID      string `json:"id"`
+	Enabled bool   `json:"enabled"`
+}
+
+type MCPToolsResult struct {
+	Tools []MCPTool `json:"tools"`
+}
+
+type MCPCallParams struct {
+	ServerID string          `json:"serverId"`
+	ToolName string          `json:"toolName"`
+	Args     json.RawMessage `json:"args,omitempty"`
+}
+
+type MCPCallResult struct {
+	Content json.RawMessage `json:"content"`
+	IsError bool            `json:"isError,omitempty"`
+}
+
+// --- settings.* ---
+
+type SettingsUpdateParams struct {
+	Patch json.RawMessage `json:"patch"` // Partial AppPreferences JSON merge
+}
+
+type SettingsThemeListResult struct {
+	Themes []CustomTheme `json:"themes"`
+}
+
+type SettingsNotifListParams struct {
+	UnreadOnly bool `json:"unreadOnly,omitempty"`
+	Limit      int  `json:"limit,omitempty"`
+}
+
+type SettingsNotifListResult struct {
+	Notifications []NotificationItem `json:"notifications"`
+	UnreadCount   int                `json:"unreadCount"`
+}
+
+type SettingsNotifMarkReadParams struct {
+	ID  string `json:"id,omitempty"` // empty marks all as read
+	All bool   `json:"all,omitempty"`
+}
+
+// --- usage.* ---
+
+type UsageSummaryParams struct {
+	From      *time.Time `json:"from,omitempty"`
+	To        *time.Time `json:"to,omitempty"`
+	ProjectID string     `json:"projectId,omitempty"`
+}
+
+type UsageThreadResult struct {
+	ThreadID string      `json:"threadId"`
+	Usage    TokenUsage  `json:"usage"`
+	Runs     []Run       `json:"runs,omitempty"`
+}
+
+// --- subscribe.* ---
+
+type SubscribeEventsParams struct {
+	Tables    []string `json:"tables,omitempty"`
+	ProjectID string   `json:"projectId,omitempty"`
+	AfterSeq  int64    `json:"afterSeq,omitempty"`
+}
+
+type SubscribeThreadParams struct {
+	ThreadID string `json:"threadId"`
+	AfterSeq int64  `json:"afterSeq,omitempty"`
+}
+
+type SubscribeCommandOutputParams struct {
+	ThreadID string `json:"threadId"`
+	ItemID   string `json:"itemId"`
+}
+
+type SubscribeGitParams struct {
+	WorktreePath string `json:"worktreePath"`
+}
+
+type SubscribeFSParams struct {
+	RootPath string `json:"rootPath"`
+}

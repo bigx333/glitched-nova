@@ -1,0 +1,32 @@
+# Build outputs & MyGo caches
+/build/
+/.mygo/
+*.app/
+*.dmg
+*.exe
+mygo_windows_*.syso
+/capy
+/capyd
+
+# Local databases & runtime files
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+*.db-wal
+*.db-shm
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# Test & coverage outputs
+*.test
+*.out
+coverage.html

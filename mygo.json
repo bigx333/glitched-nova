@@ -1,0 +1,11 @@
+{
+  "name": "Capy",
+  "identifier": "ai.capy.local",
+  "version": "0.1.0",
+  "main": "./cmd/capy",
+  "out": "build",
+  "urlSchemes": ["capy"],
+  "macos": {
+    "minimumSystemVersion": "13.0"
+  }
+}

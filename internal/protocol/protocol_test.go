@@ -1,0 +1,345 @@
+package protocol
+
+import (
+	"encoding/json"
+	"reflect"
+	"testing"
+	"time"
+)
+
+func roundTrip[T any](t *testing.T, in T) T {
+	t.Helper()
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatalf("marshal %T: %v", in, err)
+	}
+	var out T
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatalf("unmarshal %T (%s): %v", in, string(b), err)
+	}
+	return out
+}
+
+func TestRPCEnvelopeRoundTrip(t *testing.T) {
+	paramsRaw, err := MarshalParams(ThreadListParams{
+		ProjectID: "proj_1",
+		Query:     "auth",
+		Limit:     50,
+	})
+	if err != nil {
+		t.Fatalf("MarshalParams: %v", err)
+	}
+	req := Request{
+		ID:        42,
+		Method:    MethodThreadList,
+		Params:    paramsRaw,
+		CommandID: "cmd_abc",
+	}
+	gotReq := roundTrip(t, req)
+	if gotReq.ID != 42 || gotReq.Method != MethodThreadList || gotReq.CommandID != "cmd_abc" {
+		t.Fatalf("unexpected request: %+v", gotReq)
+	}
+	var decodedParams ThreadListParams
+	if err := UnmarshalParams(gotReq.Params, &decodedParams); err != nil {
+		t.Fatalf("UnmarshalParams: %v", err)
+	}
+	if decodedParams.ProjectID != "proj_1" || decodedParams.Query != "auth" || decodedParams.Limit != 50 {
+		t.Fatalf("unexpected decoded params: %+v", decodedParams)
+	}
+
+	okResp, err := NewOKResponse(42, OKResult{OK: true})
+	if err != nil {
+		t.Fatalf("NewOKResponse: %v", err)
+	}
+	gotOK := roundTrip(t, okResp)
+	if gotOK.ID != 42 || gotOK.Err != nil || gotOK.Done {
+		t.Fatalf("unexpected ok response: %+v", gotOK)
+	}
+
+	itemResp, err := NewStreamItem(42, RealtimeEvent{
+		Type: RealtimeHint,
+		Hint: &HintEvent{
+			Seq:       10,
+			Table:     TableThreads,
+			Op:        HintUpdate,
+			EntityID:  "thr_1",
+			Scopes:    HintScopes{ThreadID: "thr_1", ProjectID: "proj_1"},
+			Timestamp: time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC),
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewStreamItem: %v", err)
+	}
+	gotItem := roundTrip(t, itemResp)
+	if gotItem.ID != 42 || len(gotItem.Item) == 0 {
+		t.Fatalf("unexpected stream item: %+v", gotItem)
+	}
+
+	doneResp := roundTrip(t, NewStreamDone(42))
+	if !doneResp.Done || doneResp.ID != 42 {
+		t.Fatalf("unexpected done response: %+v", doneResp)
+	}
+
+	errResp := roundTrip(t, NewErrorResponse(42, NewRPCError(ErrCodeNotFound, "thread missing", false)))
+	if errResp.Err == nil || errResp.Err.Code != ErrCodeNotFound || errResp.Err.Error() != "not_found: thread missing" {
+		t.Fatalf("unexpected err response: %+v", errResp)
+	}
+
+	cancel := roundTrip(t, NewCancel(42))
+	if cancel.ID != 42 || !cancel.Cancel {
+		t.Fatalf("unexpected cancel frame: %+v", cancel)
+	}
+
+	ack := roundTrip(t, NewAck(42, 8))
+	if ack.ID != 42 || ack.Ack != 8 {
+		t.Fatalf("unexpected ack frame: %+v", ack)
+	}
+}
+
+func TestMethodScopes(t *testing.T) {
+	if got := RequiredScope(MethodMemorySave); got != ScopeAgent {
+		t.Fatalf("memory.save scope = %q, want %q", got, ScopeAgent)
+	}
+	if got := RequiredScope(MethodDaemonShutdown); got != ScopeFull {
+		t.Fatalf("daemon.shutdown scope = %q, want %q", got, ScopeFull)
+	}
+	if got := RequiredScope(MethodSettingsUpdate); got != ScopeFull {
+		t.Fatalf("settings.update scope = %q, want %q", got, ScopeFull)
+	}
+}
+
+func TestCoreModelsRoundTrip(t *testing.T) {
+	now := time.Date(2026, 11, 29, 1, 2, 3, 0, time.UTC)
+	exitZero := 0
+
+	bootstrap := BootstrapConfig{
+		HTTPURL:         "http://127.0.0.1:27480",
+		WSURL:           "ws://127.0.0.1:27480/ws",
+		SocketPath:      "/tmp/capyd.sock",
+		Token:           "secret-token",
+		Scope:           ScopeFull,
+		ProtocolVersion: ProtocolVersion,
+		Daemon: DaemonInfo{
+			Version:         "0.1.0",
+			ProtocolVersion: ProtocolVersion,
+			PID:             1234,
+			DataDir:         "/Users/test/.capy-local",
+			HTTPURL:         "http://127.0.0.1:27480",
+			WSURL:           "ws://127.0.0.1:27480/ws",
+			StartedAt:       now,
+		},
+	}
+	if got := roundTrip(t, bootstrap); !reflect.DeepEqual(got, bootstrap) {
+		t.Fatalf("BootstrapConfig mismatch:\ngot:  %+v\nwant: %+v", got, bootstrap)
+	}
+
+	health := HealthStatus{
+		Ready:           true,
+		Version:         "0.1.0",
+		ProtocolVersion: ProtocolVersion,
+		PID:             1234,
+		UptimeSeconds:   42,
+		ActiveRuns:      2,
+		ActiveTerminals: 1,
+		CheckedAt:       now,
+	}
+	if got := roundTrip(t, health); !reflect.DeepEqual(got, health) {
+		t.Fatalf("HealthStatus mismatch")
+	}
+
+	proj := Project{
+		ID:            "proj_1",
+		Name:          "capy-swarm",
+		Code:          "CAPY",
+		RootPath:      "/Users/test/Projects/capy-swarm",
+		DefaultBranch: "main",
+		Repos: []ProjectRepo{{
+			ID:           "repo_1",
+			ProjectID:    "proj_1",
+			Name:         "capy-swarm",
+			RepoFullName: "acme/capy-swarm",
+			LocalPath:    "/Users/test/Projects/capy-swarm",
+			BaseBranch:   "main",
+			Mode:         "worktree",
+		}},
+		Setup: &ProjectSetup{
+			ProjectID: "proj_1",
+			Version:   1,
+			Hooks:     []ProjectSetupHook{{Name: "deps", Command: "go mod download"}},
+			UpdatedAt: now,
+		},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if got := roundTrip(t, proj); !reflect.DeepEqual(got, proj) {
+		t.Fatalf("Project mismatch")
+	}
+
+	thread := Thread{
+		ID:             "thr_1",
+		Code:           "CAPY-1",
+		Kind:           ThreadKindCaptain,
+		ProjectID:      "proj_1",
+		Title:          "Release Captain",
+		CaptainMeta:    &CaptainMeta{Alias: "cap", AvatarEmoji: "🦫", CrewIDs: []string{"thr_2"}},
+		FolderID:       "fld_1",
+		Tags:           []string{"tag_1"},
+		Pinned:         true,
+		UnreadCount:    3,
+		Status:         ThreadStatusWorking,
+		ProviderID:     "claude",
+		ModelID:        "claude-sonnet-4-6",
+		Effort:         EffortHigh,
+		PermissionMode: PermissionSupervised,
+		WorktreePath:   "/Users/test/.capy-local/worktrees/capy-swarm/release",
+		Branch:         "capy/release",
+		DiffStat:       &DiffStat{FilesChanged: 4, Additions: 120, Deletions: 18},
+		ContextUsage: &ContextUsage{
+			UsedTokens:      45000,
+			LimitTokens:     200000,
+			CompactAtTokens: 160000,
+			PercentUsed:     22.5,
+			Segments:        []ContextSegment{{Label: "messages", Tokens: 30000}},
+		},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if got := roundTrip(t, thread); !reflect.DeepEqual(got, thread) {
+		t.Fatalf("Thread mismatch")
+	}
+
+	msg := Message{
+		ID:            "msg_1",
+		ThreadID:      "thr_1",
+		RunID:         "run_1",
+		Role:          RoleUser,
+		Status:        "complete",
+		Text:          "Implement protocol",
+		ActiveVersion: 1,
+		VersionCount:  2,
+		Versions: []MessageVersion{
+			{VersionID: "v0", Index: 0, Text: "Draft", CreatedAt: now},
+			{VersionID: "v1", Index: 1, Text: "Implement protocol", CreatedAt: now},
+		},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if got := roundTrip(t, msg); !reflect.DeepEqual(got, msg) {
+		t.Fatalf("Message mismatch")
+	}
+
+	turnItem := TurnItem{
+		ID:            "item_1",
+		ThreadID:      "thr_1",
+		RunID:         "run_1",
+		Ordinal:       1,
+		Kind:          TurnItemCommand,
+		Phase:         TurnPhaseDone,
+		ToolName:      "bash",
+		Title:         "go test ./...",
+		ExitCode:      &exitZero,
+		DurationMs:    412,
+		JournalOffset: 4096,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if got := roundTrip(t, turnItem); !reflect.DeepEqual(got, turnItem) {
+		t.Fatalf("TurnItem mismatch")
+	}
+
+	req := RuntimeRequest{
+		ID:       "req_1",
+		ThreadID: "thr_1",
+		RunID:    "run_1",
+		Kind:     RequestKindClarify,
+		Status:   RequestStatusResolved,
+		Title:    "Choose SQLite driver",
+		Questions: []ClarifyQuestion{{
+			ID:     "q1",
+			Prompt: "Driver?",
+			Options: []ClarifyOption{
+				{ID: "plugins", Label: "plugins/sqlite", Recommended: true},
+				{ID: "modernc", Label: "modernc.org/sqlite"},
+			},
+		}},
+		Resolution: &RuntimeRequestResolution{
+			Decision: "submit",
+			Answers:  map[string][]string{"q1": {"plugins"}},
+		},
+		CreatedAt:  now,
+		ResolvedAt: &now,
+	}
+	if got := roundTrip(t, req); !reflect.DeepEqual(got, req) {
+		t.Fatalf("RuntimeRequest mismatch")
+	}
+
+	// Verify remaining domain structs round-trip cleanly.
+	_ = roundTrip(t, EnvVar{ID: "env_1", Scope: EnvScopeProject, ScopeID: "proj_1", Key: "FOO", Value: "bar", CreatedAt: now, UpdatedAt: now})
+	_ = roundTrip(t, Worktree{ID: "wt_1", ProjectID: "proj_1", Name: "feat", Path: "/tmp/wt", RepoPath: "/tmp/repo", Branch: "capy/feat", CreatedAt: now, UpdatedAt: now})
+	_ = roundTrip(t, CheckoutInfo{Path: "/tmp/repo", Branch: "main", Dirty: true})
+	_ = roundTrip(t, Run{ID: "run_1", ThreadID: "thr_1", Ordinal: 1, ProviderID: "claude", ModelID: "claude-sonnet-4-6", Status: RunStatusCompleted, Usage: &TokenUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150}, StartedAt: now})
+	_ = roundTrip(t, QueuedMessage{ID: "qm_1", ThreadID: "thr_1", Text: "follow up", Mode: "queue", CreatedAt: now})
+	_ = roundTrip(t, Folder{ID: "fld_1", Name: "Backend", Position: 0, ThreadIDs: []string{"thr_1"}, CreatedAt: now, UpdatedAt: now})
+	_ = roundTrip(t, Tag{ID: "tag_1", Name: "p0", Color: "#ef4444", CreatedAt: now, UpdatedAt: now})
+	_ = roundTrip(t, Checkpoint{ID: "ck_1", ThreadID: "thr_1", RunID: "run_1", TurnIndex: 1, TreeSHA: "abc", BaseSHA: "def", CreatedAt: now})
+	_ = roundTrip(t, TurnDiff{TurnIndex: 1, FromSHA: "def", ToSHA: "abc", Stats: DiffStat{FilesChanged: 1, Additions: 5}, CreatedAt: now})
+	_ = roundTrip(t, GitStatus{WorktreePath: "/tmp/wt", Branch: "main", Clean: false, Modified: []string{"main.go"}})
+	_ = roundTrip(t, DiffFile{Path: "main.go", Status: "modified", Additions: 5, Deletions: 1, Patch: "@@ -1 +1 @@"})
+	_ = roundTrip(t, FileEntry{Name: "main.go", Path: "cmd/capy/main.go", Size: 512, ModTime: now})
+	_ = roundTrip(t, FileContent{Path: "cmd/capy/main.go", Kind: "text", Content: "package main", Size: 12})
+	_ = roundTrip(t, SearchResult{Query: "main", Files: []string{"cmd/capy/main.go"}, Matches: []SearchMatch{{Path: "cmd/capy/main.go", Line: 1, LineText: "package main"}}})
+	_ = roundTrip(t, ListeningPort{Port: 3000, Host: "127.0.0.1", URL: "http://127.0.0.1:3000", PID: 99, Workspace: true})
+	_ = roundTrip(t, TerminalSession{ID: "term_1", Cwd: "/tmp", Cols: 120, Rows: 40, Running: true, CreatedAt: now})
+	_ = roundTrip(t, TerminalEvent{TerminalID: "term_1", Seq: 1, Kind: TerminalEventData, DataBase64: "aGVsbG8=", Timestamp: now})
+	_ = roundTrip(t, ProviderInfo{ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, Capabilities: ProviderCapabilities{Streaming: true, ToolUse: true}, Models: []ModelInfo{{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true}}})
+	_ = roundTrip(t, ImportCandidate{ID: "imp_1", Source: "claude", SourcePath: "~/.claude/projects/x.jsonl", Title: "Old chat", MessageCount: 12, UpdatedAt: now})
+	_ = roundTrip(t, ImportResult{ImportedCount: 1, ThreadIDs: []string{"thr_9"}})
+	_ = roundTrip(t, Issue{ID: "iss_1", Code: "CAP-1", Number: 1, Title: "Build shell", StateID: "st_1", Priority: IssuePriorityHigh, Relations: []IssueRelation{{ID: "rel_1", IssueID: "iss_1", TargetIssueID: "iss_2", Kind: IssueRelationBlocks, CreatedAt: now}}, CreatedAt: now, UpdatedAt: now})
+	_ = roundTrip(t, IssueState{ID: "st_1", Name: "In Progress", Category: IssueCategoryStarted, Color: "#3b82f6", Position: 1})
+	_ = roundTrip(t, IssueLabel{ID: "lbl_1", Name: "ui", Color: "#8b5cf6"})
+	_ = roundTrip(t, IssueComment{ID: "cmt_1", IssueID: "iss_1", Author: "nelson", Body: "Looks good", CreatedAt: now, UpdatedAt: now})
+	_ = roundTrip(t, PullRequest{ID: "acme/capy#1", RepoFullName: "acme/capy", Number: 1, Title: "Scaffold", State: PullStateOpen, URL: "https://github.com/acme/capy/pull/1", Author: "nelson", HeadBranch: "feat", BaseBranch: "main", Checks: []PullCheck{{Name: "test", Status: "completed", Conclusion: "success"}}, Reviews: []PullReview{{ID: "rev_1", Author: "bot", State: "APPROVED", SubmittedAt: now}}, CreatedAt: now, UpdatedAt: now})
+	_ = roundTrip(t, PullComment{ID: "pc_1", Author: "nelson", Body: "Nice", Path: "main.go", Line: 10, CreatedAt: now, UpdatedAt: now})
+	_ = roundTrip(t, PullDiffFile{DiffFile: DiffFile{Path: "main.go", Status: "added", Additions: 20}, Viewed: true})
+	_ = roundTrip(t, Automation{ID: "auto_1", Name: "Nightly audit", Prompt: "Run tests", CronExpr: "0 2 * * *", Enabled: true, CreatedAt: now, UpdatedAt: now})
+	_ = roundTrip(t, AutomationRun{ID: "ar_1", AutomationID: "auto_1", Trigger: "schedule", Status: AutomationRunSucceeded, StartedAt: now})
+	_ = roundTrip(t, DriveVolume{ID: "vol_1", Scope: DriveScopeUser, Name: "Personal", CurrentVersion: 2, CreatedAt: now, UpdatedAt: now})
+	_ = roundTrip(t, DriveEntry{VolumeID: "vol_1", Path: "notes.md", Size: 42, UpdatedAt: now})
+	_ = roundTrip(t, DriveVersion{ID: "dv_1", VolumeID: "vol_1", Version: 2, CreatedAt: now})
+	_ = roundTrip(t, Attachment{ID: "att_1", Filename: "screen.png", MimeType: "image/png", Size: 1024, SHA256: "deadbeef", CreatedAt: now})
+	_ = roundTrip(t, MemoryTopic{ID: "mem_1", Scope: MemoryScopeUser, File: "prefs.md", Title: "Preferences", Body: "Use Go.", CreatedAt: now, UpdatedAt: now})
+	_ = roundTrip(t, Skill{ID: "sk_1", Name: "mygo", Scope: "project", Enabled: true})
+	_ = roundTrip(t, MCPServer{ID: "mcp_1", Name: "fs", Scope: "global", Transport: MCPTransportStdio, Command: "npx", Enabled: true, Tools: []MCPTool{{Name: "read", Enabled: true}}, CreatedAt: now, UpdatedAt: now})
+	_ = roundTrip(t, AppPreferences{SidebarOpen: true, SidebarWidth: 240, SidebarLayout: "hybrid", SidebarGroup: "projects", ThemeMode: "system", CodeFontSize: 13, DiffLayout: "split", SubmitBehavior: "enter", Shortcuts: []ShortcutBinding{{Action: "commandMenu.toggle", Keys: "Cmd+K"}}})
+	_ = roundTrip(t, CustomTheme{ID: "thm_1", Name: "Capy Warm", Appearance: "dark", Tokens: map[string]string{"accent": "#f59e0b"}, CreatedAt: now, UpdatedAt: now})
+	_ = roundTrip(t, UsageSummary{From: now, To: now, TotalRuns: 3, TotalTokens: 9000, ByDay: []UsageBucket{{Key: "2026-11-29", TotalTokens: 9000}}})
+	_ = roundTrip(t, NotificationItem{ID: "ntf_1", Kind: "turn_done", Title: "Done", ThreadID: "thr_1", CreatedAt: now})
+}
+
+func TestDeltaEventsRoundTrip(t *testing.T) {
+	now := time.Date(2026, 11, 29, 2, 0, 0, 0, time.UTC)
+	events := []DeltaEvent{
+		{Seq: 1, Kind: DeltaRunStart, ThreadID: "thr_1", RunID: "run_1", Timestamp: now, RunStart: &RunStartDelta{RunID: "run_1", Ordinal: 1, ProviderID: "claude", ModelID: "claude-sonnet-4-6"}},
+		{Seq: 2, Kind: DeltaTurnStart, ThreadID: "thr_1", RunID: "run_1", Timestamp: now, TurnStart: &TurnStartDelta{TurnID: "turn_1", MessageID: "msg_2"}},
+		{Seq: 3, Kind: DeltaReasoningDelta, ThreadID: "thr_1", RunID: "run_1", Timestamp: now, Reasoning: &ReasoningDelta{MessageID: "msg_2", Delta: "Thinking..."}},
+		{Seq: 4, Kind: DeltaTextDelta, ThreadID: "thr_1", RunID: "run_1", Timestamp: now, Text: &TextDelta{MessageID: "msg_2", Delta: "Hello"}},
+		{Seq: 5, Kind: DeltaToolActivity, ThreadID: "thr_1", RunID: "run_1", Timestamp: now, ToolActivity: &ToolActivityDelta{ItemID: "item_1", Kind: TurnItemCommand, Phase: TurnPhaseRunning, ToolName: "bash"}},
+		{Seq: 6, Kind: DeltaCommandOutput, ThreadID: "thr_1", RunID: "run_1", Timestamp: now, CommandOutput: &CommandOutputDelta{ItemID: "item_1", Stream: "stdout", Chunk: "ok\n", Offset: 0}},
+		{Seq: 7, Kind: DeltaRuntimeRequest, ThreadID: "thr_1", RunID: "run_1", Timestamp: now, RuntimeRequest: &RuntimeRequestDelta{Request: RuntimeRequest{ID: "req_1", Kind: RequestKindPermission, Status: RequestStatusPending, Title: "Allow bash?"}}},
+		{Seq: 8, Kind: DeltaTurnEnd, ThreadID: "thr_1", RunID: "run_1", Timestamp: now, TurnEnd: &TurnEndDelta{TurnID: "turn_1", Outcome: "settled"}},
+		{Seq: 9, Kind: DeltaRunEnd, ThreadID: "thr_1", RunID: "run_1", Timestamp: now, RunEnd: &RunEndDelta{RunID: "run_1", Status: RunStatusCompleted}},
+		{Seq: 10, Kind: DeltaTerminalData, Timestamp: now, TerminalData: &TerminalDataDelta{TerminalID: "term_1", Seq: 1, DataBase64: "cHM="}},
+		{Seq: 11, Kind: DeltaTerminalExit, Timestamp: now, TerminalExit: &TerminalExitDelta{TerminalID: "term_1", Seq: 2, ExitCode: 0}},
+		{Seq: 12, Kind: DeltaGitChange, Timestamp: now, GitChange: &GitChangeDelta{WorktreePath: "/tmp/wt", Branch: "main", Cause: "watch"}},
+		{Seq: 13, Kind: DeltaFSChange, Timestamp: now, FSChange: &FSChangeDelta{RootPath: "/tmp/wt", Paths: []string{"main.go"}}},
+		{Seq: 14, Kind: DeltaAutomationRun, Timestamp: now, AutomationRun: &AutomationRunDelta{Run: AutomationRun{ID: "ar_1", AutomationID: "auto_1", Status: AutomationRunRunning, StartedAt: now}}},
+		{Seq: 15, Kind: DeltaNotification, Timestamp: now, Notification: &NotificationDelta{Notification: NotificationItem{ID: "n1", Kind: "info", Title: "Ready", CreatedAt: now}}},
+	}
+
+	for _, ev := range events {
+		got := roundTrip(t, ev)
+		if !reflect.DeepEqual(got, ev) {
+			t.Fatalf("DeltaEvent(%s) mismatch:\ngot:  %+v\nwant: %+v", ev.Kind, got, ev)
+		}
+	}
+}

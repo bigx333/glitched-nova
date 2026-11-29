@@ -1,0 +1,1270 @@
+package protocol
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// --- Daemon & Bootstrap ---
+
+// DaemonInfo describes the running capyd process and its local endpoints.
+type DaemonInfo struct {
+	Version         string    `json:"version"`
+	BuildID         string    `json:"buildId,omitempty"`
+	ProtocolVersion int       `json:"protocolVersion"`
+	PID             int       `json:"pid"`
+	DataDir         string    `json:"dataDir"`
+	HTTPURL         string    `json:"httpUrl"`
+	WSURL           string    `json:"wsUrl"`
+	SocketPath      string    `json:"socketPath,omitempty"`
+	StartedAt       time.Time `json:"startedAt"`
+}
+
+// HealthStatus is returned by GET /healthz and daemon.health for readiness checks.
+type HealthStatus struct {
+	Ready           bool      `json:"ready"`
+	Version         string    `json:"version"`
+	BuildID         string    `json:"buildId,omitempty"`
+	ProtocolVersion int       `json:"protocolVersion"`
+	PID             int       `json:"pid"`
+	UptimeSeconds   int64     `json:"uptimeSeconds"`
+	ActiveRuns      int       `json:"activeRuns"`
+	ActiveTerminals int       `json:"activeTerminals"`
+	CheckedAt       time.Time `json:"checkedAt"`
+}
+
+// BootstrapConfig is passed from the desktop host to the UI or CLI to connect
+// to capyd with a freshly read bearer token or short-lived WS ticket.
+type BootstrapConfig struct {
+	HTTPURL         string     `json:"httpUrl"`
+	WSURL           string     `json:"wsUrl"`
+	SocketPath      string     `json:"socketPath,omitempty"`
+	Token           string     `json:"token,omitempty"`
+	Ticket          string     `json:"ticket,omitempty"`
+	Scope           Scope      `json:"scope"`
+	ProtocolVersion int        `json:"protocolVersion"`
+	Daemon          DaemonInfo `json:"daemon"`
+}
+
+// --- Projects, Worktrees & Environment ---
+
+// Project represents a local repository/workspace collection managed by Capy.
+type Project struct {
+	ID            string        `json:"id"`
+	Name          string        `json:"name"`
+	Code          string        `json:"code,omitempty"` // Prefix for thread/issue codes (e.g. "CAPY")
+	Description   string        `json:"description,omitempty"`
+	RootPath      string        `json:"rootPath"`
+	RepoIdentity  string        `json:"repoIdentity,omitempty"`
+	DefaultBranch string        `json:"defaultBranch,omitempty"`
+	Icon          string        `json:"icon,omitempty"`
+	Color         string        `json:"color,omitempty"`
+	LogoPath      string        `json:"logoPath,omitempty"`
+	Repos         []ProjectRepo `json:"repos,omitempty"`
+	Setup         *ProjectSetup `json:"setup,omitempty"`
+	ArchivedAt    *time.Time    `json:"archivedAt,omitempty"`
+	LastTouchedAt *time.Time    `json:"lastTouchedAt,omitempty"`
+	CreatedAt     time.Time     `json:"createdAt"`
+	UpdatedAt     time.Time     `json:"updatedAt"`
+}
+
+// ProjectRepo links a git repository checkout to a Project.
+type ProjectRepo struct {
+	ID           string `json:"id"`
+	ProjectID    string `json:"projectId"`
+	Name         string `json:"name"`
+	RepoFullName string `json:"repoFullName,omitempty"` // e.g. "owner/repo"
+	LocalPath    string `json:"localPath"`
+	RemoteURL    string `json:"remoteUrl,omitempty"`
+	BaseBranch   string `json:"baseBranch,omitempty"`
+	Mode         string `json:"mode,omitempty"` // "worktree" | "checkout"
+	Position     int    `json:"position"`
+}
+
+// ProjectSetupHook defines a setup script step run when initializing a worktree.
+type ProjectSetupHook struct {
+	Name    string `json:"name"`
+	Command string `json:"command"`
+	Cwd     string `json:"cwd,omitempty"`
+	Timeout int    `json:"timeoutSeconds,omitempty"`
+}
+
+// ProjectSetup holds project setup scripts, version history metadata, and last run status.
+type ProjectSetup struct {
+	ProjectID     string             `json:"projectId"`
+	Version       int                `json:"version"`
+	Hooks         []ProjectSetupHook `json:"hooks,omitempty"`
+	InstallScript string             `json:"installScript,omitempty"`
+	RunScript     string             `json:"runScript,omitempty"`
+	LastStatus    string             `json:"lastStatus,omitempty"` // "idle" | "running" | "succeeded" | "failed"
+	LastLog       string             `json:"lastLog,omitempty"`
+	LastRunAt     *time.Time         `json:"lastRunAt,omitempty"`
+	UpdatedAt     time.Time          `json:"updatedAt"`
+}
+
+// EnvVarScope identifies where an environment variable applies.
+type EnvVarScope string
+
+const (
+	EnvScopeGlobal  EnvVarScope = "global"
+	EnvScopeProject EnvVarScope = "project"
+	EnvScopeThread  EnvVarScope = "thread"
+)
+
+// EnvVar stores a local environment variable scoped to global, project, or thread.
+type EnvVar struct {
+	ID        string      `json:"id"`
+	Scope     EnvVarScope `json:"scope"`
+	ScopeID   string      `json:"scopeId,omitempty"`
+	Key       string      `json:"key"`
+	Value     string      `json:"value,omitempty"` // Redacted on list if Secret=true unless explicitly revealed
+	Secret    bool        `json:"secret,omitempty"`
+	CreatedAt time.Time   `json:"createdAt"`
+	UpdatedAt time.Time   `json:"updatedAt"`
+}
+
+// Worktree represents a Capy-managed git worktree on disk.
+type Worktree struct {
+	ID            string     `json:"id"`
+	ProjectID     string     `json:"projectId,omitempty"`
+	ThreadID      string     `json:"threadId,omitempty"`
+	Name          string     `json:"name"`
+	Path          string     `json:"path"`
+	RepoPath      string     `json:"repoPath"`
+	Branch        string     `json:"branch"`
+	BaseBranch    string     `json:"baseBranch,omitempty"`
+	HeadSHA       string     `json:"headSha,omitempty"`
+	Dirty         bool       `json:"dirty"`
+	DiskBytes     int64      `json:"diskBytes,omitempty"`
+	ArchivedAt    *time.Time `json:"archivedAt,omitempty"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
+}
+
+// CheckoutInfo describes a discovered local git checkout on disk.
+type CheckoutInfo struct {
+	Path          string `json:"path"`
+	GitDir        string `json:"gitDir,omitempty"`
+	CommonGitDir  string `json:"commonGitDir,omitempty"`
+	RepoIdentity  string `json:"repoIdentity,omitempty"`
+	RepoFullName  string `json:"repoFullName,omitempty"`
+	RemoteURL     string `json:"remoteUrl,omitempty"`
+	Branch        string `json:"branch,omitempty"`
+	DefaultBranch string `json:"defaultBranch,omitempty"`
+	HeadSHA       string `json:"headSha,omitempty"`
+	Dirty         bool   `json:"dirty"`
+	IsWorktree    bool   `json:"isWorktree"`
+}
+
+// --- Threads, Captains, Runs, Messages & Takeovers ---
+
+// ThreadKind distinguishes normal threads from captains, side threads, subagents, and automations.
+type ThreadKind string
+
+const (
+	ThreadKindThread     ThreadKind = "thread"
+	ThreadKindCaptain    ThreadKind = "captain"
+	ThreadKindSideThread ThreadKind = "side_thread"
+	ThreadKindSubagent   ThreadKind = "subagent"
+	ThreadKindAutomation ThreadKind = "automation"
+)
+
+// ThreadStatus summarizes the live execution state of a thread.
+type ThreadStatus string
+
+const (
+	ThreadStatusIdle    ThreadStatus = "idle"
+	ThreadStatusWorking ThreadStatus = "working"
+	ThreadStatusWaiting ThreadStatus = "waiting" // Waiting on user takeover / approval / clarify
+	ThreadStatusError   ThreadStatus = "error"
+)
+
+// RunStatus represents the lifecycle state of a single agent run.
+type RunStatus string
+
+const (
+	RunStatusStarting    RunStatus = "starting"
+	RunStatusRunning     RunStatus = "running"
+	RunStatusWaiting     RunStatus = "waiting"
+	RunStatusCompleted   RunStatus = "completed"
+	RunStatusInterrupted RunStatus = "interrupted"
+	RunStatusAborted     RunStatus = "aborted"
+	RunStatusFailed      RunStatus = "failed"
+)
+
+// ReasoningEffort controls provider reasoning depth.
+type ReasoningEffort string
+
+const (
+	EffortDefault ReasoningEffort = ""
+	EffortInstant ReasoningEffort = "instant"
+	EffortMinimal ReasoningEffort = "minimal"
+	EffortLow     ReasoningEffort = "low"
+	EffortMedium  ReasoningEffort = "medium"
+	EffortHigh    ReasoningEffort = "high"
+	EffortXHigh   ReasoningEffort = "xhigh"
+	EffortMax     ReasoningEffort = "max"
+)
+
+// PermissionMode configures tool-approval behavior for a thread/run.
+type PermissionMode string
+
+const (
+	PermissionSupervised PermissionMode = "supervised"
+	PermissionAutoEdit   PermissionMode = "auto_edit"
+	PermissionFullAccess PermissionMode = "full_access"
+	PermissionPlan       PermissionMode = "plan"
+)
+
+// CaptainMeta holds persona metadata when Thread.Kind == ThreadKindCaptain.
+type CaptainMeta struct {
+	Alias       string   `json:"alias,omitempty"`
+	Description string   `json:"description,omitempty"`
+	AvatarEmoji string   `json:"avatarEmoji,omitempty"`
+	AvatarPath  string   `json:"avatarPath,omitempty"`
+	Color       string   `json:"color,omitempty"`
+	SystemNote  string   `json:"systemNote,omitempty"`
+	VolumeID    string   `json:"volumeId,omitempty"`
+	CrewIDs     []string `json:"crewIds,omitempty"`
+}
+
+// DiffStat summarizes line and file deltas for a thread or turn.
+type DiffStat struct {
+	FilesChanged int `json:"filesChanged"`
+	Additions    int `json:"additions"`
+	Deletions    int `json:"deletions"`
+}
+
+// ContextSegment accounts for a named slice of the model context window.
+type ContextSegment struct {
+	Label  string `json:"label"` // "system" | "instructions" | "messages" | "tools" | "files"
+	Tokens int64  `json:"tokens"`
+}
+
+// ContextUsage tracks live context window consumption and compaction threshold.
+type ContextUsage struct {
+	UsedTokens       int64            `json:"usedTokens"`
+	LimitTokens      int64            `json:"limitTokens"`
+	CompactAtTokens  int64            `json:"compactAtTokens,omitempty"`
+	PercentUsed      float64          `json:"percentUsed"`
+	Segments         []ContextSegment `json:"segments,omitempty"`
+	LastCompactedAt  *time.Time       `json:"lastCompactedAt,omitempty"`
+}
+
+// TodoItem represents an agent-tracked task item shown in Thread Overview.
+type TodoItem struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Status string `json:"status"` // "pending" | "in_progress" | "completed" | "canceled"
+}
+
+// Thread is the core conversation & workspace entity (Capy "Jam").
+type Thread struct {
+	ID              string          `json:"id"`
+	Code            string          `json:"code,omitempty"` // e.g. "CAPY-42"
+	Kind            ThreadKind      `json:"kind"`
+	ProjectID       string          `json:"projectId,omitempty"`
+	ParentThreadID  string          `json:"parentThreadId,omitempty"`
+	CaptainID       string          `json:"captainId,omitempty"`
+	AutomationID    string          `json:"automationId,omitempty"`
+	Title           string          `json:"title"`
+	TitleCustom     bool            `json:"titleCustom,omitempty"`
+	CaptainMeta     *CaptainMeta    `json:"captainMeta,omitempty"`
+	FolderID        string          `json:"folderId,omitempty"`
+	Tags            []string        `json:"tags,omitempty"`
+	Pinned          bool            `json:"pinned,omitempty"`
+	Settled         bool            `json:"settled,omitempty"`
+	Archived        bool            `json:"archived,omitempty"`
+	UnreadCount     int             `json:"unreadCount,omitempty"`
+	NeedsAttention  bool            `json:"needsAttention,omitempty"`
+	Status          ThreadStatus    `json:"status"`
+	ActiveRunID     string          `json:"activeRunId,omitempty"`
+	ProviderID      string          `json:"providerId,omitempty"`
+	ModelID         string          `json:"modelId,omitempty"`
+	Effort          ReasoningEffort `json:"effort,omitempty"`
+	PermissionMode  PermissionMode  `json:"permissionMode,omitempty"`
+	WorktreePath    string          `json:"worktreePath,omitempty"`
+	WorktreeMode    string          `json:"worktreeMode,omitempty"` // "worktree" | "checkout" | "scratch"
+	Branch          string          `json:"branch,omitempty"`
+	DiffStat        *DiffStat       `json:"diffStat,omitempty"`
+	ContextUsage    *ContextUsage   `json:"contextUsage,omitempty"`
+	Todos           []TodoItem      `json:"todos,omitempty"`
+	PaneLayoutJSON  json.RawMessage `json:"paneLayoutJson,omitempty"`
+	LastMessageAt   *time.Time      `json:"lastMessageAt,omitempty"`
+	ArchivedAt      *time.Time      `json:"archivedAt,omitempty"`
+	CreatedAt       time.Time       `json:"createdAt"`
+	UpdatedAt       time.Time       `json:"updatedAt"`
+}
+
+// TokenUsage records token counts and estimated USD cost for a run or turn.
+type TokenUsage struct {
+	InputTokens      int64   `json:"inputTokens"`
+	OutputTokens     int64   `json:"outputTokens"`
+	CacheReadTokens  int64   `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens int64   `json:"cacheWriteTokens,omitempty"`
+	ReasoningTokens  int64   `json:"reasoningTokens,omitempty"`
+	TotalTokens      int64   `json:"totalTokens"`
+	EstimatedCostUSD float64 `json:"estimatedCostUsd,omitempty"`
+}
+
+// Run tracks one execution attempt against a provider adapter inside a thread.
+type Run struct {
+	ID                string      `json:"id"`
+	ThreadID          string      `json:"threadId"`
+	Ordinal           int         `json:"ordinal"`
+	ProviderID        string      `json:"providerId"`
+	ProviderSessionID string      `json:"providerSessionId,omitempty"`
+	ModelID           string      `json:"modelId"`
+	Status            RunStatus   `json:"status"`
+	Error             string      `json:"error,omitempty"`
+	Usage             *TokenUsage `json:"usage,omitempty"`
+	StartedAt         time.Time   `json:"startedAt"`
+	CompletedAt       *time.Time  `json:"completedAt,omitempty"`
+}
+
+// MessageRole identifies the author of a timeline message.
+type MessageRole string
+
+const (
+	RoleUser      MessageRole = "user"
+	RoleAssistant MessageRole = "assistant"
+	RoleSystem    MessageRole = "system"
+)
+
+// ContentPart is a typed segment of a message (text, reasoning, attachment, diff ref, drive ref).
+type ContentPart struct {
+	Type         string `json:"type"` // "text" | "reasoning" | "attachment" | "mention" | "diff_ref" | "drive_ref" | "error" | "compact"
+	Text         string `json:"text,omitempty"`
+	AttachmentID string `json:"attachmentId,omitempty"`
+	Filename     string `json:"filename,omitempty"`
+	MimeType     string `json:"mimeType,omitempty"`
+	Path         string `json:"path,omitempty"`
+	VolumeID     string `json:"volumeId,omitempty"`
+}
+
+// MessageVersion records an editable/branchable revision of a user message.
+type MessageVersion struct {
+	VersionID string        `json:"versionId"`
+	Index     int           `json:"index"`
+	Text      string        `json:"text"`
+	Parts     []ContentPart `json:"parts,omitempty"`
+	CreatedAt time.Time     `json:"createdAt"`
+}
+
+// Message is a conversation turn entry in a thread timeline, supporting edit
+// history and conversation branching.
+type Message struct {
+	ID              string           `json:"id"`
+	ThreadID        string           `json:"threadId"`
+	RunID           string           `json:"runId,omitempty"`
+	Role            MessageRole      `json:"role"`
+	Status          string           `json:"status"` // "streaming" | "complete" | "aborted" | "error"
+	Text            string           `json:"text"`
+	Reasoning       string           `json:"reasoning,omitempty"`
+	Parts           []ContentPart    `json:"parts,omitempty"`
+	Attachments     []Attachment     `json:"attachments,omitempty"`
+	ParentMessageID string           `json:"parentMessageId,omitempty"`
+	EditOfMessageID string           `json:"editOfMessageId,omitempty"`
+	ActiveVersion   int              `json:"activeVersion,omitempty"`
+	VersionCount    int              `json:"versionCount,omitempty"`
+	Versions        []MessageVersion `json:"versions,omitempty"`
+	BranchID        string           `json:"branchId,omitempty"`
+	ModelID         string           `json:"modelId,omitempty"`
+	Usage           *TokenUsage      `json:"usage,omitempty"`
+	CreatedAt       time.Time        `json:"createdAt"`
+	UpdatedAt       time.Time        `json:"updatedAt"`
+}
+
+// TurnItemKind classifies structured tool activity rows in a turn.
+type TurnItemKind string
+
+const (
+	TurnItemToolCall  TurnItemKind = "tool_call"
+	TurnItemCommand   TurnItemKind = "command"
+	TurnItemFileEdit  TurnItemKind = "file_edit"
+	TurnItemFileRead  TurnItemKind = "file_read"
+	TurnItemSearch    TurnItemKind = "search"
+	TurnItemSubagent  TurnItemKind = "subagent"
+	TurnItemMCPTool   TurnItemKind = "mcp_tool"
+	TurnItemWebSearch TurnItemKind = "web_search"
+)
+
+// TurnItemPhase tracks the live phase of a TurnItem.
+type TurnItemPhase string
+
+const (
+	TurnPhaseForming TurnItemPhase = "forming"
+	TurnPhaseRunning TurnItemPhase = "running"
+	TurnPhaseDone    TurnItemPhase = "done"
+	TurnPhaseFailed  TurnItemPhase = "failed"
+)
+
+// TurnItem stores a render-only summary of a tool call, shell command, file
+// change, or subagent invocation. Full raw stdout/stderr lives in the per-thread
+// JSONL journal at JournalOffset.
+type TurnItem struct {
+	ID            string          `json:"id"`
+	ThreadID      string          `json:"threadId"`
+	RunID         string          `json:"runId"`
+	MessageID     string          `json:"messageId,omitempty"`
+	Ordinal       int             `json:"ordinal"`
+	Kind          TurnItemKind    `json:"kind"`
+	Phase         TurnItemPhase   `json:"phase"`
+	ToolCallID    string          `json:"toolCallId,omitempty"`
+	ToolName      string          `json:"toolName,omitempty"`
+	Title         string          `json:"title,omitempty"`
+	InputSummary  string          `json:"inputSummary,omitempty"`
+	OutputPreview string          `json:"outputPreview,omitempty"`
+	TouchedPaths  []string        `json:"touchedPaths,omitempty"`
+	SubThreadID   string          `json:"subThreadId,omitempty"`
+	ExitCode      *int            `json:"exitCode,omitempty"`
+	DurationMs    int64           `json:"durationMs,omitempty"`
+	Error         string          `json:"error,omitempty"`
+	JournalOffset int64           `json:"journalOffset"`
+	JournalLength int64           `json:"journalLength,omitempty"`
+	Meta          json.RawMessage `json:"meta,omitempty"`
+	CreatedAt     time.Time       `json:"createdAt"`
+	UpdatedAt     time.Time       `json:"updatedAt"`
+}
+
+// RuntimeRequestKind distinguishes interactive takeover cards shown above the composer.
+type RuntimeRequestKind string
+
+const (
+	RequestKindClarify    RuntimeRequestKind = "clarify"
+	RequestKindPermission RuntimeRequestKind = "permission"
+	RequestKindEnvRequest RuntimeRequestKind = "env_request"
+)
+
+// RuntimeRequestStatus tracks whether a takeover prompt is awaiting user action.
+type RuntimeRequestStatus string
+
+const (
+	RequestStatusPending   RuntimeRequestStatus = "pending"
+	RequestStatusResolved  RuntimeRequestStatus = "resolved"
+	RequestStatusCanceled  RuntimeRequestStatus = "canceled"
+	RequestStatusDismissed RuntimeRequestStatus = "dismissed"
+)
+
+// ClarifyOption is a selectable answer inside a ClarifyQuestion (1-9 hotkey).
+type ClarifyOption struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+	Recommended bool   `json:"recommended,omitempty"`
+}
+
+// ClarifyQuestion is one step inside a clarify takeover prompt.
+type ClarifyQuestion struct {
+	ID          string          `json:"id"`
+	Prompt      string          `json:"prompt"`
+	MultiSelect bool            `json:"multiSelect,omitempty"`
+	AllowOther  bool            `json:"allowOther,omitempty"`
+	Options     []ClarifyOption `json:"options,omitempty"`
+}
+
+// EnvRequestField describes one missing environment variable requested by an agent.
+type EnvRequestField struct {
+	Key         string `json:"key"`
+	Description string `json:"description,omitempty"`
+	Secret      bool   `json:"secret,omitempty"`
+	Required    bool   `json:"required,omitempty"`
+	DefaultVal  string `json:"defaultValue,omitempty"`
+}
+
+// RuntimeRequestResolution captures the user's answer to a RuntimeRequest.
+type RuntimeRequestResolution struct {
+	Decision    string              `json:"decision,omitempty"` // "allow" | "always" | "deny" | "submit" | "later"
+	RulePattern string              `json:"rulePattern,omitempty"`
+	Answers     map[string][]string `json:"answers,omitempty"` // questionID -> selected option IDs / custom text
+	EnvValues   map[string]string   `json:"envValues,omitempty"`
+	EnvScope    EnvVarScope         `json:"envScope,omitempty"` // "thread" | "project"
+	Note        string              `json:"note,omitempty"`
+}
+
+// RuntimeRequest represents a pending or resolved takeover prompt (clarify,
+// permission approval, or environment variable request).
+type RuntimeRequest struct {
+	ID          string                    `json:"id"`
+	ThreadID    string                    `json:"threadId"`
+	RunID       string                    `json:"runId"`
+	ToolCallID  string                    `json:"toolCallId,omitempty"`
+	Kind        RuntimeRequestKind        `json:"kind"`
+	Status      RuntimeRequestStatus      `json:"status"`
+	Title       string                    `json:"title"`
+	Description string                    `json:"description,omitempty"`
+	ToolName    string                    `json:"toolName,omitempty"`
+	Command     string                    `json:"command,omitempty"`
+	TargetPath  string                    `json:"targetPath,omitempty"`
+	Questions   []ClarifyQuestion         `json:"questions,omitempty"`
+	EnvFields   []EnvRequestField         `json:"envFields,omitempty"`
+	Resolution  *RuntimeRequestResolution `json:"resolution,omitempty"`
+	CreatedAt   time.Time                 `json:"createdAt"`
+	ResolvedAt  *time.Time                `json:"resolvedAt,omitempty"`
+}
+
+// QueuedMessage is a follow-up message queued while an agent run is active.
+type QueuedMessage struct {
+	ID          string       `json:"id"`
+	ThreadID    string       `json:"threadId"`
+	Text        string       `json:"text"`
+	Attachments []Attachment `json:"attachments,omitempty"`
+	Mode        string       `json:"mode,omitempty"` // "queue" | "steer"
+	Position    int          `json:"position"`
+	CreatedAt   time.Time    `json:"createdAt"`
+}
+
+// --- Folders & Tags ---
+
+// Folder organizes threads in the sidebar's Folders grouping mode.
+type Folder struct {
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	Icon       string    `json:"icon,omitempty"`
+	Color      string    `json:"color,omitempty"`
+	Position   int       `json:"position"`
+	Collapsed  bool      `json:"collapsed,omitempty"`
+	ThreadIDs  []string  `json:"threadIds,omitempty"`
+	CreatedAt  time.Time `json:"createdAt"`
+	UpdatedAt  time.Time `json:"updatedAt"`
+}
+
+// Tag is a user-defined label assignable to threads.
+type Tag struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Color     string    `json:"color,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// --- Git, Checkpoints, Diffs, Files, Search & Ports ---
+
+// DiffScope selects which comparison range a diff request computes.
+type DiffScope string
+
+const (
+	DiffScopeUncommitted DiffScope = "uncommitted"
+	DiffScopeTurn        DiffScope = "turn"
+	DiffScopePRPreview   DiffScope = "pr_preview"
+)
+
+// Checkpoint captures a turn's workspace snapshot in an isolated GIT_OBJECT_DIRECTORY.
+type Checkpoint struct {
+	ID        string    `json:"id"`
+	ThreadID  string    `json:"threadId"`
+	RunID     string    `json:"runId"`
+	TurnIndex int       `json:"turnIndex"`
+	TreeSHA   string    `json:"treeSha"`
+	BaseSHA   string    `json:"baseSha"`
+	StorePath string    `json:"storePath,omitempty"`
+	Stats     *DiffStat `json:"stats,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// TurnDiff represents the diff metadata between two turn checkpoints.
+type TurnDiff struct {
+	TurnIndex    int       `json:"turnIndex"`
+	RunID        string    `json:"runId,omitempty"`
+	CheckpointID string    `json:"checkpointId,omitempty"`
+	FromSHA      string    `json:"fromSha"`
+	ToSHA        string    `json:"toSha"`
+	Summary      string    `json:"summary,omitempty"`
+	Stats        DiffStat  `json:"stats"`
+	ChangedPaths []string  `json:"changedPaths,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
+}
+
+// GitStatus summarizes repository state for a workspace or thread checkout.
+type GitStatus struct {
+	WorktreePath string   `json:"worktreePath"`
+	Branch       string   `json:"branch"`
+	Upstream     string   `json:"upstream,omitempty"`
+	HeadSHA      string   `json:"headSha,omitempty"`
+	Ahead        int      `json:"ahead"`
+	Behind       int      `json:"behind"`
+	Clean        bool     `json:"clean"`
+	Staged       []string `json:"staged,omitempty"`
+	Modified     []string `json:"modified,omitempty"`
+	Untracked    []string `json:"untracked,omitempty"`
+	Conflicted   []string `json:"conflicted,omitempty"`
+	DiffStat     DiffStat `json:"diffStat"`
+}
+
+// DiffFile describes a single file's diff metadata and optional unified patch.
+type DiffFile struct {
+	Path       string `json:"path"`
+	OldPath    string `json:"oldPath,omitempty"`
+	Status     string `json:"status"` // "added" | "modified" | "deleted" | "renamed" | "copied"
+	Binary     bool   `json:"binary,omitempty"`
+	Additions  int    `json:"additions"`
+	Deletions  int    `json:"deletions"`
+	Patch      string `json:"patch,omitempty"`
+	OldContent string `json:"oldContent,omitempty"`
+	NewContent string `json:"newContent,omitempty"`
+	Truncated  bool   `json:"truncated,omitempty"`
+}
+
+// FileEntry describes a file or directory inside a workspace tree.
+type FileEntry struct {
+	Name      string    `json:"name"`
+	Path      string    `json:"path"` // Workspace-relative slash path
+	IsDir     bool      `json:"isDir"`
+	Size      int64     `json:"size"`
+	Mode      string    `json:"mode,omitempty"`
+	GitStatus string    `json:"gitStatus,omitempty"` // "", "M", "A", "D", "?", "!"
+	ModTime   time.Time `json:"modTime"`
+}
+
+// FileContent holds file contents returned by fs.read (UTF-8 text or base64 binary).
+type FileContent struct {
+	Path       string `json:"path"`
+	Kind       string `json:"kind"` // "text" | "binary"
+	Content    string `json:"content,omitempty"`
+	Base64     string `json:"base64,omitempty"`
+	MimeType   string `json:"mimeType,omitempty"`
+	Size       int64  `json:"size"`
+	SHA256     string `json:"sha256,omitempty"`
+	TotalLines int    `json:"totalLines,omitempty"`
+	Truncated  bool   `json:"truncated,omitempty"`
+}
+
+// SearchMatch is one line match inside a workspace content search result.
+type SearchMatch struct {
+	Path       string `json:"path"`
+	Line       int    `json:"line"`
+	Column     int    `json:"column,omitempty"`
+	LineText   string `json:"lineText"`
+	MatchStart int    `json:"matchStart,omitempty"`
+	MatchEnd   int    `json:"matchEnd,omitempty"`
+}
+
+// SearchResult aggregates file-path or content search results.
+type SearchResult struct {
+	Query     string        `json:"query"`
+	Files     []string      `json:"files,omitempty"`
+	Matches   []SearchMatch `json:"matches,omitempty"`
+	Truncated bool          `json:"truncated,omitempty"`
+	ElapsedMs int64         `json:"elapsedMs,omitempty"`
+}
+
+// ListeningPort describes a locally listening TCP port discovered for preview panes.
+type ListeningPort struct {
+	Port      int    `json:"port"`
+	Host      string `json:"host"`
+	URL       string `json:"url"`
+	PID       int    `json:"pid"`
+	Command   string `json:"command,omitempty"`
+	Cwd       string `json:"cwd,omitempty"`
+	Workspace bool   `json:"workspace,omitempty"` // True when matched to active workspace/PTY tree
+}
+
+// --- Terminals ---
+
+// TerminalSession describes a daemon-managed PTY shell session.
+type TerminalSession struct {
+	ID         string     `json:"id"`
+	ThreadID   string     `json:"threadId,omitempty"`
+	Title      string     `json:"title,omitempty"`
+	Cwd        string     `json:"cwd"`
+	Shell      string     `json:"shell,omitempty"`
+	Cols       int        `json:"cols"`
+	Rows       int        `json:"rows"`
+	PID        int        `json:"pid,omitempty"`
+	Foreground string     `json:"foreground,omitempty"`
+	Running    bool       `json:"running"`
+	ExitCode   *int       `json:"exitCode,omitempty"`
+	LastSeq    int64      `json:"lastSeq"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	ExitedAt   *time.Time `json:"exitedAt,omitempty"`
+}
+
+// TerminalEventKind distinguishes PTY stream event payloads.
+type TerminalEventKind string
+
+const (
+	TerminalEventData   TerminalEventKind = "data"
+	TerminalEventExit   TerminalEventKind = "exit"
+	TerminalEventResync TerminalEventKind = "resync"
+)
+
+// TerminalEvent is an ordered event in a PTY session replay ring and live stream.
+type TerminalEvent struct {
+	TerminalID string            `json:"terminalId"`
+	Seq        int64             `json:"seq"`
+	Kind       TerminalEventKind `json:"kind"`
+	DataBase64 string            `json:"dataBase64,omitempty"`
+	ExitCode   *int              `json:"exitCode,omitempty"`
+	Timestamp  time.Time         `json:"timestamp"`
+}
+
+// --- Providers, Models & Session Import ---
+
+// ProviderCapabilities declares what features a CLI provider adapter supports
+// so orchestration and UI never branch on provider names.
+type ProviderCapabilities struct {
+	Streaming         bool     `json:"streaming"`
+	Reasoning         bool     `json:"reasoning"`
+	ToolUse           bool     `json:"toolUse"`
+	Images            bool     `json:"images"`
+	SteerInFlight     bool     `json:"steerInFlight"`
+	StopTurnInPlace   bool     `json:"stopTurnInPlace"`
+	ResumeSession     bool     `json:"resumeSession"`
+	ForkSession       bool     `json:"forkSession"`
+	RollbackTurn      bool     `json:"rollbackTurn"`
+	Prewarm           bool     `json:"prewarm"`
+	PermissionModes   []string `json:"permissionModes,omitempty"`
+	EffortLevels      []string `json:"effortLevels,omitempty"`
+	NativePlanMode    bool     `json:"nativePlanMode"`
+}
+
+// ModelInfo describes one model exposed by a provider adapter.
+type ModelInfo struct {
+	ID               string   `json:"id"`
+	ProviderID       string   `json:"providerId"`
+	Name             string   `json:"name"`
+	Family           string   `json:"family,omitempty"`
+	ContextWindow    int64    `json:"contextWindow,omitempty"`
+	MaxOutputTokens  int64    `json:"maxOutputTokens,omitempty"`
+	SupportsImages   bool     `json:"supportsImages,omitempty"`
+	SupportsEffort   bool     `json:"supportsEffort,omitempty"`
+	InputCostPer1M   float64  `json:"inputCostPer1M,omitempty"`
+	OutputCostPer1M  float64  `json:"outputCostPer1M,omitempty"`
+	Enabled          bool     `json:"enabled"`
+	Favorite         bool     `json:"favorite,omitempty"`
+	Tags             []string `json:"tags,omitempty"`
+}
+
+// ProviderInfo describes a local CLI provider (e.g. claude, codex) and its status.
+type ProviderInfo struct {
+	ID            string               `json:"id"` // "claude" | "codex"
+	Name          string               `json:"name"`
+	BinaryPath    string               `json:"binaryPath,omitempty"`
+	Version       string               `json:"version,omitempty"`
+	Available     bool                 `json:"available"`
+	Authenticated bool                 `json:"authenticated"`
+	AccountLabel  string               `json:"accountLabel,omitempty"`
+	PlanLabel     string               `json:"planLabel,omitempty"`
+	DefaultModel  string               `json:"defaultModel,omitempty"`
+	Error         string               `json:"error,omitempty"`
+	Capabilities  ProviderCapabilities `json:"capabilities"`
+	Models        []ModelInfo          `json:"models,omitempty"`
+	CheckedAt     *time.Time           `json:"checkedAt,omitempty"`
+}
+
+// ImportCandidate describes a local Claude Code or Codex session available for import.
+type ImportCandidate struct {
+	ID            string    `json:"id"`
+	Source        string    `json:"source"` // "claude" | "codex"
+	SourcePath    string    `json:"sourcePath"`
+	Title         string    `json:"title"`
+	ProjectPath   string    `json:"projectPath,omitempty"`
+	MessageCount  int       `json:"messageCount"`
+	AlreadyImport bool      `json:"alreadyImported,omitempty"`
+	UpdatedAt     time.Time `json:"updatedAt"`
+}
+
+// ImportResult summarizes a completed session import batch.
+type ImportResult struct {
+	ImportedCount int      `json:"importedCount"`
+	SkippedCount  int      `json:"skippedCount"`
+	ThreadIDs     []string `json:"threadIds,omitempty"`
+	Errors        []string `json:"errors,omitempty"`
+}
+
+// --- Issues (Linear-style Local Issue Tracker) ---
+
+// IssuePriority ranks issue urgency (0=none, 1=urgent, 2=high, 3=medium, 4=low).
+type IssuePriority int
+
+const (
+	IssuePriorityNone   IssuePriority = 0
+	IssuePriorityUrgent IssuePriority = 1
+	IssuePriorityHigh   IssuePriority = 2
+	IssuePriorityMedium IssuePriority = 3
+	IssuePriorityLow    IssuePriority = 4
+)
+
+// IssueStateCategory groups custom states into workflow phases.
+type IssueStateCategory string
+
+const (
+	IssueCategoryBacklog    IssueStateCategory = "backlog"
+	IssueCategoryUnstarted  IssueStateCategory = "unstarted"
+	IssueCategoryStarted    IssueStateCategory = "started"
+	IssueCategoryCompleted  IssueStateCategory = "completed"
+	IssueCategoryCanceled   IssueStateCategory = "canceled"
+)
+
+// IssueState defines a Kanban column / status value for local issues.
+type IssueState struct {
+	ID        string             `json:"id"`
+	Name      string             `json:"name"`
+	Category  IssueStateCategory `json:"category"`
+	Color     string             `json:"color"`
+	Position  int                `json:"position"`
+	IsDefault bool               `json:"isDefault,omitempty"`
+}
+
+// IssueLabel is a color-coded label attached to issues.
+type IssueLabel struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Color string `json:"color"`
+}
+
+// IssueRelationKind describes how two issues relate.
+type IssueRelationKind string
+
+const (
+	IssueRelationBlocks    IssueRelationKind = "blocks"
+	IssueRelationBlockedBy IssueRelationKind = "blocked_by"
+	IssueRelationRelated   IssueRelationKind = "related"
+	IssueRelationDuplicate IssueRelationKind = "duplicate"
+)
+
+// IssueRelation links two issues together.
+type IssueRelation struct {
+	ID            string            `json:"id"`
+	IssueID       string            `json:"issueId"`
+	TargetIssueID string            `json:"targetIssueId"`
+	TargetCode    string            `json:"targetCode,omitempty"`
+	TargetTitle   string            `json:"targetTitle,omitempty"`
+	Kind          IssueRelationKind `json:"kind"`
+	CreatedAt     time.Time         `json:"createdAt"`
+}
+
+// IssueComment is a Markdown comment on an issue.
+type IssueComment struct {
+	ID        string    `json:"id"`
+	IssueID   string    `json:"issueId"`
+	Author    string    `json:"author"`
+	Body      string    `json:"body"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// Issue is a local issue card supporting List and Kanban Board views.
+type Issue struct {
+	ID              string          `json:"id"`
+	Code            string          `json:"code"` // e.g. "CAP-12"
+	Number          int             `json:"number"`
+	ProjectID       string          `json:"projectId,omitempty"`
+	CaptainID       string          `json:"captainId,omitempty"`
+	Title           string          `json:"title"`
+	Description     string          `json:"description,omitempty"`
+	StateID         string          `json:"stateId"`
+	Priority        IssuePriority   `json:"priority"`
+	Assignee        string          `json:"assignee,omitempty"`
+	LabelIDs        []string        `json:"labelIds,omitempty"`
+	LinkedThreadIDs []string        `json:"linkedThreadIds,omitempty"`
+	LinkedPRURLs    []string        `json:"linkedPrUrls,omitempty"`
+	Relations       []IssueRelation `json:"relations,omitempty"`
+	Position        int             `json:"position"`
+	DueDate         *time.Time      `json:"dueDate,omitempty"`
+	Unread          bool            `json:"unread,omitempty"`
+	ArchivedAt      *time.Time      `json:"archivedAt,omitempty"`
+	CreatedAt       time.Time       `json:"createdAt"`
+	UpdatedAt       time.Time       `json:"updatedAt"`
+}
+
+// --- Pull Requests (`gh` CLI Backed) ---
+
+// PullState represents a pull request's lifecycle state.
+type PullState string
+
+const (
+	PullStateOpen   PullState = "open"
+	PullStateDraft  PullState = "draft"
+	PullStateMerged PullState = "merged"
+	PullStateClosed PullState = "closed"
+)
+
+// PullCheck represents a CI status check or workflow run on a PR.
+type PullCheck struct {
+	Name       string     `json:"name"`
+	Status     string     `json:"status"`     // "queued" | "in_progress" | "completed"
+	Conclusion string     `json:"conclusion"` // "success" | "failure" | "neutral" | "skipped" | "pending"
+	URL        string     `json:"url,omitempty"`
+	StartedAt  *time.Time `json:"startedAt,omitempty"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+}
+
+// PullComment represents an issue comment or inline review comment on a PR.
+type PullComment struct {
+	ID        string    `json:"id"`
+	Author    string    `json:"author"`
+	AvatarURL string    `json:"avatarUrl,omitempty"`
+	Body      string    `json:"body"`
+	Path      string    `json:"path,omitempty"`
+	Line      int       `json:"line,omitempty"`
+	Side      string    `json:"side,omitempty"` // "LEFT" | "RIGHT"
+	InReplyTo string    `json:"inReplyTo,omitempty"`
+	Resolved  bool      `json:"resolved,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// PullReview represents a submitted GitHub PR review.
+type PullReview struct {
+	ID          string    `json:"id"`
+	Author      string    `json:"author"`
+	AvatarURL   string    `json:"avatarUrl,omitempty"`
+	State       string    `json:"state"` // "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED"
+	Body        string    `json:"body,omitempty"`
+	SubmittedAt time.Time `json:"submittedAt"`
+}
+
+// PullDiffFile extends DiffFile with per-file review viewed tracking.
+type PullDiffFile struct {
+	DiffFile
+	Viewed bool `json:"viewed,omitempty"`
+}
+
+// PullRequest represents a GitHub pull request synced via `gh` CLI.
+type PullRequest struct {
+	ID             string       `json:"id"` // e.g. "owner/repo#123"
+	ProjectID      string       `json:"projectId,omitempty"`
+	RepoFullName   string       `json:"repoFullName"`
+	Number         int          `json:"number"`
+	Title          string       `json:"title"`
+	Body           string       `json:"body,omitempty"`
+	State          PullState    `json:"state"`
+	Draft          bool         `json:"draft"`
+	URL            string       `json:"url"`
+	Author         string       `json:"author"`
+	AuthorAvatar   string       `json:"authorAvatar,omitempty"`
+	HeadBranch     string       `json:"headBranch"`
+	BaseBranch     string       `json:"baseBranch"`
+	HeadSHA        string       `json:"headSha,omitempty"`
+	Mergeable      string       `json:"mergeable,omitempty"` // "MERGEABLE" | "CONFLICTING" | "UNKNOWN"
+	ReviewDecision string       `json:"reviewDecision,omitempty"`
+	Labels         []string     `json:"labels,omitempty"`
+	Reviewers      []string     `json:"reviewers,omitempty"`
+	LinkedThreadID string       `json:"linkedThreadId,omitempty"`
+	LinkedIssueIDs []string     `json:"linkedIssueIds,omitempty"`
+	Additions      int          `json:"additions"`
+	Deletions      int          `json:"deletions"`
+	ChangedFiles   int          `json:"changedFiles"`
+	Checks         []PullCheck  `json:"checks,omitempty"`
+	Reviews        []PullReview `json:"reviews,omitempty"`
+	GuideSummary   string       `json:"guideSummary,omitempty"`
+	CreatedAt      time.Time    `json:"createdAt"`
+	UpdatedAt      time.Time    `json:"updatedAt"`
+}
+
+// --- Automations (Cron & Manual Workflows) ---
+
+// AutomationRunStatus tracks one execution of an Automation.
+type AutomationRunStatus string
+
+const (
+	AutomationRunPending   AutomationRunStatus = "pending"
+	AutomationRunRunning   AutomationRunStatus = "running"
+	AutomationRunSucceeded AutomationRunStatus = "succeeded"
+	AutomationRunFailed    AutomationRunStatus = "failed"
+	AutomationRunCanceled  AutomationRunStatus = "canceled"
+)
+
+// Automation defines a scheduled (cron) or manual agent workflow.
+type Automation struct {
+	ID            string          `json:"id"`
+	Name          string          `json:"name"`
+	Description   string          `json:"description,omitempty"`
+	ProjectID     string          `json:"projectId,omitempty"`
+	Prompt        string          `json:"prompt"`
+	CronExpr      string          `json:"cronExpr,omitempty"` // Standard 5-field cron expression
+	Timezone      string          `json:"timezone,omitempty"`
+	Enabled       bool            `json:"enabled"`
+	ProviderID    string          `json:"providerId,omitempty"`
+	ModelID       string          `json:"modelId,omitempty"`
+	Effort        ReasoningEffort `json:"effort,omitempty"`
+	VolumeID      string          `json:"volumeId,omitempty"`
+	NextRunAt     *time.Time      `json:"nextRunAt,omitempty"`
+	LastRunAt     *time.Time      `json:"lastRunAt,omitempty"`
+	LastRunStatus string          `json:"lastRunStatus,omitempty"`
+	CreatedAt     time.Time       `json:"createdAt"`
+	UpdatedAt     time.Time       `json:"updatedAt"`
+}
+
+// AutomationRun records a single execution of an Automation and its spawned Thread.
+type AutomationRun struct {
+	ID           string              `json:"id"`
+	AutomationID string              `json:"automationId"`
+	ThreadID     string              `json:"threadId,omitempty"`
+	Trigger      string              `json:"trigger"` // "schedule" | "manual"
+	Status       AutomationRunStatus `json:"status"`
+	Error        string              `json:"error,omitempty"`
+	StartedAt    time.Time           `json:"startedAt"`
+	FinishedAt   *time.Time          `json:"finishedAt,omitempty"`
+}
+
+// --- Drive (Local Versioned Volumes) & Attachments ---
+
+// DriveVolumeScope identifies what entity owns a Drive volume.
+type DriveVolumeScope string
+
+const (
+	DriveScopeUser       DriveVolumeScope = "user"
+	DriveScopeProject    DriveVolumeScope = "project"
+	DriveScopeCaptain    DriveVolumeScope = "captain"
+	DriveScopeAutomation DriveVolumeScope = "automation"
+	DriveScopeThread     DriveVolumeScope = "thread"
+)
+
+// DriveVolume is a local content-addressed versioned file volume.
+type DriveVolume struct {
+	ID             string           `json:"id"`
+	Scope          DriveVolumeScope `json:"scope"`
+	ScopeID        string           `json:"scopeId,omitempty"`
+	Name           string           `json:"name"`
+	CurrentVersion int              `json:"currentVersion"`
+	FileCount      int              `json:"fileCount"`
+	TotalBytes     int64            `json:"totalBytes"`
+	CreatedAt      time.Time        `json:"createdAt"`
+	UpdatedAt      time.Time        `json:"updatedAt"`
+}
+
+// DriveEntry is a file or directory stored inside a DriveVolume.
+type DriveEntry struct {
+	VolumeID  string    `json:"volumeId"`
+	Path      string    `json:"path"`
+	IsDir     bool      `json:"isDir"`
+	Size      int64     `json:"size"`
+	SHA256    string    `json:"sha256,omitempty"`
+	MimeType  string    `json:"mimeType,omitempty"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// DriveVersion records a point-in-time snapshot of a DriveVolume for rollback/history.
+type DriveVersion struct {
+	ID        string    `json:"id"`
+	VolumeID  string    `json:"volumeId"`
+	Version   int       `json:"version"`
+	Message   string    `json:"message,omitempty"`
+	FileCount int       `json:"fileCount"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// Attachment represents an uploaded file/image attached to a message or issue.
+type Attachment struct {
+	ID        string    `json:"id"`
+	ThreadID  string    `json:"threadId,omitempty"`
+	Filename  string    `json:"filename"`
+	MimeType  string    `json:"mimeType"`
+	Size      int64     `json:"size"`
+	SHA256    string    `json:"sha256"`
+	LocalPath string    `json:"localPath,omitempty"`
+	URL       string    `json:"url,omitempty"`
+	Width     int       `json:"width,omitempty"`
+	Height    int       `json:"height,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// --- Memory, Skills & MCP ---
+
+// MemoryScope distinguishes global personal memory from project-scoped memory.
+type MemoryScope string
+
+const (
+	MemoryScopeUser        MemoryScope = "user"
+	MemoryScopeProject     MemoryScope = "project"
+	MemoryScopeProjectUser MemoryScope = "project_user"
+)
+
+// MemoryTopic is an inspectable, editable Markdown memory document.
+type MemoryTopic struct {
+	ID             string      `json:"id"`
+	Scope          MemoryScope `json:"scope"`
+	ProjectID      string      `json:"projectId,omitempty"`
+	File           string      `json:"file"`
+	Title          string      `json:"title"`
+	Description    string      `json:"description,omitempty"`
+	Body           string      `json:"body"`
+	SourceThreadID string      `json:"sourceThreadId,omitempty"`
+	Forgotten      bool        `json:"forgotten,omitempty"`
+	ForgottenAt    *time.Time  `json:"forgottenAt,omitempty"`
+	CreatedAt      time.Time   `json:"createdAt"`
+	UpdatedAt      time.Time   `json:"updatedAt"`
+}
+
+// Skill describes a discovered or installed agent skill (SKILL.md).
+type Skill struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	Scope       string   `json:"scope"` // "global" | "project" | "drive" | "catalog"
+	ProjectID   string   `json:"projectId,omitempty"`
+	SourcePath  string   `json:"sourcePath,omitempty"`
+	Globs       []string `json:"globs,omitempty"`
+	AlwaysApply bool     `json:"alwaysApply,omitempty"`
+	Enabled     bool     `json:"enabled"`
+	Content     string   `json:"content,omitempty"`
+}
+
+// MCPTransport identifies how Capy connects to an MCP server.
+type MCPTransport string
+
+const (
+	MCPTransportStdio MCPTransport = "stdio"
+	MCPTransportHTTP  MCPTransport = "http"
+	MCPTransportSSE   MCPTransport = "sse"
+)
+
+// MCPTool describes one tool advertised by an MCP server.
+type MCPTool struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
+	Enabled     bool            `json:"enabled"`
+	ReadOnly    bool            `json:"readOnly,omitempty"`
+}
+
+// MCPServer configures and reports live status for a local or remote MCP server.
+type MCPServer struct {
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	Scope        string            `json:"scope"` // "global" | "project"
+	ProjectID    string            `json:"projectId,omitempty"`
+	Transport    MCPTransport      `json:"transport"`
+	Command      string            `json:"command,omitempty"`
+	Args         []string          `json:"args,omitempty"`
+	Cwd          string            `json:"cwd,omitempty"`
+	Env          map[string]string `json:"env,omitempty"`
+	URL          string            `json:"url,omitempty"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	Enabled      bool              `json:"enabled"`
+	Status       string            `json:"status,omitempty"` // "disconnected" | "connecting" | "ready" | "error"
+	LastError    string            `json:"lastError,omitempty"`
+	Instructions string            `json:"instructions,omitempty"`
+	Tools        []MCPTool         `json:"tools,omitempty"`
+	CreatedAt    time.Time         `json:"createdAt"`
+	UpdatedAt    time.Time         `json:"updatedAt"`
+}
+
+// --- Settings, Themes, Shortcuts, Usage & Notifications ---
+
+// SidebarNavItem configures visibility and order of a sidebar navigation page.
+type SidebarNavItem struct {
+	ID      string `json:"id"` // "threads" | "issues" | "pulls" | "automations" | "explore" | "drive" | "memory"
+	Visible bool   `json:"visible"`
+}
+
+// ShortcutBinding maps a named UI action ID to a keyboard shortcut string.
+type ShortcutBinding struct {
+	Action   string `json:"action"` // e.g. "commandMenu.toggle"
+	Keys     string `json:"keys"`   // e.g. "Cmd+K"
+	Category string `json:"category,omitempty"`
+	Label    string `json:"label,omitempty"`
+}
+
+// CustomTheme stores user-defined or installed UI theme color tokens.
+type CustomTheme struct {
+	ID         string            `json:"id"`
+	Name       string            `json:"name"`
+	Appearance string            `json:"appearance"` // "light" | "dark"
+	Tokens     map[string]string `json:"tokens"`     // e.g. "background", "surface", "accent", "text", ...
+	BuiltIn    bool              `json:"builtIn,omitempty"`
+	CreatedAt  time.Time         `json:"createdAt"`
+	UpdatedAt  time.Time         `json:"updatedAt"`
+}
+
+// AppPreferences holds all local user preferences persisted in SQLite/preferences.
+type AppPreferences struct {
+	// Profile / Git identity
+	UserName   string `json:"userName,omitempty"`
+	UserEmail  string `json:"userEmail,omitempty"`
+	GitSign    bool   `json:"gitSign,omitempty"`
+	BranchPref string `json:"branchPrefix,omitempty"`
+
+	// Shell & Sidebar
+	SidebarOpen     bool             `json:"sidebarOpen"`
+	SidebarWidth    float32          `json:"sidebarWidth"`
+	SidebarLayout   string           `json:"sidebarLayout"` // "hybrid" | "split"
+	SidebarGroup    string           `json:"sidebarGroup"`  // "flat" | "projects" | "folders"
+	PagesAtTop      bool             `json:"pagesAtTop"`
+	SidebarNavItems []SidebarNavItem `json:"sidebarNavItems,omitempty"`
+
+	// Appearance
+	ThemeMode     string  `json:"themeMode"` // "system" | "light" | "dark"
+	ActiveThemeID string  `json:"activeThemeId,omitempty"`
+	CodeFontSize  float32 `json:"codeFontSize"`
+	DiffLayout    string  `json:"diffLayout"` // "split" | "unified"
+	Wallpaper     string  `json:"wallpaper,omitempty"`
+
+	// Composer & Terminal
+	SubmitBehavior    string `json:"submitBehavior"` // "enter" | "cmd_enter"
+	OptionAsMeta      bool   `json:"optionAsMeta"`
+	ExternalEditor    string `json:"externalEditor,omitempty"`
+	OpenLinksInApp    bool   `json:"openLinksInApp"`
+	ScrollNewToTop    bool   `json:"scrollNewToTop"`
+	SwitchExistingTab bool   `json:"switchExistingTab"`
+
+	// Local Machine
+	KeepAwake      bool   `json:"keepAwake"`
+	CloneFolder    string `json:"cloneFolder,omitempty"`
+	WorktreeFolder string `json:"worktreeFolder,omitempty"`
+
+	// Models & Agent Defaults
+	DefaultProviderID   string          `json:"defaultProviderId,omitempty"`
+	DefaultModelID      string          `json:"defaultModelId,omitempty"`
+	DefaultEffort       ReasoningEffort `json:"defaultEffort,omitempty"`
+	DefaultPermissions  PermissionMode  `json:"defaultPermissions,omitempty"`
+	GlobalInstructions  string          `json:"globalInstructions,omitempty"`
+	TitlePrompt         string          `json:"titlePrompt,omitempty"`
+	MaxConcurrentAgents int             `json:"maxConcurrentAgents,omitempty"`
+	MaxSubagentDepth    int             `json:"maxSubagentDepth,omitempty"`
+	FavoriteModelIDs    []string        `json:"favoriteModelIds,omitempty"`
+	CompactAtOverrides  map[string]int64 `json:"compactAtOverrides,omitempty"`
+
+	// Notifications & Sounds
+	SystemNotifications bool   `json:"systemNotifications"`
+	CompletionSound     string `json:"completionSound,omitempty"` // "" | "chime" | "bloom" | ...
+	ShowInMenuBar       bool   `json:"showInMenuBar"`
+
+	// Shortcuts
+	Shortcuts []ShortcutBinding `json:"shortcuts,omitempty"`
+
+	// Issue tracker prefix
+	IssuePrefix string `json:"issuePrefix,omitempty"`
+}
+
+// UsageBucket aggregates token/cost usage for a day, model, or project.
+type UsageBucket struct {
+	Key              string  `json:"key"`
+	Label            string  `json:"label,omitempty"`
+	Runs             int     `json:"runs"`
+	InputTokens      int64   `json:"inputTokens"`
+	OutputTokens     int64   `json:"outputTokens"`
+	CacheReadTokens  int64   `json:"cacheReadTokens,omitempty"`
+	ReasoningTokens  int64   `json:"reasoningTokens,omitempty"`
+	TotalTokens      int64   `json:"totalTokens"`
+	EstimatedCostUSD float64 `json:"estimatedCostUsd"`
+}
+
+// UsageSummary summarizes local token and estimated cost consumption for charts.
+type UsageSummary struct {
+	From             time.Time     `json:"from"`
+	To               time.Time     `json:"to"`
+	TotalRuns        int           `json:"totalRuns"`
+	TotalTokens      int64         `json:"totalTokens"`
+	InputTokens      int64         `json:"inputTokens"`
+	OutputTokens     int64         `json:"outputTokens"`
+	EstimatedCostUSD float64       `json:"estimatedCostUsd"`
+	ByDay            []UsageBucket `json:"byDay,omitempty"`
+	ByModel          []UsageBucket `json:"byModel,omitempty"`
+	ByProject        []UsageBucket `json:"byProject,omitempty"`
+}
+
+// NotificationItem is a local notification stored in the daemon inbox.
+type NotificationItem struct {
+	ID        string    `json:"id"`
+	Kind      string    `json:"kind"` // "turn_done" | "approval" | "clarify" | "automation" | "error" | "info"
+	Title     string    `json:"title"`
+	Body      string    `json:"body,omitempty"`
+	ThreadID  string    `json:"threadId,omitempty"`
+	IssueID   string    `json:"issueId,omitempty"`
+	PullID    string    `json:"pullId,omitempty"`
+	Read      bool      `json:"read"`
+	CreatedAt time.Time `json:"createdAt"`
+}
