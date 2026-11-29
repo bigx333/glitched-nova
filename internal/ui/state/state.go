@@ -544,16 +544,81 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 	}
 	s.ActiveTurnItems[threadID] = items
 
-	reqs := make([]protocol.RuntimeRequest, len(res.Requests))
-	copy(reqs, res.Requests)
-	s.ActiveRequests[threadID] = reqs
+	s.ReconcileRuntimeRequests(threadID, res.Requests, true)
 
 	queue := make([]protocol.QueuedMessage, len(res.Queue))
 	copy(queue, res.Queue)
 	s.QueuedMessages[threadID] = queue
+}
 
-	if th, ok := s.FindThread(threadID); ok {
-		th.NeedsAttention = len(s.PendingRequestsFor(threadID)) > 0
+// ReconcileRuntimeRequests merges daemon runtime requests into ActiveRequests[threadID]
+// without dropping newly arrived DeltaRuntimeRequest items or resurrecting recently
+// resolved optimistic entries during racing CDC refreshes.
+func (s *AppState) ReconcileRuntimeRequests(threadID string, incoming []protocol.RuntimeRequest, preserveMissingPending bool) {
+	if threadID == "" {
+		return
+	}
+	existing := s.ActiveRequests[threadID]
+	existingByID := make(map[string]protocol.RuntimeRequest, len(existing))
+	for _, r := range existing {
+		existingByID[r.ID] = r
+	}
+
+	now := time.Now()
+	merged := make([]protocol.RuntimeRequest, 0, len(incoming)+len(existing))
+	seen := make(map[string]bool, len(incoming))
+	for _, inc := range incoming {
+		seen[inc.ID] = true
+		if cur, ok := existingByID[inc.ID]; ok {
+			// Guard against stale in-flight snapshots resurrecting a request the user
+			// just resolved/dismissed locally moments ago.
+			if inc.Status == protocol.RequestStatusPending &&
+				cur.Status != protocol.RequestStatusPending &&
+				cur.ResolvedAt != nil &&
+				now.Sub(*cur.ResolvedAt) < 5*time.Second {
+				merged = append(merged, cur)
+				continue
+			}
+		}
+		merged = append(merged, inc)
+	}
+	if preserveMissingPending {
+		for _, cur := range existing {
+			if cur.Status == protocol.RequestStatusPending && !seen[cur.ID] {
+				merged = append(merged, cur)
+			}
+		}
+	}
+
+	s.ActiveRequests[threadID] = merged
+	s.syncThreadAttention(threadID)
+}
+
+// SyncPendingThreadFlags ensures every cached thread with pending ActiveRequests
+// retains NeedsAttention=true and Status=waiting across racing ThreadList refreshes.
+func (s *AppState) SyncPendingThreadFlags() {
+	for tid := range s.ActiveRequests {
+		if len(s.PendingRequestsFor(tid)) > 0 {
+			s.syncThreadAttention(tid)
+		}
+	}
+}
+
+func (s *AppState) syncThreadAttention(threadID string) {
+	th, ok := s.FindThread(threadID)
+	if !ok {
+		return
+	}
+	hasPending := len(s.PendingRequestsFor(threadID)) > 0
+	th.NeedsAttention = hasPending
+	if hasPending {
+		th.Status = protocol.ThreadStatusWaiting
+	} else if th.Status == protocol.ThreadStatusWaiting {
+		if th.ActiveRunID != "" {
+			th.Status = protocol.ThreadStatusWorking
+		} else {
+			th.Status = protocol.ThreadStatusIdle
+		}
 	}
 }
 

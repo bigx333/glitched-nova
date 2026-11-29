@@ -310,3 +310,61 @@ func TestDispatchHeadlessRaceSafety(t *testing.T) {
 		t.Fatalf("expected 8 dispatches, got %d", count)
 	}
 }
+
+func TestReconcileRuntimeRequestsPreservesPendingAndPreventsResurrection(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Threads = []protocol.Thread{{ID: "th-1", Title: "Perm thread", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1"}}
+
+	// 1. DeltaRuntimeRequest arrives live with a pending permission prompt.
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeDelta,
+		Delta: &protocol.DeltaEvent{
+			Seq:      1,
+			Kind:     protocol.DeltaRuntimeRequest,
+			ThreadID: "th-1",
+			RuntimeRequest: &protocol.RuntimeRequestDelta{
+				Request: protocol.RuntimeRequest{
+					ID:       "req-live",
+					ThreadID: "th-1",
+					Kind:     protocol.RequestKindPermission,
+					Status:   protocol.RequestStatusPending,
+					Title:    "Allow Bash",
+				},
+			},
+		},
+	})
+	if len(st.PendingRequestsFor("th-1")) != 1 {
+		t.Fatalf("expected 1 pending request after delta")
+	}
+
+	// 2. A stale racing MessageList refresh (without req-live yet) must NOT drop req-live.
+	st.ApplyMessageList("th-1", protocol.MessageListResult{
+		Requests: nil,
+	})
+	if len(st.PendingRequestsFor("th-1")) != 1 {
+		t.Fatalf("stale ApplyMessageList dropped pending DeltaRuntimeRequest: %+v", st.ActiveRequests["th-1"])
+	}
+	th, _ := st.FindThread("th-1")
+	if !th.NeedsAttention || th.Status != protocol.ThreadStatusWaiting {
+		t.Fatalf("expected thread still waiting after stale MessageList, got %+v", th)
+	}
+
+	// 3. A racing ThreadList refresh must NOT clear NeedsAttention/Waiting while req-live is pending.
+	st.Threads = []protocol.Thread{{ID: "th-1", Title: "Perm thread", Status: protocol.ThreadStatusWorking, NeedsAttention: false}}
+	st.SyncPendingThreadFlags()
+	th, _ = st.FindThread("th-1")
+	if !th.NeedsAttention || th.Status != protocol.ThreadStatusWaiting {
+		t.Fatalf("expected SyncPendingThreadFlags to keep waiting/attention, got %+v", th)
+	}
+
+	// 4. Optimistically resolve req-live locally; a stale CDC snapshot with req-live=pending must NOT resurrect it.
+	now := time.Now()
+	st.ActiveRequests["th-1"][0].Status = protocol.RequestStatusResolved
+	st.ActiveRequests["th-1"][0].ResolvedAt = &now
+	st.ReconcileRuntimeRequests("th-1", []protocol.RuntimeRequest{
+		{ID: "req-live", ThreadID: "th-1", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending},
+	}, false)
+	if len(st.PendingRequestsFor("th-1")) != 0 {
+		t.Fatalf("stale CDC snapshot resurrected just-resolved request: %+v", st.ActiveRequests["th-1"])
+	}
+}

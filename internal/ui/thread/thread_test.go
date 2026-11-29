@@ -1600,3 +1600,97 @@ func TestComposerFooterProjectWorktreeMenuAndUpdateThread(t *testing.T) {
 		t.Fatalf("expected ToastError with branch checkout failed, got %+v", st.Toasts)
 	}
 }
+
+func TestComposerPermissionModePickerAndTakeoverResolution(t *testing.T) {
+	mb := &mockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.Projects = []protocol.Project{{ID: "p1", Name: "capy", RootPath: "/tmp/capy", DefaultBranch: "main"}}
+
+	// 1. HomeView shows Permission Mode picker and switches to Full Access.
+	homeView := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.HomeView(c, st)
+	}
+	ht := ui.NewTester(homeView, 1280, 840)
+	if !ht.HasText("Ask") {
+		t.Fatalf("expected HomeView permission mode selector showing 'Ask'; texts=%q", ht.Texts())
+	}
+	if err := ht.Click("Permissions: Ask"); err != nil {
+		t.Fatalf("click HomeView permission picker failed: %v", err)
+	}
+	if err := ht.ChooseMenuItem("Full Access"); err != nil {
+		t.Fatalf("choose Full Access failed: %v", err)
+	}
+	if !ht.HasText("Full Access") || st.Preferences.DefaultPermissions != protocol.PermissionFullAccess {
+		t.Fatalf("expected Full Access selected and persisted in prefs, got %q; texts=%q", st.Preferences.DefaultPermissions, ht.Texts())
+	}
+
+	// 2. ChatView shows Permission Mode picker, persists changes via UpdateThread,
+	// and PermissionRequestTakeover resolves Allow / Always allow / Deny with exact decisions.
+	tid := "th-perm-ui"
+	st.Threads = []protocol.Thread{{
+		ID:             tid,
+		Title:          "Permission UI Test",
+		Status:         protocol.ThreadStatusWaiting,
+		PermissionMode: protocol.PermissionSupervised,
+		ActiveRunID:    "run-1",
+	}}
+	st.ActiveRequests[tid] = []protocol.RuntimeRequest{
+		{
+			ID:          "req-1",
+			ThreadID:    tid,
+			Kind:        protocol.RequestKindPermission,
+			Status:      protocol.RequestStatusPending,
+			Title:       "Allow Bash",
+			Description: "Run unit tests",
+			ToolName:    "Bash",
+			Command:     "go test ./...",
+		},
+		{
+			ID:       "req-2",
+			ThreadID: tid,
+			Kind:     protocol.RequestKindPermission,
+			Status:   protocol.RequestStatusPending,
+			Title:    "Allow Edit",
+			ToolName: "Edit",
+		},
+	}
+
+	chatView := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}
+	ct := ui.NewTester(chatView, 1280, 840)
+
+	// Switch thread permission mode via composer picker -> Accept Edits.
+	if err := ct.Click("Permissions: Ask"); err != nil {
+		t.Fatalf("click ChatView permission picker failed: %v", err)
+	}
+	if err := ct.ChooseMenuItem("Accept Edits"); err != nil {
+		t.Fatalf("choose Accept Edits failed: %v", err)
+	}
+	if len(mb.updatedThreads) != 1 || mb.updatedThreads[0].PermissionMode == nil || *mb.updatedThreads[0].PermissionMode != protocol.PermissionAutoEdit {
+		t.Fatalf("expected UpdateThread with PermissionAutoEdit, got %+v", mb.updatedThreads)
+	}
+
+	// Click "Always allow" on req-1 -> must send decision="always", rulePattern="Bash".
+	if err := ct.Click("Always allow"); err != nil {
+		t.Fatalf("click Always allow failed: %v", err)
+	}
+	if len(mb.resolvedRequests) != 1 || mb.resolvedRequests[0].ID != "req-1" || mb.resolvedRequests[0].Resolution.Decision != "always" || mb.resolvedRequests[0].Resolution.RulePattern != "Bash" {
+		t.Fatalf("unexpected resolved req-1: %+v", mb.resolvedRequests)
+	}
+
+	// Click "Deny" on req-2 -> must send decision="deny" and clear takeover stack.
+	ct.Frame()
+	if err := ct.Click("Deny"); err != nil {
+		t.Fatalf("click Deny failed: %v", err)
+	}
+	if len(mb.resolvedRequests) != 2 || mb.resolvedRequests[1].ID != "req-2" || mb.resolvedRequests[1].Resolution.Decision != "deny" {
+		t.Fatalf("unexpected resolved req-2: %+v", mb.resolvedRequests)
+	}
+	if len(st.PendingRequestsFor(tid)) != 0 {
+		t.Fatalf("expected 0 pending requests remaining, got %+v", st.PendingRequestsFor(tid))
+	}
+}

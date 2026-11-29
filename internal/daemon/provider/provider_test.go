@@ -1992,3 +1992,482 @@ cat >/dev/null
 		t.Fatalf("expected --mcp-config %q in Claude args, got %v", mcpJSONPath, claudeLines)
 	}
 }
+
+func TestClaudePermissionFlagsAndControlRoundtrip(t *testing.T) {
+	tmp := t.TempDir()
+	argsLog := filepath.Join(tmp, "claude_perm_args.txt")
+	stdinLog := filepath.Join(tmp, "claude_perm_stdin.jsonl")
+	fakeClaude := filepath.Join(tmp, "fake-claude-perm")
+
+	script := `#!/bin/sh
+printf '%s\n' "$@" > "$ARGS_LOG"
+printf '{"type":"system","subtype":"init","session_id":"claude_perm_sess","model":"claude-sonnet-4-6"}\n'
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$STDIN_LOG"
+  case "$line" in
+    *'"subtype":"initialize"'*)
+      req_id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$req_id"
+      ;;
+    *'"run_perm_flow"'*)
+      # 1. AskUserQuestion
+      printf '{"type":"control_request","request_id":"req_ask","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"tu_ask","input":{"questions":[{"header":"Choice","question":"Pick DB?","options":[{"label":"SQLite","description":"Local"},{"label":"Postgres","description":"Server"}],"multiSelect":false}]}}}\n'
+      ;;
+    *'"request_id":"req_ask"'*)
+      # 2. Bash tool call #1 (user clicks Always allow)
+      printf '{"type":"control_request","request_id":"req_bash_1","request":{"subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash","tool_use_id":"tu_b1","input":{"command":"echo first"},"description":"Run first command"}}\n'
+      ;;
+    *'"request_id":"req_bash_1"'*)
+      # 3. Bash tool call #2 (must be auto-allowed by in-session standing allowlist!)
+      printf '{"type":"control_request","request_id":"req_bash_2","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"tu_b2","input":{"command":"echo second"}}}\n'
+      ;;
+    *'"request_id":"req_bash_2"'*)
+      # 4. Write tool call (user clicks Later -> must be DENIED, never allowed)
+      printf '{"type":"control_request","request_id":"req_write","request":{"subtype":"can_use_tool","tool_name":"Write","tool_use_id":"tu_w1","input":{"file_path":"/tmp/a.txt"}}}\n'
+      ;;
+    *'"request_id":"req_write"'*)
+      # 5. ExitPlanMode (user allows -> must send setMode updatedPermissions)
+      printf '{"type":"control_request","request_id":"req_exit_plan","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","tool_use_id":"tu_ep","input":{"plan":"Do X"}}}\n'
+      ;;
+    *'"request_id":"req_exit_plan"'*)
+      printf '{"type":"result","subtype":"success","is_error":false,"result":"done"}\n'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeClaude, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify FullAccess launches with --print, --permission-prompt-tool stdio, --permission-mode bypassPermissions, --allow-dangerously-skip-permissions.
+	adapter := NewClaudeAdapter(ClaudeConfig{
+		BinaryPath: fakeClaude,
+		Env:        map[string]string{"ARGS_LOG": argsLog, "STDIN_LOG": stdinLog},
+	})
+	fullSess, err := adapter.StartSession(context.Background(), SessionRequest{
+		ThreadID:       "thr_full",
+		PermissionMode: protocol.PermissionFullAccess,
+	}, NewTurnControl(context.Background()))
+	if err != nil {
+		t.Fatalf("StartSession(FullAccess): %v", err)
+	}
+	_ = waitEvent(t, fullSess.Events(), EventSessionStarted, 3*time.Second)
+	_ = fullSess.Close()
+
+	fullArgsRaw, _ := os.ReadFile(argsLog)
+	fullArgs := strings.Split(strings.TrimSpace(string(fullArgsRaw)), "\n")
+	assertArgPair := func(args []string, flag, val string) {
+		t.Helper()
+		for i, a := range args {
+			if a == flag {
+				if val == "" {
+					return
+				}
+				if i+1 < len(args) && args[i+1] == val {
+					return
+				}
+			}
+		}
+		t.Fatalf("expected %s %s in args %v", flag, val, args)
+	}
+	assertArgPair(fullArgs, "--print", "")
+	assertArgPair(fullArgs, "--permission-prompt-tool", "stdio")
+	assertArgPair(fullArgs, "--permission-mode", "bypassPermissions")
+	assertArgPair(fullArgs, "--allow-dangerously-skip-permissions", "")
+
+	// Now test Supervised interactive flow: AskUserQuestion, Always allow (+ auto-allow #2), Later -> deny, ExitPlanMode.
+	_ = os.Remove(stdinLog)
+	sess, err := adapter.StartSession(context.Background(), SessionRequest{
+		ThreadID:       "thr_perm",
+		PermissionMode: protocol.PermissionSupervised,
+	}, NewTurnControl(context.Background()))
+	if err != nil {
+		t.Fatalf("StartSession(Supervised): %v", err)
+	}
+	defer sess.Close()
+	_ = waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
+
+	supArgsRaw, _ := os.ReadFile(argsLog)
+	supArgs := strings.Split(strings.TrimSpace(string(supArgsRaw)), "\n")
+	assertArgPair(supArgs, "--permission-prompt-tool", "stdio")
+	assertArgPair(supArgs, "--permission-mode", "default")
+
+	if err := sess.SendTurn(context.Background(), TurnInput{Text: "run_perm_flow"}); err != nil {
+		t.Fatalf("SendTurn: %v", err)
+	}
+
+	var seenIDs []string
+	deadline := time.After(5 * time.Second)
+	done := false
+	for !done {
+		select {
+		case ev, ok := <-sess.Events():
+			if !ok {
+				t.Fatalf("events closed early; seen=%v", seenIDs)
+			}
+			switch ev.Kind {
+			case EventRuntimeRequest:
+				req := ev.RuntimeRequest.Request
+				seenIDs = append(seenIDs, req.ID)
+				switch req.ID {
+				case "req_ask":
+					if req.Kind != protocol.RequestKindClarify || len(req.Questions) != 1 || req.Questions[0].Prompt != "Pick DB?" {
+						t.Fatalf("unexpected AskUserQuestion request: %+v", req)
+					}
+					if err := sess.RespondRequest(context.Background(), req.ID, map[string]any{
+						"decision": "submit",
+						"answers":  map[string][]string{req.Questions[0].ID: {req.Questions[0].Options[0].ID}},
+					}); err != nil {
+						t.Fatalf("RespondRequest(req_ask): %v", err)
+					}
+				case "req_bash_1":
+					if req.Kind != protocol.RequestKindPermission || req.Command != "echo first" {
+						t.Fatalf("unexpected req_bash_1: %+v", req)
+					}
+					if err := sess.RespondRequest(context.Background(), req.ID, map[string]any{
+						"decision":    "always",
+						"rulePattern": "Bash",
+					}); err != nil {
+						t.Fatalf("RespondRequest(req_bash_1): %v", err)
+					}
+				case "req_bash_2":
+					t.Fatalf("req_bash_2 must be auto-allowed by in-session standing allowlist, not re-prompted!")
+				case "req_write":
+					if req.TargetPath != "/tmp/a.txt" {
+						t.Fatalf("unexpected req_write: %+v", req)
+					}
+					if err := sess.RespondRequest(context.Background(), req.ID, map[string]any{
+						"decision": "later",
+					}); err != nil {
+						t.Fatalf("RespondRequest(req_write): %v", err)
+					}
+				case "req_exit_plan":
+					if req.Title != "Approve plan" {
+						t.Fatalf("unexpected req_exit_plan: %+v", req)
+					}
+					if err := sess.RespondRequest(context.Background(), req.ID, map[string]any{
+						"decision": "allow",
+					}); err != nil {
+						t.Fatalf("RespondRequest(req_exit_plan): %v", err)
+					}
+				}
+			case EventTurnCompleted:
+				done = true
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for permission flow; seen=%v", seenIDs)
+		}
+	}
+
+	rawStdin, err := os.ReadFile(stdinLog)
+	if err != nil {
+		t.Fatalf("read stdinLog: %v", err)
+	}
+	resByID := map[string]map[string]any{}
+	sawInit := false
+	for _, line := range strings.Split(strings.TrimSpace(string(rawStdin)), "\n") {
+		var m map[string]any
+		if json.Unmarshal([]byte(line), &m) != nil {
+			continue
+		}
+		if m["type"] == "control_request" {
+			if r, _ := m["request"].(map[string]any); r["subtype"] == "initialize" {
+				sawInit = true
+			}
+		}
+		if m["type"] == "control_response" {
+			inner, _ := m["response"].(map[string]any)
+			rid, _ := inner["request_id"].(string)
+			body, _ := inner["response"].(map[string]any)
+			resByID[rid] = body
+		}
+	}
+	if !sawInit {
+		t.Fatalf("expected initialize control_request sent on StartSession")
+	}
+	// Check req_ask translated option ID -> label and question ID -> prompt text.
+	askBody := resByID["req_ask"]
+	if askBody["behavior"] != "allow" {
+		t.Fatalf("expected req_ask allow, got %+v", askBody)
+	}
+	askUpd, _ := askBody["updatedInput"].(map[string]any)
+	askAns, _ := askUpd["answers"].(map[string]any)
+	if askAns["Pick DB?"] != "SQLite" {
+		t.Fatalf("expected AskUserQuestion answers keyed by prompt with label 'SQLite', got %+v", askAns)
+	}
+	// Check req_bash_1 sent valid addRules updatedPermissions.
+	b1 := resByID["req_bash_1"]
+	if b1["behavior"] != "allow" {
+		t.Fatalf("expected req_bash_1 allow, got %+v", b1)
+	}
+	perms, _ := b1["updatedPermissions"].([]any)
+	if len(perms) != 1 {
+		t.Fatalf("expected 1 updatedPermissions rule on always allow, got %+v", b1)
+	}
+	// Check req_bash_2 was auto-allowed without prompting UI.
+	if b2 := resByID["req_bash_2"]; b2["behavior"] != "allow" {
+		t.Fatalf("expected req_bash_2 auto-allowed, got %+v", b2)
+	}
+	// Check req_write ("later") was DENIED, never allowed.
+	if w := resByID["req_write"]; w["behavior"] != "deny" {
+		t.Fatalf("expected req_write ('later') to send behavior=deny, got %+v", w)
+	}
+	// Check req_exit_plan sent setMode updatedPermissions.
+	ep := resByID["req_exit_plan"]
+	if ep["behavior"] != "allow" {
+		t.Fatalf("expected req_exit_plan allow, got %+v", ep)
+	}
+	epPerms, _ := ep["updatedPermissions"].([]any)
+	if len(epPerms) != 1 {
+		t.Fatalf("expected setMode updatedPermissions on ExitPlanMode, got %+v", ep)
+	}
+}
+
+func TestCodexApprovalAndInputSchemas(t *testing.T) {
+	// 1. Verify all 4 permission modes map cleanly.
+	cases := []struct {
+		mode    protocol.PermissionMode
+		wantPol string
+		wantSbx string
+	}{
+		{protocol.PermissionSupervised, "untrusted", "workspace-write"},
+		{protocol.PermissionAutoEdit, "on-request", "workspace-write"},
+		{protocol.PermissionFullAccess, "never", "danger-full-access"},
+		{protocol.PermissionPlan, "on-request", "read-only"},
+	}
+	for _, tc := range cases {
+		pol, sbx := codexApprovalAndSandbox(tc.mode)
+		if pol != tc.wantPol || sbx != tc.wantSbx {
+			t.Fatalf("codexApprovalAndSandbox(%s) = (%q, %q), want (%q, %q)", tc.mode, pol, sbx, tc.wantPol, tc.wantSbx)
+		}
+	}
+
+	// 2. Drive a fake codex app-server exercising thread/resume approvalPolicy+sandbox,
+	// item/tool/requestUserInput, item/permissions/requestApproval, execCommandApproval, and mcpServer/elicitation/request.
+	tmp := t.TempDir()
+	rpcLog := filepath.Join(tmp, "codex_rpc_in.jsonl")
+	fakeCodex := filepath.Join(tmp, "fake-codex-perm")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$RPC_LOG"
+  case "$line" in
+    *'"method":"initialize"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"userAgent":"codex-test"}}\n' "$id"
+      ;;
+    *'"method":"thread/resume"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"thread":{"id":"thr_resumed","model":"gpt-5.4","cwd":"."}}}\n' "$id"
+      ;;
+    *'"method":"turn/start"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"turn":{"id":"turn_1"}}}\n' "$id"
+      printf '{"jsonrpc":"2.0","id":101,"method":"item/tool/requestUserInput","params":{"itemId":"i1","turnId":"turn_1","threadId":"thr_resumed","isBlocking":true,"questions":[{"id":"q_env","header":"Env","question":"Target?","options":[{"label":"Staging","description":"Test"},{"label":"Prod","description":"Live"}]}]}}\n'
+      ;;
+    *'"id":101'*'"result"'*)
+      printf '{"jsonrpc":"2.0","id":102,"method":"item/permissions/requestApproval","params":{"itemId":"i2","reason":"Fetch docs","permissions":{"network":{"enabled":true}}}}\n'
+      ;;
+    *'"id":102'*'"result"'*)
+      printf '{"jsonrpc":"2.0","id":103,"method":"execCommandApproval","params":{"callId":"c3","command":["ls","-la"]}}\n'
+      ;;
+    *'"id":103'*'"result"'*)
+      printf '{"jsonrpc":"2.0","id":104,"method":"mcpServer/elicitation/request","params":{"serverName":"github","mode":"form","message":"Pick branch","requestedSchema":{"properties":{"branch":{"title":"Branch","type":"string","enum":["main","dev"]}}}}}\n'
+      ;;
+    *'"id":104'*'"result"'*)
+      printf '{"jsonrpc":"2.0","method":"turn/completed","params":{"turn":{"id":"turn_1","status":"completed"}}}\n'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeCodex, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	adapter := NewCodexAdapter(CodexConfig{
+		BinaryPath: fakeCodex,
+		Env:        map[string]string{"RPC_LOG": rpcLog},
+	})
+	sess, err := adapter.StartSession(context.Background(), SessionRequest{
+		ThreadID:          "thr_1",
+		ProviderSessionID: "thr_resumed",
+		PermissionMode:    protocol.PermissionPlan,
+	}, NewTurnControl(context.Background()))
+	if err != nil {
+		t.Fatalf("Codex StartSession(resume): %v", err)
+	}
+	defer sess.Close()
+	_ = waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
+
+	if err := sess.SendTurn(context.Background(), TurnInput{Text: "go"}); err != nil {
+		t.Fatalf("Codex SendTurn: %v", err)
+	}
+
+	deadline := time.After(5 * time.Second)
+	done := false
+	for !done {
+		select {
+		case ev, ok := <-sess.Events():
+			if !ok {
+				t.Fatalf("codex events closed early")
+			}
+			switch ev.Kind {
+			case EventRuntimeRequest:
+				req := ev.RuntimeRequest.Request
+				switch req.ID {
+				case "codex_req_101":
+					if req.Kind != protocol.RequestKindClarify || len(req.Questions) != 1 {
+						t.Fatalf("unexpected codex_req_101: %+v", req)
+					}
+					_ = sess.RespondRequest(context.Background(), req.ID, map[string]any{
+						"decision": "submit",
+						"answers":  map[string][]string{"q_env": {req.Questions[0].Options[0].ID}},
+					})
+				case "codex_req_102":
+					if !strings.Contains(req.Description, "network access") {
+						t.Fatalf("expected network access summary in codex_req_102, got %+v", req)
+					}
+					_ = sess.RespondRequest(context.Background(), req.ID, map[string]any{"decision": "always"})
+				case "codex_req_103":
+					_ = sess.RespondRequest(context.Background(), req.ID, map[string]any{"decision": "allow"})
+				case "codex_req_104":
+					if req.Kind != protocol.RequestKindClarify || len(req.Questions) != 1 {
+						t.Fatalf("unexpected codex_req_104 elicitation: %+v", req)
+					}
+					_ = sess.RespondRequest(context.Background(), req.ID, map[string]any{
+						"decision": "submit",
+						"answers":  map[string][]string{"branch": {req.Questions[0].Options[1].ID}},
+					})
+				}
+			case EventTurnCompleted:
+				done = true
+			}
+		case <-deadline:
+			t.Fatalf("timeout waiting for codex schema test")
+		}
+	}
+
+	rawRPC, err := os.ReadFile(rpcLog)
+	if err != nil {
+		t.Fatalf("read rpcLog: %v", err)
+	}
+	resByID := map[float64]map[string]any{}
+	var resumeParams map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(string(rawRPC)), "\n") {
+		var m map[string]any
+		if json.Unmarshal([]byte(line), &m) != nil {
+			continue
+		}
+		if m["method"] == "thread/resume" {
+			resumeParams, _ = m["params"].(map[string]any)
+		}
+		if idf, ok := m["id"].(float64); ok && m["result"] != nil {
+			resByID[idf], _ = m["result"].(map[string]any)
+		}
+	}
+	if resumeParams["approvalPolicy"] != "on-request" || resumeParams["sandbox"] != "read-only" {
+		t.Fatalf("expected thread/resume to pass approvalPolicy=on-request sandbox=read-only, got %+v", resumeParams)
+	}
+	// 101: ToolRequestUserInputResponse -> {"answers": {"q_env": {"answers": ["Staging"]}}}
+	r101 := resByID[101]
+	a101, _ := r101["answers"].(map[string]any)
+	qEnv, _ := a101["q_env"].(map[string]any)
+	qEnvVals, _ := qEnv["answers"].([]any)
+	if len(qEnvVals) != 1 || qEnvVals[0] != "Staging" {
+		t.Fatalf("unexpected ToolRequestUserInputResponse: %+v", r101)
+	}
+	// 102: PermissionsRequestApprovalResponse -> {"permissions": {"network":{"enabled":true}}, "scope": "session"}
+	r102 := resByID[102]
+	if r102["scope"] != "session" || r102["permissions"] == nil {
+		t.Fatalf("unexpected PermissionsRequestApprovalResponse: %+v", r102)
+	}
+	// 103: Legacy ExecCommandApprovalResponse -> {"decision": "approved"}
+	if r103 := resByID[103]; r103["decision"] != "approved" {
+		t.Fatalf("expected legacy execCommandApproval decision=approved, got %+v", r103)
+	}
+	// 104: McpServerElicitationRequestResponse -> {"action": "accept", "content": {"branch": "dev"}}
+	r104 := resByID[104]
+	c104, _ := r104["content"].(map[string]any)
+	if r104["action"] != "accept" || c104["branch"] != "dev" {
+		t.Fatalf("unexpected McpServerElicitationRequestResponse: %+v", r104)
+	}
+}
+
+// TestLiveClaudeStdioPermissionRoundtrip runs a REAL end-to-end permission prompt
+// roundtrip against the locally installed `claude` CLI when CAPY_LIVE_CLAUDE_PERM_TEST=1.
+func TestLiveClaudeStdioPermissionRoundtrip(t *testing.T) {
+	if os.Getenv("CAPY_LIVE_CLAUDE_PERM_TEST") != "1" {
+		t.Skip("set CAPY_LIVE_CLAUDE_PERM_TEST=1 to run live Claude CLI permission roundtrip")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	adapter := NewClaudeAdapter(ClaudeConfig{
+		ExtraArgs: []string{
+			"--strict-mcp-config",
+			"--mcp-config", `{"mcpServers":{}}`,
+			"--settings", `{"disableAllHooks":true}`,
+			"--no-session-persistence",
+		},
+	})
+	sess, err := adapter.StartSession(ctx, SessionRequest{
+		ThreadID:       "thr_live_perm",
+		RunID:          "run_live_perm",
+		PermissionMode: protocol.PermissionSupervised,
+	}, NewTurnControl(ctx))
+	if err != nil {
+		t.Fatalf("StartSession(live claude): %v", err)
+	}
+	defer sess.Close()
+
+	probeFile := filepath.Join(os.TempDir(), fmt.Sprintf("capy_live_perm_%d", time.Now().UnixNano()))
+	prompt := fmt.Sprintf("Use the Bash tool right now to run: touch %s && echo CAPY_PERM_OK && rm -f %s . Reply with the exact output.", probeFile, probeFile)
+	if err := sess.SendTurn(ctx, TurnInput{Text: prompt}); err != nil {
+		t.Fatalf("SendTurn(live claude): %v", err)
+	}
+
+	var gotPermReq bool
+	var gotPermTool string
+	var gotText strings.Builder
+	var gotCmdOut strings.Builder
+	var turnDone bool
+
+	for !turnDone {
+		select {
+		case ev, ok := <-sess.Events():
+			if !ok {
+				t.Fatalf("live claude events closed prematurely")
+			}
+			switch ev.Kind {
+			case EventRuntimeRequest:
+				req := ev.RuntimeRequest.Request
+				if req.Status == protocol.RequestStatusPending {
+					gotPermReq = true
+					gotPermTool = req.ToolName
+					t.Logf("LIVE EventRuntimeRequest: id=%s kind=%s tool=%s title=%q cmd=%q", req.ID, req.Kind, req.ToolName, req.Title, req.Command)
+					if err := sess.RespondRequest(ctx, req.ID, map[string]any{"decision": "allow"}); err != nil {
+						t.Fatalf("RespondRequest(live claude): %v", err)
+					}
+				}
+			case EventTextDelta:
+				gotText.WriteString(ev.TextDelta.Delta)
+			case EventCommandOutputChunk:
+				gotCmdOut.WriteString(ev.CommandOutputChunk.Chunk)
+			case EventTurnCompleted:
+				if ev.TurnCompleted.Outcome != "settled" {
+					t.Fatalf("live claude turn failed: %+v", ev.TurnCompleted)
+				}
+				turnDone = true
+			}
+		case <-ctx.Done():
+			t.Fatalf("live claude test timed out (gotPermReq=%v text=%q)", gotPermReq, gotText.String())
+		}
+	}
+
+	if !gotPermReq {
+		t.Fatalf("expected live Claude CLI to emit a real EventRuntimeRequest (can_use_tool), got none; text=%q", gotText.String())
+	}
+	if !strings.Contains(gotText.String(), "CAPY_PERM_OK") && !strings.Contains(gotCmdOut.String(), "CAPY_PERM_OK") {
+		t.Fatalf("expected CAPY_PERM_OK in response or command output; tool=%q text=%q cmdOut=%q", gotPermTool, gotText.String(), gotCmdOut.String())
+	}
+	t.Logf("LIVE ROUNDTRIP PASSED: tool=%s text=%q cmdOut=%q", gotPermTool, gotText.String(), gotCmdOut.String())
+}

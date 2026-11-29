@@ -775,15 +775,15 @@ func claudePermissionMode(mode protocol.PermissionMode) string {
 		return "bypassPermissions"
 	case protocol.PermissionPlan:
 		return "plan"
-	case protocol.PermissionSupervised:
+	case protocol.PermissionSupervised, "":
 		return "default"
 	default:
-		return ""
+		return "default"
 	}
 }
 
 // StartSession launches a persistent Claude Code CLI subprocess speaking
-// stream-json NDJSON over stdin/stdout.
+// stream-json NDJSON over stdin/stdout with stdio permission prompts enabled.
 func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl *TurnControl) (Session, error) {
 	bin, err := resolveBinary(a.cfg.BinaryPath, "claude")
 	if err != nil {
@@ -793,13 +793,15 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 		ctrl = NewTurnControl(ctx)
 	}
 
-	args := make([]string, 0, len(a.cfg.ExtraArgs)+16+len(req.ExtraArgs))
+	args := make([]string, 0, len(a.cfg.ExtraArgs)+20+len(req.ExtraArgs))
 	args = append(args, a.cfg.ExtraArgs...)
 	args = append(args,
+		"--print",
 		"--input-format", "stream-json",
 		"--output-format", "stream-json",
 		"--verbose",
 		"--include-partial-messages",
+		"--permission-prompt-tool", "stdio",
 	)
 	if sid := strings.TrimSpace(req.ProviderSessionID); sid != "" {
 		args = append(args, "--resume", sid)
@@ -809,6 +811,9 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 	}
 	if pm := claudePermissionMode(req.PermissionMode); pm != "" {
 		args = append(args, "--permission-mode", pm)
+	}
+	if req.PermissionMode == protocol.PermissionFullAccess {
+		args = append(args, "--allow-dangerously-skip-permissions")
 	}
 	if sp := strings.TrimSpace(req.SystemPrompt); sp != "" {
 		args = append(args, "--append-system-prompt", sp)
@@ -864,6 +869,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 		blocks:            make(map[int]*claudeBlockState),
 		openTools:         make(map[string]*claudeOpenTool),
 		pendingRequests:   make(map[string]*claudePendingRequest),
+		allowedTools:      make(map[string]bool),
 		streamedTextMsgs:  make(map[string]bool),
 		streamedThinkMsgs: make(map[string]bool),
 	}
@@ -893,6 +899,15 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 	})
 
 	go s.readLoop(stdout, stderrDone)
+	// Send non-blocking `initialize` control_request to activate the bidirectional
+	// stdio control channel (used for `can_use_tool`, interrupts, and live model info).
+	_ = s.writeJSON(map[string]any{
+		"type":       "control_request",
+		"request_id": "init_" + uuid.NewString(),
+		"request": map[string]any{
+			"subtype": "initialize",
+		},
+	})
 	return s, nil
 }
 
@@ -914,11 +929,12 @@ type claudeOpenTool struct {
 }
 
 type claudePendingRequest struct {
-	RequestID string
-	Subtype   string
-	ToolName  string
-	Input     map[string]any
-	Request   protocol.RuntimeRequest
+	RequestID             string
+	Subtype               string
+	ToolName              string
+	Input                 map[string]any
+	PermissionSuggestions []any
+	Request               protocol.RuntimeRequest
 }
 
 type claudeSession struct {
@@ -937,6 +953,7 @@ type claudeSession struct {
 	closed            bool
 	openTools         map[string]*claudeOpenTool
 	pendingRequests   map[string]*claudePendingRequest
+	allowedTools      map[string]bool
 	blocks            map[int]*claudeBlockState
 	streamedTextMsgs  map[string]bool
 	streamedThinkMsgs map[string]bool
@@ -1250,22 +1267,35 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 
 	switch pending.Request.Kind {
 	case protocol.RequestKindClarify:
-		respBody["behavior"] = "allow"
-		updatedInput := make(map[string]any, len(pending.Input)+1)
-		for k, v := range pending.Input {
-			updatedInput[k] = v
-		}
-		if answers, exists := resolution["answers"]; exists {
-			updatedInput["answers"] = answers
-			respBody["answers"] = answers
-		}
-		respBody["updatedInput"] = updatedInput
-	default:
-		if decision == "deny" || decision == "reject" || decision == "cancel" {
+		if isDenyDecision(decision) {
 			respBody["behavior"] = "deny"
 			msg := strings.TrimSpace(asString(resolution["note"]))
 			if msg == "" {
-				msg = "Denied by user"
+				msg = "The user dismissed the questions without answering."
+			}
+			respBody["message"] = msg
+		} else {
+			respBody["behavior"] = "allow"
+			updatedInput := make(map[string]any, len(pending.Input)+1)
+			for k, v := range pending.Input {
+				updatedInput[k] = v
+			}
+			if rawAnswers, exists := resolution["answers"]; exists {
+				formatted := formatClaudeClarifyAnswers(pending.Request.Questions, rawAnswers)
+				updatedInput["answers"] = formatted
+			}
+			respBody["updatedInput"] = updatedInput
+		}
+	default:
+		if isDenyDecision(decision) {
+			respBody["behavior"] = "deny"
+			msg := strings.TrimSpace(asString(resolution["note"]))
+			if msg == "" {
+				if decision == "later" || decision == "dismiss" {
+					msg = "Deferred by user"
+				} else {
+					msg = "Denied by user"
+				}
 			}
 			respBody["message"] = msg
 		} else {
@@ -1274,11 +1304,46 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 				respBody["updatedInput"] = updated
 			} else if pending.Input != nil {
 				respBody["updatedInput"] = pending.Input
+			} else {
+				respBody["updatedInput"] = map[string]any{}
 			}
-			if decision == "always" {
-				if rule := strings.TrimSpace(asString(resolution["rulePattern"])); rule != "" {
+
+			if strings.EqualFold(pending.ToolName, "ExitPlanMode") {
+				afterMode := "acceptEdits"
+				if s.req.PermissionMode == protocol.PermissionSupervised {
+					afterMode = "default"
+				} else if s.req.PermissionMode == protocol.PermissionFullAccess {
+					afterMode = "bypassPermissions"
+				}
+				respBody["updatedPermissions"] = []map[string]any{
+					{
+						"type":        "setMode",
+						"mode":        afterMode,
+						"destination": "session",
+					},
+				}
+			} else if decision == "always" {
+				toolKey := strings.TrimSpace(pending.ToolName)
+				rule := strings.TrimSpace(asString(resolution["rulePattern"]))
+				s.stateMu.Lock()
+				if toolKey != "" {
+					s.allowedTools[toolKey] = true
+				}
+				if rule != "" {
+					s.allowedTools[rule] = true
+				}
+				s.stateMu.Unlock()
+
+				if len(pending.PermissionSuggestions) > 0 {
+					respBody["updatedPermissions"] = pending.PermissionSuggestions
+				} else if toolKey != "" {
 					respBody["updatedPermissions"] = []map[string]any{
-						{"type": "addRules", "ruleContent": rule, "behavior": "allow"},
+						{
+							"type":        "addRules",
+							"rules":       []map[string]any{{"toolName": toolKey}},
+							"behavior":    "allow",
+							"destination": "session",
+						},
 					}
 				}
 			}
@@ -1297,6 +1362,115 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 		return fmt.Errorf("claude respond request: %w", err)
 	}
 	return nil
+}
+
+func isDenyDecision(decision string) bool {
+	switch strings.ToLower(strings.TrimSpace(decision)) {
+	case "deny", "reject", "decline", "cancel", "later", "dismiss":
+		return true
+	default:
+		return false
+	}
+}
+
+// formatClaudeClarifyAnswers maps Capy's questionID -> []optionIDOrText answers
+// into Claude Code's AskUserQuestion wire format: question text -> string
+// (single-select) or []string (multi-select) using option labels.
+func formatClaudeClarifyAnswers(questions []protocol.ClarifyQuestion, rawAnswers any) map[string]any {
+	byQID := normalizeAnswerMap(rawAnswers)
+	if len(questions) == 0 {
+		out := make(map[string]any, len(byQID))
+		for k, vals := range byQID {
+			if len(vals) == 1 {
+				out[k] = vals[0]
+			} else {
+				out[k] = vals
+			}
+		}
+		return out
+	}
+
+	out := make(map[string]any, len(questions))
+	for _, q := range questions {
+		vals := byQID[q.ID]
+		if len(vals) == 0 && q.Prompt != "" {
+			vals = byQID[q.Prompt]
+		}
+		labels := resolveOptionLabels(q.Options, vals)
+		key := q.Prompt
+		if key == "" {
+			key = q.ID
+		}
+		if q.MultiSelect {
+			if labels == nil {
+				labels = []string{}
+			}
+			out[key] = labels
+		} else {
+			if len(labels) > 0 {
+				out[key] = labels[0]
+			} else {
+				out[key] = ""
+			}
+		}
+	}
+	return out
+}
+
+func normalizeAnswerMap(raw any) map[string][]string {
+	out := make(map[string][]string)
+	switch m := raw.(type) {
+	case map[string][]string:
+		for k, v := range m {
+			out[k] = slices.Clone(v)
+		}
+	case map[string]any:
+		for k, v := range m {
+			switch tv := v.(type) {
+			case string:
+				if tv != "" {
+					out[k] = []string{tv}
+				}
+			case []string:
+				out[k] = slices.Clone(tv)
+			case []any:
+				arr := make([]string, 0, len(tv))
+				for _, item := range tv {
+					if s := asString(item); s != "" {
+						arr = append(arr, s)
+					}
+				}
+				out[k] = arr
+			case map[string]any:
+				if inner, ok := tv["answers"]; ok {
+					nested := normalizeAnswerMap(map[string]any{"v": inner})
+					out[k] = nested["v"]
+				}
+			}
+		}
+	}
+	return out
+}
+
+func resolveOptionLabels(options []protocol.ClarifyOption, chosen []string) []string {
+	if len(chosen) == 0 {
+		return nil
+	}
+	labelByID := make(map[string]string, len(options))
+	for _, o := range options {
+		if o.ID != "" && o.Label != "" {
+			labelByID[o.ID] = o.Label
+		}
+	}
+	res := make([]string, 0, len(chosen))
+	for _, v := range chosen {
+		if lbl, ok := labelByID[v]; ok {
+			res = append(res, lbl)
+		} else {
+			res = append(res, v)
+		}
+	}
+	return res
 }
 
 func (s *claudeSession) Close() error {
@@ -1983,26 +2157,61 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 		reqID = "req_" + uuid.NewString()
 	}
 	var cr struct {
-		Subtype     string         `json:"subtype"`
-		ToolName    string         `json:"tool_name"`
-		ToolUseID   string         `json:"tool_use_id"`
-		Input       map[string]any `json:"input"`
-		Description string         `json:"description"`
-		Title       string         `json:"title"`
-		Questions   []struct {
-			ID          string `json:"id"`
-			Question    string `json:"question"`
-			Prompt      string `json:"prompt"`
-			Header      string `json:"header"`
-			MultiSelect bool   `json:"multiSelect"`
-			Options     []struct {
-				ID          string `json:"id"`
-				Label       string `json:"label"`
-				Description string `json:"description"`
-			} `json:"options"`
-		} `json:"questions"`
+		Subtype               string            `json:"subtype"`
+		ToolName              string            `json:"tool_name"`
+		DisplayName           string            `json:"display_name"`
+		ToolUseID             string            `json:"tool_use_id"`
+		Input                 map[string]any    `json:"input"`
+		Description           string            `json:"description"`
+		Title                 string            `json:"title"`
+		PermissionSuggestions []any             `json:"permission_suggestions"`
+		Questions             []json.RawMessage `json:"questions"`
 	}
 	_ = json.Unmarshal(rawReq, &cr)
+
+	// Claude CLI blocks awaiting a control_response for every control_request.
+	// Return an explicit error for unknown control subtypes so the session never stalls.
+	switch cr.Subtype {
+	case "", "can_use_tool", "ask_user_question", "clarify", "env_request":
+	default:
+		_ = s.writeJSON(map[string]any{
+			"type": "control_response",
+			"response": map[string]any{
+				"subtype":    "error",
+				"request_id": reqID,
+				"error":      fmt.Sprintf("unsupported control request subtype: %s", cr.Subtype),
+			},
+		})
+		return
+	}
+
+	// Honor in-session "Always allow" standing allowlist for regular tools.
+	if (cr.Subtype == "can_use_tool" || cr.Subtype == "") &&
+		cr.ToolName != "" &&
+		!strings.EqualFold(cr.ToolName, "AskUserQuestion") &&
+		!strings.EqualFold(cr.ToolName, "ExitPlanMode") {
+		s.stateMu.Lock()
+		alwaysOK := s.allowedTools[cr.ToolName]
+		s.stateMu.Unlock()
+		if alwaysOK {
+			inp := cr.Input
+			if inp == nil {
+				inp = map[string]any{}
+			}
+			_ = s.writeJSON(map[string]any{
+				"type": "control_response",
+				"response": map[string]any{
+					"subtype":    "success",
+					"request_id": reqID,
+					"response": map[string]any{
+						"behavior":     "allow",
+						"updatedInput": inp,
+					},
+				},
+			})
+			return
+		}
+	}
 
 	kind := protocol.RequestKindPermission
 	if cr.Subtype == "ask_user_question" || cr.Subtype == "clarify" || strings.EqualFold(cr.ToolName, "AskUserQuestion") {
@@ -2011,10 +2220,27 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 		kind = protocol.RequestKindEnvRequest
 	}
 
-	title := cr.Title
-	if title == "" {
-		if cr.ToolName != "" {
-			title = fmt.Sprintf("Allow %s", cr.ToolName)
+	displayName := strings.TrimSpace(cr.DisplayName)
+	if displayName == "" {
+		displayName = strings.TrimSpace(cr.ToolName)
+	}
+
+	title := strings.TrimSpace(cr.Title)
+	desc := strings.TrimSpace(cr.Description)
+	if strings.EqualFold(cr.ToolName, "ExitPlanMode") {
+		if title == "" {
+			title = "Approve plan"
+		}
+		if desc == "" {
+			desc = "Claude wants to exit plan mode and start implementing."
+		}
+	} else if kind == protocol.RequestKindClarify {
+		if title == "" {
+			title = "Claude has a question"
+		}
+	} else if title == "" {
+		if displayName != "" {
+			title = fmt.Sprintf("Allow %s", displayName)
 		} else {
 			title = "Permission requested"
 		}
@@ -2028,11 +2254,12 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 		Kind:        kind,
 		Status:      protocol.RequestStatusPending,
 		Title:       title,
-		Description: cr.Description,
+		Description: desc,
 		ToolName:    cr.ToolName,
 		CreatedAt:   time.Now().UTC(),
 	}
 
+	rawQuestions := cr.Questions
 	if cr.Input != nil {
 		if cmdStr := asString(cr.Input["command"]); cmdStr != "" {
 			rtReq.Command = cmdStr
@@ -2041,53 +2268,52 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 			rtReq.TargetPath = pathStr
 		} else if pathStr := asString(cr.Input["path"]); pathStr != "" {
 			rtReq.TargetPath = pathStr
+		} else if pathStr := asString(cr.Input["notebook_path"]); pathStr != "" {
+			rtReq.TargetPath = pathStr
+		}
+		if rtReq.Description == "" {
+			if d := strings.TrimSpace(asString(cr.Input["description"])); d != "" {
+				rtReq.Description = d
+			} else if kind == protocol.RequestKindPermission {
+				summary := strings.TrimSpace(summarizeToolInput(cr.ToolName, cr.Input, ""))
+				if summary != "" && summary != rtReq.Command && summary != rtReq.TargetPath {
+					rtReq.Description = summary
+				}
+			}
 		}
 		// Extract AskUserQuestion questions when nested inside tool input.
-		if len(cr.Questions) == 0 {
+		if len(rawQuestions) == 0 {
 			if rawQs, ok := cr.Input["questions"]; ok {
 				if qBytes, err := json.Marshal(rawQs); err == nil {
-					_ = json.Unmarshal(qBytes, &cr.Questions)
+					_ = json.Unmarshal(qBytes, &rawQuestions)
 				}
 			}
 		}
 	}
 
-	for i, q := range cr.Questions {
-		qid := q.ID
-		if qid == "" {
-			qid = fmt.Sprintf("q_%d", i+1)
+	rtReq.Questions = parseClarifyQuestions(rawQuestions)
+	if kind == protocol.RequestKindClarify && cr.Title == "" && len(rawQuestions) > 0 {
+		var hdr struct {
+			Header string `json:"header"`
+			Title  string `json:"title"`
 		}
-		prompt := q.Prompt
-		if prompt == "" {
-			prompt = q.Question
-		}
-		cq := protocol.ClarifyQuestion{
-			ID:          qid,
-			Prompt:      prompt,
-			MultiSelect: q.MultiSelect,
-			AllowOther:  true,
-		}
-		for j, o := range q.Options {
-			oid := o.ID
-			if oid == "" {
-				oid = fmt.Sprintf("opt_%d", j+1)
+		if json.Unmarshal(rawQuestions[0], &hdr) == nil {
+			if h := strings.TrimSpace(hdr.Header); h != "" {
+				rtReq.Title = h
+			} else if t := strings.TrimSpace(hdr.Title); t != "" {
+				rtReq.Title = t
 			}
-			cq.Options = append(cq.Options, protocol.ClarifyOption{
-				ID:          oid,
-				Label:       o.Label,
-				Description: o.Description,
-			})
 		}
-		rtReq.Questions = append(rtReq.Questions, cq)
 	}
 
 	s.stateMu.Lock()
 	s.pendingRequests[reqID] = &claudePendingRequest{
-		RequestID: reqID,
-		Subtype:   cr.Subtype,
-		ToolName:  cr.ToolName,
-		Input:     cr.Input,
-		Request:   rtReq,
+		RequestID:             reqID,
+		Subtype:               cr.Subtype,
+		ToolName:              cr.ToolName,
+		Input:                 cr.Input,
+		PermissionSuggestions: cr.PermissionSuggestions,
+		Request:               rtReq,
 	}
 	s.stateMu.Unlock()
 
@@ -2096,6 +2322,88 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 		Raw:            append(json.RawMessage(nil), rawLine...),
 		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq},
 	})
+}
+
+func parseClarifyQuestions(rawQuestions []json.RawMessage) []protocol.ClarifyQuestion {
+	if len(rawQuestions) == 0 {
+		return nil
+	}
+	out := make([]protocol.ClarifyQuestion, 0, len(rawQuestions))
+	for i, rawQ := range rawQuestions {
+		var q struct {
+			ID          string            `json:"id"`
+			QuestionID  string            `json:"questionId"`
+			Question    string            `json:"question"`
+			Prompt      string            `json:"prompt"`
+			Text        string            `json:"text"`
+			Header      string            `json:"header"`
+			MultiSelect bool              `json:"multiSelect"`
+			MultiSnake  bool              `json:"multi_select"`
+			IsOther     *bool             `json:"isOther"`
+			Options     []json.RawMessage `json:"options"`
+		}
+		if err := json.Unmarshal(rawQ, &q); err != nil {
+			continue
+		}
+		qid := strings.TrimSpace(q.ID)
+		if qid == "" {
+			qid = strings.TrimSpace(q.QuestionID)
+		}
+		if qid == "" {
+			qid = fmt.Sprintf("q_%d", i+1)
+		}
+		prompt := strings.TrimSpace(q.Prompt)
+		if prompt == "" {
+			prompt = strings.TrimSpace(q.Question)
+		}
+		if prompt == "" {
+			prompt = strings.TrimSpace(q.Text)
+		}
+		allowOther := true
+		if q.IsOther != nil {
+			allowOther = *q.IsOther
+		}
+		cq := protocol.ClarifyQuestion{
+			ID:          qid,
+			Prompt:      prompt,
+			MultiSelect: q.MultiSelect || q.MultiSnake,
+			AllowOther:  allowOther,
+		}
+		for j, rawOpt := range q.Options {
+			var strOpt string
+			if err := json.Unmarshal(rawOpt, &strOpt); err == nil {
+				cq.Options = append(cq.Options, protocol.ClarifyOption{
+					ID:    fmt.Sprintf("opt_%d", j+1),
+					Label: strOpt,
+				})
+				continue
+			}
+			var objOpt struct {
+				ID          string `json:"id"`
+				Label       string `json:"label"`
+				Value       string `json:"value"`
+				Description string `json:"description"`
+			}
+			if err := json.Unmarshal(rawOpt, &objOpt); err != nil {
+				continue
+			}
+			oid := strings.TrimSpace(objOpt.ID)
+			if oid == "" {
+				oid = fmt.Sprintf("opt_%d", j+1)
+			}
+			lbl := strings.TrimSpace(objOpt.Label)
+			if lbl == "" {
+				lbl = strings.TrimSpace(objOpt.Value)
+			}
+			cq.Options = append(cq.Options, protocol.ClarifyOption{
+				ID:          oid,
+				Label:       lbl,
+				Description: strings.TrimSpace(objOpt.Description),
+			})
+		}
+		out = append(out, cq)
+	}
+	return out
 }
 
 func (s *claudeSession) handleResult(subtype string, isError bool, resultText, errField string, costUSD float64, rawUsage json.RawMessage, rawLine []byte) {

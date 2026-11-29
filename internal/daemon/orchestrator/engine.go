@@ -155,6 +155,7 @@ type activeSession struct {
 	threadID          string
 	providerID        string
 	modelID           string
+	permissionMode    protocol.PermissionMode
 	cwd               string
 	providerSessionID string
 	mcpConfigHash     string
@@ -1144,8 +1145,12 @@ func (e *Engine) RespondRequest(ctx context.Context, commandID string, p protoco
 
 	now := e.nowFn()
 	resJSON, _ := json.Marshal(p.Resolution)
+	newStatus := protocol.RequestStatusResolved
+	if dec := strings.ToLower(strings.TrimSpace(p.Resolution.Decision)); dec == "later" || dec == "dismiss" {
+		newStatus = protocol.RequestStatusDismissed
+	}
 	resolved := existing
-	resolved.Status = protocol.RequestStatusResolved
+	resolved.Status = newStatus
 	resCopy := p.Resolution
 	resolved.Resolution = &resCopy
 	resolved.ResolvedAt = &now
@@ -1183,14 +1188,22 @@ func (e *Engine) RespondRequest(ctx context.Context, commandID string, p protoco
 				SQL: `UPDATE runtime_requests
 				        SET status = ?, resolution_json = ?, resolved_at = ?
 				        WHERE id = ?`,
-				Args: []any{string(protocol.RequestStatusResolved), string(resJSON), now.UnixNano(), resolved.ID},
+				Args: []any{string(newStatus), string(resJSON), now.UnixNano(), resolved.ID},
 			},
 			{
 				SQL: `UPDATE threads
-				        SET status = CASE WHEN active_run_id != '' THEN 'working' ELSE 'idle' END,
-				            needs_attention = 0, updated_at = ?
+				        SET status = CASE
+				                WHEN EXISTS (SELECT 1 FROM runtime_requests WHERE thread_id = ? AND status = 'pending' AND id != ?) THEN 'waiting'
+				                WHEN active_run_id != '' THEN 'working'
+				                ELSE 'idle'
+				            END,
+				            needs_attention = CASE
+				                WHEN EXISTS (SELECT 1 FROM runtime_requests WHERE thread_id = ? AND status = 'pending' AND id != ?) THEN 1
+				                ELSE 0
+				            END,
+				            updated_at = ?
 				        WHERE id = ?`,
-				Args: []any{now.UnixNano(), resolved.ThreadID},
+				Args: []any{resolved.ThreadID, resolved.ID, resolved.ThreadID, resolved.ID, now.UnixNano(), resolved.ThreadID},
 			},
 		},
 		Events: []store.EventInput{
@@ -2200,6 +2213,7 @@ func (e *Engine) ensureSession(
 			existing.providerID == adapter.DriverID() &&
 			existing.cwd == cwd &&
 			existing.modelID == modelID &&
+			existing.permissionMode == perm &&
 			existing.mcpConfigHash == mcpHash
 		existing.mu.Unlock()
 		if reusable {
@@ -2283,6 +2297,7 @@ func (e *Engine) ensureSession(
 		threadID:          thread.ID,
 		providerID:        adapter.DriverID(),
 		modelID:           modelID,
+		permissionMode:    perm,
 		cwd:               cwd,
 		providerSessionID: sess.ProviderSessionID(),
 		mcpConfigHash:     mcpHash,
@@ -2639,12 +2654,35 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			req.ID = uuid.NewString()
 		}
 		req.ThreadID = as.threadID
-		req.RunID = runID
+		if req.RunID == "" {
+			req.RunID = runID
+		}
 		if req.Status == "" {
 			req.Status = protocol.RequestStatusPending
 		}
 		if req.CreatedAt.IsZero() {
 			req.CreatedAt = now
+		}
+
+		if req.Status != protocol.RequestStatusPending {
+			as.mu.Lock()
+			delete(as.openRequests, req.ID)
+			as.mu.Unlock()
+			if current, err := e.store.GetRuntimeRequest(ctx, req.ID); err == nil && current.Status == protocol.RequestStatusPending {
+				_ = e.store.DismissRuntimeRequest(ctx, req.ID)
+			}
+			e.EmitHint(ctx, protocol.TableRuntimeRequests, protocol.HintUpdate, req.ID, protocol.HintScopes{
+				ThreadID: as.threadID,
+				RunID:    req.RunID,
+			})
+			e.hub.PublishDelta(protocol.DeltaEvent{
+				Kind:           protocol.DeltaRuntimeRequest,
+				ThreadID:       as.threadID,
+				RunID:          req.RunID,
+				Timestamp:      now,
+				RuntimeRequest: &protocol.RuntimeRequestDelta{Request: req},
+			})
+			return
 		}
 
 		as.mu.Lock()

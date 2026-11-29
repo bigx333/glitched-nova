@@ -67,6 +67,7 @@ type composerEnvDraft struct {
 type composerState struct {
 	Initialized     bool
 	UserPickedModel bool
+	UserPickedPerm  bool
 	Draft           string
 	ProviderID      string
 	ModelID         string
@@ -405,6 +406,17 @@ func resolveComposerDefaults(cs *composerState, st *state.AppState, threadID str
 					cs.Branch = st.Projects[0].DefaultBranch
 				}
 			}
+		}
+	}
+
+	// Keep permission mode synced with thread / preferences before manual override.
+	if !cs.UserPickedPerm && st != nil {
+		if threadID != "" {
+			if th, ok := st.FindThread(threadID); ok && th.PermissionMode != "" {
+				cs.PermissionMode = th.PermissionMode
+			}
+		} else if st.Preferences.DefaultPermissions != "" {
+			cs.PermissionMode = st.Preferences.DefaultPermissions
 		}
 	}
 
@@ -905,10 +917,11 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 				Justify(ui.SpaceBetween).
 				Gap(8).
 				Children(func() {
-					// Left controls: ghost + icon button + ghost ModelPicker (showing model + muted effort)
+					// Left controls: ghost + icon button + ghost ModelPicker + PermissionMode selector
 					ui.Row(c).AlignItems(ui.Center).Gap(2).Children(func() {
 						renderPlusMenuButton(c, st, cs, opts)
 						renderModelPickerButton(c, st, cs, opts.KeyPrefix, opts.ThreadID)
+						renderPermissionModeButton(c, st, cs, opts.KeyPrefix, opts.ThreadID)
 					})
 
 					// Right controls: ContextMeter (thread only), Queue / Stop / 28x28 Send
@@ -1214,6 +1227,112 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 		})
 		if m.Item("Refresh models").Subtitle("Re-probe installed Claude & Codex CLIs").Chosen() {
 			refreshComposerModels(st)
+		}
+	}, ui.PopoverMenuButtonOptions{
+		At:   ui.AnchorTopStart,
+		Self: ui.AnchorBottomStart,
+	})
+}
+
+func permissionModeLabel(mode protocol.PermissionMode) string {
+	switch mode {
+	case protocol.PermissionAutoEdit:
+		return "Accept Edits"
+	case protocol.PermissionFullAccess:
+		return "Full Access"
+	case protocol.PermissionPlan:
+		return "Plan"
+	case protocol.PermissionSupervised, "":
+		return "Ask"
+	default:
+		return "Ask"
+	}
+}
+
+func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix, threadID string) {
+	p := theme.Current(c)
+	tk := capyStyle(p)
+	curMode := cs.PermissionMode
+	if curMode == "" {
+		curMode = protocol.PermissionSupervised
+	}
+	label := permissionModeLabel(curMode)
+
+	iconColor := tk.Muted1
+	textColor := tk.Muted1
+	switch curMode {
+	case protocol.PermissionFullAccess:
+		iconColor = tk.WarningFg
+		textColor = tk.WarningFg
+	case protocol.PermissionPlan:
+		iconColor = tk.Info
+		textColor = tk.Info
+	case protocol.PermissionAutoEdit:
+		iconColor = tk.PrimaryInk
+		textColor = p.Text
+	}
+
+	btn := ui.ButtonBase(c.Key(keyPrefix+"-perm-picker")).
+		Height(28).
+		Padding(0, 8).
+		Radius(capyRadiusControl).
+		AlignItems(ui.Center).
+		Gap(5).
+		Tooltip("Tool permission mode: " + label).
+		Label("Permissions: " + label)
+	if btn.Pressed() {
+		btn.Background(tk.SecondaryHover)
+	} else if btn.Hovered() {
+		btn.Background(tk.Secondary)
+		if curMode == protocol.PermissionSupervised {
+			textColor = p.Text
+			iconColor = p.Text
+		}
+	}
+	btn.Children(func() {
+		theme.Icon(c, "shield", 12, iconColor)
+		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(textColor).SingleLine()
+		theme.Icon(c, "chevron.down", 10, tk.Muted3)
+	})
+
+	modes := []struct {
+		val  protocol.PermissionMode
+		name string
+		sub  string
+	}{
+		{protocol.PermissionSupervised, "Ask", "Ask before running commands or editing files"},
+		{protocol.PermissionAutoEdit, "Accept Edits", "Auto-accept file edits, ask before commands"},
+		{protocol.PermissionFullAccess, "Full Access", "Allow all tool calls without prompting"},
+		{protocol.PermissionPlan, "Plan", "Read-only planning mode before editing"},
+	}
+
+	btn.PopoverMenuButton(func(m *ui.Menu) {
+		for _, md := range modes {
+			mode := md
+			if m.Item(mode.name).Subtitle(mode.sub).Radio(curMode == mode.val).Chosen() {
+				cs.UserPickedPerm = true
+				cs.PermissionMode = mode.val
+				if st != nil && threadID != "" {
+					if th, ok := st.FindThread(threadID); ok {
+						th.PermissionMode = mode.val
+					}
+					modeCopy := mode.val
+					runBackend(st, func(ctx context.Context) error {
+						_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
+							ID:             threadID,
+							PermissionMode: &modeCopy,
+						})
+						return err
+					}, nil)
+				} else if st != nil {
+					st.Preferences.DefaultPermissions = mode.val
+					prefsCopy := st.Preferences
+					runBackend(st, func(ctx context.Context) error {
+						_, err := st.Backend.UpdateSettings(ctx, prefsCopy)
+						return err
+					}, nil)
+				}
+			}
 		}
 	}, ui.PopoverMenuButtonOptions{
 		At:   ui.AnchorTopStart,

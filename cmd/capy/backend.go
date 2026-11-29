@@ -551,6 +551,8 @@ type hydrateSnapshot struct {
 	usage         *protocol.UsageSummary
 	notifications []protocol.NotificationItem
 	hasNotifs     bool
+	pendingReqs   []protocol.RuntimeRequest
+	hasReqs       bool
 }
 
 // Hydrate loads the initial daemon state across all Capy domains concurrently
@@ -805,6 +807,18 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
+	fetch(false, func(c context.Context) error {
+		res, err := cli.RequestList(c, protocol.RequestListParams{Status: protocol.RequestStatusPending})
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.pendingReqs = res.Requests
+		snap.hasReqs = true
+		mu.Unlock()
+		return nil
+	})
+
 	wg.Wait()
 
 	if len(coreErrs) > 0 && !snap.hasProjects && !snap.hasThreads {
@@ -870,7 +884,17 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		if snap.hasNotifs {
 			st.Notifications = snap.notifications
 		}
-		if snap.hasThreads || snap.hasCaptains {
+		if snap.hasReqs {
+			grouped := make(map[string][]protocol.RuntimeRequest)
+			for _, req := range snap.pendingReqs {
+				grouped[req.ThreadID] = append(grouped[req.ThreadID], req)
+			}
+			for tid, reqs := range grouped {
+				st.ReconcileRuntimeRequests(tid, reqs, false)
+			}
+			st.SyncPendingThreadFlags()
+		}
+		if snap.hasThreads || snap.hasCaptains || snap.hasReqs {
 			b.syncTray()
 		}
 	})
@@ -1181,6 +1205,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 		if err == nil && res != nil {
 			r.backend.dispatchUI(r.state, func() {
 				r.state.Threads = res.Threads
+				r.state.SyncPendingThreadFlags()
 				syncOpenTabTitles(r.state)
 				r.backend.syncTray()
 			})
@@ -1188,6 +1213,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 		if caps, err := cli.CaptainList(ctx); err == nil && caps != nil {
 			r.backend.dispatchUI(r.state, func() {
 				r.state.Captains = caps.Captains
+				r.state.SyncPendingThreadFlags()
 				r.backend.syncTray()
 			})
 		}
@@ -1210,14 +1236,14 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 		if err == nil && res != nil {
 			r.backend.dispatchUI(r.state, func() {
 				if tid != "" {
-					r.state.ActiveRequests[tid] = res.Requests
+					r.state.ReconcileRuntimeRequests(tid, res.Requests, false)
 				} else {
 					grouped := make(map[string][]protocol.RuntimeRequest)
 					for _, req := range res.Requests {
 						grouped[req.ThreadID] = append(grouped[req.ThreadID], req)
 					}
 					for k, v := range grouped {
-						r.state.ActiveRequests[k] = v
+						r.state.ReconcileRuntimeRequests(k, v, false)
 					}
 				}
 				r.backend.syncTray()
