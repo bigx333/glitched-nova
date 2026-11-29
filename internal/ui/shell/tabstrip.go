@@ -14,59 +14,82 @@ type DragWindowTab struct {
 	TabID string
 }
 
-// DesktopTabStrip renders Capy's 40px top window chrome bar with the 76px macOS
-// traffic-light inset, sidebar toggle, Back/Forward history controls, pinned and
-// draggable window tabs, "+", and daemon connection badge.
+// DesktopTabStrip renders Capy 0.10.0's 40px top window chrome bar with the 76px
+// macOS traffic-light inset, sidebar-aligned right-justified Sidebar/Back/Forward
+// controls, 28px 8px-radius tabs (active = Popover/Card fill + subtle shadow,
+// inactive = Panel fill, pinned = 36px icon-only), "+", and subtle daemon status.
 func DesktopTabStrip(c *ui.Context, st *state.AppState) ui.Element {
 	p := theme.Current(c)
 	bar := c.TitleBar()
 	height := max(bar.Height, theme.TabStripHeight)
-	leftPad := max(bar.Left+10, theme.TrafficLightInset)
-	rightPad := max(bar.Right+10, 10)
+	leftInset := max(bar.Left+10, theme.TrafficLightInset)
+	rightPad := max(bar.Right+8, 8)
+
+	controlsWidth := float32(182)
+	controlsRightPad := float32(12)
+	if st.Sidebar.Open {
+		sbWidth := st.Sidebar.Width
+		if sbWidth <= 0 {
+			sbWidth = theme.SidebarDefaultWidth
+		}
+		if sbWidth < theme.SidebarMinWidth {
+			sbWidth = theme.SidebarMinWidth
+		} else if sbWidth > theme.SidebarMaxWidth {
+			sbWidth = theme.SidebarMaxWidth
+		}
+		controlsWidth = sbWidth
+		controlsRightPad = 8
+	}
+	if minNeeded := leftInset + 28*3 + controlsRightPad; controlsWidth < minNeeded {
+		controlsWidth = minNeeded
+	}
 
 	strip := ui.Row(c.Key("desktop-tab-strip")).
 		FillWidth().
 		Height(height).
-		Padding(0, rightPad, 0, leftPad).
+		Padding(0, rightPad, 0, 0).
 		AlignItems(ui.Center).
-		Gap(6).
 		Background(p.Chrome).
 		DragWindow().
 		Shrink(0)
 
 	strip.Children(func() {
-		// Left window controls: Sidebar toggle + Back / Forward history
+		// Left tab-controls slot aligned to sidebar width: traffic-light inset + right-aligned Sidebar / ← / →
 		ui.Row(c.Key("tabstrip-controls")).
+			Width(controlsWidth).
+			FillHeight().
+			Padding(0, controlsRightPad, 0, leftInset).
 			AlignItems(ui.Center).
-			Gap(2).
+			Justify(ui.End).
+			Gap(0).
 			Shrink(0).
 			Children(func() {
-				theme.IconButton(c.Key("btn-sidebar-toggle"), "sidebar.left", "Toggle Sidebar (⌘B)", st.Sidebar.Open).
+				theme.IconButton(c.Key("btn-sidebar-toggle"), "sidebar.left", "Toggle Sidebar (⌘B)", false).
 					OnClick(func() {
 						st.ToggleSidebar()
 					})
 
 				backBtn := theme.IconButton(c.Key("btn-hist-back"), "chevron.left", "Back (⌘[)", false)
 				if !st.CanBack() {
-					backBtn.Disabled(true).Opacity(0.4)
+					backBtn.Disabled(true).Opacity(0.35)
 				} else {
 					backBtn.OnClick(func() { st.Back() })
 				}
 
 				fwdBtn := theme.IconButton(c.Key("btn-hist-fwd"), "chevron.right", "Forward (⌘])", false)
 				if !st.CanForward() {
-					fwdBtn.Disabled(true).Opacity(0.4)
+					fwdBtn.Disabled(true).Opacity(0.35)
 				} else {
 					fwdBtn.OnClick(func() { st.Forward() })
 				}
 			})
 
-		// Tab list container (pinned tabs on left, normal tabs following)
+		// Tab list container (pinned tabs on left, normal tabs following, 6px gap)
 		tabList := ui.ScrollHorizontal(c.Key("tabstrip-tabs")).
 			Grow(1).
 			FillHeight().
 			AlignItems(ui.Center).
-			Gap(4)
+			Gap(6)
 
 		tabList.Children(func() {
 			for i := range st.Tabs {
@@ -74,14 +97,14 @@ func DesktopTabStrip(c *ui.Context, st *state.AppState) ui.Element {
 				renderWindowTab(c, st, tab)
 			}
 
-			// "+" New Tab button
+			// "+" New Tab button directly after last tab
 			theme.IconButton(c.Key("btn-new-tab"), "plus", "New Tab (⌘T)", false).
 				OnClick(func() {
 					st.NewTab(state.Route{Kind: state.RouteNew})
 				})
 		})
 
-		// Right side: daemon connection status indicator
+		// Right side: quiet daemon connection indicator
 		renderConnectionBadge(c, st)
 	})
 
@@ -96,16 +119,17 @@ func renderWindowTab(c *ui.Context, st *state.AppState, tab state.Tab) {
 		Height(28).
 		AlignItems(ui.Center).
 		Gap(6).
-		Radius(theme.ControlRadius).
+		Radius(theme.CardRadius).
 		Shrink(0).
 		Drag(DragWindowTab{TabID: tab.ID})
 
 	if tab.Pinned {
-		el.MinWidth(34).Padding(0, 8).Justify(ui.Center)
+		el.Width(36).Padding(0, 5).Justify(ui.Center)
 	} else {
-		el.MinWidth(110).MaxWidth(220).Padding(0, 6, 0, 10)
+		el.MinWidth(120).MaxWidth(224).Padding(0, 4, 0, 10)
 	}
 
+	hovered := el.Hovered()
 	if el.Dragging() {
 		el.Opacity(0.42)
 	}
@@ -114,11 +138,16 @@ func renderWindowTab(c *ui.Context, st *state.AppState, tab state.Tab) {
 	} else {
 		switch {
 		case active:
-			el.Background(p.Panel).Border(1, p.Border)
-		case el.Hovered():
-			el.Background(p.SurfaceHover)
+			el.Background(p.Popover).Border(theme.HairlineWidth, p.CardHairline)
+			if p.Dark {
+				el.Shadow(0, 0, 0, 1, p.CardShadow)
+			} else {
+				el.Shadow(0, 0.5, 1.5, 0, p.CardShadow)
+			}
+		case hovered:
+			el.Background(p.Card)
 		default:
-			el.Background(ui.Transparent)
+			el.Background(p.Panel)
 		}
 	}
 
@@ -156,17 +185,20 @@ func renderWindowTab(c *ui.Context, st *state.AppState, tab state.Tab) {
 	})
 
 	el.Children(func() {
-		iconColor := p.TextMuted
-		textColor := p.TextMuted
+		iconColor := p.TabInactiveText
+		textColor := p.TabInactiveText
 		if active {
-			iconColor = p.Accent
+			iconColor = p.Text
 			textColor = p.Text
+		} else if hovered {
+			iconColor = p.TabHoverText
+			textColor = p.TabHoverText
 		}
 		iconName := tab.Icon
 		if iconName == "" {
 			iconName = tab.Route.IconName()
 		}
-		theme.Icon(c, iconName, 13, iconColor)
+		theme.Icon(c, iconName, 13.5, iconColor)
 
 		if !tab.Pinned {
 			title := tab.Title
@@ -174,28 +206,33 @@ func renderWindowTab(c *ui.Context, st *state.AppState, tab state.Tab) {
 				title = tab.Route.DefaultTitle()
 			}
 			ui.Text(c, title).
-				FontSize(12).
+				FontSize(13).
+				FontWeight(500).
 				TextColor(textColor).
 				SingleLine().
 				Grow(1)
 
 			if tab.BadgeCount > 0 {
-				theme.Badge(c, fmt.Sprintf("%d", tab.BadgeCount), p.Accent, p.AccentSoft)
+				theme.Badge(c, fmt.Sprintf("%d", tab.BadgeCount), p.AccentInk, p.AccentSoft)
 			}
 
 			closeBtn := ui.ButtonBase(c.Key("wtab-close-"+tab.ID)).
-				Size(18, 18).
+				Size(20, 20).
 				Center().
-				Radius(4).
+				Radius(theme.ControlRadius).
 				Label("Close " + title)
+			closeIconColor := p.IconMuted
 			if closeBtn.Hovered() {
-				closeBtn.Background(p.SurfacePressed)
+				closeBtn.Background(p.SurfaceHover)
+				closeIconColor = p.Text
+			} else if !active && !hovered {
+				closeBtn.Opacity(0.55)
 			}
 			closeBtn.OnClick(func() {
 				st.CloseTab(tab.ID)
 			})
 			closeBtn.Children(func() {
-				theme.Icon(c, "xmark", 9.5, p.TextMuted)
+				theme.Icon(c, "xmark", 10.5, closeIconColor)
 			})
 		}
 	})
@@ -211,12 +248,13 @@ func renderConnectionBadge(c *ui.Context, st *state.AppState) {
 			AlignItems(ui.Center).
 			Gap(5).
 			Radius(theme.PillRadius).
-			Background(p.SuccessSoft).
+			Background(p.Panel).
+			Border(theme.HairlineWidth, p.BorderSubtle).
 			Tooltip("Connected to local capyd daemon").
 			Shrink(0).
 			Children(func() {
 				ui.Box(c).Size(6, 6).Radius(3).Background(p.Success).Shrink(0)
-				ui.Text(c, "Local").FontSize(11).TextColor(p.Success).SingleLine()
+				ui.Text(c, "Local").FontSize(11).FontWeight(500).TextColor(p.TextMuted).SingleLine()
 			})
 	case state.ConnReconnecting:
 		ui.Row(c.Key("conn-badge")).
@@ -226,11 +264,12 @@ func renderConnectionBadge(c *ui.Context, st *state.AppState) {
 			Gap(5).
 			Radius(theme.PillRadius).
 			Background(p.WarningSoft).
+			Border(theme.HairlineWidth, p.Warning.Alpha(0.25)).
 			Tooltip("Reconnecting to local capyd daemon").
 			Shrink(0).
 			Children(func() {
 				theme.Spinner(c, 11, p.Warning)
-				ui.Text(c, "Reconnecting").FontSize(11).TextColor(p.Warning).SingleLine()
+				ui.Text(c, "Reconnecting").FontSize(11).FontWeight(500).TextColor(p.Warning).SingleLine()
 			})
 	default:
 		ui.Row(c.Key("conn-badge")).
@@ -240,11 +279,12 @@ func renderConnectionBadge(c *ui.Context, st *state.AppState) {
 			Gap(5).
 			Radius(theme.PillRadius).
 			Background(p.DangerSoft).
+			Border(theme.HairlineWidth, p.Danger.Alpha(0.25)).
 			Tooltip("Local daemon offline").
 			Shrink(0).
 			Children(func() {
 				ui.Box(c).Size(6, 6).Radius(3).Background(p.Danger).Shrink(0)
-				ui.Text(c, "Offline").FontSize(11).TextColor(p.Danger).SingleLine()
+				ui.Text(c, "Offline").FontSize(11).FontWeight(500).TextColor(p.Danger).SingleLine()
 			})
 	}
 }

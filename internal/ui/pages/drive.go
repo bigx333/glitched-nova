@@ -331,8 +331,9 @@ func (p *Pages) RenderDrive(c *ui.Context, st *state.AppState, route state.Route
 		}
 
 		// Volume selector strip if multiple volumes exist in scope
+		tk := capyStyle(pal)
 		if len(volumes) > 1 {
-			ui.Row(c.Key("drv-vol-strip")).FillWidth().Padding(6, 16).Gap(6).Background(pal.Surface).Shrink(0).Children(func() {
+			ui.Row(c.Key("drv-vol-strip")).FillWidth().Padding(6, 16).Gap(6).Background(pal.Panel).Shrink(0).Children(func() {
 				for _, v := range volumes {
 					vid := v.ID
 					filterChip(c, "drv-vol-"+vid, v.Name, v.FileCount, ds.SelectedVolID == vid, func() {
@@ -342,16 +343,16 @@ func (p *Pages) RenderDrive(c *ui.Context, st *state.AppState, route state.Route
 					})
 				}
 			})
-			theme.Divider(c)
+			hairlineH(c, tk)
 		}
 
 		// 3-column layout: Outline Directory Tree | Inline Editor/Viewer | VolumeHistory
 		ui.Row(c.Key("drv-body")).Grow(1).FillWidth().Clip().Children(func() {
 			renderDriveTreeSidebar(c, st, ds, activeVol)
-			theme.VerticalDivider(c)
+			hairlineV(c, tk)
 			p.renderDriveEditorPane(c, st, ds, activeVol)
 			if ds.HistoryOpen {
-				theme.VerticalDivider(c)
+				hairlineV(c, tk)
 				renderDriveHistoryPanel(c, st, ds, activeVol)
 			}
 		})
@@ -420,28 +421,29 @@ func renderDriveTreeSidebar(c *ui.Context, st *state.AppState, ds *drivePageStat
 		}
 	}
 
+	tk := capyStyle(pal)
 	ui.Column(c.Key("drv-tree-col")).
 		Width(240).
 		FillHeight().
-		Background(pal.Surface).
+		Background(tk.Section).
 		Padding(10).
 		Gap(8).
 		Shrink(0).
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					theme.Icon(c, "externaldrive", 13, pal.Accent)
-					ui.Text(c, vol.Name).FontSize(12.5).Bold().TextColor(pal.Text).SingleLine()
+					theme.Icon(c, "externaldrive", 13, tk.PrimaryInk)
+					ui.Text(c, vol.Name).FontSize(12.5).FontWeight(500).TextColor(pal.Text).SingleLine()
 				})
-				theme.Badge(c, fmt.Sprintf("v%d", max(vol.CurrentVersion, 1)), pal.Accent, pal.AccentSoft)
+				theme.Badge(c, fmt.Sprintf("v%d", max(vol.CurrentVersion, 1)), tk.PrimaryInk, pal.AccentSoft)
 			})
 
 			if len(roots) == 0 {
 				ui.Column(c.Key("drv-tree-empty")).Grow(1).FillWidth().Padding(12, 4).Gap(6).Children(func() {
 					if ds.TreeLoading[vol.ID] {
-						ui.Text(c, "Loading files...").FontSize(12).TextColor(pal.TextMuted)
+						ui.Text(c, "Loading files...").FontSize(12).TextColor(tk.Muted1)
 					} else {
-						ui.Text(c, "No files in this volume yet.").FontSize(12).TextColor(pal.TextFaint)
+						ui.Text(c, "No files in this volume yet.").FontSize(12).TextColor(tk.Muted2)
 					}
 				})
 			} else {
@@ -452,21 +454,21 @@ func renderDriveTreeSidebar(c *ui.Context, st *state.AppState, ds *drivePageStat
 					isDir := isDirMap[nodePath]
 					isSel := ds.SelectedPath == nodePath
 					icon := "doc.text"
-					ic := pal.TextMuted
+					ic := tk.Muted1
 					if isDir {
 						icon = "folder"
-						ic = pal.Accent
+						ic = tk.PrimaryInk
 					}
 					rowBtn := ui.ButtonBase(c.Key("drv-node-"+nodePath)).
 						FillWidth().
-						Height(26).
+						Height(28).
 						Padding(0, 6).
-						Radius(5).
+						Radius(capyRadiusControl).
 						AlignItems(ui.Center).
 						Gap(6).
 						Label(path.Base(nodePath))
 					if isSel {
-						rowBtn.Background(pal.SurfaceActive)
+						rowBtn.Background(tk.Secondary)
 					} else if rowBtn.Hovered() {
 						rowBtn.Background(pal.SurfaceHover)
 					}
@@ -487,10 +489,10 @@ func renderDriveTreeSidebar(c *ui.Context, st *state.AppState, ds *drivePageStat
 				}).Grow(1).FillWidth()
 			}
 
-			theme.Divider(c)
+			hairlineH(c, tk)
 			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).Children(func() {
-				ui.Textf(c, "%d files", len(entries)).FontSize(11).TextColor(pal.TextFaint)
-				ui.Text(c, formatBytes(vol.TotalBytes)).FontSize(11).TextColor(pal.TextFaint)
+				ui.Textf(c, "%d files", len(entries)).FontSize(11).TextColor(tk.Muted2)
+				ui.Text(c, formatBytes(vol.TotalBytes)).FontSize(11).TextColor(tk.Muted2)
 			})
 		})
 }
@@ -527,14 +529,15 @@ func (p *Pages) renderDriveEditorPane(c *ui.Context, st *state.AppState, ds *dri
 	isMarkdown := strings.HasSuffix(strings.ToLower(curPath), ".md")
 	vid := vol.ID
 
-	ui.Column(c.Key("drv-editor-col")).Grow(1).FillHeight().Clip().Children(func() {
+	tk := capyStyle(pal)
+	ui.Column(c.Key("drv-editor-col")).Grow(1).FillHeight().Background(pal.Panel).Clip().Children(func() {
 		// File header bar
-		ui.Row(c).FillWidth().Height(40).Padding(0, 14).AlignItems(ui.Center).Justify(ui.SpaceBetween).Background(pal.Surface).Shrink(0).Children(func() {
+		ui.Row(c).FillWidth().Height(40).Padding(0, 14).AlignItems(ui.Center).Justify(ui.SpaceBetween).Background(pal.Panel).Shrink(0).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				theme.Icon(c, "doc.text", 13, pal.TextMuted)
-				ui.Text(c, curPath).FontSize(12.5).Font("monospace").Bold().TextColor(pal.Text)
+				theme.Icon(c, "doc.text", 13, tk.Muted1)
+				ui.Text(c, curPath).FontSize(12.5).Font("monospace").FontWeight(500).TextColor(pal.Text)
 				if ds.EditorState.Buffer.Modified() {
-					theme.Badge(c, "Modified", pal.Warning, pal.WarningSoft)
+					theme.Badge(c, "Modified", tk.WarningFg, pal.WarningSoft)
 				}
 			})
 
@@ -586,7 +589,7 @@ func (p *Pages) renderDriveEditorPane(c *ui.Context, st *state.AppState, ds *dri
 				})
 			})
 		})
-		theme.Divider(c)
+		hairlineH(c, tk)
 
 		if isMarkdown && ds.PreviewMode {
 			ui.Scroll(c.Key("drv-md-scroll")).Grow(1).FillWidth().Padding(18).Children(func() {
@@ -600,24 +603,25 @@ func (p *Pages) renderDriveEditorPane(c *ui.Context, st *state.AppState, ds *dri
 
 func renderDriveHistoryPanel(c *ui.Context, st *state.AppState, ds *drivePageState, vol *protocol.DriveVolume) {
 	pal := theme.Current(c)
+	tk := capyStyle(pal)
 	versions := ds.Versions[vol.ID]
 
 	ui.Column(c.Key("drv-history-panel")).
 		Width(270).
 		FillHeight().
-		Background(pal.Surface).
+		Background(tk.Section).
 		Padding(12).
 		Gap(10).
 		Shrink(0).
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				ui.Text(c, "Volume History").FontSize(12.5).Bold().TextColor(pal.Text)
-				theme.Badge(c, fmt.Sprintf("%d snapshots", len(versions)), pal.TextMuted, pal.Panel)
+				ui.Text(c, "Volume History").FontSize(12.5).FontWeight(500).TextColor(pal.Text)
+				theme.Badge(c, fmt.Sprintf("%d snapshots", len(versions)), tk.Muted1, tk.Secondary)
 			})
-			theme.Divider(c)
+			hairlineH(c, tk)
 
 			if len(versions) == 0 {
-				ui.Text(c, "No version snapshots recorded yet.").FontSize(12).TextColor(pal.TextFaint)
+				ui.Text(c, "No version snapshots recorded yet.").FontSize(12).TextColor(tk.Muted2)
 				return
 			}
 
@@ -626,30 +630,29 @@ func renderDriveHistoryPanel(c *ui.Context, st *state.AppState, ds *drivePageSta
 					ver := v
 					isCur := ver.Version == vol.CurrentVersion
 					verKey := fmt.Sprintf("drv-ver-%d-%d", ver.Version, i)
-					ui.Column(c.Key(verKey)).
-						FillWidth().
-						Padding(10).
-						Radius(8).
-						Background(pal.Panel).
-						Border(1, pal.BorderSubtle).
-						Gap(6).
-						Children(func() {
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-								theme.Badge(c, fmt.Sprintf("v%d", ver.Version), pal.Accent, pal.AccentSoft)
-								ui.Text(c, formatRelTime(ver.CreatedAt)).FontSize(11).TextColor(pal.TextFaint)
-							})
-							ui.Text(c, nonEmpty(ver.Message, "Snapshot")).FontSize(12).TextColor(pal.Text)
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-								ui.Textf(c, "%d files", ver.FileCount).FontSize(11).TextColor(pal.TextMuted)
-								if isCur {
-									theme.Badge(c, "Current", pal.Success, pal.SuccessSoft)
-								} else {
-									subtleActionButton(c, fmt.Sprintf("drv-restore-%d", ver.Version), "arrow.clockwise", "Restore", false, func() {
-										restoreVolumeVersion(st, ds, vol, ver.Version)
-									})
-								}
-							})
+					applyCardChrome(
+						ui.Column(c.Key(verKey)).
+							FillWidth().
+							Padding(10).
+							Gap(6),
+						tk,
+					).Children(func() {
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+							theme.Badge(c, fmt.Sprintf("v%d", ver.Version), tk.PrimaryInk, pal.AccentSoft)
+							ui.Text(c, formatRelTime(ver.CreatedAt)).FontSize(11).TextColor(tk.Muted2)
 						})
+						ui.Text(c, nonEmpty(ver.Message, "Snapshot")).FontSize(12).TextColor(pal.Text)
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+							ui.Textf(c, "%d files", ver.FileCount).FontSize(11).TextColor(tk.Muted1)
+							if isCur {
+								theme.Badge(c, "Current", tk.Success, pal.SuccessSoft)
+							} else {
+								subtleActionButton(c, fmt.Sprintf("drv-restore-%d", ver.Version), "arrow.clockwise", "Restore", false, func() {
+									restoreVolumeVersion(st, ds, vol, ver.Version)
+								})
+							}
+						})
+					})
 				}
 			})
 		})
@@ -657,13 +660,14 @@ func renderDriveHistoryPanel(c *ui.Context, st *state.AppState, ds *drivePageSta
 
 func renderNewDriveFileModal(c *ui.Context, st *state.AppState, ds *drivePageState, vol *protocol.DriveVolume) {
 	pal := theme.Current(c)
+	tk := capyStyle(pal)
 	open := true
 	vid := vol.ID
 	ui.DialogBase(c.Key("drv-new-file-modal"), &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.45)).Center().Padding(24)
-		panel.Width(480).Radius(12).Background(pal.SurfaceElevated).Border(1, pal.Border).Padding(20).Gap(12)
+		panel.Width(480).Radius(capyRadiusPanel).Background(tk.Card).Border(0.5, tk.Border2).Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.16)).Padding(20).Gap(12)
 
-		ui.Text(c, "New File in "+vol.Name).FontSize(15).Bold().TextColor(pal.Text)
+		ui.Text(c, "New File in "+vol.Name).FontSize(15).FontWeight(500).TextColor(pal.Text)
 		ui.TextInput(c.Key("drv-nf-path"), &ds.NewFilePath).FillWidth().Placeholder("path/to/file.md")
 		ui.TextArea(c.Key("drv-nf-body"), &ds.NewFileBody).FillWidth().Height(120).Placeholder("File contents...")
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
@@ -690,12 +694,13 @@ func renderNewDriveFileModal(c *ui.Context, st *state.AppState, ds *drivePageSta
 
 func renderNewDriveVolumeModal(c *ui.Context, st *state.AppState, ds *drivePageState) {
 	pal := theme.Current(c)
+	tk := capyStyle(pal)
 	open := true
 	ui.DialogBase(c.Key("drv-new-vol-modal"), &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.45)).Center().Padding(24)
-		panel.Width(420).Radius(12).Background(pal.SurfaceElevated).Border(1, pal.Border).Padding(20).Gap(12)
+		panel.Width(420).Radius(capyRadiusPanel).Background(tk.Card).Border(0.5, tk.Border2).Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.16)).Padding(20).Gap(12)
 
-		ui.Text(c, "Create Drive Volume").FontSize(15).Bold().TextColor(pal.Text)
+		ui.Text(c, "Create Drive Volume").FontSize(15).FontWeight(500).TextColor(pal.Text)
 		ui.TextInput(c.Key("drv-nv-name"), &ds.NewVolName).FillWidth().Placeholder("Volume name...")
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
 			ui.Button(c.Key("drv-nv-cancel"), "Cancel").OnClick(func() { ds.NewVolModal = false })

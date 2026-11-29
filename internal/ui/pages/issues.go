@@ -426,6 +426,7 @@ func renderIssuesBulkBar(c *ui.Context, st *state.AppState, is *issuesPageState,
 
 func renderIssuesList(c *ui.Context, st *state.AppState, is *issuesPageState, states []protocol.IssueState, issues []protocol.Issue) {
 	pal := theme.Current(c)
+	tk := capyStyle(pal)
 	ensureIssuesMaps(is)
 	if len(issues) == 0 {
 		theme.EmptyState(c, "circle.inset.filled", "No issues found", "Create your first local issue to track work in List or Kanban view.", func() {
@@ -439,7 +440,7 @@ func renderIssuesList(c *ui.Context, st *state.AppState, is *issuesPageState, st
 	selectedIDs := selectedIssueIDs(issues, is.Selected)
 	if len(selectedIDs) > 0 {
 		renderIssuesBulkBar(c, st, is, states, selectedIDs)
-		theme.Divider(c)
+		hairlineH(c, tk)
 	}
 
 	allSelected := len(selectedIDs) == len(issues) && len(issues) > 0
@@ -449,7 +450,7 @@ func renderIssuesList(c *ui.Context, st *state.AppState, is *issuesPageState, st
 		Padding(0, 16).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
-		Background(pal.Surface).
+		Background(pal.Panel).
 		Shrink(0).
 		Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
@@ -462,10 +463,10 @@ func renderIssuesList(c *ui.Context, st *state.AppState, is *issuesPageState, st
 						}
 					}
 				})
-				ui.Textf(c, "%d issues", len(issues)).FontSize(11.5).Bold().TextColor(pal.TextMuted).FontFeatures("tnum")
+				ui.Textf(c, "%d issues", len(issues)).FontSize(12).FontWeight(500).TextColor(tk.Muted2).FontFeatures("tnum")
 			})
 		})
-	theme.Divider(c)
+	hairlineH(c, tk)
 
 	byState := make(map[string][]protocol.Issue)
 	for _, iss := range issues {
@@ -476,8 +477,8 @@ func renderIssuesList(c *ui.Context, st *state.AppState, is *issuesPageState, st
 		TrackScroll(&is.ListScroll).
 		Grow(1).
 		FillWidth().
-		Padding(10, 16, 16, 16).
-		Gap(10).
+		Padding(12, 16, 20, 16).
+		Gap(14).
 		Children(func() {
 			for _, s := range states {
 				group := byState[s.ID]
@@ -486,14 +487,12 @@ func renderIssuesList(c *ui.Context, st *state.AppState, is *issuesPageState, st
 				}
 				stateCol := stateColor(pal, s)
 				ui.Column(c.Key("iss-list-grp-"+s.ID)).FillWidth().Gap(4).Children(func() {
-					ui.Row(c).FillWidth().Padding(4, 4).AlignItems(ui.Center).Gap(8).Children(func() {
-						ui.Box(c).Size(9, 9).Radius(5).Background(stateCol)
-						ui.Text(c, s.Name).FontSize(12).Bold().TextColor(pal.Text)
-						theme.Badge(c, fmt.Sprintf("%d", len(group)), pal.TextMuted, pal.Surface)
+					sectionGroupBar(c, "iss-list-hdr-"+s.ID, s.Name, len(group), stateCol, nil)
+					ui.Column(c.Key("iss-list-rows-"+s.ID)).FillWidth().Dividers(0.5, tk.Border1).Children(func() {
+						for _, iss := range group {
+							renderIssueListRow(c, st, is, iss, stateCol)
+						}
 					})
-					for _, iss := range group {
-						renderIssueListRow(c, st, is, iss, stateCol)
-					}
 				})
 			}
 		})
@@ -501,25 +500,23 @@ func renderIssuesList(c *ui.Context, st *state.AppState, is *issuesPageState, st
 
 func renderIssueListRow(c *ui.Context, st *state.AppState, is *issuesPageState, iss protocol.Issue, stateCol ui.Color) {
 	pal := theme.Current(c)
+	tk := capyStyle(pal)
 	selected := is.SelectedIssueID == iss.ID
 	checked := is.Selected[iss.ID]
 	id := iss.ID
 
 	outer := ui.Row(c.Key("iss-row-wrap-"+id)).
 		FillWidth().
-		MinHeight(40).
-		Padding(6, 12).
-		Radius(8).
+		MinHeight(44).
+		Padding(6, 10).
+		Radius(capyRadiusControl).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
-		Gap(10).
-		Border(1, pal.BorderSubtle)
+		Gap(10)
 	if checked {
-		outer.Background(pal.AccentSoft).Border(1, pal.Accent.Alpha(0.4))
-	} else if selected {
-		outer.Background(pal.SurfaceActive).Border(1, pal.Accent.Alpha(0.45))
-	} else {
-		outer.Background(pal.Surface)
+		outer.Background(pal.AccentSoft)
+	} else if selected || outer.Hovered() {
+		outer.Background(tk.Secondary)
 	}
 
 	outer.Children(func() {
@@ -547,12 +544,12 @@ func renderIssueListRow(c *ui.Context, st *state.AppState, is *issuesPageState, 
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Children(func() {
 				ui.Box(c).Size(8, 8).Radius(4).Background(stateCol).Shrink(0)
 				if iss.Code != "" {
-					ui.Text(c, iss.Code).FontSize(11.5).Font("monospace").TextColor(pal.TextMuted).Shrink(0)
+					ui.Text(c, iss.Code).FontSize(12).Font("monospace").TextColor(tk.Muted2).FontFeatures("tnum").Shrink(0)
 				}
-				ui.Text(c, iss.Title).FontSize(13).TextColor(pal.Text).SingleLine().Grow(1)
+				ui.Text(c, iss.Title).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine().Grow(1)
 				for _, lid := range iss.LabelIDs {
 					if lb, ok := findIssueLabel(st.IssueLabels, lid); ok {
-						col := parseColorOr(lb.Color, pal.Info)
+						col := parseColorOr(lb.Color, tk.Info)
 						theme.Badge(c, lb.Name, col, col.Alpha(0.14))
 					}
 				}
@@ -562,21 +559,22 @@ func renderIssueListRow(c *ui.Context, st *state.AppState, is *issuesPageState, 
 				pfg, pbg := priorityColors(pal, iss.Priority)
 				theme.Badge(c, issuePriorityLabel(iss.Priority), pfg, pbg)
 				if iss.Assignee != "" {
-					theme.Badge(c, iss.Assignee, pal.TextSecondary, pal.Panel)
+					theme.Badge(c, iss.Assignee, tk.Muted1, tk.Secondary)
 				}
 				if len(iss.LinkedThreadIDs) > 0 {
-					theme.Badge(c, fmt.Sprintf("%d threads", len(iss.LinkedThreadIDs)), pal.Accent, pal.AccentSoft)
+					theme.Badge(c, fmt.Sprintf("%d threads", len(iss.LinkedThreadIDs)), tk.PrimaryInk, pal.AccentSoft)
 				}
-				ui.Text(c, formatRelTime(iss.UpdatedAt)).FontSize(11).TextColor(pal.TextFaint)
+				ui.Text(c, formatRelTime(iss.UpdatedAt)).FontSize(12).TextColor(tk.Muted2).FontFeatures("tnum")
 			})
 		})
 	})
 }
 
-// renderIssuesBoard builds the Kanban board with ui.Drag on cards and ui.Drop
-// on each IssueState column so users can drag issues across workflow columns.
+// renderIssuesBoard builds Capy's Kanban board: 272px bg-section 8px-radius
+// columns with Card 8px-radius p-2.5 cards, 0.5px borders, and ui.Drag/ui.Drop.
 func renderIssuesBoard(c *ui.Context, st *state.AppState, is *issuesPageState, states []protocol.IssueState, issues []protocol.Issue) {
 	pal := theme.Current(c)
+	tk := capyStyle(pal)
 	byState := make(map[string][]protocol.Issue)
 	for _, iss := range issues {
 		byState[iss.StateID] = append(byState[iss.StateID], iss)
@@ -589,7 +587,7 @@ func renderIssuesBoard(c *ui.Context, st *state.AppState, is *issuesPageState, s
 		Grow(1).
 		Fill().
 		Padding(14, 16).
-		Gap(12).
+		Gap(10).
 		AlignItems(ui.Stretch).
 		Children(func() {
 			for _, s := range states {
@@ -598,17 +596,16 @@ func renderIssuesBoard(c *ui.Context, st *state.AppState, is *issuesPageState, s
 				colColor := stateColor(pal, stDef)
 
 				col := ui.Column(c.Key("kanban-col-"+stDef.ID)).
-					Width(276).
+					Width(272).
 					FillHeight().
-					Padding(10).
-					Radius(10).
-					Background(pal.Surface).
-					Border(1, pal.BorderSubtle).
-					Gap(8).
+					Padding(6).
+					Radius(capyRadiusCard).
+					Background(tk.Section).
+					Gap(6).
 					Shrink(0)
 
 				if _, over := ui.DragOver[dragIssueCard](col); over {
-					col.Background(pal.AccentSoft).Border(1.5, pal.Accent)
+					col.Background(pal.AccentSoft).Border(1, pal.Accent)
 				}
 				if dropped, ok := ui.Drop[dragIssueCard](col); ok {
 					issueID := dropped.IssueID
@@ -620,12 +617,12 @@ func renderIssuesBoard(c *ui.Context, st *state.AppState, is *issuesPageState, s
 				}
 
 				col.Children(func() {
-					// Column header
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Shrink(0).Children(func() {
+					// Column header (32px, sentence-case title + tabular count + quick add)
+					ui.Row(c).FillWidth().Height(32).Padding(0, 6).AlignItems(ui.Center).Justify(ui.SpaceBetween).Shrink(0).Children(func() {
 						ui.Row(c).AlignItems(ui.Center).Gap(7).Children(func() {
-							ui.Box(c).Size(9, 9).Radius(5).Background(colColor)
-							ui.Text(c, stDef.Name).FontSize(12.5).Bold().TextColor(pal.Text)
-							theme.Badge(c, fmt.Sprintf("%d", len(colIssues)), pal.TextMuted, pal.Panel)
+							ui.Box(c).Size(8, 8).Radius(4).Background(colColor)
+							ui.Text(c, stDef.Name).FontSize(13).FontWeight(500).TextColor(pal.Text)
+							ui.Text(c, fmt.Sprintf("%d", len(colIssues))).FontSize(12).TextColor(tk.Muted2).FontFeatures("tnum")
 						})
 						theme.IconButton(c.Key("kanban-add-"+stDef.ID), "plus", "Add issue to "+stDef.Name, false).
 							OnClick(func() {
@@ -637,11 +634,11 @@ func renderIssuesBoard(c *ui.Context, st *state.AppState, is *issuesPageState, s
 					ui.Scroll(c.Key("kanban-col-scroll-"+stDef.ID)).
 						Grow(1).
 						FillWidth().
-						Gap(8).
+						Gap(6).
 						Children(func() {
 							if len(colIssues) == 0 {
-								ui.Row(c).FillWidth().Padding(16, 8).Center().Radius(8).Border(1, pal.BorderSubtle).Children(func() {
-									ui.Text(c, "Drop issues here").FontSize(11.5).TextColor(pal.TextFaint)
+								ui.Row(c).FillWidth().Padding(14, 8).Center().Radius(capyRadiusCard).Border(0.5, tk.Border1).Children(func() {
+									ui.Text(c, "Drop issues here").FontSize(12).TextColor(tk.Muted3)
 								})
 								return
 							}
@@ -649,6 +646,29 @@ func renderIssuesBoard(c *ui.Context, st *state.AppState, is *issuesPageState, s
 								renderKanbanCard(c, st, is, iss)
 							}
 						})
+
+					// Capy footer "+ New issue" row (32px)
+					addRow := ui.ButtonBase(c.Key("kanban-foot-add-"+stDef.ID)).
+						FillWidth().
+						Height(32).
+						Padding(0, 8).
+						Radius(capyRadiusControl).
+						AlignItems(ui.Center).
+						Gap(5).
+						Label("New issue in " + stDef.Name)
+					addFg := tk.Muted3
+					if addRow.Hovered() {
+						addRow.Background(tk.Secondary)
+						addFg = pal.Text
+					}
+					addRow.OnClick(func() {
+						is.NewStateID = stDef.ID
+						is.NewModalOpen = true
+					})
+					addRow.Children(func() {
+						theme.Icon(c, "plus", 11.5, addFg)
+						ui.Text(c, "New issue").FontSize(12).TextColor(addFg).SingleLine()
+					})
 				})
 			}
 		})
@@ -660,22 +680,24 @@ func renderIssuesBoard(c *ui.Context, st *state.AppState, is *issuesPageState, s
 
 func renderKanbanCard(c *ui.Context, st *state.AppState, is *issuesPageState, iss protocol.Issue) {
 	pal := theme.Current(c)
+	tk := capyStyle(pal)
 	id := iss.ID
 	selected := is.SelectedIssueID == id
 
-	card := ui.ButtonBase(c.Key("kanban-card-"+id)).
-		FillWidth().
-		Padding(10).
-		Radius(8).
-		Background(pal.Panel).
-		Border(1, pal.Border).
-		Label(iss.Code + " " + iss.Title).
-		Drag(dragIssueCard{IssueID: id})
+	// Capy BoardCard: bg-card, 8px radius, 0.5px hairline + --sh-card, p-2.5 (10px), gap-1.5 (6px).
+	card := applyCardChrome(
+		ui.ButtonBase(c.Key("kanban-card-"+id)).
+			FillWidth().
+			Padding(10).
+			Label(iss.Code+" "+iss.Title).
+			Drag(dragIssueCard{IssueID: id}),
+		tk,
+	)
 
 	if selected {
-		card.Border(1.5, pal.Accent)
+		card.Background(tk.CardHover).Border(1, pal.Accent)
 	} else if card.Hovered() {
-		card.Background(pal.SurfaceElevated).Border(1, pal.BorderStrong)
+		card.Background(tk.CardHover).Border(0.5, tk.Border3)
 	}
 	card.OnClick(func() {
 		is.SelectedIssueID = id
@@ -686,24 +708,24 @@ func renderKanbanCard(c *ui.Context, st *state.AppState, is *issuesPageState, is
 	card.Children(func() {
 		ui.Column(c).FillWidth().Gap(6).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				ui.Text(c, iss.Code).FontSize(11).Font("monospace").TextColor(pal.TextMuted)
+				ui.Text(c, iss.Code).FontSize(11.5).Font("monospace").TextColor(tk.Muted2).FontFeatures("tnum")
 				pfg, pbg := priorityColors(pal, iss.Priority)
 				theme.Badge(c, issuePriorityLabel(iss.Priority), pfg, pbg)
 			})
-			ui.Text(c, iss.Title).FontSize(12.5).Bold().TextColor(pal.Text)
+			ui.Text(c, iss.Title).FontSize(13).FontWeight(500).TextColor(pal.Text)
 			if len(iss.LabelIDs) > 0 || iss.Assignee != "" || len(iss.LinkedThreadIDs) > 0 {
 				ui.Row(c).FillWidth().Wrap().Gap(4).AlignItems(ui.Center).Children(func() {
 					for _, lid := range iss.LabelIDs {
 						if lb, ok := findIssueLabel(st.IssueLabels, lid); ok {
-							col := parseColorOr(lb.Color, pal.Info)
+							col := parseColorOr(lb.Color, tk.Info)
 							theme.Badge(c, lb.Name, col, col.Alpha(0.14))
 						}
 					}
 					if iss.Assignee != "" {
-						theme.Badge(c, "@"+iss.Assignee, pal.TextMuted, pal.Surface)
+						theme.Badge(c, "@"+iss.Assignee, tk.Muted1, tk.Secondary)
 					}
 					if len(iss.LinkedThreadIDs) > 0 {
-						theme.Badge(c, fmt.Sprintf("🧵 %d", len(iss.LinkedThreadIDs)), pal.Accent, pal.AccentSoft)
+						theme.Badge(c, fmt.Sprintf("%d threads", len(iss.LinkedThreadIDs)), tk.PrimaryInk, pal.AccentSoft)
 					}
 				})
 			}
@@ -1210,20 +1232,21 @@ func priorityColors(pal theme.Palette, pr protocol.IssuePriority) (ui.Color, ui.
 }
 
 func stateColor(pal theme.Palette, s protocol.IssueState) ui.Color {
+	tk := capyStyle(pal)
 	if col, ok := theme.ParseHex(s.Color); ok {
 		return col
 	}
 	switch s.Category {
 	case protocol.IssueCategoryStarted:
-		return pal.Warning
+		return tk.Progress
 	case protocol.IssueCategoryCompleted:
-		return pal.Success
+		return tk.Complete
 	case protocol.IssueCategoryCanceled:
-		return pal.Danger
+		return tk.Muted3
 	case protocol.IssueCategoryUnstarted:
-		return pal.Accent
+		return tk.Muted3
 	default:
-		return pal.TextMuted
+		return tk.Muted3
 	}
 }
 

@@ -41,8 +41,12 @@ func CommandPalette(c *ui.Context, st *state.AppState) ui.Element {
 	var toExecute func()
 
 	dlg := ui.DialogBase(c.Key("cmdk-dialog"), &st.CommandPalette.Open, func(backdrop, panel ui.Element) {
+		scrim := ui.RGBA(0, 0, 0, 0.40)
+		if p.Dark {
+			scrim = ui.RGBA(0, 0, 0, 0.55)
+		}
 		backdrop.
-			Background(ui.RGBA(0, 0, 0, 0.42)).
+			Background(scrim).
 			Justify(ui.Start).
 			AlignItems(ui.Center).
 			Padding(72, 16, 16, 16)
@@ -50,10 +54,10 @@ func CommandPalette(c *ui.Context, st *state.AppState) ui.Element {
 		panel.
 			Width(620).
 			MaxHeight(460).
-			Radius(12).
-			Background(p.SurfaceElevated).
-			Border(1, p.Border).
-			Shadow(0, 18, 44, 0, ui.RGBA(0, 0, 0, 0.34)).
+			Radius(theme.PanelRadius).
+			Background(p.Popover).
+			Border(theme.HairlineWidth, p.Border).
+			Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.18)).
 			Clip()
 
 		// Keyboard navigation inside Command Palette
@@ -119,16 +123,16 @@ func CommandPalette(c *ui.Context, st *state.AppState) ui.Element {
 						i := idx
 						if it.Category != lastCat {
 							lastCat = it.Category
-							ui.Text(c, strings.ToUpper(it.Category)).
-								FontSize(10.5).
-								Bold().
-								TextColor(p.TextFaint).
+							ui.Text(c, it.Category).
+								FontSize(12).
+								FontWeight(500).
+								TextColor(p.TextMuted).
 								Padding(6, 10, 2, 10)
 						}
 						selected := i == st.CommandPalette.SelectedIndex
 						row := ui.ButtonBase(c.Key("cmdk-row-"+it.ID)).
 							FillWidth().
-							Height(36).
+							Height(38).
 							Padding(0, 10).
 							Radius(theme.ControlRadius).
 							AlignItems(ui.Center).
@@ -141,7 +145,7 @@ func CommandPalette(c *ui.Context, st *state.AppState) ui.Element {
 						if selected {
 							row.Background(p.SurfaceActive)
 							fg = p.Text
-							ic = p.Accent
+							ic = p.Text
 						} else if row.Hovered() {
 							row.Background(p.SurfaceHover)
 							fg = p.Text

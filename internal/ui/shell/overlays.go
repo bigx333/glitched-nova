@@ -29,10 +29,10 @@ func ToastStack(c *ui.Context, st *state.AppState) {
 					card := ui.Row(c.Key("toast-"+t.ID)).
 						FillWidth().
 						Padding(10, 12).
-						Radius(10).
-						Background(p.SurfaceElevated).
-						Border(1, p.Border).
-						Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.22)).
+						Radius(theme.CardRadius).
+						Background(p.Popover).
+						Border(theme.HairlineWidth, p.Border).
+						Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.14)).
 						AlignItems(ui.Start).
 						Gap(10)
 
@@ -88,13 +88,17 @@ func GlobalModal(c *ui.Context, st *state.AppState) ui.Element {
 	open := true
 
 	el := ui.DialogBase(c.Key("capy-global-modal"), &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.45)).Center().Padding(24)
+		scrim := ui.RGBA(0, 0, 0, 0.40)
+		if p.Dark {
+			scrim = ui.RGBA(0, 0, 0, 0.55)
+		}
+		backdrop.Background(scrim).Center().Padding(24)
 		panel.
 			Width(420).
-			Radius(12).
-			Background(p.SurfaceElevated).
-			Border(1, p.Border).
-			Shadow(0, 16, 40, 0, ui.RGBA(0, 0, 0, 0.35)).
+			Radius(theme.PanelRadius).
+			Background(p.Popover).
+			Border(theme.HairlineWidth, p.Border).
+			Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.16)).
 			Padding(20).
 			Gap(12)
 

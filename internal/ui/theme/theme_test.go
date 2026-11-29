@@ -41,10 +41,22 @@ func TestPalettesAndParseHex(t *testing.T) {
 	if light.Panel == dark.Panel || light.Chrome == dark.Chrome {
 		t.Fatal("expected distinct light and dark panel/chrome colors")
 	}
+	if light.Chrome != ui.Hex("#F2F2F4") || light.Panel != ui.Hex("#FAFAFB") || light.Surface != ui.Hex("#FFFFFF") {
+		t.Fatalf("unexpected light surface tokens: chrome=%v panel=%v surface=%v", light.Chrome, light.Panel, light.Surface)
+	}
+	if dark.Chrome != ui.Hex("#09090A") || dark.Panel != ui.Hex("#121213") || dark.Surface != ui.Hex("#1A1A1B") {
+		t.Fatalf("unexpected dark surface tokens: chrome=%v panel=%v surface=%v", dark.Chrome, dark.Panel, dark.Surface)
+	}
+	if light.Accent != ui.Hex("#3B5DE8") || dark.Accent != ui.Hex("#456AF6") {
+		t.Fatalf("unexpected accent tokens: light=%v dark=%v", light.Accent, dark.Accent)
+	}
+	if theme.ControlRadius != 6 || theme.CardRadius != 8 || theme.PanelRadius != 12 {
+		t.Fatalf("unexpected radii: control=%v card=%v panel=%v", theme.ControlRadius, theme.CardRadius, theme.PanelRadius)
+	}
 
-	c, ok := theme.ParseHex("#3563EB")
-	if !ok || c.R != 0x35 || c.G != 0x63 || c.B != 0xEB {
-		t.Fatalf("ParseHex(#3563EB) = (%v, %v)", c, ok)
+	c, ok := theme.ParseHex("#3B5DE8")
+	if !ok || c.R != 0x3B || c.G != 0x5D || c.B != 0xE8 {
+		t.Fatalf("ParseHex(#3B5DE8) = (%v, %v)", c, ok)
 	}
 	c3, ok := theme.ParseHex("f0a")
 	if !ok || c3.R != 0xff || c3.G != 0x00 || c3.B != 0xaa {

@@ -30,6 +30,13 @@ type surfaceDragState struct {
 	active bool
 }
 
+type tileSplitKey struct{}
+
+type tileSplitState struct {
+	containerHandle ui.Handle
+	hoveredOrHeld   bool
+}
+
 // Surface renders the recursive binary-split tiling workspace for threadID.
 // When render is nil, each pane renders a crisp default placeholder.
 func Surface(c *ui.Context, st *state.AppState, threadID string, render PaneRenderer) ui.Element {
@@ -92,25 +99,129 @@ func renderNode(
 		}
 	}
 
-	var dragging bool
-	firstFn := func() {
-		if renderNode(c, st, threadID, node.First, activePaneID, leafCount, showDropZones, render) {
-			dragging = true
-		}
-	}
-	secondFn := func() {
-		if renderNode(c, st, threadID, node.Second, activePaneID, leafCount, showDropZones, render) {
-			dragging = true
-		}
-	}
+	p := theme.Current(c)
+	vertical := node.Axis == state.AxisCol
+	ratio := node.RatioPct / 100
 
 	var splitEl ui.Element
-	if node.Axis == state.AxisCol {
-		splitEl = ui.SplitVerticalPercent(c.Key("split-"+node.ID), &node.RatioPct, firstFn, secondFn)
+	if vertical {
+		splitEl = ui.Column(c.Key("split-"+node.ID)).Grow(1).Fill().AlignItems(ui.Stretch)
 	} else {
-		splitEl = ui.SplitPercent(c.Key("split-"+node.ID), &node.RatioPct, firstFn, secondFn)
+		splitEl = ui.Row(c.Key("split-"+node.ID)).Grow(1).Fill().AlignItems(ui.Stretch)
 	}
-	splitEl.SplitReset(50).Grow(1).Fill()
+
+	splitSt := ui.Local(splitEl, tileSplitKey{}, func() tileSplitState { return tileSplitState{} })
+	splitEl.Bind(&splitSt.containerHandle)
+	bounds := splitSt.containerHandle.Bounds(c)
+
+	var dragging bool
+	hairlineColor := p.BorderSubtle
+	ringColor := p.FocusRing
+	highlightDivider := splitSt.hoveredOrHeld
+
+	splitEl.Children(func() {
+		// First pane
+		firstBox := ui.Box(c.Key("split-a-"+node.ID)).Grow(ratio).Shrink(1).Clip()
+		if vertical {
+			firstBox.MinHeight(60).FillWidth()
+		} else {
+			firstBox.MinWidth(60).FillHeight()
+		}
+		firstBox.Children(func() {
+			if renderNode(c, st, threadID, node.First, activePaneID, leafCount, showDropZones, render) {
+				dragging = true
+			}
+		})
+
+		// 0.5px Capy TileDivider hairline (BorderSubtle); highlights cleanly on hover/drag
+		div := ui.Box(c.Key("split-div-"+node.ID)).Shrink(0)
+		if vertical {
+			div.FillWidth().Height(1)
+		} else {
+			div.Width(1).FillHeight()
+		}
+		div.Draw(func(pt *ui.Painter, r ui.Rect) {
+			if highlightDivider {
+				return
+			}
+			if vertical {
+				cy := r.Y + r.H/2
+				pt.Line(r.X, cy, r.X+r.W, cy, theme.HairlineWidth, hairlineColor)
+			} else {
+				cx := r.X + r.W/2
+				pt.Line(cx, r.Y, cx, r.Y+r.H, theme.HairlineWidth, hairlineColor)
+			}
+		})
+
+		// Second pane
+		secondBox := ui.Box(c.Key("split-b-"+node.ID)).Grow(1 - ratio).Shrink(1).Clip()
+		if vertical {
+			secondBox.MinHeight(60).FillWidth()
+		} else {
+			secondBox.MinWidth(60).FillHeight()
+		}
+		secondBox.Children(func() {
+			if renderNode(c, st, threadID, node.Second, activePaneID, leafCount, showDropZones, render) {
+				dragging = true
+			}
+		})
+
+		// 8px interactive hit overlay straddling the divider seam, showing 3px rounded --ring bar on hover/drag
+		if (vertical && bounds.H > 1) || (!vertical && bounds.W > 1) {
+			handle := ui.Box(c.Key("split-grip-"+node.ID)).
+				Absolute().
+				Focusable().
+				Role(ui.RoleSplitter).
+				Label("Resize tile panes")
+			if vertical {
+				y := max((bounds.H-1)*ratio-3.5, 0)
+				handle.Left(0).Right(0).Top(y).Height(8).Cursor(ui.CursorResizeNS)
+			} else {
+				x := max((bounds.W-1)*ratio-3.5, 0)
+				handle.Top(0).Bottom(0).Left(x).Width(8).Cursor(ui.CursorResizeEW)
+			}
+
+			dx, dy, held := handle.Dragged()
+			if handle.DoubleClicked() {
+				node.SetRatio(0.5)
+			} else if held {
+				total := bounds.W - 1
+				delta := dx
+				if vertical {
+					total = bounds.H - 1
+					delta = dy
+				}
+				if total > 1 && delta != 0 {
+					nextPct := node.RatioPct + (delta/total)*100
+					if nextPct < 15 {
+						nextPct = 15
+					} else if nextPct > 85 {
+						nextPct = 85
+					}
+					node.RatioPct = nextPct
+					node.SyncRatioFromPct()
+				}
+			}
+
+			activeGrip := held || handle.Hovered()
+			splitSt.hoveredOrHeld = activeGrip
+			handle.Draw(func(pt *ui.Painter, r ui.Rect) {
+				if !activeGrip {
+					return
+				}
+				if vertical {
+					cy := r.Y + r.H/2
+					pt.Fill(ui.Rect{X: r.X, Y: cy - 1.5, W: r.W, H: 3}, ringColor, 1.5)
+				} else {
+					cx := r.X + r.W/2
+					pt.Fill(ui.Rect{X: cx - 1.5, Y: r.Y, W: 3, H: r.H}, ringColor, 1.5)
+				}
+			})
+		} else {
+			splitSt.hoveredOrHeld = false
+		}
+	})
+
 	node.SyncRatioFromPct()
 	return dragging
 }
@@ -137,7 +248,7 @@ func renderLeaf(
 		Clip()
 
 	leafBox.Children(func() {
-		// 44px PaneTabStrip header
+		// 44px PaneTabStrip header (border-b-[0.5px] via theme.Divider below)
 		header := ui.Row(c.Key("hdr-"+leaf.ID)).
 			FillWidth().
 			Height(theme.HeaderHeight).
@@ -158,7 +269,7 @@ func renderLeaf(
 		}
 
 		header.Children(func() {
-			// Draggable pane tabs strip
+			// Draggable 28px 6px-radius pill tabs (active = Secondary fill, NO bottom underline)
 			tabRow := ui.ScrollHorizontal(c.Key("tabs-"+leaf.ID)).
 				Grow(1).
 				FillHeight().
@@ -170,24 +281,25 @@ func renderLeaf(
 					t := tab
 					isSelected := leaf.ActiveTabID == t.ID
 					tabEl := ui.Row(c.Key("ptab-"+leaf.ID+"-"+t.ID)).
-						Height(30).
-						Padding(0, 8, 0, 9).
+						Height(28).
+						Padding(0, 6, 0, 8).
 						AlignItems(ui.Center).
 						Gap(6).
 						Radius(theme.ControlRadius).
 						Shrink(0).
 						Drag(DragTab{ThreadID: threadID, LeafID: leaf.ID, TabID: t.ID})
 
+					hovered := tabEl.Hovered()
 					if tabEl.Dragging() {
 						tabEl.Opacity(0.42)
 						dragging = true
 					}
 					switch {
 					case isSelected && active:
-						tabEl.Background(p.SurfaceActive).Border(1, p.Accent.Alpha(0.28))
+						tabEl.Background(p.SurfaceHover)
 					case isSelected:
-						tabEl.Background(p.Surface).Border(1, p.BorderSubtle)
-					case tabEl.Hovered():
+						tabEl.Background(p.SurfaceHover.Alpha(0.55))
+					case hovered:
 						tabEl.Background(p.SurfaceHover)
 					}
 
@@ -219,14 +331,18 @@ func renderLeaf(
 							_, iconName = state.PaneKindMeta(t.Kind)
 						}
 						iconColor := p.TextMuted
-						textColor := p.TextMuted
-						if isSelected {
-							iconColor = p.Accent
+						textColor := p.TextSecondary
+						if isSelected && active {
+							iconColor = p.Text
+							textColor = p.Text
+						} else if hovered {
+							iconColor = p.TextSecondary
 							textColor = p.Text
 						}
 						theme.Icon(c, iconName, 13, iconColor)
 						ui.Text(c, t.Title).
-							FontSize(12.5).
+							FontSize(12).
+							FontWeight(500).
 							TextColor(textColor).
 							SingleLine()
 						if t.Dirty {
@@ -234,18 +350,22 @@ func renderLeaf(
 						}
 						if t.Closable {
 							closeBtn := ui.ButtonBase(c.Key("close-"+leaf.ID+"-"+t.ID)).
-								Size(18, 18).
+								Size(20, 20).
 								Center().
-								Radius(4).
+								Radius(theme.ControlRadius).
 								Label("Close " + t.Title)
+							closeFg := p.IconMuted
 							if closeBtn.Hovered() {
 								closeBtn.Background(p.SurfacePressed)
+								closeFg = p.Text
+							} else if !isSelected && !hovered {
+								closeBtn.Opacity(0.55)
 							}
 							closeBtn.OnClick(func() {
 								st.ClosePaneTab(threadID, leaf.ID, t.ID)
 							})
 							closeBtn.Children(func() {
-								theme.Icon(c, "xmark", 10, p.TextMuted)
+								theme.Icon(c, "xmark", 10.5, closeFg)
 							})
 						}
 					})
@@ -306,7 +426,7 @@ func renderLeaf(
 		// Direct body fallback drop target (when drag lands without multi-zone overlay).
 		if !showDropZones {
 			if _, over := ui.DragOver[DragTab](body); over {
-				body.Border(2, p.Accent)
+				body.Border(1.5, p.Accent)
 				dragging = true
 			}
 			if dt, ok := ui.Drop[DragTab](body); ok && dt.ThreadID == threadID {
@@ -357,17 +477,17 @@ func renderDropZoneOverlay(c *ui.Context, st *state.AppState, threadID, leafID s
 	zoneBox := func(zone state.DropZone, label string, grow float32) ui.Element {
 		z := ui.Row(c.Key("dz-"+leafID+"-"+string(zone))).
 			Center().
-			Radius(8)
+			Radius(theme.CardRadius)
 		if grow > 0 {
 			z.Grow(grow)
 		}
 		if _, over := ui.DragOver[DragTab](z); over {
-			z.Background(p.Accent.Alpha(0.22)).Border(2, p.Accent)
+			z.Background(p.Accent.Alpha(0.20)).Border(1.5, p.Accent)
 			z.Children(func() {
 				theme.Pill(c, "", label, p.AccentText, p.Accent)
 			})
 		} else {
-			z.Background(p.Accent.Alpha(0.04)).Border(1, p.Border.Alpha(0.45))
+			z.Background(p.Accent.Alpha(0.04)).Border(theme.HairlineWidth, p.Border)
 		}
 		if dt, ok := ui.Drop[DragTab](z); ok && dt.ThreadID == threadID {
 			dragData := dt

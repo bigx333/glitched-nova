@@ -372,71 +372,115 @@ func (p *Pages) renderPullListView(c *ui.Context, st *state.AppState) {
 		return
 	}
 
+	tk := capyStyle(pal)
+	type prGroup struct {
+		key   string
+		title string
+		dot   ui.Color
+		items []protocol.PullRequest
+	}
+	groupOrder := []struct {
+		key   string
+		title string
+		dot   ui.Color
+	}{
+		{"open", "Open", tk.Success},
+		{"draft", "Draft", tk.Muted2},
+		{"merged", "Merged", tk.Complete},
+		{"closed", "Closed", tk.Destructive},
+	}
+	byGroup := make(map[string][]protocol.PullRequest, 4)
+	for _, pr := range filtered {
+		switch {
+		case pr.State == protocol.PullStateMerged:
+			byGroup["merged"] = append(byGroup["merged"], pr)
+		case pr.State == protocol.PullStateClosed:
+			byGroup["closed"] = append(byGroup["closed"], pr)
+		case pr.Draft || pr.State == protocol.PullStateDraft:
+			byGroup["draft"] = append(byGroup["draft"], pr)
+		default:
+			byGroup["open"] = append(byGroup["open"], pr)
+		}
+	}
+	var groups []prGroup
+	for _, g := range groupOrder {
+		if items := byGroup[g.key]; len(items) > 0 {
+			groups = append(groups, prGroup{key: g.key, title: g.title, dot: g.dot, items: items})
+		}
+	}
+
 	ui.Scroll(c.Key("pr-list-scroll")).
 		TrackScroll(&ps.ListScroll).
 		Grow(1).
 		FillWidth().
-		Padding(12, 16).
-		Gap(8).
+		Padding(12, 16, 20, 16).
+		Gap(14).
 		Children(func() {
-			for _, pr := range filtered {
-				item := pr
-				row := ui.ButtonBase(c.Key("pr-row-"+item.ID)).
-					FillWidth().
-					Padding(12, 14).
-					Radius(9).
-					Background(pal.Surface).
-					Border(1, pal.BorderSubtle).
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					Gap(12).
-					Label(item.Title)
-				if row.Hovered() {
-					row.Background(pal.SurfaceHover)
-				}
-				row.OnClick(func() {
-					ps.SelectedPullID = item.ID
-					ps.DetailTab = pullTabOverview
-					ps.SelectedFileIdx = 0
-					fetchPullDetailAndChecks(st, ps, item, false)
-				})
-
-				row.Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(10).Grow(1).Children(func() {
-						sfg, sbg, sLbl := pullStateVisuals(pal, item)
-						theme.Pill(c, "arrow.triangle.pull", sLbl, sfg, sbg)
-						ui.Column(c).Grow(1).Gap(3).Children(func() {
-							ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-								ui.Textf(c, "#%d", item.Number).FontSize(12).Font("monospace").TextColor(pal.TextMuted)
-								ui.Text(c, item.Title).FontSize(13).Bold().TextColor(pal.Text).SingleLine()
-								for _, lb := range item.Labels {
-									theme.Badge(c, lb, pal.Info, pal.InfoSoft)
-								}
-							})
-							meta := fmt.Sprintf("%s · %s → %s", item.RepoFullName, item.HeadBranch, item.BaseBranch)
-							if item.Author != "" {
-								meta += " · @" + item.Author
+			for _, grp := range groups {
+				g := grp
+				ui.Column(c.Key("pr-grp-"+g.key)).FillWidth().Gap(4).Children(func() {
+					sectionGroupBar(c, "pr-grp-hdr-"+g.key, g.title, len(g.items), g.dot, nil)
+					ui.Column(c.Key("pr-grp-rows-"+g.key)).FillWidth().Dividers(0.5, tk.Border1).Children(func() {
+						for _, pr := range g.items {
+							item := pr
+							row := ui.ButtonBase(c.Key("pr-row-"+item.ID)).
+								FillWidth().
+								MinHeight(44).
+								Padding(6, 10).
+								Radius(capyRadiusControl).
+								AlignItems(ui.Center).
+								Justify(ui.SpaceBetween).
+								Gap(10).
+								Label(item.Title)
+							if row.Hovered() {
+								row.Background(tk.Secondary)
 							}
-							ui.Text(c, meta).FontSize(11.5).TextColor(pal.TextMuted).SingleLine()
-						})
-					})
+							row.OnClick(func() {
+								ps.SelectedPullID = item.ID
+								ps.DetailTab = pullTabOverview
+								ps.SelectedFileIdx = 0
+								fetchPullDetailAndChecks(st, ps, item, false)
+							})
 
-					ui.Row(c).AlignItems(ui.Center).Gap(10).Shrink(0).Children(func() {
-						if len(item.Checks) > 0 {
-							passed, failed := summarizeChecks(item.Checks)
-							if failed > 0 {
-								theme.Badge(c, fmt.Sprintf("%d failed", failed), pal.Danger, pal.DangerSoft)
-							} else {
-								theme.Badge(c, fmt.Sprintf("%d/%d checks", passed, len(item.Checks)), pal.Success, pal.SuccessSoft)
-							}
-						}
-						if item.Additions > 0 || item.Deletions > 0 {
-							ui.Row(c).Gap(4).Children(func() {
-								ui.Textf(c, "+%d", item.Additions).FontSize(11.5).Font("monospace").TextColor(pal.DiffAdd)
-								ui.Textf(c, "-%d", item.Deletions).FontSize(11.5).Font("monospace").TextColor(pal.DiffDel)
+							row.Children(func() {
+								ui.Row(c).AlignItems(ui.Center).Gap(10).Grow(1).Children(func() {
+									sfg, _, _ := pullStateVisuals(pal, item)
+									theme.Icon(c, "arrow.triangle.pull", 13, sfg)
+									ui.Textf(c, "#%d", item.Number).FontSize(13).Font("monospace").TextColor(tk.Muted2).FontFeatures("tnum").Shrink(0)
+									ui.Column(c).Grow(1).Gap(2).Children(func() {
+										ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+											ui.Text(c, item.Title).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine()
+											for _, lb := range item.Labels {
+												theme.Badge(c, lb, tk.Info, pal.InfoSoft)
+											}
+										})
+										meta := fmt.Sprintf("%s · %s → %s", item.RepoFullName, item.HeadBranch, item.BaseBranch)
+										if item.Author != "" {
+											meta += " · @" + item.Author
+										}
+										ui.Text(c, meta).FontSize(11.5).TextColor(tk.Muted2).SingleLine()
+									})
+								})
+
+								ui.Row(c).AlignItems(ui.Center).Gap(10).Shrink(0).Children(func() {
+									if len(item.Checks) > 0 {
+										passed, failed := summarizeChecks(item.Checks)
+										if failed > 0 {
+											theme.Badge(c, fmt.Sprintf("%d failed", failed), tk.Destructive, pal.DangerSoft)
+										} else {
+											theme.Badge(c, fmt.Sprintf("%d/%d checks", passed, len(item.Checks)), tk.Success, pal.SuccessSoft)
+										}
+									}
+									if item.Additions > 0 || item.Deletions > 0 {
+										ui.Row(c).Gap(4).Children(func() {
+											ui.Textf(c, "+%d", item.Additions).FontSize(12).Font("monospace").FontWeight(500).TextColor(tk.DiffAdd).FontFeatures("tnum")
+											ui.Textf(c, "-%d", item.Deletions).FontSize(12).Font("monospace").FontWeight(500).TextColor(tk.DiffDel).FontFeatures("tnum")
+										})
+									}
+									ui.Text(c, formatRelTime(item.UpdatedAt)).FontSize(12).TextColor(tk.Muted2).FontFeatures("tnum")
+								})
 							})
 						}
-						ui.Text(c, formatRelTime(item.UpdatedAt)).FontSize(11.5).TextColor(pal.TextFaint)
 					})
 				})
 			}
@@ -1253,15 +1297,16 @@ func filterPulls(pulls []protocol.PullRequest, ps *pullsPageState) []protocol.Pu
 }
 
 func pullStateVisuals(pal theme.Palette, pr protocol.PullRequest) (ui.Color, ui.Color, string) {
+	tk := capyStyle(pal)
 	switch {
 	case pr.State == protocol.PullStateMerged:
-		return pal.Accent, pal.AccentSoft, "Merged"
+		return tk.Complete, tk.Complete.Alpha(0.14), "Merged"
 	case pr.State == protocol.PullStateClosed:
-		return pal.Danger, pal.DangerSoft, "Closed"
+		return tk.Destructive, pal.DangerSoft, "Closed"
 	case pr.Draft || pr.State == protocol.PullStateDraft:
-		return pal.TextMuted, pal.SurfaceHover, "Draft"
+		return tk.Muted2, tk.Secondary, "Draft"
 	default:
-		return pal.Success, pal.SuccessSoft, "Open"
+		return tk.Success, pal.SuccessSoft, "Open"
 	}
 }
 
@@ -1278,13 +1323,14 @@ func summarizeChecks(checks []protocol.PullCheck) (passed, failed int) {
 }
 
 func checkVisuals(pal theme.Palette, chk protocol.PullCheck) (ui.Color, ui.Color, string) {
+	tk := capyStyle(pal)
 	switch strings.ToLower(chk.Conclusion) {
 	case "success":
-		return pal.Success, pal.SuccessSoft, "checkmark"
+		return tk.Success, pal.SuccessSoft, "checkmark"
 	case "failure":
-		return pal.Danger, pal.DangerSoft, "exclamationmark.triangle"
+		return tk.Destructive, pal.DangerSoft, "exclamationmark.triangle"
 	default:
-		return pal.Warning, pal.WarningSoft, "bolt"
+		return tk.WarningFg, pal.WarningSoft, "bolt"
 	}
 }
 

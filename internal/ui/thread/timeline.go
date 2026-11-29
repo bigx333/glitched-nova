@@ -241,15 +241,26 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 						}).
 						Grow(1).
 						FillWidth().
-						Padding(10, 14, 16, 14).
-						Gap(10).
+						Padding(12, 16, 16, 16).
+						Gap(12).
 						Rows(func(row ui.ListRow) {
 							entry := entries[row.Index]
-							renderTimelineRow(row.Context, st, ts, threadID, entry, stopActiveRun, services)
+							ui.Column(row.Context).
+								FillWidth().
+								AlignItems(ui.Center).
+								Children(func() {
+									ui.Column(row.Context).
+										FillWidth().
+										MaxWidth(768).
+										Children(func() {
+											renderTimelineRow(row.Context, st, ts, threadID, entry, stopActiveRun, services)
+										})
+								})
 						})
 
 					// Floating ScrollToEndPill when scrolled up from the end.
 					if !ts.ListState.AtEnd() {
+						tk := capyStyle(p)
 						pillWrap := ui.Row(c.Key("scroll-end-wrap-"+threadID)).
 							Absolute().
 							Bottom(12).
@@ -261,21 +272,22 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 								Height(28).
 								Padding(0, 12).
 								Radius(theme.PillRadius).
-								Background(p.SurfaceElevated).
-								Border(1, p.BorderStrong).
+								Background(tk.Card).
+								Border(0.5, tk.Border2).
+								Shadow(0, 2, 8, 0, ui.RGBA(0, 0, 0, 0.08)).
 								AlignItems(ui.Center).
 								Gap(6).
 								Label("Scroll to latest")
 							if pill.Hovered() {
-								pill.Background(p.SurfaceHover)
+								pill.Background(tk.CardHover)
 							}
 							pill.OnClick(func() {
 								ts.ListState.FollowEnd = true
 								ts.ListState.ScrollToEnd()
 							})
 							pill.Children(func() {
-								theme.Icon(c, "chevron.down", 11, p.Accent)
-								ui.Text(c, "Jump to latest").FontSize(11.5).Bold().TextColor(p.Text).SingleLine()
+								theme.Icon(c, "chevron.down", 11, tk.Muted1)
+								ui.Text(c, "Jump to latest").FontSize(12).FontWeight(500).TextColor(p.Text).SingleLine()
 							})
 						})
 					}
@@ -288,34 +300,40 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 			}
 		})
 
-		// 2. Bottom dock: Takeovers + MessageQueue + Rich Composer + ComposerFooter
+		// 2. Bottom dock: centered max-w-[768px] Takeovers + MessageQueue + Rich Composer + ComposerFooter
 		dock := ui.Column(c.Key("chat-dock-"+threadID)).
 			FillWidth().
-			Padding(6, 14, 10, 14).
-			Gap(8).
+			AlignItems(ui.Center).
+			Padding(4, 16, 12, 16).
 			Background(p.Panel).
 			Shrink(0)
 
 		dock.Children(func() {
-			renderTakeoverStack(c, st, threadID)
-			renderMessageQueue(c, st, threadID)
-			renderComposer(c, st, cs, composerOptions{
-				KeyPrefix:   "chat-" + threadID,
-				ThreadID:    threadID,
-				IsHome:      false,
-				IsRunning:   isRunning,
-				SubmitLabel: "Send",
-				OnSubmit: func(text string) {
-					sendThreadMessage(st, cs, threadID, text, isRunning)
-					ts.ListState.FollowEnd = true
-					ts.ListState.ScrollToEnd()
-				},
-				OnStop:     stopActiveRun,
-				OnCompact:  compactThread,
-				OnFork:     forkCurrentThread,
-				OnRollback: rollbackCurrentThread,
-			})
-			renderComposerFooter(c, st, cs, threadID)
+			ui.Column(c.Key("chat-dock-inner-"+threadID)).
+				FillWidth().
+				MaxWidth(768).
+				Gap(6).
+				Children(func() {
+					renderTakeoverStack(c, st, threadID)
+					renderMessageQueue(c, st, threadID)
+					renderComposer(c, st, cs, composerOptions{
+						KeyPrefix:   "chat-" + threadID,
+						ThreadID:    threadID,
+						IsHome:      false,
+						IsRunning:   isRunning,
+						SubmitLabel: "Send",
+						OnSubmit: func(text string) {
+							sendThreadMessage(st, cs, threadID, text, isRunning)
+							ts.ListState.FollowEnd = true
+							ts.ListState.ScrollToEnd()
+						},
+						OnStop:     stopActiveRun,
+						OnCompact:  compactThread,
+						OnFork:     forkCurrentThread,
+						OnRollback: rollbackCurrentThread,
+					})
+					renderComposerFooter(c, st, cs, threadID)
+				})
 		})
 	})
 
@@ -332,6 +350,7 @@ func renderThreadActionHeader(
 	onRollback func(),
 ) {
 	p := theme.Current(c)
+	tk := capyStyle(p)
 	title := "Thread"
 	if th != nil && strings.TrimSpace(th.Title) != "" {
 		title = th.Title
@@ -343,33 +362,33 @@ func renderThreadActionHeader(
 
 	ui.Row(c.Key("chat-hdr-"+threadID)).
 		FillWidth().
-		MinHeight(34).
+		MinHeight(36).
 		Padding(4, 14).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
 		Gap(8).
-		Background(p.Surface).
+		Background(p.Panel).
 		Shrink(0).
 		Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(7).Grow(1).Children(func() {
-				ui.Text(c, title).FontSize(12).Bold().TextColor(p.Text).SingleLine()
+				ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
 				if inPlanMode {
-					theme.Badge(c, "Plan mode", p.Info, p.InfoSoft)
+					theme.Badge(c, "Plan mode", tk.Info, p.InfoSoft)
 				}
 			})
-			ui.Row(c).AlignItems(ui.Center).Gap(5).Shrink(0).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(4).Shrink(0).Children(func() {
 				forkBtn := ui.ButtonBase(c.Key("chat-hdr-fork-"+threadID)).
 					Height(24).
 					Padding(0, 8).
-					Radius(5).
-					Background(p.Panel).
-					Border(1, p.BorderSubtle).
+					Radius(capyRadiusControl).
 					AlignItems(ui.Center).
 					Gap(4).
 					Tooltip("Fork thread into a new conversation (/fork)").
 					Label("Fork thread")
+				forkFg := tk.Muted1
 				if forkBtn.Hovered() {
-					forkBtn.Background(p.SurfaceHover)
+					forkBtn.Background(tk.Secondary)
+					forkFg = p.Text
 				}
 				forkBtn.OnClick(func() {
 					if onFork != nil {
@@ -377,22 +396,22 @@ func renderThreadActionHeader(
 					}
 				})
 				forkBtn.Children(func() {
-					theme.Icon(c, "arrow.triangle.branch", 11, p.TextMuted)
-					ui.Text(c, "Fork").FontSize(11).TextColor(p.TextSecondary).SingleLine()
+					theme.Icon(c, "arrow.triangle.branch", 11.5, forkFg)
+					ui.Text(c, "Fork").FontSize(12).FontWeight(500).TextColor(forkFg).SingleLine()
 				})
 
 				rbBtn := ui.ButtonBase(c.Key("chat-hdr-rollback-"+threadID)).
 					Height(24).
 					Padding(0, 8).
-					Radius(5).
-					Background(p.Panel).
-					Border(1, p.BorderSubtle).
+					Radius(capyRadiusControl).
 					AlignItems(ui.Center).
 					Gap(4).
 					Tooltip("Rollback workspace to latest checkpoint (/rollback)").
 					Label("Rollback")
+				rbFg := tk.Muted1
 				if rbBtn.Hovered() {
-					rbBtn.Background(p.SurfaceHover)
+					rbBtn.Background(tk.Secondary)
+					rbFg = p.Text
 				}
 				rbBtn.OnClick(func() {
 					if onRollback != nil {
@@ -400,12 +419,12 @@ func renderThreadActionHeader(
 					}
 				})
 				rbBtn.Children(func() {
-					theme.Icon(c, "arrow.uturn.backward", 11, p.TextMuted)
-					ui.Text(c, "Rollback").FontSize(11).TextColor(p.TextSecondary).SingleLine()
+					theme.Icon(c, "arrow.uturn.backward", 11.5, rbFg)
+					ui.Text(c, "Rollback").FontSize(12).FontWeight(500).TextColor(rbFg).SingleLine()
 				})
 			})
 		})
-	theme.Divider(c)
+	hairlineDivider(c, tk)
 }
 
 func buildMarkdownOptions(
@@ -415,20 +434,21 @@ func buildMarkdownOptions(
 	p theme.Palette,
 	services ui.Services,
 ) *markdown.Options {
+	tk := capyStyle(p)
 	def := markdown.DefaultTheme(c.Theme())
 	def.FontSize = 13.5
 	def.Text = p.Text
-	def.Muted = p.TextMuted
-	def.Link = p.Accent
+	def.Muted = tk.Muted1
+	def.Link = tk.PrimaryInk
 	def.Strong = p.Text
 	def.Code = p.Text
-	def.CodeBackground = p.CodeBg
-	def.CodeBlockBackground = p.CodeBg
-	def.CodeBlockBorder = p.BorderSubtle
-	def.QuoteBar = p.Accent.Alpha(0.45)
-	def.QuoteText = p.TextSecondary
-	def.TableBorder = p.Border
-	def.TableHeader = p.Surface
+	def.CodeBackground = tk.Secondary
+	def.CodeBlockBackground = p.Panel
+	def.CodeBlockBorder = tk.Border1
+	def.QuoteBar = tk.Border3
+	def.QuoteText = tk.Muted1
+	def.TableBorder = tk.Border1
+	def.TableHeader = tk.Section
 	def.Checkbox = p.Accent
 
 	return &markdown.Options{
@@ -718,6 +738,7 @@ func renderTimelineRow(
 
 func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, threadID string, msgIdx int, msg protocol.Message) {
 	p := theme.Current(c)
+	tk := capyStyle(p)
 	isEditing := ts.EditingMsgID == msg.ID
 
 	totalVersions := max(msg.VersionCount, len(msg.Versions))
@@ -731,178 +752,209 @@ func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 		}
 	}
 
+	// Capy 0.10.0 User Message: RIGHT-ALIGNED inside max-w-3xl, max-w-[77%],
+	// bg-secondary fill, 8px radius, NO border, 13.5px text, subtle actions below.
 	ui.Column(c.Key("umsg-"+msg.ID)).
 		FillWidth().
-		Padding(10, 12).
-		Gap(6).
-		Radius(theme.PanelRadius).
-		Background(p.Surface).
-		Border(1, p.BorderSubtle).
+		AlignItems(ui.End).
+		Gap(4).
 		Children(func() {
-			// Header row: You + timestamp + version switcher + Edit / Retry
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					theme.Icon(c, "person.crop.circle", 13, p.Accent)
-					ui.Text(c, "You").FontSize(12).Bold().TextColor(p.Text).SingleLine()
-					if !msg.CreatedAt.IsZero() {
-						ui.Text(c, msg.CreatedAt.Format("15:04")).FontSize(11).TextColor(p.TextFaint).SingleLine()
+			if isEditing {
+				applyCardChrome(
+					ui.Column(c.Key("umsg-edit-card-"+msg.ID)).
+						FillWidth().
+						Padding(10, 12).
+						Gap(8),
+					tk,
+				).Children(func() {
+					ui.TextArea(c.Key("umsg-editor-"+msg.ID), &ts.EditDraft).
+						FillWidth().
+						Lines(2, 6).
+						FontSize(13.5)
+					ui.Row(c).FillWidth().Justify(ui.End).Gap(6).Children(func() {
+						ui.Button(c.Key("umsg-edit-cancel-"+msg.ID), "Cancel").
+							Height(28).
+							Radius(capyRadiusControl).
+							FontSize(12).
+							OnClick(func() {
+								ts.EditingMsgID = ""
+								ts.EditDraft = ""
+							})
+						ui.PrimaryButton(c.Key("umsg-edit-save-"+msg.ID), "Save & Branch").
+							Height(28).
+							Padding(0, 12).
+							Radius(capyRadiusControl).
+							FontSize(12).
+							OnClick(func() {
+								saveEditedMessage(st, threadID, msgIdx, strings.TrimSpace(ts.EditDraft))
+								ts.EditingMsgID = ""
+								ts.EditDraft = ""
+							})
+					})
+				})
+				return
+			}
+
+			// Right-aligned borderless bg-secondary user bubble capped at 77% width.
+			ui.Column(c.Key("umsg-bubble-"+msg.ID)).
+				MaxWidthPercent(77).
+				Padding(8, 12).
+				Gap(6).
+				Radius(capyRadiusCard).
+				Background(tk.Secondary).
+				Children(func() {
+					ui.Text(c, msg.Text).
+						FontSize(13.5).
+						FontWeight(450).
+						LineHeight(1.5).
+						TextColor(p.Text)
+
+					// Attachment chips inside bubble
+					if len(msg.Attachments) > 0 {
+						ui.Row(c).Wrap().Gap(6).Children(func() {
+							for _, att := range msg.Attachments {
+								a := att
+								chip := ui.ButtonBase(c.Key("umsg-att-"+msg.ID+"-"+a.ID)).
+									Padding(2, 7).
+									Radius(capyRadiusControl).
+									Background(tk.Card).
+									Border(0.5, tk.Border1).
+									AlignItems(ui.Center).
+									Gap(4).
+									Label(a.Filename)
+								if chip.Hovered() {
+									chip.Background(tk.CardHover)
+								}
+								chip.OnClick(func() {
+									st.OpenPaneTab(threadID, "", state.PaneTab{
+										Kind:       state.PaneAttachment,
+										Title:      a.Filename,
+										ResourceID: a.ID,
+										Path:       a.LocalPath,
+										Closable:   true,
+									})
+								})
+								chip.Children(func() {
+									theme.Icon(c, "doc.text", 11, tk.Muted1)
+									ui.Text(c, a.Filename).FontSize(11.5).TextColor(p.Text).SingleLine()
+								})
+							}
+						})
 					}
 				})
 
-				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+			// Subtle right-aligned action strip below the bubble
+			ui.Row(c.Key("umsg-actions-"+msg.ID)).
+				AlignItems(ui.Center).
+				Gap(4).
+				Padding(0, 2).
+				Children(func() {
+					if !msg.CreatedAt.IsZero() {
+						ui.Text(c, msg.CreatedAt.Format("15:04")).
+							FontSize(11).
+							TextColor(tk.Muted3).
+							FontFeatures("tnum").
+							SingleLine()
+					}
+
 					// Branch version switcher < 1/2 >
 					if totalVersions > 1 {
 						prevBtn := ui.ButtonBase(c.Key("ver-prev-"+msg.ID)).
-							Size(22, 22).
+							Size(20, 20).
 							Center().
 							Radius(4).
 							Disabled(activeVer <= 1).
 							Label("Previous version")
 						if prevBtn.Hovered() && activeVer > 1 {
-							prevBtn.Background(p.SurfaceHover)
+							prevBtn.Background(tk.Secondary)
 						}
 						prevBtn.OnClick(func() {
 							switchMessageVersion(st, threadID, msgIdx, activeVer-1)
 						})
 						prevBtn.Children(func() {
-							theme.Icon(c, "chevron.left", 10, p.TextMuted)
+							theme.Icon(c, "chevron.left", 10, tk.Muted2)
 						})
 
 						ui.Text(c, fmt.Sprintf("%d/%d", activeVer, totalVersions)).
 							FontSize(11).
-							Bold().
-							TextColor(p.TextSecondary).
+							FontWeight(500).
+							TextColor(tk.Muted1).
 							FontFeatures("tnum").
 							SingleLine()
 
 						nextBtn := ui.ButtonBase(c.Key("ver-next-"+msg.ID)).
-							Size(22, 22).
+							Size(20, 20).
 							Center().
 							Radius(4).
 							Disabled(activeVer >= totalVersions).
 							Label("Next version")
 						if nextBtn.Hovered() && activeVer < totalVersions {
-							nextBtn.Background(p.SurfaceHover)
+							nextBtn.Background(tk.Secondary)
 						}
 						nextBtn.OnClick(func() {
 							switchMessageVersion(st, threadID, msgIdx, activeVer+1)
 						})
 						nextBtn.Children(func() {
-							theme.Icon(c, "chevron.right", 10, p.TextMuted)
+							theme.Icon(c, "chevron.right", 10, tk.Muted2)
 						})
 					}
 
-					if !isEditing {
-						editBtn := ui.ButtonBase(c.Key("umsg-edit-"+msg.ID)).
-							Height(22).
-							Padding(0, 6).
-							Radius(4).
-							AlignItems(ui.Center).
-							Label("Edit")
-						if editBtn.Hovered() {
-							editBtn.Background(p.SurfaceHover)
-						}
-						editBtn.OnClick(func() {
-							ts.EditingMsgID = msg.ID
-							ts.EditDraft = msg.Text
-						})
-						editBtn.Children(func() {
-							ui.Text(c, "Edit").FontSize(11).TextColor(p.TextMuted).SingleLine()
-						})
-
-						retryBtn := ui.ButtonBase(c.Key("umsg-retry-"+msg.ID)).
-							Height(22).
-							Padding(0, 6).
-							Radius(4).
-							AlignItems(ui.Center).
-							Label("Retry")
-						if retryBtn.Hovered() {
-							retryBtn.Background(p.SurfaceHover)
-						}
-						retryBtn.OnClick(func() {
-							retryMessage(st, threadID, msg.ID)
-						})
-						retryBtn.Children(func() {
-							ui.Text(c, "Retry").FontSize(11).TextColor(p.TextMuted).SingleLine()
-						})
-
-						forkMsgBtn := ui.ButtonBase(c.Key("umsg-fork-"+msg.ID)).
-							Height(22).
-							Padding(0, 6).
-							Radius(4).
-							AlignItems(ui.Center).
-							Tooltip("Fork thread from this message").
-							Label("Fork from " + msg.ID)
-						if forkMsgBtn.Hovered() {
-							forkMsgBtn.Background(p.SurfaceHover)
-						}
-						forkMsgBtn.OnClick(func() {
-							forkThread(st, threadID, msg.ID)
-						})
-						forkMsgBtn.Children(func() {
-							ui.Text(c, "Fork here").FontSize(11).TextColor(p.TextMuted).SingleLine()
-						})
+					editBtn := ui.ButtonBase(c.Key("umsg-edit-"+msg.ID)).
+						Height(20).
+						Padding(0, 6).
+						Radius(4).
+						AlignItems(ui.Center).
+						Label("Edit")
+					editFg := tk.Muted2
+					if editBtn.Hovered() {
+						editBtn.Background(tk.Secondary)
+						editFg = p.Text
 					}
-				})
-			})
+					editBtn.OnClick(func() {
+						ts.EditingMsgID = msg.ID
+						ts.EditDraft = msg.Text
+					})
+					editBtn.Children(func() {
+						ui.Text(c, "Edit").FontSize(11).TextColor(editFg).SingleLine()
+					})
 
-			// Body or inline editor
-			if isEditing {
-				ui.TextArea(c.Key("umsg-editor-"+msg.ID), &ts.EditDraft).
-					FillWidth().
-					Lines(2, 6).
-					FontSize(13)
-				ui.Row(c).FillWidth().Justify(ui.End).Gap(6).Children(func() {
-					ui.Button(c.Key("umsg-edit-cancel-"+msg.ID), "Cancel").
-						Height(26).
-						FontSize(12).
-						OnClick(func() {
-							ts.EditingMsgID = ""
-							ts.EditDraft = ""
-						})
-					ui.PrimaryButton(c.Key("umsg-edit-save-"+msg.ID), "Save & Branch").
-						Height(26).
-						Padding(0, 10).
-						FontSize(12).
-						OnClick(func() {
-							saveEditedMessage(st, threadID, msgIdx, strings.TrimSpace(ts.EditDraft))
-							ts.EditingMsgID = ""
-							ts.EditDraft = ""
-						})
-				})
-			} else {
-				ui.Text(c, msg.Text).FontSize(13.5).TextColor(p.Text)
-			}
-
-			// Attachment chips
-			if len(msg.Attachments) > 0 {
-				ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
-					for _, att := range msg.Attachments {
-						a := att
-						chip := ui.ButtonBase(c.Key("umsg-att-"+msg.ID+"-"+a.ID)).
-							Padding(2, 7).
-							Radius(theme.PillRadius).
-							Background(p.Panel).
-							Border(1, p.BorderSubtle).
-							AlignItems(ui.Center).
-							Gap(4).
-							Label(a.Filename)
-						chip.OnClick(func() {
-							st.OpenPaneTab(threadID, "", state.PaneTab{
-								Kind:       state.PaneAttachment,
-								Title:      a.Filename,
-								ResourceID: a.ID,
-								Path:       a.LocalPath,
-								Closable:   true,
-							})
-						})
-						chip.Children(func() {
-							theme.Icon(c, "doc.text", 11, p.Accent)
-							ui.Text(c, a.Filename).FontSize(11).TextColor(p.TextSecondary).SingleLine()
-						})
+					retryBtn := ui.ButtonBase(c.Key("umsg-retry-"+msg.ID)).
+						Height(20).
+						Padding(0, 6).
+						Radius(4).
+						AlignItems(ui.Center).
+						Label("Retry")
+					retryFg := tk.Muted2
+					if retryBtn.Hovered() {
+						retryBtn.Background(tk.Secondary)
+						retryFg = p.Text
 					}
+					retryBtn.OnClick(func() {
+						retryMessage(st, threadID, msg.ID)
+					})
+					retryBtn.Children(func() {
+						ui.Text(c, "Retry").FontSize(11).TextColor(retryFg).SingleLine()
+					})
+
+					forkMsgBtn := ui.ButtonBase(c.Key("umsg-fork-"+msg.ID)).
+						Height(20).
+						Padding(0, 6).
+						Radius(4).
+						AlignItems(ui.Center).
+						Tooltip("Fork thread from this message").
+						Label("Fork from " + msg.ID)
+					forkFg := tk.Muted2
+					if forkMsgBtn.Hovered() {
+						forkMsgBtn.Background(tk.Secondary)
+						forkFg = p.Text
+					}
+					forkMsgBtn.OnClick(func() {
+						forkThread(st, threadID, msg.ID)
+					})
+					forkMsgBtn.Children(func() {
+						ui.Text(c, "Fork here").FontSize(11).TextColor(forkFg).SingleLine()
+					})
 				})
-			}
 		})
 }
 
@@ -1012,89 +1064,34 @@ func renderAgentMessage(
 	services ui.Services,
 ) {
 	p := theme.Current(c)
+	tk := capyStyle(p)
 	streaming := msg.Status == "streaming"
 
+	// Capy 0.10.0 Assistant Message: LEFT-ALIGNED, flat unboxed markdown with
+	// quiet copy/metadata actions below (no card wrapper or border).
 	ui.Column(c.Key("amsg-"+msg.ID)).
 		FillWidth().
-		Padding(6, 4).
+		Padding(6, 0).
 		Gap(8).
 		Children(func() {
-			// Header: Agent icon + model label + streaming indicator
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					theme.IconFilled(c, "sparkles", 13, p.Accent)
-					label := "Capy"
-					if msg.ModelID != "" {
-						label = modelDisplayName(st, "", msg.ModelID)
-					}
-					ui.Text(c, label).FontSize(12).Bold().TextColor(p.Text).SingleLine()
-					if streaming {
-						theme.ThinkingDots(c, 8, p.Accent)
-					}
-					if msg.Status == "aborted" {
-						theme.Badge(c, "Stopped", p.Warning, p.WarningSoft)
-					}
-				})
-
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					if msg.Usage != nil && msg.Usage.TotalTokens > 0 {
-						ui.Text(c, formatCompactTokens(msg.Usage.TotalTokens)+" tok").
-							FontSize(11).
-							TextColor(p.TextFaint).
-							FontFeatures("tnum").
-							SingleLine()
-					}
-					copied := ts.CopiedMsgID == msg.ID
-					copyLbl := "Copy"
-					if copied {
-						copyLbl = "Copied"
-					}
-					copyBtn := ui.ButtonBase(c.Key("amsg-copy-"+msg.ID)).
-						Height(22).
-						Padding(0, 7).
-						Radius(5).
-						AlignItems(ui.Center).
-						Gap(4).
-						Label("Copy message")
-					if copyBtn.Hovered() {
-						copyBtn.Background(p.SurfaceHover)
-					}
-					copyBtn.OnClick(func() {
-						services.WriteClipboard(msg.Text)
-						ts.CopiedMsgID = msg.ID
-						st.PushToast(state.ToastSuccess, "Copied", "Message copied to clipboard.")
-					})
-					copyBtn.Children(func() {
-						icon := "doc.on.doc"
-						fg := p.TextMuted
-						if copied {
-							icon = "checkmark"
-							fg = p.Success
-						}
-						theme.Icon(c, icon, 11, fg)
-						ui.Text(c, copyLbl).FontSize(11).TextColor(fg).SingleLine()
-					})
-				})
-			})
-
 			// Optional collapsible Reasoning / Thinking block
 			if strings.TrimSpace(msg.Reasoning) != "" {
 				open := ts.ExpandedReason[msg.ID]
 				ui.Collapsible(c.Key("amsg-reason-"+msg.ID), "Thinking", &open, func() {
 					ui.Column(c).
 						FillWidth().
-						Padding(8, 10).
-						Radius(theme.ControlRadius).
-						Background(p.Surface).
-						Border(1, p.BorderSubtle).
+						Padding(8, 12).
+						Radius(capyRadiusCard).
+						Background(tk.Card).
+						Border(0.5, tk.Border1).
 						Children(func() {
-							ui.Text(c, msg.Reasoning).FontSize(12).TextColor(p.TextMuted)
+							ui.Text(c, msg.Reasoning).FontSize(12.5).TextColor(tk.Muted1)
 						})
 				})
 				ts.ExpandedReason[msg.ID] = open
 			}
 
-			// Markdown body: Stream while live streaming, View when settled
+			// Flat unboxed Markdown body: Stream while live streaming, View when settled
 			if msg.Text != "" {
 				if streaming {
 					markdown.Stream(c.Key("md-stream-"+msg.ID), msg.Text, ts.MarkdownOpts).FillWidth()
@@ -1130,14 +1127,14 @@ func renderAgentMessage(
 						chip := ui.ButtonBase(c.Key(fmt.Sprintf("amsg-chip-%s-%d", msg.ID, i))).
 							Height(24).
 							Padding(0, 8).
-							Radius(theme.PillRadius).
-							Background(p.Surface).
-							Border(1, p.BorderSubtle).
+							Radius(capyRadiusControl).
+							Background(tk.Card).
+							Border(0.5, tk.Border1).
 							AlignItems(ui.Center).
 							Gap(5).
 							Label(lbl)
 						if chip.Hovered() {
-							chip.Background(p.SurfaceHover).Border(1, p.Border)
+							chip.Background(tk.Secondary).Border(0.5, tk.Border2)
 						}
 						chip.OnClick(func() {
 							switch part.Type {
@@ -1150,12 +1147,69 @@ func renderAgentMessage(
 							}
 						})
 						chip.Children(func() {
-							theme.Icon(c, icon, 11, p.Accent)
-							ui.Text(c, lbl).Font("monospace").FontSize(11).TextColor(p.TextSecondary).SingleLine()
+							theme.Icon(c, icon, 11.5, tk.Muted1)
+							ui.Text(c, lbl).Font("monospace").FontSize(11.5).TextColor(p.Text).SingleLine()
 						})
 					}
 				})
 			}
+
+			// Quiet footer strip below assistant response: Copy / streaming / model & tokens
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				copied := ts.CopiedMsgID == msg.ID
+				copyLbl := "Copy"
+				if copied {
+					copyLbl = "Copied"
+				}
+				copyBtn := ui.ButtonBase(c.Key("amsg-copy-"+msg.ID)).
+					Height(24).
+					Padding(0, 7).
+					Radius(capyRadiusControl).
+					AlignItems(ui.Center).
+					Gap(4).
+					Label("Copy message")
+				fg := tk.Muted2
+				if copied {
+					fg = tk.Success
+				} else if copyBtn.Hovered() {
+					copyBtn.Background(tk.Secondary)
+					fg = p.Text
+				}
+				copyBtn.OnClick(func() {
+					services.WriteClipboard(msg.Text)
+					ts.CopiedMsgID = msg.ID
+					st.PushToast(state.ToastSuccess, "Copied", "Message copied to clipboard.")
+				})
+				copyBtn.Children(func() {
+					icon := "doc.on.doc"
+					if copied {
+						icon = "checkmark"
+					}
+					theme.Icon(c, icon, 11.5, fg)
+					ui.Text(c, copyLbl).FontSize(11.5).TextColor(fg).SingleLine()
+				})
+
+				if streaming {
+					theme.ThinkingDots(c, 8, tk.PrimaryInk)
+				}
+				if msg.Status == "aborted" {
+					theme.Badge(c, "Stopped", tk.WarningFg, p.WarningSoft)
+				}
+
+				if msg.ModelID != "" {
+					ui.Text(c, modelDisplayName(st, "", msg.ModelID)).
+						FontSize(11.5).
+						TextColor(tk.Muted3).
+						SingleLine()
+				}
+				if msg.Usage != nil && msg.Usage.TotalTokens > 0 {
+					ui.Text(c, formatCompactTokens(msg.Usage.TotalTokens)+" tok").
+						FontSize(11).
+						TextColor(tk.Muted3).
+						FontFeatures("tnum").
+						SingleLine()
+				}
+			})
 		})
 }
 
@@ -1167,6 +1221,7 @@ func renderActivityCluster(
 	items []protocol.TurnItem,
 ) {
 	p := theme.Current(c)
+	tk := capyStyle(p)
 	runningCount, failedCount := 0, 0
 	var totalMs int64
 	for _, it := range items {
@@ -1200,57 +1255,69 @@ func renderActivityCluster(
 
 	ui.Column(c.Key(clusterKey)).
 		FillWidth().
-		Radius(theme.ControlRadius + 2).
-		Background(p.Surface).
-		Border(1, p.BorderSubtle).
-		Clip().
+		Gap(4).
 		Children(func() {
-			// Cluster header disclosure toggle
-			hdr := ui.ButtonBase(c.Key(clusterKey+"-hdr")).
+			// Capy ActivityLine: full-width centered rule-flanked disclosure row.
+			ui.Row(c.Key(clusterKey+"-line")).
 				FillWidth().
-				Padding(7, 10).
 				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Gap(8).
-				Label(summary)
-			if hdr.Hovered() {
-				hdr.Background(p.SurfaceHover)
-			}
-			hdr.OnClick(func() {
-				ts.ExpandedCluster[clusterKey] = !expanded
-			})
-			hdr.Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(7).Children(func() {
-					switch {
-					case runningCount > 0:
-						theme.Spinner(c, 13, p.Accent)
-					case failedCount > 0:
-						theme.Icon(c, "exclamationmark.triangle", 13, p.Danger)
-					default:
-						theme.Icon(c, "checkmark", 13, p.Success)
+				Gap(12).
+				Children(func() {
+					ui.Box(c).Grow(1).Height(0.5).Background(tk.Border2)
+
+					hdr := ui.ButtonBase(c.Key(clusterKey+"-hdr")).
+						Height(24).
+						Padding(0, 8).
+						Radius(capyRadiusControl).
+						AlignItems(ui.Center).
+						Gap(6).
+						Shrink(0).
+						Label(summary)
+					fg := tk.Muted2
+					if hdr.Hovered() {
+						hdr.Background(tk.Secondary)
+						fg = p.Text
 					}
-					ui.Text(c, summary).FontSize(12).Bold().TextColor(p.TextSecondary).SingleLine()
+					hdr.OnClick(func() {
+						ts.ExpandedCluster[clusterKey] = !expanded
+					})
+					hdr.Children(func() {
+						switch {
+						case runningCount > 0:
+							theme.Spinner(c, 12, tk.PrimaryInk)
+						case failedCount > 0:
+							theme.Icon(c, "exclamationmark.triangle", 12, tk.Destructive)
+						default:
+							theme.Icon(c, "checkmark", 11.5, tk.Muted2)
+						}
+						ui.Text(c, summary).FontSize(12).TextColor(fg).FontFeatures("tnum").SingleLine()
+						chev := "chevron.right"
+						if expanded {
+							chev = "chevron.down"
+						}
+						theme.Icon(c, chev, 10, tk.Muted3)
+					})
+
+					ui.Box(c).Grow(1).Height(0.5).Background(tk.Border2)
 				})
-				chev := "chevron.right"
-				if expanded {
-					chev = "chevron.down"
-				}
-				theme.Icon(c, chev, 11, p.TextMuted)
-			})
 
 			if expanded {
-				theme.Divider(c)
-				ui.Column(c.Key(clusterKey+"-items")).FillWidth().Padding(6, 10, 8, 10).Gap(6).Children(func() {
-					for _, item := range items {
-						renderToolRow(c, st, ts, threadID, item)
-					}
-				})
+				ui.Column(c.Key(clusterKey+"-items")).
+					FillWidth().
+					Padding(2, 0).
+					Gap(2).
+					Children(func() {
+						for _, item := range items {
+							renderToolRow(c, st, ts, threadID, item)
+						}
+					})
 			}
 		})
 }
 
 func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadID string, item protocol.TurnItem) {
 	p := theme.Current(c)
+	tk := capyStyle(p)
 	title := item.Title
 	if title == "" {
 		title = item.ToolName
@@ -1266,45 +1333,55 @@ func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 	hasOutput := liveOut != "" || item.Error != "" || item.JournalLength > 0
 	showOut := ts.ExpandedToolOut[item.ID]
 
+	// Capy TimelineRow: compact 28px unboxed row with expandable Card 8px mono output panel.
 	ui.Column(c.Key("trow-"+item.ID)).
 		FillWidth().
-		Padding(6, 8).
-		Gap(5).
-		Radius(theme.ControlRadius).
-		Background(p.Panel).
-		Border(1, p.BorderSubtle).
+		Gap(4).
 		Children(func() {
-			// Top line: icon + title + phase badge / spinner + duration + expand output toggle
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+			row := ui.Row(c).
+				FillWidth().
+				MinHeight(28).
+				Padding(2, 6).
+				Radius(capyRadiusControl).
+				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween).
+				Gap(8)
+			titleFg := tk.Muted1
+			if row.Hovered() {
+				row.Background(tk.Secondary)
+				titleFg = p.Text
+			}
+			row.Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).Children(func() {
 					if item.Phase == protocol.TurnPhaseForming || item.Phase == protocol.TurnPhaseRunning {
-						theme.Spinner(c, 12, p.Accent)
+						theme.Spinner(c, 13, tk.PrimaryInk)
 					} else {
 						icon, col := toolKindMeta(item.Kind, item.Phase, p)
-						theme.Icon(c, icon, 12, col)
+						theme.Icon(c, icon, 13, col)
 					}
-					ui.Text(c, title).FontSize(12).Bold().TextColor(p.Text).SingleLine()
+					ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(titleFg).SingleLine()
 					if item.InputSummary != "" {
-						ui.Text(c, item.InputSummary).Font("monospace").FontSize(11).TextColor(p.TextMuted).SingleLine()
+						ui.Text(c, item.InputSummary).Font("monospace").FontSize(11.5).TextColor(tk.Muted2).SingleLine()
 					}
 				})
 
-				ui.Row(c).AlignItems(ui.Center).Gap(5).Shrink(0).Children(func() {
-					phaseFg, phaseBg := toolPhaseColors(item.Phase, p)
-					theme.Badge(c, string(item.Phase), phaseFg, phaseBg)
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
 					if item.DurationMs > 0 {
 						ui.Text(c, formatDurationMs(item.DurationMs)).
-							FontSize(10.5).
-							TextColor(p.TextFaint).
+							FontSize(11.5).
+							TextColor(tk.Muted2).
 							FontFeatures("tnum").
 							SingleLine()
 					}
 					if item.ExitCode != nil {
-						ecFg, ecBg := p.Success, p.SuccessSoft
+						ecFg, ecBg := tk.Success, p.SuccessSoft
 						if *item.ExitCode != 0 {
-							ecFg, ecBg = p.Danger, p.DangerSoft
+							ecFg, ecBg = tk.Destructive, p.DangerSoft
 						}
 						theme.Badge(c, "exit "+strconv.Itoa(*item.ExitCode), ecFg, ecBg)
+					} else if item.Phase == protocol.TurnPhaseFailed || item.Phase == protocol.TurnPhaseRunning {
+						phaseFg, phaseBg := toolPhaseColors(item.Phase, p)
+						theme.Badge(c, string(item.Phase), phaseFg, phaseBg)
 					}
 					if hasOutput {
 						lbl := "Output"
@@ -1312,20 +1389,27 @@ func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 							lbl = "Hide"
 						}
 						btn := ui.ButtonBase(c.Key("trow-out-btn-"+item.ID)).
-							Height(20).
+							Height(22).
 							Padding(0, 6).
-							Radius(4).
-							Background(p.Surface).
+							Radius(capyRadiusControl).
 							AlignItems(ui.Center).
+							Gap(3).
 							Label(lbl + " " + title)
+						btnFg := tk.Muted2
 						if btn.Hovered() {
-							btn.Background(p.SurfaceHover)
+							btn.Background(tk.Secondary)
+							btnFg = p.Text
 						}
 						btn.OnClick(func() {
 							ts.ExpandedToolOut[item.ID] = !showOut
 						})
 						btn.Children(func() {
-							ui.Text(c, lbl).FontSize(10.5).TextColor(p.TextSecondary).SingleLine()
+							ui.Text(c, lbl).FontSize(11).FontWeight(500).TextColor(btnFg).SingleLine()
+							chev := "chevron.right"
+							if showOut {
+								chev = "chevron.down"
+							}
+							theme.Icon(c, chev, 9.5, btnFg)
 						})
 					}
 				})
@@ -1333,20 +1417,20 @@ func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 
 			// Touched file chips
 			if len(item.TouchedPaths) > 0 {
-				ui.Row(c).FillWidth().Wrap().Gap(5).Children(func() {
+				ui.Row(c).FillWidth().Padding(0, 6).Wrap().Gap(5).Children(func() {
 					for i, tp := range item.TouchedPaths {
 						path := tp
 						chip := ui.ButtonBase(c.Key(fmt.Sprintf("trow-fp-%s-%d", item.ID, i))).
-							Height(20).
+							Height(22).
 							Padding(0, 6).
-							Radius(4).
-							Background(p.Surface).
-							Border(1, p.BorderSubtle).
+							Radius(capyRadiusControl).
+							Background(tk.Card).
+							Border(0.5, tk.Border1).
 							AlignItems(ui.Center).
 							Gap(4).
 							Label("Open " + path)
 						if chip.Hovered() {
-							chip.Background(p.SurfaceHover)
+							chip.Background(tk.Secondary)
 						}
 						chip.OnClick(func() {
 							st.OpenPaneTab(threadID, "", state.PaneTab{
@@ -1357,22 +1441,22 @@ func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 							})
 						})
 						chip.Children(func() {
-							theme.Icon(c, "doc.text", 10, p.Accent)
-							ui.Text(c, path).Font("monospace").FontSize(10.5).TextColor(p.TextSecondary).SingleLine()
+							theme.Icon(c, "doc.text", 10.5, tk.Muted1)
+							ui.Text(c, path).Font("monospace").FontSize(11).TextColor(p.Text).SingleLine()
 						})
 					}
 				})
 			}
 
-			// Expandable live command output tail + "Load full output" button
+			// Expandable live command output tail in Capy's Card 8px-radius mono panel
 			if showOut {
 				ui.Column(c.Key("trow-out-box-"+item.ID)).
 					FillWidth().
-					Padding(8).
+					Padding(8, 12).
 					Gap(6).
-					Radius(5).
-					Background(p.CodeBg).
-					Border(1, p.BorderSubtle).
+					Radius(capyRadiusCard).
+					Background(tk.Card).
+					Border(0.5, tk.Border1).
 					Children(func() {
 						displayOut := liveOut
 						if displayOut == "" && item.Error != "" {
@@ -1381,10 +1465,14 @@ func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 						if displayOut == "" {
 							displayOut = "(no preview captured yet)"
 						}
-						ui.Text(c, displayOut).Font("monospace").FontSize(11).TextColor(p.TextSecondary)
+						outCol := tk.Muted1
+						if liveOut == "" && item.Error != "" {
+							outCol = tk.Destructive
+						}
+						ui.Text(c, displayOut).Font("monospace").FontSize(12.5).TextColor(outCol)
 
 						if item.Error != "" && liveOut != "" {
-							ui.Text(c, "Error: "+item.Error).Font("monospace").FontSize(11).TextColor(p.Danger)
+							ui.Text(c, "Error: "+item.Error).Font("monospace").FontSize(12).TextColor(tk.Destructive)
 						}
 
 						if !ts.LoadedFullOut[item.ID] {
@@ -1394,8 +1482,9 @@ func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 							}
 							ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
 								ui.Button(c.Key("trow-loadfull-"+item.ID), loadLbl).
-									Height(22).
-									FontSize(11).
+									Height(24).
+									Radius(capyRadiusControl).
+									FontSize(11.5).
 									Disabled(ts.LoadingFullOut[item.ID]).
 									OnClick(func() {
 										loadFullToolOutput(st, ts, threadID, item.ID)
@@ -1465,6 +1554,7 @@ func toolPhaseColors(phase protocol.TurnItemPhase, p theme.Palette) (fg, bg ui.C
 // renderDiffCard renders an inline DiffCard that jumps to the Diffs pane when clicked.
 func renderDiffCard(c *ui.Context, st *state.AppState, threadID, key string, paths []string) {
 	p := theme.Current(c)
+	tk := capyStyle(p)
 	primary := ""
 	if len(paths) > 0 {
 		primary = paths[0]
@@ -1474,18 +1564,18 @@ func renderDiffCard(c *ui.Context, st *state.AppState, threadID, key string, pat
 		title = fmt.Sprintf("%s +%d more", filepath.Base(primary), len(paths)-1)
 	}
 
-	card := ui.ButtonBase(c.Key(key)).
-		FillWidth().
-		Padding(9, 12).
-		Radius(theme.ControlRadius + 2).
-		Background(p.Surface).
-		Border(1, p.Border).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Gap(8).
-		Label("Open diff for " + title)
+	card := applyCardChrome(
+		ui.ButtonBase(c.Key(key)).
+			FillWidth().
+			Padding(10, 12).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Gap(8).
+			Label("Open diff for "+title),
+		tk,
+	)
 	if card.Hovered() {
-		card.Background(p.SurfaceHover).Border(1, p.Accent.Alpha(0.45))
+		card.Background(tk.CardHover).Border(0.5, tk.Border2)
 	}
 	card.OnClick(func() {
 		st.OpenPaneTab(threadID, "", state.PaneTab{
@@ -1497,40 +1587,45 @@ func renderDiffCard(c *ui.Context, st *state.AppState, threadID, key string, pat
 	})
 	card.Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Children(func() {
-			ui.Row(c).Size(24, 24).Center().Radius(6).Background(p.DiffAddBg).Shrink(0).Children(func() {
-				theme.Icon(c, "doc.on.doc", 12, p.DiffAdd)
+			ui.Row(c).Size(24, 24).Center().Radius(capyRadiusControl).Background(tk.DiffAddWash).Shrink(0).Children(func() {
+				theme.Icon(c, "doc.on.doc", 12, tk.DiffAdd)
 			})
 			ui.Column(c).Grow(1).Gap(2).Children(func() {
-				ui.Text(c, "Edited "+title).FontSize(12.5).Bold().TextColor(p.Text).SingleLine()
-				ui.Text(c, "Click to inspect changes in Diffs pane").FontSize(11).TextColor(p.TextMuted).SingleLine()
+				ui.Text(c, "Edited "+title).FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
+				ui.Text(c, "Inspect changes in Diffs pane").FontSize(11.5).TextColor(tk.Muted2).SingleLine()
 			})
 		})
-		theme.Pill(c, "chevron.right", "View Diff", p.Accent, p.AccentSoft)
+		ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+			ui.Text(c, "View diff").FontSize(12).FontWeight(500).TextColor(tk.Muted1).SingleLine()
+			theme.Icon(c, "chevron.right", 10.5, tk.Muted3)
+		})
 	})
 }
 
 func renderWaitingMarker(c *ui.Context, key, title, detail string, onCancel func()) {
 	p := theme.Current(c)
+	tk := capyStyle(p)
 	ui.Row(c.Key(key)).
 		FillWidth().
 		Padding(8, 12).
-		Radius(theme.ControlRadius + 2).
-		Background(p.AccentSoft).
-		Border(1, p.Accent.Alpha(0.28)).
+		Radius(capyRadiusCard).
+		Background(tk.Section).
+		Border(0.5, tk.Border1).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
 		Gap(8).
 		Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Children(func() {
-				theme.Spinner(c, 13, p.Accent)
-				ui.Text(c, title).FontSize(12.5).Bold().TextColor(p.Text).SingleLine()
+				theme.Spinner(c, 13, tk.PrimaryInk)
+				ui.Text(c, title).FontSize(12.5).FontWeight(500).TextColor(p.Text).SingleLine()
 				if detail != "" {
-					ui.Text(c, detail).FontSize(11.5).TextColor(p.TextMuted).SingleLine()
+					ui.Text(c, detail).FontSize(12).TextColor(tk.Muted2).SingleLine()
 				}
 			})
 			if onCancel != nil {
 				ui.Button(c.Key(key+"-cancel"), "Cancel").
 					Height(24).
+					Radius(capyRadiusControl).
 					FontSize(11.5).
 					Label("Cancel active run").
 					OnClick(onCancel)
@@ -1540,66 +1635,82 @@ func renderWaitingMarker(c *ui.Context, key, title, detail string, onCancel func
 
 func renderSummaryCard(c *ui.Context, ts *chatViewState, key, title, detail string) {
 	p := theme.Current(c)
+	tk := capyStyle(p)
 	open := ts.ExpandedSummary[key]
 
+	// Capy ActivityLine style: centered rule-flanked compaction divider
 	ui.Column(c.Key(key)).
 		FillWidth().
-		Padding(6, 10).
 		Gap(6).
-		Radius(theme.ControlRadius).
-		Background(p.Surface).
-		Border(1, p.BorderSubtle).
 		Children(func() {
-			row := ui.ButtonBase(c.Key(key+"-toggle")).
-				FillWidth().
-				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Gap(8).
-				Label(title)
-			row.OnClick(func() {
-				ts.ExpandedSummary[key] = !open
-			})
-			row.Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					theme.Icon(c, "arrow.down.right.and.arrow.up.left", 11.5, p.Info)
-					ui.Text(c, title).FontSize(11.5).Bold().TextColor(p.TextSecondary).SingleLine()
-				})
-				chev := "chevron.right"
-				if open {
-					chev = "chevron.down"
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
+				ui.Box(c).Grow(1).Height(0.5).Background(tk.Border2)
+				row := ui.ButtonBase(c.Key(key+"-toggle")).
+					Height(24).
+					Padding(0, 8).
+					Radius(capyRadiusControl).
+					AlignItems(ui.Center).
+					Gap(6).
+					Shrink(0).
+					Label(title)
+				fg := tk.Muted2
+				if row.Hovered() {
+					row.Background(tk.Secondary)
+					fg = p.Text
 				}
-				theme.Icon(c, chev, 10, p.TextMuted)
+				row.OnClick(func() {
+					ts.ExpandedSummary[key] = !open
+				})
+				row.Children(func() {
+					theme.Icon(c, "arrow.down.right.and.arrow.up.left", 11, tk.Muted2)
+					ui.Text(c, title).FontSize(12).TextColor(fg).SingleLine()
+					chev := "chevron.right"
+					if open {
+						chev = "chevron.down"
+					}
+					theme.Icon(c, chev, 10, tk.Muted3)
+				})
+				ui.Box(c).Grow(1).Height(0.5).Background(tk.Border2)
 			})
 			if open && detail != "" {
-				theme.Divider(c)
-				ui.Text(c, detail).FontSize(12).TextColor(p.TextMuted)
+				ui.Column(c).
+					FillWidth().
+					Padding(8, 12).
+					Radius(capyRadiusCard).
+					Background(tk.Card).
+					Border(0.5, tk.Border1).
+					Children(func() {
+						ui.Text(c, detail).FontSize(12).TextColor(tk.Muted1)
+					})
 			}
 		})
 }
 
 func renderErrorRow(c *ui.Context, st *state.AppState, threadID, key, msgID, detail string) {
 	p := theme.Current(c)
+	tk := capyStyle(p)
 	if detail == "" {
 		detail = "An unexpected error occurred during this run."
 	}
 	ui.Row(c.Key(key)).
 		FillWidth().
 		Padding(10, 12).
-		Radius(theme.ControlRadius + 2).
+		Radius(capyRadiusCard).
 		Background(p.DangerSoft).
-		Border(1, p.Danger.Alpha(0.35)).
+		Border(0.5, tk.Destructive.Alpha(0.35)).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
 		Gap(10).
 		Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Children(func() {
-				theme.Icon(c, "exclamationmark.triangle", 14, p.Danger)
-				ui.Text(c, detail).FontSize(12.5).TextColor(p.Danger)
+				theme.Icon(c, "exclamationmark.triangle", 14, tk.Destructive)
+				ui.Text(c, detail).FontSize(12.5).TextColor(tk.Destructive)
 			})
 			if msgID != "" {
 				ui.Button(c.Key(key+"-retry"), "Retry").
-					Height(24).
-					FontSize(11.5).
+					Height(26).
+					Radius(capyRadiusControl).
+					FontSize(12).
 					OnClick(func() {
 						retryMessage(st, threadID, msgID)
 					})

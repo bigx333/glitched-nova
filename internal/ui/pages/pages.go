@@ -138,72 +138,77 @@ func pageShell(c *ui.Context, key string) ui.Element {
 		Clip()
 }
 
-// pageToolbar renders a consistent 46px horizontal toolbar with bottom divider.
+// pageToolbar renders Capy's 44px AppTopBar with a crisp 0.5px bottom hairline.
 func pageToolbar(c *ui.Context, key string, build func()) {
 	p := theme.Current(c)
+	tk := capyStyle(p)
 	ui.Row(c.Key(key)).
 		FillWidth().
-		MinHeight(46).
-		Padding(8, 16).
+		MinHeight(44).
+		Padding(6, 16).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
 		Gap(10).
 		Background(p.Panel).
 		Shrink(0).
 		Children(build)
-	theme.Divider(c)
+	hairlineH(c, tk)
 }
 
-// filterChip renders a compact selectable tab or filter pill button.
+// filterChip renders a Capy 28px 6px-radius ghost/pill filter tab button.
 func filterChip(c *ui.Context, key, label string, count int, active bool, onClick func()) ui.Element {
 	p := theme.Current(c)
+	tk := capyStyle(p)
 	btn := ui.ButtonBase(c.Key(key)).
 		Height(28).
-		Padding(0, 10).
-		Radius(theme.ControlRadius).
+		Padding(0, 8).
+		Radius(capyRadiusControl).
 		AlignItems(ui.Center).
 		Gap(6).
 		Shrink(0).
 		Label(label)
-	fg := p.TextSecondary
+	fg := tk.Muted1
 	if active {
-		btn.Background(p.SurfaceActive).Border(1, p.Accent.Alpha(0.35))
-		fg = p.Accent
-	} else if btn.Hovered() {
-		btn.Background(p.SurfaceHover)
+		btn.Background(tk.Secondary)
 		fg = p.Text
-	} else {
-		btn.Background(p.Surface).Border(1, p.BorderSubtle)
+	} else if btn.Hovered() {
+		btn.Background(tk.Secondary)
+		fg = p.Text
 	}
 	if onClick != nil {
 		btn.OnClick(onClick)
 	}
 	btn.Children(func() {
-		ui.Text(c, label).FontSize(12).Bold().TextColor(fg).SingleLine()
+		ui.Text(c, label).FontSize(12.5).FontWeight(500).TextColor(fg).SingleLine()
 		if count >= 0 {
-			theme.Badge(c, fmt.Sprintf("%d", count), fg, p.Panel.Alpha(0.6))
+			ui.Text(c, fmt.Sprintf("%d", count)).
+				FontSize(11.5).
+				TextColor(tk.Muted2).
+				FontFeatures("tnum").
+				SingleLine()
 		}
 	})
 	return btn
 }
 
-// tabButton renders an underline-style sub-navigation tab.
+// tabButton renders a Capy 28px 6px-radius pill sub-navigation tab.
 func tabButton(c *ui.Context, key, icon, label string, active bool, onClick func()) ui.Element {
 	p := theme.Current(c)
+	tk := capyStyle(p)
 	btn := ui.ButtonBase(c.Key(key)).
-		Height(32).
-		Padding(0, 12).
-		Radius(theme.ControlRadius).
+		Height(28).
+		Padding(0, 10).
+		Radius(capyRadiusControl).
 		AlignItems(ui.Center).
 		Gap(6).
 		Shrink(0).
 		Label(label)
-	fg := p.TextMuted
+	fg := tk.Muted1
 	if active {
-		btn.Background(p.SurfaceActive)
+		btn.Background(tk.Secondary)
 		fg = p.Text
 	} else if btn.Hovered() {
-		btn.Background(p.SurfaceHover)
+		btn.Background(tk.Secondary)
 		fg = p.Text
 	}
 	if onClick != nil {
@@ -211,95 +216,94 @@ func tabButton(c *ui.Context, key, icon, label string, active bool, onClick func
 	}
 	btn.Children(func() {
 		if icon != "" {
-			ic := fg
-			if active {
-				ic = p.Accent
-			}
-			theme.Icon(c, icon, 13, ic)
+			theme.Icon(c, icon, 13, fg)
 		}
-		ui.Text(c, label).FontSize(12.5).Bold().TextColor(fg).SingleLine()
+		ui.Text(c, label).FontSize(12.5).FontWeight(500).TextColor(fg).SingleLine()
 	})
 	return btn
 }
 
-// cardBox renders a crisp bordered surface card.
+// cardBox renders a Capy bg-card 8px-radius card with 0.5px hairline border and subtle elevation.
 func cardBox(c *ui.Context, key string) ui.Element {
-	p := theme.Current(c)
-	return ui.Column(c.Key(key)).
-		FillWidth().
-		Padding(14).
-		Radius(10).
-		Background(p.Surface).
-		Border(1, p.BorderSubtle).
-		Gap(10)
+	tk := capyStyle(theme.Current(c))
+	return applyCardChrome(
+		ui.Column(c.Key(key)).
+			FillWidth().
+			Padding(16).
+			Gap(10),
+		tk,
+	)
 }
 
-// subtleActionButton renders a compact icon+label secondary button.
+// subtleActionButton renders a Capy 28px 6px-radius neutral solid button (0.5px border).
 func subtleActionButton(c *ui.Context, key, icon, label string, danger bool, onClick func()) ui.Element {
 	p := theme.Current(c)
+	tk := capyStyle(p)
 	btn := ui.ButtonBase(c.Key(key)).
 		Height(28).
 		Padding(0, 10).
-		Radius(theme.ControlRadius).
+		Radius(capyRadiusControl).
 		AlignItems(ui.Center).
 		Gap(5).
 		Shrink(0).
-		Border(1, p.Border).
+		Border(0.5, tk.Border2).
 		Label(label)
-	fg := p.TextSecondary
+	fg := p.Text
 	if danger {
-		fg = p.Danger
-		btn.Border(1, p.Danger.Alpha(0.35))
+		fg = tk.Destructive
+		btn.Border(0.5, tk.Destructive.Alpha(0.35))
 	}
 	if btn.Hovered() {
 		if danger {
 			btn.Background(p.DangerSoft)
 		} else {
-			btn.Background(p.SurfaceHover)
-			fg = p.Text
+			btn.Background(tk.CardHover)
 		}
 	} else {
-		btn.Background(p.Panel)
+		btn.Background(tk.Card)
 	}
 	if onClick != nil {
 		btn.OnClick(onClick)
 	}
 	btn.Children(func() {
 		if icon != "" {
-			theme.Icon(c, icon, 12, fg)
+			theme.Icon(c, icon, 12.5, fg)
 		}
 		if label != "" {
-			ui.Text(c, label).FontSize(12).TextColor(fg).SingleLine()
+			ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
 		}
 	})
 	return btn
 }
 
-// primaryActionButton renders a compact accent CTA button with optional icon.
+// primaryActionButton renders a Capy 28px 6px-radius solid accent CTA button.
 func primaryActionButton(c *ui.Context, key, icon, label string, onClick func()) ui.Element {
 	p := theme.Current(c)
+	tk := capyStyle(p)
 	btn := ui.ButtonBase(c.Key(key)).
 		Height(28).
-		Padding(0, 12).
-		Radius(theme.ControlRadius).
+		Padding(0, 10).
+		Radius(capyRadiusControl).
 		AlignItems(ui.Center).
 		Gap(6).
 		Shrink(0).
 		Background(p.Accent).
+		Border(0.5, tk.PrimarySolidBorder).
+		InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.14)).
 		Label(label)
 	if btn.Pressed() {
 		btn.Background(p.AccentPressed)
 	} else if btn.Hovered() {
-		btn.Background(p.AccentHover)
+		btn.Background(tk.PrimarySolidHover)
 	}
 	if onClick != nil {
 		btn.OnClick(onClick)
 	}
 	btn.Children(func() {
 		if icon != "" {
-			theme.Icon(c, icon, 12, p.AccentText)
+			theme.Icon(c, icon, 12.5, p.AccentText)
 		}
-		ui.Text(c, label).FontSize(12).Bold().TextColor(p.AccentText).SingleLine()
+		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(p.AccentText).SingleLine()
 	})
 	return btn
 }

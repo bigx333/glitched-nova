@@ -161,6 +161,7 @@ func (p *Pages) RenderAutomations(c *ui.Context, st *state.AppState, route state
 		})
 
 		ui.Row(c.Key("auto-split-body")).Grow(1).FillWidth().Clip().Children(func() {
+			tk := capyStyle(theme.Current(c))
 			// Left column: Automations list + Starter Templates
 			ui.Scroll(c.Key("auto-list-scroll")).
 				TrackScroll(&as.ListScroll).
@@ -175,7 +176,7 @@ func (p *Pages) RenderAutomations(c *ui.Context, st *state.AppState, route state
 
 			// Right drawer: AutomationEditor + Run History
 			if as.EditingID != "" {
-				theme.VerticalDivider(c)
+				hairlineV(c, tk)
 				renderAutomationEditorPanel(c, st, as)
 			}
 		})
@@ -186,6 +187,7 @@ func (p *Pages) RenderAutomations(c *ui.Context, st *state.AppState, route state
 
 func renderAutomationsListSection(c *ui.Context, st *state.AppState, as *automationsPageState) {
 	pal := theme.Current(c)
+	tk := capyStyle(pal)
 	filtered := make([]protocol.Automation, 0, len(st.Automations))
 	for _, a := range st.Automations {
 		if as.StatusFilter == 1 && !a.Enabled {
@@ -203,12 +205,12 @@ func renderAutomationsListSection(c *ui.Context, st *state.AppState, as *automat
 		filtered = append(filtered, a)
 	}
 
-	theme.SectionHeader(c, fmt.Sprintf("AUTOMATIONS (%d)", len(filtered)), nil)
+	sectionGroupBar(c, "auto-sec-hdr", "Automations", len(filtered), pal.Accent, nil)
 
 	if len(filtered) == 0 {
 		cardBox(c, "auto-empty-card").Children(func() {
-			ui.Text(c, "No automations configured yet.").FontSize(13).Bold().TextColor(pal.Text)
-			ui.Text(c, "Pick a starter template below or create a custom cron workflow.").FontSize(12).TextColor(pal.TextMuted)
+			ui.Text(c, "No automations configured yet.").FontSize(13).FontWeight(500).TextColor(pal.Text)
+			ui.Text(c, "Pick a starter template below or create a custom cron workflow.").FontSize(12).TextColor(tk.Muted1)
 		})
 		return
 	}
@@ -216,16 +218,15 @@ func renderAutomationsListSection(c *ui.Context, st *state.AppState, as *automat
 	for _, auto := range filtered {
 		item := auto
 		isSel := as.EditingID == item.ID
-		card := ui.Column(c.Key("auto-card-"+item.ID)).
-			FillWidth().
-			Padding(12, 14).
-			Radius(9).
-			Border(1, pal.BorderSubtle).
-			Gap(8)
+		card := applyCardChrome(
+			ui.Column(c.Key("auto-card-"+item.ID)).
+				FillWidth().
+				Padding(12, 14).
+				Gap(8),
+			tk,
+		)
 		if isSel {
-			card.Background(pal.SurfaceActive).Border(1, pal.Accent.Alpha(0.45))
-		} else {
-			card.Background(pal.Surface)
+			card.Border(1, pal.Accent.Alpha(0.55))
 		}
 
 		card.Children(func() {
@@ -236,25 +237,25 @@ func renderAutomationsListSection(c *ui.Context, st *state.AppState, as *automat
 					fetchAutomationRuns(st, as, item.ID, false)
 				})
 				openBtn.Children(func() {
-					ic := pal.TextMuted
+					ic := tk.Muted2
 					if item.Enabled {
-						ic = pal.Accent
+						ic = tk.PrimaryInk
 					}
 					theme.Icon(c, "bolt", 14, ic)
 					ui.Column(c).Grow(1).Gap(2).Children(func() {
 						ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-							ui.Text(c, item.Name).FontSize(13.5).Bold().TextColor(pal.Text).SingleLine()
+							ui.Text(c, item.Name).FontSize(13.5).FontWeight(500).TextColor(pal.Text).SingleLine()
 							if item.CronExpr != "" {
-								theme.Badge(c, item.CronExpr, pal.TextSecondary, pal.Panel)
+								theme.Badge(c, item.CronExpr, pal.TextSecondary, tk.Secondary)
 							}
 							if item.Enabled {
-								theme.Badge(c, "Enabled", pal.Success, pal.SuccessSoft)
+								theme.Badge(c, "Enabled", tk.Success, pal.SuccessSoft)
 							} else {
-								theme.Badge(c, "Paused", pal.TextMuted, pal.Panel)
+								theme.Badge(c, "Paused", tk.Muted1, tk.Secondary)
 							}
 						})
 						if item.Description != "" {
-							ui.Text(c, item.Description).FontSize(12).TextColor(pal.TextMuted).SingleLine()
+							ui.Text(c, item.Description).FontSize(12).TextColor(tk.Muted1).SingleLine()
 						}
 					})
 				})
@@ -275,9 +276,9 @@ func renderAutomationsListSection(c *ui.Context, st *state.AppState, as *automat
 
 			// Footer metadata
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
-				ui.Text(c, "Project: "+projectName(st, item.ProjectID)).FontSize(11.5).TextColor(pal.TextMuted)
+				ui.Text(c, "Project: "+projectName(st, item.ProjectID)).FontSize(11.5).TextColor(tk.Muted1)
 				if item.ModelID != "" {
-					ui.Text(c, "Model: "+item.ModelID).FontSize(11.5).TextColor(pal.TextMuted)
+					ui.Text(c, "Model: "+item.ModelID).FontSize(11.5).TextColor(tk.Muted1)
 				}
 				if item.LastRunStatus != "" {
 					fg, bg := runStatusColors(pal, protocol.AutomationRunStatus(item.LastRunStatus))
@@ -290,37 +291,38 @@ func renderAutomationsListSection(c *ui.Context, st *state.AppState, as *automat
 
 func renderStarterTemplatesSection(c *ui.Context, st *state.AppState, as *automationsPageState) {
 	pal := theme.Current(c)
-	theme.SectionHeader(c, "STARTER TEMPLATES", nil)
+	tk := capyStyle(pal)
+	capySectionHeading(c, "Starter templates", nil)
 
 	ui.Row(c.Key("auto-templates-row")).FillWidth().Wrap().Gap(10).Children(func() {
 		for i, tmpl := range starterAutomationTemplates {
 			t := tmpl
-			ui.Column(c.Key(fmt.Sprintf("auto-tmpl-%d", i))).
-				Width(250).
-				Padding(12).
-				Radius(9).
-				Background(pal.Surface).
-				Border(1, pal.BorderSubtle).
-				Gap(8).
-				Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(7).Children(func() {
-						theme.Icon(c, t.Icon, 14, pal.Accent)
-						ui.Text(c, t.Name).FontSize(13).Bold().TextColor(pal.Text)
-					})
-					ui.Text(c, t.Description).FontSize(11.5).TextColor(pal.TextMuted)
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-						theme.Badge(c, t.CronExpr, pal.TextSecondary, pal.Panel)
-						subtleActionButton(c, fmt.Sprintf("auto-use-tmpl-%d", i), "plus", "Use", false, func() {
-							startNewAutomationDraft(as, st, t)
-						})
+			applyCardChrome(
+				ui.Column(c.Key(fmt.Sprintf("auto-tmpl-%d", i))).
+					Width(250).
+					Padding(12).
+					Gap(8),
+				tk,
+			).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(7).Children(func() {
+					theme.Icon(c, t.Icon, 14, tk.PrimaryInk)
+					ui.Text(c, t.Name).FontSize(13).FontWeight(500).TextColor(pal.Text)
+				})
+				ui.Text(c, t.Description).FontSize(11.5).TextColor(tk.Muted1)
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+					theme.Badge(c, t.CronExpr, pal.TextSecondary, tk.Secondary)
+					subtleActionButton(c, fmt.Sprintf("auto-use-tmpl-%d", i), "plus", "Use", false, func() {
+						startNewAutomationDraft(as, st, t)
 					})
 				})
+			})
 		}
 	})
 }
 
 func renderAutomationEditorPanel(c *ui.Context, st *state.AppState, as *automationsPageState) {
 	pal := theme.Current(c)
+	tk := capyStyle(pal)
 	isNew := as.EditingID == "new"
 
 	ui.Column(c.Key("auto-editor-panel")).
@@ -335,12 +337,12 @@ func renderAutomationEditorPanel(c *ui.Context, st *state.AppState, as *automati
 				if isNew {
 					title = "New Automation"
 				}
-				ui.Text(c, title).FontSize(13.5).Bold().TextColor(pal.Text)
+				ui.Text(c, title).FontSize(13.5).FontWeight(500).TextColor(pal.Text)
 				theme.IconButton(c.Key("auto-ed-close"), "xmark", "Close editor", false).OnClick(func() {
 					as.EditingID = ""
 				})
 			})
-			theme.Divider(c)
+			hairlineH(c, tk)
 
 			ui.Scroll(c.Key("auto-ed-scroll")).
 				TrackScroll(&as.EditorScroll).
@@ -451,7 +453,7 @@ func renderAutomationEditorPanel(c *ui.Context, st *state.AppState, as *automati
 
 					// Run History Table
 					if !isNew {
-						theme.Divider(c)
+						hairlineH(c, tk)
 						renderAutomationRunHistory(c, st, as, as.EditingID)
 					}
 				})
@@ -460,6 +462,7 @@ func renderAutomationEditorPanel(c *ui.Context, st *state.AppState, as *automati
 
 func renderAutomationRunHistory(c *ui.Context, st *state.AppState, as *automationsPageState, autoID string) {
 	pal := theme.Current(c)
+	tk := capyStyle(pal)
 	ensureAutomationMaps(as)
 	if !as.RunsFetched[autoID] && !as.RunsLoading[autoID] {
 		fetchAutomationRuns(st, as, autoID, false)
@@ -467,51 +470,50 @@ func renderAutomationRunHistory(c *ui.Context, st *state.AppState, as *automatio
 	runs := st.AutomationRuns[autoID]
 	ui.Column(c.Key("auto-runs-"+autoID)).FillWidth().Gap(8).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			ui.Text(c, "Run History").FontSize(12.5).Bold().TextColor(pal.Text)
+			ui.Text(c, "Run History").FontSize(12.5).FontWeight(500).TextColor(pal.Text)
 			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-				theme.Badge(c, fmt.Sprintf("%d runs", len(runs)), pal.TextMuted, pal.Surface)
+				theme.Badge(c, fmt.Sprintf("%d runs", len(runs)), tk.Muted1, tk.Secondary)
 				theme.IconButton(c.Key("auto-runs-refresh-"+autoID), "arrow.clockwise", "Refresh runs", false).OnClick(func() {
 					fetchAutomationRuns(st, as, autoID, true)
 				})
 			})
 		})
 		if len(runs) == 0 {
-			ui.Text(c, "No runs recorded yet. Click Run Now to test.").FontSize(12).TextColor(pal.TextFaint)
+			ui.Text(c, "No runs recorded yet. Click Run Now to test.").FontSize(12).TextColor(tk.Muted2)
 			return
 		}
 		for _, r := range runs {
 			run := r
 			fg, bg := runStatusColors(pal, run.Status)
-			ui.Row(c.Key("auto-run-row-"+run.ID)).
-				FillWidth().
-				Padding(8, 10).
-				Radius(7).
-				Background(pal.Surface).
-				Border(1, pal.BorderSubtle).
-				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Gap(8).
-				Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-						theme.Badge(c, string(run.Status), fg, bg)
-						ui.Text(c, run.Trigger).FontSize(11.5).TextColor(pal.TextMuted)
-						ui.Text(c, formatRelTime(run.StartedAt)).FontSize(11.5).TextColor(pal.TextFaint)
-					})
-					ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-						if run.Status == protocol.AutomationRunRunning || run.Status == protocol.AutomationRunPending {
-							runID := run.ID
-							subtleActionButton(c, "auto-run-cancel-"+runID, "xmark", "Cancel Run", true, func() {
-								cancelAutomationRun(st, as, autoID, runID)
-							})
-						}
-						if run.ThreadID != "" {
-							tid := run.ThreadID
-							subtleActionButton(c, "auto-run-open-"+run.ID, "bubble.left.and.bubble.right", "Open Thread", false, func() {
-								st.OpenOrFocusThread(tid)
-							})
-						}
-					})
+			applyCardChrome(
+				ui.Row(c.Key("auto-run-row-"+run.ID)).
+					FillWidth().
+					Padding(8, 10).
+					AlignItems(ui.Center).
+					Justify(ui.SpaceBetween).
+					Gap(8),
+				tk,
+			).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+					theme.Badge(c, string(run.Status), fg, bg)
+					ui.Text(c, run.Trigger).FontSize(11.5).TextColor(tk.Muted1)
+					ui.Text(c, formatRelTime(run.StartedAt)).FontSize(11.5).TextColor(tk.Muted2)
 				})
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+					if run.Status == protocol.AutomationRunRunning || run.Status == protocol.AutomationRunPending {
+						runID := run.ID
+						subtleActionButton(c, "auto-run-cancel-"+runID, "xmark", "Cancel Run", true, func() {
+							cancelAutomationRun(st, as, autoID, runID)
+						})
+					}
+					if run.ThreadID != "" {
+						tid := run.ThreadID
+						subtleActionButton(c, "auto-run-open-"+run.ID, "bubble.left.and.bubble.right", "Open Thread", false, func() {
+							st.OpenOrFocusThread(tid)
+						})
+					}
+				})
+			})
 		}
 	})
 }

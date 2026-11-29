@@ -875,7 +875,7 @@ func TestAllPagesLightAndDark(t *testing.T) {
 	pg.Explore.ActiveTab = 0
 	renderBothModes(t, tt, st, "Explore Skills", "mygo-maintenance")
 	pg.Explore.ActiveTab = 1
-	renderBothModes(t, tt, st, "Explore MCP", "STARTER LOCAL MCP TEMPLATES")
+	renderBothModes(t, tt, st, "Explore MCP", "Starter local MCP templates")
 	pg.Explore.ActiveTab = 2
 	renderBothModes(t, tt, st, "Explore Themes", "Capy Midnight")
 

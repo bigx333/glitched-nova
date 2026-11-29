@@ -148,7 +148,7 @@ func Badge(c *ui.Context, text string, fg, bg ui.Color) ui.Element {
 		Children(func() {
 			ui.Text(c, text).
 				FontSize(11).
-				Bold().
+				FontWeight(700).
 				TextColor(fg).
 				FontFeatures("tnum").
 				SingleLine()
@@ -167,30 +167,42 @@ func Pill(c *ui.Context, iconName, text string, fg, bg ui.Color) ui.Element {
 	return ui.Row(c).
 		AlignItems(ui.Center).
 		Gap(5).
-		Padding(3, 8).
+		Padding(2, 8).
+		MinHeight(20).
 		Radius(PillRadius).
 		Background(bg).
-		Border(1, fg.Alpha(0.18)).
+		Border(HairlineWidth, p.Border).
 		Shrink(0).
 		Children(func() {
 			if iconName != "" {
-				Icon(c, iconName, 11, fg)
+				Icon(c, iconName, 12, fg)
 			}
 			ui.Text(c, text).
-				FontSize(11.5).
+				FontSize(12).
+				FontWeight(450).
 				TextColor(fg).
 				SingleLine()
 		})
 }
 
-// Divider renders a crisp 1-DIP horizontal hairline divider.
+// Divider renders a crisp 0.5px horizontal hairline divider (border-border-1).
 func Divider(c *ui.Context) ui.Element {
-	return ui.Box(c).FillWidth().Height(1).Background(Current(c).Hairline).Shrink(0)
+	return ui.Box(c).
+		FillWidth().
+		Height(1).
+		BorderWidth(0, 0, HairlineWidth, 0).
+		BorderColor(Current(c).Hairline).
+		Shrink(0)
 }
 
-// VerticalDivider renders a crisp 1-DIP vertical hairline divider.
+// VerticalDivider renders a crisp 0.5px vertical hairline divider (border-border-1).
 func VerticalDivider(c *ui.Context) ui.Element {
-	return ui.Box(c).Width(1).FillHeight().Background(Current(c).Hairline).Shrink(0)
+	return ui.Box(c).
+		Width(1).
+		FillHeight().
+		BorderWidth(0, HairlineWidth, 0, 0).
+		BorderColor(Current(c).Hairline).
+		Shrink(0)
 }
 
 // EmptyState renders a centered placeholder with icon badge, heading, subtitle,
@@ -208,23 +220,24 @@ func EmptyState(c *ui.Context, iconName, title, subtitle string, action func()) 
 				ui.Row(c).
 					Size(44, 44).
 					Center().
-					Radius(12).
-					Background(p.Surface).
-					Border(1, p.BorderSubtle).
+					Radius(PanelRadius).
+					Background(p.Card).
+					Border(HairlineWidth, p.CardHairline).
 					Children(func() {
-						Icon(c, iconName, 20, p.TextMuted)
+						Icon(c, iconName, 18, p.TextMuted)
 					})
 			}
 			if title != "" {
 				ui.Text(c, title).
-					FontSize(15).
-					Bold().
+					FontSize(14).
+					FontWeight(500).
 					TextColor(p.Text)
 			}
 			if subtitle != "" {
 				ui.Text(c, subtitle).
-					FontSize(12.5).
-					TextColor(p.TextMuted).
+					FontSize(13).
+					FontWeight(450).
+					TextColor(p.TextSecondary).
 					MaxWidth(380)
 			}
 			if action != nil {
@@ -233,19 +246,22 @@ func EmptyState(c *ui.Context, iconName, title, subtitle string, action func()) 
 		})
 }
 
-// SectionHeader renders a compact tracked section heading with an optional right-side slot.
+// SectionHeader renders Capy's quiet 12px sentence-case section heading with an
+// optional right-side slot.
 func SectionHeader(c *ui.Context, title string, trailing func()) ui.Element {
 	p := Current(c)
 	return ui.Row(c).
 		FillWidth().
+		Height(28).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
-		Padding(8, 10, 4, 10).
+		Padding(0, 8).
 		Gap(6).
+		Shrink(0).
 		Children(func() {
 			ui.Text(c, title).
-				FontSize(11).
-				Bold().
+				FontSize(12).
+				FontWeight(500).
 				TextColor(p.TextMuted).
 				SingleLine()
 			if trailing != nil {
@@ -262,20 +278,21 @@ func Keycap(c *ui.Context, label string) ui.Element {
 		Justify(ui.Center).
 		Padding(1, 5).
 		MinHeight(18).
-		Radius(4).
+		Radius(KbdRadius).
 		Background(p.Surface).
-		Border(1, p.Border).
+		Border(HairlineWidth, p.Border).
 		Shrink(0).
 		Children(func() {
 			ui.Text(c, label).
-				FontSize(10.5).
+				FontSize(11).
+				FontWeight(450).
 				TextColor(p.TextMuted).
 				Font("monospace").
 				SingleLine()
 		})
 }
 
-// IconButton creates a 28x28 native-feeling icon button with hover and active states.
+// IconButton creates a 28x28 Capy ghost icon button with quiet hover and selected states.
 func IconButton(c *ui.Context, sfName, tooltip string, active bool) ui.Element {
 	p := Current(c)
 	btn := ui.ButtonBase(c).
@@ -286,11 +303,11 @@ func IconButton(c *ui.Context, sfName, tooltip string, active bool) ui.Element {
 	if tooltip != "" {
 		btn.Tooltip(tooltip).Label(tooltip)
 	}
-	iconColor := p.TextMuted
+	iconColor := p.TextSecondary
 	switch {
 	case active:
 		btn.Background(p.SurfaceActive)
-		iconColor = p.Accent
+		iconColor = p.Text
 	case btn.Pressed():
 		btn.Background(p.SurfacePressed)
 		iconColor = p.Text
@@ -313,6 +330,6 @@ func GlassPanel(c *ui.Context, radius float32) ui.Element {
 	return ui.Column(c).
 		Radius(radius).
 		Material(glass.Glass{Style: glass.Regular, Clarity: 0.35}).
-		Border(1, p.Border).
+		Border(HairlineWidth, p.Border).
 		Clip()
 }

@@ -168,7 +168,7 @@ func (m *Manager) renderBrowser(c *ui.Context, st *state.AppState, threadID stri
 					}
 				})
 		})
-		theme.Divider(c)
+		hairlineH(c, capyStyle(p))
 
 		if br.webView != nil && !br.webView.IsDestroyed() {
 			ui.WebView(c.Key("br-wv-"+key), br.webView).Grow(1).Fill()
@@ -370,7 +370,8 @@ func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, thread
 				}
 			})
 		})
-		theme.Divider(c)
+		tk := capyStyle(p)
+		hairlineH(c, tk)
 
 		// Discovered listening ports strip
 		ui.Row(c.Key("prev-ports-strip-" + key)).
@@ -379,13 +380,13 @@ func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, thread
 			AlignItems(ui.Center).
 			Gap(6).
 			Wrap().
-			Background(p.Surface).
+			Background(tk.Section).
 			Shrink(0).
 			Children(func() {
-				ui.Text(c, "PORTS").FontSize(10.5).Bold().TextColor(p.TextMuted)
+				ui.Text(c, "Ports").FontSize(12).FontWeight(500).TextColor(tk.Muted2)
 				if len(ps.ports) == 0 {
 					ui.Text(c, "No listening dev servers detected — enter a port above.").
-						FontSize(11.5).TextColor(p.TextMuted)
+						FontSize(12).TextColor(tk.Muted2)
 				} else {
 					for _, lp := range ps.ports {
 						item := lp
@@ -401,7 +402,7 @@ func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, thread
 					}
 				}
 			})
-		theme.Divider(c)
+		hairlineH(c, tk)
 
 		if ps.errMsg != "" {
 			ui.Row(c).FillWidth().Padding(6, 12).Background(p.DangerSoft).Children(func() {

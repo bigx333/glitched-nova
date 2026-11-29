@@ -12,6 +12,13 @@ import (
 	"capy/internal/ui/tile"
 )
 
+type sidebarResizeKey struct{}
+
+type sidebarResizeState struct {
+	dragging bool
+	rawWidth float32
+}
+
 // RouteRenderer lets cmd/capy and Stage 3 UI packages plug concrete screens into
 // shell.RootView while keeping clean built-in defaults for any unset route.
 type RouteRenderer struct {
@@ -63,7 +70,7 @@ func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Elemen
 		// 1. 40px Top Window Chrome Tab Strip
 		DesktopTabStrip(c, st)
 
-		// 2. Main Body Row: Resizable LeftSidebar + Inset MainPanel
+		// 2. Main Body Row: Resizable bg-chrome LeftSidebar + Floating Inset bg-panel MainPanel
 		body := ui.Row(c.Key("capy-shell-body")).
 			Grow(1).
 			FillWidth().
@@ -74,26 +81,66 @@ func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Elemen
 				if st.Sidebar.Width <= 0 {
 					st.Sidebar.Width = theme.SidebarDefaultWidth
 				}
-				splitEl := ui.Split(
-					c.Key("capy-sidebar-split"),
-					&st.Sidebar.Width,
-					func() {
-						LeftSidebar(c, st)
-					},
-					func() {
-						renderMainPanel(c, st, routes, true)
-					},
-				).SplitReset(theme.SidebarDefaultWidth).Grow(1).Fill()
-
-				if splitEl.Changed() {
-					st.SetSidebarWidth(st.Sidebar.Width)
-				} else if st.Sidebar.Width < theme.SidebarSnapCloseWidth {
-					st.SetSidebarWidth(st.Sidebar.Width)
-				} else if st.Sidebar.Width < theme.SidebarMinWidth {
+				if st.Sidebar.Width < theme.SidebarMinWidth {
 					st.Sidebar.Width = theme.SidebarMinWidth
 				} else if st.Sidebar.Width > theme.SidebarMaxWidth {
 					st.Sidebar.Width = theme.SidebarMaxWidth
 				}
+				sbWidth := st.Sidebar.Width
+
+				ui.Box(c.Key("capy-sidebar-slot")).
+					Width(sbWidth).
+					FillHeight().
+					Shrink(0).
+					Clip().
+					Children(func() {
+						LeftSidebar(c, st)
+					})
+
+				renderMainPanel(c, st, routes, true)
+
+				// Invisible 8px resize rail straddling sidebar right edge; highlights 2px bar on hover/drag.
+				rail := ui.Box(c.Key("capy-sidebar-rail")).
+					Absolute().
+					Left(sbWidth - 4).
+					Top(0).
+					Bottom(0).
+					Width(8).
+					Cursor(ui.CursorResizeEW).
+					Focusable().
+					Role(ui.RoleSplitter).
+					Label("Resize sidebar")
+
+				rs := ui.Local(rail, sidebarResizeKey{}, func() sidebarResizeState { return sidebarResizeState{} })
+				dx, _, held := rail.Dragged()
+				if rail.DoubleClicked() {
+					st.Sidebar.Width = theme.SidebarDefaultWidth
+					rs.dragging = false
+					rs.rawWidth = theme.SidebarDefaultWidth
+					persistShellLayoutPrefs(st)
+				} else if held {
+					if !rs.dragging {
+						rs.dragging = true
+						rs.rawWidth = st.Sidebar.Width
+					}
+					if dx != 0 {
+						rs.rawWidth += dx
+						st.SetSidebarWidth(rs.rawWidth)
+					}
+				} else if rs.dragging {
+					rs.dragging = false
+					persistShellLayoutPrefs(st)
+				}
+
+				showRail := held || rail.Hovered()
+				ringColor := p.FocusRing
+				rail.Draw(func(pt *ui.Painter, r ui.Rect) {
+					if !showRail {
+						return
+					}
+					cx := r.X + r.W/2
+					pt.Fill(ui.Rect{X: cx - 1, Y: r.Y + 6, W: 2, H: max(r.H-12, 0)}, ringColor, 1)
+				})
 			} else {
 				renderMainPanel(c, st, routes, false)
 			}
@@ -117,14 +164,21 @@ func renderMainPanel(c *ui.Context, st *state.AppState, routes RouteRenderer, si
 		leftMargin = 0
 	}
 
+	// Floating inset MainPanel: bg-panel, 12px radius, 0 top margin under 40px tab strip,
+	// 8px right & bottom (and 8px left when sidebar closed), 0.5px hairline + subtle shadow.
 	panel := ui.Column(c.Key("capy-main-panel")).
 		Grow(1).
 		FillHeight().
 		Margin(0, 8, 8, leftMargin).
 		Radius(theme.PanelRadius).
 		Background(p.Panel).
-		Border(1, p.Border).
+		Border(theme.HairlineWidth, p.CardHairline).
 		Clip()
+	if p.Dark {
+		panel.Shadow(0, 0, 0, 1, p.CardShadow)
+	} else {
+		panel.Shadow(0, 1, 3, 0, p.CardShadow)
+	}
 
 	panel.Children(func() {
 		// Optional global connection / status banner
@@ -202,7 +256,7 @@ func renderGlobalBanner(c *ui.Context, st *state.AppState) {
 				} else if icon != "" {
 					theme.Icon(c, icon, 13, fg)
 				}
-				ui.Text(c, text).FontSize(12).TextColor(fg).SingleLine()
+				ui.Text(c, text).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
 			})
 			if st.BannerMessage != "" && st.Connection == state.ConnConnected {
 				theme.IconButton(c.Key("dismiss-banner"), "xmark", "Dismiss", false).
@@ -226,42 +280,42 @@ func AppTopBar(c *ui.Context, st *state.AppState, route state.Route) ui.Element 
 	return ui.Row(c.Key("capy-app-topbar")).
 		FillWidth().
 		Height(theme.HeaderHeight).
-		Padding(0, 14).
+		Padding(0, 12).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
 		Gap(10).
 		Background(p.Panel).
 		Shrink(0).
 		Children(func() {
-			// Leading: route icon + title + optional subtitle
+			// Leading: route icon + medium 13px title + optional subtitle badge
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 				theme.Icon(c, route.IconName(), 14, p.TextMuted)
-				ui.Text(c, title).FontSize(13.5).Bold().TextColor(p.Text).SingleLine()
+				ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
 				if route.Kind == state.RouteSettings && route.SubPath != "" {
-					theme.Badge(c, "#"+route.SubPath, p.Accent, p.AccentSoft)
+					theme.Badge(c, "#"+route.SubPath, p.AccentInk, p.AccentSoft)
 				}
 			})
 
-			// Trailing: quick search pill + New Thread shortcut
+			// Trailing: quick search pill
 			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 				searchBtn := ui.ButtonBase(c.Key("topbar-cmdk")).
 					Height(28).
-					Padding(0, 10).
+					Padding(0, 8).
 					Radius(theme.ControlRadius).
 					Background(p.Surface).
-					Border(1, p.BorderSubtle).
+					Border(theme.HairlineWidth, p.Border).
 					AlignItems(ui.Center).
 					Gap(8).
 					Label("Command Palette")
 				if searchBtn.Hovered() {
-					searchBtn.Background(p.SurfaceHover)
+					searchBtn.Background(p.CardHover)
 				}
 				searchBtn.OnClick(func() {
 					st.ToggleCommandPalette(state.CmdModeSearch)
 				})
 				searchBtn.Children(func() {
 					theme.Icon(c, "magnifyingglass", 12, p.TextMuted)
-					ui.Text(c, "Jump to...").FontSize(12).TextColor(p.TextMuted).SingleLine()
+					ui.Text(c, "Jump to...").FontSize(12).FontWeight(450).TextColor(p.TextMuted).SingleLine()
 					theme.Keycap(c, "⌘K")
 				})
 			})

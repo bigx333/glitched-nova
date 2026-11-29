@@ -97,12 +97,13 @@ func (p *Pages) RenderMemory(c *ui.Context, st *state.AppState) ui.Element {
 			ms.SelectedID = filtered[0].ID
 		}
 
+		tk := capyStyle(pal)
 		ui.Row(c.Key("memory-body")).Grow(1).FillWidth().Clip().Children(func() {
-			// Left list of memory topics
+			// Left list of memory topics on Capy section wash
 			ui.Column(c.Key("memory-list-col")).
 				Width(330).
 				FillHeight().
-				Background(pal.Surface).
+				Background(tk.Section).
 				Padding(10).
 				Gap(6).
 				Shrink(0).
@@ -115,18 +116,17 @@ func (p *Pages) RenderMemory(c *ui.Context, st *state.AppState) ui.Element {
 						for _, t := range filtered {
 							topic := t
 							isSel := ms.SelectedID == topic.ID
-							row := ui.ButtonBase(c.Key("mem-row-"+topic.ID)).
-								FillWidth().
-								Padding(10, 12).
-								Radius(8).
-								Border(1, pal.BorderSubtle).
-								Label(topic.Title)
+							row := applyCardChrome(
+								ui.ButtonBase(c.Key("mem-row-"+topic.ID)).
+									FillWidth().
+									Padding(10, 12).
+									Label(topic.Title),
+								tk,
+							)
 							if isSel {
-								row.Background(pal.SurfaceActive).Border(1, pal.Accent.Alpha(0.45))
+								row.Border(1, pal.Accent.Alpha(0.55))
 							} else if row.Hovered() {
-								row.Background(pal.SurfaceHover)
-							} else {
-								row.Background(pal.Panel)
+								row.Background(tk.CardHover)
 							}
 							row.OnClick(func() {
 								ms.SelectedID = topic.ID
@@ -135,24 +135,24 @@ func (p *Pages) RenderMemory(c *ui.Context, st *state.AppState) ui.Element {
 							row.Children(func() {
 								ui.Column(c).FillWidth().Gap(4).Children(func() {
 									ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
-										ui.Text(c, nonEmpty(topic.Title, topic.File)).FontSize(12.5).Bold().TextColor(pal.Text).SingleLine().Grow(1)
+										ui.Text(c, nonEmpty(topic.Title, topic.File)).FontSize(12.5).FontWeight(500).TextColor(pal.Text).SingleLine().Grow(1)
 										if topic.Forgotten {
-											theme.Badge(c, "Forgotten", pal.Warning, pal.WarningSoft)
+											theme.Badge(c, "Forgotten", tk.WarningFg, pal.WarningSoft)
 										} else {
-											theme.Badge(c, memoryScopeLabel(topic.Scope), pal.Info, pal.InfoSoft)
+											theme.Badge(c, memoryScopeLabel(topic.Scope), tk.Info, pal.InfoSoft)
 										}
 									})
 									if topic.Description != "" {
-										ui.Text(c, topic.Description).FontSize(11.5).TextColor(pal.TextMuted).SingleLine()
+										ui.Text(c, topic.Description).FontSize(11.5).TextColor(tk.Muted1).SingleLine()
 									}
-									ui.Text(c, topic.File+" · "+formatRelTime(topic.UpdatedAt)).FontSize(10.5).Font("monospace").TextColor(pal.TextFaint)
+									ui.Text(c, topic.File+" · "+formatRelTime(topic.UpdatedAt)).FontSize(10.5).Font("monospace").TextColor(tk.Muted2)
 								})
 							})
 						}
 					})
 				})
 
-			theme.VerticalDivider(c)
+			hairlineV(c, tk)
 
 			// Right side detail panel with inline Markdown editor + live preview
 			var active *protocol.MemoryTopic
@@ -175,6 +175,7 @@ func (p *Pages) RenderMemory(c *ui.Context, st *state.AppState) ui.Element {
 
 func (p *Pages) renderMemoryDetail(c *ui.Context, st *state.AppState, ms *memoryPageState, topic *protocol.MemoryTopic) {
 	pal := theme.Current(c)
+	tk := capyStyle(pal)
 	if ms.DraftLoadedID != topic.ID {
 		ms.DraftLoadedID = topic.ID
 		ms.DraftTitle = topic.Title
@@ -183,12 +184,12 @@ func (p *Pages) renderMemoryDetail(c *ui.Context, st *state.AppState, ms *memory
 	}
 	tid := topic.ID
 
-	ui.Column(c.Key("mem-detail-"+tid)).Grow(1).FillHeight().Clip().Children(func() {
+	ui.Column(c.Key("mem-detail-"+tid)).Grow(1).FillHeight().Background(pal.Panel).Clip().Children(func() {
 		// Action header
-		ui.Row(c).FillWidth().Height(44).Padding(0, 16).AlignItems(ui.Center).Justify(ui.SpaceBetween).Background(pal.Surface).Shrink(0).Children(func() {
+		ui.Row(c).FillWidth().Height(44).Padding(0, 16).AlignItems(ui.Center).Justify(ui.SpaceBetween).Background(pal.Panel).Shrink(0).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				theme.Badge(c, memoryScopeLabel(topic.Scope), pal.Accent, pal.AccentSoft)
-				ui.Text(c, topic.File).FontSize(12).Font("monospace").TextColor(pal.TextMuted)
+				theme.Badge(c, memoryScopeLabel(topic.Scope), tk.PrimaryInk, pal.AccentSoft)
+				ui.Text(c, topic.File).FontSize(12).Font("monospace").TextColor(tk.Muted1)
 				if topic.SourceThreadID != "" {
 					srcID := topic.SourceThreadID
 					subtleActionButton(c, "mem-src-thread", "bubble.left.and.bubble.right", "Source Thread", false, func() {
@@ -242,16 +243,16 @@ func (p *Pages) renderMemoryDetail(c *ui.Context, st *state.AppState, ms *memory
 				})
 			})
 		})
-		theme.Divider(c)
+		hairlineH(c, tk)
 
 		ui.Scroll(c.Key("mem-det-scroll")).TrackScroll(&ms.DetailScroll).Grow(1).FillWidth().Padding(16).Gap(12).Children(func() {
 			ui.Row(c).FillWidth().Gap(10).Children(func() {
 				ui.Column(c).Grow(1).Gap(4).Children(func() {
-					ui.Text(c, "Title").FontSize(11.5).Bold().TextColor(pal.TextMuted)
+					ui.Text(c, "Title").FontSize(11.5).FontWeight(500).TextColor(tk.Muted1)
 					ui.TextInput(c.Key("mem-ed-title"), &ms.DraftTitle).FillWidth()
 				})
 				ui.Column(c).Grow(1).Gap(4).Children(func() {
-					ui.Text(c, "Description").FontSize(11.5).Bold().TextColor(pal.TextMuted)
+					ui.Text(c, "Description").FontSize(11.5).FontWeight(500).TextColor(tk.Muted1)
 					ui.TextInput(c.Key("mem-ed-desc"), &ms.DraftDesc).FillWidth()
 				})
 			})
@@ -259,7 +260,7 @@ func (p *Pages) renderMemoryDetail(c *ui.Context, st *state.AppState, ms *memory
 			// Side-by-side Markdown Editor + Live Preview
 			ui.Row(c.Key("mem-split-edit")).FillWidth().Gap(12).AlignItems(ui.Stretch).Children(func() {
 				ui.Column(c).Grow(1).Gap(6).Children(func() {
-					ui.Text(c, "Markdown Source").FontSize(11.5).Bold().TextColor(pal.TextMuted)
+					ui.Text(c, "Markdown Source").FontSize(11.5).FontWeight(500).TextColor(tk.Muted1)
 					ui.TextArea(c.Key("mem-ed-body"), &ms.DraftBody).
 						FillWidth().
 						Height(320).
@@ -267,17 +268,16 @@ func (p *Pages) renderMemoryDetail(c *ui.Context, st *state.AppState, ms *memory
 				})
 
 				ui.Column(c).Grow(1).Gap(6).Children(func() {
-					ui.Text(c, "Live Preview").FontSize(11.5).Bold().TextColor(pal.TextMuted)
-					ui.Column(c.Key("mem-preview-box")).
-						FillWidth().
-						MinHeight(320).
-						Padding(14).
-						Radius(8).
-						Background(pal.Surface).
-						Border(1, pal.BorderSubtle).
-						Children(func() {
-							markdown.View(c.Key("mem-live-md-"+tid), ms.DraftBody, &p.MarkdownOpts).FillWidth()
-						})
+					ui.Text(c, "Live Preview").FontSize(11.5).FontWeight(500).TextColor(tk.Muted1)
+					applyCardChrome(
+						ui.Column(c.Key("mem-preview-box")).
+							FillWidth().
+							MinHeight(320).
+							Padding(14),
+						tk,
+					).Children(func() {
+						markdown.View(c.Key("mem-live-md-"+tid), ms.DraftBody, &p.MarkdownOpts).FillWidth()
+					})
 				})
 			})
 		})

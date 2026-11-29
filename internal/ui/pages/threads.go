@@ -47,6 +47,7 @@ func newThreadsPageState() threadsPageState {
 // rich filters, grouping modes, multi-select checkboxes, and BulkBar actions.
 func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
 	pal := theme.Current(c)
+	tk := capyStyle(pal)
 	ts := &p.Threads
 	if ts.Selected == nil {
 		ts.Selected = make(map[string]bool)
@@ -87,10 +88,10 @@ func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
 		// Filter bar: Search + Project + Provider + Tag + Folder + Clear
 		ui.Row(c.Key("threads-filters")).
 			FillWidth().
-			Padding(10, 16).
+			Padding(8, 16).
 			AlignItems(ui.Center).
 			Gap(8).
-			Background(pal.Surface).
+			Background(pal.Panel).
 			Shrink(0).
 			Children(func() {
 				ui.TextInput(c.Key("th-search"), &ts.Search).
@@ -168,7 +169,7 @@ func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
 					})
 				}
 			})
-		theme.Divider(c)
+		hairlineH(c, tk)
 
 		filtered := filterThreads(st.Threads, ts)
 
@@ -176,7 +177,7 @@ func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
 		selectedIDs := selectedThreadIDs(filtered, ts.Selected)
 		if len(selectedIDs) > 0 {
 			renderThreadsBulkBar(c, st, ts, selectedIDs, filtered)
-			theme.Divider(c)
+			hairlineH(c, tk)
 		}
 
 		// Main scrollable list
@@ -197,7 +198,7 @@ func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
 			Padding(0, 16).
 			AlignItems(ui.Center).
 			Justify(ui.SpaceBetween).
-			Background(pal.Surface).
+			Background(pal.Panel).
 			Shrink(0).
 			Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
@@ -210,22 +211,22 @@ func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
 							}
 						}
 					})
-					ui.Textf(c, "%d threads", len(filtered)).FontSize(11.5).Bold().TextColor(pal.TextMuted).FontFeatures("tnum")
+					ui.Textf(c, "%d threads", len(filtered)).FontSize(12).FontWeight(500).TextColor(tk.Muted2).FontFeatures("tnum")
 				})
 				ui.Row(c).AlignItems(ui.Center).Gap(20).Children(func() {
-					ui.Text(c, "Project / Branch").FontSize(11).TextColor(pal.TextFaint)
-					ui.Text(c, "Model").FontSize(11).TextColor(pal.TextFaint)
-					ui.Text(c, "Updated").FontSize(11).TextColor(pal.TextFaint)
+					ui.Text(c, "Project / Branch").FontSize(11.5).TextColor(tk.Muted3)
+					ui.Text(c, "Model").FontSize(11.5).TextColor(tk.Muted3)
+					ui.Text(c, "Updated").FontSize(11.5).TextColor(tk.Muted3)
 				})
 			})
-		theme.Divider(c)
+		hairlineH(c, tk)
 
 		ui.Scroll(c.Key("th-list-scroll")).
 			TrackScroll(&ts.Scroll).
 			Grow(1).
 			FillWidth().
-			Padding(8, 16, 16, 16).
-			Gap(4).
+			Padding(12, 16, 20, 16).
+			Gap(12).
 			Children(func() {
 				switch ts.Grouping {
 				case 1:
@@ -233,9 +234,14 @@ func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
 				case 2:
 					renderThreadsDirByFolder(c, st, ts, filtered)
 				default:
-					for _, th := range filtered {
-						renderThreadDirectoryRow(c, st, ts, th)
-					}
+					ui.Column(c.Key("th-flat-grp")).FillWidth().Gap(4).Children(func() {
+						sectionGroupBar(c, "th-flat-hdr", "Threads", len(filtered), ui.Color{}, nil)
+						ui.Column(c.Key("th-flat-rows")).FillWidth().Dividers(0.5, tk.Border1).Children(func() {
+							for _, th := range filtered {
+								renderThreadDirectoryRow(c, st, ts, th)
+							}
+						})
+					})
 				}
 			})
 	})
@@ -326,35 +332,36 @@ func selectedThreadIDs(visible []protocol.Thread, sel map[string]bool) []string 
 
 func renderThreadFilterMenu(c *ui.Context, key, label, current string, build func(m *ui.Menu), display string) {
 	pal := theme.Current(c)
+	tk := capyStyle(pal)
 	text := label
 	if display != "" {
 		text = label + ": " + display
 	}
 	btn := ui.ButtonBase(c.Key(key)).
 		Height(28).
-		Padding(0, 10).
-		Radius(theme.ControlRadius).
+		Padding(0, 9).
+		Radius(capyRadiusControl).
 		AlignItems(ui.Center).
 		Gap(5).
-		Background(pal.Panel).
-		Border(1, pal.Border).
+		Background(tk.Card).
+		Border(0.5, tk.Border2).
 		Label(text)
 	if current != "" {
-		btn.Border(1, pal.Accent.Alpha(0.5)).Background(pal.AccentSoft)
+		btn.Border(0.5, pal.Accent.Alpha(0.55)).Background(pal.AccentSoft)
 	} else if btn.Hovered() {
-		btn.Background(pal.SurfaceHover)
+		btn.Background(tk.CardHover)
 	}
 	btn.PopoverMenuButton(build, ui.PopoverMenuButtonOptions{
 		At:   ui.AnchorBottomStart,
 		Self: ui.AnchorTopStart,
 	})
 	btn.Children(func() {
-		fg := pal.TextSecondary
+		fg := pal.Text
 		if current != "" {
-			fg = pal.Accent
+			fg = tk.PrimaryInk
 		}
-		ui.Text(c, text).FontSize(12).TextColor(fg).SingleLine()
-		theme.Icon(c, "chevron.down", 10, pal.TextFaint)
+		ui.Text(c, text).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
+		theme.Icon(c, "chevron.down", 10, tk.Muted3)
 	})
 }
 
@@ -523,6 +530,7 @@ func renderThreadsBulkBar(c *ui.Context, st *state.AppState, ts *threadsPageStat
 }
 
 func renderThreadsDirByProject(c *ui.Context, st *state.AppState, ts *threadsPageState, threads []protocol.Thread) {
+	tk := capyStyle(theme.Current(c))
 	byProj := make(map[string][]protocol.Thread)
 	for _, th := range threads {
 		byProj[th.ProjectID] = append(byProj[th.ProjectID], th)
@@ -532,23 +540,30 @@ func renderThreadsDirByProject(c *ui.Context, st *state.AppState, ts *threadsPag
 		if len(list) == 0 {
 			continue
 		}
-		theme.SectionHeader(c, strings.ToUpper(pr.Name), func() {
-			theme.Badge(c, fmt.Sprintf("%d", len(list)), theme.Current(c).TextMuted, theme.Current(c).Surface)
+		ui.Column(c.Key("th-proj-grp-"+pr.ID)).FillWidth().Gap(4).Children(func() {
+			sectionGroupBar(c, "th-proj-hdr-"+pr.ID, pr.Name, len(list), ui.Color{}, nil)
+			ui.Column(c.Key("th-proj-rows-"+pr.ID)).FillWidth().Dividers(0.5, tk.Border1).Children(func() {
+				for _, th := range list {
+					renderThreadDirectoryRow(c, st, ts, th)
+				}
+			})
 		})
-		for _, th := range list {
-			renderThreadDirectoryRow(c, st, ts, th)
-		}
 		delete(byProj, pr.ID)
 	}
 	if scratch := byProj[""]; len(scratch) > 0 {
-		theme.SectionHeader(c, "SCRATCH", nil)
-		for _, th := range scratch {
-			renderThreadDirectoryRow(c, st, ts, th)
-		}
+		ui.Column(c.Key("th-proj-grp-scratch")).FillWidth().Gap(4).Children(func() {
+			sectionGroupBar(c, "th-proj-hdr-scratch", "Scratch", len(scratch), ui.Color{}, nil)
+			ui.Column(c.Key("th-proj-rows-scratch")).FillWidth().Dividers(0.5, tk.Border1).Children(func() {
+				for _, th := range scratch {
+					renderThreadDirectoryRow(c, st, ts, th)
+				}
+			})
+		})
 	}
 }
 
 func renderThreadsDirByFolder(c *ui.Context, st *state.AppState, ts *threadsPageState, threads []protocol.Thread) {
+	tk := capyStyle(theme.Current(c))
 	byFld := make(map[string][]protocol.Thread)
 	for _, th := range threads {
 		byFld[th.FolderID] = append(byFld[th.FolderID], th)
@@ -558,41 +573,48 @@ func renderThreadsDirByFolder(c *ui.Context, st *state.AppState, ts *threadsPage
 		if len(list) == 0 {
 			continue
 		}
-		theme.SectionHeader(c, strings.ToUpper(fld.Name), func() {
-			theme.Badge(c, fmt.Sprintf("%d", len(list)), theme.Current(c).TextMuted, theme.Current(c).Surface)
+		ui.Column(c.Key("th-fld-grp-"+fld.ID)).FillWidth().Gap(4).Children(func() {
+			sectionGroupBar(c, "th-fld-hdr-"+fld.ID, fld.Name, len(list), ui.Color{}, nil)
+			ui.Column(c.Key("th-fld-rows-"+fld.ID)).FillWidth().Dividers(0.5, tk.Border1).Children(func() {
+				for _, th := range list {
+					renderThreadDirectoryRow(c, st, ts, th)
+				}
+			})
 		})
-		for _, th := range list {
-			renderThreadDirectoryRow(c, st, ts, th)
-		}
 		delete(byFld, fld.ID)
 	}
 	if unfiled := byFld[""]; len(unfiled) > 0 {
-		theme.SectionHeader(c, "UNFILED", nil)
-		for _, th := range unfiled {
-			renderThreadDirectoryRow(c, st, ts, th)
-		}
+		ui.Column(c.Key("th-fld-grp-unfiled")).FillWidth().Gap(4).Children(func() {
+			sectionGroupBar(c, "th-fld-hdr-unfiled", "Unfiled", len(unfiled), ui.Color{}, nil)
+			ui.Column(c.Key("th-fld-rows-unfiled")).FillWidth().Dividers(0.5, tk.Border1).Children(func() {
+				for _, th := range unfiled {
+					renderThreadDirectoryRow(c, st, ts, th)
+				}
+			})
+		})
 	}
 }
 
 func renderThreadDirectoryRow(c *ui.Context, st *state.AppState, ts *threadsPageState, th protocol.Thread) {
 	pal := theme.Current(c)
+	tk := capyStyle(pal)
 	checked := ts.Selected[th.ID]
 	tid := th.ID
 
+	// Capy 44px flat directory row with 6px hover fill (separated by 0.5px hairlines).
 	row := ui.Row(c.Key("th-dir-row-"+tid)).
 		FillWidth().
-		MinHeight(46).
-		Padding(8, 12).
-		Radius(8).
+		MinHeight(44).
+		Padding(6, 10).
+		Radius(capyRadiusControl).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
-		Gap(10).
-		Border(1, pal.BorderSubtle)
+		Gap(10)
 
 	if checked {
-		row.Background(pal.AccentSoft).Border(1, pal.Accent.Alpha(0.4))
-	} else {
-		row.Background(pal.Surface)
+		row.Background(pal.AccentSoft)
+	} else if row.Hovered() {
+		row.Background(tk.Secondary)
 	}
 
 	row.Children(func() {
@@ -617,15 +639,15 @@ func renderThreadDirectoryRow(c *ui.Context, st *state.AppState, ts *threadsPage
 			openBtn.Children(func() {
 				switch {
 				case th.Status == protocol.ThreadStatusWorking:
-					theme.Spinner(c, 13, pal.Accent)
+					theme.Spinner(c, 13, tk.PrimaryInk)
 				case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting:
-					theme.Pill(c, "exclamationmark.triangle", "Needs You", pal.Warning, pal.WarningSoft)
+					theme.Pill(c, "exclamationmark.triangle", "Needs You", tk.WarningFg, pal.WarningSoft)
 				case th.Status == protocol.ThreadStatusError:
-					theme.Pill(c, "exclamationmark.triangle", "Error", pal.Danger, pal.DangerSoft)
+					theme.Pill(c, "exclamationmark.triangle", "Error", tk.Destructive, pal.DangerSoft)
 				case th.Settled:
-					theme.Icon(c, "checkmark", 13, pal.Success)
+					theme.Icon(c, "checkmark", 13, tk.Success)
 				default:
-					theme.Icon(c, "bubble.left.and.bubble.right", 13, pal.TextMuted)
+					theme.Icon(c, "bubble.left.and.bubble.right", 13, tk.Muted2)
 				}
 
 				ui.Column(c).Grow(1).Gap(2).Children(func() {
@@ -634,18 +656,18 @@ func renderThreadDirectoryRow(c *ui.Context, st *state.AppState, ts *threadsPage
 						if title == "" {
 							title = "Untitled thread"
 						}
-						txt := ui.Text(c, title).FontSize(13).TextColor(pal.Text).SingleLine()
+						txt := ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine()
 						if th.UnreadCount > 0 {
-							txt.Bold()
+							txt.FontWeight(560)
 						}
 						if th.Code != "" {
-							theme.Badge(c, th.Code, pal.TextMuted, pal.Panel)
+							theme.Badge(c, th.Code, tk.Muted2, tk.Secondary)
 						}
 						if th.Pinned {
-							theme.Icon(c, "pin", 11, pal.Accent)
+							theme.Icon(c, "pin", 11, tk.PrimaryInk)
 						}
 						for _, tg := range th.Tags {
-							theme.Badge(c, tg, pal.Info, pal.InfoSoft)
+							theme.Badge(c, tg, tk.Info, pal.InfoSoft)
 						}
 					})
 					if th.Branch != "" || th.WorktreeMode != "" {
@@ -656,7 +678,7 @@ func renderThreadDirectoryRow(c *ui.Context, st *state.AppState, ts *threadsPage
 						if th.FolderID != "" {
 							meta += " · " + folderName(st, th.FolderID)
 						}
-						ui.Text(c, meta).FontSize(11.5).TextColor(pal.TextMuted).SingleLine()
+						ui.Text(c, meta).FontSize(12).TextColor(tk.Muted2).SingleLine()
 					}
 				})
 			})
@@ -665,14 +687,14 @@ func renderThreadDirectoryRow(c *ui.Context, st *state.AppState, ts *threadsPage
 		ui.Row(c).AlignItems(ui.Center).Gap(10).Shrink(0).Children(func() {
 			if th.DiffStat != nil && (th.DiffStat.Additions > 0 || th.DiffStat.Deletions > 0) {
 				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-					ui.Textf(c, "+%d", th.DiffStat.Additions).FontSize(11.5).Font("monospace").TextColor(pal.DiffAdd).FontFeatures("tnum")
-					ui.Textf(c, "-%d", th.DiffStat.Deletions).FontSize(11.5).Font("monospace").TextColor(pal.DiffDel).FontFeatures("tnum")
+					ui.Textf(c, "+%d", th.DiffStat.Additions).FontSize(12).Font("monospace").FontWeight(500).TextColor(tk.DiffAdd).FontFeatures("tnum")
+					ui.Textf(c, "-%d", th.DiffStat.Deletions).FontSize(12).Font("monospace").FontWeight(500).TextColor(tk.DiffDel).FontFeatures("tnum")
 				})
 			}
 			if th.ModelID != "" {
-				theme.Badge(c, th.ModelID, pal.TextSecondary, pal.Panel)
+				theme.Badge(c, th.ModelID, tk.Muted1, tk.Secondary)
 			}
-			ui.Text(c, formatRelTime(th.UpdatedAt)).FontSize(11.5).TextColor(pal.TextFaint).SingleLine()
+			ui.Text(c, formatRelTime(th.UpdatedAt)).FontSize(12).TextColor(tk.Muted2).FontFeatures("tnum").SingleLine()
 		})
 	})
 }

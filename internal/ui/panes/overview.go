@@ -71,9 +71,10 @@ func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID str
 		Background(p.Panel)
 
 	root.Children(func() {
+		tk := capyStyle(p)
 		// Quick actions toolbar
 		paneToolbar(c, "ov-bar-"+key, func() {
-			ui.Text(c, "Workspace Overview").FontSize(12).Bold().TextColor(p.Text).SingleLine()
+			ui.Text(c, "Workspace Overview").FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
 			ui.Spacer(c)
 			compactButton(c, "ov-act-files-"+key, "folder", "Files", false).OnClick(func() {
 				st.OpenPaneTab(threadID, leafID, state.PaneTab{Kind: state.PaneFiles, Title: "Files", Closable: true})
@@ -91,7 +92,7 @@ func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID str
 				st.OpenPaneTab(threadID, leafID, state.PaneTab{Kind: state.PaneSetup, Title: "Setup", Closable: true})
 			})
 		})
-		theme.Divider(c)
+		hairlineH(c, tk)
 
 		ui.Scroll(c.Key("ov-scroll-" + key)).
 			TrackScroll(scroll).
@@ -129,36 +130,37 @@ func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID str
 
 func renderOverviewSummaryCard(c *ui.Context, st *state.AppState, th *protocol.Thread, key string) {
 	p := theme.Current(c)
-	ui.Column(c.Key("ov-summary-" + key)).
-		FillWidth().
-		Padding(10, 12).
-		Gap(6).
-		Radius(theme.PanelRadius).
-		Background(p.Surface).
-		Border(1, p.BorderSubtle).
+	tk := capyStyle(p)
+	capyCard(c, "ov-summary-"+key, tk).
+		Padding(12, 14).
+		Gap(8).
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 				title := th.Title
 				if title == "" {
 					title = "Untitled Thread"
 				}
-				ui.Text(c, title).FontSize(13.5).Bold().TextColor(p.Text).Grow(1).SingleLine()
+				ui.Text(c, title).FontSize(14).FontWeight(500).TextColor(p.Text).Grow(1).SingleLine()
 				statusFG, statusBG := threadStatusColors(p, th.Status)
 				theme.Pill(c, "", string(th.Status), statusFG, statusBG)
 			})
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
 				if th.Branch != "" {
-					theme.Pill(c, "arrow.triangle.branch", th.Branch, p.TextSecondary, p.Panel)
+					theme.Pill(c, "arrow.triangle.branch", th.Branch, tk.Muted1, tk.Secondary)
 				}
 				if th.ModelID != "" {
-					theme.Pill(c, "sparkles", th.ModelID, p.TextMuted, p.Panel)
+					theme.Pill(c, "sparkles", th.ModelID, tk.Muted1, tk.Secondary)
 				}
 				if th.DiffStat != nil && (th.DiffStat.FilesChanged > 0 || th.DiffStat.Additions > 0 || th.DiffStat.Deletions > 0) {
-					statText := fmt.Sprintf("%d files  +%d -%d", th.DiffStat.FilesChanged, th.DiffStat.Additions, th.DiffStat.Deletions)
-					theme.Pill(c, "doc.on.doc", statText, p.Accent, p.AccentSoft)
+					ui.Row(c).AlignItems(ui.Center).Gap(4).Padding(3, 8).Radius(theme.PillRadius).Background(tk.Secondary).Children(func() {
+						theme.Icon(c, "doc.on.doc", 11, tk.Muted2)
+						ui.Text(c, fmt.Sprintf("%d files", th.DiffStat.FilesChanged)).FontSize(11.5).TextColor(tk.Muted1).SingleLine()
+						ui.Text(c, fmt.Sprintf("+%d", th.DiffStat.Additions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffAdd).SingleLine()
+						ui.Text(c, fmt.Sprintf("-%d", th.DiffStat.Deletions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffDel).SingleLine()
+					})
 				}
 				if pr := projectForThread(st, th.ID); pr != nil {
-					theme.Pill(c, "folder", pr.Name, p.TextMuted, p.Panel)
+					theme.Pill(c, "folder", pr.Name, tk.Muted1, tk.Secondary)
 				}
 			})
 		})
@@ -218,16 +220,13 @@ func (m *Manager) renderOverviewTodos(c *ui.Context, st *state.AppState, threadI
 		}
 	}
 
-	ui.Column(c.Key("ov-todos-" + key)).
-		FillWidth().
-		Radius(theme.PanelRadius).
-		Background(p.Surface).
-		Border(1, p.BorderSubtle).
+	tk := capyStyle(p)
+	capyCard(c, "ov-todos-"+key, tk).
 		Padding(4, 0, 8, 0).
 		Children(func() {
-			theme.SectionHeader(c, "TODOS", func() {
+			capySectionHeader(c, "Todos", tk, func() {
 				if len(todos) > 0 {
-					theme.Badge(c, fmt.Sprintf("%d/%d", doneCount, len(todos)), p.TextSecondary, p.Panel)
+					theme.Badge(c, fmt.Sprintf("%d/%d", doneCount, len(todos)), tk.Muted2, tk.Secondary)
 				}
 				compactButton(c, "ov-add-todo-"+key, "plus", "Add", os.showNewTodo).OnClick(func() {
 					os.showNewTodo = !os.showNewTodo
@@ -349,16 +348,13 @@ func renderOverviewSubagents(c *ui.Context, st *state.AppState, threadID, leafID
 
 	roots := childrenOf(threadID)
 
-	ui.Column(c.Key("ov-subagents-" + key)).
-		FillWidth().
-		Radius(theme.PanelRadius).
-		Background(p.Surface).
-		Border(1, p.BorderSubtle).
+	tk := capyStyle(p)
+	capyCard(c, "ov-subagents-"+key, tk).
 		Padding(4, 0, 8, 0).
 		Children(func() {
-			theme.SectionHeader(c, "SUBAGENTS & TASKS", func() {
+			capySectionHeader(c, "Subagents & tasks", tk, func() {
 				if len(roots) > 0 {
-					theme.Badge(c, fmt.Sprintf("%d", len(roots)), p.TextSecondary, p.Panel)
+					theme.Badge(c, fmt.Sprintf("%d", len(roots)), tk.Muted2, tk.Secondary)
 				}
 			})
 			if len(roots) == 0 {
@@ -440,15 +436,12 @@ func renderOverviewCaptainCrew(c *ui.Context, st *state.AppState, threadID, leaf
 		}
 	}
 
-	ui.Column(c.Key("ov-crew-" + key)).
-		FillWidth().
-		Radius(theme.PanelRadius).
-		Background(p.Surface).
-		Border(1, p.BorderSubtle).
+	tk := capyStyle(p)
+	capyCard(c, "ov-crew-"+key, tk).
 		Padding(4, 0, 8, 0).
 		Children(func() {
-			theme.SectionHeader(c, "CAPTAIN CREW", func() {
-				theme.Badge(c, fmt.Sprintf("%d", len(crew)), p.TextSecondary, p.Panel)
+			capySectionHeader(c, "Captain crew", tk, func() {
+				theme.Badge(c, fmt.Sprintf("%d", len(crew)), tk.Muted2, tk.Secondary)
 				compactButton(c, "ov-cap-issues-"+key, "circle.inset.filled", "Issues", false).OnClick(func() {
 					st.OpenPaneTab(threadID, leafID, state.PaneTab{
 						Kind:       state.PaneCaptainIssues,
@@ -501,21 +494,18 @@ func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID
 		}
 	}
 
-	ui.Column(c.Key("ov-prs-" + key)).
-		FillWidth().
-		Radius(theme.PanelRadius).
-		Background(p.Surface).
-		Border(1, p.BorderSubtle).
+	tk := capyStyle(p)
+	capyCard(c, "ov-prs-"+key, tk).
 		Padding(4, 0, 8, 0).
 		Children(func() {
-			theme.SectionHeader(c, "LINKED PULL REQUESTS", func() {
+			capySectionHeader(c, "Linked pull requests", tk, func() {
 				if len(linked) > 0 {
-					theme.Badge(c, fmt.Sprintf("%d", len(linked)), p.TextSecondary, p.Panel)
+					theme.Badge(c, fmt.Sprintf("%d", len(linked)), tk.Muted2, tk.Secondary)
 				}
 			})
 			if len(linked) == 0 {
 				ui.Row(c).Padding(4, 12).Children(func() {
-					ui.Text(c, "No pull requests linked to this branch.").FontSize(12).TextColor(p.TextMuted)
+					ui.Text(c, "No pull requests linked to this branch.").FontSize(12).TextColor(tk.Muted2)
 				})
 				return
 			}
@@ -523,11 +513,11 @@ func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID
 				item := pr
 				row := ui.Row(c.Key("ov-pr-" + key + "-" + item.ID)).
 					FillWidth().
-					Padding(5, 10).
+					Padding(5, 12).
 					AlignItems(ui.Center).
 					Gap(8)
 				if row.Hovered() {
-					row.Background(p.SurfaceHover)
+					row.Background(tk.CardHover)
 				}
 				row.OnClick(func() {
 					st.OpenPaneTab(threadID, leafID, state.PaneTab{
@@ -541,7 +531,10 @@ func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID
 					theme.Icon(c, "arrow.triangle.pull", 13, pullStateColor(p, item.State))
 					ui.Text(c, fmt.Sprintf("#%d %s", item.Number, item.Title)).
 						FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
-					theme.Badge(c, fmt.Sprintf("+%d -%d", item.Additions, item.Deletions), p.TextMuted, p.Panel)
+					ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+						ui.Text(c, fmt.Sprintf("+%d", item.Additions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffAdd).SingleLine()
+						ui.Text(c, fmt.Sprintf("-%d", item.Deletions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffDel).SingleLine()
+					})
 					theme.Badge(c, string(item.State), pullStateColor(p, item.State), pullStateBg(p, item.State))
 				})
 			}
@@ -550,6 +543,7 @@ func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID
 
 func renderOverviewDriveSection(c *ui.Context, st *state.AppState, threadID, leafID string, th *protocol.Thread, key string) {
 	p := theme.Current(c)
+	tk := capyStyle(p)
 	var vols []protocol.DriveVolume
 	for _, v := range st.DriveVolumes {
 		if v.ScopeID == threadID || (th != nil && th.ProjectID != "" && v.ScopeID == th.ProjectID) || v.Scope == protocol.DriveScopeUser {
@@ -557,21 +551,17 @@ func renderOverviewDriveSection(c *ui.Context, st *state.AppState, threadID, lea
 		}
 	}
 
-	ui.Column(c.Key("ov-drive-" + key)).
-		FillWidth().
-		Radius(theme.PanelRadius).
-		Background(p.Surface).
-		Border(1, p.BorderSubtle).
+	capyCard(c, "ov-drive-"+key, tk).
 		Padding(4, 0, 8, 0).
 		Children(func() {
-			theme.SectionHeader(c, "RECENT DRIVE VOLUMES", func() {
+			capySectionHeader(c, "Recent Drive volumes", tk, func() {
 				if len(vols) > 0 {
-					theme.Badge(c, fmt.Sprintf("%d", len(vols)), p.TextSecondary, p.Panel)
+					theme.Badge(c, fmt.Sprintf("%d", len(vols)), tk.Muted2, tk.Secondary)
 				}
 			})
 			if len(vols) == 0 {
 				ui.Row(c).Padding(4, 12).Children(func() {
-					ui.Text(c, "No Drive volumes attached.").FontSize(12).TextColor(p.TextMuted)
+					ui.Text(c, "No Drive volumes attached.").FontSize(12).TextColor(tk.Muted2)
 				})
 				return
 			}
@@ -579,11 +569,11 @@ func renderOverviewDriveSection(c *ui.Context, st *state.AppState, threadID, lea
 				v := vol
 				row := ui.Row(c.Key("ov-drv-" + key + "-" + v.ID)).
 					FillWidth().
-					Padding(5, 10).
+					Padding(5, 12).
 					AlignItems(ui.Center).
 					Gap(8)
 				if row.Hovered() {
-					row.Background(p.SurfaceHover)
+					row.Background(tk.CardHover)
 				}
 				row.OnClick(func() {
 					st.OpenPaneTab(threadID, leafID, state.PaneTab{
@@ -594,49 +584,52 @@ func renderOverviewDriveSection(c *ui.Context, st *state.AppState, threadID, lea
 					})
 				})
 				row.Children(func() {
-					theme.Icon(c, "externaldrive", 13, p.TextMuted)
+					theme.Icon(c, "externaldrive", 13, tk.Muted2)
 					ui.Text(c, v.Name).FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
-					theme.Badge(c, fmt.Sprintf("v%d · %d files", v.CurrentVersion, v.FileCount), p.TextMuted, p.Panel)
+					theme.Badge(c, fmt.Sprintf("v%d · %d files", v.CurrentVersion, v.FileCount), tk.Muted2, tk.Secondary)
 				})
 			}
 		})
 }
 
 func threadStatusColors(p theme.Palette, s protocol.ThreadStatus) (fg, bg ui.Color) {
+	tk := capyStyle(p)
 	switch s {
 	case protocol.ThreadStatusWorking:
-		return p.Accent, p.AccentSoft
+		return tk.PrimaryInk, p.AccentSoft
 	case protocol.ThreadStatusWaiting:
-		return p.Warning, p.WarningSoft
+		return tk.WarningFg, p.WarningSoft
 	case protocol.ThreadStatusError:
-		return p.Danger, p.DangerSoft
+		return tk.Destructive, p.DangerSoft
 	default:
-		return p.TextMuted, p.SurfaceHover
+		return tk.Muted2, tk.Secondary
 	}
 }
 
 func pullStateColor(p theme.Palette, s protocol.PullState) ui.Color {
+	tk := capyStyle(p)
 	switch s {
 	case protocol.PullStateOpen:
-		return p.Success
+		return tk.Success
 	case protocol.PullStateMerged:
-		return p.Accent
+		return tk.Complete
 	case protocol.PullStateClosed:
-		return p.Danger
+		return tk.Destructive
 	default:
-		return p.TextMuted
+		return tk.Muted2
 	}
 }
 
 func pullStateBg(p theme.Palette, s protocol.PullState) ui.Color {
+	tk := capyStyle(p)
 	switch s {
 	case protocol.PullStateOpen:
 		return p.SuccessSoft
 	case protocol.PullStateMerged:
-		return p.AccentSoft
+		return tk.Complete.Alpha(0.14)
 	case protocol.PullStateClosed:
 		return p.DangerSoft
 	default:
-		return p.SurfaceHover
+		return tk.Secondary
 	}
 }

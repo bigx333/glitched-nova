@@ -120,63 +120,70 @@ func (p *Pages) RenderSettings(c *ui.Context, st *state.AppState, section string
 	searchQuery := strings.TrimSpace(st.Sidebar.SettingsSearch)
 
 	root := pageShell(c, "page-settings-"+section)
+	tk := capyStyle(pal)
 	root.Children(func() {
 		ui.Scroll(c.Key("settings-scroll-"+section)).
 			TrackScroll(&ss.Scroll).
 			Grow(1).
 			FillWidth().
-			Padding(20, 28, 32, 28).
+			Padding(28, 24, 48, 24).
 			Children(func() {
-				ui.Column(c.Key("settings-container")).
+				// Center the max-w-[768px] (max-w-3xl) column inside the Settings page.
+				ui.Column(c.Key("settings-center-wrap")).
 					FillWidth().
-					MaxWidth(860).
-					Gap(16).
+					AlignItems(ui.Center).
 					Children(func() {
-						// Header
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-							ui.Column(c).Gap(3).Children(func() {
-								ui.Text(c, state.SettingsSectionTitle(section)).FontSize(18).Bold().TextColor(pal.Text)
-								ui.Text(c, settingsSectionSubtitle(section)).FontSize(12.5).TextColor(pal.TextMuted)
-							})
-							if searchQuery != "" {
-								theme.Pill(c, "magnifyingglass", "Filtering: "+searchQuery, pal.Accent, pal.AccentSoft)
-							}
-						})
+						ui.Column(c.Key("settings-container")).
+							FillWidth().
+							MaxWidth(768).
+							Gap(20).
+							Children(func() {
+								// Page header (22px weight 500 title + 13px muted subtitle)
+								ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+									ui.Column(c).Gap(4).Children(func() {
+										ui.Text(c, state.SettingsSectionTitle(section)).FontSize(22).FontWeight(500).TextColor(pal.Text)
+										ui.Text(c, settingsSectionSubtitle(section)).FontSize(13).TextColor(tk.Muted1)
+									})
+									if searchQuery != "" {
+										theme.Pill(c, "magnifyingglass", "Filtering: "+searchQuery, tk.PrimaryInk, pal.AccentSoft)
+									}
+								})
 
-						switch section {
-						case "appearance":
-							p.renderSettingsAppearance(c, st, searchQuery)
-						case "profile":
-							p.renderSettingsProfile(c, st, searchQuery)
-						case "notifications":
-							p.renderSettingsNotifications(c, st, searchQuery)
-						case "shortcuts":
-							p.renderSettingsShortcuts(c, st, searchQuery)
-						case "models":
-							p.renderSettingsProvidersModels(c, st, searchQuery)
-						case "projects":
-							p.renderSettingsProjectsWorktrees(c, st, searchQuery)
-						case "mcp":
-							p.renderSettingsMCP(c, st, searchQuery)
-						case "devices":
-							p.renderSettingsLocalMachine(c, st, searchQuery)
-						case "import":
-							p.renderSettingsImport(c, st, searchQuery)
-						case "instructions":
-							p.renderSettingsInstructions(c, st, searchQuery)
-						case "skills":
-							p.renderSettingsSkills(c, st, searchQuery)
-						case "threads":
-							p.renderSettingsThreads(c, st, searchQuery)
-						case "git":
-							p.renderSettingsGit(c, st, searchQuery)
-						case "issue-states":
-							p.renderSettingsIssueStates(c, st, searchQuery)
-						case "usage":
-							p.renderSettingsUsage(c, st, searchQuery)
-						default:
-							p.renderSettingsGeneral(c, st, searchQuery)
-						}
+								switch section {
+								case "appearance":
+									p.renderSettingsAppearance(c, st, searchQuery)
+								case "profile":
+									p.renderSettingsProfile(c, st, searchQuery)
+								case "notifications":
+									p.renderSettingsNotifications(c, st, searchQuery)
+								case "shortcuts":
+									p.renderSettingsShortcuts(c, st, searchQuery)
+								case "models":
+									p.renderSettingsProvidersModels(c, st, searchQuery)
+								case "projects":
+									p.renderSettingsProjectsWorktrees(c, st, searchQuery)
+								case "mcp":
+									p.renderSettingsMCP(c, st, searchQuery)
+								case "devices":
+									p.renderSettingsLocalMachine(c, st, searchQuery)
+								case "import":
+									p.renderSettingsImport(c, st, searchQuery)
+								case "instructions":
+									p.renderSettingsInstructions(c, st, searchQuery)
+								case "skills":
+									p.renderSettingsSkills(c, st, searchQuery)
+								case "threads":
+									p.renderSettingsThreads(c, st, searchQuery)
+								case "git":
+									p.renderSettingsGit(c, st, searchQuery)
+								case "issue-states":
+									p.renderSettingsIssueStates(c, st, searchQuery)
+								case "usage":
+									p.renderSettingsUsage(c, st, searchQuery)
+								default:
+									p.renderSettingsGeneral(c, st, searchQuery)
+								}
+							})
 					})
 			})
 	})
@@ -223,37 +230,42 @@ func settingsSectionSubtitle(section string) string {
 	}
 }
 
-func settingRowCard(c *ui.Context, key, title, desc, keywords, searchQuery string, control func()) {
+// settingRowItem renders a 16px-padded row inside a Capy dividedSettingsCard.
+func settingRowItem(c *ui.Context, key, title, desc, keywords, searchQuery string, control func()) {
 	pal := theme.Current(c)
+	tk := capyStyle(pal)
 	matched := searchQuery != "" && matchesQuery(searchQuery, title, desc, keywords)
 
-	card := ui.Row(c.Key("set-row-"+key)).
+	row := ui.Row(c.Key("set-row-"+key)).
 		FillWidth().
-		Padding(12, 14).
-		Radius(9).
-		Background(pal.Surface).
-		Border(1, pal.BorderSubtle).
+		Padding(16).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
-		Gap(14)
+		Gap(24)
 	if matched {
-		card.Background(pal.AccentSoft).Border(1.5, pal.Accent)
+		row.Background(pal.AccentSoft)
 	}
-	card.Children(func() {
+	row.Children(func() {
 		ui.Column(c).Grow(1).Gap(2).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-				ui.Text(c, title).FontSize(13).Bold().TextColor(pal.Text)
+				ui.Text(c, title).FontSize(13.5).FontWeight(500).TextColor(pal.Text)
 				if matched {
-					theme.Badge(c, "Match", pal.Accent, pal.Panel)
+					theme.Badge(c, "Match", tk.PrimaryInk, tk.Card)
 				}
 			})
 			if desc != "" {
-				ui.Text(c, desc).FontSize(12).TextColor(pal.TextMuted)
+				ui.Text(c, desc).FontSize(12.5).TextColor(tk.Muted1)
 			}
 		})
 		if control != nil {
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Shrink(0).Children(control)
 		}
+	})
+}
+
+func settingRowCard(c *ui.Context, key, title, desc, keywords, searchQuery string, control func()) {
+	dividedSettingsCard(c, "set-card-"+key, func() {
+		settingRowItem(c, key, title, desc, keywords, searchQuery, control)
 	})
 }
 
@@ -269,67 +281,73 @@ func persistPrefs(st *state.AppState) {
 // --- 1. General ---
 
 func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q string) {
-	layoutIdx := 0
-	if st.Sidebar.Mode == state.SidebarSplit {
-		layoutIdx = 1
-	}
-	settingRowCard(c, "gen-sidebar-layout", "Sidebar layout", "Switch between unified Hybrid threads list or Split Threads / Captains tabs.", "sidebar hybrid split captains", q, func() {
-		if ui.Segmented(c.Key("set-sb-layout"), &layoutIdx, "Hybrid", "Split").Changed() {
-			if layoutIdx == 1 {
-				st.Preferences.SidebarLayout = string(state.SidebarSplit)
-			} else {
-				st.Preferences.SidebarLayout = string(state.SidebarHybrid)
+	capySectionHeading(c, "Workspace & navigation", nil)
+	dividedSettingsCard(c, "set-gen-nav-card", func() {
+		layoutIdx := 0
+		if st.Sidebar.Mode == state.SidebarSplit {
+			layoutIdx = 1
+		}
+		settingRowItem(c, "gen-sidebar-layout", "Sidebar layout", "Switch between unified Hybrid threads list or Split Threads / Captains tabs.", "sidebar hybrid split captains", q, func() {
+			if ui.Segmented(c.Key("set-sb-layout"), &layoutIdx, "Hybrid", "Split").Changed() {
+				if layoutIdx == 1 {
+					st.Preferences.SidebarLayout = string(state.SidebarSplit)
+				} else {
+					st.Preferences.SidebarLayout = string(state.SidebarHybrid)
+				}
+				persistPrefs(st)
 			}
-			persistPrefs(st)
-		}
-	})
+		})
 
-	navIdx := 0
-	if st.Sidebar.NavPosition == state.NavTop {
-		navIdx = 1
-	}
-	settingRowCard(c, "gen-pages-pos", "Sidebar pages navigation", "Place primary pages in the compact bottom icon bar or at the top of the sidebar.", "pages top bottom icon bar nav", q, func() {
-		if ui.Segmented(c.Key("set-pages-pos"), &navIdx, "Bottom Bar", "Top List").Changed() {
-			st.Preferences.PagesAtTop = navIdx == 1
-			persistPrefs(st)
+		navIdx := 0
+		if st.Sidebar.NavPosition == state.NavTop {
+			navIdx = 1
 		}
-	})
-
-	editors := []string{"VS Code", "Cursor", "Zed", "Windsurf", "Neovim"}
-	curEd := nonEmpty(st.Preferences.ExternalEditor, "Cursor")
-	settingRowCard(c, "gen-ext-editor", "External editor", "Preferred editor used when opening local files or folders from Capy.", "vscode cursor zed windsurf neovim editor", q, func() {
-		if ui.Select(c.Key("set-ext-editor"), &curEd, editors).Width(150).Changed() {
-			st.Preferences.ExternalEditor = curEd
-			persistPrefs(st)
-		}
-	})
-
-	submitIdx := 0
-	if st.Preferences.SubmitBehavior == "cmd_enter" {
-		submitIdx = 1
-	}
-	settingRowCard(c, "gen-submit", "Composer submit shortcut", "Choose whether Enter or ⌘+Enter sends a prompt.", "enter cmd+enter submit composer", q, func() {
-		if ui.Segmented(c.Key("set-submit-mode"), &submitIdx, "Enter", "⌘+Enter").Changed() {
-			if submitIdx == 1 {
-				st.Preferences.SubmitBehavior = "cmd_enter"
-			} else {
-				st.Preferences.SubmitBehavior = "enter"
+		settingRowItem(c, "gen-pages-pos", "Sidebar pages navigation", "Place primary pages in the compact bottom icon bar or at the top of the sidebar.", "pages top bottom icon bar nav", q, func() {
+			if ui.Segmented(c.Key("set-pages-pos"), &navIdx, "Bottom Bar", "Top List").Changed() {
+				st.Preferences.PagesAtTop = navIdx == 1
+				persistPrefs(st)
 			}
-			persistPrefs(st)
-		}
+		})
+
+		editors := []string{"VS Code", "Cursor", "Zed", "Windsurf", "Neovim"}
+		curEd := nonEmpty(st.Preferences.ExternalEditor, "Cursor")
+		settingRowItem(c, "gen-ext-editor", "External editor", "Preferred editor used when opening local files or folders from Capy.", "vscode cursor zed windsurf neovim editor", q, func() {
+			if ui.Select(c.Key("set-ext-editor"), &curEd, editors).Width(150).Height(28).Changed() {
+				st.Preferences.ExternalEditor = curEd
+				persistPrefs(st)
+			}
+		})
 	})
 
-	settingRowCard(c, "gen-keep-awake", "Keep awake while running", "Prevent macOS sleep while an agent run or automation is actively executing.", "sleep awake caffeinate running", q, func() {
-		if ui.Switch(c.Key("set-keep-awake"), &st.Preferences.KeepAwake).Changed() {
-			persistPrefs(st)
+	capySectionHeading(c, "Composer & runtime", nil)
+	dividedSettingsCard(c, "set-gen-run-card", func() {
+		submitIdx := 0
+		if st.Preferences.SubmitBehavior == "cmd_enter" {
+			submitIdx = 1
 		}
-	})
+		settingRowItem(c, "gen-submit", "Composer submit shortcut", "Choose whether Enter or ⌘+Enter sends a prompt.", "enter cmd+enter submit composer", q, func() {
+			if ui.Segmented(c.Key("set-submit-mode"), &submitIdx, "Enter", "⌘+Enter").Changed() {
+				if submitIdx == 1 {
+					st.Preferences.SubmitBehavior = "cmd_enter"
+				} else {
+					st.Preferences.SubmitBehavior = "enter"
+				}
+				persistPrefs(st)
+			}
+		})
 
-	settingRowCard(c, "gen-worktree-dir", "Worktree folder", "Local base directory for Capy-managed git worktrees.", "worktree folder path git", q, func() {
-		ui.TextInput(c.Key("set-worktree-folder"), &st.Preferences.WorktreeFolder).Width(240).Placeholder("~/.capy-local/worktrees")
-		subtleActionButton(c, "set-wt-save", "checkmark", "Save", false, func() {
-			persistPrefs(st)
-			st.PushToast(state.ToastSuccess, "Saved", "Worktree folder updated")
+		settingRowItem(c, "gen-keep-awake", "Keep awake while running", "Prevent macOS sleep while an agent run or automation is actively executing.", "sleep awake caffeinate running", q, func() {
+			if ui.Switch(c.Key("set-keep-awake"), &st.Preferences.KeepAwake).Changed() {
+				persistPrefs(st)
+			}
+		})
+
+		settingRowItem(c, "gen-worktree-dir", "Worktree folder", "Local base directory for Capy-managed git worktrees.", "worktree folder path git", q, func() {
+			ui.TextInput(c.Key("set-worktree-folder"), &st.Preferences.WorktreeFolder).Width(220).Height(28).Placeholder("~/.capy-local/worktrees")
+			subtleActionButton(c, "set-wt-save", "checkmark", "Save", false, func() {
+				persistPrefs(st)
+				st.PushToast(state.ToastSuccess, "Saved", "Worktree folder updated")
+			})
 		})
 	})
 }
@@ -340,87 +358,91 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 	pal := theme.Current(c)
 	ss := &p.Settings
 
-	modeIdx := 0
-	switch st.ThemeMode {
-	case "light":
-		modeIdx = 1
-	case "dark":
-		modeIdx = 2
-	}
-	settingRowCard(c, "app-mode", "Appearance mode", "Follow macOS System appearance or lock Light or Dark mode.", "light dark system theme mode", q, func() {
-		if ui.Segmented(c.Key("set-theme-mode"), &modeIdx, "System", "Light", "Dark").Changed() {
-			modes := []string{"system", "light", "dark"}
-			st.ThemeMode = modes[modeIdx]
-			st.Preferences.ThemeMode = st.ThemeMode
-			if st.ThemeMode == "dark" {
-				st.DarkMode = true
-			} else if st.ThemeMode == "light" {
-				st.DarkMode = false
-			}
-			persistPrefs(st)
+	capySectionHeading(c, "Theme & typography", nil)
+	dividedSettingsCard(c, "set-app-card", func() {
+		modeIdx := 0
+		switch st.ThemeMode {
+		case "light":
+			modeIdx = 1
+		case "dark":
+			modeIdx = 2
 		}
-	})
-
-	accents := []struct{ name, hex string }{
-		{"Cobalt", "#3563EB"},
-		{"Indigo", "#5E86FF"},
-		{"Emerald", "#10B981"},
-		{"Amber", "#F59E0B"},
-		{"Rose", "#E11D48"},
-		{"Violet", "#8B5CF6"},
-	}
-	settingRowCard(c, "app-accent", "Accent color", "Choose Capy's primary highlight color across buttons, active states, and focus rings.", "accent color swatch theme", q, func() {
-		for _, a := range accents {
-			ac := a
-			col := parseColorOr(ac.hex, pal.Accent)
-			sw := ui.ButtonBase(c.Key("accent-"+ac.name)).
-				Size(24, 24).
-				Radius(12).
-				Background(col).
-				Border(2, pal.Panel).
-				Tooltip(ac.name).
-				Label(ac.name)
-			sw.OnClick(func() {
-				st.AccentColor = col
-				ss.CustomThemeAccent = ac.hex
-				st.Preferences.ActiveThemeID = "accent-" + strings.ToLower(ac.name)
-				persistPrefs(st)
-			})
-		}
-	})
-
-	fontSizes := []string{"11", "12", "13", "14", "15", "16", "18"}
-	curSize := fmt.Sprintf("%.0f", max(st.Preferences.CodeFontSize, 13))
-	settingRowCard(c, "app-code-font", "Code font size", "Monospace size in DIPs for code editors, diffs, and terminal views.", "font monospace code size", q, func() {
-		if ui.Select(c.Key("set-code-font"), &curSize, fontSizes).Width(90).Changed() {
-			if v, err := strconv.ParseFloat(curSize, 32); err == nil {
-				st.Preferences.CodeFontSize = float32(v)
+		settingRowItem(c, "app-mode", "Appearance mode", "Follow macOS System appearance or lock Light or Dark mode.", "light dark system theme mode", q, func() {
+			if ui.Segmented(c.Key("set-theme-mode"), &modeIdx, "System", "Light", "Dark").Changed() {
+				modes := []string{"system", "light", "dark"}
+				st.ThemeMode = modes[modeIdx]
+				st.Preferences.ThemeMode = st.ThemeMode
+				if st.ThemeMode == "dark" {
+					st.DarkMode = true
+				} else if st.ThemeMode == "light" {
+					st.DarkMode = false
+				}
 				persistPrefs(st)
 			}
-		}
-	})
+		})
 
-	diffIdx := 0
-	if st.Preferences.DiffLayout == "unified" {
-		diffIdx = 1
-	}
-	settingRowCard(c, "app-diff-layout", "Default diff view", "Display PR and turn diffs side-by-side (Split) or inline (Unified).", "diff split unified layout", q, func() {
-		if ui.Segmented(c.Key("set-diff-layout"), &diffIdx, "Split", "Unified").Changed() {
-			if diffIdx == 1 {
-				st.Preferences.DiffLayout = "unified"
-			} else {
-				st.Preferences.DiffLayout = "split"
-			}
-			persistPrefs(st)
+		accents := []struct{ name, hex string }{
+			{"Cobalt", "#3B5DE8"},
+			{"Indigo", "#456AF6"},
+			{"Emerald", "#10B981"},
+			{"Amber", "#F59E0B"},
+			{"Rose", "#E11D48"},
+			{"Violet", "#8B5CF6"},
 		}
+		settingRowItem(c, "app-accent", "Accent color", "Choose Capy's primary highlight color across buttons, active states, and focus rings.", "accent color swatch theme", q, func() {
+			for _, a := range accents {
+				ac := a
+				col := parseColorOr(ac.hex, pal.Accent)
+				sw := ui.ButtonBase(c.Key("accent-"+ac.name)).
+					Size(24, 24).
+					Radius(12).
+					Background(col).
+					Border(2, pal.Panel).
+					Tooltip(ac.name).
+					Label(ac.name)
+				sw.OnClick(func() {
+					st.AccentColor = col
+					ss.CustomThemeAccent = ac.hex
+					st.Preferences.ActiveThemeID = "accent-" + strings.ToLower(ac.name)
+					persistPrefs(st)
+				})
+			}
+		})
+
+		fontSizes := []string{"11", "12", "13", "14", "15", "16", "18"}
+		curSize := fmt.Sprintf("%.0f", max(st.Preferences.CodeFontSize, 13))
+		settingRowItem(c, "app-code-font", "Code font size", "Monospace size in DIPs for code editors, diffs, and terminal views.", "font monospace code size", q, func() {
+			if ui.Select(c.Key("set-code-font"), &curSize, fontSizes).Width(90).Height(28).Changed() {
+				if v, err := strconv.ParseFloat(curSize, 32); err == nil {
+					st.Preferences.CodeFontSize = float32(v)
+					persistPrefs(st)
+				}
+			}
+		})
+
+		diffIdx := 0
+		if st.Preferences.DiffLayout == "unified" {
+			diffIdx = 1
+		}
+		settingRowItem(c, "app-diff-layout", "Default diff view", "Display PR and turn diffs side-by-side (Split) or inline (Unified).", "diff split unified layout", q, func() {
+			if ui.Segmented(c.Key("set-diff-layout"), &diffIdx, "Split", "Unified").Changed() {
+				if diffIdx == 1 {
+					st.Preferences.DiffLayout = "unified"
+				} else {
+					st.Preferences.DiffLayout = "split"
+				}
+				persistPrefs(st)
+			}
+		})
 	})
 
 	// Custom Theme Editor card
+	capySectionHeading(c, "Custom theme", nil)
 	cardBox(c, "app-custom-theme").Children(func() {
-		ui.Text(c, "Custom Theme Editor").FontSize(13).Bold().TextColor(pal.Text)
+		ui.Text(c, "Custom Theme Editor").FontSize(13.5).FontWeight(500).TextColor(pal.Text)
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key("ct-name"), &ss.CustomThemeName).Grow(1).Placeholder("Theme name")
-			ui.TextInput(c.Key("ct-accent"), &ss.CustomThemeAccent).Width(110).Placeholder("#3563EB")
+			ui.TextInput(c.Key("ct-name"), &ss.CustomThemeName).Grow(1).Height(28).Placeholder("Theme name")
+			ui.TextInput(c.Key("ct-accent"), &ss.CustomThemeAccent).Width(110).Height(28).Placeholder("#3B5DE8")
 			ui.Segmented(c.Key("ct-mode"), &ss.CustomThemeMode, "Light", "Dark").Label("Custom theme appearance")
 			primaryActionButton(c, "ct-apply", "checkmark", "Apply & Save", func() {
 				appMode := "light"
@@ -431,7 +453,7 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 					ID:         "custom-" + strings.ToLower(strings.ReplaceAll(nonEmpty(ss.CustomThemeName, "theme"), " ", "-")),
 					Name:       nonEmpty(ss.CustomThemeName, "Custom Theme"),
 					Appearance: appMode,
-					AccentHex:  nonEmpty(ss.CustomThemeAccent, "#3563EB"),
+					AccentHex:  nonEmpty(ss.CustomThemeAccent, "#3B5DE8"),
 				}
 				applyThemePreset(st, preset)
 				runRPC(st, func(ctx context.Context) error {
@@ -450,14 +472,17 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 // --- 3. Profile ---
 
 func (p *Pages) renderSettingsProfile(c *ui.Context, st *state.AppState, q string) {
-	settingRowCard(c, "prof-name", "Display / Git Name", "Local author name used for issue comments and git commits.", "profile name author", q, func() {
-		ui.TextInput(c.Key("set-prof-name"), &st.Preferences.UserName).Width(240).Placeholder("Local Developer")
-	})
-	settingRowCard(c, "prof-email", "Git Email", "Local email address used in git commits.", "profile email author", q, func() {
-		ui.TextInput(c.Key("set-prof-email"), &st.Preferences.UserEmail).Width(240).Placeholder("dev@localhost")
-		primaryActionButton(c, "set-prof-save", "checkmark", "Save", func() {
-			persistPrefs(st)
-			st.PushToast(state.ToastSuccess, "Profile saved", st.Preferences.UserName)
+	capySectionHeading(c, "Local author identity", nil)
+	dividedSettingsCard(c, "set-prof-card", func() {
+		settingRowItem(c, "prof-name", "Display / Git Name", "Local author name used for issue comments and git commits.", "profile name author", q, func() {
+			ui.TextInput(c.Key("set-prof-name"), &st.Preferences.UserName).Width(240).Height(28).Placeholder("Local Developer")
+		})
+		settingRowItem(c, "prof-email", "Git Email", "Local email address used in git commits.", "profile email author", q, func() {
+			ui.TextInput(c.Key("set-prof-email"), &st.Preferences.UserEmail).Width(240).Height(28).Placeholder("dev@localhost")
+			primaryActionButton(c, "set-prof-save", "checkmark", "Save", func() {
+				persistPrefs(st)
+				st.PushToast(state.ToastSuccess, "Profile saved", st.Preferences.UserName)
+			})
 		})
 	})
 }
@@ -466,45 +491,49 @@ func (p *Pages) renderSettingsProfile(c *ui.Context, st *state.AppState, q strin
 
 func (p *Pages) renderSettingsNotifications(c *ui.Context, st *state.AppState, q string) {
 	pal := theme.Current(c)
+	tk := capyStyle(pal)
 	ss := &p.Settings
 	if ss.PermStatuses == nil {
 		ss.PermStatuses = make(map[permissionflow.Permission]permissionflow.Status)
 	}
 
-	settingRowCard(c, "notif-sys", "System notifications", "Send native macOS notifications when agent turns finish or need approval.", "notifications alerts macos", q, func() {
-		if ui.Switch(c.Key("set-sys-notif"), &st.Preferences.SystemNotifications).Changed() {
-			persistPrefs(st)
-		}
-	})
+	capySectionHeading(c, "Alerts & sound", nil)
+	dividedSettingsCard(c, "set-notif-card", func() {
+		settingRowItem(c, "notif-sys", "System notifications", "Send native macOS notifications when agent turns finish or need approval.", "notifications alerts macos", q, func() {
+			if ui.Switch(c.Key("set-sys-notif"), &st.Preferences.SystemNotifications).Changed() {
+				persistPrefs(st)
+			}
+		})
 
-	soundOptions := []string{"none"}
-	if st.Sound != nil {
-		soundOptions = append(soundOptions, st.Sound.Names()...)
-	} else {
-		soundOptions = append(soundOptions, "bloom", "chime", "droplet", "knock", "trio")
-	}
-	curSound := st.Preferences.CompletionSound
-	if curSound == "" {
-		curSound = "none"
-	}
-	settingRowCard(c, "notif-sound", "Completion sound", "Play a procedural audio chime when a run settles.", "sound audio chime bloom test", q, func() {
-		if ui.Select(c.Key("set-comp-sound"), &curSound, soundOptions).Width(130).Changed() {
-			if curSound == "none" {
-				st.Preferences.CompletionSound = ""
-			} else {
-				st.Preferences.CompletionSound = curSound
-			}
-			persistPrefs(st)
+		soundOptions := []string{"none"}
+		if st.Sound != nil {
+			soundOptions = append(soundOptions, st.Sound.Names()...)
+		} else {
+			soundOptions = append(soundOptions, "bloom", "chime", "droplet", "knock", "trio")
 		}
-		subtleActionButton(c, "set-test-sound", "bolt", "Test Sound", false, func() {
-			name := st.Preferences.CompletionSound
-			if name == "" {
-				name = "chime"
+		curSound := st.Preferences.CompletionSound
+		if curSound == "" {
+			curSound = "none"
+		}
+		settingRowItem(c, "notif-sound", "Completion sound", "Play a procedural audio chime when a run settles.", "sound audio chime bloom test", q, func() {
+			if ui.Select(c.Key("set-comp-sound"), &curSound, soundOptions).Width(130).Height(28).Changed() {
+				if curSound == "none" {
+					st.Preferences.CompletionSound = ""
+				} else {
+					st.Preferences.CompletionSound = curSound
+				}
+				persistPrefs(st)
 			}
-			if st.Sound != nil {
-				st.Sound.Play(name)
-			}
-			st.PushToast(state.ToastInfo, "Playing sound", "Cue: "+name)
+			subtleActionButton(c, "set-test-sound", "bolt", "Test Sound", false, func() {
+				name := st.Preferences.CompletionSound
+				if name == "" {
+					name = "chime"
+				}
+				if st.Sound != nil {
+					st.Sound.Play(name)
+				}
+				st.PushToast(state.ToastInfo, "Playing sound", "Cue: "+name)
+			})
 		})
 	})
 
@@ -528,34 +557,26 @@ func (p *Pages) renderSettingsNotifications(c *ui.Context, st *state.AppState, q
 		ss.PermChecked = true
 	}
 
-	cardBox(c, "notif-permflow-card").Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			ui.Column(c).Gap(2).Children(func() {
-				ui.Text(c, "macOS System Permissions").FontSize(13).Bold().TextColor(pal.Text)
-				ui.Text(c, "Checked via MyGo permissionflow without blocking prompts.").FontSize(11.5).TextColor(pal.TextMuted)
-			})
-			subtleActionButton(c, "perm-refresh", "arrow.clockwise", "Check Permissions", false, func() {
-				checkAll()
-				st.PushToast(state.ToastInfo, "Permissions checked", "Updated macOS TCC permission status")
-			})
+	capySectionHeading(c, "macOS System Permissions", func() {
+		subtleActionButton(c, "perm-refresh", "arrow.clockwise", "Check Permissions", false, func() {
+			checkAll()
+			st.PushToast(state.ToastInfo, "Permissions checked", "Updated macOS TCC permission status")
 		})
-
+	})
+	dividedSettingsCard(c, "notif-permflow-card", func() {
 		for _, perm := range perms {
 			pr := perm
 			status := ss.PermStatuses[pr]
 			fg, bg := permissionColors(pal, status)
 			ui.Row(c.Key("perm-row-"+string(pr))).
 				FillWidth().
-				Padding(8, 10).
-				Radius(7).
-				Background(pal.Panel).
-				Border(1, pal.BorderSubtle).
+				Padding(12, 16).
 				AlignItems(ui.Center).
 				Justify(ui.SpaceBetween).
 				Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 						theme.Icon(c, "shield", 13, fg)
-						ui.Text(c, pr.Title()).FontSize(12.5).TextColor(pal.Text)
+						ui.Text(c, pr.Title()).FontSize(13).FontWeight(500).TextColor(pal.Text)
 					})
 					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 						label := status.String()
@@ -573,6 +594,7 @@ func (p *Pages) renderSettingsNotifications(c *ui.Context, st *state.AppState, q
 					})
 				})
 		}
+		_ = tk
 	})
 }
 
@@ -1615,19 +1637,22 @@ func (p *Pages) renderSettingsMCP(c *ui.Context, st *state.AppState, q string) {
 // --- 9. Local Machine ---
 
 func (p *Pages) renderSettingsLocalMachine(c *ui.Context, st *state.AppState, q string) {
-	settingRowCard(c, "dev-awake", "Keep awake while running", "Prevent macOS idle sleep while local agent runs are active.", "keep awake sleep caffeinate", q, func() {
-		if ui.Switch(c.Key("set-dev-awake"), &st.Preferences.KeepAwake).Changed() {
-			persistPrefs(st)
-		}
-	})
-	settingRowCard(c, "dev-clone", "Clone folder", "Default folder for cloned repositories.", "clone folder directory", q, func() {
-		ui.TextInput(c.Key("set-clone-dir"), &st.Preferences.CloneFolder).Width(240).Placeholder("~/Projects")
-	})
-	settingRowCard(c, "dev-wt", "Worktree folder", "Local storage path for thread git worktrees.", "worktree folder directory", q, func() {
-		ui.TextInput(c.Key("set-dev-wt"), &st.Preferences.WorktreeFolder).Width(240).Placeholder("~/.capy-local/worktrees")
-		primaryActionButton(c, "set-dev-save", "checkmark", "Save", func() {
-			persistPrefs(st)
-			st.PushToast(state.ToastSuccess, "Saved", "Local machine settings updated")
+	capySectionHeading(c, "Host machine", nil)
+	dividedSettingsCard(c, "set-dev-card", func() {
+		settingRowItem(c, "dev-awake", "Keep awake while running", "Prevent macOS idle sleep while local agent runs are active.", "keep awake sleep caffeinate", q, func() {
+			if ui.Switch(c.Key("set-dev-awake"), &st.Preferences.KeepAwake).Changed() {
+				persistPrefs(st)
+			}
+		})
+		settingRowItem(c, "dev-clone", "Clone folder", "Default folder for cloned repositories.", "clone folder directory", q, func() {
+			ui.TextInput(c.Key("set-clone-dir"), &st.Preferences.CloneFolder).Width(240).Height(28).Placeholder("~/Projects")
+		})
+		settingRowItem(c, "dev-wt", "Worktree folder", "Local storage path for thread git worktrees.", "worktree folder directory", q, func() {
+			ui.TextInput(c.Key("set-dev-wt"), &st.Preferences.WorktreeFolder).Width(220).Height(28).Placeholder("~/.capy-local/worktrees")
+			primaryActionButton(c, "set-dev-save", "checkmark", "Save", func() {
+				persistPrefs(st)
+				st.PushToast(state.ToastSuccess, "Saved", "Local machine settings updated")
+			})
 		})
 	})
 }
@@ -1857,16 +1882,19 @@ func (p *Pages) renderSettingsThreads(c *ui.Context, st *state.AppState, q strin
 			ss.ArchiveIdleDays = strconv.FormatInt(days, 10)
 		}
 	}
-	settingRowCard(c, "th-title-prompt", "Title generation instructions", "Custom prompt guidance used when auto-naming local threads.", "title generation prompt", q, func() {
-		ui.TextInput(c.Key("set-title-prompt"), &st.Preferences.TitlePrompt).Width(280).Placeholder("Concise 3-5 word imperative title")
-	})
-	settingRowCard(c, "th-idle-arch", "Archive idle threads (days)", "Automatically archive settled threads older than this many days.", "archive idle policy threads", q, func() {
-		ui.TextInput(c.Key("set-idle-days"), &ss.ArchiveIdleDays).Width(90).Placeholder("30")
-	})
-	settingRowCard(c, "th-subagents", "Switch to existing thread tab", "Focus an already-open tab instead of duplicating when clicking a thread.", "subagent tab switch thread", q, func() {
-		if ui.Switch(c.Key("set-switch-tab"), &st.Preferences.SwitchExistingTab).Changed() {
-			persistPrefs(st)
-		}
+	capySectionHeading(c, "Thread behavior", nil)
+	dividedSettingsCard(c, "set-threads-card", func() {
+		settingRowItem(c, "th-title-prompt", "Title generation instructions", "Custom prompt guidance used when auto-naming local threads.", "title generation prompt", q, func() {
+			ui.TextInput(c.Key("set-title-prompt"), &st.Preferences.TitlePrompt).Width(260).Height(28).Placeholder("Concise 3-5 word imperative title")
+		})
+		settingRowItem(c, "th-idle-arch", "Archive idle threads (days)", "Automatically archive settled threads older than this many days.", "archive idle policy threads", q, func() {
+			ui.TextInput(c.Key("set-idle-days"), &ss.ArchiveIdleDays).Width(90).Height(28).Placeholder("30")
+		})
+		settingRowItem(c, "th-subagents", "Switch to existing thread tab", "Focus an already-open tab instead of duplicating when clicking a thread.", "subagent tab switch thread", q, func() {
+			if ui.Switch(c.Key("set-switch-tab"), &st.Preferences.SwitchExistingTab).Changed() {
+				persistPrefs(st)
+			}
+		})
 	})
 	ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
 		primaryActionButton(c, "set-th-save", "checkmark", "Save Thread Settings", func() {
@@ -1883,19 +1911,22 @@ func (p *Pages) renderSettingsThreads(c *ui.Context, st *state.AppState, q strin
 }
 
 func (p *Pages) renderSettingsGit(c *ui.Context, st *state.AppState, q string) {
-	settingRowCard(c, "git-author", "Commit author name", "Default git author name for commits made from Capy.", "git author commit name", q, func() {
-		ui.TextInput(c.Key("set-git-name"), &st.Preferences.UserName).Width(220).Placeholder("Your Name")
-	})
-	settingRowCard(c, "git-email", "Commit author email", "Default git author email for commits.", "git email commit", q, func() {
-		ui.TextInput(c.Key("set-git-email"), &st.Preferences.UserEmail).Width(220).Placeholder("you@example.com")
-	})
-	settingRowCard(c, "git-branch-pref", "Branch prefix", "Prefix prepended to Capy-created worktree branches (e.g. capy/ or feat/).", "git branch prefix", q, func() {
-		ui.TextInput(c.Key("set-git-branch-pref"), &st.Preferences.BranchPref).Width(160).Placeholder("capy/")
-	})
-	settingRowCard(c, "git-sign", "Sign commits (GPG / SSH)", "Pass -S when committing from Capy.", "git sign gpg ssh", q, func() {
-		if ui.Switch(c.Key("set-git-sign"), &st.Preferences.GitSign).Changed() {
-			persistPrefs(st)
-		}
+	capySectionHeading(c, "Commit & branch defaults", nil)
+	dividedSettingsCard(c, "set-git-card", func() {
+		settingRowItem(c, "git-author", "Commit author name", "Default git author name for commits made from Capy.", "git author commit name", q, func() {
+			ui.TextInput(c.Key("set-git-name"), &st.Preferences.UserName).Width(220).Height(28).Placeholder("Your Name")
+		})
+		settingRowItem(c, "git-email", "Commit author email", "Default git author email for commits.", "git email commit", q, func() {
+			ui.TextInput(c.Key("set-git-email"), &st.Preferences.UserEmail).Width(220).Height(28).Placeholder("you@example.com")
+		})
+		settingRowItem(c, "git-branch-pref", "Branch prefix", "Prefix prepended to Capy-created worktree branches (e.g. capy/ or feat/).", "git branch prefix", q, func() {
+			ui.TextInput(c.Key("set-git-branch-pref"), &st.Preferences.BranchPref).Width(160).Height(28).Placeholder("capy/")
+		})
+		settingRowItem(c, "git-sign", "Sign commits (GPG / SSH)", "Pass -S when committing from Capy.", "git sign gpg ssh", q, func() {
+			if ui.Switch(c.Key("set-git-sign"), &st.Preferences.GitSign).Changed() {
+				persistPrefs(st)
+			}
+		})
 	})
 	ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
 		primaryActionButton(c, "set-git-save", "checkmark", "Save Git Settings", func() {

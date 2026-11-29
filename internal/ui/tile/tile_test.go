@@ -107,3 +107,45 @@ func TestTileSurfaceDefaultPlaceholder(t *testing.T) {
 	}
 	assertValidRGBA(t, tt.Image())
 }
+
+func TestTileDividerDragAndDoubleClickReset(t *testing.T) {
+	st := state.NewAppState(nil)
+	tid := "thread-divider"
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, false, ui.Color{})
+		tile.Surface(c, st, tid, nil)
+	}
+	tt := ui.NewTester(view, 1000, 600)
+	// Second frame ensures containerHandle bounds are committed for the 8px divider grip.
+	tt.Frame()
+
+	grip, ok := tt.Find("Resize tile panes")
+	if !ok {
+		t.Fatal("expected Resize tile panes divider grip to be present")
+	}
+	layout := st.LayoutForThread(tid)
+	startPct := layout.Root.RatioPct
+
+	cx, cy := grip.X+grip.W/2, grip.Y+grip.H/2
+	tt.Press(cx, cy)
+	tt.Move(cx+80, cy)
+	tt.Release(cx+80, cy)
+
+	if layout.Root.RatioPct <= startPct+3 {
+		t.Fatalf("expected dragging TileDivider right to increase RatioPct from %.1f, got %.1f", startPct, layout.Root.RatioPct)
+	}
+
+	// Double-click grip resets split to 50/50.
+	grip, ok = tt.Find("Resize tile panes")
+	if !ok {
+		t.Fatal("expected Resize tile panes divider grip after drag")
+	}
+	rx, ry := grip.X+grip.W/2, grip.Y+grip.H/2
+	tt.Press(rx, ry)
+	tt.Release(rx, ry)
+	tt.Press(rx, ry)
+	tt.Release(rx, ry)
+	if layout.Root.RatioPct != 50 {
+		t.Fatalf("expected double-clicking TileDivider to reset RatioPct to 50, got %.1f", layout.Root.RatioPct)
+	}
+}

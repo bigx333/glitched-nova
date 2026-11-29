@@ -24,8 +24,8 @@ type themePreset struct {
 }
 
 var builtInThemeGallery = []themePreset{
-	{ID: "capy-light", Name: "Capy Daylight", Appearance: "light", AccentHex: "#3563EB", SurfaceHex: "#F7F8FA", BgHex: "#FFFFFF", Tagline: "Crisp cobalt accent on bright macOS surfaces"},
-	{ID: "capy-dark", Name: "Capy Midnight", Appearance: "dark", AccentHex: "#5E86FF", SurfaceHex: "#1F222A", BgHex: "#181A20", Tagline: "Refined periwinkle-indigo dark workspace"},
+	{ID: "capy-light", Name: "Capy Daylight", Appearance: "light", AccentHex: "#3B5DE8", SurfaceHex: "#FAFAFB", BgHex: "#F2F2F4", Tagline: "Capy's neutral light ladder with crisp cobalt accent"},
+	{ID: "capy-dark", Name: "Capy Midnight", Appearance: "dark", AccentHex: "#456AF6", SurfaceHex: "#121213", BgHex: "#09090A", Tagline: "Capy's neutral graphite dark workspace"},
 	{ID: "emerald-pine", Name: "Forest Pine", Appearance: "dark", AccentHex: "#10B981", SurfaceHex: "#18221F", BgHex: "#111917", Tagline: "Calm emerald focus for long coding sessions"},
 	{ID: "amber-studio", Name: "Ember Studio", Appearance: "dark", AccentHex: "#F59E0B", SurfaceHex: "#24201A", BgHex: "#1B1814", Tagline: "Warm amber contrast with muted graphite"},
 	{ID: "rose-quartz", Name: "Rose Quartz", Appearance: "light", AccentHex: "#E11D48", SurfaceHex: "#FFF5F7", BgHex: "#FFFFFF", Tagline: "Vibrant crimson highlight on clean ivory"},
@@ -120,11 +120,13 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 		return
 	}
 
+	tk := capyStyle(pal)
 	ui.Row(c.Key("exp-skills-body")).Grow(1).FillWidth().Clip().Children(func() {
 		ui.Scroll(c.Key("exp-skills-list")).
 			TrackScroll(&es.ListScroll).
 			Width(340).
 			FillHeight().
+			Background(tk.Section).
 			Padding(12).
 			Gap(8).
 			Shrink(0).
@@ -132,18 +134,17 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 				for _, s := range filtered {
 					sk := s
 					isSel := es.SelectedSkillID == sk.ID
-					row := ui.ButtonBase(c.Key("exp-sk-"+sk.ID)).
-						FillWidth().
-						Padding(10, 12).
-						Radius(8).
-						Border(1, pal.BorderSubtle).
-						Label(sk.Name)
+					row := applyCardChrome(
+						ui.ButtonBase(c.Key("exp-sk-"+sk.ID)).
+							FillWidth().
+							Padding(10, 12).
+							Label(sk.Name),
+						tk,
+					)
 					if isSel {
-						row.Background(pal.SurfaceActive).Border(1, pal.Accent.Alpha(0.45))
+						row.Border(1, pal.Accent.Alpha(0.55))
 					} else if row.Hovered() {
-						row.Background(pal.SurfaceHover)
-					} else {
-						row.Background(pal.Surface)
+						row.Background(tk.CardHover)
 					}
 					row.OnClick(func() {
 						es.SelectedSkillID = sk.ID
@@ -151,20 +152,20 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 					row.Children(func() {
 						ui.Column(c).FillWidth().Gap(4).Children(func() {
 							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
-								ui.Text(c, sk.Name).FontSize(13).Bold().TextColor(pal.Text).SingleLine().Grow(1)
-								theme.Badge(c, nonEmpty(sk.Scope, "project"), pal.Info, pal.InfoSoft)
+								ui.Text(c, sk.Name).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine().Grow(1)
+								theme.Badge(c, nonEmpty(sk.Scope, "project"), tk.Info, pal.InfoSoft)
 							})
 							if sk.Description != "" {
-								ui.Text(c, sk.Description).FontSize(11.5).TextColor(pal.TextMuted).SingleLine()
+								ui.Text(c, sk.Description).FontSize(11.5).TextColor(tk.Muted1).SingleLine()
 							}
 							ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 								if sk.Enabled {
-									theme.Badge(c, "Enabled", pal.Success, pal.SuccessSoft)
+									theme.Badge(c, "Enabled", tk.Success, pal.SuccessSoft)
 								} else {
-									theme.Badge(c, "Disabled", pal.TextMuted, pal.Panel)
+									theme.Badge(c, "Disabled", tk.Muted1, tk.Secondary)
 								}
 								if sk.AlwaysApply {
-									theme.Badge(c, "Always apply", pal.Accent, pal.AccentSoft)
+									theme.Badge(c, "Always apply", tk.PrimaryInk, pal.AccentSoft)
 								}
 							})
 						})
@@ -172,7 +173,7 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 				}
 			})
 
-		theme.VerticalDivider(c)
+		hairlineV(c, tk)
 
 		// Right frontmatter & content viewer
 		var active *protocol.Skill
@@ -281,8 +282,9 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 
 func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState) {
 	pal := theme.Current(c)
+	tk := capyStyle(pal)
 	ui.Scroll(c.Key("exp-mcp-scroll")).TrackScroll(&es.ListScroll).Grow(1).FillWidth().Padding(16).Gap(16).Children(func() {
-		theme.SectionHeader(c, fmt.Sprintf("CONFIGURED LOCAL MCP SERVERS (%d)", len(st.MCPServers)), func() {
+		sectionGroupBar(c, "exp-mcp-configured-hdr", "Configured local MCP servers", len(st.MCPServers), pal.Accent, func() {
 			subtleActionButton(c, "exp-mcp-settings", "gearshape", "Manage in Settings", false, func() {
 				st.Navigate(state.Route{Kind: state.RouteSettings, Section: "mcp"})
 			})
@@ -290,7 +292,7 @@ func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState
 
 		if len(st.MCPServers) == 0 {
 			cardBox(c, "exp-mcp-empty").Children(func() {
-				ui.Text(c, "No MCP servers configured yet. Add one from the local starter templates below.").FontSize(12.5).TextColor(pal.TextMuted)
+				ui.Text(c, "No MCP servers configured yet. Add one from the local starter templates below.").FontSize(12.5).TextColor(tk.Muted1)
 			})
 		} else {
 			for i := range st.MCPServers {
@@ -299,113 +301,111 @@ func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState
 					continue
 				}
 				sid := srv.ID
-				ui.Row(c.Key("exp-mcp-row-"+sid)).
-					FillWidth().
-					Padding(12, 14).
-					Radius(9).
-					Background(pal.Surface).
-					Border(1, pal.BorderSubtle).
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					Gap(10).
-					Children(func() {
-						ui.Column(c).Grow(1).Gap(3).Children(func() {
-							ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-								ui.Text(c, srv.Name).FontSize(13.5).Bold().TextColor(pal.Text)
-								theme.Badge(c, string(srv.Transport), pal.Info, pal.InfoSoft)
-								stFg, stBg := mcpStatusColors(pal, srv.Status)
-								theme.Badge(c, nonEmpty(srv.Status, "disconnected"), stFg, stBg)
-								theme.Badge(c, fmt.Sprintf("%d tools", len(srv.Tools)), pal.TextMuted, pal.Panel)
-							})
-							cmdLine := srv.URL
-							if srv.Command != "" {
-								cmdLine = srv.Command + " " + strings.Join(srv.Args, " ")
-							}
-							ui.Text(c, cmdLine).FontSize(11.5).Font("monospace").TextColor(pal.TextMuted).SingleLine()
-							if srv.LastError != "" {
-								ui.Text(c, srv.LastError).FontSize(11).TextColor(pal.Danger).SingleLine()
-							}
+				applyCardChrome(
+					ui.Row(c.Key("exp-mcp-row-"+sid)).
+						FillWidth().
+						Padding(12, 14).
+						AlignItems(ui.Center).
+						Justify(ui.SpaceBetween).
+						Gap(10),
+					tk,
+				).Children(func() {
+					ui.Column(c).Grow(1).Gap(3).Children(func() {
+						ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+							ui.Text(c, srv.Name).FontSize(13.5).FontWeight(500).TextColor(pal.Text)
+							theme.Badge(c, string(srv.Transport), tk.Info, pal.InfoSoft)
+							stFg, stBg := mcpStatusColors(pal, srv.Status)
+							theme.Badge(c, nonEmpty(srv.Status, "disconnected"), stFg, stBg)
+							theme.Badge(c, fmt.Sprintf("%d tools", len(srv.Tools)), tk.Muted1, tk.Secondary)
 						})
+						cmdLine := srv.URL
+						if srv.Command != "" {
+							cmdLine = srv.Command + " " + strings.Join(srv.Args, " ")
+						}
+						ui.Text(c, cmdLine).FontSize(11.5).Font("monospace").TextColor(tk.Muted1).SingleLine()
+						if srv.LastError != "" {
+							ui.Text(c, srv.LastError).FontSize(11).TextColor(tk.Destructive).SingleLine()
+						}
+					})
 
-						ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-							subtleActionButton(c, "exp-mcp-probe-"+sid, "bolt", "Probe", false, func() {
-								probeMCPServer(st, sid)
-							})
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+						subtleActionButton(c, "exp-mcp-probe-"+sid, "bolt", "Probe", false, func() {
+							probeMCPServer(st, sid)
 						})
 					})
+				})
 			}
 		}
 
-		theme.SectionHeader(c, "STARTER LOCAL MCP TEMPLATES", nil)
+		capySectionHeading(c, "Starter local MCP templates", nil)
 		ui.Row(c.Key("exp-mcp-templates")).FillWidth().Wrap().Gap(10).Children(func() {
 			for i, tmpl := range starterMCPTemplates {
 				if !matchesQuery(es.Search, tmpl.Name, tmpl.Description, tmpl.Command) {
 					continue
 				}
 				t := tmpl
-				ui.Column(c.Key(fmt.Sprintf("exp-mcpt-%d", i))).
-					Width(260).
-					Padding(14).
-					Radius(10).
-					Background(pal.Surface).
-					Border(1, pal.BorderSubtle).
-					Gap(8).
-					Children(func() {
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-							ui.Text(c, t.Name).FontSize(13.5).Bold().TextColor(pal.Text)
-							theme.Badge(c, string(t.Transport), pal.TextMuted, pal.Panel)
-						})
-						ui.Text(c, t.Description).FontSize(12).TextColor(pal.TextMuted)
-						ui.Text(c, t.Command+" "+strings.Join(t.Args, " ")).FontSize(11).Font("monospace").TextColor(pal.TextFaint).SingleLine()
-						primaryActionButton(c, fmt.Sprintf("exp-mcpt-add-%d", i), "plus", "Add & Probe", func() {
-							req := protocol.MCPServer{
-								Name:      t.Name,
-								Scope:     "global",
-								Transport: t.Transport,
-								Command:   t.Command,
-								Args:      t.Args,
-								URL:       t.URL,
-								Enabled:   true,
+				applyCardChrome(
+					ui.Column(c.Key(fmt.Sprintf("exp-mcpt-%d", i))).
+						Width(260).
+						Padding(14).
+						Gap(8),
+					tk,
+				).Children(func() {
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+						ui.Text(c, t.Name).FontSize(13.5).FontWeight(500).TextColor(pal.Text)
+						theme.Badge(c, string(t.Transport), tk.Muted1, tk.Secondary)
+					})
+					ui.Text(c, t.Description).FontSize(12).TextColor(tk.Muted1)
+					ui.Text(c, t.Command+" "+strings.Join(t.Args, " ")).FontSize(11).Font("monospace").TextColor(tk.Muted2).SingleLine()
+					primaryActionButton(c, fmt.Sprintf("exp-mcpt-add-%d", i), "plus", "Add & Probe", func() {
+						req := protocol.MCPServer{
+							Name:      t.Name,
+							Scope:     "global",
+							Transport: t.Transport,
+							Command:   t.Command,
+							Args:      t.Args,
+							URL:       t.URL,
+							Enabled:   true,
+						}
+						var saved protocol.MCPServer
+						var probed protocol.MCPServer
+						var probeErr error
+						runRPC(st, func(ctx context.Context) error {
+							if err := st.Backend.Call(ctx, protocol.MethodMCPUpsert, req, &saved); err != nil {
+								return err
 							}
-							var saved protocol.MCPServer
-							var probed protocol.MCPServer
-							var probeErr error
-							runRPC(st, func(ctx context.Context) error {
-								if err := st.Backend.Call(ctx, protocol.MethodMCPUpsert, req, &saved); err != nil {
-									return err
+							if saved.ID == "" {
+								return fmt.Errorf("daemon returned empty MCP server ID")
+							}
+							probeErr = st.Backend.Call(ctx, protocol.MethodMCPProbe, protocol.IDParams{ID: saved.ID}, &probed)
+							return nil
+						}, func(err error) {
+							if err != nil {
+								st.PushToast(state.ToastError, "Add MCP server failed", err.Error())
+								return
+							}
+							result := saved
+							if probeErr != nil {
+								result.Status = "error"
+								result.LastError = probeErr.Error()
+							} else if probed.ID != "" || probed.Status != "" || probed.LastError != "" || len(probed.Tools) > 0 {
+								if probed.ID == "" {
+									probed.ID = saved.ID
 								}
-								if saved.ID == "" {
-									return fmt.Errorf("daemon returned empty MCP server ID")
+								if probed.Name == "" {
+									probed.Name = saved.Name
 								}
-								probeErr = st.Backend.Call(ctx, protocol.MethodMCPProbe, protocol.IDParams{ID: saved.ID}, &probed)
-								return nil
-							}, func(err error) {
-								if err != nil {
-									st.PushToast(state.ToastError, "Add MCP server failed", err.Error())
-									return
-								}
-								result := saved
-								if probeErr != nil {
-									result.Status = "error"
-									result.LastError = probeErr.Error()
-								} else if probed.ID != "" || probed.Status != "" || probed.LastError != "" || len(probed.Tools) > 0 {
-									if probed.ID == "" {
-										probed.ID = saved.ID
-									}
-									if probed.Name == "" {
-										probed.Name = saved.Name
-									}
-									result = probed
-								}
-								upsertMCPServerCache(st, result)
-								if result.Status == "error" || result.LastError != "" {
-									st.PushToast(state.ToastError, "MCP probe failed", nonEmpty(result.LastError, result.Name))
-								} else {
-									st.PushToast(state.ToastSuccess, "MCP server ready", fmt.Sprintf("%s (%d tools)", result.Name, len(result.Tools)))
-								}
-							})
+								result = probed
+							}
+							upsertMCPServerCache(st, result)
+							if result.Status == "error" || result.LastError != "" {
+								st.PushToast(state.ToastError, "MCP probe failed", nonEmpty(result.LastError, result.Name))
+							} else {
+								st.PushToast(state.ToastSuccess, "MCP server ready", fmt.Sprintf("%s (%d tools)", result.Name, len(result.Tools)))
+							}
 						})
 					})
+				})
 			}
 		})
 	})
@@ -413,8 +413,9 @@ func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState
 
 func renderExploreThemesTab(c *ui.Context, st *state.AppState, es *explorePageState) {
 	pal := theme.Current(c)
+	tk := capyStyle(pal)
 	ui.Scroll(c.Key("exp-themes-scroll")).TrackScroll(&es.ListScroll).Grow(1).FillWidth().Padding(16).Gap(14).Children(func() {
-		theme.SectionHeader(c, "COLOR THEME GALLERY", nil)
+		capySectionHeading(c, "Color theme gallery", nil)
 		ui.Row(c.Key("exp-themes-grid")).FillWidth().Wrap().Gap(12).Children(func() {
 			for _, tp := range builtInThemeGallery {
 				if !matchesQuery(es.Search, tp.Name, tp.Appearance, tp.Tagline) {
@@ -426,36 +427,36 @@ func renderExploreThemesTab(c *ui.Context, st *state.AppState, es *explorePageSt
 				surfCol := parseColorOr(preset.SurfaceHex, pal.Surface)
 				bgCol := parseColorOr(preset.BgHex, pal.Panel)
 
-				card := ui.Column(c.Key("exp-theme-"+preset.ID)).
-					Width(260).
-					Padding(14).
-					Radius(10).
-					Background(pal.Surface).
-					Border(1, pal.BorderSubtle).
-					Gap(10)
+				card := applyCardChrome(
+					ui.Column(c.Key("exp-theme-"+preset.ID)).
+						Width(260).
+						Padding(14).
+						Gap(10),
+					tk,
+				)
 				if isActive {
 					card.Border(1.5, pal.Accent)
 				}
 				card.Children(func() {
 					// Live miniature swatch preview
-					ui.Row(c).FillWidth().Height(54).Padding(8).Radius(8).Background(bgCol).Border(1, pal.Border).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+					ui.Row(c).FillWidth().Height(54).Padding(8).Radius(capyRadiusCard).Background(bgCol).Border(0.5, tk.Border2).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Box(c).Size(24, 24).Radius(6).Background(accentCol)
-							ui.Box(c).Size(24, 24).Radius(6).Background(surfCol).Border(1, pal.Border)
-							ui.Box(c).Size(24, 24).Radius(6).Background(bgCol).Border(1, pal.Border)
+							ui.Box(c).Size(24, 24).Radius(capyRadiusControl).Background(accentCol)
+							ui.Box(c).Size(24, 24).Radius(capyRadiusControl).Background(surfCol).Border(0.5, tk.Border2)
+							ui.Box(c).Size(24, 24).Radius(capyRadiusControl).Background(bgCol).Border(0.5, tk.Border2)
 						})
 						theme.Badge(c, preset.Appearance, accentCol, accentCol.Alpha(0.16))
 					})
 
 					ui.Column(c).Gap(2).Children(func() {
-						ui.Text(c, preset.Name).FontSize(13.5).Bold().TextColor(pal.Text)
-						ui.Text(c, preset.Tagline).FontSize(11.5).TextColor(pal.TextMuted)
+						ui.Text(c, preset.Name).FontSize(13.5).FontWeight(500).TextColor(pal.Text)
+						ui.Text(c, preset.Tagline).FontSize(11.5).TextColor(tk.Muted1)
 					})
 
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-						ui.Text(c, preset.AccentHex).FontSize(11).Font("monospace").TextColor(pal.TextFaint)
+						ui.Text(c, preset.AccentHex).FontSize(11).Font("monospace").TextColor(tk.Muted2)
 						if isActive {
-							theme.Badge(c, "Active", pal.Success, pal.SuccessSoft)
+							theme.Badge(c, "Active", tk.Success, pal.SuccessSoft)
 						} else {
 							primaryActionButton(c, "exp-theme-apply-"+preset.ID, "checkmark", "Apply", func() {
 								applyThemePreset(st, preset)

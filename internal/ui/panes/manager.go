@@ -421,53 +421,55 @@ func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string
 	}
 }
 
-// paneToolbar renders a consistent 38px sub-toolbar inside a pane.
+// paneToolbar renders a consistent 40px Capy sub-toolbar on bg-panel.
 func paneToolbar(c *ui.Context, key string, children func()) ui.Element {
 	p := theme.Current(c)
 	return ui.Row(c.Key(key)).
 		FillWidth().
-		MinHeight(38).
-		Padding(4, 10).
+		MinHeight(40).
+		Padding(6, 10).
 		AlignItems(ui.Center).
 		Gap(6).
-		Background(p.Surface).
+		Background(p.Panel).
 		Shrink(0).
 		Children(children)
 }
 
-// compactButton renders a small native-looking pill/control button for pane toolbars.
+// compactButton renders a 28px 6px-radius Capy toolbar button with 0.5px hairlines.
 func compactButton(c *ui.Context, key, iconName, label string, active bool) ui.Element {
 	p := theme.Current(c)
+	tk := capyStyle(p)
 	btn := ui.ButtonBase(c.Key(key)).
-		Height(26).
+		Height(28).
 		Padding(0, 8).
 		AlignItems(ui.Center).
 		Gap(5).
-		Radius(theme.ControlRadius).
+		Radius(capyRadiusControl).
 		Shrink(0)
 	if label != "" {
 		btn.Label(label)
 	}
-	fg := p.TextSecondary
+	fg := tk.Muted1
 	switch {
 	case active:
-		btn.Background(p.AccentSoft).Border(1, p.Accent.Alpha(0.35))
-		fg = p.Accent
+		btn.Background(tk.Secondary).Border(0.5, tk.Border2)
+		fg = p.Text
 	case btn.Pressed():
-		btn.Background(p.SurfacePressed)
+		btn.Background(tk.SecondaryHover).Border(0.5, tk.Border2)
 		fg = p.Text
 	case btn.Hovered():
-		btn.Background(p.SurfaceHover)
+		btn.Background(tk.Secondary).Border(0.5, tk.Border1)
 		fg = p.Text
 	default:
-		btn.Background(p.Panel).Border(1, p.BorderSubtle)
+		btn.Background(tk.Card).Border(0.5, tk.Border2)
+		fg = p.Text
 	}
 	btn.Children(func() {
 		if iconName != "" {
-			theme.Icon(c, iconName, 12, fg)
+			theme.Icon(c, iconName, 12.5, fg)
 		}
 		if label != "" {
-			ui.Text(c, label).FontSize(11.5).TextColor(fg).SingleLine()
+			ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
 		}
 	})
 	return btn

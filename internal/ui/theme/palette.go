@@ -10,7 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Exact Capy shell & layout geometry constants (DIPs).
+// Exact Capy 0.10.0 shell & layout geometry constants (DIPs).
 const (
 	TabStripHeight        float32 = 40
 	TrafficLightInset     float32 = 76
@@ -19,9 +19,13 @@ const (
 	SidebarMinWidth       float32 = 224
 	SidebarMaxWidth       float32 = 330
 	SidebarSnapCloseWidth float32 = 112
-	PanelRadius           float32 = 10
-	ControlRadius         float32 = 7
+	PanelRadius           float32 = 12
+	CardRadius            float32 = 8
+	ControlRadius         float32 = 6
+	KbdRadius             float32 = 3
+	InnerRadius           float32 = 2
 	PillRadius            float32 = 999
+	HairlineWidth         float32 = 0.5
 )
 
 // Palette defines Capy's semantic color tokens for both Light and Dark modes.
@@ -37,26 +41,37 @@ type Palette struct {
 	SurfaceHover    ui.Color
 	SurfacePressed  ui.Color
 	SurfaceActive   ui.Color
+	Card            ui.Color
+	CardHover       ui.Color
+	Popover         ui.Color
+	Section         ui.Color
 
-	// Borders and hairlines.
+	// Borders, hairlines, and subtle elevation rings.
 	Border       ui.Color
 	BorderSubtle ui.Color
 	BorderStrong ui.Color
 	Hairline     ui.Color
+	CardHairline ui.Color
+	CardShadow   ui.Color
 
 	// Typography hierarchy.
-	Text          ui.Color
-	TextSecondary ui.Color
-	TextMuted     ui.Color
-	TextFaint     ui.Color
+	Text            ui.Color
+	TextSecondary   ui.Color
+	TextMuted       ui.Color
+	TextFaint       ui.Color
+	TabInactiveText ui.Color
+	TabHoverText    ui.Color
+	IconMuted       ui.Color
 
 	// Accent and focus colors.
 	Accent        ui.Color
 	AccentHover   ui.Color
 	AccentPressed ui.Color
 	AccentSoft    ui.Color
+	AccentInk     ui.Color
 	AccentText    ui.Color
 	FocusRing     ui.Color
+	TextLink      ui.Color
 
 	// Semantic status colors.
 	Success     ui.Color
@@ -67,6 +82,8 @@ type Palette struct {
 	DangerSoft  ui.Color
 	Info        ui.Color
 	InfoSoft    ui.Color
+	Complete    ui.Color
+	Progress    ui.Color
 
 	// Code & diff tokens.
 	CodeBg    ui.Color
@@ -81,13 +98,13 @@ type Palette struct {
 	InverseText ui.Color
 }
 
-// DefaultLightAccent is Capy's crisp cobalt-indigo accent for Light mode.
-var DefaultLightAccent = ui.Hex("#3563EB")
+// DefaultLightAccent is Capy 0.10.0's electric indigo-blue accent for Light mode (--primary).
+var DefaultLightAccent = ui.Hex("#3B5DE8")
 
-// DefaultDarkAccent is Capy's vibrant periwinkle-indigo accent for Dark mode.
-var DefaultDarkAccent = ui.Hex("#5E86FF")
+// DefaultDarkAccent is Capy 0.10.0's electric indigo-blue accent for Dark mode (--primary).
+var DefaultDarkAccent = ui.Hex("#456AF6")
 
-// LightPalette builds Capy's refined macOS Light palette with an optional accent override.
+// LightPalette builds Capy 0.10.0's exact Light sRGB palette with an optional accent override.
 func LightPalette(accent ui.Color) Palette {
 	if accent == (ui.Color{}) {
 		accent = DefaultLightAccent
@@ -95,105 +112,134 @@ func LightPalette(accent ui.Color) Palette {
 	return Palette{
 		Dark: false,
 
-		Chrome:          ui.Hex("#F1F2F5"),
-		Sidebar:         ui.Hex("#F5F6F8"),
-		Panel:           ui.Hex("#FFFFFF"),
-		Surface:         ui.Hex("#F7F8FA"),
+		Chrome:          ui.Hex("#F2F2F4"),
+		Sidebar:         ui.Hex("#F2F2F4"),
+		Panel:           ui.Hex("#FAFAFB"),
+		Surface:         ui.Hex("#FFFFFF"),
 		SurfaceElevated: ui.Hex("#FFFFFF"),
-		SurfaceHover:    ui.Hex("#ECEEF3"),
-		SurfacePressed:  ui.Hex("#E2E5EC"),
-		SurfaceActive:   ui.Hex("#E8ECF6"),
+		SurfaceHover:    ui.RGBA(0, 0, 0, 0.05),
+		SurfacePressed:  ui.RGBA(0, 0, 0, 0.08),
+		SurfaceActive:   ui.RGBA(0, 0, 0, 0.08),
+		Card:            ui.Hex("#FFFFFF"),
+		CardHover:       ui.Hex("#F8F7F9"),
+		Popover:         ui.Hex("#FFFFFF"),
+		Section:         ui.RGBA(0, 0, 0, 0.04),
 
-		Border:       ui.Hex("#E2E4EA"),
-		BorderSubtle: ui.Hex("#ECEEF2"),
-		BorderStrong: ui.Hex("#CFD4DF"),
-		Hairline:     ui.RGBA(17, 24, 39, 0.08),
+		Border:       ui.RGBA(0, 0, 0, 0.11),
+		BorderSubtle: ui.RGBA(0, 0, 0, 0.08),
+		BorderStrong: ui.RGBA(0, 0, 0, 0.15),
+		Hairline:     ui.RGBA(0, 0, 0, 0.08),
+		CardHairline: ui.RGBA(0, 0, 0, 0.11),
+		CardShadow:   ui.RGBA(0, 0, 0, 0.05),
 
-		Text:          ui.Hex("#14161B"),
-		TextSecondary: ui.Hex("#3B404D"),
-		TextMuted:     ui.Hex("#687082"),
-		TextFaint:     ui.Hex("#939BAD"),
+		Text:            ui.Hex("#1E1E20"),
+		TextSecondary:   ui.Hex("#666668"),
+		TextMuted:       ui.Hex("#848486"),
+		TextFaint:       ui.Hex("#9E9EA0"),
+		TabInactiveText: ui.Hex("#5A5A5C"),
+		TabHoverText:    ui.Hex("#424244"),
+		IconMuted:       ui.Hex("#919193"),
 
 		Accent:        accent,
-		AccentHover:   accent.Mix(ui.Hex("#000000"), 0.10),
-		AccentPressed: accent.Mix(ui.Hex("#000000"), 0.20),
-		AccentSoft:    accent.Alpha(0.11),
+		AccentHover:   accent.Mix(ui.Hex("#000000"), 0.08),
+		AccentPressed: accent.Mix(ui.Hex("#000000"), 0.18),
+		AccentSoft:    accent.Alpha(0.08),
+		AccentInk:     accent,
 		AccentText:    ui.Hex("#FFFFFF"),
-		FocusRing:     accent.Alpha(0.65),
+		FocusRing:     accent.Mix(ui.Hex("#000000"), 0.08),
+		TextLink:      accent.Mix(ui.Hex("#000000"), 0.19),
 
-		Success:     ui.Hex("#15803D"),
-		SuccessSoft: ui.RGBA(22, 163, 74, 0.12),
-		Warning:     ui.Hex("#B45309"),
-		WarningSoft: ui.RGBA(217, 119, 6, 0.13),
-		Danger:      ui.Hex("#DC2626"),
-		DangerSoft:  ui.RGBA(220, 38, 38, 0.12),
-		Info:        ui.Hex("#0369A1"),
-		InfoSoft:    ui.RGBA(2, 132, 199, 0.12),
+		Success:     ui.Hex("#00A20A"),
+		SuccessSoft: ui.RGBA(0, 162, 10, 0.12),
+		Warning:     ui.Hex("#A87F09"),
+		WarningSoft: ui.RGBA(236, 205, 64, 0.14),
+		Danger:      ui.Hex("#C7332F"),
+		DangerSoft:  ui.RGBA(199, 51, 47, 0.16),
+		Info:        ui.Hex("#0081F1"),
+		InfoSoft:    ui.RGBA(0, 129, 241, 0.12),
+		Complete:    ui.Hex("#935EDF"),
+		Progress:    ui.Hex("#F0BF00"),
 
-		CodeBg:    ui.Hex("#F4F5F8"),
-		DiffAdd:   ui.Hex("#15803D"),
-		DiffAddBg: ui.RGBA(22, 163, 74, 0.12),
-		DiffDel:   ui.Hex("#DC2626"),
-		DiffDelBg: ui.RGBA(220, 38, 38, 0.11),
+		CodeBg:    ui.Hex("#FAFAFB"),
+		DiffAdd:   ui.Hex("#338A31"),
+		DiffAddBg: ui.Hex("#F3F8F2"),
+		DiffDel:   ui.Hex("#B9463F"),
+		DiffDelBg: ui.Hex("#FCF4F2"),
 
-		Selection:   accent.Alpha(0.18),
-		Inverse:     ui.Hex("#171920"),
-		InverseText: ui.Hex("#F8F9FB"),
+		Selection:   accent.Alpha(0.20),
+		Inverse:     ui.Hex("#1E1E20"),
+		InverseText: ui.Hex("#F2F2F4"),
 	}
 }
 
-// DarkPalette builds Capy's refined macOS Dark palette with an optional accent override.
+// DarkPalette builds Capy 0.10.0's exact Dark sRGB palette with an optional accent override.
 func DarkPalette(accent ui.Color) Palette {
+	accentInk := ui.Hex("#7699FB")
 	if accent == (ui.Color{}) {
 		accent = DefaultDarkAccent
+	} else if accent != DefaultDarkAccent {
+		accentInk = accent.Mix(ui.Hex("#FFFFFF"), 0.28)
 	}
 	return Palette{
 		Dark: true,
 
-		Chrome:          ui.Hex("#101115"),
-		Sidebar:         ui.Hex("#13151A"),
-		Panel:           ui.Hex("#181A20"),
-		Surface:         ui.Hex("#1F222A"),
-		SurfaceElevated: ui.Hex("#252934"),
-		SurfaceHover:    ui.Hex("#282C37"),
-		SurfacePressed:  ui.Hex("#313644"),
-		SurfaceActive:   ui.Hex("#262D42"),
+		Chrome:          ui.Hex("#09090A"),
+		Sidebar:         ui.Hex("#09090A"),
+		Panel:           ui.Hex("#121213"),
+		Surface:         ui.Hex("#1A1A1B"),
+		SurfaceElevated: ui.Hex("#222223"),
+		SurfaceHover:    ui.RGBA(255, 255, 255, 0.08),
+		SurfacePressed:  ui.RGBA(255, 255, 255, 0.11),
+		SurfaceActive:   ui.RGBA(255, 255, 255, 0.12),
+		Card:            ui.Hex("#1A1A1B"),
+		CardHover:       ui.Hex("#1F1F20"),
+		Popover:         ui.Hex("#222223"),
+		Section:         ui.RGBA(255, 255, 255, 0.035),
 
-		Border:       ui.Hex("#2A2E3A"),
-		BorderSubtle: ui.Hex("#21242E"),
-		BorderStrong: ui.Hex("#3B4152"),
+		Border:       ui.RGBA(255, 255, 255, 0.12),
+		BorderSubtle: ui.RGBA(255, 255, 255, 0.08),
+		BorderStrong: ui.RGBA(255, 255, 255, 0.16),
 		Hairline:     ui.RGBA(255, 255, 255, 0.08),
+		CardHairline: ui.RGBA(255, 255, 255, 0.08),
+		CardShadow:   ui.RGBA(0, 0, 0, 0.30),
 
-		Text:          ui.Hex("#EFF1F6"),
-		TextSecondary: ui.Hex("#C3C8D4"),
-		TextMuted:     ui.Hex("#8890A4"),
-		TextFaint:     ui.Hex("#5F667A"),
+		Text:            ui.Hex("#EBEBEC"),
+		TextSecondary:   ui.Hex("#99999A"),
+		TextMuted:       ui.Hex("#737374"),
+		TextFaint:       ui.Hex("#535355"),
+		TabInactiveText: ui.Hex("#949496"),
+		TabHoverText:    ui.Hex("#BCBCBD"),
+		IconMuted:       ui.Hex("#585859"),
 
 		Accent:        accent,
-		AccentHover:   accent.Mix(ui.Hex("#FFFFFF"), 0.12),
-		AccentPressed: accent.Mix(ui.Hex("#000000"), 0.14),
-		AccentSoft:    accent.Alpha(0.18),
+		AccentHover:   accent.Mix(ui.Hex("#000000"), 0.08),
+		AccentPressed: accent.Mix(ui.Hex("#000000"), 0.18),
+		AccentSoft:    accent.Alpha(0.20),
+		AccentInk:     accentInk,
 		AccentText:    ui.Hex("#FFFFFF"),
-		FocusRing:     accent.Alpha(0.75),
+		FocusRing:     accent,
+		TextLink:      accentInk,
 
-		Success:     ui.Hex("#4ADE80"),
-		SuccessSoft: ui.RGBA(74, 222, 128, 0.16),
-		Warning:     ui.Hex("#FBBF24"),
-		WarningSoft: ui.RGBA(251, 191, 36, 0.16),
-		Danger:      ui.Hex("#F87171"),
-		DangerSoft:  ui.RGBA(248, 113, 113, 0.16),
-		Info:        ui.Hex("#38BDF8"),
-		InfoSoft:    ui.RGBA(56, 189, 248, 0.16),
+		Success:     ui.Hex("#00A20A"),
+		SuccessSoft: ui.RGBA(0, 162, 10, 0.18),
+		Warning:     ui.Hex("#F1D357"),
+		WarningSoft: ui.RGBA(236, 205, 64, 0.14),
+		Danger:      ui.Hex("#C7332F"),
+		DangerSoft:  ui.RGBA(199, 51, 47, 0.22),
+		Info:        ui.Hex("#0081F1"),
+		InfoSoft:    ui.RGBA(0, 129, 241, 0.18),
+		Complete:    ui.Hex("#935EDF"),
+		Progress:    ui.Hex("#EACC56"),
 
-		CodeBg:    ui.Hex("#14161C"),
-		DiffAdd:   ui.Hex("#4ADE80"),
-		DiffAddBg: ui.RGBA(74, 222, 128, 0.14),
-		DiffDel:   ui.Hex("#F87171"),
-		DiffDelBg: ui.RGBA(248, 113, 113, 0.14),
+		CodeBg:    ui.Hex("#121213"),
+		DiffAdd:   ui.Hex("#60AE5C"),
+		DiffAddBg: ui.Hex("#212721"),
+		DiffDel:   ui.Hex("#DB6C66"),
+		DiffDelBg: ui.Hex("#2B2222"),
 
-		Selection:   accent.Alpha(0.28),
-		Inverse:     ui.Hex("#F1F3F8"),
-		InverseText: ui.Hex("#14161B"),
+		Selection:   accent.Alpha(0.20),
+		Inverse:     ui.Hex("#EBEBEC"),
+		InverseText: ui.Hex("#09090A"),
 	}
 }
 
@@ -246,11 +292,11 @@ func ApplyTheme(c *ui.Context, dark bool, accent ui.Color) Palette {
 	base.Success = p.Success
 	base.Selection = p.Selection
 	base.Focus = p.FocusRing
-	base.FocusRingWidth = 2
+	base.FocusRingWidth = 1.5
 	base.FocusRingOffset = 1
 	base.Inverse = p.Inverse
 	base.InverseText = p.InverseText
-	base.Scrollbar = p.TextMuted.Alpha(0.35)
+	base.Scrollbar = p.TextMuted.Alpha(0.32)
 	base.ScrollbarWidth = 6
 	base.Radius = ControlRadius
 	base.Spacing = 4

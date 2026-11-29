@@ -278,12 +278,12 @@ func (m *Manager) renderShell(c *ui.Context, st *state.AppState, threadID string
 					m.attachShell(st, sh, threadID, leafID, workspaceRoot, "")
 				})
 		})
-		theme.Divider(c)
+		hairlineH(c, capyStyle(p))
 
 		// Built-in ShellFindBar (MyGo v0.10.0 Search / SearchNext / SearchPrevious / EndSearch / SearchStatus)
 		if sh.findOpen {
 			renderShellFindBar(c, sh, term, key)
-			theme.Divider(c)
+			hairlineH(c, capyStyle(p))
 		}
 
 		// Terminal viewport or headless-safe fallback
@@ -316,13 +316,14 @@ func (m *Manager) renderShell(c *ui.Context, st *state.AppState, threadID string
 
 func renderShellFindBar(c *ui.Context, sh *shellPaneState, term *terminal.Terminal, key string) {
 	p := theme.Current(c)
+	tk := capyStyle(p)
 	ui.Row(c.Key("shell-find-bar-" + key)).
 		FillWidth().
 		Height(36).
 		Padding(4, 10).
 		AlignItems(ui.Center).
 		Gap(6).
-		Background(p.SurfaceElevated).
+		Background(tk.Card).
 		Shrink(0).
 		Children(func() {
 			theme.Icon(c, "magnifyingglass", 12, p.TextMuted)

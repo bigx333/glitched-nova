@@ -288,16 +288,17 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 					}
 				})
 		})
-		theme.Divider(c)
+		hairlineH(c, capyStyle(p))
 
 		// Optional inline New File bar
 		if fs.showNewFile {
+			tk := capyStyle(p)
 			ui.Row(c.Key("files-new-row-" + key)).
 				FillWidth().
 				Padding(6, 10).
 				Gap(6).
 				AlignItems(ui.Center).
-				Background(p.Surface).
+				Background(tk.Section).
 				Children(func() {
 					inp := ui.TextInput(c.Key("files-new-in-"+key), &fs.newFilePath).
 						Bind(&fs.newFileHandle).
@@ -447,15 +448,16 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 
 		// Optional Drive volumes footer strip
 		if len(st.DriveVolumes) > 0 {
-			theme.Divider(c)
+			tk := capyStyle(p)
+			hairlineH(c, tk)
 			ui.Column(c.Key("files-drive-foot-" + key)).
 				FillWidth().
-				Padding(6, 10).
-				Gap(4).
-				Background(p.Surface).
+				Padding(8, 10).
+				Gap(6).
+				Background(tk.Section).
 				Shrink(0).
 				Children(func() {
-					ui.Text(c, "DRIVE VOLUMES").FontSize(10.5).Bold().TextColor(p.TextMuted)
+					ui.Text(c, "Drive volumes").FontSize(12).FontWeight(500).TextColor(tk.Muted2)
 					ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
 						for _, vol := range st.DriveVolumes {
 							v := vol
@@ -491,15 +493,16 @@ func selectedAbsPath(fs *filesPaneState, rootPath string) string {
 }
 
 func renderGitStatusBadge(c *ui.Context, p theme.Palette, status string) {
-	fg := p.TextMuted
-	bg := p.SurfaceHover
+	tk := capyStyle(p)
+	fg := tk.Muted2
+	bg := tk.Secondary
 	switch status {
 	case "M":
-		fg, bg = p.Warning, p.WarningSoft
+		fg, bg = tk.WarningFg, p.WarningSoft
 	case "A", "?":
-		fg, bg = p.Success, p.SuccessSoft
+		fg, bg = tk.DiffAdd, tk.DiffAddWash
 	case "D":
-		fg, bg = p.Danger, p.DangerSoft
+		fg, bg = tk.DiffDel, tk.DiffDelWash
 	}
 	theme.Badge(c, status, fg, bg)
 }
@@ -944,7 +947,7 @@ func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string,
 					m.loadFileContent(st, fs, tab, rootPath)
 				})
 		})
-		theme.Divider(c)
+		hairlineH(c, capyStyle(p))
 
 		if fs.errMsg != "" {
 			ui.Row(c).FillWidth().Padding(6, 12).Background(p.DangerSoft).Children(func() {

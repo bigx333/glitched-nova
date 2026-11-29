@@ -143,9 +143,10 @@ func (m *Manager) renderSetup(c *ui.Context, st *state.AppState, threadID string
 		Background(p.Panel)
 
 	root.Children(func() {
+		tk := capyStyle(p)
 		paneToolbar(c, "setup-bar-"+key, func() {
-			theme.Icon(c, "wrench.and.screwdriver", 13, p.Accent)
-			ui.Text(c, "Project Setup").FontSize(12).Bold().TextColor(p.Text).SingleLine()
+			theme.Icon(c, "wrench.and.screwdriver", 13, tk.Muted1)
+			ui.Text(c, "Project Setup").FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
 
 			status := ss.setup.LastStatus
 			if status == "" {
@@ -164,11 +165,11 @@ func (m *Manager) renderSetup(c *ui.Context, st *state.AppState, threadID string
 				m.runSetupAgain(st, ss, threadID)
 			})
 		})
-		theme.Divider(c)
+		hairlineH(c, tk)
 
 		if ss.errMsg != "" {
 			ui.Row(c).FillWidth().Padding(6, 12).Background(p.DangerSoft).Children(func() {
-				ui.Text(c, ss.errMsg).FontSize(12).TextColor(p.Danger)
+				ui.Text(c, ss.errMsg).FontSize(12).TextColor(tk.Destructive)
 			})
 		}
 
@@ -180,21 +181,17 @@ func (m *Manager) renderSetup(c *ui.Context, st *state.AppState, threadID string
 			Gap(12).
 			Children(func() {
 				// Setup scripts & hooks card
-				ui.Column(c.Key("setup-scripts-" + key)).
-					FillWidth().
-					Radius(theme.PanelRadius).
-					Background(p.Surface).
-					Border(1, p.BorderSubtle).
+				capyCard(c, "setup-scripts-"+key, tk).
 					Padding(4, 0, 10, 0).
 					Children(func() {
-						theme.SectionHeader(c, "SETUP SCRIPTS", func() {
+						capySectionHeader(c, "Setup scripts", tk, func() {
 							if ss.setup.Version > 0 {
-								theme.Badge(c, fmt.Sprintf("v%d", ss.setup.Version), p.TextMuted, p.Panel)
+								theme.Badge(c, fmt.Sprintf("v%d", ss.setup.Version), tk.Muted2, tk.Secondary)
 							}
 						})
 						if len(ss.setup.Hooks) == 0 && ss.setup.InstallScript == "" && ss.setup.RunScript == "" {
 							ui.Row(c).Padding(6, 12).Children(func() {
-								ui.Text(c, "No setup scripts configured for this project.").FontSize(12).TextColor(p.TextMuted)
+								ui.Text(c, "No setup scripts configured for this project.").FontSize(12).TextColor(tk.Muted2)
 							})
 						}
 						for i, hook := range ss.setup.Hooks {
@@ -203,41 +200,37 @@ func (m *Manager) renderSetup(c *ui.Context, st *state.AppState, threadID string
 								Padding(6, 12).
 								Gap(3).
 								Children(func() {
-									ui.Text(c, hook.Name).FontSize(12).Bold().TextColor(p.Text)
-									ui.Row(c).FillWidth().Padding(6, 8).Radius(6).Background(p.CodeBg).Border(1, p.BorderSubtle).Children(func() {
-										ui.Text(c, hook.Command).Font("monospace").FontSize(11.5).TextColor(p.TextSecondary)
+									ui.Text(c, hook.Name).FontSize(12.5).FontWeight(500).TextColor(p.Text)
+									ui.Row(c).FillWidth().Padding(6, 8).Radius(capyRadiusControl).Background(p.Panel).Border(0.5, tk.Border1).Children(func() {
+										ui.Text(c, hook.Command).Font("monospace").FontSize(12).TextColor(tk.Muted1)
 									})
 								})
 						}
 						if ss.setup.InstallScript != "" {
 							ui.Column(c).FillWidth().Padding(6, 12).Gap(3).Children(func() {
-								ui.Text(c, "Install Script").FontSize(12).Bold().TextColor(p.Text)
-								ui.Row(c).FillWidth().Padding(6, 8).Radius(6).Background(p.CodeBg).Border(1, p.BorderSubtle).Children(func() {
-									ui.Text(c, ss.setup.InstallScript).Font("monospace").FontSize(11.5).TextColor(p.TextSecondary)
+								ui.Text(c, "Install script").FontSize(12.5).FontWeight(500).TextColor(p.Text)
+								ui.Row(c).FillWidth().Padding(6, 8).Radius(capyRadiusControl).Background(p.Panel).Border(0.5, tk.Border1).Children(func() {
+									ui.Text(c, ss.setup.InstallScript).Font("monospace").FontSize(12).TextColor(tk.Muted1)
 								})
 							})
 						}
 						if ss.setup.RunScript != "" {
 							ui.Column(c).FillWidth().Padding(6, 12).Gap(3).Children(func() {
-								ui.Text(c, "Dev Run Script").FontSize(12).Bold().TextColor(p.Text)
-								ui.Row(c).FillWidth().Padding(6, 8).Radius(6).Background(p.CodeBg).Border(1, p.BorderSubtle).Children(func() {
-									ui.Text(c, ss.setup.RunScript).Font("monospace").FontSize(11.5).TextColor(p.TextSecondary)
+								ui.Text(c, "Dev run script").FontSize(12.5).FontWeight(500).TextColor(p.Text)
+								ui.Row(c).FillWidth().Padding(6, 8).Radius(capyRadiusControl).Background(p.Panel).Border(0.5, tk.Border1).Children(func() {
+									ui.Text(c, ss.setup.RunScript).Font("monospace").FontSize(12).TextColor(tk.Muted1)
 								})
 							})
 						}
 					})
 
 				// Live execution log output card
-				ui.Column(c.Key("setup-log-" + key)).
-					FillWidth().
-					Radius(theme.PanelRadius).
-					Background(p.Surface).
-					Border(1, p.BorderSubtle).
+				capyCard(c, "setup-log-"+key, tk).
 					Padding(4, 0, 10, 0).
 					Children(func() {
-						theme.SectionHeader(c, "EXECUTION LOG", func() {
+						capySectionHeader(c, "Execution log", tk, func() {
 							if ss.running {
-								theme.Spinner(c, 12, p.Accent)
+								theme.Spinner(c, 12, tk.PrimaryInk)
 							}
 						})
 						logText := ss.setup.LastLog
@@ -248,11 +241,11 @@ func (m *Manager) renderSetup(c *ui.Context, st *state.AppState, threadID string
 							FillWidth().
 							Padding(8, 12).
 							Margin(4, 10, 0, 10).
-							Radius(6).
-							Background(p.CodeBg).
-							Border(1, p.BorderSubtle).
+							Radius(capyRadiusControl).
+							Background(p.Panel).
+							Border(0.5, tk.Border1).
 							Children(func() {
-								ui.Text(c, logText).Font("monospace").FontSize(11.5).TextColor(p.Text)
+								ui.Text(c, logText).Font("monospace").FontSize(12).TextColor(p.Text)
 							})
 					})
 			})
@@ -338,9 +331,10 @@ func (m *Manager) renderNestedThreadPane(c *ui.Context, st *state.AppState, pare
 		Background(p.Panel)
 
 	root.Children(func() {
+		tk := capyStyle(p)
 		paneToolbar(c, "nested-bar-"+key, func() {
-			theme.Icon(c, iconName, 13, p.Accent)
-			ui.Text(c, title).FontSize(12).Bold().TextColor(p.Text).Grow(1).SingleLine()
+			theme.Icon(c, iconName, 13, tk.Muted1)
+			ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(p.Text).Grow(1).SingleLine()
 			if th != nil {
 				fg, bg := threadStatusColors(p, th.Status)
 				theme.Badge(c, string(th.Status), fg, bg)
@@ -352,7 +346,7 @@ func (m *Manager) renderNestedThreadPane(c *ui.Context, st *state.AppState, pare
 					})
 			}
 		})
-		theme.Divider(c)
+		hairlineH(c, tk)
 
 		if targetID == "" {
 			theme.EmptyState(c, iconName, defaultLabel, "No nested thread selected yet.", nil)
@@ -366,7 +360,7 @@ func (m *Manager) renderNestedThreadPane(c *ui.Context, st *state.AppState, pare
 			TrackScroll(scroll).
 			Grow(1).
 			FillWidth().
-			Padding(12).
+			Padding(12, 14).
 			Gap(10).
 			Children(func() {
 				if len(msgs) == 0 && len(items) == 0 {
@@ -374,52 +368,53 @@ func (m *Manager) renderNestedThreadPane(c *ui.Context, st *state.AppState, pare
 					return
 				}
 				for _, msg := range msgs {
-					isUser := msg.Role == protocol.RoleUser
-					bg := p.Surface
-					roleLabel := "Assistant"
-					if isUser {
-						bg = p.AccentSoft
-						roleLabel = "User"
-					}
-					ui.Column(c.Key("nmsg-" + key + "-" + msg.ID)).
-						FillWidth().
-						Padding(8, 10).
-						Gap(4).
-						Radius(theme.ControlRadius).
-						Background(bg).
-						Border(1, p.BorderSubtle).
-						Children(func() {
-							ui.Text(c, roleLabel).FontSize(10.5).Bold().TextColor(p.TextMuted)
-							if isUser {
-								ui.Text(c, msg.Text).FontSize(12.5).TextColor(p.Text)
-							} else {
+					if msg.Role == protocol.RoleUser {
+						ui.Column(c.Key("nmsg-" + key + "-" + msg.ID)).
+							FillWidth().
+							AlignItems(ui.End).
+							Children(func() {
+								ui.Column(c).
+									MaxWidthPercent(80).
+									Padding(8, 12).
+									Radius(capyRadiusCard).
+									Background(tk.Secondary).
+									Children(func() {
+										ui.Text(c, msg.Text).FontSize(13).FontWeight(450).TextColor(p.Text)
+									})
+							})
+					} else {
+						ui.Column(c.Key("nmsg-" + key + "-" + msg.ID)).
+							FillWidth().
+							Padding(4, 0).
+							Children(func() {
 								markdown.View(c.Key("nmsg-md-"+key+"-"+msg.ID), msg.Text, &m.mdOpts).FillWidth()
-							}
-						})
+							})
+					}
 				}
 				if len(items) > 0 {
 					ui.Column(c.Key("nitems-" + key)).
 						FillWidth().
 						Gap(4).
 						Children(func() {
-							ui.Text(c, "TOOL ACTIVITY").FontSize(10.5).Bold().TextColor(p.TextMuted)
+							ui.Text(c, "Tool activity").FontSize(12).FontWeight(500).TextColor(tk.Muted2)
 							for _, it := range items {
 								ui.Row(c.Key("nit-"+key+"-"+it.ID)).
 									FillWidth().
-									Padding(5, 8).
-									Radius(6).
-									Background(p.Surface).
-									Border(1, p.BorderSubtle).
+									MinHeight(28).
+									Padding(4, 8).
+									Radius(capyRadiusControl).
+									Background(tk.Card).
+									Border(0.5, tk.Border1).
 									AlignItems(ui.Center).
 									Gap(6).
 									Children(func() {
-										theme.Icon(c, "bolt", 11, p.Accent)
+										theme.Icon(c, "bolt", 11.5, tk.Muted1)
 										lbl := it.Title
 										if lbl == "" {
 											lbl = it.ToolName
 										}
-										ui.Text(c, lbl).FontSize(11.5).TextColor(p.Text).Grow(1).SingleLine()
-										theme.Badge(c, string(it.Phase), p.TextMuted, p.Panel)
+										ui.Text(c, lbl).FontSize(12).FontWeight(500).TextColor(p.Text).Grow(1).SingleLine()
+										theme.Badge(c, string(it.Phase), tk.Muted2, tk.Secondary)
 									})
 							}
 						})
@@ -427,17 +422,19 @@ func (m *Manager) renderNestedThreadPane(c *ui.Context, st *state.AppState, pare
 			})
 
 		// Compact follow-up composer footer
-		theme.Divider(c)
+		hairlineH(c, tk)
 		ui.Row(c.Key("nested-comp-" + key)).
 			FillWidth().
 			Padding(8, 10).
 			Gap(6).
 			AlignItems(ui.Center).
-			Background(p.Surface).
+			Background(p.Panel).
 			Shrink(0).
 			Children(func() {
 				inp := ui.TextInput(c.Key("nested-in-"+key), &aux.draftMessage).
 					Bind(&aux.draftInput).
+					Height(28).
+					Radius(capyRadiusControl).
 					Placeholder("Message " + title + "...").
 					Grow(1)
 				sendFn := func() {
@@ -488,13 +485,14 @@ func (m *Manager) renderPR(c *ui.Context, st *state.AppState, threadID string, t
 		Background(p.Panel)
 
 	root.Children(func() {
+		tk := capyStyle(p)
 		paneToolbar(c, "pr-bar-"+key, func() {
-			theme.Icon(c, "arrow.triangle.pull", 13, p.Accent)
+			theme.Icon(c, "arrow.triangle.pull", 13, tk.Muted1)
 			hdr := "Pull Request"
 			if pr != nil {
 				hdr = fmt.Sprintf("#%d · %s", pr.Number, pr.Title)
 			}
-			ui.Text(c, hdr).FontSize(12).Bold().TextColor(p.Text).Grow(1).SingleLine()
+			ui.Text(c, hdr).FontSize(13).FontWeight(500).TextColor(p.Text).Grow(1).SingleLine()
 
 			if pr != nil {
 				if pr.URL != "" {
@@ -510,7 +508,7 @@ func (m *Manager) renderPR(c *ui.Context, st *state.AppState, threadID string, t
 					})
 			}
 		})
-		theme.Divider(c)
+		hairlineH(c, tk)
 
 		if pr == nil {
 			theme.EmptyState(c, "arrow.triangle.pull", "No Pull Request linked", "Create or link a pull request for this thread to inspect it inline.", func() {
@@ -533,46 +531,42 @@ func (m *Manager) renderPR(c *ui.Context, st *state.AppState, threadID string, t
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
 					theme.Pill(c, "arrow.triangle.pull", string(pr.State), pullStateColor(p, pr.State), pullStateBg(p, pr.State))
 					if pr.HeadBranch != "" && pr.BaseBranch != "" {
-						theme.Pill(c, "", pr.HeadBranch+" → "+pr.BaseBranch, p.TextSecondary, p.Surface)
+						theme.Pill(c, "", pr.HeadBranch+" → "+pr.BaseBranch, tk.Muted1, tk.Secondary)
 					}
-					theme.Badge(c, fmt.Sprintf("+%d", pr.Additions), p.DiffAdd, p.DiffAddBg)
-					theme.Badge(c, fmt.Sprintf("-%d", pr.Deletions), p.DiffDel, p.DiffDelBg)
+					theme.Badge(c, fmt.Sprintf("+%d", pr.Additions), tk.DiffAdd, tk.DiffAddWash)
+					theme.Badge(c, fmt.Sprintf("-%d", pr.Deletions), tk.DiffDel, tk.DiffDelWash)
 					if pr.Author != "" {
-						theme.Pill(c, "person.crop.circle", pr.Author, p.TextMuted, p.Surface)
+						theme.Pill(c, "person.crop.circle", pr.Author, tk.Muted1, tk.Secondary)
 					}
 				})
 
 				// CI Checks compact rows
 				if len(pr.Checks) > 0 {
-					ui.Column(c).
-						FillWidth().
-						Radius(theme.PanelRadius).
-						Background(p.Surface).
-						Border(1, p.BorderSubtle).
+					capyCard(c, "pr-checks-"+key, tk).
 						Padding(4, 0, 8, 0).
 						Children(func() {
-							theme.SectionHeader(c, "CI CHECKS", func() {
-								theme.Badge(c, fmt.Sprintf("%d", len(pr.Checks)), p.TextMuted, p.Panel)
+							capySectionHeader(c, "CI checks", tk, func() {
+								theme.Badge(c, fmt.Sprintf("%d", len(pr.Checks)), tk.Muted2, tk.Secondary)
 							})
 							for i, chk := range pr.Checks {
-								fg, bg := p.TextMuted, p.Panel
+								fg, bg := tk.Muted2, tk.Secondary
 								switch chk.Conclusion {
 								case "success":
-									fg, bg = p.Success, p.SuccessSoft
+									fg, bg = tk.Success, p.SuccessSoft
 								case "failure":
-									fg, bg = p.Danger, p.DangerSoft
+									fg, bg = tk.Destructive, p.DangerSoft
 								default:
 									if chk.Status == "in_progress" {
-										fg, bg = p.Warning, p.WarningSoft
+										fg, bg = tk.WarningFg, p.WarningSoft
 									}
 								}
 								ui.Row(c.Key(fmt.Sprintf("pr-chk-%s-%d", key, i))).
 									FillWidth().
-									Padding(4, 10).
+									Padding(5, 12).
 									AlignItems(ui.Center).
 									Gap(8).
 									Children(func() {
-										ui.Text(c, chk.Name).FontSize(12).TextColor(p.Text).Grow(1).SingleLine()
+										ui.Text(c, chk.Name).FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
 										val := chk.Conclusion
 										if val == "" {
 											val = chk.Status
@@ -589,12 +583,8 @@ func (m *Manager) renderPR(c *ui.Context, st *state.AppState, threadID string, t
 					body = pr.GuideSummary
 				}
 				if body != "" {
-					ui.Column(c).
-						FillWidth().
-						Padding(10, 12).
-						Radius(theme.PanelRadius).
-						Background(p.Surface).
-						Border(1, p.BorderSubtle).
+					capyCard(c, "pr-body-"+key, tk).
+						Padding(12, 14).
 						Children(func() {
 							markdown.View(c.Key("pr-md-"+key), body, &m.mdOpts).FillWidth()
 						})
@@ -642,13 +632,14 @@ func (m *Manager) renderIssue(c *ui.Context, st *state.AppState, threadID string
 		Background(p.Panel)
 
 	root.Children(func() {
+		tk := capyStyle(p)
 		paneToolbar(c, "issue-bar-"+key, func() {
-			theme.Icon(c, "circle.inset.filled", 13, p.Accent)
+			theme.Icon(c, "circle.inset.filled", 13, tk.Muted1)
 			hdr := "Issue"
 			if issue != nil {
 				hdr = issue.Code + " · " + issue.Title
 			}
-			ui.Text(c, hdr).FontSize(12).Bold().TextColor(p.Text).Grow(1).SingleLine()
+			ui.Text(c, hdr).FontSize(13).FontWeight(500).TextColor(p.Text).Grow(1).SingleLine()
 
 			if issue != nil {
 				issueID := issue.ID
@@ -658,7 +649,7 @@ func (m *Manager) renderIssue(c *ui.Context, st *state.AppState, threadID string
 					})
 			}
 		})
-		theme.Divider(c)
+		hairlineH(c, tk)
 
 		if issue == nil {
 			theme.EmptyState(c, "circle.inset.filled", "No Issue linked", "Link an issue to this thread to view and track it inline.", func() {
@@ -680,25 +671,21 @@ func (m *Manager) renderIssue(c *ui.Context, st *state.AppState, threadID string
 			Gap(12).
 			Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-					theme.Pill(c, "circle.inset.filled", stateName, p.Accent, p.AccentSoft)
-					theme.Pill(c, "", priorityLabel(issue.Priority), p.TextSecondary, p.Surface)
+					theme.Pill(c, "circle.inset.filled", stateName, tk.PrimaryInk, p.AccentSoft)
+					theme.Pill(c, "", priorityLabel(issue.Priority), tk.Muted1, tk.Secondary)
 					if issue.Assignee != "" {
-						theme.Pill(c, "person.crop.circle", issue.Assignee, p.TextMuted, p.Surface)
+						theme.Pill(c, "person.crop.circle", issue.Assignee, tk.Muted1, tk.Secondary)
 					}
 				})
 
 				if issue.Description != "" {
-					ui.Column(c).
-						FillWidth().
-						Padding(10, 12).
-						Radius(theme.PanelRadius).
-						Background(p.Surface).
-						Border(1, p.BorderSubtle).
+					capyCard(c, "issue-desc-"+key, tk).
+						Padding(12, 14).
 						Children(func() {
 							markdown.View(c.Key("issue-md-"+key), issue.Description, &m.mdOpts).FillWidth()
 						})
 				} else {
-					ui.Text(c, "No description provided.").FontSize(12).TextColor(p.TextMuted)
+					ui.Text(c, "No description provided.").FontSize(12).TextColor(tk.Muted2)
 				}
 			})
 	})
@@ -710,6 +697,7 @@ func (m *Manager) renderIssue(c *ui.Context, st *state.AppState, threadID string
 
 func (m *Manager) renderCaptainIssues(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, leafID string, _ bool) ui.Element {
 	p := theme.Current(c)
+	tk := capyStyle(p)
 	key := paneKey(threadID, tab.ID)
 	scroll := m.scrollFor(key)
 
@@ -735,16 +723,16 @@ func (m *Manager) renderCaptainIssues(c *ui.Context, st *state.AppState, threadI
 
 	root.Children(func() {
 		paneToolbar(c, "cap-iss-bar-"+key, func() {
-			theme.Icon(c, "circle.inset.filled", 13, p.Accent)
-			ui.Text(c, "Captain Issues").FontSize(12).Bold().TextColor(p.Text).SingleLine()
-			theme.Badge(c, fmt.Sprintf("%d", len(list)), p.TextSecondary, p.Panel)
+			theme.Icon(c, "circle.inset.filled", 13, tk.Muted1)
+			ui.Text(c, "Captain Issues").FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
+			theme.Badge(c, fmt.Sprintf("%d", len(list)), tk.Muted2, tk.Secondary)
 			ui.Spacer(c)
 			compactButton(c, "cap-iss-full-"+key, "arrow.up.left.and.arrow.down.right", "Open Full Page", true).
 				OnClick(func() {
 					st.Navigate(state.Route{Kind: state.RouteIssues})
 				})
 		})
-		theme.Divider(c)
+		hairlineH(c, tk)
 
 		if len(list) == 0 {
 			theme.EmptyState(c, "circle.inset.filled", "No Captain issues", "Issues assigned to this Captain appear here.", nil)
@@ -762,14 +750,15 @@ func (m *Manager) renderCaptainIssues(c *ui.Context, st *state.AppState, threadI
 					is := item
 					row := ui.Row(c.Key("cap-is-" + key + "-" + is.ID)).
 						FillWidth().
+						MinHeight(40).
 						Padding(7, 10).
 						AlignItems(ui.Center).
 						Gap(8).
-						Radius(theme.ControlRadius).
-						Background(p.Surface).
-						Border(1, p.BorderSubtle)
+						Radius(capyRadiusCard).
+						Background(tk.Card).
+						Border(0.5, tk.CardBorder)
 					if row.Hovered() {
-						row.Background(p.SurfaceHover)
+						row.Background(tk.CardHover)
 					}
 					row.OnClick(func() {
 						st.OpenPaneTab(threadID, leafID, state.PaneTab{
@@ -780,10 +769,10 @@ func (m *Manager) renderCaptainIssues(c *ui.Context, st *state.AppState, threadI
 						})
 					})
 					row.Children(func() {
-						theme.Icon(c, "circle.inset.filled", 12, p.Accent)
-						ui.Text(c, is.Code).Font("monospace").FontSize(11.5).TextColor(p.TextMuted).SingleLine()
-						ui.Text(c, is.Title).FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
-						theme.Badge(c, issueStateName(st, is.StateID), p.TextSecondary, p.Panel)
+						theme.Icon(c, "circle.inset.filled", 12, tk.PrimaryInk)
+						ui.Text(c, is.Code).Font("monospace").FontSize(12).TextColor(tk.Muted2).SingleLine()
+						ui.Text(c, is.Title).FontSize(13).FontWeight(500).TextColor(p.Text).Grow(1).SingleLine()
+						theme.Badge(c, issueStateName(st, is.StateID), tk.Muted1, tk.Secondary)
 					})
 				}
 			})

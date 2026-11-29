@@ -343,7 +343,7 @@ func (m *Manager) renderDiffs(c *ui.Context, st *state.AppState, threadID string
 					m.loadDiffs(st, ds, threadID)
 				})
 		})
-		theme.Divider(c)
+		hairlineH(c, capyStyle(p))
 
 		if ds.errMsg != "" {
 			ui.Row(c).FillWidth().Padding(6, 12).Background(p.DangerSoft).Children(func() {
@@ -475,36 +475,38 @@ func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 		m.loadDiffs(st, ds, threadID)
 	})
 
-	// Aggregate diff stats pill
+	// Aggregate diff stats pill (exact Capy diff colors)
+	tk := capyStyle(p)
 	totalAdd, totalDel := 0, 0
 	for _, f := range ds.files {
 		totalAdd += f.Additions
 		totalDel += f.Deletions
 	}
 	if len(ds.files) > 0 {
-		ui.Row(c).AlignItems(ui.Center).Gap(4).Padding(0, 4).Children(func() {
-			ui.Text(c, fmt.Sprintf("%d files", len(ds.files))).FontSize(11).TextColor(p.TextMuted).SingleLine()
-			ui.Text(c, fmt.Sprintf("+%d", totalAdd)).FontSize(11).Bold().TextColor(p.DiffAdd).SingleLine()
-			ui.Text(c, fmt.Sprintf("-%d", totalDel)).FontSize(11).Bold().TextColor(p.DiffDel).SingleLine()
+		ui.Row(c).AlignItems(ui.Center).Gap(5).Padding(0, 4).Children(func() {
+			ui.Text(c, fmt.Sprintf("%d files", len(ds.files))).FontSize(12).TextColor(tk.Muted2).FontFeatures("tnum").SingleLine()
+			ui.Text(c, fmt.Sprintf("+%d", totalAdd)).Font("monospace").FontSize(12).FontWeight(500).TextColor(tk.DiffAdd).FontFeatures("tnum").SingleLine()
+			ui.Text(c, fmt.Sprintf("-%d", totalDel)).Font("monospace").FontSize(12).FontWeight(500).TextColor(tk.DiffDel).FontFeatures("tnum").SingleLine()
 		})
 	}
 }
 
 func renderDiffFileSidebar(c *ui.Context, ds *diffsPaneState, key string) {
 	p := theme.Current(c)
+	tk := capyStyle(p)
 	ui.Column(c.Key("diff-sidebar-" + key)).
 		Grow(1).
 		Fill().
-		Background(p.Sidebar).
+		Background(p.Panel).
 		Children(func() {
-			theme.SectionHeader(c, "CHANGED FILES", func() {
-				theme.Badge(c, fmt.Sprintf("%d", len(ds.files)), p.TextSecondary, p.Panel)
+			capySectionHeader(c, "Changed files", tk, func() {
+				theme.Badge(c, fmt.Sprintf("%d", len(ds.files)), tk.Muted2, tk.Secondary)
 			})
 			ui.Scroll(c.Key("diff-flist-" + key)).
 				TrackScroll(&ds.fileListScroll).
 				Grow(1).
 				FillWidth().
-				Padding(4).
+				Padding(4, 6).
 				Gap(2).
 				Children(func() {
 					for _, f := range ds.files {
@@ -515,12 +517,12 @@ func renderDiffFileSidebar(c *ui.Context, ds *diffsPaneState, key string) {
 							Padding(5, 8).
 							AlignItems(ui.Center).
 							Gap(6).
-							Radius(theme.ControlRadius)
+							Radius(capyRadiusControl)
 						switch {
 						case selected:
-							row.Background(p.SurfaceActive)
+							row.Background(tk.Secondary)
 						case row.Hovered():
-							row.Background(p.SurfaceHover)
+							row.Background(tk.Secondary)
 						}
 						row.OnClick(func() {
 							ds.selectedPath = file.Path
@@ -528,21 +530,22 @@ func renderDiffFileSidebar(c *ui.Context, ds *diffsPaneState, key string) {
 						row.Children(func() {
 							ui.Column(c).Grow(1).Gap(1).Children(func() {
 								ui.Text(c, filepath.Base(file.Path)).
-									FontSize(12).
+									FontSize(12.5).
+									FontWeight(500).
 									TextColor(p.Text).
 									SingleLine()
 								if dir := filepath.Dir(file.Path); dir != "." && dir != "" {
 									ui.Text(c, dir).
-										FontSize(10.5).
-										TextColor(p.TextFaint).
+										FontSize(11).
+										TextColor(tk.Muted3).
 										SingleLine()
 								}
 							})
 							if file.Additions > 0 {
-								ui.Text(c, fmt.Sprintf("+%d", file.Additions)).FontSize(11).TextColor(p.DiffAdd).SingleLine()
+								ui.Text(c, fmt.Sprintf("+%d", file.Additions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffAdd).FontFeatures("tnum").SingleLine()
 							}
 							if file.Deletions > 0 {
-								ui.Text(c, fmt.Sprintf("-%d", file.Deletions)).FontSize(11).TextColor(p.DiffDel).SingleLine()
+								ui.Text(c, fmt.Sprintf("-%d", file.Deletions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffDel).FontFeatures("tnum").SingleLine()
 							}
 						})
 					}
@@ -615,6 +618,7 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 		ap := theme.Current(ac)
 		k, _ := a.Key.(string)
 		if strings.HasPrefix(k, "posted:") {
+			atk := capyStyle(ap)
 			id := strings.TrimPrefix(k, "posted:")
 			for _, cm := range ds.postedComments {
 				if cm.ID == id {
@@ -623,13 +627,13 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 						Padding(8, 12).
 						Gap(8).
 						AlignItems(ui.Center).
-						Background(ap.AccentSoft).
-						Border(1, ap.Accent.Alpha(0.3)).
-						Radius(6).
+						Background(atk.Card).
+						Border(0.5, atk.Border2).
+						Radius(capyRadiusCard).
 						Children(func() {
-							theme.Icon(ac, "bubble.left.and.bubble.right", 12, ap.Accent)
-							ui.Text(ac, cm.Body).FontSize(12).TextColor(ap.Text).Grow(1)
-							theme.Badge(ac, fmt.Sprintf("L%d", cm.Line+1), ap.Accent, ap.Panel)
+							theme.Icon(ac, "bubble.left.and.bubble.right", 12, atk.PrimaryInk)
+							ui.Text(ac, cm.Body).FontSize(12.5).TextColor(ap.Text).Grow(1)
+							theme.Badge(ac, fmt.Sprintf("L%d", cm.Line+1), atk.Muted2, atk.Secondary)
 						})
 					return
 				}
@@ -637,13 +641,14 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 			return
 		}
 		if strings.HasPrefix(k, "draft:") {
+			atk := capyStyle(ap)
 			ui.Column(ac.Key("ann-draft-"+key)).
 				FillWidth().
 				Padding(8, 10).
 				Gap(6).
-				Background(ap.SurfaceElevated).
-				Border(1, ap.Accent.Alpha(0.45)).
-				Radius(8).
+				Background(atk.Card).
+				Border(0.5, atk.Border2).
+				Radius(capyRadiusCard).
 				Children(func() {
 					ui.Row(ac).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 						theme.Icon(ac, "text.bubble", 12, ap.Accent)
@@ -690,6 +695,7 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 		}
 	}
 
+	tk := capyStyle(p)
 	ui.Column(c.Key("diff-body-" + key + "-" + filePath)).
 		Grow(1).
 		Fill().
@@ -697,18 +703,18 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 			// File header strip inside diff pane
 			ui.Row(c.Key("diff-fhdr-" + key)).
 				FillWidth().
-				Height(32).
+				Height(36).
 				Padding(0, 10).
 				AlignItems(ui.Center).
 				Gap(8).
-				Background(p.Surface).
+				Background(tk.Section).
 				Shrink(0).
 				Children(func() {
-					theme.Icon(c, fileIconName(filePath, false), 12, p.TextMuted)
-					ui.Text(c, filePath).FontSize(12).Bold().TextColor(p.Text).Grow(1).SingleLine()
-					theme.Badge(c, activeFile.Status, p.TextSecondary, p.Panel)
-					ui.Text(c, fmt.Sprintf("+%d", activeFile.Additions)).FontSize(11).Bold().TextColor(p.DiffAdd)
-					ui.Text(c, fmt.Sprintf("-%d", activeFile.Deletions)).FontSize(11).Bold().TextColor(p.DiffDel)
+					theme.Icon(c, fileIconName(filePath, false), 12.5, tk.Muted1)
+					ui.Text(c, filePath).FontSize(12.5).FontWeight(500).TextColor(p.Text).Grow(1).SingleLine()
+					theme.Badge(c, activeFile.Status, tk.Muted1, tk.Secondary)
+					ui.Text(c, fmt.Sprintf("+%d", activeFile.Additions)).Font("monospace").FontSize(12).FontWeight(500).TextColor(tk.DiffAdd).FontFeatures("tnum")
+					ui.Text(c, fmt.Sprintf("-%d", activeFile.Deletions)).Font("monospace").FontSize(12).FontWeight(500).TextColor(tk.DiffDel).FontFeatures("tnum")
 					compactButton(c, "diff-open-file-"+key, "doc.text", "Open", false).OnClick(func() {
 						m.openFileTab(st, threadID, leafID, filePath, 0)
 					})
@@ -718,7 +724,7 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 						ds.commentRange = editor.DiffLineRange{Side: editor.DiffNew, Start: 0, End: 0}
 					})
 				})
-			theme.Divider(c)
+			hairlineH(c, tk)
 
 			if activeFile.Binary {
 				theme.EmptyState(c, "doc", "Binary file changed", filePath, nil)
