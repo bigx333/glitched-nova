@@ -95,8 +95,8 @@ func TestOpenPragmasMigrationsHealthAndVacuum(t *testing.T) {
 		t.Fatalf("HealthCheck: %v", err)
 	}
 	ver, err := s.SchemaVersion(ctx)
-	if err != nil || ver != 2 {
-		t.Fatalf("SchemaVersion = (%d, %v), want (2, nil)", ver, err)
+	if err != nil || ver != 3 {
+		t.Fatalf("SchemaVersion = (%d, %v), want (3, nil)", ver, err)
 	}
 
 	// Verify seeded default issue states (6 states).
@@ -1348,5 +1348,258 @@ func TestRunJournalSanitizesPathTraversal(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(j.Dir()), "escape.jsonl")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("traversal file should not exist")
+	}
+}
+
+func TestHostsRemoteTokensPairingAndSandboxes(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	// --- Hosts CRUD ---
+	localHost, err := s.UpsertHost(ctx, protocol.Host{
+		ID:           "host-local",
+		Name:         "My MacBook",
+		Kind:         protocol.HostKindLocal,
+		Transport:    protocol.HostTransportLocal,
+		Status:       protocol.HostStatusOnline,
+		IsLocal:      true,
+		Enabled:      true,
+		Platform:     "darwin",
+		Arch:         "arm64",
+		Capabilities: []string{"multihost", "sandbox"},
+	})
+	if err != nil {
+		t.Fatalf("UpsertHost local: %v", err)
+	}
+	if !localHost.IsLocal || localHost.Kind != protocol.HostKindLocal || len(localHost.Capabilities) != 2 {
+		t.Fatalf("unexpected localHost: %+v", localHost)
+	}
+
+	sbHost, err := s.UpsertHost(ctx, protocol.Host{
+		ID:          "host-boat-1",
+		Name:        "Boat Dev VM",
+		Kind:        protocol.HostKindSandbox,
+		Transport:   protocol.HostTransportSandbox,
+		Status:      protocol.HostStatusProvisioning,
+		HTTPURL:     "https://bx1-27480.on.boat.dev",
+		WSURL:       "wss://bx1-27480.on.boat.dev/ws",
+		TLSRequired: true,
+		TokenHeader: "X-Capy-Token",
+		ExtraHeaders: map[string]string{
+			"X-Proxy-Auth": "abc",
+		},
+		SSH: &protocol.HostSSHConfig{
+			Target:          "user@ssh.boat.dev",
+			Port:            2222,
+			RemotePort:      27480,
+			KeepRemoteAlive: true,
+		},
+		Sandbox: &protocol.HostSandboxMeta{
+			ProviderID:     protocol.SandboxProviderBoat,
+			SandboxID:      "bx_101",
+			SandboxState:   "running",
+			Size:           "default",
+			AutoStopIdleMs: 1200000,
+		},
+		Enabled:  true,
+		HasToken: true,
+		Platform: "linux",
+		Arch:     "amd64",
+	})
+	if err != nil {
+		t.Fatalf("UpsertHost sandbox: %v", err)
+	}
+	if sbHost.Sandbox == nil || sbHost.Sandbox.SandboxID != "bx_101" || sbHost.SSH == nil || sbHost.SSH.Port != 2222 || sbHost.ExtraHeaders["X-Proxy-Auth"] != "abc" {
+		t.Fatalf("unexpected sbHost: %+v", sbHost)
+	}
+
+	disabledHost, err := s.UpsertHost(ctx, protocol.Host{
+		ID:        "host-disabled",
+		Name:      "Disabled Box",
+		Kind:      protocol.HostKindMachine,
+		Transport: protocol.HostTransportSSH,
+		Enabled:   false,
+	})
+	if err != nil {
+		t.Fatalf("UpsertHost disabled: %v", err)
+	}
+
+	enabledHosts, err := s.ListHosts(ctx, false)
+	if err != nil || len(enabledHosts) != 2 || !enabledHosts[0].IsLocal {
+		t.Fatalf("ListHosts(false) = (%+v, %v), want 2 hosts with local first", enabledHosts, err)
+	}
+	allHosts, err := s.ListHosts(ctx, true)
+	if err != nil || len(allHosts) != 3 {
+		t.Fatalf("ListHosts(true) = (%d, %v), want 3", len(allHosts), err)
+	}
+
+	seen := time.Now().UTC().Truncate(time.Millisecond)
+	if err := s.UpdateHostStatus(ctx, sbHost.ID, protocol.HostStatusOnline, "", 42, &seen); err != nil {
+		t.Fatalf("UpdateHostStatus: %v", err)
+	}
+	gotSB, err := s.GetHost(ctx, sbHost.ID)
+	if err != nil || gotSB.Status != protocol.HostStatusOnline || gotSB.LatencyMs != 42 || gotSB.LastSeenAt == nil {
+		t.Fatalf("GetHost after status update = (%+v, %v)", gotSB, err)
+	}
+	if err := s.DeleteHost(ctx, disabledHost.ID); err != nil {
+		t.Fatalf("DeleteHost: %v", err)
+	}
+	if _, err := s.GetHost(ctx, disabledHost.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after DeleteHost, got %v", err)
+	}
+
+	// --- Remote Tokens CRUD ---
+	tokRec, err := s.CreateRemoteToken(ctx, "Work MacBook", "super-secret-token-123", protocol.ScopeFull)
+	if err != nil {
+		t.Fatalf("CreateRemoteToken: %v", err)
+	}
+	if tokRec.Label != "Work MacBook" || tokRec.Scope != protocol.ScopeFull {
+		t.Fatalf("unexpected RemoteTokenRecord: %+v", tokRec)
+	}
+	validated, ok, err := s.ValidateRemoteToken(ctx, "super-secret-token-123")
+	if err != nil || !ok || validated.ID != tokRec.ID || validated.LastUsedAt == nil {
+		t.Fatalf("ValidateRemoteToken valid = (%+v, %v, %v)", validated, ok, err)
+	}
+	if _, badOK, err := s.ValidateRemoteToken(ctx, "wrong-token"); err != nil || badOK {
+		t.Fatalf("ValidateRemoteToken wrong = (%v, %v), want (false, nil)", badOK, err)
+	}
+	if err := s.RevokeRemoteToken(ctx, tokRec.ID); err != nil {
+		t.Fatalf("RevokeRemoteToken: %v", err)
+	}
+	if _, revokedOK, err := s.ValidateRemoteToken(ctx, "super-secret-token-123"); err != nil || revokedOK {
+		t.Fatalf("ValidateRemoteToken after revoke = (%v, %v), want (false, nil)", revokedOK, err)
+	}
+	activeTokens, err := s.ListRemoteTokens(ctx, false)
+	if err != nil || len(activeTokens) != 0 {
+		t.Fatalf("ListRemoteTokens(false) = (%+v, %v), want 0", activeTokens, err)
+	}
+	allTokens, err := s.ListRemoteTokens(ctx, true)
+	if err != nil || len(allTokens) != 1 || allTokens[0].RevokedAt == nil {
+		t.Fatalf("ListRemoteTokens(true) = (%+v, %v), want 1 revoked", allTokens, err)
+	}
+
+	// --- Pairing Codes CRUD (single-use + expiry) ---
+	pc, err := s.CreatePairingCode(ctx, protocol.HostPairCode{
+		Code:      "capy-ab23-cd45",
+		HostID:    "host-local",
+		Label:     "Linux Box",
+		HTTPURL:   "http://100.64.0.1:27480",
+		ExpiresAt: time.Now().UTC().Add(5 * time.Minute),
+	})
+	if err != nil || pc.Code != "CAPY-AB23-CD45" {
+		t.Fatalf("CreatePairingCode = (%+v, %v)", pc, err)
+	}
+	redeemed, err := s.RedeemPairingCode(ctx, "capy-ab23-cd45")
+	if err != nil || redeemed.RedeemedAt == nil {
+		t.Fatalf("RedeemPairingCode first = (%+v, %v)", redeemed, err)
+	}
+	if _, err := s.RedeemPairingCode(ctx, "CAPY-AB23-CD45"); !errors.Is(err, ErrPairingCodeRedeemed) {
+		t.Fatalf("second RedeemPairingCode err = %v, want ErrPairingCodeRedeemed", err)
+	}
+	if _, err := s.CreatePairingCode(ctx, protocol.HostPairCode{
+		Code:      "CAPY-EXP1-EXP2",
+		ExpiresAt: time.Now().UTC().Add(-1 * time.Minute),
+	}); err != nil {
+		t.Fatalf("CreatePairingCode expired: %v", err)
+	}
+	if _, err := s.RedeemPairingCode(ctx, "CAPY-EXP1-EXP2"); !errors.Is(err, ErrPairingCodeExpired) {
+		t.Fatalf("expired RedeemPairingCode err = %v, want ErrPairingCodeExpired", err)
+	}
+
+	// --- Sandbox Instances CRUD ---
+	sb1, err := s.UpsertSandbox(ctx, protocol.SandboxInstance{
+		ID:         "bx_101",
+		ProviderID: protocol.SandboxProviderBoat,
+		HostID:     sbHost.ID,
+		Name:       "boat-1",
+		State:      "running",
+		Size:       "default",
+		Platform:   "linux",
+		Arch:       "amd64",
+		WorkDir:    "/home/user",
+		Labels:     map[string]string{"capy.managed": "true"},
+	})
+	if err != nil || sb1.Labels["capy.managed"] != "true" {
+		t.Fatalf("UpsertSandbox boat = (%+v, %v)", sb1, err)
+	}
+	if _, err := s.UpsertSandbox(ctx, protocol.SandboxInstance{
+		ID:         "ctr_202",
+		ProviderID: protocol.SandboxProviderDocker,
+		Name:       "docker-1",
+		State:      "stopped",
+	}); err != nil {
+		t.Fatalf("UpsertSandbox docker: %v", err)
+	}
+	boatList, err := s.ListSandboxes(ctx, protocol.SandboxProviderBoat)
+	if err != nil || len(boatList) != 1 || boatList[0].ID != "bx_101" {
+		t.Fatalf("ListSandboxes(boat) = (%+v, %v)", boatList, err)
+	}
+	allSB, err := s.ListSandboxes(ctx, "")
+	if err != nil || len(allSB) != 2 {
+		t.Fatalf("ListSandboxes('') = (%d, %v), want 2", len(allSB), err)
+	}
+	if err := s.DeleteSandbox(ctx, "ctr_202"); err != nil {
+		t.Fatalf("DeleteSandbox: %v", err)
+	}
+	if _, err := s.GetSandbox(ctx, "ctr_202"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after DeleteSandbox, got %v", err)
+	}
+
+	// --- host_id persistence & filtering on Projects, Worktrees, and Threads ---
+	pLocal, err := s.CreateProject(ctx, protocol.ProjectCreateParams{Name: "LocalApp", RootPath: "/tmp/local-app"})
+	if err != nil || pLocal.HostID != "" {
+		t.Fatalf("CreateProject local = (%+v, %v)", pLocal, err)
+	}
+	pRemote, err := s.CreateProject(ctx, protocol.ProjectCreateParams{HostID: sbHost.ID, Name: "RemoteApp", RootPath: "/home/user/remote-app"})
+	if err != nil || pRemote.HostID != sbHost.ID {
+		t.Fatalf("CreateProject remote = (%+v, %v)", pRemote, err)
+	}
+	allProjs, err := s.ListProjects(ctx, false)
+	if err != nil || len(allProjs) != 2 {
+		t.Fatalf("ListProjects all = (%d, %v), want 2", len(allProjs), err)
+	}
+	remoteProjs, err := s.ListProjectsByHost(ctx, protocol.ProjectListParams{HostID: sbHost.ID})
+	if err != nil || len(remoteProjs) != 1 || remoteProjs[0].ID != pRemote.ID {
+		t.Fatalf("ListProjectsByHost(remote) = (%+v, %v)", remoteProjs, err)
+	}
+	localProjs, err := s.ListProjectsByHost(ctx, protocol.ProjectListParams{HostID: "local"})
+	if err != nil || len(localProjs) != 1 || localProjs[0].ID != pLocal.ID {
+		t.Fatalf("ListProjectsByHost(local) = (%+v, %v)", localProjs, err)
+	}
+
+	if _, err := s.UpsertWorktree(ctx, protocol.Worktree{HostID: sbHost.ID, ProjectID: pRemote.ID, Name: "wt-r", Path: "/home/user/wt-r", RepoPath: "/home/user/remote-app", Branch: "feat"}); err != nil {
+		t.Fatalf("UpsertWorktree remote: %v", err)
+	}
+	if _, err := s.UpsertWorktree(ctx, protocol.Worktree{ProjectID: pLocal.ID, Name: "wt-l", Path: "/tmp/wt-l", RepoPath: "/tmp/local-app", Branch: "main"}); err != nil {
+		t.Fatalf("UpsertWorktree local: %v", err)
+	}
+	remoteWTs, err := s.ListWorktrees(ctx, protocol.WorktreeListParams{HostID: sbHost.ID})
+	if err != nil || len(remoteWTs) != 1 || remoteWTs[0].HostID != sbHost.ID {
+		t.Fatalf("ListWorktrees(remote) = (%+v, %v)", remoteWTs, err)
+	}
+
+	tLocal, err := s.CreateThread(ctx, protocol.ThreadCreateParams{ProjectID: pLocal.ID, Title: "Local Thread"})
+	if err != nil || tLocal.HostID != "" {
+		t.Fatalf("CreateThread local = (%+v, %v)", tLocal, err)
+	}
+	tRemote, err := s.CreateThread(ctx, protocol.ThreadCreateParams{HostID: sbHost.ID, ProjectID: pRemote.ID, Title: "Remote Thread"})
+	if err != nil || tRemote.HostID != sbHost.ID {
+		t.Fatalf("CreateThread remote = (%+v, %v)", tRemote, err)
+	}
+	tFork, err := s.ForkThread(ctx, protocol.ThreadForkParams{ThreadID: tRemote.ID, Title: "Remote Fork"})
+	if err != nil || tFork.HostID != sbHost.ID {
+		t.Fatalf("ForkThread remote = (%+v, %v)", tFork, err)
+	}
+	remoteThreads, err := s.ListThreads(ctx, protocol.ThreadListParams{HostID: sbHost.ID})
+	if err != nil || remoteThreads.Total != 2 || len(remoteThreads.Threads) != 2 {
+		t.Fatalf("ListThreads(remote) = (%+v, %v)", remoteThreads, err)
+	}
+	localThreads, err := s.ListThreads(ctx, protocol.ThreadListParams{HostID: "local"})
+	if err != nil || localThreads.Total != 1 || localThreads.Threads[0].ID != tLocal.ID {
+		t.Fatalf("ListThreads(local) = (%+v, %v)", localThreads, err)
+	}
+	allThreads, err := s.ListThreads(ctx, protocol.ThreadListParams{})
+	if err != nil || allThreads.Total != 3 {
+		t.Fatalf("ListThreads(all) = (%d, %v), want 3", allThreads.Total, err)
 	}
 }

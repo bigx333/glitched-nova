@@ -745,3 +745,138 @@ func TestTerminalConnReadWriteResizeAndDetach(t *testing.T) {
 		t.Fatalf("expected exit code 7 (ok=true), got %d (ok=%v)", code, ok)
 	}
 }
+
+func TestClientTokenHeaderAndExtraHeaders(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		wsHeaders      http.Header
+		uploadHeaders  http.Header
+		downloadHeader http.Header
+	)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		wsHeaders = r.Header.Clone()
+		mu.Unlock()
+		if r.Header.Get("X-Capy-Token") != "capy-remote-secret" {
+			http.Error(w, "missing X-Capy-Token", http.StatusUnauthorized)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer edge-proxy-token" {
+			http.Error(w, "missing edge Authorization", http.StatusUnauthorized)
+			return
+		}
+		if r.Header.Get("X-Daytona-Preview-Token") != "preview-123" {
+			http.Error(w, "missing preview header", http.StatusUnauthorized)
+			return
+		}
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		ctx := r.Context()
+		for {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			var req protocol.Request
+			if err := json.Unmarshal(bytes.TrimSpace(data), &req); err != nil {
+				continue
+			}
+			resp, _ := protocol.NewOKResponse(req.ID, protocol.HostListResult{
+				Hosts: []protocol.Host{{ID: "h1", Name: "Sandbox", Kind: protocol.HostKindSandbox}},
+			})
+			raw, _ := json.Marshal(resp)
+			_ = conn.Write(ctx, websocket.MessageText, append(raw, '\n'))
+		}
+	})
+	mux.HandleFunc("/api/attachments", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		uploadHeaders = r.Header.Clone()
+		mu.Unlock()
+		if r.Header.Get("X-Capy-Token") != "capy-remote-secret" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(protocol.Attachment{ID: "att-x", Filename: "a.txt", Size: 2})
+	})
+	mux.HandleFunc("/api/attachments/", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		downloadHeader = r.Header.Clone()
+		mu.Unlock()
+		if r.Header.Get("X-Capy-Token") != "capy-remote-secret" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte("hi"))
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
+	c, err := New(Options{
+		StaticConfig: &protocol.BootstrapConfig{
+			HTTPURL: srv.URL,
+			WSURL:   wsURL,
+			Token:   "capy-remote-secret",
+		},
+		TokenHeader: "X-Capy-Token",
+		ExtraHeaders: map[string]string{
+			"Authorization":           "Bearer edge-proxy-token",
+			"X-Daytona-Preview-Token": "preview-123",
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer c.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if err := c.Connect(ctx); err != nil {
+		t.Fatalf("Connect with X-Capy-Token + ExtraHeaders failed: %v", err)
+	}
+	hosts, err := c.HostList(ctx, protocol.HostListParams{})
+	if err != nil || len(hosts.Hosts) != 1 || hosts.Hosts[0].ID != "h1" {
+		t.Fatalf("HostList = (%+v, %v)", hosts, err)
+	}
+
+	att, err := c.UploadAttachment(ctx, "thr-1", "a.txt", "text/plain", strings.NewReader("hi"))
+	if err != nil || att.ID != "att-x" {
+		t.Fatalf("UploadAttachment = (%+v, %v)", att, err)
+	}
+	rc, _, err := c.DownloadAttachment(ctx, "att-x")
+	if err != nil {
+		t.Fatalf("DownloadAttachment: %v", err)
+	}
+	body, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(body) != "hi" {
+		t.Fatalf("DownloadAttachment body = %q, want hi", string(body))
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for name, h := range map[string]http.Header{
+		"ws":       wsHeaders,
+		"upload":   uploadHeaders,
+		"download": downloadHeader,
+	} {
+		if h.Get("X-Capy-Token") != "capy-remote-secret" {
+			t.Fatalf("%s missing X-Capy-Token: %v", name, h)
+		}
+		if h.Get("Authorization") != "Bearer edge-proxy-token" {
+			t.Fatalf("%s missing edge Authorization: %v", name, h)
+		}
+		if h.Get("X-Daytona-Preview-Token") != "preview-123" {
+			t.Fatalf("%s missing X-Daytona-Preview-Token: %v", name, h)
+		}
+	}
+}

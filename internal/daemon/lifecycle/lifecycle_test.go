@@ -12,9 +12,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"capy/internal/protocol"
 )
@@ -639,5 +642,136 @@ func TestHelperProcess(t *testing.T) {
 		_ = RemoveDaemonInfo(dataDir)
 		_ = lock.Unlock()
 		os.Exit(0)
+	}
+}
+
+func TestEnsureHostIDPersistenceAndConcurrency(t *testing.T) {
+	dir := t.TempDir()
+
+	// Concurrent first-boot callers must converge on a single valid UUID.
+	const workers = 12
+	results := make([]string, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = EnsureHostID(dir)
+		}(i)
+	}
+	wg.Wait()
+
+	first := ""
+	for i := 0; i < workers; i++ {
+		if errs[i] != nil {
+			t.Fatalf("worker %d EnsureHostID failed: %v", i, errs[i])
+		}
+		if _, err := uuid.Parse(results[i]); err != nil {
+			t.Fatalf("worker %d returned invalid UUID %q: %v", i, results[i], err)
+		}
+		if first == "" {
+			first = results[i]
+		} else if results[i] != first {
+			t.Fatalf("worker %d got host-id %q, want %q", i, results[i], first)
+		}
+	}
+
+	// Verify 0600 file permissions and stability across subsequent calls.
+	info, err := os.Stat(filepath.Join(dir, HostIDFileName))
+	if err != nil {
+		t.Fatalf("stat host-id: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("host-id perm = %#o, want 0600", perm)
+	}
+	again, err := EnsureHostID(dir)
+	if err != nil || again != first {
+		t.Fatalf("second EnsureHostID = (%q, %v), want (%q, nil)", again, err, first)
+	}
+	readBack, err := ReadHostID(dir)
+	if err != nil || readBack != first {
+		t.Fatalf("ReadHostID = (%q, %v), want (%q, nil)", readBack, err, first)
+	}
+}
+
+func TestRemoteTokensAndPairingCodes(t *testing.T) {
+	dir := t.TempDir()
+	tokPath := filepath.Join(dir, RemoteTokenFileName)
+	tok, err := GenerateToken()
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	if err := WriteRemoteToken(tokPath, tok); err != nil {
+		t.Fatalf("WriteRemoteToken: %v", err)
+	}
+	st, err := os.Stat(tokPath)
+	if err != nil {
+		t.Fatalf("stat remote-token: %v", err)
+	}
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("remote-token perm = %#o, want 0600", st.Mode().Perm())
+	}
+
+	gotFile, err := ReadRemoteToken(tokPath)
+	if err != nil || gotFile != tok {
+		t.Fatalf("ReadRemoteToken(file) = (%q, %v), want %q", gotFile, err, tok)
+	}
+
+	// Fallback to CAPY_REMOTE_TOKEN env var when filePath is empty.
+	t.Setenv(EnvRemoteToken, "env-secret-token")
+	gotEnv, err := ReadRemoteToken("")
+	if err != nil || gotEnv != "env-secret-token" {
+		t.Fatalf("ReadRemoteToken(env) = (%q, %v), want env-secret-token", gotEnv, err)
+	}
+	t.Setenv("CUSTOM_CAPY_TOK", "custom-env-token")
+	gotCustom, err := ReadRemoteTokenWithEnv("", "CUSTOM_CAPY_TOK")
+	if err != nil || gotCustom != "custom-env-token" {
+		t.Fatalf("ReadRemoteTokenWithEnv = (%q, %v), want custom-env-token", gotCustom, err)
+	}
+
+	// ValidateRemoteToken accepts raw and Bearer tokens, rejects mismatches.
+	if !ValidateRemoteToken(tok, tok) || !ValidateRemoteToken("Bearer "+tok, tok) {
+		t.Fatalf("ValidateRemoteToken rejected valid token")
+	}
+	if ValidateRemoteToken("Bearer wrong", tok) || ValidateRemoteToken("", tok) {
+		t.Fatalf("ValidateRemoteToken accepted invalid token")
+	}
+
+	// HashToken produces deterministic 64-char SHA-256 hex digest.
+	h1 := HashToken(tok)
+	h2 := HashToken("  " + tok + "\n")
+	if len(h1) != 64 || h1 != h2 {
+		t.Fatalf("unexpected HashToken: %q vs %q", h1, h2)
+	}
+
+	// GeneratePairingCode produces human-friendly CAPY-XXXX-XXXX with TTL.
+	pc, err := GeneratePairingCode(5 * time.Minute)
+	if err != nil {
+		t.Fatalf("GeneratePairingCode: %v", err)
+	}
+	if !strings.HasPrefix(pc.Code, "CAPY-") || len(pc.Code) != len("CAPY-XXXX-XXXX") {
+		t.Fatalf("unexpected pairing code format: %q", pc.Code)
+	}
+	if strings.ContainsAny(pc.Code[5:], "0O1I") {
+		t.Fatalf("pairing code contains ambiguous character: %q", pc.Code)
+	}
+	if d := pc.ExpiresAt.Sub(pc.CreatedAt); d != 5*time.Minute {
+		t.Fatalf("pairing TTL = %v, want 5m", d)
+	}
+	if NormalizePairingCode("  "+strings.ToLower(pc.Code)+" ") != pc.Code {
+		t.Fatalf("NormalizePairingCode failed for %q", pc.Code)
+	}
+
+	// Loopback detection helper.
+	for _, addr := range []string{"127.0.0.1:27480", "[::1]:27480", "localhost:27480"} {
+		if !IsLoopbackListenAddr(addr) {
+			t.Fatalf("expected %q to be loopback", addr)
+		}
+	}
+	for _, addr := range []string{"0.0.0.0:27480", "[::]:27480", "100.64.0.1:27480", ":27480"} {
+		if IsLoopbackListenAddr(addr) {
+			t.Fatalf("expected %q NOT to be loopback", addr)
+		}
 	}
 }

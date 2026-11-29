@@ -334,6 +334,14 @@ func (c *Client) ThreadContextPreview(ctx context.Context, threadID string) (*pr
 	return &out, nil
 }
 
+func (c *Client) ThreadMoveHost(ctx context.Context, p protocol.ThreadMoveHostParams) (*protocol.ThreadMoveHostResult, error) {
+	var out protocol.ThreadMoveHostResult
+	if err := c.Call(ctx, protocol.MethodThreadMoveHost, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // --- 5. message.* ---
 
 func (c *Client) MessageList(ctx context.Context, p protocol.MessageListParams) (*protocol.MessageListResult, error) {
@@ -1536,4 +1544,200 @@ func (c *Client) SubscribeGit(ctx context.Context, p protocol.SubscribeGitParams
 
 func (c *Client) SubscribeFS(ctx context.Context, p protocol.SubscribeFSParams) (*Stream, error) {
 	return c.Subscribe(ctx, protocol.MethodSubscribeFS, p)
+}
+
+// --- 27. host.* ---
+
+func (c *Client) HostList(ctx context.Context, p protocol.HostListParams) (*protocol.HostListResult, error) {
+	var out protocol.HostListResult
+	if err := c.Call(ctx, protocol.MethodHostList, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) HostGet(ctx context.Context, p protocol.HostGetParams) (*protocol.Host, error) {
+	var out protocol.Host
+	if err := c.Call(ctx, protocol.MethodHostGet, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) HostAdd(ctx context.Context, p protocol.HostAddParams) (*protocol.Host, error) {
+	var out protocol.Host
+	if err := c.Call(ctx, protocol.MethodHostAdd, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) HostUpdate(ctx context.Context, p protocol.HostUpdateParams) (*protocol.Host, error) {
+	var out protocol.Host
+	if err := c.Call(ctx, protocol.MethodHostUpdate, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) HostRemove(ctx context.Context, p protocol.HostRemoveParams) (*protocol.OKResult, error) {
+	var out protocol.OKResult
+	if err := c.Call(ctx, protocol.MethodHostRemove, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) HostTest(ctx context.Context, p protocol.HostTestParams) (*protocol.HostTestResult, error) {
+	var out protocol.HostTestResult
+	if err := c.Call(ctx, protocol.MethodHostTest, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) HostConnect(ctx context.Context, id string) (*protocol.Host, error) {
+	var out protocol.Host
+	if err := c.Call(ctx, protocol.MethodHostConnect, protocol.IDParams{ID: id}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) HostDisconnect(ctx context.Context, id string) (*protocol.Host, error) {
+	var out protocol.Host
+	if err := c.Call(ctx, protocol.MethodHostDisconnect, protocol.IDParams{ID: id}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) HostPairCreate(ctx context.Context, p protocol.HostPairCreateParams) (*protocol.HostPairCode, error) {
+	var out protocol.HostPairCode
+	if err := c.Call(ctx, protocol.MethodHostPairCreate, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) HostPairRedeem(ctx context.Context, p protocol.HostPairRedeemParams) (*protocol.HostPairRedeemResult, error) {
+	var out protocol.HostPairRedeemResult
+	if err := c.Call(ctx, protocol.MethodHostPairRedeem, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) HostDiscoverTailscale(ctx context.Context, p protocol.HostDiscoverTailscaleParams) (*protocol.HostDiscoverTailscaleResult, error) {
+	var out protocol.HostDiscoverTailscaleResult
+	if err := c.Call(ctx, protocol.MethodHostDiscoverTailscale, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// --- 28. sandbox.* ---
+
+func (c *Client) SandboxProviders(ctx context.Context) (*protocol.SandboxProvidersResult, error) {
+	var out protocol.SandboxProvidersResult
+	if err := c.Call(ctx, protocol.MethodSandboxProviders, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SandboxSetCredentials(ctx context.Context, p protocol.SandboxSetCredentialsParams) (*protocol.SandboxCredentialStatus, error) {
+	var out protocol.SandboxCredentialStatus
+	if err := c.Call(ctx, protocol.MethodSandboxSetCredentials, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SandboxDeleteCredentials(ctx context.Context, p protocol.SandboxDeleteCredentialsParams) (*protocol.OKResult, error) {
+	var out protocol.OKResult
+	if err := c.Call(ctx, protocol.MethodSandboxDeleteCredentials, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SandboxTestCredentials(ctx context.Context, p protocol.SandboxTestCredentialsParams) (*protocol.SandboxCredentialStatus, error) {
+	var out protocol.SandboxCredentialStatus
+	if err := c.Call(ctx, protocol.MethodSandboxTestCredentials, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SandboxList(ctx context.Context, p protocol.SandboxListParams) (*protocol.SandboxListResult, error) {
+	var out protocol.SandboxListResult
+	if err := c.Call(ctx, protocol.MethodSandboxList, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SandboxCreate(ctx context.Context, p protocol.SandboxCreateParams) (*protocol.SandboxCreateResult, error) {
+	var out protocol.SandboxCreateResult
+	if err := c.Call(ctx, protocol.MethodSandboxCreate, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SandboxStart(ctx context.Context, p protocol.SandboxActionParams) (*protocol.SandboxInstance, error) {
+	var out protocol.SandboxInstance
+	if err := c.Call(ctx, protocol.MethodSandboxStart, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SandboxStop(ctx context.Context, p protocol.SandboxActionParams) (*protocol.OKResult, error) {
+	var out protocol.OKResult
+	if err := c.Call(ctx, protocol.MethodSandboxStop, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SandboxDelete(ctx context.Context, p protocol.SandboxActionParams) (*protocol.OKResult, error) {
+	var out protocol.OKResult
+	if err := c.Call(ctx, protocol.MethodSandboxDelete, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SandboxFork(ctx context.Context, p protocol.SandboxForkParams) (*protocol.SandboxCreateResult, error) {
+	var out protocol.SandboxCreateResult
+	if err := c.Call(ctx, protocol.MethodSandboxFork, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SandboxSnapshotCreate(ctx context.Context, p protocol.SandboxSnapshotCreateParams) (*protocol.SandboxSnapshot, error) {
+	var out protocol.SandboxSnapshot
+	if err := c.Call(ctx, protocol.MethodSandboxSnapshotCreate, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SandboxSnapshotList(ctx context.Context, p protocol.SandboxSnapshotListParams) (*protocol.SandboxSnapshotListResult, error) {
+	var out protocol.SandboxSnapshotListResult
+	if err := c.Call(ctx, protocol.MethodSandboxSnapshotList, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SandboxExec(ctx context.Context, p protocol.SandboxExecParams) (*protocol.SandboxExecResult, error) {
+	var out protocol.SandboxExecResult
+	if err := c.Call(ctx, protocol.MethodSandboxExec, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }

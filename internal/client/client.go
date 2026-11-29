@@ -96,6 +96,13 @@ type Options struct {
 	DialTimeout time.Duration
 	// ReadLimit sets the max inbound WebSocket message size in bytes (default 64 MiB).
 	ReadLimit int64
+	// ExtraHeaders are sent on every HTTP request and WebSocket dial handshake
+	// (e.g. sandbox proxy auth headers like X-Daytona-Preview-Token or edge Authorization).
+	ExtraHeaders map[string]string
+	// TokenHeader selects the HTTP header carrying the daemon auth token.
+	// Defaults to "Authorization" (formatted as "Bearer <token>").
+	// Set to "X-Capy-Token" when traversing edge proxies that consume Authorization.
+	TokenHeader string
 }
 
 type pendingOp struct {
@@ -172,6 +179,14 @@ func New(opts Options) (*Client, error) {
 	if opts.ReadLimit <= 0 {
 		opts.ReadLimit = DefaultReadLimit
 	}
+	if len(opts.ExtraHeaders) > 0 {
+		cloned := make(map[string]string, len(opts.ExtraHeaders))
+		for k, v := range opts.ExtraHeaders {
+			cloned[k] = v
+		}
+		opts.ExtraHeaders = cloned
+	}
+	opts.TokenHeader = strings.TrimSpace(opts.TokenHeader)
 
 	return &Client{
 		opts:           opts,
@@ -563,10 +578,8 @@ func (c *Client) UploadAttachment(ctx context.Context, threadID, filename, mimeT
 	if err != nil {
 		return nil, err
 	}
+	c.applyAuthHeaders(req.Header, cfg)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
-	if cfg.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+cfg.Token)
-	}
 
 	resp, err := c.opts.HTTPClient.Do(req)
 	if err != nil {
@@ -605,9 +618,7 @@ func (c *Client) DownloadAttachment(ctx context.Context, attachmentID string) (i
 	if err != nil {
 		return nil, "", err
 	}
-	if cfg.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+cfg.Token)
-	}
+	c.applyAuthHeaders(req.Header, cfg)
 
 	resp, err := c.opts.HTTPClient.Do(req)
 	if err != nil {
@@ -654,9 +665,8 @@ func (c *Client) dialOnce(ctx context.Context) (*websocket.Conn, protocol.Bootst
 
 	wsURL := cfg.WSURL
 	headers := http.Header{}
-	if cfg.Token != "" {
-		headers.Set("Authorization", "Bearer "+cfg.Token)
-	} else if cfg.Ticket != "" {
+	c.applyAuthHeaders(headers, cfg)
+	if cfg.Token == "" && cfg.Ticket != "" {
 		u, err := url.Parse(wsURL)
 		if err != nil {
 			return nil, protocol.BootstrapConfig{}, fmt.Errorf("parse wsUrl: %w", err)
@@ -676,6 +686,31 @@ func (c *Client) dialOnce(ctx context.Context) (*websocket.Conn, protocol.Bootst
 	}
 	conn.SetReadLimit(c.opts.ReadLimit)
 	return conn, cfg, nil
+}
+
+func (c *Client) applyAuthHeaders(h http.Header, cfg protocol.BootstrapConfig) {
+	for k, v := range cfg.ExtraHeaders {
+		if k = strings.TrimSpace(k); k != "" {
+			h.Set(k, v)
+		}
+	}
+	for k, v := range c.opts.ExtraHeaders {
+		if k = strings.TrimSpace(k); k != "" {
+			h.Set(k, v)
+		}
+	}
+	if cfg.Token == "" {
+		return
+	}
+	tokenHeader := c.opts.TokenHeader
+	if tokenHeader == "" {
+		tokenHeader = strings.TrimSpace(cfg.TokenHeader)
+	}
+	if tokenHeader == "" || strings.EqualFold(tokenHeader, "Authorization") {
+		h.Set("Authorization", "Bearer "+cfg.Token)
+		return
+	}
+	h.Set(tokenHeader, cfg.Token)
 }
 
 func (c *Client) installConn(conn *websocket.Conn, cfg protocol.BootstrapConfig) <-chan error {

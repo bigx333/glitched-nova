@@ -54,6 +54,35 @@ const (
 	MethodThreadRollback        = "thread.rollback"
 	MethodThreadReadToolOutput  = "thread.readToolOutput"
 	MethodThreadContextPreview  = "thread.contextPreview"
+	MethodThreadMoveHost        = "thread.moveHost"
+
+	// host.*
+	MethodHostList              = "host.list"
+	MethodHostGet               = "host.get"
+	MethodHostAdd               = "host.add"
+	MethodHostUpdate            = "host.update"
+	MethodHostRemove            = "host.remove"
+	MethodHostTest              = "host.test"
+	MethodHostConnect           = "host.connect"
+	MethodHostDisconnect        = "host.disconnect"
+	MethodHostPairCreate        = "host.pairCreate"
+	MethodHostPairRedeem        = "host.pairRedeem"
+	MethodHostDiscoverTailscale = "host.discoverTailscale"
+
+	// sandbox.*
+	MethodSandboxProviders         = "sandbox.providers"
+	MethodSandboxSetCredentials    = "sandbox.setCredentials"
+	MethodSandboxDeleteCredentials = "sandbox.deleteCredentials"
+	MethodSandboxTestCredentials   = "sandbox.testCredentials"
+	MethodSandboxList              = "sandbox.list"
+	MethodSandboxCreate            = "sandbox.create"
+	MethodSandboxStart             = "sandbox.start"
+	MethodSandboxStop              = "sandbox.stop"
+	MethodSandboxDelete            = "sandbox.delete"
+	MethodSandboxFork              = "sandbox.fork"
+	MethodSandboxSnapshotCreate    = "sandbox.snapshotCreate"
+	MethodSandboxSnapshotList      = "sandbox.snapshotList"
+	MethodSandboxExec              = "sandbox.exec"
 
 	// message.*
 	MethodMessageList        = "message.list"
@@ -298,6 +327,13 @@ var agentAllowedMethods = map[string]bool{
 	MethodPortsList:         true,
 	MethodSkillList:         true,
 	MethodUsageThread:       true,
+	MethodHostList:          true,
+	MethodHostGet:           true,
+	MethodSandboxProviders:  true,
+	MethodSandboxList:       true,
+	MethodSandboxCreate:     true,
+	MethodSandboxStart:      true,
+	MethodSandboxStop:       true,
 }
 
 // RequiredScope returns the minimum Scope required to invoke method.
@@ -329,7 +365,8 @@ type DaemonShutdownParams struct {
 // --- project.* ---
 
 type ProjectListParams struct {
-	IncludeArchived bool `json:"includeArchived,omitempty"`
+	HostID          string `json:"hostId,omitempty"`
+	IncludeArchived bool   `json:"includeArchived,omitempty"`
 }
 
 type ProjectListResult struct {
@@ -337,6 +374,7 @@ type ProjectListResult struct {
 }
 
 type ProjectCreateParams struct {
+	HostID        string `json:"hostId,omitempty"`
 	Name          string `json:"name"`
 	Code          string `json:"code,omitempty"`
 	Description   string `json:"description,omitempty"`
@@ -358,6 +396,7 @@ type ProjectUpdateParams struct {
 }
 
 type ProjectFindCheckoutsParams struct {
+	HostID      string   `json:"hostId,omitempty"`
 	SearchRoots []string `json:"searchRoots,omitempty"`
 	RepoFilter  string   `json:"repoFilter,omitempty"`
 	MaxDepth    int      `json:"maxDepth,omitempty"`
@@ -368,6 +407,7 @@ type ProjectFindCheckoutsResult struct {
 }
 
 type ProjectCloneParams struct {
+	HostID    string `json:"hostId,omitempty"`
 	RemoteURL string `json:"remoteUrl"`
 	TargetDir string `json:"targetDir,omitempty"`
 	Branch    string `json:"branch,omitempty"`
@@ -417,6 +457,7 @@ type ProjectEnvDeleteParams struct {
 // --- worktree.* ---
 
 type WorktreeListParams struct {
+	HostID          string `json:"hostId,omitempty"`
 	ProjectID       string `json:"projectId,omitempty"`
 	IncludeArchived bool   `json:"includeArchived,omitempty"`
 }
@@ -426,6 +467,7 @@ type WorktreeListResult struct {
 }
 
 type WorktreeEnsureParams struct {
+	HostID     string `json:"hostId,omitempty"`
 	ProjectID  string `json:"projectId"`
 	ThreadID   string `json:"threadId,omitempty"`
 	Name       string `json:"name,omitempty"`
@@ -442,6 +484,7 @@ type WorktreeDeleteParams struct {
 // --- thread.* ---
 
 type ThreadListParams struct {
+	HostID          string       `json:"hostId,omitempty"`
 	ProjectID       string       `json:"projectId,omitempty"`
 	FolderID        string       `json:"folderId,omitempty"`
 	TagID           string       `json:"tagId,omitempty"`
@@ -461,6 +504,7 @@ type ThreadListResult struct {
 }
 
 type ThreadCreateParams struct {
+	HostID         string          `json:"hostId,omitempty"`
 	Kind           ThreadKind      `json:"kind,omitempty"`
 	ProjectID      string          `json:"projectId,omitempty"`
 	ParentThreadID string          `json:"parentThreadId,omitempty"`
@@ -559,6 +603,32 @@ type ThreadContextPreviewResult struct {
 	Files        []string `json:"files,omitempty"`
 	Skills       []string `json:"skills,omitempty"`
 	MemoryCount  int      `json:"memoryCount"`
+}
+
+type ThreadMoveHostParams struct {
+	ThreadID          string `json:"threadId"`
+	TargetHostID      string `json:"targetHostId"`
+	TargetProjectID   string `json:"targetProjectId,omitempty"`
+	TargetPath        string `json:"targetPath,omitempty"`
+	WorktreeMode      string `json:"worktreeMode,omitempty"` // "worktree" | "checkout" | "scratch"
+	IncludeDirtyPatch bool   `json:"includeDirtyPatch,omitempty"`
+	IncludeUnpushed   bool   `json:"includeUnpushed,omitempty"`
+	ArchiveSource     bool   `json:"archiveSource,omitempty"`
+	ForceStop         bool   `json:"forceStop,omitempty"`
+	ProviderID        string `json:"providerId,omitempty"`
+	ModelID           string `json:"modelId,omitempty"`
+}
+
+type ThreadMoveHostResult struct {
+	SourceThreadID     string   `json:"sourceThreadId"`
+	SourceHostID       string   `json:"sourceHostId,omitempty"`
+	TargetThread       Thread   `json:"targetThread"`
+	TargetHostID       string   `json:"targetHostId"`
+	TargetWorktreePath string   `json:"targetWorktreePath,omitempty"`
+	CommitsTransferred int      `json:"commitsTransferred,omitempty"`
+	PatchApplied       bool     `json:"patchApplied"`
+	AttachmentsCopied  int      `json:"attachmentsCopied,omitempty"`
+	Warnings           []string `json:"warnings,omitempty"`
 }
 
 // --- message.* ---
@@ -740,15 +810,21 @@ type CaptainCrewMoveParams struct {
 
 // --- provider.* ---
 
+type ProviderListParams struct {
+	HostID string `json:"hostId,omitempty"`
+}
+
 type ProviderListResult struct {
 	Providers []ProviderInfo `json:"providers"`
 }
 
 type ProviderProbeParams struct {
+	HostID     string `json:"hostId,omitempty"`
 	ProviderID string `json:"providerId,omitempty"` // empty probes all registered providers
 }
 
 type ProviderModelsParams struct {
+	HostID     string `json:"hostId,omitempty"`
 	ProviderID string `json:"providerId,omitempty"`
 }
 
@@ -764,6 +840,7 @@ type ProviderSetModelFlagsParams struct {
 }
 
 type ProviderPrewarmParams struct {
+	HostID     string `json:"hostId,omitempty"`
 	ProviderID string `json:"providerId"`
 	Cwd        string `json:"cwd,omitempty"`
 }
@@ -771,6 +848,7 @@ type ProviderPrewarmParams struct {
 // --- import.* ---
 
 type ImportScanParams struct {
+	HostID  string   `json:"hostId,omitempty"`
 	Sources []string `json:"sources,omitempty"` // ["claude", "codex"]; empty scans all
 }
 
@@ -779,6 +857,7 @@ type ImportScanResult struct {
 }
 
 type ImportRunParams struct {
+	HostID       string   `json:"hostId,omitempty"`
 	CandidateIDs []string `json:"candidateIds"`
 	ProjectID    string   `json:"projectId,omitempty"`
 }
@@ -786,6 +865,7 @@ type ImportRunParams struct {
 // --- terminal.* ---
 
 type TerminalListParams struct {
+	HostID   string `json:"hostId,omitempty"`
 	ThreadID string `json:"threadId,omitempty"`
 }
 
@@ -794,6 +874,7 @@ type TerminalListResult struct {
 }
 
 type TerminalCreateParams struct {
+	HostID   string            `json:"hostId,omitempty"`
 	ThreadID string            `json:"threadId,omitempty"`
 	Cwd      string            `json:"cwd,omitempty"`
 	Title    string            `json:"title,omitempty"`
@@ -827,6 +908,7 @@ type TerminalResizeParams struct {
 // --- git.* ---
 
 type GitStatusParams struct {
+	HostID       string `json:"hostId,omitempty"`
 	WorktreePath string `json:"worktreePath,omitempty"`
 	ThreadID     string `json:"threadId,omitempty"`
 }
@@ -837,6 +919,7 @@ type GitBranchesResult struct {
 }
 
 type GitCheckoutParams struct {
+	HostID       string `json:"hostId,omitempty"`
 	WorktreePath string `json:"worktreePath,omitempty"`
 	ThreadID     string `json:"threadId,omitempty"`
 	Branch       string `json:"branch"`
@@ -844,6 +927,7 @@ type GitCheckoutParams struct {
 }
 
 type GitDiffParams struct {
+	HostID       string    `json:"hostId,omitempty"`
 	WorktreePath string    `json:"worktreePath,omitempty"`
 	ThreadID     string    `json:"threadId,omitempty"`
 	Scope        DiffScope `json:"scope,omitempty"`
@@ -869,6 +953,7 @@ type GitCheckpointsResult struct {
 }
 
 type GitCommitParams struct {
+	HostID       string   `json:"hostId,omitempty"`
 	WorktreePath string   `json:"worktreePath,omitempty"`
 	ThreadID     string   `json:"threadId,omitempty"`
 	Message      string   `json:"message"`
@@ -880,6 +965,7 @@ type GitCommitResult struct {
 }
 
 type GitPushParams struct {
+	HostID       string `json:"hostId,omitempty"`
 	WorktreePath string `json:"worktreePath,omitempty"`
 	ThreadID     string `json:"threadId,omitempty"`
 	Remote       string `json:"remote,omitempty"`
@@ -888,6 +974,7 @@ type GitPushParams struct {
 }
 
 type GitLogParams struct {
+	HostID       string `json:"hostId,omitempty"`
 	WorktreePath string `json:"worktreePath,omitempty"`
 	ThreadID     string `json:"threadId,omitempty"`
 	Limit        int    `json:"limit,omitempty"`
@@ -907,6 +994,7 @@ type GitLogResult struct {
 // --- fs.* ---
 
 type FSListParams struct {
+	HostID   string `json:"hostId,omitempty"`
 	RootPath string `json:"rootPath"`
 	RelPath  string `json:"relPath,omitempty"`
 	Depth    int    `json:"depth,omitempty"`
@@ -917,12 +1005,14 @@ type FSListResult struct {
 }
 
 type FSReadParams struct {
+	HostID   string `json:"hostId,omitempty"`
 	RootPath string `json:"rootPath"`
 	RelPath  string `json:"relPath"`
 	MaxBytes int64  `json:"maxBytes,omitempty"`
 }
 
 type FSWriteParams struct {
+	HostID      string `json:"hostId,omitempty"`
 	RootPath    string `json:"rootPath"`
 	RelPath     string `json:"relPath"`
 	Content     string `json:"content"`
@@ -935,11 +1025,13 @@ type FSWriteResult struct {
 }
 
 type FSPathParams struct {
+	HostID   string `json:"hostId,omitempty"`
 	RootPath string `json:"rootPath"`
 	RelPath  string `json:"relPath"`
 }
 
 type FSRenameParams struct {
+	HostID   string `json:"hostId,omitempty"`
 	RootPath string `json:"rootPath"`
 	FromPath string `json:"fromPath"`
 	ToPath   string `json:"toPath"`
@@ -948,12 +1040,14 @@ type FSRenameParams struct {
 // --- search.* ---
 
 type SearchFilesParams struct {
+	HostID   string `json:"hostId,omitempty"`
 	RootPath string `json:"rootPath"`
 	Query    string `json:"query"`
 	Limit    int    `json:"limit,omitempty"`
 }
 
 type SearchContentParams struct {
+	HostID        string   `json:"hostId,omitempty"`
 	RootPath      string   `json:"rootPath"`
 	Query         string   `json:"query"`
 	Globs         []string `json:"globs,omitempty"`
@@ -963,8 +1057,9 @@ type SearchContentParams struct {
 }
 
 type SearchGlobalParams struct {
-	Query string `json:"query"`
-	Limit int    `json:"limit,omitempty"`
+	HostID string `json:"hostId,omitempty"`
+	Query  string `json:"query"`
+	Limit  int    `json:"limit,omitempty"`
 }
 
 type SearchGlobalResult struct {
@@ -979,6 +1074,7 @@ type SearchGlobalResult struct {
 // --- ports.* ---
 
 type PortsListParams struct {
+	HostID       string `json:"hostId,omitempty"`
 	WorktreePath string `json:"worktreePath,omitempty"`
 	ThreadID     string `json:"threadId,omitempty"`
 }
@@ -988,7 +1084,8 @@ type PortsListResult struct {
 }
 
 type PortsProbeParams struct {
-	Port int `json:"port"`
+	HostID string `json:"hostId,omitempty"`
+	Port   int    `json:"port"`
 }
 
 type PortsProbeResult struct {
@@ -1388,6 +1485,7 @@ type UsageThreadResult struct {
 // --- subscribe.* ---
 
 type SubscribeEventsParams struct {
+	HostID    string   `json:"hostId,omitempty"`
 	Tables    []string `json:"tables,omitempty"`
 	ProjectID string   `json:"projectId,omitempty"`
 	AfterSeq  int64    `json:"afterSeq,omitempty"`
@@ -1404,9 +1502,218 @@ type SubscribeCommandOutputParams struct {
 }
 
 type SubscribeGitParams struct {
+	HostID       string `json:"hostId,omitempty"`
 	WorktreePath string `json:"worktreePath"`
 }
 
 type SubscribeFSParams struct {
+	HostID   string `json:"hostId,omitempty"`
 	RootPath string `json:"rootPath"`
+}
+
+// --- host.* ---
+
+type HostListParams struct {
+	Kind            HostKind `json:"kind,omitempty"`
+	IncludeDisabled bool     `json:"includeDisabled,omitempty"`
+}
+
+type HostListResult struct {
+	Hosts []Host `json:"hosts"`
+}
+
+type HostGetParams struct {
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
+}
+
+type HostAddParams struct {
+	ID           string            `json:"id,omitempty"`
+	Name         string            `json:"name"`
+	Kind         HostKind          `json:"kind,omitempty"`
+	Transport    HostTransport     `json:"transport"`
+	Address      string            `json:"address,omitempty"`
+	HTTPURL      string            `json:"httpUrl,omitempty"`
+	WSURL        string            `json:"wsUrl,omitempty"`
+	TLSRequired  bool              `json:"tlsRequired,omitempty"`
+	Token        string            `json:"token,omitempty"`
+	TokenHeader  string            `json:"tokenHeader,omitempty"`
+	ExtraHeaders map[string]string `json:"extraHeaders,omitempty"`
+	PairCode     string            `json:"pairCode,omitempty"`
+	SSH          *HostSSHConfig    `json:"ssh,omitempty"`
+	Sandbox      *HostSandboxMeta  `json:"sandbox,omitempty"`
+	Enabled      *bool             `json:"enabled,omitempty"`
+}
+
+type HostUpdateParams struct {
+	ID           string            `json:"id"`
+	Name         *string           `json:"name,omitempty"`
+	Address      *string           `json:"address,omitempty"`
+	HTTPURL      *string           `json:"httpUrl,omitempty"`
+	WSURL        *string           `json:"wsUrl,omitempty"`
+	TLSRequired  *bool             `json:"tlsRequired,omitempty"`
+	Token        *string           `json:"token,omitempty"`
+	TokenHeader  *string           `json:"tokenHeader,omitempty"`
+	ExtraHeaders map[string]string `json:"extraHeaders,omitempty"`
+	SSH          *HostSSHConfig    `json:"ssh,omitempty"`
+	Enabled      *bool             `json:"enabled,omitempty"`
+}
+
+type HostRemoveParams struct {
+	ID            string `json:"id"`
+	DeleteSandbox bool   `json:"deleteSandbox,omitempty"`
+}
+
+type HostTestParams struct {
+	ID           string            `json:"id,omitempty"`
+	Transport    HostTransport     `json:"transport,omitempty"`
+	Address      string            `json:"address,omitempty"`
+	HTTPURL      string            `json:"httpUrl,omitempty"`
+	WSURL        string            `json:"wsUrl,omitempty"`
+	TLSRequired  bool              `json:"tlsRequired,omitempty"`
+	Token        string            `json:"token,omitempty"`
+	TokenHeader  string            `json:"tokenHeader,omitempty"`
+	ExtraHeaders map[string]string `json:"extraHeaders,omitempty"`
+	SSH          *HostSSHConfig    `json:"ssh,omitempty"`
+}
+
+type HostTestResult struct {
+	OK              bool           `json:"ok"`
+	HostID          string         `json:"hostId,omitempty"`
+	Name            string         `json:"name,omitempty"`
+	Platform        string         `json:"platform,omitempty"`
+	Arch            string         `json:"arch,omitempty"`
+	Version         string         `json:"version,omitempty"`
+	ProtocolVersion int            `json:"protocolVersion,omitempty"`
+	Capabilities    []string       `json:"capabilities,omitempty"`
+	LatencyMs       int64          `json:"latencyMs,omitempty"`
+	Providers       []ProviderInfo `json:"providers,omitempty"`
+	Error           string         `json:"error,omitempty"`
+}
+
+type HostPairCreateParams struct {
+	Label      string `json:"label,omitempty"`
+	TTLSeconds int    `json:"ttlSeconds,omitempty"`
+}
+
+type HostPairRedeemParams struct {
+	Code  string `json:"code"`
+	Label string `json:"label,omitempty"`
+}
+
+type HostPairRedeemResult struct {
+	HostID          string   `json:"hostId"`
+	Name            string   `json:"name"`
+	HTTPURL         string   `json:"httpUrl,omitempty"`
+	WSURL           string   `json:"wsUrl,omitempty"`
+	Token           string   `json:"token"`
+	Platform        string   `json:"platform,omitempty"`
+	Arch            string   `json:"arch,omitempty"`
+	Version         string   `json:"version,omitempty"`
+	ProtocolVersion int      `json:"protocolVersion,omitempty"`
+	Capabilities    []string `json:"capabilities,omitempty"`
+}
+
+type HostDiscoverTailscaleParams struct {
+	ProbeCapy bool `json:"probeCapy,omitempty"`
+	Port      int  `json:"port,omitempty"`
+}
+
+type HostDiscoverTailscaleResult struct {
+	Peers       []TailscalePeer `json:"peers"`
+	SelfDNSName string          `json:"selfDnsName,omitempty"`
+	Warning     string          `json:"warning,omitempty"`
+}
+
+// --- sandbox.* ---
+
+type SandboxProvidersResult struct {
+	Providers []SandboxProviderInfo `json:"providers"`
+}
+
+type SandboxSetCredentialsParams struct {
+	ProviderID SandboxProviderID `json:"providerId"`
+	APIKey     string            `json:"apiKey,omitempty"`
+	BaseURL    string            `json:"baseUrl,omitempty"`
+	Extra      map[string]string `json:"extra,omitempty"`
+}
+
+type SandboxDeleteCredentialsParams struct {
+	ProviderID SandboxProviderID `json:"providerId"`
+}
+
+type SandboxTestCredentialsParams struct {
+	ProviderID SandboxProviderID `json:"providerId"`
+	APIKey     string            `json:"apiKey,omitempty"`
+	BaseURL    string            `json:"baseUrl,omitempty"`
+	Extra      map[string]string `json:"extra,omitempty"`
+}
+
+type SandboxListParams struct {
+	ProviderID SandboxProviderID `json:"providerId,omitempty"`
+	Refresh    bool              `json:"refresh,omitempty"`
+}
+
+type SandboxListResult struct {
+	Sandboxes []SandboxInstance `json:"sandboxes"`
+}
+
+type SandboxCreateParams struct {
+	ProviderID     SandboxProviderID `json:"providerId"`
+	Name           string            `json:"name,omitempty"`
+	Size           string            `json:"size,omitempty"`
+	Image          string            `json:"image,omitempty"`
+	SnapshotID     string            `json:"snapshotId,omitempty"`
+	TTLSeconds     int               `json:"ttlSeconds,omitempty"`
+	AutoStopIdleMs int64             `json:"autoStopIdleMs,omitempty"`
+	Env            map[string]string `json:"env,omitempty"`
+	Labels         map[string]string `json:"labels,omitempty"`
+	RepoURL        string            `json:"repoUrl,omitempty"`
+	Ephemeral      bool              `json:"ephemeral,omitempty"`
+	SkipBootstrap  bool              `json:"skipBootstrap,omitempty"`
+}
+
+type SandboxCreateResult struct {
+	Sandbox SandboxInstance `json:"sandbox"`
+	Host    *Host           `json:"host,omitempty"`
+}
+
+type SandboxActionParams struct {
+	ProviderID SandboxProviderID `json:"providerId,omitempty"`
+	SandboxID  string            `json:"sandboxId,omitempty"`
+	HostID     string            `json:"hostId,omitempty"`
+}
+
+type SandboxForkParams struct {
+	ProviderID SandboxProviderID `json:"providerId,omitempty"`
+	SandboxID  string            `json:"sandboxId,omitempty"`
+	HostID     string            `json:"hostId,omitempty"`
+	Name       string            `json:"name,omitempty"`
+}
+
+type SandboxSnapshotCreateParams struct {
+	ProviderID SandboxProviderID `json:"providerId,omitempty"`
+	SandboxID  string            `json:"sandboxId,omitempty"`
+	HostID     string            `json:"hostId,omitempty"`
+	Name       string            `json:"name"`
+}
+
+type SandboxSnapshotListParams struct {
+	ProviderID SandboxProviderID `json:"providerId,omitempty"`
+}
+
+type SandboxSnapshotListResult struct {
+	Snapshots []SandboxSnapshot `json:"snapshots"`
+}
+
+type SandboxExecParams struct {
+	ProviderID     SandboxProviderID `json:"providerId,omitempty"`
+	SandboxID      string            `json:"sandboxId,omitempty"`
+	HostID         string            `json:"hostId,omitempty"`
+	Command        string            `json:"command,omitempty"`
+	Argv           []string          `json:"argv,omitempty"`
+	Cwd            string            `json:"cwd,omitempty"`
+	Env            map[string]string `json:"env,omitempty"`
+	TimeoutSeconds int               `json:"timeoutSeconds,omitempty"`
+	Detached       bool              `json:"detached,omitempty"`
 }

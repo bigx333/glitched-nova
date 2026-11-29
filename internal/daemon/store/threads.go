@@ -19,7 +19,7 @@ const threadSelectCols = `
 	t.unread_count, t.needs_attention, t.status, t.active_run_id, t.provider_id, t.model_id,
 	t.effort, t.permission_mode, t.worktree_path, t.worktree_mode, t.branch,
 	t.diff_stat_json, t.context_usage_json, t.todos_json, t.pane_layout_json,
-	t.last_message_at, t.archived_at, t.created_at, t.updated_at`
+	t.last_message_at, t.archived_at, t.created_at, t.updated_at, t.host_id`
 
 // --- Threads ---
 
@@ -65,21 +65,21 @@ func (s *Store) CreateThread(ctx context.Context, p protocol.ThreadCreateParams)
 					unread_count, needs_attention, status, active_run_id, provider_id, model_id,
 					effort, permission_mode, worktree_path, worktree_mode, branch,
 					diff_stat_json, context_usage_json, todos_json, pane_layout_json,
-					last_message_at, archived_at, created_at, updated_at
+					last_message_at, archived_at, created_at, updated_at, host_id
 				) VALUES (
 					?, ?, ?, ?, ?, ?, '',
 					?, ?, ?, ?, 0, 0, 0,
 					0, 0, ?, '', ?, ?,
 					?, ?, ?, ?, ?,
 					NULL, NULL, NULL, NULL,
-					NULL, NULL, ?, ?
+					NULL, NULL, ?, ?, ?
 				)`,
 				Args: []any{
 					id, code, string(kind), nullString(p.ProjectID), nullString(p.ParentThreadID), nullString(p.CaptainID),
 					title, boolToInt(p.Title != ""), captainMetaJSON, nullString(p.FolderID),
 					string(protocol.ThreadStatusIdle), p.ProviderID, p.ModelID,
 					string(p.Effort), string(p.PermissionMode), p.WorktreePath, p.WorktreeMode, p.BaseBranch,
-					nowNS, nowNS,
+					nowNS, nowNS, strings.TrimSpace(p.HostID),
 				},
 			},
 		}
@@ -139,6 +139,14 @@ func (s *Store) ListThreads(ctx context.Context, p protocol.ThreadListParams) (p
 		var where []string
 		var args []any
 
+		if hid := strings.TrimSpace(p.HostID); hid != "" {
+			if hid == string(protocol.HostKindLocal) {
+				where = append(where, "(t.host_id = '' OR t.host_id = 'local')")
+			} else {
+				where = append(where, "t.host_id = ?")
+				args = append(args, hid)
+			}
+		}
 		if p.ProjectID != "" {
 			where = append(where, "t.project_id = ?")
 			args = append(args, p.ProjectID)
@@ -701,20 +709,20 @@ func (s *Store) ForkThread(ctx context.Context, p protocol.ThreadForkParams) (pr
 					title, title_custom, captain_meta_json, folder_id, pinned, settled, archived,
 					unread_count, needs_attention, status, active_run_id, provider_id, model_id,
 					effort, permission_mode, worktree_path, worktree_mode, branch,
-					last_message_at, archived_at, created_at, updated_at
+					last_message_at, archived_at, created_at, updated_at, host_id
 				) VALUES (
 					?, '', ?, ?, ?, ?, '',
 					?, 1, NULL, ?, 0, 0, 0,
 					0, 0, ?, '', ?, ?,
 					?, ?, ?, ?, ?,
-					?, NULL, ?, ?
+					?, NULL, ?, ?, ?
 				)`,
 				Args: []any{
 					newID, string(protocol.ThreadKindThread), nullString(orig.ProjectID), orig.ID, nullString(orig.CaptainID),
 					title, nullString(orig.FolderID),
 					string(protocol.ThreadStatusIdle), orig.ProviderID, orig.ModelID,
 					string(orig.Effort), string(orig.PermissionMode), orig.WorktreePath, orig.WorktreeMode, orig.Branch,
-					lastMsgAt, nowNS, nowNS,
+					lastMsgAt, nowNS, nowNS, orig.HostID,
 				},
 			},
 		}
@@ -2623,6 +2631,9 @@ func scanThread(r []any) protocol.Thread {
 	}
 	if pl := asString(r[28]); pl != "" {
 		thr.PaneLayoutJSON = json.RawMessage(pl)
+	}
+	if len(r) > 33 {
+		thr.HostID = asString(r[33])
 	}
 	return thr
 }

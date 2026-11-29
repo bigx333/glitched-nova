@@ -25,6 +25,7 @@ func (s *Store) CreateProject(ctx context.Context, p protocol.ProjectCreateParam
 	nowNS := timeToInt64(now)
 	proj := protocol.Project{
 		ID:            "proj_" + uuid.NewString(),
+		HostID:        strings.TrimSpace(p.HostID),
 		Name:          name,
 		Code:          strings.ToUpper(strings.TrimSpace(p.Code)),
 		Description:   p.Description,
@@ -40,11 +41,11 @@ func (s *Store) CreateProject(ctx context.Context, p protocol.ProjectCreateParam
 	_, err := s.WriteTx(ctx, []sqlite.Statement{
 		{
 			SQL: `INSERT INTO projects
-			      (id, name, code, description, root_path, repo_identity, default_branch, icon, color, logo_path, archived_at, last_touched_at, created_at, updated_at)
-			      VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, '', NULL, ?, ?, ?)`,
+			      (id, name, code, description, root_path, repo_identity, default_branch, icon, color, logo_path, archived_at, last_touched_at, created_at, updated_at, host_id)
+			      VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, '', NULL, ?, ?, ?, ?)`,
 			Args: []any{
 				proj.ID, proj.Name, proj.Code, proj.Description, proj.RootPath,
-				proj.DefaultBranch, proj.Icon, proj.Color, nowNS, nowNS, nowNS,
+				proj.DefaultBranch, proj.Icon, proj.Color, nowNS, nowNS, nowNS, proj.HostID,
 			},
 		},
 	})
@@ -59,7 +60,7 @@ func (s *Store) GetProject(ctx context.Context, id string) (protocol.Project, er
 	var proj protocol.Project
 	err := s.withReader(ctx, func(reader *sqlite.DB) error {
 		rows, err := reader.Query(ctx, `SELECT id, name, code, description, root_path, repo_identity, default_branch,
-			icon, color, logo_path, archived_at, last_touched_at, created_at, updated_at
+			icon, color, logo_path, archived_at, last_touched_at, created_at, updated_at, host_id
 			FROM projects WHERE id = ?`, id)
 		if err != nil {
 			return err
@@ -99,30 +100,48 @@ func (s *Store) GetProjectByRootPath(ctx context.Context, rootPath string) (prot
 
 // ListProjects lists projects ordered by last_touched_at / updated_at DESC.
 func (s *Store) ListProjects(ctx context.Context, includeArchived bool) ([]protocol.Project, error) {
+	return s.ListProjectsByHost(ctx, protocol.ProjectListParams{IncludeArchived: includeArchived})
+}
+
+// ListProjectsByHost lists projects filtered by optional HostID and archive state.
+func (s *Store) ListProjectsByHost(ctx context.Context, p protocol.ProjectListParams) ([]protocol.Project, error) {
 	var projects []protocol.Project
 	err := s.withReader(ctx, func(reader *sqlite.DB) error {
+		var where []string
+		var args []any
+		if !p.IncludeArchived {
+			where = append(where, "archived_at IS NULL")
+		}
+		if hid := strings.TrimSpace(p.HostID); hid != "" {
+			if hid == string(protocol.HostKindLocal) {
+				where = append(where, "(host_id = '' OR host_id = 'local')")
+			} else {
+				where = append(where, "host_id = ?")
+				args = append(args, hid)
+			}
+		}
 		query := `SELECT id, name, code, description, root_path, repo_identity, default_branch,
-			icon, color, logo_path, archived_at, last_touched_at, created_at, updated_at
+			icon, color, logo_path, archived_at, last_touched_at, created_at, updated_at, host_id
 			FROM projects`
-		if !includeArchived {
-			query += ` WHERE archived_at IS NULL`
+		if len(where) > 0 {
+			query += " WHERE " + strings.Join(where, " AND ")
 		}
 		query += ` ORDER BY COALESCE(last_touched_at, updated_at) DESC, name ASC`
 
-		rows, err := reader.Query(ctx, query)
+		rows, err := reader.Query(ctx, query, args...)
 		if err != nil {
 			return err
 		}
 		projects = make([]protocol.Project, 0, len(rows.Values))
 		for _, r := range rows.Values {
-			p := scanProject(r)
-			if repos, err := listProjectReposConn(ctx, reader, p.ID); err == nil && len(repos) > 0 {
-				p.Repos = repos
+			proj := scanProject(r)
+			if repos, err := listProjectReposConn(ctx, reader, proj.ID); err == nil && len(repos) > 0 {
+				proj.Repos = repos
 			}
-			if setup, err := getProjectSetupConn(ctx, reader, p.ID); err == nil {
-				p.Setup = setup
+			if setup, err := getProjectSetupConn(ctx, reader, proj.ID); err == nil {
+				proj.Setup = setup
 			}
-			projects = append(projects, p)
+			projects = append(projects, proj)
 		}
 		return nil
 	})
@@ -140,7 +159,7 @@ func (s *Store) UpdateProject(ctx context.Context, p protocol.ProjectUpdateParam
 	var updated protocol.Project
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
 		rows, err := writer.Query(ctx, `SELECT id, name, code, description, root_path, repo_identity, default_branch,
-			icon, color, logo_path, archived_at, last_touched_at, created_at, updated_at
+			icon, color, logo_path, archived_at, last_touched_at, created_at, updated_at, host_id
 			FROM projects WHERE id = ?`, p.ID)
 		if err != nil {
 			return err
@@ -252,7 +271,7 @@ func (s *Store) TouchProject(ctx context.Context, id, repoIdentity string) error
 }
 
 func scanProject(r []any) protocol.Project {
-	return protocol.Project{
+	p := protocol.Project{
 		ID:            asString(r[0]),
 		Name:          asString(r[1]),
 		Code:          asString(r[2]),
@@ -268,6 +287,10 @@ func scanProject(r []any) protocol.Project {
 		CreatedAt:     asTime(r[12]),
 		UpdatedAt:     asTime(r[13]),
 	}
+	if len(r) > 14 {
+		p.HostID = asString(r[14])
+	}
+	return p
 }
 
 // --- Project Repos ---
@@ -600,8 +623,8 @@ func (s *Store) UpsertWorktree(ctx context.Context, wt protocol.Worktree) (proto
 	_, err := s.WriteTx(ctx, []sqlite.Statement{
 		{
 			SQL: `INSERT INTO worktrees
-			      (id, project_id, thread_id, name, path, repo_path, branch, base_branch, head_sha, dirty, disk_bytes, archived_at, created_at, updated_at)
-			      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			      (id, project_id, thread_id, name, path, repo_path, branch, base_branch, head_sha, dirty, disk_bytes, archived_at, created_at, updated_at, host_id)
+			      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			      ON CONFLICT(path) DO UPDATE SET
 			        project_id = excluded.project_id,
 			        thread_id = excluded.thread_id,
@@ -613,11 +636,12 @@ func (s *Store) UpsertWorktree(ctx context.Context, wt protocol.Worktree) (proto
 			        dirty = excluded.dirty,
 			        disk_bytes = excluded.disk_bytes,
 			        archived_at = excluded.archived_at,
-			        updated_at = excluded.updated_at`,
+			        updated_at = excluded.updated_at,
+			        host_id = excluded.host_id`,
 			Args: []any{
 				wt.ID, nullString(wt.ProjectID), wt.ThreadID, wt.Name, wt.Path, wt.RepoPath,
 				wt.Branch, wt.BaseBranch, wt.HeadSHA, boolToInt(wt.Dirty), wt.DiskBytes,
-				nullTime(wt.ArchivedAt), timeToInt64(wt.CreatedAt), timeToInt64(wt.UpdatedAt),
+				nullTime(wt.ArchivedAt), timeToInt64(wt.CreatedAt), timeToInt64(wt.UpdatedAt), strings.TrimSpace(wt.HostID),
 			},
 		},
 	})
@@ -629,7 +653,7 @@ func (s *Store) UpsertWorktree(ctx context.Context, wt protocol.Worktree) (proto
 
 // GetWorktree returns a worktree by ID.
 func (s *Store) GetWorktree(ctx context.Context, id string) (protocol.Worktree, error) {
-	rows, err := s.readQuery(ctx, `SELECT id, project_id, thread_id, name, path, repo_path, branch, base_branch, head_sha, dirty, disk_bytes, archived_at, created_at, updated_at
+	rows, err := s.readQuery(ctx, `SELECT id, project_id, thread_id, name, path, repo_path, branch, base_branch, head_sha, dirty, disk_bytes, archived_at, created_at, updated_at, host_id
 		FROM worktrees WHERE id = ?`, id)
 	if err != nil {
 		return protocol.Worktree{}, err
@@ -642,7 +666,7 @@ func (s *Store) GetWorktree(ctx context.Context, id string) (protocol.Worktree, 
 
 // GetWorktreeByPath returns a worktree by its unique path.
 func (s *Store) GetWorktreeByPath(ctx context.Context, path string) (protocol.Worktree, error) {
-	rows, err := s.readQuery(ctx, `SELECT id, project_id, thread_id, name, path, repo_path, branch, base_branch, head_sha, dirty, disk_bytes, archived_at, created_at, updated_at
+	rows, err := s.readQuery(ctx, `SELECT id, project_id, thread_id, name, path, repo_path, branch, base_branch, head_sha, dirty, disk_bytes, archived_at, created_at, updated_at, host_id
 		FROM worktrees WHERE path = ?`, path)
 	if err != nil {
 		return protocol.Worktree{}, err
@@ -653,10 +677,18 @@ func (s *Store) GetWorktreeByPath(ctx context.Context, path string) (protocol.Wo
 	return scanWorktree(rows.Values[0]), nil
 }
 
-// ListWorktrees lists managed worktrees filtered by project and archive state.
+// ListWorktrees lists managed worktrees filtered by host, project, and archive state.
 func (s *Store) ListWorktrees(ctx context.Context, p protocol.WorktreeListParams) ([]protocol.Worktree, error) {
 	var where []string
 	var args []any
+	if hid := strings.TrimSpace(p.HostID); hid != "" {
+		if hid == string(protocol.HostKindLocal) {
+			where = append(where, "(host_id = '' OR host_id = 'local')")
+		} else {
+			where = append(where, "host_id = ?")
+			args = append(args, hid)
+		}
+	}
 	if p.ProjectID != "" {
 		where = append(where, "project_id = ?")
 		args = append(args, p.ProjectID)
@@ -664,7 +696,7 @@ func (s *Store) ListWorktrees(ctx context.Context, p protocol.WorktreeListParams
 	if !p.IncludeArchived {
 		where = append(where, "archived_at IS NULL")
 	}
-	query := `SELECT id, project_id, thread_id, name, path, repo_path, branch, base_branch, head_sha, dirty, disk_bytes, archived_at, created_at, updated_at FROM worktrees`
+	query := `SELECT id, project_id, thread_id, name, path, repo_path, branch, base_branch, head_sha, dirty, disk_bytes, archived_at, created_at, updated_at, host_id FROM worktrees`
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -726,7 +758,7 @@ func (s *Store) DeleteWorktree(ctx context.Context, id string) error {
 }
 
 func scanWorktree(r []any) protocol.Worktree {
-	return protocol.Worktree{
+	wt := protocol.Worktree{
 		ID:         asString(r[0]),
 		ProjectID:  asString(r[1]),
 		ThreadID:   asString(r[2]),
@@ -742,4 +774,8 @@ func scanWorktree(r []any) protocol.Worktree {
 		CreatedAt:  asTime(r[12]),
 		UpdatedAt:  asTime(r[13]),
 	}
+	if len(r) > 14 {
+		wt.HostID = asString(r[14])
+	}
+	return wt
 }

@@ -31,14 +31,18 @@ const (
 	// EnvAllowProdInDev permits a dev build to target the prod data dir or port
 	// when explicitly set to "1" or "true".
 	EnvAllowProdInDev = "CAPY_ALLOW_PROD_IN_DEV"
+	// EnvRemoteToken supplies a static remote bearer token for non-loopback capyd.
+	EnvRemoteToken = "CAPY_REMOTE_TOKEN"
 
 	// Well-known filenames inside the daemon data directory.
-	LockFileName       = "daemon.lock"
-	InfoFileName       = "daemon.json"
-	TokenFileName      = "ipc-token"
-	AgentTokenFileName = "ipc-token-agent"
-	SocketFileName     = "capyd.sock"
-	DBFileName         = "capy.sqlite"
+	LockFileName        = "daemon.lock"
+	InfoFileName        = "daemon.json"
+	TokenFileName       = "ipc-token"
+	AgentTokenFileName  = "ipc-token-agent"
+	RemoteTokenFileName = "remote-token"
+	HostIDFileName      = "host-id"
+	SocketFileName      = "capyd.sock"
+	DBFileName          = "capy.sqlite"
 )
 
 var (
@@ -101,6 +105,7 @@ type Paths struct {
 	InfoFile       string
 	TokenFile      string
 	AgentTokenFile string
+	HostIDFile     string
 	SocketFile     string
 	DBFile         string
 	JournalsDir    string
@@ -187,6 +192,7 @@ func ResolvePaths(cfg PathConfig) (Paths, error) {
 		InfoFile:       filepath.Join(dataDir, InfoFileName),
 		TokenFile:      filepath.Join(dataDir, TokenFileName),
 		AgentTokenFile: filepath.Join(dataDir, AgentTokenFileName),
+		HostIDFile:     filepath.Join(dataDir, HostIDFileName),
 		SocketFile:     filepath.Join(dataDir, SocketFileName),
 		DBFile:         filepath.Join(dataDir, DBFileName),
 		JournalsDir:    filepath.Join(dataDir, "journals"),

@@ -55,11 +55,14 @@ const (
 	TableCustomThemes     = "custom_themes"
 	TableUsage            = "usage"
 	TableNotifications    = "notifications"
+	TableHosts            = "hosts"
+	TableSandboxes        = "sandboxes"
 )
 
 // HintScopes identifies the entity scopes touched by a HintEvent so UI stores
 // can invalidate only affected queries.
 type HintScopes struct {
+	HostID       string `json:"hostId,omitempty"`
 	ProjectID    string `json:"projectId,omitempty"`
 	ThreadID     string `json:"threadId,omitempty"`
 	RootThreadID string `json:"rootThreadId,omitempty"`
@@ -113,6 +116,7 @@ const (
 type DeltaEvent struct {
 	Seq       int64           `json:"seq"`
 	Kind      DeltaKind       `json:"kind"`
+	HostID    string          `json:"hostId,omitempty"`
 	ThreadID  string          `json:"threadId,omitempty"`
 	RunID     string          `json:"runId,omitempty"`
 	Timestamp time.Time       `json:"timestamp"`

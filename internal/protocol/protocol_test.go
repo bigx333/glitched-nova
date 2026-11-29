@@ -343,3 +343,261 @@ func TestDeltaEventsRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestMultiHostAndSandboxMethodScopes(t *testing.T) {
+	agentAllowed := []string{
+		MethodHostList,
+		MethodHostGet,
+		MethodSandboxProviders,
+		MethodSandboxList,
+		MethodSandboxCreate,
+		MethodSandboxStart,
+		MethodSandboxStop,
+	}
+	for _, m := range agentAllowed {
+		if got := RequiredScope(m); got != ScopeAgent {
+			t.Fatalf("%s scope = %q, want %q", m, got, ScopeAgent)
+		}
+	}
+
+	fullOnly := []string{
+		MethodHostAdd,
+		MethodHostUpdate,
+		MethodHostRemove,
+		MethodHostTest,
+		MethodHostConnect,
+		MethodHostDisconnect,
+		MethodHostPairCreate,
+		MethodHostPairRedeem,
+		MethodHostDiscoverTailscale,
+		MethodSandboxSetCredentials,
+		MethodSandboxDeleteCredentials,
+		MethodSandboxTestCredentials,
+		MethodSandboxDelete,
+		MethodSandboxFork,
+		MethodSandboxSnapshotCreate,
+		MethodSandboxSnapshotList,
+		MethodSandboxExec,
+		MethodThreadMoveHost,
+	}
+	for _, m := range fullOnly {
+		if got := RequiredScope(m); got != ScopeFull {
+			t.Fatalf("%s scope = %q, want %q (must never be ScopeAgent)", m, got, ScopeFull)
+		}
+	}
+}
+
+func TestMultiHostAndSandboxModelsRoundTrip(t *testing.T) {
+	now := time.Date(2026, 11, 29, 3, 4, 5, 0, time.UTC)
+	validTrue := true
+
+	info := DaemonInfo{
+		Version:         "0.2.0",
+		ProtocolVersion: ProtocolVersion,
+		PID:             100,
+		DataDir:         "/tmp/capy",
+		HTTPURL:         "http://127.0.0.1:27480",
+		WSURL:           "ws://127.0.0.1:27480/ws",
+		HostID:          "host-uuid-1",
+		Platform:        "linux",
+		Arch:            "amd64",
+		Capabilities:    []string{"multihost", "sandbox"},
+		StartedAt:       now,
+	}
+	if got := roundTrip(t, info); !reflect.DeepEqual(got, info) {
+		t.Fatalf("DaemonInfo mismatch:\ngot:  %+v\nwant: %+v", got, info)
+	}
+
+	health := HealthStatus{
+		Ready:           true,
+		Version:         "0.2.0",
+		ProtocolVersion: ProtocolVersion,
+		PID:             100,
+		HostID:          "host-uuid-1",
+		Platform:        "linux",
+		Arch:            "amd64",
+		Capabilities:    []string{"multihost"},
+		CheckedAt:       now,
+	}
+	if got := roundTrip(t, health); !reflect.DeepEqual(got, health) {
+		t.Fatalf("HealthStatus mismatch:\ngot:  %+v\nwant: %+v", got, health)
+	}
+
+	host := Host{
+		ID:          "host-sandbox-1",
+		Name:        "Boat VM #1",
+		Kind:        HostKindSandbox,
+		Transport:   HostTransportSandbox,
+		Status:      HostStatusOnline,
+		HTTPURL:     "https://bx-27480.on.boat.dev",
+		WSURL:       "wss://bx-27480.on.boat.dev/ws",
+		TLSRequired: true,
+		TokenHeader: "X-Capy-Token",
+		ExtraHeaders: map[string]string{
+			"X-Proxy-Token": "tok",
+		},
+		SSH: &HostSSHConfig{
+			Target:          "user@ssh.boat.dev",
+			Port:            2222,
+			RemotePort:      27480,
+			KeepRemoteAlive: true,
+		},
+		Sandbox: &HostSandboxMeta{
+			ProviderID:     SandboxProviderBoat,
+			SandboxID:      "bx_12345",
+			SandboxState:   "running",
+			Size:           "default",
+			AutoStopIdleMs: 1200000,
+		},
+		Enabled:         true,
+		HasToken:        true,
+		Platform:        "linux",
+		Arch:            "amd64",
+		Capabilities:    []string{"multihost", "sandbox"},
+		ProtocolVersion: ProtocolVersion,
+		LastSeenAt:      &now,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if got := roundTrip(t, host); !reflect.DeepEqual(got, host) {
+		t.Fatalf("Host mismatch:\ngot:  %+v\nwant: %+v", got, host)
+	}
+
+	pair := HostPairCode{
+		Code:      "CAPY-ABCD-EFGH",
+		HostID:    "host-1",
+		Label:     "MacBook",
+		HTTPURL:   "https://box.ts.net:27480",
+		ExpiresAt: now.Add(10 * time.Minute),
+		CreatedAt: now,
+	}
+	if got := roundTrip(t, pair); !reflect.DeepEqual(got, pair) {
+		t.Fatalf("HostPairCode mismatch:\ngot:  %+v\nwant: %+v", got, pair)
+	}
+
+	peer := TailscalePeer{
+		ID:           "node-1",
+		HostName:     "gpu-box",
+		DNSName:      "gpu-box.tailnet.ts.net.",
+		TailscaleIPs: []string{"100.64.0.2"},
+		OS:           "linux",
+		Online:       true,
+		CapyDetected: true,
+		CapyHostID:   "host-gpu",
+	}
+	if got := roundTrip(t, peer); !reflect.DeepEqual(got, peer) {
+		t.Fatalf("TailscalePeer mismatch:\ngot:  %+v\nwant: %+v", got, peer)
+	}
+
+	provider := SandboxProviderInfo{
+		ID:        SandboxProviderBoat,
+		Name:      "Boat.dev",
+		Available: true,
+		Capabilities: SandboxCapabilities{
+			RequiresAPIKey:     true,
+			SupportsStopResume: true,
+			SupportsSnapshots:  true,
+			SupportsFork:       true,
+			SupportsSSH:        true,
+			SupportsPortProxy:  true,
+			SupportsDesktopURL: true,
+			PreinstalledAgents: []string{"claude", "codex"},
+			Sizes:              []SandboxSizeSpec{{ID: "default", Label: "Default (4 vCPU / 8 GB)", VCPU: 4, MemoryMB: 8192, Default: true}},
+		},
+		CredentialFields: []SandboxCredentialField{
+			{Key: "apiKey", Label: "Boat API Key", EnvVar: "BOAT_API_KEY", Secret: true, Required: true},
+		},
+		Credentials: SandboxCredentialStatus{
+			Configured: true,
+			Source:     "keychain",
+			MaskedHint: "boat_...a1b2",
+			Valid:      &validTrue,
+			CheckedAt:  &now,
+		},
+	}
+	if got := roundTrip(t, provider); !reflect.DeepEqual(got, provider) {
+		t.Fatalf("SandboxProviderInfo mismatch:\ngot:  %+v\nwant: %+v", got, provider)
+	}
+
+	sb := SandboxInstance{
+		ID:         "bx_12345",
+		ProviderID: SandboxProviderBoat,
+		HostID:     "host-sandbox-1",
+		Name:       "dev-vm",
+		State:      "running",
+		Size:       "default",
+		Platform:   "linux",
+		Arch:       "amd64",
+		WorkDir:    "/home/user",
+		Labels:     map[string]string{"capy.managed": "true"},
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	if got := roundTrip(t, sb); !reflect.DeepEqual(got, sb) {
+		t.Fatalf("SandboxInstance mismatch:\ngot:  %+v\nwant: %+v", got, sb)
+	}
+
+	snap := SandboxSnapshot{
+		ID:         "snap_1",
+		ProviderID: SandboxProviderBoat,
+		SandboxID:  "bx_12345",
+		Name:       "capy-base",
+		SizeBytes:  1024 * 1024,
+		Status:     "ready",
+		CreatedAt:  now,
+	}
+	if got := roundTrip(t, snap); !reflect.DeepEqual(got, snap) {
+		t.Fatalf("SandboxSnapshot mismatch:\ngot:  %+v\nwant: %+v", got, snap)
+	}
+
+	execRes := SandboxExecResult{
+		ExitCode:  0,
+		Stdout:    "ok\n",
+		Stderr:    "",
+		CommandID: "cmd_1",
+	}
+	if got := roundTrip(t, execRes); !reflect.DeepEqual(got, execRes) {
+		t.Fatalf("SandboxExecResult mismatch:\ngot:  %+v\nwant: %+v", got, execRes)
+	}
+
+	moveParams := ThreadMoveHostParams{
+		ThreadID:          "thr_1",
+		TargetHostID:      "host-sandbox-1",
+		TargetProjectID:   "proj_2",
+		TargetPath:        "/home/user/repo",
+		WorktreeMode:      "worktree",
+		IncludeDirtyPatch: true,
+		ArchiveSource:     true,
+	}
+	if got := roundTrip(t, moveParams); !reflect.DeepEqual(got, moveParams) {
+		t.Fatalf("ThreadMoveHostParams mismatch:\ngot:  %+v\nwant: %+v", got, moveParams)
+	}
+
+	moveRes := ThreadMoveHostResult{
+		SourceThreadID: "thr_1",
+		TargetThread:   Thread{ID: "thr_2", HostID: "host-sandbox-1", Kind: ThreadKindThread, Title: "Moved", Status: ThreadStatusIdle, CreatedAt: now, UpdatedAt: now},
+		TargetHostID:   "host-sandbox-1",
+		PatchApplied:   true,
+		Warnings:       []string{"session restarted"},
+	}
+	if got := roundTrip(t, moveRes); !reflect.DeepEqual(got, moveRes) {
+		t.Fatalf("ThreadMoveHostResult mismatch:\ngot:  %+v\nwant: %+v", got, moveRes)
+	}
+
+	// Verify additive HostID on existing domain structs & CDC/Delta events.
+	if got := roundTrip(t, HintEvent{Seq: 1, Table: TableHosts, Op: HintUpdate, EntityID: "h1", Scopes: HintScopes{HostID: "h1"}, Timestamp: now}); got.Scopes.HostID != "h1" || got.Table != TableHosts {
+		t.Fatalf("unexpected HintEvent: %+v", got)
+	}
+	if got := roundTrip(t, HintEvent{Seq: 2, Table: TableSandboxes, Op: HintInsert, EntityID: "bx_1", Scopes: HintScopes{HostID: "h1"}, Timestamp: now}); got.Table != TableSandboxes {
+		t.Fatalf("unexpected sandbox HintEvent: %+v", got)
+	}
+	if got := roundTrip(t, DeltaEvent{Seq: 3, Kind: DeltaTextDelta, HostID: "h1", ThreadID: "thr_1", Timestamp: now}); got.HostID != "h1" {
+		t.Fatalf("unexpected DeltaEvent HostID: %+v", got)
+	}
+	if got := roundTrip(t, ProviderListParams{HostID: "h1"}); got.HostID != "h1" {
+		t.Fatalf("unexpected ProviderListParams: %+v", got)
+	}
+	if got := roundTrip(t, ProjectCreateParams{HostID: "h1", Name: "P", RootPath: "/repo"}); got.HostID != "h1" {
+		t.Fatalf("unexpected ProjectCreateParams: %+v", got)
+	}
+}

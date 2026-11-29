@@ -2,11 +2,13 @@ package lifecycle
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,6 +21,19 @@ import (
 
 // TokenByteLen is the raw CSPRNG byte length of each IPC bearer token (32 bytes = 64 hex chars).
 const TokenByteLen = 32
+
+// DefaultPairingCodeTTL is the default validity window for generated pairing codes.
+const DefaultPairingCodeTTL = 10 * time.Minute
+
+// pairingAlphabet omits visually ambiguous characters (0, O, 1, I).
+const pairingAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+// PairingCode holds a human-friendly short-lived CSPRNG pairing code and its TTL window.
+type PairingCode struct {
+	Code      string    `json:"code"`
+	CreatedAt time.Time `json:"createdAt"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
 
 // TokenPair holds the rotated full-authority and restricted agent-authority tokens.
 type TokenPair struct {
@@ -275,4 +290,90 @@ func normalizeDaemonInfo(dataDir string, info DaemonInfo) DaemonInfo {
 		}
 	}
 	return info
+}
+
+// WriteRemoteToken atomically writes a remote daemon bearer token to path with 0600 permissions.
+func WriteRemoteToken(path, token string) error {
+	return WriteToken(path, token)
+}
+
+// ReadRemoteToken resolves a remote daemon bearer token from filePath when provided,
+// or falls back to the CAPY_REMOTE_TOKEN environment variable when filePath is empty.
+func ReadRemoteToken(filePath string) (string, error) {
+	return ReadRemoteTokenWithEnv(filePath, EnvRemoteToken)
+}
+
+// ReadRemoteTokenWithEnv resolves a remote daemon bearer token from filePath when
+// non-empty, or otherwise from the named environment variable (defaulting to CAPY_REMOTE_TOKEN).
+func ReadRemoteTokenWithEnv(filePath, envVar string) (string, error) {
+	filePath = strings.TrimSpace(filePath)
+	if filePath != "" {
+		return ReadToken(filePath)
+	}
+	envVar = strings.TrimSpace(envVar)
+	if envVar == "" {
+		envVar = EnvRemoteToken
+	}
+	tok := strings.TrimSpace(os.Getenv(envVar))
+	if tok == "" {
+		return "", fmt.Errorf("remote token not configured (set --remote-token-file or %s): %w", envVar, os.ErrNotExist)
+	}
+	return tok, nil
+}
+
+// ValidateRemoteToken checks an Authorization header ("Bearer <tok>") or raw token
+// against expected in constant time.
+func ValidateRemoteToken(headerOrToken, expected string) bool {
+	return ValidateBearer(headerOrToken, expected)
+}
+
+// HashToken returns the lowercase SHA-256 hex digest of a trimmed token string.
+func HashToken(token string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(token)))
+	return hex.EncodeToString(sum[:])
+}
+
+// GeneratePairingCode creates a human-friendly CSPRNG pairing code formatted as
+// "CAPY-XXXX-XXXX" (using an unambiguous 32-character alphabet) with the given TTL.
+// If ttl <= 0, DefaultPairingCodeTTL (10 minutes) is used.
+func GeneratePairingCode(ttl time.Duration) (PairingCode, error) {
+	if ttl <= 0 {
+		ttl = DefaultPairingCodeTTL
+	}
+	raw := make([]byte, 8)
+	if _, err := rand.Read(raw); err != nil {
+		return PairingCode{}, fmt.Errorf("generate pairing code entropy: %w", err)
+	}
+	chars := make([]byte, 8)
+	// len(pairingAlphabet) == 32, so masking with 0x1f is uniform with zero modulo bias.
+	for i, b := range raw {
+		chars[i] = pairingAlphabet[b&0x1f]
+	}
+	now := time.Now().UTC()
+	return PairingCode{
+		Code:      fmt.Sprintf("CAPY-%s-%s", string(chars[:4]), string(chars[4:])),
+		CreatedAt: now,
+		ExpiresAt: now.Add(ttl),
+	}, nil
+}
+
+// NormalizePairingCode canonicalizes user-entered pairing codes by trimming whitespace
+// and uppercasing characters.
+func NormalizePairingCode(code string) string {
+	return strings.ToUpper(strings.TrimSpace(code))
+}
+
+// IsLoopbackListenAddr reports whether addr (in "host:port" form) binds strictly
+// to a loopback address (127.0.0.1, ::1, or localhost).
+func IsLoopbackListenAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return false
+	}
+	host = strings.TrimSpace(host)
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

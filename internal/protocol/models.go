@@ -17,6 +17,10 @@ type DaemonInfo struct {
 	HTTPURL         string    `json:"httpUrl"`
 	WSURL           string    `json:"wsUrl"`
 	SocketPath      string    `json:"socketPath,omitempty"`
+	HostID          string    `json:"hostId,omitempty"`
+	Platform        string    `json:"platform,omitempty"`
+	Arch            string    `json:"arch,omitempty"`
+	Capabilities    []string  `json:"capabilities,omitempty"`
 	StartedAt       time.Time `json:"startedAt"`
 }
 
@@ -27,6 +31,10 @@ type HealthStatus struct {
 	BuildID         string    `json:"buildId,omitempty"`
 	ProtocolVersion int       `json:"protocolVersion"`
 	PID             int       `json:"pid"`
+	HostID          string    `json:"hostId,omitempty"`
+	Platform        string    `json:"platform,omitempty"`
+	Arch            string    `json:"arch,omitempty"`
+	Capabilities    []string  `json:"capabilities,omitempty"`
 	UptimeSeconds   int64     `json:"uptimeSeconds"`
 	ActiveRuns      int       `json:"activeRuns"`
 	ActiveTerminals int       `json:"activeTerminals"`
@@ -36,14 +44,16 @@ type HealthStatus struct {
 // BootstrapConfig is passed from the desktop host to the UI or CLI to connect
 // to capyd with a freshly read bearer token or short-lived WS ticket.
 type BootstrapConfig struct {
-	HTTPURL         string     `json:"httpUrl"`
-	WSURL           string     `json:"wsUrl"`
-	SocketPath      string     `json:"socketPath,omitempty"`
-	Token           string     `json:"token,omitempty"`
-	Ticket          string     `json:"ticket,omitempty"`
-	Scope           Scope      `json:"scope"`
-	ProtocolVersion int        `json:"protocolVersion"`
-	Daemon          DaemonInfo `json:"daemon"`
+	HTTPURL         string            `json:"httpUrl"`
+	WSURL           string            `json:"wsUrl"`
+	SocketPath      string            `json:"socketPath,omitempty"`
+	Token           string            `json:"token,omitempty"`
+	Ticket          string            `json:"ticket,omitempty"`
+	TokenHeader     string            `json:"tokenHeader,omitempty"`
+	ExtraHeaders    map[string]string `json:"extraHeaders,omitempty"`
+	Scope           Scope             `json:"scope"`
+	ProtocolVersion int               `json:"protocolVersion"`
+	Daemon          DaemonInfo        `json:"daemon"`
 }
 
 // --- Projects, Worktrees & Environment ---
@@ -51,6 +61,7 @@ type BootstrapConfig struct {
 // Project represents a local repository/workspace collection managed by Capy.
 type Project struct {
 	ID            string        `json:"id"`
+	HostID        string        `json:"hostId,omitempty"`
 	Name          string        `json:"name"`
 	Code          string        `json:"code,omitempty"` // Prefix for thread/issue codes (e.g. "CAPY")
 	Description   string        `json:"description,omitempty"`
@@ -126,6 +137,7 @@ type EnvVar struct {
 // Worktree represents a Capy-managed git worktree on disk.
 type Worktree struct {
 	ID            string     `json:"id"`
+	HostID        string     `json:"hostId,omitempty"`
 	ProjectID     string     `json:"projectId,omitempty"`
 	ThreadID      string     `json:"threadId,omitempty"`
 	Name          string     `json:"name"`
@@ -260,14 +272,19 @@ type TodoItem struct {
 
 // Thread is the core conversation & workspace entity (Capy "Jam").
 type Thread struct {
-	ID              string          `json:"id"`
-	Code            string          `json:"code,omitempty"` // e.g. "CAPY-42"
-	Kind            ThreadKind      `json:"kind"`
-	ProjectID       string          `json:"projectId,omitempty"`
-	ParentThreadID  string          `json:"parentThreadId,omitempty"`
-	CaptainID       string          `json:"captainId,omitempty"`
-	AutomationID    string          `json:"automationId,omitempty"`
-	Title           string          `json:"title"`
+	ID                string          `json:"id"`
+	HostID            string          `json:"hostId,omitempty"`
+	Code              string          `json:"code,omitempty"` // e.g. "CAPY-42"
+	Kind              ThreadKind      `json:"kind"`
+	ProjectID         string          `json:"projectId,omitempty"`
+	ParentThreadID    string          `json:"parentThreadId,omitempty"`
+	CaptainID         string          `json:"captainId,omitempty"`
+	AutomationID      string          `json:"automationId,omitempty"`
+	MovedFromHostID   string          `json:"movedFromHostId,omitempty"`
+	MovedFromThreadID string          `json:"movedFromThreadId,omitempty"`
+	MovedToHostID     string          `json:"movedToHostId,omitempty"`
+	MovedToThreadID   string          `json:"movedToThreadId,omitempty"`
+	Title             string          `json:"title"`
 	TitleCustom     bool            `json:"titleCustom,omitempty"`
 	CaptainMeta     *CaptainMeta    `json:"captainMeta,omitempty"`
 	FolderID        string          `json:"folderId,omitempty"`
@@ -650,6 +667,7 @@ type SearchResult struct {
 
 // ListeningPort describes a locally listening TCP port discovered for preview panes.
 type ListeningPort struct {
+	HostID    string `json:"hostId,omitempty"`
 	Port      int    `json:"port"`
 	Host      string `json:"host"`
 	URL       string `json:"url"`
@@ -664,6 +682,7 @@ type ListeningPort struct {
 // TerminalSession describes a daemon-managed PTY shell session.
 type TerminalSession struct {
 	ID         string     `json:"id"`
+	HostID     string     `json:"hostId,omitempty"`
 	ThreadID   string     `json:"threadId,omitempty"`
 	Title      string     `json:"title,omitempty"`
 	Cwd        string     `json:"cwd"`
@@ -721,6 +740,7 @@ type ProviderCapabilities struct {
 // ModelInfo describes one model exposed by a provider adapter.
 type ModelInfo struct {
 	ID               string   `json:"id"`
+	HostID           string   `json:"hostId,omitempty"`
 	ProviderID       string   `json:"providerId"`
 	Name             string   `json:"name"`
 	Family           string   `json:"family,omitempty"`
@@ -738,6 +758,7 @@ type ModelInfo struct {
 // ProviderInfo describes a local CLI provider (e.g. claude, codex) and its status.
 type ProviderInfo struct {
 	ID            string               `json:"id"` // "claude" | "codex"
+	HostID        string               `json:"hostId,omitempty"`
 	Name          string               `json:"name"`
 	BinaryPath    string               `json:"binaryPath,omitempty"`
 	Version       string               `json:"version,omitempty"`
@@ -1267,4 +1288,239 @@ type NotificationItem struct {
 	PullID    string    `json:"pullId,omitempty"`
 	Read      bool      `json:"read"`
 	CreatedAt time.Time `json:"createdAt"`
+}
+
+// --- Multi-Host Daemons & BYOA/K Sandbox Providers ---
+
+// HostKind distinguishes the local computer from paired remote machines and
+// managed BYOA/K sandboxes.
+type HostKind string
+
+const (
+	HostKindLocal   HostKind = "local"
+	HostKindMachine HostKind = "machine"
+	HostKindSandbox HostKind = "sandbox"
+)
+
+// HostTransport identifies how the local Hub connects to a Host's capyd daemon.
+type HostTransport string
+
+const (
+	HostTransportLocal     HostTransport = "local"
+	HostTransportDirect    HostTransport = "direct"
+	HostTransportSSH       HostTransport = "ssh"
+	HostTransportTailscale HostTransport = "tailscale"
+	HostTransportSandbox   HostTransport = "sandbox"
+)
+
+// HostStatus reports the live connectivity/lifecycle state of a Host.
+type HostStatus string
+
+const (
+	HostStatusOnline       HostStatus = "online"
+	HostStatusOffline      HostStatus = "offline"
+	HostStatusConnecting   HostStatus = "connecting"
+	HostStatusStopped      HostStatus = "stopped"
+	HostStatusProvisioning HostStatus = "provisioning"
+	HostStatusError        HostStatus = "error"
+)
+
+// HostSSHConfig configures an SSH loopback tunnel (`ssh -N -L`) to a remote capyd.
+type HostSSHConfig struct {
+	Target          string `json:"target"`
+	Port            int    `json:"port,omitempty"`
+	IdentityFile    string `json:"identityFile,omitempty"`
+	RemotePort      int    `json:"remotePort,omitempty"`
+	RemoteDataDir   string `json:"remoteDataDir,omitempty"`
+	RemoteBinary    string `json:"remoteBinary,omitempty"`
+	AutoStart       bool   `json:"autoStart,omitempty"`
+	KeepRemoteAlive bool   `json:"keepRemoteAlive,omitempty"`
+}
+
+// HostSandboxMeta links a sandbox-backed Host to its SandboxAdapter instance.
+type HostSandboxMeta struct {
+	ProviderID     SandboxProviderID `json:"providerId"`
+	SandboxID      string            `json:"sandboxId"`
+	SandboxState   string            `json:"sandboxState,omitempty"`
+	Size           string            `json:"size,omitempty"`
+	Image          string            `json:"image,omitempty"`
+	SnapshotID     string            `json:"snapshotId,omitempty"`
+	DesktopURL     string            `json:"desktopUrl,omitempty"`
+	AutoStopIdleMs int64             `json:"autoStopIdleMs,omitempty"`
+	Ephemeral      bool              `json:"ephemeral,omitempty"`
+}
+
+// Host describes a local, remote machine, or sandbox capyd daemon managed by the Hub.
+// Raw auth tokens are never exposed in read models; only HasToken is returned.
+type Host struct {
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	Kind            HostKind          `json:"kind"`
+	Transport       HostTransport     `json:"transport"`
+	Status          HostStatus        `json:"status"`
+	IsLocal         bool              `json:"isLocal,omitempty"`
+	Address         string            `json:"address,omitempty"`
+	HTTPURL         string            `json:"httpUrl,omitempty"`
+	WSURL           string            `json:"wsUrl,omitempty"`
+	TLSRequired     bool              `json:"tlsRequired,omitempty"`
+	TokenHeader     string            `json:"tokenHeader,omitempty"`
+	ExtraHeaders    map[string]string `json:"extraHeaders,omitempty"`
+	SSH             *HostSSHConfig    `json:"ssh,omitempty"`
+	Sandbox         *HostSandboxMeta  `json:"sandbox,omitempty"`
+	Enabled         bool              `json:"enabled"`
+	HasToken        bool              `json:"hasToken,omitempty"`
+	Platform        string            `json:"platform,omitempty"`
+	Arch            string            `json:"arch,omitempty"`
+	Hostname        string            `json:"hostname,omitempty"`
+	Version         string            `json:"version,omitempty"`
+	BuildID         string            `json:"buildId,omitempty"`
+	ProtocolVersion int               `json:"protocolVersion,omitempty"`
+	Capabilities    []string          `json:"capabilities,omitempty"`
+	LatencyMs       int64             `json:"latencyMs,omitempty"`
+	ActiveRuns      int               `json:"activeRuns,omitempty"`
+	ActiveTerminals int               `json:"activeTerminals,omitempty"`
+	LastError       string            `json:"lastError,omitempty"`
+	LastSeenAt      *time.Time        `json:"lastSeenAt,omitempty"`
+	CreatedAt       time.Time         `json:"createdAt"`
+	UpdatedAt       time.Time         `json:"updatedAt"`
+}
+
+// HostPairCode represents a short-lived single-use code for pairing a remote capyd.
+type HostPairCode struct {
+	Code       string     `json:"code"`
+	HostID     string     `json:"hostId,omitempty"`
+	Label      string     `json:"label,omitempty"`
+	HTTPURL    string     `json:"httpUrl,omitempty"`
+	WSURL      string     `json:"wsUrl,omitempty"`
+	ExpiresAt  time.Time  `json:"expiresAt"`
+	RedeemedAt *time.Time `json:"redeemedAt,omitempty"`
+	CreatedAt  time.Time  `json:"createdAt"`
+}
+
+// TailscalePeer describes a peer machine discovered via `tailscale status --json`.
+type TailscalePeer struct {
+	ID           string   `json:"id"`
+	HostName     string   `json:"hostName"`
+	DNSName      string   `json:"dnsName,omitempty"`
+	TailscaleIPs []string `json:"tailscaleIps,omitempty"`
+	OS           string   `json:"os,omitempty"`
+	Online       bool     `json:"online"`
+	CapyDetected bool     `json:"capyDetected,omitempty"`
+	CapyHostID   string   `json:"capyHostId,omitempty"`
+	HTTPURL      string   `json:"httpUrl,omitempty"`
+	WSURL        string   `json:"wsUrl,omitempty"`
+	Version      string   `json:"version,omitempty"`
+}
+
+// SandboxProviderID identifies a BYOA/K sandbox backend adapter.
+type SandboxProviderID string
+
+const (
+	SandboxProviderBoat    SandboxProviderID = "boat"
+	SandboxProviderDocker  SandboxProviderID = "docker"
+	SandboxProviderDaytona SandboxProviderID = "daytona"
+	SandboxProviderSprites SandboxProviderID = "sprites"
+	SandboxProviderE2B     SandboxProviderID = "e2b"
+)
+
+// SandboxSizeSpec describes a selectable compute tier offered by a sandbox provider.
+type SandboxSizeSpec struct {
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	VCPU     int    `json:"vcpu,omitempty"`
+	MemoryMB int    `json:"memoryMb,omitempty"`
+	DiskGB   int    `json:"diskGb,omitempty"`
+	Default  bool   `json:"default,omitempty"`
+}
+
+// SandboxCapabilities advertises features supported by a sandbox provider adapter.
+type SandboxCapabilities struct {
+	RequiresAPIKey     bool              `json:"requiresApiKey"`
+	SupportsBaseURL    bool              `json:"supportsBaseUrl,omitempty"`
+	SupportsStopResume bool              `json:"supportsStopResume,omitempty"`
+	SupportsSnapshots  bool              `json:"supportsSnapshots,omitempty"`
+	SupportsFork       bool              `json:"supportsFork,omitempty"`
+	SupportsSSH        bool              `json:"supportsSsh,omitempty"`
+	SupportsPortProxy  bool              `json:"supportsPortProxy,omitempty"`
+	SupportsDesktopURL bool              `json:"supportsDesktopUrl,omitempty"`
+	SupportsExecStream bool              `json:"supportsExecStream,omitempty"`
+	PreinstalledAgents []string          `json:"preinstalledAgents,omitempty"`
+	Sizes              []SandboxSizeSpec `json:"sizes,omitempty"`
+}
+
+// SandboxCredentialField describes one BYOA/K credential input rendered in Settings.
+type SandboxCredentialField struct {
+	Key         string `json:"key"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+	EnvVar      string `json:"envVar,omitempty"`
+	Secret      bool   `json:"secret,omitempty"`
+	Required    bool   `json:"required,omitempty"`
+	Placeholder string `json:"placeholder,omitempty"`
+}
+
+// SandboxCredentialStatus reports non-secret configuration status for a provider's credentials.
+type SandboxCredentialStatus struct {
+	Configured bool       `json:"configured"`
+	Source     string     `json:"source,omitempty"` // "keychain" | "file" | "env" | "socket" | "none"
+	MaskedHint string     `json:"maskedHint,omitempty"`
+	BaseURL    string     `json:"baseUrl,omitempty"`
+	Valid      *bool      `json:"valid,omitempty"`
+	Error      string     `json:"error,omitempty"`
+	CheckedAt  *time.Time `json:"checkedAt,omitempty"`
+}
+
+// SandboxProviderInfo describes a registered BYOA/K sandbox provider adapter.
+type SandboxProviderInfo struct {
+	ID               SandboxProviderID        `json:"id"`
+	Name             string                   `json:"name"`
+	Description      string                   `json:"description,omitempty"`
+	DocsURL          string                   `json:"docsUrl,omitempty"`
+	Available        bool                     `json:"available"`
+	Capabilities     SandboxCapabilities      `json:"capabilities"`
+	CredentialFields []SandboxCredentialField `json:"credentialFields,omitempty"`
+	Credentials      SandboxCredentialStatus  `json:"credentials"`
+}
+
+// SandboxInstance represents a VM or container managed by a sandbox provider adapter.
+type SandboxInstance struct {
+	ID           string            `json:"id"`
+	ProviderID   SandboxProviderID `json:"providerId"`
+	HostID       string            `json:"hostId,omitempty"`
+	Name         string            `json:"name,omitempty"`
+	State        string            `json:"state"` // "starting" | "running" | "stopping" | "stopped" | "error" | "deleted"
+	Size         string            `json:"size,omitempty"`
+	Image        string            `json:"image,omitempty"`
+	SnapshotID   string            `json:"snapshotId,omitempty"`
+	Platform     string            `json:"platform,omitempty"`
+	Arch         string            `json:"arch,omitempty"`
+	WorkDir      string            `json:"workDir,omitempty"`
+	DesktopURL   string            `json:"desktopUrl,omitempty"`
+	HTTPURL      string            `json:"httpUrl,omitempty"`
+	WSURL        string            `json:"wsUrl,omitempty"`
+	Labels       map[string]string `json:"labels,omitempty"`
+	ProviderMeta map[string]string `json:"providerMeta,omitempty"`
+	LastError    string            `json:"lastError,omitempty"`
+	CreatedAt    time.Time         `json:"createdAt"`
+	UpdatedAt    time.Time         `json:"updatedAt"`
+}
+
+// SandboxSnapshot describes a saved disk snapshot or checkpoint of a sandbox.
+type SandboxSnapshot struct {
+	ID         string            `json:"id"`
+	ProviderID SandboxProviderID `json:"providerId"`
+	SandboxID  string            `json:"sandboxId,omitempty"`
+	Name       string            `json:"name"`
+	SizeBytes  int64             `json:"sizeBytes,omitempty"`
+	Status     string            `json:"status,omitempty"`
+	CreatedAt  time.Time         `json:"createdAt"`
+}
+
+// SandboxExecResult holds the output of executing a command inside a sandbox.
+type SandboxExecResult struct {
+	ExitCode  int    `json:"exitCode"`
+	Stdout    string `json:"stdout"`
+	Stderr    string `json:"stderr"`
+	TimedOut  bool   `json:"timedOut,omitempty"`
+	CommandID string `json:"commandId,omitempty"`
 }
