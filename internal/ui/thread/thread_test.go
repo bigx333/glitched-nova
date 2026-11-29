@@ -2,7 +2,11 @@ package thread_test
 
 import (
 	"context"
+	"errors"
 	"image"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,24 +25,141 @@ type mockBackend struct {
 	mu               sync.Mutex
 	createdProjects  []protocol.ProjectCreateParams
 	createdThreads   []protocol.ThreadCreateParams
+	updatedThreads   []protocol.ThreadUpdateParams
 	sentMessages     []protocol.MessageSendParams
 	resolvedRequests []protocol.RequestResolveParams
 	stoppedThreads   []protocol.ThreadStopParams
 	calledMethods    []string
-	fullToolOutput   string
+	searchCalls      []protocol.SearchFilesParams
+	branchCalls      []protocol.GitStatusParams
+	checkoutCalls    []protocol.GitCheckoutParams
+	forkCalls        []protocol.ThreadForkParams
+	rollbackCalls    []protocol.ThreadRollbackParams
+
+	fullToolOutput string
+	searchFiles    []string
+	searchErr      error
+	branchesRes    protocol.GitBranchesResult
+	branchesErr    error
+	checkpoints    []protocol.Checkpoint
+	forkedThread   protocol.Thread
 }
 
-func (m *mockBackend) Call(_ context.Context, method string, _ any, result any) error {
+func (m *mockBackend) Call(_ context.Context, method string, params any, result any) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.calledMethods = append(m.calledMethods, method)
-	if method == protocol.MethodThreadReadToolOutput {
+	switch method {
+	case protocol.MethodThreadReadToolOutput:
 		if out, ok := result.(*protocol.ThreadReadToolOutputResult); ok {
 			out.Content = m.fullToolOutput
 			out.EOF = true
 		}
+	case protocol.MethodSearchFiles:
+		if p, ok := params.(protocol.SearchFilesParams); ok {
+			m.searchCalls = append(m.searchCalls, p)
+			if m.searchErr != nil {
+				return m.searchErr
+			}
+			if out, ok := result.(*protocol.SearchResult); ok {
+				q := strings.ToLower(strings.TrimSpace(p.Query))
+				for _, f := range m.searchFiles {
+					if q == "" || strings.Contains(strings.ToLower(f), q) {
+						out.Files = append(out.Files, f)
+					}
+				}
+			}
+		}
+	case protocol.MethodGitBranches:
+		if p, ok := params.(protocol.GitStatusParams); ok {
+			m.branchCalls = append(m.branchCalls, p)
+		}
+		if m.branchesErr != nil {
+			return m.branchesErr
+		}
+		if out, ok := result.(*protocol.GitBranchesResult); ok {
+			*out = m.branchesRes
+		}
+	case protocol.MethodGitCheckout:
+		if p, ok := params.(protocol.GitCheckoutParams); ok {
+			m.checkoutCalls = append(m.checkoutCalls, p)
+		}
+	case protocol.MethodThreadFork:
+		if p, ok := params.(protocol.ThreadForkParams); ok {
+			m.forkCalls = append(m.forkCalls, p)
+		}
+		if out, ok := result.(*protocol.Thread); ok {
+			if m.forkedThread.ID != "" {
+				*out = m.forkedThread
+			} else {
+				*out = protocol.Thread{
+					ID:     "th-forked-1",
+					Kind:   protocol.ThreadKindThread,
+					Title:  "Forked thread",
+					Status: protocol.ThreadStatusIdle,
+				}
+			}
+		}
+	case protocol.MethodGitCheckpoints:
+		if out, ok := result.(*protocol.GitCheckpointsResult); ok {
+			out.Checkpoints = slices.Clone(m.checkpoints)
+		}
+	case protocol.MethodThreadRollback:
+		if p, ok := params.(protocol.ThreadRollbackParams); ok {
+			m.rollbackCalls = append(m.rollbackCalls, p)
+		}
 	}
 	return nil
+}
+
+func (m *mockBackend) UpdateThread(_ context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.updatedThreads = append(m.updatedThreads, p)
+	return protocol.Thread{ID: p.ID}, nil
+}
+
+type uploadCall struct {
+	ThreadID string
+	Filename string
+	MimeType string
+	Data     []byte
+}
+
+type mockUploadBackend struct {
+	mockBackend
+	uploads   []uploadCall
+	uploadErr error
+	uploadAtt protocol.Attachment
+}
+
+func (m *mockUploadBackend) UploadAttachment(_ context.Context, threadID, filename, mimeType string, data []byte) (protocol.Attachment, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := append([]byte(nil), data...)
+	m.uploads = append(m.uploads, uploadCall{
+		ThreadID: threadID,
+		Filename: filename,
+		MimeType: mimeType,
+		Data:     cp,
+	})
+	if m.uploadErr != nil {
+		return protocol.Attachment{}, m.uploadErr
+	}
+	att := m.uploadAtt
+	if att.ID == "" {
+		att.ID = "att-uploaded-42"
+	}
+	if att.Filename == "" {
+		att.Filename = filename
+	}
+	if att.MimeType == "" {
+		att.MimeType = mimeType
+	}
+	if att.Size == 0 {
+		att.Size = int64(len(data))
+	}
+	return att, nil
 }
 
 func (m *mockBackend) CreateProject(_ context.Context, p protocol.ProjectCreateParams) (protocol.Project, error) {
@@ -576,14 +697,22 @@ func TestThreadWorkspaceViewRendersChatInsideTileSurface(t *testing.T) {
 }
 
 func TestComposerMentionsSlashCommandsContextMeterAndEnterNewline(t *testing.T) {
-	mb := &mockBackend{}
+	mb := &mockBackend{
+		searchFiles: []string{"README.md", "docs/readme-guide.md", "internal/ui/thread/composer.go"},
+		branchesRes: protocol.GitBranchesResult{
+			Current:  "feat/real-branches",
+			Branches: []string{"feat/real-branches", "release/v0.10"},
+		},
+	}
 	st := state.NewAppState(mb)
 	st.Sound.SetMuted(true)
 	tid := "th-comp-1"
 	st.UpsertThread(protocol.Thread{
-		ID:     tid,
-		Title:  "Composer interactions",
-		Status: protocol.ThreadStatusIdle,
+		ID:           tid,
+		Title:        "Composer interactions",
+		Status:       protocol.ThreadStatusIdle,
+		WorktreePath: "/tmp/wt/capy-comp",
+		Branch:       "feat/real-branches",
 		ContextUsage: &protocol.ContextUsage{
 			UsedTokens:  84000,
 			LimitTokens: 200000,
@@ -602,13 +731,20 @@ func TestComposerMentionsSlashCommandsContextMeterAndEnterNewline(t *testing.T) 
 
 	tt := ui.NewTester(view, 920, 800)
 
-	// 1. Focus composer TextArea and trigger @ mention popup.
+	// 1. Focus composer TextArea and trigger @ mention popup (backed by search.files RPC).
 	if err := tt.Click("Ask Capy to build, review, or debug... (@ mention, / commands)"); err != nil {
 		t.Fatalf("focus composer textarea failed: %v", err)
 	}
 	tt.Type("Inspect @README")
-	if !tt.HasText("Mention file or symbol") || !tt.HasText("README.md") {
-		t.Fatalf("expected @ mention popup with README.md; texts=%q", tt.Texts())
+	if len(mb.searchCalls) == 0 {
+		t.Fatal("expected search.files RPC call for @ mention")
+	}
+	lastSearch := mb.searchCalls[len(mb.searchCalls)-1]
+	if lastSearch.RootPath != "/tmp/wt/capy-comp" || lastSearch.Query != "README" || lastSearch.Limit != 12 {
+		t.Fatalf("unexpected search.files params: %+v", lastSearch)
+	}
+	if !tt.HasText("Mention file or symbol") || !tt.HasText("README.md") || !tt.HasText("docs/readme-guide.md") {
+		t.Fatalf("expected @ mention popup with search.files results; texts=%q", tt.Texts())
 	}
 	if err := tt.Click("Mention README.md"); err != nil {
 		t.Fatalf("click mention candidate failed: %v", err)
@@ -657,5 +793,370 @@ func TestComposerMentionsSlashCommandsContextMeterAndEnterNewline(t *testing.T) 
 	}
 	if !tt.HasText("Context compacted") {
 		t.Fatalf("expected compaction marker after Compact; texts=%q", tt.Texts())
+	}
+}
+
+func TestMentionFallbackOnlyTouchedPathsWhenOffline(t *testing.T) {
+	mb := &mockBackend{
+		searchErr: state.ErrBackendUnavailable,
+	}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	tid := "th-offline-mention"
+	st.UpsertThread(protocol.Thread{
+		ID:           tid,
+		Title:        "Offline mentions",
+		Status:       protocol.ThreadStatusIdle,
+		WorktreePath: "/tmp/wt/offline",
+	})
+	st.ActiveTurnItems[tid] = []protocol.TurnItem{
+		{
+			ID:           "ti-touch-1",
+			ThreadID:     tid,
+			Kind:         protocol.TurnItemFileEdit,
+			TouchedPaths: []string{"pkg/custom/touched.go"},
+		},
+	}
+
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}
+
+	tt := ui.NewTester(view, 920, 800)
+	if err := tt.Click("Ask Capy to build, review, or debug... (@ mention, / commands)"); err != nil {
+		t.Fatalf("focus composer failed: %v", err)
+	}
+	tt.Type("@")
+	if !tt.HasText("pkg/custom/touched.go") {
+		t.Fatalf("expected TouchedPaths fallback when backend unavailable; texts=%q", tt.Texts())
+	}
+	if tt.HasText("cmd/capy/main.go") || tt.HasText("go.mod") {
+		t.Fatalf("expected hardcoded fallback paths removed; texts=%q", tt.Texts())
+	}
+}
+
+func TestRealGitBranchesInHomeAndComposerFooter(t *testing.T) {
+	mb := &mockBackend{
+		branchesRes: protocol.GitBranchesResult{
+			Current:  "feat/parity-wave-1",
+			Branches: []string{"feat/parity-wave-1", "release/v0.10", "hotfix/auth"},
+		},
+	}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.Projects = []protocol.Project{
+		{ID: "proj-1", Name: "capy-swarm", RootPath: "/workspace/capy-swarm"},
+	}
+
+	// 1. HomeView branch picker fetches real branches via git.branches RPC.
+	homeView := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.HomeView(c, st)
+	}
+	ttHome := ui.NewTester(homeView, 1100, 760)
+	if len(mb.branchCalls) == 0 || mb.branchCalls[0].WorktreePath != "/workspace/capy-swarm" {
+		t.Fatalf("expected HomeView git.branches RPC call for project root, got %+v", mb.branchCalls)
+	}
+	if !ttHome.HasText("feat/parity-wave-1") {
+		t.Fatalf("expected current branch from git.branches in HomeView; texts=%q", ttHome.Texts())
+	}
+	if err := ttHome.Click("Base branch: feat/parity-wave-1"); err != nil {
+		t.Fatalf("click HomeView branch select failed: %v", err)
+	}
+	if err := ttHome.ChooseMenuItem("release/v0.10"); err != nil {
+		t.Fatalf("choose fetched branch release/v0.10 failed: %v", err)
+	}
+	if !ttHome.HasText("release/v0.10") {
+		t.Fatalf("expected HomeView branch updated to release/v0.10; texts=%q", ttHome.Texts())
+	}
+
+	// 2. ChatView ComposerFooter fetches real branches and checks out via git.checkout.
+	tid := "th-br-1"
+	st.UpsertThread(protocol.Thread{
+		ID:           tid,
+		ProjectID:    "proj-1",
+		Title:        "Branch switch test",
+		Status:       protocol.ThreadStatusIdle,
+		WorktreePath: "/tmp/wt/branch-test",
+		Branch:       "feat/parity-wave-1",
+	})
+	chatView := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}
+	ttChat := ui.NewTester(chatView, 920, 760)
+	foundWTCall := false
+	for _, bc := range mb.branchCalls {
+		if bc.WorktreePath == "/tmp/wt/branch-test" {
+			foundWTCall = true
+		}
+	}
+	if !foundWTCall {
+		t.Fatalf("expected ComposerFooter git.branches RPC call for worktree, got %+v", mb.branchCalls)
+	}
+	if err := ttChat.Click("Branch feat/parity-wave-1"); err != nil {
+		t.Fatalf("click footer branch picker failed: %v", err)
+	}
+	if err := ttChat.ChooseMenuItem("hotfix/auth"); err != nil {
+		t.Fatalf("choose hotfix/auth failed: %v", err)
+	}
+	if len(mb.checkoutCalls) != 1 || mb.checkoutCalls[0].Branch != "hotfix/auth" || mb.checkoutCalls[0].WorktreePath != "/tmp/wt/branch-test" {
+		t.Fatalf("expected git.checkout RPC with hotfix/auth, got %+v", mb.checkoutCalls)
+	}
+}
+
+func TestAttachmentUploaderRealBytesAndErrorHandling(t *testing.T) {
+	tmpDir := t.TempDir()
+	samplePath := filepath.Join(tmpDir, "spec.txt")
+	sampleContent := []byte("real attachment payload bytes")
+	if err := os.WriteFile(samplePath, sampleContent, 0o644); err != nil {
+		t.Fatalf("write temp attachment: %v", err)
+	}
+
+	ub := &mockUploadBackend{
+		uploadAtt: protocol.Attachment{
+			ID:       "att-daemon-777",
+			Filename: "spec.txt",
+			MimeType: "text/plain",
+			Size:     int64(len(sampleContent)),
+		},
+	}
+	st := state.NewAppState(ub)
+	st.Sound.SetMuted(true)
+	tid := "th-att-1"
+	st.UpsertThread(protocol.Thread{
+		ID:           tid,
+		Title:        "Attachment upload test",
+		Status:       protocol.ThreadStatusIdle,
+		WorktreePath: tmpDir,
+	})
+
+	prevPicker := thread.OnPickAttachmentFile
+	defer func() { thread.OnPickAttachmentFile = prevPicker }()
+	thread.OnPickAttachmentFile = func(cb func(path string)) {
+		cb(samplePath)
+	}
+
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}
+
+	tt := ui.NewTester(view, 920, 760)
+
+	// Open + menu -> Attach file...
+	if err := tt.Click("Attach, environment, organize"); err != nil {
+		t.Fatalf("click + menu failed: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Attach file..."); err != nil {
+		t.Fatalf("choose Attach file... failed: %v", err)
+	}
+	if err := tt.Click("Browse..."); err != nil {
+		t.Fatalf("click Browse... failed: %v", err)
+	}
+
+	if len(ub.uploads) != 1 {
+		t.Fatalf("expected 1 UploadAttachment call, got %d", len(ub.uploads))
+	}
+	up := ub.uploads[0]
+	if up.ThreadID != tid || up.Filename != "spec.txt" || !strings.HasPrefix(up.MimeType, "text/plain") || string(up.Data) != string(sampleContent) {
+		t.Fatalf("unexpected upload call: %+v", up)
+	}
+	if !tt.HasText("spec.txt") {
+		t.Fatalf("expected attached chip spec.txt; texts=%q", tt.Texts())
+	}
+
+	// Send message and verify real uploaded ID is sent in MessageSendParams.AttachmentIDs.
+	if err := tt.Click("Send"); err != nil {
+		t.Fatalf("click Send failed: %v", err)
+	}
+	if len(ub.sentMessages) != 1 {
+		t.Fatalf("expected 1 sent message, got %d", len(ub.sentMessages))
+	}
+	if !slices.Equal(ub.sentMessages[0].AttachmentIDs, []string{"att-daemon-777"}) {
+		t.Fatalf("expected real uploaded attachment ID [att-daemon-777], got %+v", ub.sentMessages[0].AttachmentIDs)
+	}
+
+	// Verify upload error shows toast and never invents fake att-N IDs.
+	ub.uploadErr = errors.New("disk full")
+	if err := tt.Click("Attach, environment, organize"); err != nil {
+		t.Fatalf("re-open + menu failed: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Attach file..."); err != nil {
+		t.Fatalf("choose Attach file... failed: %v", err)
+	}
+	if err := tt.Click("Browse..."); err != nil {
+		t.Fatalf("click Browse... for failing upload failed: %v", err)
+	}
+	hasErrToast := false
+	for _, toast := range st.Toasts {
+		if toast.Kind == state.ToastError && strings.Contains(toast.Body, "disk full") {
+			hasErrToast = true
+		}
+	}
+	if !hasErrToast {
+		t.Fatalf("expected error toast on upload failure, got %+v", st.Toasts)
+	}
+	if tt.HasText("Remove spec.txt") {
+		t.Fatalf("failed upload should not stage attachment chip; texts=%q", tt.Texts())
+	}
+}
+
+func TestHomeViewConsumesRouteNewQueryAndComposeDraft(t *testing.T) {
+	mb := &mockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.Projects = []protocol.Project{
+		{ID: "proj-1", Name: "capy-swarm", RootPath: "/tmp/capy"},
+	}
+
+	// 1. Simulate Issues "Start Thread" navigating with RouteNew{Query: ...}.
+	st.Navigate(state.Route{Kind: state.RouteThreads})
+	st.Navigate(state.Route{Kind: state.RouteNew, Query: "CAP-42: Fix CSV sorting"})
+
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.HomeView(c, st)
+	}
+	tt := ui.NewTester(view, 1100, 760)
+	if st.ActiveRoute().Query != "" {
+		t.Fatalf("expected RouteNew.Query cleared after hydration, got %q", st.ActiveRoute().Query)
+	}
+	if err := tt.Click("Start"); err != nil {
+		t.Fatalf("click Start with hydrated RouteNew.Query failed: %v", err)
+	}
+	if len(mb.createdThreads) != 1 || mb.createdThreads[0].InitialPrompt != "CAP-42: Fix CSV sorting" {
+		t.Fatalf("expected created thread with hydrated query prompt, got %+v", mb.createdThreads)
+	}
+
+	// 2. Simulate Cmd+K quick-compose setting CommandPalette.ComposeDraft.
+	st.CommandPalette.ComposeDraft = "Audit daemon reconnect backoff"
+	st.Navigate(state.Route{Kind: state.RouteNew, Query: "Audit daemon reconnect backoff"})
+	tt.Frame()
+	if st.CommandPalette.ComposeDraft != "" {
+		t.Fatalf("expected CommandPalette.ComposeDraft cleared after hydration, got %q", st.CommandPalette.ComposeDraft)
+	}
+	if err := tt.Click("Start"); err != nil {
+		t.Fatalf("click Start with hydrated ComposeDraft failed: %v", err)
+	}
+	if len(mb.createdThreads) != 2 || mb.createdThreads[1].InitialPrompt != "Audit daemon reconnect backoff" {
+		t.Fatalf("expected second thread with hydrated ComposeDraft, got %+v", mb.createdThreads)
+	}
+}
+
+func TestSlashPlanSkillForkAndRollbackActions(t *testing.T) {
+	mb := &mockBackend{
+		forkedThread: protocol.Thread{
+			ID:     "th-fork-99",
+			Kind:   protocol.ThreadKindThread,
+			Title:  "Forked exploration",
+			Status: protocol.ThreadStatusIdle,
+		},
+		checkpoints: []protocol.Checkpoint{
+			{ID: "cp-1", ThreadID: "th-act-1", TurnIndex: 1},
+			{ID: "cp-2", ThreadID: "th-act-1", TurnIndex: 2},
+		},
+	}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	tid := "th-act-1"
+	st.UpsertThread(protocol.Thread{
+		ID:             tid,
+		Title:          "Slash & fork actions",
+		Status:         protocol.ThreadStatusIdle,
+		PermissionMode: protocol.PermissionSupervised,
+	})
+	st.ActiveMessages[tid] = []protocol.Message{
+		{ID: "m-u-1", ThreadID: tid, Role: protocol.RoleUser, Status: "complete", Text: "Initial request"},
+	}
+	st.Skills = []protocol.Skill{
+		{
+			ID:          "sk-1",
+			Name:        "audit-sql",
+			Description: "Audit SQL migrations",
+			Content:     "Inspect all SQLite migrations for locks and regressions.",
+			Enabled:     true,
+		},
+		{
+			ID:          "sk-2",
+			Name:        "disabled-skill",
+			Description: "Should not appear",
+			Content:     "Hidden",
+			Enabled:     false,
+		},
+	}
+	st.OpenOrFocusThread(tid)
+
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}
+	tt := ui.NewTester(view, 960, 820)
+
+	// 1. Dynamic skill slash command discovery & execution.
+	if err := tt.Click("Ask Capy to build, review, or debug... (@ mention, / commands)"); err != nil {
+		t.Fatalf("focus composer failed: %v", err)
+	}
+	tt.Type("/au")
+	if !tt.HasText("/audit-sql") || tt.HasText("/disabled-skill") {
+		t.Fatalf("expected enabled skill /audit-sql in slash popup; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("/audit-sql audit-sql"); err != nil {
+		t.Fatalf("click skill slash item failed: %v", err)
+	}
+	if err := tt.Click("Send"); err != nil {
+		t.Fatalf("send inserted skill instructions failed: %v", err)
+	}
+	if len(mb.sentMessages) != 1 || !strings.Contains(mb.sentMessages[0].Text, "Inspect all SQLite migrations") {
+		t.Fatalf("expected skill instructions submitted, got %+v", mb.sentMessages)
+	}
+
+	// 2. /plan toggles PermissionPlan and persists via UpdateThread.
+	if err := tt.Click("Queue a follow-up message... (@ mention, / commands)"); err != nil {
+		t.Fatalf("re-focus composer failed: %v", err)
+	}
+	tt.Type("/plan")
+	tt.Key(0, ui.KeyEnter)
+	if len(mb.updatedThreads) != 1 || mb.updatedThreads[0].PermissionMode == nil || *mb.updatedThreads[0].PermissionMode != protocol.PermissionPlan {
+		t.Fatalf("expected /plan to persist PermissionPlan via UpdateThread, got %+v", mb.updatedThreads)
+	}
+	if !tt.HasText("Plan mode") {
+		t.Fatalf("expected Plan mode badge after /plan; texts=%q", tt.Texts())
+	}
+	// Toggle /plan off again.
+	tt.Type("/plan")
+	tt.Key(0, ui.KeyEnter)
+	if len(mb.updatedThreads) != 2 || mb.updatedThreads[1].PermissionMode == nil || *mb.updatedThreads[1].PermissionMode != protocol.PermissionSupervised {
+		t.Fatalf("expected second /plan to toggle back to PermissionSupervised, got %+v", mb.updatedThreads)
+	}
+
+	// 3. Rollback button calls git.checkpoints then thread.rollback with latest checkpoint cp-2.
+	if err := tt.Click("Rollback"); err != nil {
+		t.Fatalf("click Rollback button failed: %v", err)
+	}
+	if len(mb.rollbackCalls) != 1 || mb.rollbackCalls[0].ThreadID != tid || mb.rollbackCalls[0].CheckpointID != "cp-2" {
+		t.Fatalf("expected thread.rollback for latest checkpoint cp-2, got %+v", mb.rollbackCalls)
+	}
+
+	// 4. /fork command calls thread.fork and navigates to the forked thread.
+	if err := tt.Click("Queue a follow-up message... (@ mention, / commands)"); err != nil {
+		t.Fatalf("re-focus composer before /fork failed: %v", err)
+	}
+	tt.Type("/fork")
+	tt.Key(0, ui.KeyEnter)
+	if len(mb.forkCalls) != 1 || mb.forkCalls[0].ThreadID != tid {
+		t.Fatalf("expected thread.fork call from /fork, got %+v", mb.forkCalls)
+	}
+	if st.ActiveRoute().Kind != state.RouteThread || st.ActiveRoute().ID != "th-fork-99" {
+		t.Fatalf("expected navigation to forked thread th-fork-99, got %+v", st.ActiveRoute())
+	}
+
+	// 5. Per-message "Fork here" passes FromMessageID.
+	if err := tt.Click("Fork from m-u-1"); err != nil {
+		t.Fatalf("click per-message Fork here failed: %v", err)
+	}
+	if len(mb.forkCalls) != 2 || mb.forkCalls[1].FromMessageID != "m-u-1" {
+		t.Fatalf("expected thread.fork with FromMessageID=m-u-1, got %+v", mb.forkCalls)
 	}
 }

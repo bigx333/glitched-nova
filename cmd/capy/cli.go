@@ -91,6 +91,11 @@ func resolveCLIPaths(dataDir string, port int, dev bool) (lifecycle.Paths, error
 		cfg.Port = 0
 	} else if port > 0 {
 		cfg.Port = port
+	} else if strings.TrimSpace(dataDir) != "" || strings.TrimSpace(os.Getenv(lifecycle.EnvDataDir)) != "" {
+		// Isolated custom data directories without an explicit port default to an
+		// OS-assigned ephemeral port so they never collide with a running prod/dev daemon.
+		cfg.EphemeralPort = true
+		cfg.Port = 0
 	}
 	return lifecycle.ResolvePaths(cfg)
 }

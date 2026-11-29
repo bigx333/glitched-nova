@@ -293,11 +293,18 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 			}
 			thr.ContextUsage.CompactAtTokens = *p.CompactAt
 		}
+		if p.Todos != nil {
+			thr.Todos = *p.Todos
+		}
 		if len(p.PaneLayoutJSON) > 0 {
 			thr.PaneLayoutJSON = p.PaneLayoutJSON
 		}
 
 		ctxUsageJSON, err := marshalOptionalJSON(thr.ContextUsage)
+		if err != nil {
+			return err
+		}
+		todosJSON, err := marshalOptionalJSON(thr.Todos)
 		if err != nil {
 			return err
 		}
@@ -310,11 +317,11 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 			{
 				SQL: `UPDATE threads
 				      SET title = ?, title_custom = ?, folder_id = ?, provider_id = ?, model_id = ?,
-				          effort = ?, permission_mode = ?, context_usage_json = ?, pane_layout_json = ?, updated_at = ?
+				          effort = ?, permission_mode = ?, context_usage_json = ?, todos_json = ?, pane_layout_json = ?, updated_at = ?
 				      WHERE id = ?`,
 				Args: []any{
 					thr.Title, boolToInt(thr.TitleCustom), nullString(thr.FolderID), thr.ProviderID, thr.ModelID,
-					string(thr.Effort), string(thr.PermissionMode), ctxUsageJSON, paneJSON, nowNS, thr.ID,
+					string(thr.Effort), string(thr.PermissionMode), ctxUsageJSON, todosJSON, paneJSON, nowNS, thr.ID,
 				},
 			},
 		}

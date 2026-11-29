@@ -3,10 +3,11 @@ package pages
 import (
 	"context"
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -24,11 +25,14 @@ type drivePageState struct {
 	PreviewMode   bool // true = Markdown preview for .md files
 	HistoryOpen   bool
 
-	// Cached local volume contents & version snapshots
+	// Cached daemon volume contents & version snapshots
 	Entries       map[string][]protocol.DriveEntry
 	Contents      map[string]map[string]string
 	Versions      map[string][]protocol.DriveVersion
-	Snapshots     map[string]map[int]map[string]string
+	TreeFetched   map[string]bool
+	TreeLoading   map[string]bool
+	ReadFetched   map[string]bool
+	ReadLoading   map[string]bool
 	LoadedVolID   string
 	LoadedPath    string
 	EditorState   *editor.State
@@ -36,11 +40,11 @@ type drivePageState struct {
 	HistoryScroll ui.ScrollState
 
 	// New File / Upload modal
-	NewFileModal  bool
-	NewFilePath   string
-	NewFileBody   string
-	NewVolModal   bool
-	NewVolName    string
+	NewFileModal bool
+	NewFilePath  string
+	NewFileBody  string
+	NewVolModal  bool
+	NewVolName   string
 }
 
 func newDrivePageState() drivePageState {
@@ -50,13 +54,153 @@ func newDrivePageState() drivePageState {
 		Entries:     make(map[string][]protocol.DriveEntry),
 		Contents:    make(map[string]map[string]string),
 		Versions:    make(map[string][]protocol.DriveVersion),
-		Snapshots:   make(map[string]map[int]map[string]string),
+		TreeFetched: make(map[string]bool),
+		TreeLoading: make(map[string]bool),
+		ReadFetched: make(map[string]bool),
+		ReadLoading: make(map[string]bool),
 	}
+}
+
+func driveReadKey(volID, relPath string) string {
+	return volID + "\x00" + relPath
+}
+
+func fetchDriveVolume(st *state.AppState, ds *drivePageState, volID string, refresh bool) {
+	ensureDriveMaps(ds)
+	if volID == "" {
+		return
+	}
+	if !refresh && (ds.TreeFetched[volID] || ds.TreeLoading[volID]) {
+		return
+	}
+	ds.TreeLoading[volID] = true
+	var treeRes protocol.DriveTreeResult
+	var treeOK bool
+	var verRes protocol.DriveVersionsResult
+	var verOK bool
+	runRPC(st, func(ctx context.Context) error {
+		if err := st.Backend.Call(ctx, protocol.MethodDriveTree, protocol.DriveTreeParams{VolumeID: volID}, &treeRes); err == nil {
+			treeOK = true
+		}
+		if err := st.Backend.Call(ctx, protocol.MethodDriveVersions, protocol.IDParams{ID: volID}, &verRes); err == nil {
+			verOK = true
+		}
+		return nil
+	}, func(_ error) {
+		ds.TreeLoading[volID] = false
+		ds.TreeFetched[volID] = true
+		if treeOK {
+			ds.Entries[volID] = treeRes.Entries
+			var totalBytes int64
+			fileCount := 0
+			for _, e := range treeRes.Entries {
+				if !e.IsDir {
+					fileCount++
+					totalBytes += e.Size
+				}
+			}
+			for i := range st.DriveVolumes {
+				if st.DriveVolumes[i].ID == volID {
+					st.DriveVolumes[i].FileCount = fileCount
+					st.DriveVolumes[i].TotalBytes = totalBytes
+					break
+				}
+			}
+		}
+		if verOK {
+			ds.Versions[volID] = verRes.Versions
+			if len(verRes.Versions) > 0 {
+				maxVer := 0
+				for _, v := range verRes.Versions {
+					if v.Version > maxVer {
+						maxVer = v.Version
+					}
+				}
+				for i := range st.DriveVolumes {
+					if st.DriveVolumes[i].ID == volID && maxVer > 0 {
+						st.DriveVolumes[i].CurrentVersion = maxVer
+						break
+					}
+				}
+			}
+		}
+	})
+}
+
+func fetchDriveFile(st *state.AppState, ds *drivePageState, volID, relPath string, refresh bool) {
+	ensureDriveMaps(ds)
+	if volID == "" || relPath == "" {
+		return
+	}
+	k := driveReadKey(volID, relPath)
+	if !refresh && (ds.ReadFetched[k] || ds.ReadLoading[k]) {
+		return
+	}
+	ds.ReadLoading[k] = true
+	var fc protocol.FileContent
+	runRPC(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodDriveRead, protocol.DriveReadParams{
+			VolumeID: volID,
+			Path:     relPath,
+		}, &fc)
+	}, func(err error) {
+		ds.ReadLoading[k] = false
+		ds.ReadFetched[k] = true
+		if err != nil {
+			return
+		}
+		if ds.Contents[volID] == nil {
+			ds.Contents[volID] = make(map[string]string)
+		}
+		ds.Contents[volID][relPath] = fc.Content
+		if ds.SelectedVolID == volID && ds.SelectedPath == relPath {
+			ds.LoadedPath = ""
+		}
+	})
+}
+
+func writeDriveFile(st *state.AppState, ds *drivePageState, volID, cleanPath, content, message string, onSuccess func()) {
+	ensureDriveMaps(ds)
+	var entry protocol.DriveEntry
+	runRPC(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodDriveWrite, protocol.DriveWriteParams{
+			VolumeID: volID,
+			Path:     cleanPath,
+			Content:  content,
+			Message:  message,
+		}, &entry)
+	}, func(err error) {
+		if err != nil {
+			st.PushToast(state.ToastError, "Drive write failed", err.Error())
+			return
+		}
+		if ds.Contents[volID] == nil {
+			ds.Contents[volID] = make(map[string]string)
+		}
+		ds.Contents[volID][cleanPath] = content
+		ds.ReadFetched[driveReadKey(volID, cleanPath)] = true
+		if entry.Path == "" {
+			entry = protocol.DriveEntry{
+				VolumeID: volID,
+				Path:     cleanPath,
+				Size:     int64(len(content)),
+			}
+		}
+		if idx := slices.IndexFunc(ds.Entries[volID], func(e protocol.DriveEntry) bool { return strings.Trim(e.Path, "/") == cleanPath }); idx >= 0 {
+			ds.Entries[volID][idx] = entry
+		} else {
+			ds.Entries[volID] = append(ds.Entries[volID], entry)
+		}
+		if onSuccess != nil {
+			onSuccess()
+		}
+		fetchDriveVolume(st, ds, volID, true)
+	})
 }
 
 // RenderDrive renders Capy's local versioned Drive volumes with scope switcher,
 // ui.Outline directory tree, inline ui/editor.View & ui/markdown.View, New File,
-// and VolumeHistory panel with one-click version restore.
+// Upload, Delete, and VolumeHistory panel with one-click version restore.
 func (p *Pages) RenderDrive(c *ui.Context, st *state.AppState, route state.Route) ui.Element {
 	pal := theme.Current(c)
 	ds := &p.Drive
@@ -119,10 +263,38 @@ func (p *Pages) RenderDrive(c *ui.Context, st *state.AppState, route state.Route
 
 			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 				if activeVol != nil {
+					vid := activeVol.ID
+					subtleActionButton(c, "drv-refresh-btn", "arrow.clockwise", "Refresh", false, func() {
+						fetchDriveVolume(st, ds, vid, true)
+					})
 					subtleActionButton(c, "drv-toggle-hist", "clock", "History", false, func() {
 						ds.HistoryOpen = !ds.HistoryOpen
 					})
 					subtleActionButton(c, "drv-upload-btn", "square.and.arrow.down", "Upload", false, func() {
+						if p.OnBrowseFile != nil {
+							p.OnBrowseFile(func(picked string) {
+								picked = strings.TrimSpace(picked)
+								if picked == "" {
+									return
+								}
+								raw, err := os.ReadFile(picked)
+								if err != nil {
+									st.PushToast(state.ToastError, "Upload failed", err.Error())
+									return
+								}
+								base := path.Base(filepath.ToSlash(picked))
+								if base == "" || base == "." || base == "/" {
+									base = "uploaded.txt"
+								}
+								relPath := "uploads/" + base
+								writeDriveFile(st, ds, vid, relPath, string(raw), "Uploaded "+base, func() {
+									ds.SelectedPath = relPath
+									ds.LoadedPath = ""
+									st.PushToast(state.ToastSuccess, "File uploaded", relPath)
+								})
+							})
+							return
+						}
 						ds.NewFilePath = "uploads/attachment.txt"
 						ds.NewFileBody = ""
 						ds.NewFileModal = true
@@ -132,12 +304,11 @@ func (p *Pages) RenderDrive(c *ui.Context, st *state.AppState, route state.Route
 						ds.NewFileBody = "# New Drive File\n\n"
 						ds.NewFileModal = true
 					})
-				} else {
-					primaryActionButton(c, "drv-new-vol-btn", "plus", "New Volume", func() {
-						ds.NewVolName = capitalizeWord(string(ds.ScopeFilter)) + " Drive"
-						ds.NewVolModal = true
-					})
 				}
+				subtleActionButton(c, "drv-new-vol-btn", "plus", "New Volume", false, func() {
+					ds.NewVolName = capitalizeWord(string(ds.ScopeFilter)) + " Drive"
+					ds.NewVolModal = true
+				})
 			})
 		})
 
@@ -154,8 +325,10 @@ func (p *Pages) RenderDrive(c *ui.Context, st *state.AppState, route state.Route
 			return
 		}
 
-		// Ensure volume has initial file entries & history populated
-		seedVolumeDefaultsIfEmpty(ds, activeVol)
+		// Lazily fetch real drive.tree & drive.versions for the active volume
+		if !ds.TreeFetched[activeVol.ID] && !ds.TreeLoading[activeVol.ID] {
+			fetchDriveVolume(st, ds, activeVol.ID, false)
+		}
 
 		// Volume selector strip if multiple volumes exist in scope
 		if len(volumes) > 1 {
@@ -165,6 +338,7 @@ func (p *Pages) RenderDrive(c *ui.Context, st *state.AppState, route state.Route
 					filterChip(c, "drv-vol-"+vid, v.Name, v.FileCount, ds.SelectedVolID == vid, func() {
 						ds.SelectedVolID = vid
 						ds.SelectedPath = ""
+						fetchDriveVolume(st, ds, vid, false)
 					})
 				}
 			})
@@ -173,7 +347,7 @@ func (p *Pages) RenderDrive(c *ui.Context, st *state.AppState, route state.Route
 
 		// 3-column layout: Outline Directory Tree | Inline Editor/Viewer | VolumeHistory
 		ui.Row(c.Key("drv-body")).Grow(1).FillWidth().Clip().Children(func() {
-			renderDriveTreeSidebar(c, ds, activeVol)
+			renderDriveTreeSidebar(c, st, ds, activeVol)
 			theme.VerticalDivider(c)
 			p.renderDriveEditorPane(c, st, ds, activeVol)
 			if ds.HistoryOpen {
@@ -193,7 +367,7 @@ func (p *Pages) RenderDrive(c *ui.Context, st *state.AppState, route state.Route
 	return root
 }
 
-func renderDriveTreeSidebar(c *ui.Context, ds *drivePageState, vol *protocol.DriveVolume) {
+func renderDriveTreeSidebar(c *ui.Context, st *state.AppState, ds *drivePageState, vol *protocol.DriveVolume) {
 	pal := theme.Current(c)
 	entries := ds.Entries[vol.ID]
 
@@ -262,45 +436,56 @@ func renderDriveTreeSidebar(c *ui.Context, ds *drivePageState, vol *protocol.Dri
 				theme.Badge(c, fmt.Sprintf("v%d", max(vol.CurrentVersion, 1)), pal.Accent, pal.AccentSoft)
 			})
 
-			ui.Outline(c.Key("drv-outline-"+vol.ID), &ds.Outline, roots, func(item string) []string {
-				return childrenMap[item]
-			}, func(item string) {
-				nodePath := item
-				isDir := isDirMap[nodePath]
-				isSel := ds.SelectedPath == nodePath
-				icon := "doc.text"
-				ic := pal.TextMuted
-				if isDir {
-					icon = "folder"
-					ic = pal.Accent
-				}
-				rowBtn := ui.ButtonBase(c.Key("drv-node-"+nodePath)).
-					FillWidth().
-					Height(26).
-					Padding(0, 6).
-					Radius(5).
-					AlignItems(ui.Center).
-					Gap(6).
-					Label(path.Base(nodePath))
-				if isSel {
-					rowBtn.Background(pal.SurfaceActive)
-				} else if rowBtn.Hovered() {
-					rowBtn.Background(pal.SurfaceHover)
-				}
-				rowBtn.OnClick(func() {
-					if !isDir {
-						ds.SelectedPath = nodePath
-					} else if ds.Outline.Open.Has(nodePath) {
-						ds.Outline.Open.Remove(nodePath)
+			if len(roots) == 0 {
+				ui.Column(c.Key("drv-tree-empty")).Grow(1).FillWidth().Padding(12, 4).Gap(6).Children(func() {
+					if ds.TreeLoading[vol.ID] {
+						ui.Text(c, "Loading files...").FontSize(12).TextColor(pal.TextMuted)
 					} else {
-						ds.Outline.Open.Add(nodePath)
+						ui.Text(c, "No files in this volume yet.").FontSize(12).TextColor(pal.TextFaint)
 					}
 				})
-				rowBtn.Children(func() {
-					theme.Icon(c, icon, 12, ic)
-					ui.Text(c, path.Base(nodePath)).FontSize(12).TextColor(pal.Text).SingleLine()
-				})
-			}).Grow(1).FillWidth()
+			} else {
+				ui.Outline(c.Key("drv-outline-"+vol.ID), &ds.Outline, roots, func(item string) []string {
+					return childrenMap[item]
+				}, func(item string) {
+					nodePath := item
+					isDir := isDirMap[nodePath]
+					isSel := ds.SelectedPath == nodePath
+					icon := "doc.text"
+					ic := pal.TextMuted
+					if isDir {
+						icon = "folder"
+						ic = pal.Accent
+					}
+					rowBtn := ui.ButtonBase(c.Key("drv-node-"+nodePath)).
+						FillWidth().
+						Height(26).
+						Padding(0, 6).
+						Radius(5).
+						AlignItems(ui.Center).
+						Gap(6).
+						Label(path.Base(nodePath))
+					if isSel {
+						rowBtn.Background(pal.SurfaceActive)
+					} else if rowBtn.Hovered() {
+						rowBtn.Background(pal.SurfaceHover)
+					}
+					rowBtn.OnClick(func() {
+						if !isDir {
+							ds.SelectedPath = nodePath
+							fetchDriveFile(st, ds, vol.ID, nodePath, false)
+						} else if ds.Outline.Open.Has(nodePath) {
+							ds.Outline.Open.Remove(nodePath)
+						} else {
+							ds.Outline.Open.Add(nodePath)
+						}
+					})
+					rowBtn.Children(func() {
+						theme.Icon(c, icon, 12, ic)
+						ui.Text(c, path.Base(nodePath)).FontSize(12).TextColor(pal.Text).SingleLine()
+					})
+				}).Grow(1).FillWidth()
+			}
 
 			theme.Divider(c)
 			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).Children(func() {
@@ -314,11 +499,25 @@ func (p *Pages) renderDriveEditorPane(c *ui.Context, st *state.AppState, ds *dri
 	pal := theme.Current(c)
 	curPath := ds.SelectedPath
 	if curPath == "" {
-		theme.EmptyState(c, "doc.text", "Select a file", "Choose a file from the Drive directory tree to inspect or edit.", nil)
+		theme.EmptyState(c, "doc.text", "No file selected", "Create a new file, upload a local file, or pick a file from the Drive directory tree.", func() {
+			primaryActionButton(c, "drv-empty-new-file", "plus", "New File", func() {
+				ds.NewFilePath = "notes/untitled.md"
+				ds.NewFileBody = "# New Drive File\n\n"
+				ds.NewFileModal = true
+			})
+		})
 		return
 	}
 
-	content := ds.Contents[vol.ID][curPath]
+	readKey := driveReadKey(vol.ID, curPath)
+	if !ds.ReadFetched[readKey] && !ds.ReadLoading[readKey] {
+		fetchDriveFile(st, ds, vol.ID, curPath, false)
+	}
+
+	content := ""
+	if ds.Contents[vol.ID] != nil {
+		content = ds.Contents[vol.ID][curPath]
+	}
 	if ds.LoadedVolID != vol.ID || ds.LoadedPath != curPath || ds.EditorState == nil {
 		ds.LoadedVolID = vol.ID
 		ds.LoadedPath = curPath
@@ -326,6 +525,7 @@ func (p *Pages) renderDriveEditorPane(c *ui.Context, st *state.AppState, ds *dri
 	}
 
 	isMarkdown := strings.HasSuffix(strings.ToLower(curPath), ".md")
+	vid := vol.ID
 
 	ui.Column(c.Key("drv-editor-col")).Grow(1).FillHeight().Clip().Children(func() {
 		// File header bar
@@ -348,20 +548,41 @@ func (p *Pages) renderDriveEditorPane(c *ui.Context, st *state.AppState, ds *dri
 						ds.PreviewMode = !ds.PreviewMode
 					})
 				}
+				subtleActionButton(c, "drv-del-file", "trash", "Delete", true, func() {
+					runRPC(st, func(ctx context.Context) error {
+						return st.Backend.Call(ctx, protocol.MethodDriveDelete, protocol.DriveDeleteParams{
+							VolumeID: vid,
+							Path:     curPath,
+							Message:  "Deleted " + curPath,
+						}, nil)
+					}, func(err error) {
+						if err != nil {
+							st.PushToast(state.ToastError, "Delete failed", err.Error())
+							return
+						}
+						if ds.Contents[vid] != nil {
+							delete(ds.Contents[vid], curPath)
+						}
+						delete(ds.ReadFetched, driveReadKey(vid, curPath))
+						ds.Entries[vid] = slices.DeleteFunc(ds.Entries[vid], func(e protocol.DriveEntry) bool {
+							return strings.Trim(e.Path, "/") == curPath
+						})
+						if ds.SelectedPath == curPath {
+							ds.SelectedPath = ""
+							ds.LoadedPath = ""
+						}
+						fetchDriveVolume(st, ds, vid, true)
+						st.PushToast(state.ToastInfo, "File deleted", curPath)
+					})
+				})
 				primaryActionButton(c, "drv-save-file", "checkmark", "Save Version", func() {
 					text := ds.EditorState.Buffer.String()
-					ds.Contents[vol.ID][curPath] = text
-					ds.EditorState.Buffer.MarkSaved()
-					recordVolumeVersion(ds, vol, "Updated "+curPath)
-					runRPC(st, func(ctx context.Context) error {
-						return st.Backend.Call(ctx, protocol.MethodDriveWrite, protocol.DriveWriteParams{
-							VolumeID: vol.ID,
-							Path:     curPath,
-							Content:  text,
-							Message:  "Updated " + curPath,
-						}, nil)
-					}, nil)
-					st.PushToast(state.ToastSuccess, "Drive saved", fmt.Sprintf("Saved %s as v%d", curPath, vol.CurrentVersion))
+					writeDriveFile(st, ds, vid, curPath, text, "Updated "+curPath, func() {
+						if ds.EditorState != nil {
+							ds.EditorState.Buffer.MarkSaved()
+						}
+						st.PushToast(state.ToastSuccess, "Drive saved", fmt.Sprintf("Saved %s", curPath))
+					})
 				})
 			})
 		})
@@ -395,11 +616,17 @@ func renderDriveHistoryPanel(c *ui.Context, st *state.AppState, ds *drivePageSta
 			})
 			theme.Divider(c)
 
+			if len(versions) == 0 {
+				ui.Text(c, "No version snapshots recorded yet.").FontSize(12).TextColor(pal.TextFaint)
+				return
+			}
+
 			ui.Scroll(c.Key("drv-hist-scroll")).TrackScroll(&ds.HistoryScroll).Grow(1).FillWidth().Gap(8).Children(func() {
-				for _, v := range versions {
+				for i, v := range versions {
 					ver := v
 					isCur := ver.Version == vol.CurrentVersion
-					ui.Column(c.Key(fmt.Sprintf("drv-ver-%d", ver.Version))).
+					verKey := fmt.Sprintf("drv-ver-%d-%d", ver.Version, i)
+					ui.Column(c.Key(verKey)).
 						FillWidth().
 						Padding(10).
 						Radius(8).
@@ -431,6 +658,7 @@ func renderDriveHistoryPanel(c *ui.Context, st *state.AppState, ds *drivePageSta
 func renderNewDriveFileModal(c *ui.Context, st *state.AppState, ds *drivePageState, vol *protocol.DriveVolume) {
 	pal := theme.Current(c)
 	open := true
+	vid := vol.ID
 	ui.DialogBase(c.Key("drv-new-file-modal"), &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.45)).Center().Padding(24)
 		panel.Width(480).Radius(12).Background(pal.SurfaceElevated).Border(1, pal.Border).Padding(20).Gap(12)
@@ -445,28 +673,13 @@ func renderNewDriveFileModal(c *ui.Context, st *state.AppState, ds *drivePageSta
 				if clean == "" {
 					return
 				}
-				ds.Contents[vol.ID][clean] = ds.NewFileBody
-				if !slices.ContainsFunc(ds.Entries[vol.ID], func(e protocol.DriveEntry) bool { return e.Path == clean }) {
-					ds.Entries[vol.ID] = append(ds.Entries[vol.ID], protocol.DriveEntry{
-						VolumeID:  vol.ID,
-						Path:      clean,
-						Size:      int64(len(ds.NewFileBody)),
-						UpdatedAt: time.Now(),
-					})
-				}
-				recordVolumeVersion(ds, vol, "Added "+clean)
-				ds.SelectedPath = clean
-				ds.LoadedPath = ""
-				ds.NewFileModal = false
-				runRPC(st, func(ctx context.Context) error {
-					return st.Backend.Call(ctx, protocol.MethodDriveWrite, protocol.DriveWriteParams{
-						VolumeID: vol.ID,
-						Path:     clean,
-						Content:  ds.Contents[vol.ID][clean],
-						Message:  "Added " + clean,
-					}, nil)
-				}, nil)
-				st.PushToast(state.ToastSuccess, "File added", clean)
+				body := ds.NewFileBody
+				writeDriveFile(st, ds, vid, clean, body, "Added "+clean, func() {
+					ds.SelectedPath = clean
+					ds.LoadedPath = ""
+					ds.NewFileModal = false
+					st.PushToast(state.ToastSuccess, "File added", clean)
+				})
 			})
 		})
 	})
@@ -491,24 +704,29 @@ func renderNewDriveVolumeModal(c *ui.Context, st *state.AppState, ds *drivePageS
 				if name == "" {
 					return
 				}
-				now := time.Now()
-				vol := protocol.DriveVolume{
-					ID:             nextLocalID("vol"),
-					Scope:          ds.ScopeFilter,
-					Name:           name,
-					CurrentVersion: 1,
-					CreatedAt:      now,
-					UpdatedAt:      now,
-				}
-				st.DriveVolumes = append(st.DriveVolumes, vol)
-				ds.SelectedVolID = vol.ID
-				ds.NewVolModal = false
+				scope := ds.ScopeFilter
+				var created protocol.DriveVolume
 				runRPC(st, func(ctx context.Context) error {
 					return st.Backend.Call(ctx, protocol.MethodDriveVolumeCreate, protocol.DriveVolumeCreateParams{
-						Scope: vol.Scope,
-						Name:  vol.Name,
-					}, nil)
-				}, nil)
+						Scope: scope,
+						Name:  name,
+					}, &created)
+				}, func(err error) {
+					if err != nil {
+						st.PushToast(state.ToastError, "Create volume failed", err.Error())
+						return
+					}
+					if created.ID == "" {
+						st.PushToast(state.ToastError, "Create volume failed", "daemon returned empty volume ID")
+						return
+					}
+					st.DriveVolumes = append(st.DriveVolumes, created)
+					ds.SelectedVolID = created.ID
+					ds.SelectedPath = ""
+					ds.NewVolModal = false
+					fetchDriveVolume(st, ds, created.ID, true)
+					st.PushToast(state.ToastSuccess, "Volume created", created.Name)
+				})
 			})
 		})
 	})
@@ -527,8 +745,17 @@ func ensureDriveMaps(ds *drivePageState) {
 	if ds.Versions == nil {
 		ds.Versions = make(map[string][]protocol.DriveVersion)
 	}
-	if ds.Snapshots == nil {
-		ds.Snapshots = make(map[string]map[int]map[string]string)
+	if ds.TreeFetched == nil {
+		ds.TreeFetched = make(map[string]bool)
+	}
+	if ds.TreeLoading == nil {
+		ds.TreeLoading = make(map[string]bool)
+	}
+	if ds.ReadFetched == nil {
+		ds.ReadFetched = make(map[string]bool)
+	}
+	if ds.ReadLoading == nil {
+		ds.ReadLoading = make(map[string]bool)
 	}
 }
 
@@ -542,94 +769,42 @@ func volumesForScope(vols []protocol.DriveVolume, scope protocol.DriveVolumeScop
 	return out
 }
 
-func seedVolumeDefaultsIfEmpty(ds *drivePageState, vol *protocol.DriveVolume) {
-	if len(ds.Entries[vol.ID]) > 0 {
-		return
-	}
-	now := time.Now()
-	ds.Contents[vol.ID] = map[string]string{
-		"README.md":         fmt.Sprintf("# %s\n\nLocal versioned Capy Drive volume (`%s` scope).\n", vol.Name, vol.Scope),
-		"prompts/review.md": "# Review Guidelines\n\n- Check edge cases\n- Verify tests pass\n",
-	}
-	ds.Entries[vol.ID] = []protocol.DriveEntry{
-		{VolumeID: vol.ID, Path: "README.md", Size: int64(len(ds.Contents[vol.ID]["README.md"])), UpdatedAt: now},
-		{VolumeID: vol.ID, Path: "prompts/review.md", Size: int64(len(ds.Contents[vol.ID]["prompts/review.md"])), UpdatedAt: now},
-	}
-	vol.FileCount = len(ds.Entries[vol.ID])
-	if vol.CurrentVersion <= 0 {
-		vol.CurrentVersion = 1
-	}
-	ds.Snapshots[vol.ID] = map[int]map[string]string{
-		vol.CurrentVersion: cloneStringMap(ds.Contents[vol.ID]),
-	}
-	ds.Versions[vol.ID] = []protocol.DriveVersion{
-		{
-			ID:        nextLocalID("dv"),
-			VolumeID:  vol.ID,
-			Version:   vol.CurrentVersion,
-			Message:   "Initial volume snapshot",
-			FileCount: vol.FileCount,
-			CreatedAt: now,
-		},
-	}
-	ds.Outline.Open.Add("prompts")
-}
-
-func recordVolumeVersion(ds *drivePageState, vol *protocol.DriveVolume, message string) {
-	vol.CurrentVersion++
-	vol.FileCount = len(ds.Entries[vol.ID])
-	var total int64
-	for _, body := range ds.Contents[vol.ID] {
-		total += int64(len(body))
-	}
-	vol.TotalBytes = total
-	vol.UpdatedAt = time.Now()
-	if ds.Snapshots[vol.ID] == nil {
-		ds.Snapshots[vol.ID] = make(map[int]map[string]string)
-	}
-	ds.Snapshots[vol.ID][vol.CurrentVersion] = cloneStringMap(ds.Contents[vol.ID])
-	ds.Versions[vol.ID] = append([]protocol.DriveVersion{{
-		ID:        nextLocalID("dv"),
-		VolumeID:  vol.ID,
-		Version:   vol.CurrentVersion,
-		Message:   message,
-		FileCount: vol.FileCount,
-		CreatedAt: vol.UpdatedAt,
-	}}, ds.Versions[vol.ID]...)
-}
-
 func restoreVolumeVersion(st *state.AppState, ds *drivePageState, vol *protocol.DriveVolume, targetVersion int) {
-	if snap, ok := ds.Snapshots[vol.ID][targetVersion]; ok {
-		ds.Contents[vol.ID] = cloneStringMap(snap)
-		entries := make([]protocol.DriveEntry, 0, len(snap))
-		now := time.Now()
-		for p, body := range snap {
-			entries = append(entries, protocol.DriveEntry{
-				VolumeID:  vol.ID,
-				Path:      p,
-				Size:      int64(len(body)),
-				UpdatedAt: now,
-			})
-		}
-		ds.Entries[vol.ID] = entries
-		recordVolumeVersion(ds, vol, fmt.Sprintf("Restored from v%d", targetVersion))
-		ds.LoadedPath = ""
-	}
+	vid := vol.ID
+	vname := vol.Name
+	var restored protocol.DriveVolume
 	runRPC(st, func(ctx context.Context) error {
 		return st.Backend.Call(ctx, protocol.MethodDriveRestore, protocol.DriveRestoreParams{
-			VolumeID: vol.ID,
+			VolumeID: vid,
 			Version:  targetVersion,
-		}, nil)
-	}, nil)
-	st.PushToast(state.ToastSuccess, "Version restored", fmt.Sprintf("Restored %s to v%d", vol.Name, targetVersion))
-}
-
-func cloneStringMap(in map[string]string) map[string]string {
-	out := make(map[string]string, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
+		}, &restored)
+	}, func(err error) {
+		if err != nil {
+			st.PushToast(state.ToastError, "Restore failed", err.Error())
+			return
+		}
+		if restored.ID != "" {
+			for i := range st.DriveVolumes {
+				if st.DriveVolumes[i].ID == vid {
+					st.DriveVolumes[i] = restored
+					break
+				}
+			}
+		}
+		delete(ds.Contents, vid)
+		prefix := vid + "\x00"
+		for k := range ds.ReadFetched {
+			if strings.HasPrefix(k, prefix) {
+				delete(ds.ReadFetched, k)
+			}
+		}
+		ds.LoadedPath = ""
+		fetchDriveVolume(st, ds, vid, true)
+		if ds.SelectedPath != "" {
+			fetchDriveFile(st, ds, vid, ds.SelectedPath, true)
+		}
+		st.PushToast(state.ToastSuccess, "Version restored", fmt.Sprintf("Restored %s to v%d", vname, targetVersion))
+	})
 }
 
 func capitalizeWord(s string) string {

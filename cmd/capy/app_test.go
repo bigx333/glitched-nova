@@ -643,3 +643,165 @@ func TestPersistedThreadHistoryLoadAndShellPersistence(t *testing.T) {
 		t.Fatalf("expected ThemeMode=dark to survive Hydrate, got %q", freshState.ThemeMode)
 	}
 }
+
+func TestOverviewTodosPersistenceAcrossSQLiteReloadAndAttachmentUpload(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	dataDir := t.TempDir()
+	repoDir := initIntegrationGitRepo(t)
+
+	startServer := func() (*server.Server, *client.Client) {
+		srv, err := server.New(server.Config{
+			DataDir:    dataDir,
+			ListenAddr: "127.0.0.1:0",
+			Version:    "0.1.0-todos-test",
+			BuildID:    "todos-test",
+			Registry:   provider.NewRegistry(provider.NewMockAdapter(provider.MockTurnScript{Outcome: "settled"})),
+		})
+		if err != nil {
+			t.Fatalf("server.New: %v", err)
+		}
+		if err := srv.Start(ctx); err != nil {
+			t.Fatalf("server.Start: %v", err)
+		}
+		cfg := protocol.BootstrapConfig{
+			HTTPURL:         srv.URL(),
+			WSURL:           srv.WSURL(),
+			Token:           srv.Tokens().Full,
+			Scope:           protocol.ScopeFull,
+			ProtocolVersion: protocol.ProtocolVersion,
+		}
+		cli, err := client.New(client.Options{StaticConfig: &cfg})
+		if err != nil {
+			t.Fatalf("client.New: %v", err)
+		}
+		if err := cli.Connect(ctx); err != nil {
+			t.Fatalf("client.Connect: %v", err)
+		}
+		return srv, cli
+	}
+
+	// 1. Start first server instance, create project + thread, and test clientBackend.UploadAttachment + Overview Todos.
+	srv1, cli1 := startServer()
+	backend1 := newClientBackend(cli1)
+
+	var traySyncCount int
+	backend1.SetTraySyncFunc(func() {
+		traySyncCount++
+	})
+
+	proj, err := backend1.CreateProject(ctx, protocol.ProjectCreateParams{
+		Name:     "Todos Repo",
+		Code:     "TDO",
+		RootPath: repoDir,
+	})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	th, err := backend1.CreateThread(ctx, protocol.ThreadCreateParams{
+		ProjectID:    proj.ID,
+		Title:        "Todos & attachment persistence thread",
+		ProviderID:   provider.MockDriverID,
+		ModelID:      "mock-fast",
+		WorktreeMode: "current",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	// Verify real attachment upload roundtrip via clientBackend.UploadAttachment -> POST /api/attachments.
+	payload := []byte("capy wave-2 real attachment bytes\n")
+	att, err := backend1.UploadAttachment(ctx, th.ID, "spec.txt", "text/plain", payload)
+	if err != nil {
+		t.Fatalf("clientBackend.UploadAttachment: %v", err)
+	}
+	if att.ID == "" || att.Filename != "spec.txt" || att.Size != int64(len(payload)) || att.SHA256 == "" {
+		t.Fatalf("unexpected uploaded attachment metadata: %+v", att)
+	}
+
+	// Hydrate UI state and exercise Overview pane Todo add + toggle through thread.update.
+	st1 := state.NewAppState(backend1)
+	st1.Sound.SetMuted(true)
+	if err := backend1.Hydrate(ctx, st1); err != nil {
+		t.Fatalf("Hydrate #1: %v", err)
+	}
+	if traySyncCount == 0 {
+		t.Fatal("expected Hydrate to trigger tray sync callback")
+	}
+
+	paneMgr1 := panes.NewManager()
+	t.Cleanup(paneMgr1.Close)
+	pg1 := pages.NewPages()
+	routes1 := buildRouteRenderer(paneMgr1, pg1)
+
+	st1.OpenOrFocusThread(th.ID)
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st1, routes1)
+	}, 1440, 900)
+	tt.Frame()
+
+	// Add two todos via the Overview pane UI.
+	tt.Click("Add")
+	tt.Frame()
+	tt.Click("Add thread todo...")
+	tt.Type("Verify SQLite reload")
+	tt.Click("Save")
+	tt.Frame()
+
+	tt.Click("Add")
+	tt.Frame()
+	tt.Click("Add thread todo...")
+	tt.Type("Keep pending item")
+	tt.Click("Save")
+	tt.Frame()
+
+	// Toggle the first todo to completed.
+	tt.Click("Toggle Verify SQLite reload")
+	tt.Frame()
+
+	// Shut down first server cleanly to force a full SQLite reopen on the same DataDir.
+	_ = cli1.Close()
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := srv1.Shutdown(shutCtx); err != nil {
+		shutCancel()
+		t.Fatalf("srv1.Shutdown: %v", err)
+	}
+	shutCancel()
+
+	// 2. Boot a brand-new server against the same SQLite database and verify Todos survived reload.
+	srv2, cli2 := startServer()
+	t.Cleanup(func() {
+		_ = cli2.Close()
+		sCtx, sCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer sCancel()
+		_ = srv2.Shutdown(sCtx)
+	})
+
+	reloaded, err := cli2.ThreadGet(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("ThreadGet after SQLite reload: %v", err)
+	}
+	if len(reloaded.Todos) != 2 {
+		t.Fatalf("expected 2 persisted todos after SQLite reload, got %+v", reloaded.Todos)
+	}
+	if reloaded.Todos[0].Title != "Verify SQLite reload" || reloaded.Todos[0].Status != "completed" {
+		t.Fatalf("unexpected first reloaded todo: %+v", reloaded.Todos[0])
+	}
+	if reloaded.Todos[1].Title != "Keep pending item" || reloaded.Todos[1].Status != "pending" {
+		t.Fatalf("unexpected second reloaded todo: %+v", reloaded.Todos[1])
+	}
+
+	// Also verify deleting all todos persists an empty slice across ThreadUpdate.
+	empty := []protocol.TodoItem{}
+	cleared, err := cli2.ThreadUpdate(ctx, protocol.ThreadUpdateParams{
+		ID:    th.ID,
+		Todos: &empty,
+	})
+	if err != nil {
+		t.Fatalf("ThreadUpdate clear todos: %v", err)
+	}
+	if len(cleared.Todos) != 0 {
+		t.Fatalf("expected 0 todos after clearing, got %+v", cleared.Todos)
+	}
+}

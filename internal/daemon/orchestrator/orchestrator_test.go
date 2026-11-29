@@ -3,13 +3,19 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"capy/internal/daemon/provider"
+	"capy/internal/daemon/runtime/workspace"
 	"capy/internal/daemon/store"
 	"capy/internal/protocol"
 )
@@ -525,4 +531,650 @@ func waitUntil(t *testing.T, timeout time.Duration, pred func() bool, msg string
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatal(msg)
+}
+
+// TestKeepAwakeHelperProcess serves as a safe mock subprocess for KeepAwakeController
+// unit tests so tests never spawn or leak macOS `caffeinate`.
+func TestKeepAwakeHelperProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_KEEPAWAKE_HELPER") != "1" {
+		return
+	}
+	select {}
+}
+
+func mockKeepAwakeCmdFactory(ctx context.Context) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestKeepAwakeHelperProcess")
+	cmd.Env = append(os.Environ(), "GO_WANT_KEEPAWAKE_HELPER=1")
+	cmd.WaitDelay = 300 * time.Millisecond
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return cmd.Process.Signal(syscall.SIGTERM)
+	}
+	return cmd
+}
+
+func TestKeepAwakeController_Lifecycle(t *testing.T) {
+	ka := NewKeepAwakeController(KeepAwakeOptions{
+		Cooldown:       40 * time.Millisecond,
+		CommandFactory: mockKeepAwakeCmdFactory,
+	})
+	defer ka.Close()
+
+	// 1. Acquire while disabled must NOT spawn a process.
+	ka.Acquire()
+	if ka.IsHolding() || ka.PID() != 0 {
+		t.Fatalf("expected not holding while disabled, holding=%v pid=%d", ka.IsHolding(), ka.PID())
+	}
+
+	// 2. Enabling while active > 0 spawns the keep-awake command immediately.
+	ka.SetEnabled(true)
+	if !ka.IsHolding() || ka.PID() <= 0 {
+		t.Fatalf("expected holding after SetEnabled(true) with active=1, holding=%v pid=%d", ka.IsHolding(), ka.PID())
+	}
+	firstPID := ka.PID()
+
+	// 3. Releasing to 0 waits through cooldown; re-acquiring during cooldown keeps same PID.
+	ka.Release()
+	if !ka.IsHolding() {
+		t.Fatal("expected still holding during cooldown window")
+	}
+	ka.Acquire()
+	time.Sleep(60 * time.Millisecond)
+	if !ka.IsHolding() || ka.PID() != firstPID {
+		t.Fatalf("expected same PID %d kept alive after re-acquire, got holding=%v pid=%d", firstPID, ka.IsHolding(), ka.PID())
+	}
+
+	// 4. Releasing to 0 and letting cooldown expire terminates and reaps the child.
+	ka.Release()
+	waitUntil(t, 2*time.Second, func() bool {
+		return !ka.IsHolding() && ka.PID() == 0
+	}, "keep-awake did not release after cooldown")
+
+	// 5. Re-acquire spawns fresh child; SetEnabled(false) stops immediately without waiting for cooldown.
+	ka.Acquire()
+	if !ka.IsHolding() || ka.PID() <= 0 {
+		t.Fatal("expected holding on re-acquire")
+	}
+	ka.SetEnabled(false)
+	if ka.IsHolding() || ka.PID() != 0 {
+		t.Fatalf("expected immediate stop on SetEnabled(false), holding=%v pid=%d", ka.IsHolding(), ka.PID())
+	}
+
+	// 6. Close prevents future spawns.
+	ka.SetEnabled(true)
+	if !ka.IsHolding() {
+		t.Fatal("expected holding after re-enable with active=1")
+	}
+	ka.Close()
+	if ka.IsHolding() {
+		t.Fatal("expected stopped after Close")
+	}
+	ka.Acquire()
+	if ka.IsHolding() {
+		t.Fatal("expected Close to prevent future acquisitions")
+	}
+}
+
+// resumeTestAdapter lets tests inspect every SessionRequest and simulate stale
+// session resume failures at either StartSession or async post-SendTurn exit.
+type resumeTestAdapter struct {
+	mu                sync.Mutex
+	requests          []provider.SessionRequest
+	failStartOnResume map[string]bool
+	failTurnOnResume  map[string]bool
+	nextSeq           int
+}
+
+func (a *resumeTestAdapter) DriverID() string { return provider.MockDriverID }
+func (a *resumeTestAdapter) Capabilities() protocol.ProviderCapabilities {
+	return protocol.ProviderCapabilities{Streaming: true, ResumeSession: true, StopTurnInPlace: true}
+}
+func (a *resumeTestAdapter) Probe(context.Context) (protocol.ProviderInfo, error) {
+	return protocol.ProviderInfo{ID: provider.MockDriverID, Available: true, Authenticated: true, Capabilities: a.Capabilities()}, nil
+}
+func (a *resumeTestAdapter) Models(context.Context) ([]protocol.ModelInfo, error) {
+	return []protocol.ModelInfo{{ID: "mock-fast", ProviderID: provider.MockDriverID, Name: "Mock Fast", Enabled: true}}, nil
+}
+func (a *resumeTestAdapter) RecordedRequests() []provider.SessionRequest {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]provider.SessionRequest, len(a.requests))
+	copy(out, a.requests)
+	return out
+}
+func (a *resumeTestAdapter) StartSession(_ context.Context, req provider.SessionRequest, _ *provider.TurnControl) (provider.Session, error) {
+	a.mu.Lock()
+	a.requests = append(a.requests, req)
+	if req.ProviderSessionID != "" && a.failStartOnResume[req.ProviderSessionID] {
+		a.mu.Unlock()
+		return nil, errors.New("stale provider session: not found")
+	}
+	failAsync := req.ProviderSessionID != "" && a.failTurnOnResume[req.ProviderSessionID]
+	a.nextSeq++
+	sid := req.ProviderSessionID
+	if sid == "" {
+		sid = "prov_sess_" + string(rune('0'+a.nextSeq))
+	}
+	a.mu.Unlock()
+
+	s := &resumeTestSession{
+		sid:       sid,
+		failAsync: failAsync,
+		events:    make(chan provider.AgentEvent, 16),
+	}
+	s.events <- provider.AgentEvent{
+		Kind: provider.EventSessionStarted,
+		SessionStarted: &provider.SessionStartedEvent{
+			ProviderID:        provider.MockDriverID,
+			ProviderSessionID: sid,
+			Resumed:           req.ProviderSessionID != "",
+		},
+	}
+	return s, nil
+}
+
+type resumeTestSession struct {
+	sid       string
+	failAsync bool
+	events    chan provider.AgentEvent
+	closeOnce sync.Once
+}
+
+func (s *resumeTestSession) Events() <-chan provider.AgentEvent { return s.events }
+func (s *resumeTestSession) ProviderSessionID() string          { return s.sid }
+func (s *resumeTestSession) Close() error {
+	s.closeOnce.Do(func() { close(s.events) })
+	return nil
+}
+func (s *resumeTestSession) StopTurn(context.Context) error                              { return nil }
+func (s *resumeTestSession) Steer(context.Context, string, string) error                 { return provider.ErrUnsupported }
+func (s *resumeTestSession) RespondRequest(context.Context, string, map[string]any) error { return nil }
+func (s *resumeTestSession) SendTurn(_ context.Context, input provider.TurnInput) error {
+	go func() {
+		if s.failAsync {
+			s.events <- provider.AgentEvent{
+				Kind: provider.EventError,
+				Error: &provider.ErrorEvent{
+					Code:    "process_exited",
+					Message: "No conversation found with session ID",
+					Fatal:   true,
+				},
+			}
+			_ = s.Close()
+			return
+		}
+		s.events <- provider.AgentEvent{
+			Kind:      provider.EventTextDelta,
+			TextDelta: &provider.TextDeltaEvent{MessageID: input.MessageID, Delta: "reply:" + s.sid + ":" + input.Text},
+		}
+		s.events <- provider.AgentEvent{
+			Kind:          provider.EventTurnCompleted,
+			TurnCompleted: &provider.TurnCompletedEvent{TurnID: input.TurnID, MessageID: input.MessageID, Outcome: "settled"},
+		}
+	}()
+	return nil
+}
+
+func TestEngine_SessionResumeAndStaleFallback(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	adapter := &resumeTestAdapter{
+		failStartOnResume: map[string]bool{},
+		failTurnOnResume:  map[string]bool{},
+	}
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           provider.NewRegistry(adapter),
+		EffectPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	eng.StartEffectWorkers(ctx)
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Title:      "Resume Test",
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-fast",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	// Turn 1: fresh session starts with empty ProviderSessionID and records prov_sess_1.
+	if _, err := eng.SendMessage(ctx, "t1", protocol.MessageSendParams{ThreadID: th.ID, Text: "first"}); err != nil {
+		t.Fatalf("Turn 1 SendMessage: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		cur, _ := st.GetThread(ctx, th.ID)
+		return cur.Status == protocol.ThreadStatusIdle && len(adapter.RecordedRequests()) >= 1
+	}, "turn 1 did not settle")
+
+	// Force session teardown so Turn 2 must start a new CLI process with --resume.
+	if err := eng.StopThread(ctx, "stop-1", protocol.ThreadStopParams{ThreadID: th.ID, Teardown: true}); err != nil {
+		t.Fatalf("StopThread teardown: %v", err)
+	}
+
+	// Turn 2: must pass ProviderSessionID="prov_sess_1" into SessionRequest!
+	if _, err := eng.SendMessage(ctx, "t2", protocol.MessageSendParams{ThreadID: th.ID, Text: "second"}); err != nil {
+		t.Fatalf("Turn 2 SendMessage: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		runs, _ := st.ListRuns(ctx, th.ID)
+		return len(runs) >= 2 && runs[1].Status == protocol.RunStatusCompleted
+	}, "turn 2 did not settle")
+
+	reqs := adapter.RecordedRequests()
+	if len(reqs) < 2 || reqs[0].ProviderSessionID != "" || reqs[1].ProviderSessionID != "prov_sess_1" {
+		t.Fatalf("expected turn 2 resume with prov_sess_1, got requests=%+v", reqs)
+	}
+
+	// Turn 3: simulate stale session failing immediately on StartSession (Codex thread/resume path).
+	adapter.mu.Lock()
+	adapter.failStartOnResume["prov_sess_1"] = true
+	adapter.mu.Unlock()
+	_ = eng.StopThread(ctx, "stop-2", protocol.ThreadStopParams{ThreadID: th.ID, Teardown: true})
+
+	if _, err := eng.SendMessage(ctx, "t3", protocol.MessageSendParams{ThreadID: th.ID, Text: "third"}); err != nil {
+		t.Fatalf("Turn 3 SendMessage: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		runs, _ := st.ListRuns(ctx, th.ID)
+		return len(runs) >= 3 && runs[2].Status == protocol.RunStatusCompleted
+	}, "turn 3 did not recover from StartSession resume failure")
+
+	runs, _ := st.ListRuns(ctx, th.ID)
+	freshSID := runs[2].ProviderSessionID
+	if freshSID == "" || freshSID == "prov_sess_1" {
+		t.Fatalf("expected fresh ProviderSessionID after StartSession fallback, got %q", freshSID)
+	}
+
+	// Turn 4: simulate stale session failing asynchronously right after SendTurn (Claude --resume path).
+	adapter.mu.Lock()
+	adapter.failTurnOnResume[freshSID] = true
+	adapter.mu.Unlock()
+	_ = eng.StopThread(ctx, "stop-3", protocol.ThreadStopParams{ThreadID: th.ID, Teardown: true})
+
+	if _, err := eng.SendMessage(ctx, "t4", protocol.MessageSendParams{ThreadID: th.ID, Text: "fourth"}); err != nil {
+		t.Fatalf("Turn 4 SendMessage: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		r, _ := st.ListRuns(ctx, th.ID)
+		return len(r) >= 4 && r[3].Status == protocol.RunStatusCompleted
+	}, "turn 4 did not recover from async resume failure")
+
+	runs, _ = st.ListRuns(ctx, th.ID)
+	if runs[3].ProviderSessionID == "" || runs[3].ProviderSessionID == freshSID {
+		t.Fatalf("expected new ProviderSessionID after async fallback, got %q", runs[3].ProviderSessionID)
+	}
+}
+
+func TestEngine_MCPConfigInjectionAndCleanup(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	mock := provider.NewMockAdapter()
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           provider.NewRegistry(mock),
+		EffectPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	eng.StartEffectWorkers(ctx)
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	projA, _ := st.CreateProject(ctx, protocol.ProjectCreateParams{Name: "ProjA", RootPath: t.TempDir()})
+	projB, _ := st.CreateProject(ctx, protocol.ProjectCreateParams{Name: "ProjB", RootPath: t.TempDir()})
+
+	srvGlobal, err := st.UpsertMCPServer(ctx, protocol.MCPServer{
+		Name:      "fs-mcp",
+		Scope:     "global",
+		Transport: protocol.MCPTransportStdio,
+		Command:   "/usr/local/bin/mcp-fs",
+		Args:      []string{"--readonly"},
+		Env:       map[string]string{"LOG_LEVEL": "debug"},
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertMCPServer global: %v", err)
+	}
+	srvProjA, err := st.UpsertMCPServer(ctx, protocol.MCPServer{
+		Name:      "linear-http",
+		Scope:     "project",
+		ProjectID: projA.ID,
+		Transport: protocol.MCPTransportHTTP,
+		URL:       "http://127.0.0.1:8080/mcp",
+		Headers:   map[string]string{"Authorization": "Bearer secret"},
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertMCPServer projA: %v", err)
+	}
+	_, _ = st.UpsertMCPServer(ctx, protocol.MCPServer{
+		Name:      "disabled-mcp",
+		Scope:     "global",
+		Transport: protocol.MCPTransportStdio,
+		Command:   "/bin/false",
+		Enabled:   false,
+	})
+	_, _ = st.UpsertMCPServer(ctx, protocol.MCPServer{
+		Name:      "other-proj-mcp",
+		Scope:     "project",
+		ProjectID: projB.ID,
+		Transport: protocol.MCPTransportSSE,
+		URL:       "http://127.0.0.1:9090/sse",
+		Enabled:   true,
+	})
+
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Title:      "MCP Thread",
+		ProjectID:  projA.ID,
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-sonnet",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	if _, err := eng.SendMessage(ctx, "mcp-1", protocol.MessageSendParams{ThreadID: th.ID, Text: "check mcp"}); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		cur, _ := st.GetThread(ctx, th.ID)
+		return cur.Status == protocol.ThreadStatusIdle && len(mock.Sessions()) >= 1
+	}, "turn 1 did not settle")
+
+	sess1 := mock.Sessions()[0]
+	mcpPath := sess1.Request().MCPConfigPath
+	wantPath := filepath.Join(st.DataDir(), "mcp-configs", th.ID+".json")
+	if mcpPath != wantPath {
+		t.Fatalf("expected MCPConfigPath %q, got %q", wantPath, mcpPath)
+	}
+
+	raw, err := os.ReadFile(mcpPath)
+	if err != nil {
+		t.Fatalf("read generated MCP config: %v", err)
+	}
+	var cfg struct {
+		MCPServers map[string]map[string]any `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("unmarshal MCP config: %v", err)
+	}
+	if len(cfg.MCPServers) != 2 {
+		t.Fatalf("expected exactly 2 enabled matching MCP servers, got %+v", cfg.MCPServers)
+	}
+	if cfg.MCPServers["fs-mcp"]["command"] != "/usr/local/bin/mcp-fs" {
+		t.Fatalf("unexpected stdio MCP config: %+v", cfg.MCPServers["fs-mcp"])
+	}
+	if cfg.MCPServers["linear-http"]["type"] != "http" || cfg.MCPServers["linear-http"]["url"] != "http://127.0.0.1:8080/mcp" {
+		t.Fatalf("unexpected http MCP config: %+v", cfg.MCPServers["linear-http"])
+	}
+
+	// Disable all matching servers -> stale config file must be cleaned up and MCPConfigPath empty.
+	_, _ = st.ToggleMCPServer(ctx, srvGlobal.ID, false)
+	_, _ = st.ToggleMCPServer(ctx, srvProjA.ID, false)
+
+	if _, err := eng.SendMessage(ctx, "mcp-2", protocol.MessageSendParams{ThreadID: th.ID, Text: "no mcp now"}); err != nil {
+		t.Fatalf("SendMessage 2: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		runs, _ := st.ListRuns(ctx, th.ID)
+		return len(runs) >= 2 && runs[1].Status == protocol.RunStatusCompleted
+	}, "turn 2 did not settle")
+
+	if _, err := os.Stat(wantPath); !os.IsNotExist(err) {
+		t.Fatalf("expected stale MCP config file %q to be deleted, stat err=%v", wantPath, err)
+	}
+	sessions := mock.Sessions()
+	if len(sessions) < 2 || sessions[1].Request().MCPConfigPath != "" {
+		t.Fatalf("expected empty MCPConfigPath when no servers enabled, got %+v", sessions)
+	}
+}
+
+func TestEngine_MemoryAndInstructionsPromptInjection(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	memStore := workspace.NewMemoryStore(st.DataDir())
+	fsSvc := workspace.NewFS(workspace.WithDataDir(st.DataDir()))
+	mock := provider.NewMockAdapter()
+
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           provider.NewRegistry(mock),
+		FS:                 fsSvc,
+		Memory:             memStore,
+		EffectPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	eng.StartEffectWorkers(ctx)
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	wsDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wsDir, "AGENTS.md"), []byte("Workspace rule: always use table-driven tests."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "CLAUDE.md"), []byte("Claude note: prefer minimal diffs."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(st.DataDir(), "AGENTS.md"), []byte("Global rule: concise replies."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	projA, _ := st.CreateProject(ctx, protocol.ProjectCreateParams{Name: "ProjA", RootPath: wsDir})
+	projB, _ := st.CreateProject(ctx, protocol.ProjectCreateParams{Name: "ProjB", RootPath: t.TempDir()})
+
+	// Save active user, project_user, project memories + forgotten memory + other project memory.
+	if _, err := memStore.Save(protocol.MemorySaveParams{
+		Scope: protocol.MemoryScopeUser,
+		Title: "Go Style",
+		Body:  "Prefer stdlib over extra deps.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memStore.Save(protocol.MemorySaveParams{
+		Scope:     protocol.MemoryScopeProjectUser,
+		ProjectID: projA.ID,
+		Title:     "Local Port",
+		Body:      "Dev server runs on port 4321.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SaveMemoryTopic(ctx, protocol.MemorySaveParams{
+		Scope:     protocol.MemoryScopeProject,
+		ProjectID: projA.ID,
+		Title:     "DB Schema",
+		Body:      "SQLite WAL mode is enabled.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	forgotten, err := memStore.Save(protocol.MemorySaveParams{
+		Scope: protocol.MemoryScopeUser,
+		Title: "Forgotten Secret",
+		Body:  "DO_NOT_INJECT_FORGOTTEN",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memStore.Forget(forgotten.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memStore.Save(protocol.MemorySaveParams{
+		Scope:     protocol.MemoryScopeProject,
+		ProjectID: projB.ID,
+		Title:     "Other Project",
+		Body:      "DO_NOT_INJECT_OTHER_PROJECT",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Title:        "Memory Thread",
+		ProjectID:    projA.ID,
+		WorktreePath: wsDir,
+		ProviderID:   provider.MockDriverID,
+		ModelID:      "mock-sonnet",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	preview, err := eng.BuildContextPreview(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("BuildContextPreview: %v", err)
+	}
+	if preview.MemoryCount != 3 {
+		t.Fatalf("expected MemoryCount=3 (user + project_user + project), got %d", preview.MemoryCount)
+	}
+
+	if _, err := eng.SendMessage(ctx, "mem-1", protocol.MessageSendParams{ThreadID: th.ID, Text: "hello"}); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		cur, _ := st.GetThread(ctx, th.ID)
+		return cur.Status == protocol.ThreadStatusIdle && len(mock.Sessions()) >= 1
+	}, "turn did not settle")
+
+	sp := mock.Sessions()[0].Request().SystemPrompt
+	for _, want := range []string{
+		"Workspace rule: always use table-driven tests.",
+		"Claude note: prefer minimal diffs.",
+		"Global rule: concise replies.",
+		"Prefer stdlib over extra deps.",
+		"Dev server runs on port 4321.",
+		"SQLite WAL mode is enabled.",
+	} {
+		if !strings.Contains(sp, want) {
+			t.Fatalf("expected SystemPrompt to contain %q, got:\n%s", want, sp)
+		}
+	}
+	for _, forbidden := range []string{"DO_NOT_INJECT_FORGOTTEN", "DO_NOT_INJECT_OTHER_PROJECT"} {
+		if strings.Contains(sp, forbidden) {
+			t.Fatalf("SystemPrompt leaked forbidden memory %q:\n%s", forbidden, sp)
+		}
+	}
+}
+
+func TestEngine_AttachmentBlobResolutionAndForkRollbackHints(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	drive := workspace.NewDriveStore(st.DataDir())
+	mock := provider.NewMockAdapter()
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           provider.NewRegistry(mock),
+		Drive:              drive,
+		EffectPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	eng.StartEffectWorkers(ctx)
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Title:      "Attach Thread",
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-sonnet",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	// Save attachment blob in DriveStore, persist in SQLite WITHOUT LocalPath
+	// and with generic MIME type to confirm Engine resolves BlobPath + image/png!
+	pngBytes := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d}
+	saved, err := drive.SaveAttachment(th.ID, "ui-shot.png", "", pngBytes)
+	if err != nil {
+		t.Fatalf("SaveAttachment: %v", err)
+	}
+	saved.LocalPath = ""
+	saved.MimeType = "application/octet-stream"
+	persisted, err := st.CreateAttachment(ctx, saved)
+	if err != nil {
+		t.Fatalf("CreateAttachment: %v", err)
+	}
+
+	if _, err := eng.SendMessage(ctx, "att-1", protocol.MessageSendParams{
+		ThreadID:      th.ID,
+		Text:          "Look at this screenshot",
+		AttachmentIDs: []string{persisted.ID},
+	}); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		cur, _ := st.GetThread(ctx, th.ID)
+		return cur.Status == protocol.ThreadStatusIdle && len(mock.Sessions()) >= 1
+	}, "attachment turn did not settle")
+
+	turns := mock.Sessions()[0].SentTurns()
+	if len(turns) != 1 || len(turns[0].Attachments) != 1 {
+		t.Fatalf("expected 1 resolved attachment in TurnInput, got %+v", turns)
+	}
+	gotAtt := turns[0].Attachments[0]
+	wantBlob := drive.BlobPath(persisted.SHA256)
+	if gotAtt.Path != wantBlob {
+		t.Fatalf("expected resolved BlobPath %q, got %q", wantBlob, gotAtt.Path)
+	}
+	if gotAtt.MimeType != "image/png" {
+		t.Fatalf("expected resolved MimeType image/png, got %q", gotAtt.MimeType)
+	}
+
+	// Verify ForkThread & RollbackThread emit CDC hints cleanly.
+	sub := eng.Hub().Subscribe(EventFilter{})
+	defer sub.Close()
+
+	forked, err := eng.ForkThread(ctx, "fork-1", protocol.ThreadForkParams{ThreadID: th.ID, Title: "Forked Copy"})
+	if err != nil {
+		t.Fatalf("ForkThread: %v", err)
+	}
+	if forked.ParentThreadID != th.ID {
+		t.Fatalf("expected forked parent %q, got %q", th.ID, forked.ParentThreadID)
+	}
+	ev := recvRealtime(t, sub.Events(), 2*time.Second)
+	if ev.Type != protocol.RealtimeHint || ev.Hint.Table != protocol.TableThreads || ev.Hint.EntityID != forked.ID {
+		t.Fatalf("expected TableThreads insert hint for fork, got %+v", ev)
+	}
+
+	cp, err := st.CreateCheckpoint(ctx, protocol.Checkpoint{
+		ThreadID:  th.ID,
+		TurnIndex: 1,
+		TreeSHA:   "deadbeef",
+		BaseSHA:   "cafebabe",
+	})
+	if err != nil {
+		t.Fatalf("CreateCheckpoint: %v", err)
+	}
+	if err := eng.RollbackThread(ctx, "rb-1", protocol.ThreadRollbackParams{
+		ThreadID:     th.ID,
+		CheckpointID: cp.ID,
+	}); err != nil {
+		t.Fatalf("RollbackThread: %v", err)
+	}
+	sawCP, sawTD, sawThr := false, false, false
+	deadline := time.After(2 * time.Second)
+	for !(sawCP && sawTD && sawThr) {
+		select {
+		case e := <-sub.Events():
+			if e.Type == protocol.RealtimeHint && e.Hint != nil {
+				switch e.Hint.Table {
+				case protocol.TableCheckpoints:
+					sawCP = true
+				case protocol.TableTurnDiffs:
+					sawTD = true
+				case protocol.TableThreads:
+					sawThr = true
+				}
+			}
+		case <-deadline:
+			t.Fatalf("missing rollback CDC hints: checkpoints=%v turnDiffs=%v threads=%v", sawCP, sawTD, sawThr)
+		}
+	}
 }

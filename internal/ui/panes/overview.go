@@ -2,6 +2,7 @@ package panes
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,6 +14,12 @@ import (
 	"capy/internal/ui/state"
 	"capy/internal/ui/theme"
 )
+
+// ThreadTodosUpdateParams carries thread todo mutations over protocol.MethodThreadUpdate.
+type ThreadTodosUpdateParams struct {
+	ID    string              `json:"id"`
+	Todos []protocol.TodoItem `json:"todos"`
+}
 
 type overviewPaneState struct {
 	loadedChildren bool
@@ -98,8 +105,8 @@ func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID str
 					renderOverviewSummaryCard(c, st, th, key)
 				}
 
-				// 1. Thread Todos (interactive check/uncheck)
-				renderOverviewTodos(c, st, threadID, th, os, key)
+				// 1. Thread Todos (interactive check/uncheck/add/delete, persisted via thread.update)
+				m.renderOverviewTodos(c, st, threadID, th, os, key)
 
 				// 2. Subagents & Tasks Hierarchy Tree (nested up to depth 3)
 				renderOverviewSubagents(c, st, threadID, leafID, os, key)
@@ -157,7 +164,48 @@ func renderOverviewSummaryCard(c *ui.Context, st *state.AppState, th *protocol.T
 		})
 }
 
-func renderOverviewTodos(c *ui.Context, st *state.AppState, threadID string, th *protocol.Thread, os *overviewPaneState, key string) {
+func (m *Manager) persistThreadTodos(st *state.AppState, threadID string, todos []protocol.TodoItem) {
+	if st == nil || st.Backend == nil || threadID == "" {
+		return
+	}
+	cloned := make([]protocol.TodoItem, len(todos))
+	copy(cloned, todos)
+	params := ThreadTodosUpdateParams{
+		ID:    threadID,
+		Todos: cloned,
+	}
+	backend := st.Backend
+	apply := func(err error, updated protocol.Thread) {
+		if err != nil {
+			if !errors.Is(err, state.ErrBackendUnavailable) {
+				st.PushToast(state.ToastError, "Failed to save todos", err.Error())
+			}
+			return
+		}
+		if updated.ID != "" && len(updated.Todos) > 0 {
+			if th, ok := st.FindThread(threadID); ok && th != nil {
+				th.Todos = slices.Clone(updated.Todos)
+			}
+		}
+	}
+	if st.Window() == nil {
+		var updated protocol.Thread
+		err := backend.Call(context.Background(), protocol.MethodThreadUpdate, params, &updated)
+		apply(err, updated)
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		var updated protocol.Thread
+		err := backend.Call(ctx, protocol.MethodThreadUpdate, params, &updated)
+		m.postUI(st, func() {
+			apply(err, updated)
+		})
+	}()
+}
+
+func (m *Manager) renderOverviewTodos(c *ui.Context, st *state.AppState, threadID string, th *protocol.Thread, os *overviewPaneState, key string) {
 	p := theme.Current(c)
 	var todos []protocol.TodoItem
 	if th != nil {
@@ -183,6 +231,9 @@ func renderOverviewTodos(c *ui.Context, st *state.AppState, threadID string, th 
 				}
 				compactButton(c, "ov-add-todo-"+key, "plus", "Add", os.showNewTodo).OnClick(func() {
 					os.showNewTodo = !os.showNewTodo
+					if os.showNewTodo {
+						os.todoInput.Focus(c)
+					}
 				})
 			})
 
@@ -196,6 +247,7 @@ func renderOverviewTodos(c *ui.Context, st *state.AppState, threadID string, th 
 						inp := ui.TextInput(c.Key("ov-todo-input-"+key), &os.newTodoText).
 							Bind(&os.todoInput).
 							Placeholder("Add thread todo...").
+							Label("Add thread todo...").
 							Grow(1)
 						addFn := func() {
 							txt := strings.TrimSpace(os.newTodoText)
@@ -209,6 +261,7 @@ func renderOverviewTodos(c *ui.Context, st *state.AppState, threadID string, th 
 							})
 							os.newTodoText = ""
 							os.showNewTodo = false
+							m.persistThreadTodos(st, threadID, th.Todos)
 						}
 						inp.OnSubmit(addFn)
 						compactButton(c, "ov-todo-save-"+key, "checkmark", "Save", true).OnClick(addFn)
@@ -235,7 +288,8 @@ func renderOverviewTodos(c *ui.Context, st *state.AppState, threadID string, th 
 					row.Background(p.SurfaceHover)
 				}
 				row.Children(func() {
-					cb := ui.CheckboxBase(c.Key(fmt.Sprintf("ov-todo-cb-%s-%d", key, idx)), &checked)
+					cb := ui.Checkbox(c.Key(fmt.Sprintf("ov-todo-cb-%s-%d", key, idx)), &checked, "").
+						Label("Toggle " + td.Title)
 					cb.OnClick(func() {
 						if th == nil || idx >= len(th.Todos) {
 							return
@@ -245,6 +299,7 @@ func renderOverviewTodos(c *ui.Context, st *state.AppState, threadID string, th 
 						} else {
 							th.Todos[idx].Status = "completed"
 						}
+						m.persistThreadTodos(st, threadID, th.Todos)
 					})
 					textColor := p.Text
 					if checked {
@@ -254,6 +309,14 @@ func renderOverviewTodos(c *ui.Context, st *state.AppState, threadID string, th 
 					if td.Status == "in_progress" {
 						theme.Badge(c, "active", p.Accent, p.AccentSoft)
 					}
+					delBtn := theme.IconButton(c.Key(fmt.Sprintf("ov-todo-del-%s-%d-%s", key, idx, td.ID)), "xmark", "Delete "+td.Title, false)
+					delBtn.OnClick(func() {
+						if th == nil || idx < 0 || idx >= len(th.Todos) {
+							return
+						}
+						th.Todos = slices.Delete(th.Todos, idx, idx+1)
+						m.persistThreadTodos(st, threadID, th.Todos)
+					})
 				})
 			}
 		})

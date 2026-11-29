@@ -22,6 +22,7 @@ type mockPaneBackend struct {
 	state.BaseBackend
 	mu          sync.Mutex
 	writeParams []protocol.FSWriteParams
+	todoUpdates []panes.ThreadTodosUpdateParams
 	setupRuns   int
 }
 
@@ -35,6 +36,17 @@ func (b *mockPaneBackend) Call(_ context.Context, method string, params any, res
 		}
 		if res, ok := result.(*protocol.FSWriteResult); ok {
 			res.SHA256 = "sha-next"
+		}
+		return nil
+	case protocol.MethodThreadUpdate:
+		if p, ok := params.(panes.ThreadTodosUpdateParams); ok {
+			b.todoUpdates = append(b.todoUpdates, p)
+		}
+		if res, ok := result.(*protocol.Thread); ok {
+			if p, ok := params.(panes.ThreadTodosUpdateParams); ok {
+				res.ID = p.ID
+				res.Todos = append([]protocol.TodoItem(nil), p.Todos...)
+			}
 		}
 		return nil
 	case protocol.MethodProjectSetupRun:
@@ -566,4 +578,126 @@ func TestPaneFileOptimisticSHASaveDiffFilesAndPrune(t *testing.T) {
 
 	// PruneThread cleans up tabs no longer in the thread layout
 	mgr.PruneThread(tid, st.LayoutForThread(tid))
+}
+
+func TestOverviewTodosPersistenceAddToggleDelete(t *testing.T) {
+	backend := &mockPaneBackend{}
+	st := state.NewAppState(backend)
+	tid := "th-todos-persist"
+	st.Threads = []protocol.Thread{
+		{
+			ID:     tid,
+			Title:  "Todo Persistence Thread",
+			Status: protocol.ThreadStatusIdle,
+			Todos: []protocol.TodoItem{
+				{ID: "td-1", Title: "Write tests", Status: "pending"},
+			},
+		},
+	}
+
+	mgr := panes.NewManager()
+	defer mgr.Close()
+
+	tab := state.PaneTab{ID: "tab-ov-persist", Kind: state.PaneOverview, Title: "Overview", Closable: true}
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, tab, "side", true)
+	}
+	tt := ui.NewTester(view, 960, 720)
+
+	// 1. Toggle existing todo -> persists via thread.update with Status="completed".
+	if err := tt.Click("Toggle Write tests"); err != nil {
+		t.Fatalf("click toggle todo failed: %v", err)
+	}
+	if len(backend.todoUpdates) != 1 || len(backend.todoUpdates[0].Todos) != 1 || backend.todoUpdates[0].Todos[0].Status != "completed" {
+		t.Fatalf("expected persisted completed todo after toggle, got %+v", backend.todoUpdates)
+	}
+
+	// 2. Add a new todo -> persists via thread.update with 2 todos.
+	if err := tt.Click("Add"); err != nil {
+		t.Fatalf("click Add todo failed: %v", err)
+	}
+	if err := tt.Click("Add thread todo..."); err != nil {
+		t.Fatalf("focus todo input failed: %v", err)
+	}
+	tt.Type("Ship wave 1")
+	if err := tt.Click("Save"); err != nil {
+		t.Fatalf("click Save todo failed: %v", err)
+	}
+	if len(backend.todoUpdates) != 2 || len(backend.todoUpdates[1].Todos) != 2 || backend.todoUpdates[1].Todos[1].Title != "Ship wave 1" {
+		t.Fatalf("expected persisted 2 todos after add, got %+v", backend.todoUpdates)
+	}
+
+	// 3. Delete first todo -> persists via thread.update with 1 remaining todo.
+	if err := tt.Click("Delete Write tests"); err != nil {
+		t.Fatalf("click Delete todo failed: %v", err)
+	}
+	if len(backend.todoUpdates) != 3 || len(backend.todoUpdates[2].Todos) != 1 || backend.todoUpdates[2].Todos[0].Title != "Ship wave 1" {
+		t.Fatalf("expected persisted 1 todo after delete, got %+v", backend.todoUpdates)
+	}
+}
+
+func TestCSVTableColumnSortingAscendingAndDescending(t *testing.T) {
+	st := state.NewAppState(nil)
+	tid := "th-csv-sort"
+	mgr := panes.NewManager()
+	defer mgr.Close()
+
+	csvTab := state.PaneTab{ID: "tab-csv-sort", Kind: state.PaneFile, Title: "bench.csv", Path: "bench.csv", Closable: true}
+	mgr.SetFileContent(tid, csvTab.ID, "bench.csv", "Pane,LatencyMs\nDiffs,12.5\nShell,0.8\nFiles,2.4\n", "", "sha-bench")
+
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, csvTab, "side", true)
+	}
+	tt := ui.NewTester(view, 960, 640)
+
+	indexOf := func(texts []string, target string) int {
+		for i, s := range texts {
+			if s == target {
+				return i
+			}
+		}
+		return -1
+	}
+
+	// 1. Click LatencyMs header -> numeric ascending: Shell (0.8), Files (2.4), Diffs (12.5).
+	if err := tt.Click("LatencyMs"); err != nil {
+		t.Fatalf("click LatencyMs header (asc) failed: %v", err)
+	}
+	texts := tt.Texts()
+	iShell, iFiles, iDiffs := indexOf(texts, "Shell"), indexOf(texts, "Files"), indexOf(texts, "Diffs")
+	if iShell < 0 || iFiles < 0 || iDiffs < 0 || !(iShell < iFiles && iFiles < iDiffs) {
+		t.Fatalf("expected ascending numeric order Shell < Files < Diffs, got indices (%d, %d, %d) in %q", iShell, iFiles, iDiffs, texts)
+	}
+
+	// 2. Click LatencyMs header again -> numeric descending: Diffs (12.5), Files (2.4), Shell (0.8).
+	if err := tt.Click("LatencyMs"); err != nil {
+		t.Fatalf("click LatencyMs header (desc) failed: %v", err)
+	}
+	texts = tt.Texts()
+	iShell, iFiles, iDiffs = indexOf(texts, "Shell"), indexOf(texts, "Files"), indexOf(texts, "Diffs")
+	if !(iDiffs < iFiles && iFiles < iShell) {
+		t.Fatalf("expected descending numeric order Diffs < Files < Shell, got indices (%d, %d, %d) in %q", iDiffs, iFiles, iShell, texts)
+	}
+
+	// 3. Click Pane header -> alphabetical ascending: Diffs, Files, Shell.
+	if err := tt.Click("Pane"); err != nil {
+		t.Fatalf("click Pane header (asc) failed: %v", err)
+	}
+	texts = tt.Texts()
+	iShell, iFiles, iDiffs = indexOf(texts, "Shell"), indexOf(texts, "Files"), indexOf(texts, "Diffs")
+	if !(iDiffs < iFiles && iFiles < iShell) {
+		t.Fatalf("expected alphabetical ascending order Diffs < Files < Shell, got indices (%d, %d, %d) in %q", iDiffs, iFiles, iShell, texts)
+	}
+
+	// 4. Click Pane header again -> alphabetical descending: Shell, Files, Diffs.
+	if err := tt.Click("Pane"); err != nil {
+		t.Fatalf("click Pane header (desc) failed: %v", err)
+	}
+	texts = tt.Texts()
+	iShell, iFiles, iDiffs = indexOf(texts, "Shell"), indexOf(texts, "Files"), indexOf(texts, "Diffs")
+	if !(iShell < iFiles && iFiles < iDiffs) {
+		t.Fatalf("expected alphabetical descending order Shell < Files < Diffs, got indices (%d, %d, %d) in %q", iShell, iFiles, iDiffs, texts)
+	}
 }

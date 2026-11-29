@@ -78,6 +78,7 @@ type Config struct {
 	Memory    *workspace.MemoryStore
 	MCP       *workspace.MCPHost
 	Importer  *provider.Importer
+	KeepAwake *orchestrator.KeepAwakeController
 
 	// Optional explicit token pair (rotated on Start into DataDir if nil).
 	Tokens *lifecycle.TokenPair
@@ -249,6 +250,7 @@ func New(cfg Config) (*Server, error) {
 		Drive:     driveStore,
 		Memory:    memStore,
 		Skills:    skillStore,
+		KeepAwake: cfg.KeepAwake,
 	})
 	if err != nil {
 		if ownsStore {

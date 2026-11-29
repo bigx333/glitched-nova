@@ -1,7 +1,14 @@
 package pages_test
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"image"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,8 +21,510 @@ import (
 	"capy/internal/ui/state"
 )
 
-func seedPagesTestState() *state.AppState {
-	st := state.NewAppState(nil)
+type recordedCall struct {
+	Method string
+	Params any
+}
+
+type recordingBackend struct {
+	state.BaseBackend
+	mu             sync.Mutex
+	calls          []recordedCall
+	createThreads  []protocol.ThreadCreateParams
+	updateThreads  []protocol.ThreadUpdateParams
+	updateSettings []protocol.AppPreferences
+	listPulls      []protocol.PRListParams
+	createProjects []protocol.ProjectCreateParams
+
+	// Customizable responses
+	prDiffFiles       []protocol.PullDiffFile
+	prChecks          []protocol.PullCheck
+	prComments        []protocol.PullComment
+	driveEntries      map[string][]protocol.DriveEntry
+	driveContents     map[string]map[string]string
+	driveVersions     map[string][]protocol.DriveVersion
+	automationRuns    map[string][]protocol.AutomationRun
+	issueComments     map[string][]protocol.IssueComment
+	worktrees         []protocol.Worktree
+	envVars           map[string][]protocol.EnvVar
+	importCandidates  []protocol.ImportCandidate
+	usageSummary      *protocol.UsageSummary
+	mcpProbeResponses map[string]protocol.MCPServer
+	nextSeq           int
+}
+
+func newRecordingBackend() *recordingBackend {
+	return &recordingBackend{
+		driveEntries:      make(map[string][]protocol.DriveEntry),
+		driveContents:     make(map[string]map[string]string),
+		driveVersions:     make(map[string][]protocol.DriveVersion),
+		automationRuns:    make(map[string][]protocol.AutomationRun),
+		issueComments:     make(map[string][]protocol.IssueComment),
+		envVars:           make(map[string][]protocol.EnvVar),
+		mcpProbeResponses: make(map[string]protocol.MCPServer),
+	}
+}
+
+func (b *recordingBackend) nextID(prefix string) string {
+	b.nextSeq++
+	return fmt.Sprintf("%s-daemon-%d", prefix, b.nextSeq)
+}
+
+func (b *recordingBackend) hasCall(method string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, c := range b.calls {
+		if c.Method == method {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *recordingBackend) callsFor(method string) []recordedCall {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []recordedCall
+	for _, c := range b.calls {
+		if c.Method == method {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func decodeInto(src any, dst any) error {
+	if dst == nil || src == nil {
+		return nil
+	}
+	raw, err := json.Marshal(src)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, dst)
+}
+
+func (b *recordingBackend) Call(_ context.Context, method string, params any, result any) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.calls = append(b.calls, recordedCall{Method: method, Params: params})
+	now := time.Now()
+
+	switch method {
+	case protocol.MethodPRGet:
+		p, _ := params.(protocol.PRGetParams)
+		return decodeInto(protocol.PullRequest{
+			ID:           fmt.Sprintf("%s#%d", p.RepoFull, p.Number),
+			RepoFullName: p.RepoFull,
+			Number:       p.Number,
+			Title:        "feat: native full-parity pages",
+			State:        protocol.PullStateOpen,
+			HeadBranch:   "feat/pages",
+			BaseBranch:   "main",
+			UpdatedAt:    now,
+		}, result)
+	case protocol.MethodPRChecks:
+		return decodeInto(protocol.PRChecksResult{Checks: b.prChecks}, result)
+	case protocol.MethodPRComments:
+		return decodeInto(protocol.PRCommentsResult{Comments: b.prComments}, result)
+	case protocol.MethodPRDiff:
+		return decodeInto(protocol.PRDiffResult{Files: b.prDiffFiles}, result)
+	case protocol.MethodPRCreate:
+		p, _ := params.(protocol.PRCreateParams)
+		return decodeInto(protocol.PullRequest{
+			ID:           "org/capy#99",
+			RepoFullName: "org/capy",
+			Number:       99,
+			Title:        p.Title,
+			Body:         p.Body,
+			HeadBranch:   p.HeadBranch,
+			BaseBranch:   p.BaseBranch,
+			Draft:        p.Draft,
+			State:        protocol.PullStateOpen,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		}, result)
+	case protocol.MethodPRComment:
+		p, _ := params.(protocol.PRCommentParams)
+		return decodeInto(protocol.PullComment{
+			ID:        b.nextID("prc"),
+			Author:    "nelson",
+			Body:      p.Body,
+			Path:      p.Path,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}, result)
+	case protocol.MethodPRReview:
+		p, _ := params.(protocol.PRReviewParams)
+		return decodeInto(protocol.PullReview{
+			ID:          b.nextID("prrev"),
+			State:       p.Event,
+			Body:        p.Body,
+			SubmittedAt: now,
+		}, result)
+	case protocol.MethodPRMerge, protocol.MethodPRMarkViewed:
+		return decodeInto(protocol.OKResult{OK: true}, result)
+	case protocol.MethodPRAction:
+		p, _ := params.(protocol.PRActionParams)
+		stVal := protocol.PullStateOpen
+		draft := false
+		switch p.Action {
+		case "close":
+			stVal = protocol.PullStateClosed
+		case "draft":
+			stVal = protocol.PullStateDraft
+			draft = true
+		case "ready", "reopen":
+			stVal = protocol.PullStateOpen
+		}
+		return decodeInto(protocol.PullRequest{
+			ID:           fmt.Sprintf("org/capy#%d", p.Number),
+			RepoFullName: "org/capy",
+			Number:       p.Number,
+			Title:        "feat: native full-parity pages",
+			State:        stVal,
+			Draft:        draft,
+			HeadBranch:   "feat/pages",
+			BaseBranch:   "main",
+			UpdatedAt:    now,
+		}, result)
+
+	case protocol.MethodDriveVolumeCreate:
+		p, _ := params.(protocol.DriveVolumeCreateParams)
+		vol := protocol.DriveVolume{
+			ID:             b.nextID("vol"),
+			Scope:          p.Scope,
+			Name:           p.Name,
+			CurrentVersion: 1,
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		}
+		return decodeInto(vol, result)
+	case protocol.MethodDriveTree:
+		p, _ := params.(protocol.DriveTreeParams)
+		return decodeInto(protocol.DriveTreeResult{Entries: b.driveEntries[p.VolumeID]}, result)
+	case protocol.MethodDriveVersions:
+		p, _ := params.(protocol.IDParams)
+		return decodeInto(protocol.DriveVersionsResult{Versions: b.driveVersions[p.ID]}, result)
+	case protocol.MethodDriveRead:
+		p, _ := params.(protocol.DriveReadParams)
+		body := ""
+		if b.driveContents[p.VolumeID] != nil {
+			body = b.driveContents[p.VolumeID][p.Path]
+		}
+		return decodeInto(protocol.FileContent{
+			Path:    p.Path,
+			Kind:    "text",
+			Content: body,
+			Size:    int64(len(body)),
+		}, result)
+	case protocol.MethodDriveWrite:
+		p, _ := params.(protocol.DriveWriteParams)
+		if b.driveContents[p.VolumeID] == nil {
+			b.driveContents[p.VolumeID] = make(map[string]string)
+		}
+		b.driveContents[p.VolumeID][p.Path] = p.Content
+		entry := protocol.DriveEntry{
+			VolumeID:  p.VolumeID,
+			Path:      p.Path,
+			Size:      int64(len(p.Content)),
+			UpdatedAt: now,
+		}
+		entries := b.driveEntries[p.VolumeID]
+		if idx := slices.IndexFunc(entries, func(e protocol.DriveEntry) bool { return e.Path == p.Path }); idx >= 0 {
+			entries[idx] = entry
+		} else {
+			entries = append(entries, entry)
+		}
+		b.driveEntries[p.VolumeID] = entries
+		nextV := len(b.driveVersions[p.VolumeID]) + 1
+		b.driveVersions[p.VolumeID] = append([]protocol.DriveVersion{{
+			ID:        b.nextID("dv"),
+			VolumeID:  p.VolumeID,
+			Version:   nextV,
+			Message:   p.Message,
+			FileCount: len(entries),
+			CreatedAt: now,
+		}}, b.driveVersions[p.VolumeID]...)
+		return decodeInto(entry, result)
+	case protocol.MethodDriveDelete:
+		p, _ := params.(protocol.DriveDeleteParams)
+		if b.driveContents[p.VolumeID] != nil {
+			delete(b.driveContents[p.VolumeID], p.Path)
+		}
+		b.driveEntries[p.VolumeID] = slices.DeleteFunc(b.driveEntries[p.VolumeID], func(e protocol.DriveEntry) bool { return e.Path == p.Path })
+		return decodeInto(protocol.OKResult{OK: true}, result)
+	case protocol.MethodDriveRestore:
+		p, _ := params.(protocol.DriveRestoreParams)
+		return decodeInto(protocol.DriveVolume{
+			ID:             p.VolumeID,
+			Scope:          protocol.DriveScopeUser,
+			Name:           "Personal Drive",
+			CurrentVersion: p.Version + 1,
+			UpdatedAt:      now,
+		}, result)
+
+	case protocol.MethodAutomationRuns:
+		p, _ := params.(protocol.AutomationRunsParams)
+		return decodeInto(protocol.AutomationRunsResult{Runs: b.automationRuns[p.AutomationID]}, result)
+	case protocol.MethodAutomationTrigger:
+		p, _ := params.(protocol.IDParams)
+		run := protocol.AutomationRun{
+			ID:           b.nextID("arun"),
+			AutomationID: p.ID,
+			ThreadID:     b.nextID("th-auto"),
+			Trigger:      "manual",
+			Status:       protocol.AutomationRunRunning,
+			StartedAt:    now,
+		}
+		b.automationRuns[p.ID] = append([]protocol.AutomationRun{run}, b.automationRuns[p.ID]...)
+		return decodeInto(run, result)
+	case protocol.MethodAutomationCancelRun:
+		return decodeInto(protocol.OKResult{OK: true}, result)
+	case protocol.MethodAutomationCreate:
+		p, _ := params.(protocol.AutomationCreateParams)
+		return decodeInto(protocol.Automation{
+			ID:        b.nextID("auto"),
+			Name:      p.Name,
+			Prompt:    p.Prompt,
+			CronExpr:  p.CronExpr,
+			Enabled:   p.Enabled,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}, result)
+
+	case protocol.MethodIssueComments:
+		p, _ := params.(protocol.IDParams)
+		return decodeInto(protocol.IssueCommentsResult{Comments: b.issueComments[p.ID]}, result)
+	case protocol.MethodIssueAddComment:
+		p, _ := params.(protocol.IssueAddCommentParams)
+		cm := protocol.IssueComment{
+			ID:        b.nextID("icm"),
+			IssueID:   p.IssueID,
+			Author:    p.Author,
+			Body:      p.Body,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		b.issueComments[p.IssueID] = append(b.issueComments[p.IssueID], cm)
+		return decodeInto(cm, result)
+	case protocol.MethodIssueCreate:
+		p, _ := params.(protocol.IssueCreateParams)
+		return decodeInto(protocol.Issue{
+			ID:          b.nextID("iss"),
+			Code:        "CAP-42",
+			Number:      42,
+			ProjectID:   p.ProjectID,
+			Title:       p.Title,
+			Description: p.Description,
+			StateID:     p.StateID,
+			Priority:    p.Priority,
+			Assignee:    p.Assignee,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}, result)
+	case protocol.MethodIssueRelationAdd:
+		p, _ := params.(protocol.IssueRelationAddParams)
+		return decodeInto(protocol.IssueRelation{
+			ID:            b.nextID("rel"),
+			IssueID:       p.IssueID,
+			TargetIssueID: p.TargetIssueID,
+			Kind:          p.Kind,
+			CreatedAt:     now,
+		}, result)
+	case protocol.MethodIssueRelationDelete, protocol.MethodIssueMove, protocol.MethodIssueUpdate, protocol.MethodIssueDelete:
+		return decodeInto(protocol.OKResult{OK: true}, result)
+	case protocol.MethodIssueStateUpsert:
+		p, _ := params.(protocol.IssueState)
+		if p.ID == "" {
+			p.ID = b.nextID("ist")
+		}
+		return decodeInto(p, result)
+	case protocol.MethodIssueStateDelete, protocol.MethodIssueStateReorder:
+		return decodeInto(protocol.OKResult{OK: true}, result)
+
+	case protocol.MethodCaptainCreate:
+		p, _ := params.(protocol.CaptainCreateParams)
+		m := p.Meta
+		return decodeInto(protocol.Thread{
+			ID:          b.nextID("cap"),
+			Kind:        protocol.ThreadKindCaptain,
+			ProjectID:   p.ProjectID,
+			Title:       p.Title,
+			Status:      protocol.ThreadStatusIdle,
+			CaptainMeta: &m,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}, result)
+	case protocol.MethodCaptainCrewAdd, protocol.MethodCaptainCrewRemove, protocol.MethodCaptainCrewMove:
+		return decodeInto(protocol.OKResult{OK: true}, result)
+
+	case protocol.MethodMCPUpsert:
+		p, _ := params.(protocol.MCPServer)
+		if p.ID == "" {
+			p.ID = b.nextID("mcp")
+		}
+		return decodeInto(p, result)
+	case protocol.MethodMCPProbe:
+		p, _ := params.(protocol.IDParams)
+		if resp, ok := b.mcpProbeResponses[p.ID]; ok {
+			return decodeInto(resp, result)
+		}
+		return decodeInto(protocol.MCPServer{
+			ID:     p.ID,
+			Status: "ready",
+			Tools:  []protocol.MCPTool{{Name: "ping", Enabled: true}},
+		}, result)
+	case protocol.MethodMCPDelete:
+		return decodeInto(protocol.OKResult{OK: true}, result)
+
+	case protocol.MethodProjectEnvList:
+		p, _ := params.(protocol.ProjectEnvListParams)
+		return decodeInto(protocol.ProjectEnvListResult{Vars: b.envVars[p.ScopeID]}, result)
+	case protocol.MethodProjectEnvSet:
+		p, _ := params.(protocol.ProjectEnvSetParams)
+		ev := protocol.EnvVar{ID: b.nextID("env"), Scope: p.Scope, ScopeID: p.ScopeID, Key: p.Key, Value: p.Value, Secret: p.Secret}
+		b.envVars[p.ScopeID] = append(b.envVars[p.ScopeID], ev)
+		return decodeInto(ev, result)
+	case protocol.MethodProjectEnvDelete:
+		return decodeInto(protocol.OKResult{OK: true}, result)
+
+	case protocol.MethodWorktreeList:
+		return decodeInto(protocol.WorktreeListResult{Worktrees: b.worktrees}, result)
+	case protocol.MethodWorktreeArchive:
+		p, _ := params.(protocol.IDParams)
+		for i := range b.worktrees {
+			if b.worktrees[i].ID == p.ID {
+				b.worktrees[i].ArchivedAt = &now
+				return decodeInto(b.worktrees[i], result)
+			}
+		}
+		return decodeInto(protocol.Worktree{ID: p.ID, ArchivedAt: &now}, result)
+	case protocol.MethodWorktreeRestore:
+		p, _ := params.(protocol.IDParams)
+		for i := range b.worktrees {
+			if b.worktrees[i].ID == p.ID {
+				b.worktrees[i].ArchivedAt = nil
+				return decodeInto(b.worktrees[i], result)
+			}
+		}
+		return decodeInto(protocol.Worktree{ID: p.ID}, result)
+	case protocol.MethodWorktreeDelete:
+		return decodeInto(protocol.OKResult{OK: true}, result)
+
+	case protocol.MethodSkillToggle:
+		p, _ := params.(protocol.SkillToggleParams)
+		return decodeInto(protocol.Skill{ID: p.ID, Enabled: p.Enabled}, result)
+	case protocol.MethodSkillSave:
+		p, _ := params.(protocol.SkillSaveParams)
+		return decodeInto(protocol.Skill{
+			ID:          p.ID,
+			Name:        p.Name,
+			Description: p.Description,
+			Scope:       p.Scope,
+			ProjectID:   p.ProjectID,
+			Globs:       p.Globs,
+			AlwaysApply: p.AlwaysApply,
+			Content:     p.Content,
+			Enabled:     true,
+		}, result)
+
+	case protocol.MethodImportScan:
+		return decodeInto(protocol.ImportScanResult{Candidates: b.importCandidates}, result)
+	case protocol.MethodImportRun:
+		p, _ := params.(protocol.ImportRunParams)
+		return decodeInto(protocol.ImportResult{
+			ImportedCount: len(p.CandidateIDs),
+			SkippedCount:  0,
+			ThreadIDs:     []string{b.nextID("th-imp")},
+		}, result)
+
+	case protocol.MethodFolderUnassign, protocol.MethodFolderAssign:
+		return decodeInto(protocol.OKResult{OK: true}, result)
+	}
+	return nil
+}
+
+func (b *recordingBackend) CreateThread(_ context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.createThreads = append(b.createThreads, p)
+	now := time.Now()
+	return protocol.Thread{
+		ID:         b.nextID("th"),
+		Kind:       p.Kind,
+		ProjectID:  p.ProjectID,
+		CaptainID:  p.CaptainID,
+		Title:      p.Title,
+		Status:     protocol.ThreadStatusIdle,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}, nil
+}
+
+func (b *recordingBackend) GetThread(_ context.Context, id string) (protocol.Thread, error) {
+	now := time.Now()
+	return protocol.Thread{
+		ID:        id,
+		Kind:      protocol.ThreadKindAutomation,
+		Title:     "Daemon automation thread " + id,
+		Status:    protocol.ThreadStatusWorking,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}, nil
+}
+
+func (b *recordingBackend) UpdateThread(_ context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.updateThreads = append(b.updateThreads, p)
+	return protocol.Thread{ID: p.ID}, nil
+}
+
+func (b *recordingBackend) ListPulls(_ context.Context, p protocol.PRListParams) (protocol.PRListResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.listPulls = append(b.listPulls, p)
+	return protocol.PRListResult{}, nil
+}
+
+func (b *recordingBackend) CreateProject(_ context.Context, p protocol.ProjectCreateParams) (protocol.Project, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.createProjects = append(b.createProjects, p)
+	now := time.Now()
+	return protocol.Project{
+		ID:            b.nextID("proj"),
+		Name:          p.Name,
+		RootPath:      p.RootPath,
+		DefaultBranch: "main",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}, nil
+}
+
+func (b *recordingBackend) UpdateSettings(_ context.Context, prefs protocol.AppPreferences) (protocol.AppPreferences, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.updateSettings = append(b.updateSettings, prefs)
+	return prefs, nil
+}
+
+func (b *recordingBackend) GetUsageSummary(_ context.Context, _ protocol.UsageSummaryParams) (protocol.UsageSummary, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.usageSummary != nil {
+		return *b.usageSummary, nil
+	}
+	return protocol.UsageSummary{}, nil
+}
+
+func (b *recordingBackend) ListThreads(_ context.Context, _ protocol.ThreadListParams) (protocol.ThreadListResult, error) {
+	return protocol.ThreadListResult{}, nil
+}
+
+func seedPagesTestStateWithBackend(bk *recordingBackend) *state.AppState {
+	st := state.NewAppState(bk)
 	st.Sound.SetMuted(true)
 	now := time.Now()
 
@@ -140,11 +649,8 @@ func seedPagesTestState() *state.AppState {
 			UpdatedAt:     now,
 		},
 	}
-	st.AutomationRuns["auto-1"] = []protocol.AutomationRun{
-		{ID: "arun-1", AutomationID: "auto-1", ThreadID: "th-1", Trigger: "schedule", Status: protocol.AutomationRunSucceeded, StartedAt: now.Add(-2 * time.Hour)},
-	}
 	st.DriveVolumes = []protocol.DriveVolume{
-		{ID: "vol-user-1", Scope: protocol.DriveScopeUser, Name: "Personal Drive", CurrentVersion: 2, FileCount: 2, TotalBytes: 256, CreatedAt: now, UpdatedAt: now},
+		{ID: "vol-user-1", Scope: protocol.DriveScopeUser, Name: "Personal Drive", CurrentVersion: 2, FileCount: 1, TotalBytes: 256, CreatedAt: now, UpdatedAt: now},
 		{ID: "vol-cap-1", Scope: protocol.DriveScopeCaptain, Name: "Release Captain Drive", CurrentVersion: 1, FileCount: 1, TotalBytes: 128, CreatedAt: now, UpdatedAt: now},
 	}
 	st.MemoryTopics = []protocol.MemoryTopic{
@@ -189,6 +695,52 @@ func seedPagesTestState() *state.AppState {
 			},
 		},
 	}
+
+	if bk != nil {
+		bk.prDiffFiles = []protocol.PullDiffFile{
+			{
+				DiffFile: protocol.DiffFile{
+					Path:      "internal/ui/pages/pulls.go",
+					Status:    "modified",
+					Additions: 12,
+					Deletions: 3,
+					Patch:     "--- a/internal/ui/pages/pulls.go\n+++ b/internal/ui/pages/pulls.go\n@@ -1,2 +1,3 @@\n package pages\n+// real diff patch\n",
+				},
+			},
+		}
+		bk.driveEntries["vol-user-1"] = []protocol.DriveEntry{
+			{VolumeID: "vol-user-1", Path: "notes/guide.md", Size: 42, UpdatedAt: now},
+		}
+		bk.driveContents["vol-user-1"] = map[string]string{
+			"notes/guide.md": "# Daemon Guide\n\nLoaded via drive.read.",
+		}
+		bk.driveVersions["vol-user-1"] = []protocol.DriveVersion{
+			{ID: "dv-2", VolumeID: "vol-user-1", Version: 2, Message: "Added guide", FileCount: 1, CreatedAt: now},
+			{ID: "dv-1", VolumeID: "vol-user-1", Version: 1, Message: "Initial", FileCount: 0, CreatedAt: now.Add(-time.Hour)},
+		}
+		bk.automationRuns["auto-1"] = []protocol.AutomationRun{
+			{ID: "arun-1", AutomationID: "auto-1", ThreadID: "th-1", Trigger: "schedule", Status: protocol.AutomationRunSucceeded, StartedAt: now.Add(-2 * time.Hour)},
+		}
+		bk.usageSummary = &protocol.UsageSummary{
+			From:             now.AddDate(0, 0, -6),
+			To:               now,
+			TotalRuns:        42,
+			TotalTokens:      1_840_000,
+			InputTokens:      1_420_000,
+			OutputTokens:     420_000,
+			EstimatedCostUSD: 6.48,
+			ByDay: []protocol.UsageBucket{
+				{Key: "Mon", Label: "Mon", Runs: 4, TotalTokens: 185_000, EstimatedCostUSD: 0.65},
+				{Key: "Tue", Label: "Tue", Runs: 7, TotalTokens: 310_000, EstimatedCostUSD: 1.08},
+				{Key: "Wed", Label: "Wed", Runs: 5, TotalTokens: 240_000, EstimatedCostUSD: 0.84},
+				{Key: "Thu", Label: "Thu", Runs: 9, TotalTokens: 410_000, EstimatedCostUSD: 1.44},
+			},
+			ByModel: []protocol.UsageBucket{
+				{Key: "claude-sonnet-4-5", Label: "Claude Sonnet 4.5", Runs: 26, TotalTokens: 1_180_000, EstimatedCostUSD: 4.12},
+			},
+		}
+	}
+
 	return st
 }
 
@@ -247,13 +799,14 @@ func renderBothModes(t *testing.T, tt *ui.Tester, st *state.AppState, label stri
 }
 
 func TestAllPagesLightAndDark(t *testing.T) {
-	st := seedPagesTestState()
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
 
 	tt := ui.NewTester(func(c *ui.Context) {
 		shell.RootView(c, st, routes)
-	}, 1440, 900)
+	}, 1440, 1280)
 
 	// 1. Threads Directory + Multi-select BulkBar + Grouping
 	st.Navigate(state.Route{Kind: state.RouteThreads})
@@ -264,10 +817,14 @@ func TestAllPagesLightAndDark(t *testing.T) {
 	pg.Threads.Grouping = 2
 	tt.Frame()
 
-	// 2. Issues: List View + Slide-in Detail Panel + Kanban Board View
+	// 2. Issues: List View + BulkBar + Slide-in Detail Panel + Kanban Board View
 	st.Navigate(state.Route{Kind: state.RouteIssues})
 	pg.Issues.ViewMode = 0
 	renderBothModes(t, tt, st, "Issues List", "Build Kanban drag and drop")
+
+	pg.Issues.Selected["iss-1"] = true
+	renderBothModes(t, tt, st, "Issues BulkBar", "Set Status")
+	clear(pg.Issues.Selected)
 
 	pg.Issues.SelectedIssueID = "iss-1"
 	renderBothModes(t, tt, st, "Issues Detail Panel", "Issue Detail")
@@ -288,7 +845,7 @@ func TestAllPagesLightAndDark(t *testing.T) {
 
 	pg.Pulls.DetailTab = "diff"
 	pg.Pulls.ChatPanelOpen = true
-	renderBothModes(t, tt, st, "Pull Detail Diff+Chat", "Changed Files")
+	renderBothModes(t, tt, st, "Pull Detail Diff+Chat", "internal/ui/pages/pulls.go")
 
 	// 4. Automations: List + Templates + AutomationEditor + Run History
 	st.Navigate(state.Route{Kind: state.RouteAutomations})
@@ -322,9 +879,7 @@ func TestAllPagesLightAndDark(t *testing.T) {
 	pg.Explore.ActiveTab = 2
 	renderBothModes(t, tt, st, "Explore Themes", "Capy Midnight")
 
-	// 9. Settings sections (including General, Appearance, Notifications/permissionflow,
-	// Shortcuts, Providers & Models, Projects & Worktrees, MCP, Import, Agent sections,
-	// Issue States, and Usage ui/chart dashboard!)
+	// 9. Settings sections
 	settingsCases := []struct {
 		section string
 		want    string
@@ -359,13 +914,14 @@ func TestAllPagesLightAndDark(t *testing.T) {
 }
 
 func TestPagesInteractiveModalsAndFlows(t *testing.T) {
-	st := seedPagesTestState()
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
 
 	tt := ui.NewTester(func(c *ui.Context) {
 		shell.RootView(c, st, routes)
-	}, 1440, 900)
+	}, 1440, 1280)
 
 	// New Issue modal renders cleanly
 	st.Navigate(state.Route{Kind: state.RouteIssues})
@@ -395,7 +951,7 @@ func TestPagesInteractiveModalsAndFlows(t *testing.T) {
 	}
 	pg.Captains.ModalOpen = false
 
-	// Drive New File modal + scope switching renders cleanly
+	// Drive New File modal renders cleanly
 	st.Navigate(state.Route{Kind: state.RouteDrive})
 	tt.Frame()
 	pg.Drive.NewFileModal = true
@@ -420,11 +976,552 @@ func TestPagesInteractiveModalsAndFlows(t *testing.T) {
 		t.Fatalf("click Test Sound: %v", err)
 	}
 
-	// Usage chart hover/keyboard selection renders cleanly
+	// Usage chart selection renders real data when populated
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "usage"})
 	pg.Settings.SelectedDayIdx = 3
 	tt.Frame()
 	if !tt.HasText("Thu: 410.0K tokens ($1.44)") {
 		t.Fatalf("expected selected day summary badge in Usage chart; texts=%q", tt.Texts())
+	}
+}
+
+func TestPullsRealRPCWiring(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 1280)
+
+	// Open PR detail -> fetches pr.get, pr.checks, pr.comments with real RepoPath
+	st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "org/capy#7"})
+	tt.Frame()
+	for _, m := range []string{protocol.MethodPRGet, protocol.MethodPRChecks, protocol.MethodPRComments} {
+		calls := bk.callsFor(m)
+		if len(calls) == 0 {
+			t.Fatalf("expected %s call on PR detail open", m)
+		}
+		p := calls[0].Params.(protocol.PRGetParams)
+		if p.RepoPath != "/Users/dev/capy-swarm" {
+			t.Fatalf("%s RepoPath = %q, want /Users/dev/capy-swarm", m, p.RepoPath)
+		}
+	}
+
+	// Convert to Draft -> pr.action with RepoPath
+	if err := tt.Click("Convert to Draft"); err != nil {
+		t.Fatalf("click Convert to Draft: %v", err)
+	}
+	actCalls := bk.callsFor(protocol.MethodPRAction)
+	if len(actCalls) == 0 || actCalls[0].Params.(protocol.PRActionParams).RepoPath != "/Users/dev/capy-swarm" || actCalls[0].Params.(protocol.PRActionParams).Action != "draft" {
+		t.Fatalf("expected pr.action(draft) with RepoPath, got %+v", actCalls)
+	}
+
+	// Squash & Merge -> pr.merge with RepoPath
+	if err := tt.Click("Squash & Merge"); err != nil {
+		t.Fatalf("click Squash & Merge: %v", err)
+	}
+	mergeCalls := bk.callsFor(protocol.MethodPRMerge)
+	if len(mergeCalls) == 0 || mergeCalls[0].Params.(protocol.PRMergeParams).RepoPath != "/Users/dev/capy-swarm" {
+		t.Fatalf("expected pr.merge with RepoPath, got %+v", mergeCalls)
+	}
+
+	// Switch to Diff tab -> calls pr.diff with real RepoPath and shows real file (not fabricated README.md)
+	if err := tt.Click("Diff (2)"); err != nil {
+		t.Fatalf("click Diff tab: %v", err)
+	}
+	tt.Frame()
+	diffCalls := bk.callsFor(protocol.MethodPRDiff)
+	if len(diffCalls) == 0 || diffCalls[0].Params.(protocol.PRGetParams).RepoPath != "/Users/dev/capy-swarm" {
+		t.Fatalf("expected pr.diff with RepoPath, got %+v", diffCalls)
+	}
+	if !tt.HasText("internal/ui/pages/pulls.go") || tt.HasText("README.md") {
+		t.Fatalf("expected real diff file without fabricated README.md; texts=%q", tt.Texts())
+	}
+
+	// Submit Approve review -> pr.review with RepoPath
+	st.Toasts = nil
+	pg.Pulls.ReviewEvent = 1 // Approve
+	pg.Pulls.ReviewDraft = "LGTM"
+	tt.Frame()
+	if err := tt.Click("Submit Review"); err != nil {
+		t.Fatalf("click Submit Review: %v", err)
+	}
+	revCalls := bk.callsFor(protocol.MethodPRReview)
+	if len(revCalls) == 0 || revCalls[0].Params.(protocol.PRReviewParams).RepoPath != "/Users/dev/capy-swarm" {
+		t.Fatalf("expected pr.review with RepoPath, got %+v", revCalls)
+	}
+
+	// ChatWithCapy -> real CreateThread using daemon-returned Thread.ID
+	pg.Pulls.ChatPanelOpen = true
+	pg.Pulls.ChatPromptDraft = "Check edge cases"
+	tt.Frame()
+	if err := tt.Click("Open in Thread"); err != nil {
+		t.Fatalf("click Open in Thread: %v", err)
+	}
+	if len(bk.createThreads) == 0 {
+		t.Fatalf("expected CreateThread RPC call from ChatWithCapy")
+	}
+	if st.ActiveRoute().Kind != state.RouteThread || st.ActiveRoute().ID == "" || st.ActiveRoute().ID[:10] != "th-daemon-" {
+		t.Fatalf("expected navigation to daemon-returned thread ID, got route=%+v", st.ActiveRoute())
+	}
+
+	// New PR -> pr.create with RepoPath + ListPulls refresh + daemon PR ID
+	st.Navigate(state.Route{Kind: state.RoutePulls})
+	pg.Pulls.SelectedPullID = ""
+	pg.Pulls.NewModalOpen = true
+	pg.Pulls.NewTitle = "fix: real PR creation"
+	pg.Pulls.NewHead = "fix/pr"
+	tt.Frame()
+	if err := tt.Click("Create PR"); err != nil {
+		t.Fatalf("click Create PR: %v", err)
+	}
+	createCalls := bk.callsFor(protocol.MethodPRCreate)
+	if len(createCalls) == 0 || createCalls[0].Params.(protocol.PRCreateParams).RepoPath != "/Users/dev/capy-swarm" {
+		t.Fatalf("expected pr.create with RepoPath, got %+v", createCalls)
+	}
+	if len(bk.listPulls) == 0 {
+		t.Fatalf("expected ListPulls refresh after pr.create")
+	}
+	if pg.Pulls.SelectedPullID != "org/capy#99" {
+		t.Fatalf("expected daemon-returned PR ID org/capy#99, got %q", pg.Pulls.SelectedPullID)
+	}
+}
+
+func TestDriveRealRPCWiring(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	// Start with an empty volume to confirm NO fake README.md is ever seeded!
+	bk.driveEntries["vol-user-1"] = nil
+	bk.driveContents["vol-user-1"] = nil
+	bk.driveVersions["vol-user-1"] = nil
+
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 1280)
+
+	st.Navigate(state.Route{Kind: state.RouteDrive})
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodDriveTree) || !bk.hasCall(protocol.MethodDriveVersions) {
+		t.Fatalf("expected drive.tree and drive.versions calls on open")
+	}
+	if tt.HasText("README.md") || tt.HasText("prompts/review.md") {
+		t.Fatalf("fabricated README.md or prompts/review.md must not appear; texts=%q", tt.Texts())
+	}
+
+	// Upload with OnBrowseFile hook reads real local file and writes via drive.write
+	tmpFile := filepath.Join(t.TempDir(), "spec.txt")
+	if err := os.WriteFile(tmpFile, []byte("real uploaded bytes"), 0o600); err != nil {
+		t.Fatalf("write temp file: %v", err)
+	}
+	pg.OnBrowseFile = func(cb func(path string)) {
+		cb(tmpFile)
+	}
+	if err := tt.Click("Upload"); err != nil {
+		t.Fatalf("click Upload: %v", err)
+	}
+	tt.Frame()
+	writeCalls := bk.callsFor(protocol.MethodDriveWrite)
+	if len(writeCalls) == 0 {
+		t.Fatalf("expected drive.write call on Upload")
+	}
+	wp := writeCalls[0].Params.(protocol.DriveWriteParams)
+	if wp.Path != "uploads/spec.txt" || wp.Content != "real uploaded bytes" {
+		t.Fatalf("unexpected drive.write params: %+v", wp)
+	}
+
+	// Opening a second version & clicking Restore exercises drive.read and drive.restore
+	bk.driveVersions["vol-user-1"] = []protocol.DriveVersion{
+		{ID: "dv-2", VolumeID: "vol-user-1", Version: 2, Message: "Uploaded spec.txt", FileCount: 1, CreatedAt: time.Now()},
+		{ID: "dv-1", VolumeID: "vol-user-1", Version: 1, Message: "Old snapshot", FileCount: 1, CreatedAt: time.Now().Add(-time.Hour)},
+	}
+	st.DriveVolumes[0].CurrentVersion = 2
+	pg.Drive.Versions["vol-user-1"] = bk.driveVersions["vol-user-1"]
+	tt.Frame()
+	if err := tt.Click("Restore"); err != nil {
+		t.Fatalf("click Restore: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodDriveRestore) {
+		t.Fatalf("expected drive.restore RPC call")
+	}
+	if !bk.hasCall(protocol.MethodDriveRead) {
+		t.Fatalf("expected drive.read RPC call after restore")
+	}
+
+	// Opening the written file triggers Delete via daemon RPC
+	if err := tt.Click("Delete"); err != nil {
+		t.Fatalf("click Delete: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodDriveDelete) {
+		t.Fatalf("expected drive.delete RPC call")
+	}
+
+	// New Volume uses daemon-returned volume ID
+	pg.Drive.NewVolModal = true
+	pg.Drive.NewVolName = "Specs Drive"
+	tt.Frame()
+	if err := tt.Click("Create"); err != nil {
+		t.Fatalf("click Create volume: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodDriveVolumeCreate) {
+		t.Fatalf("expected drive.volumeCreate RPC call")
+	}
+	if len(pg.Drive.SelectedVolID) < 11 || pg.Drive.SelectedVolID[:11] != "vol-daemon-" {
+		t.Fatalf("expected daemon-returned volume ID, got %q", pg.Drive.SelectedVolID)
+	}
+}
+
+func TestAutomationsRealRPCWiring(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 1280)
+
+	st.Navigate(state.Route{Kind: state.RouteAutomationDetail, ID: "auto-1"})
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodAutomationRuns) {
+		t.Fatalf("expected automation.runs call when opening automation")
+	}
+
+	// Click Run Now -> calls automation.trigger and uses real daemon run + thread ID
+	if err := tt.Click("Run Now"); err != nil {
+		t.Fatalf("click Run Now: %v", err)
+	}
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodAutomationTrigger) {
+		t.Fatalf("expected automation.trigger RPC call")
+	}
+	runs := st.AutomationRuns["auto-1"]
+	if len(runs) == 0 || runs[0].ID[:12] != "arun-daemon-" || runs[0].ThreadID[:15] != "th-auto-daemon-" {
+		t.Fatalf("expected daemon-returned AutomationRun and ThreadID, got %+v", runs)
+	}
+
+	// Running run must show Cancel Run button calling automation.cancelRun
+	if !tt.HasText("Cancel Run") {
+		t.Fatalf("expected Cancel Run button on running automation run; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Cancel Run"); err != nil {
+		t.Fatalf("click Cancel Run: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodAutomationCancelRun) {
+		t.Fatalf("expected automation.cancelRun RPC call")
+	}
+}
+
+func TestIssuesRealRPCWiring(t *testing.T) {
+	bk := newRecordingBackend()
+	bk.issueComments["iss-1"] = []protocol.IssueComment{
+		{ID: "icm-existing", IssueID: "iss-1", Author: "nelson", Body: "Persisted comment from daemon", CreatedAt: time.Now()},
+	}
+	st := seedPagesTestStateWithBackend(bk)
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 1280)
+
+	// Select issue -> fetches issue.comments
+	st.Navigate(state.Route{Kind: state.RouteIssueDetail, ID: "iss-1"})
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodIssueComments) {
+		t.Fatalf("expected issue.comments call on select")
+	}
+	if !tt.HasText("Persisted comment from daemon") {
+		t.Fatalf("expected daemon comment rendered; texts=%q", tt.Texts())
+	}
+
+	// Add comment -> calls issue.addComment and appends daemon ID
+	pg.Issues.CommentDraft = "New daemon comment"
+	tt.Frame()
+	if err := tt.Click("Comment"); err != nil {
+		t.Fatalf("click Comment: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodIssueAddComment) {
+		t.Fatalf("expected issue.addComment RPC call")
+	}
+
+	// Add relation -> calls issue.relationAdd
+	pg.Issues.NewRelationTargetID = "iss-2"
+	pg.Issues.NewRelationKind = protocol.IssueRelationRelated
+	tt.Frame()
+	if err := tt.Click("Add Relation"); err != nil {
+		t.Fatalf("click Add Relation: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodIssueRelationAdd) {
+		t.Fatalf("expected issue.relationAdd RPC call")
+	}
+
+	// Remove relation -> calls issue.relationDelete
+	if err := tt.Click("Remove relation"); err != nil {
+		t.Fatalf("click Remove relation: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodIssueRelationDelete) {
+		t.Fatalf("expected issue.relationDelete RPC call")
+	}
+
+	// New Issue -> uses daemon-returned Issue ID & Code
+	pg.Issues.SelectedIssueID = ""
+	pg.Issues.NewModalOpen = true
+	pg.Issues.NewTitle = "Daemon backed issue"
+	tt.Frame()
+	if err := tt.Click("Create Issue"); err != nil {
+		t.Fatalf("click Create Issue: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodIssueCreate) {
+		t.Fatalf("expected issue.create RPC call")
+	}
+	if pg.Issues.SelectedIssueID[:11] != "iss-daemon-" {
+		t.Fatalf("expected daemon-returned issue ID, got %q", pg.Issues.SelectedIssueID)
+	}
+
+	// BulkBar in List view -> Archive invokes daemon RPC
+	pg.Issues.SelectedIssueID = ""
+	pg.Issues.ViewMode = 0
+	pg.Issues.Selected["iss-1"] = true
+	tt.Frame()
+	if err := tt.Click("Archive"); err != nil {
+		t.Fatalf("click IssuesBulkBar Archive: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodIssueDelete) && !bk.hasCall(protocol.MethodIssueMove) {
+		t.Fatalf("expected daemon RPC on IssuesBulkBar Archive")
+	}
+}
+
+func TestCaptainsRealRPCWiring(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 1280)
+
+	st.Navigate(state.Route{Kind: state.RouteCaptains})
+	tt.Frame()
+
+	// Add Crew -> calls CreateThread then captain.crewAdd with real daemon thread ID
+	pg.Captains.NewCrewTitle = "Release notes sweep"
+	tt.Frame()
+	if err := tt.Click("Add Crew"); err != nil {
+		t.Fatalf("click Add Crew: %v", err)
+	}
+	if len(bk.createThreads) == 0 {
+		t.Fatalf("expected CreateThread RPC call on Add Crew")
+	}
+	crewCalls := bk.callsFor(protocol.MethodCaptainCrewAdd)
+	if len(crewCalls) == 0 {
+		t.Fatalf("expected captain.crewAdd RPC call on Add Crew")
+	}
+	cp := crewCalls[0].Params.(protocol.CaptainCrewParams)
+	if len(cp.ThreadID) < 10 || cp.ThreadID[:10] != "th-daemon-" {
+		t.Fatalf("expected captain.crewAdd to receive daemon-returned ThreadID, got %q", cp.ThreadID)
+	}
+
+	// New Captain -> calls captain.create and uses daemon-returned captain ID
+	pg.Captains.ModalOpen = true
+	pg.Captains.ModalMode = 0
+	pg.Captains.NewTitle = "Security Captain"
+	tt.Frame()
+	if err := tt.Click("Confirm"); err != nil {
+		t.Fatalf("click Confirm new captain: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodCaptainCreate) {
+		t.Fatalf("expected captain.create RPC call")
+	}
+	if len(pg.Captains.SelectedCaptainID) < 11 || pg.Captains.SelectedCaptainID[:11] != "cap-daemon-" {
+		t.Fatalf("expected daemon-returned captain ID, got %q", pg.Captains.SelectedCaptainID)
+	}
+}
+
+func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
+	bk := newRecordingBackend()
+	bk.mcpProbeResponses["mcp-1"] = protocol.MCPServer{
+		ID:        "mcp-1",
+		Status:    "error",
+		LastError: "connection refused on stdio",
+	}
+	bk.worktrees = []protocol.Worktree{
+		{ID: "wt-1", ProjectID: "proj-1", Branch: "feat/hardening", Path: "/tmp/wt-1"},
+	}
+	bk.envVars["proj-1"] = []protocol.EnvVar{
+		{ID: "env-1", Scope: protocol.EnvScopeProject, ScopeID: "proj-1", Key: "API_MODE", Value: "local"},
+	}
+	bk.importCandidates = []protocol.ImportCandidate{
+		{ID: "cand-real-1", Source: "claude", SourcePath: "/tmp/s1.jsonl", Title: "Real scanned session", MessageCount: 7, UpdatedAt: time.Now()},
+	}
+	st := seedPagesTestStateWithBackend(bk)
+	bk.usageSummary = &protocol.UsageSummary{} // Zero runs/tokens -> empty state!
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 1280)
+
+	// 1. Explore MCP Probe inspects actual error response (does NOT force "ready")
+	st.Navigate(state.Route{Kind: state.RouteExplore})
+	pg.Explore.ActiveTab = 1
+	tt.Frame()
+	if err := tt.Click("Probe"); err != nil {
+		t.Fatalf("click Explore Probe: %v", err)
+	}
+	tt.Frame()
+	if st.MCPServers[0].Status != "error" || st.MCPServers[0].LastError != "connection refused on stdio" {
+		t.Fatalf("expected real probe error status, got status=%q err=%q", st.MCPServers[0].Status, st.MCPServers[0].LastError)
+	}
+
+	// "Add & Probe" runs mcp.upsert AND mcp.probe on returned ID
+	if err := tt.Click("Add & Probe"); err != nil {
+		t.Fatalf("click Add & Probe: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodMCPUpsert) {
+		t.Fatalf("expected mcp.upsert call on Add & Probe")
+	}
+	probeCalls := bk.callsFor(protocol.MethodMCPProbe)
+	if len(probeCalls) < 2 {
+		t.Fatalf("expected mcp.probe call after mcp.upsert on Add & Probe; got %d probes", len(probeCalls))
+	}
+
+	// 2. Settings Appearance Accent swatch persists via UpdateSettings
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
+	tt.Frame()
+	beforeSettings := len(bk.updateSettings)
+	if err := tt.Click("Emerald"); err != nil {
+		t.Fatalf("click Emerald swatch: %v", err)
+	}
+	if len(bk.updateSettings) <= beforeSettings {
+		t.Fatalf("expected UpdateSettings call on Accent swatch click")
+	}
+
+	// 3. Settings Projects & Worktrees fetches worktree.list + project.envList and persists mutations
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodWorktreeList) || !bk.hasCall(protocol.MethodProjectEnvList) {
+		t.Fatalf("expected worktree.list and project.envList on Projects settings open")
+	}
+	if !tt.HasText("API_MODE") || !tt.HasText("feat/hardening") {
+		t.Fatalf("expected daemon env var and worktree rendered; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Archive"); err != nil {
+		t.Fatalf("click Worktree Archive: %v", err)
+	}
+	st.Toasts = nil
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodWorktreeArchive) {
+		t.Fatalf("expected worktree.archive RPC call")
+	}
+	if err := tt.Click("Restore"); err != nil {
+		t.Fatalf("click Worktree Restore: %v", err)
+	}
+	st.Toasts = nil
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodWorktreeRestore) {
+		t.Fatalf("expected worktree.restore RPC call")
+	}
+	if err := tt.Click("Delete"); err != nil {
+		t.Fatalf("click Worktree Delete: %v", err)
+	}
+	st.Toasts = nil
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodWorktreeDelete) {
+		t.Fatalf("expected worktree.delete RPC call")
+	}
+	if err := tt.Click("Delete env var"); err != nil {
+		t.Fatalf("click Delete env var: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodProjectEnvDelete) {
+		t.Fatalf("expected project.envDelete RPC call")
+	}
+
+	// 4. Settings Import calls import.scan (no hardcoded demo rows) and import.run
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "import"})
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodImportScan) {
+		t.Fatalf("expected import.scan call on Import settings open")
+	}
+	if tt.HasText("Refactor local daemon IPC") || !tt.HasText("Real scanned session") {
+		t.Fatalf("expected only scanned sessions, no hardcoded demo rows; texts=%q", tt.Texts())
+	}
+	pg.Settings.ImportSelected["cand-real-1"] = true
+	tt.Frame()
+	if err := tt.Click("Import Selected (1)"); err != nil {
+		t.Fatalf("click Import Selected: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodImportRun) {
+		t.Fatalf("expected import.run RPC call")
+	}
+
+	// 5. Settings Skills toggle persists via skill.toggle
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "skills"})
+	tt.Frame()
+	if err := tt.Click("Toggle selection"); err != nil {
+		t.Fatalf("click skill toggle: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodSkillToggle) {
+		t.Fatalf("expected skill.toggle RPC call")
+	}
+
+	// 6. Settings Threads ArchiveIdleDays persists via UpdateSettings
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "threads"})
+	pg.Settings.ArchiveIdleDays = "14"
+	tt.Frame()
+	beforeSettings = len(bk.updateSettings)
+	if err := tt.Click("Save Thread Settings"); err != nil {
+		t.Fatalf("click Save Thread Settings: %v", err)
+	}
+	if len(bk.updateSettings) <= beforeSettings || bk.updateSettings[len(bk.updateSettings)-1].CompactAtOverrides["archive_idle_days"] != 14 {
+		t.Fatalf("expected ArchiveIdleDays=14 persisted via UpdateSettings, got %+v", bk.updateSettings)
+	}
+
+	// 7. Settings Issue States create/delete persists via daemon RPCs
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "issue-states"})
+	pg.Settings.NewStateName = "In Review"
+	tt.Frame()
+	if err := tt.Click("Add State"); err != nil {
+		t.Fatalf("click Add State: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodIssueStateUpsert) {
+		t.Fatalf("expected issue.stateUpsert RPC call")
+	}
+	if err := tt.Click("Delete state"); err != nil {
+		t.Fatalf("click Delete state: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodIssueStateDelete) {
+		t.Fatalf("expected issue.stateDelete RPC call")
+	}
+
+	// 8. Settings Usage empty state when zero runs/tokens (no fake demo numbers!)
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "usage"})
+	tt.Frame()
+	if !tt.HasText("No usage recorded yet") {
+		t.Fatalf("expected clean empty state for zero usage; texts=%q", tt.Texts())
+	}
+	if tt.HasText("1.84M") || tt.HasText("$6.48") {
+		t.Fatalf("fabricated demo usage numbers must not appear; texts=%q", tt.Texts())
+	}
+
+	// 9. Threads BulkBar "Unfiled" persists via folder.unassignThread
+	st.Navigate(state.Route{Kind: state.RouteThreads})
+	pg.Threads.Selected["th-1"] = true
+	tt.Frame()
+	if err := tt.Click("Move to Folder"); err != nil {
+		t.Fatalf("click Move to Folder: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Unfiled"); err != nil {
+		t.Fatalf("click Unfiled: %v", err)
+	}
+	unassignCalls := bk.callsFor(protocol.MethodFolderUnassign)
+	if len(unassignCalls) == 0 {
+		t.Fatalf("expected folder.unassignThread RPC call when moving thread to Unfiled")
+	}
+	fp := unassignCalls[0].Params.(protocol.FolderThreadParams)
+	if fp.FolderID != "fld-1" || fp.ThreadID != "th-1" {
+		t.Fatalf("unexpected folder.unassignThread params: %+v", fp)
 	}
 }

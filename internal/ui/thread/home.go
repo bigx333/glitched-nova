@@ -36,6 +36,13 @@ func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 	})
 	resolveComposerDefaults(cs, st, "")
 
+	// Consume RouteNew.Query / CommandPalette.ComposeDraft when navigated here
+	// from Cmd+K quick-compose or Issues "Start thread".
+	if hydrated := consumeHomeComposeDraft(st); hydrated != "" {
+		cs.Draft = hydrated
+		cs.InputHandle.Focus(c)
+	}
+
 	// Keep selected project synced if projects arrive later.
 	if cs.ProjectID == "" && len(st.Projects) > 0 && !cs.SkipProjectSetup {
 		cs.ProjectID = st.Projects[0].ID
@@ -217,6 +224,29 @@ func createLocalProject(st *state.AppState, cs *composerState, name, rootPath st
 	})
 }
 
+func consumeHomeComposeDraft(st *state.AppState) string {
+	if st == nil {
+		return ""
+	}
+	var draft string
+	if strings.TrimSpace(st.CommandPalette.ComposeDraft) != "" {
+		draft = st.CommandPalette.ComposeDraft
+		st.CommandPalette.ComposeDraft = ""
+	}
+	if tab := st.ActiveTab(); tab != nil && tab.Route.Kind == state.RouteNew {
+		if strings.TrimSpace(tab.Route.Query) != "" {
+			if draft == "" {
+				draft = tab.Route.Query
+			}
+			tab.Route.Query = ""
+			if tab.HistoryIdx >= 0 && tab.HistoryIdx < len(tab.History) && tab.History[tab.HistoryIdx].Kind == state.RouteNew {
+				tab.History[tab.HistoryIdx].Query = ""
+			}
+		}
+	}
+	return draft
+}
+
 func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) {
 	p := theme.Current(c)
 
@@ -233,8 +263,19 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 		projLabel = activeProject.Name
 	}
 
+	root := composerWorkspaceRoot(st, cs, "")
+	fetchedBranches, hasFetchedBranches := ensureBranchesLoaded(st, cs, root, "")
+
 	runOnLabel := runOnDisplayLabel(cs.RunOn)
 	branchLabel := cs.Branch
+	if hasFetchedBranches && fetchedBranches.Current != "" {
+		// If current branch wasn't explicitly chosen or doesn't exist in repo branches,
+		// prefer the repository's live current branch.
+		if branchLabel == "" || (len(fetchedBranches.Branches) > 0 && !slices.Contains(fetchedBranches.Branches, branchLabel) && branchLabel != fetchedBranches.Current) {
+			branchLabel = fetchedBranches.Current
+			cs.Branch = fetchedBranches.Current
+		}
+	}
 	if branchLabel == "" {
 		if activeProject != nil && activeProject.DefaultBranch != "" {
 			branchLabel = activeProject.DefaultBranch
@@ -265,9 +306,7 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 						proj := pr
 						if m.Item(proj.Name).Subtitle(proj.RootPath).Radio(cs.ProjectID == proj.ID).Chosen() {
 							cs.ProjectID = proj.ID
-							if proj.DefaultBranch != "" {
-								cs.Branch = proj.DefaultBranch
-							}
+							cs.Branch = proj.DefaultBranch
 							if cs.RunOn == "scratch" || cs.RunOn == "" {
 								cs.RunOn = "worktree"
 							}
@@ -303,7 +342,7 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 
 				// 3. BranchSelect
 				branchBtn := controlChipButton(c.Key("home-branch-select"), "arrow.triangle.pull", branchLabel, "Base branch: "+branchLabel)
-				branches := collectBranchCandidates(activeProject, branchLabel)
+				branches := collectBranchCandidates(activeProject, branchLabel, fetchedBranches, hasFetchedBranches)
 				branchBtn.PopoverMenuButton(func(m *ui.Menu) {
 					for _, br := range branches {
 						b := br
@@ -382,14 +421,23 @@ func runOnDisplayLabel(mode string) string {
 	}
 }
 
-func collectBranchCandidates(proj *protocol.Project, current string) []string {
-	out := make([]string, 0, 6)
+func collectBranchCandidates(proj *protocol.Project, current string, fetched protocol.GitBranchesResult, hasFetched bool) []string {
+	out := make([]string, 0, len(fetched.Branches)+2)
 	add := func(b string) {
 		b = strings.TrimSpace(b)
 		if b != "" && !slices.Contains(out, b) {
 			out = append(out, b)
 		}
 	}
+	if hasFetched && (len(fetched.Branches) > 0 || fetched.Current != "") {
+		add(current)
+		add(fetched.Current)
+		for _, b := range fetched.Branches {
+			add(b)
+		}
+		return out
+	}
+	// Offline / empty fallback only.
 	add(current)
 	if proj != nil {
 		add(proj.DefaultBranch)
@@ -397,9 +445,9 @@ func collectBranchCandidates(proj *protocol.Project, current string) []string {
 			add(r.BaseBranch)
 		}
 	}
-	add("main")
-	add("master")
-	add("develop")
+	if len(out) == 0 {
+		add("main")
+	}
 	return out
 }
 

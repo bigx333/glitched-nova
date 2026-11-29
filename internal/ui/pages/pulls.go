@@ -44,13 +44,19 @@ type pullsPageState struct {
 	ChatPromptDraft string
 
 	// Per-PR cached diff files & comments
-	DiffFiles    map[string][]protocol.PullDiffFile
-	Comments     map[string][]protocol.PullComment
-	ReviewDraft  string
-	ReviewEvent  int // 0=Comment, 1=Approve, 2=Request Changes
-	LoadedDiffID string
-	LoadedFile   string
-	DiffState    editor.DiffState
+	DiffFiles     map[string][]protocol.PullDiffFile
+	DiffFetched   map[string]bool
+	DiffLoading   map[string]bool
+	DiffError     map[string]string
+	DetailFetched map[string]bool
+	DetailLoading map[string]bool
+	Comments      map[string][]protocol.PullComment
+	CommentDraft  string
+	ReviewDraft   string
+	ReviewEvent   int // 0=Comment, 1=Approve, 2=Request Changes
+	LoadedDiffID  string
+	LoadedFile    string
+	DiffState     editor.DiffState
 
 	// New PR dialog
 	NewModalOpen bool
@@ -67,24 +73,216 @@ type pullsPageState struct {
 
 func newPullsPageState() pullsPageState {
 	return pullsPageState{
-		FilterTab: pullFilterOpen,
-		DetailTab: pullTabOverview,
-		NewBase:   "main",
-		DiffFiles: make(map[string][]protocol.PullDiffFile),
-		Comments:  make(map[string][]protocol.PullComment),
+		FilterTab:     pullFilterOpen,
+		DetailTab:     pullTabOverview,
+		NewBase:       "main",
+		DiffFiles:     make(map[string][]protocol.PullDiffFile),
+		DiffFetched:   make(map[string]bool),
+		DiffLoading:   make(map[string]bool),
+		DiffError:     make(map[string]string),
+		DetailFetched: make(map[string]bool),
+		DetailLoading: make(map[string]bool),
+		Comments:      make(map[string][]protocol.PullComment),
 	}
+}
+
+func ensurePullsMaps(ps *pullsPageState) {
+	if ps.DiffFiles == nil {
+		ps.DiffFiles = make(map[string][]protocol.PullDiffFile)
+	}
+	if ps.DiffFetched == nil {
+		ps.DiffFetched = make(map[string]bool)
+	}
+	if ps.DiffLoading == nil {
+		ps.DiffLoading = make(map[string]bool)
+	}
+	if ps.DiffError == nil {
+		ps.DiffError = make(map[string]string)
+	}
+	if ps.DetailFetched == nil {
+		ps.DetailFetched = make(map[string]bool)
+	}
+	if ps.DetailLoading == nil {
+		ps.DetailLoading = make(map[string]bool)
+	}
+	if ps.Comments == nil {
+		ps.Comments = make(map[string][]protocol.PullComment)
+	}
+}
+
+func repoPathForPull(st *state.AppState, pr *protocol.PullRequest) string {
+	if st == nil {
+		return ""
+	}
+	if pr != nil {
+		if pr.ProjectID != "" {
+			for _, proj := range st.Projects {
+				if proj.ID == pr.ProjectID {
+					if pr.RepoFullName != "" {
+						for _, r := range proj.Repos {
+							if r.RepoFullName == pr.RepoFullName && r.LocalPath != "" {
+								return r.LocalPath
+							}
+						}
+					}
+					if proj.RootPath != "" {
+						return proj.RootPath
+					}
+				}
+			}
+		}
+		if pr.RepoFullName != "" {
+			for _, proj := range st.Projects {
+				for _, r := range proj.Repos {
+					if r.RepoFullName == pr.RepoFullName && r.LocalPath != "" {
+						return r.LocalPath
+					}
+				}
+				if proj.RepoIdentity == pr.RepoFullName && proj.RootPath != "" {
+					return proj.RootPath
+				}
+			}
+		}
+	}
+	return defaultRepoPath(st)
+}
+
+func defaultRepoPath(st *state.AppState) string {
+	if st == nil {
+		return ""
+	}
+	for _, proj := range st.Projects {
+		if proj.RootPath != "" {
+			return proj.RootPath
+		}
+	}
+	return ""
+}
+
+func mergePullUpdate(dst *protocol.PullRequest, src protocol.PullRequest) {
+	if src.ID == "" {
+		src.ID = dst.ID
+	}
+	if src.ProjectID == "" {
+		src.ProjectID = dst.ProjectID
+	}
+	if src.LinkedThreadID == "" {
+		src.LinkedThreadID = dst.LinkedThreadID
+	}
+	if len(src.Checks) == 0 && len(dst.Checks) > 0 {
+		src.Checks = dst.Checks
+	}
+	if src.ChangedFiles == 0 && dst.ChangedFiles > 0 {
+		src.ChangedFiles = dst.ChangedFiles
+	}
+	if src.Body == "" && dst.Body != "" {
+		src.Body = dst.Body
+	}
+	*dst = src
+}
+
+func fetchPullDetailAndChecks(st *state.AppState, ps *pullsPageState, pr protocol.PullRequest, refresh bool) {
+	ensurePullsMaps(ps)
+	if !refresh && (ps.DetailFetched[pr.ID] || ps.DetailLoading[pr.ID]) {
+		return
+	}
+	ps.DetailLoading[pr.ID] = true
+	repoPath := repoPathForPull(st, &pr)
+	params := protocol.PRGetParams{
+		RepoPath: repoPath,
+		RepoFull: pr.RepoFullName,
+		Number:   pr.Number,
+		Refresh:  refresh,
+	}
+	prID := pr.ID
+	var detail protocol.PullRequest
+	var detailOK bool
+	var checksRes protocol.PRChecksResult
+	var checksOK bool
+	var commentsRes protocol.PRCommentsResult
+	var commentsOK bool
+	runRPC(st, func(ctx context.Context) error {
+		if err := st.Backend.Call(ctx, protocol.MethodPRGet, params, &detail); err == nil && (detail.ID != "" || detail.Number > 0) {
+			detailOK = true
+		}
+		if err := st.Backend.Call(ctx, protocol.MethodPRChecks, params, &checksRes); err == nil {
+			checksOK = true
+		}
+		if err := st.Backend.Call(ctx, protocol.MethodPRComments, params, &commentsRes); err == nil {
+			commentsOK = true
+		}
+		return nil
+	}, func(_ error) {
+		ps.DetailLoading[prID] = false
+		ps.DetailFetched[prID] = true
+		if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 {
+			if detailOK {
+				if detail.ID == "" {
+					detail.ID = prID
+				}
+				if detail.ProjectID == "" {
+					detail.ProjectID = st.Pulls[idx].ProjectID
+				}
+				if detail.LinkedThreadID == "" {
+					detail.LinkedThreadID = st.Pulls[idx].LinkedThreadID
+				}
+				if len(detail.Checks) == 0 && len(st.Pulls[idx].Checks) > 0 {
+					detail.Checks = st.Pulls[idx].Checks
+				}
+				if detail.ChangedFiles == 0 && st.Pulls[idx].ChangedFiles > 0 {
+					detail.ChangedFiles = st.Pulls[idx].ChangedFiles
+				}
+				if detail.Body == "" && st.Pulls[idx].Body != "" {
+					detail.Body = st.Pulls[idx].Body
+				}
+				st.Pulls[idx] = detail
+			}
+			if checksOK && len(checksRes.Checks) > 0 {
+				st.Pulls[idx].Checks = checksRes.Checks
+			}
+		}
+		if commentsOK {
+			ps.Comments[prID] = commentsRes.Comments
+		}
+	})
+}
+
+func fetchPullDiff(st *state.AppState, ps *pullsPageState, pr protocol.PullRequest, refresh bool) {
+	ensurePullsMaps(ps)
+	if !refresh && (ps.DiffFetched[pr.ID] || ps.DiffLoading[pr.ID]) {
+		return
+	}
+	ps.DiffLoading[pr.ID] = true
+	ps.DiffError[pr.ID] = ""
+	repoPath := repoPathForPull(st, &pr)
+	params := protocol.PRGetParams{
+		RepoPath: repoPath,
+		RepoFull: pr.RepoFullName,
+		Number:   pr.Number,
+		Refresh:  refresh,
+	}
+	prID := pr.ID
+	var res protocol.PRDiffResult
+	runRPC(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodPRDiff, params, &res)
+	}, func(err error) {
+		ps.DiffLoading[prID] = false
+		ps.DiffFetched[prID] = true
+		if err != nil {
+			ps.DiffError[prID] = err.Error()
+			return
+		}
+		ps.DiffFiles[prID] = res.Files
+		ps.LoadedDiffID = ""
+		ps.LoadedFile = ""
+	})
 }
 
 // RenderPulls renders Capy's local `gh`-backed Pull Request dashboard and
 // 3-tab PR Detail view (Overview, Guide, Diff) with ChatWithCapy panel.
 func (p *Pages) RenderPulls(c *ui.Context, st *state.AppState, route state.Route) ui.Element {
 	ps := &p.Pulls
-	if ps.DiffFiles == nil {
-		ps.DiffFiles = make(map[string][]protocol.PullDiffFile)
-	}
-	if ps.Comments == nil {
-		ps.Comments = make(map[string][]protocol.PullComment)
-	}
+	ensurePullsMaps(ps)
 	if route.Kind == state.RoutePullDetail && route.ID != "" {
 		ps.SelectedPullID = route.ID
 	}
@@ -94,6 +292,9 @@ func (p *Pages) RenderPulls(c *ui.Context, st *state.AppState, route state.Route
 		// If a PR is selected, show PR detail view; otherwise dashboard list.
 		if ps.SelectedPullID != "" {
 			if idx := slices.IndexFunc(st.Pulls, func(pr protocol.PullRequest) bool { return pr.ID == ps.SelectedPullID }); idx >= 0 {
+				if !ps.DetailFetched[st.Pulls[idx].ID] && !ps.DetailLoading[st.Pulls[idx].ID] {
+					fetchPullDetailAndChecks(st, ps, st.Pulls[idx], false)
+				}
 				p.renderPullDetailView(c, st, &st.Pulls[idx])
 				if ps.NewModalOpen {
 					renderNewPRModal(c, st, ps)
@@ -140,20 +341,18 @@ func (p *Pages) renderPullListView(c *ui.Context, st *state.AppState) {
 				Width(220).
 				Height(28)
 			subtleActionButton(c, "pr-refresh", "arrow.clockwise", "Refresh", false, func() {
+				repoPath := defaultRepoPath(st)
+				var res protocol.PRListResult
 				runRPC(st, func(ctx context.Context) error {
-					res, err := st.Backend.ListPulls(ctx, protocol.PRListParams{Refresh: true})
-					if err != nil {
-						return err
-					}
-					st.Dispatch(func() {
-						st.Pulls = res.Pulls
-					})
-					return nil
+					var err error
+					res, err = st.Backend.ListPulls(ctx, protocol.PRListParams{RepoPath: repoPath, Refresh: true})
+					return err
 				}, func(err error) {
 					if err != nil {
 						st.PushToast(state.ToastInfo, "Pull requests refreshed", "Showing local cached pull requests")
 						return
 					}
+					st.Pulls = res.Pulls
 					st.PushToast(state.ToastSuccess, "Pull requests synced", "Updated from gh CLI")
 				})
 			})
@@ -199,6 +398,7 @@ func (p *Pages) renderPullListView(c *ui.Context, st *state.AppState) {
 					ps.SelectedPullID = item.ID
 					ps.DetailTab = pullTabOverview
 					ps.SelectedFileIdx = 0
+					fetchPullDetailAndChecks(st, ps, item, false)
 				})
 
 				row.Children(func() {
@@ -271,6 +471,7 @@ func (p *Pages) renderPullDetailView(c *ui.Context, st *state.AppState, pr *prot
 			})
 			tabButton(c, "pr-sub-diff", "rectangle.split.2x1", fmt.Sprintf("Diff (%d)", max(pr.ChangedFiles, len(ps.DiffFiles[prID]))), ps.DetailTab == pullTabDiff, func() {
 				ps.DetailTab = pullTabDiff
+				fetchPullDiff(st, ps, *pr, false)
 			})
 			primaryActionButton(c, "pr-chat-capy", "sparkles", "Chat with Capy", func() {
 				ps.ChatPanelOpen = !ps.ChatPanelOpen
@@ -371,60 +572,191 @@ func (p *Pages) renderPullOverviewTab(c *ui.Context, st *state.AppState, pr *pro
 			})
 
 			// MergeControls card (Merge / Draft / Ready / Close / Reopen)
+			repoPath := repoPathForPull(st, pr)
+			prID := pr.ID
 			cardBox(c, "pr-merge-controls").Children(func() {
 				ui.Text(c, "Merge & Lifecycle Controls").FontSize(12).Bold().TextColor(pal.TextMuted)
 				ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
 					if pr.State == protocol.PullStateOpen || pr.State == protocol.PullStateDraft {
 						primaryActionButton(c, "pr-ctrl-merge", "checkmark", "Squash & Merge", func() {
-							pr.State = protocol.PullStateMerged
-							pr.Draft = false
-							pr.UpdatedAt = time.Now()
 							num := pr.Number
 							runRPC(st, func(ctx context.Context) error {
 								return st.Backend.Call(ctx, protocol.MethodPRMerge, protocol.PRMergeParams{
-									Number: num,
-									Method: "squash",
+									RepoPath: repoPath,
+									Number:   num,
+									Method:   "squash",
 								}, nil)
-							}, nil)
-							st.PushToast(state.ToastSuccess, "Pull request merged", fmt.Sprintf("#%d merged", pr.Number))
+							}, func(err error) {
+								if err != nil {
+									st.PushToast(state.ToastError, "Merge failed", err.Error())
+									return
+								}
+								if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 {
+									st.Pulls[idx].State = protocol.PullStateMerged
+									st.Pulls[idx].Draft = false
+									st.Pulls[idx].UpdatedAt = time.Now()
+								}
+								st.PushToast(state.ToastSuccess, "Pull request merged", fmt.Sprintf("#%d merged", num))
+							})
 						})
 						if pr.Draft {
 							subtleActionButton(c, "pr-ctrl-ready", "checkmark", "Mark Ready for Review", false, func() {
-								pr.Draft = false
-								pr.State = protocol.PullStateOpen
 								num := pr.Number
+								var updated protocol.PullRequest
 								runRPC(st, func(ctx context.Context) error {
-									return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{Number: num, Action: "ready"}, nil)
-								}, nil)
+									return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
+										RepoPath: repoPath,
+										Number:   num,
+										Action:   "ready",
+									}, &updated)
+								}, func(err error) {
+									if err != nil {
+										st.PushToast(state.ToastError, "Action failed", err.Error())
+										return
+									}
+									if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 {
+										if updated.ID != "" {
+											mergePullUpdate(&st.Pulls[idx], updated)
+										} else {
+											st.Pulls[idx].Draft = false
+											st.Pulls[idx].State = protocol.PullStateOpen
+										}
+									}
+								})
 							})
 						} else {
 							subtleActionButton(c, "pr-ctrl-draft", "doc.text", "Convert to Draft", false, func() {
-								pr.Draft = true
-								pr.State = protocol.PullStateDraft
 								num := pr.Number
+								var updated protocol.PullRequest
 								runRPC(st, func(ctx context.Context) error {
-									return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{Number: num, Action: "draft"}, nil)
-								}, nil)
+									return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
+										RepoPath: repoPath,
+										Number:   num,
+										Action:   "draft",
+									}, &updated)
+								}, func(err error) {
+									if err != nil {
+										st.PushToast(state.ToastError, "Action failed", err.Error())
+										return
+									}
+									if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 {
+										if updated.ID != "" {
+											mergePullUpdate(&st.Pulls[idx], updated)
+										} else {
+											st.Pulls[idx].Draft = true
+											st.Pulls[idx].State = protocol.PullStateDraft
+										}
+									}
+								})
 							})
 						}
 						subtleActionButton(c, "pr-ctrl-close", "xmark", "Close PR", true, func() {
-							pr.State = protocol.PullStateClosed
 							num := pr.Number
+							var updated protocol.PullRequest
 							runRPC(st, func(ctx context.Context) error {
-								return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{Number: num, Action: "close"}, nil)
-							}, nil)
+								return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
+									RepoPath: repoPath,
+									Number:   num,
+									Action:   "close",
+								}, &updated)
+							}, func(err error) {
+								if err != nil {
+									st.PushToast(state.ToastError, "Close failed", err.Error())
+									return
+								}
+								if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 {
+									if updated.ID != "" {
+										mergePullUpdate(&st.Pulls[idx], updated)
+									} else {
+										st.Pulls[idx].State = protocol.PullStateClosed
+									}
+								}
+							})
 						})
 					} else if pr.State == protocol.PullStateClosed {
 						primaryActionButton(c, "pr-ctrl-reopen", "arrow.clockwise", "Reopen PR", func() {
-							pr.State = protocol.PullStateOpen
 							num := pr.Number
+							var updated protocol.PullRequest
 							runRPC(st, func(ctx context.Context) error {
-								return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{Number: num, Action: "reopen"}, nil)
-							}, nil)
+								return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
+									RepoPath: repoPath,
+									Number:   num,
+									Action:   "reopen",
+								}, &updated)
+							}, func(err error) {
+								if err != nil {
+									st.PushToast(state.ToastError, "Reopen failed", err.Error())
+									return
+								}
+								if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 {
+									if updated.ID != "" {
+										mergePullUpdate(&st.Pulls[idx], updated)
+									} else {
+										st.Pulls[idx].State = protocol.PullStateOpen
+									}
+								}
+							})
 						})
 					} else {
 						theme.Pill(c, "checkmark", "Merged", pal.Success, pal.SuccessSoft)
 					}
+				})
+			})
+
+			// PR Comments card (wired to pr.comments & pr.comment with RepoPath)
+			cardBox(c, "pr-comments-card").Children(func() {
+				comments := ps.Comments[prID]
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+					ui.Text(c, "Comments").FontSize(12).Bold().TextColor(pal.TextMuted)
+					theme.Badge(c, fmt.Sprintf("%d", len(comments)), pal.TextMuted, pal.Panel)
+				})
+				if len(comments) == 0 {
+					ui.Text(c, "No comments yet.").FontSize(12).TextColor(pal.TextFaint)
+				} else {
+					for _, cm := range comments {
+						ui.Column(c.Key("pr-cm-"+cm.ID)).FillWidth().Padding(8).Radius(6).Background(pal.Panel).Border(1, pal.BorderSubtle).Gap(4).Children(func() {
+							ui.Row(c).FillWidth().Justify(ui.SpaceBetween).Children(func() {
+								ui.Text(c, nonEmpty(cm.Author, "reviewer")).FontSize(11.5).Bold().TextColor(pal.Text)
+								ui.Text(c, formatRelTime(cm.CreatedAt)).FontSize(11).TextColor(pal.TextFaint)
+							})
+							markdown.View(c.Key("pr-cm-md-"+cm.ID), cm.Body, &p.MarkdownOpts).FillWidth()
+						})
+					}
+				}
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+					ui.TextInput(c.Key("pr-cm-draft"), &ps.CommentDraft).Grow(1).Height(30).Placeholder("Add a comment on #" + fmt.Sprintf("%d", pr.Number) + "...")
+					primaryActionButton(c, "pr-cm-post", "checkmark", "Comment", func() {
+						body := strings.TrimSpace(ps.CommentDraft)
+						if body == "" {
+							return
+						}
+						num := pr.Number
+						var created protocol.PullComment
+						runRPC(st, func(ctx context.Context) error {
+							return st.Backend.Call(ctx, protocol.MethodPRComment, protocol.PRCommentParams{
+								RepoPath: repoPath,
+								Number:   num,
+								Body:     body,
+							}, &created)
+						}, func(err error) {
+							if err != nil {
+								st.PushToast(state.ToastError, "Comment failed", err.Error())
+								return
+							}
+							if created.ID == "" {
+								created = protocol.PullComment{
+									ID:        nextLocalID("prc"),
+									Author:    nonEmpty(st.Preferences.UserName, "local"),
+									Body:      body,
+									CreatedAt: time.Now(),
+									UpdatedAt: time.Now(),
+								}
+							}
+							ps.Comments[prID] = append(ps.Comments[prID], created)
+							ps.CommentDraft = ""
+							st.PushToast(state.ToastSuccess, "Comment posted", fmt.Sprintf("#%d", num))
+						})
+					})
 				})
 			})
 		})
@@ -468,22 +800,41 @@ func (p *Pages) renderPullGuideTab(c *ui.Context, pr *protocol.PullRequest) {
 func (p *Pages) renderPullDiffTab(c *ui.Context, st *state.AppState, pr *protocol.PullRequest) {
 	pal := theme.Current(c)
 	ps := &p.Pulls
+	ensurePullsMaps(ps)
+
+	if !ps.DiffFetched[pr.ID] && !ps.DiffLoading[pr.ID] {
+		fetchPullDiff(st, ps, *pr, false)
+	}
 
 	files := ps.DiffFiles[pr.ID]
+	repoPath := repoPathForPull(st, pr)
+
 	if len(files) == 0 {
-		files = []protocol.PullDiffFile{
-			{
-				DiffFile: protocol.DiffFile{
-					Path:       "README.md",
-					Status:     "modified",
-					Additions:  max(pr.Additions, 2),
-					Deletions:  max(pr.Deletions, 1),
-					OldContent: "# " + pr.RepoFullName + "\n\nBase branch: " + pr.BaseBranch + "\n",
-					NewContent: "# " + pr.RepoFullName + "\n\nHead branch: " + pr.HeadBranch + "\nPR #" + fmt.Sprintf("%d", pr.Number) + ": " + pr.Title + "\n",
-				},
-			},
-		}
-		ps.DiffFiles[pr.ID] = files
+		ui.Column(c.Key("pr-diff-empty")).Grow(1).FillWidth().Padding(16).Gap(10).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				ui.Text(c, "Changed Files").FontSize(12.5).Bold().TextColor(pal.TextMuted)
+				subtleActionButton(c, "pr-diff-refresh-empty", "arrow.clockwise", "Refresh Diff", false, func() {
+					fetchPullDiff(st, ps, *pr, true)
+				})
+			})
+			switch {
+			case ps.DiffLoading[pr.ID]:
+				theme.EmptyState(c, "rectangle.split.2x1", "Loading pull request diff...", "Fetching real patch from gh CLI.", nil)
+			case ps.DiffError[pr.ID] != "":
+				theme.EmptyState(c, "exclamationmark.triangle", "Unable to load PR diff", ps.DiffError[pr.ID], func() {
+					primaryActionButton(c, "pr-diff-retry", "arrow.clockwise", "Retry", func() {
+						fetchPullDiff(st, ps, *pr, true)
+					})
+				})
+			default:
+				theme.EmptyState(c, "rectangle.split.2x1", "No changed files", "No diff files were returned for this pull request.", func() {
+					subtleActionButton(c, "pr-diff-reload", "arrow.clockwise", "Refresh Diff", false, func() {
+						fetchPullDiff(st, ps, *pr, true)
+					})
+				})
+			}
+		})
+		return
 	}
 
 	if ps.SelectedFileIdx < 0 || ps.SelectedFileIdx >= len(files) {
@@ -507,12 +858,19 @@ func (p *Pages) renderPullDiffTab(c *ui.Context, st *state.AppState, pr *protoco
 			ps.DiffState.New.SetLanguage(lang)
 		}
 		if cur.Patch != "" {
-			if parsed, err := editor.ParsePatch(cur.Patch); err == nil && len(parsed) > 0 {
+			parsed, err := editor.ParsePatch(cur.Patch)
+			if err != nil || len(parsed) == 0 {
+				wrapped := fmt.Sprintf("--- a/%s\n+++ b/%s\n%s", cur.Path, cur.Path, cur.Patch)
+				parsed, err = editor.ParsePatch(wrapped)
+			}
+			if err == nil && len(parsed) > 0 {
 				if cur.OldContent != "" || cur.NewContent != "" {
 					_ = ps.DiffState.SetPatchFiles(parsed[0], cur.OldContent, cur.NewContent)
 				} else {
 					ps.DiffState.SetPatch(parsed[0])
 				}
+			} else if cur.OldContent == "" && cur.NewContent == "" {
+				ps.DiffState.New = editor.NewBuffer(cur.Patch)
 			}
 		}
 	}
@@ -542,7 +900,12 @@ func (p *Pages) renderPullDiffTab(c *ui.Context, st *state.AppState, pr *protoco
 					ui.Text(c, "Changed Files").FontSize(11.5).Bold().TextColor(pal.TextMuted)
 					theme.Badge(c, fmt.Sprintf("%d/%d viewed", viewedCount, len(files)), pal.Accent, pal.AccentSoft)
 				})
-				ui.Segmented(c.Key("pr-diff-mode"), &ps.DiffLayout, "Split", "Unified").Label("Diff view layout")
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
+					ui.Segmented(c.Key("pr-diff-mode"), &ps.DiffLayout, "Split", "Unified").Label("Diff view layout")
+					theme.IconButton(c.Key("pr-diff-refresh"), "arrow.clockwise", "Refresh diff", false).OnClick(func() {
+						fetchPullDiff(st, ps, *pr, true)
+					})
+				})
 
 				ui.Scroll(c.Key("pr-diff-files-scroll")).Grow(1).FillWidth().Gap(4).Children(func() {
 					for i := range files {
@@ -600,6 +963,15 @@ func (p *Pages) renderPullDiffTab(c *ui.Context, st *state.AppState, pr *protoco
 					ui.Textf(c, "-%d", cur.Deletions).FontSize(11.5).Font("monospace").TextColor(pal.DiffDel)
 					renderCheckToggle(c, "pr-cur-viewed", cur.Viewed, func() {
 						cur.Viewed = !cur.Viewed
+						viewed := cur.Viewed
+						path := cur.Path
+						runRPC(st, func(ctx context.Context) error {
+							return st.Backend.Call(ctx, protocol.MethodPRMarkViewed, protocol.PRMarkViewedParams{
+								PullID: pr.ID,
+								Path:   path,
+								Viewed: viewed,
+							}, nil)
+						}, nil)
 					})
 					ui.Text(c, "Viewed").FontSize(11.5).TextColor(pal.TextMuted)
 				})
@@ -624,28 +996,58 @@ func (p *Pages) renderPullDiffTab(c *ui.Context, st *state.AppState, pr *protoco
 						if body == "" && ev == "COMMENT" {
 							return
 						}
-						author := st.Preferences.UserName
-						if author == "" {
-							author = "local"
-						}
-						ps.Comments[pr.ID] = append(ps.Comments[pr.ID], protocol.PullComment{
-							ID:        nextLocalID("prc"),
-							Author:    author,
-							Body:      body,
-							Path:      cur.Path,
-							CreatedAt: time.Now(),
-							UpdatedAt: time.Now(),
-						})
-						ps.ReviewDraft = ""
 						num := pr.Number
+						prID := pr.ID
+						filePath := cur.Path
+						if ev == "COMMENT" {
+							var created protocol.PullComment
+							runRPC(st, func(ctx context.Context) error {
+								return st.Backend.Call(ctx, protocol.MethodPRComment, protocol.PRCommentParams{
+									RepoPath: repoPath,
+									Number:   num,
+									Body:     body,
+									Path:     filePath,
+								}, &created)
+							}, func(err error) {
+								if err != nil {
+									st.PushToast(state.ToastError, "Comment failed", err.Error())
+									return
+								}
+								if created.ID == "" {
+									created = protocol.PullComment{
+										ID:        nextLocalID("prc"),
+										Author:    nonEmpty(st.Preferences.UserName, "local"),
+										Body:      body,
+										Path:      filePath,
+										CreatedAt: time.Now(),
+										UpdatedAt: time.Now(),
+									}
+								}
+								ps.Comments[prID] = append(ps.Comments[prID], created)
+								ps.ReviewDraft = ""
+								st.PushToast(state.ToastSuccess, "Comment posted", fmt.Sprintf("%s on #%d", filePath, num))
+							})
+							return
+						}
+						var rev protocol.PullReview
 						runRPC(st, func(ctx context.Context) error {
 							return st.Backend.Call(ctx, protocol.MethodPRReview, protocol.PRReviewParams{
-								Number: num,
-								Event:  ev,
-								Body:   body,
-							}, nil)
-						}, nil)
-						st.PushToast(state.ToastSuccess, "Review submitted", fmt.Sprintf("%s on #%d", ev, pr.Number))
+								RepoPath: repoPath,
+								Number:   num,
+								Event:    ev,
+								Body:     body,
+							}, &rev)
+						}, func(err error) {
+							if err != nil {
+								st.PushToast(state.ToastError, "Review failed", err.Error())
+								return
+							}
+							if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 && rev.ID != "" {
+								st.Pulls[idx].Reviews = append(st.Pulls[idx].Reviews, rev)
+							}
+							ps.ReviewDraft = ""
+							st.PushToast(state.ToastSuccess, "Review submitted", fmt.Sprintf("%s on #%d", ev, num))
+						})
 					})
 				})
 			})
@@ -691,30 +1093,36 @@ func renderPullChatWithCapyPanel(c *ui.Context, st *state.AppState, ps *pullsPag
 				if prompt == "" {
 					prompt = fmt.Sprintf("Review PR #%d: %s", pr.Number, pr.Title)
 				}
-				now := time.Now()
-				th := protocol.Thread{
-					ID:        nextLocalID("th"),
-					Kind:      protocol.ThreadKindThread,
-					ProjectID: pr.ProjectID,
-					Title:     fmt.Sprintf("PR #%d: %s", pr.Number, pr.Title),
-					Branch:    pr.HeadBranch,
-					Status:    protocol.ThreadStatusIdle,
-					CreatedAt: now,
-					UpdatedAt: now,
-				}
-				st.UpsertThread(th)
-				pr.LinkedThreadID = th.ID
-				ps.ChatPromptDraft = ""
+				prID := pr.ID
+				projID := pr.ProjectID
+				title := fmt.Sprintf("PR #%d: %s", pr.Number, pr.Title)
+				baseBranch := pr.BaseBranch
+				var created protocol.Thread
 				runRPC(st, func(ctx context.Context) error {
-					_, err := st.Backend.CreateThread(ctx, protocol.ThreadCreateParams{
-						ProjectID:     pr.ProjectID,
-						Title:         th.Title,
-						BaseBranch:    pr.BaseBranch,
+					var err error
+					created, err = st.Backend.CreateThread(ctx, protocol.ThreadCreateParams{
+						ProjectID:     projID,
+						Title:         title,
+						BaseBranch:    baseBranch,
 						InitialPrompt: prompt,
 					})
 					return err
-				}, nil)
-				st.OpenOrFocusThread(th.ID)
+				}, func(err error) {
+					if err != nil {
+						st.PushToast(state.ToastError, "Failed to start thread", err.Error())
+						return
+					}
+					if created.ID == "" {
+						st.PushToast(state.ToastError, "Failed to start thread", "daemon returned empty thread ID")
+						return
+					}
+					st.UpsertThread(created)
+					if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 {
+						st.Pulls[idx].LinkedThreadID = created.ID
+					}
+					ps.ChatPromptDraft = ""
+					st.OpenOrFocusThread(created.ID)
+				})
 			})
 		})
 }
@@ -751,44 +1159,46 @@ func renderNewPRModal(c *ui.Context, st *state.AppState, ps *pullsPageState) {
 				if title == "" {
 					return
 				}
-				num := len(st.Pulls) + 1
-				repo := "local/repo"
-				if len(st.Projects) > 0 && st.Projects[0].Name != "" {
-					repo = st.Projects[0].Name
+				repoPath := defaultRepoPath(st)
+				params := protocol.PRCreateParams{
+					RepoPath:   repoPath,
+					Title:      title,
+					Body:       ps.NewBody,
+					HeadBranch: nonEmpty(ps.NewHead, "HEAD"),
+					BaseBranch: nonEmpty(ps.NewBase, "main"),
+					Draft:      ps.NewDraft,
 				}
-				stState := protocol.PullStateOpen
-				if ps.NewDraft {
-					stState = protocol.PullStateDraft
-				}
-				now := time.Now()
-				pr := protocol.PullRequest{
-					ID:           fmt.Sprintf("%s#%d", repo, num),
-					RepoFullName: repo,
-					Number:       num,
-					Title:        title,
-					Body:         ps.NewBody,
-					State:        stState,
-					Draft:        ps.NewDraft,
-					HeadBranch:   nonEmpty(ps.NewHead, "HEAD"),
-					BaseBranch:   nonEmpty(ps.NewBase, "main"),
-					CreatedAt:    now,
-					UpdatedAt:    now,
-				}
-				st.Pulls = append([]protocol.PullRequest{pr}, st.Pulls...)
-				ps.SelectedPullID = pr.ID
-				ps.NewTitle = ""
-				ps.NewBody = ""
-				ps.NewModalOpen = false
+				var created protocol.PullRequest
+				var refreshed protocol.PRListResult
+				var refreshedOK bool
 				runRPC(st, func(ctx context.Context) error {
-					return st.Backend.Call(ctx, protocol.MethodPRCreate, protocol.PRCreateParams{
-						Title:      pr.Title,
-						Body:       pr.Body,
-						HeadBranch: pr.HeadBranch,
-						BaseBranch: pr.BaseBranch,
-						Draft:      pr.Draft,
-					}, nil)
-				}, nil)
-				st.PushToast(state.ToastSuccess, "Pull request created", pr.ID)
+					if err := st.Backend.Call(ctx, protocol.MethodPRCreate, params, &created); err != nil {
+						return err
+					}
+					if res, err := st.Backend.ListPulls(ctx, protocol.PRListParams{RepoPath: repoPath, Refresh: true}); err == nil {
+						refreshed = res
+						refreshedOK = true
+					}
+					return nil
+				}, func(err error) {
+					if err != nil {
+						st.PushToast(state.ToastError, "Create PR failed", err.Error())
+						return
+					}
+					if refreshedOK && len(refreshed.Pulls) > 0 {
+						st.Pulls = refreshed.Pulls
+					}
+					if created.ID != "" {
+						if !slices.ContainsFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == created.ID }) {
+							st.Pulls = append([]protocol.PullRequest{created}, st.Pulls...)
+						}
+						ps.SelectedPullID = created.ID
+					}
+					ps.NewTitle = ""
+					ps.NewBody = ""
+					ps.NewModalOpen = false
+					st.PushToast(state.ToastSuccess, "Pull request created", nonEmpty(created.ID, title))
+				})
 			})
 		})
 	})

@@ -29,10 +29,16 @@ type issuesPageState struct {
 	LabelFilter    string
 
 	SelectedIssueID string
+	LastRouteID     string
 	EditingDesc     bool
 	DescDraft       string
 	CommentDraft    string
 	Comments        map[string][]protocol.IssueComment
+	CommentsFetched map[string]bool
+	CommentsLoading map[string]bool
+
+	// Bulk selection in List view
+	Selected map[string]bool
 
 	// New Issue modal state
 	NewModalOpen bool
@@ -44,6 +50,7 @@ type issuesPageState struct {
 
 	// Relation add draft
 	NewRelationTargetID string
+	NewRelationKind     protocol.IssueRelationKind
 
 	ListScroll   ui.ScrollState
 	BoardScroll  ui.ScrollState
@@ -53,11 +60,55 @@ type issuesPageState struct {
 
 func newIssuesPageState() issuesPageState {
 	return issuesPageState{
-		ViewMode:       0,
-		PriorityFilter: -1,
-		NewPriority:    int(protocol.IssuePriorityMedium),
-		Comments:       make(map[string][]protocol.IssueComment),
+		ViewMode:        0,
+		PriorityFilter:  -1,
+		NewPriority:     int(protocol.IssuePriorityMedium),
+		NewRelationKind: protocol.IssueRelationRelated,
+		Comments:        make(map[string][]protocol.IssueComment),
+		CommentsFetched: make(map[string]bool),
+		CommentsLoading: make(map[string]bool),
+		Selected:        make(map[string]bool),
 	}
+}
+
+func ensureIssuesMaps(is *issuesPageState) {
+	if is.Comments == nil {
+		is.Comments = make(map[string][]protocol.IssueComment)
+	}
+	if is.CommentsFetched == nil {
+		is.CommentsFetched = make(map[string]bool)
+	}
+	if is.CommentsLoading == nil {
+		is.CommentsLoading = make(map[string]bool)
+	}
+	if is.Selected == nil {
+		is.Selected = make(map[string]bool)
+	}
+	if is.NewRelationKind == "" {
+		is.NewRelationKind = protocol.IssueRelationRelated
+	}
+}
+
+func fetchIssueComments(st *state.AppState, is *issuesPageState, issueID string, refresh bool) {
+	ensureIssuesMaps(is)
+	if issueID == "" {
+		return
+	}
+	if !refresh && (is.CommentsFetched[issueID] || is.CommentsLoading[issueID]) {
+		return
+	}
+	is.CommentsLoading[issueID] = true
+	var res protocol.IssueCommentsResult
+	runRPC(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodIssueComments, protocol.IDParams{ID: issueID}, &res)
+	}, func(err error) {
+		is.CommentsLoading[issueID] = false
+		is.CommentsFetched[issueID] = true
+		if err != nil {
+			return
+		}
+		is.Comments[issueID] = res.Comments
+	})
 }
 
 func defaultIssueStates() []protocol.IssueState {
@@ -86,19 +137,21 @@ func activeIssueStates(st *state.AppState) []protocol.IssueState {
 func (p *Pages) RenderIssues(c *ui.Context, st *state.AppState, route state.Route) ui.Element {
 	pal := theme.Current(c)
 	is := &p.Issues
-	if is.Comments == nil {
-		is.Comments = make(map[string][]protocol.IssueComment)
-	}
+	ensureIssuesMaps(is)
 	if route.Kind == state.RouteIssueDetail && route.ID != "" {
-		if is.SelectedIssueID != route.ID {
+		if is.LastRouteID != route.ID {
+			is.LastRouteID = route.ID
 			for _, iss := range st.Issues {
 				if iss.ID == route.ID || iss.Code == route.ID {
 					is.SelectedIssueID = iss.ID
 					is.EditingDesc = false
+					fetchIssueComments(st, is, iss.ID, false)
 					break
 				}
 			}
 		}
+	} else {
+		is.LastRouteID = ""
 	}
 
 	states := activeIssueStates(st)
@@ -229,8 +282,151 @@ func filterIssues(issues []protocol.Issue, is *issuesPageState) []protocol.Issue
 	return out
 }
 
+func selectedIssueIDs(visible []protocol.Issue, sel map[string]bool) []string {
+	out := make([]string, 0)
+	for _, iss := range visible {
+		if sel[iss.ID] {
+			out = append(out, iss.ID)
+		}
+	}
+	return out
+}
+
+func renderIssuesBulkBar(c *ui.Context, st *state.AppState, is *issuesPageState, states []protocol.IssueState, ids []string) {
+	pal := theme.Current(c)
+	ui.Row(c.Key("issues-bulk-bar")).
+		FillWidth().
+		Padding(8, 16).
+		AlignItems(ui.Center).
+		Justify(ui.SpaceBetween).
+		Gap(8).
+		Background(pal.AccentSoft).
+		Shrink(0).
+		Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				theme.Badge(c, fmt.Sprintf("%d selected", len(ids)), pal.Accent, pal.Panel)
+				subtleActionButton(c, "iss-bulk-clear", "xmark", "Clear", false, func() {
+					clear(is.Selected)
+				})
+			})
+
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+				statusBtn := subtleActionButton(c, "iss-bulk-status", "circle.inset.filled", "Set Status", false, nil)
+				statusBtn.PopoverMenuButton(func(m *ui.Menu) {
+					for _, s := range states {
+						sid := s.ID
+						sname := s.Name
+						if m.Item(sname).Chosen() {
+							for _, id := range ids {
+								moveIssueToState(st, id, sid, sname)
+							}
+							clear(is.Selected)
+						}
+					}
+				}, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
+
+				prioBtn := subtleActionButton(c, "iss-bulk-prio", "exclamationmark.triangle", "Set Priority", false, nil)
+				prioBtn.PopoverMenuButton(func(m *ui.Menu) {
+					for _, pr := range []protocol.IssuePriority{
+						protocol.IssuePriorityUrgent,
+						protocol.IssuePriorityHigh,
+						protocol.IssuePriorityMedium,
+						protocol.IssuePriorityLow,
+						protocol.IssuePriorityNone,
+					} {
+						pv := pr
+						if m.Item(issuePriorityLabel(pv)).Chosen() {
+							for _, id := range ids {
+								iid := id
+								for i := range st.Issues {
+									if st.Issues[i].ID == iid {
+										st.Issues[i].Priority = pv
+										st.Issues[i].UpdatedAt = time.Now()
+										break
+									}
+								}
+								runRPC(st, func(ctx context.Context) error {
+									return st.Backend.Call(ctx, protocol.MethodIssueUpdate, protocol.IssueUpdateParams{
+										ID:       iid,
+										Priority: &pv,
+									}, nil)
+								}, nil)
+							}
+							clear(is.Selected)
+							st.PushToast(state.ToastInfo, "Priority updated", fmt.Sprintf("Updated %d issue(s)", len(ids)))
+						}
+					}
+				}, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
+
+				subtleActionButton(c, "iss-bulk-archive", "tray.full", "Archive", false, func() {
+					var canceledState *protocol.IssueState
+					for i := range states {
+						if states[i].Category == protocol.IssueCategoryCanceled {
+							canceledState = &states[i]
+							break
+						}
+					}
+					toArchive := append([]string(nil), ids...)
+					if canceledState != nil {
+						for _, id := range toArchive {
+							moveIssueToState(st, id, canceledState.ID, canceledState.Name)
+						}
+					} else {
+						for _, id := range toArchive {
+							iid := id
+							runRPC(st, func(ctx context.Context) error {
+								return st.Backend.Call(ctx, protocol.MethodIssueDelete, protocol.IDParams{ID: iid}, nil)
+							}, func(err error) {
+								if err != nil {
+									return
+								}
+								st.Issues = slices.DeleteFunc(st.Issues, func(x protocol.Issue) bool { return x.ID == iid })
+								if is.SelectedIssueID == iid {
+									is.SelectedIssueID = ""
+								}
+							})
+						}
+					}
+					clear(is.Selected)
+					st.PushToast(state.ToastInfo, "Archived issues", fmt.Sprintf("Updated %d issue(s)", len(toArchive)))
+				})
+
+				subtleActionButton(c, "iss-bulk-delete", "trash", "Delete", true, func() {
+					toDelete := append([]string(nil), ids...)
+					st.Modal = &state.ModalState{
+						Kind:         "confirm",
+						Title:        fmt.Sprintf("Delete %d issue(s)?", len(toDelete)),
+						Body:         "This removes the selected local issue records permanently.",
+						ConfirmLabel: "Delete",
+						Danger:       true,
+						OnConfirm: func() {
+							for _, id := range toDelete {
+								iid := id
+								runRPC(st, func(ctx context.Context) error {
+									return st.Backend.Call(ctx, protocol.MethodIssueDelete, protocol.IDParams{ID: iid}, nil)
+								}, func(err error) {
+									if err != nil {
+										st.PushToast(state.ToastError, "Delete failed", err.Error())
+										return
+									}
+									st.Issues = slices.DeleteFunc(st.Issues, func(x protocol.Issue) bool { return x.ID == iid })
+									if is.SelectedIssueID == iid {
+										is.SelectedIssueID = ""
+									}
+								})
+							}
+							clear(is.Selected)
+							st.PushToast(state.ToastInfo, "Deleted issues", fmt.Sprintf("Removed %d issue(s)", len(toDelete)))
+						},
+					}
+				})
+			})
+		})
+}
+
 func renderIssuesList(c *ui.Context, st *state.AppState, is *issuesPageState, states []protocol.IssueState, issues []protocol.Issue) {
 	pal := theme.Current(c)
+	ensureIssuesMaps(is)
 	if len(issues) == 0 {
 		theme.EmptyState(c, "circle.inset.filled", "No issues found", "Create your first local issue to track work in List or Kanban view.", func() {
 			primaryActionButton(c, "iss-empty-new", "plus", "New Issue", func() {
@@ -239,6 +435,37 @@ func renderIssuesList(c *ui.Context, st *state.AppState, is *issuesPageState, st
 		})
 		return
 	}
+
+	selectedIDs := selectedIssueIDs(issues, is.Selected)
+	if len(selectedIDs) > 0 {
+		renderIssuesBulkBar(c, st, is, states, selectedIDs)
+		theme.Divider(c)
+	}
+
+	allSelected := len(selectedIDs) == len(issues) && len(issues) > 0
+	ui.Row(c.Key("iss-list-hdr")).
+		FillWidth().
+		Height(32).
+		Padding(0, 16).
+		AlignItems(ui.Center).
+		Justify(ui.SpaceBetween).
+		Background(pal.Surface).
+		Shrink(0).
+		Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
+				renderCheckToggle(c, "iss-select-all", allSelected, func() {
+					if allSelected {
+						clear(is.Selected)
+					} else {
+						for _, iss := range issues {
+							is.Selected[iss.ID] = true
+						}
+					}
+				})
+				ui.Textf(c, "%d issues", len(issues)).FontSize(11.5).Bold().TextColor(pal.TextMuted).FontFeatures("tnum")
+			})
+		})
+	theme.Divider(c)
 
 	byState := make(map[string][]protocol.Issue)
 	for _, iss := range issues {
@@ -275,9 +502,10 @@ func renderIssuesList(c *ui.Context, st *state.AppState, is *issuesPageState, st
 func renderIssueListRow(c *ui.Context, st *state.AppState, is *issuesPageState, iss protocol.Issue, stateCol ui.Color) {
 	pal := theme.Current(c)
 	selected := is.SelectedIssueID == iss.ID
+	checked := is.Selected[iss.ID]
 	id := iss.ID
 
-	row := ui.ButtonBase(c.Key("iss-row-"+id)).
+	outer := ui.Row(c.Key("iss-row-wrap-"+id)).
 		FillWidth().
 		MinHeight(40).
 		Padding(6, 12).
@@ -285,45 +513,62 @@ func renderIssueListRow(c *ui.Context, st *state.AppState, is *issuesPageState, 
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
 		Gap(10).
-		Border(1, pal.BorderSubtle).
-		Label(iss.Code + " " + iss.Title)
-	if selected {
-		row.Background(pal.SurfaceActive).Border(1, pal.Accent.Alpha(0.45))
-	} else if row.Hovered() {
-		row.Background(pal.SurfaceHover)
+		Border(1, pal.BorderSubtle)
+	if checked {
+		outer.Background(pal.AccentSoft).Border(1, pal.Accent.Alpha(0.4))
+	} else if selected {
+		outer.Background(pal.SurfaceActive).Border(1, pal.Accent.Alpha(0.45))
 	} else {
-		row.Background(pal.Surface)
+		outer.Background(pal.Surface)
 	}
-	row.OnClick(func() {
-		is.SelectedIssueID = id
-		is.EditingDesc = false
-	})
 
-	row.Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Children(func() {
-			ui.Box(c).Size(8, 8).Radius(4).Background(stateCol).Shrink(0)
-			if iss.Code != "" {
-				ui.Text(c, iss.Code).FontSize(11.5).Font("monospace").TextColor(pal.TextMuted).Shrink(0)
-			}
-			ui.Text(c, iss.Title).FontSize(13).TextColor(pal.Text).SingleLine().Grow(1)
-			for _, lid := range iss.LabelIDs {
-				if lb, ok := findIssueLabel(st.IssueLabels, lid); ok {
-					col := parseColorOr(lb.Color, pal.Info)
-					theme.Badge(c, lb.Name, col, col.Alpha(0.14))
-				}
+	outer.Children(func() {
+		renderCheckToggle(c, "iss-chk-"+id, checked, func() {
+			if is.Selected[id] {
+				delete(is.Selected, id)
+			} else {
+				is.Selected[id] = true
 			}
 		})
 
-		ui.Row(c).AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
-			pfg, pbg := priorityColors(pal, iss.Priority)
-			theme.Badge(c, issuePriorityLabel(iss.Priority), pfg, pbg)
-			if iss.Assignee != "" {
-				theme.Badge(c, iss.Assignee, pal.TextSecondary, pal.Panel)
-			}
-			if len(iss.LinkedThreadIDs) > 0 {
-				theme.Badge(c, fmt.Sprintf("%d threads", len(iss.LinkedThreadIDs)), pal.Accent, pal.AccentSoft)
-			}
-			ui.Text(c, formatRelTime(iss.UpdatedAt)).FontSize(11).TextColor(pal.TextFaint)
+		row := ui.ButtonBase(c.Key("iss-row-"+id)).
+			Grow(1).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Gap(10).
+			Label(iss.Code + " " + iss.Title)
+		row.OnClick(func() {
+			is.SelectedIssueID = id
+			is.EditingDesc = false
+			fetchIssueComments(st, is, id, false)
+		})
+
+		row.Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Children(func() {
+				ui.Box(c).Size(8, 8).Radius(4).Background(stateCol).Shrink(0)
+				if iss.Code != "" {
+					ui.Text(c, iss.Code).FontSize(11.5).Font("monospace").TextColor(pal.TextMuted).Shrink(0)
+				}
+				ui.Text(c, iss.Title).FontSize(13).TextColor(pal.Text).SingleLine().Grow(1)
+				for _, lid := range iss.LabelIDs {
+					if lb, ok := findIssueLabel(st.IssueLabels, lid); ok {
+						col := parseColorOr(lb.Color, pal.Info)
+						theme.Badge(c, lb.Name, col, col.Alpha(0.14))
+					}
+				}
+			})
+
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
+				pfg, pbg := priorityColors(pal, iss.Priority)
+				theme.Badge(c, issuePriorityLabel(iss.Priority), pfg, pbg)
+				if iss.Assignee != "" {
+					theme.Badge(c, iss.Assignee, pal.TextSecondary, pal.Panel)
+				}
+				if len(iss.LinkedThreadIDs) > 0 {
+					theme.Badge(c, fmt.Sprintf("%d threads", len(iss.LinkedThreadIDs)), pal.Accent, pal.AccentSoft)
+				}
+				ui.Text(c, formatRelTime(iss.UpdatedAt)).FontSize(11).TextColor(pal.TextFaint)
+			})
 		})
 	})
 }
@@ -435,6 +680,7 @@ func renderKanbanCard(c *ui.Context, st *state.AppState, is *issuesPageState, is
 	card.OnClick(func() {
 		is.SelectedIssueID = id
 		is.EditingDesc = false
+		fetchIssueComments(st, is, id, false)
 	})
 
 	card.Children(func() {
@@ -489,7 +735,11 @@ func moveIssueToState(st *state.AppState, issueID, targetStateID, targetStateNam
 func (p *Pages) renderIssueDetailPanel(c *ui.Context, st *state.AppState, iss *protocol.Issue, states []protocol.IssueState) {
 	pal := theme.Current(c)
 	is := &p.Issues
+	ensureIssuesMaps(is)
 	id := iss.ID
+	if !is.CommentsFetched[id] && !is.CommentsLoading[id] {
+		fetchIssueComments(st, is, id, false)
+	}
 
 	ui.Column(c.Key("issue-detail-"+id)).
 		Width(440).
@@ -640,11 +890,108 @@ func (p *Pages) renderIssueDetailPanel(c *ui.Context, st *state.AppState, iss *p
 										ui.Text(c, r.TargetCode+" "+r.TargetTitle).FontSize(12).TextColor(pal.Text).SingleLine()
 									})
 									theme.IconButton(c.Key("iss-rel-del-"+r.ID), "xmark", "Remove relation", false).OnClick(func() {
-										iss.Relations = slices.DeleteFunc(iss.Relations, func(x protocol.IssueRelation) bool { return x.ID == r.ID })
+										relID := r.ID
+										runRPC(st, func(ctx context.Context) error {
+											return st.Backend.Call(ctx, protocol.MethodIssueRelationDelete, protocol.IDParams{ID: relID}, nil)
+										}, func(err error) {
+											if err != nil {
+												st.PushToast(state.ToastError, "Remove relation failed", err.Error())
+												return
+											}
+											if idx := slices.IndexFunc(st.Issues, func(x protocol.Issue) bool { return x.ID == id }); idx >= 0 {
+												st.Issues[idx].Relations = slices.DeleteFunc(st.Issues[idx].Relations, func(x protocol.IssueRelation) bool { return x.ID == relID })
+											}
+										})
 									})
 								})
 							}
 						}
+
+						// Add relation controls (wired to issue.relationAdd)
+						ui.Row(c.Key("iss-rel-add-row")).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
+							renderThreadFilterMenu(c, "iss-rel-kind", "Kind", string(is.NewRelationKind), func(m *ui.Menu) {
+								for _, k := range []protocol.IssueRelationKind{
+									protocol.IssueRelationBlocks,
+									protocol.IssueRelationBlockedBy,
+									protocol.IssueRelationRelated,
+									protocol.IssueRelationDuplicate,
+								} {
+									kind := k
+									if m.Item(string(kind)).Radio(is.NewRelationKind == kind).Chosen() {
+										is.NewRelationKind = kind
+									}
+								}
+							}, string(is.NewRelationKind))
+
+							targetDisplay := ""
+							for _, other := range st.Issues {
+								if other.ID == is.NewRelationTargetID {
+									targetDisplay = nonEmpty(other.Code, other.Title)
+									break
+								}
+							}
+							renderThreadFilterMenu(c, "iss-rel-target", "Target", is.NewRelationTargetID, func(m *ui.Menu) {
+								hasAny := false
+								for _, other := range st.Issues {
+									if other.ID == id || other.ArchivedAt != nil {
+										continue
+									}
+									hasAny = true
+									oid := other.ID
+									lbl := strings.TrimSpace(other.Code + " " + other.Title)
+									if m.Item(lbl).Radio(is.NewRelationTargetID == oid).Chosen() {
+										is.NewRelationTargetID = oid
+									}
+								}
+								if !hasAny {
+									m.Item("No other issues").Disabled(true)
+								}
+							}, targetDisplay)
+
+							subtleActionButton(c, "iss-rel-add-btn", "plus", "Add Relation", false, func() {
+								targetID := strings.TrimSpace(is.NewRelationTargetID)
+								if targetID == "" || targetID == id {
+									return
+								}
+								kind := is.NewRelationKind
+								if kind == "" {
+									kind = protocol.IssueRelationRelated
+								}
+								var created protocol.IssueRelation
+								runRPC(st, func(ctx context.Context) error {
+									return st.Backend.Call(ctx, protocol.MethodIssueRelationAdd, protocol.IssueRelationAddParams{
+										IssueID:       id,
+										TargetIssueID: targetID,
+										Kind:          kind,
+									}, &created)
+								}, func(err error) {
+									if err != nil {
+										st.PushToast(state.ToastError, "Add relation failed", err.Error())
+										return
+									}
+									if created.TargetIssueID == "" {
+										created.TargetIssueID = targetID
+									}
+									if created.Kind == "" {
+										created.Kind = kind
+									}
+									if created.TargetCode == "" || created.TargetTitle == "" {
+										for _, other := range st.Issues {
+											if other.ID == created.TargetIssueID {
+												created.TargetCode = nonEmpty(created.TargetCode, other.Code)
+												created.TargetTitle = nonEmpty(created.TargetTitle, other.Title)
+												break
+											}
+										}
+									}
+									if idx := slices.IndexFunc(st.Issues, func(x protocol.Issue) bool { return x.ID == id }); idx >= 0 && created.ID != "" {
+										st.Issues[idx].Relations = append(st.Issues[idx].Relations, created)
+									}
+									is.NewRelationTargetID = ""
+									st.PushToast(state.ToastSuccess, "Relation added", string(kind))
+								})
+							})
+						})
 					})
 
 					// Linked Threads & PRs
@@ -698,23 +1045,25 @@ func (p *Pages) renderIssueDetailPanel(c *ui.Context, st *state.AppState, iss *p
 								if author == "" {
 									author = "local"
 								}
-								cm := protocol.IssueComment{
-									ID:        nextLocalID("icm"),
-									IssueID:   id,
-									Author:    author,
-									Body:      body,
-									CreatedAt: time.Now(),
-									UpdatedAt: time.Now(),
-								}
-								is.Comments[id] = append(is.Comments[id], cm)
-								is.CommentDraft = ""
+								var created protocol.IssueComment
 								runRPC(st, func(ctx context.Context) error {
 									return st.Backend.Call(ctx, protocol.MethodIssueAddComment, protocol.IssueAddCommentParams{
 										IssueID: id,
 										Author:  author,
 										Body:    body,
-									}, nil)
-								}, nil)
+									}, &created)
+								}, func(err error) {
+									if err != nil {
+										st.PushToast(state.ToastError, "Comment failed", err.Error())
+										return
+									}
+									if created.ID == "" {
+										st.PushToast(state.ToastError, "Comment failed", "daemon returned empty comment ID")
+										return
+									}
+									is.Comments[id] = append(is.Comments[id], created)
+									is.CommentDraft = ""
+								})
 							})
 						})
 					})
@@ -776,40 +1125,38 @@ func renderNewIssueModal(c *ui.Context, st *state.AppState, is *issuesPageState,
 				if title == "" {
 					return
 				}
-				prefix := st.Preferences.IssuePrefix
-				if prefix == "" {
-					prefix = "CAP"
+				projID := ""
+				if len(st.Projects) > 0 {
+					projID = st.Projects[0].ID
 				}
-				num := len(st.Issues) + 1
-				now := time.Now()
-				iss := protocol.Issue{
-					ID:          nextLocalID("iss"),
-					Code:        fmt.Sprintf("%s-%d", prefix, num),
-					Number:      num,
+				params := protocol.IssueCreateParams{
+					ProjectID:   projID,
 					Title:       title,
 					Description: is.NewDesc,
 					StateID:     is.NewStateID,
 					Priority:    protocol.IssuePriority(is.NewPriority),
 					Assignee:    strings.TrimSpace(is.NewAssignee),
-					CreatedAt:   now,
-					UpdatedAt:   now,
 				}
-				st.Issues = append([]protocol.Issue{iss}, st.Issues...)
-				is.SelectedIssueID = iss.ID
-				is.NewTitle = ""
-				is.NewDesc = ""
-				is.NewAssignee = ""
-				is.NewModalOpen = false
+				var created protocol.Issue
 				runRPC(st, func(ctx context.Context) error {
-					return st.Backend.Call(ctx, protocol.MethodIssueCreate, protocol.IssueCreateParams{
-						Title:       iss.Title,
-						Description: iss.Description,
-						StateID:     iss.StateID,
-						Priority:    iss.Priority,
-						Assignee:    iss.Assignee,
-					}, nil)
-				}, nil)
-				st.PushToast(state.ToastSuccess, "Issue created", iss.Code+" · "+iss.Title)
+					return st.Backend.Call(ctx, protocol.MethodIssueCreate, params, &created)
+				}, func(err error) {
+					if err != nil {
+						st.PushToast(state.ToastError, "Create issue failed", err.Error())
+						return
+					}
+					if created.ID == "" {
+						st.PushToast(state.ToastError, "Create issue failed", "daemon returned empty issue ID")
+						return
+					}
+					st.Issues = append([]protocol.Issue{created}, st.Issues...)
+					is.SelectedIssueID = created.ID
+					is.NewTitle = ""
+					is.NewDesc = ""
+					is.NewAssignee = ""
+					is.NewModalOpen = false
+					st.PushToast(state.ToastSuccess, "Issue created", nonEmpty(created.Code, created.ID)+" · "+created.Title)
+				})
 			})
 		})
 	})

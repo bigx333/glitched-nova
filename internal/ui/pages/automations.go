@@ -65,23 +65,67 @@ type automationsPageState struct {
 	ListScroll   ui.ScrollState
 	EditorScroll ui.ScrollState
 	SearchHandle ui.Handle
+
+	RunsFetched map[string]bool
+	RunsLoading map[string]bool
 }
 
 func newAutomationsPageState() automationsPageState {
 	return automationsPageState{
 		DraftCron:   "0 9 * * 1-5",
 		DraftEnable: true,
+		RunsFetched: make(map[string]bool),
+		RunsLoading: make(map[string]bool),
 	}
+}
+
+func ensureAutomationMaps(as *automationsPageState) {
+	if as.RunsFetched == nil {
+		as.RunsFetched = make(map[string]bool)
+	}
+	if as.RunsLoading == nil {
+		as.RunsLoading = make(map[string]bool)
+	}
+}
+
+func fetchAutomationRuns(st *state.AppState, as *automationsPageState, autoID string, refresh bool) {
+	ensureAutomationMaps(as)
+	if autoID == "" || autoID == "new" {
+		return
+	}
+	if !refresh && (as.RunsFetched[autoID] || as.RunsLoading[autoID]) {
+		return
+	}
+	as.RunsLoading[autoID] = true
+	var res protocol.AutomationRunsResult
+	runRPC(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodAutomationRuns, protocol.AutomationRunsParams{
+			AutomationID: autoID,
+			Limit:        50,
+		}, &res)
+	}, func(err error) {
+		as.RunsLoading[autoID] = false
+		as.RunsFetched[autoID] = true
+		if err != nil {
+			return
+		}
+		if st.AutomationRuns == nil {
+			st.AutomationRuns = make(map[string][]protocol.AutomationRun)
+		}
+		st.AutomationRuns[autoID] = res.Runs
+	})
 }
 
 // RenderAutomations renders Capy's Automations page with status/project
 // filters, built-in starter templates, AutomationEditor, and Run History table.
 func (p *Pages) RenderAutomations(c *ui.Context, st *state.AppState, route state.Route) ui.Element {
 	as := &p.Automations
+	ensureAutomationMaps(as)
 	if route.Kind == state.RouteAutomationDetail && route.ID != "" && as.EditingID != route.ID {
 		for _, a := range st.Automations {
 			if a.ID == route.ID {
 				loadAutomationDraft(as, a)
+				fetchAutomationRuns(st, as, a.ID, false)
 				break
 			}
 		}
@@ -189,6 +233,7 @@ func renderAutomationsListSection(c *ui.Context, st *state.AppState, as *automat
 				openBtn := ui.ButtonBase(c.Key("auto-sel-"+item.ID)).Grow(1).AlignItems(ui.Center).Gap(8).Label(item.Name)
 				openBtn.OnClick(func() {
 					loadAutomationDraft(as, item)
+					fetchAutomationRuns(st, as, item.ID, false)
 				})
 				openBtn.Children(func() {
 					ic := pal.TextMuted
@@ -408,19 +453,28 @@ func renderAutomationEditorPanel(c *ui.Context, st *state.AppState, as *automati
 					// Run History Table
 					if !isNew {
 						theme.Divider(c)
-						renderAutomationRunHistory(c, st, as.EditingID)
+						renderAutomationRunHistory(c, st, as, as.EditingID)
 					}
 				})
 		})
 }
 
-func renderAutomationRunHistory(c *ui.Context, st *state.AppState, autoID string) {
+func renderAutomationRunHistory(c *ui.Context, st *state.AppState, as *automationsPageState, autoID string) {
 	pal := theme.Current(c)
+	ensureAutomationMaps(as)
+	if !as.RunsFetched[autoID] && !as.RunsLoading[autoID] {
+		fetchAutomationRuns(st, as, autoID, false)
+	}
 	runs := st.AutomationRuns[autoID]
 	ui.Column(c.Key("auto-runs-"+autoID)).FillWidth().Gap(8).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 			ui.Text(c, "Run History").FontSize(12.5).Bold().TextColor(pal.Text)
-			theme.Badge(c, fmt.Sprintf("%d runs", len(runs)), pal.TextMuted, pal.Surface)
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+				theme.Badge(c, fmt.Sprintf("%d runs", len(runs)), pal.TextMuted, pal.Surface)
+				theme.IconButton(c.Key("auto-runs-refresh-"+autoID), "arrow.clockwise", "Refresh runs", false).OnClick(func() {
+					fetchAutomationRuns(st, as, autoID, true)
+				})
+			})
 		})
 		if len(runs) == 0 {
 			ui.Text(c, "No runs recorded yet. Click Run Now to test.").FontSize(12).TextColor(pal.TextFaint)
@@ -444,12 +498,20 @@ func renderAutomationRunHistory(c *ui.Context, st *state.AppState, autoID string
 						ui.Text(c, run.Trigger).FontSize(11.5).TextColor(pal.TextMuted)
 						ui.Text(c, formatRelTime(run.StartedAt)).FontSize(11.5).TextColor(pal.TextFaint)
 					})
-					if run.ThreadID != "" {
-						tid := run.ThreadID
-						subtleActionButton(c, "auto-run-open-"+run.ID, "bubble.left.and.bubble.right", "Open Thread", false, func() {
-							st.OpenOrFocusThread(tid)
-						})
-					}
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+						if run.Status == protocol.AutomationRunRunning || run.Status == protocol.AutomationRunPending {
+							runID := run.ID
+							subtleActionButton(c, "auto-run-cancel-"+runID, "xmark", "Cancel Run", true, func() {
+								cancelAutomationRun(st, as, autoID, runID)
+							})
+						}
+						if run.ThreadID != "" {
+							tid := run.ThreadID
+							subtleActionButton(c, "auto-run-open-"+run.ID, "bubble.left.and.bubble.right", "Open Thread", false, func() {
+								st.OpenOrFocusThread(tid)
+							})
+						}
+					})
 				})
 		}
 	})
@@ -489,8 +551,7 @@ func saveAutomationDraft(st *state.AppState, as *automationsPageState) {
 	}
 	now := time.Now()
 	if as.EditingID == "new" {
-		a := protocol.Automation{
-			ID:          nextLocalID("auto"),
+		params := protocol.AutomationCreateParams{
 			Name:        name,
 			Description: as.DraftDesc,
 			ProjectID:   as.DraftProjID,
@@ -499,24 +560,23 @@ func saveAutomationDraft(st *state.AppState, as *automationsPageState) {
 			Enabled:     as.DraftEnable,
 			ProviderID:  as.DraftProvID,
 			ModelID:     as.DraftModel,
-			CreatedAt:   now,
-			UpdatedAt:   now,
 		}
-		st.Automations = append([]protocol.Automation{a}, st.Automations...)
-		as.EditingID = a.ID
+		var created protocol.Automation
 		runRPC(st, func(ctx context.Context) error {
-			return st.Backend.Call(ctx, protocol.MethodAutomationCreate, protocol.AutomationCreateParams{
-				Name:        a.Name,
-				Description: a.Description,
-				ProjectID:   a.ProjectID,
-				Prompt:      a.Prompt,
-				CronExpr:    a.CronExpr,
-				Enabled:     a.Enabled,
-				ProviderID:  a.ProviderID,
-				ModelID:     a.ModelID,
-			}, nil)
-		}, nil)
-		st.PushToast(state.ToastSuccess, "Automation created", a.Name)
+			return st.Backend.Call(ctx, protocol.MethodAutomationCreate, params, &created)
+		}, func(err error) {
+			if err != nil {
+				st.PushToast(state.ToastError, "Create automation failed", err.Error())
+				return
+			}
+			if created.ID == "" {
+				st.PushToast(state.ToastError, "Create automation failed", "daemon returned empty automation ID")
+				return
+			}
+			st.Automations = append([]protocol.Automation{created}, st.Automations...)
+			as.EditingID = created.ID
+			st.PushToast(state.ToastSuccess, "Automation created", created.Name)
+		})
 		return
 	}
 
@@ -564,39 +624,80 @@ func toggleAutomation(st *state.AppState, id string, enabled bool) {
 }
 
 func triggerAutomationRun(st *state.AppState, a protocol.Automation) {
-	now := time.Now()
-	th := protocol.Thread{
-		ID:           nextLocalID("th"),
-		Kind:         protocol.ThreadKindAutomation,
-		ProjectID:    a.ProjectID,
-		AutomationID: a.ID,
-		Title:        a.Name + " · " + now.Format("15:04"),
-		Status:       protocol.ThreadStatusWorking,
-		ProviderID:   a.ProviderID,
-		ModelID:      a.ModelID,
-		CreatedAt:    now,
-		UpdatedAt:    now,
-	}
-	st.UpsertThread(th)
-	run := protocol.AutomationRun{
-		ID:           nextLocalID("arun"),
-		AutomationID: a.ID,
-		ThreadID:     th.ID,
-		Trigger:      "manual",
-		Status:       protocol.AutomationRunRunning,
-		StartedAt:    now,
-	}
-	st.AutomationRuns[a.ID] = append([]protocol.AutomationRun{run}, st.AutomationRuns[a.ID]...)
-	for i := range st.Automations {
-		if st.Automations[i].ID == a.ID {
-			st.Automations[i].LastRunAt = &now
-			st.Automations[i].LastRunStatus = string(run.Status)
-		}
-	}
+	var run protocol.AutomationRun
+	var spawnedThread protocol.Thread
+	var hasThread bool
 	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodAutomationTrigger, protocol.IDParams{ID: a.ID}, nil)
-	}, nil)
-	st.PushToast(state.ToastInfo, "Automation triggered", a.Name)
+		if err := st.Backend.Call(ctx, protocol.MethodAutomationTrigger, protocol.IDParams{ID: a.ID}, &run); err != nil {
+			return err
+		}
+		if run.ThreadID != "" {
+			if th, err := st.Backend.GetThread(ctx, run.ThreadID); err == nil && th.ID != "" {
+				spawnedThread = th
+				hasThread = true
+			}
+		}
+		return nil
+	}, func(err error) {
+		if err != nil {
+			st.PushToast(state.ToastError, "Trigger failed", err.Error())
+			return
+		}
+		if run.ID == "" {
+			st.PushToast(state.ToastError, "Trigger failed", "daemon returned empty automation run")
+			return
+		}
+		if run.AutomationID == "" {
+			run.AutomationID = a.ID
+		}
+		if hasThread {
+			st.UpsertThread(spawnedThread)
+		}
+		if st.AutomationRuns == nil {
+			st.AutomationRuns = make(map[string][]protocol.AutomationRun)
+		}
+		runs := st.AutomationRuns[a.ID]
+		if idx := slices.IndexFunc(runs, func(r protocol.AutomationRun) bool { return r.ID == run.ID }); idx >= 0 {
+			runs[idx] = run
+		} else {
+			runs = append([]protocol.AutomationRun{run}, runs...)
+		}
+		st.AutomationRuns[a.ID] = runs
+		for i := range st.Automations {
+			if st.Automations[i].ID == a.ID {
+				t := run.StartedAt
+				if t.IsZero() {
+					t = time.Now()
+				}
+				st.Automations[i].LastRunAt = &t
+				st.Automations[i].LastRunStatus = string(run.Status)
+			}
+		}
+		st.PushToast(state.ToastInfo, "Automation triggered", a.Name)
+	})
+}
+
+func cancelAutomationRun(st *state.AppState, as *automationsPageState, autoID, runID string) {
+	runRPC(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodAutomationCancelRun, protocol.IDParams{ID: runID}, nil)
+	}, func(err error) {
+		if err != nil {
+			st.PushToast(state.ToastError, "Cancel failed", err.Error())
+			return
+		}
+		runs := st.AutomationRuns[autoID]
+		for i := range runs {
+			if runs[i].ID == runID {
+				runs[i].Status = protocol.AutomationRunCanceled
+				now := time.Now()
+				runs[i].FinishedAt = &now
+				break
+			}
+		}
+		st.AutomationRuns[autoID] = runs
+		st.PushToast(state.ToastInfo, "Automation run canceled", runID)
+		fetchAutomationRuns(st, as, autoID, true)
+	})
 }
 
 func runStatusColors(pal theme.Palette, s protocol.AutomationRunStatus) (ui.Color, ui.Color) {

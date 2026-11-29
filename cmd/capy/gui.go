@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -303,8 +304,9 @@ func runGUI(args []string) error {
 	})
 
 	var (
-		cleanupOnce sync.Once
-		cleanupFn   func()
+		cleanupOnce   sync.Once
+		cleanupFn     func()
+		quitConfirmed atomic.Bool
 	)
 	runCleanup := func() {
 		cleanupOnce.Do(func() {
@@ -316,6 +318,23 @@ func runGUI(args []string) error {
 			}
 		})
 	}
+
+	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		if e.SessionEnding || quitConfirmed.Load() {
+			return
+		}
+		appMu.Lock()
+		st := appState
+		appMu.Unlock()
+		if st == nil || shell.ActiveRunCount(st) == 0 || shell.KeepRunningAfterQuit() {
+			return
+		}
+		e.PreventDefault()
+		shell.ConfirmQuitIfActiveRuns(mygo.App, st, func() {
+			quitConfirmed.Store(true)
+			mygo.App.Quit()
+		})
+	})
 
 	mygo.App.OnQuit(func() {
 		runCleanup()
@@ -382,7 +401,7 @@ func runGUI(args []string) error {
 		st.AttachWindow(win)
 		win.OnReadyToShow(win.Show)
 
-		// Wire native folder picker on a background goroutine so the UI thread never blocks.
+		// Wire native folder & file pickers on a background goroutine so the UI thread never blocks.
 		pg.OnBrowseFolder = func(onPick func(path string)) {
 			if onPick == nil {
 				return
@@ -405,25 +424,77 @@ func runGUI(args []string) error {
 			}()
 		}
 
+		pickFile := func(title, buttonLabel string, onPick func(path string)) {
+			if onPick == nil {
+				return
+			}
+			go func() {
+				chosen, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+					Parent:      win,
+					Title:       title,
+					ButtonLabel: buttonLabel,
+				})
+				if err != nil || len(chosen) == 0 || strings.TrimSpace(chosen[0]) == "" {
+					return
+				}
+				picked := chosen[0]
+				st.Dispatch(func() {
+					onPick(picked)
+				})
+			}()
+		}
+		pg.OnBrowseFile = func(cb func(path string)) {
+			pickFile("Choose File to Upload", "Upload", cb)
+		}
+		thread.OnPickAttachmentFile = func(cb func(path string)) {
+			pickFile("Attach File", "Attach", cb)
+		}
+
 		// Native macOS desktop notifications for run completion & attention requests.
 		backend.SetNotifyFunc(func(title, subtitle, body, group string) {
 			shell.SendNotification(title, subtitle, body, group)
 		})
 
-		// Native macOS App Menu (includes RoleAppMenu + RoleEditMenu) and Menu Bar Tray.
-		shell.InstallAppMenu(st, func() {
-			mygo.App.Quit()
-		})
-		tray, err := shell.SetupTray(st, nil, func() {
+		showMainWindow := func() {
 			if !win.IsDestroyed() {
 				win.Show()
 				win.Focus()
 			}
 			mygo.App.Focus()
-		})
+		}
+		requestQuit := func() {
+			shell.ConfirmQuitIfActiveRuns(mygo.App, st, func() {
+				quitConfirmed.Store(true)
+				mygo.App.Quit()
+			})
+		}
+
+		// Native macOS App Menu (includes RoleAppMenu + RoleEditMenu) and Menu Bar Tray.
+		shell.InstallAppMenu(st, requestQuit)
+		tray, err := shell.SetupTray(st, nil, showMainWindow)
 		if err != nil {
 			log.Printf("capy: menu bar tray unavailable: %v", err)
 		}
+		hooks := &shell.DesktopHooks{
+			State:  st,
+			Tray:   tray,
+			OnShow: showMainWindow,
+			OnNewThread: func() {
+				st.Dispatch(func() { st.Navigate(state.Route{Kind: state.RouteNew}) })
+			},
+			OnSelectThread: func(threadID string) {
+				st.Dispatch(func() { st.OpenOrFocusThread(threadID) })
+			},
+			OnQuit: requestQuit,
+		}
+		if tray != nil {
+			_ = hooks.RefreshTray()
+		}
+		backend.SetTraySyncFunc(func() {
+			if hooks != nil && hooks.Tray != nil {
+				_ = hooks.RefreshTray()
+			}
+		})
 
 		bgCtx, bgCancel := context.WithCancel(context.Background())
 
@@ -434,6 +505,8 @@ func runGUI(args []string) error {
 
 		cleanup := func() {
 			bgCancel()
+			backend.SetTraySyncFunc(nil)
+			thread.OnPickAttachmentFile = nil
 			_ = shell.SaveShellPrefs(st)
 			paneMgr.Close()
 			if cli := backend.Client(); cli != nil {

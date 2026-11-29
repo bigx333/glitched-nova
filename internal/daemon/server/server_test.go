@@ -12,12 +12,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 
 	"capy/internal/client"
+	"capy/internal/daemon/orchestrator"
 	"capy/internal/daemon/provider"
 	"capy/internal/daemon/server"
 	"capy/internal/protocol"
@@ -782,5 +784,153 @@ func TestServer_FeaturesDomainsAttachmentsMCPAndCDC(t *testing.T) {
 	})
 	if err != nil || len(searchRes.Matches) == 0 {
 		t.Fatalf("SearchContent failed: res=%+v err=%v", searchRes, err)
+	}
+}
+
+func TestServerKeepAwakeHelper(t *testing.T) {
+	if os.Getenv("GO_WANT_SERVER_KEEPAWAKE_HELPER") != "1" {
+		return
+	}
+	select {}
+}
+
+func TestServer_KeepAwakeSettingsAndRuntimeWiring(t *testing.T) {
+	ctx := context.Background()
+
+	ka := orchestrator.NewKeepAwakeController(orchestrator.KeepAwakeOptions{
+		Cooldown: 30 * time.Millisecond,
+		CommandFactory: func(pctx context.Context) *exec.Cmd {
+			cmd := exec.CommandContext(pctx, os.Args[0], "-test.run=TestServerKeepAwakeHelper")
+			cmd.Env = append(os.Environ(), "GO_WANT_SERVER_KEEPAWAKE_HELPER=1")
+			cmd.WaitDelay = 300 * time.Millisecond
+			cmd.Cancel = func() error {
+				if cmd.Process == nil {
+					return nil
+				}
+				return cmd.Process.Signal(syscall.SIGTERM)
+			}
+			return cmd
+		},
+	})
+
+	mock := provider.NewMockAdapter(provider.MockTurnScript{
+		TextChunks:       []string{"working..."},
+		WaitUntilStopped: true,
+	})
+
+	srv, err := server.New(server.Config{
+		DataDir:    t.TempDir(),
+		ListenAddr: "127.0.0.1:0",
+		Version:    "0.1.0-test",
+		Registry:   provider.NewRegistry(mock),
+		KeepAwake:  ka,
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("server.Start: %v", err)
+	}
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
+
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+
+	// Enable keepAwake via settings.update RPC.
+	prefs, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{
+		Patch: json.RawMessage(`{"keepAwake":true}`),
+	})
+	if err != nil || !prefs.KeepAwake || !ka.Enabled() {
+		t.Fatalf("expected keepAwake enabled via settings.update, prefs=%+v enabled=%v err=%v", prefs, ka.Enabled(), err)
+	}
+
+	// Upload attachment + save memory + upsert MCP server before starting thread turn.
+	pngBytes := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03, 0x04}
+	att, err := cli.UploadAttachment(ctx, "", "screen.png", "image/png", bytes.NewReader(pngBytes))
+	if err != nil {
+		t.Fatalf("UploadAttachment: %v", err)
+	}
+	if _, err := cli.MemorySave(ctx, protocol.MemorySaveParams{
+		Scope: protocol.MemoryScopeUser,
+		Title: "Server Test Memory",
+		Body:  "Always check keep-awake lifecycle.",
+	}); err != nil {
+		t.Fatalf("MemorySave: %v", err)
+	}
+	if _, err := cli.MCPUpsert(ctx, protocol.MCPServer{
+		Name:      "test-stdio",
+		Scope:     "global",
+		Transport: protocol.MCPTransportStdio,
+		Command:   "/bin/echo",
+		Args:      []string{"ok"},
+		Enabled:   true,
+	}); err != nil {
+		t.Fatalf("MCPUpsert: %v", err)
+	}
+
+	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		Title:      "KeepAwake Thread",
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-sonnet",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate: %v", err)
+	}
+
+	if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{
+		ThreadID:      th.ID,
+		Text:          "Run long check",
+		AttachmentIDs: []string{att.ID},
+	}); err != nil {
+		t.Fatalf("MessageSend: %v", err)
+	}
+
+	// Wait until run is active and KeepAwakeController is actively holding!
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && !ka.IsHolding() {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !ka.IsHolding() {
+		t.Fatalf("expected KeepAwakeController to hold while run is active (activeRuns=%d)", srv.Engine().ActiveRunCount())
+	}
+
+	// Verify memory, MCP config path, and real attachment reached the provider session.
+	sessions := mock.Sessions()
+	if len(sessions) == 0 {
+		t.Fatal("expected at least 1 provider session")
+	}
+	req := sessions[0].Request()
+	if !strings.Contains(req.SystemPrompt, "Always check keep-awake lifecycle.") {
+		t.Fatalf("expected memory injected into SystemPrompt, got %q", req.SystemPrompt)
+	}
+	if req.MCPConfigPath == "" {
+		t.Fatal("expected MCPConfigPath to be set on SessionRequest")
+	}
+	turns := sessions[0].SentTurns()
+	if len(turns) == 0 || len(turns[0].Attachments) != 1 || turns[0].Attachments[0].Path == "" {
+		t.Fatalf("expected resolved attachment delivered to TurnInput, got %+v", turns)
+	}
+
+	// Stop the turn -> activeRuns drops to 0 -> KeepAwake releases after cooldown!
+	if _, err := cli.ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: th.ID}); err != nil {
+		t.Fatalf("ThreadStop: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && ka.IsHolding() {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if ka.IsHolding() {
+		t.Fatal("expected KeepAwakeController to release after active run stopped")
+	}
+
+	// Toggle keepAwake off via settings.update RPC.
+	prefs, err = cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{
+		Patch: json.RawMessage(`{"keepAwake":false}`),
+	})
+	if err != nil || prefs.KeepAwake || ka.Enabled() {
+		t.Fatalf("expected keepAwake disabled via settings.update, prefs=%+v enabled=%v err=%v", prefs, ka.Enabled(), err)
 	}
 }

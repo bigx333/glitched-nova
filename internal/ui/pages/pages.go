@@ -35,6 +35,7 @@ import (
 type Pages struct {
 	// Optional desktop integration hooks supplied by cmd/capy.
 	OnBrowseFolder  func(onPick func(path string))
+	OnBrowseFile    func(cb func(path string))
 	CheckPermission func(p permissionflow.Permission) (permissionflow.Status, error)
 	OpenPermSetting func(p permissionflow.Permission) error
 
@@ -96,10 +97,21 @@ func (p *Pages) RouteRenderer() shell.RouteRenderer {
 
 // --- Shared async RPC helper ---
 
-// runRPC fires a non-blocking RPC call off the UI thread and marshals the
-// callback back onto the UI thread via st.Dispatch.
+// runRPC executes an RPC call off the UI thread when attached to a live MyGo
+// window (marshaling onDone back onto the UI thread via st.Dispatch), or
+// synchronously when running headless (e.g. ui.NewTester) so tests stay
+// deterministic and race-free.
 func runRPC(st *state.AppState, call func(ctx context.Context) error, onDone func(err error)) {
 	if st == nil || st.Backend == nil || call == nil {
+		return
+	}
+	if st.Window() == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		err := call(ctx)
+		if onDone != nil {
+			onDone(err)
+		}
 		return
 	}
 	go func() {

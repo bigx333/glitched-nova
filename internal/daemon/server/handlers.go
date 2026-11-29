@@ -557,6 +557,7 @@ func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (a
 		if err != nil {
 			return nil, err
 		}
+		s.engine.SetKeepAwakeEnabled(prefs.KeepAwake)
 		s.engine.EmitHint(ctx, protocol.TablePreferences, protocol.HintUpdate, "preferences", protocol.HintScopes{})
 		return prefs, nil
 

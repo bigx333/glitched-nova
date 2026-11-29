@@ -199,7 +199,22 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 		}, nil)
 	}
 
+	forkCurrentThread := func() {
+		forkThread(st, threadID, "")
+	}
+
+	rollbackCurrentThread := func(checkpointID string) {
+		rollbackThread(st, threadID, checkpointID, func() {
+			ts.HistoryLoaded = false
+		})
+	}
+
 	root.Children(func() {
+		// 0. Compact thread action header (title, plan mode badge, Fork & Rollback actions)
+		renderThreadActionHeader(c, st, cs, th, threadID, forkCurrentThread, func() {
+			rollbackCurrentThread("")
+		})
+
 		// 1. Timeline area (virtualized List + right-edge ChatMinimap + floating ScrollToEndPill)
 		timelineWrap := ui.Row(c.Key("chat-tl-wrap-"+threadID)).
 			Grow(1).
@@ -295,14 +310,102 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 					ts.ListState.FollowEnd = true
 					ts.ListState.ScrollToEnd()
 				},
-				OnStop:    stopActiveRun,
-				OnCompact: compactThread,
+				OnStop:     stopActiveRun,
+				OnCompact:  compactThread,
+				OnFork:     forkCurrentThread,
+				OnRollback: rollbackCurrentThread,
 			})
-			renderComposerFooter(c, st, threadID)
+			renderComposerFooter(c, st, cs, threadID)
 		})
 	})
 
 	return root
+}
+
+func renderThreadActionHeader(
+	c *ui.Context,
+	st *state.AppState,
+	cs *composerState,
+	th *protocol.Thread,
+	threadID string,
+	onFork func(),
+	onRollback func(),
+) {
+	p := theme.Current(c)
+	title := "Thread"
+	if th != nil && strings.TrimSpace(th.Title) != "" {
+		title = th.Title
+	}
+	inPlanMode := cs != nil && cs.PermissionMode == protocol.PermissionPlan
+	if !inPlanMode && th != nil && th.PermissionMode == protocol.PermissionPlan {
+		inPlanMode = true
+	}
+
+	ui.Row(c.Key("chat-hdr-"+threadID)).
+		FillWidth().
+		MinHeight(34).
+		Padding(4, 14).
+		AlignItems(ui.Center).
+		Justify(ui.SpaceBetween).
+		Gap(8).
+		Background(p.Surface).
+		Shrink(0).
+		Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(7).Grow(1).Children(func() {
+				ui.Text(c, title).FontSize(12).Bold().TextColor(p.Text).SingleLine()
+				if inPlanMode {
+					theme.Badge(c, "Plan mode", p.Info, p.InfoSoft)
+				}
+			})
+			ui.Row(c).AlignItems(ui.Center).Gap(5).Shrink(0).Children(func() {
+				forkBtn := ui.ButtonBase(c.Key("chat-hdr-fork-"+threadID)).
+					Height(24).
+					Padding(0, 8).
+					Radius(5).
+					Background(p.Panel).
+					Border(1, p.BorderSubtle).
+					AlignItems(ui.Center).
+					Gap(4).
+					Tooltip("Fork thread into a new conversation (/fork)").
+					Label("Fork thread")
+				if forkBtn.Hovered() {
+					forkBtn.Background(p.SurfaceHover)
+				}
+				forkBtn.OnClick(func() {
+					if onFork != nil {
+						onFork()
+					}
+				})
+				forkBtn.Children(func() {
+					theme.Icon(c, "arrow.triangle.branch", 11, p.TextMuted)
+					ui.Text(c, "Fork").FontSize(11).TextColor(p.TextSecondary).SingleLine()
+				})
+
+				rbBtn := ui.ButtonBase(c.Key("chat-hdr-rollback-"+threadID)).
+					Height(24).
+					Padding(0, 8).
+					Radius(5).
+					Background(p.Panel).
+					Border(1, p.BorderSubtle).
+					AlignItems(ui.Center).
+					Gap(4).
+					Tooltip("Rollback workspace to latest checkpoint (/rollback)").
+					Label("Rollback")
+				if rbBtn.Hovered() {
+					rbBtn.Background(p.SurfaceHover)
+				}
+				rbBtn.OnClick(func() {
+					if onRollback != nil {
+						onRollback()
+					}
+				})
+				rbBtn.Children(func() {
+					theme.Icon(c, "arrow.uturn.backward", 11, p.TextMuted)
+					ui.Text(c, "Rollback").FontSize(11).TextColor(p.TextSecondary).SingleLine()
+				})
+			})
+		})
+	theme.Divider(c)
 }
 
 func buildMarkdownOptions(
@@ -721,6 +824,23 @@ func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 						})
 						retryBtn.Children(func() {
 							ui.Text(c, "Retry").FontSize(11).TextColor(p.TextMuted).SingleLine()
+						})
+
+						forkMsgBtn := ui.ButtonBase(c.Key("umsg-fork-"+msg.ID)).
+							Height(22).
+							Padding(0, 6).
+							Radius(4).
+							AlignItems(ui.Center).
+							Tooltip("Fork thread from this message").
+							Label("Fork from " + msg.ID)
+						if forkMsgBtn.Hovered() {
+							forkMsgBtn.Background(p.SurfaceHover)
+						}
+						forkMsgBtn.OnClick(func() {
+							forkThread(st, threadID, msg.ID)
+						})
+						forkMsgBtn.Children(func() {
+							ui.Text(c, "Fork here").FontSize(11).TextColor(p.TextMuted).SingleLine()
 						})
 					}
 				})
@@ -1558,6 +1678,7 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 			Filename:  a.Filename,
 			LocalPath: a.Path,
 			MimeType:  a.MimeType,
+			Size:      a.Size,
 			CreatedAt: now,
 		})
 	}

@@ -285,27 +285,69 @@ func renderCaptainCrewTab(c *ui.Context, st *state.AppState, cs *captainsPageSta
 				if title == "" {
 					return
 				}
-				now := time.Now()
-				th := protocol.Thread{
-					ID:        nextLocalID("th"),
-					Kind:      protocol.ThreadKindThread,
-					ProjectID: capThread.ProjectID,
-					CaptainID: cid,
-					Title:     title,
-					Status:    protocol.ThreadStatusIdle,
-					CreatedAt: now,
-					UpdatedAt: now,
-				}
-				st.UpsertThread(th)
-				cs.NewCrewTitle = ""
+				projID := capThread.ProjectID
+				var created protocol.Thread
 				runRPC(st, func(ctx context.Context) error {
+					var err error
+					created, err = st.Backend.CreateThread(ctx, protocol.ThreadCreateParams{
+						Kind:      protocol.ThreadKindThread,
+						ProjectID: projID,
+						CaptainID: cid,
+						Title:     title,
+					})
+					if err != nil {
+						return err
+					}
+					if created.ID == "" {
+						return fmt.Errorf("daemon returned empty thread ID")
+					}
 					return st.Backend.Call(ctx, protocol.MethodCaptainCrewAdd, protocol.CaptainCrewParams{
 						CaptainID: cid,
-						ThreadID:  th.ID,
+						ThreadID:  created.ID,
 					}, nil)
-				}, nil)
-				st.PushToast(state.ToastSuccess, "Crew member added", title)
+				}, func(err error) {
+					if err != nil {
+						st.PushToast(state.ToastError, "Add crew failed", err.Error())
+						return
+					}
+					created.CaptainID = cid
+					st.UpsertThread(created)
+					cs.NewCrewTitle = ""
+					st.PushToast(state.ToastSuccess, "Crew member added", nonEmpty(created.Title, title))
+				})
 			})
+			attachBtn := subtleActionButton(c, "cap-attach-crew-btn", "bubble.left.and.bubble.right", "Attach Existing", false, nil)
+			attachBtn.PopoverMenuButton(func(m *ui.Menu) {
+				hasCandidates := false
+				for _, th := range st.Threads {
+					if th.Kind == protocol.ThreadKindCaptain || th.Archived || th.CaptainID == cid || th.ID == cid {
+						continue
+					}
+					hasCandidates = true
+					tid := th.ID
+					tTitle := nonEmpty(th.Title, tid)
+					if m.Item(tTitle).Chosen() {
+						runRPC(st, func(ctx context.Context) error {
+							return st.Backend.Call(ctx, protocol.MethodCaptainCrewAdd, protocol.CaptainCrewParams{
+								CaptainID: cid,
+								ThreadID:  tid,
+							}, nil)
+						}, func(err error) {
+							if err != nil {
+								st.PushToast(state.ToastError, "Attach crew failed", err.Error())
+								return
+							}
+							if target, ok := st.FindThread(tid); ok {
+								target.CaptainID = cid
+							}
+							st.PushToast(state.ToastSuccess, "Crew member attached", tTitle)
+						})
+					}
+				}
+				if !hasCandidates {
+					m.Item("No available threads").Disabled(true)
+				}
+			}, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
 		})
 	})
 
@@ -484,31 +526,41 @@ func renderCaptainModal(c *ui.Context, st *state.AppState, cs *captainsPageState
 				if title == "" {
 					return
 				}
-				now := time.Now()
-				meta := &protocol.CaptainMeta{
+				meta := protocol.CaptainMeta{
 					Alias:       strings.TrimSpace(cs.NewAlias),
 					Description: strings.TrimSpace(cs.NewDesc),
 					AvatarEmoji: nonEmpty(cs.NewEmoji, "🧭"),
 				}
-				capThread := protocol.Thread{
-					ID:          nextLocalID("cap"),
-					Kind:        protocol.ThreadKindCaptain,
-					Title:       title,
-					Status:      protocol.ThreadStatusIdle,
-					CaptainMeta: meta,
-					CreatedAt:   now,
-					UpdatedAt:   now,
+				projID := ""
+				if len(st.Projects) > 0 {
+					projID = st.Projects[0].ID
 				}
-				st.UpsertThread(capThread)
-				cs.SelectedCaptainID = capThread.ID
-				cs.ModalOpen = false
+				var created protocol.Thread
 				runRPC(st, func(ctx context.Context) error {
 					return st.Backend.Call(ctx, protocol.MethodCaptainCreate, protocol.CaptainCreateParams{
-						Title: title,
-						Meta:  *meta,
-					}, nil)
-				}, nil)
-				st.PushToast(state.ToastSuccess, "Captain created", title)
+						Title:     title,
+						ProjectID: projID,
+						Meta:      meta,
+					}, &created)
+				}, func(err error) {
+					if err != nil {
+						st.PushToast(state.ToastError, "Create captain failed", err.Error())
+						return
+					}
+					if created.ID == "" {
+						st.PushToast(state.ToastError, "Create captain failed", "daemon returned empty captain ID")
+						return
+					}
+					created.Kind = protocol.ThreadKindCaptain
+					if created.CaptainMeta == nil {
+						m := meta
+						created.CaptainMeta = &m
+					}
+					st.UpsertThread(created)
+					cs.SelectedCaptainID = created.ID
+					cs.ModalOpen = false
+					st.PushToast(state.ToastSuccess, "Captain created", nonEmpty(created.Title, title))
+				})
 			})
 		})
 	})

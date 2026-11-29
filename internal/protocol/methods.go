@@ -461,6 +461,7 @@ type ThreadUpdateParams struct {
 	Effort         *ReasoningEffort `json:"effort,omitempty"`
 	PermissionMode *PermissionMode  `json:"permissionMode,omitempty"`
 	CompactAt      *int64           `json:"compactAt,omitempty"`
+	Todos          *[]TodoItem      `json:"todos,omitempty"`
 	PaneLayoutJSON json.RawMessage  `json:"paneLayoutJson,omitempty"`
 }
 

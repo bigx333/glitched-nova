@@ -2,9 +2,14 @@ package orchestrator
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"mime"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -55,6 +60,7 @@ type Config struct {
 	Skills             *workspace.SkillStore
 	Hub                *EventPubSub
 	CmdHub             *CommandOutputHub
+	KeepAwake          *KeepAwakeController
 	EffectPollInterval time.Duration
 	Now                func() time.Time
 }
@@ -114,12 +120,16 @@ type Engine struct {
 	skills    *workspace.SkillStore
 	hub       *EventPubSub
 	cmdHub    *CommandOutputHub
+	keepAwake *KeepAwakeController
 	nowFn     func() time.Time
 
 	threadLocks *KeyedLock
 
 	sessionsMu sync.Mutex
 	sessions   map[string]*activeSession
+
+	staleSessionsMu sync.Mutex
+	staleSessions   map[string]map[string]bool
 
 	lanesMu    sync.Mutex
 	lanes      map[string]chan struct{}
@@ -145,8 +155,14 @@ type activeSession struct {
 	modelID           string
 	cwd               string
 	providerSessionID string
+	mcpConfigHash     string
 	session           provider.Session
 	ctrl              *provider.TurnControl
+
+	resumedFrom     string
+	resumeConfirmed bool
+	resumeRetried   bool
+	resumeRetry     *resumeRetryState
 
 	activeRunID     string
 	activeMessageID string
@@ -167,6 +183,12 @@ type activeSession struct {
 	closed   bool
 }
 
+type resumeRetryState struct {
+	payload        turnStartEffectPayload
+	assistantMsgID string
+	turnID         string
+}
+
 // NewEngine constructs an Engine from cfg.
 func NewEngine(cfg Config) (*Engine, error) {
 	if cfg.Store == nil {
@@ -178,6 +200,9 @@ func NewEngine(cfg Config) (*Engine, error) {
 	if cfg.CmdHub == nil {
 		cfg.CmdHub = NewCommandOutputHub()
 	}
+	if cfg.KeepAwake == nil {
+		cfg.KeepAwake = NewKeepAwakeController(KeepAwakeOptions{})
+	}
 	if cfg.EffectPollInterval <= 0 {
 		cfg.EffectPollInterval = defaultEffectPollInterval
 	}
@@ -188,23 +213,29 @@ func NewEngine(cfg Config) (*Engine, error) {
 		cfg.Registry = provider.NewDefaultRegistry()
 	}
 
+	if prefs, err := cfg.Store.GetPreferences(context.Background()); err == nil {
+		cfg.KeepAwake.SetEnabled(prefs.KeepAwake)
+	}
+
 	return &Engine{
-		store:        cfg.Store,
-		registry:     cfg.Registry,
-		git:          cfg.Git,
-		snapshots:    cfg.Snapshots,
-		worktrees:    cfg.Worktrees,
-		fs:           cfg.FS,
-		drive:        cfg.Drive,
-		memory:       cfg.Memory,
-		skills:       cfg.Skills,
-		hub:          cfg.Hub,
-		cmdHub:       cfg.CmdHub,
-		nowFn:        cfg.Now,
-		threadLocks:  NewKeyedLock(),
-		sessions:     make(map[string]*activeSession),
-		lanes:        make(map[string]chan struct{}),
-		pollInterval: cfg.EffectPollInterval,
+		store:         cfg.Store,
+		registry:      cfg.Registry,
+		git:           cfg.Git,
+		snapshots:     cfg.Snapshots,
+		worktrees:     cfg.Worktrees,
+		fs:            cfg.FS,
+		drive:         cfg.Drive,
+		memory:        cfg.Memory,
+		skills:        cfg.Skills,
+		hub:           cfg.Hub,
+		cmdHub:        cfg.CmdHub,
+		keepAwake:     cfg.KeepAwake,
+		nowFn:         cfg.Now,
+		threadLocks:   NewKeyedLock(),
+		sessions:      make(map[string]*activeSession),
+		staleSessions: make(map[string]map[string]bool),
+		lanes:         make(map[string]chan struct{}),
+		pollInterval:  cfg.EffectPollInterval,
 	}, nil
 }
 
@@ -219,6 +250,22 @@ func (e *Engine) Store() *store.Store { return e.store }
 
 // Registry returns the Engine's provider Registry.
 func (e *Engine) Registry() *provider.Registry { return e.registry }
+
+// KeepAwake returns the Engine's KeepAwakeController.
+func (e *Engine) KeepAwake() *KeepAwakeController { return e.keepAwake }
+
+// SetKeepAwakeEnabled updates runtime keep-awake enforcement from Preferences.KeepAwake.
+func (e *Engine) SetKeepAwakeEnabled(enabled bool) {
+	if e.keepAwake != nil {
+		e.keepAwake.SetEnabled(enabled)
+	}
+}
+
+func (e *Engine) syncKeepAwake() {
+	if e.keepAwake != nil {
+		e.keepAwake.SetActiveRuns(e.ActiveRunCount())
+	}
+}
 
 // SetOnThreadRunEnd registers a callback invoked whenever a thread run reaches
 // a terminal state (used by Scheduler to update AutomationRun status).
@@ -384,6 +431,9 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 
 	if j := e.store.Journal(); j != nil {
 		_ = j.FlushAll()
+	}
+	if e.keepAwake != nil {
+		e.keepAwake.Close()
 	}
 	e.hub.Close()
 	e.cmdHub.Close()
@@ -1309,8 +1359,11 @@ func (e *Engine) RetryMessage(ctx context.Context, commandID string, p protocol.
 }
 
 // ForkThread forks a thread (optionally creating a new managed worktree) and
-// emits a TableThreads hint.
+// emits CDC hints for the new thread (and worktree, if created).
 func (e *Engine) ForkThread(ctx context.Context, commandID string, p protocol.ThreadForkParams) (protocol.Thread, error) {
+	if strings.TrimSpace(p.ThreadID) == "" {
+		return protocol.Thread{}, fmt.Errorf("%w: threadId is required", store.ErrInvalidInput)
+	}
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	defer unlock()
 
@@ -1327,11 +1380,18 @@ func (e *Engine) ForkThread(ctx context.Context, commandID string, p protocol.Th
 				Name:       forked.Title,
 				BaseBranch: proj.DefaultBranch,
 			}); werr == nil {
-				_, _ = e.store.UpsertWorktree(ctx, wt)
+				savedWT, uerr := e.store.UpsertWorktree(ctx, wt)
+				if uerr == nil {
+					wt = savedWT
+				}
 				_ = e.store.UpdateThreadWorktree(ctx, forked.ID, wt.Path, "worktree", wt.Branch)
 				forked.WorktreePath = wt.Path
 				forked.WorktreeMode = "worktree"
 				forked.Branch = wt.Branch
+				e.EmitHint(ctx, protocol.TableWorktrees, protocol.HintInsert, wt.ID, protocol.HintScopes{
+					ProjectID: forked.ProjectID,
+					ThreadID:  forked.ID,
+				})
 			}
 		}
 	}
@@ -1344,8 +1404,12 @@ func (e *Engine) ForkThread(ctx context.Context, commandID string, p protocol.Th
 }
 
 // RollbackThread restores a thread's worktree to a previously captured isolated
-// Checkpoint tree (when git is available) and prunes later checkpoints.
+// Checkpoint tree (when git is available), prunes later checkpoints/turn diffs,
+// and emits CDC hints + git change delta.
 func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protocol.ThreadRollbackParams) error {
+	if strings.TrimSpace(p.ThreadID) == "" || strings.TrimSpace(p.CheckpointID) == "" {
+		return fmt.Errorf("%w: threadId and checkpointId are required", store.ErrInvalidInput)
+	}
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	defer unlock()
 
@@ -1364,13 +1428,20 @@ func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protoco
 	// Stop any active run before touching the filesystem.
 	e.stopActiveSessionLocked(ctx, thread.ID, true)
 
+	worktreePath := thread.WorktreePath
+	if worktreePath == "" && thread.ProjectID != "" {
+		if proj, perr := e.store.GetProject(ctx, thread.ProjectID); perr == nil {
+			worktreePath = proj.RootPath
+		}
+	}
+
 	// Restore files from the isolated snapshot tree if worktree & git runner exist.
-	if e.git != nil && thread.WorktreePath != "" && cp.TreeSHA != "" {
+	if e.git != nil && worktreePath != "" && cp.TreeSHA != "" {
 		extraEnv := map[string]string{}
 		if cp.StorePath != "" {
 			extraEnv["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = cp.StorePath
 		}
-		if _, _, err := e.git.Run(ctx, thread.WorktreePath, git.PriorityInteractive, extraEnv, "read-tree", "--reset", "-u", cp.TreeSHA); err != nil {
+		if _, _, err := e.git.Run(ctx, worktreePath, git.PriorityInteractive, extraEnv, "read-tree", "--reset", "-u", cp.TreeSHA); err != nil {
 			return fmt.Errorf("restore checkpoint tree %s: %w", cp.TreeSHA, err)
 		}
 	}
@@ -1378,9 +1449,24 @@ func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protoco
 	if err := e.store.DeleteCheckpointsAfter(ctx, thread.ID, cp.TurnIndex); err != nil {
 		return err
 	}
-	e.EmitHint(ctx, protocol.TableCheckpoints, protocol.HintDelete, cp.ID, protocol.HintScopes{
+	scopes := protocol.HintScopes{
 		ProjectID: thread.ProjectID,
 		ThreadID:  thread.ID,
+	}
+	e.EmitHint(ctx, protocol.TableCheckpoints, protocol.HintDelete, cp.ID, scopes)
+	e.EmitHint(ctx, protocol.TableTurnDiffs, protocol.HintDelete, cp.ID, scopes)
+	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, scopes)
+	e.hub.PublishDelta(protocol.DeltaEvent{
+		Kind:      protocol.DeltaGitChange,
+		ThreadID:  thread.ID,
+		Timestamp: e.nowFn(),
+		GitChange: &protocol.GitChangeDelta{
+			ProjectID:    thread.ProjectID,
+			WorktreePath: worktreePath,
+			Branch:       thread.Branch,
+			HeadSHA:      cp.BaseSHA,
+			Cause:        "rollback",
+		},
 	})
 	return nil
 }
@@ -1641,15 +1727,7 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 		return nil
 	}
 
-	cwd := thread.WorktreePath
-	if cwd == "" && thread.ProjectID != "" {
-		if proj, perr := e.store.GetProject(ctx, thread.ProjectID); perr == nil {
-			cwd = proj.RootPath
-		}
-	}
-	if cwd == "" {
-		cwd = e.store.DataDir()
-	}
+	cwd := e.resolveThreadCwd(ctx, thread)
 
 	as, err := e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.PermissionMode(p.Permission))
 	if err != nil {
@@ -1674,10 +1752,25 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 		return nil
 	}
 	turnID := uuid.NewString()
+	e.dispatchTurnToSession(ctx, thread, adapter, cwd, as, p, assistantMsg.ID, turnID, false)
+	return nil
+}
+
+func (e *Engine) dispatchTurnToSession(
+	ctx context.Context,
+	thread protocol.Thread,
+	adapter provider.ProviderAdapter,
+	cwd string,
+	as *activeSession,
+	p turnStartEffectPayload,
+	assistantMsgID, turnID string,
+	alreadyRetried bool,
+) {
+	now := e.nowFn()
 	as.mu.Lock()
 	provSessionID := as.providerSessionID
 	as.activeRunID = p.RunID
-	as.activeMessageID = assistantMsg.ID
+	as.activeMessageID = assistantMsgID
 	as.activeTurnID = turnID
 	as.turnOrdinal = p.RunOrdinal
 	as.assistantText.Reset()
@@ -1688,10 +1781,24 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 	as.openItems = make(map[string]*protocol.TurnItem)
 	as.openRequests = make(map[string]protocol.RuntimeRequest)
 	as.itemOrdinal = 0
+	if as.resumedFrom != "" && !as.resumeConfirmed && !alreadyRetried {
+		as.resumeRetry = &resumeRetryState{
+			payload:        p,
+			assistantMsgID: assistantMsgID,
+			turnID:         turnID,
+		}
+		as.resumeRetried = false
+	} else {
+		as.resumeRetry = nil
+		as.resumeRetried = alreadyRetried
+	}
 	as.ctrl.BeginTurn(turnID)
 	sess := as.session
+	resumedFrom := as.resumedFrom
+	resumeConfirmed := as.resumeConfirmed
 	as.mu.Unlock()
 
+	e.syncKeepAwake()
 	_ = e.store.UpdateRunStatus(ctx, p.RunID, protocol.RunStatusRunning, provSessionID, "", nil, nil)
 
 	var turnAtts []provider.TurnAttachment
@@ -1706,15 +1813,322 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 
 	if err := sess.SendTurn(ctx, provider.TurnInput{
 		TurnID:      turnID,
-		MessageID:   assistantMsg.ID,
+		MessageID:   assistantMsgID,
 		Text:        p.Text,
 		Attachments: turnAtts,
 		Model:       p.ModelID,
 		Effort:      protocol.ReasoningEffort(p.Effort),
 	}); err != nil {
+		// If SendTurn fails immediately on a resumed session (e.g. `claude --resume`
+		// exited because the session ID is stale), clear the stale ID and retry once
+		// on a clean fresh session instead of failing the run permanently.
+		if resumedFrom != "" && !resumeConfirmed && !alreadyRetried && ctx.Err() == nil && !e.closed.Load() {
+			e.markProviderSessionStale(thread.ID, adapter.DriverID(), resumedFrom)
+			as.mu.Lock()
+			as.activeRunID = ""
+			as.activeMessageID = ""
+			as.activeTurnID = ""
+			as.resumeRetry = nil
+			as.resumeRetried = true
+			as.mu.Unlock()
+			e.evictAndCloseSession(as)
+			e.syncKeepAwake()
+
+			freshAS, startErr := e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.PermissionMode(p.Permission))
+			if startErr == nil {
+				e.dispatchTurnToSession(ctx, thread, adapter, cwd, freshAS, p, assistantMsgID, turnID, true)
+				return
+			}
+			e.failRunImmediately(ctx, thread, p.RunID, startErr.Error())
+			return
+		}
 		e.settleTurnTerminal(ctx, as, "error", err.Error(), nil)
 	}
-	return nil
+}
+
+func (e *Engine) retryTurnWithFreshSession(staleSession *activeSession, retry resumeRetryState) {
+	ctx := context.Background()
+	if staleSession != nil {
+		if staleSession.ctrl != nil {
+			staleSession.ctrl.Cancel()
+		}
+		if staleSession.session != nil {
+			_ = staleSession.session.Close()
+		}
+	}
+	if e.closed.Load() {
+		return
+	}
+	thread, err := e.store.GetThread(ctx, retry.payload.ThreadID)
+	if err != nil {
+		return
+	}
+	adapter, err := e.registry.Get(retry.payload.ProviderID)
+	if err != nil {
+		e.failRunImmediately(ctx, thread, retry.payload.RunID, fmt.Sprintf("provider %q not registered: %v", retry.payload.ProviderID, err))
+		return
+	}
+	cwd := e.resolveThreadCwd(ctx, thread)
+	freshAS, err := e.ensureSession(ctx, thread, adapter, retry.payload.ModelID, cwd, protocol.ReasoningEffort(retry.payload.Effort), protocol.PermissionMode(retry.payload.Permission))
+	if err != nil {
+		e.failRunImmediately(ctx, thread, retry.payload.RunID, err.Error())
+		return
+	}
+	e.dispatchTurnToSession(ctx, thread, adapter, cwd, freshAS, retry.payload, retry.assistantMsgID, retry.turnID, true)
+}
+
+func (e *Engine) tryResumeFallback(as *activeSession) bool {
+	if as == nil || e.closed.Load() {
+		return false
+	}
+	as.mu.Lock()
+	if as.activeRunID == "" ||
+		as.resumedFrom == "" ||
+		as.resumeConfirmed ||
+		as.resumeRetried ||
+		as.resumeRetry == nil ||
+		as.assistantText.Len() > 0 ||
+		as.assistantReason.Len() > 0 ||
+		len(as.openItems) > 0 ||
+		as.itemOrdinal > 0 {
+		as.mu.Unlock()
+		return false
+	}
+	if as.ctrl != nil && (as.ctrl.StopRequested() || as.ctrl.Context().Err() != nil) {
+		as.mu.Unlock()
+		return false
+	}
+	retry := *as.resumeRetry
+	staleID := as.resumedFrom
+	provID := as.providerID
+	tid := as.threadID
+	as.activeRunID = ""
+	as.activeMessageID = ""
+	as.activeTurnID = ""
+	as.resumeRetry = nil
+	as.resumeRetried = true
+	if as.ctrl != nil {
+		as.ctrl.EndTurn()
+	}
+	as.mu.Unlock()
+
+	e.markProviderSessionStale(tid, provID, staleID)
+	e.sessionsMu.Lock()
+	if e.sessions[tid] == as {
+		delete(e.sessions, tid)
+	}
+	e.sessionsMu.Unlock()
+	e.syncKeepAwake()
+
+	go e.retryTurnWithFreshSession(as, retry)
+	return true
+}
+
+func (e *Engine) evictAndCloseSession(as *activeSession) {
+	if as == nil {
+		return
+	}
+	e.sessionsMu.Lock()
+	if e.sessions[as.threadID] == as {
+		delete(e.sessions, as.threadID)
+	}
+	e.sessionsMu.Unlock()
+	if as.ctrl != nil {
+		as.ctrl.Cancel()
+	}
+	if as.session != nil {
+		_ = as.session.Close()
+	}
+}
+
+func (e *Engine) resolveThreadCwd(ctx context.Context, thread protocol.Thread) string {
+	cwd := strings.TrimSpace(thread.WorktreePath)
+	if cwd == "" && thread.ProjectID != "" {
+		if proj, perr := e.store.GetProject(ctx, thread.ProjectID); perr == nil {
+			cwd = strings.TrimSpace(proj.RootPath)
+		}
+	}
+	if cwd == "" {
+		cwd = e.store.DataDir()
+	}
+	return cwd
+}
+
+func staleSessionKey(threadID, providerID string) string {
+	return threadID + "\x00" + providerID
+}
+
+func (e *Engine) markProviderSessionStale(threadID, providerID, sessionID string) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+	key := staleSessionKey(threadID, providerID)
+	e.staleSessionsMu.Lock()
+	if e.staleSessions[key] == nil {
+		e.staleSessions[key] = make(map[string]bool)
+	}
+	e.staleSessions[key][sessionID] = true
+	e.staleSessionsMu.Unlock()
+}
+
+func (e *Engine) isProviderSessionStale(threadID, providerID, sessionID string) bool {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return false
+	}
+	key := staleSessionKey(threadID, providerID)
+	e.staleSessionsMu.Lock()
+	defer e.staleSessionsMu.Unlock()
+	return e.staleSessions[key][sessionID]
+}
+
+// latestProviderSessionID returns the most recent non-stale provider session ID
+// recorded on prior runs of threadID for providerID.
+func (e *Engine) latestProviderSessionID(ctx context.Context, threadID, providerID string) string {
+	runs, err := e.store.ListRuns(ctx, threadID)
+	if err != nil {
+		return ""
+	}
+	for i := len(runs) - 1; i >= 0; i-- {
+		r := runs[i]
+		if r.ProviderID != providerID {
+			continue
+		}
+		sid := strings.TrimSpace(r.ProviderSessionID)
+		if sid == "" {
+			continue
+		}
+		if e.isProviderSessionStale(threadID, providerID, sid) {
+			continue
+		}
+		return sid
+	}
+	return ""
+}
+
+// prepareMCPConfig writes a standard Claude-compatible MCP JSON config file to
+// {dataDir}/mcp-configs/{threadID}.json for all enabled global and project MCP
+// servers, returning the file path and content hash. When no MCP servers are
+// enabled, any stale config file for the thread is removed and "" is returned.
+func (e *Engine) prepareMCPConfig(ctx context.Context, thread protocol.Thread) (string, string) {
+	dataDir := strings.TrimSpace(e.store.DataDir())
+	if dataDir == "" {
+		return "", ""
+	}
+	configDir := filepath.Join(dataDir, "mcp-configs")
+	safeName := filepath.Base(strings.TrimSpace(thread.ID))
+	if safeName == "" || safeName == "." || safeName == ".." {
+		safeName = "thread"
+	}
+	configPath := filepath.Join(configDir, safeName+".json")
+
+	servers, err := e.store.ListMCPServers(ctx, protocol.MCPListParams{})
+	if err != nil {
+		return "", ""
+	}
+
+	// Partition into global and matching project servers so project-scoped
+	// entries override global entries with the same name.
+	var globalSrvs, projectSrvs []protocol.MCPServer
+	for _, srv := range servers {
+		if !srv.Enabled {
+			continue
+		}
+		switch {
+		case thread.ProjectID != "" && srv.ProjectID == thread.ProjectID:
+			projectSrvs = append(projectSrvs, srv)
+		case (srv.Scope == "" || srv.Scope == "global") && srv.ProjectID == "":
+			globalSrvs = append(globalSrvs, srv)
+		}
+	}
+
+	mcpMap := make(map[string]map[string]any, len(globalSrvs)+len(projectSrvs))
+	addServer := func(srv protocol.MCPServer) {
+		name := strings.TrimSpace(srv.Name)
+		if name == "" {
+			name = srv.ID
+		}
+		if name == "" {
+			return
+		}
+		switch srv.Transport {
+		case "", protocol.MCPTransportStdio:
+			cmd := strings.TrimSpace(srv.Command)
+			if cmd == "" {
+				return
+			}
+			entry := map[string]any{
+				"command": cmd,
+			}
+			if len(srv.Args) > 0 {
+				entry["args"] = srv.Args
+			}
+			if len(srv.Env) > 0 {
+				entry["env"] = srv.Env
+			}
+			mcpMap[name] = entry
+		case protocol.MCPTransportHTTP, protocol.MCPTransportSSE:
+			u := strings.TrimSpace(srv.URL)
+			if u == "" {
+				return
+			}
+			entry := map[string]any{
+				"type": string(srv.Transport),
+				"url":  u,
+			}
+			if len(srv.Headers) > 0 {
+				entry["headers"] = srv.Headers
+			}
+			mcpMap[name] = entry
+		}
+	}
+
+	for _, srv := range globalSrvs {
+		addServer(srv)
+	}
+	for _, srv := range projectSrvs {
+		addServer(srv)
+	}
+
+	if len(mcpMap) == 0 {
+		_ = os.Remove(configPath)
+		return "", ""
+	}
+
+	raw, err := json.MarshalIndent(map[string]any{"mcpServers": mcpMap}, "", "  ")
+	if err != nil {
+		return "", ""
+	}
+	raw = append(raw, '\n')
+
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		return "", ""
+	}
+	tmpPath := configPath + ".tmp." + uuid.NewString()
+	if err := os.WriteFile(tmpPath, raw, 0o600); err != nil {
+		return "", ""
+	}
+	if err := os.Rename(tmpPath, configPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", ""
+	}
+
+	sum := sha256.Sum256(raw)
+	return configPath, hex.EncodeToString(sum[:])
+}
+
+// CleanupThreadMCPConfig removes any generated MCP config file for threadID.
+func (e *Engine) CleanupThreadMCPConfig(threadID string) {
+	dataDir := strings.TrimSpace(e.store.DataDir())
+	if dataDir == "" {
+		return
+	}
+	safeName := filepath.Base(strings.TrimSpace(threadID))
+	if safeName == "" || safeName == "." || safeName == ".." {
+		return
+	}
+	_ = os.Remove(filepath.Join(dataDir, "mcp-configs", safeName+".json"))
 }
 
 func (e *Engine) ensureSession(
@@ -1725,11 +2139,17 @@ func (e *Engine) ensureSession(
 	effort protocol.ReasoningEffort,
 	perm protocol.PermissionMode,
 ) (*activeSession, error) {
+	mcpPath, mcpHash := e.prepareMCPConfig(ctx, thread)
+
 	e.sessionsMu.Lock()
 	existing := e.sessions[thread.ID]
 	if existing != nil {
 		existing.mu.Lock()
-		reusable := !existing.closed && existing.providerID == adapter.DriverID() && existing.cwd == cwd && existing.modelID == modelID
+		reusable := !existing.closed &&
+			existing.providerID == adapter.DriverID() &&
+			existing.cwd == cwd &&
+			existing.modelID == modelID &&
+			existing.mcpConfigHash == mcpHash
 		existing.mu.Unlock()
 		if reusable {
 			e.sessionsMu.Unlock()
@@ -1739,7 +2159,13 @@ func (e *Engine) ensureSession(
 	}
 	e.sessionsMu.Unlock()
 
+	var priorSessionID string
 	if existing != nil {
+		existing.mu.Lock()
+		if existing.providerID == adapter.DriverID() && !e.isProviderSessionStale(thread.ID, adapter.DriverID(), existing.providerSessionID) {
+			priorSessionID = strings.TrimSpace(existing.providerSessionID)
+		}
+		existing.mu.Unlock()
 		if existing.ctrl != nil {
 			existing.ctrl.Cancel()
 		}
@@ -1749,8 +2175,21 @@ func (e *Engine) ensureSession(
 	}
 
 	envVars, _ := e.store.ResolveEnvVars(ctx, thread.ProjectID, thread.ID)
-	prefs, _ := e.store.GetPreferences(ctx)
-	systemPrompt := e.buildSystemPrompt(ctx, thread, prefs)
+	var systemPrompt string
+	if preview, perr := e.BuildContextPreview(ctx, thread.ID); perr == nil {
+		systemPrompt = preview.SystemPrompt
+	} else {
+		prefs, _ := e.store.GetPreferences(ctx)
+		systemPrompt = e.buildSystemPrompt(ctx, thread, prefs, cwd)
+	}
+
+	var resumeID string
+	if adapter.Capabilities().ResumeSession {
+		resumeID = e.latestProviderSessionID(ctx, thread.ID, adapter.DriverID())
+		if resumeID == "" && priorSessionID != "" {
+			resumeID = priorSessionID
+		}
+	}
 
 	parentCtx := context.Background()
 	e.lanesMu.Lock()
@@ -1761,16 +2200,28 @@ func (e *Engine) ensureSession(
 
 	ctrl := provider.NewTurnControl(parentCtx)
 	req := provider.SessionRequest{
-		ThreadID:       thread.ID,
-		Cwd:            cwd,
-		Model:          modelID,
-		Effort:         effort,
-		PermissionMode: perm,
-		SystemPrompt:   systemPrompt,
-		Env:            envVars,
+		ThreadID:          thread.ID,
+		ProviderSessionID: resumeID,
+		Cwd:               cwd,
+		Model:             modelID,
+		Effort:            effort,
+		PermissionMode:    perm,
+		SystemPrompt:      systemPrompt,
+		MCPConfigPath:     mcpPath,
+		Env:               envVars,
 	}
 
 	sess, err := adapter.StartSession(ctx, req, ctrl)
+	if err != nil && req.ProviderSessionID != "" && ctx.Err() == nil {
+		// Resume failed immediately (e.g. stale/expired provider session ID):
+		// clear the stale ID and retry cleanly as a fresh session.
+		e.markProviderSessionStale(thread.ID, adapter.DriverID(), req.ProviderSessionID)
+		ctrl.Cancel()
+		ctrl = provider.NewTurnControl(parentCtx)
+		req.ProviderSessionID = ""
+		resumeID = ""
+		sess, err = adapter.StartSession(ctx, req, ctrl)
+	}
 	if err != nil {
 		ctrl.Cancel()
 		return nil, err
@@ -1782,6 +2233,8 @@ func (e *Engine) ensureSession(
 		modelID:           modelID,
 		cwd:               cwd,
 		providerSessionID: sess.ProviderSessionID(),
+		mcpConfigHash:     mcpHash,
+		resumedFrom:       resumeID,
 		session:           sess,
 		ctrl:              ctrl,
 		openItems:         make(map[string]*protocol.TurnItem),
@@ -1812,6 +2265,10 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 	stillActive := as.activeRunID != ""
 	as.mu.Unlock()
 
+	if stillActive && e.tryResumeFallback(as) {
+		return
+	}
+
 	e.sessionsMu.Lock()
 	if e.sessions[as.threadID] == as {
 		delete(e.sessions, as.threadID)
@@ -1820,6 +2277,8 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 
 	if stillActive {
 		e.settleTurnTerminal(ctx, as, "aborted", "provider session exited unexpectedly", nil)
+	} else {
+		e.syncKeepAwake()
 	}
 
 	// At-least-once steer ledger drain (Zeron pattern): if steers were queued
@@ -1910,6 +2369,8 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			return
 		}
 		as.mu.Lock()
+		as.resumeConfirmed = true
+		as.resumeRetry = nil
 		as.assistantText.WriteString(ev.TextDelta.Delta)
 		msgID := as.activeMessageID
 		runID := as.activeRunID
@@ -1942,6 +2403,8 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			return
 		}
 		as.mu.Lock()
+		as.resumeConfirmed = true
+		as.resumeRetry = nil
 		as.assistantReason.WriteString(ev.ReasoningDelta.Delta)
 		msgID := as.activeMessageID
 		runID := as.activeRunID
@@ -1975,6 +2438,8 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 		tc := ev.ToolCallUpdate
 		as.mu.Lock()
+		as.resumeConfirmed = true
+		as.resumeRetry = nil
 		runID := as.activeRunID
 		msgID := as.activeMessageID
 		item, exists := as.openItems[tc.ItemID]
@@ -2178,11 +2643,17 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			return
 		}
 		if ev.Error.Fatal {
+			if e.tryResumeFallback(as) {
+				return
+			}
 			e.settleTurnTerminal(ctx, as, "error", ev.Error.Message, nil)
 		}
 
 	case provider.EventTurnCompleted:
 		if ev.TurnCompleted == nil {
+			return
+		}
+		if ev.TurnCompleted.Outcome == "error" && e.tryResumeFallback(as) {
 			return
 		}
 		e.settleTurnTerminal(ctx, as, ev.TurnCompleted.Outcome, ev.TurnCompleted.Error, ev.TurnCompleted.Usage)
@@ -2228,12 +2699,18 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 	as.activeRunID = ""
 	as.activeMessageID = ""
 	as.activeTurnID = ""
+	as.resumeRetry = nil
+	if outcome == "settled" || outcome == "completed" || outcome == "" {
+		as.resumeConfirmed = true
+	}
 	as.openItems = make(map[string]*protocol.TurnItem)
 	as.openRequests = make(map[string]protocol.RuntimeRequest)
 	if as.ctrl != nil {
 		as.ctrl.EndTurn()
 	}
 	as.mu.Unlock()
+
+	e.syncKeepAwake()
 
 	// Map outcome to RunStatus, Message status, and TurnEnd outcome.
 	var runStatus protocol.RunStatus
@@ -2693,6 +3170,7 @@ func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread,
 	now := e.nowFn()
 	_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusFailed, "", errMsg, nil, &now)
 	_ = e.store.UpdateThreadRuntimeState(ctx, thread.ID, protocol.ThreadStatusError, "", false)
+	e.syncKeepAwake()
 
 	e.hub.PublishDelta(protocol.DeltaEvent{
 		Kind:      protocol.DeltaRunEnd,
@@ -2756,10 +3234,67 @@ func (e *Engine) resolveAttachments(ctx context.Context, ids []string) []protoco
 		return nil
 	}
 	out := make([]protocol.Attachment, 0, len(ids))
-	for _, id := range ids {
-		if att, err := e.store.GetAttachment(ctx, id); err == nil {
-			out = append(out, att)
+	for _, rawID := range ids {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
 		}
+		att, err := e.store.GetAttachment(ctx, id)
+		if err != nil {
+			continue
+		}
+
+		// Resolve a real local file path from existing LocalPath or DriveStore
+		// content-addressed blob storage (`{dataDir}/blobs/<sha256>`).
+		hasValidLocal := false
+		if att.LocalPath != "" {
+			if info, serr := os.Stat(att.LocalPath); serr == nil && info.Mode().IsRegular() {
+				hasValidLocal = true
+			}
+		}
+		if !hasValidLocal && strings.TrimSpace(att.SHA256) != "" {
+			var blobPath string
+			if e.drive != nil {
+				blobPath = e.drive.BlobPath(att.SHA256)
+			} else if dataDir := strings.TrimSpace(e.store.DataDir()); dataDir != "" {
+				blobPath = filepath.Join(dataDir, "blobs", strings.ToLower(strings.TrimSpace(att.SHA256)))
+			}
+			if blobPath != "" {
+				if info, serr := os.Stat(blobPath); serr == nil && info.Mode().IsRegular() {
+					att.LocalPath = blobPath
+				} else if att.LocalPath == "" {
+					att.LocalPath = blobPath
+				}
+			}
+		}
+
+		// Normalize or detect MIME type when missing or generic.
+		mt := strings.TrimSpace(att.MimeType)
+		if mt == "" || strings.EqualFold(mt, "application/octet-stream") {
+			if ext := filepath.Ext(att.Filename); ext != "" {
+				if byExt := mime.TypeByExtension(strings.ToLower(ext)); byExt != "" {
+					if semi := strings.IndexByte(byExt, ';'); semi >= 0 {
+						byExt = strings.TrimSpace(byExt[:semi])
+					}
+					mt = byExt
+				}
+			}
+			if (mt == "" || strings.EqualFold(mt, "application/octet-stream")) && att.LocalPath != "" {
+				if f, ferr := os.Open(att.LocalPath); ferr == nil {
+					buf := make([]byte, 512)
+					n, _ := io.ReadFull(f, buf)
+					_ = f.Close()
+					if n > 0 {
+						mt = http.DetectContentType(buf[:n])
+					}
+				}
+			}
+			if mt != "" {
+				att.MimeType = mt
+			}
+		}
+
+		out = append(out, att)
 	}
 	return out
 }
@@ -2787,11 +3322,214 @@ func (e *Engine) defaultModelID(ctx context.Context, providerID string) string {
 	return ""
 }
 
-func (e *Engine) buildSystemPrompt(ctx context.Context, thread protocol.Thread, prefs protocol.AppPreferences) string {
+const (
+	maxInstructionFileBytes = 16 * 1024
+	maxMemoryAppendixBytes  = 16 * 1024
+	maxMemoryAppendixTopics = 24
+)
+
+func (e *Engine) loadActiveMemoryTopics(ctx context.Context, projectID string) []protocol.MemoryTopic {
+	matches := func(t protocol.MemoryTopic) bool {
+		if t.Forgotten {
+			return false
+		}
+		switch t.Scope {
+		case protocol.MemoryScopeUser:
+			return true
+		case protocol.MemoryScopeProject, protocol.MemoryScopeProjectUser:
+			return projectID != "" && t.ProjectID == projectID
+		case "":
+			return t.ProjectID == "" || (projectID != "" && t.ProjectID == projectID)
+		default:
+			return false
+		}
+	}
+
+	seen := make(map[string]bool)
+	var out []protocol.MemoryTopic
+
+	if e.memory != nil {
+		if topics, err := e.memory.List(protocol.MemoryListParams{IncludeForgotten: false}); err == nil {
+			for _, t := range topics {
+				if !matches(t) {
+					continue
+				}
+				key := t.ID
+				if key == "" {
+					key = string(t.Scope) + ":" + t.ProjectID + ":" + t.File + ":" + t.Title
+				}
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				out = append(out, t)
+			}
+		}
+	}
+	if e.store != nil {
+		if topics, err := e.store.ListMemoryTopics(ctx, protocol.MemoryListParams{IncludeForgotten: false}); err == nil {
+			for _, t := range topics {
+				if !matches(t) {
+					continue
+				}
+				key := t.ID
+				if key == "" {
+					key = string(t.Scope) + ":" + t.ProjectID + ":" + t.File + ":" + t.Title
+				}
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
+func (e *Engine) readInstructionFile(ctx context.Context, dir, name string, useFS bool) (string, bool) {
+	if dir == "" {
+		return "", false
+	}
+	var raw string
+	if useFS && e.fs != nil {
+		fc, err := e.fs.ReadFile(ctx, dir, name, maxInstructionFileBytes+1)
+		if err != nil {
+			return "", false
+		}
+		raw = fc.Content
+	} else {
+		p := filepath.Join(dir, name)
+		info, err := os.Stat(p)
+		if err != nil || !info.Mode().IsRegular() {
+			return "", false
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			return "", false
+		}
+		b, rerr := io.ReadAll(io.LimitReader(f, maxInstructionFileBytes+1))
+		_ = f.Close()
+		if rerr != nil {
+			return "", false
+		}
+		raw = string(b)
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", true
+	}
+	if len(raw) > maxInstructionFileBytes {
+		raw = strings.TrimSpace(raw[:maxInstructionFileBytes]) + "\n...(truncated)"
+	}
+	return raw, true
+}
+
+func (e *Engine) loadInstructionFiles(ctx context.Context, cwd string) (sections []string, previewFiles []string) {
+	dataDir := strings.TrimSpace(e.store.DataDir())
+	cleanDataDir := ""
+	if dataDir != "" {
+		cleanDataDir = filepath.Clean(dataDir)
+		for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+			if body, ok := e.readInstructionFile(ctx, cleanDataDir, name, false); ok {
+				previewFiles = append(previewFiles, filepath.Join("global", name))
+				if body != "" {
+					sections = append(sections, fmt.Sprintf("## Global Instructions (%s)\n%s", name, body))
+				}
+			}
+		}
+	}
+
+	cleanCwd := ""
+	if strings.TrimSpace(cwd) != "" {
+		cleanCwd = filepath.Clean(cwd)
+	}
+	if cleanCwd != "" && cleanCwd != cleanDataDir {
+		for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+			if body, ok := e.readInstructionFile(ctx, cleanCwd, name, true); ok {
+				previewFiles = append(previewFiles, filepath.Clean(name))
+				if body != "" {
+					sections = append(sections, fmt.Sprintf("## Workspace Instructions (%s)\n%s", name, body))
+				}
+			}
+		}
+		if e.fs != nil {
+			if _, ferr := e.fs.Stat(ctx, cleanCwd, "README.md"); ferr == nil {
+				previewFiles = append(previewFiles, "README.md")
+			}
+		} else if info, serr := os.Stat(filepath.Join(cleanCwd, "README.md")); serr == nil && info.Mode().IsRegular() {
+			previewFiles = append(previewFiles, "README.md")
+		}
+	}
+	return sections, previewFiles
+}
+
+func formatMemoryAppendix(topics []protocol.MemoryTopic) string {
+	if len(topics) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("## Memory")
+	written := 0
+	for _, t := range topics {
+		if written >= maxMemoryAppendixTopics {
+			break
+		}
+		title := strings.TrimSpace(t.Title)
+		if title == "" {
+			title = strings.TrimSpace(t.File)
+		}
+		body := strings.TrimSpace(t.Body)
+		desc := strings.TrimSpace(t.Description)
+		if title == "" && body == "" && desc == "" {
+			continue
+		}
+		var entry strings.Builder
+		entry.WriteString("\n\n### ")
+		entry.WriteString(title)
+		if t.Scope != "" {
+			entry.WriteString(" (")
+			entry.WriteString(string(t.Scope))
+			entry.WriteByte(')')
+		}
+		if desc != "" {
+			entry.WriteByte('\n')
+			entry.WriteString(desc)
+		}
+		if body != "" {
+			entry.WriteByte('\n')
+			entry.WriteString(body)
+		}
+		if sb.Len()+entry.Len() > maxMemoryAppendixBytes && written > 0 {
+			break
+		}
+		sb.WriteString(entry.String())
+		written++
+	}
+	if written == 0 {
+		return ""
+	}
+	return sb.String()
+}
+
+func (e *Engine) buildSystemPrompt(ctx context.Context, thread protocol.Thread, prefs protocol.AppPreferences, cwd string) string {
+	instrSections, _ := e.loadInstructionFiles(ctx, cwd)
+	memories := e.loadActiveMemoryTopics(ctx, thread.ProjectID)
+	return e.formatSystemPrompt(ctx, thread, prefs, instrSections, memories)
+}
+
+func (e *Engine) formatSystemPrompt(
+	ctx context.Context,
+	thread protocol.Thread,
+	prefs protocol.AppPreferences,
+	instrSections []string,
+	memories []protocol.MemoryTopic,
+) string {
 	var parts []string
 	if strings.TrimSpace(prefs.GlobalInstructions) != "" {
 		parts = append(parts, strings.TrimSpace(prefs.GlobalInstructions))
 	}
+	parts = append(parts, instrSections...)
 	if thread.CaptainMeta != nil && strings.TrimSpace(thread.CaptainMeta.SystemNote) != "" {
 		parts = append(parts, strings.TrimSpace(thread.CaptainMeta.SystemNote))
 	}
@@ -2800,23 +3538,41 @@ func (e *Engine) buildSystemPrompt(ctx context.Context, thread protocol.Thread, 
 			parts = append(parts, strings.TrimSpace(capThread.CaptainMeta.SystemNote))
 		}
 	}
+	if memBlock := formatMemoryAppendix(memories); memBlock != "" {
+		parts = append(parts, memBlock)
+	}
 	return strings.Join(parts, "\n\n")
 }
 
-// BuildContextPreview assembles the effective system prompt, workspace files,
-// active skills, and memory topic count for thread.contextPreview.
+// BuildContextPreview assembles the effective system prompt (including global
+// instructions, global/workspace AGENTS.md & CLAUDE.md, captain notes, and
+// active memory topics), workspace files, active skills, and memory topic count
+// for thread.contextPreview and session launch injection.
 func (e *Engine) BuildContextPreview(ctx context.Context, threadID string) (protocol.ThreadContextPreviewResult, error) {
 	thread, err := e.store.GetThread(ctx, threadID)
 	if err != nil {
 		return protocol.ThreadContextPreviewResult{}, err
 	}
 	prefs, _ := e.store.GetPreferences(ctx)
-	res := protocol.ThreadContextPreviewResult{
-		SystemPrompt: e.buildSystemPrompt(ctx, thread, prefs),
+
+	cwd := strings.TrimSpace(thread.WorktreePath)
+	if cwd == "" && thread.ProjectID != "" {
+		if proj, perr := e.store.GetProject(ctx, thread.ProjectID); perr == nil {
+			cwd = strings.TrimSpace(proj.RootPath)
+		}
 	}
 
-	if e.skills != nil && thread.WorktreePath != "" {
-		if discovered, derr := e.skills.Discover(thread.WorktreePath, thread.ProjectID); derr == nil {
+	instrSections, previewFiles := e.loadInstructionFiles(ctx, cwd)
+	memories := e.loadActiveMemoryTopics(ctx, thread.ProjectID)
+
+	res := protocol.ThreadContextPreviewResult{
+		SystemPrompt: e.formatSystemPrompt(ctx, thread, prefs, instrSections, memories),
+		Files:        previewFiles,
+		MemoryCount:  len(memories),
+	}
+
+	if e.skills != nil && cwd != "" {
+		if discovered, derr := e.skills.Discover(cwd, thread.ProjectID); derr == nil {
 			for _, sk := range discovered {
 				if sk.Enabled {
 					res.Skills = append(res.Skills, sk.Name)
@@ -2832,16 +3588,6 @@ func (e *Engine) BuildContextPreview(ctx context.Context, threadID string) (prot
 		}
 	}
 
-	if mems, merr := e.store.ListMemoryTopics(ctx, protocol.MemoryListParams{ProjectID: thread.ProjectID}); merr == nil {
-		res.MemoryCount = len(mems)
-	}
-	if e.fs != nil && thread.WorktreePath != "" {
-		for _, candidate := range []string{"AGENTS.md", "CLAUDE.md", "README.md"} {
-			if _, ferr := e.fs.Stat(ctx, thread.WorktreePath, candidate); ferr == nil {
-				res.Files = append(res.Files, filepath.Clean(candidate))
-			}
-		}
-	}
 	return res, nil
 }
 

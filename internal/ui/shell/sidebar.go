@@ -515,22 +515,125 @@ func renderThreadsByProject(c *ui.Context, st *state.AppState, threads []protoco
 	}
 }
 
+// DragSidebarThread is the typed drag payload for moving a thread between
+// sidebar folders (or unfiling it) via drag-and-drop.
+type DragSidebarThread struct {
+	ThreadID string
+}
+
+func moveThreadToFolder(st *state.AppState, threadID, targetFolderID string) {
+	if st == nil || threadID == "" {
+		return
+	}
+	th, ok := st.FindThread(threadID)
+	if !ok {
+		return
+	}
+	prevFolderID := th.FolderID
+	if prevFolderID == targetFolderID {
+		return
+	}
+	// Optimistic local state update across both Threads and Captains caches.
+	th.FolderID = targetFolderID
+	for i := range st.Threads {
+		if st.Threads[i].ID == threadID {
+			st.Threads[i].FolderID = targetFolderID
+		}
+	}
+	for i := range st.Captains {
+		if st.Captains[i].ID == threadID {
+			st.Captains[i].FolderID = targetFolderID
+		}
+	}
+
+	if targetFolderID != "" {
+		runShellBackend(st, func(ctx context.Context) error {
+			return st.Backend.Call(ctx, protocol.MethodFolderAssign, protocol.FolderThreadParams{
+				FolderID: targetFolderID,
+				ThreadID: threadID,
+			}, nil)
+		})
+	} else if prevFolderID != "" {
+		runShellBackend(st, func(ctx context.Context) error {
+			return st.Backend.Call(ctx, protocol.MethodFolderUnassign, protocol.FolderThreadParams{
+				FolderID: prevFolderID,
+				ThreadID: threadID,
+			}, nil)
+		})
+	}
+}
+
 func renderThreadsByFolder(c *ui.Context, st *state.AppState, threads []protocol.Thread) {
+	knownFolder := make(map[string]bool, len(st.Folders))
+	for _, fld := range st.Folders {
+		knownFolder[fld.ID] = true
+	}
 	byFolder := make(map[string][]protocol.Thread)
 	for _, th := range threads {
-		byFolder[th.FolderID] = append(byFolder[th.FolderID], th)
+		fid := th.FolderID
+		if fid != "" && !knownFolder[fid] {
+			fid = ""
+		}
+		byFolder[fid] = append(byFolder[fid], th)
 	}
 	for _, fld := range st.Folders {
-		list := byFolder[fld.ID]
-		if len(list) == 0 {
-			continue
+		renderFolderDropSection(c, st, fld.ID, "fld-"+fld.ID, strings.ToUpper(fld.Name), byFolder[fld.ID])
+	}
+	renderFolderDropSection(c, st, "", "fld-none", "UNFILED", byFolder[""])
+}
+
+func renderFolderDropSection(c *ui.Context, st *state.AppState, folderID, groupKey, title string, items []protocol.Thread) {
+	p := theme.Current(c)
+	collapsed := st.Sidebar.CollapsedGroups[groupKey]
+
+	sec := ui.Column(c.Key("fld-drop-" + groupKey)).
+		FillWidth().
+		Radius(theme.ControlRadius).
+		Gap(1)
+
+	if _, over := ui.DragOver[DragSidebarThread](sec); over {
+		sec.Background(p.AccentSoft).Border(1, p.Accent)
+	}
+	if dropped, ok := ui.Drop[DragSidebarThread](sec); ok && dropped.ThreadID != "" {
+		moveThreadToFolder(st, dropped.ThreadID, folderID)
+	}
+
+	sec.Children(func() {
+		hdr := ui.ButtonBase(c.Key("tgrp-"+groupKey)).
+			FillWidth().
+			Padding(8, 8, 3, 8).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Label(title)
+		hdr.OnClick(func() {
+			if st.Sidebar.CollapsedGroups == nil {
+				st.Sidebar.CollapsedGroups = make(map[string]bool)
+			}
+			st.Sidebar.CollapsedGroups[groupKey] = !collapsed
+		})
+		hdr.Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+				chev := "chevron.down"
+				if collapsed {
+					chev = "chevron.right"
+				}
+				theme.Icon(c, chev, 9, p.TextFaint)
+				ui.Text(c, title).FontSize(10.5).Bold().TextColor(p.TextMuted).SingleLine()
+			})
+			ui.Text(c, fmt.Sprintf("%d", len(items))).FontSize(10.5).TextColor(p.TextFaint).FontFeatures("tnum")
+		})
+
+		if collapsed {
+			return
 		}
-		renderThreadGroup(c, st, "fld-"+fld.ID, strings.ToUpper(fld.Name), list)
-		delete(byFolder, fld.ID)
-	}
-	if unfiled := byFolder[""]; len(unfiled) > 0 {
-		renderThreadGroup(c, st, "fld-none", "UNFILED", unfiled)
-	}
+		if len(items) == 0 {
+			ui.Text(c, "Drop threads here").FontSize(11).TextColor(p.TextFaint).Padding(4, 10, 6, 18)
+			return
+		}
+		for _, th := range items {
+			renderThreadRow(c, st, th, groupKey)
+		}
+	})
 }
 
 func renderThreadGroup(c *ui.Context, st *state.AppState, groupKey, title string, items []protocol.Thread) {
@@ -585,7 +688,12 @@ func renderThreadRow(c *ui.Context, st *state.AppState, th protocol.Thread, grou
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
 		Gap(6).
-		Label(th.Title)
+		Label(th.Title).
+		Drag(DragSidebarThread{ThreadID: th.ID})
+
+	if row.Dragging() {
+		row.Opacity(0.45)
+	}
 
 	fg := p.TextSecondary
 	if isSelected {
@@ -604,6 +712,20 @@ func renderThreadRow(c *ui.Context, st *state.AppState, th protocol.Thread, grou
 	row.PopoverMenu(func(m *ui.Menu) {
 		if m.Item("Open in New Tab").Chosen() {
 			st.NewTab(state.Route{Kind: state.RouteThread, ID: threadID})
+		}
+		if len(st.Folders) > 0 {
+			m.Submenu("Move to Folder", func(m *ui.Menu) {
+				for _, fld := range st.Folders {
+					fid := fld.ID
+					if m.Item(fld.Name).Radio(th.FolderID == fid).Chosen() {
+						moveThreadToFolder(st, threadID, fid)
+					}
+				}
+				m.Separator()
+				if m.Item("Unfiled").Radio(th.FolderID == "").Chosen() {
+					moveThreadToFolder(st, threadID, "")
+				}
+			})
 		}
 		pinLabel := "Pin Thread"
 		if th.Pinned {

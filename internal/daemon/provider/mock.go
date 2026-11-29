@@ -299,6 +299,11 @@ func (s *MockSession) ProviderSessionID() string {
 	return s.providerSessionID
 }
 
+// Request returns the SessionRequest used to launch this mock session.
+func (s *MockSession) Request() SessionRequest {
+	return s.req
+}
+
 func (s *MockSession) SentTurns() []TurnInput {
 	s.mu.Lock()
 	defer s.mu.Unlock()

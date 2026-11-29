@@ -4,11 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -18,7 +22,13 @@ import (
 	"github.com/google/uuid"
 )
 
-const ClaudeDriverID = "claude"
+const (
+	ClaudeDriverID = "claude"
+
+	// claudeMaxInlineImageBytes caps inline base64 image blocks in Claude's
+	// stream-json user messages at 4 MiB; larger images fall back to file path.
+	claudeMaxInlineImageBytes = 4 << 20
+)
 
 // ClaudeConfig configures the native Claude Code CLI stdio adapter.
 type ClaudeConfig struct {
@@ -527,21 +537,7 @@ func (s *claudeSession) SendTurn(ctx context.Context, input TurnInput) error {
 
 	s.ctrl.BeginTurn(turnID)
 
-	content := make([]map[string]any, 0, 1+len(input.Attachments))
-	if input.Text != "" || len(input.Attachments) == 0 {
-		content = append(content, map[string]any{
-			"type": "text",
-			"text": input.Text,
-		})
-	}
-	for _, att := range input.Attachments {
-		if att.Path != "" {
-			content = append(content, map[string]any{
-				"type": "text",
-				"text": fmt.Sprintf("[Attachment: %s (%s)]", att.Filename, att.Path),
-			})
-		}
-	}
+	content := buildClaudeUserContent(input)
 
 	payload := map[string]any{
 		"type": "user",
@@ -569,6 +565,126 @@ func (s *claudeSession) SendTurn(ctx context.Context, input TurnInput) error {
 		_ = s.sendInterrupt()
 	}
 	return nil
+}
+
+// buildClaudeUserContent constructs multimodal stream-json user content blocks:
+// text prompt, inline base64 image blocks for supported images under 4 MiB, and
+// local file path references for non-image or oversized attachments.
+func buildClaudeUserContent(input TurnInput) []map[string]any {
+	content := make([]map[string]any, 0, 1+len(input.Attachments))
+	if input.Text != "" {
+		content = append(content, map[string]any{
+			"type": "text",
+			"text": input.Text,
+		})
+	}
+	for _, att := range input.Attachments {
+		if imgBlock, ok := buildClaudeImageBlock(att); ok {
+			content = append(content, imgBlock)
+			continue
+		}
+		if att.Path != "" {
+			label := strings.TrimSpace(att.Filename)
+			if label == "" {
+				label = filepath.Base(att.Path)
+			}
+			content = append(content, map[string]any{
+				"type": "text",
+				"text": fmt.Sprintf("[Attachment: %s (%s)]", label, att.Path),
+			})
+		} else if label := strings.TrimSpace(att.Filename); label != "" {
+			content = append(content, map[string]any{
+				"type": "text",
+				"text": fmt.Sprintf("[Attachment: %s]", label),
+			})
+		}
+	}
+	if len(content) == 0 {
+		content = append(content, map[string]any{
+			"type": "text",
+			"text": input.Text,
+		})
+	}
+	return content
+}
+
+func buildClaudeImageBlock(att TurnAttachment) (map[string]any, bool) {
+	var data []byte
+	if len(att.Data) > 0 {
+		if len(att.Data) >= claudeMaxInlineImageBytes {
+			return nil, false
+		}
+		data = att.Data
+	} else if att.Path != "" {
+		// Quick pre-check: avoid reading large or clearly non-image files.
+		prelim := normalizeImageMediaType(att.MimeType, att.Filename, nil)
+		explicitNonImage := strings.TrimSpace(att.MimeType) != "" &&
+			!strings.HasPrefix(strings.ToLower(strings.TrimSpace(att.MimeType)), "image/") &&
+			!strings.HasPrefix(strings.ToLower(strings.TrimSpace(att.MimeType)), "application/octet-stream")
+		if explicitNonImage && prelim == "" {
+			return nil, false
+		}
+		info, err := os.Stat(att.Path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() >= claudeMaxInlineImageBytes {
+			return nil, false
+		}
+		raw, err := os.ReadFile(att.Path)
+		if err != nil || len(raw) == 0 || len(raw) >= claudeMaxInlineImageBytes {
+			return nil, false
+		}
+		data = raw
+	} else {
+		return nil, false
+	}
+
+	mediaType := normalizeImageMediaType(att.MimeType, att.Filename, data)
+	if mediaType == "" {
+		return nil, false
+	}
+	return map[string]any{
+		"type": "image",
+		"source": map[string]any{
+			"type":       "base64",
+			"media_type": mediaType,
+			"data":       base64.StdEncoding.EncodeToString(data),
+		},
+	}, true
+}
+
+func normalizeImageMediaType(mimeType, filename string, data []byte) string {
+	parse := func(raw string) string {
+		mt := strings.ToLower(strings.TrimSpace(raw))
+		if semi := strings.IndexByte(mt, ';'); semi >= 0 {
+			mt = strings.TrimSpace(mt[:semi])
+		}
+		if mt == "image/jpg" {
+			mt = "image/jpeg"
+		}
+		switch mt {
+		case "image/png", "image/jpeg", "image/gif", "image/webp":
+			return mt
+		default:
+			return ""
+		}
+	}
+
+	if mt := parse(mimeType); mt != "" {
+		return mt
+	}
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(filename))) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	}
+	if len(data) > 0 {
+		return parse(http.DetectContentType(data))
+	}
+	return ""
 }
 
 func (s *claudeSession) Steer(ctx context.Context, steerID, text string) error {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -531,12 +532,16 @@ type filePaneState struct {
 	viewMode    fileViewMode
 	pendingLine int
 
-	editorState *editor.State
-	tableState  ui.ListState
-	csvRows     [][]string
-	csvHeaders  []string
-	imageSrc    ui.ImageSource
-	imageTried  bool
+	editorState    *editor.State
+	tableState     ui.ListState
+	csvRows        [][]string
+	csvSortedRows  [][]string
+	csvHeaders     []string
+	csvSort        ui.SortOrder
+	csvAppliedSort ui.SortOrder
+	csvSortDirty   bool
+	imageSrc       ui.ImageSource
+	imageTried     bool
 }
 
 func (m *Manager) fileStateFor(key string) *filePaneState {
@@ -615,10 +620,92 @@ func (fs *filePaneState) parseCSV(content string) {
 	if err != nil || len(records) == 0 {
 		fs.csvHeaders = nil
 		fs.csvRows = nil
+		fs.csvSortedRows = nil
+		fs.csvSort = ui.SortOrder{}
+		fs.csvAppliedSort = ui.SortOrder{}
+		fs.csvSortDirty = false
 		return
 	}
 	fs.csvHeaders = records[0]
 	fs.csvRows = records[1:]
+	fs.csvSort = ui.SortOrder{}
+	fs.csvAppliedSort = ui.SortOrder{}
+	fs.csvSortDirty = true
+	fs.ensureCSVSorted()
+}
+
+func (fs *filePaneState) ensureCSVSorted() {
+	if !fs.csvSortDirty && fs.csvSort == fs.csvAppliedSort && (len(fs.csvRows) == 0 || len(fs.csvSortedRows) == len(fs.csvRows)) {
+		return
+	}
+	fs.csvAppliedSort = fs.csvSort
+	fs.csvSortDirty = false
+	if len(fs.csvRows) == 0 {
+		fs.csvSortedRows = nil
+		return
+	}
+	sorted := make([][]string, len(fs.csvRows))
+	copy(sorted, fs.csvRows)
+
+	colIdx := -1
+	if strings.HasPrefix(fs.csvSort.Column, "col-") {
+		if parsed, err := strconv.Atoi(strings.TrimPrefix(fs.csvSort.Column, "col-")); err == nil && parsed >= 0 && parsed < len(fs.csvHeaders) {
+			colIdx = parsed
+		}
+	} else if fs.csvSort.Column != "" {
+		for i, h := range fs.csvHeaders {
+			if strings.TrimSpace(h) == fs.csvSort.Column {
+				colIdx = i
+				break
+			}
+		}
+	}
+
+	if colIdx >= 0 {
+		desc := fs.csvSort.Descending
+		slices.SortStableFunc(sorted, func(a, b []string) int {
+			var va, vb string
+			if colIdx < len(a) {
+				va = strings.TrimSpace(a[colIdx])
+			}
+			if colIdx < len(b) {
+				vb = strings.TrimSpace(b[colIdx])
+			}
+			cmp := compareCSVCells(va, vb)
+			if desc {
+				return -cmp
+			}
+			return cmp
+		})
+	}
+	fs.csvSortedRows = sorted
+}
+
+func compareCSVCells(a, b string) int {
+	if a == b {
+		return 0
+	}
+	if a == "" {
+		return 1
+	}
+	if b == "" {
+		return -1
+	}
+	fa, erra := strconv.ParseFloat(a, 64)
+	fb, errb := strconv.ParseFloat(b, 64)
+	if erra == nil && errb == nil {
+		if fa < fb {
+			return -1
+		}
+		if fa > fb {
+			return 1
+		}
+		return 0
+	}
+	if cmp := strings.Compare(strings.ToLower(a), strings.ToLower(b)); cmp != 0 {
+		return cmp
+	}
+	return strings.Compare(a, b)
 }
 
 func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, tab state.PaneTab, rootPath string) {
@@ -890,6 +977,9 @@ func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string,
 				})
 
 		case isCSV && fs.viewMode == fileViewTable && len(fs.csvHeaders) > 0:
+			fs.tableState.Sort = &fs.csvSort
+			fs.ensureCSVSorted()
+			rows := fs.csvSortedRows
 			cols := make([]ui.TableColumn, len(fs.csvHeaders))
 			for i, h := range fs.csvHeaders {
 				title := strings.TrimSpace(h)
@@ -903,10 +993,10 @@ func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string,
 					Sortable: true,
 				}
 			}
-			ui.Table(c.Key("file-csv-table-"+key), &fs.tableState, cols, len(fs.csvRows), func(rowIdx, colIdx int) {
+			ui.Table(c.Key("file-csv-table-"+key), &fs.tableState, cols, len(rows), func(rowIdx, colIdx int) {
 				val := ""
-				if rowIdx >= 0 && rowIdx < len(fs.csvRows) && colIdx >= 0 && colIdx < len(fs.csvRows[rowIdx]) {
-					val = fs.csvRows[rowIdx][colIdx]
+				if rowIdx >= 0 && rowIdx < len(rows) && colIdx >= 0 && colIdx < len(rows[rowIdx]) {
+					val = rows[rowIdx][colIdx]
 				}
 				ui.Text(c, val).FontSize(12).TextColor(p.Text).SingleLine()
 			}).Grow(1).Fill()

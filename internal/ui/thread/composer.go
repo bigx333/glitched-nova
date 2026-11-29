@@ -9,8 +9,14 @@
 package thread
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,12 +29,30 @@ import (
 	"capy/internal/ui/theme"
 )
 
+const maxAttachmentBytes = 16 << 20 // 16 MiB
+
+// attachmentUploader is optionally implemented by state.Backend adapters that
+// upload raw attachment bytes to capyd's /api/attachments endpoint.
+type attachmentUploader interface {
+	UploadAttachment(ctx context.Context, threadID, filename, mimeType string, data []byte) (protocol.Attachment, error)
+}
+
+type readerAttachmentUploader interface {
+	UploadAttachment(ctx context.Context, threadID, filename, mimeType string, body io.Reader) (*protocol.Attachment, error)
+}
+
+// OnPickAttachmentFile is an optional native file-picker hook wired by the
+// desktop host or tests. When set, clicking "Browse..." in the attachment bar
+// invokes it and attaches the chosen file path.
+var OnPickAttachmentFile func(cb func(path string))
+
 // composerAttachment is a file or media item staged in the composer before sending.
 type composerAttachment struct {
 	ID       string
 	Filename string
 	Path     string
 	MimeType string
+	Size     int64
 }
 
 // composerEnvDraft holds a pending environment variable added via the composer + menu.
@@ -62,14 +86,27 @@ type composerState struct {
 	NewProjectPath   string
 
 	// Inline drawers / popovers
-	ShowAttachBar  bool
-	AttachPathText string
-	ShowEnvPanel   bool
-	NewEnvKey      string
-	NewEnvVal      string
-	NewEnvSecret   bool
-	ShowContextPop bool
-	ShowBranchMenu bool
+	ShowAttachBar       bool
+	AttachPathText      string
+	UploadingAttachment bool
+	ShowEnvPanel        bool
+	NewEnvKey           string
+	NewEnvVal           string
+	NewEnvSecret        bool
+	ShowContextPop      bool
+	ShowBranchMenu      bool
+
+	// Real @ file mention RPC cache & debounce state
+	MentionCache       map[string][]string
+	MentionInFlightKey string
+	MentionBackendErr  bool
+	MentionSeq         uint64
+	MentionLastReqAt   time.Time
+
+	// Real git.branches RPC cache per workspace root / thread
+	BranchCache       map[string]protocol.GitBranchesResult
+	BranchInFlightKey string
+	BranchFailedKeys  map[string]bool
 
 	// Non-transient MyGo handles
 	InputHandle   ui.Handle
@@ -90,6 +127,8 @@ type composerOptions struct {
 	OnSubmit    func(text string)
 	OnStop      func()
 	OnCompact   func()
+	OnFork      func()
+	OnRollback  func(checkpointID string)
 }
 
 type providerModelGroup struct {
@@ -101,20 +140,26 @@ type providerModelGroup struct {
 }
 
 type slashCommandSpec struct {
-	Command     string
-	Label       string
-	Description string
-	Icon        string
+	Command      string
+	Label        string
+	Description  string
+	Icon         string
+	ThreadOnly   bool
+	IsSkill      bool
+	SkillName    string
+	SkillContent string
 }
 
 var builtinSlashCommands = []slashCommandSpec{
-	{Command: "/compact", Label: "Compact context", Description: "Summarize earlier turns to free context window", Icon: "arrow.down.right.and.arrow.up.left"},
-	{Command: "/diff", Label: "Open diffs", Description: "Open or focus the Diffs pane", Icon: "doc.on.doc"},
-	{Command: "/files", Label: "Open files", Description: "Browse repository files in the Files pane", Icon: "folder"},
-	{Command: "/shell", Label: "Open terminal", Description: "Launch a local PTY shell tab", Icon: "terminal"},
-	{Command: "/plan", Label: "Plan mode", Description: "Switch thread permissions to read-only planning", Icon: "doc.text"},
-	{Command: "/review", Label: "Code review", Description: "Insert a structured code review prompt", Icon: "magnifyingglass"},
+	{Command: "/compact", Label: "Compact context", Description: "Summarize earlier turns to free context window", Icon: "arrow.down.right.and.arrow.up.left", ThreadOnly: true},
 	{Command: "/clear", Label: "Clear draft", Description: "Reset the current composer input", Icon: "xmark"},
+	{Command: "/plan", Label: "Plan mode", Description: "Toggle read-only planning mode for this thread", Icon: "doc.text"},
+	{Command: "/diff", Label: "Open diffs", Description: "Open or focus the Diffs pane", Icon: "doc.on.doc", ThreadOnly: true},
+	{Command: "/files", Label: "Open files", Description: "Browse repository files in the Files pane", Icon: "folder", ThreadOnly: true},
+	{Command: "/shell", Label: "Open terminal", Description: "Launch a local PTY shell tab", Icon: "terminal", ThreadOnly: true},
+	{Command: "/review", Label: "Code review", Description: "Insert a structured code review prompt", Icon: "magnifyingglass"},
+	{Command: "/fork", Label: "Fork thread", Description: "Fork conversation into a new thread", Icon: "arrow.triangle.branch", ThreadOnly: true},
+	{Command: "/rollback", Label: "Rollback turn", Description: "Restore workspace to latest turn checkpoint", Icon: "arrow.uturn.backward", ThreadOnly: true},
 }
 
 type mentionCandidate struct {
@@ -514,7 +559,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 
 		// Optional inline attachment path adder
 		if cs.ShowAttachBar {
-			renderAttachBar(c, cs, opts.KeyPrefix)
+			renderAttachBar(c, st, cs, opts)
 		}
 
 		// Optional inline environment variables panel
@@ -1060,8 +1105,230 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 	})
 }
 
-func renderAttachBar(c *ui.Context, cs *composerState, keyPrefix string) {
+func composerWorkspaceRoot(st *state.AppState, cs *composerState, threadID string) string {
+	if st != nil && threadID != "" {
+		if th, ok := st.FindThread(threadID); ok && th != nil {
+			if strings.TrimSpace(th.WorktreePath) != "" {
+				return strings.TrimSpace(th.WorktreePath)
+			}
+			if th.ProjectID != "" {
+				for _, pr := range st.Projects {
+					if pr.ID == th.ProjectID && strings.TrimSpace(pr.RootPath) != "" {
+						return strings.TrimSpace(pr.RootPath)
+					}
+				}
+			}
+		}
+	}
+	if st != nil && cs != nil && cs.ProjectID != "" {
+		for _, pr := range st.Projects {
+			if pr.ID == cs.ProjectID && strings.TrimSpace(pr.RootPath) != "" {
+				return strings.TrimSpace(pr.RootPath)
+			}
+		}
+	}
+	if cs != nil && strings.TrimSpace(cs.WorktreePath) != "" {
+		return strings.TrimSpace(cs.WorktreePath)
+	}
+	if st != nil && len(st.Projects) > 0 && strings.TrimSpace(st.Projects[0].RootPath) != "" {
+		return strings.TrimSpace(st.Projects[0].RootPath)
+	}
+	return ""
+}
+
+func detectAttachmentMIME(filename string, data []byte) string {
+	if ext := filepath.Ext(filename); ext != "" {
+		if raw := mime.TypeByExtension(ext); raw != "" {
+			if mediaType, _, err := mime.ParseMediaType(raw); err == nil && mediaType != "" {
+				return mediaType
+			}
+			return raw
+		}
+	}
+	if len(data) > 0 {
+		if detected := http.DetectContentType(data); detected != "" {
+			if mediaType, _, err := mime.ParseMediaType(detected); err == nil && mediaType != "" {
+				return mediaType
+			}
+			return detected
+		}
+	}
+	return "application/octet-stream"
+}
+
+func readAttachmentFile(st *state.AppState, cs *composerState, threadID, rawPath string) (string, string, string, []byte, error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return "", "", "", nil, errors.New("file path is required")
+	}
+	fullPath := trimmed
+	if !filepath.IsAbs(fullPath) {
+		if root := composerWorkspaceRoot(st, cs, threadID); root != "" {
+			candidate := filepath.Join(root, fullPath)
+			if _, err := os.Stat(candidate); err == nil {
+				fullPath = candidate
+			}
+		}
+	}
+	info, err := os.Stat(fullPath)
+	if err != nil {
+		return "", "", "", nil, err
+	}
+	if info.IsDir() {
+		return "", "", "", nil, errors.New("cannot attach a directory")
+	}
+	if info.Size() > maxAttachmentBytes {
+		return "", "", "", nil, fmt.Errorf("%s exceeds 16 MiB limit (%d bytes)", filepath.Base(fullPath), info.Size())
+	}
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return "", "", "", nil, err
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(io.LimitReader(f, maxAttachmentBytes+1))
+	if err != nil {
+		return "", "", "", nil, err
+	}
+	if len(data) > maxAttachmentBytes {
+		return "", "", "", nil, fmt.Errorf("%s exceeds 16 MiB limit", filepath.Base(fullPath))
+	}
+	filename := filepath.Base(fullPath)
+	mimeType := detectAttachmentMIME(filename, data)
+	return fullPath, filename, mimeType, data, nil
+}
+
+func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath string) {
+	if cs == nil {
+		return
+	}
+	fullPath, filename, mimeType, data, err := readAttachmentFile(st, cs, threadID, rawPath)
+	if err != nil {
+		if st != nil {
+			st.PushToast(state.ToastError, "Attachment read failed", err.Error())
+		}
+		return
+	}
+
+	var backend state.Backend
+	if st != nil {
+		backend = st.Backend
+	}
+
+	if uploader, ok := backend.(attachmentUploader); ok {
+		cs.UploadingAttachment = true
+		var uploaded protocol.Attachment
+		runBackend(st, func(ctx context.Context) error {
+			att, uerr := uploader.UploadAttachment(ctx, threadID, filename, mimeType, data)
+			if uerr != nil {
+				return uerr
+			}
+			uploaded = att
+			return nil
+		}, func(uerr error) {
+			cs.UploadingAttachment = false
+			if uerr != nil {
+				if st != nil {
+					st.PushToast(state.ToastError, "Attachment upload failed", uerr.Error())
+				}
+				return
+			}
+			if strings.TrimSpace(uploaded.ID) == "" {
+				if st != nil {
+					st.PushToast(state.ToastError, "Attachment upload failed", "backend returned empty attachment ID")
+				}
+				return
+			}
+			name := uploaded.Filename
+			if name == "" {
+				name = filename
+			}
+			mt := uploaded.MimeType
+			if mt == "" {
+				mt = mimeType
+			}
+			sz := uploaded.Size
+			if sz == 0 {
+				sz = int64(len(data))
+			}
+			cs.Attachments = append(cs.Attachments, composerAttachment{
+				ID:       uploaded.ID,
+				Filename: name,
+				Path:     fullPath,
+				MimeType: mt,
+				Size:     sz,
+			})
+			cs.AttachPathText = ""
+			cs.ShowAttachBar = false
+		})
+		return
+	}
+
+	if uploader, ok := backend.(readerAttachmentUploader); ok {
+		cs.UploadingAttachment = true
+		var uploaded *protocol.Attachment
+		runBackend(st, func(ctx context.Context) error {
+			att, uerr := uploader.UploadAttachment(ctx, threadID, filename, mimeType, bytes.NewReader(data))
+			if uerr != nil {
+				return uerr
+			}
+			uploaded = att
+			return nil
+		}, func(uerr error) {
+			cs.UploadingAttachment = false
+			if uerr != nil || uploaded == nil || strings.TrimSpace(uploaded.ID) == "" {
+				msg := "backend returned empty attachment ID"
+				if uerr != nil {
+					msg = uerr.Error()
+				}
+				if st != nil {
+					st.PushToast(state.ToastError, "Attachment upload failed", msg)
+				}
+				return
+			}
+			name := uploaded.Filename
+			if name == "" {
+				name = filename
+			}
+			mt := uploaded.MimeType
+			if mt == "" {
+				mt = mimeType
+			}
+			sz := uploaded.Size
+			if sz == 0 {
+				sz = int64(len(data))
+			}
+			cs.Attachments = append(cs.Attachments, composerAttachment{
+				ID:       uploaded.ID,
+				Filename: name,
+				Path:     fullPath,
+				MimeType: mt,
+				Size:     sz,
+			})
+			cs.AttachPathText = ""
+			cs.ShowAttachBar = false
+		})
+		return
+	}
+
+	// Offline fallback when no upload-capable backend is wired.
+	cs.Attachments = append(cs.Attachments, composerAttachment{
+		ID:       fmt.Sprintf("local-att-%d", time.Now().UnixNano()),
+		Filename: filename,
+		Path:     fullPath,
+		MimeType: mimeType,
+		Size:     int64(len(data)),
+	})
+	cs.AttachPathText = ""
+	cs.ShowAttachBar = false
+}
+
+func renderAttachBar(c *ui.Context, st *state.AppState, cs *composerState, opts composerOptions) {
 	p := theme.Current(c)
+	keyPrefix := opts.KeyPrefix
+	submitAttach := func() {
+		attachLocalFile(st, cs, opts.ThreadID, cs.AttachPathText)
+	}
 	ui.Row(c.Key(keyPrefix+"-attach-bar")).
 		FillWidth().
 		Padding(6, 10).
@@ -1072,25 +1339,47 @@ func renderAttachBar(c *ui.Context, cs *composerState, keyPrefix string) {
 		Gap(8).
 		Children(func() {
 			theme.Icon(c, "doc.text", 13, p.Accent)
-			ui.TextInput(c.Key(keyPrefix+"-attach-input"), &cs.AttachPathText).
+			inp := ui.TextInput(c.Key(keyPrefix+"-attach-input"), &cs.AttachPathText).
 				Bind(&cs.AttachHandle).
 				Grow(1).
 				Placeholder("Enter file path to attach (e.g. internal/app/main.go)").
 				FontSize(12)
-			addBtn := ui.Button(c.Key(keyPrefix+"-attach-add"), "Attach").Height(26).FontSize(12)
-			addBtn.OnClick(func() {
-				path := strings.TrimSpace(cs.AttachPathText)
-				if path == "" {
-					return
-				}
-				cs.Attachments = append(cs.Attachments, composerAttachment{
-					ID:       fmt.Sprintf("att-%d", len(cs.Attachments)+1),
-					Filename: filepath.Base(path),
-					Path:     path,
+			inp.OnSubmit(submitAttach)
+
+			if OnPickAttachmentFile != nil {
+				browseBtn := ui.Button(c.Key(keyPrefix+"-attach-browse"), "Browse...").
+					Height(26).
+					FontSize(12).
+					Disabled(cs.UploadingAttachment)
+				browseBtn.OnClick(func() {
+					picker := OnPickAttachmentFile
+					if picker == nil {
+						return
+					}
+					picker(func(chosen string) {
+						if strings.TrimSpace(chosen) == "" {
+							return
+						}
+						if st != nil {
+							st.Dispatch(func() {
+								attachLocalFile(st, cs, opts.ThreadID, chosen)
+							})
+						} else {
+							attachLocalFile(nil, cs, opts.ThreadID, chosen)
+						}
+					})
 				})
-				cs.AttachPathText = ""
-				cs.ShowAttachBar = false
-			})
+			}
+
+			addLbl := "Attach"
+			if cs.UploadingAttachment {
+				addLbl = "Uploading..."
+			}
+			addBtn := ui.Button(c.Key(keyPrefix+"-attach-add"), addLbl).
+				Height(26).
+				FontSize(12).
+				Disabled(cs.UploadingAttachment)
+			addBtn.OnClick(submitAttach)
 			theme.IconButton(c.Key(keyPrefix+"-attach-close"), "xmark", "Close", false).
 				OnClick(func() { cs.ShowAttachBar = false })
 		})
@@ -1190,55 +1479,122 @@ func activeSlashPrefix(draft string) (string, bool) {
 	return strings.ToLower(trimmed), true
 }
 
-func mentionCandidates(st *state.AppState, threadID, query string) []mentionCandidate {
-	q := strings.ToLower(strings.TrimSpace(query))
-	seen := make(map[string]bool)
-	out := make([]mentionCandidate, 0, 8)
-	add := func(label, value, kind, icon string) {
-		if seen[value] {
+func mentionCacheKey(root, query string) string {
+	return root + "\x00" + strings.ToLower(strings.TrimSpace(query))
+}
+
+func ensureMentionSearch(st *state.AppState, cs *composerState, root, query string) {
+	if st == nil || st.Backend == nil || cs == nil || strings.TrimSpace(root) == "" {
+		return
+	}
+	if cs.MentionCache == nil {
+		cs.MentionCache = make(map[string][]string)
+	}
+	cacheKey := mentionCacheKey(root, query)
+	if _, ok := cs.MentionCache[cacheKey]; ok {
+		return
+	}
+	if cs.MentionInFlightKey == cacheKey {
+		return
+	}
+
+	cs.MentionInFlightKey = cacheKey
+	cs.MentionSeq++
+	now := time.Now()
+	needDebounce := st.Window() != nil && !cs.MentionLastReqAt.IsZero() && now.Sub(cs.MentionLastReqAt) < 120*time.Millisecond
+	cs.MentionLastReqAt = now
+	q := strings.TrimSpace(query)
+
+	var res protocol.SearchResult
+	runBackend(st, func(ctx context.Context) error {
+		if needDebounce {
+			select {
+			case <-time.After(120 * time.Millisecond):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return st.Backend.Call(ctx, protocol.MethodSearchFiles, protocol.SearchFilesParams{
+			RootPath: root,
+			Query:    q,
+			Limit:    12,
+		}, &res)
+	}, func(err error) {
+		if cs.MentionInFlightKey == cacheKey {
+			cs.MentionInFlightKey = ""
+		}
+		if err != nil {
+			if errors.Is(err, state.ErrBackendUnavailable) {
+				cs.MentionBackendErr = true
+			}
 			return
 		}
-		if q != "" && !strings.Contains(strings.ToLower(label), q) && !strings.Contains(strings.ToLower(value), q) {
+		cs.MentionBackendErr = false
+		if cs.MentionCache == nil {
+			cs.MentionCache = make(map[string][]string)
+		}
+		// Keep cache bounded cleanly.
+		if len(cs.MentionCache) > 64 {
+			clear(cs.MentionCache)
+		}
+		cs.MentionCache[cacheKey] = slices.Clone(res.Files)
+	})
+}
+
+func mentionCandidates(st *state.AppState, cs *composerState, threadID, root, query string) []mentionCandidate {
+	q := strings.ToLower(strings.TrimSpace(query))
+	seen := make(map[string]bool)
+	out := make([]mentionCandidate, 0, 12)
+	add := func(label, value, kind, icon string, filter bool) {
+		if value == "" || seen[value] {
+			return
+		}
+		if filter && q != "" && !strings.Contains(strings.ToLower(label), q) && !strings.Contains(strings.ToLower(value), q) {
 			return
 		}
 		seen[value] = true
 		out = append(out, mentionCandidate{Label: label, Value: value, Kind: kind, Icon: icon})
 	}
 
+	usedBackendFiles := false
+	if cs != nil && cs.MentionCache != nil && root != "" && !cs.MentionBackendErr {
+		if files, ok := cs.MentionCache[mentionCacheKey(root, query)]; ok {
+			usedBackendFiles = true
+			for _, f := range files {
+				add(f, f, "file", "doc.text", false)
+			}
+		}
+	}
+
 	if st != nil {
-		if threadID != "" {
+		// Fall back to TouchedPaths only when backend search is unavailable or no root exists.
+		if !usedBackendFiles && (st.Backend == nil || root == "" || (cs != nil && cs.MentionBackendErr)) && threadID != "" {
 			for _, it := range st.TurnItemsFor(threadID) {
 				for _, path := range it.TouchedPaths {
-					add(path, path, "file", "doc.text")
+					add(path, path, "file", "doc.text", true)
 				}
 			}
 		}
 		for _, pr := range st.Projects {
-			add(pr.Name, pr.Name, "project", "folder")
+			add(pr.Name, pr.Name, "project", "folder", true)
 		}
 		for _, th := range st.Threads {
 			if th.ID != threadID && th.Title != "" {
-				add(th.Title, "thread:"+th.ID, "thread", "bubble.left.and.bubble.right")
+				add(th.Title, "thread:"+th.ID, "thread", "bubble.left.and.bubble.right", true)
 			}
 		}
 	}
-	// Helpful default workspace suggestions when cache has no touched files yet.
-	for _, fallback := range []struct{ path, kind, icon string }{
-		{"README.md", "file", "doc.text"},
-		{"go.mod", "file", "doc.text"},
-		{"cmd/capy/main.go", "file", "doc.text"},
-		{"internal/ui/thread/timeline.go", "file", "doc.text"},
-	} {
-		add(fallback.path, fallback.path, fallback.kind, fallback.icon)
-	}
-	if len(out) > 6 {
-		out = out[:6]
+
+	if len(out) > 12 {
+		out = out[:12]
 	}
 	return out
 }
 
 func renderMentionPopup(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix, threadID, query string) {
-	items := mentionCandidates(st, threadID, query)
+	root := composerWorkspaceRoot(st, cs, threadID)
+	ensureMentionSearch(st, cs, root, query)
+	items := mentionCandidates(st, cs, threadID, root, query)
 	if len(items) == 0 {
 		return
 	}
@@ -1283,9 +1639,67 @@ func renderMentionPopup(c *ui.Context, st *state.AppState, cs *composerState, ke
 		})
 }
 
-func renderSlashPopup(c *ui.Context, st *state.AppState, cs *composerState, opts composerOptions, prefix string) {
-	matches := make([]slashCommandSpec, 0, len(builtinSlashCommands))
+func availableSlashCommands(st *state.AppState, opts composerOptions) []slashCommandSpec {
+	out := make([]slashCommandSpec, 0, len(builtinSlashCommands)+8)
+	seen := make(map[string]bool, len(builtinSlashCommands)+8)
 	for _, cmd := range builtinSlashCommands {
+		if cmd.ThreadOnly && (opts.IsHome || opts.ThreadID == "") {
+			continue
+		}
+		seen[cmd.Command] = true
+		out = append(out, cmd)
+	}
+	if st != nil {
+		for _, sk := range st.Skills {
+			if !sk.Enabled {
+				continue
+			}
+			name := strings.TrimSpace(sk.Name)
+			if name == "" {
+				continue
+			}
+			slug := "/" + strings.ToLower(strings.ReplaceAll(name, " ", "-"))
+			if seen[slug] {
+				continue
+			}
+			seen[slug] = true
+			desc := strings.TrimSpace(sk.Description)
+			if desc == "" {
+				desc = "Apply skill " + name
+			}
+			out = append(out, slashCommandSpec{
+				Command:      slug,
+				Label:        name,
+				Description:  desc,
+				Icon:         "sparkles",
+				IsSkill:      true,
+				SkillName:    name,
+				SkillContent: sk.Content,
+			})
+		}
+	}
+	return out
+}
+
+func formatSkillPrompt(name, desc, content, extraArgs string) string {
+	var base string
+	if body := strings.TrimSpace(content); body != "" {
+		base = body
+	} else if d := strings.TrimSpace(desc); d != "" {
+		base = fmt.Sprintf("Apply skill %s: %s", name, d)
+	} else {
+		base = fmt.Sprintf("Apply skill %s", name)
+	}
+	if args := strings.TrimSpace(extraArgs); args != "" {
+		return base + "\n\n" + args
+	}
+	return base
+}
+
+func renderSlashPopup(c *ui.Context, st *state.AppState, cs *composerState, opts composerOptions, prefix string) {
+	all := availableSlashCommands(st, opts)
+	matches := make([]slashCommandSpec, 0, len(all))
+	for _, cmd := range all {
 		if strings.HasPrefix(cmd.Command, prefix) {
 			matches = append(matches, cmd)
 		}
@@ -1322,6 +1736,11 @@ func renderSlashPopup(c *ui.Context, st *state.AppState, cs *composerState, opts
 						cs.InputHandle.Focus(c)
 						return
 					}
+					if sc.IsSkill {
+						cs.Draft = formatSkillPrompt(sc.SkillName, sc.Description, sc.SkillContent, "")
+						cs.InputHandle.Focus(c)
+						return
+					}
 					if tryExecuteSlashCommand(sc.Command, st, cs, opts) {
 						cs.Draft = ""
 					}
@@ -1332,6 +1751,9 @@ func renderSlashPopup(c *ui.Context, st *state.AppState, cs *composerState, opts
 						ui.Text(c, sc.Command).Font("monospace").FontSize(12).Bold().TextColor(p.Text).SingleLine()
 						ui.Text(c, sc.Description).FontSize(11.5).TextColor(p.TextMuted).SingleLine()
 					})
+					if sc.IsSkill {
+						theme.Badge(c, "skill", p.Accent, p.AccentSoft)
+					}
 				})
 			}
 		})
@@ -1341,7 +1763,13 @@ func tryExecuteSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 	if !strings.HasPrefix(trimmed, "/") {
 		return false
 	}
-	cmd := strings.ToLower(strings.Fields(trimmed)[0])
+	fields := strings.Fields(trimmed)
+	if len(fields) == 0 {
+		return false
+	}
+	cmd := strings.ToLower(fields[0])
+	rest := strings.TrimSpace(strings.TrimPrefix(trimmed, fields[0]))
+
 	switch cmd {
 	case "/clear":
 		cs.Draft = ""
@@ -1371,14 +1799,210 @@ func tryExecuteSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 		}
 		return false
 	case "/plan":
-		cs.PermissionMode = protocol.PermissionPlan
+		nextMode := protocol.PermissionPlan
+		toastTitle := "Plan mode enabled"
+		toastBody := "Agent will operate read-only until switched back."
+		if cs.PermissionMode == protocol.PermissionPlan {
+			nextMode = protocol.PermissionSupervised
+			if st != nil && st.Preferences.DefaultPermissions != "" && st.Preferences.DefaultPermissions != protocol.PermissionPlan {
+				nextMode = st.Preferences.DefaultPermissions
+			}
+			toastTitle = "Plan mode disabled"
+			toastBody = fmt.Sprintf("Switched thread permissions back to %s.", nextMode)
+		}
+		cs.PermissionMode = nextMode
 		if st != nil {
-			st.PushToast(state.ToastInfo, "Plan mode enabled", "Agent will operate read-only until switched back.")
+			if opts.ThreadID != "" {
+				if th, ok := st.FindThread(opts.ThreadID); ok {
+					th.PermissionMode = nextMode
+				}
+				modeCopy := nextMode
+				tid := opts.ThreadID
+				runBackend(st, func(ctx context.Context) error {
+					_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
+						ID:             tid,
+						PermissionMode: &modeCopy,
+					})
+					return err
+				}, func(err error) {
+					if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+						st.PushToast(state.ToastError, "Mode update failed", err.Error())
+					}
+				})
+			}
+			st.PushToast(state.ToastInfo, toastTitle, toastBody)
 		}
 		return true
+	case "/fork":
+		if opts.OnFork != nil {
+			opts.OnFork()
+			return true
+		}
+		if st != nil && opts.ThreadID != "" {
+			forkThread(st, opts.ThreadID, "")
+			return true
+		}
+		return false
+	case "/rollback":
+		cpID := ""
+		if len(fields) > 1 {
+			cpID = fields[1]
+		}
+		if opts.OnRollback != nil {
+			opts.OnRollback(cpID)
+			return true
+		}
+		if st != nil && opts.ThreadID != "" {
+			rollbackThread(st, opts.ThreadID, cpID, nil)
+			return true
+		}
+		return false
 	default:
+		// Check discovered enabled skills matching /<skill.Name>.
+		for _, sc := range availableSlashCommands(st, opts) {
+			if sc.IsSkill && sc.Command == cmd {
+				expanded := formatSkillPrompt(sc.SkillName, sc.Description, sc.SkillContent, rest)
+				if opts.OnSubmit != nil {
+					opts.OnSubmit(expanded)
+					return true
+				}
+				cs.Draft = expanded
+				return false
+			}
+		}
 		return false
 	}
+}
+
+func forkThread(st *state.AppState, threadID, fromMessageID string) {
+	if st == nil || threadID == "" {
+		return
+	}
+	var forked protocol.Thread
+	runBackend(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodThreadFork, protocol.ThreadForkParams{
+			ThreadID:      threadID,
+			FromMessageID: fromMessageID,
+		}, &forked)
+	}, func(err error) {
+		if err != nil {
+			st.PushToast(state.ToastError, "Fork failed", err.Error())
+			return
+		}
+		if strings.TrimSpace(forked.ID) == "" {
+			st.PushToast(state.ToastError, "Fork failed", "daemon returned empty forked thread ID")
+			return
+		}
+		st.UpsertThread(forked)
+		st.OpenOrFocusThread(forked.ID)
+		title := forked.Title
+		if title == "" {
+			title = forked.ID
+		}
+		st.PushToast(state.ToastSuccess, "Thread forked", title)
+	})
+}
+
+func rollbackThread(st *state.AppState, threadID, checkpointID string, onRolledBack func()) {
+	if st == nil || threadID == "" {
+		return
+	}
+	resolvedCP := strings.TrimSpace(checkpointID)
+	noCheckpoints := false
+	runBackend(st, func(ctx context.Context) error {
+		if resolvedCP == "" {
+			var cps protocol.GitCheckpointsResult
+			if err := st.Backend.Call(ctx, protocol.MethodGitCheckpoints, protocol.IDParams{ID: threadID}, &cps); err != nil {
+				return err
+			}
+			if len(cps.Checkpoints) == 0 {
+				noCheckpoints = true
+				return nil
+			}
+			latest := cps.Checkpoints[len(cps.Checkpoints)-1]
+			for _, cp := range cps.Checkpoints {
+				if cp.TurnIndex > latest.TurnIndex {
+					latest = cp
+				}
+			}
+			resolvedCP = latest.ID
+		}
+		return st.Backend.Call(ctx, protocol.MethodThreadRollback, protocol.ThreadRollbackParams{
+			ThreadID:     threadID,
+			CheckpointID: resolvedCP,
+		}, nil)
+	}, func(err error) {
+		if err != nil {
+			st.PushToast(state.ToastError, "Rollback failed", err.Error())
+			return
+		}
+		if noCheckpoints {
+			st.PushToast(state.ToastInfo, "No checkpoints available", "No turn checkpoints exist for this thread yet.")
+			return
+		}
+		st.PushToast(state.ToastSuccess, "Rolled back", "Restored workspace to checkpoint "+resolvedCP)
+		if onRolledBack != nil {
+			onRolledBack()
+		}
+	})
+}
+
+func ensureBranchesLoaded(st *state.AppState, cs *composerState, root, threadID string) (protocol.GitBranchesResult, bool) {
+	if cs == nil {
+		return protocol.GitBranchesResult{}, false
+	}
+	key := strings.TrimSpace(root)
+	if key == "" && threadID != "" {
+		key = "thread:" + threadID
+	}
+	if key == "" {
+		return protocol.GitBranchesResult{}, false
+	}
+	if cs.BranchCache != nil {
+		if res, ok := cs.BranchCache[key]; ok {
+			return res, true
+		}
+	}
+	if st == nil || st.Backend == nil {
+		return protocol.GitBranchesResult{}, false
+	}
+	if cs.BranchFailedKeys != nil && cs.BranchFailedKeys[key] {
+		return protocol.GitBranchesResult{}, false
+	}
+	if cs.BranchInFlightKey == key {
+		return protocol.GitBranchesResult{}, false
+	}
+
+	cs.BranchInFlightKey = key
+	var res protocol.GitBranchesResult
+	runBackend(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodGitBranches, protocol.GitStatusParams{
+			WorktreePath: strings.TrimSpace(root),
+			ThreadID:     threadID,
+		}, &res)
+	}, func(err error) {
+		if cs.BranchInFlightKey == key {
+			cs.BranchInFlightKey = ""
+		}
+		if err != nil {
+			if cs.BranchFailedKeys == nil {
+				cs.BranchFailedKeys = make(map[string]bool)
+			}
+			cs.BranchFailedKeys[key] = true
+			return
+		}
+		if cs.BranchCache == nil {
+			cs.BranchCache = make(map[string]protocol.GitBranchesResult)
+		}
+		cs.BranchCache[key] = res
+	})
+
+	if cs.BranchCache != nil {
+		if loaded, ok := cs.BranchCache[key]; ok {
+			return loaded, true
+		}
+	}
+	return protocol.GitBranchesResult{}, false
 }
 
 func replaceTrailingToken(s *string, replacement string) {
@@ -1395,7 +2019,7 @@ func replaceTrailingToken(s *string, replacement string) {
 
 // renderComposerFooter renders the compact workspace/worktree, branch switcher,
 // and clickable +N -M DiffStat strip beneath the Thread Chat composer.
-func renderComposerFooter(c *ui.Context, st *state.AppState, threadID string) ui.Element {
+func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, threadID string) ui.Element {
 	p := theme.Current(c)
 	var th *protocol.Thread
 	if st != nil {
@@ -1404,7 +2028,7 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, threadID string) ui
 
 	wsLabel := "Scratch workspace"
 	wsIcon := "folder"
-	branch := "main"
+	branch := ""
 	var diffStat *protocol.DiffStat
 
 	if th != nil {
@@ -1432,6 +2056,36 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, threadID string) ui
 			branch = th.Branch
 		}
 		diffStat = th.DiffStat
+	}
+
+	root := composerWorkspaceRoot(st, cs, threadID)
+	fetched, hasFetched := ensureBranchesLoaded(st, cs, root, threadID)
+	if branch == "" && hasFetched && fetched.Current != "" {
+		branch = fetched.Current
+	}
+	if branch == "" {
+		branch = "main"
+	}
+
+	branchChoices := make([]string, 0, len(fetched.Branches)+2)
+	addBranch := func(b string) {
+		b = strings.TrimSpace(b)
+		if b != "" && !slices.Contains(branchChoices, b) {
+			branchChoices = append(branchChoices, b)
+		}
+	}
+	if hasFetched && (len(fetched.Branches) > 0 || fetched.Current != "") {
+		addBranch(branch)
+		addBranch(fetched.Current)
+		for _, b := range fetched.Branches {
+			addBranch(b)
+		}
+	} else {
+		// Offline/empty fallback only.
+		addBranch(branch)
+		if len(branchChoices) == 0 {
+			addBranch("main")
+		}
 	}
 
 	return ui.Row(c.Key("composer-footer-"+threadID)).
@@ -1466,12 +2120,6 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, threadID string) ui
 					ui.Text(c, branch).Font("monospace").FontSize(11).TextColor(p.TextSecondary).SingleLine()
 					theme.Icon(c, "chevron.down", 9, p.TextMuted)
 				})
-				branchChoices := []string{branch}
-				for _, b := range []string{"main", "develop"} {
-					if !slices.Contains(branchChoices, b) {
-						branchChoices = append(branchChoices, b)
-					}
-				}
 				branchBtn.PopoverMenuButton(func(m *ui.Menu) {
 					for _, b := range branchChoices {
 						br := b
@@ -1479,10 +2127,24 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, threadID string) ui
 							if th != nil {
 								th.Branch = br
 								wp := th.WorktreePath
+								if wp == "" {
+									wp = root
+								}
+								if cs != nil && cs.BranchCache != nil {
+									cacheKey := strings.TrimSpace(root)
+									if cacheKey == "" {
+										cacheKey = "thread:" + threadID
+									}
+									if cur, ok := cs.BranchCache[cacheKey]; ok {
+										cur.Current = br
+										cs.BranchCache[cacheKey] = cur
+									}
+								}
 								runBackend(st, func(ctx context.Context) error {
-									return st.Backend.Call(ctx, protocol.MethodGitCheckout, map[string]any{
-										"worktreePath": wp,
-										"branch":       br,
+									return st.Backend.Call(ctx, protocol.MethodGitCheckout, protocol.GitCheckoutParams{
+										WorktreePath: wp,
+										ThreadID:     threadID,
+										Branch:       br,
 									}, nil)
 								}, nil)
 							}

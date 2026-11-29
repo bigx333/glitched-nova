@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,10 +22,11 @@ type NotifyFunc func(title, subtitle, body, group string)
 // clientBackend adapts *client.Client to state.Backend and manages initial
 // daemon hydration plus live subscribe.events streaming and CDC refreshes.
 type clientBackend struct {
-	mu       sync.RWMutex
-	client   *client.Client
-	notify   NotifyFunc
-	dispatch func(func())
+	mu          sync.RWMutex
+	client      *client.Client
+	notify      NotifyFunc
+	onTraySync  func()
+	dispatch    func(func())
 }
 
 var _ state.Backend = (*clientBackend)(nil)
@@ -55,6 +57,23 @@ func (b *clientBackend) SetNotifyFunc(fn NotifyFunc) {
 	b.mu.Lock()
 	b.notify = fn
 	b.mu.Unlock()
+}
+
+// SetTraySyncFunc registers a UI-thread callback invoked whenever thread list,
+// run status, or pending runtime request state changes.
+func (b *clientBackend) SetTraySyncFunc(fn func()) {
+	b.mu.Lock()
+	b.onTraySync = fn
+	b.mu.Unlock()
+}
+
+func (b *clientBackend) syncTray() {
+	b.mu.RLock()
+	fn := b.onTraySync
+	b.mu.RUnlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // SetDispatcher overrides UI-thread marshaling (used by headless ui.NewTester
@@ -482,6 +501,19 @@ func (b *clientBackend) SearchGlobal(ctx context.Context, p protocol.SearchGloba
 	return *res, nil
 }
 
+// UploadAttachment uploads binary file bytes to capyd's POST /api/attachments endpoint.
+func (b *clientBackend) UploadAttachment(ctx context.Context, threadID, filename, mimeType string, data []byte) (protocol.Attachment, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.Attachment{}, err
+	}
+	res, err := cli.UploadAttachment(ctx, threadID, filename, mimeType, bytes.NewReader(data))
+	if err != nil || res == nil {
+		return protocol.Attachment{}, err
+	}
+	return *res, nil
+}
+
 // --- Hydration ---
 
 type hydrateSnapshot struct {
@@ -830,6 +862,9 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		if snap.hasNotifs {
 			st.Notifications = snap.notifications
 		}
+		if snap.hasThreads || snap.hasCaptains {
+			b.syncTray()
+		}
 	})
 
 	return nil
@@ -972,7 +1007,11 @@ func (b *clientBackend) handleSideEffectsOnUI(st *state.AppState, ev protocol.Re
 	}
 	d := ev.Delta
 	switch d.Kind {
+	case protocol.DeltaRunStart:
+		b.syncTray()
+
 	case protocol.DeltaRunEnd:
+		b.syncTray()
 		if d.RunEnd == nil {
 			return
 		}
@@ -1000,6 +1039,7 @@ func (b *clientBackend) handleSideEffectsOnUI(st *state.AppState, ev protocol.Re
 		}
 
 	case protocol.DeltaRuntimeRequest:
+		b.syncTray()
 		if d.RuntimeRequest == nil {
 			return
 		}
@@ -1126,10 +1166,14 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 			r.backend.dispatchUI(r.state, func() {
 				r.state.Threads = res.Threads
 				syncOpenTabTitles(r.state)
+				r.backend.syncTray()
 			})
 		}
 		if caps, err := cli.CaptainList(ctx); err == nil && caps != nil {
-			r.backend.dispatchUI(r.state, func() { r.state.Captains = caps.Captains })
+			r.backend.dispatchUI(r.state, func() {
+				r.state.Captains = caps.Captains
+				r.backend.syncTray()
+			})
 		}
 
 	case protocol.TableMessages, protocol.TableTurnItems:
@@ -1160,6 +1204,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 						r.state.ActiveRequests[k] = v
 					}
 				}
+				r.backend.syncTray()
 			})
 		}
 

@@ -47,10 +47,15 @@ type settingsPageState struct {
 	SetupRunDraft     string
 	SetupLoadedProjID string
 	EnvVars           map[string][]protocol.EnvVar
+	EnvVarsFetched    map[string]bool
+	EnvVarsLoading    map[string]bool
 	NewEnvKey         string
 	NewEnvVal         string
 	NewEnvSecret      bool
 	Worktrees         []protocol.Worktree
+	WorktreesFetched  bool
+	WorktreesLoading  bool
+	WorktreesProject  string
 
 	// MCP Editor
 	MCPDraftName      string
@@ -62,21 +67,27 @@ type settingsPageState struct {
 	// Session Import
 	ImportCandidates []protocol.ImportCandidate
 	ImportSelected   map[string]bool
+	ImportScanned    bool
 	ImportScanning   bool
 	ImportRunning    bool
 	ImportProgress   float64
 	ImportSummary    *protocol.ImportResult
 
 	// Agent / Threads policy
-	ArchiveIdleDays string
+	ArchiveIdleDays   string
+	ArchiveIdleLoaded bool
 
 	// Issue States editor
-	NewStateName string
-	NewStateCat  int // 0..4
-	NewStateHex  string
+	NewStateName     string
+	NewStateCat      int // 0..4
+	NewStateHex      string
+	EditingStateID   string
+	EditingStateName string
 
 	// Usage charts selection state
 	SelectedDayIdx int
+	UsageFetched   bool
+	UsageLoading   bool
 }
 
 func newSettingsPageState() settingsPageState {
@@ -89,11 +100,9 @@ func newSettingsPageState() settingsPageState {
 		SelectedDayIdx:      -1,
 		PermStatuses:        make(map[permissionflow.Permission]permissionflow.Status),
 		EnvVars:             make(map[string][]protocol.EnvVar),
+		EnvVarsFetched:      make(map[string]bool),
+		EnvVarsLoading:      make(map[string]bool),
 		ImportSelected:      make(map[string]bool),
-		ImportCandidates: []protocol.ImportCandidate{
-			{ID: "imp-claude-1", Source: "claude", SourcePath: "~/.claude/projects/capy/session-01.jsonl", Title: "Refactor local daemon IPC", ProjectPath: "/Users/dev/capy-swarm", MessageCount: 18, UpdatedAt: time.Now().Add(-3 * time.Hour)},
-			{ID: "imp-codex-1", Source: "codex", SourcePath: "~/.codex/sessions/2026/rollout-02.jsonl", Title: "Add SQLite FTS5 indexing", ProjectPath: "/Users/dev/capy-swarm", MessageCount: 12, UpdatedAt: time.Now().Add(-26 * time.Hour)},
-		},
 	}
 }
 
@@ -374,6 +383,8 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 			sw.OnClick(func() {
 				st.AccentColor = col
 				ss.CustomThemeAccent = ac.hex
+				st.Preferences.ActiveThemeID = "accent-" + strings.ToLower(ac.name)
+				persistPrefs(st)
 			})
 		}
 	})
@@ -694,19 +705,18 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 			})
 			primaryActionButton(c, "prov-reprobe", "arrow.clockwise", "Re-probe CLIs", func() {
 				ss.ProbingProviders = true
+				var res protocol.ProviderListResult
 				runRPC(st, func(ctx context.Context) error {
-					var res protocol.ProviderListResult
-					if err := st.Backend.Call(ctx, protocol.MethodProviderProbe, protocol.ProviderProbeParams{}, &res); err != nil {
-						return err
-					}
-					st.Dispatch(func() {
-						if len(res.Providers) > 0 {
-							st.Providers = res.Providers
-						}
-					})
-					return nil
+					return st.Backend.Call(ctx, protocol.MethodProviderProbe, protocol.ProviderProbeParams{}, &res)
 				}, func(err error) {
 					ss.ProbingProviders = false
+					if err != nil {
+						st.PushToast(state.ToastError, "Provider probe failed", err.Error())
+						return
+					}
+					if len(res.Providers) > 0 {
+						st.Providers = res.Providers
+					}
 					st.PushToast(state.ToastSuccess, "Providers probed", "Checked local claude and codex CLI status")
 				})
 			})
@@ -821,14 +831,82 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 
 // --- 7. Projects & Worktrees ---
 
+func fetchProjectEnvVars(st *state.AppState, ss *settingsPageState, projectID string, refresh bool) {
+	if ss.EnvVars == nil {
+		ss.EnvVars = make(map[string][]protocol.EnvVar)
+	}
+	if ss.EnvVarsFetched == nil {
+		ss.EnvVarsFetched = make(map[string]bool)
+	}
+	if ss.EnvVarsLoading == nil {
+		ss.EnvVarsLoading = make(map[string]bool)
+	}
+	if projectID == "" {
+		return
+	}
+	if !refresh && (ss.EnvVarsFetched[projectID] || ss.EnvVarsLoading[projectID]) {
+		return
+	}
+	ss.EnvVarsLoading[projectID] = true
+	var res protocol.ProjectEnvListResult
+	runRPC(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodProjectEnvList, protocol.ProjectEnvListParams{
+			Scope:   protocol.EnvScopeProject,
+			ScopeID: projectID,
+		}, &res)
+	}, func(err error) {
+		ss.EnvVarsLoading[projectID] = false
+		ss.EnvVarsFetched[projectID] = true
+		if err != nil {
+			return
+		}
+		ss.EnvVars[projectID] = res.Vars
+	})
+}
+
+func fetchSettingsWorktrees(st *state.AppState, ss *settingsPageState, projectID string, refresh bool) {
+	if !refresh && ss.WorktreesFetched && ss.WorktreesProject == projectID {
+		return
+	}
+	if ss.WorktreesLoading {
+		return
+	}
+	ss.WorktreesLoading = true
+	ss.WorktreesProject = projectID
+	var res protocol.WorktreeListResult
+	runRPC(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodWorktreeList, protocol.WorktreeListParams{
+			ProjectID:       projectID,
+			IncludeArchived: true,
+		}, &res)
+	}, func(err error) {
+		ss.WorktreesLoading = false
+		ss.WorktreesFetched = true
+		if err != nil {
+			return
+		}
+		ss.Worktrees = res.Worktrees
+	})
+}
+
 func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppState, q string) {
 	pal := theme.Current(c)
 	ss := &p.Settings
 	if ss.EnvVars == nil {
 		ss.EnvVars = make(map[string][]protocol.EnvVar)
 	}
+	if ss.EnvVarsFetched == nil {
+		ss.EnvVarsFetched = make(map[string]bool)
+	}
+	if ss.EnvVarsLoading == nil {
+		ss.EnvVarsLoading = make(map[string]bool)
+	}
 	if ss.SelectedProjectID == "" && len(st.Projects) > 0 {
 		ss.SelectedProjectID = st.Projects[0].ID
+	}
+
+	if (!ss.WorktreesFetched || ss.WorktreesProject != ss.SelectedProjectID) && !ss.WorktreesLoading {
+		fetchSettingsWorktrees(st, ss, ss.SelectedProjectID, false)
 	}
 
 	// Linked local repositories + Browse/Add folder
@@ -861,24 +939,28 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 					parts := strings.Split(strings.TrimRight(rootPath, "/"), "/")
 					name = parts[len(parts)-1]
 				}
-				now := time.Now()
-				proj := protocol.Project{
-					ID:            nextLocalID("proj"),
-					Name:          name,
-					RootPath:      rootPath,
-					DefaultBranch: "main",
-					CreatedAt:     now,
-					UpdatedAt:     now,
-				}
-				st.Projects = append(st.Projects, proj)
-				ss.SelectedProjectID = proj.ID
-				ss.NewProjectName = ""
-				ss.NewProjectPath = ""
+				var created protocol.Project
 				runRPC(st, func(ctx context.Context) error {
-					_, err := st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{Name: proj.Name, RootPath: proj.RootPath})
+					var err error
+					created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{Name: name, RootPath: rootPath})
 					return err
-				}, nil)
-				st.PushToast(state.ToastSuccess, "Project linked", proj.Name)
+				}, func(err error) {
+					if err != nil {
+						st.PushToast(state.ToastError, "Link project failed", err.Error())
+						return
+					}
+					if created.ID == "" {
+						st.PushToast(state.ToastError, "Link project failed", "daemon returned empty project ID")
+						return
+					}
+					st.Projects = append(st.Projects, created)
+					ss.SelectedProjectID = created.ID
+					ss.NewProjectName = ""
+					ss.NewProjectPath = ""
+					fetchProjectEnvVars(st, ss, created.ID, true)
+					fetchSettingsWorktrees(st, ss, created.ID, true)
+					st.PushToast(state.ToastSuccess, "Project linked", created.Name)
+				})
 			})
 		})
 
@@ -901,6 +983,8 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 			row.OnClick(func() {
 				ss.SelectedProjectID = proj.ID
 				ss.SetupLoadedProjID = ""
+				fetchProjectEnvVars(st, ss, proj.ID, false)
+				fetchSettingsWorktrees(st, ss, proj.ID, true)
 			})
 			row.Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
@@ -916,6 +1000,9 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 	// Setup scripts & Project Env Vars for selected project
 	if ss.SelectedProjectID != "" {
 		pid := ss.SelectedProjectID
+		if !ss.EnvVarsFetched[pid] && !ss.EnvVarsLoading[pid] {
+			fetchProjectEnvVars(st, ss, pid, false)
+		}
 		if ss.SetupLoadedProjID != pid {
 			ss.SetupLoadedProjID = pid
 			ss.SetupInstallDraft = ""
@@ -950,7 +1037,12 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 		})
 
 		cardBox(c, "proj-env-card").Children(func() {
-			ui.Text(c, "Project Environment Variables").FontSize(13).Bold().TextColor(pal.Text)
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				ui.Text(c, "Project Environment Variables").FontSize(13).Bold().TextColor(pal.Text)
+				subtleActionButton(c, "env-refresh", "arrow.clockwise", "Refresh", false, func() {
+					fetchProjectEnvVars(st, ss, pid, true)
+				})
+			})
 			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.TextInput(c.Key("env-key"), &ss.NewEnvKey).Width(160).Placeholder("KEY")
 				ui.TextInput(c.Key("env-val"), &ss.NewEnvVal).Grow(1).Placeholder("value")
@@ -960,20 +1052,39 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 					if k == "" {
 						return
 					}
-					ev := protocol.EnvVar{ID: nextLocalID("env"), Scope: protocol.EnvScopeProject, ScopeID: pid, Key: k, Value: ss.NewEnvVal, Secret: ss.NewEnvSecret}
-					ss.EnvVars[pid] = append(ss.EnvVars[pid], ev)
-					ss.NewEnvKey = ""
-					ss.NewEnvVal = ""
+					val := ss.NewEnvVal
+					sec := ss.NewEnvSecret
+					var saved protocol.EnvVar
 					runRPC(st, func(ctx context.Context) error {
 						return st.Backend.Call(ctx, protocol.MethodProjectEnvSet, protocol.ProjectEnvSetParams{
-							Scope: protocol.EnvScopeProject, ScopeID: pid, Key: ev.Key, Value: ev.Value, Secret: ev.Secret,
-						}, nil)
-					}, nil)
+							Scope: protocol.EnvScopeProject, ScopeID: pid, Key: k, Value: val, Secret: sec,
+						}, &saved)
+					}, func(err error) {
+						if err != nil {
+							st.PushToast(state.ToastError, "Save env var failed", err.Error())
+							return
+						}
+						if saved.Key == "" {
+							saved = protocol.EnvVar{ID: nextLocalID("env"), Scope: protocol.EnvScopeProject, ScopeID: pid, Key: k, Value: val, Secret: sec}
+						}
+						if idx := slices.IndexFunc(ss.EnvVars[pid], func(x protocol.EnvVar) bool { return x.Key == saved.Key }); idx >= 0 {
+							ss.EnvVars[pid][idx] = saved
+						} else {
+							ss.EnvVars[pid] = append(ss.EnvVars[pid], saved)
+						}
+						ss.NewEnvKey = ""
+						ss.NewEnvVal = ""
+						st.PushToast(state.ToastSuccess, "Environment variable saved", saved.Key)
+					})
 				})
 			})
+			if len(ss.EnvVars[pid]) == 0 {
+				ui.Text(c, "No project environment variables configured.").FontSize(12).TextColor(pal.TextFaint)
+			}
 			for _, ev := range ss.EnvVars[pid] {
 				item := ev
-				ui.Row(c.Key("env-row-"+item.ID)).FillWidth().Padding(6, 8).Radius(6).Background(pal.Panel).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				rowKey := nonEmpty(item.ID, item.Key)
+				ui.Row(c.Key("env-row-"+rowKey)).FillWidth().Padding(6, 8).Radius(6).Background(pal.Panel).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 					valDisp := item.Value
 					if item.Secret {
 						valDisp = "••••••••"
@@ -982,8 +1093,21 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 						ui.Text(c, item.Key).FontSize(12).Font("monospace").Bold().TextColor(pal.Text)
 						ui.Text(c, valDisp).FontSize(12).Font("monospace").TextColor(pal.TextMuted)
 					})
-					theme.IconButton(c.Key("env-del-"+item.ID), "xmark", "Delete env var", false).OnClick(func() {
-						ss.EnvVars[pid] = slices.DeleteFunc(ss.EnvVars[pid], func(x protocol.EnvVar) bool { return x.ID == item.ID })
+					theme.IconButton(c.Key("env-del-"+rowKey), "xmark", "Delete env var", false).OnClick(func() {
+						key := item.Key
+						runRPC(st, func(ctx context.Context) error {
+							return st.Backend.Call(ctx, protocol.MethodProjectEnvDelete, protocol.ProjectEnvDeleteParams{
+								Scope:   protocol.EnvScopeProject,
+								ScopeID: pid,
+								Key:     key,
+							}, nil)
+						}, func(err error) {
+							if err != nil {
+								st.PushToast(state.ToastError, "Delete env var failed", err.Error())
+								return
+							}
+							ss.EnvVars[pid] = slices.DeleteFunc(ss.EnvVars[pid], func(x protocol.EnvVar) bool { return x.Key == key })
+						})
 					})
 				})
 			}
@@ -992,7 +1116,12 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 
 	// Worktrees list
 	cardBox(c, "proj-worktrees-card").Children(func() {
-		ui.Text(c, "Managed Git Worktrees").FontSize(13).Bold().TextColor(pal.Text)
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+			ui.Text(c, "Managed Git Worktrees").FontSize(13).Bold().TextColor(pal.Text)
+			subtleActionButton(c, "wt-refresh", "arrow.clockwise", "Refresh", false, func() {
+				fetchSettingsWorktrees(st, ss, ss.SelectedProjectID, true)
+			})
+		})
 		if len(ss.Worktrees) == 0 {
 			ui.Text(c, "No active Capy worktrees on disk yet.").FontSize(12).TextColor(pal.TextMuted)
 		}
@@ -1002,7 +1131,9 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 				ui.Column(c).Gap(2).Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 						ui.Text(c, w.Branch).FontSize(12.5).Bold().TextColor(pal.Text)
-						if w.Dirty {
+						if w.ArchivedAt != nil {
+							theme.Badge(c, "Archived", pal.TextMuted, pal.Surface)
+						} else if w.Dirty {
 							theme.Badge(c, "Dirty", pal.Warning, pal.WarningSoft)
 						} else {
 							theme.Badge(c, "Clean", pal.Success, pal.SuccessSoft)
@@ -1011,16 +1142,66 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 					ui.Text(c, w.Path).FontSize(11).Font("monospace").TextColor(pal.TextMuted)
 				})
 				ui.Row(c).Gap(6).Children(func() {
-					subtleActionButton(c, "wt-arch-"+w.ID, "tray.full", "Archive", false, func() {
-						now := time.Now()
-						for i := range ss.Worktrees {
-							if ss.Worktrees[i].ID == w.ID {
-								ss.Worktrees[i].ArchivedAt = &now
+					wid := w.ID
+					if w.ArchivedAt != nil {
+						subtleActionButton(c, "wt-rest-"+wid, "arrow.clockwise", "Restore", false, func() {
+							var updated protocol.Worktree
+							runRPC(st, func(ctx context.Context) error {
+								return st.Backend.Call(ctx, protocol.MethodWorktreeRestore, protocol.IDParams{ID: wid}, &updated)
+							}, func(err error) {
+								if err != nil {
+									st.PushToast(state.ToastError, "Restore worktree failed", err.Error())
+									return
+								}
+								for i := range ss.Worktrees {
+									if ss.Worktrees[i].ID == wid {
+										if updated.ID != "" {
+											ss.Worktrees[i] = updated
+										} else {
+											ss.Worktrees[i].ArchivedAt = nil
+										}
+										break
+									}
+								}
+								st.PushToast(state.ToastSuccess, "Worktree restored", w.Branch)
+							})
+						})
+					} else {
+						subtleActionButton(c, "wt-arch-"+wid, "tray.full", "Archive", false, func() {
+							var updated protocol.Worktree
+							runRPC(st, func(ctx context.Context) error {
+								return st.Backend.Call(ctx, protocol.MethodWorktreeArchive, protocol.IDParams{ID: wid}, &updated)
+							}, func(err error) {
+								if err != nil {
+									st.PushToast(state.ToastError, "Archive worktree failed", err.Error())
+									return
+								}
+								now := time.Now()
+								for i := range ss.Worktrees {
+									if ss.Worktrees[i].ID == wid {
+										if updated.ID != "" {
+											ss.Worktrees[i] = updated
+										} else {
+											ss.Worktrees[i].ArchivedAt = &now
+										}
+										break
+									}
+								}
+								st.PushToast(state.ToastInfo, "Worktree archived", w.Branch)
+							})
+						})
+					}
+					subtleActionButton(c, "wt-del-"+wid, "trash", "Delete", true, func() {
+						runRPC(st, func(ctx context.Context) error {
+							return st.Backend.Call(ctx, protocol.MethodWorktreeDelete, protocol.WorktreeDeleteParams{ID: wid}, nil)
+						}, func(err error) {
+							if err != nil {
+								st.PushToast(state.ToastError, "Delete worktree failed", err.Error())
+								return
 							}
-						}
-					})
-					subtleActionButton(c, "wt-del-"+w.ID, "trash", "Delete", true, func() {
-						ss.Worktrees = slices.DeleteFunc(ss.Worktrees, func(x protocol.Worktree) bool { return x.ID == w.ID })
+							ss.Worktrees = slices.DeleteFunc(ss.Worktrees, func(x protocol.Worktree) bool { return x.ID == wid })
+							st.PushToast(state.ToastInfo, "Worktree deleted", w.Branch)
+						})
 					})
 				})
 			})
@@ -1055,9 +1236,7 @@ func (p *Pages) renderSettingsMCP(c *ui.Context, st *state.AppState, q string) {
 					return
 				}
 				transports := []protocol.MCPTransport{protocol.MCPTransportStdio, protocol.MCPTransportHTTP, protocol.MCPTransportSSE}
-				now := time.Now()
-				srv := protocol.MCPServer{
-					ID:        nextLocalID("mcp"),
+				req := protocol.MCPServer{
 					Name:      name,
 					Scope:     "global",
 					Transport: transports[ss.MCPDraftTransport],
@@ -1066,18 +1245,26 @@ func (p *Pages) renderSettingsMCP(c *ui.Context, st *state.AppState, q string) {
 					URL:       strings.TrimSpace(ss.MCPDraftURL),
 					Enabled:   true,
 					Status:    "disconnected",
-					CreatedAt: now,
-					UpdatedAt: now,
 				}
-				st.MCPServers = append(st.MCPServers, srv)
-				ss.MCPDraftName = ""
-				ss.MCPDraftCommand = ""
-				ss.MCPDraftArgs = ""
-				ss.MCPDraftURL = ""
+				var saved protocol.MCPServer
 				runRPC(st, func(ctx context.Context) error {
-					return st.Backend.Call(ctx, protocol.MethodMCPUpsert, srv, nil)
-				}, nil)
-				st.PushToast(state.ToastSuccess, "MCP server saved", srv.Name)
+					return st.Backend.Call(ctx, protocol.MethodMCPUpsert, req, &saved)
+				}, func(err error) {
+					if err != nil {
+						st.PushToast(state.ToastError, "Save MCP server failed", err.Error())
+						return
+					}
+					if saved.ID == "" {
+						st.PushToast(state.ToastError, "Save MCP server failed", "daemon returned empty MCP server ID")
+						return
+					}
+					upsertMCPServerCache(st, saved)
+					ss.MCPDraftName = ""
+					ss.MCPDraftCommand = ""
+					ss.MCPDraftArgs = ""
+					ss.MCPDraftURL = ""
+					st.PushToast(state.ToastSuccess, "MCP server saved", saved.Name)
+				})
 			})
 		})
 	})
@@ -1095,11 +1282,7 @@ func (p *Pages) renderSettingsMCP(c *ui.Context, st *state.AppState, q string) {
 				})
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 					subtleActionButton(c, "set-mcp-probe-"+sid, "bolt", "Test / Probe", false, func() {
-						srv.Status = "ready"
-						runRPC(st, func(ctx context.Context) error {
-							return st.Backend.Call(ctx, protocol.MethodMCPProbe, protocol.IDParams{ID: sid}, nil)
-						}, nil)
-						st.PushToast(state.ToastSuccess, "MCP Probe OK", srv.Name)
+						probeMCPServer(st, sid)
 					})
 					subtleActionButton(c, "set-mcp-del-"+sid, "trash", "Delete", true, func() {
 						st.MCPServers = slices.DeleteFunc(st.MCPServers, func(x protocol.MCPServer) bool { return x.ID == sid })
@@ -1109,6 +1292,9 @@ func (p *Pages) renderSettingsMCP(c *ui.Context, st *state.AppState, q string) {
 					})
 				})
 			})
+			if srv.LastError != "" {
+				ui.Text(c, srv.LastError).FontSize(11.5).TextColor(pal.Danger)
+			}
 			if len(srv.Tools) > 0 {
 				ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
 					for _, tool := range srv.Tools {
@@ -1142,11 +1328,38 @@ func (p *Pages) renderSettingsLocalMachine(c *ui.Context, st *state.AppState, q 
 
 // --- 10. Import Sessions (Claude Code & Codex) ---
 
+func scanImportCandidates(st *state.AppState, ss *settingsPageState, notify bool) {
+	if ss.ImportScanning {
+		return
+	}
+	ss.ImportScanning = true
+	var res protocol.ImportScanResult
+	runRPC(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodImportScan, protocol.ImportScanParams{}, &res)
+	}, func(err error) {
+		ss.ImportScanning = false
+		ss.ImportScanned = true
+		if err != nil {
+			if notify {
+				st.PushToast(state.ToastError, "Scan failed", err.Error())
+			}
+			return
+		}
+		ss.ImportCandidates = res.Candidates
+		if notify {
+			st.PushToast(state.ToastInfo, "Scan complete", fmt.Sprintf("Found %d local session(s)", len(ss.ImportCandidates)))
+		}
+	})
+}
+
 func (p *Pages) renderSettingsImport(c *ui.Context, st *state.AppState, q string) {
 	pal := theme.Current(c)
 	ss := &p.Settings
 	if ss.ImportSelected == nil {
 		ss.ImportSelected = make(map[string]bool)
+	}
+	if !ss.ImportScanned && !ss.ImportScanning {
+		scanImportCandidates(st, ss, false)
 	}
 
 	cardBox(c, "imp-header-card").Children(func() {
@@ -1157,22 +1370,7 @@ func (p *Pages) renderSettingsImport(c *ui.Context, st *state.AppState, q string
 			})
 			ui.Row(c).Gap(8).Children(func() {
 				subtleActionButton(c, "imp-scan", "magnifyingglass", "Scan Disk", false, func() {
-					ss.ImportScanning = true
-					runRPC(st, func(ctx context.Context) error {
-						var res protocol.ImportScanResult
-						if err := st.Backend.Call(ctx, protocol.MethodImportScan, protocol.ImportScanParams{}, &res); err != nil {
-							return err
-						}
-						st.Dispatch(func() {
-							if len(res.Candidates) > 0 {
-								ss.ImportCandidates = res.Candidates
-							}
-						})
-						return nil
-					}, func(err error) {
-						ss.ImportScanning = false
-						st.PushToast(state.ToastInfo, "Scan complete", fmt.Sprintf("Found %d local sessions", len(ss.ImportCandidates)))
-					})
+					scanImportCandidates(st, ss, true)
 				})
 
 				selIDs := make([]string, 0)
@@ -1187,37 +1385,53 @@ func (p *Pages) renderSettingsImport(c *ui.Context, st *state.AppState, q string
 						return
 					}
 					ss.ImportRunning = true
-					ss.ImportProgress = 1.0
-					importedThreads := make([]string, 0, len(selIDs))
-					for i := range ss.ImportCandidates {
-						if !ss.ImportSelected[ss.ImportCandidates[i].ID] {
-							continue
-						}
-						ss.ImportCandidates[i].AlreadyImport = true
-						now := time.Now()
-						th := protocol.Thread{
-							ID:         nextLocalID("th-imp"),
-							Kind:       protocol.ThreadKindThread,
-							Title:      ss.ImportCandidates[i].Title,
-							ProviderID: ss.ImportCandidates[i].Source,
-							Status:     protocol.ThreadStatusIdle,
-							CreatedAt:  now,
-							UpdatedAt:  now,
-						}
-						st.UpsertThread(th)
-						importedThreads = append(importedThreads, th.ID)
-					}
-					ss.ImportSummary = &protocol.ImportResult{
-						ImportedCount: len(importedThreads),
-						ThreadIDs:     importedThreads,
-					}
-					ss.ImportRunning = false
-					clear(ss.ImportSelected)
+					ss.ImportProgress = 0.25
 					idsCopy := slices.Clone(selIDs)
+					var res protocol.ImportResult
+					var refreshedThreads protocol.ThreadListResult
+					var threadsOK bool
 					runRPC(st, func(ctx context.Context) error {
-						return st.Backend.Call(ctx, protocol.MethodImportRun, protocol.ImportRunParams{CandidateIDs: idsCopy}, nil)
-					}, nil)
-					st.PushToast(state.ToastSuccess, "Import complete", fmt.Sprintf("Imported %d session(s)", len(importedThreads)))
+						if err := st.Backend.Call(ctx, protocol.MethodImportRun, protocol.ImportRunParams{CandidateIDs: idsCopy}, &res); err != nil {
+							return err
+						}
+						if res.ImportedCount > 0 {
+							if tl, err := st.Backend.ListThreads(ctx, protocol.ThreadListParams{IncludeArchived: true}); err == nil {
+								refreshedThreads = tl
+								threadsOK = true
+							}
+						}
+						return nil
+					}, func(err error) {
+						ss.ImportRunning = false
+						if err != nil {
+							ss.ImportProgress = 0
+							st.PushToast(state.ToastError, "Import failed", err.Error())
+							return
+						}
+						ss.ImportProgress = 1.0
+						resCopy := res
+						ss.ImportSummary = &resCopy
+						importedSet := make(map[string]bool, len(idsCopy))
+						for _, id := range idsCopy {
+							importedSet[id] = true
+						}
+						if len(res.Errors) == 0 {
+							for i := range ss.ImportCandidates {
+								if importedSet[ss.ImportCandidates[i].ID] {
+									ss.ImportCandidates[i].AlreadyImport = true
+								}
+							}
+						}
+						clear(ss.ImportSelected)
+						if threadsOK && len(refreshedThreads.Threads) > 0 {
+							st.Threads = refreshedThreads.Threads
+						}
+						if len(res.Errors) > 0 {
+							st.PushToast(state.ToastWarning, "Import finished with errors", fmt.Sprintf("Imported %d, skipped %d, %d error(s)", res.ImportedCount, res.SkippedCount, len(res.Errors)))
+						} else {
+							st.PushToast(state.ToastSuccess, "Import complete", fmt.Sprintf("Imported %d session(s)", res.ImportedCount))
+						}
+					})
 				})
 			})
 		})
@@ -1228,6 +1442,15 @@ func (p *Pages) renderSettingsImport(c *ui.Context, st *state.AppState, q string
 				ui.Textf(c, "Imported %d session(s) into local Capy threads (%d skipped).", ss.ImportSummary.ImportedCount, ss.ImportSummary.SkippedCount).
 					FontSize(12).TextColor(pal.Success)
 			})
+		}
+
+		if len(ss.ImportCandidates) == 0 {
+			if ss.ImportScanning {
+				ui.Text(c, "Scanning local Claude Code and Codex session transcripts...").FontSize(12).TextColor(pal.TextMuted)
+			} else {
+				ui.Text(c, "No local Claude Code or Codex sessions discovered yet. Click Scan Disk to rescan.").FontSize(12).TextColor(pal.TextFaint)
+			}
+			return
 		}
 
 		for _, cand := range ss.ImportCandidates {
@@ -1307,6 +1530,13 @@ func (p *Pages) renderSettingsSkills(c *ui.Context, st *state.AppState, q string
 				})
 				renderCheckToggle(c, "set-sk-en-"+sid, sk.Enabled, func() {
 					sk.Enabled = !sk.Enabled
+					en := sk.Enabled
+					runRPC(st, func(ctx context.Context) error {
+						return st.Backend.Call(ctx, protocol.MethodSkillToggle, protocol.SkillToggleParams{
+							ID:      sid,
+							Enabled: en,
+						}, nil)
+					}, nil)
 				})
 			})
 		}
@@ -1315,6 +1545,12 @@ func (p *Pages) renderSettingsSkills(c *ui.Context, st *state.AppState, q string
 
 func (p *Pages) renderSettingsThreads(c *ui.Context, st *state.AppState, q string) {
 	ss := &p.Settings
+	if !ss.ArchiveIdleLoaded {
+		ss.ArchiveIdleLoaded = true
+		if days, ok := st.Preferences.CompactAtOverrides["archive_idle_days"]; ok && days > 0 {
+			ss.ArchiveIdleDays = strconv.FormatInt(days, 10)
+		}
+	}
 	settingRowCard(c, "th-title-prompt", "Title generation instructions", "Custom prompt guidance used when auto-naming local threads.", "title generation prompt", q, func() {
 		ui.TextInput(c.Key("set-title-prompt"), &st.Preferences.TitlePrompt).Width(280).Placeholder("Concise 3-5 word imperative title")
 	})
@@ -1328,6 +1564,12 @@ func (p *Pages) renderSettingsThreads(c *ui.Context, st *state.AppState, q strin
 	})
 	ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
 		primaryActionButton(c, "set-th-save", "checkmark", "Save Thread Settings", func() {
+			if days, err := strconv.ParseInt(strings.TrimSpace(ss.ArchiveIdleDays), 10, 64); err == nil && days > 0 {
+				if st.Preferences.CompactAtOverrides == nil {
+					st.Preferences.CompactAtOverrides = make(map[string]int64)
+				}
+				st.Preferences.CompactAtOverrides["archive_idle_days"] = days
+			}
 			persistPrefs(st)
 			st.PushToast(state.ToastSuccess, "Saved", "Thread preferences updated")
 		})
@@ -1393,26 +1635,77 @@ func (p *Pages) renderSettingsIssueStates(c *ui.Context, st *state.AppState, q s
 				Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 						ui.Box(c).Size(10, 10).Radius(5).Background(col)
-						ui.Text(c, stDef.Name).FontSize(12.5).Bold().TextColor(pal.Text)
+						if ss.EditingStateID == stDef.ID {
+							ui.TextInput(c.Key("ist-edit-in-"+stDef.ID), &ss.EditingStateName).Width(160).Height(26)
+							primaryActionButton(c, "ist-edit-save-"+stDef.ID, "checkmark", "Save", func() {
+								newName := strings.TrimSpace(ss.EditingStateName)
+								if newName == "" {
+									ss.EditingStateID = ""
+									return
+								}
+								updated := stDef
+								updated.Name = newName
+								var saved protocol.IssueState
+								runRPC(st, func(ctx context.Context) error {
+									return st.Backend.Call(ctx, protocol.MethodIssueStateUpsert, updated, &saved)
+								}, func(err error) {
+									if err != nil {
+										st.PushToast(state.ToastError, "Update state failed", err.Error())
+										return
+									}
+									for j := range st.IssueStates {
+										if st.IssueStates[j].ID == stDef.ID {
+											if saved.ID != "" {
+												st.IssueStates[j] = saved
+											} else {
+												st.IssueStates[j].Name = newName
+											}
+											break
+										}
+									}
+									ss.EditingStateID = ""
+									st.PushToast(state.ToastSuccess, "Issue state updated", newName)
+								})
+							})
+						} else {
+							ui.Text(c, stDef.Name).FontSize(12.5).Bold().TextColor(pal.Text)
+						}
 						theme.Badge(c, string(stDef.Category), pal.TextMuted, pal.Surface)
 					})
 					ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+						if ss.EditingStateID != stDef.ID {
+							subtleActionButton(c, "ist-edit-"+stDef.ID, "square.and.pencil", "Edit", false, func() {
+								ss.EditingStateID = stDef.ID
+								ss.EditingStateName = stDef.Name
+							})
+						}
 						if idx > 0 {
 							subtleActionButton(c, "ist-up-"+stDef.ID, "", "↑", false, func() {
 								st.IssueStates[idx-1], st.IssueStates[idx] = st.IssueStates[idx], st.IssueStates[idx-1]
 								normalizeIssueStatePositions(st.IssueStates)
+								persistIssueStateOrder(st)
 							})
 						}
 						if idx < len(st.IssueStates)-1 {
 							subtleActionButton(c, "ist-dn-"+stDef.ID, "", "↓", false, func() {
 								st.IssueStates[idx+1], st.IssueStates[idx] = st.IssueStates[idx], st.IssueStates[idx+1]
 								normalizeIssueStatePositions(st.IssueStates)
+								persistIssueStateOrder(st)
 							})
 						}
 						if len(st.IssueStates) > 1 {
-							theme.IconButton(c.Key("ist-del-"+stDef.ID), "xmark", "Delete state", false).OnClick(func() {
-								st.IssueStates = slices.Delete(st.IssueStates, idx, idx+1)
-								normalizeIssueStatePositions(st.IssueStates)
+							delID := stDef.ID
+							theme.IconButton(c.Key("ist-del-"+delID), "xmark", "Delete state", false).OnClick(func() {
+								runRPC(st, func(ctx context.Context) error {
+									return st.Backend.Call(ctx, protocol.MethodIssueStateDelete, protocol.IDParams{ID: delID}, nil)
+								}, func(err error) {
+									if err != nil {
+										st.PushToast(state.ToastError, "Delete state failed", err.Error())
+										return
+									}
+									st.IssueStates = slices.DeleteFunc(st.IssueStates, func(s protocol.IssueState) bool { return s.ID == delID })
+									normalizeIssueStatePositions(st.IssueStates)
+								})
 							})
 						}
 					})
@@ -1435,17 +1728,42 @@ func (p *Pages) renderSettingsIssueStates(c *ui.Context, st *state.AppState, q s
 					protocol.IssueCategoryCompleted,
 					protocol.IssueCategoryCanceled,
 				}
-				st.IssueStates = append(st.IssueStates, protocol.IssueState{
-					ID:       nextLocalID("st"),
+				req := protocol.IssueState{
 					Name:     name,
 					Category: cats[ss.NewStateCat],
 					Color:    nonEmpty(ss.NewStateHex, "#6366F1"),
 					Position: len(st.IssueStates),
+				}
+				var saved protocol.IssueState
+				runRPC(st, func(ctx context.Context) error {
+					return st.Backend.Call(ctx, protocol.MethodIssueStateUpsert, req, &saved)
+				}, func(err error) {
+					if err != nil {
+						st.PushToast(state.ToastError, "Create state failed", err.Error())
+						return
+					}
+					if saved.ID == "" {
+						st.PushToast(state.ToastError, "Create state failed", "daemon returned empty state ID")
+						return
+					}
+					st.IssueStates = append(st.IssueStates, saved)
+					normalizeIssueStatePositions(st.IssueStates)
+					ss.NewStateName = ""
+					st.PushToast(state.ToastSuccess, "Issue state created", saved.Name)
 				})
-				ss.NewStateName = ""
 			})
 		})
 	})
+}
+
+func persistIssueStateOrder(st *state.AppState) {
+	ids := make([]string, 0, len(st.IssueStates))
+	for _, s := range st.IssueStates {
+		ids = append(ids, s.ID)
+	}
+	runRPC(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodIssueStateReorder, protocol.IssueStateReorderParams{StateIDs: ids}, nil)
+	}, nil)
 }
 
 func normalizeIssueStatePositions(states []protocol.IssueState) {
@@ -1456,13 +1774,46 @@ func normalizeIssueStatePositions(states []protocol.IssueState) {
 
 // --- 13. Usage & Cost Dashboard (MyGo v0.10.0 ui/chart) ---
 
+func fetchUsageSummary(st *state.AppState, ss *settingsPageState, refresh bool) {
+	if !refresh && (ss.UsageFetched || ss.UsageLoading) {
+		return
+	}
+	if ss.UsageLoading {
+		return
+	}
+	ss.UsageLoading = true
+	var summary protocol.UsageSummary
+	runRPC(st, func(ctx context.Context) error {
+		var err error
+		summary, err = st.Backend.GetUsageSummary(ctx, protocol.UsageSummaryParams{})
+		return err
+	}, func(err error) {
+		ss.UsageLoading = false
+		ss.UsageFetched = true
+		if err != nil {
+			return
+		}
+		copySum := summary
+		st.Usage = &copySum
+	})
+}
+
 func (p *Pages) renderSettingsUsage(c *ui.Context, st *state.AppState, q string) {
 	pal := theme.Current(c)
 	ss := &p.Settings
 
+	if st.Usage == nil && !ss.UsageFetched && !ss.UsageLoading {
+		fetchUsageSummary(st, ss, false)
+	}
+
 	usage := st.Usage
-	if usage == nil {
-		usage = defaultLocalUsageSummary()
+	if usage == nil || (usage.TotalRuns == 0 && usage.TotalTokens == 0 && len(usage.ByDay) == 0) {
+		theme.EmptyState(c, "chart.bar", "No usage recorded yet", "Run a local agent thread or automation to see token consumption, activity trends, and estimated model cost.", func() {
+			subtleActionButton(c, "usage-empty-refresh", "arrow.clockwise", "Refresh Usage", false, func() {
+				fetchUsageSummary(st, ss, true)
+			})
+		})
+		return
 	}
 
 	// Summary KPI cards
@@ -1473,111 +1824,109 @@ func (p *Pages) renderSettingsUsage(c *ui.Context, st *state.AppState, q string)
 	})
 
 	days := usage.ByDay
-	if len(days) == 0 {
-		days = defaultLocalUsageSummary().ByDay
-	}
-
-	labels := make([]string, len(days))
-	tokenVals := make([]float64, len(days))
-	runVals := make([]float64, len(days))
-	var maxTokens, maxRuns float64 = 1000, 5
-	for i, d := range days {
-		labels[i] = nonEmpty(d.Label, d.Key)
-		tokenVals[i] = float64(d.TotalTokens)
-		runVals[i] = float64(d.Runs)
-		if tokenVals[i] > maxTokens {
-			maxTokens = tokenVals[i]
-		}
-		if runVals[i] > maxRuns {
-			maxRuns = runVals[i]
-		}
-	}
-
-	// Chart 1: Daily Token Activity Bar Chart (ui/chart)
-	cardBox(c, "usage-tokens-chart-card").Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			ui.Text(c, "Daily Token Consumption").FontSize(13.5).Bold().TextColor(pal.Text)
-			if ss.SelectedDayIdx >= 0 && ss.SelectedDayIdx < len(days) {
-				sel := days[ss.SelectedDayIdx]
-				theme.Badge(c, fmt.Sprintf("%s: %s tokens ($%.2f)", nonEmpty(sel.Label, sel.Key), formatCompactNumber(sel.TotalTokens), sel.EstimatedCostUSD), pal.Accent, pal.AccentSoft)
+	if len(days) > 0 {
+		labels := make([]string, len(days))
+		tokenVals := make([]float64, len(days))
+		runVals := make([]float64, len(days))
+		var maxTokens, maxRuns float64 = 1000, 5
+		for i, d := range days {
+			labels[i] = nonEmpty(d.Label, d.Key)
+			tokenVals[i] = float64(d.TotalTokens)
+			runVals[i] = float64(d.Runs)
+			if tokenVals[i] > maxTokens {
+				maxTokens = tokenVals[i]
 			}
+			if runVals[i] > maxRuns {
+				maxRuns = runVals[i]
+			}
+		}
+
+		// Chart 1: Daily Token Activity Bar Chart (ui/chart)
+		cardBox(c, "usage-tokens-chart-card").Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				ui.Text(c, "Daily Token Consumption").FontSize(13.5).Bold().TextColor(pal.Text)
+				if ss.SelectedDayIdx >= 0 && ss.SelectedDayIdx < len(days) {
+					sel := days[ss.SelectedDayIdx]
+					theme.Badge(c, fmt.Sprintf("%s: %s tokens ($%.2f)", nonEmpty(sel.Label, sel.Key), formatCompactNumber(sel.TotalTokens), sel.EstimatedCostUSD), pal.Accent, pal.AccentSoft)
+				}
+			})
+
+			xBand := chart.NewBand(labels...).Padding(0.30, 0.15)
+			yLinear := chart.NewLinear(0, maxTokens).Nice(4)
+			yLinear.Format = func(v float64) string { return formatCompactNumber(int64(v)) }
+
+			xs := make([]float32, len(days))
+			for i := range days {
+				xs[i] = xBand.At(i)
+			}
+
+			chart.Plot(c.Key("usage-bar-plot"), chart.Axes{
+				Left:   yLinear.Ticks(4),
+				Bottom: xBand.Ticks(),
+				Label: func(_ chart.Side, tk chart.Tick) {
+					ui.Text(c, tk.Label).FontSize(10.5).TextColor(pal.TextMuted).NoWrap()
+				},
+			}, func(area ui.Element) {
+				area.Draw(func(painter *ui.Painter, r ui.Rect) {
+					for _, tk := range yLinear.Ticks(4) {
+						yy := chart.Y(r, tk.At)
+						painter.Line(r.X, yy, r.X+r.W, yy, 1, pal.Hairline)
+					}
+				})
+				chart.Select(c, area, &ss.SelectedDayIdx, xs, func(i int) string {
+					return fmt.Sprintf("%s: %s tokens", labels[i], formatCompactNumber(int64(tokenVals[i])))
+				})
+				for i, v := range tokenVals {
+					barCol := pal.Accent
+					if i == ss.SelectedDayIdx {
+						barCol = pal.AccentHover
+					}
+					chart.Rect(c, xBand.Band(i), yLinear.Span(0, v)).
+						Background(barCol).
+						Radius(4)
+				}
+				if idx := ss.SelectedDayIdx; idx >= 0 && idx < len(xs) {
+					chart.RuleX(c, xs[idx], 1).Background(pal.BorderStrong)
+				}
+			}).FillWidth().Height(190).Gap(8)
 		})
 
-		xBand := chart.NewBand(labels...).Padding(0.30, 0.15)
-		yLinear := chart.NewLinear(0, maxTokens).Nice(4)
-		yLinear.Format = func(v float64) string { return formatCompactNumber(int64(v)) }
+		// Chart 2: Daily Agent Runs Trend Area + Line Chart (ui/chart)
+		cardBox(c, "usage-runs-chart-card").Children(func() {
+			ui.Text(c, "Agent Run Activity Trend").FontSize(13.5).Bold().TextColor(pal.Text)
 
-		xs := make([]float32, len(days))
-		for i := range days {
-			xs[i] = xBand.At(i)
-		}
-
-		chart.Plot(c.Key("usage-bar-plot"), chart.Axes{
-			Left:   yLinear.Ticks(4),
-			Bottom: xBand.Ticks(),
-			Label: func(_ chart.Side, tk chart.Tick) {
-				ui.Text(c, tk.Label).FontSize(10.5).TextColor(pal.TextMuted).NoWrap()
-			},
-		}, func(area ui.Element) {
-			area.Draw(func(painter *ui.Painter, r ui.Rect) {
-				for _, tk := range yLinear.Ticks(4) {
-					yy := chart.Y(r, tk.At)
-					painter.Line(r.X, yy, r.X+r.W, yy, 1, pal.Hairline)
-				}
-			})
-			chart.Select(c, area, &ss.SelectedDayIdx, xs, func(i int) string {
-				return fmt.Sprintf("%s: %s tokens", labels[i], formatCompactNumber(int64(tokenVals[i])))
-			})
-			for i, v := range tokenVals {
-				barCol := pal.Accent
-				if i == ss.SelectedDayIdx {
-					barCol = pal.AccentHover
-				}
-				chart.Rect(c, xBand.Band(i), yLinear.Span(0, v)).
-					Background(barCol).
-					Radius(4)
+			xBand := chart.NewBand(labels...).Padding(0.25, 0.15)
+			yRuns := chart.NewLinear(0, maxRuns).Nice(4)
+			xs := make([]float32, len(days))
+			ys := make([]float32, len(days))
+			for i, v := range runVals {
+				xs[i] = xBand.At(i)
+				ys[i] = yRuns.At(v)
 			}
-			if idx := ss.SelectedDayIdx; idx >= 0 && idx < len(xs) {
-				chart.RuleX(c, xs[idx], 1).Background(pal.BorderStrong)
-			}
-		}).FillWidth().Height(190).Gap(8)
-	})
 
-	// Chart 2: Daily Agent Runs Trend Area + Line Chart (ui/chart)
-	cardBox(c, "usage-runs-chart-card").Children(func() {
-		ui.Text(c, "Agent Run Activity Trend").FontSize(13.5).Bold().TextColor(pal.Text)
-
-		xBand := chart.NewBand(labels...).Padding(0.25, 0.15)
-		yRuns := chart.NewLinear(0, maxRuns).Nice(4)
-		xs := make([]float32, len(days))
-		ys := make([]float32, len(days))
-		for i, v := range runVals {
-			xs[i] = xBand.At(i)
-			ys[i] = yRuns.At(v)
-		}
-
-		chart.Plot(c.Key("usage-line-plot"), chart.Axes{
-			Left:   yRuns.Ticks(4),
-			Bottom: xBand.Ticks(),
-			Label: func(_ chart.Side, tk chart.Tick) {
-				ui.Text(c, tk.Label).FontSize(10.5).TextColor(pal.TextMuted).NoWrap()
-			},
-		}, func(area ui.Element) {
-			area.Draw(func(painter *ui.Painter, r ui.Rect) {
-				for _, tk := range yRuns.Ticks(4) {
-					yy := chart.Y(r, tk.At)
-					painter.Line(r.X, yy, r.X+r.W, yy, 1, pal.Hairline)
+			chart.Plot(c.Key("usage-line-plot"), chart.Axes{
+				Left:   yRuns.Ticks(4),
+				Bottom: xBand.Ticks(),
+				Label: func(_ chart.Side, tk chart.Tick) {
+					ui.Text(c, tk.Label).FontSize(10.5).TextColor(pal.TextMuted).NoWrap()
+				},
+			}, func(area ui.Element) {
+				area.Draw(func(painter *ui.Painter, r ui.Rect) {
+					for _, tk := range yRuns.Ticks(4) {
+						yy := chart.Y(r, tk.At)
+						painter.Line(r.X, yy, r.X+r.W, yy, 1, pal.Hairline)
+					}
+					if len(xs) >= 2 {
+						painter.FillPath(chart.Area(r, xs, nil, ys, chart.CurveMonotone), pal.Success.Alpha(0.18))
+						painter.StrokePath(chart.Line(r, xs, ys, chart.CurveMonotone), 2, pal.Success)
+					}
+				})
+				for i := range xs {
+					chart.Point(c, xs[i], ys[i], 7, 7).Radius(4).Background(pal.Success)
 				}
-				if len(xs) >= 2 {
-					painter.FillPath(chart.Area(r, xs, nil, ys, chart.CurveMonotone), pal.Success.Alpha(0.18))
-					painter.StrokePath(chart.Line(r, xs, ys, chart.CurveMonotone), 2, pal.Success)
-				}
-			})
-			for i := range xs {
-				chart.Point(c, xs[i], ys[i], 7, 7).Radius(4).Background(pal.Success)
-			}
-		}).FillWidth().Height(165).Gap(8)
-	})
+			}).FillWidth().Height(165).Gap(8)
+		})
+	}
 
 	// Breakdown by Model
 	if len(usage.ByModel) > 0 {
@@ -1611,30 +1960,4 @@ func renderUsageKPI(c *ui.Context, key, title, value, sub string, accent ui.Colo
 			ui.Text(c, value).FontSize(22).Bold().TextColor(accent).FontFeatures("tnum")
 			ui.Text(c, sub).FontSize(11).TextColor(pal.TextFaint)
 		})
-}
-
-func defaultLocalUsageSummary() *protocol.UsageSummary {
-	now := time.Now()
-	return &protocol.UsageSummary{
-		From:             now.AddDate(0, 0, -6),
-		To:               now,
-		TotalRuns:        42,
-		TotalTokens:      1_840_000,
-		InputTokens:      1_420_000,
-		OutputTokens:     420_000,
-		EstimatedCostUSD: 6.48,
-		ByDay: []protocol.UsageBucket{
-			{Key: "Mon", Label: "Mon", Runs: 4, TotalTokens: 185_000, EstimatedCostUSD: 0.65},
-			{Key: "Tue", Label: "Tue", Runs: 7, TotalTokens: 310_000, EstimatedCostUSD: 1.08},
-			{Key: "Wed", Label: "Wed", Runs: 5, TotalTokens: 240_000, EstimatedCostUSD: 0.84},
-			{Key: "Thu", Label: "Thu", Runs: 9, TotalTokens: 410_000, EstimatedCostUSD: 1.44},
-			{Key: "Fri", Label: "Fri", Runs: 8, TotalTokens: 355_000, EstimatedCostUSD: 1.25},
-			{Key: "Sat", Label: "Sat", Runs: 3, TotalTokens: 120_000, EstimatedCostUSD: 0.42},
-			{Key: "Sun", Label: "Sun", Runs: 6, TotalTokens: 220_000, EstimatedCostUSD: 0.80},
-		},
-		ByModel: []protocol.UsageBucket{
-			{Key: "claude-sonnet-4-5", Label: "Claude Sonnet 4.5", Runs: 26, TotalTokens: 1_180_000, EstimatedCostUSD: 4.12},
-			{Key: "gpt-5-codex", Label: "GPT-5 Codex", Runs: 16, TotalTokens: 660_000, EstimatedCostUSD: 2.36},
-		},
-	}
 }

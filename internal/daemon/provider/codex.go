@@ -53,8 +53,8 @@ func (a *CodexAdapter) Capabilities() protocol.ProviderCapabilities {
 		SteerInFlight:   true,
 		StopTurnInPlace: true,
 		ResumeSession:   true,
-		ForkSession:     true,
-		RollbackTurn:    true,
+		ForkSession:     false,
+		RollbackTurn:    false,
 		Prewarm:         true,
 		PermissionModes: []string{
 			string(protocol.PermissionSupervised),

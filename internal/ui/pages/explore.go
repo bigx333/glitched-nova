@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
@@ -202,6 +201,36 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 							s := sc
 							if m.Item(s).Radio(active.Scope == s).Chosen() {
 								active.Scope = s
+								params := protocol.SkillSaveParams{
+									ID:          active.ID,
+									Name:        active.Name,
+									Description: active.Description,
+									Scope:       s,
+									ProjectID:   active.ProjectID,
+									Globs:       active.Globs,
+									AlwaysApply: active.AlwaysApply,
+									Content:     active.Content,
+								}
+								var saved protocol.Skill
+								runRPC(st, func(ctx context.Context) error {
+									return st.Backend.Call(ctx, protocol.MethodSkillSave, params, &saved)
+								}, func(err error) {
+									if err != nil {
+										st.PushToast(state.ToastError, "Update skill scope failed", err.Error())
+										return
+									}
+									for idx := range st.Skills {
+										if st.Skills[idx].ID == skID {
+											if saved.ID != "" {
+												st.Skills[idx] = saved
+											} else {
+												st.Skills[idx].Scope = s
+											}
+											break
+										}
+									}
+									st.PushToast(state.ToastSuccess, "Skill scope updated", s)
+								})
 							}
 						}
 					}, nonEmpty(active.Scope, "project"))
@@ -293,15 +322,14 @@ func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState
 								cmdLine = srv.Command + " " + strings.Join(srv.Args, " ")
 							}
 							ui.Text(c, cmdLine).FontSize(11.5).Font("monospace").TextColor(pal.TextMuted).SingleLine()
+							if srv.LastError != "" {
+								ui.Text(c, srv.LastError).FontSize(11).TextColor(pal.Danger).SingleLine()
+							}
 						})
 
 						ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
 							subtleActionButton(c, "exp-mcp-probe-"+sid, "bolt", "Probe", false, func() {
-								srv.Status = "ready"
-								runRPC(st, func(ctx context.Context) error {
-									return st.Backend.Call(ctx, protocol.MethodMCPProbe, protocol.IDParams{ID: sid}, nil)
-								}, nil)
-								st.PushToast(state.ToastSuccess, "MCP probed", srv.Name+" responded")
+								probeMCPServer(st, sid)
 							})
 						})
 					})
@@ -330,9 +358,7 @@ func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState
 						ui.Text(c, t.Description).FontSize(12).TextColor(pal.TextMuted)
 						ui.Text(c, t.Command+" "+strings.Join(t.Args, " ")).FontSize(11).Font("monospace").TextColor(pal.TextFaint).SingleLine()
 						primaryActionButton(c, fmt.Sprintf("exp-mcpt-add-%d", i), "plus", "Add & Probe", func() {
-							now := time.Now()
-							srv := protocol.MCPServer{
-								ID:        nextLocalID("mcp"),
+							req := protocol.MCPServer{
 								Name:      t.Name,
 								Scope:     "global",
 								Transport: t.Transport,
@@ -340,15 +366,44 @@ func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState
 								Args:      t.Args,
 								URL:       t.URL,
 								Enabled:   true,
-								Status:    "ready",
-								CreatedAt: now,
-								UpdatedAt: now,
 							}
-							st.MCPServers = append(st.MCPServers, srv)
+							var saved protocol.MCPServer
+							var probed protocol.MCPServer
+							var probeErr error
 							runRPC(st, func(ctx context.Context) error {
-								return st.Backend.Call(ctx, protocol.MethodMCPUpsert, srv, nil)
-							}, nil)
-							st.PushToast(state.ToastSuccess, "MCP server added", t.Name)
+								if err := st.Backend.Call(ctx, protocol.MethodMCPUpsert, req, &saved); err != nil {
+									return err
+								}
+								if saved.ID == "" {
+									return fmt.Errorf("daemon returned empty MCP server ID")
+								}
+								probeErr = st.Backend.Call(ctx, protocol.MethodMCPProbe, protocol.IDParams{ID: saved.ID}, &probed)
+								return nil
+							}, func(err error) {
+								if err != nil {
+									st.PushToast(state.ToastError, "Add MCP server failed", err.Error())
+									return
+								}
+								result := saved
+								if probeErr != nil {
+									result.Status = "error"
+									result.LastError = probeErr.Error()
+								} else if probed.ID != "" || probed.Status != "" || probed.LastError != "" || len(probed.Tools) > 0 {
+									if probed.ID == "" {
+										probed.ID = saved.ID
+									}
+									if probed.Name == "" {
+										probed.Name = saved.Name
+									}
+									result = probed
+								}
+								upsertMCPServerCache(st, result)
+								if result.Status == "error" || result.LastError != "" {
+									st.PushToast(state.ToastError, "MCP probe failed", nonEmpty(result.LastError, result.Name))
+								} else {
+									st.PushToast(state.ToastSuccess, "MCP server ready", fmt.Sprintf("%s (%d tools)", result.Name, len(result.Tools)))
+								}
+							})
 						})
 					})
 			}
@@ -426,6 +481,69 @@ func applyThemePreset(st *state.AppState, preset themePreset) {
 		return err
 	}, nil)
 	st.PushToast(state.ToastSuccess, "Theme applied", preset.Name)
+}
+
+func upsertMCPServerCache(st *state.AppState, srv protocol.MCPServer) {
+	for i := range st.MCPServers {
+		if st.MCPServers[i].ID == srv.ID {
+			st.MCPServers[i] = srv
+			return
+		}
+	}
+	st.MCPServers = append(st.MCPServers, srv)
+}
+
+func probeMCPServer(st *state.AppState, sid string) {
+	srvName := sid
+	for i := range st.MCPServers {
+		if st.MCPServers[i].ID == sid {
+			st.MCPServers[i].Status = "connecting"
+			st.MCPServers[i].LastError = ""
+			if st.MCPServers[i].Name != "" {
+				srvName = st.MCPServers[i].Name
+			}
+			break
+		}
+	}
+	var probed protocol.MCPServer
+	runRPC(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodMCPProbe, protocol.IDParams{ID: sid}, &probed)
+	}, func(err error) {
+		if err != nil {
+			for i := range st.MCPServers {
+				if st.MCPServers[i].ID == sid {
+					st.MCPServers[i].Status = "error"
+					st.MCPServers[i].LastError = err.Error()
+					break
+				}
+			}
+			st.PushToast(state.ToastError, "MCP probe failed", srvName+": "+err.Error())
+			return
+		}
+		for i := range st.MCPServers {
+			if st.MCPServers[i].ID == sid {
+				if probed.Status != "" {
+					st.MCPServers[i].Status = probed.Status
+				} else if probed.LastError != "" {
+					st.MCPServers[i].Status = "error"
+				} else {
+					st.MCPServers[i].Status = "disconnected"
+				}
+				st.MCPServers[i].LastError = probed.LastError
+				st.MCPServers[i].Tools = probed.Tools
+				if probed.Instructions != "" {
+					st.MCPServers[i].Instructions = probed.Instructions
+				}
+				srvName = nonEmpty(st.MCPServers[i].Name, srvName)
+				break
+			}
+		}
+		if probed.Status == "error" || probed.LastError != "" {
+			st.PushToast(state.ToastError, "MCP probe error", srvName+": "+nonEmpty(probed.LastError, "server error"))
+			return
+		}
+		st.PushToast(state.ToastSuccess, "MCP probed", fmt.Sprintf("%s: %s (%d tools)", srvName, nonEmpty(probed.Status, "disconnected"), len(probed.Tools)))
+	})
 }
 
 func mcpStatusColors(pal theme.Palette, status string) (ui.Color, ui.Color) {

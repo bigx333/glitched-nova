@@ -1,8 +1,14 @@
 package shell_test
 
 import (
+	"bytes"
+	"context"
+	"fmt"
 	"image"
+	"image/png"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -230,5 +236,465 @@ func TestBuildAppMenuIncludesRequiredMacOSRoles(t *testing.T) {
 	}
 	if !hasAppMenu || !hasEditMenu {
 		t.Fatalf("macOS menu must include RoleAppMenu and RoleEditMenu (got app=%v edit=%v)", hasAppMenu, hasEditMenu)
+	}
+}
+
+func TestParseShortcutAndDynamicRebinding(t *testing.T) {
+	cases := []struct {
+		spec     string
+		wantMods ui.Modifiers
+		wantKey  ui.Key
+		wantOK   bool
+	}{
+		{"Cmd+K", ui.Cmd, ui.KeyK, true},
+		{"Cmd+Shift+T", ui.Cmd | ui.Shift, ui.KeyT, true},
+		{"Cmd+,", ui.Cmd, ui.KeyComma, true},
+		{`Cmd+\`, ui.Cmd, ui.KeyBackslash, true},
+		{"Cmd+1", ui.Cmd, ui.Key1, true},
+		{"Cmd+[", ui.Cmd, ui.KeyBracketLeft, true},
+		{"Cmd+]", ui.Cmd, ui.KeyBracketRight, true},
+		{"Cmd+Enter", ui.Cmd, ui.KeyEnter, true},
+		{"Ctrl+Alt+F5", ui.Ctrl | ui.Alt, ui.KeyF5, true},
+		{"Option+Space", ui.Alt, ui.KeySpace, true},
+		{"Cmd++", ui.Cmd, ui.KeyEqual, true},
+		{"⇧⌘T", ui.Cmd | ui.Shift, ui.KeyT, true},
+		{"⌘,", ui.Cmd, ui.KeyComma, true},
+		{"", 0, ui.KeyUnknown, false},
+		{"Cmd+", 0, ui.KeyUnknown, false},
+		{"Bogus+K", 0, ui.KeyUnknown, false},
+		{"Cmd+NotAKey", 0, ui.KeyUnknown, false},
+	}
+
+	for _, tc := range cases {
+		mods, key, ok := shell.ParseShortcut(tc.spec)
+		if ok != tc.wantOK || mods != tc.wantMods || key != tc.wantKey {
+			t.Errorf("ParseShortcut(%q) = (%v, %v, %v), want (%v, %v, %v)",
+				tc.spec, mods, key, ok, tc.wantMods, tc.wantKey, tc.wantOK)
+		}
+	}
+
+	// Ensure every Settings shortcut action ID exists in defaults and parses cleanly.
+	settingsActions := []string{
+		"commandMenu.toggle", "sidebar.toggle", "settings.open",
+		"tab.new", "tab.close", "tab.reopen",
+		"history.back", "history.forward", "thread.new",
+		"pane.toggle", "shell.focus", "diffs.open", "files.search", "request.allow",
+	}
+	defaults := shell.DefaultShortcutBindings()
+	for _, act := range settingsActions {
+		spec, ok := defaults[act]
+		if !ok {
+			t.Fatalf("missing default shortcut for Settings action %q", act)
+		}
+		if _, _, parsed := shell.ParseShortcut(spec); !parsed {
+			t.Fatalf("default shortcut %q for %q failed to parse", spec, act)
+		}
+	}
+
+	// Verify live dynamic rebinding in RootView via ui.NewTester.
+	st := seedTestState()
+	st.Preferences.Shortcuts = []protocol.ShortcutBinding{
+		{Action: "sidebar.toggle", Keys: "Cmd+Shift+L"},
+		{Action: "commandMenu.toggle", Keys: "Cmd+Shift+O"},
+	}
+
+	view := func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}
+	tt := ui.NewTester(view, 1280, 800)
+
+	// Old default Cmd+B should no longer toggle the sidebar.
+	tt.Key(ui.Cmd, ui.KeyB)
+	if !st.Sidebar.Open {
+		t.Fatal("expected old default Cmd+B to be ignored after rebinding sidebar.toggle")
+	}
+
+	// New rebound Cmd+Shift+L should toggle sidebar closed and back open.
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyL)
+	if st.Sidebar.Open {
+		t.Fatal("expected rebound Cmd+Shift+L to close sidebar")
+	}
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyL)
+	if !st.Sidebar.Open {
+		t.Fatal("expected second Cmd+Shift+L to reopen sidebar")
+	}
+
+	// Old default Cmd+K should no longer open palette; rebound Cmd+Shift+O should.
+	tt.Key(ui.Cmd, ui.KeyK)
+	if st.CommandPalette.Open {
+		t.Fatal("expected old default Cmd+K to be ignored after rebinding commandMenu.toggle")
+	}
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyO)
+	if !st.CommandPalette.Open {
+		t.Fatal("expected rebound Cmd+Shift+O to open command palette")
+	}
+}
+
+func TestRenderTrayIconPNGActiveRunCountAndTrayMenu(t *testing.T) {
+	// 1. Validate pure-Go PNG generation across idle, active, and attention states.
+	idlePNG := shell.RenderTrayIconPNG(shell.TrayBadgeIdle)
+	activePNG := shell.RenderTrayIconPNG(shell.TrayBadgeActive)
+	attentionPNG := shell.RenderTrayIconPNG(shell.TrayBadgeAttention)
+
+	decodeAndCheck := func(name string, data []byte) image.Image {
+		t.Helper()
+		if len(data) == 0 {
+			t.Fatalf("%s tray icon PNG is empty", name)
+		}
+		img, err := png.Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("failed to decode %s tray icon PNG: %v", name, err)
+		}
+		if b := img.Bounds(); b.Dx() != 36 || b.Dy() != 36 {
+			t.Fatalf("%s tray icon dimensions = %dx%d, want 36x36", name, b.Dx(), b.Dy())
+		}
+		return img
+	}
+
+	idleImg := decodeAndCheck("idle", idlePNG)
+	activeImg := decodeAndCheck("active", activePNG)
+	attentionImg := decodeAndCheck("attention", attentionPNG)
+
+	// Idle must be monochrome template (all non-transparent pixels black R=G=B=0).
+	opaqueIdle := 0
+	for y := 0; y < 36; y++ {
+		for x := 0; x < 36; x++ {
+			r, g, b, a := idleImg.At(x, y).RGBA()
+			if a > 0 {
+				opaqueIdle++
+				if r != 0 || g != 0 || b != 0 {
+					t.Fatalf("idle template icon expected monochrome black ink, got (%d,%d,%d,%d) at (%d,%d)", r, g, b, a, x, y)
+				}
+			}
+		}
+	}
+	if opaqueIdle < 40 {
+		t.Fatalf("idle tray icon looks blank (opaque pixels=%d)", opaqueIdle)
+	}
+
+	// Active must contain emerald green badge pixels; attention must contain warm amber pixels.
+	hasGreen := false
+	for y := 18; y < 36; y++ {
+		for x := 18; x < 36; x++ {
+			r, g, b, a := activeImg.At(x, y).RGBA()
+			if a > 0x8000 && g > r && g > b {
+				hasGreen = true
+			}
+		}
+	}
+	if !hasGreen {
+		t.Fatal("expected green active badge pixels in bottom-right of TrayBadgeActive icon")
+	}
+
+	hasAmber := false
+	for y := 18; y < 36; y++ {
+		for x := 18; x < 36; x++ {
+			r, g, b, a := attentionImg.At(x, y).RGBA()
+			if a > 0x8000 && r > g && g > b {
+				hasAmber = true
+			}
+		}
+	}
+	if !hasAmber {
+		t.Fatal("expected amber attention badge pixels in bottom-right of TrayBadgeAttention icon")
+	}
+
+	// 2. Verify ActiveRunCount, TrayBadgeForState, and TrayStatusSummary.
+	st := seedTestState()
+	if got := shell.ActiveRunCount(st); got != 1 {
+		t.Fatalf("ActiveRunCount = %d, want 1", got)
+	}
+	if got := shell.TrayBadgeForState(st); got != shell.TrayBadgeAttention {
+		t.Fatalf("TrayBadgeForState = %q, want %q", got, shell.TrayBadgeAttention)
+	}
+	if got := shell.TrayStatusSummary(st); got != "1 active · 1 needs you" {
+		t.Fatalf("TrayStatusSummary = %q, want %q", got, "1 active · 1 needs you")
+	}
+
+	// Add 10 threads to verify tray dropdown caps at 8 threads and prioritizes attention -> active -> recent.
+	now := time.Now()
+	for i := 5; i <= 14; i++ {
+		st.Threads = append(st.Threads, protocol.Thread{
+			ID:        fmt.Sprintf("th-%d", i),
+			Title:     fmt.Sprintf("Recent thread %d", i),
+			Status:    protocol.ThreadStatusIdle,
+			UpdatedAt: now.Add(time.Duration(i) * time.Minute),
+		})
+	}
+
+	var shown, newThreadCalled, quitCalled bool
+	var selectedThread string
+	menu := shell.BuildTrayMenu(
+		st,
+		func() { shown = true },
+		func() { newThreadCalled = true },
+		func(id string) { selectedThread = id },
+		func() { quitCalled = true },
+	)
+
+	var threadItems []*mygo.MenuItem
+	for _, it := range menu.Items() {
+		if len(it.ID) > len("tray.thread.") && it.ID[:len("tray.thread.")] == "tray.thread." {
+			threadItems = append(threadItems, it)
+		}
+	}
+	if len(threadItems) != 8 {
+		t.Fatalf("expected tray menu capped at 8 threads, got %d", len(threadItems))
+	}
+	if threadItems[0].ID != "tray.thread.th-2" {
+		t.Fatalf("expected needs-you thread th-2 first in tray menu, got %s", threadItems[0].ID)
+	}
+	if threadItems[1].ID != "tray.thread.th-1" {
+		t.Fatalf("expected active thread th-1 second in tray menu, got %s", threadItems[1].ID)
+	}
+
+	// Exercise menu item callbacks directly.
+	threadItems[0].Click(threadItems[0], nil)
+	if !shown || selectedThread != "th-2" {
+		t.Fatalf("expected thread click to focus window and select th-2 (shown=%v selected=%q)", shown, selectedThread)
+	}
+	if it := menu.ItemByID("tray.new_thread"); it != nil && it.Click != nil {
+		it.Click(it, nil)
+	}
+	if !newThreadCalled {
+		t.Fatal("expected tray New Thread callback to run")
+	}
+	if it := menu.ItemByID("tray.quit"); it != nil && it.Click != nil {
+		it.Click(it, nil)
+	}
+	if !quitCalled {
+		t.Fatal("expected tray Quit Capy callback to run")
+	}
+
+	// Nil tray UpdateTray is a safe no-op.
+	if err := shell.UpdateTray(nil, st, nil, nil, nil, nil); err != nil {
+		t.Fatalf("UpdateTray(nil, ...) returned error: %v", err)
+	}
+
+	// Idle state check.
+	idleState := state.NewAppState(nil)
+	if got := shell.ActiveRunCount(idleState); got != 0 {
+		t.Fatalf("idle ActiveRunCount = %d, want 0", got)
+	}
+	if got := shell.TrayBadgeForState(idleState); got != shell.TrayBadgeIdle {
+		t.Fatalf("idle TrayBadgeForState = %q, want %q", got, shell.TrayBadgeIdle)
+	}
+	if got := shell.TrayStatusSummary(idleState); got != "Idle" {
+		t.Fatalf("idle TrayStatusSummary = %q, want Idle", got)
+	}
+}
+
+type recordingBackend struct {
+	state.BaseBackend
+	mu      sync.Mutex
+	calls   []recordedCall
+	stopped []protocol.ThreadStopParams
+}
+
+type recordedCall struct {
+	Method string
+	Params any
+}
+
+func (b *recordingBackend) Call(_ context.Context, method string, params any, _ any) error {
+	b.mu.Lock()
+	b.calls = append(b.calls, recordedCall{Method: method, Params: params})
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *recordingBackend) StopThread(_ context.Context, p protocol.ThreadStopParams) error {
+	b.mu.Lock()
+	b.stopped = append(b.stopped, p)
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *recordingBackend) snapshotCalls() []recordedCall {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]recordedCall, len(b.calls))
+	copy(out, b.calls)
+	return out
+}
+
+func (b *recordingBackend) snapshotStopped() []protocol.ThreadStopParams {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]protocol.ThreadStopParams, len(b.stopped))
+	copy(out, b.stopped)
+	return out
+}
+
+func TestConfirmQuitIfActiveRuns(t *testing.T) {
+	defer shell.SetKeepRunningAfterQuit(false)
+	shell.SetKeepRunningAfterQuit(false)
+
+	// 1. No active runs -> confirms immediately without dialog.
+	idleState := state.NewAppState(nil)
+	dialogCalls := 0
+	restore := shell.SetMessageDialogForTest(func(opts mygo.MessageOptions) (mygo.MessageResult, error) {
+		dialogCalls++
+		return mygo.MessageResult{Button: 2}, nil
+	})
+	defer restore()
+
+	confirmed := false
+	shell.ConfirmQuitIfActiveRuns(nil, idleState, func() { confirmed = true })
+	if !confirmed || dialogCalls != 0 {
+		t.Fatalf("idle quit: confirmed=%v dialogCalls=%d, want true / 0", confirmed, dialogCalls)
+	}
+
+	// 2. Active run + user chooses "Quit & Stop" -> stops active thread and confirms.
+	rec := &recordingBackend{}
+	st := seedTestState()
+	st.Backend = rec
+
+	done := make(chan struct{}, 1)
+	restoreQuitStop := shell.SetMessageDialogForTest(func(opts mygo.MessageOptions) (mygo.MessageResult, error) {
+		if len(opts.Buttons) != 3 || opts.Buttons[0] != "Quit & Stop" || opts.Buttons[1] != "Keep Running in Background" || opts.Buttons[2] != "Cancel" {
+			t.Errorf("unexpected quit confirmation buttons: %v", opts.Buttons)
+		}
+		return mygo.MessageResult{Button: 0}, nil
+	})
+	shell.ConfirmQuitIfActiveRuns(nil, st, func() {
+		done <- struct{}{}
+	})
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Quit & Stop confirmation")
+	}
+	restoreQuitStop()
+
+	stopped := rec.snapshotStopped()
+	if len(stopped) != 1 || stopped[0].ThreadID != "th-1" || !stopped[0].Teardown {
+		t.Fatalf("expected StopThread(th-1, teardown=true), got %+v", stopped)
+	}
+
+	// 3. Active run + user chooses "Cancel" -> neither stops nor confirms.
+	canceledDone := make(chan struct{}, 1)
+	dialogShown := make(chan struct{}, 1)
+	restoreCancel := shell.SetMessageDialogForTest(func(opts mygo.MessageOptions) (mygo.MessageResult, error) {
+		dialogShown <- struct{}{}
+		return mygo.MessageResult{Button: 2}, nil
+	})
+	shell.ConfirmQuitIfActiveRuns(nil, st, func() {
+		canceledDone <- struct{}{}
+	})
+	<-dialogShown
+	select {
+	case <-canceledDone:
+		t.Fatal("expected Cancel not to invoke onConfirm")
+	case <-time.After(50 * time.Millisecond):
+	}
+	restoreCancel()
+
+	// 4. Active run + user chooses "Keep Running in Background" with checkbox checked -> persists flag & confirms without stopping.
+	rec2 := &recordingBackend{}
+	st.Backend = rec2
+	keepDone := make(chan struct{}, 1)
+	restoreKeep := shell.SetMessageDialogForTest(func(opts mygo.MessageOptions) (mygo.MessageResult, error) {
+		return mygo.MessageResult{Button: 1, CheckboxChecked: true}, nil
+	})
+	shell.ConfirmQuitIfActiveRuns(nil, st, func() {
+		keepDone <- struct{}{}
+	})
+	select {
+	case <-keepDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Keep Running confirmation")
+	}
+	restoreKeep()
+
+	if len(rec2.snapshotStopped()) != 0 {
+		t.Fatalf("expected Keep Running not to stop threads, got %+v", rec2.snapshotStopped())
+	}
+	if !shell.KeepRunningAfterQuit() {
+		t.Fatal("expected CheckboxChecked to enable KeepRunningAfterQuit")
+	}
+
+	// 5. Subsequent quit with KeepRunningAfterQuit=true skips dialog immediately.
+	immediate := false
+	shell.ConfirmQuitIfActiveRuns(nil, st, func() { immediate = true })
+	if !immediate {
+		t.Fatal("expected KeepRunningAfterQuit=true to confirm immediately without dialog")
+	}
+}
+
+func dragBetween(tt *ui.Tester, from, to ui.Rect) {
+	fx, fy := from.X+from.W/2, from.Y+from.H/2
+	tx, ty := to.X+to.W/2, to.Y+to.H/2
+	tt.Press(fx, fy)
+	for step := 1; step <= 4; step++ {
+		f := float32(step) / 4
+		tt.Move(fx+(tx-fx)*f, fy+(ty-fy)*f)
+	}
+	tt.Release(tx, ty)
+}
+
+func TestSidebarFolderDragAndDropPersistence(t *testing.T) {
+	rec := &recordingBackend{}
+	st := seedTestState()
+	st.Backend = rec
+	st.Folders = append(st.Folders, protocol.Folder{ID: "fld-2", Name: "Backend"})
+	st.Sidebar.ThreadGrouping = state.GroupFolders
+
+	view := func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}
+	tt := ui.NewTester(view, 1440, 900)
+
+	// Verify both populated folder, empty folder, and UNFILED drop target render.
+	if !tt.HasText("CORE UI") || !tt.HasText("BACKEND") || !tt.HasText("UNFILED") {
+		t.Fatalf("expected folder sections CORE UI, BACKEND, UNFILED; texts=%q", tt.Texts())
+	}
+
+	// 1. Drag unfiled thread th-2 ("Approve database migration") onto empty folder BACKEND ("fld-2").
+	th2Rect, ok := tt.Find("Approve database migration")
+	if !ok {
+		t.Fatalf("could not find thread row 'Approve database migration'; texts=%q", tt.Texts())
+	}
+	backendRect, ok := tt.Find("BACKEND")
+	if !ok {
+		t.Fatalf("could not find folder header 'BACKEND'; texts=%q", tt.Texts())
+	}
+	dragBetween(tt, th2Rect, backendRect)
+
+	th2, found := st.FindThread("th-2")
+	if !found || th2.FolderID != "fld-2" {
+		t.Fatalf("expected th-2 FolderID='fld-2' after drop, got %q", th2.FolderID)
+	}
+	calls := rec.snapshotCalls()
+	if len(calls) != 1 || calls[0].Method != protocol.MethodFolderAssign {
+		t.Fatalf("expected 1 %s RPC call, got %+v", protocol.MethodFolderAssign, calls)
+	}
+	assignParams, ok := calls[0].Params.(protocol.FolderThreadParams)
+	if !ok || assignParams.FolderID != "fld-2" || assignParams.ThreadID != "th-2" {
+		t.Fatalf("unexpected assign params: %+v", calls[0].Params)
+	}
+
+	// 2. Drag filed thread th-1 ("Native shell foundation", in fld-1) onto UNFILED to unassign it.
+	th1Rect, ok := tt.Find("Native shell foundation")
+	if !ok {
+		t.Fatalf("could not find thread row 'Native shell foundation'; texts=%q", tt.Texts())
+	}
+	unfiledRect, ok := tt.Find("UNFILED")
+	if !ok {
+		t.Fatalf("could not find UNFILED drop target; texts=%q", tt.Texts())
+	}
+	dragBetween(tt, th1Rect, unfiledRect)
+
+	th1, found := st.FindThread("th-1")
+	if !found || th1.FolderID != "" {
+		t.Fatalf("expected th-1 FolderID='' after drop on UNFILED, got %q", th1.FolderID)
+	}
+	calls = rec.snapshotCalls()
+	if len(calls) != 2 || calls[1].Method != protocol.MethodFolderUnassign {
+		t.Fatalf("expected 2nd RPC call %s, got %+v", protocol.MethodFolderUnassign, calls)
+	}
+	unassignParams, ok := calls[1].Params.(protocol.FolderThreadParams)
+	if !ok || unassignParams.FolderID != "fld-1" || unassignParams.ThreadID != "th-1" {
+		t.Fatalf("unexpected unassign params: %+v", calls[1].Params)
 	}
 }

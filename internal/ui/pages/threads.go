@@ -447,10 +447,38 @@ func renderThreadsBulkBar(c *ui.Context, st *state.AppState, ts *threadsPageStat
 				fldBtn.PopoverMenuButton(func(m *ui.Menu) {
 					if m.Item("Unfiled").Chosen() {
 						for _, id := range ids {
+							var prevFolder string
 							if th, ok := st.FindThread(id); ok {
+								prevFolder = th.FolderID
 								th.FolderID = ""
 							}
+							tid := id
+							runRPC(st, func(ctx context.Context) error {
+								if prevFolder != "" {
+									if err := st.Backend.Call(ctx, protocol.MethodFolderUnassign, protocol.FolderThreadParams{
+										FolderID: prevFolder,
+										ThreadID: tid,
+									}, nil); err != nil {
+										empty := ""
+										_, uerr := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
+											ID:       tid,
+											FolderID: &empty,
+										})
+										if uerr != nil {
+											return err
+										}
+									}
+									return nil
+								}
+								empty := ""
+								_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
+									ID:       tid,
+									FolderID: &empty,
+								})
+								return err
+							}, nil)
 						}
+						st.PushToast(state.ToastSuccess, "Removed from folder", fmt.Sprintf("Moved %d threads to Unfiled", len(ids)))
 					}
 					for _, fld := range st.Folders {
 						f := fld

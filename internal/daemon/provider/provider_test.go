@@ -411,6 +411,25 @@ func runHelperClaude(args []string) {
 			}
 
 		default:
+			if strings.HasPrefix(prompt, "inspect_attachments") {
+				msg, _ := in["message"].(map[string]any)
+				rawContent, _ := json.Marshal(msg["content"])
+				writeLine(map[string]any{
+					"type": "assistant",
+					"message": map[string]any{
+						"id": "msg_att",
+						"content": []map[string]any{
+							{"type": "text", "text": string(rawContent)},
+						},
+					},
+				})
+				writeLine(map[string]any{
+					"type":       "result",
+					"subtype":    "success",
+					"session_id": sid,
+				})
+				continue
+			}
 			writeLine(map[string]any{
 				"type": "assistant",
 				"message": map[string]any{
@@ -1173,11 +1192,27 @@ func TestCodexAdapterJSONRPCApprovalsSteerStopAndResume(t *testing.T) {
 	if err := sess.Steer(context.Background(), "st_codex_1", "add tests"); err != nil {
 		t.Fatalf("Steer: %v", err)
 	}
-	stEv := waitEvent(t, sess.Events(), EventSteered, 3*time.Second)
-	if stEv.Steered.SteerID != "st_codex_1" {
-		t.Fatalf("unexpected Steered: %+v", stEv.Steered)
+	var gotSteered, gotTurn2Done bool
+	steerDeadline := time.After(3 * time.Second)
+	for !gotSteered || !gotTurn2Done {
+		select {
+		case e, ok := <-sess.Events():
+			if !ok {
+				t.Fatalf("codex events closed during steer turn")
+			}
+			switch e.Kind {
+			case EventSteered:
+				if e.Steered.SteerID != "st_codex_1" {
+					t.Fatalf("unexpected Steered: %+v", e.Steered)
+				}
+				gotSteered = true
+			case EventTurnCompleted:
+				gotTurn2Done = true
+			}
+		case <-steerDeadline:
+			t.Fatalf("timed out waiting for steer=%v turnCompleted=%v", gotSteered, gotTurn2Done)
+		}
 	}
-	_ = waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
 	if len(ctrl.PendingSteers()) != 0 {
 		t.Fatalf("expected empty steer ledger after codex steer ack")
 	}
@@ -1419,6 +1454,98 @@ func TestImporterClaudeAndCodex(t *testing.T) {
 	}
 	if len(codexParsed.TurnItems) != 1 || !strings.Contains(codexParsed.TurnItems[0].OutputPreview, "ok capy/internal/daemon/provider") {
 		t.Fatalf("unexpected codex turn items: %+v", codexParsed.TurnItems)
+	}
+}
+
+func TestClaudeAdapterMultimodalImageAndFileAttachments(t *testing.T) {
+	tmp := t.TempDir()
+	// Minimal valid 1x1 PNG header + payload.
+	pngBytes := []byte{
+		0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R',
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+	}
+	imgPath := filepath.Join(tmp, "shot.png")
+	if err := os.WriteFile(imgPath, pngBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	txtPath := filepath.Join(tmp, "notes.txt")
+	if err := os.WriteFile(txtPath, []byte("hello notes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	largeImgPath := filepath.Join(tmp, "huge.png")
+	largeBuf := make([]byte, claudeMaxInlineImageBytes+16)
+	copy(largeBuf, pngBytes)
+	if err := os.WriteFile(largeImgPath, largeBuf, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	adapter := helperClaudeAdapter(t)
+	ctrl := NewTurnControl(context.Background())
+	sess, err := adapter.StartSession(context.Background(), SessionRequest{
+		ThreadID: "thr_att",
+		RunID:    "run_att",
+	}, ctrl)
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer sess.Close()
+	_ = waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
+
+	if err := sess.SendTurn(context.Background(), TurnInput{
+		Text: "inspect_attachments",
+		Attachments: []TurnAttachment{
+			{ID: "a1", Filename: "shot.png", MimeType: "image/png", Path: imgPath},
+			{ID: "a2", Filename: "notes.txt", MimeType: "text/plain", Path: txtPath},
+			{ID: "a3", Filename: "huge.png", MimeType: "image/png", Path: largeImgPath},
+		},
+	}); err != nil {
+		t.Fatalf("SendTurn: %v", err)
+	}
+
+	ev := waitEvent(t, sess.Events(), EventTextDelta, 3*time.Second)
+	_ = waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+
+	var blocks []struct {
+		Type   string `json:"type"`
+		Text   string `json:"text"`
+		Source struct {
+			Type      string `json:"type"`
+			MediaType string `json:"media_type"`
+			Data      string `json:"data"`
+		} `json:"source"`
+	}
+	if err := json.Unmarshal([]byte(ev.TextDelta.Delta), &blocks); err != nil {
+		t.Fatalf("unmarshal echoed content blocks: %v (raw=%q)", err, ev.TextDelta.Delta)
+	}
+	if len(blocks) != 4 {
+		t.Fatalf("expected 4 content blocks (text + image + txt ref + large img ref), got %d: %+v", len(blocks), blocks)
+	}
+	if blocks[0].Type != "text" || blocks[0].Text != "inspect_attachments" {
+		t.Fatalf("unexpected block[0]: %+v", blocks[0])
+	}
+	if blocks[1].Type != "image" || blocks[1].Source.Type != "base64" || blocks[1].Source.MediaType != "image/png" || blocks[1].Source.Data == "" {
+		t.Fatalf("expected inline base64 image/png block, got %+v", blocks[1])
+	}
+	if blocks[2].Type != "text" || !strings.Contains(blocks[2].Text, txtPath) {
+		t.Fatalf("expected non-image attachment text reference with real path, got %+v", blocks[2])
+	}
+	if blocks[3].Type != "text" || !strings.Contains(blocks[3].Text, largeImgPath) {
+		t.Fatalf("expected >=4MiB image to fall back to file path reference, got %+v", blocks[3])
+	}
+}
+
+func TestCodexAdapterCapabilitiesHonest(t *testing.T) {
+	caps := NewCodexAdapter(CodexConfig{}).Capabilities()
+	if caps.ForkSession {
+		t.Fatal("expected Codex Capabilities().ForkSession to be false until wired")
+	}
+	if caps.RollbackTurn {
+		t.Fatal("expected Codex Capabilities().RollbackTurn to be false until wired")
+	}
+	if !caps.ResumeSession {
+		t.Fatal("expected Codex Capabilities().ResumeSession to be true")
 	}
 }
 

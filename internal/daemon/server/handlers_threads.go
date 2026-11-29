@@ -481,6 +481,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		th, _ := s.store.GetThread(ctx, p.ID)
 		_ = s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: p.ID, Teardown: true})
+		s.engine.CleanupThreadMCPConfig(p.ID)
 		if err := s.store.DeleteThread(ctx, p.ID); err != nil {
 			return nil, err
 		}
