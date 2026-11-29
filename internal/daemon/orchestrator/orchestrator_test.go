@@ -906,8 +906,11 @@ func TestEngine_MCPConfigInjectionAndCleanup(t *testing.T) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatalf("unmarshal MCP config: %v", err)
 	}
-	if len(cfg.MCPServers) != 2 {
-		t.Fatalf("expected exactly 2 enabled matching MCP servers, got %+v", cfg.MCPServers)
+	if len(cfg.MCPServers) != 3 {
+		t.Fatalf("expected built-in capy + 2 enabled matching MCP servers (3 total), got %+v", cfg.MCPServers)
+	}
+	if _, ok := cfg.MCPServers["capy"]; !ok {
+		t.Fatalf("expected built-in capy MCP server in Claude config, got %+v", cfg.MCPServers)
 	}
 	if cfg.MCPServers["fs-mcp"]["command"] != "/usr/local/bin/mcp-fs" {
 		t.Fatalf("unexpected stdio MCP config: %+v", cfg.MCPServers["fs-mcp"])
@@ -915,12 +918,24 @@ func TestEngine_MCPConfigInjectionAndCleanup(t *testing.T) {
 	if cfg.MCPServers["linear-http"]["type"] != "http" || cfg.MCPServers["linear-http"]["url"] != "http://127.0.0.1:8080/mcp" {
 		t.Fatalf("unexpected http MCP config: %+v", cfg.MCPServers["linear-http"])
 	}
+	codexJoined := strings.Join(sess1.Request().CodexMCPArgs, " ")
+	for _, wantSub := range []string{
+		"mcp_servers.capy.command=",
+		"mcp_servers.capy.args=",
+		"mcp_servers.fs-mcp.command=",
+		"mcp_servers.linear-http.url=",
+	} {
+		if !strings.Contains(codexJoined, wantSub) {
+			t.Fatalf("expected CodexMCPArgs to contain %q, got %v", wantSub, sess1.Request().CodexMCPArgs)
+		}
+	}
 
-	// Disable all matching servers -> stale config file must be cleaned up and MCPConfigPath empty.
+	// Disable all user servers -> built-in capy MCP server remains active for BOTH Claude & Codex,
+	// while disabled user servers are removed and trigger a session restart.
 	_, _ = st.ToggleMCPServer(ctx, srvGlobal.ID, false)
 	_, _ = st.ToggleMCPServer(ctx, srvProjA.ID, false)
 
-	if _, err := eng.SendMessage(ctx, "mcp-2", protocol.MessageSendParams{ThreadID: th.ID, Text: "no mcp now"}); err != nil {
+	if _, err := eng.SendMessage(ctx, "mcp-2", protocol.MessageSendParams{ThreadID: th.ID, Text: "only builtin capy mcp now"}); err != nil {
 		t.Fatalf("SendMessage 2: %v", err)
 	}
 	waitUntil(t, 3*time.Second, func() bool {
@@ -928,12 +943,146 @@ func TestEngine_MCPConfigInjectionAndCleanup(t *testing.T) {
 		return len(runs) >= 2 && runs[1].Status == protocol.RunStatusCompleted
 	}, "turn 2 did not settle")
 
-	if _, err := os.Stat(wantPath); !os.IsNotExist(err) {
-		t.Fatalf("expected stale MCP config file %q to be deleted, stat err=%v", wantPath, err)
-	}
 	sessions := mock.Sessions()
-	if len(sessions) < 2 || sessions[1].Request().MCPConfigPath != "" {
-		t.Fatalf("expected empty MCPConfigPath when no servers enabled, got %+v", sessions)
+	if len(sessions) < 2 {
+		t.Fatalf("expected session restart after MCP server change, got %d sessions", len(sessions))
+	}
+	if sessions[1].Request().MCPConfigPath != wantPath {
+		t.Fatalf("expected built-in capy MCPConfigPath %q, got %q", wantPath, sessions[1].Request().MCPConfigPath)
+	}
+	raw2, err := os.ReadFile(wantPath)
+	if err != nil {
+		t.Fatalf("read updated MCP config: %v", err)
+	}
+	var cfg2 struct {
+		MCPServers map[string]map[string]any `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(raw2, &cfg2); err != nil {
+		t.Fatalf("unmarshal updated MCP config: %v", err)
+	}
+	if len(cfg2.MCPServers) != 1 || cfg2.MCPServers["capy"] == nil {
+		t.Fatalf("expected only built-in capy server after disabling user servers, got %+v", cfg2.MCPServers)
+	}
+	codexJoined2 := strings.Join(sessions[1].Request().CodexMCPArgs, " ")
+	if !strings.Contains(codexJoined2, "mcp_servers.capy.command=") || strings.Contains(codexJoined2, "fs-mcp") {
+		t.Fatalf("expected only built-in capy in CodexMCPArgs, got %v", sessions[1].Request().CodexMCPArgs)
+	}
+
+	// CleanupThreadMCPConfig removes the generated config file cleanly.
+	eng.CleanupThreadMCPConfig(th.ID)
+	if _, err := os.Stat(wantPath); !os.IsNotExist(err) {
+		t.Fatalf("expected MCP config file %q to be deleted on cleanup, stat err=%v", wantPath, err)
+	}
+}
+
+func TestEngine_CaptainCrewPromptsRulesAndDriveInstructions(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	driveStore := workspace.NewDriveStore(st.DataDir())
+	fsSvc := workspace.NewFS(workspace.WithDataDir(st.DataDir()))
+	mock := provider.NewMockAdapter()
+
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           provider.NewRegistry(mock),
+		FS:                 fsSvc,
+		Drive:              driveStore,
+		EffectPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	repoDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repoDir, ".capy", "rules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repoDir, ".cursor", "rules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, ".capy", "rules", "style.md"), []byte("Use pure Go without CGO."), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, ".cursor", "rules", "safety.mdc"), []byte("Never force push main."), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	proj, err := st.CreateProject(ctx, protocol.ProjectCreateParams{Name: "Fleet", RootPath: repoDir})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	capThread, err := st.CreateCaptain(ctx, protocol.CaptainCreateParams{
+		Title:      "Platform",
+		ProjectID:  proj.ID,
+		ProviderID: provider.MockDriverID,
+		Meta:       protocol.CaptainMeta{Alias: "plat"},
+	})
+	if err != nil {
+		t.Fatalf("CreateCaptain: %v", err)
+	}
+
+	// Create Captain Drive volume with AGENTS.md, CREW.md, and NOTES.md.
+	vol, err := driveStore.CreateVolume(protocol.DriveScopeCaptain, capThread.ID, "platform-drive")
+	if err != nil {
+		t.Fatalf("CreateVolume: %v", err)
+	}
+	if _, _, err := driveStore.Write(vol.ID, "AGENTS.md", []byte("Report PRs and blockers only."), "init"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := driveStore.Write(vol.ID, "CREW.md", []byte("End with a concise handoff summary."), "init"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := driveStore.Write(vol.ID, "NOTES.md", []byte("## Now\n- Ship MCP injection."), "init"); err != nil {
+		t.Fatal(err)
+	}
+
+	crewThread, err := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Title:        "Crew Worker 1",
+		ProjectID:    proj.ID,
+		CaptainID:    capThread.ID,
+		WorktreePath: repoDir,
+	})
+	if err != nil {
+		t.Fatalf("CreateThread crew: %v", err)
+	}
+
+	// Captain preview: base Capy prompt + Captain role prompt + .capy/rules + .cursor/rules + Captain Drive docs.
+	capPreview, err := eng.BuildContextPreview(ctx, capThread.ID)
+	if err != nil {
+		t.Fatalf("BuildContextPreview captain: %v", err)
+	}
+	for _, want := range []string{
+		"Capy Local Workspace & Built-in MCP Tools",
+		"Captain Orchestration Role",
+		"capy_crew_spawn",
+		"Use pure Go without CGO.",
+		"Never force push main.",
+		"Report PRs and blockers only.",
+		"End with a concise handoff summary.",
+		"Ship MCP injection.",
+	} {
+		if !strings.Contains(capPreview.SystemPrompt, want) {
+			t.Fatalf("captain SystemPrompt missing %q:\n%s", want, capPreview.SystemPrompt)
+		}
+	}
+
+	// Crew preview: base Capy prompt + Crew role prompt (naming Platform + capy_message_agent) + Captain Drive docs.
+	crewPreview, err := eng.BuildContextPreview(ctx, crewThread.ID)
+	if err != nil {
+		t.Fatalf("BuildContextPreview crew: %v", err)
+	}
+	for _, want := range []string{
+		"Capy Local Workspace & Built-in MCP Tools",
+		"Crew Worker Role",
+		"Platform",
+		"capy_message_agent",
+		"End with a concise handoff summary.",
+		"Ship MCP injection.",
+	} {
+		if !strings.Contains(crewPreview.SystemPrompt, want) {
+			t.Fatalf("crew SystemPrompt missing %q:\n%s", want, crewPreview.SystemPrompt)
+		}
 	}
 }
 

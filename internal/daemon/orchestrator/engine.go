@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 	"github.com/google/uuid"
 
+	"capy/internal/daemon/mcp"
 	"capy/internal/daemon/provider"
 	"capy/internal/daemon/runtime/git"
 	"capy/internal/daemon/runtime/workspace"
@@ -1028,6 +1030,79 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	return nil
 }
 
+// CreateRuntimeRequest creates a pending clarify/permission/env_request takeover
+// card on a thread (for example from the built-in capy_clarify_questions MCP tool),
+// marks the thread as waiting/needs-attention, and notifies subscribed UI clients.
+func (e *Engine) CreateRuntimeRequest(ctx context.Context, p protocol.RequestCreateParams) (protocol.RuntimeRequest, error) {
+	threadID := strings.TrimSpace(p.ThreadID)
+	if threadID == "" {
+		return protocol.RuntimeRequest{}, fmt.Errorf("%w: threadId is required", store.ErrInvalidInput)
+	}
+	kind := p.Kind
+	if kind == "" {
+		kind = protocol.RequestKindClarify
+	}
+	switch kind {
+	case protocol.RequestKindClarify, protocol.RequestKindPermission, protocol.RequestKindEnvRequest:
+	default:
+		return protocol.RuntimeRequest{}, fmt.Errorf("%w: invalid request kind %q", store.ErrInvalidInput, kind)
+	}
+
+	thread, err := e.store.GetThread(ctx, threadID)
+	if err != nil {
+		return protocol.RuntimeRequest{}, err
+	}
+
+	runID := strings.TrimSpace(p.RunID)
+	if runID == "" {
+		runID = thread.ActiveRunID
+	}
+	title := strings.TrimSpace(p.Title)
+	if title == "" {
+		if kind == protocol.RequestKindClarify {
+			title = "Clarification needed"
+		} else {
+			title = "Action required"
+		}
+	}
+
+	now := e.nowFn()
+	created, err := e.store.CreateRuntimeRequest(ctx, protocol.RuntimeRequest{
+		ThreadID:    threadID,
+		RunID:       runID,
+		ToolCallID:  strings.TrimSpace(p.ToolCallID),
+		Kind:        kind,
+		Status:      protocol.RequestStatusPending,
+		Title:       title,
+		Description: strings.TrimSpace(p.Description),
+		ToolName:    strings.TrimSpace(p.ToolName),
+		Questions:   p.Questions,
+		EnvFields:   p.EnvFields,
+		CreatedAt:   now,
+	})
+	if err != nil {
+		return protocol.RuntimeRequest{}, err
+	}
+
+	e.EmitHint(ctx, protocol.TableRuntimeRequests, protocol.HintInsert, created.ID, protocol.HintScopes{
+		ProjectID: thread.ProjectID,
+		ThreadID:  threadID,
+		RunID:     runID,
+	})
+	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, threadID, protocol.HintScopes{
+		ProjectID: thread.ProjectID,
+		ThreadID:  threadID,
+	})
+	e.hub.PublishDelta(protocol.DeltaEvent{
+		Kind:           protocol.DeltaRuntimeRequest,
+		ThreadID:       threadID,
+		RunID:          runID,
+		Timestamp:      now,
+		RuntimeRequest: &protocol.RuntimeRequestDelta{Request: created},
+	})
+	return created, nil
+}
+
 // RespondRequest resolves a pending RuntimeRequest (permission, clarify, or
 // env_request), persists any submitted env vars, commits via EventSink, and
 // dispatches the response to the live provider session.
@@ -2007,14 +2082,14 @@ func (e *Engine) latestProviderSessionID(ctx context.Context, threadID, provider
 	return ""
 }
 
-// prepareMCPConfig writes a standard Claude-compatible MCP JSON config file to
-// {dataDir}/mcp-configs/{threadID}.json for all enabled global and project MCP
-// servers, returning the file path and content hash. When no MCP servers are
-// enabled, any stale config file for the thread is removed and "" is returned.
-func (e *Engine) prepareMCPConfig(ctx context.Context, thread protocol.Thread) (string, string) {
+// prepareMCPConfig builds the unified MCP server set (built-in `capy` stdio MCP
+// server pinned to thread + all enabled global and project user MCP servers),
+// writes Claude Code's `--mcp-config` JSON file to {dataDir}/mcp-configs/{threadID}.json,
+// and returns (claudeConfigPath, codexCLIArgs, configHash).
+func (e *Engine) prepareMCPConfig(ctx context.Context, thread protocol.Thread) (string, []string, string) {
 	dataDir := strings.TrimSpace(e.store.DataDir())
 	if dataDir == "" {
-		return "", ""
+		return "", nil, ""
 	}
 	configDir := filepath.Join(dataDir, "mcp-configs")
 	safeName := filepath.Base(strings.TrimSpace(thread.ID))
@@ -2023,10 +2098,7 @@ func (e *Engine) prepareMCPConfig(ctx context.Context, thread protocol.Thread) (
 	}
 	configPath := filepath.Join(configDir, safeName+".json")
 
-	servers, err := e.store.ListMCPServers(ctx, protocol.MCPListParams{})
-	if err != nil {
-		return "", ""
-	}
+	servers, _ := e.store.ListMCPServers(ctx, protocol.MCPListParams{})
 
 	// Partition into global and matching project servers so project-scoped
 	// entries override global entries with the same name.
@@ -2043,7 +2115,7 @@ func (e *Engine) prepareMCPConfig(ctx context.Context, thread protocol.Thread) (
 		}
 	}
 
-	mcpMap := make(map[string]map[string]any, len(globalSrvs)+len(projectSrvs))
+	specs := make(map[string]mcp.MCPServerSpec, len(globalSrvs)+len(projectSrvs)+1)
 	addServer := func(srv protocol.MCPServer) {
 		name := strings.TrimSpace(srv.Name)
 		if name == "" {
@@ -2052,38 +2124,10 @@ func (e *Engine) prepareMCPConfig(ctx context.Context, thread protocol.Thread) (
 		if name == "" {
 			return
 		}
-		switch srv.Transport {
-		case "", protocol.MCPTransportStdio:
-			cmd := strings.TrimSpace(srv.Command)
-			if cmd == "" {
-				return
-			}
-			entry := map[string]any{
-				"command": cmd,
-			}
-			if len(srv.Args) > 0 {
-				entry["args"] = srv.Args
-			}
-			if len(srv.Env) > 0 {
-				entry["env"] = srv.Env
-			}
-			mcpMap[name] = entry
-		case protocol.MCPTransportHTTP, protocol.MCPTransportSSE:
-			u := strings.TrimSpace(srv.URL)
-			if u == "" {
-				return
-			}
-			entry := map[string]any{
-				"type": string(srv.Transport),
-				"url":  u,
-			}
-			if len(srv.Headers) > 0 {
-				entry["headers"] = srv.Headers
-			}
-			mcpMap[name] = entry
+		if spec, ok := mcp.SpecFromProtocol(srv); ok {
+			specs[name] = spec
 		}
 	}
-
 	for _, srv := range globalSrvs {
 		addServer(srv)
 	}
@@ -2091,31 +2135,38 @@ func (e *Engine) prepareMCPConfig(ctx context.Context, thread protocol.Thread) (
 		addServer(srv)
 	}
 
-	if len(mcpMap) == 0 {
-		_ = os.Remove(configPath)
-		return "", ""
+	// Always inject Capy's built-in stdio MCP server pinned to this thread/project.
+	capyBin, err := os.Executable()
+	if err != nil || strings.TrimSpace(capyBin) == "" {
+		capyBin = "capy"
 	}
+	specs["capy"] = mcp.BuiltinCapyServerSpec(capyBin, dataDir, thread.ID, thread.ProjectID)
 
-	raw, err := json.MarshalIndent(map[string]any{"mcpServers": mcpMap}, "", "  ")
+	raw, err := mcp.ClaudeMCPConfigJSON(specs)
 	if err != nil {
-		return "", ""
+		return "", nil, ""
 	}
-	raw = append(raw, '\n')
+	codexArgs := mcp.CodexMCPConfigArgs(specs)
 
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		return "", ""
+		return "", codexArgs, ""
 	}
 	tmpPath := configPath + ".tmp." + uuid.NewString()
 	if err := os.WriteFile(tmpPath, raw, 0o600); err != nil {
-		return "", ""
+		return "", codexArgs, ""
 	}
 	if err := os.Rename(tmpPath, configPath); err != nil {
 		_ = os.Remove(tmpPath)
-		return "", ""
+		return "", codexArgs, ""
 	}
 
-	sum := sha256.Sum256(raw)
-	return configPath, hex.EncodeToString(sum[:])
+	h := sha256.New()
+	_, _ = h.Write(raw)
+	for _, arg := range codexArgs {
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(arg))
+	}
+	return configPath, codexArgs, hex.EncodeToString(h.Sum(nil))
 }
 
 // CleanupThreadMCPConfig removes any generated MCP config file for threadID.
@@ -2139,7 +2190,7 @@ func (e *Engine) ensureSession(
 	effort protocol.ReasoningEffort,
 	perm protocol.PermissionMode,
 ) (*activeSession, error) {
-	mcpPath, mcpHash := e.prepareMCPConfig(ctx, thread)
+	mcpPath, codexMCPArgs, mcpHash := e.prepareMCPConfig(ctx, thread)
 
 	e.sessionsMu.Lock()
 	existing := e.sessions[thread.ID]
@@ -2208,6 +2259,7 @@ func (e *Engine) ensureSession(
 		PermissionMode:    perm,
 		SystemPrompt:      systemPrompt,
 		MCPConfigPath:     mcpPath,
+		CodexMCPArgs:      codexMCPArgs,
 		Env:               envVars,
 	}
 
@@ -3425,7 +3477,112 @@ func (e *Engine) readInstructionFile(ctx context.Context, dir, name string, useF
 	return raw, true
 }
 
-func (e *Engine) loadInstructionFiles(ctx context.Context, cwd string) (sections []string, previewFiles []string) {
+func (e *Engine) loadRulesDirectory(ctx context.Context, rootDir, relDir string) (sections []string, previewFiles []string) {
+	fullDir := filepath.Join(rootDir, relDir)
+	entries, err := os.ReadDir(fullDir)
+	if err != nil {
+		return nil, nil
+	}
+	var names []string
+	for _, ent := range entries {
+		if ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
+			continue
+		}
+		names = append(names, ent.Name())
+	}
+	sort.Strings(names)
+
+	const maxRuleFilesPerDir = 32
+	for i, name := range names {
+		if i >= maxRuleFilesPerDir {
+			break
+		}
+		relPath := filepath.ToSlash(filepath.Join(relDir, name))
+		if body, ok := e.readInstructionFile(ctx, rootDir, relPath, true); ok {
+			previewFiles = append(previewFiles, relPath)
+			if body != "" {
+				sections = append(sections, fmt.Sprintf("## Workspace Rule (%s)\n%s", relPath, body))
+			}
+		}
+	}
+	return sections, previewFiles
+}
+
+func (e *Engine) loadCaptainDriveInstructions(ctx context.Context, thread protocol.Thread) (sections []string, previewFiles []string) {
+	if e.drive == nil {
+		return nil, nil
+	}
+	captainID := ""
+	var volumeID string
+	if thread.Kind == protocol.ThreadKindCaptain {
+		captainID = thread.ID
+		if thread.CaptainMeta != nil {
+			volumeID = strings.TrimSpace(thread.CaptainMeta.VolumeID)
+		}
+	} else if thread.CaptainID != "" && thread.CaptainID != thread.ID {
+		captainID = thread.CaptainID
+		if capThread, err := e.store.GetThread(ctx, captainID); err == nil && capThread.CaptainMeta != nil {
+			volumeID = strings.TrimSpace(capThread.CaptainMeta.VolumeID)
+		}
+	}
+	if captainID == "" {
+		return nil, nil
+	}
+
+	var volumeIDs []string
+	seenVol := make(map[string]bool)
+	if volumeID != "" {
+		seenVol[volumeID] = true
+		volumeIDs = append(volumeIDs, volumeID)
+	}
+	if vols, err := e.drive.ListVolumes(protocol.DriveScopeCaptain, captainID); err == nil {
+		for _, v := range vols {
+			if v.ID != "" && !seenVol[v.ID] {
+				seenVol[v.ID] = true
+				volumeIDs = append(volumeIDs, v.ID)
+			}
+		}
+	}
+	if len(volumeIDs) == 0 {
+		return nil, nil
+	}
+
+	type driveDoc struct {
+		path  string
+		label string
+	}
+	docs := []driveDoc{
+		{path: "AGENTS.md", label: "Captain Instructions (Drive AGENTS.md)"},
+		{path: "CREW.md", label: "Captain Crew Rules (Drive CREW.md)"},
+		{path: "NOTES.md", label: "Captain Working Notes (Drive NOTES.md)"},
+	}
+
+	loaded := make(map[string]bool)
+	for _, vid := range volumeIDs {
+		for _, doc := range docs {
+			if loaded[doc.path] {
+				continue
+			}
+			fc, err := e.drive.Read(vid, doc.path, 0)
+			if err != nil {
+				continue
+			}
+			loaded[doc.path] = true
+			previewFiles = append(previewFiles, "captain-drive/"+doc.path)
+			body := strings.TrimSpace(fc.Content)
+			if body == "" {
+				continue
+			}
+			if len(body) > maxInstructionFileBytes {
+				body = strings.TrimSpace(body[:maxInstructionFileBytes]) + "\n...(truncated)"
+			}
+			sections = append(sections, fmt.Sprintf("## %s\n%s", doc.label, body))
+		}
+	}
+	return sections, previewFiles
+}
+
+func (e *Engine) loadInstructionFiles(ctx context.Context, thread protocol.Thread, cwd string) (sections []string, previewFiles []string) {
 	dataDir := strings.TrimSpace(e.store.DataDir())
 	cleanDataDir := ""
 	if dataDir != "" {
@@ -3453,6 +3610,11 @@ func (e *Engine) loadInstructionFiles(ctx context.Context, cwd string) (sections
 				}
 			}
 		}
+		for _, rulesDir := range []string{filepath.Join(".capy", "rules"), filepath.Join(".cursor", "rules")} {
+			ruleSecs, ruleFiles := e.loadRulesDirectory(ctx, cleanCwd, rulesDir)
+			sections = append(sections, ruleSecs...)
+			previewFiles = append(previewFiles, ruleFiles...)
+		}
 		if e.fs != nil {
 			if _, ferr := e.fs.Stat(ctx, cleanCwd, "README.md"); ferr == nil {
 				previewFiles = append(previewFiles, "README.md")
@@ -3461,6 +3623,10 @@ func (e *Engine) loadInstructionFiles(ctx context.Context, cwd string) (sections
 			previewFiles = append(previewFiles, "README.md")
 		}
 	}
+
+	capSecs, capFiles := e.loadCaptainDriveInstructions(ctx, thread)
+	sections = append(sections, capSecs...)
+	previewFiles = append(previewFiles, capFiles...)
 	return sections, previewFiles
 }
 
@@ -3513,9 +3679,62 @@ func formatMemoryAppendix(topics []protocol.MemoryTopic) string {
 }
 
 func (e *Engine) buildSystemPrompt(ctx context.Context, thread protocol.Thread, prefs protocol.AppPreferences, cwd string) string {
-	instrSections, _ := e.loadInstructionFiles(ctx, cwd)
+	instrSections, _ := e.loadInstructionFiles(ctx, thread, cwd)
 	memories := e.loadActiveMemoryTopics(ctx, thread.ProjectID)
 	return e.formatSystemPrompt(ctx, thread, prefs, instrSections, memories)
+}
+
+func formatCapyBasePrompt(thread protocol.Thread) string {
+	var b strings.Builder
+	b.WriteString("## Capy Local Workspace & Built-in MCP Tools\n")
+	b.WriteString("You are running inside Capy Local")
+	if thread.ID != "" {
+		fmt.Fprintf(&b, " (thread `%s`", thread.ID)
+		if thread.Code != "" {
+			fmt.Fprintf(&b, " / `%s`", thread.Code)
+		}
+		if thread.ProjectID != "" {
+			fmt.Fprintf(&b, ", project `%s`", thread.ProjectID)
+		}
+		b.WriteString(")")
+	}
+	b.WriteString(" with the built-in `capy` MCP server connected.\n")
+	b.WriteString("Use Capy's native MCP tools whenever appropriate:\n")
+	b.WriteString("- **Todos & Clarification:** `capy_todos_get`, `capy_todos_set`, `capy_clarify_questions` (opens an interactive takeover card for structured user choices).\n")
+	b.WriteString("- **Memory & Drive:** `capy_memory_list`, `capy_memory_get`, `capy_memory_save`, `capy_memory_forget`, `capy_memory_supersede`, `capy_drive_volumes`, `capy_drive_tree`, `capy_drive_read`, `capy_drive_write`.\n")
+	b.WriteString("- **Issues, PRs, & Automations:** `capy_issue_list`, `capy_issue_create`, `capy_issue_update`, `capy_issue_comment`, `capy_pr_list`, `capy_pr_overview`, `capy_pr_checks`, `capy_pr_comments`, `capy_pr_comment`, `capy_automation_list`, `capy_automation_create` (defaults `enabled: false` for human approval), `capy_automation_trigger`.\n")
+	b.WriteString("- **Threads, Subagents, & Wait:** `capy_subagent_list`, `capy_subagent_create`, `capy_subagent_stop`, `capy_thread_list`, `capy_thread_get`, `capy_thread_rename`, `capy_thread_archive`, `capy_wait`, `capy_ports_list`, `capy_skills_list`.")
+	return b.String()
+}
+
+func formatCaptainRolePrompt(thread protocol.Thread) string {
+	name := strings.TrimSpace(thread.Title)
+	if name == "" {
+		name = thread.ID
+	}
+	alias := ""
+	if thread.CaptainMeta != nil && strings.TrimSpace(thread.CaptainMeta.Alias) != "" {
+		alias = fmt.Sprintf(" (alias `%s`)", strings.TrimSpace(thread.CaptainMeta.Alias))
+	}
+	return fmt.Sprintf(`## Captain Orchestration Role
+You are **%s**%s, a persistent Capy Captain coordinating a Crew of independent worker threads.
+- **Delegate & orchestrate:** Spawn focused crew threads with `+"`capy_crew_spawn`"+` (pass `+"`prompt`"+` to start immediately and `+"`worktree: \"worktree\"`"+` when isolating parallel code changes).
+- **Monitor & steer:** Track fleet health with `+"`capy_captain_status`"+` and `+"`capy_crew_list`"+`, wait for crew milestones with `+"`capy_crew_wait`"+` / `+"`capy_wait`"+`, inspect transcripts with `+"`capy_crew_read`"+`, steer in-flight workers with `+"`capy_crew_message`"+`, and halt stuck workers with `+"`capy_crew_stop`"+` / `+"`capy_crew_remove`"+`.
+- **Maintain Captain Drive & Issues:** Keep `+"`NOTES.md`"+`, `+"`AGENTS.md`"+`, and `+"`CREW.md`"+` current via `+"`capy_drive_*`"+`, track work with `+"`capy_issue_*`"+`, and escalate user decisions via `+"`capy_clarify_questions`"+`.`, name, alias)
+}
+
+func formatCrewRolePrompt(captain *protocol.Thread) string {
+	label := captain.ID
+	if strings.TrimSpace(captain.Title) != "" {
+		label = fmt.Sprintf("%s (`%s`)", strings.TrimSpace(captain.Title), captain.ID)
+	}
+	if captain.CaptainMeta != nil && strings.TrimSpace(captain.CaptainMeta.Alias) != "" {
+		label += fmt.Sprintf(" [alias: `%s`]", strings.TrimSpace(captain.CaptainMeta.Alias))
+	}
+	return fmt.Sprintf(`## Crew Worker Role
+You are a Crew thread operating under Captain **%s**.
+- Follow any Captain Crew Rules (`+"`CREW.md`"+`) and Captain Notes (`+"`NOTES.md`"+`) injected below.
+- Report progress, blockers, and final outcomes upward to your Captain using `+"`capy_message_agent`"+` with `+"`to`"+` omitted and `+"`state`"+` set to `+"`working`"+`, `+"`final`"+`, or `+"`needs_you`"+`.`, label)
 }
 
 func (e *Engine) formatSystemPrompt(
@@ -3526,6 +3745,18 @@ func (e *Engine) formatSystemPrompt(
 	memories []protocol.MemoryTopic,
 ) string {
 	var parts []string
+	parts = append(parts, formatCapyBasePrompt(thread))
+
+	var parentCaptain *protocol.Thread
+	if thread.Kind == protocol.ThreadKindCaptain {
+		parts = append(parts, formatCaptainRolePrompt(thread))
+	} else if thread.CaptainID != "" && thread.CaptainID != thread.ID {
+		if capThread, err := e.store.GetThread(ctx, thread.CaptainID); err == nil {
+			parentCaptain = &capThread
+			parts = append(parts, formatCrewRolePrompt(parentCaptain))
+		}
+	}
+
 	if strings.TrimSpace(prefs.GlobalInstructions) != "" {
 		parts = append(parts, strings.TrimSpace(prefs.GlobalInstructions))
 	}
@@ -3533,10 +3764,8 @@ func (e *Engine) formatSystemPrompt(
 	if thread.CaptainMeta != nil && strings.TrimSpace(thread.CaptainMeta.SystemNote) != "" {
 		parts = append(parts, strings.TrimSpace(thread.CaptainMeta.SystemNote))
 	}
-	if thread.CaptainID != "" && thread.CaptainID != thread.ID {
-		if capThread, err := e.store.GetThread(ctx, thread.CaptainID); err == nil && capThread.CaptainMeta != nil && strings.TrimSpace(capThread.CaptainMeta.SystemNote) != "" {
-			parts = append(parts, strings.TrimSpace(capThread.CaptainMeta.SystemNote))
-		}
+	if parentCaptain != nil && parentCaptain.CaptainMeta != nil && strings.TrimSpace(parentCaptain.CaptainMeta.SystemNote) != "" {
+		parts = append(parts, strings.TrimSpace(parentCaptain.CaptainMeta.SystemNote))
 	}
 	if memBlock := formatMemoryAppendix(memories); memBlock != "" {
 		parts = append(parts, memBlock)
@@ -3544,10 +3773,11 @@ func (e *Engine) formatSystemPrompt(
 	return strings.Join(parts, "\n\n")
 }
 
-// BuildContextPreview assembles the effective system prompt (including global
-// instructions, global/workspace AGENTS.md & CLAUDE.md, captain notes, and
-// active memory topics), workspace files, active skills, and memory topic count
-// for thread.contextPreview and session launch injection.
+// BuildContextPreview assembles the effective system prompt (including Capy base
+// and Captain/Crew orchestration prompts, global instructions, global/workspace
+// AGENTS.md, CLAUDE.md, .capy/rules/*, .cursor/rules/*, Captain Drive docs,
+// captain notes, and active memory topics), workspace files, active skills, and
+// memory topic count for thread.contextPreview and session launch injection.
 func (e *Engine) BuildContextPreview(ctx context.Context, threadID string) (protocol.ThreadContextPreviewResult, error) {
 	thread, err := e.store.GetThread(ctx, threadID)
 	if err != nil {
@@ -3562,7 +3792,7 @@ func (e *Engine) BuildContextPreview(ctx context.Context, threadID string) (prot
 		}
 	}
 
-	instrSections, previewFiles := e.loadInstructionFiles(ctx, cwd)
+	instrSections, previewFiles := e.loadInstructionFiles(ctx, thread, cwd)
 	memories := e.loadActiveMemoryTopics(ctx, thread.ProjectID)
 
 	res := protocol.ThreadContextPreviewResult{

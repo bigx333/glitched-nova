@@ -152,6 +152,8 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 
 	// --- 6. request.* ---
 	case protocol.MethodRequestList,
+		protocol.MethodRequestGet,
+		protocol.MethodRequestCreate,
 		protocol.MethodRequestResolve,
 		protocol.MethodRequestDismiss:
 		return s.handleRequestRPC(ctx, req)

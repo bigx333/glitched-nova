@@ -1,0 +1,1816 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"capy/internal/protocol"
+)
+
+const (
+	defaultClarifyTimeout = 300
+	maxClarifyTimeout     = 600
+	clarifyPollInterval   = 100 * time.Millisecond
+)
+
+// registerOrchestrationTools registers the extended Capy orchestration,
+// clarify-takeover, captain/subagent, thread, PR, automation, wait, and
+// memory-supersede MCP tools.
+func (s *Server) registerOrchestrationTools() {
+	// --- Interactive Clarification & Agent Messaging ---
+	s.registerTool(
+		"capy_clarify_questions",
+		"Ask the user structured multiple-choice clarification questions via Capy's Clarify takeover card and wait for their answers.",
+		objSchema(map[string]any{
+			"title":       strSchema("Optional takeover card title. Defaults to 'Clarification needed'."),
+			"description": strSchema("Optional short context explaining why clarification is needed."),
+			"questions": map[string]any{
+				"type":        "array",
+				"description": "Ordered list of clarification questions to present to the user.",
+				"items": objSchema(map[string]any{
+					"id":           strSchema("Optional stable question ID. Auto-generated if omitted."),
+					"question":     strSchema("The question prompt shown to the user."),
+					"prompt":       strSchema("Alias for question."),
+					"multi_select": boolSchema("Allow selecting multiple options when true."),
+					"multiSelect":  boolSchema("Alias for multi_select."),
+					"allow_other":  boolSchema("Allow custom free-text answer (defaults to true)."),
+					"allowOther":   boolSchema("Alias for allow_other."),
+					"options": map[string]any{
+						"type":        "array",
+						"description": "Selectable answer options (plain strings or objects with id/label/description/recommended).",
+					},
+				}),
+			},
+			"timeout_seconds": intRangeSchema("Maximum seconds to wait for user response (default 300, max 600).", 1, maxClarifyTimeout),
+			"timeoutSeconds":  intRangeSchema("Alias for timeout_seconds.", 1, maxClarifyTimeout),
+		}, "questions"),
+		s.handleClarifyQuestions,
+	)
+
+	s.registerTool(
+		"capy_message_agent",
+		"Send a message to another agent thread, or omit 'to' to report status upward to this thread's parent/Captain.",
+		objSchema(map[string]any{
+			"to":       strSchema("Target thread ID or code. Omit to report upward to this thread's parent or Captain."),
+			"message":  strSchema("Message or status report text to deliver."),
+			"text":     strSchema("Alias for message."),
+			"state":    enumSchema("string", "Reporter state for upward/peer status updates. Defaults to 'working'.", "working", "final", "needs_you"),
+			"delivery": enumSchema("string", "Delivery mode if target thread is busy. Defaults to 'auto'.", "auto", "queue", "steer", "interrupt"),
+		}),
+		s.handleMessageAgent,
+	)
+
+	// --- Captain Management ---
+	s.registerTool(
+		"capy_captain_create",
+		"Create a new persistent Captain thread to coordinate a Crew of worker threads.",
+		objSchema(map[string]any{
+			"name":         strSchema("Captain display name / title."),
+			"title":        strSchema("Alias for name."),
+			"alias":        strSchema("Short handle/alias for the Captain."),
+			"description":  strSchema("Short description of the Captain's ownership area."),
+			"avatar_emoji": strSchema("Optional avatar emoji."),
+			"avatarEmoji":  strSchema("Alias for avatar_emoji."),
+			"color":        strSchema("Optional accent color hex."),
+			"system_note":  strSchema("Optional Captain system note / persona instructions."),
+			"systemNote":   strSchema("Alias for system_note."),
+			"project_id":   strSchema("Project ID. Defaults to the current project."),
+			"projectId":    strSchema("Alias for project_id."),
+			"provider_id":  strSchema("Optional provider ID (e.g. 'claude', 'codex')."),
+			"providerId":   strSchema("Alias for provider_id."),
+			"model_id":     strSchema("Optional model ID."),
+			"modelId":      strSchema("Alias for model_id."),
+		}),
+		s.handleCaptainCreate,
+	)
+
+	s.registerTool(
+		"capy_captain_list",
+		"List all Captains in Capy, optionally filtered by a search query.",
+		objSchema(map[string]any{
+			"search": strSchema("Optional substring filter over Captain name, alias, description, or code."),
+			"query":  strSchema("Alias for search."),
+		}),
+		s.handleCaptainList,
+	)
+
+	s.registerTool(
+		"capy_captain_status",
+		"Inspect fleet health, crew counts by status, crew roster, and token usage for a Captain (defaults to 'this').",
+		objSchema(map[string]any{
+			"captain": strSchema("Captain thread ID, code, alias, name, or 'this'. Defaults to 'this'."),
+		}),
+		s.handleCaptainStatus,
+	)
+
+	s.registerTool(
+		"capy_crew_remove",
+		"Detach one or more crew threads from the current Captain's crew.",
+		objSchema(map[string]any{
+			"thread_id":  strSchema("Single crew thread ID to detach."),
+			"threadId":   strSchema("Alias for thread_id."),
+			"thread_ids": strArraySchema("List of crew thread IDs to detach."),
+			"threadIds":  strArraySchema("Alias for thread_ids."),
+			"reason":     strSchema("Optional reason recorded in the tool response."),
+		}),
+		s.handleCrewRemove,
+	)
+
+	// --- Subagent Lifecycle ---
+	s.registerTool(
+		"capy_subagent_list",
+		"List direct child subagent threads spawned under the current thread.",
+		objSchema(map[string]any{}),
+		s.handleSubagentList,
+	)
+
+	s.registerTool(
+		"capy_subagent_create",
+		"Spawn a child subagent thread under the current thread and optionally start it immediately with a prompt.",
+		objSchema(map[string]any{
+			"title":           strSchema("Title for the subagent thread."),
+			"prompt":          strSchema("Optional initial task prompt dispatched immediately via message.send."),
+			"initialPrompt":   strSchema("Alias for prompt."),
+			"project_id":      strSchema("Project ID. Defaults to the current thread's project."),
+			"projectId":       strSchema("Alias for project_id."),
+			"provider_id":     strSchema("Optional provider ID override."),
+			"providerId":      strSchema("Alias for provider_id."),
+			"model_id":        strSchema("Optional model ID override."),
+			"modelId":         strSchema("Alias for model_id."),
+			"effort":          strSchema("Optional reasoning effort override."),
+			"permission_mode": enumSchema("string", "Optional permission mode override.", "supervised", "auto_edit", "full_access", "plan"),
+			"permissionMode":  enumSchema("string", "Alias for permission_mode.", "supervised", "auto_edit", "full_access", "plan"),
+			"worktree":        enumSchema("string", "Workspace isolation mode.", "worktree", "checkout", "scratch"),
+			"worktreeMode":    enumSchema("string", "Alias for worktree.", "worktree", "checkout", "scratch"),
+			"base_branch":     strSchema("Base git branch when worktree is 'worktree'."),
+			"baseBranch":      strSchema("Alias for base_branch."),
+		}, "title"),
+		s.handleSubagentCreate,
+	)
+
+	s.registerTool(
+		"capy_subagent_stop",
+		"Stop one, selected, or all direct child subagent threads of the current thread.",
+		objSchema(map[string]any{
+			"thread_id":  strSchema("Single child subagent thread ID to stop."),
+			"threadId":   strSchema("Alias for thread_id."),
+			"thread_ids": strArraySchema("List of child subagent thread IDs to stop."),
+			"threadIds":  strArraySchema("Alias for thread_ids."),
+			"all":        boolSchema("Stop all direct child subagent threads when true."),
+			"teardown":   boolSchema("Tear down the provider subprocess when true."),
+		}),
+		s.handleSubagentStop,
+	)
+
+	// --- Thread Management ---
+	s.registerTool(
+		"capy_thread_list",
+		"List Capy threads with optional project, captain, kind, status, or search filters.",
+		objSchema(map[string]any{
+			"project_id":        strSchema("Project ID filter."),
+			"projectId":         strSchema("Alias for project_id."),
+			"captain_id":        strSchema("Captain thread ID filter."),
+			"captainId":         strSchema("Alias for captain_id."),
+			"kind":              enumSchema("string", "Thread kind filter.", "thread", "captain", "side_thread", "subagent", "automation"),
+			"status":            enumSchema("string", "Thread status filter.", "idle", "working", "waiting", "error"),
+			"query":             strSchema("Search query over title/code."),
+			"search":            strSchema("Alias for query."),
+			"include_archived":  boolSchema("Include archived threads when true."),
+			"includeArchived":   boolSchema("Alias for include_archived."),
+			"include_subagents": boolSchema("Include subagent threads when true."),
+			"includeSubagents":  boolSchema("Alias for include_subagents."),
+			"limit":             intRangeSchema("Maximum number of threads to return (1..200).", 1, 200),
+			"offset":            intMinSchema("Pagination offset.", 0),
+		}),
+		s.handleThreadList,
+	)
+
+	s.registerTool(
+		"capy_thread_get",
+		"Read metadata (and optionally recent messages) for a thread. Defaults to the current thread ('this').",
+		objSchema(map[string]any{
+			"thread_id":        strSchema("Thread ID or 'this'. Defaults to the current thread."),
+			"threadId":         strSchema("Alias for thread_id."),
+			"include_messages": boolSchema("Also include recent timeline messages when true."),
+			"includeMessages":  boolSchema("Alias for include_messages."),
+			"message_limit":    intRangeSchema("Maximum messages to include when include_messages is true (default 20, max 200).", 1, 200),
+			"messageLimit":     intRangeSchema("Alias for message_limit.", 1, 200),
+		}),
+		s.handleThreadGet,
+	)
+
+	s.registerTool(
+		"capy_thread_rename",
+		"Rename a thread (defaults to the current thread 'this') and mark its title as custom.",
+		objSchema(map[string]any{
+			"thread_id": strSchema("Thread ID or 'this'. Defaults to the current thread."),
+			"threadId":  strSchema("Alias for thread_id."),
+			"title":     strSchema("New thread title."),
+		}, "title"),
+		s.handleThreadRename,
+	)
+
+	s.registerTool(
+		"capy_thread_archive",
+		"Archive (or unarchive) a thread. Defaults to archiving the current thread ('this').",
+		objSchema(map[string]any{
+			"thread_id": strSchema("Thread ID or 'this'. Defaults to the current thread."),
+			"threadId":  strSchema("Alias for thread_id."),
+			"archived":  boolSchema("Set true to archive (default) or false to unarchive."),
+		}),
+		s.handleThreadArchive,
+	)
+
+	// --- Async Wait ---
+	s.registerTool(
+		"capy_wait",
+		"Wait for specified thread(s) to settle or need attention (return_when: 'any' | 'all'), or sleep for duration_seconds.",
+		objSchema(map[string]any{
+			"thread_ids":       strArraySchema("Thread IDs to wait on. Omit with duration_seconds for a timed wait."),
+			"threadIds":        strArraySchema("Alias for thread_ids."),
+			"duration_seconds": intRangeSchema("Maximum seconds to wait (default 120 when waiting on threads, max 600).", 1, maxCrewWaitTimeout),
+			"durationSeconds":  intRangeSchema("Alias for duration_seconds.", 1, maxCrewWaitTimeout),
+			"return_when":      enumSchema("string", "Resume when 'any' watched thread settles (default) or only when 'all' settle.", "any", "all"),
+			"returnWhen":       enumSchema("string", "Alias for return_when.", "any", "all"),
+			"description":      strSchema("Optional short present-continuous summary of what is being waited on."),
+		}),
+		s.handleWait,
+	)
+
+	// --- Pull Requests ---
+	s.registerTool(
+		"capy_pr_list",
+		"List GitHub pull requests for the current project or repository.",
+		objSchema(map[string]any{
+			"project_id": strSchema("Project ID filter. Defaults to the current project."),
+			"projectId":  strSchema("Alias for project_id."),
+			"repo_path":  strSchema("Optional local git repository path."),
+			"repoPath":   strSchema("Alias for repo_path."),
+			"state":      enumSchema("string", "Optional PR state filter.", "open", "draft", "merged", "closed"),
+			"author":     strSchema("Optional PR author login filter."),
+			"refresh":    boolSchema("Force live refresh via gh CLI when true."),
+		}),
+		s.handlePRList,
+	)
+
+	s.registerTool(
+		"capy_pr_overview",
+		"Read pull request overview, metadata, review decision, and diff stats by PR number.",
+		objSchema(map[string]any{
+			"number":         intMinSchema("Pull request number.", 1),
+			"repo_path":      strSchema("Optional local git repository path. Resolved from current thread/project if omitted."),
+			"repoPath":       strSchema("Alias for repo_path."),
+			"repo_full_name": strSchema("Optional 'owner/repo' identifier."),
+			"repoFullName":   strSchema("Alias for repo_full_name."),
+			"refresh":        boolSchema("Force live refresh when true."),
+		}, "number"),
+		s.handlePROverview,
+	)
+
+	s.registerTool(
+		"capy_pr_checks",
+		"List CI checks for a pull request along with an aggregate verdict (green, failed, running, none, no_pass).",
+		objSchema(map[string]any{
+			"number":         intMinSchema("Pull request number.", 1),
+			"repo_path":      strSchema("Optional local git repository path."),
+			"repoPath":       strSchema("Alias for repo_path."),
+			"repo_full_name": strSchema("Optional 'owner/repo' identifier."),
+			"repoFullName":   strSchema("Alias for repo_full_name."),
+			"refresh":        boolSchema("Force live refresh when true."),
+		}, "number"),
+		s.handlePRChecks,
+	)
+
+	s.registerTool(
+		"capy_pr_comments",
+		"List issue and inline review comments on a pull request.",
+		objSchema(map[string]any{
+			"number":         intMinSchema("Pull request number.", 1),
+			"repo_path":      strSchema("Optional local git repository path."),
+			"repoPath":       strSchema("Alias for repo_path."),
+			"repo_full_name": strSchema("Optional 'owner/repo' identifier."),
+			"repoFullName":   strSchema("Alias for repo_full_name."),
+			"refresh":        boolSchema("Force live refresh when true."),
+		}, "number"),
+		s.handlePRComments,
+	)
+
+	s.registerTool(
+		"capy_pr_comment",
+		"Post a top-level or inline review comment on a pull request.",
+		objSchema(map[string]any{
+			"number":    intMinSchema("Pull request number.", 1),
+			"body":      strSchema("Markdown comment text."),
+			"repo_path": strSchema("Optional local git repository path. Resolved from current thread/project if omitted."),
+			"repoPath":  strSchema("Alias for repo_path."),
+			"path":      strSchema("Optional file path for an inline review comment."),
+			"line":      intMinSchema("Optional line number for an inline review comment.", 1),
+			"side":      enumSchema("string", "Optional diff side for an inline comment.", "LEFT", "RIGHT"),
+		}, "number", "body"),
+		s.handlePRComment,
+	)
+
+	// --- Automations ---
+	s.registerTool(
+		"capy_automation_list",
+		"List configured Capy automations for the current project or globally.",
+		objSchema(map[string]any{
+			"project_id": strSchema("Project ID filter. Defaults to the current project."),
+			"projectId":  strSchema("Alias for project_id."),
+		}),
+		s.handleAutomationList,
+	)
+
+	s.registerTool(
+		"capy_automation_create",
+		"Propose/create a scheduled or manual Capy automation. Defaults to enabled=false so a human can review and enable it.",
+		objSchema(map[string]any{
+			"name":        strSchema("Automation display name."),
+			"prompt":      strSchema("Task prompt executed when the automation runs."),
+			"description": strSchema("Short description of the automation's purpose."),
+			"project_id":  strSchema("Project ID. Defaults to the current project."),
+			"projectId":   strSchema("Alias for project_id."),
+			"cron_expr":   strSchema("Optional 5-field cron schedule (e.g. '0 9 * * 1')."),
+			"cronExpr":    strSchema("Alias for cron_expr."),
+			"timezone":    strSchema("Optional IANA timezone (e.g. 'UTC', 'America/Los_Angeles')."),
+			"enabled":     boolSchema("Whether the automation starts enabled. Defaults to false for human approval."),
+			"provider_id": strSchema("Optional provider ID override."),
+			"providerId":  strSchema("Alias for provider_id."),
+			"model_id":    strSchema("Optional model ID override."),
+			"modelId":     strSchema("Alias for model_id."),
+			"effort":      strSchema("Optional reasoning effort override."),
+		}, "name", "prompt"),
+		s.handleAutomationCreate,
+	)
+
+	s.registerTool(
+		"capy_automation_trigger",
+		"Manually trigger an existing Capy automation by ID.",
+		objSchema(map[string]any{
+			"id": strSchema("Automation ID to trigger."),
+		}, "id"),
+		s.handleAutomationTrigger,
+	)
+
+	// --- Memory Supersede ---
+	s.registerTool(
+		"capy_memory_supersede",
+		"Mark an existing memory topic as superseded by a permanent rules/docs file and optionally retire (soft-forget) it.",
+		objSchema(map[string]any{
+			"id":            strSchema("Memory topic ID to supersede."),
+			"superseded_by": strSchema("Repository rules/instructions file path that now owns this rule (e.g. 'AGENTS.md' or '.capy/rules/auth.md')."),
+			"supersededBy":  strSchema("Alias for superseded_by."),
+			"rules_file":    strSchema("Alias for superseded_by."),
+			"retire":        boolSchema("Soft-forget the superseded memory topic so it no longer loads into context (defaults to true)."),
+		}, "id"),
+		s.handleMemorySupersede,
+	)
+}
+
+// --- Clarify Questions ---
+
+type clarifyQuestionInput struct {
+	ID          string            `json:"id"`
+	Question    string            `json:"question"`
+	Prompt      string            `json:"prompt"`
+	MultiSelect *bool             `json:"multi_select"`
+	MultiCamel  *bool             `json:"multiSelect"`
+	AllowOther  *bool             `json:"allow_other"`
+	AllowCamel  *bool             `json:"allowOther"`
+	Options     []json.RawMessage `json:"options"`
+}
+
+type clarifyResponse struct {
+	RequestID  string                             `json:"requestId"`
+	Status     protocol.RuntimeRequestStatus      `json:"status"`
+	TimedOut   bool                               `json:"timedOut,omitempty"`
+	Decision   string                             `json:"decision,omitempty"`
+	Answers    map[string][]string                `json:"answers,omitempty"`
+	Note       string                             `json:"note,omitempty"`
+	Resolution *protocol.RuntimeRequestResolution `json:"resolution,omitempty"`
+}
+
+func parseClarifyOptions(qIndex int, rawOpts []json.RawMessage) ([]protocol.ClarifyOption, error) {
+	out := make([]protocol.ClarifyOption, 0, len(rawOpts))
+	for j, raw := range rawOpts {
+		var label string
+		if err := json.Unmarshal(raw, &label); err == nil {
+			label = strings.TrimSpace(label)
+			if label == "" {
+				return nil, errInvalidArgs("questions[%d].options[%d] cannot be empty", qIndex, j)
+			}
+			out = append(out, protocol.ClarifyOption{
+				ID:    fmt.Sprintf("opt-%d", j+1),
+				Label: label,
+			})
+			continue
+		}
+		var obj struct {
+			ID          string `json:"id"`
+			Label       string `json:"label"`
+			Description string `json:"description"`
+			Recommended bool   `json:"recommended"`
+		}
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return nil, errInvalidArgs("questions[%d].options[%d] must be a string or option object", qIndex, j)
+		}
+		obj.Label = strings.TrimSpace(obj.Label)
+		if obj.Label == "" {
+			return nil, errInvalidArgs("questions[%d].options[%d].label is required", qIndex, j)
+		}
+		id := strings.TrimSpace(obj.ID)
+		if id == "" {
+			id = fmt.Sprintf("opt-%d", j+1)
+		}
+		out = append(out, protocol.ClarifyOption{
+			ID:          id,
+			Label:       obj.Label,
+			Description: strings.TrimSpace(obj.Description),
+			Recommended: obj.Recommended,
+		})
+	}
+	return out, nil
+}
+
+func (s *Server) handleClarifyQuestions(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		Title        string                 `json:"title"`
+		Description  string                 `json:"description"`
+		Questions    []clarifyQuestionInput `json:"questions"`
+		TimeoutSnake *int                   `json:"timeout_seconds"`
+		TimeoutCamel *int                   `json:"timeoutSeconds"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(args.Questions) == 0 {
+		return nil, errInvalidArgs("questions must contain at least one question")
+	}
+
+	timeoutSec := defaultClarifyTimeout
+	if args.TimeoutSnake != nil {
+		timeoutSec = *args.TimeoutSnake
+	} else if args.TimeoutCamel != nil {
+		timeoutSec = *args.TimeoutCamel
+	}
+	if timeoutSec < 1 || timeoutSec > maxClarifyTimeout {
+		return nil, errInvalidArgs("timeout_seconds must be between 1 and %d", maxClarifyTimeout)
+	}
+
+	questions := make([]protocol.ClarifyQuestion, 0, len(args.Questions))
+	for i, qi := range args.Questions {
+		prompt := firstNonEmptyStr(qi.Question, qi.Prompt)
+		if prompt == "" {
+			return nil, errInvalidArgs("questions[%d].question is required", i)
+		}
+		opts, err := parseClarifyOptions(i, qi.Options)
+		if err != nil {
+			return nil, err
+		}
+		qID := strings.TrimSpace(qi.ID)
+		if qID == "" {
+			qID = fmt.Sprintf("q-%d", i+1)
+		}
+		multi := false
+		if qi.MultiSelect != nil {
+			multi = *qi.MultiSelect
+		} else if qi.MultiCamel != nil {
+			multi = *qi.MultiCamel
+		}
+		allowOther := true
+		if qi.AllowOther != nil {
+			allowOther = *qi.AllowOther
+		} else if qi.AllowCamel != nil {
+			allowOther = *qi.AllowCamel
+		}
+		questions = append(questions, protocol.ClarifyQuestion{
+			ID:          qID,
+			Prompt:      prompt,
+			MultiSelect: multi,
+			AllowOther:  allowOther,
+			Options:     opts,
+		})
+	}
+
+	threadID, err := s.requireThreadID()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+
+	title := strings.TrimSpace(args.Title)
+	if title == "" {
+		title = "Clarification needed"
+	}
+
+	created, err := s.client.RequestCreate(ctx, protocol.RequestCreateParams{
+		ThreadID:    threadID,
+		Kind:        protocol.RequestKindClarify,
+		Title:       title,
+		Description: strings.TrimSpace(args.Description),
+		ToolName:    "capy_clarify_questions",
+		Questions:   questions,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	deadline := time.Now().Add(time.Duration(timeoutSec) * time.Second)
+	latest := created
+	timedOut := false
+	for latest.Status == protocol.RequestStatusPending {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			timedOut = true
+			break
+		}
+		sleepDur := clarifyPollInterval
+		if remaining < sleepDur {
+			sleepDur = remaining
+		}
+		timer := time.NewTimer(sleepDur)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		got, err := s.client.RequestGet(ctx, created.ID)
+		if err != nil {
+			return nil, err
+		}
+		latest = got
+	}
+
+	resp := clarifyResponse{
+		RequestID:  latest.ID,
+		Status:     latest.Status,
+		TimedOut:   timedOut,
+		Resolution: latest.Resolution,
+	}
+	if latest.Resolution != nil {
+		resp.Decision = latest.Resolution.Decision
+		resp.Answers = latest.Resolution.Answers
+		resp.Note = latest.Resolution.Note
+	}
+	return resp, nil
+}
+
+// --- Message Agent ---
+
+type messageAgentResponse struct {
+	FromThreadID string                      `json:"fromThreadId"`
+	ToThreadID   string                      `json:"toThreadId"`
+	ToCode       string                      `json:"toCode,omitempty"`
+	ToTitle      string                      `json:"toTitle,omitempty"`
+	Upward       bool                        `json:"upward"`
+	State        string                      `json:"state"`
+	Result       *protocol.MessageSendResult `json:"result,omitempty"`
+}
+
+func (s *Server) resolveThreadRef(ctx context.Context, ref string) (*protocol.Thread, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.EqualFold(ref, "this") {
+		threadID, err := s.requireThreadID()
+		if err != nil {
+			return nil, err
+		}
+		return s.client.ThreadGet(ctx, threadID)
+	}
+	if th, err := s.client.ThreadGet(ctx, ref); err == nil && th != nil {
+		return th, nil
+	}
+	list, err := s.client.ThreadList(ctx, protocol.ThreadListParams{
+		Query:           ref,
+		IncludeArchived: true,
+		IncludeSubagent: true,
+		Limit:           50,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if list != nil {
+		for i := range list.Threads {
+			th := list.Threads[i]
+			if th.ID == ref || strings.EqualFold(th.Code, ref) {
+				return &th, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("thread %q not found", ref)
+}
+
+func (s *Server) handleMessageAgent(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		To       string `json:"to"`
+		Message  string `json:"message"`
+		Text     string `json:"text"`
+		State    string `json:"state"`
+		Delivery string `json:"delivery"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	body := firstNonEmptyStr(args.Message, args.Text)
+	if body == "" {
+		return nil, errInvalidArgs("message is required")
+	}
+	state := strings.ToLower(strings.TrimSpace(args.State))
+	if state == "" {
+		state = "working"
+	}
+	switch state {
+	case "working", "final", "needs_you":
+	default:
+		return nil, errInvalidArgs("state %q must be one of working, final, needs_you", state)
+	}
+	delivery := strings.ToLower(strings.TrimSpace(args.Delivery))
+	if delivery != "" && delivery != "auto" && delivery != "queue" && delivery != "steer" && delivery != "interrupt" {
+		return nil, errInvalidArgs("delivery %q must be one of auto, queue, steer, interrupt", delivery)
+	}
+
+	threadID, err := s.requireThreadID()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+
+	current, err := s.client.ThreadGet(ctx, threadID)
+	if err != nil {
+		return nil, err
+	}
+
+	var target *protocol.Thread
+	upward := false
+	if toRef := strings.TrimSpace(args.To); toRef == "" {
+		upward = true
+		parentID := firstNonEmptyStr(current.ParentThreadID, current.CaptainID)
+		if parentID == "" || parentID == current.ID {
+			return nil, errors.New("current thread has no parent or captain to report upward to")
+		}
+		target, err = s.client.ThreadGet(ctx, parentID)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		target, err = s.resolveThreadRef(ctx, toRef)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	senderLabel := firstNonEmptyStr(current.Code, current.Title, current.ID)
+	formatted := fmt.Sprintf("[agent report from %s (%s) | state=%s]\n%s", senderLabel, current.ID, state, body)
+
+	sendRes, err := s.client.MessageSend(ctx, protocol.MessageSendParams{
+		ThreadID: target.ID,
+		Text:     formatted,
+		Delivery: delivery,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return messageAgentResponse{
+		FromThreadID: current.ID,
+		ToThreadID:   target.ID,
+		ToCode:       target.Code,
+		ToTitle:      target.Title,
+		Upward:       upward,
+		State:        state,
+		Result:       sendRes,
+	}, nil
+}
+
+// --- Captain Management ---
+
+func (s *Server) handleCaptainCreate(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		Name        string `json:"name"`
+		Title       string `json:"title"`
+		Alias       string `json:"alias"`
+		Description string `json:"description"`
+		AvatarSnake string `json:"avatar_emoji"`
+		AvatarCamel string `json:"avatarEmoji"`
+		Color       string `json:"color"`
+		NoteSnake   string `json:"system_note"`
+		NoteCamel   string `json:"systemNote"`
+		ProjSnake   string `json:"project_id"`
+		ProjCamel   string `json:"projectId"`
+		ProvSnake   string `json:"provider_id"`
+		ProvCamel   string `json:"providerId"`
+		ModelSnake  string `json:"model_id"`
+		ModelCamel  string `json:"modelId"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	title := firstNonEmptyStr(args.Name, args.Title)
+	if title == "" {
+		return nil, errInvalidArgs("name is required")
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	return s.client.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		Title:      title,
+		ProjectID:  s.effectiveProjectID(firstNonEmptyStr(args.ProjSnake, args.ProjCamel)),
+		ProviderID: firstNonEmptyStr(args.ProvSnake, args.ProvCamel),
+		ModelID:    firstNonEmptyStr(args.ModelSnake, args.ModelCamel),
+		Meta: protocol.CaptainMeta{
+			Alias:       strings.TrimSpace(args.Alias),
+			Description: strings.TrimSpace(args.Description),
+			AvatarEmoji: firstNonEmptyStr(args.AvatarSnake, args.AvatarCamel),
+			Color:       strings.TrimSpace(args.Color),
+			SystemNote:  firstNonEmptyStr(args.NoteSnake, args.NoteCamel),
+		},
+	})
+}
+
+func (s *Server) handleCaptainList(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		Search string `json:"search"`
+		Query  string `json:"query"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	res, err := s.client.CaptainList(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q := strings.ToLower(firstNonEmptyStr(args.Search, args.Query))
+	captains := []protocol.Thread{}
+	if res != nil {
+		for _, c := range res.Captains {
+			if q != "" {
+				alias := ""
+				desc := ""
+				if c.CaptainMeta != nil {
+					alias = c.CaptainMeta.Alias
+					desc = c.CaptainMeta.Description
+				}
+				hay := strings.ToLower(c.ID + " " + c.Code + " " + c.Title + " " + alias + " " + desc)
+				if !strings.Contains(hay, q) {
+					continue
+				}
+			}
+			captains = append(captains, c)
+		}
+	}
+	return protocol.CaptainListResult{Captains: captains}, nil
+}
+
+type captainStatusResponse struct {
+	AsOf    time.Time           `json:"asOf"`
+	Captain crewThreadSummary   `json:"captain"`
+	Crew    captainCrewHealth   `json:"crew"`
+	Usage   protocol.TokenUsage `json:"usage"`
+}
+
+type captainCrewHealth struct {
+	Total          int                 `json:"total"`
+	Active         int                 `json:"active"`
+	NeedsAttention int                 `json:"needsAttention"`
+	ByStatus       map[string]int      `json:"byStatus"`
+	Threads        []crewThreadSummary `json:"threads"`
+}
+
+func (s *Server) resolveCaptainRef(ctx context.Context, ref string) (*protocol.Thread, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.EqualFold(ref, "this") {
+		threadID, err := s.requireThreadID()
+		if err != nil {
+			return nil, err
+		}
+		cur, err := s.client.ThreadGet(ctx, threadID)
+		if err != nil {
+			return nil, err
+		}
+		if cur.Kind == protocol.ThreadKindCaptain {
+			return cur, nil
+		}
+		if cur.CaptainID != "" {
+			return s.client.ThreadGet(ctx, cur.CaptainID)
+		}
+		return nil, errors.New("current thread is neither a Captain nor attached to a Captain")
+	}
+
+	if th, err := s.client.ThreadGet(ctx, ref); err == nil && th != nil && th.Kind == protocol.ThreadKindCaptain {
+		return th, nil
+	}
+	list, err := s.client.CaptainList(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if list != nil {
+		for i := range list.Captains {
+			c := list.Captains[i]
+			alias := ""
+			if c.CaptainMeta != nil {
+				alias = c.CaptainMeta.Alias
+			}
+			if c.ID == ref || strings.EqualFold(c.Code, ref) || strings.EqualFold(c.Title, ref) || (alias != "" && strings.EqualFold(alias, ref)) {
+				return &c, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("captain %q not found", ref)
+}
+
+func (s *Server) handleCaptainStatus(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		Captain string `json:"captain"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	capThread, err := s.resolveCaptainRef(ctx, args.Captain)
+	if err != nil {
+		return nil, err
+	}
+	crewRes, err := s.client.CaptainCrewList(ctx, capThread.ID)
+	if err != nil {
+		return nil, err
+	}
+	childrenRes, err := s.client.ThreadChildren(ctx, capThread.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	byStatus := map[string]int{
+		string(protocol.ThreadStatusIdle):    0,
+		string(protocol.ThreadStatusWorking): 0,
+		string(protocol.ThreadStatusWaiting): 0,
+		string(protocol.ThreadStatusError):   0,
+	}
+	summaries := []crewThreadSummary{}
+	active := 0
+	needsAttn := 0
+
+	var totalUsage protocol.TokenUsage
+	addUsage := func(u protocol.TokenUsage) {
+		totalUsage.InputTokens += u.InputTokens
+		totalUsage.OutputTokens += u.OutputTokens
+		totalUsage.CacheReadTokens += u.CacheReadTokens
+		totalUsage.CacheWriteTokens += u.CacheWriteTokens
+		totalUsage.ReasoningTokens += u.ReasoningTokens
+		totalUsage.TotalTokens += u.TotalTokens
+		totalUsage.EstimatedCostUSD += u.EstimatedCostUSD
+	}
+	if u, uerr := s.client.UsageThread(ctx, capThread.ID); uerr == nil && u != nil {
+		addUsage(u.Usage)
+	}
+
+	seenCrew := make(map[string]bool)
+	addCrew := func(items []protocol.Thread) {
+		for _, th := range items {
+			if th.ID == "" || th.ID == capThread.ID || seenCrew[th.ID] {
+				continue
+			}
+			seenCrew[th.ID] = true
+			summaries = append(summaries, summarizeCrewThread(th))
+			byStatus[string(th.Status)]++
+			if isCrewThreadRunning(&th) {
+				active++
+			}
+			if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting {
+				needsAttn++
+			}
+			if u, uerr := s.client.UsageThread(ctx, th.ID); uerr == nil && u != nil {
+				addUsage(u.Usage)
+			}
+		}
+	}
+	if crewRes != nil {
+		addCrew(crewRes.Threads)
+	}
+	if childrenRes != nil {
+		addCrew(childrenRes.Children)
+	}
+
+	return captainStatusResponse{
+		AsOf:    time.Now().UTC(),
+		Captain: summarizeCrewThread(*capThread),
+		Crew: captainCrewHealth{
+			Total:          len(summaries),
+			Active:         active,
+			NeedsAttention: needsAttn,
+			ByStatus:       byStatus,
+			Threads:        summaries,
+		},
+		Usage: totalUsage,
+	}, nil
+}
+
+type crewRemoveResponse struct {
+	CaptainID string   `json:"captainId"`
+	Removed   []string `json:"removed"`
+	Reason    string   `json:"reason,omitempty"`
+}
+
+func (s *Server) handleCrewRemove(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		ThreadIDSnake  string   `json:"thread_id"`
+		ThreadID       string   `json:"threadId"`
+		ThreadIDsSnake []string `json:"thread_ids"`
+		ThreadIDs      []string `json:"threadIds"`
+		Reason         string   `json:"reason"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+
+	var ids []string
+	seen := make(map[string]bool)
+	addID := func(id string) {
+		id = strings.TrimSpace(id)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	addID(args.ThreadIDSnake)
+	addID(args.ThreadID)
+	for _, id := range args.ThreadIDsSnake {
+		addID(id)
+	}
+	for _, id := range args.ThreadIDs {
+		addID(id)
+	}
+	if len(ids) == 0 {
+		return nil, errInvalidArgs("thread_id or thread_ids is required")
+	}
+
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	capThread, err := s.resolveCaptainRef(ctx, "this")
+	if err != nil {
+		return nil, err
+	}
+	for _, tid := range ids {
+		if _, err := s.client.CaptainCrewRemove(ctx, protocol.CaptainCrewParams{
+			CaptainID: capThread.ID,
+			ThreadID:  tid,
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return crewRemoveResponse{
+		CaptainID: capThread.ID,
+		Removed:   ids,
+		Reason:    strings.TrimSpace(args.Reason),
+	}, nil
+}
+
+// --- Subagent Lifecycle ---
+
+type subagentListResponse struct {
+	ParentThreadID string              `json:"parentThreadId"`
+	Subagents      []crewThreadSummary `json:"subagents"`
+}
+
+func (s *Server) handleSubagentList(ctx context.Context, _ json.RawMessage) (any, error) {
+	threadID, err := s.requireThreadID()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	res, err := s.client.ThreadChildren(ctx, threadID)
+	if err != nil {
+		return nil, err
+	}
+	out := []crewThreadSummary{}
+	if res != nil {
+		for _, ch := range res.Children {
+			out = append(out, summarizeCrewThread(ch))
+		}
+	}
+	return subagentListResponse{
+		ParentThreadID: threadID,
+		Subagents:      out,
+	}, nil
+}
+
+func (s *Server) handleSubagentCreate(ctx context.Context, raw json.RawMessage) (any, error) {
+	// Ensure kind defaults to subagent and delegates cleanly to crew_spawn mechanics.
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, errInvalidArgs("invalid arguments: %v", err)
+	}
+	if obj == nil {
+		obj = map[string]any{}
+	}
+	obj["kind"] = string(protocol.ThreadKindSubagent)
+	patched, err := json.Marshal(obj)
+	if err != nil {
+		return nil, err
+	}
+	return s.handleCrewSpawn(ctx, patched)
+}
+
+type subagentStopResponse struct {
+	Stopped []string `json:"stopped"`
+	Count   int      `json:"count"`
+}
+
+func (s *Server) handleSubagentStop(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		ThreadIDSnake  string   `json:"thread_id"`
+		ThreadID       string   `json:"threadId"`
+		ThreadIDsSnake []string `json:"thread_ids"`
+		ThreadIDs      []string `json:"threadIds"`
+		All            bool     `json:"all"`
+		Teardown       bool     `json:"teardown"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+
+	var requested []string
+	seen := make(map[string]bool)
+	addID := func(id string) {
+		id = strings.TrimSpace(id)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			requested = append(requested, id)
+		}
+	}
+	addID(args.ThreadIDSnake)
+	addID(args.ThreadID)
+	for _, id := range args.ThreadIDsSnake {
+		addID(id)
+	}
+	for _, id := range args.ThreadIDs {
+		addID(id)
+	}
+	if !args.All && len(requested) == 0 {
+		return nil, errInvalidArgs("thread_id, thread_ids, or all=true is required")
+	}
+
+	threadID, err := s.requireThreadID()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+
+	childrenRes, err := s.client.ThreadChildren(ctx, threadID)
+	if err != nil {
+		return nil, err
+	}
+	childSet := make(map[string]bool)
+	var allChildIDs []string
+	if childrenRes != nil {
+		for _, ch := range childrenRes.Children {
+			childSet[ch.ID] = true
+			allChildIDs = append(allChildIDs, ch.ID)
+		}
+	}
+
+	targets := requested
+	if args.All {
+		targets = allChildIDs
+	} else {
+		for _, tid := range targets {
+			if !childSet[tid] {
+				return nil, fmt.Errorf("thread %q is not a direct child subagent of %q", tid, threadID)
+			}
+		}
+	}
+
+	stopped := make([]string, 0, len(targets))
+	for _, tid := range targets {
+		if _, err := s.client.ThreadStop(ctx, protocol.ThreadStopParams{
+			ThreadID: tid,
+			Teardown: args.Teardown,
+		}); err != nil {
+			return nil, err
+		}
+		stopped = append(stopped, tid)
+	}
+	return subagentStopResponse{
+		Stopped: stopped,
+		Count:   len(stopped),
+	}, nil
+}
+
+// --- Thread Management ---
+
+func (s *Server) handleThreadList(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		ProjSnake  string `json:"project_id"`
+		ProjCamel  string `json:"projectId"`
+		CapSnake   string `json:"captain_id"`
+		CapCamel   string `json:"captainId"`
+		Kind       string `json:"kind"`
+		Status     string `json:"status"`
+		Query      string `json:"query"`
+		Search     string `json:"search"`
+		ArchSnake  bool   `json:"include_archived"`
+		ArchCamel  bool   `json:"includeArchived"`
+		SubSnake   bool   `json:"include_subagents"`
+		SubCamel   bool   `json:"includeSubagents"`
+		Limit      int    `json:"limit"`
+		Offset     int    `json:"offset"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	if args.Limit < 0 || args.Limit > 200 {
+		return nil, errInvalidArgs("limit must be between 0 and 200")
+	}
+	if args.Offset < 0 {
+		return nil, errInvalidArgs("offset must be >= 0")
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	return s.client.ThreadList(ctx, protocol.ThreadListParams{
+		ProjectID:       firstNonEmptyStr(args.ProjSnake, args.ProjCamel),
+		CaptainID:       firstNonEmptyStr(args.CapSnake, args.CapCamel),
+		Kind:            protocol.ThreadKind(strings.TrimSpace(args.Kind)),
+		Status:          protocol.ThreadStatus(strings.TrimSpace(args.Status)),
+		Query:           firstNonEmptyStr(args.Query, args.Search),
+		IncludeArchived: args.ArchSnake || args.ArchCamel,
+		IncludeSubagent: args.SubSnake || args.SubCamel,
+		Limit:           args.Limit,
+		Offset:          args.Offset,
+	})
+}
+
+type threadGetResponse struct {
+	Thread   *protocol.Thread   `json:"thread"`
+	Messages []protocol.Message `json:"messages,omitempty"`
+}
+
+func (s *Server) handleThreadGet(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		ThreadIDSnake string `json:"thread_id"`
+		ThreadID      string `json:"threadId"`
+		IncMsgSnake   bool   `json:"include_messages"`
+		IncMsgCamel   bool   `json:"includeMessages"`
+		LimitSnake    int    `json:"message_limit"`
+		LimitCamel    int    `json:"messageLimit"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	th, err := s.resolveThreadRef(ctx, firstNonEmptyStr(args.ThreadIDSnake, args.ThreadID))
+	if err != nil {
+		return nil, err
+	}
+	resp := threadGetResponse{Thread: th}
+	if args.IncMsgSnake || args.IncMsgCamel {
+		limit := args.LimitSnake
+		if limit == 0 {
+			limit = args.LimitCamel
+		}
+		if limit == 0 {
+			limit = 20
+		}
+		if limit < 1 || limit > 200 {
+			return nil, errInvalidArgs("message_limit must be between 1 and 200")
+		}
+		if msgRes, merr := s.client.MessageList(ctx, protocol.MessageListParams{
+			ThreadID: th.ID,
+			Limit:    limit,
+		}); merr == nil && msgRes != nil {
+			resp.Messages = msgRes.Messages
+		}
+	}
+	return resp, nil
+}
+
+func (s *Server) handleThreadRename(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		ThreadIDSnake string `json:"thread_id"`
+		ThreadID      string `json:"threadId"`
+		Title         string `json:"title"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	title := strings.TrimSpace(args.Title)
+	if title == "" {
+		return nil, errInvalidArgs("title is required")
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	th, err := s.resolveThreadRef(ctx, firstNonEmptyStr(args.ThreadIDSnake, args.ThreadID))
+	if err != nil {
+		return nil, err
+	}
+	custom := true
+	return s.client.ThreadUpdate(ctx, protocol.ThreadUpdateParams{
+		ID:          th.ID,
+		Title:       &title,
+		TitleCustom: &custom,
+	})
+}
+
+func (s *Server) handleThreadArchive(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		ThreadIDSnake string `json:"thread_id"`
+		ThreadID      string `json:"threadId"`
+		Archived      *bool  `json:"archived"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	archived := true
+	if args.Archived != nil {
+		archived = *args.Archived
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	th, err := s.resolveThreadRef(ctx, firstNonEmptyStr(args.ThreadIDSnake, args.ThreadID))
+	if err != nil {
+		return nil, err
+	}
+	return s.client.ThreadArchive(ctx, protocol.ThreadToggleParams{
+		ID:    th.ID,
+		Value: archived,
+	})
+}
+
+// --- Async Wait ---
+
+type waitResponse struct {
+	Description string          `json:"description,omitempty"`
+	ReturnWhen  string          `json:"returnWhen,omitempty"`
+	Waited      bool            `json:"waited"`
+	TimedOut    bool            `json:"timedOut"`
+	ElapsedMs   int64           `json:"elapsedMs"`
+	Threads     []crewWaitEntry `json:"threads"`
+}
+
+func (s *Server) handleWait(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		ThreadIDsSnake []string `json:"thread_ids"`
+		ThreadIDs      []string `json:"threadIds"`
+		DurSnake       *int     `json:"duration_seconds"`
+		DurCamel       *int     `json:"durationSeconds"`
+		ReturnSnake    string   `json:"return_when"`
+		ReturnCamel    string   `json:"returnWhen"`
+		Description    string   `json:"description"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+
+	var targetIDs []string
+	seen := make(map[string]bool)
+	for _, id := range append(append([]string(nil), args.ThreadIDsSnake...), args.ThreadIDs...) {
+		id = strings.TrimSpace(id)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			targetIDs = append(targetIDs, id)
+		}
+	}
+
+	returnWhen := strings.ToLower(firstNonEmptyStr(args.ReturnSnake, args.ReturnCamel, "any"))
+	if returnWhen != "any" && returnWhen != "all" {
+		return nil, errInvalidArgs("return_when %q must be 'any' or 'all'", returnWhen)
+	}
+
+	durSec := 0
+	if args.DurSnake != nil {
+		durSec = *args.DurSnake
+	} else if args.DurCamel != nil {
+		durSec = *args.DurCamel
+	} else if len(targetIDs) > 0 {
+		durSec = defaultCrewWaitTimeout
+	}
+	if len(targetIDs) == 0 && durSec <= 0 {
+		return nil, errInvalidArgs("thread_ids or duration_seconds is required")
+	}
+	if durSec < 1 || durSec > maxCrewWaitTimeout {
+		return nil, errInvalidArgs("duration_seconds must be between 1 and %d", maxCrewWaitTimeout)
+	}
+
+	startedAt := time.Now()
+	if len(targetIDs) == 0 {
+		timer := time.NewTimer(time.Duration(durSec) * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		return waitResponse{
+			Description: strings.TrimSpace(args.Description),
+			Waited:      true,
+			TimedOut:    false,
+			ElapsedMs:   time.Since(startedAt).Milliseconds(),
+			Threads:     []crewWaitEntry{},
+		}, nil
+	}
+
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+
+	deadline := startedAt.Add(time.Duration(durSec) * time.Second)
+	timedOut := false
+	snapshots := make([]*protocol.Thread, len(targetIDs))
+	waitAll := returnWhen == "all"
+
+	for {
+		allDone := true
+		anyDone := false
+		for i, id := range targetIDs {
+			th, err := s.client.ThreadGet(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			snapshots[i] = th
+			if isCrewThreadRunning(th) {
+				allDone = false
+			} else {
+				anyDone = true
+			}
+		}
+		if (waitAll && allDone) || (!waitAll && anyDone) {
+			break
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			timedOut = true
+			break
+		}
+		sleepDur := crewWaitPollInterval
+		if remaining < sleepDur {
+			sleepDur = remaining
+		}
+		timer := time.NewTimer(sleepDur)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+
+	entries := make([]crewWaitEntry, 0, len(snapshots))
+	for _, th := range snapshots {
+		entry := crewWaitEntry{
+			Thread:         summarizeCrewThread(*th),
+			Settled:        !isCrewThreadRunning(th) && !th.NeedsAttention && th.Status != protocol.ThreadStatusWaiting,
+			NeedsAttention: th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting,
+		}
+		if msgRes, merr := s.client.MessageList(ctx, protocol.MessageListParams{
+			ThreadID: th.ID,
+			Limit:    20,
+		}); merr == nil && msgRes != nil {
+			for i := len(msgRes.Messages) - 1; i >= 0; i-- {
+				m := msgRes.Messages[i]
+				if m.Role == protocol.RoleAssistant {
+					entry.LatestAssistantMessage = m.Text
+					entry.LatestMessageID = m.ID
+					entry.LatestMessageStatus = m.Status
+					break
+				}
+			}
+			for _, req := range msgRes.Requests {
+				if req.Status == protocol.RequestStatusPending {
+					entry.PendingRequests++
+				}
+			}
+		}
+		entries = append(entries, entry)
+	}
+
+	return waitResponse{
+		Description: strings.TrimSpace(args.Description),
+		ReturnWhen:  returnWhen,
+		Waited:      true,
+		TimedOut:    timedOut,
+		ElapsedMs:   time.Since(startedAt).Milliseconds(),
+		Threads:     entries,
+	}, nil
+}
+
+// --- Pull Requests ---
+
+func (s *Server) resolveRepoPath(ctx context.Context, explicit string) string {
+	if p := strings.TrimSpace(explicit); p != "" {
+		return p
+	}
+	if s.client == nil {
+		return ""
+	}
+	if s.threadID != "" {
+		if th, err := s.client.ThreadGet(ctx, s.threadID); err == nil && th != nil {
+			if strings.TrimSpace(th.WorktreePath) != "" {
+				return th.WorktreePath
+			}
+			if th.ProjectID != "" {
+				if proj, perr := s.client.ProjectGet(ctx, th.ProjectID); perr == nil && proj != nil && proj.RootPath != "" {
+					return proj.RootPath
+				}
+			}
+		}
+	}
+	if s.projectID != "" {
+		if proj, perr := s.client.ProjectGet(ctx, s.projectID); perr == nil && proj != nil {
+			return proj.RootPath
+		}
+	}
+	return ""
+}
+
+func (s *Server) handlePRList(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		ProjSnake string `json:"project_id"`
+		ProjCamel string `json:"projectId"`
+		RepoSnake string `json:"repo_path"`
+		RepoCamel string `json:"repoPath"`
+		State     string `json:"state"`
+		Author    string `json:"author"`
+		Refresh   bool   `json:"refresh"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	state := protocol.PullState(strings.TrimSpace(args.State))
+	if state != "" {
+		switch state {
+		case protocol.PullStateOpen, protocol.PullStateDraft, protocol.PullStateMerged, protocol.PullStateClosed:
+		default:
+			return nil, errInvalidArgs("state %q must be one of open, draft, merged, closed", state)
+		}
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	return s.client.PRList(ctx, protocol.PRListParams{
+		ProjectID: s.effectiveProjectID(firstNonEmptyStr(args.ProjSnake, args.ProjCamel)),
+		RepoPath:  firstNonEmptyStr(args.RepoSnake, args.RepoCamel),
+		State:     state,
+		Author:    strings.TrimSpace(args.Author),
+		Refresh:   args.Refresh,
+	})
+}
+
+func (s *Server) handlePROverview(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		Number    int    `json:"number"`
+		RepoSnake string `json:"repo_path"`
+		RepoCamel string `json:"repoPath"`
+		FullSnake string `json:"repo_full_name"`
+		FullCamel string `json:"repoFullName"`
+		Refresh   bool   `json:"refresh"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	if args.Number <= 0 {
+		return nil, errInvalidArgs("number must be > 0")
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	return s.client.PRGet(ctx, protocol.PRGetParams{
+		RepoPath: s.resolveRepoPath(ctx, firstNonEmptyStr(args.RepoSnake, args.RepoCamel)),
+		RepoFull: firstNonEmptyStr(args.FullSnake, args.FullCamel),
+		Number:   args.Number,
+		Refresh:  args.Refresh,
+	})
+}
+
+type prChecksResponse struct {
+	Number  int                  `json:"number"`
+	Verdict string               `json:"verdict"`
+	Checks  []protocol.PullCheck `json:"checks"`
+}
+
+func computeChecksVerdict(checks []protocol.PullCheck) string {
+	if len(checks) == 0 {
+		return "none"
+	}
+	hasFailure := false
+	hasRunning := false
+	hasPass := false
+	for _, ch := range checks {
+		st := strings.ToLower(strings.TrimSpace(ch.Status))
+		conc := strings.ToLower(strings.TrimSpace(ch.Conclusion))
+		if st != "" && st != "completed" {
+			hasRunning = true
+			continue
+		}
+		switch conc {
+		case "failure", "timed_out", "cancelled", "canceled", "action_required", "startup_failure":
+			hasFailure = true
+		case "pending", "":
+			hasRunning = true
+		case "success":
+			hasPass = true
+		}
+	}
+	switch {
+	case hasFailure:
+		return "failed"
+	case hasRunning:
+		return "running"
+	case hasPass:
+		return "green"
+	default:
+		return "no_pass"
+	}
+}
+
+func (s *Server) handlePRChecks(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		Number    int    `json:"number"`
+		RepoSnake string `json:"repo_path"`
+		RepoCamel string `json:"repoPath"`
+		FullSnake string `json:"repo_full_name"`
+		FullCamel string `json:"repoFullName"`
+		Refresh   bool   `json:"refresh"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	if args.Number <= 0 {
+		return nil, errInvalidArgs("number must be > 0")
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	res, err := s.client.PRChecks(ctx, protocol.PRGetParams{
+		RepoPath: s.resolveRepoPath(ctx, firstNonEmptyStr(args.RepoSnake, args.RepoCamel)),
+		RepoFull: firstNonEmptyStr(args.FullSnake, args.FullCamel),
+		Number:   args.Number,
+		Refresh:  args.Refresh,
+	})
+	if err != nil {
+		return nil, err
+	}
+	checks := []protocol.PullCheck{}
+	if res != nil && res.Checks != nil {
+		checks = res.Checks
+	}
+	return prChecksResponse{
+		Number:  args.Number,
+		Verdict: computeChecksVerdict(checks),
+		Checks:  checks,
+	}, nil
+}
+
+func (s *Server) handlePRComments(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		Number    int    `json:"number"`
+		RepoSnake string `json:"repo_path"`
+		RepoCamel string `json:"repoPath"`
+		FullSnake string `json:"repo_full_name"`
+		FullCamel string `json:"repoFullName"`
+		Refresh   bool   `json:"refresh"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	if args.Number <= 0 {
+		return nil, errInvalidArgs("number must be > 0")
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	return s.client.PRComments(ctx, protocol.PRGetParams{
+		RepoPath: s.resolveRepoPath(ctx, firstNonEmptyStr(args.RepoSnake, args.RepoCamel)),
+		RepoFull: firstNonEmptyStr(args.FullSnake, args.FullCamel),
+		Number:   args.Number,
+		Refresh:  args.Refresh,
+	})
+}
+
+func (s *Server) handlePRComment(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		Number    int    `json:"number"`
+		Body      string `json:"body"`
+		RepoSnake string `json:"repo_path"`
+		RepoCamel string `json:"repoPath"`
+		Path      string `json:"path"`
+		Line      int    `json:"line"`
+		Side      string `json:"side"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	if args.Number <= 0 {
+		return nil, errInvalidArgs("number must be > 0")
+	}
+	if strings.TrimSpace(args.Body) == "" {
+		return nil, errInvalidArgs("body is required")
+	}
+	if side := strings.TrimSpace(args.Side); side != "" && side != "LEFT" && side != "RIGHT" {
+		return nil, errInvalidArgs("side %q must be LEFT or RIGHT", side)
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	return s.client.PRComment(ctx, protocol.PRCommentParams{
+		RepoPath: s.resolveRepoPath(ctx, firstNonEmptyStr(args.RepoSnake, args.RepoCamel)),
+		Number:   args.Number,
+		Body:     args.Body,
+		Path:     strings.TrimSpace(args.Path),
+		Line:     args.Line,
+		Side:     strings.TrimSpace(args.Side),
+	})
+}
+
+// --- Automations ---
+
+func (s *Server) handleAutomationList(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		ProjSnake string `json:"project_id"`
+		ProjCamel string `json:"projectId"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	return s.client.AutomationList(ctx, protocol.AutomationListParams{
+		ProjectID: s.effectiveProjectID(firstNonEmptyStr(args.ProjSnake, args.ProjCamel)),
+	})
+}
+
+func (s *Server) handleAutomationCreate(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		Prompt      string `json:"prompt"`
+		ProjSnake   string `json:"project_id"`
+		ProjCamel   string `json:"projectId"`
+		CronSnake   string `json:"cron_expr"`
+		CronCamel   string `json:"cronExpr"`
+		Timezone    string `json:"timezone"`
+		Enabled     *bool  `json:"enabled"`
+		ProvSnake   string `json:"provider_id"`
+		ProvCamel   string `json:"providerId"`
+		ModelSnake  string `json:"model_id"`
+		ModelCamel  string `json:"modelId"`
+		Effort      string `json:"effort"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	name := strings.TrimSpace(args.Name)
+	if name == "" {
+		return nil, errInvalidArgs("name is required")
+	}
+	prompt := strings.TrimSpace(args.Prompt)
+	if prompt == "" {
+		return nil, errInvalidArgs("prompt is required")
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+
+	// Per Capy convention, agent-created automations default to enabled=false for human approval.
+	enabled := false
+	if args.Enabled != nil {
+		enabled = *args.Enabled
+	}
+	return s.client.AutomationCreate(ctx, protocol.AutomationCreateParams{
+		Name:        name,
+		Description: strings.TrimSpace(args.Description),
+		ProjectID:   s.effectiveProjectID(firstNonEmptyStr(args.ProjSnake, args.ProjCamel)),
+		Prompt:      prompt,
+		CronExpr:    firstNonEmptyStr(args.CronSnake, args.CronCamel),
+		Timezone:    strings.TrimSpace(args.Timezone),
+		Enabled:     enabled,
+		ProviderID:  firstNonEmptyStr(args.ProvSnake, args.ProvCamel),
+		ModelID:     firstNonEmptyStr(args.ModelSnake, args.ModelCamel),
+		Effort:      protocol.ReasoningEffort(strings.TrimSpace(args.Effort)),
+	})
+}
+
+func (s *Server) handleAutomationTrigger(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		ID string `json:"id"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(args.ID)
+	if id == "" {
+		return nil, errInvalidArgs("id is required")
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	return s.client.AutomationTrigger(ctx, id)
+}
+
+// --- Memory Supersede ---
+
+type memorySupersedeResponse struct {
+	Topic        *protocol.MemoryTopic `json:"topic"`
+	SupersededBy string                `json:"supersededBy"`
+	SupersededAt string                `json:"supersededAt"`
+	Retired      bool                  `json:"retired"`
+}
+
+func (s *Server) handleMemorySupersede(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		ID              string `json:"id"`
+		SupersededSnake string `json:"superseded_by"`
+		SupersededCamel string `json:"supersededBy"`
+		RulesFile       string `json:"rules_file"`
+		Retire          *bool  `json:"retire"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(args.ID)
+	if id == "" {
+		return nil, errInvalidArgs("id is required")
+	}
+	supersededBy := firstNonEmptyStr(args.SupersededSnake, args.SupersededCamel, args.RulesFile)
+	if supersededBy == "" {
+		return nil, errInvalidArgs("superseded_by is required")
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+
+	existing, err := s.client.MemoryGet(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	today := time.Now().UTC().Format("2006-01-02")
+	marker := fmt.Sprintf("[superseded by %s, %s]", supersededBy, today)
+
+	desc := strings.TrimSpace(existing.Description)
+	if !strings.Contains(desc, marker) {
+		if desc == "" {
+			desc = marker
+		} else {
+			desc = desc + " " + marker
+		}
+	}
+	body := strings.TrimSpace(existing.Body)
+	note := fmt.Sprintf("\n\n---\nsuperseded-by: %s\nsuperseded-at: %s\n", supersededBy, today)
+	if !strings.Contains(body, "superseded-by:") {
+		body = body + note
+	}
+
+	saved, err := s.client.MemorySave(ctx, protocol.MemorySaveParams{
+		ID:             existing.ID,
+		Scope:          existing.Scope,
+		ProjectID:      existing.ProjectID,
+		File:           existing.File,
+		Title:          existing.Title,
+		Description:    desc,
+		Body:           body,
+		SourceThreadID: firstNonEmptyStr(s.threadID, existing.SourceThreadID),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	retire := true
+	if args.Retire != nil {
+		retire = *args.Retire
+	}
+	if retire {
+		if forgotten, ferr := s.client.MemoryForget(ctx, saved.ID); ferr == nil && forgotten != nil {
+			saved = forgotten
+		} else if ferr != nil {
+			return nil, ferr
+		}
+	}
+
+	return memorySupersedeResponse{
+		Topic:        saved,
+		SupersededBy: supersededBy,
+		SupersededAt: today,
+		Retired:      retire,
+	}, nil
+}

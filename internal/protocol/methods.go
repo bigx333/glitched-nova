@@ -68,6 +68,8 @@ const (
 
 	// request.* (interactive takeovers: clarify, permission, env_request)
 	MethodRequestList    = "request.list"
+	MethodRequestGet     = "request.get"
+	MethodRequestCreate  = "request.create"
 	MethodRequestResolve = "request.resolve"
 	MethodRequestDismiss = "request.dismiss"
 
@@ -250,11 +252,29 @@ const (
 // (injected MCP servers). All other methods require ScopeFull.
 var agentAllowedMethods = map[string]bool{
 	MethodDaemonHealth:      true,
+	MethodProjectGet:        true,
+	MethodThreadList:        true,
 	MethodThreadGet:         true,
+	MethodThreadCreate:      true,
+	MethodThreadUpdate:      true,
+	MethodThreadArchive:     true,
 	MethodThreadChildren:    true,
+	MethodThreadStop:        true,
+	MethodMessageList:       true,
+	MethodMessageSend:       true,
+	MethodRequestList:       true,
+	MethodRequestGet:        true,
+	MethodRequestCreate:     true,
+	MethodCaptainList:       true,
+	MethodCaptainCreate:     true,
+	MethodCaptainCrewList:   true,
+	MethodCaptainCrewAdd:    true,
+	MethodCaptainCrewRemove: true,
 	MethodMemoryList:        true,
 	MethodMemoryGet:         true,
 	MethodMemorySave:        true,
+	MethodMemoryForget:      true,
+	MethodDriveVolumeList:   true,
 	MethodDriveTree:         true,
 	MethodDriveRead:         true,
 	MethodDriveWrite:        true,
@@ -263,12 +283,21 @@ var agentAllowedMethods = map[string]bool{
 	MethodIssueCreate:       true,
 	MethodIssueUpdate:       true,
 	MethodIssueAddComment:   true,
+	MethodPRList:            true,
+	MethodPRGet:             true,
+	MethodPRChecks:          true,
+	MethodPRComments:        true,
+	MethodPRComment:         true,
+	MethodAutomationList:    true,
+	MethodAutomationCreate:  true,
+	MethodAutomationTrigger: true,
 	MethodSearchFiles:       true,
 	MethodSearchContent:     true,
 	MethodGitStatus:         true,
 	MethodGitDiff:           true,
 	MethodPortsList:         true,
 	MethodSkillList:         true,
+	MethodUsageThread:       true,
 }
 
 // RequiredScope returns the minimum Scope required to invoke method.
@@ -597,6 +626,18 @@ type RequestListParams struct {
 
 type RequestListResult struct {
 	Requests []RuntimeRequest `json:"requests"`
+}
+
+type RequestCreateParams struct {
+	ThreadID    string             `json:"threadId"`
+	RunID       string             `json:"runId,omitempty"`
+	ToolCallID  string             `json:"toolCallId,omitempty"`
+	Kind        RuntimeRequestKind `json:"kind"`
+	Title       string             `json:"title"`
+	Description string             `json:"description,omitempty"`
+	ToolName    string             `json:"toolName,omitempty"`
+	Questions   []ClarifyQuestion  `json:"questions,omitempty"`
+	EnvFields   []EnvRequestField  `json:"envFields,omitempty"`
 }
 
 type RequestResolveParams struct {

@@ -81,6 +81,7 @@ type SessionRequest struct {
 	PermissionMode    protocol.PermissionMode  `json:"permissionMode,omitempty"`
 	SystemPrompt      string                   `json:"systemPrompt,omitempty"`
 	MCPConfigPath     string                   `json:"mcpConfigPath,omitempty"`
+	CodexMCPArgs      []string                 `json:"codexMcpArgs,omitempty"`
 	Env               map[string]string        `json:"env,omitempty"`
 	ExtraArgs         []string                 `json:"extraArgs,omitempty"`
 	HeartbeatInterval time.Duration            `json:"-"`

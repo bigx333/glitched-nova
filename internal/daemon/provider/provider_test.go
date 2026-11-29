@@ -1877,3 +1877,118 @@ func waitEvent(t *testing.T, ch <-chan AgentEvent, kind AgentEventKind, timeout 
 		}
 	}
 }
+
+func TestProvider_ClaudeAndCodexMCPArgInjection(t *testing.T) {
+	tmp := t.TempDir()
+
+	// 1. Codex: verify req.CodexMCPArgs (-c mcp_servers.*) are passed BEFORE "app-server".
+	codexArgsLog := filepath.Join(tmp, "codex_args.txt")
+	fakeCodex := filepath.Join(tmp, "fake-codex")
+	codexScript := `#!/bin/sh
+printf '%s\n' "$@" > "$ARGS_LOG"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"userAgent":"codex-test"}}\n'
+      ;;
+    *'"method":"thread/start"'*)
+      printf '{"jsonrpc":"2.0","id":2,"result":{"thread":{"id":"codex_thr_mcp"}}}\n'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeCodex, []byte(codexScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	codexAdapter := NewCodexAdapter(CodexConfig{
+		BinaryPath: fakeCodex,
+		Env:        map[string]string{"ARGS_LOG": codexArgsLog},
+	})
+	codexSess, err := codexAdapter.StartSession(context.Background(), SessionRequest{
+		ThreadID: "thr_codex_mcp",
+		CodexMCPArgs: []string{
+			"-c", `mcp_servers.capy.command="/usr/local/bin/capy"`,
+			"-c", `mcp_servers.capy.args=["mcp", "--thread", "thr_codex_mcp"]`,
+			"-c", `mcp_servers.docs.url="https://docs.example.com/mcp"`,
+		},
+	}, NewTurnControl(context.Background()))
+	if err != nil {
+		t.Fatalf("CodexAdapter.StartSession: %v", err)
+	}
+	_ = codexSess.Close()
+
+	codexRaw, err := os.ReadFile(codexArgsLog)
+	if err != nil {
+		t.Fatalf("read codex args log: %v", err)
+	}
+	codexLines := strings.Split(strings.TrimSpace(string(codexRaw)), "\n")
+	appServerIdx := -1
+	capyCmdIdx := -1
+	docsURLIdx := -1
+	for i, arg := range codexLines {
+		if arg == "app-server" {
+			appServerIdx = i
+		}
+		if strings.HasPrefix(arg, "mcp_servers.capy.command=") {
+			capyCmdIdx = i
+		}
+		if strings.HasPrefix(arg, "mcp_servers.docs.url=") {
+			docsURLIdx = i
+		}
+	}
+	if appServerIdx < 0 || capyCmdIdx < 0 || docsURLIdx < 0 {
+		t.Fatalf("missing expected Codex MCP args or app-server in %v", codexLines)
+	}
+	if capyCmdIdx >= appServerIdx || docsURLIdx >= appServerIdx {
+		t.Fatalf("expected Codex -c mcp_servers.* args BEFORE app-server, got %v", codexLines)
+	}
+
+	// 2. Claude: verify --mcp-config <path> is passed WITHOUT --strict-mcp-config.
+	claudeArgsLog := filepath.Join(tmp, "claude_args.txt")
+	fakeClaude := filepath.Join(tmp, "fake-claude")
+	claudeScript := `#!/bin/sh
+printf '%s\n' "$@" > "$ARGS_LOG"
+printf '{"type":"system","subtype":"init","session_id":"claude_sess_mcp","model":"claude-sonnet-4-6"}\n'
+cat >/dev/null
+`
+	if err := os.WriteFile(fakeClaude, []byte(claudeScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mcpJSONPath := filepath.Join(tmp, "mcp.json")
+	if err := os.WriteFile(mcpJSONPath, []byte(`{"mcpServers":{"capy":{"command":"capy","args":["mcp"]}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	claudeAdapter := NewClaudeAdapter(ClaudeConfig{
+		BinaryPath: fakeClaude,
+		Env:        map[string]string{"ARGS_LOG": claudeArgsLog},
+	})
+	claudeSess, err := claudeAdapter.StartSession(context.Background(), SessionRequest{
+		ThreadID:      "thr_claude_mcp",
+		MCPConfigPath: mcpJSONPath,
+	}, NewTurnControl(context.Background()))
+	if err != nil {
+		t.Fatalf("ClaudeAdapter.StartSession: %v", err)
+	}
+	_ = waitEvent(t, claudeSess.Events(), EventSessionStarted, 3*time.Second)
+	_ = claudeSess.Close()
+
+	claudeRaw, err := os.ReadFile(claudeArgsLog)
+	if err != nil {
+		t.Fatalf("read claude args log: %v", err)
+	}
+	claudeLines := strings.Split(strings.TrimSpace(string(claudeRaw)), "\n")
+	foundMCPConfig := false
+	for i, arg := range claudeLines {
+		if arg == "--strict-mcp-config" {
+			t.Fatalf("Claude StartSession must NOT pass --strict-mcp-config, got %v", claudeLines)
+		}
+		if arg == "--mcp-config" && i+1 < len(claudeLines) && claudeLines[i+1] == mcpJSONPath {
+			foundMCPConfig = true
+		}
+	}
+	if !foundMCPConfig {
+		t.Fatalf("expected --mcp-config %q in Claude args, got %v", mcpJSONPath, claudeLines)
+	}
+}

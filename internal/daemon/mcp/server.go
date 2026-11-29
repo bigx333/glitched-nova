@@ -1,0 +1,450 @@
+// Package mcp implements the pure-Go stdio Model Context Protocol (MCP)
+// JSON-RPC 2.0 server (`capy mcp`) that exposes Capy-native tools to both
+// Claude Code and Codex CLI agents, authenticated via capyd's restricted
+// ipc-token-agent token and pinned to the calling thread/project.
+package mcp
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"capy/internal/client"
+	"capy/internal/daemon/lifecycle"
+	"capy/internal/protocol"
+)
+
+const (
+	// ProtocolVersion is the MCP specification revision advertised by capy-mcp.
+	ProtocolVersion = "2025-03-26"
+	// ServerName is the MCP serverInfo.name advertised during initialize.
+	ServerName = "capy-mcp"
+	// ServerVersion is the MCP serverInfo.version advertised during initialize.
+	ServerVersion = "0.1.0"
+)
+
+// Standard JSON-RPC 2.0 error codes.
+const (
+	JSONRPCParseError     = -32700
+	JSONRPCInvalidRequest = -32600
+	JSONRPCMethodNotFound = -32601
+	JSONRPCInvalidParams  = -32602
+	JSONRPCInternalError  = -32603
+)
+
+// Config configures an in-process or stdio Capy MCP Server.
+type Config struct {
+	DataDir   string
+	ThreadID  string
+	ProjectID string
+	Client    *client.Client
+	In        io.Reader
+	Out       io.Writer
+}
+
+type jsonRPCRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type jsonRPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
+}
+
+type jsonRPCResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *jsonRPCError   `json:"error,omitempty"`
+}
+
+type initializeResult struct {
+	ProtocolVersion string             `json:"protocolVersion"`
+	Capabilities    serverCapabilities `json:"capabilities"`
+	ServerInfo      serverInfo         `json:"serverInfo"`
+}
+
+type serverCapabilities struct {
+	Tools *toolsCapability `json:"tools,omitempty"`
+}
+
+type toolsCapability struct {
+	ListChanged bool `json:"listChanged"`
+}
+
+type serverInfo struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+// ToolDefinition describes one MCP tool returned by tools/list.
+type ToolDefinition struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	InputSchema json.RawMessage `json:"inputSchema"`
+}
+
+type toolsListResult struct {
+	Tools []ToolDefinition `json:"tools"`
+}
+
+type callToolParams struct {
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments,omitempty"`
+}
+
+// ContentBlock represents one content item in an MCP tools/call response.
+type ContentBlock struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+// CallToolResult is the MCP tools/call response payload.
+type CallToolResult struct {
+	Content []ContentBlock `json:"content"`
+	IsError bool           `json:"isError,omitempty"`
+}
+
+type invalidArgsError struct {
+	msg string
+}
+
+func (e *invalidArgsError) Error() string {
+	return e.msg
+}
+
+func errInvalidArgs(format string, args ...any) error {
+	return &invalidArgsError{msg: fmt.Sprintf(format, args...)}
+}
+
+// Server implements a line-delimited stdio MCP JSON-RPC 2.0 server backed by
+// a connected capyd RPC client pinned to a thread/project context.
+type Server struct {
+	dataDir   string
+	threadID  string
+	projectID string
+	client    *client.Client
+	in        io.Reader
+	out       io.Writer
+
+	writeMu   sync.Mutex
+	toolOrder []string
+	tools     map[string]registeredTool
+}
+
+// NewServer constructs a Capy MCP Server with all built-in tools registered.
+func NewServer(cfg Config) (*Server, error) {
+	in := cfg.In
+	if in == nil {
+		in = os.Stdin
+	}
+	out := cfg.Out
+	if out == nil {
+		out = os.Stdout
+	}
+	s := &Server{
+		dataDir:   strings.TrimSpace(cfg.DataDir),
+		threadID:  strings.TrimSpace(cfg.ThreadID),
+		projectID: strings.TrimSpace(cfg.ProjectID),
+		client:    cfg.Client,
+		in:        in,
+		out:       out,
+		tools:     make(map[string]registeredTool),
+	}
+	s.registerDefaultTools()
+	return s, nil
+}
+
+// Tools returns the ordered list of registered MCP tool definitions.
+func (s *Server) Tools() []ToolDefinition {
+	defs := make([]ToolDefinition, 0, len(s.toolOrder))
+	for _, name := range s.toolOrder {
+		defs = append(defs, s.tools[name].def)
+	}
+	return defs
+}
+
+// RunStdio reads daemon.json and ipc-token-agent from dataDir, connects an
+// agent-scoped client to capyd, and serves MCP JSON-RPC 2.0 over os.Stdin and
+// os.Stdout until EOF or ctx cancellation.
+func RunStdio(ctx context.Context, dataDir, threadID, projectID string) error {
+	return RunStdioWithIO(ctx, dataDir, threadID, projectID, os.Stdin, os.Stdout)
+}
+
+// RunStdioWithIO is the stream-injectable equivalent of RunStdio, allowing
+// callers and tests to supply explicit io.Reader / io.Writer pipes.
+func RunStdioWithIO(ctx context.Context, dataDir, threadID, projectID string, in io.Reader, out io.Writer) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dataDir = strings.TrimSpace(dataDir)
+	if dataDir == "" {
+		dataDir = strings.TrimSpace(os.Getenv(lifecycle.EnvDataDir))
+	}
+	if dataDir == "" {
+		return errors.New("mcp: dataDir is required")
+	}
+
+	bootstrap := func(context.Context) (protocol.BootstrapConfig, error) {
+		info, err := lifecycle.ReadDaemonInfo(dataDir)
+		if err != nil {
+			return protocol.BootstrapConfig{}, fmt.Errorf("read daemon info: %w", err)
+		}
+		agentToken, err := lifecycle.ReadToken(filepath.Join(dataDir, lifecycle.AgentTokenFileName))
+		if err != nil {
+			return protocol.BootstrapConfig{}, fmt.Errorf("read agent token: %w", err)
+		}
+		return protocol.BootstrapConfig{
+			HTTPURL:         info.HTTPURL,
+			WSURL:           info.WSURL,
+			SocketPath:      info.SocketPath,
+			Token:           agentToken,
+			Scope:           protocol.ScopeAgent,
+			ProtocolVersion: protocol.ProtocolVersion,
+			Daemon:          info.DaemonInfo,
+		}, nil
+	}
+
+	rpcClient, err := client.New(client.Options{Bootstrap: bootstrap})
+	if err != nil {
+		return fmt.Errorf("mcp: init daemon client: %w", err)
+	}
+	if err := rpcClient.Connect(ctx); err != nil {
+		return fmt.Errorf("mcp: connect to capyd: %w", err)
+	}
+	defer func() { _ = rpcClient.Close() }()
+
+	srv, err := NewServer(Config{
+		DataDir:   dataDir,
+		ThreadID:  threadID,
+		ProjectID: projectID,
+		Client:    rpcClient,
+		In:        in,
+		Out:       out,
+	})
+	if err != nil {
+		return err
+	}
+	if err := srv.Serve(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		return err
+	}
+	return nil
+}
+
+type readLineResult struct {
+	line []byte
+	err  error
+}
+
+// Serve runs the line-delimited MCP JSON-RPC 2.0 loop until EOF on In or ctx
+// cancellation.
+func (s *Server) Serve(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	lineCh := make(chan readLineResult, 1)
+	go func() {
+		defer close(lineCh)
+		reader := bufio.NewReaderSize(s.in, 64*1024)
+		for {
+			line, err := reader.ReadBytes('\n')
+			if len(line) > 0 {
+				cp := make([]byte, len(line))
+				copy(cp, line)
+				select {
+				case lineCh <- readLineResult{line: cp}:
+				case <-ctx.Done():
+					return
+				}
+			}
+			if err != nil {
+				select {
+				case lineCh <- readLineResult{err: err}:
+				case <-ctx.Done():
+				}
+				return
+			}
+		}
+	}()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case res, ok := <-lineCh:
+			if !ok {
+				return nil
+			}
+			if res.err != nil {
+				if errors.Is(res.err, io.EOF) {
+					return nil
+				}
+				return res.err
+			}
+			if err := s.handleLine(ctx, res.line); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (s *Server) handleLine(ctx context.Context, raw []byte) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil
+	}
+
+	var req jsonRPCRequest
+	if err := json.Unmarshal(trimmed, &req); err != nil {
+		return s.writeResponse(jsonRPCResponse{
+			JSONRPC: "2.0",
+			ID:      json.RawMessage("null"),
+			Error: &jsonRPCError{
+				Code:    JSONRPCParseError,
+				Message: fmt.Sprintf("parse error: %v", err),
+			},
+		})
+	}
+
+	isNotification := len(bytes.TrimSpace(req.ID)) == 0
+	if (req.JSONRPC != "" && req.JSONRPC != "2.0") || strings.TrimSpace(req.Method) == "" {
+		if isNotification {
+			return nil
+		}
+		return s.writeError(req.ID, JSONRPCInvalidRequest, "invalid JSON-RPC 2.0 request")
+	}
+
+	// MCP notifications (such as notifications/initialized) must never emit responses.
+	if isNotification || strings.HasPrefix(req.Method, "notifications/") {
+		return nil
+	}
+
+	switch req.Method {
+	case "initialize":
+		return s.writeResult(req.ID, initializeResult{
+			ProtocolVersion: ProtocolVersion,
+			Capabilities: serverCapabilities{
+				Tools: &toolsCapability{ListChanged: false},
+			},
+			ServerInfo: serverInfo{
+				Name:    ServerName,
+				Version: ServerVersion,
+			},
+		})
+
+	case "ping":
+		return s.writeResult(req.ID, map[string]any{})
+
+	case "tools/list":
+		return s.writeResult(req.ID, toolsListResult{Tools: s.Tools()})
+
+	case "tools/call":
+		return s.handleToolsCall(ctx, req.ID, req.Params)
+
+	default:
+		return s.writeError(req.ID, JSONRPCMethodNotFound, fmt.Sprintf("method not found: %s", req.Method))
+	}
+}
+
+func (s *Server) handleToolsCall(ctx context.Context, id json.RawMessage, rawParams json.RawMessage) error {
+	if len(bytes.TrimSpace(rawParams)) == 0 {
+		return s.writeError(id, JSONRPCInvalidParams, "missing params for tools/call")
+	}
+	var params callToolParams
+	if err := json.Unmarshal(rawParams, &params); err != nil {
+		return s.writeError(id, JSONRPCInvalidParams, fmt.Sprintf("invalid tools/call params: %v", err))
+	}
+	toolName := strings.TrimSpace(params.Name)
+	if toolName == "" {
+		return s.writeError(id, JSONRPCInvalidParams, "tool name is required")
+	}
+
+	tool, ok := s.tools[toolName]
+	if !ok {
+		return s.writeError(id, JSONRPCInvalidParams, fmt.Sprintf("unknown tool: %s", toolName))
+	}
+
+	args := bytes.TrimSpace(params.Arguments)
+	if len(args) == 0 || bytes.Equal(args, []byte("null")) {
+		args = []byte("{}")
+	} else if args[0] != '{' {
+		return s.writeError(id, JSONRPCInvalidParams, "tool arguments must be a JSON object")
+	} else if !json.Valid(args) {
+		return s.writeError(id, JSONRPCInvalidParams, "invalid JSON in tool arguments")
+	}
+
+	result, err := tool.handler(ctx, args)
+	if err != nil {
+		var argErr *invalidArgsError
+		if errors.As(err, &argErr) {
+			return s.writeError(id, JSONRPCInvalidParams, argErr.Error())
+		}
+		return s.writeResult(id, CallToolResult{
+			Content: []ContentBlock{{
+				Type: "text",
+				Text: err.Error(),
+			}},
+			IsError: true,
+		})
+	}
+
+	encoded, err := json.MarshalIndent(result, "", "  ")
+	if err != nil {
+		return s.writeError(id, JSONRPCInternalError, fmt.Sprintf("encode tool result: %v", err))
+	}
+	return s.writeResult(id, CallToolResult{
+		Content: []ContentBlock{{
+			Type: "text",
+			Text: string(encoded),
+		}},
+		IsError: false,
+	})
+}
+
+func (s *Server) writeResult(id json.RawMessage, result any) error {
+	return s.writeResponse(jsonRPCResponse{
+		JSONRPC: "2.0",
+		ID:      id,
+		Result:  result,
+	})
+}
+
+func (s *Server) writeError(id json.RawMessage, code int, message string) error {
+	if len(bytes.TrimSpace(id)) == 0 {
+		id = json.RawMessage("null")
+	}
+	return s.writeResponse(jsonRPCResponse{
+		JSONRPC: "2.0",
+		ID:      id,
+		Error: &jsonRPCError{
+			Code:    code,
+			Message: message,
+		},
+	})
+}
+
+func (s *Server) writeResponse(resp jsonRPCResponse) error {
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		return fmt.Errorf("marshal mcp response: %w", err)
+	}
+	raw = append(raw, '\n')
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err = s.out.Write(raw)
+	return err
+}

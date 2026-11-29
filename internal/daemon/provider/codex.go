@@ -789,8 +789,9 @@ func (a *CodexAdapter) StartSession(ctx context.Context, req SessionRequest, ctr
 		ctrl = NewTurnControl(ctx)
 	}
 
-	args := make([]string, 0, len(a.cfg.ExtraArgs)+1+len(req.ExtraArgs))
+	args := make([]string, 0, len(a.cfg.ExtraArgs)+len(req.CodexMCPArgs)+1+len(req.ExtraArgs))
 	args = append(args, a.cfg.ExtraArgs...)
+	args = append(args, req.CodexMCPArgs...)
 	args = append(args, "app-server")
 	args = append(args, req.ExtraArgs...)
 

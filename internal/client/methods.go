@@ -418,6 +418,22 @@ func (c *Client) RequestList(ctx context.Context, p protocol.RequestListParams) 
 	return &out, nil
 }
 
+func (c *Client) RequestGet(ctx context.Context, id string) (*protocol.RuntimeRequest, error) {
+	var out protocol.RuntimeRequest
+	if err := c.Call(ctx, protocol.MethodRequestGet, protocol.IDParams{ID: id}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) RequestCreate(ctx context.Context, p protocol.RequestCreateParams) (*protocol.RuntimeRequest, error) {
+	var out protocol.RuntimeRequest
+	if err := c.Call(ctx, protocol.MethodRequestCreate, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *Client) RequestResolve(ctx context.Context, p protocol.RequestResolveParams) (*protocol.RuntimeRequest, error) {
 	var out protocol.RuntimeRequest
 	if err := c.Call(ctx, protocol.MethodRequestResolve, p, &out); err != nil {

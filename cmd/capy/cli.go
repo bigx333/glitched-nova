@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 
 	"capy/internal/daemon/lifecycle"
+	"capy/internal/daemon/mcp"
 	"capy/internal/daemon/server"
 	"capy/internal/protocol"
 )
@@ -50,6 +51,8 @@ func dispatchCLI(args []string, stdout, stderr io.Writer) (bool, error) {
 	switch args[0] {
 	case "daemon":
 		return true, runDaemonCLI(args[1:], stdout, stderr)
+	case "mcp":
+		return true, runMCPCLI(args[1:], os.Stdin, stdout, stderr)
 	case "status":
 		return true, runStatusCLI(args[1:], stdout, stderr)
 	case "stop":
@@ -69,11 +72,12 @@ func printUsage(w io.Writer) {
 	fmt.Fprintf(w, `Capy Local %s (protocol v%d)
 
 Usage:
-  capy [gui flags]                              Launch native macOS GUI
-  capy daemon [--data-dir D] [--port P] [--dev] Run local capyd server in foreground
-  capy status [--data-dir D] [--dev] [--json]   Probe running local daemon status
-  capy stop   [--data-dir D] [--dev]            Stop running local daemon
-  capy version                                  Print version, build ID, and protocol version
+  capy [gui flags]                                                Launch native macOS GUI
+  capy daemon [--data-dir D] [--port P] [--dev]                   Run local capyd server in foreground
+  capy mcp    [--data-dir D] --thread T [--project P] [--dev]     Run stdio MCP JSON-RPC 2.0 server
+  capy status [--data-dir D] [--dev] [--json]                     Probe running local daemon status
+  capy stop   [--data-dir D] [--dev]                              Stop running local daemon
+  capy version                                                    Print version, build ID, and protocol version
 `, appVersion, protocol.ProtocolVersion)
 }
 
@@ -295,6 +299,50 @@ func runStopCLI(args []string, stdout, stderr io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "capyd stopped (dataDir=%s)\n", paths.DataDir)
 	return nil
+}
+
+func runMCPCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var (
+		dataDir   string
+		dev       bool
+		threadID  string
+		threadAlt string
+		projID    string
+		projAlt   string
+	)
+	fs.StringVar(&dataDir, "data-dir", "", "Override daemon data directory")
+	fs.BoolVar(&dev, "dev", false, "Connect to isolated development daemon (~/.capy-local-dev)")
+	fs.StringVar(&threadID, "thread", "", "Calling Capy thread ID to pin MCP tools to")
+	fs.StringVar(&threadAlt, "thread-id", "", "Alias for --thread")
+	fs.StringVar(&projID, "project", "", "Calling Capy project ID")
+	fs.StringVar(&projAlt, "project-id", "", "Alias for --project")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	resolvedDir := strings.TrimSpace(dataDir)
+	if resolvedDir == "" {
+		paths, err := resolveCLIPaths("", -1, dev)
+		if err != nil {
+			return err
+		}
+		resolvedDir = paths.DataDir
+	}
+	if strings.TrimSpace(threadID) == "" {
+		threadID = strings.TrimSpace(threadAlt)
+	}
+	if strings.TrimSpace(projID) == "" {
+		projID = strings.TrimSpace(projAlt)
+	}
+
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+
+	return mcp.RunStdioWithIO(ctx, resolvedDir, threadID, projID, stdin, stdout)
 }
 
 func checkSQLite(dbPath string, stdout io.Writer) error {

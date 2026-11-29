@@ -752,6 +752,20 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		}
 		return protocol.RequestListResult{Requests: reqs}, nil
 
+	case protocol.MethodRequestGet:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.store.GetRuntimeRequest(ctx, p.ID)
+
+	case protocol.MethodRequestCreate:
+		p, err := decodeParams[protocol.RequestCreateParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.engine.CreateRuntimeRequest(ctx, p)
+
 	case protocol.MethodRequestResolve:
 		p, err := decodeParams[protocol.RequestResolveParams](req.Params)
 		if err != nil {
