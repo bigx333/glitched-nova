@@ -152,7 +152,8 @@ type Server struct {
 	importMu         sync.Mutex
 	importCandidates map[string]protocol.ImportCandidate
 
-	serveWG sync.WaitGroup
+	bgCancel context.CancelFunc
+	serveWG  sync.WaitGroup
 }
 
 // New constructs a Server and wires all runtime services, orchestrator, and scheduler.
@@ -405,6 +406,8 @@ func (s *Server) Start(ctx context.Context) error {
 		}
 	}
 
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	s.bgCancel = bgCancel
 	s.started = true
 	s.ready.Store(true)
 	s.mu.Unlock()
@@ -413,6 +416,18 @@ func (s *Server) Start(ctx context.Context) error {
 	go func() {
 		defer s.serveWG.Done()
 		_ = s.httpServer.Serve(ln)
+	}()
+
+	// Warm provider & live CLI model discovery asynchronously on boot so the
+	// first UI connection receives discovered models immediately (or via CDC hint).
+	s.serveWG.Add(1)
+	go func() {
+		defer s.serveWG.Done()
+		probeCtx, cancel := context.WithTimeout(bgCtx, 25*time.Second)
+		defer cancel()
+		if _, err := s.registry.Providers(probeCtx); err == nil && bgCtx.Err() == nil {
+			s.engine.EmitHint(bgCtx, protocol.TableProviders, protocol.HintUpdate, "providers", protocol.HintScopes{})
+		}
 	}()
 
 	// Activate outbox workers (resuming replay_safe effects) and cron scheduler
@@ -453,8 +468,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.RLock()
 	srv := s.httpServer
 	lk := s.lock
+	bgCancel := s.bgCancel
 	s.mu.RUnlock()
 
+	if bgCancel != nil {
+		bgCancel()
+	}
 	if srv != nil {
 		_ = srv.Shutdown(ctx)
 	}

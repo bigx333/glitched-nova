@@ -313,9 +313,7 @@ func (a *CodexAdapter) discoverModelsLive(ctx context.Context, bin string) ([]pr
 
 	cmd := exec.Command(bin, args...)
 	ConfigureProcessGroup(cmd)
-	if len(a.cfg.Env) > 0 {
-		cmd.Env = buildCommandEnv(a.cfg.Env)
-	}
+	cmd.Env = buildCommandEnv(a.cfg.Env)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -554,12 +552,10 @@ func markCodexDefaultModel(models []protocol.ModelInfo, defaultID string) []prot
 	}
 	idx := -1
 	for i := range models {
+		models[i].Tags = slices.DeleteFunc(models[i].Tags, func(tag string) bool { return tag == "default" })
 		if models[i].ID == defaultID {
 			idx = i
-			if !slices.Contains(models[i].Tags, "default") {
-				models[i].Tags = append(models[i].Tags, "default")
-			}
-			break
+			models[i].Tags = append(models[i].Tags, "default")
 		}
 	}
 	if idx > 0 {
@@ -697,9 +693,7 @@ func (a *CodexAdapter) runPassiveCmd(ctx context.Context, bin string, args ...st
 	fullArgs = append(fullArgs, args...)
 	cmd := exec.CommandContext(ctx, bin, fullArgs...)
 	ConfigureProcessGroup(cmd)
-	if len(a.cfg.Env) > 0 {
-		cmd.Env = buildCommandEnv(a.cfg.Env)
-	}
+	cmd.Env = buildCommandEnv(a.cfg.Env)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

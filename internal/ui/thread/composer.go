@@ -65,10 +65,11 @@ type composerEnvDraft struct {
 // composerState holds persistent per-composer state stored via ui.Local.
 // All fields are plain Go types or non-transient ui.Handle values.
 type composerState struct {
-	Initialized    bool
-	Draft          string
-	ProviderID     string
-	ModelID        string
+	Initialized     bool
+	UserPickedModel bool
+	Draft           string
+	ProviderID      string
+	ModelID         string
 	Effort         protocol.ReasoningEffort
 	PermissionMode protocol.PermissionMode
 	Attachments    []composerAttachment
@@ -265,102 +266,246 @@ func groupedProviders(st *state.AppState) []providerModelGroup {
 	return out
 }
 
+func isDefaultProviderModel(g providerModelGroup, m protocol.ModelInfo) bool {
+	if g.DefaultModel != "" {
+		return m.ID == g.DefaultModel
+	}
+	return slices.Contains(m.Tags, "default")
+}
+
+func modelExistsInGroups(groups []providerModelGroup, providerID, modelID string) bool {
+	if modelID == "" {
+		return false
+	}
+	for _, g := range groups {
+		if providerID != "" && g.ProviderID != providerID {
+			continue
+		}
+		if slices.ContainsFunc(g.Models, func(m protocol.ModelInfo) bool { return m.ID == modelID }) {
+			return true
+		}
+	}
+	return false
+}
+
+func providerForModel(groups []providerModelGroup, modelID string) string {
+	if modelID == "" {
+		return ""
+	}
+	for _, g := range groups {
+		if slices.ContainsFunc(g.Models, func(m protocol.ModelInfo) bool { return m.ID == modelID }) {
+			return g.ProviderID
+		}
+	}
+	return ""
+}
+
+func pickDefaultProviderModel(groups []providerModelGroup, preferredProviderID string) (providerID, modelID string, ok bool) {
+	pickFrom := func(g providerModelGroup) (string, string, bool) {
+		if len(g.Models) == 0 {
+			return "", "", false
+		}
+		if g.DefaultModel != "" && slices.ContainsFunc(g.Models, func(m protocol.ModelInfo) bool { return m.ID == g.DefaultModel }) {
+			return g.ProviderID, g.DefaultModel, true
+		}
+		for _, m := range g.Models {
+			if slices.Contains(m.Tags, "default") {
+				return g.ProviderID, m.ID, true
+			}
+		}
+		return g.ProviderID, g.Models[0].ID, true
+	}
+
+	if preferredProviderID != "" {
+		for _, g := range groups {
+			if g.ProviderID == preferredProviderID {
+				if pid, mid, found := pickFrom(g); found {
+					return pid, mid, true
+				}
+			}
+		}
+	}
+	// Prefer authenticated & available providers first.
+	for _, g := range groups {
+		if g.Available && g.Authenticated {
+			if pid, mid, found := pickFrom(g); found {
+				return pid, mid, true
+			}
+		}
+	}
+	// Fall back to any provider with discovered models.
+	for _, g := range groups {
+		if pid, mid, found := pickFrom(g); found {
+			return pid, mid, true
+		}
+	}
+	// If an authenticated provider returned 0 models, select it provider-scoped.
+	if preferredProviderID != "" {
+		for _, g := range groups {
+			if g.ProviderID == preferredProviderID && g.Available && g.Authenticated {
+				return g.ProviderID, "", true
+			}
+		}
+	}
+	for _, g := range groups {
+		if g.Available && g.Authenticated {
+			return g.ProviderID, "", true
+		}
+	}
+	return "", "", false
+}
+
 func resolveComposerDefaults(cs *composerState, st *state.AppState, threadID string) {
-	if cs.Initialized {
+	if !cs.Initialized {
+		cs.Initialized = true
+		cs.RunOn = "worktree"
+		cs.Branch = "main"
+		cs.Effort = protocol.EffortMedium
+		cs.PermissionMode = protocol.PermissionSupervised
+
+		if st != nil {
+			if st.Preferences.DefaultProviderID != "" {
+				cs.ProviderID = st.Preferences.DefaultProviderID
+			}
+			if st.Preferences.DefaultModelID != "" {
+				cs.ModelID = st.Preferences.DefaultModelID
+			}
+			if st.Preferences.DefaultEffort != "" {
+				cs.Effort = st.Preferences.DefaultEffort
+			}
+			if st.Preferences.DefaultPermissions != "" {
+				cs.PermissionMode = st.Preferences.DefaultPermissions
+			}
+			if threadID != "" {
+				if th, ok := st.FindThread(threadID); ok {
+					if th.ProviderID != "" {
+						cs.ProviderID = th.ProviderID
+					}
+					if th.ModelID != "" {
+						cs.ModelID = th.ModelID
+					}
+					if th.Effort != "" {
+						cs.Effort = th.Effort
+					}
+					if th.PermissionMode != "" {
+						cs.PermissionMode = th.PermissionMode
+					}
+					if th.FolderID != "" {
+						cs.FolderID = th.FolderID
+					}
+					if len(th.Tags) > 0 {
+						cs.TagIDs = slices.Clone(th.Tags)
+					}
+				}
+			} else if len(st.Projects) > 0 {
+				cs.ProjectID = st.Projects[0].ID
+				if st.Projects[0].DefaultBranch != "" {
+					cs.Branch = st.Projects[0].DefaultBranch
+				}
+			}
+		}
+	}
+
+	if cs.UserPickedModel || st == nil {
 		return
 	}
-	cs.Initialized = true
-	cs.RunOn = "worktree"
-	cs.Branch = "main"
-	cs.Effort = protocol.EffortMedium
-	cs.PermissionMode = protocol.PermissionSupervised
 
-	if st != nil {
-		if st.Preferences.DefaultProviderID != "" {
+	// Keep model/provider synced when daemon hydration or a CLI probe completes
+	// after the initial render pass.
+	if threadID != "" {
+		if th, ok := st.FindThread(threadID); ok {
+			if cs.ProviderID == "" && th.ProviderID != "" {
+				cs.ProviderID = th.ProviderID
+			}
+			if cs.ModelID == "" && th.ModelID != "" {
+				cs.ModelID = th.ModelID
+			}
+		}
+	} else {
+		if cs.ProviderID == "" && st.Preferences.DefaultProviderID != "" {
 			cs.ProviderID = st.Preferences.DefaultProviderID
 		}
-		if st.Preferences.DefaultModelID != "" {
+		if cs.ModelID == "" && st.Preferences.DefaultModelID != "" {
 			cs.ModelID = st.Preferences.DefaultModelID
-		}
-		if st.Preferences.DefaultEffort != "" {
-			cs.Effort = st.Preferences.DefaultEffort
-		}
-		if st.Preferences.DefaultPermissions != "" {
-			cs.PermissionMode = st.Preferences.DefaultPermissions
-		}
-		if threadID != "" {
-			if th, ok := st.FindThread(threadID); ok {
-				if th.ProviderID != "" {
-					cs.ProviderID = th.ProviderID
-				}
-				if th.ModelID != "" {
-					cs.ModelID = th.ModelID
-				}
-				if th.Effort != "" {
-					cs.Effort = th.Effort
-				}
-				if th.PermissionMode != "" {
-					cs.PermissionMode = th.PermissionMode
-				}
-				if th.FolderID != "" {
-					cs.FolderID = th.FolderID
-				}
-				if len(th.Tags) > 0 {
-					cs.TagIDs = slices.Clone(th.Tags)
-				}
-			}
-		} else if len(st.Projects) > 0 {
-			cs.ProjectID = st.Projects[0].ID
-			if st.Projects[0].DefaultBranch != "" {
-				cs.Branch = st.Projects[0].DefaultBranch
-			}
 		}
 	}
 
-	// Only select a concrete model if live CLI models are already present;
-	// otherwise stay on "" ("CLI Default") and never invent a hardcoded model ID.
-	if cs.ModelID == "" {
-		groups := groupedProviders(st)
-		for _, g := range groups {
-			if cs.ProviderID != "" && g.ProviderID != cs.ProviderID {
-				continue
-			}
-			if len(g.Models) == 0 {
-				continue
-			}
-			cs.ProviderID = g.ProviderID
-			if g.DefaultModel != "" && slices.ContainsFunc(g.Models, func(m protocol.ModelInfo) bool { return m.ID == g.DefaultModel }) {
-				cs.ModelID = g.DefaultModel
-			} else {
-				cs.ModelID = g.Models[0].ID
-			}
-			break
+	groups := groupedProviders(st)
+	if len(groups) == 0 {
+		return
+	}
+
+	// Fill missing ProviderID when a concrete model matches a known provider.
+	if cs.ModelID != "" && cs.ProviderID == "" {
+		if pid := providerForModel(groups, cs.ModelID); pid != "" {
+			cs.ProviderID = pid
+		}
+	}
+
+	// Auto-select a real (ProviderID, ModelID) when unset, or when HomeView has
+	// a stale/legacy model ID that does not exist in the live CLI catalog.
+	hasAnyModels := slices.ContainsFunc(groups, func(g providerModelGroup) bool { return len(g.Models) > 0 })
+	needsAutoPick := cs.ModelID == "" || (threadID == "" && hasAnyModels && !modelExistsInGroups(groups, cs.ProviderID, cs.ModelID))
+	if needsAutoPick {
+		preferred := cs.ProviderID
+		if preferred == "" {
+			preferred = st.Preferences.DefaultProviderID
+		}
+		if pid, mid, ok := pickDefaultProviderModel(groups, preferred); ok {
+			cs.ProviderID = pid
+			cs.ModelID = mid
 		}
 	}
 }
 
-func modelDisplayName(st *state.AppState, modelID string) string {
+func modelDisplayName(st *state.AppState, providerID, modelID string) string {
 	trimmed := strings.TrimSpace(modelID)
-	if trimmed == "" || strings.EqualFold(trimmed, "default") || strings.EqualFold(trimmed, "cli default") {
-		return "CLI Default"
-	}
-	for _, g := range groupedProviders(st) {
-		for _, m := range g.Models {
-			if m.ID == trimmed {
-				if m.Name != "" {
-					return m.Name
+	groups := groupedProviders(st)
+	if trimmed != "" && !strings.EqualFold(trimmed, "default") && !strings.EqualFold(trimmed, "cli default") {
+		for _, g := range groups {
+			if providerID != "" && g.ProviderID != providerID {
+				continue
+			}
+			for _, m := range g.Models {
+				if m.ID == trimmed {
+					if m.Name != "" {
+						return m.Name
+					}
+					return m.ID
 				}
-				return m.ID
 			}
 		}
+		for _, g := range groups {
+			for _, m := range g.Models {
+				if m.ID == trimmed {
+					if m.Name != "" {
+						return m.Name
+					}
+					return m.ID
+				}
+			}
+		}
+		return trimmed
 	}
-	return trimmed
+	if providerID != "" {
+		for _, g := range groups {
+			if g.ProviderID == providerID {
+				return g.ProviderName + " Default"
+			}
+		}
+		return strings.ToUpper(providerID[:1]) + providerID[1:] + " Default"
+	}
+	if st != nil && st.ProvidersLoading {
+		return "Loading models…"
+	}
+	return "Select model"
 }
 
 func refreshComposerModels(st *state.AppState) {
 	if st == nil || st.Backend == nil {
 		return
 	}
+	st.ProvidersLoading = true
 	var res protocol.ProviderListResult
 	runBackend(st, func(ctx context.Context) error {
 		if err := st.Backend.Call(ctx, protocol.MethodProviderProbe, protocol.ProviderProbeParams{}, &res); err == nil {
@@ -373,6 +518,7 @@ func refreshComposerModels(st *state.AppState) {
 		res = listed
 		return nil
 	}, func(err error) {
+		st.ProvidersLoading = false
 		if err != nil {
 			st.PushToast(state.ToastError, "Model refresh failed", err.Error())
 			return
@@ -883,7 +1029,7 @@ func renderPlusMenuButton(c *ui.Context, st *state.AppState, cs *composerState, 
 func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix, threadID string) {
 	p := theme.Current(c)
 	groups := groupedProviders(st)
-	label := modelDisplayName(st, cs.ModelID)
+	label := modelDisplayName(st, cs.ProviderID, cs.ModelID)
 
 	btn := ui.ButtonBase(c.Key(keyPrefix+"-model-picker")).
 		Height(26).
@@ -893,7 +1039,7 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 		Border(1, p.BorderSubtle).
 		AlignItems(ui.Center).
 		Gap(5).
-		Tooltip("Select model (Claude Code / Codex)").
+		Tooltip("Select provider & model (Claude Code / Codex)").
 		Label("Model: " + label)
 	if btn.Hovered() {
 		btn.Background(p.SurfaceHover)
@@ -904,28 +1050,33 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 		theme.Icon(c, "chevron.down", 10, p.TextMuted)
 	})
 
-	btn.PopoverMenuButton(func(m *ui.Menu) {
-		if m.Item("CLI Default").Subtitle("Use the CLI's configured default model").Radio(cs.ModelID == "").Chosen() {
-			cs.ModelID = ""
-			if st != nil && threadID != "" {
-				if th, ok := st.FindThread(threadID); ok {
-					th.ModelID = ""
-				}
-				mid := ""
-				runBackend(st, func(ctx context.Context) error {
-					_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
-						ID:      threadID,
-						ModelID: &mid,
-					})
-					return err
-				}, nil)
+	persistSelection := func(provID, modID string) {
+		cs.UserPickedModel = true
+		cs.ProviderID = provID
+		cs.ModelID = modID
+		if st != nil && threadID != "" {
+			if th, ok := st.FindThread(threadID); ok {
+				th.ProviderID = provID
+				th.ModelID = modID
 			}
+			pid, mid := provID, modID
+			runBackend(st, func(ctx context.Context) error {
+				_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
+					ID:         threadID,
+					ProviderID: &pid,
+					ModelID:    &mid,
+				})
+				return err
+			}, nil)
 		}
+	}
 
-		hasAnyModels := false
-		for _, grp := range groups {
+	btn.PopoverMenuButton(func(m *ui.Menu) {
+		for idx, grp := range groups {
 			g := grp
-			m.Separator()
+			if idx > 0 {
+				m.Separator()
+			}
 			statusHint := "Ready"
 			if !g.Available {
 				statusHint = "Unavailable"
@@ -934,44 +1085,44 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 			}
 			m.Item(g.ProviderName).Trailing(statusHint).Disabled(true)
 			if len(g.Models) == 0 {
-				m.Item("No models discovered").Disabled(true)
+				if g.Available && g.Authenticated {
+					selected := cs.ProviderID == g.ProviderID && cs.ModelID == ""
+					if m.Item(g.ProviderName + " Default").
+						Subtitle("Use " + g.ProviderName + "'s default model").
+						Radio(selected).
+						Chosen() {
+						persistSelection(g.ProviderID, "")
+					}
+				} else {
+					m.Item("No models available").Disabled(true)
+				}
 				continue
 			}
-			hasAnyModels = true
 			for _, model := range g.Models {
 				mod := model
 				name := mod.Name
 				if name == "" {
 					name = mod.ID
 				}
-				it := m.Item(name).Radio(cs.ModelID == mod.ID)
+				selected := cs.ModelID == mod.ID && (cs.ProviderID == "" || cs.ProviderID == g.ProviderID)
+				it := m.Item(name).Radio(selected)
+				if isDefaultProviderModel(g, mod) {
+					it.Subtitle("Default")
+				}
 				if mod.ContextWindow > 0 {
 					it.Trailing(formatCompactTokens(mod.ContextWindow))
 				}
 				if it.Chosen() {
-					cs.ProviderID = g.ProviderID
-					cs.ModelID = mod.ID
-					if st != nil && threadID != "" {
-						if th, ok := st.FindThread(threadID); ok {
-							th.ProviderID = g.ProviderID
-							th.ModelID = mod.ID
-						}
-						pid, mid := g.ProviderID, mod.ID
-						runBackend(st, func(ctx context.Context) error {
-							_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
-								ID:         threadID,
-								ProviderID: &pid,
-								ModelID:    &mid,
-							})
-							return err
-						}, nil)
-					}
+					persistSelection(g.ProviderID, mod.ID)
 				}
 			}
 		}
-		if len(groups) == 0 && !hasAnyModels {
-			m.Separator()
-			m.Item("No CLI models discovered yet").Disabled(true)
+		if len(groups) == 0 {
+			if st != nil && st.ProvidersLoading {
+				m.Item("Loading CLI models…").Disabled(true)
+			} else {
+				m.Item("No CLI models found").Disabled(true)
+			}
 		}
 		m.Separator()
 		if m.Item("Refresh models").Subtitle("Re-probe installed Claude & Codex CLIs").Chosen() {

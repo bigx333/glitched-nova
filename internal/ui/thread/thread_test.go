@@ -1166,7 +1166,7 @@ func TestSlashPlanSkillForkAndRollbackActions(t *testing.T) {
 	}
 }
 
-func TestHomeViewEmptyModelsShowsCLIDefaultAndRefresh(t *testing.T) {
+func TestHomeViewHydratedModelsAutoSelectAndNoGenericCLIDefault(t *testing.T) {
 	mb := &mockBackend{
 		probedProviders: []protocol.ProviderInfo{
 			{
@@ -1176,7 +1176,8 @@ func TestHomeViewEmptyModelsShowsCLIDefaultAndRefresh(t *testing.T) {
 				Authenticated: true,
 				DefaultModel:  "claude-fable-5-2",
 				Models: []protocol.ModelInfo{
-					{ID: "claude-fable-5-2", ProviderID: "claude", Name: "Fable 5.2", Enabled: true},
+					{ID: "claude-fable-5-2", ProviderID: "claude", Name: "Fable 5.2", Enabled: true, Tags: []string{"default"}},
+					{ID: "claude-opus-5-5", ProviderID: "claude", Name: "Opus 5.5", Enabled: true},
 				},
 			},
 			{
@@ -1186,7 +1187,7 @@ func TestHomeViewEmptyModelsShowsCLIDefaultAndRefresh(t *testing.T) {
 				Authenticated: true,
 				DefaultModel:  "gpt-6.2-sol",
 				Models: []protocol.ModelInfo{
-					{ID: "gpt-6.2-sol", ProviderID: "codex", Name: "GPT-6.2-Sol", Enabled: true},
+					{ID: "gpt-6.2-sol", ProviderID: "codex", Name: "GPT-6.2-Sol", Enabled: true, Tags: []string{"default"}},
 				},
 			},
 		},
@@ -1194,6 +1195,8 @@ func TestHomeViewEmptyModelsShowsCLIDefaultAndRefresh(t *testing.T) {
 	st := state.NewAppState(mb)
 	st.Sound.SetMuted(true)
 	st.Projects = []protocol.Project{{ID: "p1", Name: "capy", RootPath: "/tmp/capy", DefaultBranch: "main"}}
+	// Simulate an upgraded user DB that still had a stale legacy default model ID.
+	st.Preferences.DefaultModelID = "claude-opus-4-6"
 
 	view := func(c *ui.Context) {
 		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
@@ -1201,22 +1204,79 @@ func TestHomeViewEmptyModelsShowsCLIDefaultAndRefresh(t *testing.T) {
 	}
 	tt := ui.NewTester(view, 1280, 840)
 
-	// When st.Providers / st.Models are empty, must show "CLI Default" and ZERO stale hardcoded models.
-	if !tt.HasText("CLI Default") {
-		t.Fatalf("expected CLI Default when no live models loaded; texts=%q", tt.Texts())
-	}
-	if tt.HasText("Claude Opus 4.6") || tt.HasText("GPT-5.3 Codex") {
-		t.Fatalf("unexpected hardcoded stale model in HomeView; texts=%q", tt.Texts())
+	// Before models load, never display generic "CLI Default" or fabricated hardcoded models.
+	if tt.HasText("CLI Default") || tt.HasText("Claude Opus 4.6") || tt.HasText("GPT-5.3 Codex") {
+		t.Fatalf("unexpected generic CLI Default or hardcoded model before hydration; texts=%q", tt.Texts())
 	}
 
-	// Clicking Refresh models triggers provider.probe and hydrates st.Models.
-	if err := tt.Click("CLI Default"); err != nil {
-		t.Fatalf("click CLI Default model picker failed: %v", err)
+	// Open picker and refresh live models.
+	if err := tt.Click("Model: claude-opus-4-6"); err != nil {
+		t.Fatalf("click model picker failed: %v", err)
 	}
 	if err := tt.ChooseMenuItem("Refresh models"); err != nil {
 		t.Fatalf("choose Refresh models failed: %v", err)
 	}
-	if len(st.Models) != 2 || st.Models[0].ID != "claude-fable-5-2" || st.Models[1].ID != "gpt-6.2-sol" {
+	if len(st.Models) != 3 || st.Models[0].ID != "claude-fable-5-2" || st.Models[2].ID != "gpt-6.2-sol" {
 		t.Fatalf("expected refreshed live models in AppState, got %+v", st.Models)
+	}
+
+	// After hydration completes on a later frame, HomeView must auto-select the real
+	// default model (replacing stale legacy preferences) and display "Fable 5.2".
+	tt.Frame()
+	if !tt.HasText("Fable 5.2") {
+		t.Fatalf("expected auto-selected live default model Fable 5.2 after hydration; texts=%q", tt.Texts())
+	}
+
+	// Open ModelPicker again: verify generic "CLI Default" is absent and switching to Codex sets both provider & model.
+	if err := tt.Click("Fable 5.2"); err != nil {
+		t.Fatalf("click Fable 5.2 model picker failed: %v", err)
+	}
+	if tt.HasText("CLI Default") {
+		t.Fatalf("generic CLI Default must not appear in multi-provider ModelPicker; texts=%q", tt.Texts())
+	}
+	if err := tt.ChooseMenuItem("GPT-6.2-Sol"); err != nil {
+		t.Fatalf("choose GPT-6.2-Sol failed: %v", err)
+	}
+	if !tt.HasText("GPT-6.2-Sol") {
+		t.Fatalf("expected GPT-6.2-Sol selected; texts=%q", tt.Texts())
+	}
+
+	if err := tt.Click("Review uncommitted diff"); err != nil {
+		t.Fatalf("click starter chip failed: %v", err)
+	}
+	if err := tt.Click("Start"); err != nil {
+		t.Fatalf("click Start failed: %v", err)
+	}
+	if len(mb.createdThreads) != 1 || mb.createdThreads[0].ProviderID != "codex" || mb.createdThreads[0].ModelID != "gpt-6.2-sol" {
+		t.Fatalf("expected created thread with codex/gpt-6.2-sol, got %+v", mb.createdThreads)
+	}
+}
+
+func TestHomeViewProviderScopedFallbackWhenAuthenticatedZeroModels(t *testing.T) {
+	mb := &mockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.Projects = []protocol.Project{{ID: "p1", Name: "capy", RootPath: "/tmp/capy", DefaultBranch: "main"}}
+	st.SetProviders([]protocol.ProviderInfo{
+		{
+			ID:            "claude",
+			Name:          "Claude Code",
+			Available:     true,
+			Authenticated: true,
+			Models:        nil,
+		},
+	})
+
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.HomeView(c, st)
+	}
+	tt := ui.NewTester(view, 1280, 840)
+
+	if !tt.HasText("Claude Code Default") {
+		t.Fatalf("expected provider-scoped fallback 'Claude Code Default'; texts=%q", tt.Texts())
+	}
+	if tt.HasText("CLI Default") {
+		t.Fatalf("generic CLI Default must not appear; texts=%q", tt.Texts())
 	}
 }

@@ -367,12 +367,14 @@ func (s *Server) handleProviderRPC(ctx context.Context, req protocol.Request) (a
 			if err != nil {
 				return nil, err
 			}
+			s.engine.EmitHint(ctx, protocol.TableProviders, protocol.HintUpdate, info.ID, protocol.HintScopes{})
 			return protocol.ProviderListResult{Providers: []protocol.ProviderInfo{info}}, nil
 		}
 		providers, err := s.registry.Refresh(ctx)
 		if err != nil {
 			return nil, err
 		}
+		s.engine.EmitHint(ctx, protocol.TableProviders, protocol.HintUpdate, "providers", protocol.HintScopes{})
 		return protocol.ProviderListResult{Providers: providers}, nil
 
 	case protocol.MethodProviderModels:
@@ -394,6 +396,7 @@ func (s *Server) handleProviderRPC(ctx context.Context, req protocol.Request) (a
 		if err := s.registry.SetModelFlags(p.ProviderID, p.ModelID, p.Enabled, p.Favorite); err != nil {
 			return nil, err
 		}
+		s.engine.EmitHint(ctx, protocol.TableProviders, protocol.HintUpdate, p.ProviderID, protocol.HintScopes{})
 		models, err := s.registry.Models(ctx, p.ProviderID)
 		if err != nil {
 			return nil, err

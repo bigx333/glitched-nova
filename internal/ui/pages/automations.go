@@ -390,57 +390,27 @@ func renderAutomationEditorPanel(c *ui.Context, st *state.AppState, as *automati
 						}, projectName(st, as.DraftProjID))
 
 						renderThreadFilterMenu(c, "auto-ed-prov", "Provider", as.DraftProvID, func(m *ui.Menu) {
-							if m.Item("Default").Radio(as.DraftProvID == "").Chosen() {
-								as.DraftProvID = ""
+							groups := groupedPageProviders(st)
+							if len(groups) == 0 {
+								m.Item("No CLI providers discovered yet").Disabled(true)
+								return
 							}
-							for _, prov := range st.Providers {
-								id := prov.ID
-								if m.Item(prov.Name).Radio(as.DraftProvID == id).Chosen() {
-									as.DraftProvID = id
+							for _, grp := range groups {
+								g := grp
+								if m.Item(g.ProviderName).Radio(as.DraftProvID == g.ProviderID).Chosen() {
+									as.DraftProvID = g.ProviderID
+									_, nextModel := resolvePageDefaultModel(st, g.ProviderID)
+									as.DraftModel = nextModel
 								}
 							}
-						}, nonEmpty(as.DraftProvID, "Default"))
+						}, providerDisplayName(st, as.DraftProvID))
 
 						renderThreadFilterMenu(c, "auto-ed-model", "Model", as.DraftModel, func(m *ui.Menu) {
-							if m.Item("CLI Default").Subtitle("Use the CLI's configured default model").Radio(as.DraftModel == "").Chosen() {
-								as.DraftModel = ""
-							}
-							listed := 0
-							for _, mod := range st.Models {
-								if mod.ID == "" || !mod.Enabled {
-									continue
-								}
-								if as.DraftProvID != "" && mod.ProviderID != "" && mod.ProviderID != as.DraftProvID {
-									continue
-								}
-								if listed == 0 {
-									m.Separator()
-								}
-								listed++
-								id := mod.ID
-								provID := mod.ProviderID
-								if m.Item(nonEmpty(mod.Name, mod.ID)).Subtitle(provID).Radio(as.DraftModel == id).Chosen() {
-									as.DraftModel = id
-									if provID != "" {
-										as.DraftProvID = provID
-									}
-								}
-							}
-							if listed == 0 {
-								m.Separator()
-								m.Item("No CLI models discovered yet").Disabled(true)
-							}
-							m.Separator()
-							if m.Item("Refresh models").Subtitle("Re-probe installed CLIs").Chosen() {
-								refreshProvidersAndModels(st, func(err error) {
-									if err != nil {
-										st.PushToast(state.ToastError, "Model refresh failed", err.Error())
-										return
-									}
-									st.PushToast(state.ToastSuccess, "Models refreshed", fmt.Sprintf("Loaded %d live CLI models", len(st.Models)))
-								})
-							}
-						}, modelLabelOrDefault(st, as.DraftModel))
+							buildGroupedModelMenu(m, st, as.DraftProvID, as.DraftModel, "", func(provID, modelID string) {
+								as.DraftProvID = provID
+								as.DraftModel = modelID
+							})
+						}, modelLabelOrFallback(st, as.DraftProvID, as.DraftModel))
 					})
 
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Padding(4, 0).Children(func() {
@@ -555,6 +525,15 @@ func startNewAutomationDraft(as *automationsPageState, st *state.AppState, t aut
 	as.DraftEnable = true
 	as.DraftProvID = st.Preferences.DefaultProviderID
 	as.DraftModel = st.Preferences.DefaultModelID
+	if as.DraftProvID == "" || as.DraftModel == "" {
+		rp, rm := resolvePageDefaultModel(st, as.DraftProvID)
+		if as.DraftProvID == "" {
+			as.DraftProvID = rp
+		}
+		if as.DraftModel == "" {
+			as.DraftModel = rm
+		}
+	}
 	if len(st.Projects) > 0 {
 		as.DraftProjID = st.Projects[0].ID
 	}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -689,7 +690,8 @@ func lookupEnvLayer(key string, layers ...map[string]string) string {
 }
 
 // buildCommandEnv merges base OS environment variables with per-adapter and
-// per-session overrides without duplicating keys.
+// per-session overrides without duplicating keys, and enriches PATH so GUI-launched
+// daemons with minimal macOS launchd PATHs can still run Node/Bun/Homebrew CLIs.
 func buildCommandEnv(layers ...map[string]string) []string {
 	merged := make(map[string]string)
 	for _, entry := range os.Environ() {
@@ -707,6 +709,7 @@ func buildCommandEnv(layers ...map[string]string) []string {
 			merged[k] = v
 		}
 	}
+	merged["PATH"] = enrichedPATH(merged["PATH"], merged["HOME"])
 	keys := make([]string, 0, len(merged))
 	for k := range merged {
 		keys = append(keys, k)
@@ -717,6 +720,108 @@ func buildCommandEnv(layers ...map[string]string) []string {
 		out = append(out, k+"="+merged[k])
 	}
 	return out
+}
+
+var (
+	loginShellPathOnce sync.Once
+	loginShellPathDirs []string
+)
+
+// loginShellPATH resolves the user's login shell PATH once (macOS/Linux) so a
+// Finder-launched .app bundle inheriting /usr/bin:/bin:/usr/sbin:/sbin can still
+// locate Homebrew, Node, Bun, nvm, mise, volta, and ~/.local/bin tools.
+func loginShellPATH() []string {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		return nil
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("CAPY_SKIP_SHELL_PATH")), "1") {
+		return nil
+	}
+	loginShellPathOnce.Do(func() {
+		shell := strings.TrimSpace(os.Getenv("SHELL"))
+		if shell == "" {
+			shell = "/bin/zsh"
+			if _, err := os.Stat(shell); err != nil {
+				shell = "/bin/sh"
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, shell, "-lc", `printf '%s' "$PATH"`)
+		out, err := cmd.Output()
+		if err != nil {
+			return
+		}
+		for _, dir := range filepath.SplitList(strings.TrimSpace(string(out))) {
+			if dir != "" {
+				loginShellPathDirs = append(loginShellPathDirs, dir)
+			}
+		}
+	})
+	return loginShellPathDirs
+}
+
+// enrichedPATH preserves every entry in basePath first, then appends common
+// macOS/Linux user tool directories and the user's login shell PATH without duplicates.
+func enrichedPATH(basePath, homeOverride string) string {
+	seen := make(map[string]struct{})
+	var dirs []string
+	add := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return
+		}
+		if _, dup := seen[dir]; dup {
+			return
+		}
+		seen[dir] = struct{}{}
+		dirs = append(dirs, dir)
+	}
+
+	for _, dir := range filepath.SplitList(basePath) {
+		add(dir)
+	}
+
+	home := strings.TrimSpace(homeOverride)
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	for _, dir := range commonBinDirs(home) {
+		add(dir)
+	}
+	for _, dir := range loginShellPATH() {
+		add(dir)
+	}
+	return strings.Join(dirs, string(os.PathListSeparator))
+}
+
+func commonBinDirs(home string) []string {
+	var dirs []string
+	if home != "" {
+		dirs = append(dirs,
+			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, ".bun", "bin"),
+			filepath.Join(home, ".npm-global", "bin"),
+			filepath.Join(home, "Library", "pnpm", "bin"),
+			filepath.Join(home, ".volta", "bin"),
+			filepath.Join(home, ".local", "share", "mise", "shims"),
+			filepath.Join(home, ".asdf", "shims"),
+			filepath.Join(home, ".cargo", "bin"),
+			filepath.Join(home, ".claude", "local"),
+			filepath.Join(home, ".codex", "bin"),
+		)
+	}
+	dirs = append(dirs,
+		"/opt/homebrew/bin",
+		"/opt/homebrew/sbin",
+		"/opt/homebrew/opt/node/bin",
+		"/opt/homebrew/opt/node@24/bin",
+		"/opt/homebrew/opt/node@22/bin",
+		"/opt/homebrew/opt/node@20/bin",
+		"/usr/local/bin",
+		"/usr/local/sbin",
+	)
+	return dirs
 }
 
 // classifyToolKind maps provider tool names to normalized protocol.TurnItemKind.
@@ -829,6 +934,12 @@ func resolveBinary(configured, defaultName string) (string, error) {
 	}
 	// GUI launches on macOS/Linux often inherit a minimal PATH without user bin dirs.
 	for _, candidate := range commonBinaryPaths(target) {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return candidate, nil
+		}
+	}
+	for _, dir := range filepath.SplitList(enrichedPATH(os.Getenv("PATH"), "")) {
+		candidate := filepath.Join(dir, target)
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
 			return candidate, nil
 		}

@@ -55,7 +55,7 @@ func dispatchCLI(args []string, stdout, stderr io.Writer) (bool, error) {
 	case "stop":
 		return true, runStopCLI(args[1:], stdout, stderr)
 	case "version", "--version", "-v":
-		fmt.Fprintf(stdout, "capy %s (build %s, protocol v%d)\n", appVersion, buildID, protocol.ProtocolVersion)
+		fmt.Fprintf(stdout, "capy %s (build %s, protocol v%d)\n", appVersion, lifecycle.ExecutableBuildID(buildID), protocol.ProtocolVersion)
 		return true, nil
 	case "help", "--help", "-h":
 		printUsage(stdout)
@@ -138,7 +138,7 @@ func runDaemonCLI(args []string, stdout, stderr io.Writer) error {
 		DataDir:    paths.DataDir,
 		ListenAddr: fmt.Sprintf("127.0.0.1:%d", paths.Port),
 		Version:    appVersion,
-		BuildID:    buildID,
+		BuildID:    lifecycle.ExecutableBuildID(buildID),
 		SocketPath: paths.SocketFile,
 		OnShutdown: func() {
 			stopSignals()

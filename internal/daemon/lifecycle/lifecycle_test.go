@@ -387,6 +387,100 @@ func TestDaemonManagerProbeDetachedSpawnAndStop(t *testing.T) {
 	}
 }
 
+func TestDaemonManagerRestartsStaleBuildWhenIdle(t *testing.T) {
+	home := t.TempDir()
+	dataDir := filepath.Join(home, "stale-build-test-data")
+
+	paths, err := ResolvePaths(PathConfig{
+		Mode:          ModeDev,
+		HomeDir:       home,
+		DataDir:       dataDir,
+		EphemeralPort: true,
+	})
+	if err != nil {
+		t.Fatalf("ResolvePaths failed: %v", err)
+	}
+
+	makeMgr := func(buildID, expectedBuildID string, activeRuns int) *DaemonManager {
+		t.Helper()
+		mgr, err := NewDaemonManager(ManagerOptions{
+			Paths:           paths,
+			BinaryPath:      os.Args[0],
+			ExpectedBuildID: expectedBuildID,
+			ArgsBuilder: func(p Paths) []string {
+				return []string{"-test.run=^TestHelperProcess$", "--", "daemon", "--data-dir", p.DataDir}
+			},
+			Env: []string{
+				"CAPY_LIFECYCLE_HELPER=serve",
+				"CAPY_HELPER_BUILD_ID=" + buildID,
+				"CAPY_HELPER_ACTIVE_RUNS=" + strconv.Itoa(activeRuns),
+			},
+			SpawnSpacing:        10 * time.Millisecond,
+			PollInterval:        20 * time.Millisecond,
+			ReadyTimeout:        10 * time.Second,
+			MaxSpawnAttempts:    2,
+			InitialRetryBackoff: 20 * time.Millisecond,
+			StopGrace:           3 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("NewDaemonManager failed: %v", err)
+		}
+		return mgr
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// 1. Start old daemon build ("old-build", idle ActiveRuns=0).
+	oldMgr := makeMgr("old-build", "old-build", 0)
+	t.Cleanup(func() {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stopCancel()
+		_ = oldMgr.Stop(stopCtx)
+	})
+	oldStatus, err := oldMgr.EnsureRunning(ctx)
+	if err != nil {
+		t.Fatalf("old EnsureRunning failed: %v", err)
+	}
+	if oldStatus.BuildID != "old-build" {
+		t.Fatalf("expected old-build, got %+v", oldStatus)
+	}
+
+	// 2. Upgraded manager expecting "new-build" must cleanly restart the idle stale daemon.
+	newMgr := makeMgr("new-build", "new-build", 0)
+	newStatus, err := newMgr.EnsureRunning(ctx)
+	if err != nil {
+		t.Fatalf("new EnsureRunning failed: %v", err)
+	}
+	if newStatus.BuildID != "new-build" {
+		t.Fatalf("expected restarted daemon with new-build, got %+v", newStatus)
+	}
+	if newStatus.PID == oldStatus.PID {
+		t.Fatalf("expected new PID after stale daemon restart, still pid %d", newStatus.PID)
+	}
+
+	// Stop the idle daemon before verifying busy-daemon protection.
+	if err := newMgr.Stop(ctx); err != nil {
+		t.Fatalf("stop newMgr failed: %v", err)
+	}
+
+	// 3. A busy stale daemon (ActiveRuns > 0) must NOT be killed mid-run.
+	busyMgr := makeMgr("busy-old", "busy-old", 1)
+	busyStatus, err := busyMgr.EnsureRunning(ctx)
+	if err != nil {
+		t.Fatalf("busy EnsureRunning failed: %v", err)
+	}
+	upgradeWhileBusy := makeMgr("busy-new", "busy-new", 0)
+	keptStatus, err := upgradeWhileBusy.EnsureRunning(ctx)
+	if err != nil {
+		t.Fatalf("upgradeWhileBusy EnsureRunning failed: %v", err)
+	}
+	if keptStatus.PID != busyStatus.PID || keptStatus.BuildID != "busy-old" {
+		t.Fatalf("expected busy daemon pid=%d to be preserved, got %+v", busyStatus.PID, keptStatus)
+	}
+	_ = busyMgr.Stop(ctx)
+}
+
 func TestDaemonManagerCrashRetryAndStderrTail(t *testing.T) {
 	home := t.TempDir()
 	dataDir := filepath.Join(home, "crash-test-data")
@@ -476,6 +570,12 @@ func TestHelperProcess(t *testing.T) {
 		}
 		port := ln.Addr().(*net.TCPAddr).Port
 
+		helperBuildID := strings.TrimSpace(os.Getenv("CAPY_HELPER_BUILD_ID"))
+		if helperBuildID == "" {
+			helperBuildID = "helper-build"
+		}
+		helperActiveRuns, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("CAPY_HELPER_ACTIVE_RUNS")))
+
 		startedAt := time.Now().UTC()
 		mux := http.NewServeMux()
 		mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -483,9 +583,10 @@ func TestHelperProcess(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(protocol.HealthStatus{
 				Ready:           true,
 				Version:         "0.1.0-helper",
-				BuildID:         "helper-build",
+				BuildID:         helperBuildID,
 				ProtocolVersion: protocol.ProtocolVersion,
 				PID:             os.Getpid(),
+				ActiveRuns:      helperActiveRuns,
 				UptimeSeconds:   int64(time.Since(startedAt).Seconds()),
 				CheckedAt:       time.Now().UTC(),
 			})
@@ -513,7 +614,7 @@ func TestHelperProcess(t *testing.T) {
 		if err := WriteDaemonInfo(dataDir, DaemonInfo{
 			DaemonInfo: protocol.DaemonInfo{
 				Version:         "0.1.0-helper",
-				BuildID:         "helper-build",
+				BuildID:         helperBuildID,
 				ProtocolVersion: protocol.ProtocolVersion,
 				PID:             os.Getpid(),
 				DataDir:         dataDir,

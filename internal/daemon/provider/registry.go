@@ -15,6 +15,12 @@ type modelFlagOverride struct {
 	favorite *bool
 }
 
+type refreshFlight struct {
+	done chan struct{}
+	out  []protocol.ProviderInfo
+	err  error
+}
+
 // Registry manages registered CLI provider adapters, caches passive probe
 // results, aggregates model catalogs, and resolves adapters by driver ID.
 type Registry struct {
@@ -22,6 +28,7 @@ type Registry struct {
 	adapters map[string]ProviderAdapter
 	probes   map[string]protocol.ProviderInfo
 	flags    map[string]modelFlagOverride // key: providerID + "\x00" + modelID
+	inFlight *refreshFlight
 }
 
 // NewRegistry creates a Registry initialized with the given adapters.
@@ -84,15 +91,46 @@ func (r *Registry) Drivers() []string {
 }
 
 // Refresh passively probes all registered adapters concurrently, updates the
-// cache, and returns the sorted list of ProviderInfo.
+// cache, and returns the sorted list of ProviderInfo. Concurrent callers
+// coalesce onto a single in-flight probe sweep so CLIs are not spawned twice.
 func (r *Registry) Refresh(ctx context.Context) ([]protocol.ProviderInfo, error) {
-	r.mu.RLock()
-	adapters := make([]ProviderAdapter, 0, len(r.adapters))
-	for _, a := range r.adapters {
-		adapters = append(adapters, a)
-	}
-	r.mu.RUnlock()
+	for {
+		r.mu.Lock()
+		if fl := r.inFlight; fl != nil {
+			r.mu.Unlock()
+			select {
+			case <-fl.done:
+				if fl.err != nil && ctx.Err() == nil {
+					continue
+				}
+				return cloneProviderInfos(fl.out), fl.err
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		fl := &refreshFlight{done: make(chan struct{})}
+		r.inFlight = fl
+		adapters := make([]ProviderAdapter, 0, len(r.adapters))
+		for _, a := range r.adapters {
+			adapters = append(adapters, a)
+		}
+		r.mu.Unlock()
 
+		out, err := r.runRefresh(ctx, adapters)
+
+		r.mu.Lock()
+		fl.out = out
+		fl.err = err
+		if r.inFlight == fl {
+			r.inFlight = nil
+		}
+		close(fl.done)
+		r.mu.Unlock()
+		return cloneProviderInfos(out), err
+	}
+}
+
+func (r *Registry) runRefresh(ctx context.Context, adapters []ProviderAdapter) ([]protocol.ProviderInfo, error) {
 	type probeResult struct {
 		id   string
 		info protocol.ProviderInfo
@@ -122,6 +160,10 @@ func (r *Registry) Refresh(ctx context.Context) ([]protocol.ProviderInfo, error)
 	}
 	wg.Wait()
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	r.mu.Lock()
 	for _, res := range results {
 		r.probes[res.id] = res.info
@@ -129,6 +171,22 @@ func (r *Registry) Refresh(ctx context.Context) ([]protocol.ProviderInfo, error)
 	out := r.snapshotProvidersLocked()
 	r.mu.Unlock()
 	return out, nil
+}
+
+func cloneProviderInfos(in []protocol.ProviderInfo) []protocol.ProviderInfo {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]protocol.ProviderInfo, len(in))
+	for i, p := range in {
+		if len(p.Models) > 0 {
+			models := make([]protocol.ModelInfo, len(p.Models))
+			copy(models, p.Models)
+			p.Models = models
+		}
+		out[i] = p
+	}
+	return out
 }
 
 // ProbeOne passively probes a single registered adapter and updates its cached entry.
@@ -203,6 +261,12 @@ func (r *Registry) Models(ctx context.Context, driverID string) ([]protocol.Mode
 			adapters = append(adapters, r.adapters[id])
 		}
 		r.mu.RUnlock()
+	}
+
+	// Warm probes via the singleflight Providers() path first when querying all
+	// providers so concurrent provider.list + provider.models never double-spawn CLIs.
+	if driverID == "" {
+		_, _ = r.Providers(ctx)
 	}
 
 	var all []protocol.ModelInfo

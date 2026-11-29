@@ -211,9 +211,11 @@ type AppState struct {
 	MemoryTopics    []protocol.MemoryTopic
 	Skills          []protocol.Skill
 	MCPServers      []protocol.MCPServer
-	Providers       []protocol.ProviderInfo
-	Models          []protocol.ModelInfo
-	Preferences     protocol.AppPreferences
+	Providers        []protocol.ProviderInfo
+	Models           []protocol.ModelInfo
+	ProvidersLoaded  bool
+	ProvidersLoading bool
+	Preferences      protocol.AppPreferences
 	Usage           *protocol.UsageSummary
 	Notifications   []protocol.NotificationItem
 
@@ -315,6 +317,8 @@ func (s *AppState) nextID(prefix string) string {
 // catalogs attached to each provider.
 func (s *AppState) SetProviders(providers []protocol.ProviderInfo) {
 	s.Providers = providers
+	s.ProvidersLoaded = true
+	s.ProvidersLoading = false
 	models := make([]protocol.ModelInfo, 0, len(providers)*4)
 	seen := make(map[string]struct{})
 	for _, pr := range providers {

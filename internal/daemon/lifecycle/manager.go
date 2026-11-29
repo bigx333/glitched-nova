@@ -3,6 +3,8 @@ package lifecycle
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -131,9 +134,56 @@ type ManagerOptions struct {
 	// UseWSTicket causes Bootstrap to also exchange the bearer token for a
 	// short-lived ticket via POST /api/ws-ticket.
 	UseWSTicket bool
+	// ExpectedBuildID, when non-empty, causes EnsureRunning to compare the
+	// running daemon's BuildID against ExpectedBuildID and cleanly restart an
+	// idle stale daemon (ActiveRuns == 0) so rebuilt binaries never stay stuck
+	// talking to an outdated detached capyd process.
+	ExpectedBuildID string
 	// RequestShutdown optionally performs an in-band graceful shutdown call
 	// (e.g. daemon.shutdown RPC) before Stop falls back to SIGTERM.
 	RequestShutdown func(ctx context.Context) error
+}
+
+var (
+	execBuildIDOnce sync.Once
+	execBuildIDVal  string
+)
+
+// ExecutableBuildID returns configuredBuildID when explicitly stamped by the
+// build (non-empty and not "local"), or derives a stable fingerprint from the
+// current executable's SHA-256 digest so rebuilt binaries automatically detect
+// stale detached daemons.
+func ExecutableBuildID(configuredBuildID string) string {
+	trimmed := strings.TrimSpace(configuredBuildID)
+	if trimmed != "" && !strings.EqualFold(trimmed, "local") {
+		return trimmed
+	}
+	execBuildIDOnce.Do(func() {
+		exe, err := os.Executable()
+		if err != nil {
+			return
+		}
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = resolved
+		}
+		f, err := os.Open(exe)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		h := sha256.New()
+		if _, err := io.Copy(h, f); err != nil {
+			return
+		}
+		execBuildIDVal = "bin-" + hex.EncodeToString(h.Sum(nil))[:16]
+	})
+	if execBuildIDVal != "" {
+		return execBuildIDVal
+	}
+	if trimmed != "" {
+		return trimmed
+	}
+	return "local"
 }
 
 // DaemonManager supervises discovering, spawning, bootstrapping, and stopping
@@ -234,19 +284,31 @@ func (m *DaemonManager) Probe(ctx context.Context) (*protocol.HealthStatus, Daem
 	return &status, info, nil
 }
 
-// EnsureRunning probes GET /healthz and, if the daemon is not yet running,
-// checks daemon.lock, enforces spawn spacing, spawns a detached capyd process
-// with Setsid and a background reaper goroutine, and polls /healthz until ready.
+// EnsureRunning probes GET /healthz and, if the daemon is not yet running (or
+// is an idle stale build when ExpectedBuildID is configured), checks
+// daemon.lock, enforces spawn spacing, spawns a detached capyd process with
+// Setsid and a background reaper goroutine, and polls /healthz until ready.
 func (m *DaemonManager) EnsureRunning(ctx context.Context) (*protocol.HealthStatus, error) {
 	m.ensureMu.Lock()
 	defer m.ensureMu.Unlock()
 
-	if status, _, err := m.Probe(ctx); err == nil {
-		return status, nil
-	}
-
 	readyCtx, cancel := context.WithTimeout(ctx, m.opts.ReadyTimeout)
 	defer cancel()
+
+	if status, info, err := m.Probe(ctx); err == nil {
+		if !m.shouldRestartStaleDaemon(status, info) {
+			return status, nil
+		}
+		if stopErr := m.Stop(readyCtx); stopErr != nil {
+			// If stopping the stale daemon failed (e.g. permission or transient error),
+			// keep using the healthy daemon rather than blocking app launch.
+			if status2, _, err2 := m.Probe(ctx); err2 == nil {
+				return status2, nil
+			}
+		} else {
+			m.waitForLockRelease(readyCtx, 3*time.Second)
+		}
+	}
 
 	// If another process already holds daemon.lock, wait for it to finish
 	// starting up rather than double-spawning.
@@ -279,7 +341,7 @@ func (m *DaemonManager) EnsureRunning(ctx context.Context) (*protocol.HealthStat
 		}
 
 		// Re-check health and lock after waiting.
-		if status, _, err := m.Probe(readyCtx); err == nil {
+		if status, info, err := m.Probe(readyCtx); err == nil && !m.shouldRestartStaleDaemon(status, info) {
 			return status, nil
 		}
 		if held, _, err := IsLockHeld(m.opts.Paths.DataDir); err == nil && held {
@@ -536,6 +598,41 @@ func (m *DaemonManager) waitWhileLockHeld(ctx context.Context) (*protocol.Health
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func (m *DaemonManager) shouldRestartStaleDaemon(status *protocol.HealthStatus, info DaemonInfo) bool {
+	expected := strings.TrimSpace(m.opts.ExpectedBuildID)
+	if expected == "" || status == nil {
+		return false
+	}
+	if status.ActiveRuns > 0 {
+		return false
+	}
+	running := strings.TrimSpace(status.BuildID)
+	if running == "" {
+		running = strings.TrimSpace(info.BuildID)
+	}
+	return running != expected
+}
+
+func (m *DaemonManager) waitForLockRelease(ctx context.Context, limit time.Duration) {
+	deadline := time.Now().Add(limit)
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		held, _, err := IsLockHeld(m.opts.Paths.DataDir)
+		if err != nil || !held {
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
 		case <-ticker.C:
 		}
 	}

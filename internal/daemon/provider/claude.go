@@ -644,12 +644,10 @@ func markClaudeDefaultModel(models []protocol.ModelInfo, defaultID string) []pro
 	}
 	idx := -1
 	for i := range models {
+		models[i].Tags = slices.DeleteFunc(models[i].Tags, func(tag string) bool { return tag == "default" })
 		if models[i].ID == defaultID {
 			idx = i
-			if !slices.Contains(models[i].Tags, "default") {
-				models[i].Tags = append(models[i].Tags, "default")
-			}
-			break
+			models[i].Tags = append(models[i].Tags, "default")
 		}
 	}
 	if idx > 0 {
@@ -703,9 +701,7 @@ func (a *ClaudeAdapter) runPassiveCmd(ctx context.Context, bin string, args ...s
 	fullArgs = append(fullArgs, args...)
 	cmd := exec.CommandContext(ctx, bin, fullArgs...)
 	ConfigureProcessGroup(cmd)
-	if len(a.cfg.Env) > 0 {
-		cmd.Env = buildCommandEnv(a.cfg.Env)
-	}
+	cmd.Env = buildCommandEnv(a.cfg.Env)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

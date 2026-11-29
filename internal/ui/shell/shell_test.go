@@ -698,3 +698,154 @@ func TestSidebarFolderDragAndDropPersistence(t *testing.T) {
 		t.Fatalf("unexpected unassign params: %+v", calls[1].Params)
 	}
 }
+
+func TestSidebarCaptainsHybridAndSplitModes(t *testing.T) {
+	// 1. Default Hybrid mode with empty Captains shows CAPTAINS header + "Create a Captain…" row.
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	if st.Sidebar.Mode != state.SidebarHybrid {
+		t.Fatalf("expected default SidebarMode to be SidebarHybrid, got %q", st.Sidebar.Mode)
+	}
+
+	view := func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}
+	tt := ui.NewTester(view, 1440, 900)
+
+	if !tt.HasText("CAPTAINS") || !tt.HasText("Create a Captain…") {
+		t.Fatalf("expected CAPTAINS section and Create a Captain… row in default Hybrid mode; texts=%q", tt.Texts())
+	}
+
+	// Clicking "Create a Captain…" opens RouteCaptains.
+	if err := tt.Click("Create a Captain…"); err != nil {
+		t.Fatalf("failed to click Create a Captain…: %v", err)
+	}
+	if st.ActiveRoute().Kind != state.RouteCaptains {
+		t.Fatalf("expected Create a Captain… click to open RouteCaptains, got %+v", st.ActiveRoute())
+	}
+
+	// Clicking the header "+" ("Manage Captains") action also opens RouteCaptains.
+	st.Navigate(state.Route{Kind: state.RouteNew})
+	tt.Frame()
+	if err := tt.Click("Manage Captains"); err != nil {
+		t.Fatalf("failed to click Manage Captains action: %v", err)
+	}
+	if st.ActiveRoute().Kind != state.RouteCaptains {
+		t.Fatalf("expected Manage Captains click to open RouteCaptains, got %+v", st.ActiveRoute())
+	}
+
+	// 2. Populated Captains in Hybrid mode: positioned above Pinned/Threads with crew/active badges and no duplication.
+	st.Navigate(state.Route{Kind: state.RouteNew})
+	cap1 := protocol.Thread{
+		ID:     "cap-1",
+		Kind:   protocol.ThreadKindCaptain,
+		Title:  "Release Captain",
+		Status: protocol.ThreadStatusIdle,
+	}
+	cap2 := protocol.Thread{
+		ID:     "cap-2",
+		Kind:   protocol.ThreadKindCaptain,
+		Title:  "Security Captain",
+		Status: protocol.ThreadStatusWorking,
+	}
+	st.Threads = []protocol.Thread{
+		{ID: "th-pin", Title: "Pinned workstream", Pinned: true, Status: protocol.ThreadStatusIdle},
+		{ID: "th-crew-1", CaptainID: "cap-1", Title: "Cut release branch", Status: protocol.ThreadStatusWorking},
+		cap1, // Mirrors AppState.UpsertThread storing captains in both slices
+	}
+	st.Captains = []protocol.Thread{cap1, cap2}
+	tt.Frame()
+
+	if !tt.HasText("Release Captain") || !tt.HasText("Security Captain") {
+		t.Fatalf("expected populated captains visible in Hybrid mode; texts=%q", tt.Texts())
+	}
+	if tt.HasText("Create a Captain…") {
+		t.Fatal("did not expect empty Create a Captain… row once captains exist")
+	}
+	if !tt.HasText("1 crew") || !tt.HasText("Active") {
+		t.Fatalf("expected crew count and active state badges on captain rows; texts=%q", tt.Texts())
+	}
+
+	// Verify CAPTAINS renders above PINNED.
+	capHdrRect, ok := tt.Find("CAPTAINS")
+	if !ok {
+		t.Fatalf("could not find CAPTAINS header; texts=%q", tt.Texts())
+	}
+	pinnedHdrRect, ok := tt.Find("PINNED")
+	if !ok {
+		t.Fatalf("could not find PINNED header; texts=%q", tt.Texts())
+	}
+	if capHdrRect.Y >= pinnedHdrRect.Y {
+		t.Fatalf("expected CAPTAINS (Y=%.1f) above PINNED (Y=%.1f)", capHdrRect.Y, pinnedHdrRect.Y)
+	}
+
+	// Verify captain in st.Threads is not duplicated into regular thread groups (RECENT would appear if it were).
+	if tt.HasText("RECENT") {
+		t.Fatalf("expected captain in st.Threads to be excluded from regular thread groups; texts=%q", tt.Texts())
+	}
+
+	// Clicking a Captain row opens its Captain thread.
+	if err := tt.Click("Release Captain"); err != nil {
+		t.Fatalf("failed to click Release Captain row: %v", err)
+	}
+	if got := st.ActiveRoute(); got.Kind != state.RouteThread || got.ID != "cap-1" {
+		t.Fatalf("expected clicking captain row to open RouteThread cap-1, got %+v", got)
+	}
+
+	// Clicking Manage Captains (+) navigates to RouteCaptains from populated state.
+	if err := tt.Click("Manage Captains"); err != nil {
+		t.Fatalf("failed to click Manage Captains button: %v", err)
+	}
+	if st.ActiveRoute().Kind != state.RouteCaptains {
+		t.Fatalf("expected Manage Captains click to open RouteCaptains, got %+v", st.ActiveRoute())
+	}
+
+	// 3. Collapsing and expanding CAPTAINS in Hybrid mode.
+	if err := tt.Click("CAPTAINS"); err != nil {
+		t.Fatalf("failed to collapse CAPTAINS section: %v", err)
+	}
+	if !st.Sidebar.CollapsedGroups["captains"] {
+		t.Fatal("expected captains group to be marked collapsed")
+	}
+	if tt.HasText("Release Captain") {
+		t.Fatal("expected captain rows hidden while CAPTAINS section is collapsed")
+	}
+	if err := tt.Click("CAPTAINS"); err != nil {
+		t.Fatalf("failed to expand CAPTAINS section: %v", err)
+	}
+	if st.Sidebar.CollapsedGroups["captains"] {
+		t.Fatal("expected captains group to be expanded after second click")
+	}
+	if !tt.HasText("Release Captain") {
+		t.Fatal("expected captain rows visible after re-expanding CAPTAINS section")
+	}
+
+	// 4. Split mode switching works seamlessly alongside Hybrid mode.
+	st.Navigate(state.Route{Kind: state.RouteNew})
+	st.Sidebar.Mode = state.SidebarSplit
+	st.Sidebar.ActiveSplitTab = state.SplitTabThreads
+	tt.Frame()
+	if tt.HasText("Release Captain") {
+		t.Fatal("did not expect captains in Split mode Threads tab")
+	}
+	if !tt.HasText("Pinned workstream") {
+		t.Fatalf("expected regular threads in Split mode Threads tab; texts=%q", tt.Texts())
+	}
+
+	if err := tt.Click("Captains"); err != nil {
+		t.Fatalf("failed to click Captains split tab: %v", err)
+	}
+	if st.Sidebar.ActiveSplitTab != state.SplitTabCaptains {
+		t.Fatalf("expected ActiveSplitTab=SplitTabCaptains, got %q", st.Sidebar.ActiveSplitTab)
+	}
+	if !tt.HasText("Release Captain") || !tt.HasText("1 crew") {
+		t.Fatalf("expected captains and crew badge in Split mode Captains tab; texts=%q", tt.Texts())
+	}
+
+	// Switching back to Hybrid restores both CAPTAINS and Threads together.
+	st.Sidebar.Mode = state.SidebarHybrid
+	tt.Frame()
+	if !tt.HasText("CAPTAINS") || !tt.HasText("Release Captain") || !tt.HasText("Pinned workstream") {
+		t.Fatalf("expected both captains and threads after switching back to Hybrid; texts=%q", tt.Texts())
+	}
+}

@@ -648,7 +648,7 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 			Kind:       entryWaitingMarker,
 			MessageIdx: -1,
 			Title:      "Agent is thinking...",
-			Detail:     modelDisplayName(st, th.ModelID),
+			Detail:     modelDisplayName(st, th.ProviderID, th.ModelID),
 		})
 	}
 
@@ -1025,7 +1025,7 @@ func renderAgentMessage(
 					theme.IconFilled(c, "sparkles", 13, p.Accent)
 					label := "Capy"
 					if msg.ModelID != "" {
-						label = modelDisplayName(st, msg.ModelID)
+						label = modelDisplayName(st, "", msg.ModelID)
 					}
 					ui.Text(c, label).FontSize(12).Bold().TextColor(p.Text).SingleLine()
 					if streaming {

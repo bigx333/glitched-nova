@@ -684,7 +684,252 @@ func (p *Pages) renderSettingsShortcuts(c *ui.Context, st *state.AppState, q str
 
 // --- 6. Providers & Models ---
 
+type pageProviderModelGroup struct {
+	ProviderID    string
+	ProviderName  string
+	DefaultModel  string
+	Available     bool
+	Authenticated bool
+	Models        []protocol.ModelInfo
+}
+
+func groupedPageProviders(st *state.AppState) []pageProviderModelGroup {
+	byProv := make(map[string]*pageProviderModelGroup)
+	order := make([]string, 0, 4)
+
+	ensureGroup := func(id, name, defModel string, avail, auth bool) *pageProviderModelGroup {
+		if g, ok := byProv[id]; ok {
+			if name != "" {
+				g.ProviderName = name
+			}
+			if defModel != "" && g.DefaultModel == "" {
+				g.DefaultModel = defModel
+			}
+			return g
+		}
+		if name == "" {
+			switch id {
+			case "claude":
+				name = "Claude Code"
+			case "codex":
+				name = "Codex"
+			default:
+				name = strings.ToUpper(id[:min(1, len(id))]) + id[min(1, len(id)):]
+			}
+		}
+		g := &pageProviderModelGroup{
+			ProviderID:    id,
+			ProviderName:  name,
+			DefaultModel:  defModel,
+			Available:     avail,
+			Authenticated: auth,
+		}
+		byProv[id] = g
+		order = append(order, id)
+		return g
+	}
+
+	if st != nil {
+		for _, pr := range st.Providers {
+			g := ensureGroup(pr.ID, pr.Name, pr.DefaultModel, pr.Available, pr.Authenticated)
+			for _, m := range pr.Models {
+				if m.ID != "" && m.Enabled {
+					g.Models = append(g.Models, m)
+				}
+			}
+		}
+		for _, m := range st.Models {
+			if m.ID == "" || !m.Enabled {
+				continue
+			}
+			provID := m.ProviderID
+			if provID == "" {
+				provID = "claude"
+			}
+			g := ensureGroup(provID, "", "", true, true)
+			if !slices.ContainsFunc(g.Models, func(x protocol.ModelInfo) bool { return x.ID == m.ID }) {
+				g.Models = append(g.Models, m)
+			}
+		}
+	}
+
+	out := make([]pageProviderModelGroup, 0, len(order))
+	for _, id := range order {
+		out = append(out, *byProv[id])
+	}
+	return out
+}
+
+func isPageDefaultModel(g pageProviderModelGroup, m protocol.ModelInfo) bool {
+	if g.DefaultModel != "" {
+		return m.ID == g.DefaultModel
+	}
+	return slices.Contains(m.Tags, "default")
+}
+
+func resolvePageDefaultModel(st *state.AppState, preferredProvID string) (provID, modelID string) {
+	groups := groupedPageProviders(st)
+	pickFrom := func(g pageProviderModelGroup) (string, string, bool) {
+		if len(g.Models) == 0 {
+			return "", "", false
+		}
+		if g.DefaultModel != "" && slices.ContainsFunc(g.Models, func(m protocol.ModelInfo) bool { return m.ID == g.DefaultModel }) {
+			return g.ProviderID, g.DefaultModel, true
+		}
+		for _, m := range g.Models {
+			if slices.Contains(m.Tags, "default") {
+				return g.ProviderID, m.ID, true
+			}
+		}
+		return g.ProviderID, g.Models[0].ID, true
+	}
+	if preferredProvID != "" {
+		for _, g := range groups {
+			if g.ProviderID == preferredProvID {
+				if p, m, ok := pickFrom(g); ok {
+					return p, m
+				}
+			}
+		}
+	}
+	for _, g := range groups {
+		if g.Available && g.Authenticated {
+			if p, m, ok := pickFrom(g); ok {
+				return p, m
+			}
+		}
+	}
+	for _, g := range groups {
+		if p, m, ok := pickFrom(g); ok {
+			return p, m
+		}
+	}
+	for _, g := range groups {
+		if g.Available && g.Authenticated {
+			return g.ProviderID, ""
+		}
+	}
+	return "", ""
+}
+
+func providerDisplayName(st *state.AppState, provID string) string {
+	for _, g := range groupedPageProviders(st) {
+		if g.ProviderID == provID {
+			return g.ProviderName
+		}
+	}
+	if provID == "" {
+		if st != nil && st.ProvidersLoading {
+			return "Loading…"
+		}
+		return "Select provider"
+	}
+	return provID
+}
+
+func modelLabelOrFallback(st *state.AppState, providerID, modelID string) string {
+	trimmed := strings.TrimSpace(modelID)
+	groups := groupedPageProviders(st)
+	if trimmed != "" && !strings.EqualFold(trimmed, "default") && !strings.EqualFold(trimmed, "cli default") {
+		for _, g := range groups {
+			if providerID != "" && g.ProviderID != providerID {
+				continue
+			}
+			for _, m := range g.Models {
+				if m.ID == trimmed {
+					return nonEmpty(m.Name, m.ID)
+				}
+			}
+		}
+		for _, g := range groups {
+			for _, m := range g.Models {
+				if m.ID == trimmed {
+					return nonEmpty(m.Name, m.ID)
+				}
+			}
+		}
+		return trimmed
+	}
+	if providerID != "" {
+		return providerDisplayName(st, providerID) + " Default"
+	}
+	if p, m := resolvePageDefaultModel(st, ""); m != "" {
+		return modelLabelOrFallback(st, p, m)
+	}
+	if st != nil && st.ProvidersLoading {
+		return "Loading models…"
+	}
+	return "Select model"
+}
+
+func buildGroupedModelMenu(m *ui.Menu, st *state.AppState, selectedProvID, selectedModelID, filterProvID string, onSelect func(provID, modelID string)) {
+	groups := groupedPageProviders(st)
+	rendered := 0
+	for _, grp := range groups {
+		g := grp
+		if filterProvID != "" && g.ProviderID != filterProvID {
+			continue
+		}
+		if rendered > 0 {
+			m.Separator()
+		}
+		rendered++
+		statusHint := "Ready"
+		if !g.Available {
+			statusHint = "Unavailable"
+		} else if !g.Authenticated {
+			statusHint = "Sign in required"
+		}
+		m.Item(g.ProviderName).Trailing(statusHint).Disabled(true)
+		if len(g.Models) == 0 {
+			if g.Available && g.Authenticated {
+				sel := selectedProvID == g.ProviderID && selectedModelID == ""
+				if m.Item(g.ProviderName + " Default").
+					Subtitle("Use " + g.ProviderName + "'s default model").
+					Radio(sel).
+					Chosen() {
+					onSelect(g.ProviderID, "")
+				}
+			} else {
+				m.Item("No models available").Disabled(true)
+			}
+			continue
+		}
+		for _, mod := range g.Models {
+			id := mod.ID
+			provID := g.ProviderID
+			name := nonEmpty(mod.Name, mod.ID)
+			sel := selectedModelID == id && (selectedProvID == "" || selectedProvID == provID)
+			it := m.Item(name).Radio(sel)
+			if isPageDefaultModel(g, mod) {
+				it.Subtitle("Default")
+			}
+			if it.Chosen() {
+				onSelect(provID, id)
+			}
+		}
+	}
+	if rendered == 0 {
+		if st != nil && st.ProvidersLoading {
+			m.Item("Loading CLI models…").Disabled(true)
+		} else {
+			m.Item("No CLI models found").Disabled(true)
+		}
+	}
+	m.Separator()
+	if m.Item("Refresh models").Subtitle("Re-probe installed Claude & Codex CLIs").Chosen() {
+		refreshProvidersAndModels(st, func(err error) {
+			if err != nil {
+				st.PushToast(state.ToastError, "Model refresh failed", err.Error())
+				return
+			}
+			st.PushToast(state.ToastSuccess, "Models refreshed", fmt.Sprintf("Loaded %d live CLI models", len(st.Models)))
+		})
+	}
+}
+
 func refreshProvidersAndModels(st *state.AppState, onDone func(error)) {
+	st.ProvidersLoading = true
 	var res protocol.ProviderListResult
 	runRPC(st, func(ctx context.Context) error {
 		if err := st.Backend.Call(ctx, protocol.MethodProviderProbe, protocol.ProviderProbeParams{}, &res); err == nil {
@@ -697,6 +942,7 @@ func refreshProvidersAndModels(st *state.AppState, onDone func(error)) {
 		res = listed
 		return nil
 	}, func(err error) {
+		st.ProvidersLoading = false
 		if err == nil {
 			st.SetProviders(res.Providers)
 		}
@@ -704,21 +950,6 @@ func refreshProvidersAndModels(st *state.AppState, onDone func(error)) {
 			onDone(err)
 		}
 	})
-}
-
-func modelLabelOrDefault(st *state.AppState, modelID string) string {
-	trimmed := strings.TrimSpace(modelID)
-	if trimmed == "" || strings.EqualFold(trimmed, "default") || strings.EqualFold(trimmed, "cli default") {
-		return "CLI Default"
-	}
-	if st != nil {
-		for _, m := range st.Models {
-			if m.ID == trimmed && m.Name != "" {
-				return m.Name
-			}
-		}
-	}
-	return trimmed
 }
 
 func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState, q string) {
@@ -795,62 +1026,45 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 	})
 
 	// Default Provider / Model / Effort
-	const cliDefaultLabel = "CLI Default"
-	provOpts := []string{cliDefaultLabel}
-	for _, pr := range providers {
-		if pr.ID != "" {
-			provOpts = append(provOpts, pr.ID)
+	effectiveProv := st.Preferences.DefaultProviderID
+	effectiveModel := st.Preferences.DefaultModelID
+	if effectiveProv == "" || effectiveModel == "" {
+		rp, rm := resolvePageDefaultModel(st, effectiveProv)
+		if effectiveProv == "" {
+			effectiveProv = rp
+		}
+		if effectiveModel == "" {
+			effectiveModel = rm
 		}
 	}
-	curProv := cliDefaultLabel
-	if st.Preferences.DefaultProviderID != "" && slices.Contains(provOpts, st.Preferences.DefaultProviderID) {
-		curProv = st.Preferences.DefaultProviderID
-	}
+
 	settingRowCard(c, "mod-def-prov", "Default provider", "CLI adapter selected for new local threads.", "provider default claude codex", q, func() {
-		if ui.Select(c.Key("set-def-prov"), &curProv, provOpts).Width(140).Changed() {
-			if curProv == cliDefaultLabel {
-				st.Preferences.DefaultProviderID = ""
-			} else {
-				st.Preferences.DefaultProviderID = curProv
+		renderThreadFilterMenu(c, "set-def-prov", "Provider", effectiveProv, func(m *ui.Menu) {
+			groups := groupedPageProviders(st)
+			if len(groups) == 0 {
+				m.Item("No CLI providers discovered yet").Disabled(true)
+				return
 			}
-			persistPrefs(st)
-		}
+			for _, grp := range groups {
+				g := grp
+				if m.Item(g.ProviderName).Radio(effectiveProv == g.ProviderID).Chosen() {
+					st.Preferences.DefaultProviderID = g.ProviderID
+					_, nextModel := resolvePageDefaultModel(st, g.ProviderID)
+					st.Preferences.DefaultModelID = nextModel
+					persistPrefs(st)
+				}
+			}
+		}, providerDisplayName(st, effectiveProv))
 	})
 
-	settingRowCard(c, "mod-def-model", "Default model", "Live CLI model selected for new threads, or CLI Default to defer to the CLI.", "model default claude codex", q, func() {
-		renderThreadFilterMenu(c, "set-def-model", "Model", st.Preferences.DefaultModelID, func(m *ui.Menu) {
-			if m.Item("CLI Default").Subtitle("Use the CLI's configured default model").Radio(st.Preferences.DefaultModelID == "").Chosen() {
-				st.Preferences.DefaultModelID = ""
+	settingRowCard(c, "mod-def-model", "Default model", "Live CLI model selected for new threads across Claude Code and Codex.", "model default claude codex", q, func() {
+		renderThreadFilterMenu(c, "set-def-model", "Model", effectiveModel, func(m *ui.Menu) {
+			buildGroupedModelMenu(m, st, effectiveProv, effectiveModel, "", func(provID, modelID string) {
+				st.Preferences.DefaultProviderID = provID
+				st.Preferences.DefaultModelID = modelID
 				persistPrefs(st)
-			}
-			if len(st.Models) > 0 {
-				m.Separator()
-				for _, mod := range st.Models {
-					id := mod.ID
-					name := nonEmpty(mod.Name, mod.ID)
-					if m.Item(name).Subtitle(mod.ProviderID).Radio(st.Preferences.DefaultModelID == id).Chosen() {
-						st.Preferences.DefaultModelID = id
-						if mod.ProviderID != "" {
-							st.Preferences.DefaultProviderID = mod.ProviderID
-						}
-						persistPrefs(st)
-					}
-				}
-			} else {
-				m.Separator()
-				m.Item("No CLI models discovered yet").Disabled(true)
-			}
-			m.Separator()
-			if m.Item("Refresh models").Subtitle("Re-probe installed CLIs").Chosen() {
-				refreshProvidersAndModels(st, func(err error) {
-					if err != nil {
-						st.PushToast(state.ToastError, "Model refresh failed", err.Error())
-						return
-					}
-					st.PushToast(state.ToastSuccess, "Models refreshed", fmt.Sprintf("Loaded %d live CLI models", len(st.Models)))
-				})
-			}
-		}, modelLabelOrDefault(st, st.Preferences.DefaultModelID))
+			})
+		}, modelLabelOrFallback(st, effectiveProv, effectiveModel))
 	})
 
 	effortOpts := []string{"low", "medium", "high", "xhigh", "max"}

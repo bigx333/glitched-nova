@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1717,6 +1719,116 @@ func TestCodexAdapterCapabilitiesHonest(t *testing.T) {
 	}
 	if !caps.ResumeSession {
 		t.Fatal("expected Codex Capabilities().ResumeSession to be true")
+	}
+}
+
+func TestEnrichedPATHPreservesBaseAndAppendsStandardDirs(t *testing.T) {
+	t.Setenv("CAPY_SKIP_SHELL_PATH", "1")
+	home := filepath.Join(string(os.PathSeparator), "tmp", "capy-test-home")
+	got := enrichedPATH("/custom/first:/usr/bin:/bin", home)
+	parts := filepath.SplitList(got)
+	if len(parts) < 5 {
+		t.Fatalf("expected enriched PATH entries, got %q", got)
+	}
+	if parts[0] != "/custom/first" || parts[1] != "/usr/bin" || parts[2] != "/bin" {
+		t.Fatalf("expected caller PATH preserved first, got %v", parts[:3])
+	}
+	wantDirs := []string{
+		filepath.Join(home, ".local", "bin"),
+		filepath.Join(home, ".bun", "bin"),
+		"/opt/homebrew/bin",
+		"/opt/homebrew/opt/node@24/bin",
+		"/usr/local/bin",
+	}
+	seen := make(map[string]int, len(parts))
+	for _, p := range parts {
+		seen[p]++
+		if seen[p] > 1 {
+			t.Fatalf("duplicate PATH entry %q in %q", p, got)
+		}
+	}
+	for _, want := range wantDirs {
+		if seen[want] == 0 {
+			t.Fatalf("expected %q in enriched PATH %q", want, got)
+		}
+	}
+}
+
+type countingProbeAdapter struct {
+	id         string
+	delay      time.Duration
+	probeCalls atomic.Int32
+}
+
+func (a *countingProbeAdapter) DriverID() string { return a.id }
+func (a *countingProbeAdapter) Capabilities() protocol.ProviderCapabilities {
+	return protocol.ProviderCapabilities{Streaming: true}
+}
+func (a *countingProbeAdapter) Probe(ctx context.Context) (protocol.ProviderInfo, error) {
+	a.probeCalls.Add(1)
+	select {
+	case <-time.After(a.delay):
+	case <-ctx.Done():
+		return protocol.ProviderInfo{}, ctx.Err()
+	}
+	return protocol.ProviderInfo{
+		ID:            a.id,
+		Name:          "Counting " + a.id,
+		Available:     true,
+		Authenticated: true,
+		DefaultModel:  a.id + "-default",
+		Models: []protocol.ModelInfo{
+			{ID: a.id + "-default", ProviderID: a.id, Name: "Default", Enabled: true},
+		},
+	}, nil
+}
+func (a *countingProbeAdapter) Models(ctx context.Context) ([]protocol.ModelInfo, error) {
+	info, err := a.Probe(ctx)
+	return info.Models, err
+}
+func (a *countingProbeAdapter) StartSession(context.Context, SessionRequest, *TurnControl) (Session, error) {
+	return nil, ErrUnsupported
+}
+
+func TestRegistryRefreshSingleflightCoalescesConcurrentProbes(t *testing.T) {
+	adapter := &countingProbeAdapter{id: "slow", delay: 80 * time.Millisecond}
+	reg := NewRegistry(adapter)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	counts := make(chan int, 4)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			providers, err := reg.Refresh(ctx)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if len(providers) != 1 {
+				errs <- fmt.Errorf("expected 1 provider, got %d", len(providers))
+				return
+			}
+			counts <- len(providers[0].Models)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	close(counts)
+	for err := range errs {
+		t.Fatalf("concurrent Refresh failed: %v", err)
+	}
+	for n := range counts {
+		if n != 1 {
+			t.Fatalf("expected 1 model per caller, got %d", n)
+		}
+	}
+	if got := adapter.probeCalls.Load(); got != 1 {
+		t.Fatalf("expected concurrent Refresh calls to coalesce into 1 Probe call, got %d", got)
 	}
 }
 

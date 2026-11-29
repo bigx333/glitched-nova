@@ -50,6 +50,7 @@ const (
 	TableMemoryTopics     = "memory_topics"
 	TableSkills           = "skills"
 	TableMCPServers       = "mcp_servers"
+	TableProviders        = "providers"
 	TablePreferences      = "preferences"
 	TableCustomThemes     = "custom_themes"
 	TableUsage            = "usage"

@@ -575,7 +575,8 @@ func runGUI(args []string) error {
 			}
 
 			mgr, err := lifecycle.NewDaemonManager(lifecycle.ManagerOptions{
-				Paths: paths,
+				Paths:           paths,
+				ExpectedBuildID: lifecycle.ExecutableBuildID(buildID),
 				// Strip MYGO_AUTOMATION so detached capyd never collides with the GUI's E2E socket.
 				Env: []string{"MYGO_AUTOMATION="},
 			})

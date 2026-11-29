@@ -189,8 +189,9 @@ func LeftSidebar(c *ui.Context, st *state.AppState) ui.Element {
 }
 
 // AppSidebar renders Capy's primary workspace sidebar: 44px header with
-// Hybrid/Split mode toggle + Search + New Thread, optional Top Nav, grouped
-// SidebarThreads (Flat / Projects / Folders), and Bottom icon nav footer.
+// Hybrid/Split mode toggle + Search + New Thread, optional Top Nav,
+// collapsible Captains section (in Hybrid mode) above grouped SidebarThreads
+// (Flat / Projects / Folders), and Bottom icon nav footer.
 func AppSidebar(c *ui.Context, st *state.AppState) ui.Element {
 	p := theme.Current(c)
 
@@ -326,9 +327,14 @@ func AppSidebar(c *ui.Context, st *state.AppState) ui.Element {
 			FillWidth().
 			Gap(2).
 			Children(func() {
-				if st.Sidebar.Mode == state.SidebarSplit && st.Sidebar.ActiveSplitTab == state.SplitTabCaptains {
-					renderSidebarCaptains(c, st)
+				if st.Sidebar.Mode == state.SidebarSplit {
+					if st.Sidebar.ActiveSplitTab == state.SplitTabCaptains {
+						renderSidebarCaptains(c, st, false)
+					} else {
+						renderSidebarThreads(c, st)
+					}
 				} else {
+					renderSidebarCaptains(c, st, true)
 					renderSidebarThreads(c, st)
 				}
 			})
@@ -410,24 +416,276 @@ func renderTopNavPages(c *ui.Context, st *state.AppState) {
 	})
 }
 
-func renderSidebarCaptains(c *ui.Context, st *state.AppState) {
-	p := theme.Current(c)
-	filter := strings.ToLower(strings.TrimSpace(st.Sidebar.ThreadFilter))
-	shown := 0
-	theme.SectionHeader(c, "CAPTAINS", func() {
-		theme.IconButton(c.Key("sb-open-captains"), "plus", "Manage Captains", false).
-			OnClick(func() { st.Navigate(state.Route{Kind: state.RouteCaptains}) })
-	})
-	for _, capThread := range st.Captains {
-		if filter != "" && !strings.Contains(strings.ToLower(capThread.Title), filter) {
+func captainCrewStats(st *state.AppState, capThread protocol.Thread) (crewCount, activeCrew int) {
+	seen := make(map[string]struct{})
+	for _, th := range st.Threads {
+		if th.Archived || th.ID == capThread.ID || th.CaptainID != capThread.ID {
 			continue
 		}
-		shown++
-		renderThreadRow(c, st, capThread, "cap")
+		seen[th.ID] = struct{}{}
+		crewCount++
+		if th.Status == protocol.ThreadStatusWorking || th.Status == protocol.ThreadStatusWaiting || th.NeedsAttention {
+			activeCrew++
+		}
 	}
-	if shown == 0 {
-		ui.Text(c, "No captains yet").FontSize(12).TextColor(p.TextFaint).Padding(8, 10)
+	if capThread.CaptainMeta != nil {
+		for _, cid := range capThread.CaptainMeta.CrewIDs {
+			if cid == "" || cid == capThread.ID {
+				continue
+			}
+			if _, ok := seen[cid]; !ok {
+				seen[cid] = struct{}{}
+				crewCount++
+			}
+		}
 	}
+	return crewCount, activeCrew
+}
+
+func renderSidebarCaptains(c *ui.Context, st *state.AppState, collapsible bool) {
+	p := theme.Current(c)
+	filter := strings.ToLower(strings.TrimSpace(st.Sidebar.ThreadFilter))
+	onCaptainsRoute := st.ActiveRoute().Kind == state.RouteCaptains
+
+	totalCaptains := 0
+	visible := make([]protocol.Thread, 0, len(st.Captains))
+	for _, capThread := range st.Captains {
+		if capThread.Archived {
+			continue
+		}
+		totalCaptains++
+		if filter != "" {
+			hay := capThread.Title + " " + capThread.Code + " " + capThread.Branch
+			if capThread.CaptainMeta != nil {
+				hay += " " + capThread.CaptainMeta.Alias + " " + capThread.CaptainMeta.Description
+			}
+			if !strings.Contains(strings.ToLower(hay), filter) {
+				continue
+			}
+		}
+		visible = append(visible, capThread)
+	}
+
+	const groupKey = "captains"
+	collapsed := collapsible && st.Sidebar.CollapsedGroups[groupKey]
+
+	if collapsible {
+		ui.Row(c.Key("sb-captains-hdr")).
+			FillWidth().
+			Padding(6, 4, 2, 4).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Gap(4).
+			Children(func() {
+				toggle := ui.ButtonBase(c.Key("tgrp-"+groupKey)).
+					Grow(1).
+					Height(22).
+					Padding(0, 4).
+					Radius(theme.ControlRadius).
+					AlignItems(ui.Center).
+					Justify(ui.SpaceBetween).
+					Label("CAPTAINS")
+				if toggle.Hovered() {
+					toggle.Background(p.SurfaceHover)
+				}
+				toggle.OnClick(func() {
+					if st.Sidebar.CollapsedGroups == nil {
+						st.Sidebar.CollapsedGroups = make(map[string]bool)
+					}
+					st.Sidebar.CollapsedGroups[groupKey] = !collapsed
+				})
+				toggle.Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+						chev := "chevron.down"
+						if collapsed {
+							chev = "chevron.right"
+						}
+						theme.Icon(c, chev, 9, p.TextFaint)
+						ui.Text(c, "CAPTAINS").FontSize(10.5).Bold().TextColor(p.TextMuted).SingleLine()
+					})
+					if totalCaptains > 0 {
+						ui.Text(c, fmt.Sprintf("%d", len(visible))).FontSize(10.5).TextColor(p.TextFaint).FontFeatures("tnum")
+					}
+				})
+
+				addBtn := ui.ButtonBase(c.Key("sb-open-captains")).
+					Size(22, 22).
+					Center().
+					Radius(theme.ControlRadius).
+					Tooltip("Manage Captains").
+					Label("Manage Captains").
+					Shrink(0)
+				addFg := p.TextMuted
+				switch {
+				case onCaptainsRoute:
+					addBtn.Background(p.SurfaceActive)
+					addFg = p.Accent
+				case addBtn.Pressed():
+					addBtn.Background(p.SurfacePressed)
+					addFg = p.Text
+				case addBtn.Hovered():
+					addBtn.Background(p.SurfaceHover)
+					addFg = p.Text
+				}
+				addBtn.OnClick(func() {
+					st.Navigate(state.Route{Kind: state.RouteCaptains})
+				})
+				addBtn.Children(func() {
+					theme.Icon(c, "plus", 12, addFg)
+				})
+			})
+	} else {
+		theme.SectionHeader(c, "CAPTAINS", func() {
+			theme.IconButton(c.Key("sb-open-captains"), "plus", "Manage Captains", onCaptainsRoute).
+				OnClick(func() { st.Navigate(state.Route{Kind: state.RouteCaptains}) })
+		})
+	}
+
+	if collapsed {
+		return
+	}
+
+	if totalCaptains == 0 {
+		renderCreateCaptainRow(c, st)
+		return
+	}
+
+	if len(visible) == 0 {
+		ui.Text(c, "No captains match filter").FontSize(11.5).TextColor(p.TextFaint).Padding(4, 10)
+		return
+	}
+
+	for _, capThread := range visible {
+		renderCaptainRow(c, st, capThread)
+	}
+}
+
+func renderCreateCaptainRow(c *ui.Context, st *state.AppState) {
+	p := theme.Current(c)
+	onCaptains := st.ActiveRoute().Kind == state.RouteCaptains
+
+	row := ui.ButtonBase(c.Key("sb-create-captain-row")).
+		FillWidth().
+		Height(30).
+		Padding(0, 8).
+		Radius(theme.ControlRadius).
+		AlignItems(ui.Center).
+		Justify(ui.SpaceBetween).
+		Gap(6).
+		Label("Create a Captain…")
+	fg := p.TextMuted
+	if onCaptains {
+		row.Background(p.SurfaceActive)
+		fg = p.Text
+	} else if row.Hovered() {
+		row.Background(p.SurfaceHover)
+		fg = p.Text
+	}
+	row.OnClick(func() {
+		st.Navigate(state.Route{Kind: state.RouteCaptains})
+	})
+	row.Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(7).Grow(1).Children(func() {
+			theme.Icon(c, "sparkles", 12, p.Accent)
+			ui.Text(c, "Create a Captain…").FontSize(12).TextColor(fg).SingleLine().Grow(1)
+		})
+		theme.Icon(c, "plus", 11, p.TextFaint)
+	})
+}
+
+func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thread) {
+	p := theme.Current(c)
+	activeRoute := st.ActiveRoute()
+	isSelected := activeRoute.Kind == state.RouteThread && activeRoute.ID == capThread.ID
+	crewCount, activeCrew := captainCrewStats(st, capThread)
+
+	title := capThread.Title
+	if title == "" {
+		title = "Untitled captain"
+	}
+
+	row := ui.ButtonBase(c.Key("crow-cap-"+capThread.ID)).
+		FillWidth().
+		Height(32).
+		Padding(0, 8).
+		Radius(theme.ControlRadius).
+		AlignItems(ui.Center).
+		Justify(ui.SpaceBetween).
+		Gap(6).
+		Label(title)
+
+	fg := p.TextSecondary
+	if isSelected {
+		row.Background(p.SurfaceActive)
+		fg = p.Text
+	} else if row.Hovered() {
+		row.Background(p.SurfaceHover)
+		fg = p.Text
+	}
+
+	captainID := capThread.ID
+	row.OnClick(func() {
+		st.OpenOrFocusThread(captainID)
+	})
+
+	row.PopoverMenu(func(m *ui.Menu) {
+		if m.Item("Open in New Tab").Chosen() {
+			st.NewTab(state.Route{Kind: state.RouteThread, ID: captainID})
+		}
+		if m.Item("Manage Captains").Chosen() {
+			st.Navigate(state.Route{Kind: state.RouteCaptains})
+		}
+		m.Separator()
+		if m.Item("Archive").Danger().Chosen() {
+			for i := range st.Captains {
+				if st.Captains[i].ID == captainID {
+					st.Captains[i].Archived = true
+				}
+			}
+			for i := range st.Threads {
+				if st.Threads[i].ID == captainID {
+					st.Threads[i].Archived = true
+				}
+			}
+			runShellBackend(st, func(ctx context.Context) error {
+				return st.Backend.ArchiveThread(ctx, captainID, true)
+			})
+		}
+	})
+
+	row.Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(7).Grow(1).Children(func() {
+			switch {
+			case capThread.Status == protocol.ThreadStatusWorking:
+				theme.Spinner(c, 12, p.Accent)
+			case capThread.NeedsAttention || capThread.Status == protocol.ThreadStatusWaiting:
+				ui.Box(c).Size(7, 7).Radius(4).Background(p.Warning).Shrink(0)
+			case capThread.Status == protocol.ThreadStatusError:
+				ui.Box(c).Size(7, 7).Radius(4).Background(p.Danger).Shrink(0)
+			case capThread.UnreadCount > 0:
+				ui.Box(c).Size(7, 7).Radius(4).Background(p.Accent).Shrink(0)
+			case capThread.CaptainMeta != nil && capThread.CaptainMeta.AvatarEmoji != "":
+				ui.Text(c, capThread.CaptainMeta.AvatarEmoji).FontSize(12).SingleLine().Shrink(0)
+			default:
+				theme.Icon(c, "sparkles", 12, p.Accent)
+			}
+
+			ui.Text(c, title).FontSize(12.5).TextColor(fg).SingleLine().Grow(1)
+		})
+
+		switch {
+		case capThread.NeedsAttention || capThread.Status == protocol.ThreadStatusWaiting:
+			theme.Badge(c, "Needs you", p.Warning, p.WarningSoft)
+		case capThread.Status == protocol.ThreadStatusError:
+			theme.Badge(c, "Error", p.Danger, p.DangerSoft)
+		case crewCount > 0 && (activeCrew > 0 || capThread.Status == protocol.ThreadStatusWorking):
+			theme.Badge(c, fmt.Sprintf("%d crew", crewCount), p.Success, p.SuccessSoft)
+		case crewCount > 0:
+			theme.Badge(c, fmt.Sprintf("%d crew", crewCount), p.TextMuted, p.Surface)
+		case capThread.Status == protocol.ThreadStatusWorking:
+			theme.Badge(c, "Active", p.Success, p.SuccessSoft)
+		}
+	})
 }
 
 func renderSidebarThreads(c *ui.Context, st *state.AppState) {
@@ -436,7 +694,7 @@ func renderSidebarThreads(c *ui.Context, st *state.AppState) {
 
 	filtered := make([]protocol.Thread, 0, len(st.Threads))
 	for _, th := range st.Threads {
-		if th.Archived {
+		if th.Archived || th.Kind == protocol.ThreadKindCaptain {
 			continue
 		}
 		if filter != "" && !strings.Contains(strings.ToLower(th.Title+" "+th.Code+" "+th.Branch), filter) {

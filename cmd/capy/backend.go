@@ -545,8 +545,6 @@ type hydrateSnapshot struct {
 	hasMCP        bool
 	providers     []protocol.ProviderInfo
 	hasProviders  bool
-	models        []protocol.ModelInfo
-	hasModels     bool
 	prefs         *protocol.AppPreferences
 	usage         *protocol.UsageSummary
 	notifications []protocol.NotificationItem
@@ -561,8 +559,14 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return err
 	}
 
-	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
+
+	b.dispatchUI(st, func() {
+		if !st.ProvidersLoaded {
+			st.ProvidersLoading = true
+		}
+	})
 
 	var (
 		mu       sync.Mutex
@@ -752,18 +756,6 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	})
 
 	fetch(false, func(c context.Context) error {
-		res, err := cli.ProviderModels(c, protocol.ProviderModelsParams{})
-		if err != nil {
-			return err
-		}
-		mu.Lock()
-		snap.models = res.Models
-		snap.hasModels = true
-		mu.Unlock()
-		return nil
-	})
-
-	fetch(false, func(c context.Context) error {
 		res, err := cli.SettingsGet(c)
 		if err != nil {
 			return err
@@ -848,9 +840,8 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		}
 		if snap.hasProviders {
 			st.SetProviders(snap.providers)
-		}
-		if snap.hasModels && len(snap.models) > 0 {
-			st.Models = snap.models
+		} else {
+			st.ProvidersLoading = false
 		}
 		if snap.prefs != nil {
 			st.ApplyPreferences(*snap.prefs)
@@ -1278,6 +1269,12 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 		res, err := cli.MCPList(ctx, protocol.MCPListParams{})
 		if err == nil && res != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.MCPServers = res.Servers })
+		}
+
+	case protocol.TableProviders:
+		res, err := cli.ProviderList(ctx)
+		if err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.SetProviders(res.Providers) })
 		}
 
 	case protocol.TablePreferences, protocol.TableCustomThemes:
