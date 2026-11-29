@@ -1,0 +1,685 @@
+package workspace
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"capy/internal/protocol"
+)
+
+// TestHelperMCPStdioServer acts as a real subprocess stdio MCP server when invoked
+// with CAPY_TEST_MCP_STDIO=1 by TestMCPHostStdioAndHTTPSSE.
+func TestHelperMCPStdioServer(t *testing.T) {
+	if os.Getenv("CAPY_TEST_MCP_STDIO") != "1" {
+		return
+	}
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 64<<10), 2<<20)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var req struct {
+			JSONRPC string          `json:"jsonrpc"`
+			ID      json.RawMessage `json:"id"`
+			Method  string          `json:"method"`
+			Params  json.RawMessage `json:"params"`
+		}
+		if err := json.Unmarshal([]byte(line), &req); err != nil {
+			continue
+		}
+		if len(req.ID) == 0 {
+			continue // notification
+		}
+		var resp map[string]any
+		switch req.Method {
+		case "initialize":
+			resp = map[string]any{
+				"jsonrpc": "2.0",
+				"id":      json.RawMessage(req.ID),
+				"result": map[string]any{
+					"protocolVersion": mcpProtocolVersion,
+					"serverInfo":      map[string]any{"name": "fake-stdio-mcp", "version": "1.0.0"},
+					"instructions":    "Use echo_tool to echo text.",
+				},
+			}
+		case "tools/list":
+			resp = map[string]any{
+				"jsonrpc": "2.0",
+				"id":      json.RawMessage(req.ID),
+				"result": map[string]any{
+					"tools": []map[string]any{
+						{
+							"name":        "echo_tool",
+							"description": "Echoes message back",
+							"inputSchema": map[string]any{"type": "object"},
+							"annotations": map[string]any{"readOnlyHint": true},
+						},
+					},
+				},
+			}
+		case "tools/call":
+			var p struct {
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			msg, _ := p.Arguments["message"].(string)
+			resp = map[string]any{
+				"jsonrpc": "2.0",
+				"id":      json.RawMessage(req.ID),
+				"result": map[string]any{
+					"content": []map[string]any{
+						{"type": "text", "text": "echo:" + msg},
+					},
+					"isError": false,
+				},
+			}
+		default:
+			resp = map[string]any{
+				"jsonrpc": "2.0",
+				"id":      json.RawMessage(req.ID),
+				"error":   map[string]any{"code": -32601, "message": "method not found"},
+			}
+		}
+		out, _ := json.Marshal(resp)
+		fmt.Println(string(out))
+	}
+	os.Exit(0)
+}
+
+func TestFSPathJailTraversalOptimisticSHAAndFIFO(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	dataDir := filepath.Join(root, ".capy-data")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("top-secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(root, "escape-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	wfs := NewFS(WithDataDir(dataDir))
+	ctx := context.Background()
+
+	// Normal CRUD + optimistic SHA check.
+	if err := wfs.Mkdir(ctx, root, "src/sub"); err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
+	wr, err := wfs.WriteFile(ctx, root, "src/sub/hello.txt", "line1\nline2\n", "")
+	if err != nil || wr.SHA256 == "" {
+		t.Fatalf("WriteFile: %+v err=%v", wr, err)
+	}
+	rc, err := wfs.ReadFile(ctx, root, "src/sub/hello.txt", 0)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if rc.Kind != "text" || rc.Content != "line1\nline2\n" || rc.TotalLines != 2 || rc.SHA256 != wr.SHA256 {
+		t.Fatalf("unexpected FileContent: %+v", rc)
+	}
+
+	// Wrong expectedSHA must fail with ErrConflict.
+	if _, err := wfs.WriteFile(ctx, root, "src/sub/hello.txt", "conflict", "0000000000000000"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict, got %v", err)
+	}
+	// Matching expectedSHA succeeds.
+	wr2, err := wfs.WriteFile(ctx, root, "src/sub/hello.txt", "updated\n", wr.SHA256)
+	if err != nil || wr2.SHA256 == wr.SHA256 {
+		t.Fatalf("expected updated WriteFile, got %+v err=%v", wr2, err)
+	}
+
+	// Binary read returns kind="binary" with base64.
+	pngHeader := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01}
+	if err := os.WriteFile(filepath.Join(root, "icon.png"), pngHeader, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	binRes, err := wfs.ReadFile(ctx, root, "icon.png", 0)
+	if err != nil || binRes.Kind != "binary" || binRes.Base64 == "" {
+		t.Fatalf("expected binary read, got %+v err=%v", binRes, err)
+	}
+
+	// Path traversal, symlink escape, .git, GIT~1, UNC, and dataDir must all be rejected.
+	badPaths := []struct {
+		rel     string
+		wantErr error
+	}{
+		{"../outside/secret.txt", ErrPathEscape},
+		{"escape-link", ErrPathEscape},
+		{".git/HEAD", ErrForbiddenPath},
+		{".GIT/HEAD", ErrForbiddenPath},
+		{"GIT~1/config", ErrForbiddenPath},
+		{"//evil-host/share/file", ErrForbiddenPath},
+		{".capy-data/state.db", ErrForbiddenPath},
+	}
+	for _, tc := range badPaths {
+		if _, err := wfs.ReadFile(ctx, root, tc.rel, 0); !errors.Is(err, tc.wantErr) {
+			t.Errorf("ReadFile(%q): expected %v, got %v", tc.rel, tc.wantErr, err)
+		}
+	}
+
+	// ListEntries must hide .git and daemon dataDir.
+	entries, err := wfs.ListEntries(ctx, root, "", 2)
+	if err != nil {
+		t.Fatalf("ListEntries: %v", err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Path, ".git") || strings.Contains(e.Path, ".capy-data") {
+			t.Fatalf("ListEntries leaked forbidden entry: %+v", e)
+		}
+	}
+
+	// FIFO non-blocking check on Unix: reading a named pipe must NOT hang!
+	if runtime.GOOS != "windows" {
+		fifoPath := filepath.Join(root, "pipe.fifo")
+		if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+			t.Fatalf("Mkfifo: %v", err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, rErr := wfs.ReadFile(ctx, root, "pipe.fifo", 0)
+			done <- rErr
+		}()
+		select {
+		case rErr := <-done:
+			if !errors.Is(rErr, ErrNotRegularFile) {
+				t.Fatalf("expected ErrNotRegularFile on FIFO, got %v", rErr)
+			}
+		case <-time.After(1 * time.Second):
+			t.Fatalf("ReadFile hung on FIFO named pipe!")
+		}
+	}
+
+	// Rename & DeleteFile.
+	if err := wfs.Rename(ctx, root, "src/sub/hello.txt", "src/sub/renamed.txt"); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+	if err := wfs.DeleteFile(ctx, root, "src/sub/renamed.txt"); err != nil {
+		t.Fatalf("DeleteFile: %v", err)
+	}
+}
+
+func TestFsWatchHubDebouncedHeadlessNotifications(t *testing.T) {
+	root := t.TempDir()
+	hub := NewFsWatchHub(
+		WithWatchDebounce(40*time.Millisecond),
+		WithWatchMaxBurst(200*time.Millisecond),
+		WithWatchScanInterval(25*time.Millisecond),
+	)
+	defer hub.Close()
+
+	sub1, err := hub.Watch(root)
+	if err != nil {
+		t.Fatalf("Watch #1: %v", err)
+	}
+	defer sub1.Close()
+
+	sub2, err := hub.Watch(root)
+	if err != nil {
+		t.Fatalf("Watch #2: %v", err)
+	}
+	defer sub2.Close()
+
+	if hub.WatchedRootCount() != 1 {
+		t.Fatalf("expected shared watch root count 1, got %d", hub.WatchedRootCount())
+	}
+
+	if err := os.WriteFile(filepath.Join(root, "changed.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case delta := <-sub1.Events():
+		found := false
+		for _, p := range delta.Paths {
+			if p == "changed.go" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected changed.go in FSChangeDelta, got %+v", delta)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for FSChangeDelta on sub1")
+	}
+
+	select {
+	case delta := <-sub2.Events():
+		if len(delta.Paths) == 0 {
+			t.Fatalf("expected non-empty delta on sub2")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for FSChangeDelta on sub2")
+	}
+}
+
+func TestSearchFilesLRUAndContentSearch(t *testing.T) {
+	root1 := t.TempDir()
+	root2 := t.TempDir()
+	root3 := t.TempDir()
+
+	if err := os.MkdirAll(filepath.Join(root1, "internal", "auth"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root1, "internal", "auth", "token_store.go"), []byte("package auth\n// NeedleMatch here\nfunc LoadToken() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root1, "README.md"), []byte("needleMatch in docs\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root2, "b.txt"), []byte("b"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root3, "c.txt"), []byte("c"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := NewSearchService(WithMaxLiveIndexes(2), WithRipgrepBinary(""))
+	ctx := context.Background()
+
+	// Fuzzy file search.
+	fRes, err := svc.SearchFiles(ctx, protocol.SearchFilesParams{
+		RootPath: root1,
+		Query:    "toksto",
+		Limit:    10,
+	})
+	if err != nil {
+		t.Fatalf("SearchFiles: %v", err)
+	}
+	if len(fRes.Files) == 0 || fRes.Files[0] != "internal/auth/token_store.go" {
+		t.Fatalf("expected token_store.go as top fuzzy match, got %+v", fRes.Files)
+	}
+
+	// Verify LRU cap = 2 evicts oldest when indexing 3 roots.
+	_, _ = svc.SearchFiles(ctx, protocol.SearchFilesParams{RootPath: root2, Query: "b"})
+	_, _ = svc.SearchFiles(ctx, protocol.SearchFilesParams{RootPath: root3, Query: "c"})
+	if svc.LiveIndexCount() != 2 {
+		t.Fatalf("expected LiveIndexCount == 2, got %d", svc.LiveIndexCount())
+	}
+
+	// Pure-Go content search (case-insensitive + glob filter).
+	cRes, err := svc.SearchContent(ctx, protocol.SearchContentParams{
+		RootPath:      root1,
+		Query:         "needlematch",
+		Globs:         []string{"**/*.go"},
+		CaseSensitive: false,
+	})
+	if err != nil {
+		t.Fatalf("SearchContent pure-Go: %v", err)
+	}
+	if len(cRes.Matches) != 1 || cRes.Matches[0].Path != "internal/auth/token_store.go" || cRes.Matches[0].Line != 2 {
+		t.Fatalf("unexpected pure-Go SearchContent matches: %+v", cRes.Matches)
+	}
+
+	// Also test default SearchService (uses rg if installed on host, else pure-Go).
+	defaultSvc := NewSearchService()
+	cRes2, err := defaultSvc.SearchContent(ctx, protocol.SearchContentParams{
+		RootPath:      root1,
+		Query:         "LoadToken",
+		CaseSensitive: true,
+	})
+	if err != nil {
+		t.Fatalf("SearchContent default: %v", err)
+	}
+	if len(cRes2.Matches) != 1 || cRes2.Matches[0].Line != 3 {
+		t.Fatalf("unexpected default SearchContent matches: %+v", cRes2.Matches)
+	}
+}
+
+func TestPortsParseLsofAndProbe(t *testing.T) {
+	sample := strings.Join([]string{
+		"p1234",
+		"cnode",
+		"n127.0.0.1:5173 (LISTEN)",
+		"n[::1]:3000 (LISTEN)",
+		"n192.168.1.50:9999 (LISTEN)",
+		"p5678",
+		"cgo",
+		"n*:8080 (LISTEN)",
+	}, "\n")
+
+	parsed := ParseLsofListenOutput(sample)
+	if len(parsed) != 3 {
+		t.Fatalf("expected 3 localhost ports (excluding 192.168.1.50), got %+v", parsed)
+	}
+	if parsed[0].Port != 5173 || parsed[0].URL != "http://127.0.0.1:5173" || parsed[0].PID != 1234 {
+		t.Fatalf("unexpected first parsed port: %+v", parsed[0])
+	}
+	if parsed[1].Port != 3000 || parsed[1].Host != "localhost" {
+		t.Fatalf("unexpected second parsed port: %+v", parsed[1])
+	}
+	if parsed[2].Port != 8080 || parsed[2].Command != "go" {
+		t.Fatalf("unexpected third parsed port: %+v", parsed[2])
+	}
+}
+
+func TestSkillsFrontmatterDiscoveryAndSave(t *testing.T) {
+	projectRoot := t.TempDir()
+	globalRoot := t.TempDir()
+
+	agentSkillDir := filepath.Join(projectRoot, ".agents", "skills", "go-style")
+	claudeSkillDir := filepath.Join(projectRoot, ".claude", "skills", "review")
+	globalSkillDir := filepath.Join(globalRoot, "global-helper")
+	for _, d := range []string{agentSkillDir, claudeSkillDir, globalSkillDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(agentSkillDir, "SKILL.md"), []byte(`---
+name: Go Style
+description: Idiomatic Go conventions
+globs:
+  - "**/*.go"
+  - "go.mod"
+alwaysApply: true
+---
+
+# Go Style Guide
+Always handle errors explicitly.
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(claudeSkillDir, "SKILL.md"), []byte(`---
+name: PR Review
+description: Strict diff review
+globs: "*.ts, *.tsx"
+always_apply: false
+---
+
+Check regressions first.
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(globalSkillDir, "SKILL.md"), []byte(`---
+name: Global Helper
+description: User global skill
+---
+
+Global guidance.
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store := NewSkillStore(WithGlobalSkillRoots(globalRoot))
+	skills, err := store.Discover(projectRoot, "proj-1")
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if len(skills) != 3 {
+		t.Fatalf("expected 3 discovered skills, got %d: %+v", len(skills), skills)
+	}
+
+	byName := make(map[string]protocol.Skill, len(skills))
+	for _, sk := range skills {
+		byName[sk.Name] = sk
+	}
+	goSk := byName["Go Style"]
+	if !goSk.AlwaysApply || len(goSk.Globs) != 2 || goSk.Scope != "project" || !strings.Contains(goSk.Content, "Always handle errors") {
+		t.Fatalf("unexpected Go Style skill: %+v", goSk)
+	}
+	prSk := byName["PR Review"]
+	if prSk.AlwaysApply || len(prSk.Globs) != 2 || prSk.Globs[0] != "*.ts" {
+		t.Fatalf("unexpected PR Review skill: %+v", prSk)
+	}
+	if byName["Global Helper"].Scope != "global" {
+		t.Fatalf("expected global scope for Global Helper")
+	}
+
+	// SaveSkill + DeleteSkill round-trip.
+	saved, err := SaveSkill(filepath.Join(projectRoot, ".agents", "skills"), protocol.Skill{
+		Name:        "Saved Skill",
+		Description: "Persisted via SaveSkill",
+		Scope:       "project",
+		Globs:       []string{"*.md"},
+		AlwaysApply: true,
+		Content:     "Saved body.",
+	})
+	if err != nil || saved.Name != "Saved Skill" || !saved.AlwaysApply {
+		t.Fatalf("SaveSkill: %+v err=%v", saved, err)
+	}
+	if err := DeleteSkill(saved.SourcePath); err != nil {
+		t.Fatalf("DeleteSkill: %v", err)
+	}
+}
+
+func TestDriveBlobVersioningAndRestore(t *testing.T) {
+	ds := NewDriveStore(t.TempDir())
+
+	// Content-addressed blob dedup & attachment save.
+	att, err := ds.SaveAttachment("thread-1", "report.txt", "", []byte("attachment-data"))
+	if err != nil || att.SHA256 == "" || att.Size != 15 {
+		t.Fatalf("SaveAttachment: %+v err=%v", att, err)
+	}
+	blob, err := ds.GetBlob(att.SHA256)
+	if err != nil || string(blob) != "attachment-data" {
+		t.Fatalf("GetBlob: %q err=%v", string(blob), err)
+	}
+
+	// Volume versioning & rollback.
+	vol, err := ds.CreateVolume(protocol.DriveScopeProject, "proj-1", "Shared Docs")
+	if err != nil {
+		t.Fatalf("CreateVolume: %v", err)
+	}
+	if _, v1, err := ds.Write(vol.ID, "docs/spec.md", []byte("version one"), "initial spec"); err != nil || v1.Version != 1 {
+		t.Fatalf("Write v1: %+v err=%v", v1, err)
+	}
+	if _, v2, err := ds.Write(vol.ID, "docs/spec.md", []byte("version two"), "revise spec"); err != nil || v2.Version != 2 {
+		t.Fatalf("Write v2: %+v err=%v", v2, err)
+	}
+
+	// Read historical v1 vs latest v2.
+	r1, err := ds.Read(vol.ID, "docs/spec.md", 1)
+	if err != nil || r1.Content != "version one" {
+		t.Fatalf("Read v1: %+v err=%v", r1, err)
+	}
+	rLatest, err := ds.Read(vol.ID, "docs/spec.md", 0)
+	if err != nil || rLatest.Content != "version two" {
+		t.Fatalf("Read latest: %+v err=%v", rLatest, err)
+	}
+
+	// Delete creates v3; Restore(v1) creates v4 matching v1.
+	v3, err := ds.Delete(vol.ID, "docs/spec.md", "remove spec")
+	if err != nil || v3.Version != 3 || v3.FileCount != 0 {
+		t.Fatalf("Delete: %+v err=%v", v3, err)
+	}
+	restoredVol, v4, err := ds.Restore(vol.ID, 1)
+	if err != nil || v4.Version != 4 || restoredVol.FileCount != 1 {
+		t.Fatalf("Restore: vol=%+v ver=%+v err=%v", restoredVol, v4, err)
+	}
+	rRestored, err := ds.Read(vol.ID, "docs/spec.md", 0)
+	if err != nil || rRestored.Content != "version one" {
+		t.Fatalf("Read restored: %+v err=%v", rRestored, err)
+	}
+	versions, err := ds.Versions(vol.ID)
+	if err != nil || len(versions) != 4 {
+		t.Fatalf("Versions: %+v err=%v", versions, err)
+	}
+}
+
+func TestMemoryCRUDForgetAndRestore(t *testing.T) {
+	ms := NewMemoryStore(t.TempDir())
+
+	created, err := ms.Save(protocol.MemorySaveParams{
+		Scope:       protocol.MemoryScopeProject,
+		ProjectID:   "proj-1",
+		File:        "architecture.md",
+		Title:       "Architecture Notes",
+		Description: "Key runtime choices",
+		Body:        "Daemon runs pure Go.",
+	})
+	if err != nil || created.ID == "" {
+		t.Fatalf("Save create: %+v err=%v", created, err)
+	}
+
+	// Edit existing topic.
+	updated, err := ms.Save(protocol.MemorySaveParams{
+		ID:          created.ID,
+		Scope:       protocol.MemoryScopeProject,
+		ProjectID:   "proj-1",
+		File:        "architecture.md",
+		Title:       "Architecture Notes",
+		Description: "Updated description",
+		Body:        "Daemon runs pure Go with WAL SQLite.",
+	})
+	if err != nil || !strings.Contains(updated.Body, "WAL SQLite") {
+		t.Fatalf("Save edit: %+v err=%v", updated, err)
+	}
+
+	got, err := ms.Get(created.ID)
+	if err != nil || got.Description != "Updated description" {
+		t.Fatalf("Get: %+v err=%v", got, err)
+	}
+
+	// Forget hides from default List, visible with IncludeForgotten.
+	if _, err := ms.Forget(created.ID); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+	visible, err := ms.List(protocol.MemoryListParams{Scope: protocol.MemoryScopeProject, ProjectID: "proj-1"})
+	if err != nil || len(visible) != 0 {
+		t.Fatalf("expected 0 visible after Forget, got %+v err=%v", visible, err)
+	}
+	all, err := ms.List(protocol.MemoryListParams{Scope: protocol.MemoryScopeProject, ProjectID: "proj-1", IncludeForgotten: true})
+	if err != nil || len(all) != 1 || !all[0].Forgotten {
+		t.Fatalf("expected 1 forgotten topic, got %+v err=%v", all, err)
+	}
+
+	// Restore brings it back.
+	if _, err := ms.Restore(created.ID); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	visible2, err := ms.List(protocol.MemoryListParams{Query: "WAL SQLite"})
+	if err != nil || len(visible2) != 1 {
+		t.Fatalf("expected 1 restored topic matching query, got %+v err=%v", visible2, err)
+	}
+
+	// Permanent Delete.
+	if err := ms.Delete(created.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, err := ms.Get(created.ID); !errors.Is(err, ErrMemoryNotFound) {
+		t.Fatalf("expected ErrMemoryNotFound after Delete, got %v", err)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestMCPHostStdioAndHTTPSSE(t *testing.T) {
+	host := NewMCPHost()
+	defer host.CloseAll()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// 1. Real stdio MCP subprocess (self-invoking TestHelperMCPStdioServer).
+	stdioServer := protocol.MCPServer{
+		ID:        "mcp-stdio-1",
+		Name:      "Fake Stdio MCP",
+		Transport: protocol.MCPTransportStdio,
+		Command:   os.Args[0],
+		Args:      []string{"-test.run=^TestHelperMCPStdioServer$"},
+		Env:       map[string]string{"CAPY_TEST_MCP_STDIO": "1"},
+		Enabled:   true,
+	}
+
+	probed, err := host.Probe(ctx, stdioServer)
+	if err != nil {
+		t.Fatalf("Probe stdio: %v", err)
+	}
+	if probed.Status != "ready" || len(probed.Tools) != 1 || probed.Tools[0].Name != "echo_tool" || !probed.Tools[0].ReadOnly {
+		t.Fatalf("unexpected Probe result: %+v", probed)
+	}
+	if probed.Instructions != "Use echo_tool to echo text." {
+		t.Fatalf("unexpected instructions: %q", probed.Instructions)
+	}
+
+	callRes, err := host.CallTool(ctx, stdioServer, "echo_tool", json.RawMessage(`{"message":"hello-mcp"}`))
+	if err != nil {
+		t.Fatalf("CallTool stdio: %v", err)
+	}
+	if callRes.IsError || !strings.Contains(string(callRes.Content), "echo:hello-mcp") {
+		t.Fatalf("unexpected CallTool result: %+v", callRes)
+	}
+
+	// 2. Streamable HTTP/SSE MCP server via custom RoundTripper (zero port-binding needed in sandbox!).
+	host.httpClient = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rawBody, _ := io.ReadAll(req.Body)
+			var rpcReq struct {
+				ID     int64  `json:"id"`
+				Method string `json:"method"`
+			}
+			_ = json.Unmarshal(rawBody, &rpcReq)
+			hdr := make(http.Header)
+			hdr.Set("MCP-Session-Id", "sess-42")
+
+			switch rpcReq.Method {
+			case "initialize":
+				hdr.Set("Content-Type", "application/json")
+				payload := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"protocolVersion":"%s","instructions":"SSE server"}}`, rpcReq.ID, mcpProtocolVersion)
+				return &http.Response{StatusCode: 200, Header: hdr, Body: io.NopCloser(strings.NewReader(payload))}, nil
+			case "notifications/initialized":
+				hdr.Set("Content-Type", "application/json")
+				return &http.Response{StatusCode: 202, Header: hdr, Body: io.NopCloser(strings.NewReader(""))}, nil
+			case "tools/list":
+				// Return SSE stream response to test text/event-stream parsing!
+				hdr.Set("Content-Type", "text/event-stream")
+				sse := fmt.Sprintf("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"tools\":[{\"name\":\"ping\",\"description\":\"Ping tool\"}]}}\n\n", rpcReq.ID)
+				return &http.Response{StatusCode: 200, Header: hdr, Body: io.NopCloser(strings.NewReader(sse))}, nil
+			case "tools/call":
+				hdr.Set("Content-Type", "text/event-stream")
+				sse := fmt.Sprintf("data: {\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"pong\"}]}}\n\n", rpcReq.ID)
+				return &http.Response{StatusCode: 200, Header: hdr, Body: io.NopCloser(strings.NewReader(sse))}, nil
+			default:
+				return &http.Response{StatusCode: 404, Header: hdr, Body: io.NopCloser(strings.NewReader("not found"))}, nil
+			}
+		}),
+	}
+
+	httpServer := protocol.MCPServer{
+		ID:        "mcp-http-1",
+		Name:      "Fake SSE MCP",
+		Transport: protocol.MCPTransportHTTP,
+		URL:       "http://mcp.local/rpc",
+		Headers:   map[string]string{"X-Test": "1"},
+		Enabled:   true,
+	}
+	httpProbed, err := host.Probe(ctx, httpServer)
+	if err != nil {
+		t.Fatalf("Probe http/sse: %v", err)
+	}
+	if httpProbed.Status != "ready" || len(httpProbed.Tools) != 1 || httpProbed.Tools[0].Name != "ping" {
+		t.Fatalf("unexpected HTTP/SSE Probe: %+v", httpProbed)
+	}
+	httpCall, err := host.CallTool(ctx, httpServer, "ping", nil)
+	if err != nil || !strings.Contains(string(httpCall.Content), "pong") {
+		t.Fatalf("unexpected HTTP/SSE CallTool: %+v err=%v", httpCall, err)
+	}
+}

@@ -1,0 +1,347 @@
+package workspace
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+
+	"capy/internal/protocol"
+)
+
+const (
+	// MaxSkillsPerScope caps discovered skills per scope to bound scans.
+	MaxSkillsPerScope = 128
+	// MaxSkillFileBytes caps SKILL.md size read during discovery.
+	MaxSkillFileBytes = 256 << 10
+)
+
+// SkillOption configures a SkillStore.
+type SkillOption func(*SkillStore)
+
+// WithGlobalSkillRoots overrides the user-global skill root directories
+// (defaults to ~/.agents/skills and ~/.claude/skills).
+func WithGlobalSkillRoots(roots ...string) SkillOption {
+	return func(s *SkillStore) {
+		s.globalRoots = append([]string(nil), roots...)
+		s.globalRootsSet = true
+	}
+}
+
+// SkillStore discovers, parses, and persists SKILL.md files across project and
+// user-global directories.
+type SkillStore struct {
+	globalRoots    []string
+	globalRootsSet bool
+}
+
+// NewSkillStore creates a SkillStore.
+func NewSkillStore(opts ...SkillOption) *SkillStore {
+	s := &SkillStore{}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	if !s.globalRootsSet {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			s.globalRoots = []string{
+				filepath.Join(home, ".agents", "skills"),
+				filepath.Join(home, ".claude", "skills"),
+			}
+		}
+	}
+	return s
+}
+
+// Discover scans project skills (`.agents/skills/*/SKILL.md` and
+// `.claude/skills/*/SKILL.md` under projectRoot) and user global skills.
+func (s *SkillStore) Discover(projectRoot, projectID string) ([]protocol.Skill, error) {
+	var results []protocol.Skill
+	seen := make(map[string]bool)
+
+	scanRoots := func(roots []string, scope, projID string) {
+		count := 0
+		for _, root := range roots {
+			if strings.TrimSpace(root) == "" || count >= MaxSkillsPerScope {
+				continue
+			}
+			entries, err := os.ReadDir(root)
+			if err != nil {
+				continue
+			}
+			sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+			for _, ent := range entries {
+				if count >= MaxSkillsPerScope {
+					break
+				}
+				if !ent.IsDir() {
+					continue
+				}
+				skillPath := filepath.Join(root, ent.Name(), "SKILL.md")
+				canon := canonicalEval(skillPath)
+				if seen[canon] {
+					continue
+				}
+				sk, err := ParseSkillFile(skillPath, scope, projID)
+				if err != nil {
+					continue
+				}
+				seen[canon] = true
+				results = append(results, sk)
+				count++
+			}
+		}
+	}
+
+	if strings.TrimSpace(projectRoot) != "" {
+		scanRoots([]string{
+			filepath.Join(projectRoot, ".agents", "skills"),
+			filepath.Join(projectRoot, ".claude", "skills"),
+		}, "project", projectID)
+	}
+	scanRoots(s.globalRoots, "global", "")
+
+	sort.Slice(results, func(i, j int) bool {
+		if results[i].Scope != results[j].Scope {
+			return results[i].Scope == "project"
+		}
+		return strings.ToLower(results[i].Name) < strings.ToLower(results[j].Name)
+	})
+	return results, nil
+}
+
+type skillFrontmatter struct {
+	Name          string   `yaml:"name"`
+	Description   string   `yaml:"description"`
+	Globs         any      `yaml:"globs"`
+	AlwaysApply   *bool    `yaml:"alwaysApply"`
+	AlwaysApplySn *bool    `yaml:"always_apply"`
+}
+
+// ParseSkillFile reads a SKILL.md file and parses its YAML frontmatter using
+// go.yaml.in/yaml/v3.
+func ParseSkillFile(path, scope, projectID string) (protocol.Skill, error) {
+	f, _, err := openRegularReadOnly(path)
+	if err != nil {
+		return protocol.Skill{}, err
+	}
+	defer f.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(f, MaxSkillFileBytes))
+	if err != nil {
+		return protocol.Skill{}, err
+	}
+
+	fmRaw, body := splitYAMLFrontmatter(raw)
+	var fm skillFrontmatter
+	if len(fmRaw) > 0 {
+		if err := yaml.Unmarshal(fmRaw, &fm); err != nil {
+			return protocol.Skill{}, fmt.Errorf("skills: parse frontmatter %s: %w", path, err)
+		}
+	}
+
+	name := strings.TrimSpace(fm.Name)
+	if name == "" {
+		name = filepath.Base(filepath.Dir(path))
+	}
+	alwaysApply := false
+	if fm.AlwaysApply != nil {
+		alwaysApply = *fm.AlwaysApply
+	} else if fm.AlwaysApplySn != nil {
+		alwaysApply = *fm.AlwaysApplySn
+	}
+
+	globs := normalizeGlobsField(fm.Globs)
+	canon := canonicalEval(path)
+	sum := sha256.Sum256([]byte(scope + ":" + canon))
+
+	return protocol.Skill{
+		ID:          "skill_" + hex.EncodeToString(sum[:8]),
+		Name:        name,
+		Description: strings.TrimSpace(fm.Description),
+		Scope:       scope,
+		ProjectID:   projectID,
+		SourcePath:  canon,
+		Globs:       globs,
+		AlwaysApply: alwaysApply,
+		Enabled:     true,
+		Content:     strings.TrimSpace(string(body)),
+	}, nil
+}
+
+// SaveSkill writes a SKILL.md file under `<skillsRoot>/<slug>/SKILL.md` with
+// YAML frontmatter and Markdown content.
+func SaveSkill(skillsRoot string, skill protocol.Skill) (protocol.Skill, error) {
+	if strings.TrimSpace(skillsRoot) == "" {
+		return protocol.Skill{}, errors.New("skills: skillsRoot is required")
+	}
+	slug := sanitizeSlug(skill.Name)
+	if slug == "" {
+		return protocol.Skill{}, errors.New("skills: skill name is required")
+	}
+	dir := filepath.Join(skillsRoot, slug)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return protocol.Skill{}, err
+	}
+
+	fmDoc := struct {
+		Name        string   `yaml:"name"`
+		Description string   `yaml:"description,omitempty"`
+		Globs       []string `yaml:"globs,omitempty"`
+		AlwaysApply bool     `yaml:"alwaysApply,omitempty"`
+	}{
+		Name:        strings.TrimSpace(skill.Name),
+		Description: strings.TrimSpace(skill.Description),
+		Globs:       skill.Globs,
+		AlwaysApply: skill.AlwaysApply,
+	}
+	fmBytes, err := yaml.Marshal(&fmDoc)
+	if err != nil {
+		return protocol.Skill{}, err
+	}
+
+	var buf bytes.Buffer
+	buf.WriteString("---\n")
+	buf.Write(fmBytes)
+	buf.WriteString("---\n\n")
+	buf.WriteString(strings.TrimSpace(skill.Content))
+	buf.WriteByte('\n')
+
+	skillPath := filepath.Join(dir, "SKILL.md")
+	if err := atomicWriteFile(skillPath, buf.Bytes(), 0o644); err != nil {
+		return protocol.Skill{}, err
+	}
+	scope := skill.Scope
+	if scope == "" {
+		scope = "project"
+	}
+	return ParseSkillFile(skillPath, scope, skill.ProjectID)
+}
+
+// DeleteSkill removes the directory containing sourcePath (if it ends in SKILL.md).
+func DeleteSkill(sourcePath string) error {
+	if filepath.Base(sourcePath) != "SKILL.md" {
+		return errors.New("skills: refusing to delete non-SKILL.md path")
+	}
+	return os.RemoveAll(filepath.Dir(sourcePath))
+}
+
+func splitYAMLFrontmatter(raw []byte) (frontmatter []byte, body []byte) {
+	// Normalize CRLF -> LF for frontmatter delimiter matching.
+	norm := bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
+	if !bytes.HasPrefix(norm, []byte("---\n")) {
+		return nil, raw
+	}
+	rest := norm[4:]
+	idx := bytes.Index(rest, []byte("\n---\n"))
+	if idx >= 0 {
+		return rest[:idx], rest[idx+5:]
+	}
+	if bytes.HasSuffix(rest, []byte("\n---")) {
+		return rest[:len(rest)-4], nil
+	}
+	return nil, raw
+}
+
+func normalizeGlobsField(v any) []string {
+	if v == nil {
+		return nil
+	}
+	var out []string
+	switch val := v.(type) {
+	case string:
+		for _, part := range strings.Split(val, ",") {
+			part = strings.TrimSpace(part)
+			if part != "" {
+				out = append(out, part)
+			}
+		}
+	case []any:
+		for _, item := range val {
+			if s, ok := item.(string); ok {
+				s = strings.TrimSpace(s)
+				if s != "" {
+					out = append(out, s)
+				}
+			}
+		}
+	case []string:
+		for _, s := range val {
+			s = strings.TrimSpace(s)
+			if s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+func sanitizeSlug(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var b strings.Builder
+	prevDash := false
+	for _, r := range s {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_':
+			b.WriteRune(r)
+			prevDash = false
+		case r == '-' || r == ' ' || r == '/' || r == '.':
+			if !prevDash && b.Len() > 0 {
+				b.WriteByte('-')
+				prevDash = true
+			}
+		}
+	}
+	res := strings.Trim(b.String(), "-")
+	if len(res) > 80 {
+		res = res[:80]
+	}
+	return res
+}
+
+func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".capy-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}

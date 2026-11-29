@@ -1,0 +1,636 @@
+package git
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+
+	"capy/internal/protocol"
+)
+
+var (
+	// ErrGHNotFound is returned when the `gh` CLI binary is not installed on PATH.
+	ErrGHNotFound = errors.New("gh: GitHub CLI (gh) is not installed")
+	// ErrGHNotAuthenticated is returned when `gh` is present but the user is not logged in.
+	ErrGHNotAuthenticated = errors.New("gh: GitHub CLI is not authenticated (run `gh auth login`)")
+)
+
+// GHError captures a failed `gh` CLI invocation with normalized error kind.
+type GHError struct {
+	Args     []string
+	ExitCode int
+	Stderr   string
+	Err      error
+}
+
+func (e *GHError) Error() string {
+	msg := strings.TrimSpace(e.Stderr)
+	if msg == "" && e.Err != nil {
+		msg = e.Err.Error()
+	}
+	return fmt.Sprintf("gh %s (exit %d): %s", strings.Join(e.Args, " "), e.ExitCode, msg)
+}
+
+func (e *GHError) Unwrap() error {
+	return e.Err
+}
+
+// PullsClient wraps local `gh` CLI + `git` for GitHub pull request operations.
+type PullsClient struct {
+	ghBin  string
+	runner *Runner
+}
+
+// PullsOption configures a PullsClient.
+type PullsOption func(*PullsClient)
+
+// WithGHBinary overrides the `gh` CLI executable path (defaults to "gh").
+func WithGHBinary(bin string) PullsOption {
+	return func(c *PullsClient) {
+		if strings.TrimSpace(bin) != "" {
+			c.ghBin = bin
+		}
+	}
+}
+
+// NewPullsClient creates a PullsClient backed by local `gh` and `git`.
+func NewPullsClient(runner *Runner, opts ...PullsOption) *PullsClient {
+	if runner == nil {
+		runner = NewRunner()
+	}
+	c := &PullsClient{
+		ghBin:  "gh",
+		runner: runner,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(c)
+		}
+	}
+	return c
+}
+
+func (c *PullsClient) runGH(ctx context.Context, repoPath string, args ...string) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	binPath, err := exec.LookPath(c.ghBin)
+	if err != nil {
+		return nil, ErrGHNotFound
+	}
+	cmd := exec.CommandContext(ctx, binPath, args...)
+	if repoPath != "" {
+		cmd.Dir = repoPath
+	}
+	env := nonInteractiveGitEnv(os.Environ(), map[string]string{
+		"GH_PROMPT_DISABLED": "1",
+		"NO_COLOR":           "1",
+	})
+	cmd.Env = env
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		stderrStr := stderr.String()
+		if isGHAuthError(stderrStr) {
+			return nil, fmt.Errorf("%w: %s", ErrGHNotAuthenticated, strings.TrimSpace(stderrStr))
+		}
+		exitCode := -1
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			exitCode = exitErr.ExitCode()
+		}
+		return nil, &GHError{
+			Args:     append([]string(nil), args...),
+			ExitCode: exitCode,
+			Stderr:   stderrStr,
+			Err:      err,
+		}
+	}
+	return stdout.Bytes(), nil
+}
+
+func isGHAuthError(stderr string) bool {
+	lower := strings.ToLower(stderr)
+	return strings.Contains(lower, "gh auth login") ||
+		strings.Contains(lower, "not logged into any github") ||
+		strings.Contains(lower, "authentication failed") ||
+		strings.Contains(lower, "to get started with github cli")
+}
+
+// CheckAuth verifies that `gh` is installed and logged in.
+func (c *PullsClient) CheckAuth(ctx context.Context, repoPath string) error {
+	_, err := c.runGH(ctx, repoPath, "auth", "status")
+	return err
+}
+
+// --- JSON projections returned by `gh pr list/view/checks` ---
+
+type ghAuthor struct {
+	Login     string `json:"login"`
+	AvatarURL string `json:"avatarUrl,omitempty"`
+}
+
+type ghLabel struct {
+	Name string `json:"name"`
+}
+
+type ghReviewRequest struct {
+	Login string `json:"login,omitempty"`
+	Name  string `json:"name,omitempty"`
+}
+
+type ghReview struct {
+	ID          string    `json:"id"`
+	Author      ghAuthor  `json:"author"`
+	State       string    `json:"state"`
+	Body        string    `json:"body"`
+	SubmittedAt time.Time `json:"submittedAt"`
+}
+
+type ghCheckRollup struct {
+	Name        string     `json:"name"`
+	Context     string     `json:"context"`
+	Status      string     `json:"status"`
+	State       string     `json:"state"`
+	Conclusion  string     `json:"conclusion"`
+	DetailsURL  string     `json:"detailsUrl"`
+	TargetURL   string     `json:"targetUrl"`
+	StartedAt   *time.Time `json:"startedAt,omitempty"`
+	CompletedAt *time.Time `json:"completedAt,omitempty"`
+}
+
+type ghPR struct {
+	Number            int               `json:"number"`
+	Title             string            `json:"title"`
+	Body              string            `json:"body"`
+	State             string            `json:"state"`
+	IsDraft           bool              `json:"isDraft"`
+	URL               string            `json:"url"`
+	Author            ghAuthor          `json:"author"`
+	HeadRefName       string            `json:"headRefName"`
+	BaseRefName       string            `json:"baseRefName"`
+	HeadRefOid        string            `json:"headRefOid"`
+	Mergeable         string            `json:"mergeable"`
+	ReviewDecision    string            `json:"reviewDecision"`
+	Labels            []ghLabel         `json:"labels"`
+	ReviewRequests    []ghReviewRequest `json:"reviewRequests"`
+	Additions         int               `json:"additions"`
+	Deletions         int               `json:"deletions"`
+	ChangedFiles      int               `json:"changedFiles"`
+	StatusCheckRollup []ghCheckRollup   `json:"statusCheckRollup"`
+	Reviews           []ghReview        `json:"reviews"`
+	CreatedAt         time.Time         `json:"createdAt"`
+	UpdatedAt         time.Time         `json:"updatedAt"`
+}
+
+const ghPRFields = "number,title,body,state,isDraft,url,author,headRefName,baseRefName,headRefOid,mergeable,reviewDecision,labels,reviewRequests,additions,deletions,changedFiles,statusCheckRollup,reviews,createdAt,updatedAt"
+
+func (c *PullsClient) resolveRepoFullName(ctx context.Context, repoPath string) string {
+	if repoPath == "" {
+		return ""
+	}
+	if ident, err := c.runner.CheckoutIdentity(ctx, repoPath); err == nil && ident.RepoFullName != "" {
+		return ident.RepoFullName
+	}
+	return ""
+}
+
+func convertGHPR(repoFull string, projectID string, raw ghPR) protocol.PullRequest {
+	state := mapPullState(raw.State, raw.IsDraft)
+	id := fmt.Sprintf("#%d", raw.Number)
+	if repoFull != "" {
+		id = fmt.Sprintf("%s#%d", repoFull, raw.Number)
+	}
+	labels := make([]string, 0, len(raw.Labels))
+	for _, l := range raw.Labels {
+		if l.Name != "" {
+			labels = append(labels, l.Name)
+		}
+	}
+	reviewers := make([]string, 0, len(raw.ReviewRequests))
+	for _, rr := range raw.ReviewRequests {
+		if rr.Login != "" {
+			reviewers = append(reviewers, rr.Login)
+		} else if rr.Name != "" {
+			reviewers = append(reviewers, rr.Name)
+		}
+	}
+	checks := make([]protocol.PullCheck, 0, len(raw.StatusCheckRollup))
+	for _, ch := range raw.StatusCheckRollup {
+		checks = append(checks, convertGHCheck(ch))
+	}
+	reviews := make([]protocol.PullReview, 0, len(raw.Reviews))
+	for _, rv := range raw.Reviews {
+		reviews = append(reviews, protocol.PullReview{
+			ID:          rv.ID,
+			Author:      rv.Author.Login,
+			AvatarURL:   rv.Author.AvatarURL,
+			State:       rv.State,
+			Body:        rv.Body,
+			SubmittedAt: rv.SubmittedAt,
+		})
+	}
+	return protocol.PullRequest{
+		ID:             id,
+		ProjectID:      projectID,
+		RepoFullName:   repoFull,
+		Number:         raw.Number,
+		Title:          raw.Title,
+		Body:           raw.Body,
+		State:          state,
+		Draft:          raw.IsDraft,
+		URL:            raw.URL,
+		Author:         raw.Author.Login,
+		AuthorAvatar:   raw.Author.AvatarURL,
+		HeadBranch:     raw.HeadRefName,
+		BaseBranch:     raw.BaseRefName,
+		HeadSHA:        raw.HeadRefOid,
+		Mergeable:      raw.Mergeable,
+		ReviewDecision: raw.ReviewDecision,
+		Labels:         labels,
+		Reviewers:      reviewers,
+		Additions:      raw.Additions,
+		Deletions:      raw.Deletions,
+		ChangedFiles:   raw.ChangedFiles,
+		Checks:         checks,
+		Reviews:        reviews,
+		CreatedAt:      raw.CreatedAt,
+		UpdatedAt:      raw.UpdatedAt,
+	}
+}
+
+func mapPullState(state string, draft bool) protocol.PullState {
+	switch strings.ToUpper(strings.TrimSpace(state)) {
+	case "MERGED":
+		return protocol.PullStateMerged
+	case "CLOSED":
+		return protocol.PullStateClosed
+	default:
+		if draft {
+			return protocol.PullStateDraft
+		}
+		return protocol.PullStateOpen
+	}
+}
+
+func convertGHCheck(ch ghCheckRollup) protocol.PullCheck {
+	name := ch.Name
+	if name == "" {
+		name = ch.Context
+	}
+	status := strings.ToLower(ch.Status)
+	if status == "" {
+		status = strings.ToLower(ch.State)
+	}
+	conclusion := strings.ToLower(ch.Conclusion)
+	if conclusion == "" {
+		switch strings.ToUpper(ch.State) {
+		case "SUCCESS":
+			conclusion = "success"
+		case "FAILURE", "ERROR":
+			conclusion = "failure"
+		case "PENDING":
+			conclusion = "pending"
+		}
+	}
+	u := ch.DetailsURL
+	if u == "" {
+		u = ch.TargetURL
+	}
+	return protocol.PullCheck{
+		Name:       name,
+		Status:     status,
+		Conclusion: conclusion,
+		URL:        u,
+		StartedAt:  ch.StartedAt,
+		FinishedAt: ch.CompletedAt,
+	}
+}
+
+// List returns pull requests for the repository via `gh pr list`.
+func (c *PullsClient) List(ctx context.Context, params protocol.PRListParams) ([]protocol.PullRequest, error) {
+	args := []string{"pr", "list", "--json", ghPRFields}
+	switch params.State {
+	case protocol.PullStateOpen:
+		args = append(args, "--state", "open")
+	case protocol.PullStateDraft:
+		args = append(args, "--state", "open", "--draft")
+	case protocol.PullStateClosed:
+		args = append(args, "--state", "closed")
+	case protocol.PullStateMerged:
+		args = append(args, "--state", "merged")
+	default:
+		args = append(args, "--state", "all")
+	}
+	if strings.TrimSpace(params.Author) != "" {
+		args = append(args, "--author", strings.TrimSpace(params.Author))
+	}
+
+	out, err := c.runGH(ctx, params.RepoPath, args...)
+	if err != nil {
+		return nil, err
+	}
+	var rawList []ghPR
+	if err := json.Unmarshal(out, &rawList); err != nil {
+		return nil, fmt.Errorf("gh pr list: parse json: %w", err)
+	}
+	repoFull := c.resolveRepoFullName(ctx, params.RepoPath)
+	pulls := make([]protocol.PullRequest, 0, len(rawList))
+	for _, raw := range rawList {
+		pulls = append(pulls, convertGHPR(repoFull, params.ProjectID, raw))
+	}
+	return pulls, nil
+}
+
+// Detail returns full metadata for a single pull request via `gh pr view`.
+func (c *PullsClient) Detail(ctx context.Context, repoPath string, number int) (protocol.PullRequest, error) {
+	if number <= 0 {
+		return protocol.PullRequest{}, errors.New("gh: pull request number must be > 0")
+	}
+	out, err := c.runGH(ctx, repoPath, "pr", "view", strconv.Itoa(number), "--json", ghPRFields)
+	if err != nil {
+		return protocol.PullRequest{}, err
+	}
+	var raw ghPR
+	if err := json.Unmarshal(out, &raw); err != nil {
+		return protocol.PullRequest{}, fmt.Errorf("gh pr view: parse json: %w", err)
+	}
+	repoFull := c.resolveRepoFullName(ctx, repoPath)
+	return convertGHPR(repoFull, "", raw), nil
+}
+
+// Diff returns per-file diffs for a pull request via `gh pr diff`.
+func (c *PullsClient) Diff(ctx context.Context, repoPath string, number int) ([]protocol.PullDiffFile, error) {
+	if number <= 0 {
+		return nil, errors.New("gh: pull request number must be > 0")
+	}
+	out, err := c.runGH(ctx, repoPath, "pr", "diff", strconv.Itoa(number), "--color=never")
+	if err != nil {
+		return nil, err
+	}
+	files, _ := parseUnifiedDiff(string(out), MaxDiffTotalBytes, MaxDiffFileBytes)
+	res := make([]protocol.PullDiffFile, 0, len(files))
+	for _, f := range files {
+		res = append(res, protocol.PullDiffFile{DiffFile: f})
+	}
+	return res, nil
+}
+
+// Checks returns CI status checks for a pull request via `gh pr checks`.
+func (c *PullsClient) Checks(ctx context.Context, repoPath string, number int) ([]protocol.PullCheck, error) {
+	if number <= 0 {
+		return nil, errors.New("gh: pull request number must be > 0")
+	}
+	out, err := c.runGH(ctx, repoPath, "pr", "checks", strconv.Itoa(number),
+		"--json", "name,state,bucket,link,startedAt,completedAt",
+	)
+	if err != nil {
+		// Fall back to `gh pr view --json statusCheckRollup` if checks json flags differ.
+		if viewOut, viewErr := c.runGH(ctx, repoPath, "pr", "view", strconv.Itoa(number), "--json", "statusCheckRollup"); viewErr == nil {
+			var wrap struct {
+				StatusCheckRollup []ghCheckRollup `json:"statusCheckRollup"`
+			}
+			if jErr := json.Unmarshal(viewOut, &wrap); jErr == nil {
+				checks := make([]protocol.PullCheck, 0, len(wrap.StatusCheckRollup))
+				for _, ch := range wrap.StatusCheckRollup {
+					checks = append(checks, convertGHCheck(ch))
+				}
+				return checks, nil
+			}
+		}
+		return nil, err
+	}
+	var rawChecks []struct {
+		Name        string     `json:"name"`
+		State       string     `json:"state"`
+		Bucket      string     `json:"bucket"`
+		Link        string     `json:"link"`
+		StartedAt   *time.Time `json:"startedAt,omitempty"`
+		CompletedAt *time.Time `json:"completedAt,omitempty"`
+	}
+	if err := json.Unmarshal(out, &rawChecks); err != nil {
+		return nil, fmt.Errorf("gh pr checks: parse json: %w", err)
+	}
+	checks := make([]protocol.PullCheck, 0, len(rawChecks))
+	for _, rc := range rawChecks {
+		conclusion := strings.ToLower(rc.Bucket)
+		status := "completed"
+		switch conclusion {
+		case "pass":
+			conclusion = "success"
+		case "fail":
+			conclusion = "failure"
+		case "pending":
+			status = "in_progress"
+		case "skipping":
+			conclusion = "skipped"
+		}
+		checks = append(checks, protocol.PullCheck{
+			Name:       rc.Name,
+			Status:     status,
+			Conclusion: conclusion,
+			URL:        rc.Link,
+			StartedAt:  rc.StartedAt,
+			FinishedAt: rc.CompletedAt,
+		})
+	}
+	return checks, nil
+}
+
+// Comments returns issue comments and inline review comments on a pull request.
+func (c *PullsClient) Comments(ctx context.Context, repoPath string, number int) ([]protocol.PullComment, error) {
+	if number <= 0 {
+		return nil, errors.New("gh: pull request number must be > 0")
+	}
+	out, err := c.runGH(ctx, repoPath, "pr", "view", strconv.Itoa(number), "--json", "comments")
+	if err != nil {
+		return nil, err
+	}
+	var wrap struct {
+		Comments []struct {
+			ID        string    `json:"id"`
+			Author    ghAuthor  `json:"author"`
+			Body      string    `json:"body"`
+			CreatedAt time.Time `json:"createdAt"`
+			UpdatedAt time.Time `json:"updatedAt"`
+		} `json:"comments"`
+	}
+	if err := json.Unmarshal(out, &wrap); err != nil {
+		return nil, fmt.Errorf("gh pr comments: parse json: %w", err)
+	}
+	comments := make([]protocol.PullComment, 0, len(wrap.Comments))
+	for _, cm := range wrap.Comments {
+		updated := cm.UpdatedAt
+		if updated.IsZero() {
+			updated = cm.CreatedAt
+		}
+		comments = append(comments, protocol.PullComment{
+			ID:        cm.ID,
+			Author:    cm.Author.Login,
+			AvatarURL: cm.Author.AvatarURL,
+			Body:      cm.Body,
+			CreatedAt: cm.CreatedAt,
+			UpdatedAt: updated,
+		})
+	}
+	return comments, nil
+}
+
+// Create opens a new pull request via `gh pr create` and fetches its Detail.
+func (c *PullsClient) Create(ctx context.Context, params protocol.PRCreateParams) (protocol.PullRequest, error) {
+	if strings.TrimSpace(params.Title) == "" {
+		return protocol.PullRequest{}, errors.New("gh: pull request title is required")
+	}
+	args := []string{"pr", "create", "--title", params.Title, "--body", params.Body}
+	if strings.TrimSpace(params.BaseBranch) != "" {
+		args = append(args, "--base", params.BaseBranch)
+	}
+	if strings.TrimSpace(params.HeadBranch) != "" {
+		args = append(args, "--head", params.HeadBranch)
+	}
+	if params.Draft {
+		args = append(args, "--draft")
+	}
+	out, err := c.runGH(ctx, params.RepoPath, args...)
+	if err != nil {
+		return protocol.PullRequest{}, err
+	}
+	prURL := strings.TrimSpace(string(out))
+	// Try to extract PR number from returned URL (e.g. https://github.com/owner/repo/pull/42).
+	if num := parsePRNumberFromURL(prURL); num > 0 {
+		if detail, dErr := c.Detail(ctx, params.RepoPath, num); dErr == nil {
+			return detail, nil
+		}
+	}
+	state := protocol.PullStateOpen
+	if params.Draft {
+		state = protocol.PullStateDraft
+	}
+	return protocol.PullRequest{
+		RepoFullName: c.resolveRepoFullName(ctx, params.RepoPath),
+		Title:        params.Title,
+		Body:         params.Body,
+		State:        state,
+		Draft:        params.Draft,
+		URL:          prURL,
+		HeadBranch:   params.HeadBranch,
+		BaseBranch:   params.BaseBranch,
+		CreatedAt:    time.Now().UTC(),
+		UpdatedAt:    time.Now().UTC(),
+	}, nil
+}
+
+// Comment adds a comment to a pull request via `gh pr comment`.
+func (c *PullsClient) Comment(ctx context.Context, params protocol.PRCommentParams) error {
+	if params.Number <= 0 {
+		return errors.New("gh: pull request number must be > 0")
+	}
+	if strings.TrimSpace(params.Body) == "" {
+		return errors.New("gh: comment body is required")
+	}
+	_, err := c.runGH(ctx, params.RepoPath, "pr", "comment", strconv.Itoa(params.Number), "--body", params.Body)
+	return err
+}
+
+// Review submits a PR review (APPROVE, REQUEST_CHANGES, COMMENT) via `gh pr review`.
+func (c *PullsClient) Review(ctx context.Context, params protocol.PRReviewParams) error {
+	if params.Number <= 0 {
+		return errors.New("gh: pull request number must be > 0")
+	}
+	args := []string{"pr", "review", strconv.Itoa(params.Number)}
+	switch strings.ToUpper(strings.TrimSpace(params.Event)) {
+	case "APPROVE":
+		args = append(args, "--approve")
+	case "REQUEST_CHANGES":
+		args = append(args, "--request-changes")
+	case "COMMENT", "":
+		args = append(args, "--comment")
+	default:
+		return fmt.Errorf("gh: unsupported review event %q", params.Event)
+	}
+	if strings.TrimSpace(params.Body) != "" {
+		args = append(args, "--body", params.Body)
+	}
+	_, err := c.runGH(ctx, params.RepoPath, args...)
+	return err
+}
+
+// Merge merges a pull request via `gh pr merge`.
+func (c *PullsClient) Merge(ctx context.Context, params protocol.PRMergeParams) error {
+	if params.Number <= 0 {
+		return errors.New("gh: pull request number must be > 0")
+	}
+	args := []string{"pr", "merge", strconv.Itoa(params.Number)}
+	switch strings.ToLower(strings.TrimSpace(params.Method)) {
+	case "squash":
+		args = append(args, "--squash")
+	case "rebase":
+		args = append(args, "--rebase")
+	default:
+		args = append(args, "--merge")
+	}
+	if params.DeleteBranch {
+		args = append(args, "--delete-branch")
+	}
+	if params.Auto {
+		args = append(args, "--auto")
+	}
+	_, err := c.runGH(ctx, params.RepoPath, args...)
+	return err
+}
+
+// Close closes a pull request via `gh pr close`.
+func (c *PullsClient) Close(ctx context.Context, repoPath string, number int) error {
+	if number <= 0 {
+		return errors.New("gh: pull request number must be > 0")
+	}
+	_, err := c.runGH(ctx, repoPath, "pr", "close", strconv.Itoa(number))
+	return err
+}
+
+// Reopen reopens a closed pull request via `gh pr reopen`.
+func (c *PullsClient) Reopen(ctx context.Context, repoPath string, number int) error {
+	if number <= 0 {
+		return errors.New("gh: pull request number must be > 0")
+	}
+	_, err := c.runGH(ctx, repoPath, "pr", "reopen", strconv.Itoa(number))
+	return err
+}
+
+// SetDraft marks a pull request as draft (`draft=true`) or ready for review (`draft=false`).
+func (c *PullsClient) SetDraft(ctx context.Context, repoPath string, number int, draft bool) error {
+	if number <= 0 {
+		return errors.New("gh: pull request number must be > 0")
+	}
+	args := []string{"pr", "ready", strconv.Itoa(number)}
+	if draft {
+		args = append(args, "--undo")
+	}
+	_, err := c.runGH(ctx, repoPath, args...)
+	return err
+}
+
+func parsePRNumberFromURL(raw string) int {
+	lines := strings.Split(strings.TrimSpace(raw), "\n")
+	if len(lines) == 0 {
+		return 0
+	}
+	last := strings.TrimSpace(lines[len(lines)-1])
+	idx := strings.LastIndex(last, "/pull/")
+	if idx < 0 {
+		return 0
+	}
+	numStr := strings.Trim(last[idx+len("/pull/"):], "/")
+	n, _ := strconv.Atoi(numStr)
+	return n
+}

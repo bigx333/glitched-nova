@@ -1,0 +1,486 @@
+package main
+
+import (
+	"context"
+	"image"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"capy/internal/client"
+	"capy/internal/daemon/provider"
+	"capy/internal/daemon/server"
+	"capy/internal/protocol"
+	"capy/internal/ui/pages"
+	"capy/internal/ui/panes"
+	"capy/internal/ui/shell"
+	"capy/internal/ui/state"
+)
+
+func initIntegrationGitRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Capy Test",
+			"GIT_AUTHOR_EMAIL=test@capy.local",
+			"GIT_COMMITTER_NAME=Capy Test",
+			"GIT_COMMITTER_EMAIL=test@capy.local",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Capy Full-Stack Repo\n\nLocal agent workspace.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "README.md", "main.go")
+	runGit("commit", "-m", "initial commit")
+	return dir
+}
+
+func assertValidFrame(t *testing.T, label string, img *image.RGBA) {
+	t.Helper()
+	if img == nil || img.Bounds().Empty() {
+		t.Fatalf("%s: expected non-empty RGBA image, got %v", label, img)
+	}
+	b := img.Bounds()
+	first := img.RGBAAt(b.Min.X, b.Min.Y)
+	diff := 0
+	for y := b.Min.Y; y < b.Max.Y; y += 8 {
+		for x := b.Min.X; x < b.Max.X; x += 8 {
+			if img.RGBAAt(x, y) != first {
+				diff++
+			}
+		}
+	}
+	if diff < 10 {
+		t.Fatalf("%s: rendered RGBA frame looks uniform/blank (diff=%d)", label, diff)
+	}
+}
+
+type uiQueue struct {
+	mu  sync.Mutex
+	fns []func()
+}
+
+func (q *uiQueue) Post(fn func()) {
+	if fn == nil {
+		return
+	}
+	q.mu.Lock()
+	q.fns = append(q.fns, fn)
+	q.mu.Unlock()
+}
+
+func (q *uiQueue) Drain() int {
+	q.mu.Lock()
+	batch := q.fns
+	q.fns = nil
+	q.mu.Unlock()
+	for _, fn := range batch {
+		fn()
+	}
+	return len(batch)
+}
+
+func TestFullStackDaemonClientUIAndAllRoutesLightDark(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	repoDir := initIntegrationGitRepo(t)
+	exitZero := 0
+
+	// 1. Boot an in-process server.Server with MockAdapter + real SQLite store + real PTY.
+	mock := provider.NewMockAdapter(provider.MockTurnScript{
+		ReasoningChunks: []string{"Inspecting repository ", "structure and plan..."},
+		Tools: []provider.MockToolScript{
+			{
+				ItemID:       "tool-e2e-1",
+				ToolName:     "bash",
+				Kind:         protocol.TurnItemCommand,
+				Title:        "Run verification check",
+				InputSummary: "go test ./...",
+				OutputChunks: []string{"ok capy/cmd/capy\n"},
+				TouchedPaths: []string{"README.md"},
+				ExitCode:     &exitZero,
+			},
+		},
+		TextChunks: []string{"Implemented full-stack wiring! ", "All tests are green."},
+		Usage: &protocol.TokenUsage{
+			InputTokens:      1400,
+			OutputTokens:     420,
+			TotalTokens:      1820,
+			EstimatedCostUSD: 0.015,
+		},
+		Outcome:   "settled",
+		StepDelay: 10 * time.Millisecond,
+	})
+
+	srv, err := server.New(server.Config{
+		DataDir:    t.TempDir(),
+		ListenAddr: "127.0.0.1:0",
+		Version:    "0.1.0-integration",
+		BuildID:    "int-test",
+		Registry:   provider.NewRegistry(mock),
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("server.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shutCancel()
+		_ = srv.Shutdown(shutCtx)
+	})
+
+	// 2. Connect a real internal/client.Client over loopback WebSocket.
+	bootstrapCfg := protocol.BootstrapConfig{
+		HTTPURL:         srv.URL(),
+		WSURL:           srv.WSURL(),
+		Token:           srv.Tokens().Full,
+		Scope:           protocol.ScopeFull,
+		ProtocolVersion: protocol.ProtocolVersion,
+	}
+	cli, err := client.New(client.Options{StaticConfig: &bootstrapCfg})
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	if err := cli.Connect(ctx); err != nil {
+		t.Fatalf("client.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = cli.Close() })
+
+	// 3. Wire clientBackend -> state.AppState -> panes.Manager -> pages.Pages -> shell.RouteRenderer.
+	var queue uiQueue
+	var notifMu sync.Mutex
+	var notifTitles []string
+
+	backend := newClientBackend(cli)
+	backend.SetDispatcher(queue.Post)
+	backend.SetNotifyFunc(func(title, subtitle, body, group string) {
+		notifMu.Lock()
+		notifTitles = append(notifTitles, title)
+		notifMu.Unlock()
+	})
+
+	st := state.NewAppState(backend)
+	st.Sound.SetMuted(true)
+
+	paneMgr := panes.NewManager()
+	paneMgr.TerminalOpener = newTerminalOpener(backend)
+	t.Cleanup(paneMgr.Close)
+
+	pg := pages.NewPages()
+	routes := buildRouteRenderer(paneMgr, pg)
+
+	// 4. Seed real daemon data across projects, threads, issues, automations, drive, memory, folders, tags, captains.
+	proj, err := backend.CreateProject(ctx, protocol.ProjectCreateParams{
+		Name:     "Capy Integration Repo",
+		Code:     "CAP",
+		RootPath: repoDir,
+	})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	th, err := backend.CreateThread(ctx, protocol.ThreadCreateParams{
+		ProjectID:    proj.ID,
+		Title:        "End-to-end streaming test",
+		ProviderID:   provider.MockDriverID,
+		ModelID:      "mock-fast",
+		WorktreeMode: "current",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	if _, err := cli.FolderCreate(ctx, protocol.FolderCreateParams{Name: "Core Integration"}); err != nil {
+		t.Fatalf("FolderCreate: %v", err)
+	}
+	if _, err := cli.TagCreate(ctx, protocol.TagCreateParams{Name: "e2e", Color: "#6E56CF"}); err != nil {
+		t.Fatalf("TagCreate: %v", err)
+	}
+	if _, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		Title:     "Integration Captain",
+		ProjectID: proj.ID,
+		Meta:      protocol.CaptainMeta{Alias: "cap", Description: "Verifies full-stack flows"},
+	}); err != nil {
+		t.Fatalf("CaptainCreate: %v", err)
+	}
+	if _, err := cli.IssueCreate(ctx, protocol.IssueCreateParams{
+		ProjectID:   proj.ID,
+		Title:       "Verify full-stack Kanban rendering",
+		Description: "Created through real daemon RPC.",
+		Priority:    protocol.IssuePriorityHigh,
+	}); err != nil {
+		t.Fatalf("IssueCreate: %v", err)
+	}
+	if _, err := cli.AutomationCreate(ctx, protocol.AutomationCreateParams{
+		Name:       "Nightly Smoke Sweep",
+		ProjectID:  proj.ID,
+		Prompt:     "Run smoke checks",
+		CronExpr:   "0 9 * * *",
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-fast",
+		Enabled:    true,
+	}); err != nil {
+		t.Fatalf("AutomationCreate: %v", err)
+	}
+	vol, err := cli.DriveVolumeCreate(ctx, protocol.DriveVolumeCreateParams{
+		Scope:   protocol.DriveScopeProject,
+		ScopeID: proj.ID,
+		Name:    "Project Notes",
+	})
+	if err != nil {
+		t.Fatalf("DriveVolumeCreate: %v", err)
+	}
+	if _, err := cli.DriveWrite(ctx, protocol.DriveWriteParams{
+		VolumeID: vol.ID,
+		Path:     "notes.md",
+		Content:  "# Integration Notes\n\nVerified end-to-end.",
+	}); err != nil {
+		t.Fatalf("DriveWrite: %v", err)
+	}
+	if _, err := cli.MemorySave(ctx, protocol.MemorySaveParams{
+		Scope:     protocol.MemoryScopeProject,
+		ProjectID: proj.ID,
+		File:      "architecture.md",
+		Title:     "Architecture Conventions",
+		Body:      "Pure Go daemon + MyGo v0.10.0 native UI.",
+	}); err != nil {
+		t.Fatalf("MemorySave: %v", err)
+	}
+
+	// 5. Hydrate AppState from daemon and verify domain caches.
+	if err := backend.Hydrate(ctx, st); err != nil {
+		t.Fatalf("Hydrate: %v", err)
+	}
+	queue.Drain()
+
+	if len(st.Projects) == 0 || st.Projects[0].ID != proj.ID {
+		t.Fatalf("expected hydrated project %s, got %+v", proj.ID, st.Projects)
+	}
+	if _, ok := st.FindThread(th.ID); !ok {
+		t.Fatalf("expected hydrated thread %s in AppState", th.ID)
+	}
+	if len(st.Issues) == 0 || len(st.IssueStates) == 0 {
+		t.Fatalf("expected hydrated issues & states, got issues=%d states=%d", len(st.Issues), len(st.IssueStates))
+	}
+	if len(st.Automations) == 0 || len(st.DriveVolumes) == 0 || len(st.MemoryTopics) == 0 || len(st.Captains) == 0 {
+		t.Fatalf("expected hydrated feature domains: auto=%d drive=%d mem=%d cap=%d",
+			len(st.Automations), len(st.DriveVolumes), len(st.MemoryTopics), len(st.Captains))
+	}
+	if len(st.Providers) == 0 || len(st.Models) == 0 {
+		t.Fatalf("expected hydrated providers/models, got providers=%d models=%d", len(st.Providers), len(st.Models))
+	}
+
+	// 6. Start RunEventStream and verify live streaming deltas flow into AppState.
+	streamCtx, streamCancel := context.WithCancel(ctx)
+	streamDone := make(chan struct{})
+	go func() {
+		defer close(streamDone)
+		_ = backend.RunEventStream(streamCtx, st, st.Sound)
+	}()
+	stopStream := func() {
+		streamCancel()
+		<-streamDone
+	}
+	t.Cleanup(stopStream)
+
+	// Give subscribe.events a moment to attach before sending the turn.
+	time.Sleep(80 * time.Millisecond)
+
+	if _, err := backend.SendMessage(ctx, protocol.MessageSendParams{
+		ThreadID: th.ID,
+		Text:     "Run full-stack verification",
+		Delivery: "auto",
+	}); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+
+	deadline := time.Now().Add(8 * time.Second)
+	var sawAssistantDelta bool
+	var sawToolActivity bool
+	for time.Now().Before(deadline) {
+		queue.Drain()
+		for _, msg := range st.MessagesFor(th.ID) {
+			if msg.Role == protocol.RoleAssistant && strings.Contains(msg.Text, "Implemented full-stack wiring!") {
+				sawAssistantDelta = true
+			}
+		}
+		if len(st.TurnItemsFor(th.ID)) > 0 {
+			sawToolActivity = true
+		}
+		if sawAssistantDelta && sawToolActivity {
+			if cur, ok := st.FindThread(th.ID); ok && cur.Status == protocol.ThreadStatusIdle {
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !sawAssistantDelta {
+		t.Fatalf("expected streamed assistant text in AppState, got messages=%+v", st.MessagesFor(th.ID))
+	}
+	if !sawToolActivity {
+		t.Fatalf("expected streamed tool activity item in AppState, got items=%+v", st.TurnItemsFor(th.ID))
+	}
+
+	// Verify notification hook fired on completed run.
+	notifMu.Lock()
+	notifCount := len(notifTitles)
+	notifMu.Unlock()
+	if notifCount == 0 {
+		t.Fatal("expected completion notification callback to fire on DeltaRunEnd")
+	}
+
+	// 7. Verify live PTY terminal opener through daemon + client.OpenTerminalConn.
+	termConn, termID, err := paneMgr.TerminalOpener(ctx, repoDir, "")
+	if err != nil {
+		t.Fatalf("TerminalOpener: %v", err)
+	}
+	if termID == "" {
+		t.Fatal("expected non-empty daemon terminal session ID")
+	}
+	if _, err := io.WriteString(termConn, "echo capy_fullstack_pty_ok\n"); err != nil {
+		t.Fatalf("TerminalConn.Write: %v", err)
+	}
+	readDone := make(chan string, 1)
+	go func() {
+		buf := make([]byte, 4096)
+		var out strings.Builder
+		for {
+			n, rerr := termConn.Read(buf)
+			if n > 0 {
+				out.Write(buf[:n])
+				if strings.Contains(out.String(), "capy_fullstack_pty_ok") {
+					readDone <- out.String()
+					return
+				}
+			}
+			if rerr != nil {
+				readDone <- out.String()
+				return
+			}
+		}
+	}()
+	select {
+	case out := <-readDone:
+		if !strings.Contains(out, "capy_fullstack_pty_ok") {
+			t.Fatalf("expected PTY output to contain echo marker, got %q", out)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for live daemon PTY output")
+	}
+	_ = termConn.Close()
+
+	// Stop background stream cleanly before headless ui.NewTester frame loop so
+	// state updates are strictly deterministic during UI assertions.
+	stopStream()
+	queue.Drain()
+
+	// Seed a PR and Usage summary buckets so Pulls and Settings->Usage render rich content.
+	st.Pulls = []protocol.PullRequest{
+		{
+			ID:           "local/capy#1",
+			Number:       1,
+			RepoFullName: "local/capy",
+			Title:        "feat: native MyGo Capy workspace",
+			State:        "open",
+			HeadBranch:   "feat/native",
+			BaseBranch:   "main",
+			Additions:    320,
+			Deletions:    45,
+			ChangedFiles: 12,
+		},
+	}
+	if st.Usage == nil || len(st.Usage.ByDay) == 0 {
+		now := time.Now().UTC()
+		st.Usage = &protocol.UsageSummary{
+			From:             now.AddDate(0, 0, -7),
+			To:               now,
+			TotalRuns:        4,
+			TotalTokens:      18200,
+			InputTokens:      14000,
+			OutputTokens:     4200,
+			EstimatedCostUSD: 0.15,
+			ByDay: []protocol.UsageBucket{
+				{Key: now.AddDate(0, 0, -2).Format("2006-01-02"), Runs: 1, TotalTokens: 4200, EstimatedCostUSD: 0.04},
+				{Key: now.AddDate(0, 0, -1).Format("2006-01-02"), Runs: 2, TotalTokens: 8600, EstimatedCostUSD: 0.07},
+				{Key: now.Format("2006-01-02"), Runs: 1, TotalTokens: 5400, EstimatedCostUSD: 0.04},
+			},
+			ByModel: []protocol.UsageBucket{
+				{Key: "mock-fast", Label: "Mock Fast", Runs: 4, TotalTokens: 18200, EstimatedCostUSD: 0.15},
+			},
+		}
+	}
+
+	// Open Overview + Files + Diffs panes alongside Chat in the thread layout.
+	layout := st.LayoutForThread(th.ID)
+	if layout != nil && layout.Root != nil {
+		st.OpenPaneTab(th.ID, "", state.PaneTab{Kind: state.PaneFiles, Title: "Files", Closable: true})
+		st.OpenPaneTab(th.ID, "", state.PaneTab{Kind: state.PaneDiffs, Title: "Diffs", Closable: true})
+	}
+
+	// 8. Mount FULL shell.RootView in ui.NewTester across Light & Dark modes and all routes.
+	view := func(c *ui.Context) {
+		c.SetMenuPresentation(ui.PopoverMenus)
+		shell.RootView(c, st, routes)
+	}
+	tt := ui.NewTester(view, 1440, 900)
+
+	allRoutes := []struct {
+		name  string
+		route state.Route
+		setup func()
+	}{
+		{name: "Home", route: state.Route{Kind: state.RouteNew}},
+		{name: "Thread", route: state.Route{Kind: state.RouteThread, ID: th.ID}},
+		{name: "Threads", route: state.Route{Kind: state.RouteThreads}},
+		{
+			name:  "Issues-Kanban",
+			route: state.Route{Kind: state.RouteIssues},
+			setup: func() { pg.Issues.ViewMode = 1 },
+		},
+		{name: "Pulls", route: state.Route{Kind: state.RoutePulls}},
+		{name: "Automations", route: state.Route{Kind: state.RouteAutomations}},
+		{name: "Drive", route: state.Route{Kind: state.RouteDrive}},
+		{name: "Memory", route: state.Route{Kind: state.RouteMemory}},
+		{name: "Captains", route: state.Route{Kind: state.RouteCaptains}},
+		{name: "Explore", route: state.Route{Kind: state.RouteExplore}},
+		{name: "Settings-General", route: state.Route{Kind: state.RouteSettings, Section: "general"}},
+		{name: "Settings-Usage", route: state.Route{Kind: state.RouteSettings, Section: "usage"}},
+	}
+
+	for _, mode := range []string{"light", "dark"} {
+		st.ThemeMode = mode
+		st.DarkMode = (mode == "dark")
+
+		for _, tc := range allRoutes {
+			if tc.setup != nil {
+				tc.setup()
+			}
+			st.Navigate(tc.route)
+			tt.SetDark(mode == "dark")
+			tt.Frame()
+			tt.Frame()
+			assertValidFrame(t, mode+"/"+tc.name, tt.Image())
+		}
+	}
+}

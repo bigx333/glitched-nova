@@ -1,0 +1,803 @@
+package state
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"capy/internal/protocol"
+	"capy/internal/ui/theme"
+)
+
+// SidebarMode switches between Capy's hybrid threads+captains list and split tabs.
+type SidebarMode string
+
+const (
+	SidebarHybrid SidebarMode = "hybrid"
+	SidebarSplit  SidebarMode = "split"
+)
+
+// SplitSidebarTab chooses the active tab when SidebarMode == SidebarSplit.
+type SplitSidebarTab string
+
+const (
+	SplitTabThreads  SplitSidebarTab = "threads"
+	SplitTabCaptains SplitSidebarTab = "captains"
+)
+
+// NavPosition controls whether primary nav pages render at top or bottom of the sidebar.
+type NavPosition string
+
+const (
+	NavBottom NavPosition = "bottom"
+	NavTop    NavPosition = "top"
+)
+
+// ThreadGrouping controls how SidebarThreads groups items.
+type ThreadGrouping string
+
+const (
+	GroupFlat     ThreadGrouping = "flat"
+	GroupProjects ThreadGrouping = "projects"
+	GroupFolders  ThreadGrouping = "folders"
+)
+
+// NavPage configures one sidebar navigation destination.
+type NavPage struct {
+	ID      string    `json:"id"`
+	Route   RouteKind `json:"route"`
+	Label   string    `json:"label"`
+	Icon    string    `json:"icon"`
+	Visible bool      `json:"visible"`
+}
+
+// DefaultNavPages returns Capy's 8 configurable sidebar navigation pages.
+func DefaultNavPages() []NavPage {
+	return []NavPage{
+		{ID: "new", Route: RouteNew, Label: "New thread", Icon: "square.and.pencil", Visible: true},
+		{ID: "threads", Route: RouteThreads, Label: "Threads", Icon: "tray.full", Visible: true},
+		{ID: "issues", Route: RouteIssues, Label: "Issues", Icon: "circle.inset.filled", Visible: true},
+		{ID: "pulls", Route: RoutePulls, Label: "Pull requests", Icon: "arrow.triangle.pull", Visible: true},
+		{ID: "automations", Route: RouteAutomations, Label: "Automations", Icon: "bolt", Visible: true},
+		{ID: "explore", Route: RouteExplore, Label: "Explore", Icon: "compass", Visible: true},
+		{ID: "drive", Route: RouteDrive, Label: "Drive", Icon: "externaldrive", Visible: true},
+		{ID: "memory", Route: RouteMemory, Label: "Memory", Icon: "brain", Visible: true},
+	}
+}
+
+// SidebarState holds all persistent left-sidebar layout and filter state.
+type SidebarState struct {
+	Open                  bool
+	Width                 float32
+	Mode                  SidebarMode
+	ActiveSplitTab        SplitSidebarTab
+	NavPosition           NavPosition
+	NavPages              []NavPage
+	ThreadGrouping        ThreadGrouping
+	ThreadFilter          string
+	SettingsSearch        string
+	ActiveSettingsSection string
+	CollapsedGroups       map[string]bool
+
+	// Persistent MyGo widget states (non-transient).
+	ScrollState        ui.ScrollState
+	FilterInputHandle  ui.Handle
+	SettingsSearchHand ui.Handle
+}
+
+// CommandPaletteMode selects the active mode of the Cmd+K modal.
+type CommandPaletteMode string
+
+const (
+	CmdModeSearch  CommandPaletteMode = "search"
+	CmdModeActions CommandPaletteMode = "actions"
+	CmdModeCompose CommandPaletteMode = "compose"
+)
+
+// CommandPaletteState tracks the Cmd+K command palette overlay.
+type CommandPaletteState struct {
+	Open          bool
+	Query         string
+	Mode          CommandPaletteMode
+	SelectedIndex int
+	ComposeDraft  string
+	InputHandle   ui.Handle
+	ListState     ui.ListState
+}
+
+// ToastKind classifies bottom-right toast notifications.
+type ToastKind string
+
+const (
+	ToastInfo    ToastKind = "info"
+	ToastSuccess ToastKind = "success"
+	ToastWarning ToastKind = "warning"
+	ToastError   ToastKind = "error"
+)
+
+// Toast is one transient notification displayed in the bottom-right toast stack.
+type Toast struct {
+	ID          string
+	Kind        ToastKind
+	Title       string
+	Body        string
+	ActionLabel string
+	OnAction    func()
+	CreatedAt   time.Time
+	ExpiresAt   time.Time
+}
+
+// ConnectionStatus reports the daemon WebSocket/IPC link state.
+type ConnectionStatus string
+
+const (
+	ConnConnected    ConnectionStatus = "connected"
+	ConnReconnecting ConnectionStatus = "reconnecting"
+	ConnDisconnected ConnectionStatus = "disconnected"
+)
+
+// ModalState represents an active global confirmation or prompt dialog.
+type ModalState struct {
+	Kind         string
+	Title        string
+	Body         string
+	ConfirmLabel string
+	CancelLabel  string
+	Danger       bool
+	TargetID     string
+	OnConfirm    func()
+}
+
+// AppState is the central UI state store shared across shell, tile, and Stage 3 views.
+// Every field is persistent data or non-transient MyGo widget state (strictly mygo vet safe).
+type AppState struct {
+	Backend Backend
+	Sound   *theme.SoundPlayer
+
+	winMu sync.RWMutex
+	win   *mygo.Window
+
+	idSeq atomic.Int64
+
+	// Appearance
+	DarkMode    bool
+	ThemeMode   string // "system" | "light" | "dark"
+	AccentColor ui.Color
+
+	// Window Tabs & History
+	Tabs        []Tab
+	ActiveTabID string
+	ClosedTabs  []Tab
+
+	// Left Sidebar
+	Sidebar SidebarState
+
+	// Per-Thread Tiling Tree Layouts
+	Layouts map[string]*ThreadLayout
+
+	// Global Overlays & Connection State
+	CommandPalette  CommandPaletteState
+	Toasts          []Toast
+	Connection      ConnectionStatus
+	ConnectionError string
+	Modal           *ModalState
+	BannerMessage   string
+	BannerKind      ToastKind
+
+	// Synced Domain Caches
+	Projects        []protocol.Project
+	Threads         []protocol.Thread
+	ActiveMessages  map[string][]protocol.Message
+	ActiveTurnItems map[string][]protocol.TurnItem
+	ActiveRequests  map[string][]protocol.RuntimeRequest
+	QueuedMessages  map[string][]protocol.QueuedMessage
+	CommandOutputs  map[string]string
+	Folders         []protocol.Folder
+	Tags            []protocol.Tag
+	Captains        []protocol.Thread
+	Issues          []protocol.Issue
+	IssueStates     []protocol.IssueState
+	IssueLabels     []protocol.IssueLabel
+	Pulls           []protocol.PullRequest
+	Automations     []protocol.Automation
+	AutomationRuns  map[string][]protocol.AutomationRun
+	DriveVolumes    []protocol.DriveVolume
+	MemoryTopics    []protocol.MemoryTopic
+	Skills          []protocol.Skill
+	MCPServers      []protocol.MCPServer
+	Providers       []protocol.ProviderInfo
+	Models          []protocol.ModelInfo
+	Preferences     protocol.AppPreferences
+	Usage           *protocol.UsageSummary
+	Notifications   []protocol.NotificationItem
+
+	// CDC invalidation tracking & hooks
+	DirtyTables    map[string]int64
+	LastEventSeq   int64
+	OnHint         func(protocol.HintEvent)
+	OnNotification func(protocol.NotificationItem)
+	OnTerminalData func(protocol.TerminalDataDelta)
+	OnTerminalExit func(protocol.TerminalExitDelta)
+	OnGitChange    func(protocol.GitChangeDelta)
+	OnFSChange     func(protocol.FSChangeDelta)
+}
+
+// NewAppState creates a ready-to-render AppState with sensible Capy defaults.
+func NewAppState(backend Backend) *AppState {
+	if backend == nil {
+		backend = BaseBackend{}
+	}
+	st := &AppState{
+		Backend:    backend,
+		Sound:      theme.NewSoundPlayer(),
+		ThemeMode:  "system",
+		Connection: ConnConnected,
+		Sidebar: SidebarState{
+			Open:                  true,
+			Width:                 theme.SidebarDefaultWidth,
+			Mode:                  SidebarHybrid,
+			ActiveSplitTab:        SplitTabThreads,
+			NavPosition:           NavBottom,
+			NavPages:              DefaultNavPages(),
+			ThreadGrouping:        GroupFlat,
+			ActiveSettingsSection: "general",
+			CollapsedGroups:       make(map[string]bool),
+		},
+		Layouts:         make(map[string]*ThreadLayout),
+		ActiveMessages:  make(map[string][]protocol.Message),
+		ActiveTurnItems: make(map[string][]protocol.TurnItem),
+		ActiveRequests:  make(map[string][]protocol.RuntimeRequest),
+		QueuedMessages:  make(map[string][]protocol.QueuedMessage),
+		CommandOutputs:  make(map[string]string),
+		AutomationRuns:  make(map[string][]protocol.AutomationRun),
+		DirtyTables:     make(map[string]int64),
+		Preferences: protocol.AppPreferences{
+			SidebarOpen:         true,
+			SidebarWidth:        theme.SidebarDefaultWidth,
+			SidebarLayout:       string(SidebarHybrid),
+			SidebarGroup:        string(GroupFlat),
+			ThemeMode:           "system",
+			CodeFontSize:        13,
+			DiffLayout:          "split",
+			SubmitBehavior:      "enter",
+			SwitchExistingTab:   true,
+			SystemNotifications: true,
+			CompletionSound:     "chime",
+		},
+	}
+	st.NewTab(Route{Kind: RouteNew})
+	return st
+}
+
+// AttachWindow binds a live MyGo window so Dispatch marshals background updates
+// onto the UI thread via win.Update. Pass nil to detach.
+func (s *AppState) AttachWindow(win *mygo.Window) {
+	s.winMu.Lock()
+	s.win = win
+	s.winMu.Unlock()
+}
+
+// Window returns the attached *mygo.Window, or nil in headless mode.
+func (s *AppState) Window() *mygo.Window {
+	s.winMu.RLock()
+	defer s.winMu.RUnlock()
+	return s.win
+}
+
+// Dispatch executes fn on the UI thread via win.Update when attached to a live
+// MyGo window, or executes fn directly when running headless (e.g. ui.NewTester).
+func (s *AppState) Dispatch(fn func()) {
+	if fn == nil {
+		return
+	}
+	s.winMu.RLock()
+	win := s.win
+	s.winMu.RUnlock()
+	if win != nil {
+		win.Update(fn)
+		return
+	}
+	fn()
+}
+
+func (s *AppState) nextID(prefix string) string {
+	n := s.idSeq.Add(1)
+	return fmt.Sprintf("%s-%d", prefix, n)
+}
+
+// ToggleSidebar opens or closes the left sidebar and keeps width valid.
+func (s *AppState) ToggleSidebar() {
+	s.Sidebar.Open = !s.Sidebar.Open
+	if s.Sidebar.Open && s.Sidebar.Width < theme.SidebarMinWidth {
+		s.Sidebar.Width = theme.SidebarDefaultWidth
+	}
+}
+
+// SetSidebarWidth clamps width to Capy's [224..330] bounds, snapping closed below 112px.
+func (s *AppState) SetSidebarWidth(w float32) {
+	if w < theme.SidebarSnapCloseWidth {
+		s.Sidebar.Open = false
+		s.Sidebar.Width = theme.SidebarDefaultWidth
+		return
+	}
+	s.Sidebar.Open = true
+	s.Sidebar.Width = clampFloat32(w, theme.SidebarMinWidth, theme.SidebarMaxWidth)
+}
+
+// ToggleCommandPalette toggles the Cmd+K modal and resets its selection state.
+func (s *AppState) ToggleCommandPalette(mode CommandPaletteMode) {
+	if mode == "" {
+		mode = CmdModeSearch
+	}
+	if s.CommandPalette.Open && s.CommandPalette.Mode == mode {
+		s.CommandPalette.Open = false
+		return
+	}
+	s.CommandPalette.Open = true
+	s.CommandPalette.Mode = mode
+	if mode == CmdModeActions && !strings.HasPrefix(s.CommandPalette.Query, ">") {
+		s.CommandPalette.Query = ">"
+	} else if mode == CmdModeSearch {
+		s.CommandPalette.Query = ""
+	}
+	s.CommandPalette.SelectedIndex = 0
+}
+
+// CloseCommandPalette closes the Cmd+K modal.
+func (s *AppState) CloseCommandPalette() {
+	s.CommandPalette.Open = false
+	s.CommandPalette.SelectedIndex = 0
+}
+
+// PushToast adds a toast to the bottom-right stack (keeping up to 5 visible).
+func (s *AppState) PushToast(kind ToastKind, title, body string) string {
+	if kind == "" {
+		kind = ToastInfo
+	}
+	now := time.Now()
+	t := Toast{
+		ID:        s.nextID("toast"),
+		Kind:      kind,
+		Title:     title,
+		Body:      body,
+		CreatedAt: now,
+		ExpiresAt: now.Add(4500 * time.Millisecond),
+	}
+	s.Toasts = append(s.Toasts, t)
+	if len(s.Toasts) > 5 {
+		s.Toasts = s.Toasts[len(s.Toasts)-5:]
+	}
+	return t.ID
+}
+
+// DismissToast removes a toast by ID.
+func (s *AppState) DismissToast(id string) {
+	s.Toasts = slices.DeleteFunc(s.Toasts, func(t Toast) bool { return t.ID == id })
+}
+
+// PruneExpiredToasts removes toasts whose ExpiresAt is before now.
+func (s *AppState) PruneExpiredToasts(now time.Time) {
+	s.Toasts = slices.DeleteFunc(s.Toasts, func(t Toast) bool {
+		return !t.ExpiresAt.IsZero() && now.After(t.ExpiresAt)
+	})
+}
+
+// FindThread returns a pointer to the cached thread by ID (searching Threads and Captains).
+func (s *AppState) FindThread(id string) (*protocol.Thread, bool) {
+	for i := range s.Threads {
+		if s.Threads[i].ID == id {
+			return &s.Threads[i], true
+		}
+	}
+	for i := range s.Captains {
+		if s.Captains[i].ID == id {
+			return &s.Captains[i], true
+		}
+	}
+	return nil, false
+}
+
+// UpsertThread inserts or updates a thread in the local cache and refreshes open tab titles.
+func (s *AppState) UpsertThread(th protocol.Thread) {
+	if th.Kind == protocol.ThreadKindCaptain {
+		if idx := slices.IndexFunc(s.Captains, func(c protocol.Thread) bool { return c.ID == th.ID }); idx >= 0 {
+			s.Captains[idx] = th
+		} else {
+			s.Captains = append([]protocol.Thread{th}, s.Captains...)
+		}
+	}
+	if idx := slices.IndexFunc(s.Threads, func(c protocol.Thread) bool { return c.ID == th.ID }); idx >= 0 {
+		s.Threads[idx] = th
+	} else {
+		s.Threads = append([]protocol.Thread{th}, s.Threads...)
+	}
+	for i := range s.Tabs {
+		if s.Tabs[i].Route.Kind == RouteThread && s.Tabs[i].Route.ID == th.ID && th.Title != "" {
+			s.Tabs[i].Title = th.Title
+		}
+	}
+}
+
+// MessagesFor returns cached timeline messages for threadID.
+func (s *AppState) MessagesFor(threadID string) []protocol.Message {
+	return s.ActiveMessages[threadID]
+}
+
+// TurnItemsFor returns cached tool/activity items for threadID.
+func (s *AppState) TurnItemsFor(threadID string) []protocol.TurnItem {
+	return s.ActiveTurnItems[threadID]
+}
+
+// PendingRequestsFor returns pending runtime takeover requests for threadID.
+func (s *AppState) PendingRequestsFor(threadID string) []protocol.RuntimeRequest {
+	all := s.ActiveRequests[threadID]
+	out := make([]protocol.RuntimeRequest, 0, len(all))
+	for _, req := range all {
+		if req.Status == protocol.RequestStatusPending {
+			out = append(out, req)
+		}
+	}
+	return out
+}
+
+// OpenIssuesCount returns the count of non-completed, non-canceled issues for the sidebar badge.
+func (s *AppState) OpenIssuesCount() int {
+	closedStates := make(map[string]bool)
+	for _, st := range s.IssueStates {
+		if st.Category == protocol.IssueCategoryCompleted || st.Category == protocol.IssueCategoryCanceled {
+			closedStates[st.ID] = true
+		}
+	}
+	count := 0
+	for _, is := range s.Issues {
+		if is.ArchivedAt == nil && !closedStates[is.StateID] {
+			count++
+		}
+	}
+	return count
+}
+
+// ApplyPreferences syncs persisted AppPreferences onto shell state.
+func (s *AppState) ApplyPreferences(prefs protocol.AppPreferences) {
+	s.Preferences = prefs
+	if prefs.SidebarWidth >= theme.SidebarMinWidth && prefs.SidebarWidth <= theme.SidebarMaxWidth {
+		s.Sidebar.Width = prefs.SidebarWidth
+	}
+	if prefs.SidebarLayout == string(SidebarSplit) {
+		s.Sidebar.Mode = SidebarSplit
+	} else if prefs.SidebarLayout == string(SidebarHybrid) {
+		s.Sidebar.Mode = SidebarHybrid
+	}
+	switch prefs.SidebarGroup {
+	case string(GroupProjects):
+		s.Sidebar.ThreadGrouping = GroupProjects
+	case string(GroupFolders):
+		s.Sidebar.ThreadGrouping = GroupFolders
+	case string(GroupFlat):
+		s.Sidebar.ThreadGrouping = GroupFlat
+	}
+	if prefs.PagesAtTop {
+		s.Sidebar.NavPosition = NavTop
+	} else {
+		s.Sidebar.NavPosition = NavBottom
+	}
+	if prefs.ThemeMode != "" {
+		s.ThemeMode = prefs.ThemeMode
+		if prefs.ThemeMode == "dark" {
+			s.DarkMode = true
+		} else if prefs.ThemeMode == "light" {
+			s.DarkMode = false
+		}
+	}
+}
+
+// ApplyRealtimeEvent projects an incoming daemon HintEvent or DeltaEvent into
+// AppState's in-memory caches for zero-latency streaming UI updates.
+func (s *AppState) ApplyRealtimeEvent(ev protocol.RealtimeEvent) {
+	switch ev.Type {
+	case protocol.RealtimeHint:
+		if ev.Hint == nil {
+			return
+		}
+		if ev.Hint.Seq > s.LastEventSeq {
+			s.LastEventSeq = ev.Hint.Seq
+		}
+		if s.DirtyTables == nil {
+			s.DirtyTables = make(map[string]int64)
+		}
+		s.DirtyTables[ev.Hint.Table] = ev.Hint.Seq
+		if s.OnHint != nil {
+			s.OnHint(*ev.Hint)
+		}
+
+	case protocol.RealtimeDelta:
+		if ev.Delta == nil {
+			return
+		}
+		d := ev.Delta
+		if d.Seq > s.LastEventSeq {
+			s.LastEventSeq = d.Seq
+		}
+		s.applyDelta(d)
+	}
+}
+
+func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
+	tid := d.ThreadID
+	switch d.Kind {
+	case protocol.DeltaRunStart:
+		if th, ok := s.FindThread(tid); ok {
+			th.Status = protocol.ThreadStatusWorking
+			if d.RunStart != nil {
+				th.ActiveRunID = d.RunStart.RunID
+				if d.RunStart.ModelID != "" {
+					th.ModelID = d.RunStart.ModelID
+				}
+				if d.RunStart.ProviderID != "" {
+					th.ProviderID = d.RunStart.ProviderID
+				}
+			}
+		}
+
+	case protocol.DeltaRunEnd:
+		if th, ok := s.FindThread(tid); ok {
+			th.ActiveRunID = ""
+			if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusFailed {
+				th.Status = protocol.ThreadStatusError
+			} else {
+				th.Status = protocol.ThreadStatusIdle
+			}
+			now := time.Now()
+			th.UpdatedAt = now
+		}
+		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted && s.Sound != nil && s.Preferences.CompletionSound != "" {
+			s.Sound.Play(s.Preferences.CompletionSound)
+		}
+
+	case protocol.DeltaTurnStart:
+		if th, ok := s.FindThread(tid); ok {
+			th.Status = protocol.ThreadStatusWorking
+		}
+		if d.TurnStart != nil && d.TurnStart.MessageID != "" {
+			s.ensureAssistantMessage(tid, d.RunID, d.TurnStart.MessageID)
+		}
+
+	case protocol.DeltaTurnEnd:
+		if d.TurnEnd != nil && d.TurnEnd.MessageID != "" {
+			msg := s.ensureAssistantMessage(tid, d.RunID, d.TurnEnd.MessageID)
+			switch d.TurnEnd.Outcome {
+			case "aborted":
+				msg.Status = "aborted"
+			case "error":
+				msg.Status = "error"
+			default:
+				msg.Status = "complete"
+			}
+			if d.TurnEnd.Usage != nil {
+				msg.Usage = d.TurnEnd.Usage
+			}
+			msg.UpdatedAt = time.Now()
+		}
+		if th, ok := s.FindThread(tid); ok && th.Status == protocol.ThreadStatusWorking {
+			th.Status = protocol.ThreadStatusIdle
+		}
+
+	case protocol.DeltaTextDelta:
+		if d.Text == nil {
+			return
+		}
+		msg := s.ensureAssistantMessage(tid, d.RunID, d.Text.MessageID)
+		msg.Text += d.Text.Delta
+		if d.Text.Done {
+			msg.Status = "complete"
+		} else {
+			msg.Status = "streaming"
+		}
+		msg.UpdatedAt = time.Now()
+
+	case protocol.DeltaReasoningDelta:
+		if d.Reasoning == nil {
+			return
+		}
+		msg := s.ensureAssistantMessage(tid, d.RunID, d.Reasoning.MessageID)
+		msg.Reasoning += d.Reasoning.Delta
+		msg.UpdatedAt = time.Now()
+
+	case protocol.DeltaToolActivity:
+		if d.ToolActivity == nil {
+			return
+		}
+		ta := d.ToolActivity
+		items := s.ActiveTurnItems[tid]
+		idx := slices.IndexFunc(items, func(it protocol.TurnItem) bool { return it.ID == ta.ItemID })
+		now := time.Now()
+		if idx >= 0 {
+			it := &items[idx]
+			it.Phase = ta.Phase
+			if ta.Title != "" {
+				it.Title = ta.Title
+			}
+			if ta.ToolName != "" {
+				it.ToolName = ta.ToolName
+			}
+			if ta.Input != "" {
+				it.InputSummary = ta.Input
+			}
+			if ta.Preview != "" {
+				it.OutputPreview = ta.Preview
+			}
+			if ta.Error != "" {
+				it.Error = ta.Error
+			}
+			if ta.DurationMs > 0 {
+				it.DurationMs = ta.DurationMs
+			}
+			if len(ta.TouchedPath) > 0 {
+				it.TouchedPaths = ta.TouchedPath
+			}
+			it.UpdatedAt = now
+			s.ActiveTurnItems[tid] = items
+		} else {
+			s.ActiveTurnItems[tid] = append(items, protocol.TurnItem{
+				ID:            ta.ItemID,
+				ThreadID:      tid,
+				RunID:         d.RunID,
+				Ordinal:       len(items),
+				Kind:          ta.Kind,
+				Phase:         ta.Phase,
+				ToolCallID:    ta.ToolCallID,
+				ToolName:      ta.ToolName,
+				Title:         ta.Title,
+				InputSummary:  ta.Input,
+				OutputPreview: ta.Preview,
+				TouchedPaths:  ta.TouchedPath,
+				DurationMs:    ta.DurationMs,
+				Error:         ta.Error,
+				CreatedAt:     now,
+				UpdatedAt:     now,
+			})
+		}
+
+	case protocol.DeltaCommandOutput:
+		if d.CommandOutput == nil {
+			return
+		}
+		co := d.CommandOutput
+		if co.Replace {
+			s.CommandOutputs[co.ItemID] = co.Chunk
+		} else {
+			s.CommandOutputs[co.ItemID] += co.Chunk
+		}
+
+	case protocol.DeltaRuntimeRequest:
+		if d.RuntimeRequest == nil {
+			return
+		}
+		req := d.RuntimeRequest.Request
+		reqThreadID := req.ThreadID
+		if reqThreadID == "" {
+			reqThreadID = tid
+		}
+		reqs := s.ActiveRequests[reqThreadID]
+		if idx := slices.IndexFunc(reqs, func(r protocol.RuntimeRequest) bool { return r.ID == req.ID }); idx >= 0 {
+			reqs[idx] = req
+		} else {
+			reqs = append(reqs, req)
+		}
+		s.ActiveRequests[reqThreadID] = reqs
+		if th, ok := s.FindThread(reqThreadID); ok {
+			hasPending := len(s.PendingRequestsFor(reqThreadID)) > 0
+			th.NeedsAttention = hasPending
+			if hasPending {
+				th.Status = protocol.ThreadStatusWaiting
+			} else if th.Status == protocol.ThreadStatusWaiting {
+				th.Status = protocol.ThreadStatusWorking
+			}
+		}
+
+	case protocol.DeltaTerminalData:
+		if d.TerminalData != nil && s.OnTerminalData != nil {
+			s.OnTerminalData(*d.TerminalData)
+		}
+
+	case protocol.DeltaTerminalExit:
+		if d.TerminalExit != nil && s.OnTerminalExit != nil {
+			s.OnTerminalExit(*d.TerminalExit)
+		}
+
+	case protocol.DeltaGitChange:
+		if d.GitChange == nil {
+			return
+		}
+		gc := d.GitChange
+		for i := range s.Threads {
+			if s.Threads[i].WorktreePath != "" && s.Threads[i].WorktreePath == gc.WorktreePath {
+				if gc.Branch != "" {
+					s.Threads[i].Branch = gc.Branch
+				}
+				if gc.DiffStat != nil {
+					ds := *gc.DiffStat
+					s.Threads[i].DiffStat = &ds
+				}
+			}
+		}
+		if s.OnGitChange != nil {
+			s.OnGitChange(*gc)
+		}
+
+	case protocol.DeltaFSChange:
+		if d.FSChange != nil && s.OnFSChange != nil {
+			s.OnFSChange(*d.FSChange)
+		}
+
+	case protocol.DeltaAutomationRun:
+		if d.AutomationRun == nil {
+			return
+		}
+		run := d.AutomationRun.Run
+		runs := s.AutomationRuns[run.AutomationID]
+		if idx := slices.IndexFunc(runs, func(r protocol.AutomationRun) bool { return r.ID == run.ID }); idx >= 0 {
+			runs[idx] = run
+		} else {
+			runs = append([]protocol.AutomationRun{run}, runs...)
+		}
+		s.AutomationRuns[run.AutomationID] = runs
+		for i := range s.Automations {
+			if s.Automations[i].ID == run.AutomationID {
+				s.Automations[i].LastRunStatus = string(run.Status)
+				t := run.StartedAt
+				s.Automations[i].LastRunAt = &t
+			}
+		}
+
+	case protocol.DeltaNotification:
+		if d.Notification == nil {
+			return
+		}
+		n := d.Notification.Notification
+		s.Notifications = append([]protocol.NotificationItem{n}, s.Notifications...)
+		kind := ToastInfo
+		switch n.Kind {
+		case "error":
+			kind = ToastError
+		case "approval", "clarify":
+			kind = ToastWarning
+		case "turn_done":
+			kind = ToastSuccess
+		}
+		s.PushToast(kind, n.Title, n.Body)
+		if s.OnNotification != nil {
+			s.OnNotification(n)
+		}
+	}
+}
+
+func (s *AppState) ensureAssistantMessage(threadID, runID, messageID string) *protocol.Message {
+	if messageID == "" {
+		messageID = s.nextID("msg")
+	}
+	msgs := s.ActiveMessages[threadID]
+	for i := range msgs {
+		if msgs[i].ID == messageID {
+			return &msgs[i]
+		}
+	}
+	now := time.Now()
+	msgs = append(msgs, protocol.Message{
+		ID:        messageID,
+		ThreadID:  threadID,
+		RunID:     runID,
+		Role:      protocol.RoleAssistant,
+		Status:    "streaming",
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	s.ActiveMessages[threadID] = msgs
+	return &msgs[len(msgs)-1]
+}

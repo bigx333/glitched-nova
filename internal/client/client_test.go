@@ -1,0 +1,747 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"capy/internal/daemon/lifecycle"
+	"capy/internal/protocol"
+)
+
+type mockDaemon struct {
+	srv *httptest.Server
+
+	mu            sync.Mutex
+	token         string
+	acks          []protocol.Ack
+	cancels       []uint64
+	writes        []protocol.TerminalWriteParams
+	resizes       []protocol.TerminalResizeParams
+	termClosedIDs []string
+	attachments   map[string][]byte
+	attachCh      chan struct{}
+	cancelCh      chan uint64
+	ackCh         chan protocol.Ack
+	streamItems   []protocol.TerminalEvent
+	sendExitEvent bool
+	exitCode      int
+
+	activeConnsMu sync.Mutex
+	activeConns   map[*websocket.Conn]struct{}
+	dialCount     atomic.Int32
+}
+
+func newMockDaemon(t *testing.T, token string) *mockDaemon {
+	t.Helper()
+	m := &mockDaemon{
+		token:       token,
+		attachments: make(map[string][]byte),
+		attachCh:    make(chan struct{}, 8),
+		cancelCh:    make(chan uint64, 16),
+		ackCh:       make(chan protocol.Ack, 16),
+		activeConns: make(map[*websocket.Conn]struct{}),
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws", m.handleWS)
+	mux.HandleFunc("/api/attachments", m.handleUpload)
+	mux.HandleFunc("/api/attachments/", m.handleDownload)
+
+	m.srv = httptest.NewServer(mux)
+	t.Cleanup(func() {
+		m.closeAllConns()
+		m.srv.Close()
+	})
+	return m
+}
+
+func (m *mockDaemon) bootstrap() protocol.BootstrapConfig {
+	m.mu.Lock()
+	tok := m.token
+	m.mu.Unlock()
+	httpURL := m.srv.URL
+	wsURL := "ws" + strings.TrimPrefix(httpURL, "http") + "/ws"
+	return protocol.BootstrapConfig{
+		HTTPURL:         httpURL,
+		WSURL:           wsURL,
+		Token:           tok,
+		Scope:           protocol.ScopeFull,
+		ProtocolVersion: protocol.ProtocolVersion,
+	}
+}
+
+func (m *mockDaemon) closeAllConns() {
+	m.activeConnsMu.Lock()
+	conns := make([]*websocket.Conn, 0, len(m.activeConns))
+	for c := range m.activeConns {
+		conns = append(conns, c)
+	}
+	m.activeConnsMu.Unlock()
+	for _, c := range conns {
+		_ = c.Close(websocket.StatusGoingAway, "server restart")
+	}
+}
+
+func (m *mockDaemon) handleUpload(w http.ResponseWriter, r *http.Request) {
+	m.mu.Lock()
+	tok := m.token
+	m.mu.Unlock()
+	if !lifecycle.ValidateBearer(r.Header.Get("Authorization"), tok) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if err := r.ParseMultipartForm(4 << 20); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	defer file.Close()
+	data, _ := io.ReadAll(file)
+
+	id := "att-1"
+	m.mu.Lock()
+	m.attachments[id] = data
+	m.mu.Unlock()
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(protocol.Attachment{
+		ID:       id,
+		ThreadID: r.FormValue("threadId"),
+		Filename: header.Filename,
+		MimeType: header.Header.Get("Content-Type"),
+		Size:     int64(len(data)),
+	})
+}
+
+func (m *mockDaemon) handleDownload(w http.ResponseWriter, r *http.Request) {
+	m.mu.Lock()
+	tok := m.token
+	m.mu.Unlock()
+	if !lifecycle.ValidateBearer(r.Header.Get("Authorization"), tok) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	id := strings.TrimPrefix(r.URL.Path, "/api/attachments/")
+	m.mu.Lock()
+	data, ok := m.attachments[id]
+	m.mu.Unlock()
+	if !ok {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain")
+	_, _ = w.Write(data)
+}
+
+func (m *mockDaemon) handleWS(w http.ResponseWriter, r *http.Request) {
+	m.mu.Lock()
+	tok := m.token
+	m.mu.Unlock()
+	if !lifecycle.ValidateBearer(r.Header.Get("Authorization"), tok) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	conn, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	conn.SetReadLimit(64 << 20)
+	m.dialCount.Add(1)
+
+	m.activeConnsMu.Lock()
+	m.activeConns[conn] = struct{}{}
+	m.activeConnsMu.Unlock()
+	defer func() {
+		m.activeConnsMu.Lock()
+		delete(m.activeConns, conn)
+		m.activeConnsMu.Unlock()
+		_ = conn.CloseNow()
+	}()
+
+	var writeMu sync.Mutex
+	sendResp := func(ctx context.Context, resp protocol.Response) {
+		raw, err := json.Marshal(resp)
+		if err != nil {
+			return
+		}
+		raw = append(raw, '\n')
+		writeMu.Lock()
+		_ = conn.Write(ctx, websocket.MessageText, raw)
+		writeMu.Unlock()
+	}
+
+	ctx := r.Context()
+	for {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		for _, line := range bytes.Split(data, []byte("\n")) {
+			line = bytes.TrimSpace(line)
+			if len(line) == 0 {
+				continue
+			}
+			var req protocol.Request
+			if err := json.Unmarshal(line, &req); err != nil {
+				continue
+			}
+			if req.Cancel {
+				m.mu.Lock()
+				m.cancels = append(m.cancels, req.ID)
+				m.mu.Unlock()
+				select {
+				case m.cancelCh <- req.ID:
+				default:
+				}
+				continue
+			}
+			if req.Ack > 0 {
+				ack := protocol.Ack{ID: req.ID, Ack: req.Ack}
+				m.mu.Lock()
+				m.acks = append(m.acks, ack)
+				m.mu.Unlock()
+				select {
+				case m.ackCh <- ack:
+				default:
+				}
+				continue
+			}
+
+			switch req.Method {
+			case protocol.MethodDaemonInfo:
+				resp, _ := protocol.NewOKResponse(req.ID, protocol.DaemonInfo{
+					Version:         "0.1.0-mock",
+					ProtocolVersion: protocol.ProtocolVersion,
+					PID:             4242,
+				})
+				sendResp(ctx, resp)
+
+			case protocol.MethodThreadList:
+				resp, _ := protocol.NewOKResponse(req.ID, protocol.ThreadListResult{
+					Threads: []protocol.Thread{{ID: "th-1", Title: "Demo Thread"}},
+					Total:   1,
+				})
+				sendResp(ctx, resp)
+
+			case protocol.MethodProjectGet:
+				sendResp(ctx, protocol.NewErrorResponse(req.ID, protocol.NewRPCError(protocol.ErrCodeNotFound, "project not found", false)))
+
+			case "test.slow":
+				// Never answers immediately so caller ctx cancellation can be tested.
+
+			case protocol.MethodSubscribeEvents:
+				go func(id uint64) {
+					for i := 1; i <= 3; i++ {
+						item, _ := protocol.NewStreamItem(id, protocol.RealtimeEvent{
+							Type: protocol.RealtimeHint,
+							Hint: &protocol.HintEvent{
+								Seq:   int64(i),
+								Table: protocol.TableThreads,
+								Op:    protocol.HintUpdate,
+							},
+						})
+						sendResp(ctx, item)
+					}
+					sendResp(ctx, protocol.NewStreamDone(id))
+				}(req.ID)
+
+			case protocol.MethodSubscribeThread:
+				// Emits 1 item then stays open until canceled.
+				go func(id uint64) {
+					item, _ := protocol.NewStreamItem(id, protocol.RealtimeEvent{
+						Type: protocol.RealtimeDelta,
+						Delta: &protocol.DeltaEvent{
+							Seq:  10,
+							Kind: protocol.DeltaTextDelta,
+							Text: &protocol.TextDelta{MessageID: "m1", Delta: "hello"},
+						},
+					})
+					sendResp(ctx, item)
+				}(req.ID)
+
+			case protocol.MethodTerminalAttach:
+				select {
+				case m.attachCh <- struct{}{}:
+				default:
+				}
+				m.mu.Lock()
+				items := append([]protocol.TerminalEvent(nil), m.streamItems...)
+				sendExit := m.sendExitEvent
+				exitCode := m.exitCode
+				m.mu.Unlock()
+				go func(id uint64) {
+					for _, ev := range items {
+						frame, _ := protocol.NewStreamItem(id, ev)
+						sendResp(ctx, frame)
+					}
+					if sendExit {
+						code := exitCode
+						frame, _ := protocol.NewStreamItem(id, protocol.TerminalEvent{
+							TerminalID: "term-1",
+							Seq:        int64(len(items) + 1),
+							Kind:       protocol.TerminalEventExit,
+							ExitCode:   &code,
+						})
+						sendResp(ctx, frame)
+					}
+				}(req.ID)
+
+			case protocol.MethodTerminalWrite:
+				var p protocol.TerminalWriteParams
+				_ = protocol.UnmarshalParams(req.Params, &p)
+				m.mu.Lock()
+				m.writes = append(m.writes, p)
+				m.mu.Unlock()
+				resp, _ := protocol.NewOKResponse(req.ID, protocol.OKResult{OK: true})
+				sendResp(ctx, resp)
+
+			case protocol.MethodTerminalResize:
+				var p protocol.TerminalResizeParams
+				_ = protocol.UnmarshalParams(req.Params, &p)
+				m.mu.Lock()
+				m.resizes = append(m.resizes, p)
+				m.mu.Unlock()
+				resp, _ := protocol.NewOKResponse(req.ID, protocol.OKResult{OK: true})
+				sendResp(ctx, resp)
+
+			case protocol.MethodTerminalClose:
+				var p protocol.IDParams
+				_ = protocol.UnmarshalParams(req.Params, &p)
+				m.mu.Lock()
+				m.termClosedIDs = append(m.termClosedIDs, p.ID)
+				m.mu.Unlock()
+				resp, _ := protocol.NewOKResponse(req.ID, protocol.OKResult{OK: true})
+				sendResp(ctx, resp)
+
+			default:
+				resp, _ := protocol.NewOKResponse(req.ID, protocol.OKResult{OK: true})
+				sendResp(ctx, resp)
+			}
+		}
+	}
+}
+
+func TestClientUnaryErrorAndCallerCancel(t *testing.T) {
+	srv := newMockDaemon(t, "token-v1")
+	c, err := New(Options{Bootstrap: func(context.Context) (protocol.BootstrapConfig, error) {
+		return srv.bootstrap(), nil
+	}})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	defer c.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if err := c.Connect(ctx); err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+	if c.State() != StateConnected {
+		t.Fatalf("expected StateConnected, got %s", c.State())
+	}
+
+	info, err := c.DaemonInfo(ctx)
+	if err != nil {
+		t.Fatalf("DaemonInfo failed: %v", err)
+	}
+	if info.Version != "0.1.0-mock" || info.PID != 4242 {
+		t.Fatalf("unexpected DaemonInfo: %+v", info)
+	}
+
+	threads, err := c.ThreadList(ctx, protocol.ThreadListParams{})
+	if err != nil {
+		t.Fatalf("ThreadList failed: %v", err)
+	}
+	if len(threads.Threads) != 1 || threads.Threads[0].ID != "th-1" {
+		t.Fatalf("unexpected threads: %+v", threads)
+	}
+
+	// Structured RPC error
+	_, err = c.ProjectGet(ctx, "missing")
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeNotFound {
+		t.Fatalf("expected RPCError not_found, got %v", err)
+	}
+
+	// Canceling a slow caller must NOT tear down the shared WebSocket.
+	slowCtx, slowCancel := context.WithTimeout(ctx, 30*time.Millisecond)
+	defer slowCancel()
+	if err := c.Call(slowCtx, "test.slow", nil, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+	if _, err := c.DaemonInfo(ctx); err != nil {
+		t.Fatalf("subsequent RPC failed after caller cancel: %v", err)
+	}
+}
+
+func TestClientStreamingAckAndCancel(t *testing.T) {
+	srv := newMockDaemon(t, "token-stream")
+	c, err := New(Options{Bootstrap: func(context.Context) (protocol.BootstrapConfig, error) {
+		return srv.bootstrap(), nil
+	}})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	defer c.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.Connect(ctx); err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+
+	// Finite stream that ends with done=true.
+	stream, err := c.SubscribeEvents(ctx, protocol.SubscribeEventsParams{})
+	if err != nil {
+		t.Fatalf("SubscribeEvents failed: %v", err)
+	}
+	var seqs []int64
+	for {
+		var ev protocol.RealtimeEvent
+		ok, err := stream.Next(&ev)
+		if err != nil {
+			t.Fatalf("stream.Next error: %v", err)
+		}
+		if !ok {
+			break
+		}
+		seqs = append(seqs, ev.Hint.Seq)
+	}
+	if len(seqs) != 3 || seqs[0] != 1 || seqs[2] != 3 {
+		t.Fatalf("unexpected stream seqs: %v", seqs)
+	}
+
+	// Open-ended stream with Ack + Cancel.
+	thStream, err := c.SubscribeThread(ctx, protocol.SubscribeThreadParams{ThreadID: "th-1"})
+	if err != nil {
+		t.Fatalf("SubscribeThread failed: %v", err)
+	}
+	var ev protocol.RealtimeEvent
+	ok, err := thStream.Next(&ev)
+	if err != nil || !ok || ev.Delta == nil || ev.Delta.Text.Delta != "hello" {
+		t.Fatalf("unexpected first item: ok=%v err=%v ev=%+v", ok, err, ev)
+	}
+	if err := thStream.Ack(4); err != nil {
+		t.Fatalf("Ack failed: %v", err)
+	}
+	select {
+	case ack := <-srv.ackCh:
+		if ack.ID != thStream.ID() || ack.Ack != 4 {
+			t.Fatalf("unexpected ack on server: %+v", ack)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for server ack")
+	}
+
+	if err := thStream.Cancel(); err != nil {
+		t.Fatalf("Cancel failed: %v", err)
+	}
+	select {
+	case canceledID := <-srv.cancelCh:
+		if canceledID != thStream.ID() {
+			t.Fatalf("expected cancel id %d, got %d", thStream.ID(), canceledID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for server cancel")
+	}
+
+	ok, err = thStream.Next(&ev)
+	if ok || err != nil {
+		t.Fatalf("expected (false, nil) after Cancel, got (%v, %v)", ok, err)
+	}
+}
+
+func TestClientAutoReconnectWithRotatedToken(t *testing.T) {
+	srv1 := newMockDaemon(t, "rotated-token-1")
+	srv2 := newMockDaemon(t, "rotated-token-2")
+
+	var activeMu sync.Mutex
+	active := srv1
+
+	var statesMu sync.Mutex
+	var states []State
+	reconnectedCh := make(chan struct{}, 2)
+
+	c, err := New(Options{
+		Bootstrap: func(context.Context) (protocol.BootstrapConfig, error) {
+			activeMu.Lock()
+			s := active
+			activeMu.Unlock()
+			return s.bootstrap(), nil
+		},
+		InitialBackoff: 30 * time.Millisecond,
+		MaxBackoff:     100 * time.Millisecond,
+		OnStateChange: func(st State) {
+			statesMu.Lock()
+			states = append(states, st)
+			statesMu.Unlock()
+		},
+		OnReconnect: func() {
+			select {
+			case reconnectedCh <- struct{}{}:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	defer c.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if err := c.Connect(ctx); err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+
+	// ProbeOrReconnect on a healthy connection must NOT reconnect.
+	if err := c.ProbeOrReconnect(ctx); err != nil {
+		t.Fatalf("ProbeOrReconnect on healthy socket failed: %v", err)
+	}
+	if srv1.dialCount.Load() != 1 {
+		t.Fatalf("expected healthy probe to reuse existing socket (dialCount=1), got %d", srv1.dialCount.Load())
+	}
+
+	// Simulate daemon restart with rotated ipc-token on srv2.
+	activeMu.Lock()
+	active = srv2
+	activeMu.Unlock()
+	srv1.closeAllConns()
+	srv1.srv.Close()
+
+	select {
+	case <-reconnectedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for auto-reconnect with rotated token")
+	}
+
+	if c.BootstrapConfig().Token != "rotated-token-2" {
+		t.Fatalf("expected reloaded token rotated-token-2, got %q", c.BootstrapConfig().Token)
+	}
+
+	info, err := c.DaemonInfo(ctx)
+	if err != nil {
+		t.Fatalf("DaemonInfo after reconnect failed: %v", err)
+	}
+	if info.PID != 4242 {
+		t.Fatalf("unexpected info after reconnect: %+v", info)
+	}
+
+	statesMu.Lock()
+	gotStates := append([]State(nil), states...)
+	statesMu.Unlock()
+	hasReconnecting := false
+	for _, st := range gotStates {
+		if st == StateReconnecting {
+			hasReconnecting = true
+		}
+	}
+	if !hasReconnecting {
+		t.Fatalf("expected StateReconnecting in state history, got %v", gotStates)
+	}
+}
+
+func TestClientAttachmentsHTTP(t *testing.T) {
+	srv := newMockDaemon(t, "token-att")
+	c, err := New(Options{Bootstrap: func(context.Context) (protocol.BootstrapConfig, error) {
+		return srv.bootstrap(), nil
+	}})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	defer c.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	payload := []byte("hello attachment bytes")
+	att, err := c.UploadAttachment(ctx, "th-99", "notes.txt", "text/plain", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("UploadAttachment failed: %v", err)
+	}
+	if att.ID != "att-1" || att.Filename != "notes.txt" || att.ThreadID != "th-99" || att.Size != int64(len(payload)) {
+		t.Fatalf("unexpected uploaded attachment: %+v", att)
+	}
+
+	rc, ct, err := c.DownloadAttachment(ctx, att.ID)
+	if err != nil {
+		t.Fatalf("DownloadAttachment failed: %v", err)
+	}
+	defer rc.Close()
+	got, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatalf("ReadAll attachment failed: %v", err)
+	}
+	if string(got) != string(payload) || !strings.HasPrefix(ct, "text/plain") {
+		t.Fatalf("unexpected download: body=%q ct=%q", string(got), ct)
+	}
+}
+
+func TestTerminalConnReadWriteResizeAndDetach(t *testing.T) {
+	srv := newMockDaemon(t, "token-term")
+	srv.streamItems = []protocol.TerminalEvent{
+		{
+			TerminalID: "term-1",
+			Seq:        1,
+			Kind:       protocol.TerminalEventData,
+			DataBase64: base64.StdEncoding.EncodeToString([]byte("hello ")),
+		},
+		{
+			TerminalID: "term-1",
+			Seq:        2,
+			Kind:       protocol.TerminalEventData,
+			DataBase64: base64.StdEncoding.EncodeToString([]byte("world!\n")),
+		},
+	}
+
+	c, err := New(Options{Bootstrap: func(context.Context) (protocol.BootstrapConfig, error) {
+		return srv.bootstrap(), nil
+	}})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	defer c.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.Connect(ctx); err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+
+	tc, err := c.OpenTerminalConn(ctx, TerminalConnOptions{
+		TerminalID: "term-1",
+		ClientID:   "viewer-a",
+		Cols:       80,
+		Rows:       24,
+		AckBatch:   2,
+	})
+	if err != nil {
+		t.Fatalf("OpenTerminalConn failed: %v", err)
+	}
+
+	// Read with tiny 4-byte buffer to exercise pendingBuf spillover and ACK batching.
+	var received bytes.Buffer
+	buf := make([]byte, 4)
+	for received.Len() < len("hello world!\n") {
+		n, err := tc.Read(buf)
+		if err != nil {
+			t.Fatalf("TerminalConn.Read failed: %v", err)
+		}
+		received.Write(buf[:n])
+	}
+	if received.String() != "hello world!\n" {
+		t.Fatalf("unexpected terminal output: %q", received.String())
+	}
+	if tc.LastSeq() != 2 {
+		t.Fatalf("expected LastSeq=2, got %d", tc.LastSeq())
+	}
+
+	select {
+	case ack := <-srv.ackCh:
+		if ack.Ack != 2 {
+			t.Fatalf("expected credit ACK=2, got %d", ack.Ack)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for TerminalConn credit ACK")
+	}
+
+	// Write > 64 KiB payload to verify chunking and monotonic InputSeq ordering.
+	bigInput := bytes.Repeat([]byte("A"), maxTerminalWriteChunk+17)
+	n, err := tc.Write(bigInput)
+	if err != nil || n != len(bigInput) {
+		t.Fatalf("TerminalConn.Write failed: n=%d err=%v", n, err)
+	}
+
+	if err := tc.Resize(120, 40); err != nil {
+		t.Fatalf("TerminalConn.Resize failed: %v", err)
+	}
+
+	srv.mu.Lock()
+	if len(srv.writes) != 2 {
+		srv.mu.Unlock()
+		t.Fatalf("expected 2 chunked writes, got %d", len(srv.writes))
+	}
+	if srv.writes[0].InputSeq != 1 || srv.writes[1].InputSeq != 2 || srv.writes[0].ClientID != "viewer-a" {
+		srv.mu.Unlock()
+		t.Fatalf("unexpected write metadata: %+v", srv.writes)
+	}
+	d1, _ := base64.StdEncoding.DecodeString(srv.writes[0].DataBase64)
+	d2, _ := base64.StdEncoding.DecodeString(srv.writes[1].DataBase64)
+	if len(d1) != maxTerminalWriteChunk || len(d2) != 17 {
+		srv.mu.Unlock()
+		t.Fatalf("unexpected chunk sizes: %d, %d", len(d1), len(d2))
+	}
+	if len(srv.resizes) != 1 || srv.resizes[0].Cols != 120 || srv.resizes[0].Rows != 40 {
+		srv.mu.Unlock()
+		t.Fatalf("unexpected resizes: %+v", srv.resizes)
+	}
+	srv.mu.Unlock()
+
+	// Close detaches without calling terminal.close.
+	if err := tc.Close(); err != nil {
+		t.Fatalf("TerminalConn.Close failed: %v", err)
+	}
+	select {
+	case <-srv.cancelCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected Close to send stream cancel (detach)")
+	}
+	srv.mu.Lock()
+	closedCount := len(srv.termClosedIDs)
+	srv.mu.Unlock()
+	if closedCount != 0 {
+		t.Fatalf("TerminalConn.Close must detach, not call terminal.close (called %d times)", closedCount)
+	}
+
+	// Verify TerminalEventExit yields clean io.EOF + ExitCode().
+	srv.mu.Lock()
+	srv.streamItems = []protocol.TerminalEvent{
+		{
+			TerminalID: "term-1",
+			Seq:        1,
+			Kind:       protocol.TerminalEventData,
+			DataBase64: base64.StdEncoding.EncodeToString([]byte("bye")),
+		},
+	}
+	srv.sendExitEvent = true
+	srv.exitCode = 7
+	srv.mu.Unlock()
+
+	tc2, err := c.OpenTerminalConn(ctx, TerminalConnOptions{TerminalID: "term-1"})
+	if err != nil {
+		t.Fatalf("second OpenTerminalConn failed: %v", err)
+	}
+	defer tc2.Close()
+
+	all, err := io.ReadAll(tc2)
+	if err != nil {
+		t.Fatalf("ReadAll on exiting TerminalConn failed: %v", err)
+	}
+	if string(all) != "bye" {
+		t.Fatalf("expected 'bye', got %q", string(all))
+	}
+	code, ok := tc2.ExitCode()
+	if !ok || code != 7 {
+		t.Fatalf("expected exit code 7 (ok=true), got %d (ok=%v)", code, ok)
+	}
+}

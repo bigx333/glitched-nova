@@ -1,0 +1,786 @@
+package server_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"capy/internal/client"
+	"capy/internal/daemon/provider"
+	"capy/internal/daemon/server"
+	"capy/internal/protocol"
+)
+
+func initTempGitRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Capy Test",
+			"GIT_AUTHOR_EMAIL=test@capy.local",
+			"GIT_COMMITTER_NAME=Capy Test",
+			"GIT_COMMITTER_EMAIL=test@capy.local",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Capy Test Repo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "README.md")
+	runGit("commit", "-m", "initial commit")
+	return dir
+}
+
+func startTestServer(t *testing.T, adapters ...provider.ProviderAdapter) *server.Server {
+	t.Helper()
+	var reg *provider.Registry
+	if len(adapters) > 0 {
+		reg = provider.NewRegistry(adapters...)
+	} else {
+		reg = provider.NewRegistry(provider.NewMockAdapter())
+	}
+	srv, err := server.New(server.Config{
+		DataDir:    t.TempDir(),
+		ListenAddr: "127.0.0.1:0",
+		Version:    "0.1.0-test",
+		BuildID:    "test-build-1",
+		Registry:   reg,
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	if err := srv.Start(context.Background()); err != nil {
+		t.Fatalf("server.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	})
+	return srv
+}
+
+func newConnectedClient(t *testing.T, srv *server.Server, token string, scope protocol.Scope) *client.Client {
+	t.Helper()
+	cfg := protocol.BootstrapConfig{
+		HTTPURL:         srv.URL(),
+		WSURL:           srv.WSURL(),
+		Token:           token,
+		Scope:           scope,
+		ProtocolVersion: protocol.ProtocolVersion,
+	}
+	c, err := client.New(client.Options{StaticConfig: &cfg})
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	if err := c.Connect(context.Background()); err != nil {
+		t.Fatalf("client.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+func TestServer_HealthzAuthOriginTicketsAndScopes(t *testing.T) {
+	ctx := context.Background()
+	srv := startTestServer(t)
+
+	// 1. GET /healthz unauthenticated readiness.
+	resp, err := http.Get(srv.URL() + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on /healthz, got %d", resp.StatusCode)
+	}
+	var health protocol.HealthStatus
+	if err := json.NewDecoder(resp.Body).Decode(&health); err != nil {
+		t.Fatalf("decode /healthz: %v", err)
+	}
+	if !health.Ready || health.ProtocolVersion != protocol.ProtocolVersion || health.Version != "0.1.0-test" {
+		t.Fatalf("unexpected healthz payload: %+v", health)
+	}
+
+	// 2. Wrong Bearer token rejected on /ws and /api/ws-ticket.
+	_, wsResp, err := websocket.Dial(ctx, srv.WSURL(), &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer wrong-token"}},
+	})
+	if err == nil || wsResp == nil || wsResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong bearer on /ws, got err=%v resp=%v", err, wsResp)
+	}
+
+	// 3. Foreign Origin rejected with 403 Forbidden even with valid token.
+	_, originResp, err := websocket.Dial(ctx, srv.WSURL(), &websocket.DialOptions{
+		HTTPHeader: http.Header{
+			"Authorization": []string{"Bearer " + srv.Tokens().Full},
+			"Origin":        []string{"https://evil.example.com"},
+		},
+	})
+	if err == nil || originResp == nil || originResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for foreign origin, got err=%v resp=%v", err, originResp)
+	}
+
+	// 4. Single-use WS ticket minting + replay rejection.
+	treq, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL()+"/api/ws-ticket", nil)
+	treq.Header.Set("Authorization", "Bearer "+srv.Tokens().Full)
+	tresp, err := http.DefaultClient.Do(treq)
+	if err != nil {
+		t.Fatalf("POST /api/ws-ticket: %v", err)
+	}
+	var ticketPayload struct {
+		Ticket string         `json:"ticket"`
+		Scope  protocol.Scope `json:"scope"`
+	}
+	_ = json.NewDecoder(tresp.Body).Decode(&ticketPayload)
+	tresp.Body.Close()
+	if tresp.StatusCode != http.StatusOK || ticketPayload.Ticket == "" || ticketPayload.Scope != protocol.ScopeFull {
+		t.Fatalf("unexpected ticket response: status=%d payload=%+v", tresp.StatusCode, ticketPayload)
+	}
+
+	// Connect once using single-use ticket -> succeeds.
+	ticketClient, err := client.New(client.Options{
+		StaticConfig: &protocol.BootstrapConfig{
+			HTTPURL: srv.URL(),
+			WSURL:   srv.WSURL(),
+			Ticket:  ticketPayload.Ticket,
+			Scope:   protocol.ScopeFull,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ticketClient.Connect(ctx); err != nil {
+		t.Fatalf("connect with single-use ticket failed: %v", err)
+	}
+	if info, err := ticketClient.DaemonInfo(ctx); err != nil || info.Version != "0.1.0-test" {
+		t.Fatalf("DaemonInfo via ticket failed: info=%+v err=%v", info, err)
+	}
+	_ = ticketClient.Close()
+
+	// Reusing the same ticket must fail with 401.
+	_, replayResp, err := websocket.Dial(ctx, srv.WSURL()+"?ticket="+ticketPayload.Ticket, nil)
+	if err == nil || replayResp == nil || replayResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on replayed single-use ticket, got err=%v resp=%v", err, replayResp)
+	}
+
+	// 5. Agent scope (ipc-token-agent) allowlist enforcement.
+	agentClient := newConnectedClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
+	if h, err := agentClient.DaemonHealth(ctx); err != nil || !h.Ready {
+		t.Fatalf("expected agent scope to allow daemon.health, got h=%+v err=%v", h, err)
+	}
+	if _, err := agentClient.IssueList(ctx, protocol.IssueListParams{}); err != nil {
+		t.Fatalf("expected agent scope to allow issue.list, got %v", err)
+	}
+	_, err = agentClient.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Blocked", RootPath: t.TempDir()})
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeForbidden {
+		t.Fatalf("expected ErrCodeForbidden for agent calling project.create, got %v", err)
+	}
+}
+
+func TestServer_EndToEndAgentTurnStreamingAndShadowCheckpoint(t *testing.T) {
+	ctx := context.Background()
+	repoDir := initTempGitRepo(t)
+	exitZero := 0
+
+	mock := provider.NewMockAdapter(provider.MockTurnScript{
+		ReasoningChunks: []string{"Thinking about ", "the edit..."},
+		Tools: []provider.MockToolScript{
+			{
+				ItemID:       "cmd-item-1",
+				ToolName:     "bash",
+				Kind:         protocol.TurnItemCommand,
+				Title:        "Run unit check",
+				InputSummary: "go test ./...",
+				OutputChunks: []string{"line 1: compiling\n", "line 2: PASS\n"},
+				TouchedPaths: []string{"hello.txt"},
+				ExitCode:     &exitZero,
+			},
+		},
+		Requests: []provider.MockRequestScript{
+			{
+				ID:          "perm-req-1",
+				Kind:        protocol.RequestKindPermission,
+				Title:       "Approve command execution",
+				Description: "Allow writing hello.txt",
+				ToolName:    "bash",
+				Command:     "echo hello > hello.txt",
+			},
+		},
+		TextChunks: []string{"All done! ", "Created hello.txt."},
+		Usage: &protocol.TokenUsage{
+			InputTokens:      1200,
+			OutputTokens:     350,
+			TotalTokens:      1550,
+			EstimatedCostUSD: 0.012,
+		},
+		Outcome:   "settled",
+		StepDelay: 10 * time.Millisecond,
+	})
+
+	srv := startTestServer(t, mock)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+
+	// 1. Create Project + managed Worktree + Thread.
+	proj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Capy Demo",
+		Code:     "CAP",
+		RootPath: repoDir,
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate: %v", err)
+	}
+
+	thread, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID:    proj.ID,
+		Title:        "New Thread",
+		ProviderID:   provider.MockDriverID,
+		ModelID:      "mock-fast",
+		WorktreeMode: "worktree",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate: %v", err)
+	}
+	if thread.WorktreePath == "" || thread.WorktreePath == repoDir {
+		t.Fatalf("expected managed worktree path separate from repoDir, got %q", thread.WorktreePath)
+	}
+
+	// Subscribe to thread stream AND CommandOutputHub stream BEFORE sending message.
+	threadStream, err := cli.SubscribeThread(ctx, protocol.SubscribeThreadParams{ThreadID: thread.ID})
+	if err != nil {
+		t.Fatalf("SubscribeThread: %v", err)
+	}
+	defer threadStream.Cancel()
+
+	cmdStream, err := cli.SubscribeCommandOutput(ctx, protocol.SubscribeCommandOutputParams{
+		ThreadID: thread.ID,
+		ItemID:   "cmd-item-1",
+	})
+	if err != nil {
+		t.Fatalf("SubscribeCommandOutput: %v", err)
+	}
+	defer cmdStream.Cancel()
+
+	// Write a real file inside the worktree so the async shadow-git checkpoint
+	// captures a non-empty tree diff!
+	if err := os.WriteFile(filepath.Join(thread.WorktreePath, "hello.txt"), []byte("hello from agent turn\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Send message to trigger scripted streaming turn.
+	sendRes, err := cli.MessageSend(ctx, protocol.MessageSendParams{
+		ThreadID: thread.ID,
+		Text:     "Please create hello.txt and run unit checks",
+	})
+	if err != nil || sendRes.Run == nil {
+		t.Fatalf("MessageSend: res=%+v err=%v", sendRes, err)
+	}
+
+	// Consume thread events until run_end, approving the runtime_request mid-turn!
+	var (
+		gotReasoning  strings.Builder
+		gotText       strings.Builder
+		gotToolDone   bool
+		gotCmdDelta   bool
+		gotReqRaised  bool
+		gotRunEnd     bool
+	)
+	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	for !gotRunEnd {
+		var ev protocol.RealtimeEvent
+		ok, err := threadStream.NextContext(readCtx, &ev)
+		if err != nil {
+			t.Fatalf("threadStream.NextContext: %v", err)
+		}
+		if !ok {
+			t.Fatal("threadStream closed before run_end")
+		}
+		if ev.Type != protocol.RealtimeDelta || ev.Delta == nil {
+			continue
+		}
+		switch ev.Delta.Kind {
+		case protocol.DeltaReasoningDelta:
+			if ev.Delta.Reasoning != nil {
+				gotReasoning.WriteString(ev.Delta.Reasoning.Delta)
+			}
+		case protocol.DeltaTextDelta:
+			if ev.Delta.Text != nil {
+				gotText.WriteString(ev.Delta.Text.Delta)
+			}
+		case protocol.DeltaToolActivity:
+			if ev.Delta.ToolActivity != nil && ev.Delta.ToolActivity.Phase == protocol.TurnPhaseDone {
+				gotToolDone = true
+			}
+		case protocol.DeltaCommandOutput:
+			if ev.Delta.CommandOutput != nil && strings.Contains(ev.Delta.CommandOutput.Chunk, "compiling") {
+				gotCmdDelta = true
+			}
+		case protocol.DeltaRuntimeRequest:
+			if ev.Delta.RuntimeRequest != nil && ev.Delta.RuntimeRequest.Request.Status == protocol.RequestStatusPending {
+				gotReqRaised = true
+				resolved, rerr := cli.RequestResolve(ctx, protocol.RequestResolveParams{
+					ID: ev.Delta.RuntimeRequest.Request.ID,
+					Resolution: protocol.RuntimeRequestResolution{
+						Decision: "allow",
+						Note:     "approved in test",
+					},
+				})
+				if rerr != nil || resolved.Status != protocol.RequestStatusResolved {
+					t.Fatalf("RequestResolve failed: res=%+v err=%v", resolved, rerr)
+				}
+			}
+		case protocol.DeltaRunEnd:
+			if ev.Delta.RunEnd != nil && ev.Delta.RunEnd.Status == protocol.RunStatusCompleted {
+				gotRunEnd = true
+			}
+		}
+	}
+
+	if !strings.Contains(gotText.String(), "All done!") {
+		t.Fatalf("expected streamed assistant text, got %q", gotText.String())
+	}
+	if !strings.Contains(gotReasoning.String(), "Thinking") {
+		t.Fatalf("expected streamed reasoning text, got %q", gotReasoning.String())
+	}
+	if !gotToolDone || !gotCmdDelta || !gotReqRaised {
+		t.Fatalf("missing stream events: toolDone=%v cmdDelta=%v reqRaised=%v", gotToolDone, gotCmdDelta, gotReqRaised)
+	}
+
+	// Verify CommandOutputHub stream received coalesced raw command output.
+	var cmdOut strings.Builder
+	for {
+		var frame protocol.CommandOutputDelta
+		ok, err := cmdStream.NextContext(readCtx, &frame)
+		if err != nil {
+			t.Fatalf("cmdStream.NextContext: %v", err)
+		}
+		if !ok {
+			break
+		}
+		cmdOut.WriteString(frame.Chunk)
+		if frame.Finished {
+			break
+		}
+	}
+	if !strings.Contains(cmdOut.String(), "PASS") {
+		t.Fatalf("expected CommandOutputHub stream to contain PASS, got %q", cmdOut.String())
+	}
+
+	// Verify lazy RunJournal read via thread.readToolOutput.
+	jRes, err := cli.ThreadReadToolOutput(ctx, protocol.ThreadReadToolOutputParams{
+		ThreadID: thread.ID,
+		ItemID:   "cmd-item-1",
+	})
+	if err != nil || !strings.Contains(jRes.Content, "line 2: PASS") {
+		t.Fatalf("ThreadReadToolOutput failed: res=%+v err=%v", jRes, err)
+	}
+
+	// Verify async decoupled shadow-git checkpoint + turn diff completed cleanly!
+	deadline := time.Now().Add(5 * time.Second)
+	var cps *protocol.GitCheckpointsResult
+	for time.Now().Before(deadline) {
+		cps, err = cli.GitCheckpoints(ctx, thread.ID)
+		if err == nil && len(cps.Checkpoints) > 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if len(cps.Checkpoints) == 0 {
+		t.Fatal("expected async checkpoint.capture to create a checkpoint")
+	}
+	turns, err := cli.GitTurns(ctx, thread.ID)
+	if err != nil || len(turns.Turns) == 0 {
+		t.Fatalf("expected turn diffs, got %+v err=%v", turns, err)
+	}
+	diffRes, err := cli.GitDiff(ctx, protocol.GitDiffParams{
+		ThreadID: thread.ID,
+		Scope:    protocol.DiffScopeTurn,
+	})
+	if err != nil || len(diffRes.Files) == 0 || diffRes.Files[0].Path != "hello.txt" {
+		t.Fatalf("expected turn diff showing hello.txt, got %+v err=%v", diffRes, err)
+	}
+
+	// Verify smart local auto-title updated the thread title.
+	updatedThread, err := cli.ThreadGet(ctx, thread.ID)
+	if err != nil || updatedThread.Title == "New Thread" {
+		t.Fatalf("expected auto-generated title, got %q (err=%v)", updatedThread.Title, err)
+	}
+
+	// Verify usage ledger recorded tokens for this thread and summary.
+	usageSummary, err := cli.UsageSummary(ctx, protocol.UsageSummaryParams{})
+	if err != nil || usageSummary.TotalTokens < 1550 {
+		t.Fatalf("expected UsageSummary >= 1550 tokens, got %+v err=%v", usageSummary, err)
+	}
+	threadUsage, err := cli.UsageThread(ctx, thread.ID)
+	if err != nil || threadUsage.Usage.TotalTokens < 1550 {
+		t.Fatalf("expected UsageThread >= 1550 tokens, got %+v err=%v", threadUsage, err)
+	}
+}
+
+func TestServer_PTYTerminalConnEchoAndResize(t *testing.T) {
+	ctx := context.Background()
+	srv := startTestServer(t)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+
+	sess, err := cli.TerminalCreate(ctx, protocol.TerminalCreateParams{
+		Cwd:   t.TempDir(),
+		Shell: "/bin/sh",
+		Cols:  80,
+		Rows:  24,
+		Title: "Test Shell",
+	})
+	if err != nil {
+		t.Fatalf("TerminalCreate: %v", err)
+	}
+
+	tconn, err := cli.OpenTerminalConn(ctx, client.TerminalConnOptions{
+		TerminalID: sess.ID,
+		Cols:       80,
+		Rows:       24,
+	})
+	if err != nil {
+		t.Fatalf("OpenTerminalConn: %v", err)
+	}
+
+	// Resize viewport cleanly via per-terminal ordered lane.
+	if err := tconn.Resize(100, 30); err != nil {
+		t.Fatalf("TerminalConn.Resize: %v", err)
+	}
+
+	// Send echo command and verify live PTY output arrives through TerminalConn.Read.
+	if _, err := tconn.Write([]byte("echo CAPY_PTY_OK\n")); err != nil {
+		t.Fatalf("TerminalConn.Write: %v", err)
+	}
+
+	outCh := make(chan string, 1)
+	go func() {
+		var buf strings.Builder
+		tmp := make([]byte, 4096)
+		for {
+			n, rerr := tconn.Read(tmp)
+			if n > 0 {
+				buf.Write(tmp[:n])
+				if strings.Contains(buf.String(), "CAPY_PTY_OK") {
+					outCh <- buf.String()
+					return
+				}
+			}
+			if rerr != nil {
+				outCh <- buf.String()
+				return
+			}
+		}
+	}()
+
+	select {
+	case out := <-outCh:
+		if !strings.Contains(out, "CAPY_PTY_OK") {
+			t.Fatalf("expected CAPY_PTY_OK in PTY output, got %q", out)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for PTY echo")
+	}
+
+	// Close TerminalConn (detach != close): PTY session must stay alive!
+	_ = tconn.Close()
+	list, err := cli.TerminalList(ctx, protocol.TerminalListParams{})
+	if err != nil || len(list.Sessions) != 1 || !list.Sessions[0].Running {
+		t.Fatalf("expected PTY to stay running after detach, got %+v err=%v", list, err)
+	}
+
+	// Explicit TerminalClose terminates the PTY.
+	if _, err := cli.TerminalClose(ctx, sess.ID); err != nil {
+		t.Fatalf("TerminalClose: %v", err)
+	}
+}
+
+func TestServer_FeaturesDomainsAttachmentsMCPAndCDC(t *testing.T) {
+	ctx := context.Background()
+	mock := provider.NewMockAdapter(provider.MockTurnScript{
+		TextChunks: []string{"Automation ran successfully"},
+		Outcome:    "settled",
+	})
+	srv := startTestServer(t, mock)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+
+	// 1. SubscribeEvents CDC hints for issues + drive + memory.
+	cdcStream, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{
+		Tables: []string{protocol.TableIssues, protocol.TableMemoryTopics},
+	})
+	if err != nil {
+		t.Fatalf("SubscribeEvents: %v", err)
+	}
+	defer cdcStream.Cancel()
+
+	// 2. Issues Kanban CRUD + Move + Comment.
+	states, err := cli.IssueStateList(ctx)
+	if err != nil || len(states.States) < 4 {
+		t.Fatalf("expected seeded default issue states, got %+v err=%v", states, err)
+	}
+	iss, err := cli.IssueCreate(ctx, protocol.IssueCreateParams{
+		Title:    "Ship local daemon",
+		Priority: protocol.IssuePriorityHigh,
+		StateID:  states.States[0].ID,
+	})
+	if err != nil {
+		t.Fatalf("IssueCreate: %v", err)
+	}
+	moved, err := cli.IssueMove(ctx, protocol.IssueMoveParams{
+		ID:       iss.ID,
+		StateID:  states.States[2].ID,
+		Position: 0,
+	})
+	if err != nil || moved.StateID != states.States[2].ID {
+		t.Fatalf("IssueMove failed: %+v err=%v", moved, err)
+	}
+	if _, err := cli.IssueAddComment(ctx, protocol.IssueAddCommentParams{
+		IssueID: iss.ID,
+		Author:  "tester",
+		Body:    "Looks great",
+	}); err != nil {
+		t.Fatalf("IssueAddComment: %v", err)
+	}
+
+	// Verify CDC HintEvent arrived for TableIssues!
+	hintCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var hintEv protocol.RealtimeEvent
+	ok, err := cdcStream.NextContext(hintCtx, &hintEv)
+	if err != nil || !ok || hintEv.Type != protocol.RealtimeHint || hintEv.Hint.Table != protocol.TableIssues {
+		t.Fatalf("expected TableIssues CDC HintEvent, got ok=%v ev=%+v err=%v", ok, hintEv, err)
+	}
+
+	// 3. Automations CRUD + manual trigger.
+	auto, err := cli.AutomationCreate(ctx, protocol.AutomationCreateParams{
+		Name:       "Daily Triage",
+		Prompt:     "Review open issues",
+		CronExpr:   "0 8 * * *",
+		Timezone:   "UTC",
+		Enabled:    true,
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-fast",
+	})
+	if err != nil {
+		t.Fatalf("AutomationCreate: %v", err)
+	}
+	autoRun, err := cli.AutomationTrigger(ctx, auto.ID)
+	if err != nil || autoRun.ThreadID == "" {
+		t.Fatalf("AutomationTrigger: run=%+v err=%v", autoRun, err)
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		runs, rerr := cli.AutomationRuns(ctx, protocol.AutomationRunsParams{AutomationID: auto.ID})
+		if rerr == nil && len(runs.Runs) > 0 && runs.Runs[0].Status == protocol.AutomationRunSucceeded {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	runs, err := cli.AutomationRuns(ctx, protocol.AutomationRunsParams{AutomationID: auto.ID})
+	if err != nil || len(runs.Runs) == 0 || runs.Runs[0].Status != protocol.AutomationRunSucceeded {
+		t.Fatalf("expected automation run succeeded, got %+v err=%v", runs, err)
+	}
+
+	// 4. Drive versioned write v1 -> v2 -> restore v1.
+	vol, err := cli.DriveVolumeCreate(ctx, protocol.DriveVolumeCreateParams{
+		Scope: protocol.DriveScopeUser,
+		Name:  "Notes",
+	})
+	if err != nil {
+		t.Fatalf("DriveVolumeCreate: %v", err)
+	}
+	if _, err := cli.DriveWrite(ctx, protocol.DriveWriteParams{
+		VolumeID: vol.ID,
+		Path:     "plan.md",
+		Content:  "version one",
+		Message:  "v1",
+	}); err != nil {
+		t.Fatalf("DriveWrite v1: %v", err)
+	}
+	if _, err := cli.DriveWrite(ctx, protocol.DriveWriteParams{
+		VolumeID: vol.ID,
+		Path:     "plan.md",
+		Content:  "version two",
+		Message:  "v2",
+	}); err != nil {
+		t.Fatalf("DriveWrite v2: %v", err)
+	}
+	vers, err := cli.DriveVersions(ctx, vol.ID)
+	if err != nil || len(vers.Versions) < 2 {
+		t.Fatalf("expected >= 2 drive versions, got %+v err=%v", vers, err)
+	}
+	if _, err := cli.DriveRestore(ctx, protocol.DriveRestoreParams{VolumeID: vol.ID, Version: 1}); err != nil {
+		t.Fatalf("DriveRestore(1): %v", err)
+	}
+	readBack, err := cli.DriveRead(ctx, protocol.DriveReadParams{VolumeID: vol.ID, Path: "plan.md"})
+	if err != nil || readBack.Content != "version one" {
+		t.Fatalf("expected restored content %q, got %q (err=%v)", "version one", readBack.Content, err)
+	}
+
+	// 5. Memory CRUD (Save, Get, List, Forget, Restore).
+	mem, err := cli.MemorySave(ctx, protocol.MemorySaveParams{
+		Scope: protocol.MemoryScopeUser,
+		File:  "conventions.md",
+		Title: "Go Conventions",
+		Body:  "Always run go test -race.",
+	})
+	if err != nil {
+		t.Fatalf("MemorySave: %v", err)
+	}
+	if got, err := cli.MemoryGet(ctx, mem.ID); err != nil || got.Title != "Go Conventions" {
+		t.Fatalf("MemoryGet: got=%+v err=%v", got, err)
+	}
+	if _, err := cli.MemoryForget(ctx, mem.ID); err != nil {
+		t.Fatalf("MemoryForget: %v", err)
+	}
+	activeMems, err := cli.MemoryList(ctx, protocol.MemoryListParams{Scope: protocol.MemoryScopeUser})
+	if err != nil || len(activeMems.Topics) != 0 {
+		t.Fatalf("expected forgotten memory omitted from default list, got %+v", activeMems)
+	}
+	if restored, err := cli.MemoryRestore(ctx, mem.ID); err != nil || restored.Forgotten {
+		t.Fatalf("MemoryRestore: got=%+v err=%v", restored, err)
+	}
+
+	// 6. MCP HTTP server probe + tools + call.
+	mcpTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var rpcReq struct {
+			JSONRPC string          `json:"jsonrpc"`
+			ID      any             `json:"id"`
+			Method  string          `json:"method"`
+			Params  json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&rpcReq)
+		w.Header().Set("Content-Type", "application/json")
+		switch rpcReq.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      rpcReq.ID,
+				"result": map[string]any{
+					"protocolVersion": "2024-11-05",
+					"serverInfo":      map[string]any{"name": "mock-mcp", "version": "1.0.0"},
+					"capabilities":    map[string]any{"tools": map[string]any{}},
+				},
+			})
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      rpcReq.ID,
+				"result": map[string]any{
+					"tools": []map[string]any{
+						{"name": "echo", "description": "Echo input"},
+					},
+				},
+			})
+		case "tools/call":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      rpcReq.ID,
+				"result": map[string]any{
+					"content": []map[string]any{{"type": "text", "text": "pong"}},
+					"isError": false,
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer mcpTS.Close()
+
+	mcpSrv, err := cli.MCPUpsert(ctx, protocol.MCPServer{
+		Name:      "Mock HTTP MCP",
+		Scope:     "global",
+		Transport: protocol.MCPTransportHTTP,
+		URL:       mcpTS.URL,
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatalf("MCPUpsert: %v", err)
+	}
+	probed, err := cli.MCPProbe(ctx, mcpSrv.ID)
+	if err != nil || probed.Status != "ready" || len(probed.Tools) != 1 || probed.Tools[0].Name != "echo" {
+		t.Fatalf("MCPProbe failed: probed=%+v err=%v", probed, err)
+	}
+	callRes, err := cli.MCPCall(ctx, protocol.MCPCallParams{
+		ServerID: mcpSrv.ID,
+		ToolName: "echo",
+		Args:     json.RawMessage(`{"msg":"ping"}`),
+	})
+	if err != nil || callRes.IsError || !strings.Contains(string(callRes.Content), "pong") {
+		t.Fatalf("MCPCall failed: res=%+v err=%v", callRes, err)
+	}
+
+	// 7. Settings patch + Themes.
+	prefs, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{
+		Patch: json.RawMessage(`{"themeMode":"dark","codeFontSize":15}`),
+	})
+	if err != nil || prefs.ThemeMode != "dark" || prefs.CodeFontSize != 15 {
+		t.Fatalf("SettingsUpdate failed: prefs=%+v err=%v", prefs, err)
+	}
+
+	// 8. HTTP Attachment binary upload + download roundtrip.
+	attBytes := []byte("PNG-binary-attachment-payload-0123456789")
+	uploaded, err := cli.UploadAttachment(ctx, "", "screenshot.png", "image/png", bytes.NewReader(attBytes))
+	if err != nil || uploaded.ID == "" || uploaded.Size != int64(len(attBytes)) {
+		t.Fatalf("UploadAttachment failed: att=%+v err=%v", uploaded, err)
+	}
+	rc, ct, err := cli.DownloadAttachment(ctx, uploaded.ID)
+	if err != nil {
+		t.Fatalf("DownloadAttachment: %v", err)
+	}
+	downloaded, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if !bytes.Equal(downloaded, attBytes) || !strings.HasPrefix(ct, "image/png") {
+		t.Fatalf("DownloadAttachment mismatch: ct=%q bytes=%q", ct, string(downloaded))
+	}
+
+	// 9. Workspace FS + Search + SubscribeFS watch roundtrip.
+	wsDir := t.TempDir()
+	fsStream, err := cli.SubscribeFS(ctx, protocol.SubscribeFSParams{RootPath: wsDir})
+	if err != nil {
+		t.Fatalf("SubscribeFS: %v", err)
+	}
+	defer fsStream.Cancel()
+
+	if _, err := cli.FSWrite(ctx, protocol.FSWriteParams{
+		RootPath: wsDir,
+		RelPath:  "notes.txt",
+		Content:  "hello workspace search target",
+	}); err != nil {
+		t.Fatalf("FSWrite: %v", err)
+	}
+
+	var fsEv protocol.RealtimeEvent
+	fsCtx, fsCancel := context.WithTimeout(ctx, 3*time.Second)
+	defer fsCancel()
+	if ok, err := fsStream.NextContext(fsCtx, &fsEv); err != nil || !ok || fsEv.Delta == nil || fsEv.Delta.Kind != protocol.DeltaFSChange {
+		t.Fatalf("expected DeltaFSChange from SubscribeFS, got ok=%v ev=%+v err=%v", ok, fsEv, err)
+	}
+
+	searchRes, err := cli.SearchContent(ctx, protocol.SearchContentParams{
+		RootPath: wsDir,
+		Query:    "search target",
+	})
+	if err != nil || len(searchRes.Matches) == 0 {
+		t.Fatalf("SearchContent failed: res=%+v err=%v", searchRes, err)
+	}
+}

@@ -1,0 +1,2932 @@
+package orchestrator
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/google/uuid"
+
+	"capy/internal/daemon/provider"
+	"capy/internal/daemon/runtime/git"
+	"capy/internal/daemon/runtime/workspace"
+	"capy/internal/daemon/store"
+	"capy/internal/protocol"
+)
+
+// Durable effect kinds persisted in effect_outbox.
+const (
+	EffectProviderTurnStart     = "provider_turn.start"
+	EffectProviderTurnSteer     = "provider_turn.steer"
+	EffectProviderTurnInterrupt = "provider_turn.interrupt"
+	EffectRuntimeRequestRespond = "runtime_request.respond"
+	EffectCheckpointCapture     = "checkpoint.capture"
+	EffectThreadTitleGenerate   = "thread_title.generate"
+	EffectAutomationRun         = "automation.run"
+)
+
+const (
+	defaultEffectPollInterval = 200 * time.Millisecond
+	streamMessageFlushPeriod  = 120 * time.Millisecond
+	maxToolPreviewBytes       = 4096
+	maxAutoTitleLen           = 60
+)
+
+// Config configures an Engine instance.
+type Config struct {
+	Store              *store.Store
+	Registry           *provider.Registry
+	Git                *git.Runner
+	Snapshots          *git.SnapshotManager
+	Worktrees          *git.WorktreeManager
+	FS                 *workspace.FS
+	Drive              *workspace.DriveStore
+	Memory             *workspace.MemoryStore
+	Skills             *workspace.SkillStore
+	Hub                *EventPubSub
+	CmdHub             *CommandOutputHub
+	EffectPollInterval time.Duration
+	Now                func() time.Time
+}
+
+// KeyedLock provides a per-key mutex map with reference counting so idle
+// thread locks are freed automatically and commands on the same thread never race.
+type KeyedLock struct {
+	mu    sync.Mutex
+	locks map[string]*keyedMutex
+}
+
+type keyedMutex struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// NewKeyedLock creates a new KeyedLock.
+func NewKeyedLock() *KeyedLock {
+	return &KeyedLock{locks: make(map[string]*keyedMutex)}
+}
+
+// Lock acquires the exclusive lock for key and returns an unlock function.
+func (kl *KeyedLock) Lock(key string) func() {
+	kl.mu.Lock()
+	km, ok := kl.locks[key]
+	if !ok {
+		km = &keyedMutex{}
+		kl.locks[key] = km
+	}
+	km.refs++
+	kl.mu.Unlock()
+
+	km.mu.Lock()
+	return func() {
+		km.mu.Unlock()
+		kl.mu.Lock()
+		km.refs--
+		if km.refs <= 0 {
+			delete(kl.locks, key)
+		}
+		kl.mu.Unlock()
+	}
+}
+
+// Engine owns per-thread serialized command execution, atomic EventSink commits,
+// durable EffectWorker lanes, provider session lifecycles, crash recovery, and
+// realtime publication to EventPubSub and CommandOutputHub.
+type Engine struct {
+	store     *store.Store
+	registry  *provider.Registry
+	git       *git.Runner
+	snapshots *git.SnapshotManager
+	worktrees *git.WorktreeManager
+	fs        *workspace.FS
+	drive     *workspace.DriveStore
+	memory    *workspace.MemoryStore
+	skills    *workspace.SkillStore
+	hub       *EventPubSub
+	cmdHub    *CommandOutputHub
+	nowFn     func() time.Time
+
+	threadLocks *KeyedLock
+
+	sessionsMu sync.Mutex
+	sessions   map[string]*activeSession
+
+	lanesMu    sync.Mutex
+	lanes      map[string]chan struct{}
+	workersCtx context.Context
+	workersCan context.CancelFunc
+	workersWG  sync.WaitGroup
+	started    atomic.Bool
+	closed     atomic.Bool
+
+	pollInterval time.Duration
+
+	// Optional hook invoked when an automation run's spawned thread settles.
+	onThreadRunEndMu sync.RWMutex
+	onThreadRunEnd   func(threadID string, status protocol.RunStatus, errMsg string)
+}
+
+// activeSession tracks a live provider subprocess session attached to one thread.
+type activeSession struct {
+	mu sync.Mutex
+
+	threadID          string
+	providerID        string
+	modelID           string
+	cwd               string
+	providerSessionID string
+	session           provider.Session
+	ctrl              *provider.TurnControl
+
+	activeRunID     string
+	activeMessageID string
+	activeTurnID    string
+	turnOrdinal     int
+	assistantText   strings.Builder
+	assistantReason strings.Builder
+	lastFlush       time.Time
+	latestUsage     *protocol.TokenUsage
+	latestContext   *protocol.ContextUsage
+
+	openItems    map[string]*protocol.TurnItem
+	openRequests map[string]protocol.RuntimeRequest
+	itemOrdinal  int
+
+	// pumpDone closes once the session event pump goroutine exits.
+	pumpDone chan struct{}
+	closed   bool
+}
+
+// NewEngine constructs an Engine from cfg.
+func NewEngine(cfg Config) (*Engine, error) {
+	if cfg.Store == nil {
+		return nil, errors.New("orchestrator: Store is required")
+	}
+	if cfg.Hub == nil {
+		cfg.Hub = NewEventPubSub(DefaultCoalesceWindow)
+	}
+	if cfg.CmdHub == nil {
+		cfg.CmdHub = NewCommandOutputHub()
+	}
+	if cfg.EffectPollInterval <= 0 {
+		cfg.EffectPollInterval = defaultEffectPollInterval
+	}
+	if cfg.Now == nil {
+		cfg.Now = func() time.Time { return time.Now().UTC() }
+	}
+	if cfg.Registry == nil {
+		cfg.Registry = provider.NewDefaultRegistry()
+	}
+
+	return &Engine{
+		store:        cfg.Store,
+		registry:     cfg.Registry,
+		git:          cfg.Git,
+		snapshots:    cfg.Snapshots,
+		worktrees:    cfg.Worktrees,
+		fs:           cfg.FS,
+		drive:        cfg.Drive,
+		memory:       cfg.Memory,
+		skills:       cfg.Skills,
+		hub:          cfg.Hub,
+		cmdHub:       cfg.CmdHub,
+		nowFn:        cfg.Now,
+		threadLocks:  NewKeyedLock(),
+		sessions:     make(map[string]*activeSession),
+		lanes:        make(map[string]chan struct{}),
+		pollInterval: cfg.EffectPollInterval,
+	}, nil
+}
+
+// Hub returns the Engine's EventPubSub.
+func (e *Engine) Hub() *EventPubSub { return e.hub }
+
+// CommandOutputHub returns the Engine's CommandOutputHub.
+func (e *Engine) CommandOutputHub() *CommandOutputHub { return e.cmdHub }
+
+// Store returns the Engine's Store.
+func (e *Engine) Store() *store.Store { return e.store }
+
+// Registry returns the Engine's provider Registry.
+func (e *Engine) Registry() *provider.Registry { return e.registry }
+
+// SetOnThreadRunEnd registers a callback invoked whenever a thread run reaches
+// a terminal state (used by Scheduler to update AutomationRun status).
+func (e *Engine) SetOnThreadRunEnd(fn func(threadID string, status protocol.RunStatus, errMsg string)) {
+	e.onThreadRunEndMu.Lock()
+	e.onThreadRunEnd = fn
+	e.onThreadRunEndMu.Unlock()
+}
+
+// ActiveRunCount returns the number of threads with an active in-flight run.
+func (e *Engine) ActiveRunCount() int {
+	e.sessionsMu.Lock()
+	defer e.sessionsMu.Unlock()
+	count := 0
+	for _, s := range e.sessions {
+		s.mu.Lock()
+		if s.activeRunID != "" {
+			count++
+		}
+		s.mu.Unlock()
+	}
+	return count
+}
+
+// RecoveryReport summarizes actions taken by RecoverOnBoot.
+type RecoveryReport struct {
+	AbortedRuns     int64
+	ClosedJournals  int
+	RetiredEffects  int64
+	PendingReplayOK int
+}
+
+// RecoverOnBoot performs startup crash recovery before HTTP readiness:
+//   - Aborts dangling running/starting runs from dead PIDs and resets their threads to idle.
+//   - Closes unfinished RunJournal files cleanly (tolerating torn trailing lines).
+//   - Retires non-replay_safe outbox effects (e.g. process-bound provider_turn.start).
+//   - Leaves replay_safe effects (e.g. checkpoint.capture, thread_title.generate) pending
+//     to be resumed once StartEffectWorkers is called after server readiness.
+func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
+	var report RecoveryReport
+
+	aborted, err := e.store.AbortActiveRuns(ctx, "daemon restarted before run completed")
+	if err != nil {
+		return report, fmt.Errorf("abort active runs: %w", err)
+	}
+	report.AbortedRuns = aborted
+
+	// Cancel any pending runtime requests from dead runs.
+	pendingReqs, err := e.store.ListRuntimeRequests(ctx, protocol.RequestListParams{
+		Status: protocol.RequestStatusPending,
+	})
+	if err == nil {
+		for _, r := range pendingReqs {
+			_ = e.store.DismissRuntimeRequest(ctx, r.ID)
+		}
+	}
+
+	// Scan journals directory and cleanly close unfinished JSONL files.
+	if j := e.store.Journal(); j != nil && j.Dir() != "" {
+		entries, err := os.ReadDir(j.Dir())
+		if err == nil {
+			for _, ent := range entries {
+				if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".jsonl") {
+					continue
+				}
+				threadID := strings.TrimSuffix(ent.Name(), ".jsonl")
+				closed, cerr := j.CloseUnfinished(threadID, "daemon restarted")
+				if cerr == nil && closed {
+					report.ClosedJournals++
+				}
+				_ = j.ClearShutdownMarker(threadID)
+			}
+		}
+	}
+
+	// Retire process-bound effects; replay_safe effects stay pending.
+	retired, err := e.store.EventSink().RetireProcessBoundEffects(ctx, "process lost on daemon restart")
+	if err != nil {
+		return report, fmt.Errorf("retire process-bound effects: %w", err)
+	}
+	report.RetiredEffects = retired
+
+	pending, err := e.store.EventSink().ListOutboxEffects(ctx, "", store.OutboxStatusPending)
+	if err == nil {
+		for _, ef := range pending {
+			if ef.ReplaySafe {
+				report.PendingReplayOK++
+			}
+		}
+	}
+	return report, nil
+}
+
+// StartEffectWorkers activates background outbox processing (should be called
+// after the HTTP/WS server is listening and /healthz is ready so replay_safe
+// effects resume cleanly without delaying startup).
+func (e *Engine) StartEffectWorkers(ctx context.Context) {
+	if !e.started.CompareAndSwap(false, true) {
+		return
+	}
+	wctx, cancel := context.WithCancel(ctx)
+	e.lanesMu.Lock()
+	e.workersCtx = wctx
+	e.workersCan = cancel
+	e.lanesMu.Unlock()
+
+	e.workersWG.Add(1)
+	go e.outboxPoller(wctx)
+}
+
+// Shutdown gracefully terminates all active sessions, writes shutdown markers
+// to RunJournal, stops EffectWorkers, and closes the realtime hubs.
+func (e *Engine) Shutdown(ctx context.Context) error {
+	if !e.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+
+	// Cancel background effect workers.
+	e.lanesMu.Lock()
+	cancel := e.workersCan
+	e.lanesMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+
+	// Teardown active provider sessions and write graceful shutdown markers.
+	e.sessionsMu.Lock()
+	active := make([]*activeSession, 0, len(e.sessions))
+	for _, s := range e.sessions {
+		active = append(active, s)
+	}
+	e.sessions = make(map[string]*activeSession)
+	e.sessionsMu.Unlock()
+
+	for _, s := range active {
+		if j := e.store.Journal(); j != nil {
+			_ = j.WriteShutdownMarker(s.threadID)
+		}
+		if s.ctrl != nil {
+			s.ctrl.Cancel()
+		}
+		if s.session != nil {
+			_ = s.session.Close()
+		}
+	}
+
+	// Wait for session pumps and effect workers with context bound.
+	done := make(chan struct{})
+	go func() {
+		for _, s := range active {
+			if s.pumpDone != nil {
+				<-s.pumpDone
+			}
+		}
+		e.workersWG.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+
+	if j := e.store.Journal(); j != nil {
+		_ = j.FlushAll()
+	}
+	e.hub.Close()
+	e.cmdHub.Close()
+	return nil
+}
+
+// --- Post-Commit Hint / Event Recording Helpers ---
+
+// EmitHint persists a lightweight HintEvent to EventSink and broadcasts it to
+// EventPubSub AFTER commit so SubscribeEvents(afterSeq) stays race-free.
+func (e *Engine) EmitHint(ctx context.Context, table string, op protocol.HintOp, entityID string, scopes protocol.HintScopes) int64 {
+	now := e.nowFn()
+	hint := protocol.HintEvent{
+		Table:     table,
+		Op:        op,
+		EntityID:  entityID,
+		Scopes:    scopes,
+		Timestamp: now,
+	}
+	payload, _ := json.Marshal(hint)
+	res, err := e.store.EventSink().Commit(ctx, store.CommitRequest{
+		ThreadID: scopes.ThreadID,
+		Events: []store.EventInput{
+			{
+				ThreadID:   scopes.ThreadID,
+				RunID:      scopes.RunID,
+				EventType:  string(protocol.RealtimeHint),
+				Payload:    payload,
+				OccurredAt: now,
+			},
+		},
+	})
+	if err == nil && len(res.Events) > 0 {
+		hint.Seq = res.Events[0].Seq
+	}
+	e.hub.PublishHint(hint)
+	return hint.Seq
+}
+
+// StoredEventToRealtime converts a persisted EventSink row back into a
+// protocol.RealtimeEvent for afterSeq replay.
+func StoredEventToRealtime(se store.StoredEvent) (protocol.RealtimeEvent, bool) {
+	switch protocol.RealtimeEventKind(se.EventType) {
+	case protocol.RealtimeHint:
+		var h protocol.HintEvent
+		if err := json.Unmarshal(se.Payload, &h); err != nil {
+			return protocol.RealtimeEvent{}, false
+		}
+		h.Seq = se.Seq
+		if h.Timestamp.IsZero() {
+			h.Timestamp = se.OccurredAt
+		}
+		return protocol.RealtimeEvent{Type: protocol.RealtimeHint, Hint: &h}, true
+
+	case protocol.RealtimeDelta:
+		var d protocol.DeltaEvent
+		if err := json.Unmarshal(se.Payload, &d); err != nil {
+			return protocol.RealtimeEvent{}, false
+		}
+		d.Seq = se.Seq
+		if d.Timestamp.IsZero() {
+			d.Timestamp = se.OccurredAt
+		}
+		return protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &d}, true
+
+	default:
+		return protocol.RealtimeEvent{}, false
+	}
+}
+
+func (e *Engine) commitAndPublish(
+	ctx context.Context,
+	req store.CommitRequest,
+	publishAfter func(events []store.StoredEvent),
+) (store.CommitResult, error) {
+	res, err := e.store.EventSink().Commit(ctx, req)
+	if err != nil {
+		return res, err
+	}
+	if res.Duplicate {
+		return res, nil
+	}
+	if publishAfter != nil {
+		publishAfter(res.Events)
+	}
+	if len(res.EffectIDs) > 0 {
+		e.wakeLane(req.ThreadID)
+	}
+	return res, nil
+}
+
+// --- Serialized Per-Thread Orchestration Commands ---
+
+type turnStartEffectPayload struct {
+	ThreadID      string   `json:"threadId"`
+	RunID         string   `json:"runId"`
+	UserMessageID string   `json:"userMessageId"`
+	Text          string   `json:"text"`
+	AttachmentIDs []string `json:"attachmentIds,omitempty"`
+	ProviderID    string   `json:"providerId"`
+	ModelID       string   `json:"modelId"`
+	Effort        string   `json:"effort,omitempty"`
+	Permission    string   `json:"permissionMode,omitempty"`
+	RunOrdinal    int      `json:"runOrdinal"`
+}
+
+type turnSteerEffectPayload struct {
+	ThreadID string `json:"threadId"`
+	SteerID  string `json:"steerId"`
+	Text     string `json:"text"`
+}
+
+type turnInterruptEffectPayload struct {
+	ThreadID string `json:"threadId"`
+	Teardown bool   `json:"teardown"`
+}
+
+type requestRespondEffectPayload struct {
+	ThreadID   string                            `json:"threadId"`
+	RequestID  string                            `json:"requestId"`
+	Resolution protocol.RuntimeRequestResolution `json:"resolution"`
+}
+
+type checkpointCaptureEffectPayload struct {
+	ThreadID     string `json:"threadId"`
+	RunID        string `json:"runId"`
+	TurnIndex    int    `json:"turnIndex"`
+	WorktreePath string `json:"worktreePath"`
+}
+
+type titleGenerateEffectPayload struct {
+	ThreadID string `json:"threadId"`
+	Prompt   string `json:"prompt"`
+}
+
+// SendMessage validates, commits atomically via EventSink (with optional
+// commandID idempotence), and schedules either a fresh turn, an in-flight
+// steer, an interrupt-and-send, or a queued follow-up message.
+func (e *Engine) SendMessage(ctx context.Context, commandID string, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
+	if strings.TrimSpace(p.ThreadID) == "" {
+		return protocol.MessageSendResult{}, fmt.Errorf("%w: threadId is required", store.ErrInvalidInput)
+	}
+	if strings.TrimSpace(p.Text) == "" && len(p.AttachmentIDs) == 0 {
+		return protocol.MessageSendResult{}, fmt.Errorf("%w: message text or attachment is required", store.ErrInvalidInput)
+	}
+
+	unlock := e.threadLocks.Lock(p.ThreadID)
+	defer unlock()
+
+	// Fast-path idempotence check.
+	if commandID != "" {
+		if rec, err := e.store.EventSink().GetReceipt(ctx, commandID); err == nil && rec != nil {
+			msgs, _ := e.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: p.ThreadID, Limit: 2})
+			var lastMsg *protocol.Message
+			if len(msgs.Messages) > 0 {
+				m := msgs.Messages[len(msgs.Messages)-1]
+				lastMsg = &m
+			}
+			return protocol.MessageSendResult{Message: lastMsg}, nil
+		}
+	}
+
+	thread, err := e.store.GetThread(ctx, p.ThreadID)
+	if err != nil {
+		return protocol.MessageSendResult{}, err
+	}
+
+	// Resolve provider/model/effort/permission overrides cleanly.
+	prefs, _ := e.store.GetPreferences(ctx)
+	providerID := firstNonEmpty(p.ProviderID, thread.ProviderID, prefs.DefaultProviderID, e.defaultProviderID())
+	modelID := firstNonEmpty(p.ModelID, thread.ModelID, prefs.DefaultModelID, e.defaultModelID(ctx, providerID))
+	effort := p.Effort
+	if effort == "" {
+		effort = thread.Effort
+	}
+	if effort == "" {
+		effort = prefs.DefaultEffort
+	}
+	permMode := p.PermissionMode
+	if permMode == "" {
+		permMode = thread.PermissionMode
+	}
+	if permMode == "" {
+		permMode = prefs.DefaultPermissions
+	}
+	if permMode == "" {
+		permMode = protocol.PermissionSupervised
+	}
+
+	// Persist provider/model changes on the thread if overridden.
+	if providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort || permMode != thread.PermissionMode {
+		_, _ = e.store.UpdateThread(ctx, protocol.ThreadUpdateParams{
+			ID:             thread.ID,
+			ProviderID:     &providerID,
+			ModelID:        &modelID,
+			Effort:         &effort,
+			PermissionMode: &permMode,
+		})
+	}
+
+	delivery := strings.ToLower(strings.TrimSpace(p.Delivery))
+	if delivery == "" {
+		delivery = "auto"
+	}
+
+	isWorking := thread.Status == protocol.ThreadStatusWorking || thread.Status == protocol.ThreadStatusWaiting || e.hasActiveRun(thread.ID)
+
+	if isWorking {
+		switch delivery {
+		case "queue":
+			return e.enqueueMessageLocked(ctx, commandID, thread, p)
+		case "steer":
+			return e.steerLocked(ctx, commandID, thread, p)
+		case "interrupt":
+			e.stopActiveSessionLocked(ctx, thread.ID, false)
+			// Fall through to start a fresh turn.
+		default: // "auto"
+			// Steer if the active adapter declares SteerInFlight; else queue cleanly.
+			if adapter, err := e.registry.Get(providerID); err == nil && adapter.Capabilities().SteerInFlight && e.hasLiveSession(thread.ID) {
+				return e.steerLocked(ctx, commandID, thread, p)
+			}
+			return e.enqueueMessageLocked(ctx, commandID, thread, p)
+		}
+	}
+
+	return e.startTurnLocked(ctx, commandID, thread, p, providerID, modelID, effort, permMode)
+}
+
+func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thread protocol.Thread, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
+	now := e.nowFn()
+	existingQueue, _ := e.store.ListQueuedMessages(ctx, thread.ID)
+	attachments := e.resolveAttachments(ctx, p.AttachmentIDs)
+	attJSON, _ := json.Marshal(attachments)
+
+	qm := protocol.QueuedMessage{
+		ID:          uuid.NewString(),
+		ThreadID:    thread.ID,
+		Text:        p.Text,
+		Attachments: attachments,
+		Mode:        "queue",
+		Position:    len(existingQueue),
+		CreatedAt:   now,
+	}
+
+	hint := protocol.HintEvent{
+		Table:     protocol.TableQueuedMessages,
+		Op:        protocol.HintInsert,
+		EntityID:  qm.ID,
+		Scopes:    protocol.HintScopes{ProjectID: thread.ProjectID, ThreadID: thread.ID},
+		Timestamp: now,
+	}
+	hintPayload, _ := json.Marshal(hint)
+
+	_, err := e.commitAndPublish(ctx, store.CommitRequest{
+		CommandID:   commandID,
+		CommandType: "message.queue",
+		ThreadID:    thread.ID,
+		ProjectionStatements: []sqlite.Statement{
+			{
+				SQL: `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at)
+				        VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				Args: []any{qm.ID, qm.ThreadID, qm.Text, nullableJSON(attJSON), qm.Mode, qm.Position, now.UnixNano()},
+			},
+		},
+		Events: []store.EventInput{
+			{
+				ThreadID:   thread.ID,
+				EventType:  string(protocol.RealtimeHint),
+				Payload:    hintPayload,
+				OccurredAt: now,
+			},
+		},
+	}, func(events []store.StoredEvent) {
+		if len(events) > 0 {
+			hint.Seq = events[0].Seq
+		}
+		e.hub.PublishHint(hint)
+	})
+	if err != nil {
+		return protocol.MessageSendResult{}, err
+	}
+	return protocol.MessageSendResult{Queued: &qm}, nil
+}
+
+func (e *Engine) steerLocked(ctx context.Context, commandID string, thread protocol.Thread, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
+	now := e.nowFn()
+	steerID := uuid.NewString()
+	msgID := uuid.NewString()
+	attachments := e.resolveAttachments(ctx, p.AttachmentIDs)
+	attJSON, _ := json.Marshal(attachments)
+
+	userMsg := protocol.Message{
+		ID:          msgID,
+		ThreadID:    thread.ID,
+		RunID:       thread.ActiveRunID,
+		Role:        protocol.RoleUser,
+		Status:      "complete",
+		Text:        p.Text,
+		Attachments: attachments,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+
+	effectPayload, _ := json.Marshal(turnSteerEffectPayload{
+		ThreadID: thread.ID,
+		SteerID:  steerID,
+		Text:     p.Text,
+	})
+
+	hint := protocol.HintEvent{
+		Table:     protocol.TableMessages,
+		Op:        protocol.HintInsert,
+		EntityID:  userMsg.ID,
+		Scopes:    protocol.HintScopes{ProjectID: thread.ProjectID, ThreadID: thread.ID, RunID: thread.ActiveRunID},
+		Timestamp: now,
+	}
+	hintPayload, _ := json.Marshal(hint)
+
+	_, err := e.commitAndPublish(ctx, store.CommitRequest{
+		CommandID:   commandID,
+		CommandType: "message.steer",
+		ThreadID:    thread.ID,
+		ProjectionStatements: []sqlite.Statement{
+			{
+				SQL: `INSERT INTO messages (
+					id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
+					parent_id, edit_of_message_id, version_group_id, version_index, is_active,
+					branch_id, model_id, usage_json, created_at, updated_at
+				) VALUES (?, ?, ?, ?, ?, ?, '', NULL, ?, '', '', ?, 1, 1, '', '', NULL, ?, ?)`,
+				Args: []any{
+					userMsg.ID, userMsg.ThreadID, userMsg.RunID, string(userMsg.Role), userMsg.Status,
+					userMsg.Text, nullableJSON(attJSON), userMsg.ID, now.UnixNano(), now.UnixNano(),
+				},
+			},
+			{
+				SQL: `UPDATE threads SET last_message_at = ?, updated_at = ? WHERE id = ?`,
+				Args:  []any{now.UnixNano(), now.UnixNano(), thread.ID},
+			},
+		},
+		Events: []store.EventInput{
+			{
+				ThreadID:   thread.ID,
+				RunID:      thread.ActiveRunID,
+				EventType:  string(protocol.RealtimeHint),
+				Payload:    hintPayload,
+				OccurredAt: now,
+			},
+		},
+		Effects: []store.EffectInput{
+			{
+				ThreadID:    thread.ID,
+				Kind:        EffectProviderTurnSteer,
+				Payload:     effectPayload,
+				ReplaySafe:  false,
+				MaxAttempts: 1,
+				AvailableAt: now,
+			},
+		},
+	}, func(events []store.StoredEvent) {
+		if len(events) > 0 {
+			hint.Seq = events[0].Seq
+		}
+		e.hub.PublishHint(hint)
+	})
+	if err != nil {
+		return protocol.MessageSendResult{}, err
+	}
+	return protocol.MessageSendResult{Message: &userMsg}, nil
+}
+
+func (e *Engine) startTurnLocked(
+	ctx context.Context,
+	commandID string,
+	thread protocol.Thread,
+	p protocol.MessageSendParams,
+	providerID, modelID string,
+	effort protocol.ReasoningEffort,
+	permMode protocol.PermissionMode,
+) (protocol.MessageSendResult, error) {
+	now := e.nowFn()
+	existingRuns, _ := e.store.ListRuns(ctx, thread.ID)
+	ordinal := len(existingRuns) + 1
+
+	runID := uuid.NewString()
+	msgID := uuid.NewString()
+	attachments := e.resolveAttachments(ctx, p.AttachmentIDs)
+	attJSON, _ := json.Marshal(attachments)
+
+	userMsg := protocol.Message{
+		ID:          msgID,
+		ThreadID:    thread.ID,
+		RunID:       runID,
+		Role:        protocol.RoleUser,
+		Status:      "complete",
+		Text:        p.Text,
+		Attachments: attachments,
+		ModelID:     modelID,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+
+	run := protocol.Run{
+		ID:         runID,
+		ThreadID:   thread.ID,
+		Ordinal:    ordinal,
+		ProviderID: providerID,
+		ModelID:    modelID,
+		Status:     protocol.RunStatusStarting,
+		StartedAt:  now,
+	}
+
+	startPayload, _ := json.Marshal(turnStartEffectPayload{
+		ThreadID:      thread.ID,
+		RunID:         run.ID,
+		UserMessageID: userMsg.ID,
+		Text:          p.Text,
+		AttachmentIDs: p.AttachmentIDs,
+		ProviderID:    providerID,
+		ModelID:       modelID,
+		Effort:        string(effort),
+		Permission:    string(permMode),
+		RunOrdinal:    ordinal,
+	})
+
+	effects := []store.EffectInput{
+		{
+			ThreadID:    thread.ID,
+			Kind:        EffectProviderTurnStart,
+			Payload:     startPayload,
+			ReplaySafe:  false,
+			MaxAttempts: 1,
+			AvailableAt: now,
+		},
+	}
+
+	// Trigger smart local heuristic title generation on the first user turn
+	// unless the user already assigned a non-placeholder custom title.
+	if shouldAutoTitle(thread.Title) && strings.TrimSpace(p.Text) != "" {
+		titlePayload, _ := json.Marshal(titleGenerateEffectPayload{
+			ThreadID: thread.ID,
+			Prompt:   p.Text,
+		})
+		effects = append(effects, store.EffectInput{
+			ThreadID:    thread.ID,
+			Kind:        EffectThreadTitleGenerate,
+			Payload:     titlePayload,
+			ReplaySafe:  true,
+			MaxAttempts: 3,
+			AvailableAt: now,
+		})
+	}
+
+	msgHint := protocol.HintEvent{
+		Table:     protocol.TableMessages,
+		Op:        protocol.HintInsert,
+		EntityID:  userMsg.ID,
+		Scopes:    protocol.HintScopes{ProjectID: thread.ProjectID, ThreadID: thread.ID, RunID: run.ID},
+		Timestamp: now,
+	}
+	threadHint := protocol.HintEvent{
+		Table:     protocol.TableThreads,
+		Op:        protocol.HintUpdate,
+		EntityID:  thread.ID,
+		Scopes:    protocol.HintScopes{ProjectID: thread.ProjectID, ThreadID: thread.ID, RunID: run.ID},
+		Timestamp: now,
+	}
+	runDelta := protocol.DeltaEvent{
+		Kind:      protocol.DeltaRunStart,
+		ThreadID:  thread.ID,
+		RunID:     run.ID,
+		Timestamp: now,
+		RunStart: &protocol.RunStartDelta{
+			RunID:      run.ID,
+			Ordinal:    run.Ordinal,
+			ProviderID: run.ProviderID,
+			ModelID:    run.ModelID,
+		},
+	}
+
+	msgHintRaw, _ := json.Marshal(msgHint)
+	threadHintRaw, _ := json.Marshal(threadHint)
+	runDeltaRaw, _ := json.Marshal(runDelta)
+
+	_, err := e.commitAndPublish(ctx, store.CommitRequest{
+		CommandID:   commandID,
+		CommandType: "message.send",
+		ThreadID:    thread.ID,
+		ProjectionStatements: []sqlite.Statement{
+			{
+				SQL: `INSERT INTO runs (
+					id, thread_id, ordinal, provider_id, provider_session_id, model_id,
+					status, error, usage_json, started_at, completed_at
+				) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL)`,
+				Args: []any{
+					run.ID, run.ThreadID, run.Ordinal, run.ProviderID, run.ModelID,
+					string(run.Status), now.UnixNano(),
+				},
+			},
+			{
+				SQL: `INSERT INTO messages (
+					id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
+					parent_id, edit_of_message_id, version_group_id, version_index, is_active,
+					branch_id, model_id, usage_json, created_at, updated_at
+				) VALUES (?, ?, ?, ?, ?, ?, '', NULL, ?, '', '', ?, 1, 1, '', ?, NULL, ?, ?)`,
+				Args: []any{
+					userMsg.ID, userMsg.ThreadID, userMsg.RunID, string(userMsg.Role), userMsg.Status,
+					userMsg.Text, nullableJSON(attJSON), userMsg.ID, userMsg.ModelID, now.UnixNano(), now.UnixNano(),
+				},
+			},
+			{
+				SQL: `UPDATE threads
+				        SET status = ?, active_run_id = ?, needs_attention = 0,
+				            provider_id = ?, model_id = ?, effort = ?, permission_mode = ?,
+				            last_message_at = ?, updated_at = ?
+				        WHERE id = ?`,
+				Args: []any{
+					string(protocol.ThreadStatusWorking), run.ID,
+					providerID, modelID, string(effort), string(permMode),
+					now.UnixNano(), now.UnixNano(), thread.ID,
+				},
+			},
+		},
+		Events: []store.EventInput{
+			{ThreadID: thread.ID, RunID: run.ID, EventType: string(protocol.RealtimeHint), Payload: msgHintRaw, OccurredAt: now},
+			{ThreadID: thread.ID, RunID: run.ID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
+			{ThreadID: thread.ID, RunID: run.ID, EventType: string(protocol.RealtimeDelta), Payload: runDeltaRaw, OccurredAt: now},
+		},
+		Effects: effects,
+	}, func(events []store.StoredEvent) {
+		if len(events) >= 3 {
+			msgHint.Seq = events[0].Seq
+			threadHint.Seq = events[1].Seq
+			runDelta.Seq = events[2].Seq
+		}
+		e.hub.PublishHint(msgHint)
+		e.hub.PublishHint(threadHint)
+		e.hub.PublishDelta(runDelta)
+	})
+	if err != nil {
+		return protocol.MessageSendResult{}, err
+	}
+	return protocol.MessageSendResult{Message: &userMsg, Run: &run}, nil
+}
+
+// SteerMessage sends an explicit in-flight steer (or starts a new turn if idle).
+func (e *Engine) SteerMessage(ctx context.Context, commandID string, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
+	p.Delivery = "steer"
+	return e.SendMessage(ctx, commandID, p)
+}
+
+// StopThread interrupts an in-flight turn (Teardown=false -> TurnControl.StopTurn)
+// or tears down the whole provider subprocess (Teardown=true -> TurnControl.Cancel).
+func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.ThreadStopParams) error {
+	if strings.TrimSpace(p.ThreadID) == "" {
+		return fmt.Errorf("%w: threadId is required", store.ErrInvalidInput)
+	}
+	unlock := e.threadLocks.Lock(p.ThreadID)
+	defer unlock()
+
+	if _, err := e.store.GetThread(ctx, p.ThreadID); err != nil {
+		return err
+	}
+
+	now := e.nowFn()
+	payload, _ := json.Marshal(turnInterruptEffectPayload{
+		ThreadID: p.ThreadID,
+		Teardown: p.Teardown,
+	})
+
+	_, err := e.commitAndPublish(ctx, store.CommitRequest{
+		CommandID:   commandID,
+		CommandType: "thread.stop",
+		ThreadID:    p.ThreadID,
+		Effects: []store.EffectInput{
+			{
+				ThreadID:    p.ThreadID,
+				Kind:        EffectProviderTurnInterrupt,
+				Payload:     payload,
+				ReplaySafe:  false,
+				MaxAttempts: 1,
+				AvailableAt: now,
+			},
+		},
+	}, nil)
+	if err != nil {
+		return err
+	}
+
+	// Execute stop immediately as well so StopTurn is responsive even if an effect
+	// lane is waiting on a blocking TurnControl hook.
+	e.stopActiveSessionLocked(ctx, p.ThreadID, p.Teardown)
+	return nil
+}
+
+// RespondRequest resolves a pending RuntimeRequest (permission, clarify, or
+// env_request), persists any submitted env vars, commits via EventSink, and
+// dispatches the response to the live provider session.
+func (e *Engine) RespondRequest(ctx context.Context, commandID string, p protocol.RequestResolveParams) (protocol.RuntimeRequest, error) {
+	if strings.TrimSpace(p.ID) == "" {
+		return protocol.RuntimeRequest{}, fmt.Errorf("%w: request id is required", store.ErrInvalidInput)
+	}
+	existing, err := e.store.GetRuntimeRequest(ctx, p.ID)
+	if err != nil {
+		return protocol.RuntimeRequest{}, err
+	}
+
+	unlock := e.threadLocks.Lock(existing.ThreadID)
+	defer unlock()
+
+	// If env_request provides env values, persist them into env_vars.
+	if existing.Kind == protocol.RequestKindEnvRequest && len(p.Resolution.EnvValues) > 0 {
+		thread, _ := e.store.GetThread(ctx, existing.ThreadID)
+		scope := p.Resolution.EnvScope
+		scopeID := existing.ThreadID
+		if scope == "" {
+			scope = protocol.EnvScopeThread
+		}
+		if scope == protocol.EnvScopeProject && thread.ProjectID != "" {
+			scopeID = thread.ProjectID
+		} else if scope == protocol.EnvScopeGlobal {
+			scopeID = ""
+		}
+		for k, v := range p.Resolution.EnvValues {
+			_, _ = e.store.SetEnvVar(ctx, protocol.ProjectEnvSetParams{
+				Scope:   scope,
+				ScopeID: scopeID,
+				Key:     k,
+				Value:   v,
+				Secret:  true,
+			})
+		}
+	}
+
+	now := e.nowFn()
+	resJSON, _ := json.Marshal(p.Resolution)
+	resolved := existing
+	resolved.Status = protocol.RequestStatusResolved
+	resCopy := p.Resolution
+	resolved.Resolution = &resCopy
+	resolved.ResolvedAt = &now
+
+	thread, _ := e.store.GetThread(ctx, existing.ThreadID)
+
+	hint := protocol.HintEvent{
+		Table:     protocol.TableRuntimeRequests,
+		Op:        protocol.HintUpdate,
+		EntityID:  resolved.ID,
+		Scopes:    protocol.HintScopes{ProjectID: thread.ProjectID, ThreadID: resolved.ThreadID, RunID: resolved.RunID},
+		Timestamp: now,
+	}
+	delta := protocol.DeltaEvent{
+		Kind:           protocol.DeltaRuntimeRequest,
+		ThreadID:       resolved.ThreadID,
+		RunID:          resolved.RunID,
+		Timestamp:      now,
+		RuntimeRequest: &protocol.RuntimeRequestDelta{Request: resolved},
+	}
+	hintRaw, _ := json.Marshal(hint)
+	deltaRaw, _ := json.Marshal(delta)
+	effectRaw, _ := json.Marshal(requestRespondEffectPayload{
+		ThreadID:   resolved.ThreadID,
+		RequestID:  resolved.ID,
+		Resolution: p.Resolution,
+	})
+
+	_, err = e.commitAndPublish(ctx, store.CommitRequest{
+		CommandID:   commandID,
+		CommandType: "request.resolve",
+		ThreadID:    resolved.ThreadID,
+		ProjectionStatements: []sqlite.Statement{
+			{
+				SQL: `UPDATE runtime_requests
+				        SET status = ?, resolution_json = ?, resolved_at = ?
+				        WHERE id = ?`,
+				Args: []any{string(protocol.RequestStatusResolved), string(resJSON), now.UnixNano(), resolved.ID},
+			},
+			{
+				SQL: `UPDATE threads
+				        SET status = CASE WHEN active_run_id != '' THEN 'working' ELSE 'idle' END,
+				            needs_attention = 0, updated_at = ?
+				        WHERE id = ?`,
+				Args: []any{now.UnixNano(), resolved.ThreadID},
+			},
+		},
+		Events: []store.EventInput{
+			{ThreadID: resolved.ThreadID, RunID: resolved.RunID, EventType: string(protocol.RealtimeHint), Payload: hintRaw, OccurredAt: now},
+			{ThreadID: resolved.ThreadID, RunID: resolved.RunID, EventType: string(protocol.RealtimeDelta), Payload: deltaRaw, OccurredAt: now},
+		},
+		Effects: []store.EffectInput{
+			{
+				ThreadID:    resolved.ThreadID,
+				Kind:        EffectRuntimeRequestRespond,
+				Payload:     effectRaw,
+				ReplaySafe:  false,
+				MaxAttempts: 1,
+				AvailableAt: now,
+			},
+		},
+	}, func(events []store.StoredEvent) {
+		if len(events) >= 2 {
+			hint.Seq = events[0].Seq
+			delta.Seq = events[1].Seq
+		}
+		e.hub.PublishHint(hint)
+		e.hub.PublishDelta(delta)
+	})
+	if err != nil {
+		return protocol.RuntimeRequest{}, err
+	}
+
+	// Deliver directly to the live session immediately as well (idempotent with effect worker).
+	e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, p.Resolution)
+	return resolved, nil
+}
+
+// DismissRequest dismisses a pending RuntimeRequest and notifies the provider session.
+func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string) (protocol.RuntimeRequest, error) {
+	existing, err := e.store.GetRuntimeRequest(ctx, requestID)
+	if err != nil {
+		return protocol.RuntimeRequest{}, err
+	}
+	unlock := e.threadLocks.Lock(existing.ThreadID)
+	defer unlock()
+
+	if err := e.store.DismissRuntimeRequest(ctx, requestID); err != nil {
+		return protocol.RuntimeRequest{}, err
+	}
+	updated, err := e.store.GetRuntimeRequest(ctx, requestID)
+	if err != nil {
+		return protocol.RuntimeRequest{}, err
+	}
+	e.deliverRequestResolution(ctx, updated.ThreadID, updated.ID, protocol.RuntimeRequestResolution{
+		Decision: "deny",
+		Note:     "dismissed by user",
+	})
+	e.EmitHint(ctx, protocol.TableRuntimeRequests, protocol.HintUpdate, updated.ID, protocol.HintScopes{
+		ThreadID: updated.ThreadID,
+		RunID:    updated.RunID,
+	})
+	e.hub.PublishDelta(protocol.DeltaEvent{
+		Kind:           protocol.DeltaRuntimeRequest,
+		ThreadID:       updated.ThreadID,
+		RunID:          updated.RunID,
+		Timestamp:      e.nowFn(),
+		RuntimeRequest: &protocol.RuntimeRequestDelta{Request: updated},
+	})
+	return updated, nil
+}
+
+// CompactThread inserts a context compaction marker and updates context usage.
+func (e *Engine) CompactThread(ctx context.Context, commandID string, p protocol.ThreadCompactParams) error {
+	if strings.TrimSpace(p.ThreadID) == "" {
+		return fmt.Errorf("%w: threadId is required", store.ErrInvalidInput)
+	}
+	unlock := e.threadLocks.Lock(p.ThreadID)
+	defer unlock()
+
+	thread, err := e.store.GetThread(ctx, p.ThreadID)
+	if err != nil {
+		return err
+	}
+	now := e.nowFn()
+	msgID := uuid.NewString()
+	note := "Context compacted"
+	if strings.TrimSpace(p.Instructions) != "" {
+		note = "Context compacted: " + strings.TrimSpace(p.Instructions)
+	}
+	partsJSON, _ := json.Marshal([]protocol.ContentPart{{Type: "compact", Text: note}})
+
+	cu := thread.ContextUsage
+	if cu == nil {
+		cu = &protocol.ContextUsage{LimitTokens: 200000}
+	}
+	cu.UsedTokens = cu.UsedTokens / 3
+	if cu.LimitTokens > 0 {
+		cu.PercentUsed = float64(cu.UsedTokens) / float64(cu.LimitTokens) * 100
+	}
+	cu.LastCompactedAt = &now
+	cuJSON, _ := json.Marshal(cu)
+
+	hint := protocol.HintEvent{
+		Table:     protocol.TableMessages,
+		Op:        protocol.HintInsert,
+		EntityID:  msgID,
+		Scopes:    protocol.HintScopes{ProjectID: thread.ProjectID, ThreadID: thread.ID},
+		Timestamp: now,
+	}
+	hintRaw, _ := json.Marshal(hint)
+
+	_, err = e.commitAndPublish(ctx, store.CommitRequest{
+		CommandID:   commandID,
+		CommandType: "thread.compact",
+		ThreadID:    thread.ID,
+		ProjectionStatements: []sqlite.Statement{
+			{
+				SQL: `INSERT INTO messages (
+					id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
+					parent_id, edit_of_message_id, version_group_id, version_index, is_active,
+					branch_id, model_id, usage_json, created_at, updated_at
+				) VALUES (?, ?, '', 'system', 'complete', ?, '', ?, NULL, '', '', ?, 1, 1, '', '', NULL, ?, ?)`,
+				Args: []any{msgID, thread.ID, note, string(partsJSON), msgID, now.UnixNano(), now.UnixNano()},
+			},
+			{
+				SQL: `UPDATE threads SET context_usage_json = ?, updated_at = ? WHERE id = ?`,
+				Args:  []any{string(cuJSON), now.UnixNano(), thread.ID},
+			},
+		},
+		Events: []store.EventInput{
+			{ThreadID: thread.ID, EventType: string(protocol.RealtimeHint), Payload: hintRaw, OccurredAt: now},
+		},
+	}, func(events []store.StoredEvent) {
+		if len(events) > 0 {
+			hint.Seq = events[0].Seq
+		}
+		e.hub.PublishHint(hint)
+	})
+	return err
+}
+
+// QueueCancel removes a queued follow-up message from a thread.
+func (e *Engine) QueueCancel(ctx context.Context, commandID, threadID, itemID string) error {
+	unlock := e.threadLocks.Lock(threadID)
+	defer unlock()
+
+	if err := e.store.DeleteQueuedMessage(ctx, threadID, itemID); err != nil {
+		return err
+	}
+	e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, itemID, protocol.HintScopes{ThreadID: threadID})
+	return nil
+}
+
+// QueueSendNow promotes a queued item and dispatches it immediately (interrupting
+// or steering if a run is active, or starting a turn if idle).
+func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID string) (protocol.MessageSendResult, error) {
+	unlock := e.threadLocks.Lock(threadID)
+
+	items, err := e.store.ListQueuedMessages(ctx, threadID)
+	if err != nil {
+		unlock()
+		return protocol.MessageSendResult{}, err
+	}
+	var target *protocol.QueuedMessage
+	for i := range items {
+		if items[i].ID == itemID {
+			target = &items[i]
+			break
+		}
+	}
+	if target == nil {
+		unlock()
+		return protocol.MessageSendResult{}, store.ErrNotFound
+	}
+	if err := e.store.DeleteQueuedMessage(ctx, threadID, itemID); err != nil {
+		unlock()
+		return protocol.MessageSendResult{}, err
+	}
+	e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, itemID, protocol.HintScopes{ThreadID: threadID})
+	unlock()
+
+	var attIDs []string
+	for _, a := range target.Attachments {
+		attIDs = append(attIDs, a.ID)
+	}
+	return e.SendMessage(ctx, commandID, protocol.MessageSendParams{
+		ThreadID:      threadID,
+		Text:          target.Text,
+		AttachmentIDs: attIDs,
+		Delivery:      "interrupt",
+	})
+}
+
+// EditMessage creates a new edited version of a user message and dispatches a turn.
+func (e *Engine) EditMessage(ctx context.Context, commandID string, p protocol.MessageEditParams) (protocol.MessageSendResult, error) {
+	unlock := e.threadLocks.Lock(p.ThreadID)
+	edited, err := e.store.EditMessageVersion(ctx, p)
+	unlock()
+	if err != nil {
+		return protocol.MessageSendResult{}, err
+	}
+	e.EmitHint(ctx, protocol.TableMessages, protocol.HintUpdate, edited.ID, protocol.HintScopes{ThreadID: p.ThreadID})
+
+	// Trigger a fresh turn using the edited text if the message was a user prompt.
+	if edited.Role == protocol.RoleUser {
+		res, err := e.SendMessage(ctx, commandID, protocol.MessageSendParams{
+			ThreadID: p.ThreadID,
+			Text:     p.Text,
+			Delivery: "interrupt",
+		})
+		if err != nil {
+			return protocol.MessageSendResult{Message: &edited}, err
+		}
+		res.Message = &edited
+		return res, nil
+	}
+	return protocol.MessageSendResult{Message: &edited}, nil
+}
+
+// RetryMessage re-runs a previous prompt (or the user prompt preceding an assistant message).
+func (e *Engine) RetryMessage(ctx context.Context, commandID string, p protocol.MessageRetryParams) (protocol.MessageSendResult, error) {
+	msg, err := e.store.GetMessage(ctx, p.MessageID)
+	if err != nil {
+		return protocol.MessageSendResult{}, err
+	}
+	promptText := msg.Text
+	if msg.Role != protocol.RoleUser {
+		// Find preceding user message in the thread.
+		list, lerr := e.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: p.ThreadID, Limit: 200})
+		if lerr == nil {
+			for i := len(list.Messages) - 1; i >= 0; i-- {
+				if list.Messages[i].Role == protocol.RoleUser {
+					promptText = list.Messages[i].Text
+					break
+				}
+			}
+		}
+	}
+	return e.SendMessage(ctx, commandID, protocol.MessageSendParams{
+		ThreadID: p.ThreadID,
+		Text:     promptText,
+		ModelID:  p.ModelID,
+		Delivery: "interrupt",
+	})
+}
+
+// ForkThread forks a thread (optionally creating a new managed worktree) and
+// emits a TableThreads hint.
+func (e *Engine) ForkThread(ctx context.Context, commandID string, p protocol.ThreadForkParams) (protocol.Thread, error) {
+	unlock := e.threadLocks.Lock(p.ThreadID)
+	defer unlock()
+
+	forked, err := e.store.ForkThread(ctx, p)
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	if p.NewWorktree && e.worktrees != nil && forked.ProjectID != "" {
+		if proj, perr := e.store.GetProject(ctx, forked.ProjectID); perr == nil && proj.RootPath != "" {
+			if wt, werr := e.worktrees.Ensure(ctx, git.EnsureWorktreeParams{
+				RepoPath:   proj.RootPath,
+				ProjectID:  proj.ID,
+				ThreadID:   forked.ID,
+				Name:       forked.Title,
+				BaseBranch: proj.DefaultBranch,
+			}); werr == nil {
+				_, _ = e.store.UpsertWorktree(ctx, wt)
+				_ = e.store.UpdateThreadWorktree(ctx, forked.ID, wt.Path, "worktree", wt.Branch)
+				forked.WorktreePath = wt.Path
+				forked.WorktreeMode = "worktree"
+				forked.Branch = wt.Branch
+			}
+		}
+	}
+	e.EmitHint(ctx, protocol.TableThreads, protocol.HintInsert, forked.ID, protocol.HintScopes{
+		ProjectID:    forked.ProjectID,
+		ThreadID:     forked.ID,
+		RootThreadID: p.ThreadID,
+	})
+	return forked, nil
+}
+
+// RollbackThread restores a thread's worktree to a previously captured isolated
+// Checkpoint tree (when git is available) and prunes later checkpoints.
+func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protocol.ThreadRollbackParams) error {
+	unlock := e.threadLocks.Lock(p.ThreadID)
+	defer unlock()
+
+	thread, err := e.store.GetThread(ctx, p.ThreadID)
+	if err != nil {
+		return err
+	}
+	cp, err := e.store.GetCheckpoint(ctx, p.CheckpointID)
+	if err != nil {
+		return err
+	}
+	if cp.ThreadID != thread.ID {
+		return fmt.Errorf("%w: checkpoint does not belong to thread", store.ErrInvalidInput)
+	}
+
+	// Stop any active run before touching the filesystem.
+	e.stopActiveSessionLocked(ctx, thread.ID, true)
+
+	// Restore files from the isolated snapshot tree if worktree & git runner exist.
+	if e.git != nil && thread.WorktreePath != "" && cp.TreeSHA != "" {
+		extraEnv := map[string]string{}
+		if cp.StorePath != "" {
+			extraEnv["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = cp.StorePath
+		}
+		if _, _, err := e.git.Run(ctx, thread.WorktreePath, git.PriorityInteractive, extraEnv, "read-tree", "--reset", "-u", cp.TreeSHA); err != nil {
+			return fmt.Errorf("restore checkpoint tree %s: %w", cp.TreeSHA, err)
+		}
+	}
+
+	if err := e.store.DeleteCheckpointsAfter(ctx, thread.ID, cp.TurnIndex); err != nil {
+		return err
+	}
+	e.EmitHint(ctx, protocol.TableCheckpoints, protocol.HintDelete, cp.ID, protocol.HintScopes{
+		ProjectID: thread.ProjectID,
+		ThreadID:  thread.ID,
+	})
+	return nil
+}
+
+// RegenerateTitle recomputes a concise local heuristic title from the thread's
+// first user message and persists it.
+func (e *Engine) RegenerateTitle(ctx context.Context, threadID string) (protocol.Thread, error) {
+	thread, err := e.store.GetThread(ctx, threadID)
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	list, err := e.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 50})
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	var seed string
+	for _, m := range list.Messages {
+		if m.Role == protocol.RoleUser && strings.TrimSpace(m.Text) != "" {
+			seed = m.Text
+			break
+		}
+	}
+	if seed == "" {
+		seed = thread.Title
+	}
+	title := GenerateLocalTitle(seed)
+	if title == "" {
+		title = "New Thread"
+	}
+	custom := false
+	updated, err := e.store.UpdateThread(ctx, protocol.ThreadUpdateParams{
+		ID:          threadID,
+		Title:       &title,
+		TitleCustom: &custom,
+	})
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, updated.ID, protocol.HintScopes{
+		ProjectID: updated.ProjectID,
+		ThreadID:  updated.ID,
+	})
+	return updated, nil
+}
+
+// SpawnCrewThread creates a crew/subagent child thread under a Captain (or
+// parent thread), registers crew membership, and optionally dispatches an
+// initial prompt turn.
+func (e *Engine) SpawnCrewThread(ctx context.Context, captainID string, p protocol.ThreadCreateParams) (protocol.Thread, error) {
+	captain, err := e.store.GetThread(ctx, captainID)
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	if p.Kind == "" {
+		p.Kind = protocol.ThreadKindSubagent
+	}
+	p.CaptainID = captain.ID
+	if p.ParentThreadID == "" {
+		p.ParentThreadID = captain.ID
+	}
+	if p.ProjectID == "" {
+		p.ProjectID = captain.ProjectID
+	}
+	if p.ProviderID == "" {
+		p.ProviderID = captain.ProviderID
+	}
+	if p.ModelID == "" {
+		p.ModelID = captain.ModelID
+	}
+	if p.WorktreePath == "" {
+		p.WorktreePath = captain.WorktreePath
+		p.WorktreeMode = captain.WorktreeMode
+	}
+
+	child, err := e.store.CreateThread(ctx, p)
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	_ = e.store.AddCaptainCrew(ctx, captain.ID, child.ID)
+	e.EmitHint(ctx, protocol.TableThreads, protocol.HintInsert, child.ID, protocol.HintScopes{
+		ProjectID:    child.ProjectID,
+		ThreadID:     child.ID,
+		RootThreadID: captain.ID,
+	})
+
+	if strings.TrimSpace(p.InitialPrompt) != "" {
+		_, _ = e.SendMessage(ctx, "", protocol.MessageSendParams{
+			ThreadID:      child.ID,
+			Text:          p.InitialPrompt,
+			AttachmentIDs: p.AttachmentIDs,
+		})
+	}
+	return child, nil
+}
+
+// --- EffectWorker Lanes ---
+
+func (e *Engine) wakeLane(threadID string) {
+	laneKey := threadID
+	if laneKey == "" {
+		laneKey = "__global__"
+	}
+
+	e.lanesMu.Lock()
+	ctx := e.workersCtx
+	if ctx == nil {
+		e.lanesMu.Unlock()
+		return
+	}
+	ch, ok := e.lanes[laneKey]
+	if !ok {
+		ch = make(chan struct{}, 1)
+		e.lanes[laneKey] = ch
+		e.workersWG.Add(1)
+		go e.runThreadLane(ctx, threadID, ch)
+	}
+	e.lanesMu.Unlock()
+
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (e *Engine) outboxPoller(ctx context.Context) {
+	defer e.workersWG.Done()
+
+	// Immediate scan on boot to resume replay_safe effects.
+	e.dispatchPendingOutbox(ctx)
+
+	ticker := time.NewTicker(e.pollInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			e.dispatchPendingOutbox(ctx)
+		}
+	}
+}
+
+func (e *Engine) dispatchPendingOutbox(ctx context.Context) {
+	pending, err := e.store.EventSink().ListOutboxEffects(ctx, "", store.OutboxStatusPending)
+	if err != nil || len(pending) == 0 {
+		return
+	}
+	now := e.nowFn()
+	seen := make(map[string]bool)
+	for _, ef := range pending {
+		if ef.AvailableAt.After(now) {
+			continue
+		}
+		if seen[ef.ThreadID] {
+			continue
+		}
+		seen[ef.ThreadID] = true
+		e.wakeLane(ef.ThreadID)
+	}
+}
+
+func (e *Engine) runThreadLane(ctx context.Context, threadID string, wake <-chan struct{}) {
+	defer e.workersWG.Done()
+
+	for {
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			effects, err := e.store.EventSink().ClaimOutboxEffects(ctx, threadID, 8, e.nowFn())
+			if err != nil || len(effects) == 0 {
+				break
+			}
+			for _, ef := range effects {
+				if err := e.executeEffect(ctx, ef); err != nil {
+					backoff := time.Duration(ef.Attempts) * 250 * time.Millisecond
+					if backoff < 250*time.Millisecond {
+						backoff = 250 * time.Millisecond
+					}
+					_ = e.store.EventSink().FailOutboxEffect(ctx, ef.ID, err.Error(), backoff)
+				} else {
+					_ = e.store.EventSink().CompleteOutboxEffect(ctx, ef.ID)
+				}
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-wake:
+		}
+	}
+}
+
+func (e *Engine) executeEffect(ctx context.Context, ef store.OutboxEffect) error {
+	switch ef.Kind {
+	case EffectProviderTurnStart:
+		var payload turnStartEffectPayload
+		if err := json.Unmarshal(ef.Payload, &payload); err != nil {
+			return err
+		}
+		return e.runProviderTurnStart(ctx, payload)
+
+	case EffectProviderTurnSteer:
+		var payload turnSteerEffectPayload
+		if err := json.Unmarshal(ef.Payload, &payload); err != nil {
+			return err
+		}
+		return e.runProviderTurnSteer(ctx, payload)
+
+	case EffectProviderTurnInterrupt:
+		var payload turnInterruptEffectPayload
+		if err := json.Unmarshal(ef.Payload, &payload); err != nil {
+			return err
+		}
+		e.stopActiveSessionLocked(ctx, payload.ThreadID, payload.Teardown)
+		return nil
+
+	case EffectRuntimeRequestRespond:
+		var payload requestRespondEffectPayload
+		if err := json.Unmarshal(ef.Payload, &payload); err != nil {
+			return err
+		}
+		e.deliverRequestResolution(ctx, payload.ThreadID, payload.RequestID, payload.Resolution)
+		return nil
+
+	case EffectCheckpointCapture:
+		var payload checkpointCaptureEffectPayload
+		if err := json.Unmarshal(ef.Payload, &payload); err != nil {
+			return err
+		}
+		return e.runCheckpointCapture(ctx, payload)
+
+	case EffectThreadTitleGenerate:
+		var payload titleGenerateEffectPayload
+		if err := json.Unmarshal(ef.Payload, &payload); err != nil {
+			return err
+		}
+		return e.runTitleGenerate(ctx, payload)
+
+	default:
+		// Unknown effect kind: complete to avoid infinite retry loops.
+		return nil
+	}
+}
+
+// --- Provider Session Execution & Streaming Pump ---
+
+func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayload) error {
+	thread, err := e.store.GetThread(ctx, p.ThreadID)
+	if err != nil {
+		return err
+	}
+	adapter, err := e.registry.Get(p.ProviderID)
+	if err != nil {
+		e.failRunImmediately(ctx, thread, p.RunID, fmt.Sprintf("provider %q not registered: %v", p.ProviderID, err))
+		return nil
+	}
+
+	cwd := thread.WorktreePath
+	if cwd == "" && thread.ProjectID != "" {
+		if proj, perr := e.store.GetProject(ctx, thread.ProjectID); perr == nil {
+			cwd = proj.RootPath
+		}
+	}
+	if cwd == "" {
+		cwd = e.store.DataDir()
+	}
+
+	as, err := e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.PermissionMode(p.Permission))
+	if err != nil {
+		e.failRunImmediately(ctx, thread, p.RunID, err.Error())
+		return nil
+	}
+
+	// Prepare assistant streaming message record in SQLite.
+	now := e.nowFn()
+	assistantMsg := protocol.Message{
+		ID:        uuid.NewString(),
+		ThreadID:  thread.ID,
+		RunID:     p.RunID,
+		Role:      protocol.RoleAssistant,
+		Status:    "streaming",
+		ModelID:   p.ModelID,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if _, merr := e.store.CreateMessage(ctx, assistantMsg); merr != nil {
+		e.failRunImmediately(ctx, thread, p.RunID, merr.Error())
+		return nil
+	}
+	turnID := uuid.NewString()
+	as.mu.Lock()
+	provSessionID := as.providerSessionID
+	as.activeRunID = p.RunID
+	as.activeMessageID = assistantMsg.ID
+	as.activeTurnID = turnID
+	as.turnOrdinal = p.RunOrdinal
+	as.assistantText.Reset()
+	as.assistantReason.Reset()
+	as.lastFlush = now
+	as.latestUsage = nil
+	as.latestContext = nil
+	as.openItems = make(map[string]*protocol.TurnItem)
+	as.openRequests = make(map[string]protocol.RuntimeRequest)
+	as.itemOrdinal = 0
+	as.ctrl.BeginTurn(turnID)
+	sess := as.session
+	as.mu.Unlock()
+
+	_ = e.store.UpdateRunStatus(ctx, p.RunID, protocol.RunStatusRunning, provSessionID, "", nil, nil)
+
+	var turnAtts []provider.TurnAttachment
+	for _, a := range e.resolveAttachments(ctx, p.AttachmentIDs) {
+		turnAtts = append(turnAtts, provider.TurnAttachment{
+			ID:       a.ID,
+			Filename: a.Filename,
+			MimeType: a.MimeType,
+			Path:     a.LocalPath,
+		})
+	}
+
+	if err := sess.SendTurn(ctx, provider.TurnInput{
+		TurnID:      turnID,
+		MessageID:   assistantMsg.ID,
+		Text:        p.Text,
+		Attachments: turnAtts,
+		Model:       p.ModelID,
+		Effort:      protocol.ReasoningEffort(p.Effort),
+	}); err != nil {
+		e.settleTurnTerminal(ctx, as, "error", err.Error(), nil)
+	}
+	return nil
+}
+
+func (e *Engine) ensureSession(
+	ctx context.Context,
+	thread protocol.Thread,
+	adapter provider.ProviderAdapter,
+	modelID, cwd string,
+	effort protocol.ReasoningEffort,
+	perm protocol.PermissionMode,
+) (*activeSession, error) {
+	e.sessionsMu.Lock()
+	existing := e.sessions[thread.ID]
+	if existing != nil {
+		existing.mu.Lock()
+		reusable := !existing.closed && existing.providerID == adapter.DriverID() && existing.cwd == cwd && existing.modelID == modelID
+		existing.mu.Unlock()
+		if reusable {
+			e.sessionsMu.Unlock()
+			return existing, nil
+		}
+		delete(e.sessions, thread.ID)
+	}
+	e.sessionsMu.Unlock()
+
+	if existing != nil {
+		if existing.ctrl != nil {
+			existing.ctrl.Cancel()
+		}
+		if existing.session != nil {
+			_ = existing.session.Close()
+		}
+	}
+
+	envVars, _ := e.store.ResolveEnvVars(ctx, thread.ProjectID, thread.ID)
+	prefs, _ := e.store.GetPreferences(ctx)
+	systemPrompt := e.buildSystemPrompt(ctx, thread, prefs)
+
+	parentCtx := context.Background()
+	e.lanesMu.Lock()
+	if e.workersCtx != nil {
+		parentCtx = e.workersCtx
+	}
+	e.lanesMu.Unlock()
+
+	ctrl := provider.NewTurnControl(parentCtx)
+	req := provider.SessionRequest{
+		ThreadID:       thread.ID,
+		Cwd:            cwd,
+		Model:          modelID,
+		Effort:         effort,
+		PermissionMode: perm,
+		SystemPrompt:   systemPrompt,
+		Env:            envVars,
+	}
+
+	sess, err := adapter.StartSession(ctx, req, ctrl)
+	if err != nil {
+		ctrl.Cancel()
+		return nil, err
+	}
+
+	as := &activeSession{
+		threadID:          thread.ID,
+		providerID:        adapter.DriverID(),
+		modelID:           modelID,
+		cwd:               cwd,
+		providerSessionID: sess.ProviderSessionID(),
+		session:           sess,
+		ctrl:              ctrl,
+		openItems:         make(map[string]*protocol.TurnItem),
+		openRequests:      make(map[string]protocol.RuntimeRequest),
+		pumpDone:          make(chan struct{}),
+	}
+
+	e.sessionsMu.Lock()
+	e.sessions[thread.ID] = as
+	e.sessionsMu.Unlock()
+
+	go e.pumpSessionEvents(as)
+	return as, nil
+}
+
+func (e *Engine) pumpSessionEvents(as *activeSession) {
+	defer close(as.pumpDone)
+	ctx := context.Background()
+
+	for ev := range as.session.Events() {
+		e.handleProviderEvent(ctx, as, ev)
+	}
+
+	// Session channel closed: mark closed and settle any unfinished turn, open
+	// tool calls, or pending runtime requests.
+	as.mu.Lock()
+	as.closed = true
+	stillActive := as.activeRunID != ""
+	as.mu.Unlock()
+
+	e.sessionsMu.Lock()
+	if e.sessions[as.threadID] == as {
+		delete(e.sessions, as.threadID)
+	}
+	e.sessionsMu.Unlock()
+
+	if stillActive {
+		e.settleTurnTerminal(ctx, as, "aborted", "provider session exited unexpectedly", nil)
+	}
+
+	// At-least-once steer ledger drain (Zeron pattern): if steers were queued
+	// into the dying session and never confirmed via EventSteered, re-dispatch
+	// them as a fresh turn so user messages never vanish silently.
+	if as.ctrl != nil && !e.closed.Load() {
+		unacked := as.ctrl.DrainSteers()
+		if len(unacked) > 0 {
+			var combined []string
+			for _, st := range unacked {
+				if strings.TrimSpace(st.Text) != "" {
+					combined = append(combined, st.Text)
+				}
+			}
+			if len(combined) > 0 {
+				go func(threadID, text string) {
+					_, _ = e.SendMessage(context.Background(), "", protocol.MessageSendParams{
+						ThreadID: threadID,
+						Text:     strings.Join(combined, "\n\n"),
+						Delivery: "auto",
+					})
+				}(as.threadID, strings.Join(combined, "\n\n"))
+			}
+		}
+	}
+}
+
+func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev provider.AgentEvent) {
+	now := ev.Timestamp
+	if now.IsZero() {
+		now = e.nowFn()
+	}
+
+	// Append non-output lifecycle events to per-thread RunJournal.
+	if j := e.store.Journal(); j != nil && ev.Kind != provider.EventCommandOutputChunk && ev.Kind != provider.EventHeartbeat {
+		raw, _ := json.Marshal(ev)
+		as.mu.Lock()
+		runID := as.activeRunID
+		as.mu.Unlock()
+		_, _, _ = j.Append(as.threadID, store.JournalEntry{
+			Kind:      store.JournalKindEvent,
+			RunID:     runID,
+			Payload:   raw,
+			Timestamp: now,
+		})
+	}
+
+	switch ev.Kind {
+	case provider.EventSessionStarted:
+		if ev.SessionStarted == nil {
+			return
+		}
+		as.mu.Lock()
+		as.providerSessionID = ev.SessionStarted.ProviderSessionID
+		runID := as.activeRunID
+		as.mu.Unlock()
+		if runID != "" {
+			_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusRunning, ev.SessionStarted.ProviderSessionID, "", nil, nil)
+		}
+
+	case provider.EventTurnStarted:
+		if ev.TurnStarted == nil {
+			return
+		}
+		as.mu.Lock()
+		turnID := ev.TurnStarted.TurnID
+		if turnID == "" {
+			turnID = as.activeTurnID
+		}
+		msgID := as.activeMessageID
+		runID := as.activeRunID
+		as.ctrl.MarkTurnStarted(turnID)
+		as.mu.Unlock()
+
+		e.hub.PublishDelta(protocol.DeltaEvent{
+			Kind:      protocol.DeltaTurnStart,
+			ThreadID:  as.threadID,
+			RunID:     runID,
+			Timestamp: now,
+			TurnStart: &protocol.TurnStartDelta{
+				TurnID:    turnID,
+				MessageID: msgID,
+			},
+		})
+
+	case provider.EventTextDelta:
+		if ev.TextDelta == nil {
+			return
+		}
+		as.mu.Lock()
+		as.assistantText.WriteString(ev.TextDelta.Delta)
+		msgID := as.activeMessageID
+		runID := as.activeRunID
+		shouldFlush := ev.TextDelta.Done || now.Sub(as.lastFlush) >= streamMessageFlushPeriod
+		textSnap := as.assistantText.String()
+		reasonSnap := as.assistantReason.String()
+		if shouldFlush {
+			as.lastFlush = now
+		}
+		as.mu.Unlock()
+
+		if shouldFlush && msgID != "" {
+			e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", textSnap, reasonSnap, as.modelID, nil)
+		}
+		e.hub.PublishDelta(protocol.DeltaEvent{
+			Kind:      protocol.DeltaTextDelta,
+			ThreadID:  as.threadID,
+			RunID:     runID,
+			Timestamp: now,
+			Text: &protocol.TextDelta{
+				MessageID: msgID,
+				Index:     ev.TextDelta.Index,
+				Delta:     ev.TextDelta.Delta,
+				Done:      ev.TextDelta.Done,
+			},
+		})
+
+	case provider.EventReasoningDelta:
+		if ev.ReasoningDelta == nil {
+			return
+		}
+		as.mu.Lock()
+		as.assistantReason.WriteString(ev.ReasoningDelta.Delta)
+		msgID := as.activeMessageID
+		runID := as.activeRunID
+		shouldFlush := ev.ReasoningDelta.Done || now.Sub(as.lastFlush) >= streamMessageFlushPeriod
+		textSnap := as.assistantText.String()
+		reasonSnap := as.assistantReason.String()
+		if shouldFlush {
+			as.lastFlush = now
+		}
+		as.mu.Unlock()
+
+		if shouldFlush && msgID != "" {
+			e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", textSnap, reasonSnap, as.modelID, nil)
+		}
+		e.hub.PublishDelta(protocol.DeltaEvent{
+			Kind:      protocol.DeltaReasoningDelta,
+			ThreadID:  as.threadID,
+			RunID:     runID,
+			Timestamp: now,
+			Reasoning: &protocol.ReasoningDelta{
+				MessageID: msgID,
+				Index:     ev.ReasoningDelta.Index,
+				Delta:     ev.ReasoningDelta.Delta,
+				Done:      ev.ReasoningDelta.Done,
+			},
+		})
+
+	case provider.EventToolCallUpdate:
+		if ev.ToolCallUpdate == nil {
+			return
+		}
+		tc := ev.ToolCallUpdate
+		as.mu.Lock()
+		runID := as.activeRunID
+		msgID := as.activeMessageID
+		item, exists := as.openItems[tc.ItemID]
+		if !exists {
+			as.itemOrdinal++
+			item = &protocol.TurnItem{
+				ID:         tc.ItemID,
+				ThreadID:   as.threadID,
+				RunID:      runID,
+				MessageID:  msgID,
+				Ordinal:    as.itemOrdinal,
+				Kind:       tc.Kind,
+				ToolCallID: tc.ToolCallID,
+				CreatedAt:  now,
+			}
+			as.openItems[tc.ItemID] = item
+		}
+		if tc.Kind != "" {
+			item.Kind = tc.Kind
+		}
+		if tc.Phase != "" {
+			item.Phase = tc.Phase
+		}
+		if tc.ToolCallID != "" {
+			item.ToolCallID = tc.ToolCallID
+		}
+		if tc.ToolName != "" {
+			item.ToolName = tc.ToolName
+		}
+		if tc.Title != "" {
+			item.Title = tc.Title
+		}
+		if tc.InputSummary != "" {
+			item.InputSummary = tc.InputSummary
+		}
+		if tc.OutputPreview != "" {
+			item.OutputPreview = truncateTail(tc.OutputPreview, maxToolPreviewBytes)
+		}
+		if len(tc.TouchedPaths) > 0 {
+			item.TouchedPaths = append([]string(nil), tc.TouchedPaths...)
+		}
+		if tc.ExitCode != nil {
+			c := *tc.ExitCode
+			item.ExitCode = &c
+		}
+		if tc.DurationMs > 0 {
+			item.DurationMs = tc.DurationMs
+		}
+		if tc.Error != "" {
+			item.Error = tc.Error
+		}
+		item.UpdatedAt = now
+		itemCopy := *item
+		if item.Phase == protocol.TurnPhaseDone || item.Phase == protocol.TurnPhaseFailed {
+			delete(as.openItems, tc.ItemID)
+		}
+		as.mu.Unlock()
+
+		_, _ = e.store.UpsertTurnItem(ctx, itemCopy)
+		if itemCopy.Phase == protocol.TurnPhaseDone || itemCopy.Phase == protocol.TurnPhaseFailed {
+			e.cmdHub.Finish(as.threadID, itemCopy.ID, itemCopy.ExitCode)
+		}
+
+		e.hub.PublishDelta(protocol.DeltaEvent{
+			Kind:      protocol.DeltaToolActivity,
+			ThreadID:  as.threadID,
+			RunID:     runID,
+			Timestamp: now,
+			ToolActivity: &protocol.ToolActivityDelta{
+				ItemID:      itemCopy.ID,
+				ToolCallID:  itemCopy.ToolCallID,
+				Kind:        itemCopy.Kind,
+				Phase:       itemCopy.Phase,
+				Title:       itemCopy.Title,
+				ToolName:    itemCopy.ToolName,
+				Input:       itemCopy.InputSummary,
+				Preview:     itemCopy.OutputPreview,
+				Error:       itemCopy.Error,
+				DurationMs:  itemCopy.DurationMs,
+				TouchedPath: itemCopy.TouchedPaths,
+			},
+		})
+		e.EmitHint(ctx, protocol.TableTurnItems, protocol.HintUpdate, itemCopy.ID, protocol.HintScopes{
+			ThreadID: as.threadID,
+			RunID:    runID,
+		})
+
+	case provider.EventCommandOutputChunk:
+		if ev.CommandOutputChunk == nil {
+			return
+		}
+		co := ev.CommandOutputChunk
+		as.mu.Lock()
+		runID := as.activeRunID
+		as.mu.Unlock()
+
+		// 1. Append raw bytes to per-thread RunJournal (bypassing SQLite!).
+		var jOff, jLen int64
+		if j := e.store.Journal(); j != nil && len(co.Chunk) > 0 {
+			jOff, jLen, _ = j.AppendToolOutput(as.threadID, runID, co.ItemID, co.Stream, co.Chunk)
+		}
+
+		// Track journal byte range on open item summary (only persisted on TurnItem update).
+		as.mu.Lock()
+		if item, ok := as.openItems[co.ItemID]; ok {
+			if item.JournalOffset == 0 && jOff > 0 {
+				item.JournalOffset = jOff
+			}
+			item.JournalLength += jLen
+			if len(co.Chunk) > 0 {
+				item.OutputPreview = truncateTail(item.OutputPreview+co.Chunk, maxToolPreviewBytes)
+			}
+		}
+		as.mu.Unlock()
+
+		// 2. Push into CommandOutputHub (100ms coalescer + 16 KiB tail-replace).
+		e.cmdHub.Append(as.threadID, co.ItemID, co.Stream, co.Chunk, co.Offset, co.Finished, co.ExitCode)
+
+		// 3. Emit ephemeral in-memory DeltaCommandOutput (never written to SQLite).
+		e.hub.PublishDelta(protocol.DeltaEvent{
+			Kind:      protocol.DeltaCommandOutput,
+			ThreadID:  as.threadID,
+			RunID:     runID,
+			Timestamp: now,
+			CommandOutput: &protocol.CommandOutputDelta{
+				ItemID:   co.ItemID,
+				Stream:   co.Stream,
+				Chunk:    co.Chunk,
+				Offset:   co.Offset,
+				Finished: co.Finished,
+				ExitCode: co.ExitCode,
+			},
+		})
+
+	case provider.EventRuntimeRequest:
+		if ev.RuntimeRequest == nil {
+			return
+		}
+		req := ev.RuntimeRequest.Request
+		as.mu.Lock()
+		runID := as.activeRunID
+		as.mu.Unlock()
+
+		if req.ID == "" {
+			req.ID = uuid.NewString()
+		}
+		req.ThreadID = as.threadID
+		req.RunID = runID
+		if req.Status == "" {
+			req.Status = protocol.RequestStatusPending
+		}
+		if req.CreatedAt.IsZero() {
+			req.CreatedAt = now
+		}
+
+		as.mu.Lock()
+		as.openRequests[req.ID] = req
+		as.mu.Unlock()
+
+		created, err := e.store.CreateRuntimeRequest(ctx, req)
+		if err == nil {
+			req = created
+		}
+		_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, protocol.ThreadStatusWaiting, runID, true)
+
+		e.EmitHint(ctx, protocol.TableRuntimeRequests, protocol.HintInsert, req.ID, protocol.HintScopes{
+			ThreadID: as.threadID,
+			RunID:    runID,
+		})
+		e.hub.PublishDelta(protocol.DeltaEvent{
+			Kind:           protocol.DeltaRuntimeRequest,
+			ThreadID:       as.threadID,
+			RunID:          runID,
+			Timestamp:      now,
+			RuntimeRequest: &protocol.RuntimeRequestDelta{Request: req},
+		})
+
+	case provider.EventSteered:
+		if ev.Steered != nil && as.ctrl != nil {
+			as.ctrl.AckSteer(ev.Steered.SteerID)
+		}
+
+	case provider.EventUsageUpdate:
+		if ev.UsageUpdate == nil {
+			return
+		}
+		as.mu.Lock()
+		u := ev.UsageUpdate.Usage
+		as.latestUsage = &u
+		if ev.UsageUpdate.ContextUsage != nil {
+			cu := *ev.UsageUpdate.ContextUsage
+			as.latestContext = &cu
+		}
+		as.mu.Unlock()
+		if ev.UsageUpdate.ContextUsage != nil {
+			_ = e.store.UpdateThreadContextUsage(ctx, as.threadID, ev.UsageUpdate.ContextUsage)
+		}
+
+	case provider.EventError:
+		if ev.Error == nil {
+			return
+		}
+		if ev.Error.Fatal {
+			e.settleTurnTerminal(ctx, as, "error", ev.Error.Message, nil)
+		}
+
+	case provider.EventTurnCompleted:
+		if ev.TurnCompleted == nil {
+			return
+		}
+		e.settleTurnTerminal(ctx, as, ev.TurnCompleted.Outcome, ev.TurnCompleted.Error, ev.TurnCompleted.Usage)
+
+	case provider.EventHeartbeat:
+		// Liveness signal only — never triggers a stall timeout.
+	}
+}
+
+// settleTurnTerminal guarantees EVERY exit path (settled, interrupted, aborted,
+// error, unexpected process exit) flushes the assistant message, settles ALL
+// open tool calls & pending requests, updates run/thread projections, records
+// UsageLedger, enqueues decoupled async checkpoint.capture, and drains the
+// next queued message.
+func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outcome, errMsg string, finalUsage *protocol.TokenUsage) {
+	now := e.nowFn()
+
+	as.mu.Lock()
+	runID := as.activeRunID
+	if runID == "" {
+		as.mu.Unlock()
+		return
+	}
+	msgID := as.activeMessageID
+	turnID := as.activeTurnID
+	turnOrdinal := as.turnOrdinal
+	providerSessionID := as.providerSessionID
+	textSnap := as.assistantText.String()
+	reasonSnap := as.assistantReason.String()
+	usage := finalUsage
+	if usage == nil {
+		usage = as.latestUsage
+	}
+	openItems := make([]protocol.TurnItem, 0, len(as.openItems))
+	for _, it := range as.openItems {
+		openItems = append(openItems, *it)
+	}
+	openReqs := make([]protocol.RuntimeRequest, 0, len(as.openRequests))
+	for _, rq := range as.openRequests {
+		openReqs = append(openReqs, rq)
+	}
+
+	as.activeRunID = ""
+	as.activeMessageID = ""
+	as.activeTurnID = ""
+	as.openItems = make(map[string]*protocol.TurnItem)
+	as.openRequests = make(map[string]protocol.RuntimeRequest)
+	if as.ctrl != nil {
+		as.ctrl.EndTurn()
+	}
+	as.mu.Unlock()
+
+	// Map outcome to RunStatus, Message status, and TurnEnd outcome.
+	var runStatus protocol.RunStatus
+	var msgStatus string
+	var turnOutcome string
+	var threadStatus protocol.ThreadStatus
+	switch outcome {
+	case "settled", "completed", "":
+		runStatus = protocol.RunStatusCompleted
+		msgStatus = "complete"
+		turnOutcome = "settled"
+		threadStatus = protocol.ThreadStatusIdle
+	case "interrupted":
+		runStatus = protocol.RunStatusInterrupted
+		msgStatus = "aborted"
+		turnOutcome = "aborted"
+		threadStatus = protocol.ThreadStatusIdle
+	case "aborted":
+		runStatus = protocol.RunStatusAborted
+		msgStatus = "aborted"
+		turnOutcome = "aborted"
+		threadStatus = protocol.ThreadStatusIdle
+	default:
+		runStatus = protocol.RunStatusFailed
+		msgStatus = "error"
+		turnOutcome = "error"
+		threadStatus = protocol.ThreadStatusError
+	}
+
+	// 1. Flush final assistant message.
+	if msgID != "" {
+		e.flushAssistantMessage(ctx, as.threadID, runID, msgID, msgStatus, textSnap, reasonSnap, as.modelID, usage)
+	}
+
+	// 2. Settle ALL open tool items so no spinner stays stuck forever.
+	itemTerminalPhase := protocol.TurnPhaseDone
+	if runStatus == protocol.RunStatusFailed || runStatus == protocol.RunStatusAborted || runStatus == protocol.RunStatusInterrupted {
+		itemTerminalPhase = protocol.TurnPhaseFailed
+	}
+	for _, item := range openItems {
+		item.Phase = itemTerminalPhase
+		if itemTerminalPhase == protocol.TurnPhaseFailed && item.Error == "" {
+			item.Error = firstNonEmpty(errMsg, "turn ended before tool completed")
+		}
+		item.UpdatedAt = now
+		_, _ = e.store.UpsertTurnItem(ctx, item)
+		e.cmdHub.Finish(as.threadID, item.ID, item.ExitCode)
+		e.hub.PublishDelta(protocol.DeltaEvent{
+			Kind:      protocol.DeltaToolActivity,
+			ThreadID:  as.threadID,
+			RunID:     runID,
+			Timestamp: now,
+			ToolActivity: &protocol.ToolActivityDelta{
+				ItemID:   item.ID,
+				Kind:     item.Kind,
+				Phase:    item.Phase,
+				Title:    item.Title,
+				ToolName: item.ToolName,
+				Preview:  item.OutputPreview,
+				Error:    item.Error,
+			},
+		})
+	}
+
+	// 3. Cancel any still-pending runtime requests for this run.
+	for _, rq := range openReqs {
+		current, err := e.store.GetRuntimeRequest(ctx, rq.ID)
+		if err == nil && current.Status == protocol.RequestStatusPending {
+			_ = e.store.DismissRuntimeRequest(ctx, rq.ID)
+			current.Status = protocol.RequestStatusDismissed
+			current.ResolvedAt = &now
+			e.hub.PublishDelta(protocol.DeltaEvent{
+				Kind:           protocol.DeltaRuntimeRequest,
+				ThreadID:       as.threadID,
+				RunID:          runID,
+				Timestamp:      now,
+				RuntimeRequest: &protocol.RuntimeRequestDelta{Request: current},
+			})
+		}
+	}
+
+	// 4. Update Run + Thread projections in SQLite.
+	_ = e.store.UpdateRunStatus(ctx, runID, runStatus, providerSessionID, errMsg, usage, &now)
+	_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, threadStatus, "", false)
+
+	thread, _ := e.store.GetThread(ctx, as.threadID)
+
+	// 5. Record UsageLedger if token usage was reported.
+	if usage != nil && (usage.TotalTokens > 0 || usage.InputTokens > 0 || usage.OutputTokens > 0) {
+		u := *usage
+		if u.TotalTokens == 0 {
+			u.TotalTokens = u.InputTokens + u.OutputTokens + u.ReasoningTokens
+		}
+		_, _ = e.store.RecordUsage(ctx, store.UsageRecord{
+			ThreadID:   as.threadID,
+			RunID:      runID,
+			ProjectID:  thread.ProjectID,
+			ProviderID: as.providerID,
+			ModelID:    as.modelID,
+			Usage:      u,
+			RecordedAt: now,
+		})
+	}
+
+	// 6. Append synthetic Done entry to RunJournal (flushes immediately).
+	if j := e.store.Journal(); j != nil {
+		donePayload, _ := json.Marshal(map[string]any{"outcome": turnOutcome, "status": runStatus, "error": errMsg})
+		_, _, _ = j.Append(as.threadID, store.JournalEntry{
+			Kind:      store.JournalKindDone,
+			RunID:     runID,
+			Payload:   donePayload,
+			Timestamp: now,
+		})
+	}
+
+	// 7. Commit TurnEnd/RunEnd events + decoupled async checkpoint.capture effect
+	// AFTER turn completion so slow git hashing never blocks turn completion!
+	turnEndDelta := protocol.DeltaEvent{
+		Kind:      protocol.DeltaTurnEnd,
+		ThreadID:  as.threadID,
+		RunID:     runID,
+		Timestamp: now,
+		TurnEnd: &protocol.TurnEndDelta{
+			TurnID:    turnID,
+			MessageID: msgID,
+			Outcome:   turnOutcome,
+			Usage:     usage,
+		},
+	}
+	runEndDelta := protocol.DeltaEvent{
+		Kind:      protocol.DeltaRunEnd,
+		ThreadID:  as.threadID,
+		RunID:     runID,
+		Timestamp: now,
+		RunEnd: &protocol.RunEndDelta{
+			RunID:  runID,
+			Status: runStatus,
+			Error:  errMsg,
+			Usage:  usage,
+		},
+	}
+	threadHint := protocol.HintEvent{
+		Table:     protocol.TableThreads,
+		Op:        protocol.HintUpdate,
+		EntityID:  as.threadID,
+		Scopes:    protocol.HintScopes{ProjectID: thread.ProjectID, ThreadID: as.threadID, RunID: runID},
+		Timestamp: now,
+	}
+
+	turnEndRaw, _ := json.Marshal(turnEndDelta)
+	runEndRaw, _ := json.Marshal(runEndDelta)
+	threadHintRaw, _ := json.Marshal(threadHint)
+
+	var effects []store.EffectInput
+	if e.snapshots != nil && as.cwd != "" {
+		cpPayload, _ := json.Marshal(checkpointCaptureEffectPayload{
+			ThreadID:     as.threadID,
+			RunID:        runID,
+			TurnIndex:    turnOrdinal,
+			WorktreePath: as.cwd,
+		})
+		effects = append(effects, store.EffectInput{
+			ThreadID:    as.threadID,
+			Kind:        EffectCheckpointCapture,
+			Payload:     cpPayload,
+			ReplaySafe:  true,
+			MaxAttempts: 3,
+			AvailableAt: now,
+		})
+	}
+
+	_, _ = e.commitAndPublish(ctx, store.CommitRequest{
+		ThreadID: as.threadID,
+		Events: []store.EventInput{
+			{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeDelta), Payload: turnEndRaw, OccurredAt: now},
+			{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeDelta), Payload: runEndRaw, OccurredAt: now},
+			{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
+		},
+		Effects: effects,
+	}, func(events []store.StoredEvent) {
+		if len(events) >= 3 {
+			turnEndDelta.Seq = events[0].Seq
+			runEndDelta.Seq = events[1].Seq
+			threadHint.Seq = events[2].Seq
+		}
+		e.hub.PublishDelta(turnEndDelta)
+		e.hub.PublishDelta(runEndDelta)
+		e.hub.PublishHint(threadHint)
+	})
+
+	// Notify automation scheduler hook if registered.
+	e.onThreadRunEndMu.RLock()
+	hook := e.onThreadRunEnd
+	e.onThreadRunEndMu.RUnlock()
+	if hook != nil {
+		hook(as.threadID, runStatus, errMsg)
+	}
+
+	// 8. Auto-drain next queued message when the turn settled cleanly.
+	if runStatus == protocol.RunStatusCompleted && !e.closed.Load() {
+		if next, err := e.store.DequeueNextMessage(ctx, as.threadID); err == nil && next != nil {
+			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
+				ProjectID: thread.ProjectID,
+				ThreadID:  as.threadID,
+			})
+			var attIDs []string
+			for _, a := range next.Attachments {
+				attIDs = append(attIDs, a.ID)
+			}
+			go func(tid, text string, atts []string) {
+				_, _ = e.SendMessage(context.Background(), "", protocol.MessageSendParams{
+					ThreadID:      tid,
+					Text:          text,
+					AttachmentIDs: atts,
+					Delivery:      "auto",
+				})
+			}(as.threadID, next.Text, attIDs)
+		}
+	}
+}
+
+func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayload) error {
+	e.sessionsMu.Lock()
+	as := e.sessions[p.ThreadID]
+	e.sessionsMu.Unlock()
+
+	if as == nil {
+		// Session already exited before steer ran; dispatch as a fresh turn.
+		_, err := e.SendMessage(ctx, "", protocol.MessageSendParams{
+			ThreadID: p.ThreadID,
+			Text:     p.Text,
+			Delivery: "auto",
+		})
+		return err
+	}
+
+	as.mu.Lock()
+	sess := as.session
+	ctrl := as.ctrl
+	closed := as.closed
+	as.mu.Unlock()
+
+	if closed || sess == nil {
+		_, err := e.SendMessage(ctx, "", protocol.MessageSendParams{
+			ThreadID: p.ThreadID,
+			Text:     p.Text,
+			Delivery: "auto",
+		})
+		return err
+	}
+
+	if ctrl != nil {
+		ctrl.RecordSteer(p.SteerID, p.Text)
+	}
+	if err := sess.Steer(ctx, p.SteerID, p.Text); err != nil {
+		// If adapter doesn't support in-flight steering, leave it in steer ledger
+		// or queue it for the next turn.
+		if errors.Is(err, provider.ErrUnsupported) {
+			if ctrl != nil {
+				ctrl.AckSteer(p.SteerID)
+			}
+			_, _ = e.store.EnqueueMessage(ctx, protocol.QueuedMessage{
+				ThreadID: p.ThreadID,
+				Text:     p.Text,
+				Mode:     "queue",
+			})
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+func (e *Engine) stopActiveSessionLocked(ctx context.Context, threadID string, teardown bool) {
+	e.sessionsMu.Lock()
+	as := e.sessions[threadID]
+	if teardown && as != nil {
+		delete(e.sessions, threadID)
+	}
+	e.sessionsMu.Unlock()
+
+	if as == nil {
+		// Ensure DB state is idle if no live session exists.
+		_ = e.store.UpdateThreadRuntimeState(ctx, threadID, protocol.ThreadStatusIdle, "", false)
+		return
+	}
+
+	if teardown {
+		if as.ctrl != nil {
+			as.ctrl.Cancel()
+		}
+		if as.session != nil {
+			_ = as.session.Close()
+		}
+		return
+	}
+
+	if as.ctrl != nil {
+		_ = as.ctrl.StopTurn(ctx)
+	}
+	if as.session != nil {
+		_ = as.session.StopTurn(ctx)
+	}
+}
+
+func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, requestID string, resolution protocol.RuntimeRequestResolution) {
+	e.sessionsMu.Lock()
+	as := e.sessions[threadID]
+	e.sessionsMu.Unlock()
+	if as == nil {
+		return
+	}
+
+	as.mu.Lock()
+	delete(as.openRequests, requestID)
+	sess := as.session
+	as.mu.Unlock()
+	if sess == nil {
+		return
+	}
+
+	raw, _ := json.Marshal(resolution)
+	var m map[string]any
+	_ = json.Unmarshal(raw, &m)
+	_ = sess.RespondRequest(ctx, requestID, m)
+}
+
+func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEffectPayload) error {
+	if e.snapshots == nil || p.WorktreePath == "" {
+		return nil
+	}
+	// Skip non-git workspaces cleanly.
+	if e.git != nil {
+		if _, err := e.git.CheckoutIdentity(ctx, p.WorktreePath); err != nil {
+			if git.IsNotRepo(err) {
+				return nil
+			}
+		}
+	}
+
+	snapRes, err := e.snapshots.Capture(ctx, git.CaptureParams{
+		ThreadID:     p.ThreadID,
+		RunID:        p.RunID,
+		TurnIndex:    p.TurnIndex,
+		WorktreePath: p.WorktreePath,
+		Priority:     git.PriorityBackground,
+	})
+	if err != nil {
+		if git.IsNotRepo(err) {
+			return nil
+		}
+		return err
+	}
+
+	// Determine previous checkpoint (or baseSHA) to compute TurnDiff.
+	prevCPs, _ := e.store.ListCheckpoints(ctx, p.ThreadID)
+	fromSHA := snapRes.Checkpoint.BaseSHA
+	var objDirs []string
+	if snapRes.Checkpoint.StorePath != "" {
+		objDirs = append(objDirs, snapRes.Checkpoint.StorePath)
+	}
+	if len(prevCPs) > 0 {
+		prev := prevCPs[len(prevCPs)-1]
+		if prev.TreeSHA != "" {
+			fromSHA = prev.TreeSHA
+		}
+		if prev.StorePath != "" && prev.StorePath != snapRes.Checkpoint.StorePath {
+			objDirs = append(objDirs, prev.StorePath)
+		}
+	}
+
+	var diffStat protocol.DiffStat
+	var changedPaths []string
+	if fromSHA != "" && snapRes.Checkpoint.TreeSHA != "" && fromSHA != snapRes.Checkpoint.TreeSHA {
+		if bundle, derr := e.snapshots.DiffTrees(ctx, p.WorktreePath, objDirs, fromSHA, snapRes.Checkpoint.TreeSHA, ""); derr == nil {
+			diffStat = bundle.Diff.DiffStat
+			for _, f := range bundle.Diff.Files {
+				changedPaths = append(changedPaths, f.Path)
+			}
+		}
+	}
+
+	cp := snapRes.Checkpoint
+	cp.Stats = &diffStat
+	createdCP, err := e.store.CreateCheckpoint(ctx, cp)
+	if err != nil {
+		return err
+	}
+
+	td := protocol.TurnDiff{
+		TurnIndex:    p.TurnIndex,
+		RunID:        p.RunID,
+		CheckpointID: createdCP.ID,
+		FromSHA:      fromSHA,
+		ToSHA:        createdCP.TreeSHA,
+		Stats:        diffStat,
+		ChangedPaths: changedPaths,
+		CreatedAt:    e.nowFn(),
+	}
+	_, _ = e.store.CreateTurnDiff(ctx, p.ThreadID, td)
+	_ = e.store.UpdateThreadDiffStat(ctx, p.ThreadID, &diffStat)
+
+	thread, _ := e.store.GetThread(ctx, p.ThreadID)
+	scopes := protocol.HintScopes{ProjectID: thread.ProjectID, ThreadID: p.ThreadID, RunID: p.RunID}
+	e.EmitHint(ctx, protocol.TableCheckpoints, protocol.HintInsert, createdCP.ID, scopes)
+	e.EmitHint(ctx, protocol.TableTurnDiffs, protocol.HintInsert, createdCP.ID, scopes)
+	e.hub.PublishDelta(protocol.DeltaEvent{
+		Kind:      protocol.DeltaGitChange,
+		ThreadID:  p.ThreadID,
+		RunID:     p.RunID,
+		Timestamp: e.nowFn(),
+		GitChange: &protocol.GitChangeDelta{
+			ProjectID:    thread.ProjectID,
+			WorktreePath: p.WorktreePath,
+			Branch:       thread.Branch,
+			HeadSHA:      createdCP.BaseSHA,
+			Cause:        "turn",
+			DiffStat:     &diffStat,
+			DirtyPaths:   changedPaths,
+		},
+	})
+	return nil
+}
+
+func (e *Engine) runTitleGenerate(ctx context.Context, p titleGenerateEffectPayload) error {
+	thread, err := e.store.GetThread(ctx, p.ThreadID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	if !shouldAutoTitle(thread.Title) {
+		return nil
+	}
+	title := GenerateLocalTitle(p.Prompt)
+	if title == "" {
+		return nil
+	}
+	custom := false
+	updated, err := e.store.UpdateThread(ctx, protocol.ThreadUpdateParams{
+		ID:          thread.ID,
+		Title:       &title,
+		TitleCustom: &custom,
+	})
+	if err != nil {
+		return err
+	}
+	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, updated.ID, protocol.HintScopes{
+		ProjectID: updated.ProjectID,
+		ThreadID:  updated.ID,
+	})
+	return nil
+}
+
+func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread, runID, errMsg string) {
+	now := e.nowFn()
+	_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusFailed, "", errMsg, nil, &now)
+	_ = e.store.UpdateThreadRuntimeState(ctx, thread.ID, protocol.ThreadStatusError, "", false)
+
+	e.hub.PublishDelta(protocol.DeltaEvent{
+		Kind:      protocol.DeltaRunEnd,
+		ThreadID:  thread.ID,
+		RunID:     runID,
+		Timestamp: now,
+		RunEnd: &protocol.RunEndDelta{
+			RunID:  runID,
+			Status: protocol.RunStatusFailed,
+			Error:  errMsg,
+		},
+	})
+	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, protocol.HintScopes{
+		ProjectID: thread.ProjectID,
+		ThreadID:  thread.ID,
+		RunID:     runID,
+	})
+}
+
+func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msgID, status, text, reasoning, modelID string, usage *protocol.TokenUsage) {
+	_, _ = e.store.UpdateMessage(ctx, protocol.Message{
+		ID:        msgID,
+		ThreadID:  threadID,
+		RunID:     runID,
+		Role:      protocol.RoleAssistant,
+		Status:    status,
+		Text:      text,
+		Reasoning: reasoning,
+		ModelID:   modelID,
+		Usage:     usage,
+		UpdatedAt: e.nowFn(),
+	})
+}
+
+func (e *Engine) hasActiveRun(threadID string) bool {
+	e.sessionsMu.Lock()
+	as := e.sessions[threadID]
+	e.sessionsMu.Unlock()
+	if as == nil {
+		return false
+	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	return as.activeRunID != ""
+}
+
+func (e *Engine) hasLiveSession(threadID string) bool {
+	e.sessionsMu.Lock()
+	as := e.sessions[threadID]
+	e.sessionsMu.Unlock()
+	if as == nil {
+		return false
+	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	return !as.closed && as.session != nil
+}
+
+func (e *Engine) resolveAttachments(ctx context.Context, ids []string) []protocol.Attachment {
+	if len(ids) == 0 {
+		return nil
+	}
+	out := make([]protocol.Attachment, 0, len(ids))
+	for _, id := range ids {
+		if att, err := e.store.GetAttachment(ctx, id); err == nil {
+			out = append(out, att)
+		}
+	}
+	return out
+}
+
+func (e *Engine) defaultProviderID() string {
+	drivers := e.registry.Drivers()
+	for _, pref := range []string{provider.ClaudeDriverID, provider.CodexDriverID, provider.MockDriverID} {
+		for _, d := range drivers {
+			if d == pref {
+				return d
+			}
+		}
+	}
+	if len(drivers) > 0 {
+		return drivers[0]
+	}
+	return provider.ClaudeDriverID
+}
+
+func (e *Engine) defaultModelID(ctx context.Context, providerID string) string {
+	models, err := e.registry.Models(ctx, providerID)
+	if err == nil && len(models) > 0 {
+		return models[0].ID
+	}
+	return ""
+}
+
+func (e *Engine) buildSystemPrompt(ctx context.Context, thread protocol.Thread, prefs protocol.AppPreferences) string {
+	var parts []string
+	if strings.TrimSpace(prefs.GlobalInstructions) != "" {
+		parts = append(parts, strings.TrimSpace(prefs.GlobalInstructions))
+	}
+	if thread.CaptainMeta != nil && strings.TrimSpace(thread.CaptainMeta.SystemNote) != "" {
+		parts = append(parts, strings.TrimSpace(thread.CaptainMeta.SystemNote))
+	}
+	if thread.CaptainID != "" && thread.CaptainID != thread.ID {
+		if capThread, err := e.store.GetThread(ctx, thread.CaptainID); err == nil && capThread.CaptainMeta != nil && strings.TrimSpace(capThread.CaptainMeta.SystemNote) != "" {
+			parts = append(parts, strings.TrimSpace(capThread.CaptainMeta.SystemNote))
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// BuildContextPreview assembles the effective system prompt, workspace files,
+// active skills, and memory topic count for thread.contextPreview.
+func (e *Engine) BuildContextPreview(ctx context.Context, threadID string) (protocol.ThreadContextPreviewResult, error) {
+	thread, err := e.store.GetThread(ctx, threadID)
+	if err != nil {
+		return protocol.ThreadContextPreviewResult{}, err
+	}
+	prefs, _ := e.store.GetPreferences(ctx)
+	res := protocol.ThreadContextPreviewResult{
+		SystemPrompt: e.buildSystemPrompt(ctx, thread, prefs),
+	}
+
+	if e.skills != nil && thread.WorktreePath != "" {
+		if discovered, derr := e.skills.Discover(thread.WorktreePath, thread.ProjectID); derr == nil {
+			for _, sk := range discovered {
+				if sk.Enabled {
+					res.Skills = append(res.Skills, sk.Name)
+				}
+			}
+		}
+	}
+	if dbSkills, serr := e.store.ListSkills(ctx, protocol.SkillListParams{ProjectID: thread.ProjectID}); serr == nil {
+		for _, sk := range dbSkills {
+			if sk.Enabled {
+				res.Skills = append(res.Skills, sk.Name)
+			}
+		}
+	}
+
+	if mems, merr := e.store.ListMemoryTopics(ctx, protocol.MemoryListParams{ProjectID: thread.ProjectID}); merr == nil {
+		res.MemoryCount = len(mems)
+	}
+	if e.fs != nil && thread.WorktreePath != "" {
+		for _, candidate := range []string{"AGENTS.md", "CLAUDE.md", "README.md"} {
+			if _, ferr := e.fs.Stat(ctx, thread.WorktreePath, candidate); ferr == nil {
+				res.Files = append(res.Files, filepath.Clean(candidate))
+			}
+		}
+	}
+	return res, nil
+}
+
+// --- Smart Local Heuristic Title Generation ---
+
+var (
+	codeFenceRe = regexp.MustCompile("(?s)```.*?```")
+	urlRe       = regexp.MustCompile(`https?://\S+`)
+	wsRe        = regexp.MustCompile(`\s+`)
+)
+
+func shouldAutoTitle(title string) bool {
+	t := strings.TrimSpace(strings.ToLower(title))
+	return t == "" || t == "new thread" || t == "untitled" || t == "new jam" || t == "untitled thread"
+}
+
+// GenerateLocalTitle derives a concise, human-readable title (<= 60 chars)
+// locally from a user's initial prompt without requiring a cloud API call.
+func GenerateLocalTitle(prompt string) string {
+	s := codeFenceRe.ReplaceAllString(prompt, " ")
+	s = urlRe.ReplaceAllString(s, " ")
+	// Prefer the first non-empty line.
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(strings.TrimLeft(line, "#>-*• "))
+		if line != "" {
+			s = line
+			break
+		}
+	}
+	s = wsRe.ReplaceAllString(strings.TrimSpace(s), " ")
+	if s == "" {
+		return ""
+	}
+
+	// Strip common conversational prefixes.
+	lower := strings.ToLower(s)
+	for _, prefix := range []string{
+		"please ", "can you ", "could you ", "would you ",
+		"help me ", "i need you to ", "i want to ", "let's ",
+	} {
+		if strings.HasPrefix(lower, prefix) && len(s) > len(prefix)+4 {
+			s = strings.TrimSpace(s[len(prefix):])
+			lower = strings.ToLower(s)
+		}
+	}
+
+	s = strings.TrimRight(s, ".!?:;")
+	if s == "" {
+		return ""
+	}
+
+	// Capitalize first rune cleanly.
+	runes := []rune(s)
+	runes[0] = unicode.ToUpper(runes[0])
+	s = string(runes)
+
+	if len(runes) <= maxAutoTitleLen {
+		return s
+	}
+	cut := string(runes[:maxAutoTitleLen])
+	if idx := strings.LastIndex(cut, " "); idx > maxAutoTitleLen/2 {
+		cut = cut[:idx]
+	}
+	return strings.TrimRight(cut, " ,.;:-") + "…"
+}
+
+func truncateTail(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	return s[len(s)-maxBytes:]
+}
+
+func nullableJSON(b []byte) any {
+	if len(b) == 0 || string(b) == "null" || string(b) == "[]" {
+		return nil
+	}
+	return string(b)
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}

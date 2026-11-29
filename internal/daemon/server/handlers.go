@@ -1,0 +1,633 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"capy/internal/daemon/provider"
+	"capy/internal/daemon/runtime/git"
+	"capy/internal/daemon/runtime/pty"
+	"capy/internal/daemon/runtime/workspace"
+	"capy/internal/daemon/store"
+	"capy/internal/protocol"
+)
+
+// mapRPCError translates internal store/git/fs/provider errors into structured
+// protocol.RPCError responses.
+func mapRPCError(err error) *protocol.RPCError {
+	if err == nil {
+		return nil
+	}
+	var rpcErr *protocol.RPCError
+	if errors.As(err, &rpcErr) {
+		return rpcErr
+	}
+	if errors.Is(err, context.Canceled) {
+		return protocol.NewRPCError(protocol.ErrCodeCanceled, err.Error(), false)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return protocol.NewRPCError(protocol.ErrCodeTimeout, err.Error(), true)
+	}
+	if errors.Is(err, store.ErrNotFound) ||
+		errors.Is(err, pty.ErrSessionNotFound) ||
+		errors.Is(err, workspace.ErrVolumeNotFound) ||
+		errors.Is(err, workspace.ErrMemoryNotFound) {
+		return protocol.NewRPCError(protocol.ErrCodeNotFound, err.Error(), false)
+	}
+	if errors.Is(err, store.ErrAlreadyExists) {
+		return protocol.NewRPCError(protocol.ErrCodeAlreadyExists, err.Error(), false)
+	}
+	var conflictErr *workspace.ConflictError
+	if errors.Is(err, store.ErrConflict) || errors.As(err, &conflictErr) {
+		return protocol.NewRPCError(protocol.ErrCodeConflict, err.Error(), false)
+	}
+	if errors.Is(err, store.ErrInvalidInput) {
+		return protocol.NewRPCError(protocol.ErrCodeInvalidRequest, err.Error(), false)
+	}
+	if errors.Is(err, provider.ErrUnsupported) {
+		return protocol.NewRPCError(protocol.ErrCodeUnsupported, err.Error(), false)
+	}
+	if errors.Is(err, provider.ErrNotAvailable) || errors.Is(err, git.ErrGHNotFound) || errors.Is(err, git.ErrGHNotAuthenticated) {
+		return protocol.NewRPCError(protocol.ErrCodeUnavailable, err.Error(), false)
+	}
+	var gitErr *git.GitError
+	if errors.As(err, &gitErr) {
+		return protocol.NewRPCError(protocol.ErrCodeGitError, err.Error(), false)
+	}
+	var ghErr *git.GHError
+	if errors.As(err, &ghErr) {
+		return protocol.NewRPCError(protocol.ErrCodeGitError, err.Error(), false)
+	}
+	if errors.Is(err, workspace.ErrPathEscape) {
+		return protocol.NewRPCError(protocol.ErrCodeFSError, err.Error(), false)
+	}
+	return protocol.NewRPCError(protocol.ErrCodeInternal, err.Error(), false)
+}
+
+func decodeParams[T any](raw json.RawMessage) (T, error) {
+	var out T
+	if err := protocol.UnmarshalParams(raw, &out); err != nil {
+		return out, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, fmt.Sprintf("invalid params: %v", err), false)
+	}
+	return out, nil
+}
+
+// dispatchRPC routes every unary RPC method across all 26 namespaces.
+func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, error) {
+	switch req.Method {
+	// --- 1. daemon.* ---
+	case protocol.MethodDaemonInfo:
+		s.mu.RLock()
+		info := s.daemonInfoLocked()
+		s.mu.RUnlock()
+		return info, nil
+	case protocol.MethodDaemonHealth:
+		return s.healthStatus(), nil
+	case protocol.MethodDaemonShutdown:
+		var p protocol.DaemonShutdownParams
+		_ = protocol.UnmarshalParams(req.Params, &p)
+		s.triggerAsyncShutdown()
+		return protocol.OKResult{OK: true}, nil
+
+	// --- 2. project.* ---
+	case protocol.MethodProjectList,
+		protocol.MethodProjectGet,
+		protocol.MethodProjectCreate,
+		protocol.MethodProjectUpdate,
+		protocol.MethodProjectDelete,
+		protocol.MethodProjectRestore,
+		protocol.MethodProjectFindCheckout,
+		protocol.MethodProjectClone,
+		protocol.MethodProjectSetupGet,
+		protocol.MethodProjectSetupUpdate,
+		protocol.MethodProjectSetupRun,
+		protocol.MethodProjectEnvList,
+		protocol.MethodProjectEnvSet,
+		protocol.MethodProjectEnvDelete:
+		return s.handleProjectRPC(ctx, req)
+
+	// --- 3. worktree.* ---
+	case protocol.MethodWorktreeList,
+		protocol.MethodWorktreeEnsure,
+		protocol.MethodWorktreeArchive,
+		protocol.MethodWorktreeRestore,
+		protocol.MethodWorktreeDelete:
+		return s.handleWorktreeRPC(ctx, req)
+
+	// --- 4. thread.* ---
+	case protocol.MethodThreadList,
+		protocol.MethodThreadGet,
+		protocol.MethodThreadCreate,
+		protocol.MethodThreadUpdate,
+		protocol.MethodThreadDelete,
+		protocol.MethodThreadArchive,
+		protocol.MethodThreadPin,
+		protocol.MethodThreadSettle,
+		protocol.MethodThreadMarkRead,
+		protocol.MethodThreadFork,
+		protocol.MethodThreadCreateSide,
+		protocol.MethodThreadChildren,
+		protocol.MethodThreadStop,
+		protocol.MethodThreadCompact,
+		protocol.MethodThreadRegenerateTitle,
+		protocol.MethodThreadRollback,
+		protocol.MethodThreadReadToolOutput,
+		protocol.MethodThreadContextPreview:
+		return s.handleThreadRPC(ctx, req)
+
+	// --- 5. message.* ---
+	case protocol.MethodMessageList,
+		protocol.MethodMessageSend,
+		protocol.MethodMessageSteer,
+		protocol.MethodMessageEdit,
+		protocol.MethodMessageRetry,
+		protocol.MethodMessageSwitchVer,
+		protocol.MethodMessageQueueList,
+		protocol.MethodMessageQueueCancel,
+		protocol.MethodMessageQueueNow:
+		return s.handleMessageRPC(ctx, req)
+
+	// --- 6. request.* ---
+	case protocol.MethodRequestList,
+		protocol.MethodRequestResolve,
+		protocol.MethodRequestDismiss:
+		return s.handleRequestRPC(ctx, req)
+
+	// --- 7. folder.* ---
+	case protocol.MethodFolderList,
+		protocol.MethodFolderCreate,
+		protocol.MethodFolderUpdate,
+		protocol.MethodFolderDelete,
+		protocol.MethodFolderReorder,
+		protocol.MethodFolderAssign,
+		protocol.MethodFolderUnassign:
+		return s.handleFolderRPC(ctx, req)
+
+	// --- 8. tag.* ---
+	case protocol.MethodTagList,
+		protocol.MethodTagCreate,
+		protocol.MethodTagUpdate,
+		protocol.MethodTagDelete,
+		protocol.MethodTagAssign,
+		protocol.MethodTagUnassign:
+		return s.handleTagRPC(ctx, req)
+
+	// --- 9. captain.* ---
+	case protocol.MethodCaptainList,
+		protocol.MethodCaptainCreate,
+		protocol.MethodCaptainUpdate,
+		protocol.MethodCaptainPromoteThread,
+		protocol.MethodCaptainDemote,
+		protocol.MethodCaptainCrewList,
+		protocol.MethodCaptainCrewAdd,
+		protocol.MethodCaptainCrewRemove,
+		protocol.MethodCaptainCrewMove:
+		return s.handleCaptainRPC(ctx, req)
+
+	// --- 10. provider.* ---
+	case protocol.MethodProviderList,
+		protocol.MethodProviderProbe,
+		protocol.MethodProviderModels,
+		protocol.MethodProviderSetModelFlags,
+		protocol.MethodProviderPrewarm:
+		return s.handleProviderRPC(ctx, req)
+
+	// --- 11. import.* ---
+	case protocol.MethodImportScan,
+		protocol.MethodImportRun:
+		return s.handleImportRPC(ctx, req)
+
+	// --- 12. terminal.* ---
+	case protocol.MethodTerminalList,
+		protocol.MethodTerminalCreate,
+		protocol.MethodTerminalWrite,
+		protocol.MethodTerminalResize,
+		protocol.MethodTerminalClose:
+		return s.handleTerminalRPC(ctx, req)
+
+	// --- 13. git.* ---
+	case protocol.MethodGitStatus,
+		protocol.MethodGitBranches,
+		protocol.MethodGitCheckout,
+		protocol.MethodGitDiff,
+		protocol.MethodGitTurns,
+		protocol.MethodGitCheckpoints,
+		protocol.MethodGitCommit,
+		protocol.MethodGitPush,
+		protocol.MethodGitLog:
+		return s.handleGitRPC(ctx, req)
+
+	// --- 14. fs.* ---
+	case protocol.MethodFSList,
+		protocol.MethodFSRead,
+		protocol.MethodFSWrite,
+		protocol.MethodFSDelete,
+		protocol.MethodFSMkdir,
+		protocol.MethodFSRename,
+		protocol.MethodFSStat:
+		return s.handleFSRPC(ctx, req)
+
+	// --- 15. search.* ---
+	case protocol.MethodSearchFiles,
+		protocol.MethodSearchContent,
+		protocol.MethodSearchGlobal:
+		return s.handleSearchRPC(ctx, req)
+
+	// --- 16. ports.* ---
+	case protocol.MethodPortsList,
+		protocol.MethodPortsProbe:
+		return s.handlePortsRPC(ctx, req)
+
+	// --- 17. pr.* ---
+	case protocol.MethodPRList,
+		protocol.MethodPRGet,
+		protocol.MethodPRDiff,
+		protocol.MethodPRChecks,
+		protocol.MethodPRComments,
+		protocol.MethodPRCreate,
+		protocol.MethodPRComment,
+		protocol.MethodPRReview,
+		protocol.MethodPRMerge,
+		protocol.MethodPRAction,
+		protocol.MethodPRMarkViewed:
+		return s.handlePRRPC(ctx, req)
+
+	// --- 18. issue.* ---
+	case protocol.MethodIssueList,
+		protocol.MethodIssueGet,
+		protocol.MethodIssueCreate,
+		protocol.MethodIssueUpdate,
+		protocol.MethodIssueDelete,
+		protocol.MethodIssueMove,
+		protocol.MethodIssueComments,
+		protocol.MethodIssueAddComment,
+		protocol.MethodIssueRelationAdd,
+		protocol.MethodIssueRelationDelete,
+		protocol.MethodIssueStateList,
+		protocol.MethodIssueStateUpsert,
+		protocol.MethodIssueStateDelete,
+		protocol.MethodIssueStateReorder,
+		protocol.MethodIssueLabelList,
+		protocol.MethodIssueLabelUpsert,
+		protocol.MethodIssueLabelDelete:
+		return s.handleIssueRPC(ctx, req)
+
+	// --- 19. automation.* ---
+	case protocol.MethodAutomationList,
+		protocol.MethodAutomationGet,
+		protocol.MethodAutomationCreate,
+		protocol.MethodAutomationUpdate,
+		protocol.MethodAutomationDelete,
+		protocol.MethodAutomationToggle,
+		protocol.MethodAutomationTrigger,
+		protocol.MethodAutomationRuns,
+		protocol.MethodAutomationCancelRun:
+		return s.handleAutomationRPC(ctx, req)
+
+	// --- 20. drive.* ---
+	case protocol.MethodDriveVolumeList,
+		protocol.MethodDriveVolumeCreate,
+		protocol.MethodDriveTree,
+		protocol.MethodDriveRead,
+		protocol.MethodDriveWrite,
+		protocol.MethodDriveDelete,
+		protocol.MethodDriveVersions,
+		protocol.MethodDriveRestore:
+		return s.handleDriveRPC(ctx, req)
+
+	// --- 21. memory.* ---
+	case protocol.MethodMemoryList,
+		protocol.MethodMemoryGet,
+		protocol.MethodMemorySave,
+		protocol.MethodMemoryForget,
+		protocol.MethodMemoryRestore:
+		return s.handleMemoryRPC(ctx, req)
+
+	// --- 22. skill.* ---
+	case protocol.MethodSkillList,
+		protocol.MethodSkillGet,
+		protocol.MethodSkillSave,
+		protocol.MethodSkillDelete,
+		protocol.MethodSkillToggle,
+		protocol.MethodSkillInstall:
+		return s.handleSkillRPC(ctx, req)
+
+	// --- 23. mcp.* ---
+	case protocol.MethodMCPList,
+		protocol.MethodMCPGet,
+		protocol.MethodMCPUpsert,
+		protocol.MethodMCPDelete,
+		protocol.MethodMCPToggle,
+		protocol.MethodMCPProbe,
+		protocol.MethodMCPTools,
+		protocol.MethodMCPCall:
+		return s.handleMCPRPC(ctx, req)
+
+	// --- 24. settings.* ---
+	case protocol.MethodSettingsGet,
+		protocol.MethodSettingsUpdate,
+		protocol.MethodSettingsThemeList,
+		protocol.MethodSettingsThemeUpsert,
+		protocol.MethodSettingsThemeDelete,
+		protocol.MethodSettingsNotifList,
+		protocol.MethodSettingsNotifMarkRead:
+		return s.handleSettingsRPC(ctx, req)
+
+	// --- 25. usage.* ---
+	case protocol.MethodUsageSummary,
+		protocol.MethodUsageThread:
+		return s.handleUsageRPC(ctx, req)
+
+	default:
+		return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, fmt.Sprintf("unknown RPC method %q", req.Method), false)
+	}
+}
+
+// --- 10. provider.* ---
+
+func (s *Server) handleProviderRPC(ctx context.Context, req protocol.Request) (any, error) {
+	switch req.Method {
+	case protocol.MethodProviderList:
+		providers, err := s.registry.Providers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.ProviderListResult{Providers: providers}, nil
+
+	case protocol.MethodProviderProbe:
+		p, err := decodeParams[protocol.ProviderProbeParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(p.ProviderID) != "" {
+			info, err := s.registry.ProbeOne(ctx, p.ProviderID)
+			if err != nil {
+				return nil, err
+			}
+			return protocol.ProviderListResult{Providers: []protocol.ProviderInfo{info}}, nil
+		}
+		providers, err := s.registry.Refresh(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.ProviderListResult{Providers: providers}, nil
+
+	case protocol.MethodProviderModels:
+		p, err := decodeParams[protocol.ProviderModelsParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		models, err := s.registry.Models(ctx, p.ProviderID)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.ProviderModelsResult{Models: models}, nil
+
+	case protocol.MethodProviderSetModelFlags:
+		p, err := decodeParams[protocol.ProviderSetModelFlagsParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.registry.SetModelFlags(p.ProviderID, p.ModelID, p.Enabled, p.Favorite); err != nil {
+			return nil, err
+		}
+		models, err := s.registry.Models(ctx, p.ProviderID)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range models {
+			if m.ID == p.ModelID {
+				return m, nil
+			}
+		}
+		return protocol.ModelInfo{ID: p.ModelID, ProviderID: p.ProviderID}, nil
+
+	case protocol.MethodProviderPrewarm:
+		p, err := decodeParams[protocol.ProviderPrewarmParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := s.registry.Get(p.ProviderID); err != nil {
+			return nil, err
+		}
+		// Trigger a lightweight passive probe to ensure provider metadata is warm.
+		_, _ = s.registry.ProbeOne(ctx, p.ProviderID)
+		return protocol.OKResult{OK: true}, nil
+	}
+	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+// --- 11. import.* ---
+
+func (s *Server) handleImportRPC(ctx context.Context, req protocol.Request) (any, error) {
+	switch req.Method {
+	case protocol.MethodImportScan:
+		p, err := decodeParams[protocol.ImportScanParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		importedIDs := s.loadImportedSet(ctx)
+		cands, err := s.importer.Discover(ctx, provider.ImporterOptions{
+			Sources:     p.Sources,
+			ImportedIDs: importedIDs,
+		})
+		if err != nil {
+			return nil, err
+		}
+		s.importMu.Lock()
+		for _, c := range cands {
+			s.importCandidates[c.ID] = c
+		}
+		s.importMu.Unlock()
+		return protocol.ImportScanResult{Candidates: cands}, nil
+
+	case protocol.MethodImportRun:
+		p, err := decodeParams[protocol.ImportRunParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		importedIDs := s.loadImportedSet(ctx)
+		res := protocol.ImportResult{}
+		for _, cid := range p.CandidateIDs {
+			s.importMu.Lock()
+			cand, ok := s.importCandidates[cid]
+			s.importMu.Unlock()
+			if !ok {
+				res.Errors = append(res.Errors, fmt.Sprintf("candidate %q not found (run import.scan first)", cid))
+				continue
+			}
+			if importedIDs[cand.ID] || importedIDs[cand.SourcePath] {
+				res.SkippedCount++
+				continue
+			}
+			parsed, perr := s.importer.ParseSession(ctx, cand)
+			if perr != nil {
+				res.Errors = append(res.Errors, fmt.Sprintf("parse %s: %v", cid, perr))
+				continue
+			}
+
+			projectID := p.ProjectID
+			if projectID == "" && cand.ProjectPath != "" {
+				if proj, err := s.store.GetProjectByRootPath(ctx, cand.ProjectPath); err == nil {
+					projectID = proj.ID
+				}
+			}
+
+			th, terr := s.store.CreateThread(ctx, protocol.ThreadCreateParams{
+				Kind:         protocol.ThreadKindThread,
+				ProjectID:    projectID,
+				Title:        parsed.Thread.Title,
+				ProviderID:   parsed.Thread.ProviderID,
+				ModelID:      parsed.Thread.ModelID,
+				WorktreePath: cand.ProjectPath,
+				WorktreeMode: "checkout",
+			})
+			if terr != nil {
+				res.Errors = append(res.Errors, fmt.Sprintf("create thread %s: %v", cid, terr))
+				continue
+			}
+			for _, m := range parsed.Messages {
+				m.ThreadID = th.ID
+				_, _ = s.store.CreateMessage(ctx, m)
+			}
+			for _, it := range parsed.TurnItems {
+				it.ThreadID = th.ID
+				_, _ = s.store.UpsertTurnItem(ctx, it)
+			}
+			importedIDs[cand.ID] = true
+			importedIDs[cand.SourcePath] = true
+			res.ImportedCount++
+			res.ThreadIDs = append(res.ThreadIDs, th.ID)
+			s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintInsert, th.ID, protocol.HintScopes{
+				ProjectID: th.ProjectID,
+				ThreadID:  th.ID,
+			})
+		}
+		s.saveImportedSet(ctx, importedIDs)
+		return res, nil
+	}
+	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+func (s *Server) loadImportedSet(ctx context.Context) map[string]bool {
+	out := make(map[string]bool)
+	raw, err := s.store.GetSettingRaw(ctx, "imported_sessions")
+	if err != nil || len(raw) == 0 {
+		return out
+	}
+	var ids []string
+	if json.Unmarshal(raw, &ids) == nil {
+		for _, id := range ids {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+func (s *Server) saveImportedSet(ctx context.Context, set map[string]bool) {
+	ids := make([]string, 0, len(set))
+	for k := range set {
+		ids = append(ids, k)
+	}
+	if raw, err := json.Marshal(ids); err == nil {
+		_ = s.store.SetSettingRaw(ctx, "imported_sessions", raw)
+	}
+}
+
+// --- 24. settings.* ---
+
+func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (any, error) {
+	switch req.Method {
+	case protocol.MethodSettingsGet:
+		return s.store.GetPreferences(ctx)
+
+	case protocol.MethodSettingsUpdate:
+		p, err := decodeParams[protocol.SettingsUpdateParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		patch := p.Patch
+		if len(patch) == 0 {
+			patch = req.Params
+		}
+		prefs, err := s.store.UpdatePreferences(ctx, patch)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TablePreferences, protocol.HintUpdate, "preferences", protocol.HintScopes{})
+		return prefs, nil
+
+	case protocol.MethodSettingsThemeList:
+		themes, err := s.store.ListCustomThemes(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.SettingsThemeListResult{Themes: themes}, nil
+
+	case protocol.MethodSettingsThemeUpsert:
+		theme, err := decodeParams[protocol.CustomTheme](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		saved, err := s.store.UpsertCustomTheme(ctx, theme)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableCustomThemes, protocol.HintUpdate, saved.ID, protocol.HintScopes{})
+		return saved, nil
+
+	case protocol.MethodSettingsThemeDelete:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.store.DeleteCustomTheme(ctx, p.ID); err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableCustomThemes, protocol.HintDelete, p.ID, protocol.HintScopes{})
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodSettingsNotifList:
+		p, err := decodeParams[protocol.SettingsNotifListParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.store.ListNotifications(ctx, p)
+
+	case protocol.MethodSettingsNotifMarkRead:
+		p, err := decodeParams[protocol.SettingsNotifMarkReadParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.store.MarkNotificationsRead(ctx, p); err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableNotifications, protocol.HintUpdate, p.ID, protocol.HintScopes{})
+		return protocol.OKResult{OK: true}, nil
+	}
+	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+// --- 25. usage.* ---
+
+func (s *Server) handleUsageRPC(ctx context.Context, req protocol.Request) (any, error) {
+	switch req.Method {
+	case protocol.MethodUsageSummary:
+		p, err := decodeParams[protocol.UsageSummaryParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.store.GetUsageSummary(ctx, p)
+
+	case protocol.MethodUsageThread:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.store.GetThreadUsage(ctx, p.ID)
+	}
+	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}

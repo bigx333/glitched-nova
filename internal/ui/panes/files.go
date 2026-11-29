@@ -1,0 +1,1023 @@
+package panes
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/csv"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/netimage"
+
+	"capy/internal/protocol"
+	"capy/internal/ui/state"
+	"capy/internal/ui/theme"
+)
+
+// --- PaneFiles (Workspace + Drive file tree with ui.Outline) ---
+
+type filesPaneState struct {
+	outline       ui.OutlineState[string]
+	selectedIdx   int
+	filter        string
+	filterHandle  ui.Handle
+	showNewFile   bool
+	newFilePath   string
+	newFileHandle ui.Handle
+
+	rootPath string
+	loading  bool
+	loaded   bool
+	errMsg   string
+
+	// Workspace entries keyed by normalized relative path.
+	entries      map[string]protocol.FileEntry
+	children     map[string][]string
+	roots        []string
+	driveEntries []protocol.DriveEntry
+	driveVolID   string
+}
+
+func (m *Manager) filesStateFor(key string) *filesPaneState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s, ok := m.fileTrees[key]; ok {
+		return s
+	}
+	s := &filesPaneState{
+		selectedIdx: -1,
+		entries:     make(map[string]protocol.FileEntry),
+		children:    make(map[string][]string),
+	}
+	s.outline.List.Selected = &s.selectedIdx
+	s.outline.Indent = 14
+	m.fileTrees[key] = s
+	return s
+}
+
+// SetFilesEntries seeds workspace file entries directly for a PaneFiles tab
+// (useful in tests and instant optimistic updates).
+func (m *Manager) SetFilesEntries(threadID, tabID, rootPath string, entries []protocol.FileEntry) {
+	fs := m.filesStateFor(paneKey(threadID, tabID))
+	fs.rootPath = rootPath
+	fs.loaded = true
+	fs.loading = false
+	fs.errMsg = ""
+	fs.rebuildTree(entries)
+}
+
+func (fs *filesPaneState) rebuildTree(entries []protocol.FileEntry) {
+	fs.entries = make(map[string]protocol.FileEntry, len(entries))
+	fs.children = make(map[string][]string)
+	fs.roots = nil
+
+	for _, e := range entries {
+		norm := strings.TrimPrefix(filepath.ToSlash(e.Path), "./")
+		if norm == "" || norm == "." {
+			continue
+		}
+		e.Path = norm
+		if e.Name == "" {
+			e.Name = filepath.Base(norm)
+		}
+		fs.entries[norm] = e
+		// Ensure synthetic parent directory nodes exist for nested paths.
+		dir := filepath.ToSlash(filepath.Dir(norm))
+		for dir != "." && dir != "/" && dir != "" {
+			if _, ok := fs.entries[dir]; !ok {
+				fs.entries[dir] = protocol.FileEntry{
+					Name:  filepath.Base(dir),
+					Path:  dir,
+					IsDir: true,
+				}
+			}
+			next := filepath.ToSlash(filepath.Dir(dir))
+			if next == dir {
+				break
+			}
+			dir = next
+		}
+	}
+
+	for path := range fs.entries {
+		parent := filepath.ToSlash(filepath.Dir(path))
+		if parent == "." || parent == "/" || parent == "" {
+			fs.roots = append(fs.roots, path)
+		} else {
+			fs.children[parent] = append(fs.children[parent], path)
+		}
+	}
+
+	sortPaths := func(paths []string) {
+		slices.SortFunc(paths, func(a, b string) int {
+			ea, eb := fs.entries[a], fs.entries[b]
+			if ea.IsDir != eb.IsDir {
+				if ea.IsDir {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(strings.ToLower(ea.Name), strings.ToLower(eb.Name))
+		})
+	}
+	sortPaths(fs.roots)
+	for parent, kids := range fs.children {
+		sortPaths(kids)
+		fs.children[parent] = kids
+		if fs.entries[parent].IsDir {
+			fs.outline.Open.Add(parent)
+		}
+	}
+	fs.outline.Generation++
+}
+
+func (m *Manager) loadFilesTree(st *state.AppState, fs *filesPaneState, rootPath string) {
+	if fs.loading {
+		return
+	}
+	fs.loading = true
+	fs.errMsg = ""
+	fs.rootPath = rootPath
+	backend := st.Backend
+
+	go func() {
+		var entries []protocol.FileEntry
+		var loadErr error
+
+		if backend != nil && rootPath != "" {
+			var res protocol.FSListResult
+			err := backend.Call(context.Background(), protocol.MethodFSList, protocol.FSListParams{
+				RootPath: rootPath,
+				Depth:    4,
+			}, &res)
+			if err == nil {
+				entries = res.Entries
+			} else if !errors.Is(err, state.ErrBackendUnavailable) {
+				loadErr = err
+			}
+		}
+
+		// Local disk fallback when running without a live daemon RPC.
+		if len(entries) == 0 && loadErr == nil && rootPath != "" {
+			if local, err := scanLocalEntries(rootPath, 3, 250); err == nil {
+				entries = local
+			}
+		}
+
+		m.postUI(st, func() {
+			fs.loading = false
+			fs.loaded = true
+			if loadErr != nil {
+				fs.errMsg = loadErr.Error()
+				return
+			}
+			fs.rebuildTree(entries)
+		})
+	}()
+}
+
+func scanLocalEntries(root string, maxDepth, maxItems int) ([]protocol.FileEntry, error) {
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
+		return nil, err
+	}
+	var out []protocol.FileEntry
+	var walk func(abs, rel string, depth int)
+	walk = func(abs, rel string, depth int) {
+		if depth > maxDepth || len(out) >= maxItems {
+			return
+		}
+		dirEntries, err := os.ReadDir(abs)
+		if err != nil {
+			return
+		}
+		for _, de := range dirEntries {
+			if len(out) >= maxItems {
+				return
+			}
+			name := de.Name()
+			if name == ".git" || name == "node_modules" || name == ".DS_Store" {
+				continue
+			}
+			childRel := name
+			if rel != "" {
+				childRel = rel + "/" + name
+			}
+			fi, _ := de.Info()
+			entry := protocol.FileEntry{
+				Name:  name,
+				Path:  childRel,
+				IsDir: de.IsDir(),
+			}
+			if fi != nil {
+				entry.Size = fi.Size()
+				entry.ModTime = fi.ModTime()
+			}
+			out = append(out, entry)
+			if de.IsDir() && depth < maxDepth {
+				walk(filepath.Join(abs, name), childRel, depth+1)
+			}
+		}
+	}
+	walk(root, "", 0)
+	return out, nil
+}
+
+func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, leafID string, _ bool) ui.Element {
+	p := theme.Current(c)
+	key := paneKey(threadID, tab.ID)
+	fs := m.filesStateFor(key)
+	rootPath := workspaceRootForThread(st, threadID)
+	if fs.rootPath == "" && rootPath != "" {
+		fs.rootPath = rootPath
+	}
+
+	if !fs.loaded && !fs.loading {
+		m.loadFilesTree(st, fs, rootPath)
+	}
+
+	root := ui.Column(c.Key("pane-files-" + key)).
+		Grow(1).
+		Fill().
+		Background(p.Panel)
+
+	root.Children(func() {
+		// Top toolbar: live filter + New File + Refresh + Finder + External Editor
+		paneToolbar(c, "files-bar-"+key, func() {
+			theme.Icon(c, "magnifyingglass", 12, p.TextMuted)
+			ui.TextInput(c.Key("files-filter-"+key), &fs.filter).
+				Bind(&fs.filterHandle).
+				Placeholder("Filter files...").
+				Grow(1)
+
+			compactButton(c, "files-new-"+key, "plus", "New", fs.showNewFile).OnClick(func() {
+				fs.showNewFile = !fs.showNewFile
+			})
+			theme.IconButton(c.Key("files-refresh-"+key), "arrow.clockwise", "Refresh file tree", false).
+				OnClick(func() {
+					m.loadFilesTree(st, fs, rootPath)
+				})
+			theme.IconButton(c.Key("files-finder-"+key), "folder", "Reveal in Finder", false).
+				OnClick(func() {
+					target := selectedAbsPath(fs, rootPath)
+					if target != "" {
+						mygo.Shell.ShowItemInFolder(target)
+					} else {
+						st.PushToast(state.ToastInfo, "Reveal in Finder", "No local workspace path available.")
+					}
+				})
+			theme.IconButton(c.Key("files-ext-"+key), "arrow.up.forward.square", "Open in External Editor", false).
+				OnClick(func() {
+					target := selectedAbsPath(fs, rootPath)
+					if target == "" {
+						return
+					}
+					if m.OnOpenExternalEditor != nil {
+						m.OnOpenExternalEditor(target)
+					} else {
+						_ = mygo.Shell.OpenPath(target)
+					}
+				})
+		})
+		theme.Divider(c)
+
+		// Optional inline New File bar
+		if fs.showNewFile {
+			ui.Row(c.Key("files-new-row-" + key)).
+				FillWidth().
+				Padding(6, 10).
+				Gap(6).
+				AlignItems(ui.Center).
+				Background(p.Surface).
+				Children(func() {
+					inp := ui.TextInput(c.Key("files-new-in-"+key), &fs.newFilePath).
+						Bind(&fs.newFileHandle).
+						Placeholder("path/to/file.go").
+						Grow(1)
+					createFn := func() {
+						rel := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(fs.newFilePath)), "/")
+						if rel == "" {
+							return
+						}
+						fs.newFilePath = ""
+						fs.showNewFile = false
+						if st.Backend != nil && rootPath != "" {
+							backend := st.Backend
+							go func() {
+								var res protocol.FSWriteResult
+								err := backend.Call(context.Background(), protocol.MethodFSWrite, protocol.FSWriteParams{
+									RootPath: rootPath,
+									RelPath:  rel,
+									Content:  "",
+								}, &res)
+								m.postUI(st, func() {
+									if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+										st.PushToast(state.ToastError, "Create file failed", err.Error())
+										return
+									}
+									fs.entries[rel] = protocol.FileEntry{Name: filepath.Base(rel), Path: rel}
+									all := make([]protocol.FileEntry, 0, len(fs.entries))
+									for _, e := range fs.entries {
+										all = append(all, e)
+									}
+									fs.rebuildTree(all)
+									m.openFileTab(st, threadID, leafID, rel, 0)
+								})
+							}()
+						} else {
+							fs.entries[rel] = protocol.FileEntry{Name: filepath.Base(rel), Path: rel}
+							all := make([]protocol.FileEntry, 0, len(fs.entries))
+							for _, e := range fs.entries {
+								all = append(all, e)
+							}
+							fs.rebuildTree(all)
+							m.openFileTab(st, threadID, leafID, rel, 0)
+						}
+					}
+					inp.OnSubmit(createFn)
+					compactButton(c, "files-new-ok-"+key, "checkmark", "Create", true).OnClick(createFn)
+				})
+			theme.Divider(c)
+		}
+
+		if fs.errMsg != "" {
+			ui.Row(c).FillWidth().Padding(8, 12).Background(p.DangerSoft).Children(func() {
+				ui.Text(c, fs.errMsg).FontSize(12).TextColor(p.Danger)
+			})
+		}
+
+		// Compute filtered roots/children when a live filter is typed.
+		filterQ := strings.ToLower(strings.TrimSpace(fs.filter))
+		if filterQ != "" {
+			var matches []string
+			for path, e := range fs.entries {
+				if !e.IsDir && strings.Contains(strings.ToLower(path), filterQ) {
+					matches = append(matches, path)
+				}
+			}
+			slices.Sort(matches)
+			if len(matches) == 0 {
+				theme.EmptyState(c, "magnifyingglass", "No matching files", "No workspace files match \""+fs.filter+"\".", nil)
+			} else {
+				ui.Scroll(c.Key("files-filtered-" + key)).Grow(1).FillWidth().Padding(4).Children(func() {
+					for _, path := range matches {
+						rel := path
+						entry := fs.entries[rel]
+						row := ui.Row(c.Key("ff-" + key + "-" + rel)).
+							FillWidth().
+							Padding(5, 10).
+							AlignItems(ui.Center).
+							Gap(7).
+							Radius(theme.ControlRadius)
+						if row.Hovered() {
+							row.Background(p.SurfaceHover)
+						}
+						row.OnClick(func() {
+							m.openFileTab(st, threadID, leafID, rel, 0)
+						})
+						row.Children(func() {
+							theme.Icon(c, fileIconName(rel, false), 13, p.Accent)
+							ui.Text(c, rel).FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
+							if entry.GitStatus != "" {
+								renderGitStatusBadge(c, p, entry.GitStatus)
+							}
+						})
+					}
+				})
+			}
+		} else if len(fs.roots) == 0 && !fs.loading {
+			theme.EmptyState(c, "folder", "Workspace files", "No files loaded for this workspace yet.", func() {
+				compactButton(c, "files-empty-ref-"+key, "arrow.clockwise", "Refresh", false).OnClick(func() {
+					m.loadFilesTree(st, fs, rootPath)
+				})
+			})
+		} else {
+			// Primary workspace file tree powered by MyGo ui.Outline.
+			ui.Outline(c.Key("files-outline-"+key), &fs.outline, fs.roots, func(path string) []string {
+				e, ok := fs.entries[path]
+				if !ok || !e.IsDir {
+					return nil
+				}
+				kids := fs.children[path]
+				if kids == nil {
+					return []string{}
+				}
+				return kids
+			}, func(path string) {
+				rel := path
+				entry := fs.entries[rel]
+				row := ui.Row(c.Key("file-row-" + key + "-" + rel)).
+					Grow(1).
+					AlignItems(ui.Center).
+					Gap(6).
+					Padding(2, 4)
+				row.OnClick(func() {
+					if entry.IsDir {
+						if fs.outline.Open.Has(rel) {
+							fs.outline.Open.Remove(rel)
+						} else {
+							fs.outline.Open.Add(rel)
+						}
+						return
+					}
+					m.openFileTab(st, threadID, leafID, rel, 0)
+				})
+				row.Children(func() {
+					iconColor := p.TextMuted
+					if entry.IsDir {
+						iconColor = p.Accent
+					}
+					theme.Icon(c, fileIconName(rel, entry.IsDir), 13, iconColor)
+					ui.Text(c, entry.Name).FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
+					if entry.GitStatus != "" {
+						renderGitStatusBadge(c, p, entry.GitStatus)
+					}
+				})
+			}).Grow(1).FillWidth()
+		}
+
+		// Optional Drive volumes footer strip
+		if len(st.DriveVolumes) > 0 {
+			theme.Divider(c)
+			ui.Column(c.Key("files-drive-foot-" + key)).
+				FillWidth().
+				Padding(6, 10).
+				Gap(4).
+				Background(p.Surface).
+				Shrink(0).
+				Children(func() {
+					ui.Text(c, "DRIVE VOLUMES").FontSize(10.5).Bold().TextColor(p.TextMuted)
+					ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
+						for _, vol := range st.DriveVolumes {
+							v := vol
+							compactButton(c, "fdrv-"+key+"-"+v.ID, "externaldrive", v.Name, false).OnClick(func() {
+								st.OpenPaneTab(threadID, leafID, state.PaneTab{
+									Kind:       state.PaneDriveFile,
+									Title:      v.Name,
+									ResourceID: v.ID,
+									Path:       "README.md",
+									Closable:   true,
+								})
+							})
+						}
+					})
+				})
+		}
+	})
+
+	return root
+}
+
+func selectedAbsPath(fs *filesPaneState, rootPath string) string {
+	if rootPath == "" {
+		return ""
+	}
+	if fs.selectedIdx >= 0 && fs.selectedIdx < fs.outline.Rows() {
+		rel := fs.outline.Item(fs.selectedIdx)
+		if rel != "" {
+			return filepath.Join(rootPath, filepath.FromSlash(rel))
+		}
+	}
+	return rootPath
+}
+
+func renderGitStatusBadge(c *ui.Context, p theme.Palette, status string) {
+	fg := p.TextMuted
+	bg := p.SurfaceHover
+	switch status {
+	case "M":
+		fg, bg = p.Warning, p.WarningSoft
+	case "A", "?":
+		fg, bg = p.Success, p.SuccessSoft
+	case "D":
+		fg, bg = p.Danger, p.DangerSoft
+	}
+	theme.Badge(c, status, fg, bg)
+}
+
+// --- PaneFile / PaneDriveFile / PaneAttachment (Code editor, Markdown preview, CSV table, Image/Binary) ---
+
+type fileViewMode int
+
+const (
+	fileViewCode fileViewMode = iota
+	fileViewPreview
+	fileViewTable
+)
+
+type filePaneState struct {
+	path        string
+	rootPath    string
+	volumeID    string
+	kind        state.PaneKind
+	loading     bool
+	loaded      bool
+	saving      bool
+	errMsg      string
+	sha256      string
+	mimeType    string
+	fileKind    string // "text" | "binary"
+	size        int64
+	rawBase64   string
+	remoteURL   string
+	viewMode    fileViewMode
+	pendingLine int
+
+	editorState *editor.State
+	tableState  ui.ListState
+	csvRows     [][]string
+	csvHeaders  []string
+	imageSrc    ui.ImageSource
+	imageTried  bool
+}
+
+func (m *Manager) fileStateFor(key string) *filePaneState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s, ok := m.files[key]; ok {
+		return s
+	}
+	buf := editor.NewBuffer("")
+	s := &filePaneState{
+		editorState: &editor.State{
+			Buffer:         buf,
+			LineNumbers:    editor.LineNumbersOn,
+			KeepScrollbars: true,
+		},
+	}
+	m.files[key] = s
+	return s
+}
+
+// SetFileContent pre-populates a PaneFile tab with text (and optional diffBase
+// for git gutter markers), bypassing async RPC load. Useful for tests and direct
+// viewers.
+func (m *Manager) SetFileContent(threadID, tabID, path, content, diffBase, sha string) {
+	fs := m.fileStateFor(paneKey(threadID, tabID))
+	fs.applyLoadedText(path, content, diffBase, sha)
+}
+
+func (fs *filePaneState) applyLoadedText(path, content, diffBase, sha string) {
+	fs.path = path
+	fs.fileKind = "text"
+	fs.sha256 = sha
+	fs.size = int64(len(content))
+	fs.loaded = true
+	fs.loading = false
+	fs.errMsg = ""
+
+	buf := editor.NewBuffer(content)
+	if lang := editor.LanguageForText(path, content); lang != nil {
+		buf.SetLanguage(lang)
+	}
+	buf.MarkSaved()
+	fs.editorState.Buffer = buf
+	if diffBase != "" {
+		baseBuf := editor.NewBuffer(diffBase)
+		if lang := editor.LanguageFor(path); lang != nil {
+			baseBuf.SetLanguage(lang)
+		}
+		fs.editorState.DiffBase = baseBuf
+	} else {
+		fs.editorState.DiffBase = nil
+	}
+
+	if isCSVPath(path) {
+		fs.parseCSV(content)
+		fs.viewMode = fileViewTable
+	} else if isMarkdownPath(path) {
+		fs.viewMode = fileViewCode
+	} else {
+		fs.viewMode = fileViewCode
+	}
+
+	if fs.pendingLine > 0 {
+		fs.editorState.GoTo(editor.Pos{Line: max(0, fs.pendingLine-1), Col: 0})
+		fs.pendingLine = 0
+	}
+}
+
+func (fs *filePaneState) parseCSV(content string) {
+	r := csv.NewReader(strings.NewReader(content))
+	r.FieldsPerRecord = -1
+	if strings.HasSuffix(strings.ToLower(fs.path), ".tsv") {
+		r.Comma = '\t'
+	}
+	records, err := r.ReadAll()
+	if err != nil || len(records) == 0 {
+		fs.csvHeaders = nil
+		fs.csvRows = nil
+		return
+	}
+	fs.csvHeaders = records[0]
+	fs.csvRows = records[1:]
+}
+
+func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, tab state.PaneTab, rootPath string) {
+	if fs.loading {
+		return
+	}
+	fs.loading = true
+	fs.errMsg = ""
+	fs.path = tab.Path
+	fs.rootPath = rootPath
+	fs.volumeID = tab.ResourceID
+	fs.kind = tab.Kind
+	backend := st.Backend
+
+	go func() {
+		var fc protocol.FileContent
+		var loadErr error
+
+		if tab.Kind == state.PaneDriveFile && backend != nil && tab.ResourceID != "" {
+			err := backend.Call(context.Background(), protocol.MethodDriveRead, protocol.DriveReadParams{
+				VolumeID: tab.ResourceID,
+				Path:     tab.Path,
+			}, &fc)
+			if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+				loadErr = err
+			}
+		} else if backend != nil && rootPath != "" && tab.Path != "" {
+			err := backend.Call(context.Background(), protocol.MethodFSRead, protocol.FSReadParams{
+				RootPath: rootPath,
+				RelPath:  tab.Path,
+			}, &fc)
+			if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+				loadErr = err
+			}
+		}
+
+		// Local disk fallback if backend is stubbed and local path exists.
+		if fc.Content == "" && fc.Base64 == "" && loadErr == nil && rootPath != "" && tab.Path != "" {
+			abs := filepath.Join(rootPath, filepath.FromSlash(tab.Path))
+			if raw, err := os.ReadFile(abs); err == nil {
+				if isImagePath(tab.Path) || isLikelyBinary(raw) {
+					fc = protocol.FileContent{
+						Path:   tab.Path,
+						Kind:   "binary",
+						Base64: base64.StdEncoding.EncodeToString(raw),
+						Size:   int64(len(raw)),
+					}
+				} else {
+					fc = protocol.FileContent{
+						Path:    tab.Path,
+						Kind:    "text",
+						Content: string(raw),
+						Size:    int64(len(raw)),
+					}
+				}
+			}
+		}
+
+		m.postUI(st, func() {
+			fs.loading = false
+			fs.loaded = true
+			if loadErr != nil {
+				fs.errMsg = loadErr.Error()
+				return
+			}
+			fs.mimeType = fc.MimeType
+			fs.size = fc.Size
+			if fc.Kind == "binary" || (fc.Base64 != "" && fc.Content == "") {
+				fs.fileKind = "binary"
+				fs.rawBase64 = fc.Base64
+				fs.sha256 = fc.SHA256
+				fs.imageTried = false
+				fs.imageSrc = nil
+				return
+			}
+			fs.applyLoadedText(tab.Path, fc.Content, "", fc.SHA256)
+		})
+	}()
+}
+
+func (m *Manager) saveFileContent(st *state.AppState, threadID, leafID, tabID string, fs *filePaneState) {
+	if fs.saving || fs.editorState == nil || fs.editorState.Buffer == nil {
+		return
+	}
+	content := fs.editorState.Buffer.String()
+	fs.saving = true
+	fs.errMsg = ""
+	backend := st.Backend
+	rootPath := fs.rootPath
+	relPath := fs.path
+	expectedSHA := fs.sha256
+	kind := fs.kind
+	volID := fs.volumeID
+
+	go func() {
+		var saveErr error
+		var newSHA string
+
+		if kind == state.PaneDriveFile && backend != nil && volID != "" {
+			var ok protocol.OKResult
+			saveErr = backend.Call(context.Background(), protocol.MethodDriveWrite, protocol.DriveWriteParams{
+				VolumeID: volID,
+				Path:     relPath,
+				Content:  content,
+			}, &ok)
+		} else if backend != nil && rootPath != "" && relPath != "" {
+			var res protocol.FSWriteResult
+			saveErr = backend.Call(context.Background(), protocol.MethodFSWrite, protocol.FSWriteParams{
+				RootPath:    rootPath,
+				RelPath:     relPath,
+				Content:     content,
+				ExpectedSHA: expectedSHA,
+			}, &res)
+			if saveErr == nil {
+				newSHA = res.SHA256
+			}
+		} else {
+			saveErr = state.ErrBackendUnavailable
+		}
+
+		m.postUI(st, func() {
+			fs.saving = false
+			if saveErr != nil {
+				fs.errMsg = saveErr.Error()
+				st.PushToast(state.ToastError, "Save failed", saveErr.Error())
+				return
+			}
+			if newSHA != "" {
+				fs.sha256 = newSHA
+			}
+			fs.editorState.Buffer.MarkSaved()
+			setPaneTabDirty(st, threadID, leafID, tabID, false)
+			st.PushToast(state.ToastSuccess, "Saved", filepath.Base(relPath))
+		})
+	}()
+}
+
+func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, leafID string, active bool) ui.Element {
+	p := theme.Current(c)
+	key := paneKey(threadID, tab.ID)
+	fs := m.fileStateFor(key)
+	scroll := m.scrollFor(key)
+	rootPath := workspaceRootForThread(st, threadID)
+	if fs.rootPath == "" && rootPath != "" {
+		fs.rootPath = rootPath
+	}
+
+	// Reload if tab path changed or not loaded yet.
+	if (!fs.loaded && !fs.loading) || (tab.Path != "" && fs.path != "" && fs.path != tab.Path && !fs.loading) {
+		if strings.HasPrefix(tab.Path, "http://") || strings.HasPrefix(tab.Path, "https://") {
+			fs.path = tab.Path
+			fs.remoteURL = tab.Path
+			fs.fileKind = "binary"
+			fs.loaded = true
+		} else {
+			m.loadFileContent(st, fs, tab, rootPath)
+		}
+	}
+
+	dirty := fs.editorState != nil && fs.editorState.Buffer != nil && fs.editorState.Buffer.Modified()
+	setPaneTabDirty(st, threadID, leafID, tab.ID, dirty)
+
+	// Configure editor font size from preferences.
+	if fs.editorState != nil {
+		fontSize := st.Preferences.CodeFontSize
+		if fontSize <= 0 {
+			fontSize = 13
+		}
+		fs.editorState.Font = ui.Font{Family: "monospace", Size: fontSize}
+		fs.editorState.ReadOnly = tab.Kind == state.PaneAttachment
+	}
+
+	root := ui.Column(c.Key("pane-file-" + key)).
+		Grow(1).
+		Fill().
+		Background(p.Panel)
+
+	// Scoped Cmd+S save shortcut when this file pane is active.
+	if active && fs.fileKind != "binary" && tab.Kind != state.PaneAttachment {
+		if c.Shortcut(ui.Cmd, ui.KeyS) {
+			m.saveFileContent(st, threadID, leafID, tab.ID, fs)
+		}
+	}
+
+	displayPath := tab.Path
+	if displayPath == "" {
+		displayPath = fs.path
+	}
+	if displayPath == "" {
+		displayPath = tab.Title
+	}
+	isMD := isMarkdownPath(displayPath)
+	isCSV := isCSVPath(displayPath)
+
+	root.Children(func() {
+		// File header toolbar
+		paneToolbar(c, "file-bar-"+key, func() {
+			theme.Icon(c, fileIconName(displayPath, false), 13, p.Accent)
+			ui.Text(c, displayPath).FontSize(12).Bold().TextColor(p.Text).Grow(1).SingleLine()
+
+			if dirty {
+				theme.Badge(c, "Modified", p.Warning, p.WarningSoft)
+			}
+			if fs.saving {
+				theme.Spinner(c, 12, p.Accent)
+			}
+
+			if isMD {
+				compactButton(c, "file-md-code-"+key, "doc.text", "Code", fs.viewMode == fileViewCode).OnClick(func() {
+					fs.viewMode = fileViewCode
+				})
+				compactButton(c, "file-md-prev-"+key, "eye", "Preview", fs.viewMode == fileViewPreview).OnClick(func() {
+					fs.viewMode = fileViewPreview
+				})
+			}
+			if isCSV {
+				compactButton(c, "file-csv-tbl-"+key, "tablecells", "Table", fs.viewMode == fileViewTable).OnClick(func() {
+					if fs.editorState != nil && fs.editorState.Buffer != nil {
+						fs.parseCSV(fs.editorState.Buffer.String())
+					}
+					fs.viewMode = fileViewTable
+				})
+				compactButton(c, "file-csv-raw-"+key, "doc.text", "Raw", fs.viewMode == fileViewCode).OnClick(func() {
+					fs.viewMode = fileViewCode
+				})
+			}
+
+			if fs.fileKind != "binary" && tab.Kind != state.PaneAttachment {
+				compactButton(c, "file-save-"+key, "square.and.arrow.down", "Save", dirty).OnClick(func() {
+					m.saveFileContent(st, threadID, leafID, tab.ID, fs)
+				})
+			}
+			theme.IconButton(c.Key("file-reload-"+key), "arrow.clockwise", "Reload file", false).
+				OnClick(func() {
+					fs.loaded = false
+					m.loadFileContent(st, fs, tab, rootPath)
+				})
+		})
+		theme.Divider(c)
+
+		if fs.errMsg != "" {
+			ui.Row(c).FillWidth().Padding(6, 12).Background(p.DangerSoft).Children(func() {
+				ui.Text(c, fs.errMsg).FontSize(12).TextColor(p.Danger)
+			})
+		}
+
+		switch {
+		case fs.loading && !fs.loaded:
+			ui.Column(c).Grow(1).Fill().Center().Gap(8).Children(func() {
+				theme.Spinner(c, 18, p.Accent)
+				ui.Text(c, "Loading "+filepath.Base(displayPath)+"...").FontSize(12.5).TextColor(p.TextMuted)
+			})
+
+		case fs.fileKind == "binary":
+			renderBinaryOrMediaFile(c, p, fs, displayPath, rootPath, key)
+
+		case isMD && fs.viewMode == fileViewPreview:
+			src := ""
+			if fs.editorState != nil && fs.editorState.Buffer != nil {
+				src = fs.editorState.Buffer.String()
+			}
+			ui.Scroll(c.Key("file-md-scroll-" + key)).
+				TrackScroll(scroll).
+				Grow(1).
+				FillWidth().
+				Padding(16, 20).
+				Children(func() {
+					markdown.View(c.Key("file-md-view-"+key), src, &m.mdOpts).FillWidth()
+				})
+
+		case isCSV && fs.viewMode == fileViewTable && len(fs.csvHeaders) > 0:
+			cols := make([]ui.TableColumn, len(fs.csvHeaders))
+			for i, h := range fs.csvHeaders {
+				title := strings.TrimSpace(h)
+				if title == "" {
+					title = fmt.Sprintf("Col %d", i+1)
+				}
+				cols[i] = ui.TableColumn{
+					ID:       fmt.Sprintf("col-%d", i),
+					Title:    title,
+					MinWidth: 90,
+					Sortable: true,
+				}
+			}
+			ui.Table(c.Key("file-csv-table-"+key), &fs.tableState, cols, len(fs.csvRows), func(rowIdx, colIdx int) {
+				val := ""
+				if rowIdx >= 0 && rowIdx < len(fs.csvRows) && colIdx >= 0 && colIdx < len(fs.csvRows[rowIdx]) {
+					val = fs.csvRows[rowIdx][colIdx]
+				}
+				ui.Text(c, val).FontSize(12).TextColor(p.Text).SingleLine()
+			}).Grow(1).Fill()
+
+		default:
+			editor.View(c.Key("file-editor-"+key), fs.editorState).Grow(1).Fill()
+		}
+	})
+
+	return root
+}
+
+func renderBinaryOrMediaFile(c *ui.Context, p theme.Palette, fs *filePaneState, displayPath, rootPath, key string) {
+	if fs.remoteURL != "" && isImagePath(displayPath) {
+		ui.Column(c.Key("file-netimg-" + key)).Grow(1).Fill().Center().Padding(16).Children(func() {
+			netimage.Image(c, fs.remoteURL, netimage.Options{Fit: ui.Contain}).Grow(1).Fill()
+		})
+		return
+	}
+
+	if isImagePath(displayPath) && fs.rawBase64 != "" {
+		if !fs.imageTried {
+			fs.imageTried = true
+			if raw, err := base64.StdEncoding.DecodeString(fs.rawBase64); err == nil {
+				if img, err := ui.DecodeImage(raw); err == nil {
+					fs.imageSrc = img
+				}
+			}
+		}
+		if fs.imageSrc != nil {
+			ui.Column(c.Key("file-img-" + key)).Grow(1).Fill().Center().Padding(16).Children(func() {
+				ui.Image(c, fs.imageSrc).Fit(ui.Contain).Grow(1).Fill()
+			})
+			return
+		}
+	}
+
+	meta := fmt.Sprintf("%s · %d bytes", displayPath, fs.size)
+	if fs.mimeType != "" {
+		meta = fs.mimeType + " · " + meta
+	}
+	theme.EmptyState(c, "doc", "Binary or media file", meta, func() {
+		if rootPath != "" && fs.path != "" {
+			compactButton(c, "bin-reveal-"+key, "folder", "Reveal in Finder", false).OnClick(func() {
+				mygo.Shell.ShowItemInFolder(filepath.Join(rootPath, filepath.FromSlash(fs.path)))
+			})
+		}
+	})
+}
+
+func setPaneTabDirty(st *state.AppState, threadID, leafID, tabID string, dirty bool) {
+	if st == nil || threadID == "" || leafID == "" || tabID == "" {
+		return
+	}
+	layout := st.LayoutForThread(threadID)
+	leaf := layout.Root.FindNode(leafID)
+	if leaf == nil || leaf.IsSplit {
+		return
+	}
+	for i := range leaf.Tabs {
+		if leaf.Tabs[i].ID == tabID {
+			leaf.Tabs[i].Dirty = dirty
+			return
+		}
+	}
+}
+
+func fileIconName(path string, isDir bool) string {
+	if isDir {
+		return "folder"
+	}
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".md", ".markdown", ".txt":
+		return "doc.text"
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg":
+		return "photo"
+	case ".csv", ".tsv":
+		return "tablecells"
+	case ".json", ".yaml", ".yml", ".toml":
+		return "curlybraces"
+	default:
+		return "doc.text"
+	}
+}
+
+func isMarkdownPath(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	return ext == ".md" || ext == ".markdown" || ext == ".mdx"
+}
+
+func isCSVPath(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	return ext == ".csv" || ext == ".tsv"
+}
+
+func isImagePath(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp":
+		return true
+	}
+	return false
+}
+
+func isLikelyBinary(data []byte) bool {
+	limit := min(len(data), 512)
+	for i := 0; i < limit; i++ {
+		if data[i] == 0 {
+			return true
+		}
+	}
+	return false
+}

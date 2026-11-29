@@ -1,0 +1,791 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"capy/internal/daemon/orchestrator"
+	"capy/internal/daemon/runtime/workspace"
+	"capy/internal/protocol"
+)
+
+// --- 18. issue.* ---
+
+func (s *Server) handleIssueRPC(ctx context.Context, req protocol.Request) (any, error) {
+	switch req.Method {
+	case protocol.MethodIssueList:
+		p, err := decodeParams[protocol.IssueListParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.store.ListIssues(ctx, p)
+
+	case protocol.MethodIssueGet:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.store.GetIssue(ctx, p.ID)
+
+	case protocol.MethodIssueCreate:
+		p, err := decodeParams[protocol.IssueCreateParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		iss, err := s.store.CreateIssue(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableIssues, protocol.HintInsert, iss.ID, protocol.HintScopes{
+			ProjectID: iss.ProjectID,
+			IssueID:   iss.ID,
+		})
+		return iss, nil
+
+	case protocol.MethodIssueUpdate:
+		p, err := decodeParams[protocol.IssueUpdateParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		iss, err := s.store.UpdateIssue(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableIssues, protocol.HintUpdate, iss.ID, protocol.HintScopes{
+			ProjectID: iss.ProjectID,
+			IssueID:   iss.ID,
+		})
+		return iss, nil
+
+	case protocol.MethodIssueDelete:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		iss, _ := s.store.GetIssue(ctx, p.ID)
+		if err := s.store.DeleteIssue(ctx, p.ID); err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableIssues, protocol.HintDelete, p.ID, protocol.HintScopes{
+			ProjectID: iss.ProjectID,
+			IssueID:   p.ID,
+		})
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodIssueMove:
+		p, err := decodeParams[protocol.IssueMoveParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		iss, err := s.store.MoveIssue(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableIssues, protocol.HintUpdate, iss.ID, protocol.HintScopes{
+			ProjectID: iss.ProjectID,
+			IssueID:   iss.ID,
+		})
+		return iss, nil
+
+	case protocol.MethodIssueComments:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		comments, err := s.store.ListIssueComments(ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.IssueCommentsResult{Comments: comments}, nil
+
+	case protocol.MethodIssueAddComment:
+		p, err := decodeParams[protocol.IssueAddCommentParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		c, err := s.store.AddIssueComment(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableIssueComments, protocol.HintInsert, c.ID, protocol.HintScopes{IssueID: p.IssueID})
+		return c, nil
+
+	case protocol.MethodIssueRelationAdd:
+		p, err := decodeParams[protocol.IssueRelationAddParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		rel, err := s.store.AddIssueRelation(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableIssueRelations, protocol.HintInsert, rel.ID, protocol.HintScopes{IssueID: p.IssueID})
+		return rel, nil
+
+	case protocol.MethodIssueRelationDelete:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.store.DeleteIssueRelation(ctx, p.ID); err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableIssueRelations, protocol.HintDelete, p.ID, protocol.HintScopes{})
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodIssueStateList:
+		states, err := s.store.ListIssueStates(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.IssueStateListResult{States: states}, nil
+
+	case protocol.MethodIssueStateUpsert:
+		st, err := decodeParams[protocol.IssueState](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		saved, err := s.store.UpsertIssueState(ctx, st)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableIssueStates, protocol.HintUpdate, saved.ID, protocol.HintScopes{})
+		return saved, nil
+
+	case protocol.MethodIssueStateDelete:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.store.DeleteIssueState(ctx, p.ID); err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableIssueStates, protocol.HintDelete, p.ID, protocol.HintScopes{})
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodIssueStateReorder:
+		p, err := decodeParams[protocol.IssueStateReorderParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.store.ReorderIssueStates(ctx, p.StateIDs); err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableIssueStates, protocol.HintUpdate, "", protocol.HintScopes{})
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodIssueLabelList:
+		labels, err := s.store.ListIssueLabels(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.IssueLabelListResult{Labels: labels}, nil
+
+	case protocol.MethodIssueLabelUpsert:
+		lbl, err := decodeParams[protocol.IssueLabel](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		saved, err := s.store.UpsertIssueLabel(ctx, lbl)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableIssueLabels, protocol.HintUpdate, saved.ID, protocol.HintScopes{})
+		return saved, nil
+
+	case protocol.MethodIssueLabelDelete:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.store.DeleteIssueLabel(ctx, p.ID); err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableIssueLabels, protocol.HintDelete, p.ID, protocol.HintScopes{})
+		return protocol.OKResult{OK: true}, nil
+	}
+	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+// --- 19. automation.* ---
+
+func (s *Server) handleAutomationRPC(ctx context.Context, req protocol.Request) (any, error) {
+	switch req.Method {
+	case protocol.MethodAutomationList:
+		p, err := decodeParams[protocol.AutomationListParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		autos, err := s.store.ListAutomations(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.AutomationListResult{Automations: autos}, nil
+
+	case protocol.MethodAutomationGet:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.store.GetAutomation(ctx, p.ID)
+
+	case protocol.MethodAutomationCreate:
+		p, err := decodeParams[protocol.AutomationCreateParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(p.CronExpr) != "" {
+			if _, err := orchestrator.ValidateCronExpr(p.CronExpr, p.Timezone); err != nil {
+				return nil, err
+			}
+		}
+		auto, err := s.store.CreateAutomation(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		_ = s.scheduler.Reload(ctx)
+		if fresh, ferr := s.store.GetAutomation(ctx, auto.ID); ferr == nil {
+			auto = fresh
+		}
+		s.engine.EmitHint(ctx, protocol.TableAutomations, protocol.HintInsert, auto.ID, protocol.HintScopes{
+			ProjectID:    auto.ProjectID,
+			AutomationID: auto.ID,
+		})
+		return auto, nil
+
+	case protocol.MethodAutomationUpdate:
+		p, err := decodeParams[protocol.AutomationUpdateParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if p.CronExpr != nil && strings.TrimSpace(*p.CronExpr) != "" {
+			tz := ""
+			if p.Timezone != nil {
+				tz = *p.Timezone
+			}
+			if _, err := orchestrator.ValidateCronExpr(*p.CronExpr, tz); err != nil {
+				return nil, err
+			}
+		}
+		auto, err := s.store.UpdateAutomation(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		_ = s.scheduler.Reload(ctx)
+		if fresh, ferr := s.store.GetAutomation(ctx, auto.ID); ferr == nil {
+			auto = fresh
+		}
+		s.engine.EmitHint(ctx, protocol.TableAutomations, protocol.HintUpdate, auto.ID, protocol.HintScopes{
+			ProjectID:    auto.ProjectID,
+			AutomationID: auto.ID,
+		})
+		return auto, nil
+
+	case protocol.MethodAutomationDelete:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.store.DeleteAutomation(ctx, p.ID); err != nil {
+			return nil, err
+		}
+		_ = s.scheduler.Reload(ctx)
+		s.engine.EmitHint(ctx, protocol.TableAutomations, protocol.HintDelete, p.ID, protocol.HintScopes{AutomationID: p.ID})
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodAutomationToggle:
+		p, err := decodeParams[protocol.AutomationToggleParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		auto, err := s.store.ToggleAutomation(ctx, p.ID, p.Enabled)
+		if err != nil {
+			return nil, err
+		}
+		_ = s.scheduler.Reload(ctx)
+		if fresh, ferr := s.store.GetAutomation(ctx, auto.ID); ferr == nil {
+			auto = fresh
+		}
+		s.engine.EmitHint(ctx, protocol.TableAutomations, protocol.HintUpdate, auto.ID, protocol.HintScopes{
+			ProjectID:    auto.ProjectID,
+			AutomationID: auto.ID,
+		})
+		return auto, nil
+
+	case protocol.MethodAutomationTrigger:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.scheduler.TriggerNow(ctx, p.ID)
+
+	case protocol.MethodAutomationRuns:
+		p, err := decodeParams[protocol.AutomationRunsParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		runs, err := s.store.ListAutomationRuns(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.AutomationRunsResult{Runs: runs}, nil
+
+	case protocol.MethodAutomationCancelRun:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.scheduler.CancelRun(ctx, p.ID); err != nil {
+			return nil, err
+		}
+		return protocol.OKResult{OK: true}, nil
+	}
+	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+// --- 20. drive.* ---
+
+func (s *Server) handleDriveRPC(ctx context.Context, req protocol.Request) (any, error) {
+	switch req.Method {
+	case protocol.MethodDriveVolumeList:
+		p, err := decodeParams[protocol.DriveVolumeListParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		vols, err := s.drive.ListVolumes(p.Scope, p.ScopeID)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.DriveVolumeListResult{Volumes: vols}, nil
+
+	case protocol.MethodDriveVolumeCreate:
+		p, err := decodeParams[protocol.DriveVolumeCreateParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		vol, err := s.drive.CreateVolume(p.Scope, p.ScopeID, p.Name)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableDriveVolumes, protocol.HintInsert, vol.ID, protocol.HintScopes{VolumeID: vol.ID})
+		return vol, nil
+
+	case protocol.MethodDriveTree:
+		p, err := decodeParams[protocol.DriveTreeParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		entries, err := s.drive.Tree(p.VolumeID, p.Prefix)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.DriveTreeResult{Entries: entries}, nil
+
+	case protocol.MethodDriveRead:
+		p, err := decodeParams[protocol.DriveReadParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.drive.Read(p.VolumeID, p.Path, p.Version)
+
+	case protocol.MethodDriveWrite:
+		p, err := decodeParams[protocol.DriveWriteParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		entry, ver, err := s.drive.Write(p.VolumeID, p.Path, []byte(p.Content), p.Message)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableDriveEntries, protocol.HintUpdate, entry.Path, protocol.HintScopes{VolumeID: p.VolumeID})
+		s.engine.EmitHint(ctx, protocol.TableDriveVersions, protocol.HintInsert, ver.ID, protocol.HintScopes{VolumeID: p.VolumeID})
+		return entry, nil
+
+	case protocol.MethodDriveDelete:
+		p, err := decodeParams[protocol.DriveDeleteParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		ver, err := s.drive.Delete(p.VolumeID, p.Path, p.Message)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableDriveEntries, protocol.HintDelete, p.Path, protocol.HintScopes{VolumeID: p.VolumeID})
+		s.engine.EmitHint(ctx, protocol.TableDriveVersions, protocol.HintInsert, ver.ID, protocol.HintScopes{VolumeID: p.VolumeID})
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodDriveVersions:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		versions, err := s.drive.Versions(p.ID)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.DriveVersionsResult{Versions: versions}, nil
+
+	case protocol.MethodDriveRestore:
+		p, err := decodeParams[protocol.DriveRestoreParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		vol, ver, err := s.drive.Restore(p.VolumeID, p.Version)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableDriveVolumes, protocol.HintUpdate, vol.ID, protocol.HintScopes{VolumeID: vol.ID})
+		s.engine.EmitHint(ctx, protocol.TableDriveVersions, protocol.HintInsert, ver.ID, protocol.HintScopes{VolumeID: vol.ID})
+		return vol, nil
+	}
+	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+// --- 21. memory.* ---
+
+func (s *Server) handleMemoryRPC(ctx context.Context, req protocol.Request) (any, error) {
+	switch req.Method {
+	case protocol.MethodMemoryList:
+		p, err := decodeParams[protocol.MemoryListParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		topics, err := s.memory.List(p)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.MemoryListResult{Topics: topics}, nil
+
+	case protocol.MethodMemoryGet:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.memory.Get(p.ID)
+
+	case protocol.MethodMemorySave:
+		p, err := decodeParams[protocol.MemorySaveParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		topic, err := s.memory.Save(p)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableMemoryTopics, protocol.HintUpdate, topic.ID, protocol.HintScopes{
+			ProjectID: topic.ProjectID,
+			MemoryID:  topic.ID,
+		})
+		return topic, nil
+
+	case protocol.MethodMemoryForget:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		topic, err := s.memory.Forget(p.ID)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableMemoryTopics, protocol.HintUpdate, topic.ID, protocol.HintScopes{
+			ProjectID: topic.ProjectID,
+			MemoryID:  topic.ID,
+		})
+		return topic, nil
+
+	case protocol.MethodMemoryRestore:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		topic, err := s.memory.Restore(p.ID)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableMemoryTopics, protocol.HintUpdate, topic.ID, protocol.HintScopes{
+			ProjectID: topic.ProjectID,
+			MemoryID:  topic.ID,
+		})
+		return topic, nil
+	}
+	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+// --- 22. skill.* ---
+
+func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any, error) {
+	switch req.Method {
+	case protocol.MethodSkillList:
+		p, err := decodeParams[protocol.SkillListParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		dbSkills, err := s.store.ListSkills(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		// Merge discovered on-disk SKILL.md files (deduplicated by name/path).
+		var projectRoot string
+		if p.ProjectID != "" {
+			if proj, perr := s.store.GetProject(ctx, p.ProjectID); perr == nil {
+				projectRoot = proj.RootPath
+			}
+		}
+		seen := make(map[string]bool, len(dbSkills))
+		for _, sk := range dbSkills {
+			seen[sk.Scope+":"+sk.Name] = true
+		}
+		if discovered, derr := s.skills.Discover(projectRoot, p.ProjectID); derr == nil {
+			for _, sk := range discovered {
+				if p.Scope != "" && sk.Scope != p.Scope {
+					continue
+				}
+				key := sk.Scope + ":" + sk.Name
+				if !seen[key] {
+					seen[key] = true
+					dbSkills = append(dbSkills, sk)
+				}
+			}
+		}
+		return protocol.SkillListResult{Skills: dbSkills}, nil
+
+	case protocol.MethodSkillGet:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.store.GetSkill(ctx, p.ID)
+
+	case protocol.MethodSkillSave:
+		p, err := decodeParams[protocol.SkillSaveParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		sk, err := s.store.SaveSkill(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		// Also materialize SKILL.md on disk under dataDir/skills for local inspection.
+		skillsRoot := filepath.Join(s.cfg.DataDir, "skills")
+		if p.ProjectID != "" {
+			if proj, perr := s.store.GetProject(ctx, p.ProjectID); perr == nil && proj.RootPath != "" {
+				skillsRoot = filepath.Join(proj.RootPath, ".agents", "skills")
+			}
+		}
+		_, _ = workspace.SaveSkill(skillsRoot, sk)
+		s.engine.EmitHint(ctx, protocol.TableSkills, protocol.HintUpdate, sk.ID, protocol.HintScopes{ProjectID: sk.ProjectID})
+		return sk, nil
+
+	case protocol.MethodSkillDelete:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if existing, err := s.store.GetSkill(ctx, p.ID); err == nil && existing.SourcePath != "" {
+			_ = workspace.DeleteSkill(existing.SourcePath)
+		}
+		if err := s.store.DeleteSkill(ctx, p.ID); err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableSkills, protocol.HintDelete, p.ID, protocol.HintScopes{})
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodSkillToggle:
+		p, err := decodeParams[protocol.SkillToggleParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		sk, err := s.store.ToggleSkill(ctx, p.ID, p.Enabled)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableSkills, protocol.HintUpdate, sk.ID, protocol.HintScopes{ProjectID: sk.ProjectID})
+		return sk, nil
+
+	case protocol.MethodSkillInstall:
+		p, err := decodeParams[protocol.SkillInstallParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		src := strings.TrimSpace(p.SourceURL)
+		if src == "" {
+			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "sourceUrl is required", false)
+		}
+		var content string
+		var name string
+		if strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://") {
+			httpClient := &http.Client{Timeout: 15 * time.Second}
+			hreq, err := http.NewRequestWithContext(ctx, http.MethodGet, src, nil)
+			if err != nil {
+				return nil, err
+			}
+			resp, err := httpClient.Do(hreq)
+			if err != nil {
+				return nil, err
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "failed to fetch skill from sourceUrl", true)
+			}
+			b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			if err != nil {
+				return nil, err
+			}
+			content = string(b)
+			name = strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))
+		} else {
+			parsed, err := workspace.ParseSkillFile(src, p.Scope, p.ProjectID)
+			if err != nil {
+				return nil, err
+			}
+			content = parsed.Content
+			name = parsed.Name
+		}
+		if name == "" || strings.EqualFold(name, "SKILL") {
+			name = "installed-skill"
+		}
+		scope := p.Scope
+		if scope == "" {
+			scope = "global"
+		}
+		sk, err := s.store.SaveSkill(ctx, protocol.SkillSaveParams{
+			Name:      name,
+			Scope:     scope,
+			ProjectID: p.ProjectID,
+			Content:   content,
+		})
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableSkills, protocol.HintInsert, sk.ID, protocol.HintScopes{ProjectID: sk.ProjectID})
+		return sk, nil
+	}
+	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+// --- 23. mcp.* ---
+
+func (s *Server) handleMCPRPC(ctx context.Context, req protocol.Request) (any, error) {
+	switch req.Method {
+	case protocol.MethodMCPList:
+		p, err := decodeParams[protocol.MCPListParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		servers, err := s.store.ListMCPServers(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.MCPListResult{Servers: servers}, nil
+
+	case protocol.MethodMCPGet:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.store.GetMCPServer(ctx, p.ID)
+
+	case protocol.MethodMCPUpsert:
+		srv, err := decodeParams[protocol.MCPServer](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		saved, err := s.store.UpsertMCPServer(ctx, srv)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableMCPServers, protocol.HintUpdate, saved.ID, protocol.HintScopes{
+			ProjectID:   saved.ProjectID,
+			MCPServerID: saved.ID,
+		})
+		return saved, nil
+
+	case protocol.MethodMCPDelete:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		s.mcp.Disconnect(p.ID)
+		if err := s.store.DeleteMCPServer(ctx, p.ID); err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableMCPServers, protocol.HintDelete, p.ID, protocol.HintScopes{MCPServerID: p.ID})
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodMCPToggle:
+		p, err := decodeParams[protocol.MCPToggleParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if !p.Enabled {
+			s.mcp.Disconnect(p.ID)
+		}
+		srv, err := s.store.ToggleMCPServer(ctx, p.ID, p.Enabled)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableMCPServers, protocol.HintUpdate, srv.ID, protocol.HintScopes{
+			ProjectID:   srv.ProjectID,
+			MCPServerID: srv.ID,
+		})
+		return srv, nil
+
+	case protocol.MethodMCPProbe:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		srv, err := s.store.GetMCPServer(ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		probed, probeErr := s.mcp.Probe(ctx, srv)
+		if probeErr != nil {
+			probed.Status = "error"
+			probed.LastError = probeErr.Error()
+		}
+		_ = s.store.UpdateMCPServerStatus(ctx, probed.ID, probed.Status, probed.LastError, probed.Tools)
+		s.engine.EmitHint(ctx, protocol.TableMCPServers, protocol.HintUpdate, probed.ID, protocol.HintScopes{
+			ProjectID:   probed.ProjectID,
+			MCPServerID: probed.ID,
+		})
+		return probed, nil
+
+	case protocol.MethodMCPTools:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		srv, err := s.store.GetMCPServer(ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		tools, err := s.mcp.ListTools(ctx, srv)
+		if err != nil {
+			return nil, err
+		}
+		_ = s.store.UpdateMCPServerStatus(ctx, srv.ID, "ready", "", tools)
+		return protocol.MCPToolsResult{Tools: tools}, nil
+
+	case protocol.MethodMCPCall:
+		p, err := decodeParams[protocol.MCPCallParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		srv, err := s.store.GetMCPServer(ctx, p.ServerID)
+		if err != nil {
+			return nil, err
+		}
+		args := p.Args
+		if len(args) == 0 {
+			args = json.RawMessage("{}")
+		}
+		return s.mcp.CallTool(ctx, srv, p.ToolName, args)
+	}
+	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}

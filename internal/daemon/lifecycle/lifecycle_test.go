@@ -1,0 +1,542 @@
+package lifecycle
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"capy/internal/protocol"
+)
+
+func TestResolvePaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv(EnvDataDir, "")
+	t.Setenv(EnvAllowProdInDev, "")
+
+	// Prod default
+	prod, err := ResolvePaths(PathConfig{Mode: ModeProd, HomeDir: home})
+	if err != nil {
+		t.Fatalf("ResolvePaths prod failed: %v", err)
+	}
+	if prod.Port != DefaultProdPort {
+		t.Fatalf("expected prod port %d, got %d", DefaultProdPort, prod.Port)
+	}
+	if filepath.Base(prod.DataDir) != DefaultProdDirName {
+		t.Fatalf("expected prod dir %s, got %s", DefaultProdDirName, prod.DataDir)
+	}
+
+	// Dev default
+	dev, err := ResolvePaths(PathConfig{Mode: ModeDev, HomeDir: home})
+	if err != nil {
+		t.Fatalf("ResolvePaths dev failed: %v", err)
+	}
+	if dev.Port != DefaultDevPort {
+		t.Fatalf("expected dev port %d, got %d", DefaultDevPort, dev.Port)
+	}
+	if filepath.Base(dev.DataDir) != DefaultDevDirName {
+		t.Fatalf("expected dev dir %s, got %s", DefaultDevDirName, dev.DataDir)
+	}
+
+	// CAPY_DATA_DIR override
+	customDir := filepath.Join(home, "custom-capy")
+	t.Setenv(EnvDataDir, customDir)
+	overridden, err := ResolvePaths(PathConfig{Mode: ModeDev, HomeDir: home})
+	if err != nil {
+		t.Fatalf("ResolvePaths env override failed: %v", err)
+	}
+	if filepath.Base(overridden.DataDir) != "custom-capy" {
+		t.Fatalf("expected custom-capy dataDir, got %s", overridden.DataDir)
+	}
+	t.Setenv(EnvDataDir, "")
+
+	// Refuse Electron Capy's ~/.capy (exact and subpath)
+	if _, err := ResolvePaths(PathConfig{
+		Mode:    ModeProd,
+		HomeDir: home,
+		DataDir: filepath.Join(home, ".capy"),
+	}); !errors.Is(err, ErrElectronDirForbidden) {
+		t.Fatalf("expected ErrElectronDirForbidden for ~/.capy, got %v", err)
+	}
+	if _, err := ResolvePaths(PathConfig{
+		Mode:    ModeProd,
+		HomeDir: home,
+		DataDir: filepath.Join(home, ".capy", "nested"),
+	}); !errors.Is(err, ErrElectronDirForbidden) {
+		t.Fatalf("expected ErrElectronDirForbidden for ~/.capy/nested, got %v", err)
+	}
+
+	// Refuse dev mode against prod dir
+	if _, err := ResolvePaths(PathConfig{
+		Mode:    ModeDev,
+		HomeDir: home,
+		DataDir: prod.DataDir,
+	}); !errors.Is(err, ErrDevProdDirConflict) {
+		t.Fatalf("expected ErrDevProdDirConflict for dev+prodDir, got %v", err)
+	}
+
+	// Refuse dev mode against prod port
+	if _, err := ResolvePaths(PathConfig{
+		Mode:    ModeDev,
+		HomeDir: home,
+		Port:    DefaultProdPort,
+	}); !errors.Is(err, ErrDevProdDirConflict) {
+		t.Fatalf("expected ErrDevProdDirConflict for dev+prodPort, got %v", err)
+	}
+
+	// Explicit override permits dev against prod dir/port
+	allowed, err := ResolvePaths(PathConfig{
+		Mode:           ModeDev,
+		HomeDir:        home,
+		DataDir:        prod.DataDir,
+		Port:           DefaultProdPort,
+		AllowProdInDev: true,
+	})
+	if err != nil {
+		t.Fatalf("expected AllowProdInDev to succeed, got %v", err)
+	}
+	if allowed.Port != DefaultProdPort || allowed.DataDir != prod.DataDir {
+		t.Fatalf("unexpected allowed paths: %+v", allowed)
+	}
+}
+
+func TestInstanceLockContentionAndProbe(t *testing.T) {
+	dir := t.TempDir()
+
+	held, pid, err := IsLockHeld(dir)
+	if err != nil {
+		t.Fatalf("IsLockHeld on empty dir failed: %v", err)
+	}
+	if held || pid != 0 {
+		t.Fatalf("expected unlocked on empty dir, got held=%v pid=%d", held, pid)
+	}
+
+	lock1, err := AcquireLockWithRetry(dir, 3, 5*time.Millisecond)
+	if err != nil {
+		t.Fatalf("AcquireLock failed: %v", err)
+	}
+	defer lock1.Unlock()
+
+	if lock1.PID() != os.Getpid() {
+		t.Fatalf("expected lock PID %d, got %d", os.Getpid(), lock1.PID())
+	}
+
+	held, pid, err = IsLockHeld(dir)
+	if err != nil {
+		t.Fatalf("IsLockHeld while held failed: %v", err)
+	}
+	if !held || pid != os.Getpid() {
+		t.Fatalf("expected held=true pid=%d, got held=%v pid=%d", os.Getpid(), held, pid)
+	}
+
+	// Second acquisition must fail with ErrLockAlreadyHeld.
+	if lock2, err := AcquireLockWithRetry(dir, 3, 5*time.Millisecond); !errors.Is(err, ErrLockAlreadyHeld) {
+		if lock2 != nil {
+			_ = lock2.Unlock()
+		}
+		t.Fatalf("expected ErrLockAlreadyHeld, got %v", err)
+	}
+
+	// Verify retry acquires once the first lock releases during the retry window.
+	go func() {
+		time.Sleep(35 * time.Millisecond)
+		_ = lock1.Unlock()
+	}()
+	lock2, err := AcquireLockWithRetry(dir, 20, 10*time.Millisecond)
+	if err != nil {
+		t.Fatalf("expected AcquireLockWithRetry to succeed after release: %v", err)
+	}
+
+	if err := lock2.Unlock(); err != nil {
+		t.Fatalf("Unlock failed: %v", err)
+	}
+	// Idempotent second unlock.
+	if err := lock2.Unlock(); err != nil {
+		t.Fatalf("second Unlock failed: %v", err)
+	}
+
+	held, _, err = IsLockHeld(dir)
+	if err != nil {
+		t.Fatalf("IsLockHeld after unlock failed: %v", err)
+	}
+	if held {
+		t.Fatalf("expected held=false after unlock")
+	}
+}
+
+func TestTokensAtomic0600AndConstantTimeValidate(t *testing.T) {
+	dir := t.TempDir()
+
+	pair, err := RotateTokens(dir)
+	if err != nil {
+		t.Fatalf("RotateTokens failed: %v", err)
+	}
+	if len(pair.Full) != TokenByteLen*2 || len(pair.Agent) != TokenByteLen*2 {
+		t.Fatalf("unexpected token lengths: full=%d agent=%d", len(pair.Full), len(pair.Agent))
+	}
+	if pair.Full == pair.Agent {
+		t.Fatalf("full and agent tokens must differ")
+	}
+
+	// Check 0600 permissions and no leftover temp files.
+	for _, name := range []string{TokenFileName, AgentTokenFileName} {
+		fi, err := os.Stat(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("stat %s: %v", name, err)
+		}
+		if perm := fi.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("expected %s mode 0600, got %04o", name, perm)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("expected exactly 2 token files (no temp leftovers), got %d", len(entries))
+	}
+
+	readPair, err := ReadTokens(dir)
+	if err != nil {
+		t.Fatalf("ReadTokens failed: %v", err)
+	}
+	if readPair != pair {
+		t.Fatalf("ReadTokens mismatch: got %+v, want %+v", readPair, pair)
+	}
+
+	// Constant-time validation checks.
+	if !ValidateBearer(pair.Full, pair.Full) {
+		t.Fatalf("expected raw full token to validate")
+	}
+	if !ValidateBearer("Bearer "+pair.Full, pair.Full) {
+		t.Fatalf("expected Bearer header to validate")
+	}
+	if !ValidateBearer("bearer "+pair.Full, pair.Full) {
+		t.Fatalf("expected case-insensitive bearer header to validate")
+	}
+	if ValidateBearer("Basic "+pair.Full, pair.Full) {
+		t.Fatalf("Basic auth scheme must not validate")
+	}
+	if ValidateBearer("Bearer wrong", pair.Full) || ValidateBearer("", pair.Full) || ValidateBearer(pair.Full, "") {
+		t.Fatalf("invalid or empty tokens must not validate")
+	}
+
+	if scope, ok := ValidateTokenScope("Bearer "+pair.Full, pair); !ok || scope != protocol.ScopeFull {
+		t.Fatalf("expected ScopeFull, got %q ok=%v", scope, ok)
+	}
+	if scope, ok := ValidateTokenScope("Bearer "+pair.Agent, pair); !ok || scope != protocol.ScopeAgent {
+		t.Fatalf("expected ScopeAgent, got %q ok=%v", scope, ok)
+	}
+	if _, ok := ValidateTokenScope("Bearer bogus", pair); ok {
+		t.Fatalf("expected bogus token to fail scope check")
+	}
+
+	// Atomic DaemonInfo persistence.
+	now := time.Now().UTC().Truncate(time.Second)
+	in := DaemonInfo{
+		DaemonInfo: protocol.DaemonInfo{
+			Version:   "0.1.0-test",
+			BuildID:   "abc123",
+			PID:       12345,
+			StartedAt: now,
+		},
+		Port: 27481,
+	}
+	if err := WriteDaemonInfo(dir, in); err != nil {
+		t.Fatalf("WriteDaemonInfo failed: %v", err)
+	}
+	fi, err := os.Stat(filepath.Join(dir, InfoFileName))
+	if err != nil {
+		t.Fatalf("stat daemon.json: %v", err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("expected daemon.json mode 0600, got %04o", perm)
+	}
+
+	got, err := ReadDaemonInfo(dir)
+	if err != nil {
+		t.Fatalf("ReadDaemonInfo failed: %v", err)
+	}
+	if got.PID != 12345 || got.Port != 27481 || got.Version != "0.1.0-test" || got.BuildID != "abc123" {
+		t.Fatalf("unexpected daemon info: %+v", got)
+	}
+	if got.HTTPURL != "http://127.0.0.1:27481" || got.WSURL != "ws://127.0.0.1:27481/ws" {
+		t.Fatalf("expected auto-populated URLs, got http=%q ws=%q", got.HTTPURL, got.WSURL)
+	}
+	if got.DataDir != dir {
+		t.Fatalf("expected DataDir %s, got %s", dir, got.DataDir)
+	}
+}
+
+func TestRingBufferTail(t *testing.T) {
+	rb := NewRingBuffer(10)
+	_, _ = rb.Write([]byte("012345"))
+	_, _ = rb.Write([]byte("6789"))
+	if got := rb.String(); got != "0123456789" {
+		t.Fatalf("got %q, want 0123456789", got)
+	}
+	_, _ = rb.Write([]byte("ABCD"))
+	if got := rb.String(); got != "456789ABCD" {
+		t.Fatalf("got %q, want 456789ABCD", got)
+	}
+	_, _ = rb.Write([]byte("abcdefghijklmnop"))
+	if got := rb.String(); got != "ghijklmnop" {
+		t.Fatalf("got %q, want ghijklmnop", got)
+	}
+}
+
+func TestDaemonManagerProbeDetachedSpawnAndStop(t *testing.T) {
+	home := t.TempDir()
+	dataDir := filepath.Join(home, "spawn-test-data")
+
+	paths, err := ResolvePaths(PathConfig{
+		Mode:          ModeDev,
+		HomeDir:       home,
+		DataDir:       dataDir,
+		EphemeralPort: true,
+	})
+	if err != nil {
+		t.Fatalf("ResolvePaths failed: %v", err)
+	}
+
+	mgr, err := NewDaemonManager(ManagerOptions{
+		Paths:               paths,
+		BinaryPath:          os.Args[0],
+		ArgsBuilder: func(p Paths) []string {
+			return []string{"-test.run=^TestHelperProcess$", "--", "daemon", "--data-dir", p.DataDir}
+		},
+		Env:                 []string{"CAPY_LIFECYCLE_HELPER=serve"},
+		SpawnSpacing:        50 * time.Millisecond,
+		PollInterval:        25 * time.Millisecond,
+		ReadyTimeout:        10 * time.Second,
+		MaxSpawnAttempts:    2,
+		InitialRetryBackoff: 50 * time.Millisecond,
+		StopGrace:           3 * time.Second,
+		UseWSTicket:         true,
+	})
+	if err != nil {
+		t.Fatalf("NewDaemonManager failed: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	t.Cleanup(func() {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stopCancel()
+		_ = mgr.Stop(stopCtx)
+	})
+
+	// EnsureRunning must spawn the detached helper and wait until /healthz is ready.
+	status, err := mgr.EnsureRunning(ctx)
+	if err != nil {
+		t.Fatalf("EnsureRunning failed: %v", err)
+	}
+
+	if !status.Ready || status.PID <= 1 || status.Version != "0.1.0-helper" {
+		t.Fatalf("unexpected health status: %+v", status)
+	}
+
+	// Lock must be held by the spawned daemon PID.
+	held, lockPID, err := IsLockHeld(dataDir)
+	if err != nil || !held || lockPID != status.PID {
+		t.Fatalf("expected lock held by pid %d, got held=%v pid=%d err=%v", status.PID, held, lockPID, err)
+	}
+
+	// Second EnsureRunning must return immediately via probe with the same PID.
+	status2, err := mgr.EnsureRunning(ctx)
+	if err != nil {
+		t.Fatalf("second EnsureRunning failed: %v", err)
+	}
+	if status2.PID != status.PID {
+		t.Fatalf("expected existing daemon pid %d, got %d", status.PID, status2.PID)
+	}
+
+	// Bootstrap must read daemon.json + ipc-token AND mint a WS ticket via POST /api/ws-ticket.
+	boot, err := mgr.Bootstrap(ctx)
+	if err != nil {
+		t.Fatalf("Bootstrap failed: %v", err)
+	}
+	if boot.Token == "" || boot.Ticket == "" || boot.HTTPURL == "" || boot.WSURL == "" {
+		t.Fatalf("incomplete bootstrap config: %+v", boot)
+	}
+	if boot.Scope != protocol.ScopeFull || boot.Daemon.PID != status.PID {
+		t.Fatalf("unexpected bootstrap metadata: %+v", boot)
+	}
+
+	// Stop must gracefully terminate the detached daemon and release the lock.
+	if err := mgr.Stop(ctx); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+	held, _, err = IsLockHeld(dataDir)
+	if err != nil {
+		t.Fatalf("IsLockHeld after Stop failed: %v", err)
+	}
+	if held {
+		t.Fatalf("expected lock released after Stop")
+	}
+}
+
+func TestDaemonManagerCrashRetryAndStderrTail(t *testing.T) {
+	home := t.TempDir()
+	dataDir := filepath.Join(home, "crash-test-data")
+
+	paths, err := ResolvePaths(PathConfig{
+		Mode:          ModeDev,
+		HomeDir:       home,
+		DataDir:       dataDir,
+		EphemeralPort: true,
+	})
+	if err != nil {
+		t.Fatalf("ResolvePaths failed: %v", err)
+	}
+
+	mgr, err := NewDaemonManager(ManagerOptions{
+		Paths:      paths,
+		BinaryPath: os.Args[0],
+		ArgsBuilder: func(p Paths) []string {
+			return []string{"-test.run=^TestHelperProcess$", "--", "daemon", "--data-dir", p.DataDir}
+		},
+		Env:                 []string{"CAPY_LIFECYCLE_HELPER=crash"},
+		SpawnSpacing:        10 * time.Millisecond,
+		PollInterval:        10 * time.Millisecond,
+		ReadyTimeout:        5 * time.Second,
+		MaxSpawnAttempts:    2,
+		InitialRetryBackoff: 10 * time.Millisecond,
+		MaxRetryBackoff:     20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewDaemonManager failed: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err = mgr.EnsureRunning(ctx)
+	if err == nil {
+		t.Fatalf("expected EnsureRunning to fail for crashing helper")
+	}
+	if !strings.Contains(err.Error(), "mock-daemon-boom") || !strings.Contains(mgr.StderrTail(), "mock-daemon-boom") {
+		t.Fatalf("expected stderr tail to capture mock-daemon-boom, err=%v tail=%q", err, mgr.StderrTail())
+	}
+}
+
+// TestHelperProcess acts as a mock detached capyd binary when invoked by tests
+// with CAPY_LIFECYCLE_HELPER set.
+func TestHelperProcess(t *testing.T) {
+	mode := os.Getenv("CAPY_LIFECYCLE_HELPER")
+	if mode == "" {
+		return
+	}
+
+	var dataDir string
+	args := os.Args
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--data-dir" && i+1 < len(args) {
+			dataDir = args[i+1]
+		}
+	}
+
+	switch mode {
+	case "crash":
+		fmt.Fprintln(os.Stderr, "fatal: mock-daemon-boom")
+		os.Exit(2)
+
+	case "serve":
+		lock, err := AcquireLock(dataDir)
+		if err != nil {
+			if errors.Is(err, ErrLockAlreadyHeld) {
+				os.Exit(ExitCodeAlreadyOwned)
+			}
+			fmt.Fprintf(os.Stderr, "lock error: %v\n", err)
+			os.Exit(1)
+		}
+		defer lock.Unlock()
+
+		pair, err := RotateTokens(dataDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "token error: %v\n", err)
+			os.Exit(1)
+		}
+
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "listen error: %v\n", err)
+			os.Exit(1)
+		}
+		port := ln.Addr().(*net.TCPAddr).Port
+
+		startedAt := time.Now().UTC()
+		mux := http.NewServeMux()
+		mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(protocol.HealthStatus{
+				Ready:           true,
+				Version:         "0.1.0-helper",
+				BuildID:         "helper-build",
+				ProtocolVersion: protocol.ProtocolVersion,
+				PID:             os.Getpid(),
+				UptimeSeconds:   int64(time.Since(startedAt).Seconds()),
+				CheckedAt:       time.Now().UTC(),
+			})
+		})
+		mux.HandleFunc("/api/ws-ticket", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			if !ValidateBearer(r.Header.Get("Authorization"), pair.Full) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"ticket": "ticket-" + strconv.Itoa(os.Getpid()),
+			})
+		})
+
+		srv := &http.Server{Handler: mux}
+		go func() {
+			_ = srv.Serve(ln)
+		}()
+
+		if err := WriteDaemonInfo(dataDir, DaemonInfo{
+			DaemonInfo: protocol.DaemonInfo{
+				Version:         "0.1.0-helper",
+				BuildID:         "helper-build",
+				ProtocolVersion: protocol.ProtocolVersion,
+				PID:             os.Getpid(),
+				DataDir:         dataDir,
+				StartedAt:       startedAt,
+			},
+			Port: port,
+		}); err != nil {
+			fmt.Fprintf(os.Stderr, "write daemon info error: %v\n", err)
+			os.Exit(1)
+		}
+
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+		select {
+		case <-sigCh:
+		case <-time.After(30 * time.Second):
+		}
+
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = srv.Shutdown(shutCtx)
+		cancel()
+		_ = RemoveDaemonInfo(dataDir)
+		_ = lock.Unlock()
+		os.Exit(0)
+	}
+}

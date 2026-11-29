@@ -1,0 +1,569 @@
+package panes_test
+
+import (
+	"context"
+	"errors"
+	"image"
+	"io"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+
+	"capy/internal/protocol"
+	"capy/internal/ui/panes"
+	"capy/internal/ui/state"
+	"capy/internal/ui/theme"
+)
+
+type mockPaneBackend struct {
+	state.BaseBackend
+	mu          sync.Mutex
+	writeParams []protocol.FSWriteParams
+	setupRuns   int
+}
+
+func (b *mockPaneBackend) Call(_ context.Context, method string, params any, result any) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch method {
+	case protocol.MethodFSWrite:
+		if p, ok := params.(protocol.FSWriteParams); ok {
+			b.writeParams = append(b.writeParams, p)
+		}
+		if res, ok := result.(*protocol.FSWriteResult); ok {
+			res.SHA256 = "sha-next"
+		}
+		return nil
+	case protocol.MethodProjectSetupRun:
+		b.setupRuns++
+		if res, ok := result.(*protocol.ProjectSetup); ok {
+			res.LastStatus = "succeeded"
+			res.LastLog = "setup rerun ok"
+		}
+		return nil
+	default:
+		return state.ErrBackendUnavailable
+	}
+}
+
+func assertValidRGBA(t *testing.T, img *image.RGBA) {
+	t.Helper()
+	if img == nil || img.Bounds().Empty() {
+		t.Fatalf("expected non-empty RGBA image, got %v", img)
+	}
+	b := img.Bounds()
+	first := img.RGBAAt(b.Min.X, b.Min.Y)
+	for y := b.Min.Y; y < b.Max.Y; y += 6 {
+		for x := b.Min.X; x < b.Max.X; x += 6 {
+			if img.RGBAAt(x, y) != first {
+				return
+			}
+		}
+	}
+	t.Fatalf("rendered image is uniform %v", first)
+}
+
+func renderInBothModes(t *testing.T, view func(c *ui.Context)) (*ui.Tester, *image.RGBA, *image.RGBA) {
+	t.Helper()
+	tt := ui.NewTester(view, 1100, 720)
+	lightImg := tt.Image()
+	assertValidRGBA(t, lightImg)
+
+	tt.SetDark(true)
+	tt.Frame()
+	darkImg := tt.Image()
+	assertValidRGBA(t, darkImg)
+
+	if lightImg.RGBAAt(12, 12) == darkImg.RGBAAt(12, 12) {
+		t.Fatal("expected distinct pixel colors between Light and Dark modes")
+	}
+	return tt, lightImg, darkImg
+}
+
+func TestPaneOverviewHierarchyTodosCrewAndPRs(t *testing.T) {
+	st := state.NewAppState(nil)
+	tid := "captain-1"
+	st.Projects = []protocol.Project{
+		{ID: "proj-1", Name: "Capy Native", RootPath: "/tmp/capy-demo"},
+	}
+	st.Threads = []protocol.Thread{
+		{
+			ID:        tid,
+			Kind:      protocol.ThreadKindCaptain,
+			ProjectID: "proj-1",
+			Title:     "Release Captain",
+			Branch:    "feat/native-panes",
+			ModelID:   "claude-sonnet-4",
+			Status:    protocol.ThreadStatusWorking,
+			DiffStat:  &protocol.DiffStat{FilesChanged: 4, Additions: 120, Deletions: 18},
+			CaptainMeta: &protocol.CaptainMeta{
+				Alias:   "Captain",
+				CrewIDs: []string{"crew-1"},
+			},
+			Todos: []protocol.TodoItem{
+				{ID: "td-1", Title: "Wire Ghostty shell find bar", Status: "pending"},
+				{ID: "td-2", Title: "Verify mygo vet zero issues", Status: "completed"},
+			},
+		},
+		{ID: "sub-1", ParentThreadID: tid, Kind: protocol.ThreadKindSubagent, Title: "Audit Diffs", Status: protocol.ThreadStatusWorking},
+		{ID: "sub-2", ParentThreadID: "sub-1", Kind: protocol.ThreadKindSubagent, Title: "Verify HunkActions", Status: protocol.ThreadStatusIdle},
+		{ID: "crew-1", CaptainID: tid, Kind: protocol.ThreadKindThread, Title: "Docs Polish", Status: protocol.ThreadStatusIdle},
+	}
+	st.Pulls = []protocol.PullRequest{
+		{
+			ID:             "org/capy#42",
+			Number:         42,
+			Title:          "Native workspace panes",
+			State:          protocol.PullStateOpen,
+			HeadBranch:     "feat/native-panes",
+			BaseBranch:     "main",
+			LinkedThreadID: tid,
+			Additions:      240,
+			Deletions:      15,
+		},
+	}
+	st.DriveVolumes = []protocol.DriveVolume{
+		{ID: "vol-1", Scope: protocol.DriveScopeThread, ScopeID: tid, Name: "Design Notes", CurrentVersion: 3, FileCount: 5},
+	}
+
+	mgr := panes.NewManager()
+	defer mgr.Close()
+
+	tab := state.PaneTab{ID: "tab-ov", Kind: state.PaneOverview, Title: "Overview", Closable: true}
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, tab, "side", true)
+	}
+
+	tt, _, _ := renderInBothModes(t, view)
+	for _, want := range []string{"Release Captain", "Wire Ghostty shell find bar", "Audit Diffs", "Verify HunkActions", "Docs Polish", "#42 Native workspace panes", "Design Notes"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected overview text %q; got %q", want, tt.Texts())
+		}
+	}
+
+	// Clicking a subagent opens a PaneTask tab in the thread layout.
+	if err := tt.Click("Audit Diffs"); err != nil {
+		t.Fatalf("click subagent failed: %v", err)
+	}
+	layout := st.LayoutForThread(tid)
+	sideLeaf := layout.Root.FindNode("side")
+	if sideLeaf == nil || sideLeaf.ActiveTab() == nil || sideLeaf.ActiveTab().Kind != state.PaneTask {
+		t.Fatalf("expected PaneTask opened on subagent click, got %+v", sideLeaf)
+	}
+
+	// Clicking a linked PR opens a PanePR tab.
+	if err := tt.Click("#42 Native workspace panes"); err != nil {
+		t.Fatalf("click linked PR failed: %v", err)
+	}
+	if sideLeaf.ActiveTab() == nil || sideLeaf.ActiveTab().Kind != state.PanePR {
+		t.Fatalf("expected PanePR opened on PR click, got %+v", sideLeaf.ActiveTab())
+	}
+}
+
+func TestPaneFilesAndPaneFileCodeMarkdownCSV(t *testing.T) {
+	st := state.NewAppState(nil)
+	tid := "thread-files"
+	mgr := panes.NewManager()
+	defer mgr.Close()
+
+	filesTab := state.PaneTab{ID: "tab-files", Kind: state.PaneFiles, Title: "Files", Closable: true}
+	mgr.SetFilesEntries(tid, filesTab.ID, "/workspace/demo", []protocol.FileEntry{
+		{Name: "cmd", Path: "cmd", IsDir: true},
+		{Name: "main.go", Path: "cmd/main.go", IsDir: false, GitStatus: "M"},
+		{Name: "README.md", Path: "README.md", IsDir: false},
+		{Name: "metrics.csv", Path: "metrics.csv", IsDir: false},
+	})
+
+	// 1. Test PaneFiles outline tree and file click -> PaneFile tab
+	filesView := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, filesTab, "side", true)
+	}
+	ttFiles, _, _ := renderInBothModes(t, filesView)
+	if !ttFiles.HasText("main.go") || !ttFiles.HasText("README.md") {
+		t.Fatalf("expected files in outline; texts=%q", ttFiles.Texts())
+	}
+	if err := ttFiles.Click("main.go"); err != nil {
+		t.Fatalf("click file in tree failed: %v", err)
+	}
+	leaf := st.LayoutForThread(tid).Root.FindNode("side")
+	if leaf == nil || leaf.ActiveTab() == nil || leaf.ActiveTab().Kind != state.PaneFile || leaf.ActiveTab().Path != "cmd/main.go" {
+		t.Fatalf("expected PaneFile for cmd/main.go, got %+v", leaf.ActiveTab())
+	}
+
+	// 2. Test PaneFile code editor with git gutter DiffBase
+	codeTab := state.PaneTab{ID: "tab-code", Kind: state.PaneFile, Title: "main.go", Path: "cmd/main.go", Closable: true}
+	mgr.SetFileContent(tid, codeTab.ID, "cmd/main.go",
+		"package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"hello capy\")\n}\n",
+		"package main\n\nfunc main() {}\n",
+		"sha-123",
+	)
+	codeView := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, codeTab, "side", true)
+	}
+	ttCode, _, _ := renderInBothModes(t, codeView)
+	if !ttCode.HasText("cmd/main.go") {
+		t.Fatalf("expected code file header; texts=%q", ttCode.Texts())
+	}
+
+	// 3. Test PaneFile Markdown with toggleable Preview
+	mdTab := state.PaneTab{ID: "tab-md", Kind: state.PaneFile, Title: "README.md", Path: "README.md", Closable: true}
+	mgr.SetFileContent(tid, mdTab.ID, "README.md", "# Capy Workspace\n\nNative **MyGo** panes.\n", "", "sha-md")
+	mdView := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, mdTab, "side", true)
+	}
+	ttMD, _, _ := renderInBothModes(t, mdView)
+	if err := ttMD.Click("Preview"); err != nil {
+		t.Fatalf("click Markdown Preview toggle failed: %v", err)
+	}
+	if !ttMD.HasText("Capy Workspace") {
+		t.Fatalf("expected rendered markdown heading; texts=%q", ttMD.Texts())
+	}
+
+	// 4. Test PaneFile CSV table viewer
+	csvTab := state.PaneTab{ID: "tab-csv", Kind: state.PaneFile, Title: "metrics.csv", Path: "metrics.csv", Closable: true}
+	mgr.SetFileContent(tid, csvTab.ID, "metrics.csv", "Pane,LatencyMs\nDiffs,1.2\nShell,0.8\n", "", "sha-csv")
+	csvView := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, csvTab, "side", true)
+	}
+	ttCSV, _, _ := renderInBothModes(t, csvView)
+	if !ttCSV.HasText("Pane") || !ttCSV.HasText("Diffs") {
+		t.Fatalf("expected CSV table headers and cells; texts=%q", ttCSV.Texts())
+	}
+}
+
+func TestPaneDiffsPatchSplitAndUnified(t *testing.T) {
+	st := state.NewAppState(nil)
+	tid := "thread-diffs"
+	mgr := panes.NewManager()
+	defer mgr.Close()
+
+	var sentComments []string
+	mgr.OnSendReviewComment = func(threadID, comment string) {
+		sentComments = append(sentComments, threadID+": "+comment)
+	}
+
+	diffTab := state.PaneTab{ID: "tab-diffs", Kind: state.PaneDiffs, Title: "Diffs", Closable: true}
+	samplePatch := strings.Join([]string{
+		"diff --git a/internal/app/greeter.go b/internal/app/greeter.go",
+		"--- a/internal/app/greeter.go",
+		"+++ b/internal/app/greeter.go",
+		"@@ -1,5 +1,6 @@ package app",
+		" package app",
+		" ",
+		" func Greet(name string) string {",
+		"-	return \"hi \" + name",
+		"+	if name == \"\" { name = \"world\" }",
+		"+	return \"hello \" + name",
+		" }",
+		"",
+	}, "\n")
+
+	if err := mgr.SetDiffPatch(tid, diffTab.ID, samplePatch); err != nil {
+		t.Fatalf("SetDiffPatch failed: %v", err)
+	}
+
+	diffView := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, diffTab, "side", true)
+	}
+
+	// Render Split mode in Light & Dark
+	tt, _, _ := renderInBothModes(t, diffView)
+	if mgr.DiffLayout(tid, diffTab.ID) != editor.DiffSplit {
+		t.Fatalf("expected initial DiffSplit layout")
+	}
+	if !tt.HasText("greeter.go") || !tt.HasText("Uncommitted") {
+		t.Fatalf("expected file sidebar and TurnPicker; texts=%q", tt.Texts())
+	}
+
+	// Switch to Unified mode via toolbar button and verify render in both modes
+	if err := tt.Click("Unified"); err != nil {
+		t.Fatalf("click Unified button failed: %v", err)
+	}
+	if mgr.DiffLayout(tid, diffTab.ID) != editor.DiffUnified {
+		t.Fatalf("expected DiffUnified after click")
+	}
+	assertValidRGBA(t, tt.Image())
+	tt.SetDark(false)
+	tt.Frame()
+	assertValidRGBA(t, tt.Image())
+
+	// Toggle inline comment annotation composer
+	if err := tt.Click("Comment"); err != nil {
+		t.Fatalf("click Comment button failed: %v", err)
+	}
+	if !tt.HasText("Comment on internal/app/greeter.go:1") {
+		t.Fatalf("expected inline comment annotation composer; texts=%q", tt.Texts())
+	}
+	_ = sentComments
+}
+
+func TestPaneShellFallbackAndFindBarToggle(t *testing.T) {
+	st := state.NewAppState(nil)
+	tid := "thread-shell"
+	mgr := panes.NewManager()
+	defer mgr.Close()
+
+	shellTab := state.PaneTab{ID: "tab-shell", Kind: state.PaneShell, Title: "Shell", Closable: true}
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, shellTab, "side", true)
+	}
+
+	tt, _, _ := renderInBothModes(t, view)
+	if !tt.HasText("Interactive Shell") {
+		t.Fatalf("expected headless-safe shell fallback; texts=%q", tt.Texts())
+	}
+	if mgr.ShellFindOpen(tid, shellTab.ID) {
+		t.Fatal("expected find bar closed initially")
+	}
+
+	// Toggle ShellFindBar via toolbar button
+	if err := tt.Click("Find"); err != nil {
+		t.Fatalf("click Find button failed: %v", err)
+	}
+	if !mgr.ShellFindOpen(tid, shellTab.ID) {
+		t.Fatal("expected find bar open after click")
+	}
+	if !tt.HasText("0/0") {
+		t.Fatalf("expected find bar status counter; texts=%q", tt.Texts())
+	}
+
+	// Toggle closed via manager API
+	mgr.ToggleShellFind(tid, shellTab.ID)
+	tt.Frame()
+	if mgr.ShellFindOpen(tid, shellTab.ID) {
+		t.Fatal("expected find bar closed after ToggleShellFind")
+	}
+
+	// Verify ClosePane cleanly releases state
+	mgr.ClosePane(tid, shellTab.ID)
+}
+
+func TestPaneBrowserAndServicePreview(t *testing.T) {
+	st := state.NewAppState(nil)
+	tid := "thread-prev"
+	mgr := panes.NewManager()
+	defer mgr.Close()
+
+	// 1. PaneBrowser headless placeholder + omnibox
+	brTab := state.PaneTab{ID: "tab-br", Kind: state.PaneBrowser, Title: "Browser", Path: "https://capy.local/docs", Closable: true}
+	brView := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, brTab, "side", true)
+	}
+	ttBr, _, _ := renderInBothModes(t, brView)
+	if !ttBr.HasText("Embedded Browser") {
+		t.Fatalf("expected browser placeholder; texts=%q", ttBr.Texts())
+	}
+
+	// 2. PaneServicePreview with discovered localhost ports
+	spTab := state.PaneTab{ID: "tab-sp", Kind: state.PaneServicePreview, Title: "Preview", Closable: true}
+	mgr.SetServicePorts(tid, spTab.ID, []protocol.ListeningPort{
+		{Port: 3000, Host: "127.0.0.1", URL: "http://127.0.0.1:3000", PID: 1234, Command: "vite"},
+		{Port: 8080, Host: "127.0.0.1", URL: "http://127.0.0.1:8080", PID: 5678, Command: "capyd"},
+	})
+	spView := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, spTab, "side", true)
+	}
+	ttSp, _, _ := renderInBothModes(t, spView)
+	if !ttSp.HasText(":3000 vite") || !ttSp.HasText("http://127.0.0.1:3000") {
+		t.Fatalf("expected service preview port strip and active URL; texts=%q", ttSp.Texts())
+	}
+	if err := ttSp.Click(":8080 capyd"); err != nil {
+		t.Fatalf("click port :8080 failed: %v", err)
+	}
+	if !ttSp.HasText("http://127.0.0.1:8080") {
+		t.Fatalf("expected preview switched to :8080; texts=%q", ttSp.Texts())
+	}
+}
+
+func TestAuxPanesSetupTaskSideThreadPRIssueCaptainIssues(t *testing.T) {
+	st := state.NewAppState(nil)
+	tid := "thread-main"
+	st.Projects = []protocol.Project{
+		{ID: "p1", Name: "Capy", RootPath: "/tmp/capy"},
+	}
+	st.Threads = []protocol.Thread{
+		{ID: tid, ProjectID: "p1", Title: "Main Thread", Status: protocol.ThreadStatusIdle},
+		{ID: "task-1", ParentThreadID: tid, Kind: protocol.ThreadKindSubagent, Title: "Build Diffs", Status: protocol.ThreadStatusWorking},
+		{ID: "side-1", ParentThreadID: tid, Kind: protocol.ThreadKindSideThread, Title: "Explore API", Status: protocol.ThreadStatusIdle},
+	}
+	st.ActiveMessages["task-1"] = []protocol.Message{
+		{ID: "m1", ThreadID: "task-1", Role: protocol.RoleUser, Text: "Please wire DiffView"},
+		{ID: "m2", ThreadID: "task-1", Role: protocol.RoleAssistant, Text: "Wired **DiffView** with `HunkActions`."},
+	}
+	st.Pulls = []protocol.PullRequest{
+		{
+			ID:             "org/capy#77",
+			Number:         77,
+			Title:          "Add native panes",
+			Body:           "## Summary\nAdds all workspace panes.",
+			State:          protocol.PullStateOpen,
+			Author:         "nelson",
+			HeadBranch:     "feat/panes",
+			BaseBranch:     "main",
+			LinkedThreadID: tid,
+			Additions:      900,
+			Deletions:      12,
+			Checks: []protocol.PullCheck{
+				{Name: "go test", Status: "completed", Conclusion: "success"},
+			},
+		},
+	}
+	st.IssueStates = []protocol.IssueState{
+		{ID: "st-prog", Name: "In Progress", Category: protocol.IssueCategoryStarted},
+	}
+	st.Issues = []protocol.Issue{
+		{
+			ID:              "iss-1",
+			Code:            "CAP-19",
+			CaptainID:       tid,
+			Title:           "Support CSV table viewer",
+			Description:     "Render CSV files using `ui.Table`.",
+			StateID:         "st-prog",
+			Priority:        protocol.IssuePriorityHigh,
+			Assignee:        "nelson",
+			LinkedThreadIDs: []string{tid},
+		},
+	}
+
+	mgr := panes.NewManager()
+	defer mgr.Close()
+
+	// 1. PaneSetup
+	setupTab := state.PaneTab{ID: "tab-setup", Kind: state.PaneSetup, Title: "Setup", Closable: true}
+	mgr.SetSetupInfo(tid, setupTab.ID, protocol.ProjectSetup{
+		ProjectID:     "p1",
+		Version:       2,
+		InstallScript: "go mod download",
+		Hooks:         []protocol.ProjectSetupHook{{Name: "Vet", Command: "go tool mygo vet ./..."}},
+		LastStatus:    "succeeded",
+		LastLog:       "==> Running go mod download\nok",
+	})
+	ttSetup, _, _ := renderInBothModes(t, func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, setupTab, "side", true)
+	})
+	if !ttSetup.HasText("go mod download") || !ttSetup.HasText("Run Setup again") {
+		t.Fatalf("expected setup scripts and action; texts=%q", ttSetup.Texts())
+	}
+
+	// 2. PaneTask
+	taskTab := state.PaneTab{ID: "tab-task", Kind: state.PaneTask, Title: "Build Diffs", ResourceID: "task-1", Closable: true}
+	ttTask, _, _ := renderInBothModes(t, func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, taskTab, "side", true)
+	})
+	if !ttTask.HasText("Please wire DiffView") || !ttTask.HasText("Open as Tab") {
+		t.Fatalf("expected task messages and Open as Tab; texts=%q", ttTask.Texts())
+	}
+
+	// 3. PaneSideThread
+	sideTab := state.PaneTab{ID: "tab-side", Kind: state.PaneSideThread, Title: "Explore API", ResourceID: "side-1", Closable: true}
+	renderInBothModes(t, func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, sideTab, "side", true)
+	})
+
+	// 4. PanePR + Open Full Page navigation
+	prTab := state.PaneTab{ID: "tab-pr", Kind: state.PanePR, Title: "PR #77", ResourceID: "org/capy#77", Closable: true}
+	ttPR, _, _ := renderInBothModes(t, func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, prTab, "side", true)
+	})
+	if !ttPR.HasText("go test") || !ttPR.HasText("Open Full Page") {
+		t.Fatalf("expected PR checks and Open Full Page; texts=%q", ttPR.Texts())
+	}
+	if err := ttPR.Click("Open Full Page"); err != nil {
+		t.Fatalf("click Open Full Page on PR failed: %v", err)
+	}
+	if st.ActiveRoute().Kind != state.RoutePullDetail || st.ActiveRoute().ID != "org/capy#77" {
+		t.Fatalf("expected RoutePullDetail navigation, got %+v", st.ActiveRoute())
+	}
+
+	// 5. PaneIssue
+	issTab := state.PaneTab{ID: "tab-iss", Kind: state.PaneIssue, Title: "CAP-19", ResourceID: "iss-1", Closable: true}
+	ttIss, _, _ := renderInBothModes(t, func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, issTab, "side", true)
+	})
+	if !ttIss.HasText("CAP-19 · Support CSV table viewer") || !ttIss.HasText("In Progress") {
+		t.Fatalf("expected issue details; texts=%q", ttIss.Texts())
+	}
+
+	// 6. PaneCaptainIssues
+	capTab := state.PaneTab{ID: "tab-cap-iss", Kind: state.PaneCaptainIssues, Title: "Captain issues", ResourceID: tid, Closable: true}
+	ttCap, _, _ := renderInBothModes(t, func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, capTab, "side", true)
+	})
+	if !ttCap.HasText("Support CSV table viewer") {
+		t.Fatalf("expected captain issues list; texts=%q", ttCap.Texts())
+	}
+}
+
+func TestPaneFileOptimisticSHASaveDiffFilesAndPrune(t *testing.T) {
+	backend := &mockPaneBackend{}
+	st := state.NewAppState(backend)
+	tid := "thread-save"
+	st.Projects = []protocol.Project{{ID: "p1", Name: "Demo", RootPath: "/tmp/demo"}}
+	st.Threads = []protocol.Thread{{ID: tid, ProjectID: "p1", WorktreePath: "/tmp/demo", Title: "Save Test"}}
+
+	mgr := panes.NewManager()
+	defer mgr.Close()
+
+	// Exercise PaneFile Save button with optimistic SHA
+	codeTab := state.PaneTab{ID: "tab-f1", Kind: state.PaneFile, Title: "app.go", Path: "app.go", Closable: true}
+	mgr.SetFileContent(tid, codeTab.ID, "app.go", "package app\n", "", "sha-initial")
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, false, ui.Color{})
+		mgr.RenderPane(c, st, tid, codeTab, "side", true)
+	}, 960, 640)
+	if err := tt.Click("Save"); err != nil {
+		t.Fatalf("click Save failed: %v", err)
+	}
+	// Verify SetDiffFiles with full OldContent/NewContent (SetPatchFiles path) and TurnDiffs
+	diffTab := state.PaneTab{ID: "tab-d1", Kind: state.PaneDiffs, Title: "Diffs", Closable: true}
+	mgr.SetDiffFiles(tid, diffTab.ID, []protocol.DiffFile{
+		{
+			Path:       "app.go",
+			Status:     "modified",
+			Additions:  1,
+			Deletions:  1,
+			OldContent: "package app\n\nconst V = 1\n",
+			NewContent: "package app\n\nconst V = 2\n",
+			Patch:      "--- a/app.go\n+++ b/app.go\n@@ -1,3 +1,3 @@\n package app\n \n-const V = 1\n+const V = 2\n",
+		},
+	}, []protocol.TurnDiff{
+		{TurnIndex: 1, FromSHA: "aaa", ToSHA: "bbb", Stats: protocol.DiffStat{FilesChanged: 1, Additions: 1, Deletions: 1}},
+	})
+	ttDiff := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, false, ui.Color{})
+		mgr.RenderPane(c, st, tid, diffTab, "side", true)
+	}, 960, 640)
+	assertValidRGBA(t, ttDiff.Image())
+
+	// Exercise TerminalOpener failure path gracefully without panic
+	mgr.TerminalOpener = func(context.Context, string, string) (io.ReadWriteCloser, string, error) {
+		return nil, "", errors.New("pty unavailable in unit test")
+	}
+	shTab := state.PaneTab{ID: "tab-s1", Kind: state.PaneShell, Title: "Shell", Closable: true}
+	ttSh := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, false, ui.Color{})
+		mgr.RenderPane(c, st, tid, shTab, "side", true)
+	}, 960, 640)
+	assertValidRGBA(t, ttSh.Image())
+
+	// PruneThread cleans up tabs no longer in the thread layout
+	mgr.PruneThread(tid, st.LayoutForThread(tid))
+}

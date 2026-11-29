@@ -1,0 +1,480 @@
+// Package panes implements Capy's workspace thread panes rendered inside
+// tile.Surface: Overview, Files tree, File/Drive/Attachment viewer & editor,
+// Turn-by-turn Diffs, Ghostty VT Shell, Browser & Service Preview, Setup,
+// Task/SideThread, and inline PR/Issue/CaptainIssues viewers.
+//
+// Strictly zero transient MyGo ui.* build values are stored in this package.
+package panes
+
+import (
+	"context"
+	"io"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/markdown"
+
+	"capy/internal/protocol"
+	"capy/internal/ui/state"
+	"capy/internal/ui/theme"
+	"capy/internal/ui/tile"
+)
+
+// TerminalOpener opens or attaches to a daemon-backed PTY connection suitable
+// for MyGo's plugins/terminal.Options{Conn: conn}. It returns the stream, the
+// resolved daemon session ID, and any error.
+type TerminalOpener func(ctx context.Context, workspaceRoot, existingSessionID string) (io.ReadWriteCloser, string, error)
+
+// Manager owns all persistent, non-transient widget state across open thread
+// panes (editors, diffs, file outlines, Ghostty terminals, web views, scroll
+// positions, and cached RPC payloads), and cleans up resources on pane close.
+type Manager struct {
+	mu sync.Mutex
+
+	// Optional runtime hooks wired by cmd/capy or tests.
+	TerminalOpener       TerminalOpener
+	OnSendReviewComment  func(threadID, comment string)
+	OnOpenExternalEditor func(path string)
+
+	// Shared markdown rendering options (non-transient).
+	mdOpts markdown.Options
+
+	// Per-pane persistent state maps keyed by paneKey(threadID, tab.ID).
+	scrolls   map[string]*ui.ScrollState
+	overviews map[string]*overviewPaneState
+	fileTrees map[string]*filesPaneState
+	files     map[string]*filePaneState
+	diffs     map[string]*diffsPaneState
+	shells    map[string]*shellPaneState
+	browsers  map[string]*browserPaneState
+	previews  map[string]*servicePreviewState
+	setups    map[string]*setupPaneState
+	auxPanes  map[string]*auxPaneState
+
+	// Thread-safe queue for marshaling background updates onto the UI goroutine
+	// when running headless (st.Window() == nil, e.g. ui.NewTester).
+	pendingMu sync.Mutex
+	pending   []func()
+}
+
+// NewManager constructs an empty Manager ready to render panes inside tile.Surface.
+func NewManager() *Manager {
+	return &Manager{
+		scrolls:   make(map[string]*ui.ScrollState),
+		overviews: make(map[string]*overviewPaneState),
+		fileTrees: make(map[string]*filesPaneState),
+		files:     make(map[string]*filePaneState),
+		diffs:     make(map[string]*diffsPaneState),
+		shells:    make(map[string]*shellPaneState),
+		browsers:  make(map[string]*browserPaneState),
+		previews:  make(map[string]*servicePreviewState),
+		setups:    make(map[string]*setupPaneState),
+		auxPanes:  make(map[string]*auxPaneState),
+	}
+}
+
+func paneKey(threadID, tabID string) string {
+	return threadID + ":" + tabID
+}
+
+func (m *Manager) scrollFor(key string) *ui.ScrollState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s, ok := m.scrolls[key]; ok {
+		return s
+	}
+	s := &ui.ScrollState{}
+	m.scrolls[key] = s
+	return s
+}
+
+// ClosePane releases all persistent state and native resources (terminals,
+// webviews) held for a closed pane tab.
+func (m *Manager) ClosePane(threadID, tabID string) {
+	key := paneKey(threadID, tabID)
+	m.closeKey(key)
+}
+
+func (m *Manager) closeKey(key string) {
+	m.mu.Lock()
+	sh := m.shells[key]
+	br := m.browsers[key]
+	pr := m.previews[key]
+	delete(m.scrolls, key)
+	delete(m.overviews, key)
+	delete(m.fileTrees, key)
+	delete(m.files, key)
+	delete(m.diffs, key)
+	delete(m.shells, key)
+	delete(m.browsers, key)
+	delete(m.previews, key)
+	delete(m.setups, key)
+	delete(m.auxPanes, key)
+	m.mu.Unlock()
+
+	if sh != nil {
+		sh.closeTerminal()
+	}
+	if br != nil && br.webView != nil && !br.webView.IsDestroyed() {
+		br.webView.Destroy()
+		br.webView = nil
+	}
+	if pr != nil && pr.webView != nil && !pr.webView.IsDestroyed() {
+		pr.webView.Destroy()
+		pr.webView = nil
+	}
+}
+
+// PruneThread releases state for any pane belonging to threadID that is no
+// longer present in layout.
+func (m *Manager) PruneThread(threadID string, layout *state.ThreadLayout) {
+	active := make(map[string]bool)
+	if layout != nil && layout.Root != nil {
+		collectLayoutTabKeys(threadID, layout.Root, active)
+	}
+	prefix := threadID + ":"
+
+	m.mu.Lock()
+	var stale []string
+	collectStale := func(k string) {
+		if strings.HasPrefix(k, prefix) && !active[k] {
+			stale = append(stale, k)
+		}
+	}
+	for k := range m.scrolls {
+		collectStale(k)
+	}
+	for k := range m.overviews {
+		collectStale(k)
+	}
+	for k := range m.fileTrees {
+		collectStale(k)
+	}
+	for k := range m.files {
+		collectStale(k)
+	}
+	for k := range m.diffs {
+		collectStale(k)
+	}
+	for k := range m.shells {
+		collectStale(k)
+	}
+	for k := range m.browsers {
+		collectStale(k)
+	}
+	for k := range m.previews {
+		collectStale(k)
+	}
+	for k := range m.setups {
+		collectStale(k)
+	}
+	for k := range m.auxPanes {
+		collectStale(k)
+	}
+	m.mu.Unlock()
+
+	seen := make(map[string]bool, len(stale))
+	for _, k := range stale {
+		if !seen[k] {
+			seen[k] = true
+			m.closeKey(k)
+		}
+	}
+}
+
+func collectLayoutTabKeys(threadID string, node *state.TileNode, out map[string]bool) {
+	if node == nil {
+		return
+	}
+	if node.IsSplit {
+		collectLayoutTabKeys(threadID, node.First, out)
+		collectLayoutTabKeys(threadID, node.Second, out)
+		return
+	}
+	for _, tab := range node.Tabs {
+		out[paneKey(threadID, tab.ID)] = true
+	}
+}
+
+// Close releases every terminal, webview, and cached pane state held by Manager.
+func (m *Manager) Close() {
+	m.mu.Lock()
+	keys := make([]string, 0, len(m.shells)+len(m.browsers)+len(m.previews)+len(m.scrolls))
+	seen := make(map[string]bool)
+	add := func(k string) {
+		if !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
+	for k := range m.scrolls {
+		add(k)
+	}
+	for k := range m.overviews {
+		add(k)
+	}
+	for k := range m.fileTrees {
+		add(k)
+	}
+	for k := range m.files {
+		add(k)
+	}
+	for k := range m.diffs {
+		add(k)
+	}
+	for k := range m.shells {
+		add(k)
+	}
+	for k := range m.browsers {
+		add(k)
+	}
+	for k := range m.previews {
+		add(k)
+	}
+	for k := range m.setups {
+		add(k)
+	}
+	for k := range m.auxPanes {
+		add(k)
+	}
+	m.mu.Unlock()
+
+	for _, k := range keys {
+		m.closeKey(k)
+	}
+}
+
+// RendererForThread returns a tile.PaneRenderer adapter bound to st and threadID.
+// When chatRenderer is non-nil, state.PaneChat tabs are delegated to it.
+func (m *Manager) RendererForThread(st *state.AppState, threadID string, chatRenderer tile.PaneRenderer) tile.PaneRenderer {
+	return func(c *ui.Context, tab state.PaneTab, leafID string, active bool) ui.Element {
+		if tab.Kind == state.PaneChat && chatRenderer != nil {
+			return chatRenderer(c, tab, leafID, active)
+		}
+		return m.RenderPane(c, st, threadID, tab, leafID, active)
+	}
+}
+
+// postUI marshals background goroutine state updates onto the UI thread via
+// st.Dispatch (win.Update) when a live MyGo window is attached, or queues them
+// for drainPending at the start of the next RenderPane pass in headless mode.
+func (m *Manager) postUI(st *state.AppState, fn func()) {
+	if fn == nil {
+		return
+	}
+	if st != nil && st.Window() != nil {
+		st.Dispatch(fn)
+		return
+	}
+	m.pendingMu.Lock()
+	m.pending = append(m.pending, fn)
+	m.pendingMu.Unlock()
+}
+
+func (m *Manager) drainPending() {
+	m.pendingMu.Lock()
+	if len(m.pending) == 0 {
+		m.pendingMu.Unlock()
+		return
+	}
+	batch := m.pending
+	m.pending = nil
+	m.pendingMu.Unlock()
+	for _, fn := range batch {
+		fn()
+	}
+}
+
+// RenderPane dispatches a thread workspace PaneTab to its native MyGo pane renderer.
+func (m *Manager) RenderPane(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, leafID string, active bool) ui.Element {
+	if st == nil {
+		st = state.NewAppState(nil)
+	}
+	m.drainPending()
+	switch tab.Kind {
+	case state.PaneOverview:
+		return m.renderOverview(c, st, threadID, tab, leafID, active)
+	case state.PaneFiles:
+		return m.renderFiles(c, st, threadID, tab, leafID, active)
+	case state.PaneFile, state.PaneDriveFile, state.PaneAttachment:
+		return m.renderFile(c, st, threadID, tab, leafID, active)
+	case state.PaneDiffs:
+		return m.renderDiffs(c, st, threadID, tab, leafID, active)
+	case state.PaneShell:
+		return m.renderShell(c, st, threadID, tab, leafID, active)
+	case state.PaneBrowser:
+		return m.renderBrowser(c, st, threadID, tab, leafID, active)
+	case state.PaneServicePreview:
+		return m.renderServicePreview(c, st, threadID, tab, leafID, active)
+	case state.PaneSetup:
+		return m.renderSetup(c, st, threadID, tab, leafID, active)
+	case state.PaneTask:
+		return m.renderTask(c, st, threadID, tab, leafID, active)
+	case state.PaneSideThread:
+		return m.renderSideThread(c, st, threadID, tab, leafID, active)
+	case state.PanePR:
+		return m.renderPR(c, st, threadID, tab, leafID, active)
+	case state.PaneIssue:
+		return m.renderIssue(c, st, threadID, tab, leafID, active)
+	case state.PaneCaptainIssues:
+		return m.renderCaptainIssues(c, st, threadID, tab, leafID, active)
+	case state.PaneChat:
+		return theme.EmptyState(c, "bubble.left.and.bubble.right", "Chat", "Route chat tabs to thread.ChatView in cmd/capy.", nil)
+	default:
+		label, icon := state.PaneKindMeta(tab.Kind)
+		return theme.EmptyState(c, icon, label, "Unsupported pane kind: "+string(tab.Kind), nil)
+	}
+}
+
+// workspaceRootForThread resolves the active worktree or project root path for threadID.
+func workspaceRootForThread(st *state.AppState, threadID string) string {
+	if th, ok := st.FindThread(threadID); ok && th != nil {
+		if strings.TrimSpace(th.WorktreePath) != "" {
+			return th.WorktreePath
+		}
+		if th.ProjectID != "" {
+			for _, pr := range st.Projects {
+				if pr.ID == th.ProjectID && pr.RootPath != "" {
+					return pr.RootPath
+				}
+			}
+		}
+	}
+	if len(st.Projects) > 0 && st.Projects[0].RootPath != "" {
+		return st.Projects[0].RootPath
+	}
+	return ""
+}
+
+// projectForThread returns the Project associated with threadID, if any.
+func projectForThread(st *state.AppState, threadID string) *protocol.Project {
+	if th, ok := st.FindThread(threadID); ok && th != nil && th.ProjectID != "" {
+		for i := range st.Projects {
+			if st.Projects[i].ID == th.ProjectID {
+				return &st.Projects[i]
+			}
+		}
+	}
+	return nil
+}
+
+// openFileTab opens a workspace file (optionally with a 1-based line number) in a PaneFile tab.
+func (m *Manager) openFileTab(st *state.AppState, threadID, leafID, relPath string, line int) string {
+	clean := filepath.ToSlash(strings.TrimSpace(relPath))
+	if clean == "" {
+		return ""
+	}
+	title := filepath.Base(clean)
+	tabID := st.OpenPaneTab(threadID, leafID, state.PaneTab{
+		Kind:     state.PaneFile,
+		Title:    title,
+		Icon:     fileIconName(clean, false),
+		Path:     clean,
+		Closable: true,
+	})
+	if line > 0 {
+		key := paneKey(threadID, tabID)
+		fs := m.fileStateFor(key)
+		fs.pendingLine = line
+		if fs.editorState != nil && fs.loaded {
+			fs.editorState.GoTo(editor.Pos{Line: max(0, line-1), Col: 0})
+			fs.pendingLine = 0
+		}
+	}
+	return tabID
+}
+
+// sendReviewComment routes a diff or file review comment to OnSendReviewComment
+// or directly into the thread via Backend.SendMessage.
+func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string) {
+	comment = strings.TrimSpace(comment)
+	if comment == "" {
+		return
+	}
+	if m.OnSendReviewComment != nil {
+		m.OnSendReviewComment(threadID, comment)
+		return
+	}
+	if st.Backend != nil {
+		backend := st.Backend
+		go func() {
+			_, err := backend.SendMessage(context.Background(), protocol.MessageSendParams{
+				ThreadID: threadID,
+				Text:     comment,
+				Delivery: "auto",
+			})
+			m.postUI(st, func() {
+				if err != nil {
+					st.PushToast(state.ToastError, "Comment failed", err.Error())
+				} else {
+					st.PushToast(state.ToastSuccess, "Review comment sent", "Posted to thread composer.")
+				}
+			})
+		}()
+	} else {
+		st.PushToast(state.ToastInfo, "Review comment queued", comment)
+	}
+}
+
+// paneToolbar renders a consistent 38px sub-toolbar inside a pane.
+func paneToolbar(c *ui.Context, key string, children func()) ui.Element {
+	p := theme.Current(c)
+	return ui.Row(c.Key(key)).
+		FillWidth().
+		MinHeight(38).
+		Padding(4, 10).
+		AlignItems(ui.Center).
+		Gap(6).
+		Background(p.Surface).
+		Shrink(0).
+		Children(children)
+}
+
+// compactButton renders a small native-looking pill/control button for pane toolbars.
+func compactButton(c *ui.Context, key, iconName, label string, active bool) ui.Element {
+	p := theme.Current(c)
+	btn := ui.ButtonBase(c.Key(key)).
+		Height(26).
+		Padding(0, 8).
+		AlignItems(ui.Center).
+		Gap(5).
+		Radius(theme.ControlRadius).
+		Shrink(0)
+	if label != "" {
+		btn.Label(label)
+	}
+	fg := p.TextSecondary
+	switch {
+	case active:
+		btn.Background(p.AccentSoft).Border(1, p.Accent.Alpha(0.35))
+		fg = p.Accent
+	case btn.Pressed():
+		btn.Background(p.SurfacePressed)
+		fg = p.Text
+	case btn.Hovered():
+		btn.Background(p.SurfaceHover)
+		fg = p.Text
+	default:
+		btn.Background(p.Panel).Border(1, p.BorderSubtle)
+	}
+	btn.Children(func() {
+		if iconName != "" {
+			theme.Icon(c, iconName, 12, fg)
+		}
+		if label != "" {
+			ui.Text(c, label).FontSize(11.5).TextColor(fg).SingleLine()
+		}
+	})
+	return btn
+}
+
+// Ensure compile-time reference to mygo.WebView and terminal.Terminal in manager.go.
+var (
+	_ *mygo.WebView
+	_ *terminal.Terminal
+)

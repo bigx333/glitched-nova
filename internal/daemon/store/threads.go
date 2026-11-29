@@ -1,0 +1,2638 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/google/uuid"
+
+	"capy/internal/protocol"
+)
+
+const threadSelectCols = `
+	t.id, t.code, t.kind, t.project_id, t.parent_thread_id, t.captain_id, t.automation_id,
+	t.title, t.title_custom, t.captain_meta_json, t.folder_id, t.pinned, t.settled, t.archived,
+	t.unread_count, t.needs_attention, t.status, t.active_run_id, t.provider_id, t.model_id,
+	t.effort, t.permission_mode, t.worktree_path, t.worktree_mode, t.branch,
+	t.diff_stat_json, t.context_usage_json, t.todos_json, t.pane_layout_json,
+	t.last_message_at, t.archived_at, t.created_at, t.updated_at`
+
+// --- Threads ---
+
+// CreateThread creates a new thread (or captain/side_thread/subagent/automation),
+// assigns optional folder membership and tags atomically, and returns it.
+func (s *Store) CreateThread(ctx context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error) {
+	now := nowUTC()
+	nowNS := timeToInt64(now)
+
+	kind := p.Kind
+	if kind == "" {
+		kind = protocol.ThreadKindThread
+	}
+	title := strings.TrimSpace(p.Title)
+	if title == "" {
+		title = "New Thread"
+	}
+	id := "thr_" + uuid.NewString()
+	captainMetaJSON, err := marshalOptionalJSON(p.CaptainMeta)
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+
+	err = s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		var code string
+		if p.ProjectID != "" {
+			pRows, err := writer.Query(ctx, `SELECT code FROM projects WHERE id = ?`, p.ProjectID)
+			if err == nil && len(pRows.Values) > 0 {
+				if prefix := strings.TrimSpace(asString(pRows.Values[0][0])); prefix != "" {
+					cRows, err := writer.Query(ctx, `SELECT COUNT(*) + 1 FROM threads WHERE project_id = ?`, p.ProjectID)
+					if err == nil && len(cRows.Values) > 0 {
+						code = fmt.Sprintf("%s-%d", strings.ToUpper(prefix), asInt(cRows.Values[0][0]))
+					}
+				}
+			}
+		}
+
+		stmts := []sqlite.Statement{
+			{
+				SQL: `INSERT INTO threads (
+					id, code, kind, project_id, parent_thread_id, captain_id, automation_id,
+					title, title_custom, captain_meta_json, folder_id, pinned, settled, archived,
+					unread_count, needs_attention, status, active_run_id, provider_id, model_id,
+					effort, permission_mode, worktree_path, worktree_mode, branch,
+					diff_stat_json, context_usage_json, todos_json, pane_layout_json,
+					last_message_at, archived_at, created_at, updated_at
+				) VALUES (
+					?, ?, ?, ?, ?, ?, '',
+					?, ?, ?, ?, 0, 0, 0,
+					0, 0, ?, '', ?, ?,
+					?, ?, ?, ?, ?,
+					NULL, NULL, NULL, NULL,
+					NULL, NULL, ?, ?
+				)`,
+				Args: []any{
+					id, code, string(kind), nullString(p.ProjectID), nullString(p.ParentThreadID), nullString(p.CaptainID),
+					title, boolToInt(p.Title != ""), captainMetaJSON, nullString(p.FolderID),
+					string(protocol.ThreadStatusIdle), p.ProviderID, p.ModelID,
+					string(p.Effort), string(p.PermissionMode), p.WorktreePath, p.WorktreeMode, p.BaseBranch,
+					nowNS, nowNS,
+				},
+			},
+		}
+
+		if p.FolderID != "" {
+			posRows, err := writer.Query(ctx, `SELECT COALESCE(MAX(position), -1) + 1 FROM folder_items WHERE folder_id = ?`, p.FolderID)
+			pos := 0
+			if err == nil && len(posRows.Values) > 0 {
+				pos = asInt(posRows.Values[0][0])
+			}
+			stmts = append(stmts, sqlite.Statement{
+				SQL:  `INSERT OR IGNORE INTO folder_items (folder_id, thread_id, position) VALUES (?, ?, ?)`,
+				Args: []any{p.FolderID, id, pos},
+			})
+		}
+
+		for _, tagID := range p.Tags {
+			if tagID == "" {
+				continue
+			}
+			stmts = append(stmts, sqlite.Statement{
+				SQL:  `INSERT OR IGNORE INTO thread_tags (thread_id, tag_id, created_at) VALUES (?, ?, ?)`,
+				Args: []any{id, tagID, nowNS},
+			})
+		}
+
+		_, err := writer.Transaction(ctx, stmts)
+		return err
+	})
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	return s.GetThread(ctx, id)
+}
+
+// GetThread returns a single hydrated Thread by ID.
+func (s *Store) GetThread(ctx context.Context, id string) (protocol.Thread, error) {
+	var thr protocol.Thread
+	err := s.withReader(ctx, func(reader *sqlite.DB) error {
+		rows, err := reader.Query(ctx, `SELECT `+threadSelectCols+` FROM threads t WHERE t.id = ?`, id)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) == 0 {
+			return ErrNotFound
+		}
+		thr = scanThread(rows.Values[0])
+		return hydrateThreadConn(ctx, reader, &thr)
+	})
+	return thr, err
+}
+
+// ListThreads queries threads with rich filtering, search, pagination, and total count.
+func (s *Store) ListThreads(ctx context.Context, p protocol.ThreadListParams) (protocol.ThreadListResult, error) {
+	var res protocol.ThreadListResult
+	err := s.withReader(ctx, func(reader *sqlite.DB) error {
+		var where []string
+		var args []any
+
+		if p.ProjectID != "" {
+			where = append(where, "t.project_id = ?")
+			args = append(args, p.ProjectID)
+		}
+		if p.FolderID != "" {
+			where = append(where, "t.folder_id = ?")
+			args = append(args, p.FolderID)
+		}
+		if p.TagID != "" {
+			where = append(where, "EXISTS (SELECT 1 FROM thread_tags tt WHERE tt.thread_id = t.id AND tt.tag_id = ?)")
+			args = append(args, p.TagID)
+		}
+		if p.CaptainID != "" {
+			where = append(where, "t.captain_id = ?")
+			args = append(args, p.CaptainID)
+		}
+		if p.Kind != "" {
+			where = append(where, "t.kind = ?")
+			args = append(args, string(p.Kind))
+		} else if !p.IncludeSubagent {
+			where = append(where, "t.kind != 'subagent'")
+		}
+		if p.Status != "" {
+			where = append(where, "t.status = ?")
+			args = append(args, string(p.Status))
+		}
+		if !p.IncludeArchived {
+			where = append(where, "t.archived = 0")
+		}
+		if q := strings.TrimSpace(p.Query); q != "" {
+			like := escapeLike(q)
+			where = append(where, `(t.title LIKE ? ESCAPE '\' OR t.code LIKE ? ESCAPE '\' OR t.branch LIKE ? ESCAPE '\')`)
+			args = append(args, like, like, like)
+		}
+
+		whereClause := ""
+		if len(where) > 0 {
+			whereClause = " WHERE " + strings.Join(where, " AND ")
+		}
+
+		countRows, err := reader.Query(ctx, `SELECT COUNT(*) FROM threads t`+whereClause, args...)
+		if err != nil {
+			return err
+		}
+		total := 0
+		if len(countRows.Values) > 0 {
+			total = asInt(countRows.Values[0][0])
+		}
+
+		query := `SELECT ` + threadSelectCols + ` FROM threads t` + whereClause +
+			` ORDER BY t.pinned DESC, COALESCE(t.last_message_at, t.updated_at) DESC, t.created_at DESC`
+
+		qArgs := append([]any(nil), args...)
+		if p.Limit > 0 {
+			query += ` LIMIT ?`
+			qArgs = append(qArgs, p.Limit)
+			if p.Offset > 0 {
+				query += ` OFFSET ?`
+				qArgs = append(qArgs, p.Offset)
+			}
+		} else if p.Offset > 0 {
+			query += ` LIMIT -1 OFFSET ?`
+			qArgs = append(qArgs, p.Offset)
+		}
+
+		rows, err := reader.Query(ctx, query, qArgs...)
+		if err != nil {
+			return err
+		}
+		threads := make([]protocol.Thread, 0, len(rows.Values))
+		for _, r := range rows.Values {
+			thr := scanThread(r)
+			if err := hydrateThreadConn(ctx, reader, &thr); err != nil {
+				return err
+			}
+			threads = append(threads, thr)
+		}
+
+		res = protocol.ThreadListResult{
+			Threads: threads,
+			Total:   total,
+		}
+		return nil
+	})
+	return res, err
+}
+
+// ListThreadChildren returns side threads and subagents spawned from parentThreadID.
+func (s *Store) ListThreadChildren(ctx context.Context, parentThreadID string) ([]protocol.Thread, error) {
+	var out []protocol.Thread
+	err := s.withReader(ctx, func(reader *sqlite.DB) error {
+		rows, err := reader.Query(ctx, `SELECT `+threadSelectCols+`
+			FROM threads t WHERE t.parent_thread_id = ? ORDER BY t.created_at ASC`, parentThreadID)
+		if err != nil {
+			return err
+		}
+		out = make([]protocol.Thread, 0, len(rows.Values))
+		for _, r := range rows.Values {
+			thr := scanThread(r)
+			if err := hydrateThreadConn(ctx, reader, &thr); err != nil {
+				return err
+			}
+			out = append(out, thr)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// UpdateThread applies partial updates to a thread's mutable fields.
+func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+	if p.ID == "" {
+		return protocol.Thread{}, fmt.Errorf("%w: thread id is required", ErrInvalidInput)
+	}
+	nowNS := timeToInt64(nowUTC())
+
+	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT `+threadSelectCols+` FROM threads t WHERE t.id = ?`, p.ID)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) == 0 {
+			return ErrNotFound
+		}
+		thr := scanThread(rows.Values[0])
+		oldFolderID := thr.FolderID
+
+		if p.Title != nil {
+			thr.Title = strings.TrimSpace(*p.Title)
+		}
+		if p.TitleCustom != nil {
+			thr.TitleCustom = *p.TitleCustom
+		}
+		if p.FolderID != nil {
+			thr.FolderID = *p.FolderID
+		}
+		if p.ProviderID != nil {
+			thr.ProviderID = *p.ProviderID
+		}
+		if p.ModelID != nil {
+			thr.ModelID = *p.ModelID
+		}
+		if p.Effort != nil {
+			thr.Effort = *p.Effort
+		}
+		if p.PermissionMode != nil {
+			thr.PermissionMode = *p.PermissionMode
+		}
+		if p.CompactAt != nil {
+			if thr.ContextUsage == nil {
+				thr.ContextUsage = &protocol.ContextUsage{}
+			}
+			thr.ContextUsage.CompactAtTokens = *p.CompactAt
+		}
+		if len(p.PaneLayoutJSON) > 0 {
+			thr.PaneLayoutJSON = p.PaneLayoutJSON
+		}
+
+		ctxUsageJSON, err := marshalOptionalJSON(thr.ContextUsage)
+		if err != nil {
+			return err
+		}
+		var paneJSON any
+		if len(thr.PaneLayoutJSON) > 0 && string(thr.PaneLayoutJSON) != "null" {
+			paneJSON = string(thr.PaneLayoutJSON)
+		}
+
+		stmts := []sqlite.Statement{
+			{
+				SQL: `UPDATE threads
+				      SET title = ?, title_custom = ?, folder_id = ?, provider_id = ?, model_id = ?,
+				          effort = ?, permission_mode = ?, context_usage_json = ?, pane_layout_json = ?, updated_at = ?
+				      WHERE id = ?`,
+				Args: []any{
+					thr.Title, boolToInt(thr.TitleCustom), nullString(thr.FolderID), thr.ProviderID, thr.ModelID,
+					string(thr.Effort), string(thr.PermissionMode), ctxUsageJSON, paneJSON, nowNS, thr.ID,
+				},
+			},
+		}
+
+		if p.FolderID != nil && *p.FolderID != oldFolderID {
+			stmts = append(stmts, sqlite.Statement{
+				SQL:  `DELETE FROM folder_items WHERE thread_id = ?`,
+				Args: []any{thr.ID},
+			})
+			if thr.FolderID != "" {
+				posRows, _ := writer.Query(ctx, `SELECT COALESCE(MAX(position), -1) + 1 FROM folder_items WHERE folder_id = ?`, thr.FolderID)
+				pos := 0
+				if len(posRows.Values) > 0 {
+					pos = asInt(posRows.Values[0][0])
+				}
+				stmts = append(stmts, sqlite.Statement{
+					SQL:  `INSERT OR IGNORE INTO folder_items (folder_id, thread_id, position) VALUES (?, ?, ?)`,
+					Args: []any{thr.FolderID, thr.ID, pos},
+				})
+			}
+		}
+
+		_, err = writer.Transaction(ctx, stmts)
+		return err
+	})
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	return s.GetThread(ctx, p.ID)
+}
+
+// UpdateThreadRuntimeState updates execution status, active run ID, and attention flag.
+func (s *Store) UpdateThreadRuntimeState(ctx context.Context, threadID string, status protocol.ThreadStatus, activeRunID string, needsAttention bool) error {
+	nowNS := timeToInt64(nowUTC())
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{
+			SQL:  `UPDATE threads SET status = ?, active_run_id = ?, needs_attention = ?, updated_at = ? WHERE id = ?`,
+			Args: []any{string(status), activeRunID, boolToInt(needsAttention), nowNS, threadID},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UpdateThreadWorktree updates a thread's worktree path, mode, and branch.
+func (s *Store) UpdateThreadWorktree(ctx context.Context, threadID, worktreePath, worktreeMode, branch string) error {
+	nowNS := timeToInt64(nowUTC())
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{
+			SQL:  `UPDATE threads SET worktree_path = ?, worktree_mode = ?, branch = ?, updated_at = ? WHERE id = ?`,
+			Args: []any{worktreePath, worktreeMode, branch, nowNS, threadID},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UpdateThreadDiffStat stores the latest diff summary on a thread.
+func (s *Store) UpdateThreadDiffStat(ctx context.Context, threadID string, stat *protocol.DiffStat) error {
+	raw, err := marshalOptionalJSON(stat)
+	if err != nil {
+		return err
+	}
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `UPDATE threads SET diff_stat_json = ?, updated_at = ? WHERE id = ?`, Args: []any{raw, timeToInt64(nowUTC()), threadID}},
+	})
+	if err != nil {
+		return err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UpdateThreadContextUsage stores context window consumption metadata on a thread.
+func (s *Store) UpdateThreadContextUsage(ctx context.Context, threadID string, usage *protocol.ContextUsage) error {
+	raw, err := marshalOptionalJSON(usage)
+	if err != nil {
+		return err
+	}
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `UPDATE threads SET context_usage_json = ?, updated_at = ? WHERE id = ?`, Args: []any{raw, timeToInt64(nowUTC()), threadID}},
+	})
+	if err != nil {
+		return err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UpdateThreadTodos stores agent-tracked todo items on a thread.
+func (s *Store) UpdateThreadTodos(ctx context.Context, threadID string, todos []protocol.TodoItem) error {
+	raw, err := marshalOptionalJSON(todos)
+	if err != nil {
+		return err
+	}
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `UPDATE threads SET todos_json = ?, updated_at = ? WHERE id = ?`, Args: []any{raw, timeToInt64(nowUTC()), threadID}},
+	})
+	if err != nil {
+		return err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SetThreadArchived toggles archived state and archived_at timestamp.
+func (s *Store) SetThreadArchived(ctx context.Context, id string, archived bool) (protocol.Thread, error) {
+	now := nowUTC()
+	var archAt any
+	if archived {
+		archAt = timeToInt64(now)
+	}
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `UPDATE threads SET archived = ?, archived_at = ?, updated_at = ? WHERE id = ?`, Args: []any{boolToInt(archived), archAt, timeToInt64(now), id}},
+	})
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return protocol.Thread{}, ErrNotFound
+	}
+	return s.GetThread(ctx, id)
+}
+
+// SetThreadPinned toggles pinned state.
+func (s *Store) SetThreadPinned(ctx context.Context, id string, pinned bool) (protocol.Thread, error) {
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `UPDATE threads SET pinned = ?, updated_at = ? WHERE id = ?`, Args: []any{boolToInt(pinned), timeToInt64(nowUTC()), id}},
+	})
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return protocol.Thread{}, ErrNotFound
+	}
+	return s.GetThread(ctx, id)
+}
+
+// SetThreadSettled toggles settled state.
+func (s *Store) SetThreadSettled(ctx context.Context, id string, settled bool) (protocol.Thread, error) {
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `UPDATE threads SET settled = ?, updated_at = ? WHERE id = ?`, Args: []any{boolToInt(settled), timeToInt64(nowUTC()), id}},
+	})
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return protocol.Thread{}, ErrNotFound
+	}
+	return s.GetThread(ctx, id)
+}
+
+// MarkThreadRead marks a thread read (unreadCount=0) or unread (unreadCount>=1).
+func (s *Store) MarkThreadRead(ctx context.Context, id string, unread bool) (protocol.Thread, error) {
+	count := 0
+	if unread {
+		count = 1
+	}
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `UPDATE threads SET unread_count = ?, updated_at = ? WHERE id = ?`, Args: []any{count, timeToInt64(nowUTC()), id}},
+	})
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return protocol.Thread{}, ErrNotFound
+	}
+	return s.GetThread(ctx, id)
+}
+
+// DeleteThread permanently removes a thread and its cascading runs/messages/items.
+func (s *Store) DeleteThread(ctx context.Context, id string) error {
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `DELETE FROM threads WHERE id = ?`, Args: []any{id}},
+	})
+	if err != nil {
+		return err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// BulkArchiveThreads archives or unarchives multiple threads in one transaction.
+func (s *Store) BulkArchiveThreads(ctx context.Context, ids []string, archived bool) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	now := nowUTC()
+	var archAt any
+	if archived {
+		archAt = timeToInt64(now)
+	}
+	stmts := make([]sqlite.Statement, 0, len(ids))
+	for _, id := range ids {
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `UPDATE threads SET archived = ?, archived_at = ?, updated_at = ? WHERE id = ?`,
+			Args: []any{boolToInt(archived), archAt, timeToInt64(now), id},
+		})
+	}
+	results, err := s.WriteTx(ctx, stmts)
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, r := range results {
+		total += r.Changes
+	}
+	return total, nil
+}
+
+// BulkDeleteThreads deletes multiple threads in one transaction.
+func (s *Store) BulkDeleteThreads(ctx context.Context, ids []string) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	stmts := make([]sqlite.Statement, 0, len(ids))
+	for _, id := range ids {
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `DELETE FROM threads WHERE id = ?`,
+			Args: []any{id},
+		})
+	}
+	results, err := s.WriteTx(ctx, stmts)
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, r := range results {
+		total += r.Changes
+	}
+	return total, nil
+}
+
+// BulkMarkThreadsRead marks multiple threads read or unread in one transaction.
+func (s *Store) BulkMarkThreadsRead(ctx context.Context, ids []string, unread bool) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	count := 0
+	if unread {
+		count = 1
+	}
+	nowNS := timeToInt64(nowUTC())
+	stmts := make([]sqlite.Statement, 0, len(ids))
+	for _, id := range ids {
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `UPDATE threads SET unread_count = ?, updated_at = ? WHERE id = ?`,
+			Args: []any{count, nowNS, id},
+		})
+	}
+	results, err := s.WriteTx(ctx, stmts)
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, r := range results {
+		total += r.Changes
+	}
+	return total, nil
+}
+
+// BulkAssignFolder assigns multiple threads to a folder (or clears folder when folderID == "").
+func (s *Store) BulkAssignFolder(ctx context.Context, folderID string, threadIDs []string) error {
+	if len(threadIDs) == 0 {
+		return nil
+	}
+	nowNS := timeToInt64(nowUTC())
+	return s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		pos := 0
+		if folderID != "" {
+			rows, _ := writer.Query(ctx, `SELECT COALESCE(MAX(position), -1) + 1 FROM folder_items WHERE folder_id = ?`, folderID)
+			if len(rows.Values) > 0 {
+				pos = asInt(rows.Values[0][0])
+			}
+		}
+		stmts := make([]sqlite.Statement, 0, len(threadIDs)*3)
+		for _, tid := range threadIDs {
+			stmts = append(stmts,
+				sqlite.Statement{SQL: `DELETE FROM folder_items WHERE thread_id = ?`, Args: []any{tid}},
+				sqlite.Statement{SQL: `UPDATE threads SET folder_id = ?, updated_at = ? WHERE id = ?`, Args: []any{nullString(folderID), nowNS, tid}},
+			)
+			if folderID != "" {
+				stmts = append(stmts, sqlite.Statement{
+					SQL:  `INSERT OR IGNORE INTO folder_items (folder_id, thread_id, position) VALUES (?, ?, ?)`,
+					Args: []any{folderID, tid, pos},
+				})
+				pos++
+			}
+		}
+		_, err := writer.Transaction(ctx, stmts)
+		return err
+	})
+}
+
+// ForkThread clones a thread and its active messages up to FromMessageID (inclusive)
+// into a new child thread in a single transaction.
+func (s *Store) ForkThread(ctx context.Context, p protocol.ThreadForkParams) (protocol.Thread, error) {
+	if p.ThreadID == "" {
+		return protocol.Thread{}, fmt.Errorf("%w: threadId is required", ErrInvalidInput)
+	}
+	now := nowUTC()
+	nowNS := timeToInt64(now)
+	newID := "thr_" + uuid.NewString()
+
+	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT `+threadSelectCols+` FROM threads t WHERE t.id = ?`, p.ThreadID)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) == 0 {
+			return ErrNotFound
+		}
+		orig := scanThread(rows.Values[0])
+
+		title := strings.TrimSpace(p.Title)
+		if title == "" {
+			title = orig.Title + " (Fork)"
+		}
+
+		msgRows, err := writer.Query(ctx, `SELECT id, run_id, role, status, text, reasoning, parts_json, attachments_json, model_id, usage_json, created_at
+			FROM messages WHERE thread_id = ? AND is_active = 1 ORDER BY created_at ASC`, p.ThreadID)
+		if err != nil {
+			return err
+		}
+
+		var toCopy [][]any
+		for _, r := range msgRows.Values {
+			toCopy = append(toCopy, r)
+			if p.FromMessageID != "" && asString(r[0]) == p.FromMessageID {
+				break
+			}
+		}
+
+		var lastMsgAt any
+		if len(toCopy) > 0 {
+			lastMsgAt = nowNS
+		}
+
+		stmts := []sqlite.Statement{
+			{
+				SQL: `INSERT INTO threads (
+					id, code, kind, project_id, parent_thread_id, captain_id, automation_id,
+					title, title_custom, captain_meta_json, folder_id, pinned, settled, archived,
+					unread_count, needs_attention, status, active_run_id, provider_id, model_id,
+					effort, permission_mode, worktree_path, worktree_mode, branch,
+					last_message_at, archived_at, created_at, updated_at
+				) VALUES (
+					?, '', ?, ?, ?, ?, '',
+					?, 1, NULL, ?, 0, 0, 0,
+					0, 0, ?, '', ?, ?,
+					?, ?, ?, ?, ?,
+					?, NULL, ?, ?
+				)`,
+				Args: []any{
+					newID, string(protocol.ThreadKindThread), nullString(orig.ProjectID), orig.ID, nullString(orig.CaptainID),
+					title, nullString(orig.FolderID),
+					string(protocol.ThreadStatusIdle), orig.ProviderID, orig.ModelID,
+					string(orig.Effort), string(orig.PermissionMode), orig.WorktreePath, orig.WorktreeMode, orig.Branch,
+					lastMsgAt, nowNS, nowNS,
+				},
+			},
+		}
+
+		var prevNewMsgID string
+		for idx, r := range toCopy {
+			clonedMsgID := "msg_" + uuid.NewString()
+			ts := nowNS + int64(idx)
+			stmts = append(stmts, sqlite.Statement{
+				SQL: `INSERT INTO messages (
+					id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
+					parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id,
+					model_id, usage_json, created_at, updated_at
+				) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, '', ?, 1, 1, 'main', ?, ?, ?, ?)`,
+				Args: []any{
+					clonedMsgID, newID, asString(r[2]), asString(r[3]), asString(r[4]), asString(r[5]),
+					r[6], r[7], prevNewMsgID, clonedMsgID, asString(r[8]), r[9], ts, ts,
+				},
+			})
+			prevNewMsgID = clonedMsgID
+		}
+
+		_, err = writer.Transaction(ctx, stmts)
+		return err
+	})
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	return s.GetThread(ctx, newID)
+}
+
+// --- Captains & Crew ---
+
+// ListCaptains returns all non-archived captain threads hydrated with their CrewIDs.
+func (s *Store) ListCaptains(ctx context.Context) ([]protocol.Thread, error) {
+	res, err := s.ListThreads(ctx, protocol.ThreadListParams{
+		Kind: protocol.ThreadKindCaptain,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.Threads, nil
+}
+
+// CreateCaptain creates a new captain thread with CaptainMeta.
+func (s *Store) CreateCaptain(ctx context.Context, p protocol.CaptainCreateParams) (protocol.Thread, error) {
+	meta := p.Meta
+	return s.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:        protocol.ThreadKindCaptain,
+		Title:       p.Title,
+		ProjectID:   p.ProjectID,
+		ProviderID:  p.ProviderID,
+		ModelID:     p.ModelID,
+		CaptainMeta: &meta,
+	})
+}
+
+// UpdateCaptain updates a captain's title and CaptainMeta.
+func (s *Store) UpdateCaptain(ctx context.Context, p protocol.CaptainUpdateParams) (protocol.Thread, error) {
+	if p.ID == "" {
+		return protocol.Thread{}, fmt.Errorf("%w: captain id is required", ErrInvalidInput)
+	}
+	metaJSON, err := marshalOptionalJSON(&p.Meta)
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	nowNS := timeToInt64(nowUTC())
+
+	err = s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT title FROM threads WHERE id = ? AND kind = 'captain'`, p.ID)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) == 0 {
+			return ErrNotFound
+		}
+		title := asString(rows.Values[0][0])
+		if p.Title != nil {
+			title = strings.TrimSpace(*p.Title)
+		}
+		_, err = writer.Transaction(ctx, []sqlite.Statement{
+			{
+				SQL:  `UPDATE threads SET title = ?, captain_meta_json = ?, updated_at = ? WHERE id = ?`,
+				Args: []any{title, metaJSON, nowNS, p.ID},
+			},
+		})
+		return err
+	})
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	return s.GetThread(ctx, p.ID)
+}
+
+// PromoteThreadToCaptain promotes a regular thread into a captain with CaptainMeta.
+func (s *Store) PromoteThreadToCaptain(ctx context.Context, p protocol.CaptainPromoteThreadParams) (protocol.Thread, error) {
+	if p.ThreadID == "" {
+		return protocol.Thread{}, fmt.Errorf("%w: threadId is required", ErrInvalidInput)
+	}
+	metaJSON, err := marshalOptionalJSON(&p.Meta)
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	nowNS := timeToInt64(nowUTC())
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{
+			SQL:  `UPDATE threads SET kind = ?, captain_id = NULL, captain_meta_json = ?, updated_at = ? WHERE id = ?`,
+			Args: []any{string(protocol.ThreadKindCaptain), metaJSON, nowNS, p.ThreadID},
+		},
+	})
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return protocol.Thread{}, ErrNotFound
+	}
+	return s.GetThread(ctx, p.ThreadID)
+}
+
+// DemoteCaptain demotes a captain back to a normal thread and unassigns its crew.
+func (s *Store) DemoteCaptain(ctx context.Context, id string) (protocol.Thread, error) {
+	nowNS := timeToInt64(nowUTC())
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{
+			SQL:  `UPDATE threads SET captain_id = NULL, updated_at = ? WHERE captain_id = ?`,
+			Args: []any{nowNS, id},
+		},
+		{
+			SQL:  `UPDATE threads SET kind = ?, captain_meta_json = NULL, updated_at = ? WHERE id = ? AND kind = 'captain'`,
+			Args: []any{string(protocol.ThreadKindThread), nowNS, id},
+		},
+	})
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	if len(results) < 2 || results[1].Changes == 0 {
+		return protocol.Thread{}, ErrNotFound
+	}
+	return s.GetThread(ctx, id)
+}
+
+// ListCaptainCrew lists all crew threads assigned to captainID.
+func (s *Store) ListCaptainCrew(ctx context.Context, captainID string) ([]protocol.Thread, error) {
+	res, err := s.ListThreads(ctx, protocol.ThreadListParams{
+		CaptainID: captainID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.Threads, nil
+}
+
+// AddCaptainCrew assigns a thread to a captain's crew.
+func (s *Store) AddCaptainCrew(ctx context.Context, captainID, threadID string) error {
+	if captainID == "" || threadID == "" || captainID == threadID {
+		return fmt.Errorf("%w: valid distinct captainId and threadId are required", ErrInvalidInput)
+	}
+	nowNS := timeToInt64(nowUTC())
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{
+			SQL:  `UPDATE threads SET captain_id = ?, updated_at = ? WHERE id = ?`,
+			Args: []any{captainID, nowNS, threadID},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// RemoveCaptainCrew detaches a crew thread from captainID.
+func (s *Store) RemoveCaptainCrew(ctx context.Context, captainID, threadID string) error {
+	nowNS := timeToInt64(nowUTC())
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{
+			SQL:  `UPDATE threads SET captain_id = NULL, updated_at = ? WHERE id = ? AND captain_id = ?`,
+			Args: []any{nowNS, threadID, captainID},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// MoveCaptainCrew moves a crew thread from one captain to another atomically.
+func (s *Store) MoveCaptainCrew(ctx context.Context, p protocol.CaptainCrewMoveParams) error {
+	if p.ToCaptainID == "" || p.ThreadID == "" {
+		return fmt.Errorf("%w: toCaptainId and threadId are required", ErrInvalidInput)
+	}
+	nowNS := timeToInt64(nowUTC())
+	var stmt sqlite.Statement
+	if p.FromCaptainID != "" {
+		stmt = sqlite.Statement{
+			SQL:  `UPDATE threads SET captain_id = ?, updated_at = ? WHERE id = ? AND captain_id = ?`,
+			Args: []any{p.ToCaptainID, nowNS, p.ThreadID, p.FromCaptainID},
+		}
+	} else {
+		stmt = sqlite.Statement{
+			SQL:  `UPDATE threads SET captain_id = ?, updated_at = ? WHERE id = ?`,
+			Args: []any{p.ToCaptainID, nowNS, p.ThreadID},
+		}
+	}
+	results, err := s.WriteTx(ctx, []sqlite.Statement{stmt})
+	if err != nil {
+		return err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// --- Folders & Tags ---
+
+// ListFolders returns all folders in display order hydrated with ordered ThreadIDs.
+func (s *Store) ListFolders(ctx context.Context) ([]protocol.Folder, error) {
+	var folders []protocol.Folder
+	err := s.withReader(ctx, func(reader *sqlite.DB) error {
+		rows, err := reader.Query(ctx, `SELECT id, name, icon, color, position, collapsed, created_at, updated_at
+			FROM folders ORDER BY position ASC, name ASC`)
+		if err != nil {
+			return err
+		}
+		folders = make([]protocol.Folder, 0, len(rows.Values))
+		for _, r := range rows.Values {
+			f := protocol.Folder{
+				ID:        asString(r[0]),
+				Name:      asString(r[1]),
+				Icon:      asString(r[2]),
+				Color:     asString(r[3]),
+				Position:  asInt(r[4]),
+				Collapsed: asBool(r[5]),
+				CreatedAt: asTime(r[6]),
+				UpdatedAt: asTime(r[7]),
+			}
+			itemRows, err := reader.Query(ctx, `SELECT thread_id FROM folder_items WHERE folder_id = ? ORDER BY position ASC`, f.ID)
+			if err != nil {
+				return err
+			}
+			if len(itemRows.Values) > 0 {
+				f.ThreadIDs = make([]string, 0, len(itemRows.Values))
+				for _, ir := range itemRows.Values {
+					f.ThreadIDs = append(f.ThreadIDs, asString(ir[0]))
+				}
+			}
+			folders = append(folders, f)
+		}
+		return nil
+	})
+	return folders, err
+}
+
+// CreateFolder creates a new sidebar folder at the next position.
+func (s *Store) CreateFolder(ctx context.Context, p protocol.FolderCreateParams) (protocol.Folder, error) {
+	name := strings.TrimSpace(p.Name)
+	if name == "" {
+		return protocol.Folder{}, fmt.Errorf("%w: folder name is required", ErrInvalidInput)
+	}
+	now := nowUTC()
+	nowNS := timeToInt64(now)
+	f := protocol.Folder{
+		ID:        "fld_" + uuid.NewString(),
+		Name:      name,
+		Icon:      p.Icon,
+		Color:     p.Color,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT COALESCE(MAX(position), -1) + 1 FROM folders`)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) > 0 {
+			f.Position = asInt(rows.Values[0][0])
+		}
+		_, err = writer.Transaction(ctx, []sqlite.Statement{
+			{
+				SQL:  `INSERT INTO folders (id, name, icon, color, position, collapsed, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+				Args: []any{f.ID, f.Name, f.Icon, f.Color, f.Position, nowNS, nowNS},
+			},
+		})
+		return err
+	})
+	return f, err
+}
+
+// UpdateFolder updates folder name, icon, color, or collapsed state.
+func (s *Store) UpdateFolder(ctx context.Context, p protocol.FolderUpdateParams) (protocol.Folder, error) {
+	if p.ID == "" {
+		return protocol.Folder{}, fmt.Errorf("%w: folder id is required", ErrInvalidInput)
+	}
+	now := nowUTC()
+	nowNS := timeToInt64(now)
+	var updated protocol.Folder
+	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT id, name, icon, color, position, collapsed, created_at, updated_at FROM folders WHERE id = ?`, p.ID)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) == 0 {
+			return ErrNotFound
+		}
+		r := rows.Values[0]
+		f := protocol.Folder{
+			ID:        asString(r[0]),
+			Name:      asString(r[1]),
+			Icon:      asString(r[2]),
+			Color:     asString(r[3]),
+			Position:  asInt(r[4]),
+			Collapsed: asBool(r[5]),
+			CreatedAt: asTime(r[6]),
+			UpdatedAt: now,
+		}
+		if p.Name != nil {
+			f.Name = strings.TrimSpace(*p.Name)
+		}
+		if p.Icon != nil {
+			f.Icon = *p.Icon
+		}
+		if p.Color != nil {
+			f.Color = *p.Color
+		}
+		if p.Collapsed != nil {
+			f.Collapsed = *p.Collapsed
+		}
+		_, err = writer.Transaction(ctx, []sqlite.Statement{
+			{
+				SQL:  `UPDATE folders SET name = ?, icon = ?, color = ?, collapsed = ?, updated_at = ? WHERE id = ?`,
+				Args: []any{f.Name, f.Icon, f.Color, boolToInt(f.Collapsed), nowNS, f.ID},
+			},
+		})
+		if err != nil {
+			return err
+		}
+		updated = f
+		return nil
+	})
+	return updated, err
+}
+
+// DeleteFolder removes a folder (threads remain intact with folder_id set NULL).
+func (s *Store) DeleteFolder(ctx context.Context, id string) error {
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `DELETE FROM folders WHERE id = ?`, Args: []any{id}},
+	})
+	if err != nil {
+		return err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ReorderFolders updates folder positions in the given ID sequence.
+func (s *Store) ReorderFolders(ctx context.Context, folderIDs []string) error {
+	nowNS := timeToInt64(nowUTC())
+	stmts := make([]sqlite.Statement, 0, len(folderIDs))
+	for i, id := range folderIDs {
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `UPDATE folders SET position = ?, updated_at = ? WHERE id = ?`,
+			Args: []any{i, nowNS, id},
+		})
+	}
+	if len(stmts) == 0 {
+		return nil
+	}
+	_, err := s.WriteTx(ctx, stmts)
+	return err
+}
+
+// AssignThreadToFolder assigns a thread into a folder at the requested position.
+func (s *Store) AssignThreadToFolder(ctx context.Context, p protocol.FolderThreadParams) error {
+	if p.FolderID == "" || p.ThreadID == "" {
+		return fmt.Errorf("%w: folderId and threadId are required", ErrInvalidInput)
+	}
+	nowNS := timeToInt64(nowUTC())
+	return s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT thread_id FROM folder_items WHERE folder_id = ? AND thread_id != ? ORDER BY position ASC`, p.FolderID, p.ThreadID)
+		if err != nil {
+			return err
+		}
+		ordered := make([]string, 0, len(rows.Values)+1)
+		for _, r := range rows.Values {
+			ordered = append(ordered, asString(r[0]))
+		}
+		pos := p.Position
+		if pos < 0 {
+			pos = 0
+		}
+		if pos > len(ordered) {
+			pos = len(ordered)
+		}
+		ordered = append(ordered, "")
+		copy(ordered[pos+1:], ordered[pos:])
+		ordered[pos] = p.ThreadID
+
+		stmts := []sqlite.Statement{
+			{SQL: `DELETE FROM folder_items WHERE thread_id = ?`, Args: []any{p.ThreadID}},
+			{SQL: `UPDATE threads SET folder_id = ?, updated_at = ? WHERE id = ?`, Args: []any{p.FolderID, nowNS, p.ThreadID}},
+		}
+		for idx, tid := range ordered {
+			stmts = append(stmts, sqlite.Statement{
+				SQL: `INSERT INTO folder_items (folder_id, thread_id, position) VALUES (?, ?, ?)
+				      ON CONFLICT(folder_id, thread_id) DO UPDATE SET position = excluded.position`,
+				Args: []any{p.FolderID, tid, idx},
+			})
+		}
+		_, err = writer.Transaction(ctx, stmts)
+		return err
+	})
+}
+
+// UnassignThreadFromFolder removes a thread from its folder.
+func (s *Store) UnassignThreadFromFolder(ctx context.Context, folderID, threadID string) error {
+	nowNS := timeToInt64(nowUTC())
+	_, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `DELETE FROM folder_items WHERE folder_id = ? AND thread_id = ?`, Args: []any{folderID, threadID}},
+		{SQL: `UPDATE threads SET folder_id = NULL, updated_at = ? WHERE id = ? AND folder_id = ?`, Args: []any{nowNS, threadID, folderID}},
+	})
+	return err
+}
+
+// ListTags returns all tags ordered by name ASC.
+func (s *Store) ListTags(ctx context.Context) ([]protocol.Tag, error) {
+	rows, err := s.readQuery(ctx, `SELECT id, name, color, created_at, updated_at FROM tags ORDER BY name ASC`)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]protocol.Tag, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, protocol.Tag{
+			ID:        asString(r[0]),
+			Name:      asString(r[1]),
+			Color:     asString(r[2]),
+			CreatedAt: asTime(r[3]),
+			UpdatedAt: asTime(r[4]),
+		})
+	}
+	return out, nil
+}
+
+// CreateTag inserts a new thread tag.
+func (s *Store) CreateTag(ctx context.Context, p protocol.TagCreateParams) (protocol.Tag, error) {
+	name := strings.TrimSpace(p.Name)
+	if name == "" {
+		return protocol.Tag{}, fmt.Errorf("%w: tag name is required", ErrInvalidInput)
+	}
+	now := nowUTC()
+	nowNS := timeToInt64(now)
+	tag := protocol.Tag{
+		ID:        "tag_" + uuid.NewString(),
+		Name:      name,
+		Color:     p.Color,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	_, err := s.WriteTx(ctx, []sqlite.Statement{
+		{
+			SQL:  `INSERT INTO tags (id, name, color, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+			Args: []any{tag.ID, tag.Name, tag.Color, nowNS, nowNS},
+		},
+	})
+	return tag, err
+}
+
+// UpdateTag updates a tag's name or color.
+func (s *Store) UpdateTag(ctx context.Context, p protocol.TagUpdateParams) (protocol.Tag, error) {
+	if p.ID == "" {
+		return protocol.Tag{}, fmt.Errorf("%w: tag id is required", ErrInvalidInput)
+	}
+	now := nowUTC()
+	nowNS := timeToInt64(now)
+	var updated protocol.Tag
+	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT id, name, color, created_at, updated_at FROM tags WHERE id = ?`, p.ID)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) == 0 {
+			return ErrNotFound
+		}
+		r := rows.Values[0]
+		tag := protocol.Tag{
+			ID:        asString(r[0]),
+			Name:      asString(r[1]),
+			Color:     asString(r[2]),
+			CreatedAt: asTime(r[3]),
+			UpdatedAt: now,
+		}
+		if p.Name != nil {
+			tag.Name = strings.TrimSpace(*p.Name)
+		}
+		if p.Color != nil {
+			tag.Color = *p.Color
+		}
+		_, err = writer.Transaction(ctx, []sqlite.Statement{
+			{SQL: `UPDATE tags SET name = ?, color = ?, updated_at = ? WHERE id = ?`, Args: []any{tag.Name, tag.Color, nowNS, tag.ID}},
+		})
+		if err != nil {
+			return err
+		}
+		updated = tag
+		return nil
+	})
+	return updated, err
+}
+
+// DeleteTag removes a tag and its thread_tags assignments.
+func (s *Store) DeleteTag(ctx context.Context, id string) error {
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `DELETE FROM tags WHERE id = ?`, Args: []any{id}},
+	})
+	if err != nil {
+		return err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// AssignTagToThread links a tag to a thread.
+func (s *Store) AssignTagToThread(ctx context.Context, tagID, threadID string) error {
+	if tagID == "" || threadID == "" {
+		return fmt.Errorf("%w: tagId and threadId are required", ErrInvalidInput)
+	}
+	_, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `INSERT OR IGNORE INTO thread_tags (thread_id, tag_id, created_at) VALUES (?, ?, ?)`, Args: []any{threadID, tagID, timeToInt64(nowUTC())}},
+	})
+	return err
+}
+
+// UnassignTagFromThread removes a tag from a thread.
+func (s *Store) UnassignTagFromThread(ctx context.Context, tagID, threadID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `DELETE FROM thread_tags WHERE thread_id = ? AND tag_id = ?`, Args: []any{threadID, tagID}},
+	})
+	return err
+}
+
+// --- Runs ---
+
+// CreateRun inserts a new execution run for a thread.
+func (s *Store) CreateRun(ctx context.Context, run protocol.Run) (protocol.Run, error) {
+	if run.ThreadID == "" {
+		return protocol.Run{}, fmt.Errorf("%w: threadId is required", ErrInvalidInput)
+	}
+	if run.ID == "" {
+		run.ID = "run_" + uuid.NewString()
+	}
+	if run.Status == "" {
+		run.Status = protocol.RunStatusStarting
+	}
+	if run.StartedAt.IsZero() {
+		run.StartedAt = nowUTC()
+	}
+	usageJSON, err := marshalOptionalJSON(run.Usage)
+	if err != nil {
+		return protocol.Run{}, err
+	}
+
+	err = s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		if run.Ordinal <= 0 {
+			rows, err := writer.Query(ctx, `SELECT COALESCE(MAX(ordinal), 0) + 1 FROM runs WHERE thread_id = ?`, run.ThreadID)
+			if err != nil {
+				return err
+			}
+			run.Ordinal = 1
+			if len(rows.Values) > 0 {
+				run.Ordinal = asInt(rows.Values[0][0])
+			}
+		}
+		_, err := writer.Transaction(ctx, []sqlite.Statement{
+			{
+				SQL: `INSERT INTO runs (id, thread_id, ordinal, provider_id, provider_session_id, model_id, status, error, usage_json, started_at, completed_at)
+				      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				Args: []any{
+					run.ID, run.ThreadID, run.Ordinal, run.ProviderID, run.ProviderSessionID, run.ModelID,
+					string(run.Status), run.Error, usageJSON, timeToInt64(run.StartedAt), nullTime(run.CompletedAt),
+				},
+			},
+			{
+				SQL:  `UPDATE threads SET status = ?, active_run_id = ?, updated_at = ? WHERE id = ?`,
+				Args: []any{string(protocol.ThreadStatusWorking), run.ID, timeToInt64(run.StartedAt), run.ThreadID},
+			},
+		})
+		return err
+	})
+	return run, err
+}
+
+// GetRun returns a single run by ID.
+func (s *Store) GetRun(ctx context.Context, id string) (protocol.Run, error) {
+	rows, err := s.readQuery(ctx, `SELECT id, thread_id, ordinal, provider_id, provider_session_id, model_id, status, error, usage_json, started_at, completed_at
+		FROM runs WHERE id = ?`, id)
+	if err != nil {
+		return protocol.Run{}, err
+	}
+	if len(rows.Values) == 0 {
+		return protocol.Run{}, ErrNotFound
+	}
+	return scanRun(rows.Values[0]), nil
+}
+
+// ListRuns lists all runs for a thread ordered by ordinal ASC.
+func (s *Store) ListRuns(ctx context.Context, threadID string) ([]protocol.Run, error) {
+	rows, err := s.readQuery(ctx, `SELECT id, thread_id, ordinal, provider_id, provider_session_id, model_id, status, error, usage_json, started_at, completed_at
+		FROM runs WHERE thread_id = ? ORDER BY ordinal ASC`, threadID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]protocol.Run, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, scanRun(r))
+	}
+	return out, nil
+}
+
+// UpdateRunStatus updates a run's lifecycle status, optional error, usage, and completed_at.
+func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.RunStatus, providerSessionID, errMsg string, usage *protocol.TokenUsage, completedAt *time.Time) error {
+	usageJSON, err := marshalOptionalJSON(usage)
+	if err != nil {
+		return err
+	}
+	return s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT thread_id, provider_session_id, usage_json FROM runs WHERE id = ?`, id)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) == 0 {
+			return ErrNotFound
+		}
+		threadID := asString(rows.Values[0][0])
+		if providerSessionID == "" {
+			providerSessionID = asString(rows.Values[0][1])
+		}
+		if usageJSON == nil && rows.Values[0][2] != nil {
+			usageJSON = rows.Values[0][2]
+		}
+
+		stmts := []sqlite.Statement{
+			{
+				SQL:  `UPDATE runs SET status = ?, provider_session_id = ?, error = ?, usage_json = ?, completed_at = ? WHERE id = ?`,
+				Args: []any{string(status), providerSessionID, errMsg, usageJSON, nullTime(completedAt), id},
+			},
+		}
+
+		if status == protocol.RunStatusCompleted || status == protocol.RunStatusInterrupted || status == protocol.RunStatusAborted || status == protocol.RunStatusFailed {
+			thrStatus := protocol.ThreadStatusIdle
+			if status == protocol.RunStatusFailed {
+				thrStatus = protocol.ThreadStatusError
+			}
+			stmts = append(stmts, sqlite.Statement{
+				SQL:  `UPDATE threads SET status = ?, active_run_id = CASE WHEN active_run_id = ? THEN '' ELSE active_run_id END, updated_at = ? WHERE id = ?`,
+				Args: []any{string(thrStatus), id, timeToInt64(nowUTC()), threadID},
+			})
+		}
+
+		_, err = writer.Transaction(ctx, stmts)
+		return err
+	})
+}
+
+// AbortActiveRuns marks any starting/running/waiting runs as aborted on startup crash recovery.
+func (s *Store) AbortActiveRuns(ctx context.Context, reason string) (int64, error) {
+	if reason == "" {
+		reason = "daemon restarted while run was active"
+	}
+	nowNS := timeToInt64(nowUTC())
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{
+			SQL:  `UPDATE runs SET status = ?, error = ?, completed_at = ? WHERE status IN ('starting', 'running', 'waiting')`,
+			Args: []any{string(protocol.RunStatusAborted), reason, nowNS},
+		},
+		{
+			SQL:  `UPDATE threads SET status = ?, active_run_id = '', updated_at = ? WHERE status IN ('working', 'waiting')`,
+			Args: []any{string(protocol.ThreadStatusIdle), nowNS},
+		},
+	})
+	if err != nil {
+		return 0, err
+	}
+	if len(results) == 0 {
+		return 0, nil
+	}
+	return results[0].Changes, nil
+}
+
+func scanRun(r []any) protocol.Run {
+	run := protocol.Run{
+		ID:                asString(r[0]),
+		ThreadID:          asString(r[1]),
+		Ordinal:           asInt(r[2]),
+		ProviderID:        asString(r[3]),
+		ProviderSessionID: asString(r[4]),
+		ModelID:           asString(r[5]),
+		Status:            protocol.RunStatus(asString(r[6])),
+		Error:             asString(r[7]),
+		StartedAt:         asTime(r[9]),
+		CompletedAt:       asTimePtr(r[10]),
+	}
+	if u := asString(r[8]); u != "" {
+		var tu protocol.TokenUsage
+		if unmarshalJSONString(u, &tu) == nil {
+			run.Usage = &tu
+		}
+	}
+	return run
+}
+
+// --- Messages & Version Branching ---
+
+// CreateMessage appends a new active message to a thread timeline.
+func (s *Store) CreateMessage(ctx context.Context, msg protocol.Message) (protocol.Message, error) {
+	if msg.ThreadID == "" || msg.Role == "" {
+		return protocol.Message{}, fmt.Errorf("%w: threadId and role are required", ErrInvalidInput)
+	}
+	now := nowUTC()
+	if msg.ID == "" {
+		msg.ID = "msg_" + uuid.NewString()
+	}
+	if msg.Status == "" {
+		msg.Status = "complete"
+	}
+	if msg.CreatedAt.IsZero() {
+		msg.CreatedAt = now
+	}
+	if msg.UpdatedAt.IsZero() {
+		msg.UpdatedAt = msg.CreatedAt
+	}
+	if msg.BranchID == "" {
+		msg.BranchID = "main"
+	}
+	versionGroupID := msg.EditOfMessageID
+	if versionGroupID == "" {
+		versionGroupID = msg.ID
+	}
+	versionIdx := msg.ActiveVersion
+	if versionIdx <= 0 {
+		versionIdx = 1
+	}
+
+	partsJSON, err := marshalOptionalJSON(msg.Parts)
+	if err != nil {
+		return protocol.Message{}, err
+	}
+	attJSON, err := marshalOptionalJSON(msg.Attachments)
+	if err != nil {
+		return protocol.Message{}, err
+	}
+	usageJSON, err := marshalOptionalJSON(msg.Usage)
+	if err != nil {
+		return protocol.Message{}, err
+	}
+
+	nowNS := timeToInt64(msg.CreatedAt)
+	_, err = s.WriteTx(ctx, []sqlite.Statement{
+		{
+			SQL: `INSERT INTO messages (
+				id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
+				parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id,
+				model_id, usage_json, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+			Args: []any{
+				msg.ID, msg.ThreadID, msg.RunID, string(msg.Role), msg.Status, msg.Text, msg.Reasoning, partsJSON, attJSON,
+				msg.ParentMessageID, msg.EditOfMessageID, versionGroupID, versionIdx, msg.BranchID,
+				msg.ModelID, usageJSON, nowNS, timeToInt64(msg.UpdatedAt),
+			},
+		},
+		{
+			SQL:  `UPDATE threads SET last_message_at = ?, updated_at = ? WHERE id = ?`,
+			Args: []any{nowNS, nowNS, msg.ThreadID},
+		},
+	})
+	if err != nil {
+		return protocol.Message{}, err
+	}
+	return s.GetMessage(ctx, msg.ID)
+}
+
+// GetMessage returns a single message hydrated with its version group history.
+func (s *Store) GetMessage(ctx context.Context, id string) (protocol.Message, error) {
+	var msg protocol.Message
+	err := s.withReader(ctx, func(reader *sqlite.DB) error {
+		rows, err := reader.Query(ctx, `SELECT id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
+			parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id, model_id, usage_json, created_at, updated_at
+			FROM messages WHERE id = ?`, id)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) == 0 {
+			return ErrNotFound
+		}
+		var groupID string
+		msg, groupID = scanMessage(rows.Values[0])
+		return hydrateMessageVersionsConn(ctx, reader, &msg, groupID)
+	})
+	return msg, err
+}
+
+// UpdateMessage updates mutable streaming/final fields on an existing message.
+func (s *Store) UpdateMessage(ctx context.Context, msg protocol.Message) (protocol.Message, error) {
+	if msg.ID == "" {
+		return protocol.Message{}, fmt.Errorf("%w: message id is required", ErrInvalidInput)
+	}
+	partsJSON, err := marshalOptionalJSON(msg.Parts)
+	if err != nil {
+		return protocol.Message{}, err
+	}
+	attJSON, err := marshalOptionalJSON(msg.Attachments)
+	if err != nil {
+		return protocol.Message{}, err
+	}
+	usageJSON, err := marshalOptionalJSON(msg.Usage)
+	if err != nil {
+		return protocol.Message{}, err
+	}
+	nowNS := timeToInt64(nowUTC())
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{
+			SQL: `UPDATE messages
+			      SET status = ?, text = ?, reasoning = ?, parts_json = ?, attachments_json = ?, model_id = ?, usage_json = ?, updated_at = ?
+			      WHERE id = ?`,
+			Args: []any{msg.Status, msg.Text, msg.Reasoning, partsJSON, attJSON, msg.ModelID, usageJSON, nowNS, msg.ID},
+		},
+	})
+	if err != nil {
+		return protocol.Message{}, err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return protocol.Message{}, ErrNotFound
+	}
+	return s.GetMessage(ctx, msg.ID)
+}
+
+// EditMessageVersion creates a new branched version of a message in the same
+// version_group_id, deactivates previous versions and their downstream subtrees,
+// and activates the new edited version.
+func (s *Store) EditMessageVersion(ctx context.Context, p protocol.MessageEditParams) (protocol.Message, error) {
+	if p.ThreadID == "" || p.MessageID == "" {
+		return protocol.Message{}, fmt.Errorf("%w: threadId and messageId are required", ErrInvalidInput)
+	}
+	now := nowUTC()
+	nowNS := timeToInt64(now)
+	newID := "msg_" + uuid.NewString()
+	newBranchID := "br_" + uuid.NewString()
+
+	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT id, role, parent_id, version_group_id, model_id
+			FROM messages WHERE id = ? AND thread_id = ?`, p.MessageID, p.ThreadID)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) == 0 {
+			return ErrNotFound
+		}
+		role := asString(rows.Values[0][1])
+		parentID := asString(rows.Values[0][2])
+		groupID := asString(rows.Values[0][3])
+		if groupID == "" {
+			groupID = p.MessageID
+		}
+		modelID := asString(rows.Values[0][4])
+
+		idxRows, err := writer.Query(ctx, `SELECT COALESCE(MAX(version_index), 0) + 1 FROM messages WHERE thread_id = ? AND version_group_id = ?`, p.ThreadID, groupID)
+		if err != nil {
+			return err
+		}
+		nextIndex := 1
+		if len(idxRows.Values) > 0 {
+			nextIndex = asInt(idxRows.Values[0][0])
+		}
+
+		// Collect all messages in this version group and their descendants so we deactivate them cleanly.
+		toDeactivate, err := collectGroupAndDescendantsConn(ctx, writer, p.ThreadID, groupID)
+		if err != nil {
+			return err
+		}
+
+		stmts := make([]sqlite.Statement, 0, len(toDeactivate)+2)
+		for _, deactivateID := range toDeactivate {
+			stmts = append(stmts, sqlite.Statement{
+				SQL:  `UPDATE messages SET is_active = 0 WHERE id = ?`,
+				Args: []any{deactivateID},
+			})
+		}
+
+		stmts = append(stmts,
+			sqlite.Statement{
+				SQL: `INSERT INTO messages (
+					id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
+					parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id,
+					model_id, usage_json, created_at, updated_at
+				) VALUES (?, ?, '', ?, 'complete', ?, '', NULL, NULL, ?, ?, ?, ?, 1, ?, ?, NULL, ?, ?)`,
+				Args: []any{
+					newID, p.ThreadID, role, p.Text, parentID, groupID, groupID, nextIndex, newBranchID, modelID, nowNS, nowNS,
+				},
+			},
+			sqlite.Statement{
+				SQL:  `UPDATE threads SET last_message_at = ?, updated_at = ? WHERE id = ?`,
+				Args: []any{nowNS, nowNS, p.ThreadID},
+			},
+		)
+
+		_, err = writer.Transaction(ctx, stmts)
+		return err
+	})
+	if err != nil {
+		return protocol.Message{}, err
+	}
+	return s.GetMessage(ctx, newID)
+}
+
+// SwitchMessageVersion activates the specified 1-based version within a message's
+// version group, deactivating sibling branches and restoring the chosen branch's
+// downstream conversation chain.
+func (s *Store) SwitchMessageVersion(ctx context.Context, p protocol.MessageSwitchVersionParams) (protocol.Message, error) {
+	if p.ThreadID == "" || p.MessageID == "" || p.Version <= 0 {
+		return protocol.Message{}, fmt.Errorf("%w: threadId, messageId, and positive version are required", ErrInvalidInput)
+	}
+	var targetID string
+	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT version_group_id FROM messages WHERE id = ? AND thread_id = ?`, p.MessageID, p.ThreadID)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) == 0 {
+			return ErrNotFound
+		}
+		groupID := asString(rows.Values[0][0])
+		if groupID == "" {
+			groupID = p.MessageID
+		}
+
+		verRows, err := writer.Query(ctx, `SELECT id FROM messages WHERE thread_id = ? AND version_group_id = ? AND version_index = ?`, p.ThreadID, groupID, p.Version)
+		if err != nil {
+			return err
+		}
+		if len(verRows.Values) == 0 {
+			return ErrNotFound
+		}
+		targetID = asString(verRows.Values[0][0])
+
+		toDeactivate, err := collectGroupAndDescendantsConn(ctx, writer, p.ThreadID, groupID)
+		if err != nil {
+			return err
+		}
+		toActivate, err := collectActiveChainFromConn(ctx, writer, p.ThreadID, targetID)
+		if err != nil {
+			return err
+		}
+
+		stmts := make([]sqlite.Statement, 0, len(toDeactivate)+len(toActivate))
+		for _, id := range toDeactivate {
+			stmts = append(stmts, sqlite.Statement{SQL: `UPDATE messages SET is_active = 0 WHERE id = ?`, Args: []any{id}})
+		}
+		for _, id := range toActivate {
+			stmts = append(stmts, sqlite.Statement{SQL: `UPDATE messages SET is_active = 1 WHERE id = ?`, Args: []any{id}})
+		}
+		_, err = writer.Transaction(ctx, stmts)
+		return err
+	})
+	if err != nil {
+		return protocol.Message{}, err
+	}
+	return s.GetMessage(ctx, targetID)
+}
+
+func collectGroupAndDescendantsConn(ctx context.Context, db *sqlite.DB, threadID, groupID string) ([]string, error) {
+	allRows, err := db.Query(ctx, `SELECT id, parent_id, version_group_id FROM messages WHERE thread_id = ?`, threadID)
+	if err != nil {
+		return nil, err
+	}
+	childrenByParent := make(map[string][]string)
+	var queue []string
+	seen := make(map[string]bool)
+
+	for _, r := range allRows.Values {
+		id := asString(r[0])
+		parent := asString(r[1])
+		gid := asString(r[2])
+		if parent != "" {
+			childrenByParent[parent] = append(childrenByParent[parent], id)
+		}
+		if gid == groupID {
+			if !seen[id] {
+				seen[id] = true
+				queue = append(queue, id)
+			}
+		}
+	}
+
+	var result []string
+	for len(queue) > 0 {
+		curr := queue[0]
+		queue = queue[1:]
+		result = append(result, curr)
+		for _, child := range childrenByParent[curr] {
+			if !seen[child] {
+				seen[child] = true
+				queue = append(queue, child)
+			}
+		}
+	}
+	return result, nil
+}
+
+func collectActiveChainFromConn(ctx context.Context, db *sqlite.DB, threadID, rootID string) ([]string, error) {
+	allRows, err := db.Query(ctx, `SELECT id, parent_id, version_group_id, version_index, created_at
+		FROM messages WHERE thread_id = ? ORDER BY created_at ASC`, threadID)
+	if err != nil {
+		return nil, err
+	}
+	type node struct {
+		id           string
+		parentID     string
+		versionGroup string
+		versionIndex int
+	}
+	children := make(map[string][]node)
+	for _, r := range allRows.Values {
+		n := node{
+			id:           asString(r[0]),
+			parentID:     asString(r[1]),
+			versionGroup: asString(r[2]),
+			versionIndex: asInt(r[3]),
+		}
+		if n.parentID != "" {
+			children[n.parentID] = append(children[n.parentID], n)
+		}
+	}
+
+	result := []string{rootID}
+	queue := []string{rootID}
+	seen := map[string]bool{rootID: true}
+	for len(queue) > 0 {
+		curr := queue[0]
+		queue = queue[1:]
+		// Group direct children by version_group_id, picking the latest version per group.
+		bestByGroup := make(map[string]node)
+		var groupOrder []string
+		for _, ch := range children[curr] {
+			g := ch.versionGroup
+			if g == "" {
+				g = ch.id
+			}
+			prev, ok := bestByGroup[g]
+			if !ok {
+				groupOrder = append(groupOrder, g)
+				bestByGroup[g] = ch
+			} else if ch.versionIndex >= prev.versionIndex {
+				bestByGroup[g] = ch
+			}
+		}
+		for _, g := range groupOrder {
+			chosen := bestByGroup[g]
+			if !seen[chosen.id] {
+				seen[chosen.id] = true
+				result = append(result, chosen.id)
+				queue = append(queue, chosen.id)
+			}
+		}
+	}
+	return result, nil
+}
+
+// ListMessages returns the active timeline for a thread (with cursor pagination),
+// plus TurnItems, pending/recent RuntimeRequests, QueuedMessages, and HighSeq.
+func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+	if p.ThreadID == "" {
+		return protocol.MessageListResult{}, fmt.Errorf("%w: threadId is required", ErrInvalidInput)
+	}
+	limit := p.Limit
+	if limit <= 0 {
+		limit = 200
+	}
+
+	var res protocol.MessageListResult
+	err := s.withReader(ctx, func(reader *sqlite.DB) error {
+		var beforeCreated int64
+		hasBefore := false
+		if p.BeforeID != "" {
+			bRows, err := reader.Query(ctx, `SELECT created_at FROM messages WHERE id = ? AND thread_id = ?`, p.BeforeID, p.ThreadID)
+			if err != nil {
+				return err
+			}
+			if len(bRows.Values) > 0 {
+				beforeCreated = asInt64(bRows.Values[0][0])
+				hasBefore = true
+			}
+		}
+
+		// Query newest N+1 messages, then reverse into chronological ASC order.
+		var msgRows sqlite.Rows
+		var err error
+		if hasBefore {
+			msgRows, err = reader.Query(ctx, `SELECT id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
+				parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id, model_id, usage_json, created_at, updated_at
+				FROM messages
+				WHERE thread_id = ? AND is_active = 1 AND created_at < ?
+				ORDER BY created_at DESC LIMIT ?`, p.ThreadID, beforeCreated, limit+1)
+		} else {
+			msgRows, err = reader.Query(ctx, `SELECT id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
+				parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id, model_id, usage_json, created_at, updated_at
+				FROM messages
+				WHERE thread_id = ? AND is_active = 1
+				ORDER BY created_at DESC LIMIT ?`, p.ThreadID, limit+1)
+		}
+		if err != nil {
+			return err
+		}
+
+		hasMore := len(msgRows.Values) > limit
+		rawRows := msgRows.Values
+		if hasMore {
+			rawRows = rawRows[:limit]
+		}
+
+		messages := make([]protocol.Message, len(rawRows))
+		for i := range rawRows {
+			// Reverse into chronological order.
+			r := rawRows[len(rawRows)-1-i]
+			m, groupID := scanMessage(r)
+			if err := hydrateMessageVersionsConn(ctx, reader, &m, groupID); err != nil {
+				return err
+			}
+			messages[i] = m
+		}
+
+		turnItems, err := listTurnItemsConn(ctx, reader, p.ThreadID, "")
+		if err != nil {
+			return err
+		}
+		requests, err := listRuntimeRequestsConn(ctx, reader, protocol.RequestListParams{ThreadID: p.ThreadID})
+		if err != nil {
+			return err
+		}
+		queue, err := listQueuedMessagesConn(ctx, reader, p.ThreadID)
+		if err != nil {
+			return err
+		}
+
+		var highSeq int64
+		seqRows, err := reader.Query(ctx, `SELECT COALESCE(MAX(seq), 0) FROM events`)
+		if err == nil && len(seqRows.Values) > 0 {
+			highSeq = asInt64(seqRows.Values[0][0])
+		}
+
+		res = protocol.MessageListResult{
+			Messages:  messages,
+			TurnItems: turnItems,
+			Requests:  requests,
+			Queue:     queue,
+			HasMore:   hasMore,
+			HighSeq:   highSeq,
+		}
+		return nil
+	})
+	return res, err
+}
+
+func scanMessage(r []any) (protocol.Message, string) {
+	msg := protocol.Message{
+		ID:              asString(r[0]),
+		ThreadID:        asString(r[1]),
+		RunID:           asString(r[2]),
+		Role:            protocol.MessageRole(asString(r[3])),
+		Status:          asString(r[4]),
+		Text:            asString(r[5]),
+		Reasoning:       asString(r[6]),
+		ParentMessageID: asString(r[9]),
+		EditOfMessageID: asString(r[10]),
+		ActiveVersion:   asInt(r[12]),
+		BranchID:        asString(r[14]),
+		ModelID:         asString(r[15]),
+		CreatedAt:       asTime(r[17]),
+		UpdatedAt:       asTime(r[18]),
+	}
+	if p := asString(r[7]); p != "" {
+		_ = unmarshalJSONString(p, &msg.Parts)
+	}
+	if a := asString(r[8]); a != "" {
+		_ = unmarshalJSONString(a, &msg.Attachments)
+	}
+	if u := asString(r[16]); u != "" {
+		var tu protocol.TokenUsage
+		if unmarshalJSONString(u, &tu) == nil {
+			msg.Usage = &tu
+		}
+	}
+	groupID := asString(r[11])
+	if groupID == "" {
+		groupID = msg.ID
+	}
+	return msg, groupID
+}
+
+func hydrateMessageVersionsConn(ctx context.Context, db *sqlite.DB, msg *protocol.Message, groupID string) error {
+	rows, err := db.Query(ctx, `SELECT id, version_index, text, parts_json, created_at
+		FROM messages WHERE thread_id = ? AND version_group_id = ? ORDER BY version_index ASC`, msg.ThreadID, groupID)
+	if err != nil {
+		return err
+	}
+	msg.VersionCount = len(rows.Values)
+	if len(rows.Values) <= 1 {
+		if msg.VersionCount == 0 {
+			msg.VersionCount = 1
+		}
+		return nil
+	}
+	versions := make([]protocol.MessageVersion, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		mv := protocol.MessageVersion{
+			VersionID: asString(r[0]),
+			Index:     asInt(r[1]),
+			Text:      asString(r[2]),
+			CreatedAt: asTime(r[4]),
+		}
+		if p := asString(r[3]); p != "" {
+			_ = unmarshalJSONString(p, &mv.Parts)
+		}
+		versions = append(versions, mv)
+	}
+	msg.Versions = versions
+	return nil
+}
+
+// --- Turn Items ---
+
+// UpsertTurnItem inserts or updates a render-only tool/command/edit activity item.
+func (s *Store) UpsertTurnItem(ctx context.Context, item protocol.TurnItem) (protocol.TurnItem, error) {
+	if item.ThreadID == "" || item.Kind == "" {
+		return protocol.TurnItem{}, fmt.Errorf("%w: threadId and kind are required", ErrInvalidInput)
+	}
+	now := nowUTC()
+	if item.ID == "" {
+		item.ID = "ti_" + uuid.NewString()
+	}
+	if item.Phase == "" {
+		item.Phase = protocol.TurnPhaseForming
+	}
+	if item.CreatedAt.IsZero() {
+		item.CreatedAt = now
+	}
+	item.UpdatedAt = now
+
+	touchedJSON, err := marshalOptionalJSON(item.TouchedPaths)
+	if err != nil {
+		return protocol.TurnItem{}, err
+	}
+	var metaJSON any
+	if len(item.Meta) > 0 && string(item.Meta) != "null" {
+		metaJSON = string(item.Meta)
+	}
+
+	_, err = s.WriteTx(ctx, []sqlite.Statement{
+		{
+			SQL: `INSERT INTO turn_items (
+				id, thread_id, run_id, message_id, ordinal, kind, phase, tool_call_id, tool_name,
+				title, input_summary, output_preview, touched_paths_json, sub_thread_id, exit_code,
+				duration_ms, error, journal_offset, journal_length, meta_json, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				message_id = excluded.message_id,
+				ordinal = excluded.ordinal,
+				phase = excluded.phase,
+				tool_call_id = excluded.tool_call_id,
+				tool_name = excluded.tool_name,
+				title = excluded.title,
+				input_summary = excluded.input_summary,
+				output_preview = excluded.output_preview,
+				touched_paths_json = excluded.touched_paths_json,
+				sub_thread_id = excluded.sub_thread_id,
+				exit_code = excluded.exit_code,
+				duration_ms = excluded.duration_ms,
+				error = excluded.error,
+				journal_offset = excluded.journal_offset,
+				journal_length = excluded.journal_length,
+				meta_json = excluded.meta_json,
+				updated_at = excluded.updated_at`,
+			Args: []any{
+				item.ID, item.ThreadID, item.RunID, item.MessageID, item.Ordinal, string(item.Kind), string(item.Phase),
+				item.ToolCallID, item.ToolName, item.Title, item.InputSummary, item.OutputPreview, touchedJSON,
+				item.SubThreadID, nullInt(item.ExitCode), item.DurationMs, item.Error, item.JournalOffset, item.JournalLength,
+				metaJSON, timeToInt64(item.CreatedAt), timeToInt64(item.UpdatedAt),
+			},
+		},
+	})
+	return item, err
+}
+
+// GetTurnItem retrieves a TurnItem by ID.
+func (s *Store) GetTurnItem(ctx context.Context, id string) (protocol.TurnItem, error) {
+	rows, err := s.readQuery(ctx, `SELECT id, thread_id, run_id, message_id, ordinal, kind, phase, tool_call_id, tool_name,
+		title, input_summary, output_preview, touched_paths_json, sub_thread_id, exit_code, duration_ms, error,
+		journal_offset, journal_length, meta_json, created_at, updated_at
+		FROM turn_items WHERE id = ?`, id)
+	if err != nil {
+		return protocol.TurnItem{}, err
+	}
+	if len(rows.Values) == 0 {
+		return protocol.TurnItem{}, ErrNotFound
+	}
+	return scanTurnItem(rows.Values[0]), nil
+}
+
+// ListTurnItems lists TurnItems for a thread (and optional runID) ordered by ordinal ASC.
+func (s *Store) ListTurnItems(ctx context.Context, threadID, runID string) ([]protocol.TurnItem, error) {
+	var out []protocol.TurnItem
+	err := s.withReader(ctx, func(reader *sqlite.DB) error {
+		var err error
+		out, err = listTurnItemsConn(ctx, reader, threadID, runID)
+		return err
+	})
+	return out, err
+}
+
+func listTurnItemsConn(ctx context.Context, db *sqlite.DB, threadID, runID string) ([]protocol.TurnItem, error) {
+	var rows sqlite.Rows
+	var err error
+	if runID != "" {
+		rows, err = db.Query(ctx, `SELECT id, thread_id, run_id, message_id, ordinal, kind, phase, tool_call_id, tool_name,
+			title, input_summary, output_preview, touched_paths_json, sub_thread_id, exit_code, duration_ms, error,
+			journal_offset, journal_length, meta_json, created_at, updated_at
+			FROM turn_items WHERE thread_id = ? AND run_id = ? ORDER BY ordinal ASC, created_at ASC`, threadID, runID)
+	} else {
+		rows, err = db.Query(ctx, `SELECT id, thread_id, run_id, message_id, ordinal, kind, phase, tool_call_id, tool_name,
+			title, input_summary, output_preview, touched_paths_json, sub_thread_id, exit_code, duration_ms, error,
+			journal_offset, journal_length, meta_json, created_at, updated_at
+			FROM turn_items WHERE thread_id = ? ORDER BY created_at ASC, ordinal ASC`, threadID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]protocol.TurnItem, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, scanTurnItem(r))
+	}
+	return out, nil
+}
+
+func scanTurnItem(r []any) protocol.TurnItem {
+	ti := protocol.TurnItem{
+		ID:            asString(r[0]),
+		ThreadID:      asString(r[1]),
+		RunID:         asString(r[2]),
+		MessageID:     asString(r[3]),
+		Ordinal:       asInt(r[4]),
+		Kind:          protocol.TurnItemKind(asString(r[5])),
+		Phase:         protocol.TurnItemPhase(asString(r[6])),
+		ToolCallID:    asString(r[7]),
+		ToolName:      asString(r[8]),
+		Title:         asString(r[9]),
+		InputSummary:  asString(r[10]),
+		OutputPreview: asString(r[11]),
+		SubThreadID:   asString(r[13]),
+		ExitCode:      asIntPtr(r[14]),
+		DurationMs:    asInt64(r[15]),
+		Error:         asString(r[16]),
+		JournalOffset: asInt64(r[17]),
+		JournalLength: asInt64(r[18]),
+		CreatedAt:     asTime(r[20]),
+		UpdatedAt:     asTime(r[21]),
+	}
+	if tp := asString(r[12]); tp != "" {
+		_ = unmarshalJSONString(tp, &ti.TouchedPaths)
+	}
+	if m := asString(r[19]); m != "" {
+		ti.Meta = json.RawMessage(m)
+	}
+	return ti
+}
+
+// --- Runtime Requests (Takeover Prompts) ---
+
+// CreateRuntimeRequest records a pending clarify/permission/env_request takeover card.
+func (s *Store) CreateRuntimeRequest(ctx context.Context, req protocol.RuntimeRequest) (protocol.RuntimeRequest, error) {
+	if req.ThreadID == "" || req.Kind == "" {
+		return protocol.RuntimeRequest{}, fmt.Errorf("%w: threadId and kind are required", ErrInvalidInput)
+	}
+	if req.ID == "" {
+		req.ID = "req_" + uuid.NewString()
+	}
+	if req.Status == "" {
+		req.Status = protocol.RequestStatusPending
+	}
+	if req.CreatedAt.IsZero() {
+		req.CreatedAt = nowUTC()
+	}
+	qJSON, err := marshalOptionalJSON(req.Questions)
+	if err != nil {
+		return protocol.RuntimeRequest{}, err
+	}
+	envJSON, err := marshalOptionalJSON(req.EnvFields)
+	if err != nil {
+		return protocol.RuntimeRequest{}, err
+	}
+	resJSON, err := marshalOptionalJSON(req.Resolution)
+	if err != nil {
+		return protocol.RuntimeRequest{}, err
+	}
+
+	_, err = s.WriteTx(ctx, []sqlite.Statement{
+		{
+			SQL: `INSERT INTO runtime_requests (
+				id, thread_id, run_id, tool_call_id, kind, status, title, description,
+				tool_name, command, target_path, questions_json, env_fields_json, resolution_json,
+				created_at, resolved_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			Args: []any{
+				req.ID, req.ThreadID, req.RunID, req.ToolCallID, string(req.Kind), string(req.Status),
+				req.Title, req.Description, req.ToolName, req.Command, req.TargetPath,
+				qJSON, envJSON, resJSON, timeToInt64(req.CreatedAt), nullTime(req.ResolvedAt),
+			},
+		},
+		{
+			SQL:  `UPDATE threads SET needs_attention = 1, status = ?, updated_at = ? WHERE id = ?`,
+			Args: []any{string(protocol.ThreadStatusWaiting), timeToInt64(req.CreatedAt), req.ThreadID},
+		},
+	})
+	return req, err
+}
+
+// GetRuntimeRequest returns a single runtime request by ID.
+func (s *Store) GetRuntimeRequest(ctx context.Context, id string) (protocol.RuntimeRequest, error) {
+	rows, err := s.readQuery(ctx, `SELECT id, thread_id, run_id, tool_call_id, kind, status, title, description,
+		tool_name, command, target_path, questions_json, env_fields_json, resolution_json, created_at, resolved_at
+		FROM runtime_requests WHERE id = ?`, id)
+	if err != nil {
+		return protocol.RuntimeRequest{}, err
+	}
+	if len(rows.Values) == 0 {
+		return protocol.RuntimeRequest{}, ErrNotFound
+	}
+	return scanRuntimeRequest(rows.Values[0]), nil
+}
+
+// ListRuntimeRequests lists runtime requests optionally filtered by threadId and status.
+func (s *Store) ListRuntimeRequests(ctx context.Context, p protocol.RequestListParams) ([]protocol.RuntimeRequest, error) {
+	var out []protocol.RuntimeRequest
+	err := s.withReader(ctx, func(reader *sqlite.DB) error {
+		var err error
+		out, err = listRuntimeRequestsConn(ctx, reader, p)
+		return err
+	})
+	return out, err
+}
+
+func listRuntimeRequestsConn(ctx context.Context, db *sqlite.DB, p protocol.RequestListParams) ([]protocol.RuntimeRequest, error) {
+	var where []string
+	var args []any
+	if p.ThreadID != "" {
+		where = append(where, "thread_id = ?")
+		args = append(args, p.ThreadID)
+	}
+	if p.Status != "" {
+		where = append(where, "status = ?")
+		args = append(args, string(p.Status))
+	}
+	query := `SELECT id, thread_id, run_id, tool_call_id, kind, status, title, description,
+		tool_name, command, target_path, questions_json, env_fields_json, resolution_json, created_at, resolved_at
+		FROM runtime_requests`
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ")
+	}
+	query += " ORDER BY created_at ASC"
+
+	rows, err := db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]protocol.RuntimeRequest, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, scanRuntimeRequest(r))
+	}
+	return out, nil
+}
+
+// ResolveRuntimeRequest records a user resolution for a pending request.
+func (s *Store) ResolveRuntimeRequest(ctx context.Context, p protocol.RequestResolveParams) (protocol.RuntimeRequest, error) {
+	if p.ID == "" {
+		return protocol.RuntimeRequest{}, fmt.Errorf("%w: request id is required", ErrInvalidInput)
+	}
+	resJSON, err := marshalOptionalJSON(&p.Resolution)
+	if err != nil {
+		return protocol.RuntimeRequest{}, err
+	}
+	now := nowUTC()
+	nowNS := timeToInt64(now)
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{
+			SQL:  `UPDATE runtime_requests SET status = ?, resolution_json = ?, resolved_at = ? WHERE id = ?`,
+			Args: []any{string(protocol.RequestStatusResolved), resJSON, nowNS, p.ID},
+		},
+	})
+	if err != nil {
+		return protocol.RuntimeRequest{}, err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return protocol.RuntimeRequest{}, ErrNotFound
+	}
+	return s.GetRuntimeRequest(ctx, p.ID)
+}
+
+// DismissRuntimeRequest marks a runtime request dismissed.
+func (s *Store) DismissRuntimeRequest(ctx context.Context, id string) error {
+	nowNS := timeToInt64(nowUTC())
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `UPDATE runtime_requests SET status = ?, resolved_at = ? WHERE id = ?`, Args: []any{string(protocol.RequestStatusDismissed), nowNS, id}},
+	})
+	if err != nil {
+		return err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func scanRuntimeRequest(r []any) protocol.RuntimeRequest {
+	req := protocol.RuntimeRequest{
+		ID:          asString(r[0]),
+		ThreadID:    asString(r[1]),
+		RunID:       asString(r[2]),
+		ToolCallID:  asString(r[3]),
+		Kind:        protocol.RuntimeRequestKind(asString(r[4])),
+		Status:      protocol.RuntimeRequestStatus(asString(r[5])),
+		Title:       asString(r[6]),
+		Description: asString(r[7]),
+		ToolName:    asString(r[8]),
+		Command:     asString(r[9]),
+		TargetPath:  asString(r[10]),
+		CreatedAt:   asTime(r[14]),
+		ResolvedAt:  asTimePtr(r[15]),
+	}
+	if q := asString(r[11]); q != "" {
+		_ = unmarshalJSONString(q, &req.Questions)
+	}
+	if ef := asString(r[12]); ef != "" {
+		_ = unmarshalJSONString(ef, &req.EnvFields)
+	}
+	if res := asString(r[13]); res != "" {
+		var rr protocol.RuntimeRequestResolution
+		if unmarshalJSONString(res, &rr) == nil {
+			req.Resolution = &rr
+		}
+	}
+	return req
+}
+
+// --- Queued Messages ---
+
+// EnqueueMessage appends a follow-up message to a thread's queue.
+func (s *Store) EnqueueMessage(ctx context.Context, qm protocol.QueuedMessage) (protocol.QueuedMessage, error) {
+	if qm.ThreadID == "" || strings.TrimSpace(qm.Text) == "" {
+		return protocol.QueuedMessage{}, fmt.Errorf("%w: threadId and text are required", ErrInvalidInput)
+	}
+	if qm.ID == "" {
+		qm.ID = "qm_" + uuid.NewString()
+	}
+	if qm.Mode == "" {
+		qm.Mode = "queue"
+	}
+	if qm.CreatedAt.IsZero() {
+		qm.CreatedAt = nowUTC()
+	}
+	attJSON, err := marshalOptionalJSON(qm.Attachments)
+	if err != nil {
+		return protocol.QueuedMessage{}, err
+	}
+
+	err = s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT COALESCE(MAX(position), -1) + 1 FROM queued_messages WHERE thread_id = ?`, qm.ThreadID)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) > 0 {
+			qm.Position = asInt(rows.Values[0][0])
+		}
+		_, err = writer.Transaction(ctx, []sqlite.Statement{
+			{
+				SQL:  `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				Args: []any{qm.ID, qm.ThreadID, qm.Text, attJSON, qm.Mode, qm.Position, timeToInt64(qm.CreatedAt)},
+			},
+		})
+		return err
+	})
+	return qm, err
+}
+
+// ListQueuedMessages lists queued messages for a thread ordered by position ASC.
+func (s *Store) ListQueuedMessages(ctx context.Context, threadID string) ([]protocol.QueuedMessage, error) {
+	var out []protocol.QueuedMessage
+	err := s.withReader(ctx, func(reader *sqlite.DB) error {
+		var err error
+		out, err = listQueuedMessagesConn(ctx, reader, threadID)
+		return err
+	})
+	return out, err
+}
+
+func listQueuedMessagesConn(ctx context.Context, db *sqlite.DB, threadID string) ([]protocol.QueuedMessage, error) {
+	rows, err := db.Query(ctx, `SELECT id, thread_id, text, attachments_json, mode, position, created_at
+		FROM queued_messages WHERE thread_id = ? ORDER BY position ASC, created_at ASC`, threadID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]protocol.QueuedMessage, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		qm := protocol.QueuedMessage{
+			ID:        asString(r[0]),
+			ThreadID:  asString(r[1]),
+			Text:      asString(r[2]),
+			Mode:      asString(r[4]),
+			Position:  asInt(r[5]),
+			CreatedAt: asTime(r[6]),
+		}
+		if a := asString(r[3]); a != "" {
+			_ = unmarshalJSONString(a, &qm.Attachments)
+		}
+		out = append(out, qm)
+	}
+	return out, nil
+}
+
+// DequeueNextMessage atomically pops and returns the earliest queued message for a thread.
+func (s *Store) DequeueNextMessage(ctx context.Context, threadID string) (*protocol.QueuedMessage, error) {
+	var popped *protocol.QueuedMessage
+	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT id, thread_id, text, attachments_json, mode, position, created_at
+			FROM queued_messages WHERE thread_id = ? ORDER BY position ASC, created_at ASC LIMIT 1`, threadID)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) == 0 {
+			return nil
+		}
+		r := rows.Values[0]
+		qm := protocol.QueuedMessage{
+			ID:        asString(r[0]),
+			ThreadID:  asString(r[1]),
+			Text:      asString(r[2]),
+			Mode:      asString(r[4]),
+			Position:  asInt(r[5]),
+			CreatedAt: asTime(r[6]),
+		}
+		if a := asString(r[3]); a != "" {
+			_ = unmarshalJSONString(a, &qm.Attachments)
+		}
+		if _, err := writer.Transaction(ctx, []sqlite.Statement{
+			{SQL: `DELETE FROM queued_messages WHERE id = ?`, Args: []any{qm.ID}},
+		}); err != nil {
+			return err
+		}
+		popped = &qm
+		return nil
+	})
+	return popped, err
+}
+
+// DeleteQueuedMessage removes a specific queued message.
+func (s *Store) DeleteQueuedMessage(ctx context.Context, threadID, itemID string) error {
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `DELETE FROM queued_messages WHERE id = ? AND thread_id = ?`, Args: []any{itemID, threadID}},
+	})
+	if err != nil {
+		return err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// PromoteQueuedMessage moves a queued item to position 0 (front of queue).
+func (s *Store) PromoteQueuedMessage(ctx context.Context, threadID, itemID string) error {
+	return s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT id FROM queued_messages WHERE thread_id = ? ORDER BY position ASC, created_at ASC`, threadID)
+		if err != nil {
+			return err
+		}
+		found := false
+		rest := make([]string, 0, len(rows.Values))
+		for _, r := range rows.Values {
+			id := asString(r[0])
+			if id == itemID {
+				found = true
+				continue
+			}
+			rest = append(rest, id)
+		}
+		if !found {
+			return ErrNotFound
+		}
+		ordered := append([]string{itemID}, rest...)
+		stmts := make([]sqlite.Statement, 0, len(ordered))
+		for idx, id := range ordered {
+			stmts = append(stmts, sqlite.Statement{
+				SQL:  `UPDATE queued_messages SET position = ? WHERE id = ?`,
+				Args: []any{idx, id},
+			})
+		}
+		_, err = writer.Transaction(ctx, stmts)
+		return err
+	})
+}
+
+// --- Checkpoints & Turn Diffs ---
+
+// CreateCheckpoint persists a workspace snapshot checkpoint for a thread turn.
+func (s *Store) CreateCheckpoint(ctx context.Context, cp protocol.Checkpoint) (protocol.Checkpoint, error) {
+	if cp.ThreadID == "" || cp.TreeSHA == "" {
+		return protocol.Checkpoint{}, fmt.Errorf("%w: threadId and treeSha are required", ErrInvalidInput)
+	}
+	if cp.ID == "" {
+		cp.ID = "cp_" + uuid.NewString()
+	}
+	if cp.CreatedAt.IsZero() {
+		cp.CreatedAt = nowUTC()
+	}
+	statsJSON, err := marshalOptionalJSON(cp.Stats)
+	if err != nil {
+		return protocol.Checkpoint{}, err
+	}
+	_, err = s.WriteTx(ctx, []sqlite.Statement{
+		{
+			SQL: `INSERT INTO checkpoints (id, thread_id, run_id, turn_index, tree_sha, base_sha, store_path, stats_json, created_at)
+			      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			Args: []any{cp.ID, cp.ThreadID, cp.RunID, cp.TurnIndex, cp.TreeSHA, cp.BaseSHA, cp.StorePath, statsJSON, timeToInt64(cp.CreatedAt)},
+		},
+	})
+	return cp, err
+}
+
+// GetCheckpoint fetches a checkpoint by ID.
+func (s *Store) GetCheckpoint(ctx context.Context, id string) (protocol.Checkpoint, error) {
+	rows, err := s.readQuery(ctx, `SELECT id, thread_id, run_id, turn_index, tree_sha, base_sha, store_path, stats_json, created_at
+		FROM checkpoints WHERE id = ?`, id)
+	if err != nil {
+		return protocol.Checkpoint{}, err
+	}
+	if len(rows.Values) == 0 {
+		return protocol.Checkpoint{}, ErrNotFound
+	}
+	return scanCheckpoint(rows.Values[0]), nil
+}
+
+// ListCheckpoints returns all checkpoints for a thread ordered by turn_index ASC.
+func (s *Store) ListCheckpoints(ctx context.Context, threadID string) ([]protocol.Checkpoint, error) {
+	rows, err := s.readQuery(ctx, `SELECT id, thread_id, run_id, turn_index, tree_sha, base_sha, store_path, stats_json, created_at
+		FROM checkpoints WHERE thread_id = ? ORDER BY turn_index ASC, created_at ASC`, threadID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]protocol.Checkpoint, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, scanCheckpoint(r))
+	}
+	return out, nil
+}
+
+// DeleteCheckpointsAfter removes checkpoints and turn_diffs strictly after turnIndex (for rollback).
+func (s *Store) DeleteCheckpointsAfter(ctx context.Context, threadID string, turnIndex int) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `DELETE FROM checkpoints WHERE thread_id = ? AND turn_index > ?`, Args: []any{threadID, turnIndex}},
+		{SQL: `DELETE FROM turn_diffs WHERE thread_id = ? AND turn_index > ?`, Args: []any{threadID, turnIndex}},
+	})
+	return err
+}
+
+func scanCheckpoint(r []any) protocol.Checkpoint {
+	cp := protocol.Checkpoint{
+		ID:        asString(r[0]),
+		ThreadID:  asString(r[1]),
+		RunID:     asString(r[2]),
+		TurnIndex: asInt(r[3]),
+		TreeSHA:   asString(r[4]),
+		BaseSHA:   asString(r[5]),
+		StorePath: asString(r[6]),
+		CreatedAt: asTime(r[8]),
+	}
+	if st := asString(r[7]); st != "" {
+		var ds protocol.DiffStat
+		if unmarshalJSONString(st, &ds) == nil {
+			cp.Stats = &ds
+		}
+	}
+	return cp
+}
+
+// CreateTurnDiff stores a turn diff summary row for a thread.
+func (s *Store) CreateTurnDiff(ctx context.Context, threadID string, td protocol.TurnDiff) (protocol.TurnDiff, error) {
+	if threadID == "" {
+		return protocol.TurnDiff{}, fmt.Errorf("%w: threadId is required", ErrInvalidInput)
+	}
+	if td.CreatedAt.IsZero() {
+		td.CreatedAt = nowUTC()
+	}
+	statsJSON, err := marshalJSONString(td.Stats)
+	if err != nil {
+		return protocol.TurnDiff{}, err
+	}
+	pathsJSON, err := marshalOptionalJSON(td.ChangedPaths)
+	if err != nil {
+		return protocol.TurnDiff{}, err
+	}
+	_, err = s.WriteTx(ctx, []sqlite.Statement{
+		{
+			SQL: `INSERT INTO turn_diffs (id, thread_id, turn_index, run_id, checkpoint_id, from_sha, to_sha, summary, stats_json, changed_paths_json, created_at)
+			      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			Args: []any{"td_" + uuid.NewString(), threadID, td.TurnIndex, td.RunID, td.CheckpointID, td.FromSHA, td.ToSHA, td.Summary, statsJSON, pathsJSON, timeToInt64(td.CreatedAt)},
+		},
+	})
+	return td, err
+}
+
+// ListTurnDiffs lists turn diffs for a thread ordered by turn_index ASC.
+func (s *Store) ListTurnDiffs(ctx context.Context, threadID string) ([]protocol.TurnDiff, error) {
+	rows, err := s.readQuery(ctx, `SELECT turn_index, run_id, checkpoint_id, from_sha, to_sha, summary, stats_json, changed_paths_json, created_at
+		FROM turn_diffs WHERE thread_id = ? ORDER BY turn_index ASC, created_at ASC`, threadID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]protocol.TurnDiff, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		td := protocol.TurnDiff{
+			TurnIndex:    asInt(r[0]),
+			RunID:        asString(r[1]),
+			CheckpointID: asString(r[2]),
+			FromSHA:      asString(r[3]),
+			ToSHA:        asString(r[4]),
+			Summary:      asString(r[5]),
+			CreatedAt:    asTime(r[8]),
+		}
+		_ = unmarshalJSONString(asString(r[6]), &td.Stats)
+		if cp := asString(r[7]); cp != "" {
+			_ = unmarshalJSONString(cp, &td.ChangedPaths)
+		}
+		out = append(out, td)
+	}
+	return out, nil
+}
+
+// --- Thread scanning & hydration ---
+
+func scanThread(r []any) protocol.Thread {
+	thr := protocol.Thread{
+		ID:             asString(r[0]),
+		Code:           asString(r[1]),
+		Kind:           protocol.ThreadKind(asString(r[2])),
+		ProjectID:      asString(r[3]),
+		ParentThreadID: asString(r[4]),
+		CaptainID:      asString(r[5]),
+		AutomationID:   asString(r[6]),
+		Title:          asString(r[7]),
+		TitleCustom:    asBool(r[8]),
+		FolderID:       asString(r[10]),
+		Pinned:         asBool(r[11]),
+		Settled:        asBool(r[12]),
+		Archived:       asBool(r[13]),
+		UnreadCount:    asInt(r[14]),
+		NeedsAttention: asBool(r[15]),
+		Status:         protocol.ThreadStatus(asString(r[16])),
+		ActiveRunID:    asString(r[17]),
+		ProviderID:     asString(r[18]),
+		ModelID:        asString(r[19]),
+		Effort:         protocol.ReasoningEffort(asString(r[20])),
+		PermissionMode: protocol.PermissionMode(asString(r[21])),
+		WorktreePath:   asString(r[22]),
+		WorktreeMode:   asString(r[23]),
+		Branch:         asString(r[24]),
+		LastMessageAt:  asTimePtr(r[29]),
+		ArchivedAt:     asTimePtr(r[30]),
+		CreatedAt:      asTime(r[31]),
+		UpdatedAt:      asTime(r[32]),
+	}
+	if cm := asString(r[9]); cm != "" {
+		var meta protocol.CaptainMeta
+		if unmarshalJSONString(cm, &meta) == nil {
+			thr.CaptainMeta = &meta
+		}
+	}
+	if ds := asString(r[25]); ds != "" {
+		var stat protocol.DiffStat
+		if unmarshalJSONString(ds, &stat) == nil {
+			thr.DiffStat = &stat
+		}
+	}
+	if cu := asString(r[26]); cu != "" {
+		var usage protocol.ContextUsage
+		if unmarshalJSONString(cu, &usage) == nil {
+			thr.ContextUsage = &usage
+		}
+	}
+	if td := asString(r[27]); td != "" {
+		_ = unmarshalJSONString(td, &thr.Todos)
+	}
+	if pl := asString(r[28]); pl != "" {
+		thr.PaneLayoutJSON = json.RawMessage(pl)
+	}
+	return thr
+}
+
+func hydrateThreadConn(ctx context.Context, db *sqlite.DB, thr *protocol.Thread) error {
+	tagRows, err := db.Query(ctx, `SELECT tag_id FROM thread_tags WHERE thread_id = ? ORDER BY created_at ASC`, thr.ID)
+	if err != nil {
+		return err
+	}
+	if len(tagRows.Values) > 0 {
+		thr.Tags = make([]string, 0, len(tagRows.Values))
+		for _, r := range tagRows.Values {
+			thr.Tags = append(thr.Tags, asString(r[0]))
+		}
+	}
+
+	if thr.Kind == protocol.ThreadKindCaptain {
+		crewRows, err := db.Query(ctx, `SELECT id FROM threads WHERE captain_id = ? AND archived = 0 ORDER BY created_at ASC`, thr.ID)
+		if err != nil {
+			return err
+		}
+		if thr.CaptainMeta == nil {
+			thr.CaptainMeta = &protocol.CaptainMeta{}
+		}
+		if len(crewRows.Values) > 0 {
+			crewIDs := make([]string, 0, len(crewRows.Values))
+			for _, r := range crewRows.Values {
+				crewIDs = append(crewIDs, asString(r[0]))
+			}
+			thr.CaptainMeta.CrewIDs = crewIDs
+		} else {
+			thr.CaptainMeta.CrewIDs = nil
+		}
+	}
+	return nil
+}

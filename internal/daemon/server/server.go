@@ -1,0 +1,1240 @@
+// Package server implements the Capy local daemon (capyd) HTTP and WebSocket
+// NDJSON RPC server, dual-scope Bearer/ticket authentication, Origin guard,
+// per-terminal ordered FIFO lanes, credit-windowed streaming, and handlers for
+// all 26 protocol RPC namespaces.
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"capy/internal/daemon/lifecycle"
+	"capy/internal/daemon/orchestrator"
+	"capy/internal/daemon/provider"
+	"capy/internal/daemon/runtime/git"
+	"capy/internal/daemon/runtime/pty"
+	"capy/internal/daemon/runtime/workspace"
+	"capy/internal/daemon/store"
+	"capy/internal/protocol"
+)
+
+const (
+	// DefaultReadLimit bounds inbound WebSocket messages (64 MiB).
+	DefaultReadLimit int64 = 64 << 20
+	// WSFragmentBytes splits outbound WebSocket messages > 1 MiB across frames.
+	WSFragmentBytes = 1 << 20
+	// WSTicketTTL is the lifetime of a single-use short-lived WebSocket ticket.
+	WSTicketTTL = 60 * time.Second
+	// MaxAttachmentUploadBytes caps HTTP attachment uploads at 64 MiB.
+	MaxAttachmentUploadBytes = 64 << 20
+
+	// Credit-windowed PTY streaming limits (T3 Code withOutputWindow).
+	PTYWindowMaxChunks = 8
+	PTYWindowMaxBytes  = 64 * 1024
+
+	// decideThreadResume replay thresholds (T3 Code ThreadStream).
+	ResumeMaxEvents = 128
+	ResumeMaxBytes  = 1 << 20
+)
+
+// Config configures a standalone or embedded Capy daemon Server.
+type Config struct {
+	DataDir    string
+	ListenAddr string // Defaults to "127.0.0.1:0"
+	Version    string // Defaults to "0.1.0-dev"
+	BuildID    string
+	SocketPath string
+
+	// Optional pre-constructed dependencies (created automatically when nil).
+	Store     *store.Store
+	Registry  *provider.Registry
+	PTY       *pty.Manager
+	Git       *git.Runner
+	Snapshots *git.SnapshotManager
+	Worktrees *git.WorktreeManager
+	Pulls     *git.PullsClient
+	FS        *workspace.FS
+	WatchHub  *workspace.FsWatchHub
+	Search    *workspace.SearchService
+	Ports     *workspace.PortScanner
+	Skills    *workspace.SkillStore
+	Drive     *workspace.DriveStore
+	Memory    *workspace.MemoryStore
+	MCP       *workspace.MCPHost
+	Importer  *provider.Importer
+
+	// Optional explicit token pair (rotated on Start into DataDir if nil).
+	Tokens *lifecycle.TokenPair
+	// SkipLock skips acquiring the OS flock (useful for in-process tests).
+	SkipLock bool
+	// SkipWriteFiles skips writing daemon.json / token files to disk.
+	SkipWriteFiles bool
+	// OnShutdown is invoked asynchronously when daemon.shutdown or POST /api/shutdown is called.
+	OnShutdown func()
+}
+
+type wsTicket struct {
+	scope     protocol.Scope
+	expiresAt time.Time
+}
+
+// Server is the standalone-and-embeddable Capy local daemon server.
+type Server struct {
+	cfg Config
+
+	ownsStore bool
+	store     *store.Store
+	registry  *provider.Registry
+	pty       *pty.Manager
+	git       *git.Runner
+	snapshots *git.SnapshotManager
+	worktrees *git.WorktreeManager
+	pulls     *git.PullsClient
+	fs        *workspace.FS
+	watchHub  *workspace.FsWatchHub
+	search    *workspace.SearchService
+	ports     *workspace.PortScanner
+	skills    *workspace.SkillStore
+	drive     *workspace.DriveStore
+	memory    *workspace.MemoryStore
+	mcp       *workspace.MCPHost
+	importer  *provider.Importer
+
+	engine    *orchestrator.Engine
+	scheduler *orchestrator.Scheduler
+
+	mu         sync.RWMutex
+	started    bool
+	ready      atomic.Bool
+	shutting   atomic.Bool
+	startedAt  time.Time
+	lock       *lifecycle.InstanceLock
+	tokens     lifecycle.TokenPair
+	listener   net.Listener
+	httpServer *http.Server
+	addr       string
+	httpURL    string
+	wsURL      string
+
+	ticketsMu sync.Mutex
+	tickets   map[string]wsTicket
+
+	connsMu sync.Mutex
+	conns   map[*wsConn]struct{}
+
+	// Per-terminal ordered FIFO goroutine lanes (Zeron pattern) shared across
+	// RPC invocations so keystrokes and resizes never reorder.
+	termLanesMu sync.Mutex
+	termLanes   map[string]*terminalLane
+
+	// PR file viewed state persisted in-memory + settings table.
+	prViewedMu sync.Mutex
+	prViewed   map[string]map[string]bool
+
+	// Last import scan candidates cached for import.run lookups.
+	importMu         sync.Mutex
+	importCandidates map[string]protocol.ImportCandidate
+
+	serveWG sync.WaitGroup
+}
+
+// New constructs a Server and wires all runtime services, orchestrator, and scheduler.
+// Call Start(ctx) to bind the listener, run crash recovery, and begin serving.
+func New(cfg Config) (*Server, error) {
+	if cfg.DataDir == "" {
+		return nil, errors.New("server: DataDir is required")
+	}
+	if cfg.ListenAddr == "" {
+		cfg.ListenAddr = "127.0.0.1:0"
+	}
+	if cfg.Version == "" {
+		cfg.Version = "0.1.0-dev"
+	}
+
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create data dir: %w", err)
+	}
+
+	st := cfg.Store
+	ownsStore := false
+	if st == nil {
+		var err error
+		st, err = store.Open(context.Background(), store.Options{DataDir: cfg.DataDir})
+		if err != nil {
+			return nil, fmt.Errorf("open store: %w", err)
+		}
+		ownsStore = true
+	}
+
+	reg := cfg.Registry
+	if reg == nil {
+		reg = provider.NewDefaultRegistry()
+	}
+	gitRunner := cfg.Git
+	if gitRunner == nil {
+		gitRunner = git.NewRunner()
+	}
+	snapMgr := cfg.Snapshots
+	if snapMgr == nil {
+		snapMgr = git.NewSnapshotManager(gitRunner, cfg.DataDir)
+	}
+	wtMgr := cfg.Worktrees
+	if wtMgr == nil {
+		wtMgr = git.NewWorktreeManager(gitRunner, cfg.DataDir, "")
+	}
+	pullsClient := cfg.Pulls
+	if pullsClient == nil {
+		pullsClient = git.NewPullsClient(gitRunner)
+	}
+	fsSvc := cfg.FS
+	if fsSvc == nil {
+		fsSvc = workspace.NewFS(workspace.WithDataDir(cfg.DataDir))
+	}
+	watchHub := cfg.WatchHub
+	if watchHub == nil {
+		watchHub = workspace.NewFsWatchHub()
+	}
+	searchSvc := cfg.Search
+	if searchSvc == nil {
+		searchSvc = workspace.NewSearchService()
+	}
+	portScanner := cfg.Ports
+	if portScanner == nil {
+		portScanner = workspace.NewPortScanner()
+	}
+	skillStore := cfg.Skills
+	if skillStore == nil {
+		skillStore = workspace.NewSkillStore()
+	}
+	driveStore := cfg.Drive
+	if driveStore == nil {
+		driveStore = workspace.NewDriveStore(cfg.DataDir)
+	}
+	memStore := cfg.Memory
+	if memStore == nil {
+		memStore = workspace.NewMemoryStore(cfg.DataDir)
+	}
+	mcpHost := cfg.MCP
+	if mcpHost == nil {
+		mcpHost = workspace.NewMCPHost()
+	}
+	importer := cfg.Importer
+	if importer == nil {
+		importer = provider.NewImporter()
+	}
+
+	engine, err := orchestrator.NewEngine(orchestrator.Config{
+		Store:     st,
+		Registry:  reg,
+		Git:       gitRunner,
+		Snapshots: snapMgr,
+		Worktrees: wtMgr,
+		FS:        fsSvc,
+		Drive:     driveStore,
+		Memory:    memStore,
+		Skills:    skillStore,
+	})
+	if err != nil {
+		if ownsStore {
+			_ = st.Close()
+		}
+		return nil, fmt.Errorf("init orchestrator: %w", err)
+	}
+
+	ptyMgr := cfg.PTY
+	if ptyMgr == nil {
+		ptyMgr = pty.NewManager()
+	}
+
+	sched := orchestrator.NewScheduler(st, engine)
+
+	s := &Server{
+		cfg:              cfg,
+		ownsStore:        ownsStore,
+		store:            st,
+		registry:         reg,
+		pty:              ptyMgr,
+		git:              gitRunner,
+		snapshots:        snapMgr,
+		worktrees:        wtMgr,
+		pulls:            pullsClient,
+		fs:               fsSvc,
+		watchHub:         watchHub,
+		search:           searchSvc,
+		ports:            portScanner,
+		skills:           skillStore,
+		drive:            driveStore,
+		memory:           memStore,
+		mcp:              mcpHost,
+		importer:         importer,
+		engine:           engine,
+		scheduler:        sched,
+		tickets:          make(map[string]wsTicket),
+		conns:            make(map[*wsConn]struct{}),
+		termLanes:        make(map[string]*terminalLane),
+		prViewed:         make(map[string]map[string]bool),
+		importCandidates: make(map[string]protocol.ImportCandidate),
+	}
+	return s, nil
+}
+
+// Start acquires the optional instance lock, runs startup crash recovery, binds
+// the HTTP/WS listener, rotates IPC tokens, writes daemon.json, marks /healthz
+// ready, and activates EffectWorkers and the cron Scheduler.
+func (s *Server) Start(ctx context.Context) error {
+	s.mu.Lock()
+	if s.started {
+		s.mu.Unlock()
+		return errors.New("server: already started")
+	}
+
+	if !s.cfg.SkipLock {
+		lk, err := lifecycle.AcquireLock(s.cfg.DataDir)
+		if err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		s.lock = lk
+	}
+
+	// Run crash recovery before serving requests.
+	if _, err := s.engine.RecoverOnBoot(ctx); err != nil {
+		if s.lock != nil {
+			_ = s.lock.Unlock()
+			s.lock = nil
+		}
+		s.mu.Unlock()
+		return fmt.Errorf("crash recovery: %w", err)
+	}
+
+	// Rotate or install dual IPC tokens.
+	var pair lifecycle.TokenPair
+	if s.cfg.Tokens != nil {
+		pair = *s.cfg.Tokens
+	} else if s.cfg.SkipWriteFiles {
+		full, err := lifecycle.GenerateToken()
+		if err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		agent, err := lifecycle.GenerateToken()
+		if err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		pair = lifecycle.TokenPair{Full: full, Agent: agent}
+	} else {
+		var err error
+		pair, err = lifecycle.RotateTokens(s.cfg.DataDir)
+		if err != nil {
+			if s.lock != nil {
+				_ = s.lock.Unlock()
+				s.lock = nil
+			}
+			s.mu.Unlock()
+			return fmt.Errorf("rotate tokens: %w", err)
+		}
+	}
+	s.tokens = pair
+
+	ln, err := net.Listen("tcp", s.cfg.ListenAddr)
+	if err != nil {
+		if s.lock != nil {
+			_ = s.lock.Unlock()
+			s.lock = nil
+		}
+		s.mu.Unlock()
+		return fmt.Errorf("listen %s: %w", s.cfg.ListenAddr, err)
+	}
+
+	s.listener = ln
+	s.addr = ln.Addr().String()
+	s.httpURL = "http://" + s.addr
+	s.wsURL = "ws://" + s.addr + "/ws"
+	s.startedAt = time.Now().UTC()
+
+	port := 0
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
+		port = tcpAddr.Port
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	mux.HandleFunc("POST /api/ws-ticket", s.handleWSTicket)
+	mux.HandleFunc("GET /ws", s.handleWS)
+	mux.HandleFunc("POST /api/attachments", s.handleAttachmentUpload)
+	mux.HandleFunc("GET /api/attachments/{id}", s.handleAttachmentDownload)
+	mux.HandleFunc("POST /api/shutdown", s.handleHTTPShutdown)
+
+	s.httpServer = &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	if !s.cfg.SkipWriteFiles {
+		info := lifecycle.DaemonInfo{
+			DaemonInfo: s.daemonInfoLocked(),
+			Port:       port,
+		}
+		if err := lifecycle.WriteDaemonInfo(s.cfg.DataDir, info); err != nil {
+			_ = ln.Close()
+			if s.lock != nil {
+				_ = s.lock.Unlock()
+				s.lock = nil
+			}
+			s.mu.Unlock()
+			return fmt.Errorf("write daemon.json: %w", err)
+		}
+	}
+
+	s.started = true
+	s.ready.Store(true)
+	s.mu.Unlock()
+
+	s.serveWG.Add(1)
+	go func() {
+		defer s.serveWG.Done()
+		_ = s.httpServer.Serve(ln)
+	}()
+
+	// Activate outbox workers (resuming replay_safe effects) and cron scheduler
+	// AFTER /healthz is ready.
+	s.engine.StartEffectWorkers(context.Background())
+	_ = s.scheduler.Start(ctx)
+
+	return nil
+}
+
+// Shutdown gracefully drains HTTP/WS connections, stops PTYs, MCP servers,
+// FsWatchHub, scheduler, orchestrator, and store, and releases daemon.lock.
+func (s *Server) Shutdown(ctx context.Context) error {
+	if !s.shutting.CompareAndSwap(false, true) {
+		return nil
+	}
+	s.ready.Store(false)
+
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+	}
+
+	_ = s.scheduler.Stop(ctx)
+
+	// Close all active WebSocket connections first so HTTP Shutdown returns promptly.
+	s.connsMu.Lock()
+	activeConns := make([]*wsConn, 0, len(s.conns))
+	for c := range s.conns {
+		activeConns = append(activeConns, c)
+	}
+	s.connsMu.Unlock()
+	for _, c := range activeConns {
+		c.closeNow()
+	}
+
+	s.mu.RLock()
+	srv := s.httpServer
+	lk := s.lock
+	s.mu.RUnlock()
+
+	if srv != nil {
+		_ = srv.Shutdown(ctx)
+	}
+	s.serveWG.Wait()
+
+	// Drain terminal lanes.
+	s.closeTerminalLanes()
+
+	// Shutdown runtime subsystems.
+	if s.pty != nil {
+		s.pty.CloseAll()
+	}
+	if s.mcp != nil {
+		s.mcp.CloseAll()
+	}
+	if s.watchHub != nil {
+		s.watchHub.Close()
+	}
+
+	_ = s.engine.Shutdown(ctx)
+
+	if s.ownsStore && s.store != nil {
+		_ = s.store.Close()
+	}
+	if !s.cfg.SkipWriteFiles {
+		_ = lifecycle.RemoveDaemonInfo(s.cfg.DataDir)
+	}
+	if lk != nil {
+		_ = lk.Unlock()
+	}
+	return nil
+}
+
+// Addr returns the bound TCP address (host:port).
+func (s *Server) Addr() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.addr
+}
+
+// URL returns the daemon's HTTP base URL (e.g. "http://127.0.0.1:27480").
+func (s *Server) URL() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.httpURL
+}
+
+// WSURL returns the daemon's WebSocket endpoint URL (e.g. "ws://127.0.0.1:27480/ws").
+func (s *Server) WSURL() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.wsURL
+}
+
+// Tokens returns the active dual-scope IPC token pair.
+func (s *Server) Tokens() lifecycle.TokenPair {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.tokens
+}
+
+// Engine returns the underlying orchestration Engine.
+func (s *Server) Engine() *orchestrator.Engine { return s.engine }
+
+// Store returns the underlying SQLite Store.
+func (s *Server) Store() *store.Store { return s.store }
+
+// Scheduler returns the cron automation Scheduler.
+func (s *Server) Scheduler() *orchestrator.Scheduler { return s.scheduler }
+
+// PTY returns the PTY session Manager.
+func (s *Server) PTY() *pty.Manager { return s.pty }
+
+func (s *Server) daemonInfoLocked() protocol.DaemonInfo {
+	return protocol.DaemonInfo{
+		Version:         s.cfg.Version,
+		BuildID:         s.cfg.BuildID,
+		ProtocolVersion: protocol.ProtocolVersion,
+		PID:             os.Getpid(),
+		DataDir:         s.cfg.DataDir,
+		HTTPURL:         s.httpURL,
+		WSURL:           s.wsURL,
+		SocketPath:      s.cfg.SocketPath,
+		StartedAt:       s.startedAt,
+	}
+}
+
+func (s *Server) healthStatus() protocol.HealthStatus {
+	s.mu.RLock()
+	startedAt := s.startedAt
+	s.mu.RUnlock()
+
+	uptime := int64(0)
+	if !startedAt.IsZero() {
+		uptime = int64(time.Since(startedAt).Seconds())
+	}
+	activeTerms := 0
+	if s.pty != nil {
+		for _, sess := range s.pty.List("") {
+			if sess.Running {
+				activeTerms++
+			}
+		}
+	}
+	return protocol.HealthStatus{
+		Ready:           s.ready.Load(),
+		Version:         s.cfg.Version,
+		BuildID:         s.cfg.BuildID,
+		ProtocolVersion: protocol.ProtocolVersion,
+		PID:             os.Getpid(),
+		UptimeSeconds:   uptime,
+		ActiveRuns:      s.engine.ActiveRunCount(),
+		ActiveTerminals: activeTerms,
+		CheckedAt:       time.Now().UTC(),
+	}
+}
+
+// --- HTTP Endpoints ---
+
+func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	status := s.healthStatus()
+	w.Header().Set("Content-Type", "application/json")
+	if !status.Ready {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
+	_ = json.NewEncoder(w).Encode(status)
+}
+
+func (s *Server) handleWSTicket(w http.ResponseWriter, r *http.Request) {
+	scope, ok := s.authenticateBearer(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	tok, err := lifecycle.GenerateToken()
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	exp := time.Now().UTC().Add(WSTicketTTL)
+	s.ticketsMu.Lock()
+	s.pruneExpiredTicketsLocked(time.Now().UTC())
+	s.tickets[tok] = wsTicket{scope: scope, expiresAt: exp}
+	s.ticketsMu.Unlock()
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ticket":    tok,
+		"scope":     scope,
+		"expiresAt": exp,
+	})
+}
+
+func (s *Server) handleHTTPShutdown(w http.ResponseWriter, r *http.Request) {
+	scope, ok := s.authenticateBearer(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if scope != protocol.ScopeFull {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(protocol.OKResult{OK: true})
+	s.triggerAsyncShutdown()
+}
+
+func (s *Server) handleAttachmentUpload(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.authenticateBearer(r); !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, MaxAttachmentUploadBytes)
+	if err := r.ParseMultipartForm(8 << 20); err != nil {
+		http.Error(w, fmt.Sprintf("invalid multipart form: %v", err), http.StatusBadRequest)
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		http.Error(w, fmt.Sprintf("missing file part: %v", err), http.StatusBadRequest)
+		return
+	}
+	defer file.Close()
+
+	data, err := io.ReadAll(io.LimitReader(file, MaxAttachmentUploadBytes+1))
+	if err != nil {
+		http.Error(w, fmt.Sprintf("read file: %v", err), http.StatusBadRequest)
+		return
+	}
+	if int64(len(data)) > MaxAttachmentUploadBytes {
+		http.Error(w, "attachment exceeds maximum size", http.StatusRequestEntityTooLarge)
+		return
+	}
+
+	threadID := strings.TrimSpace(r.FormValue("threadId"))
+	filename := "attachment"
+	mimeType := "application/octet-stream"
+	if header != nil {
+		if header.Filename != "" {
+			filename = filepath.Base(header.Filename)
+		}
+		if ct := header.Header.Get("Content-Type"); ct != "" {
+			mimeType = ct
+		}
+	}
+	if mimeType == "application/octet-stream" && len(data) > 0 {
+		mimeType = http.DetectContentType(data)
+	}
+
+	att, err := s.drive.SaveAttachment(threadID, filename, mimeType, data)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("store attachment blob: %v", err), http.StatusInternalServerError)
+		return
+	}
+	att.URL = "/api/attachments/" + att.ID
+
+	persisted, err := s.store.CreateAttachment(r.Context(), att)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("persist attachment metadata: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(persisted)
+}
+
+func (s *Server) handleAttachmentDownload(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.authenticateBearer(r); !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		http.Error(w, "missing attachment id", http.StatusBadRequest)
+		return
+	}
+	att, err := s.store.GetAttachment(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			http.Error(w, "attachment not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	data, err := s.drive.GetBlob(att.SHA256)
+	if err != nil {
+		if att.LocalPath != "" {
+			data, err = os.ReadFile(att.LocalPath)
+		}
+		if err != nil {
+			http.Error(w, "attachment blob not found", http.StatusNotFound)
+			return
+		}
+	}
+
+	ct := att.MimeType
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	if att.Filename != "" {
+		w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", filepath.Base(att.Filename)))
+	}
+	_, _ = w.Write(data)
+}
+
+func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
+	// 1. Strict Origin guard: reject any foreign browser Origin before upgrading.
+	if !isAllowedOrigin(r.Header.Get("Origin")) {
+		http.Error(w, "forbidden origin", http.StatusForbidden)
+		return
+	}
+
+	// 2. Authenticate via Authorization: Bearer, single-use ?ticket=, or Sec-WebSocket-Protocol.
+	scope, subprotocol, ok := s.authenticateWS(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	acceptOpts := &websocket.AcceptOptions{
+		InsecureSkipVerify: true, // Origin was explicitly validated above.
+	}
+	if subprotocol != "" {
+		acceptOpts.Subprotocols = []string{subprotocol}
+	}
+
+	conn, err := websocket.Accept(w, r, acceptOpts)
+	if err != nil {
+		return
+	}
+	conn.SetReadLimit(DefaultReadLimit)
+
+	wc := newWSConn(s, conn, scope)
+	s.connsMu.Lock()
+	s.conns[wc] = struct{}{}
+	s.connsMu.Unlock()
+
+	defer func() {
+		s.connsMu.Lock()
+		delete(s.conns, wc)
+		s.connsMu.Unlock()
+		wc.cleanup()
+	}()
+
+	wc.readLoop()
+}
+
+func (s *Server) authenticateBearer(r *http.Request) (protocol.Scope, bool) {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if auth == "" {
+		return "", false
+	}
+	return lifecycle.ValidateTokenScope(auth, s.Tokens())
+}
+
+func (s *Server) authenticateWS(r *http.Request) (protocol.Scope, string, bool) {
+	if scope, ok := s.authenticateBearer(r); ok {
+		return scope, "", true
+	}
+	if ticket := strings.TrimSpace(r.URL.Query().Get("ticket")); ticket != "" {
+		if scope, ok := s.consumeTicket(ticket); ok {
+			return scope, "", true
+		}
+		return "", "", false
+	}
+	// Support browser Sec-WebSocket-Protocol ticket/bearer negotiation.
+	for _, raw := range r.Header.Values("Sec-WebSocket-Protocol") {
+		for _, part := range strings.Split(raw, ",") {
+			p := strings.TrimSpace(part)
+			if strings.HasPrefix(p, "capy-ticket.") {
+				if scope, ok := s.consumeTicket(strings.TrimPrefix(p, "capy-ticket.")); ok {
+					return scope, p, true
+				}
+			}
+			if strings.HasPrefix(p, "capy-bearer.") {
+				if scope, ok := lifecycle.ValidateTokenScope(strings.TrimPrefix(p, "capy-bearer."), s.Tokens()); ok {
+					return scope, p, true
+				}
+			}
+		}
+	}
+	return "", "", false
+}
+
+func (s *Server) consumeTicket(ticket string) (protocol.Scope, bool) {
+	now := time.Now().UTC()
+	s.ticketsMu.Lock()
+	defer s.ticketsMu.Unlock()
+	t, ok := s.tickets[ticket]
+	if !ok {
+		return "", false
+	}
+	delete(s.tickets, ticket) // Single-use: burn immediately.
+	if now.After(t.expiresAt) {
+		return "", false
+	}
+	return t.scope, true
+}
+
+func (s *Server) pruneExpiredTicketsLocked(now time.Time) {
+	for k, v := range s.tickets {
+		if now.After(v.expiresAt) {
+			delete(s.tickets, k)
+		}
+	}
+}
+
+// isAllowedOrigin permits empty origins (non-browser CLI/Go clients) and
+// loopback / native app-scheme origins, rejecting all foreign web origins.
+func isAllowedOrigin(origin string) bool {
+	origin = strings.TrimSpace(origin)
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "capy", "mygo", "wails":
+		return true
+	case "http", "https":
+		host := strings.ToLower(u.Hostname())
+		return host == "127.0.0.1" || host == "localhost" || host == "::1"
+	default:
+		return false
+	}
+}
+
+func (s *Server) triggerAsyncShutdown() {
+	if s.cfg.OnShutdown != nil {
+		go s.cfg.OnShutdown()
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.Shutdown(ctx)
+	}()
+}
+
+// --- Per-Terminal Ordered FIFO Lanes (Zeron Pattern) ---
+
+type terminalLane struct {
+	ch     chan func()
+	doneCh chan struct{}
+}
+
+func (s *Server) enqueueTerminalOp(terminalID string, fn func()) {
+	if terminalID == "" {
+		fn()
+		return
+	}
+	s.termLanesMu.Lock()
+	lane, ok := s.termLanes[terminalID]
+	if !ok {
+		lane = &terminalLane{
+			ch:     make(chan func(), 256),
+			doneCh: make(chan struct{}),
+		}
+		s.termLanes[terminalID] = lane
+		go func(l *terminalLane) {
+			for {
+				select {
+				case op, open := <-l.ch:
+					if !open {
+						return
+					}
+					op()
+				case <-l.doneCh:
+					return
+				}
+			}
+		}(lane)
+	}
+	s.termLanesMu.Unlock()
+
+	select {
+	case lane.ch <- fn:
+	case <-lane.doneCh:
+		fn()
+	}
+}
+
+func (s *Server) closeTerminalLanes() {
+	s.termLanesMu.Lock()
+	lanes := s.termLanes
+	s.termLanes = make(map[string]*terminalLane)
+	s.termLanesMu.Unlock()
+	for _, l := range lanes {
+		close(l.doneCh)
+	}
+}
+
+// --- Credit-Windowed Output Flow Control (T3 Code withOutputWindow) ---
+
+type outputWindow struct {
+	maxChunks int
+	maxBytes  int
+
+	mu            sync.Mutex
+	pendingChunks int
+	pendingBytes  int
+	chunkSizes    []int
+	notifyCh      chan struct{}
+}
+
+func newOutputWindow(maxChunks, maxBytes int) *outputWindow {
+	return &outputWindow{
+		maxChunks: maxChunks,
+		maxBytes:  maxBytes,
+		notifyCh:  make(chan struct{}, 1),
+	}
+}
+
+func (w *outputWindow) acquire(ctx context.Context, chunkBytes int) error {
+	for {
+		w.mu.Lock()
+		withinChunks := w.maxChunks <= 0 || w.pendingChunks < w.maxChunks
+		withinBytes := w.maxBytes <= 0 || w.pendingBytes == 0 || w.pendingBytes+chunkBytes <= w.maxBytes
+		if withinChunks && withinBytes {
+			w.pendingChunks++
+			w.pendingBytes += chunkBytes
+			w.chunkSizes = append(w.chunkSizes, chunkBytes)
+			w.mu.Unlock()
+			return nil
+		}
+		w.mu.Unlock()
+
+		select {
+		case <-w.notifyCh:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (w *outputWindow) ack(credits int) {
+	if credits <= 0 {
+		return
+	}
+	w.mu.Lock()
+	for i := 0; i < credits && len(w.chunkSizes) > 0; i++ {
+		sz := w.chunkSizes[0]
+		w.chunkSizes = w.chunkSizes[1:]
+		w.pendingChunks--
+		w.pendingBytes -= sz
+	}
+	if w.pendingChunks < 0 {
+		w.pendingChunks = 0
+	}
+	if w.pendingBytes < 0 {
+		w.pendingBytes = 0
+	}
+	w.mu.Unlock()
+
+	select {
+	case w.notifyCh <- struct{}{}:
+	default:
+	}
+}
+
+// --- WebSocket NDJSON RPC Connection ---
+
+type activeStream struct {
+	cancel context.CancelFunc
+	window *outputWindow
+}
+
+type wsConn struct {
+	server *Server
+	conn   *websocket.Conn
+	scope  protocol.Scope
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	writeMu sync.Mutex
+
+	streamsMu sync.Mutex
+	streams   map[uint64]*activeStream
+
+	wg sync.WaitGroup
+}
+
+func newWSConn(s *Server, conn *websocket.Conn, scope protocol.Scope) *wsConn {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &wsConn{
+		server:  s,
+		conn:    conn,
+		scope:   scope,
+		ctx:     ctx,
+		cancel:  cancel,
+		streams: make(map[uint64]*activeStream),
+	}
+}
+
+func (c *wsConn) closeNow() {
+	c.cancel()
+	_ = c.conn.Close(websocket.StatusGoingAway, "server shutting down")
+}
+
+func (c *wsConn) cleanup() {
+	c.cancel()
+	c.streamsMu.Lock()
+	for id, st := range c.streams {
+		st.cancel()
+		delete(c.streams, id)
+	}
+	c.streamsMu.Unlock()
+	c.wg.Wait()
+	_ = c.conn.CloseNow()
+}
+
+func (c *wsConn) readLoop() {
+	for {
+		_, data, err := c.conn.Read(c.ctx)
+		if err != nil {
+			return
+		}
+		for _, line := range bytes.Split(data, []byte("\n")) {
+			line = bytes.TrimSpace(line)
+			if len(line) == 0 {
+				continue
+			}
+			var req protocol.Request
+			if err := json.Unmarshal(line, &req); err != nil {
+				_ = c.sendResponse(protocol.NewErrorResponse(0, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "malformed json frame", false)))
+				continue
+			}
+			c.handleFrame(req)
+		}
+	}
+}
+
+func (c *wsConn) handleFrame(req protocol.Request) {
+	// Cancellation frame.
+	if req.Cancel {
+		c.streamsMu.Lock()
+		if st, ok := c.streams[req.ID]; ok {
+			st.cancel()
+			delete(c.streams, req.ID)
+		}
+		c.streamsMu.Unlock()
+		return
+	}
+
+	// Credit-window ACK frame.
+	if req.Ack > 0 && req.Method == "" {
+		c.streamsMu.Lock()
+		if st, ok := c.streams[req.ID]; ok && st.window != nil {
+			st.window.ack(req.Ack)
+		}
+		c.streamsMu.Unlock()
+		return
+	}
+
+	// Enforce per-method scope authorization.
+	required := protocol.RequiredScope(req.Method)
+	if required == protocol.ScopeFull && c.scope != protocol.ScopeFull {
+		_ = c.sendResponse(protocol.NewErrorResponse(req.ID, protocol.NewRPCError(
+			protocol.ErrCodeForbidden,
+			fmt.Sprintf("method %q requires full scope (current scope: %s)", req.Method, c.scope),
+			false,
+		)))
+		return
+	}
+
+	// Route terminal.write and terminal.resize through per-terminal ordered FIFO lanes.
+	if req.Method == protocol.MethodTerminalWrite || req.Method == protocol.MethodTerminalResize {
+		termID := extractTerminalID(req.Params)
+		c.wg.Add(1)
+		c.server.enqueueTerminalOp(termID, func() {
+			defer c.wg.Done()
+			c.dispatchUnary(req)
+		})
+		return
+	}
+
+	// Streaming endpoints.
+	if isStreamingMethod(req.Method) {
+		c.startStream(req)
+		return
+	}
+
+	// Standard unary RPCs run concurrently.
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		c.dispatchUnary(req)
+	}()
+}
+
+func (c *wsConn) dispatchUnary(req protocol.Request) {
+	reqCtx, cancel := context.WithCancel(c.ctx)
+	c.streamsMu.Lock()
+	c.streams[req.ID] = &activeStream{cancel: cancel}
+	c.streamsMu.Unlock()
+
+	defer func() {
+		c.streamsMu.Lock()
+		delete(c.streams, req.ID)
+		c.streamsMu.Unlock()
+		cancel()
+	}()
+
+	res, err := c.server.dispatchRPC(reqCtx, req)
+	if err != nil {
+		_ = c.sendResponse(protocol.NewErrorResponse(req.ID, mapRPCError(err)))
+		return
+	}
+	frame, err := protocol.NewOKResponse(req.ID, res)
+	if err != nil {
+		_ = c.sendResponse(protocol.NewErrorResponse(req.ID, protocol.NewRPCError(protocol.ErrCodeInternal, err.Error(), false)))
+		return
+	}
+	_ = c.sendResponse(frame)
+}
+
+func (c *wsConn) startStream(req protocol.Request) {
+	streamCtx, cancel := context.WithCancel(c.ctx)
+	var win *outputWindow
+	if req.Method == protocol.MethodTerminalAttach {
+		win = newOutputWindow(PTYWindowMaxChunks, PTYWindowMaxBytes)
+	}
+	c.streamsMu.Lock()
+	c.streams[req.ID] = &activeStream{cancel: cancel, window: win}
+	c.streamsMu.Unlock()
+
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		defer func() {
+			c.streamsMu.Lock()
+			delete(c.streams, req.ID)
+			c.streamsMu.Unlock()
+			cancel()
+		}()
+
+		err := c.server.dispatchStream(streamCtx, req, func(item any) error {
+			frame, merr := protocol.NewStreamItem(req.ID, item)
+			if merr != nil {
+				return merr
+			}
+			if win != nil {
+				if aerr := win.acquire(streamCtx, len(frame.Item)); aerr != nil {
+					return aerr
+				}
+			}
+			return c.sendResponse(frame)
+		})
+
+		if err != nil && !errors.Is(err, context.Canceled) {
+			_ = c.sendResponse(protocol.NewErrorResponse(req.ID, mapRPCError(err)))
+			return
+		}
+		if streamCtx.Err() == nil {
+			_ = c.sendResponse(protocol.NewStreamDone(req.ID))
+		}
+	}()
+}
+
+// sendResponse writes a single NDJSON Response frame, fragmenting payloads
+// larger than WSFragmentBytes (1 MiB) across WebSocket continuation frames.
+func (c *wsConn) sendResponse(resp protocol.Response) error {
+	payload, err := json.Marshal(resp)
+	if err != nil {
+		return err
+	}
+	payload = append(payload, '\n')
+
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
+	if c.ctx.Err() != nil {
+		return c.ctx.Err()
+	}
+
+	if len(payload) <= WSFragmentBytes {
+		return c.conn.Write(c.ctx, websocket.MessageText, payload)
+	}
+
+	// Fragment large payloads (> 1 MiB) cleanly across continuation frames.
+	w, err := c.conn.Writer(c.ctx, websocket.MessageText)
+	if err != nil {
+		return err
+	}
+	for off := 0; off < len(payload); off += WSFragmentBytes {
+		end := min(off+WSFragmentBytes, len(payload))
+		if _, err := w.Write(payload[off:end]); err != nil {
+			_ = w.Close()
+			return err
+		}
+	}
+	return w.Close()
+}
+
+func extractTerminalID(raw json.RawMessage) string {
+	var tmp struct {
+		TerminalID string `json:"terminalId"`
+	}
+	_ = json.Unmarshal(raw, &tmp)
+	return tmp.TerminalID
+}
+
+func isStreamingMethod(method string) bool {
+	switch method {
+	case protocol.MethodTerminalAttach,
+		protocol.MethodSubscribeEvents,
+		protocol.MethodSubscribeThread,
+		protocol.MethodSubscribeCommandOutput,
+		protocol.MethodSubscribeGit,
+		protocol.MethodSubscribeFS:
+		return true
+	default:
+		return false
+	}
+}

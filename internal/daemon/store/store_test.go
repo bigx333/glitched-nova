@@ -1,0 +1,1352 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+
+	"capy/internal/protocol"
+)
+
+func openTestStore(t *testing.T) *Store {
+	t.Helper()
+	ctx := context.Background()
+	s, err := Open(ctx, Options{
+		DataDir:              t.TempDir(),
+		ReaderPoolSize:       4,
+		BusyTimeout:          5 * time.Second,
+		JournalFlushInterval: 40 * time.Millisecond,
+		JournalFlushBytes:    64 * 1024,
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+	return s
+}
+
+func TestOpenPragmasMigrationsHealthAndVacuum(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, err := Open(ctx, Options{DataDir: dir})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	// Verify all mandatory writer pragmas.
+	checkPragma := func(pragma string, want string) {
+		t.Helper()
+		var got string
+		err := s.WithWriteLock(ctx, func(w *sqlite.DB) error {
+			rows, err := w.Query(ctx, pragma)
+			if err != nil {
+				return err
+			}
+			if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
+				return fmt.Errorf("empty result for %s", pragma)
+			}
+			got = strings.ToLower(fmt.Sprint(rows.Values[0][0]))
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("%s failed: %v", pragma, err)
+		}
+		if got != want {
+			t.Fatalf("%s = %q, want %q", pragma, got, want)
+		}
+	}
+
+	checkPragma("PRAGMA journal_mode", "wal")
+	checkPragma("PRAGMA foreign_keys", "1")
+	checkPragma("PRAGMA auto_vacuum", "2") // INCREMENTAL
+	checkPragma("PRAGMA synchronous", "1") // NORMAL
+	checkPragma("PRAGMA checkpoint_fullfsync", "1")
+	checkPragma("PRAGMA temp_store", "2") // MEMORY
+	checkPragma("PRAGMA journal_size_limit", "67108864")
+	checkPragma("PRAGMA busy_timeout", "5000")
+
+	// Verify reader pool is query_only and rejects writes.
+	rRows, err := s.ReadQuery(ctx, "PRAGMA query_only")
+	if err != nil {
+		t.Fatalf("reader PRAGMA query_only: %v", err)
+	}
+	if len(rRows.Values) != 1 || asInt64(rRows.Values[0][0]) != 1 {
+		t.Fatalf("reader query_only = %+v, want 1", rRows.Values)
+	}
+	if _, err := s.ReadQuery(ctx, "INSERT INTO settings (key, value_json, updated_at) VALUES ('bad', '{}', 1)"); err == nil {
+		t.Fatalf("expected error writing on read-only connection, got nil")
+	}
+
+	// Verify health check and schema version.
+	if err := s.HealthCheck(ctx); err != nil {
+		t.Fatalf("HealthCheck: %v", err)
+	}
+	ver, err := s.SchemaVersion(ctx)
+	if err != nil || ver != 2 {
+		t.Fatalf("SchemaVersion = (%d, %v), want (2, nil)", ver, err)
+	}
+
+	// Verify seeded default issue states (6 states).
+	states, err := s.ListIssueStates(ctx)
+	if err != nil {
+		t.Fatalf("ListIssueStates: %v", err)
+	}
+	if len(states) != 6 {
+		t.Fatalf("seeded issue states = %d, want 6", len(states))
+	}
+	wantNames := []string{"Backlog", "Todo", "In Progress", "In Review", "Done", "Canceled"}
+	for i, w := range wantNames {
+		if states[i].Name != w {
+			t.Fatalf("state[%d].Name = %q, want %q", i, states[i].Name, w)
+		}
+	}
+
+	// Generate freed pages to verify conditional & forced IncrementalVacuum.
+	blob := strings.Repeat("x", 8192)
+	var insertStmts []sqlite.Statement
+	for i := 0; i < 60; i++ {
+		insertStmts = append(insertStmts, sqlite.Statement{
+			SQL:  `INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)`,
+			Args: []any{fmt.Sprintf("tmp_%d", i), fmt.Sprintf("%q", blob), timeToInt64(nowUTC())},
+		})
+	}
+	if _, err := s.WriteTx(ctx, insertStmts); err != nil {
+		t.Fatalf("bulk insert: %v", err)
+	}
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM settings WHERE key LIKE 'tmp_%'`}}); err != nil {
+		t.Fatalf("bulk delete: %v", err)
+	}
+
+	// Default threshold (32 MiB) should skip small freelist.
+	vacSkipped, err := s.IncrementalVacuum(ctx, VacuumOptions{})
+	if err != nil {
+		t.Fatalf("IncrementalVacuum skip: %v", err)
+	}
+	if vacSkipped.Ran {
+		t.Fatalf("expected small freelist to skip default 32MiB vacuum: %+v", vacSkipped)
+	}
+	if vacSkipped.FreelistBefore <= 0 {
+		t.Fatalf("expected freelist pages > 0 after bulk delete, got %+v", vacSkipped)
+	}
+
+	// Force incremental vacuum reclaims pages.
+	vacRan, err := s.IncrementalVacuum(ctx, VacuumOptions{Force: true})
+	if err != nil {
+		t.Fatalf("IncrementalVacuum force: %v", err)
+	}
+	if !vacRan.Ran || vacRan.FreelistAfter >= vacRan.FreelistBefore {
+		t.Fatalf("expected forced incremental_vacuum to reclaim pages: %+v", vacRan)
+	}
+
+	// Close idempotently and verify ErrClosed.
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close 1: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close 2: %v", err)
+	}
+	if err := s.HealthCheck(ctx); !errors.Is(err, ErrClosed) {
+		t.Fatalf("HealthCheck after close = %v, want ErrClosed", err)
+	}
+
+	// Re-open existing DB: migrations must be idempotent and preserve data.
+	s2, err := Open(ctx, Options{DataDir: dir})
+	if err != nil {
+		t.Fatalf("Re-Open: %v", err)
+	}
+	defer s2.Close()
+	states2, err := s2.ListIssueStates(ctx)
+	if err != nil || len(states2) != 6 {
+		t.Fatalf("re-opened states = (%d, %v), want (6, nil)", len(states2), err)
+	}
+}
+
+func TestWALConcurrentReadsAndWrites(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	proj, err := s.CreateProject(ctx, protocol.ProjectCreateParams{
+		Name:     "Concurrency Repo",
+		Code:     "CONC",
+		RootPath: "/tmp/capy-conc",
+	})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	thr, err := s.CreateThread(ctx, protocol.ThreadCreateParams{
+		ProjectID: proj.ID,
+		Title:     "Concurrent Thread",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	const writers = 4
+	const writesPerWorker = 25
+	const readers = 6
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, writers+readers)
+	stopReaders := make(chan struct{})
+
+	for r := 0; r < readers; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stopReaders:
+					return
+				default:
+					if _, err := s.ListThreads(ctx, protocol.ThreadListParams{ProjectID: proj.ID}); err != nil {
+						errCh <- fmt.Errorf("reader ListThreads: %w", err)
+						return
+					}
+					if _, err := s.ListMessages(ctx, protocol.MessageListParams{ThreadID: thr.ID, Limit: 50}); err != nil {
+						errCh <- fmt.Errorf("reader ListMessages: %w", err)
+						return
+					}
+					if _, _, err := s.EventSink().ListEventsAfter(ctx, thr.ID, 0, 50, 0); err != nil {
+						errCh <- fmt.Errorf("reader ListEventsAfter: %w", err)
+						return
+					}
+				}
+			}
+		}()
+	}
+
+	var writerWG sync.WaitGroup
+	for w := 0; w < writers; w++ {
+		writerWG.Add(1)
+		go func(workerID int) {
+			defer writerWG.Done()
+			for i := 0; i < writesPerWorker; i++ {
+				if _, err := s.CreateMessage(ctx, protocol.Message{
+					ThreadID: thr.ID,
+					Role:     protocol.RoleUser,
+					Text:     fmt.Sprintf("worker %d msg %d", workerID, i),
+				}); err != nil {
+					errCh <- fmt.Errorf("writer %d CreateMessage %d: %w", workerID, i, err)
+					return
+				}
+				if _, err := s.EventSink().Commit(ctx, CommitRequest{
+					CommandID:   fmt.Sprintf("cmd_%d_%d", workerID, i),
+					CommandType: "test.write",
+					ThreadID:    thr.ID,
+					Events: []EventInput{
+						{
+							ThreadID:  thr.ID,
+							EventType: "message.created",
+							Payload:   json.RawMessage(fmt.Sprintf(`{"w":%d,"i":%d}`, workerID, i)),
+						},
+					},
+				}); err != nil {
+					errCh <- fmt.Errorf("writer %d Commit %d: %w", workerID, i, err)
+					return
+				}
+			}
+		}(w)
+	}
+
+	writerWG.Wait()
+	close(stopReaders)
+	wg.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		t.Fatal(err)
+	}
+
+	msgRes, err := s.ListMessages(ctx, protocol.MessageListParams{ThreadID: thr.ID, Limit: 500})
+	if err != nil {
+		t.Fatalf("final ListMessages: %v", err)
+	}
+	if len(msgRes.Messages) != writers*writesPerWorker {
+		t.Fatalf("message count = %d, want %d", len(msgRes.Messages), writers*writesPerWorker)
+	}
+	highSeq, err := s.EventSink().HighWaterSeq(ctx)
+	if err != nil || highSeq != int64(writers*writesPerWorker) {
+		t.Fatalf("HighWaterSeq = (%d, %v), want (%d, nil)", highSeq, err, writers*writesPerWorker)
+	}
+}
+
+func TestEventSinkIdempotenceReplayPruneAndOutboxRecovery(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	sink := s.EventSink()
+
+	thr, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Sink Thread"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	// Atomic commit: projection update + 2 events + command receipt + 2 outbox effects.
+	req := CommitRequest{
+		CommandID:   "cmd-idempotent-1",
+		CommandType: "message.send",
+		ThreadID:    thr.ID,
+		ProjectionStatements: []sqlite.Statement{
+			{
+				SQL:  `UPDATE threads SET title = ?, unread_count = unread_count + 1 WHERE id = ?`,
+				Args: []any{"Updated via EventSink", thr.ID},
+			},
+		},
+		Events: []EventInput{
+			{ThreadID: thr.ID, EventType: "message.created", Payload: json.RawMessage(`{"text":"hello"}`)},
+			{ThreadID: thr.ID, EventType: "run.started", Payload: json.RawMessage(`{"runId":"r1"}`)},
+		},
+		Effects: []EffectInput{
+			{ThreadID: thr.ID, Kind: "provider-turn.start", Payload: json.RawMessage(`{"runId":"r1"}`), ReplaySafe: false, MaxAttempts: 2},
+			{ThreadID: thr.ID, Kind: "checkpoint.capture", Payload: json.RawMessage(`{"turn":1}`), ReplaySafe: true, MaxAttempts: 2},
+		},
+	}
+
+	res1, err := sink.Commit(ctx, req)
+	if err != nil {
+		t.Fatalf("Commit 1: %v", err)
+	}
+	if res1.Duplicate || res1.Receipt == nil || len(res1.Events) != 2 || len(res1.EffectIDs) != 2 {
+		t.Fatalf("unexpected Commit 1 result: %+v", res1)
+	}
+	if res1.Events[0].Seq != 1 || res1.Events[1].Seq != 2 || res1.Receipt.ResultSeq != 2 {
+		t.Fatalf("unexpected monotonic seqs: events=%+v receipt=%+v", res1.Events, res1.Receipt)
+	}
+
+	// Replay identical CommandID: must return Duplicate=true and NOT increment unread_count or insert duplicate events/effects.
+	res2, err := sink.Commit(ctx, req)
+	if err != nil {
+		t.Fatalf("Commit 2 (duplicate): %v", err)
+	}
+	if !res2.Duplicate || res2.Receipt == nil || res2.Receipt.ResultSeq != 2 {
+		t.Fatalf("expected duplicate cached receipt, got %+v", res2)
+	}
+	gotThr, err := s.GetThread(ctx, thr.ID)
+	if err != nil {
+		t.Fatalf("GetThread: %v", err)
+	}
+	if gotThr.Title != "Updated via EventSink" || gotThr.UnreadCount != 1 {
+		t.Fatalf("duplicate command re-applied projection: title=%q unread=%d", gotThr.Title, gotThr.UnreadCount)
+	}
+
+	// Add more events to test ListEventsAfter limit, maxBytes, and PruneEvents.
+	for i := 0; i < 6; i++ {
+		_, err := sink.Commit(ctx, CommitRequest{
+			ThreadID: thr.ID,
+			Events: []EventInput{
+				{ThreadID: thr.ID, EventType: "text.delta", Payload: json.RawMessage(fmt.Sprintf(`{"chunk":%q}`, strings.Repeat("a", 200)))},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Commit extra %d: %v", i, err)
+		}
+	}
+
+	evs, truncated, err := sink.ListEventsAfter(ctx, thr.ID, 1, 3, 0)
+	if err != nil {
+		t.Fatalf("ListEventsAfter limit: %v", err)
+	}
+	if len(evs) != 3 || !truncated || evs[0].Seq != 2 {
+		t.Fatalf("ListEventsAfter limit = (len=%d, trunc=%v, first=%d), want (3, true, 2)", len(evs), truncated, evs[0].Seq)
+	}
+
+	evsBytes, truncBytes, err := sink.ListEventsAfter(ctx, thr.ID, 2, 100, 450)
+	if err != nil {
+		t.Fatalf("ListEventsAfter maxBytes: %v", err)
+	}
+	if !truncBytes || len(evsBytes) == 0 || len(evsBytes) >= 6 {
+		t.Fatalf("expected maxBytes truncation, got len=%d trunc=%v", len(evsBytes), truncBytes)
+	}
+
+	pruned, err := sink.PruneEvents(ctx, 3, 0)
+	if err != nil {
+		t.Fatalf("PruneEvents: %v", err)
+	}
+	if pruned != 5 {
+		t.Fatalf("PruneEvents deleted = %d, want 5", pruned)
+	}
+	remaining, _, err := sink.ListEventsAfter(ctx, thr.ID, 0, 100, 0)
+	if err != nil || len(remaining) != 3 {
+		t.Fatalf("remaining events after prune = (%d, %v), want 3", len(remaining), err)
+	}
+
+	// Outbox claiming, retry backoff, failure, completion, and crash recovery.
+	claimed, err := sink.ClaimOutboxEffects(ctx, thr.ID, 10, nowUTC())
+	if err != nil {
+		t.Fatalf("ClaimOutboxEffects: %v", err)
+	}
+	if len(claimed) != 2 || claimed[0].Attempts != 1 || claimed[1].Attempts != 1 {
+		t.Fatalf("unexpected claimed effects: %+v", claimed)
+	}
+
+	// Simulate daemon crash while both effects are claimed:
+	// effect[0] is replay_safe=false -> must be retired;
+	// effect[1] is replay_safe=true -> must be requeued to pending!
+	retired, err := sink.RetireProcessBoundEffects(ctx, "crash recovery test")
+	if err != nil {
+		t.Fatalf("RetireProcessBoundEffects: %v", err)
+	}
+	if retired != 1 {
+		t.Fatalf("retired count = %d, want 1", retired)
+	}
+
+	retiredList, err := sink.ListOutboxEffects(ctx, thr.ID, OutboxStatusRetired)
+	if err != nil || len(retiredList) != 1 || retiredList[0].Kind != "provider-turn.start" {
+		t.Fatalf("retired effects = %+v, err=%v", retiredList, err)
+	}
+
+	reclaimed, err := sink.ClaimOutboxEffects(ctx, thr.ID, 10, nowUTC())
+	if err != nil || len(reclaimed) != 1 || reclaimed[0].Kind != "checkpoint.capture" || reclaimed[0].Attempts != 2 {
+		t.Fatalf("expected replay_safe effect reclaimed with attempts=2, got %+v err=%v", reclaimed, err)
+	}
+
+	// Attempts == max_attempts (2): FailOutboxEffect transitions permanently to failed.
+	if err := sink.FailOutboxEffect(ctx, reclaimed[0].ID, "git error", time.Second); err != nil {
+		t.Fatalf("FailOutboxEffect: %v", err)
+	}
+	failedList, err := sink.ListOutboxEffects(ctx, thr.ID, OutboxStatusFailed)
+	if err != nil || len(failedList) != 1 || failedList[0].LastError != "git error" {
+		t.Fatalf("expected permanent failed effect, got %+v err=%v", failedList, err)
+	}
+
+	// Enqueue one more effect, fail once with retry, re-claim after backoff, then complete.
+	res3, err := sink.Commit(ctx, CommitRequest{
+		ThreadID: thr.ID,
+		Effects: []EffectInput{
+			{ThreadID: thr.ID, Kind: "thread-title.generate", ReplaySafe: true, MaxAttempts: 3},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Commit 3: %v", err)
+	}
+	c1, err := sink.ClaimOutboxEffects(ctx, thr.ID, 1, nowUTC())
+	if err != nil || len(c1) != 1 || c1[0].ID != res3.EffectIDs[0] {
+		t.Fatalf("claim 1 = %+v, %v", c1, err)
+	}
+	if err := sink.FailOutboxEffect(ctx, c1[0].ID, "transient", 10*time.Millisecond); err != nil {
+		t.Fatalf("FailOutboxEffect transient: %v", err)
+	}
+	// Not yet available immediately (unless clock advanced).
+	c2, err := sink.ClaimOutboxEffects(ctx, thr.ID, 1, nowUTC().Add(50*time.Millisecond))
+	if err != nil || len(c2) != 1 || c2[0].Attempts != 2 {
+		t.Fatalf("re-claim after backoff = %+v, %v", c2, err)
+	}
+	if err := sink.CompleteOutboxEffect(ctx, c2[0].ID); err != nil {
+		t.Fatalf("CompleteOutboxEffect: %v", err)
+	}
+	doneList, err := sink.ListOutboxEffects(ctx, thr.ID, OutboxStatusCompleted)
+	if err != nil || len(doneList) != 1 {
+		t.Fatalf("completed effects = %+v, err=%v", doneList, err)
+	}
+}
+
+func TestRunJournalBatchingTornTailShutdownAndLazyRead(t *testing.T) {
+	dir := t.TempDir()
+	j, err := NewRunJournal(dir, JournalOptions{
+		FlushInterval: 50 * time.Millisecond,
+		FlushBytes:    4096,
+	})
+	if err != nil {
+		t.Fatalf("NewRunJournal: %v", err)
+	}
+	defer j.Close()
+
+	threadID := "thr_journal_1"
+
+	// 1. Small write buffers and flushes automatically after FlushInterval (~50ms).
+	off1, len1, err := j.AppendToolOutput(threadID, "run_1", "item_a", "stdout", "line 1\n")
+	if err != nil || off1 != 0 || len1 == 0 {
+		t.Fatalf("AppendToolOutput 1 = (%d, %d, %v)", off1, len1, err)
+	}
+
+	jPath, _ := j.JournalPath(threadID)
+	time.Sleep(110 * time.Millisecond)
+	info, err := os.Stat(jPath)
+	if err != nil || info.Size() != len1 {
+		t.Fatalf("expected timer flush to disk size %d, got info=%+v err=%v", len1, info, err)
+	}
+
+	// 2. Large write exceeding FlushBytes flushes immediately without waiting.
+	bigChunk := strings.Repeat("Z", 5000)
+	off2, _, err := j.AppendToolOutput(threadID, "run_1", "item_a", "stdout", bigChunk)
+	if err != nil || off2 != len1 {
+		t.Fatalf("AppendToolOutput big = (%d, %v)", off2, err)
+	}
+	info2, err := os.Stat(jPath)
+	if err != nil || info2.Size() <= info.Size() {
+		t.Fatalf("expected immediate flush on FlushBytes threshold, size=%d prev=%d", info2.Size(), info.Size())
+	}
+
+	// 3. Interleaved item_b + lazy paginated ReadToolOutput and ReadItemToolOutput.
+	offB, _, err := j.AppendToolOutput(threadID, "run_1", "item_b", "stderr", "err line 1\n")
+	if err != nil {
+		t.Fatalf("AppendToolOutput item_b: %v", err)
+	}
+	_, _, err = j.AppendToolOutput(threadID, "run_1", "item_b", "stderr", "err line 2\n")
+	if err != nil {
+		t.Fatalf("AppendToolOutput item_b 2: %v", err)
+	}
+
+	// Read triggers immediate flush and paginates smoothly.
+	page1, err := j.ReadToolOutput(threadID, offB, 12)
+	if err != nil {
+		t.Fatalf("ReadToolOutput page1: %v", err)
+	}
+	if page1.Content != "err line 1\n" || page1.EOF {
+		t.Fatalf("unexpected page1: %+v", page1)
+	}
+	page2, err := j.ReadToolOutput(threadID, page1.NextOffset, 64)
+	if err != nil {
+		t.Fatalf("ReadToolOutput page2: %v", err)
+	}
+	if page2.Content != "err line 2\n" || !page2.EOF {
+		t.Fatalf("unexpected page2: %+v", page2)
+	}
+
+	// ReadItemToolOutput filters only item_a from offset 0.
+	itemARes, err := j.ReadItemToolOutput(threadID, "item_a", 0, 1024*1024)
+	if err != nil {
+		t.Fatalf("ReadItemToolOutput: %v", err)
+	}
+	if itemARes.Content != "line 1\n"+bigChunk {
+		t.Fatalf("item_a content mismatch: len=%d want=%d", len(itemARes.Content), len("line 1\n"+bigChunk))
+	}
+
+	// 4. Simulate unclean crash torn trailing line + recovery.
+	f, err := os.OpenFile(jPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatalf("open journal for torn tail: %v", err)
+	}
+	_, _ = f.WriteString(`{"seq":99,"kind":"tool_output","data":"partial`)
+	_ = f.Close()
+
+	entries, hadTorn, err := j.ReadEntries(threadID, 0)
+	if err != nil {
+		t.Fatalf("ReadEntries with torn tail: %v", err)
+	}
+	if !hadTorn || len(entries) != 4 {
+		t.Fatalf("ReadEntries = (len=%d, torn=%v), want (4, true)", len(entries), hadTorn)
+	}
+
+	// ReadToolOutput must also tolerate the torn trailing line cleanly.
+	tornRead, err := j.ReadToolOutput(threadID, offB, 1024)
+	if err != nil {
+		t.Fatalf("ReadToolOutput with torn tail: %v", err)
+	}
+	if tornRead.Content != "err line 1\nerr line 2\n" || !tornRead.EOF {
+		t.Fatalf("unexpected tornRead: %+v", tornRead)
+	}
+
+	// Shutdown marker & CloseUnfinished directly on torn-tail journal heals torn tail and appends valid done.
+	stBefore, err := j.InspectThread(threadID)
+	if err != nil {
+		t.Fatalf("InspectThread: %v", err)
+	}
+	if !stBefore.Exists || stBefore.EndedWithDone || stBefore.GracefulShutdown || !stBefore.HadTornTail {
+		t.Fatalf("unexpected InspectThread before recovery: %+v", stBefore)
+	}
+	closedTorn, err := j.CloseUnfinished(threadID, "recovered after crash")
+	if err != nil || !closedTorn {
+		t.Fatalf("CloseUnfinished on torn journal = (%v, %v), want (true, nil)", closedTorn, err)
+	}
+	stHealed, err := j.InspectThread(threadID)
+	if err != nil || !stHealed.EndedWithDone || stHealed.HadTornTail {
+		t.Fatalf("expected healed journal with EndedWithDone=true and HadTornTail=false, got %+v err=%v", stHealed, err)
+	}
+
+	// Verify immediate flush on JournalKindDone + graceful shutdown marker lifecycle.
+	thread2 := "thr_journal_2"
+	_, _, err = j.Append(thread2, JournalEntry{Kind: JournalKindEvent, Payload: json.RawMessage(`{"ev":"start"}`)})
+	if err != nil {
+		t.Fatalf("Append thread2: %v", err)
+	}
+	if err := j.WriteShutdownMarker(thread2); err != nil {
+		t.Fatalf("WriteShutdownMarker: %v", err)
+	}
+	if !j.HasShutdownMarker(thread2) {
+		t.Fatalf("expected shutdown marker to exist")
+	}
+	closedUnfinished, err := j.CloseUnfinished(thread2, "daemon restarted")
+	if err != nil || !closedUnfinished {
+		t.Fatalf("CloseUnfinished = (%v, %v), want (true, nil)", closedUnfinished, err)
+	}
+	j2Path, _ := j.JournalPath(thread2)
+	if info2Done, err := os.Stat(j2Path); err != nil || info2Done.Size() == 0 {
+		t.Fatalf("expected immediate flush on JournalKindDone, stat=%+v err=%v", info2Done, err)
+	}
+	stAfter, err := j.InspectThread(thread2)
+	if err != nil || !stAfter.EndedWithDone || !stAfter.GracefulShutdown {
+		t.Fatalf("InspectThread after CloseUnfinished = %+v, err=%v", stAfter, err)
+	}
+	if err := j.ClearShutdownMarker(thread2); err != nil || j.HasShutdownMarker(thread2) {
+		t.Fatalf("ClearShutdownMarker failed: err=%v stillHas=%v", err, j.HasShutdownMarker(thread2))
+	}
+}
+
+func TestProjectsReposSetupsEnvVarsWorktrees(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	proj, err := s.CreateProject(ctx, protocol.ProjectCreateParams{
+		Name:          "Capy Local",
+		Code:          "capy",
+		Description:   "Local daemon",
+		RootPath:      "/Users/dev/capy",
+		DefaultBranch: "main",
+	})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	if proj.Code != "CAPY" {
+		t.Fatalf("expected uppercased code CAPY, got %q", proj.Code)
+	}
+
+	// Duplicate rootPath should return ErrAlreadyExists.
+	if _, err := s.CreateProject(ctx, protocol.ProjectCreateParams{
+		Name:     "Dup",
+		RootPath: "/Users/dev/capy",
+	}); !errors.Is(err, ErrAlreadyExists) {
+		t.Fatalf("expected ErrAlreadyExists on duplicate rootPath, got %v", err)
+	}
+
+	newName := "Capy Core"
+	proj, err = s.UpdateProject(ctx, protocol.ProjectUpdateParams{ID: proj.ID, Name: &newName})
+	if err != nil || proj.Name != "Capy Core" {
+		t.Fatalf("UpdateProject = (%+v, %v)", proj, err)
+	}
+
+	// Repos & Setup.
+	repo, err := s.UpsertProjectRepo(ctx, protocol.ProjectRepo{
+		ProjectID:    proj.ID,
+		Name:         "capy-swarm",
+		RepoFullName: "org/capy-swarm",
+		LocalPath:    "/Users/dev/capy",
+		BaseBranch:   "main",
+	})
+	if err != nil {
+		t.Fatalf("UpsertProjectRepo: %v", err)
+	}
+	setup1, err := s.UpsertProjectSetup(ctx, protocol.ProjectSetupUpdateParams{
+		ProjectID:     proj.ID,
+		InstallScript: "go mod download",
+		Hooks:         []protocol.ProjectSetupHook{{Name: "deps", Command: "go test ./..."}},
+	})
+	if err != nil || setup1.Version != 1 {
+		t.Fatalf("UpsertProjectSetup v1 = (%+v, %v)", setup1, err)
+	}
+	setup2, err := s.UpsertProjectSetup(ctx, protocol.ProjectSetupUpdateParams{
+		ProjectID:     proj.ID,
+		InstallScript: "go mod tidy",
+	})
+	if err != nil || setup2.Version != 2 {
+		t.Fatalf("UpsertProjectSetup v2 = (%+v, %v)", setup2, err)
+	}
+	if err := s.UpdateProjectSetupRunStatus(ctx, proj.ID, "succeeded", "all ok", nowUTC()); err != nil {
+		t.Fatalf("UpdateProjectSetupRunStatus: %v", err)
+	}
+	fetched, err := s.GetProject(ctx, proj.ID)
+	if err != nil || len(fetched.Repos) != 1 || fetched.Repos[0].ID != repo.ID || fetched.Setup == nil || fetched.Setup.LastStatus != "succeeded" {
+		t.Fatalf("GetProject hydrated mismatch: %+v, err=%v", fetched, err)
+	}
+
+	// Env vars: secret redaction + scope precedence (global < project < thread).
+	_, err = s.SetEnvVar(ctx, protocol.ProjectEnvSetParams{Scope: protocol.EnvScopeGlobal, Key: "API_KEY", Value: "global-secret", Secret: true})
+	if err != nil {
+		t.Fatalf("SetEnvVar global: %v", err)
+	}
+	_, err = s.SetEnvVar(ctx, protocol.ProjectEnvSetParams{Scope: protocol.EnvScopeProject, ScopeID: proj.ID, Key: "API_KEY", Value: "proj-secret", Secret: true})
+	if err != nil {
+		t.Fatalf("SetEnvVar project: %v", err)
+	}
+	_, err = s.SetEnvVar(ctx, protocol.ProjectEnvSetParams{Scope: protocol.EnvScopeThread, ScopeID: "thr_1", Key: "MODE", Value: "fast"})
+	if err != nil {
+		t.Fatalf("SetEnvVar thread: %v", err)
+	}
+
+	redacted, err := s.ListEnvVars(ctx, protocol.ProjectEnvListParams{Scope: protocol.EnvScopeProject, ScopeID: proj.ID, Reveal: false})
+	if err != nil || len(redacted) != 1 || redacted[0].Value != "" {
+		t.Fatalf("expected secret value redacted, got %+v err=%v", redacted, err)
+	}
+	revealed, err := s.ListEnvVars(ctx, protocol.ProjectEnvListParams{Scope: protocol.EnvScopeProject, ScopeID: proj.ID, Reveal: true})
+	if err != nil || len(revealed) != 1 || revealed[0].Value != "proj-secret" {
+		t.Fatalf("expected secret revealed, got %+v err=%v", revealed, err)
+	}
+	resolved, err := s.ResolveEnvVars(ctx, proj.ID, "thr_1")
+	if err != nil || resolved["API_KEY"] != "proj-secret" || resolved["MODE"] != "fast" {
+		t.Fatalf("ResolveEnvVars = %+v, err=%v", resolved, err)
+	}
+
+	// Worktrees CRUD + archive/restore.
+	wt, err := s.UpsertWorktree(ctx, protocol.Worktree{
+		ProjectID:  proj.ID,
+		Name:       "feat-store",
+		Path:       "/tmp/wt/feat-store",
+		RepoPath:   proj.RootPath,
+		Branch:     "capy/feat-store",
+		BaseBranch: "main",
+	})
+	if err != nil {
+		t.Fatalf("UpsertWorktree: %v", err)
+	}
+	if _, err := s.ArchiveWorktree(ctx, wt.ID); err != nil {
+		t.Fatalf("ArchiveWorktree: %v", err)
+	}
+	activeWTs, err := s.ListWorktrees(ctx, protocol.WorktreeListParams{ProjectID: proj.ID})
+	if err != nil || len(activeWTs) != 0 {
+		t.Fatalf("expected 0 active worktrees after archive, got %d", len(activeWTs))
+	}
+	if _, err := s.RestoreWorktree(ctx, wt.ID); err != nil {
+		t.Fatalf("RestoreWorktree: %v", err)
+	}
+	activeWTs, err = s.ListWorktrees(ctx, protocol.WorktreeListParams{ProjectID: proj.ID})
+	if err != nil || len(activeWTs) != 1 {
+		t.Fatalf("expected 1 active worktree after restore, got %d", len(activeWTs))
+	}
+
+	// Soft delete + restore project.
+	if err := s.DeleteProject(ctx, proj.ID, false); err != nil {
+		t.Fatalf("DeleteProject soft: %v", err)
+	}
+	projs, err := s.ListProjects(ctx, false)
+	if err != nil || len(projs) != 0 {
+		t.Fatalf("expected 0 non-archived projects, got %d", len(projs))
+	}
+	if _, err := s.RestoreProject(ctx, proj.ID); err != nil {
+		t.Fatalf("RestoreProject: %v", err)
+	}
+	projs, err = s.ListProjects(ctx, false)
+	if err != nil || len(projs) != 1 {
+		t.Fatalf("expected 1 restored project, got %d", len(projs))
+	}
+}
+
+func TestThreadsMessagesVersionsFoldersTagsCaptains(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	proj, err := s.CreateProject(ctx, protocol.ProjectCreateParams{Name: "App", Code: "APP", RootPath: "/tmp/app"})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	// Folders & Tags.
+	f1, err := s.CreateFolder(ctx, protocol.FolderCreateParams{Name: "Backend"})
+	if err != nil {
+		t.Fatalf("CreateFolder 1: %v", err)
+	}
+	f2, err := s.CreateFolder(ctx, protocol.FolderCreateParams{Name: "Frontend"})
+	if err != nil {
+		t.Fatalf("CreateFolder 2: %v", err)
+	}
+	if err := s.ReorderFolders(ctx, []string{f2.ID, f1.ID}); err != nil {
+		t.Fatalf("ReorderFolders: %v", err)
+	}
+	folders, err := s.ListFolders(ctx)
+	if err != nil || len(folders) != 2 || folders[0].ID != f2.ID || folders[1].ID != f1.ID {
+		t.Fatalf("unexpected reordered folders: %+v err=%v", folders, err)
+	}
+
+	tagBug, err := s.CreateTag(ctx, protocol.TagCreateParams{Name: "bug", Color: "#ff0000"})
+	if err != nil {
+		t.Fatalf("CreateTag: %v", err)
+	}
+
+	// Threads + Filtering + Bulk Ops.
+	t1, err := s.CreateThread(ctx, protocol.ThreadCreateParams{
+		ProjectID: proj.ID,
+		FolderID:  f1.ID,
+		Tags:      []string{tagBug.ID},
+		Title:     "Fix SQLite WAL locking",
+		BaseBranch: "fix/wal",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread 1: %v", err)
+	}
+	if t1.Code != "APP-1" || len(t1.Tags) != 1 || t1.FolderID != f1.ID {
+		t.Fatalf("unexpected created thread: %+v", t1)
+	}
+	t2, err := s.CreateThread(ctx, protocol.ThreadCreateParams{
+		ProjectID: proj.ID,
+		Title:     "Build sidebar",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread 2: %v", err)
+	}
+	if err := s.AssignThreadToFolder(ctx, protocol.FolderThreadParams{FolderID: f1.ID, ThreadID: t2.ID, Position: 0}); err != nil {
+		t.Fatalf("AssignThreadToFolder: %v", err)
+	}
+	folders, _ = s.ListFolders(ctx)
+	for _, f := range folders {
+		if f.ID == f1.ID {
+			if len(f.ThreadIDs) != 2 || f.ThreadIDs[0] != t2.ID || f.ThreadIDs[1] != t1.ID {
+				t.Fatalf("folder thread ordering = %+v, want [%s %s]", f.ThreadIDs, t2.ID, t1.ID)
+			}
+		}
+	}
+
+	listRes, err := s.ListThreads(ctx, protocol.ThreadListParams{
+		ProjectID: proj.ID,
+		TagID:     tagBug.ID,
+		Query:     "WAL",
+	})
+	if err != nil || listRes.Total != 1 || len(listRes.Threads) != 1 || listRes.Threads[0].ID != t1.ID {
+		t.Fatalf("ListThreads filtered = %+v, err=%v", listRes, err)
+	}
+
+	// Bulk archive & restore.
+	if n, err := s.BulkArchiveThreads(ctx, []string{t2.ID}, true); err != nil || n != 1 {
+		t.Fatalf("BulkArchiveThreads = (%d, %v)", n, err)
+	}
+	nonArch, _ := s.ListThreads(ctx, protocol.ThreadListParams{ProjectID: proj.ID})
+	if nonArch.Total != 1 {
+		t.Fatalf("expected 1 non-archived thread, got %d", nonArch.Total)
+	}
+	_, _ = s.SetThreadArchived(ctx, t2.ID, false)
+
+	// Captains & Crew promotion/move/demotion.
+	cap1, err := s.CreateCaptain(ctx, protocol.CaptainCreateParams{
+		Title:     "Architect",
+		ProjectID: proj.ID,
+		Meta:      protocol.CaptainMeta{Alias: "arch", AvatarEmoji: "🧭"},
+	})
+	if err != nil {
+		t.Fatalf("CreateCaptain: %v", err)
+	}
+	cap2, err := s.PromoteThreadToCaptain(ctx, protocol.CaptainPromoteThreadParams{
+		ThreadID: t2.ID,
+		Meta:     protocol.CaptainMeta{Alias: "ui-lead"},
+	})
+	if err != nil || cap2.Kind != protocol.ThreadKindCaptain {
+		t.Fatalf("PromoteThreadToCaptain = (%+v, %v)", cap2, err)
+	}
+	if err := s.AddCaptainCrew(ctx, cap1.ID, t1.ID); err != nil {
+		t.Fatalf("AddCaptainCrew: %v", err)
+	}
+	crew1, err := s.ListCaptainCrew(ctx, cap1.ID)
+	if err != nil || len(crew1) != 1 || crew1[0].ID != t1.ID {
+		t.Fatalf("ListCaptainCrew = (%+v, %v)", crew1, err)
+	}
+	if err := s.MoveCaptainCrew(ctx, protocol.CaptainCrewMoveParams{FromCaptainID: cap1.ID, ToCaptainID: cap2.ID, ThreadID: t1.ID}); err != nil {
+		t.Fatalf("MoveCaptainCrew: %v", err)
+	}
+	cap2Hydrated, _ := s.GetThread(ctx, cap2.ID)
+	if cap2Hydrated.CaptainMeta == nil || len(cap2Hydrated.CaptainMeta.CrewIDs) != 1 || cap2Hydrated.CaptainMeta.CrewIDs[0] != t1.ID {
+		t.Fatalf("expected cap2 CrewIDs=[%s], got %+v", t1.ID, cap2Hydrated.CaptainMeta)
+	}
+	demoted, err := s.DemoteCaptain(ctx, cap2.ID)
+	if err != nil || demoted.Kind != protocol.ThreadKindThread {
+		t.Fatalf("DemoteCaptain = (%+v, %v)", demoted, err)
+	}
+	t1AfterDemote, _ := s.GetThread(ctx, t1.ID)
+	if t1AfterDemote.CaptainID != "" {
+		t.Fatalf("expected crew captainId cleared on demote, got %q", t1AfterDemote.CaptainID)
+	}
+
+	// Message version branching & switching.
+	u1, err := s.CreateMessage(ctx, protocol.Message{
+		ThreadID: t1.ID,
+		Role:     protocol.RoleUser,
+		Text:     "Prompt v1",
+	})
+	if err != nil {
+		t.Fatalf("CreateMessage u1: %v", err)
+	}
+	a1, err := s.CreateMessage(ctx, protocol.Message{
+		ThreadID:        t1.ID,
+		Role:            protocol.RoleAssistant,
+		Text:            "Reply to v1",
+		ParentMessageID: u1.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateMessage a1: %v", err)
+	}
+
+	// Edit u1 -> creates v2, deactivates u1 & a1.
+	u2, err := s.EditMessageVersion(ctx, protocol.MessageEditParams{
+		ThreadID:  t1.ID,
+		MessageID: u1.ID,
+		Text:      "Prompt v2",
+	})
+	if err != nil {
+		t.Fatalf("EditMessageVersion: %v", err)
+	}
+	if u2.ActiveVersion != 2 || u2.VersionCount != 2 || len(u2.Versions) != 2 {
+		t.Fatalf("unexpected edited message versions: %+v", u2)
+	}
+	a2, err := s.CreateMessage(ctx, protocol.Message{
+		ThreadID:        t1.ID,
+		Role:            protocol.RoleAssistant,
+		Text:            "Reply to v2",
+		ParentMessageID: u2.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateMessage a2: %v", err)
+	}
+
+	activeV2, err := s.ListMessages(ctx, protocol.MessageListParams{ThreadID: t1.ID})
+	if err != nil || len(activeV2.Messages) != 2 || activeV2.Messages[0].ID != u2.ID || activeV2.Messages[1].ID != a2.ID {
+		t.Fatalf("expected active timeline [u2, a2], got %+v err=%v", activeV2.Messages, err)
+	}
+
+	// Switch back to version 1 -> restores [u1, a1]!
+	switched, err := s.SwitchMessageVersion(ctx, protocol.MessageSwitchVersionParams{
+		ThreadID:  t1.ID,
+		MessageID: u2.ID,
+		Version:   1,
+	})
+	if err != nil || switched.ID != u1.ID {
+		t.Fatalf("SwitchMessageVersion(1) = (%+v, %v)", switched, err)
+	}
+	activeV1, err := s.ListMessages(ctx, protocol.MessageListParams{ThreadID: t1.ID})
+	if err != nil || len(activeV1.Messages) != 2 || activeV1.Messages[0].ID != u1.ID || activeV1.Messages[1].ID != a1.ID {
+		t.Fatalf("expected active timeline restored to [u1, a1], got %+v err=%v", activeV1.Messages, err)
+	}
+
+	// Fork thread up to u1.
+	forked, err := s.ForkThread(ctx, protocol.ThreadForkParams{
+		ThreadID:      t1.ID,
+		FromMessageID: u1.ID,
+		Title:         "Fork from u1",
+	})
+	if err != nil || forked.ParentThreadID != t1.ID {
+		t.Fatalf("ForkThread = (%+v, %v)", forked, err)
+	}
+	forkMsgs, err := s.ListMessages(ctx, protocol.MessageListParams{ThreadID: forked.ID})
+	if err != nil || len(forkMsgs.Messages) != 1 || forkMsgs.Messages[0].Text != "Prompt v1" {
+		t.Fatalf("forked messages = %+v, err=%v", forkMsgs.Messages, err)
+	}
+
+	// Runs, TurnItems, RuntimeRequests, QueuedMessages, Checkpoints, TurnDiffs.
+	run, err := s.CreateRun(ctx, protocol.Run{
+		ThreadID:   t1.ID,
+		ProviderID: "claude",
+		ModelID:    "claude-sonnet-4",
+		Status:     protocol.RunStatusRunning,
+	})
+	if err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	_, err = s.UpsertTurnItem(ctx, protocol.TurnItem{
+		ThreadID:      t1.ID,
+		RunID:         run.ID,
+		Ordinal:       1,
+		Kind:          protocol.TurnItemCommand,
+		Phase:         protocol.TurnPhaseDone,
+		ToolName:      "bash",
+		Title:         "go test",
+		JournalOffset: 128,
+		JournalLength: 512,
+	})
+	if err != nil {
+		t.Fatalf("UpsertTurnItem: %v", err)
+	}
+	reqItem, err := s.CreateRuntimeRequest(ctx, protocol.RuntimeRequest{
+		ThreadID: t1.ID,
+		RunID:    run.ID,
+		Kind:     protocol.RequestKindPermission,
+		Title:    "Run tests",
+		Command:  "go test ./...",
+	})
+	if err != nil {
+		t.Fatalf("CreateRuntimeRequest: %v", err)
+	}
+	resolvedReq, err := s.ResolveRuntimeRequest(ctx, protocol.RequestResolveParams{
+		ID:         reqItem.ID,
+		Resolution: protocol.RuntimeRequestResolution{Decision: "allow"},
+	})
+	if err != nil || resolvedReq.Status != protocol.RequestStatusResolved {
+		t.Fatalf("ResolveRuntimeRequest = (%+v, %v)", resolvedReq, err)
+	}
+
+	q1, _ := s.EnqueueMessage(ctx, protocol.QueuedMessage{ThreadID: t1.ID, Text: "first"})
+	q2, _ := s.EnqueueMessage(ctx, protocol.QueuedMessage{ThreadID: t1.ID, Text: "second"})
+	if err := s.PromoteQueuedMessage(ctx, t1.ID, q2.ID); err != nil {
+		t.Fatalf("PromoteQueuedMessage: %v", err)
+	}
+	popped, err := s.DequeueNextMessage(ctx, t1.ID)
+	if err != nil || popped == nil || popped.ID != q2.ID {
+		t.Fatalf("DequeueNextMessage = (%+v, %v), want %s", popped, err, q2.ID)
+	}
+	_ = s.DeleteQueuedMessage(ctx, t1.ID, q1.ID)
+
+	cp1, err := s.CreateCheckpoint(ctx, protocol.Checkpoint{ThreadID: t1.ID, RunID: run.ID, TurnIndex: 1, TreeSHA: "aaa111", BaseSHA: "000"})
+	if err != nil {
+		t.Fatalf("CreateCheckpoint 1: %v", err)
+	}
+	_, _ = s.CreateCheckpoint(ctx, protocol.Checkpoint{ThreadID: t1.ID, RunID: run.ID, TurnIndex: 2, TreeSHA: "bbb222", BaseSHA: "aaa111"})
+	_, _ = s.CreateTurnDiff(ctx, t1.ID, protocol.TurnDiff{TurnIndex: 1, CheckpointID: cp1.ID, FromSHA: "000", ToSHA: "aaa111", Stats: protocol.DiffStat{FilesChanged: 1, Additions: 10}})
+	_, _ = s.CreateTurnDiff(ctx, t1.ID, protocol.TurnDiff{TurnIndex: 2, FromSHA: "aaa111", ToSHA: "bbb222"})
+
+	if err := s.DeleteCheckpointsAfter(ctx, t1.ID, 1); err != nil {
+		t.Fatalf("DeleteCheckpointsAfter: %v", err)
+	}
+	cps, _ := s.ListCheckpoints(ctx, t1.ID)
+	tds, _ := s.ListTurnDiffs(ctx, t1.ID)
+	if len(cps) != 1 || len(tds) != 1 {
+		t.Fatalf("expected 1 checkpoint and 1 turn diff after rollback prune, got %d / %d", len(cps), len(tds))
+	}
+
+	aborted, err := s.AbortActiveRuns(ctx, "crash")
+	if err != nil || aborted != 1 {
+		t.Fatalf("AbortActiveRuns = (%d, %v), want 1", aborted, err)
+	}
+}
+
+func TestIssuesBoardListRelationsCommentsAndLinks(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	proj, err := s.CreateProject(ctx, protocol.ProjectCreateParams{Name: "Core", Code: "CORE", RootPath: "/tmp/core"})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	lbl, err := s.UpsertIssueLabel(ctx, protocol.IssueLabel{Name: "backend", Color: "#00aa88"})
+	if err != nil {
+		t.Fatalf("UpsertIssueLabel: %v", err)
+	}
+
+	iss1, err := s.CreateIssue(ctx, protocol.IssueCreateParams{
+		ProjectID: proj.ID,
+		Title:     "Implement SQLite store",
+		Priority:  protocol.IssuePriorityHigh,
+		LabelIDs:  []string{lbl.ID},
+	})
+	if err != nil {
+		t.Fatalf("CreateIssue 1: %v", err)
+	}
+	if iss1.Code != "CORE-1" || iss1.StateID != "state_todo" {
+		t.Fatalf("unexpected issue 1: %+v", iss1)
+	}
+
+	iss2, err := s.CreateIssue(ctx, protocol.IssueCreateParams{
+		ProjectID: proj.ID,
+		Title:     "Write WAL tests",
+		StateID:   "state_todo",
+		Priority:  protocol.IssuePriorityUrgent,
+	})
+	if err != nil {
+		t.Fatalf("CreateIssue 2: %v", err)
+	}
+
+	// Move iss2 ahead of iss1 in state_in_progress, then move iss1 to position 0.
+	_, err = s.MoveIssue(ctx, protocol.IssueMoveParams{ID: iss2.ID, StateID: "state_in_progress", Position: 0})
+	if err != nil {
+		t.Fatalf("MoveIssue 2: %v", err)
+	}
+	_, err = s.MoveIssue(ctx, protocol.IssueMoveParams{ID: iss1.ID, StateID: "state_in_progress", Position: 0})
+	if err != nil {
+		t.Fatalf("MoveIssue 1: %v", err)
+	}
+
+	board, err := s.ListIssues(ctx, protocol.IssueListParams{ProjectID: proj.ID, StateID: "state_in_progress"})
+	if err != nil {
+		t.Fatalf("ListIssues: %v", err)
+	}
+	if len(board.Issues) != 2 || board.Issues[0].ID != iss1.ID || board.Issues[1].ID != iss2.ID {
+		t.Fatalf("unexpected board ordering: %+v", board.Issues)
+	}
+
+	// Comments, Relations, Links.
+	_, err = s.AddIssueComment(ctx, protocol.IssueAddCommentParams{IssueID: iss1.ID, Author: "alice", Body: "LGTM"})
+	if err != nil {
+		t.Fatalf("AddIssueComment: %v", err)
+	}
+	comments, err := s.ListIssueComments(ctx, iss1.ID)
+	if err != nil || len(comments) != 1 || comments[0].Body != "LGTM" {
+		t.Fatalf("ListIssueComments = (%+v, %v)", comments, err)
+	}
+	rel, err := s.AddIssueRelation(ctx, protocol.IssueRelationAddParams{
+		IssueID:       iss1.ID,
+		TargetIssueID: iss2.ID,
+		Kind:          protocol.IssueRelationBlocks,
+	})
+	if err != nil || rel.TargetCode != "CORE-2" {
+		t.Fatalf("AddIssueRelation = (%+v, %v)", rel, err)
+	}
+	if err := s.LinkIssueThread(ctx, iss1.ID, "thr_abc"); err != nil {
+		t.Fatalf("LinkIssueThread: %v", err)
+	}
+	if err := s.LinkIssuePR(ctx, iss1.ID, "https://github.com/org/repo/pull/42"); err != nil {
+		t.Fatalf("LinkIssuePR: %v", err)
+	}
+
+	hydrated, err := s.GetIssue(ctx, iss1.ID)
+	if err != nil {
+		t.Fatalf("GetIssue: %v", err)
+	}
+	if len(hydrated.LabelIDs) != 1 || len(hydrated.Relations) != 1 || len(hydrated.LinkedThreadIDs) != 1 || len(hydrated.LinkedPRURLs) != 1 {
+		t.Fatalf("hydrated issue missing links/relations/labels: %+v", hydrated)
+	}
+}
+
+func TestAutomationsDriveMemorySettingsMCPUsageNotificationsAndSearch(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	proj, err := s.CreateProject(ctx, protocol.ProjectCreateParams{Name: "Platform", Code: "PLT", RootPath: "/tmp/platform"})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	// Automations + runs + due query.
+	auto, err := s.CreateAutomation(ctx, protocol.AutomationCreateParams{
+		Name:      "Nightly Audit",
+		ProjectID: proj.ID,
+		Prompt:    "Run security checks",
+		CronExpr:  "0 3 * * *",
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatalf("CreateAutomation: %v", err)
+	}
+	past := nowUTC().Add(-time.Minute)
+	if err := s.UpdateAutomationSchedule(ctx, auto.ID, &past, nil, ""); err != nil {
+		t.Fatalf("UpdateAutomationSchedule: %v", err)
+	}
+	due, err := s.ListDueAutomations(ctx, nowUTC())
+	if err != nil || len(due) != 1 || due[0].ID != auto.ID {
+		t.Fatalf("ListDueAutomations = (%+v, %v)", due, err)
+	}
+	arun, err := s.CreateAutomationRun(ctx, protocol.AutomationRun{
+		AutomationID: auto.ID,
+		Trigger:      "schedule",
+		Status:       protocol.AutomationRunRunning,
+	})
+	if err != nil {
+		t.Fatalf("CreateAutomationRun: %v", err)
+	}
+	fin := nowUTC()
+	if err := s.UpdateAutomationRun(ctx, arun.ID, protocol.AutomationRunSucceeded, "thr_auto", "", &fin); err != nil {
+		t.Fatalf("UpdateAutomationRun: %v", err)
+	}
+	runs, err := s.ListAutomationRuns(ctx, protocol.AutomationRunsParams{AutomationID: auto.ID})
+	if err != nil || len(runs) != 1 || runs[0].Status != protocol.AutomationRunSucceeded {
+		t.Fatalf("ListAutomationRuns = (%+v, %v)", runs, err)
+	}
+
+	// Drive volumes + versioning + restore + attachments.
+	vol, err := s.CreateDriveVolume(ctx, protocol.DriveVolumeCreateParams{
+		Scope:   protocol.DriveScopeProject,
+		ScopeID: proj.ID,
+		Name:    "Specs",
+	})
+	if err != nil {
+		t.Fatalf("CreateDriveVolume: %v", err)
+	}
+	v1, err := s.PutDriveEntry(ctx, vol.ID, "/docs/design.md", []byte("v1 spec"), "text/markdown", "init", false)
+	if err != nil || v1.Version != 1 {
+		t.Fatalf("PutDriveEntry v1 = (%+v, %v)", v1, err)
+	}
+	v2, err := s.PutDriveEntry(ctx, vol.ID, "docs/design.md", []byte("v2 updated spec"), "text/markdown", "revise", false)
+	if err != nil || v2.Version != 2 {
+		t.Fatalf("PutDriveEntry v2 = (%+v, %v)", v2, err)
+	}
+	dataV1, _, err := s.ReadDriveContent(ctx, vol.ID, "docs/design.md", 1)
+	if err != nil || string(dataV1) != "v1 spec" {
+		t.Fatalf("ReadDriveContent v1 = (%q, %v)", string(dataV1), err)
+	}
+	if _, err := s.DeleteDriveEntry(ctx, vol.ID, "docs/design.md", "remove"); err != nil {
+		t.Fatalf("DeleteDriveEntry: %v", err)
+	}
+	if _, _, err := s.ReadDriveContent(ctx, vol.ID, "docs/design.md", 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after delete, got %v", err)
+	}
+	restoredVol, err := s.RestoreDriveVersion(ctx, vol.ID, 1)
+	if err != nil || restoredVol.CurrentVersion != 4 || restoredVol.FileCount != 1 {
+		t.Fatalf("RestoreDriveVersion = (%+v, %v)", restoredVol, err)
+	}
+	restoredBytes, _, err := s.ReadDriveContent(ctx, vol.ID, "docs/design.md", 0)
+	if err != nil || string(restoredBytes) != "v1 spec" {
+		t.Fatalf("ReadDriveContent after restore = (%q, %v)", string(restoredBytes), err)
+	}
+
+	att, err := s.CreateAttachment(ctx, protocol.Attachment{
+		ThreadID: "thr_att",
+		Filename: "screen.png",
+		MimeType: "image/png",
+		Size:     1024,
+		SHA256:   "abc123",
+	})
+	if err != nil {
+		t.Fatalf("CreateAttachment: %v", err)
+	}
+	atts, err := s.ListAttachments(ctx, "thr_att")
+	if err != nil || len(atts) != 1 || atts[0].ID != att.ID {
+		t.Fatalf("ListAttachments = (%+v, %v)", atts, err)
+	}
+
+	// Memory topics save/forget/restore.
+	mem, err := s.SaveMemoryTopic(ctx, protocol.MemorySaveParams{
+		Scope:     protocol.MemoryScopeProject,
+		ProjectID: proj.ID,
+		File:      "sqlite.md",
+		Title:     "SQLite Conventions",
+		Body:      "Always use WAL mode",
+	})
+	if err != nil {
+		t.Fatalf("SaveMemoryTopic: %v", err)
+	}
+	if _, err := s.ForgetMemoryTopic(ctx, mem.ID); err != nil {
+		t.Fatalf("ForgetMemoryTopic: %v", err)
+	}
+	activeMems, _ := s.ListMemoryTopics(ctx, protocol.MemoryListParams{ProjectID: proj.ID})
+	if len(activeMems) != 0 {
+		t.Fatalf("expected 0 active memories after forget, got %d", len(activeMems))
+	}
+	if _, err := s.RestoreMemoryTopic(ctx, mem.ID); err != nil {
+		t.Fatalf("RestoreMemoryTopic: %v", err)
+	}
+	activeMems, _ = s.ListMemoryTopics(ctx, protocol.MemoryListParams{ProjectID: proj.ID, Query: "WAL"})
+	if len(activeMems) != 1 {
+		t.Fatalf("expected 1 restored memory matching WAL, got %d", len(activeMems))
+	}
+
+	// Settings: Preferences patch + CustomThemes + MCP + Skills.
+	prefs, err := s.UpdatePreferences(ctx, json.RawMessage(`{"themeMode":"dark","issuePrefix":"PLT","shortcuts":[{"action":"commandMenu.toggle","keys":"Cmd+K"}]}`))
+	if err != nil {
+		t.Fatalf("UpdatePreferences: %v", err)
+	}
+	if prefs.ThemeMode != "dark" || prefs.IssuePrefix != "PLT" || prefs.SidebarWidth != 240 || len(prefs.Shortcuts) != 1 {
+		t.Fatalf("unexpected merged preferences: %+v", prefs)
+	}
+	theme, err := s.UpsertCustomTheme(ctx, protocol.CustomTheme{
+		Name:       "Nord Night",
+		Appearance: "dark",
+		Tokens:     map[string]string{"accent": "#88c0d0"},
+	})
+	if err != nil {
+		t.Fatalf("UpsertCustomTheme: %v", err)
+	}
+	themes, err := s.ListCustomThemes(ctx)
+	if err != nil || len(themes) != 1 || themes[0].ID != theme.ID {
+		t.Fatalf("ListCustomThemes = (%+v, %v)", themes, err)
+	}
+	if err := s.DeleteCustomTheme(ctx, theme.ID); err != nil {
+		t.Fatalf("DeleteCustomTheme: %v", err)
+	}
+
+	mcpSrv, err := s.UpsertMCPServer(ctx, protocol.MCPServer{
+		Name:      "github",
+		Scope:     "global",
+		Transport: protocol.MCPTransportStdio,
+		Command:   "gh-mcp",
+		Args:      []string{"serve"},
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertMCPServer: %v", err)
+	}
+	if err := s.UpdateMCPServerStatus(ctx, mcpSrv.ID, "ready", "", []protocol.MCPTool{{Name: "list_prs", Enabled: true}}); err != nil {
+		t.Fatalf("UpdateMCPServerStatus: %v", err)
+	}
+	mcpFetched, err := s.GetMCPServer(ctx, mcpSrv.ID)
+	if err != nil || mcpFetched.Status != "ready" || len(mcpFetched.Tools) != 1 {
+		t.Fatalf("GetMCPServer = (%+v, %v)", mcpFetched, err)
+	}
+
+	sk, err := s.SaveSkill(ctx, protocol.SkillSaveParams{Name: "go-test", Scope: "global", Content: "# Go Test"})
+	if err != nil {
+		t.Fatalf("SaveSkill: %v", err)
+	}
+	sk, err = s.ToggleSkill(ctx, sk.ID, false)
+	if err != nil || sk.Enabled {
+		t.Fatalf("ToggleSkill = (%+v, %v)", sk, err)
+	}
+
+	// Usage Ledger + Summary + Thread Usage.
+	thr, _ := s.CreateThread(ctx, protocol.ThreadCreateParams{ProjectID: proj.ID, Title: "Nightly Thread"})
+	_, err = s.RecordUsage(ctx, UsageRecord{
+		ThreadID:   thr.ID,
+		RunID:      "r1",
+		ProjectID:  proj.ID,
+		ProviderID: "claude",
+		ModelID:    "claude-sonnet-4",
+		Usage:      protocol.TokenUsage{InputTokens: 1000, OutputTokens: 500, EstimatedCostUSD: 0.015},
+		RecordedAt: nowUTC().Add(-time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("RecordUsage 1: %v", err)
+	}
+	_, err = s.RecordUsage(ctx, UsageRecord{
+		ThreadID:   thr.ID,
+		RunID:      "r2",
+		ProjectID:  proj.ID,
+		ProviderID: "codex",
+		ModelID:    "gpt-5-codex",
+		Usage:      protocol.TokenUsage{InputTokens: 2000, OutputTokens: 800, EstimatedCostUSD: 0.03},
+		RecordedAt: nowUTC(),
+	})
+	if err != nil {
+		t.Fatalf("RecordUsage 2: %v", err)
+	}
+	summary, err := s.GetUsageSummary(ctx, protocol.UsageSummaryParams{ProjectID: proj.ID})
+	if err != nil {
+		t.Fatalf("GetUsageSummary: %v", err)
+	}
+	if summary.TotalRuns != 2 || summary.TotalTokens != 4300 || len(summary.ByModel) != 2 || len(summary.ByProject) != 1 {
+		t.Fatalf("unexpected usage summary: %+v", summary)
+	}
+	thrUsage, err := s.GetThreadUsage(ctx, thr.ID)
+	if err != nil || thrUsage.Usage.TotalTokens != 4300 {
+		t.Fatalf("GetThreadUsage = (%+v, %v)", thrUsage, err)
+	}
+
+	// Notifications.
+	n1, _ := s.CreateNotification(ctx, protocol.NotificationItem{Kind: "turn_done", Title: "Turn finished", ThreadID: thr.ID})
+	_, _ = s.CreateNotification(ctx, protocol.NotificationItem{Kind: "approval", Title: "Approval needed", ThreadID: thr.ID})
+	notifList, err := s.ListNotifications(ctx, protocol.SettingsNotifListParams{})
+	if err != nil || notifList.UnreadCount != 2 || len(notifList.Notifications) != 2 {
+		t.Fatalf("ListNotifications = (%+v, %v)", notifList, err)
+	}
+	if err := s.MarkNotificationsRead(ctx, protocol.SettingsNotifMarkReadParams{ID: n1.ID}); err != nil {
+		t.Fatalf("MarkNotificationsRead single: %v", err)
+	}
+	notifList, _ = s.ListNotifications(ctx, protocol.SettingsNotifListParams{UnreadOnly: true})
+	if notifList.UnreadCount != 1 || len(notifList.Notifications) != 1 {
+		t.Fatalf("expected 1 unread after single mark: %+v", notifList)
+	}
+	if err := s.MarkNotificationsRead(ctx, protocol.SettingsNotifMarkReadParams{All: true}); err != nil {
+		t.Fatalf("MarkNotificationsRead all: %v", err)
+	}
+	notifList, _ = s.ListNotifications(ctx, protocol.SettingsNotifListParams{})
+	if notifList.UnreadCount != 0 {
+		t.Fatalf("expected 0 unread after mark all: %+v", notifList)
+	}
+
+	// Global Search across domains.
+	searchRes, err := s.SearchGlobal(ctx, protocol.SearchGlobalParams{Query: "Nightly"})
+	if err != nil {
+		t.Fatalf("SearchGlobal: %v", err)
+	}
+	if len(searchRes.Threads) != 1 || len(searchRes.Automations) != 1 {
+		t.Fatalf("unexpected SearchGlobal results: %+v", searchRes)
+	}
+}
+
+func TestRunJournalSanitizesPathTraversal(t *testing.T) {
+	j, err := NewRunJournal(t.TempDir(), JournalOptions{})
+	if err != nil {
+		t.Fatalf("NewRunJournal: %v", err)
+	}
+	defer j.Close()
+
+	if _, _, err := j.Append("../escape", JournalEntry{Kind: JournalKindEvent}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for traversal threadID, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(j.Dir()), "escape.jsonl")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("traversal file should not exist")
+	}
+}

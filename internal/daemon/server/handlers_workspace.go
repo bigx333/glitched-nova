@@ -1,0 +1,979 @@
+package server
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"capy/internal/daemon/orchestrator"
+	"capy/internal/daemon/runtime/pty"
+	"capy/internal/protocol"
+)
+
+// --- 12. terminal.* ---
+
+func (s *Server) handleTerminalRPC(ctx context.Context, req protocol.Request) (any, error) {
+	switch req.Method {
+	case protocol.MethodTerminalList:
+		p, err := decodeParams[protocol.TerminalListParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.TerminalListResult{Sessions: s.pty.List(p.ThreadID)}, nil
+
+	case protocol.MethodTerminalCreate:
+		p, err := decodeParams[protocol.TerminalCreateParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		cwd := strings.TrimSpace(p.Cwd)
+		if cwd == "" && p.ThreadID != "" {
+			if th, err := s.store.GetThread(ctx, p.ThreadID); err == nil {
+				cwd = th.WorktreePath
+			}
+		}
+		sess, err := s.pty.Create(ctx, pty.CreateParams{
+			ThreadID: p.ThreadID,
+			Title:    p.Title,
+			Cwd:      cwd,
+			Shell:    p.Shell,
+			Cols:     p.Cols,
+			Rows:     p.Rows,
+			Env:      p.Env,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return sess, nil
+
+	case protocol.MethodTerminalWrite:
+		p, err := decodeParams[protocol.TerminalWriteParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := base64.StdEncoding.DecodeString(p.DataBase64)
+		if err != nil {
+			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, fmt.Sprintf("invalid base64 data: %v", err), false)
+		}
+		if p.ClientID != "" && p.InputSeq > 0 {
+			err = s.pty.WriteFromClient(p.TerminalID, p.ClientID, p.InputSeq, raw)
+		} else {
+			err = s.pty.Write(p.TerminalID, raw)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodTerminalResize:
+		p, err := decodeParams[protocol.TerminalResizeParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		viewerID := p.ClientID
+		if viewerID == "" {
+			viewerID = "default"
+		}
+		if err := s.pty.Resize(p.TerminalID, viewerID, p.Cols, p.Rows); err != nil {
+			return nil, err
+		}
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodTerminalClose:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.pty.Kill(p.ID); err != nil {
+			return nil, err
+		}
+		return protocol.OKResult{OK: true}, nil
+	}
+	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+// --- 13. git.* ---
+
+func (s *Server) resolveWorktreePath(ctx context.Context, explicitPath, threadID string) (string, error) {
+	if strings.TrimSpace(explicitPath) != "" {
+		return explicitPath, nil
+	}
+	if strings.TrimSpace(threadID) != "" {
+		th, err := s.store.GetThread(ctx, threadID)
+		if err != nil {
+			return "", err
+		}
+		if th.WorktreePath != "" {
+			return th.WorktreePath, nil
+		}
+		if th.ProjectID != "" {
+			if proj, perr := s.store.GetProject(ctx, th.ProjectID); perr == nil && proj.RootPath != "" {
+				return proj.RootPath, nil
+			}
+		}
+	}
+	return "", protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "worktreePath or threadId with worktree is required", false)
+}
+
+func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, error) {
+	switch req.Method {
+	case protocol.MethodGitStatus:
+		p, err := decodeParams[protocol.GitStatusParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		return s.git.Status(ctx, dir)
+
+	case protocol.MethodGitBranches:
+		p, err := decodeParams[protocol.GitStatusParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		return s.git.Branches(ctx, dir)
+
+	case protocol.MethodGitCheckout:
+		p, err := decodeParams[protocol.GitCheckoutParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.git.Checkout(ctx, dir, p.Branch, p.Create); err != nil {
+			return nil, err
+		}
+		status, err := s.git.Status(ctx, dir)
+		if err != nil {
+			return nil, err
+		}
+		if p.ThreadID != "" {
+			if th, terr := s.store.GetThread(ctx, p.ThreadID); terr == nil {
+				_ = s.store.UpdateThreadWorktree(ctx, th.ID, th.WorktreePath, th.WorktreeMode, status.Branch)
+			}
+		}
+		s.emitGitChange(p.ThreadID, dir, status, "invocation")
+		return status, nil
+
+	case protocol.MethodGitDiff:
+		p, err := decodeParams[protocol.GitDiffParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		scope := p.Scope
+		if scope == "" {
+			scope = protocol.DiffScopeUncommitted
+		}
+		switch scope {
+		case protocol.DiffScopeTurn:
+			fromSHA := p.FromSHA
+			toSHA := p.ToSHA
+			var objDirs []string
+			if p.ThreadID != "" {
+				cps, _ := s.store.ListCheckpoints(ctx, p.ThreadID)
+				seen := make(map[string]bool)
+				for _, cp := range cps {
+					if cp.StorePath != "" && !seen[cp.StorePath] {
+						seen[cp.StorePath] = true
+						objDirs = append(objDirs, cp.StorePath)
+					}
+				}
+				if fromSHA == "" || toSHA == "" {
+					if tds, err := s.store.ListTurnDiffs(ctx, p.ThreadID); err == nil && len(tds) > 0 {
+						last := tds[len(tds)-1]
+						if fromSHA == "" {
+							fromSHA = last.FromSHA
+						}
+						if toSHA == "" {
+							toSHA = last.ToSHA
+						}
+					}
+				}
+			}
+			if fromSHA != "" && toSHA != "" {
+				bundle, err := s.snapshots.DiffTrees(ctx, dir, objDirs, fromSHA, toSHA, p.Path)
+				if err != nil {
+					return nil, err
+				}
+				bundle.Diff.Scope = protocol.DiffScopeTurn
+				return bundle.Diff, nil
+			}
+			res, err := s.git.DiffUncommitted(ctx, dir, p.Path)
+			if err != nil {
+				return nil, err
+			}
+			res.Scope = protocol.DiffScopeTurn
+			return res, nil
+
+		case protocol.DiffScopePRPreview:
+			fromSHA := p.FromSHA
+			toSHA := p.ToSHA
+			if toSHA == "" {
+				toSHA, _ = s.git.ResolveRev(ctx, dir, "HEAD")
+			}
+			if fromSHA == "" {
+				if info, cerr := s.git.CheckoutIdentity(ctx, dir); cerr == nil && info.DefaultBranch != "" {
+					if mb, merr := s.git.MergeBase(ctx, dir, info.DefaultBranch, "HEAD"); merr == nil {
+						fromSHA = mb
+					}
+				}
+			}
+			if fromSHA != "" && toSHA != "" {
+				bundle, err := s.snapshots.DiffTrees(ctx, dir, nil, fromSHA, toSHA, p.Path)
+				if err != nil {
+					return nil, err
+				}
+				bundle.Diff.Scope = protocol.DiffScopePRPreview
+				return bundle.Diff, nil
+			}
+			res, err := s.git.DiffUncommitted(ctx, dir, p.Path)
+			if err != nil {
+				return nil, err
+			}
+			res.Scope = protocol.DiffScopePRPreview
+			return res, nil
+
+		default:
+			return s.git.DiffUncommitted(ctx, dir, p.Path)
+		}
+
+	case protocol.MethodGitTurns:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		turns, err := s.store.ListTurnDiffs(ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.GitTurnsResult{Turns: turns}, nil
+
+	case protocol.MethodGitCheckpoints:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		cps, err := s.store.ListCheckpoints(ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.GitCheckpointsResult{Checkpoints: cps}, nil
+
+	case protocol.MethodGitCommit:
+		p, err := decodeParams[protocol.GitCommitParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		sha, err := s.git.Commit(ctx, dir, p.Message, p.Paths)
+		if err != nil {
+			return nil, err
+		}
+		if status, serr := s.git.Status(ctx, dir); serr == nil {
+			s.emitGitChange(p.ThreadID, dir, status, "invocation")
+		}
+		return protocol.GitCommitResult{SHA: sha}, nil
+
+	case protocol.MethodGitPush:
+		p, err := decodeParams[protocol.GitPushParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.git.Push(ctx, dir, p.Remote, p.Branch, p.SetUpstream); err != nil {
+			return nil, err
+		}
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodGitLog:
+		p, err := decodeParams[protocol.GitLogParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		commits, err := s.git.Log(ctx, dir, p.Limit)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.GitLogResult{Commits: commits}, nil
+	}
+	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+func (s *Server) emitGitChange(threadID, worktreePath string, status protocol.GitStatus, cause string) {
+	dirty := make([]string, 0, len(status.Staged)+len(status.Modified)+len(status.Untracked))
+	dirty = append(dirty, status.Staged...)
+	dirty = append(dirty, status.Modified...)
+	dirty = append(dirty, status.Untracked...)
+	stat := status.DiffStat
+	s.engine.Hub().PublishDelta(protocol.DeltaEvent{
+		Kind:      protocol.DeltaGitChange,
+		ThreadID:  threadID,
+		Timestamp: time.Now().UTC(),
+		GitChange: &protocol.GitChangeDelta{
+			WorktreePath: worktreePath,
+			Branch:       status.Branch,
+			HeadSHA:      status.HeadSHA,
+			Cause:        cause,
+			DiffStat:     &stat,
+			DirtyPaths:   dirty,
+		},
+	})
+}
+
+// --- 14. fs.* ---
+
+func (s *Server) handleFSRPC(ctx context.Context, req protocol.Request) (any, error) {
+	switch req.Method {
+	case protocol.MethodFSList:
+		p, err := decodeParams[protocol.FSListParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		entries, err := s.fs.ListEntries(ctx, p.RootPath, p.RelPath, p.Depth)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.FSListResult{Entries: entries}, nil
+
+	case protocol.MethodFSRead:
+		p, err := decodeParams[protocol.FSReadParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.fs.ReadFile(ctx, p.RootPath, p.RelPath, p.MaxBytes)
+
+	case protocol.MethodFSWrite:
+		p, err := decodeParams[protocol.FSWriteParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		res, err := s.fs.WriteFile(ctx, p.RootPath, p.RelPath, p.Content, p.ExpectedSHA)
+		if err != nil {
+			return nil, err
+		}
+		s.watchHub.Notify(p.RootPath, p.RelPath)
+		s.search.Invalidate(p.RootPath)
+		return res, nil
+
+	case protocol.MethodFSDelete:
+		p, err := decodeParams[protocol.FSPathParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.fs.DeleteFile(ctx, p.RootPath, p.RelPath); err != nil {
+			return nil, err
+		}
+		s.watchHub.Notify(p.RootPath, p.RelPath)
+		s.search.Invalidate(p.RootPath)
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodFSMkdir:
+		p, err := decodeParams[protocol.FSPathParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.fs.Mkdir(ctx, p.RootPath, p.RelPath); err != nil {
+			return nil, err
+		}
+		s.watchHub.Notify(p.RootPath, p.RelPath)
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodFSRename:
+		p, err := decodeParams[protocol.FSRenameParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.fs.Rename(ctx, p.RootPath, p.FromPath, p.ToPath); err != nil {
+			return nil, err
+		}
+		s.watchHub.Notify(p.RootPath, p.FromPath, p.ToPath)
+		s.search.Invalidate(p.RootPath)
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodFSStat:
+		p, err := decodeParams[protocol.FSPathParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.fs.Stat(ctx, p.RootPath, p.RelPath)
+	}
+	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+// --- 15. search.* ---
+
+func (s *Server) handleSearchRPC(ctx context.Context, req protocol.Request) (any, error) {
+	switch req.Method {
+	case protocol.MethodSearchFiles:
+		p, err := decodeParams[protocol.SearchFilesParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.search.SearchFiles(ctx, p)
+
+	case protocol.MethodSearchContent:
+		p, err := decodeParams[protocol.SearchContentParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.search.SearchContent(ctx, p)
+
+	case protocol.MethodSearchGlobal:
+		p, err := decodeParams[protocol.SearchGlobalParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.store.SearchGlobal(ctx, p)
+	}
+	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+// --- 16. ports.* ---
+
+func (s *Server) handlePortsRPC(ctx context.Context, req protocol.Request) (any, error) {
+	switch req.Method {
+	case protocol.MethodPortsList:
+		p, err := decodeParams[protocol.PortsListParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		wt := p.WorktreePath
+		if wt == "" && p.ThreadID != "" {
+			if th, terr := s.store.GetThread(ctx, p.ThreadID); terr == nil {
+				wt = th.WorktreePath
+			}
+		}
+		pids := s.pty.ActivePIDs(p.ThreadID)
+		ports, err := s.ports.List(ctx, wt, pids)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.PortsListResult{Ports: ports}, nil
+
+	case protocol.MethodPortsProbe:
+		p, err := decodeParams[protocol.PortsProbeParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.ports.Probe(ctx, p.Port)
+	}
+	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+// --- 17. pr.* ---
+
+func (s *Server) handlePRRPC(ctx context.Context, req protocol.Request) (any, error) {
+	switch req.Method {
+	case protocol.MethodPRList:
+		p, err := decodeParams[protocol.PRListParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if p.RepoPath == "" && p.ProjectID != "" {
+			if proj, perr := s.store.GetProject(ctx, p.ProjectID); perr == nil {
+				p.RepoPath = proj.RootPath
+			}
+		}
+		pulls, err := s.pulls.List(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.PRListResult{Pulls: pulls}, nil
+
+	case protocol.MethodPRGet:
+		p, err := decodeParams[protocol.PRGetParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.pulls.Detail(ctx, p.RepoPath, p.Number)
+
+	case protocol.MethodPRDiff:
+		p, err := decodeParams[protocol.PRGetParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		files, err := s.pulls.Diff(ctx, p.RepoPath, p.Number)
+		if err != nil {
+			return nil, err
+		}
+		pullID := fmt.Sprintf("%s#%d", p.RepoFull, p.Number)
+		s.prViewedMu.Lock()
+		viewed := s.prViewed[pullID]
+		for i := range files {
+			if viewed[files[i].Path] {
+				files[i].Viewed = true
+			}
+		}
+		s.prViewedMu.Unlock()
+		return protocol.PRDiffResult{Files: files}, nil
+
+	case protocol.MethodPRChecks:
+		p, err := decodeParams[protocol.PRGetParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		checks, err := s.pulls.Checks(ctx, p.RepoPath, p.Number)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.PRChecksResult{Checks: checks}, nil
+
+	case protocol.MethodPRComments:
+		p, err := decodeParams[protocol.PRGetParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		comments, err := s.pulls.Comments(ctx, p.RepoPath, p.Number)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.PRCommentsResult{Comments: comments}, nil
+
+	case protocol.MethodPRCreate:
+		p, err := decodeParams[protocol.PRCreateParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		pr, err := s.pulls.Create(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TablePullRequests, protocol.HintInsert, pr.ID, protocol.HintScopes{PullID: pr.ID, ThreadID: p.ThreadID})
+		return pr, nil
+
+	case protocol.MethodPRComment:
+		p, err := decodeParams[protocol.PRCommentParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.pulls.Comment(ctx, p); err != nil {
+			return nil, err
+		}
+		now := time.Now().UTC()
+		return protocol.PullComment{
+			ID:        uuid.NewString(),
+			Body:      p.Body,
+			Path:      p.Path,
+			Line:      p.Line,
+			Side:      p.Side,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}, nil
+
+	case protocol.MethodPRReview:
+		p, err := decodeParams[protocol.PRReviewParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.pulls.Review(ctx, p); err != nil {
+			return nil, err
+		}
+		return protocol.PullReview{
+			ID:          uuid.NewString(),
+			State:       p.Event,
+			Body:        p.Body,
+			SubmittedAt: time.Now().UTC(),
+		}, nil
+
+	case protocol.MethodPRMerge:
+		p, err := decodeParams[protocol.PRMergeParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.pulls.Merge(ctx, p); err != nil {
+			return nil, err
+		}
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodPRAction:
+		p, err := decodeParams[protocol.PRActionParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		switch strings.ToLower(p.Action) {
+		case "close":
+			if err := s.pulls.Close(ctx, p.RepoPath, p.Number); err != nil {
+				return nil, err
+			}
+		case "reopen":
+			if err := s.pulls.Reopen(ctx, p.RepoPath, p.Number); err != nil {
+				return nil, err
+			}
+		case "ready":
+			if err := s.pulls.SetDraft(ctx, p.RepoPath, p.Number, false); err != nil {
+				return nil, err
+			}
+		case "draft":
+			if err := s.pulls.SetDraft(ctx, p.RepoPath, p.Number, true); err != nil {
+				return nil, err
+			}
+		case "refresh":
+			// Just fetch fresh detail below.
+		default:
+			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, fmt.Sprintf("unknown pr action %q", p.Action), false)
+		}
+		return s.pulls.Detail(ctx, p.RepoPath, p.Number)
+
+	case protocol.MethodPRMarkViewed:
+		p, err := decodeParams[protocol.PRMarkViewedParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		s.prViewedMu.Lock()
+		if s.prViewed[p.PullID] == nil {
+			s.prViewed[p.PullID] = make(map[string]bool)
+		}
+		s.prViewed[p.PullID][p.Path] = p.Viewed
+		s.prViewedMu.Unlock()
+		return protocol.OKResult{OK: true}, nil
+	}
+	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+// --- 26. subscribe.* & terminal.attach (Streaming Dispatch) ---
+
+func (s *Server) dispatchStream(ctx context.Context, req protocol.Request, emit func(any) error) error {
+	switch req.Method {
+	case protocol.MethodTerminalAttach:
+		return s.streamTerminalAttach(ctx, req, emit)
+	case protocol.MethodSubscribeEvents:
+		return s.streamSubscribeEvents(ctx, req, emit)
+	case protocol.MethodSubscribeThread:
+		return s.streamSubscribeThread(ctx, req, emit)
+	case protocol.MethodSubscribeCommandOutput:
+		return s.streamSubscribeCommandOutput(ctx, req, emit)
+	case protocol.MethodSubscribeGit:
+		return s.streamSubscribeGit(ctx, req, emit)
+	case protocol.MethodSubscribeFS:
+		return s.streamSubscribeFS(ctx, req, emit)
+	default:
+		return protocol.NewRPCError(protocol.ErrCodeNotFound, fmt.Sprintf("unknown stream method %q", req.Method), false)
+	}
+}
+
+func (s *Server) streamTerminalAttach(ctx context.Context, req protocol.Request, emit func(any) error) error {
+	p, err := decodeParams[protocol.TerminalAttachParams](req.Params)
+	if err != nil {
+		return err
+	}
+	viewerID := fmt.Sprintf("ws-%d-%s", req.ID, uuid.NewString()[:8])
+	sub, err := s.pty.Subscribe(p.TerminalID, viewerID, p.AfterSeq, p.Cols, p.Rows)
+	if err != nil {
+		return err
+	}
+	defer sub.Close()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case ev, ok := <-sub.Events():
+			if !ok {
+				return nil
+			}
+			if err := emit(ev); err != nil {
+				return err
+			}
+			if ev.Kind == protocol.TerminalEventExit {
+				return nil
+			}
+		}
+	}
+}
+
+// decideThreadResume implements T3 Code's replay-vs-snapshot resume decision:
+// replays persisted events when count <= 128 AND total bytes <= 1 MiB,
+// otherwise signals a bounded snapshot refresh.
+func (s *Server) decideThreadResume(
+	ctx context.Context,
+	threadID string,
+	afterSeq int64,
+	filter orchestrator.EventFilter,
+) (highWater int64, replay []protocol.RealtimeEvent, err error) {
+	highWater, err = s.store.EventSink().HighWaterSeq(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	if afterSeq <= 0 || afterSeq >= highWater {
+		return highWater, nil, nil
+	}
+
+	stored, truncated, err := s.store.EventSink().ListEventsAfter(ctx, threadID, afterSeq, ResumeMaxEvents, ResumeMaxBytes)
+	if err != nil {
+		return highWater, nil, err
+	}
+	if truncated {
+		// Exceeded 128 events or 1 MiB budget: emit a bounded snapshot hint at highWater.
+		table := protocol.TableThreads
+		if threadID == "" {
+			table = protocol.TableProjects
+		}
+		return highWater, []protocol.RealtimeEvent{
+			{
+				Type: protocol.RealtimeHint,
+				Hint: &protocol.HintEvent{
+					Seq:       highWater,
+					Table:     table,
+					Op:        protocol.HintUpdate,
+					EntityID:  threadID,
+					Scopes:    protocol.HintScopes{ThreadID: threadID},
+					Timestamp: time.Now().UTC(),
+				},
+			},
+		}, nil
+	}
+
+	out := make([]protocol.RealtimeEvent, 0, len(stored))
+	for _, se := range stored {
+		if ev, ok := orchestrator.StoredEventToRealtime(se); ok && filter.Matches(ev) {
+			out = append(out, ev)
+		}
+	}
+	return highWater, out, nil
+}
+
+func (s *Server) streamSubscribeEvents(ctx context.Context, req protocol.Request, emit func(any) error) error {
+	p, err := decodeParams[protocol.SubscribeEventsParams](req.Params)
+	if err != nil {
+		return err
+	}
+	filter := orchestrator.EventFilter{
+		ProjectID: p.ProjectID,
+	}
+	if len(p.Tables) > 0 {
+		filter.Tables = make(map[string]bool, len(p.Tables))
+		for _, t := range p.Tables {
+			filter.Tables[t] = true
+		}
+		filter.HintsOnly = true
+	}
+
+	sub, err := s.engine.Hub().SubscribeBeforeSnapshot(ctx, filter, func(lctx context.Context) (int64, []protocol.RealtimeEvent, error) {
+		return s.decideThreadResume(lctx, "", p.AfterSeq, filter)
+	})
+	if err != nil {
+		return err
+	}
+	defer sub.Close()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case ev, ok := <-sub.Events():
+			if !ok {
+				return nil
+			}
+			if err := emit(ev); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (s *Server) streamSubscribeThread(ctx context.Context, req protocol.Request, emit func(any) error) error {
+	p, err := decodeParams[protocol.SubscribeThreadParams](req.Params)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(p.ThreadID) == "" {
+		return protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "threadId is required", false)
+	}
+	filter := orchestrator.EventFilter{
+		ThreadID: p.ThreadID,
+	}
+
+	sub, err := s.engine.Hub().SubscribeBeforeSnapshot(ctx, filter, func(lctx context.Context) (int64, []protocol.RealtimeEvent, error) {
+		return s.decideThreadResume(lctx, p.ThreadID, p.AfterSeq, filter)
+	})
+	if err != nil {
+		return err
+	}
+	defer sub.Close()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case ev, ok := <-sub.Events():
+			if !ok {
+				return nil
+			}
+			if err := emit(ev); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (s *Server) streamSubscribeCommandOutput(ctx context.Context, req protocol.Request, emit func(any) error) error {
+	p, err := decodeParams[protocol.SubscribeCommandOutputParams](req.Params)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(p.ThreadID) == "" || strings.TrimSpace(p.ItemID) == "" {
+		return protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "threadId and itemId are required", false)
+	}
+	sub := s.engine.CommandOutputHub().Subscribe(p.ThreadID, p.ItemID)
+	defer sub.Close()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case frame, ok := <-sub.Events():
+			if !ok {
+				return nil
+			}
+			if err := emit(frame); err != nil {
+				return err
+			}
+			if frame.Finished {
+				return nil
+			}
+		}
+	}
+}
+
+func (s *Server) streamSubscribeFS(ctx context.Context, req protocol.Request, emit func(any) error) error {
+	p, err := decodeParams[protocol.SubscribeFSParams](req.Params)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(p.RootPath) == "" {
+		return protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "rootPath is required", false)
+	}
+	watchSub, err := s.watchHub.Watch(p.RootPath)
+	if err != nil {
+		return err
+	}
+	defer watchSub.Close()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case fsEv, ok := <-watchSub.Events():
+			if !ok {
+				return nil
+			}
+			evCopy := fsEv
+			delta := protocol.DeltaEvent{
+				Kind:      protocol.DeltaFSChange,
+				Timestamp: time.Now().UTC(),
+				FSChange:  &evCopy,
+			}
+			s.engine.Hub().PublishDelta(delta)
+			if err := emit(protocol.RealtimeEvent{
+				Type:  protocol.RealtimeDelta,
+				Delta: &delta,
+			}); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (s *Server) streamSubscribeGit(ctx context.Context, req protocol.Request, emit func(any) error) error {
+	p, err := decodeParams[protocol.SubscribeGitParams](req.Params)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(p.WorktreePath) == "" {
+		return protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "worktreePath is required", false)
+	}
+
+	watchSub, err := s.watchHub.Watch(p.WorktreePath)
+	if err != nil {
+		return err
+	}
+	defer watchSub.Close()
+
+	// Also listen for explicit / turn git_change events from EventPubSub.
+	gitSub := s.engine.Hub().Subscribe(orchestrator.EventFilter{
+		DeltasOnly: true,
+		Kinds:      map[protocol.DeltaKind]bool{protocol.DeltaGitChange: true},
+	})
+	defer gitSub.Close()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+
+		case fsEv, ok := <-watchSub.Events():
+			if !ok {
+				return nil
+			}
+			status, serr := s.git.Status(ctx, p.WorktreePath)
+			if serr != nil {
+				if errors.Is(serr, context.Canceled) {
+					return serr
+				}
+				// Even if not a git repo or transient error, skip emitting broken status.
+				continue
+			}
+			stat := status.DiffStat
+			dirty := fsEv.Paths
+			if len(dirty) == 0 {
+				dirty = append(dirty, status.Modified...)
+				dirty = append(dirty, status.Untracked...)
+			}
+			delta := protocol.DeltaEvent{
+				Kind:      protocol.DeltaGitChange,
+				Timestamp: time.Now().UTC(),
+				GitChange: &protocol.GitChangeDelta{
+					WorktreePath: p.WorktreePath,
+					Branch:       status.Branch,
+					HeadSHA:      status.HeadSHA,
+					Cause:        "watch",
+					DiffStat:     &stat,
+					DirtyPaths:   dirty,
+				},
+			}
+			if err := emit(protocol.RealtimeEvent{
+				Type:  protocol.RealtimeDelta,
+				Delta: &delta,
+			}); err != nil {
+				return err
+			}
+
+		case rtEv, ok := <-gitSub.Events():
+			if !ok {
+				return nil
+			}
+			if rtEv.Delta != nil && rtEv.Delta.GitChange != nil && rtEv.Delta.GitChange.WorktreePath == p.WorktreePath {
+				if err := emit(rtEv); err != nil {
+					return err
+				}
+			}
+		}
+	}
+}

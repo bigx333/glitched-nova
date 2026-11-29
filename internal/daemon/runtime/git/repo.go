@@ -1,0 +1,540 @@
+package git
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"capy/internal/protocol"
+)
+
+// CheckoutIdentity resolves canonical checkout metadata via
+// `git rev-parse --show-toplevel --git-dir --git-common-dir` plus remote,
+// branch, HEAD, dirty state, and canonical repo identity.
+func (r *Runner) CheckoutIdentity(ctx context.Context, dir string) (protocol.CheckoutInfo, error) {
+	out, _, err := r.Run(ctx, dir, PriorityInteractive, nil,
+		"rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir",
+	)
+	if err != nil {
+		return protocol.CheckoutInfo{}, err
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) < 3 {
+		return protocol.CheckoutInfo{}, fmt.Errorf("git: unexpected rev-parse output: %q", string(out))
+	}
+
+	topLevel := canonicalPath(resolveRelative(dir, strings.TrimSpace(lines[0])))
+	gitDir := canonicalPath(resolveRelative(dir, strings.TrimSpace(lines[1])))
+	commonGitDir := canonicalPath(resolveRelative(dir, strings.TrimSpace(lines[2])))
+	isWorktree := gitDir != commonGitDir
+
+	branch, _ := r.RunText(ctx, topLevel, PriorityInteractive, nil, "symbolic-ref", "--short", "HEAD")
+	headSHA, _ := r.RunText(ctx, topLevel, PriorityInteractive, nil, "rev-parse", "--verify", "HEAD")
+	remoteURL, _ := r.RunText(ctx, topLevel, PriorityInteractive, nil, "config", "--get", "remote.origin.url")
+	defaultBranch := r.detectDefaultBranch(ctx, topLevel)
+
+	porcelain, _, _ := r.Run(ctx, topLevel, PriorityInteractive, nil, "status", "--porcelain=v1", "-z")
+	dirty := len(porcelain) > 0
+
+	repoFullName := parseRepoFullName(remoteURL)
+	repoIdentity := r.computeRepoIdentity(ctx, topLevel, commonGitDir, remoteURL)
+
+	return protocol.CheckoutInfo{
+		Path:          topLevel,
+		GitDir:        gitDir,
+		CommonGitDir:  commonGitDir,
+		RepoIdentity:  repoIdentity,
+		RepoFullName:  repoFullName,
+		RemoteURL:     remoteURL,
+		Branch:        branch,
+		DefaultBranch: defaultBranch,
+		HeadSHA:       headSHA,
+		Dirty:         dirty,
+		IsWorktree:    isWorktree,
+	}, nil
+}
+
+func (r *Runner) detectDefaultBranch(ctx context.Context, repoPath string) string {
+	if ref, err := r.RunText(ctx, repoPath, PriorityInteractive, nil, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); err == nil && ref != "" {
+		return strings.TrimPrefix(ref, "origin/")
+	}
+	for _, candidate := range []string{"main", "master"} {
+		if _, err := r.RunText(ctx, repoPath, PriorityInteractive, nil, "rev-parse", "--verify", "refs/heads/"+candidate); err == nil {
+			return candidate
+		}
+	}
+	if b, err := r.RunText(ctx, repoPath, PriorityInteractive, nil, "symbolic-ref", "--short", "HEAD"); err == nil && b != "" {
+		return b
+	}
+	return "main"
+}
+
+func (r *Runner) computeRepoIdentity(ctx context.Context, topLevel, commonGitDir, remoteURL string) string {
+	// Prefer root commit SHA so clones and worktrees of the same repo share identity.
+	if out, err := r.RunText(ctx, topLevel, PriorityInteractive, nil, "rev-list", "--max-parents=0", "HEAD"); err == nil && out != "" {
+		firstLine := strings.TrimSpace(strings.Split(out, "\n")[0])
+		if firstLine != "" {
+			return "root:" + firstLine
+		}
+	}
+	if normalized := normalizeRemoteIdentity(remoteURL); normalized != "" {
+		return "remote:" + normalized
+	}
+	sum := sha256.Sum256([]byte(commonGitDir))
+	return "gitdir:" + hex.EncodeToString(sum[:16])
+}
+
+func normalizeRemoteIdentity(remoteURL string) string {
+	if full := parseRepoFullName(remoteURL); full != "" {
+		return strings.ToLower(full)
+	}
+	return strings.TrimSuffix(strings.TrimSpace(strings.ToLower(remoteURL)), ".git")
+}
+
+func parseRepoFullName(remoteURL string) string {
+	raw := strings.TrimSpace(remoteURL)
+	if raw == "" {
+		return ""
+	}
+	raw = strings.TrimSuffix(raw, ".git")
+	// SCP-like SSH syntax: git@github.com:owner/repo
+	if strings.Contains(raw, ":") && !strings.Contains(raw, "://") {
+		_, pathPart, ok := strings.Cut(raw, ":")
+		if ok {
+			parts := strings.Split(strings.Trim(pathPart, "/"), "/")
+			if len(parts) >= 2 {
+				return parts[len(parts)-2] + "/" + parts[len(parts)-1]
+			}
+		}
+	}
+	if u, err := url.Parse(raw); err == nil && u.Host != "" {
+		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+		if len(parts) >= 2 {
+			return parts[len(parts)-2] + "/" + parts[len(parts)-1]
+		}
+	}
+	return ""
+}
+
+// Status returns branch, upstream, ahead/behind, staged/modified/untracked/conflicted
+// file lists, and working-tree DiffStat for dir.
+func (r *Runner) Status(ctx context.Context, dir string) (protocol.GitStatus, error) {
+	topLevel, err := r.RunText(ctx, dir, PriorityInteractive, nil, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return protocol.GitStatus{}, err
+	}
+	topLevel = canonicalPath(resolveRelative(dir, topLevel))
+
+	out, _, err := r.Run(ctx, topLevel, PriorityInteractive, nil,
+		"-c", "core.quotepath=false",
+		"status", "--porcelain=v2", "--branch", "-z",
+	)
+	if err != nil {
+		return protocol.GitStatus{}, err
+	}
+
+	st := protocol.GitStatus{
+		WorktreePath: topLevel,
+	}
+
+	records := bytes.Split(out, []byte{0})
+	for i := 0; i < len(records); i++ {
+		rec := string(records[i])
+		if rec == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(rec, "# branch.oid "):
+			oid := strings.TrimPrefix(rec, "# branch.oid ")
+			if oid != "(initial)" {
+				st.HeadSHA = oid
+			}
+		case strings.HasPrefix(rec, "# branch.head "):
+			head := strings.TrimPrefix(rec, "# branch.head ")
+			if head != "(detached)" {
+				st.Branch = head
+			}
+		case strings.HasPrefix(rec, "# branch.upstream "):
+			st.Upstream = strings.TrimPrefix(rec, "# branch.upstream ")
+		case strings.HasPrefix(rec, "# branch.ab "):
+			ab := strings.Fields(strings.TrimPrefix(rec, "# branch.ab "))
+			if len(ab) >= 2 {
+				st.Ahead, _ = strconv.Atoi(strings.TrimPrefix(ab[0], "+"))
+				st.Behind, _ = strconv.Atoi(strings.TrimPrefix(ab[1], "-"))
+			}
+		case strings.HasPrefix(rec, "1 "):
+			// 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>
+			fields := strings.SplitN(rec, " ", 9)
+			if len(fields) == 9 {
+				xy := fields[1]
+				p := fields[8]
+				if len(xy) == 2 {
+					if xy[0] != '.' {
+						st.Staged = append(st.Staged, p)
+					}
+					if xy[1] != '.' {
+						st.Modified = append(st.Modified, p)
+					}
+				}
+			}
+		case strings.HasPrefix(rec, "2 "):
+			// 2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>\0<origPath>
+			fields := strings.SplitN(rec, " ", 10)
+			if len(fields) == 10 {
+				xy := fields[1]
+				p := fields[9]
+				if len(xy) == 2 {
+					if xy[0] != '.' {
+						st.Staged = append(st.Staged, p)
+					}
+					if xy[1] != '.' {
+						st.Modified = append(st.Modified, p)
+					}
+				}
+			}
+			i++ // skip origPath
+		case strings.HasPrefix(rec, "u "):
+			fields := strings.SplitN(rec, " ", 11)
+			if len(fields) == 11 {
+				st.Conflicted = append(st.Conflicted, fields[10])
+			}
+		case strings.HasPrefix(rec, "? "):
+			st.Untracked = append(st.Untracked, strings.TrimPrefix(rec, "? "))
+		}
+	}
+
+	st.Clean = len(st.Staged) == 0 && len(st.Modified) == 0 && len(st.Untracked) == 0 && len(st.Conflicted) == 0
+
+	// Compute diff stat for tracked changes against HEAD (or index when unborn).
+	if !st.Clean {
+		diffArgs := append(DeterministicDiffPrefix(), "--numstat", "-z")
+		if st.HeadSHA != "" {
+			diffArgs = append(diffArgs, "HEAD")
+		} else {
+			diffArgs = append(diffArgs, "--cached")
+		}
+		if numOut, _, diffErr := r.Run(ctx, topLevel, PriorityInteractive, nil, diffArgs...); diffErr == nil {
+			stat := parseNumstatZ(numOut)
+			stat.FilesChanged += len(st.Untracked)
+			st.DiffStat = stat
+		} else {
+			st.DiffStat.FilesChanged = len(st.Staged) + len(st.Modified) + len(st.Untracked) + len(st.Conflicted)
+		}
+	}
+
+	return st, nil
+}
+
+// Branches returns the current branch name and all local branch names.
+func (r *Runner) Branches(ctx context.Context, dir string) (protocol.GitBranchesResult, error) {
+	current, _ := r.RunText(ctx, dir, PriorityInteractive, nil, "symbolic-ref", "--short", "HEAD")
+	out, _, err := r.Run(ctx, dir, PriorityInteractive, nil,
+		"for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads",
+	)
+	if err != nil {
+		return protocol.GitBranchesResult{}, err
+	}
+	var branches []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			branches = append(branches, line)
+		}
+	}
+	return protocol.GitBranchesResult{
+		Current:  current,
+		Branches: branches,
+	}, nil
+}
+
+// Checkout switches to branch (creating it when create is true).
+func (r *Runner) Checkout(ctx context.Context, dir, branch string, create bool) error {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return errors.New("git: branch name is required")
+	}
+	if create {
+		_, _, err := r.Run(ctx, dir, PriorityInteractive, nil, "checkout", "-b", branch)
+		return err
+	}
+	_, _, err := r.Run(ctx, dir, PriorityInteractive, nil, "checkout", branch)
+	return err
+}
+
+// Log returns up to limit recent commits from HEAD.
+func (r *Runner) Log(ctx context.Context, dir string, limit int) ([]protocol.GitCommitSummary, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	out, _, err := r.Run(ctx, dir, PriorityInteractive, nil,
+		"log", fmt.Sprintf("-n%d", limit),
+		"--format=%H%x1f%an%x1f%aI%x1f%s%x1e",
+	)
+	if err != nil {
+		// Unborn repo has no commits yet.
+		var ge *GitError
+		if errors.As(err, &ge) && strings.Contains(strings.ToLower(ge.Stderr), "does not have any commits yet") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	records := strings.Split(string(out), "\x1e")
+	commits := make([]protocol.GitCommitSummary, 0, len(records))
+	for _, rec := range records {
+		rec = strings.TrimSpace(rec)
+		if rec == "" {
+			continue
+		}
+		parts := strings.Split(rec, "\x1f")
+		if len(parts) < 4 {
+			continue
+		}
+		ts, _ := time.Parse(time.RFC3339, parts[2])
+		commits = append(commits, protocol.GitCommitSummary{
+			SHA:     parts[0],
+			Author:  parts[1],
+			Date:    ts,
+			Subject: parts[3],
+		})
+	}
+	return commits, nil
+}
+
+// Commit stages paths (or all changes when paths is empty) and commits with message.
+func (r *Runner) Commit(ctx context.Context, dir, message string, paths []string) (string, error) {
+	if strings.TrimSpace(message) == "" {
+		return "", errors.New("git: commit message is required")
+	}
+	if len(paths) == 0 {
+		if _, _, err := r.Run(ctx, dir, PriorityInteractive, nil, "add", "-A"); err != nil {
+			return "", err
+		}
+	} else {
+		args := append([]string{"add", "--"}, paths...)
+		if _, _, err := r.Run(ctx, dir, PriorityInteractive, nil, args...); err != nil {
+			return "", err
+		}
+	}
+	if _, _, err := r.Run(ctx, dir, PriorityInteractive, nil, "commit", "-m", message); err != nil {
+		return "", err
+	}
+	return r.RunText(ctx, dir, PriorityInteractive, nil, "rev-parse", "HEAD")
+}
+
+// Push pushes the current or specified branch to remote.
+func (r *Runner) Push(ctx context.Context, dir, remote, branch string, setUpstream bool) error {
+	if strings.TrimSpace(remote) == "" {
+		remote = "origin"
+	}
+	args := []string{"push"}
+	if setUpstream {
+		args = append(args, "-u")
+	}
+	args = append(args, remote)
+	if strings.TrimSpace(branch) != "" {
+		args = append(args, branch)
+	}
+	_, _, err := r.Run(ctx, dir, PriorityInteractive, nil, args...)
+	return err
+}
+
+// ResolveRev resolves a git revision string to its full object SHA.
+func (r *Runner) ResolveRev(ctx context.Context, dir, rev string) (string, error) {
+	return r.RunText(ctx, dir, PriorityInteractive, nil, "rev-parse", "--verify", rev)
+}
+
+// MergeBase computes the best common ancestor commit SHA between a and b.
+func (r *Runner) MergeBase(ctx context.Context, dir, a, b string) (string, error) {
+	return r.RunText(ctx, dir, PriorityInteractive, nil, "merge-base", a, b)
+}
+
+// DiffUncommitted computes deterministic unified diffs for uncommitted working
+// tree changes against HEAD (bounded by MaxDiffTotalBytes and MaxDiffFileBytes).
+func (r *Runner) DiffUncommitted(ctx context.Context, dir, pathFilter string) (protocol.GitDiffResult, error) {
+	headSHA, err := r.ResolveRev(ctx, dir, "HEAD")
+	if err != nil {
+		headSHA = EmptyTreeSHA
+	}
+	args := append(DeterministicDiffPrefix(), "--unified=3")
+	if headSHA != EmptyTreeSHA {
+		args = append(args, headSHA)
+	} else {
+		args = append(args, "--cached")
+	}
+	if strings.TrimSpace(pathFilter) != "" {
+		args = append(args, "--", pathFilter)
+	}
+	rawPatch, _, err := r.Run(ctx, dir, PriorityInteractive, nil, args...)
+	if err != nil {
+		return protocol.GitDiffResult{}, err
+	}
+	files, stat := parseUnifiedDiff(string(rawPatch), MaxDiffTotalBytes, MaxDiffFileBytes)
+	return protocol.GitDiffResult{
+		Scope:    protocol.DiffScopeUncommitted,
+		FromSHA:  headSHA,
+		Files:    files,
+		DiffStat: stat,
+	}, nil
+}
+
+// --- Parsing & Path Helpers ---
+
+func resolveRelative(base, p string) string {
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return filepath.Clean(filepath.Join(base, p))
+}
+
+func canonicalPath(p string) string {
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(p)
+}
+
+func parseNumstatZ(raw []byte) protocol.DiffStat {
+	var stat protocol.DiffStat
+	records := bytes.Split(raw, []byte{0})
+	for i := 0; i < len(records); i++ {
+		rec := string(records[i])
+		if rec == "" {
+			continue
+		}
+		parts := strings.SplitN(rec, "\t", 3)
+		if len(parts) < 3 {
+			continue
+		}
+		stat.FilesChanged++
+		if parts[0] != "-" {
+			if a, err := strconv.Atoi(parts[0]); err == nil {
+				stat.Additions += a
+			}
+		}
+		if parts[1] != "-" {
+			if d, err := strconv.Atoi(parts[1]); err == nil {
+				stat.Deletions += d
+			}
+		}
+		// Rename entries with -z have empty third part followed by old\0new\0.
+		if parts[2] == "" {
+			i += 2
+		}
+	}
+	return stat
+}
+
+// parseUnifiedDiff splits deterministic git diff output (`--src-prefix=a/ --dst-prefix=b/`)
+// into per-file DiffFile records while enforcing total and per-file byte caps.
+func parseUnifiedDiff(patch string, maxTotalBytes, maxFileBytes int) ([]protocol.DiffFile, protocol.DiffStat) {
+	if strings.TrimSpace(patch) == "" {
+		return nil, protocol.DiffStat{}
+	}
+	lines := strings.Split(patch, "\n")
+	var chunks [][]string
+	var cur []string
+	for _, line := range lines {
+		if strings.HasPrefix(line, "diff --git ") {
+			if len(cur) > 0 {
+				chunks = append(chunks, cur)
+			}
+			cur = []string{line}
+			continue
+		}
+		if len(cur) > 0 {
+			cur = append(cur, line)
+		}
+	}
+	if len(cur) > 0 {
+		chunks = append(chunks, cur)
+	}
+
+	files := make([]protocol.DiffFile, 0, len(chunks))
+	var stat protocol.DiffStat
+	usedTotal := 0
+
+	for _, chunk := range chunks {
+		df := protocol.DiffFile{Status: "modified"}
+		// Header: diff --git a/<old> b/<new>
+		header := strings.TrimPrefix(chunk[0], "diff --git ")
+		oldPath, newPath := splitDiffGitHeader(header)
+		df.Path = newPath
+		if oldPath != newPath && oldPath != "" {
+			df.OldPath = oldPath
+		}
+
+		for _, line := range chunk[1:] {
+			switch {
+			case strings.HasPrefix(line, "new file mode "):
+				df.Status = "added"
+			case strings.HasPrefix(line, "deleted file mode "):
+				df.Status = "deleted"
+				if df.Path == "" {
+					df.Path = oldPath
+				}
+			case strings.HasPrefix(line, "rename from "):
+				df.Status = "renamed"
+				df.OldPath = strings.TrimPrefix(line, "rename from ")
+			case strings.HasPrefix(line, "rename to "):
+				df.Status = "renamed"
+				df.Path = strings.TrimPrefix(line, "rename to ")
+			case strings.HasPrefix(line, "copy from "):
+				df.Status = "copied"
+				df.OldPath = strings.TrimPrefix(line, "copy from ")
+			case strings.HasPrefix(line, "copy to "):
+				df.Status = "copied"
+				df.Path = strings.TrimPrefix(line, "copy to ")
+			case strings.HasPrefix(line, "Binary files ") || line == "GIT binary patch":
+				df.Binary = true
+			case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++ "):
+				df.Additions++
+			case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "--- "):
+				df.Deletions++
+			}
+		}
+
+		rawChunk := strings.Join(chunk, "\n")
+		if maxFileBytes > 0 && len(rawChunk) > maxFileBytes {
+			rawChunk = rawChunk[:maxFileBytes]
+			df.Truncated = true
+		}
+		if maxTotalBytes > 0 {
+			remaining := maxTotalBytes - usedTotal
+			if remaining <= 0 {
+				rawChunk = ""
+				df.Truncated = true
+			} else if len(rawChunk) > remaining {
+				rawChunk = rawChunk[:remaining]
+				df.Truncated = true
+			}
+		}
+		df.Patch = rawChunk
+		usedTotal += len(rawChunk)
+
+		stat.FilesChanged++
+		stat.Additions += df.Additions
+		stat.Deletions += df.Deletions
+		files = append(files, df)
+	}
+
+	return files, stat
+}
+
+func splitDiffGitHeader(rest string) (string, string) {
+	// Deterministic prefix guarantees "a/<old> b/<new>".
+	idx := strings.Index(rest, " b/")
+	if idx < 0 {
+		return strings.TrimPrefix(rest, "a/"), strings.TrimPrefix(rest, "b/")
+	}
+	aPart := strings.TrimPrefix(rest[:idx], "a/")
+	bPart := rest[idx+3:]
+	return aPart, bPart
+}

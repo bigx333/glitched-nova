@@ -1,0 +1,674 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"sort"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+)
+
+// Migration is an immutable, append-only SQLite schema migration.
+type Migration struct {
+	Version    int
+	Name       string
+	Statements []string
+}
+
+var schemaMigrations = []Migration{
+	{
+		Version: 1,
+		Name:    "initial_capy_schema",
+		Statements: []string{
+			// --- Projects, Repos, Setups, Env Vars, Worktrees ---
+			`CREATE TABLE IF NOT EXISTS projects (
+				id TEXT PRIMARY KEY,
+				name TEXT NOT NULL,
+				code TEXT NOT NULL DEFAULT '',
+				description TEXT NOT NULL DEFAULT '',
+				root_path TEXT NOT NULL UNIQUE,
+				repo_identity TEXT NOT NULL DEFAULT '',
+				default_branch TEXT NOT NULL DEFAULT '',
+				icon TEXT NOT NULL DEFAULT '',
+				color TEXT NOT NULL DEFAULT '',
+				logo_path TEXT NOT NULL DEFAULT '',
+				archived_at INTEGER,
+				last_touched_at INTEGER,
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_projects_archived_updated ON projects(archived_at, updated_at DESC)`,
+
+			`CREATE TABLE IF NOT EXISTS project_repos (
+				id TEXT PRIMARY KEY,
+				project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+				name TEXT NOT NULL,
+				repo_full_name TEXT NOT NULL DEFAULT '',
+				local_path TEXT NOT NULL,
+				remote_url TEXT NOT NULL DEFAULT '',
+				base_branch TEXT NOT NULL DEFAULT '',
+				mode TEXT NOT NULL DEFAULT 'worktree',
+				position INTEGER NOT NULL DEFAULT 0
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_project_repos_project ON project_repos(project_id, position ASC)`,
+
+			`CREATE TABLE IF NOT EXISTS project_setups (
+				project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+				version INTEGER NOT NULL DEFAULT 1,
+				hooks_json TEXT NOT NULL DEFAULT '[]',
+				install_script TEXT NOT NULL DEFAULT '',
+				run_script TEXT NOT NULL DEFAULT '',
+				last_status TEXT NOT NULL DEFAULT 'idle',
+				last_log TEXT NOT NULL DEFAULT '',
+				last_run_at INTEGER,
+				updated_at INTEGER NOT NULL
+			)`,
+
+			`CREATE TABLE IF NOT EXISTS env_vars (
+				id TEXT PRIMARY KEY,
+				scope TEXT NOT NULL,
+				scope_id TEXT NOT NULL DEFAULT '',
+				key TEXT NOT NULL,
+				value TEXT NOT NULL DEFAULT '',
+				secret INTEGER NOT NULL DEFAULT 0,
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL,
+				UNIQUE(scope, scope_id, key)
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_env_vars_scope ON env_vars(scope, scope_id)`,
+
+			`CREATE TABLE IF NOT EXISTS worktrees (
+				id TEXT PRIMARY KEY,
+				project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+				thread_id TEXT NOT NULL DEFAULT '',
+				name TEXT NOT NULL,
+				path TEXT NOT NULL UNIQUE,
+				repo_path TEXT NOT NULL,
+				branch TEXT NOT NULL,
+				base_branch TEXT NOT NULL DEFAULT '',
+				head_sha TEXT NOT NULL DEFAULT '',
+				dirty INTEGER NOT NULL DEFAULT 0,
+				disk_bytes INTEGER NOT NULL DEFAULT 0,
+				archived_at INTEGER,
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_worktrees_project ON worktrees(project_id, archived_at)`,
+
+			// --- Folders & Tags ---
+			`CREATE TABLE IF NOT EXISTS folders (
+				id TEXT PRIMARY KEY,
+				name TEXT NOT NULL,
+				icon TEXT NOT NULL DEFAULT '',
+				color TEXT NOT NULL DEFAULT '',
+				position INTEGER NOT NULL DEFAULT 0,
+				collapsed INTEGER NOT NULL DEFAULT 0,
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_folders_position ON folders(position ASC)`,
+
+			`CREATE TABLE IF NOT EXISTS tags (
+				id TEXT PRIMARY KEY,
+				name TEXT NOT NULL UNIQUE,
+				color TEXT NOT NULL DEFAULT '',
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			)`,
+
+			// --- Threads, Runs, Messages, Turn Items, Requests, Queue, Checkpoints, Turn Diffs ---
+			`CREATE TABLE IF NOT EXISTS threads (
+				id TEXT PRIMARY KEY,
+				code TEXT NOT NULL DEFAULT '',
+				kind TEXT NOT NULL DEFAULT 'thread',
+				project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+				parent_thread_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
+				captain_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
+				automation_id TEXT NOT NULL DEFAULT '',
+				title TEXT NOT NULL DEFAULT '',
+				title_custom INTEGER NOT NULL DEFAULT 0,
+				captain_meta_json TEXT,
+				folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
+				pinned INTEGER NOT NULL DEFAULT 0,
+				settled INTEGER NOT NULL DEFAULT 0,
+				archived INTEGER NOT NULL DEFAULT 0,
+				unread_count INTEGER NOT NULL DEFAULT 0,
+				needs_attention INTEGER NOT NULL DEFAULT 0,
+				status TEXT NOT NULL DEFAULT 'idle',
+				active_run_id TEXT NOT NULL DEFAULT '',
+				provider_id TEXT NOT NULL DEFAULT '',
+				model_id TEXT NOT NULL DEFAULT '',
+				effort TEXT NOT NULL DEFAULT '',
+				permission_mode TEXT NOT NULL DEFAULT '',
+				worktree_path TEXT NOT NULL DEFAULT '',
+				worktree_mode TEXT NOT NULL DEFAULT '',
+				branch TEXT NOT NULL DEFAULT '',
+				diff_stat_json TEXT,
+				context_usage_json TEXT,
+				todos_json TEXT,
+				pane_layout_json TEXT,
+				last_message_at INTEGER,
+				archived_at INTEGER,
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_threads_project ON threads(project_id, archived, updated_at DESC)`,
+			`CREATE INDEX IF NOT EXISTS idx_threads_folder ON threads(folder_id, archived)`,
+			`CREATE INDEX IF NOT EXISTS idx_threads_captain ON threads(captain_id, archived)`,
+			`CREATE INDEX IF NOT EXISTS idx_threads_parent ON threads(parent_thread_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_threads_kind_archived ON threads(kind, archived, pinned DESC, updated_at DESC)`,
+
+			`CREATE TABLE IF NOT EXISTS folder_items (
+				folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+				thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+				position INTEGER NOT NULL DEFAULT 0,
+				PRIMARY KEY (folder_id, thread_id)
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_folder_items_order ON folder_items(folder_id, position ASC)`,
+
+			`CREATE TABLE IF NOT EXISTS thread_tags (
+				thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+				tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+				created_at INTEGER NOT NULL,
+				PRIMARY KEY (thread_id, tag_id)
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_thread_tags_tag ON thread_tags(tag_id, thread_id)`,
+
+			`CREATE TABLE IF NOT EXISTS runs (
+				id TEXT PRIMARY KEY,
+				thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+				ordinal INTEGER NOT NULL DEFAULT 1,
+				provider_id TEXT NOT NULL DEFAULT '',
+				provider_session_id TEXT NOT NULL DEFAULT '',
+				model_id TEXT NOT NULL DEFAULT '',
+				status TEXT NOT NULL DEFAULT 'starting',
+				error TEXT NOT NULL DEFAULT '',
+				usage_json TEXT,
+				started_at INTEGER NOT NULL,
+				completed_at INTEGER
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_runs_thread ON runs(thread_id, ordinal ASC)`,
+			`CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status)`,
+
+			`CREATE TABLE IF NOT EXISTS messages (
+				id TEXT PRIMARY KEY,
+				thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+				run_id TEXT NOT NULL DEFAULT '',
+				role TEXT NOT NULL,
+				status TEXT NOT NULL DEFAULT 'complete',
+				text TEXT NOT NULL DEFAULT '',
+				reasoning TEXT NOT NULL DEFAULT '',
+				parts_json TEXT,
+				attachments_json TEXT,
+				parent_id TEXT NOT NULL DEFAULT '',
+				edit_of_message_id TEXT NOT NULL DEFAULT '',
+				version_group_id TEXT NOT NULL DEFAULT '',
+				version_index INTEGER NOT NULL DEFAULT 1,
+				is_active INTEGER NOT NULL DEFAULT 1,
+				branch_id TEXT NOT NULL DEFAULT '',
+				model_id TEXT NOT NULL DEFAULT '',
+				usage_json TEXT,
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_messages_thread_active ON messages(thread_id, is_active, created_at ASC)`,
+			`CREATE INDEX IF NOT EXISTS idx_messages_version_group ON messages(thread_id, version_group_id, version_index ASC)`,
+			`CREATE INDEX IF NOT EXISTS idx_messages_parent ON messages(thread_id, parent_id)`,
+
+			`CREATE TABLE IF NOT EXISTS turn_items (
+				id TEXT PRIMARY KEY,
+				thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+				run_id TEXT NOT NULL DEFAULT '',
+				message_id TEXT NOT NULL DEFAULT '',
+				ordinal INTEGER NOT NULL DEFAULT 0,
+				kind TEXT NOT NULL,
+				phase TEXT NOT NULL DEFAULT 'forming',
+				tool_call_id TEXT NOT NULL DEFAULT '',
+				tool_name TEXT NOT NULL DEFAULT '',
+				title TEXT NOT NULL DEFAULT '',
+				input_summary TEXT NOT NULL DEFAULT '',
+				output_preview TEXT NOT NULL DEFAULT '',
+				touched_paths_json TEXT,
+				sub_thread_id TEXT NOT NULL DEFAULT '',
+				exit_code INTEGER,
+				duration_ms INTEGER NOT NULL DEFAULT 0,
+				error TEXT NOT NULL DEFAULT '',
+				journal_offset INTEGER NOT NULL DEFAULT 0,
+				journal_length INTEGER NOT NULL DEFAULT 0,
+				meta_json TEXT,
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_turn_items_thread_run ON turn_items(thread_id, run_id, ordinal ASC)`,
+
+			`CREATE TABLE IF NOT EXISTS runtime_requests (
+				id TEXT PRIMARY KEY,
+				thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+				run_id TEXT NOT NULL DEFAULT '',
+				tool_call_id TEXT NOT NULL DEFAULT '',
+				kind TEXT NOT NULL,
+				status TEXT NOT NULL DEFAULT 'pending',
+				title TEXT NOT NULL DEFAULT '',
+				description TEXT NOT NULL DEFAULT '',
+				tool_name TEXT NOT NULL DEFAULT '',
+				command TEXT NOT NULL DEFAULT '',
+				target_path TEXT NOT NULL DEFAULT '',
+				questions_json TEXT,
+				env_fields_json TEXT,
+				resolution_json TEXT,
+				created_at INTEGER NOT NULL,
+				resolved_at INTEGER
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_runtime_requests_thread_status ON runtime_requests(thread_id, status, created_at ASC)`,
+
+			`CREATE TABLE IF NOT EXISTS queued_messages (
+				id TEXT PRIMARY KEY,
+				thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+				text TEXT NOT NULL,
+				attachments_json TEXT,
+				mode TEXT NOT NULL DEFAULT 'queue',
+				position INTEGER NOT NULL DEFAULT 0,
+				created_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_queued_messages_thread ON queued_messages(thread_id, position ASC, created_at ASC)`,
+
+			`CREATE TABLE IF NOT EXISTS checkpoints (
+				id TEXT PRIMARY KEY,
+				thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+				run_id TEXT NOT NULL DEFAULT '',
+				turn_index INTEGER NOT NULL DEFAULT 0,
+				tree_sha TEXT NOT NULL,
+				base_sha TEXT NOT NULL DEFAULT '',
+				store_path TEXT NOT NULL DEFAULT '',
+				stats_json TEXT,
+				created_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_checkpoints_thread ON checkpoints(thread_id, turn_index ASC)`,
+
+			`CREATE TABLE IF NOT EXISTS turn_diffs (
+				id TEXT PRIMARY KEY,
+				thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+				turn_index INTEGER NOT NULL DEFAULT 0,
+				run_id TEXT NOT NULL DEFAULT '',
+				checkpoint_id TEXT NOT NULL DEFAULT '',
+				from_sha TEXT NOT NULL DEFAULT '',
+				to_sha TEXT NOT NULL DEFAULT '',
+				summary TEXT NOT NULL DEFAULT '',
+				stats_json TEXT NOT NULL DEFAULT '{}',
+				changed_paths_json TEXT,
+				created_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_turn_diffs_thread ON turn_diffs(thread_id, turn_index ASC)`,
+
+			// --- Issues (Linear-style Local Issue Tracker) ---
+			`CREATE TABLE IF NOT EXISTS issue_states (
+				id TEXT PRIMARY KEY,
+				name TEXT NOT NULL,
+				category TEXT NOT NULL,
+				color TEXT NOT NULL DEFAULT '',
+				position INTEGER NOT NULL DEFAULT 0,
+				is_default INTEGER NOT NULL DEFAULT 0
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_issue_states_position ON issue_states(position ASC)`,
+
+			`CREATE TABLE IF NOT EXISTS issue_labels (
+				id TEXT PRIMARY KEY,
+				name TEXT NOT NULL UNIQUE,
+				color TEXT NOT NULL DEFAULT ''
+			)`,
+
+			`CREATE TABLE IF NOT EXISTS issues (
+				id TEXT PRIMARY KEY,
+				code TEXT NOT NULL UNIQUE,
+				number INTEGER NOT NULL,
+				project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+				captain_id TEXT REFERENCES threads(id) ON DELETE SET NULL,
+				title TEXT NOT NULL,
+				description TEXT NOT NULL DEFAULT '',
+				state_id TEXT NOT NULL REFERENCES issue_states(id),
+				priority INTEGER NOT NULL DEFAULT 0,
+				assignee TEXT NOT NULL DEFAULT '',
+				position INTEGER NOT NULL DEFAULT 0,
+				due_date INTEGER,
+				unread INTEGER NOT NULL DEFAULT 0,
+				archived_at INTEGER,
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_issues_state_pos ON issues(state_id, position ASC)`,
+			`CREATE INDEX IF NOT EXISTS idx_issues_project ON issues(project_id, archived_at)`,
+			`CREATE INDEX IF NOT EXISTS idx_issues_captain ON issues(captain_id, archived_at)`,
+
+			`CREATE TABLE IF NOT EXISTS issue_label_assignments (
+				issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+				label_id TEXT NOT NULL REFERENCES issue_labels(id) ON DELETE CASCADE,
+				PRIMARY KEY (issue_id, label_id)
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_issue_label_assign_label ON issue_label_assignments(label_id, issue_id)`,
+
+			`CREATE TABLE IF NOT EXISTS issue_comments (
+				id TEXT PRIMARY KEY,
+				issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+				author TEXT NOT NULL DEFAULT '',
+				body TEXT NOT NULL,
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_issue_comments_issue ON issue_comments(issue_id, created_at ASC)`,
+
+			`CREATE TABLE IF NOT EXISTS issue_relations (
+				id TEXT PRIMARY KEY,
+				issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+				target_issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+				kind TEXT NOT NULL,
+				created_at INTEGER NOT NULL,
+				UNIQUE(issue_id, target_issue_id, kind)
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_issue_relations_issue ON issue_relations(issue_id)`,
+
+			`CREATE TABLE IF NOT EXISTS issue_links (
+				id TEXT PRIMARY KEY,
+				issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+				kind TEXT NOT NULL,
+				target TEXT NOT NULL,
+				created_at INTEGER NOT NULL,
+				UNIQUE(issue_id, kind, target)
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_issue_links_issue ON issue_links(issue_id, kind)`,
+
+			// --- Automations ---
+			`CREATE TABLE IF NOT EXISTS automations (
+				id TEXT PRIMARY KEY,
+				name TEXT NOT NULL,
+				description TEXT NOT NULL DEFAULT '',
+				project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+				prompt TEXT NOT NULL,
+				cron_expr TEXT NOT NULL DEFAULT '',
+				timezone TEXT NOT NULL DEFAULT '',
+				enabled INTEGER NOT NULL DEFAULT 1,
+				provider_id TEXT NOT NULL DEFAULT '',
+				model_id TEXT NOT NULL DEFAULT '',
+				effort TEXT NOT NULL DEFAULT '',
+				volume_id TEXT NOT NULL DEFAULT '',
+				next_run_at INTEGER,
+				last_run_at INTEGER,
+				last_run_status TEXT NOT NULL DEFAULT '',
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_automations_enabled_next ON automations(enabled, next_run_at)`,
+
+			`CREATE TABLE IF NOT EXISTS automation_runs (
+				id TEXT PRIMARY KEY,
+				automation_id TEXT NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
+				thread_id TEXT NOT NULL DEFAULT '',
+				trigger TEXT NOT NULL DEFAULT 'manual',
+				status TEXT NOT NULL DEFAULT 'pending',
+				error TEXT NOT NULL DEFAULT '',
+				started_at INTEGER NOT NULL,
+				finished_at INTEGER
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_automation_runs_auto ON automation_runs(automation_id, started_at DESC)`,
+
+			// --- Drive Volumes & Attachments ---
+			`CREATE TABLE IF NOT EXISTS drive_volumes (
+				id TEXT PRIMARY KEY,
+				scope TEXT NOT NULL,
+				scope_id TEXT NOT NULL DEFAULT '',
+				name TEXT NOT NULL,
+				current_version INTEGER NOT NULL DEFAULT 0,
+				file_count INTEGER NOT NULL DEFAULT 0,
+				total_bytes INTEGER NOT NULL DEFAULT 0,
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_drive_volumes_scope ON drive_volumes(scope, scope_id)`,
+
+			`CREATE TABLE IF NOT EXISTS drive_entries (
+				volume_id TEXT NOT NULL REFERENCES drive_volumes(id) ON DELETE CASCADE,
+				path TEXT NOT NULL,
+				is_dir INTEGER NOT NULL DEFAULT 0,
+				size INTEGER NOT NULL DEFAULT 0,
+				sha256 TEXT NOT NULL DEFAULT '',
+				mime_type TEXT NOT NULL DEFAULT '',
+				content BLOB,
+				updated_at INTEGER NOT NULL,
+				PRIMARY KEY (volume_id, path)
+			)`,
+
+			`CREATE TABLE IF NOT EXISTS drive_versions (
+				id TEXT PRIMARY KEY,
+				volume_id TEXT NOT NULL REFERENCES drive_volumes(id) ON DELETE CASCADE,
+				version INTEGER NOT NULL,
+				message TEXT NOT NULL DEFAULT '',
+				file_count INTEGER NOT NULL DEFAULT 0,
+				snapshot_json TEXT NOT NULL DEFAULT '[]',
+				created_at INTEGER NOT NULL,
+				UNIQUE(volume_id, version)
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_drive_versions_vol ON drive_versions(volume_id, version DESC)`,
+
+			`CREATE TABLE IF NOT EXISTS attachments (
+				id TEXT PRIMARY KEY,
+				thread_id TEXT NOT NULL DEFAULT '',
+				filename TEXT NOT NULL,
+				mime_type TEXT NOT NULL DEFAULT '',
+				size INTEGER NOT NULL DEFAULT 0,
+				sha256 TEXT NOT NULL DEFAULT '',
+				local_path TEXT NOT NULL DEFAULT '',
+				url TEXT NOT NULL DEFAULT '',
+				width INTEGER NOT NULL DEFAULT 0,
+				height INTEGER NOT NULL DEFAULT 0,
+				created_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_attachments_thread ON attachments(thread_id, created_at ASC)`,
+
+			// --- Memory, Skills, MCP Servers, Settings, Usage Ledger, Notifications ---
+			`CREATE TABLE IF NOT EXISTS memory_topics (
+				id TEXT PRIMARY KEY,
+				scope TEXT NOT NULL,
+				project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+				file TEXT NOT NULL,
+				title TEXT NOT NULL,
+				description TEXT NOT NULL DEFAULT '',
+				body TEXT NOT NULL DEFAULT '',
+				source_thread_id TEXT NOT NULL DEFAULT '',
+				forgotten INTEGER NOT NULL DEFAULT 0,
+				forgotten_at INTEGER,
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_memory_scope_project ON memory_topics(scope, project_id, forgotten)`,
+
+			`CREATE TABLE IF NOT EXISTS skills (
+				id TEXT PRIMARY KEY,
+				name TEXT NOT NULL,
+				description TEXT NOT NULL DEFAULT '',
+				scope TEXT NOT NULL DEFAULT 'global',
+				project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+				source_path TEXT NOT NULL DEFAULT '',
+				globs_json TEXT NOT NULL DEFAULT '[]',
+				always_apply INTEGER NOT NULL DEFAULT 0,
+				enabled INTEGER NOT NULL DEFAULT 1,
+				content TEXT NOT NULL DEFAULT '',
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_skills_scope_project ON skills(scope, project_id)`,
+
+			`CREATE TABLE IF NOT EXISTS mcp_servers (
+				id TEXT PRIMARY KEY,
+				name TEXT NOT NULL,
+				scope TEXT NOT NULL DEFAULT 'global',
+				project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+				transport TEXT NOT NULL DEFAULT 'stdio',
+				command TEXT NOT NULL DEFAULT '',
+				args_json TEXT NOT NULL DEFAULT '[]',
+				cwd TEXT NOT NULL DEFAULT '',
+				env_json TEXT NOT NULL DEFAULT '{}',
+				url TEXT NOT NULL DEFAULT '',
+				headers_json TEXT NOT NULL DEFAULT '{}',
+				enabled INTEGER NOT NULL DEFAULT 1,
+				status TEXT NOT NULL DEFAULT 'disconnected',
+				last_error TEXT NOT NULL DEFAULT '',
+				instructions TEXT NOT NULL DEFAULT '',
+				tools_json TEXT NOT NULL DEFAULT '[]',
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_mcp_servers_scope_project ON mcp_servers(scope, project_id)`,
+
+			`CREATE TABLE IF NOT EXISTS settings (
+				key TEXT PRIMARY KEY,
+				value_json TEXT NOT NULL,
+				updated_at INTEGER NOT NULL
+			)`,
+
+			`CREATE TABLE IF NOT EXISTS usage_ledger (
+				id TEXT PRIMARY KEY,
+				thread_id TEXT NOT NULL DEFAULT '',
+				run_id TEXT NOT NULL DEFAULT '',
+				project_id TEXT NOT NULL DEFAULT '',
+				provider_id TEXT NOT NULL DEFAULT '',
+				model_id TEXT NOT NULL DEFAULT '',
+				input_tokens INTEGER NOT NULL DEFAULT 0,
+				output_tokens INTEGER NOT NULL DEFAULT 0,
+				cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+				cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+				reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+				total_tokens INTEGER NOT NULL DEFAULT 0,
+				estimated_cost_usd REAL NOT NULL DEFAULT 0,
+				recorded_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_usage_ledger_recorded ON usage_ledger(recorded_at DESC)`,
+			`CREATE INDEX IF NOT EXISTS idx_usage_ledger_project ON usage_ledger(project_id, recorded_at DESC)`,
+			`CREATE INDEX IF NOT EXISTS idx_usage_ledger_thread ON usage_ledger(thread_id, recorded_at DESC)`,
+
+			`CREATE TABLE IF NOT EXISTS notifications (
+				id TEXT PRIMARY KEY,
+				kind TEXT NOT NULL DEFAULT 'info',
+				title TEXT NOT NULL,
+				body TEXT NOT NULL DEFAULT '',
+				thread_id TEXT NOT NULL DEFAULT '',
+				issue_id TEXT NOT NULL DEFAULT '',
+				pull_id TEXT NOT NULL DEFAULT '',
+				read INTEGER NOT NULL DEFAULT 0,
+				created_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_notifications_read_created ON notifications(read, created_at DESC)`,
+
+			// --- Orchestration Event Log, Idempotent Command Receipts & Durable Effect Outbox ---
+			`CREATE TABLE IF NOT EXISTS events (
+				seq INTEGER PRIMARY KEY AUTOINCREMENT,
+				thread_id TEXT NOT NULL DEFAULT '',
+				run_id TEXT NOT NULL DEFAULT '',
+				event_type TEXT NOT NULL,
+				payload_json TEXT NOT NULL DEFAULT '{}',
+				occurred_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_events_thread_seq ON events(thread_id, seq ASC)`,
+			`CREATE INDEX IF NOT EXISTS idx_events_occurred ON events(occurred_at ASC)`,
+
+			`CREATE TABLE IF NOT EXISTS command_receipts (
+				command_id TEXT PRIMARY KEY,
+				thread_id TEXT NOT NULL DEFAULT '',
+				command_type TEXT NOT NULL,
+				result_seq INTEGER NOT NULL DEFAULT 0,
+				status TEXT NOT NULL DEFAULT 'accepted',
+				error TEXT NOT NULL DEFAULT '',
+				accepted_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_command_receipts_thread ON command_receipts(thread_id, accepted_at DESC)`,
+
+			`CREATE TABLE IF NOT EXISTS effect_outbox (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				thread_id TEXT NOT NULL DEFAULT '',
+				kind TEXT NOT NULL,
+				payload_json TEXT NOT NULL DEFAULT '{}',
+				replay_safe INTEGER NOT NULL DEFAULT 0,
+				attempts INTEGER NOT NULL DEFAULT 0,
+				max_attempts INTEGER NOT NULL DEFAULT 5,
+				status TEXT NOT NULL DEFAULT 'pending',
+				last_error TEXT NOT NULL DEFAULT '',
+				created_at INTEGER NOT NULL,
+				available_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_effect_outbox_claim ON effect_outbox(status, available_at ASC, id ASC)`,
+			`CREATE INDEX IF NOT EXISTS idx_effect_outbox_thread ON effect_outbox(thread_id, status, available_at ASC)`,
+		},
+	},
+	{
+		Version: 2,
+		Name:    "seed_default_issue_states",
+		Statements: []string{
+			`INSERT OR IGNORE INTO issue_states (id, name, category, color, position, is_default) VALUES
+				('state_backlog',     'Backlog',     'backlog',   '#8b949e', 0, 0),
+				('state_todo',        'Todo',        'unstarted', '#6e7681', 1, 1),
+				('state_in_progress', 'In Progress', 'started',   '#d29922', 2, 0),
+				('state_in_review',   'In Review',   'started',   '#a371f7', 3, 0),
+				('state_done',        'Done',        'completed', '#3fb950', 4, 0),
+				('state_canceled',    'Canceled',    'canceled',  '#f85149', 5, 0)`,
+		},
+	},
+}
+
+func (s *Store) migrate(ctx context.Context) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if _, err := s.writer.Execute(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+		version INTEGER PRIMARY KEY,
+		name TEXT NOT NULL,
+		applied_at INTEGER NOT NULL
+	)`); err != nil {
+		return fmt.Errorf("create schema_migrations: %w", err)
+	}
+
+	rows, err := s.writer.Query(ctx, "SELECT version FROM schema_migrations")
+	if err != nil {
+		return fmt.Errorf("read schema_migrations: %w", err)
+	}
+	applied := make(map[int]bool, len(rows.Values))
+	for _, row := range rows.Values {
+		if len(row) > 0 {
+			applied[asInt(row[0])] = true
+		}
+	}
+
+	ordered := make([]Migration, len(schemaMigrations))
+	copy(ordered, schemaMigrations)
+	sort.Slice(ordered, func(i, j int) bool {
+		return ordered[i].Version < ordered[j].Version
+	})
+
+	for _, m := range ordered {
+		if applied[m.Version] {
+			continue
+		}
+		stmts := make([]sqlite.Statement, 0, len(m.Statements)+1)
+		for _, sqlText := range m.Statements {
+			stmts = append(stmts, sqlite.Statement{SQL: sqlText})
+		}
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+			Args: []any{m.Version, m.Name, timeToInt64(nowUTC())},
+		})
+		if _, err := s.writer.Transaction(ctx, stmts); err != nil {
+			return fmt.Errorf("apply migration %d (%s): %w", m.Version, m.Name, err)
+		}
+	}
+	return nil
+}
+
+// SchemaVersion returns the highest applied migration version.
+func (s *Store) SchemaVersion(ctx context.Context) (int, error) {
+	rows, err := s.readQuery(ctx, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations")
+	if err != nil {
+		return 0, err
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
+		return 0, nil
+	}
+	return asInt(rows.Values[0][0]), nil
+}

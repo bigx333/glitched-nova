@@ -1,0 +1,1307 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"capy/internal/client"
+	"capy/internal/protocol"
+	"capy/internal/ui/state"
+	"capy/internal/ui/theme"
+)
+
+// NotifyFunc delivers an optional native OS notification.
+type NotifyFunc func(title, subtitle, body, group string)
+
+// clientBackend adapts *client.Client to state.Backend and manages initial
+// daemon hydration plus live subscribe.events streaming and CDC refreshes.
+type clientBackend struct {
+	mu       sync.RWMutex
+	client   *client.Client
+	notify   NotifyFunc
+	dispatch func(func())
+}
+
+var _ state.Backend = (*clientBackend)(nil)
+
+// newClientBackend creates a state.Backend adapter backed by cli (which may be
+// nil during startup and attached later via SetClient).
+func newClientBackend(cli *client.Client) *clientBackend {
+	return &clientBackend{client: cli}
+}
+
+// SetClient atomically replaces the underlying RPC client.
+func (b *clientBackend) SetClient(cli *client.Client) {
+	b.mu.Lock()
+	b.client = cli
+	b.mu.Unlock()
+}
+
+// Client returns the currently attached RPC client (may be nil).
+func (b *clientBackend) Client() *client.Client {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.client
+}
+
+// SetNotifyFunc registers a desktop notification callback for run completion
+// and pending runtime requests.
+func (b *clientBackend) SetNotifyFunc(fn NotifyFunc) {
+	b.mu.Lock()
+	b.notify = fn
+	b.mu.Unlock()
+}
+
+// SetDispatcher overrides UI-thread marshaling (used by headless ui.NewTester
+// tests to drain background updates onto the test goroutine without races).
+func (b *clientBackend) SetDispatcher(fn func(func())) {
+	b.mu.Lock()
+	b.dispatch = fn
+	b.mu.Unlock()
+}
+
+func (b *clientBackend) dispatchUI(st *state.AppState, fn func()) {
+	if fn == nil {
+		return
+	}
+	b.mu.RLock()
+	custom := b.dispatch
+	b.mu.RUnlock()
+	if custom != nil {
+		custom(fn)
+		return
+	}
+	if st != nil {
+		st.Dispatch(fn)
+		return
+	}
+	fn()
+}
+
+func (b *clientBackend) notifyUser(title, subtitle, body, group string) {
+	b.mu.RLock()
+	fn := b.notify
+	b.mu.RUnlock()
+	if fn != nil {
+		fn(title, subtitle, body, group)
+	}
+}
+
+func (b *clientBackend) ready() (*client.Client, error) {
+	if b == nil {
+		return nil, state.ErrBackendUnavailable
+	}
+	b.mu.RLock()
+	cli := b.client
+	b.mu.RUnlock()
+	if cli == nil {
+		return nil, state.ErrBackendUnavailable
+	}
+	return cli, nil
+}
+
+// --- state.Backend implementation ---
+
+func (b *clientBackend) Call(ctx context.Context, method string, params any, result any) error {
+	cli, err := b.ready()
+	if err != nil {
+		return err
+	}
+	return cli.Call(ctx, method, params, result)
+}
+
+func (b *clientBackend) DaemonHealth(ctx context.Context) (protocol.HealthStatus, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.HealthStatus{}, err
+	}
+	res, err := cli.DaemonHealth(ctx)
+	if err != nil || res == nil {
+		return protocol.HealthStatus{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) ListProjects(ctx context.Context, p protocol.ProjectListParams) (protocol.ProjectListResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.ProjectListResult{}, err
+	}
+	res, err := cli.ProjectList(ctx, p)
+	if err != nil || res == nil {
+		return protocol.ProjectListResult{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) CreateProject(ctx context.Context, p protocol.ProjectCreateParams) (protocol.Project, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.Project{}, err
+	}
+	res, err := cli.ProjectCreate(ctx, p)
+	if err != nil || res == nil {
+		return protocol.Project{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) ListThreads(ctx context.Context, p protocol.ThreadListParams) (protocol.ThreadListResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.ThreadListResult{}, err
+	}
+	res, err := cli.ThreadList(ctx, p)
+	if err != nil || res == nil {
+		return protocol.ThreadListResult{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) GetThread(ctx context.Context, id string) (protocol.Thread, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	res, err := cli.ThreadGet(ctx, id)
+	if err != nil || res == nil {
+		return protocol.Thread{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) CreateThread(ctx context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	res, err := cli.ThreadCreate(ctx, p)
+	if err != nil || res == nil {
+		return protocol.Thread{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	res, err := cli.ThreadUpdate(ctx, p)
+	if err != nil || res == nil {
+		return protocol.Thread{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) DeleteThread(ctx context.Context, id string) error {
+	cli, err := b.ready()
+	if err != nil {
+		return err
+	}
+	_, err = cli.ThreadDelete(ctx, id)
+	return err
+}
+
+func (b *clientBackend) ArchiveThread(ctx context.Context, id string, archive bool) error {
+	cli, err := b.ready()
+	if err != nil {
+		return err
+	}
+	_, err = cli.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: id, Value: archive})
+	return err
+}
+
+func (b *clientBackend) PinThread(ctx context.Context, id string, pinned bool) error {
+	cli, err := b.ready()
+	if err != nil {
+		return err
+	}
+	_, err = cli.ThreadPin(ctx, protocol.ThreadToggleParams{ID: id, Value: pinned})
+	return err
+}
+
+func (b *clientBackend) SettleThread(ctx context.Context, id string, settled bool) error {
+	cli, err := b.ready()
+	if err != nil {
+		return err
+	}
+	_, err = cli.ThreadSettle(ctx, protocol.ThreadToggleParams{ID: id, Value: settled})
+	return err
+}
+
+func (b *clientBackend) MarkThreadRead(ctx context.Context, id string, unread bool) error {
+	cli, err := b.ready()
+	if err != nil {
+		return err
+	}
+	_, err = cli.ThreadMarkRead(ctx, protocol.ThreadMarkReadParams{ID: id, Unread: unread})
+	return err
+}
+
+func (b *clientBackend) StopThread(ctx context.Context, p protocol.ThreadStopParams) error {
+	cli, err := b.ready()
+	if err != nil {
+		return err
+	}
+	_, err = cli.ThreadStop(ctx, p)
+	return err
+}
+
+func (b *clientBackend) ListMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.MessageListResult{}, err
+	}
+	res, err := cli.MessageList(ctx, p)
+	if err != nil || res == nil {
+		return protocol.MessageListResult{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) SendMessage(ctx context.Context, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.MessageSendResult{}, err
+	}
+	res, err := cli.MessageSend(ctx, p)
+	if err != nil || res == nil {
+		return protocol.MessageSendResult{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) ResolveRequest(ctx context.Context, p protocol.RequestResolveParams) error {
+	cli, err := b.ready()
+	if err != nil {
+		return err
+	}
+	_, err = cli.RequestResolve(ctx, p)
+	return err
+}
+
+func (b *clientBackend) ListFolders(ctx context.Context) (protocol.FolderListResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.FolderListResult{}, err
+	}
+	res, err := cli.FolderList(ctx)
+	if err != nil || res == nil {
+		return protocol.FolderListResult{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) ListTags(ctx context.Context) (protocol.TagListResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.TagListResult{}, err
+	}
+	res, err := cli.TagList(ctx)
+	if err != nil || res == nil {
+		return protocol.TagListResult{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) ListCaptains(ctx context.Context) (protocol.CaptainListResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.CaptainListResult{}, err
+	}
+	res, err := cli.CaptainList(ctx)
+	if err != nil || res == nil {
+		return protocol.CaptainListResult{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) ListProviders(ctx context.Context) (protocol.ProviderListResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.ProviderListResult{}, err
+	}
+	res, err := cli.ProviderList(ctx)
+	if err != nil || res == nil {
+		return protocol.ProviderListResult{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) ListIssues(ctx context.Context, p protocol.IssueListParams) (protocol.IssueListResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.IssueListResult{}, err
+	}
+	res, err := cli.IssueList(ctx, p)
+	if err != nil || res == nil {
+		return protocol.IssueListResult{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) ListPulls(ctx context.Context, p protocol.PRListParams) (protocol.PRListResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.PRListResult{}, err
+	}
+	res, err := cli.PRList(ctx, p)
+	if err != nil || res == nil {
+		return protocol.PRListResult{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) ListAutomations(ctx context.Context, p protocol.AutomationListParams) (protocol.AutomationListResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.AutomationListResult{}, err
+	}
+	res, err := cli.AutomationList(ctx, p)
+	if err != nil || res == nil {
+		return protocol.AutomationListResult{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) ListDriveVolumes(ctx context.Context, p protocol.DriveVolumeListParams) (protocol.DriveVolumeListResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.DriveVolumeListResult{}, err
+	}
+	res, err := cli.DriveVolumeList(ctx, p)
+	if err != nil || res == nil {
+		return protocol.DriveVolumeListResult{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) ListMemory(ctx context.Context, p protocol.MemoryListParams) (protocol.MemoryListResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.MemoryListResult{}, err
+	}
+	res, err := cli.MemoryList(ctx, p)
+	if err != nil || res == nil {
+		return protocol.MemoryListResult{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) ListSkills(ctx context.Context, p protocol.SkillListParams) (protocol.SkillListResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.SkillListResult{}, err
+	}
+	res, err := cli.SkillList(ctx, p)
+	if err != nil || res == nil {
+		return protocol.SkillListResult{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) ListMCPServers(ctx context.Context, p protocol.MCPListParams) (protocol.MCPListResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.MCPListResult{}, err
+	}
+	res, err := cli.MCPList(ctx, p)
+	if err != nil || res == nil {
+		return protocol.MCPListResult{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) GetSettings(ctx context.Context) (protocol.AppPreferences, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.AppPreferences{}, err
+	}
+	res, err := cli.SettingsGet(ctx)
+	if err != nil || res == nil {
+		return protocol.AppPreferences{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) UpdateSettings(ctx context.Context, prefs protocol.AppPreferences) (protocol.AppPreferences, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.AppPreferences{}, err
+	}
+	raw, err := json.Marshal(prefs)
+	if err != nil {
+		return protocol.AppPreferences{}, fmt.Errorf("marshal preferences: %w", err)
+	}
+	res, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: raw})
+	if err != nil || res == nil {
+		return protocol.AppPreferences{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) GetUsageSummary(ctx context.Context, p protocol.UsageSummaryParams) (protocol.UsageSummary, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.UsageSummary{}, err
+	}
+	res, err := cli.UsageSummary(ctx, p)
+	if err != nil || res == nil {
+		return protocol.UsageSummary{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) ListNotifications(ctx context.Context, p protocol.SettingsNotifListParams) (protocol.SettingsNotifListResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.SettingsNotifListResult{}, err
+	}
+	res, err := cli.SettingsNotificationList(ctx, p)
+	if err != nil || res == nil {
+		return protocol.SettingsNotifListResult{}, err
+	}
+	return *res, nil
+}
+
+func (b *clientBackend) SearchGlobal(ctx context.Context, p protocol.SearchGlobalParams) (protocol.SearchGlobalResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return protocol.SearchGlobalResult{}, err
+	}
+	res, err := cli.SearchGlobal(ctx, p)
+	if err != nil || res == nil {
+		return protocol.SearchGlobalResult{}, err
+	}
+	return *res, nil
+}
+
+// --- Hydration ---
+
+type hydrateSnapshot struct {
+	projects      []protocol.Project
+	hasProjects   bool
+	threads       []protocol.Thread
+	hasThreads    bool
+	folders       []protocol.Folder
+	hasFolders    bool
+	tags          []protocol.Tag
+	hasTags       bool
+	captains      []protocol.Thread
+	hasCaptains   bool
+	issues        []protocol.Issue
+	hasIssues     bool
+	issueStates   []protocol.IssueState
+	hasStates     bool
+	issueLabels   []protocol.IssueLabel
+	hasLabels     bool
+	automations   []protocol.Automation
+	hasAuto       bool
+	driveVolumes  []protocol.DriveVolume
+	hasDrive      bool
+	memoryTopics  []protocol.MemoryTopic
+	hasMemory     bool
+	skills        []protocol.Skill
+	hasSkills     bool
+	mcpServers    []protocol.MCPServer
+	hasMCP        bool
+	providers     []protocol.ProviderInfo
+	hasProviders  bool
+	models        []protocol.ModelInfo
+	hasModels     bool
+	prefs         *protocol.AppPreferences
+	usage         *protocol.UsageSummary
+	notifications []protocol.NotificationItem
+	hasNotifs     bool
+}
+
+// Hydrate loads the initial daemon state across all Capy domains concurrently
+// and applies the snapshot onto st on the UI thread via st.Dispatch.
+func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
+	cli, err := b.ready()
+	if err != nil {
+		return err
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	var (
+		mu       sync.Mutex
+		snap     hydrateSnapshot
+		coreErrs []error
+		wg       sync.WaitGroup
+	)
+
+	fetch := func(core bool, fn func(context.Context) error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := fn(reqCtx); err != nil && core {
+				mu.Lock()
+				coreErrs = append(coreErrs, err)
+				mu.Unlock()
+			}
+		}()
+	}
+
+	fetch(true, func(c context.Context) error {
+		res, err := cli.ProjectList(c, protocol.ProjectListParams{})
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.projects = res.Projects
+		snap.hasProjects = true
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(true, func(c context.Context) error {
+		res, err := cli.ThreadList(c, protocol.ThreadListParams{Limit: 500})
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.threads = res.Threads
+		snap.hasThreads = true
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
+		res, err := cli.FolderList(c)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.folders = res.Folders
+		snap.hasFolders = true
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
+		res, err := cli.TagList(c)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.tags = res.Tags
+		snap.hasTags = true
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
+		res, err := cli.CaptainList(c)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.captains = res.Captains
+		snap.hasCaptains = true
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
+		res, err := cli.IssueList(c, protocol.IssueListParams{})
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.issues = res.Issues
+		snap.hasIssues = true
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
+		res, err := cli.IssueStateList(c)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.issueStates = res.States
+		snap.hasStates = true
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
+		res, err := cli.IssueLabelList(c)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.issueLabels = res.Labels
+		snap.hasLabels = true
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
+		res, err := cli.AutomationList(c, protocol.AutomationListParams{})
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.automations = res.Automations
+		snap.hasAuto = true
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
+		res, err := cli.DriveVolumeList(c, protocol.DriveVolumeListParams{})
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.driveVolumes = res.Volumes
+		snap.hasDrive = true
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
+		res, err := cli.MemoryList(c, protocol.MemoryListParams{})
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.memoryTopics = res.Topics
+		snap.hasMemory = true
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
+		res, err := cli.SkillList(c, protocol.SkillListParams{})
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.skills = res.Skills
+		snap.hasSkills = true
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
+		res, err := cli.MCPList(c, protocol.MCPListParams{})
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.mcpServers = res.Servers
+		snap.hasMCP = true
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
+		res, err := cli.ProviderList(c)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.providers = res.Providers
+		snap.hasProviders = true
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
+		res, err := cli.ProviderModels(c, protocol.ProviderModelsParams{})
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.models = res.Models
+		snap.hasModels = true
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
+		res, err := cli.SettingsGet(c)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.prefs = res
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
+		from := time.Now().UTC().AddDate(0, 0, -30)
+		to := time.Now().UTC()
+		res, err := cli.UsageSummary(c, protocol.UsageSummaryParams{From: &from, To: &to})
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.usage = res
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
+		res, err := cli.SettingsNotificationList(c, protocol.SettingsNotifListParams{Limit: 100})
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.notifications = res.Notifications
+		snap.hasNotifs = true
+		mu.Unlock()
+		return nil
+	})
+
+	wg.Wait()
+
+	if len(coreErrs) > 0 && !snap.hasProjects && !snap.hasThreads {
+		return errors.Join(coreErrs...)
+	}
+
+	b.dispatchUI(st, func() {
+		if snap.hasProjects {
+			st.Projects = snap.projects
+		}
+		if snap.hasThreads {
+			st.Threads = snap.threads
+			syncOpenTabTitles(st)
+		}
+		if snap.hasFolders {
+			st.Folders = snap.folders
+		}
+		if snap.hasTags {
+			st.Tags = snap.tags
+		}
+		if snap.hasCaptains {
+			st.Captains = snap.captains
+		}
+		if snap.hasIssues {
+			st.Issues = snap.issues
+		}
+		if snap.hasStates {
+			st.IssueStates = snap.issueStates
+		}
+		if snap.hasLabels {
+			st.IssueLabels = snap.issueLabels
+		}
+		if snap.hasAuto {
+			st.Automations = snap.automations
+		}
+		if snap.hasDrive {
+			st.DriveVolumes = snap.driveVolumes
+		}
+		if snap.hasMemory {
+			st.MemoryTopics = snap.memoryTopics
+		}
+		if snap.hasSkills {
+			st.Skills = snap.skills
+		}
+		if snap.hasMCP {
+			st.MCPServers = snap.mcpServers
+		}
+		if snap.hasProviders {
+			st.Providers = snap.providers
+		}
+		if snap.hasModels {
+			st.Models = snap.models
+		}
+		if snap.prefs != nil {
+			st.ApplyPreferences(*snap.prefs)
+		}
+		if snap.usage != nil {
+			u := *snap.usage
+			st.Usage = &u
+		}
+		if snap.hasNotifs {
+			st.Notifications = snap.notifications
+		}
+	})
+
+	return nil
+}
+
+// --- Realtime event stream + CDC targeted refresher ---
+
+// RunEventStream subscribes to subscribe.events with reconnect awareness,
+// forwards every protocol.RealtimeEvent into st.ApplyRealtimeEvent on the UI
+// thread, triggers targeted refreshes on CDC HintEvents, and plays completion/
+// attention audio cues and optional OS notifications.
+func (b *clientBackend) RunEventStream(ctx context.Context, st *state.AppState, soundPlayer *theme.SoundPlayer) error {
+	if st == nil {
+		return errors.New("app state is required")
+	}
+
+	refresher := newCDCRefresher(ctx, b, st)
+	defer refresher.stop()
+
+	var (
+		lastSeq        int64
+		needsRehydrate bool
+	)
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		cli, err := b.ready()
+		if err != nil {
+			if !sleepCtx(ctx, 200*time.Millisecond) {
+				return ctx.Err()
+			}
+			continue
+		}
+
+		if cli.State() != client.StateConnected {
+			if !sleepCtx(ctx, 200*time.Millisecond) {
+				return ctx.Err()
+			}
+			continue
+		}
+
+		if needsRehydrate {
+			_ = b.Hydrate(ctx, st)
+			needsRehydrate = false
+		}
+
+		stream, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{
+			AfterSeq: lastSeq,
+		})
+		if err != nil {
+			if errors.Is(err, client.ErrClientClosed) {
+				return err
+			}
+			needsRehydrate = true
+			if !sleepCtx(ctx, 300*time.Millisecond) {
+				return ctx.Err()
+			}
+			continue
+		}
+
+		for {
+			var ev protocol.RealtimeEvent
+			ok, err := stream.NextContext(ctx, &ev)
+			if err != nil {
+				_ = stream.Cancel()
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if errors.Is(err, client.ErrClientClosed) {
+					return err
+				}
+				needsRehydrate = true
+				break
+			}
+			if !ok {
+				_ = stream.Cancel()
+				needsRehydrate = true
+				break
+			}
+
+			if ev.Hint != nil && ev.Hint.Seq > lastSeq {
+				lastSeq = ev.Hint.Seq
+			}
+			if ev.Delta != nil && ev.Delta.Seq > lastSeq {
+				lastSeq = ev.Delta.Seq
+			}
+
+			evCopy := ev
+			b.dispatchUI(st, func() {
+				st.ApplyRealtimeEvent(evCopy)
+				b.handleSideEffectsOnUI(st, evCopy, soundPlayer)
+			})
+
+			if ev.Type == protocol.RealtimeHint && ev.Hint != nil {
+				refresher.enqueue(*ev.Hint)
+			} else if ev.Type == protocol.RealtimeDelta && ev.Delta != nil {
+				switch ev.Delta.Kind {
+				case protocol.DeltaRunEnd:
+					refresher.enqueue(protocol.HintEvent{
+						Table:  protocol.TableThreads,
+						Op:     protocol.HintUpdate,
+						Scopes: protocol.HintScopes{ThreadID: ev.Delta.ThreadID},
+					})
+					if ev.Delta.ThreadID != "" {
+						refresher.enqueue(protocol.HintEvent{
+							Table:  protocol.TableMessages,
+							Op:     protocol.HintUpdate,
+							Scopes: protocol.HintScopes{ThreadID: ev.Delta.ThreadID},
+						})
+					}
+					refresher.enqueue(protocol.HintEvent{
+						Table: protocol.TableUsage,
+						Op:    protocol.HintUpdate,
+					})
+				case protocol.DeltaRuntimeRequest:
+					if ev.Delta.ThreadID != "" {
+						refresher.enqueue(protocol.HintEvent{
+							Table:  protocol.TableRuntimeRequests,
+							Op:     protocol.HintUpdate,
+							Scopes: protocol.HintScopes{ThreadID: ev.Delta.ThreadID},
+						})
+					}
+				}
+			}
+		}
+
+		if !sleepCtx(ctx, 250*time.Millisecond) {
+			return ctx.Err()
+		}
+	}
+}
+
+// handleSideEffectsOnUI runs on the UI thread immediately after st.ApplyRealtimeEvent.
+func (b *clientBackend) handleSideEffectsOnUI(st *state.AppState, ev protocol.RealtimeEvent, soundPlayer *theme.SoundPlayer) {
+	if ev.Type != protocol.RealtimeDelta || ev.Delta == nil {
+		return
+	}
+	d := ev.Delta
+	switch d.Kind {
+	case protocol.DeltaRunEnd:
+		if d.RunEnd == nil {
+			return
+		}
+		// st.ApplyRealtimeEvent already plays st.Sound on RunStatusCompleted.
+		// Play via soundPlayer only if st.Sound is nil (avoid double sound).
+		if d.RunEnd.Status == protocol.RunStatusCompleted && st.Sound == nil && soundPlayer != nil && st.Preferences.CompletionSound != "" {
+			soundPlayer.Play(st.Preferences.CompletionSound)
+		}
+		if st.Preferences.SystemNotifications {
+			title := "Turn completed"
+			body := "Your agent finished its run."
+			if d.RunEnd.Status == protocol.RunStatusFailed {
+				title = "Run failed"
+				if d.RunEnd.Error != "" {
+					body = d.RunEnd.Error
+				}
+			}
+			subtitle := ""
+			if th, ok := st.FindThread(d.ThreadID); ok && th.Title != "" {
+				subtitle = th.Title
+			}
+			if d.RunEnd.Status == protocol.RunStatusCompleted || d.RunEnd.Status == protocol.RunStatusFailed {
+				b.notifyUser(title, subtitle, body, "capy.run."+d.ThreadID)
+			}
+		}
+
+	case protocol.DeltaRuntimeRequest:
+		if d.RuntimeRequest == nil {
+			return
+		}
+		req := d.RuntimeRequest.Request
+		if req.Status != protocol.RequestStatusPending {
+			return
+		}
+		player := soundPlayer
+		if player == nil {
+			player = st.Sound
+		}
+		if player != nil && st.Preferences.CompletionSound != "" {
+			player.Play("knock")
+		}
+		if st.Preferences.SystemNotifications {
+			subtitle := req.Title
+			if subtitle == "" {
+				subtitle = "Action required"
+			}
+			body := req.Description
+			if body == "" {
+				body = fmt.Sprintf("Thread needs your %s response.", req.Kind)
+			}
+			b.notifyUser("Capy needs your input", subtitle, body, "capy.req."+req.ID)
+		}
+	}
+}
+
+// --- Debounced CDC Refresher ---
+
+type cdcRefresher struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	backend *clientBackend
+	state   *state.AppState
+
+	mu      sync.Mutex
+	pending map[string]protocol.HintEvent
+	wakeCh  chan struct{}
+	wg      sync.WaitGroup
+}
+
+func newCDCRefresher(parent context.Context, b *clientBackend, st *state.AppState) *cdcRefresher {
+	ctx, cancel := context.WithCancel(parent)
+	r := &cdcRefresher{
+		ctx:     ctx,
+		cancel:  cancel,
+		backend: b,
+		state:   st,
+		pending: make(map[string]protocol.HintEvent),
+		wakeCh:  make(chan struct{}, 1),
+	}
+	r.wg.Add(1)
+	go r.loop()
+	return r
+}
+
+func (r *cdcRefresher) stop() {
+	r.cancel()
+	r.wg.Wait()
+}
+
+func (r *cdcRefresher) enqueue(h protocol.HintEvent) {
+	if h.Table == "" {
+		return
+	}
+	key := h.Table
+	if h.Scopes.ThreadID != "" && (h.Table == protocol.TableMessages || h.Table == protocol.TableTurnItems || h.Table == protocol.TableRuntimeRequests || h.Table == protocol.TableQueuedMessages) {
+		key = h.Table + ":" + h.Scopes.ThreadID
+	}
+	r.mu.Lock()
+	r.pending[key] = h
+	r.mu.Unlock()
+	select {
+	case r.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (r *cdcRefresher) loop() {
+	defer r.wg.Done()
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-r.wakeCh:
+			// Brief 40ms coalesce window so multi-table transactions collapse into one refresh batch.
+			if !sleepCtx(r.ctx, 40*time.Millisecond) {
+				return
+			}
+			r.mu.Lock()
+			batch := r.pending
+			r.pending = make(map[string]protocol.HintEvent)
+			r.mu.Unlock()
+
+			for _, hint := range batch {
+				if r.ctx.Err() != nil {
+					return
+				}
+				r.refreshTable(hint)
+			}
+		}
+	}
+}
+
+func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
+	cli, err := r.backend.ready()
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
+	defer cancel()
+
+	switch h.Table {
+	case protocol.TableProjects, protocol.TableProjectRepos, protocol.TableProjectSetups, protocol.TableEnvVars, protocol.TableWorktrees:
+		res, err := cli.ProjectList(ctx, protocol.ProjectListParams{})
+		if err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.Projects = res.Projects })
+		}
+
+	case protocol.TableThreads, protocol.TableRuns:
+		res, err := cli.ThreadList(ctx, protocol.ThreadListParams{Limit: 500})
+		if err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() {
+				r.state.Threads = res.Threads
+				syncOpenTabTitles(r.state)
+			})
+		}
+		if caps, err := cli.CaptainList(ctx); err == nil && caps != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.Captains = caps.Captains })
+		}
+
+	case protocol.TableMessages, protocol.TableTurnItems:
+		tid := h.Scopes.ThreadID
+		if tid == "" {
+			return
+		}
+		res, err := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: tid, Limit: 200})
+		if err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() {
+				mergeThreadMessages(r.state, tid, res.Messages)
+			})
+		}
+
+	case protocol.TableRuntimeRequests:
+		tid := h.Scopes.ThreadID
+		res, err := cli.RequestList(ctx, protocol.RequestListParams{ThreadID: tid})
+		if err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() {
+				if tid != "" {
+					r.state.ActiveRequests[tid] = res.Requests
+				} else {
+					grouped := make(map[string][]protocol.RuntimeRequest)
+					for _, req := range res.Requests {
+						grouped[req.ThreadID] = append(grouped[req.ThreadID], req)
+					}
+					for k, v := range grouped {
+						r.state.ActiveRequests[k] = v
+					}
+				}
+			})
+		}
+
+	case protocol.TableQueuedMessages:
+		tid := h.Scopes.ThreadID
+		if tid == "" {
+			return
+		}
+		res, err := cli.MessageQueueList(ctx, tid)
+		if err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() {
+				r.state.QueuedMessages[tid] = res.Items
+			})
+		}
+
+	case protocol.TableFolders, protocol.TableFolderItems:
+		res, err := cli.FolderList(ctx)
+		if err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.Folders = res.Folders })
+		}
+
+	case protocol.TableTags, protocol.TableThreadTags:
+		res, err := cli.TagList(ctx)
+		if err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.Tags = res.Tags })
+		}
+
+	case protocol.TableIssues, protocol.TableIssueComments, protocol.TableIssueRelations:
+		res, err := cli.IssueList(ctx, protocol.IssueListParams{})
+		if err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.Issues = res.Issues })
+		}
+
+	case protocol.TableIssueStates:
+		res, err := cli.IssueStateList(ctx)
+		if err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.IssueStates = res.States })
+		}
+
+	case protocol.TableIssueLabels:
+		res, err := cli.IssueLabelList(ctx)
+		if err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.IssueLabels = res.Labels })
+		}
+
+	case protocol.TableAutomations, protocol.TableAutomationRuns:
+		res, err := cli.AutomationList(ctx, protocol.AutomationListParams{})
+		if err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.Automations = res.Automations })
+		}
+
+	case protocol.TableDriveVolumes, protocol.TableDriveEntries, protocol.TableDriveVersions:
+		res, err := cli.DriveVolumeList(ctx, protocol.DriveVolumeListParams{})
+		if err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.DriveVolumes = res.Volumes })
+		}
+
+	case protocol.TableMemoryTopics:
+		res, err := cli.MemoryList(ctx, protocol.MemoryListParams{})
+		if err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.MemoryTopics = res.Topics })
+		}
+
+	case protocol.TableSkills:
+		res, err := cli.SkillList(ctx, protocol.SkillListParams{})
+		if err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.Skills = res.Skills })
+		}
+
+	case protocol.TableMCPServers:
+		res, err := cli.MCPList(ctx, protocol.MCPListParams{})
+		if err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.MCPServers = res.Servers })
+		}
+
+	case protocol.TablePreferences, protocol.TableCustomThemes:
+		res, err := cli.SettingsGet(ctx)
+		if err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.ApplyPreferences(*res) })
+		}
+
+	case protocol.TableUsage:
+		from := time.Now().UTC().AddDate(0, 0, -30)
+		to := time.Now().UTC()
+		res, err := cli.UsageSummary(ctx, protocol.UsageSummaryParams{From: &from, To: &to})
+		if err == nil && res != nil {
+			u := *res
+			r.backend.dispatchUI(r.state, func() { r.state.Usage = &u })
+		}
+
+	case protocol.TableNotifications:
+		res, err := cli.SettingsNotificationList(ctx, protocol.SettingsNotifListParams{Limit: 100})
+		if err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.Notifications = res.Notifications })
+		}
+	}
+}
+
+// mergeThreadMessages reconciles committed DB messages with any active in-flight
+// streaming assistant message so live deltas are never overwritten by a stale read.
+func mergeThreadMessages(st *state.AppState, threadID string, fetched []protocol.Message) {
+	existing := st.ActiveMessages[threadID]
+	merged := make([]protocol.Message, len(fetched))
+	copy(merged, fetched)
+
+	for _, cur := range existing {
+		if cur.Status != "streaming" {
+			continue
+		}
+		idx := slices.IndexFunc(merged, func(m protocol.Message) bool { return m.ID == cur.ID })
+		if idx >= 0 {
+			if merged[idx].Status == "streaming" && len(cur.Text) > len(merged[idx].Text) {
+				merged[idx].Text = cur.Text
+			}
+			if merged[idx].Status == "streaming" && len(cur.Reasoning) > len(merged[idx].Reasoning) {
+				merged[idx].Reasoning = cur.Reasoning
+			}
+		} else {
+			merged = append(merged, cur)
+		}
+	}
+	st.ActiveMessages[threadID] = merged
+}
+
+func syncOpenTabTitles(st *state.AppState) {
+	for i := range st.Tabs {
+		if st.Tabs[i].Route.Kind == state.RouteThread && st.Tabs[i].Route.ID != "" {
+			if th, ok := st.FindThread(st.Tabs[i].Route.ID); ok && strings.TrimSpace(th.Title) != "" {
+				st.Tabs[i].Title = th.Title
+			}
+		}
+	}
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}

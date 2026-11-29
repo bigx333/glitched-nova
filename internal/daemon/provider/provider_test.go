@@ -1,0 +1,1442 @@
+package provider
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"capy/internal/protocol"
+)
+
+// TestHelperProcess is invoked as a subprocess by unit tests to emulate
+// Claude Code CLI, Codex app-server, and process-group teardown behavior.
+func TestHelperProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
+		return
+	}
+	mode := os.Getenv("HELPER_MODE")
+	args := extractHelperArgs(os.Args)
+
+	switch mode {
+	case "claude":
+		runHelperClaude(args)
+	case "codex":
+		runHelperCodex(args)
+	case "codex-unauth":
+		runHelperCodexUnauth(args)
+	case "pgid-sleeper":
+		runHelperPGIDSleeper()
+	case "pgid-child":
+		select {}
+	default:
+		fmt.Fprintf(os.Stderr, "unknown HELPER_MODE %q\n", mode)
+		os.Exit(2)
+	}
+	os.Exit(0)
+}
+
+func extractHelperArgs(osArgs []string) []string {
+	for i, a := range osArgs {
+		if a == "--" {
+			return osArgs[i+1:]
+		}
+	}
+	return nil
+}
+
+func helperClaudeAdapter(t *testing.T) *ClaudeAdapter {
+	t.Helper()
+	return NewClaudeAdapter(ClaudeConfig{
+		BinaryPath:        os.Args[0],
+		ExtraArgs:         []string{"-test.run=TestHelperProcess", "--"},
+		ProbeTimeout:      3 * time.Second,
+		HeartbeatInterval: 40 * time.Millisecond,
+		Env: map[string]string{
+			"GO_WANT_HELPER_PROCESS": "1",
+			"HELPER_MODE":            "claude",
+		},
+	})
+}
+
+func helperCodexAdapter(t *testing.T, mode string) *CodexAdapter {
+	t.Helper()
+	if mode == "" {
+		mode = "codex"
+	}
+	return NewCodexAdapter(CodexConfig{
+		BinaryPath:        os.Args[0],
+		ExtraArgs:         []string{"-test.run=TestHelperProcess", "--"},
+		ProbeTimeout:      3 * time.Second,
+		HeartbeatInterval: 40 * time.Millisecond,
+		Env: map[string]string{
+			"GO_WANT_HELPER_PROCESS": "1",
+			"HELPER_MODE":            mode,
+		},
+	})
+}
+
+// --- Helper Subprocess Implementations ---
+
+func runHelperClaude(args []string) {
+	if len(args) > 0 && args[0] == "--version" {
+		fmt.Println("2.1.12 (Claude Code)")
+		return
+	}
+	if len(args) >= 3 && args[0] == "auth" && args[1] == "status" && args[2] == "--json" {
+		fmt.Println(`{"loggedIn":true,"email":"dev@capy.local","subscriptionType":"max","authMethod":"oauth"}`)
+		return
+	}
+
+	// Verify expected stream-json flags.
+	var hasInput, hasOutput, hasVerbose bool
+	var resumeID, model string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--input-format":
+			if i+1 < len(args) && args[i+1] == "stream-json" {
+				hasInput = true
+			}
+		case "--output-format":
+			if i+1 < len(args) && args[i+1] == "stream-json" {
+				hasOutput = true
+			}
+		case "--verbose":
+			hasVerbose = true
+		case "--resume":
+			if i+1 < len(args) {
+				resumeID = args[i+1]
+			}
+		case "--model":
+			if i+1 < len(args) {
+				model = args[i+1]
+			}
+		}
+	}
+	if !hasInput || !hasOutput || !hasVerbose {
+		fmt.Fprintf(os.Stderr, "missing required stream-json args: %v\n", args)
+		os.Exit(2)
+	}
+
+	sid := resumeID
+	if sid == "" {
+		sid = "claude_sess_42"
+	}
+	if model == "" {
+		model = "claude-sonnet-4-6"
+	}
+
+	writeLine := func(v any) {
+		b, _ := json.Marshal(v)
+		fmt.Println(string(b))
+	}
+
+	writeLine(map[string]any{
+		"type":       "system",
+		"subtype":    "init",
+		"session_id": sid,
+		"model":      model,
+		"tools":      []string{"Bash", "Read", "Edit"},
+		"cwd":        ".",
+	})
+
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var in map[string]any
+		if err := json.Unmarshal([]byte(line), &in); err != nil {
+			continue
+		}
+		if in["type"] != "user" {
+			continue
+		}
+		prompt := extractHelperUserText(in)
+
+		switch prompt {
+		case "ask_approval":
+			// 1. Thinking + text + tool_use forming via stream_event.
+			writeLine(map[string]any{
+				"type": "stream_event",
+				"event": map[string]any{
+					"type": "message_start",
+					"message": map[string]any{
+						"id":    "msg_claude_1",
+						"usage": map[string]any{"input_tokens": 120, "cache_read_input_tokens": 30},
+					},
+				},
+			})
+			writeLine(map[string]any{
+				"type": "stream_event",
+				"event": map[string]any{
+					"type":  "content_block_delta",
+					"index": 0,
+					"delta": map[string]any{"type": "thinking_delta", "thinking": "Checking tests..."},
+				},
+			})
+			writeLine(map[string]any{
+				"type": "stream_event",
+				"event": map[string]any{
+					"type":  "content_block_delta",
+					"index": 1,
+					"delta": map[string]any{"type": "text_delta", "text": "Running "},
+				},
+			})
+			writeLine(map[string]any{
+				"type": "stream_event",
+				"event": map[string]any{
+					"type":  "content_block_delta",
+					"index": 1,
+					"delta": map[string]any{"type": "text_delta", "text": "go test."},
+				},
+			})
+			writeLine(map[string]any{
+				"type": "stream_event",
+				"event": map[string]any{
+					"type":  "content_block_start",
+					"index": 2,
+					"content_block": map[string]any{
+						"type": "tool_use",
+						"id":   "toolu_1",
+						"name": "Bash",
+					},
+				},
+			})
+			writeLine(map[string]any{
+				"type": "stream_event",
+				"event": map[string]any{
+					"type":  "content_block_delta",
+					"index": 2,
+					"delta": map[string]any{"type": "input_json_delta", "partial_json": `{"command":"go test ./..."}`},
+				},
+			})
+			writeLine(map[string]any{
+				"type": "stream_event",
+				"event": map[string]any{
+					"type":  "content_block_stop",
+					"index": 2,
+				},
+			})
+
+			// 2. Ask for permission via control_request.
+			writeLine(map[string]any{
+				"type":       "control_request",
+				"request_id": "perm_1",
+				"request": map[string]any{
+					"subtype":     "can_use_tool",
+					"tool_name":   "Bash",
+					"tool_use_id": "toolu_1",
+					"input":       map[string]any{"command": "go test ./..."},
+					"description": "Run unit tests",
+				},
+			})
+
+			// Wait for control_response and optional steer before finishing.
+			approved := false
+			for scanner.Scan() {
+				var resp map[string]any
+				if json.Unmarshal(scanner.Bytes(), &resp) != nil {
+					continue
+				}
+				if resp["type"] == "control_response" {
+					inner, _ := resp["response"].(map[string]any)
+					body, _ := inner["response"].(map[string]any)
+					if inner["request_id"] == "perm_1" && body["behavior"] == "allow" {
+						approved = true
+					}
+					break
+				}
+			}
+			if !approved {
+				fmt.Fprintln(os.Stderr, "expected allow control_response for perm_1")
+				os.Exit(3)
+			}
+
+			// Emit tool_result user message.
+			writeLine(map[string]any{
+				"type": "user",
+				"message": map[string]any{
+					"role": "user",
+					"content": []map[string]any{
+						{
+							"type":        "tool_result",
+							"tool_use_id": "toolu_1",
+							"content":     "PASS\nok capy/internal/daemon/provider 0.12s\n",
+							"is_error":    false,
+						},
+					},
+				},
+			})
+
+			// Emit duplicate assistant text block to verify deduplication.
+			writeLine(map[string]any{
+				"type": "assistant",
+				"message": map[string]any{
+					"id": "msg_claude_1",
+					"content": []map[string]any{
+						{"type": "text", "text": "Running go test."},
+					},
+				},
+			})
+
+			// Emit final result.
+			writeLine(map[string]any{
+				"type":           "result",
+				"subtype":        "success",
+				"session_id":     sid,
+				"is_error":       false,
+				"total_cost_usd": 0.0125,
+				"usage": map[string]any{
+					"input_tokens":            120,
+					"output_tokens":           45,
+					"cache_read_input_tokens": 30,
+				},
+			})
+
+		case "steerable_turn":
+			writeLine(map[string]any{
+				"type": "stream_event",
+				"event": map[string]any{
+					"type":  "content_block_delta",
+					"index": 0,
+					"delta": map[string]any{"type": "text_delta", "text": "working..."},
+				},
+			})
+			for scanner.Scan() {
+				var steerIn map[string]any
+				if json.Unmarshal(scanner.Bytes(), &steerIn) != nil {
+					continue
+				}
+				if steerID, _ := steerIn["steer_id"].(string); steerID != "" {
+					writeLine(map[string]any{
+						"type":     "system",
+						"subtype":  "steer_ack",
+						"steer_id": steerID,
+						"text":     extractHelperUserText(steerIn),
+					})
+					break
+				}
+			}
+			writeLine(map[string]any{
+				"type":       "result",
+				"subtype":    "success",
+				"session_id": sid,
+				"is_error":   false,
+			})
+
+		case "interruptible_turn":
+			writeLine(map[string]any{
+				"type": "stream_event",
+				"event": map[string]any{
+					"type":  "content_block_delta",
+					"index": 0,
+					"delta": map[string]any{"type": "text_delta", "text": "starting long job"},
+				},
+			})
+			for scanner.Scan() {
+				var ctrlIn map[string]any
+				if json.Unmarshal(scanner.Bytes(), &ctrlIn) != nil {
+					continue
+				}
+				if ctrlIn["type"] == "control_request" {
+					reqMap, _ := ctrlIn["request"].(map[string]any)
+					if reqMap["subtype"] == "interrupt" {
+						writeLine(map[string]any{
+							"type":       "result",
+							"subtype":    "interrupted",
+							"session_id": sid,
+							"is_error":   false,
+						})
+						break
+					}
+				}
+			}
+
+		case "crash_on_steer":
+			// Emit open tool call, wait for steer, then crash BEFORE acking steer.
+			writeLine(map[string]any{
+				"type": "assistant",
+				"message": map[string]any{
+					"id": "msg_crash",
+					"content": []map[string]any{
+						{
+							"type":  "tool_use",
+							"id":    "toolu_open",
+							"name":  "Bash",
+							"input": map[string]any{"command": "sleep 999"},
+						},
+					},
+				},
+			})
+			for scanner.Scan() {
+				var steerIn map[string]any
+				if json.Unmarshal(scanner.Bytes(), &steerIn) != nil {
+					continue
+				}
+				if steerID, _ := steerIn["steer_id"].(string); steerID != "" {
+					fmt.Fprintln(os.Stderr, "simulated crash before steer ack")
+					os.Exit(1)
+				}
+			}
+
+		case "silent_wait":
+			// Stay completely silent while waiting for interrupt to test heartbeats
+			// and confirm no silence-based stall timeout kills the process.
+			for scanner.Scan() {
+				var ctrlIn map[string]any
+				if json.Unmarshal(scanner.Bytes(), &ctrlIn) != nil {
+					continue
+				}
+				if ctrlIn["type"] == "control_request" {
+					writeLine(map[string]any{
+						"type":       "result",
+						"subtype":    "interrupted",
+						"session_id": sid,
+					})
+					break
+				}
+			}
+
+		default:
+			writeLine(map[string]any{
+				"type": "assistant",
+				"message": map[string]any{
+					"id": "msg_echo",
+					"content": []map[string]any{
+						{"type": "text", "text": "echo:" + prompt},
+					},
+				},
+			})
+			writeLine(map[string]any{
+				"type":       "result",
+				"subtype":    "success",
+				"session_id": sid,
+			})
+		}
+	}
+}
+
+func extractHelperUserText(in map[string]any) string {
+	msg, _ := in["message"].(map[string]any)
+	content, _ := msg["content"].([]any)
+	for _, item := range content {
+		m, _ := item.(map[string]any)
+		if t, _ := m["text"].(string); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func runHelperCodex(args []string) {
+	if len(args) > 0 && args[0] == "--version" {
+		fmt.Println("codex-cli 0.42.0")
+		return
+	}
+	if len(args) >= 2 && args[0] == "login" && args[1] == "status" {
+		fmt.Println("Logged in using ChatGPT (dev@capy.local)")
+		return
+	}
+	if len(args) == 0 || args[0] != "app-server" {
+		fmt.Fprintf(os.Stderr, "unexpected codex args: %v\n", args)
+		os.Exit(2)
+	}
+
+	writeFrame := func(v any) {
+		b, _ := json.Marshal(v)
+		fmt.Println(string(b))
+	}
+
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+
+	threadID := "thr_codex_99"
+	turnSeq := 0
+
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params map[string]any  `json:"params"`
+		}
+		if err := json.Unmarshal([]byte(line), &req); err != nil {
+			continue
+		}
+
+		switch req.Method {
+		case "initialize":
+			writeFrame(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"userAgent": "codex-app-server/0.42.0",
+				},
+			})
+		case "initialized":
+			// Notification; no response.
+		case "thread/start":
+			writeFrame(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"thread": map[string]any{
+						"id":    threadID,
+						"model": "gpt-5.4",
+						"cwd":   req.Params["cwd"],
+					},
+				},
+			})
+		case "thread/resume":
+			if tid, _ := req.Params["threadId"].(string); tid != "" {
+				threadID = tid
+			}
+			writeFrame(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"thread": map[string]any{
+						"id":    threadID,
+						"model": "gpt-5.4",
+					},
+				},
+			})
+		case "model/list":
+			writeFrame(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"data": []map[string]any{
+						{"id": "gpt-5.4", "displayName": "GPT-5.4", "contextWindow": 400000},
+						{"id": "gpt-5.3-codex", "displayName": "GPT-5.3 Codex", "contextWindow": 272000},
+					},
+				},
+			})
+		case "turn/start":
+			turnSeq++
+			turnID := fmt.Sprintf("turn_codex_%d", turnSeq)
+			prompt := extractCodexPrompt(req.Params)
+			writeFrame(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"turn": map[string]any{"id": turnID},
+				},
+			})
+			writeFrame(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "turn/started",
+				"params":  map[string]any{"turn": map[string]any{"id": turnID}},
+			})
+
+			switch prompt {
+			case "run_with_approval":
+				writeFrame(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "item/reasoning/summaryTextDelta",
+					"params":  map[string]any{"itemId": "rsn_1", "delta": "Planning command execution."},
+				})
+				writeFrame(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "item/started",
+					"params": map[string]any{
+						"item": map[string]any{
+							"id":      "cmd_1",
+							"type":    "commandExecution",
+							"command": "git status",
+						},
+					},
+				})
+				// Server-initiated approval request.
+				writeFrame(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      9001,
+					"method":  "item/commandExecution/requestApproval",
+					"params": map[string]any{
+						"itemId":  "cmd_1",
+						"turnId":  turnID,
+						"command": "git status",
+						"reason":  "Inspect repository state",
+					},
+				})
+
+				approved := false
+				for scanner.Scan() {
+					var resp struct {
+						ID     int64          `json:"id"`
+						Result map[string]any `json:"result"`
+					}
+					if json.Unmarshal(scanner.Bytes(), &resp) == nil && resp.ID == 9001 {
+						if resp.Result["decision"] == "accept" {
+							approved = true
+						}
+						break
+					}
+				}
+				if !approved {
+					fmt.Fprintln(os.Stderr, "expected accept decision for request 9001")
+					os.Exit(3)
+				}
+
+				writeFrame(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "item/commandExecution/outputDelta",
+					"params":  map[string]any{"itemId": "cmd_1", "delta": "On branch main\n"},
+				})
+				writeFrame(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "item/completed",
+					"params": map[string]any{
+						"item": map[string]any{
+							"id":               "cmd_1",
+							"type":             "commandExecution",
+							"status":           "completed",
+							"command":          "git status",
+							"aggregatedOutput": "On branch main\n",
+							"exitCode":         0,
+						},
+					},
+				})
+				writeFrame(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "item/agentMessage/delta",
+					"params":  map[string]any{"itemId": "amsg_1", "delta": "Working tree is clean."},
+				})
+				writeFrame(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "thread/tokenUsage/updated",
+					"params": map[string]any{
+						"tokenUsage": map[string]any{
+							"total": map[string]any{
+								"inputTokens":           200,
+								"outputTokens":          50,
+								"reasoningOutputTokens": 20,
+								"totalTokens":           250,
+							},
+							"modelContextWindow": 400000,
+						},
+					},
+				})
+				writeFrame(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "turn/completed",
+					"params": map[string]any{
+						"turn": map[string]any{"id": turnID, "status": "completed"},
+					},
+				})
+
+			case "steerable_turn":
+				writeFrame(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "item/agentMessage/delta",
+					"params":  map[string]any{"itemId": "amsg_s", "delta": "initial "},
+				})
+				for scanner.Scan() {
+					var sub struct {
+						ID     json.RawMessage `json:"id"`
+						Method string          `json:"method"`
+						Params map[string]any  `json:"params"`
+					}
+					if json.Unmarshal(scanner.Bytes(), &sub) == nil && sub.Method == "turn/steer" {
+						writeFrame(map[string]any{
+							"jsonrpc": "2.0",
+							"id":      sub.ID,
+							"result":  map[string]any{"ok": true},
+						})
+						steerText := extractCodexPrompt(sub.Params)
+						writeFrame(map[string]any{
+							"jsonrpc": "2.0",
+							"method":  "item/agentMessage/delta",
+							"params":  map[string]any{"itemId": "amsg_s", "delta": "steered:" + steerText},
+						})
+						writeFrame(map[string]any{
+							"jsonrpc": "2.0",
+							"method":  "turn/completed",
+							"params":  map[string]any{"turn": map[string]any{"id": turnID, "status": "completed"}},
+						})
+						break
+					}
+				}
+
+			case "interruptible_turn":
+				writeFrame(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "item/agentMessage/delta",
+					"params":  map[string]any{"itemId": "amsg_i", "delta": "running..."},
+				})
+				for scanner.Scan() {
+					var sub struct {
+						ID     json.RawMessage `json:"id"`
+						Method string          `json:"method"`
+					}
+					if json.Unmarshal(scanner.Bytes(), &sub) == nil && sub.Method == "turn/interrupt" {
+						writeFrame(map[string]any{
+							"jsonrpc": "2.0",
+							"id":      sub.ID,
+							"result":  map[string]any{},
+						})
+						writeFrame(map[string]any{
+							"jsonrpc": "2.0",
+							"method":  "turn/completed",
+							"params":  map[string]any{"turn": map[string]any{"id": turnID, "status": "interrupted"}},
+						})
+						break
+					}
+				}
+
+			default:
+				writeFrame(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "item/agentMessage/delta",
+					"params":  map[string]any{"itemId": "amsg_d", "delta": "codex:" + prompt},
+				})
+				writeFrame(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "turn/completed",
+					"params":  map[string]any{"turn": map[string]any{"id": turnID, "status": "completed"}},
+				})
+			}
+		}
+	}
+}
+
+func runHelperCodexUnauth(args []string) {
+	if len(args) > 0 && args[0] == "--version" {
+		fmt.Println("codex-cli 0.42.0")
+		return
+	}
+	if len(args) >= 2 && args[0] == "login" && args[1] == "status" {
+		fmt.Println("Not logged in")
+		os.Exit(1)
+	}
+	os.Exit(2)
+}
+
+func extractCodexPrompt(params map[string]any) string {
+	inputs, _ := params["input"].([]any)
+	for _, item := range inputs {
+		m, _ := item.(map[string]any)
+		if t, _ := m["text"].(string); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func runHelperPGIDSleeper() {
+	// Ignore SIGTERM so KillProcessGroup must escalate to SIGKILL after grace!
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGTERM)
+
+	child := exec.Command(os.Args[0], "-test.run=TestHelperProcess")
+	child.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1", "HELPER_MODE=pgid-child")
+	if err := child.Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "spawn child: %v\n", err)
+		os.Exit(2)
+	}
+	fmt.Printf("PID=%d CHILD=%d\n", os.Getpid(), child.Process.Pid)
+	select {}
+}
+
+// --- Unit & Integration Tests ---
+
+func TestTurnControlStopVsCancelAndProcessGroupKill(t *testing.T) {
+	ctrl := NewTurnControl(context.Background())
+	ctrl.SetKillGrace(120 * time.Millisecond)
+
+	// Verify StopTurn does NOT cancel runtime context.
+	stopHookCalled := false
+	ctrl.SetStopHook(func(ctx context.Context) error {
+		stopHookCalled = true
+		return nil
+	})
+	ctrl.BeginTurn("turn_1")
+	if err := ctrl.StopTurn(context.Background()); err != nil {
+		t.Fatalf("StopTurn failed: %v", err)
+	}
+	if !stopHookCalled {
+		t.Fatalf("expected StopTurn hook to be called")
+	}
+	select {
+	case <-ctrl.StopCh():
+	default:
+		t.Fatalf("expected StopCh to be closed after StopTurn")
+	}
+	if ctrl.Context().Err() != nil {
+		t.Fatalf("StopTurn must NOT cancel runtime teardown Context()")
+	}
+
+	// Verify process-group kill terminates BOTH parent (ignoring SIGTERM) and grandchild.
+	cmd := exec.Command(os.Args[0], "-test.run=TestHelperProcess")
+	ConfigureProcessGroup(cmd)
+	cmd.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1", "HELPER_MODE=pgid-sleeper")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("stdout pipe: %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start pgid-sleeper: %v", err)
+	}
+	ctrl.TrackProcess(cmd.Process.Pid)
+
+	reader := bufio.NewReader(stdout)
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read sleeper pids: %v", err)
+	}
+	var childPID int
+	for _, field := range strings.Fields(line) {
+		if strings.HasPrefix(field, "CHILD=") {
+			childPID, _ = strconv.Atoi(strings.TrimPrefix(field, "CHILD="))
+		}
+	}
+	if childPID <= 0 {
+		t.Fatalf("expected valid child PID in %q", line)
+	}
+	if !isProcessAlive(childPID) {
+		t.Fatalf("expected child process %d to be alive before Cancel", childPID)
+	}
+
+	ctrl.Cancel()
+	_ = cmd.Wait()
+	ctrl.MarkProcessExited()
+
+	if ctrl.Context().Err() == nil {
+		t.Fatalf("expected Context() to be canceled after Cancel()")
+	}
+
+	// Wait briefly for OS to reap SIGKILL'd grandchild.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && isProcessAlive(childPID) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if isProcessAlive(childPID) {
+		_ = syscall.Kill(childPID, syscall.SIGKILL)
+		t.Fatalf("grandchild process %d survived KillProcessGroup!", childPID)
+	}
+}
+
+func TestTurnControlSteerLedger(t *testing.T) {
+	ctrl := NewTurnControl(context.Background())
+
+	s1 := ctrl.RecordSteer("st_1", "first steer")
+	ctrl.RecordSteer("st_1", "duplicate ignored")
+	s2 := ctrl.RecordSteer("st_2", "second steer")
+
+	pending := ctrl.PendingSteers()
+	if len(pending) != 2 || pending[0].ID != s1.ID || pending[1].ID != s2.ID {
+		t.Fatalf("unexpected pending steers: %+v", pending)
+	}
+
+	acked, ok := ctrl.AckSteer("st_1")
+	if !ok || acked.Text != "first steer" {
+		t.Fatalf("expected AckSteer(st_1) to succeed, got %+v %v", acked, ok)
+	}
+
+	drained := ctrl.DrainSteers()
+	if len(drained) != 1 || drained[0].ID != "st_2" || drained[0].Text != "second steer" {
+		t.Fatalf("expected DrainSteers to return [st_2], got %+v", drained)
+	}
+	if rem := ctrl.PendingSteers(); len(rem) != 0 {
+		t.Fatalf("expected empty ledger after drain, got %+v", rem)
+	}
+}
+
+func TestClaudeAdapterPassiveProbe(t *testing.T) {
+	adapter := helperClaudeAdapter(t)
+	info, err := adapter.Probe(context.Background())
+	if err != nil {
+		t.Fatalf("Probe returned error: %v", err)
+	}
+	if !info.Available || !info.Authenticated {
+		t.Fatalf("expected available & authenticated Claude probe, got %+v", info)
+	}
+	if info.Version != "2.1.12 (Claude Code)" {
+		t.Fatalf("unexpected version: %q", info.Version)
+	}
+	if info.AccountLabel != "dev@capy.local" || info.PlanLabel != "max" {
+		t.Fatalf("unexpected account/plan: %q / %q", info.AccountLabel, info.PlanLabel)
+	}
+
+	// Missing binary probe should return Available=false cleanly without error.
+	missing := NewClaudeAdapter(ClaudeConfig{BinaryPath: "/nonexistent/capy-claude-missing"})
+	minfo, err := missing.Probe(context.Background())
+	if err != nil {
+		t.Fatalf("missing binary Probe returned err: %v", err)
+	}
+	if minfo.Available {
+		t.Fatalf("expected Available=false for missing binary")
+	}
+}
+
+func TestClaudeAdapterStreamControlSteerStopAndHeartbeat(t *testing.T) {
+	adapter := helperClaudeAdapter(t)
+	ctrl := NewTurnControl(context.Background())
+	ctrl.SetKillGrace(100 * time.Millisecond)
+
+	sess, err := adapter.StartSession(context.Background(), SessionRequest{
+		ThreadID:          "thr_1",
+		RunID:             "run_1",
+		Model:             "claude-sonnet-4-6",
+		PermissionMode:    protocol.PermissionSupervised,
+		HeartbeatInterval: 40 * time.Millisecond,
+	}, ctrl)
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer sess.Close()
+
+	// Wait for SessionStarted.
+	ev := waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
+	if ev.SessionStarted.ProviderSessionID != "claude_sess_42" {
+		t.Fatalf("unexpected session id: %q", ev.SessionStarted.ProviderSessionID)
+	}
+	if sess.ProviderSessionID() != "claude_sess_42" {
+		t.Fatalf("ProviderSessionID mismatch: %q", sess.ProviderSessionID())
+	}
+
+	// Turn 1: Streaming deltas + control_request permission roundtrip + tool_result + usage.
+	if err := sess.SendTurn(context.Background(), TurnInput{Text: "ask_approval"}); err != nil {
+		t.Fatalf("SendTurn 1: %v", err)
+	}
+
+	var gotReasoning, gotText, gotCmdOut string
+	var gotApprovalReq, gotToolDone, gotUsage, gotTurnDone bool
+	deadline := time.After(5 * time.Second)
+	for !gotTurnDone {
+		select {
+		case e, ok := <-sess.Events():
+			if !ok {
+				t.Fatalf("events channel closed prematurely")
+			}
+			switch e.Kind {
+			case EventReasoningDelta:
+				gotReasoning += e.ReasoningDelta.Delta
+			case EventTextDelta:
+				gotText += e.TextDelta.Delta
+			case EventCommandOutputChunk:
+				gotCmdOut += e.CommandOutputChunk.Chunk
+			case EventRuntimeRequest:
+				gotApprovalReq = true
+				if e.RuntimeRequest.Request.ID != "perm_1" || e.RuntimeRequest.Request.Kind != protocol.RequestKindPermission {
+					t.Fatalf("unexpected runtime request: %+v", e.RuntimeRequest.Request)
+				}
+				if err := sess.RespondRequest(context.Background(), "perm_1", map[string]any{"decision": "allow"}); err != nil {
+					t.Fatalf("RespondRequest: %v", err)
+				}
+			case EventToolCallUpdate:
+				if e.ToolCallUpdate.Phase == protocol.TurnPhaseDone && e.ToolCallUpdate.ToolCallID == "toolu_1" {
+					gotToolDone = true
+				}
+			case EventUsageUpdate:
+				if e.UsageUpdate.Usage.TotalTokens > 0 {
+					gotUsage = true
+				}
+			case EventTurnCompleted:
+				if e.TurnCompleted.Outcome != "settled" {
+					t.Fatalf("expected settled outcome, got %+v", e.TurnCompleted)
+				}
+				gotTurnDone = true
+			}
+		case <-deadline:
+			t.Fatalf("timeout waiting for turn 1 completion")
+		}
+	}
+
+	if gotReasoning != "Checking tests..." {
+		t.Fatalf("unexpected reasoning: %q", gotReasoning)
+	}
+	if gotText != "Running go test." {
+		t.Fatalf("expected deduplicated text %q, got %q", "Running go test.", gotText)
+	}
+	if !gotApprovalReq || !gotToolDone || !gotUsage || !strings.Contains(gotCmdOut, "PASS") {
+		t.Fatalf("missing expected events: approval=%v toolDone=%v usage=%v cmdOut=%q", gotApprovalReq, gotToolDone, gotUsage, gotCmdOut)
+	}
+
+	// Turn 2: In-flight steering + ledger acknowledgment.
+	if err := sess.SendTurn(context.Background(), TurnInput{Text: "steerable_turn"}); err != nil {
+		t.Fatalf("SendTurn 2: %v", err)
+	}
+	_ = waitEvent(t, sess.Events(), EventTextDelta, 3*time.Second)
+	if err := sess.Steer(context.Background(), "steer_claude_1", "focus on provider tests"); err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+	steeredEv := waitEvent(t, sess.Events(), EventSteered, 3*time.Second)
+	if steeredEv.Steered.SteerID != "steer_claude_1" {
+		t.Fatalf("unexpected Steered event: %+v", steeredEv.Steered)
+	}
+	_ = waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+	if rem := ctrl.PendingSteers(); len(rem) != 0 {
+		t.Fatalf("expected steer ledger cleared after ack, got %+v", rem)
+	}
+
+	// Turn 3: Silent wait emits periodic Heartbeats (no stall kill) and StopTurn
+	// interrupts the turn in-place while keeping the subprocess alive for Turn 4!
+	if err := sess.SendTurn(context.Background(), TurnInput{Text: "silent_wait"}); err != nil {
+		t.Fatalf("SendTurn 3: %v", err)
+	}
+	hb := waitEvent(t, sess.Events(), EventHeartbeat, 2*time.Second)
+	if !hb.Heartbeat.Alive || hb.Heartbeat.PID <= 0 {
+		t.Fatalf("unexpected heartbeat: %+v", hb.Heartbeat)
+	}
+	if err := ctrl.StopTurn(context.Background()); err != nil {
+		t.Fatalf("StopTurn: %v", err)
+	}
+	intEv := waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+	if intEv.TurnCompleted.Outcome != "interrupted" {
+		t.Fatalf("expected interrupted turn, got %+v", intEv.TurnCompleted)
+	}
+	if ctrl.Context().Err() != nil {
+		t.Fatalf("StopTurn must preserve runtime context")
+	}
+
+	// Turn 4: Subprocess is STILL alive after StopTurn!
+	if err := sess.SendTurn(context.Background(), TurnInput{Text: "after_stop"}); err != nil {
+		t.Fatalf("SendTurn 4 after StopTurn failed: %v", err)
+	}
+	echoEv := waitEvent(t, sess.Events(), EventTextDelta, 3*time.Second)
+	if echoEv.TextDelta.Delta != "echo:after_stop" {
+		t.Fatalf("unexpected turn 4 echo: %q", echoEv.TextDelta.Delta)
+	}
+	_ = waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+}
+
+func TestClaudeAdapterSteerDrainOnCrash(t *testing.T) {
+	adapter := helperClaudeAdapter(t)
+	ctrl := NewTurnControl(context.Background())
+
+	sess, err := adapter.StartSession(context.Background(), SessionRequest{
+		ThreadID: "thr_crash",
+		RunID:    "run_crash",
+	}, ctrl)
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer sess.Close()
+
+	_ = waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
+
+	if err := sess.SendTurn(context.Background(), TurnInput{Text: "crash_on_steer"}); err != nil {
+		t.Fatalf("SendTurn: %v", err)
+	}
+	// Wait for open tool call to be registered.
+	_ = waitEvent(t, sess.Events(), EventToolCallUpdate, 3*time.Second)
+
+	// Send steer; helper crashes immediately without emitting Steered.
+	if err := sess.Steer(context.Background(), "steer_lost", "do not lose me"); err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+
+	var sawFailedTool, sawErrorTurn bool
+	for ev := range sess.Events() {
+		if ev.Kind == EventToolCallUpdate && ev.ToolCallUpdate.ToolCallID == "toolu_open" && ev.ToolCallUpdate.Phase == protocol.TurnPhaseFailed {
+			sawFailedTool = true
+		}
+		if ev.Kind == EventTurnCompleted && ev.TurnCompleted.Outcome == "error" {
+			sawErrorTurn = true
+		}
+	}
+	if !sawFailedTool || !sawErrorTurn {
+		t.Fatalf("expected terminal settlement on crash: failedTool=%v errorTurn=%v", sawFailedTool, sawErrorTurn)
+	}
+
+	// Verify at-least-once steer ledger retained the unacknowledged steer!
+	drained := ctrl.DrainSteers()
+	if len(drained) != 1 || drained[0].ID != "steer_lost" || drained[0].Text != "do not lose me" {
+		t.Fatalf("expected unacked steer drained for re-dispatch, got %+v", drained)
+	}
+}
+
+func TestCodexAdapterPassiveProbe(t *testing.T) {
+	adapter := helperCodexAdapter(t, "codex")
+	info, err := adapter.Probe(context.Background())
+	if err != nil {
+		t.Fatalf("Probe error: %v", err)
+	}
+	if !info.Available || !info.Authenticated {
+		t.Fatalf("expected available & authenticated Codex probe, got %+v", info)
+	}
+	if info.Version != "codex-cli 0.42.0" || info.AccountLabel != "dev@capy.local" || info.PlanLabel != "ChatGPT" {
+		t.Fatalf("unexpected Codex probe details: %+v", info)
+	}
+
+	unauth := helperCodexAdapter(t, "codex-unauth")
+	uinfo, err := unauth.Probe(context.Background())
+	if err != nil {
+		t.Fatalf("unauth Probe error: %v", err)
+	}
+	if !uinfo.Available || uinfo.Authenticated {
+		t.Fatalf("expected available=true authenticated=false, got %+v", uinfo)
+	}
+}
+
+func TestCodexAdapterJSONRPCApprovalsSteerStopAndResume(t *testing.T) {
+	adapter := helperCodexAdapter(t, "codex")
+	ctrl := NewTurnControl(context.Background())
+	ctrl.SetKillGrace(100 * time.Millisecond)
+
+	sess, err := adapter.StartSession(context.Background(), SessionRequest{
+		ThreadID:       "thr_codex_1",
+		RunID:          "run_codex_1",
+		Model:          "Default", // verify sentinel does not break wire
+		PermissionMode: protocol.PermissionSupervised,
+	}, ctrl)
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer sess.Close()
+
+	startEv := waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
+	if startEv.SessionStarted.ProviderSessionID != "thr_codex_99" || startEv.SessionStarted.Resumed {
+		t.Fatalf("unexpected SessionStarted: %+v", startEv.SessionStarted)
+	}
+
+	// Verify model/list RPC on live session.
+	cs := sess.(*codexSession)
+	models, err := cs.ListModels(context.Background())
+	if err != nil || len(models) != 2 || models[0].ID != "gpt-5.4" {
+		t.Fatalf("unexpected model/list result: %+v err=%v", models, err)
+	}
+
+	// Turn 1: Streaming deltas + server-initiated approval request + command output + usage.
+	if err := sess.SendTurn(context.Background(), TurnInput{Text: "run_with_approval"}); err != nil {
+		t.Fatalf("SendTurn 1: %v", err)
+	}
+
+	var gotReason, gotText, gotOut string
+	var gotApproval, gotToolDone, gotUsage, gotDone bool
+	deadline := time.After(5 * time.Second)
+	for !gotDone {
+		select {
+		case e, ok := <-sess.Events():
+			if !ok {
+				t.Fatalf("codex events closed early")
+			}
+			switch e.Kind {
+			case EventReasoningDelta:
+				gotReason += e.ReasoningDelta.Delta
+			case EventTextDelta:
+				gotText += e.TextDelta.Delta
+			case EventCommandOutputChunk:
+				gotOut += e.CommandOutputChunk.Chunk
+			case EventRuntimeRequest:
+				gotApproval = true
+				if e.RuntimeRequest.Request.Kind != protocol.RequestKindPermission || e.RuntimeRequest.Request.Command != "git status" {
+					t.Fatalf("unexpected codex approval request: %+v", e.RuntimeRequest.Request)
+				}
+				if err := sess.RespondRequest(context.Background(), e.RuntimeRequest.Request.ID, map[string]any{"decision": "allow"}); err != nil {
+					t.Fatalf("RespondRequest: %v", err)
+				}
+			case EventToolCallUpdate:
+				if e.ToolCallUpdate.ItemID == "cmd_1" && e.ToolCallUpdate.Phase == protocol.TurnPhaseDone {
+					gotToolDone = true
+				}
+			case EventUsageUpdate:
+				if e.UsageUpdate.Usage.TotalTokens == 250 && e.UsageUpdate.ContextUsage != nil {
+					gotUsage = true
+				}
+			case EventTurnCompleted:
+				if e.TurnCompleted.Outcome != "settled" {
+					t.Fatalf("expected settled outcome, got %+v", e.TurnCompleted)
+				}
+				gotDone = true
+			}
+		case <-deadline:
+			t.Fatalf("timeout waiting for codex turn 1")
+		}
+	}
+	if !gotApproval || !gotToolDone || !gotUsage || gotReason == "" || gotText != "Working tree is clean." || !strings.Contains(gotOut, "On branch main") {
+		t.Fatalf("missing codex turn 1 outputs: approval=%v tool=%v usage=%v reason=%q text=%q out=%q", gotApproval, gotToolDone, gotUsage, gotReason, gotText, gotOut)
+	}
+
+	// Turn 2: turn/steer RPC.
+	if err := sess.SendTurn(context.Background(), TurnInput{Text: "steerable_turn"}); err != nil {
+		t.Fatalf("SendTurn 2: %v", err)
+	}
+	_ = waitEvent(t, sess.Events(), EventTextDelta, 3*time.Second)
+	if err := sess.Steer(context.Background(), "st_codex_1", "add tests"); err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+	stEv := waitEvent(t, sess.Events(), EventSteered, 3*time.Second)
+	if stEv.Steered.SteerID != "st_codex_1" {
+		t.Fatalf("unexpected Steered: %+v", stEv.Steered)
+	}
+	_ = waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+	if len(ctrl.PendingSteers()) != 0 {
+		t.Fatalf("expected empty steer ledger after codex steer ack")
+	}
+
+	// Turn 3: turn/interrupt RPC (StopTurn) keeps app-server alive for Turn 4.
+	if err := sess.SendTurn(context.Background(), TurnInput{Text: "interruptible_turn"}); err != nil {
+		t.Fatalf("SendTurn 3: %v", err)
+	}
+	_ = waitEvent(t, sess.Events(), EventTextDelta, 3*time.Second)
+	if err := ctrl.StopTurn(context.Background()); err != nil {
+		t.Fatalf("StopTurn: %v", err)
+	}
+	intEv := waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+	if intEv.TurnCompleted.Outcome != "interrupted" {
+		t.Fatalf("expected interrupted turn, got %+v", intEv.TurnCompleted)
+	}
+
+	// Turn 4: still alive!
+	if err := sess.SendTurn(context.Background(), TurnInput{Text: "still_here"}); err != nil {
+		t.Fatalf("SendTurn 4: %v", err)
+	}
+	ev4 := waitEvent(t, sess.Events(), EventTextDelta, 3*time.Second)
+	if ev4.TextDelta.Delta != "codex:still_here" {
+		t.Fatalf("unexpected turn 4 delta: %q", ev4.TextDelta.Delta)
+	}
+	_ = waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+
+	// Verify thread/resume path.
+	resumedSess, err := adapter.StartSession(context.Background(), SessionRequest{
+		ProviderSessionID: "thr_prev_777",
+	}, NewTurnControl(context.Background()))
+	if err != nil {
+		t.Fatalf("StartSession resume: %v", err)
+	}
+	defer resumedSess.Close()
+	rEv := waitEvent(t, resumedSess.Events(), EventSessionStarted, 3*time.Second)
+	if !rEv.SessionStarted.Resumed || rEv.SessionStarted.ProviderSessionID != "thr_prev_777" {
+		t.Fatalf("expected resumed session thr_prev_777, got %+v", rEv.SessionStarted)
+	}
+}
+
+func TestMockAdapterAndRegistry(t *testing.T) {
+	exitZero := 0
+	mock := NewMockAdapter(
+		MockTurnScript{
+			ReasoningChunks: []string{"Thinking..."},
+			Tools: []MockToolScript{
+				{
+					ItemID:       "mock_cmd_1",
+					ToolName:     "Bash",
+					InputSummary: "echo hi",
+					OutputChunks: []string{"hi\n"},
+					ExitCode:     &exitZero,
+				},
+			},
+			Requests: []MockRequestScript{
+				{
+					ID:       "mock_perm_1",
+					Kind:     protocol.RequestKindPermission,
+					Title:    "Allow echo",
+					ToolName: "Bash",
+					Command:  "echo hi",
+				},
+			},
+			TextChunks: []string{"Hello ", "world!"},
+			Usage:      &protocol.TokenUsage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
+		},
+		MockTurnScript{
+			WaitUntilStopped: true,
+		},
+	)
+
+	reg := NewRegistry(helperClaudeAdapter(t), helperCodexAdapter(t, "codex"), mock)
+	providers, err := reg.Refresh(context.Background())
+	if err != nil {
+		t.Fatalf("Registry.Refresh: %v", err)
+	}
+	if len(providers) != 3 {
+		t.Fatalf("expected 3 providers, got %d", len(providers))
+	}
+
+	// Verify SetModelFlags overrides model enabled/favorite flags.
+	f := false
+	tr := true
+	if err := reg.SetModelFlags(MockDriverID, "mock-sonnet", &f, &tr); err != nil {
+		t.Fatalf("SetModelFlags: %v", err)
+	}
+	models, err := reg.Models(context.Background(), MockDriverID)
+	if err != nil || len(models) != 1 || models[0].Enabled || !models[0].Favorite {
+		t.Fatalf("unexpected flagged models: %+v err=%v", models, err)
+	}
+
+	ad, err := reg.Get(MockDriverID)
+	if err != nil {
+		t.Fatalf("Registry.Get(mock): %v", err)
+	}
+	ctrl := NewTurnControl(context.Background())
+	sess, err := ad.StartSession(context.Background(), SessionRequest{ThreadID: "thr_m"}, ctrl)
+	if err != nil {
+		t.Fatalf("Mock StartSession: %v", err)
+	}
+	defer sess.Close()
+	_ = waitEvent(t, sess.Events(), EventSessionStarted, time.Second)
+
+	if err := sess.SendTurn(context.Background(), TurnInput{Text: "go"}); err != nil {
+		t.Fatalf("Mock SendTurn 1: %v", err)
+	}
+	var text string
+	var gotReq, gotDone bool
+	for !gotDone {
+		ev := <-sess.Events()
+		switch ev.Kind {
+		case EventRuntimeRequest:
+			gotReq = true
+			if err := sess.RespondRequest(context.Background(), ev.RuntimeRequest.Request.ID, map[string]any{"decision": "allow"}); err != nil {
+				t.Fatalf("Mock RespondRequest: %v", err)
+			}
+		case EventTextDelta:
+			text += ev.TextDelta.Delta
+		case EventTurnCompleted:
+			gotDone = true
+		}
+	}
+	if !gotReq || text != "Hello world!" {
+		t.Fatalf("unexpected mock turn 1 result: gotReq=%v text=%q", gotReq, text)
+	}
+
+	// Turn 2: steer + StopTurn.
+	if err := sess.SendTurn(context.Background(), TurnInput{Text: "wait"}); err != nil {
+		t.Fatalf("Mock SendTurn 2: %v", err)
+	}
+	_ = waitEvent(t, sess.Events(), EventTurnStarted, time.Second)
+	if err := sess.Steer(context.Background(), "m_st_1", "pivot"); err != nil {
+		t.Fatalf("Mock Steer: %v", err)
+	}
+	_ = waitEvent(t, sess.Events(), EventSteered, time.Second)
+	if err := ctrl.StopTurn(context.Background()); err != nil {
+		t.Fatalf("Mock StopTurn: %v", err)
+	}
+	endEv := waitEvent(t, sess.Events(), EventTurnCompleted, time.Second)
+	if endEv.TurnCompleted.Outcome != "interrupted" {
+		t.Fatalf("expected interrupted mock turn 2, got %+v", endEv.TurnCompleted)
+	}
+}
+
+func TestImporterClaudeAndCodex(t *testing.T) {
+	tmp := t.TempDir()
+	claudeDir := filepath.Join(tmp, "claude-projects", "-Users-dev-repo")
+	codexDir := filepath.Join(tmp, "codex-sessions", "2026", "11", "28")
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(codexDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	claudePath := filepath.Join(claudeDir, "sess-claude-1.jsonl")
+	claudeJSONL := strings.Join([]string{
+		`{"type":"summary","summary":"Fix provider race condition","timestamp":"2026-11-28T10:00:00Z"}`,
+		`{"type":"user","uuid":"u1","sessionId":"sess-claude-1","cwd":"/Users/dev/repo","gitBranch":"main","timestamp":"2026-11-28T10:00:01Z","message":{"role":"user","content":"Please fix the race in adapter.go"}}`,
+		`{"type":"assistant","uuid":"a1","sessionId":"sess-claude-1","timestamp":"2026-11-28T10:00:05Z","message":{"role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"thinking","thinking":"Inspecting mutex usage"},{"type":"text","text":"I will run go test -race first."},{"type":"tool_use","id":"tu_1","name":"Bash","input":{"command":"go test -race ./..."}}],"usage":{"input_tokens":100,"output_tokens":40}}}`,
+		`{"type":"user","uuid":"u2","sessionId":"sess-claude-1","timestamp":"2026-11-28T10:00:07Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_1","content":"PASS\nok","is_error":false}]}}`,
+		`{corrupt trailing line`,
+	}, "\n")
+	if err := os.WriteFile(claudePath, []byte(claudeJSONL), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	codexPath := filepath.Join(codexDir, "rollout-codex-1.jsonl")
+	codexJSONL := strings.Join([]string{
+		`{"timestamp":"2026-11-28T12:00:00Z","type":"session_meta","payload":{"id":"sess-codex-1","timestamp":"2026-11-28T12:00:00Z","cwd":"/Users/dev/codex-app","model":"gpt-5.4","git":{"branch":"feat/providers"}}}`,
+		`{"timestamp":"2026-11-28T12:00:01Z","type":"response_item","payload":{"type":"message","id":"m1","role":"user","content":[{"type":"input_text","text":"Add codex app-server tests"}]}}`,
+		`{"timestamp":"2026-11-28T12:00:02Z","type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"Need TestHelperProcess"}]}}`,
+		`{"timestamp":"2026-11-28T12:00:03Z","type":"response_item","payload":{"type":"function_call","call_id":"call_1","name":"shell_command","arguments":"{\"command\":\"go test ./...\"}"}}`,
+		`{"timestamp":"2026-11-28T12:00:04Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"ok capy/internal/daemon/provider"}}`,
+		`{"timestamp":"2026-11-28T12:00:05Z","type":"response_item","payload":{"type":"message","id":"m2","role":"assistant","content":[{"type":"output_text","text":"Added full JSON-RPC tests."}]}}`,
+	}, "\n")
+	if err := os.WriteFile(codexPath, []byte(codexJSONL), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	imp := NewImporter()
+	cands, err := imp.Discover(context.Background(), ImporterOptions{
+		ClaudeRoot: filepath.Join(tmp, "claude-projects"),
+		CodexRoot:  filepath.Join(tmp, "codex-sessions"),
+		ImportedIDs: map[string]bool{
+			"claude:sess-claude-1": true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+	if len(cands) != 2 {
+		t.Fatalf("expected 2 candidates, got %d: %+v", len(cands), cands)
+	}
+
+	// Sorted newest-first: Codex (12:00) before Claude (10:00).
+	if cands[0].Source != CodexDriverID || cands[0].ID != "codex:sess-codex-1" || cands[0].AlreadyImport {
+		t.Fatalf("unexpected first candidate: %+v", cands[0])
+	}
+	if cands[1].Source != ClaudeDriverID || cands[1].ID != "claude:sess-claude-1" || !cands[1].AlreadyImport {
+		t.Fatalf("unexpected second candidate: %+v", cands[1])
+	}
+
+	// Parse Claude session.
+	claudeParsed, err := imp.ParseSession(context.Background(), cands[1])
+	if err != nil {
+		t.Fatalf("ParseSession claude: %v", err)
+	}
+	if claudeParsed.Thread.Title != "Fix provider race condition" ||
+		claudeParsed.Thread.WorktreePath != "/Users/dev/repo" ||
+		claudeParsed.Thread.ModelID != "claude-sonnet-4-6" ||
+		claudeParsed.Thread.Branch != "main" {
+		t.Fatalf("unexpected parsed claude thread: %+v", claudeParsed.Thread)
+	}
+	if len(claudeParsed.Messages) != 2 {
+		t.Fatalf("expected 2 claude messages (tool_result-only user skipped), got %d: %+v", len(claudeParsed.Messages), claudeParsed.Messages)
+	}
+	if claudeParsed.Messages[1].Reasoning != "Inspecting mutex usage" {
+		t.Fatalf("unexpected claude reasoning: %q", claudeParsed.Messages[1].Reasoning)
+	}
+	if len(claudeParsed.TurnItems) != 1 || claudeParsed.TurnItems[0].OutputPreview != "PASS\nok" || claudeParsed.TurnItems[0].Kind != protocol.TurnItemCommand {
+		t.Fatalf("unexpected claude turn items: %+v", claudeParsed.TurnItems)
+	}
+
+	// Parse Codex session.
+	codexParsed, err := imp.ParseSession(context.Background(), cands[0])
+	if err != nil {
+		t.Fatalf("ParseSession codex: %v", err)
+	}
+	if codexParsed.Thread.Title != "Add codex app-server tests" ||
+		codexParsed.Thread.WorktreePath != "/Users/dev/codex-app" ||
+		codexParsed.Thread.Branch != "feat/providers" ||
+		codexParsed.Thread.ModelID != "gpt-5.4" {
+		t.Fatalf("unexpected parsed codex thread: %+v", codexParsed.Thread)
+	}
+	if len(codexParsed.Messages) != 2 || codexParsed.Messages[1].Reasoning != "Need TestHelperProcess" {
+		t.Fatalf("unexpected codex messages: %+v", codexParsed.Messages)
+	}
+	if len(codexParsed.TurnItems) != 1 || !strings.Contains(codexParsed.TurnItems[0].OutputPreview, "ok capy/internal/daemon/provider") {
+		t.Fatalf("unexpected codex turn items: %+v", codexParsed.TurnItems)
+	}
+}
+
+func waitEvent(t *testing.T, ch <-chan AgentEvent, kind AgentEventKind, timeout time.Duration) AgentEvent {
+	t.Helper()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case ev, ok := <-ch:
+			if !ok {
+				t.Fatalf("events channel closed while waiting for %s", kind)
+			}
+			if ev.Kind == kind {
+				return ev
+			}
+		case <-timer.C:
+			t.Fatalf("timed out after %v waiting for event %s", timeout, kind)
+		}
+	}
+}

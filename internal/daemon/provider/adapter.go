@@ -1,0 +1,857 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"capy/internal/protocol"
+
+	"github.com/google/uuid"
+)
+
+const (
+	// DefaultKillGrace is the SIGTERM-to-SIGKILL grace window when terminating
+	// a provider subprocess group.
+	DefaultKillGrace = 5 * time.Second
+
+	// DefaultHeartbeatInterval is the periodic liveness heartbeat cadence while
+	// a provider subprocess is alive. Providers never use silence-based stall
+	// timeouts.
+	DefaultHeartbeatInterval = 15 * time.Second
+
+	// DefaultProbeTimeout bounds passive CLI version/auth probes.
+	DefaultProbeTimeout = 5 * time.Second
+)
+
+var (
+	ErrNotAvailable     = errors.New("provider binary not available")
+	ErrNotAuthenticated = errors.New("provider not authenticated")
+	ErrUnsupported      = errors.New("provider capability unsupported")
+	ErrSessionClosed    = errors.New("provider session closed")
+	ErrTurnInProgress   = errors.New("provider turn already in progress")
+	ErrNoActiveTurn     = errors.New("no active turn")
+	ErrUnknownProvider  = errors.New("unknown provider")
+	ErrRequestNotFound  = errors.New("runtime request not found")
+)
+
+// ProviderAdapter defines the capability-driven interface implemented by each
+// CLI provider driver (Claude Code, Codex, and test mocks).
+type ProviderAdapter interface {
+	DriverID() string
+	Capabilities() protocol.ProviderCapabilities
+	Probe(ctx context.Context) (protocol.ProviderInfo, error)
+	Models(ctx context.Context) ([]protocol.ModelInfo, error)
+	StartSession(ctx context.Context, req SessionRequest, ctrl *TurnControl) (Session, error)
+}
+
+// Session represents a live provider subprocess session.
+type Session interface {
+	Events() <-chan AgentEvent
+	SendTurn(ctx context.Context, input TurnInput) error
+	Steer(ctx context.Context, steerID, text string) error
+	StopTurn(ctx context.Context) error
+	RespondRequest(ctx context.Context, reqID string, resolution map[string]any) error
+	Close() error
+	ProviderSessionID() string
+}
+
+// SessionRequest carries launch configuration for StartSession.
+type SessionRequest struct {
+	ThreadID          string                   `json:"threadId,omitempty"`
+	RunID             string                   `json:"runId,omitempty"`
+	ProviderSessionID string                   `json:"providerSessionId,omitempty"`
+	Cwd               string                   `json:"cwd,omitempty"`
+	Model             string                   `json:"model,omitempty"`
+	Effort            protocol.ReasoningEffort `json:"effort,omitempty"`
+	PermissionMode    protocol.PermissionMode  `json:"permissionMode,omitempty"`
+	SystemPrompt      string                   `json:"systemPrompt,omitempty"`
+	MCPConfigPath     string                   `json:"mcpConfigPath,omitempty"`
+	Env               map[string]string        `json:"env,omitempty"`
+	ExtraArgs         []string                 `json:"extraArgs,omitempty"`
+	HeartbeatInterval time.Duration            `json:"-"`
+}
+
+// TurnAttachment references a local file or inline attachment included in a turn.
+type TurnAttachment struct {
+	ID       string `json:"id,omitempty"`
+	Path     string `json:"path,omitempty"`
+	Filename string `json:"filename,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
+	Data     []byte `json:"-"`
+}
+
+// TurnInput describes a user turn submitted to a running Session.
+type TurnInput struct {
+	TurnID      string                   `json:"turnId,omitempty"`
+	MessageID   string                   `json:"messageId,omitempty"`
+	Text        string                   `json:"text"`
+	Attachments []TurnAttachment         `json:"attachments,omitempty"`
+	Model       string                   `json:"model,omitempty"`
+	Effort      protocol.ReasoningEffort `json:"effort,omitempty"`
+}
+
+// AgentEventKind discriminates normalized provider session stream events.
+type AgentEventKind string
+
+const (
+	EventSessionStarted     AgentEventKind = "session_started"
+	EventTurnStarted        AgentEventKind = "turn_started"
+	EventTextDelta          AgentEventKind = "text_delta"
+	EventReasoningDelta     AgentEventKind = "reasoning_delta"
+	EventToolCallUpdate     AgentEventKind = "tool_call_update"
+	EventCommandOutputChunk AgentEventKind = "command_output_chunk"
+	EventRuntimeRequest     AgentEventKind = "runtime_request"
+	EventSteered            AgentEventKind = "steered"
+	EventTurnCompleted      AgentEventKind = "turn_completed"
+	EventUsageUpdate        AgentEventKind = "usage_update"
+	EventError              AgentEventKind = "error"
+	EventHeartbeat          AgentEventKind = "heartbeat"
+)
+
+// AgentEvent is the normalized event union emitted by all provider sessions.
+type AgentEvent struct {
+	Kind      AgentEventKind  `json:"kind"`
+	Timestamp time.Time       `json:"timestamp"`
+	ThreadID  string          `json:"threadId,omitempty"`
+	RunID     string          `json:"runId,omitempty"`
+	Raw       json.RawMessage `json:"raw,omitempty"`
+
+	SessionStarted     *SessionStartedEvent     `json:"sessionStarted,omitempty"`
+	TurnStarted        *TurnStartedEvent        `json:"turnStarted,omitempty"`
+	TextDelta          *TextDeltaEvent          `json:"textDelta,omitempty"`
+	ReasoningDelta     *ReasoningDeltaEvent     `json:"reasoningDelta,omitempty"`
+	ToolCallUpdate     *ToolCallUpdateEvent     `json:"toolCallUpdate,omitempty"`
+	CommandOutputChunk *CommandOutputChunkEvent `json:"commandOutputChunk,omitempty"`
+	RuntimeRequest     *RuntimeRequestEvent     `json:"runtimeRequest,omitempty"`
+	Steered            *SteeredEvent            `json:"steered,omitempty"`
+	TurnCompleted      *TurnCompletedEvent      `json:"turnCompleted,omitempty"`
+	UsageUpdate        *UsageUpdateEvent        `json:"usageUpdate,omitempty"`
+	Error              *ErrorEvent              `json:"error,omitempty"`
+	Heartbeat          *HeartbeatEvent          `json:"heartbeat,omitempty"`
+}
+
+// SessionStartedEvent reports that a provider subprocess initialized a session.
+type SessionStartedEvent struct {
+	ProviderID        string   `json:"providerId"`
+	ProviderSessionID string   `json:"providerSessionId"`
+	Model             string   `json:"model,omitempty"`
+	Tools             []string `json:"tools,omitempty"`
+	Cwd               string   `json:"cwd,omitempty"`
+	Resumed           bool     `json:"resumed,omitempty"`
+}
+
+// TurnStartedEvent signals the start of an assistant turn inside a session.
+type TurnStartedEvent struct {
+	TurnID    string `json:"turnId"`
+	MessageID string `json:"messageId,omitempty"`
+}
+
+// TextDeltaEvent streams incremental assistant text.
+type TextDeltaEvent struct {
+	MessageID string `json:"messageId,omitempty"`
+	Index     int    `json:"index,omitempty"`
+	Delta     string `json:"delta"`
+	Done      bool   `json:"done,omitempty"`
+}
+
+// ReasoningDeltaEvent streams incremental thinking / reasoning text.
+type ReasoningDeltaEvent struct {
+	MessageID string `json:"messageId,omitempty"`
+	Index     int    `json:"index,omitempty"`
+	Delta     string `json:"delta"`
+	Done      bool   `json:"done,omitempty"`
+}
+
+// ToolCallUpdateEvent reports lifecycle transitions for a tool call, command,
+// file edit, or subagent item.
+type ToolCallUpdateEvent struct {
+	ItemID        string                 `json:"itemId"`
+	ToolCallID    string                 `json:"toolCallId,omitempty"`
+	Kind          protocol.TurnItemKind  `json:"kind"`
+	Phase         protocol.TurnItemPhase `json:"phase"`
+	ToolName      string                 `json:"toolName,omitempty"`
+	Title         string                 `json:"title,omitempty"`
+	InputSummary  string                 `json:"inputSummary,omitempty"`
+	InputJSON     string                 `json:"inputJson,omitempty"`
+	OutputPreview string                 `json:"outputPreview,omitempty"`
+	TouchedPaths  []string               `json:"touchedPaths,omitempty"`
+	ExitCode      *int                   `json:"exitCode,omitempty"`
+	DurationMs    int64                  `json:"durationMs,omitempty"`
+	Error         string                 `json:"error,omitempty"`
+}
+
+// CommandOutputChunkEvent carries live raw stdout/stderr bytes from a tool command.
+type CommandOutputChunkEvent struct {
+	ItemID     string `json:"itemId"`
+	ToolCallID string `json:"toolCallId,omitempty"`
+	Stream     string `json:"stream,omitempty"` // "stdout" | "stderr" | "combined"
+	Chunk      string `json:"chunk"`
+	Offset     int64  `json:"offset"`
+	Finished   bool   `json:"finished,omitempty"`
+	ExitCode   *int   `json:"exitCode,omitempty"`
+}
+
+// RuntimeRequestEvent wraps an interactive approval, clarify, or env prompt.
+type RuntimeRequestEvent struct {
+	Request protocol.RuntimeRequest `json:"request"`
+}
+
+// SteeredEvent confirms that a queued in-flight steer was consumed by the runtime.
+type SteeredEvent struct {
+	SteerID string `json:"steerId"`
+	Text    string `json:"text,omitempty"`
+	TurnID  string `json:"turnId,omitempty"`
+}
+
+// TurnCompletedEvent signals that the active turn reached a terminal state.
+type TurnCompletedEvent struct {
+	TurnID     string               `json:"turnId,omitempty"`
+	MessageID  string               `json:"messageId,omitempty"`
+	Outcome    string               `json:"outcome"` // "settled" | "interrupted" | "aborted" | "error"
+	StopReason string               `json:"stopReason,omitempty"`
+	Usage      *protocol.TokenUsage `json:"usage,omitempty"`
+	Error      string               `json:"error,omitempty"`
+}
+
+// UsageUpdateEvent reports updated token consumption and optional context usage.
+type UsageUpdateEvent struct {
+	Usage        protocol.TokenUsage    `json:"usage"`
+	ContextUsage *protocol.ContextUsage `json:"contextUsage,omitempty"`
+}
+
+// ErrorEvent surfaces a protocol, subprocess, or runtime error.
+type ErrorEvent struct {
+	Code      string `json:"code,omitempty"`
+	Message   string `json:"message"`
+	Retryable bool   `json:"retryable,omitempty"`
+	Fatal     bool   `json:"fatal,omitempty"`
+	Stderr    string `json:"stderr,omitempty"`
+}
+
+// HeartbeatEvent is emitted periodically while a provider subprocess is alive.
+type HeartbeatEvent struct {
+	PID          int    `json:"pid,omitempty"`
+	Alive        bool   `json:"alive"`
+	ActiveTurnID string `json:"activeTurnId,omitempty"`
+	UptimeMs     int64  `json:"uptimeMs"`
+}
+
+// RoutedSteer tracks a steer message submitted to a live runtime until the
+// driver emits a Steered confirmation event (Zeron's at-least-once steer ledger).
+type RoutedSteer struct {
+	ID       string    `json:"id"`
+	Text     string    `json:"text"`
+	QueuedAt time.Time `json:"queuedAt"`
+}
+
+// TurnControl separates in-place turn stopping (StopTurn) from full runtime
+// teardown (Cancel), tracks the subprocess PID/PGID for clean process-group
+// termination, and maintains the at-least-once steer ledger.
+type TurnControl struct {
+	mu sync.Mutex
+
+	cancelCtx context.Context
+	cancelFn  context.CancelFunc
+
+	stopCh        chan struct{}
+	stopRequested bool
+	activeTurnID  string
+	turnStarted   bool
+	onStopTurn    func(ctx context.Context) error
+
+	pid       int
+	pgid      int
+	startedAt time.Time
+	exited    bool
+	killGrace time.Duration
+
+	routedSteers []RoutedSteer
+}
+
+// NewTurnControl creates a TurnControl bound to parent (or context.Background() if nil).
+func NewTurnControl(parent context.Context) *TurnControl {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	return &TurnControl{
+		cancelCtx: ctx,
+		cancelFn:  cancel,
+		stopCh:    make(chan struct{}),
+		killGrace: DefaultKillGrace,
+	}
+}
+
+// Context returns the runtime teardown context. It is canceled by Cancel() or
+// parent cancellation, never by StopTurn().
+func (tc *TurnControl) Context() context.Context {
+	return tc.cancelCtx
+}
+
+// SetKillGrace overrides the SIGTERM-to-SIGKILL grace period (primarily for tests).
+func (tc *TurnControl) SetKillGrace(d time.Duration) {
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	if d > 0 {
+		tc.killGrace = d
+	}
+}
+
+// SetStopHook registers the driver's in-place turn-stop callback.
+func (tc *TurnControl) SetStopHook(fn func(ctx context.Context) error) {
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	tc.onStopTurn = fn
+}
+
+// BeginTurn prepares turn-scoped stop signaling for a new turn.
+func (tc *TurnControl) BeginTurn(turnID string) {
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	tc.activeTurnID = turnID
+	tc.turnStarted = false
+	if tc.stopRequested {
+		tc.stopCh = make(chan struct{})
+		tc.stopRequested = false
+	}
+}
+
+// MarkTurnStarted marks that the provider confirmed turn start. If StopTurn was
+// requested before turn start, it returns true so the caller can dispatch the
+// gated interrupt immediately.
+func (tc *TurnControl) MarkTurnStarted(turnID string) bool {
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	if turnID != "" {
+		tc.activeTurnID = turnID
+	}
+	tc.turnStarted = true
+	return tc.stopRequested
+}
+
+// EndTurn clears the active turn ID without tearing down the runtime.
+func (tc *TurnControl) EndTurn() {
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	tc.activeTurnID = ""
+	tc.turnStarted = false
+}
+
+// ActiveTurnID returns the ID of the currently running turn, if any.
+func (tc *TurnControl) ActiveTurnID() string {
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	return tc.activeTurnID
+}
+
+// StopCh returns a channel that closes when StopTurn is requested for the current turn.
+func (tc *TurnControl) StopCh() <-chan struct{} {
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	return tc.stopCh
+}
+
+// StopRequested reports whether StopTurn was invoked for the active turn.
+func (tc *TurnControl) StopRequested() bool {
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	return tc.stopRequested
+}
+
+// StopTurn stops only the in-flight turn while preserving the underlying runtime
+// process and background state.
+func (tc *TurnControl) StopTurn(ctx context.Context) error {
+	tc.mu.Lock()
+	if !tc.stopRequested {
+		tc.stopRequested = true
+		close(tc.stopCh)
+	}
+	hook := tc.onStopTurn
+	tc.mu.Unlock()
+
+	if hook != nil {
+		return hook(ctx)
+	}
+	return nil
+}
+
+// Cancel performs full runtime teardown: cancels the runtime context and kills
+// the tracked subprocess group (SIGTERM -> grace -> SIGKILL).
+func (tc *TurnControl) Cancel() {
+	tc.mu.Lock()
+	if !tc.stopRequested {
+		tc.stopRequested = true
+		close(tc.stopCh)
+	}
+	tc.mu.Unlock()
+
+	tc.cancelFn()
+	_ = tc.KillProcessGroup()
+}
+
+// ConfigureProcessGroup configures cmd to run in its own Unix process group so
+// teardown terminates all descendants (subshells, MCP servers, test runners).
+func ConfigureProcessGroup(cmd *exec.Cmd) {
+	if cmd == nil {
+		return
+	}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Setpgid = true
+}
+
+// TrackProcess records the started subprocess PID and resolves its PGID.
+func (tc *TurnControl) TrackProcess(pid int) {
+	if pid <= 0 {
+		return
+	}
+	pgid, err := syscall.Getpgid(pid)
+	if err != nil || pgid <= 0 {
+		pgid = pid
+	}
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	tc.pid = pid
+	tc.pgid = pgid
+	tc.startedAt = time.Now()
+	tc.exited = false
+}
+
+// MarkProcessExited records that the tracked process has been reaped.
+func (tc *TurnControl) MarkProcessExited() {
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	tc.exited = true
+}
+
+// PID returns the tracked subprocess PID.
+func (tc *TurnControl) PID() int {
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	return tc.pid
+}
+
+// PGID returns the tracked subprocess process group ID.
+func (tc *TurnControl) PGID() int {
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	return tc.pgid
+}
+
+// IsAlive reports whether the tracked subprocess is currently alive.
+func (tc *TurnControl) IsAlive() bool {
+	tc.mu.Lock()
+	pid := tc.pid
+	exited := tc.exited
+	tc.mu.Unlock()
+	if pid <= 0 || exited {
+		return false
+	}
+	return isProcessAlive(pid)
+}
+
+// Uptime returns the elapsed duration since the tracked process started.
+func (tc *TurnControl) Uptime() time.Duration {
+	tc.mu.Lock()
+	started := tc.startedAt
+	tc.mu.Unlock()
+	if started.IsZero() {
+		return 0
+	}
+	return time.Since(started)
+}
+
+// KillProcessGroup terminates the tracked subprocess group via SIGTERM, waits
+// up to killGrace (default 5s) for the group to exit, and escalates to SIGKILL.
+func (tc *TurnControl) KillProcessGroup() error {
+	tc.mu.Lock()
+	pgid := tc.pgid
+	exited := tc.exited
+	grace := tc.killGrace
+	tc.mu.Unlock()
+
+	if pgid <= 0 || exited {
+		return nil
+	}
+	if grace <= 0 {
+		grace = DefaultKillGrace
+	}
+
+	if err := syscall.Kill(-pgid, syscall.SIGTERM); err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			return nil
+		}
+		// Fallback to direct SIGKILL if SIGTERM failed unexpectedly.
+		if kerr := syscall.Kill(-pgid, syscall.SIGKILL); kerr != nil && !errors.Is(kerr, syscall.ESRCH) {
+			return kerr
+		}
+		return nil
+	}
+
+	deadline := time.Now().Add(grace)
+	for time.Now().Before(deadline) {
+		tc.mu.Lock()
+		done := tc.exited
+		tc.mu.Unlock()
+		if done || !isProcessGroupAlive(pgid) {
+			return nil
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	if isProcessGroupAlive(pgid) {
+		if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return err
+		}
+	}
+	return nil
+}
+
+func isProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+func isProcessGroupAlive(pgid int) bool {
+	if pgid <= 0 {
+		return false
+	}
+	err := syscall.Kill(-pgid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// RecordSteer adds a steer message to the at-least-once ledger prior to writing
+// it to the provider runtime.
+func (tc *TurnControl) RecordSteer(steerID, text string) RoutedSteer {
+	if strings.TrimSpace(steerID) == "" {
+		steerID = uuid.NewString()
+	}
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	for _, existing := range tc.routedSteers {
+		if existing.ID == steerID {
+			return existing
+		}
+	}
+	entry := RoutedSteer{
+		ID:       steerID,
+		Text:     text,
+		QueuedAt: time.Now().UTC(),
+	}
+	tc.routedSteers = append(tc.routedSteers, entry)
+	return entry
+}
+
+// AckSteer removes an acknowledged steer from the ledger. If steerID is empty
+// and at least one steer is pending, it acknowledges the oldest queued steer.
+func (tc *TurnControl) AckSteer(steerID string) (RoutedSteer, bool) {
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	if len(tc.routedSteers) == 0 {
+		return RoutedSteer{}, false
+	}
+	if steerID == "" {
+		head := tc.routedSteers[0]
+		tc.routedSteers = tc.routedSteers[1:]
+		return head, true
+	}
+	for i, s := range tc.routedSteers {
+		if s.ID == steerID {
+			tc.routedSteers = append(tc.routedSteers[:i], tc.routedSteers[i+1:]...)
+			return s, true
+		}
+	}
+	return RoutedSteer{}, false
+}
+
+// PendingSteers returns a snapshot copy of steers not yet confirmed by the runtime.
+func (tc *TurnControl) PendingSteers() []RoutedSteer {
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	if len(tc.routedSteers) == 0 {
+		return nil
+	}
+	out := make([]RoutedSteer, len(tc.routedSteers))
+	copy(out, tc.routedSteers)
+	return out
+}
+
+// DrainSteers atomically removes and returns all unacknowledged steers so the
+// orchestrator can re-dispatch them as a fresh turn if the process died before
+// confirming delivery.
+func (tc *TurnControl) DrainSteers() []RoutedSteer {
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	if len(tc.routedSteers) == 0 {
+		return nil
+	}
+	out := make([]RoutedSteer, len(tc.routedSteers))
+	copy(out, tc.routedSteers)
+	tc.routedSteers = nil
+	return out
+}
+
+// StartHeartbeat emits periodic liveness Heartbeat events while the tracked
+// subprocess is alive. It never cancels or kills a silent process.
+// Call the returned stop function when the session exits.
+func StartHeartbeat(ctx context.Context, ctrl *TurnControl, interval time.Duration, emit func(AgentEvent)) func() {
+	if interval <= 0 {
+		interval = DefaultHeartbeatInterval
+	}
+	hbCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-hbCtx.Done():
+				return
+			case <-ticker.C:
+				if ctrl != nil && ctrl.PID() > 0 && !ctrl.IsAlive() {
+					return
+				}
+				var pid int
+				var activeTurn string
+				var uptimeMs int64
+				alive := true
+				if ctrl != nil {
+					pid = ctrl.PID()
+					activeTurn = ctrl.ActiveTurnID()
+					uptimeMs = ctrl.Uptime().Milliseconds()
+					if pid > 0 {
+						alive = ctrl.IsAlive()
+					}
+				}
+				emit(AgentEvent{
+					Kind:      EventHeartbeat,
+					Timestamp: time.Now().UTC(),
+					Heartbeat: &HeartbeatEvent{
+						PID:          pid,
+						Alive:        alive,
+						ActiveTurnID: activeTurn,
+						UptimeMs:     uptimeMs,
+					},
+				})
+			}
+		}
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			cancel()
+			<-done
+		})
+	}
+}
+
+// normalizeWireModel converts UI sentinel values ("Default", "auto") into empty
+// string so they are never sent verbatim as a wire model ID.
+func normalizeWireModel(model string) string {
+	m := strings.TrimSpace(model)
+	if m == "" || strings.EqualFold(m, "default") || strings.EqualFold(m, "auto") {
+		return ""
+	}
+	return m
+}
+
+// buildCommandEnv merges base OS environment variables with per-adapter and
+// per-session overrides without duplicating keys.
+func buildCommandEnv(layers ...map[string]string) []string {
+	merged := make(map[string]string)
+	for _, entry := range os.Environ() {
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok || k == "" {
+			continue
+		}
+		merged[k] = v
+	}
+	for _, layer := range layers {
+		for k, v := range layer {
+			if k == "" {
+				continue
+			}
+			merged[k] = v
+		}
+	}
+	keys := make([]string, 0, len(merged))
+	for k := range merged {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+merged[k])
+	}
+	return out
+}
+
+// classifyToolKind maps provider tool names to normalized protocol.TurnItemKind.
+func classifyToolKind(toolName string) protocol.TurnItemKind {
+	n := strings.ToLower(strings.TrimSpace(toolName))
+	switch {
+	case n == "":
+		return protocol.TurnItemToolCall
+	case strings.HasPrefix(n, "mcp__"), strings.HasPrefix(n, "mcp:"):
+		return protocol.TurnItemMCPTool
+	case n == "bash" || n == "shell" || n == "exec" || n == "command" || n == "commandexecution" || n == "run_command" || n == "shell_command":
+		return protocol.TurnItemCommand
+	case n == "edit" || n == "write" || n == "multiedit" || n == "notebookedit" || n == "apply_patch" || n == "filechange" || n == "file_edit" || n == "str_replace_editor":
+		return protocol.TurnItemFileEdit
+	case n == "read" || n == "view" || n == "file_read" || n == "read_file":
+		return protocol.TurnItemFileRead
+	case n == "grep" || n == "glob" || n == "find" || n == "search" || n == "ls" || n == "list_dir":
+		return protocol.TurnItemSearch
+	case n == "websearch" || n == "web_search" || n == "webfetch" || n == "web_fetch":
+		return protocol.TurnItemWebSearch
+	case n == "task" || n == "agent" || n == "subagent":
+		return protocol.TurnItemSubagent
+	default:
+		return protocol.TurnItemToolCall
+	}
+}
+
+// truncatePreview trims long tool inputs/outputs for render-only summaries.
+func truncatePreview(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	if maxLen <= 0 || len(s) <= maxLen {
+		return s
+	}
+	if maxLen <= 3 {
+		return s[:maxLen]
+	}
+	return s[:maxLen-3] + "..."
+}
+
+// extractTouchedPaths pulls common path keys from a JSON tool input object.
+func extractTouchedPaths(input map[string]any) []string {
+	if len(input) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var paths []string
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return
+		}
+		if _, ok := seen[v]; ok {
+			return
+		}
+		seen[v] = struct{}{}
+		paths = append(paths, v)
+	}
+	for _, key := range []string{"file_path", "filePath", "path", "target_path", "targetPath", "notebook_path"} {
+		if raw, ok := input[key]; ok {
+			if s, ok := raw.(string); ok {
+				add(s)
+			}
+		}
+	}
+	if list, ok := input["paths"].([]any); ok {
+		for _, item := range list {
+			if s, ok := item.(string); ok {
+				add(s)
+			}
+		}
+	}
+	return paths
+}
+
+// summarizeToolInput extracts a short human-readable summary from tool args.
+func summarizeToolInput(toolName string, input map[string]any, rawJSON string) string {
+	if len(input) > 0 {
+		for _, key := range []string{"command", "cmd", "file_path", "filePath", "path", "pattern", "query", "url", "description"} {
+			if raw, ok := input[key]; ok {
+				if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
+					return truncatePreview(s, 200)
+				}
+			}
+		}
+	}
+	if rawJSON != "" {
+		return truncatePreview(rawJSON, 200)
+	}
+	return strings.TrimSpace(toolName)
+}
+
+// resolveBinary locates a CLI binary without executing it.
+func resolveBinary(configured, defaultName string) (string, error) {
+	target := strings.TrimSpace(configured)
+	if target == "" {
+		target = defaultName
+	}
+	if strings.ContainsRune(target, os.PathSeparator) {
+		info, err := os.Stat(target)
+		if err != nil {
+			return "", fmt.Errorf("%w: %v", ErrNotAvailable, err)
+		}
+		if info.IsDir() {
+			return "", fmt.Errorf("%w: %s is a directory", ErrNotAvailable, target)
+		}
+		return target, nil
+	}
+	path, err := exec.LookPath(target)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrNotAvailable, err)
+	}
+	return path, nil
+}
+
+// tailBuffer captures the tail of stderr up to maxBytes for diagnostics.
+type tailBuffer struct {
+	mu       sync.Mutex
+	maxBytes int
+	buf      []byte
+}
+
+func newTailBuffer(maxBytes int) *tailBuffer {
+	if maxBytes <= 0 {
+		maxBytes = 8192
+	}
+	return &tailBuffer{maxBytes: maxBytes}
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf = append(b.buf, p...)
+	if len(b.buf) > b.maxBytes {
+		b.buf = append([]byte(nil), b.buf[len(b.buf)-b.maxBytes:]...)
+	}
+	return len(p), nil
+}
+
+func (b *tailBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.TrimSpace(string(b.buf))
+}
+
+func asString(v any) string {
+	if v == nil {
+		return ""
+	}
+	switch t := v.(type) {
+	case string:
+		return t
+	case fmt.Stringer:
+		return t.String()
+	default:
+		return fmt.Sprintf("%v", v)
+	}
+}

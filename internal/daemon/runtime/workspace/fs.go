@@ -1,0 +1,620 @@
+// Package workspace provides path-jailed filesystem access, a shared headless
+// FsWatchHub, bounded LRU file & content search, localhost listening port
+// discovery, skills frontmatter discovery, local versioned Drive volumes,
+// local Markdown memory files, and an MCP client host (stdio + HTTP/SSE).
+package workspace
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"unicode/utf8"
+
+	"capy/internal/protocol"
+)
+
+const (
+	// MaxTextReadBytes caps editable UTF-8 text reads (1 MiB).
+	MaxTextReadBytes int64 = 1 << 20
+	// MaxMediaReadBytes caps binary/media preview reads (8 MiB).
+	MaxMediaReadBytes int64 = 8 << 20
+)
+
+var (
+	ErrPathEscape     = errors.New("workspace fs: path escapes workspace root")
+	ErrForbiddenPath  = errors.New("workspace fs: access to forbidden internal path is denied")
+	ErrNotRegularFile = errors.New("workspace fs: target is not a regular file")
+	ErrConflict       = errors.New("workspace fs: optimistic SHA conflict")
+	ErrFileTooLarge   = errors.New("workspace fs: file exceeds maximum read size")
+)
+
+// ConflictError wraps ErrConflict with expected vs actual SHA-256 digests.
+type ConflictError struct {
+	Path        string
+	ExpectedSHA string
+	ActualSHA   string
+}
+
+func (e *ConflictError) Error() string {
+	return fmt.Sprintf("workspace fs: conflict writing %q (expected sha %s, actual %s)", e.Path, e.ExpectedSHA, e.ActualSHA)
+}
+
+func (e *ConflictError) Unwrap() error { return ErrConflict }
+
+// FSOption configures a path-jailed FS instance.
+type FSOption func(*FS)
+
+// WithDataDir configures the daemon data directory so workspace FS operations
+// refuse reads/writes inside the daemon's own state directory.
+func WithDataDir(dir string) FSOption {
+	return func(f *FS) {
+		dir = strings.TrimSpace(dir)
+		if dir != "" {
+			f.dataDir = canonicalEval(dir)
+		}
+	}
+}
+
+// FS executes path-jailed workspace filesystem operations.
+type FS struct {
+	dataDir string
+}
+
+// NewFS constructs a path-jailed FS helper.
+func NewFS(opts ...FSOption) *FS {
+	f := &FS{}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(f)
+		}
+	}
+	return f
+}
+
+// ResolvePath validates and resolves relPath inside rootPath using canonical
+// EvalSymlinks containment checks. It rejects path escapes, `.git` / `GIT~1`
+// metadata segments, UNC network paths, and the daemon data directory.
+func (f *FS) ResolvePath(rootPath, relPath string, allowMissingLeaf bool) (string, error) {
+	rootPath = strings.TrimSpace(rootPath)
+	if rootPath == "" {
+		return "", errors.New("workspace fs: rootPath is required")
+	}
+	if isUNCOrInvalid(rootPath) || isUNCOrInvalid(relPath) {
+		return "", ErrForbiddenPath
+	}
+
+	canonRoot, err := filepath.EvalSymlinks(rootPath)
+	if err != nil {
+		return "", fmt.Errorf("workspace fs: resolve root: %w", err)
+	}
+	canonRoot = filepath.Clean(canonRoot)
+
+	// Normalize relative path and validate every segment before touching disk.
+	cleanedRel := strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/")
+	if strings.HasPrefix(cleanedRel, "/") {
+		// Reject absolute relPath unless it cleanly starts with rootPath.
+		return "", ErrPathEscape
+	}
+	if cleanedRel == "" || cleanedRel == "." {
+		if f.isInsideDataDir(canonRoot) {
+			return "", ErrForbiddenPath
+		}
+		return canonRoot, nil
+	}
+
+	for _, seg := range strings.Split(cleanedRel, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			return "", ErrPathEscape
+		}
+		if isForbiddenSegment(seg) {
+			return "", ErrForbiddenPath
+		}
+	}
+
+	joined := filepath.Join(canonRoot, filepath.FromSlash(cleanedRel))
+	if !isContained(canonRoot, joined) {
+		return "", ErrPathEscape
+	}
+	if f.isInsideDataDir(joined) {
+		return "", ErrForbiddenPath
+	}
+
+	resolved, err := evalSymlinksAllowMissing(joined, allowMissingLeaf)
+	if err != nil {
+		return "", err
+	}
+	resolved = filepath.Clean(resolved)
+
+	if !isContained(canonRoot, resolved) {
+		return "", ErrPathEscape
+	}
+
+	// Re-check resolved relative segments after symlink dereferencing.
+	relResolved, err := filepath.Rel(canonRoot, resolved)
+	if err != nil || strings.HasPrefix(relResolved, "..") {
+		return "", ErrPathEscape
+	}
+	if relResolved != "." {
+		for _, seg := range strings.Split(filepath.ToSlash(relResolved), "/") {
+			if isForbiddenSegment(seg) {
+				return "", ErrForbiddenPath
+			}
+		}
+	}
+
+	if f.isInsideDataDir(resolved) {
+		return "", ErrForbiddenPath
+	}
+	return resolved, nil
+}
+
+func (f *FS) isInsideDataDir(absPath string) bool {
+	if f.dataDir == "" {
+		return false
+	}
+	return isContained(f.dataDir, absPath)
+}
+
+func isUNCOrInvalid(p string) bool {
+	if strings.ContainsRune(p, 0) {
+		return true
+	}
+	if strings.HasPrefix(p, "//") || strings.HasPrefix(p, `\\`) {
+		return true
+	}
+	return false
+}
+
+// isForbiddenSegment rejects `.git`, NTFS 8.3 `GIT~1` (case-insensitive,
+// ignoring trailing dots/spaces), and Windows alternate data stream colons.
+func isForbiddenSegment(seg string) bool {
+	if strings.Contains(seg, ":") {
+		return true
+	}
+	trimmed := strings.TrimRight(seg, ". ")
+	lower := strings.ToLower(trimmed)
+	if lower == ".git" {
+		return true
+	}
+	if strings.HasPrefix(lower, "git~") {
+		suffix := lower[4:]
+		if len(suffix) > 0 && isAllDigits(suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAllDigits(s string) bool {
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isContained(root, target string) bool {
+	root = filepath.Clean(root)
+	target = filepath.Clean(target)
+	if target == root {
+		return true
+	}
+	if root == string(filepath.Separator) {
+		return strings.HasPrefix(target, root)
+	}
+	return strings.HasPrefix(target, root+string(filepath.Separator))
+}
+
+func evalSymlinksAllowMissing(path string, allowMissing bool) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err == nil {
+		return resolved, nil
+	}
+	if !allowMissing || !os.IsNotExist(err) {
+		return "", err
+	}
+	// Walk upward until we find an existing ancestor, resolve its symlinks, then re-append missing tail.
+	var missing []string
+	cur := filepath.Clean(path)
+	for {
+		parent := filepath.Dir(cur)
+		base := filepath.Base(cur)
+		if parent == cur {
+			return "", err
+		}
+		missing = append(missing, base)
+		if r, e := filepath.EvalSymlinks(parent); e == nil {
+			parts := make([]string, 0, len(missing)+1)
+			parts = append(parts, r)
+			for i := len(missing) - 1; i >= 0; i-- {
+				parts = append(parts, missing[i])
+			}
+			return filepath.Join(parts...), nil
+		}
+		cur = parent
+	}
+}
+
+func canonicalEval(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return filepath.Clean(r)
+	}
+	return filepath.Clean(p)
+}
+
+// ListEntries lists files and directories under rootPath/relPath up to depth
+// (depth <= 1 lists direct children). Hidden internal paths (.git, GIT~1, dataDir)
+// are excluded.
+func (f *FS) ListEntries(ctx context.Context, rootPath, relPath string, depth int) ([]protocol.FileEntry, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if depth <= 0 {
+		depth = 1
+	}
+	canonRoot, err := filepath.EvalSymlinks(rootPath)
+	if err != nil {
+		return nil, fmt.Errorf("workspace fs: resolve root: %w", err)
+	}
+	canonRoot = filepath.Clean(canonRoot)
+
+	startDir, err := f.ResolvePath(canonRoot, relPath, false)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(startDir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("workspace fs: %q is not a directory", relPath)
+	}
+
+	var entries []protocol.FileEntry
+	var walk func(dir string, remDepth int) error
+	walk = func(dir string, remDepth int) error {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		dirEntries, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		for _, de := range dirEntries {
+			name := de.Name()
+			if isForbiddenSegment(name) {
+				continue
+			}
+			abs := filepath.Join(dir, name)
+			if f.isInsideDataDir(abs) {
+				continue
+			}
+			// Do not follow symlinks escaping root.
+			if de.Type()&os.ModeSymlink != 0 {
+				if resolved, err := filepath.EvalSymlinks(abs); err != nil || !isContained(canonRoot, resolved) {
+					continue
+				}
+			}
+			fi, err := de.Info()
+			if err != nil {
+				continue
+			}
+			rel, err := filepath.Rel(canonRoot, abs)
+			if err != nil {
+				continue
+			}
+			entries = append(entries, protocol.FileEntry{
+				Name:    name,
+				Path:    filepath.ToSlash(rel),
+				IsDir:   de.IsDir(),
+				Size:    fi.Size(),
+				Mode:    fi.Mode().String(),
+				ModTime: fi.ModTime().UTC(),
+			})
+			if de.IsDir() && remDepth > 1 {
+				_ = walk(abs, remDepth-1)
+			}
+		}
+		return nil
+	}
+
+	if err := walk(startDir, depth); err != nil {
+		return nil, err
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].IsDir != entries[j].IsDir {
+			return entries[i].IsDir
+		}
+		return entries[i].Path < entries[j].Path
+	})
+	return entries, nil
+}
+
+// Stat returns metadata for a single path inside rootPath.
+func (f *FS) Stat(ctx context.Context, rootPath, relPath string) (protocol.FileEntry, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return protocol.FileEntry{}, ctx.Err()
+	}
+	canonRoot := canonicalEval(rootPath)
+	abs, err := f.ResolvePath(canonRoot, relPath, false)
+	if err != nil {
+		return protocol.FileEntry{}, err
+	}
+	fi, err := os.Lstat(abs)
+	if err != nil {
+		return protocol.FileEntry{}, err
+	}
+	rel, _ := filepath.Rel(canonRoot, abs)
+	return protocol.FileEntry{
+		Name:    fi.Name(),
+		Path:    filepath.ToSlash(rel),
+		IsDir:   fi.IsDir(),
+		Size:    fi.Size(),
+		Mode:    fi.Mode().String(),
+		ModTime: fi.ModTime().UTC(),
+	}, nil
+}
+
+// ReadFile safely opens and reads a regular file inside rootPath (using
+// O_NOFOLLOW | O_NONBLOCK on Unix so FIFOs never hang), enforcing 1 MiB for
+// text and 8 MiB for binary/media previews, and computing SHA-256.
+func (f *FS) ReadFile(ctx context.Context, rootPath, relPath string, maxBytes int64) (protocol.FileContent, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return protocol.FileContent{}, ctx.Err()
+	}
+	canonRoot := canonicalEval(rootPath)
+	abs, err := f.ResolvePath(canonRoot, relPath, false)
+	if err != nil {
+		return protocol.FileContent{}, err
+	}
+
+	file, info, err := openRegularReadOnly(abs)
+	if err != nil {
+		return protocol.FileContent{}, err
+	}
+	defer file.Close()
+
+	// Read up to MaxMediaReadBytes + 1 to detect truncation cleanly without OOM.
+	readCap := MaxMediaReadBytes
+	if maxBytes > 0 && maxBytes < readCap {
+		readCap = maxBytes
+	}
+	data, err := io.ReadAll(io.LimitReader(file, readCap+1))
+	if err != nil {
+		return protocol.FileContent{}, fmt.Errorf("workspace fs: read %q: %w", relPath, err)
+	}
+
+	truncated := false
+	if int64(len(data)) > readCap {
+		data = data[:readCap]
+		truncated = true
+	}
+
+	mimeType := detectMimeType(abs, data)
+	isText := isTextContent(mimeType, data)
+
+	textCap := MaxTextReadBytes
+	if maxBytes > 0 && maxBytes < textCap {
+		textCap = maxBytes
+	}
+	if isText && int64(len(data)) > textCap {
+		data = data[:textCap]
+		truncated = true
+	}
+
+	sum := sha256.Sum256(data)
+	rel, _ := filepath.Rel(canonRoot, abs)
+
+	res := protocol.FileContent{
+		Path:      filepath.ToSlash(rel),
+		MimeType:  mimeType,
+		Size:      info.Size(),
+		SHA256:    hex.EncodeToString(sum[:]),
+		Truncated: truncated,
+	}
+	if isText {
+		res.Kind = "text"
+		res.Content = string(data)
+		if len(data) > 0 {
+			res.TotalLines = bytes.Count(data, []byte{'\n'}) + 1
+			if data[len(data)-1] == '\n' {
+				res.TotalLines--
+			}
+		}
+	} else {
+		res.Kind = "binary"
+		res.Base64 = base64.StdEncoding.EncodeToString(data)
+	}
+	return res, nil
+}
+
+// WriteFile writes UTF-8 content to rootPath/relPath atomically, optionally
+// enforcing an optimistic concurrency SHA-256 check (`expectedSHA` / `baseSha`).
+func (f *FS) WriteFile(ctx context.Context, rootPath, relPath, content, expectedSHA string) (protocol.FSWriteResult, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return protocol.FSWriteResult{}, ctx.Err()
+	}
+	abs, err := f.ResolvePath(rootPath, relPath, true)
+	if err != nil {
+		return protocol.FSWriteResult{}, err
+	}
+
+	// Optimistic concurrency check against existing file SHA-256.
+	if expectedSHA != "" {
+		existingFile, _, openErr := openRegularReadOnly(abs)
+		if openErr != nil {
+			if os.IsNotExist(openErr) {
+				return protocol.FSWriteResult{}, &ConflictError{
+					Path:        relPath,
+					ExpectedSHA: expectedSHA,
+					ActualSHA:   "",
+				}
+			}
+			return protocol.FSWriteResult{}, openErr
+		}
+		existingBytes, readErr := io.ReadAll(existingFile)
+		_ = existingFile.Close()
+		if readErr != nil {
+			return protocol.FSWriteResult{}, readErr
+		}
+		curSum := sha256.Sum256(existingBytes)
+		actual := hex.EncodeToString(curSum[:])
+		if !strings.EqualFold(actual, expectedSHA) {
+			return protocol.FSWriteResult{}, &ConflictError{
+				Path:        relPath,
+				ExpectedSHA: expectedSHA,
+				ActualSHA:   actual,
+			}
+		}
+	} else {
+		// If file already exists, refuse overwriting a non-regular file (e.g., FIFO or symlink).
+		if fi, statErr := os.Lstat(abs); statErr == nil && !fi.Mode().IsRegular() {
+			return protocol.FSWriteResult{}, ErrNotRegularFile
+		}
+	}
+
+	parentDir := filepath.Dir(abs)
+	if err := os.MkdirAll(parentDir, 0o755); err != nil {
+		return protocol.FSWriteResult{}, err
+	}
+
+	// Atomic temp file write in same directory + rename.
+	tmp, err := os.CreateTemp(parentDir, ".capy-write-*")
+	if err != nil {
+		return protocol.FSWriteResult{}, err
+	}
+	tmpPath := tmp.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	data := []byte(content)
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return protocol.FSWriteResult{}, err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return protocol.FSWriteResult{}, err
+	}
+	if err := tmp.Close(); err != nil {
+		return protocol.FSWriteResult{}, err
+	}
+	if err := os.Rename(tmpPath, abs); err != nil {
+		return protocol.FSWriteResult{}, err
+	}
+	cleanupTmp = false
+
+	sum := sha256.Sum256(data)
+	return protocol.FSWriteResult{
+		SHA256: hex.EncodeToString(sum[:]),
+		Size:   int64(len(data)),
+	}, nil
+}
+
+// DeleteFile removes a file or directory inside rootPath (refusing to delete root itself).
+func (f *FS) DeleteFile(ctx context.Context, rootPath, relPath string) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	canonRoot := canonicalEval(rootPath)
+	abs, err := f.ResolvePath(canonRoot, relPath, false)
+	if err != nil {
+		return err
+	}
+	if abs == canonRoot {
+		return ErrForbiddenPath
+	}
+	return os.RemoveAll(abs)
+}
+
+// Mkdir creates a directory (and missing parents) inside rootPath.
+func (f *FS) Mkdir(ctx context.Context, rootPath, relPath string) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	abs, err := f.ResolvePath(rootPath, relPath, true)
+	if err != nil {
+		return err
+	}
+	return os.MkdirAll(abs, 0o755)
+}
+
+// Rename moves a file or directory inside rootPath.
+func (f *FS) Rename(ctx context.Context, rootPath, fromPath, toPath string) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	canonRoot := canonicalEval(rootPath)
+	src, err := f.ResolvePath(canonRoot, fromPath, false)
+	if err != nil {
+		return err
+	}
+	dst, err := f.ResolvePath(canonRoot, toPath, true)
+	if err != nil {
+		return err
+	}
+	if src == canonRoot || dst == canonRoot {
+		return ErrForbiddenPath
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	return os.Rename(src, dst)
+}
+
+func detectMimeType(path string, data []byte) string {
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext != "" {
+		if m := mime.TypeByExtension(ext); m != "" {
+			if semi := strings.IndexByte(m, ';'); semi >= 0 {
+				m = strings.TrimSpace(m[:semi])
+			}
+			return m
+		}
+	}
+	if len(data) == 0 {
+		return "text/plain"
+	}
+	detected := http.DetectContentType(data)
+	if semi := strings.IndexByte(detected, ';'); semi >= 0 {
+		detected = strings.TrimSpace(detected[:semi])
+	}
+	return detected
+}
+
+func isTextContent(mimeType string, data []byte) bool {
+	if len(data) == 0 {
+		return true
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return false
+	}
+	if strings.HasPrefix(mimeType, "image/") ||
+		strings.HasPrefix(mimeType, "audio/") ||
+		strings.HasPrefix(mimeType, "video/") ||
+		mimeType == "application/pdf" ||
+		mimeType == "application/zip" ||
+		mimeType == "application/gzip" {
+		return false
+	}
+	return utf8.Valid(data)
+}

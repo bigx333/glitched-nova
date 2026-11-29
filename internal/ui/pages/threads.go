@@ -1,0 +1,687 @@
+package pages
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"capy/internal/protocol"
+	"capy/internal/ui/state"
+	"capy/internal/ui/theme"
+)
+
+type threadsViewTab string
+
+const (
+	threadsTabAll      threadsViewTab = "all"
+	threadsTabActive   threadsViewTab = "active"
+	threadsTabNeedsYou threadsViewTab = "needs_you"
+	threadsTabPinned   threadsViewTab = "pinned"
+	threadsTabArchived threadsViewTab = "archived"
+)
+
+type threadsPageState struct {
+	ViewTab       threadsViewTab
+	Search        string
+	ProjectFilter string // "" or projectID
+	Provider      string // "" or providerID
+	TagFilter     string // "" or tag name/id
+	FolderFilter  string // "" or folderID
+	Grouping      int    // 0=Flat, 1=Projects, 2=Folders
+	Selected      map[string]bool
+	Scroll        ui.ScrollState
+	SearchHandle  ui.Handle
+}
+
+func newThreadsPageState() threadsPageState {
+	return threadsPageState{
+		ViewTab:  threadsTabAll,
+		Selected: make(map[string]bool),
+	}
+}
+
+// RenderThreads renders Capy's full-page Threads directory with saved views,
+// rich filters, grouping modes, multi-select checkboxes, and BulkBar actions.
+func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
+	pal := theme.Current(c)
+	ts := &p.Threads
+	if ts.Selected == nil {
+		ts.Selected = make(map[string]bool)
+	}
+
+	root := pageShell(c, "page-threads")
+	root.Children(func() {
+		// Top toolbar: Saved view tabs + Grouping segmented + New Thread CTA
+		pageToolbar(c, "threads-toolbar", func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+				counts := countThreadsByTab(st.Threads)
+				filterChip(c, "th-tab-all", "All", counts.all, ts.ViewTab == threadsTabAll, func() {
+					ts.ViewTab = threadsTabAll
+				})
+				filterChip(c, "th-tab-active", "Active", counts.active, ts.ViewTab == threadsTabActive, func() {
+					ts.ViewTab = threadsTabActive
+				})
+				filterChip(c, "th-tab-needs", "Needs You", counts.needsYou, ts.ViewTab == threadsTabNeedsYou, func() {
+					ts.ViewTab = threadsTabNeedsYou
+				})
+				filterChip(c, "th-tab-pinned", "Pinned", counts.pinned, ts.ViewTab == threadsTabPinned, func() {
+					ts.ViewTab = threadsTabPinned
+				})
+				filterChip(c, "th-tab-archived", "Archived", counts.archived, ts.ViewTab == threadsTabArchived, func() {
+					ts.ViewTab = threadsTabArchived
+				})
+			})
+
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Segmented(c.Key("th-grouping"), &ts.Grouping, "Flat", "Projects", "Folders").
+					Label("Group threads")
+				primaryActionButton(c, "th-new-btn", "square.and.pencil", "New Thread", func() {
+					st.Navigate(state.Route{Kind: state.RouteNew})
+				})
+			})
+		})
+
+		// Filter bar: Search + Project + Provider + Tag + Folder + Clear
+		ui.Row(c.Key("threads-filters")).
+			FillWidth().
+			Padding(10, 16).
+			AlignItems(ui.Center).
+			Gap(8).
+			Background(pal.Surface).
+			Shrink(0).
+			Children(func() {
+				ui.TextInput(c.Key("th-search"), &ts.Search).
+					Bind(&ts.SearchHandle).
+					Placeholder("Search threads by title, code, branch...").
+					Width(260).
+					Height(28)
+
+				renderThreadFilterMenu(c, "th-flt-proj", "Project", ts.ProjectFilter, func(m *ui.Menu) {
+					if m.Item("All projects").Radio(ts.ProjectFilter == "").Chosen() {
+						ts.ProjectFilter = ""
+					}
+					for _, pr := range st.Projects {
+						id := pr.ID
+						if m.Item(pr.Name).Radio(ts.ProjectFilter == id).Chosen() {
+							ts.ProjectFilter = id
+						}
+					}
+				}, projectNameOrAll(st, ts.ProjectFilter))
+
+				renderThreadFilterMenu(c, "th-flt-prov", "Provider", ts.Provider, func(m *ui.Menu) {
+					if m.Item("All providers").Radio(ts.Provider == "").Chosen() {
+						ts.Provider = ""
+					}
+					seen := make(map[string]bool)
+					for _, pr := range st.Providers {
+						seen[pr.ID] = true
+						id := pr.ID
+						if m.Item(pr.Name).Radio(ts.Provider == id).Chosen() {
+							ts.Provider = id
+						}
+					}
+					for _, th := range st.Threads {
+						if th.ProviderID != "" && !seen[th.ProviderID] {
+							seen[th.ProviderID] = true
+							id := th.ProviderID
+							if m.Item(id).Radio(ts.Provider == id).Chosen() {
+								ts.Provider = id
+							}
+						}
+					}
+				}, ts.Provider)
+
+				renderThreadFilterMenu(c, "th-flt-tag", "Tag", ts.TagFilter, func(m *ui.Menu) {
+					if m.Item("All tags").Radio(ts.TagFilter == "").Chosen() {
+						ts.TagFilter = ""
+					}
+					for _, tg := range st.Tags {
+						name := tg.Name
+						if m.Item(name).Radio(ts.TagFilter == name).Chosen() {
+							ts.TagFilter = name
+						}
+					}
+				}, ts.TagFilter)
+
+				renderThreadFilterMenu(c, "th-flt-folder", "Folder", ts.FolderFilter, func(m *ui.Menu) {
+					if m.Item("All folders").Radio(ts.FolderFilter == "").Chosen() {
+						ts.FolderFilter = ""
+					}
+					for _, fld := range st.Folders {
+						id := fld.ID
+						if m.Item(fld.Name).Radio(ts.FolderFilter == id).Chosen() {
+							ts.FolderFilter = id
+						}
+					}
+				}, folderNameOrAll(st, ts.FolderFilter))
+
+				if ts.Search != "" || ts.ProjectFilter != "" || ts.Provider != "" || ts.TagFilter != "" || ts.FolderFilter != "" {
+					subtleActionButton(c, "th-flt-clear", "xmark", "Reset", false, func() {
+						ts.Search = ""
+						ts.ProjectFilter = ""
+						ts.Provider = ""
+						ts.TagFilter = ""
+						ts.FolderFilter = ""
+					})
+				}
+			})
+		theme.Divider(c)
+
+		filtered := filterThreads(st.Threads, ts)
+
+		// BulkBar appears whenever 1+ threads are selected
+		selectedIDs := selectedThreadIDs(filtered, ts.Selected)
+		if len(selectedIDs) > 0 {
+			renderThreadsBulkBar(c, st, ts, selectedIDs, filtered)
+			theme.Divider(c)
+		}
+
+		// Main scrollable list
+		if len(filtered) == 0 {
+			theme.EmptyState(c, "tray.full", "No threads match", "Adjust your filters or start a new local agent thread.", func() {
+				primaryActionButton(c, "th-empty-new", "square.and.pencil", "New Thread", func() {
+					st.Navigate(state.Route{Kind: state.RouteNew})
+				})
+			})
+			return
+		}
+
+		// Column header with select-all toggle
+		allSelected := len(selectedIDs) == len(filtered) && len(filtered) > 0
+		ui.Row(c.Key("th-list-hdr")).
+			FillWidth().
+			Height(32).
+			Padding(0, 16).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Background(pal.Surface).
+			Shrink(0).
+			Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
+					renderCheckToggle(c, "th-select-all", allSelected, func() {
+						if allSelected {
+							clear(ts.Selected)
+						} else {
+							for _, th := range filtered {
+								ts.Selected[th.ID] = true
+							}
+						}
+					})
+					ui.Textf(c, "%d threads", len(filtered)).FontSize(11.5).Bold().TextColor(pal.TextMuted).FontFeatures("tnum")
+				})
+				ui.Row(c).AlignItems(ui.Center).Gap(20).Children(func() {
+					ui.Text(c, "Project / Branch").FontSize(11).TextColor(pal.TextFaint)
+					ui.Text(c, "Model").FontSize(11).TextColor(pal.TextFaint)
+					ui.Text(c, "Updated").FontSize(11).TextColor(pal.TextFaint)
+				})
+			})
+		theme.Divider(c)
+
+		ui.Scroll(c.Key("th-list-scroll")).
+			TrackScroll(&ts.Scroll).
+			Grow(1).
+			FillWidth().
+			Padding(8, 16, 16, 16).
+			Gap(4).
+			Children(func() {
+				switch ts.Grouping {
+				case 1:
+					renderThreadsDirByProject(c, st, ts, filtered)
+				case 2:
+					renderThreadsDirByFolder(c, st, ts, filtered)
+				default:
+					for _, th := range filtered {
+						renderThreadDirectoryRow(c, st, ts, th)
+					}
+				}
+			})
+	})
+
+	return root
+}
+
+type threadTabCounts struct {
+	all, active, needsYou, pinned, archived int
+}
+
+func countThreadsByTab(threads []protocol.Thread) threadTabCounts {
+	var c threadTabCounts
+	for _, th := range threads {
+		if th.Archived {
+			c.archived++
+			continue
+		}
+		c.all++
+		if !th.Settled {
+			c.active++
+		}
+		if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting {
+			c.needsYou++
+		}
+		if th.Pinned {
+			c.pinned++
+		}
+	}
+	return c
+}
+
+func filterThreads(threads []protocol.Thread, ts *threadsPageState) []protocol.Thread {
+	out := make([]protocol.Thread, 0, len(threads))
+	for _, th := range threads {
+		switch ts.ViewTab {
+		case threadsTabArchived:
+			if !th.Archived {
+				continue
+			}
+		case threadsTabActive:
+			if th.Archived || th.Settled {
+				continue
+			}
+		case threadsTabNeedsYou:
+			if th.Archived || (!th.NeedsAttention && th.Status != protocol.ThreadStatusWaiting) {
+				continue
+			}
+		case threadsTabPinned:
+			if th.Archived || !th.Pinned {
+				continue
+			}
+		default:
+			if th.Archived {
+				continue
+			}
+		}
+
+		if ts.ProjectFilter != "" && th.ProjectID != ts.ProjectFilter {
+			continue
+		}
+		if ts.Provider != "" && th.ProviderID != ts.Provider {
+			continue
+		}
+		if ts.FolderFilter != "" && th.FolderID != ts.FolderFilter {
+			continue
+		}
+		if ts.TagFilter != "" && !slices.Contains(th.Tags, ts.TagFilter) {
+			continue
+		}
+		if !matchesQuery(ts.Search, th.Title, th.Code, th.Branch, th.ModelID, strings.Join(th.Tags, " ")) {
+			continue
+		}
+		out = append(out, th)
+	}
+	return out
+}
+
+func selectedThreadIDs(visible []protocol.Thread, sel map[string]bool) []string {
+	out := make([]string, 0)
+	for _, th := range visible {
+		if sel[th.ID] {
+			out = append(out, th.ID)
+		}
+	}
+	return out
+}
+
+func renderThreadFilterMenu(c *ui.Context, key, label, current string, build func(m *ui.Menu), display string) {
+	pal := theme.Current(c)
+	text := label
+	if display != "" {
+		text = label + ": " + display
+	}
+	btn := ui.ButtonBase(c.Key(key)).
+		Height(28).
+		Padding(0, 10).
+		Radius(theme.ControlRadius).
+		AlignItems(ui.Center).
+		Gap(5).
+		Background(pal.Panel).
+		Border(1, pal.Border).
+		Label(text)
+	if current != "" {
+		btn.Border(1, pal.Accent.Alpha(0.5)).Background(pal.AccentSoft)
+	} else if btn.Hovered() {
+		btn.Background(pal.SurfaceHover)
+	}
+	btn.PopoverMenuButton(build, ui.PopoverMenuButtonOptions{
+		At:   ui.AnchorBottomStart,
+		Self: ui.AnchorTopStart,
+	})
+	btn.Children(func() {
+		fg := pal.TextSecondary
+		if current != "" {
+			fg = pal.Accent
+		}
+		ui.Text(c, text).FontSize(12).TextColor(fg).SingleLine()
+		theme.Icon(c, "chevron.down", 10, pal.TextFaint)
+	})
+}
+
+func renderThreadsBulkBar(c *ui.Context, st *state.AppState, ts *threadsPageState, ids []string, visible []protocol.Thread) {
+	pal := theme.Current(c)
+	ui.Row(c.Key("threads-bulk-bar")).
+		FillWidth().
+		Padding(8, 16).
+		AlignItems(ui.Center).
+		Justify(ui.SpaceBetween).
+		Gap(8).
+		Background(pal.AccentSoft).
+		Shrink(0).
+		Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				theme.Badge(c, fmt.Sprintf("%d selected", len(ids)), pal.Accent, pal.Panel)
+				subtleActionButton(c, "bulk-clear", "xmark", "Clear", false, func() {
+					clear(ts.Selected)
+				})
+			})
+
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+				subtleActionButton(c, "bulk-read", "checkmark", "Mark Read", false, func() {
+					for _, id := range ids {
+						if th, ok := st.FindThread(id); ok {
+							th.UnreadCount = 0
+						}
+						tid := id
+						runRPC(st, func(ctx context.Context) error { return st.Backend.MarkThreadRead(ctx, tid, false) }, nil)
+					}
+					st.PushToast(state.ToastInfo, "Marked read", fmt.Sprintf("Updated %d threads", len(ids)))
+				})
+				subtleActionButton(c, "bulk-unread", "circle.inset.filled", "Mark Unread", false, func() {
+					for _, id := range ids {
+						if th, ok := st.FindThread(id); ok && th.UnreadCount == 0 {
+							th.UnreadCount = 1
+						}
+						tid := id
+						runRPC(st, func(ctx context.Context) error { return st.Backend.MarkThreadRead(ctx, tid, true) }, nil)
+					}
+				})
+				subtleActionButton(c, "bulk-settle", "checkmark", "Settle", false, func() {
+					for _, id := range ids {
+						if th, ok := st.FindThread(id); ok {
+							th.Settled = true
+						}
+						tid := id
+						runRPC(st, func(ctx context.Context) error { return st.Backend.SettleThread(ctx, tid, true) }, nil)
+					}
+					clear(ts.Selected)
+				})
+				subtleActionButton(c, "bulk-archive", "tray.full", "Archive", false, func() {
+					for _, id := range ids {
+						if th, ok := st.FindThread(id); ok {
+							th.Archived = true
+						}
+						tid := id
+						runRPC(st, func(ctx context.Context) error { return st.Backend.ArchiveThread(ctx, tid, true) }, nil)
+					}
+					clear(ts.Selected)
+					st.PushToast(state.ToastInfo, "Archived threads", fmt.Sprintf("Archived %d threads", len(ids)))
+				})
+
+				// Add Tag popover menu
+				tagBtn := subtleActionButton(c, "bulk-tag", "tag", "Add Tag", false, nil)
+				tagBtn.PopoverMenuButton(func(m *ui.Menu) {
+					if len(st.Tags) == 0 {
+						m.Item("No tags defined").Disabled(true)
+						return
+					}
+					for _, tg := range st.Tags {
+						tag := tg
+						if m.Item(tag.Name).Chosen() {
+							for _, id := range ids {
+								if th, ok := st.FindThread(id); ok && !slices.Contains(th.Tags, tag.Name) {
+									th.Tags = append(th.Tags, tag.Name)
+								}
+								tid := id
+								runRPC(st, func(ctx context.Context) error {
+									return st.Backend.Call(ctx, protocol.MethodTagAssign, protocol.TagThreadParams{TagID: tag.ID, ThreadID: tid}, nil)
+								}, nil)
+							}
+							st.PushToast(state.ToastSuccess, "Tag added", fmt.Sprintf("Tagged %d threads with %s", len(ids), tag.Name))
+						}
+					}
+				}, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
+
+				// Move to Folder popover menu
+				fldBtn := subtleActionButton(c, "bulk-folder", "folder", "Move to Folder", false, nil)
+				fldBtn.PopoverMenuButton(func(m *ui.Menu) {
+					if m.Item("Unfiled").Chosen() {
+						for _, id := range ids {
+							if th, ok := st.FindThread(id); ok {
+								th.FolderID = ""
+							}
+						}
+					}
+					for _, fld := range st.Folders {
+						f := fld
+						if m.Item(f.Name).Chosen() {
+							for _, id := range ids {
+								if th, ok := st.FindThread(id); ok {
+									th.FolderID = f.ID
+								}
+								tid := id
+								runRPC(st, func(ctx context.Context) error {
+									return st.Backend.Call(ctx, protocol.MethodFolderAssign, protocol.FolderThreadParams{FolderID: f.ID, ThreadID: tid}, nil)
+								}, nil)
+							}
+							st.PushToast(state.ToastSuccess, "Moved to folder", fmt.Sprintf("Moved %d threads to %s", len(ids), f.Name))
+						}
+					}
+				}, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
+
+				subtleActionButton(c, "bulk-delete", "trash", "Delete", true, func() {
+					toDelete := append([]string(nil), ids...)
+					st.Modal = &state.ModalState{
+						Kind:         "confirm",
+						Title:        fmt.Sprintf("Delete %d thread(s)?", len(toDelete)),
+						Body:         "This removes the selected local thread records permanently.",
+						ConfirmLabel: "Delete",
+						Danger:       true,
+						OnConfirm: func() {
+							delSet := make(map[string]bool, len(toDelete))
+							for _, id := range toDelete {
+								delSet[id] = true
+								tid := id
+								runRPC(st, func(ctx context.Context) error { return st.Backend.DeleteThread(ctx, tid) }, nil)
+							}
+							st.Threads = slices.DeleteFunc(st.Threads, func(th protocol.Thread) bool { return delSet[th.ID] })
+							clear(ts.Selected)
+							st.PushToast(state.ToastInfo, "Deleted threads", fmt.Sprintf("Removed %d threads", len(toDelete)))
+						},
+					}
+				})
+			})
+		})
+}
+
+func renderThreadsDirByProject(c *ui.Context, st *state.AppState, ts *threadsPageState, threads []protocol.Thread) {
+	byProj := make(map[string][]protocol.Thread)
+	for _, th := range threads {
+		byProj[th.ProjectID] = append(byProj[th.ProjectID], th)
+	}
+	for _, pr := range st.Projects {
+		list := byProj[pr.ID]
+		if len(list) == 0 {
+			continue
+		}
+		theme.SectionHeader(c, strings.ToUpper(pr.Name), func() {
+			theme.Badge(c, fmt.Sprintf("%d", len(list)), theme.Current(c).TextMuted, theme.Current(c).Surface)
+		})
+		for _, th := range list {
+			renderThreadDirectoryRow(c, st, ts, th)
+		}
+		delete(byProj, pr.ID)
+	}
+	if scratch := byProj[""]; len(scratch) > 0 {
+		theme.SectionHeader(c, "SCRATCH", nil)
+		for _, th := range scratch {
+			renderThreadDirectoryRow(c, st, ts, th)
+		}
+	}
+}
+
+func renderThreadsDirByFolder(c *ui.Context, st *state.AppState, ts *threadsPageState, threads []protocol.Thread) {
+	byFld := make(map[string][]protocol.Thread)
+	for _, th := range threads {
+		byFld[th.FolderID] = append(byFld[th.FolderID], th)
+	}
+	for _, fld := range st.Folders {
+		list := byFld[fld.ID]
+		if len(list) == 0 {
+			continue
+		}
+		theme.SectionHeader(c, strings.ToUpper(fld.Name), func() {
+			theme.Badge(c, fmt.Sprintf("%d", len(list)), theme.Current(c).TextMuted, theme.Current(c).Surface)
+		})
+		for _, th := range list {
+			renderThreadDirectoryRow(c, st, ts, th)
+		}
+		delete(byFld, fld.ID)
+	}
+	if unfiled := byFld[""]; len(unfiled) > 0 {
+		theme.SectionHeader(c, "UNFILED", nil)
+		for _, th := range unfiled {
+			renderThreadDirectoryRow(c, st, ts, th)
+		}
+	}
+}
+
+func renderThreadDirectoryRow(c *ui.Context, st *state.AppState, ts *threadsPageState, th protocol.Thread) {
+	pal := theme.Current(c)
+	checked := ts.Selected[th.ID]
+	tid := th.ID
+
+	row := ui.Row(c.Key("th-dir-row-"+tid)).
+		FillWidth().
+		MinHeight(46).
+		Padding(8, 12).
+		Radius(8).
+		AlignItems(ui.Center).
+		Justify(ui.SpaceBetween).
+		Gap(10).
+		Border(1, pal.BorderSubtle)
+
+	if checked {
+		row.Background(pal.AccentSoft).Border(1, pal.Accent.Alpha(0.4))
+	} else {
+		row.Background(pal.Surface)
+	}
+
+	row.Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(10).Grow(1).Children(func() {
+			renderCheckToggle(c, "th-chk-"+tid, checked, func() {
+				if ts.Selected[tid] {
+					delete(ts.Selected, tid)
+				} else {
+					ts.Selected[tid] = true
+				}
+			})
+
+			// Clickable thread title & status cluster
+			openBtn := ui.ButtonBase(c.Key("th-open-"+tid)).
+				Grow(1).
+				AlignItems(ui.Center).
+				Gap(8).
+				Label(th.Title)
+			openBtn.OnClick(func() {
+				st.OpenOrFocusThread(tid)
+			})
+			openBtn.Children(func() {
+				switch {
+				case th.Status == protocol.ThreadStatusWorking:
+					theme.Spinner(c, 13, pal.Accent)
+				case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting:
+					theme.Pill(c, "exclamationmark.triangle", "Needs You", pal.Warning, pal.WarningSoft)
+				case th.Status == protocol.ThreadStatusError:
+					theme.Pill(c, "exclamationmark.triangle", "Error", pal.Danger, pal.DangerSoft)
+				case th.Settled:
+					theme.Icon(c, "checkmark", 13, pal.Success)
+				default:
+					theme.Icon(c, "bubble.left.and.bubble.right", 13, pal.TextMuted)
+				}
+
+				ui.Column(c).Grow(1).Gap(2).Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+						title := th.Title
+						if title == "" {
+							title = "Untitled thread"
+						}
+						txt := ui.Text(c, title).FontSize(13).TextColor(pal.Text).SingleLine()
+						if th.UnreadCount > 0 {
+							txt.Bold()
+						}
+						if th.Code != "" {
+							theme.Badge(c, th.Code, pal.TextMuted, pal.Panel)
+						}
+						if th.Pinned {
+							theme.Icon(c, "pin", 11, pal.Accent)
+						}
+						for _, tg := range th.Tags {
+							theme.Badge(c, tg, pal.Info, pal.InfoSoft)
+						}
+					})
+					if th.Branch != "" || th.WorktreeMode != "" {
+						meta := projectName(st, th.ProjectID)
+						if th.Branch != "" {
+							meta += " · " + th.Branch
+						}
+						if th.FolderID != "" {
+							meta += " · " + folderName(st, th.FolderID)
+						}
+						ui.Text(c, meta).FontSize(11.5).TextColor(pal.TextMuted).SingleLine()
+					}
+				})
+			})
+		})
+
+		ui.Row(c).AlignItems(ui.Center).Gap(10).Shrink(0).Children(func() {
+			if th.DiffStat != nil && (th.DiffStat.Additions > 0 || th.DiffStat.Deletions > 0) {
+				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+					ui.Textf(c, "+%d", th.DiffStat.Additions).FontSize(11.5).Font("monospace").TextColor(pal.DiffAdd).FontFeatures("tnum")
+					ui.Textf(c, "-%d", th.DiffStat.Deletions).FontSize(11.5).Font("monospace").TextColor(pal.DiffDel).FontFeatures("tnum")
+				})
+			}
+			if th.ModelID != "" {
+				theme.Badge(c, th.ModelID, pal.TextSecondary, pal.Panel)
+			}
+			ui.Text(c, formatRelTime(th.UpdatedAt)).FontSize(11.5).TextColor(pal.TextFaint).SingleLine()
+		})
+	})
+}
+
+func renderCheckToggle(c *ui.Context, key string, checked bool, onToggle func()) {
+	pal := theme.Current(c)
+	box := ui.ButtonBase(c.Key(key)).
+		Size(18, 18).
+		Center().
+		Radius(4).
+		Shrink(0).
+		Label("Toggle selection")
+	if checked {
+		box.Background(pal.Accent).Border(1, pal.Accent)
+	} else {
+		box.Background(pal.Panel).Border(1, pal.BorderStrong)
+	}
+	if onToggle != nil {
+		box.OnClick(onToggle)
+	}
+	box.Children(func() {
+		if checked {
+			theme.Icon(c, "checkmark", 11, pal.AccentText)
+		}
+	})
+}
+
+func projectNameOrAll(st *state.AppState, id string) string {
+	if id == "" {
+		return ""
+	}
+	return projectName(st, id)
+}
+
+func folderNameOrAll(st *state.AppState, id string) string {
+	if id == "" {
+		return ""
+	}
+	return folderName(st, id)
+}

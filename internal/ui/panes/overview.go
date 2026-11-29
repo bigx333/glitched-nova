@@ -1,0 +1,579 @@
+package panes
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"capy/internal/protocol"
+	"capy/internal/ui/state"
+	"capy/internal/ui/theme"
+)
+
+type overviewPaneState struct {
+	loadedChildren bool
+	loading        bool
+	remoteChildren []protocol.Thread
+	newTodoText    string
+	showNewTodo    bool
+	todoInput      ui.Handle
+}
+
+func (m *Manager) overviewStateFor(key string) *overviewPaneState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s, ok := m.overviews[key]; ok {
+		return s
+	}
+	s := &overviewPaneState{}
+	m.overviews[key] = s
+	return s
+}
+
+func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, leafID string, _ bool) ui.Element {
+	p := theme.Current(c)
+	key := paneKey(threadID, tab.ID)
+	os := m.overviewStateFor(key)
+	scroll := m.scrollFor(key)
+	th, _ := st.FindThread(threadID)
+
+	// Trigger one-shot background fetch of subagent children if not yet loaded.
+	if !os.loadedChildren && !os.loading && st.Backend != nil {
+		os.loading = true
+		backend := st.Backend
+		go func() {
+			var res protocol.ThreadChildrenResult
+			err := backend.Call(context.Background(), protocol.MethodThreadChildren, protocol.IDParams{ID: threadID}, &res)
+			m.postUI(st, func() {
+				os.loading = false
+				os.loadedChildren = true
+				if err == nil && len(res.Children) > 0 {
+					os.remoteChildren = res.Children
+				}
+			})
+		}()
+	}
+
+	root := ui.Column(c.Key("pane-overview-" + key)).
+		Grow(1).
+		Fill().
+		Background(p.Panel)
+
+	root.Children(func() {
+		// Quick actions toolbar
+		paneToolbar(c, "ov-bar-"+key, func() {
+			ui.Text(c, "Workspace Overview").FontSize(12).Bold().TextColor(p.Text).SingleLine()
+			ui.Spacer(c)
+			compactButton(c, "ov-act-files-"+key, "folder", "Files", false).OnClick(func() {
+				st.OpenPaneTab(threadID, leafID, state.PaneTab{Kind: state.PaneFiles, Title: "Files", Closable: true})
+			})
+			compactButton(c, "ov-act-diffs-"+key, "doc.on.doc", "Diffs", false).OnClick(func() {
+				st.OpenPaneTab(threadID, leafID, state.PaneTab{Kind: state.PaneDiffs, Title: "Diffs", Closable: true})
+			})
+			compactButton(c, "ov-act-shell-"+key, "terminal", "Shell", false).OnClick(func() {
+				st.OpenPaneTab(threadID, leafID, state.PaneTab{Kind: state.PaneShell, Title: "Shell", Closable: true})
+			})
+			compactButton(c, "ov-act-preview-"+key, "globe", "Preview", false).OnClick(func() {
+				st.OpenPaneTab(threadID, leafID, state.PaneTab{Kind: state.PaneServicePreview, Title: "Preview", Closable: true})
+			})
+			compactButton(c, "ov-act-setup-"+key, "wrench.and.screwdriver", "Setup", false).OnClick(func() {
+				st.OpenPaneTab(threadID, leafID, state.PaneTab{Kind: state.PaneSetup, Title: "Setup", Closable: true})
+			})
+		})
+		theme.Divider(c)
+
+		ui.Scroll(c.Key("ov-scroll-" + key)).
+			TrackScroll(scroll).
+			Grow(1).
+			FillWidth().
+			Padding(12).
+			Gap(14).
+			Children(func() {
+				// Thread summary header card
+				if th != nil {
+					renderOverviewSummaryCard(c, st, th, key)
+				}
+
+				// 1. Thread Todos (interactive check/uncheck)
+				renderOverviewTodos(c, st, threadID, th, os, key)
+
+				// 2. Subagents & Tasks Hierarchy Tree (nested up to depth 3)
+				renderOverviewSubagents(c, st, threadID, leafID, os, key)
+
+				// 3. Captain Crew (when Captain thread)
+				if th != nil && (th.Kind == protocol.ThreadKindCaptain || th.CaptainMeta != nil) {
+					renderOverviewCaptainCrew(c, st, threadID, leafID, th, key)
+				}
+
+				// 4. Linked Pull Requests
+				renderOverviewLinkedPRs(c, st, threadID, leafID, th, key)
+
+				// 5. Recent Drive Files & Volumes
+				renderOverviewDriveSection(c, st, threadID, leafID, th, key)
+			})
+	})
+
+	return root
+}
+
+func renderOverviewSummaryCard(c *ui.Context, st *state.AppState, th *protocol.Thread, key string) {
+	p := theme.Current(c)
+	ui.Column(c.Key("ov-summary-" + key)).
+		FillWidth().
+		Padding(10, 12).
+		Gap(6).
+		Radius(theme.PanelRadius).
+		Background(p.Surface).
+		Border(1, p.BorderSubtle).
+		Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				title := th.Title
+				if title == "" {
+					title = "Untitled Thread"
+				}
+				ui.Text(c, title).FontSize(13.5).Bold().TextColor(p.Text).Grow(1).SingleLine()
+				statusFG, statusBG := threadStatusColors(p, th.Status)
+				theme.Pill(c, "", string(th.Status), statusFG, statusBG)
+			})
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
+				if th.Branch != "" {
+					theme.Pill(c, "arrow.triangle.branch", th.Branch, p.TextSecondary, p.Panel)
+				}
+				if th.ModelID != "" {
+					theme.Pill(c, "sparkles", th.ModelID, p.TextMuted, p.Panel)
+				}
+				if th.DiffStat != nil && (th.DiffStat.FilesChanged > 0 || th.DiffStat.Additions > 0 || th.DiffStat.Deletions > 0) {
+					statText := fmt.Sprintf("%d files  +%d -%d", th.DiffStat.FilesChanged, th.DiffStat.Additions, th.DiffStat.Deletions)
+					theme.Pill(c, "doc.on.doc", statText, p.Accent, p.AccentSoft)
+				}
+				if pr := projectForThread(st, th.ID); pr != nil {
+					theme.Pill(c, "folder", pr.Name, p.TextMuted, p.Panel)
+				}
+			})
+		})
+}
+
+func renderOverviewTodos(c *ui.Context, st *state.AppState, threadID string, th *protocol.Thread, os *overviewPaneState, key string) {
+	p := theme.Current(c)
+	var todos []protocol.TodoItem
+	if th != nil {
+		todos = th.Todos
+	}
+	doneCount := 0
+	for _, td := range todos {
+		if td.Status == "completed" {
+			doneCount++
+		}
+	}
+
+	ui.Column(c.Key("ov-todos-" + key)).
+		FillWidth().
+		Radius(theme.PanelRadius).
+		Background(p.Surface).
+		Border(1, p.BorderSubtle).
+		Padding(4, 0, 8, 0).
+		Children(func() {
+			theme.SectionHeader(c, "TODOS", func() {
+				if len(todos) > 0 {
+					theme.Badge(c, fmt.Sprintf("%d/%d", doneCount, len(todos)), p.TextSecondary, p.Panel)
+				}
+				compactButton(c, "ov-add-todo-"+key, "plus", "Add", os.showNewTodo).OnClick(func() {
+					os.showNewTodo = !os.showNewTodo
+				})
+			})
+
+			if os.showNewTodo {
+				ui.Row(c.Key("ov-todo-new-row-" + key)).
+					FillWidth().
+					Padding(4, 10).
+					Gap(6).
+					AlignItems(ui.Center).
+					Children(func() {
+						inp := ui.TextInput(c.Key("ov-todo-input-"+key), &os.newTodoText).
+							Bind(&os.todoInput).
+							Placeholder("Add thread todo...").
+							Grow(1)
+						addFn := func() {
+							txt := strings.TrimSpace(os.newTodoText)
+							if txt == "" || th == nil {
+								return
+							}
+							th.Todos = append(th.Todos, protocol.TodoItem{
+								ID:     fmt.Sprintf("todo-%d", time.Now().UnixNano()),
+								Title:  txt,
+								Status: "pending",
+							})
+							os.newTodoText = ""
+							os.showNewTodo = false
+						}
+						inp.OnSubmit(addFn)
+						compactButton(c, "ov-todo-save-"+key, "checkmark", "Save", true).OnClick(addFn)
+					})
+			}
+
+			if len(todos) == 0 {
+				ui.Row(c).Padding(4, 12).Children(func() {
+					ui.Text(c, "No todos tracked for this thread yet.").FontSize(12).TextColor(p.TextMuted)
+				})
+				return
+			}
+
+			for i := range todos {
+				idx := i
+				td := todos[i]
+				checked := td.Status == "completed"
+				row := ui.Row(c.Key(fmt.Sprintf("ov-todo-%s-%d-%s", key, idx, td.ID))).
+					FillWidth().
+					Padding(4, 10).
+					AlignItems(ui.Center).
+					Gap(8)
+				if row.Hovered() {
+					row.Background(p.SurfaceHover)
+				}
+				row.Children(func() {
+					cb := ui.CheckboxBase(c.Key(fmt.Sprintf("ov-todo-cb-%s-%d", key, idx)), &checked)
+					cb.OnClick(func() {
+						if th == nil || idx >= len(th.Todos) {
+							return
+						}
+						if th.Todos[idx].Status == "completed" {
+							th.Todos[idx].Status = "pending"
+						} else {
+							th.Todos[idx].Status = "completed"
+						}
+					})
+					textColor := p.Text
+					if checked {
+						textColor = p.TextMuted
+					}
+					ui.Text(c, td.Title).FontSize(12.5).TextColor(textColor).Grow(1)
+					if td.Status == "in_progress" {
+						theme.Badge(c, "active", p.Accent, p.AccentSoft)
+					}
+				})
+			}
+		})
+}
+
+func renderOverviewSubagents(c *ui.Context, st *state.AppState, threadID, leafID string, os *overviewPaneState, key string) {
+	p := theme.Current(c)
+
+	// Merge cached st.Threads with any remotely fetched thread.children.
+	byID := make(map[string]protocol.Thread, len(st.Threads)+len(os.remoteChildren))
+	for _, t := range st.Threads {
+		byID[t.ID] = t
+	}
+	for _, t := range os.remoteChildren {
+		byID[t.ID] = t
+	}
+
+	childrenOf := func(parentID string) []protocol.Thread {
+		var out []protocol.Thread
+		for _, t := range byID {
+			if t.ParentThreadID == parentID && t.ID != parentID {
+				out = append(out, t)
+			}
+		}
+		slices.SortFunc(out, func(a, b protocol.Thread) int {
+			return strings.Compare(a.ID, b.ID)
+		})
+		return out
+	}
+
+	roots := childrenOf(threadID)
+
+	ui.Column(c.Key("ov-subagents-" + key)).
+		FillWidth().
+		Radius(theme.PanelRadius).
+		Background(p.Surface).
+		Border(1, p.BorderSubtle).
+		Padding(4, 0, 8, 0).
+		Children(func() {
+			theme.SectionHeader(c, "SUBAGENTS & TASKS", func() {
+				if len(roots) > 0 {
+					theme.Badge(c, fmt.Sprintf("%d", len(roots)), p.TextSecondary, p.Panel)
+				}
+			})
+			if len(roots) == 0 {
+				ui.Row(c).Padding(4, 12).Children(func() {
+					ui.Text(c, "No nested subagents or side threads spawned.").FontSize(12).TextColor(p.TextMuted)
+				})
+				return
+			}
+
+			var walk func(items []protocol.Thread, depth int)
+			walk = func(items []protocol.Thread, depth int) {
+				if depth > 3 {
+					return
+				}
+				for _, child := range items {
+					ch := child
+					indent := float32(10 + depth*16)
+					row := ui.Row(c.Key(fmt.Sprintf("ov-sub-%s-%s", key, ch.ID))).
+						FillWidth().
+						Padding(5, 10, 5, indent).
+						AlignItems(ui.Center).
+						Gap(8)
+					if row.Hovered() {
+						row.Background(p.SurfaceHover)
+					}
+					row.OnClick(func() {
+						kind := state.PaneTask
+						if ch.Kind == protocol.ThreadKindSideThread {
+							kind = state.PaneSideThread
+						}
+						title := ch.Title
+						if title == "" {
+							title = "Task " + ch.ID
+						}
+						st.OpenPaneTab(threadID, leafID, state.PaneTab{
+							Kind:       kind,
+							Title:      title,
+							ResourceID: ch.ID,
+							Closable:   true,
+						})
+					})
+					row.Children(func() {
+						icon := "sparkles"
+						if ch.Kind == protocol.ThreadKindSideThread {
+							icon = "bubble.left.and.bubble.right"
+						}
+						theme.Icon(c, icon, 13, p.Accent)
+						title := ch.Title
+						if title == "" {
+							title = ch.ID
+						}
+						ui.Text(c, title).FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
+						fg, bg := threadStatusColors(p, ch.Status)
+						theme.Badge(c, string(ch.Status), fg, bg)
+					})
+					if depth < 3 {
+						if grand := childrenOf(ch.ID); len(grand) > 0 {
+							walk(grand, depth+1)
+						}
+					}
+				}
+			}
+			walk(roots, 0)
+		})
+}
+
+func renderOverviewCaptainCrew(c *ui.Context, st *state.AppState, threadID, leafID string, th *protocol.Thread, key string) {
+	p := theme.Current(c)
+	crewSet := make(map[string]bool)
+	if th.CaptainMeta != nil {
+		for _, cid := range th.CaptainMeta.CrewIDs {
+			crewSet[cid] = true
+		}
+	}
+	var crew []protocol.Thread
+	for _, t := range st.Threads {
+		if t.ID != threadID && (t.CaptainID == threadID || crewSet[t.ID]) {
+			crew = append(crew, t)
+		}
+	}
+
+	ui.Column(c.Key("ov-crew-" + key)).
+		FillWidth().
+		Radius(theme.PanelRadius).
+		Background(p.Surface).
+		Border(1, p.BorderSubtle).
+		Padding(4, 0, 8, 0).
+		Children(func() {
+			theme.SectionHeader(c, "CAPTAIN CREW", func() {
+				theme.Badge(c, fmt.Sprintf("%d", len(crew)), p.TextSecondary, p.Panel)
+				compactButton(c, "ov-cap-issues-"+key, "circle.inset.filled", "Issues", false).OnClick(func() {
+					st.OpenPaneTab(threadID, leafID, state.PaneTab{
+						Kind:       state.PaneCaptainIssues,
+						Title:      "Captain issues",
+						ResourceID: threadID,
+						Closable:   true,
+					})
+				})
+			})
+			if len(crew) == 0 {
+				ui.Row(c).Padding(4, 12).Children(func() {
+					ui.Text(c, "No crew threads assigned to this Captain yet.").FontSize(12).TextColor(p.TextMuted)
+				})
+				return
+			}
+			for _, member := range crew {
+				mb := member
+				row := ui.Row(c.Key("ov-crew-row-" + key + "-" + mb.ID)).
+					FillWidth().
+					Padding(5, 10).
+					AlignItems(ui.Center).
+					Gap(8)
+				if row.Hovered() {
+					row.Background(p.SurfaceHover)
+				}
+				row.OnClick(func() {
+					st.OpenPaneTab(threadID, leafID, state.PaneTab{
+						Kind:       state.PaneTask,
+						Title:      mb.Title,
+						ResourceID: mb.ID,
+						Closable:   true,
+					})
+				})
+				row.Children(func() {
+					theme.Icon(c, "person.crop.circle", 13, p.Info)
+					ui.Text(c, mb.Title).FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
+					fg, bg := threadStatusColors(p, mb.Status)
+					theme.Badge(c, string(mb.Status), fg, bg)
+				})
+			}
+		})
+}
+
+func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID string, th *protocol.Thread, key string) {
+	p := theme.Current(c)
+	var linked []protocol.PullRequest
+	for _, pr := range st.Pulls {
+		if pr.LinkedThreadID == threadID || (th != nil && th.Branch != "" && pr.HeadBranch == th.Branch) {
+			linked = append(linked, pr)
+		}
+	}
+
+	ui.Column(c.Key("ov-prs-" + key)).
+		FillWidth().
+		Radius(theme.PanelRadius).
+		Background(p.Surface).
+		Border(1, p.BorderSubtle).
+		Padding(4, 0, 8, 0).
+		Children(func() {
+			theme.SectionHeader(c, "LINKED PULL REQUESTS", func() {
+				if len(linked) > 0 {
+					theme.Badge(c, fmt.Sprintf("%d", len(linked)), p.TextSecondary, p.Panel)
+				}
+			})
+			if len(linked) == 0 {
+				ui.Row(c).Padding(4, 12).Children(func() {
+					ui.Text(c, "No pull requests linked to this branch.").FontSize(12).TextColor(p.TextMuted)
+				})
+				return
+			}
+			for _, pr := range linked {
+				item := pr
+				row := ui.Row(c.Key("ov-pr-" + key + "-" + item.ID)).
+					FillWidth().
+					Padding(5, 10).
+					AlignItems(ui.Center).
+					Gap(8)
+				if row.Hovered() {
+					row.Background(p.SurfaceHover)
+				}
+				row.OnClick(func() {
+					st.OpenPaneTab(threadID, leafID, state.PaneTab{
+						Kind:       state.PanePR,
+						Title:      fmt.Sprintf("PR #%d", item.Number),
+						ResourceID: item.ID,
+						Closable:   true,
+					})
+				})
+				row.Children(func() {
+					theme.Icon(c, "arrow.triangle.pull", 13, pullStateColor(p, item.State))
+					ui.Text(c, fmt.Sprintf("#%d %s", item.Number, item.Title)).
+						FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
+					theme.Badge(c, fmt.Sprintf("+%d -%d", item.Additions, item.Deletions), p.TextMuted, p.Panel)
+					theme.Badge(c, string(item.State), pullStateColor(p, item.State), pullStateBg(p, item.State))
+				})
+			}
+		})
+}
+
+func renderOverviewDriveSection(c *ui.Context, st *state.AppState, threadID, leafID string, th *protocol.Thread, key string) {
+	p := theme.Current(c)
+	var vols []protocol.DriveVolume
+	for _, v := range st.DriveVolumes {
+		if v.ScopeID == threadID || (th != nil && th.ProjectID != "" && v.ScopeID == th.ProjectID) || v.Scope == protocol.DriveScopeUser {
+			vols = append(vols, v)
+		}
+	}
+
+	ui.Column(c.Key("ov-drive-" + key)).
+		FillWidth().
+		Radius(theme.PanelRadius).
+		Background(p.Surface).
+		Border(1, p.BorderSubtle).
+		Padding(4, 0, 8, 0).
+		Children(func() {
+			theme.SectionHeader(c, "RECENT DRIVE VOLUMES", func() {
+				if len(vols) > 0 {
+					theme.Badge(c, fmt.Sprintf("%d", len(vols)), p.TextSecondary, p.Panel)
+				}
+			})
+			if len(vols) == 0 {
+				ui.Row(c).Padding(4, 12).Children(func() {
+					ui.Text(c, "No Drive volumes attached.").FontSize(12).TextColor(p.TextMuted)
+				})
+				return
+			}
+			for _, vol := range vols {
+				v := vol
+				row := ui.Row(c.Key("ov-drv-" + key + "-" + v.ID)).
+					FillWidth().
+					Padding(5, 10).
+					AlignItems(ui.Center).
+					Gap(8)
+				if row.Hovered() {
+					row.Background(p.SurfaceHover)
+				}
+				row.OnClick(func() {
+					st.OpenPaneTab(threadID, leafID, state.PaneTab{
+						Kind:       state.PaneFiles,
+						Title:      "Files",
+						ResourceID: v.ID,
+						Closable:   true,
+					})
+				})
+				row.Children(func() {
+					theme.Icon(c, "externaldrive", 13, p.TextMuted)
+					ui.Text(c, v.Name).FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
+					theme.Badge(c, fmt.Sprintf("v%d · %d files", v.CurrentVersion, v.FileCount), p.TextMuted, p.Panel)
+				})
+			}
+		})
+}
+
+func threadStatusColors(p theme.Palette, s protocol.ThreadStatus) (fg, bg ui.Color) {
+	switch s {
+	case protocol.ThreadStatusWorking:
+		return p.Accent, p.AccentSoft
+	case protocol.ThreadStatusWaiting:
+		return p.Warning, p.WarningSoft
+	case protocol.ThreadStatusError:
+		return p.Danger, p.DangerSoft
+	default:
+		return p.TextMuted, p.SurfaceHover
+	}
+}
+
+func pullStateColor(p theme.Palette, s protocol.PullState) ui.Color {
+	switch s {
+	case protocol.PullStateOpen:
+		return p.Success
+	case protocol.PullStateMerged:
+		return p.Accent
+	case protocol.PullStateClosed:
+		return p.Danger
+	default:
+		return p.TextMuted
+	}
+}
+
+func pullStateBg(p theme.Palette, s protocol.PullState) ui.Color {
+	switch s {
+	case protocol.PullStateOpen:
+		return p.SuccessSoft
+	case protocol.PullStateMerged:
+		return p.AccentSoft
+	case protocol.PullStateClosed:
+		return p.DangerSoft
+	default:
+		return p.SurfaceHover
+	}
+}

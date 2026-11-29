@@ -1,0 +1,975 @@
+// Package client implements a pure-Go WebSocket NDJSON RPC and HTTP client for
+// the Capy local daemon (capyd), including a single connection retry supervisor,
+// multiplexed unary and streaming RPCs with credit ACKs, attachment transfers,
+// and a MyGo plugins/terminal compatible TerminalConn.
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"mime/multipart"
+	"net/http"
+	"net/textproto"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"capy/internal/protocol"
+)
+
+const (
+	// DefaultInitialBackoff is the initial reconnect delay after a failed dial.
+	DefaultInitialBackoff = 500 * time.Millisecond
+	// DefaultMaxBackoff caps exponential reconnect backoff.
+	DefaultMaxBackoff = 10 * time.Second
+	// DefaultPingTimeout bounds ProbeOrReconnect health pings.
+	DefaultPingTimeout = 2 * time.Second
+	// DefaultDialTimeout bounds each WebSocket dial attempt.
+	DefaultDialTimeout = 10 * time.Second
+	// DefaultReadLimit allows large snapshots and diff payloads without tripping
+	// coder/websocket's 32 KiB default read limit.
+	DefaultReadLimit int64 = 64 << 20
+	// defaultStreamBuffer sizes per-stream in-memory item queues.
+	defaultStreamBuffer = 256
+)
+
+var (
+	// ErrClientClosed is returned when operations are attempted on a closed Client.
+	ErrClientClosed = errors.New("client closed")
+	// ErrNotConnected is returned when an RPC is invoked before a connection is active.
+	ErrNotConnected = errors.New("client not connected")
+	// ErrConnectionLost is returned when the WebSocket drops while an RPC or stream is active.
+	ErrConnectionLost = errors.New("daemon connection lost")
+)
+
+// State describes the WebSocket client's connection lifecycle state.
+type State string
+
+const (
+	StateDisconnected State = "disconnected"
+	StateConnecting   State = "connecting"
+	StateConnected    State = "connected"
+	StateReconnecting State = "reconnecting"
+)
+
+// BootstrapFunc loads fresh daemon endpoints and authentication credentials.
+// It is called on initial Connect and on every reconnect so rotated ipc-tokens
+// and restarted daemon ports are picked up automatically.
+type BootstrapFunc func(ctx context.Context) (protocol.BootstrapConfig, error)
+
+// StaticBootstrap returns a BootstrapFunc that always yields cfg.
+func StaticBootstrap(cfg protocol.BootstrapConfig) BootstrapFunc {
+	return func(context.Context) (protocol.BootstrapConfig, error) {
+		return cfg, nil
+	}
+}
+
+// Options configures a Client.
+type Options struct {
+	// Bootstrap loads daemon endpoints and bearer token / WS ticket.
+	// Required unless StaticConfig is provided.
+	Bootstrap BootstrapFunc
+	// StaticConfig is a convenience alternative to Bootstrap for fixed endpoints.
+	StaticConfig *protocol.BootstrapConfig
+	// HTTPClient is used for WebSocket handshakes and HTTP attachment requests.
+	HTTPClient *http.Client
+	// OnStateChange is invoked whenever the connection State transitions.
+	OnStateChange func(State)
+	// OnReconnect is invoked after the supervisor establishes a replacement connection.
+	OnReconnect func()
+	// InitialBackoff sets the initial reconnect backoff (default 500ms).
+	InitialBackoff time.Duration
+	// MaxBackoff caps reconnect backoff (default 10s).
+	MaxBackoff time.Duration
+	// PingTimeout bounds ProbeOrReconnect pings (default 2s).
+	PingTimeout time.Duration
+	// DialTimeout bounds individual dial attempts (default 10s).
+	DialTimeout time.Duration
+	// ReadLimit sets the max inbound WebSocket message size in bytes (default 64 MiB).
+	ReadLimit int64
+}
+
+type pendingOp struct {
+	id       uint64
+	isStream bool
+
+	// Unary response channel (buffered 1).
+	unaryCh chan unaryResult
+
+	// Stream delivery state.
+	itemCh   chan json.RawMessage
+	cancelCh chan struct{}
+	termMu   sync.Mutex
+	termErr  error
+	closed   bool
+}
+
+type unaryResult struct {
+	resp protocol.Response
+	err  error
+}
+
+// Client is a multiplexed NDJSON WebSocket RPC and HTTP client for capyd.
+type Client struct {
+	opts Options
+
+	nextID atomic.Uint64
+
+	// Lock ordering: writeMu -> connMu; pendingMu is always a leaf lock.
+	writeMu sync.Mutex
+
+	connMu      sync.Mutex
+	state       State
+	started     bool
+	closed      bool
+	conn        *websocket.Conn
+	connCtx     context.Context
+	connCancel  context.CancelFunc
+	bootstrap   protocol.BootstrapConfig
+	connectedCh chan struct{}
+
+	pendingMu sync.Mutex
+	pending   map[uint64]*pendingOp
+
+	closeCh        chan struct{}
+	reconnectNowCh chan struct{}
+	wg             sync.WaitGroup
+}
+
+// New constructs a Client with validated defaults. Call Connect to open the socket.
+func New(opts Options) (*Client, error) {
+	if opts.Bootstrap == nil {
+		if opts.StaticConfig == nil {
+			return nil, errors.New("client requires Bootstrap or StaticConfig")
+		}
+		cfg := *opts.StaticConfig
+		opts.Bootstrap = StaticBootstrap(cfg)
+	}
+	if opts.HTTPClient == nil {
+		opts.HTTPClient = &http.Client{Timeout: 30 * time.Second}
+	}
+	if opts.InitialBackoff <= 0 {
+		opts.InitialBackoff = DefaultInitialBackoff
+	}
+	if opts.MaxBackoff <= 0 {
+		opts.MaxBackoff = DefaultMaxBackoff
+	}
+	if opts.PingTimeout <= 0 {
+		opts.PingTimeout = DefaultPingTimeout
+	}
+	if opts.DialTimeout <= 0 {
+		opts.DialTimeout = DefaultDialTimeout
+	}
+	if opts.ReadLimit <= 0 {
+		opts.ReadLimit = DefaultReadLimit
+	}
+
+	return &Client{
+		opts:           opts,
+		state:          StateDisconnected,
+		connectedCh:    make(chan struct{}),
+		pending:        make(map[uint64]*pendingOp),
+		closeCh:        make(chan struct{}),
+		reconnectNowCh: make(chan struct{}, 1),
+	}, nil
+}
+
+// State returns the client's current connection State.
+func (c *Client) State() State {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	return c.state
+}
+
+// BootstrapConfig returns the most recently loaded BootstrapConfig.
+func (c *Client) BootstrapConfig() protocol.BootstrapConfig {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	return c.bootstrap
+}
+
+// Connect loads bootstrap metadata, dials capyd's WebSocket endpoint, and starts
+// the single retry supervisor goroutine.
+func (c *Client) Connect(ctx context.Context) error {
+	c.connMu.Lock()
+	if c.closed {
+		c.connMu.Unlock()
+		return ErrClientClosed
+	}
+	if c.started {
+		state := c.state
+		ch := c.connectedCh
+		c.connMu.Unlock()
+		if state == StateConnected {
+			return nil
+		}
+		select {
+		case <-ch:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-c.closeCh:
+			return ErrClientClosed
+		}
+	}
+	c.started = true
+	c.connMu.Unlock()
+
+	c.setState(StateConnecting)
+
+	conn, cfg, err := c.dialOnce(ctx)
+	if err != nil {
+		c.connMu.Lock()
+		c.started = false
+		c.connMu.Unlock()
+		c.setState(StateDisconnected)
+		return err
+	}
+
+	errCh := c.installConn(conn, cfg)
+	c.setState(StateConnected)
+
+	c.wg.Add(1)
+	go c.supervisorLoop(errCh)
+	return nil
+}
+
+// ProbeOrReconnect checks the health of the existing loopback WebSocket via a
+// lightweight Ping frame before tearing it down. If the ping fails or the client
+// is currently reconnecting, it triggers an immediate reconnect and waits until
+// connected or ctx is canceled.
+func (c *Client) ProbeOrReconnect(ctx context.Context) error {
+	c.connMu.Lock()
+	if c.closed {
+		c.connMu.Unlock()
+		return ErrClientClosed
+	}
+	started := c.started
+	state := c.state
+	conn := c.conn
+	c.connMu.Unlock()
+
+	if !started {
+		return c.Connect(ctx)
+	}
+
+	if state == StateConnected && conn != nil {
+		pingCtx, cancel := context.WithTimeout(ctx, c.opts.PingTimeout)
+		err := conn.Ping(pingCtx)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		// Ping failed: tear down broken socket so the supervisor reconnects immediately.
+		_ = conn.CloseNow()
+	}
+
+	c.triggerReconnectNow()
+
+	// Wait until the supervisor installs a fresh connection.
+	for {
+		c.connMu.Lock()
+		if c.closed {
+			c.connMu.Unlock()
+			return ErrClientClosed
+		}
+		if c.state == StateConnected && c.conn != nil && c.conn != conn {
+			c.connMu.Unlock()
+			return nil
+		}
+		ch := c.connectedCh
+		c.connMu.Unlock()
+
+		select {
+		case <-ch:
+			// Re-verify we observed a live connection.
+			c.connMu.Lock()
+			ok := !c.closed && c.state == StateConnected && c.conn != nil
+			c.connMu.Unlock()
+			if ok {
+				return nil
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-c.closeCh:
+			return ErrClientClosed
+		}
+	}
+}
+
+// Close shuts down the client, stops the retry supervisor, closes any active
+// WebSocket connection, and unblocks all pending calls and streams.
+func (c *Client) Close() error {
+	c.connMu.Lock()
+	if c.closed {
+		c.connMu.Unlock()
+		return nil
+	}
+	c.closed = true
+	conn := c.conn
+	cancel := c.connCancel
+	c.conn = nil
+	c.connCancel = nil
+	close(c.closeCh)
+	c.connMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if conn != nil {
+		_ = conn.Close(websocket.StatusNormalClosure, "client closing")
+	}
+
+	c.failAllPending(ErrClientClosed)
+	c.wg.Wait()
+	c.setState(StateDisconnected)
+	return nil
+}
+
+// Call invokes a unary NDJSON RPC method and decodes the OK payload into result.
+func (c *Client) Call(ctx context.Context, method string, params any, result any) error {
+	return c.CallWithCommandID(ctx, method, "", params, result)
+}
+
+// CallWithCommandID invokes a unary NDJSON RPC method carrying an explicit
+// idempotence commandId.
+func (c *Client) CallWithCommandID(ctx context.Context, method, commandID string, params any, result any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	rawParams, err := protocol.MarshalParams(params)
+	if err != nil {
+		return fmt.Errorf("marshal params for %s: %w", method, err)
+	}
+
+	id := c.nextID.Add(1)
+	op := &pendingOp{
+		id:      id,
+		unaryCh: make(chan unaryResult, 1),
+	}
+
+	c.pendingMu.Lock()
+	if c.isClosed() {
+		c.pendingMu.Unlock()
+		return ErrClientClosed
+	}
+	c.pending[id] = op
+	c.pendingMu.Unlock()
+
+	req := protocol.Request{
+		ID:        id,
+		Method:    method,
+		Params:    rawParams,
+		CommandID: commandID,
+	}
+	if err := c.sendFrame(req); err != nil {
+		c.removePending(id)
+		return err
+	}
+
+	select {
+	case res := <-op.unaryCh:
+		if res.err != nil {
+			return res.err
+		}
+		if res.resp.Err != nil {
+			return res.resp.Err
+		}
+		if result != nil && len(res.resp.OK) > 0 && string(res.resp.OK) != "null" {
+			if err := json.Unmarshal(res.resp.OK, result); err != nil {
+				return fmt.Errorf("decode %s result: %w", method, err)
+			}
+		}
+		return nil
+	case <-ctx.Done():
+		c.removePending(id)
+		_ = c.sendFrame(protocol.NewCancel(id))
+		return ctx.Err()
+	case <-c.closeCh:
+		c.removePending(id)
+		return ErrClientClosed
+	}
+}
+
+// Stream represents an active server-to-client NDJSON RPC stream.
+type Stream struct {
+	client     *Client
+	id         uint64
+	op         *pendingOp
+	cancelOnce sync.Once
+	canceled   atomic.Bool
+}
+
+// Subscribe initiates a streaming NDJSON RPC method and returns a Stream handle.
+func (c *Client) Subscribe(ctx context.Context, method string, params any) (*Stream, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rawParams, err := protocol.MarshalParams(params)
+	if err != nil {
+		return nil, fmt.Errorf("marshal params for %s: %w", method, err)
+	}
+
+	id := c.nextID.Add(1)
+	op := &pendingOp{
+		id:       id,
+		isStream: true,
+		itemCh:   make(chan json.RawMessage, defaultStreamBuffer),
+		cancelCh: make(chan struct{}),
+	}
+
+	c.pendingMu.Lock()
+	if c.isClosed() {
+		c.pendingMu.Unlock()
+		return nil, ErrClientClosed
+	}
+	c.pending[id] = op
+	c.pendingMu.Unlock()
+
+	req := protocol.Request{
+		ID:     id,
+		Method: method,
+		Params: rawParams,
+	}
+	if err := c.sendFrame(req); err != nil {
+		c.removePending(id)
+		return nil, err
+	}
+
+	return &Stream{
+		client: c,
+		id:     id,
+		op:     op,
+	}, nil
+}
+
+// ID returns the wire RPC request ID of this stream.
+func (s *Stream) ID() uint64 {
+	return s.id
+}
+
+// Next reads the next stream item and unmarshals it into out (if non-nil).
+// It returns (false, nil) on clean stream completion or local Cancel(),
+// or (false, err) on RPC error or transport drop.
+func (s *Stream) Next(out any) (bool, error) {
+	return s.NextContext(context.Background(), out)
+}
+
+// NextContext reads the next stream item, honoring ctx cancellation.
+func (s *Stream) NextContext(ctx context.Context, out any) (bool, error) {
+	select {
+	case raw, ok := <-s.op.itemCh:
+		if !ok {
+			if s.canceled.Load() {
+				return false, nil
+			}
+			s.op.termMu.Lock()
+			err := s.op.termErr
+			s.op.termMu.Unlock()
+			return false, err
+		}
+		if out != nil && len(raw) > 0 && string(raw) != "null" {
+			if err := json.Unmarshal(raw, out); err != nil {
+				return false, fmt.Errorf("decode stream item (id=%d): %w", s.id, err)
+			}
+		}
+		return true, nil
+	case <-s.op.cancelCh:
+		return false, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
+// Ack sends a credit-window acknowledgement frame for this stream.
+func (s *Stream) Ack(credits int) error {
+	if credits <= 0 {
+		return nil
+	}
+	if s.canceled.Load() {
+		return nil
+	}
+	return s.client.sendFrame(protocol.NewAck(s.id, credits))
+}
+
+// Cancel terminates this stream locally and sends a cancel frame to the daemon.
+// It is safe to call Cancel multiple times.
+func (s *Stream) Cancel() error {
+	var sendErr error
+	s.cancelOnce.Do(func() {
+		s.canceled.Store(true)
+		s.client.removePending(s.id)
+		close(s.op.cancelCh)
+		sendErr = s.client.sendFrame(protocol.NewCancel(s.id))
+		if errors.Is(sendErr, ErrNotConnected) || errors.Is(sendErr, ErrClientClosed) {
+			sendErr = nil
+		}
+	})
+	return sendErr
+}
+
+// UploadAttachment uploads binary file data to POST /api/attachments using
+// multipart/form-data with Bearer authentication.
+func (c *Client) UploadAttachment(ctx context.Context, threadID, filename, mimeType string, body io.Reader) (*protocol.Attachment, error) {
+	cfg, err := c.ensureHTTPBootstrap(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.HTTPURL == "" {
+		return nil, errors.New("daemon httpUrl is empty")
+	}
+
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	if threadID != "" {
+		if err := mw.WriteField("threadId", threadID); err != nil {
+			return nil, fmt.Errorf("write threadId field: %w", err)
+		}
+	}
+	if filename == "" {
+		filename = "attachment"
+	}
+	if mimeType == "" {
+		mimeType = "application/octet-stream"
+	}
+
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename=%q`, filename))
+	h.Set("Content-Type", mimeType)
+	part, err := mw.CreatePart(h)
+	if err != nil {
+		return nil, fmt.Errorf("create multipart file part: %w", err)
+	}
+	if body != nil {
+		if _, err := io.Copy(part, body); err != nil {
+			return nil, fmt.Errorf("copy attachment body: %w", err)
+		}
+	}
+	if err := mw.Close(); err != nil {
+		return nil, fmt.Errorf("close multipart writer: %w", err)
+	}
+
+	endpoint := strings.TrimRight(cfg.HTTPURL, "/") + "/api/attachments"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &buf)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	if cfg.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.Token)
+	}
+
+	resp, err := c.opts.HTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return nil, fmt.Errorf("upload attachment failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+	}
+
+	var att protocol.Attachment
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&att); err != nil {
+		return nil, fmt.Errorf("decode uploaded attachment: %w", err)
+	}
+	return &att, nil
+}
+
+// DownloadAttachment streams an attachment body from GET /api/attachments/:id.
+// The caller must close the returned io.ReadCloser.
+func (c *Client) DownloadAttachment(ctx context.Context, attachmentID string) (io.ReadCloser, string, error) {
+	if strings.TrimSpace(attachmentID) == "" {
+		return nil, "", errors.New("attachmentID is required")
+	}
+	cfg, err := c.ensureHTTPBootstrap(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	if cfg.HTTPURL == "" {
+		return nil, "", errors.New("daemon httpUrl is empty")
+	}
+
+	endpoint := strings.TrimRight(cfg.HTTPURL, "/") + "/api/attachments/" + url.PathEscape(attachmentID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	if cfg.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+cfg.Token)
+	}
+
+	resp, err := c.opts.HTTPClient.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		_ = resp.Body.Close()
+		return nil, "", fmt.Errorf("download attachment %s failed (HTTP %d): %s", attachmentID, resp.StatusCode, strings.TrimSpace(string(errBody)))
+	}
+	return resp.Body, resp.Header.Get("Content-Type"), nil
+}
+
+func (c *Client) ensureHTTPBootstrap(ctx context.Context) (protocol.BootstrapConfig, error) {
+	c.connMu.Lock()
+	cfg := c.bootstrap
+	c.connMu.Unlock()
+	if cfg.HTTPURL != "" {
+		return cfg, nil
+	}
+	loaded, err := c.opts.Bootstrap(ctx)
+	if err != nil {
+		return protocol.BootstrapConfig{}, fmt.Errorf("load bootstrap for HTTP request: %w", err)
+	}
+	c.connMu.Lock()
+	if c.bootstrap.HTTPURL == "" {
+		c.bootstrap = loaded
+	}
+	c.connMu.Unlock()
+	return loaded, nil
+}
+
+func (c *Client) dialOnce(ctx context.Context) (*websocket.Conn, protocol.BootstrapConfig, error) {
+	dialCtx, cancel := context.WithTimeout(ctx, c.opts.DialTimeout)
+	defer cancel()
+
+	cfg, err := c.opts.Bootstrap(dialCtx)
+	if err != nil {
+		return nil, protocol.BootstrapConfig{}, fmt.Errorf("bootstrap: %w", err)
+	}
+	if strings.TrimSpace(cfg.WSURL) == "" {
+		return nil, protocol.BootstrapConfig{}, errors.New("bootstrap returned empty wsUrl")
+	}
+
+	wsURL := cfg.WSURL
+	headers := http.Header{}
+	if cfg.Token != "" {
+		headers.Set("Authorization", "Bearer "+cfg.Token)
+	} else if cfg.Ticket != "" {
+		u, err := url.Parse(wsURL)
+		if err != nil {
+			return nil, protocol.BootstrapConfig{}, fmt.Errorf("parse wsUrl: %w", err)
+		}
+		q := u.Query()
+		q.Set("ticket", cfg.Ticket)
+		u.RawQuery = q.Encode()
+		wsURL = u.String()
+	}
+
+	conn, _, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
+		HTTPClient: c.opts.HTTPClient,
+		HTTPHeader: headers,
+	})
+	if err != nil {
+		return nil, protocol.BootstrapConfig{}, fmt.Errorf("dial %s: %w", cfg.WSURL, err)
+	}
+	conn.SetReadLimit(c.opts.ReadLimit)
+	return conn, cfg, nil
+}
+
+func (c *Client) installConn(conn *websocket.Conn, cfg protocol.BootstrapConfig) <-chan error {
+	connCtx, connCancel := context.WithCancel(context.Background())
+
+	c.connMu.Lock()
+	c.conn = conn
+	c.connCtx = connCtx
+	c.connCancel = connCancel
+	c.bootstrap = cfg
+	oldCh := c.connectedCh
+	c.connectedCh = make(chan struct{})
+	c.connMu.Unlock()
+
+	close(oldCh)
+
+	errCh := make(chan error, 1)
+	c.wg.Add(1)
+	go c.readLoop(conn, connCtx, errCh)
+	return errCh
+}
+
+func (c *Client) readLoop(conn *websocket.Conn, connCtx context.Context, errCh chan<- error) {
+	defer c.wg.Done()
+	for {
+		_, data, err := conn.Read(connCtx)
+		if err != nil {
+			errCh <- err
+			close(errCh)
+			return
+		}
+		c.dispatchPayload(data, connCtx)
+	}
+}
+
+func (c *Client) dispatchPayload(data []byte, connCtx context.Context) {
+	lines := bytes.Split(data, []byte("\n"))
+	for _, line := range lines {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+		var resp protocol.Response
+		if err := json.Unmarshal(line, &resp); err != nil {
+			continue
+		}
+		c.dispatchResponse(resp, connCtx)
+	}
+}
+
+func (c *Client) dispatchResponse(resp protocol.Response, connCtx context.Context) {
+	c.pendingMu.Lock()
+	op, ok := c.pending[resp.ID]
+	if !ok {
+		c.pendingMu.Unlock()
+		return
+	}
+
+	if !op.isStream {
+		delete(c.pending, resp.ID)
+		c.pendingMu.Unlock()
+		op.unaryCh <- unaryResult{resp: resp}
+		return
+	}
+
+	if resp.Done || resp.Err != nil {
+		delete(c.pending, resp.ID)
+		c.pendingMu.Unlock()
+		op.termMu.Lock()
+		if !op.closed {
+			if resp.Err != nil {
+				op.termErr = resp.Err
+			}
+			op.closed = true
+			close(op.itemCh)
+		}
+		op.termMu.Unlock()
+		return
+	}
+	c.pendingMu.Unlock()
+
+	if len(resp.Item) > 0 {
+		itemCopy := make(json.RawMessage, len(resp.Item))
+		copy(itemCopy, resp.Item)
+		select {
+		case op.itemCh <- itemCopy:
+		case <-op.cancelCh:
+		case <-connCtx.Done():
+		case <-c.closeCh:
+		}
+	}
+}
+
+func (c *Client) supervisorLoop(errCh <-chan error) {
+	defer c.wg.Done()
+
+	for {
+		select {
+		case <-c.closeCh:
+			return
+		case readErr := <-errCh:
+			if c.isClosed() {
+				return
+			}
+			c.teardownCurrentConn()
+			c.failAllPending(fmt.Errorf("%w: %v", ErrConnectionLost, readErr))
+			c.setState(StateReconnecting)
+
+			nextErrCh, ok := c.reconnectLoop()
+			if !ok {
+				return
+			}
+			errCh = nextErrCh
+		}
+	}
+}
+
+func (c *Client) reconnectLoop() (<-chan error, bool) {
+	backoff := c.opts.InitialBackoff
+	firstAttempt := true
+
+	for {
+		if c.isClosed() {
+			return nil, false
+		}
+
+		if !firstAttempt {
+			wait := jitteredBackoff(backoff)
+			timer := time.NewTimer(wait)
+			select {
+			case <-c.closeCh:
+				timer.Stop()
+				return nil, false
+			case <-c.reconnectNowCh:
+				timer.Stop()
+				backoff = c.opts.InitialBackoff
+			case <-timer.C:
+				backoff = min(backoff*2, c.opts.MaxBackoff)
+			}
+		}
+		firstAttempt = false
+
+		// Drain any pending reconnect trigger before dialing.
+		select {
+		case <-c.reconnectNowCh:
+		default:
+		}
+
+		dialCtx, cancel := context.WithCancel(context.Background())
+		stopCancel := make(chan struct{})
+		go func() {
+			select {
+			case <-c.closeCh:
+				cancel()
+			case <-stopCancel:
+			}
+		}()
+
+		conn, cfg, err := c.dialOnce(dialCtx)
+		close(stopCancel)
+		cancel()
+
+		if c.isClosed() {
+			if conn != nil {
+				_ = conn.CloseNow()
+			}
+			return nil, false
+		}
+		if err != nil {
+			continue
+		}
+
+		errCh := c.installConn(conn, cfg)
+		c.setState(StateConnected)
+		if cb := c.opts.OnReconnect; cb != nil {
+			cb()
+		}
+		return errCh, true
+	}
+}
+
+func (c *Client) teardownCurrentConn() {
+	c.connMu.Lock()
+	conn := c.conn
+	cancel := c.connCancel
+	c.conn = nil
+	c.connCancel = nil
+	c.connMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if conn != nil {
+		_ = conn.CloseNow()
+	}
+}
+
+func (c *Client) sendFrame(v any) error {
+	payload, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	payload = append(payload, '\n')
+
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
+	c.connMu.Lock()
+	if c.closed {
+		c.connMu.Unlock()
+		return ErrClientClosed
+	}
+	conn := c.conn
+	connCtx := c.connCtx
+	c.connMu.Unlock()
+
+	if conn == nil || connCtx == nil {
+		return ErrNotConnected
+	}
+
+	// Write against connCtx (not caller ctx) so one canceled caller never tears
+	// down the shared WebSocket connection.
+	if err := conn.Write(connCtx, websocket.MessageText, payload); err != nil {
+		return fmt.Errorf("%w: %v", ErrConnectionLost, err)
+	}
+	return nil
+}
+
+func (c *Client) removePending(id uint64) {
+	c.pendingMu.Lock()
+	delete(c.pending, id)
+	c.pendingMu.Unlock()
+}
+
+func (c *Client) failAllPending(err error) {
+	c.pendingMu.Lock()
+	ops := make([]*pendingOp, 0, len(c.pending))
+	for id, op := range c.pending {
+		ops = append(ops, op)
+		delete(c.pending, id)
+	}
+	c.pendingMu.Unlock()
+
+	for _, op := range ops {
+		if !op.isStream {
+			select {
+			case op.unaryCh <- unaryResult{err: err}:
+			default:
+			}
+			continue
+		}
+		op.termMu.Lock()
+		if !op.closed {
+			op.termErr = err
+			op.closed = true
+			close(op.itemCh)
+		}
+		op.termMu.Unlock()
+	}
+}
+
+func (c *Client) setState(next State) {
+	c.connMu.Lock()
+	if c.state == next {
+		c.connMu.Unlock()
+		return
+	}
+	c.state = next
+	cb := c.opts.OnStateChange
+	c.connMu.Unlock()
+
+	if cb != nil {
+		cb(next)
+	}
+}
+
+func (c *Client) isClosed() bool {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	return c.closed
+}
+
+func (c *Client) triggerReconnectNow() {
+	select {
+	case c.reconnectNowCh <- struct{}{}:
+	default:
+	}
+}
+
+func jitteredBackoff(base time.Duration) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	// Apply +/-25% jitter around base to avoid synchronized reconnect storms.
+	factor := 0.75 + rand.Float64()*0.5
+	return time.Duration(float64(base) * factor)
+}

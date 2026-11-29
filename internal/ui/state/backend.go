@@ -1,0 +1,162 @@
+// Package state manages Capy's persistent UI state, window tabs, sidebar
+// configuration, recursive binary-split tiling trees, domain caches, realtime
+// event projection, and daemon backend abstraction.
+//
+// Strictly zero transient MyGo ui.* build values are stored in this package.
+package state
+
+import (
+	"context"
+	"errors"
+
+	"capy/internal/protocol"
+)
+
+// ErrBackendUnavailable is returned by BaseBackend stubs when no daemon client is wired.
+var ErrBackendUnavailable = errors.New("backend unavailable")
+
+// Backend abstracts local capyd RPC calls so UI packages compile and test
+// cleanly against either the real internal/client or an in-memory mock.
+type Backend interface {
+	// Call invokes an arbitrary daemon RPC method for specialized/extension flows.
+	Call(ctx context.Context, method string, params any, result any) error
+
+	// Daemon
+	DaemonHealth(ctx context.Context) (protocol.HealthStatus, error)
+
+	// Projects
+	ListProjects(ctx context.Context, p protocol.ProjectListParams) (protocol.ProjectListResult, error)
+	CreateProject(ctx context.Context, p protocol.ProjectCreateParams) (protocol.Project, error)
+
+	// Threads & Messages
+	ListThreads(ctx context.Context, p protocol.ThreadListParams) (protocol.ThreadListResult, error)
+	GetThread(ctx context.Context, id string) (protocol.Thread, error)
+	CreateThread(ctx context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error)
+	UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error)
+	DeleteThread(ctx context.Context, id string) error
+	ArchiveThread(ctx context.Context, id string, archive bool) error
+	PinThread(ctx context.Context, id string, pinned bool) error
+	SettleThread(ctx context.Context, id string, settled bool) error
+	MarkThreadRead(ctx context.Context, id string, unread bool) error
+	StopThread(ctx context.Context, p protocol.ThreadStopParams) error
+
+	ListMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error)
+	SendMessage(ctx context.Context, p protocol.MessageSendParams) (protocol.MessageSendResult, error)
+	ResolveRequest(ctx context.Context, p protocol.RequestResolveParams) error
+
+	// Organization
+	ListFolders(ctx context.Context) (protocol.FolderListResult, error)
+	ListTags(ctx context.Context) (protocol.TagListResult, error)
+	ListCaptains(ctx context.Context) (protocol.CaptainListResult, error)
+
+	// Providers & Models
+	ListProviders(ctx context.Context) (protocol.ProviderListResult, error)
+
+	// Workspace Domains
+	ListIssues(ctx context.Context, p protocol.IssueListParams) (protocol.IssueListResult, error)
+	ListPulls(ctx context.Context, p protocol.PRListParams) (protocol.PRListResult, error)
+	ListAutomations(ctx context.Context, p protocol.AutomationListParams) (protocol.AutomationListResult, error)
+	ListDriveVolumes(ctx context.Context, p protocol.DriveVolumeListParams) (protocol.DriveVolumeListResult, error)
+	ListMemory(ctx context.Context, p protocol.MemoryListParams) (protocol.MemoryListResult, error)
+	ListSkills(ctx context.Context, p protocol.SkillListParams) (protocol.SkillListResult, error)
+	ListMCPServers(ctx context.Context, p protocol.MCPListParams) (protocol.MCPListResult, error)
+
+	// Settings, Usage, Notifications & Search
+	GetSettings(ctx context.Context) (protocol.AppPreferences, error)
+	UpdateSettings(ctx context.Context, prefs protocol.AppPreferences) (protocol.AppPreferences, error)
+	GetUsageSummary(ctx context.Context, p protocol.UsageSummaryParams) (protocol.UsageSummary, error)
+	ListNotifications(ctx context.Context, p protocol.SettingsNotifListParams) (protocol.SettingsNotifListResult, error)
+	SearchGlobal(ctx context.Context, p protocol.SearchGlobalParams) (protocol.SearchGlobalResult, error)
+}
+
+// BaseBackend implements Backend with no-op stubs returning ErrBackendUnavailable.
+// Embed BaseBackend in test mocks or partial adapters to override only needed methods.
+type BaseBackend struct{}
+
+func (BaseBackend) Call(context.Context, string, any, any) error { return ErrBackendUnavailable }
+func (BaseBackend) DaemonHealth(context.Context) (protocol.HealthStatus, error) {
+	return protocol.HealthStatus{}, ErrBackendUnavailable
+}
+func (BaseBackend) ListProjects(context.Context, protocol.ProjectListParams) (protocol.ProjectListResult, error) {
+	return protocol.ProjectListResult{}, ErrBackendUnavailable
+}
+func (BaseBackend) CreateProject(context.Context, protocol.ProjectCreateParams) (protocol.Project, error) {
+	return protocol.Project{}, ErrBackendUnavailable
+}
+func (BaseBackend) ListThreads(context.Context, protocol.ThreadListParams) (protocol.ThreadListResult, error) {
+	return protocol.ThreadListResult{}, ErrBackendUnavailable
+}
+func (BaseBackend) GetThread(context.Context, string) (protocol.Thread, error) {
+	return protocol.Thread{}, ErrBackendUnavailable
+}
+func (BaseBackend) CreateThread(context.Context, protocol.ThreadCreateParams) (protocol.Thread, error) {
+	return protocol.Thread{}, ErrBackendUnavailable
+}
+func (BaseBackend) UpdateThread(context.Context, protocol.ThreadUpdateParams) (protocol.Thread, error) {
+	return protocol.Thread{}, ErrBackendUnavailable
+}
+func (BaseBackend) DeleteThread(context.Context, string) error         { return ErrBackendUnavailable }
+func (BaseBackend) ArchiveThread(context.Context, string, bool) error  { return ErrBackendUnavailable }
+func (BaseBackend) PinThread(context.Context, string, bool) error      { return ErrBackendUnavailable }
+func (BaseBackend) SettleThread(context.Context, string, bool) error   { return ErrBackendUnavailable }
+func (BaseBackend) MarkThreadRead(context.Context, string, bool) error { return ErrBackendUnavailable }
+func (BaseBackend) StopThread(context.Context, protocol.ThreadStopParams) error {
+	return ErrBackendUnavailable
+}
+func (BaseBackend) ListMessages(context.Context, protocol.MessageListParams) (protocol.MessageListResult, error) {
+	return protocol.MessageListResult{}, ErrBackendUnavailable
+}
+func (BaseBackend) SendMessage(context.Context, protocol.MessageSendParams) (protocol.MessageSendResult, error) {
+	return protocol.MessageSendResult{}, ErrBackendUnavailable
+}
+func (BaseBackend) ResolveRequest(context.Context, protocol.RequestResolveParams) error {
+	return ErrBackendUnavailable
+}
+func (BaseBackend) ListFolders(context.Context) (protocol.FolderListResult, error) {
+	return protocol.FolderListResult{}, ErrBackendUnavailable
+}
+func (BaseBackend) ListTags(context.Context) (protocol.TagListResult, error) {
+	return protocol.TagListResult{}, ErrBackendUnavailable
+}
+func (BaseBackend) ListCaptains(context.Context) (protocol.CaptainListResult, error) {
+	return protocol.CaptainListResult{}, ErrBackendUnavailable
+}
+func (BaseBackend) ListProviders(context.Context) (protocol.ProviderListResult, error) {
+	return protocol.ProviderListResult{}, ErrBackendUnavailable
+}
+func (BaseBackend) ListIssues(context.Context, protocol.IssueListParams) (protocol.IssueListResult, error) {
+	return protocol.IssueListResult{}, ErrBackendUnavailable
+}
+func (BaseBackend) ListPulls(context.Context, protocol.PRListParams) (protocol.PRListResult, error) {
+	return protocol.PRListResult{}, ErrBackendUnavailable
+}
+func (BaseBackend) ListAutomations(context.Context, protocol.AutomationListParams) (protocol.AutomationListResult, error) {
+	return protocol.AutomationListResult{}, ErrBackendUnavailable
+}
+func (BaseBackend) ListDriveVolumes(context.Context, protocol.DriveVolumeListParams) (protocol.DriveVolumeListResult, error) {
+	return protocol.DriveVolumeListResult{}, ErrBackendUnavailable
+}
+func (BaseBackend) ListMemory(context.Context, protocol.MemoryListParams) (protocol.MemoryListResult, error) {
+	return protocol.MemoryListResult{}, ErrBackendUnavailable
+}
+func (BaseBackend) ListSkills(context.Context, protocol.SkillListParams) (protocol.SkillListResult, error) {
+	return protocol.SkillListResult{}, ErrBackendUnavailable
+}
+func (BaseBackend) ListMCPServers(context.Context, protocol.MCPListParams) (protocol.MCPListResult, error) {
+	return protocol.MCPListResult{}, ErrBackendUnavailable
+}
+func (BaseBackend) GetSettings(context.Context) (protocol.AppPreferences, error) {
+	return protocol.AppPreferences{}, ErrBackendUnavailable
+}
+func (BaseBackend) UpdateSettings(context.Context, protocol.AppPreferences) (protocol.AppPreferences, error) {
+	return protocol.AppPreferences{}, ErrBackendUnavailable
+}
+func (BaseBackend) GetUsageSummary(context.Context, protocol.UsageSummaryParams) (protocol.UsageSummary, error) {
+	return protocol.UsageSummary{}, ErrBackendUnavailable
+}
+func (BaseBackend) ListNotifications(context.Context, protocol.SettingsNotifListParams) (protocol.SettingsNotifListResult, error) {
+	return protocol.SettingsNotifListResult{}, ErrBackendUnavailable
+}
+func (BaseBackend) SearchGlobal(context.Context, protocol.SearchGlobalParams) (protocol.SearchGlobalResult, error) {
+	return protocol.SearchGlobalResult{}, ErrBackendUnavailable
+}

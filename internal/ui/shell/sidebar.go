@@ -1,0 +1,827 @@
+package shell
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"capy/internal/protocol"
+	"capy/internal/ui/state"
+	"capy/internal/ui/theme"
+)
+
+// SettingsRowEntry represents a searchable settings row in SettingsSidebar.
+type SettingsRowEntry struct {
+	Group   string
+	Section string
+	RowID   string
+	Title   string
+	Keywords string
+}
+
+// SettingsSectionDef defines one page in Capy's local SettingsSidebar.
+type SettingsSectionDef struct {
+	Group   string
+	Slug    string
+	Title   string
+	Icon    string
+	Rows    []SettingsRowEntry
+}
+
+// SettingsCatalog returns the local-first Capy settings sections & searchable rows.
+func SettingsCatalog() []SettingsSectionDef {
+	return []SettingsSectionDef{
+		{
+			Group: "Personal", Slug: "general", Title: "General", Icon: "slider.horizontal.3",
+			Rows: []SettingsRowEntry{
+				{Group: "Personal", Section: "general", RowID: "sidebar-layout", Title: "Sidebar layout (Hybrid / Split)", Keywords: "sidebar captains threads split hybrid"},
+				{Group: "Personal", Section: "general", RowID: "pages-position", Title: "Pages at top or bottom bar", Keywords: "nav pages top bottom"},
+				{Group: "Personal", Section: "general", RowID: "external-editor", Title: "Open files in external editor", Keywords: "vscode cursor zed editor"},
+				{Group: "Personal", Section: "general", RowID: "submit-behavior", Title: "Enter vs Cmd+Enter submit", Keywords: "enter submit composer"},
+			},
+		},
+		{
+			Group: "Personal", Slug: "appearance", Title: "Appearance", Icon: "paintbrush",
+			Rows: []SettingsRowEntry{
+				{Group: "Personal", Section: "appearance", RowID: "theme-mode", Title: "Light / Dark / System mode", Keywords: "dark light system theme"},
+				{Group: "Personal", Section: "appearance", RowID: "code-font", Title: "Code font size", Keywords: "font monospace size"},
+				{Group: "Personal", Section: "appearance", RowID: "diff-layout", Title: "Diff view (Split / Unified)", Keywords: "diff split unified"},
+			},
+		},
+		{
+			Group: "Personal", Slug: "profile", Title: "Profile", Icon: "person.crop.circle",
+			Rows: []SettingsRowEntry{
+				{Group: "Personal", Section: "profile", RowID: "git-identity", Title: "Local user name & email", Keywords: "profile author name email"},
+			},
+		},
+		{
+			Group: "Personal", Slug: "notifications", Title: "Notifications", Icon: "bell",
+			Rows: []SettingsRowEntry{
+				{Group: "Personal", Section: "notifications", RowID: "sys-notifs", Title: "System notifications", Keywords: "alerts macos notification"},
+				{Group: "Personal", Section: "notifications", RowID: "completion-sound", Title: "Completion sound chime", Keywords: "audio sound chime bloom"},
+			},
+		},
+		{
+			Group: "Personal", Slug: "shortcuts", Title: "Shortcuts", Icon: "command",
+			Rows: []SettingsRowEntry{
+				{Group: "Personal", Section: "shortcuts", RowID: "keybinds", Title: "Keyboard shortcuts", Keywords: "hotkey keybind cmd"},
+				{Group: "Personal", Section: "shortcuts", RowID: "option-meta", Title: "Terminal Option-as-Meta", Keywords: "terminal alt meta option"},
+			},
+		},
+		{
+			Group: "Personal", Slug: "models", Title: "Models & providers", Icon: "cpu",
+			Rows: []SettingsRowEntry{
+				{Group: "Personal", Section: "models", RowID: "providers", Title: "Claude & Codex CLI providers", Keywords: "claude codex anthropic openai"},
+				{Group: "Personal", Section: "models", RowID: "default-model", Title: "Default model & effort", Keywords: "model effort reasoning"},
+				{Group: "Personal", Section: "models", RowID: "compact-at", Title: "Auto-compaction thresholds", Keywords: "context tokens compact"},
+			},
+		},
+		{
+			Group: "Personal", Slug: "projects", Title: "Projects & setup", Icon: "folder",
+			Rows: []SettingsRowEntry{
+				{Group: "Personal", Section: "projects", RowID: "repos", Title: "Linked local repositories", Keywords: "git repo checkout path"},
+				{Group: "Personal", Section: "projects", RowID: "setup-scripts", Title: "Setup scripts & hooks", Keywords: "install run script"},
+				{Group: "Personal", Section: "projects", RowID: "env-vars", Title: "Environment variables", Keywords: "env secret keychain"},
+			},
+		},
+		{
+			Group: "Personal", Slug: "mcp", Title: "MCP & plugins", Icon: "puzzlepiece.extension",
+			Rows: []SettingsRowEntry{
+				{Group: "Personal", Section: "mcp", RowID: "mcp-servers", Title: "MCP servers (stdio / HTTP / SSE)", Keywords: "mcp tools server stdio"},
+			},
+		},
+		{
+			Group: "Personal", Slug: "devices", Title: "Local machine", Icon: "laptopcomputer",
+			Rows: []SettingsRowEntry{
+				{Group: "Personal", Section: "devices", RowID: "keep-awake", Title: "Keep awake while running", Keywords: "sleep awake caffeinate"},
+				{Group: "Personal", Section: "devices", RowID: "worktree-dir", Title: "Clone & worktree folders", Keywords: "worktree clone directory"},
+			},
+		},
+		{
+			Group: "Personal", Slug: "import", Title: "Import sessions", Icon: "square.and.arrow.down",
+			Rows: []SettingsRowEntry{
+				{Group: "Personal", Section: "import", RowID: "import-cli", Title: "Import Claude Code / Codex sessions", Keywords: "import migrate history"},
+			},
+		},
+		{
+			Group: "Agent", Slug: "instructions", Title: "Instructions", Icon: "doc.text",
+			Rows: []SettingsRowEntry{
+				{Group: "Agent", Section: "instructions", RowID: "agents-md", Title: "Global & AGENTS.md instructions", Keywords: "system prompt rules agents.md"},
+			},
+		},
+		{
+			Group: "Agent", Slug: "skills", Title: "Skills", Icon: "wand.and.stars",
+			Rows: []SettingsRowEntry{
+				{Group: "Agent", Section: "skills", RowID: "skill-list", Title: "Installed agent skills", Keywords: "skill.md prompt"},
+			},
+		},
+		{
+			Group: "Agent", Slug: "threads", Title: "Threads", Icon: "bubble.left.and.bubble.right",
+			Rows: []SettingsRowEntry{
+				{Group: "Agent", Section: "threads", RowID: "title-gen", Title: "Title generation prompt", Keywords: "title auto generate"},
+				{Group: "Agent", Section: "threads", RowID: "subagent-limits", Title: "Concurrent subagents & depth", Keywords: "subagent limit concurrency"},
+			},
+		},
+		{
+			Group: "Agent", Slug: "git", Title: "Git & pull requests", Icon: "arrow.triangle.branch",
+			Rows: []SettingsRowEntry{
+				{Group: "Agent", Section: "git", RowID: "branch-prefix", Title: "Branch prefix & signed commits", Keywords: "git branch gpg sign"},
+				{Group: "Agent", Section: "git", RowID: "pr-defaults", Title: "Open PRs as draft / ready", Keywords: "pr github gh draft"},
+			},
+		},
+		{
+			Group: "Workspace", Slug: "issue-states", Title: "Issue states", Icon: "checklist",
+			Rows: []SettingsRowEntry{
+				{Group: "Workspace", Section: "issue-states", RowID: "kanban-states", Title: "Custom Kanban columns & prefix", Keywords: "issue kanban states prefix"},
+			},
+		},
+		{
+			Group: "Workspace", Slug: "usage", Title: "Usage & cost", Icon: "chart.bar",
+			Rows: []SettingsRowEntry{
+				{Group: "Workspace", Section: "usage", RowID: "token-usage", Title: "Local token & cost breakdown", Keywords: "usage tokens cost stats"},
+			},
+		},
+	}
+}
+
+// LeftSidebar renders Capy's resizable left sidebar, automatically swapping
+// between AppSidebar on normal routes and SettingsSidebar on settings routes.
+func LeftSidebar(c *ui.Context, st *state.AppState) ui.Element {
+	if st.ActiveRoute().IsSettings() {
+		return SettingsSidebar(c, st)
+	}
+	return AppSidebar(c, st)
+}
+
+// AppSidebar renders Capy's primary workspace sidebar: 44px header with
+// Hybrid/Split mode toggle + Search + New Thread, optional Top Nav, grouped
+// SidebarThreads (Flat / Projects / Folders), and Bottom icon nav footer.
+func AppSidebar(c *ui.Context, st *state.AppState) ui.Element {
+	p := theme.Current(c)
+
+	sb := ui.Column(c.Key("app-sidebar")).
+		Fill().
+		Padding(0, 8, 8, 8).
+		Gap(4)
+
+	if !c.Vibrancy() {
+		sb.Background(p.Chrome)
+	}
+
+	sb.Children(func() {
+		// 44px Sidebar Header
+		ui.Row(c.Key("sb-header")).
+			FillWidth().
+			Height(theme.HeaderHeight).
+			Padding(0, 4).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Gap(4).
+			Shrink(0).
+			Children(func() {
+				if st.Sidebar.Mode == state.SidebarSplit {
+					// Split mode: Threads | Captains pill switch
+					ui.Row(c.Key("sb-split-toggle")).
+						Padding(2).
+						Radius(theme.ControlRadius).
+						Background(p.Surface).
+						Border(1, p.BorderSubtle).
+						Gap(2).
+						Children(func() {
+							renderMiniSegment(c, "sb-seg-threads", "Threads", st.Sidebar.ActiveSplitTab == state.SplitTabThreads, func() {
+								st.Sidebar.ActiveSplitTab = state.SplitTabThreads
+							})
+							renderMiniSegment(c, "sb-seg-captains", "Captains", st.Sidebar.ActiveSplitTab == state.SplitTabCaptains, func() {
+								st.Sidebar.ActiveSplitTab = state.SplitTabCaptains
+							})
+						})
+				} else {
+					// Hybrid mode: Capy home logo button
+					brand := ui.ButtonBase(c.Key("sb-brand")).
+						Height(28).
+						Padding(0, 6).
+						Radius(theme.ControlRadius).
+						AlignItems(ui.Center).
+						Gap(6).
+						Label("Capy Home")
+					if brand.Hovered() {
+						brand.Background(p.SurfaceHover)
+					}
+					brand.OnClick(func() {
+						st.Navigate(state.Route{Kind: state.RouteNew})
+					})
+					brand.Children(func() {
+						theme.IconFilled(c, "sparkles", 14, p.Accent)
+						ui.Text(c, "Capy").FontSize(13.5).Bold().TextColor(p.Text).SingleLine()
+					})
+				}
+
+				ui.Row(c).AlignItems(ui.Center).Gap(2).Children(func() {
+					theme.IconButton(c.Key("sb-search-btn"), "magnifyingglass", "Search (⌘K)", false).
+						OnClick(func() {
+							st.ToggleCommandPalette(state.CmdModeSearch)
+						})
+					theme.IconButton(c.Key("sb-new-thread-btn"), "square.and.pencil", "New Thread (⌘N)", false).
+						OnClick(func() {
+							st.Navigate(state.Route{Kind: state.RouteNew})
+						})
+				})
+			})
+
+		// Optional Top Nav Pages mode
+		if st.Sidebar.NavPosition == state.NavTop {
+			renderTopNavPages(c, st)
+			theme.Divider(c)
+		}
+
+		// Filter & View Controls row (filter input + grouping/layout popover)
+		ui.Row(c.Key("sb-filter-row")).
+			FillWidth().
+			AlignItems(ui.Center).
+			Gap(4).
+			Padding(2, 2, 4, 2).
+			Shrink(0).
+			Children(func() {
+				ui.TextInput(c.Key("sb-thread-filter"), &st.Sidebar.ThreadFilter).
+					Bind(&st.Sidebar.FilterInputHandle).
+					Placeholder("Filter threads...").
+					Grow(1).
+					Height(28)
+
+				optsBtn := theme.IconButton(c.Key("sb-view-opts"), "ellipsis", "Sidebar display options", false)
+				optsBtn.PopoverMenuButton(func(m *ui.Menu) {
+					m.Submenu("Group threads by", func(m *ui.Menu) {
+						if m.Item("Flat").Radio(st.Sidebar.ThreadGrouping == state.GroupFlat).Chosen() {
+							st.Sidebar.ThreadGrouping = state.GroupFlat
+						}
+						if m.Item("Projects").Radio(st.Sidebar.ThreadGrouping == state.GroupProjects).Chosen() {
+							st.Sidebar.ThreadGrouping = state.GroupProjects
+						}
+						if m.Item("Folders").Radio(st.Sidebar.ThreadGrouping == state.GroupFolders).Chosen() {
+							st.Sidebar.ThreadGrouping = state.GroupFolders
+						}
+					})
+					m.Separator()
+					if m.Item("Split Threads / Captains").Checked(st.Sidebar.Mode == state.SidebarSplit).Chosen() {
+						if st.Sidebar.Mode == state.SidebarSplit {
+							st.Sidebar.Mode = state.SidebarHybrid
+						} else {
+							st.Sidebar.Mode = state.SidebarSplit
+						}
+					}
+					if m.Item("Pages at top").Checked(st.Sidebar.NavPosition == state.NavTop).Chosen() {
+						if st.Sidebar.NavPosition == state.NavTop {
+							st.Sidebar.NavPosition = state.NavBottom
+						} else {
+							st.Sidebar.NavPosition = state.NavTop
+						}
+					}
+				}, ui.PopoverMenuButtonOptions{
+					At:   ui.AnchorBottomEnd,
+					Self: ui.AnchorTopEnd,
+				})
+			})
+
+		// Scrollable Threads / Captains list
+		ui.Scroll(c.Key("sb-threads-scroll")).
+			TrackScroll(&st.Sidebar.ScrollState).
+			Grow(1).
+			FillWidth().
+			Gap(2).
+			Children(func() {
+				if st.Sidebar.Mode == state.SidebarSplit && st.Sidebar.ActiveSplitTab == state.SplitTabCaptains {
+					renderSidebarCaptains(c, st)
+				} else {
+					renderSidebarThreads(c, st)
+				}
+			})
+
+		theme.Divider(c)
+
+		// Sidebar Footer (Bottom Icon Nav bar + Settings + Theme toggle)
+		renderSidebarFooter(c, st)
+	})
+
+	return sb
+}
+
+func renderMiniSegment(c *ui.Context, key, label string, active bool, onClick func()) {
+	p := theme.Current(c)
+	btn := ui.ButtonBase(c.Key(key)).
+		Height(22).
+		Padding(0, 8).
+		Radius(5).
+		Center().
+		Label(label)
+	fg := p.TextMuted
+	if active {
+		btn.Background(p.Panel).Border(1, p.BorderSubtle)
+		fg = p.Text
+	} else if btn.Hovered() {
+		btn.Background(p.SurfaceHover)
+		fg = p.Text
+	}
+	btn.OnClick(onClick)
+	btn.Children(func() {
+		ui.Text(c, label).FontSize(11.5).TextColor(fg).SingleLine()
+	})
+}
+
+func renderTopNavPages(c *ui.Context, st *state.AppState) {
+	p := theme.Current(c)
+	activeRoute := st.ActiveRoute()
+	openIssues := st.OpenIssuesCount()
+
+	ui.Column(c.Key("sb-top-nav")).FillWidth().Gap(1).Shrink(0).Children(func() {
+		for _, page := range st.Sidebar.NavPages {
+			if !page.Visible {
+				continue
+			}
+			pg := page
+			isCurrent := activeRoute.Kind == pg.Route
+			row := ui.ButtonBase(c.Key("topnav-"+pg.ID)).
+				FillWidth().
+				Height(28).
+				Padding(0, 8).
+				Radius(theme.ControlRadius).
+				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween).
+				Label(pg.Label)
+			fg := p.TextSecondary
+			ic := p.TextMuted
+			if isCurrent {
+				row.Background(p.SurfaceActive)
+				fg = p.Text
+				ic = p.Accent
+			} else if row.Hovered() {
+				row.Background(p.SurfaceHover)
+				fg = p.Text
+			}
+			row.OnClick(func() {
+				st.Navigate(state.Route{Kind: pg.Route})
+			})
+			row.Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+					theme.Icon(c, pg.Icon, 13.5, ic)
+					ui.Text(c, pg.Label).FontSize(12.5).TextColor(fg).SingleLine()
+				})
+				if pg.Route == state.RouteIssues && openIssues > 0 {
+					theme.Badge(c, fmt.Sprintf("%d", openIssues), p.TextMuted, p.Surface)
+				}
+			})
+		}
+	})
+}
+
+func renderSidebarCaptains(c *ui.Context, st *state.AppState) {
+	p := theme.Current(c)
+	filter := strings.ToLower(strings.TrimSpace(st.Sidebar.ThreadFilter))
+	shown := 0
+	theme.SectionHeader(c, "CAPTAINS", func() {
+		theme.IconButton(c.Key("sb-open-captains"), "plus", "Manage Captains", false).
+			OnClick(func() { st.Navigate(state.Route{Kind: state.RouteCaptains}) })
+	})
+	for _, capThread := range st.Captains {
+		if filter != "" && !strings.Contains(strings.ToLower(capThread.Title), filter) {
+			continue
+		}
+		shown++
+		renderThreadRow(c, st, capThread, "cap")
+	}
+	if shown == 0 {
+		ui.Text(c, "No captains yet").FontSize(12).TextColor(p.TextFaint).Padding(8, 10)
+	}
+}
+
+func renderSidebarThreads(c *ui.Context, st *state.AppState) {
+	p := theme.Current(c)
+	filter := strings.ToLower(strings.TrimSpace(st.Sidebar.ThreadFilter))
+
+	filtered := make([]protocol.Thread, 0, len(st.Threads))
+	for _, th := range st.Threads {
+		if th.Archived {
+			continue
+		}
+		if filter != "" && !strings.Contains(strings.ToLower(th.Title+" "+th.Code+" "+th.Branch), filter) {
+			continue
+		}
+		filtered = append(filtered, th)
+	}
+
+	if len(filtered) == 0 {
+		msg := "No threads yet"
+		if filter != "" {
+			msg = "No threads match filter"
+		}
+		ui.Column(c).FillWidth().Padding(16, 10).Gap(6).Children(func() {
+			ui.Text(c, msg).FontSize(12).TextColor(p.TextMuted)
+			ui.Text(c, "Press ⌘N to start a conversation.").FontSize(11.5).TextColor(p.TextFaint)
+		})
+		return
+	}
+
+	switch st.Sidebar.ThreadGrouping {
+	case state.GroupProjects:
+		renderThreadsByProject(c, st, filtered)
+	case state.GroupFolders:
+		renderThreadsByFolder(c, st, filtered)
+	default:
+		renderThreadsFlat(c, st, filtered)
+	}
+}
+
+func renderThreadsFlat(c *ui.Context, st *state.AppState, threads []protocol.Thread) {
+	var pinned, asks, working, settled, automations, recent []protocol.Thread
+	for _, th := range threads {
+		switch {
+		case th.Pinned:
+			pinned = append(pinned, th)
+		case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting:
+			asks = append(asks, th)
+		case th.Status == protocol.ThreadStatusWorking:
+			working = append(working, th)
+		case th.Kind == protocol.ThreadKindAutomation:
+			automations = append(automations, th)
+		case th.Settled:
+			settled = append(settled, th)
+		default:
+			recent = append(recent, th)
+		}
+	}
+
+	renderThreadGroup(c, st, "pinned", "PINNED", pinned)
+	renderThreadGroup(c, st, "asks", "NEEDS YOU", asks)
+	renderThreadGroup(c, st, "working", "WORKING", working)
+	renderThreadGroup(c, st, "recent", "RECENT", recent)
+	renderThreadGroup(c, st, "settled", "SETTLED", settled)
+	renderThreadGroup(c, st, "automations", "AUTOMATIONS", automations)
+}
+
+func renderThreadsByProject(c *ui.Context, st *state.AppState, threads []protocol.Thread) {
+	byProj := make(map[string][]protocol.Thread)
+	for _, th := range threads {
+		byProj[th.ProjectID] = append(byProj[th.ProjectID], th)
+	}
+	for _, proj := range st.Projects {
+		list := byProj[proj.ID]
+		if len(list) == 0 {
+			continue
+		}
+		renderThreadGroup(c, st, "proj-"+proj.ID, strings.ToUpper(proj.Name), list)
+		delete(byProj, proj.ID)
+	}
+	if scratch := byProj[""]; len(scratch) > 0 {
+		renderThreadGroup(c, st, "proj-none", "SCRATCH", scratch)
+	}
+}
+
+func renderThreadsByFolder(c *ui.Context, st *state.AppState, threads []protocol.Thread) {
+	byFolder := make(map[string][]protocol.Thread)
+	for _, th := range threads {
+		byFolder[th.FolderID] = append(byFolder[th.FolderID], th)
+	}
+	for _, fld := range st.Folders {
+		list := byFolder[fld.ID]
+		if len(list) == 0 {
+			continue
+		}
+		renderThreadGroup(c, st, "fld-"+fld.ID, strings.ToUpper(fld.Name), list)
+		delete(byFolder, fld.ID)
+	}
+	if unfiled := byFolder[""]; len(unfiled) > 0 {
+		renderThreadGroup(c, st, "fld-none", "UNFILED", unfiled)
+	}
+}
+
+func renderThreadGroup(c *ui.Context, st *state.AppState, groupKey, title string, items []protocol.Thread) {
+	if len(items) == 0 {
+		return
+	}
+	p := theme.Current(c)
+	collapsed := st.Sidebar.CollapsedGroups[groupKey]
+
+	hdr := ui.ButtonBase(c.Key("tgrp-"+groupKey)).
+		FillWidth().
+		Padding(8, 8, 3, 8).
+		AlignItems(ui.Center).
+		Justify(ui.SpaceBetween).
+		Label(title)
+	hdr.OnClick(func() {
+		if st.Sidebar.CollapsedGroups == nil {
+			st.Sidebar.CollapsedGroups = make(map[string]bool)
+		}
+		st.Sidebar.CollapsedGroups[groupKey] = !collapsed
+	})
+	hdr.Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+			chev := "chevron.down"
+			if collapsed {
+				chev = "chevron.right"
+			}
+			theme.Icon(c, chev, 9, p.TextFaint)
+			ui.Text(c, title).FontSize(10.5).Bold().TextColor(p.TextMuted).SingleLine()
+		})
+		ui.Text(c, fmt.Sprintf("%d", len(items))).FontSize(10.5).TextColor(p.TextFaint).FontFeatures("tnum")
+	})
+
+	if collapsed {
+		return
+	}
+	for _, th := range items {
+		renderThreadRow(c, st, th, groupKey)
+	}
+}
+
+func renderThreadRow(c *ui.Context, st *state.AppState, th protocol.Thread, groupKey string) {
+	p := theme.Current(c)
+	activeRoute := st.ActiveRoute()
+	isSelected := activeRoute.Kind == state.RouteThread && activeRoute.ID == th.ID
+
+	row := ui.ButtonBase(c.Key("trow-"+groupKey+"-"+th.ID)).
+		FillWidth().
+		Height(32).
+		Padding(0, 8).
+		Radius(theme.ControlRadius).
+		AlignItems(ui.Center).
+		Justify(ui.SpaceBetween).
+		Gap(6).
+		Label(th.Title)
+
+	fg := p.TextSecondary
+	if isSelected {
+		row.Background(p.SurfaceActive)
+		fg = p.Text
+	} else if row.Hovered() {
+		row.Background(p.SurfaceHover)
+		fg = p.Text
+	}
+
+	threadID := th.ID
+	row.OnClick(func() {
+		st.OpenOrFocusThread(threadID)
+	})
+
+	row.PopoverMenu(func(m *ui.Menu) {
+		if m.Item("Open in New Tab").Chosen() {
+			st.NewTab(state.Route{Kind: state.RouteThread, ID: threadID})
+		}
+		pinLabel := "Pin Thread"
+		if th.Pinned {
+			pinLabel = "Unpin Thread"
+		}
+		if m.Item(pinLabel).Chosen() {
+			if cur, ok := st.FindThread(threadID); ok {
+				cur.Pinned = !cur.Pinned
+			}
+		}
+		settleLabel := "Mark Settled"
+		if th.Settled {
+			settleLabel = "Unsettle"
+		}
+		if m.Item(settleLabel).Chosen() {
+			if cur, ok := st.FindThread(threadID); ok {
+				cur.Settled = !cur.Settled
+			}
+		}
+		m.Separator()
+		if m.Item("Archive").Danger().Chosen() {
+			if cur, ok := st.FindThread(threadID); ok {
+				cur.Archived = true
+			}
+		}
+	})
+
+	row.Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(7).Grow(1).Children(func() {
+			switch {
+			case th.Status == protocol.ThreadStatusWorking:
+				theme.Spinner(c, 12, p.Accent)
+			case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting:
+				ui.Box(c).Size(7, 7).Radius(4).Background(p.Warning).Shrink(0)
+			case th.Status == protocol.ThreadStatusError:
+				ui.Box(c).Size(7, 7).Radius(4).Background(p.Danger).Shrink(0)
+			case th.UnreadCount > 0:
+				ui.Box(c).Size(7, 7).Radius(4).Background(p.Accent).Shrink(0)
+			case th.Kind == protocol.ThreadKindCaptain:
+				theme.Icon(c, "sparkles", 12, p.Accent)
+			case th.Kind == protocol.ThreadKindAutomation:
+				theme.Icon(c, "bolt", 12, p.TextMuted)
+			default:
+				theme.Icon(c, "bubble.left.and.bubble.right", 12, p.TextFaint)
+			}
+
+			title := th.Title
+			if title == "" {
+				title = "Untitled thread"
+			}
+			ui.Text(c, title).FontSize(12.5).TextColor(fg).SingleLine().Grow(1)
+		})
+
+		if th.DiffStat != nil && (th.DiffStat.Additions > 0 || th.DiffStat.Deletions > 0) {
+			ui.Textf(c, "+%d", th.DiffStat.Additions).
+				FontSize(10.5).
+				TextColor(p.DiffAdd).
+				Font("monospace").
+				FontFeatures("tnum").
+				Shrink(0)
+		}
+	})
+}
+
+func renderSidebarFooter(c *ui.Context, st *state.AppState) {
+	p := theme.Current(c)
+	activeRoute := st.ActiveRoute()
+
+	ui.Row(c.Key("sb-footer")).
+		FillWidth().
+		Height(36).
+		Padding(4, 2, 0, 2).
+		AlignItems(ui.Center).
+		Justify(ui.SpaceBetween).
+		Gap(4).
+		Shrink(0).
+		Children(func() {
+			if st.Sidebar.NavPosition == state.NavBottom {
+				ui.ScrollHorizontal(c.Key("sb-bottom-nav")).
+					Grow(1).
+					AlignItems(ui.Center).
+					Gap(2).
+					Children(func() {
+						for _, page := range st.Sidebar.NavPages {
+							if !page.Visible || page.Route == state.RouteNew {
+								continue
+							}
+							pg := page
+							theme.IconButton(c.Key("bnav-"+pg.ID), pg.Icon, pg.Label, activeRoute.Kind == pg.Route).
+								OnClick(func() {
+									st.Navigate(state.Route{Kind: pg.Route})
+								})
+						}
+					})
+			} else {
+				ui.Text(c, "Local Workspace").FontSize(11).TextColor(p.TextFaint).Padding(0, 6)
+			}
+
+			ui.Row(c).AlignItems(ui.Center).Gap(2).Shrink(0).Children(func() {
+				modeIcon := "moon"
+				modeTip := "Switch to Dark Mode"
+				if st.DarkMode {
+					modeIcon = "sun.max"
+					modeTip = "Switch to Light Mode"
+				}
+				theme.IconButton(c.Key("sb-theme-toggle"), modeIcon, modeTip, false).
+					OnClick(func() {
+						if st.DarkMode {
+							st.ThemeMode = "light"
+							st.DarkMode = false
+						} else {
+							st.ThemeMode = "dark"
+							st.DarkMode = true
+						}
+					})
+				theme.IconButton(c.Key("sb-settings-btn"), "gearshape", "Settings (⌘,)", activeRoute.IsSettings()).
+					OnClick(func() {
+						st.Navigate(state.Route{Kind: state.RouteSettings, Section: st.Sidebar.ActiveSettingsSection})
+					})
+			})
+		})
+}
+
+// SettingsSidebar replaces AppSidebar on settings routes and provides live
+// row-level search across every local Capy setting section.
+func SettingsSidebar(c *ui.Context, st *state.AppState) ui.Element {
+	p := theme.Current(c)
+	activeSection := st.Sidebar.ActiveSettingsSection
+	if activeSection == "" {
+		activeSection = "general"
+	}
+	query := strings.ToLower(strings.TrimSpace(st.Sidebar.SettingsSearch))
+	catalog := SettingsCatalog()
+
+	sb := ui.Column(c.Key("settings-sidebar")).
+		Fill().
+		Padding(0, 8, 8, 8).
+		Gap(6)
+
+	if !c.Vibrancy() {
+		sb.Background(p.Chrome)
+	}
+
+	sb.Children(func() {
+		// 44px header with back-to-workspace button
+		ui.Row(c.Key("ssb-header")).
+			FillWidth().
+			Height(theme.HeaderHeight).
+			Padding(0, 4).
+			AlignItems(ui.Center).
+			Gap(6).
+			Shrink(0).
+			Children(func() {
+				theme.IconButton(c.Key("ssb-back"), "chevron.left", "Back to Workspace", false).
+					OnClick(func() {
+						if !st.Back() || st.ActiveRoute().IsSettings() {
+							st.Navigate(state.Route{Kind: state.RouteNew})
+						}
+					})
+				ui.Text(c, "Settings").FontSize(13.5).Bold().TextColor(p.Text).SingleLine()
+			})
+
+		// Live row-level settings search input
+		ui.TextInput(c.Key("ssb-search"), &st.Sidebar.SettingsSearch).
+			Bind(&st.Sidebar.SettingsSearchHand).
+			Placeholder("Search settings...").
+			FillWidth().
+			Height(28)
+
+		ui.Scroll(c.Key("ssb-list")).
+			Grow(1).
+			FillWidth().
+			Gap(2).
+			Children(func() {
+				if query != "" {
+					renderSettingsSearchResults(c, st, catalog, query)
+					return
+				}
+				lastGroup := ""
+				for _, sec := range catalog {
+					if sec.Group != lastGroup {
+						lastGroup = sec.Group
+						theme.SectionHeader(c, strings.ToUpper(sec.Group), nil)
+					}
+					s := sec
+					isActive := activeSection == s.Slug
+					btn := ui.ButtonBase(c.Key("ssec-"+s.Slug)).
+						FillWidth().
+						Height(30).
+						Padding(0, 8).
+						Radius(theme.ControlRadius).
+						AlignItems(ui.Center).
+						Gap(8).
+						Label(s.Title)
+					fg := p.TextSecondary
+					ic := p.TextMuted
+					if isActive {
+						btn.Background(p.SurfaceActive)
+						fg = p.Text
+						ic = p.Accent
+					} else if btn.Hovered() {
+						btn.Background(p.SurfaceHover)
+						fg = p.Text
+					}
+					btn.OnClick(func() {
+						st.Sidebar.ActiveSettingsSection = s.Slug
+						st.Navigate(state.Route{Kind: state.RouteSettings, Section: s.Slug})
+					})
+					btn.Children(func() {
+						theme.Icon(c, s.Icon, 13.5, ic)
+						ui.Text(c, s.Title).FontSize(12.5).TextColor(fg).SingleLine()
+					})
+				}
+			})
+	})
+
+	return sb
+}
+
+func renderSettingsSearchResults(c *ui.Context, st *state.AppState, catalog []SettingsSectionDef, query string) {
+	p := theme.Current(c)
+	matches := 0
+	for _, sec := range catalog {
+		for _, row := range sec.Rows {
+			hay := strings.ToLower(sec.Title + " " + row.Title + " " + row.Keywords)
+			if !strings.Contains(hay, query) {
+				continue
+			}
+			matches++
+			r := row
+			secTitle := sec.Title
+			btn := ui.ButtonBase(c.Key("srow-"+r.Section+"-"+r.RowID)).
+				FillWidth().
+				Padding(6, 8).
+				Radius(theme.ControlRadius).
+				AlignItems(ui.Start).
+				Label(r.Title)
+			if btn.Hovered() {
+				btn.Background(p.SurfaceHover)
+			}
+			btn.OnClick(func() {
+				st.Sidebar.ActiveSettingsSection = r.Section
+				st.Navigate(state.Route{
+					Kind:    state.RouteSettings,
+					Section: r.Section,
+					SubPath: r.RowID,
+				})
+			})
+			btn.Children(func() {
+				ui.Column(c).Gap(2).Children(func() {
+					ui.Text(c, r.Title).FontSize(12.5).TextColor(p.Text).SingleLine()
+					ui.Text(c, secTitle).FontSize(11).TextColor(p.TextMuted).SingleLine()
+				})
+			})
+		}
+	}
+	if matches == 0 {
+		ui.Text(c, "No matching settings").FontSize(12).TextColor(p.TextMuted).Padding(12, 8)
+	}
+}
