@@ -46,11 +46,12 @@ func NewRegistry(adapters ...ProviderAdapter) *Registry {
 	return r
 }
 
-// NewDefaultRegistry registers the built-in native CLI adapters (Claude Code and Codex).
+// NewDefaultRegistry registers the built-in native CLI adapters (Claude Code, Codex, and Antigravity ACP).
 func NewDefaultRegistry() *Registry {
 	return NewRegistry(
 		NewClaudeAdapter(ClaudeConfig{}),
 		NewCodexAdapter(CodexConfig{}),
+		NewAntigravityAdapter(AntigravityConfig{}),
 	)
 }
 

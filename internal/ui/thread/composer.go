@@ -241,6 +241,8 @@ func groupedProvidersForHost(st *state.AppState, hostID string) []providerModelG
 				name = "Claude Code"
 			case "codex":
 				name = "Codex"
+			case "antigravity":
+				name = "Antigravity"
 			default:
 				name = strings.ToUpper(id[:min(1, len(id))]) + id[min(1, len(id)):]
 			}

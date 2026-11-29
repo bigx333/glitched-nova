@@ -3400,7 +3400,7 @@ func (e *Engine) resolveAttachments(ctx context.Context, ids []string) []protoco
 
 func (e *Engine) defaultProviderID() string {
 	drivers := e.registry.Drivers()
-	for _, pref := range []string{provider.ClaudeDriverID, provider.CodexDriverID, provider.MockDriverID} {
+	for _, pref := range []string{provider.ClaudeDriverID, provider.CodexDriverID, provider.AntigravityDriverID, provider.MockDriverID} {
 		for _, d := range drivers {
 			if d == pref {
 				return d

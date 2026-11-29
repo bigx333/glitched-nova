@@ -810,6 +810,7 @@ func commonBinDirs(home string) []string {
 			filepath.Join(home, ".cargo", "bin"),
 			filepath.Join(home, ".claude", "local"),
 			filepath.Join(home, ".codex", "bin"),
+			filepath.Join(home, ".gemini", "antigravity", "bin"),
 		)
 	}
 	dirs = append(dirs,
@@ -960,6 +961,8 @@ func commonBinaryPaths(name string) []string {
 			paths = append(paths, filepath.Join(home, ".claude", "local", name))
 		case "codex":
 			paths = append(paths, filepath.Join(home, ".codex", "bin", name))
+		case "agy":
+			paths = append(paths, filepath.Join(home, ".gemini", "antigravity", "bin", name))
 		}
 	}
 	paths = append(paths,
