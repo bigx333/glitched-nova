@@ -385,10 +385,12 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 			})
 		})
 		addLbl := "Add machine"
+		addIcon := "plus"
 		if ss.ShowAddMachine {
 			addLbl = "Close form"
+			addIcon = "xmark"
 		}
-		primaryActionButton(c, "mach-add-toggle", "plus", addLbl, func() {
+		primaryActionButton(c, "mach-add-toggle", addIcon, addLbl, func() {
 			ss.ShowAddMachine = !ss.ShowAddMachine
 		})
 	})
@@ -1023,10 +1025,12 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 			fetchMachinesAndSandboxes(st, ss, true)
 		})
 		newLbl := "New sandbox"
+		newIcon := "plus"
 		if ss.ShowNewSandbox {
 			newLbl = "Close"
+			newIcon = "xmark"
 		}
-		primaryActionButton(c, "sb-new-toggle", "plus", newLbl, func() {
+		primaryActionButton(c, "sb-new-toggle", newIcon, newLbl, func() {
 			ss.ShowNewSandbox = !ss.ShowNewSandbox
 		})
 	})
