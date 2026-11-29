@@ -402,16 +402,45 @@ func renderAutomationEditorPanel(c *ui.Context, st *state.AppState, as *automati
 						}, nonEmpty(as.DraftProvID, "Default"))
 
 						renderThreadFilterMenu(c, "auto-ed-model", "Model", as.DraftModel, func(m *ui.Menu) {
-							if m.Item("Default").Radio(as.DraftModel == "").Chosen() {
+							if m.Item("CLI Default").Subtitle("Use the CLI's configured default model").Radio(as.DraftModel == "").Chosen() {
 								as.DraftModel = ""
 							}
+							listed := 0
 							for _, mod := range st.Models {
+								if mod.ID == "" || !mod.Enabled {
+									continue
+								}
+								if as.DraftProvID != "" && mod.ProviderID != "" && mod.ProviderID != as.DraftProvID {
+									continue
+								}
+								if listed == 0 {
+									m.Separator()
+								}
+								listed++
 								id := mod.ID
-								if m.Item(mod.Name).Radio(as.DraftModel == id).Chosen() {
+								provID := mod.ProviderID
+								if m.Item(nonEmpty(mod.Name, mod.ID)).Subtitle(provID).Radio(as.DraftModel == id).Chosen() {
 									as.DraftModel = id
+									if provID != "" {
+										as.DraftProvID = provID
+									}
 								}
 							}
-						}, nonEmpty(as.DraftModel, "Default"))
+							if listed == 0 {
+								m.Separator()
+								m.Item("No CLI models discovered yet").Disabled(true)
+							}
+							m.Separator()
+							if m.Item("Refresh models").Subtitle("Re-probe installed CLIs").Chosen() {
+								refreshProvidersAndModels(st, func(err error) {
+									if err != nil {
+										st.PushToast(state.ToastError, "Model refresh failed", err.Error())
+										return
+									}
+									st.PushToast(state.ToastSuccess, "Models refreshed", fmt.Sprintf("Loaded %d live CLI models", len(st.Models)))
+								})
+							}
+						}, modelLabelOrDefault(st, as.DraftModel))
 					})
 
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Padding(4, 0).Children(func() {

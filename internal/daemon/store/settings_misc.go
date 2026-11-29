@@ -70,6 +70,8 @@ func (s *Store) DeleteSetting(ctx context.Context, key string) error {
 // DefaultPreferences returns Capy's default local AppPreferences.
 func DefaultPreferences() protocol.AppPreferences {
 	return protocol.AppPreferences{
+		DefaultProviderID:   "", // empty = CLI default
+		DefaultModelID:      "", // empty = CLI default
 		SidebarOpen:         true,
 		SidebarWidth:        240,
 		SidebarLayout:       "hybrid",

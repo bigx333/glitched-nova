@@ -684,43 +684,74 @@ func (p *Pages) renderSettingsShortcuts(c *ui.Context, st *state.AppState, q str
 
 // --- 6. Providers & Models ---
 
+func refreshProvidersAndModels(st *state.AppState, onDone func(error)) {
+	var res protocol.ProviderListResult
+	runRPC(st, func(ctx context.Context) error {
+		if err := st.Backend.Call(ctx, protocol.MethodProviderProbe, protocol.ProviderProbeParams{}, &res); err == nil {
+			return nil
+		}
+		listed, err := st.Backend.ListProviders(ctx)
+		if err != nil {
+			return err
+		}
+		res = listed
+		return nil
+	}, func(err error) {
+		if err == nil {
+			st.SetProviders(res.Providers)
+		}
+		if onDone != nil {
+			onDone(err)
+		}
+	})
+}
+
+func modelLabelOrDefault(st *state.AppState, modelID string) string {
+	trimmed := strings.TrimSpace(modelID)
+	if trimmed == "" || strings.EqualFold(trimmed, "default") || strings.EqualFold(trimmed, "cli default") {
+		return "CLI Default"
+	}
+	if st != nil {
+		for _, m := range st.Models {
+			if m.ID == trimmed && m.Name != "" {
+				return m.Name
+			}
+		}
+	}
+	return trimmed
+}
+
 func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState, q string) {
 	pal := theme.Current(c)
 	ss := &p.Settings
 
 	providers := st.Providers
-	if len(providers) == 0 {
-		providers = []protocol.ProviderInfo{
-			{ID: "claude", Name: "Claude Code CLI", BinaryPath: "/usr/local/bin/claude", Version: "1.x", Available: true, Authenticated: true, DefaultModel: "claude-sonnet-4-5"},
-			{ID: "codex", Name: "Codex CLI", BinaryPath: "/usr/local/bin/codex", Version: "0.x", Available: true, Authenticated: false, DefaultModel: "gpt-5-codex"},
-		}
-	}
 
-	// Local CLI Providers passive probe card
+	// Local CLI Providers live probe card
 	cardBox(c, "prov-cli-card").Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 			ui.Column(c).Gap(2).Children(func() {
 				ui.Text(c, "Local CLI Providers").FontSize(13.5).Bold().TextColor(pal.Text)
-				ui.Text(c, "Passive probe of local `claude` and `codex` binaries and login state.").FontSize(12).TextColor(pal.TextMuted)
+				ui.Text(c, "Live probe of local `claude` and `codex` binaries, login state, and supported models.").FontSize(12).TextColor(pal.TextMuted)
 			})
 			primaryActionButton(c, "prov-reprobe", "arrow.clockwise", "Re-probe CLIs", func() {
 				ss.ProbingProviders = true
-				var res protocol.ProviderListResult
-				runRPC(st, func(ctx context.Context) error {
-					return st.Backend.Call(ctx, protocol.MethodProviderProbe, protocol.ProviderProbeParams{}, &res)
-				}, func(err error) {
+				refreshProvidersAndModels(st, func(err error) {
 					ss.ProbingProviders = false
 					if err != nil {
 						st.PushToast(state.ToastError, "Provider probe failed", err.Error())
 						return
 					}
-					if len(res.Providers) > 0 {
-						st.Providers = res.Providers
-					}
-					st.PushToast(state.ToastSuccess, "Providers probed", "Checked local claude and codex CLI status")
+					st.PushToast(state.ToastSuccess, "Providers probed", fmt.Sprintf("Checked CLIs and discovered %d live models", len(st.Models)))
 				})
 			})
 		})
+
+		if len(providers) == 0 {
+			ui.Text(c, "No CLI providers probed yet. Click Re-probe CLIs to discover installed claude and codex CLIs and live models.").
+				FontSize(12).
+				TextColor(pal.TextMuted)
+		}
 
 		for _, pr := range providers {
 			prov := pr
@@ -764,19 +795,65 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 	})
 
 	// Default Provider / Model / Effort
-	provIDs := make([]string, 0, len(providers))
+	const cliDefaultLabel = "CLI Default"
+	provOpts := []string{cliDefaultLabel}
 	for _, pr := range providers {
-		provIDs = append(provIDs, pr.ID)
+		if pr.ID != "" {
+			provOpts = append(provOpts, pr.ID)
+		}
 	}
-	curProv := nonEmpty(st.Preferences.DefaultProviderID, provIDs[0])
+	curProv := cliDefaultLabel
+	if st.Preferences.DefaultProviderID != "" && slices.Contains(provOpts, st.Preferences.DefaultProviderID) {
+		curProv = st.Preferences.DefaultProviderID
+	}
 	settingRowCard(c, "mod-def-prov", "Default provider", "CLI adapter selected for new local threads.", "provider default claude codex", q, func() {
-		if ui.Select(c.Key("set-def-prov"), &curProv, provIDs).Width(140).Changed() {
-			st.Preferences.DefaultProviderID = curProv
+		if ui.Select(c.Key("set-def-prov"), &curProv, provOpts).Width(140).Changed() {
+			if curProv == cliDefaultLabel {
+				st.Preferences.DefaultProviderID = ""
+			} else {
+				st.Preferences.DefaultProviderID = curProv
+			}
 			persistPrefs(st)
 		}
 	})
 
-	effortOpts := []string{"low", "medium", "high", "max"}
+	settingRowCard(c, "mod-def-model", "Default model", "Live CLI model selected for new threads, or CLI Default to defer to the CLI.", "model default claude codex", q, func() {
+		renderThreadFilterMenu(c, "set-def-model", "Model", st.Preferences.DefaultModelID, func(m *ui.Menu) {
+			if m.Item("CLI Default").Subtitle("Use the CLI's configured default model").Radio(st.Preferences.DefaultModelID == "").Chosen() {
+				st.Preferences.DefaultModelID = ""
+				persistPrefs(st)
+			}
+			if len(st.Models) > 0 {
+				m.Separator()
+				for _, mod := range st.Models {
+					id := mod.ID
+					name := nonEmpty(mod.Name, mod.ID)
+					if m.Item(name).Subtitle(mod.ProviderID).Radio(st.Preferences.DefaultModelID == id).Chosen() {
+						st.Preferences.DefaultModelID = id
+						if mod.ProviderID != "" {
+							st.Preferences.DefaultProviderID = mod.ProviderID
+						}
+						persistPrefs(st)
+					}
+				}
+			} else {
+				m.Separator()
+				m.Item("No CLI models discovered yet").Disabled(true)
+			}
+			m.Separator()
+			if m.Item("Refresh models").Subtitle("Re-probe installed CLIs").Chosen() {
+				refreshProvidersAndModels(st, func(err error) {
+					if err != nil {
+						st.PushToast(state.ToastError, "Model refresh failed", err.Error())
+						return
+					}
+					st.PushToast(state.ToastSuccess, "Models refreshed", fmt.Sprintf("Loaded %d live CLI models", len(st.Models)))
+				})
+			}
+		}, modelLabelOrDefault(st, st.Preferences.DefaultModelID))
+	})
+
+	effortOpts := []string{"low", "medium", "high", "xhigh", "max"}
 	curEff := nonEmpty(string(st.Preferences.DefaultEffort), "medium")
 	settingRowCard(c, "mod-def-effort", "Default reasoning effort", "Controls default reasoning depth for new conversations.", "effort reasoning model", q, func() {
 		if ui.Select(c.Key("set-def-effort"), &curEff, effortOpts).Width(130).Changed() {
@@ -799,34 +876,49 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 		})
 	})
 
-	// Favorite models toggles
-	if len(st.Models) > 0 {
-		cardBox(c, "mod-favorites-card").Children(func() {
-			ui.Text(c, "Favorite Models").FontSize(13).Bold().TextColor(pal.Text)
-			for i := range st.Models {
-				mod := &st.Models[i]
-				mid := mod.ID
-				ui.Row(c.Key("mod-fav-"+mid)).FillWidth().Padding(6, 8).Radius(6).Background(pal.Panel).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-						ui.Text(c, mod.Name).FontSize(12.5).TextColor(pal.Text)
-						theme.Badge(c, mod.ProviderID, pal.TextMuted, pal.Surface)
-					})
-					renderCheckToggle(c, "mod-fav-chk-"+mid, mod.Favorite, func() {
-						mod.Favorite = !mod.Favorite
-						fav := mod.Favorite
-						provID := mod.ProviderID
-						runRPC(st, func(ctx context.Context) error {
-							return st.Backend.Call(ctx, protocol.MethodProviderSetModelFlags, protocol.ProviderSetModelFlagsParams{
-								ProviderID: provID,
-								ModelID:    mid,
-								Favorite:   &fav,
-							}, nil)
-						}, nil)
-					})
+	// Live discovered models & favorite toggles
+	cardBox(c, "mod-favorites-card").Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+			ui.Text(c, "Discovered CLI Models").FontSize(13).Bold().TextColor(pal.Text)
+			subtleActionButton(c, "mod-favorites-refresh", "arrow.clockwise", "Refresh models", false, func() {
+				refreshProvidersAndModels(st, func(err error) {
+					if err != nil {
+						st.PushToast(state.ToastError, "Model refresh failed", err.Error())
+						return
+					}
+					st.PushToast(state.ToastSuccess, "Models refreshed", fmt.Sprintf("Loaded %d live CLI models", len(st.Models)))
 				})
-			}
+			})
 		})
-	}
+		if len(st.Models) == 0 {
+			ui.Text(c, "No live models discovered yet. Sign in to Claude Code or Codex CLI and click Refresh models.").
+				FontSize(12).
+				TextColor(pal.TextMuted)
+			return
+		}
+		for i := range st.Models {
+			mod := &st.Models[i]
+			mid := mod.ID
+			ui.Row(c.Key("mod-fav-"+mod.ProviderID+"-"+mid)).FillWidth().Padding(6, 8).Radius(6).Background(pal.Panel).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+					ui.Text(c, nonEmpty(mod.Name, mod.ID)).FontSize(12.5).TextColor(pal.Text)
+					theme.Badge(c, mod.ProviderID, pal.TextMuted, pal.Surface)
+				})
+				renderCheckToggle(c, "mod-fav-chk-"+mod.ProviderID+"-"+mid, mod.Favorite, func() {
+					mod.Favorite = !mod.Favorite
+					fav := mod.Favorite
+					provID := mod.ProviderID
+					runRPC(st, func(ctx context.Context) error {
+						return st.Backend.Call(ctx, protocol.MethodProviderSetModelFlags, protocol.ProviderSetModelFlagsParams{
+							ProviderID: provID,
+							ModelID:    mid,
+							Favorite:   &fav,
+						}, nil)
+					}, nil)
+				})
+			})
+		}
+	})
 }
 
 // --- 7. Projects & Worktrees ---

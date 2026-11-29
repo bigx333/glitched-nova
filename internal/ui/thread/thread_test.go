@@ -43,6 +43,7 @@ type mockBackend struct {
 	branchesErr    error
 	checkpoints    []protocol.Checkpoint
 	forkedThread   protocol.Thread
+	probedProviders []protocol.ProviderInfo
 }
 
 func (m *mockBackend) Call(_ context.Context, method string, params any, result any) error {
@@ -99,6 +100,10 @@ func (m *mockBackend) Call(_ context.Context, method string, params any, result 
 					Status: protocol.ThreadStatusIdle,
 				}
 			}
+		}
+	case protocol.MethodProviderProbe:
+		if out, ok := result.(*protocol.ProviderListResult); ok {
+			out.Providers = slices.Clone(m.probedProviders)
 		}
 	case protocol.MethodGitCheckpoints:
 		if out, ok := result.(*protocol.GitCheckpointsResult); ok {
@@ -1158,5 +1163,60 @@ func TestSlashPlanSkillForkAndRollbackActions(t *testing.T) {
 	}
 	if len(mb.forkCalls) != 2 || mb.forkCalls[1].FromMessageID != "m-u-1" {
 		t.Fatalf("expected thread.fork with FromMessageID=m-u-1, got %+v", mb.forkCalls)
+	}
+}
+
+func TestHomeViewEmptyModelsShowsCLIDefaultAndRefresh(t *testing.T) {
+	mb := &mockBackend{
+		probedProviders: []protocol.ProviderInfo{
+			{
+				ID:            "claude",
+				Name:          "Claude Code",
+				Available:     true,
+				Authenticated: true,
+				DefaultModel:  "claude-fable-5-2",
+				Models: []protocol.ModelInfo{
+					{ID: "claude-fable-5-2", ProviderID: "claude", Name: "Fable 5.2", Enabled: true},
+				},
+			},
+			{
+				ID:            "codex",
+				Name:          "Codex",
+				Available:     true,
+				Authenticated: true,
+				DefaultModel:  "gpt-6.2-sol",
+				Models: []protocol.ModelInfo{
+					{ID: "gpt-6.2-sol", ProviderID: "codex", Name: "GPT-6.2-Sol", Enabled: true},
+				},
+			},
+		},
+	}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.Projects = []protocol.Project{{ID: "p1", Name: "capy", RootPath: "/tmp/capy", DefaultBranch: "main"}}
+
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.HomeView(c, st)
+	}
+	tt := ui.NewTester(view, 1280, 840)
+
+	// When st.Providers / st.Models are empty, must show "CLI Default" and ZERO stale hardcoded models.
+	if !tt.HasText("CLI Default") {
+		t.Fatalf("expected CLI Default when no live models loaded; texts=%q", tt.Texts())
+	}
+	if tt.HasText("Claude Opus 4.6") || tt.HasText("GPT-5.3 Codex") {
+		t.Fatalf("unexpected hardcoded stale model in HomeView; texts=%q", tt.Texts())
+	}
+
+	// Clicking Refresh models triggers provider.probe and hydrates st.Models.
+	if err := tt.Click("CLI Default"); err != nil {
+		t.Fatalf("click CLI Default model picker failed: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Refresh models"); err != nil {
+		t.Fatalf("choose Refresh models failed: %v", err)
+	}
+	if len(st.Models) != 2 || st.Models[0].ID != "claude-fable-5-2" || st.Models[1].ID != "gpt-6.2-sol" {
+		t.Fatalf("expected refreshed live models in AppState, got %+v", st.Models)
 	}
 }

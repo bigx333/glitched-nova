@@ -8,7 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,6 +36,11 @@ type CodexConfig struct {
 // CodexAdapter drives the local `codex app-server` CLI over stdio JSON-RPC 2.0.
 type CodexAdapter struct {
 	cfg CodexConfig
+
+	mu           sync.RWMutex
+	cachedModels []protocol.ModelInfo
+	defaultModel string
+	cachedLoaded bool
 }
 
 // NewCodexAdapter creates a CodexAdapter with the given config.
@@ -67,93 +75,100 @@ func (a *CodexAdapter) Capabilities() protocol.ProviderCapabilities {
 			string(protocol.EffortMedium),
 			string(protocol.EffortHigh),
 			string(protocol.EffortXHigh),
+			string(protocol.EffortMax),
 		},
 		NativePlanMode: false,
 	}
 }
 
-func (a *CodexAdapter) Models(_ context.Context) ([]protocol.ModelInfo, error) {
-	return codexDefaultModels(), nil
+// CachedModels returns the most recently discovered live Codex models and default model.
+func (a *CodexAdapter) CachedModels() ([]protocol.ModelInfo, string) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if len(a.cachedModels) == 0 {
+		return nil, a.defaultModel
+	}
+	out := make([]protocol.ModelInfo, len(a.cachedModels))
+	copy(out, a.cachedModels)
+	return out, a.defaultModel
 }
 
-func codexDefaultModels() []protocol.ModelInfo {
-	return []protocol.ModelInfo{
-		{
-			ID:              "gpt-5.4",
-			ProviderID:      CodexDriverID,
-			Name:            "GPT-5.4",
-			Family:          "gpt-5",
-			ContextWindow:   400000,
-			MaxOutputTokens: 128000,
-			SupportsImages:  true,
-			SupportsEffort:  true,
-			InputCostPer1M:  2.5,
-			OutputCostPer1M: 10.0,
-			Enabled:         true,
-			Favorite:        true,
-			Tags:            []string{"default", "coding"},
-		},
-		{
-			ID:              "gpt-5.3-codex",
-			ProviderID:      CodexDriverID,
-			Name:            "GPT-5.3 Codex",
-			Family:          "codex",
-			ContextWindow:   272000,
-			MaxOutputTokens: 128000,
-			SupportsImages:  true,
-			SupportsEffort:  true,
-			InputCostPer1M:  2.0,
-			OutputCostPer1M: 8.0,
-			Enabled:         true,
-			Tags:            []string{"coding", "agentic"},
-		},
-		{
-			ID:              "gpt-5.2-codex",
-			ProviderID:      CodexDriverID,
-			Name:            "GPT-5.2 Codex",
-			Family:          "codex",
-			ContextWindow:   272000,
-			MaxOutputTokens: 128000,
-			SupportsImages:  true,
-			SupportsEffort:  true,
-			InputCostPer1M:  1.75,
-			OutputCostPer1M: 7.0,
-			Enabled:         true,
-			Tags:            []string{"coding"},
-		},
-		{
-			ID:              "o4-mini",
-			ProviderID:      CodexDriverID,
-			Name:            "o4-mini",
-			Family:          "o-series",
-			ContextWindow:   200000,
-			MaxOutputTokens: 100000,
-			SupportsImages:  true,
-			SupportsEffort:  true,
-			InputCostPer1M:  1.1,
-			OutputCostPer1M: 4.4,
-			Enabled:         true,
-			Tags:            []string{"fast", "reasoning"},
-		},
+func (a *CodexAdapter) setCachedModels(models []protocol.ModelInfo, defaultModel string) {
+	cloned := make([]protocol.ModelInfo, len(models))
+	copy(cloned, models)
+	a.mu.Lock()
+	a.cachedModels = cloned
+	a.defaultModel = strings.TrimSpace(defaultModel)
+	a.cachedLoaded = true
+	a.mu.Unlock()
+}
+
+func (a *CodexAdapter) observeSessionModel(modelID string) {
+	modelID = normalizeWireModel(modelID)
+	if modelID == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, m := range a.cachedModels {
+		if m.ID == modelID {
+			return
+		}
+	}
+	a.cachedModels = append(a.cachedModels, protocol.ModelInfo{
+		ID:             modelID,
+		ProviderID:     CodexDriverID,
+		Name:           modelID,
+		Family:         codexModelFamily(modelID),
+		SupportsImages: true,
+		SupportsEffort: true,
+		Enabled:        true,
+	})
+	if a.defaultModel == "" {
+		a.defaultModel = modelID
 	}
 }
 
-// Probe performs a strictly passive check of the Codex CLI: resolves the binary,
-// runs `codex --version`, and runs `codex login status` with a 5s timeout.
-// It never starts `codex app-server`.
+// Models returns the cached live Codex CLI models, discovering them on demand
+// from `codex app-server` (`model/list`) and local Codex cache/config if not yet cached.
+func (a *CodexAdapter) Models(ctx context.Context) ([]protocol.ModelInfo, error) {
+	a.mu.RLock()
+	loaded := a.cachedLoaded
+	if loaded {
+		out := make([]protocol.ModelInfo, len(a.cachedModels))
+		copy(out, a.cachedModels)
+		a.mu.RUnlock()
+		return out, nil
+	}
+	a.mu.RUnlock()
+
+	bin, err := resolveBinary(a.cfg.BinaryPath, "codex")
+	if err != nil {
+		a.setCachedModels(nil, "")
+		return nil, nil
+	}
+	models, defModel := a.discoverModels(ctx, bin)
+	a.setCachedModels(models, defModel)
+	out := make([]protocol.ModelInfo, len(models))
+	copy(out, models)
+	return out, nil
+}
+
+// Probe checks the local Codex CLI: resolves the binary, runs `codex --version`,
+// runs `codex login status`, and when available and authenticated queries live
+// models via `codex app-server` `model/list` (with local cache/config enrichment).
 func (a *CodexAdapter) Probe(ctx context.Context) (protocol.ProviderInfo, error) {
 	now := time.Now().UTC()
 	info := protocol.ProviderInfo{
 		ID:           CodexDriverID,
 		Name:         "Codex",
-		DefaultModel: "gpt-5.4",
 		Capabilities: a.Capabilities(),
-		Models:       codexDefaultModels(),
 		CheckedAt:    &now,
 	}
 
 	bin, err := resolveBinary(a.cfg.BinaryPath, "codex")
 	if err != nil {
+		a.setCachedModels(nil, "")
 		info.Available = false
 		info.Error = err.Error()
 		return info, nil
@@ -191,7 +206,489 @@ func (a *CodexAdapter) Probe(ctx context.Context) (protocol.ProviderInfo, error)
 		}
 	}
 
+	if info.Authenticated {
+		models, defModel := a.discoverModels(ctx, bin)
+		a.setCachedModels(models, defModel)
+		info.Models = models
+		info.DefaultModel = defModel
+	} else {
+		a.setCachedModels(nil, "")
+	}
+
 	return info, nil
+}
+
+func (a *CodexAdapter) codexHomeDir() string {
+	if dir := strings.TrimSpace(lookupEnvLayer("CODEX_HOME", a.cfg.Env)); dir != "" {
+		if strings.HasPrefix(dir, "~/") {
+			if home := a.userHomeDir(); home != "" {
+				return filepath.Join(home, dir[2:])
+			}
+		}
+		return dir
+	}
+	if home := a.userHomeDir(); home != "" {
+		return filepath.Join(home, ".codex")
+	}
+	return ""
+}
+
+func (a *CodexAdapter) userHomeDir() string {
+	if h := strings.TrimSpace(lookupEnvLayer("HOME", a.cfg.Env)); h != "" {
+		return h
+	}
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+func (a *CodexAdapter) discoveryTimeout() time.Duration {
+	if a.cfg.ProbeTimeout > 0 {
+		return a.cfg.ProbeTimeout
+	}
+	return DefaultModelDiscoveryTimeout
+}
+
+// discoverModels queries live models from `codex app-server` (`model/list`),
+// enriching context windows from `<CODEX_HOME>/models_cache.json` and resolving
+// active default from `isDefault` or `<CODEX_HOME>/config.toml`.
+func (a *CodexAdapter) discoverModels(ctx context.Context, bin string) ([]protocol.ModelInfo, string) {
+	codexHome := a.codexHomeDir()
+	cacheModels, ctxBySlug := readCodexModelsCache(codexHome)
+	cfgDefault := readCodexConfigDefaultModel(codexHome)
+
+	discCtx, cancel := context.WithTimeout(ctx, a.discoveryTimeout())
+	defer cancel()
+
+	liveModels, liveDefault, err := a.discoverModelsLive(discCtx, bin)
+	if err == nil && len(liveModels) > 0 {
+		for i := range liveModels {
+			if liveModels[i].ContextWindow == 0 {
+				if cw, ok := ctxBySlug[liveModels[i].ID]; ok && cw > 0 {
+					liveModels[i].ContextWindow = cw
+				}
+			}
+		}
+		defModel := liveDefault
+		if defModel == "" {
+			defModel = cfgDefault
+		}
+		if defModel != "" {
+			liveModels = markCodexDefaultModel(liveModels, defModel)
+		}
+		return liveModels, defModel
+	}
+
+	// Offline / app-server fallback: use local CLI cache & configured default
+	// without ever fabricating hardcoded stale model IDs.
+	models := cacheModels
+	if cfgDefault != "" {
+		found := false
+		for _, m := range models {
+			if m.ID == cfgDefault {
+				found = true
+				break
+			}
+		}
+		if !found {
+			models = append([]protocol.ModelInfo{{
+				ID:             cfgDefault,
+				ProviderID:     CodexDriverID,
+				Name:           cfgDefault,
+				Family:         codexModelFamily(cfgDefault),
+				ContextWindow:  ctxBySlug[cfgDefault],
+				SupportsImages: true,
+				SupportsEffort: true,
+				Enabled:        true,
+			}}, models...)
+		}
+		models = markCodexDefaultModel(models, cfgDefault)
+	}
+	return models, cfgDefault
+}
+
+func (a *CodexAdapter) discoverModelsLive(ctx context.Context, bin string) ([]protocol.ModelInfo, string, error) {
+	args := make([]string, 0, len(a.cfg.ExtraArgs)+1)
+	args = append(args, a.cfg.ExtraArgs...)
+	args = append(args, "app-server")
+
+	cmd := exec.Command(bin, args...)
+	ConfigureProcessGroup(cmd)
+	if len(a.cfg.Env) > 0 {
+		cmd.Env = buildCommandEnv(a.cfg.Env)
+	}
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, "", fmt.Errorf("codex discovery stdin pipe: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, "", fmt.Errorf("codex discovery stdout pipe: %w", err)
+	}
+	cmd.Stderr = io.Discard
+
+	if err := cmd.Start(); err != nil {
+		return nil, "", fmt.Errorf("start codex discovery app-server: %w", err)
+	}
+
+	ctrl := NewTurnControl(ctx)
+	ctrl.SetKillGrace(300 * time.Millisecond)
+	ctrl.TrackProcess(cmd.Process.Pid)
+
+	cleanup := func() {
+		_ = stdin.Close()
+		_ = ctrl.KillProcessGroup()
+		_ = cmd.Wait()
+		ctrl.MarkProcessExited()
+	}
+
+	type rpcResult struct {
+		models   []protocol.ModelInfo
+		defModel string
+		err      error
+	}
+	resCh := make(chan rpcResult, 1)
+
+	go func() {
+		defer close(resCh)
+		reader := bufio.NewReaderSize(stdout, 64*1024)
+		var nextID int64
+
+		writeJSON := func(v any) error {
+			b, err := json.Marshal(v)
+			if err != nil {
+				return err
+			}
+			b = append(b, '\n')
+			_, err = stdin.Write(b)
+			return err
+		}
+
+		call := func(method string, params any) (json.RawMessage, error) {
+			nextID++
+			reqID := nextID
+			frame := map[string]any{
+				"jsonrpc": "2.0",
+				"id":      reqID,
+				"method":  method,
+			}
+			if params != nil {
+				frame["params"] = params
+			}
+			if err := writeJSON(frame); err != nil {
+				return nil, err
+			}
+			for {
+				line, err := reader.ReadBytes('\n')
+				if len(line) > 0 {
+					trimmed := bytes.TrimSpace(line)
+					if len(trimmed) > 0 {
+						var env struct {
+							ID     json.RawMessage `json:"id"`
+							Result json.RawMessage `json:"result"`
+							Error  *codexRPCError  `json:"error"`
+						}
+						if json.Unmarshal(trimmed, &env) == nil && len(env.ID) > 0 {
+							var gotID int64
+							if json.Unmarshal(env.ID, &gotID) == nil && gotID == reqID {
+								if env.Error != nil {
+									return nil, env.Error
+								}
+								return env.Result, nil
+							}
+						}
+					}
+				}
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+
+		if _, err := call("initialize", map[string]any{
+			"clientInfo": map[string]any{
+				"name":    "capy",
+				"title":   "Capy",
+				"version": "0.1.0",
+			},
+			"capabilities": map[string]any{
+				"experimentalApi": true,
+			},
+		}); err != nil {
+			resCh <- rpcResult{err: err}
+			return
+		}
+		if err := writeJSON(map[string]any{
+			"jsonrpc": "2.0",
+			"method":  "initialized",
+			"params":  map[string]any{},
+		}); err != nil {
+			resCh <- rpcResult{err: err}
+			return
+		}
+
+		var models []protocol.ModelInfo
+		seenIDs := make(map[string]struct{})
+		seenCursors := make(map[string]struct{})
+		var cursor string
+		var defaultModel string
+
+		for {
+			params := map[string]any{
+				"limit":         50,
+				"includeHidden": false,
+			}
+			if cursor != "" {
+				params["cursor"] = cursor
+			}
+			raw, err := call("model/list", params)
+			if err != nil {
+				resCh <- rpcResult{err: err}
+				return
+			}
+			pageModels, pageDefault, nextCursor, err := parseCodexModelListPage(raw)
+			if err != nil {
+				resCh <- rpcResult{err: err}
+				return
+			}
+			for _, m := range pageModels {
+				if _, dup := seenIDs[m.ID]; dup {
+					continue
+				}
+				seenIDs[m.ID] = struct{}{}
+				models = append(models, m)
+			}
+			if defaultModel == "" && pageDefault != "" {
+				defaultModel = pageDefault
+			}
+			nextCursor = strings.TrimSpace(nextCursor)
+			if nextCursor == "" {
+				break
+			}
+			if _, seen := seenCursors[nextCursor]; seen {
+				break
+			}
+			seenCursors[nextCursor] = struct{}{}
+			cursor = nextCursor
+		}
+
+		if defaultModel != "" {
+			models = markCodexDefaultModel(models, defaultModel)
+		}
+		resCh <- rpcResult{models: models, defModel: defaultModel}
+	}()
+
+	select {
+	case <-ctx.Done():
+		cleanup()
+		return nil, "", ctx.Err()
+	case res := <-resCh:
+		cleanup()
+		return res.models, res.defModel, res.err
+	}
+}
+
+func parseCodexModelListPage(raw json.RawMessage) ([]protocol.ModelInfo, string, string, error) {
+	var payload struct {
+		Data       []codexWireModel `json:"data"`
+		Models     []codexWireModel `json:"models"`
+		NextCursor string           `json:"nextCursor"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, "", "", err
+	}
+	wire := payload.Data
+	if len(wire) == 0 {
+		wire = payload.Models
+	}
+	out := make([]protocol.ModelInfo, 0, len(wire))
+	var defaultModel string
+	for _, m := range wire {
+		if m.Hidden {
+			continue
+		}
+		id := strings.TrimSpace(m.Model)
+		if id == "" {
+			id = strings.TrimSpace(m.ID)
+		}
+		if id == "" {
+			continue
+		}
+		name := strings.TrimSpace(m.DisplayName)
+		if name == "" {
+			name = id
+		}
+		supportsImages := true
+		if len(m.InputModalities) > 0 {
+			supportsImages = slices.Contains(m.InputModalities, "image")
+		}
+		supportsEffort := true
+		if m.SupportedReasoningEfforts != nil {
+			supportsEffort = len(m.SupportedReasoningEfforts) > 0
+		}
+		var tags []string
+		if m.IsDefault {
+			tags = append(tags, "default")
+			if defaultModel == "" {
+				defaultModel = id
+			}
+		}
+		out = append(out, protocol.ModelInfo{
+			ID:             id,
+			ProviderID:     CodexDriverID,
+			Name:           name,
+			Family:         codexModelFamily(id),
+			ContextWindow:  m.ContextWindow,
+			SupportsImages: supportsImages,
+			SupportsEffort: supportsEffort,
+			Enabled:        true,
+			Tags:           tags,
+		})
+	}
+	return out, defaultModel, payload.NextCursor, nil
+}
+
+func markCodexDefaultModel(models []protocol.ModelInfo, defaultID string) []protocol.ModelInfo {
+	if defaultID == "" || len(models) == 0 {
+		return models
+	}
+	idx := -1
+	for i := range models {
+		if models[i].ID == defaultID {
+			idx = i
+			if !slices.Contains(models[i].Tags, "default") {
+				models[i].Tags = append(models[i].Tags, "default")
+			}
+			break
+		}
+	}
+	if idx > 0 {
+		def := models[idx]
+		copy(models[1:idx+1], models[0:idx])
+		models[0] = def
+	}
+	return models
+}
+
+func codexModelFamily(id string) string {
+	lower := strings.ToLower(strings.TrimSpace(id))
+	switch {
+	case strings.Contains(lower, "codex"):
+		return "codex"
+	case strings.HasPrefix(lower, "gpt-"):
+		parts := strings.Split(lower, "-")
+		if len(parts) >= 2 {
+			return "gpt-" + parts[1]
+		}
+		return "gpt"
+	case strings.HasPrefix(lower, "o"):
+		return "o-series"
+	default:
+		return "codex"
+	}
+}
+
+func readCodexModelsCache(codexHome string) ([]protocol.ModelInfo, map[string]int64) {
+	ctxBySlug := make(map[string]int64)
+	if codexHome == "" {
+		return nil, ctxBySlug
+	}
+	raw, err := os.ReadFile(filepath.Join(codexHome, "models_cache.json"))
+	if err != nil {
+		return nil, ctxBySlug
+	}
+	var cache struct {
+		Models []struct {
+			Slug                     string   `json:"slug"`
+			DisplayName              string   `json:"display_name"`
+			Visibility               string   `json:"visibility"`
+			ContextWindow            int64    `json:"context_window"`
+			InputModalities          []string `json:"input_modalities"`
+			SupportedReasoningLevels []any    `json:"supported_reasoning_levels"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(raw, &cache); err != nil {
+		return nil, ctxBySlug
+	}
+	var out []protocol.ModelInfo
+	seen := make(map[string]struct{}, len(cache.Models))
+	for _, m := range cache.Models {
+		id := strings.TrimSpace(m.Slug)
+		if id == "" {
+			continue
+		}
+		if m.ContextWindow > 0 {
+			ctxBySlug[id] = m.ContextWindow
+		}
+		if strings.EqualFold(strings.TrimSpace(m.Visibility), "hide") {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		name := strings.TrimSpace(m.DisplayName)
+		if name == "" {
+			name = id
+		}
+		supportsImages := true
+		if len(m.InputModalities) > 0 {
+			supportsImages = slices.Contains(m.InputModalities, "image")
+		}
+		supportsEffort := true
+		if m.SupportedReasoningLevels != nil {
+			supportsEffort = len(m.SupportedReasoningLevels) > 0
+		}
+		out = append(out, protocol.ModelInfo{
+			ID:             id,
+			ProviderID:     CodexDriverID,
+			Name:           name,
+			Family:         codexModelFamily(id),
+			ContextWindow:  m.ContextWindow,
+			SupportsImages: supportsImages,
+			SupportsEffort: supportsEffort,
+			Enabled:        true,
+		})
+	}
+	return out, ctxBySlug
+}
+
+// readCodexConfigDefaultModel parses the top-level `model = "..."` setting from
+// `<codexHome>/config.toml` without touching any credential files.
+func readCodexConfigDefaultModel(codexHome string) string {
+	if codexHome == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") {
+			// Stop at first TOML table header; default `model` is top-level.
+			break
+		}
+		key, val, ok := strings.Cut(trimmed, "=")
+		if !ok || strings.TrimSpace(key) != "model" {
+			continue
+		}
+		val = strings.TrimSpace(val)
+		if len(val) >= 2 && (val[0] == '"' || val[0] == '\'') {
+			quote := val[0]
+			if end := strings.IndexByte(val[1:], quote); end >= 0 {
+				return normalizeWireModel(val[1 : 1+end])
+			}
+		}
+		if idx := strings.IndexByte(val, '#'); idx >= 0 {
+			val = strings.TrimSpace(val[:idx])
+		}
+		return normalizeWireModel(val)
+	}
+	return ""
 }
 
 func (a *CodexAdapter) runPassiveCmd(ctx context.Context, bin string, args ...string) ([]byte, error) {
@@ -207,16 +704,13 @@ func (a *CodexAdapter) runPassiveCmd(ctx context.Context, bin string, args ...st
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
-	if err != nil {
-		if stdout.Len() > 0 {
-			return stdout.Bytes(), err
-		}
-		if stderr.Len() > 0 {
-			return stderr.Bytes(), err
-		}
-		return nil, err
+	if stdout.Len() > 0 {
+		return stdout.Bytes(), err
 	}
-	return stdout.Bytes(), nil
+	if stderr.Len() > 0 {
+		return stderr.Bytes(), err
+	}
+	return nil, err
 }
 
 func parseCodexLoginStatus(raw []byte, info *protocol.ProviderInfo) {
@@ -340,6 +834,7 @@ func (a *CodexAdapter) StartSession(ctx context.Context, req SessionRequest, ctr
 	}
 
 	s := &codexSession{
+		adapter:           a,
 		cmd:               cmd,
 		stdin:             stdin,
 		ctrl:              ctrl,
@@ -420,7 +915,8 @@ type codexOpenItem struct {
 }
 
 type codexSession struct {
-	cmd   *exec.Cmd
+	adapter *CodexAdapter
+	cmd     *exec.Cmd
 	stdin io.WriteCloser
 	ctrl  *TurnControl
 	req   SessionRequest
@@ -563,7 +1059,11 @@ func (s *codexSession) handshake(ctx context.Context) error {
 	_, err := s.call(ctx, "initialize", map[string]any{
 		"clientInfo": map[string]any{
 			"name":    "capy",
+			"title":   "Capy",
 			"version": "0.1.0",
+		},
+		"capabilities": map[string]any{
+			"experimentalApi": true,
 		},
 	})
 	if err != nil {
@@ -651,6 +1151,10 @@ func (s *codexSession) handshake(ctx context.Context) error {
 	s.providerSessionID = sid
 	s.stateMu.Unlock()
 
+	if s.adapter != nil && resolvedModel != "" {
+		s.adapter.observeSessionModel(resolvedModel)
+	}
+
 	s.emit(AgentEvent{
 		Kind: EventSessionStarted,
 		Raw:  res,
@@ -665,62 +1169,84 @@ func (s *codexSession) handshake(ctx context.Context) error {
 	return nil
 }
 
-// ListModels queries the running app-server via `model/list`, falling back to
-// the static Codex catalog if the server does not support it or returns empty.
+// ListModels queries the running app-server via paginated `model/list` and
+// refreshes the adapter's in-memory model cache. Never falls back to hardcoded models.
 func (s *codexSession) ListModels(ctx context.Context) ([]protocol.ModelInfo, error) {
-	res, err := s.call(ctx, "model/list", map[string]any{})
-	if err != nil {
-		return codexDefaultModels(), nil
-	}
-	var payload struct {
-		Data   []codexWireModel `json:"data"`
-		Models []codexWireModel `json:"models"`
-	}
-	if err := json.Unmarshal(res, &payload); err != nil {
-		return codexDefaultModels(), nil
-	}
-	wire := payload.Data
-	if len(wire) == 0 {
-		wire = payload.Models
-	}
-	if len(wire) == 0 {
-		return codexDefaultModels(), nil
-	}
-	out := make([]protocol.ModelInfo, 0, len(wire))
-	for _, m := range wire {
-		id := m.ID
-		if id == "" {
-			id = m.Model
+	var models []protocol.ModelInfo
+	seenIDs := make(map[string]struct{})
+	seenCursors := make(map[string]struct{})
+	var cursor string
+	var defaultModel string
+
+	for {
+		params := map[string]any{
+			"limit":         50,
+			"includeHidden": false,
 		}
-		if id == "" {
-			continue
+		if cursor != "" {
+			params["cursor"] = cursor
 		}
-		name := m.DisplayName
-		if name == "" {
-			name = id
+		res, err := s.call(ctx, "model/list", params)
+		if err != nil {
+			return nil, err
 		}
-		out = append(out, protocol.ModelInfo{
-			ID:             id,
-			ProviderID:     CodexDriverID,
-			Name:           name,
-			Family:         "codex",
-			ContextWindow:  m.ContextWindow,
-			SupportsImages: true,
-			SupportsEffort: true,
-			Enabled:        true,
-		})
+		pageModels, pageDefault, nextCursor, err := parseCodexModelListPage(res)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range pageModels {
+			if _, dup := seenIDs[m.ID]; dup {
+				continue
+			}
+			seenIDs[m.ID] = struct{}{}
+			models = append(models, m)
+		}
+		if defaultModel == "" && pageDefault != "" {
+			defaultModel = pageDefault
+		}
+		nextCursor = strings.TrimSpace(nextCursor)
+		if nextCursor == "" {
+			break
+		}
+		if _, seen := seenCursors[nextCursor]; seen {
+			break
+		}
+		seenCursors[nextCursor] = struct{}{}
+		cursor = nextCursor
 	}
-	if len(out) == 0 {
-		return codexDefaultModels(), nil
+
+	if s.adapter != nil {
+		codexHome := s.adapter.codexHomeDir()
+		_, ctxBySlug := readCodexModelsCache(codexHome)
+		for i := range models {
+			if models[i].ContextWindow == 0 {
+				if cw, ok := ctxBySlug[models[i].ID]; ok && cw > 0 {
+					models[i].ContextWindow = cw
+				}
+			}
+		}
+		if defaultModel == "" {
+			defaultModel = readCodexConfigDefaultModel(codexHome)
+		}
 	}
-	return out, nil
+	if defaultModel != "" {
+		models = markCodexDefaultModel(models, defaultModel)
+	}
+	if s.adapter != nil && len(models) > 0 {
+		s.adapter.setCachedModels(models, defaultModel)
+	}
+	return models, nil
 }
 
 type codexWireModel struct {
-	ID            string `json:"id"`
-	Model         string `json:"model"`
-	DisplayName   string `json:"displayName"`
-	ContextWindow int64  `json:"contextWindow"`
+	ID                        string   `json:"id"`
+	Model                     string   `json:"model"`
+	DisplayName               string   `json:"displayName"`
+	ContextWindow             int64    `json:"contextWindow"`
+	Hidden                    bool     `json:"hidden"`
+	IsDefault                 bool     `json:"isDefault"`
+	InputModalities           []string `json:"inputModalities"`
+	SupportedReasoningEfforts []any    `json:"supportedReasoningEfforts"`
 }
 
 func (s *codexSession) SendTurn(ctx context.Context, input TurnInput) error {

@@ -134,6 +134,7 @@ type composerOptions struct {
 type providerModelGroup struct {
 	ProviderID    string
 	ProviderName  string
+	DefaultModel  string
 	Available     bool
 	Authenticated bool
 	Models        []protocol.ModelInfo
@@ -195,17 +196,19 @@ func runBackend(st *state.AppState, work func(ctx context.Context) error, apply 
 	}()
 }
 
-// groupedProviders returns Claude Code, Codex, and any additional configured
-// providers/models from AppState, falling back to Capy's standard local CLI
-// catalog so the ModelPicker is always functional even before daemon probe.
+// groupedProviders returns providers and live-discovered models strictly from
+// AppState (hydrated from daemon CLI probes). Never fabricates hardcoded models.
 func groupedProviders(st *state.AppState) []providerModelGroup {
 	byProv := make(map[string]*providerModelGroup)
 	order := make([]string, 0, 4)
 
-	ensureGroup := func(id, name string, avail, auth bool) *providerModelGroup {
+	ensureGroup := func(id, name, defModel string, avail, auth bool) *providerModelGroup {
 		if g, ok := byProv[id]; ok {
 			if name != "" {
 				g.ProviderName = name
+			}
+			if defModel != "" && g.DefaultModel == "" {
+				g.DefaultModel = defModel
 			}
 			return g
 		}
@@ -222,6 +225,7 @@ func groupedProviders(st *state.AppState) []providerModelGroup {
 		g := &providerModelGroup{
 			ProviderID:    id,
 			ProviderName:  name,
+			DefaultModel:  defModel,
 			Available:     avail,
 			Authenticated: auth,
 		}
@@ -232,46 +236,31 @@ func groupedProviders(st *state.AppState) []providerModelGroup {
 
 	if st != nil {
 		for _, pr := range st.Providers {
-			g := ensureGroup(pr.ID, pr.Name, pr.Available, pr.Authenticated)
+			g := ensureGroup(pr.ID, pr.Name, pr.DefaultModel, pr.Available, pr.Authenticated)
 			for _, m := range pr.Models {
-				if m.Enabled || m.ID != "" {
+				if m.ID != "" && m.Enabled {
 					g.Models = append(g.Models, m)
 				}
 			}
 		}
 		for _, m := range st.Models {
+			if m.ID == "" || !m.Enabled {
+				continue
+			}
 			provID := m.ProviderID
 			if provID == "" {
 				provID = "claude"
 			}
-			g := ensureGroup(provID, "", true, true)
+			g := ensureGroup(provID, "", "", true, true)
 			if !slices.ContainsFunc(g.Models, func(x protocol.ModelInfo) bool { return x.ID == m.ID }) {
 				g.Models = append(g.Models, m)
 			}
 		}
 	}
 
-	// Ensure Claude Code & Codex defaults exist when catalog has not yet populated.
-	if len(order) == 0 {
-		claude := ensureGroup("claude", "Claude Code", true, true)
-		claude.Models = []protocol.ModelInfo{
-			{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Family: "opus", ContextWindow: 200000, SupportsEffort: true, Enabled: true, Favorite: true},
-			{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Family: "sonnet", ContextWindow: 200000, SupportsEffort: true, Enabled: true},
-			{ID: "claude-haiku-4-5", ProviderID: "claude", Name: "Claude Haiku 4.5", Family: "haiku", ContextWindow: 200000, Enabled: true},
-		}
-		codex := ensureGroup("codex", "Codex", true, true)
-		codex.Models = []protocol.ModelInfo{
-			{ID: "gpt-5.3-codex", ProviderID: "codex", Name: "GPT-5.3 Codex", Family: "codex", ContextWindow: 256000, SupportsEffort: true, Enabled: true, Favorite: true},
-			{ID: "o4-mini", ProviderID: "codex", Name: "o4-mini", Family: "o4", ContextWindow: 200000, SupportsEffort: true, Enabled: true},
-		}
-	}
-
 	out := make([]providerModelGroup, 0, len(order))
 	for _, id := range order {
-		g := byProv[id]
-		if len(g.Models) > 0 {
-			out = append(out, *g)
-		}
+		out = append(out, *byProv[id])
 	}
 	return out
 }
@@ -328,17 +317,36 @@ func resolveComposerDefaults(cs *composerState, st *state.AppState, threadID str
 		}
 	}
 
-	groups := groupedProviders(st)
-	if cs.ModelID == "" && len(groups) > 0 && len(groups[0].Models) > 0 {
-		cs.ProviderID = groups[0].ProviderID
-		cs.ModelID = groups[0].Models[0].ID
+	// Only select a concrete model if live CLI models are already present;
+	// otherwise stay on "" ("CLI Default") and never invent a hardcoded model ID.
+	if cs.ModelID == "" {
+		groups := groupedProviders(st)
+		for _, g := range groups {
+			if cs.ProviderID != "" && g.ProviderID != cs.ProviderID {
+				continue
+			}
+			if len(g.Models) == 0 {
+				continue
+			}
+			cs.ProviderID = g.ProviderID
+			if g.DefaultModel != "" && slices.ContainsFunc(g.Models, func(m protocol.ModelInfo) bool { return m.ID == g.DefaultModel }) {
+				cs.ModelID = g.DefaultModel
+			} else {
+				cs.ModelID = g.Models[0].ID
+			}
+			break
+		}
 	}
 }
 
 func modelDisplayName(st *state.AppState, modelID string) string {
+	trimmed := strings.TrimSpace(modelID)
+	if trimmed == "" || strings.EqualFold(trimmed, "default") || strings.EqualFold(trimmed, "cli default") {
+		return "CLI Default"
+	}
 	for _, g := range groupedProviders(st) {
 		for _, m := range g.Models {
-			if m.ID == modelID {
+			if m.ID == trimmed {
 				if m.Name != "" {
 					return m.Name
 				}
@@ -346,10 +354,32 @@ func modelDisplayName(st *state.AppState, modelID string) string {
 			}
 		}
 	}
-	if modelID != "" {
-		return modelID
+	return trimmed
+}
+
+func refreshComposerModels(st *state.AppState) {
+	if st == nil || st.Backend == nil {
+		return
 	}
-	return "Select model"
+	var res protocol.ProviderListResult
+	runBackend(st, func(ctx context.Context) error {
+		if err := st.Backend.Call(ctx, protocol.MethodProviderProbe, protocol.ProviderProbeParams{}, &res); err == nil {
+			return nil
+		}
+		listed, err := st.Backend.ListProviders(ctx)
+		if err != nil {
+			return err
+		}
+		res = listed
+		return nil
+	}, func(err error) {
+		if err != nil {
+			st.PushToast(state.ToastError, "Model refresh failed", err.Error())
+			return
+		}
+		st.SetProviders(res.Providers)
+		st.PushToast(state.ToastSuccess, "Models refreshed", fmt.Sprintf("Loaded %d live CLI models", len(st.Models)))
+	})
 }
 
 func effortLabel(e protocol.ReasoningEffort) string {
@@ -875,11 +905,27 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 	})
 
 	btn.PopoverMenuButton(func(m *ui.Menu) {
-		for gi, grp := range groups {
-			g := grp
-			if gi > 0 {
-				m.Separator()
+		if m.Item("CLI Default").Subtitle("Use the CLI's configured default model").Radio(cs.ModelID == "").Chosen() {
+			cs.ModelID = ""
+			if st != nil && threadID != "" {
+				if th, ok := st.FindThread(threadID); ok {
+					th.ModelID = ""
+				}
+				mid := ""
+				runBackend(st, func(ctx context.Context) error {
+					_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
+						ID:      threadID,
+						ModelID: &mid,
+					})
+					return err
+				}, nil)
 			}
+		}
+
+		hasAnyModels := false
+		for _, grp := range groups {
+			g := grp
+			m.Separator()
 			statusHint := "Ready"
 			if !g.Available {
 				statusHint = "Unavailable"
@@ -887,6 +933,11 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 				statusHint = "Sign in required"
 			}
 			m.Item(g.ProviderName).Trailing(statusHint).Disabled(true)
+			if len(g.Models) == 0 {
+				m.Item("No models discovered").Disabled(true)
+				continue
+			}
+			hasAnyModels = true
 			for _, model := range g.Models {
 				mod := model
 				name := mod.Name
@@ -917,6 +968,14 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 					}
 				}
 			}
+		}
+		if len(groups) == 0 && !hasAnyModels {
+			m.Separator()
+			m.Item("No CLI models discovered yet").Disabled(true)
+		}
+		m.Separator()
+		if m.Item("Refresh models").Subtitle("Re-probe installed Claude & Codex CLIs").Chosen() {
+			refreshComposerModels(st)
 		}
 	}, ui.PopoverMenuButtonOptions{
 		At:   ui.AnchorTopStart,

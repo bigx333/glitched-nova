@@ -13,6 +13,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +45,11 @@ type ClaudeConfig struct {
 // and `--output-format stream-json --verbose`.
 type ClaudeAdapter struct {
 	cfg ClaudeConfig
+
+	mu           sync.RWMutex
+	cachedModels []protocol.ModelInfo
+	defaultModel string
+	cachedLoaded bool
 }
 
 // NewClaudeAdapter creates a ClaudeAdapter with the given config.
@@ -76,80 +83,126 @@ func (a *ClaudeAdapter) Capabilities() protocol.ProviderCapabilities {
 			string(protocol.EffortLow),
 			string(protocol.EffortMedium),
 			string(protocol.EffortHigh),
+			string(protocol.EffortXHigh),
 			string(protocol.EffortMax),
 		},
 		NativePlanMode: true,
 	}
 }
 
-func (a *ClaudeAdapter) Models(_ context.Context) ([]protocol.ModelInfo, error) {
-	return claudeDefaultModels(), nil
+// CachedModels returns the most recently discovered live Claude models and default model.
+func (a *ClaudeAdapter) CachedModels() ([]protocol.ModelInfo, string) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if len(a.cachedModels) == 0 {
+		return nil, a.defaultModel
+	}
+	out := make([]protocol.ModelInfo, len(a.cachedModels))
+	copy(out, a.cachedModels)
+	return out, a.defaultModel
 }
 
-func claudeDefaultModels() []protocol.ModelInfo {
-	return []protocol.ModelInfo{
-		{
-			ID:              "claude-sonnet-4-6",
-			ProviderID:      ClaudeDriverID,
-			Name:            "Claude Sonnet 4.6",
-			Family:          "claude-4",
-			ContextWindow:   200000,
-			MaxOutputTokens: 64000,
-			SupportsImages:  true,
-			SupportsEffort:  true,
-			InputCostPer1M:  3.0,
-			OutputCostPer1M: 15.0,
-			Enabled:         true,
-			Favorite:        true,
-			Tags:            []string{"default", "coding"},
-		},
-		{
-			ID:              "claude-opus-4-6",
-			ProviderID:      ClaudeDriverID,
-			Name:            "Claude Opus 4.6",
-			Family:          "claude-4",
-			ContextWindow:   200000,
-			MaxOutputTokens: 64000,
-			SupportsImages:  true,
-			SupportsEffort:  true,
-			InputCostPer1M:  15.0,
-			OutputCostPer1M: 75.0,
-			Enabled:         true,
-			Tags:            []string{"reasoning", "flagship"},
-		},
-		{
-			ID:              "claude-haiku-4-5",
-			ProviderID:      ClaudeDriverID,
-			Name:            "Claude Haiku 4.5",
-			Family:          "claude-4",
-			ContextWindow:   200000,
-			MaxOutputTokens: 16384,
-			SupportsImages:  true,
-			SupportsEffort:  false,
-			InputCostPer1M:  0.8,
-			OutputCostPer1M: 4.0,
-			Enabled:         true,
-			Tags:            []string{"fast"},
-		},
+func (a *ClaudeAdapter) setCachedModels(models []protocol.ModelInfo, defaultModel string) {
+	cloned := make([]protocol.ModelInfo, len(models))
+	copy(cloned, models)
+	a.mu.Lock()
+	a.cachedModels = cloned
+	a.defaultModel = strings.TrimSpace(defaultModel)
+	a.cachedLoaded = true
+	a.mu.Unlock()
+}
+
+func (a *ClaudeAdapter) mergeDiscoveredModels(models []protocol.ModelInfo, defaultModel string) {
+	if len(models) == 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	byID := make(map[string]int, len(a.cachedModels))
+	for i, m := range a.cachedModels {
+		byID[m.ID] = i
+	}
+	for _, m := range models {
+		if idx, ok := byID[m.ID]; ok {
+			a.cachedModels[idx] = m
+		} else {
+			byID[m.ID] = len(a.cachedModels)
+			a.cachedModels = append(a.cachedModels, m)
+		}
+	}
+	if strings.TrimSpace(defaultModel) != "" {
+		a.defaultModel = strings.TrimSpace(defaultModel)
+		a.cachedModels = markClaudeDefaultModel(a.cachedModels, a.defaultModel)
+	}
+	a.cachedLoaded = true
+}
+
+func (a *ClaudeAdapter) observeSessionModel(modelID string) {
+	modelID = normalizeWireModel(modelID)
+	if modelID == "" || isClaudeAlias(modelID) {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, m := range a.cachedModels {
+		if m.ID == modelID {
+			return
+		}
+	}
+	a.cachedModels = append(a.cachedModels, protocol.ModelInfo{
+		ID:             modelID,
+		ProviderID:     ClaudeDriverID,
+		Name:           modelID,
+		Family:         claudeModelFamily(modelID),
+		SupportsImages: true,
+		SupportsEffort: true,
+		Enabled:        true,
+	})
+	if a.defaultModel == "" {
+		a.defaultModel = modelID
 	}
 }
 
-// Probe performs a strictly passive check of the Claude Code CLI: resolves the
-// binary, checks `--version`, and checks `auth status --json` with a 5s timeout.
-// It never launches a Claude session or MCP servers.
+// Models returns the cached live Claude Code CLI models, querying the local CLI
+// via an `initialize` control_request on demand if not yet cached.
+func (a *ClaudeAdapter) Models(ctx context.Context) ([]protocol.ModelInfo, error) {
+	a.mu.RLock()
+	if a.cachedLoaded {
+		out := make([]protocol.ModelInfo, len(a.cachedModels))
+		copy(out, a.cachedModels)
+		a.mu.RUnlock()
+		return out, nil
+	}
+	a.mu.RUnlock()
+
+	bin, err := resolveBinary(a.cfg.BinaryPath, "claude")
+	if err != nil {
+		a.setCachedModels(nil, "")
+		return nil, nil
+	}
+	models, defModel := a.discoverModels(ctx, bin)
+	a.setCachedModels(models, defModel)
+	out := make([]protocol.ModelInfo, len(models))
+	copy(out, models)
+	return out, nil
+}
+
+// Probe checks the local Claude Code CLI: resolves the binary, checks
+// `--version`, checks `auth status --json`, and when available and
+// authenticated queries live supported models via a short-lived `initialize`
+// control_request (with hooks & MCP servers disabled).
 func (a *ClaudeAdapter) Probe(ctx context.Context) (protocol.ProviderInfo, error) {
 	now := time.Now().UTC()
 	info := protocol.ProviderInfo{
 		ID:           ClaudeDriverID,
 		Name:         "Claude Code",
-		DefaultModel: "claude-sonnet-4-6",
 		Capabilities: a.Capabilities(),
-		Models:       claudeDefaultModels(),
 		CheckedAt:    &now,
 	}
 
 	bin, err := resolveBinary(a.cfg.BinaryPath, "claude")
 	if err != nil {
+		a.setCachedModels(nil, "")
 		info.Available = false
 		info.Error = err.Error()
 		return info, nil
@@ -189,7 +242,459 @@ func (a *ClaudeAdapter) Probe(ctx context.Context) (protocol.ProviderInfo, error
 		}
 	}
 
+	// 3. Live model catalog discovery via stream-json `initialize` control_request.
+	if info.Authenticated {
+		models, defModel := a.discoverModels(ctx, bin)
+		a.setCachedModels(models, defModel)
+		info.Models = models
+		info.DefaultModel = defModel
+	} else {
+		a.setCachedModels(nil, "")
+	}
+
 	return info, nil
+}
+
+func (a *ClaudeAdapter) claudeConfigDir() string {
+	if dir := strings.TrimSpace(lookupEnvLayer("CLAUDE_CONFIG_DIR", a.cfg.Env)); dir != "" {
+		if strings.HasPrefix(dir, "~/") {
+			if home := a.userHomeDir(); home != "" {
+				return filepath.Join(home, dir[2:])
+			}
+		}
+		return dir
+	}
+	if home := a.userHomeDir(); home != "" {
+		return filepath.Join(home, ".claude")
+	}
+	return ""
+}
+
+func (a *ClaudeAdapter) userHomeDir() string {
+	if h := strings.TrimSpace(lookupEnvLayer("HOME", a.cfg.Env)); h != "" {
+		return h
+	}
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+func (a *ClaudeAdapter) discoveryTimeout() time.Duration {
+	if a.cfg.ProbeTimeout > 0 {
+		return a.cfg.ProbeTimeout
+	}
+	return DefaultModelDiscoveryTimeout
+}
+
+// discoverModels queries live supported models from the Claude Code CLI via
+// `control_request` `initialize` (with hooks and MCP servers disabled) and
+// resolves the configured default from `<CLAUDE_CONFIG_DIR>/settings.json`.
+func (a *ClaudeAdapter) discoverModels(ctx context.Context, bin string) ([]protocol.ModelInfo, string) {
+	cfgModel, extraIDs := readClaudeSettingsModels(a.claudeConfigDir())
+
+	discCtx, cancel := context.WithTimeout(ctx, a.discoveryTimeout())
+	defer cancel()
+
+	models, initDefault, aliasMap, err := a.discoverModelsLive(discCtx, bin)
+	if err != nil {
+		models = nil
+		initDefault = ""
+		aliasMap = nil
+	}
+
+	// Resolve `~/.claude/settings.json` "model" (may be an alias like "fable" or a concrete ID).
+	var cfgDefault string
+	if cfgModel != "" {
+		if resolved, ok := aliasMap[strings.ToLower(cfgModel)]; ok && resolved != "" {
+			cfgDefault = resolved
+		} else if !isClaudeAlias(cfgModel) {
+			cfgDefault = cfgModel
+		}
+	}
+
+	// Append any concrete non-alias custom/gateway models declared in settings.json.
+	addConcrete := func(id string) {
+		id = normalizeWireModel(id)
+		if id == "" || isClaudeAlias(id) {
+			return
+		}
+		for _, m := range models {
+			if m.ID == id {
+				return
+			}
+		}
+		models = append(models, protocol.ModelInfo{
+			ID:             id,
+			ProviderID:     ClaudeDriverID,
+			Name:           id,
+			Family:         claudeModelFamily(id),
+			SupportsImages: true,
+			SupportsEffort: true,
+			Enabled:        true,
+		})
+	}
+	if cfgDefault != "" {
+		addConcrete(cfgDefault)
+	}
+	for _, id := range extraIDs {
+		addConcrete(id)
+	}
+
+	defModel := cfgDefault
+	if defModel == "" {
+		defModel = initDefault
+	}
+	if defModel != "" {
+		models = markClaudeDefaultModel(models, defModel)
+	}
+	return models, defModel
+}
+
+type claudeWireModel struct {
+	Value                    string   `json:"value"`
+	ResolvedModel            string   `json:"resolvedModel"`
+	DisplayName              string   `json:"displayName"`
+	Description              string   `json:"description"`
+	SupportsEffort           bool     `json:"supportsEffort"`
+	SupportedEffortLevels    []string `json:"supportedEffortLevels"`
+	SupportsAdaptiveThinking bool     `json:"supportsAdaptiveThinking"`
+	SupportsFastMode         bool     `json:"supportsFastMode"`
+}
+
+func (a *ClaudeAdapter) discoverModelsLive(ctx context.Context, bin string) ([]protocol.ModelInfo, string, map[string]string, error) {
+	args := make([]string, 0, len(a.cfg.ExtraArgs)+12)
+	args = append(args, a.cfg.ExtraArgs...)
+	args = append(args,
+		"--print",
+		"--input-format", "stream-json",
+		"--output-format", "stream-json",
+		"--verbose",
+		"--strict-mcp-config",
+		"--mcp-config", `{"mcpServers":{}}`,
+		"--settings", `{"disableAllHooks":true}`,
+	)
+
+	cmd := exec.Command(bin, args...)
+	ConfigureProcessGroup(cmd)
+	cmd.Env = buildCommandEnv(a.cfg.Env, map[string]string{
+		"CLAUDE_CODE_AUTO_CONNECT_IDE":      "0",
+		"CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL": "1",
+	})
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, "", nil, fmt.Errorf("claude discovery stdin pipe: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, "", nil, fmt.Errorf("claude discovery stdout pipe: %w", err)
+	}
+	cmd.Stderr = io.Discard
+
+	if err := cmd.Start(); err != nil {
+		return nil, "", nil, fmt.Errorf("start claude discovery cli: %w", err)
+	}
+
+	ctrl := NewTurnControl(ctx)
+	ctrl.SetKillGrace(300 * time.Millisecond)
+	ctrl.TrackProcess(cmd.Process.Pid)
+
+	cleanup := func() {
+		_ = stdin.Close()
+		_ = ctrl.KillProcessGroup()
+		_ = cmd.Wait()
+		ctrl.MarkProcessExited()
+	}
+
+	const probeID = "capy-init-probe"
+
+	type probeRes struct {
+		models   []protocol.ModelInfo
+		defModel string
+		aliases  map[string]string
+		err      error
+	}
+	resCh := make(chan probeRes, 1)
+
+	go func() {
+		defer close(resCh)
+		reqBytes, _ := json.Marshal(map[string]any{
+			"type":       "control_request",
+			"request_id": probeID,
+			"request": map[string]any{
+				"subtype": "initialize",
+			},
+		})
+		reqBytes = append(reqBytes, '\n')
+		_, _ = stdin.Write(reqBytes)
+
+		reader := bufio.NewReaderSize(stdout, 64*1024)
+		for {
+			line, err := reader.ReadBytes('\n')
+			if len(line) > 0 {
+				trimmed := bytes.TrimSpace(line)
+				if len(trimmed) > 0 {
+					var frame struct {
+						Type     string `json:"type"`
+						Response struct {
+							Subtype   string `json:"subtype"`
+							RequestID string `json:"request_id"`
+							Error     string `json:"error"`
+							Response  struct {
+								Models []claudeWireModel `json:"models"`
+							} `json:"response"`
+						} `json:"response"`
+					}
+					if json.Unmarshal(trimmed, &frame) == nil &&
+						frame.Type == "control_response" &&
+						frame.Response.RequestID == probeID {
+						if frame.Response.Subtype == "error" {
+							msg := strings.TrimSpace(frame.Response.Error)
+							if msg == "" {
+								msg = "claude initialize control_request failed"
+							}
+							resCh <- probeRes{err: errors.New(msg)}
+							return
+						}
+						models, defModel, aliases := parseClaudeInitializeModels(frame.Response.Response.Models)
+						resCh <- probeRes{models: models, defModel: defModel, aliases: aliases}
+						return
+					}
+				}
+			}
+			if err != nil {
+				resCh <- probeRes{err: err}
+				return
+			}
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+		cleanup()
+		return nil, "", nil, ctx.Err()
+	case res := <-resCh:
+		cleanup()
+		return res.models, res.defModel, res.aliases, res.err
+	}
+}
+
+func parseClaudeInitializeModels(entries []claudeWireModel) ([]protocol.ModelInfo, string, map[string]string) {
+	aliases := make(map[string]string)
+	concreteLabels := make(map[string]string)
+
+	for _, e := range entries {
+		val := strings.TrimSpace(e.Value)
+		resolved := strings.TrimSpace(e.ResolvedModel)
+		if val != "" && resolved != "" {
+			aliases[strings.ToLower(val)] = resolved
+		}
+		if val != "" && !isClaudeAlias(val) && (resolved == "" || resolved == val) {
+			if dn := strings.TrimSpace(e.DisplayName); dn != "" {
+				if _, exists := concreteLabels[val]; !exists {
+					concreteLabels[val] = dn
+				}
+			}
+		}
+	}
+
+	var out []protocol.ModelInfo
+	indexByID := make(map[string]int, len(entries))
+	var defaultModel string
+
+	for _, e := range entries {
+		val := strings.TrimSpace(e.Value)
+		id := strings.TrimSpace(e.ResolvedModel)
+		if id == "" {
+			id = val
+		}
+		if id == "" || isClaudeAlias(id) {
+			continue
+		}
+		isDefault := strings.EqualFold(val, "default")
+		if isDefault && defaultModel == "" {
+			defaultModel = id
+		}
+
+		name := deriveClaudeModelDisplayName(id, concreteLabels[id], e.DisplayName, e.Description)
+		inCost, outCost := parseClaudePricingFromDescription(e.Description)
+		supportsEffort := e.SupportsEffort || len(e.SupportedEffortLevels) > 0
+
+		if idx, exists := indexByID[id]; exists {
+			// Prefer a non-default row's richer name/pricing over the "default" alias row.
+			if !isDefault && name != "" && name != id {
+				out[idx].Name = name
+			}
+			if out[idx].InputCostPer1M == 0 && inCost > 0 {
+				out[idx].InputCostPer1M = inCost
+				out[idx].OutputCostPer1M = outCost
+			}
+			if supportsEffort {
+				out[idx].SupportsEffort = true
+			}
+			if isDefault && !slices.Contains(out[idx].Tags, "default") {
+				out[idx].Tags = append(out[idx].Tags, "default")
+			}
+			continue
+		}
+
+		var tags []string
+		if isDefault {
+			tags = append(tags, "default")
+		}
+		indexByID[id] = len(out)
+		out = append(out, protocol.ModelInfo{
+			ID:              id,
+			ProviderID:      ClaudeDriverID,
+			Name:            name,
+			Family:          claudeModelFamily(id),
+			SupportsImages:  true,
+			SupportsEffort:  supportsEffort,
+			InputCostPer1M:  inCost,
+			OutputCostPer1M: outCost,
+			Enabled:         true,
+			Tags:            tags,
+		})
+	}
+
+	if defaultModel != "" {
+		out = markClaudeDefaultModel(out, defaultModel)
+	}
+	return out, defaultModel, aliases
+}
+
+func deriveClaudeModelDisplayName(id, concreteLabel, displayName, description string) string {
+	if concreteLabel != "" {
+		return concreteLabel
+	}
+	// Claude alias rows often have displayName="Opus" and description="Opus 5.5 · Best for..."
+	if desc := strings.TrimSpace(description); desc != "" {
+		if head, _, ok := strings.Cut(desc, "·"); ok {
+			head = strings.TrimSpace(head)
+			lowerHead := strings.ToLower(head)
+			if head != "" &&
+				!strings.HasPrefix(lowerHead, "use the default") &&
+				!strings.HasPrefix(lowerHead, "default") &&
+				len(head) <= 48 {
+				return head
+			}
+		}
+	}
+	dn := strings.TrimSpace(displayName)
+	if dn != "" && !strings.HasPrefix(strings.ToLower(dn), "default") {
+		return dn
+	}
+	return id
+}
+
+func parseClaudePricingFromDescription(desc string) (inCost, outCost float64) {
+	// Matches fragments like "$4/$20 per Mtok" or "$0.10/$0.50 per Mtok".
+	idx := strings.IndexByte(desc, '$')
+	if idx < 0 {
+		return 0, 0
+	}
+	rest := desc[idx+1:]
+	slash := strings.IndexByte(rest, '/')
+	if slash <= 0 {
+		return 0, 0
+	}
+	inStr := strings.TrimSpace(rest[:slash])
+	afterSlash := strings.TrimPrefix(strings.TrimSpace(rest[slash+1:]), "$")
+	outField := strings.Fields(afterSlash)
+	if len(outField) == 0 {
+		return 0, 0
+	}
+	inVal, err1 := strconv.ParseFloat(inStr, 64)
+	outVal, err2 := strconv.ParseFloat(strings.TrimRight(outField[0], ",.)"), 64)
+	if err1 != nil || err2 != nil {
+		return 0, 0
+	}
+	return inVal, outVal
+}
+
+func isClaudeAlias(id string) bool {
+	base := strings.ToLower(strings.TrimSpace(id))
+	base = strings.TrimSuffix(base, "[1m]")
+	switch base {
+	case "default", "opus", "sonnet", "haiku", "fable":
+		return true
+	default:
+		return false
+	}
+}
+
+func claudeModelFamily(id string) string {
+	lower := strings.ToLower(strings.TrimSpace(id))
+	switch {
+	case strings.Contains(lower, "fable"):
+		return "fable"
+	case strings.Contains(lower, "opus"):
+		return "opus"
+	case strings.Contains(lower, "sonnet"):
+		return "sonnet"
+	case strings.Contains(lower, "haiku"):
+		return "haiku"
+	default:
+		return "claude"
+	}
+}
+
+func markClaudeDefaultModel(models []protocol.ModelInfo, defaultID string) []protocol.ModelInfo {
+	if defaultID == "" || len(models) == 0 {
+		return models
+	}
+	idx := -1
+	for i := range models {
+		if models[i].ID == defaultID {
+			idx = i
+			if !slices.Contains(models[i].Tags, "default") {
+				models[i].Tags = append(models[i].Tags, "default")
+			}
+			break
+		}
+	}
+	if idx > 0 {
+		def := models[idx]
+		copy(models[1:idx+1], models[0:idx])
+		models[0] = def
+	}
+	return models
+}
+
+// readClaudeSettingsModels reads only model configuration keys from
+// `<configDir>/settings.json` (never credentials or tokens).
+func readClaudeSettingsModels(configDir string) (configuredModel string, extraModelIDs []string) {
+	if configDir == "" {
+		return "", nil
+	}
+	raw, err := os.ReadFile(filepath.Join(configDir, "settings.json"))
+	if err != nil {
+		return "", nil
+	}
+	var settings struct {
+		Model string            `json:"model"`
+		Env   map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal(raw, &settings); err != nil {
+		return "", nil
+	}
+	configuredModel = strings.TrimSpace(settings.Model)
+	if strings.EqualFold(configuredModel, "default") {
+		configuredModel = ""
+	}
+	envKeys := []string{
+		"ANTHROPIC_MODEL",
+		"ANTHROPIC_SMALL_FAST_MODEL",
+		"ANTHROPIC_DEFAULT_FABLE_MODEL",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL",
+		"ANTHROPIC_DEFAULT_SONNET_MODEL",
+		"ANTHROPIC_DEFAULT_HAIKU_MODEL",
+	}
+	for _, key := range envKeys {
+		if v := strings.TrimSpace(settings.Env[key]); v != "" && !isClaudeAlias(v) {
+			extraModelIDs = append(extraModelIDs, v)
+		}
+	}
+	return configuredModel, extraModelIDs
 }
 
 func (a *ClaudeAdapter) runPassiveCmd(ctx context.Context, bin string, args ...string) ([]byte, error) {
@@ -205,16 +710,13 @@ func (a *ClaudeAdapter) runPassiveCmd(ctx context.Context, bin string, args ...s
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
-	if err != nil {
-		if stdout.Len() > 0 {
-			return stdout.Bytes(), err
-		}
-		if stderr.Len() > 0 {
-			return stderr.Bytes(), err
-		}
-		return nil, err
+	if stdout.Len() > 0 {
+		return stdout.Bytes(), err
 	}
-	return stdout.Bytes(), nil
+	if stderr.Len() > 0 {
+		return stderr.Bytes(), err
+	}
+	return nil, err
 }
 
 func parseVersionLine(raw []byte) string {
@@ -354,6 +856,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 	}
 
 	s := &claudeSession{
+		adapter:           a,
 		cmd:               cmd,
 		stdin:             stdin,
 		ctrl:              ctrl,
@@ -423,7 +926,8 @@ type claudePendingRequest struct {
 }
 
 type claudeSession struct {
-	cmd   *exec.Cmd
+	adapter *ClaudeAdapter
+	cmd     *exec.Cmd
 	stdin io.WriteCloser
 	ctrl  *TurnControl
 	req   SessionRequest
@@ -1001,14 +1505,50 @@ func (s *claudeSession) handleLine(line []byte) {
 		s.handleUser(env.Message, env.SteerID, line)
 	case "control_request":
 		s.handleControlRequest(env.RequestID, env.Request, line)
+	case "control_response":
+		s.handleControlResponse(line)
 	case "result":
 		s.handleResult(env.Subtype, env.IsError, env.Result, env.Error, env.CostUSD, env.Usage, line)
 	}
 }
 
+func (s *claudeSession) handleControlResponse(line []byte) {
+	if s.adapter == nil {
+		return
+	}
+	var frame struct {
+		Response struct {
+			Subtype  string `json:"subtype"`
+			Response struct {
+				Models []claudeWireModel `json:"models"`
+			} `json:"response"`
+		} `json:"response"`
+	}
+	if err := json.Unmarshal(line, &frame); err != nil {
+		return
+	}
+	if frame.Response.Subtype == "error" || len(frame.Response.Response.Models) == 0 {
+		return
+	}
+	models, defModel, _ := parseClaudeInitializeModels(frame.Response.Response.Models)
+	s.adapter.mergeDiscoveredModels(models, defModel)
+}
+
 func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tools []string, steerID, text string, raw []byte) {
 	switch subtype {
 	case "init", "":
+		if s.adapter != nil {
+			var extra struct {
+				Models []claudeWireModel `json:"models"`
+			}
+			if json.Unmarshal(raw, &extra) == nil && len(extra.Models) > 0 {
+				models, defModel, _ := parseClaudeInitializeModels(extra.Models)
+				s.adapter.mergeDiscoveredModels(models, defModel)
+			}
+			if model != "" {
+				s.adapter.observeSessionModel(model)
+			}
+		}
 		if sessionID == "" {
 			s.stateMu.Lock()
 			sessionID = s.providerSessionID

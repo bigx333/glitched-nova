@@ -64,6 +64,7 @@ func helperClaudeAdapter(t *testing.T) *ClaudeAdapter {
 		Env: map[string]string{
 			"GO_WANT_HELPER_PROCESS": "1",
 			"HELPER_MODE":            "claude",
+			"CLAUDE_CONFIG_DIR":      t.TempDir(),
 		},
 	})
 }
@@ -81,6 +82,7 @@ func helperCodexAdapter(t *testing.T, mode string) *CodexAdapter {
 		Env: map[string]string{
 			"GO_WANT_HELPER_PROCESS": "1",
 			"HELPER_MODE":            mode,
+			"CODEX_HOME":             t.TempDir(),
 		},
 	})
 }
@@ -159,6 +161,56 @@ func runHelperClaude(args []string) {
 		}
 		var in map[string]any
 		if err := json.Unmarshal([]byte(line), &in); err != nil {
+			continue
+		}
+		if in["type"] == "control_request" {
+			reqMap, _ := in["request"].(map[string]any)
+			if reqMap["subtype"] == "initialize" {
+				reqID, _ := in["request_id"].(string)
+				writeLine(map[string]any{
+					"type": "control_response",
+					"response": map[string]any{
+						"subtype":    "success",
+						"request_id": reqID,
+						"response": map[string]any{
+							"models": []map[string]any{
+								{
+									"value":                 "default",
+									"resolvedModel":         "claude-opus-5-5",
+									"displayName":           "Default (recommended)",
+									"description":           "Use the default model (currently Opus 5.5) · $4/$20 per Mtok",
+									"supportsEffort":        true,
+									"supportedEffortLevels": []string{"low", "medium", "high", "xhigh", "max"},
+								},
+								{
+									"value":                 "opus",
+									"resolvedModel":         "claude-opus-5-5",
+									"displayName":           "Opus",
+									"description":           "Opus 5.5 · Best for everyday, complex tasks · $4/$20 per Mtok",
+									"supportsEffort":        true,
+									"supportedEffortLevels": []string{"low", "medium", "high", "xhigh", "max"},
+								},
+								{
+									"value":                 "fable",
+									"resolvedModel":         "claude-fable-5-2",
+									"displayName":           "Fable",
+									"description":           "Fable 5.2 · Most capable for hardest tasks",
+									"supportsEffort":        true,
+									"supportedEffortLevels": []string{"low", "medium", "high", "xhigh", "max"},
+								},
+								{
+									"value":                 "sonnet",
+									"resolvedModel":         "claude-sonnet-5-5",
+									"displayName":           "Sonnet",
+									"description":           "Sonnet 5.5 · Efficient for routine tasks · $2/$10 per Mtok",
+									"supportsEffort":        true,
+									"supportedEffortLevels": []string{"low", "medium", "high", "xhigh", "max"},
+								},
+							},
+						},
+					},
+				})
+			}
 			continue
 		}
 		if in["type"] != "user" {
@@ -466,7 +518,8 @@ func runHelperCodex(args []string) {
 		return
 	}
 	if len(args) >= 2 && args[0] == "login" && args[1] == "status" {
-		fmt.Println("Logged in using ChatGPT (dev@capy.local)")
+		// Real codex-cli prints login status to stderr with exit code 0.
+		fmt.Fprintln(os.Stderr, "Logged in using ChatGPT (dev@capy.local)")
 		return
 	}
 	if len(args) == 0 || args[0] != "app-server" {
@@ -892,15 +945,133 @@ func TestClaudeAdapterPassiveProbe(t *testing.T) {
 	if info.AccountLabel != "dev@capy.local" || info.PlanLabel != "max" {
 		t.Fatalf("unexpected account/plan: %q / %q", info.AccountLabel, info.PlanLabel)
 	}
+	if info.DefaultModel != "claude-opus-5-5" {
+		t.Fatalf("expected live DefaultModel claude-opus-5-5, got %q", info.DefaultModel)
+	}
+	if len(info.Models) != 3 || info.Models[0].ID != "claude-opus-5-5" || info.Models[0].Name != "Opus 5.5" {
+		t.Fatalf("unexpected live Claude models: %+v", info.Models)
+	}
+	if info.Models[0].InputCostPer1M != 4.0 || info.Models[0].OutputCostPer1M != 20.0 {
+		t.Fatalf("expected parsed pricing 4/20, got %v/%v", info.Models[0].InputCostPer1M, info.Models[0].OutputCostPer1M)
+	}
 
-	// Missing binary probe should return Available=false cleanly without error.
-	missing := NewClaudeAdapter(ClaudeConfig{BinaryPath: "/nonexistent/capy-claude-missing"})
+	// Missing binary probe should return Available=false cleanly with ZERO fake models.
+	missing := NewClaudeAdapter(ClaudeConfig{
+		BinaryPath: "/nonexistent/capy-claude-missing",
+		Env:        map[string]string{"CLAUDE_CONFIG_DIR": t.TempDir()},
+	})
 	minfo, err := missing.Probe(context.Background())
 	if err != nil {
 		t.Fatalf("missing binary Probe returned err: %v", err)
 	}
-	if minfo.Available {
-		t.Fatalf("expected Available=false for missing binary")
+	if minfo.Available || len(minfo.Models) != 0 || minfo.DefaultModel != "" {
+		t.Fatalf("expected Available=false and empty models for missing binary, got %+v", minfo)
+	}
+	mModels, err := missing.Models(context.Background())
+	if err != nil || len(mModels) != 0 {
+		t.Fatalf("expected empty Models() for missing binary, got %+v err=%v", mModels, err)
+	}
+}
+
+func TestClaudeLiveModelDiscoverySettingsAliasAndCustomModel(t *testing.T) {
+	cfgDir := t.TempDir()
+	settings := `{"model":"fable","env":{"ANTHROPIC_DEFAULT_OPUS_MODEL":"gateway/custom-opus"}}`
+	if err := os.WriteFile(filepath.Join(cfgDir, "settings.json"), []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	adapter := NewClaudeAdapter(ClaudeConfig{
+		BinaryPath:   os.Args[0],
+		ExtraArgs:    []string{"-test.run=TestHelperProcess", "--"},
+		ProbeTimeout: 3 * time.Second,
+		Env: map[string]string{
+			"GO_WANT_HELPER_PROCESS": "1",
+			"HELPER_MODE":            "claude",
+			"CLAUDE_CONFIG_DIR":      cfgDir,
+		},
+	})
+	info, err := adapter.Probe(context.Background())
+	if err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	// Alias "fable" in settings.json should resolve to "claude-fable-5-2" and move to index 0.
+	if info.DefaultModel != "claude-fable-5-2" {
+		t.Fatalf("expected resolved settings default claude-fable-5-2, got %q", info.DefaultModel)
+	}
+	if len(info.Models) != 4 || info.Models[0].ID != "claude-fable-5-2" {
+		t.Fatalf("expected 4 models with claude-fable-5-2 first, got %+v", info.Models)
+	}
+	foundCustom := false
+	for _, m := range info.Models {
+		if m.ID == "gateway/custom-opus" {
+			foundCustom = true
+		}
+	}
+	if !foundCustom {
+		t.Fatalf("expected custom gateway model from settings.json, got %+v", info.Models)
+	}
+}
+
+func TestCodexLiveModelDiscoveryCacheAndConfig(t *testing.T) {
+	codexHome := t.TempDir()
+	cacheJSON := `{
+		"fetched_at": "2026-11-29T10:00:00Z",
+		"models": [
+			{"slug": "gpt-5.4", "display_name": "GPT-5.4", "visibility": "list", "context_window": 500000, "supported_reasoning_levels": [{"effort":"high"}]},
+			{"slug": "gpt-hidden", "display_name": "Hidden", "visibility": "hide", "context_window": 128000}
+		]
+	}`
+	if err := os.WriteFile(filepath.Join(codexHome, "models_cache.json"), []byte(cacheJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("model = \"gpt-5.3-codex\"\n[features]\nmodel = \"ignored\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	adapter := NewCodexAdapter(CodexConfig{
+		BinaryPath:   os.Args[0],
+		ExtraArgs:    []string{"-test.run=TestHelperProcess", "--"},
+		ProbeTimeout: 3 * time.Second,
+		Env: map[string]string{
+			"GO_WANT_HELPER_PROCESS": "1",
+			"HELPER_MODE":            "codex",
+			"CODEX_HOME":             codexHome,
+		},
+	})
+	info, err := adapter.Probe(context.Background())
+	if err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	if !info.Available || !info.Authenticated {
+		t.Fatalf("expected available+authenticated Codex, got %+v", info)
+	}
+	if info.DefaultModel != "gpt-5.3-codex" {
+		t.Fatalf("expected config.toml default gpt-5.3-codex, got %q", info.DefaultModel)
+	}
+	if len(info.Models) != 2 || info.Models[0].ID != "gpt-5.3-codex" {
+		t.Fatalf("expected 2 live models with default first, got %+v", info.Models)
+	}
+
+	// Unauthenticated Codex must return empty models (no hardcoded stale models).
+	unauth := helperCodexAdapter(t, "codex-unauth")
+	uinfo, err := unauth.Probe(context.Background())
+	if err != nil {
+		t.Fatalf("unauth Probe: %v", err)
+	}
+	if uinfo.Authenticated || len(uinfo.Models) != 0 || uinfo.DefaultModel != "" {
+		t.Fatalf("expected unauthenticated Codex to have empty models, got %+v", uinfo)
+	}
+
+	// Missing Codex binary must return empty models (no hardcoded stale models).
+	missing := NewCodexAdapter(CodexConfig{
+		BinaryPath: "/nonexistent/capy-codex-missing",
+		Env:        map[string]string{"CODEX_HOME": t.TempDir()},
+	})
+	minfo, err := missing.Probe(context.Background())
+	if err != nil {
+		t.Fatalf("missing Probe: %v", err)
+	}
+	if minfo.Available || len(minfo.Models) != 0 || minfo.DefaultModel != "" {
+		t.Fatalf("expected missing Codex to have empty models, got %+v", minfo)
 	}
 }
 
@@ -1547,6 +1718,33 @@ func TestCodexAdapterCapabilitiesHonest(t *testing.T) {
 	if !caps.ResumeSession {
 		t.Fatal("expected Codex Capabilities().ResumeSession to be true")
 	}
+}
+
+func TestLiveLocalCLIProbe(t *testing.T) {
+	if os.Getenv("CAPY_LIVE_CLI_PROBE") != "1" {
+		t.Skip("set CAPY_LIVE_CLI_PROBE=1 to run read-only live probe against installed local CLIs")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	reg := NewDefaultRegistry()
+	providers, err := reg.Refresh(ctx)
+	if err != nil {
+		t.Fatalf("Registry.Refresh: %v", err)
+	}
+	for _, pr := range providers {
+		t.Logf("provider=%s available=%v authenticated=%v version=%q defaultModel=%q models=%d err=%q",
+			pr.ID, pr.Available, pr.Authenticated, pr.Version, pr.DefaultModel, len(pr.Models), pr.Error)
+		for _, m := range pr.Models {
+			t.Logf("  [%s] id=%s name=%q family=%s ctx=%d effort=%v cost=%.2f/%.2f tags=%v",
+				pr.ID, m.ID, m.Name, m.Family, m.ContextWindow, m.SupportsEffort, m.InputCostPer1M, m.OutputCostPer1M, m.Tags)
+		}
+	}
+	allModels, err := reg.Models(ctx, "")
+	if err != nil {
+		t.Fatalf("Registry.Models: %v", err)
+	}
+	t.Logf("total live models via Registry.Models: %d", len(allModels))
 }
 
 func waitEvent(t *testing.T, ch <-chan AgentEvent, kind AgentEventKind, timeout time.Duration) AgentEvent {

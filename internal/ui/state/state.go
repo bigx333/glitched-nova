@@ -311,6 +311,31 @@ func (s *AppState) nextID(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, n)
 }
 
+// SetProviders replaces Providers and rebuilds Models from the live CLI model
+// catalogs attached to each provider.
+func (s *AppState) SetProviders(providers []protocol.ProviderInfo) {
+	s.Providers = providers
+	models := make([]protocol.ModelInfo, 0, len(providers)*4)
+	seen := make(map[string]struct{})
+	for _, pr := range providers {
+		for _, m := range pr.Models {
+			if m.ID == "" {
+				continue
+			}
+			if m.ProviderID == "" {
+				m.ProviderID = pr.ID
+			}
+			key := m.ProviderID + "\x00" + m.ID
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			models = append(models, m)
+		}
+	}
+	s.Models = models
+}
+
 // ToggleSidebar opens or closes the left sidebar and keeps width valid.
 func (s *AppState) ToggleSidebar() {
 	s.Sidebar.Open = !s.Sidebar.Open

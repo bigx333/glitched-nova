@@ -246,6 +246,10 @@ func (r *Registry) SetModelFlags(providerID, modelID string, enabled, favorite *
 	return nil
 }
 
+type cachedModelProvider interface {
+	CachedModels() ([]protocol.ModelInfo, string)
+}
+
 func (r *Registry) snapshotProvidersLocked() []protocol.ProviderInfo {
 	ids := make([]string, 0, len(r.adapters))
 	for id := range r.adapters {
@@ -255,6 +259,14 @@ func (r *Registry) snapshotProvidersLocked() []protocol.ProviderInfo {
 	out := make([]protocol.ProviderInfo, 0, len(ids))
 	for _, id := range ids {
 		if info, ok := r.probes[id]; ok {
+			if cmp, ok := r.adapters[id].(cachedModelProvider); ok {
+				if models, defModel := cmp.CachedModels(); len(models) > 0 {
+					info.Models = models
+					if defModel != "" {
+						info.DefaultModel = defModel
+					}
+				}
+			}
 			out = append(out, r.applyFlagsToProviderLocked(info))
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -30,6 +31,10 @@ const (
 
 	// DefaultProbeTimeout bounds passive CLI version/auth probes.
 	DefaultProbeTimeout = 5 * time.Second
+
+	// DefaultModelDiscoveryTimeout bounds short-lived CLI initialize / model/list
+	// discovery probes.
+	DefaultModelDiscoveryTimeout = 15 * time.Second
 )
 
 var (
@@ -659,14 +664,28 @@ func StartHeartbeat(ctx context.Context, ctrl *TurnControl, interval time.Durati
 	}
 }
 
-// normalizeWireModel converts UI sentinel values ("Default", "auto") into empty
-// string so they are never sent verbatim as a wire model ID.
+// normalizeWireModel converts UI sentinel values ("Default", "CLI Default",
+// "auto") into empty string so they are never sent verbatim as a wire model ID.
 func normalizeWireModel(model string) string {
 	m := strings.TrimSpace(model)
-	if m == "" || strings.EqualFold(m, "default") || strings.EqualFold(m, "auto") {
+	if m == "" || strings.EqualFold(m, "default") || strings.EqualFold(m, "cli default") || strings.EqualFold(m, "auto") {
 		return ""
 	}
 	return m
+}
+
+// lookupEnvLayer resolves key from the last non-empty override in layers,
+// falling back to the current process environment.
+func lookupEnvLayer(key string, layers ...map[string]string) string {
+	for i := len(layers) - 1; i >= 0; i-- {
+		if layers[i] == nil {
+			continue
+		}
+		if v, ok := layers[i][key]; ok {
+			return v
+		}
+	}
+	return os.Getenv(key)
 }
 
 // buildCommandEnv merges base OS environment variables with per-adapter and
@@ -805,11 +824,37 @@ func resolveBinary(configured, defaultName string) (string, error) {
 		}
 		return target, nil
 	}
-	path, err := exec.LookPath(target)
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrNotAvailable, err)
+	if path, err := exec.LookPath(target); err == nil {
+		return path, nil
 	}
-	return path, nil
+	// GUI launches on macOS/Linux often inherit a minimal PATH without user bin dirs.
+	for _, candidate := range commonBinaryPaths(target) {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("%w: %s not found in PATH", ErrNotAvailable, target)
+}
+
+func commonBinaryPaths(name string) []string {
+	var paths []string
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		paths = append(paths,
+			filepath.Join(home, ".local", "bin", name),
+			filepath.Join(home, ".npm-global", "bin", name),
+		)
+		switch name {
+		case "claude":
+			paths = append(paths, filepath.Join(home, ".claude", "local", name))
+		case "codex":
+			paths = append(paths, filepath.Join(home, ".codex", "bin", name))
+		}
+	}
+	paths = append(paths,
+		filepath.Join("/opt/homebrew/bin", name),
+		filepath.Join("/usr/local/bin", name),
+	)
+	return paths
 }
 
 // tailBuffer captures the tail of stderr up to maxBytes for diagnostics.

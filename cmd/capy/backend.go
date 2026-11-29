@@ -847,9 +847,9 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.MCPServers = snap.mcpServers
 		}
 		if snap.hasProviders {
-			st.Providers = snap.providers
+			st.SetProviders(snap.providers)
 		}
-		if snap.hasModels {
+		if snap.hasModels && len(snap.models) > 0 {
 			st.Models = snap.models
 		}
 		if snap.prefs != nil {
