@@ -2,6 +2,7 @@ package thread
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -56,6 +57,9 @@ type chatViewState struct {
 	CopiedMsgID     string
 	MarkdownOpts    *markdown.Options
 	MarkdownDark    bool
+	HistoryLoaded   bool
+	HistoryLoading  bool
+	LastConn        state.ConnectionStatus
 }
 
 type chatViewStateKey struct{}
@@ -127,6 +131,37 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 	if ts.MarkdownOpts == nil || ts.MarkdownDark != p.Dark {
 		ts.MarkdownDark = p.Dark
 		ts.MarkdownOpts = buildMarkdownOptions(c, st, threadID, p, services)
+	}
+
+	// Lazily load persisted thread history (messages, turn items, pending requests,
+	// queued messages) from the daemon when opening a thread or reconnecting.
+	if st.Connection == state.ConnConnected && ts.LastConn != state.ConnConnected {
+		ts.HistoryLoaded = false
+	}
+	ts.LastConn = st.Connection
+	if threadID != "" && st.Backend != nil && st.Connection == state.ConnConnected && !ts.HistoryLoaded && !ts.HistoryLoading {
+		ts.HistoryLoading = true
+		tid := threadID
+		var loaded protocol.MessageListResult
+		runBackend(st, func(ctx context.Context) error {
+			res, err := st.Backend.ListMessages(ctx, protocol.MessageListParams{
+				ThreadID: tid,
+				Limit:    200,
+			})
+			if err != nil {
+				return err
+			}
+			loaded = res
+			return nil
+		}, func(err error) {
+			ts.HistoryLoading = false
+			if err == nil {
+				ts.HistoryLoaded = true
+				st.ApplyMessageList(tid, loaded)
+			} else if errors.Is(err, state.ErrBackendUnavailable) {
+				ts.HistoryLoaded = true
+			}
+		})
 	}
 
 	th, _ := st.FindThread(threadID)

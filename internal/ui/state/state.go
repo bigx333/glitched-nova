@@ -446,6 +446,59 @@ func (s *AppState) PendingRequestsFor(threadID string) []protocol.RuntimeRequest
 	return out
 }
 
+// ApplyMessageList reconciles a daemon message.list response (messages, turn
+// items, pending runtime requests, and queued messages) into AppState while
+// preserving any longer in-flight streaming assistant text/reasoning.
+func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListResult) {
+	if threadID == "" {
+		return
+	}
+	existing := s.ActiveMessages[threadID]
+	merged := make([]protocol.Message, len(res.Messages))
+	copy(merged, res.Messages)
+	for _, cur := range existing {
+		if cur.Status != "streaming" {
+			continue
+		}
+		idx := slices.IndexFunc(merged, func(m protocol.Message) bool { return m.ID == cur.ID })
+		if idx >= 0 {
+			if merged[idx].Status == "streaming" && len(cur.Text) > len(merged[idx].Text) {
+				merged[idx].Text = cur.Text
+			}
+			if merged[idx].Status == "streaming" && len(cur.Reasoning) > len(merged[idx].Reasoning) {
+				merged[idx].Reasoning = cur.Reasoning
+			}
+		} else {
+			merged = append(merged, cur)
+		}
+	}
+	s.ActiveMessages[threadID] = merged
+
+	items := make([]protocol.TurnItem, len(res.TurnItems))
+	copy(items, res.TurnItems)
+	for _, cur := range s.ActiveTurnItems[threadID] {
+		if cur.Phase != protocol.TurnPhaseRunning && cur.Phase != protocol.TurnPhaseForming {
+			continue
+		}
+		if !slices.ContainsFunc(items, func(it protocol.TurnItem) bool { return it.ID == cur.ID }) {
+			items = append(items, cur)
+		}
+	}
+	s.ActiveTurnItems[threadID] = items
+
+	reqs := make([]protocol.RuntimeRequest, len(res.Requests))
+	copy(reqs, res.Requests)
+	s.ActiveRequests[threadID] = reqs
+
+	queue := make([]protocol.QueuedMessage, len(res.Queue))
+	copy(queue, res.Queue)
+	s.QueuedMessages[threadID] = queue
+
+	if th, ok := s.FindThread(threadID); ok {
+		th.NeedsAttention = len(s.PendingRequestsFor(threadID)) > 0
+	}
+}
+
 // OpenIssuesCount returns the count of non-completed, non-canceled issues for the sidebar badge.
 func (s *AppState) OpenIssuesCount() int {
 	closedStates := make(map[string]bool)

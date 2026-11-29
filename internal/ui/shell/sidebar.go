@@ -1,8 +1,10 @@
 package shell
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -10,6 +12,38 @@ import (
 	"capy/internal/ui/state"
 	"capy/internal/ui/theme"
 )
+
+func runShellBackend(st *state.AppState, fn func(ctx context.Context) error) {
+	if st == nil || st.Backend == nil || fn == nil {
+		return
+	}
+	if st.Window() == nil {
+		_ = fn(context.Background())
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = fn(ctx)
+	}()
+}
+
+func persistShellLayoutPrefs(st *state.AppState) {
+	if st == nil {
+		return
+	}
+	st.Preferences.ThemeMode = st.ThemeMode
+	st.Preferences.SidebarOpen = st.Sidebar.Open
+	st.Preferences.SidebarWidth = st.Sidebar.Width
+	st.Preferences.SidebarLayout = string(st.Sidebar.Mode)
+	st.Preferences.SidebarGroup = string(st.Sidebar.ThreadGrouping)
+	st.Preferences.PagesAtTop = st.Sidebar.NavPosition == state.NavTop
+	prefs := st.Preferences
+	runShellBackend(st, func(ctx context.Context) error {
+		_, err := st.Backend.UpdateSettings(ctx, prefs)
+		return err
+	})
+}
 
 // SettingsRowEntry represents a searchable settings row in SettingsSidebar.
 type SettingsRowEntry struct {
@@ -254,12 +288,15 @@ func AppSidebar(c *ui.Context, st *state.AppState) ui.Element {
 					m.Submenu("Group threads by", func(m *ui.Menu) {
 						if m.Item("Flat").Radio(st.Sidebar.ThreadGrouping == state.GroupFlat).Chosen() {
 							st.Sidebar.ThreadGrouping = state.GroupFlat
+							persistShellLayoutPrefs(st)
 						}
 						if m.Item("Projects").Radio(st.Sidebar.ThreadGrouping == state.GroupProjects).Chosen() {
 							st.Sidebar.ThreadGrouping = state.GroupProjects
+							persistShellLayoutPrefs(st)
 						}
 						if m.Item("Folders").Radio(st.Sidebar.ThreadGrouping == state.GroupFolders).Chosen() {
 							st.Sidebar.ThreadGrouping = state.GroupFolders
+							persistShellLayoutPrefs(st)
 						}
 					})
 					m.Separator()
@@ -269,6 +306,7 @@ func AppSidebar(c *ui.Context, st *state.AppState) ui.Element {
 						} else {
 							st.Sidebar.Mode = state.SidebarSplit
 						}
+						persistShellLayoutPrefs(st)
 					}
 					if m.Item("Pages at top").Checked(st.Sidebar.NavPosition == state.NavTop).Chosen() {
 						if st.Sidebar.NavPosition == state.NavTop {
@@ -276,6 +314,7 @@ func AppSidebar(c *ui.Context, st *state.AppState) ui.Element {
 						} else {
 							st.Sidebar.NavPosition = state.NavTop
 						}
+						persistShellLayoutPrefs(st)
 					}
 				}, ui.PopoverMenuButtonOptions{
 					At:   ui.AnchorBottomEnd,
@@ -572,7 +611,11 @@ func renderThreadRow(c *ui.Context, st *state.AppState, th protocol.Thread, grou
 		}
 		if m.Item(pinLabel).Chosen() {
 			if cur, ok := st.FindThread(threadID); ok {
-				cur.Pinned = !cur.Pinned
+				pinned := !cur.Pinned
+				cur.Pinned = pinned
+				runShellBackend(st, func(ctx context.Context) error {
+					return st.Backend.PinThread(ctx, threadID, pinned)
+				})
 			}
 		}
 		settleLabel := "Mark Settled"
@@ -581,13 +624,20 @@ func renderThreadRow(c *ui.Context, st *state.AppState, th protocol.Thread, grou
 		}
 		if m.Item(settleLabel).Chosen() {
 			if cur, ok := st.FindThread(threadID); ok {
-				cur.Settled = !cur.Settled
+				settled := !cur.Settled
+				cur.Settled = settled
+				runShellBackend(st, func(ctx context.Context) error {
+					return st.Backend.SettleThread(ctx, threadID, settled)
+				})
 			}
 		}
 		m.Separator()
 		if m.Item("Archive").Danger().Chosen() {
 			if cur, ok := st.FindThread(threadID); ok {
 				cur.Archived = true
+				runShellBackend(st, func(ctx context.Context) error {
+					return st.Backend.ArchiveThread(ctx, threadID, true)
+				})
 			}
 		}
 	})
@@ -679,6 +729,7 @@ func renderSidebarFooter(c *ui.Context, st *state.AppState) {
 							st.ThemeMode = "dark"
 							st.DarkMode = true
 						}
+						persistShellLayoutPrefs(st)
 					})
 				theme.IconButton(c.Key("sb-settings-btn"), "gearshape", "Settings (⌘,)", activeRoute.IsSettings()).
 					OnClick(func() {

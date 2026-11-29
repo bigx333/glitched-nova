@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1141,7 +1140,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 		res, err := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: tid, Limit: 200})
 		if err == nil && res != nil {
 			r.backend.dispatchUI(r.state, func() {
-				mergeThreadMessages(r.state, tid, res.Messages)
+				r.state.ApplyMessageList(tid, *res)
 			})
 		}
 
@@ -1257,32 +1256,6 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 			r.backend.dispatchUI(r.state, func() { r.state.Notifications = res.Notifications })
 		}
 	}
-}
-
-// mergeThreadMessages reconciles committed DB messages with any active in-flight
-// streaming assistant message so live deltas are never overwritten by a stale read.
-func mergeThreadMessages(st *state.AppState, threadID string, fetched []protocol.Message) {
-	existing := st.ActiveMessages[threadID]
-	merged := make([]protocol.Message, len(fetched))
-	copy(merged, fetched)
-
-	for _, cur := range existing {
-		if cur.Status != "streaming" {
-			continue
-		}
-		idx := slices.IndexFunc(merged, func(m protocol.Message) bool { return m.ID == cur.ID })
-		if idx >= 0 {
-			if merged[idx].Status == "streaming" && len(cur.Text) > len(merged[idx].Text) {
-				merged[idx].Text = cur.Text
-			}
-			if merged[idx].Status == "streaming" && len(cur.Reasoning) > len(merged[idx].Reasoning) {
-				merged[idx].Reasoning = cur.Reasoning
-			}
-		} else {
-			merged = append(merged, cur)
-		}
-	}
-	st.ActiveMessages[threadID] = merged
 }
 
 func syncOpenTabTitles(st *state.AppState) {

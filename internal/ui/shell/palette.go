@@ -305,6 +305,7 @@ func buildPaletteItems(st *state.AppState) []paletteItem {
 						st.ThemeMode = "dark"
 						st.DarkMode = true
 					}
+					persistShellLayoutPrefs(st)
 				},
 			},
 			{
@@ -319,6 +320,7 @@ func buildPaletteItems(st *state.AppState) []paletteItem {
 					} else {
 						st.Sidebar.Mode = state.SidebarSplit
 					}
+					persistShellLayoutPrefs(st)
 				},
 			},
 			{
@@ -329,6 +331,7 @@ func buildPaletteItems(st *state.AppState) []paletteItem {
 					} else {
 						st.Sidebar.NavPosition = state.NavTop
 					}
+					persistShellLayoutPrefs(st)
 				},
 			},
 			{

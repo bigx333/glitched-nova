@@ -317,7 +317,7 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 	})
 
 	settingRowCard(c, "gen-worktree-dir", "Worktree folder", "Local base directory for Capy-managed git worktrees.", "worktree folder path git", q, func() {
-		ui.TextInput(c.Key("set-worktree-folder"), &st.Preferences.WorktreeFolder).Width(240).Placeholder("~/.capy/worktrees")
+		ui.TextInput(c.Key("set-worktree-folder"), &st.Preferences.WorktreeFolder).Width(240).Placeholder("~/.capy-local/worktrees")
 		subtleActionButton(c, "set-wt-save", "checkmark", "Save", false, func() {
 			persistPrefs(st)
 			st.PushToast(state.ToastSuccess, "Saved", "Worktree folder updated")
@@ -1132,7 +1132,7 @@ func (p *Pages) renderSettingsLocalMachine(c *ui.Context, st *state.AppState, q 
 		ui.TextInput(c.Key("set-clone-dir"), &st.Preferences.CloneFolder).Width(240).Placeholder("~/Projects")
 	})
 	settingRowCard(c, "dev-wt", "Worktree folder", "Local storage path for thread git worktrees.", "worktree folder directory", q, func() {
-		ui.TextInput(c.Key("set-dev-wt"), &st.Preferences.WorktreeFolder).Width(240).Placeholder("~/.capy/worktrees")
+		ui.TextInput(c.Key("set-dev-wt"), &st.Preferences.WorktreeFolder).Width(240).Placeholder("~/.capy-local/worktrees")
 		primaryActionButton(c, "set-dev-save", "checkmark", "Save", func() {
 			persistPrefs(st)
 			st.PushToast(state.ToastSuccess, "Saved", "Local machine settings updated")

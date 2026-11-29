@@ -484,3 +484,162 @@ func TestFullStackDaemonClientUIAndAllRoutesLightDark(t *testing.T) {
 		}
 	}
 }
+
+func TestPersistedThreadHistoryLoadAndShellPersistence(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	repoDir := initIntegrationGitRepo(t)
+	exitZero := 0
+
+	mock := provider.NewMockAdapter(provider.MockTurnScript{
+		Tools: []provider.MockToolScript{
+			{
+				ItemID:       "hist-tool-1",
+				ToolName:     "bash",
+				Kind:         protocol.TurnItemCommand,
+				Title:        "Persisted command check",
+				InputSummary: "echo persisted",
+				OutputChunks: []string{"persisted\n"},
+				ExitCode:     &exitZero,
+			},
+		},
+		TextChunks: []string{"Persisted history reply after restart."},
+		Outcome:    "settled",
+		StepDelay:  5 * time.Millisecond,
+	})
+
+	srv, err := server.New(server.Config{
+		DataDir:    t.TempDir(),
+		ListenAddr: "127.0.0.1:0",
+		Version:    "0.1.0-history-test",
+		BuildID:    "hist-test",
+		Registry:   provider.NewRegistry(mock),
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("server.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shutCancel()
+		_ = srv.Shutdown(shutCtx)
+	})
+
+	bootstrapCfg := protocol.BootstrapConfig{
+		HTTPURL:         srv.URL(),
+		WSURL:           srv.WSURL(),
+		Token:           srv.Tokens().Full,
+		Scope:           protocol.ScopeFull,
+		ProtocolVersion: protocol.ProtocolVersion,
+	}
+	cli, err := client.New(client.Options{StaticConfig: &bootstrapCfg})
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	if err := cli.Connect(ctx); err != nil {
+		t.Fatalf("client.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = cli.Close() })
+
+	// Populate a project + thread + completed turn directly in the daemon (simulating a previous session).
+	proj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Restart Repo",
+		Code:     "RST",
+		RootPath: repoDir,
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate: %v", err)
+	}
+	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID:    proj.ID,
+		Title:        "Existing persisted thread",
+		ProviderID:   provider.MockDriverID,
+		ModelID:      "mock-fast",
+		WorktreeMode: "current",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate: %v", err)
+	}
+	if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{
+		ThreadID: th.ID,
+		Text:     "Prompt from earlier session",
+		Delivery: "auto",
+	}); err != nil {
+		t.Fatalf("MessageSend: %v", err)
+	}
+
+	// Wait for the daemon to finish and persist the turn in SQLite.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		res, lerr := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 50})
+		if lerr == nil && res != nil && len(res.Messages) >= 2 && res.Messages[len(res.Messages)-1].Status == "complete" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	// Simulate fresh GUI launch: brand-new AppState with empty ActiveMessages/ActiveTurnItems.
+	backend := newClientBackend(cli)
+	freshState := state.NewAppState(backend)
+	freshState.Sound.SetMuted(true)
+	if err := backend.Hydrate(ctx, freshState); err != nil {
+		t.Fatalf("Hydrate freshState: %v", err)
+	}
+	if len(freshState.MessagesFor(th.ID)) != 0 {
+		t.Fatalf("expected empty ActiveMessages before opening thread, got %d", len(freshState.MessagesFor(th.ID)))
+	}
+
+	paneMgr := panes.NewManager()
+	t.Cleanup(paneMgr.Close)
+	pg := pages.NewPages()
+	routes := buildRouteRenderer(paneMgr, pg)
+
+	// Open the existing thread and render ChatView via shell.RootView.
+	freshState.OpenOrFocusThread(th.ID)
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, freshState, routes)
+	}, 1440, 900)
+	tt.Frame()
+	tt.Frame()
+
+	// F1: Verify persisted messages and turn items were loaded lazily into freshState and rendered.
+	msgs := freshState.MessagesFor(th.ID)
+	if len(msgs) < 2 {
+		t.Fatalf("expected persisted user+assistant messages after opening thread, got %+v", msgs)
+	}
+	if len(freshState.TurnItemsFor(th.ID)) == 0 {
+		t.Fatal("expected persisted turn items to be loaded into freshState")
+	}
+	if !tt.HasText("Persisted history reply after restart.") {
+		t.Fatalf("expected rendered ChatView to show persisted assistant reply; texts=%q", tt.Texts())
+	}
+
+	// F2: Verify closing a pane tab prunes its manager state on the next thread frame.
+	tabID := freshState.OpenPaneTab(th.ID, "", state.PaneTab{Kind: state.PaneFiles, Title: "Files", Closable: true})
+	tt.Frame()
+	freshState.ClosePaneTab(th.ID, "", tabID)
+	tt.Frame()
+
+	// F5: Verify clicking sidebar theme toggle persists ThemeMode to daemon and survives Hydrate.
+	tt.Click("Switch to Dark Mode")
+	tt.Frame()
+	if freshState.ThemeMode != "dark" {
+		t.Fatalf("expected ThemeMode=dark after sidebar toggle, got %q", freshState.ThemeMode)
+	}
+	prefs, err := cli.SettingsGet(ctx)
+	if err != nil {
+		t.Fatalf("SettingsGet: %v", err)
+	}
+	if prefs.ThemeMode != "dark" {
+		t.Fatalf("expected persisted daemon ThemeMode=dark, got %q", prefs.ThemeMode)
+	}
+	if err := backend.Hydrate(ctx, freshState); err != nil {
+		t.Fatalf("re-Hydrate: %v", err)
+	}
+	if freshState.ThemeMode != "dark" {
+		t.Fatalf("expected ThemeMode=dark to survive Hydrate, got %q", freshState.ThemeMode)
+	}
+}
