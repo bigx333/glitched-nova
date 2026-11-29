@@ -898,7 +898,21 @@ func TestServer_KeepAwakeSettingsAndRuntimeWiring(t *testing.T) {
 	}
 
 	// Verify memory, MCP config path, and real attachment reached the provider session.
-	sessions := mock.Sessions()
+	var (
+		sessions []*provider.MockSession
+		turns    []provider.TurnInput
+	)
+	turnDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(turnDeadline) {
+		sessions = mock.Sessions()
+		if len(sessions) > 0 {
+			turns = sessions[0].SentTurns()
+			if len(turns) > 0 {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 	if len(sessions) == 0 {
 		t.Fatal("expected at least 1 provider session")
 	}
@@ -909,7 +923,6 @@ func TestServer_KeepAwakeSettingsAndRuntimeWiring(t *testing.T) {
 	if req.MCPConfigPath == "" {
 		t.Fatal("expected MCPConfigPath to be set on SessionRequest")
 	}
-	turns := sessions[0].SentTurns()
 	if len(turns) == 0 || len(turns[0].Attachments) != 1 || turns[0].Attachments[0].Path == "" {
 		t.Fatalf("expected resolved attachment delivered to TurnInput, got %+v", turns)
 	}

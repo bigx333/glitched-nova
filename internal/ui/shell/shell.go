@@ -49,11 +49,7 @@ func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Elemen
 	st.DarkMode = dark
 	p := theme.ApplyTheme(c, dark, st.AccentColor)
 
-	if c.Vibrancy() {
-		c.Root().Background(ui.Transparent)
-	} else {
-		c.Root().Background(p.Chrome)
-	}
+	c.Root().Background(p.Chrome)
 
 	// Prune expired toasts and handle window-wide shortcuts.
 	st.PruneExpiredToasts(c.Now())
@@ -62,9 +58,6 @@ func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Elemen
 	root := ui.Column(c.Key("capy-shell-root")).
 		Fill().
 		Background(p.Chrome)
-	if c.Vibrancy() {
-		root.Background(ui.Transparent)
-	}
 
 	root.Children(func() {
 		// 1. 40px Top Window Chrome Tab Strip

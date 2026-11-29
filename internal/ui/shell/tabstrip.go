@@ -30,12 +30,9 @@ func DesktopTabStrip(c *ui.Context, st *state.AppState) ui.Element {
 		Padding(0, rightPad, 0, leftPad).
 		AlignItems(ui.Center).
 		Gap(6).
+		Background(p.Chrome).
 		DragWindow().
 		Shrink(0)
-
-	if !c.Vibrancy() {
-		strip.Background(p.Chrome)
-	}
 
 	strip.Children(func() {
 		// Left window controls: Sidebar toggle + Back / Forward history

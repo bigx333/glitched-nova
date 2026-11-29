@@ -197,11 +197,8 @@ func AppSidebar(c *ui.Context, st *state.AppState) ui.Element {
 	sb := ui.Column(c.Key("app-sidebar")).
 		Fill().
 		Padding(0, 8, 8, 8).
-		Gap(4)
-
-	if !c.Vibrancy() {
-		sb.Background(p.Chrome)
-	}
+		Gap(4).
+		Background(p.Chrome)
 
 	sb.Children(func() {
 		// 44px Sidebar Header
@@ -801,14 +798,46 @@ func renderThreadRow(c *ui.Context, st *state.AppState, th protocol.Thread, grou
 	})
 }
 
+func renderSidebarFooterIconButton(c *ui.Context, key, icon, label string, active bool, width float32, onClick func()) ui.Element {
+	p := theme.Current(c)
+	btn := ui.ButtonBase(c.Key(key)).
+		Size(width, 26).
+		Radius(theme.ControlRadius).
+		AlignItems(ui.Center).
+		Justify(ui.Center).
+		Shrink(0)
+	if label != "" {
+		btn.Tooltip(label).Label(label)
+	}
+	fg := p.TextMuted
+	switch {
+	case active:
+		btn.Background(p.SurfaceActive)
+		fg = p.Accent
+	case btn.Pressed():
+		btn.Background(p.SurfacePressed)
+		fg = p.Text
+	case btn.Hovered():
+		btn.Background(p.SurfaceHover)
+		fg = p.Text
+	}
+	if onClick != nil {
+		btn.OnClick(onClick)
+	}
+	btn.Children(func() {
+		theme.Icon(c, icon, 13, fg)
+	})
+	return btn
+}
+
 func renderSidebarFooter(c *ui.Context, st *state.AppState) {
 	p := theme.Current(c)
 	activeRoute := st.ActiveRoute()
 
 	ui.Row(c.Key("sb-footer")).
 		FillWidth().
-		Height(36).
-		Padding(4, 2, 0, 2).
+		Height(34).
+		Padding(4, 0, 0, 0).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
 		Gap(4).
@@ -818,17 +847,16 @@ func renderSidebarFooter(c *ui.Context, st *state.AppState) {
 				ui.ScrollHorizontal(c.Key("sb-bottom-nav")).
 					Grow(1).
 					AlignItems(ui.Center).
-					Gap(2).
+					Gap(1).
 					Children(func() {
 						for _, page := range st.Sidebar.NavPages {
 							if !page.Visible || page.Route == state.RouteNew {
 								continue
 							}
 							pg := page
-							theme.IconButton(c.Key("bnav-"+pg.ID), pg.Icon, pg.Label, activeRoute.Kind == pg.Route).
-								OnClick(func() {
-									st.Navigate(state.Route{Kind: pg.Route})
-								})
+							renderSidebarFooterIconButton(c, "bnav-"+pg.ID, pg.Icon, pg.Label, activeRoute.Kind == pg.Route, 22, func() {
+								st.Navigate(state.Route{Kind: pg.Route})
+							})
 						}
 					})
 			} else {
@@ -842,21 +870,19 @@ func renderSidebarFooter(c *ui.Context, st *state.AppState) {
 					modeIcon = "sun.max"
 					modeTip = "Switch to Light Mode"
 				}
-				theme.IconButton(c.Key("sb-theme-toggle"), modeIcon, modeTip, false).
-					OnClick(func() {
-						if st.DarkMode {
-							st.ThemeMode = "light"
-							st.DarkMode = false
-						} else {
-							st.ThemeMode = "dark"
-							st.DarkMode = true
-						}
-						persistShellLayoutPrefs(st)
-					})
-				theme.IconButton(c.Key("sb-settings-btn"), "gearshape", "Settings (⌘,)", activeRoute.IsSettings()).
-					OnClick(func() {
-						st.Navigate(state.Route{Kind: state.RouteSettings, Section: st.Sidebar.ActiveSettingsSection})
-					})
+				renderSidebarFooterIconButton(c, "sb-theme-toggle", modeIcon, modeTip, false, 24, func() {
+					if st.DarkMode {
+						st.ThemeMode = "light"
+						st.DarkMode = false
+					} else {
+						st.ThemeMode = "dark"
+						st.DarkMode = true
+					}
+					persistShellLayoutPrefs(st)
+				})
+				renderSidebarFooterIconButton(c, "sb-settings-btn", "gearshape", "Settings (⌘,)", activeRoute.IsSettings(), 24, func() {
+					st.Navigate(state.Route{Kind: state.RouteSettings, Section: st.Sidebar.ActiveSettingsSection})
+				})
 			})
 		})
 }
@@ -875,11 +901,8 @@ func SettingsSidebar(c *ui.Context, st *state.AppState) ui.Element {
 	sb := ui.Column(c.Key("settings-sidebar")).
 		Fill().
 		Padding(0, 8, 8, 8).
-		Gap(6)
-
-	if !c.Vibrancy() {
-		sb.Background(p.Chrome)
-	}
+		Gap(6).
+		Background(p.Chrome)
 
 	sb.Children(func() {
 		// 44px header with back-to-workspace button

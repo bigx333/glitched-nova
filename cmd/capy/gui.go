@@ -391,7 +391,6 @@ func runGUI(args []string) error {
 			TitleBarStyle:        mygo.TitleBarHiddenInset,
 			TrafficLightPosition: &mygo.Point{X: 14, Y: 13},
 			TitleBarHeight:       40,
-			Vibrancy:             mygo.VibrancySidebar,
 			Content: ui.View(func(c *ui.Context) {
 				c.SetMenuPresentation(ui.PopoverMenus)
 				shell.RootView(c, st, routes)
