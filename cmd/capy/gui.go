@@ -20,7 +20,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"capy/internal/client"
-	"capy/internal/daemon/lifecycle"
 	"capy/internal/protocol"
 	"capy/internal/ui/pages"
 	"capy/internal/ui/panes"
@@ -31,15 +30,34 @@ import (
 )
 
 type guiLaunchConfig struct {
-	dataDir string
-	port    int
-	dev     bool
+	dataDir        string
+	port           int
+	dev            bool
+	hubURL         string
+	hubPair        string
+	hubTokenEnv    string
+	hubTokenFile   string
+	hubTokenHeader string
+}
+
+func (c guiLaunchConfig) hubOverride() *hubLaunchOverride {
+	if strings.TrimSpace(c.hubURL) == "" {
+		return nil
+	}
+	return &hubLaunchOverride{
+		HubURL:      strings.TrimSpace(c.hubURL),
+		PairCode:    strings.TrimSpace(c.hubPair),
+		TokenEnv:    strings.TrimSpace(c.hubTokenEnv),
+		TokenFile:   strings.TrimSpace(c.hubTokenFile),
+		TokenHeader: strings.TrimSpace(c.hubTokenHeader),
+	}
 }
 
 func parseGUILaunchArgs(args []string) guiLaunchConfig {
 	cfg := guiLaunchConfig{
-		port: -1,
-		dev:  strings.EqualFold(strings.TrimSpace(os.Getenv("CAPY_DEV")), "1") || strings.EqualFold(strings.TrimSpace(os.Getenv("CAPY_DEV")), "true"),
+		port:   -1,
+		dev:    strings.EqualFold(strings.TrimSpace(os.Getenv("CAPY_DEV")), "1") || strings.EqualFold(strings.TrimSpace(os.Getenv("CAPY_DEV")), "true"),
+		hubURL: strings.TrimSpace(os.Getenv(envHubURL)),
 	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -60,9 +78,121 @@ func parseGUILaunchArgs(args []string) guiLaunchConfig {
 			if p, err := strconv.Atoi(strings.TrimPrefix(arg, "--port=")); err == nil {
 				cfg.port = p
 			}
+		case arg == "--hub" && i+1 < len(args):
+			i++
+			cfg.hubURL = args[i]
+		case strings.HasPrefix(arg, "--hub="):
+			cfg.hubURL = strings.TrimPrefix(arg, "--hub=")
+		case arg == "--hub-pair" && i+1 < len(args):
+			i++
+			cfg.hubPair = args[i]
+		case strings.HasPrefix(arg, "--hub-pair="):
+			cfg.hubPair = strings.TrimPrefix(arg, "--hub-pair=")
+		case arg == "--hub-token-env" && i+1 < len(args):
+			i++
+			cfg.hubTokenEnv = args[i]
+		case strings.HasPrefix(arg, "--hub-token-env="):
+			cfg.hubTokenEnv = strings.TrimPrefix(arg, "--hub-token-env=")
+		case arg == "--hub-token-file" && i+1 < len(args):
+			i++
+			cfg.hubTokenFile = args[i]
+		case strings.HasPrefix(arg, "--hub-token-file="):
+			cfg.hubTokenFile = strings.TrimPrefix(arg, "--hub-token-file=")
+		case arg == "--hub-token-header" && i+1 < len(args):
+			i++
+			cfg.hubTokenHeader = args[i]
+		case strings.HasPrefix(arg, "--hub-token-header="):
+			cfg.hubTokenHeader = strings.TrimPrefix(arg, "--hub-token-header=")
 		}
 	}
 	return cfg
+}
+
+// terminalHostTracker keeps a thread-safe mapping from workspace root to remote
+// HostID updated on the UI thread when rendering threads, so TerminalOpener can
+// target remote peer/sandbox hosts without touching AppState off the UI thread.
+type terminalHostTracker struct {
+	mu     sync.RWMutex
+	byRoot map[string]string
+}
+
+func newTerminalHostTracker() *terminalHostTracker {
+	return &terminalHostTracker{
+		byRoot: make(map[string]string),
+	}
+}
+
+func (t *terminalHostTracker) recordThread(st *state.AppState, threadID string) {
+	if t == nil || st == nil || threadID == "" {
+		return
+	}
+	th, ok := st.FindThread(threadID)
+	if !ok || th == nil {
+		return
+	}
+	hostID := strings.TrimSpace(th.HostID)
+	root := strings.TrimSpace(th.WorktreePath)
+	if th.ProjectID != "" {
+		for _, pr := range st.Projects {
+			if pr.ID == th.ProjectID {
+				if hostID == "" {
+					hostID = strings.TrimSpace(pr.HostID)
+				}
+				if root == "" {
+					root = strings.TrimSpace(pr.RootPath)
+				}
+				break
+			}
+		}
+	}
+	if root == "" {
+		return
+	}
+	if hostID == "local" {
+		hostID = ""
+	}
+	t.mu.Lock()
+	if hostID == "" {
+		delete(t.byRoot, root)
+	} else {
+		t.byRoot[root] = hostID
+	}
+	t.mu.Unlock()
+}
+
+func (t *terminalHostTracker) hostForRoot(workspaceRoot string) string {
+	if t == nil {
+		return ""
+	}
+	t.mu.RLock()
+	hid := t.byRoot[strings.TrimSpace(workspaceRoot)]
+	t.mu.RUnlock()
+	if hid == "local" {
+		return ""
+	}
+	return hid
+}
+
+// activeThreadHostID resolves the target HostID for the currently active thread tab.
+func activeThreadHostID(st *state.AppState) string {
+	if st == nil {
+		return "local"
+	}
+	if tab := st.ActiveTab(); tab != nil && tab.Route.Kind == state.RouteThread && tab.Route.ID != "" {
+		if th, ok := st.FindThread(tab.Route.ID); ok && th != nil {
+			if hid := strings.TrimSpace(th.HostID); hid != "" {
+				return hid
+			}
+			if th.ProjectID != "" {
+				for _, pr := range st.Projects {
+					if pr.ID == th.ProjectID && strings.TrimSpace(pr.HostID) != "" {
+						return strings.TrimSpace(pr.HostID)
+					}
+				}
+			}
+		}
+	}
+	return "local"
 }
 
 // buildRouteRenderer wires all Capy UI screens (Home, ThreadWorkspace + panes,
@@ -87,6 +217,10 @@ func buildRouteRenderer(paneMgr *panes.Manager, pg *pages.Pages) shell.RouteRend
 // newTerminalOpener returns a panes.TerminalOpener backed by client.OpenTerminalConn
 // with automatic session creation and stale-session recovery.
 func newTerminalOpener(backend *clientBackend) panes.TerminalOpener {
+	return newTerminalOpenerWithTracker(backend, nil)
+}
+
+func newTerminalOpenerWithTracker(backend *clientBackend, tracker *terminalHostTracker) panes.TerminalOpener {
 	return func(ctx context.Context, workspaceRoot, existingSessionID string) (io.ReadWriteCloser, string, error) {
 		cli, err := backend.ready()
 		if err != nil {
@@ -102,10 +236,15 @@ func newTerminalOpener(backend *clientBackend) panes.TerminalOpener {
 				return conn, existingSessionID, nil
 			}
 		}
+		// When connected to a VPS hub and targeting the hub itself, HostID is ""
+		// so TerminalCreate opens a PTY directly on the VPS. For remote peer/sandbox
+		// threads, tracker supplies the peer HostID so the hub proxies the PTY.
+		hostID := tracker.hostForRoot(workspaceRoot)
 		sess, err := cli.TerminalCreate(ctx, protocol.TerminalCreateParams{
-			Cwd:  workspaceRoot,
-			Cols: 120,
-			Rows: 32,
+			HostID: hostID,
+			Cwd:    workspaceRoot,
+			Cols:   120,
+			Rows:   32,
 		})
 		if err != nil {
 			return nil, "", fmt.Errorf("create terminal session: %w", err)
@@ -346,8 +485,23 @@ func runGUI(args []string) error {
 		st.Connection = state.ConnReconnecting
 		shell.LoadShellPrefs(st)
 
+		paths, pathsErr := resolveCLIPaths(launchCfg.dataDir, launchCfg.port, launchCfg.dev)
+		var hubMgr *HubManager
+		if pathsErr == nil {
+			hubMgr = newHubManager(hubManagerOptions{
+				Backend:       backend,
+				State:         st,
+				Paths:         paths,
+				BuildID:       buildID,
+				AllowKeychain: true,
+			})
+			st.Hubs = hubMgr
+			hubMgr.LoadInitialProfiles()
+		}
+
+		termHosts := newTerminalHostTracker()
 		paneMgr := panes.NewManager()
-		paneMgr.TerminalOpener = newTerminalOpener(backend)
+		paneMgr.TerminalOpener = newTerminalOpenerWithTracker(backend, termHosts)
 		paneMgr.OnSendReviewComment = func(threadID, comment string) {
 			comment = strings.TrimSpace(comment)
 			if comment == "" {
@@ -371,6 +525,18 @@ func runGUI(args []string) error {
 			}()
 		}
 		paneMgr.OnOpenExternalEditor = func(path string) {
+			targetHostID := activeThreadHostID(st)
+			if !st.IsLocalMacHost(targetHostID) {
+				hostLabel := st.HostDisplayName(targetHostID)
+				if hostLabel == "" {
+					hostLabel = st.ActiveHubLabel()
+				}
+				if st.Window() != nil {
+					mygo.Clipboard.WriteText(path)
+				}
+				st.PushToast(state.ToastInfo, "Remote path copied", fmt.Sprintf("Remote path on %s: %s", hostLabel, path))
+				return
+			}
 			openInExternalEditor(st.Preferences.ExternalEditor, path)
 		}
 
@@ -379,6 +545,11 @@ func runGUI(args []string) error {
 		pg.OpenPermSetting = permissionflow.OpenSettings
 
 		routes := buildRouteRenderer(paneMgr, pg)
+		origRenderThread := routes.RenderThread
+		routes.RenderThread = func(c *ui.Context, st *state.AppState, threadID string) ui.Element {
+			termHosts.recordThread(st, threadID)
+			return origRenderThread(c, st, threadID)
+		}
 
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:                "Capy",
@@ -499,11 +670,6 @@ func runGUI(args []string) error {
 
 		bgCtx, bgCancel := context.WithCancel(context.Background())
 
-		var (
-			daemonMu  sync.Mutex
-			daemonMgr *lifecycle.DaemonManager
-		)
-
 		cleanup := func() {
 			bgCancel()
 			backend.SetTraySyncFunc(nil)
@@ -511,22 +677,14 @@ func runGUI(args []string) error {
 			thread.OnAddProjectFolder = nil
 			_ = shell.SaveShellPrefs(st)
 			paneMgr.Close()
-			if cli := backend.Client(); cli != nil {
+			if hubMgr != nil {
+				stopLocal := strings.EqualFold(strings.TrimSpace(os.Getenv("CAPY_STOP_DAEMON_ON_QUIT")), "1")
+				hubMgr.Close(stopLocal)
+			} else if cli := backend.Client(); cli != nil {
 				_ = cli.Close()
 			}
 			if tray != nil {
 				tray.Destroy()
-			}
-			// Keep detached capyd running in background by default (Zeron pattern).
-			if strings.EqualFold(strings.TrimSpace(os.Getenv("CAPY_STOP_DAEMON_ON_QUIT")), "1") {
-				daemonMu.Lock()
-				mgr := daemonMgr
-				daemonMu.Unlock()
-				if mgr != nil {
-					stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-					_ = mgr.Stop(stopCtx)
-					cancel()
-				}
 			}
 		}
 
@@ -565,94 +723,23 @@ func runGUI(args []string) error {
 			routeURL(raw)
 		}
 
-		// Background daemon discovery/autostart, WS connection, hydration, and realtime stream.
-		// Runs strictly off the UI thread so the native window opens immediately with zero freeze.
+		// Background hub connection (remote VPS hub directly, or local daemon discovery/autostart),
+		// hydration, and realtime event stream. Runs strictly off the UI thread so the native
+		// window opens immediately with zero freeze.
 		go func() {
-			paths, err := resolveCLIPaths(launchCfg.dataDir, launchCfg.port, launchCfg.dev)
-			if err != nil {
+			if pathsErr != nil || hubMgr == nil {
 				st.Dispatch(func() {
 					st.Connection = state.ConnDisconnected
-					st.ConnectionError = err.Error()
+					if pathsErr != nil {
+						st.ConnectionError = pathsErr.Error()
+					} else {
+						st.ConnectionError = "hub manager unavailable"
+					}
 				})
 				return
 			}
-
-			mgr, err := lifecycle.NewDaemonManager(lifecycle.ManagerOptions{
-				Paths:           paths,
-				ExpectedBuildID: lifecycle.ExecutableBuildID(buildID),
-				// Strip MYGO_AUTOMATION so detached capyd never collides with the GUI's E2E socket.
-				Env: []string{"MYGO_AUTOMATION="},
-			})
-			if err != nil {
-				st.Dispatch(func() {
-					st.Connection = state.ConnDisconnected
-					st.ConnectionError = err.Error()
-				})
-				return
-			}
-			daemonMu.Lock()
-			daemonMgr = mgr
-			daemonMu.Unlock()
-
-			if _, err := mgr.EnsureRunning(bgCtx); err != nil {
-				if bgCtx.Err() != nil {
-					return
-				}
-				st.Dispatch(func() {
-					st.Connection = state.ConnDisconnected
-					st.ConnectionError = err.Error()
-				})
-				return
-			}
-
-			cli, err := client.New(client.Options{
-				Bootstrap: mgr.Bootstrap,
-				OnStateChange: func(cs client.State) {
-					st.Dispatch(func() {
-						switch cs {
-						case client.StateConnected:
-							st.Connection = state.ConnConnected
-							st.ConnectionError = ""
-						case client.StateConnecting, client.StateReconnecting:
-							st.Connection = state.ConnReconnecting
-						default:
-							st.Connection = state.ConnDisconnected
-						}
-					})
-				},
-				OnReconnect: func() {
-					go func() {
-						_ = backend.Hydrate(bgCtx, st)
-					}()
-				},
-			})
-			if err != nil {
-				st.Dispatch(func() {
-					st.Connection = state.ConnDisconnected
-					st.ConnectionError = err.Error()
-				})
-				return
-			}
-
-			if err := cli.Connect(bgCtx); err != nil {
-				if bgCtx.Err() != nil {
-					return
-				}
-				st.Dispatch(func() {
-					st.Connection = state.ConnDisconnected
-					st.ConnectionError = err.Error()
-				})
-				return
-			}
-
-			backend.SetClient(cli)
-
-			if err := backend.Hydrate(bgCtx, st); err != nil && bgCtx.Err() == nil {
-				log.Printf("capy: initial hydrate warning: %v", err)
-			}
-
-			if err := backend.RunEventStream(bgCtx, st, st.Sound); err != nil && bgCtx.Err() == nil {
-				log.Printf("capy: event stream stopped: %v", err)
+			if err := hubMgr.Start(bgCtx, launchCfg.hubOverride()); err != nil && bgCtx.Err() == nil {
+				log.Printf("capy: hub startup error: %v", err)
 			}
 		}()
 	})

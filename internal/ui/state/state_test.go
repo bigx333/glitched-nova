@@ -1,6 +1,7 @@
 package state_test
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"testing"
@@ -417,5 +418,120 @@ func TestAppStateHostsAndSandboxesHelpers(t *testing.T) {
 	st.RemoveHost("host-linux")
 	if _, ok := st.HostByID("host-linux"); ok {
 		t.Fatalf("RemoveHost did not delete host-linux")
+	}
+}
+
+type mockHubController struct {
+	hubs     []state.HubProfileView
+	activeID string
+}
+
+func (m *mockHubController) ListHubs(context.Context) ([]state.HubProfileView, string, error) {
+	return m.hubs, m.activeID, nil
+}
+func (m *mockHubController) SwitchHub(_ context.Context, hubID string) error {
+	m.activeID = hubID
+	return nil
+}
+func (m *mockHubController) AddAndConnectHub(_ context.Context, params state.HubConnectParams) (state.HubProfileView, error) {
+	p := state.HubProfileView{ID: "hub-new", Name: params.Name, Kind: "remote", Address: params.Address, Active: params.Activate}
+	m.hubs = append(m.hubs, p)
+	if params.Activate {
+		m.activeID = p.ID
+	}
+	return p, nil
+}
+func (m *mockHubController) TestHub(_ context.Context, params state.HubConnectParams) (state.HubProfileView, error) {
+	return state.HubProfileView{Name: params.Name, Address: params.Address, Platform: "linux", Arch: "amd64"}, nil
+}
+func (m *mockHubController) RemoveHub(_ context.Context, hubID string) error { return nil }
+func (m *mockHubController) JoinCurrentHubAsPeer(_ context.Context, _ string) (protocol.Host, error) {
+	return protocol.Host{ID: "peer-mac", Name: "MacBook Pro"}, nil
+}
+
+func TestAppStateRemoteHubAndResetForHubSwitch(t *testing.T) {
+	st := state.NewAppState(nil)
+
+	// 1. Default local hub checks.
+	if st.IsRemoteHub() {
+		t.Fatalf("expected default AppState to be local hub, got %+v", st.ActiveHub)
+	}
+	if st.ActiveHub.ID != "local" || st.ActiveHubLabel() != "Local" {
+		t.Fatalf("unexpected default ActiveHub=%+v label=%q", st.ActiveHub, st.ActiveHubLabel())
+	}
+	if !st.IsLocalMacHost("") || !st.IsLocalMacHost("local") {
+		t.Fatalf("expected local host on local hub to report IsLocalMacHost=true")
+	}
+	if st.IsLocalMacHost("host-remote-1") {
+		t.Fatalf("expected remote host to report IsLocalMacHost=false")
+	}
+
+	// 2. RefreshHubs nil-safe, then backed by mock HubController switching to remote VPS.
+	st.RefreshHubs() // nil-safe no-op
+	ctrl := &mockHubController{
+		activeID: "hub-vps-1",
+		hubs: []state.HubProfileView{
+			state.DefaultLocalHubProfile(),
+			{ID: "hub-vps-1", Name: "prod-vps", Kind: "remote", Address: "https://vps.tailnet:3773", Hostname: "vps-01", Platform: "linux", Arch: "amd64"},
+		},
+	}
+	st.Hubs = ctrl
+	st.RefreshHubs()
+
+	if !st.IsRemoteHub() {
+		t.Fatalf("expected IsRemoteHub=true after RefreshHubs, got %+v", st.ActiveHub)
+	}
+	if st.ActiveHubLabel() != "prod-vps" {
+		t.Fatalf("expected ActiveHubLabel=prod-vps, got %q", st.ActiveHubLabel())
+	}
+	if st.IsLocalMacHost("") || st.IsLocalMacHost("local") || st.IsLocalMacHost("host-remote-1") {
+		t.Fatalf("expected IsLocalMacHost=false for every host while connected to remote VPS hub")
+	}
+	if got := st.HostDisplayName(""); got != "prod-vps" {
+		t.Fatalf("HostDisplayName(\"\") on remote hub = %q, want prod-vps", got)
+	}
+
+	// ActiveHubLabel fallback chain: Name -> Hostname -> Remote VPS
+	st.ActiveHub.Name = ""
+	if st.ActiveHubLabel() != "vps-01" {
+		t.Fatalf("expected hostname fallback vps-01, got %q", st.ActiveHubLabel())
+	}
+	st.ActiveHub.Hostname = ""
+	if st.ActiveHubLabel() != "Remote VPS" {
+		t.Fatalf("expected default fallback Remote VPS, got %q", st.ActiveHubLabel())
+	}
+
+	// 3. ResetForHubSwitch clears all hub-scoped caches and resets open tabs to RouteNew.
+	st.Projects = []protocol.Project{{ID: "p1", Name: "repo"}}
+	st.Worktrees = []protocol.Worktree{{ID: "wt1", ProjectID: "p1", Path: "/repo/wt"}}
+	st.Threads = []protocol.Thread{{ID: "th-old", Title: "Old Hub Thread"}}
+	st.Captains = []protocol.Thread{{ID: "cap-old", Kind: protocol.ThreadKindCaptain}}
+	st.ActiveMessages["th-old"] = []protocol.Message{{ID: "m1", Text: "hi"}}
+	st.ActiveTurnItems["th-old"] = []protocol.TurnItem{{ID: "ti1"}}
+	st.ActiveRequests["th-old"] = []protocol.RuntimeRequest{{ID: "req1", Status: protocol.RequestStatusPending}}
+	st.QueuedMessages["th-old"] = []protocol.QueuedMessage{{ID: "q1"}}
+	st.CommandOutputs["ti1"] = "out"
+	st.Hosts = []protocol.Host{{ID: "h1", Name: "host"}}
+	st.SandboxProviders = []protocol.SandboxProviderInfo{{ID: protocol.SandboxProviderBoat}}
+	st.Sandboxes = []protocol.SandboxInstance{{ID: "sb1"}}
+	st.SetProviders([]protocol.ProviderInfo{{ID: "claude", Models: []protocol.ModelInfo{{ID: "m1"}}}})
+	st.Automations = []protocol.Automation{{ID: "a1"}}
+	st.DriveVolumes = []protocol.DriveVolume{{ID: "v1"}}
+	st.MemoryTopics = []protocol.MemoryTopic{{ID: "mem1"}}
+	st.MCPServers = []protocol.MCPServer{{ID: "mcp1"}}
+	st.NewTab(state.Route{Kind: state.RouteThread, ID: "th-old"})
+
+	st.ResetForHubSwitch()
+
+	if len(st.Projects) != 0 || len(st.Worktrees) != 0 || len(st.Threads) != 0 || len(st.Captains) != 0 ||
+		len(st.ActiveMessages) != 0 || len(st.ActiveTurnItems) != 0 || len(st.ActiveRequests) != 0 ||
+		len(st.QueuedMessages) != 0 || len(st.CommandOutputs) != 0 || len(st.Hosts) != 0 ||
+		len(st.SandboxProviders) != 0 || len(st.Sandboxes) != 0 || len(st.Providers) != 0 || len(st.Models) != 0 ||
+		st.ProvidersLoaded || len(st.Automations) != 0 || len(st.DriveVolumes) != 0 ||
+		len(st.MemoryTopics) != 0 || len(st.MCPServers) != 0 || len(st.Layouts) != 0 || len(st.ClosedTabs) != 0 {
+		t.Fatalf("ResetForHubSwitch left stale hub state behind")
+	}
+	if len(st.Tabs) != 1 || st.ActiveRoute().Kind != state.RouteNew {
+		t.Fatalf("expected single RouteNew tab after ResetForHubSwitch, got tabs=%+v route=%+v", st.Tabs, st.ActiveRoute())
 	}
 }

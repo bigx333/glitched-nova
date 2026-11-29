@@ -1086,3 +1086,71 @@ func TestSidebarMachinesSettingsHostBadgeAndMoveHost(t *testing.T) {
 		t.Fatalf("expected success toast with patch warning, got %+v", st.Toasts)
 	}
 }
+
+func TestTopBarHubPillLocalAndRemoteVPS(t *testing.T) {
+	st := seedTestState()
+	st.Navigate(state.Route{Kind: state.RouteNew})
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}, 1280, 800)
+
+	// 1. Local hub connected: shows "Local" pill; clicking navigates to Settings -> devices.
+	if !tt.HasText("Local") {
+		t.Fatalf("expected Local top-bar pill; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Local"); err != nil {
+		t.Fatalf("click Local hub pill failed: %v", err)
+	}
+	tt.Frame()
+	if got := st.ActiveRoute(); got.Kind != state.RouteSettings || got.Section != "devices" {
+		t.Fatalf("expected RouteSettings/devices after clicking Local pill, got %+v", got)
+	}
+
+	// 2. Remote VPS hub connected: shows "VPS · prod-vps" and navigates on click.
+	st.Navigate(state.Route{Kind: state.RouteNew})
+	st.ActiveHub = state.HubProfileView{
+		ID:       "hub-vps-1",
+		Name:     "prod-vps",
+		Kind:     "remote",
+		Address:  "https://vps.tailnet:3773",
+		Hostname: "vps-01",
+		Active:   true,
+	}
+	st.Connection = state.ConnConnected
+	tt.Frame()
+	if !tt.HasText("VPS · prod-vps") {
+		t.Fatalf("expected 'VPS · prod-vps' pill; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("VPS · prod-vps"); err != nil {
+		t.Fatalf("click VPS pill failed: %v", err)
+	}
+	tt.Frame()
+	if got := st.ActiveRoute(); got.Kind != state.RouteSettings || got.Section != "devices" {
+		t.Fatalf("expected RouteSettings/devices after clicking VPS pill, got %+v", got)
+	}
+
+	// 3. HubSwitching state: displays "Switching…".
+	st.HubSwitching = true
+	tt.Frame()
+	if !tt.HasText("Switching…") {
+		t.Fatalf("expected 'Switching…' pill during hub switch; texts=%q", tt.Texts())
+	}
+	st.HubSwitching = false
+
+	// 4. Disconnected remote VPS hub: shows "VPS Offline · prod-vps" and navigates back to devices on click.
+	st.Navigate(state.Route{Kind: state.RouteNew})
+	st.Connection = state.ConnDisconnected
+	st.ConnectionError = "dial tcp timeout"
+	tt.Frame()
+	if !tt.HasText("VPS Offline · prod-vps") {
+		t.Fatalf("expected 'VPS Offline · prod-vps' pill; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("VPS Offline · prod-vps"); err != nil {
+		t.Fatalf("click VPS Offline pill failed: %v", err)
+	}
+	tt.Frame()
+	if got := st.ActiveRoute(); got.Kind != state.RouteSettings || got.Section != "devices" {
+		t.Fatalf("expected RouteSettings/devices after clicking VPS Offline pill, got %+v", got)
+	}
+}

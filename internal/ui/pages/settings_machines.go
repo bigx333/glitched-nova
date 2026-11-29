@@ -214,6 +214,31 @@ func fetchMachinesAndSandboxes(st *state.AppState, ss *settingsPageState, force 
 	})
 }
 
+func runHubOp(st *state.AppState, call func(ctx context.Context) error, onDone func(err error)) {
+	if st == nil || st.Hubs == nil || call == nil {
+		return
+	}
+	if st.Window() == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		err := call(ctx)
+		if onDone != nil {
+			onDone(err)
+		}
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		err := call(ctx)
+		if onDone != nil {
+			st.Dispatch(func() {
+				onDone(err)
+			})
+		}
+	}()
+}
+
 func (p *Pages) renderSettingsMachinesAndSandboxes(c *ui.Context, st *state.AppState, q string) {
 	ss := &p.Settings
 	if ss.HostTestResults == nil {
@@ -227,11 +252,19 @@ func (p *Pages) renderSettingsMachinesAndSandboxes(c *ui.Context, st *state.AppS
 		tab.Route.SubPath = ""
 	}
 
+	if !ss.HubsFetched && st.Hubs != nil {
+		ss.HubsFetched = true
+		st.RefreshHubs()
+	}
+
 	if !ss.DevicesFetched && !ss.DevicesLoading && len(st.Hosts) == 0 && len(st.SandboxProviders) == 0 && len(st.Sandboxes) == 0 {
 		fetchMachinesAndSandboxes(st, ss, false)
 	}
 
-	// 1. Local machine card
+	// 0. Active Hub (Control Server) card
+	p.renderActiveHubCard(c, st, q)
+
+	// 1. Local machine / Hub server card
 	p.renderLocalMachineCard(c, st, q)
 
 	// 2. Remote computers (Machines) card
@@ -244,27 +277,409 @@ func (p *Pages) renderSettingsMachinesAndSandboxes(c *ui.Context, st *state.AppS
 	p.renderManagedSandboxesCard(c, st, q)
 }
 
+func (p *Pages) renderActiveHubCard(c *ui.Context, st *state.AppState, q string) {
+	pal := theme.Current(c)
+	tk := capyStyle(pal)
+	ss := &p.Settings
+
+	toggleLbl := "Connect to VPS / Remote Hub"
+	toggleIcon := "plus"
+	if ss.ShowConnectHub {
+		toggleLbl = "Close form"
+		toggleIcon = "xmark"
+	}
+	capySectionHeading(c, "Active Hub (Control Server)", func() {
+		primaryActionButton(c, "hub-connect-toggle", toggleIcon, toggleLbl, func() {
+			ss.ShowConnectHub = !ss.ShowConnectHub
+			if !ss.ShowConnectHub {
+				ss.HubStatusMessage = ""
+				ss.HubStatusIsError = false
+			}
+		})
+	})
+
+	dividedSettingsCard(c, "set-hub-card", func() {
+		// Current active hub summary row
+		activeHub := st.ActiveHub
+		if activeHub.ID == "" {
+			activeHub = state.DefaultLocalHubProfile()
+		}
+		isRemote := st.IsRemoteHub()
+		activeName := nonEmpty(activeHub.Name, st.ActiveHubLabel())
+		kindLabel := "Local daemon"
+		kindFG, kindBG := tk.Muted1, tk.Secondary
+		if isRemote {
+			kindLabel = "Remote VPS"
+			kindFG, kindBG = tk.PrimaryInk, pal.AccentSoft
+		}
+
+		connLabel := "Connected"
+		connFG, connBG := tk.Success, pal.SuccessSoft
+		switch {
+		case st.HubSwitching:
+			connLabel = "Switching…"
+			connFG, connBG = tk.PrimaryInk, pal.AccentSoft
+		case st.Connection == state.ConnReconnecting:
+			connLabel = "Reconnecting"
+			connFG, connBG = tk.WarningFg, pal.WarningSoft
+		case st.Connection != state.ConnConnected:
+			connLabel = "Offline"
+			connFG, connBG = tk.Destructive, pal.DangerSoft
+		}
+
+		matched := q != "" && matchesQuery(q, activeName, activeHub.Address, activeHub.Hostname, kindLabel, "hub vps remote control server local daemon")
+		summaryRow := ui.Row(c.Key("hub-active-row")).
+			FillWidth().
+			Padding(12, 16).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Gap(12)
+		if matched {
+			summaryRow.Background(pal.AccentSoft)
+		}
+		summaryRow.Children(func() {
+			ui.Column(c).Grow(1).Gap(3).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(7).Wrap().Children(func() {
+					ui.Box(c).Size(8, 8).Radius(4).Background(connFG).Shrink(0)
+					ui.Text(c, activeName).FontSize(13).FontWeight(500).TextColor(pal.Text)
+					theme.Badge(c, kindLabel, kindFG, kindBG)
+					theme.Badge(c, connLabel, connFG, connBG)
+					if activeHub.Platform != "" || activeHub.Arch != "" {
+						plat := strings.Trim(activeHub.Platform+"/"+activeHub.Arch, "/")
+						theme.Badge(c, plat, tk.Muted1, tk.Secondary)
+					}
+					if activeHub.Version != "" {
+						theme.Badge(c, activeHub.Version, tk.Muted2, tk.Secondary)
+					}
+				})
+				if isRemote && strings.TrimSpace(activeHub.Address) != "" {
+					ui.Text(c, activeHub.Address).Font("monospace").FontSize(11.5).TextColor(tk.Muted2).SingleLine()
+				}
+			})
+		})
+
+		// Collapsible Connect to VPS / Remote Hub form
+		if ss.ShowConnectHub {
+			p.renderConnectHubForm(c, st)
+		}
+
+		// Saved hubs list (shown whenever multiple hubs or a remote hub exist)
+		showSavedList := len(st.SavedHubs) > 1
+		if !showSavedList && len(st.SavedHubs) == 1 && strings.EqualFold(st.SavedHubs[0].Kind, "remote") {
+			showSavedList = true
+		}
+		if showSavedList {
+			for _, h := range st.SavedHubs {
+				hub := h
+				isCurrent := hub.Active || (hub.ID != "" && hub.ID == activeHub.ID)
+				isLocalHub := hub.ID == "local" || strings.EqualFold(hub.Kind, "local")
+				hubName := nonEmpty(hub.Name, nonEmpty(hub.Hostname, hub.ID))
+				row := ui.Row(c.Key("hub-saved-"+hub.ID)).
+					FillWidth().
+					Padding(10, 16).
+					AlignItems(ui.Center).
+					Justify(ui.SpaceBetween).
+					Gap(10)
+				row.Children(func() {
+					ui.Column(c).Grow(1).Gap(2).Children(func() {
+						ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
+							ui.Text(c, hubName).FontSize(12.5).FontWeight(500).TextColor(pal.Text)
+							if isLocalHub {
+								theme.Badge(c, "Local", tk.Muted1, tk.Secondary)
+							} else {
+								theme.Badge(c, "VPS", tk.PrimaryInk, pal.AccentSoft)
+							}
+							if isCurrent {
+								theme.Badge(c, "Active", tk.Success, pal.SuccessSoft)
+							}
+							if hub.Platform != "" || hub.Arch != "" {
+								plat := strings.Trim(hub.Platform+"/"+hub.Arch, "/")
+								theme.Badge(c, plat, tk.Muted2, tk.Secondary)
+							}
+						})
+						if !isLocalHub && strings.TrimSpace(hub.Address) != "" {
+							ui.Text(c, hub.Address).Font("monospace").FontSize(11).TextColor(tk.Muted2).SingleLine()
+						}
+					})
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+						hid := hub.ID
+						hname := hubName
+						switchBtn := subtleActionButton(c, "hub-switch-"+hid, "arrow.left.arrow.right", "Switch", false, func() {
+							if isCurrent || st.HubSwitching || ss.HubActionBusy || st.Hubs == nil {
+								return
+							}
+							st.HubSwitching = true
+							ss.HubActionBusy = true
+							ss.HubStatusMessage = ""
+							ss.HubStatusIsError = false
+							runHubOp(st, func(ctx context.Context) error {
+								return st.Hubs.SwitchHub(ctx, hid)
+							}, func(err error) {
+								st.HubSwitching = false
+								ss.HubActionBusy = false
+								if err != nil {
+									ss.HubStatusMessage = err.Error()
+									ss.HubStatusIsError = true
+									st.PushToast(state.ToastError, "Hub switch failed", err.Error())
+									return
+								}
+								ss.DevicesFetched = false
+								st.RefreshHubs()
+								st.PushToast(state.ToastSuccess, "Switched hub", hname)
+							})
+						}).Label("Switch to " + hname)
+						if isCurrent || st.HubSwitching || ss.HubActionBusy || st.Hubs == nil {
+							switchBtn.Disabled(true).Opacity(0.45)
+						}
+
+						if !isLocalHub {
+							remBtn := subtleActionButton(c, "hub-rem-"+hid, "trash", "Remove", true, func() {
+								if ss.HubActionBusy || st.HubSwitching || st.Hubs == nil {
+									return
+								}
+								ss.HubActionBusy = true
+								runHubOp(st, func(ctx context.Context) error {
+									return st.Hubs.RemoveHub(ctx, hid)
+								}, func(err error) {
+									ss.HubActionBusy = false
+									if err != nil {
+										st.PushToast(state.ToastError, "Remove hub failed", err.Error())
+										return
+									}
+									st.RefreshHubs()
+									st.PushToast(state.ToastInfo, "Hub removed", hname)
+								})
+							}).Label("Remove hub " + hname)
+							if ss.HubActionBusy || st.HubSwitching || st.Hubs == nil {
+								remBtn.Disabled(true).Opacity(0.45)
+							}
+						}
+					})
+				})
+			}
+		}
+	})
+}
+
+func (p *Pages) renderConnectHubForm(c *ui.Context, st *state.AppState) {
+	pal := theme.Current(c)
+	tk := capyStyle(pal)
+	ss := &p.Settings
+
+	buildParams := func(activate bool) state.HubConnectParams {
+		params := state.HubConnectParams{
+			Name:     strings.TrimSpace(ss.HubDraftName),
+			Address:  strings.TrimSpace(ss.HubDraftAddress),
+			Activate: activate,
+		}
+		if ss.ConnectHubMode == 0 {
+			params.PairingCode = strings.TrimSpace(ss.HubDraftPairingCode)
+		} else {
+			params.Token = strings.TrimSpace(ss.HubDraftToken)
+			params.TokenHeader = strings.TrimSpace(ss.HubDraftTokenHeader)
+		}
+		return params
+	}
+
+	ui.Column(c.Key("hub-connect-form")).FillWidth().Padding(14, 16).Background(tk.Section).Gap(10).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+			ui.Text(c, "Connect to VPS / Remote Hub").FontSize(13).FontWeight(500).TextColor(pal.Text)
+			ui.Segmented(c.Key("hub-connect-mode"), &ss.ConnectHubMode, "Pair with code", "URL + Token").Label("Hub auth mode")
+		})
+
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.TextInput(c.Key("hub-addr"), &ss.HubDraftAddress).Grow(1).Height(28).Placeholder("https://vps.tailnet:3773").Label("Hub URL")
+			ui.TextInput(c.Key("hub-name"), &ss.HubDraftName).Width(170).Height(28).Placeholder("my-vps (optional)").Label("Hub display name")
+		})
+
+		if ss.ConnectHubMode == 0 {
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.TextInput(c.Key("hub-pair-code"), &ss.HubDraftPairingCode).Grow(1).Height(28).Placeholder("CAPY-XXXX-XXXX").Label("Hub pairing code")
+			})
+		} else {
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.TextInput(c.Key("hub-token"), &ss.HubDraftToken).Grow(1).Height(28).Password().Placeholder("Bearer token").Label("Hub bearer token")
+				ui.TextInput(c.Key("hub-token-header"), &ss.HubDraftTokenHeader).Width(190).Height(28).Placeholder("Token header (optional)").Label("Hub token header")
+			})
+		}
+
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+			ui.Box(c).Grow(1).Children(func() {
+				if ss.HubStatusMessage != "" {
+					msgColor := tk.Success
+					if ss.HubStatusIsError {
+						msgColor = tk.Destructive
+					}
+					ui.Text(c, ss.HubStatusMessage).FontSize(12).TextColor(msgColor)
+				}
+			})
+
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+				testBtn := subtleActionButton(c, "hub-test-btn", "checkmark", "Test", false, func() {
+					if ss.HubActionBusy || st.HubSwitching {
+						return
+					}
+					if st.Hubs == nil {
+						ss.HubStatusMessage = "Hub controller unavailable."
+						ss.HubStatusIsError = true
+						return
+					}
+					params := buildParams(false)
+					if params.Address == "" {
+						ss.HubStatusMessage = "Enter a hub URL first."
+						ss.HubStatusIsError = true
+						return
+					}
+					ss.HubActionBusy = true
+					ss.HubStatusMessage = "Testing hub connection…"
+					ss.HubStatusIsError = false
+					var tested state.HubProfileView
+					runHubOp(st, func(ctx context.Context) error {
+						var err error
+						tested, err = st.Hubs.TestHub(ctx, params)
+						return err
+					}, func(err error) {
+						ss.HubActionBusy = false
+						if err != nil {
+							ss.HubStatusMessage = err.Error()
+							ss.HubStatusIsError = true
+							st.PushToast(state.ToastError, "Hub test failed", err.Error())
+							return
+						}
+						info := nonEmpty(tested.Hostname, nonEmpty(tested.Name, params.Address))
+						if tested.Platform != "" || tested.Arch != "" {
+							info += " (" + strings.Trim(tested.Platform+"/"+tested.Arch, "/") + ")"
+						}
+						if tested.Version != "" {
+							info += " " + tested.Version
+						}
+						ss.HubStatusMessage = "Reachable: " + info
+						ss.HubStatusIsError = false
+						st.PushToast(state.ToastSuccess, "Hub reachable", info)
+					})
+				}).Label("Test hub")
+				if ss.HubActionBusy || st.HubSwitching {
+					testBtn.Disabled(true).Opacity(0.45)
+				}
+
+				connectLbl := "Connect & Switch"
+				if st.HubSwitching {
+					connectLbl = "Connecting…"
+				}
+				connBtn := primaryActionButton(c, "hub-connect-btn", "bolt", connectLbl, func() {
+					if ss.HubActionBusy || st.HubSwitching {
+						return
+					}
+					if st.Hubs == nil {
+						ss.HubStatusMessage = "Hub controller unavailable."
+						ss.HubStatusIsError = true
+						return
+					}
+					params := buildParams(true)
+					if params.Address == "" {
+						ss.HubStatusMessage = "Enter a hub URL to connect."
+						ss.HubStatusIsError = true
+						return
+					}
+					if ss.ConnectHubMode == 0 && params.PairingCode == "" {
+						ss.HubStatusMessage = "Enter a one-time pairing code (or switch to URL + Token)."
+						ss.HubStatusIsError = true
+						return
+					}
+					st.HubSwitching = true
+					ss.HubActionBusy = true
+					ss.HubStatusMessage = ""
+					ss.HubStatusIsError = false
+					var added state.HubProfileView
+					runHubOp(st, func(ctx context.Context) error {
+						var err error
+						added, err = st.Hubs.AddAndConnectHub(ctx, params)
+						return err
+					}, func(err error) {
+						st.HubSwitching = false
+						ss.HubActionBusy = false
+						if err != nil {
+							ss.HubStatusMessage = err.Error()
+							ss.HubStatusIsError = true
+							st.PushToast(state.ToastError, "Hub connection failed", err.Error())
+							return
+						}
+						if added.ID != "" {
+							added.Active = true
+							st.ActiveHub = added
+						}
+						ss.HubDraftAddress = ""
+						ss.HubDraftPairingCode = ""
+						ss.HubDraftToken = ""
+						ss.HubDraftTokenHeader = ""
+						ss.HubDraftName = ""
+						ss.HubStatusMessage = ""
+						ss.HubStatusIsError = false
+						ss.ShowConnectHub = false
+						ss.DevicesFetched = false
+						st.RefreshHubs()
+						st.PushToast(state.ToastSuccess, "Connected to VPS hub", nonEmpty(added.Name, nonEmpty(added.Hostname, params.Address)))
+					})
+				}).Label("Connect & Switch")
+				if ss.HubActionBusy || st.HubSwitching {
+					connBtn.Disabled(true).Opacity(0.45)
+				}
+			})
+		})
+	})
+}
+
 func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q string) {
 	pal := theme.Current(c)
 	tk := capyStyle(pal)
 	ss := &p.Settings
 	services := c.Services()
+	isRemoteHub := st.IsRemoteHub()
 
-	capySectionHeading(c, "Local machine", nil)
+	sectionTitle := "Local machine"
+	if isRemoteHub {
+		hostName := nonEmpty(st.ActiveHub.Hostname, st.ActiveHubLabel())
+		if h, ok := st.HostByID("local"); ok && strings.TrimSpace(h.Hostname) != "" {
+			hostName = strings.TrimSpace(h.Hostname)
+		}
+		sectionTitle = fmt.Sprintf("Hub server (%s)", hostName)
+	}
+
+	capySectionHeading(c, sectionTitle, nil)
+	if isRemoteHub {
+		ui.Text(c, "Threads created on this host run directly on your connected VPS hub.").
+			FontSize(12).
+			TextColor(tk.Muted1).
+			Padding(0, 0, 4, 0)
+	}
 	dividedSettingsCard(c, "set-dev-card", func() {
-		settingRowItem(c, "dev-awake", "Keep awake while running", "Prevent macOS idle sleep while local agent runs are active.", "keep awake sleep caffeinate", q, func() {
+		awakeTitle := "Keep awake while running"
+		awakeSub := "Prevent macOS idle sleep while local agent runs are active."
+		clonePlaceholder := "~/Projects"
+		wtTitle := "Local storage path for thread git worktrees."
+		wtPlaceholder := "~/.capy-local/worktrees"
+		savedToast := "Local machine settings updated"
+		if isRemoteHub {
+			awakeTitle = "Hub keep-awake"
+			awakeSub = "Prevent the connected hub server from idling while agent runs are active."
+			clonePlaceholder = "/srv/repos"
+			wtTitle = "Storage path on the hub server for thread git worktrees."
+			wtPlaceholder = "/var/lib/capy/worktrees"
+			savedToast = "Hub server settings updated"
+		}
+		settingRowItem(c, "dev-awake", awakeTitle, awakeSub, "keep awake sleep caffeinate hub", q, func() {
 			if ui.Switch(c.Key("set-dev-awake"), &st.Preferences.KeepAwake).Changed() {
 				persistPrefs(st)
 			}
 		})
 		settingRowItem(c, "dev-clone", "Clone folder", "Default folder for cloned repositories.", "clone folder directory", q, func() {
-			ui.TextInput(c.Key("set-clone-dir"), &st.Preferences.CloneFolder).Width(240).Height(28).Placeholder("~/Projects")
+			ui.TextInput(c.Key("set-clone-dir"), &st.Preferences.CloneFolder).Width(240).Height(28).Placeholder(clonePlaceholder)
 		})
-		settingRowItem(c, "dev-wt", "Worktree folder", "Local storage path for thread git worktrees.", "worktree folder directory", q, func() {
-			ui.TextInput(c.Key("set-dev-wt"), &st.Preferences.WorktreeFolder).Width(220).Height(28).Placeholder("~/.capy-local/worktrees")
+		settingRowItem(c, "dev-wt", "Worktree folder", wtTitle, "worktree folder directory", q, func() {
+			ui.TextInput(c.Key("set-dev-wt"), &st.Preferences.WorktreeFolder).Width(220).Height(28).Placeholder(wtPlaceholder)
 			primaryActionButton(c, "set-dev-save", "checkmark", "Save", func() {
 				persistPrefs(st)
-				st.PushToast(state.ToastSuccess, "Saved", "Local machine settings updated")
+				st.PushToast(state.ToastSuccess, "Saved", savedToast)
 			})
 		})
 		settingRowItem(c, "dev-share", "Machine pairing", "Generate a one-time pairing code so another Capy desktop can connect to this daemon.", "share pair pairing code remote host", q, func() {
@@ -353,6 +768,37 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 	}
 
 	capySectionHeading(c, "Remote computers", func() {
+		if st.IsRemoteHub() && st.Hubs != nil {
+			peerLbl := "Pair this MacBook as a peer"
+			if ss.PeerJoinBusy {
+				peerLbl = "Pairing MacBook…"
+			}
+			peerBtn := subtleActionButton(c, "mach-join-peer", "laptopcomputer", peerLbl, false, func() {
+				if ss.PeerJoinBusy || st.Hubs == nil {
+					return
+				}
+				ss.PeerJoinBusy = true
+				var peerHost protocol.Host
+				runHubOp(st, func(ctx context.Context) error {
+					var err error
+					peerHost, err = st.Hubs.JoinCurrentHubAsPeer(ctx, "")
+					return err
+				}, func(err error) {
+					ss.PeerJoinBusy = false
+					if err != nil {
+						st.PushToast(state.ToastError, "MacBook peer pairing failed", err.Error())
+						return
+					}
+					if peerHost.ID != "" {
+						st.UpsertHost(peerHost)
+					}
+					st.PushToast(state.ToastSuccess, "MacBook paired as peer", nonEmpty(peerHost.Name, "This MacBook is now registered with your VPS hub."))
+				})
+			}).Label("Pair this MacBook as a peer")
+			if ss.PeerJoinBusy {
+				peerBtn.Disabled(true).Opacity(0.45)
+			}
+		}
 		discoverLbl := "Discover Tailscale"
 		if ss.TailscaleScanning {
 			discoverLbl = "Scanning…"

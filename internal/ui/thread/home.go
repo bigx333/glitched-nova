@@ -86,8 +86,8 @@ func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 					MaxWidth(712).
 					Gap(0).
 					Children(func() {
-						// Empty-state welcome project picker when no local projects are configured yet.
-						if !st.IsRemoteHost(cs.HostID) && len(hostProjects) == 0 && !cs.SkipProjectSetup {
+						// Empty-state welcome project picker when no local Mac projects are configured yet.
+						if st.IsLocalMacHost(cs.HostID) && len(hostProjects) == 0 && !cs.SkipProjectSetup {
 							ui.Column(c).FillWidth().Padding(0, 0, 14, 0).Children(func() {
 								renderHomeWelcomeCard(c, st, cs)
 							})
@@ -95,6 +95,11 @@ func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 
 						// Above-composer bare control strip: ProjectSelect, RunOnSelect, BranchSelect
 						renderHomeControlBar(c, st, cs)
+
+						// Inline Add Remote Project strip (path or Git clone) when targeting a VPS hub or remote host.
+						if cs.ShowRemoteProjectStrip && !st.IsLocalMacHost(cs.HostID) {
+							renderHomeRemoteProjectStrip(c, st, cs)
+						}
 
 						// Full rich Capy composer card
 						renderComposer(c, st, cs, composerOptions{
@@ -156,7 +161,7 @@ func renderHomeWelcomeCard(c *ui.Context, st *state.AppState, cs *composerState)
 				Radius(capyRadiusControl).
 				Placeholder("Repository path (e.g. /Users/dev/capy)").
 				FontSize(12.5)
-			if OnAddProjectFolder != nil {
+			if OnAddProjectFolder != nil && st.IsLocalMacHost(cs.HostID) {
 				browseBtn := ui.Button(c.Key("welcome-browse-folder"), "Browse…").
 					Height(28).
 					Padding(0, 10).
@@ -190,7 +195,7 @@ func renderHomeWelcomeCard(c *ui.Context, st *state.AppState, cs *composerState)
 			addBtn.OnClick(func() {
 				rootPath := strings.TrimSpace(cs.NewProjectPath)
 				name := strings.TrimSpace(cs.NewProjectName)
-				if rootPath == "" && OnAddProjectFolder != nil {
+				if rootPath == "" && OnAddProjectFolder != nil && st.IsLocalMacHost(cs.HostID) {
 					OnAddProjectFolder(func(picked string) {
 						picked = strings.TrimSpace(picked)
 						if picked == "" {
@@ -240,10 +245,17 @@ func upsertProjectInState(st *state.AppState, proj protocol.Project) {
 }
 
 func createLocalProject(st *state.AppState, cs *composerState, name, rootPath string) {
+	createProjectOnHost(st, cs, "", name, rootPath)
+}
+
+func createProjectOnHost(st *state.AppState, cs *composerState, hostID, name, rootPath string) {
 	params := protocol.ProjectCreateParams{
+		HostID:   strings.TrimSpace(hostID),
 		Name:     name,
 		RootPath: rootPath,
 	}
+	cs.RemoteProjectBusy = true
+	cs.RemoteProjectError = ""
 	var created protocol.Project
 	runBackend(st, func(ctx context.Context) error {
 		proj, err := st.Backend.CreateProject(ctx, params)
@@ -253,14 +265,17 @@ func createLocalProject(st *state.AppState, cs *composerState, name, rootPath st
 		created = proj
 		return nil
 	}, func(err error) {
+		cs.RemoteProjectBusy = false
 		if err != nil {
 			if !errors.Is(err, state.ErrBackendUnavailable) {
+				cs.RemoteProjectError = err.Error()
 				st.PushToast(state.ToastError, "Failed to add project", err.Error())
 				return
 			}
 			now := time.Now()
 			created = protocol.Project{
 				ID:            fmt.Sprintf("proj-%d", now.UnixNano()),
+				HostID:        params.HostID,
 				Name:          name,
 				RootPath:      rootPath,
 				DefaultBranch: "main",
@@ -269,8 +284,12 @@ func createLocalProject(st *state.AppState, cs *composerState, name, rootPath st
 			}
 		}
 		if created.ID == "" {
+			cs.RemoteProjectError = "daemon returned an empty project ID"
 			st.PushToast(state.ToastError, "Failed to add project", "daemon returned an empty project ID")
 			return
+		}
+		if created.HostID == "" && params.HostID != "" {
+			created.HostID = params.HostID
 		}
 		upsertProjectInState(st, created)
 		cs.ProjectID = created.ID
@@ -283,8 +302,221 @@ func createLocalProject(st *state.AppState, cs *composerState, name, rootPath st
 		cs.ShowCustomWorktreeInput = false
 		cs.NewProjectName = ""
 		cs.NewProjectPath = ""
+		cs.RemoteProjectName = ""
+		cs.RemoteProjectPath = ""
+		cs.RemoteCloneURL = ""
+		cs.RemoteCloneTargetDir = ""
+		cs.RemoteProjectError = ""
+		cs.ShowRemoteProjectStrip = false
 		cs.SkipProjectSetup = false
 		st.PushToast(state.ToastSuccess, "Project added", created.Name)
+	})
+}
+
+func deriveRemoteRepoName(repoURL, clonedPath string) string {
+	trimmedPath := strings.TrimRight(strings.TrimSpace(clonedPath), "/")
+	if trimmedPath != "" {
+		if base := filepath.Base(trimmedPath); base != "" && base != "." && base != "/" {
+			return base
+		}
+	}
+	u := strings.TrimSpace(repoURL)
+	u = strings.TrimSuffix(u, ".git")
+	u = strings.TrimRight(u, "/")
+	if idx := strings.LastIndexAny(u, "/:"); idx >= 0 && idx+1 < len(u) {
+		return u[idx+1:]
+	}
+	if u != "" {
+		return u
+	}
+	return "project"
+}
+
+func cloneAndCreateProjectOnHost(st *state.AppState, cs *composerState, hostID, repoURL, targetDir string) {
+	targetHostID := strings.TrimSpace(hostID)
+	cs.RemoteProjectBusy = true
+	cs.RemoteProjectError = ""
+	var (
+		cloneRes protocol.ProjectCloneResult
+		created  protocol.Project
+	)
+	runBackend(st, func(ctx context.Context) error {
+		if err := st.Backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
+			HostID:    targetHostID,
+			RemoteURL: repoURL,
+			TargetDir: targetDir,
+		}, &cloneRes); err != nil {
+			return err
+		}
+		clonedPath := strings.TrimSpace(cloneRes.Path)
+		if clonedPath == "" {
+			return fmt.Errorf("daemon returned empty cloned repository path")
+		}
+		projName := deriveRemoteRepoName(repoURL, clonedPath)
+		proj, err := st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
+			HostID:        targetHostID,
+			Name:          projName,
+			RootPath:      clonedPath,
+			DefaultBranch: cloneRes.Checkout.Branch,
+		})
+		if err != nil {
+			return err
+		}
+		created = proj
+		return nil
+	}, func(err error) {
+		cs.RemoteProjectBusy = false
+		if err != nil {
+			cs.RemoteProjectError = err.Error()
+			st.PushToast(state.ToastError, "Clone failed", err.Error())
+			return
+		}
+		if created.ID == "" {
+			cs.RemoteProjectError = "daemon returned an empty project ID"
+			st.PushToast(state.ToastError, "Clone failed", "daemon returned an empty project ID")
+			return
+		}
+		if created.HostID == "" && targetHostID != "" {
+			created.HostID = targetHostID
+		}
+		upsertProjectInState(st, created)
+		cs.ProjectID = created.ID
+		cs.Branch = created.DefaultBranch
+		if cs.Branch == "" {
+			cs.Branch = "main"
+		}
+		cs.RunOn = "worktree"
+		cs.WorktreePath = ""
+		cs.ShowCustomWorktreeInput = false
+		cs.RemoteCloneURL = ""
+		cs.RemoteCloneTargetDir = ""
+		cs.RemoteProjectError = ""
+		cs.ShowRemoteProjectStrip = false
+		cs.SkipProjectSetup = false
+		st.PushToast(state.ToastSuccess, "Repository cloned", created.Name)
+	})
+}
+
+func renderHomeRemoteProjectStrip(c *ui.Context, st *state.AppState, cs *composerState) {
+	p := theme.Current(c)
+	tk := capyStyle(p)
+	hostLabel := st.HostDisplayName(cs.HostID)
+
+	card := applyCardChrome(
+		ui.Column(c.Key("home-remote-project-strip")).
+			FillWidth().
+			Padding(12, 14).
+			Margin(0, 0, 8, 0).
+			Gap(8),
+		tk,
+	)
+	card.Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+				theme.Icon(c, "folder", 13, p.Accent)
+				ui.Text(c, "Add project on "+hostLabel).FontSize(12.5).FontWeight(500).TextColor(p.Text)
+			})
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+				ui.Segmented(c.Key("home-remote-proj-mode"), &cs.RemoteProjectMode, "Existing path", "Clone Git repo").Label("Remote project mode")
+				theme.IconButton(c.Key("home-remote-proj-close"), "xmark", "Close add remote project", false).
+					OnClick(func() {
+						cs.ShowRemoteProjectStrip = false
+						cs.RemoteProjectError = ""
+					})
+			})
+		})
+
+		if cs.RemoteProjectMode == 0 {
+			ui.Row(c.Key("home-remote-path-row")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.TextInput(c.Key("home-remote-proj-name"), &cs.RemoteProjectName).
+					Width(145).
+					Height(28).
+					Radius(capyRadiusControl).
+					Placeholder("Name (optional)").
+					Label("Remote project name").
+					FontSize(12)
+				ui.TextInput(c.Key("home-remote-proj-path"), &cs.RemoteProjectPath).
+					Grow(1).
+					Height(28).
+					Radius(capyRadiusControl).
+					Placeholder("/srv/repos/myapp").
+					Label("Remote project path").
+					FontSize(12)
+				addLbl := "Add Project"
+				if cs.RemoteProjectBusy {
+					addLbl = "Adding…"
+				}
+				addBtn := ui.PrimaryButton(c.Key("home-remote-proj-submit"), addLbl).
+					Height(28).
+					Padding(0, 10).
+					Radius(capyRadiusControl).
+					FontSize(12).
+					Label("Add remote project")
+				if cs.RemoteProjectBusy {
+					addBtn.Disabled(true)
+				}
+				addBtn.OnClick(func() {
+					if cs.RemoteProjectBusy {
+						return
+					}
+					rootPath := strings.TrimSpace(cs.RemoteProjectPath)
+					if rootPath == "" {
+						cs.RemoteProjectError = "Enter an existing path on " + hostLabel + " (e.g. /srv/repos/myapp)."
+						return
+					}
+					name := strings.TrimSpace(cs.RemoteProjectName)
+					if name == "" {
+						name = deriveRemoteRepoName("", rootPath)
+					}
+					createProjectOnHost(st, cs, cs.HostID, name, rootPath)
+				})
+			})
+		} else {
+			ui.Row(c.Key("home-remote-clone-row")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.TextInput(c.Key("home-remote-clone-url"), &cs.RemoteCloneURL).
+					Grow(1).
+					Height(28).
+					Radius(capyRadiusControl).
+					Placeholder("https://github.com/org/repo.git").
+					Label("Git repository URL").
+					FontSize(12)
+				ui.TextInput(c.Key("home-remote-clone-target"), &cs.RemoteCloneTargetDir).
+					Width(175).
+					Height(28).
+					Radius(capyRadiusControl).
+					Placeholder("Target dir (optional)").
+					Label("Clone target directory").
+					FontSize(12)
+				cloneLbl := "Clone & Add"
+				if cs.RemoteProjectBusy {
+					cloneLbl = "Cloning…"
+				}
+				cloneBtn := ui.PrimaryButton(c.Key("home-remote-clone-submit"), cloneLbl).
+					Height(28).
+					Padding(0, 10).
+					Radius(capyRadiusControl).
+					FontSize(12).
+					Label("Clone remote project")
+				if cs.RemoteProjectBusy {
+					cloneBtn.Disabled(true)
+				}
+				cloneBtn.OnClick(func() {
+					if cs.RemoteProjectBusy {
+						return
+					}
+					repoURL := strings.TrimSpace(cs.RemoteCloneURL)
+					if repoURL == "" {
+						cs.RemoteProjectError = "Enter a Git repository URL to clone onto " + hostLabel + "."
+						return
+					}
+					cloneAndCreateProjectOnHost(st, cs, cs.HostID, repoURL, strings.TrimSpace(cs.RemoteCloneTargetDir))
+				})
+			})
+		}
+
+		if cs.RemoteProjectError != "" {
+			ui.Text(c, cs.RemoteProjectError).FontSize(11.5).TextColor(p.Danger)
+		}
 	})
 }
 
@@ -467,7 +699,7 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 	}
 
 	runOnLabel := runOnDisplayLabel(cs.RunOn)
-	showHostSelector := len(st.Hosts) > 1 || st.HasConfiguredSandboxProvider() || st.IsRemoteHost(cs.HostID)
+	showHostSelector := len(st.Hosts) > 1 || st.HasConfiguredSandboxProvider() || st.IsRemoteHost(cs.HostID) || st.IsRemoteHub()
 
 	ui.Row(c.Key("home-control-bar")).
 		FillWidth().
@@ -479,17 +711,23 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 		Gap(10).
 		Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(10).Wrap().Children(func() {
-				// 0. Host selector pill (shown when multiple hosts or configured sandbox providers exist)
+				// 0. Host selector pill (shown when multiple hosts, remote hub, or configured sandbox providers exist)
 				if showHostSelector {
 					hostLabel := st.HostDisplayName(cs.HostID)
 					hostIcon := "laptopcomputer"
 					if h, ok := st.HostByID(cs.HostID); ok && h.Kind == protocol.HostKindSandbox {
 						hostIcon = "cloud"
+					} else if st.IsRemoteHub() && !st.IsRemoteHost(cs.HostID) {
+						hostIcon = "server.rack"
 					}
 					hostBtn := controlChipButton(c.Key("home-host-select"), hostIcon, hostLabel, "Host: "+hostLabel)
 					hostBtn.PopoverMenuButton(func(m *ui.Menu) {
 						localName := st.HostDisplayName("")
-						if m.Item(localName).Subtitle("This computer").Radio(!st.IsRemoteHost(cs.HostID)).Chosen() {
+						localSub := "This computer"
+						if st.IsRemoteHub() {
+							localSub = "Active VPS hub"
+						}
+						if m.Item(localName).Subtitle(localSub).Radio(!st.IsRemoteHost(cs.HostID)).Chosen() {
 							selectHomeHost(st, cs, "")
 						}
 
@@ -576,15 +814,24 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 						}
 					}
 					m.Separator()
-					if m.Item("+ Add project folder…").Chosen() {
-						if OnAddProjectFolder != nil && !st.IsRemoteHost(cs.HostID) {
-							OnAddProjectFolder(func(picked string) {
-								addProjectFromFolder(st, cs, picked)
-							})
-						} else if len(hostProjects) == 0 && !st.IsRemoteHost(cs.HostID) {
-							cs.SkipProjectSetup = false
+					addProjLabel := "+ Add project folder…"
+					if !st.IsLocalMacHost(cs.HostID) {
+						addProjLabel = "+ Add project on " + st.HostDisplayName(cs.HostID) + "…"
+					}
+					if m.Item(addProjLabel).Chosen() {
+						if st.IsLocalMacHost(cs.HostID) {
+							if OnAddProjectFolder != nil {
+								OnAddProjectFolder(func(picked string) {
+									addProjectFromFolder(st, cs, picked)
+								})
+							} else if len(hostProjects) == 0 {
+								cs.SkipProjectSetup = false
+							} else {
+								st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
+							}
 						} else {
-							st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
+							cs.ShowRemoteProjectStrip = !cs.ShowRemoteProjectStrip
+							cs.RemoteProjectError = ""
 						}
 					}
 					if m.Item("Manage machines & sandboxes…").Chosen() {
@@ -691,7 +938,7 @@ func renderExistingWorktreePicker(c *ui.Context, st *state.AppState, cs *compose
 							TextColor(tk.Muted1)
 					})
 					ui.Row(c).AlignItems(ui.Center).Gap(4).Shrink(0).Children(func() {
-						if OnAddProjectFolder != nil {
+						if OnAddProjectFolder != nil && st.IsLocalMacHost(cs.HostID) {
 							browseBtn := ui.Button(c.Key("home-wt-browse-empty"), "Browse…").
 								Height(24).
 								Padding(0, 8).
@@ -741,7 +988,7 @@ func renderExistingWorktreePicker(c *ui.Context, st *state.AppState, cs *compose
 								}
 							}
 							m.Separator()
-							if OnAddProjectFolder != nil {
+							if OnAddProjectFolder != nil && st.IsLocalMacHost(cs.HostID) {
 								if m.Item("Browse worktree folder…").Chosen() {
 									OnAddProjectFolder(func(picked string) {
 										if strings.TrimSpace(picked) != "" {

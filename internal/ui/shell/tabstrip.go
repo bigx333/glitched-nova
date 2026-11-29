@@ -240,51 +240,116 @@ func renderWindowTab(c *ui.Context, st *state.AppState, tab state.Tab) {
 
 func renderConnectionBadge(c *ui.Context, st *state.AppState) {
 	p := theme.Current(c)
-	switch st.Connection {
-	case state.ConnConnected:
-		ui.Row(c.Key("conn-badge")).
-			Height(24).
-			Padding(0, 8).
-			AlignItems(ui.Center).
-			Gap(5).
-			Radius(theme.PillRadius).
-			Background(p.Panel).
-			Border(theme.HairlineWidth, p.BorderSubtle).
-			Tooltip("Connected to local capyd daemon").
-			Shrink(0).
-			Children(func() {
-				ui.Box(c).Size(6, 6).Radius(3).Background(p.Success).Shrink(0)
-				ui.Text(c, "Local").FontSize(11).FontWeight(500).TextColor(p.TextMuted).SingleLine()
-			})
-	case state.ConnReconnecting:
-		ui.Row(c.Key("conn-badge")).
-			Height(24).
-			Padding(0, 8).
-			AlignItems(ui.Center).
-			Gap(5).
-			Radius(theme.PillRadius).
-			Background(p.WarningSoft).
-			Border(theme.HairlineWidth, p.Warning.Alpha(0.25)).
-			Tooltip("Reconnecting to local capyd daemon").
-			Shrink(0).
-			Children(func() {
-				theme.Spinner(c, 11, p.Warning)
-				ui.Text(c, "Reconnecting").FontSize(11).FontWeight(500).TextColor(p.Warning).SingleLine()
-			})
+
+	var (
+		bg          ui.Color
+		hoverBg     ui.Color
+		borderColor ui.Color
+		dotColor    ui.Color
+		textColor   ui.Color
+		text        string
+		tooltip     string
+		spinning    bool
+	)
+
+	remote := st.IsRemoteHub()
+	hubLabel := st.ActiveHubLabel()
+
+	switch {
+	case st.HubSwitching:
+		bg = p.AccentSoft
+		hoverBg = p.AccentSoft
+		borderColor = p.Accent.Alpha(0.28)
+		dotColor = p.Accent
+		textColor = p.AccentInk
+		text = "Switching…"
+		tooltip = "Switching active Capy hub"
+		spinning = true
+
+	case remote && st.Connection == state.ConnConnected:
+		bg = p.AccentSoft
+		hoverBg = p.Accent.Alpha(0.18)
+		borderColor = p.Accent.Alpha(0.28)
+		dotColor = p.Success
+		textColor = p.AccentInk
+		text = "VPS · " + hubLabel
+		tooltip = "Connected to remote VPS hub " + hubLabel
+		if st.ActiveHub.Address != "" {
+			tooltip += " (" + st.ActiveHub.Address + ")"
+		}
+		tooltip += " — click to manage hubs"
+
+	case remote && st.Connection == state.ConnReconnecting:
+		bg = p.WarningSoft
+		hoverBg = p.WarningSoft
+		borderColor = p.Warning.Alpha(0.25)
+		dotColor = p.Warning
+		textColor = p.Warning
+		text = "Reconnecting · " + hubLabel
+		tooltip = "Reconnecting to remote VPS hub " + hubLabel + " — click to switch or manage hubs"
+		spinning = true
+
+	case remote:
+		bg = p.DangerSoft
+		hoverBg = p.DangerSoft
+		borderColor = p.Danger.Alpha(0.25)
+		dotColor = p.Danger
+		textColor = p.Danger
+		text = "VPS Offline · " + hubLabel
+		tooltip = "Remote VPS hub offline — click to switch back to Local or reconnect"
+
+	case st.Connection == state.ConnConnected:
+		bg = p.Panel
+		hoverBg = p.CardHover
+		borderColor = p.BorderSubtle
+		dotColor = p.Success
+		textColor = p.TextMuted
+		text = "Local"
+		tooltip = "Connected to local capyd daemon — click to manage hubs"
+
+	case st.Connection == state.ConnReconnecting:
+		bg = p.WarningSoft
+		hoverBg = p.WarningSoft
+		borderColor = p.Warning.Alpha(0.25)
+		dotColor = p.Warning
+		textColor = p.Warning
+		text = "Reconnecting"
+		tooltip = "Reconnecting to local capyd daemon — click to manage hubs"
+		spinning = true
+
 	default:
-		ui.Row(c.Key("conn-badge")).
-			Height(24).
-			Padding(0, 8).
-			AlignItems(ui.Center).
-			Gap(5).
-			Radius(theme.PillRadius).
-			Background(p.DangerSoft).
-			Border(theme.HairlineWidth, p.Danger.Alpha(0.25)).
-			Tooltip("Local daemon offline").
-			Shrink(0).
-			Children(func() {
-				ui.Box(c).Size(6, 6).Radius(3).Background(p.Danger).Shrink(0)
-				ui.Text(c, "Offline").FontSize(11).FontWeight(500).TextColor(p.Danger).SingleLine()
-			})
+		bg = p.DangerSoft
+		hoverBg = p.DangerSoft
+		borderColor = p.Danger.Alpha(0.25)
+		dotColor = p.Danger
+		textColor = p.Danger
+		text = "Offline"
+		tooltip = "Local daemon offline — click to manage hubs"
 	}
+
+	badge := ui.ButtonBase(c.Key("conn-badge")).
+		Height(24).
+		Padding(0, 8).
+		AlignItems(ui.Center).
+		Gap(5).
+		Radius(theme.PillRadius).
+		Background(bg).
+		Border(theme.HairlineWidth, borderColor).
+		Tooltip(tooltip).
+		Label(text).
+		Shrink(0)
+	if badge.Hovered() {
+		badge.Background(hoverBg)
+	}
+	badge.OnClick(func() {
+		st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+	})
+	badge.Children(func() {
+		if spinning {
+			theme.Spinner(c, 11, dotColor)
+		} else {
+			ui.Box(c).Size(6, 6).Radius(3).Background(dotColor).Shrink(0)
+		}
+		ui.Text(c, text).FontSize(11).FontWeight(500).TextColor(textColor).SingleLine()
+	})
 }

@@ -575,6 +575,19 @@ func (b *recordingBackend) Call(_ context.Context, method string, params any, re
 				Size:       "default",
 			},
 		}, result)
+	case protocol.MethodProjectClone:
+		p, _ := params.(protocol.ProjectCloneParams)
+		target := p.TargetDir
+		if target == "" {
+			target = "/srv/repos/cloned-app"
+		}
+		return decodeInto(protocol.ProjectCloneResult{
+			Path: target,
+			Checkout: protocol.CheckoutInfo{
+				Path:   target,
+				Branch: "main",
+			},
+		}, result)
 	case protocol.MethodSandboxSnapshotCreate:
 		p, _ := params.(protocol.SandboxSnapshotCreateParams)
 		return decodeInto(protocol.SandboxSnapshot{
@@ -1831,5 +1844,226 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	}
 	if !bk.hasCall(protocol.MethodSandboxDelete) || len(st.Sandboxes) != 0 {
 		t.Fatalf("expected sandbox.delete call and empty st.Sandboxes, got %+v", st.Sandboxes)
+	}
+}
+
+type mockPageHubController struct {
+	mu           sync.Mutex
+	hubs         []state.HubProfileView
+	activeID     string
+	tested       []state.HubConnectParams
+	added        []state.HubConnectParams
+	switched     []string
+	removed      []string
+	peerJoinCall int
+}
+
+func (m *mockPageHubController) ListHubs(context.Context) ([]state.HubProfileView, string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]state.HubProfileView, len(m.hubs))
+	copy(out, m.hubs)
+	return out, m.activeID, nil
+}
+
+func (m *mockPageHubController) SwitchHub(_ context.Context, hubID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.switched = append(m.switched, hubID)
+	m.activeID = hubID
+	for i := range m.hubs {
+		m.hubs[i].Active = m.hubs[i].ID == hubID
+	}
+	return nil
+}
+
+func (m *mockPageHubController) AddAndConnectHub(_ context.Context, params state.HubConnectParams) (state.HubProfileView, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.added = append(m.added, params)
+	name := params.Name
+	if name == "" {
+		name = "prod-vps"
+	}
+	prof := state.HubProfileView{
+		ID:       "hub-vps-1",
+		Name:     name,
+		Kind:     "remote",
+		Address:  params.Address,
+		Hostname: "vps-01",
+		Platform: "linux",
+		Arch:     "amd64",
+		Version:  "v0.9.0",
+		Active:   params.Activate,
+	}
+	m.hubs = append(m.hubs, prof)
+	if params.Activate {
+		m.activeID = prof.ID
+		for i := range m.hubs {
+			m.hubs[i].Active = m.hubs[i].ID == prof.ID
+		}
+	}
+	return prof, nil
+}
+
+func (m *mockPageHubController) TestHub(_ context.Context, params state.HubConnectParams) (state.HubProfileView, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.tested = append(m.tested, params)
+	return state.HubProfileView{
+		Name:     params.Name,
+		Address:  params.Address,
+		Hostname: "vps-01",
+		Platform: "linux",
+		Arch:     "amd64",
+		Version:  "v0.9.0",
+	}, nil
+}
+
+func (m *mockPageHubController) RemoveHub(_ context.Context, hubID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.removed = append(m.removed, hubID)
+	m.hubs = slices.DeleteFunc(m.hubs, func(h state.HubProfileView) bool { return h.ID == hubID })
+	return nil
+}
+
+func (m *mockPageHubController) JoinCurrentHubAsPeer(_ context.Context, _ string) (protocol.Host, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.peerJoinCall++
+	return protocol.Host{
+		ID:        "host-macbook-peer",
+		Name:      "My MacBook",
+		Kind:      protocol.HostKindMachine,
+		Transport: protocol.HostTransportDirect,
+		Status:    protocol.HostStatusOnline,
+		Platform:  "darwin",
+		Arch:      "arm64",
+		Enabled:   true,
+	}, nil
+}
+
+func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
+	bk := newRecordingBackend()
+	st := state.NewAppState(bk)
+	st.Sound.SetMuted(true)
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "Local Mac", Kind: protocol.HostKindLocal, IsLocal: true, Status: protocol.HostStatusOnline, Enabled: true},
+	}
+	hubCtrl := &mockPageHubController{
+		activeID: "local",
+		hubs:     []state.HubProfileView{state.DefaultLocalHubProfile()},
+	}
+	st.Hubs = hubCtrl
+
+	pg := pages.NewPages()
+	pg.Settings.DevicesFetched = true
+	browseCalled := false
+	pg.OnBrowseFolder = func(onPick func(string)) {
+		browseCalled = true
+		onPick("/Users/mac/should-not-happen")
+	}
+
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, pg.RouteRenderer())
+	}, 1360, 2200)
+
+	// 1. Active Hub card renders on top with local daemon active.
+	if !tt.HasText("Active Hub (Control Server)") || !tt.HasText("Local daemon") {
+		t.Fatalf("expected Active Hub card with Local daemon; texts=%q", tt.Texts())
+	}
+
+	// 2. Open Connect to VPS form (default: Pair with code), Test, then Connect & Switch.
+	if err := tt.Click("Connect to VPS / Remote Hub"); err != nil {
+		t.Fatalf("click Connect to VPS / Remote Hub: %v", err)
+	}
+	tt.Frame()
+	pg.Settings.HubDraftAddress = "https://vps.tailnet:3773"
+	pg.Settings.HubDraftName = "prod-vps"
+	pg.Settings.HubDraftPairingCode = "CAPY-1234-5678"
+	tt.Frame()
+
+	if err := tt.Click("Test hub"); err != nil {
+		t.Fatalf("click Test hub: %v", err)
+	}
+	tt.Frame()
+	if len(hubCtrl.tested) != 1 || hubCtrl.tested[0].Address != "https://vps.tailnet:3773" || hubCtrl.tested[0].PairingCode != "CAPY-1234-5678" {
+		t.Fatalf("unexpected TestHub calls: %+v", hubCtrl.tested)
+	}
+	if !tt.HasText("Reachable: vps-01") {
+		t.Fatalf("expected inline reachable message; texts=%q", tt.Texts())
+	}
+
+	if err := tt.Click("Connect & Switch"); err != nil {
+		t.Fatalf("click Connect & Switch: %v", err)
+	}
+	pg.Settings.DevicesFetched = true
+	tt.Frame()
+
+	if len(hubCtrl.added) != 1 || !hubCtrl.added[0].Activate || hubCtrl.added[0].PairingCode != "CAPY-1234-5678" {
+		t.Fatalf("unexpected AddAndConnectHub calls: %+v", hubCtrl.added)
+	}
+	if !st.IsRemoteHub() || st.ActiveHubLabel() != "prod-vps" {
+		t.Fatalf("expected active remote hub prod-vps, got %+v", st.ActiveHub)
+	}
+	if !tt.HasText("Hub server (vps-01)") || !tt.HasText("Threads created on this host run directly on your connected VPS hub.") {
+		t.Fatalf("expected Hub server heading & subtitle on remote hub; texts=%q", tt.Texts())
+	}
+
+	// 3. Pair this MacBook as a peer button appears when connected to VPS hub.
+	if err := tt.Click("Pair this MacBook as a peer"); err != nil {
+		t.Fatalf("click Pair this MacBook as a peer: %v", err)
+	}
+	tt.Frame()
+	if hubCtrl.peerJoinCall != 1 {
+		t.Fatalf("expected JoinCurrentHubAsPeer called once, got %d", hubCtrl.peerJoinCall)
+	}
+	if _, ok := st.HostByID("host-macbook-peer"); !ok {
+		t.Fatalf("expected MacBook peer host upserted into st.Hosts, got %+v", st.Hosts)
+	}
+
+	// 4. Settings -> Projects while on remote VPS hub hides Browse Folder and supports Clone Git URL.
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
+	tt.Frame()
+	if tt.HasText("Browse Folder...") {
+		t.Fatalf("Browse Folder... must be hidden when connected to a remote VPS hub")
+	}
+	if browseCalled {
+		t.Fatalf("OnBrowseFolder must never be invoked on remote VPS hub")
+	}
+	pg.Settings.NewProjectMode = 1
+	pg.Settings.CloneRepoURL = "https://github.com/org/vps-app.git"
+	tt.Frame()
+	if err := tt.Click("Clone & Link"); err != nil {
+		t.Fatalf("click Clone & Link: %v", err)
+	}
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodProjectClone) {
+		t.Fatalf("expected project.clone RPC call from Settings -> Projects")
+	}
+	if len(bk.createProjects) != 1 || bk.createProjects[0].RootPath != "/srv/repos/cloned-app" {
+		t.Fatalf("expected CreateProject after clone, got %+v", bk.createProjects)
+	}
+
+	// 5. Switch back to Local machine and Remove saved VPS hub.
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+	pg.Settings.DevicesFetched = true
+	tt.Frame()
+	if err := tt.Click("Switch to Local machine"); err != nil {
+		t.Fatalf("click Switch to Local machine: %v", err)
+	}
+	pg.Settings.DevicesFetched = true
+	tt.Frame()
+	if len(hubCtrl.switched) != 1 || hubCtrl.switched[0] != "local" || st.IsRemoteHub() {
+		t.Fatalf("expected switch back to local hub, switched=%+v active=%+v", hubCtrl.switched, st.ActiveHub)
+	}
+	if err := tt.Click("Remove hub prod-vps"); err != nil {
+		t.Fatalf("click Remove hub prod-vps: %v", err)
+	}
+	tt.Frame()
+	if len(hubCtrl.removed) != 1 || hubCtrl.removed[0] != "hub-vps-1" {
+		t.Fatalf("expected RemoveHub(hub-vps-1), got %+v", hubCtrl.removed)
 	}
 }

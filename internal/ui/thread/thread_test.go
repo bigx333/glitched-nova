@@ -1817,3 +1817,152 @@ func TestHomeHostSelectorAndComposerMoveToHost(t *testing.T) {
 		t.Fatalf("expected success toast with host name and patch warning, got %+v", st.Toasts)
 	}
 }
+
+type remoteProjectMockBackend struct {
+	mockBackend
+	cloneCalls []protocol.ProjectCloneParams
+	projSeq    int
+}
+
+func (m *remoteProjectMockBackend) Call(_ context.Context, method string, params any, result any) error {
+	if method == protocol.MethodProjectClone {
+		m.mu.Lock()
+		p, _ := params.(protocol.ProjectCloneParams)
+		m.cloneCalls = append(m.cloneCalls, p)
+		m.mu.Unlock()
+		if res, ok := result.(*protocol.ProjectCloneResult); ok && res != nil {
+			target := p.TargetDir
+			if target == "" {
+				target = "/srv/repos/demo"
+			}
+			*res = protocol.ProjectCloneResult{
+				Path: target,
+				Checkout: protocol.CheckoutInfo{
+					Path:   target,
+					Branch: "main",
+				},
+			}
+		}
+		return nil
+	}
+	return m.mockBackend.Call(context.Background(), method, params, result)
+}
+
+func (m *remoteProjectMockBackend) CreateProject(_ context.Context, p protocol.ProjectCreateParams) (protocol.Project, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.projSeq++
+	m.createdProjects = append(m.createdProjects, p)
+	br := p.DefaultBranch
+	if br == "" {
+		br = "main"
+	}
+	return protocol.Project{
+		ID:            "proj-vps-" + string(rune('0'+m.projSeq)),
+		HostID:        p.HostID,
+		Name:          p.Name,
+		RootPath:      p.RootPath,
+		DefaultBranch: br,
+		CreatedAt:     time.Now(),
+		UpdatedAt:     time.Now(),
+	}, nil
+}
+
+func TestHomeRemoteHubProjectPathAndCloneNoFinder(t *testing.T) {
+	origHook := thread.OnAddProjectFolder
+	t.Cleanup(func() { thread.OnAddProjectFolder = origHook })
+
+	finderCalled := false
+	thread.OnAddProjectFolder = func(cb func(path string)) {
+		finderCalled = true
+		cb("/Users/mac/should-never-be-called")
+	}
+
+	mb := &remoteProjectMockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.ActiveHub = state.HubProfileView{
+		ID:       "hub-vps-1",
+		Name:     "prod-vps",
+		Kind:     "remote",
+		Address:  "https://vps.tailnet:3773",
+		Hostname: "vps-01",
+		Active:   true,
+	}
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "prod-vps", Kind: protocol.HostKindLocal, IsLocal: true, Status: protocol.HostStatusOnline, Enabled: true},
+	}
+
+	ht := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.HomeView(c, st)
+	}, 1280, 900)
+
+	// 1. Local macOS welcome card must not appear when connected to a remote VPS hub.
+	if ht.HasText("Link your first local repository") {
+		t.Fatalf("did not expect local macOS welcome card on remote VPS hub")
+	}
+
+	// 2. Open ProjectSelect -> "+ Add project on prod-vps…" must open inline strip and NEVER invoke OnAddProjectFolder.
+	if err := ht.Click("Project: No project (Scratch)"); err != nil {
+		t.Fatalf("click Project selector: %v", err)
+	}
+	if err := ht.ChooseMenuItem("+ Add project on prod-vps…"); err != nil {
+		t.Fatalf("choose + Add project on prod-vps…: %v", err)
+	}
+	ht.Frame()
+	if finderCalled {
+		t.Fatalf("OnAddProjectFolder must NOT be called when connected to a remote VPS hub")
+	}
+	if !ht.HasText("Add project on prod-vps") {
+		t.Fatalf("expected inline Add Remote Project strip; texts=%q", ht.Texts())
+	}
+
+	// 3. Add existing path on VPS hub.
+	if err := ht.Click("Remote project path"); err != nil {
+		t.Fatalf("focus Remote project path: %v", err)
+	}
+	ht.Type("/srv/repos/myapp")
+	ht.Frame()
+	if err := ht.Click("Add remote project"); err != nil {
+		t.Fatalf("click Add remote project: %v", err)
+	}
+	ht.Frame()
+	if len(mb.createdProjects) != 1 || mb.createdProjects[0].RootPath != "/srv/repos/myapp" || mb.createdProjects[0].Name != "myapp" {
+		t.Fatalf("unexpected CreateProject params for existing VPS path: %+v", mb.createdProjects)
+	}
+	if !ht.HasText("myapp") {
+		t.Fatalf("expected newly added project myapp selected in Home; texts=%q", ht.Texts())
+	}
+
+	// 4. Open inline strip again, switch to "Clone Git repo", clone onto VPS hub, then create project.
+	if err := ht.Click("Project: myapp"); err != nil {
+		t.Fatalf("click Project selector (myapp): %v", err)
+	}
+	if err := ht.ChooseMenuItem("+ Add project on prod-vps…"); err != nil {
+		t.Fatalf("choose + Add project on prod-vps… (2): %v", err)
+	}
+	ht.Frame()
+	if err := ht.Click("Clone Git repo"); err != nil {
+		t.Fatalf("click Clone Git repo tab: %v", err)
+	}
+	ht.Frame()
+	if err := ht.Click("Git repository URL"); err != nil {
+		t.Fatalf("focus Git repository URL: %v", err)
+	}
+	ht.Type("https://github.com/org/demo.git")
+	ht.Frame()
+	if err := ht.Click("Clone remote project"); err != nil {
+		t.Fatalf("click Clone remote project: %v", err)
+	}
+	ht.Frame()
+	if finderCalled {
+		t.Fatalf("OnAddProjectFolder must NEVER be called during remote clone flow")
+	}
+	if len(mb.cloneCalls) != 1 || mb.cloneCalls[0].RemoteURL != "https://github.com/org/demo.git" {
+		t.Fatalf("unexpected project.clone calls: %+v", mb.cloneCalls)
+	}
+	if len(mb.createdProjects) != 2 || mb.createdProjects[1].RootPath != "/srv/repos/demo" || mb.createdProjects[1].Name != "demo" {
+		t.Fatalf("expected CreateProject after clone with /srv/repos/demo, got %+v", mb.createdProjects)
+	}
+}

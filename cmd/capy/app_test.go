@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"capy/internal/client"
+	"capy/internal/daemon/lifecycle"
 	"capy/internal/daemon/provider"
 	"capy/internal/daemon/server"
 	"capy/internal/protocol"
@@ -943,5 +944,285 @@ func TestWorktreeHydrationAndLiveCDCSyncOnThreadMove(t *testing.T) {
 	freshState.UpsertWorktree(updatedWT)
 	if got := freshState.WorktreesForProject(proj.ID); len(got) != 1 || !got[0].Dirty {
 		t.Fatalf("expected UpsertWorktree to update in place, got %+v", got)
+	}
+}
+
+func TestRemoteVPSHubE2EPairingHotSwitchAndNoLocalDaemon(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	vpsRepoDir := initIntegrationGitRepo(t)
+	localRepoDir := initIntegrationGitRepo(t)
+
+	// 1. Start a real server.Server acting as an always-on remote VPS hub.
+	vpsMock := provider.NewMockAdapter(provider.MockTurnScript{
+		TextChunks: []string{"VPS remote turn reply!"},
+		Outcome:    "settled",
+		StepDelay:  5 * time.Millisecond,
+	})
+	vpsSrv, err := server.New(server.Config{
+		DataDir:     t.TempDir(),
+		ListenAddr:  "127.0.0.1:0",
+		Version:     "0.1.0-vps-e2e",
+		BuildID:     "vps-e2e",
+		RemoteToken: "vps-remote-secret-token-e2e",
+		Registry:    provider.NewRegistry(vpsMock),
+		SkipLock:    true,
+	})
+	if err != nil {
+		t.Fatalf("vps server.New: %v", err)
+	}
+	if err := vpsSrv.Start(ctx); err != nil {
+		t.Fatalf("vps server.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		sCtx, sCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer sCancel()
+		_ = vpsSrv.Shutdown(sCtx)
+	})
+
+	// Issue a one-time pairing code on the VPS via host.pairCreate.
+	vpsAdminCfg := protocol.BootstrapConfig{
+		HTTPURL:         vpsSrv.URL(),
+		WSURL:           vpsSrv.WSURL(),
+		Token:           vpsSrv.Tokens().Full,
+		Scope:           protocol.ScopeFull,
+		ProtocolVersion: protocol.ProtocolVersion,
+	}
+	vpsAdminCli, err := client.New(client.Options{StaticConfig: &vpsAdminCfg})
+	if err != nil {
+		t.Fatalf("vps admin client.New: %v", err)
+	}
+	if err := vpsAdminCli.Connect(ctx); err != nil {
+		t.Fatalf("vps admin client.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = vpsAdminCli.Close() })
+
+	pairCode, err := vpsAdminCli.HostPairCreate(ctx, protocol.HostPairCreateParams{
+		Label:      "MacBook Pro",
+		TTLSeconds: 300,
+	})
+	if err != nil {
+		t.Fatalf("vps HostPairCreate: %v", err)
+	}
+	if pairCode.Code == "" || pairCode.HostID == "" {
+		t.Fatalf("unexpected pairing code result: %+v", pairCode)
+	}
+
+	// 2. Start a second real server.Server acting as the local Mac daemon for hot-switch tests.
+	localSrv, err := server.New(server.Config{
+		DataDir:    t.TempDir(),
+		ListenAddr: "127.0.0.1:0",
+		Version:    "0.1.0-local-e2e",
+		BuildID:    "local-e2e",
+		Registry:   provider.NewRegistry(provider.NewMockAdapter(provider.MockTurnScript{Outcome: "settled"})),
+		SkipLock:   true,
+	})
+	if err != nil {
+		t.Fatalf("local server.New: %v", err)
+	}
+	if err := localSrv.Start(ctx); err != nil {
+		t.Fatalf("local server.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		sCtx, sCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer sCancel()
+		_ = localSrv.Shutdown(sCtx)
+	})
+
+	localAdminCfg := protocol.BootstrapConfig{
+		HTTPURL:         localSrv.URL(),
+		WSURL:           localSrv.WSURL(),
+		Token:           localSrv.Tokens().Full,
+		Scope:           protocol.ScopeFull,
+		ProtocolVersion: protocol.ProtocolVersion,
+	}
+	localAdminCli, err := client.New(client.Options{StaticConfig: &localAdminCfg})
+	if err != nil {
+		t.Fatalf("local admin client.New: %v", err)
+	}
+	if err := localAdminCli.Connect(ctx); err != nil {
+		t.Fatalf("local admin client.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = localAdminCli.Close() })
+
+	localProj, err := localAdminCli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Local Mac Repo",
+		Code:     "LOC",
+		RootPath: localRepoDir,
+	})
+	if err != nil {
+		t.Fatalf("local ProjectCreate: %v", err)
+	}
+
+	// 3. Create HubManager with an EMPTY temp dataDir and NO local daemon running.
+	clientDataDir := t.TempDir()
+	paths, err := lifecycle.ResolvePaths(lifecycle.PathConfig{DataDir: clientDataDir, EphemeralPort: true})
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+
+	var queue uiQueue
+	backend := newClientBackend(nil)
+	backend.SetDispatcher(queue.Post)
+
+	st := state.NewAppState(backend)
+	st.Sound.SetMuted(true)
+
+	hubMgr := newHubManager(hubManagerOptions{
+		Backend:       backend,
+		State:         st,
+		Paths:         paths,
+		BuildID:       "e2e-test",
+		AllowKeychain: false,
+		LocalBootstrapOverride: func(_ context.Context) (protocol.BootstrapConfig, error) {
+			return localAdminCfg, nil
+		},
+	})
+	st.Hubs = hubMgr
+	t.Cleanup(func() { hubMgr.Close(false) })
+
+	// 4. TestHub with pairing code probes /healthz WITHOUT consuming the one-time pairing code.
+	probed, err := hubMgr.TestHub(ctx, state.HubConnectParams{
+		Name:        "prod-vps",
+		Address:     vpsSrv.URL(),
+		PairingCode: pairCode.Code,
+	})
+	if err != nil {
+		t.Fatalf("TestHub: %v", err)
+	}
+	if probed.HostID != pairCode.HostID {
+		t.Fatalf("TestHub hostId = %q, want %q", probed.HostID, pairCode.HostID)
+	}
+
+	// 5. AddAndConnectHub redeems the pairing code, saves profile+token, and connects directly to VPS.
+	vpsView, err := hubMgr.AddAndConnectHub(ctx, state.HubConnectParams{
+		Name:        "prod-vps",
+		Address:     vpsSrv.URL(),
+		PairingCode: pairCode.Code,
+		Activate:    true,
+	})
+	if err != nil {
+		t.Fatalf("AddAndConnectHub: %v", err)
+	}
+	queue.Drain()
+
+	if !st.IsRemoteHub() {
+		t.Fatalf("expected st.IsRemoteHub() == true, ActiveHub=%+v", st.ActiveHub)
+	}
+	if st.IsLocalMacHost("local") {
+		t.Fatal("expected st.IsLocalMacHost(\"local\") == false when connected to remote VPS hub")
+	}
+	if st.ActiveHubLabel() != "prod-vps" {
+		t.Fatalf("ActiveHubLabel = %q, want prod-vps", st.ActiveHubLabel())
+	}
+	if st.Connection != state.ConnConnected {
+		t.Fatalf("expected st.Connection == ConnConnected, got %v", st.Connection)
+	}
+
+	// Verify ZERO local daemon.json was created in clientDataDir!
+	if _, statErr := os.Stat(filepath.Join(clientDataDir, lifecycle.InfoFileName)); !os.IsNotExist(statErr) {
+		t.Fatalf("expected NO local daemon.json in %s when connecting to remote VPS hub, got statErr=%v", clientDataDir, statErr)
+	}
+
+	// 6. Create project, thread, upload attachment over HTTP, and run a turn directly on the VPS hub.
+	vpsProj, err := backend.CreateProject(ctx, protocol.ProjectCreateParams{
+		Name:     "VPS Production Repo",
+		Code:     "VPS",
+		RootPath: vpsRepoDir,
+	})
+	if err != nil {
+		t.Fatalf("VPS CreateProject: %v", err)
+	}
+	vpsThread, err := backend.CreateThread(ctx, protocol.ThreadCreateParams{
+		ProjectID:    vpsProj.ID,
+		Title:        "Remote VPS Feature Thread",
+		ProviderID:   provider.MockDriverID,
+		ModelID:      "mock-fast",
+		WorktreeMode: "current",
+	})
+	if err != nil {
+		t.Fatalf("VPS CreateThread: %v", err)
+	}
+
+	attBytes := []byte("remote vps attachment payload\n")
+	att, err := backend.UploadAttachment(ctx, vpsThread.ID, "vps-note.txt", "text/plain", attBytes)
+	if err != nil {
+		t.Fatalf("VPS UploadAttachment: %v", err)
+	}
+	if att.ID == "" || att.Filename != "vps-note.txt" || att.Size != int64(len(attBytes)) {
+		t.Fatalf("unexpected VPS attachment: %+v", att)
+	}
+
+	time.Sleep(80 * time.Millisecond)
+	if _, err := backend.SendMessage(ctx, protocol.MessageSendParams{
+		ThreadID: vpsThread.ID,
+		Text:     "Run directly on VPS hub",
+		Delivery: "auto",
+	}); err != nil {
+		t.Fatalf("VPS SendMessage: %v", err)
+	}
+
+	deadline := time.Now().Add(8 * time.Second)
+	var sawVPSReply bool
+	for time.Now().Before(deadline) {
+		queue.Drain()
+		for _, msg := range st.MessagesFor(vpsThread.ID) {
+			if msg.Role == protocol.RoleAssistant && strings.Contains(msg.Text, "VPS remote turn reply!") {
+				sawVPSReply = true
+			}
+		}
+		if sawVPSReply {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !sawVPSReply {
+		t.Fatalf("expected streamed assistant reply from VPS hub, got messages=%+v", st.MessagesFor(vpsThread.ID))
+	}
+
+	// 7. Hot-switch to Local hub: verify ResetForHubSwitch clears VPS state and hydrates local state cleanly.
+	if err := hubMgr.SwitchHub(ctx, client.LocalHubID); err != nil {
+		t.Fatalf("SwitchHub(local): %v", err)
+	}
+	queue.Drain()
+
+	if st.IsRemoteHub() {
+		t.Fatalf("expected st.IsRemoteHub() == false after switching to local, ActiveHub=%+v", st.ActiveHub)
+	}
+	if !st.IsLocalMacHost("local") {
+		t.Fatal("expected st.IsLocalMacHost(\"local\") == true on local hub")
+	}
+	if len(st.Projects) != 1 || st.Projects[0].ID != localProj.ID {
+		t.Fatalf("expected only local project %s after hub switch, got %+v", localProj.ID, st.Projects)
+	}
+	if _, ok := st.FindThread(vpsThread.ID); ok {
+		t.Fatalf("expected stale VPS thread %s to be cleared by ResetForHubSwitch", vpsThread.ID)
+	}
+
+	// 8. Hot-switch back to the saved VPS hub and verify VPS state re-hydrates cleanly.
+	if err := hubMgr.SwitchHub(ctx, vpsView.ID); err != nil {
+		t.Fatalf("SwitchHub(vps): %v", err)
+	}
+	queue.Drain()
+
+	if !st.IsRemoteHub() || st.ActiveHub.ID != vpsView.ID {
+		t.Fatalf("expected active remote VPS hub %s, got %+v", vpsView.ID, st.ActiveHub)
+	}
+	if len(st.Projects) != 1 || st.Projects[0].ID != vpsProj.ID {
+		t.Fatalf("expected VPS project %s after switching back, got %+v", vpsProj.ID, st.Projects)
+	}
+	if _, ok := st.FindThread(vpsThread.ID); !ok {
+		t.Fatalf("expected VPS thread %s after switching back", vpsThread.ID)
+	}
+
+	// 9. RemoveHub on the active VPS hub automatically falls back to Local.
+	if err := hubMgr.RemoveHub(ctx, vpsView.ID); err != nil {
+		t.Fatalf("RemoveHub(vps): %v", err)
+	}
+	queue.Drain()
+
+	if st.IsRemoteHub() || st.ActiveHub.ID != client.LocalHubID {
+		t.Fatalf("expected fallback to local hub after removing active VPS hub, got %+v", st.ActiveHub)
 	}
 }

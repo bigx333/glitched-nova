@@ -62,6 +62,8 @@ func dispatchCLI(args []string, stdout, stderr io.Writer) (bool, error) {
 		return true, runStopCLI(args[1:], stdout, stderr)
 	case "pair":
 		return true, runPairCLI(args[1:], stdout, stderr)
+	case "hub":
+		return true, runHubCLI(args[1:], stdout, stderr)
 	case "version", "--version", "-v":
 		fmt.Fprintf(stdout, "capy %s (build %s, protocol v%d)\n", appVersion, lifecycle.ExecutableBuildID(buildID), protocol.ProtocolVersion)
 		return true, nil
@@ -78,8 +80,10 @@ func printUsage(w io.Writer) {
 
 Usage:
   capy [gui flags]                                                Launch native macOS GUI
+       [--hub URL] [--hub-pair CODE] [--hub-token-env E] [--hub-token-file F]
   capy daemon [--data-dir D] [--listen ADDR] [--port P] [--dev]   Run local capyd server in foreground
               [--remote-token-file F] [--remote-token-env E]
+  capy hub    <list|add|use|remove> [flags]                       Manage saved local & remote VPS hubs
   capy pair   [--data-dir D] [--ttl 10m] [--dev] [--json]         Generate a one-time pairing code
   capy mcp    [--data-dir D] --thread T [--project P] [--dev]     Run stdio MCP JSON-RPC 2.0 server
   capy status [--data-dir D] [--dev] [--json]                     Probe running local daemon status
@@ -560,5 +564,434 @@ func checkSQLite(dbPath string, stdout io.Writer) error {
 		return fmt.Errorf("unexpected query result: %+v", got.Values)
 	}
 	fmt.Fprintf(stdout, "sqlite ok (WAL verified at %s)\n", dbPath)
+	return nil
+}
+
+type hubCLIItem struct {
+	ID          string         `json:"id"`
+	Name        string         `json:"name"`
+	Kind        client.HubKind `json:"kind"`
+	Address     string         `json:"address,omitempty"`
+	TokenHeader string         `json:"tokenHeader,omitempty"`
+	HostID      string         `json:"hostId,omitempty"`
+	Hostname    string         `json:"hostname,omitempty"`
+	Platform    string         `json:"platform,omitempty"`
+	Arch        string         `json:"arch,omitempty"`
+	Version     string         `json:"version,omitempty"`
+	Active      bool           `json:"active"`
+}
+
+type hubCLIListOutput struct {
+	ActiveHubID string       `json:"activeHubId"`
+	Hubs        []hubCLIItem `json:"hubs"`
+}
+
+func printHubUsage(w io.Writer) {
+	fmt.Fprintf(w, `Usage:
+  capy hub list   [--data-dir D] [--dev] [--json]
+  capy hub add    [--data-dir D] [--dev] --address URL [--pair CODE | --token-env E | --token-file F]
+                  [--token-header H] [--name N] [--use] [--json]
+  capy hub use    [--data-dir D] [--dev] [--json] <local|id|name>
+  capy hub remove [--data-dir D] [--dev] [--json] <id|name>
+`)
+}
+
+func runHubCLI(args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		printHubUsage(stdout)
+		return nil
+	}
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "list", "ls":
+		return runHubListCLI(rest, stdout, stderr)
+	case "add":
+		return runHubAddCLI(rest, stdout, stderr)
+	case "use", "switch":
+		return runHubUseCLI(rest, stdout, stderr)
+	case "remove", "rm", "delete":
+		return runHubRemoveCLI(rest, stdout, stderr)
+	default:
+		printHubUsage(stderr)
+		return fmt.Errorf("unknown hub subcommand %q", sub)
+	}
+}
+
+// reorderFlagsBeforePositionals allows flags like --data-dir and --json to appear
+// either before or after positional arguments such as <id|name>.
+func reorderFlagsBeforePositionals(args []string, valueFlags map[string]bool) []string {
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			flags = append(flags, a)
+			if !strings.Contains(a, "=") {
+				name := strings.TrimLeft(a, "-")
+				if valueFlags[name] && i+1 < len(args) {
+					i++
+					flags = append(flags, args[i])
+				}
+			}
+			continue
+		}
+		pos = append(pos, a)
+	}
+	return append(flags, pos...)
+}
+
+func openCLIHubStore(dataDir string, dev bool) (*client.HubStore, lifecycle.Paths, error) {
+	paths, err := resolveCLIPaths(dataDir, -1, dev)
+	if err != nil {
+		return nil, lifecycle.Paths{}, err
+	}
+	store := client.NewHubStore(paths.DataDir, newHubSecretStore(paths.DataDir, true))
+	return store, paths, nil
+}
+
+func runHubListCLI(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("hub list", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var (
+		dataDir string
+		dev     bool
+		asJSON  bool
+	)
+	fs.StringVar(&dataDir, "data-dir", "", "Override Capy data directory")
+	fs.BoolVar(&dev, "dev", false, "Use isolated development data directory (~/.capy-local-dev)")
+	fs.BoolVar(&asJSON, "json", false, "Emit structured JSON output")
+
+	if err := fs.Parse(reorderFlagsBeforePositionals(args, map[string]bool{"data-dir": true})); err != nil {
+		return err
+	}
+
+	store, _, err := openCLIHubStore(dataDir, dev)
+	if err != nil {
+		return err
+	}
+	profiles, activeID, err := store.List()
+	if err != nil {
+		return err
+	}
+
+	items := make([]hubCLIItem, 0, len(profiles))
+	for _, p := range profiles {
+		items = append(items, hubCLIItem{
+			ID:          p.ID,
+			Name:        p.Name,
+			Kind:        p.Kind,
+			Address:     p.Address,
+			TokenHeader: p.TokenHeader,
+			HostID:      p.HostID,
+			Hostname:    p.Hostname,
+			Platform:    p.Platform,
+			Arch:        p.Arch,
+			Version:     p.Version,
+			Active:      p.ID == activeID,
+		})
+	}
+
+	if asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(hubCLIListOutput{
+			ActiveHubID: activeID,
+			Hubs:        items,
+		})
+	}
+
+	for _, item := range items {
+		marker := " "
+		if item.Active {
+			marker = "*"
+		}
+		addr := item.Address
+		if addr == "" {
+			addr = "local daemon"
+		}
+		meta := strings.Trim(item.Platform+"/"+item.Arch, "/")
+		if meta != "" {
+			meta = " [" + meta + "]"
+		}
+		fmt.Fprintf(stdout, "%s %-18s %-8s %s (%s)%s\n", marker, item.Name, item.Kind, addr, item.ID, meta)
+	}
+	return nil
+}
+
+func runHubAddCLI(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("hub add", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var (
+		dataDir     string
+		dev         bool
+		address     string
+		pairCode    string
+		tokenEnv    string
+		tokenFile   string
+		tokenHeader string
+		name        string
+		activate    bool
+		asJSON      bool
+	)
+	fs.StringVar(&dataDir, "data-dir", "", "Override Capy data directory")
+	fs.BoolVar(&dev, "dev", false, "Use isolated development data directory (~/.capy-local-dev)")
+	fs.StringVar(&address, "address", "", "Remote VPS hub URL (e.g. https://vps.tailnet:3773)")
+	fs.StringVar(&pairCode, "pair", "", "One-time pairing code generated on the VPS (CAPY-XXXX-XXXX)")
+	fs.StringVar(&tokenEnv, "token-env", "", "Environment variable containing remote hub bearer token")
+	fs.StringVar(&tokenFile, "token-file", "", "Path to 0600 file containing remote hub bearer token")
+	fs.StringVar(&tokenHeader, "token-header", "", "Custom HTTP header for remote hub token")
+	fs.StringVar(&name, "name", "", "Display name for the saved hub profile")
+	fs.BoolVar(&activate, "use", false, "Set this hub as the active default hub")
+	fs.BoolVar(&asJSON, "json", false, "Emit structured JSON output")
+
+	valFlags := map[string]bool{
+		"data-dir":     true,
+		"address":      true,
+		"pair":         true,
+		"token-env":    true,
+		"token-file":   true,
+		"token-header": true,
+		"name":         true,
+	}
+	if err := fs.Parse(reorderFlagsBeforePositionals(args, valFlags)); err != nil {
+		return err
+	}
+
+	if strings.TrimSpace(address) == "" && fs.NArg() > 0 {
+		address = fs.Arg(0)
+	}
+	httpBase, _, err := client.NormalizeHubAddress(address)
+	if err != nil {
+		return err
+	}
+
+	store, _, err := openCLIHubStore(dataDir, dev)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	var (
+		token string
+		prof  client.HubProfile
+	)
+	if strings.TrimSpace(pairCode) != "" {
+		redeemed, health, err := client.RedeemPairingCode(ctx, nil, httpBase, pairCode, defaultHubClientLabel())
+		if err != nil {
+			return fmt.Errorf("redeem pairing code: %w", err)
+		}
+		token = redeemed.Token
+		hostname := nonEmptyStr(redeemed.Name, hostFromAddress(httpBase))
+		prof = client.HubProfile{
+			Name:        nonEmptyStr(name, hostname),
+			Kind:        client.HubKindRemote,
+			Address:     httpBase,
+			TokenHeader: strings.TrimSpace(tokenHeader),
+			HostID:      nonEmptyStr(redeemed.HostID, health.HostID),
+			Hostname:    hostname,
+			Platform:    nonEmptyStr(redeemed.Platform, health.Platform),
+			Arch:        nonEmptyStr(redeemed.Arch, health.Arch),
+			Version:     nonEmptyStr(redeemed.Version, health.Version),
+		}
+	} else {
+		switch {
+		case strings.TrimSpace(tokenFile) != "":
+			token, err = lifecycle.ReadToken(tokenFile)
+			if err != nil {
+				return fmt.Errorf("read --token-file: %w", err)
+			}
+		case strings.TrimSpace(tokenEnv) != "":
+			token = strings.TrimSpace(os.Getenv(strings.TrimSpace(tokenEnv)))
+			if token == "" {
+				return fmt.Errorf("environment variable %s is empty", tokenEnv)
+			}
+		default:
+			token = strings.TrimSpace(os.Getenv(envHubToken))
+		}
+		if token == "" {
+			return errors.New("provide --pair, --token-file, --token-env, or CAPY_HUB_TOKEN")
+		}
+		health, info, err := client.TestHubAuth(ctx, nil, httpBase, token, tokenHeader, "")
+		if err != nil {
+			return fmt.Errorf("verify remote hub auth: %w", err)
+		}
+		hostname := hostFromAddress(httpBase)
+		prof = client.HubProfile{
+			Name:        nonEmptyStr(name, hostname),
+			Kind:        client.HubKindRemote,
+			Address:     httpBase,
+			TokenHeader: strings.TrimSpace(tokenHeader),
+			HostID:      nonEmptyStr(info.HostID, health.HostID),
+			Hostname:    hostname,
+			Platform:    nonEmptyStr(info.Platform, health.Platform),
+			Arch:        nonEmptyStr(info.Arch, health.Arch),
+			Version:     nonEmptyStr(info.Version, health.Version),
+		}
+	}
+
+	// Deduplicate by pinned HostID or normalized address.
+	if existing, _, lerr := store.List(); lerr == nil {
+		for _, p := range existing {
+			if p.Kind != client.HubKindRemote {
+				continue
+			}
+			if (prof.HostID != "" && p.HostID == prof.HostID) || strings.EqualFold(p.Address, httpBase) {
+				prof.ID = p.ID
+				if strings.TrimSpace(name) == "" && p.Name != "" {
+					prof.Name = p.Name
+				}
+				break
+			}
+		}
+	}
+
+	saved, err := store.Save(prof, token)
+	if err != nil {
+		return err
+	}
+	if activate {
+		if err := store.SetActive(saved.ID); err != nil {
+			return err
+		}
+	}
+
+	item := hubCLIItem{
+		ID:          saved.ID,
+		Name:        saved.Name,
+		Kind:        saved.Kind,
+		Address:     saved.Address,
+		TokenHeader: saved.TokenHeader,
+		HostID:      saved.HostID,
+		Hostname:    saved.Hostname,
+		Platform:    saved.Platform,
+		Arch:        saved.Arch,
+		Version:     saved.Version,
+		Active:      activate,
+	}
+	if asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(item)
+	}
+	suffix := ""
+	if activate {
+		suffix = " (active)"
+	}
+	fmt.Fprintf(stdout, "Added hub %s (%s) -> %s%s\n", saved.Name, saved.ID, saved.Address, suffix)
+	return nil
+}
+
+func runHubUseCLI(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("hub use", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var (
+		dataDir string
+		dev     bool
+		asJSON  bool
+	)
+	fs.StringVar(&dataDir, "data-dir", "", "Override Capy data directory")
+	fs.BoolVar(&dev, "dev", false, "Use isolated development data directory (~/.capy-local-dev)")
+	fs.BoolVar(&asJSON, "json", false, "Emit structured JSON output")
+
+	if err := fs.Parse(reorderFlagsBeforePositionals(args, map[string]bool{"data-dir": true})); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return errors.New("usage: capy hub use <local|id|name>")
+	}
+	selector := strings.TrimSpace(fs.Arg(0))
+
+	store, _, err := openCLIHubStore(dataDir, dev)
+	if err != nil {
+		return err
+	}
+	prof, ok, err := store.Resolve(selector)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("hub %q not found: %w", selector, client.ErrHubNotFound)
+	}
+	if err := store.SetActive(prof.ID); err != nil {
+		return err
+	}
+
+	item := hubCLIItem{
+		ID:          prof.ID,
+		Name:        prof.Name,
+		Kind:        prof.Kind,
+		Address:     prof.Address,
+		TokenHeader: prof.TokenHeader,
+		HostID:      prof.HostID,
+		Hostname:    prof.Hostname,
+		Platform:    prof.Platform,
+		Arch:        prof.Arch,
+		Version:     prof.Version,
+		Active:      true,
+	}
+	if asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(item)
+	}
+	fmt.Fprintf(stdout, "Active hub set to %s (%s)\n", prof.Name, prof.ID)
+	return nil
+}
+
+func runHubRemoveCLI(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("hub remove", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var (
+		dataDir string
+		dev     bool
+		asJSON  bool
+	)
+	fs.StringVar(&dataDir, "data-dir", "", "Override Capy data directory")
+	fs.BoolVar(&dev, "dev", false, "Use isolated development data directory (~/.capy-local-dev)")
+	fs.BoolVar(&asJSON, "json", false, "Emit structured JSON output")
+
+	if err := fs.Parse(reorderFlagsBeforePositionals(args, map[string]bool{"data-dir": true})); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return errors.New("usage: capy hub remove <id|name>")
+	}
+	selector := strings.TrimSpace(fs.Arg(0))
+
+	store, _, err := openCLIHubStore(dataDir, dev)
+	if err != nil {
+		return err
+	}
+	prof, ok, err := store.Resolve(selector)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("hub %q not found: %w", selector, client.ErrHubNotFound)
+	}
+	if err := store.Delete(prof.ID); err != nil {
+		return err
+	}
+
+	if asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(map[string]any{
+			"removed": true,
+			"id":      prof.ID,
+			"name":    prof.Name,
+		})
+	}
+	fmt.Fprintf(stdout, "Removed hub %s (%s)\n", prof.Name, prof.ID)
 	return nil
 }

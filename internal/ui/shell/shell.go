@@ -213,14 +213,22 @@ func renderGlobalBanner(c *ui.Context, st *state.AppState) {
 	case st.Connection == state.ConnDisconnected:
 		bg, fg = p.DangerSoft, p.Danger
 		icon = "exclamationmark.triangle"
-		text = "Daemon disconnected"
+		if st.IsRemoteHub() {
+			text = "Remote VPS hub disconnected (" + st.ActiveHubLabel() + ")"
+		} else {
+			text = "Daemon disconnected"
+		}
 		if st.ConnectionError != "" {
 			text += " — " + st.ConnectionError
 		}
 	case st.Connection == state.ConnReconnecting:
 		bg, fg = p.WarningSoft, p.Warning
 		spinning = true
-		text = "Reconnecting to local Capy daemon..."
+		if st.IsRemoteHub() {
+			text = "Reconnecting to remote VPS hub (" + st.ActiveHubLabel() + ")..."
+		} else {
+			text = "Reconnecting to local Capy daemon..."
+		}
 	case st.BannerMessage != "":
 		icon = "info.circle"
 		text = st.BannerMessage
@@ -258,7 +266,15 @@ func renderGlobalBanner(c *ui.Context, st *state.AppState) {
 				}
 				ui.Text(c, text).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
 			})
-			if st.BannerMessage != "" && st.Connection == state.ConnConnected {
+			if st.Connection != state.ConnConnected && st.IsRemoteHub() {
+				ui.Button(c.Key("banner-manage-hubs"), "Manage hubs").
+					Height(22).
+					Padding(0, 8).
+					FontSize(11).
+					OnClick(func() {
+						st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+					})
+			} else if st.BannerMessage != "" && st.Connection == state.ConnConnected {
 				theme.IconButton(c.Key("dismiss-banner"), "xmark", "Dismiss", false).
 					OnClick(func() {
 						st.BannerMessage = ""

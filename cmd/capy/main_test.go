@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"capy/internal/client"
 	"capy/internal/daemon/provider"
 	"capy/internal/daemon/server"
 	"capy/internal/protocol"
@@ -193,5 +196,207 @@ func TestCLIMCPSubcommand(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("runMCPCLI did not exit on EOF")
+	}
+}
+
+func TestCLIHubSubcommandsAndLaunchArgs(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// 1. Verify parseGUILaunchArgs handles --hub flags and CAPY_HUB_URL env.
+	t.Setenv(envHubURL, "https://env-vps.tailnet:3773")
+	envCfg := parseGUILaunchArgs(nil)
+	if envCfg.hubURL != "https://env-vps.tailnet:3773" || envCfg.hubOverride() == nil {
+		t.Fatalf("expected CAPY_HUB_URL to populate guiLaunchConfig, got %+v", envCfg)
+	}
+	flagCfg := parseGUILaunchArgs([]string{
+		"--data-dir", "/tmp/x",
+		"--hub", "https://flag-vps.tailnet:3773",
+		"--hub-pair=CAPY-ABCD-EFGH",
+		"--hub-token-env", "MY_TOK",
+		"--hub-token-file=/tmp/tok",
+		"--hub-token-header=X-Capy-Token",
+	})
+	if flagCfg.hubURL != "https://flag-vps.tailnet:3773" ||
+		flagCfg.hubPair != "CAPY-ABCD-EFGH" ||
+		flagCfg.hubTokenEnv != "MY_TOK" ||
+		flagCfg.hubTokenFile != "/tmp/tok" ||
+		flagCfg.hubTokenHeader != "X-Capy-Token" {
+		t.Fatalf("unexpected parsed GUI launch flags: %+v", flagCfg)
+	}
+
+	// Verify --help documents capy hub and --hub flags.
+	var stdout, stderr bytes.Buffer
+	handled, err := dispatchCLI([]string{"--help"}, &stdout, &stderr)
+	if !handled || err != nil {
+		t.Fatalf("dispatchCLI(--help) = (%v, %v)", handled, err)
+	}
+	if !strings.Contains(stdout.String(), "capy hub") || !strings.Contains(stdout.String(), "--hub URL") {
+		t.Fatalf("expected usage output to document hub commands and flags, got:\n%s", stdout.String())
+	}
+
+	// 2. Start a real in-process VPS server and mint a one-time pairing code.
+	const remoteSecret = "cli-vps-remote-secret-token"
+	vpsSrv, err := server.New(server.Config{
+		DataDir:     t.TempDir(),
+		ListenAddr:  "127.0.0.1:0",
+		Version:     "0.1.0-cli-hub-test",
+		BuildID:     "cli-hub-test",
+		RemoteToken: remoteSecret,
+		Registry:    provider.NewRegistry(provider.NewMockAdapter()),
+		SkipLock:    true,
+	})
+	if err != nil {
+		t.Fatalf("vps server.New: %v", err)
+	}
+	if err := vpsSrv.Start(ctx); err != nil {
+		t.Fatalf("vps server.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		sCtx, sCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer sCancel()
+		_ = vpsSrv.Shutdown(sCtx)
+	})
+
+	adminCfg := protocol.BootstrapConfig{
+		HTTPURL:         vpsSrv.URL(),
+		WSURL:           vpsSrv.WSURL(),
+		Token:           vpsSrv.Tokens().Full,
+		Scope:           protocol.ScopeFull,
+		ProtocolVersion: protocol.ProtocolVersion,
+	}
+	adminCli, err := client.New(client.Options{StaticConfig: &adminCfg})
+	if err != nil {
+		t.Fatalf("admin client.New: %v", err)
+	}
+	if err := adminCli.Connect(ctx); err != nil {
+		t.Fatalf("admin client.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = adminCli.Close() })
+
+	pc, err := adminCli.HostPairCreate(ctx, protocol.HostPairCreateParams{Label: "CLI Test", TTLSeconds: 300})
+	if err != nil {
+		t.Fatalf("HostPairCreate: %v", err)
+	}
+
+	cliDataDir := t.TempDir()
+
+	// 3. capy hub list on empty dir -> only local is active.
+	stdout.Reset()
+	stderr.Reset()
+	handled, err = dispatchCLI([]string{"hub", "list", "--data-dir", cliDataDir, "--json"}, &stdout, &stderr)
+	if !handled || err != nil {
+		t.Fatalf("hub list failed: handled=%v err=%v stderr=%s", handled, err, stderr.String())
+	}
+	var listOut hubCLIListOutput
+	if err := json.Unmarshal(stdout.Bytes(), &listOut); err != nil {
+		t.Fatalf("decode hub list: %v\nraw=%s", err, stdout.String())
+	}
+	if listOut.ActiveHubID != client.LocalHubID || len(listOut.Hubs) != 1 || listOut.Hubs[0].ID != client.LocalHubID {
+		t.Fatalf("unexpected initial hub list: %+v", listOut)
+	}
+
+	// 4. capy hub add with --pair and --use.
+	stdout.Reset()
+	stderr.Reset()
+	handled, err = dispatchCLI([]string{
+		"hub", "add",
+		"--data-dir", cliDataDir,
+		"--address", vpsSrv.URL(),
+		"--pair", pc.Code,
+		"--name", "prod-vps",
+		"--use",
+		"--json",
+	}, &stdout, &stderr)
+	if !handled || err != nil {
+		t.Fatalf("hub add (--pair) failed: handled=%v err=%v stderr=%s", handled, err, stderr.String())
+	}
+	var added hubCLIItem
+	if err := json.Unmarshal(stdout.Bytes(), &added); err != nil {
+		t.Fatalf("decode hub add: %v\nraw=%s", err, stdout.String())
+	}
+	if added.ID == "" || added.Name != "prod-vps" || added.Kind != client.HubKindRemote || !added.Active || added.HostID != pc.HostID {
+		t.Fatalf("unexpected added hub item: %+v", added)
+	}
+
+	// Verify hubs.json never stores any plaintext token.
+	rawHubsJSON, err := os.ReadFile(filepath.Join(cliDataDir, "hubs.json"))
+	if err != nil {
+		t.Fatalf("read hubs.json: %v", err)
+	}
+	if strings.Contains(string(rawHubsJSON), remoteSecret) {
+		t.Fatal("hubs.json must never contain plaintext remote token")
+	}
+
+	// 5. capy hub list confirms prod-vps is active.
+	stdout.Reset()
+	stderr.Reset()
+	handled, err = dispatchCLI([]string{"hub", "list", "--data-dir", cliDataDir, "--json"}, &stdout, &stderr)
+	if !handled || err != nil {
+		t.Fatalf("hub list #2 failed: %v", err)
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &listOut); err != nil {
+		t.Fatalf("decode hub list #2: %v", err)
+	}
+	if listOut.ActiveHubID != added.ID || len(listOut.Hubs) != 2 {
+		t.Fatalf("unexpected hub list #2: %+v", listOut)
+	}
+
+	// 6. capy hub use local, then capy hub use prod-vps (flags after positional arg too).
+	stdout.Reset()
+	stderr.Reset()
+	if _, err := dispatchCLI([]string{"hub", "use", "local", "--data-dir", cliDataDir, "--json"}, &stdout, &stderr); err != nil {
+		t.Fatalf("hub use local failed: %v", err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if _, err := dispatchCLI([]string{"hub", "use", "--data-dir", cliDataDir, "prod-vps", "--json"}, &stdout, &stderr); err != nil {
+		t.Fatalf("hub use prod-vps failed: %v", err)
+	}
+
+	// 7. capy hub add via --token-env deduplicates by HostID/address and updates cleanly.
+	t.Setenv("CAPY_TEST_CLI_HUB_TOK", remoteSecret)
+	stdout.Reset()
+	stderr.Reset()
+	if _, err := dispatchCLI([]string{
+		"hub", "add",
+		"--data-dir", cliDataDir,
+		"--address", vpsSrv.URL(),
+		"--token-env", "CAPY_TEST_CLI_HUB_TOK",
+		"--name", "prod-vps-renamed",
+		"--json",
+	}, &stdout, &stderr); err != nil {
+		t.Fatalf("hub add (--token-env) failed: %v stderr=%s", err, stderr.String())
+	}
+	var updated hubCLIItem
+	if err := json.Unmarshal(stdout.Bytes(), &updated); err != nil {
+		t.Fatalf("decode hub add update: %v", err)
+	}
+	if updated.ID != added.ID || updated.Name != "prod-vps-renamed" {
+		t.Fatalf("expected deduplicated hub update with ID %s, got %+v", added.ID, updated)
+	}
+
+	// 8. capy hub remove local must fail; removing prod-vps-renamed resets active to local.
+	stdout.Reset()
+	stderr.Reset()
+	if _, err := dispatchCLI([]string{"hub", "remove", "--data-dir", cliDataDir, "local"}, &stdout, &stderr); !errors.Is(err, client.ErrHubCannotDeleteLocal) {
+		t.Fatalf("expected ErrHubCannotDeleteLocal, got %v", err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if _, err := dispatchCLI([]string{"hub", "remove", "prod-vps-renamed", "--data-dir", cliDataDir, "--json"}, &stdout, &stderr); err != nil {
+		t.Fatalf("hub remove failed: %v", err)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if _, err := dispatchCLI([]string{"hub", "list", "--data-dir", cliDataDir, "--json"}, &stdout, &stderr); err != nil {
+		t.Fatalf("hub list after remove failed: %v", err)
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &listOut); err != nil {
+		t.Fatalf("decode hub list #3: %v", err)
+	}
+	if listOut.ActiveHubID != client.LocalHubID || len(listOut.Hubs) != 1 {
+		t.Fatalf("expected fallback to local hub after remove, got %+v", listOut)
 	}
 }

@@ -90,6 +90,16 @@ type composerState struct {
 	NewProjectName          string
 	NewProjectPath          string
 
+	// Remote project inline strip (HomeView when targeting a VPS hub or remote host)
+	ShowRemoteProjectStrip bool
+	RemoteProjectMode      int // 0=Existing path on host, 1=Clone Git repo onto host
+	RemoteProjectName      string
+	RemoteProjectPath      string
+	RemoteCloneURL         string
+	RemoteCloneTargetDir   string
+	RemoteProjectBusy      bool
+	RemoteProjectError     string
+
 	// Inline drawers / popovers
 	ShowAttachBar       bool
 	AttachPathText      string
@@ -2817,18 +2827,22 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 						}
 						m.Separator()
 					}
-					if m.Item("+ Add project folder…").Chosen() {
-						if OnAddProjectFolder != nil {
+					curHostID := ""
+					if th != nil {
+						curHostID = th.HostID
+					}
+					addFooterLabel := "+ Add project folder…"
+					if st != nil && !st.IsLocalMacHost(curHostID) {
+						addFooterLabel = "+ Add project on " + st.HostDisplayName(curHostID) + "…"
+					}
+					if m.Item(addFooterLabel).Chosen() {
+						if OnAddProjectFolder != nil && (st == nil || st.IsLocalMacHost(curHostID)) {
 							OnAddProjectFolder(func(picked string) {
 								addProjectAndAttachThread(st, cs, threadID, picked)
 							})
 						} else if st != nil {
 							st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
 						}
-					}
-					curHostID := ""
-					if th != nil {
-						curHostID = th.HostID
 					}
 					if targets := moveTargetHosts(st, curHostID); len(targets) > 0 {
 						m.Separator()
@@ -2841,7 +2855,11 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 								}
 								subLabel := hostMenuSubtitle(dst)
 								if dst.IsLocal || dst.Kind == protocol.HostKindLocal {
-									subLabel = "This computer"
+									if st.IsRemoteHub() {
+										subLabel = "Active VPS hub"
+									} else {
+										subLabel = "This computer"
+									}
 								}
 								if sub.Item(name).Subtitle(subLabel).Chosen() {
 									moveThreadToHost(st, threadID, dst.ID)

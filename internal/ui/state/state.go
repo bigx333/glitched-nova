@@ -190,6 +190,12 @@ type AppState struct {
 	BannerMessage   string
 	BannerKind      ToastKind
 
+	// Active Hub & Multi-Hub Control Server State
+	Hubs         HubController
+	ActiveHub    HubProfileView
+	SavedHubs    []HubProfileView
+	HubSwitching bool
+
 	// Synced Domain Caches
 	Projects        []protocol.Project
 	Worktrees       []protocol.Worktree
@@ -245,6 +251,7 @@ func NewAppState(backend Backend) *AppState {
 		Sound:      theme.NewSoundPlayer(),
 		ThemeMode:  "system",
 		Connection: ConnConnected,
+		ActiveHub:  DefaultLocalHubProfile(),
 		Sidebar: SidebarState{
 			Open:                  true,
 			Width:                 theme.SidebarDefaultWidth,
@@ -389,6 +396,9 @@ func (s *AppState) HostDisplayName(hostID string) string {
 		if s != nil {
 			if h, ok := s.HostByID("local"); ok && strings.TrimSpace(h.Name) != "" {
 				return strings.TrimSpace(h.Name)
+			}
+			if s.IsRemoteHub() {
+				return s.ActiveHubLabel()
 			}
 		}
 		return "Local Mac"

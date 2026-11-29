@@ -41,8 +41,12 @@ type settingsPageState struct {
 
 	// Projects & Worktrees
 	SelectedProjectID string
+	NewProjectMode    int // 0=Enter path, 1=Clone Git URL
 	NewProjectPath    string
 	NewProjectName    string
+	CloneRepoURL      string
+	CloneTargetDir    string
+	CloneBusy         bool
 	SetupInstallDraft string
 	SetupRunDraft     string
 	SetupLoadedProjID string
@@ -90,6 +94,18 @@ type settingsPageState struct {
 	UsageLoading   bool
 
 	// Machines & Sandboxes ("devices")
+	HubsFetched               bool
+	ShowConnectHub            bool
+	ConnectHubMode            int // 0=Pair with code (default), 1=URL + Token
+	HubDraftAddress           string
+	HubDraftPairingCode       string
+	HubDraftToken             string
+	HubDraftTokenHeader       string
+	HubDraftName              string
+	HubActionBusy             bool
+	HubStatusMessage          string
+	HubStatusIsError          bool
+	PeerJoinBusy              bool
 	DevicesFetched            bool
 	DevicesLoading            bool
 	PairCode                  *protocol.HostPairCode
@@ -1257,6 +1273,26 @@ func fetchSettingsWorktrees(st *state.AppState, ss *settingsPageState, projectID
 	})
 }
 
+func deriveProjectNameFromRepo(repoURL, clonedPath string) string {
+	trimmedPath := strings.TrimRight(strings.TrimSpace(clonedPath), "/")
+	if trimmedPath != "" {
+		parts := strings.Split(trimmedPath, "/")
+		if last := strings.TrimSpace(parts[len(parts)-1]); last != "" {
+			return last
+		}
+	}
+	u := strings.TrimSpace(repoURL)
+	u = strings.TrimSuffix(u, ".git")
+	u = strings.TrimRight(u, "/")
+	if idx := strings.LastIndexAny(u, "/:"); idx >= 0 && idx+1 < len(u) {
+		return u[idx+1:]
+	}
+	if u != "" {
+		return u
+	}
+	return "project"
+}
+
 func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppState, q string) {
 	pal := theme.Current(c)
 	ss := &p.Settings
@@ -1277,60 +1313,143 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 		fetchSettingsWorktrees(st, ss, ss.SelectedProjectID, false)
 	}
 
-	// Linked local repositories + Browse/Add folder
+	// Linked repositories + Enter path / Clone Git URL (hiding macOS Finder Browse when on a remote VPS hub)
 	cardBox(c, "proj-repos-card").Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			ui.Text(c, "Linked Local Repositories").FontSize(13.5).Bold().TextColor(pal.Text)
-			subtleActionButton(c, "proj-browse-btn", "folder", "Browse Folder...", false, func() {
-				if p.OnBrowseFolder != nil {
-					p.OnBrowseFolder(func(picked string) {
-						if picked != "" {
-							ss.NewProjectPath = picked
+		isRemoteHub := st.IsRemoteHub()
+		cardTitle := "Linked Local Repositories"
+		if isRemoteHub {
+			cardTitle = "Linked Hub Repositories (" + st.ActiveHubLabel() + ")"
+		}
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
+			ui.Text(c, cardTitle).FontSize(13.5).Bold().TextColor(pal.Text)
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Segmented(c.Key("proj-add-mode"), &ss.NewProjectMode, "Enter path", "Clone Git URL").Label("Project add mode")
+				if !isRemoteHub && ss.NewProjectMode == 0 {
+					subtleActionButton(c, "proj-browse-btn", "folder", "Browse Folder...", false, func() {
+						if p.OnBrowseFolder != nil {
+							p.OnBrowseFolder(func(picked string) {
+								if picked != "" {
+									ss.NewProjectPath = picked
+								}
+							})
+						} else {
+							st.PushToast(state.ToastInfo, "Browse folder", "Enter a local repository path below or wire OnBrowseFolder in cmd/capy.")
 						}
 					})
-				} else {
-					st.PushToast(state.ToastInfo, "Browse folder", "Enter a local repository path below or wire OnBrowseFolder in cmd/capy.")
 				}
 			})
 		})
 
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key("proj-add-name"), &ss.NewProjectName).Width(160).Placeholder("Project name")
-			ui.TextInput(c.Key("proj-add-path"), &ss.NewProjectPath).Grow(1).Placeholder("/Users/you/Projects/repo")
-			primaryActionButton(c, "proj-add-submit", "plus", "Link Repo", func() {
-				rootPath := strings.TrimSpace(ss.NewProjectPath)
-				if rootPath == "" {
-					return
-				}
-				name := strings.TrimSpace(ss.NewProjectName)
-				if name == "" {
-					parts := strings.Split(strings.TrimRight(rootPath, "/"), "/")
-					name = parts[len(parts)-1]
-				}
-				var created protocol.Project
-				runRPC(st, func(ctx context.Context) error {
-					var err error
-					created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{Name: name, RootPath: rootPath})
-					return err
-				}, func(err error) {
-					if err != nil {
-						st.PushToast(state.ToastError, "Link project failed", err.Error())
+		if ss.NewProjectMode == 0 {
+			pathPlaceholder := "/Users/you/Projects/repo"
+			if isRemoteHub {
+				pathPlaceholder = "/srv/repos/my-project"
+			}
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.TextInput(c.Key("proj-add-name"), &ss.NewProjectName).Width(160).Placeholder("Project name").Label("Project name")
+				ui.TextInput(c.Key("proj-add-path"), &ss.NewProjectPath).Grow(1).Placeholder(pathPlaceholder).Label("Project path")
+				primaryActionButton(c, "proj-add-submit", "plus", "Link Repo", func() {
+					rootPath := strings.TrimSpace(ss.NewProjectPath)
+					if rootPath == "" {
 						return
 					}
-					if created.ID == "" {
-						st.PushToast(state.ToastError, "Link project failed", "daemon returned empty project ID")
-						return
+					name := strings.TrimSpace(ss.NewProjectName)
+					if name == "" {
+						parts := strings.Split(strings.TrimRight(rootPath, "/"), "/")
+						name = parts[len(parts)-1]
 					}
-					st.Projects = append(st.Projects, created)
-					ss.SelectedProjectID = created.ID
-					ss.NewProjectName = ""
-					ss.NewProjectPath = ""
-					fetchProjectEnvVars(st, ss, created.ID, true)
-					fetchSettingsWorktrees(st, ss, created.ID, true)
-					st.PushToast(state.ToastSuccess, "Project linked", created.Name)
+					var created protocol.Project
+					runRPC(st, func(ctx context.Context) error {
+						var err error
+						created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{Name: name, RootPath: rootPath})
+						return err
+					}, func(err error) {
+						if err != nil {
+							st.PushToast(state.ToastError, "Link project failed", err.Error())
+							return
+						}
+						if created.ID == "" {
+							st.PushToast(state.ToastError, "Link project failed", "daemon returned empty project ID")
+							return
+						}
+						st.Projects = append(st.Projects, created)
+						ss.SelectedProjectID = created.ID
+						ss.NewProjectName = ""
+						ss.NewProjectPath = ""
+						fetchProjectEnvVars(st, ss, created.ID, true)
+						fetchSettingsWorktrees(st, ss, created.ID, true)
+						st.PushToast(state.ToastSuccess, "Project linked", created.Name)
+					})
 				})
 			})
-		})
+		} else {
+			targetPlaceholder := "~/Projects/my-project (optional)"
+			if isRemoteHub {
+				targetPlaceholder = "/srv/repos/my-project (optional)"
+			}
+			cloneLabel := "Clone & Link"
+			if ss.CloneBusy {
+				cloneLabel = "Cloning…"
+			}
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.TextInput(c.Key("proj-clone-url"), &ss.CloneRepoURL).Grow(1).Placeholder("https://github.com/org/repo.git").Label("Clone Git URL")
+				ui.TextInput(c.Key("proj-clone-target"), &ss.CloneTargetDir).Width(200).Placeholder(targetPlaceholder).Label("Clone target folder")
+				btn := primaryActionButton(c, "proj-clone-submit", "arrow.down.circle", cloneLabel, func() {
+					if ss.CloneBusy {
+						return
+					}
+					repoURL := strings.TrimSpace(ss.CloneRepoURL)
+					if repoURL == "" {
+						st.PushToast(state.ToastWarning, "Git URL required", "Enter a Git repository URL to clone.")
+						return
+					}
+					targetDir := strings.TrimSpace(ss.CloneTargetDir)
+					ss.CloneBusy = true
+					var cloneRes protocol.ProjectCloneResult
+					var created protocol.Project
+					runRPC(st, func(ctx context.Context) error {
+						if err := st.Backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
+							RemoteURL: repoURL,
+							TargetDir: targetDir,
+						}, &cloneRes); err != nil {
+							return err
+						}
+						clonedPath := strings.TrimSpace(cloneRes.Path)
+						if clonedPath == "" {
+							return fmt.Errorf("daemon returned empty cloned repository path")
+						}
+						projName := deriveProjectNameFromRepo(repoURL, clonedPath)
+						var err error
+						created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
+							Name:          projName,
+							RootPath:      clonedPath,
+							DefaultBranch: cloneRes.Checkout.Branch,
+						})
+						return err
+					}, func(err error) {
+						ss.CloneBusy = false
+						if err != nil {
+							st.PushToast(state.ToastError, "Clone project failed", err.Error())
+							return
+						}
+						if created.ID == "" {
+							st.PushToast(state.ToastError, "Clone project failed", "daemon returned empty project ID")
+							return
+						}
+						st.Projects = append(st.Projects, created)
+						ss.SelectedProjectID = created.ID
+						ss.CloneRepoURL = ""
+						ss.CloneTargetDir = ""
+						fetchProjectEnvVars(st, ss, created.ID, true)
+						fetchSettingsWorktrees(st, ss, created.ID, true)
+						st.PushToast(state.ToastSuccess, "Project cloned", created.Name)
+					})
+				})
+				if ss.CloneBusy {
+					btn.Disabled(true)
+				}
+			})
+		}
 
 		for _, pr := range st.Projects {
 			proj := pr
