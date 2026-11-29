@@ -2485,6 +2485,9 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 		}
 	}
 
+	wsDisplay := truncateLabel(wsLabel, 24)
+	branchDisplay := truncateLabel(branch, 22)
+
 	tk := capyStyle(p)
 	return ui.Row(c.Key("composer-footer-"+threadID)).
 		FillWidth().
@@ -2492,18 +2495,20 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 		Padding(4, 12, 0, 12).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
-		Gap(12).
+		Gap(10).
 		Shrink(0).
 		Children(func() {
 			// Left: Interactive workspace/project/worktree chip + bare Branch switcher
-			ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
+			ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(8).Children(func() {
 				wsBtn := ui.ButtonBase(c.Key("footer-workspace-"+threadID)).
 					Height(24).
 					Padding(0, 6).
 					Radius(capyRadiusControl).
 					AlignItems(ui.Center).
 					Gap(4).
-					Tooltip("Change project or worktree").
+					Shrink(1).
+					MinWidth(0).
+					Tooltip("Workspace: " + wsLabel).
 					Label("Workspace " + wsLabel)
 				wfg := tk.Muted1
 				if wsBtn.Hovered() {
@@ -2512,7 +2517,7 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 				}
 				wsBtn.Children(func() {
 					theme.Icon(c, wsIcon, 12, wfg)
-					ui.Text(c, wsLabel).FontSize(12).FontWeight(500).TextColor(wfg).SingleLine()
+					ui.Text(c, wsDisplay).FontSize(12).FontWeight(500).TextColor(wfg).SingleLine()
 					theme.Icon(c, "chevron.down", 9.5, tk.Muted3)
 				})
 				wsBtn.PopoverMenuButton(func(m *ui.Menu) {
@@ -2577,7 +2582,9 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 					Radius(capyRadiusControl).
 					AlignItems(ui.Center).
 					Gap(4).
-					Tooltip("Switch git branch").
+					Shrink(1).
+					MinWidth(0).
+					Tooltip("Branch: " + branch).
 					Label("Branch " + branch)
 				bfg := tk.Muted1
 				if branchBtn.Hovered() {
@@ -2586,7 +2593,7 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 				}
 				branchBtn.Children(func() {
 					theme.Icon(c, "arrow.triangle.pull", 11.5, bfg)
-					ui.Text(c, branch).Font("monospace").FontSize(12).FontWeight(500).TextColor(bfg).SingleLine()
+					ui.Text(c, branchDisplay).Font("monospace").FontSize(12).FontWeight(500).TextColor(bfg).SingleLine()
 					theme.Icon(c, "chevron.down", 9.5, tk.Muted3)
 				})
 				branchBtn.PopoverMenuButton(func(m *ui.Menu) {
@@ -2638,6 +2645,7 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 				Radius(capyRadiusControl).
 				AlignItems(ui.Center).
 				Gap(5).
+				Shrink(0).
 				Tooltip("Open Diffs pane (⌘D)").
 				Label(fmt.Sprintf("Diff stat +%d -%d", additions, deletions))
 			if diffChip.Hovered() {
@@ -2677,6 +2685,14 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 				}
 			})
 		})
+}
+
+func truncateLabel(s string, maxRunes int) string {
+	r := []rune(s)
+	if maxRunes <= 1 || len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes-1]) + "…"
 }
 
 func formatCompactTokens(n int64) string {

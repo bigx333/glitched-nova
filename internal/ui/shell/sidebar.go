@@ -1557,6 +1557,7 @@ func SettingsSidebar(c *ui.Context, st *state.AppState) ui.Element {
 						Padding(0, 8).
 						Radius(theme.ControlRadius).
 						AlignItems(ui.Center).
+						Justify(ui.Start).
 						Gap(8).
 						Label(s.Title)
 					fg := p.TextSecondary
