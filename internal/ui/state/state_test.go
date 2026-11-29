@@ -368,3 +368,54 @@ func TestReconcileRuntimeRequestsPreservesPendingAndPreventsResurrection(t *test
 		t.Fatalf("stale CDC snapshot resurrected just-resolved request: %+v", st.ActiveRequests["th-1"])
 	}
 }
+
+func TestAppStateHostsAndSandboxesHelpers(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.UpsertHost(protocol.Host{ID: "local", Name: "Nelson's Mac", Kind: protocol.HostKindLocal, IsLocal: true, Status: protocol.HostStatusOnline})
+	st.UpsertHost(protocol.Host{ID: "host-linux", Name: "linux-box", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline})
+	st.UpsertHost(protocol.Host{ID: "host-boat-1", Name: "boat-api", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusOnline, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "sb-1"}})
+
+	if st.IsRemoteHost("") || st.IsRemoteHost("local") {
+		t.Fatalf("local host must not be remote")
+	}
+	if !st.IsRemoteHost("host-linux") || !st.IsRemoteHost("host-boat-1") {
+		t.Fatalf("expected remote/sandbox hosts to report IsRemoteHost=true")
+	}
+	if got := st.HostDisplayName("local"); got != "Nelson's Mac" {
+		t.Fatalf("HostDisplayName(local) = %q, want Nelson's Mac", got)
+	}
+	if got := st.HostDisplayName("host-boat-1"); got != "boat-api" {
+		t.Fatalf("HostDisplayName(host-boat-1) = %q, want boat-api", got)
+	}
+	if h, ok := st.HostByID("host-linux"); !ok || h.Name != "linux-box" {
+		t.Fatalf("HostByID(host-linux) failed: %+v %v", h, ok)
+	}
+
+	st.UpsertSandbox(protocol.SandboxInstance{ID: "sb-1", ProviderID: protocol.SandboxProviderBoat, HostID: "host-boat-1", Name: "boat-api", State: "running"})
+	st.UpsertSandbox(protocol.SandboxInstance{ID: "sb-1", ProviderID: protocol.SandboxProviderBoat, HostID: "host-boat-1", Name: "boat-api", State: "stopped"})
+	if len(st.Sandboxes) != 1 || st.Sandboxes[0].State != "stopped" {
+		t.Fatalf("UpsertSandbox did not update in place: %+v", st.Sandboxes)
+	}
+	st.RemoveSandbox("sb-1")
+	if len(st.Sandboxes) != 0 {
+		t.Fatalf("RemoveSandbox failed: %+v", st.Sandboxes)
+	}
+
+	st.SetProviders([]protocol.ProviderInfo{
+		{ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, Models: []protocol.ModelInfo{{ID: "claude-local", ProviderID: "claude", Enabled: true}}},
+	})
+	st.SetHostProviders("host-boat-1", []protocol.ProviderInfo{
+		{ID: "codex", Name: "Codex", HostID: "host-boat-1", Available: true, Authenticated: true, Models: []protocol.ModelInfo{{ID: "codex-boat", ProviderID: "codex", HostID: "host-boat-1", Enabled: true}}},
+	})
+	if len(st.ProvidersForHost("local")) != 1 || st.ProvidersForHost("local")[0].ID != "claude" {
+		t.Fatalf("unexpected local providers: %+v", st.ProvidersForHost("local"))
+	}
+	if len(st.ModelsForHost("host-boat-1")) != 1 || st.ModelsForHost("host-boat-1")[0].ID != "codex-boat" {
+		t.Fatalf("unexpected remote models: %+v", st.ModelsForHost("host-boat-1"))
+	}
+
+	st.RemoveHost("host-linux")
+	if _, ok := st.HostByID("host-linux"); ok {
+		t.Fatalf("RemoveHost did not delete host-linux")
+	}
+}

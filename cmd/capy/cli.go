@@ -7,6 +7,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/sqlite"
 
+	"capy/internal/client"
 	"capy/internal/daemon/lifecycle"
 	"capy/internal/daemon/mcp"
 	"capy/internal/daemon/server"
@@ -57,6 +60,8 @@ func dispatchCLI(args []string, stdout, stderr io.Writer) (bool, error) {
 		return true, runStatusCLI(args[1:], stdout, stderr)
 	case "stop":
 		return true, runStopCLI(args[1:], stdout, stderr)
+	case "pair":
+		return true, runPairCLI(args[1:], stdout, stderr)
 	case "version", "--version", "-v":
 		fmt.Fprintf(stdout, "capy %s (build %s, protocol v%d)\n", appVersion, lifecycle.ExecutableBuildID(buildID), protocol.ProtocolVersion)
 		return true, nil
@@ -73,7 +78,9 @@ func printUsage(w io.Writer) {
 
 Usage:
   capy [gui flags]                                                Launch native macOS GUI
-  capy daemon [--data-dir D] [--port P] [--dev]                   Run local capyd server in foreground
+  capy daemon [--data-dir D] [--listen ADDR] [--port P] [--dev]   Run local capyd server in foreground
+              [--remote-token-file F] [--remote-token-env E]
+  capy pair   [--data-dir D] [--ttl 10m] [--dev] [--json]         Generate a one-time pairing code
   capy mcp    [--data-dir D] --thread T [--project P] [--dev]     Run stdio MCP JSON-RPC 2.0 server
   capy status [--data-dir D] [--dev] [--json]                     Probe running local daemon status
   capy stop   [--data-dir D] [--dev]                              Stop running local daemon
@@ -109,13 +116,19 @@ func runDaemonCLI(args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 
 	var (
-		dataDir     string
-		port        int
-		dev         bool
+		dataDir         string
+		listen          string
+		port            int
+		remoteTokenFile string
+		remoteTokenEnv  string
+		dev             bool
 		checkSQLitePath string
 	)
 	fs.StringVar(&dataDir, "data-dir", "", "Override daemon data directory")
+	fs.StringVar(&listen, "listen", "", "Listen address (default 127.0.0.1:<port>; non-loopback requires remote token)")
 	fs.IntVar(&port, "port", -1, "Listen port on 127.0.0.1 (0 for ephemeral)")
+	fs.StringVar(&remoteTokenFile, "remote-token-file", "", "Path to 0600 file containing static remote bearer token")
+	fs.StringVar(&remoteTokenEnv, "remote-token-env", lifecycle.EnvRemoteToken, "Env var containing static remote bearer token")
 	fs.BoolVar(&dev, "dev", false, "Run in isolated development mode (~/.capy-local-dev, port 27481)")
 	fs.StringVar(&checkSQLitePath, "check-sqlite", "", "Verify SQLite WAL availability at path and exit")
 
@@ -131,19 +144,54 @@ func runDaemonCLI(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+
+	listenAddr := strings.TrimSpace(listen)
+	if listenAddr == "" {
+		listenAddr = fmt.Sprintf("127.0.0.1:%d", paths.Port)
+	}
+
+	remoteTok, tokErr := lifecycle.ReadRemoteTokenWithEnv(remoteTokenFile, remoteTokenEnv)
+	if tokErr != nil && !errors.Is(tokErr, os.ErrNotExist) {
+		return fmt.Errorf("read remote token: %w", tokErr)
+	}
+	if !lifecycle.IsLoopbackListenAddr(listenAddr) && remoteTok == "" {
+		return fmt.Errorf("refusing to bind non-loopback listen address %q without remote auth (provide --remote-token-file or %s)", listenAddr, remoteTokenEnv)
+	}
+
 	if err := lifecycle.EnsureDataDir(paths); err != nil {
 		return err
+	}
+	hostID, err := lifecycle.EnsureHostID(paths.DataDir)
+	if err != nil {
+		return fmt.Errorf("ensure host-id: %w", err)
+	}
+
+	var tokens *lifecycle.TokenPair
+	if remoteTok != "" {
+		agentTok, genErr := lifecycle.GenerateToken()
+		if genErr != nil {
+			return fmt.Errorf("generate agent token: %w", genErr)
+		}
+		tokens = &lifecycle.TokenPair{Full: remoteTok, Agent: agentTok}
+		if err := lifecycle.WriteToken(paths.TokenFile, tokens.Full); err != nil {
+			return fmt.Errorf("write %s: %w", lifecycle.TokenFileName, err)
+		}
+		if err := lifecycle.WriteToken(paths.AgentTokenFile, tokens.Agent); err != nil {
+			return fmt.Errorf("write %s: %w", lifecycle.AgentTokenFileName, err)
+		}
 	}
 
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 
 	srv, err := server.New(server.Config{
-		DataDir:    paths.DataDir,
-		ListenAddr: fmt.Sprintf("127.0.0.1:%d", paths.Port),
-		Version:    appVersion,
-		BuildID:    lifecycle.ExecutableBuildID(buildID),
-		SocketPath: paths.SocketFile,
+		DataDir:     paths.DataDir,
+		ListenAddr:  listenAddr,
+		Version:     appVersion,
+		BuildID:     lifecycle.ExecutableBuildID(buildID),
+		SocketPath:  paths.SocketFile,
+		Tokens:      tokens,
+		RemoteToken: remoteTok,
 		OnShutdown: func() {
 			stopSignals()
 		},
@@ -162,7 +210,7 @@ func runDaemonCLI(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	fmt.Fprintf(stdout, "capyd %s listening on %s (dataDir=%s, pid=%d)\n", appVersion, srv.URL(), paths.DataDir, os.Getpid())
+	fmt.Fprintf(stdout, "capyd %s listening on %s (hostId=%s, dataDir=%s, pid=%d)\n", appVersion, srv.URL(), hostID, paths.DataDir, os.Getpid())
 
 	<-ctx.Done()
 
@@ -299,6 +347,141 @@ func runStopCLI(args []string, stdout, stderr io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "capyd stopped (dataDir=%s)\n", paths.DataDir)
 	return nil
+}
+
+type pairCLIOutput struct {
+	Code             string    `json:"code"`
+	HostID           string    `json:"hostId"`
+	ExpiresAt        time.Time `json:"expiresAt"`
+	LocalAddress     string    `json:"localAddress,omitempty"`
+	TailscaleAddress string    `json:"tailscaleAddress,omitempty"`
+}
+
+func runPairCLI(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("pair", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var (
+		dataDir string
+		dev     bool
+		ttl     time.Duration
+		label   string
+		asJSON  bool
+	)
+	fs.StringVar(&dataDir, "data-dir", "", "Override daemon data directory")
+	fs.BoolVar(&dev, "dev", false, "Connect to isolated development daemon (~/.capy-local-dev)")
+	fs.DurationVar(&ttl, "ttl", lifecycle.DefaultPairingCodeTTL, "Pairing code validity duration (e.g. 10m)")
+	fs.StringVar(&label, "label", "", "Optional label for the paired client")
+	fs.BoolVar(&asJSON, "json", false, "Emit structured JSON output")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if ttl <= 0 {
+		ttl = lifecycle.DefaultPairingCodeTTL
+	}
+
+	paths, err := resolveCLIPaths(dataDir, -1, dev)
+	if err != nil {
+		return err
+	}
+
+	info, err := lifecycle.ReadDaemonInfo(paths.DataDir)
+	if err != nil {
+		return fmt.Errorf("read daemon info (%s): %w (is capyd running?)", paths.DataDir, err)
+	}
+	tok, err := lifecycle.ReadToken(paths.TokenFile)
+	if err != nil {
+		return fmt.Errorf("read daemon token (%s): %w", paths.TokenFile, err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	bootCfg := protocol.BootstrapConfig{
+		HTTPURL:         info.HTTPURL,
+		WSURL:           info.WSURL,
+		Token:           tok,
+		Scope:           protocol.ScopeFull,
+		ProtocolVersion: protocol.ProtocolVersion,
+	}
+	cli, err := client.New(client.Options{
+		StaticConfig: &bootCfg,
+	})
+	if err != nil {
+		return fmt.Errorf("init daemon client: %w", err)
+	}
+	defer func() { _ = cli.Close() }()
+
+	if err := cli.Connect(ctx); err != nil {
+		return fmt.Errorf("connect to capyd (%s): %w", paths.DataDir, err)
+	}
+
+	pc, err := cli.HostPairCreate(ctx, protocol.HostPairCreateParams{
+		Label:      strings.TrimSpace(label),
+		TTLSeconds: int(ttl.Seconds()),
+	})
+	if err != nil {
+		return fmt.Errorf("create pairing code: %w", err)
+	}
+
+	localAddr := strings.TrimSpace(pc.HTTPURL)
+	if localAddr == "" {
+		if info, ierr := cli.DaemonInfo(ctx); ierr == nil && info != nil {
+			localAddr = strings.TrimSpace(info.HTTPURL)
+		}
+	}
+
+	tailscaleAddr := ""
+	tsCtx, tsCancel := context.WithTimeout(ctx, 2*time.Second)
+	if tsRes, terr := cli.HostDiscoverTailscale(tsCtx, protocol.HostDiscoverTailscaleParams{}); terr == nil && tsRes != nil && strings.TrimSpace(tsRes.SelfDNSName) != "" {
+		port := extractCLIURLPort(localAddr, paths.Port)
+		if port > 0 {
+			tailscaleAddr = fmt.Sprintf("http://%s:%d", strings.TrimSpace(tsRes.SelfDNSName), port)
+		} else {
+			tailscaleAddr = "http://" + strings.TrimSpace(tsRes.SelfDNSName)
+		}
+	}
+	tsCancel()
+
+	out := pairCLIOutput{
+		Code:             pc.Code,
+		HostID:           pc.HostID,
+		ExpiresAt:        pc.ExpiresAt,
+		LocalAddress:     localAddr,
+		TailscaleAddress: tailscaleAddr,
+	}
+
+	if asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(out)
+	}
+
+	fmt.Fprintf(stdout, "Pairing code: %s\n", out.Code)
+	fmt.Fprintf(stdout, "Expires at:   %s (%s)\n", out.ExpiresAt.Format(time.RFC3339), ttl.Round(time.Second))
+	if out.HostID != "" {
+		fmt.Fprintf(stdout, "Host ID:      %s\n", out.HostID)
+	}
+	if out.LocalAddress != "" {
+		fmt.Fprintf(stdout, "Local addr:   %s\n", out.LocalAddress)
+	}
+	if out.TailscaleAddress != "" {
+		fmt.Fprintf(stdout, "Tailscale:    %s\n", out.TailscaleAddress)
+	}
+	return nil
+}
+
+func extractCLIURLPort(rawURL string, fallback int) int {
+	if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && u.Host != "" {
+		if _, pStr, serr := net.SplitHostPort(u.Host); serr == nil {
+			var p int
+			if _, ferr := fmt.Sscanf(pStr, "%d", &p); ferr == nil && p > 0 {
+				return p
+			}
+		}
+	}
+	return fallback
 }
 
 func runMCPCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) error {

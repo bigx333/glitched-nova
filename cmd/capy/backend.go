@@ -551,8 +551,14 @@ type hydrateSnapshot struct {
 	usage         *protocol.UsageSummary
 	notifications []protocol.NotificationItem
 	hasNotifs     bool
-	pendingReqs   []protocol.RuntimeRequest
-	hasReqs       bool
+	pendingReqs         []protocol.RuntimeRequest
+	hasReqs             bool
+	hosts               []protocol.Host
+	hasHosts            bool
+	sandboxProviders    []protocol.SandboxProviderInfo
+	hasSandboxProviders bool
+	sandboxes           []protocol.SandboxInstance
+	hasSandboxes        bool
 }
 
 // Hydrate loads the initial daemon state across all Capy domains concurrently
@@ -819,6 +825,42 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
+	fetch(false, func(c context.Context) error {
+		res, err := cli.HostList(c, protocol.HostListParams{IncludeDisabled: true})
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.hosts = res.Hosts
+		snap.hasHosts = true
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
+		res, err := cli.SandboxProviders(c)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.sandboxProviders = res.Providers
+		snap.hasSandboxProviders = true
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
+		res, err := cli.SandboxList(c, protocol.SandboxListParams{})
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.sandboxes = res.Sandboxes
+		snap.hasSandboxes = true
+		mu.Unlock()
+		return nil
+	})
+
 	wg.Wait()
 
 	if len(coreErrs) > 0 && !snap.hasProjects && !snap.hasThreads {
@@ -883,6 +925,15 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		}
 		if snap.hasNotifs {
 			st.Notifications = snap.notifications
+		}
+		if snap.hasHosts {
+			st.Hosts = snap.hosts
+		}
+		if snap.hasSandboxProviders {
+			st.SandboxProviders = snap.sandboxProviders
+		}
+		if snap.hasSandboxes {
+			st.Sandboxes = snap.sandboxes
 		}
 		if snap.hasReqs {
 			grouped := make(map[string][]protocol.RuntimeRequest)
@@ -1347,6 +1398,23 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 		res, err := cli.SettingsNotificationList(ctx, protocol.SettingsNotifListParams{Limit: 100})
 		if err == nil && res != nil {
 			r.backend.dispatchUI(r.state, func() { r.state.Notifications = res.Notifications })
+		}
+
+	case protocol.TableHosts:
+		res, err := cli.HostList(ctx, protocol.HostListParams{IncludeDisabled: true})
+		if err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.Hosts = res.Hosts })
+		}
+
+	case protocol.TableSandboxes:
+		if res, err := cli.SandboxList(ctx, protocol.SandboxListParams{}); err == nil && res != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.Sandboxes = res.Sandboxes })
+		}
+		if pres, err := cli.SandboxProviders(ctx); err == nil && pres != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.SandboxProviders = pres.Providers })
+		}
+		if hres, err := cli.HostList(ctx, protocol.HostListParams{IncludeDisabled: true}); err == nil && hres != nil {
+			r.backend.dispatchUI(r.state, func() { r.state.Hosts = hres.Hosts })
 		}
 	}
 }

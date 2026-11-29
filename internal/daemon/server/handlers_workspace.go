@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"capy/internal/daemon/hosts"
 	"capy/internal/daemon/orchestrator"
 	"capy/internal/daemon/runtime/pty"
 	"capy/internal/protocol"
@@ -24,12 +25,68 @@ func (s *Server) handleTerminalRPC(ctx context.Context, req protocol.Request) (a
 		if err != nil {
 			return nil, err
 		}
-		return protocol.TerminalListResult{Sessions: s.pty.List(p.ThreadID)}, nil
+		targetHost := ""
+		if s.isRemoteHost(p.HostID) {
+			targetHost = p.HostID
+		} else if strings.TrimSpace(p.HostID) == "" && p.ThreadID != "" {
+			targetHost = s.resolveThreadHost(ctx, p.ThreadID)
+		}
+		if targetHost != "" {
+			rp := p
+			rp.HostID = hosts.LocalHostIDAlias
+			var remote protocol.TerminalListResult
+			if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodTerminalList, rp, &remote); err != nil {
+				return nil, err
+			}
+			for i := range remote.Sessions {
+				remote.Sessions[i].HostID = targetHost
+				s.rememberRemoteTerminal(remote.Sessions[i].ID, targetHost)
+			}
+			return remote, nil
+		}
+		sessions := s.pty.List(p.ThreadID)
+		for i := range sessions {
+			if sessions[i].HostID == "" {
+				sessions[i].HostID = hosts.LocalHostIDAlias
+			}
+		}
+		if strings.TrimSpace(p.HostID) == "" && p.ThreadID == "" {
+			for _, h := range s.onlineRemoteHosts(ctx) {
+				rp := p
+				rp.HostID = hosts.LocalHostIDAlias
+				var remote protocol.TerminalListResult
+				if perr := s.proxyTypedRPC(ctx, h.ID, protocol.MethodTerminalList, rp, &remote); perr == nil {
+					for i := range remote.Sessions {
+						remote.Sessions[i].HostID = h.ID
+						s.rememberRemoteTerminal(remote.Sessions[i].ID, h.ID)
+					}
+					sessions = append(sessions, remote.Sessions...)
+				}
+			}
+		}
+		return protocol.TerminalListResult{Sessions: sessions}, nil
 
 	case protocol.MethodTerminalCreate:
 		p, err := decodeParams[protocol.TerminalCreateParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		targetHost := ""
+		if s.isRemoteHost(p.HostID) {
+			targetHost = p.HostID
+		} else if strings.TrimSpace(p.HostID) == "" && p.ThreadID != "" {
+			targetHost = s.resolveThreadHost(ctx, p.ThreadID)
+		}
+		if targetHost != "" {
+			rp := p
+			rp.HostID = ""
+			var remote protocol.TerminalSession
+			if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodTerminalCreate, rp, &remote); err != nil {
+				return nil, err
+			}
+			remote.HostID = targetHost
+			s.rememberRemoteTerminal(remote.ID, targetHost)
+			return remote, nil
 		}
 		cwd := strings.TrimSpace(p.Cwd)
 		if cwd == "" && p.ThreadID != "" {
@@ -49,12 +106,18 @@ func (s *Server) handleTerminalRPC(ctx context.Context, req protocol.Request) (a
 		if err != nil {
 			return nil, err
 		}
+		if sess.HostID == "" {
+			sess.HostID = hosts.LocalHostIDAlias
+		}
 		return sess, nil
 
 	case protocol.MethodTerminalWrite:
 		p, err := decodeParams[protocol.TerminalWriteParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if hostID := s.resolveTerminalHost(ctx, p.TerminalID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodTerminalWrite, p)
 		}
 		raw, err := base64.StdEncoding.DecodeString(p.DataBase64)
 		if err != nil {
@@ -75,6 +138,9 @@ func (s *Server) handleTerminalRPC(ctx context.Context, req protocol.Request) (a
 		if err != nil {
 			return nil, err
 		}
+		if hostID := s.resolveTerminalHost(ctx, p.TerminalID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodTerminalResize, p)
+		}
 		viewerID := p.ClientID
 		if viewerID == "" {
 			viewerID = "default"
@@ -88,6 +154,13 @@ func (s *Server) handleTerminalRPC(ctx context.Context, req protocol.Request) (a
 		p, err := decodeParams[protocol.IDParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if hostID := s.resolveTerminalHost(ctx, p.ID); hostID != "" {
+			res, perr := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodTerminalClose, p)
+			if perr == nil {
+				s.forgetRemoteTerminal(p.ID)
+			}
+			return res, perr
 		}
 		if err := s.pty.Kill(p.ID); err != nil {
 			return nil, err
@@ -120,12 +193,26 @@ func (s *Server) resolveWorktreePath(ctx context.Context, explicitPath, threadID
 	return "", protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "worktreePath or threadId with worktree is required", false)
 }
 
+func (s *Server) resolveGitTargetHost(ctx context.Context, explicitHostID, threadID string) string {
+	if s.isRemoteHost(explicitHostID) {
+		return explicitHostID
+	}
+	if strings.TrimSpace(explicitHostID) == "" && strings.TrimSpace(threadID) != "" {
+		return s.resolveThreadHost(ctx, threadID)
+	}
+	return ""
+}
+
 func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, error) {
 	switch req.Method {
 	case protocol.MethodGitStatus:
 		p, err := decodeParams[protocol.GitStatusParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if hostID := s.resolveGitTargetHost(ctx, p.HostID, p.ThreadID); hostID != "" {
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitStatus, p)
 		}
 		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
 		if err != nil {
@@ -138,6 +225,10 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		if err != nil {
 			return nil, err
 		}
+		if hostID := s.resolveGitTargetHost(ctx, p.HostID, p.ThreadID); hostID != "" {
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitBranches, p)
+		}
 		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
 		if err != nil {
 			return nil, err
@@ -148,6 +239,10 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		p, err := decodeParams[protocol.GitCheckoutParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if hostID := s.resolveGitTargetHost(ctx, p.HostID, p.ThreadID); hostID != "" {
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitCheckout, p)
 		}
 		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
 		if err != nil {
@@ -172,6 +267,10 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		p, err := decodeParams[protocol.GitDiffParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if hostID := s.resolveGitTargetHost(ctx, p.HostID, p.ThreadID); hostID != "" {
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitDiff, p)
 		}
 		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
 		if err != nil {
@@ -259,6 +358,9 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		if err != nil {
 			return nil, err
 		}
+		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitTurns, p)
+		}
 		turns, err := s.store.ListTurnDiffs(ctx, p.ID)
 		if err != nil {
 			return nil, err
@@ -270,6 +372,9 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		if err != nil {
 			return nil, err
 		}
+		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitCheckpoints, p)
+		}
 		cps, err := s.store.ListCheckpoints(ctx, p.ID)
 		if err != nil {
 			return nil, err
@@ -280,6 +385,10 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		p, err := decodeParams[protocol.GitCommitParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if hostID := s.resolveGitTargetHost(ctx, p.HostID, p.ThreadID); hostID != "" {
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitCommit, p)
 		}
 		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
 		if err != nil {
@@ -299,6 +408,10 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		if err != nil {
 			return nil, err
 		}
+		if hostID := s.resolveGitTargetHost(ctx, p.HostID, p.ThreadID); hostID != "" {
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitPush, p)
+		}
 		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
 		if err != nil {
 			return nil, err
@@ -312,6 +425,10 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		p, err := decodeParams[protocol.GitLogParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if hostID := s.resolveGitTargetHost(ctx, p.HostID, p.ThreadID); hostID != "" {
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitLog, p)
 		}
 		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
 		if err != nil {
@@ -356,6 +473,11 @@ func (s *Server) handleFSRPC(ctx context.Context, req protocol.Request) (any, er
 		if err != nil {
 			return nil, err
 		}
+		if s.isRemoteHost(p.HostID) {
+			hostID := p.HostID
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodFSList, p)
+		}
 		entries, err := s.fs.ListEntries(ctx, p.RootPath, p.RelPath, p.Depth)
 		if err != nil {
 			return nil, err
@@ -367,12 +489,22 @@ func (s *Server) handleFSRPC(ctx context.Context, req protocol.Request) (any, er
 		if err != nil {
 			return nil, err
 		}
+		if s.isRemoteHost(p.HostID) {
+			hostID := p.HostID
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodFSRead, p)
+		}
 		return s.fs.ReadFile(ctx, p.RootPath, p.RelPath, p.MaxBytes)
 
 	case protocol.MethodFSWrite:
 		p, err := decodeParams[protocol.FSWriteParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if s.isRemoteHost(p.HostID) {
+			hostID := p.HostID
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodFSWrite, p)
 		}
 		res, err := s.fs.WriteFile(ctx, p.RootPath, p.RelPath, p.Content, p.ExpectedSHA)
 		if err != nil {
@@ -387,6 +519,11 @@ func (s *Server) handleFSRPC(ctx context.Context, req protocol.Request) (any, er
 		if err != nil {
 			return nil, err
 		}
+		if s.isRemoteHost(p.HostID) {
+			hostID := p.HostID
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodFSDelete, p)
+		}
 		if err := s.fs.DeleteFile(ctx, p.RootPath, p.RelPath); err != nil {
 			return nil, err
 		}
@@ -399,6 +536,11 @@ func (s *Server) handleFSRPC(ctx context.Context, req protocol.Request) (any, er
 		if err != nil {
 			return nil, err
 		}
+		if s.isRemoteHost(p.HostID) {
+			hostID := p.HostID
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodFSMkdir, p)
+		}
 		if err := s.fs.Mkdir(ctx, p.RootPath, p.RelPath); err != nil {
 			return nil, err
 		}
@@ -409,6 +551,11 @@ func (s *Server) handleFSRPC(ctx context.Context, req protocol.Request) (any, er
 		p, err := decodeParams[protocol.FSRenameParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if s.isRemoteHost(p.HostID) {
+			hostID := p.HostID
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodFSRename, p)
 		}
 		if err := s.fs.Rename(ctx, p.RootPath, p.FromPath, p.ToPath); err != nil {
 			return nil, err
@@ -421,6 +568,11 @@ func (s *Server) handleFSRPC(ctx context.Context, req protocol.Request) (any, er
 		p, err := decodeParams[protocol.FSPathParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if s.isRemoteHost(p.HostID) {
+			hostID := p.HostID
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodFSStat, p)
 		}
 		return s.fs.Stat(ctx, p.RootPath, p.RelPath)
 	}
@@ -436,6 +588,11 @@ func (s *Server) handleSearchRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
+		if s.isRemoteHost(p.HostID) {
+			hostID := p.HostID
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodSearchFiles, p)
+		}
 		return s.search.SearchFiles(ctx, p)
 
 	case protocol.MethodSearchContent:
@@ -443,12 +600,22 @@ func (s *Server) handleSearchRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
+		if s.isRemoteHost(p.HostID) {
+			hostID := p.HostID
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodSearchContent, p)
+		}
 		return s.search.SearchContent(ctx, p)
 
 	case protocol.MethodSearchGlobal:
 		p, err := decodeParams[protocol.SearchGlobalParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if s.isRemoteHost(p.HostID) {
+			hostID := p.HostID
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodSearchGlobal, p)
 		}
 		return s.store.SearchGlobal(ctx, p)
 	}
@@ -464,6 +631,17 @@ func (s *Server) handlePortsRPC(ctx context.Context, req protocol.Request) (any,
 		if err != nil {
 			return nil, err
 		}
+		if hostID := s.resolveGitTargetHost(ctx, p.HostID, p.ThreadID); hostID != "" {
+			p.HostID = ""
+			var remote protocol.PortsListResult
+			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodPortsList, p, &remote); err != nil {
+				return nil, err
+			}
+			for i := range remote.Ports {
+				remote.Ports[i].HostID = hostID
+			}
+			return remote, nil
+		}
 		wt := p.WorktreePath
 		if wt == "" && p.ThreadID != "" {
 			if th, terr := s.store.GetThread(ctx, p.ThreadID); terr == nil {
@@ -475,12 +653,22 @@ func (s *Server) handlePortsRPC(ctx context.Context, req protocol.Request) (any,
 		if err != nil {
 			return nil, err
 		}
+		for i := range ports {
+			if ports[i].HostID == "" {
+				ports[i].HostID = hosts.LocalHostIDAlias
+			}
+		}
 		return protocol.PortsListResult{Ports: ports}, nil
 
 	case protocol.MethodPortsProbe:
 		p, err := decodeParams[protocol.PortsProbeParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if s.isRemoteHost(p.HostID) {
+			hostID := p.HostID
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodPortsProbe, p)
 		}
 		return s.ports.Probe(ctx, p.Port)
 	}
@@ -683,6 +871,9 @@ func (s *Server) streamTerminalAttach(ctx context.Context, req protocol.Request,
 	if err != nil {
 		return err
 	}
+	if hostID := s.resolveTerminalHost(ctx, p.TerminalID); hostID != "" {
+		return s.proxyRemoteStream(ctx, hostID, protocol.MethodTerminalAttach, p, false, emit)
+	}
 	viewerID := fmt.Sprintf("ws-%d-%s", req.ID, uuid.NewString()[:8])
 	sub, err := s.pty.Subscribe(p.TerminalID, viewerID, p.AfterSeq, p.Cols, p.Rows)
 	if err != nil {
@@ -765,6 +956,7 @@ func (s *Server) streamSubscribeEvents(ctx context.Context, req protocol.Request
 		return err
 	}
 	filter := orchestrator.EventFilter{
+		HostID:    p.HostID,
 		ProjectID: p.ProjectID,
 	}
 	if len(p.Tables) > 0 {
@@ -806,6 +998,9 @@ func (s *Server) streamSubscribeThread(ctx context.Context, req protocol.Request
 	if strings.TrimSpace(p.ThreadID) == "" {
 		return protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "threadId is required", false)
 	}
+	if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+		return s.proxyRemoteStream(ctx, hostID, protocol.MethodSubscribeThread, p, true, emit)
+	}
 	filter := orchestrator.EventFilter{
 		ThreadID: p.ThreadID,
 	}
@@ -841,6 +1036,9 @@ func (s *Server) streamSubscribeCommandOutput(ctx context.Context, req protocol.
 	if strings.TrimSpace(p.ThreadID) == "" || strings.TrimSpace(p.ItemID) == "" {
 		return protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "threadId and itemId are required", false)
 	}
+	if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+		return s.proxyRemoteStream(ctx, hostID, protocol.MethodSubscribeCommandOutput, p, false, emit)
+	}
 	sub := s.engine.CommandOutputHub().Subscribe(p.ThreadID, p.ItemID)
 	defer sub.Close()
 
@@ -869,6 +1067,11 @@ func (s *Server) streamSubscribeFS(ctx context.Context, req protocol.Request, em
 	}
 	if strings.TrimSpace(p.RootPath) == "" {
 		return protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "rootPath is required", false)
+	}
+	if s.isRemoteHost(p.HostID) {
+		hostID := p.HostID
+		p.HostID = ""
+		return s.proxyRemoteStream(ctx, hostID, protocol.MethodSubscribeFS, p, true, emit)
 	}
 	watchSub, err := s.watchHub.Watch(p.RootPath)
 	if err != nil {
@@ -908,6 +1111,11 @@ func (s *Server) streamSubscribeGit(ctx context.Context, req protocol.Request, e
 	}
 	if strings.TrimSpace(p.WorktreePath) == "" {
 		return protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "worktreePath is required", false)
+	}
+	if s.isRemoteHost(p.HostID) {
+		hostID := p.HostID
+		p.HostID = ""
+		return s.proxyRemoteStream(ctx, hostID, protocol.MethodSubscribeGit, p, true, emit)
 	}
 
 	watchSub, err := s.watchHub.Watch(p.WorktreePath)

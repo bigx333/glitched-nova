@@ -1,0 +1,1278 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"capy/internal/daemon/hosts"
+	"capy/internal/daemon/lifecycle"
+	"capy/internal/daemon/sandbox"
+	"capy/internal/daemon/store"
+	"capy/internal/protocol"
+)
+
+const hostSecretsFileName = "host-secrets.json"
+
+type hostSecretEntry struct {
+	Token        string            `json:"token,omitempty"`
+	ExtraHeaders map[string]string `json:"extraHeaders,omitempty"`
+	TokenHeader  string            `json:"tokenHeader,omitempty"`
+}
+
+// hostSecretStore persists paired remote host bearer tokens and edge headers
+// in a 0600 atomic JSON file inside dataDir so credentials survive restarts.
+type hostSecretStore struct {
+	mu      sync.RWMutex
+	dataDir string
+}
+
+func newHostSecretStore(dataDir string) *hostSecretStore {
+	return &hostSecretStore{dataDir: strings.TrimSpace(dataDir)}
+}
+
+func (hs *hostSecretStore) filePath() string {
+	if hs == nil || hs.dataDir == "" {
+		return ""
+	}
+	return filepath.Join(hs.dataDir, hostSecretsFileName)
+}
+
+func (hs *hostSecretStore) readLocked() (map[string]hostSecretEntry, error) {
+	path := hs.filePath()
+	if path == "" {
+		return map[string]hostSecretEntry{}, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return map[string]hostSecretEntry{}, nil
+		}
+		return nil, err
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return map[string]hostSecretEntry{}, nil
+	}
+	var out map[string]hostSecretEntry
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = map[string]hostSecretEntry{}
+	}
+	return out, nil
+}
+
+func (hs *hostSecretStore) writeLocked(data map[string]hostSecretEntry) error {
+	path := hs.filePath()
+	if path == "" {
+		return nil
+	}
+	if len(data) == 0 {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	raw, err := json.MarshalIndent(data, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	return lifecycle.WriteFileAtomic(path, raw, 0o600)
+}
+
+func (hs *hostSecretStore) Lookup(hostID string) (string, map[string]string, string, error) {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" {
+		return "", nil, "", os.ErrNotExist
+	}
+	hs.mu.RLock()
+	defer hs.mu.RUnlock()
+	data, err := hs.readLocked()
+	if err != nil {
+		return "", nil, "", err
+	}
+	entry, ok := data[hostID]
+	if !ok {
+		return "", nil, "", os.ErrNotExist
+	}
+	var extra map[string]string
+	if len(entry.ExtraHeaders) > 0 {
+		extra = make(map[string]string, len(entry.ExtraHeaders))
+		for k, v := range entry.ExtraHeaders {
+			extra[k] = v
+		}
+	}
+	return entry.Token, extra, entry.TokenHeader, nil
+}
+
+func (hs *hostSecretStore) Save(hostID, token string, extraHeaders map[string]string, tokenHeader string) error {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" {
+		return nil
+	}
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	data, err := hs.readLocked()
+	if err != nil {
+		data = map[string]hostSecretEntry{}
+	}
+	var extra map[string]string
+	if len(extraHeaders) > 0 {
+		extra = make(map[string]string, len(extraHeaders))
+		for k, v := range extraHeaders {
+			extra[k] = v
+		}
+	}
+	data[hostID] = hostSecretEntry{
+		Token:        strings.TrimSpace(token),
+		ExtraHeaders: extra,
+		TokenHeader:  strings.TrimSpace(tokenHeader),
+	}
+	return hs.writeLocked(data)
+}
+
+func (hs *hostSecretStore) Delete(hostID string) error {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" {
+		return nil
+	}
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	data, err := hs.readLocked()
+	if err != nil {
+		return err
+	}
+	if _, ok := data[hostID]; !ok {
+		return nil
+	}
+	delete(data, hostID)
+	return hs.writeLocked(data)
+}
+
+// --- 27. host.* ---
+
+func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, error) {
+	if s.hosts == nil {
+		return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "host manager unavailable", false)
+	}
+
+	switch req.Method {
+	case protocol.MethodHostList:
+		p, err := decodeParams[protocol.HostListParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		list, err := s.hosts.ListHosts(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.HostListResult{Hosts: list}, nil
+
+	case protocol.MethodHostGet:
+		p, err := decodeParams[protocol.HostGetParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.hosts.GetHost(ctx, p)
+
+	case protocol.MethodHostAdd:
+		p, err := decodeParams[protocol.HostAddParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		h, err := s.hosts.AddHost(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintInsert, h.ID, protocol.HintScopes{HostID: h.ID})
+		return h, nil
+
+	case protocol.MethodHostUpdate:
+		p, err := decodeParams[protocol.HostUpdateParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		h, err := s.hosts.UpdateHost(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, h.ID, protocol.HintScopes{HostID: h.ID})
+		return h, nil
+
+	case protocol.MethodHostRemove:
+		p, err := decodeParams[protocol.HostRemoveParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		var sbMeta *protocol.HostSandboxMeta
+		if p.DeleteSandbox {
+			if existing, gerr := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: p.ID}); gerr == nil && existing.Sandbox != nil {
+				cp := *existing.Sandbox
+				sbMeta = &cp
+			}
+		}
+		if err := s.hosts.RemoveHost(ctx, p.ID); err != nil {
+			return nil, err
+		}
+		if sbMeta != nil && s.sandboxes != nil && sbMeta.SandboxID != "" {
+			_ = s.sandboxes.Delete(ctx, sbMeta.ProviderID, sbMeta.SandboxID)
+			_ = s.store.DeleteSandbox(ctx, sbMeta.SandboxID)
+			s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, sbMeta.SandboxID, protocol.HintScopes{HostID: p.ID})
+		}
+		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintDelete, p.ID, protocol.HintScopes{HostID: p.ID})
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodHostTest:
+		p, err := decodeParams[protocol.HostTestParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		res, err := s.hosts.TestHost(ctx, p)
+		if err != nil {
+			if errors.Is(err, hosts.ErrHostNotFound) {
+				return nil, err
+			}
+			if res.Error == "" {
+				res.Error = err.Error()
+			}
+			res.OK = false
+			return res, nil
+		}
+		return res, nil
+
+	case protocol.MethodHostConnect:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		h, err := s.hosts.Connect(ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, h.ID, protocol.HintScopes{HostID: h.ID})
+		return h, nil
+
+	case protocol.MethodHostDisconnect:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		h, err := s.hosts.Disconnect(ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, h.ID, protocol.HintScopes{HostID: h.ID})
+		return h, nil
+
+	case protocol.MethodHostPairCreate:
+		p, err := decodeParams[protocol.HostPairCreateParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		ttl := lifecycle.DefaultPairingCodeTTL
+		if p.TTLSeconds > 0 {
+			ttl = time.Duration(p.TTLSeconds) * time.Second
+		}
+		gen, err := lifecycle.GeneratePairingCode(ttl)
+		if err != nil {
+			return nil, err
+		}
+		s.mu.RLock()
+		httpURL := s.httpURL
+		wsURL := s.wsURL
+		s.mu.RUnlock()
+
+		pc, err := s.store.CreatePairingCode(ctx, protocol.HostPairCode{
+			Code:      gen.Code,
+			HostID:    s.hostID,
+			Label:     strings.TrimSpace(p.Label),
+			HTTPURL:   httpURL,
+			WSURL:     wsURL,
+			CreatedAt: gen.CreatedAt,
+			ExpiresAt: gen.ExpiresAt,
+		})
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, "local", protocol.HintScopes{HostID: "local"})
+		return pc, nil
+
+	case protocol.MethodHostPairRedeem:
+		// Support both local redemption ({code, label}) and hub-side remote redemption
+		// when optional address/httpUrl is supplied in raw JSON params.
+		var ext struct {
+			protocol.HostPairRedeemParams
+			Address string `json:"address,omitempty"`
+			HTTPURL string `json:"httpUrl,omitempty"`
+			Name    string `json:"name,omitempty"`
+		}
+		if err := protocol.UnmarshalParams(req.Params, &ext); err != nil {
+			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, fmt.Sprintf("invalid params: %v", err), false)
+		}
+		if addr := firstString(ext.HTTPURL, ext.Address); addr != "" {
+			h, tok, err := s.hosts.PairRedeem(ctx, addr, ext.Code, firstString(ext.Name, ext.Label))
+			if err != nil {
+				return nil, err
+			}
+			s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintInsert, h.ID, protocol.HintScopes{HostID: h.ID})
+			return protocol.HostPairRedeemResult{
+				HostID:          h.ID,
+				Name:            h.Name,
+				HTTPURL:         h.HTTPURL,
+				WSURL:           h.WSURL,
+				Token:           tok,
+				Platform:        h.Platform,
+				Arch:            h.Arch,
+				Version:         h.Version,
+				ProtocolVersion: h.ProtocolVersion,
+				Capabilities:    h.Capabilities,
+			}, nil
+		}
+		return s.redeemPairingCode(ctx, ext.HostPairRedeemParams)
+
+	case protocol.MethodHostDiscoverTailscale:
+		p, err := decodeParams[protocol.HostDiscoverTailscaleParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.hosts.DiscoverTailscale(ctx, p)
+	}
+	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+func (s *Server) redeemPairingCode(ctx context.Context, p protocol.HostPairRedeemParams) (protocol.HostPairRedeemResult, error) {
+	normCode := lifecycle.NormalizePairingCode(p.Code)
+	if normCode == "" {
+		return protocol.HostPairRedeemResult{}, fmt.Errorf("%w: pairing code is required", store.ErrInvalidInput)
+	}
+	pc, err := s.store.RedeemPairingCode(ctx, normCode)
+	if err != nil {
+		return protocol.HostPairRedeemResult{}, err
+	}
+	rawTok, err := lifecycle.GenerateToken()
+	if err != nil {
+		return protocol.HostPairRedeemResult{}, fmt.Errorf("generate remote token: %w", err)
+	}
+	label := firstString(p.Label, pc.Label, "paired-host")
+	if _, err := s.store.CreateRemoteToken(ctx, label, rawTok, protocol.ScopeFull); err != nil {
+		return protocol.HostPairRedeemResult{}, fmt.Errorf("create remote token: %w", err)
+	}
+
+	name := ""
+	if s.hosts != nil {
+		name = s.hosts.LocalHost().Name
+	}
+	if name == "" {
+		name, _ = os.Hostname()
+	}
+	if name == "" {
+		name = s.hostID
+	}
+
+	return protocol.HostPairRedeemResult{
+		HostID:          s.hostID,
+		Name:            name,
+		Token:           rawTok,
+		Platform:        runtime.GOOS,
+		Arch:            runtime.GOARCH,
+		Version:         s.cfg.Version,
+		ProtocolVersion: protocol.ProtocolVersion,
+		Capabilities:    s.capabilities(),
+	}, nil
+}
+
+// --- 28. sandbox.* ---
+
+func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (any, error) {
+	if s.sandboxes == nil {
+		return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "sandbox registry unavailable", false)
+	}
+
+	switch req.Method {
+	case protocol.MethodSandboxProviders:
+		return protocol.SandboxProvidersResult{
+			Providers: s.sandboxes.ListProviders(ctx),
+		}, nil
+
+	case protocol.MethodSandboxSetCredentials:
+		p, err := decodeParams[protocol.SandboxSetCredentialsParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		st, err := s.sandboxes.SetCredentials(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, string(p.ProviderID), protocol.HintScopes{})
+		return st, nil
+
+	case protocol.MethodSandboxDeleteCredentials:
+		p, err := decodeParams[protocol.SandboxDeleteCredentialsParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.sandboxes.DeleteCredentials(p.ProviderID); err != nil {
+			return nil, err
+		}
+		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, string(p.ProviderID), protocol.HintScopes{})
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodSandboxTestCredentials:
+		p, err := decodeParams[protocol.SandboxTestCredentialsParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		st, err := s.sandboxes.TestCredentials(ctx, p)
+		if err != nil {
+			if errors.Is(err, sandbox.ErrProviderNotFound) {
+				return nil, err
+			}
+			if st.Error == "" {
+				st.Error = err.Error()
+			}
+			return st, nil
+		}
+		return st, nil
+
+	case protocol.MethodSandboxList:
+		p, err := decodeParams[protocol.SandboxListParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		persisted, err := s.store.ListSandboxes(ctx, p.ProviderID)
+		if err != nil {
+			return nil, err
+		}
+		if p.Refresh {
+			if live, lerr := s.sandboxes.List(ctx, p.ProviderID); lerr == nil {
+				byID := make(map[string]protocol.SandboxInstance, len(persisted))
+				for _, sb := range persisted {
+					byID[sb.ID] = sb
+				}
+				for _, inst := range live {
+					if prev, ok := byID[inst.ID]; ok {
+						if inst.HostID == "" {
+							inst.HostID = prev.HostID
+						}
+						if inst.Name == "" {
+							inst.Name = prev.Name
+						}
+					}
+					if inst.HostID == "" {
+						inst.HostID = sandboxHostID(inst.ProviderID, inst.ID)
+					}
+					if saved, uerr := s.store.UpsertSandbox(ctx, inst); uerr == nil {
+						s.syncSandboxHostRecord(ctx, saved, nil, false, 0, false)
+					}
+				}
+				if refreshed, rerr := s.store.ListSandboxes(ctx, p.ProviderID); rerr == nil {
+					persisted = refreshed
+				}
+			}
+		}
+		return protocol.SandboxListResult{Sandboxes: persisted}, nil
+
+	case protocol.MethodSandboxCreate:
+		p, err := decodeParams[protocol.SandboxCreateParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		inst, err := s.sandboxes.Create(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		if inst.ProviderID == "" {
+			inst.ProviderID = p.ProviderID
+		}
+		if inst.HostID == "" {
+			inst.HostID = sandboxHostID(inst.ProviderID, inst.ID)
+		}
+		if strings.TrimSpace(inst.Name) == "" {
+			inst.Name = firstString(p.Name, fmt.Sprintf("%s-%s", inst.ProviderID, inst.ID))
+		}
+
+		var ep *sandbox.EndpointInfo
+		hasToken := false
+		if !p.SkipBootstrap && strings.EqualFold(inst.State, sandbox.StateRunning) {
+			if adapter, aerr := s.sandboxes.Adapter(inst.ProviderID); aerr == nil {
+				creds, _ := s.sandboxes.Secrets().Get(inst.ProviderID)
+				if remoteTok, terr := lifecycle.GenerateToken(); terr == nil {
+					if bootEP, berr := sandbox.BootstrapCapyd(ctx, adapter, creds, inst, s.cfg.CapydBinaryPath, remoteTok, sandbox.DefaultCapydPort); berr == nil {
+						ep = &bootEP
+						hasToken = true
+						_ = s.hostSecrets.Save(inst.HostID, remoteTok, bootEP.Headers, bootEP.TokenHeader)
+					}
+				}
+			}
+		}
+		if ep == nil {
+			if resolvedEP, eperr := s.sandboxes.EnsureEndpoint(ctx, inst.ProviderID, inst.ID, sandbox.DefaultCapydPort); eperr == nil {
+				ep = &resolvedEP
+				if len(resolvedEP.Headers) > 0 || resolvedEP.TokenHeader != "" {
+					_ = s.hostSecrets.Save(inst.HostID, "", resolvedEP.Headers, resolvedEP.TokenHeader)
+				}
+			}
+		}
+		if ep != nil {
+			if ep.HTTPURL != "" {
+				inst.HTTPURL = ep.HTTPURL
+			}
+			if ep.WSURL != "" {
+				inst.WSURL = ep.WSURL
+			}
+		}
+
+		savedSB, err := s.store.UpsertSandbox(ctx, inst)
+		if err != nil {
+			return nil, err
+		}
+		savedHost := s.syncSandboxHostRecord(ctx, savedSB, ep, p.Ephemeral, p.AutoStopIdleMs, hasToken)
+
+		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintInsert, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
+		if savedHost != nil {
+			s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintInsert, savedHost.ID, protocol.HintScopes{HostID: savedHost.ID})
+		}
+		return protocol.SandboxCreateResult{
+			Sandbox: savedSB,
+			Host:    savedHost,
+		}, nil
+
+	case protocol.MethodSandboxStart:
+		p, err := decodeParams[protocol.SandboxActionParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		providerID, sandboxID, existing, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
+		if err != nil {
+			return nil, err
+		}
+		inst, err := s.sandboxes.Start(ctx, providerID, sandboxID)
+		if err != nil {
+			return nil, err
+		}
+		if inst.ProviderID == "" {
+			inst.ProviderID = providerID
+		}
+		if inst.HostID == "" {
+			inst.HostID = firstString(existing.HostID, sandboxHostID(providerID, sandboxID))
+		}
+		if inst.Name == "" {
+			inst.Name = existing.Name
+		}
+		if inst.State == "" {
+			inst.State = sandbox.StateRunning
+		}
+
+		var ep *sandbox.EndpointInfo
+		if resolvedEP, eperr := s.sandboxes.EnsureEndpoint(ctx, providerID, sandboxID, sandbox.DefaultCapydPort); eperr == nil {
+			ep = &resolvedEP
+			if resolvedEP.HTTPURL != "" {
+				inst.HTTPURL = resolvedEP.HTTPURL
+			}
+			if resolvedEP.WSURL != "" {
+				inst.WSURL = resolvedEP.WSURL
+			}
+		}
+
+		savedSB, err := s.store.UpsertSandbox(ctx, inst)
+		if err != nil {
+			return nil, err
+		}
+		savedHost := s.syncSandboxHostRecord(ctx, savedSB, ep, false, 0, false)
+		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
+		if savedHost != nil {
+			s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, savedHost.ID, protocol.HintScopes{HostID: savedHost.ID})
+		}
+		return savedSB, nil
+
+	case protocol.MethodSandboxStop:
+		p, err := decodeParams[protocol.SandboxActionParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		providerID, sandboxID, existing, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
+		if err != nil {
+			return nil, err
+		}
+		hostID := firstString(existing.HostID, p.HostID)
+		if hostID != "" && s.hosts != nil {
+			_, _ = s.hosts.Disconnect(ctx, hostID)
+		}
+		inst, err := s.sandboxes.Stop(ctx, providerID, sandboxID)
+		if err != nil {
+			return nil, err
+		}
+		if inst.ProviderID == "" {
+			inst.ProviderID = providerID
+		}
+		if inst.HostID == "" {
+			inst.HostID = firstString(hostID, sandboxHostID(providerID, sandboxID))
+		}
+		if inst.Name == "" {
+			inst.Name = existing.Name
+		}
+		if inst.State == "" {
+			inst.State = sandbox.StateStopped
+		}
+
+		savedSB, err := s.store.UpsertSandbox(ctx, inst)
+		if err != nil {
+			return nil, err
+		}
+		savedHost := s.syncSandboxHostRecord(ctx, savedSB, nil, false, 0, false)
+		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
+		if savedHost != nil {
+			s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, savedHost.ID, protocol.HintScopes{HostID: savedHost.ID})
+		}
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodSandboxDelete:
+		p, err := decodeParams[protocol.SandboxActionParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		providerID, sandboxID, existing, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
+		if err != nil {
+			return nil, err
+		}
+		hostID := firstString(existing.HostID, p.HostID)
+		if err := s.sandboxes.Delete(ctx, providerID, sandboxID); err != nil && !errors.Is(err, sandbox.ErrSandboxNotFound) {
+			return nil, err
+		}
+		_ = s.store.DeleteSandbox(ctx, sandboxID)
+		if hostID != "" && s.hosts != nil {
+			_ = s.hosts.RemoveHost(ctx, hostID)
+			s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintDelete, hostID, protocol.HintScopes{HostID: hostID})
+		}
+		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, sandboxID, protocol.HintScopes{HostID: hostID})
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodSandboxFork:
+		p, err := decodeParams[protocol.SandboxForkParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		providerID, sandboxID, existing, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
+		if err != nil {
+			return nil, err
+		}
+		inst, err := s.sandboxes.Fork(ctx, providerID, sandboxID, p.Name)
+		if err != nil {
+			return nil, err
+		}
+		if inst.ProviderID == "" {
+			inst.ProviderID = providerID
+		}
+		if inst.HostID == "" {
+			inst.HostID = sandboxHostID(inst.ProviderID, inst.ID)
+		}
+		if inst.Name == "" {
+			inst.Name = firstString(p.Name, fmt.Sprintf("%s-fork-%s", existing.Name, inst.ID))
+		}
+
+		var ep *sandbox.EndpointInfo
+		if resolvedEP, eperr := s.sandboxes.EnsureEndpoint(ctx, inst.ProviderID, inst.ID, sandbox.DefaultCapydPort); eperr == nil {
+			ep = &resolvedEP
+			if resolvedEP.HTTPURL != "" {
+				inst.HTTPURL = resolvedEP.HTTPURL
+			}
+			if resolvedEP.WSURL != "" {
+				inst.WSURL = resolvedEP.WSURL
+			}
+		}
+
+		hasToken := false
+		if existing.HostID != "" {
+			if tok, eh, th, lerr := s.hostSecrets.Lookup(existing.HostID); lerr == nil && tok != "" {
+				if ep != nil && len(ep.Headers) > 0 {
+					eh = ep.Headers
+				}
+				if ep != nil && ep.TokenHeader != "" {
+					th = ep.TokenHeader
+				}
+				_ = s.hostSecrets.Save(inst.HostID, tok, eh, th)
+				hasToken = true
+			}
+		}
+
+		savedSB, err := s.store.UpsertSandbox(ctx, inst)
+		if err != nil {
+			return nil, err
+		}
+		savedHost := s.syncSandboxHostRecord(ctx, savedSB, ep, false, 0, hasToken)
+		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintInsert, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
+		if savedHost != nil {
+			s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintInsert, savedHost.ID, protocol.HintScopes{HostID: savedHost.ID})
+		}
+		return protocol.SandboxCreateResult{
+			Sandbox: savedSB,
+			Host:    savedHost,
+		}, nil
+
+	case protocol.MethodSandboxSnapshotCreate:
+		p, err := decodeParams[protocol.SandboxSnapshotCreateParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		providerID, sandboxID, _, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
+		if err != nil {
+			return nil, err
+		}
+		return s.sandboxes.CreateSnapshot(ctx, providerID, sandboxID, p.Name)
+
+	case protocol.MethodSandboxSnapshotList:
+		p, err := decodeParams[protocol.SandboxSnapshotListParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		snaps, err := s.sandboxes.ListSnapshots(ctx, p.ProviderID)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.SandboxSnapshotListResult{Snapshots: snaps}, nil
+
+	case protocol.MethodSandboxExec:
+		p, err := decodeParams[protocol.SandboxExecParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		providerID, sandboxID, _, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
+		if err != nil {
+			return nil, err
+		}
+		return s.sandboxes.Exec(ctx, providerID, sandboxID, p)
+	}
+	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+func sandboxHostID(providerID protocol.SandboxProviderID, sandboxID string) string {
+	return fmt.Sprintf("sbx_%s_%s", strings.TrimSpace(string(providerID)), strings.TrimSpace(sandboxID))
+}
+
+func (s *Server) resolveSandboxTarget(
+	ctx context.Context,
+	providerID protocol.SandboxProviderID,
+	sandboxID, hostID string,
+) (protocol.SandboxProviderID, string, protocol.SandboxInstance, error) {
+	sandboxID = strings.TrimSpace(sandboxID)
+	hostID = strings.TrimSpace(hostID)
+
+	if sandboxID != "" {
+		if sb, err := s.store.GetSandbox(ctx, sandboxID); err == nil {
+			if providerID == "" {
+				providerID = sb.ProviderID
+			}
+			return providerID, sb.ID, sb, nil
+		}
+	}
+	if hostID != "" {
+		if h, err := s.store.GetHost(ctx, hostID); err == nil && h.Sandbox != nil {
+			if providerID == "" {
+				providerID = h.Sandbox.ProviderID
+			}
+			if sandboxID == "" {
+				sandboxID = h.Sandbox.SandboxID
+			}
+			if sb, serr := s.store.GetSandbox(ctx, sandboxID); serr == nil {
+				return providerID, sb.ID, sb, nil
+			}
+			return providerID, sandboxID, protocol.SandboxInstance{
+				ID:         sandboxID,
+				ProviderID: providerID,
+				HostID:     h.ID,
+				Name:       h.Name,
+			}, nil
+		}
+		if all, err := s.store.ListSandboxes(ctx, providerID); err == nil {
+			for _, sb := range all {
+				if sb.HostID == hostID {
+					return sb.ProviderID, sb.ID, sb, nil
+				}
+			}
+		}
+	}
+	if providerID == "" || sandboxID == "" {
+		return "", "", protocol.SandboxInstance{}, protocol.NewRPCError(
+			protocol.ErrCodeInvalidRequest,
+			"sandboxId (or hostId) and providerId are required",
+			false,
+		)
+	}
+	return providerID, sandboxID, protocol.SandboxInstance{
+		ID:         sandboxID,
+		ProviderID: providerID,
+		HostID:     hostID,
+	}, nil
+}
+
+func (s *Server) syncSandboxHostRecord(
+	ctx context.Context,
+	sb protocol.SandboxInstance,
+	ep *sandbox.EndpointInfo,
+	ephemeral bool,
+	autoStopIdleMs int64,
+	hasToken bool,
+) *protocol.Host {
+	hostID := firstString(sb.HostID, sandboxHostID(sb.ProviderID, sb.ID))
+	existing, err := s.store.GetHost(ctx, hostID)
+	isNew := err != nil
+
+	h := existing
+	if isNew {
+		h = protocol.Host{
+			ID:        hostID,
+			Name:      firstString(sb.Name, fmt.Sprintf("%s-%s", sb.ProviderID, sb.ID)),
+			Kind:      protocol.HostKindSandbox,
+			Transport: protocol.HostTransportSandbox,
+			Enabled:   true,
+			HasToken:  hasToken,
+		}
+	}
+	if h.Name == "" {
+		h.Name = firstString(sb.Name, hostID)
+	}
+	h.Kind = protocol.HostKindSandbox
+	if h.Transport == "" {
+		h.Transport = protocol.HostTransportSandbox
+	}
+	if hasToken {
+		h.HasToken = true
+	}
+	if sb.Platform != "" {
+		h.Platform = sb.Platform
+	}
+	if sb.Arch != "" {
+		h.Arch = sb.Arch
+	}
+	if sb.HTTPURL != "" {
+		h.HTTPURL = sb.HTTPURL
+	}
+	if sb.WSURL != "" {
+		h.WSURL = sb.WSURL
+	}
+	if ep != nil {
+		applySandboxEndpointToHost(&h, *ep)
+	}
+
+	meta := h.Sandbox
+	if meta == nil {
+		meta = &protocol.HostSandboxMeta{}
+	}
+	meta.ProviderID = sb.ProviderID
+	meta.SandboxID = sb.ID
+	meta.SandboxState = sb.State
+	if sb.Size != "" {
+		meta.Size = sb.Size
+	}
+	if sb.Image != "" {
+		meta.Image = sb.Image
+	}
+	if sb.SnapshotID != "" {
+		meta.SnapshotID = sb.SnapshotID
+	}
+	if sb.DesktopURL != "" {
+		meta.DesktopURL = sb.DesktopURL
+	}
+	if ephemeral {
+		meta.Ephemeral = true
+	}
+	if autoStopIdleMs > 0 {
+		meta.AutoStopIdleMs = autoStopIdleMs
+	}
+	h.Sandbox = meta
+
+	switch strings.ToLower(strings.TrimSpace(sb.State)) {
+	case sandbox.StateStopped, sandbox.StateStopping:
+		h.Status = protocol.HostStatusStopped
+	case sandbox.StateStarting:
+		h.Status = protocol.HostStatusProvisioning
+	case sandbox.StateError:
+		h.Status = protocol.HostStatusError
+		h.LastError = sb.LastError
+	default:
+		if isNew || h.Status == "" || h.Status == protocol.HostStatusStopped || h.Status == protocol.HostStatusProvisioning {
+			h.Status = protocol.HostStatusOffline
+		}
+	}
+
+	saved, uerr := s.store.UpsertHost(ctx, h)
+	if uerr != nil {
+		return nil
+	}
+	return &saved
+}
+
+func applySandboxEndpointToHost(h *protocol.Host, ep sandbox.EndpointInfo) {
+	if h == nil {
+		return
+	}
+	if ep.HTTPURL != "" {
+		h.HTTPURL = ep.HTTPURL
+	}
+	if ep.WSURL != "" {
+		h.WSURL = ep.WSURL
+	}
+	if ep.TLSRequired {
+		h.TLSRequired = true
+	}
+	if ep.TokenHeader != "" {
+		h.TokenHeader = ep.TokenHeader
+	}
+	if len(ep.Headers) > 0 {
+		if h.ExtraHeaders == nil {
+			h.ExtraHeaders = make(map[string]string, len(ep.Headers))
+		}
+		for k, v := range ep.Headers {
+			h.ExtraHeaders[k] = v
+		}
+	}
+	if ep.Transport == sandbox.EndpointSSHTunnel && ep.SSH != nil {
+		h.Transport = protocol.HostTransportSSH
+		target := ep.SSH.Host
+		if ep.SSH.User != "" && !strings.Contains(target, "@") {
+			target = ep.SSH.User + "@" + target
+		}
+		h.SSH = &protocol.HostSSHConfig{
+			Target:          target,
+			Port:            ep.SSH.Port,
+			IdentityFile:    ep.SSH.PrivateKeyPath,
+			RemotePort:      ep.SSH.RemotePort,
+			KeepRemoteAlive: true,
+		}
+	}
+}
+
+// wakeSandboxHost is wired into hosts.Manager.Config.SandboxWaker so connecting
+// or proxying to a stopped sandbox host automatically starts the sandbox and
+// resolves its fresh capyd endpoint.
+func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (protocol.Host, error) {
+	if s.sandboxes == nil {
+		return protocol.Host{}, errors.New("sandbox registry unavailable")
+	}
+	if host.Sandbox == nil || host.Sandbox.ProviderID == "" || host.Sandbox.SandboxID == "" {
+		return protocol.Host{}, errors.New("host is missing sandbox metadata")
+	}
+	inst, err := s.sandboxes.Start(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID)
+	if err != nil {
+		return protocol.Host{}, err
+	}
+	ep, err := s.sandboxes.EnsureEndpoint(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, sandbox.DefaultCapydPort)
+	if err != nil {
+		return protocol.Host{}, err
+	}
+
+	inst.HostID = host.ID
+	if inst.ProviderID == "" {
+		inst.ProviderID = host.Sandbox.ProviderID
+	}
+	if inst.State == "" {
+		inst.State = sandbox.StateRunning
+	}
+	if ep.HTTPURL != "" {
+		inst.HTTPURL = ep.HTTPURL
+	}
+	if ep.WSURL != "" {
+		inst.WSURL = ep.WSURL
+	}
+	_, _ = s.store.UpsertSandbox(ctx, inst)
+
+	applySandboxEndpointToHost(&host, ep)
+	host.Sandbox.SandboxState = inst.State
+	host.Status = protocol.HostStatusConnecting
+
+	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, inst.ID, protocol.HintScopes{HostID: host.ID})
+	return host, nil
+}
+
+// --- Transparent Multi-Host Routing & Aggregation Helpers ---
+
+func (s *Server) isRemoteHost(hostID string) bool {
+	return s.hosts != nil && !s.hosts.IsLocalHost(hostID)
+}
+
+func (s *Server) onlineRemoteHosts(ctx context.Context) []protocol.Host {
+	if s.hosts == nil {
+		return nil
+	}
+	all, err := s.hosts.ListHosts(ctx, protocol.HostListParams{})
+	if err != nil {
+		return nil
+	}
+	var out []protocol.Host
+	for _, h := range all {
+		if h.IsLocal || !h.Enabled || h.Status != protocol.HostStatusOnline {
+			continue
+		}
+		out = append(out, h)
+	}
+	return out
+}
+
+func (s *Server) rememberRemoteThread(threadID, hostID string) {
+	if threadID == "" || !s.isRemoteHost(hostID) {
+		return
+	}
+	s.remoteIndexMu.Lock()
+	s.remoteThreads[threadID] = hostID
+	s.remoteIndexMu.Unlock()
+}
+
+func (s *Server) rememberRemoteProject(projectID, hostID string) {
+	if projectID == "" || !s.isRemoteHost(hostID) {
+		return
+	}
+	s.remoteIndexMu.Lock()
+	s.remoteProjects[projectID] = hostID
+	s.remoteIndexMu.Unlock()
+}
+
+func (s *Server) rememberRemoteTerminal(terminalID, hostID string) {
+	if terminalID == "" || !s.isRemoteHost(hostID) {
+		return
+	}
+	s.remoteIndexMu.Lock()
+	s.remoteTerms[terminalID] = hostID
+	s.remoteIndexMu.Unlock()
+}
+
+func (s *Server) forgetRemoteTerminal(terminalID string) {
+	if terminalID == "" {
+		return
+	}
+	s.remoteIndexMu.Lock()
+	delete(s.remoteTerms, terminalID)
+	s.remoteIndexMu.Unlock()
+}
+
+func (s *Server) rememberRemoteRequest(reqID, hostID string) {
+	if reqID == "" || !s.isRemoteHost(hostID) {
+		return
+	}
+	s.remoteIndexMu.Lock()
+	s.remoteReqs[reqID] = hostID
+	s.remoteIndexMu.Unlock()
+}
+
+func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string {
+	threadID = strings.TrimSpace(threadID)
+	if threadID == "" || s.hosts == nil {
+		return ""
+	}
+	if _, err := s.store.GetThread(ctx, threadID); err == nil {
+		return ""
+	}
+	s.remoteIndexMu.RLock()
+	cached := s.remoteThreads[threadID]
+	s.remoteIndexMu.RUnlock()
+	if cached != "" {
+		return cached
+	}
+	for _, h := range s.onlineRemoteHosts(ctx) {
+		cli, err := s.hosts.PeerClient(ctx, h.ID)
+		if err != nil || cli == nil {
+			continue
+		}
+		if _, err := cli.ThreadGet(ctx, threadID); err == nil {
+			s.rememberRemoteThread(threadID, h.ID)
+			return h.ID
+		}
+	}
+	return ""
+}
+
+func (s *Server) resolveProjectHost(ctx context.Context, projectID string) string {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" || s.hosts == nil {
+		return ""
+	}
+	if _, err := s.store.GetProject(ctx, projectID); err == nil {
+		return ""
+	}
+	s.remoteIndexMu.RLock()
+	cached := s.remoteProjects[projectID]
+	s.remoteIndexMu.RUnlock()
+	if cached != "" {
+		return cached
+	}
+	for _, h := range s.onlineRemoteHosts(ctx) {
+		cli, err := s.hosts.PeerClient(ctx, h.ID)
+		if err != nil || cli == nil {
+			continue
+		}
+		if _, err := cli.ProjectGet(ctx, projectID); err == nil {
+			s.rememberRemoteProject(projectID, h.ID)
+			return h.ID
+		}
+	}
+	return ""
+}
+
+func (s *Server) resolveTerminalHost(ctx context.Context, terminalID string) string {
+	terminalID = strings.TrimSpace(terminalID)
+	if terminalID == "" || s.hosts == nil {
+		return ""
+	}
+	if s.pty != nil {
+		for _, sess := range s.pty.List("") {
+			if sess.ID == terminalID {
+				return ""
+			}
+		}
+	}
+	s.remoteIndexMu.RLock()
+	cached := s.remoteTerms[terminalID]
+	s.remoteIndexMu.RUnlock()
+	if cached != "" {
+		return cached
+	}
+	for _, h := range s.onlineRemoteHosts(ctx) {
+		cli, err := s.hosts.PeerClient(ctx, h.ID)
+		if err != nil || cli == nil {
+			continue
+		}
+		if res, err := cli.TerminalList(ctx, protocol.TerminalListParams{}); err == nil && res != nil {
+			for _, sess := range res.Sessions {
+				s.rememberRemoteTerminal(sess.ID, h.ID)
+				if sess.ID == terminalID {
+					return h.ID
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func (s *Server) resolveWorktreeHost(ctx context.Context, worktreeID string) string {
+	worktreeID = strings.TrimSpace(worktreeID)
+	if worktreeID == "" || s.hosts == nil {
+		return ""
+	}
+	if _, err := s.store.GetWorktree(ctx, worktreeID); err == nil {
+		return ""
+	}
+	for _, h := range s.onlineRemoteHosts(ctx) {
+		cli, err := s.hosts.PeerClient(ctx, h.ID)
+		if err != nil || cli == nil {
+			continue
+		}
+		if res, err := cli.WorktreeList(ctx, protocol.WorktreeListParams{IncludeArchived: true}); err == nil && res != nil {
+			for _, wt := range res.Worktrees {
+				if wt.ID == worktreeID {
+					return h.ID
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func (s *Server) resolveRequestHost(ctx context.Context, requestID string) string {
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" || s.hosts == nil {
+		return ""
+	}
+	if _, err := s.store.GetRuntimeRequest(ctx, requestID); err == nil {
+		return ""
+	}
+	s.remoteIndexMu.RLock()
+	cached := s.remoteReqs[requestID]
+	s.remoteIndexMu.RUnlock()
+	if cached != "" {
+		return cached
+	}
+	for _, h := range s.onlineRemoteHosts(ctx) {
+		cli, err := s.hosts.PeerClient(ctx, h.ID)
+		if err != nil || cli == nil {
+			continue
+		}
+		if _, err := cli.RequestGet(ctx, requestID); err == nil {
+			s.rememberRemoteRequest(requestID, h.ID)
+			return h.ID
+		}
+	}
+	return ""
+}
+
+// stripHostIDFromRaw removes "hostId" from a JSON object payload before
+// forwarding an RPC to its target peer daemon so the peer executes locally.
+func stripHostIDFromRaw(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return raw
+	}
+	if _, exists := obj["hostId"]; !exists {
+		return raw
+	}
+	delete(obj, "hostId")
+	cleaned, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return cleaned
+}
+
+func (s *Server) proxyRawRPC(ctx context.Context, hostID, method string, rawParams json.RawMessage) (json.RawMessage, error) {
+	return s.hosts.ProxyRPC(ctx, hostID, method, stripHostIDFromRaw(rawParams))
+}
+
+func (s *Server) proxyTypedRPC(ctx context.Context, hostID, method string, params any, out any) error {
+	raw, err := s.hosts.ProxyRPC(ctx, hostID, method, params)
+	if err != nil {
+		return err
+	}
+	if out != nil && len(raw) > 0 {
+		if err := json.Unmarshal(raw, out); err != nil {
+			return fmt.Errorf("decode proxied %s response from %s: %w", method, hostID, err)
+		}
+	}
+	return nil
+}
+
+func (s *Server) proxyRemoteStream(ctx context.Context, hostID, method string, params any, stampRealtime bool, emit func(any) error) error {
+	stream, err := s.hosts.ProxyStream(ctx, hostID, method, params)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stream.Cancel() }()
+
+	for {
+		if stampRealtime {
+			var ev protocol.RealtimeEvent
+			ok, err := stream.NextContext(ctx, &ev)
+			if !ok {
+				return err
+			}
+			if ev.Hint != nil && ev.Hint.Scopes.HostID == "" {
+				ev.Hint.Scopes.HostID = hostID
+			}
+			if ev.Delta != nil && ev.Delta.HostID == "" {
+				ev.Delta.HostID = hostID
+			}
+			if err := emit(ev); err != nil {
+				return err
+			}
+			continue
+		}
+
+		var raw json.RawMessage
+		ok, err := stream.NextContext(ctx, &raw)
+		if !ok {
+			return err
+		}
+		if err := emit(raw); err != nil {
+			return err
+		}
+	}
+}

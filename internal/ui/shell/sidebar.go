@@ -126,6 +126,99 @@ func moveThreadToProject(st *state.AppState, threadID, projectID, mode, baseBran
 	})
 }
 
+func sidebarMoveTargetHosts(st *state.AppState, currentHostID string) []protocol.Host {
+	if st == nil {
+		return nil
+	}
+	curRemote := st.IsRemoteHost(currentHostID)
+	out := make([]protocol.Host, 0, len(st.Hosts)+1)
+	hasLocal := false
+	for _, h := range st.Hosts {
+		if h.IsLocal || h.Kind == protocol.HostKindLocal || h.ID == "local" {
+			hasLocal = true
+			if curRemote {
+				out = append(out, h)
+			}
+			continue
+		}
+		if h.ID == "" || h.ID == currentHostID {
+			continue
+		}
+		if h.Kind == protocol.HostKindSandbox {
+			if h.Status != protocol.HostStatusError {
+				out = append(out, h)
+			}
+			continue
+		}
+		if h.Status == protocol.HostStatusOnline || h.Status == protocol.HostStatusConnecting {
+			out = append(out, h)
+		}
+	}
+	if curRemote && !hasLocal {
+		out = append([]protocol.Host{{
+			ID:        "local",
+			Name:      "Local Mac",
+			Kind:      protocol.HostKindLocal,
+			Transport: protocol.HostTransportLocal,
+			Status:    protocol.HostStatusOnline,
+			IsLocal:   true,
+			Enabled:   true,
+		}}, out...)
+	}
+	return out
+}
+
+func sidebarHostSubtitle(h protocol.Host) string {
+	if h.IsLocal || h.Kind == protocol.HostKindLocal {
+		return "This computer"
+	}
+	parts := make([]string, 0, 2)
+	if h.Sandbox != nil && h.Sandbox.ProviderID != "" {
+		parts = append(parts, state.SandboxProviderShortName(h.Sandbox.ProviderID))
+	}
+	if h.Status != "" {
+		parts = append(parts, string(h.Status))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func moveThreadToHost(st *state.AppState, threadID, targetHostID string) {
+	if st == nil || threadID == "" || targetHostID == "" {
+		return
+	}
+	params := protocol.ThreadMoveHostParams{
+		ThreadID:          threadID,
+		TargetHostID:      targetHostID,
+		IncludeDirtyPatch: true,
+		ArchiveSource:     true,
+	}
+	var res protocol.ThreadMoveHostResult
+	runShellBackendResult(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodThreadMoveHost, params, &res)
+	}, func(err error) {
+		if err != nil {
+			st.PushToast(state.ToastError, "Failed to move thread", err.Error())
+			return
+		}
+		if src, ok := st.FindThread(threadID); ok {
+			src.Archived = true
+		}
+		if res.TargetThread.ID != "" {
+			if res.TargetThread.HostID == "" && st.IsRemoteHost(targetHostID) {
+				res.TargetThread.HostID = targetHostID
+			}
+			st.UpsertThread(res.TargetThread)
+			st.OpenOrFocusThread(res.TargetThread.ID)
+		}
+		dest := st.HostDisplayName(targetHostID)
+		body := "Moved to " + dest
+		if len(res.Warnings) > 0 {
+			body += " · Warning: " + strings.Join(res.Warnings, "; ")
+		}
+		st.PushToast(state.ToastSuccess, "Thread moved", body)
+	})
+}
+
 func persistShellLayoutPrefs(st *state.AppState) {
 	if st == nil {
 		return
@@ -224,10 +317,13 @@ func SettingsCatalog() []SettingsSectionDef {
 			},
 		},
 		{
-			Group: "Personal", Slug: "devices", Title: "Local machine", Icon: "laptopcomputer",
+			Group: "Personal", Slug: "devices", Title: "Machines & sandboxes", Icon: "laptopcomputer",
 			Rows: []SettingsRowEntry{
-				{Group: "Personal", Section: "devices", RowID: "keep-awake", Title: "Keep awake while running", Keywords: "sleep awake caffeinate"},
-				{Group: "Personal", Section: "devices", RowID: "worktree-dir", Title: "Clone & worktree folders", Keywords: "worktree clone directory"},
+				{Group: "Personal", Section: "devices", RowID: "keep-awake", Title: "Keep awake while running", Keywords: "machines hosts remote ssh tailscale sandbox boat docker daytona sprites e2b keep awake sleep caffeinate worktree"},
+				{Group: "Personal", Section: "devices", RowID: "worktree-dir", Title: "Clone & worktree folders", Keywords: "machines worktree clone directory"},
+				{Group: "Personal", Section: "devices", RowID: "remote-machines", Title: "Remote computers & Tailscale", Keywords: "machines hosts remote ssh tailscale pair connect"},
+				{Group: "Personal", Section: "devices", RowID: "sandbox-providers", Title: "Sandbox providers (BYOA/K)", Keywords: "sandbox boat docker daytona sprites e2b api key byok"},
+				{Group: "Personal", Section: "devices", RowID: "managed-sandboxes", Title: "Managed sandboxes", Keywords: "sandbox boat docker daytona sprites e2b vm container fork snapshot"},
 			},
 		},
 		{
@@ -1200,6 +1296,20 @@ func renderThreadRow(c *ui.Context, st *state.AppState, th protocol.Thread, grou
 				moveThreadToProject(st, threadID, "", "scratch", "")
 			}
 		})
+		if targets := sidebarMoveTargetHosts(st, th.HostID); len(targets) > 0 {
+			m.Submenu("Move to Machine / Sandbox", func(sub *ui.Menu) {
+				for _, target := range targets {
+					dst := target
+					name := dst.Name
+					if name == "" {
+						name = st.HostDisplayName(dst.ID)
+					}
+					if sub.Item(name).Subtitle(sidebarHostSubtitle(dst)).Chosen() {
+						moveThreadToHost(st, threadID, dst.ID)
+					}
+				}
+			})
+		}
 		if len(st.Folders) > 0 {
 			m.Submenu("Move to Folder", func(m *ui.Menu) {
 				for _, fld := range st.Folders {
@@ -1326,6 +1436,25 @@ func renderThreadRow(c *ui.Context, st *state.AppState, th protocol.Thread, grou
 					TextColor(subColor).
 					SingleLine().
 					Grow(1)
+
+				if th.HostID != "" && st.IsRemoteHost(th.HostID) {
+					hostName := st.HostDisplayName(th.HostID)
+					ui.Row(c.Key("trow-host-"+th.ID)).
+						Padding(0, 5).
+						Height(15).
+						Radius(theme.PillRadius).
+						Background(p.Surface).
+						Border(theme.HairlineWidth, p.BorderSubtle).
+						AlignItems(ui.Center).
+						Shrink(0).
+						Children(func() {
+							ui.Text(c, hostName).
+								FontSize(10).
+								FontWeight(500).
+								TextColor(p.TextMuted).
+								SingleLine()
+						})
+				}
 
 				if th.DiffStat != nil && (th.DiffStat.Additions > 0 || th.DiffStat.Deletions > 0) {
 					ui.Row(c).AlignItems(ui.Center).Gap(3).Shrink(0).Children(func() {

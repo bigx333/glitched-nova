@@ -441,6 +441,150 @@ func (b *recordingBackend) Call(_ context.Context, method string, params any, re
 
 	case protocol.MethodFolderUnassign, protocol.MethodFolderAssign:
 		return decodeInto(protocol.OKResult{OK: true}, result)
+
+	case protocol.MethodHostPairCreate:
+		return decodeInto(protocol.HostPairCode{
+			Code:      "CAPY-8F3K-9Q2M",
+			HostID:    "local",
+			HTTPURL:   "http://127.0.0.1:47831",
+			ExpiresAt: now.Add(10 * time.Minute),
+			CreatedAt: now,
+		}, result)
+	case protocol.MethodHostDiscoverTailscale:
+		return decodeInto(protocol.HostDiscoverTailscaleResult{
+			SelfDNSName: "macbook.tailnet.ts.net",
+			Peers: []protocol.TailscalePeer{{
+				ID:           "ts-peer-1",
+				HostName:     "linux-box",
+				DNSName:      "linux-box.tailnet.ts.net",
+				TailscaleIPs: []string{"100.64.0.12"},
+				OS:           "linux",
+				Online:       true,
+				CapyDetected: true,
+				HTTPURL:      "http://linux-box.tailnet.ts.net:47831",
+			}},
+		}, result)
+	case protocol.MethodHostAdd:
+		p, _ := params.(protocol.HostAddParams)
+		return decodeInto(protocol.Host{
+			ID:        b.nextID("host"),
+			Name:      p.Name,
+			Kind:      protocol.HostKindMachine,
+			Transport: p.Transport,
+			Address:   p.Address,
+			SSH:       p.SSH,
+			Platform:  "linux",
+			Arch:      "amd64",
+			Status:    protocol.HostStatusOnline,
+			Enabled:   true,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}, result)
+	case protocol.MethodHostTest:
+		p, _ := params.(protocol.HostTestParams)
+		return decodeInto(protocol.HostTestResult{
+			OK:        true,
+			HostID:    p.ID,
+			Platform:  "linux",
+			Arch:      "amd64",
+			LatencyMs: 14,
+		}, result)
+	case protocol.MethodHostConnect:
+		p, _ := params.(protocol.IDParams)
+		return decodeInto(protocol.Host{ID: p.ID, Name: "linux-box", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Enabled: true}, result)
+	case protocol.MethodHostDisconnect:
+		p, _ := params.(protocol.IDParams)
+		return decodeInto(protocol.Host{ID: p.ID, Name: "linux-box", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOffline, Enabled: true}, result)
+	case protocol.MethodHostRemove:
+		return decodeInto(protocol.OKResult{OK: true}, result)
+
+	case protocol.MethodSandboxSetCredentials:
+		p, _ := params.(protocol.SandboxSetCredentialsParams)
+		valid := true
+		return decodeInto(protocol.SandboxCredentialStatus{
+			Configured: true,
+			Source:     "keychain",
+			MaskedHint: string(p.ProviderID) + "_••••9999",
+			BaseURL:    p.BaseURL,
+			Valid:      &valid,
+		}, result)
+	case protocol.MethodSandboxTestCredentials:
+		p, _ := params.(protocol.SandboxTestCredentialsParams)
+		valid := true
+		return decodeInto(protocol.SandboxCredentialStatus{
+			Configured: true,
+			Source:     "keychain",
+			MaskedHint: string(p.ProviderID) + "_••••9999",
+			Valid:      &valid,
+		}, result)
+	case protocol.MethodSandboxDeleteCredentials:
+		return decodeInto(protocol.OKResult{OK: true}, result)
+	case protocol.MethodSandboxCreate:
+		p, _ := params.(protocol.SandboxCreateParams)
+		id := b.nextID("sb")
+		hid := "host-" + id
+		name := p.Name
+		if name == "" {
+			name = "boat-dev"
+		}
+		return decodeInto(protocol.SandboxCreateResult{
+			Sandbox: protocol.SandboxInstance{
+				ID:         id,
+				ProviderID: p.ProviderID,
+				HostID:     hid,
+				Name:       name,
+				State:      "running",
+				Size:       p.Size,
+				Platform:   "linux",
+				Arch:       "amd64",
+				CreatedAt:  now,
+				UpdatedAt:  now,
+			},
+			Host: &protocol.Host{
+				ID:        hid,
+				Name:      name,
+				Kind:      protocol.HostKindSandbox,
+				Transport: protocol.HostTransportSandbox,
+				Status:    protocol.HostStatusOnline,
+				Sandbox:   &protocol.HostSandboxMeta{ProviderID: p.ProviderID, SandboxID: id, Size: p.Size},
+				Enabled:   true,
+			},
+		}, result)
+	case protocol.MethodSandboxStart:
+		p, _ := params.(protocol.SandboxActionParams)
+		return decodeInto(protocol.SandboxInstance{
+			ID:         p.SandboxID,
+			ProviderID: p.ProviderID,
+			HostID:     p.HostID,
+			Name:       "boat-api",
+			State:      "running",
+			Size:       "default",
+		}, result)
+	case protocol.MethodSandboxStop, protocol.MethodSandboxDelete:
+		return decodeInto(protocol.OKResult{OK: true}, result)
+	case protocol.MethodSandboxFork:
+		p, _ := params.(protocol.SandboxForkParams)
+		fid := b.nextID("sb-fork")
+		return decodeInto(protocol.SandboxCreateResult{
+			Sandbox: protocol.SandboxInstance{
+				ID:         fid,
+				ProviderID: p.ProviderID,
+				HostID:     "host-" + fid,
+				Name:       p.Name,
+				State:      "running",
+				Size:       "default",
+			},
+		}, result)
+	case protocol.MethodSandboxSnapshotCreate:
+		p, _ := params.(protocol.SandboxSnapshotCreateParams)
+		return decodeInto(protocol.SandboxSnapshot{
+			ID:         b.nextID("snap"),
+			ProviderID: p.ProviderID,
+			SandboxID:  p.SandboxID,
+			Name:       p.Name,
+			Status:     "ready",
+			CreatedAt:  now,
+		}, result)
 	}
 	return nil
 }
@@ -1523,5 +1667,169 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 	fp := unassignCalls[0].Params.(protocol.FolderThreadParams)
 	if fp.FolderID != "fld-1" || fp.ThreadID != "th-1" {
 		t.Fatalf("unexpected folder.unassignThread params: %+v", fp)
+	}
+}
+
+func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
+	bk := newRecordingBackend()
+	st := state.NewAppState(bk)
+	st.Sound.SetMuted(true)
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "Local Mac", Kind: protocol.HostKindLocal, IsLocal: true, Status: protocol.HostStatusOnline, Enabled: true},
+	}
+
+	pg := pages.NewPages()
+	pg.Settings.DevicesFetched = true
+
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, pg.RouteRenderer())
+	}, 1360, 2200)
+
+	// 1. Verify Light & Dark rendering + all 5 BYOA/K sandbox providers (boat.dev first).
+	for _, dark := range []bool{false, true} {
+		st.DarkMode = dark
+		tt.Frame()
+		for _, want := range []string{"Machines & sandboxes", "Local machine", "Remote computers", "Sandbox providers (BYOA/K)", "Managed sandboxes", "boat.dev", "Docker / OrbStack", "Daytona", "Fly Sprites", "E2B"} {
+			if !tt.HasText(want) {
+				t.Fatalf("dark=%v: expected %q in Machines & Sandboxes page; texts=%q", dark, want, tt.Texts())
+			}
+		}
+	}
+	st.DarkMode = false
+	tt.Frame()
+
+	// 2. Pairing code creation + clipboard copy.
+	if err := tt.Click("Share this machine"); err != nil {
+		t.Fatalf("click Share this machine: %v", err)
+	}
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodHostPairCreate) {
+		t.Fatalf("expected host.pairCreate RPC call")
+	}
+	if !tt.HasText("CAPY-8F3K-9Q2M") {
+		t.Fatalf("expected pairing code displayed; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Copy code"); err != nil {
+		t.Fatalf("click Copy code: %v", err)
+	}
+	if tt.Clipboard() != "CAPY-8F3K-9Q2M" {
+		t.Fatalf("expected clipboard CAPY-8F3K-9Q2M, got %q", tt.Clipboard())
+	}
+
+	// 3. Tailscale discovery + one-click Add.
+	if err := tt.Click("Discover Tailscale"); err != nil {
+		t.Fatalf("click Discover Tailscale: %v", err)
+	}
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodHostDiscoverTailscale) {
+		t.Fatalf("expected host.discoverTailscale RPC call")
+	}
+	if !tt.HasText("linux-box") {
+		t.Fatalf("expected discovered Tailscale peer linux-box; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Add linux-box"); err != nil {
+		t.Fatalf("click Add linux-box: %v", err)
+	}
+	tt.Frame()
+	addCalls := bk.callsFor(protocol.MethodHostAdd)
+	if len(addCalls) == 0 {
+		t.Fatalf("expected host.add RPC call from Tailscale one-click Add")
+	}
+	if err := tt.Click("Test linux-box"); err != nil {
+		t.Fatalf("click Test linux-box: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodHostTest) {
+		t.Fatalf("expected host.test RPC call")
+	}
+	tt.Frame()
+	if err := tt.Click("Disconnect linux-box"); err != nil {
+		t.Fatalf("click Disconnect linux-box: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodHostDisconnect) {
+		t.Fatalf("expected host.disconnect RPC call")
+	}
+
+	// 4. boat.dev BYOK key save + test + remove.
+	if err := tt.Click("Configure boat.dev"); err != nil {
+		t.Fatalf("click Configure boat.dev: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("boat.dev API key"); err != nil {
+		t.Fatalf("focus boat.dev API key: %v", err)
+	}
+	tt.Type("boat_live_secret_key")
+	tt.Frame()
+	if err := tt.Click("Save Key boat.dev"); err != nil {
+		t.Fatalf("click Save Key boat.dev: %v", err)
+	}
+	tt.Frame()
+	setCreds := bk.callsFor(protocol.MethodSandboxSetCredentials)
+	if len(setCreds) == 0 {
+		t.Fatalf("expected sandbox.setCredentials RPC call")
+	}
+	scParams := setCreds[0].Params.(protocol.SandboxSetCredentialsParams)
+	if scParams.ProviderID != protocol.SandboxProviderBoat || scParams.APIKey != "boat_live_secret_key" {
+		t.Fatalf("unexpected sandbox.setCredentials params: %+v", scParams)
+	}
+	if err := tt.Click("Test boat.dev"); err != nil {
+		t.Fatalf("click Test boat.dev: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodSandboxTestCredentials) {
+		t.Fatalf("expected sandbox.testCredentials RPC call")
+	}
+	tt.Frame()
+	if !tt.HasText("Configured") || !tt.HasText("boat_••••9999") {
+		t.Fatalf("expected Configured + masked hint after boat.dev save/test; texts=%q", tt.Texts())
+	}
+
+	// 5. Managed Sandbox create -> stop -> start -> snapshot -> delete.
+	if err := tt.Click("New sandbox"); err != nil {
+		t.Fatalf("click New sandbox: %v", err)
+	}
+	tt.Frame()
+	pg.Settings.NewSandboxName = "boat-api"
+	tt.Frame()
+	if err := tt.Click("Create sandbox"); err != nil {
+		t.Fatalf("click Create sandbox: %v", err)
+	}
+	tt.Frame()
+	createCalls := bk.callsFor(protocol.MethodSandboxCreate)
+	if len(createCalls) == 0 {
+		t.Fatalf("expected sandbox.create RPC call")
+	}
+	crParams := createCalls[0].Params.(protocol.SandboxCreateParams)
+	if crParams.ProviderID != protocol.SandboxProviderBoat || crParams.Name != "boat-api" || crParams.Size != "default" {
+		t.Fatalf("unexpected sandbox.create params: %+v", crParams)
+	}
+	if len(st.Sandboxes) != 1 || st.Sandboxes[0].Name != "boat-api" {
+		t.Fatalf("expected boat-api in st.Sandboxes, got %+v", st.Sandboxes)
+	}
+	if err := tt.Click("Stop boat-api"); err != nil {
+		t.Fatalf("click Stop boat-api: %v", err)
+	}
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodSandboxStop) || st.Sandboxes[0].State != "stopped" {
+		t.Fatalf("expected sandbox.stop call and state=stopped, got %+v", st.Sandboxes[0])
+	}
+	if err := tt.Click("Start boat-api"); err != nil {
+		t.Fatalf("click Start boat-api: %v", err)
+	}
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodSandboxStart) || st.Sandboxes[0].State != "running" {
+		t.Fatalf("expected sandbox.start call and state=running, got %+v", st.Sandboxes[0])
+	}
+	if err := tt.Click("Snapshot boat-api"); err != nil {
+		t.Fatalf("click Snapshot boat-api: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodSandboxSnapshotCreate) {
+		t.Fatalf("expected sandbox.snapshotCreate RPC call")
+	}
+	tt.Frame()
+	if err := tt.Click("Delete boat-api"); err != nil {
+		t.Fatalf("click Delete boat-api: %v", err)
+	}
+	if !bk.hasCall(protocol.MethodSandboxDelete) || len(st.Sandboxes) != 0 {
+		t.Fatalf("expected sandbox.delete call and empty st.Sandboxes, got %+v", st.Sandboxes)
 	}
 }

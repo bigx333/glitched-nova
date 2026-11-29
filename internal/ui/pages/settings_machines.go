@@ -1,0 +1,1366 @@
+package pages
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"capy/internal/protocol"
+	"capy/internal/ui/state"
+	"capy/internal/ui/theme"
+)
+
+type sandboxCredDraft struct {
+	APIKey  string
+	Org     string
+	BaseURL string
+}
+
+var canonicalSandboxOrder = []protocol.SandboxProviderID{
+	protocol.SandboxProviderBoat,
+	protocol.SandboxProviderDocker,
+	protocol.SandboxProviderDaytona,
+	protocol.SandboxProviderSprites,
+	protocol.SandboxProviderE2B,
+}
+
+var sandboxSizeOrder = []string{"small", "default", "large", "xlarge"}
+
+func defaultSandboxProviderMeta(id protocol.SandboxProviderID) protocol.SandboxProviderInfo {
+	switch id {
+	case protocol.SandboxProviderBoat:
+		return protocol.SandboxProviderInfo{
+			ID:          protocol.SandboxProviderBoat,
+			Name:        "boat.dev",
+			Description: "Full-root Ubuntu cloud VMs with snapshots, fork, SSH, and pre-installed Claude Code & Codex.",
+			DocsURL:     "https://docs.boat.dev",
+			Available:   true,
+			Capabilities: protocol.SandboxCapabilities{
+				RequiresAPIKey:     true,
+				SupportsBaseURL:    true,
+				SupportsStopResume: true,
+				SupportsSnapshots:  true,
+				SupportsFork:       true,
+				SupportsSSH:        true,
+				SupportsPortProxy:  true,
+				SupportsDesktopURL: true,
+			},
+		}
+	case protocol.SandboxProviderDocker:
+		return protocol.SandboxProviderInfo{
+			ID:          protocol.SandboxProviderDocker,
+			Name:        "Docker / OrbStack",
+			Description: "Local Linux containers over Docker Desktop, OrbStack, or Colima Unix socket.",
+			DocsURL:     "https://docs.docker.com/reference/api/engine/",
+			Available:   true,
+			Capabilities: protocol.SandboxCapabilities{
+				RequiresAPIKey:     false,
+				SupportsBaseURL:    true,
+				SupportsStopResume: true,
+			},
+		}
+	case protocol.SandboxProviderDaytona:
+		return protocol.SandboxProviderInfo{
+			ID:          protocol.SandboxProviderDaytona,
+			Name:        "Daytona",
+			Description: "Cloud development sandboxes with REST lifecycle, Toolbox exec, and preview URLs.",
+			DocsURL:     "https://www.daytona.io/docs/",
+			Available:   true,
+			Capabilities: protocol.SandboxCapabilities{
+				RequiresAPIKey:     true,
+				SupportsBaseURL:    true,
+				SupportsStopResume: true,
+				SupportsSSH:        true,
+				SupportsPortProxy:  true,
+			},
+		}
+	case protocol.SandboxProviderSprites:
+		return protocol.SandboxProviderInfo{
+			ID:          protocol.SandboxProviderSprites,
+			Name:        "Fly Sprites",
+			Description: "Persistent stateful ext4 microVMs on Fly.io with checkpoints and *.sprites.app routing.",
+			DocsURL:     "https://docs.sprites.dev/",
+			Available:   true,
+			Capabilities: protocol.SandboxCapabilities{
+				RequiresAPIKey:     true,
+				SupportsBaseURL:    true,
+				SupportsStopResume: true,
+				SupportsSnapshots:  true,
+				SupportsPortProxy:  true,
+			},
+		}
+	case protocol.SandboxProviderE2B:
+		return protocol.SandboxProviderInfo{
+			ID:          protocol.SandboxProviderE2B,
+			Name:        "E2B",
+			Description: "Firecracker microVM sandboxes with pause/resume snapshots and exposed HTTPS/WSS ports.",
+			DocsURL:     "https://e2b.dev/docs",
+			Available:   true,
+			Capabilities: protocol.SandboxCapabilities{
+				RequiresAPIKey:     true,
+				SupportsBaseURL:    true,
+				SupportsStopResume: true,
+				SupportsPortProxy:  true,
+			},
+		}
+	default:
+		return protocol.SandboxProviderInfo{ID: id, Name: string(id), Available: true}
+	}
+}
+
+func sandboxProviderDisplayName(id protocol.SandboxProviderID, fallback string) string {
+	switch id {
+	case protocol.SandboxProviderBoat:
+		return "boat.dev"
+	case protocol.SandboxProviderDocker:
+		return "Docker / OrbStack"
+	case protocol.SandboxProviderDaytona:
+		return "Daytona"
+	case protocol.SandboxProviderSprites:
+		return "Fly Sprites"
+	case protocol.SandboxProviderE2B:
+		return "E2B"
+	default:
+		if strings.TrimSpace(fallback) != "" {
+			return strings.TrimSpace(fallback)
+		}
+		return string(id)
+	}
+}
+
+func mergedSandboxProviders(st *state.AppState) []protocol.SandboxProviderInfo {
+	liveByID := make(map[protocol.SandboxProviderID]protocol.SandboxProviderInfo)
+	if st != nil {
+		for _, sp := range st.SandboxProviders {
+			liveByID[sp.ID] = sp
+		}
+	}
+	out := make([]protocol.SandboxProviderInfo, 0, len(canonicalSandboxOrder))
+	for _, id := range canonicalSandboxOrder {
+		def := defaultSandboxProviderMeta(id)
+		if live, ok := liveByID[id]; ok {
+			if live.Description == "" {
+				live.Description = def.Description
+			}
+			if live.DocsURL == "" {
+				live.DocsURL = def.DocsURL
+			}
+			live.Name = sandboxProviderDisplayName(id, live.Name)
+			out = append(out, live)
+		} else {
+			out = append(out, def)
+		}
+	}
+	return out
+}
+
+func (ss *settingsPageState) draftForSandboxProvider(id protocol.SandboxProviderID, curBaseURL string) *sandboxCredDraft {
+	if ss.SandboxDrafts == nil {
+		ss.SandboxDrafts = make(map[protocol.SandboxProviderID]*sandboxCredDraft)
+	}
+	d, ok := ss.SandboxDrafts[id]
+	if !ok {
+		d = &sandboxCredDraft{BaseURL: curBaseURL}
+		ss.SandboxDrafts[id] = d
+	} else if d.BaseURL == "" && curBaseURL != "" {
+		d.BaseURL = curBaseURL
+	}
+	return d
+}
+
+func fetchMachinesAndSandboxes(st *state.AppState, ss *settingsPageState, force bool) {
+	if st == nil || st.Backend == nil {
+		return
+	}
+	if ss.DevicesLoading || (ss.DevicesFetched && !force) {
+		return
+	}
+	ss.DevicesLoading = true
+	var (
+		hostRes protocol.HostListResult
+		provRes protocol.SandboxProvidersResult
+		sbRes   protocol.SandboxListResult
+		hasHost bool
+		hasProv bool
+		hasSB   bool
+	)
+	runRPC(st, func(ctx context.Context) error {
+		if err := st.Backend.Call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, &hostRes); err == nil {
+			hasHost = true
+		}
+		if err := st.Backend.Call(ctx, protocol.MethodSandboxProviders, nil, &provRes); err == nil {
+			hasProv = true
+		}
+		if err := st.Backend.Call(ctx, protocol.MethodSandboxList, protocol.SandboxListParams{Refresh: force}, &sbRes); err == nil {
+			hasSB = true
+		}
+		return nil
+	}, func(_ error) {
+		ss.DevicesLoading = false
+		ss.DevicesFetched = true
+		if hasHost && (len(hostRes.Hosts) > 0 || force) {
+			st.Hosts = hostRes.Hosts
+		}
+		if hasProv && (len(provRes.Providers) > 0 || force) {
+			st.SandboxProviders = provRes.Providers
+		}
+		if hasSB && (len(sbRes.Sandboxes) > 0 || force) {
+			st.Sandboxes = sbRes.Sandboxes
+		}
+	})
+}
+
+func (p *Pages) renderSettingsMachinesAndSandboxes(c *ui.Context, st *state.AppState, q string) {
+	ss := &p.Settings
+	if ss.HostTestResults == nil {
+		ss.HostTestResults = make(map[string]protocol.HostTestResult)
+	}
+
+	// Honor quick-navigation shortcut from Home ("+ New boat.dev sandbox…").
+	if tab := st.ActiveTab(); tab != nil && tab.Route.Kind == state.RouteSettings && tab.Route.Section == "devices" && tab.Route.SubPath == "new-sandbox-boat" {
+		ss.ShowNewSandbox = true
+		ss.NewSandboxProviderIdx = 0
+		tab.Route.SubPath = ""
+	}
+
+	if !ss.DevicesFetched && !ss.DevicesLoading && len(st.Hosts) == 0 && len(st.SandboxProviders) == 0 && len(st.Sandboxes) == 0 {
+		fetchMachinesAndSandboxes(st, ss, false)
+	}
+
+	// 1. Local machine card
+	p.renderLocalMachineCard(c, st, q)
+
+	// 2. Remote computers (Machines) card
+	p.renderRemoteMachinesCard(c, st, q)
+
+	// 3. Sandbox providers (BYOA/K) card
+	p.renderSandboxProvidersCard(c, st, q)
+
+	// 4. Managed sandboxes card
+	p.renderManagedSandboxesCard(c, st, q)
+}
+
+func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q string) {
+	pal := theme.Current(c)
+	tk := capyStyle(pal)
+	ss := &p.Settings
+	services := c.Services()
+
+	capySectionHeading(c, "Local machine", nil)
+	dividedSettingsCard(c, "set-dev-card", func() {
+		settingRowItem(c, "dev-awake", "Keep awake while running", "Prevent macOS idle sleep while local agent runs are active.", "keep awake sleep caffeinate", q, func() {
+			if ui.Switch(c.Key("set-dev-awake"), &st.Preferences.KeepAwake).Changed() {
+				persistPrefs(st)
+			}
+		})
+		settingRowItem(c, "dev-clone", "Clone folder", "Default folder for cloned repositories.", "clone folder directory", q, func() {
+			ui.TextInput(c.Key("set-clone-dir"), &st.Preferences.CloneFolder).Width(240).Height(28).Placeholder("~/Projects")
+		})
+		settingRowItem(c, "dev-wt", "Worktree folder", "Local storage path for thread git worktrees.", "worktree folder directory", q, func() {
+			ui.TextInput(c.Key("set-dev-wt"), &st.Preferences.WorktreeFolder).Width(220).Height(28).Placeholder("~/.capy-local/worktrees")
+			primaryActionButton(c, "set-dev-save", "checkmark", "Save", func() {
+				persistPrefs(st)
+				st.PushToast(state.ToastSuccess, "Saved", "Local machine settings updated")
+			})
+		})
+		settingRowItem(c, "dev-share", "Machine pairing", "Generate a one-time pairing code so another Capy desktop can connect to this daemon.", "share pair pairing code remote host", q, func() {
+			label := "Share this machine"
+			if ss.PairCodeCreating {
+				label = "Generating…"
+			}
+			subtleActionButton(c, "dev-pair-create", "link", label, false, func() {
+				if ss.PairCodeCreating {
+					return
+				}
+				ss.PairCodeCreating = true
+				var pair protocol.HostPairCode
+				runRPC(st, func(ctx context.Context) error {
+					return st.Backend.Call(ctx, protocol.MethodHostPairCreate, protocol.HostPairCreateParams{
+						Label: "Capy Desktop",
+					}, &pair)
+				}, func(err error) {
+					ss.PairCodeCreating = false
+					if err != nil {
+						st.PushToast(state.ToastError, "Pairing failed", err.Error())
+						return
+					}
+					pairCopy := pair
+					ss.PairCode = &pairCopy
+					ss.PairCodeCopied = false
+					st.PushToast(state.ToastSuccess, "Pairing code ready", pair.Code)
+				})
+			})
+		})
+		if ss.PairCode != nil && ss.PairCode.Code != "" {
+			pc := *ss.PairCode
+			ui.Row(c.Key("dev-pair-code-banner")).
+				FillWidth().
+				Padding(12, 16).
+				Background(tk.Section).
+				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween).
+				Gap(12).
+				Children(func() {
+					ui.Column(c).Grow(1).Gap(2).Children(func() {
+						ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+							ui.Text(c, pc.Code).
+								Font("monospace").
+								FontSize(14).
+								FontWeight(600).
+								TextColor(pal.Text)
+							theme.Badge(c, "One-time", tk.PrimaryInk, pal.AccentSoft)
+						})
+						expText := "Expires soon"
+						if !pc.ExpiresAt.IsZero() {
+							expText = "Expires " + formatRelTime(pc.ExpiresAt)
+						}
+						if pc.HTTPURL != "" {
+							expText += " · " + pc.HTTPURL
+						}
+						ui.Text(c, expText).FontSize(11.5).TextColor(tk.Muted1)
+					})
+					copyLabel := "Copy code"
+					if ss.PairCodeCopied {
+						copyLabel = "Copied"
+					}
+					subtleActionButton(c, "dev-pair-copy", "doc.on.doc", copyLabel, false, func() {
+						services.WriteClipboard(pc.Code)
+						ss.PairCodeCopied = true
+						st.PushToast(state.ToastSuccess, "Copied", "Pairing code copied to clipboard")
+					})
+				})
+		}
+	})
+}
+
+func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q string) {
+	pal := theme.Current(c)
+	tk := capyStyle(pal)
+	ss := &p.Settings
+
+	var machines []protocol.Host
+	for _, h := range st.Hosts {
+		if h.IsLocal || h.Kind == protocol.HostKindLocal {
+			continue
+		}
+		if h.Kind == protocol.HostKindMachine || h.Kind == "" {
+			machines = append(machines, h)
+		}
+	}
+
+	capySectionHeading(c, "Remote computers", func() {
+		discoverLbl := "Discover Tailscale"
+		if ss.TailscaleScanning {
+			discoverLbl = "Scanning…"
+		}
+		subtleActionButton(c, "mach-discover-ts", "globe", discoverLbl, false, func() {
+			if ss.TailscaleScanning {
+				return
+			}
+			ss.TailscaleScanning = true
+			var res protocol.HostDiscoverTailscaleResult
+			runRPC(st, func(ctx context.Context) error {
+				return st.Backend.Call(ctx, protocol.MethodHostDiscoverTailscale, protocol.HostDiscoverTailscaleParams{
+					ProbeCapy: true,
+				}, &res)
+			}, func(err error) {
+				ss.TailscaleScanning = false
+				ss.TailscaleScanned = true
+				if err != nil {
+					st.PushToast(state.ToastError, "Tailscale discovery failed", err.Error())
+					return
+				}
+				ss.TailscalePeers = res.Peers
+				ss.TailscaleSelfDNS = res.SelfDNSName
+				ss.TailscaleWarning = res.Warning
+				if len(res.Peers) > 0 {
+					st.PushToast(state.ToastInfo, "Tailscale discovery", fmt.Sprintf("Found %d peer(s)", len(res.Peers)))
+				} else if res.Warning != "" {
+					st.PushToast(state.ToastWarning, "Tailscale", res.Warning)
+				}
+			})
+		})
+		addLbl := "Add machine"
+		if ss.ShowAddMachine {
+			addLbl = "Close form"
+		}
+		primaryActionButton(c, "mach-add-toggle", "plus", addLbl, func() {
+			ss.ShowAddMachine = !ss.ShowAddMachine
+		})
+	})
+
+	dividedSettingsCard(c, "set-machines-card", func() {
+		// Inline Add Machine drawer/form
+		if ss.ShowAddMachine {
+			p.renderAddMachineForm(c, st)
+		}
+
+		// Discovered Tailscale peers section
+		if ss.TailscaleScanned {
+			ui.Column(c.Key("mach-ts-results")).FillWidth().Padding(14, 16).Background(tk.Section).Gap(8).Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+					title := "Tailscale peers"
+					if ss.TailscaleSelfDNS != "" {
+						title += " · " + ss.TailscaleSelfDNS
+					}
+					ui.Text(c, title).FontSize(12.5).FontWeight(500).TextColor(pal.Text)
+					subtleActionButton(c, "mach-ts-dismiss", "xmark", "Hide", false, func() {
+						ss.TailscaleScanned = false
+					})
+				})
+				if ss.TailscaleWarning != "" {
+					ui.Text(c, ss.TailscaleWarning).FontSize(12).TextColor(tk.WarningFg)
+				}
+				if len(ss.TailscalePeers) == 0 {
+					ui.Text(c, "No online Tailscale peers detected.").FontSize(12).TextColor(tk.Muted1)
+				}
+				for _, peer := range ss.TailscalePeers {
+					pr := peer
+					addr := pr.HTTPURL
+					if addr == "" && pr.DNSName != "" {
+						addr = pr.DNSName
+					} else if addr == "" && len(pr.TailscaleIPs) > 0 {
+						addr = pr.TailscaleIPs[0]
+					}
+					ui.Row(c.Key("ts-peer-"+nonEmpty(pr.ID, pr.HostName))).
+						FillWidth().
+						Padding(8, 10).
+						Radius(capyRadiusControl).
+						Background(tk.Card).
+						Border(0.5, tk.Border1).
+						AlignItems(ui.Center).
+						Justify(ui.SpaceBetween).
+						Gap(8).
+						Children(func() {
+							ui.Column(c).Grow(1).Gap(2).Children(func() {
+								ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+									dotColor := tk.Muted3
+									if pr.Online {
+										dotColor = tk.Success
+									}
+									ui.Box(c).Size(7, 7).Radius(3.5).Background(dotColor).Shrink(0)
+									ui.Text(c, nonEmpty(pr.HostName, pr.DNSName)).FontSize(12.5).FontWeight(500).TextColor(pal.Text)
+									if pr.CapyDetected {
+										theme.Badge(c, "capyd", tk.Success, pal.SuccessSoft)
+									}
+									if pr.OS != "" {
+										theme.Badge(c, pr.OS, tk.Muted1, tk.Secondary)
+									}
+								})
+								if addr != "" {
+									ui.Text(c, addr).Font("monospace").FontSize(11).TextColor(tk.Muted2).SingleLine()
+								}
+							})
+							peerName := nonEmpty(pr.HostName, pr.DNSName)
+							subtleActionButton(c, "ts-add-"+nonEmpty(pr.ID, peerName), "plus", "Add", false, func() {
+								var added protocol.Host
+								runRPC(st, func(ctx context.Context) error {
+									return st.Backend.Call(ctx, protocol.MethodHostAdd, protocol.HostAddParams{
+										Name:      peerName,
+										Kind:      protocol.HostKindMachine,
+										Transport: protocol.HostTransportTailscale,
+										Address:   addr,
+										HTTPURL:   pr.HTTPURL,
+										WSURL:     pr.WSURL,
+									}, &added)
+								}, func(err error) {
+									if err != nil {
+										st.PushToast(state.ToastError, "Failed to add peer", err.Error())
+										return
+									}
+									if added.ID == "" {
+										added.ID = "host-" + nonEmpty(pr.ID, peerName)
+										added.Name = peerName
+										added.Kind = protocol.HostKindMachine
+										added.Transport = protocol.HostTransportTailscale
+										added.Status = protocol.HostStatusOnline
+									}
+									st.UpsertHost(added)
+									st.PushToast(state.ToastSuccess, "Machine added", added.Name)
+								})
+							}).Label("Add " + peerName)
+						})
+				}
+			})
+		}
+
+		// Paired remote machines list
+		if len(machines) == 0 {
+			ui.Row(c.Key("mach-empty")).FillWidth().Padding(16).Children(func() {
+				ui.Text(c, "No remote computers configured yet. Add a machine over SSH, direct URL, or Tailscale.").
+					FontSize(12.5).TextColor(tk.Muted1)
+			})
+			return
+		}
+
+		for _, h := range machines {
+			host := h
+			matched := q != "" && matchesQuery(q, host.Name, host.Address, host.Platform, host.Arch, string(host.Transport), "remote machine ssh tailscale")
+			row := ui.Row(c.Key("mach-row-"+host.ID)).
+				FillWidth().
+				Padding(14, 16).
+				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween).
+				Gap(12)
+			if matched {
+				row.Background(pal.AccentSoft)
+			}
+			row.Children(func() {
+				ui.Column(c).Grow(1).Gap(3).Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(7).Wrap().Children(func() {
+						stLabel, stFG, stBG := hostStatusDisplay(pal, tk, host.Status)
+						ui.Box(c).Size(8, 8).Radius(4).Background(stFG).Shrink(0)
+						ui.Text(c, nonEmpty(host.Name, host.ID)).FontSize(13).FontWeight(500).TextColor(pal.Text)
+						theme.Badge(c, stLabel, stFG, stBG)
+						if host.Platform != "" || host.Arch != "" {
+							plat := strings.Trim(host.Platform+"/"+host.Arch, "/")
+							theme.Badge(c, plat, tk.Muted1, tk.Secondary)
+						}
+						if host.Transport != "" {
+							theme.Badge(c, strings.ToUpper(string(host.Transport)), tk.Muted2, tk.Secondary)
+						}
+					})
+					detail := hostEndpointSummary(host)
+					if res, ok := ss.HostTestResults[host.ID]; ok && res.OK && res.LatencyMs > 0 {
+						detail += fmt.Sprintf(" · %dms", res.LatencyMs)
+					} else if host.LatencyMs > 0 {
+						detail += fmt.Sprintf(" · %dms", host.LatencyMs)
+					}
+					if detail != "" {
+						ui.Text(c, detail).Font("monospace").FontSize(11.5).TextColor(tk.Muted2).SingleLine()
+					}
+					if host.LastError != "" {
+						ui.Text(c, host.LastError).FontSize(11.5).TextColor(tk.Destructive)
+					}
+				})
+
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+					hid := host.ID
+					hname := nonEmpty(host.Name, host.ID)
+					subtleActionButton(c, "mach-test-"+hid, "checkmark", "Test", false, func() {
+						var res protocol.HostTestResult
+						runRPC(st, func(ctx context.Context) error {
+							return st.Backend.Call(ctx, protocol.MethodHostTest, protocol.HostTestParams{ID: hid}, &res)
+						}, func(err error) {
+							if err != nil {
+								st.PushToast(state.ToastError, "Host test failed", err.Error())
+								return
+							}
+							ss.HostTestResults[hid] = res
+							if cur, ok := st.HostByID(hid); ok {
+								if res.Platform != "" {
+									cur.Platform = res.Platform
+								}
+								if res.Arch != "" {
+									cur.Arch = res.Arch
+								}
+								if res.LatencyMs > 0 {
+									cur.LatencyMs = res.LatencyMs
+								}
+								if res.OK {
+									cur.LastError = ""
+								} else if res.Error != "" {
+									cur.LastError = res.Error
+								}
+							}
+							if res.OK {
+								st.PushToast(state.ToastSuccess, hname+" reachable", fmt.Sprintf("%s/%s (%dms)", res.Platform, res.Arch, res.LatencyMs))
+							} else {
+								st.PushToast(state.ToastError, hname+" test failed", res.Error)
+							}
+						})
+					}).Label("Test " + hname)
+
+					if host.Status == protocol.HostStatusOnline || host.Status == protocol.HostStatusConnecting {
+						subtleActionButton(c, "mach-disc-"+hid, "xmark", "Disconnect", false, func() {
+							var updated protocol.Host
+							runRPC(st, func(ctx context.Context) error {
+								return st.Backend.Call(ctx, protocol.MethodHostDisconnect, protocol.IDParams{ID: hid}, &updated)
+							}, func(err error) {
+								if err != nil {
+									st.PushToast(state.ToastError, "Disconnect failed", err.Error())
+									return
+								}
+								if updated.ID != "" {
+									st.UpsertHost(updated)
+								} else if cur, ok := st.HostByID(hid); ok {
+									cur.Status = protocol.HostStatusOffline
+								}
+								st.PushToast(state.ToastInfo, "Disconnected", hname)
+							})
+						}).Label("Disconnect " + hname)
+					} else {
+						subtleActionButton(c, "mach-conn-"+hid, "bolt", "Connect", false, func() {
+							var updated protocol.Host
+							runRPC(st, func(ctx context.Context) error {
+								return st.Backend.Call(ctx, protocol.MethodHostConnect, protocol.IDParams{ID: hid}, &updated)
+							}, func(err error) {
+								if err != nil {
+									st.PushToast(state.ToastError, "Connect failed", err.Error())
+									return
+								}
+								if updated.ID != "" {
+									st.UpsertHost(updated)
+								} else if cur, ok := st.HostByID(hid); ok {
+									cur.Status = protocol.HostStatusOnline
+								}
+								st.PushToast(state.ToastSuccess, "Connected", hname)
+							})
+						}).Label("Connect " + hname)
+					}
+
+					subtleActionButton(c, "mach-rem-"+hid, "trash", "Remove", true, func() {
+						runRPC(st, func(ctx context.Context) error {
+							return st.Backend.Call(ctx, protocol.MethodHostRemove, protocol.HostRemoveParams{ID: hid}, nil)
+						}, func(err error) {
+							if err != nil {
+								st.PushToast(state.ToastError, "Remove failed", err.Error())
+								return
+							}
+							st.RemoveHost(hid)
+							st.PushToast(state.ToastInfo, "Machine removed", hname)
+						})
+					}).Label("Remove " + hname)
+				})
+			})
+		}
+	})
+}
+
+func (p *Pages) renderAddMachineForm(c *ui.Context, st *state.AppState) {
+	pal := theme.Current(c)
+	tk := capyStyle(pal)
+	ss := &p.Settings
+
+	ui.Column(c.Key("mach-add-form")).FillWidth().Padding(14, 16).Background(tk.Section).Gap(10).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+			ui.Text(c, "Add remote computer").FontSize(13).FontWeight(500).TextColor(pal.Text)
+			ui.Segmented(c.Key("mach-add-mode"), &ss.AddMachineMode, "SSH", "Direct / Tailscale").Label("Connection mode")
+		})
+
+		if ss.AddMachineMode == 0 {
+			// SSH transport form
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.TextInput(c.Key("mach-ssh-name"), &ss.MachineDraftName).Width(180).Height(28).Placeholder("Name (e.g. linux-box)").Label("Machine name")
+				ui.TextInput(c.Key("mach-ssh-target"), &ss.MachineDraftSSHTarget).Grow(1).Height(28).Placeholder("user@host").Label("SSH target")
+			})
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.TextInput(c.Key("mach-ssh-port"), &ss.MachineDraftSSHPort).Width(120).Height(28).Placeholder("SSH port (22)").Label("SSH port")
+				ui.TextInput(c.Key("mach-ssh-rport"), &ss.MachineDraftRemotePort).Width(160).Height(28).Placeholder("Remote port (47831)").Label("Remote port")
+				ui.Spacer(c)
+				primaryActionButton(c, "mach-save-ssh", "plus", "Save machine", func() {
+					target := strings.TrimSpace(ss.MachineDraftSSHTarget)
+					name := strings.TrimSpace(ss.MachineDraftName)
+					if target == "" {
+						st.PushToast(state.ToastWarning, "SSH target required", "Enter user@host to connect via SSH.")
+						return
+					}
+					if name == "" {
+						name = target
+					}
+					sshPort, _ := strconv.Atoi(strings.TrimSpace(ss.MachineDraftSSHPort))
+					remPort, _ := strconv.Atoi(strings.TrimSpace(ss.MachineDraftRemotePort))
+					params := protocol.HostAddParams{
+						Name:      name,
+						Kind:      protocol.HostKindMachine,
+						Transport: protocol.HostTransportSSH,
+						SSH: &protocol.HostSSHConfig{
+							Target:          target,
+							Port:            sshPort,
+							RemotePort:      remPort,
+							KeepRemoteAlive: true,
+						},
+					}
+					var added protocol.Host
+					runRPC(st, func(ctx context.Context) error {
+						return st.Backend.Call(ctx, protocol.MethodHostAdd, params, &added)
+					}, func(err error) {
+						if err != nil {
+							st.PushToast(state.ToastError, "Failed to add SSH machine", err.Error())
+							return
+						}
+						if added.ID == "" {
+							added = protocol.Host{
+								ID:        nextLocalID("host"),
+								Name:      name,
+								Kind:      protocol.HostKindMachine,
+								Transport: protocol.HostTransportSSH,
+								Status:    protocol.HostStatusOffline,
+								SSH:       params.SSH,
+								Enabled:   true,
+							}
+						}
+						st.UpsertHost(added)
+						ss.MachineDraftName = ""
+						ss.MachineDraftSSHTarget = ""
+						ss.MachineDraftSSHPort = ""
+						ss.MachineDraftRemotePort = ""
+						ss.ShowAddMachine = false
+						st.PushToast(state.ToastSuccess, "Machine added", added.Name)
+					})
+				})
+			})
+		} else {
+			// Direct / Tailscale transport form (supports token or pairing code)
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.TextInput(c.Key("mach-dir-name"), &ss.MachineDraftName).Width(180).Height(28).Placeholder("Name (e.g. mac-studio)").Label("Machine name")
+				ui.TextInput(c.Key("mach-dir-addr"), &ss.MachineDraftAddress).Grow(1).Height(28).Placeholder("https://mac-studio.ts.net:47831").Label("Machine address")
+			})
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.TextInput(c.Key("mach-dir-token"), &ss.MachineDraftToken).Grow(1).Height(28).Password().Placeholder("Remote token (optional with pair code)").Label("Remote token")
+				ui.TextInput(c.Key("mach-dir-pair"), &ss.MachineDraftPairCode).Width(190).Height(28).Placeholder("Pair code (CAPY-XXXX-XXXX)").Label("Pairing code")
+				primaryActionButton(c, "mach-save-direct", "plus", "Save machine", func() {
+					name := strings.TrimSpace(ss.MachineDraftName)
+					addr := strings.TrimSpace(ss.MachineDraftAddress)
+					tok := strings.TrimSpace(ss.MachineDraftToken)
+					pairCode := strings.TrimSpace(ss.MachineDraftPairCode)
+					if addr == "" && pairCode == "" {
+						st.PushToast(state.ToastWarning, "Address or pairing code required", "Provide a remote address or pairing code.")
+						return
+					}
+					if name == "" {
+						name = nonEmpty(addr, "Remote machine")
+					}
+					if pairCode != "" && addr == "" {
+						var redeemed protocol.HostPairRedeemResult
+						runRPC(st, func(ctx context.Context) error {
+							return st.Backend.Call(ctx, protocol.MethodHostPairRedeem, protocol.HostPairRedeemParams{
+								Code:  pairCode,
+								Label: name,
+							}, &redeemed)
+						}, func(err error) {
+							if err != nil {
+								st.PushToast(state.ToastError, "Pairing failed", err.Error())
+								return
+							}
+							host := protocol.Host{
+								ID:        nonEmpty(redeemed.HostID, nextLocalID("host")),
+								Name:      nonEmpty(redeemed.Name, name),
+								Kind:      protocol.HostKindMachine,
+								Transport: protocol.HostTransportDirect,
+								Status:    protocol.HostStatusOnline,
+								HTTPURL:   redeemed.HTTPURL,
+								WSURL:     redeemed.WSURL,
+								Platform:  redeemed.Platform,
+								Arch:      redeemed.Arch,
+								Version:   redeemed.Version,
+								HasToken:  true,
+								Enabled:   true,
+							}
+							st.UpsertHost(host)
+							ss.MachineDraftName = ""
+							ss.MachineDraftAddress = ""
+							ss.MachineDraftToken = ""
+							ss.MachineDraftPairCode = ""
+							ss.ShowAddMachine = false
+							st.PushToast(state.ToastSuccess, "Machine paired", host.Name)
+						})
+						return
+					}
+					transport := protocol.HostTransportDirect
+					if strings.Contains(strings.ToLower(addr), ".ts.net") || strings.HasPrefix(addr, "100.") {
+						transport = protocol.HostTransportTailscale
+					}
+					params := protocol.HostAddParams{
+						Name:      name,
+						Kind:      protocol.HostKindMachine,
+						Transport: transport,
+						Address:   addr,
+						Token:     tok,
+						PairCode:  pairCode,
+					}
+					var added protocol.Host
+					runRPC(st, func(ctx context.Context) error {
+						return st.Backend.Call(ctx, protocol.MethodHostAdd, params, &added)
+					}, func(err error) {
+						if err != nil {
+							st.PushToast(state.ToastError, "Failed to add machine", err.Error())
+							return
+						}
+						if added.ID == "" {
+							added = protocol.Host{
+								ID:        nextLocalID("host"),
+								Name:      name,
+								Kind:      protocol.HostKindMachine,
+								Transport: transport,
+								Address:   addr,
+								Status:    protocol.HostStatusOnline,
+								Enabled:   true,
+							}
+						}
+						st.UpsertHost(added)
+						ss.MachineDraftName = ""
+						ss.MachineDraftAddress = ""
+						ss.MachineDraftToken = ""
+						ss.MachineDraftPairCode = ""
+						ss.ShowAddMachine = false
+						st.PushToast(state.ToastSuccess, "Machine added", added.Name)
+					})
+				})
+			})
+		}
+	})
+}
+
+func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q string) {
+	pal := theme.Current(c)
+	tk := capyStyle(pal)
+	ss := &p.Settings
+
+	providers := mergedSandboxProviders(st)
+
+	capySectionHeading(c, "Sandbox providers (BYOA/K)", nil)
+	dividedSettingsCard(c, "set-sb-providers-card", func() {
+		for _, sp := range providers {
+			prov := sp
+			dispName := sandboxProviderDisplayName(prov.ID, prov.Name)
+			expanded := ss.ExpandedSandboxProvider == prov.ID
+			matched := q != "" && matchesQuery(q, dispName, string(prov.ID), prov.Description, "sandbox byok api key provider")
+
+			rowWrap := ui.Column(c.Key("sb-prov-wrap-" + string(prov.ID))).FillWidth()
+			if matched {
+				rowWrap.Background(pal.AccentSoft)
+			}
+			rowWrap.Children(func() {
+				ui.Row(c.Key("sb-prov-row-"+string(prov.ID))).
+					FillWidth().
+					Padding(14, 16).
+					AlignItems(ui.Center).
+					Justify(ui.SpaceBetween).
+					Gap(16).
+					Children(func() {
+						ui.Column(c).Grow(1).Gap(3).Children(func() {
+							ui.Row(c).AlignItems(ui.Center).Gap(7).Wrap().Children(func() {
+								ui.Text(c, dispName).FontSize(13).FontWeight(500).TextColor(pal.Text)
+								if prov.ID == protocol.SandboxProviderBoat {
+									theme.Badge(c, "Featured", tk.PrimaryInk, pal.AccentSoft)
+								}
+								if prov.Credentials.Configured {
+									theme.Badge(c, "Configured", tk.Success, pal.SuccessSoft)
+								} else {
+									theme.Badge(c, "Not configured", tk.Muted2, tk.Secondary)
+								}
+								if prov.Credentials.Source != "" && prov.Credentials.Source != "none" {
+									theme.Badge(c, prov.Credentials.Source, tk.Muted1, tk.Secondary)
+								}
+								if prov.Credentials.MaskedHint != "" {
+									ui.Text(c, prov.Credentials.MaskedHint).Font("monospace").FontSize(11).TextColor(tk.Muted2).SingleLine()
+								}
+							})
+							if prov.Description != "" {
+								ui.Text(c, prov.Description).FontSize(12).TextColor(tk.Muted1)
+							}
+							if prov.Credentials.Error != "" {
+								ui.Text(c, prov.Credentials.Error).FontSize(11.5).TextColor(tk.Destructive)
+							}
+						})
+
+						toggleLbl := "Configure"
+						if expanded {
+							toggleLbl = "Hide"
+						}
+						subtleActionButton(c, "sb-prov-cfg-"+string(prov.ID), "key", toggleLbl, false, func() {
+							if ss.ExpandedSandboxProvider == prov.ID {
+								ss.ExpandedSandboxProvider = ""
+							} else {
+								ss.ExpandedSandboxProvider = prov.ID
+							}
+						}).Label("Configure " + dispName)
+					})
+
+				if expanded {
+					draft := ss.draftForSandboxProvider(prov.ID, prov.Credentials.BaseURL)
+					ui.Column(c.Key("sb-prov-form-"+string(prov.ID))).
+						FillWidth().
+						Padding(12, 16, 16, 16).
+						Background(tk.Section).
+						Gap(8).
+						Children(func() {
+							if prov.Capabilities.RequiresAPIKey {
+								keyPlaceholder := "API key (stored in OS Keychain)"
+								if prov.ID == protocol.SandboxProviderBoat {
+									keyPlaceholder = "boat.dev API key (BOAT_API_KEY)"
+								}
+								ui.TextInput(c.Key("sb-key-"+string(prov.ID)), &draft.APIKey).
+									FillWidth().
+									Height(28).
+									Password().
+									Placeholder(keyPlaceholder).
+									Label(dispName + " API key")
+							}
+							ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+								if prov.ID == protocol.SandboxProviderBoat {
+									ui.TextInput(c.Key("sb-org-"+string(prov.ID)), &draft.Org).
+										Width(200).
+										Height(28).
+										Placeholder("Organization (optional)").
+										Label(dispName + " organization")
+								}
+								if prov.Capabilities.SupportsBaseURL {
+									urlPH := "Custom base URL (optional)"
+									if prov.ID == protocol.SandboxProviderDocker {
+										urlPH = "Docker socket path (auto-detected if blank)"
+									}
+									ui.TextInput(c.Key("sb-url-"+string(prov.ID)), &draft.BaseURL).
+										Grow(1).
+										Height(28).
+										Placeholder(urlPH).
+										Label(dispName + " base URL")
+								}
+							})
+
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.End).Gap(6).Children(func() {
+								pid := prov.ID
+								buildExtra := func() map[string]string {
+									if strings.TrimSpace(draft.Org) != "" {
+										return map[string]string{"org": strings.TrimSpace(draft.Org)}
+									}
+									return nil
+								}
+
+								if prov.Credentials.Configured {
+									subtleActionButton(c, "sb-del-key-"+string(pid), "trash", "Remove Key", true, func() {
+										runRPC(st, func(ctx context.Context) error {
+											return st.Backend.Call(ctx, protocol.MethodSandboxDeleteCredentials, protocol.SandboxDeleteCredentialsParams{
+												ProviderID: pid,
+											}, nil)
+										}, func(err error) {
+											if err != nil {
+												st.PushToast(state.ToastError, "Remove key failed", err.Error())
+												return
+											}
+											draft.APIKey = ""
+											draft.Org = ""
+											draft.BaseURL = ""
+											updateSandboxProviderCredStatus(st, pid, protocol.SandboxCredentialStatus{Configured: false, Source: "none"})
+											st.PushToast(state.ToastInfo, "Credentials removed", dispName)
+										})
+									}).Label("Remove Key " + dispName)
+								}
+
+								subtleActionButton(c, "sb-test-key-"+string(pid), "checkmark", "Test", false, func() {
+									var status protocol.SandboxCredentialStatus
+									runRPC(st, func(ctx context.Context) error {
+										return st.Backend.Call(ctx, protocol.MethodSandboxTestCredentials, protocol.SandboxTestCredentialsParams{
+											ProviderID: pid,
+											APIKey:     strings.TrimSpace(draft.APIKey),
+											BaseURL:    strings.TrimSpace(draft.BaseURL),
+											Extra:      buildExtra(),
+										}, &status)
+									}, func(err error) {
+										if err != nil {
+											st.PushToast(state.ToastError, dispName+" test failed", err.Error())
+											return
+										}
+										updateSandboxProviderCredStatus(st, pid, status)
+										if status.Valid != nil && !*status.Valid {
+											st.PushToast(state.ToastError, dispName+" credentials invalid", nonEmpty(status.Error, "Validation failed"))
+										} else {
+											st.PushToast(state.ToastSuccess, dispName+" connected", nonEmpty(status.MaskedHint, "Credentials verified"))
+										}
+									})
+								}).Label("Test " + dispName)
+
+								primaryActionButton(c, "sb-save-key-"+string(pid), "checkmark", "Save Key", func() {
+									var status protocol.SandboxCredentialStatus
+									runRPC(st, func(ctx context.Context) error {
+										return st.Backend.Call(ctx, protocol.MethodSandboxSetCredentials, protocol.SandboxSetCredentialsParams{
+											ProviderID: pid,
+											APIKey:     strings.TrimSpace(draft.APIKey),
+											BaseURL:    strings.TrimSpace(draft.BaseURL),
+											Extra:      buildExtra(),
+										}, &status)
+									}, func(err error) {
+										if err != nil {
+											st.PushToast(state.ToastError, "Save key failed", err.Error())
+											return
+										}
+										if !status.Configured {
+											status.Configured = true
+										}
+										if status.Source == "" {
+											status.Source = "keychain"
+										}
+										updateSandboxProviderCredStatus(st, pid, status)
+										draft.APIKey = ""
+										st.PushToast(state.ToastSuccess, "Credentials saved", dispName)
+									})
+								}).Label("Save Key " + dispName)
+							})
+						})
+				}
+			})
+		}
+	})
+}
+
+func updateSandboxProviderCredStatus(st *state.AppState, id protocol.SandboxProviderID, status protocol.SandboxCredentialStatus) {
+	if st == nil {
+		return
+	}
+	for i := range st.SandboxProviders {
+		if st.SandboxProviders[i].ID == id {
+			st.SandboxProviders[i].Credentials = status
+			return
+		}
+	}
+	def := defaultSandboxProviderMeta(id)
+	def.Credentials = status
+	st.SandboxProviders = append(st.SandboxProviders, def)
+}
+
+func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q string) {
+	pal := theme.Current(c)
+	tk := capyStyle(pal)
+	ss := &p.Settings
+
+	capySectionHeading(c, "Managed sandboxes", func() {
+		subtleActionButton(c, "sb-refresh", "arrow.clockwise", "Refresh", false, func() {
+			fetchMachinesAndSandboxes(st, ss, true)
+		})
+		newLbl := "New sandbox"
+		if ss.ShowNewSandbox {
+			newLbl = "Close"
+		}
+		primaryActionButton(c, "sb-new-toggle", "plus", newLbl, func() {
+			ss.ShowNewSandbox = !ss.ShowNewSandbox
+		})
+	})
+
+	dividedSettingsCard(c, "set-sandboxes-card", func() {
+		if ss.ShowNewSandbox {
+			p.renderNewSandboxForm(c, st)
+		}
+
+		if len(st.Sandboxes) == 0 {
+			ui.Row(c.Key("sb-empty")).FillWidth().Padding(16).Children(func() {
+				ui.Text(c, "No managed sandboxes yet. Configure a sandbox provider above and click New sandbox.").
+					FontSize(12.5).TextColor(tk.Muted1)
+			})
+			return
+		}
+
+		for _, item := range st.Sandboxes {
+			sb := item
+			sbName := nonEmpty(sb.Name, sb.ID)
+			provLabel := state.SandboxProviderShortName(sb.ProviderID)
+			matched := q != "" && matchesQuery(q, sbName, sb.ID, provLabel, sb.State, sb.Size, sb.Image, "sandbox")
+
+			row := ui.Row(c.Key("sb-row-"+sb.ID)).
+				FillWidth().
+				Padding(14, 16).
+				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween).
+				Gap(12)
+			if matched {
+				row.Background(pal.AccentSoft)
+			}
+			row.Children(func() {
+				ui.Column(c).Grow(1).Gap(3).Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(7).Wrap().Children(func() {
+						stFG, stBG := sandboxStateColors(pal, tk, sb.State)
+						ui.Box(c).Size(8, 8).Radius(4).Background(stFG).Shrink(0)
+						ui.Text(c, sbName).FontSize(13).FontWeight(500).TextColor(pal.Text)
+						theme.Badge(c, provLabel, tk.PrimaryInk, pal.AccentSoft)
+						theme.Badge(c, nonEmpty(sb.State, "unknown"), stFG, stBG)
+						if sb.Size != "" {
+							theme.Badge(c, sb.Size, tk.Muted1, tk.Secondary)
+						}
+					})
+					metaParts := make([]string, 0, 3)
+					if sb.Image != "" {
+						metaParts = append(metaParts, sb.Image)
+					}
+					if sb.SnapshotID != "" {
+						metaParts = append(metaParts, "snap:"+sb.SnapshotID)
+					}
+					if sb.Platform != "" || sb.Arch != "" {
+						metaParts = append(metaParts, strings.Trim(sb.Platform+"/"+sb.Arch, "/"))
+					}
+					if len(metaParts) > 0 {
+						ui.Text(c, strings.Join(metaParts, " · ")).Font("monospace").FontSize(11).TextColor(tk.Muted2).SingleLine()
+					}
+					if sb.LastError != "" {
+						ui.Text(c, sb.LastError).FontSize(11.5).TextColor(tk.Destructive)
+					}
+				})
+
+				ui.Row(c).AlignItems(ui.Center).Gap(5).Wrap().Shrink(0).Children(func() {
+					sbID := sb.ID
+					sbProv := sb.ProviderID
+					sbHostID := sb.HostID
+					actionParams := protocol.SandboxActionParams{
+						ProviderID: sbProv,
+						SandboxID:  sbID,
+						HostID:     sbHostID,
+					}
+
+					if sb.State == "stopped" || sb.State == "error" {
+						subtleActionButton(c, "sb-start-"+sbID, "play.fill", "Start / Resume", false, func() {
+							var updated protocol.SandboxInstance
+							runRPC(st, func(ctx context.Context) error {
+								return st.Backend.Call(ctx, protocol.MethodSandboxStart, actionParams, &updated)
+							}, func(err error) {
+								if err != nil {
+									st.PushToast(state.ToastError, "Start sandbox failed", err.Error())
+									return
+								}
+								if updated.ID == "" {
+									updated = sb
+									updated.State = "running"
+								}
+								st.UpsertSandbox(updated)
+								if h, ok := st.HostByID(sbHostID); ok {
+									h.Status = protocol.HostStatusOnline
+								}
+								st.PushToast(state.ToastSuccess, "Sandbox running", sbName)
+							})
+						}).Label("Start " + sbName)
+					} else {
+						subtleActionButton(c, "sb-stop-"+sbID, "stop.fill", "Stop", false, func() {
+							runRPC(st, func(ctx context.Context) error {
+								return st.Backend.Call(ctx, protocol.MethodSandboxStop, actionParams, nil)
+							}, func(err error) {
+								if err != nil {
+									st.PushToast(state.ToastError, "Stop sandbox failed", err.Error())
+									return
+								}
+								next := sb
+								next.State = "stopped"
+								st.UpsertSandbox(next)
+								if h, ok := st.HostByID(sbHostID); ok {
+									h.Status = protocol.HostStatusStopped
+								}
+								st.PushToast(state.ToastInfo, "Sandbox stopped", sbName)
+							})
+						}).Label("Stop " + sbName)
+					}
+
+					subtleActionButton(c, "sb-fork-"+sbID, "arrow.triangle.branch", "Fork", false, func() {
+						var res protocol.SandboxCreateResult
+						runRPC(st, func(ctx context.Context) error {
+							return st.Backend.Call(ctx, protocol.MethodSandboxFork, protocol.SandboxForkParams{
+								ProviderID: sbProv,
+								SandboxID:  sbID,
+								HostID:     sbHostID,
+								Name:       sbName + "-fork",
+							}, &res)
+						}, func(err error) {
+							if err != nil {
+								st.PushToast(state.ToastError, "Fork failed", err.Error())
+								return
+							}
+							if res.Sandbox.ID != "" {
+								st.UpsertSandbox(res.Sandbox)
+							}
+							if res.Host != nil && res.Host.ID != "" {
+								st.UpsertHost(*res.Host)
+							}
+							st.PushToast(state.ToastSuccess, "Sandbox forked", nonEmpty(res.Sandbox.Name, sbName+"-fork"))
+						})
+					}).Label("Fork " + sbName)
+
+					subtleActionButton(c, "sb-snap-"+sbID, "camera", "Snapshot", false, func() {
+						snapName := sanitizeSnapshotName(sbName) + "-" + time.Now().Format("0102-1504")
+						var snap protocol.SandboxSnapshot
+						runRPC(st, func(ctx context.Context) error {
+							return st.Backend.Call(ctx, protocol.MethodSandboxSnapshotCreate, protocol.SandboxSnapshotCreateParams{
+								ProviderID: sbProv,
+								SandboxID:  sbID,
+								HostID:     sbHostID,
+								Name:       snapName,
+							}, &snap)
+						}, func(err error) {
+							if err != nil {
+								st.PushToast(state.ToastError, "Snapshot failed", err.Error())
+								return
+							}
+							st.PushToast(state.ToastSuccess, "Snapshot created", nonEmpty(snap.Name, snapName))
+						})
+					}).Label("Snapshot " + sbName)
+
+					subtleActionButton(c, "sb-thread-"+sbID, "square.and.pencil", "Open Thread", false, func() {
+						targetHost := nonEmpty(sbHostID, sbID)
+						st.Navigate(state.Route{Kind: state.RouteNew, ID: targetHost})
+					}).Label("Open Thread " + sbName)
+
+					subtleActionButton(c, "sb-del-"+sbID, "trash", "Delete", true, func() {
+						runRPC(st, func(ctx context.Context) error {
+							return st.Backend.Call(ctx, protocol.MethodSandboxDelete, actionParams, nil)
+						}, func(err error) {
+							if err != nil {
+								st.PushToast(state.ToastError, "Delete sandbox failed", err.Error())
+								return
+							}
+							st.RemoveSandbox(sbID)
+							if sbHostID != "" {
+								st.RemoveHost(sbHostID)
+							}
+							st.PushToast(state.ToastInfo, "Sandbox deleted", sbName)
+						})
+					}).Label("Delete " + sbName)
+				})
+			})
+		}
+	})
+}
+
+func (p *Pages) renderNewSandboxForm(c *ui.Context, st *state.AppState) {
+	pal := theme.Current(c)
+	tk := capyStyle(pal)
+	ss := &p.Settings
+
+	if ss.NewSandboxProviderIdx < 0 || ss.NewSandboxProviderIdx >= len(canonicalSandboxOrder) {
+		ss.NewSandboxProviderIdx = 0
+	}
+	if ss.NewSandboxSizeIdx < 0 || ss.NewSandboxSizeIdx >= len(sandboxSizeOrder) {
+		ss.NewSandboxSizeIdx = 1
+	}
+
+	ui.Column(c.Key("sb-new-form")).FillWidth().Padding(14, 16).Background(tk.Section).Gap(10).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
+			ui.Text(c, "Create new sandbox").FontSize(13).FontWeight(500).TextColor(pal.Text)
+			ui.Segmented(c.Key("sb-new-prov"), &ss.NewSandboxProviderIdx, "boat.dev", "Docker", "Daytona", "Sprites", "E2B").
+				Label("Sandbox provider")
+		})
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+			ui.TextInput(c.Key("sb-new-name"), &ss.NewSandboxName).
+				Grow(1).
+				MinWidth(180).
+				Height(28).
+				Placeholder("Sandbox name (e.g. api-dev)").
+				Label("Sandbox name")
+			ui.Segmented(c.Key("sb-new-size"), &ss.NewSandboxSizeIdx, "small", "default", "large", "xlarge").
+				Label("Sandbox size")
+		})
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.TextInput(c.Key("sb-new-image"), &ss.NewSandboxImage).
+				Width(220).
+				Height(28).
+				Placeholder("Snapshot or image (optional)").
+				Label("Snapshot or image")
+			ui.TextInput(c.Key("sb-new-repo"), &ss.NewSandboxRepoURL).
+				Grow(1).
+				Height(28).
+				Placeholder("Git repo URL to clone (optional)").
+				Label("Sandbox repo URL")
+		})
+		ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+			btnLbl := "Create sandbox"
+			if ss.SandboxCreating {
+				btnLbl = "Creating…"
+			}
+			primaryActionButton(c, "sb-create-submit", "plus", btnLbl, func() {
+				if ss.SandboxCreating {
+					return
+				}
+				provID := canonicalSandboxOrder[ss.NewSandboxProviderIdx]
+				sizeID := sandboxSizeOrder[ss.NewSandboxSizeIdx]
+				imgOrSnap := strings.TrimSpace(ss.NewSandboxImage)
+				params := protocol.SandboxCreateParams{
+					ProviderID: provID,
+					Name:       strings.TrimSpace(ss.NewSandboxName),
+					Size:       sizeID,
+					RepoURL:    strings.TrimSpace(ss.NewSandboxRepoURL),
+				}
+				if provID == protocol.SandboxProviderBoat || provID == protocol.SandboxProviderSprites {
+					params.SnapshotID = imgOrSnap
+				} else {
+					params.Image = imgOrSnap
+				}
+
+				ss.SandboxCreating = true
+				var res protocol.SandboxCreateResult
+				runRPC(st, func(ctx context.Context) error {
+					return st.Backend.Call(ctx, protocol.MethodSandboxCreate, params, &res)
+				}, func(err error) {
+					ss.SandboxCreating = false
+					if err != nil {
+						st.PushToast(state.ToastError, "Create sandbox failed", err.Error())
+						return
+					}
+					if res.Sandbox.ID != "" {
+						st.UpsertSandbox(res.Sandbox)
+					}
+					if res.Host != nil && res.Host.ID != "" {
+						st.UpsertHost(*res.Host)
+					}
+					ss.NewSandboxName = ""
+					ss.NewSandboxImage = ""
+					ss.NewSandboxRepoURL = ""
+					ss.ShowNewSandbox = false
+					st.PushToast(state.ToastSuccess, "Sandbox created", nonEmpty(res.Sandbox.Name, res.Sandbox.ID))
+				})
+			})
+		})
+	})
+}
+
+func hostStatusDisplay(pal theme.Palette, tk capyTokens, status protocol.HostStatus) (string, ui.Color, ui.Color) {
+	switch status {
+	case protocol.HostStatusOnline:
+		return "Online", tk.Success, pal.SuccessSoft
+	case protocol.HostStatusConnecting, protocol.HostStatusProvisioning:
+		return "Connecting", tk.WarningFg, pal.WarningSoft
+	case protocol.HostStatusError:
+		return "Error", tk.Destructive, pal.DangerSoft
+	case protocol.HostStatusStopped:
+		return "Stopped", tk.Muted2, tk.Secondary
+	default:
+		return "Offline", tk.Muted2, tk.Secondary
+	}
+}
+
+func sandboxStateColors(pal theme.Palette, tk capyTokens, stateStr string) (ui.Color, ui.Color) {
+	switch strings.ToLower(strings.TrimSpace(stateStr)) {
+	case "running":
+		return tk.Success, pal.SuccessSoft
+	case "starting", "stopping":
+		return tk.WarningFg, pal.WarningSoft
+	case "error":
+		return tk.Destructive, pal.DangerSoft
+	default:
+		return tk.Muted2, tk.Secondary
+	}
+}
+
+func hostEndpointSummary(h protocol.Host) string {
+	if h.SSH != nil && h.SSH.Target != "" {
+		s := "ssh://" + h.SSH.Target
+		if h.SSH.Port > 0 && h.SSH.Port != 22 {
+			s += fmt.Sprintf(":%d", h.SSH.Port)
+		}
+		if h.SSH.RemotePort > 0 {
+			s += fmt.Sprintf(" -> :%d", h.SSH.RemotePort)
+		}
+		return s
+	}
+	if h.HTTPURL != "" {
+		return h.HTTPURL
+	}
+	return h.Address
+}
+
+func sanitizeSnapshotName(name string) string {
+	name = strings.ToLower(strings.TrimSpace(name))
+	var b strings.Builder
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
+			b.WriteRune(r)
+		} else if r == '_' || r == ' ' || r == '.' {
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		return "sandbox"
+	}
+	if len(out) > 40 {
+		out = out[:40]
+	}
+	return out
+}

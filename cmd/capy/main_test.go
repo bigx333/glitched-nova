@@ -181,8 +181,8 @@ func TestCLIMCPSubcommand(t *testing.T) {
 	}
 	resultMap, _ := listResp["result"].(map[string]any)
 	toolsSlice, _ := resultMap["tools"].([]any)
-	if len(toolsSlice) != 45 {
-		t.Fatalf("expected 45 MCP tools from capy mcp CLI, got %d", len(toolsSlice))
+	if len(toolsSlice) != 51 {
+		t.Fatalf("expected 51 MCP tools from capy mcp CLI, got %d", len(toolsSlice))
 	}
 
 	_ = inW.Close()

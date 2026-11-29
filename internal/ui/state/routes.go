@@ -513,7 +513,7 @@ func SettingsSectionTitle(slug string) string {
 	case "mcp":
 		return "MCP & plugins"
 	case "devices":
-		return "Local machine"
+		return "Machines & sandboxes"
 	case "import":
 		return "Import sessions"
 	case "instructions":

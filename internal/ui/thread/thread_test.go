@@ -35,6 +35,8 @@ type mockBackend struct {
 	checkoutCalls    []protocol.GitCheckoutParams
 	forkCalls        []protocol.ThreadForkParams
 	rollbackCalls    []protocol.ThreadRollbackParams
+	moveHostCalls    []protocol.ThreadMoveHostParams
+	moveHostResult   protocol.ThreadMoveHostResult
 
 	fullToolOutput  string
 	searchFiles     []string
@@ -120,6 +122,13 @@ func (m *mockBackend) Call(_ context.Context, method string, params any, result 
 	case protocol.MethodWorktreeList:
 		if out, ok := result.(*protocol.WorktreeListResult); ok {
 			out.Worktrees = slices.Clone(m.worktrees)
+		}
+	case protocol.MethodThreadMoveHost:
+		if p, ok := params.(protocol.ThreadMoveHostParams); ok {
+			m.moveHostCalls = append(m.moveHostCalls, p)
+		}
+		if out, ok := result.(*protocol.ThreadMoveHostResult); ok {
+			*out = m.moveHostResult
 		}
 	}
 	return nil
@@ -1692,5 +1701,119 @@ func TestComposerPermissionModePickerAndTakeoverResolution(t *testing.T) {
 	}
 	if len(st.PendingRequestsFor(tid)) != 0 {
 		t.Fatalf("expected 0 pending requests remaining, got %+v", st.PendingRequestsFor(tid))
+	}
+}
+
+func TestHomeHostSelectorAndComposerMoveToHost(t *testing.T) {
+	mb := &mockBackend{
+		moveHostResult: protocol.ThreadMoveHostResult{
+			SourceThreadID: "th-remote-1",
+			SourceHostID:   "host-boat-1",
+			TargetHostID:   "host-linux-1",
+			PatchApplied:   true,
+			Warnings:       []string{"1 dirty hunk applied with fuzz"},
+			TargetThread: protocol.Thread{
+				ID:         "th-moved-linux",
+				Kind:       protocol.ThreadKindThread,
+				HostID:     "host-linux-1",
+				Title:      "Moved thread",
+				Status:     protocol.ThreadStatusIdle,
+				ProjectID:  "proj-linux",
+				Branch:     "main",
+			},
+		},
+	}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "Local Mac", Kind: protocol.HostKindLocal, IsLocal: true, Status: protocol.HostStatusOnline, Enabled: true},
+		{ID: "host-linux-1", Name: "linux-box", Kind: protocol.HostKindMachine, Transport: protocol.HostTransportSSH, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64", Enabled: true},
+		{ID: "host-boat-1", Name: "boat-api", Kind: protocol.HostKindSandbox, Transport: protocol.HostTransportSandbox, Status: protocol.HostStatusOnline, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "sb-1", Size: "default"}, Enabled: true},
+	}
+	st.Projects = []protocol.Project{
+		{ID: "proj-local", Name: "local-repo", RootPath: "/Users/dev/local-repo", DefaultBranch: "main"},
+		{ID: "proj-boat", HostID: "host-boat-1", Name: "boat-repo", RootPath: "/workspace/boat-repo", DefaultBranch: "main"},
+	}
+	st.SetProviders([]protocol.ProviderInfo{
+		{ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, DefaultModel: "claude-sonnet-4", Models: []protocol.ModelInfo{{ID: "claude-sonnet-4", Name: "Claude Sonnet 4", ProviderID: "claude", Enabled: true}}},
+	})
+	st.SetHostProviders("host-boat-1", []protocol.ProviderInfo{
+		{ID: "codex", Name: "Codex", HostID: "host-boat-1", Available: true, Authenticated: true, DefaultModel: "gpt-5-codex", Models: []protocol.ModelInfo{{ID: "gpt-5-codex", Name: "GPT-5 Codex", ProviderID: "codex", HostID: "host-boat-1", Enabled: true}}},
+	})
+
+	// 1. HomeView renders Host selector, switches to boat-api, scopes project & model, and passes HostID on launch.
+	ht := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.HomeView(c, st)
+	}, 1280, 840)
+
+	if err := ht.Click("Host: Local Mac"); err != nil {
+		t.Fatalf("click Home Host selector failed: %v", err)
+	}
+	if err := ht.ChooseMenuItem("boat-api"); err != nil {
+		t.Fatalf("choose boat-api host failed: %v", err)
+	}
+	ht.Frame()
+	if !ht.HasText("boat-repo") || !ht.HasText("GPT-5 Codex") {
+		t.Fatalf("expected project & model scoped to boat-api; texts=%q", ht.Texts())
+	}
+	if err := ht.Click("Ask anything, / for commands, @ for context"); err != nil {
+		t.Fatalf("focus home composer: %v", err)
+	}
+	ht.Type("Run remote integration tests")
+	ht.Frame()
+	if err := ht.Click("Start"); err != nil {
+		t.Fatalf("click Start: %v", err)
+	}
+	if len(mb.createdThreads) != 1 || mb.createdThreads[0].HostID != "host-boat-1" || mb.createdThreads[0].ProjectID != "proj-boat" {
+		t.Fatalf("expected ThreadCreateParams with HostID=host-boat-1, ProjectID=proj-boat, got %+v", mb.createdThreads)
+	}
+
+	// 2. ChatView shows remote host badge in ComposerFooter and Move to Machine / Sandbox calls thread.moveHost.
+	st.UpsertThread(protocol.Thread{
+		ID:           "th-remote-1",
+		Kind:         protocol.ThreadKindThread,
+		HostID:       "host-boat-1",
+		Title:        "Boat API work",
+		Status:       protocol.ThreadStatusIdle,
+		ProjectID:    "proj-boat",
+		WorktreeMode: "worktree",
+		Branch:       "main",
+	})
+	st.Navigate(state.Route{Kind: state.RouteThread, ID: "th-remote-1"})
+
+	ct := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, "th-remote-1")
+	}, 1280, 840)
+
+	if !ct.HasText("boat-api") {
+		t.Fatalf("expected remote host badge boat-api in ComposerFooter; texts=%q", ct.Texts())
+	}
+	if err := ct.Click("Workspace Worktree · boat-repo"); err != nil {
+		t.Fatalf("click footer workspace popover failed: %v", err)
+	}
+	if err := ct.ChooseMenuItem("Move to Machine / Sandbox", "linux-box"); err != nil {
+		t.Fatalf("choose Move to Machine / Sandbox -> linux-box failed: %v", err)
+	}
+	if len(mb.moveHostCalls) != 1 {
+		t.Fatalf("expected 1 thread.moveHost call, got %d", len(mb.moveHostCalls))
+	}
+	mc := mb.moveHostCalls[0]
+	if mc.ThreadID != "th-remote-1" || mc.TargetHostID != "host-linux-1" || !mc.ArchiveSource || !mc.IncludeDirtyPatch {
+		t.Fatalf("unexpected thread.moveHost params: %+v", mc)
+	}
+	if st.ActiveRoute().Kind != state.RouteThread || st.ActiveRoute().ID != "th-moved-linux" {
+		t.Fatalf("expected target thread th-moved-linux opened, got route=%+v", st.ActiveRoute())
+	}
+	foundWarnToast := false
+	for _, toast := range st.Toasts {
+		if toast.Kind == state.ToastSuccess && strings.Contains(toast.Body, "linux-box") && strings.Contains(toast.Body, "fuzz") {
+			foundWarnToast = true
+			break
+		}
+	}
+	if !foundWarnToast {
+		t.Fatalf("expected success toast with host name and patch warning, got %+v", st.Toasts)
 	}
 }

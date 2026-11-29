@@ -214,8 +214,12 @@ type AppState struct {
 	MCPServers      []protocol.MCPServer
 	Providers        []protocol.ProviderInfo
 	Models           []protocol.ModelInfo
+	HostProviders    map[string][]protocol.ProviderInfo
 	ProvidersLoaded  bool
 	ProvidersLoading bool
+	Hosts            []protocol.Host
+	SandboxProviders []protocol.SandboxProviderInfo
+	Sandboxes        []protocol.SandboxInstance
 	Preferences      protocol.AppPreferences
 	Usage           *protocol.UsageSummary
 	Notifications   []protocol.NotificationItem
@@ -259,6 +263,7 @@ func NewAppState(backend Backend) *AppState {
 		QueuedMessages:  make(map[string][]protocol.QueuedMessage),
 		CommandOutputs:  make(map[string]string),
 		AutomationRuns:  make(map[string][]protocol.AutomationRun),
+		HostProviders:   make(map[string][]protocol.ProviderInfo),
 		DirtyTables:     make(map[string]int64),
 		Preferences: protocol.AppPreferences{
 			SidebarOpen:         true,
@@ -339,6 +344,270 @@ func (s *AppState) SetProviders(providers []protocol.ProviderInfo) {
 		}
 	}
 	s.Models = models
+}
+
+// HostByID looks up a cached host by ID (or returns the local host when id is "local").
+func (s *AppState) HostByID(id string) (*protocol.Host, bool) {
+	if s == nil {
+		return nil, false
+	}
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" || trimmed == "local" {
+		for i := range s.Hosts {
+			if s.Hosts[i].IsLocal || s.Hosts[i].Kind == protocol.HostKindLocal || s.Hosts[i].ID == "local" {
+				return &s.Hosts[i], true
+			}
+		}
+		return nil, false
+	}
+	for i := range s.Hosts {
+		if s.Hosts[i].ID == trimmed {
+			return &s.Hosts[i], true
+		}
+	}
+	return nil, false
+}
+
+// IsRemoteHost reports whether hostID refers to a non-local machine or sandbox.
+func (s *AppState) IsRemoteHost(hostID string) bool {
+	trimmed := strings.TrimSpace(hostID)
+	if trimmed == "" || trimmed == "local" {
+		return false
+	}
+	if s != nil {
+		if h, ok := s.HostByID(trimmed); ok {
+			return !h.IsLocal && h.Kind != protocol.HostKindLocal
+		}
+	}
+	return true
+}
+
+// HostDisplayName returns a concise human-readable label for hostID.
+func (s *AppState) HostDisplayName(hostID string) string {
+	trimmed := strings.TrimSpace(hostID)
+	if !s.IsRemoteHost(trimmed) {
+		if s != nil {
+			if h, ok := s.HostByID("local"); ok && strings.TrimSpace(h.Name) != "" {
+				return strings.TrimSpace(h.Name)
+			}
+		}
+		return "Local Mac"
+	}
+	if s != nil {
+		if h, ok := s.HostByID(trimmed); ok {
+			if strings.TrimSpace(h.Name) != "" {
+				return strings.TrimSpace(h.Name)
+			}
+			if h.Sandbox != nil && h.Sandbox.ProviderID != "" {
+				return SandboxProviderShortName(h.Sandbox.ProviderID)
+			}
+			if strings.TrimSpace(h.Hostname) != "" {
+				return strings.TrimSpace(h.Hostname)
+			}
+		}
+		for _, sb := range s.Sandboxes {
+			if sb.HostID == trimmed || sb.ID == trimmed {
+				if strings.TrimSpace(sb.Name) != "" {
+					return strings.TrimSpace(sb.Name)
+				}
+				return SandboxProviderShortName(sb.ProviderID)
+			}
+		}
+	}
+	return trimmed
+}
+
+// SandboxProviderShortName returns a compact label for a sandbox provider ID.
+func SandboxProviderShortName(id protocol.SandboxProviderID) string {
+	switch id {
+	case protocol.SandboxProviderBoat:
+		return "boat.dev"
+	case protocol.SandboxProviderDocker:
+		return "Docker"
+	case protocol.SandboxProviderDaytona:
+		return "Daytona"
+	case protocol.SandboxProviderSprites:
+		return "Sprites"
+	case protocol.SandboxProviderE2B:
+		return "E2B"
+	default:
+		if id == "" {
+			return "Sandbox"
+		}
+		return string(id)
+	}
+}
+
+// UpsertHost inserts or updates a host in s.Hosts by ID.
+func (s *AppState) UpsertHost(h protocol.Host) {
+	if s == nil || h.ID == "" {
+		return
+	}
+	if idx := slices.IndexFunc(s.Hosts, func(c protocol.Host) bool { return c.ID == h.ID }); idx >= 0 {
+		s.Hosts[idx] = h
+		return
+	}
+	if h.IsLocal || h.Kind == protocol.HostKindLocal {
+		s.Hosts = append([]protocol.Host{h}, s.Hosts...)
+		return
+	}
+	s.Hosts = append(s.Hosts, h)
+}
+
+// RemoveHost deletes the host with id from s.Hosts.
+func (s *AppState) RemoveHost(id string) {
+	if s == nil || id == "" {
+		return
+	}
+	s.Hosts = slices.DeleteFunc(s.Hosts, func(h protocol.Host) bool { return h.ID == id })
+}
+
+// UpsertSandbox inserts or updates a sandbox instance in s.Sandboxes by ID.
+func (s *AppState) UpsertSandbox(sb protocol.SandboxInstance) {
+	if s == nil || sb.ID == "" {
+		return
+	}
+	if idx := slices.IndexFunc(s.Sandboxes, func(c protocol.SandboxInstance) bool { return c.ID == sb.ID }); idx >= 0 {
+		s.Sandboxes[idx] = sb
+		return
+	}
+	s.Sandboxes = append([]protocol.SandboxInstance{sb}, s.Sandboxes...)
+}
+
+// RemoveSandbox deletes the sandbox instance with id from s.Sandboxes.
+func (s *AppState) RemoveSandbox(id string) {
+	if s == nil || id == "" {
+		return
+	}
+	s.Sandboxes = slices.DeleteFunc(s.Sandboxes, func(sb protocol.SandboxInstance) bool { return sb.ID == id })
+}
+
+// SetHostProviders caches provider/model catalogs scoped to a specific remote host.
+func (s *AppState) SetHostProviders(hostID string, providers []protocol.ProviderInfo) {
+	if s == nil {
+		return
+	}
+	if !s.IsRemoteHost(hostID) {
+		s.SetProviders(providers)
+		return
+	}
+	if s.HostProviders == nil {
+		s.HostProviders = make(map[string][]protocol.ProviderInfo)
+	}
+	cloned := make([]protocol.ProviderInfo, len(providers))
+	for i, pr := range providers {
+		if pr.HostID == "" {
+			pr.HostID = hostID
+		}
+		cloned[i] = pr
+	}
+	s.HostProviders[hostID] = cloned
+}
+
+// ProvidersForHost returns providers scoped to hostID, falling back cleanly to
+// local providers when hostID is local or empty.
+func (s *AppState) ProvidersForHost(hostID string) []protocol.ProviderInfo {
+	if s == nil {
+		return nil
+	}
+	if !s.IsRemoteHost(hostID) {
+		out := make([]protocol.ProviderInfo, 0, len(s.Providers))
+		for _, pr := range s.Providers {
+			if !s.IsRemoteHost(pr.HostID) {
+				out = append(out, pr)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+		return slices.Clone(s.Providers)
+	}
+	if s.HostProviders != nil {
+		if cached := s.HostProviders[hostID]; len(cached) > 0 {
+			return slices.Clone(cached)
+		}
+	}
+	out := make([]protocol.ProviderInfo, 0, len(s.Providers))
+	for _, pr := range s.Providers {
+		if pr.HostID == hostID {
+			out = append(out, pr)
+		}
+	}
+	return out
+}
+
+// ModelsForHost returns deduplicated models available on hostID, falling back
+// cleanly to local models when hostID is local or empty.
+func (s *AppState) ModelsForHost(hostID string) []protocol.ModelInfo {
+	if s == nil {
+		return nil
+	}
+	provs := s.ProvidersForHost(hostID)
+	out := make([]protocol.ModelInfo, 0, len(provs)*4)
+	seen := make(map[string]struct{})
+	addModel := func(m protocol.ModelInfo, fallbackProvID string) {
+		if m.ID == "" {
+			return
+		}
+		if m.ProviderID == "" {
+			m.ProviderID = fallbackProvID
+		}
+		key := m.ProviderID + "\x00" + m.ID
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, m)
+	}
+	for _, pr := range provs {
+		for _, m := range pr.Models {
+			addModel(m, pr.ID)
+		}
+	}
+	isRemote := s.IsRemoteHost(hostID)
+	for _, m := range s.Models {
+		if isRemote {
+			if m.HostID == hostID {
+				addModel(m, m.ProviderID)
+			}
+		} else if !s.IsRemoteHost(m.HostID) {
+			addModel(m, m.ProviderID)
+		}
+	}
+	return out
+}
+
+// ProjectsForHost returns cached projects belonging to hostID.
+func (s *AppState) ProjectsForHost(hostID string) []protocol.Project {
+	if s == nil {
+		return nil
+	}
+	isRemote := s.IsRemoteHost(hostID)
+	out := make([]protocol.Project, 0, len(s.Projects))
+	for _, pr := range s.Projects {
+		if isRemote {
+			if pr.HostID == hostID {
+				out = append(out, pr)
+			}
+		} else if !s.IsRemoteHost(pr.HostID) {
+			out = append(out, pr)
+		}
+	}
+	return out
+}
+
+// HasConfiguredSandboxProvider reports whether any BYOA/K sandbox provider has
+// credentials configured (or a local Docker socket available).
+func (s *AppState) HasConfiguredSandboxProvider() bool {
+	if s == nil {
+		return false
+	}
+	for _, sp := range s.SandboxProviders {
+		if sp.Credentials.Configured {
+			return true
+		}
+	}
+	return false
 }
 
 // ToggleSidebar opens or closes the left sidebar and keeps width valid.

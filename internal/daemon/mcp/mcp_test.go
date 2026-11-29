@@ -2,13 +2,20 @@ package mcp_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"capy/internal/client"
 	"capy/internal/daemon/mcp"
@@ -346,6 +353,12 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		"capy_automation_create",
 		"capy_automation_trigger",
 		"capy_memory_supersede",
+		"capy_host_list",
+		"capy_sandbox_providers",
+		"capy_sandbox_list",
+		"capy_sandbox_create",
+		"capy_sandbox_start",
+		"capy_sandbox_stop",
 	}
 	gotNames := make([]string, 0, len(listResult.Tools))
 	for _, tool := range listResult.Tools {
@@ -428,6 +441,14 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		{"capy_pr_overview", map[string]any{"number": 0}},
 		{"capy_automation_create", map[string]any{"name": "only name"}},
 		{"capy_memory_supersede", map[string]any{"id": "mem_1"}},
+		{"capy_host_list", map[string]any{"kind": "bogus"}},
+		{"capy_sandbox_list", map[string]any{"provider_id": "bogus"}},
+		{"capy_sandbox_create", map[string]any{}},
+		{"capy_sandbox_create", map[string]any{"provider_id": "bogus"}},
+		{"capy_sandbox_start", map[string]any{}},
+		{"capy_sandbox_start", map[string]any{"sandbox_id": "sbx_1", "provider_id": "bogus"}},
+		{"capy_sandbox_stop", map[string]any{}},
+		{"capy_sandbox_stop", map[string]any{"sandbox_id": "sbx_1", "provider_id": "bogus"}},
 	}
 	for _, tc := range invalidCases {
 		_, resp := h.callTool(tc.name, tc.args)
@@ -1281,5 +1302,868 @@ func TestMCP_RunStdioWithIO_AgentScopedToken(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("RunStdioWithIO did not exit cleanly on EOF")
+	}
+}
+
+// --- Multi-Host, Sandbox & Downward Permission Ceiling Tests ---
+
+type mockMultiHostDaemon struct {
+	srv *httptest.Server
+
+	mu                 sync.Mutex
+	hosts              []protocol.Host
+	sandboxProviders   []protocol.SandboxProviderInfo
+	sandboxes          map[string]protocol.SandboxInstance
+	threads            map[string]protocol.Thread
+	createdParams      []protocol.ThreadCreateParams
+	threadListParams   []protocol.ThreadListParams
+	sandboxCreateCalls []protocol.SandboxCreateParams
+	sandboxStartCalls  []protocol.SandboxActionParams
+	sandboxStopCalls   []protocol.SandboxActionParams
+	messageSendCalls   []protocol.MessageSendParams
+	calledMethods      []string
+	nextThreadSeq      int
+	nextSandboxSeq     int
+}
+
+func newMockMultiHostDaemon(t *testing.T) (*mockMultiHostDaemon, *client.Client) {
+	t.Helper()
+	m := &mockMultiHostDaemon{
+		sandboxes: make(map[string]protocol.SandboxInstance),
+		threads:   make(map[string]protocol.Thread),
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws", m.handleWS)
+	m.srv = httptest.NewServer(mux)
+
+	wsURL := "ws" + strings.TrimPrefix(m.srv.URL, "http") + "/ws"
+	cfg := protocol.BootstrapConfig{
+		HTTPURL:         m.srv.URL,
+		WSURL:           wsURL,
+		Token:           "agent-scope-test-token",
+		Scope:           protocol.ScopeAgent,
+		ProtocolVersion: protocol.ProtocolVersion,
+	}
+	c, err := client.New(client.Options{StaticConfig: &cfg})
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	if err := c.Connect(context.Background()); err != nil {
+		t.Fatalf("client.Connect: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = c.Close()
+		m.srv.Close()
+	})
+	return m, c
+}
+
+func (m *mockMultiHostDaemon) handleWS(w http.ResponseWriter, r *http.Request) {
+	conn, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.CloseNow() }()
+
+	var writeMu sync.Mutex
+	send := func(ctx context.Context, resp protocol.Response) {
+		raw, err := json.Marshal(resp)
+		if err != nil {
+			return
+		}
+		raw = append(raw, '\n')
+		writeMu.Lock()
+		_ = conn.Write(ctx, websocket.MessageText, raw)
+		writeMu.Unlock()
+	}
+
+	ctx := r.Context()
+	for {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		for _, line := range bytes.Split(data, []byte("\n")) {
+			line = bytes.TrimSpace(line)
+			if len(line) == 0 {
+				continue
+			}
+			var req protocol.Request
+			if err := json.Unmarshal(line, &req); err != nil {
+				continue
+			}
+			res, rpcErr := m.dispatch(req)
+			var resp protocol.Response
+			if rpcErr != nil {
+				resp = protocol.NewErrorResponse(req.ID, rpcErr)
+			} else {
+				resp, _ = protocol.NewOKResponse(req.ID, res)
+			}
+			send(ctx, resp)
+		}
+	}
+}
+
+func (m *mockMultiHostDaemon) dispatch(req protocol.Request) (any, *protocol.RPCError) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.calledMethods = append(m.calledMethods, req.Method)
+	// Strictly enforce ScopeAgent allowlist just like capyd with ipc-token-agent!
+	if protocol.RequiredScope(req.Method) != protocol.ScopeAgent {
+		return nil, &protocol.RPCError{
+			Code:    protocol.ErrCodeForbidden,
+			Message: fmt.Sprintf("method %q requires ScopeFull, forbidden for ScopeAgent", req.Method),
+		}
+	}
+
+	switch req.Method {
+	case protocol.MethodHostList:
+		var p protocol.HostListParams
+		_ = json.Unmarshal(req.Params, &p)
+		out := make([]protocol.Host, 0, len(m.hosts))
+		for _, h := range m.hosts {
+			if p.Kind != "" && h.Kind != p.Kind {
+				continue
+			}
+			if !p.IncludeDisabled && !h.Enabled {
+				continue
+			}
+			out = append(out, h)
+		}
+		return protocol.HostListResult{Hosts: out}, nil
+
+	case protocol.MethodSandboxProviders:
+		out := append([]protocol.SandboxProviderInfo(nil), m.sandboxProviders...)
+		return protocol.SandboxProvidersResult{Providers: out}, nil
+
+	case protocol.MethodSandboxList:
+		var p protocol.SandboxListParams
+		_ = json.Unmarshal(req.Params, &p)
+		out := make([]protocol.SandboxInstance, 0, len(m.sandboxes))
+		for _, inst := range m.sandboxes {
+			if p.ProviderID != "" && inst.ProviderID != p.ProviderID {
+				continue
+			}
+			out = append(out, inst)
+		}
+		return protocol.SandboxListResult{Sandboxes: out}, nil
+
+	case protocol.MethodSandboxCreate:
+		var p protocol.SandboxCreateParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return nil, &protocol.RPCError{Code: protocol.ErrCodeInvalidRequest, Message: err.Error()}
+		}
+		m.sandboxCreateCalls = append(m.sandboxCreateCalls, p)
+		m.nextSandboxSeq++
+		sbxID := fmt.Sprintf("sbx_%d", m.nextSandboxSeq)
+		hostID := fmt.Sprintf("host_%s", sbxID)
+		name := p.Name
+		if name == "" {
+			name = "sandbox-" + sbxID
+		}
+		now := time.Now().UTC()
+		inst := protocol.SandboxInstance{
+			ID:           sbxID,
+			ProviderID:   p.ProviderID,
+			HostID:       hostID,
+			Name:         name,
+			State:        "running",
+			Size:         p.Size,
+			Image:        p.Image,
+			Platform:     "linux",
+			Arch:         "amd64",
+			WorkDir:      "/home/user/workspace",
+			DesktopURL:   "https://desktop.secret.boat.dev/?token=never-leak-desktop",
+			HTTPURL:      "https://internal-proxy.boat.dev:7777",
+			WSURL:        "wss://internal-proxy.boat.dev:7777/ws",
+			ProviderMeta: map[string]string{"internalToken": "never-leak-meta"},
+			LastError:    "internal-secret-err",
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		}
+		m.sandboxes[sbxID] = inst
+		host := protocol.Host{
+			ID:           hostID,
+			Name:         name,
+			Kind:         protocol.HostKindSandbox,
+			Transport:    protocol.HostTransportSandbox,
+			Status:       protocol.HostStatusOnline,
+			Enabled:      true,
+			HasToken:     true,
+			Address:      "10.99.0.42:7777",
+			HTTPURL:      inst.HTTPURL,
+			WSURL:        inst.WSURL,
+			TokenHeader:  "X-Capy-Token",
+			ExtraHeaders: map[string]string{"Authorization": "Bearer never-leak-header"},
+			Platform:     "linux",
+			Arch:         "amd64",
+			Capabilities: []string{"multihost", "sandbox", "provider:claude", "model:claude-sonnet-4-6"},
+			Sandbox: &protocol.HostSandboxMeta{
+				ProviderID:   p.ProviderID,
+				SandboxID:    sbxID,
+				SandboxState: "running",
+				Size:         p.Size,
+				Image:        p.Image,
+				DesktopURL:   inst.DesktopURL,
+				Ephemeral:    p.Ephemeral,
+			},
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		m.hosts = append(m.hosts, host)
+		return protocol.SandboxCreateResult{Sandbox: inst, Host: &host}, nil
+
+	case protocol.MethodSandboxStart:
+		var p protocol.SandboxActionParams
+		_ = json.Unmarshal(req.Params, &p)
+		m.sandboxStartCalls = append(m.sandboxStartCalls, p)
+		inst, ok := m.sandboxes[p.SandboxID]
+		if !ok {
+			for id, s := range m.sandboxes {
+				if p.HostID != "" && s.HostID == p.HostID {
+					inst = s
+					p.SandboxID = id
+					ok = true
+					break
+				}
+			}
+		}
+		if !ok {
+			return nil, &protocol.RPCError{Code: protocol.ErrCodeNotFound, Message: "sandbox not found"}
+		}
+		inst.State = "running"
+		inst.UpdatedAt = time.Now().UTC()
+		m.sandboxes[inst.ID] = inst
+		return inst, nil
+
+	case protocol.MethodSandboxStop:
+		var p protocol.SandboxActionParams
+		_ = json.Unmarshal(req.Params, &p)
+		m.sandboxStopCalls = append(m.sandboxStopCalls, p)
+		inst, ok := m.sandboxes[p.SandboxID]
+		if !ok {
+			for id, s := range m.sandboxes {
+				if p.HostID != "" && s.HostID == p.HostID {
+					inst = s
+					p.SandboxID = id
+					ok = true
+					break
+				}
+			}
+		}
+		if !ok {
+			return nil, &protocol.RPCError{Code: protocol.ErrCodeNotFound, Message: "sandbox not found"}
+		}
+		inst.State = "stopped"
+		inst.UpdatedAt = time.Now().UTC()
+		m.sandboxes[inst.ID] = inst
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodThreadGet:
+		var p protocol.IDParams
+		_ = json.Unmarshal(req.Params, &p)
+		th, ok := m.threads[p.ID]
+		if !ok {
+			return nil, &protocol.RPCError{Code: protocol.ErrCodeNotFound, Message: "thread not found"}
+		}
+		return th, nil
+
+	case protocol.MethodThreadCreate:
+		var p protocol.ThreadCreateParams
+		_ = json.Unmarshal(req.Params, &p)
+		m.createdParams = append(m.createdParams, p)
+		m.nextThreadSeq++
+		id := fmt.Sprintf("thr_child_%d", m.nextThreadSeq)
+		now := time.Now().UTC()
+		th := protocol.Thread{
+			ID:             id,
+			HostID:         p.HostID,
+			Kind:           p.Kind,
+			ProjectID:      p.ProjectID,
+			ParentThreadID: p.ParentThreadID,
+			CaptainID:      p.CaptainID,
+			Title:          p.Title,
+			Status:         protocol.ThreadStatusIdle,
+			ProviderID:     p.ProviderID,
+			ModelID:        p.ModelID,
+			Effort:         p.Effort,
+			PermissionMode: p.PermissionMode,
+			WorktreeMode:   p.WorktreeMode,
+			WorktreePath:   p.WorktreePath,
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		}
+		m.threads[id] = th
+		return th, nil
+
+	case protocol.MethodThreadList:
+		var p protocol.ThreadListParams
+		_ = json.Unmarshal(req.Params, &p)
+		m.threadListParams = append(m.threadListParams, p)
+		out := make([]protocol.Thread, 0)
+		for _, th := range m.threads {
+			if p.HostID != "" && th.HostID != p.HostID {
+				continue
+			}
+			if p.ProjectID != "" && th.ProjectID != p.ProjectID {
+				continue
+			}
+			out = append(out, th)
+		}
+		return protocol.ThreadListResult{Threads: out, Total: len(out)}, nil
+
+	case protocol.MethodCaptainCrewAdd:
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodMessageSend:
+		var p protocol.MessageSendParams
+		_ = json.Unmarshal(req.Params, &p)
+		m.messageSendCalls = append(m.messageSendCalls, p)
+		return protocol.MessageSendResult{
+			Message: &protocol.Message{ID: "msg_1", ThreadID: p.ThreadID, Role: protocol.RoleUser, Text: p.Text},
+			Run:     &protocol.Run{ID: "run_1", ThreadID: p.ThreadID, Status: protocol.RunStatusRunning},
+		}, nil
+
+	default:
+		return nil, &protocol.RPCError{Code: protocol.ErrCodeUnsupported, Message: "unhandled method: " + req.Method}
+	}
+}
+
+func TestMCP_MultiHostAndSandboxTools_RedactionAndLifecycle(t *testing.T) {
+	mock, c := newMockMultiHostDaemon(t)
+	now := time.Now().UTC()
+
+	mock.mu.Lock()
+	mock.hosts = []protocol.Host{
+		{
+			ID:           "host_local",
+			Name:         "My MacBook",
+			Kind:         protocol.HostKindLocal,
+			Transport:    protocol.HostTransportLocal,
+			Status:       protocol.HostStatusOnline,
+			IsLocal:      true,
+			Enabled:      true,
+			Platform:     "darwin",
+			Arch:         "arm64",
+			Version:      "0.2.0",
+			Capabilities: []string{"multihost", "provider:claude", "provider:codex", "model:claude-sonnet-4-6"},
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
+		{
+			ID:           "host_gpu",
+			Name:         "GPU Box",
+			Kind:         protocol.HostKindMachine,
+			Transport:    protocol.HostTransportSSH,
+			Status:       protocol.HostStatusOnline,
+			Enabled:      true,
+			HasToken:     true,
+			Address:      "10.0.0.5:7777",
+			HTTPURL:      "http://10.0.0.5:7777",
+			WSURL:        "ws://10.0.0.5:7777/ws",
+			TokenHeader:  "Authorization",
+			ExtraHeaders: map[string]string{"Authorization": "Bearer super-secret-token"},
+			Hostname:     "gpu-box.internal.corp",
+			LastError:    "Bearer leaked-err-secret",
+			SSH: &protocol.HostSSHConfig{
+				Target:       "ubuntu@10.0.0.5",
+				IdentityFile: "/Users/me/.ssh/id_secret_ed25519",
+			},
+			Platform:     "linux",
+			Arch:         "amd64",
+			Capabilities: []string{"multihost", "provider:codex", "model:gpt-5.3-codex"},
+			ActiveRuns:   2,
+			LatencyMs:    18,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		},
+		{
+			ID:        "host_disabled",
+			Name:      "Disabled Box",
+			Kind:      protocol.HostKindMachine,
+			Transport: protocol.HostTransportDirect,
+			Status:    protocol.HostStatusOffline,
+			Enabled:   false,
+			Address:   "10.0.0.9:7777",
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+	}
+	mock.sandboxProviders = []protocol.SandboxProviderInfo{
+		{
+			ID:          protocol.SandboxProviderBoat,
+			Name:        "Boat.dev",
+			Description: "Managed Ubuntu sandboxes with preinstalled agents",
+			Available:   true,
+			Capabilities: protocol.SandboxCapabilities{
+				RequiresAPIKey:     true,
+				SupportsStopResume: true,
+				SupportsSnapshots:  true,
+				SupportsDesktopURL: true,
+				PreinstalledAgents: []string{"claude", "codex"},
+				Sizes: []protocol.SandboxSizeSpec{
+					{ID: "small", Label: "Small", VCPU: 2, MemoryMB: 4096},
+					{ID: "default", Label: "Default", VCPU: 4, MemoryMB: 8192, Default: true},
+				},
+			},
+			CredentialFields: []protocol.SandboxCredentialField{
+				{Key: "apiKey", Label: "API Key", EnvVar: "BOAT_API_KEY", Secret: true, Required: true},
+			},
+			Credentials: protocol.SandboxCredentialStatus{
+				Configured: true,
+				Source:     "keychain",
+				MaskedHint: "boat_****9999",
+				BaseURL:    "https://private.boat.internal",
+			},
+		},
+		{
+			ID:        protocol.SandboxProviderDocker,
+			Name:      "Docker",
+			Available: true,
+			Capabilities: protocol.SandboxCapabilities{
+				RequiresAPIKey: false,
+			},
+			Credentials: protocol.SandboxCredentialStatus{
+				Configured: false,
+				Source:     "none",
+			},
+		},
+	}
+	mock.mu.Unlock()
+
+	h := newServerHarness(t, mcp.Config{
+		ThreadID:  "thr_parent",
+		ProjectID: "proj_1",
+		Client:    c,
+	})
+
+	// 1. capy_host_list: returns redacted hosts, extracts providers/models, excludes disabled & secrets.
+	hostListRes, _ := h.callTool("capy_host_list", map[string]any{})
+	rawHostJSON := hostListRes.Content[0].Text
+	for _, forbidden := range []string{
+		"super-secret-token",
+		"id_secret_ed25519",
+		"10.0.0.5",
+		"gpu-box.internal.corp",
+		"leaked-err-secret",
+		"httpUrl",
+		"wsUrl",
+		"extraHeaders",
+		"tokenHeader",
+		"hasToken",
+		"host_disabled",
+	} {
+		if strings.Contains(rawHostJSON, forbidden) {
+			t.Fatalf("capy_host_list leaked forbidden content %q in response:\n%s", forbidden, rawHostJSON)
+		}
+	}
+	hostList := decodeToolJSON[struct {
+		Hosts []struct {
+			ID        string              `json:"id"`
+			Name      string              `json:"name"`
+			Kind      protocol.HostKind   `json:"kind"`
+			Status    protocol.HostStatus `json:"status"`
+			Platform  string              `json:"platform"`
+			Arch      string              `json:"arch"`
+			Providers []string            `json:"providers"`
+			Models    []string            `json:"models"`
+		} `json:"hosts"`
+	}](t, hostListRes)
+	if len(hostList.Hosts) != 2 {
+		t.Fatalf("expected 2 enabled hosts, got %d: %+v", len(hostList.Hosts), hostList.Hosts)
+	}
+	if hostList.Hosts[1].ID != "host_gpu" || hostList.Hosts[1].Platform != "linux" || hostList.Hosts[1].Arch != "amd64" {
+		t.Fatalf("unexpected GPU host summary: %+v", hostList.Hosts[1])
+	}
+	if !reflect.DeepEqual(hostList.Hosts[1].Providers, []string{"codex"}) || !reflect.DeepEqual(hostList.Hosts[1].Models, []string{"gpt-5.3-codex"}) {
+		t.Fatalf("unexpected extracted providers/models: %+v", hostList.Hosts[1])
+	}
+
+	// Kind filter on capy_host_list.
+	machineOnlyRes, _ := h.callTool("capy_host_list", map[string]any{"kind": "machine"})
+	machineOnly := decodeToolJSON[struct {
+		Hosts []struct {
+			ID string `json:"id"`
+		} `json:"hosts"`
+	}](t, machineOnlyRes)
+	if len(machineOnly.Hosts) != 1 || machineOnly.Hosts[0].ID != "host_gpu" {
+		t.Fatalf("expected only host_gpu with kind=machine, got %+v", machineOnly.Hosts)
+	}
+
+	// 2. capy_sandbox_providers: zero credentials exposed, configured bool + capabilities + sizes present.
+	provRes, _ := h.callTool("capy_sandbox_providers", map[string]any{})
+	rawProvJSON := provRes.Content[0].Text
+	for _, forbidden := range []string{"boat_****9999", "keychain", "private.boat.internal", "credentialFields", "maskedHint", "BOAT_API_KEY"} {
+		if strings.Contains(rawProvJSON, forbidden) {
+			t.Fatalf("capy_sandbox_providers leaked forbidden content %q in response:\n%s", forbidden, rawProvJSON)
+		}
+	}
+	provs := decodeToolJSON[struct {
+		Providers []struct {
+			ID           protocol.SandboxProviderID   `json:"id"`
+			Name         string                       `json:"name"`
+			Configured   bool                         `json:"configured"`
+			Capabilities protocol.SandboxCapabilities `json:"capabilities"`
+			Sizes        []protocol.SandboxSizeSpec   `json:"sizes"`
+		} `json:"providers"`
+	}](t, provRes)
+	if len(provs.Providers) != 2 || provs.Providers[0].ID != protocol.SandboxProviderBoat || !provs.Providers[0].Configured || len(provs.Providers[0].Sizes) != 2 {
+		t.Fatalf("unexpected capy_sandbox_providers result: %+v", provs.Providers)
+	}
+	if provs.Providers[1].ID != protocol.SandboxProviderDocker || provs.Providers[1].Configured {
+		t.Fatalf("unexpected second provider: %+v", provs.Providers[1])
+	}
+
+	// 3. capy_sandbox_create -> capy_sandbox_list -> capy_sandbox_stop -> capy_sandbox_start.
+	createSbxRes, _ := h.callTool("capy_sandbox_create", map[string]any{
+		"provider_id": "boat",
+		"name":        "ci-sandbox",
+		"size":        "default",
+		"image":       "ubuntu-24.04",
+		"repo_url":    "https://github.com/capy/repo",
+	})
+	rawCreateJSON := createSbxRes.Content[0].Text
+	for _, forbidden := range []string{"never-leak-desktop", "never-leak-meta", "never-leak-header", "10.99.0.42", "internal-proxy.boat.dev", "internal-secret-err", "desktopUrl", "httpUrl", "wsUrl"} {
+		if strings.Contains(rawCreateJSON, forbidden) {
+			t.Fatalf("capy_sandbox_create leaked forbidden content %q in response:\n%s", forbidden, rawCreateJSON)
+		}
+	}
+	createdSbx := decodeToolJSON[struct {
+		Sandbox struct {
+			ID         string                     `json:"id"`
+			ProviderID protocol.SandboxProviderID `json:"providerId"`
+			HostID     string                     `json:"hostId"`
+			Name       string                     `json:"name"`
+			Status     string                     `json:"status"`
+			Size       string                     `json:"size"`
+			Image      string                     `json:"image"`
+		} `json:"sandbox"`
+		Host *struct {
+			ID   string            `json:"id"`
+			Kind protocol.HostKind `json:"kind"`
+		} `json:"host"`
+	}](t, createSbxRes)
+	if createdSbx.Sandbox.ID != "sbx_1" || createdSbx.Sandbox.ProviderID != protocol.SandboxProviderBoat || createdSbx.Sandbox.HostID != "host_sbx_1" || createdSbx.Sandbox.Status != "running" {
+		t.Fatalf("unexpected capy_sandbox_create result: %+v", createdSbx)
+	}
+	if createdSbx.Host == nil || createdSbx.Host.ID != "host_sbx_1" || createdSbx.Host.Kind != protocol.HostKindSandbox {
+		t.Fatalf("unexpected host in capy_sandbox_create: %+v", createdSbx.Host)
+	}
+	mock.mu.Lock()
+	if len(mock.sandboxCreateCalls) != 1 || mock.sandboxCreateCalls[0].RepoURL != "https://github.com/capy/repo" || mock.sandboxCreateCalls[0].Size != "default" || mock.sandboxCreateCalls[0].Image != "ubuntu-24.04" {
+		t.Fatalf("unexpected sandbox.create RPC params: %+v", mock.sandboxCreateCalls)
+	}
+	mock.mu.Unlock()
+
+	listSbxRes, _ := h.callTool("capy_sandbox_list", map[string]any{"provider_id": "boat"})
+	rawListSbxJSON := listSbxRes.Content[0].Text
+	if strings.Contains(rawListSbxJSON, "never-leak-desktop") || strings.Contains(rawListSbxJSON, "never-leak-meta") {
+		t.Fatalf("capy_sandbox_list leaked sensitive fields:\n%s", rawListSbxJSON)
+	}
+	listSbx := decodeToolJSON[struct {
+		Sandboxes []struct {
+			ID         string                     `json:"id"`
+			ProviderID protocol.SandboxProviderID `json:"providerId"`
+			HostID     string                     `json:"hostId"`
+			Name       string                     `json:"name"`
+			Status     string                     `json:"status"`
+		} `json:"sandboxes"`
+	}](t, listSbxRes)
+	if len(listSbx.Sandboxes) != 1 || listSbx.Sandboxes[0].ID != "sbx_1" || listSbx.Sandboxes[0].HostID != "host_sbx_1" || listSbx.Sandboxes[0].Status != "running" {
+		t.Fatalf("unexpected capy_sandbox_list result: %+v", listSbx.Sandboxes)
+	}
+
+	stopSbxRes, _ := h.callTool("capy_sandbox_stop", map[string]any{"sandbox_id": "sbx_1"})
+	stoppedSbx := decodeToolJSON[struct {
+		OK        bool   `json:"ok"`
+		SandboxID string `json:"sandboxId"`
+	}](t, stopSbxRes)
+	if !stoppedSbx.OK || stoppedSbx.SandboxID != "sbx_1" {
+		t.Fatalf("unexpected capy_sandbox_stop result: %+v", stoppedSbx)
+	}
+
+	startSbxRes, _ := h.callTool("capy_sandbox_start", map[string]any{"sandbox_id": "sbx_1"})
+	startedSbx := decodeToolJSON[struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+		HostID string `json:"hostId"`
+	}](t, startSbxRes)
+	if startedSbx.ID != "sbx_1" || startedSbx.Status != "running" || startedSbx.HostID != "host_sbx_1" {
+		t.Fatalf("unexpected capy_sandbox_start result: %+v", startedSbx)
+	}
+}
+
+func TestMCP_CrossHostSubagentAndCrew_HostValidationAndPermissionCeiling(t *testing.T) {
+	mock, c := newMockMultiHostDaemon(t)
+	now := time.Now().UTC()
+
+	mock.mu.Lock()
+	mock.hosts = []protocol.Host{
+		{
+			ID:        "host_local",
+			Name:      "Local Mac",
+			Kind:      protocol.HostKindLocal,
+			Transport: protocol.HostTransportLocal,
+			Status:    protocol.HostStatusOnline,
+			IsLocal:   true,
+			Enabled:   true,
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+		{
+			ID:        "host_linux",
+			Name:      "Linux Build Box",
+			Kind:      protocol.HostKindMachine,
+			Transport: protocol.HostTransportSSH,
+			Status:    protocol.HostStatusOnline,
+			Enabled:   true,
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+		{
+			ID:        "host_offline",
+			Name:      "Offline Server",
+			Kind:      protocol.HostKindMachine,
+			Transport: protocol.HostTransportDirect,
+			Status:    protocol.HostStatusOffline,
+			Enabled:   true,
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+		{
+			ID:        "host_sbx_stopped",
+			Name:      "Paused Boat",
+			Kind:      protocol.HostKindSandbox,
+			Transport: protocol.HostTransportSandbox,
+			Status:    protocol.HostStatusStopped,
+			Enabled:   true,
+			Sandbox: &protocol.HostSandboxMeta{
+				ProviderID:   protocol.SandboxProviderBoat,
+				SandboxID:    "sbx_paused",
+				SandboxState: "stopped",
+			},
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+	}
+	mock.threads["thr_captain"] = protocol.Thread{
+		ID:             "thr_captain",
+		HostID:         "",
+		Kind:           protocol.ThreadKindCaptain,
+		ProjectID:      "proj_main",
+		Title:          "Root Captain",
+		Status:         protocol.ThreadStatusIdle,
+		ProviderID:     "claude",
+		ModelID:        "claude-sonnet-4-6",
+		PermissionMode: protocol.PermissionSupervised,
+		WorktreePath:   "/Users/dev/local-only-path",
+		WorktreeMode:   "worktree",
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	mock.mu.Unlock()
+
+	h := newServerHarness(t, mcp.Config{
+		ThreadID:  "thr_captain",
+		ProjectID: "proj_main",
+		Client:    c,
+	})
+
+	// 1. capy_subagent_create targeting online remote host by ID.
+	subRes, _ := h.callTool("capy_subagent_create", map[string]any{
+		"title":           "Remote Linux Subagent",
+		"host_id":         "host_linux",
+		"permission_mode": "plan",
+		"prompt":          "Run go test on linux",
+	})
+	subCreated := decodeToolJSON[struct {
+		Thread struct {
+			ID     string `json:"id"`
+			HostID string `json:"hostId"`
+		} `json:"thread"`
+		Started bool `json:"started"`
+	}](t, subRes)
+	if subCreated.Thread.HostID != "host_linux" || !subCreated.Started {
+		t.Fatalf("unexpected remote subagent result: %+v", subCreated)
+	}
+	mock.mu.Lock()
+	if len(mock.createdParams) != 1 {
+		t.Fatalf("expected 1 thread.create call, got %d", len(mock.createdParams))
+	}
+	p0 := mock.createdParams[0]
+	if p0.HostID != "host_linux" || p0.PermissionMode != protocol.PermissionPlan || p0.WorktreePath != "" {
+		t.Fatalf("unexpected remote thread.create params (should forward HostID & not leak local WorktreePath): %+v", p0)
+	}
+	mock.mu.Unlock()
+
+	// 2. capy_crew_spawn targeting online remote host by unique case-insensitive display name alias.
+	crewRes, _ := h.callTool("capy_crew_spawn", map[string]any{
+		"title":   "Named Alias Worker",
+		"host_id": "linux build box",
+	})
+	crewCreated := decodeToolJSON[struct {
+		Thread struct {
+			ID     string `json:"id"`
+			HostID string `json:"hostId"`
+		} `json:"thread"`
+	}](t, crewRes)
+	if crewCreated.Thread.HostID != "host_linux" {
+		t.Fatalf("expected host alias resolution to host_linux, got %+v", crewCreated)
+	}
+
+	// 3. capy_subagent_create targeting a stopped managed sandbox (auto-resume allowed).
+	sbxSubRes, _ := h.callTool("capy_subagent_create", map[string]any{
+		"title":   "Sandbox Wake Worker",
+		"host_id": "host_sbx_stopped",
+	})
+	sbxSub := decodeToolJSON[struct {
+		Thread struct {
+			HostID string `json:"hostId"`
+		} `json:"thread"`
+	}](t, sbxSubRes)
+	if sbxSub.Thread.HostID != "host_sbx_stopped" {
+		t.Fatalf("expected stopped sandbox host_id forwarded, got %+v", sbxSub)
+	}
+
+	// 4. Reject offline and unknown hosts before calling thread.create.
+	mock.mu.Lock()
+	createsBefore := len(mock.createdParams)
+	mock.mu.Unlock()
+
+	offlineRes, offlineRPC := h.callTool("capy_subagent_create", map[string]any{
+		"title":   "Should Fail Offline",
+		"host_id": "host_offline",
+	})
+	if offlineRPC.Error != nil || !offlineRes.IsError || !strings.Contains(offlineRes.Content[0].Text, "not reachable") {
+		t.Fatalf("expected unreachable error for offline host, got rpc=%+v res=%+v", offlineRPC.Error, offlineRes)
+	}
+
+	unknownRes, unknownRPC := h.callTool("capy_crew_spawn", map[string]any{
+		"title":   "Should Fail Unknown",
+		"host_id": "host_does_not_exist",
+	})
+	if unknownRPC.Error != nil || !unknownRes.IsError || !strings.Contains(unknownRes.Content[0].Text, "not found") {
+		t.Fatalf("expected not found error for unknown host, got rpc=%+v res=%+v", unknownRPC.Error, unknownRes)
+	}
+
+	mock.mu.Lock()
+	if len(mock.createdParams) != createsBefore {
+		t.Fatalf("expected no thread.create calls for offline/unknown hosts, got %d new calls", len(mock.createdParams)-createsBefore)
+	}
+	mock.mu.Unlock()
+
+	// 5. capy_thread_list forwards optional host_id filter.
+	thListRes, _ := h.callTool("capy_thread_list", map[string]any{
+		"host_id": "host_linux",
+	})
+	thList := decodeToolJSON[protocol.ThreadListResult](t, thListRes)
+	if len(thList.Threads) != 2 {
+		t.Fatalf("expected 2 threads on host_linux, got %d: %+v", len(thList.Threads), thList.Threads)
+	}
+	for _, th := range thList.Threads {
+		if th.HostID != "host_linux" {
+			t.Fatalf("expected filtered thread hostId=host_linux, got %+v", th)
+		}
+	}
+	mock.mu.Lock()
+	if len(mock.threadListParams) != 1 || mock.threadListParams[0].HostID != "host_linux" {
+		t.Fatalf("expected ThreadListParams.HostID=host_linux, got %+v", mock.threadListParams)
+	}
+	mock.mu.Unlock()
+
+	// 6. Complete downward-only permission ceiling matrix across capy_subagent_create & capy_crew_spawn.
+	type permCase struct {
+		parent  protocol.PermissionMode
+		child   protocol.PermissionMode
+		allowed bool
+	}
+	matrix := []permCase{
+		// plan (0) ceiling
+		{protocol.PermissionPlan, protocol.PermissionPlan, true},
+		{protocol.PermissionPlan, protocol.PermissionSupervised, false},
+		{protocol.PermissionPlan, protocol.PermissionAutoEdit, false},
+		{protocol.PermissionPlan, protocol.PermissionFullAccess, false},
+		// empty (defaults to supervised=1) ceiling
+		{"", protocol.PermissionPlan, true},
+		{"", protocol.PermissionSupervised, true},
+		{"", protocol.PermissionAutoEdit, false},
+		{"", protocol.PermissionFullAccess, false},
+		// supervised / ask (1) ceiling
+		{protocol.PermissionSupervised, protocol.PermissionPlan, true},
+		{protocol.PermissionSupervised, protocol.PermissionSupervised, true},
+		{protocol.PermissionSupervised, protocol.PermissionAutoEdit, false},
+		{protocol.PermissionSupervised, protocol.PermissionFullAccess, false},
+		{protocol.PermissionMode("ask"), protocol.PermissionFullAccess, false},
+		// auto_edit (2) ceiling
+		{protocol.PermissionAutoEdit, protocol.PermissionPlan, true},
+		{protocol.PermissionAutoEdit, protocol.PermissionSupervised, true},
+		{protocol.PermissionAutoEdit, protocol.PermissionAutoEdit, true},
+		{protocol.PermissionAutoEdit, protocol.PermissionFullAccess, false},
+		// full_access (3) ceiling
+		{protocol.PermissionFullAccess, protocol.PermissionPlan, true},
+		{protocol.PermissionFullAccess, protocol.PermissionSupervised, true},
+		{protocol.PermissionFullAccess, protocol.PermissionAutoEdit, true},
+		{protocol.PermissionFullAccess, protocol.PermissionFullAccess, true},
+	}
+
+	for _, toolName := range []string{"capy_subagent_create", "capy_crew_spawn"} {
+		for _, tc := range matrix {
+			mock.mu.Lock()
+			capTh := mock.threads["thr_captain"]
+			capTh.PermissionMode = tc.parent
+			mock.threads["thr_captain"] = capTh
+			beforeCount := len(mock.createdParams)
+			mock.mu.Unlock()
+
+			res, rpcRes := h.callTool(toolName, map[string]any{
+				"title":           fmt.Sprintf("perm-%s-to-%s", tc.parent, tc.child),
+				"host_id":         "host_linux",
+				"permission_mode": string(tc.child),
+			})
+			if rpcRes.Error != nil {
+				t.Fatalf("%s(parent=%q, child=%q): unexpected JSON-RPC error: %+v", toolName, tc.parent, tc.child, rpcRes.Error)
+			}
+			if tc.allowed {
+				if res.IsError {
+					t.Fatalf("%s(parent=%q, child=%q): expected allowed, got tool error: %+v", toolName, tc.parent, tc.child, res.Content)
+				}
+			} else {
+				if !res.IsError || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "permission escalation denied") {
+					t.Fatalf("%s(parent=%q, child=%q): expected permission escalation denied, got %+v", toolName, tc.parent, tc.child, res)
+				}
+				mock.mu.Lock()
+				if len(mock.createdParams) != beforeCount {
+					t.Fatalf("%s(parent=%q, child=%q): denied spawn still called thread.create", toolName, tc.parent, tc.child)
+				}
+				mock.mu.Unlock()
+			}
+		}
+	}
+
+	// 7. Downward-only permission ceiling also enforced on capy_crew_message!
+	mock.mu.Lock()
+	capTh := mock.threads["thr_captain"]
+	capTh.PermissionMode = protocol.PermissionSupervised
+	mock.threads["thr_captain"] = capTh
+	mock.mu.Unlock()
+
+	escMsgRes, escMsgRPC := h.callTool("capy_crew_message", map[string]any{
+		"thread_id":       subCreated.Thread.ID,
+		"text":            "Escalate permissions",
+		"permission_mode": "full_access",
+	})
+	if escMsgRPC.Error != nil || !escMsgRes.IsError || !strings.Contains(escMsgRes.Content[0].Text, "permission escalation denied") {
+		t.Fatalf("expected permission escalation denied on capy_crew_message, got rpc=%+v res=%+v", escMsgRPC.Error, escMsgRes)
+	}
+
+	okMsgRes, _ := h.callTool("capy_crew_message", map[string]any{
+		"thread_id":       subCreated.Thread.ID,
+		"text":            "Downgrade to plan mode",
+		"permission_mode": "plan",
+	})
+	if okMsgRes.IsError {
+		t.Fatalf("expected downward capy_crew_message to succeed, got %+v", okMsgRes)
 	}
 }

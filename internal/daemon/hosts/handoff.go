@@ -1,0 +1,1047 @@
+package hosts
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"capy/internal/client"
+	"capy/internal/daemon/runtime/git"
+	"capy/internal/daemon/store"
+	"capy/internal/protocol"
+)
+
+const (
+	// maxDirtyTransferBytes caps total dirty patch + untracked file transfer size (16 MiB).
+	maxDirtyTransferBytes = 16 << 20
+	// maxHandoffMessages caps how many recent conversation messages are included in the preamble.
+	maxHandoffMessages = 40
+	// maxHandoffPreambleBytes caps the handoff context preamble text length.
+	maxHandoffPreambleBytes = 32 * 1024
+)
+
+type dirtyUntrackedFile struct {
+	RelPath string
+	Content string
+}
+
+type dirtySnapshot struct {
+	RepoIdentity string
+	Branch       string
+	HeadSHA      string
+	RawPatch     string
+	DiffFiles    []protocol.DiffFile
+	AddedContent map[string]string
+	Untracked    []dirtyUntrackedFile
+	Warnings     []string
+}
+
+func (d *dirtySnapshot) hasChanges() bool {
+	return d != nil && (strings.TrimSpace(d.RawPatch) != "" || len(d.DiffFiles) > 0 || len(d.Untracked) > 0)
+}
+
+// MoveThreadToHost transfers a thread (metadata, messages, todos, and optional
+// dirty git patch) between any two connected hosts (local<->remote or remote<->remote).
+//
+// Atomicity guarantee: the source thread is NEVER deleted and (when params.ArchiveSource
+// is true) is archived ONLY after the destination thread has been durably created.
+// Dirty patch application failures are recorded in result.Warnings without failing
+// the entire handoff.
+func MoveThreadToHost(
+	ctx context.Context,
+	localStore *store.Store,
+	localGit *git.Runner,
+	mgr *Manager,
+	params protocol.ThreadMoveHostParams,
+) (protocol.ThreadMoveHostResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if mgr == nil {
+		return protocol.ThreadMoveHostResult{}, errors.New("handoff: hosts.Manager is required")
+	}
+	params.ThreadID = strings.TrimSpace(params.ThreadID)
+	params.TargetHostID = strings.TrimSpace(params.TargetHostID)
+	if params.ThreadID == "" {
+		return protocol.ThreadMoveHostResult{}, errors.New("handoff: threadId is required")
+	}
+	if params.TargetHostID == "" {
+		return protocol.ThreadMoveHostResult{}, errors.New("handoff: targetHostId is required")
+	}
+
+	// 1. Resolve source thread metadata, source host, messages, and todos.
+	srcThread, srcHostID, srcClient, err := resolveSourceThread(ctx, localStore, mgr, params.ThreadID)
+	if err != nil {
+		return protocol.ThreadMoveHostResult{}, err
+	}
+
+	// Reject moving an actively running thread unless ForceStop is requested.
+	if srcThread.Status == protocol.ThreadStatusWorking || srcThread.Status == protocol.ThreadStatusWaiting {
+		if !params.ForceStop {
+			return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: source thread %s is currently %s (set forceStop=true to stop before moving)", srcThread.ID, srcThread.Status)
+		}
+		if srcClient != nil {
+			if _, stopErr := srcClient.ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: srcThread.ID}); stopErr != nil {
+				return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: stop active source thread: %w", stopErr)
+			}
+		}
+	}
+
+	// 2. Resolve destination host client BEFORE mutating anything.
+	targetIsLocal := mgr.IsLocalHost(params.TargetHostID)
+	var targetClient *client.Client
+	targetHostID := params.TargetHostID
+	if targetIsLocal {
+		targetHostID = LocalHostIDAlias
+		if localStore == nil {
+			return protocol.ThreadMoveHostResult{}, errors.New("handoff: localStore is required when moving to local host")
+		}
+	} else {
+		var perr error
+		targetClient, perr = mgr.PeerClient(ctx, params.TargetHostID)
+		if perr != nil {
+			return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: connect target host %s: %w", params.TargetHostID, perr)
+		}
+		if targetClient == nil {
+			targetIsLocal = true
+			targetHostID = LocalHostIDAlias
+		}
+	}
+
+	// 3. Read source messages & project repo identity.
+	srcMessages, err := loadSourceMessages(ctx, localStore, srcClient, srcThread.ID)
+	if err != nil {
+		return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: load source messages: %w", err)
+	}
+
+	var repoIdentity string
+	if srcThread.ProjectID != "" {
+		if srcClient != nil {
+			if proj, perr := srcClient.ProjectGet(ctx, srcThread.ProjectID); perr == nil && proj != nil {
+				repoIdentity = strings.TrimSpace(proj.RepoIdentity)
+			}
+		} else if localStore != nil {
+			if proj, perr := localStore.GetProject(ctx, srcThread.ProjectID); perr == nil {
+				repoIdentity = strings.TrimSpace(proj.RepoIdentity)
+			}
+		}
+	}
+
+	// 4. Capture git metadata & optional dirty unified patch from source worktree.
+	var snap *dirtySnapshot
+	var warnings []string
+	sourceBranch := strings.TrimSpace(srcThread.Branch)
+	if params.IncludeDirtyPatch && strings.TrimSpace(srcThread.WorktreePath) != "" {
+		snap = captureDirtySnapshot(ctx, localGit, srcClient, srcThread.WorktreePath)
+		if snap != nil {
+			if snap.RepoIdentity != "" {
+				repoIdentity = snap.RepoIdentity
+			}
+			if snap.Branch != "" {
+				sourceBranch = snap.Branch
+			}
+			warnings = append(warnings, snap.Warnings...)
+		}
+	} else if strings.TrimSpace(srcThread.WorktreePath) != "" && srcClient == nil && localGit != nil {
+		if ident, ierr := localGit.CheckoutIdentity(ctx, srcThread.WorktreePath); ierr == nil {
+			if ident.RepoIdentity != "" && repoIdentity == "" {
+				repoIdentity = ident.RepoIdentity
+			}
+			if ident.Branch != "" && sourceBranch == "" {
+				sourceBranch = ident.Branch
+			}
+		}
+	}
+
+	// 5. Resolve destination project & worktree mode.
+	targetProjectID := strings.TrimSpace(params.TargetProjectID)
+	if targetProjectID == "" && repoIdentity != "" {
+		targetProjectID = matchProjectByRepoIdentity(ctx, localStore, targetClient, repoIdentity)
+	}
+	worktreeMode := strings.TrimSpace(params.WorktreeMode)
+	if worktreeMode == "" {
+		switch {
+		case strings.TrimSpace(params.TargetPath) != "":
+			worktreeMode = "existing_worktree"
+		case targetProjectID != "":
+			worktreeMode = "checkout"
+		default:
+			worktreeMode = "scratch"
+			if repoIdentity != "" {
+				warnings = append(warnings, fmt.Sprintf("no project matching repoIdentity %s on target host %s; created scratch workspace", repoIdentity, targetHostID))
+			}
+		}
+	}
+
+	providerID := firstNonEmpty(strings.TrimSpace(params.ProviderID), srcThread.ProviderID)
+	modelID := firstNonEmpty(strings.TrimSpace(params.ModelID), srcThread.ModelID)
+
+	// 6. Create destination thread, transfer todos, apply dirty patch, and transfer messages/preamble.
+	var (
+		targetThread       protocol.Thread
+		targetWorktreePath string
+		patchApplied       bool
+	)
+
+	if targetIsLocal {
+		createParams := protocol.ThreadCreateParams{
+			HostID:         LocalHostIDAlias,
+			Kind:           srcThread.Kind,
+			ProjectID:      targetProjectID,
+			Title:          srcThread.Title,
+			ProviderID:     providerID,
+			ModelID:        modelID,
+			Effort:         srcThread.Effort,
+			PermissionMode: srcThread.PermissionMode,
+			WorktreeMode:   worktreeMode,
+			WorktreePath:   strings.TrimSpace(params.TargetPath),
+			BaseBranch:     sourceBranch,
+		}
+		if createParams.WorktreePath == "" {
+			if targetProjectID != "" {
+				if proj, perr := localStore.GetProject(ctx, targetProjectID); perr == nil {
+					if worktreeMode == "worktree" && mgr.cfg.LocalWorktrees != nil {
+						wt, werr := mgr.cfg.LocalWorktrees.Ensure(ctx, git.EnsureWorktreeParams{
+							RepoPath:   proj.RootPath,
+							ProjectID:  proj.ID,
+							Name:       srcThread.Title,
+							BaseBranch: firstNonEmpty(sourceBranch, proj.DefaultBranch),
+						})
+						if werr == nil {
+							createParams.WorktreePath = wt.Path
+							createParams.BaseBranch = wt.Branch
+						} else {
+							warnings = append(warnings, fmt.Sprintf("failed to create local worktree (%v); falling back to project checkout", werr))
+							createParams.WorktreeMode = "checkout"
+							createParams.WorktreePath = proj.RootPath
+						}
+					} else {
+						createParams.WorktreePath = proj.RootPath
+					}
+				}
+			} else if mgr.cfg.LocalWorktrees != nil {
+				if scratchDir, serr := mgr.cfg.LocalWorktrees.EnsureScratch(""); serr == nil {
+					createParams.WorktreePath = scratchDir
+				}
+			}
+		}
+
+		created, cerr := localStore.CreateThread(ctx, createParams)
+		if cerr != nil {
+			return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: create local target thread: %w", cerr)
+		}
+		targetThread = created
+		targetWorktreePath = created.WorktreePath
+
+		if len(srcThread.Todos) > 0 {
+			if terr := localStore.UpdateThreadTodos(ctx, targetThread.ID, srcThread.Todos); terr != nil {
+				warnings = append(warnings, fmt.Sprintf("failed to copy todos: %v", terr))
+			} else {
+				targetThread.Todos = append([]protocol.TodoItem(nil), srcThread.Todos...)
+			}
+		}
+
+		if params.IncludeDirtyPatch && snap.hasChanges() && targetWorktreePath != "" {
+			applied, pWarns := applyDirtySnapshotLocal(ctx, localGit, targetWorktreePath, snap)
+			patchApplied = applied
+			warnings = append(warnings, pWarns...)
+		}
+
+		preamble := buildHandoffPreamble(srcHostID, srcThread, sourceBranch, srcMessages, params.IncludeDirtyPatch, patchApplied, warnings)
+		if _, merr := localStore.CreateMessage(ctx, protocol.Message{
+			ThreadID: targetThread.ID,
+			Role:     protocol.RoleSystem,
+			Status:   "complete",
+			Text:     preamble,
+		}); merr != nil {
+			warnings = append(warnings, fmt.Sprintf("failed to record handoff preamble message: %v", merr))
+		}
+		for _, msg := range srcMessages {
+			if _, merr := localStore.CreateMessage(ctx, protocol.Message{
+				ThreadID:  targetThread.ID,
+				Role:      msg.Role,
+				Status:    firstNonEmpty(msg.Status, "complete"),
+				Text:      msg.Text,
+				Reasoning: msg.Reasoning,
+				Parts:     msg.Parts,
+				ModelID:   msg.ModelID,
+			}); merr != nil {
+				warnings = append(warnings, fmt.Sprintf("failed to copy message %s: %v", msg.ID, merr))
+			}
+		}
+	} else {
+		createParams := protocol.ThreadCreateParams{
+			Kind:           srcThread.Kind,
+			ProjectID:      targetProjectID,
+			Title:          srcThread.Title,
+			ProviderID:     providerID,
+			ModelID:        modelID,
+			Effort:         srcThread.Effort,
+			PermissionMode: srcThread.PermissionMode,
+			WorktreeMode:   worktreeMode,
+			WorktreePath:   strings.TrimSpace(params.TargetPath),
+			BaseBranch:     sourceBranch,
+		}
+		created, cerr := targetClient.ThreadCreate(ctx, createParams)
+		if cerr != nil {
+			return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: create remote target thread on %s: %w", targetHostID, cerr)
+		}
+		targetThread = *created
+		targetWorktreePath = targetThread.WorktreePath
+
+		if len(srcThread.Todos) > 0 {
+			todosCopy := append([]protocol.TodoItem(nil), srcThread.Todos...)
+			if updated, uerr := targetClient.ThreadUpdate(ctx, protocol.ThreadUpdateParams{
+				ID:    targetThread.ID,
+				Todos: &todosCopy,
+			}); uerr != nil {
+				warnings = append(warnings, fmt.Sprintf("failed to transfer todos to %s: %v", targetHostID, uerr))
+			} else if updated != nil {
+				targetThread = *updated
+			}
+		}
+
+		if params.IncludeDirtyPatch && snap.hasChanges() && targetWorktreePath != "" {
+			applied, pWarns := applyDirtySnapshotRemote(ctx, targetClient, targetWorktreePath, snap)
+			patchApplied = applied
+			warnings = append(warnings, pWarns...)
+		}
+
+		preamble := buildHandoffPreamble(srcHostID, srcThread, sourceBranch, srcMessages, params.IncludeDirtyPatch, patchApplied, warnings)
+		if strings.TrimSpace(preamble) != "" {
+			if _, sendErr := targetClient.MessageSend(ctx, protocol.MessageSendParams{
+				ThreadID:       targetThread.ID,
+				Text:           preamble,
+				ProviderID:     providerID,
+				ModelID:        modelID,
+				Effort:         srcThread.Effort,
+				PermissionMode: srcThread.PermissionMode,
+			}); sendErr != nil {
+				warnings = append(warnings, fmt.Sprintf("handoff context message send warning: %v", sendErr))
+			}
+		}
+
+		if fresh, ferr := targetClient.ThreadGet(ctx, targetThread.ID); ferr == nil && fresh != nil {
+			targetThread = *fresh
+		}
+	}
+
+	targetThread.HostID = targetHostID
+	targetThread.MovedFromHostID = srcHostID
+	targetThread.MovedFromThreadID = srcThread.ID
+
+	// 7. Archive source thread ONLY after destination thread is durably created.
+	if params.ArchiveSource {
+		if srcClient != nil {
+			if _, aerr := srcClient.ThreadArchive(ctx, protocol.ThreadToggleParams{
+				ID:    srcThread.ID,
+				Value: true,
+			}); aerr != nil {
+				warnings = append(warnings, fmt.Sprintf("failed to archive remote source thread: %v", aerr))
+			}
+		} else if localStore != nil {
+			if _, aerr := localStore.SetThreadArchived(ctx, srcThread.ID, true); aerr != nil {
+				warnings = append(warnings, fmt.Sprintf("failed to archive local source thread: %v", aerr))
+			}
+		}
+	}
+
+	return protocol.ThreadMoveHostResult{
+		SourceThreadID:     srcThread.ID,
+		SourceHostID:       srcHostID,
+		TargetThread:       targetThread,
+		TargetHostID:       targetHostID,
+		TargetWorktreePath: targetWorktreePath,
+		PatchApplied:       patchApplied,
+		Warnings:           warnings,
+	}, nil
+}
+
+func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Manager, threadID string) (protocol.Thread, string, *client.Client, error) {
+	if localStore != nil {
+		thr, err := localStore.GetThread(ctx, threadID)
+		if err == nil {
+			if mgr.IsLocalHost(thr.HostID) {
+				return thr, LocalHostIDAlias, nil, nil
+			}
+			// Thread record mirrored locally with remote HostID; fetch fresh state from owning peer.
+			cli, perr := mgr.PeerClient(ctx, thr.HostID)
+			if perr != nil {
+				return protocol.Thread{}, "", nil, fmt.Errorf("handoff: connect source host %s: %w", thr.HostID, perr)
+			}
+			if cli != nil {
+				remoteThr, rerr := cli.ThreadGet(ctx, threadID)
+				if rerr != nil {
+					return protocol.Thread{}, "", nil, fmt.Errorf("handoff: fetch source thread from %s: %w", thr.HostID, rerr)
+				}
+				remoteThr.HostID = thr.HostID
+				return *remoteThr, thr.HostID, cli, nil
+			}
+			return thr, LocalHostIDAlias, nil, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return protocol.Thread{}, "", nil, fmt.Errorf("handoff: read source thread: %w", err)
+		}
+	}
+
+	// Fallback: search connected remote hosts if thread is not in localStore.
+	hostsList, err := mgr.ListHosts(ctx, protocol.HostListParams{})
+	if err == nil {
+		for _, h := range hostsList {
+			if h.IsLocal || h.Status != protocol.HostStatusOnline {
+				continue
+			}
+			cli, perr := mgr.PeerClient(ctx, h.ID)
+			if perr != nil || cli == nil {
+				continue
+			}
+			if remoteThr, rerr := cli.ThreadGet(ctx, threadID); rerr == nil && remoteThr != nil {
+				remoteThr.HostID = h.ID
+				return *remoteThr, h.ID, cli, nil
+			}
+		}
+	}
+
+	return protocol.Thread{}, "", nil, fmt.Errorf("handoff: source thread %s not found", threadID)
+}
+
+func loadSourceMessages(ctx context.Context, localStore *store.Store, srcClient *client.Client, threadID string) ([]protocol.Message, error) {
+	if srcClient != nil {
+		res, err := srcClient.MessageList(ctx, protocol.MessageListParams{
+			ThreadID: threadID,
+			Limit:    500,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return res.Messages, nil
+	}
+	if localStore == nil {
+		return nil, nil
+	}
+	res, err := localStore.ListMessages(ctx, protocol.MessageListParams{
+		ThreadID: threadID,
+		Limit:    500,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.Messages, nil
+}
+
+func matchProjectByRepoIdentity(ctx context.Context, localStore *store.Store, targetClient *client.Client, repoIdentity string) string {
+	repoIdentity = strings.TrimSpace(repoIdentity)
+	if repoIdentity == "" {
+		return ""
+	}
+	if targetClient != nil {
+		res, err := targetClient.ProjectList(ctx, protocol.ProjectListParams{})
+		if err != nil || res == nil {
+			return ""
+		}
+		for _, p := range res.Projects {
+			if strings.TrimSpace(p.RepoIdentity) == repoIdentity {
+				return p.ID
+			}
+		}
+		return ""
+	}
+	if localStore == nil {
+		return ""
+	}
+	projects, err := localStore.ListProjectsByHost(ctx, protocol.ProjectListParams{HostID: LocalHostIDAlias})
+	if err != nil {
+		return ""
+	}
+	for _, p := range projects {
+		if strings.TrimSpace(p.RepoIdentity) == repoIdentity {
+			return p.ID
+		}
+	}
+	return ""
+}
+
+func captureDirtySnapshot(ctx context.Context, localGit *git.Runner, srcClient *client.Client, worktreePath string) *dirtySnapshot {
+	snap := &dirtySnapshot{
+		AddedContent: make(map[string]string),
+	}
+
+	if srcClient != nil {
+		// Remote source: gather status + unified diff + untracked files via RPC.
+		st, serr := srcClient.GitStatus(ctx, protocol.GitStatusParams{WorktreePath: worktreePath})
+		if serr == nil && st != nil {
+			snap.Branch = st.Branch
+			snap.HeadSHA = st.HeadSHA
+		}
+		diffRes, derr := srcClient.GitDiff(ctx, protocol.GitDiffParams{
+			WorktreePath: worktreePath,
+			Scope:        protocol.DiffScopeUncommitted,
+		})
+		if derr == nil && diffRes != nil {
+			snap.DiffFiles = diffRes.Files
+			var raw strings.Builder
+			for _, f := range diffRes.Files {
+				if f.Patch != "" {
+					raw.WriteString(f.Patch)
+					if !strings.HasSuffix(f.Patch, "\n") {
+						raw.WriteByte('\n')
+					}
+				}
+				if f.Status == "added" && !f.Binary {
+					if fc, rerr := srcClient.FSRead(ctx, protocol.FSReadParams{RootPath: worktreePath, RelPath: f.Path}); rerr == nil && fc != nil && fc.Kind == "text" {
+						snap.AddedContent[f.Path] = fc.Content
+					}
+				}
+			}
+			snap.RawPatch = raw.String()
+		}
+		if st != nil {
+			var totalBytes int
+			for _, rel := range st.Untracked {
+				fc, rerr := srcClient.FSRead(ctx, protocol.FSReadParams{RootPath: worktreePath, RelPath: rel})
+				if rerr != nil || fc == nil {
+					snap.Warnings = append(snap.Warnings, fmt.Sprintf("could not read untracked file %s: %v", rel, rerr))
+					continue
+				}
+				if fc.Kind != "text" {
+					snap.Warnings = append(snap.Warnings, fmt.Sprintf("skipped binary untracked file %s", rel))
+					continue
+				}
+				if totalBytes+len(fc.Content) > maxDirtyTransferBytes {
+					snap.Warnings = append(snap.Warnings, fmt.Sprintf("skipped untracked file %s: dirty transfer size cap (%d bytes) exceeded", rel, maxDirtyTransferBytes))
+					continue
+				}
+				totalBytes += len(fc.Content)
+				snap.Untracked = append(snap.Untracked, dirtyUntrackedFile{RelPath: rel, Content: fc.Content})
+			}
+		}
+		return snap
+	}
+
+	if localGit == nil {
+		return snap
+	}
+
+	if ident, err := localGit.CheckoutIdentity(ctx, worktreePath); err == nil {
+		snap.RepoIdentity = ident.RepoIdentity
+		snap.Branch = ident.Branch
+		snap.HeadSHA = ident.HeadSHA
+	} else {
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("source worktree is not a git repo: %v", err))
+		return snap
+	}
+
+	st, err := localGit.Status(ctx, worktreePath)
+	if err != nil {
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("git status failed on source worktree: %v", err))
+		return snap
+	}
+	if snap.Branch == "" {
+		snap.Branch = st.Branch
+	}
+	if snap.HeadSHA == "" {
+		snap.HeadSHA = st.HeadSHA
+	}
+
+	if diffRes, derr := localGit.DiffUncommitted(ctx, worktreePath, ""); derr == nil {
+		snap.DiffFiles = diffRes.Files
+	}
+
+	diffArgs := append(git.DeterministicDiffPrefix(), "--unified=3")
+	if snap.HeadSHA != "" {
+		diffArgs = append(diffArgs, snap.HeadSHA)
+	} else {
+		diffArgs = append(diffArgs, "--cached")
+	}
+	if rawOut, _, rerr := localGit.Run(ctx, worktreePath, git.PriorityInteractive, nil, diffArgs...); rerr == nil {
+		if len(rawOut) <= maxDirtyTransferBytes {
+			snap.RawPatch = string(rawOut)
+		} else {
+			snap.Warnings = append(snap.Warnings, fmt.Sprintf("dirty patch (%d bytes) exceeds %d byte transfer cap; skipped raw patch", len(rawOut), maxDirtyTransferBytes))
+		}
+	}
+
+	usedBytes := len(snap.RawPatch)
+	for _, df := range snap.DiffFiles {
+		if df.Status == "added" && !df.Binary {
+			if data, rerr := os.ReadFile(filepath.Join(worktreePath, filepath.FromSlash(df.Path))); rerr == nil && utf8.Valid(data) {
+				if usedBytes+len(data) <= maxDirtyTransferBytes {
+					snap.AddedContent[df.Path] = string(data)
+					usedBytes += len(data)
+				}
+			}
+		}
+	}
+
+	for _, rel := range st.Untracked {
+		fullPath := filepath.Join(worktreePath, filepath.FromSlash(rel))
+		info, serr := os.Stat(fullPath)
+		if serr != nil || info.IsDir() {
+			continue
+		}
+		if int64(usedBytes)+info.Size() > maxDirtyTransferBytes {
+			snap.Warnings = append(snap.Warnings, fmt.Sprintf("skipped untracked file %s: transfer size cap exceeded", rel))
+			continue
+		}
+		data, rerr := os.ReadFile(fullPath)
+		if rerr != nil {
+			snap.Warnings = append(snap.Warnings, fmt.Sprintf("failed reading untracked file %s: %v", rel, rerr))
+			continue
+		}
+		if !utf8.Valid(data) {
+			snap.Warnings = append(snap.Warnings, fmt.Sprintf("skipped binary untracked file %s", rel))
+			continue
+		}
+		usedBytes += len(data)
+		snap.Untracked = append(snap.Untracked, dirtyUntrackedFile{
+			RelPath: filepath.ToSlash(rel),
+			Content: string(data),
+		})
+	}
+
+	return snap
+}
+
+func applyDirtySnapshotLocal(ctx context.Context, localGit *git.Runner, targetDir string, snap *dirtySnapshot) (bool, []string) {
+	var warnings []string
+	hadFailure := false
+	appliedAny := false
+
+	if strings.TrimSpace(snap.RawPatch) != "" {
+		if localGit == nil {
+			warnings = append(warnings, "local git runner unavailable; could not apply dirty patch")
+			hadFailure = true
+		} else {
+			_, _, err := localGit.RunWithStdin(ctx, targetDir, git.PriorityInteractive, nil,
+				strings.NewReader(snap.RawPatch), "apply", "--3way", "--whitespace=nowarn")
+			if err != nil {
+				_, _, err2 := localGit.RunWithStdin(ctx, targetDir, git.PriorityInteractive, nil,
+					strings.NewReader(snap.RawPatch), "apply", "--whitespace=nowarn")
+				if err2 != nil {
+					warnings = append(warnings, fmt.Sprintf("dirty patch did not apply cleanly locally: %v", err2))
+					hadFailure = true
+				} else {
+					appliedAny = true
+				}
+			} else {
+				appliedAny = true
+			}
+		}
+	}
+
+	for _, uf := range snap.Untracked {
+		cleanRel := filepath.Clean(filepath.FromSlash(uf.RelPath))
+		if filepath.IsAbs(cleanRel) || strings.HasPrefix(cleanRel, "..") {
+			warnings = append(warnings, fmt.Sprintf("skipped unsafe untracked path %q", uf.RelPath))
+			hadFailure = true
+			continue
+		}
+		dst := filepath.Join(targetDir, cleanRel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			warnings = append(warnings, fmt.Sprintf("mkdir for untracked file %s failed: %v", uf.RelPath, err))
+			hadFailure = true
+			continue
+		}
+		if err := os.WriteFile(dst, []byte(uf.Content), 0o644); err != nil {
+			warnings = append(warnings, fmt.Sprintf("write untracked file %s failed: %v", uf.RelPath, err))
+			hadFailure = true
+			continue
+		}
+		appliedAny = true
+	}
+
+	return appliedAny && !hadFailure, warnings
+}
+
+func applyDirtySnapshotRemote(ctx context.Context, targetClient *client.Client, targetDir string, snap *dirtySnapshot) (bool, []string) {
+	var warnings []string
+	hadFailure := false
+	appliedAny := false
+
+	for _, df := range snap.DiffFiles {
+		if df.Binary {
+			warnings = append(warnings, fmt.Sprintf("skipped binary diff for %s", df.Path))
+			hadFailure = true
+			continue
+		}
+		switch df.Status {
+		case "deleted":
+			if _, err := targetClient.FSDelete(ctx, protocol.FSPathParams{
+				RootPath: targetDir,
+				RelPath:  df.Path,
+			}); err != nil {
+				warnings = append(warnings, fmt.Sprintf("remote delete %s failed: %v", df.Path, err))
+				hadFailure = true
+			} else {
+				appliedAny = true
+			}
+
+		case "added":
+			content, ok := snap.AddedContent[df.Path]
+			if !ok {
+				content = extractAddedContentFromPatch(df.Patch)
+			}
+			if _, err := targetClient.FSWrite(ctx, protocol.FSWriteParams{
+				RootPath: targetDir,
+				RelPath:  df.Path,
+				Content:  content,
+			}); err != nil {
+				warnings = append(warnings, fmt.Sprintf("remote write added file %s failed: %v", df.Path, err))
+				hadFailure = true
+			} else {
+				appliedAny = true
+			}
+
+		case "renamed":
+			readPath := firstNonEmpty(df.OldPath, df.Path)
+			existing, err := targetClient.FSRead(ctx, protocol.FSReadParams{
+				RootPath: targetDir,
+				RelPath:  readPath,
+			})
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("remote read renamed source %s failed: %v", readPath, err))
+				hadFailure = true
+				continue
+			}
+			nextContent := existing.Content
+			if strings.Contains(df.Patch, "@@ ") {
+				patched, perr := applyUnifiedHunks(existing.Content, df.Patch)
+				if perr != nil {
+					warnings = append(warnings, fmt.Sprintf("remote patch conflict on renamed file %s: %v", df.Path, perr))
+					hadFailure = true
+					continue
+				}
+				nextContent = patched
+			}
+			if _, err := targetClient.FSWrite(ctx, protocol.FSWriteParams{
+				RootPath: targetDir,
+				RelPath:  df.Path,
+				Content:  nextContent,
+			}); err != nil {
+				warnings = append(warnings, fmt.Sprintf("remote write renamed target %s failed: %v", df.Path, err))
+				hadFailure = true
+				continue
+			}
+			if df.OldPath != "" && df.OldPath != df.Path {
+				_, _ = targetClient.FSDelete(ctx, protocol.FSPathParams{
+					RootPath: targetDir,
+					RelPath:  df.OldPath,
+				})
+			}
+			appliedAny = true
+
+		default: // "modified" or "copied"
+			existing, err := targetClient.FSRead(ctx, protocol.FSReadParams{
+				RootPath: targetDir,
+				RelPath:  df.Path,
+			})
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("remote read %s for patch failed: %v", df.Path, err))
+				hadFailure = true
+				continue
+			}
+			patched, perr := applyUnifiedHunks(existing.Content, df.Patch)
+			if perr != nil {
+				warnings = append(warnings, fmt.Sprintf("remote patch conflict on %s: %v", df.Path, perr))
+				hadFailure = true
+				continue
+			}
+			if _, err := targetClient.FSWrite(ctx, protocol.FSWriteParams{
+				RootPath:    targetDir,
+				RelPath:     df.Path,
+				Content:     patched,
+				ExpectedSHA: existing.SHA256,
+			}); err != nil {
+				warnings = append(warnings, fmt.Sprintf("remote write patched %s failed: %v", df.Path, err))
+				hadFailure = true
+				continue
+			}
+			appliedAny = true
+		}
+	}
+
+	for _, uf := range snap.Untracked {
+		if _, err := targetClient.FSWrite(ctx, protocol.FSWriteParams{
+			RootPath: targetDir,
+			RelPath:  uf.RelPath,
+			Content:  uf.Content,
+		}); err != nil {
+			warnings = append(warnings, fmt.Sprintf("remote write untracked file %s failed: %v", uf.RelPath, err))
+			hadFailure = true
+		} else {
+			appliedAny = true
+		}
+	}
+
+	return appliedAny && !hadFailure, warnings
+}
+
+type diffHunk struct {
+	oldStart int
+	oldCount int
+	newStart int
+	newCount int
+	lines    []string
+}
+
+func parseUnifiedHunks(patch string) ([]diffHunk, error) {
+	rawLines := strings.Split(patch, "\n")
+	var hunks []diffHunk
+	var cur *diffHunk
+
+	for _, line := range rawLines {
+		if strings.HasPrefix(line, "@@ ") {
+			h, err := parseHunkHeader(line)
+			if err != nil {
+				return nil, err
+			}
+			hunks = append(hunks, h)
+			cur = &hunks[len(hunks)-1]
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		if line == `\ No newline at end of file` {
+			continue
+		}
+		if len(line) == 0 {
+			continue
+		}
+		switch line[0] {
+		case ' ', '+', '-':
+			cur.lines = append(cur.lines, line)
+		}
+	}
+	return hunks, nil
+}
+
+func parseHunkHeader(header string) (diffHunk, error) {
+	// Format: @@ -oldStart[,oldCount] +newStart[,newCount] @@ ...
+	trimmed := strings.TrimPrefix(header, "@@ ")
+	idx := strings.Index(trimmed, " @@")
+	if idx < 0 {
+		return diffHunk{}, fmt.Errorf("malformed hunk header: %q", header)
+	}
+	ranges := strings.Fields(trimmed[:idx])
+	if len(ranges) < 2 {
+		return diffHunk{}, fmt.Errorf("malformed hunk ranges: %q", header)
+	}
+	oldStart, oldCount, err := parseHunkRange(strings.TrimPrefix(ranges[0], "-"))
+	if err != nil {
+		return diffHunk{}, err
+	}
+	newStart, newCount, err := parseHunkRange(strings.TrimPrefix(ranges[1], "+"))
+	if err != nil {
+		return diffHunk{}, err
+	}
+	return diffHunk{
+		oldStart: oldStart,
+		oldCount: oldCount,
+		newStart: newStart,
+		newCount: newCount,
+	}, nil
+}
+
+func parseHunkRange(spec string) (int, int, error) {
+	if a, b, ok := strings.Cut(spec, ","); ok {
+		start, err := strconv.Atoi(a)
+		if err != nil {
+			return 0, 0, err
+		}
+		count, err := strconv.Atoi(b)
+		if err != nil {
+			return 0, 0, err
+		}
+		return start, count, nil
+	}
+	start, err := strconv.Atoi(spec)
+	if err != nil {
+		return 0, 0, err
+	}
+	return start, 1, nil
+}
+
+// applyUnifiedHunks applies standard unified diff hunks to original text in memory,
+// returning an error if any hunk's context/deleted lines do not match.
+func applyUnifiedHunks(original, patch string) (string, error) {
+	hunks, err := parseUnifiedHunks(patch)
+	if err != nil {
+		return "", err
+	}
+	if len(hunks) == 0 {
+		return original, nil
+	}
+
+	trailingNewline := strings.HasSuffix(original, "\n")
+	var lines []string
+	if original != "" {
+		trimmed := original
+		if trailingNewline {
+			trimmed = trimmed[:len(trimmed)-1]
+		}
+		lines = strings.Split(trimmed, "\n")
+	}
+
+	offset := 0
+	for _, h := range hunks {
+		var expectedOld []string
+		var replacement []string
+		for _, l := range h.lines {
+			switch l[0] {
+			case ' ':
+				expectedOld = append(expectedOld, l[1:])
+				replacement = append(replacement, l[1:])
+			case '-':
+				expectedOld = append(expectedOld, l[1:])
+			case '+':
+				replacement = append(replacement, l[1:])
+			}
+		}
+
+		targetIdx := h.oldStart - 1 + offset
+		if h.oldStart == 0 {
+			targetIdx = 0
+		}
+		matchIdx := findHunkMatch(lines, expectedOld, targetIdx)
+		if matchIdx < 0 {
+			return "", fmt.Errorf("hunk at line %d does not match target file", h.oldStart)
+		}
+
+		next := make([]string, 0, len(lines)-len(expectedOld)+len(replacement))
+		next = append(next, lines[:matchIdx]...)
+		next = append(next, replacement...)
+		next = append(next, lines[matchIdx+len(expectedOld):]...)
+		lines = next
+		offset += len(replacement) - len(expectedOld)
+	}
+
+	if len(lines) == 0 {
+		return "", nil
+	}
+	out := strings.Join(lines, "\n")
+	if trailingNewline || strings.Contains(patch, "\n+") {
+		out += "\n"
+	}
+	return out, nil
+}
+
+func findHunkMatch(lines, expected []string, preferred int) int {
+	if len(expected) == 0 {
+		if preferred < 0 {
+			return 0
+		}
+		if preferred > len(lines) {
+			return len(lines)
+		}
+		return preferred
+	}
+	matchesAt := func(pos int) bool {
+		if pos < 0 || pos+len(expected) > len(lines) {
+			return false
+		}
+		for i := range expected {
+			if lines[pos+i] != expected[i] {
+				return false
+			}
+		}
+		return true
+	}
+	if matchesAt(preferred) {
+		return preferred
+	}
+	// Small bounded search around preferred offset for slightly shifted lines.
+	for delta := 1; delta <= 50; delta++ {
+		if matchesAt(preferred - delta) {
+			return preferred - delta
+		}
+		if matchesAt(preferred + delta) {
+			return preferred + delta
+		}
+	}
+	return -1
+}
+
+func extractAddedContentFromPatch(patch string) string {
+	hunks, err := parseUnifiedHunks(patch)
+	if err != nil {
+		return ""
+	}
+	var lines []string
+	for _, h := range hunks {
+		for _, l := range h.lines {
+			if len(l) > 0 && l[0] == '+' {
+				lines = append(lines, l[1:])
+			}
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+func buildHandoffPreamble(
+	sourceHostID string,
+	srcThread protocol.Thread,
+	branch string,
+	messages []protocol.Message,
+	requestedPatch bool,
+	patchApplied bool,
+	warnings []string,
+) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "## Thread Handoff Context\n")
+	fmt.Fprintf(&sb, "- **Source Host:** `%s`\n", firstNonEmpty(sourceHostID, LocalHostIDAlias))
+	fmt.Fprintf(&sb, "- **Source Thread:** `%s` (%s)\n", srcThread.ID, srcThread.Title)
+	if branch != "" {
+		fmt.Fprintf(&sb, "- **Branch:** `%s`\n", branch)
+	}
+	switch {
+	case !requestedPatch:
+		fmt.Fprintf(&sb, "- **Dirty Patch:** not requested\n")
+	case patchApplied:
+		fmt.Fprintf(&sb, "- **Dirty Patch:** applied cleanly\n")
+	case len(warnings) > 0:
+		fmt.Fprintf(&sb, "- **Dirty Patch:** partial or skipped with warnings (%s)\n", strings.Join(warnings, "; "))
+	default:
+		fmt.Fprintf(&sb, "- **Dirty Patch:** working tree was clean\n")
+	}
+
+	if len(srcThread.Todos) > 0 {
+		sb.WriteString("\n### Transferred Todos\n")
+		for _, todo := range srcThread.Todos {
+			fmt.Fprintf(&sb, "- [%s] %s\n", todo.Status, todo.Title)
+		}
+	}
+
+	if len(messages) > 0 {
+		start := 0
+		if len(messages) > maxHandoffMessages {
+			start = len(messages) - maxHandoffMessages
+		}
+		sb.WriteString("\n### Prior Conversation Summary\n")
+		if start > 0 {
+			fmt.Fprintf(&sb, "_(%d earlier messages omitted)_\n\n", start)
+		}
+		for _, m := range messages[start:] {
+			text := strings.TrimSpace(m.Text)
+			if text == "" {
+				continue
+			}
+			entry := fmt.Sprintf("**%s:** %s\n\n", m.Role, text)
+			if sb.Len()+len(entry) > maxHandoffPreambleBytes {
+				sb.WriteString("_(conversation truncated to handoff context limit)_\n")
+				break
+			}
+			sb.WriteString(entry)
+		}
+	}
+
+	return strings.TrimSpace(sb.String())
+}

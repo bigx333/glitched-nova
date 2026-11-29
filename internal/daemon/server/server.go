@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,12 +25,14 @@ import (
 
 	"github.com/coder/websocket"
 
+	"capy/internal/daemon/hosts"
 	"capy/internal/daemon/lifecycle"
 	"capy/internal/daemon/orchestrator"
 	"capy/internal/daemon/provider"
 	"capy/internal/daemon/runtime/git"
 	"capy/internal/daemon/runtime/pty"
 	"capy/internal/daemon/runtime/workspace"
+	"capy/internal/daemon/sandbox"
 	"capy/internal/daemon/store"
 	"capy/internal/protocol"
 )
@@ -79,6 +82,13 @@ type Config struct {
 	MCP       *workspace.MCPHost
 	Importer  *provider.Importer
 	KeepAwake *orchestrator.KeepAwakeController
+	Hosts     *hosts.Manager
+	Sandboxes *sandbox.Registry
+
+	// Optional static remote bearer token (accepted via Authorization: Bearer or X-Capy-Token).
+	RemoteToken string
+	// Optional path to a prebuilt Linux capyd binary used when bootstrapping sandboxes.
+	CapydBinaryPath string
 
 	// Optional explicit token pair (rotated on Start into DataDir if nil).
 	Tokens *lifecycle.TokenPair
@@ -116,9 +126,22 @@ type Server struct {
 	memory    *workspace.MemoryStore
 	mcp       *workspace.MCPHost
 	importer  *provider.Importer
+	hosts     *hosts.Manager
+	sandboxes *sandbox.Registry
+
+	hostID      string
+	hostSecrets *hostSecretStore
 
 	engine    *orchestrator.Engine
 	scheduler *orchestrator.Scheduler
+
+	// Lightweight remote resource routing caches (entityID -> hostID) for
+	// transparent Hub-Proxy forwarding when callers omit hostId.
+	remoteIndexMu  sync.RWMutex
+	remoteThreads  map[string]string
+	remoteProjects map[string]string
+	remoteTerms    map[string]string
+	remoteReqs     map[string]string
 
 	mu         sync.RWMutex
 	started    bool
@@ -171,6 +194,11 @@ func New(cfg Config) (*Server, error) {
 
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create data dir: %w", err)
+	}
+
+	hostID, err := lifecycle.EnsureHostID(cfg.DataDir)
+	if err != nil {
+		return nil, fmt.Errorf("ensure host-id: %w", err)
 	}
 
 	st := cfg.Store
@@ -267,6 +295,12 @@ func New(cfg Config) (*Server, error) {
 
 	sched := orchestrator.NewScheduler(st, engine)
 
+	sbReg := cfg.Sandboxes
+	if sbReg == nil {
+		sbReg = sandbox.NewDefaultRegistry(cfg.DataDir)
+	}
+	hostSec := newHostSecretStore(cfg.DataDir)
+
 	s := &Server{
 		cfg:              cfg,
 		ownsStore:        ownsStore,
@@ -286,14 +320,46 @@ func New(cfg Config) (*Server, error) {
 		memory:           memStore,
 		mcp:              mcpHost,
 		importer:         importer,
+		sandboxes:        sbReg,
+		hostID:           hostID,
+		hostSecrets:      hostSec,
 		engine:           engine,
 		scheduler:        sched,
+		remoteThreads:    make(map[string]string),
+		remoteProjects:   make(map[string]string),
+		remoteTerms:      make(map[string]string),
+		remoteReqs:       make(map[string]string),
 		tickets:          make(map[string]wsTicket),
 		conns:            make(map[*wsConn]struct{}),
 		termLanes:        make(map[string]*terminalLane),
 		prViewed:         make(map[string]map[string]bool),
 		importCandidates: make(map[string]protocol.ImportCandidate),
 	}
+
+	hostMgr := cfg.Hosts
+	if hostMgr == nil {
+		hostMgr, err = hosts.NewManager(hosts.Config{
+			LocalHostID:    hostID,
+			Version:        cfg.Version,
+			BuildID:        cfg.BuildID,
+			Store:          st,
+			LocalGit:       gitRunner,
+			LocalWorktrees: wtMgr,
+			EventSink:      engine.PublishRealtime,
+			SecretLookup:   hostSec.Lookup,
+			SecretSave:     hostSec.Save,
+			SecretDelete:   hostSec.Delete,
+			SandboxWaker:   s.wakeSandboxHost,
+			LocalStatus:    s.localHostStatus,
+		})
+		if err != nil {
+			if ownsStore {
+				_ = st.Close()
+			}
+			return nil, fmt.Errorf("init hosts manager: %w", err)
+		}
+	}
+	s.hosts = hostMgr
 	return s, nil
 }
 
@@ -305,6 +371,12 @@ func (s *Server) Start(ctx context.Context) error {
 	if s.started {
 		s.mu.Unlock()
 		return errors.New("server: already started")
+	}
+
+	// Fail closed: refuse to bind a non-loopback address unless remote auth is configured.
+	if !lifecycle.IsLoopbackListenAddr(s.cfg.ListenAddr) && !s.hasRemoteAuthConfigured(ctx) {
+		s.mu.Unlock()
+		return fmt.Errorf("server: refusing to bind non-loopback listen address %q without remote auth enabled", s.cfg.ListenAddr)
 	}
 
 	if !s.cfg.SkipLock {
@@ -379,6 +451,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	mux.HandleFunc("POST /api/pair/redeem", s.handlePairRedeem)
 	mux.HandleFunc("POST /api/ws-ticket", s.handleWSTicket)
 	mux.HandleFunc("GET /ws", s.handleWS)
 	mux.HandleFunc("POST /api/attachments", s.handleAttachmentUpload)
@@ -483,6 +556,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.closeTerminalLanes()
 
 	// Shutdown runtime subsystems.
+	if s.hosts != nil {
+		_ = s.hosts.Close()
+	}
 	if s.pty != nil {
 		s.pty.CloseAll()
 	}
@@ -547,8 +623,51 @@ func (s *Server) Scheduler() *orchestrator.Scheduler { return s.scheduler }
 // PTY returns the PTY session Manager.
 func (s *Server) PTY() *pty.Manager { return s.pty }
 
+// Hosts returns the multi-host federation Manager.
+func (s *Server) Hosts() *hosts.Manager { return s.hosts }
+
+// Sandboxes returns the BYOA/K sandbox Registry.
+func (s *Server) Sandboxes() *sandbox.Registry { return s.sandboxes }
+
+// HostID returns this daemon's persistent host UUID.
+func (s *Server) HostID() string { return s.hostID }
+
+func (s *Server) capabilities() []string {
+	return []string{"pty", "git", "fs", "search", "ports", "mcp", "hosts", "sandbox"}
+}
+
+func (s *Server) localHostStatus() (activeRuns int, activeTerminals int, capabilities []string) {
+	if s.engine != nil {
+		activeRuns = s.engine.ActiveRunCount()
+	}
+	if s.pty != nil {
+		for _, sess := range s.pty.List("") {
+			if sess.Running {
+				activeTerminals++
+			}
+		}
+	}
+	return activeRuns, activeTerminals, s.capabilities()
+}
+
+func (s *Server) hasRemoteAuthConfigured(ctx context.Context) bool {
+	if strings.TrimSpace(s.cfg.RemoteToken) != "" {
+		return true
+	}
+	if s.store != nil {
+		if toks, err := s.store.ListRemoteTokens(ctx, false); err == nil && len(toks) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) daemonInfoLocked() protocol.DaemonInfo {
 	return protocol.DaemonInfo{
+		HostID:          s.hostID,
+		Platform:        runtime.GOOS,
+		Arch:            runtime.GOARCH,
+		Capabilities:    s.capabilities(),
 		Version:         s.cfg.Version,
 		BuildID:         s.cfg.BuildID,
 		ProtocolVersion: protocol.ProtocolVersion,
@@ -570,22 +689,19 @@ func (s *Server) healthStatus() protocol.HealthStatus {
 	if !startedAt.IsZero() {
 		uptime = int64(time.Since(startedAt).Seconds())
 	}
-	activeTerms := 0
-	if s.pty != nil {
-		for _, sess := range s.pty.List("") {
-			if sess.Running {
-				activeTerms++
-			}
-		}
-	}
+	activeRuns, activeTerms, caps := s.localHostStatus()
 	return protocol.HealthStatus{
 		Ready:           s.ready.Load(),
+		HostID:          s.hostID,
+		Platform:        runtime.GOOS,
+		Arch:            runtime.GOARCH,
+		Capabilities:    caps,
 		Version:         s.cfg.Version,
 		BuildID:         s.cfg.BuildID,
 		ProtocolVersion: protocol.ProtocolVersion,
 		PID:             os.Getpid(),
 		UptimeSeconds:   uptime,
-		ActiveRuns:      s.engine.ActiveRunCount(),
+		ActiveRuns:      activeRuns,
 		ActiveTerminals: activeTerms,
 		CheckedAt:       time.Now().UTC(),
 	}
@@ -600,6 +716,32 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}
 	_ = json.NewEncoder(w).Encode(status)
+}
+
+func (s *Server) handlePairRedeem(w http.ResponseWriter, r *http.Request) {
+	var p protocol.HostPairRedeemParams
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&p); err != nil {
+		http.Error(w, fmt.Sprintf("invalid json body: %v", err), http.StatusBadRequest)
+		return
+	}
+	res, err := s.redeemPairingCode(r.Context(), p)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			http.Error(w, "pairing code not found", http.StatusNotFound)
+		case errors.Is(err, store.ErrPairingCodeExpired):
+			http.Error(w, "pairing code expired", http.StatusGone)
+		case errors.Is(err, store.ErrPairingCodeRedeemed):
+			http.Error(w, "pairing code already redeemed", http.StatusConflict)
+		case errors.Is(err, store.ErrInvalidInput):
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		default:
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(res)
 }
 
 func (s *Server) handleWSTicket(w http.ResponseWriter, r *http.Request) {
@@ -788,12 +930,63 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	wc.readLoop()
 }
 
-func (s *Server) authenticateBearer(r *http.Request) (protocol.Scope, bool) {
-	auth := strings.TrimSpace(r.Header.Get("Authorization"))
-	if auth == "" {
+func (s *Server) validateToken(ctx context.Context, headerOrToken string) (protocol.Scope, bool) {
+	headerOrToken = strings.TrimSpace(headerOrToken)
+	if headerOrToken == "" {
 		return "", false
 	}
-	return lifecycle.ValidateTokenScope(auth, s.Tokens())
+	// 1. Local rotated ipc-token / ipc-token-agent.
+	if scope, ok := lifecycle.ValidateTokenScope(headerOrToken, s.Tokens()); ok {
+		return scope, true
+	}
+	// 2. Configured static RemoteToken.
+	if strings.TrimSpace(s.cfg.RemoteToken) != "" && lifecycle.ValidateRemoteToken(headerOrToken, s.cfg.RemoteToken) {
+		return protocol.ScopeFull, true
+	}
+	// 3. Persisted hashed remote tokens in SQLite.
+	if s.store != nil {
+		raw := extractRawAuthToken(headerOrToken)
+		if raw != "" {
+			if rec, ok, err := s.store.ValidateRemoteToken(ctx, raw); err == nil && ok {
+				scope := rec.Scope
+				if scope == "" {
+					scope = protocol.ScopeFull
+				}
+				return scope, true
+			}
+		}
+	}
+	return "", false
+}
+
+func extractRawAuthToken(headerOrToken string) string {
+	s := strings.TrimSpace(headerOrToken)
+	if s == "" {
+		return ""
+	}
+	if len(s) >= 7 && strings.EqualFold(s[:7], "Bearer ") {
+		return strings.TrimSpace(s[7:])
+	}
+	if strings.ContainsAny(s, " \t") {
+		return ""
+	}
+	return s
+}
+
+func (s *Server) authenticateBearer(r *http.Request) (protocol.Scope, bool) {
+	// Accept BOTH X-Capy-Token and Authorization: Bearer <token> so Capy works
+	// seamlessly behind reverse proxies that reserve Authorization for proxy auth.
+	if xTok := strings.TrimSpace(r.Header.Get("X-Capy-Token")); xTok != "" {
+		if scope, ok := s.validateToken(r.Context(), xTok); ok {
+			return scope, true
+		}
+	}
+	if auth := strings.TrimSpace(r.Header.Get("Authorization")); auth != "" {
+		if scope, ok := s.validateToken(r.Context(), auth); ok {
+			return scope, true
+		}
+	}
+	return "", false
 }
 
 func (s *Server) authenticateWS(r *http.Request) (protocol.Scope, string, bool) {
@@ -816,7 +1009,7 @@ func (s *Server) authenticateWS(r *http.Request) (protocol.Scope, string, bool) 
 				}
 			}
 			if strings.HasPrefix(p, "capy-bearer.") {
-				if scope, ok := lifecycle.ValidateTokenScope(strings.TrimPrefix(p, "capy-bearer."), s.Tokens()); ok {
+				if scope, ok := s.validateToken(r.Context(), strings.TrimPrefix(p, "capy-bearer.")); ok {
 					return scope, p, true
 				}
 			}

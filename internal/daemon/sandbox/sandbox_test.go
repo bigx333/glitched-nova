@@ -1,0 +1,1307 @@
+package sandbox
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"capy/internal/daemon/lifecycle"
+	"capy/internal/protocol"
+)
+
+func TestBoatAdapter(t *testing.T) {
+	const apiKey = "boat_test_secret_1234567890"
+	const orgHeader = "team_acme"
+
+	var (
+		mu             sync.Mutex
+		deletedConfirm string
+		uploadedInline []byte
+		uploadedSigned []byte
+		signedPutAuth  string
+		forkPatched    string
+	)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Signed upload target requires NO Authorization header per boat-v1.yaml.
+		if r.Method == http.MethodPut && r.URL.Path == "/signed-upload-target" {
+			mu.Lock()
+			signedPutAuth = r.Header.Get("Authorization")
+			uploadedSigned, _ = io.ReadAll(r.Body)
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+
+		if r.Header.Get("Authorization") != "Bearer "+apiKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":      false,
+				"type":    "sandbox.error",
+				"status":  401,
+				"code":    "unauthorized",
+				"message": "Invalid API key",
+			})
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/me":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":   true,
+				"type": "user.info",
+				"user": map[string]any{
+					"id":            "usr_1",
+					"login":         "octocat",
+					"email":         "octocat@example.com",
+					"accountStatus": "active",
+				},
+			})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/sandboxes":
+			if got := r.Header.Get("X-Boat-Org"); got != orgHeader {
+				t.Errorf("expected X-Boat-Org=%q, got %q", orgHeader, got)
+			}
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["type"] != "large" || body["from"] != "capy-base" || body["name"] != "dev-box" {
+				t.Errorf("unexpected create body: %#v", body)
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":         true,
+				"type":       "sandbox.created",
+				"status":     "provisioning",
+				"ttlSeconds": 3600,
+				"sandbox": map[string]any{
+					"id":                "bx_23456789",
+					"name":              "dev-box",
+					"state":             "provisioning",
+					"type":              "large",
+					"labels":            map[string]string{LabelManaged: "true"},
+					"desktopAvailable":  true,
+					"snapshotAvailable": false,
+					"createdAt":         "2026-05-31T12:00:00Z",
+					"updatedAt":         "2026-05-31T12:00:00Z",
+				},
+			})
+
+		case r.Method == http.MethodGet && r.URL.Path == "/sandboxes":
+			cursor := r.URL.Query().Get("cursor")
+			if cursor == "" {
+				next := "page2"
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok":   true,
+					"type": "sandbox.list",
+					"sandboxes": []map[string]any{
+						{"id": "bx_23456789", "name": "dev-box", "state": "idle", "type": "large", "desktopAvailable": true, "snapshotAvailable": true},
+					},
+					"pageInfo": map[string]any{"nextCursor": next, "hasMore": true, "limit": 100},
+				})
+			} else {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok":   true,
+					"type": "sandbox.list",
+					"sandboxes": []map[string]any{
+						{"id": "bx_3456789a", "name": "archived-box", "state": "archived", "type": "default", "desktopAvailable": false, "snapshotAvailable": true},
+					},
+					"pageInfo": map[string]any{"nextCursor": nil, "hasMore": false, "limit": 100},
+				})
+			}
+
+		case r.Method == http.MethodGet && r.URL.Path == "/sandboxes/bx_23456789":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":   true,
+				"type": "sandbox.info",
+				"sandbox": map[string]any{
+					"id":                "bx_23456789",
+					"name":              "dev-box",
+					"state":             "ready",
+					"type":              "large",
+					"ip":                "203.0.113.10",
+					"sshEndpoint":       "203.0.113.10:22001",
+					"desktopAvailable":  true,
+					"desktopUrl":        "https://desktop.on.boat.dev/stream?_token=abc",
+					"snapshotAvailable": true,
+				},
+			})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/sandboxes/bx_23456789/stop":
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":     true,
+				"type":   "sandbox.stopping",
+				"id":     "bx_23456789",
+				"status": "archiving",
+				"sandbox": map[string]any{
+					"id":    "bx_23456789",
+					"name":  "dev-box",
+					"state": "archiving",
+				},
+			})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/sandboxes/bx_23456789/resume":
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":     true,
+				"type":   "sandbox.resuming",
+				"id":     "bx_23456789",
+				"status": "resuming",
+				"sandbox": map[string]any{
+					"id":    "bx_23456789",
+					"name":  "dev-box",
+					"state": "provisioning",
+				},
+			})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/sandboxes/bx_23456789/fork":
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":     true,
+				"type":   "sandbox.forking",
+				"id":     "bx_fork1234",
+				"status": "forking",
+				"sandbox": map[string]any{
+					"id":    "bx_fork1234",
+					"name":  "Sandbox fork",
+					"state": "provisioning",
+				},
+			})
+
+		case r.Method == http.MethodPatch && r.URL.Path == "/sandboxes/bx_fork1234":
+			var body boatUpdateSandboxRequest
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			forkPatched = body.Name
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":   true,
+				"type": "sandbox.info",
+				"sandbox": map[string]any{
+					"id":    "bx_fork1234",
+					"name":  body.Name,
+					"state": "provisioning",
+				},
+			})
+
+		case r.Method == http.MethodDelete && r.URL.Path == "/sandboxes/bx_23456789":
+			confirm := r.Header.Get("X-Ascii-Confirm-Delete")
+			mu.Lock()
+			deletedConfirm = confirm
+			mu.Unlock()
+			if confirm != "bx_23456789" {
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "code": "confirm_delete_mismatch", "message": "X-Ascii-Confirm-Delete must equal sandboxId"})
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "type": "deletion.accepted"})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/saved-snapshots":
+			var body boatSavedSnapshotSaveRequest
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":     true,
+				"type":   "snapshot.saved.saving",
+				"status": "saving",
+				"snapshot": map[string]any{
+					"name":            body.Name,
+					"status":          "saving",
+					"sourceSandboxId": body.SandboxID,
+					"createdAt":       "2026-05-31T12:10:00Z",
+				},
+			})
+
+		case r.Method == http.MethodGet && r.URL.Path == "/saved-snapshots":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":   true,
+				"type": "snapshot.saved.list",
+				"snapshots": []map[string]any{
+					{
+						"name":            "capy-base",
+						"status":          "ready",
+						"sourceSandboxId": "bx_23456789",
+						"snapshotId":      "snap_uuid_1",
+						"sizeBytes":       104857600,
+						"createdAt":       "2026-05-31T12:10:00Z",
+					},
+				},
+			})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/sandboxes/bx_23456789/commands":
+			var body boatCommandRequest
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Detached {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok":        true,
+					"type":      "command.started",
+					"success":   true,
+					"commandId": "cmd_bg_1",
+					"processId": 42,
+					"pid":       1234,
+					"command":   body.Command,
+				})
+			} else {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok":        true,
+					"type":      "command.finished",
+					"success":   true,
+					"commandId": "cmd_sync_1",
+					"exitCode":  0,
+					"stdout":    "hello from boat\n",
+					"stderr":    "",
+					"timedOut":  false,
+				})
+			}
+
+		case r.Method == http.MethodPut && r.URL.Path == "/sandboxes/bx_23456789/files":
+			var body boatFileWriteRequest
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			dec, _ := base64.StdEncoding.DecodeString(body.Content)
+			mu.Lock()
+			uploadedInline = dec
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":       true,
+				"type":     "file.written",
+				"success":  true,
+				"path":     body.Path,
+				"encoding": body.Encoding,
+				"size":     len(dec),
+			})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/sandboxes/bx_23456789/files/upload-url":
+			var body boatFileURLRequest
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":        true,
+				"type":      "file.upload_url",
+				"url":       srv.URL + "/signed-upload-target",
+				"method":    "PUT",
+				"path":      body.Path,
+				"expiresAt": "2026-05-31T13:00:00Z",
+			})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/sandboxes/bx_23456789/sshkey":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":          true,
+				"type":        "ssh_key.configured",
+				"success":     true,
+				"machineIp":   "203.0.113.10",
+				"sshUser":     "user",
+				"sshEndpoint": "203.0.113.10:22001",
+				"hostKey":     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest",
+			})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/sandboxes/bx_23456789/host":
+			var body boatHostPortRequest
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":          true,
+				"type":        "port.hosted",
+				"success":     true,
+				"port":        body.Port,
+				"url":         "https://swift-otter-27480.on.boat.dev?_token=tok_secret_xyz",
+				"isProtected": true,
+				"access":      "private",
+			})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/sandboxes/bx_23456789/desktop":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":         true,
+				"type":       "desktop.url",
+				"success":    true,
+				"desktopUrl": "https://desktop.on.boat.dev/vnc.html?_token=desk123",
+			})
+
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := &BoatAdapter{BaseURL: srv.URL, HTTPClient: srv.Client()}
+	creds := map[string]string{CredAPIKey: apiKey, CredOrg: orgHeader}
+	ctx := context.Background()
+
+	// Validate credentials (valid + unauthorized).
+	status, err := adapter.ValidateCredentials(ctx, creds)
+	if err != nil || status.Valid == nil || !*status.Valid || !strings.Contains(status.MaskedHint, "octocat") {
+		t.Fatalf("ValidateCredentials valid failed: status=%+v err=%v", status, err)
+	}
+	if strings.Contains(status.MaskedHint, apiKey) {
+		t.Fatalf("MaskedHint leaked raw API key: %q", status.MaskedHint)
+	}
+	_, err = adapter.ValidateCredentials(ctx, map[string]string{CredAPIKey: "boat_wrong"})
+	if !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized, got %v", err)
+	}
+
+	// Create.
+	inst, err := adapter.Create(ctx, creds, protocol.SandboxCreateParams{
+		Name:       "dev-box",
+		Size:       "large",
+		SnapshotID: "capy-base",
+		TTLSeconds: 3600,
+		Env:        map[string]string{"FOO": "bar"},
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if inst.ID != "bx_23456789" || inst.State != StateStarting || inst.WorkDir != "/home/user" {
+		t.Fatalf("unexpected created instance: %+v", inst)
+	}
+
+	// List with pagination (2 pages).
+	list, err := adapter.List(ctx, creds)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("List expected 2 items across pages, got len=%d err=%v", len(list), err)
+	}
+	if list[0].State != StateRunning || list[1].State != StateStopped {
+		t.Fatalf("unexpected list states: %s, %s", list[0].State, list[1].State)
+	}
+
+	// Get, Stop, Start.
+	got, err := adapter.Get(ctx, creds, "bx_23456789")
+	if err != nil || got.State != StateRunning || got.ProviderMeta["sshEndpoint"] != "203.0.113.10:22001" {
+		t.Fatalf("Get: %+v err=%v", got, err)
+	}
+	stopped, err := adapter.Stop(ctx, creds, "bx_23456789")
+	if err != nil || stopped.State != StateStopping {
+		t.Fatalf("Stop: %+v err=%v", stopped, err)
+	}
+	resumed, err := adapter.Start(ctx, creds, "bx_23456789")
+	if err != nil || resumed.State != StateStarting {
+		t.Fatalf("Start: %+v err=%v", resumed, err)
+	}
+
+	// Fork + PATCH rename.
+	forked, err := adapter.Fork(ctx, creds, "bx_23456789", "my-fork")
+	if err != nil || forked.ID != "bx_fork1234" || forked.Name != "my-fork" {
+		t.Fatalf("Fork: %+v err=%v", forked, err)
+	}
+	mu.Lock()
+	if forkPatched != "my-fork" {
+		t.Fatalf("expected PATCH rename to my-fork, got %q", forkPatched)
+	}
+	mu.Unlock()
+
+	// Snapshots.
+	snap, err := adapter.CreateSnapshot(ctx, creds, "bx_23456789", "Capy Base!")
+	if err != nil || snap.Name != "capy-base" || snap.Status != "saving" {
+		t.Fatalf("CreateSnapshot: %+v err=%v", snap, err)
+	}
+	snaps, err := adapter.ListSnapshots(ctx, creds)
+	if err != nil || len(snaps) != 1 || snaps[0].ID != "snap_uuid_1" {
+		t.Fatalf("ListSnapshots: %+v err=%v", snaps, err)
+	}
+
+	// Exec (sync + detached).
+	execRes, err := adapter.Exec(ctx, creds, "bx_23456789", protocol.SandboxExecParams{Command: "echo hi", TimeoutSeconds: 9999})
+	if err != nil || execRes.ExitCode != 0 || execRes.Stdout != "hello from boat\n" || execRes.CommandID != "cmd_sync_1" {
+		t.Fatalf("Exec sync: %+v err=%v", execRes, err)
+	}
+	bgRes, err := adapter.Exec(ctx, creds, "bx_23456789", protocol.SandboxExecParams{Command: "sleep 10", Detached: true})
+	if err != nil || bgRes.ExitCode != 0 || bgRes.CommandID != "cmd_bg_1" {
+		t.Fatalf("Exec detached: %+v err=%v", bgRes, err)
+	}
+
+	// FileUploader: inline (<= 5 MiB) AND signed upload-url (> 5 MiB).
+	if err := adapter.UploadFile(ctx, creds, "bx_23456789", "/tmp/small.bin", []byte("small-payload")); err != nil {
+		t.Fatalf("UploadFile inline: %v", err)
+	}
+	largeData := bytes.Repeat([]byte("A"), boatInlineFileMaxBytes+1024)
+	if err := adapter.UploadFile(ctx, creds, "bx_23456789", "/tmp/large.bin", largeData); err != nil {
+		t.Fatalf("UploadFile signed: %v", err)
+	}
+	mu.Lock()
+	if string(uploadedInline) != "small-payload" {
+		t.Fatalf("inline upload mismatch: %q", string(uploadedInline))
+	}
+	if len(uploadedSigned) != len(largeData) || signedPutAuth != "" {
+		t.Fatalf("signed upload mismatch: len=%d auth=%q", len(uploadedSigned), signedPutAuth)
+	}
+	mu.Unlock()
+
+	// SSH key, Host port endpoint, Desktop URL.
+	sshInfo, err := adapter.ConfigureSSHKey(ctx, creds, "bx_23456789", "ssh-ed25519 AAAAC3test")
+	if err != nil || sshInfo.Host != "203.0.113.10" || sshInfo.Port != 22001 || sshInfo.User != "user" {
+		t.Fatalf("ConfigureSSHKey: %+v err=%v", sshInfo, err)
+	}
+	ep, err := adapter.Endpoint(ctx, creds, "bx_23456789", DefaultCapydPort)
+	if err != nil {
+		t.Fatalf("Endpoint: %v", err)
+	}
+	if ep.Transport != EndpointHTTPSProxy || !ep.TLSRequired ||
+		ep.HTTPURL != "https://swift-otter-27480.on.boat.dev?_token=tok_secret_xyz" ||
+		ep.WSURL != "wss://swift-otter-27480.on.boat.dev/ws?_token=tok_secret_xyz" ||
+		ep.QueryParams["_token"] != "tok_secret_xyz" {
+		t.Fatalf("unexpected Boat endpoint: %+v", ep)
+	}
+	deskURL, err := adapter.DesktopURL(ctx, creds, "bx_23456789")
+	if err != nil || !strings.Contains(deskURL, "vnc.html") {
+		t.Fatalf("DesktopURL: %q err=%v", deskURL, err)
+	}
+
+	// Delete with required X-Ascii-Confirm-Delete header.
+	if err := adapter.Delete(ctx, creds, "bx_23456789"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	mu.Lock()
+	if deletedConfirm != "bx_23456789" {
+		t.Fatalf("expected X-Ascii-Confirm-Delete=bx_23456789, got %q", deletedConfirm)
+	}
+	mu.Unlock()
+}
+
+func TestDockerAdapterUnixSocket(t *testing.T) {
+	sockPath := filepath.Join(t.TempDir(), "docker.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	defer ln.Close()
+
+	var (
+		mu          sync.Mutex
+		state       = "running"
+		uploadedTar []byte
+		deleted     bool
+	)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/_ping", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("OK"))
+	})
+	mux.HandleFunc("/"+dockerAPIVersion+"/version", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"Version": "27.4.0", "ApiVersion": "1.47"})
+	})
+	mux.HandleFunc("/"+dockerAPIVersion+"/containers/create", func(w http.ResponseWriter, r *http.Request) {
+		var body dockerCreateRequest
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Labels[LabelManaged] != "true" {
+			t.Errorf("missing %s label: %#v", LabelManaged, body.Labels)
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"Id": "ctr_abc123"})
+	})
+	mux.HandleFunc("/"+dockerAPIVersion+"/containers/ctr_abc123/start", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		state = "running"
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/"+dockerAPIVersion+"/containers/ctr_abc123/stop", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		state = "exited"
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/"+dockerAPIVersion+"/containers/ctr_abc123/json", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		curState := state
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"Id":       "ctr_abc123",
+			"Name":     "/capy-local-box",
+			"Created":  "2026-05-31T12:00:00Z",
+			"Platform": "amd64",
+			"State":    map[string]any{"Status": curState},
+			"Config": map[string]any{
+				"Image":      "ubuntu:24.04",
+				"WorkingDir": "/workspace",
+				"Labels":     map[string]string{LabelManaged: "true", "capy.name": "local-box"},
+			},
+			"NetworkSettings": map[string]any{
+				"Ports": map[string]any{
+					"27480/tcp": []map[string]string{{"HostIp": "127.0.0.1", "HostPort": "49152"}},
+				},
+			},
+		})
+	})
+	mux.HandleFunc("/"+dockerAPIVersion+"/containers/json", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Query().Get("filters"), LabelManaged+"=true") {
+			t.Errorf("expected label filter, got %q", r.URL.Query().Get("filters"))
+		}
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{
+				"Id":      "ctr_abc123",
+				"Names":   []string{"/capy-local-box"},
+				"Image":   "ubuntu:24.04",
+				"Created": time.Now().Unix(),
+				"State":   "running",
+				"Labels":  map[string]string{LabelManaged: "true", "capy.name": "local-box"},
+				"Ports": []map[string]any{
+					{"IP": "127.0.0.1", "PrivatePort": DefaultCapydPort, "PublicPort": 49152, "Type": "tcp"},
+				},
+			},
+		})
+	})
+	mux.HandleFunc("/"+dockerAPIVersion+"/containers/ctr_abc123/exec", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec_1"})
+	})
+	mux.HandleFunc("/"+dockerAPIVersion+"/exec/exec_1/start", func(w http.ResponseWriter, r *http.Request) {
+		// Emit multiplexed stdout (type 1) + stderr (type 2) frames.
+		var buf bytes.Buffer
+		writeDockerFrame := func(stream byte, s string) {
+			hdr := make([]byte, 8)
+			hdr[0] = stream
+			binary.BigEndian.PutUint32(hdr[4:8], uint32(len(s)))
+			buf.Write(hdr)
+			buf.WriteString(s)
+		}
+		writeDockerFrame(1, "stdout-line\n")
+		writeDockerFrame(2, "stderr-warn\n")
+		_, _ = w.Write(buf.Bytes())
+	})
+	mux.HandleFunc("/"+dockerAPIVersion+"/exec/exec_1/json", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"Running": false, "ExitCode": 0})
+	})
+	mux.HandleFunc("/"+dockerAPIVersion+"/containers/ctr_abc123/archive", func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		uploadedTar = raw
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/"+dockerAPIVersion+"/containers/ctr_abc123", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			mu.Lock()
+			deleted = true
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		http.NotFound(w, r)
+	})
+
+	srv := &http.Server{Handler: mux}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	adapter := &DockerAdapter{SocketPath: sockPath}
+	ctx := context.Background()
+
+	status, err := adapter.ValidateCredentials(ctx, nil)
+	if err != nil || !status.Configured || status.Source != "socket" || status.Valid == nil || !*status.Valid {
+		t.Fatalf("ValidateCredentials: %+v err=%v", status, err)
+	}
+
+	inst, err := adapter.Create(ctx, nil, protocol.SandboxCreateParams{Name: "local-box", Size: "default"})
+	if err != nil || inst.ID != "ctr_abc123" || inst.State != StateRunning || inst.HTTPURL != "http://127.0.0.1:49152" {
+		t.Fatalf("Create: %+v err=%v", inst, err)
+	}
+
+	list, err := adapter.List(ctx, nil)
+	if err != nil || len(list) != 1 || list[0].WSURL != "ws://127.0.0.1:49152/ws" {
+		t.Fatalf("List: %+v err=%v", list, err)
+	}
+
+	execRes, err := adapter.Exec(ctx, nil, "ctr_abc123", protocol.SandboxExecParams{Command: "echo hi"})
+	if err != nil || execRes.ExitCode != 0 || execRes.Stdout != "stdout-line\n" || execRes.Stderr != "stderr-warn\n" {
+		t.Fatalf("Exec: %+v err=%v", execRes, err)
+	}
+
+	if err := adapter.UploadFile(ctx, nil, "ctr_abc123", "/tmp/hello.txt", []byte("tar-content")); err != nil {
+		t.Fatalf("UploadFile: %v", err)
+	}
+	mu.Lock()
+	tr := tar.NewReader(bytes.NewReader(uploadedTar))
+	hdr, herr := tr.Next()
+	content, _ := io.ReadAll(tr)
+	mu.Unlock()
+	if herr != nil || hdr.Name != "hello.txt" || string(content) != "tar-content" {
+		t.Fatalf("uploaded tar mismatch: hdr=%+v content=%q err=%v", hdr, string(content), herr)
+	}
+
+	ep, err := adapter.Endpoint(ctx, nil, "ctr_abc123", DefaultCapydPort)
+	if err != nil || ep.Transport != EndpointDirect || ep.HTTPURL != "http://127.0.0.1:49152" || ep.WSURL != "ws://127.0.0.1:49152/ws" {
+		t.Fatalf("Endpoint: %+v err=%v", ep, err)
+	}
+
+	stopped, err := adapter.Stop(ctx, nil, "ctr_abc123")
+	if err != nil || stopped.State != StateStopped {
+		t.Fatalf("Stop: %+v err=%v", stopped, err)
+	}
+	started, err := adapter.Start(ctx, nil, "ctr_abc123")
+	if err != nil || started.State != StateRunning {
+		t.Fatalf("Start: %+v err=%v", started, err)
+	}
+	if err := adapter.Delete(ctx, nil, "ctr_abc123"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	mu.Lock()
+	if !deleted {
+		t.Fatalf("expected container delete call")
+	}
+	mu.Unlock()
+}
+
+func TestDaytonaAdapter(t *testing.T) {
+	const apiKey = "dtn_test_key_9999"
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+apiKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/sandbox":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"id": "dtn_sb_1", "name": "work-1", "state": "started"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/sandbox":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "dtn_sb_1", "name": "work-1", "state": "started",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/sandbox/dtn_sb_1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "dtn_sb_1", "name": "work-1", "state": "started",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/sandbox/dtn_sb_1/stop":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "dtn_sb_1", "state": "stopped"})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/sandbox/dtn_sb_1/start":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "dtn_sb_1", "state": "started"})
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/sandbox/dtn_sb_1":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/sandbox/dtn_sb_1/toolbox-proxy-url":
+			_ = json.NewEncoder(w).Encode(map[string]string{"url": srv.URL + "/toolbox"})
+		case r.Method == http.MethodPost && r.URL.Path == "/toolbox/dtn_sb_1/process/execute":
+			_ = json.NewEncoder(w).Encode(map[string]any{"exitCode": 0, "result": "daytona-ok\n"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/sandbox/dtn_sb_1/ports/27480/preview-url":
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"url":   "https://27480-dtn_sb_1.proxy.daytona.work",
+				"token": "preview_tok_abc",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := &DaytonaAdapter{BaseURL: srv.URL + "/api", ToolboxBaseURL: srv.URL + "/toolbox", HTTPClient: srv.Client()}
+	creds := map[string]string{CredAPIKey: apiKey}
+	ctx := context.Background()
+
+	st, err := adapter.ValidateCredentials(ctx, creds)
+	if err != nil || st.Valid == nil || !*st.Valid {
+		t.Fatalf("ValidateCredentials: %+v err=%v", st, err)
+	}
+	inst, err := adapter.Create(ctx, creds, protocol.SandboxCreateParams{Name: "work-1", Size: "default"})
+	if err != nil || inst.ID != "dtn_sb_1" || inst.State != StateRunning {
+		t.Fatalf("Create: %+v err=%v", inst, err)
+	}
+	list, err := adapter.List(ctx, creds)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("List: %+v err=%v", list, err)
+	}
+	res, err := adapter.Exec(ctx, creds, "dtn_sb_1", protocol.SandboxExecParams{Command: "uname -a"})
+	if err != nil || res.Stdout != "daytona-ok\n" {
+		t.Fatalf("Exec: %+v err=%v", res, err)
+	}
+	ep, err := adapter.Endpoint(ctx, creds, "dtn_sb_1", DefaultCapydPort)
+	if err != nil || ep.Headers["X-Daytona-Preview-Token"] != "preview_tok_abc" || ep.WSURL != "wss://27480-dtn_sb_1.proxy.daytona.work/ws" {
+		t.Fatalf("Endpoint: %+v err=%v", ep, err)
+	}
+	if stopped, err := adapter.Stop(ctx, creds, "dtn_sb_1"); err != nil || stopped.State != StateStopped {
+		t.Fatalf("Stop: %+v err=%v", stopped, err)
+	}
+	if started, err := adapter.Start(ctx, creds, "dtn_sb_1"); err != nil || started.State != StateRunning {
+		t.Fatalf("Start: %+v err=%v", started, err)
+	}
+	if err := adapter.Delete(ctx, creds, "dtn_sb_1"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+}
+
+func TestSpritesAdapter(t *testing.T) {
+	const token = "spr_test_token_1234"
+	var serviceRegistered bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sprites":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sprites": []map[string]any{
+					{"name": "my-sprite", "url": "https://my-sprite-org.sprites.app", "status": "running"},
+				},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/v1/sprites/my-sprite":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name": "my-sprite", "url": "https://my-sprite-org.sprites.app", "status": "running",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sprites/my-sprite":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name": "my-sprite", "url": "https://my-sprite-org.sprites.app", "status": "running",
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/v1/sprites/my-sprite/services/capyd":
+			serviceRegistered = true
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/sprites/my-sprite/services/capyd/start":
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/sprites/my-sprite/services/capyd/stop":
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/sprites/my-sprite/exec":
+			_ = json.NewEncoder(w).Encode(map[string]any{"exit_code": 0, "stdout": "sprite-ok\n"})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/sprites/my-sprite/checkpoints":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "cp_1", "comment": "base-cp", "create_time": "2026-05-31T12:00:00Z"})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sprites/my-sprite/checkpoints":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"checkpoints": []map[string]any{{"id": "cp_1", "comment": "base-cp", "create_time": "2026-05-31T12:00:00Z"}},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/v1/sprites/my-sprite/fs/write":
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/sprites/my-sprite":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := &SpritesAdapter{BaseURL: srv.URL + "/v1", HTTPClient: srv.Client()}
+	creds := map[string]string{CredAPIKey: token}
+	ctx := context.Background()
+
+	st, err := adapter.ValidateCredentials(ctx, creds)
+	if err != nil || st.Valid == nil || !*st.Valid {
+		t.Fatalf("ValidateCredentials: %+v err=%v", st, err)
+	}
+	inst, err := adapter.Create(ctx, creds, protocol.SandboxCreateParams{Name: "my-sprite"})
+	if err != nil || inst.ID != "my-sprite" || inst.State != StateRunning {
+		t.Fatalf("Create: %+v err=%v", inst, err)
+	}
+	res, err := adapter.Exec(ctx, creds, "my-sprite", protocol.SandboxExecParams{Command: "echo ok"})
+	if err != nil || res.Stdout != "sprite-ok\n" {
+		t.Fatalf("Exec: %+v err=%v", res, err)
+	}
+	if err := adapter.UploadFile(ctx, creds, "my-sprite", "/tmp/a.bin", []byte("data")); err != nil {
+		t.Fatalf("UploadFile: %v", err)
+	}
+	ep, err := adapter.Endpoint(ctx, creds, "my-sprite", DefaultCapydPort)
+	if err != nil || !serviceRegistered || ep.TokenHeader != "X-Capy-Token" ||
+		ep.WSURL != "wss://my-sprite-org.sprites.app/ws" || ep.Headers["Authorization"] != "Bearer "+token {
+		t.Fatalf("Endpoint: %+v registered=%v err=%v", ep, serviceRegistered, err)
+	}
+	cp, err := adapter.CreateSnapshot(ctx, creds, "my-sprite", "base-cp")
+	if err != nil || cp.ID != "cp_1" {
+		t.Fatalf("CreateSnapshot: %+v err=%v", cp, err)
+	}
+	cps, err := adapter.ListSnapshots(ctx, creds)
+	if err != nil || len(cps) != 1 {
+		t.Fatalf("ListSnapshots: %+v err=%v", cps, err)
+	}
+	if stopped, err := adapter.Stop(ctx, creds, "my-sprite"); err != nil || stopped.State != StateStopped {
+		t.Fatalf("Stop: %+v err=%v", stopped, err)
+	}
+	if started, err := adapter.Start(ctx, creds, "my-sprite"); err != nil || started.State != StateRunning {
+		t.Fatalf("Start: %+v err=%v", started, err)
+	}
+	if err := adapter.Delete(ctx, creds, "my-sprite"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+}
+
+func TestE2BAdapter(t *testing.T) {
+	const apiKey = "e2b_test_secret_7777"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/envd/process.Process/Start" {
+			if r.Header.Get("Content-Type") != "application/connect+json" ||
+				r.Header.Get("Connect-Protocol-Version") != "1" ||
+				r.Header.Get("E2b-Sandbox-Id") != "sbx_e2b_1" ||
+				r.Header.Get("X-Access-Token") != "envd_tok_1" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			// Verify 5-byte Connect-RPC frame on request.
+			reqBytes, _ := io.ReadAll(r.Body)
+			if len(reqBytes) < 5 || int(binary.BigEndian.Uint32(reqBytes[1:5])) != len(reqBytes)-5 {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			var out bytes.Buffer
+			frame1, _ := json.Marshal(map[string]any{"event": map[string]any{"start": map[string]any{"pid": 99}}})
+			frame2, _ := json.Marshal(map[string]any{"event": map[string]any{"data": map[string]any{
+				"stdout": base64.StdEncoding.EncodeToString([]byte("e2b-stdout\n")),
+				"stderr": base64.StdEncoding.EncodeToString([]byte("e2b-stderr\n")),
+			}}})
+			frame3, _ := json.Marshal(map[string]any{"event": map[string]any{"end": map[string]any{"exitCode": 0}}})
+			out.Write(encodeConnectFrame(0x00, frame1))
+			out.Write(encodeConnectFrame(0x00, frame2))
+			out.Write(encodeConnectFrame(0x00, frame3))
+			out.Write(encodeConnectFrame(0x02, []byte("{}")))
+			w.Header().Set("Content-Type", "application/connect+json")
+			_, _ = w.Write(out.Bytes())
+			return
+		}
+
+		if r.Header.Get("X-API-Key") != apiKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/sandboxes":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sandboxID":          "sbx_e2b_1",
+				"templateID":         "base",
+				"state":              "running",
+				"domain":             "e2b.app",
+				"envdAccessToken":    "envd_tok_1",
+				"trafficAccessToken": "traffic_tok_1",
+				"metadata":           map[string]string{"capy.name": "e2b-box"},
+				"startedAt":          "2026-05-31T12:00:00Z",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/sandboxes":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"sandboxID": "sbx_e2b_1", "templateID": "base", "state": "running", "metadata": map[string]string{"capy.name": "e2b-box"}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/sandboxes/sbx_e2b_1/pause":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/sandboxes/sbx_e2b_1/connect":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sandboxID":          "sbx_e2b_1",
+				"templateID":         "base",
+				"state":              "running",
+				"envdAccessToken":    "envd_tok_1",
+				"trafficAccessToken": "traffic_tok_1",
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/sandboxes/sbx_e2b_1":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := &E2BAdapter{BaseURL: srv.URL, EnvdBaseURL: srv.URL + "/envd", HTTPClient: srv.Client()}
+	creds := map[string]string{CredAPIKey: apiKey}
+	ctx := context.Background()
+
+	st, err := adapter.ValidateCredentials(ctx, creds)
+	if err != nil || st.Valid == nil || !*st.Valid {
+		t.Fatalf("ValidateCredentials: %+v err=%v", st, err)
+	}
+	inst, err := adapter.Create(ctx, creds, protocol.SandboxCreateParams{Name: "e2b-box"})
+	if err != nil || inst.ID != "sbx_e2b_1" || inst.State != StateRunning {
+		t.Fatalf("Create: %+v err=%v", inst, err)
+	}
+	res, err := adapter.Exec(ctx, creds, "sbx_e2b_1", protocol.SandboxExecParams{Command: "echo hi"})
+	if err != nil || res.ExitCode != 0 || res.Stdout != "e2b-stdout\n" || res.Stderr != "e2b-stderr\n" || res.CommandID != "99" {
+		t.Fatalf("Exec Connect-RPC: %+v err=%v", res, err)
+	}
+	ep, err := adapter.Endpoint(ctx, creds, "sbx_e2b_1", DefaultCapydPort)
+	if err != nil || ep.HTTPURL != "https://27480-sbx_e2b_1.e2b.app" || ep.WSURL != "wss://27480-sbx_e2b_1.e2b.app/ws" ||
+		ep.Headers["e2b-traffic-access-token"] != "traffic_tok_1" {
+		t.Fatalf("Endpoint: %+v err=%v", ep, err)
+	}
+	if stopped, err := adapter.Stop(ctx, creds, "sbx_e2b_1"); err != nil || stopped.State != StateStopped {
+		t.Fatalf("Stop: %+v err=%v", stopped, err)
+	}
+	if started, err := adapter.Start(ctx, creds, "sbx_e2b_1"); err != nil || started.State != StateRunning {
+		t.Fatalf("Start: %+v err=%v", started, err)
+	}
+	if err := adapter.Delete(ctx, creds, "sbx_e2b_1"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+}
+
+type mockKeychain struct {
+	mu          sync.Mutex
+	unsupported bool
+	items       map[string][]byte
+}
+
+func (m *mockKeychain) Get(key string) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.unsupported {
+		return nil, errors.ErrUnsupported
+	}
+	v, ok := m.items[key]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return append([]byte(nil), v...), nil
+}
+
+func (m *mockKeychain) Set(key string, value []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.unsupported {
+		return errors.ErrUnsupported
+	}
+	if m.items == nil {
+		m.items = map[string][]byte{}
+	}
+	m.items[key] = append([]byte(nil), value...)
+	return nil
+}
+
+func (m *mockKeychain) Delete(key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.unsupported {
+		return errors.ErrUnsupported
+	}
+	delete(m.items, key)
+	return nil
+}
+
+func TestSecretStoreFallbackEnvAndRedaction(t *testing.T) {
+	// 1. OS Keychain mock path.
+	kc := &mockKeychain{}
+	storeKC := NewSecretStoreWithOptions(SecretStoreOptions{
+		DataDir:   t.TempDir(),
+		Backend:   kc,
+		EnvLookup: func(string) string { return "" },
+	})
+	rawSecret := "boat_super_secret_token_9876"
+	if err := storeKC.Set(protocol.SandboxProviderBoat, map[string]string{CredAPIKey: rawSecret}); err != nil {
+		t.Fatalf("Set keychain: %v", err)
+	}
+	st := storeKC.Status(protocol.SandboxProviderBoat)
+	if !st.Configured || st.Source != "keychain" || st.MaskedHint != "boat_...9876" {
+		t.Fatalf("unexpected keychain status: %+v", st)
+	}
+	statusJSON, _ := json.Marshal(st)
+	if strings.Contains(string(statusJSON), rawSecret) {
+		t.Fatalf("Status JSON leaked raw secret: %s", string(statusJSON))
+	}
+	got, err := storeKC.Get(protocol.SandboxProviderBoat)
+	if err != nil || got[CredAPIKey] != rawSecret {
+		t.Fatalf("Get keychain: %+v err=%v", got, err)
+	}
+
+	// 2. Fallback to atomic 0600 file when keychain returns errors.ErrUnsupported.
+	dir := t.TempDir()
+	storeFile := NewSecretStoreWithOptions(SecretStoreOptions{
+		DataDir:   dir,
+		Backend:   &mockKeychain{unsupported: true},
+		EnvLookup: func(string) string { return "" },
+	})
+	if err := storeFile.Set(protocol.SandboxProviderDaytona, map[string]string{
+		CredAPIKey:  "dtn_file_secret_abcd",
+		CredBaseURL: "https://daytona.internal/api",
+	}); err != nil {
+		t.Fatalf("Set file fallback: %v", err)
+	}
+	fi, err := os.Stat(storeFile.FallbackFilePath())
+	if err != nil {
+		t.Fatalf("stat fallback file: %v", err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("expected 0600 permissions on sandbox-secrets.json, got %04o", perm)
+	}
+	stFile := storeFile.Status(protocol.SandboxProviderDaytona)
+	if !stFile.Configured || stFile.Source != "file" || stFile.MaskedHint != "dtn_...abcd" || stFile.BaseURL != "https://daytona.internal/api" {
+		t.Fatalf("unexpected file status: %+v", stFile)
+	}
+	if err := storeFile.Delete(protocol.SandboxProviderDaytona); err != nil {
+		t.Fatalf("Delete file fallback: %v", err)
+	}
+	if stAfter := storeFile.Status(protocol.SandboxProviderDaytona); stAfter.Configured || stAfter.Source != "none" {
+		t.Fatalf("expected unconfigured after delete, got %+v", stAfter)
+	}
+
+	// 3. Env-var fallback (BOAT_API_KEY, DAYTONA_API_KEY, SPRITES_TOKEN, E2B_API_KEY).
+	envMap := map[string]string{
+		"BOAT_API_KEY":    "boat_env_secret_1111",
+		"DAYTONA_API_KEY": "dtn_env_secret_2222",
+		"SPRITES_TOKEN":   "spr_env_secret_3333",
+		"E2B_API_KEY":     "e2b_env_secret_4444",
+	}
+	storeEnv := NewSecretStoreWithOptions(SecretStoreOptions{
+		DataDir:         t.TempDir(),
+		DisableKeychain: true,
+		EnvLookup:       func(k string) string { return envMap[k] },
+	})
+	for _, pid := range []protocol.SandboxProviderID{
+		protocol.SandboxProviderBoat,
+		protocol.SandboxProviderDaytona,
+		protocol.SandboxProviderSprites,
+		protocol.SandboxProviderE2B,
+	} {
+		est := storeEnv.Status(pid)
+		if !est.Configured || est.Source != "env" || est.MaskedHint == "" {
+			t.Fatalf("env fallback status for %s failed: %+v", pid, est)
+		}
+		creds, err := storeEnv.Get(pid)
+		if err != nil || creds[CredAPIKey] == "" {
+			t.Fatalf("env fallback get for %s failed: %+v err=%v", pid, creds, err)
+		}
+		if strings.Contains(est.MaskedHint, creds[CredAPIKey]) {
+			t.Fatalf("env status leaked raw key for %s", pid)
+		}
+	}
+}
+
+type mockBootstrapAdapter struct {
+	mu           sync.Mutex
+	endpoint     EndpointInfo
+	execCalls    []protocol.SandboxExecParams
+	uploadedPath string
+	uploadedData []byte
+}
+
+func (m *mockBootstrapAdapter) ID() protocol.SandboxProviderID { return protocol.SandboxProviderBoat }
+func (m *mockBootstrapAdapter) Info() protocol.SandboxProviderInfo {
+	return protocol.SandboxProviderInfo{
+		ID: protocol.SandboxProviderBoat,
+		Capabilities: protocol.SandboxCapabilities{
+			SupportsPortProxy: true,
+		},
+	}
+}
+func (m *mockBootstrapAdapter) ValidateCredentials(context.Context, map[string]string) (protocol.SandboxCredentialStatus, error) {
+	return protocol.SandboxCredentialStatus{Configured: true, Valid: boolPtr(true)}, nil
+}
+func (m *mockBootstrapAdapter) Create(context.Context, map[string]string, protocol.SandboxCreateParams) (protocol.SandboxInstance, error) {
+	return protocol.SandboxInstance{}, nil
+}
+func (m *mockBootstrapAdapter) List(context.Context, map[string]string) ([]protocol.SandboxInstance, error) {
+	return nil, nil
+}
+func (m *mockBootstrapAdapter) Get(context.Context, map[string]string, string) (protocol.SandboxInstance, error) {
+	return protocol.SandboxInstance{}, nil
+}
+func (m *mockBootstrapAdapter) Start(context.Context, map[string]string, string) (protocol.SandboxInstance, error) {
+	return protocol.SandboxInstance{}, nil
+}
+func (m *mockBootstrapAdapter) Stop(context.Context, map[string]string, string) (protocol.SandboxInstance, error) {
+	return protocol.SandboxInstance{}, nil
+}
+func (m *mockBootstrapAdapter) Delete(context.Context, map[string]string, string) error { return nil }
+func (m *mockBootstrapAdapter) Exec(_ context.Context, _ map[string]string, _ string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+	m.mu.Lock()
+	m.execCalls = append(m.execCalls, params)
+	m.mu.Unlock()
+	if strings.Contains(params.Command, "command -v capyd") && !strings.Contains(params.Command, "nohup") {
+		return protocol.SandboxExecResult{ExitCode: 1}, nil // not installed yet
+	}
+	return protocol.SandboxExecResult{ExitCode: 0}, nil
+}
+func (m *mockBootstrapAdapter) Endpoint(_ context.Context, _ map[string]string, _ string, _ int) (EndpointInfo, error) {
+	return m.endpoint, nil
+}
+func (m *mockBootstrapAdapter) UploadFile(_ context.Context, _ map[string]string, _ string, remotePath string, data []byte) error {
+	m.mu.Lock()
+	m.uploadedPath = remotePath
+	m.uploadedData = append([]byte(nil), data...)
+	m.mu.Unlock()
+	return nil
+}
+
+// mockBootstrapExecOnlyAdapter does NOT implement FileUploader to exercise chunked base64 upload fallback.
+type mockBootstrapExecOnlyAdapter struct {
+	*mockBootstrapAdapter
+}
+
+func (m *mockBootstrapExecOnlyAdapter) ID() protocol.SandboxProviderID {
+	return protocol.SandboxProviderDaytona
+}
+
+func TestBootstrapCapydRoundtrip(t *testing.T) {
+	origInterval := BootstrapPollInterval
+	origTimeout := BootstrapHealthTimeout
+	BootstrapPollInterval = 10 * time.Millisecond
+	BootstrapHealthTimeout = 3 * time.Second
+	t.Cleanup(func() {
+		BootstrapPollInterval = origInterval
+		BootstrapHealthTimeout = origTimeout
+	})
+
+	var healthHits atomic.Int32
+	healthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("X-Proxy-Auth") != "proxy-ok" || r.URL.Query().Get("_token") != "qtok" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if healthHits.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(protocol.HealthStatus{Ready: true, Version: "0.1.0-test"})
+	}))
+	defer healthSrv.Close()
+
+	fakeBinPath := filepath.Join(t.TempDir(), "capyd-linux-amd64")
+	fakeBinContent := []byte("ELF-FAKE-CAPYD-BINARY-PAYLOAD-FOR-TEST")
+	if err := os.WriteFile(fakeBinPath, fakeBinContent, 0o755); err != nil {
+		t.Fatalf("write fake binary: %v", err)
+	}
+
+	// 1. With FileUploader adapter.
+	mock := &mockBootstrapAdapter{
+		endpoint: EndpointInfo{
+			Transport:   EndpointHTTPSProxy,
+			HTTPURL:     healthSrv.URL,
+			WSURL:       httpToWSURL(healthSrv.URL),
+			Headers:     map[string]string{"X-Proxy-Auth": "proxy-ok"},
+			QueryParams: map[string]string{"_token": "qtok"},
+		},
+	}
+	inst := protocol.SandboxInstance{ID: "bx_boot1", ProviderID: protocol.SandboxProviderBoat, Arch: "amd64"}
+	ep, err := BootstrapCapyd(context.Background(), mock, nil, inst, fakeBinPath, "remote_tok_abc", DefaultCapydPort)
+	if err != nil {
+		t.Fatalf("BootstrapCapyd with FileUploader: %v", err)
+	}
+	if ep.HTTPURL != healthSrv.URL || healthHits.Load() < 2 {
+		t.Fatalf("unexpected endpoint or health hits=%d: %+v", healthHits.Load(), ep)
+	}
+	// Verify uploaded gzip decompresses back to fakeBinContent.
+	gzr, err := gzip.NewReader(bytes.NewReader(mock.uploadedData))
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	decompressed, _ := io.ReadAll(gzr)
+	_ = gzr.Close()
+	if !bytes.Equal(decompressed, fakeBinContent) {
+		t.Fatalf("uploaded binary mismatch: got %q", string(decompressed))
+	}
+	// Verify launch command included --data-dir, --listen, Detached=true, and CAPY_REMOTE_TOKEN env.
+	foundLaunch := false
+	for _, call := range mock.execCalls {
+		if call.Detached &&
+			strings.Contains(call.Command, "--data-dir") &&
+			strings.Contains(call.Command, "--listen '0.0.0.0:27480'") &&
+			call.Env[lifecycle.EnvRemoteToken] == "remote_tok_abc" {
+			foundLaunch = true
+		}
+	}
+	if !foundLaunch {
+		t.Fatalf("expected detached capyd launch exec call, got: %+v", mock.execCalls)
+	}
+
+	// 2. Without FileUploader (chunked base64 exec fallback).
+	execOnly := &mockBootstrapExecOnlyAdapter{
+		mockBootstrapAdapter: &mockBootstrapAdapter{
+			endpoint: mock.endpoint,
+		},
+	}
+	if _, err := BootstrapCapyd(context.Background(), execOnly, nil, inst, fakeBinPath, "remote_tok_abc", DefaultCapydPort); err != nil {
+		t.Fatalf("BootstrapCapyd base64 fallback: %v", err)
+	}
+	foundB64 := false
+	for _, call := range execOnly.execCalls {
+		if strings.Contains(call.Command, "base64 -d") {
+			foundB64 = true
+		}
+	}
+	if !foundB64 {
+		t.Fatalf("expected base64 decode step in exec fallback")
+	}
+}
+
+func TestRegistryEndToEnd(t *testing.T) {
+	boatSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/me":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "type": "user.info", "user": map[string]any{"login": "capydev"}})
+		case r.Method == http.MethodPost && r.URL.Path == "/sandboxes":
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "type": "sandbox.created", "status": "ready",
+				"sandbox": map[string]any{"id": "bx_reg12345", "name": "reg-box", "state": "ready", "type": "default"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/sandboxes/bx_reg12345/host":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "type": "port.hosted", "success": true, "port": 27480,
+				"url": "https://reg-27480.on.boat.dev?_token=t1",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer boatSrv.Close()
+
+	secrets := NewSecretStoreWithOptions(SecretStoreOptions{
+		DataDir:         t.TempDir(),
+		DisableKeychain: true,
+		EnvLookup:       func(string) string { return "" },
+	})
+	reg := NewRegistry(secrets)
+	// Point built-in Boat adapter at test server and Docker at a non-existent temp socket for fast probe.
+	reg.Register(&BoatAdapter{BaseURL: boatSrv.URL, HTTPClient: boatSrv.Client()})
+	reg.Register(&DockerAdapter{SocketPath: filepath.Join(t.TempDir(), "missing.sock")})
+
+	ctx := context.Background()
+	providers := reg.ListProviders(ctx)
+	if len(providers) != 5 {
+		t.Fatalf("expected 5 registered providers, got %d", len(providers))
+	}
+
+	// Set and test Boat credentials through Registry.
+	setStatus, err := reg.SetCredentials(ctx, protocol.SandboxSetCredentialsParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		APIKey:     "boat_registry_secret_5555",
+	})
+	if err != nil || !setStatus.Configured || setStatus.MaskedHint != "boat_...5555" {
+		t.Fatalf("SetCredentials: %+v err=%v", setStatus, err)
+	}
+	testStatus, err := reg.TestCredentials(ctx, protocol.SandboxTestCredentialsParams{
+		ProviderID: protocol.SandboxProviderBoat,
+	})
+	if err != nil || testStatus.Valid == nil || !*testStatus.Valid {
+		t.Fatalf("TestCredentials: %+v err=%v", testStatus, err)
+	}
+
+	// Create + EnsureEndpoint via Registry.
+	inst, err := reg.Create(ctx, protocol.SandboxCreateParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		Name:       "reg-box",
+	})
+	if err != nil || inst.ID != "bx_reg12345" {
+		t.Fatalf("Registry.Create: %+v err=%v", inst, err)
+	}
+	ep, err := reg.EnsureEndpoint(ctx, protocol.SandboxProviderBoat, "bx_reg12345", DefaultCapydPort)
+	if err != nil || ep.WSURL != "wss://reg-27480.on.boat.dev/ws?_token=t1" {
+		t.Fatalf("Registry.EnsureEndpoint: %+v err=%v", ep, err)
+	}
+
+	// Unsupported optional capability (Fork on Docker) returns ErrNotSupported.
+	_, err = reg.Fork(ctx, protocol.SandboxProviderDocker, "ctr_1", "fork1")
+	if !errors.Is(err, ErrNotSupported) {
+		t.Fatalf("expected ErrNotSupported for Docker Fork, got %v", err)
+	}
+
+	// Unknown provider returns ErrProviderNotFound.
+	_, err = reg.Adapter("unknown-cloud")
+	if !errors.Is(err, ErrProviderNotFound) {
+		t.Fatalf("expected ErrProviderNotFound, got %v", err)
+	}
+}

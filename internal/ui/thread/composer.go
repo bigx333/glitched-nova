@@ -79,6 +79,8 @@ type composerState struct {
 	TagIDs         []string
 
 	// HomeView-specific launch configuration
+	HostID                  string
+	HostProvidersRequested  map[string]bool
 	ProjectID               string
 	RunOn                   string // "worktree" | "checkout" | "existing_worktree" | "scratch"
 	WorktreePath            string
@@ -203,6 +205,13 @@ func runBackend(st *state.AppState, work func(ctx context.Context) error, apply 
 // groupedProviders returns providers and live-discovered models strictly from
 // AppState (hydrated from daemon CLI probes). Never fabricates hardcoded models.
 func groupedProviders(st *state.AppState) []providerModelGroup {
+	return groupedProvidersForHost(st, "")
+}
+
+// groupedProvidersForHost returns providers and live-discovered models scoped to
+// hostID, falling back cleanly to local models when hostID is local, empty, or
+// has not yet reported remote models.
+func groupedProvidersForHost(st *state.AppState, hostID string) []providerModelGroup {
 	byProv := make(map[string]*providerModelGroup)
 	order := make([]string, 0, 4)
 
@@ -239,7 +248,13 @@ func groupedProviders(st *state.AppState) []providerModelGroup {
 	}
 
 	if st != nil {
-		for _, pr := range st.Providers {
+		provs := st.ProvidersForHost(hostID)
+		models := st.ModelsForHost(hostID)
+		if len(provs) == 0 && len(models) == 0 && st.IsRemoteHost(hostID) {
+			provs = st.ProvidersForHost("")
+			models = st.ModelsForHost("")
+		}
+		for _, pr := range provs {
 			g := ensureGroup(pr.ID, pr.Name, pr.DefaultModel, pr.Available, pr.Authenticated)
 			for _, m := range pr.Models {
 				if m.ID != "" && m.Enabled {
@@ -247,7 +262,7 @@ func groupedProviders(st *state.AppState) []providerModelGroup {
 				}
 			}
 		}
-		for _, m := range st.Models {
+		for _, m := range models {
 			if m.ID == "" || !m.Enabled {
 				continue
 			}
@@ -267,6 +282,18 @@ func groupedProviders(st *state.AppState) []providerModelGroup {
 		out = append(out, *byProv[id])
 	}
 	return out
+}
+
+func activeHostForComposer(st *state.AppState, cs *composerState, threadID string) string {
+	if threadID != "" && st != nil {
+		if th, ok := st.FindThread(threadID); ok && th.HostID != "" {
+			return th.HostID
+		}
+	}
+	if cs != nil {
+		return cs.HostID
+	}
+	return ""
 }
 
 func isDefaultProviderModel(g providerModelGroup, m protocol.ModelInfo) bool {
@@ -444,7 +471,8 @@ func resolveComposerDefaults(cs *composerState, st *state.AppState, threadID str
 		}
 	}
 
-	groups := groupedProviders(st)
+	hostID := activeHostForComposer(st, cs, threadID)
+	groups := groupedProvidersForHost(st, hostID)
 	if len(groups) == 0 {
 		return
 	}
@@ -473,8 +501,12 @@ func resolveComposerDefaults(cs *composerState, st *state.AppState, threadID str
 }
 
 func modelDisplayName(st *state.AppState, providerID, modelID string) string {
+	return modelDisplayNameForHost(st, "", providerID, modelID)
+}
+
+func modelDisplayNameForHost(st *state.AppState, hostID, providerID, modelID string) string {
 	trimmed := strings.TrimSpace(modelID)
-	groups := groupedProviders(st)
+	groups := groupedProvidersForHost(st, hostID)
 	if trimmed != "" && !strings.EqualFold(trimmed, "default") && !strings.EqualFold(trimmed, "cli default") {
 		for _, g := range groups {
 			if providerID != "" && g.ProviderID != providerID {
@@ -515,15 +547,18 @@ func modelDisplayName(st *state.AppState, providerID, modelID string) string {
 	return "Select model"
 }
 
-func refreshComposerModels(st *state.AppState) {
+func refreshComposerModels(st *state.AppState, hostID string) {
 	if st == nil || st.Backend == nil {
 		return
 	}
 	st.ProvidersLoading = true
 	var res protocol.ProviderListResult
 	runBackend(st, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodProviderProbe, protocol.ProviderProbeParams{}, &res); err == nil {
+		if err := st.Backend.Call(ctx, protocol.MethodProviderProbe, protocol.ProviderProbeParams{HostID: hostID}, &res); err == nil {
 			return nil
+		}
+		if st.IsRemoteHost(hostID) {
+			return st.Backend.Call(ctx, protocol.MethodProviderList, protocol.ProviderListParams{HostID: hostID}, &res)
 		}
 		listed, err := st.Backend.ListProviders(ctx)
 		if err != nil {
@@ -535,6 +570,11 @@ func refreshComposerModels(st *state.AppState) {
 		st.ProvidersLoading = false
 		if err != nil {
 			st.PushToast(state.ToastError, "Model refresh failed", err.Error())
+			return
+		}
+		if st.IsRemoteHost(hostID) {
+			st.SetHostProviders(hostID, res.Providers)
+			st.PushToast(state.ToastSuccess, "Models refreshed", fmt.Sprintf("Loaded %d models on %s", len(st.ModelsForHost(hostID)), st.HostDisplayName(hostID)))
 			return
 		}
 		st.SetProviders(res.Providers)
@@ -1093,8 +1133,9 @@ func renderPlusMenuButton(c *ui.Context, st *state.AppState, cs *composerState, 
 func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix, threadID string) {
 	p := theme.Current(c)
 	tk := capyStyle(p)
-	groups := groupedProviders(st)
-	label := modelDisplayName(st, cs.ProviderID, cs.ModelID)
+	hostID := activeHostForComposer(st, cs, threadID)
+	groups := groupedProvidersForHost(st, hostID)
+	label := modelDisplayNameForHost(st, hostID, cs.ProviderID, cs.ModelID)
 	effLbl := effortLabel(cs.Effort)
 
 	// Capy ModelPicker: ghost 28px 6px-radius button showing provider icon + model name + muted effort text + chevron.
@@ -1226,7 +1267,7 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 			}
 		})
 		if m.Item("Refresh models").Subtitle("Re-probe installed Claude & Codex CLIs").Chosen() {
-			refreshComposerModels(st)
+			refreshComposerModels(st, hostID)
 		}
 	}, ui.PopoverMenuButtonOptions{
 		At:   ui.AnchorTopStart,
@@ -2526,6 +2567,85 @@ func addProjectAndAttachThread(st *state.AppState, cs *composerState, threadID, 
 	})
 }
 
+func moveTargetHosts(st *state.AppState, currentHostID string) []protocol.Host {
+	if st == nil {
+		return nil
+	}
+	curRemote := st.IsRemoteHost(currentHostID)
+	out := make([]protocol.Host, 0, len(st.Hosts)+1)
+	hasLocal := false
+	for _, h := range st.Hosts {
+		if h.IsLocal || h.Kind == protocol.HostKindLocal || h.ID == "local" {
+			hasLocal = true
+			if curRemote {
+				out = append(out, h)
+			}
+			continue
+		}
+		if h.ID == "" || h.ID == currentHostID {
+			continue
+		}
+		if h.Kind == protocol.HostKindSandbox {
+			if h.Status != protocol.HostStatusError {
+				out = append(out, h)
+			}
+			continue
+		}
+		if h.Status == protocol.HostStatusOnline || h.Status == protocol.HostStatusConnecting {
+			out = append(out, h)
+		}
+	}
+	if curRemote && !hasLocal {
+		out = append([]protocol.Host{{
+			ID:        "local",
+			Name:      "Local Mac",
+			Kind:      protocol.HostKindLocal,
+			Transport: protocol.HostTransportLocal,
+			Status:    protocol.HostStatusOnline,
+			IsLocal:   true,
+			Enabled:   true,
+		}}, out...)
+	}
+	return out
+}
+
+func moveThreadToHost(st *state.AppState, threadID, targetHostID string) {
+	if st == nil || threadID == "" || targetHostID == "" {
+		return
+	}
+	params := protocol.ThreadMoveHostParams{
+		ThreadID:          threadID,
+		TargetHostID:      targetHostID,
+		IncludeDirtyPatch: true,
+		ArchiveSource:     true,
+	}
+	var res protocol.ThreadMoveHostResult
+	runBackend(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodThreadMoveHost, params, &res)
+	}, func(err error) {
+		if err != nil {
+			st.PushToast(state.ToastError, "Failed to move thread", err.Error())
+			return
+		}
+		if src, ok := st.FindThread(threadID); ok {
+			src.Archived = true
+		}
+		if res.TargetThread.ID != "" {
+			if res.TargetThread.HostID == "" && st.IsRemoteHost(targetHostID) {
+				res.TargetThread.HostID = targetHostID
+			}
+			st.UpsertThread(res.TargetThread)
+			st.OpenOrFocusThread(res.TargetThread.ID)
+		}
+		dest := st.HostDisplayName(targetHostID)
+		body := "Moved to " + dest
+		if len(res.Warnings) > 0 {
+			body += " · Warning: " + strings.Join(res.Warnings, "; ")
+		}
+		st.PushToast(state.ToastSuccess, "Thread moved", body)
+	})
+}
+
 // renderComposerFooter renders the compact workspace/worktree, branch switcher,
 // and clickable +N -M DiffStat strip beneath the Thread Chat composer.
 func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, threadID string) ui.Element {
@@ -2617,8 +2737,29 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 		Gap(10).
 		Shrink(0).
 		Children(func() {
-			// Left: Interactive workspace/project/worktree chip + bare Branch switcher
+			// Left: Optional remote host badge + interactive workspace/project/worktree chip + bare Branch switcher
 			ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(8).Children(func() {
+				if th != nil && st != nil && st.IsRemoteHost(th.HostID) {
+					hostIcon := "laptopcomputer"
+					if h, ok := st.HostByID(th.HostID); ok && h.Kind == protocol.HostKindSandbox {
+						hostIcon = "cloud"
+					}
+					hostName := st.HostDisplayName(th.HostID)
+					ui.Row(c.Key("footer-host-badge-"+threadID)).
+						Height(22).
+						Padding(0, 7).
+						Radius(theme.PillRadius).
+						Background(tk.Secondary).
+						Border(0.5, tk.Border1).
+						AlignItems(ui.Center).
+						Gap(4).
+						Shrink(0).
+						Children(func() {
+							theme.Icon(c, hostIcon, 11, tk.Muted1)
+							ui.Text(c, hostName).FontSize(11.5).FontWeight(500).TextColor(tk.Muted1).SingleLine()
+						})
+				}
+
 				wsBtn := ui.ButtonBase(c.Key("footer-workspace-"+threadID)).
 					Height(24).
 					Padding(0, 6).
@@ -2684,6 +2825,29 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 						} else if st != nil {
 							st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
 						}
+					}
+					curHostID := ""
+					if th != nil {
+						curHostID = th.HostID
+					}
+					if targets := moveTargetHosts(st, curHostID); len(targets) > 0 {
+						m.Separator()
+						m.Submenu("Move to Machine / Sandbox", func(sub *ui.Menu) {
+							for _, target := range targets {
+								dst := target
+								name := dst.Name
+								if name == "" {
+									name = st.HostDisplayName(dst.ID)
+								}
+								subLabel := hostMenuSubtitle(dst)
+								if dst.IsLocal || dst.Kind == protocol.HostKindLocal {
+									subLabel = "This computer"
+								}
+								if sub.Item(name).Subtitle(subLabel).Chosen() {
+									moveThreadToHost(st, threadID, dst.ID)
+								}
+							}
+						})
 					}
 					m.Separator()
 					isScratch := th == nil || (th.ProjectID == "" && (th.WorktreeMode == "" || th.WorktreeMode == "scratch"))

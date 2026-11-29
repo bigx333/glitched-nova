@@ -145,6 +145,13 @@ func renderOverviewSummaryCard(c *ui.Context, st *state.AppState, th *protocol.T
 				theme.Pill(c, "", string(th.Status), statusFG, statusBG)
 			})
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
+				if st.IsRemoteHost(th.HostID) {
+					hostIcon := "laptopcomputer"
+					if h, ok := st.HostByID(th.HostID); ok && h.Kind == protocol.HostKindSandbox {
+						hostIcon = "cloud"
+					}
+					theme.Pill(c, hostIcon, st.HostDisplayName(th.HostID), tk.Muted1, tk.Secondary)
+				}
 				if th.Branch != "" {
 					theme.Pill(c, "arrow.triangle.branch", th.Branch, tk.Muted1, tk.Secondary)
 				}
@@ -407,6 +414,9 @@ func renderOverviewSubagents(c *ui.Context, st *state.AppState, threadID, leafID
 							title = ch.ID
 						}
 						ui.Text(c, title).FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
+						if st.IsRemoteHost(ch.HostID) {
+							theme.Badge(c, st.HostDisplayName(ch.HostID), tk.Muted1, tk.Secondary)
+						}
 						fg, bg := threadStatusColors(p, ch.Status)
 						theme.Badge(c, string(ch.Status), fg, bg)
 					})
@@ -478,6 +488,9 @@ func renderOverviewCaptainCrew(c *ui.Context, st *state.AppState, threadID, leaf
 				row.Children(func() {
 					theme.Icon(c, "person.crop.circle", 13, p.Info)
 					ui.Text(c, mb.Title).FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
+					if st.IsRemoteHost(mb.HostID) {
+						theme.Badge(c, st.HostDisplayName(mb.HostID), tk.Muted1, tk.Secondary)
+					}
 					fg, bg := threadStatusColors(p, mb.Status)
 					theme.Badge(c, string(mb.Status), fg, bg)
 				})

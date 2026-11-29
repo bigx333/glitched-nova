@@ -137,6 +137,8 @@ func (s *Server) registerOrchestrationTools() {
 			"initialPrompt":   strSchema("Alias for prompt."),
 			"project_id":      strSchema("Project ID. Defaults to the current thread's project."),
 			"projectId":       strSchema("Alias for project_id."),
+			"host_id":         strSchema("Optional target host ID or unique host name (e.g. 'local', a paired machine, or a managed sandbox host)."),
+			"hostId":          strSchema("Alias for host_id."),
 			"provider_id":     strSchema("Optional provider ID override."),
 			"providerId":      strSchema("Alias for provider_id."),
 			"model_id":        strSchema("Optional model ID override."),
@@ -169,8 +171,10 @@ func (s *Server) registerOrchestrationTools() {
 	// --- Thread Management ---
 	s.registerTool(
 		"capy_thread_list",
-		"List Capy threads with optional project, captain, kind, status, or search filters.",
+		"List Capy threads with optional host, project, captain, kind, status, or search filters.",
 		objSchema(map[string]any{
+			"host_id":           strSchema("Optional host ID filter (e.g. 'local', a machine host ID, or a sandbox host ID)."),
+			"hostId":            strSchema("Alias for host_id."),
 			"project_id":        strSchema("Project ID filter."),
 			"projectId":         strSchema("Alias for project_id."),
 			"captain_id":        strSchema("Captain thread ID filter."),
@@ -1117,6 +1121,8 @@ func (s *Server) handleSubagentStop(ctx context.Context, raw json.RawMessage) (a
 
 func (s *Server) handleThreadList(ctx context.Context, raw json.RawMessage) (any, error) {
 	args, err := decodeToolArgs[struct {
+		HostSnake  string `json:"host_id"`
+		HostCamel  string `json:"hostId"`
 		ProjSnake  string `json:"project_id"`
 		ProjCamel  string `json:"projectId"`
 		CapSnake   string `json:"captain_id"`
@@ -1145,6 +1151,7 @@ func (s *Server) handleThreadList(ctx context.Context, raw json.RawMessage) (any
 		return nil, err
 	}
 	return s.client.ThreadList(ctx, protocol.ThreadListParams{
+		HostID:          firstNonEmptyStr(args.HostSnake, args.HostCamel),
 		ProjectID:       firstNonEmptyStr(args.ProjSnake, args.ProjCamel),
 		CaptainID:       firstNonEmptyStr(args.CapSnake, args.CapCamel),
 		Kind:            protocol.ThreadKind(strings.TrimSpace(args.Kind)),

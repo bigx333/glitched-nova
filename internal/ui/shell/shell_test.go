@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -974,5 +975,114 @@ func TestSidebarThreadContextMenuMoveToProject(t *testing.T) {
 	}
 	if th, ok := st.FindThread("th-1"); !ok || th.ProjectID != "" || th.WorktreeMode != "scratch" {
 		t.Fatalf("expected th-1 moved to Scratch in AppState, got %+v (ok=%v)", th, ok)
+	}
+}
+
+type hostMoveMockBackend struct {
+	state.BaseBackend
+	mu        sync.Mutex
+	moveCalls []protocol.ThreadMoveHostParams
+}
+
+func (m *hostMoveMockBackend) Call(_ context.Context, method string, params any, result any) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if method == protocol.MethodThreadMoveHost {
+		if p, ok := params.(protocol.ThreadMoveHostParams); ok {
+			m.moveCalls = append(m.moveCalls, p)
+			if out, ok := result.(*protocol.ThreadMoveHostResult); ok {
+				*out = protocol.ThreadMoveHostResult{
+					SourceThreadID: p.ThreadID,
+					TargetHostID:   p.TargetHostID,
+					PatchApplied:   true,
+					Warnings:       []string{"untracked binary skipped"},
+					TargetThread: protocol.Thread{
+						ID:     "th-moved-boat",
+						Kind:   protocol.ThreadKindThread,
+						HostID: p.TargetHostID,
+						Title:  "Native shell foundation",
+						Status: protocol.ThreadStatusIdle,
+					},
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func TestSidebarMachinesSettingsHostBadgeAndMoveHost(t *testing.T) {
+	// 1. Verify SettingsCatalog "devices" entry updated to "Machines & sandboxes".
+	foundDevices := false
+	for _, sec := range shell.SettingsCatalog() {
+		if sec.Slug == "devices" {
+			foundDevices = true
+			if sec.Title != "Machines & sandboxes" {
+				t.Fatalf("expected devices section title 'Machines & sandboxes', got %q", sec.Title)
+			}
+			allKeywords := ""
+			for _, r := range sec.Rows {
+				allKeywords += " " + r.Keywords
+			}
+			for _, kw := range []string{"machines", "tailscale", "boat", "docker", "daytona", "sprites", "e2b"} {
+				if !strings.Contains(allKeywords, kw) {
+					t.Fatalf("expected keyword %q in devices settings catalog rows, got %q", kw, allKeywords)
+				}
+			}
+		}
+	}
+	if !foundDevices {
+		t.Fatalf("expected devices section in SettingsCatalog")
+	}
+
+	// 2. Verify remote host badge on sidebar thread row + Move to Machine / Sandbox context menu.
+	mb := &hostMoveMockBackend{}
+	st := seedTestState()
+	st.Backend = mb
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "Local Mac", Kind: protocol.HostKindLocal, IsLocal: true, Status: protocol.HostStatusOnline, Enabled: true},
+		{ID: "host-boat-1", Name: "boat-api", Kind: protocol.HostKindSandbox, Transport: protocol.HostTransportSandbox, Status: protocol.HostStatusOnline, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "sb-1"}, Enabled: true},
+	}
+	st.Threads = append(st.Threads, protocol.Thread{
+		ID:        "th-boat-row",
+		Kind:      protocol.ThreadKindThread,
+		HostID:    "host-boat-1",
+		Title:     "Sandbox build check",
+		Status:    protocol.ThreadStatusIdle,
+		UpdatedAt: time.Now(),
+	})
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}, 1280, 800)
+
+	if !tt.HasText("boat-api") {
+		t.Fatalf("expected subtle host badge 'boat-api' on remote sidebar thread row; texts=%q", tt.Texts())
+	}
+
+	if err := tt.RightClick("Native shell foundation"); err != nil {
+		t.Fatalf("right-click sidebar thread failed: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Move to Machine / Sandbox", "boat-api"); err != nil {
+		t.Fatalf("choose Move to Machine / Sandbox -> boat-api failed: %v", err)
+	}
+	if len(mb.moveCalls) != 1 {
+		t.Fatalf("expected 1 thread.moveHost call, got %d", len(mb.moveCalls))
+	}
+	mc := mb.moveCalls[0]
+	if mc.ThreadID != "th-1" || mc.TargetHostID != "host-boat-1" || !mc.ArchiveSource || !mc.IncludeDirtyPatch {
+		t.Fatalf("unexpected thread.moveHost params: %+v", mc)
+	}
+	if st.ActiveRoute().Kind != state.RouteThread || st.ActiveRoute().ID != "th-moved-boat" {
+		t.Fatalf("expected target thread th-moved-boat opened, got route=%+v", st.ActiveRoute())
+	}
+	foundToast := false
+	for _, toast := range st.Toasts {
+		if toast.Kind == state.ToastSuccess && strings.Contains(toast.Body, "boat-api") && strings.Contains(toast.Body, "untracked binary skipped") {
+			foundToast = true
+			break
+		}
+	}
+	if !foundToast {
+		t.Fatalf("expected success toast with patch warning, got %+v", st.Toasts)
 	}
 }

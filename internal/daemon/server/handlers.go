@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"strings"
 
+	"capy/internal/daemon/hosts"
 	"capy/internal/daemon/provider"
 	"capy/internal/daemon/runtime/git"
 	"capy/internal/daemon/runtime/pty"
 	"capy/internal/daemon/runtime/workspace"
+	"capy/internal/daemon/sandbox"
 	"capy/internal/daemon/store"
 	"capy/internal/protocol"
 )
@@ -34,23 +36,39 @@ func mapRPCError(err error) *protocol.RPCError {
 	if errors.Is(err, store.ErrNotFound) ||
 		errors.Is(err, pty.ErrSessionNotFound) ||
 		errors.Is(err, workspace.ErrVolumeNotFound) ||
-		errors.Is(err, workspace.ErrMemoryNotFound) {
+		errors.Is(err, workspace.ErrMemoryNotFound) ||
+		errors.Is(err, hosts.ErrHostNotFound) ||
+		errors.Is(err, sandbox.ErrProviderNotFound) ||
+		errors.Is(err, sandbox.ErrSandboxNotFound) {
 		return protocol.NewRPCError(protocol.ErrCodeNotFound, err.Error(), false)
 	}
 	if errors.Is(err, store.ErrAlreadyExists) {
 		return protocol.NewRPCError(protocol.ErrCodeAlreadyExists, err.Error(), false)
 	}
 	var conflictErr *workspace.ConflictError
-	if errors.Is(err, store.ErrConflict) || errors.As(err, &conflictErr) {
+	if errors.Is(err, store.ErrConflict) ||
+		errors.Is(err, store.ErrPairingCodeExpired) ||
+		errors.Is(err, store.ErrPairingCodeRedeemed) ||
+		errors.As(err, &conflictErr) {
 		return protocol.NewRPCError(protocol.ErrCodeConflict, err.Error(), false)
 	}
-	if errors.Is(err, store.ErrInvalidInput) {
+	if errors.Is(err, store.ErrInvalidInput) || errors.Is(err, hosts.ErrLocalHost) {
 		return protocol.NewRPCError(protocol.ErrCodeInvalidRequest, err.Error(), false)
 	}
-	if errors.Is(err, provider.ErrUnsupported) {
+	if errors.Is(err, sandbox.ErrUnauthorized) || errors.Is(err, sandbox.ErrMissingCredentials) {
+		return protocol.NewRPCError(protocol.ErrCodeUnauthorized, err.Error(), false)
+	}
+	if errors.Is(err, hosts.ErrHostIdentityMismatch) || errors.Is(err, hosts.ErrTLSDowngrade) {
+		return protocol.NewRPCError(protocol.ErrCodeForbidden, err.Error(), false)
+	}
+	if errors.Is(err, provider.ErrUnsupported) || errors.Is(err, sandbox.ErrNotSupported) {
 		return protocol.NewRPCError(protocol.ErrCodeUnsupported, err.Error(), false)
 	}
-	if errors.Is(err, provider.ErrNotAvailable) || errors.Is(err, git.ErrGHNotFound) || errors.Is(err, git.ErrGHNotAuthenticated) {
+	if errors.Is(err, provider.ErrNotAvailable) ||
+		errors.Is(err, git.ErrGHNotFound) ||
+		errors.Is(err, git.ErrGHNotAuthenticated) ||
+		errors.Is(err, hosts.ErrHostDisabled) ||
+		errors.Is(err, hosts.ErrManagerClosed) {
 		return protocol.NewRPCError(protocol.ErrCodeUnavailable, err.Error(), false)
 	}
 	var gitErr *git.GitError
@@ -135,7 +153,8 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodThreadRegenerateTitle,
 		protocol.MethodThreadRollback,
 		protocol.MethodThreadReadToolOutput,
-		protocol.MethodThreadContextPreview:
+		protocol.MethodThreadContextPreview,
+		protocol.MethodThreadMoveHost:
 		return s.handleThreadRPC(ctx, req)
 
 	// --- 5. message.* ---
@@ -343,6 +362,36 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodUsageThread:
 		return s.handleUsageRPC(ctx, req)
 
+	// --- 27. host.* ---
+	case protocol.MethodHostList,
+		protocol.MethodHostGet,
+		protocol.MethodHostAdd,
+		protocol.MethodHostUpdate,
+		protocol.MethodHostRemove,
+		protocol.MethodHostTest,
+		protocol.MethodHostConnect,
+		protocol.MethodHostDisconnect,
+		protocol.MethodHostPairCreate,
+		protocol.MethodHostPairRedeem,
+		protocol.MethodHostDiscoverTailscale:
+		return s.handleHostRPC(ctx, req)
+
+	// --- 28. sandbox.* ---
+	case protocol.MethodSandboxProviders,
+		protocol.MethodSandboxSetCredentials,
+		protocol.MethodSandboxDeleteCredentials,
+		protocol.MethodSandboxTestCredentials,
+		protocol.MethodSandboxList,
+		protocol.MethodSandboxCreate,
+		protocol.MethodSandboxStart,
+		protocol.MethodSandboxStop,
+		protocol.MethodSandboxDelete,
+		protocol.MethodSandboxFork,
+		protocol.MethodSandboxSnapshotCreate,
+		protocol.MethodSandboxSnapshotList,
+		protocol.MethodSandboxExec:
+		return s.handleSandboxRPC(ctx, req)
+
 	default:
 		return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, fmt.Sprintf("unknown RPC method %q", req.Method), false)
 	}
@@ -350,19 +399,80 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 
 // --- 10. provider.* ---
 
+func stampProviderHostID(providers []protocol.ProviderInfo, hostID string) []protocol.ProviderInfo {
+	out := make([]protocol.ProviderInfo, len(providers))
+	for i, pr := range providers {
+		pr.HostID = hostID
+		if len(pr.Models) > 0 {
+			models := make([]protocol.ModelInfo, len(pr.Models))
+			for j, m := range pr.Models {
+				m.HostID = hostID
+				models[j] = m
+			}
+			pr.Models = models
+		}
+		out[i] = pr
+	}
+	return out
+}
+
+func stampModelHostID(models []protocol.ModelInfo, hostID string) []protocol.ModelInfo {
+	out := make([]protocol.ModelInfo, len(models))
+	for i, m := range models {
+		m.HostID = hostID
+		out[i] = m
+	}
+	return out
+}
+
 func (s *Server) handleProviderRPC(ctx context.Context, req protocol.Request) (any, error) {
 	switch req.Method {
 	case protocol.MethodProviderList:
+		var p protocol.ProviderListParams
+		if len(req.Params) > 0 {
+			var err error
+			p, err = decodeParams[protocol.ProviderListParams](req.Params)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if s.isRemoteHost(p.HostID) {
+			var remote protocol.ProviderListResult
+			if err := s.proxyTypedRPC(ctx, p.HostID, protocol.MethodProviderList, protocol.ProviderListParams{}, &remote); err != nil {
+				return nil, err
+			}
+			remote.Providers = stampProviderHostID(remote.Providers, p.HostID)
+			return remote, nil
+		}
 		providers, err := s.registry.Providers(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return protocol.ProviderListResult{Providers: providers}, nil
+		all := stampProviderHostID(providers, hosts.LocalHostIDAlias)
+		if strings.TrimSpace(p.HostID) == "" {
+			for _, h := range s.onlineRemoteHosts(ctx) {
+				var remote protocol.ProviderListResult
+				if perr := s.proxyTypedRPC(ctx, h.ID, protocol.MethodProviderList, protocol.ProviderListParams{HostID: hosts.LocalHostIDAlias}, &remote); perr == nil {
+					all = append(all, stampProviderHostID(remote.Providers, h.ID)...)
+				}
+			}
+		}
+		return protocol.ProviderListResult{Providers: all}, nil
 
 	case protocol.MethodProviderProbe:
 		p, err := decodeParams[protocol.ProviderProbeParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if s.isRemoteHost(p.HostID) {
+			hostID := p.HostID
+			p.HostID = ""
+			var remote protocol.ProviderListResult
+			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodProviderProbe, p, &remote); err != nil {
+				return nil, err
+			}
+			remote.Providers = stampProviderHostID(remote.Providers, hostID)
+			return remote, nil
 		}
 		if strings.TrimSpace(p.ProviderID) != "" {
 			info, err := s.registry.ProbeOne(ctx, p.ProviderID)
@@ -370,25 +480,35 @@ func (s *Server) handleProviderRPC(ctx context.Context, req protocol.Request) (a
 				return nil, err
 			}
 			s.engine.EmitHint(ctx, protocol.TableProviders, protocol.HintUpdate, info.ID, protocol.HintScopes{})
-			return protocol.ProviderListResult{Providers: []protocol.ProviderInfo{info}}, nil
+			return protocol.ProviderListResult{Providers: stampProviderHostID([]protocol.ProviderInfo{info}, hosts.LocalHostIDAlias)}, nil
 		}
 		providers, err := s.registry.Refresh(ctx)
 		if err != nil {
 			return nil, err
 		}
 		s.engine.EmitHint(ctx, protocol.TableProviders, protocol.HintUpdate, "providers", protocol.HintScopes{})
-		return protocol.ProviderListResult{Providers: providers}, nil
+		return protocol.ProviderListResult{Providers: stampProviderHostID(providers, hosts.LocalHostIDAlias)}, nil
 
 	case protocol.MethodProviderModels:
 		p, err := decodeParams[protocol.ProviderModelsParams](req.Params)
 		if err != nil {
 			return nil, err
 		}
+		if s.isRemoteHost(p.HostID) {
+			hostID := p.HostID
+			p.HostID = ""
+			var remote protocol.ProviderModelsResult
+			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodProviderModels, p, &remote); err != nil {
+				return nil, err
+			}
+			remote.Models = stampModelHostID(remote.Models, hostID)
+			return remote, nil
+		}
 		models, err := s.registry.Models(ctx, p.ProviderID)
 		if err != nil {
 			return nil, err
 		}
-		return protocol.ProviderModelsResult{Models: models}, nil
+		return protocol.ProviderModelsResult{Models: stampModelHostID(models, hosts.LocalHostIDAlias)}, nil
 
 	case protocol.MethodProviderSetModelFlags:
 		p, err := decodeParams[protocol.ProviderSetModelFlagsParams](req.Params)
@@ -414,6 +534,11 @@ func (s *Server) handleProviderRPC(ctx context.Context, req protocol.Request) (a
 		p, err := decodeParams[protocol.ProviderPrewarmParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if s.isRemoteHost(p.HostID) {
+			hostID := p.HostID
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodProviderPrewarm, p)
 		}
 		if _, err := s.registry.Get(p.ProviderID); err != nil {
 			return nil, err

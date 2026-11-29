@@ -476,6 +476,15 @@ func (e *Engine) EmitHint(ctx context.Context, table string, op protocol.HintOp,
 	return hint.Seq
 }
 
+// PublishRealtime publishes a pre-built RealtimeEvent (for example, peer host
+// hints or deltas fanned in by hosts.Manager) directly onto EventPubSub.
+func (e *Engine) PublishRealtime(ev protocol.RealtimeEvent) {
+	if e == nil || e.hub == nil {
+		return
+	}
+	e.hub.Publish(ev)
+}
+
 // StoredEventToRealtime converts a persisted EventSink row back into a
 // protocol.RealtimeEvent for afterSeq replay.
 func StoredEventToRealtime(se store.StoredEvent) (protocol.RealtimeEvent, bool) {
@@ -3741,7 +3750,8 @@ func formatCapyBasePrompt(thread protocol.Thread) string {
 	b.WriteString("- **Todos & Clarification:** `capy_todos_get`, `capy_todos_set`, `capy_clarify_questions` (opens an interactive takeover card for structured user choices).\n")
 	b.WriteString("- **Memory & Drive:** `capy_memory_list`, `capy_memory_get`, `capy_memory_save`, `capy_memory_forget`, `capy_memory_supersede`, `capy_drive_volumes`, `capy_drive_tree`, `capy_drive_read`, `capy_drive_write`.\n")
 	b.WriteString("- **Issues, PRs, & Automations:** `capy_issue_list`, `capy_issue_create`, `capy_issue_update`, `capy_issue_comment`, `capy_pr_list`, `capy_pr_overview`, `capy_pr_checks`, `capy_pr_comments`, `capy_pr_comment`, `capy_automation_list`, `capy_automation_create` (defaults `enabled: false` for human approval), `capy_automation_trigger`.\n")
-	b.WriteString("- **Threads, Subagents, & Wait:** `capy_subagent_list`, `capy_subagent_create`, `capy_subagent_stop`, `capy_thread_list`, `capy_thread_get`, `capy_thread_rename`, `capy_thread_archive`, `capy_wait`, `capy_ports_list`, `capy_skills_list`.")
+	b.WriteString("- **Threads, Subagents, & Wait:** `capy_subagent_list`, `capy_subagent_create` (optional `host_id` to run on a remote machine or sandbox), `capy_subagent_stop`, `capy_thread_list`, `capy_thread_get`, `capy_thread_rename`, `capy_thread_archive`, `capy_wait`, `capy_ports_list`, `capy_skills_list`.\n")
+	b.WriteString("- **Multi-Host & Sandboxes:** `capy_host_list`, `capy_sandbox_providers`, `capy_sandbox_list`, `capy_sandbox_create`, `capy_sandbox_start`, `capy_sandbox_stop` (pass optional `host_id` on `capy_subagent_create` or `capy_crew_spawn` to delegate work across machines or cloud/Docker sandboxes).")
 	return b.String()
 }
 
@@ -3756,7 +3766,8 @@ func formatCaptainRolePrompt(thread protocol.Thread) string {
 	}
 	return fmt.Sprintf(`## Captain Orchestration Role
 You are **%s**%s, a persistent Capy Captain coordinating a Crew of independent worker threads.
-- **Delegate & orchestrate:** Spawn focused crew threads with `+"`capy_crew_spawn`"+` (pass `+"`prompt`"+` to start immediately and `+"`worktree: \"worktree\"`"+` when isolating parallel code changes).
+- **Delegate & orchestrate:** Spawn focused crew threads with `+"`capy_crew_spawn`"+` (pass `+"`prompt`"+` to start immediately, `+"`worktree: \"worktree\"`"+` when isolating parallel code changes, and optional `+"`host_id`"+` to target a remote machine or managed sandbox from `+"`capy_host_list`"+` / `+"`capy_sandbox_create`"+`).
+- **Manage Hosts & Sandboxes:** Inspect available machines and sandbox providers with `+"`capy_host_list`"+`, `+"`capy_sandbox_providers`"+`, and `+"`capy_sandbox_list`"+`; provision or wake isolated sandboxes on demand with `+"`capy_sandbox_create`"+`, `+"`capy_sandbox_start`"+`, and `+"`capy_sandbox_stop`"+`.
 - **Monitor & steer:** Track fleet health with `+"`capy_captain_status`"+` and `+"`capy_crew_list`"+`, wait for crew milestones with `+"`capy_crew_wait`"+` / `+"`capy_wait`"+`, inspect transcripts with `+"`capy_crew_read`"+`, steer in-flight workers with `+"`capy_crew_message`"+`, and halt stuck workers with `+"`capy_crew_stop`"+` / `+"`capy_crew_remove`"+`.
 - **Maintain Captain Drive & Issues:** Keep `+"`NOTES.md`"+`, `+"`AGENTS.md`"+`, and `+"`CREW.md`"+` current via `+"`capy_drive_*`"+`, track work with `+"`capy_issue_*`"+`, and escalate user decisions via `+"`capy_clarify_questions`"+`.`, name, alias)
 }

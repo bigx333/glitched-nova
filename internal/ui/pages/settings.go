@@ -88,6 +88,43 @@ type settingsPageState struct {
 	SelectedDayIdx int
 	UsageFetched   bool
 	UsageLoading   bool
+
+	// Machines & Sandboxes ("devices")
+	DevicesFetched            bool
+	DevicesLoading            bool
+	PairCode                  *protocol.HostPairCode
+	PairCodeCreating          bool
+	PairCodeCopied            bool
+	TailscalePeers            []protocol.TailscalePeer
+	TailscaleSelfDNS          string
+	TailscaleWarning          string
+	TailscaleScanning         bool
+	TailscaleScanned          bool
+	ShowAddMachine            bool
+	AddMachineMode            int // 0=SSH, 1=Direct / Tailscale
+	MachineDraftName          string
+	MachineDraftSSHTarget     string
+	MachineDraftSSHPort       string
+	MachineDraftRemotePort    string
+	MachineDraftAddress       string
+	MachineDraftToken         string
+	MachineDraftPairCode      string
+	HostBusyID                string
+	HostTestResults           map[string]protocol.HostTestResult
+	ExpandedSandboxProvider   protocol.SandboxProviderID
+	SandboxDrafts             map[protocol.SandboxProviderID]*sandboxCredDraft
+	SandboxCredBusy           protocol.SandboxProviderID
+	ShowNewSandbox            bool
+	NewSandboxProviderIdx     int
+	NewSandboxName            string
+	NewSandboxSizeIdx         int // 0=small, 1=default, 2=large, 3=xlarge
+	NewSandboxImage           string
+	NewSandboxSnapshot        string
+	NewSandboxRepoURL         string
+	SandboxCreating           bool
+	SandboxBusyID             string
+	SnapshotTargetSandboxID   string
+	SnapshotDraftName         string
 }
 
 func newSettingsPageState() settingsPageState {
@@ -102,7 +139,10 @@ func newSettingsPageState() settingsPageState {
 		EnvVars:             make(map[string][]protocol.EnvVar),
 		EnvVarsFetched:      make(map[string]bool),
 		EnvVarsLoading:      make(map[string]bool),
-		ImportSelected:      make(map[string]bool),
+		ImportSelected:    make(map[string]bool),
+		HostTestResults:   make(map[string]protocol.HostTestResult),
+		SandboxDrafts:     make(map[protocol.SandboxProviderID]*sandboxCredDraft),
+		NewSandboxSizeIdx: 1,
 	}
 }
 
@@ -165,7 +205,7 @@ func (p *Pages) RenderSettings(c *ui.Context, st *state.AppState, section string
 								case "mcp":
 									p.renderSettingsMCP(c, st, searchQuery)
 								case "devices":
-									p.renderSettingsLocalMachine(c, st, searchQuery)
+									p.renderSettingsMachinesAndSandboxes(c, st, searchQuery)
 								case "import":
 									p.renderSettingsImport(c, st, searchQuery)
 								case "instructions":
@@ -210,7 +250,7 @@ func settingsSectionSubtitle(section string) string {
 	case "mcp":
 		return "Configure local stdio and HTTP/SSE MCP servers, probe connections, and inspect tools."
 	case "devices":
-		return "Host macOS behavior: sleep prevention, clone directory, and worktree storage."
+		return "Local host preferences, remote machines over SSH or Tailscale, and BYOA/K cloud sandboxes."
 	case "import":
 		return "Scan and import local session history from Claude Code (~/.claude) and Codex (~/.codex)."
 	case "instructions":
@@ -1634,28 +1674,7 @@ func (p *Pages) renderSettingsMCP(c *ui.Context, st *state.AppState, q string) {
 	}
 }
 
-// --- 9. Local Machine ---
-
-func (p *Pages) renderSettingsLocalMachine(c *ui.Context, st *state.AppState, q string) {
-	capySectionHeading(c, "Host machine", nil)
-	dividedSettingsCard(c, "set-dev-card", func() {
-		settingRowItem(c, "dev-awake", "Keep awake while running", "Prevent macOS idle sleep while local agent runs are active.", "keep awake sleep caffeinate", q, func() {
-			if ui.Switch(c.Key("set-dev-awake"), &st.Preferences.KeepAwake).Changed() {
-				persistPrefs(st)
-			}
-		})
-		settingRowItem(c, "dev-clone", "Clone folder", "Default folder for cloned repositories.", "clone folder directory", q, func() {
-			ui.TextInput(c.Key("set-clone-dir"), &st.Preferences.CloneFolder).Width(240).Height(28).Placeholder("~/Projects")
-		})
-		settingRowItem(c, "dev-wt", "Worktree folder", "Local storage path for thread git worktrees.", "worktree folder directory", q, func() {
-			ui.TextInput(c.Key("set-dev-wt"), &st.Preferences.WorktreeFolder).Width(220).Height(28).Placeholder("~/.capy-local/worktrees")
-			primaryActionButton(c, "set-dev-save", "checkmark", "Save", func() {
-				persistPrefs(st)
-				st.PushToast(state.ToastSuccess, "Saved", "Local machine settings updated")
-			})
-		})
-	})
-}
+// --- 9. Machines & Sandboxes (implemented in settings_machines.go) ---
 
 // --- 10. Import Sessions (Claude Code & Codex) ---
 

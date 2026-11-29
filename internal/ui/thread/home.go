@@ -43,6 +43,12 @@ func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 	cs := ui.Local(root, composerStateKey{}, func() composerState {
 		return composerState{}
 	})
+
+	// Consume RouteNew.ID when navigated from Settings ("Open Thread" on a sandbox/host).
+	if preHost := consumeHomeHostID(st); preHost != "" {
+		selectHomeHost(st, cs, preHost)
+	}
+
 	resolveComposerDefaults(cs, st, "")
 
 	// Consume RouteNew.Query / CommandPalette.ComposeDraft when navigated here
@@ -52,11 +58,16 @@ func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 		cs.InputHandle.Focus(c)
 	}
 
-	// Keep selected project synced if projects arrive later.
-	if cs.ProjectID == "" && len(st.Projects) > 0 && !cs.SkipProjectSetup {
-		cs.ProjectID = st.Projects[0].ID
-		if st.Projects[0].DefaultBranch != "" {
-			cs.Branch = st.Projects[0].DefaultBranch
+	// Keep selected project synced to the active host's projects.
+	hostProjects := st.ProjectsForHost(cs.HostID)
+	if cs.ProjectID != "" && !slices.ContainsFunc(hostProjects, func(pr protocol.Project) bool { return pr.ID == cs.ProjectID }) {
+		cs.ProjectID = ""
+		cs.WorktreePath = ""
+	}
+	if cs.ProjectID == "" && len(hostProjects) > 0 && !cs.SkipProjectSetup {
+		cs.ProjectID = hostProjects[0].ID
+		if hostProjects[0].DefaultBranch != "" {
+			cs.Branch = hostProjects[0].DefaultBranch
 		}
 	}
 
@@ -75,8 +86,8 @@ func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 					MaxWidth(712).
 					Gap(0).
 					Children(func() {
-						// Empty-state welcome project picker when no projects are configured yet.
-						if len(st.Projects) == 0 && !cs.SkipProjectSetup {
+						// Empty-state welcome project picker when no local projects are configured yet.
+						if !st.IsRemoteHost(cs.HostID) && len(hostProjects) == 0 && !cs.SkipProjectSetup {
 							ui.Column(c).FillWidth().Padding(0, 0, 14, 0).Children(func() {
 								renderHomeWelcomeCard(c, st, cs)
 							})
@@ -324,14 +335,104 @@ func worktreeMenuLabel(wt protocol.Worktree) string {
 	return label
 }
 
+func consumeHomeHostID(st *state.AppState) string {
+	if st == nil {
+		return ""
+	}
+	tab := st.ActiveTab()
+	if tab == nil || tab.Route.Kind != state.RouteNew || strings.TrimSpace(tab.Route.ID) == "" {
+		return ""
+	}
+	hostID := strings.TrimSpace(tab.Route.ID)
+	tab.Route.ID = ""
+	if tab.HistoryIdx >= 0 && tab.HistoryIdx < len(tab.History) && tab.History[tab.HistoryIdx].Kind == state.RouteNew {
+		tab.History[tab.HistoryIdx].ID = ""
+	}
+	return hostID
+}
+
+func selectHomeHost(st *state.AppState, cs *composerState, hostID string) {
+	if cs == nil {
+		return
+	}
+	if !st.IsRemoteHost(hostID) {
+		cs.HostID = ""
+	} else {
+		cs.HostID = strings.TrimSpace(hostID)
+	}
+	cs.WorktreePath = ""
+	cs.ShowCustomWorktreeInput = false
+
+	hostProjects := st.ProjectsForHost(cs.HostID)
+	if len(hostProjects) > 0 {
+		cs.ProjectID = hostProjects[0].ID
+		cs.SkipProjectSetup = false
+		if hostProjects[0].DefaultBranch != "" {
+			cs.Branch = hostProjects[0].DefaultBranch
+		}
+		if cs.RunOn == "" || cs.RunOn == "scratch" {
+			cs.RunOn = "worktree"
+		}
+	} else {
+		cs.ProjectID = ""
+		cs.RunOn = "scratch"
+	}
+
+	// Re-evaluate selected model against the newly selected host's providers.
+	groups := groupedProvidersForHost(st, cs.HostID)
+	if len(groups) > 0 && !modelExistsInGroups(groups, cs.ProviderID, cs.ModelID) {
+		cs.UserPickedModel = false
+		if pid, mid, ok := pickDefaultProviderModel(groups, cs.ProviderID); ok {
+			cs.ProviderID = pid
+			cs.ModelID = mid
+		}
+	}
+
+	// Lazily load remote host providers once if not yet cached.
+	if st != nil && st.Backend != nil && st.IsRemoteHost(cs.HostID) && len(st.ProvidersForHost(cs.HostID)) == 0 {
+		if cs.HostProvidersRequested == nil {
+			cs.HostProvidersRequested = make(map[string]bool)
+		}
+		hid := cs.HostID
+		if !cs.HostProvidersRequested[hid] {
+			cs.HostProvidersRequested[hid] = true
+			var res protocol.ProviderListResult
+			runBackend(st, func(ctx context.Context) error {
+				return st.Backend.Call(ctx, protocol.MethodProviderList, protocol.ProviderListParams{HostID: hid}, &res)
+			}, func(err error) {
+				if err == nil && len(res.Providers) > 0 {
+					st.SetHostProviders(hid, res.Providers)
+				}
+			})
+		}
+	}
+}
+
+func hostMenuSubtitle(h protocol.Host) string {
+	parts := make([]string, 0, 3)
+	if h.Sandbox != nil && h.Sandbox.ProviderID != "" {
+		parts = append(parts, state.SandboxProviderShortName(h.Sandbox.ProviderID))
+	}
+	if h.Status != "" {
+		parts = append(parts, string(h.Status))
+	}
+	if h.Platform != "" || h.Arch != "" {
+		parts = append(parts, strings.Trim(h.Platform+"/"+h.Arch, "/"))
+	} else if h.Sandbox != nil && h.Sandbox.Size != "" {
+		parts = append(parts, h.Sandbox.Size)
+	}
+	return strings.Join(parts, " · ")
+}
+
 func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) {
 	p := theme.Current(c)
 	tk := capyStyle(p)
 
+	hostProjects := st.ProjectsForHost(cs.HostID)
 	var activeProject *protocol.Project
-	for i := range st.Projects {
-		if st.Projects[i].ID == cs.ProjectID {
-			activeProject = &st.Projects[i]
+	for i := range hostProjects {
+		if hostProjects[i].ID == cs.ProjectID {
+			activeProject = &hostProjects[i]
 			break
 		}
 	}
@@ -366,6 +467,7 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 	}
 
 	runOnLabel := runOnDisplayLabel(cs.RunOn)
+	showHostSelector := len(st.Hosts) > 1 || st.HasConfiguredSandboxProvider() || st.IsRemoteHost(cs.HostID)
 
 	ui.Row(c.Key("home-control-bar")).
 		FillWidth().
@@ -377,7 +479,77 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 		Gap(10).
 		Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(10).Wrap().Children(func() {
-				// 1. ProjectSelect (bare Capy selector)
+				// 0. Host selector pill (shown when multiple hosts or configured sandbox providers exist)
+				if showHostSelector {
+					hostLabel := st.HostDisplayName(cs.HostID)
+					hostIcon := "laptopcomputer"
+					if h, ok := st.HostByID(cs.HostID); ok && h.Kind == protocol.HostKindSandbox {
+						hostIcon = "cloud"
+					}
+					hostBtn := controlChipButton(c.Key("home-host-select"), hostIcon, hostLabel, "Host: "+hostLabel)
+					hostBtn.PopoverMenuButton(func(m *ui.Menu) {
+						localName := st.HostDisplayName("")
+						if m.Item(localName).Subtitle("This computer").Radio(!st.IsRemoteHost(cs.HostID)).Chosen() {
+							selectHomeHost(st, cs, "")
+						}
+
+						var machines []protocol.Host
+						var sandboxes []protocol.Host
+						for _, h := range st.Hosts {
+							if h.IsLocal || h.Kind == protocol.HostKindLocal {
+								continue
+							}
+							if h.Kind == protocol.HostKindSandbox {
+								sandboxes = append(sandboxes, h)
+							} else {
+								machines = append(machines, h)
+							}
+						}
+
+						if len(machines) > 0 {
+							m.Separator()
+							m.Item("Remote machines").Disabled(true)
+							for _, h := range machines {
+								host := h
+								name := host.Name
+								if name == "" {
+									name = host.ID
+								}
+								if m.Item(name).Subtitle(hostMenuSubtitle(host)).Radio(cs.HostID == host.ID).Chosen() {
+									selectHomeHost(st, cs, host.ID)
+								}
+							}
+						}
+
+						if len(sandboxes) > 0 {
+							m.Separator()
+							m.Item("Sandboxes").Disabled(true)
+							for _, h := range sandboxes {
+								host := h
+								name := host.Name
+								if name == "" {
+									name = host.ID
+								}
+								if m.Item(name).Subtitle(hostMenuSubtitle(host)).Radio(cs.HostID == host.ID).Chosen() {
+									selectHomeHost(st, cs, host.ID)
+								}
+							}
+						}
+
+						m.Separator()
+						if m.Item("+ New boat.dev sandbox…").Chosen() {
+							st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices", SubPath: "new-sandbox-boat"})
+						}
+						if m.Item("Manage machines & sandboxes…").Chosen() {
+							st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+						}
+					}, ui.PopoverMenuButtonOptions{
+						At:   ui.AnchorBottomStart,
+						Self: ui.AnchorTopStart,
+					})
+				}
+
+				// 1. ProjectSelect (bare Capy selector, scoped to selected HostID)
 				projBtn := controlChipButton(c.Key("home-project-select"), "folder", projLabel, "Project: "+projLabel)
 				projBtn.PopoverMenuButton(func(m *ui.Menu) {
 					if m.Item("No project (Scratch)").Radio(cs.ProjectID == "").Chosen() {
@@ -387,10 +559,10 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 						cs.ShowCustomWorktreeInput = false
 						cs.SkipProjectSetup = true
 					}
-					if len(st.Projects) > 0 {
+					if len(hostProjects) > 0 {
 						m.Separator()
 					}
-					for _, pr := range st.Projects {
+					for _, pr := range hostProjects {
 						proj := pr
 						if m.Item(proj.Name).Subtitle(proj.RootPath).Radio(cs.ProjectID == proj.ID).Chosen() {
 							cs.ProjectID = proj.ID
@@ -405,15 +577,18 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 					}
 					m.Separator()
 					if m.Item("+ Add project folder…").Chosen() {
-						if OnAddProjectFolder != nil {
+						if OnAddProjectFolder != nil && !st.IsRemoteHost(cs.HostID) {
 							OnAddProjectFolder(func(picked string) {
 								addProjectFromFolder(st, cs, picked)
 							})
-						} else if len(st.Projects) == 0 {
+						} else if len(hostProjects) == 0 && !st.IsRemoteHost(cs.HostID) {
 							cs.SkipProjectSetup = false
 						} else {
 							st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
 						}
+					}
+					if m.Item("Manage machines & sandboxes…").Chosen() {
+						st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
 					}
 				}, ui.PopoverMenuButtonOptions{
 					At:   ui.AnchorBottomStart,
@@ -746,6 +921,7 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 		title = title[:56] + "…"
 	}
 	params := protocol.ThreadCreateParams{
+		HostID:         cs.HostID,
 		Kind:           protocol.ThreadKindThread,
 		ProjectID:      cs.ProjectID,
 		FolderID:       cs.FolderID,

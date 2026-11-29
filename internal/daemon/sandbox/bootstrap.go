@@ -1,0 +1,427 @@
+package sandbox
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"capy/internal/daemon/lifecycle"
+	"capy/internal/protocol"
+)
+
+const (
+	remoteCapydDir    = "$HOME/.local/bin"
+	remoteCapydPath   = "$HOME/.local/bin/capyd"
+	remoteCapydData   = "$HOME/.capy-local"
+	remoteUploadGz    = "/tmp/capyd-bootstrap.gz"
+	base64ChunkLength = 48 * 1024 // stays safely below POSIX ARG_MAX
+)
+
+var (
+	// BootstrapHealthTimeout bounds how long BootstrapCapyd waits for /healthz.
+	BootstrapHealthTimeout = 30 * time.Second
+	// BootstrapPollInterval is the delay between /healthz polls during bootstrap.
+	BootstrapPollInterval = 250 * time.Millisecond
+)
+
+// BootstrapCapyd uploads (when needed) and launches the headless Linux capyd
+// binary inside a running sandbox, waits until /healthz reports ready, and
+// returns the EndpointInfo HostManager uses to connect to capyd.
+func BootstrapCapyd(
+	ctx context.Context,
+	adapter Adapter,
+	creds map[string]string,
+	inst protocol.SandboxInstance,
+	capydBinaryPath string,
+	remoteToken string,
+	port int,
+) (EndpointInfo, error) {
+	if adapter == nil {
+		return EndpointInfo{}, errors.New("sandbox adapter is nil")
+	}
+	if strings.TrimSpace(inst.ID) == "" {
+		return EndpointInfo{}, errors.New("sandbox instance ID is required")
+	}
+	remoteToken = strings.TrimSpace(remoteToken)
+	if remoteToken == "" {
+		return EndpointInfo{}, errors.New("remote token is required to bootstrap capyd")
+	}
+	if port <= 0 {
+		port = DefaultCapydPort
+	}
+
+	// 1. Check whether capyd is already installed on the sandbox.
+	installed := false
+	probeRes, probeErr := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
+		Command:        `command -v capyd >/dev/null 2>&1 || [ -x "$HOME/.local/bin/capyd" ]`,
+		TimeoutSeconds: 15,
+	})
+	if probeErr == nil && probeRes.ExitCode == 0 {
+		installed = true
+	}
+
+	// 2. Upload gzipped Linux capyd binary if missing (or explicit binary path was provided).
+	binPath := strings.TrimSpace(capydBinaryPath)
+	if !installed || binPath != "" {
+		if binPath == "" {
+			arch := normalizeLinuxArch(inst.Arch)
+			builtPath, err := BuildOrCacheLinuxCapyd(ctx, "", "", arch)
+			if err != nil {
+				return EndpointInfo{}, fmt.Errorf("resolve headless Linux capyd binary: %w", err)
+			}
+			binPath = builtPath
+		}
+
+		rawBin, err := os.ReadFile(binPath)
+		if err != nil {
+			return EndpointInfo{}, fmt.Errorf("read capyd binary %s: %w", binPath, err)
+		}
+		if len(rawBin) == 0 {
+			return EndpointInfo{}, fmt.Errorf("capyd binary %s is empty", binPath)
+		}
+
+		gzData, err := gzipBytes(rawBin)
+		if err != nil {
+			return EndpointInfo{}, fmt.Errorf("compress capyd binary: %w", err)
+		}
+
+		if err := uploadBootstrapArchive(ctx, adapter, creds, inst.ID, remoteUploadGz, gzData); err != nil {
+			return EndpointInfo{}, fmt.Errorf("upload capyd binary: %w", err)
+		}
+
+		installCmd := fmt.Sprintf(
+			`mkdir -p %s %s && gzip -dc %s > %s.tmp && chmod 0755 %s.tmp && mv %s.tmp %s && rm -f %s %s.b64`,
+			remoteCapydDir,
+			remoteCapydData,
+			shellQuote(remoteUploadGz),
+			remoteCapydPath,
+			remoteCapydPath,
+			remoteCapydPath,
+			remoteCapydPath,
+			shellQuote(remoteUploadGz),
+			shellQuote(remoteUploadGz),
+		)
+		installRes, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
+			Command:        installCmd,
+			TimeoutSeconds: 60,
+		})
+		if err != nil {
+			return EndpointInfo{}, fmt.Errorf("install capyd binary: %w", err)
+		}
+		if installRes.ExitCode != 0 {
+			return EndpointInfo{}, fmt.Errorf("install capyd failed (exit %d): %s", installRes.ExitCode, strings.TrimSpace(installRes.Stderr))
+		}
+	}
+
+	// 3. Choose bind address: 0.0.0.0:<port> when exposed via provider HTTP/WSS proxy or
+	// Docker port forwarding; 127.0.0.1:<port> when reached strictly via SSH loopback tunnel.
+	caps := adapter.Info().Capabilities
+	listenAddr := fmt.Sprintf("0.0.0.0:%d", port)
+	if caps.SupportsSSH && !caps.SupportsPortProxy && adapter.ID() != protocol.SandboxProviderDocker {
+		listenAddr = fmt.Sprintf("127.0.0.1:%d", port)
+	}
+
+	// 4. Write 0600 remote-token file and launch capyd detached with CAPY_REMOTE_TOKEN.
+	// Using a 0600 token file avoids leaking the token in process argument lists while
+	// also setting CAPY_REMOTE_TOKEN in the exec env for adapters/tests that inspect Env.
+	tokenB64 := base64.StdEncoding.EncodeToString([]byte(remoteToken))
+	launchCmd := fmt.Sprintf(
+		`mkdir -p %s && umask 077 && printf '%%s' %s | base64 -d > %s/remote-token && chmod 600 %s/remote-token && `+
+			`CAPYD_BIN="$(command -v capyd 2>/dev/null || echo %s)" && `+
+			`nohup "$CAPYD_BIN" daemon --data-dir %s --listen %s --remote-token-file %s/remote-token >%s/capyd.log 2>&1 </dev/null &`,
+		remoteCapydData,
+		shellQuote(tokenB64),
+		remoteCapydData,
+		remoteCapydData,
+		remoteCapydPath,
+		remoteCapydData,
+		shellQuote(listenAddr),
+		remoteCapydData,
+		remoteCapydData,
+	)
+	startRes, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
+		Command: launchCmd,
+		Env: map[string]string{
+			lifecycle.EnvRemoteToken: remoteToken,
+		},
+		TimeoutSeconds: 30,
+		Detached:       true,
+	})
+	if err != nil {
+		return EndpointInfo{}, fmt.Errorf("start capyd inside sandbox: %w", err)
+	}
+	if startRes.ExitCode != 0 {
+		return EndpointInfo{}, fmt.Errorf("start capyd failed (exit %d): %s", startRes.ExitCode, strings.TrimSpace(startRes.Stderr))
+	}
+
+	// 5. Resolve sandbox endpoint (loopback port, provider HTTPS/WSS proxy, or SSH tunnel).
+	ep, err := adapter.Endpoint(ctx, creds, inst.ID, port)
+	if err != nil {
+		return EndpointInfo{}, fmt.Errorf("resolve sandbox endpoint for port %d: %w", port, err)
+	}
+
+	// 6. Wait for capyd /healthz readiness.
+	if err := waitForCapydHealth(ctx, adapter, creds, inst.ID, ep, port); err != nil {
+		return EndpointInfo{}, fmt.Errorf("wait for capyd /healthz: %w", err)
+	}
+
+	return ep, nil
+}
+
+// BuildOrCacheLinuxCapyd builds a static headless Linux capyd binary using
+// `GOOS=linux GOARCH=<arch> CGO_ENABLED=0 go build -ldflags="-s -w" ./cmd/capyd`
+// and caches it under cacheDir (defaulting to os.TempDir()/capy-bootstrap-cache).
+func BuildOrCacheLinuxCapyd(ctx context.Context, repoDir, cacheDir, arch string) (string, error) {
+	arch = normalizeLinuxArch(arch)
+	if strings.TrimSpace(cacheDir) == "" {
+		cacheDir = filepath.Join(os.TempDir(), "capy-bootstrap-cache")
+	}
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		return "", fmt.Errorf("create capyd cache dir: %w", err)
+	}
+
+	outPath := filepath.Join(cacheDir, fmt.Sprintf("capyd-linux-%s", arch))
+	if st, err := os.Stat(outPath); err == nil && st.Size() > 0 {
+		return outPath, nil
+	}
+
+	tmpPath := outPath + ".tmp"
+	cmd := exec.CommandContext(ctx, "go", "build", "-ldflags=-s -w", "-o", tmpPath, "./cmd/capyd")
+	if strings.TrimSpace(repoDir) != "" {
+		cmd.Dir = repoDir
+	}
+	cmd.Env = append(os.Environ(),
+		"CGO_ENABLED=0",
+		"GOOS=linux",
+		"GOARCH="+arch,
+	)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("cross-compile linux/%s capyd: %w: %s", arch, err, strings.TrimSpace(string(output)))
+	}
+	if err := os.Rename(tmpPath, outPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("finalize cached capyd binary: %w", err)
+	}
+	return outPath, nil
+}
+
+func uploadBootstrapArchive(
+	ctx context.Context,
+	adapter Adapter,
+	creds map[string]string,
+	sandboxID, remotePath string,
+	data []byte,
+) error {
+	if uploader, ok := adapter.(FileUploader); ok {
+		if err := uploader.UploadFile(ctx, creds, sandboxID, remotePath, data); err == nil {
+			return nil
+		}
+	}
+
+	// Fallback: chunked base64 upload via Exec.
+	encoded := base64.StdEncoding.EncodeToString(data)
+	b64Path := remotePath + ".b64"
+	initRes, err := adapter.Exec(ctx, creds, sandboxID, protocol.SandboxExecParams{
+		Command:        fmt.Sprintf("rm -f %s %s && : > %s", shellQuote(remotePath), shellQuote(b64Path), shellQuote(b64Path)),
+		TimeoutSeconds: 15,
+	})
+	if err != nil {
+		return err
+	}
+	if initRes.ExitCode != 0 {
+		return fmt.Errorf("prepare base64 upload failed (exit %d): %s", initRes.ExitCode, strings.TrimSpace(initRes.Stderr))
+	}
+
+	for offset := 0; offset < len(encoded); offset += base64ChunkLength {
+		end := offset + base64ChunkLength
+		if end > len(encoded) {
+			end = len(encoded)
+		}
+		chunk := encoded[offset:end]
+		res, err := adapter.Exec(ctx, creds, sandboxID, protocol.SandboxExecParams{
+			Command:        fmt.Sprintf("printf '%%s' %s >> %s", shellQuote(chunk), shellQuote(b64Path)),
+			TimeoutSeconds: 30,
+		})
+		if err != nil {
+			return err
+		}
+		if res.ExitCode != 0 {
+			return fmt.Errorf("write upload chunk failed (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+		}
+	}
+
+	decRes, err := adapter.Exec(ctx, creds, sandboxID, protocol.SandboxExecParams{
+		Command:        fmt.Sprintf("base64 -d %s > %s && rm -f %s", shellQuote(b64Path), shellQuote(remotePath), shellQuote(b64Path)),
+		TimeoutSeconds: 30,
+	})
+	if err != nil {
+		return err
+	}
+	if decRes.ExitCode != 0 {
+		return fmt.Errorf("decode uploaded archive failed (exit %d): %s", decRes.ExitCode, strings.TrimSpace(decRes.Stderr))
+	}
+	return nil
+}
+
+func waitForCapydHealth(
+	ctx context.Context,
+	adapter Adapter,
+	creds map[string]string,
+	sandboxID string,
+	ep EndpointInfo,
+	port int,
+) error {
+	timeout := BootstrapHealthTimeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	interval := BootstrapPollInterval
+	if interval <= 0 {
+		interval = 250 * time.Millisecond
+	}
+
+	deadlineCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	var lastErr error
+
+	for {
+		if ep.HTTPURL != "" && ep.Transport != EndpointSSHTunnel {
+			err := probeHTTPHealthz(deadlineCtx, client, ep)
+			if err == nil {
+				return nil
+			}
+			lastErr = err
+		} else {
+			res, err := adapter.Exec(deadlineCtx, creds, sandboxID, protocol.SandboxExecParams{
+				Command: fmt.Sprintf(
+					`curl -fsS http://127.0.0.1:%d/healthz 2>/dev/null || wget -qO- http://127.0.0.1:%d/healthz`,
+					port, port,
+				),
+				TimeoutSeconds: 5,
+			})
+			if err == nil && res.ExitCode == 0 && healthBodyReady([]byte(res.Stdout)) {
+				return nil
+			}
+			if err != nil {
+				lastErr = err
+			} else {
+				lastErr = fmt.Errorf("in-sandbox /healthz exit=%d stderr=%s", res.ExitCode, strings.TrimSpace(res.Stderr))
+			}
+		}
+
+		select {
+		case <-deadlineCtx.Done():
+			if lastErr != nil {
+				return fmt.Errorf("%w (last error: %v)", deadlineCtx.Err(), lastErr)
+			}
+			return deadlineCtx.Err()
+		case <-time.After(interval):
+		}
+	}
+}
+
+func probeHTTPHealthz(ctx context.Context, client *http.Client, ep EndpointInfo) error {
+	u, err := url.Parse(ep.HTTPURL)
+	if err != nil {
+		return fmt.Errorf("invalid endpoint HTTPURL: %w", err)
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + "/healthz"
+	q := u.Query()
+	for k, v := range ep.QueryParams {
+		if q.Get(k) == "" {
+			q.Set(k, v)
+		}
+	}
+	u.RawQuery = q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return err
+	}
+	for k, v := range ep.Headers {
+		if strings.TrimSpace(v) != "" {
+			req.Header.Set(k, v)
+		}
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("GET /healthz returned status %d", resp.StatusCode)
+	}
+	if !healthBodyReady(body) {
+		return fmt.Errorf("GET /healthz reported not ready")
+	}
+	return nil
+}
+
+func healthBodyReady(body []byte) bool {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return true
+	}
+	var status protocol.HealthStatus
+	if err := json.Unmarshal(body, &status); err == nil {
+		// Accept either explicit ready=true or minimal {"ok":true} stubs.
+		if status.Ready {
+			return true
+		}
+		var raw map[string]any
+		if json.Unmarshal(body, &raw) == nil {
+			if _, hasReady := raw["ready"]; hasReady {
+				return false
+			}
+			if okVal, hasOK := raw["ok"].(bool); hasOK {
+				return okVal
+			}
+		}
+	}
+	return true
+}
+
+func gzipBytes(raw []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	gz, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := gz.Write(raw); err != nil {
+		_ = gz.Close()
+		return nil, err
+	}
+	if err := gz.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func normalizeLinuxArch(arch string) string {
+	switch strings.ToLower(strings.TrimSpace(arch)) {
+	case "arm64", "aarch64":
+		return "arm64"
+	default:
+		return "amd64"
+	}
+}

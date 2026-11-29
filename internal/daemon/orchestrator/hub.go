@@ -33,6 +33,7 @@ const (
 // EventFilter scopes an EventPubSub subscription to matching tables, project,
 // thread, or delta kinds. Zero fields match all events.
 type EventFilter struct {
+	HostID     string
 	Tables     map[string]bool
 	ProjectID  string
 	ThreadID   string
@@ -47,6 +48,15 @@ func (f EventFilter) Matches(ev protocol.RealtimeEvent) bool {
 	case protocol.RealtimeHint:
 		if f.DeltasOnly || ev.Hint == nil {
 			return false
+		}
+		if f.HostID != "" {
+			if f.HostID == "local" {
+				if ev.Hint.Scopes.HostID != "" && ev.Hint.Scopes.HostID != "local" {
+					return false
+				}
+			} else if ev.Hint.Scopes.HostID != f.HostID {
+				return false
+			}
 		}
 		if len(f.Tables) > 0 && !f.Tables[ev.Hint.Table] {
 			return false
@@ -73,6 +83,15 @@ func (f EventFilter) Matches(ev protocol.RealtimeEvent) bool {
 	case protocol.RealtimeDelta:
 		if f.HintsOnly || ev.Delta == nil {
 			return false
+		}
+		if f.HostID != "" {
+			if f.HostID == "local" {
+				if ev.Delta.HostID != "" && ev.Delta.HostID != "local" {
+					return false
+				}
+			} else if ev.Delta.HostID != f.HostID {
+				return false
+			}
 		}
 		if len(f.Kinds) > 0 && !f.Kinds[ev.Delta.Kind] {
 			return false

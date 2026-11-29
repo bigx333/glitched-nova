@@ -1,0 +1,1808 @@
+package hosts
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"capy/internal/client"
+	"capy/internal/daemon/lifecycle"
+	"capy/internal/daemon/runtime/git"
+	"capy/internal/daemon/store"
+	"capy/internal/protocol"
+)
+
+const (
+	// LocalHostIDAlias is the canonical synthesized host ID for the local daemon.
+	LocalHostIDAlias = "local"
+	// defaultProbeTimeout bounds unauthenticated /healthz and TestHost probes.
+	defaultProbeTimeout = 8 * time.Second
+)
+
+var (
+	// ErrHostNotFound indicates the requested host does not exist.
+	ErrHostNotFound = errors.New("hosts: host not found")
+	// ErrHostIdentityMismatch indicates a remote /healthz advertised a different hostId
+	// than the pinned host identity; credentials are withheld to prevent token leakage.
+	ErrHostIdentityMismatch = errors.New("hosts: remote host identity mismatch")
+	// ErrTLSDowngrade indicates an https/wss-pinned host attempted to connect over plaintext http/ws.
+	ErrTLSDowngrade = errors.New("hosts: refusing TLS downgrade to plaintext HTTP/WS")
+	// ErrLocalHost indicates an operation requires a remote host rather than the local daemon.
+	ErrLocalHost = errors.New("hosts: target is the local host")
+	// ErrHostDisabled indicates a remote host is disabled and cannot be connected.
+	ErrHostDisabled = errors.New("hosts: host is disabled")
+	// ErrManagerClosed indicates the Manager has been closed.
+	ErrManagerClosed = errors.New("hosts: manager closed")
+)
+
+// Config configures a multi-host federation Manager.
+// Dependencies on sandbox lifecycle and secret storage are injected via callbacks
+// so internal/daemon/hosts has zero circular dependencies on sandbox or server.
+type Config struct {
+	LocalHostID    string
+	LocalHostName  string
+	Version        string
+	BuildID        string
+	Store          *store.Store
+	LocalGit       *git.Runner
+	LocalWorktrees *git.WorktreeManager
+	EventSink      func(protocol.RealtimeEvent)
+	SecretLookup   func(hostID string) (string, map[string]string, string, error)
+	SecretSave     func(hostID string, token string, extraHeaders map[string]string, tokenHeader string) error
+	SecretDelete   func(hostID string) error
+	SandboxWaker   func(ctx context.Context, host protocol.Host) (protocol.Host, error)
+	HTTPClient     *http.Client
+	SSHTunnels     *SSHTunnelManager
+	ProbeTimeout   time.Duration
+	LocalStatus    func() (activeRuns int, activeTerminals int, capabilities []string)
+}
+
+type storedSecret struct {
+	token        string
+	extraHeaders map[string]string
+	tokenHeader  string
+}
+
+type peerConn struct {
+	hostID      string
+	client      *client.Client
+	httpURL     string
+	wsURL       string
+	cancel      context.CancelFunc
+	reconnectCh chan struct{}
+	wg          sync.WaitGroup
+
+	mu              sync.RWMutex
+	status          protocol.HostStatus
+	latencyMs       int64
+	lastError       string
+	lastSeenAt      *time.Time
+	activeRuns      int
+	activeTerminals int
+}
+
+// Manager coordinates multi-host peer connections, SSH tunnels, sandbox auto-wake,
+// RPC/stream proxying, realtime event fan-in, and pairing redemption for the Hub daemon.
+type Manager struct {
+	cfg           Config
+	localHostID   string
+	localHostName string
+	hostname      string
+	httpClient    *http.Client
+	sshTunnels    *SSHTunnelManager
+	ownsTunnels   bool
+	probeTimeout  time.Duration
+
+	mu              sync.RWMutex
+	closed          bool
+	peers           map[string]*peerConn
+	secrets         map[string]storedSecret
+	pinnedHostIDs   map[string]string
+	unpinnedAutoIDs map[string]bool
+	memHosts        map[string]protocol.Host // fallback only when cfg.Store == nil
+
+	hostLocksMu sync.Mutex
+	hostLocks   map[string]*sync.Mutex
+}
+
+// NewManager constructs a multi-host federation Manager.
+func NewManager(cfg Config) (*Manager, error) {
+	hostname, _ := os.Hostname()
+	localID := strings.TrimSpace(cfg.LocalHostID)
+	if localID == "" {
+		localID = LocalHostIDAlias
+	}
+	localName := strings.TrimSpace(cfg.LocalHostName)
+	if localName == "" {
+		if hostname != "" {
+			localName = hostname
+		} else {
+			localName = "This Machine"
+		}
+	}
+	httpCli := cfg.HTTPClient
+	if httpCli == nil {
+		httpCli = &http.Client{Timeout: 15 * time.Second}
+	}
+	tunnels := cfg.SSHTunnels
+	ownsTunnels := false
+	if tunnels == nil {
+		tunnels = NewSSHTunnelManager()
+		ownsTunnels = true
+	}
+	probeTimeout := cfg.ProbeTimeout
+	if probeTimeout <= 0 {
+		probeTimeout = defaultProbeTimeout
+	}
+
+	return &Manager{
+		cfg:             cfg,
+		localHostID:     localID,
+		localHostName:   localName,
+		hostname:        hostname,
+		httpClient:      httpCli,
+		sshTunnels:      tunnels,
+		ownsTunnels:     ownsTunnels,
+		probeTimeout:    probeTimeout,
+		peers:           make(map[string]*peerConn),
+		secrets:         make(map[string]storedSecret),
+		pinnedHostIDs:   make(map[string]string),
+		unpinnedAutoIDs: make(map[string]bool),
+		memHosts:        make(map[string]protocol.Host),
+		hostLocks:       make(map[string]*sync.Mutex),
+	}, nil
+}
+
+// LocalHostID returns the configured local daemon's persistent host ID.
+func (m *Manager) LocalHostID() string {
+	return m.localHostID
+}
+
+// IsLocalHost reports whether hostID refers to the local Hub daemon.
+func (m *Manager) IsLocalHost(hostID string) bool {
+	id := strings.TrimSpace(hostID)
+	return id == "" || id == LocalHostIDAlias || (m.localHostID != "" && id == m.localHostID)
+}
+
+// LocalHost returns the live synthesized host descriptor for the local Hub daemon.
+func (m *Manager) LocalHost() protocol.Host {
+	now := time.Now().UTC()
+	var activeRuns, activeTerms int
+	var caps []string
+	if m.cfg.LocalStatus != nil {
+		activeRuns, activeTerms, caps = m.cfg.LocalStatus()
+	}
+	return protocol.Host{
+		ID:              LocalHostIDAlias,
+		Name:            m.localHostName,
+		Kind:            protocol.HostKindLocal,
+		Transport:       protocol.HostTransportLocal,
+		Status:          protocol.HostStatusOnline,
+		IsLocal:         true,
+		Enabled:         true,
+		Platform:        runtime.GOOS,
+		Arch:            runtime.GOARCH,
+		Hostname:        m.hostname,
+		Version:         m.cfg.Version,
+		BuildID:         m.cfg.BuildID,
+		ProtocolVersion: protocol.ProtocolVersion,
+		Capabilities:    caps,
+		ActiveRuns:      activeRuns,
+		ActiveTerminals: activeTerms,
+		LastSeenAt:      &now,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+}
+
+// ListHosts returns the synthesized "local" host first (unless filtered out by Kind)
+// followed by all persisted remote machine & sandbox hosts enriched with live status.
+func (m *Manager) ListHosts(ctx context.Context, params protocol.HostListParams) ([]protocol.Host, error) {
+	persisted, err := m.loadHosts(ctx, params.IncludeDisabled)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]protocol.Host, 0, len(persisted)+1)
+	if params.Kind == "" || params.Kind == protocol.HostKindLocal {
+		out = append(out, m.LocalHost())
+	}
+	for _, h := range persisted {
+		if h.IsLocal || h.ID == LocalHostIDAlias {
+			continue
+		}
+		if params.Kind != "" && h.Kind != params.Kind {
+			continue
+		}
+		out = append(out, m.enrichHost(h))
+	}
+	return out, nil
+}
+
+// GetHost looks up a host by ID or case-insensitive display name, returning live status.
+func (m *Manager) GetHost(ctx context.Context, params protocol.HostGetParams) (protocol.Host, error) {
+	id := strings.TrimSpace(params.ID)
+	name := strings.TrimSpace(params.Name)
+
+	if id != "" && m.IsLocalHost(id) {
+		return m.LocalHost(), nil
+	}
+	if id == "" && name != "" {
+		local := m.LocalHost()
+		if strings.EqualFold(name, LocalHostIDAlias) || strings.EqualFold(name, local.Name) || (local.Hostname != "" && strings.EqualFold(name, local.Hostname)) {
+			return local, nil
+		}
+	}
+
+	if id != "" {
+		h, err := m.loadHost(ctx, id)
+		if err != nil {
+			return protocol.Host{}, err
+		}
+		return m.enrichHost(h), nil
+	}
+
+	if name == "" {
+		return m.LocalHost(), nil
+	}
+
+	all, err := m.loadHosts(ctx, true)
+	if err != nil {
+		return protocol.Host{}, err
+	}
+	for _, h := range all {
+		if strings.EqualFold(strings.TrimSpace(h.Name), name) || strings.EqualFold(strings.TrimSpace(h.ID), name) {
+			return m.enrichHost(h), nil
+		}
+	}
+	return protocol.Host{}, fmt.Errorf("%w: %q", ErrHostNotFound, name)
+}
+
+// AddHost registers a new remote machine or sandbox host, optionally redeeming a pairing
+// code and/or probing /healthz to learn its platform and identity.
+func (m *Manager) AddHost(ctx context.Context, params protocol.HostAddParams) (protocol.Host, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if strings.TrimSpace(params.PairCode) != "" && strings.TrimSpace(params.Token) == "" {
+		addr := firstNonEmpty(params.HTTPURL, params.Address)
+		if addr == "" {
+			return protocol.Host{}, errors.New("hosts: address or httpUrl is required when redeeming a pairCode")
+		}
+		h, _, err := m.PairRedeem(ctx, addr, params.PairCode, params.Name)
+		return h, err
+	}
+
+	name := strings.TrimSpace(params.Name)
+	if name == "" {
+		return protocol.Host{}, errors.New("hosts: name is required")
+	}
+
+	transport := params.Transport
+	if transport == "" {
+		if params.Sandbox != nil {
+			transport = protocol.HostTransportSandbox
+		} else if params.SSH != nil && strings.TrimSpace(params.SSH.Target) != "" {
+			transport = protocol.HostTransportSSH
+		} else {
+			transport = protocol.HostTransportDirect
+		}
+	}
+	kind := params.Kind
+	if kind == "" {
+		if params.Sandbox != nil || transport == protocol.HostTransportSandbox {
+			kind = protocol.HostKindSandbox
+		} else {
+			kind = protocol.HostKindMachine
+		}
+	}
+
+	enabled := true
+	if params.Enabled != nil {
+		enabled = *params.Enabled
+	}
+
+	h := protocol.Host{
+		ID:           strings.TrimSpace(params.ID),
+		Name:         name,
+		Kind:         kind,
+		Transport:    transport,
+		Status:       protocol.HostStatusOffline,
+		Address:      strings.TrimSpace(params.Address),
+		HTTPURL:      strings.TrimSpace(params.HTTPURL),
+		WSURL:        strings.TrimSpace(params.WSURL),
+		TLSRequired:  params.TLSRequired,
+		TokenHeader:  strings.TrimSpace(params.TokenHeader),
+		ExtraHeaders: cloneStringMap(params.ExtraHeaders),
+		SSH:          cloneSSHConfig(params.SSH),
+		Sandbox:      cloneSandboxMeta(params.Sandbox),
+		Enabled:      enabled,
+		HasToken:     strings.TrimSpace(params.Token) != "",
+	}
+	if h.Sandbox != nil && strings.EqualFold(h.Sandbox.SandboxState, "stopped") {
+		h.Status = protocol.HostStatusStopped
+	}
+
+	switch transport {
+	case protocol.HostTransportSSH:
+		if h.SSH == nil || strings.TrimSpace(h.SSH.Target) == "" {
+			return protocol.Host{}, errors.New("hosts: ssh.target is required for ssh transport")
+		}
+		if h.SSH.RemotePort <= 0 {
+			h.SSH.RemotePort = DefaultRemoteCapydPort
+		}
+	case protocol.HostTransportDirect, protocol.HostTransportTailscale, protocol.HostTransportSandbox:
+		if h.HTTPURL != "" || h.Address != "" {
+			httpURL, wsURL, err := resolveEndpoints(h)
+			if err != nil {
+				return protocol.Host{}, err
+			}
+			h.HTTPURL = httpURL
+			h.WSURL = wsURL
+			if strings.HasPrefix(strings.ToLower(httpURL), "https://") {
+				h.TLSRequired = true
+			}
+		} else if transport != protocol.HostTransportSandbox {
+			return protocol.Host{}, errors.New("hosts: address or httpUrl is required")
+		}
+	default:
+		return protocol.Host{}, fmt.Errorf("hosts: unsupported transport %q", transport)
+	}
+
+	autoGeneratedID := false
+	if h.ID == "" {
+		// Opportunistically learn remote hostId & platform via unauthenticated /healthz if reachable.
+		if h.HTTPURL != "" && transport != protocol.HostTransportSSH {
+			probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			health, _, err := probeHealthz(probeCtx, m.httpClient, h.HTTPURL, h.TLSRequired)
+			cancel()
+			if err == nil {
+				if strings.TrimSpace(health.HostID) != "" {
+					h.ID = strings.TrimSpace(health.HostID)
+				}
+				applyHealthToHost(&h, health, 0)
+			}
+		}
+		if h.ID == "" {
+			h.ID = "host_" + uuid.NewString()
+			autoGeneratedID = true
+		}
+	}
+
+	if m.IsLocalHost(h.ID) {
+		return protocol.Host{}, errors.New("hosts: cannot register host with reserved local ID")
+	}
+
+	saved, err := m.saveHost(ctx, h)
+	if err != nil {
+		return protocol.Host{}, err
+	}
+
+	if autoGeneratedID {
+		m.mu.Lock()
+		m.unpinnedAutoIDs[saved.ID] = true
+		m.mu.Unlock()
+	}
+
+	if tok := strings.TrimSpace(params.Token); tok != "" || len(params.ExtraHeaders) > 0 || h.TokenHeader != "" {
+		if err := m.saveSecret(saved.ID, tok, params.ExtraHeaders, h.TokenHeader); err != nil {
+			return protocol.Host{}, fmt.Errorf("hosts: save secret: %w", err)
+		}
+	}
+
+	m.emitHostHint(protocol.HintInsert, saved.ID)
+	return m.enrichHost(saved), nil
+}
+
+// UpdateHost applies partial updates to an existing persisted remote host.
+func (m *Manager) UpdateHost(ctx context.Context, params protocol.HostUpdateParams) (protocol.Host, error) {
+	id := strings.TrimSpace(params.ID)
+	if id == "" || m.IsLocalHost(id) {
+		return protocol.Host{}, errors.New("hosts: cannot update local host")
+	}
+	existing, err := m.loadHost(ctx, id)
+	if err != nil {
+		return protocol.Host{}, err
+	}
+
+	if params.Name != nil {
+		name := strings.TrimSpace(*params.Name)
+		if name == "" {
+			return protocol.Host{}, errors.New("hosts: name cannot be empty")
+		}
+		existing.Name = name
+	}
+	if params.Address != nil {
+		existing.Address = strings.TrimSpace(*params.Address)
+	}
+	if params.HTTPURL != nil {
+		existing.HTTPURL = strings.TrimSpace(*params.HTTPURL)
+	}
+	if params.WSURL != nil {
+		existing.WSURL = strings.TrimSpace(*params.WSURL)
+	}
+	if params.TLSRequired != nil {
+		existing.TLSRequired = *params.TLSRequired
+	}
+	if params.TokenHeader != nil {
+		existing.TokenHeader = strings.TrimSpace(*params.TokenHeader)
+	}
+	if params.ExtraHeaders != nil {
+		existing.ExtraHeaders = cloneStringMap(params.ExtraHeaders)
+	}
+	if params.SSH != nil {
+		existing.SSH = cloneSSHConfig(params.SSH)
+	}
+	if params.Enabled != nil {
+		existing.Enabled = *params.Enabled
+	}
+	if existing.Transport != protocol.HostTransportSSH && (existing.HTTPURL != "" || existing.Address != "") {
+		httpURL, wsURL, err := resolveEndpoints(existing)
+		if err != nil {
+			return protocol.Host{}, err
+		}
+		existing.HTTPURL = httpURL
+		existing.WSURL = wsURL
+	}
+
+	if params.Token != nil {
+		tok := strings.TrimSpace(*params.Token)
+		existing.HasToken = tok != ""
+		if err := m.saveSecret(existing.ID, tok, existing.ExtraHeaders, existing.TokenHeader); err != nil {
+			return protocol.Host{}, fmt.Errorf("hosts: save secret: %w", err)
+		}
+	}
+
+	saved, err := m.saveHost(ctx, existing)
+	if err != nil {
+		return protocol.Host{}, err
+	}
+	if !saved.Enabled {
+		_, _ = m.Disconnect(ctx, saved.ID)
+	}
+	m.emitHostHint(protocol.HintUpdate, saved.ID)
+	return m.enrichHost(saved), nil
+}
+
+// RemoveHost disconnects any active peer session & SSH tunnel, clears stored
+// credentials, and deletes the host record from SQLite (never deleting remote data).
+func (m *Manager) RemoveHost(ctx context.Context, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" || m.IsLocalHost(id) {
+		return errors.New("hosts: cannot remove local host")
+	}
+
+	_, _ = m.Disconnect(ctx, id)
+	_ = m.deleteSecret(id)
+
+	m.mu.Lock()
+	delete(m.pinnedHostIDs, id)
+	delete(m.unpinnedAutoIDs, id)
+	m.mu.Unlock()
+
+	if err := m.deleteHost(ctx, id); err != nil {
+		return err
+	}
+	m.emitHostHint(protocol.HintDelete, id)
+	return nil
+}
+
+// TestHost probes a persisted or candidate remote host:
+// 1. Probes GET /healthz WITHOUT sending bearer tokens and verifies hostId identity.
+// 2. If credentials are present (or required), verifies bearer auth & RPC connectivity.
+func (m *Manager) TestHost(ctx context.Context, params protocol.HostTestParams) (protocol.HostTestResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, m.probeTimeout)
+	defer cancel()
+
+	var host protocol.Host
+	var token string
+	var extraHeaders map[string]string
+	var tokenHeader string
+
+	if id := strings.TrimSpace(params.ID); id != "" {
+		if m.IsLocalHost(id) {
+			local := m.LocalHost()
+			return protocol.HostTestResult{
+				OK:              true,
+				HostID:          m.localHostID,
+				Name:            local.Name,
+				Platform:        local.Platform,
+				Arch:            local.Arch,
+				Version:         local.Version,
+				ProtocolVersion: protocol.ProtocolVersion,
+				Capabilities:    local.Capabilities,
+			}, nil
+		}
+		loaded, err := m.loadHost(probeCtx, id)
+		if err != nil {
+			return protocol.HostTestResult{OK: false, Error: err.Error()}, err
+		}
+		host = loaded
+		token, extraHeaders, tokenHeader, _ = m.lookupSecret(host.ID, host)
+	}
+
+	// Overlay explicit test parameters on top of persisted host (if any).
+	if params.Transport != "" {
+		host.Transport = params.Transport
+	}
+	if strings.TrimSpace(params.Address) != "" {
+		host.Address = strings.TrimSpace(params.Address)
+	}
+	if strings.TrimSpace(params.HTTPURL) != "" {
+		host.HTTPURL = strings.TrimSpace(params.HTTPURL)
+	}
+	if strings.TrimSpace(params.WSURL) != "" {
+		host.WSURL = strings.TrimSpace(params.WSURL)
+	}
+	if params.TLSRequired {
+		host.TLSRequired = true
+	}
+	if params.SSH != nil {
+		host.SSH = cloneSSHConfig(params.SSH)
+	}
+	if strings.TrimSpace(params.Token) != "" {
+		token = strings.TrimSpace(params.Token)
+	}
+	if strings.TrimSpace(params.TokenHeader) != "" {
+		tokenHeader = strings.TrimSpace(params.TokenHeader)
+	}
+	if len(params.ExtraHeaders) > 0 {
+		extraHeaders = mergeStringMaps(extraHeaders, params.ExtraHeaders)
+	}
+
+	if host.Transport == "" {
+		if host.SSH != nil && strings.TrimSpace(host.SSH.Target) != "" {
+			host.Transport = protocol.HostTransportSSH
+		} else {
+			host.Transport = protocol.HostTransportDirect
+		}
+	}
+
+	var httpURL, wsURL string
+	var tempTunnelID string
+	if host.Transport == protocol.HostTransportSSH {
+		if host.SSH == nil || strings.TrimSpace(host.SSH.Target) == "" {
+			err := errors.New("hosts: ssh.target is required for ssh test")
+			return protocol.HostTestResult{OK: false, Error: err.Error()}, err
+		}
+		if host.ID != "" {
+			if existing, ok := m.sshTunnels.Get(host.ID); ok {
+				httpURL = existing.HTTPURL
+				wsURL = existing.WSURL
+			}
+		}
+		if httpURL == "" {
+			tempTunnelID = "probe_" + uuid.NewString()
+			tInfo, err := m.sshTunnels.Open(probeCtx, tempTunnelID, *host.SSH)
+			if err != nil {
+				return protocol.HostTestResult{OK: false, Error: err.Error()}, err
+			}
+			defer func() { _ = m.sshTunnels.Disconnect(tempTunnelID) }()
+			httpURL = tInfo.HTTPURL
+			wsURL = tInfo.WSURL
+		}
+	} else {
+		var err error
+		httpURL, wsURL, err = resolveEndpoints(host)
+		if err != nil {
+			return protocol.HostTestResult{OK: false, Error: err.Error()}, err
+		}
+	}
+
+	// Step 1: Unauthenticated /healthz + hostId identity verification BEFORE sending any bearer token!
+	health, latencyMs, err := m.verifyRemoteIdentity(probeCtx, host, httpURL, extraHeaders)
+	if err != nil {
+		return protocol.HostTestResult{
+			OK:        false,
+			HostID:    health.HostID,
+			LatencyMs: latencyMs,
+			Error:     err.Error(),
+		}, err
+	}
+
+	res := protocol.HostTestResult{
+		OK:              true,
+		HostID:          firstNonEmpty(health.HostID, host.ID),
+		Name:            host.Name,
+		Platform:        health.Platform,
+		Arch:            health.Arch,
+		Version:         health.Version,
+		ProtocolVersion: health.ProtocolVersion,
+		Capabilities:    health.Capabilities,
+		LatencyMs:       latencyMs,
+	}
+
+	// Step 2: Verify token authentication via authenticated WebSocket RPC dial.
+	cfg := protocol.BootstrapConfig{
+		HTTPURL:         httpURL,
+		WSURL:           wsURL,
+		Token:           token,
+		TokenHeader:     tokenHeader,
+		ExtraHeaders:    extraHeaders,
+		Scope:           protocol.ScopeFull,
+		ProtocolVersion: protocol.ProtocolVersion,
+	}
+	probeClient, err := client.New(client.Options{
+		StaticConfig: &cfg,
+		HTTPClient:   m.httpClient,
+		DialTimeout:  m.probeTimeout,
+		TokenHeader:  tokenHeader,
+		ExtraHeaders: extraHeaders,
+	})
+	if err != nil {
+		res.OK = false
+		res.Error = err.Error()
+		return res, err
+	}
+	defer func() { _ = probeClient.Close() }()
+
+	if err := probeClient.Connect(probeCtx); err != nil {
+		res.OK = false
+		res.Error = fmt.Sprintf("authentication or websocket handshake failed: %v", err)
+		return res, err
+	}
+
+	if info, err := probeClient.DaemonInfo(probeCtx); err == nil && info != nil {
+		if info.HostID != "" {
+			res.HostID = info.HostID
+		}
+		if info.Platform != "" {
+			res.Platform = info.Platform
+		}
+		if info.Arch != "" {
+			res.Arch = info.Arch
+		}
+		if info.Version != "" {
+			res.Version = info.Version
+		}
+		if info.ProtocolVersion > 0 {
+			res.ProtocolVersion = info.ProtocolVersion
+		}
+		if len(info.Capabilities) > 0 {
+			res.Capabilities = info.Capabilities
+		}
+	}
+	if provs, err := probeClient.ProviderList(probeCtx); err == nil && provs != nil {
+		for i := range provs.Providers {
+			provs.Providers[i].HostID = res.HostID
+		}
+		res.Providers = provs.Providers
+	}
+
+	return res, nil
+}
+
+// Connect establishes a live peer connection to hostID, transparently waking
+// stopped sandbox hosts via SandboxWaker, opening SSH tunnels for ssh hosts,
+// verifying /healthz identity before sending credentials, and starting realtime
+// event fan-in stamped with HostID into EventSink.
+func (m *Manager) Connect(ctx context.Context, hostID string) (protocol.Host, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	hostID = strings.TrimSpace(hostID)
+	if m.IsLocalHost(hostID) {
+		return m.LocalHost(), nil
+	}
+
+	m.mu.RLock()
+	closed := m.closed
+	m.mu.RUnlock()
+	if closed {
+		return protocol.Host{}, ErrManagerClosed
+	}
+
+	unlock := m.lockHost(hostID)
+	defer unlock()
+
+	// Fast-path: already connected.
+	m.mu.RLock()
+	existingPeer := m.peers[hostID]
+	m.mu.RUnlock()
+	if existingPeer != nil && existingPeer.client != nil && existingPeer.client.State() == client.StateConnected {
+		if h, err := m.loadHost(ctx, hostID); err == nil {
+			return m.enrichHost(h), nil
+		}
+	}
+
+	host, err := m.loadHost(ctx, hostID)
+	if err != nil {
+		return protocol.Host{}, err
+	}
+	if !host.Enabled {
+		return protocol.Host{}, fmt.Errorf("%w: %s", ErrHostDisabled, hostID)
+	}
+
+	// Tear down any stale/broken peer before reconnecting.
+	if existingPeer != nil {
+		m.stopPeer(existingPeer)
+	}
+
+	m.updatePersistedStatus(ctx, host.ID, protocol.HostStatusConnecting, "", 0, nil)
+	m.emitHostHint(protocol.HintUpdate, host.ID)
+
+	// 1. Transparently wake stopped sandbox hosts via SandboxWaker callback.
+	if isStoppedSandbox(host) {
+		if m.cfg.SandboxWaker == nil {
+			err := errors.New("hosts: sandbox host is stopped and no SandboxWaker is configured")
+			m.updatePersistedStatus(ctx, host.ID, protocol.HostStatusError, err.Error(), 0, nil)
+			m.emitHostHint(protocol.HintUpdate, host.ID)
+			return protocol.Host{}, err
+		}
+		woken, wakeErr := m.cfg.SandboxWaker(ctx, host)
+		if wakeErr != nil {
+			m.updatePersistedStatus(ctx, host.ID, protocol.HostStatusError, wakeErr.Error(), 0, nil)
+			m.emitHostHint(protocol.HintUpdate, host.ID)
+			return protocol.Host{}, fmt.Errorf("hosts: wake sandbox %s: %w", host.ID, wakeErr)
+		}
+		if woken.ID == "" {
+			woken.ID = host.ID
+		}
+		if woken.Name == "" {
+			woken.Name = host.Name
+		}
+		if woken.Kind == "" {
+			woken.Kind = host.Kind
+		}
+		if woken.Transport == "" {
+			woken.Transport = host.Transport
+		}
+		woken.Enabled = host.Enabled
+		host = woken
+		if saved, serr := m.saveHost(ctx, host); serr == nil {
+			host = saved
+		}
+	}
+
+	// 2. Resolve transport endpoints (opening SSH tunnel when Transport == ssh).
+	var httpURL, wsURL string
+	openedTunnel := false
+	if host.Transport == protocol.HostTransportSSH {
+		if host.SSH == nil || strings.TrimSpace(host.SSH.Target) == "" {
+			err := errors.New("hosts: ssh configuration missing")
+			m.updatePersistedStatus(ctx, host.ID, protocol.HostStatusError, err.Error(), 0, nil)
+			m.emitHostHint(protocol.HintUpdate, host.ID)
+			return protocol.Host{}, err
+		}
+		tInfo, terr := m.sshTunnels.Open(ctx, host.ID, *host.SSH)
+		if terr != nil {
+			m.updatePersistedStatus(ctx, host.ID, protocol.HostStatusError, terr.Error(), 0, nil)
+			m.emitHostHint(protocol.HintUpdate, host.ID)
+			return protocol.Host{}, terr
+		}
+		openedTunnel = true
+		httpURL = tInfo.HTTPURL
+		wsURL = tInfo.WSURL
+	} else {
+		var rerr error
+		httpURL, wsURL, rerr = resolveEndpoints(host)
+		if rerr != nil {
+			m.updatePersistedStatus(ctx, host.ID, protocol.HostStatusError, rerr.Error(), 0, nil)
+			m.emitHostHint(protocol.HintUpdate, host.ID)
+			return protocol.Host{}, rerr
+		}
+	}
+
+	cleanupOnFailure := func(reason error) (protocol.Host, error) {
+		if openedTunnel {
+			_ = m.sshTunnels.Disconnect(host.ID)
+		}
+		m.updatePersistedStatus(ctx, host.ID, protocol.HostStatusError, reason.Error(), 0, nil)
+		m.emitHostHint(protocol.HintUpdate, host.ID)
+		return protocol.Host{}, reason
+	}
+
+	token, extraHeaders, tokenHeader, secretErr := m.lookupSecret(host.ID, host)
+	if secretErr != nil && !errors.Is(secretErr, os.ErrNotExist) {
+		return cleanupOnFailure(fmt.Errorf("hosts: lookup secret for %s: %w", host.ID, secretErr))
+	}
+
+	// 3. Verify /healthz identity BEFORE sending bearer tokens!
+	health, latencyMs, herr := m.verifyRemoteIdentity(ctx, host, httpURL, extraHeaders)
+	if herr != nil {
+		return cleanupOnFailure(herr)
+	}
+
+	// 4. Create & connect *client.Client with reconnect + state change callbacks.
+	peerCtx, peerCancel := context.WithCancel(context.Background())
+	pc := &peerConn{
+		hostID:      host.ID,
+		httpURL:     httpURL,
+		wsURL:       wsURL,
+		cancel:      peerCancel,
+		reconnectCh: make(chan struct{}, 1),
+		status:      protocol.HostStatusConnecting,
+		latencyMs:   latencyMs,
+	}
+
+	bootstrapCfg := protocol.BootstrapConfig{
+		HTTPURL:         httpURL,
+		WSURL:           wsURL,
+		Token:           token,
+		TokenHeader:     tokenHeader,
+		ExtraHeaders:    extraHeaders,
+		Scope:           protocol.ScopeFull,
+		ProtocolVersion: protocol.ProtocolVersion,
+	}
+
+	cli, err := client.New(client.Options{
+		StaticConfig: &bootstrapCfg,
+		HTTPClient:   m.httpClient,
+		TokenHeader:  tokenHeader,
+		ExtraHeaders: extraHeaders,
+		OnStateChange: func(st client.State) {
+			var mapped protocol.HostStatus
+			switch st {
+			case client.StateConnected:
+				mapped = protocol.HostStatusOnline
+			case client.StateConnecting, client.StateReconnecting:
+				mapped = protocol.HostStatusConnecting
+			default:
+				mapped = protocol.HostStatusOffline
+			}
+			pc.mu.Lock()
+			prev := pc.status
+			pc.status = mapped
+			if mapped == protocol.HostStatusOnline {
+				now := time.Now().UTC()
+				pc.lastSeenAt = &now
+				pc.lastError = ""
+			}
+			pc.mu.Unlock()
+			if prev != mapped {
+				m.emitHostHint(protocol.HintUpdate, host.ID)
+			}
+		},
+		OnReconnect: func() {
+			select {
+			case pc.reconnectCh <- struct{}{}:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		peerCancel()
+		return cleanupOnFailure(err)
+	}
+	pc.client = cli
+
+	if err := cli.Connect(ctx); err != nil {
+		peerCancel()
+		_ = cli.Close()
+		return cleanupOnFailure(fmt.Errorf("hosts: connect %s: %w", host.ID, err))
+	}
+
+	// 5. Subscribe to peer's realtime event stream synchronously before returning
+	// so callers immediately observe events from Peer B without startup races.
+	initialStream, subErr := cli.SubscribeEvents(peerCtx, protocol.SubscribeEventsParams{})
+	if subErr != nil {
+		peerCancel()
+		_ = cli.Close()
+		return cleanupOnFailure(fmt.Errorf("hosts: subscribe events on %s: %w", host.ID, subErr))
+	}
+
+	// 6. Populate metadata from /healthz and daemon.info.
+	now := time.Now().UTC()
+	applyHealthToHost(&host, health, latencyMs)
+	if info, ierr := cli.DaemonInfo(ctx); ierr == nil && info != nil {
+		if info.Platform != "" {
+			host.Platform = info.Platform
+		}
+		if info.Arch != "" {
+			host.Arch = info.Arch
+		}
+		if info.Version != "" {
+			host.Version = info.Version
+		}
+		if info.BuildID != "" {
+			host.BuildID = info.BuildID
+		}
+		if info.ProtocolVersion > 0 {
+			host.ProtocolVersion = info.ProtocolVersion
+		}
+		if len(info.Capabilities) > 0 {
+			host.Capabilities = info.Capabilities
+		}
+	}
+	host.Status = protocol.HostStatusOnline
+	host.LastError = ""
+	host.LastSeenAt = &now
+	host.LatencyMs = latencyMs
+	if token != "" {
+		host.HasToken = true
+	}
+
+	pc.mu.Lock()
+	pc.status = protocol.HostStatusOnline
+	pc.latencyMs = latencyMs
+	pc.lastError = ""
+	pc.lastSeenAt = &now
+	pc.activeRuns = health.ActiveRuns
+	pc.activeTerminals = health.ActiveTerminals
+	pc.mu.Unlock()
+
+	saved, err := m.saveHost(ctx, host)
+	if err != nil {
+		saved = host
+	}
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		_ = initialStream.Cancel()
+		peerCancel()
+		_ = cli.Close()
+		if openedTunnel {
+			_ = m.sshTunnels.Disconnect(host.ID)
+		}
+		return protocol.Host{}, ErrManagerClosed
+	}
+	m.peers[host.ID] = pc
+	m.mu.Unlock()
+
+	// Start realtime event fan-in goroutine.
+	pc.wg.Add(1)
+	go m.fanInLoop(peerCtx, pc, initialStream)
+
+	m.emitHostHint(protocol.HintUpdate, saved.ID)
+	return m.enrichHost(saved), nil
+}
+
+// Disconnect cleanly stops the peer client, fan-in stream, and any local SSH tunnel
+// for hostID (leaving the remote capyd running!).
+func (m *Manager) Disconnect(ctx context.Context, hostID string) (protocol.Host, error) {
+	hostID = strings.TrimSpace(hostID)
+	if m.IsLocalHost(hostID) {
+		return m.LocalHost(), nil
+	}
+
+	unlock := m.lockHost(hostID)
+	defer unlock()
+
+	m.mu.Lock()
+	pc := m.peers[hostID]
+	delete(m.peers, hostID)
+	m.mu.Unlock()
+
+	if pc != nil {
+		m.stopPeer(pc)
+	}
+	_ = m.sshTunnels.Disconnect(hostID)
+
+	m.updatePersistedStatus(ctx, hostID, protocol.HostStatusOffline, "", 0, nil)
+	m.emitHostHint(protocol.HintUpdate, hostID)
+
+	h, err := m.loadHost(ctx, hostID)
+	if err != nil {
+		return protocol.Host{}, err
+	}
+	return m.enrichHost(h), nil
+}
+
+// Close shuts down all active peer connections, event fan-in goroutines, and SSH tunnels.
+func (m *Manager) Close() error {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil
+	}
+	m.closed = true
+	peers := make([]*peerConn, 0, len(m.peers))
+	for id, pc := range m.peers {
+		peers = append(peers, pc)
+		delete(m.peers, id)
+	}
+	m.mu.Unlock()
+
+	for _, pc := range peers {
+		m.stopPeer(pc)
+	}
+	if m.ownsTunnels {
+		return m.sshTunnels.Close()
+	}
+	return nil
+}
+
+// PeerClient returns the active *client.Client for hostID, auto-connecting (and waking
+// stopped sandboxes or opening SSH tunnels) as needed. Returns (nil, nil) when hostID
+// refers to the local daemon ("" | "local" | LocalHostID).
+func (m *Manager) PeerClient(ctx context.Context, hostID string) (*client.Client, error) {
+	if m.IsLocalHost(hostID) {
+		return nil, nil
+	}
+	id := strings.TrimSpace(hostID)
+
+	m.mu.RLock()
+	if m.closed {
+		m.mu.RUnlock()
+		return nil, ErrManagerClosed
+	}
+	pc := m.peers[id]
+	m.mu.RUnlock()
+
+	if pc != nil && pc.client != nil && pc.client.State() == client.StateConnected {
+		return pc.client, nil
+	}
+
+	if _, err := m.Connect(ctx, id); err != nil {
+		return nil, err
+	}
+
+	m.mu.RLock()
+	pc = m.peers[id]
+	m.mu.RUnlock()
+	if pc == nil || pc.client == nil {
+		return nil, fmt.Errorf("hosts: peer %s unavailable after connect", id)
+	}
+	return pc.client, nil
+}
+
+// ProxyRPC forwards an arbitrary unary NDJSON RPC to the peer daemon identified by hostID.
+func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params any) (json.RawMessage, error) {
+	cli, err := m.PeerClient(ctx, hostID)
+	if err != nil {
+		return nil, err
+	}
+	if cli == nil {
+		return nil, ErrLocalHost
+	}
+	var raw json.RawMessage
+	if err := cli.Call(ctx, method, params, &raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// ProxyStream forwards a streaming NDJSON RPC (e.g. terminal.attach, subscribe.thread,
+// subscribe.commandOutput) to the peer daemon identified by hostID.
+func (m *Manager) ProxyStream(ctx context.Context, hostID, method string, params any) (*client.Stream, error) {
+	cli, err := m.PeerClient(ctx, hostID)
+	if err != nil {
+		return nil, err
+	}
+	if cli == nil {
+		return nil, ErrLocalHost
+	}
+	return cli.Subscribe(ctx, method, params)
+}
+
+// PairRedeem exchanges a short-lived single-use pairing code with a remote capyd via
+// POST /api/pair/redeem, verifies its /healthz hostId, saves the paired host record,
+// caches its secret, and returns the saved Host alongside the minted long-lived token.
+func (m *Manager) PairRedeem(ctx context.Context, address, code, name string) (protocol.Host, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	normCode := lifecycle.NormalizePairingCode(code)
+	if normCode == "" {
+		return protocol.Host{}, "", errors.New("hosts: pairing code is required")
+	}
+
+	httpURL, wsURL, err := resolveAddressEndpoints(address, false)
+	if err != nil {
+		return protocol.Host{}, "", err
+	}
+	tlsRequired := strings.HasPrefix(strings.ToLower(httpURL), "https://")
+
+	// 1. Unauthenticated /healthz probe before pairing exchange.
+	health, latencyMs, err := probeHealthz(ctx, m.httpClient, httpURL, tlsRequired)
+	if err != nil {
+		return protocol.Host{}, "", fmt.Errorf("hosts: probe remote before pairing: %w", err)
+	}
+
+	// 2. Call POST /api/pair/redeem.
+	reqBody, err := json.Marshal(protocol.HostPairRedeemParams{
+		Code:  normCode,
+		Label: m.localHostName,
+	})
+	if err != nil {
+		return protocol.Host{}, "", err
+	}
+	redeemURL := strings.TrimRight(httpURL, "/") + "/api/pair/redeem"
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, redeemURL, bytes.NewReader(reqBody))
+	if err != nil {
+		return protocol.Host{}, "", err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	cli := clientWithRedirectGuard(m.httpClient, tlsRequired)
+	resp, err := cli.Do(httpReq)
+	if err != nil {
+		return protocol.Host{}, "", fmt.Errorf("hosts: pair redeem request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return protocol.Host{}, "", fmt.Errorf("hosts: pair redeem failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+
+	var redeemRes protocol.HostPairRedeemResult
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&redeemRes); err != nil {
+		return protocol.Host{}, "", fmt.Errorf("hosts: decode pair redeem response: %w", err)
+	}
+	if strings.TrimSpace(redeemRes.Token) == "" {
+		return protocol.Host{}, "", errors.New("hosts: pair redeem returned empty token")
+	}
+
+	// 3. Cross-check hostId between /healthz and /api/pair/redeem.
+	if health.HostID != "" && redeemRes.HostID != "" && health.HostID != redeemRes.HostID {
+		return protocol.Host{}, "", fmt.Errorf("%w: /healthz reported %q but pair redeem reported %q",
+			ErrHostIdentityMismatch, health.HostID, redeemRes.HostID)
+	}
+
+	hostID := firstNonEmpty(redeemRes.HostID, health.HostID, "host_"+uuid.NewString())
+	displayName := firstNonEmpty(strings.TrimSpace(name), strings.TrimSpace(redeemRes.Name), hostID)
+
+	if redeemRes.HTTPURL != "" {
+		resolvedHTTP, resolvedWS, rerr := resolveAddressEndpoints(redeemRes.HTTPURL, tlsRequired)
+		if rerr == nil {
+			httpURL = resolvedHTTP
+			wsURL = firstNonEmpty(strings.TrimSpace(redeemRes.WSURL), resolvedWS)
+		}
+	} else if strings.TrimSpace(redeemRes.WSURL) != "" {
+		wsURL = strings.TrimSpace(redeemRes.WSURL)
+	}
+
+	now := time.Now().UTC()
+	h := protocol.Host{
+		ID:              hostID,
+		Name:            displayName,
+		Kind:            protocol.HostKindMachine,
+		Transport:       protocol.HostTransportDirect,
+		Status:          protocol.HostStatusOffline,
+		Address:         strings.TrimSpace(address),
+		HTTPURL:         httpURL,
+		WSURL:           wsURL,
+		TLSRequired:     tlsRequired,
+		Enabled:         true,
+		HasToken:        true,
+		Platform:        firstNonEmpty(redeemRes.Platform, health.Platform),
+		Arch:            firstNonEmpty(redeemRes.Arch, health.Arch),
+		Version:         firstNonEmpty(redeemRes.Version, health.Version),
+		BuildID:         health.BuildID,
+		ProtocolVersion: firstNonZero(redeemRes.ProtocolVersion, health.ProtocolVersion),
+		Capabilities:    firstNonEmptySlice(redeemRes.Capabilities, health.Capabilities),
+		LatencyMs:       latencyMs,
+		LastSeenAt:      &now,
+	}
+
+	saved, err := m.saveHost(ctx, h)
+	if err != nil {
+		return protocol.Host{}, "", err
+	}
+	if health.HostID != "" || redeemRes.HostID != "" {
+		m.pinHostID(saved.ID, firstNonEmpty(redeemRes.HostID, health.HostID))
+	}
+	if err := m.saveSecret(saved.ID, redeemRes.Token, nil, ""); err != nil {
+		return protocol.Host{}, "", fmt.Errorf("hosts: save paired token: %w", err)
+	}
+
+	m.emitHostHint(protocol.HintInsert, saved.ID)
+	return m.enrichHost(saved), redeemRes.Token, nil
+}
+
+// DiscoverTailscale runs local Tailscale peer discovery and optional capyd probing.
+func (m *Manager) DiscoverTailscale(ctx context.Context, params protocol.HostDiscoverTailscaleParams) (protocol.HostDiscoverTailscaleResult, error) {
+	return DiscoverTailscaleDetailed(ctx, TailscaleDiscoverOptions{
+		ProbeCapy:  params.ProbeCapy,
+		Port:       params.Port,
+		HTTPClient: m.httpClient,
+	})
+}
+
+// --- Internal helpers ---
+
+func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.Stream) {
+	defer pc.wg.Done()
+	cur := stream
+	for {
+		if cur != nil {
+			for {
+				var ev protocol.RealtimeEvent
+				ok, err := cur.NextContext(ctx, &ev)
+				if !ok {
+					_ = cur.Cancel()
+					cur = nil
+					if ctx.Err() != nil {
+						return
+					}
+					_ = err
+					break
+				}
+				stampRealtimeEvent(&ev, pc.hostID)
+				m.emitEvent(ev)
+			}
+		}
+
+		// Wait for reconnect notification or cancellation before re-subscribing.
+		select {
+		case <-ctx.Done():
+			return
+		case <-pc.reconnectCh:
+		case <-time.After(1 * time.Second):
+			if pc.client.State() != client.StateConnected {
+				continue
+			}
+		}
+
+		if ctx.Err() != nil {
+			return
+		}
+		if pc.client.State() != client.StateConnected {
+			continue
+		}
+		nextStream, err := pc.client.SubscribeEvents(ctx, protocol.SubscribeEventsParams{})
+		if err == nil {
+			cur = nextStream
+		}
+	}
+}
+
+func stampRealtimeEvent(ev *protocol.RealtimeEvent, hostID string) {
+	if ev == nil || hostID == "" {
+		return
+	}
+	if ev.Hint != nil {
+		ev.Hint.Scopes.HostID = hostID
+	}
+	if ev.Delta != nil {
+		ev.Delta.HostID = hostID
+	}
+}
+
+func (m *Manager) stopPeer(pc *peerConn) {
+	if pc == nil {
+		return
+	}
+	if pc.cancel != nil {
+		pc.cancel()
+	}
+	if pc.client != nil {
+		_ = pc.client.Close()
+	}
+	pc.wg.Wait()
+}
+
+func (m *Manager) verifyRemoteIdentity(ctx context.Context, host protocol.Host, httpURL string, extraHeaders map[string]string) (protocol.HealthStatus, int64, error) {
+	var proxyHeaders map[string]string
+	// Never transmit daemon bearer tokens on /healthz; sandbox edge proxies may require
+	// non-capyd edge routing headers when host.Kind == HostKindSandbox.
+	if host.Kind == protocol.HostKindSandbox && len(extraHeaders) > 0 {
+		proxyHeaders = extraHeaders
+	}
+	health, latencyMs, err := probeHealthzWithHeaders(ctx, m.httpClient, httpURL, host.TLSRequired, proxyHeaders)
+	if err != nil {
+		return protocol.HealthStatus{}, latencyMs, err
+	}
+	if !health.Ready {
+		return health, latencyMs, errors.New("hosts: remote daemon /healthz reported ready=false")
+	}
+
+	remoteID := strings.TrimSpace(health.HostID)
+	pinned := m.getPinnedHostID(host.ID)
+	expected := pinned
+	if expected == "" && host.Kind != protocol.HostKindSandbox && host.ID != "" && !m.IsLocalHost(host.ID) && !m.isUnpinnedAutoID(host.ID) {
+		expected = host.ID
+	}
+
+	if expected != "" {
+		if remoteID != "" && remoteID != expected {
+			return health, latencyMs, fmt.Errorf("%w: expected %q, remote /healthz returned %q", ErrHostIdentityMismatch, expected, remoteID)
+		}
+		if pinned != "" && remoteID == "" {
+			return health, latencyMs, fmt.Errorf("%w: expected pinned %q, remote /healthz returned empty hostId", ErrHostIdentityMismatch, pinned)
+		}
+	}
+
+	if remoteID != "" && host.ID != "" {
+		m.pinHostID(host.ID, remoteID)
+	}
+	return health, latencyMs, nil
+}
+
+func (m *Manager) pinHostID(hostKey, remoteHostID string) {
+	if hostKey == "" || remoteHostID == "" {
+		return
+	}
+	m.mu.Lock()
+	m.pinnedHostIDs[hostKey] = remoteHostID
+	delete(m.unpinnedAutoIDs, hostKey)
+	m.mu.Unlock()
+}
+
+func (m *Manager) getPinnedHostID(hostKey string) string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.pinnedHostIDs[hostKey]
+}
+
+func (m *Manager) isUnpinnedAutoID(hostKey string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.unpinnedAutoIDs[hostKey]
+}
+
+func (m *Manager) lookupSecret(hostID string, host protocol.Host) (string, map[string]string, string, error) {
+	var token string
+	extra := cloneStringMap(host.ExtraHeaders)
+	tokenHeader := strings.TrimSpace(host.TokenHeader)
+
+	if m.cfg.SecretLookup != nil {
+		t, eh, th, err := m.cfg.SecretLookup(hostID)
+		if err == nil {
+			if strings.TrimSpace(t) != "" {
+				token = strings.TrimSpace(t)
+			}
+			if len(eh) > 0 {
+				extra = mergeStringMaps(extra, eh)
+			}
+			if strings.TrimSpace(th) != "" {
+				tokenHeader = strings.TrimSpace(th)
+			}
+			return token, extra, tokenHeader, nil
+		}
+		// Fall through to in-memory cache when external lookup doesn't have an entry.
+	}
+
+	m.mu.RLock()
+	sec, ok := m.secrets[hostID]
+	m.mu.RUnlock()
+	if ok {
+		if sec.token != "" {
+			token = sec.token
+		}
+		if len(sec.extraHeaders) > 0 {
+			extra = mergeStringMaps(extra, sec.extraHeaders)
+		}
+		if sec.tokenHeader != "" {
+			tokenHeader = sec.tokenHeader
+		}
+	}
+	return token, extra, tokenHeader, nil
+}
+
+func (m *Manager) saveSecret(hostID, token string, extraHeaders map[string]string, tokenHeader string) error {
+	m.mu.Lock()
+	m.secrets[hostID] = storedSecret{
+		token:        strings.TrimSpace(token),
+		extraHeaders: cloneStringMap(extraHeaders),
+		tokenHeader:  strings.TrimSpace(tokenHeader),
+	}
+	m.mu.Unlock()
+	if m.cfg.SecretSave != nil {
+		return m.cfg.SecretSave(hostID, strings.TrimSpace(token), cloneStringMap(extraHeaders), strings.TrimSpace(tokenHeader))
+	}
+	return nil
+}
+
+func (m *Manager) deleteSecret(hostID string) error {
+	m.mu.Lock()
+	delete(m.secrets, hostID)
+	m.mu.Unlock()
+	if m.cfg.SecretDelete != nil {
+		return m.cfg.SecretDelete(hostID)
+	}
+	return nil
+}
+
+func (m *Manager) enrichHost(h protocol.Host) protocol.Host {
+	m.mu.RLock()
+	pc := m.peers[h.ID]
+	_, hasMemSec := m.secrets[h.ID]
+	m.mu.RUnlock()
+
+	if hasMemSec {
+		h.HasToken = true
+	}
+	if pc != nil {
+		pc.mu.RLock()
+		h.Status = pc.status
+		h.LatencyMs = pc.latencyMs
+		h.LastError = pc.lastError
+		if pc.lastSeenAt != nil {
+			t := *pc.lastSeenAt
+			h.LastSeenAt = &t
+		}
+		h.ActiveRuns = pc.activeRuns
+		h.ActiveTerminals = pc.activeTerminals
+		pc.mu.RUnlock()
+	}
+	return h
+}
+
+func (m *Manager) loadHost(ctx context.Context, id string) (protocol.Host, error) {
+	if m.cfg.Store != nil {
+		h, err := m.cfg.Store.GetHost(ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			return protocol.Host{}, fmt.Errorf("%w: %s", ErrHostNotFound, id)
+		}
+		return h, err
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	h, ok := m.memHosts[id]
+	if !ok {
+		return protocol.Host{}, fmt.Errorf("%w: %s", ErrHostNotFound, id)
+	}
+	return h, nil
+}
+
+func (m *Manager) loadHosts(ctx context.Context, includeDisabled bool) ([]protocol.Host, error) {
+	if m.cfg.Store != nil {
+		return m.cfg.Store.ListHosts(ctx, includeDisabled)
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]protocol.Host, 0, len(m.memHosts))
+	for _, h := range m.memHosts {
+		if !includeDisabled && !h.Enabled {
+			continue
+		}
+		out = append(out, h)
+	}
+	return out, nil
+}
+
+func (m *Manager) saveHost(ctx context.Context, h protocol.Host) (protocol.Host, error) {
+	if m.cfg.Store != nil {
+		return m.cfg.Store.UpsertHost(ctx, h)
+	}
+	now := time.Now().UTC()
+	if h.ID == "" {
+		h.ID = "host_" + uuid.NewString()
+	}
+	if h.CreatedAt.IsZero() {
+		h.CreatedAt = now
+	}
+	h.UpdatedAt = now
+	m.mu.Lock()
+	m.memHosts[h.ID] = h
+	m.mu.Unlock()
+	return h, nil
+}
+
+func (m *Manager) deleteHost(ctx context.Context, id string) error {
+	if m.cfg.Store != nil {
+		err := m.cfg.Store.DeleteHost(ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("%w: %s", ErrHostNotFound, id)
+		}
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.memHosts[id]; !ok {
+		return fmt.Errorf("%w: %s", ErrHostNotFound, id)
+	}
+	delete(m.memHosts, id)
+	return nil
+}
+
+func (m *Manager) updatePersistedStatus(ctx context.Context, id string, status protocol.HostStatus, lastErr string, latencyMs int64, seenAt *time.Time) {
+	if m.cfg.Store != nil {
+		_ = m.cfg.Store.UpdateHostStatus(ctx, id, status, lastErr, latencyMs, seenAt)
+		return
+	}
+	m.mu.Lock()
+	if h, ok := m.memHosts[id]; ok {
+		h.Status = status
+		h.LastError = lastErr
+		h.LatencyMs = latencyMs
+		if seenAt != nil {
+			t := *seenAt
+			h.LastSeenAt = &t
+		}
+		h.UpdatedAt = time.Now().UTC()
+		m.memHosts[id] = h
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) emitEvent(ev protocol.RealtimeEvent) {
+	if m.cfg.EventSink != nil {
+		m.cfg.EventSink(ev)
+	}
+}
+
+func (m *Manager) emitHostHint(op protocol.HintOp, hostID string) {
+	if m.cfg.EventSink == nil {
+		return
+	}
+	m.cfg.EventSink(protocol.RealtimeEvent{
+		Type: protocol.RealtimeHint,
+		Hint: &protocol.HintEvent{
+			Table:     protocol.TableHosts,
+			Op:        op,
+			EntityID:  hostID,
+			Scopes:    protocol.HintScopes{HostID: hostID},
+			Timestamp: time.Now().UTC(),
+		},
+	})
+}
+
+func (m *Manager) lockHost(hostID string) func() {
+	m.hostLocksMu.Lock()
+	mu, ok := m.hostLocks[hostID]
+	if !ok {
+		mu = &sync.Mutex{}
+		m.hostLocks[hostID] = mu
+	}
+	m.hostLocksMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
+func isStoppedSandbox(h protocol.Host) bool {
+	if h.Kind != protocol.HostKindSandbox && h.Transport != protocol.HostTransportSandbox {
+		return false
+	}
+	if h.Status == protocol.HostStatusStopped {
+		return true
+	}
+	return h.Sandbox != nil && strings.EqualFold(strings.TrimSpace(h.Sandbox.SandboxState), "stopped")
+}
+
+func applyHealthToHost(h *protocol.Host, health protocol.HealthStatus, latencyMs int64) {
+	if health.Platform != "" {
+		h.Platform = health.Platform
+	}
+	if health.Arch != "" {
+		h.Arch = health.Arch
+	}
+	if health.Version != "" {
+		h.Version = health.Version
+	}
+	if health.BuildID != "" {
+		h.BuildID = health.BuildID
+	}
+	if health.ProtocolVersion > 0 {
+		h.ProtocolVersion = health.ProtocolVersion
+	}
+	if len(health.Capabilities) > 0 {
+		h.Capabilities = append([]string(nil), health.Capabilities...)
+	}
+	h.ActiveRuns = health.ActiveRuns
+	h.ActiveTerminals = health.ActiveTerminals
+	if latencyMs > 0 {
+		h.LatencyMs = latencyMs
+	}
+}
+
+func resolveEndpoints(h protocol.Host) (string, string, error) {
+	httpURL := strings.TrimSpace(h.HTTPURL)
+	wsURL := strings.TrimSpace(h.WSURL)
+	addr := strings.TrimSpace(h.Address)
+
+	if httpURL == "" && addr != "" {
+		var err error
+		httpURL, wsURL, err = resolveAddressEndpoints(addr, h.TLSRequired)
+		if err != nil {
+			return "", "", err
+		}
+		if strings.TrimSpace(h.WSURL) != "" {
+			wsURL = strings.TrimSpace(h.WSURL)
+		}
+	} else if httpURL != "" {
+		var derivedWS string
+		var err error
+		httpURL, derivedWS, err = resolveAddressEndpoints(httpURL, h.TLSRequired)
+		if err != nil {
+			return "", "", err
+		}
+		if wsURL == "" {
+			wsURL = derivedWS
+		}
+	} else if wsURL != "" {
+		u, err := url.Parse(wsURL)
+		if err != nil || u.Host == "" {
+			return "", "", fmt.Errorf("hosts: invalid wsUrl %q", wsURL)
+		}
+		scheme := strings.ToLower(u.Scheme)
+		if h.TLSRequired && scheme != "wss" {
+			return "", "", ErrTLSDowngrade
+		}
+		httpScheme := "http"
+		if scheme == "wss" {
+			httpScheme = "https"
+		}
+		httpURL = httpScheme + "://" + u.Host
+	} else {
+		return "", "", errors.New("hosts: no httpUrl, wsUrl, or address configured")
+	}
+
+	if h.TLSRequired {
+		if !strings.HasPrefix(strings.ToLower(httpURL), "https://") || !strings.HasPrefix(strings.ToLower(wsURL), "wss://") {
+			return "", "", ErrTLSDowngrade
+		}
+	}
+	return httpURL, wsURL, nil
+}
+
+func resolveAddressEndpoints(raw string, tlsRequired bool) (string, string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", "", errors.New("hosts: address is required")
+	}
+	if !strings.Contains(raw, "://") {
+		if tlsRequired {
+			raw = "https://" + raw
+		} else {
+			raw = "http://" + raw
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "", "", fmt.Errorf("hosts: invalid address %q", raw)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "http", "https":
+	case "ws":
+		scheme = "http"
+	case "wss":
+		scheme = "https"
+	default:
+		return "", "", fmt.Errorf("hosts: unsupported URL scheme %q", u.Scheme)
+	}
+	if tlsRequired && scheme != "https" {
+		return "", "", ErrTLSDowngrade
+	}
+	basePath := strings.TrimRight(u.Path, "/")
+	basePath = strings.TrimSuffix(basePath, "/ws")
+	httpURL := scheme + "://" + u.Host + basePath
+	wsScheme := "ws"
+	if scheme == "https" {
+		wsScheme = "wss"
+	}
+	wsURL := wsScheme + "://" + u.Host + basePath + "/ws"
+	return httpURL, wsURL, nil
+}
+
+func probeHealthz(ctx context.Context, httpClient *http.Client, baseURL string, tlsRequired bool) (protocol.HealthStatus, int64, error) {
+	return probeHealthzWithHeaders(ctx, httpClient, baseURL, tlsRequired, nil)
+}
+
+func probeHealthzWithHeaders(ctx context.Context, httpClient *http.Client, baseURL string, tlsRequired bool, headers map[string]string) (protocol.HealthStatus, int64, error) {
+	if tlsRequired && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(baseURL)), "https://") {
+		return protocol.HealthStatus{}, 0, ErrTLSDowngrade
+	}
+	endpoint := strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/healthz"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return protocol.HealthStatus{}, 0, err
+	}
+	for k, v := range headers {
+		if k = strings.TrimSpace(k); k != "" {
+			req.Header.Set(k, v)
+		}
+	}
+
+	cli := clientWithRedirectGuard(httpClient, tlsRequired)
+	start := time.Now()
+	resp, err := cli.Do(req)
+	latencyMs := time.Since(start).Milliseconds()
+	if err != nil {
+		return protocol.HealthStatus{}, latencyMs, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return protocol.HealthStatus{}, latencyMs, fmt.Errorf("GET /healthz returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var status protocol.HealthStatus
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&status); err != nil {
+		return protocol.HealthStatus{}, latencyMs, fmt.Errorf("decode /healthz: %w", err)
+	}
+	return status, latencyMs, nil
+}
+
+func clientWithRedirectGuard(base *http.Client, tlsRequired bool) *http.Client {
+	if base == nil {
+		base = &http.Client{Timeout: 15 * time.Second}
+	}
+	cp := *base
+	origCheck := base.CheckRedirect
+	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if tlsRequired && !strings.EqualFold(req.URL.Scheme, "https") {
+			return ErrTLSDowngrade
+		}
+		if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+			return ErrTLSDowngrade
+		}
+		if origCheck != nil {
+			return origCheck(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &cp
+}
+
+func cloneStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func mergeStringMaps(base, overlay map[string]string) map[string]string {
+	if len(base) == 0 && len(overlay) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(base)+len(overlay))
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range overlay {
+		out[k] = v
+	}
+	return out
+}
+
+func cloneSSHConfig(in *protocol.HostSSHConfig) *protocol.HostSSHConfig {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	return &cp
+}
+
+func cloneSandboxMeta(in *protocol.HostSandboxMeta) *protocol.HostSandboxMeta {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	return &cp
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func firstNonZero(vals ...int) int {
+	for _, v := range vals {
+		if v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+func firstNonEmptySlice(a, b []string) []string {
+	if len(a) > 0 {
+		return append([]string(nil), a...)
+	}
+	if len(b) > 0 {
+		return append([]string(nil), b...)
+	}
+	return nil
+}

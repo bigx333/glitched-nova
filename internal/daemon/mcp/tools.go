@@ -80,6 +80,7 @@ func (s *Server) effectiveProjectID(explicit string) string {
 //   - Todos:     thread.get, thread.update
 //   - Crew:      thread.get, thread.children, thread.create, thread.stop, captain.crewList, captain.crewAdd, message.send, message.list
 //   - Workspace: ports.list, skill.list
+//   - Hosts:     host.list, sandbox.providers, sandbox.list, sandbox.create, sandbox.start, sandbox.stop
 func (s *Server) registerDefaultTools() {
 	// --- Memory ---
 	s.registerTool(
@@ -275,6 +276,8 @@ func (s *Server) registerDefaultTools() {
 			"kind":            enumSchema("string", "Spawned thread kind. Defaults to 'subagent'.", "subagent", "thread", "side_thread"),
 			"project_id":      strSchema("Project ID. Defaults to the current thread's project."),
 			"projectId":       strSchema("Alias for project_id."),
+			"host_id":         strSchema("Optional target host ID or unique host name (e.g. 'local', a paired machine, or a managed sandbox host)."),
+			"hostId":          strSchema("Alias for host_id."),
 			"provider_id":     strSchema("Optional provider ID override (e.g. 'claude', 'codex')."),
 			"providerId":      strSchema("Alias for provider_id."),
 			"model_id":        strSchema("Optional model ID override."),
@@ -370,6 +373,7 @@ func (s *Server) registerDefaultTools() {
 	)
 
 	s.registerOrchestrationTools()
+	s.registerMultiHostTools()
 }
 
 // --- Memory handlers ---
@@ -843,6 +847,7 @@ func (s *Server) handleTodosSet(ctx context.Context, raw json.RawMessage) (any, 
 
 type crewThreadSummary struct {
 	ID             string                `json:"id"`
+	HostID         string                `json:"hostId,omitempty"`
 	Code           string                `json:"code,omitempty"`
 	Kind           protocol.ThreadKind   `json:"kind"`
 	Title          string                `json:"title"`
@@ -865,6 +870,7 @@ type crewThreadSummary struct {
 func summarizeCrewThread(th protocol.Thread) crewThreadSummary {
 	return crewThreadSummary{
 		ID:             th.ID,
+		HostID:         th.HostID,
 		Code:           th.Code,
 		Kind:           th.Kind,
 		Title:          th.Title,
@@ -947,28 +953,33 @@ func (s *Server) collectOwnedCrew(ctx context.Context) (*protocol.Thread, string
 	return current, captainID, merged, nil
 }
 
-func (s *Server) verifyCrewThreadOwned(ctx context.Context, targetID string) (*protocol.Thread, error) {
+func (s *Server) verifyCrewThreadOwnedWithCurrent(ctx context.Context, targetID string) (*protocol.Thread, *protocol.Thread, error) {
 	threadID, err := s.requireThreadID()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := s.requireClient(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	current, err := s.client.ThreadGet(ctx, threadID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	target, err := s.client.ThreadGet(ctx, targetID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	captainID := s.currentCaptainID(current)
 	owned := target.ParentThreadID == current.ID || (captainID != "" && target.CaptainID == captainID && target.ID != current.ID)
 	if !owned {
-		return nil, fmt.Errorf("thread %q is not a crew or child thread owned by %q", targetID, current.ID)
+		return nil, nil, fmt.Errorf("thread %q is not a crew or child thread owned by %q", targetID, current.ID)
 	}
-	return target, nil
+	return current, target, nil
+}
+
+func (s *Server) verifyCrewThreadOwned(ctx context.Context, targetID string) (*protocol.Thread, error) {
+	_, target, err := s.verifyCrewThreadOwnedWithCurrent(ctx, targetID)
+	return target, err
 }
 
 func isCrewThreadRunning(th *protocol.Thread) bool {
@@ -1027,6 +1038,8 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 		Kind           string `json:"kind"`
 		ProjectIDSnake string `json:"project_id"`
 		ProjectID      string `json:"projectId"`
+		HostIDSnake    string `json:"host_id"`
+		HostID         string `json:"hostId"`
 		ProviderSnake  string `json:"provider_id"`
 		ProviderID     string `json:"providerId"`
 		ModelSnake     string `json:"model_id"`
@@ -1085,6 +1098,21 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 		return nil, err
 	}
 
+	if err := enforcePermissionCeiling(current.PermissionMode, permMode); err != nil {
+		return nil, err
+	}
+
+	targetHostID := current.HostID
+	sameHost := true
+	if requestedHost := firstNonEmptyStr(args.HostIDSnake, args.HostID); requestedHost != "" {
+		resolvedHost, err := s.resolveTargetHost(ctx, requestedHost)
+		if err != nil {
+			return nil, err
+		}
+		targetHostID = resolvedHost.ID
+		sameHost = isSameHost(current.HostID, *resolvedHost)
+	}
+
 	captainID := s.currentCaptainID(current)
 	projectID := s.effectiveProjectID(firstNonEmptyStr(args.ProjectIDSnake, args.ProjectID))
 	if projectID == "" {
@@ -1098,6 +1126,7 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 	}
 
 	createParams := protocol.ThreadCreateParams{
+		HostID:         targetHostID,
 		Kind:           kind,
 		ProjectID:      projectID,
 		ParentThreadID: current.ID,
@@ -1110,7 +1139,7 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 		WorktreeMode:   worktreeMode,
 		BaseBranch:     firstNonEmptyStr(args.BaseBranchSnk, args.BaseBranch),
 	}
-	if worktreeMode == "" && current.WorktreePath != "" {
+	if sameHost && worktreeMode == "" && current.WorktreePath != "" {
 		createParams.WorktreePath = current.WorktreePath
 		createParams.WorktreeMode = current.WorktreeMode
 	}
@@ -1199,7 +1228,11 @@ func (s *Server) handleCrewMessage(ctx context.Context, raw json.RawMessage) (an
 		}
 	}
 
-	if _, err := s.verifyCrewThreadOwned(ctx, targetID); err != nil {
+	current, _, err := s.verifyCrewThreadOwnedWithCurrent(ctx, targetID)
+	if err != nil {
+		return nil, err
+	}
+	if err := enforcePermissionCeiling(current.PermissionMode, permMode); err != nil {
 		return nil, err
 	}
 
