@@ -22,23 +22,23 @@ import (
 // folder picker and passes the chosen directory path to cb on the UI thread.
 var OnAddProjectFolder func(cb func(path string))
 
-// HomeView renders Nova's centered hero New Thread (/new) screen with:
-//   - Welcome empty-state project picker when st.Projects is empty
-//   - Above-composer control bar (ProjectSelect, RunOnSelect, BranchSelect)
-//   - Full rich composer (multiline TextArea, @ mentions, / commands, + menu,
-//     ModelPicker grouped by Claude Code & Codex, Effort selector, Start button)
+// HomeView renders Glitched Nova's centered hero New Thread (/new) screen with:
+//   - Top ambient accent glow wash
+//   - Quiet centered sentence-case greeting ("What should we build?")
+//   - Spacious floating Radius(20) frosted hero composer (MinHeight 156)
+//   - Subtle Project / Host / Worktree / Branch env-row directly below the card
+//   - Welcome empty-state project picker when local macOS projects are empty
 func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 	if st == nil {
 		st = state.NewAppState(nil)
 	}
-	p := theme.Current(c)
-	tk := novaStyle(p)
+	p := threadPalette(c, st)
 
-	root := ui.Scroll(c.Key("nova-home-scroll")).
+	root := ui.Box(c.Key("nova-home-root")).
 		Grow(1).
 		Fill().
-		Background(p.Panel).
-		Gradient(p.Panel, p.Chrome, 180)
+		Background(p.Canvas).
+		Clip()
 
 	cs := ui.Local(root, composerStateKey{}, func() composerState {
 		return composerState{}
@@ -72,49 +72,73 @@ func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 	}
 
 	root.Children(func() {
-		// Centered airy column with Nova's exact 712px max width, lifted slightly above
-		// vertical center (~10dvh bottom offset) and zero hero headline above the composer.
-		ui.Column(c.Key("nova-home-center")).
-			FillWidth().
-			MinHeightPercent(100).
-			AlignItems(ui.Center).
-			Justify(ui.Center).
-			Padding(32, 24, 96, 24).
+		// Glitched ambient accent wash pinned to the top edge of the canvas.
+		theme.AmbientGlow(c, p.Accent)
+
+		_, winH := c.Size()
+		heroMinH := max(winH-86, 0)
+
+		ui.Scroll(c.Key("nova-home-scroll")).
+			Fill().
 			Children(func() {
-				ui.Column(c.Key("nova-home-hero")).
+				// Centered airy hero column lifted slightly above vertical center.
+				centerCol := ui.Column(c.Key("nova-home-center")).
 					FillWidth().
-					MaxWidth(712).
-					Gap(0).
-					Children(func() {
-						// Empty-state welcome project picker when no local Mac projects are configured yet.
-						if st.IsLocalMacHost(cs.HostID) && len(hostProjects) == 0 && !cs.SkipProjectSetup {
-							ui.Column(c).FillWidth().Padding(0, 0, 14, 0).Children(func() {
-								renderHomeWelcomeCard(c, st, cs)
+					AlignItems(ui.Center).
+					Justify(ui.Center).
+					Padding(32, 24, 96, 24)
+				if heroMinH > 0 {
+					centerCol.MinHeight(heroMinH)
+				} else {
+					centerCol.MinHeightPercent(100)
+				}
+				centerCol.Children(func() {
+						ui.Column(c.Key("nova-home-hero")).
+							FillWidth().
+							MaxWidth(712).
+							Gap(0).
+							Children(func() {
+								// Quiet, centered sentence-case greeting with zero decorative eyebrow or chips.
+								ui.Column(c.Key("nova-home-greeting")).
+									FillWidth().
+									AlignItems(ui.Center).
+									Padding(0, 0, 24, 0).
+									Children(func() {
+										ui.Text(c, "What should we build?").
+											FontSize(24).
+											FontWeight(500).
+											LetterSpacing(-0.4).
+											TextColor(p.Text).
+											SingleLine()
+									})
+
+								// Empty-state welcome project picker when no local Mac projects are configured yet.
+								if st.IsLocalMacHost(cs.HostID) && len(hostProjects) == 0 && !cs.SkipProjectSetup {
+									ui.Column(c).FillWidth().Padding(0, 0, 14, 0).Children(func() {
+										renderHomeWelcomeCard(c, st, cs)
+									})
+								}
+
+								// Spacious floating Radius(20) Glitched hero composer card.
+								renderComposer(c, st, cs, composerOptions{
+									KeyPrefix:         "home",
+									IsHome:            true,
+									KeepDraftOnSubmit: true,
+									SubmitLabel:       "Start",
+									Placeholder:       "Ask anything, / for commands, @ for context",
+									OnSubmit: func(prompt string) {
+										launchNewThread(st, cs, prompt)
+									},
+								})
+
+								// Subtle env-row directly below the floating card: Project, Host, Worktree, Branch.
+								renderHomeControlBar(c, st, cs)
+
+								// Inline Add Remote Project strip (path or Git clone) when targeting a VPS hub or remote host.
+								if cs.ShowRemoteProjectStrip && !st.IsLocalMacHost(cs.HostID) {
+									renderHomeRemoteProjectStrip(c, st, cs)
+								}
 							})
-						}
-
-						// Above-composer bare control strip: ProjectSelect, RunOnSelect, BranchSelect
-						renderHomeControlBar(c, st, cs)
-
-						// Inline Add Remote Project strip (path or Git clone) when targeting a VPS hub or remote host.
-						if cs.ShowRemoteProjectStrip && !st.IsLocalMacHost(cs.HostID) {
-							renderHomeRemoteProjectStrip(c, st, cs)
-						}
-
-						// Full rich Nova composer card
-						renderComposer(c, st, cs, composerOptions{
-							KeyPrefix:         "home",
-							IsHome:            true,
-							KeepDraftOnSubmit: true,
-							SubmitLabel:       "Start",
-							Placeholder:       "Ask anything, / for commands, @ for context",
-							OnSubmit: func(prompt string) {
-								launchNewThread(st, cs, prompt)
-							},
-						})
-
-						// Subtle starter prompt suggestions below composer card
-						renderHomeStarterChips(c, cs, tk)
 					})
 			})
 	})
@@ -123,7 +147,7 @@ func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 }
 
 func renderHomeWelcomeCard(c *ui.Context, st *state.AppState, cs *composerState) {
-	p := theme.Current(c)
+	p := threadPalette(c, st)
 	tk := novaStyle(p)
 
 	card := applyCardChrome(
@@ -134,15 +158,12 @@ func renderHomeWelcomeCard(c *ui.Context, st *state.AppState, cs *composerState)
 		tk,
 	)
 	card.Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				theme.Icon(c, "folder", 14, tk.Muted1)
-				ui.Text(c, "Link your first local repository").
-					FontSize(14).
-					FontWeight(500).
-					TextColor(p.Text)
-			})
-			theme.Badge(c, "Local-first", p.Accent, p.AccentSoft)
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			theme.Icon(c, "folder", 14, tk.Muted1)
+			ui.Text(c, "Link your first local repository").
+				FontSize(14).
+				FontWeight(500).
+				TextColor(p.Text)
 		})
 		ui.Text(c, "Add a local Git repository so Nova can spin up clean worktrees, track turn-by-turn diffs, and run setup hooks.").
 			FontSize(12.5).
@@ -406,7 +427,7 @@ func renderHomeRemoteProjectStrip(c *ui.Context, st *state.AppState, cs *compose
 		ui.Column(c.Key("home-remote-project-strip")).
 			FillWidth().
 			Padding(12, 14).
-			Margin(0, 0, 8, 0).
+			Margin(8, 0, 0, 0).
 			Gap(8),
 		tk,
 	)
@@ -657,7 +678,7 @@ func hostMenuSubtitle(h protocol.Host) string {
 }
 
 func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) {
-	p := theme.Current(c)
+	p := threadPalette(c, st)
 	tk := novaStyle(p)
 
 	hostProjects := st.ProjectsForHost(cs.HostID)
@@ -703,14 +724,14 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 
 	ui.Row(c.Key("home-control-bar")).
 		FillWidth().
-		MinHeight(32).
-		Padding(0, 10, 6, 10).
+		MinHeight(28).
+		Padding(8, 6, 0, 6).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
 		Wrap().
-		Gap(10).
+		Gap(8).
 		Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(10).Wrap().Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
 				// 0. Host selector pill (shown when multiple hosts, remote hub, or configured sandbox providers exist)
 				if showHostSelector {
 					hostLabel := st.HostDisplayName(cs.HostID)
@@ -923,7 +944,7 @@ func renderExistingWorktreePicker(c *ui.Context, st *state.AppState, cs *compose
 	ui.Column(c.Key("home-existing-wt-row")).
 		FillWidth().
 		Padding(6, 10).
-		Margin(0, 0, 8, 0).
+		Margin(8, 0, 0, 0).
 		Radius(novaRadiusCard).
 		Background(tk.Card).
 		Border(0.5, tk.Border2).
@@ -1036,23 +1057,26 @@ func renderExistingWorktreePicker(c *ui.Context, st *state.AppState, cs *compose
 
 func controlChipButton(c *ui.Context, iconName, text, label string) ui.Element {
 	p := theme.Current(c)
-	tk := novaStyle(p)
 	btn := ui.ButtonBase(c).
 		Height(26).
-		Padding(0, 6).
+		Padding(0, 7).
 		Radius(novaRadiusControl).
 		AlignItems(ui.Center).
 		Gap(5).
+		Cursor(ui.CursorPointer).
+		Transition(theme.HoverFade).
 		Label(label)
-	fg := tk.Muted1
+	fg := p.TextMuted
 	if btn.Hovered() {
 		btn.Background(p.SurfaceHover)
 		fg = p.Text
+	} else {
+		btn.Background(ui.Transparent)
 	}
 	btn.Children(func() {
-		theme.Icon(c, iconName, 13, fg)
-		ui.Text(c, text).FontSize(13).FontWeight(500).TextColor(fg).SingleLine()
-		theme.Icon(c, "chevron.down", 10, tk.Muted3)
+		theme.Icon(c, iconName, 12.5, fg)
+		ui.Text(c, text).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
+		theme.Icon(c, "chevron.down", 9.5, p.TextFaint)
 	})
 	return btn
 }
@@ -1098,51 +1122,6 @@ func collectBranchCandidates(proj *protocol.Project, current string, fetched pro
 		add("main")
 	}
 	return out
-}
-
-func renderHomeStarterChips(c *ui.Context, cs *composerState, tk novaTokens) {
-	p := theme.Current(c)
-	prompts := []struct {
-		label  string
-		prompt string
-	}{
-		{"Review uncommitted diff", "Review my uncommitted changes for bugs, edge cases, and test gaps."},
-		{"Fix failing tests", "Run the test suite, diagnose any failures, and implement a minimal fix."},
-		{"Map architecture", "Summarize this repository's architecture, key packages, and data flow."},
-	}
-	ui.Row(c.Key("home-starter-chips")).
-		FillWidth().
-		Padding(16, 0, 0, 0).
-		Justify(ui.Center).
-		Wrap().
-		Gap(8).
-		Children(func() {
-			for i, item := range prompts {
-				pr := item
-				chip := ui.ButtonBase(c.Key(fmt.Sprintf("starter-%d", i))).
-					Height(28).
-					Padding(0, 10).
-					Radius(novaRadiusControl).
-					Background(ui.Transparent).
-					Border(0.5, tk.Border2).
-					AlignItems(ui.Center).
-					Gap(6).
-					Label(pr.label)
-				fg := tk.Muted1
-				if chip.Hovered() {
-					chip.Background(tk.Secondary).Border(0.5, tk.Border3)
-					fg = p.Text
-				}
-				chip.OnClick(func() {
-					cs.Draft = pr.prompt
-					cs.InputHandle.Focus(c)
-				})
-				chip.Children(func() {
-					theme.Icon(c, "sparkles", 11.5, fg)
-					ui.Text(c, pr.label).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
-				})
-			}
-		})
 }
 
 func launchNewThread(st *state.AppState, cs *composerState, prompt string) {

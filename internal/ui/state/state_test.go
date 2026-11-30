@@ -535,3 +535,21 @@ func TestAppStateRemoteHubAndResetForHubSwitch(t *testing.T) {
 		t.Fatalf("expected single RouteNew tab after ResetForHubSwitch, got tabs=%+v route=%+v", st.Tabs, st.ActiveRoute())
 	}
 }
+
+func TestAccentDefaultsAndPreferences(t *testing.T) {
+	st := state.NewAppState(nil)
+	if st.Accent != theme.DefaultAccentName {
+		t.Fatalf("expected default Accent=%q, got %q", theme.DefaultAccentName, st.Accent)
+	}
+	if st.ResolvedAccentColor() != theme.AccentByName("Violet") {
+		t.Fatalf("expected Violet accent color, got %v", st.ResolvedAccentColor())
+	}
+
+	st.ApplyPreferences(protocol.AppPreferences{
+		ThemeMode:     "dark",
+		ActiveThemeID: "accent-pink",
+	})
+	if st.Accent != "Pink" || st.ResolvedAccentColor() != theme.AccentByName("Pink") {
+		t.Fatalf("expected Accent=Pink from preferences, got name=%q color=%v", st.Accent, st.ResolvedAccentColor())
+	}
+}

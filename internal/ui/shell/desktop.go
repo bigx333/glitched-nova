@@ -67,6 +67,7 @@ type ShellPrefs struct {
 	NavPosition          state.NavPosition    `json:"navPosition"`
 	ThreadGrouping       state.ThreadGrouping `json:"threadGrouping"`
 	ThemeMode            string               `json:"themeMode"`
+	Accent               string               `json:"accent,omitempty"`
 	KeepRunningAfterQuit bool                 `json:"keepRunningAfterQuit"`
 }
 
@@ -772,6 +773,10 @@ func LoadShellPrefs(st *state.AppState) bool {
 		st.ThemeMode = saved.ThemeMode
 		st.DarkMode = saved.ThemeMode == "dark"
 	}
+	if name := theme.NormalizeAccentName(saved.Accent); name != "" {
+		st.Accent = name
+		st.AccentColor = theme.AccentByName(name)
+	}
 	SetKeepRunningAfterQuit(saved.KeepRunningAfterQuit)
 	return true
 }
@@ -788,6 +793,7 @@ func SaveShellPrefs(st *state.AppState) error {
 		NavPosition:          st.Sidebar.NavPosition,
 		ThreadGrouping:       st.Sidebar.ThreadGrouping,
 		ThemeMode:            st.ThemeMode,
+		Accent:               st.Accent,
 		KeepRunningAfterQuit: KeepRunningAfterQuit(),
 	})
 }

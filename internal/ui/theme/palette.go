@@ -1,4 +1,6 @@
-// Package theme provides Nova's native macOS light and dark palettes,
+// Package theme provides Glitched Nova's native macOS light and dark palettes,
+// Glitched visual primitives (ambient glow, frosted surfaces, working conic
+// glow, shimmer shader text, keycaps, ghost buttons, provider tiles),
 // typography and geometry tokens, SF Symbol and loading-spinner helpers,
 // reusable pure-Go UI primitives, and procedural completion audio cues.
 package theme
@@ -10,7 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Exact Nova 0.10.0 shell & layout geometry constants (DIPs).
+// Exact shell & layout geometry constants (DIPs).
 const (
 	TabStripHeight        float32 = 40
 	TrafficLightInset     float32 = 76
@@ -21,16 +23,85 @@ const (
 	SidebarSnapCloseWidth float32 = 112
 	PanelRadius           float32 = 12
 	CardRadius            float32 = 8
+	SidebarRowRadius      float32 = 7
 	ControlRadius         float32 = 6
-	KbdRadius             float32 = 3
+	KbdRadius             float32 = 4
 	InnerRadius           float32 = 2
 	PillRadius            float32 = 999
 	HairlineWidth         float32 = 0.5
 )
 
-// Palette defines Nova's semantic color tokens for both Light and Dark modes.
+// AccentOption describes one of Glitched's curated accent swatches.
+type AccentOption struct {
+	Name  string
+	Hex   string
+	Color ui.Color
+}
+
+// DefaultAccentName is Glitched's signature Violet accent.
+const DefaultAccentName = "Violet"
+
+// Accents lists Glitched's 5 curated accent colors.
+var Accents = []AccentOption{
+	{Name: "Violet", Hex: "#8b7cf6", Color: ui.Hex("#8b7cf6")},
+	{Name: "Blue", Hex: "#3b82f6", Color: ui.Hex("#3b82f6")},
+	{Name: "Teal", Hex: "#14b8a6", Color: ui.Hex("#14b8a6")},
+	{Name: "Orange", Hex: "#f97316", Color: ui.Hex("#f97316")},
+	{Name: "Pink", Hex: "#ec4899", Color: ui.Hex("#ec4899")},
+}
+
+// DefaultLightAccent is Glitched's signature Violet accent for Light mode.
+var DefaultLightAccent = ui.Hex("#8b7cf6")
+
+// DefaultDarkAccent is Glitched's signature Violet accent for Dark mode.
+var DefaultDarkAccent = ui.Hex("#8b7cf6")
+
+// AccentByName resolves one of Glitched's named accents (case-insensitive,
+// accepting optional "accent-" prefix), defaulting to Violet (#8b7cf6).
+func AccentByName(name string) ui.Color {
+	trimmed := strings.TrimSpace(name)
+	trimmed = strings.TrimPrefix(strings.ToLower(trimmed), "accent-")
+	for _, a := range Accents {
+		if strings.ToLower(a.Name) == trimmed {
+			return a.Color
+		}
+	}
+	return DefaultDarkAccent
+}
+
+// AccentNameForColor returns the curated Glitched accent name matching col,
+// or "" if col is a custom accent color.
+func AccentNameForColor(col ui.Color) string {
+	for _, a := range Accents {
+		if a.Color == col {
+			return a.Name
+		}
+	}
+	return ""
+}
+
+// NormalizeAccentName returns the canonical Glitched accent name (e.g. "Violet")
+// if name matches one of Accents (case-insensitive, optional "accent-" prefix),
+// or "" if unrecognized.
+func NormalizeAccentName(name string) string {
+	trimmed := strings.TrimSpace(name)
+	trimmed = strings.TrimPrefix(strings.ToLower(trimmed), "accent-")
+	for _, a := range Accents {
+		if strings.ToLower(a.Name) == trimmed {
+			return a.Name
+		}
+	}
+	return ""
+}
+
+// Palette defines Glitched Nova's semantic color tokens for both Light and Dark modes.
 type Palette struct {
 	Dark bool
+
+	// Glitched core surfaces & states.
+	Canvas ui.Color
+	Hover  ui.Color
+	Active ui.Color
 
 	// Window chrome, sidebar, inset panel, and elevated surfaces.
 	Chrome          ui.Color
@@ -73,6 +144,13 @@ type Palette struct {
 	FocusRing     ui.Color
 	TextLink      ui.Color
 
+	// Glitched semantic color tokens.
+	Green      ui.Color
+	Red        ui.Color
+	Amber      ui.Color
+	Blue       ui.Color
+	DangerDeep ui.Color
+
 	// Semantic status colors.
 	Success     ui.Color
 	SuccessSoft ui.Color
@@ -98,152 +176,203 @@ type Palette struct {
 	InverseText ui.Color
 }
 
-// DefaultLightAccent is Nova 0.10.0's electric indigo-blue accent for Light mode (--primary).
-var DefaultLightAccent = ui.Hex("#3B5DE8")
-
-// DefaultDarkAccent is Nova 0.10.0's electric indigo-blue accent for Dark mode (--primary).
-var DefaultDarkAccent = ui.Hex("#456AF6")
-
-// LightPalette builds Nova 0.10.0's exact Light sRGB palette with an optional accent override.
-func LightPalette(accent ui.Color) Palette {
+func applyPaletteAccent(p Palette, accent ui.Color) Palette {
 	if accent == (ui.Color{}) {
-		accent = DefaultLightAccent
+		if p.Dark {
+			accent = DefaultDarkAccent
+		} else {
+			accent = DefaultLightAccent
+		}
 	}
-	return Palette{
+	p.Accent = accent
+	p.AccentHover = accent.Mix(ui.Hex("#ffffff"), 0.12)
+	p.AccentPressed = accent.Mix(ui.Hex("#000000"), 0.12)
+	p.AccentText = ui.Hex("#ffffff")
+	p.Selection = accent.Alpha(0.35)
+	p.FocusRing = accent.Alpha(0.6)
+	if p.Dark {
+		p.AccentSoft = accent.Alpha(0.16)
+		p.AccentInk = accent.Mix(ui.Hex("#ffffff"), 0.22)
+		p.TextLink = p.AccentInk
+	} else {
+		p.AccentSoft = accent.Alpha(0.10)
+		p.AccentInk = accent
+		p.TextLink = accent.Mix(ui.Hex("#000000"), 0.14)
+	}
+	return p
+}
+
+// WithAccent returns a copy of p with its accent tokens recomputed for the named
+// Glitched accent (defaulting to Violet #8b7cf6 when name is empty or unknown).
+func WithAccent(p Palette, name string) Palette {
+	return applyPaletteAccent(p, AccentByName(name))
+}
+
+// LightPalette builds Glitched's exact Light sRGB palette with an optional accent override.
+func LightPalette(accent ui.Color) Palette {
+	canvas := ui.Hex("#ffffff")
+	sidebar := ui.Hex("#f6f6f7")
+	surface := ui.Hex("#ffffff")
+	hover := ui.RGBA(0, 0, 0, 0.04)
+	active := ui.RGBA(0, 0, 0, 0.07)
+	border := ui.RGBA(0, 0, 0, 0.09)
+	text := ui.Hex("#18181b")
+	muted := ui.Hex("#64646d")
+	faint := ui.Hex("#6f6f78")
+	green := ui.Hex("#16a34a")
+	red := ui.Hex("#dc2626")
+	amber := ui.Hex("#d97706")
+	blue := ui.Hex("#2563eb")
+	danger := ui.Hex("#f97316")
+	dangerDeep := ui.Hex("#dc2626")
+
+	p := Palette{
 		Dark: false,
 
-		Chrome:          ui.Hex("#F2F2F4"),
-		Sidebar:         ui.Hex("#F2F2F4"),
-		Panel:           ui.Hex("#FAFAFB"),
-		Surface:         ui.Hex("#FFFFFF"),
-		SurfaceElevated: ui.Hex("#FFFFFF"),
-		SurfaceHover:    ui.RGBA(0, 0, 0, 0.05),
-		SurfacePressed:  ui.RGBA(0, 0, 0, 0.08),
-		SurfaceActive:   ui.RGBA(0, 0, 0, 0.08),
-		Card:            ui.Hex("#FFFFFF"),
-		CardHover:       ui.Hex("#F8F7F9"),
-		Popover:         ui.Hex("#FFFFFF"),
-		Section:         ui.RGBA(0, 0, 0, 0.04),
+		Canvas: canvas,
+		Hover:  hover,
+		Active: active,
 
-		Border:       ui.RGBA(0, 0, 0, 0.11),
-		BorderSubtle: ui.RGBA(0, 0, 0, 0.08),
+		Chrome:          sidebar,
+		Sidebar:         sidebar,
+		Panel:           canvas,
+		Surface:         surface,
+		SurfaceElevated: surface,
+		SurfaceHover:    hover,
+		SurfacePressed:  ui.RGBA(0, 0, 0, 0.10),
+		SurfaceActive:   active,
+		Card:            surface,
+		CardHover:       ui.Hex("#f6f6f7"),
+		Popover:         surface,
+		Section:         ui.RGBA(0, 0, 0, 0.035),
+
+		Border:       border,
+		BorderSubtle: border,
 		BorderStrong: ui.RGBA(0, 0, 0, 0.15),
-		Hairline:     ui.RGBA(0, 0, 0, 0.08),
-		CardHairline: ui.RGBA(0, 0, 0, 0.11),
+		Hairline:     border,
+		CardHairline: border,
 		CardShadow:   ui.RGBA(0, 0, 0, 0.05),
 
-		Text:            ui.Hex("#1E1E20"),
-		TextSecondary:   ui.Hex("#666668"),
-		TextMuted:       ui.Hex("#848486"),
-		TextFaint:       ui.Hex("#9E9EA0"),
-		TabInactiveText: ui.Hex("#5A5A5C"),
-		TabHoverText:    ui.Hex("#424244"),
-		IconMuted:       ui.Hex("#919193"),
+		Text:            text,
+		TextSecondary:   ui.Hex("#4a4a52"),
+		TextMuted:       muted,
+		TextFaint:       faint,
+		TabInactiveText: muted,
+		TabHoverText:    text,
+		IconMuted:       faint,
 
-		Accent:        accent,
-		AccentHover:   accent.Mix(ui.Hex("#000000"), 0.08),
-		AccentPressed: accent.Mix(ui.Hex("#000000"), 0.18),
-		AccentSoft:    accent.Alpha(0.08),
-		AccentInk:     accent,
-		AccentText:    ui.Hex("#FFFFFF"),
-		FocusRing:     accent.Mix(ui.Hex("#000000"), 0.08),
-		TextLink:      accent.Mix(ui.Hex("#000000"), 0.19),
+		Green:      green,
+		Red:        red,
+		Amber:      amber,
+		Blue:       blue,
+		DangerDeep: dangerDeep,
 
-		Success:     ui.Hex("#00A20A"),
-		SuccessSoft: ui.RGBA(0, 162, 10, 0.12),
-		Warning:     ui.Hex("#A87F09"),
-		WarningSoft: ui.RGBA(236, 205, 64, 0.14),
-		Danger:      ui.Hex("#C7332F"),
-		DangerSoft:  ui.RGBA(199, 51, 47, 0.16),
-		Info:        ui.Hex("#0081F1"),
-		InfoSoft:    ui.RGBA(0, 129, 241, 0.12),
-		Complete:    ui.Hex("#935EDF"),
-		Progress:    ui.Hex("#F0BF00"),
+		Success:     green,
+		SuccessSoft: green.Alpha(0.12),
+		Warning:     amber,
+		WarningSoft: amber.Alpha(0.14),
+		Danger:      danger,
+		DangerSoft:  danger.Alpha(0.14),
+		Info:        blue,
+		InfoSoft:    blue.Alpha(0.12),
+		Complete:    ui.Hex("#8b7cf6"),
+		Progress:    amber,
 
-		CodeBg:    ui.Hex("#FAFAFB"),
-		DiffAdd:   ui.Hex("#338A31"),
-		DiffAddBg: ui.Hex("#F3F8F2"),
-		DiffDel:   ui.Hex("#B9463F"),
-		DiffDelBg: ui.Hex("#FCF4F2"),
+		CodeBg:    ui.Hex("#f6f6f7"),
+		DiffAdd:   green,
+		DiffAddBg: ui.Hex("#f0fdf4"),
+		DiffDel:   red,
+		DiffDelBg: ui.Hex("#fef2f2"),
 
-		Selection:   accent.Alpha(0.20),
-		Inverse:     ui.Hex("#1E1E20"),
-		InverseText: ui.Hex("#F2F2F4"),
+		Inverse:     surface.Mix(text, 0.1),
+		InverseText: text,
 	}
+	return applyPaletteAccent(p, accent)
 }
 
-// DarkPalette builds Nova 0.10.0's exact Dark sRGB palette with an optional accent override.
+// DarkPalette builds Glitched's exact Dark sRGB palette with an optional accent override.
 func DarkPalette(accent ui.Color) Palette {
-	accentInk := ui.Hex("#7699FB")
-	if accent == (ui.Color{}) {
-		accent = DefaultDarkAccent
-	} else if accent != DefaultDarkAccent {
-		accentInk = accent.Mix(ui.Hex("#FFFFFF"), 0.28)
-	}
-	return Palette{
+	canvas := ui.Hex("#0c0c0e")
+	sidebar := ui.Hex("#111113")
+	surface := ui.Hex("#18181b")
+	hover := ui.RGBA(255, 255, 255, 0.05)
+	active := ui.RGBA(255, 255, 255, 0.09)
+	border := ui.RGBA(255, 255, 255, 0.08)
+	text := ui.Hex("#ececf0")
+	muted := ui.Hex("#8e8e98")
+	faint := ui.Hex("#85858d")
+	green := ui.Hex("#4ade80")
+	red := ui.Hex("#f87171")
+	amber := ui.Hex("#fbbf24")
+	blue := ui.Hex("#60a5fa")
+	danger := ui.Hex("#f97316")
+	dangerDeep := ui.Hex("#dc2626")
+
+	p := Palette{
 		Dark: true,
 
-		Chrome:          ui.Hex("#09090A"),
-		Sidebar:         ui.Hex("#09090A"),
-		Panel:           ui.Hex("#121213"),
-		Surface:         ui.Hex("#1A1A1B"),
-		SurfaceElevated: ui.Hex("#222223"),
-		SurfaceHover:    ui.RGBA(255, 255, 255, 0.08),
-		SurfacePressed:  ui.RGBA(255, 255, 255, 0.11),
-		SurfaceActive:   ui.RGBA(255, 255, 255, 0.12),
-		Card:            ui.Hex("#1A1A1B"),
-		CardHover:       ui.Hex("#1F1F20"),
-		Popover:         ui.Hex("#222223"),
+		Canvas: canvas,
+		Hover:  hover,
+		Active: active,
+
+		Chrome:          sidebar,
+		Sidebar:         sidebar,
+		Panel:           canvas,
+		Surface:         surface,
+		SurfaceElevated: ui.Hex("#1f1f24"),
+		SurfaceHover:    hover,
+		SurfacePressed:  ui.RGBA(255, 255, 255, 0.12),
+		SurfaceActive:   active,
+		Card:            surface,
+		CardHover:       surface.Mix(text, 0.04),
+		Popover:         ui.Hex("#1e1e23"),
 		Section:         ui.RGBA(255, 255, 255, 0.035),
 
-		Border:       ui.RGBA(255, 255, 255, 0.12),
-		BorderSubtle: ui.RGBA(255, 255, 255, 0.08),
-		BorderStrong: ui.RGBA(255, 255, 255, 0.16),
-		Hairline:     ui.RGBA(255, 255, 255, 0.08),
-		CardHairline: ui.RGBA(255, 255, 255, 0.08),
-		CardShadow:   ui.RGBA(0, 0, 0, 0.30),
+		Border:       border,
+		BorderSubtle: border,
+		BorderStrong: ui.RGBA(255, 255, 255, 0.14),
+		Hairline:     border,
+		CardHairline: border,
+		CardShadow:   ui.RGBA(0, 0, 0, 0.36),
 
-		Text:            ui.Hex("#EBEBEC"),
-		TextSecondary:   ui.Hex("#99999A"),
-		TextMuted:       ui.Hex("#737374"),
-		TextFaint:       ui.Hex("#535355"),
-		TabInactiveText: ui.Hex("#949496"),
-		TabHoverText:    ui.Hex("#BCBCBD"),
-		IconMuted:       ui.Hex("#585859"),
+		Text:            text,
+		TextSecondary:   ui.Hex("#b4b4be"),
+		TextMuted:       muted,
+		TextFaint:       faint,
+		TabInactiveText: muted,
+		TabHoverText:    text,
+		IconMuted:       faint,
 
-		Accent:        accent,
-		AccentHover:   accent.Mix(ui.Hex("#000000"), 0.08),
-		AccentPressed: accent.Mix(ui.Hex("#000000"), 0.18),
-		AccentSoft:    accent.Alpha(0.20),
-		AccentInk:     accentInk,
-		AccentText:    ui.Hex("#FFFFFF"),
-		FocusRing:     accent,
-		TextLink:      accentInk,
+		Green:      green,
+		Red:        red,
+		Amber:      amber,
+		Blue:       blue,
+		DangerDeep: dangerDeep,
 
-		Success:     ui.Hex("#00A20A"),
-		SuccessSoft: ui.RGBA(0, 162, 10, 0.18),
-		Warning:     ui.Hex("#F1D357"),
-		WarningSoft: ui.RGBA(236, 205, 64, 0.14),
-		Danger:      ui.Hex("#C7332F"),
-		DangerSoft:  ui.RGBA(199, 51, 47, 0.22),
-		Info:        ui.Hex("#0081F1"),
-		InfoSoft:    ui.RGBA(0, 129, 241, 0.18),
-		Complete:    ui.Hex("#935EDF"),
-		Progress:    ui.Hex("#EACC56"),
+		Success:     green,
+		SuccessSoft: green.Alpha(0.16),
+		Warning:     amber,
+		WarningSoft: amber.Alpha(0.16),
+		Danger:      danger,
+		DangerSoft:  danger.Alpha(0.18),
+		Info:        blue,
+		InfoSoft:    blue.Alpha(0.16),
+		Complete:    ui.Hex("#8b7cf6"),
+		Progress:    amber,
 
-		CodeBg:    ui.Hex("#121213"),
-		DiffAdd:   ui.Hex("#60AE5C"),
-		DiffAddBg: ui.Hex("#212721"),
-		DiffDel:   ui.Hex("#DB6C66"),
-		DiffDelBg: ui.Hex("#2B2222"),
+		CodeBg:    ui.Hex("#111113"),
+		DiffAdd:   green,
+		DiffAddBg: ui.Hex("#132318"),
+		DiffDel:   red,
+		DiffDelBg: ui.Hex("#2a1618"),
 
-		Selection:   accent.Alpha(0.20),
-		Inverse:     ui.Hex("#EBEBEC"),
-		InverseText: ui.Hex("#09090A"),
+		Inverse:     surface.Mix(text, 0.1),
+		InverseText: text,
 	}
+	return applyPaletteAccent(p, accent)
 }
 
-// Current derives Nova's Palette from the active ui.Context theme.
+// Current derives Glitched Nova's Palette from the active ui.Context theme.
 func Current(c *ui.Context) Palette {
 	if c == nil {
 		return LightPalette(ui.Color{})
@@ -259,7 +388,7 @@ func Current(c *ui.Context) Palette {
 }
 
 // ApplyTheme configures MyGo v0.10.0's ui.Theme on c for the requested mode and
-// accent, enables themed popover menus, and returns the resulting Nova Palette.
+// accent, enables themed popover menus, and returns the resulting Palette.
 func ApplyTheme(c *ui.Context, dark bool, accent ui.Color) Palette {
 	var p Palette
 	if dark {
@@ -275,10 +404,10 @@ func ApplyTheme(c *ui.Context, dark bool, accent ui.Color) Palette {
 		base = *existing
 	}
 	base.Dark = p.Dark
-	base.Background = p.Chrome
+	base.Background = p.Canvas
 	base.Surface = p.Surface
-	base.SurfaceHover = p.SurfaceHover
-	base.SurfacePressed = p.SurfacePressed
+	base.SurfaceHover = p.Surface.Mix(p.Text, 0.06)
+	base.SurfacePressed = p.Surface.Mix(p.Text, 0.10)
 	base.Border = p.Border
 	base.Text = p.Text
 	base.TextMuted = p.TextMuted
@@ -296,9 +425,9 @@ func ApplyTheme(c *ui.Context, dark bool, accent ui.Color) Palette {
 	base.FocusRingOffset = 1
 	base.Inverse = p.Inverse
 	base.InverseText = p.InverseText
-	base.Scrollbar = p.TextMuted.Alpha(0.32)
+	base.Scrollbar = p.Text.Alpha(0.18)
 	base.ScrollbarWidth = 6
-	base.Radius = ControlRadius
+	base.Radius = CardRadius
 	base.Spacing = 4
 	if base.FontSize <= 0 {
 		base.FontSize = 13

@@ -110,6 +110,11 @@ type composerState struct {
 	NewEnvSecret        bool
 	ShowContextPop      bool
 	ShowBranchMenu      bool
+	ShowModelPop        bool
+	ActiveModelFamily   string
+	ShowAccessPop       bool
+	AccessChangedAt     time.Time
+	AccessChangedMode   protocol.PermissionMode
 
 	// Real @ file mention RPC cache & debounce state
 	MentionCache       map[string][]string
@@ -594,27 +599,6 @@ func refreshComposerModels(st *state.AppState, hostID string) {
 	})
 }
 
-func effortLabel(e protocol.ReasoningEffort) string {
-	switch e {
-	case protocol.EffortLow:
-		return "Low"
-	case protocol.EffortMedium:
-		return "Medium"
-	case protocol.EffortHigh:
-		return "High"
-	case protocol.EffortMax:
-		return "Max"
-	case protocol.EffortInstant:
-		return "Instant"
-	case protocol.EffortMinimal:
-		return "Minimal"
-	case protocol.EffortXHigh:
-		return "X-High"
-	default:
-		return "Medium"
-	}
-}
-
 // renderMessageQueue renders queued follow-up messages waiting while an agent run is active.
 func renderMessageQueue(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 	if st == nil || threadID == "" {
@@ -758,10 +742,12 @@ func cancelQueuedMessage(st *state.AppState, threadID, itemID string) {
 	}, nil)
 }
 
-// renderComposer builds Nova's rich composer card (shared by HomeView and ChatView).
+// renderComposer builds Glitched Nova's floating Radius(20) frosted composer card
+// (shared by HomeView and ChatView).
 func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts composerOptions) ui.Element {
-	p := theme.Current(c)
+	p := threadPalette(c, st)
 	tk := novaStyle(p)
+	reduceMotion := c.Preferences().ReduceMotion
 	resolveComposerDefaults(cs, st, opts.ThreadID)
 
 	// Cmd+. stops an active run in a thread.
@@ -813,132 +799,159 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 			renderEnvDraftPanel(c, st, cs, opts.KeyPrefix, opts.ThreadID)
 		}
 
-		// Nova 0.10.0 Composer Card: bg-card, 8px radius, 0.5px hairline border,
-		// gentle elevation, 12px inner padding, 64px min-height editor.
-		card := applyComposerElevation(
-			ui.Column(c.Key(opts.KeyPrefix+"-composer-card")).
-				FillWidth().
-				Padding(12).
-				Gap(8).
-				Radius(novaRadiusCard).
-				Background(tk.Card).
-				Border(0.5, tk.Border2),
-			tk,
-		)
-
-		if cs.InputHandle.Focused(c) {
-			card.Border(0.5, p.Accent.Alpha(0.65))
+		// Glitched floating Radius(20) frosted composer card.
+		card := ui.Column(c.Key(opts.KeyPrefix + "-composer-card")).
+			FillWidth().
+			Radius(composerRadius)
+		if opts.IsHome {
+			card.MinHeight(heroComposerMinH)
 		}
 
-		card.Children(func() {
-			// Staged attachments / metadata chip strip
-			if len(cs.Attachments) > 0 || len(cs.EnvVars) > 0 || cs.FolderID != "" || len(cs.TagIDs) > 0 {
-				ui.Row(c.Key(opts.KeyPrefix+"-chips")).
-					FillWidth().
-					Wrap().
-					Gap(6).
-					AlignItems(ui.Center).
-					Children(func() {
-						for i, att := range cs.Attachments {
-							a := att
-							idx := i
-							ui.Row(c.Key(opts.KeyPrefix+"-att-"+a.ID)).
-								AlignItems(ui.Center).
-								Gap(5).
-								Padding(2, 7).
-								Radius(novaRadiusControl).
-								Background(tk.Secondary).
-								Border(0.5, tk.Border1).
-								Children(func() {
-									theme.Icon(c, "doc.text", 11, tk.PrimaryInk)
-									ui.Text(c, a.Filename).FontSize(12).TextColor(p.Text).SingleLine()
-									rm := ui.ButtonBase(c.Key(opts.KeyPrefix+"-rmatt-"+a.ID)).
-										Size(16, 16).
-										Center().
-										Radius(4).
-										Label("Remove " + a.Filename)
-									if rm.Hovered() {
-										rm.Background(tk.SecondaryHover)
-									}
-									rm.OnClick(func() {
-										if idx >= 0 && idx < len(cs.Attachments) {
-											cs.Attachments = slices.Delete(cs.Attachments, idx, idx+1)
+		if card.FocusWithin() || cs.InputHandle.Focused(c) {
+			card.Shadow(0, 0, 0, 3, p.Accent.Alpha(0.22))
+		}
+
+		fxMode := cs.AccessChangedMode
+		if fxMode == "" {
+			fxMode = cs.PermissionMode
+		}
+		ApplyAccessEffects(card, fxMode, cs.AccessChangedAt, reduceMotion)
+
+		theme.Frosted(c, card, p).
+			Shadow(0, 12, 32, 0, composerShadowColor(p)).
+			Clip().
+			Children(func() {
+				theme.WorkingGlow(c, card, opts.IsRunning, composerRadius, p.Accent)
+
+				// Staged attachments / metadata chip strip
+				if len(cs.Attachments) > 0 || len(cs.EnvVars) > 0 || cs.FolderID != "" || len(cs.TagIDs) > 0 {
+					ui.Row(c.Key(opts.KeyPrefix+"-chips")).
+						FillWidth().
+						Padding(12, 14, 0, 14).
+						Wrap().
+						Gap(6).
+						AlignItems(ui.Center).
+						Children(func() {
+							for i, att := range cs.Attachments {
+								a := att
+								idx := i
+								ui.Row(c.Key(opts.KeyPrefix+"-att-"+a.ID)).
+									AlignItems(ui.Center).
+									Gap(5).
+									Padding(2, 7).
+									Radius(novaRadiusControl).
+									Background(tk.Secondary).
+									Border(0.5, tk.Border1).
+									Children(func() {
+										theme.Icon(c, "doc.text", 11, tk.PrimaryInk)
+										ui.Text(c, a.Filename).FontSize(12).TextColor(p.Text).SingleLine()
+										rm := ui.ButtonBase(c.Key(opts.KeyPrefix+"-rmatt-"+a.ID)).
+											Size(16, 16).
+											Center().
+											Radius(4).
+											Label("Remove " + a.Filename)
+										if rm.Hovered() {
+											rm.Background(tk.SecondaryHover)
 										}
+										rm.OnClick(func() {
+											if idx >= 0 && idx < len(cs.Attachments) {
+												cs.Attachments = slices.Delete(cs.Attachments, idx, idx+1)
+											}
+										})
+										rm.Children(func() {
+											theme.Icon(c, "xmark", 9, tk.Muted2)
+										})
 									})
-									rm.Children(func() {
-										theme.Icon(c, "xmark", 9, tk.Muted2)
-									})
-								})
-						}
-						if len(cs.EnvVars) > 0 {
-							theme.Pill(c, "bolt", fmt.Sprintf("%d env", len(cs.EnvVars)), tk.Info, p.InfoSoft)
-						}
-						if cs.FolderID != "" && st != nil {
-							for _, f := range st.Folders {
-								if f.ID == cs.FolderID {
-									theme.Pill(c, "folder", f.Name, tk.Muted1, tk.Secondary)
-									break
-								}
 							}
-						}
-						if len(cs.TagIDs) > 0 && st != nil {
-							for _, tid := range cs.TagIDs {
-								for _, tag := range st.Tags {
-									if tag.ID == tid {
-										theme.Pill(c, "pin", tag.Name, tk.PrimaryInk, p.AccentSoft)
+							if len(cs.EnvVars) > 0 {
+								theme.Pill(c, "bolt", fmt.Sprintf("%d env", len(cs.EnvVars)), tk.Info, p.InfoSoft)
+							}
+							if cs.FolderID != "" && st != nil {
+								for _, f := range st.Folders {
+									if f.ID == cs.FolderID {
+										theme.Pill(c, "folder", f.Name, tk.Muted1, tk.Secondary)
 										break
 									}
 								}
 							}
+							if len(cs.TagIDs) > 0 && st != nil {
+								for _, tid := range cs.TagIDs {
+									for _, tag := range st.Tags {
+										if tag.ID == tid {
+											theme.Pill(c, "pin", tag.Name, tk.PrimaryInk, p.AccentSoft)
+											break
+										}
+									}
+								}
+							}
+						})
+				}
+
+				// Multiline TextArea inside the frosted card.
+				placeholder := opts.Placeholder
+				if placeholder == "" {
+					if opts.IsRunning {
+						placeholder = "Queue a follow-up message... (/ for commands, @ for context)"
+					} else {
+						placeholder = "Ask anything, / for commands, @ for context"
+					}
+				}
+
+				ta := ui.TextArea(c.Key(opts.KeyPrefix+"-textarea"), &cs.Draft).
+					Bind(&cs.InputHandle).
+					FillWidth().
+					MinHeight(64).
+					Lines(2, 10).
+					Placeholder(placeholder).
+					PlaceholderColor(p.TextFaint).
+					Background(ui.Transparent).
+					Border(0, ui.Transparent).
+					FocusRing(false).
+					Padding(14, 16, 4, 16).
+					FontSize(14).
+					FontWeight(450).
+					Label(placeholder)
+				if opts.IsHome {
+					ta.Grow(1)
+				}
+
+				cmdEnterMode := st != nil && st.Preferences.SubmitBehavior == "cmd_enter"
+				ta.OnTextKey(func(k ui.TextKey) bool {
+					if k.Key == ui.KeyEscape {
+						if cs.ShowAttachBar || cs.ShowEnvPanel || cs.ShowContextPop || cs.ShowModelPop || cs.ShowAccessPop {
+							cs.ShowAttachBar = false
+							cs.ShowEnvPanel = false
+							cs.ShowContextPop = false
+							cs.ShowModelPop = false
+							cs.ShowAccessPop = false
+							return true
 						}
-					})
-			}
-
-			// Multiline TextArea (64px min-height, 14px weight 450, Nova placeholder)
-			placeholder := opts.Placeholder
-			if placeholder == "" {
-				if opts.IsRunning {
-					placeholder = "Queue a follow-up message... (/ for commands, @ for context)"
-				} else {
-					placeholder = "Ask anything, / for commands, @ for context"
-				}
-			}
-
-			ta := ui.TextArea(c.Key(opts.KeyPrefix+"-textarea"), &cs.Draft).
-				Bind(&cs.InputHandle).
-				FillWidth().
-				MinHeight(64).
-				Lines(2, 10).
-				Placeholder(placeholder).
-				PlaceholderColor(tk.Muted3).
-				Background(ui.Transparent).
-				Border(0, ui.Transparent).
-				Padding(4, 2).
-				FontSize(14).
-				FontWeight(450).
-				Label(placeholder)
-
-			cmdEnterMode := st != nil && st.Preferences.SubmitBehavior == "cmd_enter"
-			ta.OnTextKey(func(k ui.TextKey) bool {
-				if k.Key == ui.KeyEscape {
-					if cs.ShowAttachBar || cs.ShowEnvPanel || cs.ShowContextPop {
-						cs.ShowAttachBar = false
-						cs.ShowEnvPanel = false
-						cs.ShowContextPop = false
-						return true
+						if opts.IsRunning && opts.OnStop != nil && strings.TrimSpace(k.Text()) == "" {
+							opts.OnStop()
+							return true
+						}
+						return false
 					}
-					if opts.IsRunning && opts.OnStop != nil && strings.TrimSpace(k.Text()) == "" {
-						opts.OnStop()
-						return true
+					if k.Key != ui.KeyEnter {
+						return false
 					}
-					return false
-				}
-				if k.Key != ui.KeyEnter {
-					return false
-				}
-				if cmdEnterMode {
-					if k.Mods&ui.Cmd != 0 {
+					if cmdEnterMode {
+						if k.Mods&ui.Cmd != 0 {
+							text := k.Text()
+							if !opts.KeepDraftOnSubmit {
+								k.SetText("")
+							}
+							submitNow(text)
+							return true
+						}
+						return false
+					}
+					// Default: Enter submits, Shift+Enter inserts a newline.
+					if k.Mods == 0 {
 						text := k.Text()
+						if strings.TrimSpace(text) == "" && len(cs.Attachments) == 0 {
+							return true
+						}
 						if !opts.KeepDraftOnSubmit {
 							k.SetText("")
 						}
@@ -946,456 +959,160 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 						return true
 					}
 					return false
-				}
-				// Default: Enter submits, Shift+Enter inserts a newline.
-				if k.Mods == 0 {
-					text := k.Text()
-					if strings.TrimSpace(text) == "" && len(cs.Attachments) == 0 {
-						return true
-					}
-					if !opts.KeepDraftOnSubmit {
-						k.SetText("")
-					}
-					submitNow(text)
-					return true
-				}
-				return false
-			})
+				})
 
-			// Bottom composer toolbar: + icon | ModelPicker (with muted effort) | ContextMeter | 28x28 Send / Stop
-			ui.Row(c.Key(opts.KeyPrefix+"-toolbar")).
-				FillWidth().
-				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Gap(8).
-				Children(func() {
-					// Left controls: ghost + icon button + ghost ModelPicker + PermissionMode selector
-					ui.Row(c).AlignItems(ui.Center).Gap(2).Children(func() {
-						renderPlusMenuButton(c, st, cs, opts)
-						renderModelPickerButton(c, st, cs, opts.KeyPrefix, opts.ThreadID)
-						renderPermissionModeButton(c, st, cs, opts.KeyPrefix, opts.ThreadID)
-					})
+				// Bottom controls row INSIDE the floating card.
+				ui.Row(c.Key(opts.KeyPrefix+"-toolbar")).
+					FillWidth().
+					Padding(6, 10, 8, 10).
+					AlignItems(ui.Center).
+					Justify(ui.SpaceBetween).
+					Gap(8).
+					Children(func() {
+						// Left controls: Two-Pane Model Picker | 1x16 divider | Access Picker
+						ui.Row(c).AlignItems(ui.Center).Gap(2).Children(func() {
+							renderModelPickerButton(c, st, cs, opts.KeyPrefix, opts.ThreadID)
+							ui.Box(c).Size(1, 16).Background(p.Border).Margin(0, 4).Shrink(0)
+							renderPermissionModeButton(c, st, cs, opts.KeyPrefix, opts.ThreadID)
+						})
 
-					// Right controls: ContextMeter (thread only), Queue / Stop / 28x28 Send
-					ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-						if !opts.IsHome && opts.ThreadID != "" {
-							renderContextMeter(c, st, cs, opts.ThreadID, opts.OnCompact)
-						}
+						// Right controls: ContextMeter (thread only) + Paperclip attach + Queue pill + Circular 30x30 Send/Stop
+						ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+							if !opts.IsHome && opts.ThreadID != "" {
+								renderContextMeter(c, st, cs, opts.ThreadID, opts.OnCompact)
+							}
 
-						hasContent := strings.TrimSpace(cs.Draft) != "" || len(cs.Attachments) > 0
-						if opts.IsRunning {
-							if hasContent {
-								qBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-queue-btn")).
-									Height(28).
-									Padding(0, 10).
-									Radius(novaRadiusControl).
-									Background(p.AccentSoft).
-									AlignItems(ui.Center).
-									Gap(5).
-									Label("Queue message")
-								if qBtn.Hovered() {
-									qBtn.Background(p.Accent.Alpha(0.22))
+							attachBtn := theme.GhostButton(c, opts.KeyPrefix+"-attach-btn", p, cs.ShowAttachBar).
+								Size(28, 28).
+								Padding(0).
+								Center().
+								Shrink(0).
+								Tooltip("Attach files").
+								Label("Attach files")
+							attachColor := p.TextMuted
+							if cs.ShowAttachBar || attachBtn.Hovered() {
+								attachColor = p.Text
+							}
+							attachBtn.OnClick(func() {
+								cs.ShowAttachBar = !cs.ShowAttachBar
+								cs.ShowEnvPanel = false
+							})
+							attachBtn.Children(func() {
+								paperclipIcon(c, 14, attachColor)
+							})
+
+							hasContent := strings.TrimSpace(cs.Draft) != "" || len(cs.Attachments) > 0
+							if opts.IsRunning {
+								if hasContent {
+									qBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-queue-btn")).
+										Height(30).
+										Padding(0, 12).
+										Radius(15).
+										Border(1, p.Border).
+										Background(ui.Transparent).
+										AlignItems(ui.Center).
+										Gap(6).
+										Shrink(0).
+										Cursor(ui.CursorPointer).
+										Transition(theme.HoverFade).
+										Tooltip("Send after this turn").
+										Label("Queue")
+									if qBtn.Hovered() {
+										qBtn.Background(p.SurfaceHover)
+									}
+									qBtn.OnClick(func() {
+										submitNow(cs.Draft)
+									})
+									qBtn.Children(func() {
+										clockIcon(c, 12, p.TextMuted)
+										ui.Text(c, "Queue").FontSize(12).FontWeight(500).TextColor(p.Text).SingleLine()
+									})
 								}
-								qBtn.OnClick(func() {
+
+								stopBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-stop-btn")).
+									Size(30, 30).
+									Center().
+									Radius(15).
+									Shrink(0).
+									Cursor(ui.CursorPointer).
+									Tooltip("Stop run (⌘.)").
+									Label("Stop")
+								stopBg := p.Accent
+								if stopBtn.Pressed() {
+									stopBg = p.AccentPressed
+								} else if stopBtn.Hovered() {
+									stopBg = p.AccentHover
+								}
+								stopBtn.Background(stopBtn.AnimateColor("stop-bg", stopBg, ui.Animation{Duration: 150 * time.Millisecond, Ease: theme.Ease}))
+								if !reduceMotion {
+									pose := ui.Pose{}
+									if stopBtn.Pressed() {
+										pose.Scale = 0.97
+									}
+									stopBtn.AnimatePose(pose, ui.Animation{Duration: 140 * time.Millisecond, Ease: theme.EaseOut})
+								}
+								stopBtn.OnClick(func() {
+									if opts.OnStop != nil {
+										opts.OnStop()
+									}
+								})
+								stopBtn.Children(func() {
+									ui.Box(c).Size(10, 10).Radius(2).Background(p.AccentText)
+								})
+							} else {
+								submitLabel := opts.SubmitLabel
+								if submitLabel == "" {
+									submitLabel = "Send"
+								}
+								sendBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-send-btn")).
+									Size(30, 30).
+									Center().
+									Radius(15).
+									Shrink(0).
+									Cursor(ui.CursorPointer).
+									Tooltip(submitLabel).
+									Label(submitLabel).
+									Disabled(!hasContent)
+								sendBg := p.Accent
+								arrowCol := p.AccentText
+								if !hasContent {
+									if p.Dark {
+										sendBg = p.Text.Alpha(0.14)
+									} else {
+										sendBg = p.Text.Alpha(0.09)
+									}
+									arrowCol = p.TextMuted
+								} else if sendBtn.Pressed() {
+									sendBg = p.AccentPressed
+								} else if sendBtn.Hovered() {
+									sendBg = p.AccentHover
+								}
+								sendBtn.Background(sendBtn.AnimateColor("send-bg", sendBg, ui.Animation{Duration: 150 * time.Millisecond, Ease: theme.Ease}))
+								if !reduceMotion {
+									pose := ui.Pose{}
+									if sendBtn.Pressed() && hasContent {
+										pose.Scale = 0.97
+									}
+									sendBtn.AnimatePose(pose, ui.Animation{Duration: 140 * time.Millisecond, Ease: theme.EaseOut})
+								}
+								sendBtn.OnClick(func() {
 									submitNow(cs.Draft)
 								})
-								qBtn.Children(func() {
-									theme.Icon(c, "plus", 12, tk.PrimaryInk)
-									ui.Text(c, "Queue").FontSize(12).FontWeight(500).TextColor(tk.PrimaryInk).SingleLine()
+								sendBtn.Children(func() {
+									sendArrowIcon(c, arrowCol)
 								})
 							}
-							stopBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-stop-btn")).
-								Size(28, 28).
-								Center().
-								Radius(novaRadiusControl).
-								Background(p.DangerSoft).
-								Border(0.5, tk.Destructive.Alpha(0.35)).
-								Tooltip("Stop run (⌘.)").
-								Label("Stop")
-							if stopBtn.Hovered() {
-								stopBtn.Background(tk.Destructive.Alpha(0.24))
-							}
-							stopBtn.OnClick(func() {
-								if opts.OnStop != nil {
-									opts.OnStop()
-								}
-							})
-							stopBtn.Children(func() {
-								ui.Box(c).Size(9, 9).Radius(2).Background(tk.Destructive)
-							})
-						} else {
-							submitLabel := opts.SubmitLabel
-							if submitLabel == "" {
-								submitLabel = "Send"
-							}
-							// Nova's signature 28x28 6px-radius square-rounded Accent Send button.
-							sendBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-send-btn")).
-								Size(28, 28).
-								Center().
-								Radius(novaRadiusControl).
-								Background(p.Accent).
-								Border(0.5, tk.PrimarySolidBorder).
-								InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.14)).
-								Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, 0.08)).
-								Tooltip(submitLabel).
-								Label(submitLabel).
-								Disabled(!hasContent)
-							if !hasContent {
-								sendBtn.Opacity(0.45)
-							} else if sendBtn.Pressed() {
-								sendBtn.Background(p.AccentPressed)
-							} else if sendBtn.Hovered() {
-								sendBtn.Background(tk.PrimarySolidHover)
-							}
-							sendBtn.OnClick(func() {
-								submitNow(cs.Draft)
-							})
-							sendBtn.Children(func() {
-								sendArrowIcon(c, p.AccentText)
-							})
-						}
+						})
 					})
-				})
-		})
+			})
 	})
 
 	return outer
 }
 
-func renderPlusMenuButton(c *ui.Context, st *state.AppState, cs *composerState, opts composerOptions) {
-	p := theme.Current(c)
-	tk := novaStyle(p)
-	active := cs.ShowAttachBar || cs.ShowEnvPanel
-	plusBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-plus-menu")).
-		Size(28, 28).
-		Center().
-		Radius(novaRadiusControl).
-		Shrink(0).
-		Tooltip("Attach, environment, organize").
-		Label("Attach, environment, organize")
-	iconColor := tk.Muted1
-	switch {
-	case active:
-		plusBtn.Background(tk.Secondary)
-		iconColor = p.Text
-	case plusBtn.Pressed():
-		plusBtn.Background(tk.SecondaryHover)
-		iconColor = p.Text
-	case plusBtn.Hovered():
-		plusBtn.Background(tk.Secondary)
-		iconColor = p.Text
-	}
-	plusBtn.Children(func() {
-		theme.Icon(c, "plus", 14, iconColor)
-	})
-	plusBtn.PopoverMenuButton(func(m *ui.Menu) {
-		if m.Item("Attach file...").Chosen() {
-			cs.ShowAttachBar = !cs.ShowAttachBar
-			cs.ShowEnvPanel = false
-		}
-		if m.Item("Environment variables...").Chosen() {
-			cs.ShowEnvPanel = !cs.ShowEnvPanel
-			cs.ShowAttachBar = false
-		}
-		m.Separator()
-		if st != nil && len(st.Folders) > 0 {
-			m.Submenu("Folder", func(sub *ui.Menu) {
-				if sub.Item("None").Checked(cs.FolderID == "").Chosen() {
-					cs.FolderID = ""
-				}
-				for _, f := range st.Folders {
-					folder := f
-					if sub.Item(folder.Name).Checked(cs.FolderID == folder.ID).Chosen() {
-						cs.FolderID = folder.ID
-					}
-				}
-			})
-		}
-		if st != nil && len(st.Tags) > 0 {
-			m.Submenu("Tags", func(sub *ui.Menu) {
-				for _, t := range st.Tags {
-					tag := t
-					has := slices.Contains(cs.TagIDs, tag.ID)
-					if sub.Item(tag.Name).Checked(has).Chosen() {
-						if has {
-							cs.TagIDs = slices.DeleteFunc(cs.TagIDs, func(id string) bool { return id == tag.ID })
-						} else {
-							cs.TagIDs = append(cs.TagIDs, tag.ID)
-						}
-					}
-				}
-			})
-		}
-		if !opts.IsHome && opts.ThreadID != "" && st != nil {
-			m.Separator()
-			if m.Item("Open Side Thread").Chosen() {
-				st.OpenPaneTab(opts.ThreadID, "", state.PaneTab{
-					Kind:     state.PaneSideThread,
-					Title:    "Side thread",
-					Closable: true,
-				})
-			}
-		}
-	}, ui.PopoverMenuButtonOptions{
-		At:   ui.AnchorTopStart,
-		Self: ui.AnchorBottomStart,
-	})
-}
-
-func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix, threadID string) {
-	p := theme.Current(c)
-	tk := novaStyle(p)
-	hostID := activeHostForComposer(st, cs, threadID)
-	groups := groupedProvidersForHost(st, hostID)
-	label := modelDisplayNameForHost(st, hostID, cs.ProviderID, cs.ModelID)
-	effLbl := effortLabel(cs.Effort)
-
-	// Nova ModelPicker: ghost 28px 6px-radius button showing provider icon + model name + muted effort text + chevron.
-	btn := ui.ButtonBase(c.Key(keyPrefix+"-model-picker")).
-		Height(28).
-		Padding(0, 8).
-		Radius(novaRadiusControl).
-		AlignItems(ui.Center).
-		Gap(6).
-		Tooltip("Select provider, model, and reasoning effort").
-		Label("Model: " + label)
-	if btn.Pressed() {
-		btn.Background(tk.SecondaryHover)
-	} else if btn.Hovered() {
-		btn.Background(tk.Secondary)
-	}
-	btn.Children(func() {
-		theme.Icon(c, "sparkles", 13, tk.Muted1)
-		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(p.Text).SingleLine()
-		ui.Text(c, effLbl).FontSize(12).TextColor(tk.Muted2).SingleLine()
-		theme.Icon(c, "chevron.down", 10, tk.Muted3)
-	})
-
-	persistSelection := func(provID, modID string) {
-		cs.UserPickedModel = true
-		cs.ProviderID = provID
-		cs.ModelID = modID
-		if st != nil && threadID != "" {
-			if th, ok := st.FindThread(threadID); ok {
-				th.ProviderID = provID
-				th.ModelID = modID
-			}
-			pid, mid := provID, modID
-			runBackend(st, func(ctx context.Context) error {
-				_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
-					ID:         threadID,
-					ProviderID: &pid,
-					ModelID:    &mid,
-				})
-				return err
-			}, nil)
-		}
-	}
-
-	efforts := []struct {
-		val  protocol.ReasoningEffort
-		name string
-		sub  string
-	}{
-		{protocol.EffortLow, "Low", "Fastest, concise reasoning"},
-		{protocol.EffortMedium, "Medium", "Balanced speed and depth"},
-		{protocol.EffortHigh, "High", "Thorough multi-step analysis"},
-		{protocol.EffortMax, "Max", "Deepest reasoning budget"},
-	}
-
-	btn.PopoverMenuButton(func(m *ui.Menu) {
-		for idx, grp := range groups {
-			g := grp
-			if idx > 0 {
-				m.Separator()
-			}
-			statusHint := "Ready"
-			if !g.Available {
-				statusHint = "Unavailable"
-			} else if !g.Authenticated {
-				statusHint = "Sign in required"
-			}
-			m.Item(g.ProviderName).Trailing(statusHint).Disabled(true)
-			if len(g.Models) == 0 {
-				if g.Available && g.Authenticated {
-					selected := cs.ProviderID == g.ProviderID && cs.ModelID == ""
-					if m.Item(g.ProviderName + " Default").
-						Subtitle("Use " + g.ProviderName + "'s default model").
-						Radio(selected).
-						Chosen() {
-						persistSelection(g.ProviderID, "")
-					}
-				} else {
-					m.Item("No models available").Disabled(true)
-				}
-				continue
-			}
-			for _, model := range g.Models {
-				mod := model
-				name := mod.Name
-				if name == "" {
-					name = mod.ID
-				}
-				selected := cs.ModelID == mod.ID && (cs.ProviderID == "" || cs.ProviderID == g.ProviderID)
-				it := m.Item(name).Radio(selected)
-				if isDefaultProviderModel(g, mod) {
-					it.Subtitle("Default")
-				}
-				if mod.ContextWindow > 0 {
-					it.Trailing(formatCompactTokens(mod.ContextWindow))
-				}
-				if it.Chosen() {
-					persistSelection(g.ProviderID, mod.ID)
-				}
-			}
-		}
-		if len(groups) == 0 {
-			if st != nil && st.ProvidersLoading {
-				m.Item("Loading CLI models…").Disabled(true)
-			} else {
-				m.Item("No CLI models found").Disabled(true)
-			}
-		}
-		m.Separator()
-		m.Submenu("Reasoning effort: "+effLbl, func(sub *ui.Menu) {
-			for _, ef := range efforts {
-				e := ef
-				if sub.Item(e.name).Subtitle(e.sub).Radio(cs.Effort == e.val).Chosen() {
-					cs.Effort = e.val
-					if st != nil && threadID != "" {
-						if th, ok := st.FindThread(threadID); ok {
-							th.Effort = e.val
-						}
-						ev := e.val
-						runBackend(st, func(ctx context.Context) error {
-							_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
-								ID:     threadID,
-								Effort: &ev,
-							})
-							return err
-						}, nil)
-					}
-				}
-			}
-		})
-		if m.Item("Refresh models").Subtitle("Re-probe installed Claude & Codex CLIs").Chosen() {
-			refreshComposerModels(st, hostID)
-		}
-	}, ui.PopoverMenuButtonOptions{
-		At:   ui.AnchorTopStart,
-		Self: ui.AnchorBottomStart,
-	})
-}
-
-func permissionModeLabel(mode protocol.PermissionMode) string {
-	switch mode {
-	case protocol.PermissionAutoEdit:
-		return "Accept Edits"
-	case protocol.PermissionFullAccess:
-		return "Full Access"
-	case protocol.PermissionPlan:
-		return "Plan"
-	case protocol.PermissionSupervised, "":
-		return "Ask"
-	default:
-		return "Ask"
-	}
-}
-
-func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix, threadID string) {
-	p := theme.Current(c)
-	tk := novaStyle(p)
-	curMode := cs.PermissionMode
-	if curMode == "" {
-		curMode = protocol.PermissionSupervised
-	}
-	label := permissionModeLabel(curMode)
-
-	iconColor := tk.Muted1
-	textColor := tk.Muted1
-	switch curMode {
-	case protocol.PermissionFullAccess:
-		iconColor = tk.WarningFg
-		textColor = tk.WarningFg
-	case protocol.PermissionPlan:
-		iconColor = tk.Info
-		textColor = tk.Info
-	case protocol.PermissionAutoEdit:
-		iconColor = tk.PrimaryInk
-		textColor = p.Text
-	}
-
-	btn := ui.ButtonBase(c.Key(keyPrefix+"-perm-picker")).
-		Height(28).
-		Padding(0, 8).
-		Radius(novaRadiusControl).
-		AlignItems(ui.Center).
-		Gap(5).
-		Tooltip("Tool permission mode: " + label).
-		Label("Permissions: " + label)
-	if btn.Pressed() {
-		btn.Background(tk.SecondaryHover)
-	} else if btn.Hovered() {
-		btn.Background(tk.Secondary)
-		if curMode == protocol.PermissionSupervised {
-			textColor = p.Text
-			iconColor = p.Text
-		}
-	}
-	btn.Children(func() {
-		theme.Icon(c, "shield", 12, iconColor)
-		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(textColor).SingleLine()
-		theme.Icon(c, "chevron.down", 10, tk.Muted3)
-	})
-
-	modes := []struct {
-		val  protocol.PermissionMode
-		name string
-		sub  string
-	}{
-		{protocol.PermissionSupervised, "Ask", "Ask before running commands or editing files"},
-		{protocol.PermissionAutoEdit, "Accept Edits", "Auto-accept file edits, ask before commands"},
-		{protocol.PermissionFullAccess, "Full Access", "Allow all tool calls without prompting"},
-		{protocol.PermissionPlan, "Plan", "Read-only planning mode before editing"},
-	}
-
-	btn.PopoverMenuButton(func(m *ui.Menu) {
-		for _, md := range modes {
-			mode := md
-			if m.Item(mode.name).Subtitle(mode.sub).Radio(curMode == mode.val).Chosen() {
-				cs.UserPickedPerm = true
-				cs.PermissionMode = mode.val
-				if st != nil && threadID != "" {
-					if th, ok := st.FindThread(threadID); ok {
-						th.PermissionMode = mode.val
-					}
-					modeCopy := mode.val
-					runBackend(st, func(ctx context.Context) error {
-						_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
-							ID:             threadID,
-							PermissionMode: &modeCopy,
-						})
-						return err
-					}, nil)
-				} else if st != nil {
-					st.Preferences.DefaultPermissions = mode.val
-					prefsCopy := st.Preferences
-					runBackend(st, func(ctx context.Context) error {
-						_, err := st.Backend.UpdateSettings(ctx, prefsCopy)
-						return err
-					}, nil)
-				}
-			}
-		}
-	}, ui.PopoverMenuButtonOptions{
-		At:   ui.AnchorTopStart,
-		Self: ui.AnchorBottomStart,
-	})
-}
-
 // renderContextMeter renders the token-usage pill and breakdown popover with Compact button.
 func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, threadID string, onCompact func()) {
-	p := theme.Current(c)
+	p := threadPalette(c, st)
 	var usage *protocol.ContextUsage
 	if st != nil {
 		if th, ok := st.FindThread(threadID); ok {
@@ -2658,10 +2375,11 @@ func moveThreadToHost(st *state.AppState, threadID, targetHostID string) {
 	})
 }
 
-// renderComposerFooter renders the compact workspace/worktree, branch switcher,
-// and clickable +N -M DiffStat strip beneath the Thread Chat composer.
+// renderComposerFooter renders Glitched's subtle env-row directly below the
+// floating composer card: workspace/worktree, host, branch switcher, Move to
+// Machine / Sandbox menu, and clickable +N -M DiffStat strip.
 func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, threadID string) ui.Element {
-	p := theme.Current(c)
+	p := threadPalette(c, st)
 	var th *protocol.Thread
 	if st != nil {
 		th, _ = st.FindThread(threadID)
@@ -2742,15 +2460,15 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 	tk := novaStyle(p)
 	return ui.Row(c.Key("composer-footer-"+threadID)).
 		FillWidth().
-		MinHeight(32).
-		Padding(4, 12, 0, 12).
+		MinHeight(28).
+		Padding(8, 6, 0, 6).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
-		Gap(10).
+		Gap(8).
 		Shrink(0).
 		Children(func() {
-			// Left: Optional remote host badge + interactive workspace/project/worktree chip + bare Branch switcher
-			ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(8).Children(func() {
+			// Left: Subtle ghost strip for host, workspace/project/worktree, and branch switcher
+			ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(6).Children(func() {
 				if th != nil && st != nil && st.IsRemoteHost(th.HostID) {
 					hostIcon := "laptopcomputer"
 					if h, ok := st.HostByID(th.HostID); ok && h.Kind == protocol.HostKindSandbox {
@@ -2759,16 +2477,15 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 					hostName := st.HostDisplayName(th.HostID)
 					ui.Row(c.Key("footer-host-badge-"+threadID)).
 						Height(22).
-						Padding(0, 7).
-						Radius(theme.PillRadius).
-						Background(tk.Secondary).
-						Border(0.5, tk.Border1).
+						Padding(0, 6).
+						Radius(novaRadiusControl).
+						Background(p.SurfaceHover).
 						AlignItems(ui.Center).
 						Gap(4).
 						Shrink(0).
 						Children(func() {
-							theme.Icon(c, hostIcon, 11, tk.Muted1)
-							ui.Text(c, hostName).FontSize(11.5).FontWeight(500).TextColor(tk.Muted1).SingleLine()
+							theme.Icon(c, hostIcon, 11, p.TextMuted)
+							ui.Text(c, hostName).FontSize(11.5).FontWeight(500).TextColor(p.TextMuted).SingleLine()
 						})
 				}
 
@@ -2780,17 +2497,21 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 					Gap(4).
 					Shrink(1).
 					MinWidth(0).
+					Cursor(ui.CursorPointer).
+					Transition(theme.HoverFade).
 					Tooltip("Workspace: " + wsLabel).
 					Label("Workspace " + wsLabel)
-				wfg := tk.Muted1
+				wfg := p.TextMuted
 				if wsBtn.Hovered() {
-					wsBtn.Background(tk.Secondary)
+					wsBtn.Background(p.SurfaceHover)
 					wfg = p.Text
+				} else {
+					wsBtn.Background(ui.Transparent)
 				}
 				wsBtn.Children(func() {
 					theme.Icon(c, wsIcon, 12, wfg)
 					ui.Text(c, wsDisplay).FontSize(12).FontWeight(500).TextColor(wfg).SingleLine()
-					theme.Icon(c, "chevron.down", 9.5, tk.Muted3)
+					theme.Icon(c, "chevron.down", 9.5, p.TextFaint)
 				})
 				wsBtn.PopoverMenuButton(func(m *ui.Menu) {
 					if st != nil && len(st.Projects) > 0 {
@@ -2887,17 +2608,21 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 					Gap(4).
 					Shrink(1).
 					MinWidth(0).
+					Cursor(ui.CursorPointer).
+					Transition(theme.HoverFade).
 					Tooltip("Branch: " + branch).
 					Label("Branch " + branch)
-				bfg := tk.Muted1
+				bfg := p.TextMuted
 				if branchBtn.Hovered() {
-					branchBtn.Background(tk.Secondary)
+					branchBtn.Background(p.SurfaceHover)
 					bfg = p.Text
+				} else {
+					branchBtn.Background(ui.Transparent)
 				}
 				branchBtn.Children(func() {
 					theme.Icon(c, "arrow.triangle.pull", 11.5, bfg)
 					ui.Text(c, branchDisplay).Font("monospace").FontSize(12).FontWeight(500).TextColor(bfg).SingleLine()
-					theme.Icon(c, "chevron.down", 9.5, tk.Muted3)
+					theme.Icon(c, "chevron.down", 9.5, p.TextFaint)
 				})
 				branchBtn.PopoverMenuButton(func(m *ui.Menu) {
 					for _, b := range branchChoices {

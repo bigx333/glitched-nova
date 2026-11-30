@@ -168,6 +168,7 @@ type AppState struct {
 	// Appearance
 	DarkMode    bool
 	ThemeMode   string // "system" | "light" | "dark"
+	Accent      string // "Violet" | "Blue" | "Teal" | "Orange" | "Pink" (empty when custom)
 	AccentColor ui.Color
 
 	// Window Tabs & History
@@ -247,11 +248,13 @@ func NewAppState(backend Backend) *AppState {
 		backend = BaseBackend{}
 	}
 	st := &AppState{
-		Backend:    backend,
-		Sound:      theme.NewSoundPlayer(),
-		ThemeMode:  "system",
-		Connection: ConnConnected,
-		ActiveHub:  DefaultLocalHubProfile(),
+		Backend:     backend,
+		Sound:       theme.NewSoundPlayer(),
+		ThemeMode:   "system",
+		Accent:      theme.DefaultAccentName,
+		AccentColor: theme.AccentByName(theme.DefaultAccentName),
+		Connection:  ConnConnected,
+		ActiveHub:   DefaultLocalHubProfile(),
 		Sidebar: SidebarState{
 			Open:                  true,
 			Width:                 theme.SidebarDefaultWidth,
@@ -950,6 +953,26 @@ func (s *AppState) ApplyPreferences(prefs protocol.AppPreferences) {
 			s.DarkMode = false
 		}
 	}
+	if name := theme.NormalizeAccentName(prefs.ActiveThemeID); name != "" {
+		s.Accent = name
+		s.AccentColor = theme.AccentByName(name)
+	}
+}
+
+// ResolvedAccentColor returns the effective UI accent color for this AppState:
+// the curated Glitched swatch named by s.Accent when set, else s.AccentColor,
+// else Glitched's default Violet (#8b7cf6).
+func (s *AppState) ResolvedAccentColor() ui.Color {
+	if s == nil {
+		return theme.AccentByName(theme.DefaultAccentName)
+	}
+	if s.Accent != "" {
+		return theme.AccentByName(s.Accent)
+	}
+	if s.AccentColor != (ui.Color{}) {
+		return s.AccentColor
+	}
+	return theme.AccentByName(theme.DefaultAccentName)
 }
 
 // ApplyRealtimeEvent projects an incoming daemon HintEvent or DeltaEvent into

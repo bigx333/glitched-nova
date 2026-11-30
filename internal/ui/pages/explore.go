@@ -474,6 +474,7 @@ func applyThemePreset(st *state.AppState, preset themePreset) {
 	st.DarkMode = preset.Appearance == "dark"
 	if col, ok := theme.ParseHex(preset.AccentHex); ok {
 		st.AccentColor = col
+		st.Accent = theme.AccentNameForColor(col)
 	}
 	st.Preferences.ThemeMode = preset.Appearance
 	st.Preferences.ActiveThemeID = preset.ID

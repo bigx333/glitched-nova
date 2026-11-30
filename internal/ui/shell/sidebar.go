@@ -428,9 +428,11 @@ func AppSidebar(c *ui.Context, st *state.AppState) ui.Element {
 					brand := ui.ButtonBase(c.Key("sb-brand")).
 						Height(28).
 						Padding(0, 6).
-						Radius(theme.ControlRadius).
+						Radius(theme.SidebarRowRadius).
 						AlignItems(ui.Center).
 						Gap(6).
+						Cursor(ui.CursorPointer).
+						Transition(theme.HoverFade).
 						Label("Nova Home")
 					if brand.Hovered() {
 						brand.Background(p.SurfaceHover)
@@ -583,22 +585,25 @@ func renderTopNavPages(c *ui.Context, st *state.AppState) {
 			isCurrent := activeRoute.Kind == pg.Route
 			row := ui.ButtonBase(c.Key("topnav-"+pg.ID)).
 				FillWidth().
-				Height(28).
+				Height(30).
 				Padding(0, 8).
-				Radius(theme.ControlRadius).
+				Radius(theme.SidebarRowRadius).
 				AlignItems(ui.Center).
 				Justify(ui.SpaceBetween).
+				Cursor(ui.CursorPointer).
 				Label(pg.Label)
-			fg := p.TextSecondary
+			fg := p.TextMuted
 			ic := p.TextMuted
 			if isCurrent {
 				row.Background(p.SurfaceActive)
 				fg = p.Text
 				ic = p.Text
 			} else if row.Hovered() {
-				row.Background(p.SurfaceHover)
+				row.Background(p.SurfaceHover).Transition(theme.HoverFade)
 				fg = p.Text
-				ic = p.TextSecondary
+				ic = p.Text
+			} else {
+				row.Background(ui.Transparent).Transition(theme.HoverFade)
 			}
 			row.OnClick(func() {
 				st.Navigate(state.Route{Kind: pg.Route})
@@ -680,16 +685,18 @@ func renderSidebarCaptains(c *ui.Context, st *state.AppState, collapsible bool) 
 			Children(func() {
 				toggle := ui.ButtonBase(c.Key("tgrp-"+groupKey)).
 					Grow(1).
-					Height(28).
+					Height(26).
 					Padding(0, 6).
-					Radius(theme.ControlRadius).
+					Radius(theme.SidebarRowRadius).
 					AlignItems(ui.Center).
 					Justify(ui.SpaceBetween).
+					Cursor(ui.CursorPointer).
+					Transition(theme.HoverFade).
 					Label("Captains")
-				hdrColor := p.TextMuted
+				hdrColor := p.TextFaint
 				if toggle.Hovered() {
 					toggle.Background(p.SurfaceHover)
-					hdrColor = p.Text
+					hdrColor = p.TextMuted
 				}
 				toggle.OnClick(func() {
 					if st.Sidebar.CollapsedGroups == nil {
@@ -704,10 +711,10 @@ func renderSidebarCaptains(c *ui.Context, st *state.AppState, collapsible bool) 
 							chev = "chevron.right"
 						}
 						theme.Icon(c, chev, 10, p.TextFaint)
-						ui.Text(c, "Captains").FontSize(12).FontWeight(500).TextColor(hdrColor).SingleLine()
+						ui.Text(c, "Captains").FontSize(11).FontWeight(600).LetterSpacing(0.4).TextColor(hdrColor).SingleLine()
 					})
 					if totalCaptains > 0 {
-						ui.Text(c, fmt.Sprintf("%d", len(visible))).FontSize(11).TextColor(p.TextFaint).FontFeatures("tnum")
+						ui.Text(c, fmt.Sprintf("%d", len(visible))).FontSize(10.5).TextColor(p.TextFaint).FontFeatures("tnum")
 					}
 				})
 
@@ -771,21 +778,21 @@ func renderCreateCaptainRow(c *ui.Context, st *state.AppState) {
 		FillWidth().
 		Height(32).
 		Padding(0, 8).
-		Radius(theme.ControlRadius).
+		Radius(theme.SidebarRowRadius).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
 		Gap(6).
+		Cursor(ui.CursorPointer).
 		Label("Create a Captain…")
-	fg := p.TextSecondary
+	fg := p.TextMuted
 	if onCaptains {
-		row.Background(p.Card)
-		if !p.Dark {
-			row.Border(theme.HairlineWidth, p.BorderSubtle)
-		}
+		row.Background(p.SurfaceActive)
 		fg = p.Text
 	} else if row.Hovered() {
-		row.Background(p.SurfaceHover)
+		row.Background(p.SurfaceHover).Transition(theme.HoverFade)
 		fg = p.Text
+	} else {
+		row.Background(ui.Transparent).Transition(theme.HoverFade)
 	}
 	row.OnClick(func() {
 		st.Navigate(state.Route{Kind: state.RouteCaptains})
@@ -814,31 +821,28 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thre
 		FillWidth().
 		Height(48).
 		Padding(6, 8).
-		Radius(theme.ControlRadius).
+		Radius(theme.SidebarRowRadius).
 		AlignItems(ui.Center).
 		Gap(8).
+		Cursor(ui.CursorPointer).
 		Label(title)
 
 	hovered := row.Hovered()
-	fg := p.TextSecondary
-	if !p.Dark {
-		fg = p.Text.Alpha(0.84)
-	}
+	fg := p.TextMuted
 	weight := 450
 	if capThread.UnreadCount > 0 {
 		fg = p.Text
 		weight = 560
 	}
 	if isSelected {
-		row.Background(p.Card)
-		if !p.Dark {
-			row.Border(theme.HairlineWidth, p.BorderSubtle)
-		}
+		row.Background(p.SurfaceActive)
 		fg = p.Text
 		weight = 500
 	} else if hovered {
-		row.Background(p.SurfaceHover)
+		row.Background(p.SurfaceHover).Transition(theme.HoverFade)
 		fg = p.Text
+	} else {
+		row.Background(ui.Transparent).Transition(theme.HoverFade)
 	}
 
 	captainID := capThread.ID
@@ -1096,16 +1100,18 @@ func renderFolderDropSection(c *ui.Context, st *state.AppState, folderID, groupK
 	sec.Children(func() {
 		hdr := ui.ButtonBase(c.Key("tgrp-"+groupKey)).
 			FillWidth().
-			Height(28).
+			Height(26).
 			Padding(0, 8).
-			Radius(theme.ControlRadius).
+			Radius(theme.SidebarRowRadius).
 			AlignItems(ui.Center).
 			Justify(ui.SpaceBetween).
+			Cursor(ui.CursorPointer).
+			Transition(theme.HoverFade).
 			Label(title)
-		hdrColor := p.TextMuted
+		hdrColor := p.TextFaint
 		if hdr.Hovered() {
 			hdr.Background(p.SurfaceHover)
-			hdrColor = p.Text
+			hdrColor = p.TextMuted
 		}
 		hdr.OnClick(func() {
 			if st.Sidebar.CollapsedGroups == nil {
@@ -1120,9 +1126,9 @@ func renderFolderDropSection(c *ui.Context, st *state.AppState, folderID, groupK
 					chev = "chevron.right"
 				}
 				theme.Icon(c, chev, 10, p.TextFaint)
-				ui.Text(c, title).FontSize(12).FontWeight(500).TextColor(hdrColor).SingleLine()
+				ui.Text(c, title).FontSize(11).FontWeight(600).LetterSpacing(0.4).TextColor(hdrColor).SingleLine()
 			})
-			ui.Text(c, fmt.Sprintf("%d", len(items))).FontSize(11).TextColor(p.TextFaint).FontFeatures("tnum")
+			ui.Text(c, fmt.Sprintf("%d", len(items))).FontSize(10.5).TextColor(p.TextFaint).FontFeatures("tnum")
 		})
 
 		if collapsed {
@@ -1147,16 +1153,18 @@ func renderThreadGroup(c *ui.Context, st *state.AppState, groupKey, title string
 
 	hdr := ui.ButtonBase(c.Key("tgrp-"+groupKey)).
 		FillWidth().
-		Height(28).
+		Height(26).
 		Padding(0, 8).
-		Radius(theme.ControlRadius).
+		Radius(theme.SidebarRowRadius).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
+		Cursor(ui.CursorPointer).
+		Transition(theme.HoverFade).
 		Label(title)
-	hdrColor := p.TextMuted
+	hdrColor := p.TextFaint
 	if hdr.Hovered() {
 		hdr.Background(p.SurfaceHover)
-		hdrColor = p.Text
+		hdrColor = p.TextMuted
 	}
 	hdr.OnClick(func() {
 		if st.Sidebar.CollapsedGroups == nil {
@@ -1171,9 +1179,9 @@ func renderThreadGroup(c *ui.Context, st *state.AppState, groupKey, title string
 				chev = "chevron.right"
 			}
 			theme.Icon(c, chev, 10, p.TextFaint)
-			ui.Text(c, title).FontSize(12).FontWeight(500).TextColor(hdrColor).SingleLine()
+			ui.Text(c, title).FontSize(11).FontWeight(600).LetterSpacing(0.4).TextColor(hdrColor).SingleLine()
 		})
-		ui.Text(c, fmt.Sprintf("%d", len(items))).FontSize(11).TextColor(p.TextFaint).FontFeatures("tnum")
+		ui.Text(c, fmt.Sprintf("%d", len(items))).FontSize(10.5).TextColor(p.TextFaint).FontFeatures("tnum")
 	})
 
 	if collapsed {
@@ -1233,8 +1241,9 @@ func renderThreadRow(c *ui.Context, st *state.AppState, th protocol.Thread, grou
 		FillWidth().
 		Height(48).
 		Padding(6, 8).
-		Radius(theme.ControlRadius).
+		Radius(theme.SidebarRowRadius).
 		AlignItems(ui.Stretch).
+		Cursor(ui.CursorPointer).
 		Label(title).
 		Drag(DragSidebarThread{ThreadID: th.ID})
 
@@ -1243,26 +1252,21 @@ func renderThreadRow(c *ui.Context, st *state.AppState, th protocol.Thread, grou
 	}
 
 	hovered := row.Hovered()
-	titleColor := p.TextSecondary
-	if !p.Dark {
-		titleColor = p.Text.Alpha(0.84)
-	}
+	titleColor := p.TextMuted
 	titleWeight := 450
 	if unread {
 		titleColor = p.Text
 		titleWeight = 560
 	}
 	if isSelected {
-		row.Background(p.Card)
-		if !p.Dark {
-			row.Border(theme.HairlineWidth, p.BorderSubtle)
-			row.Shadow(0, 0.5, 1.5, 0, p.CardShadow)
-		}
+		row.Background(p.SurfaceActive)
 		titleColor = p.Text
 		titleWeight = 500
 	} else if hovered {
-		row.Background(p.SurfaceHover)
+		row.Background(p.SurfaceHover).Transition(theme.HoverFade)
 		titleColor = p.Text
+	} else {
+		row.Background(ui.Transparent).Transition(theme.HoverFade)
 	}
 
 	threadID := th.ID
@@ -1491,11 +1495,12 @@ func renderSidebarFooterIconButton(c *ui.Context, key, icon, label string, activ
 		Radius(theme.ControlRadius).
 		AlignItems(ui.Center).
 		Justify(ui.Center).
+		Cursor(ui.CursorPointer).
 		Shrink(0)
 	if label != "" {
 		btn.Tooltip(label).Label(label)
 	}
-	fg := p.TextSecondary
+	fg := p.TextMuted
 	switch {
 	case active:
 		btn.Background(p.SurfaceActive)
@@ -1504,8 +1509,10 @@ func renderSidebarFooterIconButton(c *ui.Context, key, icon, label string, activ
 		btn.Background(p.SurfacePressed)
 		fg = p.Text
 	case btn.Hovered():
-		btn.Background(p.SurfaceHover)
+		btn.Background(p.SurfaceHover).Transition(theme.HoverFade)
 		fg = p.Text
+	default:
+		btn.Background(ui.Transparent).Transition(theme.HoverFade)
 	}
 	if onClick != nil {
 		btn.OnClick(onClick)
@@ -1683,23 +1690,26 @@ func SettingsSidebar(c *ui.Context, st *state.AppState) ui.Element {
 					isActive := activeSection == s.Slug
 					btn := ui.ButtonBase(c.Key("ssec-"+s.Slug)).
 						FillWidth().
-						Height(28).
+						Height(30).
 						Padding(0, 8).
-						Radius(theme.ControlRadius).
+						Radius(theme.SidebarRowRadius).
 						AlignItems(ui.Center).
 						Justify(ui.Start).
 						Gap(8).
+						Cursor(ui.CursorPointer).
 						Label(s.Title)
-					fg := p.TextSecondary
+					fg := p.TextMuted
 					ic := p.TextMuted
 					if isActive {
 						btn.Background(p.SurfaceActive)
 						fg = p.Text
 						ic = p.Text
 					} else if btn.Hovered() {
-						btn.Background(p.SurfaceHover)
+						btn.Background(p.SurfaceHover).Transition(theme.HoverFade)
 						fg = p.Text
-						ic = p.TextSecondary
+						ic = p.Text
+					} else {
+						btn.Background(ui.Transparent).Transition(theme.HoverFade)
 					}
 					btn.OnClick(func() {
 						st.Sidebar.ActiveSettingsSection = s.Slug
@@ -1731,8 +1741,10 @@ func renderSettingsSearchResults(c *ui.Context, st *state.AppState, catalog []Se
 			btn := ui.ButtonBase(c.Key("srow-"+r.Section+"-"+r.RowID)).
 				FillWidth().
 				Padding(6, 8).
-				Radius(theme.ControlRadius).
+				Radius(theme.SidebarRowRadius).
 				AlignItems(ui.Start).
+				Cursor(ui.CursorPointer).
+				Transition(theme.HoverFade).
 				Label(r.Title)
 			if btn.Hovered() {
 				btn.Background(p.SurfaceHover)

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -112,13 +113,13 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 	if st == nil {
 		st = state.NewAppState(nil)
 	}
-	p := theme.Current(c)
+	p := threadPalette(c, st)
 	services := c.Services()
 
 	root := ui.Column(c.Key("chat-view-"+threadID)).
 		Grow(1).
 		Fill().
-		Background(p.Panel).
+		Background(p.Canvas).
 		Clip()
 
 	ts := ui.Local(root, chatViewStateKey{}, newChatViewState)
@@ -210,12 +211,15 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 	}
 
 	root.Children(func() {
+		// Top ambient accent wash behind the thread header and timeline.
+		theme.AmbientGlow(c, p.Accent)
+
 		// 0. Compact thread action header (title, plan mode badge, Fork & Rollback actions)
 		renderThreadActionHeader(c, st, cs, th, threadID, forkCurrentThread, func() {
 			rollbackCurrentThread("")
 		})
 
-		// 1. Timeline area (virtualized List + right-edge ChatMinimap + floating ScrollToEndPill)
+		// 1. Timeline area (virtualized List + scroll-edge fade + right-edge ChatMinimap + floating Jump to latest pill)
 		timelineWrap := ui.Row(c.Key("chat-tl-wrap-"+threadID)).
 			Grow(1).
 			FillWidth().
@@ -241,7 +245,7 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 						}).
 						Grow(1).
 						FillWidth().
-						Padding(12, 16, 16, 16).
+						Padding(12, 16, 48, 16).
 						Gap(12).
 						Rows(func(row ui.ListRow) {
 							entry := entries[row.Index]
@@ -258,35 +262,46 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 								})
 						})
 
-					// Floating ScrollToEndPill when scrolled up from the end.
+					// Smooth Glitched scroll-edge fade directly above the floating composer.
+					ui.Box(c.Key("chat-scroll-edge-"+threadID)).
+						Absolute().
+						Bottom(0).
+						Left(0).
+						Right(0).
+						Height(48).
+						PassThrough().
+						Material(glass.ScrollEdge{Bottom: true, Background: p.Canvas})
+
+					// Floating frosted Jump to latest pill when scrolled up from the end.
 					if !ts.ListState.AtEnd() {
-						tk := novaStyle(p)
 						pillWrap := ui.Row(c.Key("scroll-end-wrap-"+threadID)).
 							Absolute().
-							Bottom(12).
+							Bottom(14).
 							Left(0).
 							Right(0).
-							Justify(ui.Center)
+							Justify(ui.Center).
+							PassThrough()
 						pillWrap.Children(func() {
 							pill := ui.ButtonBase(c.Key("scroll-end-pill-"+threadID)).
 								Height(28).
 								Padding(0, 12).
 								Radius(theme.PillRadius).
-								Background(tk.Card).
-								Border(0.5, tk.Border2).
-								Shadow(0, 2, 8, 0, ui.RGBA(0, 0, 0, 0.08)).
 								AlignItems(ui.Center).
 								Gap(6).
+								Cursor(ui.CursorPointer).
+								Transition(theme.HoverFade).
 								Label("Scroll to latest")
+							theme.Frosted(c, pill, p).
+								Shadow(0, 6, 18, 0, popoverShadowColor(p))
 							if pill.Hovered() {
-								pill.Background(tk.CardHover)
+								pill.Background(p.SurfaceHover)
 							}
 							pill.OnClick(func() {
 								ts.ListState.FollowEnd = true
 								ts.ListState.ScrollToEnd()
 							})
 							pill.Children(func() {
-								theme.Icon(c, "chevron.down", 11, tk.Muted1)
+								theme.Icon(c, "chevron.down", 11, p.TextMuted)
 								ui.Text(c, "Jump to latest").FontSize(12).FontWeight(500).TextColor(p.Text).SingleLine()
 							})
 						})
@@ -300,12 +315,12 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 			}
 		})
 
-		// 2. Bottom dock: centered max-w-[768px] Takeovers + MessageQueue + Rich Composer + ComposerFooter
+		// 2. Bottom dock: centered max-w-[768px] Takeovers + MessageQueue + Floating Composer + env-row
 		dock := ui.Column(c.Key("chat-dock-"+threadID)).
 			FillWidth().
 			AlignItems(ui.Center).
 			Padding(4, 16, 12, 16).
-			Background(p.Panel).
+			Background(p.Canvas).
 			Shrink(0)
 
 		dock.Children(func() {
@@ -367,7 +382,7 @@ func renderThreadActionHeader(
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
 		Gap(8).
-		Background(p.Panel).
+		Background(ui.Transparent).
 		Shrink(0).
 		Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(7).Grow(1).Children(func() {
@@ -661,13 +676,13 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 		appendItemsEntries("orphan", orphanItems)
 	}
 
-	// Show general WaitingMarker when thread is actively working without a streaming reply yet.
+	// Show Glitched ShimmerText thinking row when thread is actively working without a streaming reply yet.
 	if th != nil && th.Status == protocol.ThreadStatusWorking && !hasStreamingAssistant {
 		entries = append(entries, timelineEntry{
 			Key:        "wait-active-" + threadID,
 			Kind:       entryWaitingMarker,
 			MessageIdx: -1,
-			Title:      "Agent is thinking...",
+			Title:      "Thinking…",
 			Detail:     modelDisplayName(st, th.ProviderID, th.ModelID),
 		})
 	}
@@ -724,7 +739,7 @@ func renderTimelineRow(
 	case entryDiffCard:
 		renderDiffCard(c, st, threadID, entry.Key, entry.DiffPaths)
 	case entryWaitingMarker:
-		renderWaitingMarker(c, entry.Key, entry.Title, entry.Detail, onCancel)
+		renderWaitingMarker(c, st, entry.Key, entry.Title, entry.Detail, onCancel)
 	case entrySummaryCard:
 		renderSummaryCard(c, ts, entry.Key, entry.Title, entry.Detail)
 	case entryErrorRow:
@@ -1602,33 +1617,46 @@ func renderDiffCard(c *ui.Context, st *state.AppState, threadID, key string, pat
 	})
 }
 
-func renderWaitingMarker(c *ui.Context, key, title, detail string, onCancel func()) {
-	p := theme.Current(c)
-	tk := novaStyle(p)
+func renderWaitingMarker(c *ui.Context, st *state.AppState, key, title, detail string, onCancel func()) {
+	p := threadPalette(c, st)
+	if strings.TrimSpace(title) == "" {
+		title = "Thinking…"
+	}
 	ui.Row(c.Key(key)).
 		FillWidth().
-		Padding(8, 12).
-		Radius(novaRadiusCard).
-		Background(tk.Section).
-		Border(0.5, tk.Border1).
+		Padding(4, 10).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
 		Gap(8).
 		Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Children(func() {
-				theme.Spinner(c, 13, tk.PrimaryInk)
-				ui.Text(c, title).FontSize(12.5).FontWeight(500).TextColor(p.Text).SingleLine()
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).MinWidth(0).Children(func() {
+				dot := ui.Box(c.Key(key+"-dot")).
+					Size(7, 7).
+					Radius(4).
+					Background(p.Accent).
+					Shrink(0)
+				if !c.Preferences().ReduceMotion {
+					pulse := dot.Loop("thinking-dot", 1400*time.Millisecond, ui.Bounce(theme.EaseInOut))
+					dot.Opacity(0.45 + 0.55*pulse)
+				}
+				theme.ShimmerText(c, title, 12, p.TextMuted, p.Text)
 				if detail != "" {
-					ui.Text(c, detail).FontSize(12).TextColor(tk.Muted2).SingleLine()
+					ui.Text(c, detail).
+						FontSize(11.5).
+						TextColor(p.TextFaint).
+						SingleLine().
+						Shrink(0)
 				}
 			})
 			if onCancel != nil {
-				ui.Button(c.Key(key+"-cancel"), "Cancel").
+				cancelBtn := theme.GhostButton(c, key+"-cancel", p, false).
 					Height(24).
-					Radius(novaRadiusControl).
-					FontSize(11.5).
-					Label("Cancel active run").
-					OnClick(onCancel)
+					Padding(0, 8).
+					Label("Cancel active run")
+				cancelBtn.OnClick(onCancel)
+				cancelBtn.Children(func() {
+					ui.Text(c, "Cancel").FontSize(11.5).TextColor(p.TextMuted).SingleLine()
+				})
 			}
 		})
 }
@@ -1730,7 +1758,7 @@ func renderChatMinimap(c *ui.Context, ts *chatViewState, threadID string, entrie
 		Padding(10, 3).
 		Gap(3).
 		AlignItems(ui.Center).
-		Background(p.Panel).
+		Background(ui.Transparent).
 		Shrink(0).
 		Children(func() {
 			for i, e := range entries {

@@ -54,7 +54,7 @@ func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Elemen
 		dark = false
 	}
 	st.DarkMode = dark
-	p := theme.ApplyTheme(c, dark, st.AccentColor)
+	p := theme.ApplyTheme(c, dark, st.ResolvedAccentColor())
 
 	c.Root().Background(p.Chrome)
 
@@ -65,6 +65,7 @@ func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Elemen
 	root := ui.Column(c.Key("nova-shell-root")).
 		Fill().
 		Background(p.Chrome)
+	theme.NoteGPU(root)
 
 	root.Children(func() {
 		// 1. 40px Top Window Chrome Tab Strip
@@ -99,13 +100,13 @@ func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Elemen
 
 				renderMainPanel(c, st, routes, true)
 
-				// Invisible 8px resize rail straddling sidebar right edge; highlights 2px bar on hover/drag.
+				// Crisp 5px Glitched resize edge straddling sidebar right boundary; lights up with accent on hover/drag.
 				rail := ui.Box(c.Key("nova-sidebar-rail")).
 					Absolute().
-					Left(sbWidth - 4).
+					Left(sbWidth - 2.5).
 					Top(0).
 					Bottom(0).
-					Width(8).
+					Width(5).
 					Cursor(ui.CursorResizeEW).
 					Focusable().
 					Role(ui.RoleSplitter).
@@ -132,15 +133,9 @@ func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Elemen
 					persistShellLayoutPrefs(st)
 				}
 
-				showRail := held || rail.Hovered()
-				ringColor := p.FocusRing
-				rail.Draw(func(pt *ui.Painter, r ui.Rect) {
-					if !showRail {
-						return
-					}
-					cx := r.X + r.W/2
-					pt.Fill(ui.Rect{X: cx - 1, Y: r.Y + 6, W: 2, H: max(r.H-12, 0)}, ringColor, 1)
-				})
+				if held || rail.Hovered() || rail.Pressed() {
+					rail.Background(p.Accent.Alpha(0.5))
+				}
 			} else {
 				renderMainPanel(c, st, routes, false)
 			}

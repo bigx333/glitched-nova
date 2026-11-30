@@ -120,6 +120,7 @@ func renderWindowTab(c *ui.Context, st *state.AppState, tab state.Tab) {
 		AlignItems(ui.Center).
 		Gap(6).
 		Radius(theme.CardRadius).
+		Cursor(ui.CursorPointer).
 		Shrink(0).
 		Drag(DragWindowTab{TabID: tab.ID})
 
@@ -138,16 +139,16 @@ func renderWindowTab(c *ui.Context, st *state.AppState, tab state.Tab) {
 	} else {
 		switch {
 		case active:
-			el.Background(p.Popover).Border(theme.HairlineWidth, p.CardHairline)
+			el.Background(p.Surface).Border(1, p.Border)
 			if p.Dark {
 				el.Shadow(0, 0, 0, 1, p.CardShadow)
 			} else {
 				el.Shadow(0, 0.5, 1.5, 0, p.CardShadow)
 			}
 		case hovered:
-			el.Background(p.Card)
+			el.Background(p.SurfaceHover).Transition(theme.HoverFade)
 		default:
-			el.Background(p.Panel)
+			el.Background(ui.Transparent).Transition(theme.HoverFade)
 		}
 	}
 

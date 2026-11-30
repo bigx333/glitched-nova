@@ -146,7 +146,7 @@ type settingsPageState struct {
 func newSettingsPageState() settingsPageState {
 	return settingsPageState{
 		CustomThemeName:     "My Local Theme",
-		CustomThemeAccent:   "#3563EB",
+		CustomThemeAccent:   "#8b7cf6",
 		CompactThresholdStr: "120000",
 		ArchiveIdleDays:     "30",
 		NewStateHex:         "#6366F1",
@@ -437,32 +437,64 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 			}
 		})
 
-		accents := []struct{ name, hex string }{
-			{"Cobalt", "#3B5DE8"},
-			{"Indigo", "#456AF6"},
-			{"Emerald", "#10B981"},
-			{"Amber", "#F59E0B"},
-			{"Rose", "#E11D48"},
-			{"Violet", "#8B5CF6"},
+		activeAccent := st.Accent
+		if activeAccent == "" {
+			activeAccent = theme.AccentNameForColor(st.ResolvedAccentColor())
 		}
-		settingRowItem(c, "app-accent", "Accent color", "Choose Nova's primary highlight color across buttons, active states, and focus rings.", "accent color swatch theme", q, func() {
-			for _, a := range accents {
-				ac := a
-				col := parseColorOr(ac.hex, pal.Accent)
-				sw := ui.ButtonBase(c.Key("accent-"+ac.name)).
-					Size(24, 24).
-					Radius(12).
-					Background(col).
-					Border(2, pal.Panel).
-					Tooltip(ac.name).
-					Label(ac.name)
-				sw.OnClick(func() {
-					st.AccentColor = col
-					ss.CustomThemeAccent = ac.hex
-					st.Preferences.ActiveThemeID = "accent-" + strings.ToLower(ac.name)
-					persistPrefs(st)
-				})
-			}
+		settingRowItem(c, "app-accent", "Accent color", "Choose Glitched Nova's accent across ambient glow, active controls, and focus rings.", "accent color swatch violet blue teal orange pink theme", q, func() {
+			ui.Row(c.Key("accent-swatches")).AlignItems(ui.Center).Gap(6).Children(func() {
+				for _, acc := range theme.Accents {
+					ac := acc
+					isActive := strings.EqualFold(activeAccent, ac.Name)
+					sw := ui.ButtonBase(c.Key("accent-"+ac.Name)).
+						Column().
+						AlignItems(ui.Center).
+						Gap(5).
+						Padding(4, 6).
+						Radius(8).
+						Cursor(ui.CursorPointer).
+						Transition(theme.HoverFade).
+						Tooltip(ac.Name).
+						Label(ac.Name)
+					if sw.Hovered() && !isActive {
+						sw.Background(pal.SurfaceHover)
+					}
+					sw.OnClick(func() {
+						st.Accent = ac.Name
+						st.AccentColor = ac.Color
+						ss.CustomThemeAccent = ac.Hex
+						st.Preferences.ActiveThemeID = "accent-" + strings.ToLower(ac.Name)
+						persistPrefs(st)
+					})
+					sw.Children(func() {
+						ui.Box(c).Size(32, 32).Center().Children(func() {
+							if isActive {
+								ui.Box(c.Key("ring")).
+									Absolute().
+									Top(1).
+									Left(1).
+									Right(1).
+									Bottom(1).
+									Radius(15).
+									Border(2, ac.Color).
+									PassThrough()
+							}
+							ui.Box(c).
+								Size(24, 24).
+								Radius(12).
+								Background(ac.Color).
+								Border(0.5, ui.RGBA(255, 255, 255, 0.18))
+						})
+						lblColor := pal.TextMuted
+						lblWeight := 450
+						if isActive {
+							lblColor = pal.Text
+							lblWeight = 600
+						}
+						ui.Text(c, ac.Name).FontSize(11).FontWeight(lblWeight).TextColor(lblColor).SingleLine()
+					})
+				}
+			})
 		})
 
 		fontSizes := []string{"11", "12", "13", "14", "15", "16", "18"}
@@ -498,7 +530,7 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 		ui.Text(c, "Custom Theme Editor").FontSize(13.5).FontWeight(500).TextColor(pal.Text)
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.TextInput(c.Key("ct-name"), &ss.CustomThemeName).Grow(1).Height(28).Placeholder("Theme name")
-			ui.TextInput(c.Key("ct-accent"), &ss.CustomThemeAccent).Width(110).Height(28).Placeholder("#3B5DE8")
+			ui.TextInput(c.Key("ct-accent"), &ss.CustomThemeAccent).Width(110).Height(28).Placeholder("#8b7cf6")
 			ui.Segmented(c.Key("ct-mode"), &ss.CustomThemeMode, "Light", "Dark").Label("Custom theme appearance")
 			primaryActionButton(c, "ct-apply", "checkmark", "Apply & Save", func() {
 				appMode := "light"
@@ -509,7 +541,7 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 					ID:         "custom-" + strings.ToLower(strings.ReplaceAll(nonEmpty(ss.CustomThemeName, "theme"), " ", "-")),
 					Name:       nonEmpty(ss.CustomThemeName, "Custom Theme"),
 					Appearance: appMode,
-					AccentHex:  nonEmpty(ss.CustomThemeAccent, "#3B5DE8"),
+					AccentHex:  nonEmpty(ss.CustomThemeAccent, "#8b7cf6"),
 				}
 				applyThemePreset(st, preset)
 				runRPC(st, func(ctx context.Context) error {

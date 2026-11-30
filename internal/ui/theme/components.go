@@ -246,13 +246,13 @@ func EmptyState(c *ui.Context, iconName, title, subtitle string, action func()) 
 		})
 }
 
-// SectionHeader renders Nova's quiet 12px sentence-case section heading with an
+// SectionHeader renders Glitched Nova's quiet muted section heading with an
 // optional right-side slot.
 func SectionHeader(c *ui.Context, title string, trailing func()) ui.Element {
 	p := Current(c)
 	return ui.Row(c).
 		FillWidth().
-		Height(28).
+		Height(26).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
 		Padding(0, 8).
@@ -260,9 +260,10 @@ func SectionHeader(c *ui.Context, title string, trailing func()) ui.Element {
 		Shrink(0).
 		Children(func() {
 			ui.Text(c, title).
-				FontSize(12).
-				FontWeight(500).
-				TextColor(p.TextMuted).
+				FontSize(11).
+				FontWeight(600).
+				LetterSpacing(0.4).
+				TextColor(p.TextFaint).
 				SingleLine()
 			if trailing != nil {
 				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(trailing)
@@ -279,12 +280,12 @@ func Keycap(c *ui.Context, label string) ui.Element {
 		Padding(1, 5).
 		MinHeight(18).
 		Radius(KbdRadius).
-		Background(p.Surface).
-		Border(HairlineWidth, p.Border).
+		Background(p.SurfaceHover).
+		Border(1, p.Border).
 		Shrink(0).
 		Children(func() {
 			ui.Text(c, label).
-				FontSize(11).
+				FontSize(10.5).
 				FontWeight(450).
 				TextColor(p.TextMuted).
 				Font("monospace").
@@ -292,18 +293,19 @@ func Keycap(c *ui.Context, label string) ui.Element {
 		})
 }
 
-// IconButton creates a 28x28 Nova ghost icon button with quiet hover and selected states.
+// IconButton creates a 28x28 ghost icon button with smooth hover fade and active state.
 func IconButton(c *ui.Context, sfName, tooltip string, active bool) ui.Element {
 	p := Current(c)
 	btn := ui.ButtonBase(c).
 		Size(28, 28).
 		Center().
 		Radius(ControlRadius).
+		Cursor(ui.CursorPointer).
 		Shrink(0)
 	if tooltip != "" {
 		btn.Tooltip(tooltip).Label(tooltip)
 	}
-	iconColor := p.TextSecondary
+	iconColor := p.TextMuted
 	switch {
 	case active:
 		btn.Background(p.SurfaceActive)
@@ -312,8 +314,10 @@ func IconButton(c *ui.Context, sfName, tooltip string, active bool) ui.Element {
 		btn.Background(p.SurfacePressed)
 		iconColor = p.Text
 	case btn.Hovered():
-		btn.Background(p.SurfaceHover)
+		btn.Background(p.SurfaceHover).Transition(HoverFade)
 		iconColor = p.Text
+	default:
+		btn.Background(ui.Transparent).Transition(HoverFade)
 	}
 	btn.Children(func() {
 		Icon(c, sfName, 14, iconColor)

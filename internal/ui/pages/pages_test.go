@@ -19,6 +19,7 @@ import (
 	"glitched-nova/internal/ui/pages"
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 type recordedCall struct {
@@ -1548,11 +1549,14 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
 	tt.Frame()
 	beforeSettings := len(bk.updateSettings)
-	if err := tt.Click("Emerald"); err != nil {
-		t.Fatalf("click Emerald swatch: %v", err)
+	if err := tt.Click("Teal"); err != nil {
+		t.Fatalf("click Teal swatch: %v", err)
 	}
 	if len(bk.updateSettings) <= beforeSettings {
 		t.Fatalf("expected UpdateSettings call on Accent swatch click")
+	}
+	if st.Accent != "Teal" || st.AccentColor != theme.AccentByName("Teal") {
+		t.Fatalf("expected Accent=Teal after click, got name=%q color=%v", st.Accent, st.AccentColor)
 	}
 
 	// 3. Settings Projects & Worktrees fetches worktree.list + project.envList and persists mutations

@@ -1,15 +1,17 @@
 package thread
 
 import (
+	"strings"
 	"sync"
 
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
 
-// novaTokens holds Nova 0.10.0 exact sRGB sub-surface, hairline, foreground,
-// semantic, and diff tokens derived from the active Light/Dark theme.Palette.
+// novaTokens holds Glitched Nova's semantic surface, hairline, foreground,
+// accent, and diff tokens derived directly from the active theme.Palette.
 type novaTokens struct {
 	Dark bool
 
@@ -51,82 +53,74 @@ type novaTokens struct {
 }
 
 const (
-	novaRadiusControl float32 = 6
-	novaRadiusCard    float32 = 8
-	novaRadiusPanel   float32 = 12
+	novaRadiusControl float32 = theme.ControlRadius
+	novaRadiusCard    float32 = theme.CardRadius
+	novaRadiusPanel   float32 = theme.PanelRadius
+	composerRadius    float32 = 20
+	popoverRadius     float32 = 16
+	heroComposerMinH  float32 = 156
 )
 
+// threadPalette resolves the active Glitched Light/Dark Palette and applies
+// st.Accent when configured so surfaces, borders, text, accent, and status
+// colors stay aligned across standalone views and the full desktop shell.
+func threadPalette(c *ui.Context, st *state.AppState) theme.Palette {
+	p := theme.Current(c)
+	if st != nil && strings.TrimSpace(st.Accent) != "" {
+		return theme.WithAccent(p, st.Accent)
+	}
+	return p
+}
+
 func novaStyle(p theme.Palette) novaTokens {
-	if p.Dark {
-		return novaTokens{
-			Dark: true,
-
-			Card:           ui.Hex("#1A1A1B"),
-			CardHover:      ui.Hex("#1F1F20"),
-			Secondary:      ui.RGBA(255, 255, 255, 0.08),
-			SecondaryHover: ui.RGBA(255, 255, 255, 0.11),
-			Section:        ui.RGBA(255, 255, 255, 0.035),
-			ComposerGround: ui.Hex("#222223"),
-
-			Border1:    ui.RGBA(255, 255, 255, 0.08),
-			Border2:    ui.RGBA(255, 255, 255, 0.12),
-			Border3:    ui.RGBA(255, 255, 255, 0.16),
-			CardBorder: ui.RGBA(255, 255, 255, 0.08),
-
-			Muted1: ui.Hex("#99999A"),
-			Muted2: ui.Hex("#737374"),
-			Muted3: ui.Hex("#535355"),
-
-			PrimaryInk:         ui.Hex("#7699FB"),
-			PrimarySolidBorder: p.Accent.Mix(ui.Hex("#000000"), 0.20),
-			PrimarySolidHover:  p.Accent.Mix(ui.Hex("#000000"), 0.08),
-			Destructive:        ui.Hex("#C7332F"),
-			WarningFg:          ui.Hex("#F1D357"),
-			Success:            ui.Hex("#68BD64"),
-			Info:               ui.Hex("#0081F1"),
-			Complete:           ui.Hex("#935EDF"),
-			Progress:           ui.Hex("#EACC56"),
-
-			DiffAdd:     ui.Hex("#60AE5C"),
-			DiffDel:     ui.Hex("#DB6C66"),
-			DiffAddWash: ui.Hex("#212721"),
-			DiffDelWash: ui.Hex("#2B2222"),
-		}
-	}
 	return novaTokens{
-		Dark: false,
+		Dark: p.Dark,
 
-		Card:           ui.Hex("#FFFFFF"),
-		CardHover:      ui.Hex("#F8F7F9"),
-		Secondary:      ui.RGBA(0, 0, 0, 0.05),
-		SecondaryHover: ui.RGBA(0, 0, 0, 0.08),
-		Section:        ui.RGBA(0, 0, 0, 0.04),
-		ComposerGround: ui.Hex("#F2F2F2"),
+		Card:           p.Card,
+		CardHover:      p.CardHover,
+		Secondary:      p.SurfaceHover,
+		SecondaryHover: p.SurfaceActive,
+		Section:        p.Section,
+		ComposerGround: p.Surface,
 
-		Border1:    ui.RGBA(0, 0, 0, 0.08),
-		Border2:    ui.RGBA(0, 0, 0, 0.11),
-		Border3:    ui.RGBA(0, 0, 0, 0.15),
-		CardBorder: ui.RGBA(0, 0, 0, 0.11),
+		Border1:    p.BorderSubtle,
+		Border2:    p.Border,
+		Border3:    p.BorderStrong,
+		CardBorder: p.CardHairline,
 
-		Muted1: ui.Hex("#666668"),
-		Muted2: ui.Hex("#848486"),
-		Muted3: ui.Hex("#9E9EA0"),
+		Muted1: p.TextSecondary,
+		Muted2: p.TextMuted,
+		Muted3: p.TextFaint,
 
-		PrimaryInk:         p.Accent,
+		PrimaryInk:         p.AccentInk,
 		PrimarySolidBorder: p.Accent.Mix(ui.Hex("#000000"), 0.20),
-		PrimarySolidHover:  p.Accent.Mix(ui.Hex("#000000"), 0.08),
-		Destructive:        ui.Hex("#C7332F"),
-		WarningFg:          ui.Hex("#A87F09"),
-		Success:            ui.Hex("#00A20A"),
-		Info:               ui.Hex("#0081F1"),
-		Complete:           ui.Hex("#935EDF"),
-		Progress:           ui.Hex("#F0BF00"),
+		PrimarySolidHover:  p.AccentHover,
+		Destructive:        p.Red,
+		WarningFg:          p.Amber,
+		Success:            p.Green,
+		Info:               p.Blue,
+		Complete:           p.Complete,
+		Progress:           p.Progress,
 
-		DiffAdd:     ui.Hex("#338A31"),
-		DiffDel:     ui.Hex("#B9463F"),
-		DiffAddWash: ui.Hex("#F3F8F2"),
-		DiffDelWash: ui.Hex("#FCF4F2"),
+		DiffAdd:     p.DiffAdd,
+		DiffDel:     p.DiffDel,
+		DiffAddWash: p.DiffAddBg,
+		DiffDelWash: p.DiffDelBg,
 	}
+}
+
+func composerShadowColor(p theme.Palette) ui.Color {
+	if p.Dark {
+		return ui.RGBA(0, 0, 0, 0.28)
+	}
+	return ui.RGBA(0, 0, 0, 0.08)
+}
+
+func popoverShadowColor(p theme.Palette) ui.Color {
+	if p.Dark {
+		return ui.RGBA(0, 0, 0, 0.35)
+	}
+	return ui.RGBA(0, 0, 0, 0.14)
 }
 
 func applyCardChrome(el ui.Element, tk novaTokens) ui.Element {
@@ -143,9 +137,9 @@ func applyCardChrome(el ui.Element, tk novaTokens) ui.Element {
 
 func applyComposerElevation(el ui.Element, tk novaTokens) ui.Element {
 	if tk.Dark {
-		return el.Shadow(0, 3, 10, 0, ui.RGBA(0, 0, 0, 0.18))
+		return el.Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.28))
 	}
-	return el.Shadow(0, 4, 12, 0, ui.RGBA(0, 0, 0, 0.04))
+	return el.Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.08))
 }
 
 func hairlineDivider(c *ui.Context, tk novaTokens) ui.Element {
@@ -153,13 +147,72 @@ func hairlineDivider(c *ui.Context, tk novaTokens) ui.Element {
 }
 
 var (
-	arrowUpOnce sync.Once
-	arrowUpSVG  *ui.SVG
+	threadSVGsOnce     sync.Once
+	arrowUpSVG         *ui.SVG
+	paperclipSVG       *ui.SVG
+	handSVG            *ui.SVG
+	shieldTerminalSVG  *ui.SVG
+	shieldAlertSVG     *ui.SVG
+	planChecklistSVG   *ui.SVG
+	clockSVG           *ui.SVG
+	refreshSVG         *ui.SVG
 )
 
-func sendArrowIcon(c *ui.Context, color ui.Color) ui.Element {
-	arrowUpOnce.Do(func() {
-		arrowUpSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="12.5" x2="8" y2="3.5"/><polyline points="4 7.5 8 3.5 12 7.5"/></svg>`))
+func initThreadSVGs() {
+	threadSVGsOnce.Do(func() {
+		parse := func(body string) *ui.SVG {
+			return ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">` + body + `</svg>`))
+		}
+		arrowUpSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="12.5" x2="8" y2="3.5"/><polyline points="4 7.5 8 3.5 12 7.5"/></svg>`))
+		paperclipSVG = parse(`<path d="M12.2 7.2L6.8 12.6a3 3 0 0 1-4.2-4.2l6.1-6.1a2 2 0 0 1 2.8 2.8L5.4 11.2a1 1 0 0 1-1.4-1.4l5.4-5.4"/>`)
+		handSVG = parse(`<path d="M11 8V4.2a1 1 0 0 0-2 0V7"/><path d="M9 7V3.2a1 1 0 0 0-2 0V7"/><path d="M7 7.5V4.5a1 1 0 0 0-2 0V10"/><path d="M5 10l-1.2-1.4a1 1 0 0 0-1.5 1.3l2.4 3.1A3.5 3.5 0 0 0 7.5 14.3H9a4 4 0 0 0 4-4V6a1 1 0 0 0-2 0v2"/>`)
+		shieldTerminalSVG = parse(`<path d="M8 2.2l5 2v3.6c0 3.1-2 4.9-5 6-3-1.1-5-2.9-5-6V4.2l5-2z"/><polyline points="5.8 7 7.4 8.3 5.8 9.6"/><line x1="8.4" y1="9.6" x2="10.4" y2="9.6"/>`)
+		shieldAlertSVG = parse(`<path d="M8 2.2l5 2v3.6c0 3.1-2 4.9-5 6-3-1.1-5-2.9-5-6V4.2l5-2z"/><line x1="8" y1="5.8" x2="8" y2="8.8"/><circle cx="8" cy="11.1" r="0.6" fill="currentColor" stroke="none"/>`)
+		planChecklistSVG = parse(`<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><polyline points="5 6 6.2 7.2 8.2 5.2"/><line x1="9.5" y1="6.2" x2="11.2" y2="6.2"/><line x1="5" y1="10" x2="11.2" y2="10"/>`)
+		clockSVG = parse(`<circle cx="8" cy="8" r="5.5"/><polyline points="8 5 8 8 10.3 9.3"/>`)
+		refreshSVG = parse(`<path d="M13 8a5 5 0 1 1-1.3-3.4"/><polyline points="13 2.8 13 5.8 10 5.8"/>`)
 	})
-	return ui.Icon(c, arrowUpSVG).Size(14, 14).TextColor(color)
 }
+
+func sendArrowIcon(c *ui.Context, color ui.Color) ui.Element {
+	initThreadSVGs()
+	return ui.Icon(c, arrowUpSVG).Size(15, 15).TextColor(color)
+}
+
+func paperclipIcon(c *ui.Context, size float32, color ui.Color) ui.Element {
+	initThreadSVGs()
+	return ui.Icon(c, paperclipSVG).Size(size, size).TextColor(color)
+}
+
+func clockIcon(c *ui.Context, size float32, color ui.Color) ui.Element {
+	initThreadSVGs()
+	return ui.Icon(c, clockSVG).Size(size, size).TextColor(color)
+}
+
+func refreshIcon(c *ui.Context, size float32, color ui.Color) ui.Element {
+	initThreadSVGs()
+	return ui.Icon(c, refreshSVG).Size(size, size).TextColor(color)
+}
+
+func accessSVG(mode protocolPermissionIconKind) *ui.SVG {
+	initThreadSVGs()
+	switch mode {
+	case permIconAsk:
+		return handSVG
+	case permIconAuto:
+		return shieldTerminalSVG
+	case permIconFull:
+		return shieldAlertSVG
+	default:
+		return planChecklistSVG
+	}
+}
+
+type protocolPermissionIconKind uint8
+
+const (
+	permIconAsk protocolPermissionIconKind = iota
+	permIconAuto
+	permIconFull
+	permIconPlan
+)
