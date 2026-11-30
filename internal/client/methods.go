@@ -682,6 +682,22 @@ func (c *Client) ProviderPrewarm(ctx context.Context, p protocol.ProviderPrewarm
 	return &out, nil
 }
 
+func (c *Client) CheckCLIUpdates(ctx context.Context, params protocol.ProviderCheckUpdatesParams) (*protocol.ProviderCheckUpdatesResult, error) {
+	var out protocol.ProviderCheckUpdatesResult
+	if err := c.Call(ctx, protocol.MethodProviderCheckUpdates, params, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) UpdateProviderCLI(ctx context.Context, params protocol.ProviderUpdateCLIParams) (*protocol.ProviderUpdateCLIResult, error) {
+	var out protocol.ProviderUpdateCLIResult
+	if err := c.Call(ctx, protocol.MethodProviderUpdateCLI, params, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // --- 11. import.* ---
 
 func (c *Client) ImportScan(ctx context.Context, p protocol.ImportScanParams) (*protocol.ImportScanResult, error) {
@@ -1374,9 +1390,33 @@ func (c *Client) SkillToggle(ctx context.Context, p protocol.SkillToggleParams) 
 	return &out, nil
 }
 
-func (c *Client) SkillInstall(ctx context.Context, p protocol.SkillInstallParams) (*protocol.Skill, error) {
-	var out protocol.Skill
+func (c *Client) SkillSearch(ctx context.Context, p protocol.SkillSearchParams) (*protocol.SkillSearchResult, error) {
+	var out protocol.SkillSearchResult
+	if err := c.Call(ctx, protocol.MethodSkillSearch, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SkillInstall(ctx context.Context, p protocol.SkillInstallParams) (*protocol.SkillInstallResult, error) {
+	var out protocol.SkillInstallResult
 	if err := c.Call(ctx, protocol.MethodSkillInstall, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SkillCheckUpdates(ctx context.Context, p protocol.SkillCheckUpdatesParams) (*protocol.SkillCheckUpdatesResult, error) {
+	var out protocol.SkillCheckUpdatesResult
+	if err := c.Call(ctx, protocol.MethodSkillCheckUpdates, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SkillUpdate(ctx context.Context, p protocol.SkillUpdateParams) (*protocol.SkillUpdateResult, error) {
+	var out protocol.SkillUpdateResult
+	if err := c.Call(ctx, protocol.MethodSkillUpdate, p, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

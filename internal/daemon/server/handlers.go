@@ -13,6 +13,7 @@ import (
 	"glitched-nova/internal/daemon/runtime/pty"
 	"glitched-nova/internal/daemon/runtime/workspace"
 	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/skills"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -39,7 +40,8 @@ func mapRPCError(err error) *protocol.RPCError {
 		errors.Is(err, workspace.ErrMemoryNotFound) ||
 		errors.Is(err, hosts.ErrHostNotFound) ||
 		errors.Is(err, sandbox.ErrProviderNotFound) ||
-		errors.Is(err, sandbox.ErrSandboxNotFound) {
+		errors.Is(err, sandbox.ErrSandboxNotFound) ||
+		errors.Is(err, skills.ErrSkillNotFound) {
 		return protocol.NewRPCError(protocol.ErrCodeNotFound, err.Error(), false)
 	}
 	if errors.Is(err, store.ErrAlreadyExists) {
@@ -52,7 +54,11 @@ func mapRPCError(err error) *protocol.RPCError {
 		errors.As(err, &conflictErr) {
 		return protocol.NewRPCError(protocol.ErrCodeConflict, err.Error(), false)
 	}
-	if errors.Is(err, store.ErrInvalidInput) || errors.Is(err, hosts.ErrLocalHost) {
+	if errors.Is(err, store.ErrInvalidInput) ||
+		errors.Is(err, hosts.ErrLocalHost) ||
+		errors.Is(err, skills.ErrInvalidSource) ||
+		errors.Is(err, skills.ErrPathTraversal) ||
+		errors.Is(err, skills.ErrAmbiguous) {
 		return protocol.NewRPCError(protocol.ErrCodeInvalidRequest, err.Error(), false)
 	}
 	if errors.Is(err, sandbox.ErrUnauthorized) || errors.Is(err, sandbox.ErrMissingCredentials) {
@@ -213,7 +219,9 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodProviderProbe,
 		protocol.MethodProviderModels,
 		protocol.MethodProviderSetModelFlags,
-		protocol.MethodProviderPrewarm:
+		protocol.MethodProviderPrewarm,
+		protocol.MethodProviderCheckUpdates,
+		protocol.MethodProviderUpdateCLI:
 		return s.handleProviderRPC(ctx, req)
 
 	// --- 11. import.* ---
@@ -333,7 +341,10 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodSkillSave,
 		protocol.MethodSkillDelete,
 		protocol.MethodSkillToggle,
-		protocol.MethodSkillInstall:
+		protocol.MethodSkillSearch,
+		protocol.MethodSkillInstall,
+		protocol.MethodSkillCheckUpdates,
+		protocol.MethodSkillUpdate:
 		return s.handleSkillRPC(ctx, req)
 
 	// --- 23. mcp.* ---
@@ -546,6 +557,12 @@ func (s *Server) handleProviderRPC(ctx context.Context, req protocol.Request) (a
 		// Trigger a lightweight passive probe to ensure provider metadata is warm.
 		_, _ = s.registry.ProbeOne(ctx, p.ProviderID)
 		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodProviderCheckUpdates:
+		return s.handleProviderCheckUpdates(ctx, req)
+
+	case protocol.MethodProviderUpdateCLI:
+		return s.handleProviderUpdateCLI(ctx, req)
 	}
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
 }
@@ -688,6 +705,7 @@ func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (a
 			return nil, err
 		}
 		s.engine.SetKeepAwakeEnabled(prefs.KeepAwake)
+		s.engine.SetIdleCompaction(prefs.CompactBeforeExpireEnabled())
 		s.engine.EmitHint(ctx, protocol.TablePreferences, protocol.HintUpdate, "preferences", protocol.HintScopes{})
 		return prefs, nil
 

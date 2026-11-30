@@ -136,6 +136,8 @@ const (
 	MethodProviderModels        = "provider.models"
 	MethodProviderSetModelFlags = "provider.setModelFlags"
 	MethodProviderPrewarm       = "provider.prewarm"
+	MethodProviderCheckUpdates  = "provider.checkUpdates"
+	MethodProviderUpdateCLI     = "provider.updateCLI"
 
 	// import.*
 	MethodImportScan = "import.scan"
@@ -239,12 +241,15 @@ const (
 	MethodMemoryRestore = "memory.restore"
 
 	// skill.*
-	MethodSkillList    = "skill.list"
-	MethodSkillGet     = "skill.get"
-	MethodSkillSave    = "skill.save"
-	MethodSkillDelete  = "skill.delete"
-	MethodSkillToggle  = "skill.toggle"
-	MethodSkillInstall = "skill.install"
+	MethodSkillList         = "skill.list"
+	MethodSkillGet          = "skill.get"
+	MethodSkillSave         = "skill.save"
+	MethodSkillDelete       = "skill.delete"
+	MethodSkillToggle       = "skill.toggle"
+	MethodSkillSearch       = "skill.search"
+	MethodSkillInstall      = "skill.install"
+	MethodSkillCheckUpdates = "skill.checkUpdates"
+	MethodSkillUpdate       = "skill.update"
 
 	// mcp.*
 	MethodMCPList    = "mcp.list"
@@ -515,6 +520,7 @@ type ThreadCreateParams struct {
 	ProviderID     string          `json:"providerId,omitempty"`
 	ModelID        string          `json:"modelId,omitempty"`
 	Effort         ReasoningEffort `json:"effort,omitempty"`
+	Speed          ModelSpeed      `json:"speed,omitempty"`
 	PermissionMode PermissionMode  `json:"permissionMode,omitempty"`
 	WorktreeMode   string          `json:"worktreeMode,omitempty"` // "worktree" | "checkout" | "existing_worktree" | "scratch"
 	WorktreePath   string          `json:"worktreePath,omitempty"`
@@ -534,11 +540,15 @@ type ThreadUpdateParams struct {
 	WorktreeMode   *string          `json:"worktreeMode,omitempty"`
 	Branch         *string          `json:"branch,omitempty"`
 	BaseBranch     *string          `json:"baseBranch,omitempty"`
-	ProviderID     *string          `json:"providerId,omitempty"`
-	ModelID        *string          `json:"modelId,omitempty"`
-	Effort         *ReasoningEffort `json:"effort,omitempty"`
-	PermissionMode *PermissionMode  `json:"permissionMode,omitempty"`
-	CompactAt      *int64           `json:"compactAt,omitempty"`
+	ProviderID     *string            `json:"providerId,omitempty"`
+	ModelID        *string            `json:"modelId,omitempty"`
+	Effort         *ReasoningEffort   `json:"effort,omitempty"`
+	Speed          *ModelSpeed        `json:"speed,omitempty"`
+	PermissionMode *PermissionMode    `json:"permissionMode,omitempty"`
+	Disposition    *ThreadDisposition `json:"disposition,omitempty"`
+	SnoozedUntil   *time.Time         `json:"snoozedUntil,omitempty"`
+	ClearSnooze    bool               `json:"clearSnooze,omitempty"`
+	CompactAt      *int64             `json:"compactAt,omitempty"`
 	Todos          *[]TodoItem      `json:"todos,omitempty"`
 	PaneLayoutJSON json.RawMessage  `json:"paneLayoutJson,omitempty"`
 }
@@ -656,6 +666,7 @@ type MessageSendParams struct {
 	ProviderID     string          `json:"providerId,omitempty"`
 	ModelID        string          `json:"modelId,omitempty"`
 	Effort         ReasoningEffort `json:"effort,omitempty"`
+	Speed          ModelSpeed      `json:"speed,omitempty"`
 	PermissionMode PermissionMode  `json:"permissionMode,omitempty"`
 }
 
@@ -845,6 +856,43 @@ type ProviderPrewarmParams struct {
 	HostID     string `json:"hostId,omitempty"`
 	ProviderID string `json:"providerId"`
 	Cwd        string `json:"cwd,omitempty"`
+}
+
+// CLIUpdateStatus reports detected installation and version-update state for
+// one provider CLI on a local or remote host.
+type CLIUpdateStatus struct {
+	HostID    string    `json:"hostId,omitempty"`
+	HostName  string    `json:"hostName,omitempty"`
+	Provider  string    `json:"provider"`
+	Installed string    `json:"installed,omitempty"`
+	Latest    string    `json:"latest,omitempty"`
+	Checked   time.Time `json:"checked,omitzero"`
+	Available bool      `json:"available,omitempty"`
+	Command   []string  `json:"command,omitempty"`
+	Manual    string    `json:"manual,omitempty"`
+	Error     string    `json:"error,omitempty"`
+}
+
+type ProviderCheckUpdatesParams struct {
+	HostID string `json:"hostId,omitempty"`
+	Force  bool   `json:"force,omitempty"`
+}
+
+type ProviderCheckUpdatesResult struct {
+	Updates []CLIUpdateStatus `json:"updates"`
+}
+
+type ProviderUpdateCLIParams struct {
+	HostID   string `json:"hostId,omitempty"`
+	Provider string `json:"provider"`
+	WhenIdle bool   `json:"whenIdle,omitempty"`
+}
+
+type ProviderUpdateCLIResult struct {
+	Status CLIUpdateStatus `json:"status"`
+	Output string          `json:"output,omitempty"`
+	Busy   bool            `json:"busy,omitempty"`
+	Error  string          `json:"error,omitempty"`
 }
 
 // --- import.* ---
@@ -1408,10 +1456,50 @@ type SkillToggleParams struct {
 	Enabled bool   `json:"enabled"`
 }
 
+type SkillSearchParams struct {
+	Query string `json:"query,omitempty"`
+	Limit int    `json:"limit,omitempty"`
+}
+
+type SkillSearchResult struct {
+	Query  string              `json:"query,omitempty"`
+	Skills []SkillRegistryItem `json:"skills"`
+}
+
 type SkillInstallParams struct {
-	SourceURL string `json:"sourceUrl"`
-	Scope     string `json:"scope"`
+	Source    string `json:"source,omitempty"`
+	SkillID   string `json:"skillId,omitempty"`
+	SourceURL string `json:"sourceUrl,omitempty"`
+	Scope     string `json:"scope,omitempty"`
 	ProjectID string `json:"projectId,omitempty"`
+}
+
+type SkillInstallResult struct {
+	Skill     Skill          `json:"skill"`
+	LockEntry SkillLockEntry `json:"lockEntry"`
+	Path      string         `json:"path"`
+}
+
+type SkillCheckUpdatesParams struct {
+	Scope     string `json:"scope,omitempty"`
+	ProjectID string `json:"projectId,omitempty"`
+}
+
+type SkillCheckUpdatesResult struct {
+	Updates   []SkillUpdateInfo `json:"updates"`
+	CheckedAt time.Time         `json:"checkedAt"`
+}
+
+type SkillUpdateParams struct {
+	Names     []string `json:"names,omitempty"`
+	Scope     string   `json:"scope,omitempty"`
+	ProjectID string   `json:"projectId,omitempty"`
+}
+
+type SkillUpdateResult struct {
+	Updated  []string `json:"updated,omitempty"`
+	UpToDate []string `json:"upToDate,omitempty"`
+	Errors   []string `json:"errors,omitempty"`
 }
 
 // --- mcp.* ---

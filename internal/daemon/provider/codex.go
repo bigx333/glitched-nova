@@ -123,6 +123,7 @@ func (a *CodexAdapter) observeSessionModel(modelID string) {
 		Family:         codexModelFamily(modelID),
 		SupportsImages: true,
 		SupportsEffort: true,
+		Speeds:         []protocol.ModelSpeed{protocol.ModelSpeedFast},
 		Enabled:        true,
 	})
 	if a.defaultModel == "" {
@@ -299,6 +300,7 @@ func (a *CodexAdapter) discoverModels(ctx context.Context, bin string) ([]protoc
 				ContextWindow:  ctxBySlug[cfgDefault],
 				SupportsImages: true,
 				SupportsEffort: true,
+				Speeds:         []protocol.ModelSpeed{protocol.ModelSpeedFast},
 				Enabled:        true,
 			}}, models...)
 		}
@@ -532,6 +534,7 @@ func parseCodexModelListPage(raw json.RawMessage) ([]protocol.ModelInfo, string,
 				defaultModel = id
 			}
 		}
+		speeds := parseCodexWireSpeeds(m)
 		out = append(out, protocol.ModelInfo{
 			ID:             id,
 			ProviderID:     CodexDriverID,
@@ -540,11 +543,42 @@ func parseCodexModelListPage(raw json.RawMessage) ([]protocol.ModelInfo, string,
 			ContextWindow:  m.ContextWindow,
 			SupportsImages: supportsImages,
 			SupportsEffort: supportsEffort,
+			Speeds:         speeds,
 			Enabled:        true,
 			Tags:           tags,
 		})
 	}
 	return out, defaultModel, payload.NextCursor, nil
+}
+
+func parseCodexWireSpeeds(m codexWireModel) []protocol.ModelSpeed {
+	hasExplicit := m.ServiceTiers != nil || m.AdditionalSpeedTiers != nil || m.Speeds != nil
+	var speeds []protocol.ModelSpeed
+	addSpeed := func(raw string) {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "fast", "priority":
+			if !slices.Contains(speeds, protocol.ModelSpeedFast) {
+				speeds = append(speeds, protocol.ModelSpeedFast)
+			}
+		case "ultrafast", "superfast":
+			if !slices.Contains(speeds, protocol.ModelSpeedUltrafast) {
+				speeds = append(speeds, protocol.ModelSpeedUltrafast)
+			}
+		}
+	}
+	for _, tier := range m.ServiceTiers {
+		addSpeed(tier.ID)
+	}
+	for _, tier := range m.AdditionalSpeedTiers {
+		addSpeed(tier)
+	}
+	for _, tier := range m.Speeds {
+		addSpeed(tier)
+	}
+	if !hasExplicit {
+		return []protocol.ModelSpeed{protocol.ModelSpeedFast}
+	}
+	return speeds
 }
 
 func markCodexDefaultModel(models []protocol.ModelInfo, defaultID string) []protocol.ModelInfo {
@@ -644,6 +678,7 @@ func readCodexModelsCache(codexHome string) ([]protocol.ModelInfo, map[string]in
 			ContextWindow:  m.ContextWindow,
 			SupportsImages: supportsImages,
 			SupportsEffort: supportsEffort,
+			Speeds:         []protocol.ModelSpeed{protocol.ModelSpeedFast},
 			Enabled:        true,
 		})
 	}
@@ -1239,15 +1274,22 @@ func (s *codexSession) ListModels(ctx context.Context) ([]protocol.ModelInfo, er
 	return models, nil
 }
 
+type codexServiceTier struct {
+	ID string `json:"id"`
+}
+
 type codexWireModel struct {
-	ID                        string   `json:"id"`
-	Model                     string   `json:"model"`
-	DisplayName               string   `json:"displayName"`
-	ContextWindow             int64    `json:"contextWindow"`
-	Hidden                    bool     `json:"hidden"`
-	IsDefault                 bool     `json:"isDefault"`
-	InputModalities           []string `json:"inputModalities"`
-	SupportedReasoningEfforts []any    `json:"supportedReasoningEfforts"`
+	ID                        string             `json:"id"`
+	Model                     string             `json:"model"`
+	DisplayName               string             `json:"displayName"`
+	ContextWindow             int64              `json:"contextWindow"`
+	Hidden                    bool               `json:"hidden"`
+	IsDefault                 bool               `json:"isDefault"`
+	InputModalities           []string           `json:"inputModalities"`
+	SupportedReasoningEfforts []any              `json:"supportedReasoningEfforts"`
+	ServiceTiers              []codexServiceTier `json:"serviceTiers"`
+	AdditionalSpeedTiers      []string           `json:"additionalSpeedTiers"`
+	Speeds                    []string           `json:"speeds"`
 }
 
 func (s *codexSession) SendTurn(ctx context.Context, input TurnInput) error {
@@ -1298,14 +1340,21 @@ func (s *codexSession) SendTurn(ctx context.Context, input TurnInput) error {
 	}
 
 	params := map[string]any{
-		"threadId": threadID,
-		"input":    inputs,
+		"threadId":    threadID,
+		"input":       inputs,
+		"serviceTier": nil,
 	}
 	if model := normalizeWireModel(input.Model); model != "" {
 		params["model"] = model
 	}
 	if input.Effort != "" {
 		params["effort"] = string(input.Effort)
+	}
+	switch input.Speed {
+	case protocol.ModelSpeedFast:
+		params["serviceTier"] = string(protocol.ModelSpeedFast)
+	case protocol.ModelSpeedUltrafast:
+		params["serviceTier"] = string(protocol.ModelSpeedUltrafast)
 	}
 
 	res, err := s.call(ctx, "turn/start", params)

@@ -1,0 +1,252 @@
+package cliupdate
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Install describes how a CLI binary was installed on a host, where its latest
+// release is published, and how to update it.
+type Install struct {
+	// Path is the binary path with symlinks resolved.
+	Path string `json:"path,omitempty"`
+	// Source is where the install's latest version is published; zero when unknown.
+	Source Source `json:"source,omitzero"`
+	// Command updates the install, or, when Manual explains why Glitched Nova
+	// will not run it automatically, is the command the user can run.
+	Command []string `json:"command,omitempty"`
+	Manual  string   `json:"manual,omitempty"`
+}
+
+var providerNames = map[string]string{
+	"claude":      "Claude Code",
+	"codex":       "Codex",
+	"antigravity": "Antigravity",
+}
+
+// Name returns the user-facing name for provider's CLI.
+func Name(provider string) string {
+	if n, ok := providerNames[provider]; ok {
+		return n
+	}
+	return provider
+}
+
+// providerFolders maps providers to their default config directories under home.
+var providerFolders = map[string]string{
+	"claude": ".claude",
+	"codex":  ".codex",
+}
+
+const (
+	claudePackage = "@anthropic-ai/claude-code"
+	codexPackage  = "@openai/codex"
+)
+
+// Detect inspects how provider's CLI at path was installed for a user whose
+// home directory is home on a goos/goarch host. folder is an optional override
+// for the CLI's own config directory (CLAUDE_CONFIG_DIR or CODEX_HOME); when
+// empty, Detect uses the provider's default folder under home.
+func Detect(provider, path, home, folder, goos, goarch string) Install {
+	name := Name(provider)
+	if path == "" {
+		return Install{Manual: fmt.Sprintf("Glitched Nova can't tell how %s was installed, so it won't run its updater for you.", name)}
+	}
+	real, err := filepath.EvalSymlinks(path)
+	switch {
+	case err != nil:
+		return Install{
+			Path:    path,
+			Command: []string{path, "update"},
+			Manual:  fmt.Sprintf("%s isn't at %s any more, so Glitched Nova won't run its updater.", name, path),
+		}
+	case !executable(real):
+		return Install{
+			Path:    real,
+			Command: []string{path, "update"},
+			Manual:  fmt.Sprintf("%s at %s isn't a program, so Glitched Nova won't run its updater.", name, real),
+		}
+	}
+
+	// Resolve symlinks on home (e.g. /var -> /private/var on macOS) so prefix
+	// comparisons match the resolved binary path.
+	if home != "" {
+		if h, err := filepath.EvalSymlinks(home); err == nil {
+			home = h
+		}
+	}
+	if folder == "" {
+		if home != "" && providerFolders[provider] != "" {
+			folder = filepath.Join(home, providerFolders[provider])
+		}
+	} else if f, err := filepath.EvalSymlinks(folder); err == nil {
+		folder = f
+	}
+
+	in := Install{Path: real, Command: []string{path, "update"}}
+	slash := filepath.ToSlash(real)
+	under := func(dir string) bool {
+		if dir == "" {
+			return false
+		}
+		return strings.HasPrefix(slash, filepath.ToSlash(dir)+"/")
+	}
+	globalNPM := func(pkg string) bool {
+		return strings.Contains(slash, "/lib/node_modules/"+pkg+"/")
+	}
+
+	if prefix, kind, token, ok := homebrew(slash); ok {
+		brew := filepath.Join(filepath.FromSlash(prefix), "bin", "brew")
+		in.Source = Source{
+			URL:   "https://formulae.brew.sh/api/formula/" + token + ".json",
+			Field: "versions.stable",
+		}
+		in.Command = []string{brew, "upgrade", token}
+		if kind == "Caskroom" {
+			in.Source = Source{
+				URL:   "https://formulae.brew.sh/api/cask/" + token + ".json",
+				Field: "version",
+			}
+			in.Command = []string{brew, "upgrade", "--cask", token}
+		}
+		kept := filepath.Join(filepath.FromSlash(prefix), kind)
+		switch {
+		case !executable(brew):
+			in.Command[0] = "brew"
+			in.Manual = fmt.Sprintf("Glitched Nova can't find the Homebrew that installed %s, so it won't run the update for you.", name)
+		case !writable(kept) || !writable(filepath.Join(kept, token)):
+			// Homebrew refuses sudo: the user who owns its prefix updates it.
+			in.Manual = fmt.Sprintf("%s's Homebrew is another user's to write, so its update is theirs to run.", name)
+		}
+		return in
+	}
+
+	// A global npm package is npm's wherever its prefix lives, even inside a
+	// native install's folder.
+	switch {
+	case provider == "claude" && globalNPM(claudePackage):
+		return npmGlobal(in, slash, claudePackage, claudeChannel(folder), name)
+
+	case provider == "claude" && ((home != "" && under(filepath.Join(home, ".local", "share", "claude"))) || (folder != "" && under(filepath.Join(folder, "local")))):
+		in.Source = npmSource(claudePackage, claudeChannel(folder))
+		return adminOnly(in, name, filepath.Dir(real))
+
+	case provider == "claude" && strings.Contains(slash, "/node_modules/"+claudePackage+"/"):
+		return npmGlobal(in, slash, claudePackage, claudeChannel(folder), name)
+
+	case provider == "codex" && globalNPM(codexPackage):
+		return npmGlobal(in, slash, codexPackage, "latest", name)
+
+	case provider == "codex" && folder != "" && under(filepath.Join(folder, "packages", "standalone")):
+		in.Source = Source{
+			URL:   "https://releases.openai.com/codex/channels/latest",
+			Field: "tag_name",
+			Trim:  "rust-v",
+		}
+		return adminOnly(in, name, filepath.Dir(real))
+
+	case provider == "codex" && strings.Contains(slash, "/node_modules/"+codexPackage+"/"):
+		return npmGlobal(in, slash, codexPackage, "latest", name)
+
+	case provider == "antigravity" && home != "" && real == filepath.Join(home, ".local", "bin", "agy"):
+		if (goos == "darwin" || goos == "linux") && (goarch == "arm64" || goarch == "amd64") {
+			in.Source = Source{
+				URL:   "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/" + goos + "_" + goarch + ".json",
+				Field: "version",
+			}
+		}
+		return adminOnly(in, name, filepath.Dir(real))
+	}
+
+	in.Manual = fmt.Sprintf("Glitched Nova can't tell how %s was installed, so it won't run its updater for you.", name)
+	return in
+}
+
+// npmSource returns the npm registry Source for pkg under dist-tag tag.
+func npmSource(pkg, tag string) Source {
+	return Source{
+		URL:   "https://registry.npmjs.org/" + strings.Replace(pkg, "/", "%2f", 1) + "/" + tag,
+		Field: "version",
+	}
+}
+
+// claudeChannel reads autoUpdatesChannel from Claude Code's settings.json in
+// folder, returning "stable" if configured or "latest" otherwise.
+func claudeChannel(folder string) string {
+	if folder == "" {
+		return "latest"
+	}
+	b, err := os.ReadFile(filepath.Join(folder, "settings.json"))
+	if err != nil {
+		return "latest"
+	}
+	var settings struct {
+		Channel string `json:"autoUpdatesChannel"`
+	}
+	if err := json.Unmarshal(b, &settings); err != nil {
+		return "latest"
+	}
+	if settings.Channel == "stable" {
+		return "stable"
+	}
+	return "latest"
+}
+
+// homebrew parses a slash-separated path inside a Homebrew prefix, returning
+// the prefix, kind ("Caskroom" or "Cellar"), and cask/formula token.
+func homebrew(slash string) (prefix, kind, token string, ok bool) {
+	for _, k := range []string{"Caskroom", "Cellar"} {
+		before, after, found := strings.Cut(slash, "/"+k+"/")
+		if !found {
+			continue
+		}
+		if t, _, ok := strings.Cut(after, "/"); ok && t != "" {
+			return before, k, t, true
+		}
+	}
+	return "", "", "", false
+}
+
+// npmGlobal configures in for a package installed via npm. Global prefix
+// installs use their own npm binary with an explicit --prefix; project-local
+// node_modules installs are marked Manual for the project to update.
+func npmGlobal(in Install, slash, pkg, tag, name string) Install {
+	in.Source = npmSource(pkg, tag)
+	prefix, _, global := strings.Cut(slash, "/lib/node_modules/"+pkg+"/")
+	if !global {
+		in.Command = []string{"npm", "install", pkg + "@" + tag}
+		in.Manual = fmt.Sprintf("%s is installed in a project's node_modules, so it's that project's to update.", name)
+		return in
+	}
+	prefix = filepath.FromSlash(prefix)
+	npmPath := filepath.Join(prefix, "bin", "npm")
+	// Pass --prefix explicitly so npm config or NPM_CONFIG_PREFIX in the daemon
+	// environment cannot install the update into a different prefix.
+	in.Command = []string{npmPath, "install", "-g", "--prefix", prefix, pkg + "@" + tag}
+	if !executable(npmPath) {
+		in.Command[0] = "npm"
+		in.Manual = fmt.Sprintf("Glitched Nova can't find the npm that installed %s, so it won't run the update for you.", name)
+		return in
+	}
+	// npm replaces the package folder inside its parent directory, so both must
+	// be writable by the daemon user.
+	dir := filepath.Join(prefix, "lib", "node_modules", filepath.FromSlash(pkg))
+	return adminOnly(in, name, dir, filepath.Dir(dir))
+}
+
+// adminOnly checks whether every directory in dirs is writable by the current
+// user. If any is not, it prefixes the update command with sudo and sets Manual
+// so Glitched Nova never runs sudo silently.
+func adminOnly(in Install, name string, dirs ...string) Install {
+	for _, dir := range dirs {
+		if !writable(dir) {
+			in.Command = append([]string{"sudo"}, in.Command...)
+			in.Manual = fmt.Sprintf("%s is installed where only an administrator can write, so its update needs sudo.", name)
+			return in
+		}
+	}
+	return in
+}

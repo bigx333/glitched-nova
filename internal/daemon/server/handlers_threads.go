@@ -940,6 +940,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				_ = s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: th.ID, Teardown: true})
 			}
 		}
+		s.engine.NotifyThreadChanged(th.ID)
 		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, th.ID, protocol.HintScopes{
 			ProjectID: th.ProjectID,
 			ThreadID:  th.ID,
@@ -961,6 +962,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err := s.store.DeleteThread(ctx, p.ID); err != nil {
 			return nil, err
 		}
+		s.engine.NotifyThreadChanged(p.ID)
 		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, p.ID, protocol.HintScopes{
 			ProjectID: th.ProjectID,
 			ThreadID:  p.ID,
@@ -984,6 +986,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
+		s.engine.NotifyThreadChanged(th.ID)
 		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, th.ID, protocol.HintScopes{ProjectID: th.ProjectID, ThreadID: th.ID})
 		return th, nil
 
@@ -1024,6 +1027,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
+		s.engine.NotifyThreadChanged(th.ID)
 		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, th.ID, protocol.HintScopes{ProjectID: th.ProjectID, ThreadID: th.ID})
 		return th, nil
 

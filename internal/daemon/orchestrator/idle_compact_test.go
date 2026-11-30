@@ -1,0 +1,468 @@
+package orchestrator
+
+import (
+	"context"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
+)
+
+func TestIdleCompactWindowRules(t *testing.T) {
+	base := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+
+	claudeExpires := base.Add(ClaudeCacheTTL) // 11:00
+	claudeThread := protocol.Thread{
+		ID:           "thr_claude",
+		Kind:         protocol.ThreadKindThread,
+		Status:       protocol.ThreadStatusIdle,
+		Disposition:  protocol.DispositionOpen,
+		ProviderID:   provider.ClaudeDriverID,
+		ModelID:      "claude-opus-4-6",
+		CacheExpires: &claudeExpires,
+	}
+	claudeLast := IdleCompactLastTurn{
+		RunID:             "run_1",
+		ProviderID:        provider.ClaudeDriverID,
+		ModelID:           "claude-opus-4-6",
+		ProviderSessionID: "cs_1",
+		Status:            protocol.RunStatusCompleted,
+		EndedAt:           base,
+		LastUserText:      "refactor parser",
+	}
+
+	// 1. Claude 1h cache: 90% opens at 54m (10:54), closes 1m later (10:55).
+	start, end, ok := IdleCompactWindow(claudeThread, claudeLast, base.Add(10*time.Minute))
+	if !ok {
+		t.Fatalf("expected Claude thread eligible")
+	}
+	if !start.Equal(base.Add(54*time.Minute)) || !end.Equal(base.Add(55*time.Minute)) {
+		t.Fatalf("Claude window = [%v, %v), want [10:54, 10:55)", start, end)
+	}
+
+	// 2. Waking from sleep past end (10:55) -> skipped!
+	if _, _, ok := IdleCompactWindow(claudeThread, claudeLast, base.Add(55*time.Minute)); ok {
+		t.Fatalf("expected compaction skipped at/after end (sleep wake)")
+	}
+
+	// 3. Antigravity Gemini 1h cache (54m start, 55m end).
+	agyThread := protocol.Thread{
+		ID:           "thr_agy",
+		Kind:         protocol.ThreadKindThread,
+		Status:       protocol.ThreadStatusIdle,
+		Disposition:  protocol.DispositionOpen,
+		ProviderID:   provider.AntigravityDriverID,
+		ModelID:      "gemini-2.5-pro",
+		ContextUsage: &protocol.ContextUsage{UsedTokens: MinIdleCompactTokens},
+	}
+	agyLast := IdleCompactLastTurn{
+		RunID:             "run_agy",
+		ProviderID:        provider.AntigravityDriverID,
+		ModelID:           "gemini-2.5-pro",
+		ProviderSessionID: "acp_1",
+		Status:            protocol.RunStatusCompleted,
+		EndedAt:           base,
+		LastUserText:      "analyze logs",
+	}
+	start, end, ok = IdleCompactWindow(agyThread, agyLast, base.Add(20*time.Minute))
+	if !ok {
+		t.Fatalf("expected Antigravity Gemini thread eligible")
+	}
+	if !start.Equal(base.Add(54*time.Minute)) || !end.Equal(base.Add(55*time.Minute)) {
+		t.Fatalf("Antigravity Gemini window = [%v, %v), want [10:54, 10:55)", start, end)
+	}
+	// Sleep wake past 55m -> skipped.
+	if _, _, ok := IdleCompactWindow(agyThread, agyLast, base.Add(56*time.Minute)); ok {
+		t.Fatalf("expected Antigravity skipped after 55m lapse")
+	}
+
+	// 4. Antigravity non-Gemini model (Claude on Antigravity) -> excluded!
+	agyClaude := agyThread
+	agyClaude.ModelID = "claude-opus-4-6"
+	agyClaudeLast := agyLast
+	agyClaudeLast.ModelID = "claude-opus-4-6"
+	if _, _, ok := IdleCompactWindow(agyClaude, agyClaudeLast, base.Add(20*time.Minute)); ok {
+		t.Fatalf("expected non-Gemini model on Antigravity to be ineligible")
+	}
+
+	// 5. Antigravity below MinIdleCompactTokens -> ineligible.
+	agySmall := agyThread
+	agySmall.ContextUsage = &protocol.ContextUsage{UsedTokens: MinIdleCompactTokens - 1}
+	if _, _, ok := IdleCompactWindow(agySmall, agyLast, base.Add(20*time.Minute)); ok {
+		t.Fatalf("expected Antigravity below MinIdleCompactTokens to be ineligible")
+	}
+
+	// 6. Snoozed shifts start forward; snoozed past end skips compaction.
+	snoozeWithin := base.Add(54*time.Minute + 30*time.Second)
+	snoozedTh := claudeThread
+	snoozedTh.Disposition = protocol.DispositionSnoozed
+	snoozedTh.SnoozedUntil = &snoozeWithin
+	start, end, ok = IdleCompactWindow(snoozedTh, claudeLast, base.Add(20*time.Minute))
+	if !ok || !start.Equal(snoozeWithin) || !end.Equal(base.Add(55*time.Minute)) {
+		t.Fatalf("expected snoozed window [%v, 10:55), got ok=%v [%v, %v)", snoozeWithin, ok, start, end)
+	}
+	snoozePast := base.Add(56 * time.Minute)
+	snoozedTh.SnoozedUntil = &snoozePast
+	if _, _, ok := IdleCompactWindow(snoozedTh, claudeLast, base.Add(20*time.Minute)); ok {
+		t.Fatalf("expected snoozed past end to skip compaction")
+	}
+
+	// 7. Disqualifiers: settled, archived, subagent, queued message, pending request,
+	// failed turn, /compact last turn, silent last turn.
+	settledTh := claudeThread
+	settledTh.Disposition = protocol.DispositionSettled
+	if _, _, ok := IdleCompactWindow(settledTh, claudeLast, base); ok {
+		t.Fatalf("settled thread must be skipped")
+	}
+
+	archivedTh := claudeThread
+	archivedTh.Archived = true
+	if _, _, ok := IdleCompactWindow(archivedTh, claudeLast, base); ok {
+		t.Fatalf("archived thread must be skipped")
+	}
+
+	subTh := claudeThread
+	subTh.Kind = protocol.ThreadKindSubagent
+	if _, _, ok := IdleCompactWindow(subTh, claudeLast, base); ok {
+		t.Fatalf("subagent thread must be skipped")
+	}
+
+	queuedLast := claudeLast
+	queuedLast.HasQueuedMessages = true
+	if _, _, ok := IdleCompactWindow(claudeThread, queuedLast, base); ok {
+		t.Fatalf("thread with queued messages must be skipped")
+	}
+
+	pendingLast := claudeLast
+	pendingLast.HasPendingRequest = true
+	if _, _, ok := IdleCompactWindow(claudeThread, pendingLast, base); ok {
+		t.Fatalf("thread with pending runtime request must be skipped")
+	}
+
+	failedLast := claudeLast
+	failedLast.Status = protocol.RunStatusFailed
+	if _, _, ok := IdleCompactWindow(claudeThread, failedLast, base); ok {
+		t.Fatalf("failed last turn must be skipped")
+	}
+
+	compactLast := claudeLast
+	compactLast.LastUserText = " /compact "
+	if _, _, ok := IdleCompactWindow(claudeThread, compactLast, base); ok {
+		t.Fatalf("last turn /compact must be skipped")
+	}
+
+	silentLast := claudeLast
+	silentLast.Silent = true
+	if _, _, ok := IdleCompactWindow(claudeThread, silentLast, base); ok {
+		t.Fatalf("silent last turn must be skipped")
+	}
+}
+
+type idleCompactMockAdapter struct {
+	driverID string
+
+	mu            sync.Mutex
+	compactCalls  []provider.SessionRequest
+	compactInputs []provider.TurnInput
+	compactBlock  chan struct{} // optional block while inside silent /compact
+	compactEnter  chan struct{} // optional signal when silent /compact begins
+	preempted     atomic.Bool
+}
+
+func (a *idleCompactMockAdapter) DriverID() string { return a.driverID }
+func (a *idleCompactMockAdapter) Capabilities() protocol.ProviderCapabilities {
+	return protocol.ProviderCapabilities{Streaming: true, ResumeSession: true}
+}
+func (a *idleCompactMockAdapter) Probe(context.Context) (protocol.ProviderInfo, error) {
+	return protocol.ProviderInfo{ID: a.driverID, Available: true, Authenticated: true}, nil
+}
+func (a *idleCompactMockAdapter) Models(context.Context) ([]protocol.ModelInfo, error) {
+	return []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: a.driverID, Enabled: true}}, nil
+}
+
+func (a *idleCompactMockAdapter) StartSession(ctx context.Context, req provider.SessionRequest, ctrl *provider.TurnControl) (provider.Session, error) {
+	a.mu.Lock()
+	if req.ResumeOnly {
+		a.compactCalls = append(a.compactCalls, req)
+	}
+	a.mu.Unlock()
+
+	sid := req.ProviderSessionID
+	if sid == "" {
+		sid = "cs_mock_1"
+	}
+	s := &idleCompactMockSession{
+		adapter:    a,
+		resumeOnly: req.ResumeOnly,
+		sid:        sid,
+		ctx:        ctx,
+		ctrl:       ctrl,
+		events:     make(chan provider.AgentEvent, 16),
+	}
+	return s, nil
+}
+
+type idleCompactMockSession struct {
+	adapter    *idleCompactMockAdapter
+	resumeOnly bool
+	sid        string
+	ctx        context.Context
+	ctrl       *provider.TurnControl
+	emitMu     sync.Mutex
+	closed     bool
+	events     chan provider.AgentEvent
+}
+
+func (s *idleCompactMockSession) Events() <-chan provider.AgentEvent { return s.events }
+func (s *idleCompactMockSession) ProviderSessionID() string          { return s.sid }
+func (s *idleCompactMockSession) Steer(context.Context, string, string) error {
+	return provider.ErrUnsupported
+}
+func (s *idleCompactMockSession) StopTurn(context.Context) error { return nil }
+func (s *idleCompactMockSession) RespondRequest(context.Context, string, map[string]any) error {
+	return nil
+}
+func (s *idleCompactMockSession) emit(ev provider.AgentEvent) {
+	s.emitMu.Lock()
+	defer s.emitMu.Unlock()
+	if s.closed {
+		return
+	}
+	s.events <- ev
+}
+func (s *idleCompactMockSession) Close() error {
+	s.emitMu.Lock()
+	defer s.emitMu.Unlock()
+	if !s.closed {
+		s.closed = true
+		close(s.events)
+	}
+	return nil
+}
+
+func (s *idleCompactMockSession) SendTurn(ctx context.Context, input provider.TurnInput) error {
+	if s.resumeOnly {
+		s.adapter.mu.Lock()
+		s.adapter.compactInputs = append(s.adapter.compactInputs, input)
+		enter := s.adapter.compactEnter
+		block := s.adapter.compactBlock
+		s.adapter.mu.Unlock()
+
+		go func() {
+			if enter != nil {
+				select {
+				case enter <- struct{}{}:
+				default:
+				}
+			}
+			if block != nil {
+				select {
+				case <-block:
+				case <-ctx.Done():
+					s.adapter.preempted.Store(true)
+					return
+				case <-s.ctx.Done():
+					s.adapter.preempted.Store(true)
+					return
+				}
+			}
+			s.emit(provider.AgentEvent{
+				Kind: provider.EventUsageUpdate,
+				UsageUpdate: &provider.UsageUpdateEvent{
+					ContextUsage: &protocol.ContextUsage{UsedTokens: 45_000, LimitTokens: 200_000},
+				},
+			})
+			s.emit(provider.AgentEvent{
+				Kind:          provider.EventTurnCompleted,
+				TurnCompleted: &provider.TurnCompletedEvent{TurnID: input.TurnID, Outcome: "settled"},
+			})
+		}()
+		return nil
+	}
+
+	go func() {
+		s.emit(provider.AgentEvent{
+			Kind:      provider.EventTextDelta,
+			TextDelta: &provider.TextDeltaEvent{MessageID: input.MessageID, Delta: "user reply", Done: true},
+		})
+		s.emit(provider.AgentEvent{
+			Kind:          provider.EventTurnCompleted,
+			TurnCompleted: &provider.TurnCompletedEvent{TurnID: input.TurnID, MessageID: input.MessageID, Outcome: "settled"},
+		})
+	}()
+	return nil
+}
+
+func seedCompletedClaudeThread(t *testing.T, st *store.Store, now, expires time.Time) protocol.Thread {
+	t.Helper()
+	ctx := context.Background()
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Title:      "Idle Compact Thread",
+		ProviderID: provider.ClaudeDriverID,
+		ModelID:    "claude-opus-4-6",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	if _, err := st.CreateMessage(ctx, protocol.Message{
+		ID:        "msg_user_" + th.ID,
+		ThreadID:  th.ID,
+		Role:      protocol.RoleUser,
+		Status:    "complete",
+		Text:      "build feature",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("CreateMessage: %v", err)
+	}
+	run, err := st.CreateRun(ctx, protocol.Run{
+		ThreadID:          th.ID,
+		Ordinal:           1,
+		ProviderID:        provider.ClaudeDriverID,
+		ProviderSessionID: "cs_" + th.ID,
+		ModelID:           "claude-opus-4-6",
+		Status:            protocol.RunStatusStarting,
+		StartedAt:         now,
+	})
+	if err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	if err := st.UpdateRunStatus(ctx, run.ID, protocol.RunStatusCompleted, "cs_"+th.ID, "", nil, &now); err != nil {
+		t.Fatalf("UpdateRunStatus: %v", err)
+	}
+	if err := st.UpdateThreadLastTurnEndedAt(ctx, th.ID, now); err != nil {
+		t.Fatalf("UpdateThreadLastTurnEndedAt: %v", err)
+	}
+	if err := st.UpdateThreadCacheExpires(ctx, th.ID, &expires); err != nil {
+		t.Fatalf("UpdateThreadCacheExpires: %v", err)
+	}
+	fresh, err := st.GetThread(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("GetThread: %v", err)
+	}
+	return fresh
+}
+
+func TestCompactLoopSilentExecutionToggleAndPreemption(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, store.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	// Disable initially so we can test toggle-off cancels pending timers cleanly.
+	disabled := false
+	if _, err := st.UpdatePreferences(ctx, []byte(`{"compactBeforeExpire":false}`)); err != nil {
+		t.Fatalf("UpdatePreferences: %v", err)
+	}
+	_ = disabled
+
+	var clockMu sync.Mutex
+	curNow := time.Date(2026, 11, 30, 12, 54, 10, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	}
+
+	ad := &idleCompactMockAdapter{driverID: provider.ClaudeDriverID}
+	reg := provider.NewRegistry()
+	reg.Register(ad)
+
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           reg,
+		EffectPollInterval: 15 * time.Millisecond,
+		Now:                nowFn,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+
+	// Thread whose 1h cache expires at 13:00 -> 90% window is [12:54, 12:55), due right now at 12:54:10!
+	turnEnded := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	expires := time.Date(2026, 11, 30, 13, 0, 0, 0, time.UTC)
+	th1 := seedCompletedClaudeThread(t, st, turnEnded, expires)
+
+	eng.StartEffectWorkers(ctx)
+	defer eng.Shutdown(context.Background())
+
+	// 1. While toggle is off, no compaction runs.
+	time.Sleep(80 * time.Millisecond)
+	ad.mu.Lock()
+	if len(ad.compactCalls) != 0 {
+		t.Fatalf("expected 0 compactions while disabled, got %d", len(ad.compactCalls))
+	}
+	ad.mu.Unlock()
+
+	// 2. Toggle on -> rescans immediately, runs silent /compact, clears CacheExpires, adds NO user message.
+	eng.SetIdleCompaction(true)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		fresh, _ := st.GetThread(ctx, th1.ID)
+		if fresh.CacheExpires == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	fresh1, _ := st.GetThread(ctx, th1.ID)
+	if fresh1.CacheExpires != nil {
+		t.Fatalf("expected CacheExpires cleared after silent compaction, still %v", fresh1.CacheExpires)
+	}
+	ad.mu.Lock()
+	if len(ad.compactCalls) != 1 || !ad.compactCalls[0].ResumeOnly || len(ad.compactInputs) != 1 || ad.compactInputs[0].Text != "/compact" {
+		t.Fatalf("unexpected compaction invocation: calls=%+v inputs=%+v", ad.compactCalls, ad.compactInputs)
+	}
+	ad.mu.Unlock()
+
+	// Ensure NO visible /compact user message bubble was added!
+	msgs, err := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th1.ID, Limit: 20})
+	if err != nil {
+		t.Fatalf("ListMessages: %v", err)
+	}
+	if len(msgs.Messages) != 1 || msgs.Messages[0].Text != "build feature" {
+		t.Fatalf("expected silent compaction to add zero visible messages, got %+v", msgs.Messages)
+	}
+
+	// Ensure it does not loop after completing.
+	time.Sleep(80 * time.Millisecond)
+	ad.mu.Lock()
+	if len(ad.compactCalls) != 1 {
+		t.Fatalf("expected no repeat compaction loop, got %d calls", len(ad.compactCalls))
+	}
+	ad.mu.Unlock()
+
+	// 3. User-message preemption: seed a second due thread whose silent compaction blocks,
+	// then send a user message and verify silent compaction is canceled and user turn completes!
+	ad.mu.Lock()
+	ad.compactEnter = make(chan struct{}, 1)
+	ad.compactBlock = make(chan struct{})
+	ad.mu.Unlock()
+
+	th2 := seedCompletedClaudeThread(t, st, turnEnded, expires)
+	eng.NotifyThreadChanged(th2.ID)
+
+	select {
+	case <-ad.compactEnter:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for second thread silent compaction to start")
+	}
+
+	if _, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{
+		ThreadID: th2.ID,
+		Text:     "urgent user message",
+	}); err != nil {
+		t.Fatalf("SendMessage preempt: %v", err)
+	}
+	waitThreadIdle(t, st, th2.ID)
+
+	if !ad.preempted.Load() {
+		t.Fatalf("expected user SendMessage to preempt in-flight silent compaction")
+	}
+	close(ad.compactBlock)
+}

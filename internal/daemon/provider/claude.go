@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"glitched-nova/internal/protocol"
@@ -39,12 +40,15 @@ type ClaudeConfig struct {
 	ProbeTimeout      time.Duration
 	HeartbeatInterval time.Duration
 	Env               map[string]string
+	Now               func() time.Time
 }
 
 // ClaudeAdapter drives the local `claude` CLI over `--input-format stream-json`
 // and `--output-format stream-json --verbose`.
 type ClaudeAdapter struct {
 	cfg ClaudeConfig
+
+	rateLimited atomic.Bool
 
 	mu           sync.RWMutex
 	cachedModels []protocol.ModelInfo
@@ -156,6 +160,7 @@ func (a *ClaudeAdapter) observeSessionModel(modelID string) {
 		Family:         claudeModelFamily(modelID),
 		SupportsImages: true,
 		SupportsEffort: true,
+		Speeds:         []protocol.ModelSpeed{protocol.ModelSpeedFast},
 		Enabled:        true,
 	})
 	if a.defaultModel == "" {
@@ -329,6 +334,7 @@ func (a *ClaudeAdapter) discoverModels(ctx context.Context, bin string) ([]proto
 			Family:         claudeModelFamily(id),
 			SupportsImages: true,
 			SupportsEffort: true,
+			Speeds:         []protocol.ModelSpeed{protocol.ModelSpeedFast},
 			Enabled:        true,
 		})
 	}
@@ -549,6 +555,7 @@ func parseClaudeInitializeModels(entries []claudeWireModel) ([]protocol.ModelInf
 			Family:          claudeModelFamily(id),
 			SupportsImages:  true,
 			SupportsEffort:  supportsEffort,
+			Speeds:          []protocol.ModelSpeed{protocol.ModelSpeedFast},
 			InputCostPer1M:  inCost,
 			OutputCostPer1M: outCost,
 			Enabled:         true,
@@ -785,6 +792,18 @@ func claudePermissionMode(mode protocol.PermissionMode) string {
 // StartSession launches a persistent Claude Code CLI subprocess speaking
 // stream-json NDJSON over stdin/stdout with stdio permission prompts enabled.
 func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl *TurnControl) (Session, error) {
+	cacheSt := claudeIdleSettings(req.Cwd, a.cfg.Env, req.Env)
+	cacheSt.limited = &a.rateLimited
+
+	if req.ResumeOnly {
+		if strings.TrimSpace(req.ProviderSessionID) == "" {
+			return nil, fmt.Errorf("%w: missing claude session id for resume-only compaction", ErrCompactDeclined)
+		}
+		if !cacheSt.idle || a.rateLimited.Load() {
+			return nil, ErrCompactDeclined
+		}
+	}
+
 	bin, err := resolveBinary(a.cfg.BinaryPath, "claude")
 	if err != nil {
 		return nil, err
@@ -809,6 +828,8 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 	if model := normalizeWireModel(req.Model); model != "" {
 		args = append(args, "--model", model)
 	}
+	fastMode := req.Speed == protocol.ModelSpeedFast || req.Speed == protocol.ModelSpeedUltrafast
+	args = append(args, "--settings", fmt.Sprintf(`{"fastMode":%t}`, fastMode))
 	if pm := claudePermissionMode(req.PermissionMode); pm != "" {
 		args = append(args, "--permission-mode", pm)
 	}
@@ -872,6 +893,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 		allowedTools:      make(map[string]bool),
 		streamedTextMsgs:  make(map[string]bool),
 		streamedThinkMsgs: make(map[string]bool),
+		cache:             &cacheSt,
 	}
 
 	ctrl.SetStopHook(s.StopTurn)
@@ -958,6 +980,9 @@ type claudeSession struct {
 	streamedTextMsgs  map[string]bool
 	streamedThinkMsgs map[string]bool
 	lastUsage         protocol.TokenUsage
+	cache             *claudeCacheState
+	lastPromptTokens  int64
+	cacheExpires      time.Time
 
 	emitMu       sync.RWMutex
 	eventsClosed bool
@@ -1050,6 +1075,8 @@ func (s *claudeSession) SendTurn(ctx context.Context, input TurnInput) error {
 	s.activeTurnID = turnID
 	s.activeMessageID = msgID
 	s.blocks = make(map[int]*claudeBlockState)
+	s.lastPromptTokens = 0
+	s.cacheExpires = time.Time{}
 	s.stateMu.Unlock()
 
 	s.ctrl.BeginTurn(turnID)
@@ -1677,8 +1704,35 @@ func (s *claudeSession) handleLine(line []byte) {
 		s.handleControlRequest(env.RequestID, env.Request, line)
 	case "control_response":
 		s.handleControlResponse(line)
+	case "rate_limit_event":
+		s.handleRateLimitEvent(line)
 	case "result":
 		s.handleResult(env.Subtype, env.IsError, env.Result, env.Error, env.CostUSD, env.Usage, line)
+	}
+}
+
+func (s *claudeSession) handleRateLimitEvent(line []byte) {
+	if s.adapter == nil {
+		return
+	}
+	var frame struct {
+		Status        string `json:"status"`
+		RateLimitInfo struct {
+			Status string `json:"status"`
+		} `json:"rate_limit_info"`
+	}
+	if err := json.Unmarshal(line, &frame); err != nil {
+		return
+	}
+	status := strings.ToLower(strings.TrimSpace(frame.RateLimitInfo.Status))
+	if status == "" {
+		status = strings.ToLower(strings.TrimSpace(frame.Status))
+	}
+	switch status {
+	case "allowed":
+		s.adapter.rateLimited.Store(false)
+	case "allowed_warning", "rejected", "rate_limited", "limited":
+		s.adapter.rateLimited.Store(true)
 	}
 }
 
@@ -1800,8 +1854,8 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, rawLine []by
 			s.stateMu.Unlock()
 		}
 		if len(ev.Message.Usage) > 0 {
-			if u, ok := parseClaudeUsage(ev.Message.Usage, 0); ok {
-				s.mergeAndEmitUsage(u)
+			if meta, ok := parseClaudeUsageMeta(ev.Message.Usage, 0); ok {
+				s.mergeAndEmitUsageMeta(meta)
 			}
 		}
 	case "content_block_start":
@@ -1938,8 +1992,8 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, rawLine []by
 		}
 	case "message_delta":
 		if len(ev.Usage) > 0 {
-			if u, ok := parseClaudeUsage(ev.Usage, 0); ok {
-				s.mergeAndEmitUsage(u)
+			if meta, ok := parseClaudeUsageMeta(ev.Usage, 0); ok {
+				s.mergeAndEmitUsageMeta(meta)
 			}
 		}
 	}
@@ -2050,8 +2104,8 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, rawLine []byte) 
 	}
 
 	if len(msg.Usage) > 0 {
-		if u, ok := parseClaudeUsage(msg.Usage, 0); ok {
-			s.mergeAndEmitUsage(u)
+		if meta, ok := parseClaudeUsageMeta(msg.Usage, 0); ok {
+			s.mergeAndEmitUsageMeta(meta)
 		}
 	}
 }
@@ -2408,8 +2462,8 @@ func parseClarifyQuestions(rawQuestions []json.RawMessage) []protocol.ClarifyQue
 
 func (s *claudeSession) handleResult(subtype string, isError bool, resultText, errField string, costUSD float64, rawUsage json.RawMessage, rawLine []byte) {
 	var finalUsage *protocol.TokenUsage
-	if u, ok := parseClaudeUsage(rawUsage, costUSD); ok {
-		merged := s.mergeAndEmitUsage(u)
+	if meta, ok := parseClaudeUsageMeta(rawUsage, costUSD); ok {
+		merged := s.mergeAndEmitUsageMeta(meta)
 		finalUsage = &merged
 	} else if costUSD > 0 {
 		s.stateMu.Lock()
@@ -2482,7 +2536,15 @@ func (s *claudeSession) handleResult(subtype string, isError bool, resultText, e
 	s.ctrl.EndTurn()
 }
 
-func (s *claudeSession) mergeAndEmitUsage(u protocol.TokenUsage) protocol.TokenUsage {
+func (s *claudeSession) clock() time.Time {
+	if s.adapter != nil && s.adapter.cfg.Now != nil {
+		return s.adapter.cfg.Now()
+	}
+	return time.Now()
+}
+
+func (s *claudeSession) mergeAndEmitUsageMeta(meta claudeUsageMeta) protocol.TokenUsage {
+	u := meta.Usage
 	s.stateMu.Lock()
 	if u.InputTokens > 0 {
 		s.lastUsage.InputTokens = u.InputTokens
@@ -2501,13 +2563,50 @@ func (s *claudeSession) mergeAndEmitUsage(u protocol.TokenUsage) protocol.TokenU
 	}
 	s.lastUsage.TotalTokens = s.lastUsage.InputTokens + s.lastUsage.OutputTokens + s.lastUsage.CacheReadTokens + s.lastUsage.CacheWriteTokens
 	merged := s.lastUsage
+
+	var compactExpires time.Time
+	var ctxUsage *protocol.ContextUsage
+	if meta.PromptTokens > 0 {
+		ttl := meta.CacheTTL
+		if s.cache != nil {
+			switch {
+			case ttl > 0:
+				s.cache.ttl = ttl
+			case u.CacheReadTokens > 0:
+				ttl = s.cache.ttl
+			default:
+				s.cache.ttl = 0
+			}
+		}
+		if meta.PromptTokens != s.lastPromptTokens || (ttl > 0 && s.cacheExpires.IsZero()) {
+			s.lastPromptTokens = meta.PromptTokens
+			s.cacheExpires = time.Time{}
+			if ttl > 0 {
+				s.cacheExpires = s.clock().UTC().Round(0).Add(ttl)
+			}
+		}
+		if s.cache != nil {
+			compactExpires = s.cache.compactable(s.lastPromptTokens, s.cacheExpires)
+		}
+		ctxUsage = &protocol.ContextUsage{
+			UsedTokens: s.lastPromptTokens,
+		}
+	}
 	s.stateMu.Unlock()
 
 	s.emit(AgentEvent{
-		Kind:        EventUsageUpdate,
-		UsageUpdate: &UsageUpdateEvent{Usage: merged},
+		Kind: EventUsageUpdate,
+		UsageUpdate: &UsageUpdateEvent{
+			Usage:        merged,
+			ContextUsage: ctxUsage,
+			CacheExpires: compactExpires,
+		},
 	})
 	return merged
+}
+
+func (s *claudeSession) mergeAndEmitUsage(u protocol.TokenUsage) protocol.TokenUsage {
+	return s.mergeAndEmitUsageMeta(claudeUsageMeta{Usage: u})
 }
 
 func parseClaudeUsage(raw json.RawMessage, costUSD float64) (protocol.TokenUsage, bool) {

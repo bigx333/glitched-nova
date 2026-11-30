@@ -586,6 +586,13 @@ func nullTime(t *time.Time) any {
 	return t.UTC().UnixNano()
 }
 
+func nullTimeText(t *time.Time) any {
+	if t == nil || t.IsZero() {
+		return nil
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
 func nullString(s string) any {
 	if s == "" {
 		return nil
@@ -702,6 +709,23 @@ func asTimePtr(v any) *time.Time {
 	}
 	t := int64ToTime(ns)
 	return &t
+}
+
+func asTimeTextPtr(v any) *time.Time {
+	if v == nil {
+		return nil
+	}
+	if s := strings.TrimSpace(asString(v)); s != "" {
+		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			u := t.UTC()
+			return &u
+		}
+		if t, err := time.Parse(time.RFC3339, s); err == nil {
+			u := t.UTC()
+			return &u
+		}
+	}
+	return asTimePtr(v)
 }
 
 func asBytes(v any) []byte {

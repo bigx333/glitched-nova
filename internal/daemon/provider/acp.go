@@ -448,11 +448,24 @@ type acpModesState struct {
 	AvailableModes []acpModeInfoWire `json:"availableModes,omitempty"`
 }
 
+// IsAntigravityGeminiModel reports whether model names a Gemini model on
+// Antigravity. Non-Gemini models on Antigravity (such as Claude) are excluded
+// from automatic idle compaction.
+func IsAntigravityGeminiModel(model string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(model)), "gemini")
+}
+
+type acpAvailableCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
 type acpSessionResult struct {
-	SessionID     string            `json:"sessionId,omitempty"`
-	ConfigOptions []acpConfigOption `json:"configOptions,omitempty"`
-	Models        *acpModelsState   `json:"models,omitempty"`
-	Modes         *acpModesState    `json:"modes,omitempty"`
+	SessionID         string                `json:"sessionId,omitempty"`
+	ConfigOptions     []acpConfigOption     `json:"configOptions,omitempty"`
+	Models            *acpModelsState       `json:"models,omitempty"`
+	Modes             *acpModesState        `json:"modes,omitempty"`
+	AvailableCommands []acpAvailableCommand `json:"availableCommands,omitempty"`
 }
 
 type acpPermissionOption struct {
@@ -1043,6 +1056,7 @@ func (a *ACPAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl 
 		pendingRPC:     make(map[int64]chan acpRPCResponse),
 		serverRequests: make(map[string]*acpPendingRequest),
 		openItems:      make(map[string]*acpOpenItem),
+		commandsCh:     make(chan struct{}),
 	}
 
 	ctrl.SetStopHook(s.StopTurn)
@@ -1132,6 +1146,10 @@ type acpSession struct {
 	closed            bool
 	serverRequests    map[string]*acpPendingRequest
 	openItems         map[string]*acpOpenItem
+	availableCommands []string
+	commandsKnown     bool
+	commandsCh        chan struct{}
+	commandsOnce      sync.Once
 
 	emitMu       sync.RWMutex
 	eventsClosed bool
@@ -1272,6 +1290,10 @@ func (s *acpSession) handshake(ctx context.Context) error {
 	resumed := false
 	reqResumeID := strings.TrimSpace(s.req.ProviderSessionID)
 
+	if s.req.ResumeOnly && reqResumeID == "" {
+		return fmt.Errorf("%w: missing acp session id for resume-only compaction", ErrCompactDeclined)
+	}
+
 	if reqResumeID != "" && initResp.AgentCapabilities.LoadSession {
 		s.stateMu.Lock()
 		s.loadingHistory = true
@@ -1297,7 +1319,27 @@ func (s *acpSession) handshake(ctx context.Context) error {
 		}
 	}
 
+	if !resumed && s.req.ResumeOnly && reqResumeID != "" {
+		// Try session/resume for ACP servers that expose resume without LoadSession.
+		resRaw, resErr := s.call(ctx, "session/resume", map[string]any{
+			"sessionId":  reqResumeID,
+			"cwd":        s.cwd,
+			"mcpServers": mcpServers,
+		})
+		if resErr == nil {
+			resumed = true
+			sessRaw = resRaw
+			_ = json.Unmarshal(resRaw, &sessResp)
+			if strings.TrimSpace(sessResp.SessionID) == "" {
+				sessResp.SessionID = reqResumeID
+			}
+		}
+	}
+
 	if !resumed {
+		if s.req.ResumeOnly {
+			return fmt.Errorf("%w: could not resume acp session %q", ErrCompactDeclined, reqResumeID)
+		}
 		newRaw, newErr := s.call(ctx, "session/new", map[string]any{
 			"cwd":        s.cwd,
 			"mcpServers": mcpServers,
@@ -1314,6 +1356,10 @@ func (s *acpSession) handshake(ctx context.Context) error {
 		}
 		sessRaw = newRaw
 		_ = json.Unmarshal(newRaw, &sessResp)
+	}
+
+	if len(sessResp.AvailableCommands) > 0 {
+		s.recordAvailableCommands(sessResp.AvailableCommands)
 	}
 
 	sid := strings.TrimSpace(sessResp.SessionID)
@@ -1356,6 +1402,27 @@ func (s *acpSession) handshake(ctx context.Context) error {
 		resolvedModel = normalizeWireModel(s.req.Model)
 	}
 	s.stateMu.Unlock()
+
+	if s.req.ResumeOnly {
+		if !IsAntigravityGeminiModel(resolvedModel) {
+			return fmt.Errorf("%w: model %q is not eligible for idle compaction", ErrCompactDeclined, resolvedModel)
+		}
+		// Allow an immediate trailing available_commands_update notification to arrive.
+		if !s.hasCommandsKnown() {
+			timer := time.NewTimer(60 * time.Millisecond)
+			select {
+			case <-s.commandsCh:
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			}
+			timer.Stop()
+		}
+		if offered, known := s.offersCommand("compact"); known && !offered {
+			return fmt.Errorf("%w: session does not offer /compact command", ErrCompactDeclined)
+		}
+	}
 
 	if s.adapter != nil && resolvedModel != "" {
 		s.adapter.observeSessionModel(resolvedModel)
@@ -2363,16 +2430,48 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 	})
 }
 
+func (s *acpSession) recordAvailableCommands(cmds []acpAvailableCommand) {
+	names := make([]string, 0, len(cmds))
+	for _, c := range cmds {
+		n := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(c.Name)), "/")
+		if n != "" {
+			names = append(names, n)
+		}
+	}
+	s.stateMu.Lock()
+	s.availableCommands = names
+	s.commandsKnown = true
+	s.stateMu.Unlock()
+	s.commandsOnce.Do(func() {
+		if s.commandsCh != nil {
+			close(s.commandsCh)
+		}
+	})
+}
+
+func (s *acpSession) hasCommandsKnown() bool {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.commandsKnown
+}
+
+func (s *acpSession) offersCommand(name string) (offered bool, known bool) {
+	want := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(name)), "/")
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if !s.commandsKnown {
+		return false, false
+	}
+	for _, c := range s.availableCommands {
+		if c == want {
+			return true, true
+		}
+	}
+	return false, true
+}
+
 func (s *acpSession) handleNotification(method string, params json.RawMessage, rawLine []byte) {
 	if method != "session/update" {
-		return
-	}
-
-	s.stateMu.Lock()
-	loading := s.loadingHistory
-	s.stateMu.Unlock()
-	if loading {
-		// Suppress historical replay notifications emitted during `session/load`.
 		return
 	}
 
@@ -2388,6 +2487,25 @@ func (s *acpSession) handleNotification(method string, params json.RawMessage, r
 		SessionUpdate string `json:"sessionUpdate"`
 	}
 	if err := json.Unmarshal(env.Update, &head); err != nil {
+		return
+	}
+
+	// Capture offered slash commands even during session/load replay.
+	if head.SessionUpdate == "available_commands_update" {
+		var p struct {
+			AvailableCommands []acpAvailableCommand `json:"availableCommands"`
+		}
+		if json.Unmarshal(env.Update, &p) == nil {
+			s.recordAvailableCommands(p.AvailableCommands)
+		}
+		return
+	}
+
+	s.stateMu.Lock()
+	loading := s.loadingHistory
+	s.stateMu.Unlock()
+	if loading {
+		// Suppress historical replay notifications emitted during `session/load`.
 		return
 	}
 

@@ -47,6 +47,7 @@ var (
 	ErrNoActiveTurn     = errors.New("no active turn")
 	ErrUnknownProvider  = errors.New("unknown provider")
 	ErrRequestNotFound  = errors.New("runtime request not found")
+	ErrCompactDeclined  = errors.New("provider: agent declines idle compaction")
 )
 
 // ProviderAdapter defines the capability-driven interface implemented by each
@@ -78,12 +79,15 @@ type SessionRequest struct {
 	Cwd               string                   `json:"cwd,omitempty"`
 	Model             string                   `json:"model,omitempty"`
 	Effort            protocol.ReasoningEffort `json:"effort,omitempty"`
+	Speed             protocol.ModelSpeed      `json:"speed,omitempty"`
 	PermissionMode    protocol.PermissionMode  `json:"permissionMode,omitempty"`
 	SystemPrompt      string                   `json:"systemPrompt,omitempty"`
 	MCPConfigPath     string                   `json:"mcpConfigPath,omitempty"`
 	CodexMCPArgs      []string                 `json:"codexMcpArgs,omitempty"`
 	Env               map[string]string        `json:"env,omitempty"`
 	ExtraArgs         []string                 `json:"extraArgs,omitempty"`
+	ResumeOnly        bool                     `json:"resumeOnly,omitempty"`
+	CacheExpires      time.Time                `json:"cacheExpires,omitempty"`
 	HeartbeatInterval time.Duration            `json:"-"`
 }
 
@@ -104,6 +108,7 @@ type TurnInput struct {
 	Attachments []TurnAttachment         `json:"attachments,omitempty"`
 	Model       string                   `json:"model,omitempty"`
 	Effort      protocol.ReasoningEffort `json:"effort,omitempty"`
+	Speed       protocol.ModelSpeed      `json:"speed,omitempty"`
 }
 
 // AgentEventKind discriminates normalized provider session stream events.
@@ -233,6 +238,7 @@ type TurnCompletedEvent struct {
 type UsageUpdateEvent struct {
 	Usage        protocol.TokenUsage    `json:"usage"`
 	ContextUsage *protocol.ContextUsage `json:"contextUsage,omitempty"`
+	CacheExpires time.Time              `json:"cacheExpires,omitempty"`
 }
 
 // ErrorEvent surfaces a protocol, subprocess, or runtime error.

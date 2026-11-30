@@ -19,7 +19,8 @@ const threadSelectCols = `
 	t.unread_count, t.needs_attention, t.status, t.active_run_id, t.provider_id, t.model_id,
 	t.effort, t.permission_mode, t.worktree_path, t.worktree_mode, t.branch,
 	t.diff_stat_json, t.context_usage_json, t.todos_json, t.pane_layout_json,
-	t.last_message_at, t.archived_at, t.created_at, t.updated_at, t.host_id`
+	t.last_message_at, t.archived_at, t.created_at, t.updated_at, t.host_id,
+	t.speed, t.disposition, t.snoozed_until, t.cache_expires, t.last_turn_ended_at`
 
 // --- Threads ---
 
@@ -65,14 +66,16 @@ func (s *Store) CreateThread(ctx context.Context, p protocol.ThreadCreateParams)
 					unread_count, needs_attention, status, active_run_id, provider_id, model_id,
 					effort, permission_mode, worktree_path, worktree_mode, branch,
 					diff_stat_json, context_usage_json, todos_json, pane_layout_json,
-					last_message_at, archived_at, created_at, updated_at, host_id
+					last_message_at, archived_at, created_at, updated_at, host_id,
+					speed, disposition, snoozed_until
 				) VALUES (
 					?, ?, ?, ?, ?, ?, '',
 					?, ?, ?, ?, 0, 0, 0,
 					0, 0, ?, '', ?, ?,
 					?, ?, ?, ?, ?,
 					NULL, NULL, NULL, NULL,
-					NULL, NULL, ?, ?, ?
+					NULL, NULL, ?, ?, ?,
+					?, ?, NULL
 				)`,
 				Args: []any{
 					id, code, string(kind), nullString(p.ProjectID), nullString(p.ParentThreadID), nullString(p.CaptainID),
@@ -80,6 +83,7 @@ func (s *Store) CreateThread(ctx context.Context, p protocol.ThreadCreateParams)
 					string(protocol.ThreadStatusIdle), p.ProviderID, p.ModelID,
 					string(p.Effort), string(p.PermissionMode), p.WorktreePath, p.WorktreeMode, p.BaseBranch,
 					nowNS, nowNS, strings.TrimSpace(p.HostID),
+					string(p.Speed), string(protocol.DispositionOpen),
 				},
 			},
 		}
@@ -304,8 +308,36 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 		if p.Effort != nil {
 			thr.Effort = *p.Effort
 		}
+		if p.Speed != nil {
+			thr.Speed = *p.Speed
+		}
 		if p.PermissionMode != nil {
 			thr.PermissionMode = *p.PermissionMode
+		}
+		if p.Disposition != nil {
+			d := *p.Disposition
+			if d == "" {
+				d = protocol.DispositionOpen
+			}
+			thr.Disposition = d
+			thr.Settled = d == protocol.DispositionSettled
+			if d != protocol.DispositionSnoozed {
+				thr.SnoozedUntil = nil
+			}
+		}
+		if p.SnoozedUntil != nil {
+			ts := p.SnoozedUntil.UTC()
+			thr.SnoozedUntil = &ts
+			if p.Disposition == nil {
+				thr.Disposition = protocol.DispositionSnoozed
+				thr.Settled = false
+			}
+		}
+		if p.ClearSnooze {
+			thr.SnoozedUntil = nil
+			if p.Disposition == nil && thr.Disposition == protocol.DispositionSnoozed {
+				thr.Disposition = protocol.DispositionOpen
+			}
 		}
 		if p.CompactAt != nil {
 			if thr.ContextUsage == nil {
@@ -338,13 +370,15 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 				SQL: `UPDATE threads
 				      SET title = ?, title_custom = ?, folder_id = ?, project_id = ?,
 				          worktree_path = ?, worktree_mode = ?, branch = ?,
-				          provider_id = ?, model_id = ?, effort = ?, permission_mode = ?,
+				          provider_id = ?, model_id = ?, effort = ?, speed = ?, permission_mode = ?,
+				          settled = ?, disposition = ?, snoozed_until = ?,
 				          context_usage_json = ?, todos_json = ?, pane_layout_json = ?, updated_at = ?
 				      WHERE id = ?`,
 				Args: []any{
 					thr.Title, boolToInt(thr.TitleCustom), nullString(thr.FolderID), nullString(thr.ProjectID),
 					thr.WorktreePath, thr.WorktreeMode, thr.Branch,
-					thr.ProviderID, thr.ModelID, string(thr.Effort), string(thr.PermissionMode),
+					thr.ProviderID, thr.ModelID, string(thr.Effort), string(thr.Speed), string(thr.PermissionMode),
+					boolToInt(thr.Settled), string(thr.Disposition), nullTimeText(thr.SnoozedUntil),
 					ctxUsageJSON, todosJSON, paneJSON, nowNS, thr.ID,
 				},
 			},
@@ -449,6 +483,71 @@ func (s *Store) UpdateThreadContextUsage(ctx context.Context, threadID string, u
 	return nil
 }
 
+// UpdateThreadCacheExpires stores or clears the prompt cache expiration timestamp on a thread.
+func (s *Store) UpdateThreadCacheExpires(ctx context.Context, threadID string, expires *time.Time) error {
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{
+			SQL:  `UPDATE threads SET cache_expires = ?, updated_at = ? WHERE id = ?`,
+			Args: []any{nullTimeText(expires), timeToInt64(nowUTC()), threadID},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UpdateThreadLastTurnEndedAt stores the completion timestamp of a thread's most recent turn.
+func (s *Store) UpdateThreadLastTurnEndedAt(ctx context.Context, threadID string, endedAt time.Time) error {
+	t := endedAt.UTC()
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{
+			SQL:  `UPDATE threads SET last_turn_ended_at = ?, updated_at = ? WHERE id = ?`,
+			Args: []any{nullTimeText(&t), timeToInt64(nowUTC()), threadID},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ListIdleCompactCandidates returns non-archived, non-settled root threads backed
+// by providers that support automatic idle compaction before cache expiry.
+func (s *Store) ListIdleCompactCandidates(ctx context.Context) ([]protocol.Thread, error) {
+	var out []protocol.Thread
+	err := s.withReader(ctx, func(reader *sqlite.DB) error {
+		rows, err := reader.Query(ctx, `SELECT `+threadSelectCols+`
+			FROM threads t
+			WHERE t.archived = 0
+			  AND t.settled = 0
+			  AND t.disposition != 'settled'
+			  AND t.kind NOT IN ('subagent', 'side_thread')
+			  AND (t.parent_thread_id IS NULL OR t.parent_thread_id = '')
+			  AND t.provider_id IN ('claude', 'antigravity')
+			ORDER BY t.updated_at DESC`)
+		if err != nil {
+			return err
+		}
+		out = make([]protocol.Thread, 0, len(rows.Values))
+		for _, r := range rows.Values {
+			thr := scanThread(r)
+			if err := hydrateThreadConn(ctx, reader, &thr); err != nil {
+				return err
+			}
+			out = append(out, thr)
+		}
+		return nil
+	})
+	return out, err
+}
+
 // UpdateThreadTodos stores agent-tracked todo items on a thread.
 func (s *Store) UpdateThreadTodos(ctx context.Context, threadID string, todos []protocol.TodoItem) error {
 	raw, err := marshalOptionalJSON(todos)
@@ -500,10 +599,17 @@ func (s *Store) SetThreadPinned(ctx context.Context, id string, pinned bool) (pr
 	return s.GetThread(ctx, id)
 }
 
-// SetThreadSettled toggles settled state.
+// SetThreadSettled toggles settled state and synchronizes thread disposition.
 func (s *Store) SetThreadSettled(ctx context.Context, id string, settled bool) (protocol.Thread, error) {
+	disp := protocol.DispositionOpen
+	if settled {
+		disp = protocol.DispositionSettled
+	}
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `UPDATE threads SET settled = ?, updated_at = ? WHERE id = ?`, Args: []any{boolToInt(settled), timeToInt64(nowUTC()), id}},
+		{
+			SQL:  `UPDATE threads SET settled = ?, disposition = ?, snoozed_until = NULL, updated_at = ? WHERE id = ?`,
+			Args: []any{boolToInt(settled), string(disp), timeToInt64(nowUTC()), id},
+		},
 	})
 	if err != nil {
 		return protocol.Thread{}, err
@@ -709,13 +815,15 @@ func (s *Store) ForkThread(ctx context.Context, p protocol.ThreadForkParams) (pr
 					title, title_custom, captain_meta_json, folder_id, pinned, settled, archived,
 					unread_count, needs_attention, status, active_run_id, provider_id, model_id,
 					effort, permission_mode, worktree_path, worktree_mode, branch,
-					last_message_at, archived_at, created_at, updated_at, host_id
+					last_message_at, archived_at, created_at, updated_at, host_id,
+					speed, disposition, snoozed_until
 				) VALUES (
 					?, '', ?, ?, ?, ?, '',
 					?, 1, NULL, ?, 0, 0, 0,
 					0, 0, ?, '', ?, ?,
 					?, ?, ?, ?, ?,
-					?, NULL, ?, ?, ?
+					?, NULL, ?, ?, ?,
+					?, ?, NULL
 				)`,
 				Args: []any{
 					newID, string(protocol.ThreadKindThread), nullString(orig.ProjectID), orig.ID, nullString(orig.CaptainID),
@@ -723,6 +831,7 @@ func (s *Store) ForkThread(ctx context.Context, p protocol.ThreadForkParams) (pr
 					string(protocol.ThreadStatusIdle), orig.ProviderID, orig.ModelID,
 					string(orig.Effort), string(orig.PermissionMode), orig.WorktreePath, orig.WorktreeMode, orig.Branch,
 					lastMsgAt, nowNS, nowNS, orig.HostID,
+					string(orig.Speed), string(protocol.DispositionOpen),
 				},
 			},
 		}
@@ -2635,6 +2744,28 @@ func scanThread(r []any) protocol.Thread {
 	}
 	if len(r) > 33 {
 		thr.HostID = asString(r[33])
+	}
+	if len(r) > 34 {
+		thr.Speed = protocol.ModelSpeed(asString(r[34]))
+	}
+	if len(r) > 35 {
+		thr.Disposition = protocol.ThreadDisposition(asString(r[35]))
+	}
+	if thr.Disposition == "" {
+		if thr.Settled {
+			thr.Disposition = protocol.DispositionSettled
+		} else {
+			thr.Disposition = protocol.DispositionOpen
+		}
+	}
+	if len(r) > 36 {
+		thr.SnoozedUntil = asTimeTextPtr(r[36])
+	}
+	if len(r) > 37 {
+		thr.CacheExpires = asTimeTextPtr(r[37])
+	}
+	if len(r) > 38 {
+		thr.LastTurnEndedAt = asTimeTextPtr(r[38])
 	}
 	return thr
 }

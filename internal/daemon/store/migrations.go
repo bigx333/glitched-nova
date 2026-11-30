@@ -713,6 +713,18 @@ var schemaMigrations = []Migration{
 			`ALTER TABLE runtime_requests ADD COLUMN env_file TEXT NOT NULL DEFAULT ''`,
 		},
 	},
+	{
+		Version: 5,
+		Name:    "thread_speed_and_disposition",
+		Statements: []string{
+			`ALTER TABLE threads ADD COLUMN speed TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE threads ADD COLUMN disposition TEXT NOT NULL DEFAULT 'open'`,
+			`ALTER TABLE threads ADD COLUMN snoozed_until TEXT`,
+			`ALTER TABLE threads ADD COLUMN cache_expires TEXT`,
+			`ALTER TABLE threads ADD COLUMN last_turn_ended_at TEXT`,
+			`UPDATE threads SET disposition = 'settled' WHERE settled = 1 AND disposition = 'open'`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

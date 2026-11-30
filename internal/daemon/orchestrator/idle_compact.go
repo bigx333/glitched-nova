@@ -1,0 +1,587 @@
+package orchestrator
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/protocol"
+)
+
+const (
+	// MinIdleCompactTokens is the minimum context tokens an Antigravity Gemini
+	// thread must hold before automatic idle compaction triggers.
+	MinIdleCompactTokens = 200_000
+	// ClaudeCacheTTL is the only prompt cache lifetime Claude threads compact
+	// before (Claude Code's own idle compaction refuses 5-minute caches).
+	ClaudeCacheTTL = time.Hour
+	// AntigravityCacheTTL is how long Antigravity keeps a Gemini session's prompt
+	// cache warm after its last turn ends (1 hour).
+	AntigravityCacheTTL = time.Hour
+	// CompactLapse is how late an idle compaction may start after its 90% window
+	// opens. Past this lapse (for example after waking from sleep), compaction is
+	// skipped so we never cold-read an expired cache.
+	CompactLapse = time.Minute
+
+	maxIdleCompactions = 2
+)
+
+// IsAntigravityGeminiModel reports whether model names a Gemini model on
+// Antigravity. Non-Gemini models on Antigravity (e.g. Claude on agy) are excluded.
+func IsAntigravityGeminiModel(model string) bool {
+	return provider.IsAntigravityGeminiModel(model)
+}
+
+// IdleCompactLastTurn captures the persisted facts about a thread's latest turn
+// and pending work needed by IdleCompactWindow.
+type IdleCompactLastTurn struct {
+	RunID             string
+	ProviderID        string
+	ModelID           string
+	ProviderSessionID string
+	Status            protocol.RunStatus
+	EndedAt           time.Time
+	Silent            bool
+	LastUserText      string
+	HasQueuedMessages bool
+	HasPendingRequest bool
+}
+
+// IdleCompactWindow reports the [start, end) window in which thread t may run
+// automatic silent /compact while idle, or ok=false when t is ineligible.
+// The window opens at 90% of cache TTL (54m for 1h caches) and closes
+// CompactLapse (1m) later so waking from sleep past expiry skips compaction.
+func IdleCompactWindow(t protocol.Thread, lastTurn IdleCompactLastTurn, now time.Time) (start, end time.Time, ok bool) {
+	if strings.TrimSpace(t.ID) == "" || t.Archived {
+		return time.Time{}, time.Time{}, false
+	}
+	if t.Disposition == protocol.DispositionSettled || t.Settled {
+		return time.Time{}, time.Time{}, false
+	}
+	if t.Kind == protocol.ThreadKindSubagent || t.Kind == protocol.ThreadKindSideThread || strings.TrimSpace(t.ParentThreadID) != "" {
+		return time.Time{}, time.Time{}, false
+	}
+	if t.Status == protocol.ThreadStatusWorking || t.Status == protocol.ThreadStatusWaiting || strings.TrimSpace(t.ActiveRunID) != "" {
+		return time.Time{}, time.Time{}, false
+	}
+	if lastTurn.HasQueuedMessages || lastTurn.HasPendingRequest {
+		return time.Time{}, time.Time{}, false
+	}
+	if lastTurn.Status != protocol.RunStatusCompleted || lastTurn.EndedAt.IsZero() || lastTurn.Silent {
+		return time.Time{}, time.Time{}, false
+	}
+	if strings.EqualFold(strings.TrimSpace(lastTurn.LastUserText), "/compact") {
+		return time.Time{}, time.Time{}, false
+	}
+
+	var expires time.Time
+	var ttl time.Duration
+
+	switch strings.ToLower(strings.TrimSpace(t.ProviderID)) {
+	case provider.ClaudeDriverID:
+		if strings.ToLower(strings.TrimSpace(lastTurn.ProviderID)) != provider.ClaudeDriverID {
+			return time.Time{}, time.Time{}, false
+		}
+		if strings.TrimSpace(lastTurn.ProviderSessionID) == "" || t.CacheExpires == nil || t.CacheExpires.IsZero() {
+			return time.Time{}, time.Time{}, false
+		}
+		expires = t.CacheExpires.UTC()
+		ttl = ClaudeCacheTTL
+
+	case provider.AntigravityDriverID:
+		if strings.ToLower(strings.TrimSpace(lastTurn.ProviderID)) != provider.AntigravityDriverID {
+			return time.Time{}, time.Time{}, false
+		}
+		if strings.TrimSpace(lastTurn.ProviderSessionID) == "" {
+			return time.Time{}, time.Time{}, false
+		}
+		if t.ContextUsage == nil || t.ContextUsage.UsedTokens < MinIdleCompactTokens {
+			return time.Time{}, time.Time{}, false
+		}
+		model := firstNonEmpty(t.ModelID, lastTurn.ModelID)
+		if !IsAntigravityGeminiModel(model) {
+			return time.Time{}, time.Time{}, false
+		}
+		if strings.TrimSpace(lastTurn.ModelID) != "" && !IsAntigravityGeminiModel(lastTurn.ModelID) {
+			return time.Time{}, time.Time{}, false
+		}
+		expires = lastTurn.EndedAt.UTC().Add(AntigravityCacheTTL)
+		ttl = AntigravityCacheTTL
+
+	default:
+		return time.Time{}, time.Time{}, false
+	}
+
+	start = expires.Add(-ttl / 10)
+	end = start.Add(CompactLapse)
+	if t.Disposition == protocol.DispositionSnoozed && t.SnoozedUntil != nil && t.SnoozedUntil.After(start) {
+		start = t.SnoozedUntil.UTC()
+	}
+	if !start.Before(end) || !now.Before(end) {
+		return time.Time{}, time.Time{}, false
+	}
+	return start, end, true
+}
+
+type compactDue struct {
+	threadID string
+	afterRun string
+}
+
+type compactTimer struct {
+	afterRun string
+	start    time.Time
+	timer    *time.Timer
+}
+
+type activeIdleCompaction struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// SetIdleCompaction toggles automatic idle compaction at runtime. Turning it off
+// cancels all pending timers; turning it on rescans eligible idle threads.
+func (e *Engine) SetIdleCompaction(enabled bool) {
+	if e.idleCompactEnabled.Swap(enabled) == enabled {
+		return
+	}
+	e.requestCompactRescan()
+}
+
+// IdleCompactionEnabled reports whether automatic idle compaction is currently enabled.
+func (e *Engine) IdleCompactionEnabled() bool {
+	return e.idleCompactEnabled.Load()
+}
+
+// NotifyThreadChanged signals the idle compaction loop to re-evaluate threadID
+// (called after turn completion, thread updates, snooze/settle/archive, etc.).
+func (e *Engine) NotifyThreadChanged(threadID string) {
+	if strings.TrimSpace(threadID) == "" || e.closed.Load() {
+		return
+	}
+	select {
+	case e.compactCheck <- threadID:
+	default:
+		e.requestCompactRescan()
+	}
+}
+
+func (e *Engine) requestCompactRescan() {
+	select {
+	case e.compactRescan <- struct{}{}:
+	default:
+	}
+}
+
+func (e *Engine) markSilentCompacted(threadID, runID string) {
+	e.compactMu.Lock()
+	e.silentCompactedRun[threadID] = runID
+	e.compactMu.Unlock()
+}
+
+func (e *Engine) isSilentCompacted(threadID, runID string) bool {
+	if runID == "" {
+		return false
+	}
+	e.compactMu.Lock()
+	defer e.compactMu.Unlock()
+	return e.silentCompactedRun[threadID] == runID
+}
+
+// preemptIdleCompaction cancels any in-flight silent /compact on threadID and
+// waits for it to release its provider session before a user turn begins.
+func (e *Engine) preemptIdleCompaction(threadID string) {
+	e.compactMu.Lock()
+	active := e.activeCompactions[threadID]
+	e.compactMu.Unlock()
+	if active == nil {
+		return
+	}
+	active.cancel()
+	select {
+	case <-active.done:
+	case <-time.After(3 * time.Second):
+	}
+}
+
+func (e *Engine) loadIdleCompactLastTurn(ctx context.Context, thread protocol.Thread) (IdleCompactLastTurn, bool) {
+	runs, err := e.store.ListRuns(ctx, thread.ID)
+	if err != nil || len(runs) == 0 {
+		return IdleCompactLastTurn{}, false
+	}
+	lastRun := runs[len(runs)-1]
+	var endedAt time.Time
+	if lastRun.CompletedAt != nil && !lastRun.CompletedAt.IsZero() {
+		endedAt = lastRun.CompletedAt.UTC()
+	} else if thread.LastTurnEndedAt != nil && !thread.LastTurnEndedAt.IsZero() {
+		endedAt = thread.LastTurnEndedAt.UTC()
+	}
+
+	var lastUserText string
+	if msgList, merr := e.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: thread.ID, Limit: 20}); merr == nil {
+		for i := len(msgList.Messages) - 1; i >= 0; i-- {
+			if msgList.Messages[i].Role == protocol.RoleUser {
+				lastUserText = msgList.Messages[i].Text
+				break
+			}
+		}
+	}
+
+	queued, _ := e.store.ListQueuedMessages(ctx, thread.ID)
+	pendingReqs, _ := e.store.ListRuntimeRequests(ctx, protocol.RequestListParams{
+		ThreadID: thread.ID,
+		Status:   protocol.RequestStatusPending,
+	})
+
+	provSessID := strings.TrimSpace(lastRun.ProviderSessionID)
+	if provSessID == "" {
+		provSessID = e.latestProviderSessionID(ctx, thread.ID, thread.ProviderID)
+	}
+
+	return IdleCompactLastTurn{
+		RunID:             lastRun.ID,
+		ProviderID:        lastRun.ProviderID,
+		ModelID:           lastRun.ModelID,
+		ProviderSessionID: provSessID,
+		Status:            lastRun.Status,
+		EndedAt:           endedAt,
+		Silent:            e.isSilentCompacted(thread.ID, lastRun.ID),
+		LastUserText:      lastUserText,
+		HasQueuedMessages: len(queued) > 0,
+		HasPendingRequest: len(pendingReqs) > 0,
+	}, true
+}
+
+func (e *Engine) compactLoop(ctx context.Context) {
+	defer e.workersWG.Done()
+
+	timers := make(map[string]*compactTimer)
+	due := make(map[string]compactDue)
+	running := make(map[string]string)
+
+	stopOne := func(id string) {
+		if ct, ok := timers[id]; ok {
+			ct.timer.Stop()
+			delete(timers, id)
+		}
+		delete(due, id)
+	}
+	stopAll := func() {
+		for id := range timers {
+			stopOne(id)
+		}
+		clear(due)
+	}
+	defer stopAll()
+
+	syncThread := func(id string, force bool) {
+		if _, isRunning := running[id]; isRunning {
+			return
+		}
+		if !e.idleCompactEnabled.Load() {
+			stopOne(id)
+			return
+		}
+		t, err := e.store.GetThread(ctx, id)
+		if err != nil {
+			stopOne(id)
+			return
+		}
+		lastTurn, ok := e.loadIdleCompactLastTurn(ctx, t)
+		if !ok {
+			stopOne(id)
+			return
+		}
+		now := e.nowFn()
+		start, _, ok := IdleCompactWindow(t, lastTurn, now)
+		if !ok {
+			stopOne(id)
+			return
+		}
+		if cur := timers[id]; !force && cur != nil && cur.afterRun == lastTurn.RunID && cur.start.Equal(start) {
+			return
+		}
+		if d, exists := due[id]; !force && exists && d.afterRun == lastTurn.RunID {
+			return
+		}
+		stopOne(id)
+		d := compactDue{threadID: id, afterRun: lastTurn.RunID}
+		if !now.Before(start) {
+			due[id] = d
+			return
+		}
+		wait := start.Sub(now)
+		if wait < 0 {
+			wait = 0
+		}
+		timers[id] = &compactTimer{
+			afterRun: lastTurn.RunID,
+			start:    start,
+			timer: time.AfterFunc(wait, func() {
+				select {
+				case e.compactDueCh <- d:
+				case <-ctx.Done():
+				}
+			}),
+		}
+	}
+
+	dispatch := func() {
+		for len(running) < maxIdleCompactions && len(due) > 0 && e.idleCompactEnabled.Load() {
+			var next compactDue
+			var nextEnd time.Time
+			var nextThread protocol.Thread
+			var nextLastTurn IdleCompactLastTurn
+			now := e.nowFn()
+
+			for id, d := range due {
+				t, err := e.store.GetThread(ctx, id)
+				if err != nil {
+					delete(due, id)
+					continue
+				}
+				lt, hasTurn := e.loadIdleCompactLastTurn(ctx, t)
+				if !hasTurn {
+					delete(due, id)
+					continue
+				}
+				start, end, ok := IdleCompactWindow(t, lt, now)
+				if !ok || lt.RunID != d.afterRun || now.Before(start) {
+					delete(due, id)
+					syncThread(id, true)
+					continue
+				}
+				if nextEnd.IsZero() || end.Before(nextEnd) {
+					next = d
+					nextEnd = end
+					nextThread = t
+					nextLastTurn = lt
+				}
+			}
+			if nextEnd.IsZero() {
+				return
+			}
+			delete(due, next.threadID)
+			running[next.threadID] = next.afterRun
+
+			e.workersWG.Add(1)
+			go e.runSilentIdleCompaction(ctx, nextThread, nextLastTurn)
+		}
+	}
+
+	rescan := func() {
+		if !e.idleCompactEnabled.Load() {
+			stopAll()
+			return
+		}
+		candidates, err := e.store.ListIdleCompactCandidates(ctx)
+		if err != nil {
+			return
+		}
+		keep := make(map[string]bool, len(candidates))
+		for _, t := range candidates {
+			keep[t.ID] = true
+			syncThread(t.ID, true)
+		}
+		for id := range timers {
+			if !keep[id] {
+				stopOne(id)
+			}
+		}
+	}
+
+	rescan()
+	dispatch()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-e.compactRescan:
+			rescan()
+		case id := <-e.compactCheck:
+			syncThread(id, false)
+		case d := <-e.compactDueCh:
+			if cur := timers[d.threadID]; cur != nil && cur.afterRun == d.afterRun {
+				delete(timers, d.threadID)
+				due[d.threadID] = d
+			}
+		case finishedID := <-e.compactDone:
+			delete(running, finishedID)
+			syncThread(finishedID, true)
+		}
+		dispatch()
+	}
+}
+
+func (e *Engine) runSilentIdleCompaction(parentCtx context.Context, thread protocol.Thread, lastTurn IdleCompactLastTurn) {
+	defer e.workersWG.Done()
+	defer func() {
+		select {
+		case e.compactDone <- thread.ID:
+		case <-parentCtx.Done():
+		}
+	}()
+
+	compactCtx, cancel := context.WithCancel(parentCtx)
+	doneCh := make(chan struct{})
+	active := &activeIdleCompaction{cancel: cancel, done: doneCh}
+
+	e.compactMu.Lock()
+	e.activeCompactions[thread.ID] = active
+	e.compactMu.Unlock()
+
+	defer func() {
+		cancel()
+		e.compactMu.Lock()
+		if e.activeCompactions[thread.ID] == active {
+			delete(e.activeCompactions, thread.ID)
+		}
+		e.compactMu.Unlock()
+		close(doneCh)
+	}()
+
+	// Re-verify eligibility right before launching the CLI.
+	if !e.idleCompactEnabled.Load() || e.hasActiveRun(thread.ID) {
+		return
+	}
+	fresh, err := e.store.GetThread(compactCtx, thread.ID)
+	if err != nil {
+		return
+	}
+	freshLast, ok := e.loadIdleCompactLastTurn(compactCtx, fresh)
+	if !ok || freshLast.RunID != lastTurn.RunID {
+		return
+	}
+	start, end, ok := IdleCompactWindow(fresh, freshLast, e.nowFn())
+	now := e.nowFn()
+	if !ok || now.Before(start) || !now.Before(end) {
+		return
+	}
+
+	adapter, err := e.registry.Get(fresh.ProviderID)
+	if err != nil {
+		e.markSilentCompacted(fresh.ID, freshLast.RunID)
+		_ = e.store.UpdateThreadCacheExpires(context.Background(), fresh.ID, nil)
+		return
+	}
+
+	// Evict any parked/idle session on this thread so the resume-only session
+	// owns the CLI session cleanly without fighting another process.
+	e.sessionsMu.Lock()
+	existing := e.sessions[fresh.ID]
+	if existing != nil {
+		existing.mu.Lock()
+		busy := existing.activeRunID != ""
+		existing.mu.Unlock()
+		if busy {
+			e.sessionsMu.Unlock()
+			return
+		}
+		delete(e.sessions, fresh.ID)
+	}
+	e.sessionsMu.Unlock()
+	if existing != nil {
+		if existing.ctrl != nil {
+			existing.ctrl.Cancel()
+		}
+		if existing.session != nil {
+			_ = existing.session.Close()
+		}
+	}
+
+	cwd := e.resolveThreadCwd(compactCtx, fresh)
+	envVars, _ := e.store.ResolveEnvVars(compactCtx, fresh.ProjectID, fresh.ID)
+	mcpPath, codexMCPArgs, _ := e.prepareMCPConfig(compactCtx, fresh)
+
+	ctrl := provider.NewTurnControl(compactCtx)
+	req := provider.SessionRequest{
+		ThreadID:          fresh.ID,
+		ProviderSessionID: freshLast.ProviderSessionID,
+		Cwd:               cwd,
+		Model:             firstNonEmpty(fresh.ModelID, freshLast.ModelID),
+		Effort:            fresh.Effort,
+		Speed:             fresh.Speed,
+		PermissionMode:    fresh.PermissionMode,
+		MCPConfigPath:     mcpPath,
+		CodexMCPArgs:      codexMCPArgs,
+		Env:               envVars,
+		ResumeOnly:        true,
+	}
+	if fresh.CacheExpires != nil {
+		req.CacheExpires = fresh.CacheExpires.UTC()
+	}
+
+	sess, err := adapter.StartSession(compactCtx, req, ctrl)
+	if err != nil {
+		ctrl.Cancel()
+		if errors.Is(err, provider.ErrCompactDeclined) || compactCtx.Err() == nil {
+			e.markSilentCompacted(fresh.ID, freshLast.RunID)
+			_ = e.store.UpdateThreadCacheExpires(context.Background(), fresh.ID, nil)
+		}
+		return
+	}
+	defer func() {
+		ctrl.Cancel()
+		_ = sess.Close()
+	}()
+
+	// Final gate right before sending /compact (in case user sent a message or disabled setting).
+	if !e.idleCompactEnabled.Load() || compactCtx.Err() != nil || e.hasActiveRun(fresh.ID) {
+		return
+	}
+
+	if err := sess.SendTurn(compactCtx, provider.TurnInput{
+		Text:  "/compact",
+		Model: req.Model,
+	}); err != nil {
+		if compactCtx.Err() == nil {
+			e.markSilentCompacted(fresh.ID, freshLast.RunID)
+			_ = e.store.UpdateThreadCacheExpires(context.Background(), fresh.ID, nil)
+		}
+		return
+	}
+
+	var latestContext *protocol.ContextUsage
+	completed := false
+	for {
+		select {
+		case <-compactCtx.Done():
+			return
+		case ev, open := <-sess.Events():
+			if !open {
+				goto finished
+			}
+			switch ev.Kind {
+			case provider.EventUsageUpdate:
+				if ev.UsageUpdate != nil && ev.UsageUpdate.ContextUsage != nil {
+					cu := *ev.UsageUpdate.ContextUsage
+					latestContext = &cu
+				}
+			case provider.EventTurnCompleted:
+				completed = true
+				goto finished
+			case provider.EventError:
+				if ev.Error != nil && ev.Error.Fatal {
+					goto finished
+				}
+			}
+		}
+	}
+
+finished:
+	if compactCtx.Err() != nil {
+		return
+	}
+	e.markSilentCompacted(fresh.ID, freshLast.RunID)
+	_ = e.store.UpdateThreadCacheExpires(context.Background(), fresh.ID, nil)
+	if completed && latestContext != nil {
+		_ = e.store.UpdateThreadContextUsage(context.Background(), fresh.ID, latestContext)
+		e.EmitHint(context.Background(), protocol.TableThreads, protocol.HintUpdate, fresh.ID, protocol.HintScopes{
+			ProjectID: fresh.ProjectID,
+			ThreadID:  fresh.ID,
+		})
+	}
+}

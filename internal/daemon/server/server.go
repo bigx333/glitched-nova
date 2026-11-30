@@ -26,6 +26,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"glitched-nova/internal/daemon/cliupdate"
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/orchestrator"
@@ -34,6 +35,7 @@ import (
 	"glitched-nova/internal/daemon/runtime/pty"
 	"glitched-nova/internal/daemon/runtime/workspace"
 	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/skills"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -76,15 +78,29 @@ type Config struct {
 	FS        *workspace.FS
 	WatchHub  *workspace.FsWatchHub
 	Search    *workspace.SearchService
-	Ports     *workspace.PortScanner
-	Skills    *workspace.SkillStore
-	Drive     *workspace.DriveStore
-	Memory    *workspace.MemoryStore
-	MCP       *workspace.MCPHost
-	Importer  *provider.Importer
-	KeepAwake *orchestrator.KeepAwakeController
-	Hosts     *hosts.Manager
-	Sandboxes *sandbox.Registry
+	Ports         *workspace.PortScanner
+	Skills        *workspace.SkillStore
+	SkillRegistry *skills.Registry
+	Drive         *workspace.DriveStore
+	Memory        *workspace.MemoryStore
+	MCP           *workspace.MCPHost
+	Importer      *provider.Importer
+	KeepAwake     *orchestrator.KeepAwakeController
+	Hosts         *hosts.Manager
+	Sandboxes     *sandbox.Registry
+
+	// Optional background skill auto-update timing overrides (defaults: 30s initial, 6h periodic).
+	SkillAutoUpdateInitialDelay time.Duration
+	SkillAutoUpdateInterval     time.Duration
+
+	// Optional CLI update checker configuration & test hooks (defaults: HTTP lookup, 20s initial, 6h periodic).
+	CLILookup                  cliupdate.Lookup
+	CLIChecker                 *cliupdate.Checker
+	DisableCLIUpdateChecker    bool
+	CLIUpdateCheckInitialDelay time.Duration
+	CLIUpdateCheckInterval     time.Duration
+	CLIRunUpdate               func(ctx context.Context, command, env []string) (string, error)
+	CLIHomeDir                 string
 
 	// Optional static remote bearer token (accepted via Authorization: Bearer or X-Nova-Token).
 	RemoteToken string
@@ -127,9 +143,10 @@ type Server struct {
 	fs        *workspace.FS
 	watchHub  *workspace.FsWatchHub
 	search    *workspace.SearchService
-	ports     *workspace.PortScanner
-	skills    *workspace.SkillStore
-	drive     *workspace.DriveStore
+	ports         *workspace.PortScanner
+	skills        *workspace.SkillStore
+	skillRegistry *skills.Registry
+	drive         *workspace.DriveStore
 	memory    *workspace.MemoryStore
 	mcp       *workspace.MCPHost
 	importer  *provider.Importer
@@ -181,6 +198,12 @@ type Server struct {
 	// Last import scan candidates cached for import.run lookups.
 	importMu         sync.Mutex
 	importCandidates map[string]protocol.ImportCandidate
+
+	// CLI update checker and per-provider update serialization.
+	cliChecker   *cliupdate.Checker
+	cliUpdateMu  sync.Mutex
+	cliUpdating  map[string]chan struct{}
+	cliRunUpdate func(ctx context.Context, command, env []string) (string, error)
 
 	bgCancel context.CancelFunc
 	serveWG  sync.WaitGroup
@@ -259,6 +282,10 @@ func New(cfg Config) (*Server, error) {
 	if skillStore == nil {
 		skillStore = workspace.NewSkillStore()
 	}
+	skillReg := cfg.SkillRegistry
+	if skillReg == nil {
+		skillReg = skills.NewRegistry(cfg.DataDir)
+	}
 	driveStore := cfg.Drive
 	if driveStore == nil {
 		driveStore = workspace.NewDriveStore(cfg.DataDir)
@@ -308,6 +335,15 @@ func New(cfg Config) (*Server, error) {
 	}
 	hostSec := newHostSecretStore(cfg.DataDir)
 
+	cliChecker := cfg.CLIChecker
+	if cliChecker == nil {
+		lookup := cfg.CLILookup
+		if lookup == nil {
+			lookup = cliupdate.HTTP{}
+		}
+		cliChecker = cliupdate.NewChecker(lookup, filepath.Join(cfg.DataDir, "cli-updates.json"))
+	}
+
 	s := &Server{
 		cfg:              cfg,
 		ownsStore:        ownsStore,
@@ -323,6 +359,7 @@ func New(cfg Config) (*Server, error) {
 		search:           searchSvc,
 		ports:            portScanner,
 		skills:           skillStore,
+		skillRegistry:    skillReg,
 		drive:            driveStore,
 		memory:           memStore,
 		mcp:              mcpHost,
@@ -341,6 +378,9 @@ func New(cfg Config) (*Server, error) {
 		termLanes:        make(map[string]*terminalLane),
 		prViewed:         make(map[string]map[string]bool),
 		importCandidates: make(map[string]protocol.ImportCandidate),
+		cliChecker:       cliChecker,
+		cliUpdating:      make(map[string]chan struct{}),
+		cliRunUpdate:     cfg.CLIRunUpdate,
 	}
 
 	hostMgr := cfg.Hosts
@@ -523,7 +563,59 @@ func (s *Server) Start(ctx context.Context) error {
 	s.engine.StartEffectWorkers(context.Background())
 	_ = s.scheduler.Start(ctx)
 
+	// Background skills auto-updater (initial check after 30s, then every 6h).
+	s.serveWG.Add(1)
+	go s.runSkillAutoUpdater(bgCtx)
+
+	// Background CLI update checker (check-only, NEVER auto-updates; 20s initial, then every 6h).
+	if !s.cfg.DisableCLIUpdateChecker && s.CLIChecker() != nil {
+		s.serveWG.Add(1)
+		go s.runCLIUpdateChecker(bgCtx)
+	}
+
 	return nil
+}
+
+func (s *Server) runSkillAutoUpdater(ctx context.Context) {
+	defer s.serveWG.Done()
+
+	initDelay := s.cfg.SkillAutoUpdateInitialDelay
+	if initDelay <= 0 {
+		initDelay = 30 * time.Second
+	}
+	interval := s.cfg.SkillAutoUpdateInterval
+	if interval <= 0 {
+		interval = 6 * time.Hour
+	}
+
+	timer := time.NewTimer(initDelay)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			s.runSkillAutoUpdateOnce(ctx)
+			timer.Reset(interval)
+		}
+	}
+}
+
+func (s *Server) runSkillAutoUpdateOnce(ctx context.Context) {
+	if s.store == nil || s.skillRegistry == nil {
+		return
+	}
+	prefs, err := s.store.GetPreferences(ctx)
+	if err != nil || !prefs.AutoUpdateSkills {
+		return
+	}
+	updateCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	res, err := s.updateSkillsForScopes(updateCtx, protocol.SkillUpdateParams{})
+	if err == nil && len(res.Updated) > 0 && ctx.Err() == nil {
+		s.engine.EmitHint(ctx, protocol.TableSkills, protocol.HintUpdate, "auto-update", protocol.HintScopes{})
+	}
 }
 
 // Shutdown gracefully drains HTTP/WS connections, stops PTYs, MCP servers,

@@ -107,8 +107,9 @@ const (
 	DeltaTerminalExit   DeltaKind = "terminal_exit"
 	DeltaGitChange      DeltaKind = "git_change"
 	DeltaFSChange       DeltaKind = "fs_change"
-	DeltaAutomationRun  DeltaKind = "automation_run"
-	DeltaNotification   DeltaKind = "notification"
+	DeltaAutomationRun       DeltaKind = "automation_run"
+	DeltaNotification        DeltaKind = "notification"
+	EventCLIUpdatesAvailable DeltaKind = "cli.updates"
 )
 
 // DeltaEvent carries a live streaming update over a subscription stream.
@@ -137,8 +138,9 @@ type DeltaEvent struct {
 	TerminalExit   *TerminalExitDelta   `json:"terminalExit,omitempty"`
 	GitChange      *GitChangeDelta      `json:"gitChange,omitempty"`
 	FSChange       *FSChangeDelta       `json:"fsChange,omitempty"`
-	AutomationRun  *AutomationRunDelta  `json:"automationRun,omitempty"`
-	Notification   *NotificationDelta   `json:"notification,omitempty"`
+	AutomationRun  *AutomationRunDelta         `json:"automationRun,omitempty"`
+	Notification   *NotificationDelta          `json:"notification,omitempty"`
+	CLIUpdates     *ProviderCheckUpdatesResult `json:"cliUpdates,omitempty"`
 }
 
 // RealtimeEventKind discriminates top-level messages pushed on subscription streams.

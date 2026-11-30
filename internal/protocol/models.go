@@ -218,6 +218,24 @@ const (
 	EffortMax     ReasoningEffort = "max"
 )
 
+// ModelSpeed controls provider execution speed / service tier.
+type ModelSpeed string
+
+const (
+	ModelSpeedStandard  ModelSpeed = ""
+	ModelSpeedFast      ModelSpeed = "fast"
+	ModelSpeedUltrafast ModelSpeed = "ultrafast"
+)
+
+// ThreadDisposition tracks the inbox / activity workflow state of a thread.
+type ThreadDisposition string
+
+const (
+	DispositionOpen    ThreadDisposition = "open"
+	DispositionSnoozed ThreadDisposition = "snoozed"
+	DispositionSettled ThreadDisposition = "settled"
+)
+
 // PermissionMode configures tool-approval behavior for a thread/run.
 type PermissionMode string
 
@@ -289,25 +307,30 @@ type Thread struct {
 	CaptainMeta     *CaptainMeta    `json:"captainMeta,omitempty"`
 	FolderID        string          `json:"folderId,omitempty"`
 	Tags            []string        `json:"tags,omitempty"`
-	Pinned          bool            `json:"pinned,omitempty"`
-	Settled         bool            `json:"settled,omitempty"`
-	Archived        bool            `json:"archived,omitempty"`
-	UnreadCount     int             `json:"unreadCount,omitempty"`
-	NeedsAttention  bool            `json:"needsAttention,omitempty"`
-	Status          ThreadStatus    `json:"status"`
-	ActiveRunID     string          `json:"activeRunId,omitempty"`
-	ProviderID      string          `json:"providerId,omitempty"`
-	ModelID         string          `json:"modelId,omitempty"`
-	Effort          ReasoningEffort `json:"effort,omitempty"`
-	PermissionMode  PermissionMode  `json:"permissionMode,omitempty"`
+	Pinned          bool              `json:"pinned,omitempty"`
+	Settled         bool              `json:"settled,omitempty"`
+	Disposition     ThreadDisposition `json:"disposition,omitempty"`
+	SnoozedUntil    *time.Time        `json:"snoozedUntil,omitempty"`
+	Archived        bool              `json:"archived,omitempty"`
+	UnreadCount     int               `json:"unreadCount,omitempty"`
+	NeedsAttention  bool              `json:"needsAttention,omitempty"`
+	Status          ThreadStatus      `json:"status"`
+	ActiveRunID     string            `json:"activeRunId,omitempty"`
+	ProviderID      string            `json:"providerId,omitempty"`
+	ModelID         string            `json:"modelId,omitempty"`
+	Effort          ReasoningEffort   `json:"effort,omitempty"`
+	Speed           ModelSpeed        `json:"speed,omitempty"`
+	PermissionMode  PermissionMode    `json:"permissionMode,omitempty"`
 	WorktreePath    string          `json:"worktreePath,omitempty"`
 	WorktreeMode    string          `json:"worktreeMode,omitempty"` // "worktree" | "checkout" | "scratch"
 	Branch          string          `json:"branch,omitempty"`
 	DiffStat        *DiffStat       `json:"diffStat,omitempty"`
 	ContextUsage    *ContextUsage   `json:"contextUsage,omitempty"`
 	Todos           []TodoItem      `json:"todos,omitempty"`
-	PaneLayoutJSON  json.RawMessage `json:"paneLayoutJson,omitempty"`
-	LastMessageAt   *time.Time      `json:"lastMessageAt,omitempty"`
+	PaneLayoutJSON  json.RawMessage   `json:"paneLayoutJson,omitempty"`
+	CacheExpires    *time.Time        `json:"cacheExpires,omitempty"`
+	LastTurnEndedAt *time.Time        `json:"lastTurnEndedAt,omitempty"`
+	LastMessageAt   *time.Time        `json:"lastMessageAt,omitempty"`
 	ArchivedAt      *time.Time      `json:"archivedAt,omitempty"`
 	CreatedAt       time.Time       `json:"createdAt"`
 	UpdatedAt       time.Time       `json:"updatedAt"`
@@ -752,9 +775,10 @@ type ModelInfo struct {
 	Family           string   `json:"family,omitempty"`
 	ContextWindow    int64    `json:"contextWindow,omitempty"`
 	MaxOutputTokens  int64    `json:"maxOutputTokens,omitempty"`
-	SupportsImages   bool     `json:"supportsImages,omitempty"`
-	SupportsEffort   bool     `json:"supportsEffort,omitempty"`
-	InputCostPer1M   float64  `json:"inputCostPer1M,omitempty"`
+	SupportsImages   bool         `json:"supportsImages,omitempty"`
+	SupportsEffort   bool         `json:"supportsEffort,omitempty"`
+	Speeds           []ModelSpeed `json:"speeds,omitempty"`
+	InputCostPer1M   float64      `json:"inputCostPer1M,omitempty"`
 	OutputCostPer1M  float64  `json:"outputCostPer1M,omitempty"`
 	Enabled          bool     `json:"enabled"`
 	Favorite         bool     `json:"favorite,omitempty"`
@@ -1129,6 +1153,46 @@ type Skill struct {
 	Content     string   `json:"content,omitempty"`
 }
 
+// SkillLockEntry records one installed skill entry in skills-lock.json (version 2).
+type SkillLockEntry struct {
+	Source       string `json:"source"`
+	Commit       string `json:"commit,omitempty"`
+	SourceType   string `json:"sourceType"`
+	SkillPath    string `json:"skillPath,omitempty"`
+	ComputedHash string `json:"computedHash"`
+}
+
+// SkillLockFile is the on-disk schema of skills-lock.json (version 2).
+type SkillLockFile struct {
+	Version int                       `json:"version"`
+	Skills  map[string]SkillLockEntry `json:"skills"`
+}
+
+// SkillRegistryItem describes a searchable skill from the skills.sh registry.
+type SkillRegistryItem struct {
+	ID             string `json:"id"`
+	Source         string `json:"source"`
+	SkillID        string `json:"skillId"`
+	Name           string `json:"name"`
+	Description    string `json:"description,omitempty"`
+	Installs       int    `json:"installs,omitempty"`
+	URL            string `json:"url,omitempty"`
+	Hash           string `json:"hash,omitempty"`
+	Installed      bool   `json:"installed,omitempty"`
+	InstalledScope string `json:"installedScope,omitempty"`
+}
+
+// SkillUpdateInfo reports update availability for an installed skill.
+type SkillUpdateInfo struct {
+	Name            string `json:"name"`
+	Source          string `json:"source"`
+	SkillID         string `json:"skillId,omitempty"`
+	Scope           string `json:"scope,omitempty"`
+	InstalledCommit string `json:"installedCommit,omitempty"`
+	LatestCommit    string `json:"latestCommit,omitempty"`
+	UpdateAvailable bool   `json:"updateAvailable"`
+}
+
 // MCPTransport identifies how Nova connects to an MCP server.
 type MCPTransport string
 
@@ -1213,11 +1277,15 @@ type AppPreferences struct {
 	SidebarNavItems []SidebarNavItem `json:"sidebarNavItems,omitempty"`
 
 	// Appearance
-	ThemeMode     string  `json:"themeMode"` // "system" | "light" | "dark"
-	ActiveThemeID string  `json:"activeThemeId,omitempty"`
-	CodeFontSize  float32 `json:"codeFontSize"`
-	DiffLayout    string  `json:"diffLayout"` // "split" | "unified"
-	Wallpaper     string  `json:"wallpaper,omitempty"`
+	ThemeMode           string  `json:"themeMode"` // "system" | "light" | "dark"
+	ActiveThemeID       string  `json:"activeThemeId,omitempty"`
+	CodeFontSize        float32 `json:"codeFontSize"`
+	DiffLayout          string  `json:"diffLayout"` // "split" | "unified"
+	Wallpaper           string  `json:"wallpaper,omitempty"`
+	WindBackground      bool    `json:"windBackground,omitempty"`
+	AutoUpdateSkills    bool    `json:"autoUpdateSkills,omitempty"`
+	CompactBeforeExpire *bool   `json:"compactBeforeExpire,omitempty"`
+	CheckCLIUpdates     *bool   `json:"checkCliUpdates,omitempty"`
 
 	// Composer & Terminal
 	SubmitBehavior    string `json:"submitBehavior"` // "enter" | "cmd_enter"
@@ -1254,6 +1322,18 @@ type AppPreferences struct {
 
 	// Issue tracker prefix
 	IssuePrefix string `json:"issuePrefix,omitempty"`
+}
+
+// CompactBeforeExpireEnabled reports whether automatic idle compaction before
+// prompt cache expiry is enabled (defaults to true when unset).
+func (p AppPreferences) CompactBeforeExpireEnabled() bool {
+	return p.CompactBeforeExpire == nil || *p.CompactBeforeExpire
+}
+
+// CheckCLIUpdatesEnabled reports whether periodic background CLI update checks
+// are enabled (defaults to true when unset).
+func (p AppPreferences) CheckCLIUpdatesEnabled() bool {
+	return p.CheckCLIUpdates == nil || *p.CheckCLIUpdates
 }
 
 // UsageBucket aggregates token/cost usage for a day, model, or project.

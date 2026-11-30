@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/runtime/workspace"
+	"glitched-nova/internal/daemon/skills"
 	"glitched-nova/internal/protocol"
 )
 
@@ -552,6 +555,26 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 				}
 			}
 		}
+		if p.Scope == "" || p.Scope == "drive" {
+			if driveTarget, _, serr := s.skillRegistry.ScopePaths("drive", ""); serr == nil {
+				if entries, rerr := os.ReadDir(driveTarget); rerr == nil {
+					for _, ent := range entries {
+						if !ent.IsDir() {
+							continue
+						}
+						sk, perr := workspace.ParseSkillFile(filepath.Join(driveTarget, ent.Name(), "SKILL.md"), "drive", "")
+						if perr != nil {
+							continue
+						}
+						key := "drive:" + sk.Name
+						if !seen[key] {
+							seen[key] = true
+							dbSkills = append(dbSkills, sk)
+						}
+					}
+				}
+			}
+		}
 		return protocol.SkillListResult{Skills: dbSkills}, nil
 
 	case protocol.MethodSkillGet:
@@ -607,14 +630,72 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 		s.engine.EmitHint(ctx, protocol.TableSkills, protocol.HintUpdate, sk.ID, protocol.HintScopes{ProjectID: sk.ProjectID})
 		return sk, nil
 
+	case protocol.MethodSkillSearch:
+		p, err := decodeParams[protocol.SkillSearchParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		items, err := s.skillRegistry.Search(ctx, p.Query, p.Limit)
+		if err != nil {
+			return nil, err
+		}
+		installedByKey := s.installedSkillsIndex(ctx)
+		for i := range items {
+			if scope, ok := installedByKey[strings.ToLower(items[i].Source+"@"+items[i].SkillID)]; ok {
+				items[i].Installed = true
+				items[i].InstalledScope = scope
+			} else if scope, ok := installedByKey[strings.ToLower(items[i].SkillID)]; ok {
+				items[i].Installed = true
+				items[i].InstalledScope = scope
+			} else if scope, ok := installedByKey[strings.ToLower(items[i].Name)]; ok {
+				items[i].Installed = true
+				items[i].InstalledScope = scope
+			}
+		}
+		return protocol.SkillSearchResult{
+			Query:  p.Query,
+			Skills: items,
+		}, nil
+
 	case protocol.MethodSkillInstall:
 		p, err := decodeParams[protocol.SkillInstallParams](req.Params)
 		if err != nil {
 			return nil, err
 		}
+		scope := strings.ToLower(strings.TrimSpace(p.Scope))
+		if scope == "" {
+			scope = "global"
+		}
+		if strings.TrimSpace(p.Source) != "" {
+			var projectRoot string
+			if scope == "project" {
+				if strings.TrimSpace(p.ProjectID) == "" {
+					return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "projectId is required for project scope", false)
+				}
+				proj, perr := s.store.GetProject(ctx, p.ProjectID)
+				if perr != nil {
+					return nil, perr
+				}
+				projectRoot = proj.RootPath
+			}
+			res, ierr := s.skillRegistry.Install(ctx, skills.InstallOptions{
+				Source:      p.Source,
+				SkillID:     p.SkillID,
+				Scope:       scope,
+				ProjectID:   p.ProjectID,
+				ProjectRoot: projectRoot,
+			})
+			if ierr != nil {
+				return nil, ierr
+			}
+			s.engine.EmitHint(ctx, protocol.TableSkills, protocol.HintInsert, res.Skill.ID, protocol.HintScopes{ProjectID: res.Skill.ProjectID})
+			return res, nil
+		}
+
+		// Legacy direct URL or local SKILL.md fallback.
 		src := strings.TrimSpace(p.SourceURL)
 		if src == "" {
-			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "sourceUrl is required", false)
+			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "source is required", false)
 		}
 		var content string
 		var name string
@@ -639,7 +720,7 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 			content = string(b)
 			name = strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))
 		} else {
-			parsed, err := workspace.ParseSkillFile(src, p.Scope, p.ProjectID)
+			parsed, err := workspace.ParseSkillFile(src, scope, p.ProjectID)
 			if err != nil {
 				return nil, err
 			}
@@ -648,10 +729,6 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 		}
 		if name == "" || strings.EqualFold(name, "SKILL") {
 			name = "installed-skill"
-		}
-		scope := p.Scope
-		if scope == "" {
-			scope = "global"
 		}
 		sk, err := s.store.SaveSkill(ctx, protocol.SkillSaveParams{
 			Name:      name,
@@ -663,9 +740,173 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 			return nil, err
 		}
 		s.engine.EmitHint(ctx, protocol.TableSkills, protocol.HintInsert, sk.ID, protocol.HintScopes{ProjectID: sk.ProjectID})
-		return sk, nil
+		return protocol.SkillInstallResult{
+			Skill: sk,
+			Path:  sk.SourcePath,
+		}, nil
+
+	case protocol.MethodSkillCheckUpdates:
+		p, err := decodeParams[protocol.SkillCheckUpdatesParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		targets, err := s.resolveSkillScopeTargets(ctx, p.Scope, p.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		updates := make([]protocol.SkillUpdateInfo, 0)
+		for _, t := range targets {
+			items, cerr := s.skillRegistry.CheckUpdates(ctx, t.lockPath)
+			if cerr != nil {
+				return nil, cerr
+			}
+			for _, u := range items {
+				u.Scope = t.scope
+				updates = append(updates, u)
+			}
+		}
+		return protocol.SkillCheckUpdatesResult{
+			Updates:   updates,
+			CheckedAt: time.Now().UTC(),
+		}, nil
+
+	case protocol.MethodSkillUpdate:
+		p, err := decodeParams[protocol.SkillUpdateParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		res, err := s.updateSkillsForScopes(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		if len(res.Updated) > 0 {
+			s.engine.EmitHint(ctx, protocol.TableSkills, protocol.HintUpdate, strings.Join(res.Updated, ","), protocol.HintScopes{ProjectID: p.ProjectID})
+		}
+		return res, nil
 	}
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+type skillScopeTarget struct {
+	scope      string
+	targetRoot string
+	lockPath   string
+}
+
+func (s *Server) resolveSkillScopeTargets(ctx context.Context, scope, projectID string) ([]skillScopeTarget, error) {
+	scope = strings.ToLower(strings.TrimSpace(scope))
+	var targets []skillScopeTarget
+	addScope := func(sc, projRoot string) error {
+		tr, lp, err := s.skillRegistry.ScopePaths(sc, projRoot)
+		if err != nil {
+			return err
+		}
+		targets = append(targets, skillScopeTarget{scope: sc, targetRoot: tr, lockPath: lp})
+		return nil
+	}
+
+	switch scope {
+	case "global", "drive":
+		if err := addScope(scope, ""); err != nil {
+			return nil, err
+		}
+	case "project":
+		if strings.TrimSpace(projectID) == "" {
+			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "projectId is required for project scope", false)
+		}
+		proj, err := s.store.GetProject(ctx, projectID)
+		if err != nil {
+			return nil, err
+		}
+		if err := addScope("project", proj.RootPath); err != nil {
+			return nil, err
+		}
+	case "":
+		_ = addScope("global", "")
+		_ = addScope("drive", "")
+		if strings.TrimSpace(projectID) != "" {
+			proj, err := s.store.GetProject(ctx, projectID)
+			if err != nil {
+				return nil, err
+			}
+			_ = addScope("project", proj.RootPath)
+		} else if projects, err := s.store.ListProjects(ctx, false); err == nil {
+			for _, proj := range projects {
+				if strings.TrimSpace(proj.RootPath) == "" {
+					continue
+				}
+				lp := filepath.Join(proj.RootPath, skills.LockFileName)
+				if _, statErr := os.Stat(lp); statErr == nil {
+					_ = addScope("project", proj.RootPath)
+				}
+			}
+		}
+	default:
+		return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "unsupported scope "+scope, false)
+	}
+	return targets, nil
+}
+
+func (s *Server) updateSkillsForScopes(ctx context.Context, p protocol.SkillUpdateParams) (protocol.SkillUpdateResult, error) {
+	targets, err := s.resolveSkillScopeTargets(ctx, p.Scope, p.ProjectID)
+	if err != nil {
+		return protocol.SkillUpdateResult{}, err
+	}
+	var combined protocol.SkillUpdateResult
+	for _, t := range targets {
+		// When updating across multiple scopes without an explicit scope filter,
+		// skip lockfiles that do not exist yet.
+		if p.Scope == "" {
+			if _, statErr := os.Stat(t.lockPath); statErr != nil {
+				continue
+			}
+		}
+		res, uerr := s.skillRegistry.Update(ctx, t.lockPath, t.targetRoot, p.Names)
+		if uerr != nil {
+			combined.Errors = append(combined.Errors, uerr.Error())
+			continue
+		}
+		combined.Updated = append(combined.Updated, res.Updated...)
+		combined.UpToDate = append(combined.UpToDate, res.UpToDate...)
+		combined.Errors = append(combined.Errors, res.Errors...)
+	}
+	sort.Strings(combined.Updated)
+	sort.Strings(combined.UpToDate)
+	sort.Strings(combined.Errors)
+	return combined, nil
+}
+
+func (s *Server) installedSkillsIndex(ctx context.Context) map[string]string {
+	idx := make(map[string]string)
+	targets, err := s.resolveSkillScopeTargets(ctx, "", "")
+	if err != nil {
+		return idx
+	}
+	for _, t := range targets {
+		lf, lerr := skills.ReadLockFile(t.lockPath)
+		if lerr != nil {
+			continue
+		}
+		for name, entry := range lf.Skills {
+			if _, exists := idx[strings.ToLower(name)]; !exists {
+				idx[strings.ToLower(name)] = t.scope
+			}
+			if entry.Source != "" {
+				key := strings.ToLower(entry.Source + "@" + name)
+				if _, exists := idx[key]; !exists {
+					idx[key] = t.scope
+				}
+			}
+		}
+	}
+	if discovered, derr := s.skills.Discover("", ""); derr == nil {
+		for _, sk := range discovered {
+			if _, exists := idx[strings.ToLower(sk.Name)]; !exists {
+				idx[strings.ToLower(sk.Name)] = sk.Scope
+			}
+		}
+	}
+	return idx
 }
 
 // --- 23. mcp.* ---

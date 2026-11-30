@@ -149,6 +149,16 @@ type Engine struct {
 	// Optional hook invoked when an automation run's spawned thread settles.
 	onThreadRunEndMu sync.RWMutex
 	onThreadRunEnd   func(threadID string, status protocol.RunStatus, errMsg string)
+
+	// Automatic idle compaction before prompt cache expiry.
+	idleCompactEnabled atomic.Bool
+	compactCheck       chan string
+	compactRescan      chan struct{}
+	compactDueCh       chan compactDue
+	compactDone        chan string
+	compactMu          sync.Mutex
+	activeCompactions  map[string]*activeIdleCompaction
+	silentCompactedRun map[string]string
 }
 
 // activeSession tracks a live provider subprocess session attached to one thread.
@@ -158,6 +168,7 @@ type activeSession struct {
 	threadID          string
 	providerID        string
 	modelID           string
+	speed             protocol.ModelSpeed
 	permissionMode    protocol.PermissionMode
 	cwd               string
 	providerSessionID string
@@ -178,9 +189,10 @@ type activeSession struct {
 	assistantReason  strings.Builder
 	textRedactHeld   string
 	reasonRedactHeld string
-	lastFlush        time.Time
-	latestUsage     *protocol.TokenUsage
-	latestContext   *protocol.ContextUsage
+	lastFlush          time.Time
+	latestUsage        *protocol.TokenUsage
+	latestContext      *protocol.ContextUsage
+	latestCacheExpires time.Time
 
 	openItems    map[string]*protocol.TurnItem
 	openRequests map[string]protocol.RuntimeRequest
@@ -221,8 +233,10 @@ func NewEngine(cfg Config) (*Engine, error) {
 		cfg.Registry = provider.NewDefaultRegistry()
 	}
 
+	idleCompact := true
 	if prefs, err := cfg.Store.GetPreferences(context.Background()); err == nil {
 		cfg.KeepAwake.SetEnabled(prefs.KeepAwake)
+		idleCompact = prefs.CompactBeforeExpireEnabled()
 	}
 
 	var vault *secrets.Vault
@@ -230,27 +244,35 @@ func NewEngine(cfg Config) (*Engine, error) {
 		vault = secrets.New(secrets.Under(dataDir))
 	}
 
-	return &Engine{
-		store:         cfg.Store,
-		registry:      cfg.Registry,
-		git:           cfg.Git,
-		snapshots:     cfg.Snapshots,
-		worktrees:     cfg.Worktrees,
-		fs:            cfg.FS,
-		drive:         cfg.Drive,
-		memory:        cfg.Memory,
-		skills:        cfg.Skills,
-		hub:           cfg.Hub,
-		cmdHub:        cfg.CmdHub,
-		keepAwake:     cfg.KeepAwake,
-		vault:         vault,
-		nowFn:         cfg.Now,
-		threadLocks:   NewKeyedLock(),
-		sessions:      make(map[string]*activeSession),
-		staleSessions: make(map[string]map[string]bool),
-		lanes:         make(map[string]chan struct{}),
-		pollInterval:  cfg.EffectPollInterval,
-	}, nil
+	eng := &Engine{
+		store:              cfg.Store,
+		registry:           cfg.Registry,
+		git:                cfg.Git,
+		snapshots:          cfg.Snapshots,
+		worktrees:          cfg.Worktrees,
+		fs:                 cfg.FS,
+		drive:              cfg.Drive,
+		memory:             cfg.Memory,
+		skills:             cfg.Skills,
+		hub:                cfg.Hub,
+		cmdHub:             cfg.CmdHub,
+		keepAwake:          cfg.KeepAwake,
+		vault:              vault,
+		nowFn:              cfg.Now,
+		threadLocks:        NewKeyedLock(),
+		sessions:           make(map[string]*activeSession),
+		staleSessions:      make(map[string]map[string]bool),
+		lanes:              make(map[string]chan struct{}),
+		pollInterval:       cfg.EffectPollInterval,
+		compactCheck:       make(chan string, 64),
+		compactRescan:      make(chan struct{}, 1),
+		compactDueCh:       make(chan compactDue, 64),
+		compactDone:        make(chan string, 64),
+		activeCompactions:  make(map[string]*activeIdleCompaction),
+		silentCompactedRun: make(map[string]string),
+	}
+	eng.idleCompactEnabled.Store(idleCompact)
+	return eng, nil
 }
 
 // Hub returns the Engine's EventPubSub.
@@ -308,6 +330,26 @@ func (e *Engine) ActiveRunCount() int {
 	for _, s := range e.sessions {
 		s.mu.Lock()
 		if s.activeRunID != "" {
+			count++
+		}
+		s.mu.Unlock()
+	}
+	return count
+}
+
+// ActiveRunCountForProvider returns the number of threads with an active
+// in-flight run using providerID (case-insensitive trimmed match).
+func (e *Engine) ActiveRunCountForProvider(providerID string) int {
+	target := strings.TrimSpace(providerID)
+	if target == "" {
+		return e.ActiveRunCount()
+	}
+	e.sessionsMu.Lock()
+	defer e.sessionsMu.Unlock()
+	count := 0
+	for _, s := range e.sessions {
+		s.mu.Lock()
+		if s.activeRunID != "" && strings.EqualFold(strings.TrimSpace(s.providerID), target) {
 			count++
 		}
 		s.mu.Unlock()
@@ -397,8 +439,9 @@ func (e *Engine) StartEffectWorkers(ctx context.Context) {
 	e.workersCan = cancel
 	e.lanesMu.Unlock()
 
-	e.workersWG.Add(1)
+	e.workersWG.Add(2)
 	go e.outboxPoller(wctx)
+	go e.compactLoop(wctx)
 }
 
 // Shutdown gracefully terminates all active sessions, writes shutdown markers
@@ -570,6 +613,7 @@ type turnStartEffectPayload struct {
 	ProviderID    string   `json:"providerId"`
 	ModelID       string   `json:"modelId"`
 	Effort        string   `json:"effort,omitempty"`
+	Speed         string   `json:"speed,omitempty"`
 	Permission    string   `json:"permissionMode,omitempty"`
 	RunOrdinal    int      `json:"runOrdinal"`
 }
@@ -617,6 +661,10 @@ func (e *Engine) SendMessage(ctx context.Context, commandID string, p protocol.M
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	defer unlock()
 
+	// Preempt any in-flight silent idle compaction before handling a user message.
+	e.preemptIdleCompaction(p.ThreadID)
+	e.NotifyThreadChanged(p.ThreadID)
+
 	// Fast-path idempotence check.
 	if commandID != "" {
 		if rec, err := e.store.EventSink().GetReceipt(ctx, commandID); err == nil && rec != nil {
@@ -646,6 +694,10 @@ func (e *Engine) SendMessage(ctx context.Context, commandID string, p protocol.M
 	if effort == "" {
 		effort = prefs.DefaultEffort
 	}
+	speed := p.Speed
+	if speed == "" {
+		speed = thread.Speed
+	}
 	permMode := p.PermissionMode
 	if permMode == "" {
 		permMode = thread.PermissionMode
@@ -657,15 +709,35 @@ func (e *Engine) SendMessage(ctx context.Context, commandID string, p protocol.M
 		permMode = protocol.PermissionSupervised
 	}
 
-	// Persist provider/model changes on the thread if overridden.
-	if providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort || permMode != thread.PermissionMode {
-		_, _ = e.store.UpdateThread(ctx, protocol.ThreadUpdateParams{
+	reopenDisposition := thread.Disposition == protocol.DispositionSnoozed ||
+		thread.Disposition == protocol.DispositionSettled ||
+		thread.Settled ||
+		thread.SnoozedUntil != nil
+
+	// Persist provider/model/speed changes and auto-reopen snoozed/settled threads.
+	if providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort || speed != thread.Speed || permMode != thread.PermissionMode || reopenDisposition {
+		upd := protocol.ThreadUpdateParams{
 			ID:             thread.ID,
 			ProviderID:     &providerID,
 			ModelID:        &modelID,
 			Effort:         &effort,
+			Speed:          &speed,
 			PermissionMode: &permMode,
-		})
+		}
+		if reopenDisposition {
+			open := protocol.DispositionOpen
+			upd.Disposition = &open
+			upd.ClearSnooze = true
+		}
+		if updated, uerr := e.store.UpdateThread(ctx, upd); uerr == nil {
+			thread = updated
+		}
+		if reopenDisposition {
+			e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, protocol.HintScopes{
+				ProjectID: thread.ProjectID,
+				ThreadID:  thread.ID,
+			})
+		}
 	}
 
 	delivery := strings.ToLower(strings.TrimSpace(p.Delivery))
@@ -693,7 +765,7 @@ func (e *Engine) SendMessage(ctx context.Context, commandID string, p protocol.M
 		}
 	}
 
-	return e.startTurnLocked(ctx, commandID, thread, p, providerID, modelID, effort, permMode)
+	return e.startTurnLocked(ctx, commandID, thread, p, providerID, modelID, effort, speed, permMode)
 }
 
 func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thread protocol.Thread, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
@@ -845,6 +917,7 @@ func (e *Engine) startTurnLocked(
 	p protocol.MessageSendParams,
 	providerID, modelID string,
 	effort protocol.ReasoningEffort,
+	speed protocol.ModelSpeed,
 	permMode protocol.PermissionMode,
 ) (protocol.MessageSendResult, error) {
 	now := e.nowFn()
@@ -888,6 +961,7 @@ func (e *Engine) startTurnLocked(
 		ProviderID:    providerID,
 		ModelID:       modelID,
 		Effort:        string(effort),
+		Speed:         string(speed),
 		Permission:    string(permMode),
 		RunOrdinal:    ordinal,
 	})
@@ -980,12 +1054,13 @@ func (e *Engine) startTurnLocked(
 			{
 				SQL: `UPDATE threads
 				        SET status = ?, active_run_id = ?, needs_attention = 0,
-				            provider_id = ?, model_id = ?, effort = ?, permission_mode = ?,
+				            provider_id = ?, model_id = ?, effort = ?, speed = ?, permission_mode = ?,
+				            settled = 0, disposition = 'open', snoozed_until = NULL,
 				            last_message_at = ?, updated_at = ?
 				        WHERE id = ?`,
 				Args: []any{
 					string(protocol.ThreadStatusWorking), run.ID,
-					providerID, modelID, string(effort), string(permMode),
+					providerID, modelID, string(effort), string(speed), string(permMode),
 					now.UnixNano(), now.UnixNano(), thread.ID,
 				},
 			},
@@ -1026,6 +1101,10 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	}
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	defer unlock()
+
+	// Preempt any in-flight silent idle compaction before handling a user message.
+	e.preemptIdleCompaction(p.ThreadID)
+	e.NotifyThreadChanged(p.ThreadID)
 
 	if _, err := e.store.GetThread(ctx, p.ThreadID); err != nil {
 		return err
@@ -1388,6 +1467,10 @@ func (e *Engine) CompactThread(ctx context.Context, commandID string, p protocol
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	defer unlock()
 
+	// Preempt any in-flight silent idle compaction before handling a user message.
+	e.preemptIdleCompaction(p.ThreadID)
+	e.NotifyThreadChanged(p.ThreadID)
+
 	thread, err := e.store.GetThread(ctx, p.ThreadID)
 	if err != nil {
 		return err
@@ -1564,6 +1647,10 @@ func (e *Engine) ForkThread(ctx context.Context, commandID string, p protocol.Th
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	defer unlock()
 
+	// Preempt any in-flight silent idle compaction before handling a user message.
+	e.preemptIdleCompaction(p.ThreadID)
+	e.NotifyThreadChanged(p.ThreadID)
+
 	forked, err := e.store.ForkThread(ctx, p)
 	if err != nil {
 		return protocol.Thread{}, err
@@ -1609,6 +1696,10 @@ func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protoco
 	}
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	defer unlock()
+
+	// Preempt any in-flight silent idle compaction before handling a user message.
+	e.preemptIdleCompaction(p.ThreadID)
+	e.NotifyThreadChanged(p.ThreadID)
 
 	thread, err := e.store.GetThread(ctx, p.ThreadID)
 	if err != nil {
@@ -1926,7 +2017,7 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 
 	cwd := e.resolveThreadCwd(ctx, thread)
 
-	as, err := e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.PermissionMode(p.Permission))
+	as, err := e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission))
 	if err != nil {
 		e.failRunImmediately(ctx, thread, p.RunID, err.Error())
 		return nil
@@ -1977,6 +2068,7 @@ func (e *Engine) dispatchTurnToSession(
 	as.lastFlush = now
 	as.latestUsage = nil
 	as.latestContext = nil
+	as.latestCacheExpires = time.Time{}
 	as.openItems = make(map[string]*protocol.TurnItem)
 	as.openRequests = make(map[string]protocol.RuntimeRequest)
 	as.itemOrdinal = 0
@@ -2017,6 +2109,7 @@ func (e *Engine) dispatchTurnToSession(
 		Attachments: turnAtts,
 		Model:       p.ModelID,
 		Effort:      protocol.ReasoningEffort(p.Effort),
+		Speed:       protocol.ModelSpeed(p.Speed),
 	}); err != nil {
 		// If SendTurn fails immediately on a resumed session (e.g. `claude --resume`
 		// exited because the session ID is stale), clear the stale ID and retry once
@@ -2033,7 +2126,7 @@ func (e *Engine) dispatchTurnToSession(
 			e.evictAndCloseSession(as)
 			e.syncKeepAwake()
 
-			freshAS, startErr := e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.PermissionMode(p.Permission))
+			freshAS, startErr := e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission))
 			if startErr == nil {
 				e.dispatchTurnToSession(ctx, thread, adapter, cwd, freshAS, p, assistantMsgID, turnID, true)
 				return
@@ -2068,7 +2161,7 @@ func (e *Engine) retryTurnWithFreshSession(staleSession *activeSession, retry re
 		return
 	}
 	cwd := e.resolveThreadCwd(ctx, thread)
-	freshAS, err := e.ensureSession(ctx, thread, adapter, retry.payload.ModelID, cwd, protocol.ReasoningEffort(retry.payload.Effort), protocol.PermissionMode(retry.payload.Permission))
+	freshAS, err := e.ensureSession(ctx, thread, adapter, retry.payload.ModelID, cwd, protocol.ReasoningEffort(retry.payload.Effort), protocol.ModelSpeed(retry.payload.Speed), protocol.PermissionMode(retry.payload.Permission))
 	if err != nil {
 		e.failRunImmediately(ctx, thread, retry.payload.RunID, err.Error())
 		return
@@ -2313,6 +2406,7 @@ func (e *Engine) ensureSession(
 	adapter provider.ProviderAdapter,
 	modelID, cwd string,
 	effort protocol.ReasoningEffort,
+	speed protocol.ModelSpeed,
 	perm protocol.PermissionMode,
 ) (*activeSession, error) {
 	mcpPath, codexMCPArgs, mcpHash := e.prepareMCPConfig(ctx, thread)
@@ -2321,12 +2415,17 @@ func (e *Engine) ensureSession(
 	existing := e.sessions[thread.ID]
 	if existing != nil {
 		existing.mu.Lock()
+		speedMatches := adapter.DriverID() != provider.ClaudeDriverID || existing.speed == speed
 		reusable := !existing.closed &&
 			existing.providerID == adapter.DriverID() &&
 			existing.cwd == cwd &&
 			existing.modelID == modelID &&
 			existing.permissionMode == perm &&
-			existing.mcpConfigHash == mcpHash
+			existing.mcpConfigHash == mcpHash &&
+			speedMatches
+		if reusable {
+			existing.speed = speed
+		}
 		existing.mu.Unlock()
 		if reusable {
 			e.sessionsMu.Unlock()
@@ -2395,6 +2494,7 @@ func (e *Engine) ensureSession(
 		Cwd:               cwd,
 		Model:             modelID,
 		Effort:            effort,
+		Speed:             speed,
 		PermissionMode:    perm,
 		SystemPrompt:      systemPrompt,
 		MCPConfigPath:     mcpPath,
@@ -2422,6 +2522,7 @@ func (e *Engine) ensureSession(
 		threadID:          thread.ID,
 		providerID:        adapter.DriverID(),
 		modelID:           modelID,
+		speed:             speed,
 		permissionMode:    perm,
 		cwd:               cwd,
 		providerSessionID: sess.ProviderSessionID(),
@@ -2934,6 +3035,11 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			cu := *ev.UsageUpdate.ContextUsage
 			as.latestContext = &cu
 		}
+		if !ev.UsageUpdate.CacheExpires.IsZero() {
+			as.latestCacheExpires = ev.UsageUpdate.CacheExpires.UTC()
+		} else if as.providerID == provider.ClaudeDriverID && (ev.UsageUpdate.ContextUsage != nil || u.InputTokens > 0 || u.CacheReadTokens > 0 || u.CacheWriteTokens > 0) {
+			as.latestCacheExpires = time.Time{}
+		}
 		as.mu.Unlock()
 		if ev.UsageUpdate.ContextUsage != nil {
 			_ = e.store.UpdateThreadContextUsage(ctx, as.threadID, ev.UsageUpdate.ContextUsage)
@@ -3011,6 +3117,7 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 	if usage == nil {
 		usage = as.latestUsage
 	}
+	cacheExpires := as.latestCacheExpires
 	openItems := make([]protocol.TurnItem, 0, len(as.openItems))
 	for _, it := range as.openItems {
 		openItems = append(openItems, *it)
@@ -3145,8 +3252,25 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 	// 4. Update Run + Thread projections in SQLite.
 	_ = e.store.UpdateRunStatus(ctx, runID, runStatus, providerSessionID, errMsg, usage, &now)
 	_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, threadStatus, "", false)
+	_ = e.store.UpdateThreadLastTurnEndedAt(ctx, as.threadID, now)
+	if runStatus == protocol.RunStatusCompleted && !cacheExpires.IsZero() {
+		ce := cacheExpires.UTC()
+		_ = e.store.UpdateThreadCacheExpires(ctx, as.threadID, &ce)
+	} else {
+		_ = e.store.UpdateThreadCacheExpires(ctx, as.threadID, nil)
+	}
 
 	thread, _ := e.store.GetThread(ctx, as.threadID)
+	if thread.Disposition == protocol.DispositionSnoozed || thread.SnoozedUntil != nil {
+		open := protocol.DispositionOpen
+		if updated, uerr := e.store.UpdateThread(ctx, protocol.ThreadUpdateParams{
+			ID:          as.threadID,
+			Disposition: &open,
+			ClearSnooze: true,
+		}); uerr == nil {
+			thread = updated
+		}
+	}
 
 	// 5. Record UsageLedger if token usage was reported.
 	if usage != nil && (usage.TotalTokens > 0 || usage.InputTokens > 0 || usage.OutputTokens > 0) {
@@ -3258,6 +3382,9 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 	if hook != nil {
 		hook(as.threadID, runStatus, errMsg)
 	}
+
+	// Re-evaluate automatic idle compaction window after turn completion.
+	e.NotifyThreadChanged(as.threadID)
 
 	// 8. Auto-drain next queued message when the turn settled cleanly.
 	if runStatus == protocol.RunStatusCompleted && !e.closed.Load() {
