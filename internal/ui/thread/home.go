@@ -659,6 +659,9 @@ func selectHomeHost(st *state.AppState, cs *composerState, hostID string) {
 	cs.WorktreePath = ""
 	cs.ShowCustomWorktreeInput = false
 	cs.RemoteProjectError = ""
+	if st != nil && st.IsCloudProviderHost(cs.HostID) {
+		cs.ShowAddProjectStrip = false
+	}
 
 	hostProjects := st.ProjectsForHost(cs.HostID)
 	if len(hostProjects) > 0 {
@@ -691,7 +694,7 @@ func selectHomeHost(st *state.AppState, cs *composerState, hostID string) {
 	}
 
 	// Lazily load remote host providers once if not yet cached.
-	if st != nil && st.Backend != nil && st.IsRemoteHost(cs.HostID) && len(st.ProvidersForHost(cs.HostID)) == 0 {
+	if st != nil && st.Backend != nil && st.IsRemoteHost(cs.HostID) && !st.IsCloudProviderHost(cs.HostID) && len(st.ProvidersForHost(cs.HostID)) == 0 {
 		if cs.HostProvidersRequested == nil {
 			cs.HostProvidersRequested = make(map[string]bool)
 		}
@@ -790,7 +793,9 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 				if showHostSelector {
 					hostLabel := st.HostDisplayName(cs.HostID)
 					hostIcon := "laptopcomputer"
-					if h, ok := st.HostByID(cs.HostID); ok && h.Kind == protocol.HostKindSandbox {
+					if st.IsCloudProviderHost(cs.HostID) {
+						hostIcon = "cloud"
+					} else if h, ok := st.HostByID(cs.HostID); ok && h.Kind == protocol.HostKindSandbox {
 						hostIcon = "cloud"
 					} else if st.IsRemoteHub() && !st.IsRemoteHost(cs.HostID) {
 						hostIcon = "server.rack"
@@ -804,6 +809,24 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 						}
 						if m.Item(localName).Subtitle(localSub).Radio(!st.IsRemoteHost(cs.HostID)).Chosen() {
 							selectHomeHost(st, cs, "")
+						}
+
+						configured := st.ConfiguredSandboxProviders()
+						if len(configured) == 1 {
+							sp := configured[0]
+							cloudID := state.CloudProviderHostID(sp.ID)
+							if m.Item("Cloud").Subtitle("New " + state.SandboxProviderShortName(sp.ID) + " sandbox").Radio(cs.HostID == cloudID).Chosen() {
+								selectHomeHost(st, cs, cloudID)
+							}
+						} else if len(configured) > 1 {
+							m.Separator()
+							m.Item("Cloud").Disabled(true)
+							for _, sp := range configured {
+								cloudID := state.CloudProviderHostID(sp.ID)
+								if m.Item(state.SandboxProviderShortName(sp.ID)).Subtitle("New cloud sandbox").Radio(cs.HostID == cloudID).Chosen() {
+									selectHomeHost(st, cs, cloudID)
+								}
+							}
 						}
 
 						var machines []protocol.Host
@@ -850,8 +873,9 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 						}
 
 						m.Separator()
-						if m.Item("+ New boat.dev sandbox…").Chosen() {
-							st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices", SubPath: "new-sandbox-boat"})
+						if m.Item("Manage Sandboxes").Chosen() {
+							st.CloseNewCaptainModal()
+							st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
 						}
 					}, ui.PopoverMenuButtonOptions{
 						At:   ui.AnchorBottomStart,
@@ -885,14 +909,16 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 							}
 						}
 					}
-					m.Separator()
-					addProjLabel := "+ Add project…"
-					if !st.IsLocalMacHost(cs.HostID) {
-						addProjLabel = "+ Add project on " + st.HostDisplayName(cs.HostID) + "…"
-					}
-					if m.Item(addProjLabel).Chosen() {
-						cs.ShowAddProjectStrip = !cs.ShowAddProjectStrip
-						cs.RemoteProjectError = ""
+					if !st.IsCloudProviderHost(cs.HostID) {
+						m.Separator()
+						addProjLabel := "+ Add project…"
+						if !st.IsLocalMacHost(cs.HostID) {
+							addProjLabel = "+ Add project on " + st.HostDisplayName(cs.HostID) + "…"
+						}
+						if m.Item(addProjLabel).Chosen() {
+							cs.ShowAddProjectStrip = !cs.ShowAddProjectStrip
+							cs.RemoteProjectError = ""
+						}
 					}
 				}, ui.PopoverMenuButtonOptions{
 					At:   ui.AnchorBottomStart,
@@ -1165,7 +1191,7 @@ func collectBranchCandidates(proj *protocol.Project, current string, fetched pro
 }
 
 func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
-	if st == nil {
+	if st == nil || cs == nil || cs.Launching {
 		return
 	}
 	wtMode := cs.RunOn
@@ -1205,12 +1231,35 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 		AttachmentIDs:  attIDs,
 	}
 
+	cloudProviderID, isCloud := state.ParseCloudProviderHostID(params.HostID)
+	timeout := 20 * time.Second
+	if isCloud {
+		timeout = 2 * time.Minute
+		st.PushToast(state.ToastInfo, "Starting cloud sandbox…", state.SandboxProviderShortName(cloudProviderID))
+	}
+
+	cs.Launching = true
 	var (
 		created      protocol.Thread
+		createdSB    protocol.SandboxCreateResult
+		hasCreatedSB bool
 		refreshedWTs []protocol.Worktree
 		refreshed    bool
 	)
-	runBackend(st, func(ctx context.Context) error {
+	runBackendWithTimeout(st, timeout, func(ctx context.Context) error {
+		if isCloud {
+			sbRes, targetHostID, err := state.EnsureCloudSandbox(ctx, st.Backend, cloudProviderID, title)
+			if err != nil {
+				return err
+			}
+			createdSB = sbRes
+			hasCreatedSB = true
+			params.HostID = targetHostID
+			params.ProjectID = ""
+			params.WorktreeMode = "scratch"
+			params.WorktreePath = ""
+			params.BaseBranch = ""
+		}
 		th, err := st.Backend.CreateThread(ctx, params)
 		if err != nil {
 			return err
@@ -1225,6 +1274,10 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 		}
 		return nil
 	}, func(err error) {
+		cs.Launching = false
+		if hasCreatedSB {
+			st.ApplyCreatedSandbox(createdSB)
+		}
 		if err != nil {
 			st.PushToast(state.ToastError, "Could not create thread", err.Error())
 			return

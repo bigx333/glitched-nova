@@ -1206,11 +1206,18 @@ func refreshAll(st *state.AppState, s *Shell) {
 }
 
 func runBackend(st *state.AppState, call func(ctx context.Context) error, onDone func(err error)) {
+	runBackendWithTimeout(st, 15*time.Second, call, onDone)
+}
+
+func runBackendWithTimeout(st *state.AppState, timeout time.Duration, call func(ctx context.Context) error, onDone func(err error)) {
 	if st == nil || st.Backend == nil || call == nil {
 		return
 	}
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
 	if st.Window() == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		err := call(ctx)
 		if onDone != nil {
@@ -1219,7 +1226,7 @@ func runBackend(st *state.AppState, call func(ctx context.Context) error, onDone
 		return
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		err := call(ctx)
 		if onDone != nil {

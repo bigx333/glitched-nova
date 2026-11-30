@@ -2,6 +2,7 @@ package shell_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -192,6 +193,53 @@ func TestSidebarActivityInboxZeroEmptyMessage(t *testing.T) {
 	}
 	if !tt.HasText("Settled") {
 		t.Fatalf("expected Settled section header when settled thread exists; texts=%q", tt.Texts())
+	}
+
+	// Settled must be pinned at the bottom of the Activity sidebar, well below Inbox
+	// and directly above the sidebar footer (Settings button).
+	inboxRect, ok := tt.Find("Inbox")
+	if !ok {
+		t.Fatal("could not find Inbox header rect")
+	}
+	settledRect, ok := tt.Find("Settled")
+	if !ok {
+		t.Fatal("could not find Settled header rect")
+	}
+	footerRect, ok := tt.Find("Settings (⌘,)")
+	if !ok {
+		t.Fatal("could not find footer Settings button rect")
+	}
+	if settledRect.Y < inboxRect.Y+300 {
+		t.Fatalf("expected Settled pinned near sidebar bottom well below Inbox; inbox=%+v settled=%+v footer=%+v", inboxRect, settledRect, footerRect)
+	}
+	if settledRect.Y+settledRect.H > footerRect.Y || footerRect.Y-(settledRect.Y+settledRect.H) > 40 {
+		t.Fatalf("expected collapsed Settled directly above footer; settled=%+v footer=%+v", settledRect, footerRect)
+	}
+
+	// Expanding many settled threads must keep Settled bounded (MaxHeight 220)
+	// so Inbox remains visible at the top of the sidebar.
+	for i := 1; i <= 15; i++ {
+		st.Threads = append(st.Threads, protocol.Thread{
+			ID:          fmt.Sprintf("th-done-%d", i),
+			Title:       fmt.Sprintf("Settled item %d", i),
+			Disposition: protocol.DispositionSettled,
+			Settled:     true,
+		})
+	}
+	tt.Frame()
+	if err := tt.Click("Settled"); err != nil {
+		t.Fatalf("click Settled header failed: %v", err)
+	}
+	expandedSettledRect, ok := tt.Find("Settled")
+	if !ok {
+		t.Fatal("could not find Settled header after expanding")
+	}
+	inboxAfterRect, ok := tt.Find("Inbox")
+	if !ok {
+		t.Fatal("expected Inbox still visible after expanding 16 settled threads")
+	}
+	if expandedSettledRect.Y <= inboxAfterRect.Y+200 {
+		t.Fatalf("expected expanded Settled scroll to remain bounded below Inbox; inbox=%+v settled=%+v footer=%+v", inboxAfterRect, expandedSettledRect, footerRect)
 	}
 }
 

@@ -1887,7 +1887,7 @@ func effortShortLabel(e protocol.ReasoningEffort) string {
 	case protocol.EffortLow:
 		return "Low"
 	case protocol.EffortMedium:
-		return "Med"
+		return "Medium"
 	case protocol.EffortHigh:
 		return "High"
 	case protocol.EffortMax, protocol.EffortXHigh:

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -320,7 +321,7 @@ func selectMobileCaptainHost(st *state.AppState, s *Shell, hostID string) {
 	}
 
 	// Lazily load remote host providers once if not cached.
-	if st != nil && st.Backend != nil && st.IsRemoteHost(s.NewCaptainHostID) && len(st.ProvidersForHost(s.NewCaptainHostID)) == 0 {
+	if st != nil && st.Backend != nil && st.IsRemoteHost(s.NewCaptainHostID) && !st.IsCloudProviderHost(s.NewCaptainHostID) && len(st.ProvidersForHost(s.NewCaptainHostID)) == 0 {
 		hid := s.NewCaptainHostID
 		if !s.NewCaptainHostProvs[hid] {
 			s.NewCaptainHostProvs[hid] = true
@@ -361,6 +362,23 @@ func renderNewCaptainSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.
 							renderMobileCaptainPill(c, p, "cap-host-local", "Host "+localLabel, localLabel, !st.IsRemoteHost(s.NewCaptainHostID), func() {
 								selectMobileCaptainHost(st, s, "")
 							})
+							configuredProviders := st.ConfiguredSandboxProviders()
+							if len(configuredProviders) == 1 {
+								sp := configuredProviders[0]
+								cloudID := state.CloudProviderHostID(sp.ID)
+								renderMobileCaptainPill(c, p, "cap-host-cloud-"+string(sp.ID), "Host Cloud", "Cloud", s.NewCaptainHostID == cloudID, func() {
+									selectMobileCaptainHost(st, s, cloudID)
+								})
+							} else if len(configuredProviders) > 1 {
+								for _, sp := range configuredProviders {
+									prov := sp
+									cloudID := state.CloudProviderHostID(prov.ID)
+									lbl := "Cloud · " + state.SandboxProviderShortName(prov.ID)
+									renderMobileCaptainPill(c, p, "cap-host-cloud-"+string(prov.ID), "Host "+lbl, lbl, s.NewCaptainHostID == cloudID, func() {
+										selectMobileCaptainHost(st, s, cloudID)
+									})
+								}
+							}
 							for _, h := range st.Hosts {
 								if h.IsLocal || h.Kind == protocol.HostKindLocal {
 									continue
@@ -436,7 +454,7 @@ func renderNewCaptainSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.
 							Gap(8).
 							Children(func() {
 								theme.Icon(c, "shield", 14, p.Amber).Shrink(0)
-								ui.Text(c, "Captains run with full autonomous access. Running locally — we recommend a sandbox.").
+								ui.Text(c, "Captains run with full autonomous access. We recommend a sandbox.").
 									FontSize(12.5).
 									TextColor(p.TextSecondary).
 									Grow(1)
@@ -528,6 +546,9 @@ func isLocalMobileCaptainHost(st *state.AppState, hostID string) bool {
 	if trimmed == "" || trimmed == "local" {
 		return true
 	}
+	if st != nil && st.IsCloudProviderHost(trimmed) {
+		return false
+	}
 	if st != nil {
 		if h, ok := st.HostByID(trimmed); ok && h != nil {
 			return h.IsLocal || h.Kind == protocol.HostKindLocal
@@ -569,13 +590,39 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 		AutoStart:      true,
 	}
 
+	cloudProviderID, isCloud := state.ParseCloudProviderHostID(params.HostID)
+	timeout := 15 * time.Second
+	if isCloud {
+		timeout = 2 * time.Minute
+		st.PushToast(state.ToastInfo, "Starting cloud sandbox…", state.SandboxProviderShortName(cloudProviderID))
+	}
+
 	s.NewCaptainBusy = true
 	s.NewCaptainError = ""
-	var created protocol.Thread
-	runBackend(st, func(ctx context.Context) error {
+	var (
+		created      protocol.Thread
+		createdSB    protocol.SandboxCreateResult
+		hasCreatedSB bool
+	)
+	runBackendWithTimeout(st, timeout, func(ctx context.Context) error {
+		if isCloud {
+			sbRes, targetHostID, err := state.EnsureCloudSandbox(ctx, st.Backend, cloudProviderID, title)
+			if err != nil {
+				return err
+			}
+			createdSB = sbRes
+			hasCreatedSB = true
+			params.HostID = targetHostID
+			params.ProjectID = ""
+			params.WorktreeMode = "scratch"
+			params.Branch = ""
+		}
 		return st.Backend.Call(ctx, protocol.MethodCaptainCreate, params, &created)
 	}, func(err error) {
 		s.NewCaptainBusy = false
+		if hasCreatedSB {
+			st.ApplyCreatedSandbox(createdSB)
+		}
 		if err != nil {
 			s.NewCaptainError = err.Error()
 			st.PushToast(state.ToastError, "Could not launch Captain", err.Error())
@@ -590,17 +637,17 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 		if created.Title == "" {
 			if title != "" {
 				created.Title = title
-			} else if pName := projectNameByID(st, projID); pName != "" {
+			} else if pName := projectNameByID(st, params.ProjectID); pName != "" {
 				created.Title = pName + " Captain"
 			} else {
 				created.Title = "Captain"
 			}
 		}
-		if created.HostID == "" && hostID != "" {
-			created.HostID = hostID
+		if created.HostID == "" && params.HostID != "" {
+			created.HostID = params.HostID
 		}
 		if created.ProjectID == "" {
-			created.ProjectID = projID
+			created.ProjectID = params.ProjectID
 		}
 		if created.ProviderID == "" {
 			created.ProviderID = params.ProviderID

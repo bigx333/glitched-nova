@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -90,7 +91,7 @@ func NewCaptainDialog(c *ui.Context, st *state.AppState) ui.Element {
 				Gap(8).
 				Children(func() {
 					theme.Icon(c, "shield", 13, pal.Amber).Shrink(0)
-					ui.Text(c, "Captains run with full autonomous access. Running locally — we recommend a sandbox.").
+					ui.Text(c, "Captains run with full autonomous access. We recommend a sandbox.").
 						FontSize(12).
 						TextColor(pal.TextSecondary).
 						Grow(1)
@@ -157,6 +158,9 @@ func isLocalCaptainHost(st *state.AppState, hostID string) bool {
 	if trimmed == "" || trimmed == "local" {
 		return true
 	}
+	if st != nil && st.IsCloudProviderHost(trimmed) {
+		return false
+	}
 	if st != nil {
 		if h, ok := st.HostByID(trimmed); ok && h != nil {
 			return h.IsLocal || h.Kind == protocol.HostKindLocal
@@ -202,12 +206,39 @@ func submitNewCaptain(st *state.AppState, ms *captainModalState) {
 		AutoStart:      true,
 	}
 
+	cloudProviderID, isCloud := state.ParseCloudProviderHostID(params.HostID)
+	timeout := 20 * time.Second
+	if isCloud {
+		timeout = 2 * time.Minute
+		st.PushToast(state.ToastInfo, "Starting cloud sandbox…", state.SandboxProviderShortName(cloudProviderID))
+	}
+
 	ms.Launching = true
-	var created protocol.Thread
-	runShellBackendResult(st, func(ctx context.Context) error {
+	var (
+		created      protocol.Thread
+		createdSB    protocol.SandboxCreateResult
+		hasCreatedSB bool
+	)
+	runShellBackendResultWithTimeout(st, timeout, func(ctx context.Context) error {
+		if isCloud {
+			sbRes, targetHostID, err := state.EnsureCloudSandbox(ctx, st.Backend, cloudProviderID, title)
+			if err != nil {
+				return err
+			}
+			createdSB = sbRes
+			hasCreatedSB = true
+			params.HostID = targetHostID
+			params.ProjectID = ""
+			params.WorktreeMode = "scratch"
+			params.WorktreePath = ""
+			params.Branch = ""
+		}
 		return st.Backend.Call(ctx, protocol.MethodCaptainCreate, params, &created)
 	}, func(err error) {
 		ms.Launching = false
+		if hasCreatedSB {
+			st.ApplyCreatedSandbox(createdSB)
+		}
 		if err != nil {
 			st.PushToast(state.ToastError, "Launch captain failed", err.Error())
 			return
@@ -220,11 +251,11 @@ func submitNewCaptain(st *state.AppState, ms *captainModalState) {
 		if created.Title == "" {
 			if title != "" {
 				created.Title = title
-			} else if projID != "" {
-				if name := sidebarProjectName(st, projID); name != "" {
+			} else if params.ProjectID != "" {
+				if name := sidebarProjectName(st, params.ProjectID); name != "" {
 					created.Title = name + " Captain"
 				} else {
-					created.Title = projID + " Captain"
+					created.Title = params.ProjectID + " Captain"
 				}
 			} else {
 				created.Title = "Captain"

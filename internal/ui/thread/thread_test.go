@@ -3,6 +3,7 @@ package thread_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"os"
 	"path/filepath"
@@ -2059,9 +2060,9 @@ func TestGlitchedTwoPaneModelPickerHoverClickAndEffort(t *testing.T) {
 	}
 	tt := ui.NewTester(view, 1180, 820)
 
-	// 1. Trigger button shows active model + Med effort pill.
-	if !tt.HasText("Claude Opus 4.6") || !tt.HasText("Med") {
-		t.Fatalf("expected trigger button with Claude Opus 4.6 and Med pill; texts=%q", tt.Texts())
+	// 1. Trigger button shows active model + Medium effort pill.
+	if !tt.HasText("Claude Opus 4.6") || !tt.HasText("Medium") {
+		t.Fatalf("expected trigger button with Claude Opus 4.6 and Medium pill; texts=%q", tt.Texts())
 	}
 
 	// 2. Open two-pane popover: all 3 live lab families appear in the left rail (Anthropic, OpenAI, Google).
@@ -2882,4 +2883,256 @@ func TestCaptainThreadComposerHidesAccessPickerAndSendsFullAccess(t *testing.T) 
 	if mb.sentMessages[0].PermissionMode != protocol.PermissionFullAccess {
 		t.Fatalf("expected Captain SendMessage PermissionMode=PermissionFullAccess, got %q", mb.sentMessages[0].PermissionMode)
 	}
+}
+
+type cloudLaunchMockBackend struct {
+	state.BaseBackend
+	mu            sync.Mutex
+	rpcMethods    []string
+	sandboxParams []protocol.SandboxCreateParams
+	threadParams  []protocol.ThreadCreateParams
+	seq           int
+}
+
+func (m *cloudLaunchMockBackend) Call(_ context.Context, method string, params any, result any) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rpcMethods = append(m.rpcMethods, method)
+	if method == protocol.MethodSandboxCreate {
+		p, _ := params.(protocol.SandboxCreateParams)
+		m.sandboxParams = append(m.sandboxParams, p)
+		m.seq++
+		hostID := fmt.Sprintf("host-cloud-%s-%d", p.ProviderID, m.seq)
+		if out, ok := result.(*protocol.SandboxCreateResult); ok {
+			*out = protocol.SandboxCreateResult{
+				Sandbox: protocol.SandboxInstance{
+					ID:         fmt.Sprintf("sb-%s-%d", p.ProviderID, m.seq),
+					ProviderID: p.ProviderID,
+					HostID:     hostID,
+					Name:       p.Name,
+					State:      "running",
+				},
+				Host: &protocol.Host{
+					ID:   hostID,
+					Name: p.Name,
+					Kind: protocol.HostKindSandbox,
+				},
+			}
+		}
+	}
+	return nil
+}
+
+func (m *cloudLaunchMockBackend) CreateThread(_ context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rpcMethods = append(m.rpcMethods, protocol.MethodThreadCreate)
+	m.threadParams = append(m.threadParams, p)
+	return protocol.Thread{
+		ID:           fmt.Sprintf("th-cloud-%d", len(m.threadParams)),
+		HostID:       p.HostID,
+		ProjectID:    p.ProjectID,
+		WorktreeMode: p.WorktreeMode,
+		Title:        p.Title,
+		Status:       protocol.ThreadStatusWorking,
+	}, nil
+}
+
+func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
+	// 1. Zero configured sandbox providers: no Cloud option; bottom link is "Manage Sandboxes".
+	t.Run("ZeroConfiguredProviders", func(t *testing.T) {
+		mb := &cloudLaunchMockBackend{}
+		st := state.NewAppState(mb)
+		st.Sound.SetMuted(true)
+		st.Hosts = []protocol.Host{
+			{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
+			{ID: "host-vps", Name: "Dev VPS", Kind: protocol.HostKindMachine},
+		}
+		st.SandboxProviders = []protocol.SandboxProviderInfo{
+			{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: false}},
+		}
+		st.SetProviders([]protocol.ProviderInfo{
+			{
+				ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			},
+		})
+
+		tt := ui.NewTester(func(c *ui.Context) {
+			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+			thread.HomeView(c, st)
+		}, 1280, 840)
+
+		if err := tt.Click("Host: This machine"); err != nil {
+			t.Fatalf("open Host menu: %v", err)
+		}
+		if tt.HasText("Cloud") || tt.HasText("+ New boat.dev sandbox…") {
+			t.Fatalf("did not expect Cloud or legacy boat.dev item with 0 configured providers; texts=%q", tt.Texts())
+		}
+		if !tt.HasText("Manage Sandboxes") {
+			t.Fatalf("expected 'Manage Sandboxes' footer item; texts=%q", tt.Texts())
+		}
+		if err := tt.ChooseMenuItem("Manage Sandboxes"); err != nil {
+			t.Fatalf("choose Manage Sandboxes: %v", err)
+		}
+		rt := st.ActiveRoute()
+		if rt.Kind != state.RouteSettings || rt.Section != "devices" || rt.SubPath != "" {
+			t.Fatalf("Manage Sandboxes navigated to %+v, want Settings/devices with empty SubPath", rt)
+		}
+	})
+
+	// 2. One configured sandbox provider: single "Cloud" option with "New boat.dev sandbox" subtitle,
+	// auto-provisions sandbox before thread.create.
+	t.Run("SingleConfiguredProviderAutoCreatesSandbox", func(t *testing.T) {
+		mb := &cloudLaunchMockBackend{}
+		st := state.NewAppState(mb)
+		st.Sound.SetMuted(true)
+		st.Hosts = []protocol.Host{
+			{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
+		}
+		st.Projects = []protocol.Project{
+			{ID: "proj-1", Name: "glitched-nova", RootPath: "/tmp/glitched-nova", DefaultBranch: "main"},
+		}
+		st.SandboxProviders = []protocol.SandboxProviderInfo{
+			{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+		}
+		st.SetProviders([]protocol.ProviderInfo{
+			{
+				ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			},
+		})
+
+		tt := ui.NewTester(func(c *ui.Context) {
+			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+			thread.HomeView(c, st)
+		}, 1280, 840)
+
+		if err := tt.Click("Host: This machine"); err != nil {
+			t.Fatalf("open Host menu: %v", err)
+		}
+		if !tt.HasText("Cloud") || !tt.HasText("New boat.dev sandbox") || !tt.HasText("Manage Sandboxes") {
+			t.Fatalf("expected Cloud with 'New boat.dev sandbox' subtitle and Manage Sandboxes; texts=%q", tt.Texts())
+		}
+		if err := tt.ChooseMenuItem("Cloud"); err != nil {
+			t.Fatalf("choose Cloud: %v", err)
+		}
+		tt.Frame()
+
+		// Pill updates to Cloud, Model Picker stays populated, and provider.list is NOT fired for cloud:boat.
+		if _, ok := tt.Find("Host: Cloud"); !ok {
+			t.Fatalf("expected Host: Cloud pill after selecting Cloud; texts=%q", tt.Texts())
+		}
+		if !tt.HasText("Claude Opus 4.6") {
+			t.Fatalf("expected Model Picker populated on Cloud host; texts=%q", tt.Texts())
+		}
+		for _, m := range mb.rpcMethods {
+			if m == protocol.MethodProviderList {
+				t.Fatalf("expected NO provider.list RPC for virtual cloud host, got %+v", mb.rpcMethods)
+			}
+		}
+
+		// Project menu omits "+ Add project…" for Cloud host.
+		if err := tt.Click("Project: No project (Scratch)"); err != nil {
+			t.Fatalf("open Project menu: %v", err)
+		}
+		if tt.HasText("+ Add project…") || tt.HasText("+ Add project on Cloud…") {
+			t.Fatalf("expected Add project omitted for Cloud host; texts=%q", tt.Texts())
+		}
+		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+
+		// Submit a prompt -> auto-creates boat sandbox then creates thread on that sandbox host.
+		if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
+			t.Fatalf("focus composer: %v", err)
+		}
+		tt.Type("Build cloud worker")
+		tt.Frame()
+		if err := tt.Click("Start"); err != nil {
+			t.Fatalf("click Start: %v", err)
+		}
+		tt.Frame()
+
+		if len(mb.sandboxParams) != 1 || mb.sandboxParams[0].ProviderID != protocol.SandboxProviderBoat || !mb.sandboxParams[0].Ephemeral {
+			t.Fatalf("expected 1 ephemeral boat sandbox.create call, got %+v", mb.sandboxParams)
+		}
+		if len(mb.threadParams) != 1 {
+			t.Fatalf("expected 1 thread.create call, got %+v", mb.threadParams)
+		}
+		tp := mb.threadParams[0]
+		if tp.HostID != "host-cloud-boat-1" || tp.ProjectID != "" || tp.WorktreeMode != "scratch" {
+			t.Fatalf("unexpected thread.create params for cloud launch: %+v", tp)
+		}
+		var launchOrder []string
+		for _, m := range mb.rpcMethods {
+			if m == protocol.MethodSandboxCreate || m == protocol.MethodThreadCreate {
+				launchOrder = append(launchOrder, m)
+			}
+		}
+		if len(launchOrder) != 2 || launchOrder[0] != protocol.MethodSandboxCreate || launchOrder[1] != protocol.MethodThreadCreate {
+			t.Fatalf("expected sandbox.create before thread.create, got order=%+v (all=%+v)", launchOrder, mb.rpcMethods)
+		}
+		if _, ok := st.HostByID("host-cloud-boat-1"); !ok || len(st.Sandboxes) != 1 {
+			t.Fatalf("expected created sandbox & host upserted in AppState; hosts=%+v sandboxes=%+v", st.Hosts, st.Sandboxes)
+		}
+	})
+
+	// 3. Multiple configured sandbox providers: Cloud section with separate provider items and "Cloud · <provider>" pill.
+	t.Run("MultipleConfiguredProvidersShowEachOption", func(t *testing.T) {
+		mb := &cloudLaunchMockBackend{}
+		st := state.NewAppState(mb)
+		st.Sound.SetMuted(true)
+		st.Hosts = []protocol.Host{
+			{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
+		}
+		st.SandboxProviders = []protocol.SandboxProviderInfo{
+			{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+			{ID: protocol.SandboxProviderDaytona, Name: "Daytona", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+		}
+		st.SetProviders([]protocol.ProviderInfo{
+			{
+				ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			},
+		})
+
+		tt := ui.NewTester(func(c *ui.Context) {
+			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+			thread.HomeView(c, st)
+		}, 1280, 840)
+
+		if err := tt.Click("Host: This machine"); err != nil {
+			t.Fatalf("open Host menu: %v", err)
+		}
+		for _, want := range []string{"Cloud", "boat.dev", "Daytona", "New cloud sandbox", "Manage Sandboxes"} {
+			if !tt.HasText(want) {
+				t.Fatalf("expected %q in multi-provider Host menu; texts=%q", want, tt.Texts())
+			}
+		}
+		if err := tt.ChooseMenuItem("Daytona"); err != nil {
+			t.Fatalf("choose Daytona: %v", err)
+		}
+		tt.Frame()
+
+		if _, ok := tt.Find("Host: Cloud · Daytona"); !ok {
+			t.Fatalf("expected 'Host: Cloud · Daytona' pill; texts=%q", tt.Texts())
+		}
+
+		if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
+			t.Fatalf("focus composer: %v", err)
+		}
+		tt.Type("Spin up Daytona box")
+		tt.Frame()
+		if err := tt.Click("Start"); err != nil {
+			t.Fatalf("click Start: %v", err)
+		}
+		tt.Frame()
+
+		if len(mb.sandboxParams) != 1 || mb.sandboxParams[0].ProviderID != protocol.SandboxProviderDaytona || !mb.sandboxParams[0].Ephemeral {
+			t.Fatalf("expected ephemeral daytona sandbox.create, got %+v", mb.sandboxParams)
+		}
+		if len(mb.threadParams) != 1 || mb.threadParams[0].HostID != "host-cloud-daytona-1" {
+			t.Fatalf("expected thread created on host-cloud-daytona-1, got %+v", mb.threadParams)
+		}
+	})
 }

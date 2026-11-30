@@ -83,6 +83,7 @@ type composerState struct {
 	TagIDs          []string
 
 	// HomeView-specific launch configuration
+	Launching               bool
 	HostID                  string
 	HostProvidersRequested  map[string]bool
 	ProjectID               string
@@ -200,6 +201,10 @@ type mentionCandidate struct {
 // window (marshaling apply via st.Dispatch), or synchronously in headless
 // ui.NewTester runs so tests remain deterministic and race-free.
 func runBackend(st *state.AppState, work func(ctx context.Context) error, apply func(err error)) {
+	runBackendWithTimeout(st, 20*time.Second, work, apply)
+}
+
+func runBackendWithTimeout(st *state.AppState, timeout time.Duration, work func(ctx context.Context) error, apply func(err error)) {
 	if st == nil {
 		return
 	}
@@ -210,8 +215,11 @@ func runBackend(st *state.AppState, work func(ctx context.Context) error, apply 
 		}
 		return
 	}
+	if timeout <= 0 {
+		timeout = 20 * time.Second
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		err := work(ctx)
 		if apply != nil {

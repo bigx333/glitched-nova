@@ -24,7 +24,7 @@ func effortPillMeta(e protocol.ReasoningEffort, p theme.Palette) (pill string, c
 	case protocol.EffortLow:
 		return "Low", info.color
 	case protocol.EffortMedium:
-		return "Med", info.color
+		return "Medium", info.color
 	case protocol.EffortHigh:
 		return "High", info.color
 	case protocol.EffortMax:

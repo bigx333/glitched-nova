@@ -822,3 +822,116 @@ func TestBaseBackendNewMethodsReturnUnavailable(t *testing.T) {
 		t.Fatalf("UpdateProviderCLI err = %v, want ErrBackendUnavailable", err)
 	}
 }
+
+type cloudSandboxTestBackend struct {
+	state.BaseBackend
+	calls []protocol.SandboxCreateParams
+}
+
+func (b *cloudSandboxTestBackend) Call(_ context.Context, method string, params any, result any) error {
+	if method != protocol.MethodSandboxCreate {
+		return nil
+	}
+	p, _ := params.(protocol.SandboxCreateParams)
+	b.calls = append(b.calls, p)
+	if out, ok := result.(*protocol.SandboxCreateResult); ok {
+		hostID := "host-sb-" + string(p.ProviderID)
+		*out = protocol.SandboxCreateResult{
+			Sandbox: protocol.SandboxInstance{
+				ID:         "sb-" + string(p.ProviderID),
+				ProviderID: p.ProviderID,
+				HostID:     hostID,
+				Name:       p.Name,
+				State:      "running",
+			},
+			Host: &protocol.Host{
+				ID:   hostID,
+				Name: p.Name,
+				Kind: protocol.HostKindSandbox,
+			},
+		}
+	}
+	return nil
+}
+
+func TestCloudProviderHostHelpersAndEnsureCloudSandbox(t *testing.T) {
+	if got := state.CloudProviderHostID(protocol.SandboxProviderBoat); got != "cloud:boat" {
+		t.Fatalf("CloudProviderHostID(boat) = %q, want cloud:boat", got)
+	}
+	if got := state.CloudProviderHostID(""); got != "" {
+		t.Fatalf("CloudProviderHostID(\"\") = %q, want empty", got)
+	}
+	if pid, ok := state.ParseCloudProviderHostID("cloud:daytona"); !ok || pid != protocol.SandboxProviderDaytona {
+		t.Fatalf("ParseCloudProviderHostID(cloud:daytona) = (%q, %v), want (daytona, true)", pid, ok)
+	}
+	if _, ok := state.ParseCloudProviderHostID("cloud:"); ok {
+		t.Fatal("expected ParseCloudProviderHostID(cloud:) to return false")
+	}
+	if _, ok := state.ParseCloudProviderHostID("host-boat-1"); ok {
+		t.Fatal("expected ParseCloudProviderHostID(host-boat-1) to return false")
+	}
+
+	st := state.NewAppState(nil)
+	st.SetProviders([]protocol.ProviderInfo{
+		{
+			ID: "claude", Name: "Claude", Available: true, Authenticated: true,
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+		},
+	})
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+		{ID: protocol.SandboxProviderDocker, Name: "Docker", Credentials: protocol.SandboxCredentialStatus{Configured: false}},
+	}
+
+	configured := st.ConfiguredSandboxProviders()
+	if len(configured) != 1 || configured[0].ID != protocol.SandboxProviderBoat {
+		t.Fatalf("ConfiguredSandboxProviders = %+v, want [boat]", configured)
+	}
+	boatCloud := state.CloudProviderHostID(protocol.SandboxProviderBoat)
+	if !st.IsCloudProviderHost(boatCloud) || !st.IsRemoteHost(boatCloud) || st.IsLocalMacHost(boatCloud) {
+		t.Fatalf("expected cloud host flags: cloud=%v remote=%v localMac=%v",
+			st.IsCloudProviderHost(boatCloud), st.IsRemoteHost(boatCloud), st.IsLocalMacHost(boatCloud))
+	}
+	if got := st.HostDisplayName(boatCloud); got != "Cloud" {
+		t.Fatalf("HostDisplayName with 1 configured provider = %q, want Cloud", got)
+	}
+
+	// Model & provider lookups fall back to local catalog for cloud hosts before creation.
+	if provs := st.ProvidersForHost(boatCloud); len(provs) != 1 || provs[0].ID != "claude" {
+		t.Fatalf("ProvidersForHost(cloud:boat) = %+v, want local claude provider", provs)
+	}
+	if mods := st.ModelsForHost(boatCloud); len(mods) != 1 || mods[0].ID != "claude-opus-4-6" {
+		t.Fatalf("ModelsForHost(cloud:boat) = %+v, want local claude-opus-4-6 model", mods)
+	}
+
+	// With >1 configured provider, display name includes provider short name.
+	st.SandboxProviders = append(st.SandboxProviders, protocol.SandboxProviderInfo{
+		ID: protocol.SandboxProviderDaytona, Name: "Daytona", Credentials: protocol.SandboxCredentialStatus{Configured: true},
+	})
+	if got := st.HostDisplayName(boatCloud); got != "Cloud · boat.dev" {
+		t.Fatalf("HostDisplayName(cloud:boat) with 2 configured = %q, want Cloud · boat.dev", got)
+	}
+	if got := st.HostDisplayName(state.CloudProviderHostID(protocol.SandboxProviderDaytona)); got != "Cloud · Daytona" {
+		t.Fatalf("HostDisplayName(cloud:daytona) with 2 configured = %q, want Cloud · Daytona", got)
+	}
+
+	// EnsureCloudSandbox + ApplyCreatedSandbox provisions and upserts sandbox & host.
+	bk := &cloudSandboxTestBackend{}
+	res, targetHostID, err := state.EnsureCloudSandbox(context.Background(), bk, protocol.SandboxProviderDaytona, "Ship OAuth fix!")
+	if err != nil {
+		t.Fatalf("EnsureCloudSandbox failed: %v", err)
+	}
+	if targetHostID != "host-sb-daytona" {
+		t.Fatalf("targetHostID = %q, want host-sb-daytona", targetHostID)
+	}
+	if len(bk.calls) != 1 || bk.calls[0].ProviderID != protocol.SandboxProviderDaytona || !bk.calls[0].Ephemeral {
+		t.Fatalf("unexpected sandbox.create params: %+v", bk.calls)
+	}
+	st.ApplyCreatedSandbox(res)
+	if _, ok := st.HostByID("host-sb-daytona"); !ok {
+		t.Fatal("expected ApplyCreatedSandbox to upsert host-sb-daytona")
+	}
+	if len(st.Sandboxes) != 1 || st.Sandboxes[0].ID != "sb-daytona" {
+		t.Fatalf("expected ApplyCreatedSandbox to upsert sb-daytona, got %+v", st.Sandboxes)
+	}
+}

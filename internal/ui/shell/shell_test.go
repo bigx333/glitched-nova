@@ -1201,6 +1201,28 @@ func (b *captainCreateMockBackend) Call(_ context.Context, method string, params
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.calls = append(b.calls, recordedCall{Method: method, Params: params})
+	if method == protocol.MethodSandboxCreate {
+		b.seq++
+		if out, ok := result.(*protocol.SandboxCreateResult); ok {
+			p, _ := params.(protocol.SandboxCreateParams)
+			hostID := fmt.Sprintf("host-cap-sb-%s-%d", p.ProviderID, b.seq)
+			*out = protocol.SandboxCreateResult{
+				Sandbox: protocol.SandboxInstance{
+					ID:         fmt.Sprintf("sb-cap-%d", b.seq),
+					ProviderID: p.ProviderID,
+					HostID:     hostID,
+					Name:       p.Name,
+					State:      "running",
+				},
+				Host: &protocol.Host{
+					ID:   hostID,
+					Name: p.Name,
+					Kind: protocol.HostKindSandbox,
+				},
+			}
+		}
+		return nil
+	}
 	if method == protocol.MethodCaptainCreate {
 		b.seq++
 		if out, ok := result.(*protocol.Thread); ok {
@@ -1281,7 +1303,7 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 	}
 
 	// Verify compact frosted dialog shows Model, Host, Project, Run on, Branch, and local sandbox note — with NO Access picker.
-	const localSandboxNote = "Captains run with full autonomous access. Running locally — we recommend a sandbox."
+	const localSandboxNote = "Captains run with full autonomous access. We recommend a sandbox."
 	for _, want := range []string{
 		"New Captain",
 		"Starts automatically with your Captain prompt.",
@@ -1453,5 +1475,82 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 	tt.Frame()
 	if !st.ShowNewCaptainModal {
 		t.Fatal("expected Command Palette New Captain action to set st.ShowNewCaptainModal = true")
+	}
+}
+
+func TestNewCaptainModalCloudAutoSandboxLaunch(t *testing.T) {
+	mb := &captainCreateMockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
+	}
+	st.Projects = []protocol.Project{
+		{ID: "proj-1", Name: "glitched-nova", RootPath: "/tmp/glitched-nova", DefaultBranch: "main"},
+	}
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+	}
+	st.SetProviders([]protocol.ProviderInfo{
+		{
+			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+		},
+	})
+	st.OpenNewCaptainModal()
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}, 1280, 820)
+
+	const localSandboxNote = "Captains run with full autonomous access. We recommend a sandbox."
+	if !tt.HasText(localSandboxNote) {
+		t.Fatalf("expected local sandbox note on local host; texts=%q", tt.Texts())
+	}
+
+	// Switch Host to Cloud -> hides local sandbox note and keeps Model picker populated.
+	if err := tt.Click("Host: This machine"); err != nil {
+		t.Fatalf("open Host menu in Captain modal: %v", err)
+	}
+	if !tt.HasText("Cloud") || !tt.HasText("New boat.dev sandbox") || !tt.HasText("Manage Sandboxes") {
+		t.Fatalf("expected Cloud and Manage Sandboxes in Captain modal Host menu; texts=%q", tt.Texts())
+	}
+	if err := tt.ChooseMenuItem("Cloud"); err != nil {
+		t.Fatalf("choose Cloud host in Captain modal: %v", err)
+	}
+	tt.Frame()
+
+	if tt.HasText(localSandboxNote) {
+		t.Fatalf("expected local sandbox note hidden when Cloud host selected; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Claude Opus 4.6") {
+		t.Fatalf("expected Model picker still populated on Cloud host; texts=%q", tt.Texts())
+	}
+
+	// Launch Captain -> calls sandbox.create first, upserts sandbox & host, then captain.create on new host.
+	if err := tt.Click("Launch Captain"); err != nil {
+		t.Fatalf("click Launch Captain: %v", err)
+	}
+	tt.Frame()
+
+	var launchCalls []recordedCall
+	for _, call := range mb.calls {
+		if call.Method == protocol.MethodSandboxCreate || call.Method == protocol.MethodCaptainCreate {
+			launchCalls = append(launchCalls, call)
+		}
+	}
+	if len(launchCalls) != 2 || launchCalls[0].Method != protocol.MethodSandboxCreate || launchCalls[1].Method != protocol.MethodCaptainCreate {
+		t.Fatalf("expected [sandbox.create, captain.create], got %+v (all=%+v)", launchCalls, mb.calls)
+	}
+	sbParams, ok := launchCalls[0].Params.(protocol.SandboxCreateParams)
+	if !ok || sbParams.ProviderID != protocol.SandboxProviderBoat || !sbParams.Ephemeral {
+		t.Fatalf("unexpected SandboxCreateParams: %+v", launchCalls[0].Params)
+	}
+	capParams, ok := launchCalls[1].Params.(protocol.CaptainCreateParams)
+	if !ok || capParams.HostID != "host-cap-sb-boat-1" || capParams.ProjectID != "" || capParams.WorktreeMode != "scratch" {
+		t.Fatalf("unexpected CaptainCreateParams for cloud launch: %+v", launchCalls[1].Params)
+	}
+	if _, ok := st.HostByID("host-cap-sb-boat-1"); !ok || len(st.Sandboxes) != 1 {
+		t.Fatalf("expected sandbox and host upserted in AppState; hosts=%+v sandboxes=%+v", st.Hosts, st.Sandboxes)
 	}
 }

@@ -31,6 +31,10 @@ func runShellBackend(st *state.AppState, fn func(ctx context.Context) error) {
 }
 
 func runShellBackendResult(st *state.AppState, work func(ctx context.Context) error, apply func(err error)) {
+	runShellBackendResultWithTimeout(st, 20*time.Second, work, apply)
+}
+
+func runShellBackendResultWithTimeout(st *state.AppState, timeout time.Duration, work func(ctx context.Context) error, apply func(err error)) {
 	if st == nil || st.Backend == nil || work == nil {
 		return
 	}
@@ -41,8 +45,11 @@ func runShellBackendResult(st *state.AppState, work func(ctx context.Context) er
 		}
 		return
 	}
+	if timeout <= 0 {
+		timeout = 20 * time.Second
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		err := work(ctx)
 		if apply != nil {
@@ -538,25 +545,49 @@ func AppSidebar(c *ui.Context, st *state.AppState) ui.Element {
 				})
 			})
 
+		var activityBuckets [4][]protocol.Thread
+		if st.Sidebar.Mode == state.SidebarModeActivity {
+			activityBuckets = collectActivityBuckets(c, st, act, filteredSidebarThreads(st))
+		}
+
 		// Scrollable Threads / Captains list
 		ui.Scroll(c.Key("sb-threads-scroll")).
 			TrackScroll(&st.Sidebar.ScrollState).
 			Grow(1).
+			Basis(0).
 			FillWidth().
 			Gap(2).
 			Children(func() {
-				if st.Sidebar.Mode == state.SidebarSplit {
+				switch st.Sidebar.Mode {
+				case state.SidebarSplit:
 					if st.Sidebar.ActiveSplitTab == state.SplitTabCaptains {
 						renderSidebarCaptains(c, st, false)
 					} else {
 						renderSidebarThreads(c, st, act)
 					}
-				} else {
-					// Both Hybrid and Activity modes keep Captains completely separate at the top.
+				case state.SidebarModeActivity:
+					// Activity mode keeps Captains at the top and Inbox / Working / Snoozed
+					// inside the top scroll area, while Settled is pinned below.
+					renderSidebarCaptains(c, st, true)
+					renderSidebarActivity(c, st, act, activityBuckets)
+				default:
+					// Hybrid mode keeps Captains completely separate at the top.
 					renderSidebarCaptains(c, st, true)
 					renderSidebarThreads(c, st, act)
 				}
 			})
+
+		// Pin Settled to the bottom of the Activity sidebar above the footer divider.
+		if st.Sidebar.Mode == state.SidebarModeActivity && len(activityBuckets[actCatSettled]) > 0 {
+			theme.Divider(c)
+			ui.Column(c.Key("sb-activity-settled-bottom")).
+				FillWidth().
+				Padding(4, 0, 2, 0).
+				Shrink(0).
+				Children(func() {
+					renderActivitySection(c, st, act, activitySettledSection, activityBuckets[actCatSettled])
+				})
+		}
 
 		theme.Divider(c)
 
@@ -960,10 +991,8 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thre
 	})
 }
 
-func renderSidebarThreads(c *ui.Context, st *state.AppState, act *sidebarActivityState) {
-	p := theme.Current(c)
+func filteredSidebarThreads(st *state.AppState) []protocol.Thread {
 	filter := strings.ToLower(strings.TrimSpace(st.Sidebar.ThreadFilter))
-
 	filtered := make([]protocol.Thread, 0, len(st.Threads))
 	for _, th := range st.Threads {
 		if th.Archived || th.Kind == protocol.ThreadKindCaptain {
@@ -974,11 +1003,13 @@ func renderSidebarThreads(c *ui.Context, st *state.AppState, act *sidebarActivit
 		}
 		filtered = append(filtered, th)
 	}
+	return filtered
+}
 
-	if st.Sidebar.Mode == state.SidebarModeActivity {
-		renderSidebarActivity(c, st, act, filtered)
-		return
-	}
+func renderSidebarThreads(c *ui.Context, st *state.AppState, act *sidebarActivityState) {
+	p := theme.Current(c)
+	filter := strings.ToLower(strings.TrimSpace(st.Sidebar.ThreadFilter))
+	filtered := filteredSidebarThreads(st)
 
 	if len(filtered) == 0 {
 		msg := "No threads yet"
@@ -1817,18 +1848,19 @@ var activitySections = []activitySectionSpec{
 		collapsible:      true,
 		defaultCollapsed: true,
 	},
-	{
-		cat:              actCatSettled,
-		key:              "activity-settled",
-		title:            "Settled",
-		svgName:          "check-circle",
-		color:            activityTintSettle,
-		collapsible:      true,
-		defaultCollapsed: true,
-	},
 }
 
-func renderSidebarActivity(c *ui.Context, st *state.AppState, act *sidebarActivityState, threads []protocol.Thread) {
+var activitySettledSection = activitySectionSpec{
+	cat:              actCatSettled,
+	key:              "activity-settled",
+	title:            "Settled",
+	svgName:          "check-circle",
+	color:            activityTintSettle,
+	collapsible:      true,
+	defaultCollapsed: true,
+}
+
+func collectActivityBuckets(c *ui.Context, st *state.AppState, act *sidebarActivityState, threads []protocol.Thread) [4][]protocol.Thread {
 	now := c.Now()
 	pruneAndScheduleGags(c, act, now)
 
@@ -1848,7 +1880,10 @@ func renderSidebarActivity(c *ui.Context, st *state.AppState, act *sidebarActivi
 			c.After(d)
 		}
 	}
+	return buckets
+}
 
+func renderSidebarActivity(c *ui.Context, st *state.AppState, act *sidebarActivityState, buckets [4][]protocol.Thread) {
 	ui.Column(c.Key("sb-activity-root")).FillWidth().Gap(6).Children(func() {
 		for _, spec := range activitySections {
 			items := buckets[spec.cat]
@@ -1966,6 +2001,19 @@ func renderActivitySection(c *ui.Context, st *state.AppState, act *sidebarActivi
 				Italic().
 				TextColor(p.TextFaint).
 				Padding(4, 10, 6, 10)
+			return
+		}
+
+		if spec.cat == actCatSettled {
+			ui.Scroll(c.Key("act-settled-scroll")).
+				FillWidth().
+				MaxHeight(220).
+				Gap(2).
+				Children(func() {
+					for _, th := range items {
+						renderActivityRow(c, st, act, th, spec)
+					}
+				})
 			return
 		}
 

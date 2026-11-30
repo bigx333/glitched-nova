@@ -69,6 +69,23 @@ func (m *mockMobileBackend) Call(_ context.Context, method string, params any, r
 			Name:       "boat-worker",
 			State:      "running",
 		}, result)
+	case protocol.MethodSandboxCreate:
+		p, _ := params.(protocol.SandboxCreateParams)
+		hostID := "host-mobile-sb-" + string(p.ProviderID)
+		return copyJSON(protocol.SandboxCreateResult{
+			Sandbox: protocol.SandboxInstance{
+				ID:         "sb-mobile-" + string(p.ProviderID),
+				ProviderID: p.ProviderID,
+				HostID:     hostID,
+				Name:       p.Name,
+				State:      "running",
+			},
+			Host: &protocol.Host{
+				ID:   hostID,
+				Name: p.Name,
+				Kind: protocol.HostKindSandbox,
+			},
+		}, result)
 	case protocol.MethodCaptainCreate:
 		p, _ := params.(protocol.CaptainCreateParams)
 		title := p.Title
@@ -1168,7 +1185,7 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 	}
 	advanceFrames(tt, 600*time.Millisecond)
 
-	const localSandboxNote = "Captains run with full autonomous access. Running locally — we recommend a sandbox."
+	const localSandboxNote = "Captains run with full autonomous access. We recommend a sandbox."
 	for _, want := range []string{
 		"New Captain",
 		"Uses built-in Captain orchestration prompts automatically.",
@@ -1256,5 +1273,103 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 	be.mu.Unlock()
 	if sentCount == 0 || lastSent.PermissionMode != protocol.PermissionFullAccess {
 		t.Fatalf("expected mobile Captain SendMessage with PermissionFullAccess, got count=%d last=%+v", sentCount, lastSent)
+	}
+}
+
+func TestMobileNewCaptainCloudAutoSandboxOptionsAndLaunch(t *testing.T) {
+	be := &mockMobileBackend{}
+	st := state.NewAppState(be)
+	st.Sound.SetMuted(true)
+	st.Projects = []protocol.Project{
+		{ID: "proj-1", Name: "glitched-nova", RootPath: "/tmp/glitched-nova", DefaultBranch: "main"},
+	}
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+	}
+	st.SetProviders([]protocol.ProviderInfo{
+		{
+			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+		},
+	})
+
+	sh := NewShell()
+	sh.ActiveTab = TabAgents
+	tt := ui.NewTester(func(c *ui.Context) {
+		RootView(c, st, sh)
+	}, 393, 852)
+
+	// Open New Captain sheet with 1 configured sandbox provider -> shows single "Cloud" pill.
+	tapByLabel(t, tt, "New Captain")
+	advanceFrames(tt, 600*time.Millisecond)
+
+	const localSandboxNote = "Captains run with full autonomous access. We recommend a sandbox."
+	if !tt.HasText(localSandboxNote) {
+		t.Fatalf("expected local sandbox note initially; texts=%q", tt.Texts())
+	}
+	if _, ok := tt.Find("Host Cloud"); !ok {
+		t.Fatalf("expected 'Host Cloud' pill with 1 configured provider; texts=%q", tt.Texts())
+	}
+
+	// Select Cloud pill -> hides local sandbox note and keeps Model list populated.
+	tapByLabel(t, tt, "Host Cloud")
+	tt.Frame()
+	if tt.HasText(localSandboxNote) {
+		t.Fatalf("expected local sandbox note hidden when Cloud selected; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Claude Opus 4.6") {
+		t.Fatalf("expected Claude Opus 4.6 still shown when Cloud selected; texts=%q", tt.Texts())
+	}
+
+	// Launch Captain -> creates ephemeral boat sandbox first, then calls captain.create on new host.
+	tapByLabel(t, tt, "Launch Captain")
+	advanceFrames(tt, 1*time.Second)
+
+	be.mu.Lock()
+	var sbCalls []protocol.SandboxCreateParams
+	var capCalls []protocol.CaptainCreateParams
+	var methodOrder []string
+	for _, call := range be.rpcCalls {
+		methodOrder = append(methodOrder, call.Method)
+		switch call.Method {
+		case protocol.MethodSandboxCreate:
+			if p, ok := call.Params.(protocol.SandboxCreateParams); ok {
+				sbCalls = append(sbCalls, p)
+			}
+		case protocol.MethodCaptainCreate:
+			if p, ok := call.Params.(protocol.CaptainCreateParams); ok {
+				capCalls = append(capCalls, p)
+			}
+		}
+	}
+	be.mu.Unlock()
+
+	if len(sbCalls) != 1 || sbCalls[0].ProviderID != protocol.SandboxProviderBoat || !sbCalls[0].Ephemeral {
+		t.Fatalf("expected 1 ephemeral boat sandbox.create call, got %+v", sbCalls)
+	}
+	if len(capCalls) != 1 || capCalls[0].HostID != "host-mobile-sb-boat" || capCalls[0].ProjectID != "" || capCalls[0].WorktreeMode != "scratch" {
+		t.Fatalf("unexpected mobile cloud CaptainCreateParams: %+v", capCalls)
+	}
+	if len(methodOrder) < 2 || methodOrder[0] != protocol.MethodSandboxCreate || methodOrder[1] != protocol.MethodCaptainCreate {
+		t.Fatalf("expected sandbox.create before captain.create, got %+v", methodOrder)
+	}
+	if _, ok := st.HostByID("host-mobile-sb-boat"); !ok || len(st.Sandboxes) != 1 {
+		t.Fatalf("expected mobile cloud sandbox & host upserted; hosts=%+v sandboxes=%+v", st.Hosts, st.Sandboxes)
+	}
+
+	// With 2 configured sandbox providers -> shows separate "Cloud · <Provider>" pills.
+	st.SandboxProviders = append(st.SandboxProviders, protocol.SandboxProviderInfo{
+		ID: protocol.SandboxProviderDaytona, Name: "Daytona", Credentials: protocol.SandboxCredentialStatus{Configured: true},
+	})
+	sh.ActiveThreadID = ""
+	sh.ActiveTab = TabAgents
+	tt.Frame()
+	tapByLabel(t, tt, "New Captain")
+	advanceFrames(tt, 600*time.Millisecond)
+	if _, ok := tt.Find("Host Cloud · boat.dev"); !ok {
+		t.Fatalf("expected 'Host Cloud · boat.dev' pill; texts=%q", tt.Texts())
+	}
+	if _, ok := tt.Find("Host Cloud · Daytona"); !ok {
+		t.Fatalf("expected 'Host Cloud · Daytona' pill; texts=%q", tt.Texts())
 	}
 }

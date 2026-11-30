@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -426,9 +427,131 @@ func (s *AppState) IsRemoteHost(hostID string) bool {
 	return true
 }
 
+// CloudProviderHostPrefix prefixes virtual host IDs representing on-demand
+// cloud sandbox launches (e.g. "cloud:boat", "cloud:daytona").
+const CloudProviderHostPrefix = "cloud:"
+
+// CloudProviderHostID returns the virtual host ID for launching a fresh cloud
+// sandbox on provider id, or "" when id is empty.
+func CloudProviderHostID(id protocol.SandboxProviderID) string {
+	trimmed := strings.TrimSpace(string(id))
+	if trimmed == "" {
+		return ""
+	}
+	return CloudProviderHostPrefix + trimmed
+}
+
+// ParseCloudProviderHostID extracts the sandbox provider ID from a virtual
+// cloud host ID ("cloud:<provider>").
+func ParseCloudProviderHostID(hostID string) (protocol.SandboxProviderID, bool) {
+	trimmed := strings.TrimSpace(hostID)
+	if !strings.HasPrefix(trimmed, CloudProviderHostPrefix) {
+		return "", false
+	}
+	raw := strings.TrimSpace(strings.TrimPrefix(trimmed, CloudProviderHostPrefix))
+	if raw == "" {
+		return "", false
+	}
+	return protocol.SandboxProviderID(raw), true
+}
+
+// IsCloudProviderHost reports whether hostID targets an on-demand cloud
+// sandbox provider rather than a local machine or existing host.
+func (s *AppState) IsCloudProviderHost(hostID string) bool {
+	_, ok := ParseCloudProviderHostID(hostID)
+	return ok
+}
+
+// ConfiguredSandboxProviders returns all sandbox providers with configured
+// credentials, preserving deterministic order.
+func (s *AppState) ConfiguredSandboxProviders() []protocol.SandboxProviderInfo {
+	if s == nil || len(s.SandboxProviders) == 0 {
+		return nil
+	}
+	out := make([]protocol.SandboxProviderInfo, 0, len(s.SandboxProviders))
+	for _, sp := range s.SandboxProviders {
+		if sp.Credentials.Configured {
+			out = append(out, sp)
+		}
+	}
+	return out
+}
+
+// EnsureCloudSandbox provisions a fresh ephemeral sandbox for providerID via
+// sandbox.create and returns the result alongside the resolved target host ID.
+func EnsureCloudSandbox(ctx context.Context, backend Backend, providerID protocol.SandboxProviderID, hintTitle string) (protocol.SandboxCreateResult, string, error) {
+	if backend == nil {
+		return protocol.SandboxCreateResult{}, "", ErrBackendUnavailable
+	}
+	var sbRes protocol.SandboxCreateResult
+	params := protocol.SandboxCreateParams{
+		ProviderID: providerID,
+		Name:       cloudSandboxAutoName(providerID, hintTitle),
+		Ephemeral:  true,
+	}
+	if err := backend.Call(ctx, protocol.MethodSandboxCreate, params, &sbRes); err != nil {
+		return protocol.SandboxCreateResult{}, "", err
+	}
+	targetHostID := ""
+	if sbRes.Host != nil && strings.TrimSpace(sbRes.Host.ID) != "" {
+		targetHostID = strings.TrimSpace(sbRes.Host.ID)
+	} else {
+		targetHostID = strings.TrimSpace(sbRes.Sandbox.HostID)
+	}
+	if targetHostID == "" {
+		return sbRes, "", fmt.Errorf("cloud sandbox %q did not return a target host ID", sbRes.Sandbox.ID)
+	}
+	return sbRes, targetHostID, nil
+}
+
+func cloudSandboxAutoName(providerID protocol.SandboxProviderID, hintTitle string) string {
+	var b strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(hintTitle)) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+			lastDash = false
+		case !lastDash && b.Len() > 0:
+			b.WriteByte('-')
+			lastDash = true
+		}
+		if b.Len() >= 24 {
+			break
+		}
+	}
+	if slug := strings.Trim(b.String(), "-"); slug != "" {
+		return slug
+	}
+	if pid := strings.TrimSpace(string(providerID)); pid != "" {
+		return "nova-" + pid
+	}
+	return "cloud-sandbox"
+}
+
+// ApplyCreatedSandbox upserts the sandbox and optional host returned by
+// sandbox.create into AppState.
+func (s *AppState) ApplyCreatedSandbox(res protocol.SandboxCreateResult) {
+	if s == nil {
+		return
+	}
+	if res.Sandbox.ID != "" {
+		s.UpsertSandbox(res.Sandbox)
+	}
+	if res.Host != nil && res.Host.ID != "" {
+		s.UpsertHost(*res.Host)
+	}
+}
+
 // HostDisplayName returns a concise human-readable label for hostID.
 func (s *AppState) HostDisplayName(hostID string) string {
 	trimmed := strings.TrimSpace(hostID)
+	if pid, ok := ParseCloudProviderHostID(trimmed); ok {
+		if s == nil || len(s.ConfiguredSandboxProviders()) <= 1 {
+			return "Cloud"
+		}
+		return "Cloud · " + SandboxProviderShortName(pid)
+	}
 	if !s.IsRemoteHost(trimmed) {
 		if s != nil {
 			if h, ok := s.HostByID("local"); ok && strings.TrimSpace(h.Name) != "" {
@@ -552,12 +675,12 @@ func (s *AppState) SetHostProviders(hostID string, providers []protocol.Provider
 }
 
 // ProvidersForHost returns providers scoped to hostID, falling back cleanly to
-// local providers when hostID is local or empty.
+// local providers when hostID is local, empty, or an on-demand cloud provider.
 func (s *AppState) ProvidersForHost(hostID string) []protocol.ProviderInfo {
 	if s == nil {
 		return nil
 	}
-	if !s.IsRemoteHost(hostID) {
+	if !s.IsRemoteHost(hostID) || s.IsCloudProviderHost(hostID) {
 		out := make([]protocol.ProviderInfo, 0, len(s.Providers))
 		for _, pr := range s.Providers {
 			if !s.IsRemoteHost(pr.HostID) {
@@ -584,7 +707,7 @@ func (s *AppState) ProvidersForHost(hostID string) []protocol.ProviderInfo {
 }
 
 // ModelsForHost returns deduplicated models available on hostID, falling back
-// cleanly to local models when hostID is local or empty.
+// cleanly to local models when hostID is local, empty, or an on-demand cloud provider.
 func (s *AppState) ModelsForHost(hostID string) []protocol.ModelInfo {
 	if s == nil {
 		return nil
@@ -611,7 +734,7 @@ func (s *AppState) ModelsForHost(hostID string) []protocol.ModelInfo {
 			addModel(m, pr.ID)
 		}
 	}
-	isRemote := s.IsRemoteHost(hostID)
+	isRemote := s.IsRemoteHost(hostID) && !s.IsCloudProviderHost(hostID)
 	for _, m := range s.Models {
 		if isRemote {
 			if m.HostID == hostID {
