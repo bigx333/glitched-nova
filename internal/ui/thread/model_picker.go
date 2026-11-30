@@ -148,23 +148,10 @@ func renderZapIcon(c *ui.Context, key string, size float32, speed protocol.Model
 }
 
 func modelRowSubtitle(g providerModelGroup, m protocol.ModelInfo) string {
-	parts := make([]string, 0, 3)
 	if isDefaultProviderModel(g, m) {
-		parts = append(parts, "Default")
+		return "Default"
 	}
-	if m.ContextWindow > 0 {
-		parts = append(parts, formatCompactTokens(m.ContextWindow)+" context")
-	}
-	if m.ID != "" && m.Name != "" && !strings.EqualFold(m.ID, m.Name) && len(parts) < 2 {
-		parts = append(parts, m.ID)
-	}
-	if len(parts) == 0 {
-		if lab := theme.LabName(g.ProviderID); lab != "" {
-			return lab
-		}
-		return g.ProviderName
-	}
-	return strings.Join(parts, " · ")
+	return ""
 }
 
 func twoPaneModelsHeight(groups []providerModelGroup) float32 {
@@ -498,7 +485,6 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 											}
 											row.OnClick(func() {
 												persistSelection(g.ProviderID, "")
-												cs.ShowModelPop = false
 											})
 											row.Children(func() {
 												ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(1).Children(func() {
@@ -552,7 +538,6 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 										}
 										row.OnClick(func() {
 											persistSelection(g.ProviderID, mod.ID)
-											cs.ShowModelPop = false
 										})
 										row.Children(func() {
 											ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(1).Children(func() {
@@ -561,10 +546,12 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 													FontWeight(500).
 													TextColor(p.Text).
 													SingleLine()
-												ui.Text(c, modelRowSubtitle(g, mod)).
-													FontSize(11).
-													TextColor(p.TextMuted).
-													SingleLine()
+												if sub := modelRowSubtitle(g, mod); sub != "" {
+													ui.Text(c, sub).
+														FontSize(11).
+														TextColor(p.TextMuted).
+														SingleLine()
+												}
 											})
 											if selected {
 												theme.Icon(c, "checkmark", 13, p.Accent)

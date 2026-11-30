@@ -3,6 +3,9 @@ package pages
 import (
 	"context"
 	"fmt"
+	"math"
+	"os/exec"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,12 +24,27 @@ import (
 type settingsPageState struct {
 	Scroll ui.ScrollState
 
-	// Appearance / Custom theme editor
-	CustomThemeName       string
-	CustomThemeAccent     string
-	CustomThemeBackground string
-	CustomThemeSurface    string
-	CustomThemeMode       int // 0=Light, 1=Dark
+	// Appearance / Custom theme editor & Background
+	CustomThemeOpen         bool
+	CustomThemeName         string
+	CustomThemeAccent       string
+	CustomThemeBackground   string
+	CustomThemeSurface      string
+	CustomThemeAccentCol    ui.Color
+	CustomThemeBgCol        ui.Color
+	CustomThemeSurfaceCol   ui.Color
+	customSyncedAccentHex   string
+	customSyncedBgHex       string
+	customSyncedSurfaceHex  string
+	CustomThemeMode         int // 0=Light, 1=Dark
+	BackgroundOpacityDraft  float64
+	BackgroundOpacityLoaded bool
+
+	// Instructions / Captain & Crew prompt overrides
+	CaptainPromptDraft  string
+	CrewPromptDraft     string
+	CaptainPromptLoaded bool
+	CrewPromptLoaded    bool
 
 	// Permissions cache (populated lazily or via Refresh to avoid OS calls per frame)
 	PermChecked  bool
@@ -132,8 +150,9 @@ type settingsPageState struct {
 	ExpandedSandboxProvider   protocol.SandboxProviderID
 	SandboxDrafts             map[protocol.SandboxProviderID]*sandboxCredDraft
 	SandboxCredBusy           protocol.SandboxProviderID
-	ShowNewSandbox            bool
-	NewSandboxProviderIdx     int
+	ShowNewSandbox          bool
+	ShowStoppedSandboxes    bool
+	NewSandboxProviderIdx   int
 	NewSandboxName            string
 	NewSandboxSizeIdx         int // 0=small, 1=default, 2=large, 3=xlarge
 	NewSandboxImage           string
@@ -147,12 +166,19 @@ type settingsPageState struct {
 
 func newSettingsPageState() settingsPageState {
 	return settingsPageState{
-		CustomThemeName:       "My Local Theme",
-		CustomThemeAccent:     "#8b7cf6",
-		CustomThemeBackground: "#111917",
-		CustomThemeSurface:    "#18221F",
-		CustomThemeMode:       1,
-		CompactThresholdStr:   "120000",
+		CustomThemeName:        "My Local Theme",
+		CustomThemeAccent:      "#8b7cf6",
+		CustomThemeBackground:  "#111917",
+		CustomThemeSurface:     "#18221F",
+		CustomThemeAccentCol:   ui.Hex("#8b7cf6"),
+		CustomThemeBgCol:       ui.Hex("#111917"),
+		CustomThemeSurfaceCol:  ui.Hex("#18221F"),
+		customSyncedAccentHex:  "#8b7cf6",
+		customSyncedBgHex:      "#111917",
+		customSyncedSurfaceHex: "#18221F",
+		CustomThemeMode:        1,
+		BackgroundOpacityDraft: 0.35,
+		CompactThresholdStr:    "120000",
 		ArchiveIdleDays:     "30",
 		NewStateHex:         "#6366F1",
 		SelectedDayIdx:      -1,
@@ -522,7 +548,7 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 		)
 
 		settingRowItem(c, "gen-worktree-dir", "Worktree folder", "Local base directory for Nova-managed git worktrees.", "worktree folder path git", q, func() {
-			ui.TextInput(c.Key("set-worktree-folder"), &st.Preferences.WorktreeFolder).Width(220).Height(28).Placeholder("~/.glitched-nova/worktrees")
+			ui.TextInput(c.Key("set-worktree-folder"), &st.Preferences.WorktreeFolder).Width(220).Height(30).Padding(0, 10).Placeholder("~/.glitched-nova/worktrees")
 			subtleActionButton(c, "set-wt-save", "checkmark", "Save", false, func() {
 				persistPrefs(st)
 				st.PushToast(state.ToastSuccess, "Saved", "Worktree folder updated")
@@ -533,26 +559,45 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 
 // --- 2. Appearance ---
 
+func syncColorDraft(hexStr *string, syncedHex *string, col *ui.Color, fallback ui.Color) {
+	if *col == (ui.Color{}) {
+		*col = parseColorOr(*hexStr, fallback)
+	}
+	if *hexStr != *syncedHex {
+		if parsed, ok := theme.ParseHex(*hexStr); ok {
+			*col = parsed
+		}
+		*syncedHex = *hexStr
+	}
+}
+
 func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q string) {
 	pal := theme.Current(c)
 	tk := novaStyle(pal)
 	ss := &p.Settings
+
+	syncColorDraft(&ss.CustomThemeAccent, &ss.customSyncedAccentHex, &ss.CustomThemeAccentCol, pal.Accent)
+	syncColorDraft(&ss.CustomThemeBackground, &ss.customSyncedBgHex, &ss.CustomThemeBgCol, pal.Canvas)
+	syncColorDraft(&ss.CustomThemeSurface, &ss.customSyncedSurfaceHex, &ss.CustomThemeSurfaceCol, pal.Surface)
+
+	activePresetID := st.ActiveThemePresetID()
 
 	var resetAction func()
 	if st.HasCustomThemeColors() {
 		resetAction = func() {
 			subtleActionButton(c, "app-reset-theme-bg", "arrow.counterclockwise", "Reset to default", false, func() {
 				st.ClearCustomThemeColors()
-				st.Preferences.ActiveThemeID = ""
+				st.Preferences.ActiveThemeID = theme.DefaultThemePresetID
 				st.Accent = theme.DefaultAccentName
 				st.AccentColor = theme.AccentByName(theme.DefaultAccentName)
+				ss.CustomThemeOpen = false
 				persistPrefs(st)
 				st.PushToast(state.ToastInfo, "Theme reset", "Restored default background and surface colors")
 			})
 		}
 	}
 
-	// Coordinated Themes preset gallery (replaces standalone conflicting accent swatches)
+	// Coordinated Themes preset gallery with implicit Glitched default and folded Custom card
 	novaSectionHeading(c, "Themes", resetAction)
 	cardBox(c, "set-themes-card").Children(func() {
 		ui.Text(c, "Choose a coordinated canvas, surface, and accent palette. Syncs with Explore → Themes.").
@@ -560,35 +605,170 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 			TextColor(tk.Muted1)
 
 		ui.Row(c.Key("set-themes-grid")).FillWidth().Wrap().Gap(10).Children(func() {
-			// Default (Glitched) reset card
-			isDefault := st.Preferences.ActiveThemeID == "" || theme.NormalizeAccentName(st.Preferences.ActiveThemeID) != ""
-			defBg := ui.Hex("#0c0c0e")
-			defSurf := ui.Hex("#18181b")
-			if !pal.Dark {
-				defBg = ui.Hex("#ffffff")
-				defSurf = ui.Hex("#f6f6f7")
-			}
-			defAcc := theme.DefaultDarkAccent
-			renderSettingsThemeCard(c, "default", "Default (Glitched)", "system", defBg, defSurf, defAcc, isDefault, pal, tk, func() {
-				st.ClearCustomThemeColors()
-				st.Preferences.ActiveThemeID = ""
-				st.Accent = theme.DefaultAccentName
-				st.AccentColor = theme.AccentByName(theme.DefaultAccentName)
-				persistPrefs(st)
-				st.PushToast(state.ToastSuccess, "Theme applied", "Default (Glitched)")
-			})
-
 			for _, tp := range theme.BuiltInPresets {
 				preset := tp
-				isActive := st.Preferences.ActiveThemeID == preset.ID
+				isActive := strings.EqualFold(activePresetID, preset.ID)
 				bgCol := parseColorOr(preset.BgHex, pal.Panel)
 				surfCol := parseColorOr(preset.SurfaceHex, pal.Surface)
 				accCol := parseColorOr(preset.AccentHex, pal.Accent)
 				renderSettingsThemeCard(c, preset.ID, preset.Name, preset.Appearance, bgCol, surfCol, accCol, isActive, pal, tk, func() {
+					ss.CustomThemeOpen = false
 					applyThemePreset(st, preset)
 				})
 			}
+
+			// Folded Custom theme option card directly inside the Themes grid
+			isCustomActive := strings.HasPrefix(strings.ToLower(activePresetID), "custom-") || ss.CustomThemeOpen
+			customModeBadge := "dark"
+			if ss.CustomThemeMode == 0 {
+				customModeBadge = "light"
+			}
+			renderSettingsThemeCard(
+				c,
+				"custom",
+				"Custom",
+				customModeBadge,
+				parseColorOr(ss.CustomThemeBackground, pal.Canvas),
+				parseColorOr(ss.CustomThemeSurface, pal.Surface),
+				parseColorOr(ss.CustomThemeAccent, pal.Accent),
+				isCustomActive,
+				pal,
+				tk,
+				func() {
+					ss.CustomThemeOpen = !ss.CustomThemeOpen
+				},
+			)
 		})
+
+		// Sleek inline Custom Theme panel with native MyGo ui.ColorWell pickers
+		if ss.CustomThemeOpen {
+			ui.Column(c.Key("app-custom-theme-inline")).
+				FillWidth().
+				Padding(14).
+				Radius(novaRadiusCard).
+				Background(tk.Section).
+				Border(1, pal.BorderSubtle).
+				Gap(10).
+				Children(func() {
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+						ui.Text(c, "Custom Theme").FontSize(13.5).FontWeight(500).TextColor(pal.Text)
+						ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+							ui.Segmented(c.Key("ct-mode"), &ss.CustomThemeMode, "Light", "Dark").Label("Custom theme appearance")
+							primaryActionButton(c, "ct-apply", "checkmark", "Apply & Save", func() {
+								appMode := "light"
+								if ss.CustomThemeMode == 1 {
+									appMode = "dark"
+								}
+								accentHex := nonEmpty(strings.TrimSpace(ss.CustomThemeAccent), "#8b7cf6")
+								bgHex := strings.TrimSpace(ss.CustomThemeBackground)
+								surfaceHex := strings.TrimSpace(ss.CustomThemeSurface)
+								name := nonEmpty(strings.TrimSpace(ss.CustomThemeName), "Custom Theme")
+								preset := theme.Preset{
+									ID:         "custom-" + strings.ToLower(strings.ReplaceAll(nonEmpty(strings.TrimSpace(ss.CustomThemeName), "theme"), " ", "-")),
+									Name:       name,
+									Appearance: appMode,
+									AccentHex:  accentHex,
+									BgHex:      bgHex,
+									SurfaceHex: surfaceHex,
+								}
+								tokens := map[string]string{"accent": accentHex}
+								if bgHex != "" {
+									tokens["background"] = bgHex
+								}
+								if surfaceHex != "" {
+									tokens["surface"] = surfaceHex
+								}
+								ct := protocol.CustomTheme{
+									ID:         preset.ID,
+									Name:       preset.Name,
+									Appearance: preset.Appearance,
+									Tokens:     tokens,
+								}
+								st.UpsertCustomTheme(ct)
+								applyThemePreset(st, preset)
+								runRPC(st, func(ctx context.Context) error {
+									return st.Backend.Call(ctx, protocol.MethodSettingsThemeUpsert, ct, nil)
+								}, nil)
+							})
+						})
+					})
+
+					ui.TextInput(c.Key("ct-name"), &ss.CustomThemeName).
+						FillWidth().
+						Height(30).
+						Padding(0, 10).
+						Placeholder("Theme name").
+						Label("Custom theme name")
+
+					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+						ui.Column(c).Grow(1).Gap(4).Children(func() {
+							ui.Text(c, "Accent").FontSize(11.5).TextColor(pal.TextMuted)
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+								if ui.ColorWell(c.Key("ct-accent-well"), &ss.CustomThemeAccentCol).Label("Accent color").Changed() {
+									ss.CustomThemeAccent = theme.FormatHex(ss.CustomThemeAccentCol)
+									ss.customSyncedAccentHex = ss.CustomThemeAccent
+								}
+								if ui.TextInput(c.Key("ct-accent"), &ss.CustomThemeAccent).
+									Grow(1).
+									Height(30).
+									Padding(0, 10).
+									Placeholder("#8b7cf6").
+									Label("Accent hex").
+									Changed() {
+									if parsed, ok := theme.ParseHex(ss.CustomThemeAccent); ok {
+										ss.CustomThemeAccentCol = parsed
+									}
+									ss.customSyncedAccentHex = ss.CustomThemeAccent
+								}
+							})
+						})
+
+						ui.Column(c).Grow(1).Gap(4).Children(func() {
+							ui.Text(c, "Background").FontSize(11.5).TextColor(pal.TextMuted)
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+								if ui.ColorWell(c.Key("ct-bg-well"), &ss.CustomThemeBgCol).Label("Background color").Changed() {
+									ss.CustomThemeBackground = theme.FormatHex(ss.CustomThemeBgCol)
+									ss.customSyncedBgHex = ss.CustomThemeBackground
+								}
+								if ui.TextInput(c.Key("ct-bg"), &ss.CustomThemeBackground).
+									Grow(1).
+									Height(30).
+									Padding(0, 10).
+									Placeholder("#111917").
+									Label("Background hex").
+									Changed() {
+									if parsed, ok := theme.ParseHex(ss.CustomThemeBackground); ok {
+										ss.CustomThemeBgCol = parsed
+									}
+									ss.customSyncedBgHex = ss.CustomThemeBackground
+								}
+							})
+						})
+
+						ui.Column(c).Grow(1).Gap(4).Children(func() {
+							ui.Text(c, "Surface").FontSize(11.5).TextColor(pal.TextMuted)
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+								if ui.ColorWell(c.Key("ct-surface-well"), &ss.CustomThemeSurfaceCol).Label("Surface color").Changed() {
+									ss.CustomThemeSurface = theme.FormatHex(ss.CustomThemeSurfaceCol)
+									ss.customSyncedSurfaceHex = ss.CustomThemeSurface
+								}
+								if ui.TextInput(c.Key("ct-surface"), &ss.CustomThemeSurface).
+									Grow(1).
+									Height(30).
+									Padding(0, 10).
+									Placeholder("#18221F").
+									Label("Surface hex").
+									Changed() {
+									if parsed, ok := theme.ParseHex(ss.CustomThemeSurface); ok {
+										ss.CustomThemeSurfaceCol = parsed
+									}
+									ss.customSyncedSurfaceHex = ss.CustomThemeSurface
+								}
+							})
+						})
+					})
+				})
+		}
 	})
 
 	novaSectionHeading(c, "Appearance & typography", nil)
@@ -634,91 +814,116 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 			}
 		})
 
-		settingRowItem(
-			c,
-			"app-wind-bg",
-			"Wind background",
-			"Characters lit by a passing wind behind the chat. Move the pointer to warm the air, click to blow a ripple.",
-			"wind background characters ripple glitched ambient",
-			q,
-			func() {
-				if ui.Switch(c.Key("set-wind-background"), &st.Preferences.WindBackground).Label("Toggle Wind background").Changed() {
+		// Unified Background mode selector (Wind default, Color, Aurora, Dot Grid, Starfield, Image)
+		bgModes := []string{
+			theme.BgEffectWind,
+			theme.BgEffectColor,
+			theme.BgEffectAurora,
+			theme.BgEffectDots,
+			theme.BgEffectStars,
+			theme.BgEffectImage,
+		}
+		activeBg := st.ActiveBackgroundMode()
+		bgIdx := 0
+		for i, m := range bgModes {
+			if m == activeBg {
+				bgIdx = i
+				break
+			}
+		}
+		bgMatched := q != "" && matchesQuery(q, "Background", "wind color aurora dot grid starfield image wallpaper opacity canvas", "background effect")
+		bgBlock := ui.Column(c.Key("set-row-app-bg")).
+			FillWidth().
+			Padding(16).
+			Gap(10)
+		if bgMatched {
+			bgBlock.Background(pal.AccentSoft)
+		}
+		bgBlock.Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Wrap().Children(func() {
+				ui.Column(c).Grow(1).Gap(2).Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+						ui.Text(c, "Background").FontSize(13.5).FontWeight(500).TextColor(pal.Text)
+						if bgMatched {
+							theme.Badge(c, "Match", tk.PrimaryInk, tk.Card)
+						}
+					})
+					ui.Text(c, "Choose a live canvas effect, solid theme color, or custom wallpaper behind Home and Chat.").
+						FontSize(12.5).
+						TextColor(tk.Muted1)
+				})
+				if ui.Segmented(c.Key("set-bg-mode"), &bgIdx, "Wind", "Color", "Aurora", "Dot Grid", "Starfield", "Image").
+					Label("Background mode").
+					Changed() {
+					chosen := bgModes[bgIdx]
+					st.Preferences.BackgroundMode = chosen
+					st.Preferences.WindBackground = (chosen == theme.BgEffectWind)
 					persistPrefs(st)
 				}
-			},
-		)
-	})
+			})
 
-	// Custom Theme Editor card
-	novaSectionHeading(c, "Custom theme", nil)
-	cardBox(c, "app-custom-theme").Children(func() {
-		ui.Text(c, "Custom Theme Editor").FontSize(13.5).FontWeight(500).TextColor(pal.Text)
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key("ct-name"), &ss.CustomThemeName).Grow(1).Height(28).Placeholder("Theme name")
-			ui.Segmented(c.Key("ct-mode"), &ss.CustomThemeMode, "Light", "Dark").Label("Custom theme appearance")
-			primaryActionButton(c, "ct-apply", "checkmark", "Apply & Save", func() {
-				appMode := "light"
-				if ss.CustomThemeMode == 1 {
-					appMode = "dark"
+			if activeBg == theme.BgEffectImage {
+				if !ss.BackgroundOpacityLoaded {
+					ss.BackgroundOpacityDraft = float64(st.Preferences.EffectiveBackgroundImageOpacity())
+					ss.BackgroundOpacityLoaded = true
 				}
-				accentHex := nonEmpty(strings.TrimSpace(ss.CustomThemeAccent), "#8b7cf6")
-				bgHex := strings.TrimSpace(ss.CustomThemeBackground)
-				surfaceHex := strings.TrimSpace(ss.CustomThemeSurface)
-				name := nonEmpty(strings.TrimSpace(ss.CustomThemeName), "Custom Theme")
-				preset := theme.Preset{
-					ID:         "custom-" + strings.ToLower(strings.ReplaceAll(nonEmpty(strings.TrimSpace(ss.CustomThemeName), "theme"), " ", "-")),
-					Name:       name,
-					Appearance: appMode,
-					AccentHex:  accentHex,
-					BgHex:      bgHex,
-					SurfaceHex: surfaceHex,
-				}
-				tokens := map[string]string{"accent": accentHex}
-				if bgHex != "" {
-					tokens["background"] = bgHex
-				}
-				if surfaceHex != "" {
-					tokens["surface"] = surfaceHex
-				}
-				ct := protocol.CustomTheme{
-					ID:         preset.ID,
-					Name:       preset.Name,
-					Appearance: preset.Appearance,
-					Tokens:     tokens,
-				}
-				st.UpsertCustomTheme(ct)
-				applyThemePreset(st, preset)
-				runRPC(st, func(ctx context.Context) error {
-					return st.Backend.Call(ctx, protocol.MethodSettingsThemeUpsert, ct, nil)
-				}, nil)
-			})
-		})
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			accentPreview := parseColorOr(ss.CustomThemeAccent, pal.Accent)
-			bgPreview := parseColorOr(ss.CustomThemeBackground, pal.Canvas)
-			surfPreview := parseColorOr(ss.CustomThemeSurface, pal.Surface)
+				ui.Column(c.Key("set-bg-image-controls")).
+					FillWidth().
+					Padding(12).
+					Radius(novaRadiusControl).
+					Background(tk.Section).
+					Border(1, pal.BorderSubtle).
+					Gap(10).
+					Children(func() {
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+							imgIn := ui.TextInput(c.Key("set-bg-image-path"), &st.Preferences.BackgroundImage).
+								Grow(1).
+								Height(30).
+								Padding(0, 10).
+								Placeholder("/path/to/wallpaper.png").
+								Label("Background image path")
+							if imgIn.Submitted() {
+								persistPrefs(st)
+							}
+							subtleActionButton(c, "set-bg-image-browse", "photo", "Browse…", false, func() {
+								pickFn := OnPickBackgroundImage
+								if pickFn == nil {
+									pickFn = p.OnBrowseFile
+								}
+								if pickFn != nil {
+									pickFn(func(picked string) {
+										picked = strings.TrimSpace(picked)
+										if picked == "" {
+											return
+										}
+										st.Preferences.BackgroundImage = picked
+										persistPrefs(st)
+										st.PushToast(state.ToastSuccess, "Background updated", picked)
+									})
+								} else {
+									st.PushToast(state.ToastInfo, "Choose image", "Enter an image file path in the field.")
+								}
+							})
+							subtleActionButton(c, "set-bg-image-clear", "xmark", "Clear", false, func() {
+								st.Preferences.BackgroundImage = ""
+								persistPrefs(st)
+							})
+						})
 
-			ui.Column(c).Grow(1).Gap(4).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
-					ui.Box(c).Size(10, 10).Radius(3).Background(accentPreview).Border(0.5, pal.Border)
-					ui.Text(c, "Accent").FontSize(11.5).TextColor(pal.TextMuted)
-				})
-				ui.TextInput(c.Key("ct-accent"), &ss.CustomThemeAccent).FillWidth().Height(28).Placeholder("#8b7cf6")
-			})
-			ui.Column(c).Grow(1).Gap(4).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
-					ui.Box(c).Size(10, 10).Radius(3).Background(bgPreview).Border(0.5, pal.Border)
-					ui.Text(c, "Background").FontSize(11.5).TextColor(pal.TextMuted)
-				})
-				ui.TextInput(c.Key("ct-bg"), &ss.CustomThemeBackground).FillWidth().Height(28).Placeholder("#111917")
-			})
-			ui.Column(c).Grow(1).Gap(4).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
-					ui.Box(c).Size(10, 10).Radius(3).Background(surfPreview).Border(0.5, pal.Border)
-					ui.Text(c, "Surface").FontSize(11.5).TextColor(pal.TextMuted)
-				})
-				ui.TextInput(c.Key("ct-surface"), &ss.CustomThemeSurface).FillWidth().Height(28).Placeholder("#18221F")
-			})
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
+							ui.Text(c, "Opacity").FontSize(12).FontWeight(500).TextColor(pal.TextMuted)
+							if ui.Slider(c.Key("set-bg-image-opacity"), &ss.BackgroundOpacityDraft, 0.05, 0.85).
+								Grow(1).
+								Label("Background image opacity").
+								Changed() {
+								st.Preferences.BackgroundImageOpacity = float32(ss.BackgroundOpacityDraft)
+								persistPrefs(st)
+							}
+							pct := int(math.Round(ss.BackgroundOpacityDraft * 100))
+							ui.Textf(c, "%d%%", pct).FontSize(12).Font("monospace").TextColor(pal.TextMuted).Width(38)
+						})
+					})
+			}
 		})
 	})
 }
@@ -790,10 +995,10 @@ func (p *Pages) renderSettingsProfile(c *ui.Context, st *state.AppState, q strin
 	novaSectionHeading(c, "Local author identity", nil)
 	dividedSettingsCard(c, "set-prof-card", func() {
 		settingRowItem(c, "prof-name", "Display / Git Name", "Local author name used for issue comments and git commits.", "profile name author", q, func() {
-			ui.TextInput(c.Key("set-prof-name"), &st.Preferences.UserName).Width(240).Height(28).Placeholder("Local Developer")
+			ui.TextInput(c.Key("set-prof-name"), &st.Preferences.UserName).Width(240).Height(30).Padding(0, 10).Placeholder("Local Developer")
 		})
 		settingRowItem(c, "prof-email", "Git Email", "Local email address used in git commits.", "profile email author", q, func() {
-			ui.TextInput(c.Key("set-prof-email"), &st.Preferences.UserEmail).Width(240).Height(28).Placeholder("dev@localhost")
+			ui.TextInput(c.Key("set-prof-email"), &st.Preferences.UserEmail).Width(240).Height(30).Padding(0, 10).Placeholder("dev@localhost")
 			primaryActionButton(c, "set-prof-save", "checkmark", "Save", func() {
 				persistPrefs(st)
 				st.PushToast(state.ToastSuccess, "Profile saved", st.Preferences.UserName)
@@ -900,17 +1105,30 @@ func (p *Pages) renderSettingsNotifications(c *ui.Context, st *state.AppState, q
 						}
 						theme.Badge(c, label, fg, bg)
 						subtleActionButton(c, "perm-open-"+string(pr), "gearshape", "System Settings", false, func() {
-							openFn := p.OpenPermSetting
-							if openFn == nil {
-								openFn = permissionflow.OpenSettings
+							if p.OpenPermSetting != nil {
+								_ = p.OpenPermSetting(pr)
+								return
 							}
-							_ = openFn(pr)
+							_ = openSystemPermissionSettings(pr)
 						})
 					})
 				})
 		}
 		_ = tk
 	})
+}
+
+const macOSNotificationsSettingsURL = "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+
+var openMacOSURL = func(target string) error {
+	return exec.Command("open", target).Start()
+}
+
+func openSystemPermissionSettings(pr permissionflow.Permission) error {
+	if runtime.GOOS == "darwin" && pr == permissionflow.Notifications {
+		return openMacOSURL(macOSNotificationsSettingsURL)
+	}
+	return permissionflow.OpenSettings(pr)
 }
 
 func permissionColors(pal theme.Palette, s permissionflow.Status) (ui.Color, ui.Color) {
@@ -998,7 +1216,7 @@ func (p *Pages) renderSettingsShortcuts(c *ui.Context, st *state.AppState, q str
 					})
 					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 						if ss.RebindingAction == act {
-							ui.TextInput(c.Key("sc-rebind-in-"+act), &ss.RebindDraftKeys).Width(120).Height(26)
+							ui.TextInput(c.Key("sc-rebind-in-"+act), &ss.RebindDraftKeys).Width(120).Height(28).Padding(0, 10)
 							primaryActionButton(c, "sc-rebind-save-"+act, "checkmark", "Set", func() {
 								if strings.TrimSpace(ss.RebindDraftKeys) != "" {
 									sc.Keys = strings.TrimSpace(ss.RebindDraftKeys)
@@ -2248,6 +2466,26 @@ func (p *Pages) renderSettingsImport(c *ui.Context, st *state.AppState, q string
 
 func (p *Pages) renderSettingsInstructions(c *ui.Context, st *state.AppState, q string) {
 	pal := theme.Current(c)
+	tk := novaStyle(pal)
+	ss := &p.Settings
+
+	if !ss.CaptainPromptLoaded {
+		if strings.TrimSpace(st.Preferences.CaptainPrompt) != "" {
+			ss.CaptainPromptDraft = st.Preferences.CaptainPrompt
+		} else {
+			ss.CaptainPromptDraft = protocol.DefaultCaptainRolePrompt
+		}
+		ss.CaptainPromptLoaded = true
+	}
+	if !ss.CrewPromptLoaded {
+		if strings.TrimSpace(st.Preferences.CrewPrompt) != "" {
+			ss.CrewPromptDraft = st.Preferences.CrewPrompt
+		} else {
+			ss.CrewPromptDraft = protocol.DefaultCrewRolePrompt
+		}
+		ss.CrewPromptLoaded = true
+	}
+
 	cardBox(c, "inst-editor-card").Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 			ui.Text(c, "Global Instructions (AGENTS.md / CLAUDE.md)").FontSize(13).Bold().TextColor(pal.Text)
@@ -2264,6 +2502,90 @@ func (p *Pages) renderSettingsInstructions(c *ui.Context, st *state.AppState, q 
 			preview = "_No custom global instructions set. Workspace `AGENTS.md` and `CLAUDE.md` files are still discovered automatically._"
 		}
 		markdown.View(c.Key("inst-preview-md"), preview, &p.MarkdownOpts).FillWidth()
+	})
+
+	novaSectionHeading(c, "Captain & Crew prompts", nil)
+
+	// Captain prompt editor
+	cardBox(c, "inst-captain-prompt-card").Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
+			ui.Column(c).Grow(1).Gap(2).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+					ui.Text(c, "Captain prompt").FontSize(13.5).FontWeight(500).TextColor(pal.Text)
+					if strings.TrimSpace(st.Preferences.CaptainPrompt) != "" {
+						theme.Badge(c, "Custom", tk.PrimaryInk, pal.AccentSoft)
+					} else {
+						theme.Badge(c, "Default", tk.Muted1, tk.Secondary)
+					}
+				})
+				ui.Text(c, "System prompt injected for persistent Captain orchestration threads.").FontSize(12).TextColor(tk.Muted1)
+			})
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+				subtleActionButton(c, "inst-captain-reset", "arrow.counterclockwise", "Reset to default", false, func() {
+					st.Preferences.CaptainPrompt = ""
+					ss.CaptainPromptDraft = protocol.DefaultCaptainRolePrompt
+					persistPrefs(st)
+					st.PushToast(state.ToastInfo, "Captain prompt reset", "Restored built-in Captain orchestration prompt")
+				}).Label("Reset Captain prompt to default")
+				primaryActionButton(c, "inst-captain-save", "checkmark", "Save", func() {
+					trimmed := strings.TrimSpace(ss.CaptainPromptDraft)
+					if trimmed == "" || trimmed == strings.TrimSpace(protocol.DefaultCaptainRolePrompt) {
+						st.Preferences.CaptainPrompt = ""
+						ss.CaptainPromptDraft = protocol.DefaultCaptainRolePrompt
+					} else {
+						st.Preferences.CaptainPrompt = trimmed
+					}
+					persistPrefs(st)
+					st.PushToast(state.ToastSuccess, "Captain prompt saved", "Applied to Captain threads")
+				}).Label("Save Captain prompt")
+			})
+		})
+		ui.TextArea(c.Key("inst-captain-body"), &ss.CaptainPromptDraft).
+			FillWidth().
+			Height(140).
+			Placeholder("Captain orchestration prompt...").
+			Label("Captain prompt")
+	})
+
+	// Crew prompt editor
+	cardBox(c, "inst-crew-prompt-card").Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
+			ui.Column(c).Grow(1).Gap(2).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+					ui.Text(c, "Crew prompt").FontSize(13.5).FontWeight(500).TextColor(pal.Text)
+					if strings.TrimSpace(st.Preferences.CrewPrompt) != "" {
+						theme.Badge(c, "Custom", tk.PrimaryInk, pal.AccentSoft)
+					} else {
+						theme.Badge(c, "Default", tk.Muted1, tk.Secondary)
+					}
+				})
+				ui.Text(c, "System prompt injected for Crew worker threads spawned by a Captain.").FontSize(12).TextColor(tk.Muted1)
+			})
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+				subtleActionButton(c, "inst-crew-reset", "arrow.counterclockwise", "Reset to default", false, func() {
+					st.Preferences.CrewPrompt = ""
+					ss.CrewPromptDraft = protocol.DefaultCrewRolePrompt
+					persistPrefs(st)
+					st.PushToast(state.ToastInfo, "Crew prompt reset", "Restored built-in Crew worker prompt")
+				}).Label("Reset Crew prompt to default")
+				primaryActionButton(c, "inst-crew-save", "checkmark", "Save", func() {
+					trimmed := strings.TrimSpace(ss.CrewPromptDraft)
+					if trimmed == "" || trimmed == strings.TrimSpace(protocol.DefaultCrewRolePrompt) {
+						st.Preferences.CrewPrompt = ""
+						ss.CrewPromptDraft = protocol.DefaultCrewRolePrompt
+					} else {
+						st.Preferences.CrewPrompt = trimmed
+					}
+					persistPrefs(st)
+					st.PushToast(state.ToastSuccess, "Crew prompt saved", "Applied to Crew threads")
+				}).Label("Save Crew prompt")
+			})
+		})
+		ui.TextArea(c.Key("inst-crew-body"), &ss.CrewPromptDraft).
+			FillWidth().
+			Height(120).
+			Placeholder("Crew worker prompt...").
+			Label("Crew prompt")
 	})
 }
 
@@ -2310,10 +2632,10 @@ func (p *Pages) renderSettingsThreads(c *ui.Context, st *state.AppState, q strin
 	novaSectionHeading(c, "Thread behavior", nil)
 	dividedSettingsCard(c, "set-threads-card", func() {
 		settingRowItem(c, "th-title-prompt", "Title generation instructions", "Custom prompt guidance used when auto-naming local threads.", "title generation prompt", q, func() {
-			ui.TextInput(c.Key("set-title-prompt"), &st.Preferences.TitlePrompt).Width(260).Height(28).Placeholder("Concise 3-5 word imperative title")
+			ui.TextInput(c.Key("set-title-prompt"), &st.Preferences.TitlePrompt).Width(260).Height(30).Padding(0, 10).Placeholder("Concise 3-5 word imperative title")
 		})
 		settingRowItem(c, "th-idle-arch", "Archive idle threads (days)", "Automatically archive settled threads older than this many days.", "archive idle policy threads", q, func() {
-			ui.TextInput(c.Key("set-idle-days"), &ss.ArchiveIdleDays).Width(90).Height(28).Placeholder("30")
+			ui.TextInput(c.Key("set-idle-days"), &ss.ArchiveIdleDays).Width(90).Height(30).Padding(0, 10).Placeholder("30")
 		})
 		settingRowItem(c, "th-subagents", "Switch to existing thread tab", "Focus an already-open tab instead of duplicating when clicking a thread.", "subagent tab switch thread", q, func() {
 			if ui.Switch(c.Key("set-switch-tab"), &st.Preferences.SwitchExistingTab).Changed() {
@@ -2339,13 +2661,13 @@ func (p *Pages) renderSettingsGit(c *ui.Context, st *state.AppState, q string) {
 	novaSectionHeading(c, "Commit & branch defaults", nil)
 	dividedSettingsCard(c, "set-git-card", func() {
 		settingRowItem(c, "git-author", "Commit author name", "Default git author name for commits made from Nova.", "git author commit name", q, func() {
-			ui.TextInput(c.Key("set-git-name"), &st.Preferences.UserName).Width(220).Height(28).Placeholder("Your Name")
+			ui.TextInput(c.Key("set-git-name"), &st.Preferences.UserName).Width(220).Height(30).Padding(0, 10).Placeholder("Your Name")
 		})
 		settingRowItem(c, "git-email", "Commit author email", "Default git author email for commits.", "git email commit", q, func() {
-			ui.TextInput(c.Key("set-git-email"), &st.Preferences.UserEmail).Width(220).Height(28).Placeholder("you@example.com")
+			ui.TextInput(c.Key("set-git-email"), &st.Preferences.UserEmail).Width(220).Height(30).Padding(0, 10).Placeholder("you@example.com")
 		})
 		settingRowItem(c, "git-branch-pref", "Branch prefix", "Prefix prepended to Nova-created worktree branches (e.g. nova/ or feat/).", "git branch prefix", q, func() {
-			ui.TextInput(c.Key("set-git-branch-pref"), &st.Preferences.BranchPref).Width(160).Height(28).Placeholder("glitched-nova/")
+			ui.TextInput(c.Key("set-git-branch-pref"), &st.Preferences.BranchPref).Width(160).Height(30).Padding(0, 10).Placeholder("glitched-nova/")
 		})
 		settingRowItem(c, "git-sign", "Sign commits (GPG / SSH)", "Pass -S when committing from Nova.", "git sign gpg ssh", q, func() {
 			if ui.Switch(c.Key("set-git-sign"), &st.Preferences.GitSign).Changed() {
@@ -2398,7 +2720,7 @@ func (p *Pages) renderSettingsIssueStates(c *ui.Context, st *state.AppState, q s
 					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 						ui.Box(c).Size(10, 10).Radius(5).Background(col)
 						if ss.EditingStateID == stDef.ID {
-							ui.TextInput(c.Key("ist-edit-in-"+stDef.ID), &ss.EditingStateName).Width(160).Height(26)
+							ui.TextInput(c.Key("ist-edit-in-"+stDef.ID), &ss.EditingStateName).Width(160).Height(28).Padding(0, 10)
 							primaryActionButton(c, "ist-edit-save-"+stDef.ID, "checkmark", "Save", func() {
 								newName := strings.TrimSpace(ss.EditingStateName)
 								if newName == "" {

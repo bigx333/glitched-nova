@@ -69,6 +69,28 @@ func (m *mockMobileBackend) Call(_ context.Context, method string, params any, r
 			Name:       "boat-worker",
 			State:      "running",
 		}, result)
+	case protocol.MethodCaptainCreate:
+		p, _ := params.(protocol.CaptainCreateParams)
+		title := p.Title
+		if title == "" {
+			title = "Captain"
+		}
+		return copyJSON(protocol.Thread{
+			ID:             "cap-mobile-1",
+			Kind:           protocol.ThreadKindCaptain,
+			Title:          title,
+			HostID:         p.HostID,
+			ProjectID:      p.ProjectID,
+			WorktreeMode:   p.WorktreeMode,
+			Branch:         p.Branch,
+			ProviderID:     p.ProviderID,
+			ModelID:        p.ModelID,
+			Effort:         p.Effort,
+			Speed:          p.Speed,
+			PermissionMode: p.PermissionMode,
+			Status:         protocol.ThreadStatusWorking,
+			UpdatedAt:      time.Now(),
+		}, result)
 	}
 	return nil
 }
@@ -618,15 +640,15 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// Verify standalone Accent swatches are replaced by coordinated Themes presets.
+	// Verify standalone Accent swatches are replaced by coordinated Themes presets with Glitched default.
 	if tt.HasText("Accent") {
 		t.Fatalf("expected standalone Accent row removed from mobile Appearance; texts=%q", tt.Texts())
 	}
-	if !tt.HasText("Themes") || !tt.HasText("Default") || !tt.HasText("Glitched Dark") {
+	if !tt.HasText("Themes") || !tt.HasText("Glitched") || !tt.HasText("Glitched Dark") {
 		t.Fatalf("expected Themes presets rendered in mobile Appearance; texts=%q", tt.Texts())
 	}
 
-	// Toggle Dark theme mode and select Glitched Light / Forest Pine preset.
+	// Toggle Dark theme mode and select Glitched Light, then restore Glitched default.
 	tapByLabel(t, tt, "Dark")
 	if st.ThemeMode != "dark" || !st.DarkMode {
 		t.Fatalf("expected dark mode enabled, got mode=%q dark=%v", st.ThemeMode, st.DarkMode)
@@ -638,6 +660,17 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 	}
 	if st.ResolvedAccentColor() != theme.AccentByName("Violet") {
 		t.Fatalf("expected resolved accent color to match Glitched Light violet")
+	}
+
+	tapByLabel(t, tt, "Theme Glitched")
+	if st.Preferences.ActiveThemeID != theme.DefaultThemePresetID || !st.DarkMode {
+		t.Fatalf("expected Glitched default theme restored, got id=%q dark=%v", st.Preferences.ActiveThemeID, st.DarkMode)
+	}
+	if st.HasCustomThemeColors() {
+		t.Fatalf("expected Glitched default to use pure black dark canvas without custom overrides")
+	}
+	if st.ResolvedAccentColor() != ui.Hex("#8b7cf6") {
+		t.Fatalf("expected Glitched default accent #8b7cf6, got %v", st.ResolvedAccentColor())
 	}
 	be.mu.Lock()
 	prefsCount := len(be.prefsUpdated)
@@ -998,15 +1031,22 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 
 	tt := newPhoneTester(st, sh)
 
-	// Scroll to Appearance Wind background & Preferences section.
+	// Scroll to Appearance Background & Preferences section.
 	sh.MachinesScroll.Y = 580
 	tt.Frame()
 	tt.Frame()
 
-	// 1. Wind background toggle (no "New wind" reseed row).
-	tapByLabel(t, tt, "Toggle Wind background")
-	if !st.Preferences.WindBackground {
-		t.Fatalf("expected WindBackground=true after toggling mobile switch")
+	// 1. Unified Background mode selector (Wind default, no "New wind" reseed row).
+	if got := st.ActiveBackgroundMode(); got != theme.BgEffectWind {
+		t.Fatalf("expected default mobile background mode %q, got %q", theme.BgEffectWind, got)
+	}
+	tapByLabel(t, tt, "Background Aurora")
+	if st.Preferences.BackgroundMode != theme.BgEffectAurora || st.Preferences.WindBackground {
+		t.Fatalf("expected Aurora background mode persisted, got mode=%q wind=%v", st.Preferences.BackgroundMode, st.Preferences.WindBackground)
+	}
+	tapByLabel(t, tt, "Background Wind")
+	if st.Preferences.BackgroundMode != theme.BgEffectWind || !st.Preferences.WindBackground {
+		t.Fatalf("expected Wind background mode restored, got mode=%q wind=%v", st.Preferences.BackgroundMode, st.Preferences.WindBackground)
 	}
 	if tt.HasText("New wind") {
 		t.Fatalf("expected no New wind reseed row on mobile")
@@ -1101,5 +1141,81 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 	}
 	if _, ok := tt.Find("CLI updates icon"); ok {
 		t.Fatalf("expected header update icon hidden after Dismiss")
+	}
+}
+
+func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
+	be := &mockMobileBackend{}
+	hubs := &mockMobileHubs{}
+	st := seededAppState(be, hubs)
+	sh := NewShell()
+	sh.ActiveTab = TabAgents
+	tt := newPhoneTester(st, sh)
+
+	// Zero Promote UI on Agents tab.
+	if tt.HasText("Promote") || tt.HasText("Promote Thread") {
+		t.Fatalf("expected zero Promote UI on mobile Agents tab; texts=%q", tt.Texts())
+	}
+
+	// Tap New Captain to open the launch bottom sheet.
+	tapByLabel(t, tt, "New Captain")
+	if !sh.NewCaptainSheetOpen {
+		t.Fatalf("expected NewCaptainSheetOpen=true")
+	}
+	advanceFrames(tt, 600*time.Millisecond)
+
+	for _, want := range []string{
+		"New Captain",
+		"Uses built-in Captain orchestration prompts automatically.",
+		"Where it runs",
+		"Project",
+		"Model",
+		"Anthropic",
+		"OpenAI",
+		"Google",
+		"Access",
+		"Ask for approval",
+		"Approve for me",
+		"Full access",
+		"Launch Captain",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in mobile New Captain sheet; texts=%q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("Plan only") || tt.HasText("Promote") {
+		t.Fatalf("expected no Plan only or Promote in mobile New Captain sheet; texts=%q", tt.Texts())
+	}
+
+	// Pick model GPT-5 Codex and Full access, keep optional name empty, and launch!
+	tapByLabel(t, tt, "GPT-5 Codex, OpenAI")
+	tapByLabel(t, tt, "Captain access Full access")
+	tt.Frame()
+	tapByLabel(t, tt, "Launch Captain")
+	advanceFrames(tt, 600*time.Millisecond)
+
+	be.mu.Lock()
+	var capCalls []protocol.CaptainCreateParams
+	for _, call := range be.rpcCalls {
+		if call.Method == protocol.MethodCaptainCreate {
+			if p, ok := call.Params.(protocol.CaptainCreateParams); ok {
+				capCalls = append(capCalls, p)
+			}
+		}
+	}
+	be.mu.Unlock()
+	if len(capCalls) != 1 {
+		t.Fatalf("expected 1 captain.create RPC call, got %d", len(capCalls))
+	}
+	got := capCalls[0]
+	if got.ProjectID != "proj-1" || got.ProviderID != "codex" || got.ModelID != "gpt-5-codex" ||
+		got.PermissionMode != protocol.PermissionFullAccess || !got.AutoStart {
+		t.Fatalf("unexpected mobile CaptainCreateParams: %+v", got)
+	}
+	if sh.NewCaptainSheetOpen {
+		t.Fatalf("expected NewCaptainSheetOpen closed after launch")
+	}
+	if sh.ActiveThreadID != "cap-mobile-1" {
+		t.Fatalf("expected mobile Chat opened on new Captain thread cap-mobile-1, got %q", sh.ActiveThreadID)
 	}
 }

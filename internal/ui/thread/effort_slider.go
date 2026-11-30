@@ -563,6 +563,7 @@ func renderEffortSlider(
 			if l == level && es[l].id == current {
 				return
 			}
+			haptic() // a tick on the trackpad at each step
 			if es[l].id == protocol.EffortMax {
 				s.maxAt = c.Now()
 			}

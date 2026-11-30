@@ -339,7 +339,8 @@ func (p *Pages) renderPullListView(c *ui.Context, st *state.AppState) {
 				Bind(&ps.SearchHandle).
 				Placeholder("Filter PRs by title, branch, repo...").
 				Width(220).
-				Height(28)
+				Height(30).
+				Padding(0, 10)
 			subtleActionButton(c, "pr-refresh", "arrow.clockwise", "Refresh", false, func() {
 				repoPath := defaultRepoPath(st)
 				var res protocol.PRListResult
@@ -768,7 +769,7 @@ func (p *Pages) renderPullOverviewTab(c *ui.Context, st *state.AppState, pr *pro
 					}
 				}
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.TextInput(c.Key("pr-cm-draft"), &ps.CommentDraft).Grow(1).Height(30).Placeholder("Add a comment on #" + fmt.Sprintf("%d", pr.Number) + "...")
+					ui.TextInput(c.Key("pr-cm-draft"), &ps.CommentDraft).Grow(1).Height(30).Padding(0, 10).Placeholder("Add a comment on #" + fmt.Sprintf("%d", pr.Number) + "...")
 					primaryActionButton(c, "pr-cm-post", "checkmark", "Comment", func() {
 						body := strings.TrimSpace(ps.CommentDraft)
 						if body == "" {
@@ -1032,7 +1033,7 @@ func (p *Pages) renderPullDiffTab(c *ui.Context, st *state.AppState, pr *protoco
 					ui.Segmented(c.Key("pr-rev-event"), &ps.ReviewEvent, "Comment", "Approve", "Request Changes").Label("Review action")
 				})
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.TextInput(c.Key("pr-rev-draft"), &ps.ReviewDraft).Grow(1).Height(30).Placeholder("Leave a review comment on " + cur.Path + "...")
+					ui.TextInput(c.Key("pr-rev-draft"), &ps.ReviewDraft).Grow(1).Height(30).Padding(0, 10).Placeholder("Leave a review comment on " + cur.Path + "...")
 					primaryActionButton(c, "pr-rev-submit", "checkmark", "Submit Review", func() {
 						body := strings.TrimSpace(ps.ReviewDraft)
 						events := []string{"COMMENT", "APPROVE", "REQUEST_CHANGES"}

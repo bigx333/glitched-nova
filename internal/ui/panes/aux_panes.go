@@ -433,7 +433,8 @@ func (m *Manager) renderNestedThreadPane(c *ui.Context, st *state.AppState, pare
 			Children(func() {
 				inp := ui.TextInput(c.Key("nested-in-"+key), &aux.draftMessage).
 					Bind(&aux.draftInput).
-					Height(28).
+					Height(30).
+					Padding(0, 10).
 					Radius(novaRadiusControl).
 					Placeholder("Message " + title + "...").
 					Grow(1)

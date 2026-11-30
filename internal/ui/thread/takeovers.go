@@ -348,7 +348,8 @@ func renderClarifyTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIStat
 					inp := ui.TextInput(c.Key("clarify-other-input-"+req.ID+"-"+q.ID), &otherVal).
 						Bind(&ts.OtherInputHandle).
 						Grow(1).
-						Height(28).
+						Height(30).
+						Padding(0, 10).
 						Radius(novaRadiusControl).
 						Placeholder("Type a custom answer...").
 						FontSize(12.5)
@@ -670,7 +671,8 @@ func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 					inp := ui.TextInput(c.Key("env-in-"+req.ID+"-"+f.Key), &val).
 						Grow(1).
-						Height(28).
+						Height(30).
+						Padding(0, 10).
 						Radius(novaRadiusControl).
 						Placeholder("Enter " + f.Key).
 						FontSize(12.5)

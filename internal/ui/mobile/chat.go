@@ -1160,7 +1160,7 @@ func renderModelSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palet
 						selected := mod.ID == curModel && (curProv == "" || mod.ProviderID == curProv)
 						row := umobile.ListRow(c.Key("mod-"+mod.ProviderID+"-"+mod.ID), umobile.RowOptions{
 							Title:    nonEmpty(mod.Name, mod.ID),
-							Subtitle: theme.LabName(mod.ProviderID),
+							Subtitle: mobileModelRowSubtitle(st, hostID, mod),
 							Leading: func() {
 								theme.ProviderTile(c, mod.ProviderID, 24)
 							},
@@ -1849,6 +1849,29 @@ func shortName(s string) string {
 
 func providerDisplayName(id string) string {
 	return theme.LabName(id)
+}
+
+func isDefaultMobileModel(st *state.AppState, hostID string, mod protocol.ModelInfo) bool {
+	if st == nil || mod.ID == "" {
+		return false
+	}
+	for _, pr := range st.ProvidersForHost(hostID) {
+		if pr.ID == mod.ProviderID && pr.DefaultModel != "" && pr.DefaultModel == mod.ID {
+			return true
+		}
+	}
+	return false
+}
+
+func mobileModelRowSubtitle(st *state.AppState, hostID string, mod protocol.ModelInfo) string {
+	lab := theme.LabName(mod.ProviderID)
+	if isDefaultMobileModel(st, hostID, mod) {
+		if lab != "" {
+			return lab + " · Default"
+		}
+		return "Default"
+	}
+	return lab
 }
 
 func effortShortLabel(e protocol.ReasoningEffort) string {

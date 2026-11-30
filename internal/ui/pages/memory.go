@@ -64,7 +64,8 @@ func (p *Pages) RenderMemory(c *ui.Context, st *state.AppState) ui.Element {
 					Bind(&ms.SearchHandle).
 					Placeholder("Search memory topics...").
 					Width(210).
-					Height(28)
+					Height(30).
+					Padding(0, 10)
 				renderCheckToggle(c, "mem-show-forgotten", ms.ShowForgotten, func() {
 					ms.ShowForgotten = !ms.ShowForgotten
 				})

@@ -141,7 +141,8 @@ func (p *Pages) RenderAutomations(c *ui.Context, st *state.AppState, route state
 					Bind(&as.SearchHandle).
 					Placeholder("Search automations...").
 					Width(210).
-					Height(28)
+					Height(30).
+					Padding(0, 10)
 				renderThreadFilterMenu(c, "auto-proj-flt", "Project", as.ProjectFilter, func(m *ui.Menu) {
 					if m.Item("All projects").Radio(as.ProjectFilter == "").Chosen() {
 						as.ProjectFilter = ""

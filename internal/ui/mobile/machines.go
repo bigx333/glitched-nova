@@ -343,7 +343,8 @@ func renderAppearanceSection(c *ui.Context, st *state.AppState, p theme.Palette)
 				})
 			})
 
-		// Coordinated Theme presets (replaces standalone conflicting accent swatches)
+		// Coordinated Theme presets (Glitched is the implicit built-in default)
+		activePresetID := st.ActiveThemePresetID()
 		ui.Column(c.Key("mach-themes-row")).
 			FillWidth().
 			Padding(12, 16).
@@ -354,25 +355,9 @@ func renderAppearanceSection(c *ui.Context, st *state.AppState, p theme.Palette)
 					FillWidth().
 					Gap(8).
 					Children(func() {
-						isDefault := st.Preferences.ActiveThemeID == "" || theme.NormalizeAccentName(st.Preferences.ActiveThemeID) != ""
-						defBg := ui.Hex("#0c0c0e")
-						defSurf := ui.Hex("#18181b")
-						if !p.Dark {
-							defBg = ui.Hex("#ffffff")
-							defSurf = ui.Hex("#f6f6f7")
-						}
-						renderMobileThemeChip(c, "default", "Default", defBg, defSurf, theme.DefaultDarkAccent, isDefault, p, func() {
-							mygo.Haptics.Selection()
-							st.ClearCustomThemeColors()
-							st.Preferences.ActiveThemeID = ""
-							st.Accent = theme.DefaultAccentName
-							st.AccentColor = theme.AccentByName(theme.DefaultAccentName)
-							persistPreferences(st)
-						})
-
 						for _, tp := range theme.BuiltInPresets {
 							preset := tp
-							selected := st.Preferences.ActiveThemeID == preset.ID
+							selected := strings.EqualFold(activePresetID, preset.ID)
 							bgCol, _ := theme.ParseHex(preset.BgHex)
 							if bgCol == (ui.Color{}) {
 								bgCol = p.Canvas
@@ -394,16 +379,62 @@ func renderAppearanceSection(c *ui.Context, st *state.AppState, p theme.Palette)
 					})
 			})
 
-		// Glitched Wind background toggle
-		umobile.ListRow(c.Key("pref-wind-bg"), umobile.RowOptions{
-			Title:    "Wind background",
-			Subtitle: "Characters lit by a passing wind behind the chat",
-			Trailing: func() {
-				if umobile.Switch(c.Key("sw-wind-bg"), &st.Preferences.WindBackground).Label("Toggle Wind background").Changed() {
-					persistPreferences(st)
-				}
-			},
-		})
+		// Unified Background mode selector
+		bgOptions := []struct {
+			ID    string
+			Label string
+		}{
+			{theme.BgEffectWind, "Wind"},
+			{theme.BgEffectColor, "Color"},
+			{theme.BgEffectAurora, "Aurora"},
+			{theme.BgEffectDots, "Dot Grid"},
+			{theme.BgEffectStars, "Starfield"},
+			{theme.BgEffectImage, "Image"},
+		}
+		activeBg := st.ActiveBackgroundMode()
+		ui.Column(c.Key("pref-bg-mode")).
+			FillWidth().
+			Padding(12, 16).
+			Gap(10).
+			Children(func() {
+				ui.Text(c, "Background").FontSize(14).FontWeight(500).TextColor(p.Text)
+				ui.ScrollHorizontal(c.Key("mobile-bg-modes")).
+					FillWidth().
+					Gap(8).
+					Children(func() {
+						for _, opt := range bgOptions {
+							mode := opt
+							selected := activeBg == mode.ID
+							pill := ui.Row(c.Key("bg-chip-"+mode.ID)).
+								MinHeight(36).
+								Padding(6, 12).
+								AlignItems(ui.Center).
+								Radius(10).
+								Role(ui.RoleButton).
+								Label("Background " + mode.Label).
+								Checked(selected).
+								Shrink(0).
+								OnClick(func() {
+									mygo.Haptics.Selection()
+									st.Preferences.BackgroundMode = mode.ID
+									st.Preferences.WindBackground = (mode.ID == theme.BgEffectWind)
+									persistPreferences(st)
+								})
+							if selected {
+								pill.Background(p.AccentSoft).Border(1.5, p.Accent)
+							} else {
+								pill.Background(p.Canvas).Border(1, p.Border)
+							}
+							pill.Children(func() {
+								col := p.TextMuted
+								if selected {
+									col = p.AccentInk
+								}
+								ui.Text(c, mode.Label).FontSize(12.5).FontWeight(500).TextColor(col).SingleLine()
+							})
+						}
+					})
+			})
 	})
 }
 

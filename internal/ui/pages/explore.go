@@ -94,14 +94,15 @@ func (p *Pages) RenderExplore(c *ui.Context, st *state.AppState) ui.Element {
 				Bind(&es.SearchHandle).
 				Placeholder("Search skills, MCP servers, themes...").
 				Width(240).
-				Height(28)
+				Height(30).
+				Padding(0, 10)
 		})
 
 		switch es.ActiveTab {
 		case 1:
 			renderExploreMCPTab(c, st, es)
 		case 2:
-			renderExploreThemesTab(c, st, es)
+			p.renderExploreThemesTab(c, st, es)
 		default:
 			p.renderExploreSkillsTab(c, st, es)
 		}
@@ -432,7 +433,8 @@ func renderExploreSkillsDirectory(c *ui.Context, st *state.AppState, es *explore
 						Bind(&es.RegistryHandle).
 						Grow(1).
 						MinWidth(240).
-						Height(28).
+						Height(30).
+						Padding(0, 10).
 						Placeholder("Search skills.sh or paste owner/repo or https://skills.sh/...").
 						Label("Search skills.sh")
 					if in.Submitted() {
@@ -978,9 +980,10 @@ func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState
 	})
 }
 
-func renderExploreThemesTab(c *ui.Context, st *state.AppState, es *explorePageState) {
+func (p *Pages) renderExploreThemesTab(c *ui.Context, st *state.AppState, es *explorePageState) {
 	pal := theme.Current(c)
 	tk := novaStyle(pal)
+	activePresetID := st.ActiveThemePresetID()
 	ui.Scroll(c.Key("exp-themes-scroll")).TrackScroll(&es.ListScroll).Grow(1).FillWidth().Padding(16).Gap(14).Children(func() {
 		novaSectionHeading(c, "Color theme gallery", nil)
 		ui.Row(c.Key("exp-themes-grid")).FillWidth().Wrap().Gap(12).Children(func() {
@@ -989,7 +992,7 @@ func renderExploreThemesTab(c *ui.Context, st *state.AppState, es *explorePageSt
 					continue
 				}
 				preset := tp
-				isActive := st.Preferences.ActiveThemeID == preset.ID
+				isActive := strings.EqualFold(activePresetID, preset.ID)
 				accentCol := parseColorOr(preset.AccentHex, pal.Accent)
 				surfCol := parseColorOr(preset.SurfaceHex, pal.Surface)
 				bgCol := parseColorOr(preset.BgHex, pal.Panel)
@@ -1029,6 +1032,45 @@ func renderExploreThemesTab(c *ui.Context, st *state.AppState, es *explorePageSt
 								applyThemePreset(st, preset)
 							}).Label("Apply " + preset.Name)
 						}
+					})
+				})
+			}
+
+			// Folded Custom theme option card inside Explore -> Themes
+			if matchesQuery(es.Search, "Custom", "custom theme colors picker") {
+				isCustomActive := strings.HasPrefix(strings.ToLower(activePresetID), "custom-")
+				accentCol := parseColorOr(p.Settings.CustomThemeAccent, pal.Accent)
+				surfCol := parseColorOr(p.Settings.CustomThemeSurface, pal.Surface)
+				bgCol := parseColorOr(p.Settings.CustomThemeBackground, pal.Panel)
+				card := applyCardChrome(
+					ui.Column(c.Key("exp-theme-custom")).
+						Width(260).
+						Padding(14).
+						Gap(10),
+					tk,
+				)
+				if isCustomActive {
+					card.Border(1.5, pal.Accent)
+				}
+				card.Children(func() {
+					ui.Row(c).FillWidth().Height(54).Padding(8).Radius(novaRadiusCard).Background(bgCol).Border(0.5, tk.Border2).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Box(c).Size(24, 24).Radius(novaRadiusControl).Background(accentCol)
+							ui.Box(c).Size(24, 24).Radius(novaRadiusControl).Background(surfCol).Border(0.5, tk.Border2)
+							ui.Box(c).Size(24, 24).Radius(novaRadiusControl).Background(bgCol).Border(0.5, tk.Border2)
+						})
+						theme.Badge(c, "custom", accentCol, accentCol.Alpha(0.16))
+					})
+					ui.Column(c).Gap(2).Children(func() {
+						ui.Text(c, "Custom").FontSize(13.5).FontWeight(500).TextColor(pal.Text)
+						ui.Text(c, "Pick your own accent, background, and surface colors in Settings.").FontSize(11.5).TextColor(tk.Muted1)
+					})
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+						ui.Text(c, "Color pickers").FontSize(11).Font("monospace").TextColor(tk.Muted2)
+						subtleActionButton(c, "exp-theme-customize", "paintbrush", "Customize", false, func() {
+							p.Settings.CustomThemeOpen = true
+							st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
+						})
 					})
 				})
 			}

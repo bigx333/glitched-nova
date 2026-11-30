@@ -1489,7 +1489,8 @@ func renderAttachBar(c *ui.Context, st *state.AppState, cs *composerState, opts 
 			inp := ui.TextInput(c.Key(keyPrefix+"-attach-input"), &cs.AttachPathText).
 				Bind(&cs.AttachHandle).
 				Grow(1).
-				Height(28).
+				Height(30).
+				Padding(0, 10).
 				Placeholder("Enter file path to attach (e.g. internal/app/main.go)").
 				FontSize(12)
 			inp.OnSubmit(submitAttach)

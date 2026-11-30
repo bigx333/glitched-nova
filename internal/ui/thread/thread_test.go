@@ -362,9 +362,11 @@ func TestHomeViewEmptyProjectPickerModelAndSubmit(t *testing.T) {
 	if err := tt.Click("GPT-5.3 Codex"); err != nil {
 		t.Fatalf("click Codex model failed: %v", err)
 	}
-	if !tt.HasText("GPT-5.3 Codex") {
-		t.Fatalf("expected GPT-5.3 Codex selected; texts=%q", tt.Texts())
+	if !tt.HasText("GPT-5.3 Codex") || !tt.HasText("Effort") {
+		t.Fatalf("expected GPT-5.3 Codex selected with model popover staying open; texts=%q", tt.Texts())
 	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
 
 	// 3. Type a prompt directly into the hero composer and submit using Start button.
 	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
@@ -1290,15 +1292,26 @@ func TestHomeViewHydratedModelsAutoSelectAndNoGenericCLIDefault(t *testing.T) {
 	if tt.HasText("CLI Default") {
 		t.Fatalf("generic CLI Default must not appear in multi-provider ModelPicker; texts=%q", tt.Texts())
 	}
+	if !tt.HasText("Default") {
+		t.Fatalf("expected default model Fable 5.2 to show 'Default' subtitle; texts=%q", tt.Texts())
+	}
+	if tt.HasText("claude-fable-5-2") || tt.HasText("claude-opus-5-5") {
+		t.Fatalf("expected raw model codename slugs hidden from model rows; texts=%q", tt.Texts())
+	}
 	if err := tt.Click("OpenAI"); err != nil {
 		t.Fatalf("click OpenAI family failed: %v", err)
 	}
 	if err := tt.Click("GPT-6.2-Sol"); err != nil {
 		t.Fatalf("click GPT-6.2-Sol failed: %v", err)
 	}
-	if !tt.HasText("GPT-6.2-Sol") {
-		t.Fatalf("expected GPT-6.2-Sol selected; texts=%q", tt.Texts())
+	if !tt.HasText("GPT-6.2-Sol") || !tt.HasText("Effort") {
+		t.Fatalf("expected GPT-6.2-Sol selected with model popover staying open; texts=%q", tt.Texts())
 	}
+	if tt.HasText("gpt-6.2-sol") {
+		t.Fatalf("expected raw codename gpt-6.2-sol hidden from model rows; texts=%q", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
 
 	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
 		t.Fatalf("focus hero composer failed: %v", err)
@@ -2064,6 +2077,21 @@ func TestGlitchedTwoPaneModelPickerHoverClickAndEffort(t *testing.T) {
 	if !tt.HasText("Claude Haiku 4.5") {
 		t.Fatalf("expected Anthropic models in right pane initially; texts=%q", tt.Texts())
 	}
+	// Only the default model shows a "Default" subtitle; non-default rows omit codenames and context slugs.
+	defaultCount := 0
+	for _, txt := range tt.Texts() {
+		if txt == "Default" {
+			defaultCount++
+		}
+	}
+	if defaultCount != 1 {
+		t.Fatalf("expected exactly 1 'Default' subtitle for Claude Opus 4.6, got %d; texts=%q", defaultCount, tt.Texts())
+	}
+	for _, forbidden := range []string{"claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5", "200.0k context"} {
+		if tt.HasText(forbidden) {
+			t.Fatalf("expected subtitle codename/slug %q removed from model rows; texts=%q", forbidden, tt.Texts())
+		}
+	}
 	if !tt.HasText("Effort") || !tt.HasText("Medium") || !tt.HasText("Faster") || !tt.HasText("Smarter") {
 		t.Fatalf("expected Glitched Effort slider inside model popover; texts=%q", tt.Texts())
 	}
@@ -2102,7 +2130,8 @@ func TestGlitchedTwoPaneModelPickerHoverClickAndEffort(t *testing.T) {
 		t.Fatalf("expected Effort slider header updated to High; texts=%q", tt.Texts())
 	}
 
-	// 5. Clicking Gemini 3 Flash selects (antigravity, gemini-3-flash), persists, and closes popover.
+	// 5. Clicking Gemini 3 Flash selects (antigravity, gemini-3-flash), persists immediately,
+	// and keeps the popover open so Effort or Fast/Superfast can still be adjusted.
 	if err := tt.Click("Gemini 3 Flash"); err != nil {
 		t.Fatalf("click Gemini 3 Flash failed: %v", err)
 	}
@@ -2112,8 +2141,29 @@ func TestGlitchedTwoPaneModelPickerHoverClickAndEffort(t *testing.T) {
 	if !tt.HasText("Gemini 3 Flash") || !tt.HasText("High") {
 		t.Fatalf("expected trigger button updated to Gemini 3 Flash + High; texts=%q", tt.Texts())
 	}
+	if !tt.HasText("Gemini 3 Pro") || !tt.HasText("Effort") {
+		t.Fatalf("expected two-pane popover to stay open after model selection; texts=%q", tt.Texts())
+	}
+	googleDefaults := 0
+	for _, txt := range tt.Texts() {
+		if txt == "Default" {
+			googleDefaults++
+		}
+	}
+	if googleDefaults != 1 {
+		t.Fatalf("expected only default Google model (Gemini 3 Pro) to show 'Default', got %d; texts=%q", googleDefaults, tt.Texts())
+	}
+	for _, forbidden := range []string{"gemini-3-pro", "gemini-3-flash", "1.0M context"} {
+		if tt.HasText(forbidden) {
+			t.Fatalf("expected subtitle codename/slug %q removed from Google model rows; texts=%q", forbidden, tt.Texts())
+		}
+	}
+	// Clicking the trigger pill again toggles the popover closed cleanly.
+	if err := tt.Click("Model: Gemini 3 Flash"); err != nil {
+		t.Fatalf("toggle model picker closed via trigger pill failed: %v", err)
+	}
 	if tt.HasText("Gemini 3 Pro") {
-		t.Fatalf("expected two-pane popover closed after model selection; texts=%q", tt.Texts())
+		t.Fatalf("expected two-pane popover closed after clicking trigger pill again; texts=%q", tt.Texts())
 	}
 	assertValidRGBA(t, tt.Image())
 }
@@ -2466,7 +2516,8 @@ func TestModelPickerFastAndSuperfastModesAndRPC(t *testing.T) {
 	ct.Frame()
 	assertValidRGBA(t, ct.Image())
 
-	// Switch to Google -> Gemini 3 Pro (no speeds): Speed must auto-clear to Standard and hide speed toggles.
+	// Switch to Google -> Gemini 3 Pro (no speeds): Speed must auto-clear to Standard and hide speed toggles
+	// immediately while the popover stays open.
 	if err := ct.Click("Google"); err != nil {
 		t.Fatalf("click Google lab: %v", err)
 	}
@@ -2476,14 +2527,27 @@ func TestModelPickerFastAndSuperfastModesAndRPC(t *testing.T) {
 	if len(mb.updatedThreads) != 3 || mb.updatedThreads[2].Speed == nil || *mb.updatedThreads[2].Speed != protocol.ModelSpeedStandard {
 		t.Fatalf("expected switching to non-speed model to clear Speed via UpdateThread, got %+v", mb.updatedThreads)
 	}
-	if err := ct.Click("Model: Gemini 3 Pro"); err != nil {
-		t.Fatalf("re-open model picker on Gemini 3 Pro: %v", err)
+	if !ct.HasText("Effort") {
+		t.Fatalf("expected model popover to remain open after selecting Gemini 3 Pro; texts=%q", ct.Texts())
 	}
 	if _, okFast := ct.AccessByRole(ui.RoleSwitch, "Fast"); okFast {
 		t.Fatalf("expected Fast toggle hidden for non-speed model; texts=%q", ct.Texts())
 	}
 	if _, okSuper := ct.AccessByRole(ui.RoleSwitch, "Superfast"); okSuper {
 		t.Fatalf("expected Superfast toggle hidden for non-speed model; texts=%q", ct.Texts())
+	}
+	// Switching back to OpenAI -> GPT-5.3 Codex in the same open popover immediately restores Fast/Superfast switches.
+	if err := ct.Click("OpenAI"); err != nil {
+		t.Fatalf("click OpenAI lab while popover stays open: %v", err)
+	}
+	if err := ct.Click("GPT-5.3 Codex"); err != nil {
+		t.Fatalf("click GPT-5.3 Codex while popover stays open: %v", err)
+	}
+	if _, okFast := ct.AccessByRole(ui.RoleSwitch, "Fast"); !okFast {
+		t.Fatalf("expected Fast toggle restored while popover stayed open; texts=%q", ct.Texts())
+	}
+	if _, okSuper := ct.AccessByRole(ui.RoleSwitch, "Superfast"); !okSuper {
+		t.Fatalf("expected Superfast toggle restored while popover stayed open; texts=%q", ct.Texts())
 	}
 }
 

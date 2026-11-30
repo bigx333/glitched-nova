@@ -548,7 +548,6 @@ func runGUI(args []string) error {
 
 		pg := pages.NewPages()
 		pg.CheckPermission = permissionflow.Check
-		pg.OpenPermSetting = permissionflow.OpenSettings
 
 		routes := buildRouteRenderer(paneMgr, pg)
 		origRenderThread := routes.RenderThread
@@ -646,6 +645,32 @@ func runGUI(args []string) error {
 		pg.OnBrowseFile = func(cb func(path string)) {
 			pickFile("Choose File to Upload", "Upload", cb)
 		}
+		pages.OnPickBackgroundImage = func(cb func(path string)) {
+			if cb == nil {
+				return
+			}
+			go func() {
+				chosen, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+					Parent:      win,
+					Title:       "Choose Background Image",
+					ButtonLabel: "Choose",
+					Filters: []mygo.FileFilter{
+						{
+							Name:       "Images",
+							Extensions: []string{"png", "jpg", "jpeg", "webp", "gif", "bmp"},
+							MIMETypes:  []string{"image/*"},
+						},
+					},
+				})
+				if err != nil || len(chosen) == 0 || strings.TrimSpace(chosen[0]) == "" {
+					return
+				}
+				picked := chosen[0]
+				st.Dispatch(func() {
+					cb(picked)
+				})
+			}()
+		}
 		thread.OnPickAttachmentFile = func(cb func(path string)) {
 			pickFile("Attach File", "Attach", cb)
 		}
@@ -704,6 +729,7 @@ func runGUI(args []string) error {
 				_ = browserLn.Close()
 			}
 			backend.SetTraySyncFunc(nil)
+			pages.OnPickBackgroundImage = nil
 			thread.OnPickAttachmentFile = nil
 			thread.OnAddProjectFolder = nil
 			_ = shell.SaveShellPrefs(st)

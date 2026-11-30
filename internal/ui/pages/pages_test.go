@@ -356,15 +356,31 @@ func (b *recordingBackend) Call(_ context.Context, method string, params any, re
 	case protocol.MethodCaptainCreate:
 		p, _ := params.(protocol.CaptainCreateParams)
 		m := p.Meta
+		title := p.Title
+		if title == "" {
+			if p.ProjectID != "" {
+				title = "glitched-nova Captain"
+			} else {
+				title = "Captain"
+			}
+		}
 		return decodeInto(protocol.Thread{
-			ID:          b.nextID("cap"),
-			Kind:        protocol.ThreadKindCaptain,
-			ProjectID:   p.ProjectID,
-			Title:       p.Title,
-			Status:      protocol.ThreadStatusIdle,
-			CaptainMeta: &m,
-			CreatedAt:   now,
-			UpdatedAt:   now,
+			ID:             b.nextID("cap"),
+			Kind:           protocol.ThreadKindCaptain,
+			HostID:         p.HostID,
+			ProjectID:      p.ProjectID,
+			WorktreeMode:   p.WorktreeMode,
+			Branch:         p.Branch,
+			ProviderID:     p.ProviderID,
+			ModelID:        p.ModelID,
+			Effort:         p.Effort,
+			Speed:          p.Speed,
+			PermissionMode: p.PermissionMode,
+			Title:          title,
+			Status:         protocol.ThreadStatusIdle,
+			CaptainMeta:    &m,
+			CreatedAt:      now,
+			UpdatedAt:      now,
 		}, result)
 	case protocol.MethodCaptainCrewAdd, protocol.MethodCaptainCrewRemove, protocol.MethodCaptainCrewMove:
 		return decodeInto(protocol.OKResult{OK: true}, result)
@@ -1118,7 +1134,7 @@ func TestAllPagesLightAndDark(t *testing.T) {
 		want    string
 	}{
 		{"general", "External editor"},
-		{"appearance", "Custom Theme Editor"},
+		{"appearance", "Background"},
 		{"profile", "Display / Git Name"},
 		{"notifications", "macOS System Permissions"},
 		{"shortcuts", "Toggle Command Palette"},
@@ -1174,13 +1190,23 @@ func TestPagesInteractiveModalsAndFlows(t *testing.T) {
 	}
 	pg.Pulls.NewModalOpen = false
 
-	// New Captain / Promote Thread modal renders cleanly
+	// New Captain launch modal renders cleanly with zero Promote UI
 	st.Navigate(state.Route{Kind: state.RouteCaptains})
-	pg.Captains.ModalOpen = true
-	pg.Captains.ModalMode = 1
 	tt.Frame()
-	if !tt.HasText("Promote Thread") {
-		t.Fatalf("expected Promote Captain modal to render; texts=%q", tt.Texts())
+	if tt.HasText("Promote Thread") || tt.HasText("Promote") {
+		t.Fatalf("expected ZERO Promote UI on Captains page; texts=%q", tt.Texts())
+	}
+	pg.Captains.ModalOpen = true
+	tt.Frame()
+	for _, want := range []string{"New Captain", "Uses built-in Captain orchestration prompts automatically.", "Where it runs", "Project & Workspace", "Model", "Access", "Launch Captain"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected New Captain modal to render %q; texts=%q", want, tt.Texts())
+		}
+	}
+	for _, forbid := range []string{"Captain Setup", "Promote Thread", "Plan only", "Role & responsibilities..."} {
+		if tt.HasText(forbid) {
+			t.Fatalf("expected %q removed from New Captain modal; texts=%q", forbid, tt.Texts())
+		}
 	}
 	pg.Captains.ModalOpen = false
 
@@ -1529,6 +1555,32 @@ func TestIssuesRealRPCWiring(t *testing.T) {
 func TestCaptainsRealRPCWiring(t *testing.T) {
 	bk := newRecordingBackend()
 	st := seedPagesTestStateWithBackend(bk)
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, Status: protocol.HostStatusOnline, IsLocal: true},
+		{ID: "host-vps-1", Name: "Prod VPS", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64"},
+	}
+	st.Projects = append(st.Projects, protocol.Project{
+		ID:            "proj-remote-1",
+		HostID:        "host-vps-1",
+		Name:          "remote-api",
+		RootPath:      "/srv/repos/remote-api",
+		DefaultBranch: "release",
+	})
+	st.Providers = []protocol.ProviderInfo{
+		{
+			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+			Models: []protocol.ModelInfo{
+				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast}},
+			},
+		},
+		{
+			ID: "codex", Name: "Codex CLI", Available: true, Authenticated: true, DefaultModel: "gpt-5-codex",
+			Models: []protocol.ModelInfo{
+				{ID: "gpt-5-codex", ProviderID: "codex", Name: "GPT-5 Codex", Enabled: true},
+			},
+		},
+	}
+	st.SetProviders(st.Providers)
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
 	tt := ui.NewTester(func(c *ui.Context) {
@@ -1537,6 +1589,11 @@ func TestCaptainsRealRPCWiring(t *testing.T) {
 
 	st.Navigate(state.Route{Kind: state.RouteCaptains})
 	tt.Frame()
+
+	// Verify ZERO Promote buttons anywhere on the Captains page or crew rows.
+	if tt.HasText("Promote Thread") || tt.HasText("Promote") {
+		t.Fatalf("expected zero Promote buttons on Captains page; texts=%q", tt.Texts())
+	}
 
 	// Add Crew -> calls CreateThread then captain.crewAdd with real daemon thread ID
 	pg.Captains.NewCrewTitle = "Release notes sweep"
@@ -1556,19 +1613,98 @@ func TestCaptainsRealRPCWiring(t *testing.T) {
 		t.Fatalf("expected captain.crewAdd to receive daemon-returned ThreadID, got %q", cp.ThreadID)
 	}
 
-	// New Captain -> calls captain.create and uses daemon-returned captain ID
-	pg.Captains.ModalOpen = true
-	pg.Captains.ModalMode = 0
-	pg.Captains.NewTitle = "Security Captain"
-	tt.Frame()
-	if err := tt.Click("Confirm"); err != nil {
-		t.Fatalf("click Confirm new captain: %v", err)
+	// Open New Captain modal via toolbar button.
+	if err := tt.Click("New Captain"); err != nil {
+		t.Fatalf("click New Captain: %v", err)
 	}
-	if !bk.hasCall(protocol.MethodCaptainCreate) {
-		t.Fatalf("expected captain.create RPC call")
+	tt.Frame()
+
+	// Verify sleek New Captain modal renders real LabNames, 3 access levels, Run on, conditional Speed, and zero clutter.
+	for _, want := range []string{
+		"New Captain",
+		"Uses built-in Captain orchestration prompts automatically.",
+		"Where it runs",
+		"Project & Workspace",
+		"Local Worktree",
+		"Current Checkout",
+		"Anthropic",
+		"OpenAI",
+		"Claude Opus 4.6",
+		"GPT-5 Codex",
+		"Fast",
+		"Superfast",
+		"Ask for approval",
+		"Approve for me",
+		"Full access",
+		"Launch Captain",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in New Captain modal; texts=%q", want, tt.Texts())
+		}
+	}
+	for _, forbid := range []string{"Captain Setup", "Promote Thread", "Plan only", "Role & responsibilities..."} {
+		if tt.HasText(forbid) {
+			t.Fatalf("did not expect %q in New Captain modal; texts=%q", forbid, tt.Texts())
+		}
+	}
+
+	// Picking GPT-5 Codex (which has no Speeds) hides Fast / Superfast toggles.
+	if err := tt.Click("GPT-5 Codex"); err != nil {
+		t.Fatalf("click GPT-5 Codex: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("Fast") || tt.HasText("Superfast") {
+		t.Fatalf("expected Fast/Superfast hidden for model without speeds; texts=%q", tt.Texts())
+	}
+
+	// Switch back to Claude Opus 4.6, pick High effort, Fast speed, Current Checkout, Full access, leave Name EMPTY!
+	if err := tt.Click("Claude Opus 4.6"); err != nil {
+		t.Fatalf("click Claude Opus 4.6: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Current Checkout"); err != nil {
+		t.Fatalf("click Current Checkout: %v", err)
+	}
+	if err := tt.Click("High"); err != nil {
+		t.Fatalf("click High effort: %v", err)
+	}
+	if err := tt.Click("Fast"); err != nil {
+		t.Fatalf("click Fast speed: %v", err)
+	}
+	if err := tt.Click("Full access"); err != nil {
+		t.Fatalf("click Full access: %v", err)
+	}
+	tt.Frame()
+
+	// Submit Launch Captain with empty Name -> sends full captain.create with AutoStart: true and navigates to new Captain thread!
+	if err := tt.Click("Launch Captain"); err != nil {
+		t.Fatalf("click Launch Captain: %v", err)
+	}
+	tt.Frame()
+
+	createCalls := bk.callsFor(protocol.MethodCaptainCreate)
+	if len(createCalls) != 1 {
+		t.Fatalf("expected 1 captain.create RPC call, got %d", len(createCalls))
+	}
+	gotParams, ok := createCalls[0].Params.(protocol.CaptainCreateParams)
+	if !ok {
+		t.Fatalf("expected CaptainCreateParams, got %T", createCalls[0].Params)
+	}
+	if gotParams.ProjectID != "proj-1" || gotParams.WorktreeMode != "checkout" || gotParams.Branch != "main" ||
+		gotParams.ProviderID != "claude" || gotParams.ModelID != "claude-opus-4-6" ||
+		gotParams.Effort != protocol.EffortHigh || gotParams.Speed != protocol.ModelSpeedFast ||
+		gotParams.PermissionMode != protocol.PermissionFullAccess || !gotParams.AutoStart {
+		t.Fatalf("unexpected CaptainCreateParams: %+v", gotParams)
+	}
+	if pg.Captains.ModalOpen {
+		t.Fatalf("expected New Captain modal closed after launch")
 	}
 	if len(pg.Captains.SelectedCaptainID) < 11 || pg.Captains.SelectedCaptainID[:11] != "cap-daemon-" {
 		t.Fatalf("expected daemon-returned captain ID, got %q", pg.Captains.SelectedCaptainID)
+	}
+	route := st.ActiveRoute()
+	if route.Kind != state.RouteThread || route.ID != pg.Captains.SelectedCaptainID {
+		t.Fatalf("expected navigation directly into new Captain thread %q, got %+v", pg.Captains.SelectedCaptainID, route)
 	}
 }
 
@@ -1626,7 +1762,10 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 	if tt.HasText("Accent color") {
 		t.Fatalf("expected standalone 'Accent color' row removed from Settings -> Appearance; texts=%q", tt.Texts())
 	}
-	if !tt.HasText("Themes") || !tt.HasText("Default (Glitched)") || !tt.HasText("Forest Pine") {
+	if tt.HasText("Default (Glitched)") {
+		t.Fatalf("expected implicit Glitched card without 'Default (Glitched)' label; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Themes") || !tt.HasText("Glitched") || !tt.HasText("Forest Pine") || !tt.HasText("Custom") {
 		t.Fatalf("expected Themes preset cards in Settings -> Appearance; texts=%q", tt.Texts())
 	}
 	beforeSettings := len(bk.updateSettings)
@@ -1881,11 +2020,19 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 		t.Fatalf("expected Configured + masked hint after boat.dev save/test; texts=%q", tt.Texts())
 	}
 
-	// 5. Managed Sandbox create -> stop -> start -> snapshot -> delete.
+	// 5. Managed Sandbox create -> stop (hidden by default) -> show stopped -> start -> snapshot -> delete.
+	// Also verify Create new sandbox only lists configured providers (boat.dev only).
 	if err := tt.Click("New sandbox"); err != nil {
 		t.Fatalf("click New sandbox: %v", err)
 	}
 	tt.Frame()
+	if !tt.HasText("Create new sandbox") {
+		t.Fatalf("expected Create new sandbox form; texts=%q", tt.Texts())
+	}
+	// Only boat.dev is configured right now, so segmented options must not include unconfigured providers.
+	if _, ok := tt.Find("Sandbox provider"); !ok {
+		t.Fatalf("expected Sandbox provider selector in Create new sandbox; texts=%q", tt.Texts())
+	}
 	pg.Settings.NewSandboxName = "boat-api"
 	tt.Frame()
 	if err := tt.Click("Create sandbox"); err != nil {
@@ -1910,6 +2057,17 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	if !bk.hasCall(protocol.MethodSandboxStop) || st.Sandboxes[0].State != "stopped" {
 		t.Fatalf("expected sandbox.stop call and state=stopped, got %+v", st.Sandboxes[0])
 	}
+	// Running sandboxes are shown by default; stopped sandboxes stay hidden until Show stopped is clicked.
+	if tt.HasText("Start boat-api") {
+		t.Fatalf("expected stopped sandbox hidden by default; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("No running sandboxes right now.") || !tt.HasText("Show stopped (1)") {
+		t.Fatalf("expected empty running state + Show stopped (1) toggle; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Show stopped (1)"); err != nil {
+		t.Fatalf("click Show stopped (1): %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Start boat-api"); err != nil {
 		t.Fatalf("click Start boat-api: %v", err)
 	}
@@ -2219,13 +2377,15 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 		t.Fatalf("expected Forest Pine background (#111917) pixels painted in MainPanel, found only %d", bgPixelHits)
 	}
 
-	// 2. Switching from dark Forest Pine to Light mode via sidebar toggle clears dark background.
-	if err := tt.Click("Switch to Light Mode"); err != nil {
-		t.Fatalf("click sidebar theme toggle: %v", err)
+	// 2. Switching from dark Forest Pine to Light mode via Settings -> Appearance clears dark background.
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
+	tt.Frame()
+	if err := tt.Click("Light"); err != nil {
+		t.Fatalf("click Light appearance mode: %v", err)
 	}
 	tt.Frame()
 	if st.DarkMode || st.ThemeMode != "light" {
-		t.Fatalf("expected light mode after sidebar toggle, got mode=%q dark=%v", st.ThemeMode, st.DarkMode)
+		t.Fatalf("expected light mode after Settings Appearance toggle, got mode=%q dark=%v", st.ThemeMode, st.DarkMode)
 	}
 	if st.HasCustomThemeColors() {
 		t.Fatalf("expected dark preset background/surface cleared on Light switch, got bg=%v surf=%v", st.BackgroundColor, st.SurfaceColor)
@@ -2234,8 +2394,22 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 		t.Fatalf("expected clean Light canvas (#ffffff) after switching from dark preset, got themeBg=%v canvas=%v", capturedThemeBg, capturedPal.Canvas)
 	}
 
-	// 3. Settings -> Appearance -> Custom Theme Editor saves & applies custom background + surface.
-	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
+	// 3. Settings -> Appearance -> folded Custom theme card expands inline with native ColorWell pickers.
+	if tt.HasText("Custom Theme Editor") {
+		t.Fatalf("expected standalone Custom Theme Editor card removed; texts=%q", tt.Texts())
+	}
+	if tt.HasText("Apply & Save") {
+		t.Fatalf("expected Custom theme controls folded until Custom card is clicked; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Custom"); err != nil {
+		t.Fatalf("click Custom theme card: %v", err)
+	}
+	tt.Frame()
+	for _, wellLabel := range []string{"Accent color", "Background color", "Surface color"} {
+		if _, ok := tt.Find(wellLabel); !ok {
+			t.Fatalf("expected native ColorWell %q inside folded Custom theme panel; texts=%q", wellLabel, tt.Texts())
+		}
+	}
 	pg.Settings.CustomThemeName = "Deep Ocean"
 	pg.Settings.CustomThemeAccent = "#38bdf8"
 	pg.Settings.CustomThemeBackground = "#0b192c"
@@ -2261,7 +2435,26 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 		t.Fatal("expected settings.theme.upsert RPC call for custom theme")
 	}
 
-	// Verify Reset to default button appears and clears custom theme overrides.
+	// Clicking Glitched default theme card restores pure black #0C0C0E + #8B7CF6 and collapses Custom panel.
+	if err := tt.Click("Glitched"); err != nil {
+		t.Fatalf("click Glitched theme card: %v", err)
+	}
+	tt.Frame()
+	if st.Preferences.ActiveThemeID != theme.DefaultThemePresetID || st.HasCustomThemeColors() {
+		t.Fatalf("expected Glitched default restored without custom overrides, got id=%q bg=%v surf=%v", st.Preferences.ActiveThemeID, st.BackgroundColor, st.SurfaceColor)
+	}
+	if capturedThemeBg != ui.Hex("#0c0c0e") || capturedPal.Canvas != ui.Hex("#0c0c0e") || capturedPal.Accent != ui.Hex("#8b7cf6") {
+		t.Fatalf("expected pure black #0c0c0e + #8b7cf6 after clicking Glitched, got themeBg=%v canvas=%v accent=%v", capturedThemeBg, capturedPal.Canvas, capturedPal.Accent)
+	}
+	if pg.Settings.CustomThemeOpen {
+		t.Fatal("expected CustomThemeOpen collapsed after selecting Glitched preset")
+	}
+
+	// Re-apply Forest Pine, then verify Reset to default button appears and clears custom theme overrides.
+	if err := tt.Click("Forest Pine"); err != nil {
+		t.Fatalf("click Forest Pine: %v", err)
+	}
+	tt.Frame()
 	if !tt.HasText("Reset to default") {
 		t.Fatalf("expected Reset to default button while custom background is active; texts=%q", tt.Texts())
 	}
@@ -2471,22 +2664,55 @@ func TestSettingsWindCompactBeforeExpireCLIUpdatesAndLabProviders(t *testing.T) 
 		shell.RootView(c, st, routes)
 	}, 1440, 1400)
 
-	// 1. Appearance: Wind background switch only (no "New wind" reseed button).
+	// 1. Appearance: Unified Background mode (Wind default, Color, Aurora, Dot Grid, Starfield, Image + browse/opacity; no "New wind" reseed button).
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
 	tt.Frame()
-	if !tt.HasText("Wind background") {
-		t.Fatalf("expected Wind background control; texts=%q", tt.Texts())
+	for _, want := range []string{"Background", "Wind", "Color", "Aurora", "Dot Grid", "Starfield", "Image"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected unified Background mode option %q; texts=%q", want, tt.Texts())
+		}
 	}
 	if tt.HasText("New wind") {
 		t.Fatalf("expected no New wind reseed button in Appearance; texts=%q", tt.Texts())
 	}
+	if got := st.ActiveBackgroundMode(); got != theme.BgEffectWind {
+		t.Fatalf("expected default background mode %q, got %q", theme.BgEffectWind, got)
+	}
 	beforeSettings := len(bk.updateSettings)
-	if err := tt.Click("Toggle Wind background"); err != nil {
-		t.Fatalf("click Toggle Wind background switch: %v", err)
+	if err := tt.Click("Aurora"); err != nil {
+		t.Fatalf("click Aurora background mode: %v", err)
 	}
 	tt.Frame()
-	if !st.Preferences.WindBackground || len(bk.updateSettings) <= beforeSettings {
-		t.Fatalf("expected WindBackground=true persisted, pref=%v calls=%d", st.Preferences.WindBackground, len(bk.updateSettings))
+	if st.Preferences.BackgroundMode != theme.BgEffectAurora || st.Preferences.WindBackground || len(bk.updateSettings) <= beforeSettings {
+		t.Fatalf("expected Aurora background persisted, mode=%q wind=%v calls=%d", st.Preferences.BackgroundMode, st.Preferences.WindBackground, len(bk.updateSettings))
+	}
+
+	origPick := pages.OnPickBackgroundImage
+	t.Cleanup(func() { pages.OnPickBackgroundImage = origPick })
+	pages.OnPickBackgroundImage = func(cb func(path string)) {
+		cb("/tmp/custom-wallpaper.png")
+	}
+	if err := tt.Click("Image"); err != nil {
+		t.Fatalf("click Image background mode: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Browse…") || !tt.HasText("Opacity") {
+		t.Fatalf("expected Image background browse + opacity controls; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Browse…"); err != nil {
+		t.Fatalf("click Browse…: %v", err)
+	}
+	tt.Frame()
+	if st.Preferences.BackgroundImage != "/tmp/custom-wallpaper.png" {
+		t.Fatalf("expected BackgroundImage set via browse callback, got %q", st.Preferences.BackgroundImage)
+	}
+
+	if err := tt.Click("Wind"); err != nil {
+		t.Fatalf("click Wind background mode: %v", err)
+	}
+	tt.Frame()
+	if st.Preferences.BackgroundMode != theme.BgEffectWind || !st.Preferences.WindBackground {
+		t.Fatalf("expected Wind background restored, mode=%q wind=%v", st.Preferences.BackgroundMode, st.Preferences.WindBackground)
 	}
 
 	// 2. General: Compact before cache expires + Check for CLI updates + Check now.
@@ -2553,5 +2779,107 @@ func TestSettingsWindCompactBeforeExpireCLIUpdatesAndLabProviders(t *testing.T) 
 	}
 	if tt.HasText("Claude Code") {
 		t.Fatalf("expected 'Claude Code' heading replaced by LabName; texts=%q", tt.Texts())
+	}
+}
+
+func TestSettingsInstructionsCaptainAndCrewPromptEditing(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 1200)
+
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "instructions"})
+	tt.Frame()
+
+	for _, want := range []string{"Captain & Crew prompts", "Captain prompt", "Crew prompt", "Default"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in Settings -> Instructions; texts=%q", want, tt.Texts())
+		}
+	}
+	if pg.Settings.CaptainPromptDraft != protocol.DefaultCaptainRolePrompt {
+		t.Fatalf("expected default CaptainPromptDraft loaded, got %q", pg.Settings.CaptainPromptDraft)
+	}
+	if pg.Settings.CrewPromptDraft != protocol.DefaultCrewRolePrompt {
+		t.Fatalf("expected default CrewPromptDraft loaded, got %q", pg.Settings.CrewPromptDraft)
+	}
+
+	// Save custom Captain & Crew prompts.
+	pg.Settings.CaptainPromptDraft = "Custom Captain policy: delegate aggressively."
+	pg.Settings.CrewPromptDraft = "Custom Crew policy: verify every build."
+	tt.Frame()
+	if err := tt.Click("Save Captain prompt"); err != nil {
+		t.Fatalf("click Save Captain prompt: %v", err)
+	}
+	if err := tt.Click("Save Crew prompt"); err != nil {
+		t.Fatalf("click Save Crew prompt: %v", err)
+	}
+	tt.Frame()
+	if st.Preferences.CaptainPrompt != "Custom Captain policy: delegate aggressively." {
+		t.Fatalf("expected CaptainPrompt saved, got %q", st.Preferences.CaptainPrompt)
+	}
+	if st.Preferences.CrewPrompt != "Custom Crew policy: verify every build." {
+		t.Fatalf("expected CrewPrompt saved, got %q", st.Preferences.CrewPrompt)
+	}
+	if !tt.HasText("Custom") {
+		t.Fatalf("expected Custom badge after saving prompt overrides; texts=%q", tt.Texts())
+	}
+
+	// Reset both back to defaults.
+	if err := tt.Click("Reset Captain prompt to default"); err != nil {
+		t.Fatalf("click Reset Captain prompt to default: %v", err)
+	}
+	if err := tt.Click("Reset Crew prompt to default"); err != nil {
+		t.Fatalf("click Reset Crew prompt to default: %v", err)
+	}
+	tt.Frame()
+	if st.Preferences.CaptainPrompt != "" || st.Preferences.CrewPrompt != "" {
+		t.Fatalf("expected prompt overrides cleared on reset, got cap=%q crew=%q", st.Preferences.CaptainPrompt, st.Preferences.CrewPrompt)
+	}
+	if pg.Settings.CaptainPromptDraft != protocol.DefaultCaptainRolePrompt || pg.Settings.CrewPromptDraft != protocol.DefaultCrewRolePrompt {
+		t.Fatalf("expected drafts restored to defaults after reset")
+	}
+}
+
+func TestManagedSandboxesOnlyConfiguredProvidersInNewForm(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	pg := newTestPages()
+	pg.Settings.DevicesFetched = true
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 2200)
+
+	// No providers configured yet -> Create new sandbox prompts user to configure one first.
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+	pg.Settings.ShowNewSandbox = true
+	tt.Frame()
+	if !tt.HasText("Configure a sandbox provider above first.") {
+		t.Fatalf("expected empty configured-provider guidance; texts=%q", tt.Texts())
+	}
+
+	// Configure only Daytona and E2B -> form only exposes those two providers.
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderDaytona, Name: "Daytona", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+		{ID: protocol.SandboxProviderE2B, Name: "E2B", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+	}
+	tt.Frame()
+	if tt.HasText("Configure a sandbox provider above first.") {
+		t.Fatalf("expected Create new sandbox form once providers are configured; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Create sandbox"); err != nil {
+		t.Fatalf("click Create sandbox: %v", err)
+	}
+	tt.Frame()
+	createCalls := bk.callsFor(protocol.MethodSandboxCreate)
+	if len(createCalls) == 0 {
+		t.Fatalf("expected sandbox.create RPC call")
+	}
+	gotProv := createCalls[0].Params.(protocol.SandboxCreateParams).ProviderID
+	if gotProv != protocol.SandboxProviderDaytona {
+		t.Fatalf("expected first configured provider Daytona, got %q", gotProv)
 	}
 }

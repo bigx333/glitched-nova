@@ -98,7 +98,8 @@ func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
 					Bind(&ts.SearchHandle).
 					Placeholder("Search threads by title, code, branch...").
 					Width(260).
-					Height(28)
+					Height(30).
+					Padding(0, 10)
 
 				renderThreadFilterMenu(c, "th-flt-proj", "Project", ts.ProjectFilter, func(m *ui.Menu) {
 					if m.Item("All projects").Radio(ts.ProjectFilter == "").Chosen() {

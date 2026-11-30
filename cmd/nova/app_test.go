@@ -626,11 +626,15 @@ func TestPersistedThreadHistoryLoadAndShellPersistence(t *testing.T) {
 	freshState.ClosePaneTab(th.ID, "", tabID)
 	tt.Frame()
 
-	// F5: Verify clicking sidebar theme toggle persists ThemeMode to daemon and survives Hydrate.
-	tt.Click("Switch to Dark Mode")
+	// F5: Verify changing Appearance mode in Settings persists ThemeMode to daemon and survives Hydrate.
+	freshState.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
+	tt.Frame()
+	if err := tt.Click("Dark"); err != nil {
+		t.Fatalf("click Dark appearance mode: %v", err)
+	}
 	tt.Frame()
 	if freshState.ThemeMode != "dark" {
-		t.Fatalf("expected ThemeMode=dark after sidebar toggle, got %q", freshState.ThemeMode)
+		t.Fatalf("expected ThemeMode=dark after Settings Appearance toggle, got %q", freshState.ThemeMode)
 	}
 	prefs, err := cli.SettingsGet(ctx)
 	if err != nil {

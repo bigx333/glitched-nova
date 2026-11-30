@@ -117,7 +117,7 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 	services := c.Services()
 
 	canvasBg := p.Canvas
-	if st.Preferences.WindBackground {
+	if st.HasCanvasBackground() {
 		canvasBg = ui.Color{}
 	}
 
@@ -268,8 +268,8 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 						})
 
 					// Smooth Glitched scroll-edge fade directly above the floating composer
-					// (omitted when Wind background is active so the live shader shines through).
-					if !st.Preferences.WindBackground {
+					// (omitted when a canvas background effect is active so it shines through).
+					if !st.HasCanvasBackground() {
 						ui.Box(c.Key("chat-scroll-edge-"+threadID)).
 							Absolute().
 							Bottom(0).

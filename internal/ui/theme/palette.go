@@ -68,8 +68,12 @@ type Preset struct {
 	Tagline    string
 }
 
+// DefaultThemePresetID is the canonical built-in default theme preset ID.
+const DefaultThemePresetID = "glitched"
+
 // BuiltInPresets lists Glitched Nova's curated built-in color theme presets.
 var BuiltInPresets = []Preset{
+	{ID: DefaultThemePresetID, Name: "Glitched", Appearance: "dark", AccentHex: "#8B7CF6", SurfaceHex: "#141418", BgHex: "#0C0C0E", Tagline: "Pure obsidian dark with Glitched violet accent"},
 	{ID: "glitched-dark", Name: "Glitched Dark", Appearance: "dark", AccentHex: "#8b7cf6", SurfaceHex: "#18181b", BgHex: "#0c0c0e", Tagline: "Glitched's default graphite canvas with signature violet accent"},
 	{ID: "glitched-light", Name: "Glitched Light", Appearance: "light", AccentHex: "#8b7cf6", SurfaceHex: "#f6f6f7", BgHex: "#ffffff", Tagline: "Glitched's crisp daylight canvas with signature violet accent"},
 	{ID: "emerald-pine", Name: "Forest Pine", Appearance: "dark", AccentHex: "#10B981", SurfaceHex: "#18221F", BgHex: "#111917", Tagline: "Calm emerald focus for long coding sessions"},

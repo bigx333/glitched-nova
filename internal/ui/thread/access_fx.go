@@ -255,6 +255,9 @@ func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerS
 		if normalizePermissionMode(cs.PermissionMode) != next {
 			cs.AccessChangedAt = c.Now()
 			cs.AccessChangedMode = next
+			if next == protocol.PermissionFullAccess {
+				hapticBump()
+			}
 		}
 		cs.UserPickedPerm = true
 		cs.PermissionMode = next

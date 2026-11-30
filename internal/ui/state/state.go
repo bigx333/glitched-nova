@@ -1010,6 +1010,38 @@ func (s *AppState) ApplyPreferences(prefs protocol.AppPreferences) {
 	}
 }
 
+// ActiveBackgroundMode returns the normalized workspace canvas background mode,
+// defaulting to theme.BgEffectWind ("wind") whenever unset.
+func (s *AppState) ActiveBackgroundMode() string {
+	if s == nil {
+		return theme.DefaultBgEffect
+	}
+	return theme.NormalizeBackgroundEffect(s.Preferences.BackgroundMode)
+}
+
+// HasCanvasBackground reports whether a visual background overlay (wind, image,
+// aurora, dots, or stars) is active behind Home and Chat views.
+func (s *AppState) HasCanvasBackground() bool {
+	return s.ActiveBackgroundMode() != theme.BgEffectColor
+}
+
+// ActiveThemePresetID returns the active theme preset ID, implicitly resolving
+// to theme.DefaultThemePresetID ("glitched") whenever ActiveThemeID is empty
+// (or a legacy accent name) and no custom color overrides are active.
+func (s *AppState) ActiveThemePresetID() string {
+	if s == nil {
+		return theme.DefaultThemePresetID
+	}
+	id := strings.TrimSpace(s.Preferences.ActiveThemeID)
+	if id == "" || theme.NormalizeAccentName(id) != "" {
+		if !s.HasCustomThemeColors() {
+			return theme.DefaultThemePresetID
+		}
+		return ""
+	}
+	return id
+}
+
 // ReseedWind bumps WindSeed to a new non-zero seed so the wind texture
 // starts a fresh look.
 func (s *AppState) ReseedWind() {
@@ -1240,6 +1272,16 @@ func (s *AppState) ApplyThemePreset(preset theme.Preset) {
 	if s == nil {
 		return
 	}
+	if strings.EqualFold(strings.TrimSpace(preset.ID), theme.DefaultThemePresetID) {
+		s.ThemeMode = "dark"
+		s.DarkMode = true
+		s.ClearCustomThemeColors()
+		s.Accent = theme.DefaultAccentName
+		s.AccentColor = theme.AccentByName(theme.DefaultAccentName)
+		s.Preferences.ThemeMode = "dark"
+		s.Preferences.ActiveThemeID = theme.DefaultThemePresetID
+		return
+	}
 	s.applyThemeTokens(preset.Appearance, preset.AccentHex, preset.BgHex, preset.SurfaceHex)
 	s.Preferences.ThemeMode = s.ThemeMode
 	if preset.ID != "" {
@@ -1257,6 +1299,14 @@ func (s *AppState) ApplyThemePresetByID(id string) bool {
 	trimmed := strings.TrimSpace(id)
 	if trimmed == "" {
 		return false
+	}
+	if strings.EqualFold(trimmed, theme.DefaultThemePresetID) {
+		s.ThemeMode = "dark"
+		s.DarkMode = true
+		s.ClearCustomThemeColors()
+		s.Accent = theme.DefaultAccentName
+		s.AccentColor = theme.AccentByName(theme.DefaultAccentName)
+		return true
 	}
 	if preset, ok := theme.FindBuiltInPreset(trimmed); ok {
 		s.applyThemeTokens(preset.Appearance, preset.AccentHex, preset.BgHex, preset.SurfaceHex)

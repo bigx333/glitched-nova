@@ -26,6 +26,12 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
+// OnPickBackgroundImage is an optional native image-file picker hook wired by
+// the desktop host (cmd/nova/gui.go) or tests. When set, clicking "Browse…"
+// under Settings -> Appearance -> Background (Image mode) opens a native image
+// file dialog and passes the selected path to cb on the UI thread.
+var OnPickBackgroundImage func(cb func(path string))
+
 // Pages coordinates non-transient per-page filter, selection, editor, and
 // scroll state across all Nova full-screen pages.
 //
@@ -58,7 +64,6 @@ type Pages struct {
 func NewPages() *Pages {
 	p := &Pages{
 		CheckPermission: permissionflow.Check,
-		OpenPermSetting: permissionflow.OpenSettings,
 	}
 	p.Threads = newThreadsPageState()
 	p.Issues = newIssuesPageState()

@@ -481,7 +481,8 @@ func AppSidebar(c *ui.Context, st *state.AppState) ui.Element {
 					Bind(&st.Sidebar.FilterInputHandle).
 					Placeholder("Filter threads...").
 					Grow(1).
-					Height(28)
+					Height(28).
+					Padding(0, 10)
 
 				optsBtn := theme.IconButton(c.Key("sb-view-opts"), "ellipsis", "Sidebar display options", false)
 				optsBtn.PopoverMenuButton(func(m *ui.Menu) {
@@ -558,7 +559,7 @@ func AppSidebar(c *ui.Context, st *state.AppState) ui.Element {
 
 		theme.Divider(c)
 
-		// Sidebar Footer (Bottom Icon Nav bar + Settings + Theme toggle)
+		// Sidebar Footer (Bottom Icon Nav bar + Settings)
 		renderSidebarFooter(c, st)
 	})
 
@@ -2424,20 +2425,6 @@ func renderSidebarFooter(c *ui.Context, st *state.AppState) {
 			}
 
 			ui.Row(c).AlignItems(ui.Center).Gap(2).Shrink(0).Children(func() {
-				modeIcon := "moon"
-				modeTip := "Switch to Dark Mode"
-				if st.DarkMode {
-					modeIcon = "sun.max"
-					modeTip = "Switch to Light Mode"
-				}
-				renderSidebarFooterIconButton(c, "sb-theme-toggle", modeIcon, modeTip, false, 26, func() {
-					if st.DarkMode {
-						st.SetThemeMode("light")
-					} else {
-						st.SetThemeMode("dark")
-					}
-					persistShellLayoutPrefs(st)
-				})
 				renderSidebarFooterIconButton(c, "sb-settings-btn", "gearshape", "Settings (⌘,)", activeRoute.IsSettings(), 26, func() {
 					st.Navigate(state.Route{Kind: state.RouteSettings, Section: st.Sidebar.ActiveSettingsSection})
 				})
@@ -2501,7 +2488,8 @@ func SettingsSidebar(c *ui.Context, st *state.AppState) ui.Element {
 			Bind(&st.Sidebar.SettingsSearchHand).
 			Placeholder("Search settings...").
 			FillWidth().
-			Height(28)
+			Height(28).
+			Padding(0, 10)
 
 		ui.Scroll(c.Key("ssb-list")).
 			Grow(1).

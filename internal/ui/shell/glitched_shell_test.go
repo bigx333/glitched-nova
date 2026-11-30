@@ -596,3 +596,53 @@ func TestToastStackEnterExitAnimationAndReduceMotion(t *testing.T) {
 		t.Fatalf("expected immediate removal under ReduceMotion; texts=%q", tt.Texts())
 	}
 }
+
+func TestSidebarExcludesThemeControlsAndKeepsSettings(t *testing.T) {
+	st := seedTestState()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}, 1280, 800)
+
+	// 1. Neither Light nor Dark mode renders a theme toggle in the left sidebar footer.
+	for _, dark := range []bool{false, true} {
+		tt.SetDark(dark)
+		tt.Frame()
+		for _, forbidden := range []string{"Switch to Dark Mode", "Switch to Light Mode", "Light", "Dark", "System"} {
+			if _, found := tt.AccessByRole(ui.RoleButton, forbidden); found {
+				t.Fatalf("sidebar (dark=%v) must not expose theme button %q", dark, forbidden)
+			}
+		}
+		if _, found := tt.AccessByRole(ui.RoleButton, "Settings (⌘,)"); !found {
+			t.Fatalf("sidebar (dark=%v) must keep Settings (⌘,) button", dark)
+		}
+	}
+
+	// 2. Sidebar display options menu contains layout options only, never Light / Dark / System.
+	if err := tt.Click("Sidebar display options"); err != nil {
+		t.Fatalf("click Sidebar display options failed: %v", err)
+	}
+	for _, forbidden := range []string{"Light", "Dark", "System"} {
+		if tt.HasText(forbidden) {
+			t.Fatalf("sidebar display options menu must not contain %q; texts=%q", forbidden, tt.Texts())
+		}
+	}
+	for _, want := range []string{"Activity", "Hybrid", "Split Threads / Captains", "Pages at top"} {
+		if !tt.HasText(want) {
+			t.Fatalf("sidebar display options menu missing %q; texts=%q", want, tt.Texts())
+		}
+	}
+	tt.Key(0, ui.KeyEscape)
+
+	// 3. Settings button still opens SettingsSidebar and Light/Dark/System lives under Appearance.
+	if err := tt.Click("Settings (⌘,)"); err != nil {
+		t.Fatalf("click Settings button failed: %v", err)
+	}
+	if !st.ActiveRoute().IsSettings() {
+		t.Fatalf("expected Settings route after clicking Settings button, got %+v", st.ActiveRoute())
+	}
+	st.Sidebar.SettingsSearch = "dark"
+	tt.Frame()
+	if !tt.HasText("Light / Dark / System mode") || !tt.HasText("Appearance") {
+		t.Fatalf("expected Light / Dark / System mode searchable under Appearance; texts=%q", tt.Texts())
+	}
+}

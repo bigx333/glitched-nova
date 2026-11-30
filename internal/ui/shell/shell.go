@@ -205,21 +205,51 @@ func renderMainPanel(c *ui.Context, st *state.AppState, routes RouteRenderer, si
 			FillWidth().
 			Clip()
 
+		isCanvasRoute := route.Kind == state.RouteNew || route.Kind == state.RouteThread
+		bgMode := theme.BgEffectColor
+		if isCanvasRoute {
+			bgMode = st.ActiveBackgroundMode()
+		}
+
 		var windTex *wind.Texture
-		if st.Preferences.WindBackground && (route.Kind == state.RouteNew || route.Kind == state.RouteThread) {
+		if bgMode == theme.BgEffectWind {
 			windTex = syncWindLayer(c, st, panel, outlet)
 		}
 
+		ptrX, ptrY := float32(-1), float32(-1)
+		if bgMode == theme.BgEffectAurora || bgMode == theme.BgEffectDots || bgMode == theme.BgEffectStars {
+			if px, py, ok := outlet.PointerPosition(); ok {
+				ptrX, ptrY = px, py
+			}
+		}
+
 		outlet.Children(func() {
-			if windTex != nil {
-				tex := windTex
-				isDark := p.Dark
-				ui.Box(c.Key("nova-wind-bg")).
+			switch bgMode {
+			case theme.BgEffectWind:
+				if windTex != nil {
+					tex := windTex
+					isDark := p.Dark
+					ui.Box(c.Key("nova-wind-bg")).
+						Absolute().
+						Fill().
+						PassThrough().
+						Draw(func(painter *ui.Painter, r ui.Rect) {
+							tex.Draw(painter, r, isDark)
+						})
+				}
+			case theme.BgEffectImage:
+				theme.RenderBackgroundImage(c, st.Preferences.BackgroundImage, st.Preferences.EffectiveBackgroundImageOpacity(), p)
+			case theme.BgEffectAurora, theme.BgEffectDots, theme.BgEffectStars:
+				mode := bgMode
+				pal := p
+				reduceMotion := c.Preferences().ReduceMotion
+				px, py := ptrX, ptrY
+				ui.Box(c.Key("nova-canvas-bg-" + mode)).
 					Absolute().
 					Fill().
 					PassThrough().
 					Draw(func(painter *ui.Painter, r ui.Rect) {
-						tex.Draw(painter, r, isDark)
+						theme.DrawBackgroundEffect(painter, r, mode, pal, reduceMotion, px, py)
 					})
 			}
 			renderRouteContent(c, st, route, routes)

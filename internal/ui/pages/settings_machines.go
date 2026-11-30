@@ -488,18 +488,18 @@ func (p *Pages) renderConnectHubForm(c *ui.Context, st *state.AppState) {
 		})
 
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key("hub-addr"), &ss.HubDraftAddress).Grow(1).Height(28).Placeholder("https://vps.tailnet:3773").Label("Hub URL")
-			ui.TextInput(c.Key("hub-name"), &ss.HubDraftName).Width(170).Height(28).Placeholder("my-vps (optional)").Label("Hub display name")
+			ui.TextInput(c.Key("hub-addr"), &ss.HubDraftAddress).Grow(1).Height(30).Padding(0, 10).Placeholder("https://vps.tailnet:3773").Label("Hub URL")
+			ui.TextInput(c.Key("hub-name"), &ss.HubDraftName).Width(170).Height(30).Padding(0, 10).Placeholder("my-vps (optional)").Label("Hub display name")
 		})
 
 		if ss.ConnectHubMode == 0 {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.TextInput(c.Key("hub-pair-code"), &ss.HubDraftPairingCode).Grow(1).Height(28).Placeholder("NOVA-XXXX-XXXX").Label("Hub pairing code")
+				ui.TextInput(c.Key("hub-pair-code"), &ss.HubDraftPairingCode).Grow(1).Height(30).Padding(0, 10).Placeholder("NOVA-XXXX-XXXX").Label("Hub pairing code")
 			})
 		} else {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.TextInput(c.Key("hub-token"), &ss.HubDraftToken).Grow(1).Height(28).Password().Placeholder("Bearer token").Label("Hub bearer token")
-				ui.TextInput(c.Key("hub-token-header"), &ss.HubDraftTokenHeader).Width(190).Height(28).Placeholder("Token header (optional)").Label("Hub token header")
+				ui.TextInput(c.Key("hub-token"), &ss.HubDraftToken).Grow(1).Height(30).Padding(0, 10).Password().Placeholder("Bearer token").Label("Hub bearer token")
+				ui.TextInput(c.Key("hub-token-header"), &ss.HubDraftTokenHeader).Width(190).Height(30).Padding(0, 10).Placeholder("Token header (optional)").Label("Hub token header")
 			})
 		}
 
@@ -673,10 +673,10 @@ func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q stri
 			}
 		})
 		settingRowItem(c, "dev-clone", "Clone folder", "Default folder for cloned repositories.", "clone folder directory", q, func() {
-			ui.TextInput(c.Key("set-clone-dir"), &st.Preferences.CloneFolder).Width(240).Height(28).Placeholder(clonePlaceholder)
+			ui.TextInput(c.Key("set-clone-dir"), &st.Preferences.CloneFolder).Width(240).Height(30).Padding(0, 10).Placeholder(clonePlaceholder)
 		})
 		settingRowItem(c, "dev-wt", "Worktree folder", wtTitle, "worktree folder directory", q, func() {
-			ui.TextInput(c.Key("set-dev-wt"), &st.Preferences.WorktreeFolder).Width(220).Height(28).Placeholder(wtPlaceholder)
+			ui.TextInput(c.Key("set-dev-wt"), &st.Preferences.WorktreeFolder).Width(220).Height(30).Padding(0, 10).Placeholder(wtPlaceholder)
 			primaryActionButton(c, "set-dev-save", "checkmark", "Save", func() {
 				persistPrefs(st)
 				st.PushToast(state.ToastSuccess, "Saved", savedToast)
@@ -1093,12 +1093,12 @@ func (p *Pages) renderAddMachineForm(c *ui.Context, st *state.AppState) {
 		if ss.AddMachineMode == 0 {
 			// SSH transport form
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.TextInput(c.Key("mach-ssh-name"), &ss.MachineDraftName).Width(180).Height(28).Placeholder("Name (e.g. linux-box)").Label("Machine name")
-				ui.TextInput(c.Key("mach-ssh-target"), &ss.MachineDraftSSHTarget).Grow(1).Height(28).Placeholder("user@host").Label("SSH target")
+				ui.TextInput(c.Key("mach-ssh-name"), &ss.MachineDraftName).Width(180).Height(30).Padding(0, 10).Placeholder("Name (e.g. linux-box)").Label("Machine name")
+				ui.TextInput(c.Key("mach-ssh-target"), &ss.MachineDraftSSHTarget).Grow(1).Height(30).Padding(0, 10).Placeholder("user@host").Label("SSH target")
 			})
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.TextInput(c.Key("mach-ssh-port"), &ss.MachineDraftSSHPort).Width(120).Height(28).Placeholder("SSH port (22)").Label("SSH port")
-				ui.TextInput(c.Key("mach-ssh-rport"), &ss.MachineDraftRemotePort).Width(160).Height(28).Placeholder("Remote port (47831)").Label("Remote port")
+				ui.TextInput(c.Key("mach-ssh-port"), &ss.MachineDraftSSHPort).Width(120).Height(30).Padding(0, 10).Placeholder("SSH port (22)").Label("SSH port")
+				ui.TextInput(c.Key("mach-ssh-rport"), &ss.MachineDraftRemotePort).Width(160).Height(30).Padding(0, 10).Placeholder("Remote port (47831)").Label("Remote port")
 				ui.Spacer(c)
 				primaryActionButton(c, "mach-save-ssh", "plus", "Save machine", func() {
 					target := strings.TrimSpace(ss.MachineDraftSSHTarget)
@@ -1155,12 +1155,12 @@ func (p *Pages) renderAddMachineForm(c *ui.Context, st *state.AppState) {
 		} else {
 			// Direct / Tailscale transport form (supports token or pairing code)
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.TextInput(c.Key("mach-dir-name"), &ss.MachineDraftName).Width(180).Height(28).Placeholder("Name (e.g. mac-studio)").Label("Machine name")
-				ui.TextInput(c.Key("mach-dir-addr"), &ss.MachineDraftAddress).Grow(1).Height(28).Placeholder("https://mac-studio.ts.net:47831").Label("Machine address")
+				ui.TextInput(c.Key("mach-dir-name"), &ss.MachineDraftName).Width(180).Height(30).Padding(0, 10).Placeholder("Name (e.g. mac-studio)").Label("Machine name")
+				ui.TextInput(c.Key("mach-dir-addr"), &ss.MachineDraftAddress).Grow(1).Height(30).Padding(0, 10).Placeholder("https://mac-studio.ts.net:47831").Label("Machine address")
 			})
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.TextInput(c.Key("mach-dir-token"), &ss.MachineDraftToken).Grow(1).Height(28).Password().Placeholder("Remote token (optional with pair code)").Label("Remote token")
-				ui.TextInput(c.Key("mach-dir-pair"), &ss.MachineDraftPairCode).Width(190).Height(28).Placeholder("Pair code (NOVA-XXXX-XXXX)").Label("Pairing code")
+				ui.TextInput(c.Key("mach-dir-token"), &ss.MachineDraftToken).Grow(1).Height(30).Padding(0, 10).Password().Placeholder("Remote token (optional with pair code)").Label("Remote token")
+				ui.TextInput(c.Key("mach-dir-pair"), &ss.MachineDraftPairCode).Width(190).Height(30).Padding(0, 10).Placeholder("Pair code (NOVA-XXXX-XXXX)").Label("Pairing code")
 				primaryActionButton(c, "mach-save-direct", "plus", "Save machine", func() {
 					name := strings.TrimSpace(ss.MachineDraftName)
 					addr := strings.TrimSpace(ss.MachineDraftAddress)
@@ -1335,7 +1335,8 @@ func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q 
 								}
 								ui.TextInput(c.Key("sb-key-"+string(prov.ID)), &draft.APIKey).
 									FillWidth().
-									Height(28).
+									Height(30).
+									Padding(0, 10).
 									Password().
 									Placeholder(keyPlaceholder).
 									Label(dispName + " API key")
@@ -1344,7 +1345,8 @@ func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q 
 								if prov.ID == protocol.SandboxProviderBoat {
 									ui.TextInput(c.Key("sb-org-"+string(prov.ID)), &draft.Org).
 										Width(200).
-										Height(28).
+										Height(30).
+										Padding(0, 10).
 										Placeholder("Organization (optional)").
 										Label(dispName + " organization")
 								}
@@ -1355,7 +1357,8 @@ func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q 
 									}
 									ui.TextInput(c.Key("sb-url-"+string(prov.ID)), &draft.BaseURL).
 										Grow(1).
-										Height(28).
+										Height(30).
+										Padding(0, 10).
 										Placeholder(urlPH).
 										Label(dispName + " base URL")
 								}
@@ -1461,12 +1464,54 @@ func updateSandboxProviderCredStatus(st *state.AppState, id protocol.SandboxProv
 	st.SandboxProviders = append(st.SandboxProviders, def)
 }
 
+func isSandboxRunning(st *state.AppState, sb protocol.SandboxInstance) bool {
+	switch strings.ToLower(strings.TrimSpace(sb.State)) {
+	case "running", "starting", "connecting", "provisioning", "online":
+		return true
+	case "stopped", "stopping", "offline", "error", "deleted":
+		return false
+	}
+	if sb.HostID != "" {
+		if h, ok := st.HostByID(sb.HostID); ok {
+			return h.Status == protocol.HostStatusOnline ||
+				h.Status == protocol.HostStatusConnecting ||
+				h.Status == protocol.HostStatusProvisioning
+		}
+	}
+	return false
+}
+
 func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q string) {
 	pal := theme.Current(c)
 	tk := novaStyle(pal)
 	ss := &p.Settings
 
+	runningSandboxes := make([]protocol.SandboxInstance, 0, len(st.Sandboxes))
+	for _, sb := range st.Sandboxes {
+		if isSandboxRunning(st, sb) {
+			runningSandboxes = append(runningSandboxes, sb)
+		}
+	}
+	stoppedCount := len(st.Sandboxes) - len(runningSandboxes)
+	if stoppedCount == 0 {
+		ss.ShowStoppedSandboxes = false
+	}
+
+	visibleSandboxes := runningSandboxes
+	if ss.ShowStoppedSandboxes {
+		visibleSandboxes = st.Sandboxes
+	}
+
 	novaSectionHeading(c, "Managed sandboxes", func() {
+		if stoppedCount > 0 {
+			toggleStoppedLbl := fmt.Sprintf("Show stopped (%d)", stoppedCount)
+			if ss.ShowStoppedSandboxes {
+				toggleStoppedLbl = fmt.Sprintf("Hide stopped (%d)", stoppedCount)
+			}
+			subtleActionButton(c, "sb-toggle-stopped", "eye", toggleStoppedLbl, false, func() {
+				ss.ShowStoppedSandboxes = !ss.ShowStoppedSandboxes
+			})
+		}
 		subtleActionButton(c, "sb-refresh", "arrow.clockwise", "Refresh", false, func() {
 			fetchMachinesAndSandboxes(st, ss, true)
 		})
@@ -1494,7 +1539,15 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 			return
 		}
 
-		for _, item := range st.Sandboxes {
+		if len(visibleSandboxes) == 0 {
+			ui.Row(c.Key("sb-no-running")).FillWidth().Padding(16).Children(func() {
+				ui.Text(c, "No running sandboxes right now.").
+					FontSize(12.5).TextColor(tk.Muted1)
+			})
+			return
+		}
+
+		for _, item := range visibleSandboxes {
 			sb := item
 			sbName := nonEmpty(sb.Name, sb.ID)
 			provLabel := state.SandboxProviderShortName(sb.ProviderID)
@@ -1664,24 +1717,45 @@ func (p *Pages) renderNewSandboxForm(c *ui.Context, st *state.AppState) {
 	tk := novaStyle(pal)
 	ss := &p.Settings
 
-	if ss.NewSandboxProviderIdx < 0 || ss.NewSandboxProviderIdx >= len(canonicalSandboxOrder) {
+	configuredProviders := make([]protocol.SandboxProviderInfo, 0, len(canonicalSandboxOrder))
+	for _, sp := range mergedSandboxProviders(st) {
+		if sp.Credentials.Configured {
+			configuredProviders = append(configuredProviders, sp)
+		}
+	}
+
+	if len(configuredProviders) == 0 {
+		ui.Column(c.Key("sb-new-form")).FillWidth().Padding(14, 16).Background(tk.Section).Gap(8).Children(func() {
+			ui.Text(c, "Create new sandbox").FontSize(13).FontWeight(500).TextColor(pal.Text)
+			ui.Text(c, "Configure a sandbox provider above first.").FontSize(12.5).TextColor(tk.Muted1)
+		})
+		return
+	}
+
+	if ss.NewSandboxProviderIdx < 0 || ss.NewSandboxProviderIdx >= len(configuredProviders) {
 		ss.NewSandboxProviderIdx = 0
 	}
 	if ss.NewSandboxSizeIdx < 0 || ss.NewSandboxSizeIdx >= len(sandboxSizeOrder) {
 		ss.NewSandboxSizeIdx = 1
 	}
 
+	provLabels := make([]string, len(configuredProviders))
+	for i, sp := range configuredProviders {
+		provLabels[i] = state.SandboxProviderShortName(sp.ID)
+	}
+
 	ui.Column(c.Key("sb-new-form")).FillWidth().Padding(14, 16).Background(tk.Section).Gap(10).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
 			ui.Text(c, "Create new sandbox").FontSize(13).FontWeight(500).TextColor(pal.Text)
-			ui.Segmented(c.Key("sb-new-prov"), &ss.NewSandboxProviderIdx, "boat.dev", "Docker", "Daytona", "Sprites", "E2B").
+			ui.Segmented(c.Key("sb-new-prov"), &ss.NewSandboxProviderIdx, provLabels...).
 				Label("Sandbox provider")
 		})
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
 			ui.TextInput(c.Key("sb-new-name"), &ss.NewSandboxName).
 				Grow(1).
 				MinWidth(180).
-				Height(28).
+				Height(30).
+				Padding(0, 10).
 				Placeholder("Sandbox name (e.g. api-dev)").
 				Label("Sandbox name")
 			ui.Segmented(c.Key("sb-new-size"), &ss.NewSandboxSizeIdx, "small", "default", "large", "xlarge").
@@ -1690,12 +1764,14 @@ func (p *Pages) renderNewSandboxForm(c *ui.Context, st *state.AppState) {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.TextInput(c.Key("sb-new-image"), &ss.NewSandboxImage).
 				Width(220).
-				Height(28).
+				Height(30).
+				Padding(0, 10).
 				Placeholder("Snapshot or image (optional)").
 				Label("Snapshot or image")
 			ui.TextInput(c.Key("sb-new-repo"), &ss.NewSandboxRepoURL).
 				Grow(1).
-				Height(28).
+				Height(30).
+				Padding(0, 10).
 				Placeholder("Git repo URL to clone (optional)").
 				Label("Sandbox repo URL")
 		})
@@ -1708,7 +1784,7 @@ func (p *Pages) renderNewSandboxForm(c *ui.Context, st *state.AppState) {
 				if ss.SandboxCreating {
 					return
 				}
-				provID := canonicalSandboxOrder[ss.NewSandboxProviderIdx]
+				provID := configuredProviders[ss.NewSandboxProviderIdx].ID
 				sizeID := sandboxSizeOrder[ss.NewSandboxSizeIdx]
 				imgOrSnap := strings.TrimSpace(ss.NewSandboxImage)
 				params := protocol.SandboxCreateParams{

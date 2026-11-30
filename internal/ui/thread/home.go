@@ -36,7 +36,7 @@ func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 	p := threadPalette(c, st)
 
 	canvasBg := p.Canvas
-	if st.Preferences.WindBackground {
+	if st.HasCanvasBackground() {
 		canvasBg = ui.Color{}
 	}
 
@@ -357,14 +357,16 @@ func renderHomeLocalAddProjectStrip(c *ui.Context, st *state.AppState, cs *compo
 		ui.Row(c.Key("home-local-proj-row")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.TextInput(c.Key("home-local-proj-name"), &cs.NewProjectName).
 				Width(150).
-				Height(28).
+				Height(30).
+				Padding(0, 10).
 				Radius(novaRadiusControl).
 				Placeholder("Project name (optional)").
 				Label("Project name").
 				FontSize(12)
 			ui.TextInput(c.Key("home-local-proj-path"), &cs.NewProjectPath).
 				Grow(1).
-				Height(28).
+				Height(30).
+				Padding(0, 10).
 				Radius(novaRadiusControl).
 				Placeholder("/Users/dev/my-repo").
 				Label("Repository path").
@@ -482,14 +484,16 @@ func renderHomeRemoteProjectStrip(c *ui.Context, st *state.AppState, cs *compose
 			ui.Row(c.Key("home-remote-path-row")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 				ui.TextInput(c.Key("home-remote-proj-name"), &cs.RemoteProjectName).
 					Width(145).
-					Height(28).
+					Height(30).
+					Padding(0, 10).
 					Radius(novaRadiusControl).
 					Placeholder("Name (optional)").
 					Label("Remote project name").
 					FontSize(12)
 				ui.TextInput(c.Key("home-remote-proj-path"), &cs.RemoteProjectPath).
 					Grow(1).
-					Height(28).
+					Height(30).
+					Padding(0, 10).
 					Radius(novaRadiusControl).
 					Placeholder("/srv/repos/myapp").
 					Label("Remote project path").
@@ -527,14 +531,16 @@ func renderHomeRemoteProjectStrip(c *ui.Context, st *state.AppState, cs *compose
 			ui.Row(c.Key("home-remote-clone-row")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 				ui.TextInput(c.Key("home-remote-clone-url"), &cs.RemoteCloneURL).
 					Grow(1).
-					Height(28).
+					Height(30).
+					Padding(0, 10).
 					Radius(novaRadiusControl).
 					Placeholder("https://github.com/org/repo.git").
 					Label("Git repository URL").
 					FontSize(12)
 				ui.TextInput(c.Key("home-remote-clone-target"), &cs.RemoteCloneTargetDir).
 					Width(175).
-					Height(28).
+					Height(30).
+					Padding(0, 10).
 					Radius(novaRadiusControl).
 					Placeholder("Target dir (optional)").
 					Label("Clone target directory").
@@ -1066,7 +1072,8 @@ func renderExistingWorktreePicker(c *ui.Context, st *state.AppState, cs *compose
 					ui.Text(c, "Path:").FontSize(11.5).TextColor(tk.Muted2).SingleLine()
 					ui.TextInput(c.Key("home-wt-path-input"), &cs.WorktreePath).
 						Grow(1).
-						Height(26).
+						Height(28).
+						Padding(0, 10).
 						Placeholder("/path/to/existing/worktree").
 						FontSize(12)
 				})

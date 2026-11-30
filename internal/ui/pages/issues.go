@@ -175,7 +175,8 @@ func (p *Pages) RenderIssues(c *ui.Context, st *state.AppState, route state.Rout
 					Bind(&is.SearchHandle).
 					Placeholder("Search issues (code, title, assignee)...").
 					Width(230).
-					Height(28)
+					Height(30).
+					Padding(0, 10)
 
 				// Priority filter popover
 				renderThreadFilterMenu(c, "iss-flt-prio", "Priority", priorityFilterKey(is.PriorityFilter), func(m *ui.Menu) {
@@ -1135,7 +1136,7 @@ func renderNewIssueModal(c *ui.Context, st *state.AppState, is *issuesPageState,
 				}
 			}, issuePriorityLabel(protocol.IssuePriority(is.NewPriority)))
 
-			ui.TextInput(c.Key("new-iss-assignee"), &is.NewAssignee).Grow(1).Height(28).Placeholder("Assignee (optional)")
+			ui.TextInput(c.Key("new-iss-assignee"), &is.NewAssignee).Grow(1).Height(30).Padding(0, 10).Placeholder("Assignee (optional)")
 		})
 
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Margin(6, 0, 0, 0).Children(func() {
