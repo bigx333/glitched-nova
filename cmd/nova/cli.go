@@ -139,7 +139,7 @@ func runDaemonCLI(args []string, stdout, stderr io.Writer) error {
 	fs.IntVar(&port, "port", -1, "Listen port on 127.0.0.1 (0 for ephemeral)")
 	fs.StringVar(&remoteTokenFile, "remote-token-file", "", "Path to 0600 file containing static remote bearer token")
 	fs.StringVar(&remoteTokenEnv, "remote-token-env", lifecycle.EnvRemoteToken, "Env var containing static remote bearer token")
-	fs.BoolVar(&dev, "dev", false, "Run in isolated development mode (~/.glitched-nova-dev, port 27481)")
+	fs.BoolVar(&dev, "dev", false, "Run in isolated development mode (~/.glitched-nova-dev, port 28481)")
 	fs.StringVar(&checkSQLitePath, "check-sqlite", "", "Verify SQLite WAL availability at path and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -156,9 +156,13 @@ func runDaemonCLI(args []string, stdout, stderr io.Writer) error {
 	}
 
 	listenAddr := strings.TrimSpace(listen)
+	explicitListen := listenAddr != ""
 	if listenAddr == "" {
 		listenAddr = fmt.Sprintf("127.0.0.1:%d", paths.Port)
 	}
+	defaultPort := lifecycle.DefaultPort(paths.Mode)
+	allowEphemeralFallback := !explicitListen && (port < 0 || port == defaultPort)
+	strictListenAddr := explicitListen || (port > 0 && port != defaultPort)
 
 	remoteTok, tokErr := lifecycle.ReadRemoteTokenWithEnv(remoteTokenFile, remoteTokenEnv)
 	if tokErr != nil && !errors.Is(tokErr, os.ErrNotExist) {
@@ -195,13 +199,15 @@ func runDaemonCLI(args []string, stdout, stderr io.Writer) error {
 	defer stopSignals()
 
 	srv, err := server.New(server.Config{
-		DataDir:     paths.DataDir,
-		ListenAddr:  listenAddr,
-		Version:     appVersion,
-		BuildID:     lifecycle.ExecutableBuildID(buildID),
-		SocketPath:  paths.SocketFile,
-		Tokens:      tokens,
-		RemoteToken: remoteTok,
+		DataDir:                paths.DataDir,
+		ListenAddr:             listenAddr,
+		Version:                appVersion,
+		BuildID:                lifecycle.ExecutableBuildID(buildID),
+		SocketPath:             paths.SocketFile,
+		Tokens:                 tokens,
+		RemoteToken:            remoteTok,
+		AllowEphemeralFallback: allowEphemeralFallback,
+		StrictListenAddr:       strictListenAddr,
 		OnShutdown: func() {
 			stopSignals()
 		},

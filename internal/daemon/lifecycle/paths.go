@@ -13,9 +13,9 @@ import (
 
 const (
 	// DefaultProdPort is the default localhost TCP port for production novad.
-	DefaultProdPort = 27480
+	DefaultProdPort = 28480
 	// DefaultDevPort is the default localhost TCP port for development novad.
-	DefaultDevPort = 27481
+	DefaultDevPort = 28481
 
 	// DefaultProdDirName is the isolated production data directory under $HOME.
 	DefaultProdDirName = ".glitched-nova"
@@ -71,7 +71,7 @@ func DefaultPort(mode Mode) int {
 
 // PathConfig configures how ResolvePaths computes isolated daemon paths and ports.
 type PathConfig struct {
-	// Mode selects prod (~/.glitched-nova, 27480) or dev (~/.glitched-nova-dev, 27481).
+	// Mode selects prod (~/.glitched-nova, 28480) or dev (~/.glitched-nova-dev, 28481).
 	// Empty defaults to ModeProd.
 	Mode Mode
 	// DataDir overrides the data directory. When empty, NOVA_DATA_DIR is checked

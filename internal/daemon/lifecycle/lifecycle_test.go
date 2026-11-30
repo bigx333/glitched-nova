@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -26,6 +27,11 @@ func TestResolvePaths(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv(EnvDataDir, "")
 	t.Setenv(EnvAllowProdInDev, "")
+
+	// Verify default port constants avoid legacy port 27480.
+	if DefaultProdPort != 28480 || DefaultDevPort != 28481 {
+		t.Fatalf("unexpected default ports: prod=%d dev=%d, want 28480/28481", DefaultProdPort, DefaultDevPort)
+	}
 
 	// Prod default
 	prod, err := ResolvePaths(PathConfig{Mode: ModeProd, HomeDir: home})
@@ -237,7 +243,7 @@ func TestTokensAtomic0600AndConstantTimeValidate(t *testing.T) {
 			PID:       12345,
 			StartedAt: now,
 		},
-		Port: 27481,
+		Port: DefaultDevPort,
 	}
 	if err := WriteDaemonInfo(dir, in); err != nil {
 		t.Fatalf("WriteDaemonInfo failed: %v", err)
@@ -254,10 +260,10 @@ func TestTokensAtomic0600AndConstantTimeValidate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadDaemonInfo failed: %v", err)
 	}
-	if got.PID != 12345 || got.Port != 27481 || got.Version != "0.1.0-test" || got.BuildID != "abc123" {
+	if got.PID != 12345 || got.Port != DefaultDevPort || got.Version != "0.1.0-test" || got.BuildID != "abc123" {
 		t.Fatalf("unexpected daemon info: %+v", got)
 	}
-	if got.HTTPURL != "http://127.0.0.1:27481" || got.WSURL != "ws://127.0.0.1:27481/ws" {
+	if got.HTTPURL != "http://127.0.0.1:28481" || got.WSURL != "ws://127.0.0.1:28481/ws" {
 		t.Fatalf("expected auto-populated URLs, got http=%q ws=%q", got.HTTPURL, got.WSURL)
 	}
 	if got.DataDir != dir {
@@ -748,14 +754,187 @@ func TestRemoteTokensAndPairingCodes(t *testing.T) {
 	}
 
 	// Loopback detection helper.
-	for _, addr := range []string{"127.0.0.1:27480", "[::1]:27480", "localhost:27480"} {
+	for _, addr := range []string{"127.0.0.1:28480", "[::1]:28480", "localhost:28480"} {
 		if !IsLoopbackListenAddr(addr) {
 			t.Fatalf("expected %q to be loopback", addr)
 		}
 	}
-	for _, addr := range []string{"0.0.0.0:27480", "[::]:27480", "100.64.0.1:27480", ":27480"} {
+	for _, addr := range []string{"0.0.0.0:28480", "[::]:28480", "100.64.0.1:28480", ":28480"} {
 		if IsLoopbackListenAddr(addr) {
 			t.Fatalf("expected %q NOT to be loopback", addr)
 		}
+	}
+}
+
+func TestDaemonManager_ProbeRejectsMissingDaemonJSONAndForeignHostID(t *testing.T) {
+	home := t.TempDir()
+	dataDir := filepath.Join(home, "probe-ownership-test")
+
+	foreignHostID := uuid.NewString()
+	var servedHostIDMu sync.RWMutex
+	servedHostID := foreignHostID
+
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			http.NotFound(w, r)
+			return
+		}
+		servedHostIDMu.RLock()
+		hid := servedHostID
+		servedHostIDMu.RUnlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(protocol.HealthStatus{
+			Ready:           true,
+			HostID:          hid,
+			Version:         "0.1.0-foreign",
+			BuildID:         "foreign-build",
+			ProtocolVersion: protocol.ProtocolVersion,
+			PID:             os.Getpid(),
+			CheckedAt:       time.Now().UTC(),
+		})
+	}))
+	defer mockSrv.Close()
+
+	mockPort := mockSrv.Listener.Addr().(*net.TCPAddr).Port
+	paths, err := ResolvePaths(PathConfig{
+		Mode:    ModeDev,
+		HomeDir: home,
+		DataDir: dataDir,
+		Port:    mockPort,
+	})
+	if err != nil {
+		t.Fatalf("ResolvePaths failed: %v", err)
+	}
+
+	mgr, err := NewDaemonManager(ManagerOptions{
+		Paths:      paths,
+		HTTPClient: mockSrv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewDaemonManager failed: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. Even with a healthy /healthz server listening on paths.Port, Probe MUST
+	// reject when <dataDir>/daemon.json is missing.
+	if status, _, err := mgr.Probe(ctx); err == nil {
+		t.Fatalf("expected Probe to reject missing daemon.json, got status=%+v", status)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected Probe missing daemon.json error to wrap os.ErrNotExist, got: %v", err)
+	}
+
+	// Create our local host-id on disk.
+	localHostID, err := EnsureHostID(dataDir)
+	if err != nil {
+		t.Fatalf("EnsureHostID failed: %v", err)
+	}
+	if localHostID == foreignHostID {
+		t.Fatalf("expected distinct local and foreign host IDs")
+	}
+
+	// 2. Reject when daemon.json records a foreign HostID that disagrees with local host-id.
+	if err := WriteDaemonInfo(dataDir, DaemonInfo{
+		DaemonInfo: protocol.DaemonInfo{
+			HostID:          foreignHostID,
+			Version:         "0.1.0-foreign",
+			ProtocolVersion: protocol.ProtocolVersion,
+			PID:             os.Getpid(),
+			DataDir:         dataDir,
+			HTTPURL:         mockSrv.URL,
+		},
+		Port: mockPort,
+	}); err != nil {
+		t.Fatalf("WriteDaemonInfo (foreign) failed: %v", err)
+	}
+	if status, _, err := mgr.Probe(ctx); err == nil {
+		t.Fatalf("expected Probe to reject mismatched daemon.json hostId, got status=%+v", status)
+	} else if !strings.Contains(err.Error(), "hostId") {
+		t.Fatalf("expected hostId mismatch error, got: %v", err)
+	}
+
+	// 3. Reject when daemon.json has our localHostID, but /healthz responds with a foreign HostID.
+	if err := WriteDaemonInfo(dataDir, DaemonInfo{
+		DaemonInfo: protocol.DaemonInfo{
+			HostID:          localHostID,
+			Version:         "0.1.0-local",
+			ProtocolVersion: protocol.ProtocolVersion,
+			PID:             os.Getpid(),
+			DataDir:         dataDir,
+			HTTPURL:         mockSrv.URL,
+		},
+		Port: mockPort,
+	}); err != nil {
+		t.Fatalf("WriteDaemonInfo (local) failed: %v", err)
+	}
+	if status, _, err := mgr.Probe(ctx); err == nil {
+		t.Fatalf("expected Probe to reject mismatched /healthz hostId, got status=%+v", status)
+	} else if !strings.Contains(err.Error(), "hostId") {
+		t.Fatalf("expected hostId mismatch error, got: %v", err)
+	}
+
+	// 4. Once /healthz reports the matching localHostID, Probe succeeds.
+	servedHostIDMu.Lock()
+	servedHostID = localHostID
+	servedHostIDMu.Unlock()
+
+	status, info, err := mgr.Probe(ctx)
+	if err != nil {
+		t.Fatalf("expected Probe to succeed with matching hostId, got: %v", err)
+	}
+	if !status.Ready || status.HostID != localHostID || info.HTTPURL != mockSrv.URL {
+		t.Fatalf("unexpected Probe result: status=%+v info=%+v", status, info)
+	}
+}
+
+func TestDaemonManager_BootstrapRecoversWhenDaemonJSONMissing(t *testing.T) {
+	home := t.TempDir()
+	dataDir := filepath.Join(home, "bootstrap-recover-test")
+
+	paths, err := ResolvePaths(PathConfig{
+		Mode:          ModeDev,
+		HomeDir:       home,
+		DataDir:       dataDir,
+		EphemeralPort: true,
+	})
+	if err != nil {
+		t.Fatalf("ResolvePaths failed: %v", err)
+	}
+
+	mgr, err := NewDaemonManager(ManagerOptions{
+		Paths:      paths,
+		BinaryPath: os.Args[0],
+		ArgsBuilder: func(p Paths) []string {
+			return []string{"-test.run=^TestHelperProcess$", "--", "daemon", "--data-dir", p.DataDir}
+		},
+		Env:                 []string{"NOVA_LIFECYCLE_HELPER=serve"},
+		SpawnSpacing:        20 * time.Millisecond,
+		PollInterval:        20 * time.Millisecond,
+		ReadyTimeout:        10 * time.Second,
+		MaxSpawnAttempts:    2,
+		InitialRetryBackoff: 20 * time.Millisecond,
+		StopGrace:           3 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewDaemonManager failed: %v", err)
+	}
+
+	t.Cleanup(func() {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stopCancel()
+		_ = mgr.Stop(stopCtx)
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Call Bootstrap directly before EnsureRunning (daemon.json does not exist yet).
+	boot, err := mgr.Bootstrap(ctx)
+	if err != nil {
+		t.Fatalf("Bootstrap recovery failed: %v", err)
+	}
+	if boot.HTTPURL == "" || boot.Token == "" || boot.Daemon.PID <= 1 {
+		t.Fatalf("incomplete recovered bootstrap config: %+v", boot)
 	}
 }

@@ -329,7 +329,7 @@ else
 fi
 
 # Common CLI flags passed to status/stop/pair/daemon.
-# Omit --data-dir when using the default prod/dev path so novad keeps its default fixed port (27480/27481).
+# Omit --data-dir when using the default prod/dev path so novad keeps its default fixed port (28480/28481).
 CLI_ARGS=()
 if [[ "${DEV_MODE}" -eq 1 ]]; then
   CLI_ARGS+=("--dev")
@@ -362,22 +362,32 @@ REMOTE_TOKEN_FILE="${EFFECTIVE_DATA_DIR}/remote-token"
 
 start_hub() {
   local status_json=""
-  if status_json="$("${NOVA_BIN}" status ${CLI_ARGS[@]+"${CLI_ARGS[@]}"} --json 2>/dev/null)"; then
+  if [[ -f "${DAEMON_INFO_FILE}" ]] && status_json="$("${NOVA_BIN}" status ${CLI_ARGS[@]+"${CLI_ARGS[@]}"} --json 2>/dev/null)"; then
     local running_pid running_url running_port
     running_pid="$(json_get_int "${status_json}" "pid")"
     running_url="$(json_get_string "${status_json}" "httpUrl")"
     running_port="$(json_get_int "${status_json}" "port")"
-    info "Hub daemon already running (pid=${running_pid:-?}, url=${running_url:-unknown}, dataDir=${EFFECTIVE_DATA_DIR})"
-    if [[ -n "${LISTEN_ADDR}" ]]; then
-      local wanted_port=""
-      wanted_port="$(extract_port "${LISTEN_ADDR}" || true)"
-      if [[ -n "${wanted_port}" && -n "${running_port}" && "${wanted_port}" != "${running_port}" ]]; then
-        warn "running hub is on port ${running_port}, not requested --listen ${LISTEN_ADDR}; run with --stop first to rebind"
-      elif [[ "${REMOTE_MODE}" -eq 1 ]]; then
-        warn "hub was already running; if it was started loopback-only, run with --stop first and re-run with --remote"
+    if [[ "${FORCE_BUILD}" -eq 1 ]]; then
+      info "Restarting hub daemon to run newly built binary (stopping pid=${running_pid:-?}, dataDir=${EFFECTIVE_DATA_DIR})..."
+      "${NOVA_BIN}" stop ${CLI_ARGS[@]+"${CLI_ARGS[@]}"} || warn "failed to stop previous hub daemon cleanly; attempting restart"
+      local stop_wait=0
+      while [[ -f "${DAEMON_INFO_FILE}" && "${stop_wait}" -lt 20 ]]; do
+        sleep 0.1
+        stop_wait=$((stop_wait + 1))
+      done
+    else
+      info "Hub daemon already running (pid=${running_pid:-?}, url=${running_url:-unknown}, dataDir=${EFFECTIVE_DATA_DIR})"
+      if [[ -n "${LISTEN_ADDR}" ]]; then
+        local wanted_port=""
+        wanted_port="$(extract_port "${LISTEN_ADDR}" || true)"
+        if [[ -n "${wanted_port}" && -n "${running_port}" && "${wanted_port}" != "${running_port}" ]]; then
+          warn "running hub is on port ${running_port}, not requested --listen ${LISTEN_ADDR}; run with --stop first to rebind"
+        elif [[ "${REMOTE_MODE}" -eq 1 ]]; then
+          warn "hub was already running; if it was started loopback-only, run with --stop first and re-run with --remote"
+        fi
       fi
+      return 0
     fi
-    return 0
   fi
 
   mkdir -p "${EFFECTIVE_DATA_DIR}"

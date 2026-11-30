@@ -250,12 +250,18 @@ func (m *DaemonManager) StderrTail() string {
 	return m.stderrTail.String()
 }
 
-// Probe checks GET /healthz on the running daemon (reading daemon.json if present,
-// or falling back to http://127.0.0.1:<port>).
+// Probe reads daemon.json from DataDir, verifies HostID ownership when
+// available, and checks GET /healthz on the discovered daemon endpoint.
 func (m *DaemonManager) Probe(ctx context.Context) (*protocol.HealthStatus, DaemonInfo, error) {
-	info, httpURL := m.discoveryTarget()
-	if httpURL == "" {
-		return nil, DaemonInfo{}, errors.New("daemon endpoint unknown (no daemon.json and no configured port)")
+	info, httpURL, err := m.discoveryTarget()
+	if err != nil {
+		return nil, info, err
+	}
+
+	localHostID, hostIDErr := ReadHostID(m.opts.Paths.DataDir)
+	infoHostID := strings.TrimSpace(info.HostID)
+	if hostIDErr == nil && localHostID != "" && infoHostID != "" && infoHostID != localHostID {
+		return nil, info, fmt.Errorf("daemon.json hostId %q does not match local hostId %q in %s", infoHostID, localHostID, m.opts.Paths.DataDir)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(httpURL, "/")+"/healthz", nil)
@@ -278,6 +284,15 @@ func (m *DaemonManager) Probe(ctx context.Context) (*protocol.HealthStatus, Daem
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&status); err != nil {
 		return nil, info, fmt.Errorf("decode healthz response: %w", err)
 	}
+
+	statusHostID := strings.TrimSpace(status.HostID)
+	if hostIDErr == nil && localHostID != "" && statusHostID != "" && statusHostID != localHostID {
+		return &status, info, fmt.Errorf("daemon hostId mismatch: /healthz reported %q, expected local hostId %q for %s", statusHostID, localHostID, m.opts.Paths.DataDir)
+	}
+	if infoHostID != "" && statusHostID != "" && statusHostID != infoHostID {
+		return &status, info, fmt.Errorf("daemon hostId mismatch: /healthz reported %q, expected daemon.json hostId %q for %s", statusHostID, infoHostID, m.opts.Paths.DataDir)
+	}
+
 	if !status.Ready {
 		return &status, info, errors.New("daemon reported ready=false")
 	}
@@ -297,12 +312,13 @@ func (m *DaemonManager) EnsureRunning(ctx context.Context) (*protocol.HealthStat
 
 	if status, info, err := m.Probe(ctx); err == nil {
 		if !m.shouldRestartStaleDaemon(status, info) {
-			return status, nil
-		}
-		if stopErr := m.Stop(readyCtx); stopErr != nil {
+			if m.verifyDaemonInfoPresent() {
+				return status, nil
+			}
+		} else if stopErr := m.Stop(readyCtx); stopErr != nil {
 			// If stopping the stale daemon failed (e.g. permission or transient error),
 			// keep using the healthy daemon rather than blocking app launch.
-			if status2, _, err2 := m.Probe(ctx); err2 == nil {
+			if status2, _, err2 := m.Probe(ctx); err2 == nil && m.verifyDaemonInfoPresent() {
 				return status2, nil
 			}
 		} else {
@@ -341,7 +357,7 @@ func (m *DaemonManager) EnsureRunning(ctx context.Context) (*protocol.HealthStat
 		}
 
 		// Re-check health and lock after waiting.
-		if status, info, err := m.Probe(readyCtx); err == nil && !m.shouldRestartStaleDaemon(status, info) {
+		if status, info, err := m.Probe(readyCtx); err == nil && !m.shouldRestartStaleDaemon(status, info) && m.verifyDaemonInfoPresent() {
 			return status, nil
 		}
 		if held, _, err := IsLockHeld(m.opts.Paths.DataDir); err == nil && held {
@@ -398,10 +414,18 @@ func (m *DaemonManager) EnsureRunning(ctx context.Context) (*protocol.HealthStat
 }
 
 // Bootstrap reads daemon.json and ipc-token from the data directory and returns
-// a protocol.BootstrapConfig. When ManagerOptions.UseWSTicket is true, it also
-// exchanges the bearer token for a short-lived ticket via POST /api/ws-ticket.
+// a protocol.BootstrapConfig. If daemon.json is missing (e.g. during a transient
+// restart), Bootstrap attempts EnsureRunning once before failing. When
+// ManagerOptions.UseWSTicket is true, it also exchanges the bearer token for a
+// short-lived ticket via POST /api/ws-ticket.
 func (m *DaemonManager) Bootstrap(ctx context.Context) (protocol.BootstrapConfig, error) {
 	info, err := ReadDaemonInfo(m.opts.Paths.DataDir)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, ensureErr := m.EnsureRunning(ctx); ensureErr != nil {
+			return protocol.BootstrapConfig{}, fmt.Errorf("read daemon info: %w (ensure running failed: %v)", err, ensureErr)
+		}
+		info, err = ReadDaemonInfo(m.opts.Paths.DataDir)
+	}
 	if err != nil {
 		return protocol.BootstrapConfig{}, fmt.Errorf("read daemon info: %w", err)
 	}
@@ -566,7 +590,7 @@ func (m *DaemonManager) pollUntilReadyOrExit(ctx context.Context, exitCh <-chan 
 	defer ticker.Stop()
 
 	for {
-		if status, _, err := m.Probe(ctx); err == nil {
+		if status, _, err := m.Probe(ctx); err == nil && m.verifyDaemonInfoPresent() {
 			return status, nil, 0, false
 		}
 
@@ -588,7 +612,7 @@ func (m *DaemonManager) waitWhileLockHeld(ctx context.Context) (*protocol.Health
 	defer ticker.Stop()
 
 	for {
-		if status, _, err := m.Probe(ctx); err == nil {
+		if status, _, err := m.Probe(ctx); err == nil && m.verifyDaemonInfoPresent() {
 			return status, nil
 		}
 		held, _, err := IsLockHeld(m.opts.Paths.DataDir)
@@ -652,24 +676,21 @@ func (m *DaemonManager) remainingSpawnSpacing() time.Duration {
 	return m.opts.SpawnSpacing - elapsed
 }
 
-func (m *DaemonManager) discoveryTarget() (DaemonInfo, string) {
+func (m *DaemonManager) verifyDaemonInfoPresent() bool {
 	info, err := ReadDaemonInfo(m.opts.Paths.DataDir)
-	if err == nil && info.HTTPURL != "" {
-		return info, info.HTTPURL
+	return err == nil && strings.TrimSpace(info.HTTPURL) != ""
+}
+
+func (m *DaemonManager) discoveryTarget() (DaemonInfo, string, error) {
+	info, err := ReadDaemonInfo(m.opts.Paths.DataDir)
+	if err != nil {
+		return DaemonInfo{}, "", fmt.Errorf("read daemon info in %s: %w", m.opts.Paths.DataDir, err)
 	}
-	if m.opts.Paths.Port > 0 {
-		httpURL := fmt.Sprintf("http://127.0.0.1:%d", m.opts.Paths.Port)
-		return DaemonInfo{
-			DaemonInfo: protocol.DaemonInfo{
-				DataDir:         m.opts.Paths.DataDir,
-				HTTPURL:         httpURL,
-				WSURL:           fmt.Sprintf("ws://127.0.0.1:%d/ws", m.opts.Paths.Port),
-				ProtocolVersion: protocol.ProtocolVersion,
-			},
-			Port: m.opts.Paths.Port,
-		}, httpURL
+	httpURL := strings.TrimSpace(info.HTTPURL)
+	if httpURL == "" {
+		return info, "", fmt.Errorf("daemon.json in %s is missing httpUrl", m.opts.Paths.DataDir)
 	}
-	return DaemonInfo{}, ""
+	return info, httpURL, nil
 }
 
 func (m *DaemonManager) requestWSTicket(ctx context.Context, httpURL, token string) (string, error) {

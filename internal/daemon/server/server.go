@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/coder/websocket"
@@ -96,6 +97,12 @@ type Config struct {
 	SkipLock bool
 	// SkipWriteFiles skips writing daemon.json / token files to disk.
 	SkipWriteFiles bool
+	// AllowEphemeralFallback permits Start to fall back to "127.0.0.1:0" when
+	// binding a loopback ListenAddr fails with syscall.EADDRINUSE.
+	AllowEphemeralFallback bool
+	// StrictListenAddr disables automatic ephemeral loopback fallback even when
+	// ListenAddr matches a default Nova loopback port.
+	StrictListenAddr bool
 	// OnShutdown is invoked asynchronously when daemon.shutdown or POST /api/shutdown is called.
 	OnShutdown func()
 }
@@ -429,6 +436,14 @@ func (s *Server) Start(ctx context.Context) error {
 	s.tokens = pair
 
 	ln, err := net.Listen("tcp", s.cfg.ListenAddr)
+	if err != nil && s.shouldFallbackEphemeralLoopback(err) {
+		fallbackLn, fallbackErr := net.Listen("tcp", "127.0.0.1:0")
+		if fallbackErr == nil {
+			fmt.Fprintf(os.Stderr, "novad: listen %s failed (%v); falling back to %s\n", s.cfg.ListenAddr, err, fallbackLn.Addr().String())
+			ln = fallbackLn
+			err = nil
+		}
+	}
 	if err != nil {
 		if s.lock != nil {
 			_ = s.lock.Unlock()
@@ -590,18 +605,43 @@ func (s *Server) Addr() string {
 	return s.addr
 }
 
-// URL returns the daemon's HTTP base URL (e.g. "http://127.0.0.1:27480").
+// URL returns the daemon's HTTP base URL (e.g. "http://127.0.0.1:28480").
 func (s *Server) URL() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.httpURL
 }
 
-// WSURL returns the daemon's WebSocket endpoint URL (e.g. "ws://127.0.0.1:27480/ws").
+// WSURL returns the daemon's WebSocket endpoint URL (e.g. "ws://127.0.0.1:28480/ws").
 func (s *Server) WSURL() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.wsURL
+}
+
+func isDefaultLoopbackListenAddr(addr string) bool {
+	if !lifecycle.IsLoopbackListenAddr(addr) {
+		return false
+	}
+	_, portStr, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return false
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		return false
+	}
+	return port == lifecycle.DefaultProdPort || port == lifecycle.DefaultDevPort
+}
+
+func (s *Server) shouldFallbackEphemeralLoopback(err error) bool {
+	if !errors.Is(err, syscall.EADDRINUSE) {
+		return false
+	}
+	if s.cfg.StrictListenAddr || !lifecycle.IsLoopbackListenAddr(s.cfg.ListenAddr) {
+		return false
+	}
+	return s.cfg.AllowEphemeralFallback || isDefaultLoopbackListenAddr(s.cfg.ListenAddr)
 }
 
 // Tokens returns the active dual-scope IPC token pair.

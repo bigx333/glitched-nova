@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/coder/websocket"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/server"
@@ -1252,5 +1254,94 @@ func TestServer_ThreadUpdateMoveProjectWorktreeAndEvictSession(t *testing.T) {
 	}
 	if info, statErr := os.Stat(backScratch.WorktreePath); statErr != nil || !info.IsDir() {
 		t.Fatalf("expected scratch dir on disk at %q: %v", backScratch.WorktreePath, statErr)
+	}
+}
+
+func TestServerStart_FallbackToEphemeralLoopbackOnAddrInUse(t *testing.T) {
+	// Occupy a loopback TCP port to deterministically trigger syscall.EADDRINUSE.
+	blocker, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen blocker: %v", err)
+	}
+	defer blocker.Close()
+
+	occupiedAddr := blocker.Addr().String()
+	occupiedPort := blocker.Addr().(*net.TCPAddr).Port
+
+	// 1. With AllowEphemeralFallback enabled, Start must cleanly fall back to
+	// 127.0.0.1:0 and persist the actual bound ephemeral port to daemon.json.
+	dataDir := t.TempDir()
+	srv, err := server.New(server.Config{
+		DataDir:                dataDir,
+		ListenAddr:             occupiedAddr,
+		Version:                "0.1.0-test",
+		BuildID:                "fallback-test",
+		Registry:               provider.NewRegistry(provider.NewMockAdapter()),
+		AllowEphemeralFallback: true,
+	})
+	if err != nil {
+		t.Fatalf("server.New (fallback): %v", err)
+	}
+	if err := srv.Start(context.Background()); err != nil {
+		t.Fatalf("server.Start (fallback) failed on EADDRINUSE: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	})
+
+	if srv.Addr() == occupiedAddr {
+		t.Fatalf("expected fallback to an ephemeral port, still bound to %s", occupiedAddr)
+	}
+
+	info, err := lifecycle.ReadDaemonInfo(dataDir)
+	if err != nil {
+		t.Fatalf("ReadDaemonInfo after fallback: %v", err)
+	}
+	if info.Port == 0 || info.Port == occupiedPort {
+		t.Fatalf("expected daemon.json port to be ephemeral (not 0 or %d), got %d", occupiedPort, info.Port)
+	}
+	if info.HTTPURL != srv.URL() {
+		t.Fatalf("daemon.json HTTPURL=%q does not match srv.URL()=%q", info.HTTPURL, srv.URL())
+	}
+
+	// Verify /healthz on the fallback URL is healthy and matches local HostID.
+	resp, err := http.Get(info.HTTPURL + "/healthz")
+	if err != nil {
+		t.Fatalf("GET %s/healthz: %v", info.HTTPURL, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected HTTP 200 from fallback /healthz, got %d", resp.StatusCode)
+	}
+	var health protocol.HealthStatus
+	if err := json.NewDecoder(resp.Body).Decode(&health); err != nil {
+		t.Fatalf("decode fallback /healthz: %v", err)
+	}
+	if !health.Ready || health.HostID != srv.HostID() {
+		t.Fatalf("unexpected fallback healthz: %+v (want hostID=%q)", health, srv.HostID())
+	}
+
+	// 2. With StrictListenAddr enabled (e.g. explicit --listen or custom --port),
+	// Start must NOT fall back and must return syscall.EADDRINUSE.
+	strictSrv, err := server.New(server.Config{
+		DataDir:          t.TempDir(),
+		ListenAddr:       occupiedAddr,
+		Version:          "0.1.0-test",
+		BuildID:          "strict-test",
+		Registry:         provider.NewRegistry(provider.NewMockAdapter()),
+		StrictListenAddr: true,
+	})
+	if err != nil {
+		t.Fatalf("server.New (strict): %v", err)
+	}
+	err = strictSrv.Start(context.Background())
+	if err == nil {
+		_ = strictSrv.Shutdown(context.Background())
+		t.Fatalf("expected strict server.Start on occupied %s to fail with EADDRINUSE", occupiedAddr)
+	}
+	if !errors.Is(err, syscall.EADDRINUSE) {
+		t.Fatalf("expected syscall.EADDRINUSE for strict listen collision, got: %v", err)
 	}
 }

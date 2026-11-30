@@ -106,10 +106,10 @@ Usage:
 Daemon flags:
   --data-dir D            Override daemon data directory (~/.glitched-nova)
   --listen ADDR           Bind address (default 127.0.0.1:<port>; non-loopback requires remote token)
-  --port P                Listen port (default 27480 prod / 27481 dev; 0 for ephemeral)
+  --port P                Listen port (default 28480 prod / 28481 dev; 0 for ephemeral)
   --remote-token-file F   Read static bearer token from 0600 file
   --remote-token-env E    Environment variable name for static bearer token (default NOVA_REMOTE_TOKEN)
-  --dev                   Run in isolated development mode (~/.glitched-nova-dev, port 27481)
+  --dev                   Run in isolated development mode (~/.glitched-nova-dev, port 28481)
 `, appVersion, protocol.ProtocolVersion, runtime.GOOS, runtime.GOARCH)
 }
 
@@ -153,7 +153,7 @@ func parseDaemonFlags(args []string, stderr io.Writer) (daemonFlags, error) {
 	fs.IntVar(&df.port, "port", -1, "Listen port (0 for ephemeral)")
 	fs.StringVar(&df.remoteTokenFile, "remote-token-file", "", "Path to 0600 file containing static remote bearer token")
 	fs.StringVar(&df.remoteTokenEnv, "remote-token-env", lifecycle.EnvRemoteToken, "Env var containing static remote bearer token")
-	fs.BoolVar(&df.dev, "dev", false, "Run in isolated development mode (~/.glitched-nova-dev, port 27481)")
+	fs.BoolVar(&df.dev, "dev", false, "Run in isolated development mode (~/.glitched-nova-dev, port 28481)")
 
 	if err := fs.Parse(args); err != nil {
 		return daemonFlags{}, err
@@ -230,14 +230,21 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 		remoteToken = tokens.Full
 	}
 
+	explicitListen := strings.TrimSpace(df.listen) != ""
+	defaultPort := lifecycle.DefaultPort(paths.Mode)
+	allowEphemeralFallback := !explicitListen && (df.port < 0 || df.port == defaultPort)
+	strictListenAddr := explicitListen || (df.port > 0 && df.port != defaultPort)
+
 	srv, err := server.New(server.Config{
-		DataDir:     paths.DataDir,
-		ListenAddr:  listenAddr,
-		Version:     appVersion,
-		BuildID:     lifecycle.ExecutableBuildID(buildID),
-		SocketPath:  paths.SocketFile,
-		Tokens:      tokens,
-		RemoteToken: remoteToken,
+		DataDir:                paths.DataDir,
+		ListenAddr:             listenAddr,
+		Version:                appVersion,
+		BuildID:                lifecycle.ExecutableBuildID(buildID),
+		SocketPath:             paths.SocketFile,
+		Tokens:                 tokens,
+		RemoteToken:            remoteToken,
+		AllowEphemeralFallback: allowEphemeralFallback,
+		StrictListenAddr:       strictListenAddr,
 		OnShutdown: func() {
 			stopSignals()
 		},
