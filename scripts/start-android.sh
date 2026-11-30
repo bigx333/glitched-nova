@@ -47,7 +47,7 @@ Android app, and automatically pair/connect to the hub.
 
 Options:
   --avd <name>         Android Virtual Device name to boot/reuse
-                       (default: first running emulator/device, or first AVD)
+                       (default: first running emulator/device, Nova_Pixel, or first AVD)
   --device <serial>    Target a specific adb serial (emulator, USB, or Wi-Fi device)
   --dev                Use isolated hub data directory (~/.glitched-nova-dev, NOVA_DEV=1)
   --data-dir <dir>     Use a custom hub data directory
@@ -197,13 +197,36 @@ urlencode() {
 }
 
 prepend_path_if_dir() {
-  local dir="$1"
-  if [[ -n "${dir}" && -d "${dir}" ]]; then
-    case ":${PATH}:" in
-      *":${dir}:"*) ;;
-      *) PATH="${dir}:${PATH}" ;;
-    esac
+  local dir="${1%/}"
+  if [[ -z "${dir}" || ! -d "${dir}" ]]; then
+    return 0
   fi
+  local remaining="${PATH}"
+  local rest=""
+  local entry=""
+  while [[ -n "${remaining}" ]]; do
+    if [[ "${remaining}" == *:* ]]; then
+      entry="${remaining%%:*}"
+      remaining="${remaining#*:}"
+    else
+      entry="${remaining}"
+      remaining=""
+    fi
+    if [[ -n "${entry}" && "${entry%/}" != "${dir}" ]]; then
+      if [[ -n "${rest}" ]]; then
+        rest="${rest}:${entry}"
+      else
+        rest="${entry}"
+      fi
+    fi
+  done
+  if [[ -n "${rest}" ]]; then
+    PATH="${dir}:${rest}"
+  else
+    PATH="${dir}"
+  fi
+  export PATH
+  hash -r 2>/dev/null || true
 }
 
 detect_android_sdk() {
@@ -324,8 +347,8 @@ has_android_platform() {
 }
 
 run_setup() {
-  detect_android_sdk
   detect_java_home || true
+  detect_android_sdk
 
   if ! command -v sdkmanager >/dev/null 2>&1; then
     printf '[nova-android] error: sdkmanager not found.\n' >&2
@@ -413,8 +436,8 @@ run_setup() {
 }
 
 verify_android_toolchain() {
-  detect_android_sdk
   detect_java_home || true
+  detect_android_sdk
 
   local missing=()
   if [[ -z "${ANDROID_HOME:-}" ]] || ! has_android_platform; then
@@ -465,6 +488,15 @@ list_online_emulators() {
   adb devices 2>/dev/null | awk 'NR > 1 && $2 == "device" && $1 ~ /^emulator-/ { print $1 }'
 }
 
+list_adb_emulators() {
+  adb devices 2>/dev/null | awk 'NR > 1 && $1 ~ /^emulator-/ && $2 != "" { print $1 }'
+}
+
+get_adb_device_state() {
+  local serial="$1"
+  adb devices 2>/dev/null | awk -v s="${serial}" 'NR > 1 && $1 == s { print $2; exit }'
+}
+
 get_emulator_avd_name() {
   local serial="$1"
   adb -s "${serial}" emu avd name 2>/dev/null | head -n 1 | tr -d '\r\n' || true
@@ -476,19 +508,12 @@ wait_for_boot_completed() {
   local emu_log="${3:-}"
   local max_wait=180
   local elapsed=0
+  local offline_sec=0
+  local saw_online=0
 
   info "Waiting for Android device ${serial} to finish booting..."
-  adb -s "${serial}" wait-for-device >/dev/null 2>&1 || true
 
   while [[ "${elapsed}" -lt "${max_wait}" ]]; do
-    local boot_prop=""
-    boot_prop="$(adb -s "${serial}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r\n' || true)"
-    if [[ "${boot_prop}" == "1" ]]; then
-      info "Android device ${serial} booted."
-      adb -s "${serial}" shell wm dismiss-keyguard >/dev/null 2>&1 || true
-      adb -s "${serial}" shell input keyevent 82 >/dev/null 2>&1 || true
-      return 0
-    fi
     if [[ -n "${emu_pid}" ]] && ! kill -0 "${emu_pid}" 2>/dev/null; then
       printf '[nova-android] error: Android emulator process exited while booting (log: %s)\n' "${emu_log}" >&2
       if [[ -n "${emu_log}" && -f "${emu_log}" ]]; then
@@ -498,6 +523,37 @@ wait_for_boot_completed() {
       fi
       exit 1
     fi
+
+    local state=""
+    state="$(get_adb_device_state "${serial}" || true)"
+    if [[ "${state}" == "device" ]]; then
+      offline_sec=0
+      if [[ "${saw_online}" -eq 0 ]]; then
+        adb -s "${serial}" wait-for-device >/dev/null 2>&1 || true
+        saw_online=1
+      fi
+      local boot_prop=""
+      boot_prop="$(adb -s "${serial}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r\n' || true)"
+      if [[ "${boot_prop}" == "1" ]]; then
+        info "Android device ${serial} booted."
+        adb -s "${serial}" shell wm dismiss-keyguard >/dev/null 2>&1 || true
+        adb -s "${serial}" shell input keyevent 82 >/dev/null 2>&1 || true
+        return 0
+      fi
+    elif [[ "${state}" == "offline" ]]; then
+      if [[ "${offline_sec}" -gt 20 && $(( (offline_sec - 1) % 20 )) -eq 0 ]]; then
+        info "Device ${serial} stuck offline (${offline_sec}s); running adb reconnect offline..."
+        adb reconnect offline >/dev/null 2>&1 || true
+      fi
+      offline_sec=$((offline_sec + 1))
+    else
+      offline_sec=0
+    fi
+
+    if [[ "${elapsed}" -gt 0 && $((elapsed % 15)) -eq 0 ]]; then
+      info "Still waiting for Android device ${serial} to finish booting (${elapsed}s, state=${state:-unknown})..."
+    fi
+
     sleep 1
     elapsed=$((elapsed + 1))
   done
@@ -597,6 +653,8 @@ ensure_android_device() {
       printf '%s\n' "${avds}" | sed 's/^/  - /' >&2
       exit 1
     fi
+  elif printf '%s\n' "${avds}" | grep -Fxq "${DEFAULT_AVD_NAME}"; then
+    target_avd="${DEFAULT_AVD_NAME}"
   else
     target_avd="$(printf '%s\n' "${avds}" | head -n 1)"
   fi
@@ -604,7 +662,7 @@ ensure_android_device() {
   mkdir -p "${EFFECTIVE_DATA_DIR}"
   local emu_log="${EFFECTIVE_DATA_DIR}/android-emulator.log"
   local before_emus=""
-  before_emus="$(list_online_emulators || true)"
+  before_emus="$(list_adb_emulators || true)"
 
   info "Booting Android emulator AVD '${target_avd}' (log: ${emu_log})..."
   nohup emulator -avd "${target_avd}" -netdelay none -netspeed full >>"${emu_log}" 2>&1 </dev/null &
@@ -626,7 +684,7 @@ ensure_android_device() {
     fi
 
     local cand=""
-    for cand in $(adb devices 2>/dev/null | awk 'NR > 1 && $1 ~ /^emulator-/ { print $1 }'); do
+    for cand in $(list_adb_emulators || true); do
       if [[ -z "${before_emus}" ]] || ! printf '%s\n' "${before_emus}" | grep -Fxq "${cand}"; then
         new_serial="${cand}"
         break
@@ -634,6 +692,15 @@ ensure_android_device() {
     done
     if [[ -n "${new_serial}" ]]; then
       break
+    fi
+
+    if [[ "${wait_sec}" -gt 0 && $((wait_sec % 15)) -eq 0 ]]; then
+      info "Waiting for emulator to appear in adb devices (${wait_sec}s)..."
+    fi
+    if [[ "${wait_sec}" -eq 15 || "${wait_sec}" -eq 40 ]]; then
+      info "Restarting adb server to detect running emulator..."
+      adb kill-server >/dev/null 2>&1 || true
+      adb start-server >/dev/null 2>&1 || true
     fi
 
     sleep 1
