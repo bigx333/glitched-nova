@@ -45,71 +45,37 @@ type novaTokens struct {
 }
 
 func novaStyle(p theme.Palette) novaTokens {
-	if p.Dark {
-		return novaTokens{
-			Dark: true,
-
-			Card:           ui.Hex("#1A1A1B"),
-			CardHover:      ui.Hex("#1F1F20"),
-			Secondary:      ui.RGBA(255, 255, 255, 0.08),
-			SecondaryHover: ui.RGBA(255, 255, 255, 0.11),
-			Section:        ui.RGBA(255, 255, 255, 0.035),
-
-			Border1:    ui.RGBA(255, 255, 255, 0.08),
-			Border2:    ui.RGBA(255, 255, 255, 0.12),
-			Border3:    ui.RGBA(255, 255, 255, 0.16),
-			CardBorder: ui.RGBA(255, 255, 255, 0.08),
-
-			Muted1: ui.Hex("#99999A"),
-			Muted2: ui.Hex("#737374"),
-			Muted3: ui.Hex("#535355"),
-
-			PrimaryInk:         ui.Hex("#7699FB"),
-			PrimarySolidBorder: p.Accent.Mix(ui.Hex("#000000"), 0.20),
-			Destructive:        ui.Hex("#C7332F"),
-			WarningFg:          ui.Hex("#F1D357"),
-			Success:            ui.Hex("#68BD64"),
-			Info:               ui.Hex("#0081F1"),
-			Complete:           ui.Hex("#935EDF"),
-			Progress:           ui.Hex("#EACC56"),
-
-			DiffAdd:     ui.Hex("#60AE5C"),
-			DiffDel:     ui.Hex("#DB6C66"),
-			DiffAddWash: ui.Hex("#212721"),
-			DiffDelWash: ui.Hex("#2B2222"),
-		}
-	}
 	return novaTokens{
-		Dark: false,
+		Dark: p.Dark,
 
-		Card:           ui.Hex("#FFFFFF"),
-		CardHover:      ui.Hex("#F8F7F9"),
-		Secondary:      ui.RGBA(0, 0, 0, 0.05),
-		SecondaryHover: ui.RGBA(0, 0, 0, 0.08),
-		Section:        ui.RGBA(0, 0, 0, 0.04),
+		Card:           p.Card,
+		CardHover:      p.CardHover,
+		Secondary:      p.SurfaceHover,
+		SecondaryHover: p.SurfaceActive,
+		Section:        p.Section,
 
-		Border1:    ui.RGBA(0, 0, 0, 0.08),
-		Border2:    ui.RGBA(0, 0, 0, 0.11),
-		Border3:    ui.RGBA(0, 0, 0, 0.15),
-		CardBorder: ui.RGBA(0, 0, 0, 0.11),
+		Border1:    p.BorderSubtle,
+		Border2:    p.Border,
+		Border3:    p.BorderStrong,
+		CardBorder: p.CardHairline,
 
-		Muted1: ui.Hex("#666668"),
-		Muted2: ui.Hex("#848486"),
-		Muted3: ui.Hex("#9E9EA0"),
+		Muted1: p.TextSecondary,
+		Muted2: p.TextMuted,
+		Muted3: p.TextFaint,
 
-		PrimaryInk:         p.Accent,
+		PrimaryInk:         p.AccentInk,
 		PrimarySolidBorder: p.Accent.Mix(ui.Hex("#000000"), 0.20),
-		Destructive:        ui.Hex("#C7332F"),
-		WarningFg:          ui.Hex("#A87F09"),
-		Success:            ui.Hex("#00A20A"),
-		Info:               ui.Hex("#0081F1"),
-		Complete:           ui.Hex("#935EDF"),
-		Progress:           ui.Hex("#F0BF00"),
+		Destructive:        p.Danger,
+		WarningFg:          p.Warning,
+		Success:            p.Success,
+		Info:               p.Info,
+		Complete:           p.Complete,
+		Progress:           p.Progress,
 
-		DiffAdd:     ui.Hex("#338A31"),
-		DiffDel:     ui.Hex("#B9463F"),
-		DiffAddWash: ui.Hex("#F3F8F2"),
-		DiffDelWash: ui.Hex("#FCF4F2"),
+		DiffAdd:     p.DiffAdd,
+		DiffDel:     p.DiffDel,
+		DiffAddWash: p.DiffAddBg,
+		DiffDelWash: p.DiffDelBg,
 	}
 }
 

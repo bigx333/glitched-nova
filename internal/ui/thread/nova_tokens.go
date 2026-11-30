@@ -1,7 +1,6 @@
 package thread
 
 import (
-	"strings"
 	"sync"
 
 	"github.com/egoist/mygo/ui"
@@ -61,15 +60,25 @@ const (
 	heroComposerMinH  float32 = 156
 )
 
-// threadPalette resolves the active Glitched Light/Dark Palette and applies
-// st.Accent when configured so surfaces, borders, text, accent, and status
-// colors stay aligned across standalone views and the full desktop shell.
+// threadPalette resolves the active Glitched Light/Dark Palette from
+// theme.Current(c) and merges any compatible accent, background, and surface
+// overrides from st so surfaces, borders, text, accent, and status colors stay
+// aligned across standalone views and the full desktop shell.
 func threadPalette(c *ui.Context, st *state.AppState) theme.Palette {
 	p := theme.Current(c)
-	if st != nil && strings.TrimSpace(st.Accent) != "" {
-		return theme.WithAccent(p, st.Accent)
+	if st == nil {
+		return p
 	}
-	return p
+	ov := theme.Overrides{
+		Accent: st.ResolvedAccentColor(),
+	}
+	if st.BackgroundColor != (ui.Color{}) && theme.IsColorDark(st.BackgroundColor) == p.Dark {
+		ov.Background = st.BackgroundColor
+	}
+	if st.SurfaceColor != (ui.Color{}) && theme.IsColorDark(st.SurfaceColor) == p.Dark {
+		ov.Surface = st.SurfaceColor
+	}
+	return theme.ApplyPaletteOverrides(p, ov)
 }
 
 func novaStyle(p theme.Palette) novaTokens {

@@ -13,25 +13,6 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-type themePreset struct {
-	ID         string
-	Name       string
-	Appearance string // "light" | "dark"
-	AccentHex  string
-	SurfaceHex string
-	BgHex      string
-	Tagline    string
-}
-
-var builtInThemeGallery = []themePreset{
-	{ID: "nova-light", Name: "Nova Daylight", Appearance: "light", AccentHex: "#3B5DE8", SurfaceHex: "#FAFAFB", BgHex: "#F2F2F4", Tagline: "Nova's neutral light ladder with crisp cobalt accent"},
-	{ID: "nova-dark", Name: "Nova Midnight", Appearance: "dark", AccentHex: "#456AF6", SurfaceHex: "#121213", BgHex: "#09090A", Tagline: "Nova's neutral graphite dark workspace"},
-	{ID: "emerald-pine", Name: "Forest Pine", Appearance: "dark", AccentHex: "#10B981", SurfaceHex: "#18221F", BgHex: "#111917", Tagline: "Calm emerald focus for long coding sessions"},
-	{ID: "amber-studio", Name: "Ember Studio", Appearance: "dark", AccentHex: "#F59E0B", SurfaceHex: "#24201A", BgHex: "#1B1814", Tagline: "Warm amber contrast with muted graphite"},
-	{ID: "rose-quartz", Name: "Rose Quartz", Appearance: "light", AccentHex: "#E11D48", SurfaceHex: "#FFF5F7", BgHex: "#FFFFFF", Tagline: "Vibrant crimson highlight on clean ivory"},
-	{ID: "violet-dusk", Name: "Violet Dusk", Appearance: "dark", AccentHex: "#8B5CF6", SurfaceHex: "#211E2D", BgHex: "#171521", Tagline: "Deep amethyst palette inspired by Linear"},
-}
-
 type starterMCPTemplate struct {
 	Name        string
 	Description string
@@ -417,7 +398,7 @@ func renderExploreThemesTab(c *ui.Context, st *state.AppState, es *explorePageSt
 	ui.Scroll(c.Key("exp-themes-scroll")).TrackScroll(&es.ListScroll).Grow(1).FillWidth().Padding(16).Gap(14).Children(func() {
 		novaSectionHeading(c, "Color theme gallery", nil)
 		ui.Row(c.Key("exp-themes-grid")).FillWidth().Wrap().Gap(12).Children(func() {
-			for _, tp := range builtInThemeGallery {
+			for _, tp := range theme.BuiltInPresets {
 				if !matchesQuery(es.Search, tp.Name, tp.Appearance, tp.Tagline) {
 					continue
 				}
@@ -454,13 +435,13 @@ func renderExploreThemesTab(c *ui.Context, st *state.AppState, es *explorePageSt
 					})
 
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-						ui.Text(c, preset.AccentHex).FontSize(11).Font("monospace").TextColor(tk.Muted2)
+						ui.Text(c, preset.BgHex+" · "+preset.AccentHex).FontSize(11).Font("monospace").TextColor(tk.Muted2)
 						if isActive {
 							theme.Badge(c, "Active", tk.Success, pal.SuccessSoft)
 						} else {
 							primaryActionButton(c, "exp-theme-apply-"+preset.ID, "checkmark", "Apply", func() {
 								applyThemePreset(st, preset)
-							})
+							}).Label("Apply " + preset.Name)
 						}
 					})
 				})
@@ -469,17 +450,11 @@ func renderExploreThemesTab(c *ui.Context, st *state.AppState, es *explorePageSt
 	})
 }
 
-func applyThemePreset(st *state.AppState, preset themePreset) {
-	st.ThemeMode = preset.Appearance
-	st.DarkMode = preset.Appearance == "dark"
-	if col, ok := theme.ParseHex(preset.AccentHex); ok {
-		st.AccentColor = col
-		st.Accent = theme.AccentNameForColor(col)
-	}
-	st.Preferences.ThemeMode = preset.Appearance
-	st.Preferences.ActiveThemeID = preset.ID
+func applyThemePreset(st *state.AppState, preset theme.Preset) {
+	st.ApplyThemePreset(preset)
+	prefs := st.Preferences
 	runRPC(st, func(ctx context.Context) error {
-		_, err := st.Backend.UpdateSettings(ctx, st.Preferences)
+		_, err := st.Backend.UpdateSettings(ctx, prefs)
 		return err
 	}, nil)
 	st.PushToast(state.ToastSuccess, "Theme applied", preset.Name)

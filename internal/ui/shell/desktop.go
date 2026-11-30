@@ -67,7 +67,11 @@ type ShellPrefs struct {
 	NavPosition          state.NavPosition    `json:"navPosition"`
 	ThreadGrouping       state.ThreadGrouping `json:"threadGrouping"`
 	ThemeMode            string               `json:"themeMode"`
+	ActiveThemeID        string               `json:"activeThemeId,omitempty"`
 	Accent               string               `json:"accent,omitempty"`
+	AccentHex            string               `json:"accentHex,omitempty"`
+	BackgroundHex        string               `json:"backgroundHex,omitempty"`
+	SurfaceHex           string               `json:"surfaceHex,omitempty"`
 	KeepRunningAfterQuit bool                 `json:"keepRunningAfterQuit"`
 }
 
@@ -773,9 +777,27 @@ func LoadShellPrefs(st *state.AppState) bool {
 		st.ThemeMode = saved.ThemeMode
 		st.DarkMode = saved.ThemeMode == "dark"
 	}
+	if saved.ActiveThemeID != "" {
+		st.Preferences.ActiveThemeID = saved.ActiveThemeID
+		_ = st.ApplyThemePresetByID(saved.ActiveThemeID)
+	}
 	if name := theme.NormalizeAccentName(saved.Accent); name != "" {
 		st.Accent = name
 		st.AccentColor = theme.AccentByName(name)
+	} else if col, ok := theme.ParseHex(saved.AccentHex); ok {
+		st.AccentColor = col
+		st.Accent = theme.AccentNameForColor(col)
+	}
+	if col, ok := theme.ParseHex(saved.BackgroundHex); ok {
+		st.BackgroundColor = col
+		st.BackgroundHex = strings.TrimSpace(saved.BackgroundHex)
+	}
+	if col, ok := theme.ParseHex(saved.SurfaceHex); ok {
+		st.SurfaceColor = col
+		st.SurfaceHex = strings.TrimSpace(saved.SurfaceHex)
+	}
+	if saved.ThemeMode == "light" || saved.ThemeMode == "dark" {
+		st.SetThemeMode(saved.ThemeMode)
 	}
 	SetKeepRunningAfterQuit(saved.KeepRunningAfterQuit)
 	return true
@@ -793,7 +815,11 @@ func SaveShellPrefs(st *state.AppState) error {
 		NavPosition:          st.Sidebar.NavPosition,
 		ThreadGrouping:       st.Sidebar.ThreadGrouping,
 		ThemeMode:            st.ThemeMode,
+		ActiveThemeID:        st.Preferences.ActiveThemeID,
 		Accent:               st.Accent,
+		AccentHex:            theme.FormatHex(st.ResolvedAccentColor()),
+		BackgroundHex:        st.BackgroundHex,
+		SurfaceHex:           st.SurfaceHex,
 		KeepRunningAfterQuit: KeepRunningAfterQuit(),
 	})
 }

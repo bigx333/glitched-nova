@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -551,5 +553,63 @@ func TestAccentDefaultsAndPreferences(t *testing.T) {
 	})
 	if st.Accent != "Pink" || st.ResolvedAccentColor() != theme.AccentByName("Pink") {
 		t.Fatalf("expected Accent=Pink from preferences, got name=%q color=%v", st.Accent, st.ResolvedAccentColor())
+	}
+}
+
+func TestThemePresetsCustomThemesAndModeGuard(t *testing.T) {
+	st := state.NewAppState(nil)
+
+	// 1. Hydrating a built-in preset restores background, surface, and accent.
+	st.ApplyPreferences(protocol.AppPreferences{
+		ThemeMode:     "dark",
+		ActiveThemeID: "emerald-pine",
+	})
+	if !st.DarkMode || st.BackgroundColor != ui.Hex("#111917") || st.SurfaceColor != ui.Hex("#18221F") || st.AccentColor != ui.Hex("#10B981") {
+		t.Fatalf("unexpected Forest Pine state: dark=%v bg=%v surf=%v accent=%v", st.DarkMode, st.BackgroundColor, st.SurfaceColor, st.AccentColor)
+	}
+	ov := st.ResolvedThemeOverrides()
+	if ov.Background != ui.Hex("#111917") || ov.Surface != ui.Hex("#18221F") || ov.Accent != ui.Hex("#10B981") {
+		t.Fatalf("unexpected ResolvedThemeOverrides: %+v", ov)
+	}
+
+	// 2. Switching to Light mode clears incompatible dark background/surface.
+	st.SetThemeMode("light")
+	if st.DarkMode || st.ThemeMode != "light" {
+		t.Fatalf("expected light mode, got mode=%q dark=%v", st.ThemeMode, st.DarkMode)
+	}
+	if st.HasCustomThemeColors() {
+		t.Fatalf("expected dark preset colors cleared on Light switch, got bg=%v surf=%v", st.BackgroundColor, st.SurfaceColor)
+	}
+	if st.Preferences.ActiveThemeID != "" {
+		t.Fatalf("expected conflicting preset ActiveThemeID cleared, got %q", st.Preferences.ActiveThemeID)
+	}
+
+	// 3. Restoring a CustomTheme with custom background + surface via ApplyPreferences.
+	fresh := state.NewAppState(nil)
+	fresh.CustomThemes = []protocol.CustomTheme{
+		{
+			ID:         "custom-ocean",
+			Name:       "Deep Ocean",
+			Appearance: "dark",
+			Tokens: map[string]string{
+				"accent":     "#38bdf8",
+				"background": "#0b192c",
+				"surface":    "#12263f",
+			},
+		},
+	}
+	fresh.ApplyPreferences(protocol.AppPreferences{
+		ThemeMode:     "dark",
+		ActiveThemeID: "custom-ocean",
+	})
+	if fresh.BackgroundColor != ui.Hex("#0b192c") || fresh.SurfaceColor != ui.Hex("#12263f") || fresh.AccentColor != ui.Hex("#38bdf8") {
+		t.Fatalf("expected custom theme restored via ApplyPreferences, got bg=%v surf=%v acc=%v", fresh.BackgroundColor, fresh.SurfaceColor, fresh.AccentColor)
+	}
+
+	// 4. Even if DarkMode flips externally (e.g. OS System switch), ResolvedThemeOverrides blocks dark bg on light mode.
+	fresh.DarkMode = false
+	guarded := fresh.ResolvedThemeOverrides()
+	if guarded.Background != (ui.Color{}) || guarded.Surface != (ui.Color{}) {
+		t.Fatalf("expected dark overrides guarded off when DarkMode=false, got %+v", guarded)
 	}
 }

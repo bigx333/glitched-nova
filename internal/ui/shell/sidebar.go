@@ -1595,11 +1595,9 @@ func renderSidebarFooter(c *ui.Context, st *state.AppState) {
 				}
 				renderSidebarFooterIconButton(c, "sb-theme-toggle", modeIcon, modeTip, false, 26, func() {
 					if st.DarkMode {
-						st.ThemeMode = "light"
-						st.DarkMode = false
+						st.SetThemeMode("light")
 					} else {
-						st.ThemeMode = "dark"
-						st.DarkMode = true
+						st.SetThemeMode("dark")
 					}
 					persistShellLayoutPrefs(st)
 				})

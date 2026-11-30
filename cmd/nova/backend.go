@@ -547,6 +547,8 @@ type hydrateSnapshot struct {
 	hasMCP        bool
 	providers     []protocol.ProviderInfo
 	hasProviders  bool
+	customThemes  []protocol.CustomTheme
+	hasThemes     bool
 	prefs         *protocol.AppPreferences
 	usage         *protocol.UsageSummary
 	notifications []protocol.NotificationItem
@@ -778,6 +780,18 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	})
 
 	fetch(false, func(c context.Context) error {
+		res, err := cli.SettingsThemeList(c)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.customThemes = res.Themes
+		snap.hasThemes = true
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
 		res, err := cli.SettingsGet(c)
 		if err != nil {
 			return err
@@ -915,6 +929,9 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.SetProviders(snap.providers)
 		} else {
 			st.ProvidersLoading = false
+		}
+		if snap.hasThemes {
+			st.CustomThemes = snap.customThemes
 		}
 		if snap.prefs != nil {
 			st.ApplyPreferences(*snap.prefs)
@@ -1380,9 +1397,19 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 		}
 
 	case protocol.TablePreferences, protocol.TableCustomThemes:
+		themesRes, themesErr := cli.SettingsThemeList(ctx)
 		res, err := cli.SettingsGet(ctx)
 		if err == nil && res != nil {
-			r.backend.dispatchUI(r.state, func() { r.state.ApplyPreferences(*res) })
+			r.backend.dispatchUI(r.state, func() {
+				if themesErr == nil && themesRes != nil {
+					r.state.CustomThemes = themesRes.Themes
+				}
+				r.state.ApplyPreferences(*res)
+			})
+		} else if themesErr == nil && themesRes != nil {
+			r.backend.dispatchUI(r.state, func() {
+				r.state.CustomThemes = themesRes.Themes
+			})
 		}
 
 	case protocol.TableUsage:

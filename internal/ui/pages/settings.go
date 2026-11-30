@@ -22,9 +22,11 @@ type settingsPageState struct {
 	Scroll ui.ScrollState
 
 	// Appearance / Custom theme editor
-	CustomThemeName   string
-	CustomThemeAccent string
-	CustomThemeMode   int // 0=Light, 1=Dark
+	CustomThemeName       string
+	CustomThemeAccent     string
+	CustomThemeBackground string
+	CustomThemeSurface    string
+	CustomThemeMode       int // 0=Light, 1=Dark
 
 	// Permissions cache (populated lazily or via Refresh to avoid OS calls per frame)
 	PermChecked  bool
@@ -145,9 +147,12 @@ type settingsPageState struct {
 
 func newSettingsPageState() settingsPageState {
 	return settingsPageState{
-		CustomThemeName:     "My Local Theme",
-		CustomThemeAccent:   "#8b7cf6",
-		CompactThresholdStr: "120000",
+		CustomThemeName:       "My Local Theme",
+		CustomThemeAccent:     "#8b7cf6",
+		CustomThemeBackground: "#111917",
+		CustomThemeSurface:    "#18221F",
+		CustomThemeMode:       1,
+		CompactThresholdStr:   "120000",
 		ArchiveIdleDays:     "30",
 		NewStateHex:         "#6366F1",
 		SelectedDayIdx:      -1,
@@ -426,16 +431,30 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 		settingRowItem(c, "app-mode", "Appearance mode", "Follow macOS System appearance or lock Light or Dark mode.", "light dark system theme mode", q, func() {
 			if ui.Segmented(c.Key("set-theme-mode"), &modeIdx, "System", "Light", "Dark").Changed() {
 				modes := []string{"system", "light", "dark"}
-				st.ThemeMode = modes[modeIdx]
-				st.Preferences.ThemeMode = st.ThemeMode
-				if st.ThemeMode == "dark" {
-					st.DarkMode = true
-				} else if st.ThemeMode == "light" {
-					st.DarkMode = false
-				}
+				st.SetThemeMode(modes[modeIdx])
 				persistPrefs(st)
 			}
 		})
+
+		if st.HasCustomThemeColors() {
+			bgSummary := fmt.Sprintf("Background %s · Surface %s", nonEmpty(st.BackgroundHex, "default"), nonEmpty(st.SurfaceHex, "default"))
+			settingRowItem(c, "app-theme-bg", "Theme background & surface", bgSummary, "background surface custom theme reset default", q, func() {
+				if st.BackgroundColor != (ui.Color{}) {
+					ui.Box(c).Size(18, 18).Radius(4).Background(st.BackgroundColor).Border(0.5, pal.Border)
+				}
+				if st.SurfaceColor != (ui.Color{}) {
+					ui.Box(c).Size(18, 18).Radius(4).Background(st.SurfaceColor).Border(0.5, pal.Border)
+				}
+				subtleActionButton(c, "app-reset-theme-bg", "arrow.counterclockwise", "Reset to default", false, func() {
+					st.ClearCustomThemeColors()
+					if theme.NormalizeAccentName(st.Preferences.ActiveThemeID) == "" {
+						st.Preferences.ActiveThemeID = ""
+					}
+					persistPrefs(st)
+					st.PushToast(state.ToastInfo, "Theme reset", "Restored default background and surface colors")
+				})
+			})
+		}
 
 		activeAccent := st.Accent
 		if activeAccent == "" {
@@ -530,28 +549,69 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 		ui.Text(c, "Custom Theme Editor").FontSize(13.5).FontWeight(500).TextColor(pal.Text)
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.TextInput(c.Key("ct-name"), &ss.CustomThemeName).Grow(1).Height(28).Placeholder("Theme name")
-			ui.TextInput(c.Key("ct-accent"), &ss.CustomThemeAccent).Width(110).Height(28).Placeholder("#8b7cf6")
 			ui.Segmented(c.Key("ct-mode"), &ss.CustomThemeMode, "Light", "Dark").Label("Custom theme appearance")
 			primaryActionButton(c, "ct-apply", "checkmark", "Apply & Save", func() {
 				appMode := "light"
 				if ss.CustomThemeMode == 1 {
 					appMode = "dark"
 				}
-				preset := themePreset{
-					ID:         "custom-" + strings.ToLower(strings.ReplaceAll(nonEmpty(ss.CustomThemeName, "theme"), " ", "-")),
-					Name:       nonEmpty(ss.CustomThemeName, "Custom Theme"),
+				accentHex := nonEmpty(strings.TrimSpace(ss.CustomThemeAccent), "#8b7cf6")
+				bgHex := strings.TrimSpace(ss.CustomThemeBackground)
+				surfaceHex := strings.TrimSpace(ss.CustomThemeSurface)
+				name := nonEmpty(strings.TrimSpace(ss.CustomThemeName), "Custom Theme")
+				preset := theme.Preset{
+					ID:         "custom-" + strings.ToLower(strings.ReplaceAll(nonEmpty(strings.TrimSpace(ss.CustomThemeName), "theme"), " ", "-")),
+					Name:       name,
 					Appearance: appMode,
-					AccentHex:  nonEmpty(ss.CustomThemeAccent, "#8b7cf6"),
+					AccentHex:  accentHex,
+					BgHex:      bgHex,
+					SurfaceHex: surfaceHex,
 				}
+				tokens := map[string]string{"accent": accentHex}
+				if bgHex != "" {
+					tokens["background"] = bgHex
+				}
+				if surfaceHex != "" {
+					tokens["surface"] = surfaceHex
+				}
+				ct := protocol.CustomTheme{
+					ID:         preset.ID,
+					Name:       preset.Name,
+					Appearance: preset.Appearance,
+					Tokens:     tokens,
+				}
+				st.UpsertCustomTheme(ct)
 				applyThemePreset(st, preset)
 				runRPC(st, func(ctx context.Context) error {
-					return st.Backend.Call(ctx, protocol.MethodSettingsThemeUpsert, protocol.CustomTheme{
-						ID:         preset.ID,
-						Name:       preset.Name,
-						Appearance: preset.Appearance,
-						Tokens:     map[string]string{"accent": preset.AccentHex},
-					}, nil)
+					return st.Backend.Call(ctx, protocol.MethodSettingsThemeUpsert, ct, nil)
 				}, nil)
+			})
+		})
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+			accentPreview := parseColorOr(ss.CustomThemeAccent, pal.Accent)
+			bgPreview := parseColorOr(ss.CustomThemeBackground, pal.Canvas)
+			surfPreview := parseColorOr(ss.CustomThemeSurface, pal.Surface)
+
+			ui.Column(c).Grow(1).Gap(4).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
+					ui.Box(c).Size(10, 10).Radius(3).Background(accentPreview).Border(0.5, pal.Border)
+					ui.Text(c, "Accent").FontSize(11.5).TextColor(pal.TextMuted)
+				})
+				ui.TextInput(c.Key("ct-accent"), &ss.CustomThemeAccent).FillWidth().Height(28).Placeholder("#8b7cf6")
+			})
+			ui.Column(c).Grow(1).Gap(4).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
+					ui.Box(c).Size(10, 10).Radius(3).Background(bgPreview).Border(0.5, pal.Border)
+					ui.Text(c, "Background").FontSize(11.5).TextColor(pal.TextMuted)
+				})
+				ui.TextInput(c.Key("ct-bg"), &ss.CustomThemeBackground).FillWidth().Height(28).Placeholder("#111917")
+			})
+			ui.Column(c).Grow(1).Gap(4).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
+					ui.Box(c).Size(10, 10).Radius(3).Background(surfPreview).Border(0.5, pal.Border)
+					ui.Text(c, "Surface").FontSize(11.5).TextColor(pal.TextMuted)
+				})
+				ui.TextInput(c.Key("ct-surface"), &ss.CustomThemeSurface).FillWidth().Height(28).Placeholder("#18221F")
 			})
 		})
 	})

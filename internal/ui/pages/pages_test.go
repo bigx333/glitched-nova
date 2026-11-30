@@ -2071,3 +2071,139 @@ func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
 		t.Fatalf("expected RemoveHub(hub-vps-1), got %+v", hubCtrl.removed)
 	}
 }
+
+func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+
+	var (
+		capturedThemeBg   ui.Color
+		capturedThemeSurf ui.Color
+		capturedPal       theme.Palette
+	)
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+		capturedThemeBg = c.Theme().Background
+		capturedThemeSurf = c.Theme().Surface
+		capturedPal = theme.Current(c)
+	}, 1440, 1000)
+
+	// 1. Navigate to Explore -> Themes and apply Forest Pine (#111917 bg / #18221F surface / #10B981 accent).
+	st.Navigate(state.Route{Kind: state.RouteExplore})
+	pg.Explore.ActiveTab = 2
+	tt.Frame()
+
+	forest, ok := theme.FindBuiltInPreset("emerald-pine")
+	if !ok {
+		t.Fatal("missing emerald-pine preset")
+	}
+	if !tt.HasText(forest.Name) {
+		t.Fatalf("expected %q in Explore Themes gallery; texts=%q", forest.Name, tt.Texts())
+	}
+	if err := tt.Click("Apply Forest Pine"); err != nil {
+		t.Fatalf("click Apply on Forest Pine: %v", err)
+	}
+	tt.Frame()
+
+	wantBg := ui.Hex("#111917")
+	wantSurf := ui.Hex("#18221F")
+	wantAcc := ui.Hex("#10B981")
+
+	if st.BackgroundColor != wantBg || st.SurfaceColor != wantSurf || st.AccentColor != wantAcc {
+		t.Fatalf("AppState theme colors = (bg=%v, surf=%v, acc=%v), want (%v, %v, %v)",
+			st.BackgroundColor, st.SurfaceColor, st.AccentColor, wantBg, wantSurf, wantAcc)
+	}
+	if capturedThemeBg != wantBg || capturedThemeSurf != wantSurf {
+		t.Fatalf("c.Theme() = (bg=%v, surf=%v), want (%v, %v)", capturedThemeBg, capturedThemeSurf, wantBg, wantSurf)
+	}
+	if capturedPal.Canvas != wantBg || capturedPal.Panel != wantBg || capturedPal.Surface != wantSurf || capturedPal.Card != wantSurf {
+		t.Fatalf("theme.Current(c) = (canvas=%v, panel=%v, surf=%v, card=%v), want bg=%v surf=%v",
+			capturedPal.Canvas, capturedPal.Panel, capturedPal.Surface, capturedPal.Card, wantBg, wantSurf)
+	}
+
+	// Verify actual rendered MainPanel pixels reflect Forest Pine's #111917 background.
+	img := tt.Image()
+	bgPixelHits := 0
+	for y := 120; y < 900; y += 8 {
+		for x := 300; x < 1400; x += 8 {
+			px := img.RGBAAt(x, y)
+			if px.R == wantBg.R && px.G == wantBg.G && px.B == wantBg.B {
+				bgPixelHits++
+			}
+		}
+	}
+	if bgPixelHits < 20 {
+		t.Fatalf("expected Forest Pine background (#111917) pixels painted in MainPanel, found only %d", bgPixelHits)
+	}
+
+	// 2. Switching from dark Forest Pine to Light mode via sidebar toggle clears dark background.
+	if err := tt.Click("Switch to Light Mode"); err != nil {
+		t.Fatalf("click sidebar theme toggle: %v", err)
+	}
+	tt.Frame()
+	if st.DarkMode || st.ThemeMode != "light" {
+		t.Fatalf("expected light mode after sidebar toggle, got mode=%q dark=%v", st.ThemeMode, st.DarkMode)
+	}
+	if st.HasCustomThemeColors() {
+		t.Fatalf("expected dark preset background/surface cleared on Light switch, got bg=%v surf=%v", st.BackgroundColor, st.SurfaceColor)
+	}
+	if capturedThemeBg != ui.Hex("#ffffff") || capturedPal.Canvas != ui.Hex("#ffffff") {
+		t.Fatalf("expected clean Light canvas (#ffffff) after switching from dark preset, got themeBg=%v canvas=%v", capturedThemeBg, capturedPal.Canvas)
+	}
+
+	// 3. Settings -> Appearance -> Custom Theme Editor saves & applies custom background + surface.
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
+	pg.Settings.CustomThemeName = "Deep Ocean"
+	pg.Settings.CustomThemeAccent = "#38bdf8"
+	pg.Settings.CustomThemeBackground = "#0b192c"
+	pg.Settings.CustomThemeSurface = "#12263f"
+	pg.Settings.CustomThemeMode = 1
+	tt.Frame()
+
+	if err := tt.Click("Apply & Save"); err != nil {
+		t.Fatalf("click Custom Theme Apply & Save: %v", err)
+	}
+	tt.Frame()
+
+	oceanBg := ui.Hex("#0b192c")
+	oceanSurf := ui.Hex("#12263f")
+	if st.BackgroundColor != oceanBg || st.SurfaceColor != oceanSurf {
+		t.Fatalf("custom theme AppState = (bg=%v, surf=%v), want (%v, %v)", st.BackgroundColor, st.SurfaceColor, oceanBg, oceanSurf)
+	}
+	if capturedThemeBg != oceanBg || capturedPal.Canvas != oceanBg || capturedPal.Surface != oceanSurf || capturedPal.Card != oceanSurf {
+		t.Fatalf("custom theme propagated = (themeBg=%v, canvas=%v, surf=%v, card=%v), want bg=%v surf=%v",
+			capturedThemeBg, capturedPal.Canvas, capturedPal.Surface, capturedPal.Card, oceanBg, oceanSurf)
+	}
+	if !bk.hasCall(protocol.MethodSettingsThemeUpsert) {
+		t.Fatal("expected settings.theme.upsert RPC call for custom theme")
+	}
+
+	// Verify Reset to default button appears and clears custom theme overrides.
+	if !tt.HasText("Reset to default") {
+		t.Fatalf("expected Reset to default button while custom background is active; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Reset to default"); err != nil {
+		t.Fatalf("click Reset to default: %v", err)
+	}
+	tt.Frame()
+	if st.HasCustomThemeColors() {
+		t.Fatalf("expected custom colors cleared after Reset to default, got bg=%v surf=%v", st.BackgroundColor, st.SurfaceColor)
+	}
+	if capturedThemeBg != ui.Hex("#0c0c0e") || capturedPal.Canvas != ui.Hex("#0c0c0e") {
+		t.Fatalf("expected default dark canvas (#0c0c0e) after Reset to default, got themeBg=%v canvas=%v", capturedThemeBg, capturedPal.Canvas)
+	}
+
+	// 4. Restoring saved custom theme via ApplyPreferences on a fresh AppState restores bg & surface.
+	restored := state.NewAppState(nil)
+	restored.CustomThemes = st.CustomThemes
+	restored.ApplyPreferences(protocol.AppPreferences{
+		ThemeMode:     "dark",
+		ActiveThemeID: "custom-deep-ocean",
+	})
+	if restored.BackgroundColor != oceanBg || restored.SurfaceColor != oceanSurf {
+		t.Fatalf("restored custom theme via ApplyPreferences = (bg=%v, surf=%v), want (%v, %v)",
+			restored.BackgroundColor, restored.SurfaceColor, oceanBg, oceanSurf)
+	}
+}

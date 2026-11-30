@@ -196,11 +196,7 @@ func RootView(c *ui.Context, st *state.AppState, s *Shell) ui.Element {
 	}
 	st.DarkMode = dark
 
-	accentCol := st.ResolvedAccentColor()
-	p := theme.ApplyTheme(c, dark, accentCol)
-	if st.Accent != "" {
-		p = theme.WithAccent(p, st.Accent)
-	}
+	p := theme.ApplyThemeWithOverrides(c, dark, st.ResolvedThemeOverrides())
 
 	c.Root().Background(p.Canvas)
 	st.PruneExpiredToasts(c.Now())

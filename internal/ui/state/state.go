@@ -166,10 +166,14 @@ type AppState struct {
 	idSeq atomic.Int64
 
 	// Appearance
-	DarkMode    bool
-	ThemeMode   string // "system" | "light" | "dark"
-	Accent      string // "Violet" | "Blue" | "Teal" | "Orange" | "Pink" (empty when custom)
-	AccentColor ui.Color
+	DarkMode        bool
+	ThemeMode       string // "system" | "light" | "dark"
+	Accent          string // "Violet" | "Blue" | "Teal" | "Orange" | "Pink" (empty when custom)
+	AccentColor     ui.Color
+	BackgroundColor ui.Color
+	SurfaceColor    ui.Color
+	BackgroundHex   string
+	SurfaceHex      string
 
 	// Window Tabs & History
 	Tabs        []Tab
@@ -227,6 +231,7 @@ type AppState struct {
 	Hosts            []protocol.Host
 	SandboxProviders []protocol.SandboxProviderInfo
 	Sandboxes        []protocol.SandboxInstance
+	CustomThemes     []protocol.CustomTheme
 	Preferences      protocol.AppPreferences
 	Usage           *protocol.UsageSummary
 	Notifications   []protocol.NotificationItem
@@ -956,6 +961,21 @@ func (s *AppState) ApplyPreferences(prefs protocol.AppPreferences) {
 	if name := theme.NormalizeAccentName(prefs.ActiveThemeID); name != "" {
 		s.Accent = name
 		s.AccentColor = theme.AccentByName(name)
+		s.ClearCustomThemeColors()
+	} else if prefs.ActiveThemeID != "" {
+		if s.ApplyThemePresetByID(prefs.ActiveThemeID) {
+			if prefs.ThemeMode == "light" || prefs.ThemeMode == "dark" {
+				s.ThemeMode = prefs.ThemeMode
+				s.DarkMode = prefs.ThemeMode == "dark"
+				s.clearConflictingThemeColors(s.DarkMode)
+			}
+		} else if prefs.ThemeMode == "light" || prefs.ThemeMode == "dark" {
+			s.clearConflictingThemeColors(prefs.ThemeMode == "dark")
+		}
+	} else if prefs.ThemeMode == "light" || prefs.ThemeMode == "dark" {
+		s.clearConflictingThemeColors(prefs.ThemeMode == "dark")
+	} else if prefs.ThemeMode == "system" {
+		s.ClearCustomThemeColors()
 	}
 }
 
@@ -973,6 +993,173 @@ func (s *AppState) ResolvedAccentColor() ui.Color {
 		return s.AccentColor
 	}
 	return theme.AccentByName(theme.DefaultAccentName)
+}
+
+// ResolvedThemeOverrides returns the effective theme color overrides for this
+// AppState, guarding against dark/light contrast mismatches between custom
+// background/surface colors and the active DarkMode.
+func (s *AppState) ResolvedThemeOverrides() theme.Overrides {
+	if s == nil {
+		return theme.Overrides{Accent: theme.AccentByName(theme.DefaultAccentName)}
+	}
+	ov := theme.Overrides{
+		Accent: s.ResolvedAccentColor(),
+	}
+	if s.BackgroundColor != (ui.Color{}) && theme.IsColorDark(s.BackgroundColor) == s.DarkMode {
+		ov.Background = s.BackgroundColor
+	}
+	if s.SurfaceColor != (ui.Color{}) && theme.IsColorDark(s.SurfaceColor) == s.DarkMode {
+		ov.Surface = s.SurfaceColor
+	}
+	return ov
+}
+
+// HasCustomThemeColors reports whether a custom or preset background or
+// surface color override is currently active.
+func (s *AppState) HasCustomThemeColors() bool {
+	if s == nil {
+		return false
+	}
+	return s.BackgroundColor != (ui.Color{}) || s.SurfaceColor != (ui.Color{})
+}
+
+// ClearCustomThemeColors removes active background and surface overrides,
+// returning to Glitched's default Light/Dark canvas and surface palette.
+func (s *AppState) ClearCustomThemeColors() {
+	if s == nil {
+		return
+	}
+	s.BackgroundColor = ui.Color{}
+	s.SurfaceColor = ui.Color{}
+	s.BackgroundHex = ""
+	s.SurfaceHex = ""
+}
+
+// SetThemeMode updates ThemeMode ("system" | "light" | "dark") and clears any
+// custom/preset background and surface overrides whose luminance conflicts
+// with the requested mode so text contrast never breaks.
+func (s *AppState) SetThemeMode(mode string) {
+	if s == nil {
+		return
+	}
+	switch mode {
+	case "light":
+		s.ThemeMode = "light"
+		s.DarkMode = false
+		s.Preferences.ThemeMode = "light"
+		s.clearConflictingThemeColors(false)
+	case "dark":
+		s.ThemeMode = "dark"
+		s.DarkMode = true
+		s.Preferences.ThemeMode = "dark"
+		s.clearConflictingThemeColors(true)
+	default:
+		s.ThemeMode = "system"
+		s.Preferences.ThemeMode = "system"
+		if s.HasCustomThemeColors() {
+			s.ClearCustomThemeColors()
+			if theme.NormalizeAccentName(s.Preferences.ActiveThemeID) == "" {
+				s.Preferences.ActiveThemeID = ""
+			}
+		}
+	}
+}
+
+func (s *AppState) clearConflictingThemeColors(targetDark bool) {
+	conflict := false
+	if s.BackgroundColor != (ui.Color{}) && theme.IsColorDark(s.BackgroundColor) != targetDark {
+		conflict = true
+	}
+	if s.SurfaceColor != (ui.Color{}) && theme.IsColorDark(s.SurfaceColor) != targetDark {
+		conflict = true
+	}
+	if !conflict {
+		return
+	}
+	s.ClearCustomThemeColors()
+	if theme.NormalizeAccentName(s.Preferences.ActiveThemeID) == "" {
+		s.Preferences.ActiveThemeID = ""
+	}
+}
+
+// ApplyThemePreset applies a theme.Preset's appearance, accent, background,
+// and surface colors onto s.
+func (s *AppState) ApplyThemePreset(preset theme.Preset) {
+	if s == nil {
+		return
+	}
+	s.applyThemeTokens(preset.Appearance, preset.AccentHex, preset.BgHex, preset.SurfaceHex)
+	s.Preferences.ThemeMode = s.ThemeMode
+	if preset.ID != "" {
+		s.Preferences.ActiveThemeID = preset.ID
+	}
+}
+
+// ApplyThemePresetByID resolves id against theme.BuiltInPresets and
+// s.CustomThemes, applying its appearance, accent, background, and surface
+// colors onto s. Returns true if id matched a known preset or custom theme.
+func (s *AppState) ApplyThemePresetByID(id string) bool {
+	if s == nil {
+		return false
+	}
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return false
+	}
+	if preset, ok := theme.FindBuiltInPreset(trimmed); ok {
+		s.applyThemeTokens(preset.Appearance, preset.AccentHex, preset.BgHex, preset.SurfaceHex)
+		return true
+	}
+	for _, ct := range s.CustomThemes {
+		if strings.EqualFold(strings.TrimSpace(ct.ID), trimmed) {
+			s.applyThemeTokens(ct.Appearance, ct.Tokens["accent"], ct.Tokens["background"], ct.Tokens["surface"])
+			return true
+		}
+	}
+	return false
+}
+
+// UpsertCustomTheme inserts or updates ct in s.CustomThemes by ID.
+func (s *AppState) UpsertCustomTheme(ct protocol.CustomTheme) {
+	if s == nil || ct.ID == "" {
+		return
+	}
+	for i := range s.CustomThemes {
+		if s.CustomThemes[i].ID == ct.ID {
+			s.CustomThemes[i] = ct
+			return
+		}
+	}
+	s.CustomThemes = append(s.CustomThemes, ct)
+}
+
+func (s *AppState) applyThemeTokens(appearance, accentHex, bgHex, surfaceHex string) {
+	switch strings.ToLower(strings.TrimSpace(appearance)) {
+	case "dark":
+		s.ThemeMode = "dark"
+		s.DarkMode = true
+	case "light":
+		s.ThemeMode = "light"
+		s.DarkMode = false
+	}
+	if col, ok := theme.ParseHex(accentHex); ok {
+		s.AccentColor = col
+		s.Accent = theme.AccentNameForColor(col)
+	}
+	if col, ok := theme.ParseHex(bgHex); ok {
+		s.BackgroundColor = col
+		s.BackgroundHex = strings.TrimSpace(bgHex)
+	} else {
+		s.BackgroundColor = ui.Color{}
+		s.BackgroundHex = ""
+	}
+	if col, ok := theme.ParseHex(surfaceHex); ok {
+		s.SurfaceColor = col
+		s.SurfaceHex = strings.TrimSpace(surfaceHex)
+	} else {
+		s.SurfaceColor = ui.Color{}
+		s.SurfaceHex = ""
+	}
 }
 
 // ApplyRealtimeEvent projects an incoming daemon HintEvent or DeltaEvent into

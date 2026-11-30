@@ -54,7 +54,7 @@ func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Elemen
 		dark = false
 	}
 	st.DarkMode = dark
-	p := theme.ApplyTheme(c, dark, st.ResolvedAccentColor())
+	p := theme.ApplyThemeWithOverrides(c, dark, st.ResolvedThemeOverrides())
 
 	c.Root().Background(p.Chrome)
 

@@ -333,15 +333,12 @@ func renderAppearanceSection(c *ui.Context, st *state.AppState, p theme.Palette)
 				renderSegmentedControl(c, "mobile-theme-mode", p, modeIdx, []string{"System", "Light", "Dark"}, func(idx int) {
 					switch idx {
 					case 0:
-						st.ThemeMode = "system"
+						st.SetThemeMode("system")
 					case 1:
-						st.ThemeMode = "light"
-						st.DarkMode = false
+						st.SetThemeMode("light")
 					case 2:
-						st.ThemeMode = "dark"
-						st.DarkMode = true
+						st.SetThemeMode("dark")
 					}
-					st.Preferences.ThemeMode = st.ThemeMode
 					persistPreferences(st)
 				})
 			})

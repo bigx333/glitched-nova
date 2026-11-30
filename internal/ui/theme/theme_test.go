@@ -188,3 +188,72 @@ func TestThemeComponentsAndGlitchedPrimitivesRenderHeadless(t *testing.T) {
 		t.Fatal("expected distinct background pixels between Light and Dark themes")
 	}
 }
+
+func TestBuiltInPresetsAndThemeOverridesPropagation(t *testing.T) {
+	for _, id := range []string{"glitched-dark", "glitched-light", "emerald-pine", "amber-studio", "rose-quartz", "violet-dusk", "nova-dark", "nova-light"} {
+		if _, ok := theme.FindBuiltInPreset(id); !ok {
+			t.Fatalf("expected built-in preset %q to exist", id)
+		}
+	}
+
+	forest, ok := theme.FindBuiltInPreset("emerald-pine")
+	if !ok {
+		t.Fatal("missing emerald-pine preset")
+	}
+	wantBg, ok := theme.ParseHex(forest.BgHex)
+	if !ok || wantBg != ui.Hex("#111917") {
+		t.Fatalf("unexpected Forest Pine bg: %q -> %v (ok=%v)", forest.BgHex, wantBg, ok)
+	}
+	wantSurf, ok := theme.ParseHex(forest.SurfaceHex)
+	if !ok || wantSurf != ui.Hex("#18221F") {
+		t.Fatalf("unexpected Forest Pine surface: %q -> %v (ok=%v)", forest.SurfaceHex, wantSurf, ok)
+	}
+	wantAcc, ok := theme.ParseHex(forest.AccentHex)
+	if !ok || wantAcc != ui.Hex("#10B981") {
+		t.Fatalf("unexpected Forest Pine accent: %q -> %v (ok=%v)", forest.AccentHex, wantAcc, ok)
+	}
+
+	var applied, fromCurrent theme.Palette
+	var ctxBg, ctxSurf ui.Color
+	tt := ui.NewTester(func(c *ui.Context) {
+		applied = theme.ApplyThemeWithOverrides(c, true, theme.Overrides{
+			Accent:     wantAcc,
+			Background: wantBg,
+			Surface:    wantSurf,
+		})
+		ctxBg = c.Theme().Background
+		ctxSurf = c.Theme().Surface
+		fromCurrent = theme.Current(c)
+		ui.Box(c).Fill().Background(fromCurrent.Canvas)
+	}, 200, 120)
+
+	if ctxBg != wantBg {
+		t.Fatalf("c.Theme().Background = %v, want %v", ctxBg, wantBg)
+	}
+	if ctxSurf != wantSurf {
+		t.Fatalf("c.Theme().Surface = %v, want %v", ctxSurf, wantSurf)
+	}
+	if applied.Canvas != wantBg || applied.Panel != wantBg {
+		t.Fatalf("applied canvas/panel = (%v, %v), want %v", applied.Canvas, applied.Panel, wantBg)
+	}
+	if applied.Surface != wantSurf || applied.Card != wantSurf {
+		t.Fatalf("applied surface/card = (%v, %v), want %v", applied.Surface, applied.Card, wantSurf)
+	}
+	if fromCurrent.Canvas != wantBg || fromCurrent.Panel != wantBg {
+		t.Fatalf("theme.Current(c) canvas/panel = (%v, %v), want %v", fromCurrent.Canvas, fromCurrent.Panel, wantBg)
+	}
+	if fromCurrent.Surface != wantSurf || fromCurrent.Card != wantSurf {
+		t.Fatalf("theme.Current(c) surface/card = (%v, %v), want %v", fromCurrent.Surface, fromCurrent.Card, wantSurf)
+	}
+	if fromCurrent.Accent != wantAcc {
+		t.Fatalf("theme.Current(c) accent = %v, want %v", fromCurrent.Accent, wantAcc)
+	}
+	if fromCurrent.Chrome != applied.Chrome || fromCurrent.Sidebar != applied.Sidebar {
+		t.Fatalf("theme.Current(c) chrome/sidebar (%v, %v) != applied (%v, %v)", fromCurrent.Chrome, fromCurrent.Sidebar, applied.Chrome, applied.Sidebar)
+	}
+
+	px := tt.Image().RGBAAt(100, 60)
+	if px.R != wantBg.R || px.G != wantBg.G || px.B != wantBg.B {
+		t.Fatalf("rendered canvas pixel = (%d,%d,%d), want Forest Pine (%d,%d,%d)", px.R, px.G, px.B, wantBg.R, wantBg.G, wantBg.B)
+	}
+}

@@ -303,11 +303,9 @@ func buildPaletteItems(st *state.AppState) []paletteItem {
 				ID: "act-toggle-theme", Category: "Actions", Title: "Toggle Light / Dark Mode", Icon: "paintbrush",
 				Run: func() {
 					if st.DarkMode {
-						st.ThemeMode = "light"
-						st.DarkMode = false
+						st.SetThemeMode("light")
 					} else {
-						st.ThemeMode = "dark"
-						st.DarkMode = true
+						st.SetThemeMode("dark")
 					}
 					persistShellLayoutPrefs(st)
 				},

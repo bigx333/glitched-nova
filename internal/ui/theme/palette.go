@@ -6,6 +6,7 @@
 package theme
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -55,6 +56,65 @@ var DefaultLightAccent = ui.Hex("#8b7cf6")
 
 // DefaultDarkAccent is Glitched's signature Violet accent for Dark mode.
 var DefaultDarkAccent = ui.Hex("#8b7cf6")
+
+// Preset describes a built-in Glitched Nova color theme preset.
+type Preset struct {
+	ID         string
+	Name       string
+	Appearance string // "light" | "dark"
+	AccentHex  string
+	SurfaceHex string
+	BgHex      string
+	Tagline    string
+}
+
+// BuiltInPresets lists Glitched Nova's curated built-in color theme presets.
+var BuiltInPresets = []Preset{
+	{ID: "glitched-dark", Name: "Glitched Dark", Appearance: "dark", AccentHex: "#8b7cf6", SurfaceHex: "#18181b", BgHex: "#0c0c0e", Tagline: "Glitched's default graphite canvas with signature violet accent"},
+	{ID: "glitched-light", Name: "Glitched Light", Appearance: "light", AccentHex: "#8b7cf6", SurfaceHex: "#f6f6f7", BgHex: "#ffffff", Tagline: "Glitched's crisp daylight canvas with signature violet accent"},
+	{ID: "nova-light", Name: "Nova Daylight", Appearance: "light", AccentHex: "#3B5DE8", SurfaceHex: "#FAFAFB", BgHex: "#F2F2F4", Tagline: "Nova's neutral light ladder with crisp cobalt accent"},
+	{ID: "nova-dark", Name: "Nova Midnight", Appearance: "dark", AccentHex: "#456AF6", SurfaceHex: "#121213", BgHex: "#09090A", Tagline: "Nova's neutral graphite dark workspace"},
+	{ID: "emerald-pine", Name: "Forest Pine", Appearance: "dark", AccentHex: "#10B981", SurfaceHex: "#18221F", BgHex: "#111917", Tagline: "Calm emerald focus for long coding sessions"},
+	{ID: "amber-studio", Name: "Ember Studio", Appearance: "dark", AccentHex: "#F59E0B", SurfaceHex: "#24201A", BgHex: "#1B1814", Tagline: "Warm amber contrast with muted graphite"},
+	{ID: "rose-quartz", Name: "Rose Quartz", Appearance: "light", AccentHex: "#E11D48", SurfaceHex: "#FFF5F7", BgHex: "#FFFFFF", Tagline: "Vibrant crimson highlight on clean ivory"},
+	{ID: "violet-dusk", Name: "Violet Dusk", Appearance: "dark", AccentHex: "#8B5CF6", SurfaceHex: "#211E2D", BgHex: "#171521", Tagline: "Deep amethyst palette inspired by Linear"},
+}
+
+// FindBuiltInPreset looks up a built-in theme preset by ID (case-insensitive).
+func FindBuiltInPreset(id string) (Preset, bool) {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return Preset{}, false
+	}
+	for _, p := range BuiltInPresets {
+		if strings.EqualFold(p.ID, trimmed) {
+			return p, true
+		}
+	}
+	return Preset{}, false
+}
+
+// Overrides carries optional theme color overrides applied on top of a base
+// Light or Dark Palette.
+type Overrides struct {
+	Accent     ui.Color
+	Background ui.Color
+	Surface    ui.Color
+}
+
+// IsColorDark reports whether col has dark perceived luminance in sRGB space.
+func IsColorDark(col ui.Color) bool {
+	lum := 0.2126*float64(col.R) + 0.7152*float64(col.G) + 0.0722*float64(col.B)
+	return lum < 128.0
+}
+
+// FormatHex formats a non-zero ui.Color as a lowercase #rrggbb hex string.
+func FormatHex(col ui.Color) string {
+	if col == (ui.Color{}) {
+		return ""
+	}
+	return fmt.Sprintf("#%02x%02x%02x", col.R, col.G, col.B)
+}
 
 // AccentByName resolves one of Glitched's named accents (case-insensitive,
 // accepting optional "accent-" prefix), defaulting to Violet (#8b7cf6).
@@ -372,7 +432,45 @@ func DarkPalette(accent ui.Color) Palette {
 	return applyPaletteAccent(p, accent)
 }
 
-// Current derives Glitched Nova's Palette from the active ui.Context theme.
+// ApplyPaletteOverrides applies optional background, surface, and accent color
+// overrides onto p, deriving harmonious chrome, sidebar, elevated surface,
+// hover, popover, and code block tokens.
+func ApplyPaletteOverrides(p Palette, ov Overrides) Palette {
+	bgOverride := ov.Background != (ui.Color{}) && ov.Background != p.Canvas
+	surfOverride := ov.Surface != (ui.Color{}) && ov.Surface != p.Surface
+	if bgOverride {
+		p.Canvas = ov.Background
+		p.Panel = ov.Background
+		var chrome ui.Color
+		if surfOverride && ov.Surface != ov.Background {
+			chrome = ov.Background.Mix(ov.Surface, 0.40)
+		} else {
+			chrome = ov.Background.Mix(p.Text, 0.03)
+		}
+		p.Sidebar = chrome
+		p.Chrome = chrome
+		p.CodeBg = ov.Background.Mix(p.Text, 0.04)
+	} else if surfOverride {
+		chrome := p.Canvas.Mix(ov.Surface, 0.40)
+		p.Sidebar = chrome
+		p.Chrome = chrome
+	}
+	if surfOverride {
+		p.Surface = ov.Surface
+		p.Card = ov.Surface
+		p.SurfaceElevated = ov.Surface.Mix(p.Text, 0.04)
+		p.CardHover = ov.Surface.Mix(p.Text, 0.04)
+		p.Popover = ov.Surface.Mix(p.Text, 0.05)
+		p.Inverse = ov.Surface.Mix(p.Text, 0.10)
+	}
+	if ov.Accent != (ui.Color{}) {
+		p = applyPaletteAccent(p, ov.Accent)
+	}
+	return p
+}
+
+// Current derives Glitched Nova's Palette from the active ui.Context theme,
+// preserving any active background and surface overrides stored on c.Theme().
 func Current(c *ui.Context) Palette {
 	if c == nil {
 		return LightPalette(ui.Color{})
@@ -381,21 +479,42 @@ func Current(c *ui.Context) Palette {
 	if t == nil {
 		return LightPalette(ui.Color{})
 	}
+	var base Palette
 	if t.Dark {
-		return DarkPalette(t.Accent)
+		base = DarkPalette(t.Accent)
+	} else {
+		base = LightPalette(t.Accent)
 	}
-	return LightPalette(t.Accent)
+	var ov Overrides
+	if t.Background != (ui.Color{}) && t.Background != base.Canvas {
+		ov.Background = t.Background
+	}
+	if t.Surface != (ui.Color{}) && t.Surface != base.Surface {
+		ov.Surface = t.Surface
+	}
+	if ov.Background != (ui.Color{}) || ov.Surface != (ui.Color{}) {
+		return ApplyPaletteOverrides(base, ov)
+	}
+	return base
 }
 
 // ApplyTheme configures MyGo v0.10.0's ui.Theme on c for the requested mode and
 // accent, enables themed popover menus, and returns the resulting Palette.
 func ApplyTheme(c *ui.Context, dark bool, accent ui.Color) Palette {
+	return ApplyThemeWithOverrides(c, dark, Overrides{Accent: accent})
+}
+
+// ApplyThemeWithOverrides configures MyGo v0.10.0's ui.Theme on c for the
+// requested mode and color overrides (accent, background, surface), enables
+// themed popover menus, and returns the resulting Palette.
+func ApplyThemeWithOverrides(c *ui.Context, dark bool, ov Overrides) Palette {
 	var p Palette
 	if dark {
-		p = DarkPalette(accent)
+		p = DarkPalette(ov.Accent)
 	} else {
-		p = LightPalette(accent)
+		p = LightPalette(ov.Accent)
 	}
+	p = ApplyPaletteOverrides(p, ov)
 	if c == nil {
 		return p
 	}
