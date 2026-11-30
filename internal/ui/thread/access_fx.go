@@ -15,7 +15,7 @@ type accessModeSpec struct {
 	mode protocol.PermissionMode
 	name string
 	desc string
-	icon protocolPermissionIconKind
+	icon string
 }
 
 var accessModeSpecs = []accessModeSpec{
@@ -23,25 +23,19 @@ var accessModeSpecs = []accessModeSpec{
 		mode: protocol.PermissionSupervised,
 		name: "Ask for approval",
 		desc: "Always ask before running commands or editing files",
-		icon: permIconAsk,
+		icon: "hand",
 	},
 	{
 		mode: protocol.PermissionAutoEdit,
 		name: "Approve for me",
 		desc: "Auto-approve safe file edits and ask before risky commands",
-		icon: permIconAuto,
+		icon: "shield-check",
 	},
 	{
 		mode: protocol.PermissionFullAccess,
 		name: "Full access",
 		desc: "Allow all tool calls and file edits without prompting",
-		icon: permIconFull,
-	},
-	{
-		mode: protocol.PermissionPlan,
-		name: "Plan only",
-		desc: "Read-only planning mode before making edits",
-		icon: permIconPlan,
+		icon: "shield-warning",
 	},
 }
 
@@ -49,7 +43,6 @@ var (
 	accessCalmBlue   = ui.Hex("#60a5fa")
 	accessScanTeal   = ui.Hex("#2dd4bf")
 	accessDangerDeep = ui.Hex("#dc2626")
-	accessPlanViolet = ui.Hex("#8b7cf6")
 )
 
 const (
@@ -75,10 +68,12 @@ func accessShakeFrames(axis int) []ui.Keyframe {
 }
 
 func normalizePermissionMode(mode protocol.PermissionMode) protocol.PermissionMode {
-	if mode == "" {
+	switch mode {
+	case protocol.PermissionAutoEdit, protocol.PermissionFullAccess:
+		return mode
+	default:
 		return protocol.PermissionSupervised
 	}
-	return mode
 }
 
 func permissionModeLabel(mode protocol.PermissionMode) string {
@@ -87,8 +82,6 @@ func permissionModeLabel(mode protocol.PermissionMode) string {
 		return "Approve for me"
 	case protocol.PermissionFullAccess:
 		return "Full access"
-	case protocol.PermissionPlan:
-		return "Plan only"
 	default:
 		return "Ask for approval"
 	}
@@ -100,23 +93,19 @@ func accessModeColor(mode protocol.PermissionMode, p theme.Palette) ui.Color {
 		return p.Green
 	case protocol.PermissionFullAccess:
 		return p.Danger
-	case protocol.PermissionPlan:
-		return p.Accent
 	default:
 		return p.Blue
 	}
 }
 
-func accessModeIconKind(mode protocol.PermissionMode) protocolPermissionIconKind {
+func accessModeSVG(mode protocol.PermissionMode) *ui.SVG {
 	switch normalizePermissionMode(mode) {
 	case protocol.PermissionAutoEdit:
-		return permIconAuto
+		return theme.GlitchedSVG("shield-check")
 	case protocol.PermissionFullAccess:
-		return permIconFull
-	case protocol.PermissionPlan:
-		return permIconPlan
+		return theme.GlitchedSVG("shield-warning")
 	default:
-		return permIconAsk
+		return theme.GlitchedSVG("hand")
 	}
 }
 
@@ -125,7 +114,6 @@ func accessModeIconKind(mode protocol.PermissionMode) protocolPermissionIconKind
 //   - Ask for approval: calm blue rim breath (#60a5fa)
 //   - Approve for me: smooth teal scan sweep (#2dd4bf) across the card
 //   - Full access: crisp micro-shake + red rim flash (#dc2626)
-//   - Plan only: calm accent rim breath
 //
 // When reduceMotion is true, all motion and shake effects are skipped.
 func ApplyAccessEffects(card ui.Element, mode protocol.PermissionMode, changedAt time.Time, reduceMotion bool) {
@@ -186,22 +174,11 @@ func ApplyAccessEffects(card ui.Element, mode protocol.PermissionMode, changedAt
 		if k := pulse("access-scan-edge", accessSweepTime); k > 0.01 {
 			card.Shadow(0, 0, 16, 1, accessScanTeal.Alpha(0.22*k))
 		}
-	case protocol.PermissionPlan:
-		k := card.Keyframes("access-plan", []ui.Keyframe{
-			{Value: 0},
-			{At: 120 * time.Millisecond, Value: 1, Ease: theme.EaseOut},
-			{At: 260 * time.Millisecond, Value: 1},
-			{At: accessFxTime, Value: 0, Ease: theme.EaseInOut},
-		}, run)
-		if k > 0.01 {
-			card.InsetShadow(0, 0, 14, 0, accessPlanViolet.Alpha(0.35*k)).
-				Shadow(0, 0, 18, 1, accessPlanViolet.Alpha(0.35*k))
-		}
 	}
 }
 
 func renderAccessIcon(c *ui.Context, mode protocol.PermissionMode, col ui.Color, changedAt time.Time, changedMode protocol.PermissionMode) {
-	ic := ui.Icon(c, accessSVG(accessModeIconKind(mode))).Size(13, 13).TextColor(col)
+	ic := ui.Icon(c, accessModeSVG(mode)).Size(13, 13).TextColor(col)
 	if changedAt.IsZero() || c.Preferences().ReduceMotion || normalizePermissionMode(changedMode) != normalizePermissionMode(mode) {
 		return
 	}
@@ -230,7 +207,7 @@ func renderAccessIcon(c *ui.Context, mode protocol.PermissionMode, col ui.Color,
 }
 
 // renderPermissionModeButton renders Glitched's tactile access picker trigger
-// button and frosted 4-mode popover inside the composer bottom bar.
+// button and frosted 3-mode popover inside the composer bottom bar.
 func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix, threadID string) {
 	p := threadPalette(c, st)
 	curMode := normalizePermissionMode(cs.PermissionMode)
@@ -356,7 +333,7 @@ func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerS
 						}
 
 						row.Children(func() {
-							ui.Icon(c, accessSVG(item.icon)).Size(16, 16).TextColor(col)
+							ui.Icon(c, theme.GlitchedSVG(item.icon)).Size(16, 16).TextColor(col)
 							ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 								ui.Text(c, item.name).
 									FontSize(13).

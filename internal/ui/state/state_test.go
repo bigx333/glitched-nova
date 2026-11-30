@@ -2,7 +2,10 @@ package state_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -611,5 +614,176 @@ func TestThemePresetsCustomThemesAndModeGuard(t *testing.T) {
 	guarded := fresh.ResolvedThemeOverrides()
 	if guarded.Background != (ui.Color{}) || guarded.Surface != (ui.Color{}) {
 		t.Fatalf("expected dark overrides guarded off when DarkMode=false, got %+v", guarded)
+	}
+}
+
+func TestSidebarModeActivityAndWindState(t *testing.T) {
+	st := state.NewAppState(nil)
+	if st.WindSeed == 0 {
+		t.Fatalf("expected non-zero initial WindSeed, got 0")
+	}
+	initialSeed := st.WindSeed
+	st.ReseedWind()
+	if st.WindSeed != initialSeed+1 {
+		t.Fatalf("expected WindSeed=%d, got %d", initialSeed+1, st.WindSeed)
+	}
+	// Wrap-around guard must never land on 0.
+	st.WindSeed = math.MaxUint32
+	st.ReseedWind()
+	if st.WindSeed != 1 {
+		t.Fatalf("expected wrap-around WindSeed=1, got %d", st.WindSeed)
+	}
+
+	if st.WindWakeSeq != 0 {
+		t.Fatalf("expected initial WindWakeSeq=0, got %d", st.WindWakeSeq)
+	}
+	st.WakeWind()
+	st.WakeWind()
+	if st.WindWakeSeq != 2 {
+		t.Fatalf("expected WindWakeSeq=2, got %d", st.WindWakeSeq)
+	}
+
+	st.ApplyPreferences(protocol.AppPreferences{
+		SidebarLayout: string(state.SidebarModeActivity),
+	})
+	if st.Sidebar.Mode != state.SidebarModeActivity {
+		t.Fatalf("expected Sidebar.Mode=%q, got %q", state.SidebarModeActivity, st.Sidebar.Mode)
+	}
+}
+
+func TestCLIUpdatesHelpersAndRealtimeProjection(t *testing.T) {
+	st := state.NewAppState(nil)
+
+	if st.SkillInstallBusy == nil || st.SkillUpdateBusy == nil ||
+		st.CLIUpdateDismissed == nil || st.CLIUpdateBusy == nil ||
+		st.CLIUpdateNeedsIdle == nil || st.CLIUpdateOutput == nil ||
+		st.CLIUpdateError == nil {
+		t.Fatal("expected skill/CLI update maps to be initialized non-nil")
+	}
+
+	if got := st.CLIUpdateKey("", "Claude"); got != "local|claude" {
+		t.Fatalf("CLIUpdateKey(\"\", \"Claude\") = %q, want local|claude", got)
+	}
+	if got := st.CLIUpdateKey("host-vps", "codex"); got != "host-vps|codex" {
+		t.Fatalf("CLIUpdateKey(\"host-vps\", \"codex\") = %q, want host-vps|codex", got)
+	}
+
+	updates := []protocol.CLIUpdateStatus{
+		{HostID: "local", Provider: "claude", Installed: "1.0.0", Latest: "1.1.0", Available: true},
+		{HostID: "local", Provider: "codex", Installed: "2.0.0", Latest: "2.0.0", Available: false},
+	}
+
+	// openPopupIfNew=false stores updates without opening popup.
+	st.CLIUpdatesLoading = true
+	st.ApplyCLIUpdates(updates, false)
+	if st.CLIUpdatesLoading {
+		t.Fatal("expected CLIUpdatesLoading cleared by ApplyCLIUpdates")
+	}
+	if st.ShowCLIUpdatePopup {
+		t.Fatal("expected popup closed when openPopupIfNew=false")
+	}
+	outdated := st.OutdatedCLIUpdates()
+	if len(outdated) != 1 || outdated[0].Provider != "claude" {
+		t.Fatalf("unexpected OutdatedCLIUpdates: %+v", outdated)
+	}
+
+	// openPopupIfNew=true opens popup when an undismissed available update exists.
+	st.ApplyCLIUpdates(updates, true)
+	if !st.ShowCLIUpdatePopup {
+		t.Fatal("expected popup opened for undismissed available CLI update")
+	}
+
+	// Dismissing marks current latest version dismissed and hides popup.
+	st.DismissCLIUpdatePopup()
+	if st.ShowCLIUpdatePopup {
+		t.Fatal("expected popup hidden after DismissCLIUpdatePopup")
+	}
+	if !st.CLIUpdateDismissed["local|claude|1.1.0"] {
+		t.Fatalf("expected dismissed key local|claude|1.1.0, got %+v", st.CLIUpdateDismissed)
+	}
+
+	// Re-applying the same version must NOT reopen the popup.
+	st.ApplyCLIUpdates(updates, true)
+	if st.ShowCLIUpdatePopup {
+		t.Fatal("expected dismissed CLI update version not to reopen popup")
+	}
+
+	// A newer version arriving via EventCLIUpdatesAvailable DOES reopen popup.
+	newer := protocol.ProviderCheckUpdatesResult{
+		Updates: []protocol.CLIUpdateStatus{
+			{HostID: "local", Provider: "claude", Installed: "1.0.0", Latest: "1.2.0", Available: true},
+		},
+	}
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeDelta,
+		Delta: &protocol.DeltaEvent{
+			Seq:        42,
+			Kind:       protocol.EventCLIUpdatesAvailable,
+			CLIUpdates: &newer,
+		},
+	})
+	if !st.ShowCLIUpdatePopup || len(st.OutdatedCLIUpdates()) != 1 || st.CLIUpdates[0].Latest != "1.2.0" {
+		t.Fatalf("expected EventCLIUpdatesAvailable to update CLIUpdates and open popup, got popup=%v updates=%+v", st.ShowCLIUpdatePopup, st.CLIUpdates)
+	}
+
+	// Payload-only fallback (without typed CLIUpdates pointer) also projects cleanly.
+	st.DismissCLIUpdatePopup()
+	rawPayload, err := json.Marshal(protocol.ProviderCheckUpdatesResult{
+		Updates: []protocol.CLIUpdateStatus{
+			{HostID: "host-2", Provider: "codex", Installed: "0.1.0", Latest: "0.2.0", Available: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeDelta,
+		Delta: &protocol.DeltaEvent{
+			Seq:     43,
+			Kind:    protocol.EventCLIUpdatesAvailable,
+			Payload: rawPayload,
+		},
+	})
+	if !st.ShowCLIUpdatePopup || len(st.OutdatedCLIUpdates()) != 1 || st.CLIUpdates[0].HostID != "host-2" {
+		t.Fatalf("expected Payload fallback for EventCLIUpdatesAvailable, got popup=%v updates=%+v", st.ShowCLIUpdatePopup, st.CLIUpdates)
+	}
+
+	// ResetForHubSwitch clears CLI/skill transient caches.
+	st.SkillRegistryResults = []protocol.SkillRegistryItem{{ID: "s1"}}
+	st.SkillUpdates = []protocol.SkillUpdateInfo{{Name: "s1", UpdateAvailable: true}}
+	st.CLIUpdateBusy["local|claude"] = true
+	st.CLIUpdateNeedsIdle["local|claude"] = true
+	st.CLIUpdateOutput["local|claude"] = "ok"
+	st.CLIUpdateError["local|claude"] = "err"
+	st.ResetForHubSwitch()
+	if len(st.CLIUpdates) != 0 || st.ShowCLIUpdatePopup || len(st.CLIUpdateDismissed) != 0 ||
+		len(st.CLIUpdateBusy) != 0 || len(st.CLIUpdateNeedsIdle) != 0 ||
+		len(st.CLIUpdateOutput) != 0 || len(st.CLIUpdateError) != 0 ||
+		len(st.SkillRegistryResults) != 0 || len(st.SkillUpdates) != 0 {
+		t.Fatal("expected ResetForHubSwitch to clear CLI and skill update state")
+	}
+}
+
+func TestBaseBackendNewMethodsReturnUnavailable(t *testing.T) {
+	var b state.Backend = state.BaseBackend{}
+	ctx := context.Background()
+
+	if _, err := b.SkillSearch(ctx, protocol.SkillSearchParams{Query: "git"}); !errors.Is(err, state.ErrBackendUnavailable) {
+		t.Fatalf("SkillSearch err = %v, want ErrBackendUnavailable", err)
+	}
+	if _, err := b.SkillInstall(ctx, protocol.SkillInstallParams{}); !errors.Is(err, state.ErrBackendUnavailable) {
+		t.Fatalf("SkillInstall err = %v, want ErrBackendUnavailable", err)
+	}
+	if _, err := b.SkillCheckUpdates(ctx, protocol.SkillCheckUpdatesParams{}); !errors.Is(err, state.ErrBackendUnavailable) {
+		t.Fatalf("SkillCheckUpdates err = %v, want ErrBackendUnavailable", err)
+	}
+	if _, err := b.SkillUpdate(ctx, protocol.SkillUpdateParams{}); !errors.Is(err, state.ErrBackendUnavailable) {
+		t.Fatalf("SkillUpdate err = %v, want ErrBackendUnavailable", err)
+	}
+	if _, err := b.CheckCLIUpdates(ctx, protocol.ProviderCheckUpdatesParams{}); !errors.Is(err, state.ErrBackendUnavailable) {
+		t.Fatalf("CheckCLIUpdates err = %v, want ErrBackendUnavailable", err)
+	}
+	if _, err := b.UpdateProviderCLI(ctx, protocol.ProviderUpdateCLIParams{}); !errors.Is(err, state.ErrBackendUnavailable) {
+		t.Fatalf("UpdateProviderCLI err = %v, want ErrBackendUnavailable", err)
 	}
 }

@@ -36,6 +36,11 @@ type recordingBackend struct {
 	updateSettings []protocol.AppPreferences
 	listPulls      []protocol.PRListParams
 	createProjects []protocol.ProjectCreateParams
+	skillSearches  []protocol.SkillSearchParams
+	skillInstalls  []protocol.SkillInstallParams
+	skillChecks    []protocol.SkillCheckUpdatesParams
+	skillUpdates   []protocol.SkillUpdateParams
+	cliChecks      []protocol.ProviderCheckUpdatesParams
 
 	// Customizable responses
 	prDiffFiles       []protocol.PullDiffFile
@@ -51,6 +56,10 @@ type recordingBackend struct {
 	importCandidates  []protocol.ImportCandidate
 	usageSummary      *protocol.UsageSummary
 	mcpProbeResponses map[string]protocol.MCPServer
+	skills            []protocol.Skill
+	skillRegistry     []protocol.SkillRegistryItem
+	skillUpdateInfos  []protocol.SkillUpdateInfo
+	cliUpdates        []protocol.CLIUpdateStatus
 	nextSeq           int
 }
 
@@ -646,6 +655,72 @@ func (b *recordingBackend) ListPulls(_ context.Context, p protocol.PRListParams)
 	return protocol.PRListResult{}, nil
 }
 
+func (b *recordingBackend) ListSkills(_ context.Context, _ protocol.SkillListParams) (protocol.SkillListResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]protocol.Skill, len(b.skills))
+	copy(out, b.skills)
+	return protocol.SkillListResult{Skills: out}, nil
+}
+
+func (b *recordingBackend) SkillSearch(_ context.Context, p protocol.SkillSearchParams) (*protocol.SkillSearchResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.skillSearches = append(b.skillSearches, p)
+	out := make([]protocol.SkillRegistryItem, len(b.skillRegistry))
+	copy(out, b.skillRegistry)
+	return &protocol.SkillSearchResult{Query: p.Query, Skills: out}, nil
+}
+
+func (b *recordingBackend) SkillInstall(_ context.Context, p protocol.SkillInstallParams) (*protocol.SkillInstallResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.skillInstalls = append(b.skillInstalls, p)
+	name := p.SkillID
+	if name == "" {
+		name = p.Source
+	}
+	if name == "" {
+		name = "direct-skill"
+	}
+	sk := protocol.Skill{
+		ID:          b.nextID("sk"),
+		Name:        name,
+		Description: "Installed from skills.sh",
+		Scope:       p.Scope,
+		ProjectID:   p.ProjectID,
+		Enabled:     true,
+		Content:     "# " + name,
+	}
+	b.skills = append(b.skills, sk)
+	return &protocol.SkillInstallResult{Skill: sk, Path: "/tmp/skills/" + name}, nil
+}
+
+func (b *recordingBackend) SkillCheckUpdates(_ context.Context, p protocol.SkillCheckUpdatesParams) (*protocol.SkillCheckUpdatesResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.skillChecks = append(b.skillChecks, p)
+	out := make([]protocol.SkillUpdateInfo, len(b.skillUpdateInfos))
+	copy(out, b.skillUpdateInfos)
+	return &protocol.SkillCheckUpdatesResult{Updates: out, CheckedAt: time.Now()}, nil
+}
+
+func (b *recordingBackend) SkillUpdate(_ context.Context, p protocol.SkillUpdateParams) (*protocol.SkillUpdateResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.skillUpdates = append(b.skillUpdates, p)
+	return &protocol.SkillUpdateResult{Updated: slices.Clone(p.Names)}, nil
+}
+
+func (b *recordingBackend) CheckCLIUpdates(_ context.Context, p protocol.ProviderCheckUpdatesParams) (*protocol.ProviderCheckUpdatesResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.cliChecks = append(b.cliChecks, p)
+	out := make([]protocol.CLIUpdateStatus, len(b.cliUpdates))
+	copy(out, b.cliUpdates)
+	return &protocol.ProviderCheckUpdatesResult{Updates: out}, nil
+}
+
 func (b *recordingBackend) CreateProject(_ context.Context, p protocol.ProjectCreateParams) (protocol.Project, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1047,7 +1122,7 @@ func TestAllPagesLightAndDark(t *testing.T) {
 		{"profile", "Display / Git Name"},
 		{"notifications", "macOS System Permissions"},
 		{"shortcuts", "Toggle Command Palette"},
-		{"models", "Claude Code CLI"},
+		{"models", "Anthropic"},
 		{"projects", "Linked Local Repositories"},
 		{"mcp", "Add Local MCP Server"},
 		{"devices", "Keep awake while running"},
@@ -2205,5 +2280,270 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 	if restored.BackgroundColor != oceanBg || restored.SurfaceColor != oceanSurf {
 		t.Fatalf("restored custom theme via ApplyPreferences = (bg=%v, surf=%v), want (%v, %v)",
 			restored.BackgroundColor, restored.SurfaceColor, oceanBg, oceanSurf)
+	}
+}
+
+func TestExploreSkillsCapitalizedScopeNoClipAndSkillsShIntegration(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	st.Skills = []protocol.Skill{
+		{
+			ID:          "sk-1",
+			Name:        "mygo-maintenance",
+			Description: "Maintain Go MyGo v0.10.0 apps cleanly",
+			Scope:       "project",
+			SourcePath:  "/Users/developer/very/deeply/nested/workspace/repository/path/.agents/skills/mygo-maintenance/SKILL.md",
+			Enabled:     true,
+			Content:     "# MyGo Maintenance\n\nKeep transient UI values out of state.",
+		},
+	}
+	bk.skills = append([]protocol.Skill(nil), st.Skills...)
+	bk.skillRegistry = []protocol.SkillRegistryItem{
+		{
+			ID:          "reg-1",
+			Source:      "vercel-labs/agent-skills",
+			SkillID:     "react-best-practices",
+			Name:        "React Best Practices",
+			Description: "Modern React patterns and performance checklist.",
+			Installs:    4200,
+			URL:         "https://skills.sh/vercel-labs/agent-skills/react-best-practices",
+		},
+	}
+	bk.skillUpdateInfos = []protocol.SkillUpdateInfo{
+		{
+			Name:            "mygo-maintenance",
+			Source:          "egoist/mygo-skills",
+			SkillID:         "sk-1",
+			Scope:           "project",
+			InstalledCommit: "abc1234",
+			LatestCommit:    "def5678",
+			UpdateAvailable: true,
+		},
+	}
+
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	st.Navigate(state.Route{Kind: state.RouteExplore})
+	pg.Explore.ActiveTab = 0
+
+	// Use a tighter 1024px window width to verify Disable button is NEVER clipped.
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1024, 900)
+	tt.Frame()
+
+	// 1. Capitalized scope label and badge; no lowercase "Scope: project".
+	if !tt.HasText("Scope: Project") {
+		t.Fatalf("expected capitalized trigger 'Scope: Project'; texts=%q", tt.Texts())
+	}
+	if tt.HasText("Scope: project") {
+		t.Fatalf("expected no lowercase 'Scope: project'; texts=%q", tt.Texts())
+	}
+
+	// 2. Disable button must remain completely inside the 1024px viewport with margin.
+	disableRect, ok := tt.Find("Disable")
+	if !ok {
+		t.Fatalf("expected Disable button visible; texts=%q", tt.Texts())
+	}
+	if disableRect.W <= 0 || disableRect.X+disableRect.W > 1024-12 {
+		t.Fatalf("expected Disable button unclipped inside viewport (<=1012), got rect=%+v", disableRect)
+	}
+
+	// 3. Open Scope dropdown -> verify capitalized options Project / Global / Drive and pick Global.
+	if err := tt.Click("Scope: Project"); err != nil {
+		t.Fatalf("click Scope: Project: %v", err)
+	}
+	tt.Frame()
+	for _, wantOpt := range []string{"Project", "Global", "Drive"} {
+		if !tt.HasText(wantOpt) {
+			t.Fatalf("expected capitalized scope option %q in dropdown; texts=%q", wantOpt, tt.Texts())
+		}
+	}
+	if err := tt.Click("Global"); err != nil {
+		t.Fatalf("click Global scope option: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Scope: Global") {
+		t.Fatalf("expected trigger updated to 'Scope: Global'; texts=%q", tt.Texts())
+	}
+	if !bk.hasCall(protocol.MethodSkillSave) {
+		t.Fatalf("expected skill.save RPC call after changing scope")
+	}
+
+	// 4. Toggle Auto-update skills switch -> persists via UpdateSettings.
+	beforePrefs := len(bk.updateSettings)
+	if err := tt.Click("Toggle Auto-update skills"); err != nil {
+		t.Fatalf("click Toggle Auto-update skills switch: %v", err)
+	}
+	tt.Frame()
+	if !st.Preferences.AutoUpdateSkills || len(bk.updateSettings) <= beforePrefs {
+		t.Fatalf("expected AutoUpdateSkills=true persisted, pref=%v calls=%d", st.Preferences.AutoUpdateSkills, len(bk.updateSettings))
+	}
+
+	// 5. Click Check updates -> shows Update available badge & Update all button -> Update calls SkillUpdate.
+	if err := tt.Click("Check updates"); err != nil {
+		t.Fatalf("click Check updates: %v", err)
+	}
+	tt.Frame()
+	if len(bk.skillChecks) != 1 {
+		t.Fatalf("expected 1 SkillCheckUpdates call, got %d", len(bk.skillChecks))
+	}
+	if !tt.HasText("Update available") || !tt.HasText("Update all (1)") {
+		t.Fatalf("expected 'Update available' and 'Update all (1)' after check; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Update all"); err != nil {
+		t.Fatalf("click Update all: %v", err)
+	}
+	tt.Frame()
+	if len(bk.skillUpdates) != 1 || len(bk.skillUpdates[0].Names) != 1 || bk.skillUpdates[0].Names[0] != "mygo-maintenance" {
+		t.Fatalf("unexpected SkillUpdate calls: %+v", bk.skillUpdates)
+	}
+	if tt.HasText("Update available") {
+		t.Fatalf("expected Update available badge cleared after update; texts=%q", tt.Texts())
+	}
+
+	// 6. Switch to skills.sh Directory -> auto-loads popular skills -> search -> install -> direct URL install.
+	if err := tt.Click("skills.sh Directory"); err != nil {
+		t.Fatalf("click skills.sh Directory: %v", err)
+	}
+	tt.Frame()
+	if len(bk.skillSearches) != 1 || bk.skillSearches[0].Query != "" || bk.skillSearches[0].Limit != 24 {
+		t.Fatalf("expected auto-load SkillSearch with empty query, got %+v", bk.skillSearches)
+	}
+	if !tt.HasText("React Best Practices") || !tt.HasText("vercel-labs/agent-skills") || !tt.HasText("4.2K installs") {
+		t.Fatalf("expected skills.sh result card details; texts=%q", tt.Texts())
+	}
+
+	pg.Explore.RegistryQuery = "react"
+	tt.Frame()
+	if err := tt.Click("Search"); err != nil {
+		t.Fatalf("click Search: %v", err)
+	}
+	tt.Frame()
+	if len(bk.skillSearches) != 2 || bk.skillSearches[1].Query != "react" {
+		t.Fatalf("expected SkillSearch(react), got %+v", bk.skillSearches)
+	}
+
+	if err := tt.Click("Install React Best Practices"); err != nil {
+		t.Fatalf("click Install React Best Practices: %v", err)
+	}
+	tt.Frame()
+	if len(bk.skillInstalls) != 1 || bk.skillInstalls[0].Source != "vercel-labs/agent-skills" || bk.skillInstalls[0].Scope != "global" {
+		t.Fatalf("unexpected SkillInstall params: %+v", bk.skillInstalls)
+	}
+	if !tt.HasText("Installed") {
+		t.Fatalf("expected Installed badge after install; texts=%q", tt.Texts())
+	}
+
+	// 7. Direct install via skills.sh URL.
+	pg.Explore.RegistryQuery = "https://skills.sh/acme/tools/lint-guard"
+	tt.Frame()
+	if err := tt.Click("Direct install"); err != nil {
+		t.Fatalf("click Direct install: %v", err)
+	}
+	tt.Frame()
+	if len(bk.skillInstalls) != 2 || bk.skillInstalls[1].SourceURL != "https://skills.sh/acme/tools/lint-guard" {
+		t.Fatalf("expected direct URL SkillInstall, got %+v", bk.skillInstalls)
+	}
+}
+
+func TestSettingsWindCompactBeforeExpireCLIUpdatesAndLabProviders(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	st.Providers = append(st.Providers, protocol.ProviderInfo{
+		ID:            "antigravity",
+		Name:          "Antigravity",
+		BinaryPath:    "/usr/local/bin/agy",
+		Version:       "0.8.0",
+		Available:     true,
+		Authenticated: true,
+		DefaultModel:  "gemini-2.5-pro",
+	})
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 1400)
+
+	// 1. Appearance: Wind background switch + New wind reseed button.
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
+	tt.Frame()
+	if !tt.HasText("Wind background") || !tt.HasText("New wind") {
+		t.Fatalf("expected Wind background and New wind controls; texts=%q", tt.Texts())
+	}
+	beforeSeed := st.WindSeed
+	beforeSettings := len(bk.updateSettings)
+	if err := tt.Click("Toggle Wind background"); err != nil {
+		t.Fatalf("click Toggle Wind background switch: %v", err)
+	}
+	tt.Frame()
+	if !st.Preferences.WindBackground || len(bk.updateSettings) <= beforeSettings {
+		t.Fatalf("expected WindBackground=true persisted, pref=%v calls=%d", st.Preferences.WindBackground, len(bk.updateSettings))
+	}
+	if err := tt.Click("New wind"); err != nil {
+		t.Fatalf("click New wind: %v", err)
+	}
+	if st.WindSeed == beforeSeed {
+		t.Fatalf("expected WindSeed incremented by New wind, still %d", st.WindSeed)
+	}
+
+	// 2. General: Compact before cache expires + Check for CLI updates + Check now.
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"})
+	tt.Frame()
+	if !tt.HasText("Compact before cache expires") || !tt.HasText("Check for CLI updates") || !tt.HasText("Check now") {
+		t.Fatalf("expected Compact before cache expires & CLI update settings; texts=%q", tt.Texts())
+	}
+	if !st.Preferences.CompactBeforeExpireEnabled() {
+		t.Fatalf("expected CompactBeforeExpireEnabled default true")
+	}
+	if err := tt.Click("Toggle Compact before cache expires"); err != nil {
+		t.Fatalf("click Toggle Compact before cache expires: %v", err)
+	}
+	tt.Frame()
+	if st.Preferences.CompactBeforeExpireEnabled() {
+		t.Fatalf("expected CompactBeforeExpire toggled to false")
+	}
+
+	// Check now when all up to date -> toast "All CLIs up to date", popup remains closed.
+	bk.cliUpdates = []protocol.CLIUpdateStatus{
+		{HostID: "local", HostName: "Local Mac", Provider: "claude", Installed: "1.4.0", Latest: "1.4.0", Available: false, Checked: time.Now()},
+	}
+	if err := tt.Click("Check now"); err != nil {
+		t.Fatalf("click Check now (up to date): %v", err)
+	}
+	tt.Frame()
+	if len(bk.cliChecks) != 1 || !bk.cliChecks[0].Force {
+		t.Fatalf("expected CheckCLIUpdates(Force: true), got %+v", bk.cliChecks)
+	}
+	if st.ShowCLIUpdatePopup {
+		t.Fatalf("expected ShowCLIUpdatePopup=false when all CLIs up to date")
+	}
+	if len(st.Toasts) == 0 || st.Toasts[len(st.Toasts)-1].Title != "All CLIs up to date" {
+		t.Fatalf("expected 'All CLIs up to date' toast, got %+v", st.Toasts)
+	}
+
+	// Check now when outdated -> updates st.CLIUpdates and opens ShowCLIUpdatePopup!
+	bk.cliUpdates = []protocol.CLIUpdateStatus{
+		{HostID: "local", HostName: "Local Mac", Provider: "claude", Installed: "1.4.0", Latest: "1.5.0", Available: true, Checked: time.Now()},
+		{HostID: "local", HostName: "Local Mac", Provider: "codex", Installed: "0.42.0", Latest: "0.42.0", Available: false, Checked: time.Now()},
+	}
+	if err := tt.Click("Check now"); err != nil {
+		t.Fatalf("click Check now (outdated): %v", err)
+	}
+	tt.Frame()
+	if !st.ShowCLIUpdatePopup {
+		t.Fatalf("expected ShowCLIUpdatePopup=true when outdated CLI found")
+	}
+
+	// 3. Providers section: Anthropic / OpenAI / Google headings + inline version & update badges.
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "models"})
+	tt.Frame()
+	for _, want := range []string{"Anthropic", "OpenAI", "Google", "v1.4.0", "Update v1.5.0", "Up to date"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in Providers settings; texts=%q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("Claude Code") {
+		t.Fatalf("expected 'Claude Code' heading replaced by LabName; texts=%q", tt.Texts())
 	}
 }

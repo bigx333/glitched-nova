@@ -116,10 +116,15 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 	p := threadPalette(c, st)
 	services := c.Services()
 
+	canvasBg := p.Canvas
+	if st.Preferences.WindBackground {
+		canvasBg = ui.Color{}
+	}
+
 	root := ui.Column(c.Key("chat-view-"+threadID)).
 		Grow(1).
 		Fill().
-		Background(p.Canvas).
+		Background(canvasBg).
 		Clip()
 
 	ts := ui.Local(root, chatViewStateKey{}, newChatViewState)
@@ -262,15 +267,18 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 								})
 						})
 
-					// Smooth Glitched scroll-edge fade directly above the floating composer.
-					ui.Box(c.Key("chat-scroll-edge-"+threadID)).
-						Absolute().
-						Bottom(0).
-						Left(0).
-						Right(0).
-						Height(48).
-						PassThrough().
-						Material(glass.ScrollEdge{Bottom: true, Background: p.Canvas})
+					// Smooth Glitched scroll-edge fade directly above the floating composer
+					// (omitted when Wind background is active so the live shader shines through).
+					if !st.Preferences.WindBackground {
+						ui.Box(c.Key("chat-scroll-edge-"+threadID)).
+							Absolute().
+							Bottom(0).
+							Left(0).
+							Right(0).
+							Height(48).
+							PassThrough().
+							Material(glass.ScrollEdge{Bottom: true, Background: p.Canvas})
+					}
 
 					// Floating frosted Jump to latest pill when scrolled up from the end.
 					if !ts.ListState.AtEnd() {
@@ -320,7 +328,7 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 			FillWidth().
 			AlignItems(ui.Center).
 			Padding(4, 16, 12, 16).
-			Background(p.Canvas).
+			Background(canvasBg).
 			Shrink(0)
 
 		dock.Children(func() {
@@ -1863,6 +1871,7 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 		ProviderID:     cs.ProviderID,
 		ModelID:        cs.ModelID,
 		Effort:         cs.Effort,
+		Speed:          cs.Speed,
 		PermissionMode: cs.PermissionMode,
 	}
 	runBackend(st, func(ctx context.Context) error {

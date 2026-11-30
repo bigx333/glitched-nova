@@ -31,16 +31,43 @@ var starterMCPTemplates = []starterMCPTemplate{
 
 type explorePageState struct {
 	ActiveTab       int // 0=Skills, 1=MCP Servers, 2=Themes
+	SkillsSubTab    int // 0=Installed, 1=skills.sh Directory
 	Search          string
 	SelectedSkillID string
 
-	ListScroll   ui.ScrollState
-	DetailScroll ui.ScrollState
-	SearchHandle ui.Handle
+	// skills.sh Directory state
+	RegistryQuery      string
+	RegistryScope      string // "global" | "project" | "drive"
+	RegistryAutoLoaded bool
+
+	ListScroll     ui.ScrollState
+	DetailScroll   ui.ScrollState
+	RegistryScroll ui.ScrollState
+	SearchHandle   ui.Handle
+	RegistryHandle ui.Handle
 }
 
 func newExplorePageState() explorePageState {
-	return explorePageState{}
+	return explorePageState{
+		RegistryScope: "global",
+	}
+}
+
+// formatScopeLabel returns the capitalized display label for a skill scope.
+func formatScopeLabel(scope string) string {
+	switch strings.ToLower(strings.TrimSpace(scope)) {
+	case "global":
+		return "Global"
+	case "drive":
+		return "Drive"
+	case "catalog":
+		return "Catalog"
+	case "project", "":
+		return "Project"
+	default:
+		s := strings.TrimSpace(scope)
+		return strings.ToUpper(s[:1]) + s[1:]
+	}
 }
 
 // RenderExplore renders Nova's local Explore hub with 3 tabs: Skills,
@@ -85,10 +112,85 @@ func (p *Pages) RenderExplore(c *ui.Context, st *state.AppState) ui.Element {
 
 func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *explorePageState) {
 	pal := theme.Current(c)
+	tk := novaStyle(pal)
+
+	if es.RegistryScope == "" {
+		es.RegistryScope = "global"
+	}
+
+	outdatedNames := outdatedSkillNames(st.SkillUpdates)
+
+	// Skills sub-toolbar: Installed / skills.sh Directory + Auto-update + Check updates + Update all
+	ui.Row(c.Key("exp-skills-subbar")).
+		FillWidth().
+		Padding(8, 16).
+		AlignItems(ui.Center).
+		Justify(ui.SpaceBetween).
+		Gap(10).
+		Wrap().
+		Background(pal.Panel).
+		Shrink(0).
+		Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+				filterChip(c, "exp-sk-sub-installed", "Installed", len(st.Skills), es.SkillsSubTab == 0, func() {
+					es.SkillsSubTab = 0
+				})
+				dirCount := -1
+				if len(st.SkillRegistryResults) > 0 {
+					dirCount = len(st.SkillRegistryResults)
+				}
+				filterChip(c, "exp-sk-sub-directory", "skills.sh Directory", dirCount, es.SkillsSubTab == 1, func() {
+					es.SkillsSubTab = 1
+					if !es.RegistryAutoLoaded && !st.SkillSearchLoading && len(st.SkillRegistryResults) == 0 {
+						es.RegistryAutoLoaded = true
+						searchSkillsRegistry(st, es.RegistryQuery)
+					}
+				})
+			})
+
+			ui.Row(c).AlignItems(ui.Center).Gap(10).Shrink(0).Wrap().Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+					ui.Text(c, "Auto-update skills").FontSize(12).TextColor(tk.Muted1).SingleLine()
+					if ui.Switch(c.Key("exp-skills-autoupdate"), &st.Preferences.AutoUpdateSkills).Label("Toggle Auto-update skills").Changed() {
+						persistPrefs(st)
+					}
+				})
+
+				checkLbl := "Check updates"
+				if st.SkillUpdateCheckLoading {
+					checkLbl = "Checking…"
+				}
+				checkBtn := subtleActionButton(c, "exp-skills-check-updates", "arrow.clockwise", checkLbl, false, func() {
+					checkSkillUpdates(st)
+				})
+				if st.SkillUpdateCheckLoading {
+					checkBtn.Disabled(true)
+				}
+
+				if len(outdatedNames) > 0 {
+					updAllLbl := fmt.Sprintf("Update all (%d)", len(outdatedNames))
+					if st.SkillUpdateBusy["__all__"] {
+						updAllLbl = "Updating…"
+					}
+					updAllBtn := primaryActionButton(c, "exp-skills-update-all", "arrow.down.circle", updAllLbl, func() {
+						updateInstalledSkills(st, outdatedNames, "", "")
+					}).Label("Update all")
+					if st.SkillUpdateBusy["__all__"] {
+						updAllBtn.Disabled(true)
+					}
+				}
+			})
+		})
+	hairlineH(c, tk)
+
+	if es.SkillsSubTab == 1 {
+		renderExploreSkillsDirectory(c, st, es)
+		return
+	}
 
 	filtered := make([]protocol.Skill, 0, len(st.Skills))
 	for _, sk := range st.Skills {
-		if matchesQuery(es.Search, sk.Name, sk.Description, sk.Scope, sk.SourcePath) {
+		if matchesQuery(es.Search, sk.Name, sk.Description, sk.Scope, formatScopeLabel(sk.Scope), sk.SourcePath) {
 			filtered = append(filtered, sk)
 		}
 	}
@@ -97,11 +199,18 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 	}
 
 	if len(filtered) == 0 {
-		theme.EmptyState(c, "sparkles", "No local skills discovered", "Add SKILL.md folders under .agents/skills, .claude/skills, or your user Drive.", nil)
+		theme.EmptyState(c, "sparkles", "No local skills discovered", "Add SKILL.md folders under .agents/skills, .claude/skills, or browse skills.sh Directory.", func() {
+			primaryActionButton(c, "exp-sk-empty-browse", "compass", "Browse skills.sh", func() {
+				es.SkillsSubTab = 1
+				if !es.RegistryAutoLoaded && !st.SkillSearchLoading && len(st.SkillRegistryResults) == 0 {
+					es.RegistryAutoLoaded = true
+					searchSkillsRegistry(st, es.RegistryQuery)
+				}
+			})
+		})
 		return
 	}
 
-	tk := novaStyle(pal)
 	ui.Row(c.Key("exp-skills-body")).Grow(1).FillWidth().Clip().Children(func() {
 		ui.Scroll(c.Key("exp-skills-list")).
 			TrackScroll(&es.ListScroll).
@@ -115,6 +224,7 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 				for _, s := range filtered {
 					sk := s
 					isSel := es.SelectedSkillID == sk.ID
+					_, hasUpdate := findSkillUpdate(st.SkillUpdates, sk)
 					row := applyCardChrome(
 						ui.ButtonBase(c.Key("exp-sk-"+sk.ID)).
 							FillWidth().
@@ -133,13 +243,13 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 					row.Children(func() {
 						ui.Column(c).FillWidth().Gap(4).Children(func() {
 							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
-								ui.Text(c, sk.Name).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine().Grow(1)
-								theme.Badge(c, nonEmpty(sk.Scope, "project"), tk.Info, pal.InfoSoft)
+								ui.Text(c, sk.Name).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+								theme.Badge(c, formatScopeLabel(sk.Scope), tk.Info, pal.InfoSoft)
 							})
 							if sk.Description != "" {
 								ui.Text(c, sk.Description).FontSize(11.5).TextColor(tk.Muted1).SingleLine()
 							}
-							ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+							ui.Row(c).AlignItems(ui.Center).Wrap().Gap(6).Children(func() {
 								if sk.Enabled {
 									theme.Badge(c, "Enabled", tk.Success, pal.SuccessSoft)
 								} else {
@@ -147,6 +257,9 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 								}
 								if sk.AlwaysApply {
 									theme.Badge(c, "Always apply", tk.PrimaryInk, pal.AccentSoft)
+								}
+								if hasUpdate {
+									theme.Badge(c, "Update available", pal.Warning, pal.WarningSoft)
 								}
 							})
 						})
@@ -169,19 +282,36 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 			return
 		}
 		skID := active.ID
-		ui.Scroll(c.Key("exp-skill-detail")).TrackScroll(&es.DetailScroll).Grow(1).FillHeight().Padding(16).Gap(12).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				ui.Column(c).Gap(3).Children(func() {
-					ui.Text(c, active.Name).FontSize(16).Bold().TextColor(pal.Text)
+		activeScope := nonEmpty(active.Scope, "project")
+		updInfo, hasUpd := findSkillUpdate(st.SkillUpdates, *active)
+
+		ui.Scroll(c.Key("exp-skill-detail")).TrackScroll(&es.DetailScroll).Grow(1).Shrink(1).MinWidth(0).FillHeight().Padding(16, 20, 16, 16).Gap(12).Children(func() {
+			ui.Row(c.Key("exp-sk-detail-hdr")).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Wrap().Children(func() {
+				ui.Column(c).Grow(1).Shrink(1).MinWidth(180).Gap(3).Children(func() {
+					ui.Text(c, active.Name).FontSize(16).Bold().TextColor(pal.Text).SingleLine()
 					if active.SourcePath != "" {
-						ui.Text(c, active.SourcePath).FontSize(11.5).Font("monospace").TextColor(pal.TextMuted)
+						ui.Text(c, active.SourcePath).FontSize(11.5).Font("monospace").TextColor(pal.TextMuted).SingleLine()
 					}
 				})
-				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-					renderThreadFilterMenu(c, "exp-sk-scope", "Scope", active.Scope, func(m *ui.Menu) {
+				ui.Row(c.Key("exp-sk-detail-actions")).AlignItems(ui.Center).Gap(8).Shrink(0).Wrap().Children(func() {
+					if hasUpd {
+						updName := nonEmpty(updInfo.Name, active.Name)
+						updLbl := "Update"
+						if st.SkillUpdateBusy[updName] {
+							updLbl = "Updating…"
+						}
+						updBtn := subtleActionButton(c, "exp-sk-update-one", "arrow.down.circle", updLbl, false, func() {
+							updateInstalledSkills(st, []string{updName}, nonEmpty(updInfo.Scope, activeScope), active.ProjectID)
+						}).Label("Update " + active.Name)
+						if st.SkillUpdateBusy[updName] {
+							updBtn.Disabled(true)
+						}
+					}
+
+					renderThreadFilterMenu(c, "exp-sk-scope", "Scope", activeScope, func(m *ui.Menu) {
 						for _, sc := range []string{"project", "global", "drive"} {
 							s := sc
-							if m.Item(s).Radio(active.Scope == s).Chosen() {
+							if m.Item(formatScopeLabel(s)).Radio(strings.EqualFold(activeScope, s)).Chosen() {
 								active.Scope = s
 								params := protocol.SkillSaveParams{
 									ID:          active.ID,
@@ -211,11 +341,11 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 											break
 										}
 									}
-									st.PushToast(state.ToastSuccess, "Skill scope updated", s)
+									st.PushToast(state.ToastSuccess, "Skill scope updated", formatScopeLabel(s))
 								})
 							}
 						}
-					}, nonEmpty(active.Scope, "project"))
+					}, formatScopeLabel(activeScope))
 
 					toggleLbl := "Disable"
 					if !active.Enabled {
@@ -235,9 +365,12 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 			cardBox(c, "exp-sk-frontmatter").Children(func() {
 				ui.Text(c, "Frontmatter").FontSize(12).Bold().TextColor(pal.TextMuted)
 				ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
-					theme.Badge(c, "scope: "+nonEmpty(active.Scope, "project"), pal.TextSecondary, pal.Panel)
+					theme.Badge(c, "Scope: "+formatScopeLabel(activeScope), pal.TextSecondary, pal.Panel)
 					if active.AlwaysApply {
 						theme.Badge(c, "alwaysApply: true", pal.Accent, pal.AccentSoft)
+					}
+					if hasUpd {
+						theme.Badge(c, "Update available", pal.Warning, pal.WarningSoft)
 					}
 					for _, g := range active.Globs {
 						theme.Badge(c, "glob: "+g, pal.Info, pal.InfoSoft)
@@ -259,6 +392,459 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 			})
 		})
 	})
+}
+
+func renderExploreSkillsDirectory(c *ui.Context, st *state.AppState, es *explorePageState) {
+	pal := theme.Current(c)
+	tk := novaStyle(pal)
+
+	if !es.RegistryAutoLoaded && !st.SkillSearchLoading && len(st.SkillRegistryResults) == 0 {
+		es.RegistryAutoLoaded = true
+		searchSkillsRegistry(st, es.RegistryQuery)
+	}
+
+	ui.Scroll(c.Key("exp-skills-dir-scroll")).
+		TrackScroll(&es.RegistryScroll).
+		Grow(1).
+		FillWidth().
+		Padding(16).
+		Gap(14).
+		Children(func() {
+			// Search + direct install + target scope bar
+			cardBox(c, "exp-reg-bar").Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
+					ui.Column(c).Grow(1).Shrink(1).MinWidth(200).Gap(2).Children(func() {
+						ui.Text(c, "skills.sh Directory").FontSize(14).FontWeight(600).TextColor(pal.Text)
+						ui.Text(c, "Search community skills or paste an owner/repo or https://skills.sh/... URL to install directly.").FontSize(12).TextColor(tk.Muted1)
+					})
+					renderThreadFilterMenu(c, "exp-reg-scope", "Scope", es.RegistryScope, func(m *ui.Menu) {
+						for _, sc := range []string{"global", "project", "drive"} {
+							s := sc
+							if m.Item(formatScopeLabel(s)).Radio(es.RegistryScope == s).Chosen() {
+								es.RegistryScope = s
+							}
+						}
+					}, formatScopeLabel(es.RegistryScope))
+				})
+
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
+					in := ui.TextInput(c.Key("exp-reg-query"), &es.RegistryQuery).
+						Bind(&es.RegistryHandle).
+						Grow(1).
+						MinWidth(240).
+						Height(28).
+						Placeholder("Search skills.sh or paste owner/repo or https://skills.sh/...").
+						Label("Search skills.sh")
+					if in.Submitted() {
+						if looksLikeDirectSkillRef(es.RegistryQuery) {
+							installDirectSkill(st, es.RegistryQuery, es.RegistryScope)
+						} else {
+							searchSkillsRegistry(st, es.RegistryQuery)
+						}
+					}
+
+					searchLbl := "Search"
+					if st.SkillSearchLoading {
+						searchLbl = "Searching…"
+					}
+					searchBtn := primaryActionButton(c, "exp-reg-search-btn", "magnifyingglass", searchLbl, func() {
+						searchSkillsRegistry(st, es.RegistryQuery)
+					}).Label("Search")
+					if st.SkillSearchLoading {
+						searchBtn.Disabled(true)
+					}
+
+					directBusy := st.SkillInstallBusy["__direct__"]
+					directLbl := "Direct install"
+					if directBusy {
+						directLbl = "Installing…"
+					}
+					directBtn := subtleActionButton(c, "exp-reg-direct-btn", "arrow.down.circle", directLbl, false, func() {
+						installDirectSkill(st, es.RegistryQuery, es.RegistryScope)
+					}).Label("Direct install")
+					if directBusy {
+						directBtn.Disabled(true)
+					}
+				})
+			})
+
+			if st.SkillSearchLoading && len(st.SkillRegistryResults) == 0 {
+				cardBox(c, "exp-reg-loading").Children(func() {
+					ui.Text(c, "Loading skills from skills.sh…").FontSize(12.5).TextColor(tk.Muted1)
+				})
+				return
+			}
+
+			if len(st.SkillRegistryResults) == 0 {
+				theme.EmptyState(c, "compass", "No skills found", "Try another search query or paste owner/repo or a https://skills.sh/... link to install directly.", nil)
+				return
+			}
+
+			ui.Row(c.Key("exp-reg-grid")).FillWidth().Wrap().Gap(12).Children(func() {
+				for i, item := range st.SkillRegistryResults {
+					it := item
+					itemKey := nonEmpty(it.ID, nonEmpty(it.SkillID, fmt.Sprintf("reg-%d", i)))
+					busyKey := nonEmpty(it.Source+"/"+nonEmpty(it.SkillID, it.Name), itemKey)
+					installed := it.Installed || isRegistrySkillInstalled(st.Skills, it)
+					busy := st.SkillInstallBusy[busyKey]
+
+					applyCardChrome(
+						ui.Column(c.Key("exp-reg-card-"+itemKey)).
+							Width(300).
+							Padding(14).
+							Gap(8),
+						tk,
+					).Children(func() {
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+							ui.Text(c, nonEmpty(it.Name, it.SkillID)).FontSize(13.5).FontWeight(600).TextColor(pal.Text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+							if it.Installs > 0 {
+								theme.Badge(c, formatCompactNumber(int64(it.Installs))+" installs", tk.Muted1, tk.Secondary)
+							}
+						})
+						if it.Source != "" {
+							ui.Text(c, it.Source).FontSize(11.5).Font("monospace").TextColor(tk.Muted2).SingleLine()
+						}
+						if it.Description != "" {
+							ui.Text(c, it.Description).FontSize(12).TextColor(tk.Muted1).MaxLines(2)
+						}
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+							if installed {
+								ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+									theme.Badge(c, "Installed", tk.Success, pal.SuccessSoft)
+									if it.InstalledScope != "" {
+										theme.Badge(c, formatScopeLabel(it.InstalledScope), tk.Info, pal.InfoSoft)
+									}
+								})
+							} else {
+								instLbl := "Install"
+								if busy {
+									instLbl = "Installing…"
+								}
+								btn := primaryActionButton(c, "exp-reg-install-"+itemKey, "arrow.down.circle", instLbl, func() {
+									installRegistrySkill(st, it, es.RegistryScope, busyKey)
+								}).Label("Install " + nonEmpty(it.Name, it.SkillID))
+								if busy {
+									btn.Disabled(true)
+								}
+							}
+						})
+					})
+				}
+			})
+		})
+}
+
+func looksLikeDirectSkillRef(raw string) bool {
+	q := strings.TrimSpace(raw)
+	if q == "" || strings.ContainsAny(q, " \t\n\r") {
+		return false
+	}
+	lower := strings.ToLower(q)
+	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "skills.sh/") {
+		return true
+	}
+	parts := strings.Split(q, "/")
+	return len(parts) >= 2 && parts[0] != "" && parts[1] != ""
+}
+
+func activeProjectIDForScope(st *state.AppState, scope string) string {
+	if strings.EqualFold(strings.TrimSpace(scope), "project") && st != nil && len(st.Projects) > 0 {
+		return st.Projects[0].ID
+	}
+	return ""
+}
+
+func searchSkillsRegistry(st *state.AppState, query string) {
+	if st == nil || st.Backend == nil || st.SkillSearchLoading {
+		return
+	}
+	q := strings.TrimSpace(query)
+	st.SkillSearchLoading = true
+	st.SkillRegistryQuery = q
+	var res *protocol.SkillSearchResult
+	runRPC(st, func(ctx context.Context) error {
+		var err error
+		res, err = st.Backend.SkillSearch(ctx, protocol.SkillSearchParams{
+			Query: q,
+			Limit: 24,
+		})
+		return err
+	}, func(err error) {
+		st.SkillSearchLoading = false
+		if err != nil {
+			st.PushToast(state.ToastError, "skills.sh search failed", err.Error())
+			return
+		}
+		if res != nil {
+			st.SkillRegistryResults = res.Skills
+		} else {
+			st.SkillRegistryResults = nil
+		}
+	})
+}
+
+func installRegistrySkill(st *state.AppState, item protocol.SkillRegistryItem, scope, busyKey string) {
+	if st == nil || st.Backend == nil {
+		return
+	}
+	if st.SkillInstallBusy == nil {
+		st.SkillInstallBusy = make(map[string]bool)
+	}
+	if st.SkillInstallBusy[busyKey] {
+		return
+	}
+	sc := nonEmpty(scope, "global")
+	st.SkillInstallBusy[busyKey] = true
+	params := protocol.SkillInstallParams{
+		Source:    item.Source,
+		SkillID:   nonEmpty(item.SkillID, item.Name),
+		SourceURL: item.URL,
+		Scope:     sc,
+		ProjectID: activeProjectIDForScope(st, sc),
+	}
+	var instRes *protocol.SkillInstallResult
+	var listRes protocol.SkillListResult
+	var listOK bool
+	runRPC(st, func(ctx context.Context) error {
+		var err error
+		instRes, err = st.Backend.SkillInstall(ctx, params)
+		if err != nil {
+			return err
+		}
+		if lr, lerr := st.Backend.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
+			listRes = lr
+			listOK = true
+		}
+		return nil
+	}, func(err error) {
+		delete(st.SkillInstallBusy, busyKey)
+		if err != nil {
+			st.PushToast(state.ToastError, "Install skill failed", err.Error())
+			return
+		}
+		if listOK && len(listRes.Skills) > 0 {
+			st.Skills = listRes.Skills
+		} else if instRes != nil && instRes.Skill.ID != "" {
+			upsertInstalledSkill(st, instRes.Skill)
+		}
+		for i := range st.SkillRegistryResults {
+			if st.SkillRegistryResults[i].ID == item.ID && st.SkillRegistryResults[i].SkillID == item.SkillID {
+				st.SkillRegistryResults[i].Installed = true
+				st.SkillRegistryResults[i].InstalledScope = sc
+			}
+		}
+		st.PushToast(state.ToastSuccess, "Skill installed", fmt.Sprintf("%s (%s)", nonEmpty(item.Name, item.SkillID), formatScopeLabel(sc)))
+	})
+}
+
+func installDirectSkill(st *state.AppState, rawInput, scope string) {
+	if st == nil || st.Backend == nil {
+		return
+	}
+	raw := strings.TrimSpace(rawInput)
+	if !looksLikeDirectSkillRef(raw) {
+		st.PushToast(state.ToastWarning, "Enter a repo or URL", "Paste owner/repo or a https://skills.sh/... URL to install directly.")
+		return
+	}
+	if st.SkillInstallBusy == nil {
+		st.SkillInstallBusy = make(map[string]bool)
+	}
+	if st.SkillInstallBusy["__direct__"] {
+		return
+	}
+	sc := nonEmpty(scope, "global")
+	params := protocol.SkillInstallParams{
+		Scope:     sc,
+		ProjectID: activeProjectIDForScope(st, sc),
+	}
+	lower := strings.ToLower(raw)
+	switch {
+	case strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://"):
+		params.SourceURL = raw
+	case strings.HasPrefix(lower, "skills.sh/"):
+		params.SourceURL = "https://" + raw
+	default:
+		params.Source = raw
+	}
+	st.SkillInstallBusy["__direct__"] = true
+	var instRes *protocol.SkillInstallResult
+	var listRes protocol.SkillListResult
+	var listOK bool
+	runRPC(st, func(ctx context.Context) error {
+		var err error
+		instRes, err = st.Backend.SkillInstall(ctx, params)
+		if err != nil {
+			return err
+		}
+		if lr, lerr := st.Backend.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
+			listRes = lr
+			listOK = true
+		}
+		return nil
+	}, func(err error) {
+		delete(st.SkillInstallBusy, "__direct__")
+		if err != nil {
+			st.PushToast(state.ToastError, "Install skill failed", err.Error())
+			return
+		}
+		if listOK && len(listRes.Skills) > 0 {
+			st.Skills = listRes.Skills
+		} else if instRes != nil && instRes.Skill.ID != "" {
+			upsertInstalledSkill(st, instRes.Skill)
+		}
+		installedName := raw
+		if instRes != nil && instRes.Skill.Name != "" {
+			installedName = instRes.Skill.Name
+		}
+		st.PushToast(state.ToastSuccess, "Skill installed", fmt.Sprintf("%s (%s)", installedName, formatScopeLabel(sc)))
+	})
+}
+
+func checkSkillUpdates(st *state.AppState) {
+	if st == nil || st.Backend == nil || st.SkillUpdateCheckLoading {
+		return
+	}
+	st.SkillUpdateCheckLoading = true
+	var res *protocol.SkillCheckUpdatesResult
+	runRPC(st, func(ctx context.Context) error {
+		var err error
+		res, err = st.Backend.SkillCheckUpdates(ctx, protocol.SkillCheckUpdatesParams{})
+		return err
+	}, func(err error) {
+		st.SkillUpdateCheckLoading = false
+		if err != nil {
+			st.PushToast(state.ToastError, "Check skill updates failed", err.Error())
+			return
+		}
+		if res != nil {
+			st.SkillUpdates = res.Updates
+		} else {
+			st.SkillUpdates = nil
+		}
+		outdated := outdatedSkillNames(st.SkillUpdates)
+		if len(outdated) == 0 {
+			st.PushToast(state.ToastSuccess, "Skills up to date", "All installed skills are current.")
+		} else {
+			st.PushToast(state.ToastInfo, "Skill updates available", fmt.Sprintf("%d skill(s) can be updated", len(outdated)))
+		}
+	})
+}
+
+func updateInstalledSkills(st *state.AppState, names []string, scope, projectID string) {
+	if st == nil || st.Backend == nil || len(names) == 0 {
+		return
+	}
+	if st.SkillUpdateBusy == nil {
+		st.SkillUpdateBusy = make(map[string]bool)
+	}
+	busyKey := "__all__"
+	if len(names) == 1 {
+		busyKey = names[0]
+	}
+	if st.SkillUpdateBusy[busyKey] {
+		return
+	}
+	st.SkillUpdateBusy[busyKey] = true
+	var res *protocol.SkillUpdateResult
+	var listRes protocol.SkillListResult
+	var listOK bool
+	runRPC(st, func(ctx context.Context) error {
+		var err error
+		res, err = st.Backend.SkillUpdate(ctx, protocol.SkillUpdateParams{
+			Names:     names,
+			Scope:     scope,
+			ProjectID: projectID,
+		})
+		if err != nil {
+			return err
+		}
+		if lr, lerr := st.Backend.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
+			listRes = lr
+			listOK = true
+		}
+		return nil
+	}, func(err error) {
+		delete(st.SkillUpdateBusy, busyKey)
+		if err != nil {
+			st.PushToast(state.ToastError, "Skill update failed", err.Error())
+			return
+		}
+		if listOK && len(listRes.Skills) > 0 {
+			st.Skills = listRes.Skills
+		}
+		updatedSet := make(map[string]bool, len(names))
+		if res != nil && len(res.Updated) > 0 {
+			for _, n := range res.Updated {
+				updatedSet[strings.ToLower(strings.TrimSpace(n))] = true
+			}
+		} else {
+			for _, n := range names {
+				updatedSet[strings.ToLower(strings.TrimSpace(n))] = true
+			}
+		}
+		for i := range st.SkillUpdates {
+			if updatedSet[strings.ToLower(strings.TrimSpace(st.SkillUpdates[i].Name))] ||
+				updatedSet[strings.ToLower(strings.TrimSpace(st.SkillUpdates[i].SkillID))] {
+				st.SkillUpdates[i].UpdateAvailable = false
+			}
+		}
+		if res != nil && len(res.Errors) > 0 {
+			st.PushToast(state.ToastWarning, "Skill update completed with errors", strings.Join(res.Errors, "; "))
+			return
+		}
+		count := len(updatedSet)
+		st.PushToast(state.ToastSuccess, "Skills updated", fmt.Sprintf("Updated %d skill(s)", count))
+	})
+}
+
+func upsertInstalledSkill(st *state.AppState, sk protocol.Skill) {
+	for i := range st.Skills {
+		if st.Skills[i].ID == sk.ID {
+			st.Skills[i] = sk
+			return
+		}
+	}
+	st.Skills = append(st.Skills, sk)
+}
+
+func isRegistrySkillInstalled(skills []protocol.Skill, item protocol.SkillRegistryItem) bool {
+	for _, sk := range skills {
+		if (item.SkillID != "" && (strings.EqualFold(sk.ID, item.SkillID) || strings.EqualFold(sk.Name, item.SkillID))) ||
+			(item.Name != "" && strings.EqualFold(sk.Name, item.Name)) {
+			return true
+		}
+	}
+	return false
+}
+
+func findSkillUpdate(updates []protocol.SkillUpdateInfo, sk protocol.Skill) (protocol.SkillUpdateInfo, bool) {
+	for _, u := range updates {
+		if !u.UpdateAvailable {
+			continue
+		}
+		if (u.Name != "" && strings.EqualFold(u.Name, sk.Name)) ||
+			(u.SkillID != "" && (strings.EqualFold(u.SkillID, sk.ID) || strings.EqualFold(u.SkillID, sk.Name))) {
+			return u, true
+		}
+	}
+	return protocol.SkillUpdateInfo{}, false
+}
+
+func outdatedSkillNames(updates []protocol.SkillUpdateInfo) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, u := range updates {
+		if !u.UpdateAvailable {
+			continue
+		}
+		name := nonEmpty(u.Name, u.SkillID)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out
 }
 
 func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState) {

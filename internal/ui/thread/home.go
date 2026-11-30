@@ -17,9 +17,10 @@ import (
 )
 
 // OnAddProjectFolder is an optional native directory-picker hook wired by the
-// desktop host (cmd/nova/gui.go) or tests. When set, selecting "+ Add project
-// folder…" in ProjectSelect, ComposerFooter, or HomeWelcome opens a native
-// folder picker and passes the chosen directory path to cb on the UI thread.
+// desktop host (cmd/nova/gui.go) or tests. When set, clicking "Browse…" in
+// HomeView's inline Add project panel or selecting "+ Add project…" in
+// ComposerFooter opens a native folder picker and passes the chosen directory
+// path to cb on the UI thread.
 var OnAddProjectFolder func(cb func(path string))
 
 // HomeView renders Glitched Nova's centered hero New Thread (/new) screen with:
@@ -27,17 +28,22 @@ var OnAddProjectFolder func(cb func(path string))
 //   - Quiet centered sentence-case greeting ("What should we build?")
 //   - Spacious floating Radius(20) frosted hero composer (MinHeight 156)
 //   - Subtle Project / Host / Worktree / Branch env-row directly below the card
-//   - Welcome empty-state project picker when local macOS projects are empty
+//   - Compact inline Add project panel toggled from the Project picker
 func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 	if st == nil {
 		st = state.NewAppState(nil)
 	}
 	p := threadPalette(c, st)
 
+	canvasBg := p.Canvas
+	if st.Preferences.WindBackground {
+		canvasBg = ui.Color{}
+	}
+
 	root := ui.Box(c.Key("nova-home-root")).
 		Grow(1).
 		Fill().
-		Background(p.Canvas).
+		Background(canvasBg).
 		Clip()
 
 	cs := ui.Local(root, composerStateKey{}, func() composerState {
@@ -112,13 +118,6 @@ func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 											SingleLine()
 									})
 
-								// Empty-state welcome project picker when no local Mac projects are configured yet.
-								if st.IsLocalMacHost(cs.HostID) && len(hostProjects) == 0 && !cs.SkipProjectSetup {
-									ui.Column(c).FillWidth().Padding(0, 0, 14, 0).Children(func() {
-										renderHomeWelcomeCard(c, st, cs)
-									})
-								}
-
 								// Spacious floating Radius(20) Glitched hero composer card.
 								renderComposer(c, st, cs, composerOptions{
 									KeyPrefix:         "home",
@@ -134,9 +133,9 @@ func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 								// Subtle env-row directly below the floating card: Project, Host, Worktree, Branch.
 								renderHomeControlBar(c, st, cs)
 
-								// Inline Add Remote Project strip (path or Git clone) when targeting a VPS hub or remote host.
-								if cs.ShowRemoteProjectStrip && !st.IsLocalMacHost(cs.HostID) {
-									renderHomeRemoteProjectStrip(c, st, cs)
+								// Unified inline Add project panel (local Mac or remote host).
+								if cs.ShowAddProjectStrip {
+									renderHomeAddProjectStrip(c, st, cs)
 								}
 							})
 					})
@@ -144,102 +143,6 @@ func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 	})
 
 	return root
-}
-
-func renderHomeWelcomeCard(c *ui.Context, st *state.AppState, cs *composerState) {
-	p := threadPalette(c, st)
-	tk := novaStyle(p)
-
-	card := applyCardChrome(
-		ui.Column(c.Key("home-welcome-card")).
-			FillWidth().
-			Padding(16).
-			Gap(10),
-		tk,
-	)
-	card.Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			theme.Icon(c, "folder", 14, tk.Muted1)
-			ui.Text(c, "Link your first local repository").
-				FontSize(14).
-				FontWeight(500).
-				TextColor(p.Text)
-		})
-		ui.Text(c, "Add a local Git repository so Nova can spin up clean worktrees, track turn-by-turn diffs, and run setup hooks.").
-			FontSize(12.5).
-			TextColor(tk.Muted1)
-
-		ui.Row(c.Key("welcome-inputs")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key("welcome-proj-name"), &cs.NewProjectName).
-				Width(180).
-				Height(28).
-				Radius(novaRadiusControl).
-				Placeholder("Project name (e.g. nova)").
-				FontSize(12.5)
-			ui.TextInput(c.Key("welcome-proj-path"), &cs.NewProjectPath).
-				Grow(1).
-				Height(28).
-				Radius(novaRadiusControl).
-				Placeholder("Repository path (e.g. /Users/dev/nova)").
-				FontSize(12.5)
-			if OnAddProjectFolder != nil && st.IsLocalMacHost(cs.HostID) {
-				browseBtn := ui.Button(c.Key("welcome-browse-folder"), "Browse…").
-					Height(28).
-					Padding(0, 10).
-					Radius(novaRadiusControl).
-					FontSize(12)
-				browseBtn.OnClick(func() {
-					OnAddProjectFolder(func(picked string) {
-						addProjectFromFolder(st, cs, picked)
-					})
-				})
-			}
-		})
-
-		ui.Row(c.Key("welcome-actions")).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-			scratchBtn := ui.Button(c.Key("welcome-skip"), "Use scratch workspace").
-				Height(28).
-				Radius(novaRadiusControl).
-				FontSize(12)
-			scratchBtn.OnClick(func() {
-				cs.SkipProjectSetup = true
-				cs.ProjectID = ""
-				cs.RunOn = "scratch"
-				cs.WorktreePath = ""
-			})
-
-			addBtn := ui.PrimaryButton(c.Key("welcome-add-proj"), "Add Project").
-				Height(28).
-				Padding(0, 12).
-				Radius(novaRadiusControl).
-				FontSize(12)
-			addBtn.OnClick(func() {
-				rootPath := strings.TrimSpace(cs.NewProjectPath)
-				name := strings.TrimSpace(cs.NewProjectName)
-				if rootPath == "" && OnAddProjectFolder != nil && st.IsLocalMacHost(cs.HostID) {
-					OnAddProjectFolder(func(picked string) {
-						picked = strings.TrimSpace(picked)
-						if picked == "" {
-							return
-						}
-						projName := name
-						if projName == "" {
-							projName = filepath.Base(picked)
-						}
-						createLocalProject(st, cs, projName, picked)
-					})
-					return
-				}
-				if rootPath == "" {
-					rootPath = "/workspace/project"
-				}
-				if name == "" {
-					name = filepath.Base(rootPath)
-				}
-				createLocalProject(st, cs, name, rootPath)
-			})
-		})
-	})
 }
 
 func addProjectFromFolder(st *state.AppState, cs *composerState, picked string) {
@@ -328,7 +231,7 @@ func createProjectOnHost(st *state.AppState, cs *composerState, hostID, name, ro
 		cs.RemoteCloneURL = ""
 		cs.RemoteCloneTargetDir = ""
 		cs.RemoteProjectError = ""
-		cs.ShowRemoteProjectStrip = false
+		cs.ShowAddProjectStrip = false
 		cs.SkipProjectSetup = false
 		st.PushToast(state.ToastSuccess, "Project added", created.Name)
 	})
@@ -412,14 +315,142 @@ func cloneAndCreateProjectOnHost(st *state.AppState, cs *composerState, hostID, 
 		cs.RemoteCloneURL = ""
 		cs.RemoteCloneTargetDir = ""
 		cs.RemoteProjectError = ""
-		cs.ShowRemoteProjectStrip = false
+		cs.ShowAddProjectStrip = false
 		cs.SkipProjectSetup = false
 		st.PushToast(state.ToastSuccess, "Repository cloned", created.Name)
 	})
 }
 
+func renderHomeAddProjectStrip(c *ui.Context, st *state.AppState, cs *composerState) {
+	if st.IsLocalMacHost(cs.HostID) {
+		renderHomeLocalAddProjectStrip(c, st, cs)
+		return
+	}
+	renderHomeRemoteProjectStrip(c, st, cs)
+}
+
+func renderHomeLocalAddProjectStrip(c *ui.Context, st *state.AppState, cs *composerState) {
+	p := threadPalette(c, st)
+	tk := novaStyle(p)
+
+	card := applyCardChrome(
+		ui.Column(c.Key("home-local-project-strip")).
+			FillWidth().
+			Padding(12, 14).
+			Margin(8, 0, 0, 0).
+			Gap(8),
+		tk,
+	)
+	card.Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+				theme.Icon(c, "folder", 13, p.Accent)
+				ui.Text(c, "Add local project").FontSize(12.5).FontWeight(500).TextColor(p.Text)
+			})
+			theme.IconButton(c.Key("home-local-proj-close"), "xmark", "Close add project", false).
+				OnClick(func() {
+					cs.ShowAddProjectStrip = false
+					cs.RemoteProjectError = ""
+				})
+		})
+
+		ui.Row(c.Key("home-local-proj-row")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.TextInput(c.Key("home-local-proj-name"), &cs.NewProjectName).
+				Width(150).
+				Height(28).
+				Radius(novaRadiusControl).
+				Placeholder("Project name (optional)").
+				Label("Project name").
+				FontSize(12)
+			ui.TextInput(c.Key("home-local-proj-path"), &cs.NewProjectPath).
+				Grow(1).
+				Height(28).
+				Radius(novaRadiusControl).
+				Placeholder("/Users/dev/my-repo").
+				Label("Repository path").
+				FontSize(12)
+			if OnAddProjectFolder != nil {
+				browseBtn := ui.Button(c.Key("home-local-proj-browse"), "Browse…").
+					Height(28).
+					Padding(0, 10).
+					Radius(novaRadiusControl).
+					FontSize(12)
+				if cs.RemoteProjectBusy {
+					browseBtn.Disabled(true)
+				}
+				browseBtn.OnClick(func() {
+					if cs.RemoteProjectBusy {
+						return
+					}
+					OnAddProjectFolder(func(picked string) {
+						picked = strings.TrimSpace(picked)
+						if picked == "" {
+							return
+						}
+						name := strings.TrimSpace(cs.NewProjectName)
+						if name == "" {
+							addProjectFromFolder(st, cs, picked)
+							return
+						}
+						createLocalProject(st, cs, name, picked)
+					})
+				})
+			}
+			addLbl := "Add project"
+			if cs.RemoteProjectBusy {
+				addLbl = "Adding…"
+			}
+			addBtn := ui.PrimaryButton(c.Key("home-local-proj-submit"), addLbl).
+				Height(28).
+				Padding(0, 12).
+				Radius(novaRadiusControl).
+				FontSize(12).
+				Label("Add project")
+			if cs.RemoteProjectBusy {
+				addBtn.Disabled(true)
+			}
+			addBtn.OnClick(func() {
+				if cs.RemoteProjectBusy {
+					return
+				}
+				rootPath := strings.TrimSpace(cs.NewProjectPath)
+				name := strings.TrimSpace(cs.NewProjectName)
+				if rootPath == "" && OnAddProjectFolder != nil {
+					OnAddProjectFolder(func(picked string) {
+						picked = strings.TrimSpace(picked)
+						if picked == "" {
+							return
+						}
+						projName := name
+						if projName == "" {
+							projName = filepath.Base(picked)
+						}
+						createLocalProject(st, cs, projName, picked)
+					})
+					return
+				}
+				if rootPath == "" {
+					cs.RemoteProjectError = "Enter a local repository path (e.g. /Users/dev/my-repo)."
+					return
+				}
+				if name == "" {
+					name = filepath.Base(rootPath)
+					if name == "" || name == "." || name == "/" {
+						name = rootPath
+					}
+				}
+				createLocalProject(st, cs, name, rootPath)
+			})
+		})
+
+		if cs.RemoteProjectError != "" {
+			ui.Text(c, cs.RemoteProjectError).FontSize(11.5).TextColor(p.Danger)
+		}
+	})
+}
+
 func renderHomeRemoteProjectStrip(c *ui.Context, st *state.AppState, cs *composerState) {
-	p := theme.Current(c)
+	p := threadPalette(c, st)
 	tk := novaStyle(p)
 	hostLabel := st.HostDisplayName(cs.HostID)
 
@@ -441,7 +472,7 @@ func renderHomeRemoteProjectStrip(c *ui.Context, st *state.AppState, cs *compose
 				ui.Segmented(c.Key("home-remote-proj-mode"), &cs.RemoteProjectMode, "Existing path", "Clone Git repo").Label("Remote project mode")
 				theme.IconButton(c.Key("home-remote-proj-close"), "xmark", "Close add remote project", false).
 					OnClick(func() {
-						cs.ShowRemoteProjectStrip = false
+						cs.ShowAddProjectStrip = false
 						cs.RemoteProjectError = ""
 					})
 			})
@@ -615,6 +646,7 @@ func selectHomeHost(st *state.AppState, cs *composerState, hostID string) {
 	}
 	cs.WorktreePath = ""
 	cs.ShowCustomWorktreeInput = false
+	cs.RemoteProjectError = ""
 
 	hostProjects := st.ProjectsForHost(cs.HostID)
 	if len(hostProjects) > 0 {
@@ -638,6 +670,11 @@ func selectHomeHost(st *state.AppState, cs *composerState, hostID string) {
 		if pid, mid, ok := pickDefaultProviderModel(groups, cs.ProviderID); ok {
 			cs.ProviderID = pid
 			cs.ModelID = mid
+		}
+	}
+	if cs.Speed != protocol.ModelSpeedStandard && modelExistsInGroups(groups, cs.ProviderID, cs.ModelID) {
+		if !slices.Contains(supportedSpeedsForModel(groups, cs.ProviderID, cs.ModelID), cs.Speed) {
+			cs.Speed = protocol.ModelSpeedStandard
 		}
 	}
 
@@ -799,9 +836,6 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 						if m.Item("+ New boat.dev sandbox…").Chosen() {
 							st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices", SubPath: "new-sandbox-boat"})
 						}
-						if m.Item("Manage machines & sandboxes…").Chosen() {
-							st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
-						}
 					}, ui.PopoverMenuButtonOptions{
 						At:   ui.AnchorBottomStart,
 						Self: ui.AnchorTopStart,
@@ -835,28 +869,13 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 						}
 					}
 					m.Separator()
-					addProjLabel := "+ Add project folder…"
+					addProjLabel := "+ Add project…"
 					if !st.IsLocalMacHost(cs.HostID) {
 						addProjLabel = "+ Add project on " + st.HostDisplayName(cs.HostID) + "…"
 					}
 					if m.Item(addProjLabel).Chosen() {
-						if st.IsLocalMacHost(cs.HostID) {
-							if OnAddProjectFolder != nil {
-								OnAddProjectFolder(func(picked string) {
-									addProjectFromFolder(st, cs, picked)
-								})
-							} else if len(hostProjects) == 0 {
-								cs.SkipProjectSetup = false
-							} else {
-								st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
-							}
-						} else {
-							cs.ShowRemoteProjectStrip = !cs.ShowRemoteProjectStrip
-							cs.RemoteProjectError = ""
-						}
-					}
-					if m.Item("Manage machines & sandboxes…").Chosen() {
-						st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+						cs.ShowAddProjectStrip = !cs.ShowAddProjectStrip
+						cs.RemoteProjectError = ""
 					}
 				}, ui.PopoverMenuButtonOptions{
 					At:   ui.AnchorBottomStart,
@@ -1156,6 +1175,7 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 		ProviderID:     cs.ProviderID,
 		ModelID:        cs.ModelID,
 		Effort:         cs.Effort,
+		Speed:          cs.Speed,
 		PermissionMode: cs.PermissionMode,
 		WorktreeMode:   wtMode,
 		WorktreePath:   wtPath,

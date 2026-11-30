@@ -6,8 +6,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
@@ -284,47 +282,31 @@ func GhostButton(c *ui.Context, key any, p Palette, active bool) ui.Element {
 	return b
 }
 
-// ProviderTile renders a crisp rounded colored provider badge tile:
-// Claude (terracotta #d97757), Codex (emerald #10a37f), Antigravity
-// (violet-blue #8b7cf6), or a muted slate fallback with a bold monogram glyph.
+// ProviderTile renders a crisp rounded colored provider badge tile with the
+// real white SVG brand mark (Anthropic, OpenAI, Google, xAI) centered inside.
 func ProviderTile(c *ui.Context, providerID string, size float32) ui.Element {
 	if size <= 0 {
 		size = 20
 	}
-	bg, glyph := providerTileVisuals(providerID)
-	radius := max(size*0.28, 4)
-	fontSize := max(size*0.56, 9.5)
+	bg := LabColor(providerID)
+	mark := LabSVG(providerID)
+	radius := max(size*0.3, 4)
 
 	return ui.Row(c).
 		Size(size, size).
 		Center().
 		Radius(radius).
-		Background(bg).
+		LinearGradient(ui.LinearGradient{
+			From:  bg.Mix(ui.Hex("#ffffff"), 0.12),
+			To:    bg.Mix(ui.Hex("#000000"), 0.15),
+			Angle: 135,
+			Oklab: true,
+		}).
 		Border(0.5, ui.RGBA(255, 255, 255, 0.16)).
 		Shrink(0).
 		Children(func() {
-			ui.Text(c, glyph).
-				FontSize(fontSize).
-				FontWeight(700).
-				TextColor(ui.Hex("#ffffff")).
-				SingleLine()
+			ui.Icon(c, mark).
+				FontSize(size * 0.68).
+				TextColor(ui.Hex("#ffffff"))
 		})
-}
-
-func providerTileVisuals(providerID string) (ui.Color, string) {
-	id := strings.ToLower(strings.TrimSpace(providerID))
-	switch {
-	case id == "claude" || strings.HasPrefix(id, "claude") || strings.Contains(id, "anthropic"):
-		return ui.Hex("#d97757"), "C"
-	case id == "codex" || strings.HasPrefix(id, "codex") || strings.Contains(id, "openai"):
-		return ui.Hex("#10a37f"), "X"
-	case id == "antigravity" || strings.HasPrefix(id, "antigravity") || strings.Contains(id, "gemini"):
-		return ui.Hex("#8b7cf6"), "A"
-	default:
-		glyph := "?"
-		if r, _ := utf8.DecodeRuneInString(strings.TrimSpace(providerID)); r != utf8.RuneError && r != 0 {
-			glyph = string(unicode.ToUpper(r))
-		}
-		return ui.Hex("#64748b"), glyph
-	}
 }

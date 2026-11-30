@@ -22,11 +22,12 @@ type NotifyFunc func(title, subtitle, body, group string)
 // clientBackend adapts *client.Client to state.Backend and manages initial
 // daemon hydration plus live subscribe.events streaming and CDC refreshes.
 type clientBackend struct {
-	mu          sync.RWMutex
-	client      *client.Client
-	notify      NotifyFunc
-	onTraySync  func()
-	dispatch    func(func())
+	mu                    sync.RWMutex
+	client                *client.Client
+	notify                NotifyFunc
+	onTraySync            func()
+	dispatch              func(func())
+	cliUpdateInitialDelay time.Duration
 }
 
 var _ state.Backend = (*clientBackend)(nil)
@@ -353,6 +354,22 @@ func (b *clientBackend) ListProviders(ctx context.Context) (protocol.ProviderLis
 	return *res, nil
 }
 
+func (b *clientBackend) CheckCLIUpdates(ctx context.Context, params protocol.ProviderCheckUpdatesParams) (*protocol.ProviderCheckUpdatesResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return nil, err
+	}
+	return cli.CheckCLIUpdates(ctx, params)
+}
+
+func (b *clientBackend) UpdateProviderCLI(ctx context.Context, params protocol.ProviderUpdateCLIParams) (*protocol.ProviderUpdateCLIResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return nil, err
+	}
+	return cli.UpdateProviderCLI(ctx, params)
+}
+
 func (b *clientBackend) ListIssues(ctx context.Context, p protocol.IssueListParams) (protocol.IssueListResult, error) {
 	cli, err := b.ready()
 	if err != nil {
@@ -423,6 +440,38 @@ func (b *clientBackend) ListSkills(ctx context.Context, p protocol.SkillListPara
 		return protocol.SkillListResult{}, err
 	}
 	return *res, nil
+}
+
+func (b *clientBackend) SkillSearch(ctx context.Context, params protocol.SkillSearchParams) (*protocol.SkillSearchResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return nil, err
+	}
+	return cli.SkillSearch(ctx, params)
+}
+
+func (b *clientBackend) SkillInstall(ctx context.Context, params protocol.SkillInstallParams) (*protocol.SkillInstallResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return nil, err
+	}
+	return cli.SkillInstall(ctx, params)
+}
+
+func (b *clientBackend) SkillCheckUpdates(ctx context.Context, params protocol.SkillCheckUpdatesParams) (*protocol.SkillCheckUpdatesResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return nil, err
+	}
+	return cli.SkillCheckUpdates(ctx, params)
+}
+
+func (b *clientBackend) SkillUpdate(ctx context.Context, params protocol.SkillUpdateParams) (*protocol.SkillUpdateResult, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return nil, err
+	}
+	return cli.SkillUpdate(ctx, params)
 }
 
 func (b *clientBackend) ListMCPServers(ctx context.Context, p protocol.MCPListParams) (protocol.MCPListResult, error) {
@@ -985,9 +1034,12 @@ func (b *clientBackend) RunEventStream(ctx context.Context, st *state.AppState, 
 	defer refresher.stop()
 
 	var (
-		lastSeq        int64
-		needsRehydrate bool
+		lastSeq                int64
+		needsRehydrate         bool
+		initialCLICheckStarted bool
+		bgWG                   sync.WaitGroup
 	)
+	defer bgWG.Wait()
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -1007,6 +1059,15 @@ func (b *clientBackend) RunEventStream(ctx context.Context, st *state.AppState, 
 				return ctx.Err()
 			}
 			continue
+		}
+
+		if !initialCLICheckStarted {
+			initialCLICheckStarted = true
+			bgWG.Add(1)
+			go func() {
+				defer bgWG.Done()
+				b.runInitialCLIUpdateCheck(ctx, st)
+			}()
 		}
 
 		if needsRehydrate {
@@ -1165,7 +1226,67 @@ func (b *clientBackend) handleSideEffectsOnUI(st *state.AppState, ev protocol.Re
 			}
 			b.notifyUser("Nova needs your input", subtitle, body, "nova.req."+req.ID)
 		}
+
+	case protocol.EventCLIUpdatesAvailable:
+		// Already projected into st.ApplyCLIUpdates(..., true) by st.ApplyRealtimeEvent on the UI thread.
 	}
+}
+
+const defaultInitialCLIUpdateDelay = 2 * time.Second
+
+func (b *clientBackend) shouldCheckCLIUpdates(ctx context.Context, st *state.AppState) bool {
+	if st == nil {
+		return false
+	}
+	ch := make(chan bool, 1)
+	b.dispatchUI(st, func() {
+		ch <- st.Preferences.CheckCLIUpdatesEnabled()
+	})
+	select {
+	case enabled := <-ch:
+		return enabled
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// runInitialCLIUpdateCheck triggers one non-forced provider.checkUpdates call
+// shortly after connecting to a hub when Preferences.CheckCLIUpdatesEnabled()
+// is true, so desktop and mobile clients learn about outdated CLIs across
+// connected servers without blocking initial hydration.
+func (b *clientBackend) runInitialCLIUpdateCheck(ctx context.Context, st *state.AppState) {
+	if st == nil {
+		return
+	}
+	b.mu.RLock()
+	delay := b.cliUpdateInitialDelay
+	b.mu.RUnlock()
+	if delay < 0 {
+		return
+	}
+	if delay == 0 {
+		delay = defaultInitialCLIUpdateDelay
+	}
+	if !sleepCtx(ctx, delay) {
+		return
+	}
+	if !b.shouldCheckCLIUpdates(ctx, st) {
+		return
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+
+	res, err := b.CheckCLIUpdates(checkCtx, protocol.ProviderCheckUpdatesParams{})
+	if err != nil || res == nil || ctx.Err() != nil {
+		return
+	}
+	updates := res.Updates
+	b.dispatchUI(st, func() {
+		if !st.Preferences.CheckCLIUpdatesEnabled() {
+			return
+		}
+		st.ApplyCLIUpdates(updates, true)
+	})
 }
 
 // --- Debounced CDC Refresher ---

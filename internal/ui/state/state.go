@@ -1,6 +1,7 @@
 package state
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,12 +16,14 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-// SidebarMode switches between Nova's hybrid threads+captains list and split tabs.
+// SidebarMode switches between Nova's hybrid threads+captains list, split tabs,
+// and activity triage feed.
 type SidebarMode string
 
 const (
-	SidebarHybrid SidebarMode = "hybrid"
-	SidebarSplit  SidebarMode = "split"
+	SidebarHybrid       SidebarMode = "hybrid"
+	SidebarSplit        SidebarMode = "split"
+	SidebarModeActivity SidebarMode = "activity"
 )
 
 // SplitSidebarTab chooses the active tab when SidebarMode == SidebarSplit.
@@ -174,6 +177,8 @@ type AppState struct {
 	SurfaceColor    ui.Color
 	BackgroundHex   string
 	SurfaceHex      string
+	WindSeed        uint32
+	WindWakeSeq     uint64
 
 	// Window Tabs & History
 	Tabs        []Tab
@@ -221,13 +226,28 @@ type AppState struct {
 	AutomationRuns  map[string][]protocol.AutomationRun
 	DriveVolumes    []protocol.DriveVolume
 	MemoryTopics    []protocol.MemoryTopic
-	Skills          []protocol.Skill
-	MCPServers      []protocol.MCPServer
-	Providers        []protocol.ProviderInfo
-	Models           []protocol.ModelInfo
-	HostProviders    map[string][]protocol.ProviderInfo
-	ProvidersLoaded  bool
-	ProvidersLoading bool
+	Skills                  []protocol.Skill
+	SkillRegistryResults    []protocol.SkillRegistryItem
+	SkillRegistryQuery      string
+	SkillSearchLoading      bool
+	SkillInstallBusy        map[string]bool
+	SkillUpdates            []protocol.SkillUpdateInfo
+	SkillUpdateCheckLoading bool
+	SkillUpdateBusy         map[string]bool
+	MCPServers              []protocol.MCPServer
+	Providers               []protocol.ProviderInfo
+	Models                  []protocol.ModelInfo
+	HostProviders           map[string][]protocol.ProviderInfo
+	ProvidersLoaded         bool
+	ProvidersLoading        bool
+	CLIUpdates              []protocol.CLIUpdateStatus
+	CLIUpdatesLoading       bool
+	ShowCLIUpdatePopup      bool
+	CLIUpdateDismissed      map[string]bool // keyed by hostId|provider|latest
+	CLIUpdateBusy           map[string]bool // keyed by hostId|provider
+	CLIUpdateNeedsIdle      map[string]bool // keyed by hostId|provider
+	CLIUpdateOutput         map[string]string
+	CLIUpdateError          map[string]string
 	Hosts            []protocol.Host
 	SandboxProviders []protocol.SandboxProviderInfo
 	Sandboxes        []protocol.SandboxInstance
@@ -258,6 +278,7 @@ func NewAppState(backend Backend) *AppState {
 		ThemeMode:   "system",
 		Accent:      theme.DefaultAccentName,
 		AccentColor: theme.AccentByName(theme.DefaultAccentName),
+		WindSeed:    1,
 		Connection:  ConnConnected,
 		ActiveHub:   DefaultLocalHubProfile(),
 		Sidebar: SidebarState{
@@ -271,15 +292,22 @@ func NewAppState(backend Backend) *AppState {
 			ActiveSettingsSection: "general",
 			CollapsedGroups:       make(map[string]bool),
 		},
-		Layouts:         make(map[string]*ThreadLayout),
-		ActiveMessages:  make(map[string][]protocol.Message),
-		ActiveTurnItems: make(map[string][]protocol.TurnItem),
-		ActiveRequests:  make(map[string][]protocol.RuntimeRequest),
-		QueuedMessages:  make(map[string][]protocol.QueuedMessage),
-		CommandOutputs:  make(map[string]string),
-		AutomationRuns:  make(map[string][]protocol.AutomationRun),
-		HostProviders:   make(map[string][]protocol.ProviderInfo),
-		DirtyTables:     make(map[string]int64),
+		Layouts:            make(map[string]*ThreadLayout),
+		ActiveMessages:     make(map[string][]protocol.Message),
+		ActiveTurnItems:    make(map[string][]protocol.TurnItem),
+		ActiveRequests:     make(map[string][]protocol.RuntimeRequest),
+		QueuedMessages:     make(map[string][]protocol.QueuedMessage),
+		CommandOutputs:     make(map[string]string),
+		AutomationRuns:     make(map[string][]protocol.AutomationRun),
+		HostProviders:      make(map[string][]protocol.ProviderInfo),
+		SkillInstallBusy:   make(map[string]bool),
+		SkillUpdateBusy:    make(map[string]bool),
+		CLIUpdateDismissed: make(map[string]bool),
+		CLIUpdateBusy:      make(map[string]bool),
+		CLIUpdateNeedsIdle: make(map[string]bool),
+		CLIUpdateOutput:    make(map[string]string),
+		CLIUpdateError:     make(map[string]string),
+		DirtyTables:        make(map[string]int64),
 		Preferences: protocol.AppPreferences{
 			SidebarOpen:         true,
 			SidebarWidth:        theme.SidebarDefaultWidth,
@@ -932,9 +960,12 @@ func (s *AppState) ApplyPreferences(prefs protocol.AppPreferences) {
 	if prefs.SidebarWidth >= theme.SidebarMinWidth && prefs.SidebarWidth <= theme.SidebarMaxWidth {
 		s.Sidebar.Width = prefs.SidebarWidth
 	}
-	if prefs.SidebarLayout == string(SidebarSplit) {
+	switch prefs.SidebarLayout {
+	case string(SidebarSplit):
 		s.Sidebar.Mode = SidebarSplit
-	} else if prefs.SidebarLayout == string(SidebarHybrid) {
+	case string(SidebarModeActivity):
+		s.Sidebar.Mode = SidebarModeActivity
+	case string(SidebarHybrid):
 		s.Sidebar.Mode = SidebarHybrid
 	}
 	switch prefs.SidebarGroup {
@@ -977,6 +1008,98 @@ func (s *AppState) ApplyPreferences(prefs protocol.AppPreferences) {
 	} else if prefs.ThemeMode == "system" {
 		s.ClearCustomThemeColors()
 	}
+}
+
+// ReseedWind bumps WindSeed to a new non-zero seed so the wind texture
+// starts a fresh look.
+func (s *AppState) ReseedWind() {
+	if s == nil {
+		return
+	}
+	s.WindSeed++
+	if s.WindSeed == 0 {
+		s.WindSeed = 1
+	}
+}
+
+// WakeWind increments WindWakeSeq so composer keystrokes gently wake the
+// animated wind background texture.
+func (s *AppState) WakeWind() {
+	if s == nil {
+		return
+	}
+	s.WindWakeSeq++
+}
+
+// CLIUpdateKey returns the canonical map key ("hostId|provider") used by
+// CLIUpdateBusy, CLIUpdateNeedsIdle, CLIUpdateOutput, and CLIUpdateError.
+func (s *AppState) CLIUpdateKey(hostID, provider string) string {
+	h := strings.TrimSpace(hostID)
+	if h == "" {
+		h = "local"
+	}
+	p := strings.ToLower(strings.TrimSpace(provider))
+	return h + "|" + p
+}
+
+func (s *AppState) cliUpdateDismissKey(u protocol.CLIUpdateStatus) string {
+	return s.CLIUpdateKey(u.HostID, u.Provider) + "|" + strings.TrimSpace(u.Latest)
+}
+
+// ApplyCLIUpdates stores updates on CLIUpdates and, when openPopupIfNew is true
+// and at least one entry is Available and not yet dismissed for its latest
+// version, opens the CLI update popup.
+func (s *AppState) ApplyCLIUpdates(updates []protocol.CLIUpdateStatus, openPopupIfNew bool) {
+	if s == nil {
+		return
+	}
+	cloned := make([]protocol.CLIUpdateStatus, len(updates))
+	copy(cloned, updates)
+	s.CLIUpdates = cloned
+	s.CLIUpdatesLoading = false
+	if !openPopupIfNew {
+		return
+	}
+	for _, u := range cloned {
+		if !u.Available {
+			continue
+		}
+		if !s.CLIUpdateDismissed[s.cliUpdateDismissKey(u)] {
+			s.ShowCLIUpdatePopup = true
+			return
+		}
+	}
+}
+
+// OutdatedCLIUpdates returns all cached CLIUpdateStatus entries with Available == true.
+func (s *AppState) OutdatedCLIUpdates() []protocol.CLIUpdateStatus {
+	if s == nil || len(s.CLIUpdates) == 0 {
+		return nil
+	}
+	out := make([]protocol.CLIUpdateStatus, 0, len(s.CLIUpdates))
+	for _, u := range s.CLIUpdates {
+		if u.Available {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+// DismissCLIUpdatePopup marks all currently outdated CLI updates as dismissed
+// (keyed by hostId|provider|latest) and hides ShowCLIUpdatePopup.
+func (s *AppState) DismissCLIUpdatePopup() {
+	if s == nil {
+		return
+	}
+	if s.CLIUpdateDismissed == nil {
+		s.CLIUpdateDismissed = make(map[string]bool)
+	}
+	for _, u := range s.CLIUpdates {
+		if u.Available {
+			s.CLIUpdateDismissed[s.cliUpdateDismissKey(u)] = true
+		}
+	}
+	s.ShowCLIUpdatePopup = false
 }
 
 // ResolvedAccentColor returns the effective UI accent color for this AppState:
@@ -1439,6 +1562,16 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		s.PushToast(kind, n.Title, n.Body)
 		if s.OnNotification != nil {
 			s.OnNotification(n)
+		}
+
+	case protocol.EventCLIUpdatesAvailable:
+		if d.CLIUpdates != nil {
+			s.ApplyCLIUpdates(d.CLIUpdates.Updates, true)
+		} else if len(d.Payload) > 0 {
+			var res protocol.ProviderCheckUpdatesResult
+			if err := json.Unmarshal(d.Payload, &res); err == nil {
+				s.ApplyCLIUpdates(res.Updates, true)
+			}
 		}
 	}
 }

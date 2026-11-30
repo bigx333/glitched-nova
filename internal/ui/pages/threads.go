@@ -343,6 +343,7 @@ func renderThreadFilterMenu(c *ui.Context, key, label, current string, build fun
 		Radius(novaRadiusControl).
 		AlignItems(ui.Center).
 		Gap(5).
+		Shrink(0).
 		Background(tk.Card).
 		Border(0.5, tk.Border2).
 		Label(text)

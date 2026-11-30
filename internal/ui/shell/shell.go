@@ -10,6 +10,7 @@ import (
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/tile"
+	"glitched-nova/internal/ui/wind"
 )
 
 type sidebarResizeKey struct{}
@@ -17,6 +18,19 @@ type sidebarResizeKey struct{}
 type sidebarResizeState struct {
 	dragging bool
 	rawWidth float32
+}
+
+type windLayerKey struct{}
+
+// windLayerState holds the per-shell wind.Texture and pointer tracking in ui.Local.
+// Strictly plain Go state (zero transient UI values).
+type windLayerState struct {
+	tex         *wind.Texture
+	lastSeed    uint32
+	lastWakeSeq uint64
+	lastX       float32
+	lastY       float32
+	hasPos      bool
 }
 
 // RouteRenderer lets cmd/nova and Stage 3 UI packages plug concrete screens into
@@ -144,6 +158,7 @@ func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Elemen
 		// 3. Global Overlays
 		CommandPalette(c, st)
 		GlobalModal(c, st)
+		CLIUpdatePopup(c, st)
 		ToastStack(c, st)
 	})
 
@@ -190,12 +205,98 @@ func renderMainPanel(c *ui.Context, st *state.AppState, routes RouteRenderer, si
 			Grow(1).
 			FillWidth().
 			Clip()
+
+		var windTex *wind.Texture
+		if st.Preferences.WindBackground {
+			windTex = syncWindLayer(c, st, panel, outlet)
+		}
+
 		outlet.Children(func() {
+			if windTex != nil {
+				tex := windTex
+				isDark := p.Dark
+				ui.Box(c.Key("nova-wind-bg")).
+					Absolute().
+					Fill().
+					PassThrough().
+					Draw(func(painter *ui.Painter, r ui.Rect) {
+						tex.Draw(painter, r, isDark)
+					})
+			}
 			renderRouteContent(c, st, route, routes)
 		})
 	})
 
 	return panel
+}
+
+func syncWindLayer(c *ui.Context, st *state.AppState, host, workspace ui.Element) *wind.Texture {
+	wl := ui.Local(host, windLayerKey{}, func() windLayerState {
+		seed := st.WindSeed
+		if seed == 0 {
+			seed = 1
+		}
+		return windLayerState{
+			tex:         wind.New(seed, nil),
+			lastSeed:    st.WindSeed,
+			lastWakeSeq: st.WindWakeSeq,
+		}
+	})
+	if wl.tex == nil {
+		seed := st.WindSeed
+		if seed == 0 {
+			seed = 1
+		}
+		wl.tex = wind.New(seed, nil)
+		wl.lastSeed = st.WindSeed
+		wl.lastWakeSeq = st.WindWakeSeq
+	}
+
+	if win := st.Window(); win != nil {
+		svc := c.Services()
+		wl.tex.SetLater(func(fn func()) {
+			win.Update(func() {
+				fn()
+				svc.Invalidate()
+			})
+		})
+	} else {
+		wl.tex.SetLater(nil)
+	}
+
+	wl.tex.SetStill(c.Preferences().ReduceMotion)
+
+	if st.WindSeed != wl.lastSeed {
+		seed := st.WindSeed
+		if seed == 0 {
+			seed = 1
+		}
+		wl.tex.Reseed(seed)
+		wl.lastSeed = st.WindSeed
+	}
+	if st.WindWakeSeq != wl.lastWakeSeq {
+		wl.tex.Wake()
+		wl.lastWakeSeq = st.WindWakeSeq
+	}
+
+	if px, py, ok := workspace.PointerPosition(); ok {
+		if !wl.hasPos || px != wl.lastX || py != wl.lastY {
+			wl.hasPos = true
+			wl.lastX = px
+			wl.lastY = py
+			if wl.tex.Move(px, py) {
+				c.AnimationFrame()
+			}
+		}
+		if workspace.Clicked() {
+			wl.tex.Tap(px, py)
+			c.AnimationFrame()
+		}
+	} else if wl.hasPos {
+		wl.hasPos = false
+	}
+
+	return wl.tex
 }
 
 func renderGlobalBanner(c *ui.Context, st *state.AppState) {

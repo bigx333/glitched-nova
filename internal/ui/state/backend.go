@@ -51,6 +51,8 @@ type Backend interface {
 
 	// Providers & Models
 	ListProviders(ctx context.Context) (protocol.ProviderListResult, error)
+	CheckCLIUpdates(ctx context.Context, params protocol.ProviderCheckUpdatesParams) (*protocol.ProviderCheckUpdatesResult, error)
+	UpdateProviderCLI(ctx context.Context, params protocol.ProviderUpdateCLIParams) (*protocol.ProviderUpdateCLIResult, error)
 
 	// Workspace Domains
 	ListIssues(ctx context.Context, p protocol.IssueListParams) (protocol.IssueListResult, error)
@@ -59,6 +61,10 @@ type Backend interface {
 	ListDriveVolumes(ctx context.Context, p protocol.DriveVolumeListParams) (protocol.DriveVolumeListResult, error)
 	ListMemory(ctx context.Context, p protocol.MemoryListParams) (protocol.MemoryListResult, error)
 	ListSkills(ctx context.Context, p protocol.SkillListParams) (protocol.SkillListResult, error)
+	SkillSearch(ctx context.Context, params protocol.SkillSearchParams) (*protocol.SkillSearchResult, error)
+	SkillInstall(ctx context.Context, params protocol.SkillInstallParams) (*protocol.SkillInstallResult, error)
+	SkillCheckUpdates(ctx context.Context, params protocol.SkillCheckUpdatesParams) (*protocol.SkillCheckUpdatesResult, error)
+	SkillUpdate(ctx context.Context, params protocol.SkillUpdateParams) (*protocol.SkillUpdateResult, error)
 	ListMCPServers(ctx context.Context, p protocol.MCPListParams) (protocol.MCPListResult, error)
 
 	// Settings, Usage, Notifications & Search
@@ -124,6 +130,12 @@ func (BaseBackend) ListCaptains(context.Context) (protocol.CaptainListResult, er
 func (BaseBackend) ListProviders(context.Context) (protocol.ProviderListResult, error) {
 	return protocol.ProviderListResult{}, ErrBackendUnavailable
 }
+func (BaseBackend) CheckCLIUpdates(context.Context, protocol.ProviderCheckUpdatesParams) (*protocol.ProviderCheckUpdatesResult, error) {
+	return nil, ErrBackendUnavailable
+}
+func (BaseBackend) UpdateProviderCLI(context.Context, protocol.ProviderUpdateCLIParams) (*protocol.ProviderUpdateCLIResult, error) {
+	return nil, ErrBackendUnavailable
+}
 func (BaseBackend) ListIssues(context.Context, protocol.IssueListParams) (protocol.IssueListResult, error) {
 	return protocol.IssueListResult{}, ErrBackendUnavailable
 }
@@ -141,6 +153,18 @@ func (BaseBackend) ListMemory(context.Context, protocol.MemoryListParams) (proto
 }
 func (BaseBackend) ListSkills(context.Context, protocol.SkillListParams) (protocol.SkillListResult, error) {
 	return protocol.SkillListResult{}, ErrBackendUnavailable
+}
+func (BaseBackend) SkillSearch(context.Context, protocol.SkillSearchParams) (*protocol.SkillSearchResult, error) {
+	return nil, ErrBackendUnavailable
+}
+func (BaseBackend) SkillInstall(context.Context, protocol.SkillInstallParams) (*protocol.SkillInstallResult, error) {
+	return nil, ErrBackendUnavailable
+}
+func (BaseBackend) SkillCheckUpdates(context.Context, protocol.SkillCheckUpdatesParams) (*protocol.SkillCheckUpdatesResult, error) {
+	return nil, ErrBackendUnavailable
+}
+func (BaseBackend) SkillUpdate(context.Context, protocol.SkillUpdateParams) (*protocol.SkillUpdateResult, error) {
+	return nil, ErrBackendUnavailable
 }
 func (BaseBackend) ListMCPServers(context.Context, protocol.MCPListParams) (protocol.MCPListResult, error) {
 	return protocol.MCPListResult{}, ErrBackendUnavailable

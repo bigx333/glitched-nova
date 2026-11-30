@@ -763,7 +763,7 @@ func LoadShellPrefs(st *state.AppState) bool {
 	if saved.SidebarWidth >= theme.SidebarMinWidth && saved.SidebarWidth <= theme.SidebarMaxWidth {
 		st.Sidebar.Width = saved.SidebarWidth
 	}
-	if saved.SidebarMode == state.SidebarHybrid || saved.SidebarMode == state.SidebarSplit {
+	if saved.SidebarMode == state.SidebarHybrid || saved.SidebarMode == state.SidebarSplit || saved.SidebarMode == state.SidebarModeActivity {
 		st.Sidebar.Mode = saved.SidebarMode
 	}
 	if saved.NavPosition == state.NavBottom || saved.NavPosition == state.NavTop {

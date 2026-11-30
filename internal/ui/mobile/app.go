@@ -46,6 +46,8 @@ type Shell struct {
 	ProjectSheetOpen    bool
 	HubPairSheetOpen    bool
 	NewSandboxSheetOpen bool
+	SnoozeSheetOpen     bool
+	CLIUpdateSheetOpen  bool
 
 	// Composer & thread chat state.
 	DraftText           string
@@ -53,6 +55,8 @@ type Shell struct {
 	DraftProviderID     string
 	DraftModelID        string
 	DraftEffort         protocol.ReasoningEffort
+	DraftSpeed          protocol.ModelSpeed
+	SpeedChangedAt      time.Time
 	DraftPermission     protocol.PermissionMode
 	DraftHostID         string
 	DraftProjectID      string
@@ -79,11 +83,13 @@ type Shell struct {
 	EnvRevealed     map[string]bool
 	EnvScopes       map[string]protocol.EnvVarScope
 
-	// Inbox search, scroll, pull-to-refresh, and swipe states.
-	SearchQuery string
-	InboxScroll ui.ScrollState
-	Refresh     ui.RefreshState
-	SwipeStates map[string]*umobile.SwipeState
+	// Inbox search, activity bucket, snooze target, scroll, pull-to-refresh, and swipe states.
+	SearchQuery          string
+	ActivityBucket       string // "" / "inbox" | "working" | "snoozed" | "settled"
+	SnoozeTargetThreadID string
+	InboxScroll          ui.ScrollState
+	Refresh              ui.RefreshState
+	SwipeStates          map[string]*umobile.SwipeState
 
 	// Agents & Machines state.
 	AgentsScroll    ui.ScrollState
@@ -229,6 +235,8 @@ func RootView(c *ui.Context, st *state.AppState, s *Shell) ui.Element {
 	renderProjectHostSheet(c, st, s, p)
 	renderHubPairSheet(c, st, s, p)
 	renderNewSandboxSheet(c, st, s, p)
+	renderSnoozeSheet(c, st, s, p)
+	renderCLIUpdateSheet(c, st, s, p)
 
 	return root
 }
@@ -929,7 +937,8 @@ func renderMobileToast(c *ui.Context, st *state.AppState, p theme.Palette) {
 }
 
 func (s *Shell) anySheetOpen() bool {
-	return s.ModelSheetOpen || s.AccessSheetOpen || s.ProjectSheetOpen || s.HubPairSheetOpen || s.NewSandboxSheetOpen
+	return s.ModelSheetOpen || s.AccessSheetOpen || s.ProjectSheetOpen ||
+		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.SnoozeSheetOpen || s.CLIUpdateSheetOpen
 }
 
 func (s *Shell) openThread(st *state.AppState, threadID string) {
@@ -946,8 +955,11 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 		if th.Effort != "" {
 			s.DraftEffort = th.Effort
 		}
-		if th.PermissionMode != "" {
+		s.DraftSpeed = th.Speed
+		if th.PermissionMode != "" && th.PermissionMode != protocol.PermissionPlan {
 			s.DraftPermission = th.PermissionMode
+		} else if th.PermissionMode == protocol.PermissionPlan {
+			s.DraftPermission = protocol.PermissionSupervised
 		}
 		if th.HostID != "" {
 			s.DraftHostID = th.HostID
@@ -963,6 +975,7 @@ func (s *Shell) startNewThread(st *state.AppState) {
 	s.ActiveThreadID = ""
 	s.ComposingNew = true
 	s.DraftText = ""
+	s.DraftSpeed = protocol.ModelSpeedStandard
 	if s.DraftProviderID == "" && st != nil && st.Preferences.DefaultProviderID != "" {
 		s.DraftProviderID = st.Preferences.DefaultProviderID
 	}
@@ -1156,5 +1169,320 @@ func relativeTime(now, ts time.Time) string {
 	default:
 		days := int(d.Hours() / 24)
 		return fmt.Sprintf("%dd ago", days)
+	}
+}
+
+func formatMobileVersion(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(v), "v") {
+		return v
+	}
+	return "v" + v
+}
+
+func formatCLIVersionDiff(installed, latest string) string {
+	inst := formatMobileVersion(installed)
+	lat := formatMobileVersion(latest)
+	switch {
+	case inst != "" && lat != "":
+		return inst + " → " + lat
+	case lat != "":
+		return lat
+	default:
+		return inst
+	}
+}
+
+func checkMobileCLIUpdatesNow(st *state.AppState) {
+	if st == nil || st.Backend == nil || st.CLIUpdatesLoading {
+		return
+	}
+	st.CLIUpdatesLoading = true
+	var res *protocol.ProviderCheckUpdatesResult
+	runBackend(st, func(ctx context.Context) error {
+		var err error
+		res, err = st.Backend.CheckCLIUpdates(ctx, protocol.ProviderCheckUpdatesParams{Force: true})
+		return err
+	}, func(err error) {
+		st.CLIUpdatesLoading = false
+		if err != nil {
+			mygo.Haptics.Error()
+			st.PushToast(state.ToastError, "CLI check failed", err.Error())
+			return
+		}
+		var updates []protocol.CLIUpdateStatus
+		if res != nil {
+			updates = res.Updates
+		}
+		st.ApplyCLIUpdates(updates, true)
+		if len(st.OutdatedCLIUpdates()) > 0 {
+			st.ShowCLIUpdatePopup = true
+		} else {
+			mygo.Haptics.Success()
+			st.PushToast(state.ToastSuccess, "All CLIs up to date", "Every connected CLI is on the latest version.")
+		}
+	})
+}
+
+func runMobileCLIUpdate(st *state.AppState, u protocol.CLIUpdateStatus, whenIdle bool) {
+	if st == nil || st.Backend == nil {
+		return
+	}
+	key := st.CLIUpdateKey(u.HostID, u.Provider)
+	if st.CLIUpdateBusy == nil {
+		st.CLIUpdateBusy = make(map[string]bool)
+	}
+	if st.CLIUpdateNeedsIdle == nil {
+		st.CLIUpdateNeedsIdle = make(map[string]bool)
+	}
+	if st.CLIUpdateOutput == nil {
+		st.CLIUpdateOutput = make(map[string]string)
+	}
+	if st.CLIUpdateError == nil {
+		st.CLIUpdateError = make(map[string]string)
+	}
+	if st.CLIUpdateBusy[key] {
+		return
+	}
+	st.CLIUpdateBusy[key] = true
+	st.CLIUpdateError[key] = ""
+
+	var res *protocol.ProviderUpdateCLIResult
+	runBackend(st, func(ctx context.Context) error {
+		var err error
+		res, err = st.Backend.UpdateProviderCLI(ctx, protocol.ProviderUpdateCLIParams{
+			HostID:   u.HostID,
+			Provider: u.Provider,
+			WhenIdle: whenIdle,
+		})
+		return err
+	}, func(err error) {
+		delete(st.CLIUpdateBusy, key)
+		if err != nil {
+			mygo.Haptics.Error()
+			st.CLIUpdateError[key] = err.Error()
+			st.PushToast(state.ToastError, "CLI update failed", err.Error())
+			return
+		}
+		if res != nil && res.Output != "" {
+			st.CLIUpdateOutput[key] = res.Output
+		}
+		if res != nil && res.Busy {
+			st.CLIUpdateNeedsIdle[key] = true
+			mygo.Haptics.Warning()
+			st.PushToast(state.ToastWarning, "CLI busy", "Active run on server. Tap Update when idle.")
+			return
+		}
+		if res != nil && res.Error != "" {
+			st.CLIUpdateError[key] = res.Error
+			mygo.Haptics.Error()
+			st.PushToast(state.ToastError, "CLI update failed", res.Error)
+			return
+		}
+		delete(st.CLIUpdateNeedsIdle, key)
+		delete(st.CLIUpdateError, key)
+		for i := range st.CLIUpdates {
+			if st.CLIUpdateKey(st.CLIUpdates[i].HostID, st.CLIUpdates[i].Provider) == key {
+				if res != nil && res.Status.Provider != "" {
+					st.CLIUpdates[i] = res.Status
+				} else {
+					st.CLIUpdates[i].Available = false
+					if st.CLIUpdates[i].Latest != "" {
+						st.CLIUpdates[i].Installed = st.CLIUpdates[i].Latest
+					}
+				}
+				break
+			}
+		}
+		mygo.Haptics.Success()
+		if whenIdle {
+			st.PushToast(state.ToastSuccess, "Update scheduled", theme.LabName(u.Provider)+" will update when idle.")
+		} else {
+			st.PushToast(state.ToastSuccess, "CLI updated", theme.LabName(u.Provider)+" updated.")
+		}
+		if len(st.OutdatedCLIUpdates()) == 0 {
+			st.ShowCLIUpdatePopup = false
+		}
+	})
+}
+
+func renderCLIUpdateSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
+	services := c.Services()
+	outdated := st.OutdatedCLIUpdates()
+	wantOpen := st.ShowCLIUpdatePopup && len(outdated) > 0
+	s.CLIUpdateSheetOpen = wantOpen
+
+	bg := p.Surface
+	umobile.Sheet(c, &s.CLIUpdateSheetOpen, umobile.SheetOptions{
+		Detents:    []float32{0.78},
+		Background: &bg,
+		Label:      "CLI updates available",
+	}, func() {
+		ui.Column(c).Fill().Padding(6, 16, 16, 16).Gap(12).Children(func() {
+			ui.Column(c).FillWidth().Gap(3).Children(func() {
+				ui.Text(c, "CLI updates available").FontSize(18).FontWeight(600).TextColor(p.Text)
+				ui.Text(c, "Newer provider CLIs are available across your connected servers.").FontSize(13).TextColor(p.TextMuted)
+			})
+
+			ui.Scroll(c.Key("mobile-cli-updates-scroll")).Grow(1).Basis(0).FillWidth().Children(func() {
+				ui.Column(c).FillWidth().Gap(10).Children(func() {
+					for _, item := range outdated {
+						u := item
+						key := st.CLIUpdateKey(u.HostID, u.Provider)
+						hostName := nonEmpty(u.HostName, st.HostDisplayName(u.HostID))
+						labName := theme.LabName(u.Provider)
+						verDiff := formatCLIVersionDiff(u.Installed, u.Latest)
+						busy := st.CLIUpdateBusy[key]
+						needsIdle := st.CLIUpdateNeedsIdle[key]
+						errMsg := st.CLIUpdateError[key]
+
+						ui.Column(c.Key("cli-upd-card-"+key)).
+							FillWidth().
+							Padding(12).
+							Gap(10).
+							Radius(14).
+							Background(p.Canvas).
+							Border(1, p.Border).
+							Children(func() {
+								ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).Children(func() {
+									ui.Row(c).Grow(1).Basis(0).AlignItems(ui.Center).Gap(10).Children(func() {
+										theme.ProviderTile(c, u.Provider, 28)
+										ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+											ui.Text(c, labName).FontSize(14).FontWeight(600).TextColor(p.Text).SingleLine()
+											ui.Text(c, hostName).FontSize(12).TextColor(p.TextMuted).SingleLine()
+										})
+									})
+									if verDiff != "" {
+										ui.Row(c).
+											Padding(4, 8).
+											Radius(999).
+											Background(p.AccentSoft).
+											Shrink(0).
+											Children(func() {
+												ui.Text(c, verDiff).FontSize(11.5).FontWeight(600).TextColor(p.AccentInk).SingleLine()
+											})
+									}
+								})
+
+								if u.Manual != "" {
+									ui.Box(c).
+										FillWidth().
+										Padding(8, 10).
+										Radius(8).
+										Background(p.CodeBg).
+										Border(1, p.Border).
+										Children(func() {
+											ui.Text(c, u.Manual).FontSize(12).Font("monospace").TextColor(p.Text).MaxLines(2)
+										})
+								}
+
+								if needsIdle {
+									ui.Text(c, "Runs are active on this server. Schedule update when idle.").FontSize(12).TextColor(p.Amber)
+								}
+								if errMsg != "" {
+									ui.Text(c, errMsg).FontSize(12).TextColor(p.Red)
+								}
+
+								ui.Row(c).FillWidth().Gap(8).Children(func() {
+									if u.Manual != "" {
+										manualCmd := u.Manual
+										ui.Row(c.Key("cli-copy-"+key)).
+											Grow(1).
+											Basis(0).
+											MinHeight(44).
+											Center().
+											Radius(10).
+											Background(p.SurfaceHover).
+											Border(1, p.Border).
+											Role(ui.RoleButton).
+											Label("Copy command").
+											OnClick(func() {
+												mygo.Haptics.Selection()
+												services.WriteClipboard(manualCmd)
+												st.PushToast(state.ToastSuccess, "Command copied", manualCmd)
+											}).
+											Children(func() {
+												ui.Text(c, "Copy command").FontSize(13).FontWeight(600).TextColor(p.Text).SingleLine()
+											})
+									} else if needsIdle {
+										lbl := "Update when idle"
+										if busy {
+											lbl = "Scheduling…"
+										}
+										ui.Row(c.Key("cli-idle-"+key)).
+											Grow(1).
+											Basis(0).
+											MinHeight(44).
+											Center().
+											Radius(10).
+											Background(p.Amber.Alpha(0.18)).
+											Border(1, p.Amber.Alpha(0.5)).
+											Role(ui.RoleButton).
+											Label("Update when idle").
+											Disabled(busy).
+											OnClick(func() {
+												mygo.Haptics.Selection()
+												runMobileCLIUpdate(st, u, true)
+											}).
+											Children(func() {
+												ui.Text(c, lbl).FontSize(13).FontWeight(600).TextColor(p.Amber).SingleLine()
+											})
+									} else {
+										lbl := "Update"
+										if busy {
+											lbl = "Updating…"
+										}
+										btn := ui.Row(c.Key("cli-upd-btn-"+key)).
+											Grow(1).
+											Basis(0).
+											MinHeight(44).
+											Center().
+											Radius(10).
+											Background(p.Accent).
+											Role(ui.RoleButton).
+											Label("Update").
+											Disabled(busy).
+											OnClick(func() {
+												mygo.Haptics.Light()
+												runMobileCLIUpdate(st, u, false)
+											})
+										if busy {
+											btn.Opacity(0.55)
+										}
+										btn.Children(func() {
+											ui.Text(c, lbl).FontSize(13).FontWeight(600).TextColor(p.AccentText).SingleLine()
+										})
+									}
+								})
+							})
+					}
+				})
+			})
+
+			ui.Row(c.Key("cli-upd-later")).
+				FillWidth().
+				MinHeight(46).
+				Center().
+				Radius(12).
+				Background(p.SurfaceHover).
+				Border(1, p.Border).
+				Role(ui.RoleButton).
+				Label("Later").
+				OnClick(func() {
+					mygo.Haptics.Selection()
+					s.CLIUpdateSheetOpen = false
+					st.DismissCLIUpdatePopup()
+				}).
+				Children(func() {
+					ui.Text(c, "Later").FontSize(14).FontWeight(600).TextColor(p.TextMuted).SingleLine()
+				})
+		})
+	})
+
+	if wantOpen && !s.CLIUpdateSheetOpen {
+		st.DismissCLIUpdatePopup()
 	}
 }

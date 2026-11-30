@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -753,7 +754,7 @@ func renderTouchComposer(
 		padBottom = max(bottomInset, 10)
 	}
 
-	provID, modelID, effort, perm, hostID, projID := activeComposerConfig(st, s, th)
+	provID, modelID, effort, speed, perm, hostID, projID := activeComposerConfig(st, s, th)
 
 	ui.Column(c.Key("mobile-composer-dock")).
 		FillWidth().
@@ -785,14 +786,14 @@ func renderTouchComposer(
 					Placeholder("Message Glitched Nova…").
 					Label("Message")
 
-				// Bottom control strip: Model pill, Access pill, circular 36x36 Send/Stop button
+				// Bottom control strip: Model pill, optional Speed pill, Access pill, circular 36x36 Send/Stop button
 				ui.Row(c.Key("mobile-composer-controls")).
 					FillWidth().
 					AlignItems(ui.Center).
 					Justify(ui.SpaceBetween).
 					Gap(8).
 					Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).Basis(0).Children(func() {
+						ui.Row(c).AlignItems(ui.Center).Wrap().Gap(6).Grow(1).Basis(0).Children(func() {
 							// Model & effort trigger pill
 							modelLabel := shortModelLabel(st, hostID, modelID)
 							if effort != "" {
@@ -822,11 +823,42 @@ func renderTouchComposer(
 										SingleLine()
 								})
 
-							// Access permission trigger pill
-							accLabel, accFG, accBG := accessModeVisuals(p, perm)
+							// Active electric lightning speed pill (Fast / Superfast)
+							if speed == protocol.ModelSpeedFast || speed == protocol.ModelSpeedUltrafast {
+								spLabel, spFG, spBG := speedModeVisuals(speed)
+								ui.Box(c.Key("mobile-speed-pill-wrap")).Shrink(0).Children(func() {
+									ui.Row(c.Key("mobile-speed-pill")).
+										MinHeight(36).
+										Padding(6, 10).
+										Gap(5).
+										AlignItems(ui.Center).
+										Radius(18).
+										Background(spBG).
+										Border(1, spFG.Alpha(0.45)).
+										Role(ui.RoleButton).
+										Label("Speed " + spLabel).
+										OnClick(func() {
+											mygo.Haptics.Selection()
+											s.ModelSheetOpen = true
+										}).
+										Children(func() {
+											ui.Icon(c, theme.ZapSVG(true)).FontSize(13).TextColor(spFG)
+											ui.Text(c, spLabel).
+												FontSize(12).
+												FontWeight(600).
+												TextColor(spFG).
+												SingleLine()
+										})
+									theme.ElectricBorder(c, string(speed), s.SpeedChangedAt, 18)
+								})
+							}
+
+							// Access permission trigger pill (strictly 3 levels)
+							accLabel, accIcon, accFG, accBG := accessModeVisuals(p, perm)
 							ui.Row(c.Key("mobile-access-pill")).
 								MinHeight(36).
 								Padding(6, 10).
+								Gap(5).
 								AlignItems(ui.Center).
 								Radius(18).
 								Background(accBG).
@@ -838,6 +870,9 @@ func renderTouchComposer(
 									s.AccessSheetOpen = true
 								}).
 								Children(func() {
+									if accIcon != nil {
+										ui.Icon(c, accIcon).FontSize(13).TextColor(accFG)
+									}
 									ui.Text(c, accLabel).
 										FontSize(12).
 										FontWeight(600).
@@ -880,7 +915,7 @@ func renderTouchComposer(
 								OnClick(func() {
 									if canSend {
 										mygo.Haptics.Light()
-										sendMobileMessage(st, s, threadID, provID, modelID, effort, perm, hostID, projID)
+										sendMobileMessage(st, s, threadID, provID, modelID, effort, speed, perm, hostID, projID)
 									}
 								})
 							sendBtn.Draw(func(pt *ui.Painter, r ui.Rect) {
@@ -928,6 +963,7 @@ func sendMobileMessage(
 	s *Shell,
 	threadID, providerID, modelID string,
 	effort protocol.ReasoningEffort,
+	speed protocol.ModelSpeed,
 	perm protocol.PermissionMode,
 	hostID, projectID string,
 ) {
@@ -946,6 +982,7 @@ func sendMobileMessage(
 			ProviderID:     providerID,
 			ModelID:        modelID,
 			Effort:         effort,
+			Speed:          speed,
 			PermissionMode: perm,
 			InitialPrompt:  text,
 		}
@@ -998,6 +1035,7 @@ func sendMobileMessage(
 		ProviderID:     providerID,
 		ModelID:        modelID,
 		Effort:         effort,
+		Speed:          speed,
 		PermissionMode: perm,
 	}
 	var res protocol.MessageSendResult
@@ -1055,7 +1093,7 @@ func renderModelSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palet
 				th = found
 			}
 		}
-		curProv, curModel, curEffort, _, hostID, _ := activeComposerConfig(st, s, th)
+		curProv, curModel, curEffort, curSpeed, _, hostID, _ := activeComposerConfig(st, s, th)
 
 		ui.Column(c).Fill().Padding(6, 16, 16, 16).Gap(14).Children(func() {
 			ui.Text(c, "Model & effort").FontSize(18).FontWeight(600).TextColor(p.Text)
@@ -1089,12 +1127,30 @@ func renderModelSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palet
 				})
 			})
 
-			// Provider filter row (Claude Code, Codex, Antigravity, etc.)
+			// Fast & Superfast speed selector (shown ONLY when selected model supports them)
+			if curMod, ok := findMobileModelInfo(st, hostID, curProv, curModel); ok && modelHasAnySpeed(curMod) {
+				hasFast := slices.Contains(curMod.Speeds, protocol.ModelSpeedFast)
+				hasUltra := slices.Contains(curMod.Speeds, protocol.ModelSpeedUltrafast)
+				ui.Column(c.Key("mobile-speed-section")).FillWidth().Gap(6).Children(func() {
+					ui.Text(c, "Speed").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
+					ui.Row(c.Key("mobile-speed-toggles")).FillWidth().Gap(8).Children(func() {
+						renderSpeedChoiceButton(c, p, s, st, th, curSpeed, protocol.ModelSpeedStandard, "Standard")
+						if hasFast {
+							renderSpeedChoiceButton(c, p, s, st, th, curSpeed, protocol.ModelSpeedFast, "Fast")
+						}
+						if hasUltra {
+							renderSpeedChoiceButton(c, p, s, st, th, curSpeed, protocol.ModelSpeedUltrafast, "Superfast")
+						}
+					})
+				})
+			}
+
+			// Provider filter row (Anthropic, OpenAI, Google)
 			provs := availableProviders(st, hostID)
 			ui.Row(c.Key("mobile-model-prov-tabs")).FillWidth().Gap(6).Wrap().Children(func() {
 				renderProviderFilterPill(c, p, s, "", "All")
 				for _, pr := range provs {
-					renderProviderFilterPill(c, p, s, pr.ID, nonEmpty(pr.Name, pr.ID))
+					renderProviderFilterPill(c, p, s, pr.ID, theme.LabName(pr.ID))
 				}
 			})
 
@@ -1107,7 +1163,7 @@ func renderModelSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palet
 						selected := mod.ID == curModel && (curProv == "" || mod.ProviderID == curProv)
 						row := umobile.ListRow(c.Key("mod-"+mod.ProviderID+"-"+mod.ID), umobile.RowOptions{
 							Title:    nonEmpty(mod.Name, mod.ID),
-							Subtitle: providerDisplayName(mod.ProviderID),
+							Subtitle: theme.LabName(mod.ProviderID),
 							Leading: func() {
 								theme.ProviderTile(c, mod.ProviderID, 24)
 							},
@@ -1121,14 +1177,21 @@ func renderModelSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palet
 							mygo.Haptics.Selection()
 							s.DraftProviderID = mod.ProviderID
 							s.DraftModelID = mod.ID
+							nextSpeed := s.DraftSpeed
+							if nextSpeed != protocol.ModelSpeedStandard && !modelSupportsSpeed(mod, nextSpeed) {
+								nextSpeed = protocol.ModelSpeedStandard
+								s.DraftSpeed = nextSpeed
+							}
 							if th != nil {
 								th.ProviderID = mod.ProviderID
 								th.ModelID = mod.ID
-								pID, mID := mod.ProviderID, mod.ID
+								th.Speed = nextSpeed
+								pID, mID, sp := mod.ProviderID, mod.ID, nextSpeed
 								persistThreadUpdate(st, protocol.ThreadUpdateParams{
 									ID:         th.ID,
 									ProviderID: &pID,
 									ModelID:    &mID,
+									Speed:      &sp,
 								})
 							}
 							s.ModelSheetOpen = false
@@ -1137,6 +1200,68 @@ func renderModelSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palet
 				})
 			})
 		})
+	})
+}
+
+func renderSpeedChoiceButton(
+	c *ui.Context,
+	p theme.Palette,
+	s *Shell,
+	st *state.AppState,
+	th *protocol.Thread,
+	curSpeed, speed protocol.ModelSpeed,
+	label string,
+) {
+	active := curSpeed == speed
+	_, spFG, spBG := speedModeVisuals(speed)
+	if speed == protocol.ModelSpeedStandard {
+		spFG = p.Text
+		spBG = p.SurfaceHover
+	}
+	now := c.Now()
+	ui.Box(c.Key("speed-opt-wrap-"+label)).Grow(1).Basis(0).Children(func() {
+		btn := ui.Row(c.Key("speed-opt-"+label)).
+			FillWidth().
+			MinHeight(42).
+			Padding(8, 10).
+			Gap(5).
+			Center().
+			Radius(10).
+			Role(ui.RoleButton).
+			Label(label).
+			Checked(active).
+			OnClick(func() {
+				mygo.Haptics.Selection()
+				s.DraftSpeed = speed
+				s.SpeedChangedAt = now
+				if th != nil {
+					th.Speed = speed
+					sp := speed
+					persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, Speed: &sp})
+				}
+			})
+		if active {
+			btn.Background(spBG).Border(1, spFG.Alpha(0.65))
+		} else {
+			btn.Background(p.Canvas).Border(1, p.Border)
+		}
+		btn.Children(func() {
+			if speed != protocol.ModelSpeedStandard {
+				iconCol := p.TextMuted
+				if active {
+					iconCol = spFG
+				}
+				ui.Icon(c, theme.ZapSVG(active)).FontSize(14).TextColor(iconCol)
+			}
+			txtCol := p.TextMuted
+			if active {
+				txtCol = spFG
+			}
+			ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(txtCol).SingleLine()
+		})
+		if active && speed != protocol.ModelSpeedStandard {
+			theme.ElectricBorder(c, string(speed), s.SpeedChangedAt, 10)
+		}
 	})
 }
 
@@ -1188,17 +1313,16 @@ func renderAccessSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Pale
 				th = found
 			}
 		}
-		_, _, _, curPerm, _, _ := activeComposerConfig(st, s, th)
+		_, _, _, _, curPerm, _, _ := activeComposerConfig(st, s, th)
 
 		options := []struct {
 			mode protocol.PermissionMode
 			name string
 			desc string
 		}{
-			{protocol.PermissionSupervised, "Ask", "Ask before editing files or running shell commands"},
-			{protocol.PermissionAutoEdit, "Auto", "Edit files automatically; ask before shell commands"},
-			{protocol.PermissionFullAccess, "Full", "Run commands and edit files without asking"},
-			{protocol.PermissionPlan, "Plan", "Read-only planning without modifying files"},
+			{protocol.PermissionSupervised, "Ask for approval", "Ask before editing files or running shell commands"},
+			{protocol.PermissionAutoEdit, "Approve for me", "Edit files automatically; ask before shell commands"},
+			{protocol.PermissionFullAccess, "Full access", "Run commands and edit files without asking"},
 		}
 
 		ui.Column(c).Fill().Padding(6, 16, 16, 16).Gap(10).Children(func() {
@@ -1207,12 +1331,16 @@ func renderAccessSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Pale
 				for _, opt := range options {
 					o := opt
 					selected := curPerm == o.mode
-					_, fg, _ := accessModeVisuals(p, o.mode)
+					_, icon, fg, _ := accessModeVisuals(p, o.mode)
 					row := umobile.ListRow(c.Key("access-"+string(o.mode)), umobile.RowOptions{
 						Title:    o.name,
 						Subtitle: o.desc,
 						Leading: func() {
-							ui.Box(c).Size(10, 10).Radius(5).Background(fg).Shrink(0)
+							if icon != nil {
+								ui.Icon(c, icon).FontSize(18).TextColor(fg)
+							} else {
+								ui.Box(c).Size(10, 10).Radius(5).Background(fg).Shrink(0)
+							}
 						},
 						Trailing: func() {
 							if selected {
@@ -1252,7 +1380,7 @@ func renderProjectHostSheet(c *ui.Context, st *state.AppState, s *Shell, p theme
 				th = found
 			}
 		}
-		_, _, _, _, curHostID, curProjID := activeComposerConfig(st, s, th)
+		_, _, _, _, _, curHostID, curProjID := activeComposerConfig(st, s, th)
 
 		ui.Column(c).Fill().Padding(6, 16, 16, 16).Gap(12).Children(func() {
 			ui.Text(c, "Project & host").FontSize(18).FontWeight(600).TextColor(p.Text)
@@ -1559,12 +1687,14 @@ func (s *Shell) currentChatThreadID(st *state.AppState) string {
 func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 	provID, modelID string,
 	effort protocol.ReasoningEffort,
+	speed protocol.ModelSpeed,
 	perm protocol.PermissionMode,
 	hostID, projID string,
 ) {
 	provID = s.DraftProviderID
 	modelID = s.DraftModelID
 	effort = s.DraftEffort
+	speed = s.DraftSpeed
 	perm = s.DraftPermission
 	hostID = s.DraftHostID
 	projID = s.DraftProjectID
@@ -1578,6 +1708,9 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 		}
 		if th.Effort != "" {
 			effort = th.Effort
+		}
+		if th.Speed != "" {
+			speed = th.Speed
 		}
 		if th.PermissionMode != "" {
 			perm = th.PermissionMode
@@ -1606,10 +1739,15 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 	if provID == "" {
 		provID = "claude"
 	}
-	if perm == "" {
+	if perm == "" || perm == protocol.PermissionPlan {
 		perm = protocol.PermissionSupervised
 	}
-	return provID, modelID, effort, perm, hostID, projID
+	if speed != protocol.ModelSpeedStandard {
+		if mod, ok := findMobileModelInfo(st, hostID, provID, modelID); !ok || !modelSupportsSpeed(mod, speed) {
+			speed = protocol.ModelSpeedStandard
+		}
+	}
+	return provID, modelID, effort, speed, perm, hostID, projID
 }
 
 func availableProviders(st *state.AppState, hostID string) []protocol.ProviderInfo {
@@ -1619,9 +1757,9 @@ func availableProviders(st *state.AppState, hostID string) []protocol.ProviderIn
 		}
 	}
 	return []protocol.ProviderInfo{
-		{ID: "claude", Name: "Claude Code"},
-		{ID: "codex", Name: "Codex"},
-		{ID: "antigravity", Name: "Antigravity"},
+		{ID: "claude", Name: theme.LabName("claude")},
+		{ID: "codex", Name: theme.LabName("codex")},
+		{ID: "antigravity", Name: theme.LabName("antigravity")},
 	}
 }
 
@@ -1650,6 +1788,48 @@ func availableModels(st *state.AppState, hostID, providerFilter string) []protoc
 	return filtered
 }
 
+func findMobileModelInfo(st *state.AppState, hostID, provID, modelID string) (protocol.ModelInfo, bool) {
+	models := availableModels(st, hostID, "")
+	for _, m := range models {
+		if m.ID == modelID && (provID == "" || m.ProviderID == provID) {
+			return m, true
+		}
+	}
+	for _, m := range models {
+		if m.ID == modelID {
+			return m, true
+		}
+	}
+	return protocol.ModelInfo{}, false
+}
+
+func modelHasAnySpeed(mod protocol.ModelInfo) bool {
+	for _, sp := range mod.Speeds {
+		if sp == protocol.ModelSpeedFast || sp == protocol.ModelSpeedUltrafast {
+			return true
+		}
+	}
+	return false
+}
+
+func modelSupportsSpeed(mod protocol.ModelInfo, sp protocol.ModelSpeed) bool {
+	if sp == protocol.ModelSpeedStandard {
+		return true
+	}
+	return slices.Contains(mod.Speeds, sp)
+}
+
+func speedModeVisuals(speed protocol.ModelSpeed) (label string, fg, bg ui.Color) {
+	switch speed {
+	case protocol.ModelSpeedUltrafast:
+		return "Superfast", theme.UltrafastColor, theme.UltrafastColor.Alpha(0.16)
+	case protocol.ModelSpeedFast:
+		return "Fast", theme.ElectricBlue, theme.ElectricBlue.Alpha(0.16)
+	default:
+		return "Standard", ui.Color{}, ui.Color{}
+	}
+}
+
 func shortModelLabel(st *state.AppState, hostID, modelID string) string {
 	if modelID == "" {
 		return "Model"
@@ -1671,16 +1851,7 @@ func shortName(s string) string {
 }
 
 func providerDisplayName(id string) string {
-	switch strings.ToLower(strings.TrimSpace(id)) {
-	case "claude":
-		return "Claude Code"
-	case "codex":
-		return "Codex"
-	case "antigravity":
-		return "Antigravity"
-	default:
-		return id
-	}
+	return theme.LabName(id)
 }
 
 func effortShortLabel(e protocol.ReasoningEffort) string {
@@ -1698,15 +1869,13 @@ func effortShortLabel(e protocol.ReasoningEffort) string {
 	}
 }
 
-func accessModeVisuals(p theme.Palette, mode protocol.PermissionMode) (label string, fg, bg ui.Color) {
+func accessModeVisuals(p theme.Palette, mode protocol.PermissionMode) (label string, icon *ui.SVG, fg, bg ui.Color) {
 	switch mode {
 	case protocol.PermissionAutoEdit:
-		return "Auto", p.Blue, p.InfoSoft
+		return "Approve for me", theme.GlitchedSVG("shield-check"), p.Blue, p.InfoSoft
 	case protocol.PermissionFullAccess:
-		return "Full", p.Danger, p.DangerSoft
-	case protocol.PermissionPlan:
-		return "Plan", p.AccentInk, p.AccentSoft
+		return "Full access", theme.GlitchedSVG("shield-warning"), p.Danger, p.DangerSoft
 	default:
-		return "Ask", p.TextMuted, p.SurfaceHover
+		return "Ask for approval", theme.GlitchedSVG("hand"), p.TextMuted, p.SurfaceHover
 	}
 }

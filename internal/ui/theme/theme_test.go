@@ -3,6 +3,7 @@ package theme_test
 import (
 	"image"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -171,7 +172,7 @@ func TestThemeComponentsAndGlitchedPrimitivesRenderHeadless(t *testing.T) {
 	}
 
 	tt := ui.NewTester(render, 720, 560)
-	for _, want := range []string{"Native Liquid Glass Surface", "Glitched Frosted Surface", "Ghost Action", "C", "X", "A"} {
+	for _, want := range []string{"Native Liquid Glass Surface", "Glitched Frosted Surface", "Ghost Action"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing expected text %q; texts=%q", want, tt.Texts())
 		}
@@ -256,4 +257,104 @@ func TestBuiltInPresetsAndThemeOverridesPropagation(t *testing.T) {
 	if px.R != wantBg.R || px.G != wantBg.G || px.B != wantBg.B {
 		t.Fatalf("rendered canvas pixel = (%d,%d,%d), want Forest Pine (%d,%d,%d)", px.R, px.G, px.B, wantBg.R, wantBg.G, wantBg.B)
 	}
+}
+
+func TestLabHelpersAndGlitchedSVGs(t *testing.T) {
+	cases := []struct {
+		id       string
+		name     string
+		subtitle string
+		color    ui.Color
+	}{
+		{"claude", "Anthropic", "Claude", ui.Hex("#d97757")},
+		{"codex", "OpenAI", "Codex", ui.Hex("#10a37f")},
+		{"antigravity", "Google", "Antigravity", ui.Hex("#1a73e8")},
+		{"gemini", "Google", "Gemini", ui.Hex("#4f7cf7")},
+		{"grok", "xAI", "Grok", ui.Hex("#2c2c31")},
+		{"custom", "Custom", "Custom", ui.Hex("#6b7280")},
+	}
+	for _, tc := range cases {
+		if got := theme.LabName(tc.id); got != tc.name {
+			t.Fatalf("LabName(%q) = %q, want %q", tc.id, got, tc.name)
+		}
+		if got := theme.LabSubtitle(tc.id); got != tc.subtitle {
+			t.Fatalf("LabSubtitle(%q) = %q, want %q", tc.id, got, tc.subtitle)
+		}
+		if got := theme.LabColor(tc.id); got != tc.color {
+			t.Fatalf("LabColor(%q) = %v, want %v", tc.id, got, tc.color)
+		}
+		if got := theme.LabSVG(tc.id); got == nil {
+			t.Fatalf("LabSVG(%q) returned nil", tc.id)
+		}
+	}
+	if theme.LabSVG("claude") == theme.LabSVG("codex") ||
+		theme.LabSVG("claude") == theme.LabSVG("gemini") ||
+		theme.LabSVG("gemini") != theme.LabSVG("antigravity") ||
+		theme.LabSVG("grok") == theme.LabSVG("claude") {
+		t.Fatal("unexpected LabSVG brand mark mapping")
+	}
+
+	if theme.ZapSVG(false) == nil || theme.ZapSVG(true) == nil || theme.ZapSVG(false) == theme.ZapSVG(true) {
+		t.Fatal("expected distinct non-nil outline and filled ZapSVG icons")
+	}
+
+	for _, name := range []string{"inbox", "clock", "check-circle", "hand", "shield-check", "shield-warning", "undo", "sparkles"} {
+		if got := theme.GlitchedSVG(name); got == nil {
+			t.Fatalf("GlitchedSVG(%q) returned nil", name)
+		}
+	}
+	if got := theme.GlitchedSVG("does-not-exist"); got != nil {
+		t.Fatalf("GlitchedSVG(does-not-exist) = %v, want nil", got)
+	}
+}
+
+func TestElectricBorderAndFXHelpersHeadless(t *testing.T) {
+	if theme.ElectricBlue != ui.Hex("#60c3ff") ||
+		theme.BoltGlow != ui.Hex("#3b9eff") ||
+		theme.BoltCore != ui.Hex("#e8f7ff") ||
+		theme.BoltCool != ui.Hex("#7a4dff") ||
+		theme.UltrafastColor != ui.Hex("#d946ef") ||
+		theme.UltraHot != ui.Hex("#fff5ff") ||
+		theme.UltraCool != ui.Hex("#a21caf") {
+		t.Fatal("unexpected exported electric color tokens")
+	}
+
+	since := time.Now().Add(-50 * time.Millisecond)
+	render := func(c *ui.Context) {
+		p := theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		ui.Column(c).Fill().Background(p.Canvas).Padding(24).Gap(16).Children(func() {
+			ui.Row(c).Gap(20).AlignItems(ui.Center).Children(func() {
+				ui.Box(c).Size(120, 32).Radius(7).Background(p.Surface).Center().Children(func() {
+					theme.ElectricBorder(c, "fast", since, 7)
+					ui.Icon(c, theme.ZapSVG(true)).FontSize(14).TextColor(theme.ElectricBlue)
+				})
+				ui.Box(c).Size(120, 32).Radius(7).Background(p.Surface).Center().Children(func() {
+					theme.ElectricBorder(c, "ultrafast", since, 7)
+					ui.Icon(c, theme.ZapSVG(true)).FontSize(14).TextColor(theme.UltrafastColor)
+				})
+				ui.Box(c).Size(80, 32).Radius(7).Background(p.Surface).Center().Children(func() {
+					theme.ElectricBorder(c, "standard", since, 7)
+					theme.ProviderTile(c, "grok", 22)
+				})
+			})
+			ui.Box(c).Size(240, 140).Background(p.Surface).Draw(func(p *ui.Painter, r ui.Rect) {
+				theme.DrawGlowDot(p, r.X+40, r.Y+70, 24, theme.BoltGlow, 0.7)
+				theme.DrawBoltStrike(p, r.X+90, r.Y+70, 16, 0.05, false)
+				theme.DrawBoltStrike(p, r.X+140, r.Y+70, 16, 0.05, true)
+				theme.DrawConfettiBurst(p, r.X+195, r.Y+70, 24, 32, 0.35, nil)
+				// Boundary progress values must be safe no-ops.
+				theme.DrawBoltStrike(p, r.X, r.Y, 16, 0, false)
+				theme.DrawBoltStrike(p, r.X, r.Y, 16, 1, true)
+				theme.DrawConfettiBurst(p, r.X, r.Y, 12, 24, 0, nil)
+				theme.DrawConfettiBurst(p, r.X, r.Y, 12, 24, 1, nil)
+			})
+		})
+	}
+
+	tt := ui.NewTester(render, 520, 280)
+	assertNonEmptyRGBA(t, tt.Image())
+
+	tt.SetDark(true)
+	tt.Frame()
+	assertNonEmptyRGBA(t, tt.Image())
 }

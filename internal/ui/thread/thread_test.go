@@ -318,9 +318,9 @@ func TestHomeViewEmptyProjectPickerModelAndSubmit(t *testing.T) {
 
 	tt := ui.NewTester(view, 1280, 840)
 
-	// 1. Empty project welcome picker should appear beside Glitched's quiet hero greeting.
-	if !tt.HasText("Link your first local repository") {
-		t.Fatalf("expected HomeWelcome empty project card; texts=%q", tt.Texts())
+	// 1. Even with 0 projects, HomeView stays uncluttered: no standalone welcome card.
+	if tt.HasText("Link your first local repository") {
+		t.Fatalf("expected standalone HomeWelcome card removed; texts=%q", tt.Texts())
 	}
 	if !tt.HasText("What should we build?") {
 		t.Fatalf("expected Glitched hero greeting 'What should we build?'; texts=%q", tt.Texts())
@@ -331,24 +331,33 @@ func TestHomeViewEmptyProjectPickerModelAndSubmit(t *testing.T) {
 	lightImg := tt.Image()
 	assertValidRGBA(t, lightImg)
 
-	// Add a project via the welcome card.
-	if err := tt.Click("Add Project"); err != nil {
-		t.Fatalf("click Add Project failed: %v", err)
+	// Add a project via the folded "+ Add project…" option inside the Project picker.
+	if err := tt.Click("Project: No project (Scratch)"); err != nil {
+		t.Fatalf("click Project picker failed: %v", err)
 	}
-	if len(st.Projects) != 1 || len(mb.createdProjects) != 1 {
-		t.Fatalf("expected 1 created project, got state=%d backend=%d", len(st.Projects), len(mb.createdProjects))
+	if err := tt.ChooseMenuItem("+ Add project…"); err != nil {
+		t.Fatalf("choose + Add project… failed: %v", err)
 	}
-	// Welcome card should dismiss once projects exist.
-	if tt.HasText("Link your first local repository") {
-		t.Fatalf("expected welcome card hidden after adding project")
+	tt.Frame()
+	if err := tt.Click("Repository path"); err != nil {
+		t.Fatalf("focus Repository path failed: %v", err)
+	}
+	tt.Type("/Users/dev/nova")
+	tt.Frame()
+	if err := tt.Click("Add project"); err != nil {
+		t.Fatalf("click Add project failed: %v", err)
+	}
+	tt.Frame()
+	if len(st.Projects) != 1 || len(mb.createdProjects) != 1 || mb.createdProjects[0].RootPath != "/Users/dev/nova" {
+		t.Fatalf("expected 1 created project for /Users/dev/nova, got state=%d backend=%+v", len(st.Projects), mb.createdProjects)
 	}
 
-	// 2. Open two-pane ModelPicker, switch family to Codex, and pick GPT-5.3 Codex.
+	// 2. Open two-pane ModelPicker, switch lab family to OpenAI, and pick GPT-5.3 Codex.
 	if err := tt.Click("Claude Opus 4.6"); err != nil {
 		t.Fatalf("click model picker failed: %v", err)
 	}
-	if err := tt.Click("Codex"); err != nil {
-		t.Fatalf("click Codex family failed: %v", err)
+	if err := tt.Click("OpenAI"); err != nil {
+		t.Fatalf("click OpenAI family failed: %v", err)
 	}
 	if err := tt.Click("GPT-5.3 Codex"); err != nil {
 		t.Fatalf("click Codex model failed: %v", err)
@@ -1274,15 +1283,15 @@ func TestHomeViewHydratedModelsAutoSelectAndNoGenericCLIDefault(t *testing.T) {
 		t.Fatalf("expected auto-selected live default model Fable 5.2 after hydration; texts=%q", tt.Texts())
 	}
 
-	// Open two-pane ModelPicker again: verify generic "CLI Default" is absent and switching to Codex sets both provider & model.
+	// Open two-pane ModelPicker again: verify generic "CLI Default" is absent and switching to OpenAI sets both provider & model.
 	if err := tt.Click("Fable 5.2"); err != nil {
 		t.Fatalf("click Fable 5.2 model picker failed: %v", err)
 	}
 	if tt.HasText("CLI Default") {
 		t.Fatalf("generic CLI Default must not appear in multi-provider ModelPicker; texts=%q", tt.Texts())
 	}
-	if err := tt.Click("Codex"); err != nil {
-		t.Fatalf("click Codex family failed: %v", err)
+	if err := tt.Click("OpenAI"); err != nil {
+		t.Fatalf("click OpenAI family failed: %v", err)
 	}
 	if err := tt.Click("GPT-6.2-Sol"); err != nil {
 		t.Fatalf("click GPT-6.2-Sol failed: %v", err)
@@ -1324,11 +1333,11 @@ func TestHomeViewProviderScopedFallbackWhenAuthenticatedZeroModels(t *testing.T)
 	}
 	tt := ui.NewTester(view, 1280, 840)
 
-	if !tt.HasText("Claude Code Default") {
-		t.Fatalf("expected provider-scoped fallback 'Claude Code Default'; texts=%q", tt.Texts())
+	if !tt.HasText("Anthropic Default") {
+		t.Fatalf("expected lab-scoped fallback 'Anthropic Default'; texts=%q", tt.Texts())
 	}
-	if tt.HasText("CLI Default") {
-		t.Fatalf("generic CLI Default must not appear; texts=%q", tt.Texts())
+	if tt.HasText("CLI Default") || tt.HasText("Claude Code Default") {
+		t.Fatalf("generic CLI Default or legacy Claude Code Default must not appear; texts=%q", tt.Texts())
 	}
 }
 
@@ -1369,15 +1378,20 @@ func TestHomeViewScratchHidesRunOnBranchExistingWorktreesAndCreateError(t *testi
 		t.Fatalf("expected Scratch workspace label when ProjectID is empty; texts=%q", tt.Texts())
 	}
 
-	// 2. "+ Add project folder…" inside ProjectSelect invokes OnAddProjectFolder and creates project.
+	// 2. "+ Add project…" inside ProjectSelect toggles the compact inline Add project panel,
+	// whose Browse… button invokes OnAddProjectFolder and creates the project.
 	thread.OnAddProjectFolder = func(cb func(path string)) {
 		cb("/tmp/demo-repo")
 	}
 	if err := tt.Click("Project: No project (Scratch)"); err != nil {
 		t.Fatalf("click ProjectSelect failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("+ Add project folder…"); err != nil {
-		t.Fatalf("choose + Add project folder… failed: %v", err)
+	if err := tt.ChooseMenuItem("+ Add project…"); err != nil {
+		t.Fatalf("choose + Add project… failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Browse…"); err != nil {
+		t.Fatalf("click Browse… in inline Add project panel failed: %v", err)
 	}
 	tt.Frame()
 	if len(mb.createdProjects) != 1 || mb.createdProjects[0].RootPath != "/tmp/demo-repo" {
@@ -2037,37 +2051,40 @@ func TestGlitchedTwoPaneModelPickerHoverClickAndEffort(t *testing.T) {
 		t.Fatalf("expected trigger button with Claude Opus 4.6 and Med pill; texts=%q", tt.Texts())
 	}
 
-	// 2. Open two-pane popover: all 3 live provider families appear in the left rail.
+	// 2. Open two-pane popover: all 3 live lab families appear in the left rail (Anthropic, OpenAI, Google).
 	if err := tt.Click("Model: Claude Opus 4.6"); err != nil {
 		t.Fatalf("open two-pane model picker failed: %v", err)
 	}
-	if !tt.HasText("Claude Code") || !tt.HasText("Codex") || !tt.HasText("Antigravity") {
-		t.Fatalf("expected all 3 provider families in left pane; texts=%q", tt.Texts())
+	if !tt.HasText("Anthropic") || !tt.HasText("OpenAI") || !tt.HasText("Google") {
+		t.Fatalf("expected all 3 lab families (Anthropic, OpenAI, Google) in left pane; texts=%q", tt.Texts())
+	}
+	if tt.HasText("Claude Code") || tt.HasText("Antigravity") {
+		t.Fatalf("expected legacy provider names replaced by real lab names; texts=%q", tt.Texts())
 	}
 	if !tt.HasText("Claude Haiku 4.5") {
-		t.Fatalf("expected Claude models in right pane initially; texts=%q", tt.Texts())
+		t.Fatalf("expected Anthropic models in right pane initially; texts=%q", tt.Texts())
 	}
 	if !tt.HasText("Effort") || !tt.HasText("Low") || !tt.HasText("High") || !tt.HasText("Max") {
 		t.Fatalf("expected Effort segmented bar inside model popover; texts=%q", tt.Texts())
 	}
 
-	// 3. Hovering a family in the left column switches the active family in the right column.
-	codexRect, ok := tt.Find("Codex")
+	// 3. Hovering a lab family in the left column switches the active family in the right column.
+	openaiRect, ok := tt.Find("OpenAI")
 	if !ok {
-		t.Fatalf("could not locate Codex family row in left column")
+		t.Fatalf("could not locate OpenAI family row in left column")
 	}
-	tt.Move(codexRect.X+codexRect.W/2, codexRect.Y+codexRect.H/2)
+	tt.Move(openaiRect.X+openaiRect.W/2, openaiRect.Y+openaiRect.H/2)
 	tt.Frame()
 	if !tt.HasText("GPT-5.3 Codex") {
-		t.Fatalf("expected hovering Codex family to show GPT-5.3 Codex; texts=%q", tt.Texts())
+		t.Fatalf("expected hovering OpenAI family to show GPT-5.3 Codex; texts=%q", tt.Texts())
 	}
 
-	// 4. Clicking Antigravity switches to Antigravity models; choosing Effort -> High persists via UpdateThread.
-	if err := tt.Click("Antigravity"); err != nil {
-		t.Fatalf("click Antigravity family failed: %v", err)
+	// 4. Clicking Google switches to Google models; choosing Effort -> High persists via UpdateThread.
+	if err := tt.Click("Google"); err != nil {
+		t.Fatalf("click Google family failed: %v", err)
 	}
 	if !tt.HasText("Gemini 3 Pro") || !tt.HasText("Gemini 3 Flash") {
-		t.Fatalf("expected Antigravity models in right column; texts=%q", tt.Texts())
+		t.Fatalf("expected Google models in right column; texts=%q", tt.Texts())
 	}
 	if err := tt.Click("High"); err != nil {
 		t.Fatalf("click High effort failed: %v", err)
@@ -2105,14 +2122,17 @@ func TestGlitchedAccessPickerModesEffectsAndReduceMotion(t *testing.T) {
 	}
 	tt := ui.NewTester(view, 1280, 840)
 
-	// Open Glitched Access popover and verify all 4 modes + descriptions.
+	// Open Glitched Access popover and verify strictly the 3 Glitched modes (no "Plan only").
 	if err := tt.Click("Permissions: Ask for approval"); err != nil {
 		t.Fatalf("click access picker failed: %v", err)
 	}
-	for _, want := range []string{"Ask for approval", "Approve for me", "Full access", "Plan only"} {
+	for _, want := range []string{"Ask for approval", "Approve for me", "Full access"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected access mode %q in popover; texts=%q", want, tt.Texts())
 		}
+	}
+	if tt.HasText("Plan only") {
+		t.Fatalf("did not expect Plan only in access popover; texts=%q", tt.Texts())
 	}
 
 	// Switch to Approve for me (teal scan sweep) and advance animation frames.
@@ -2134,20 +2154,20 @@ func TestGlitchedAccessPickerModesEffectsAndReduceMotion(t *testing.T) {
 	tt.Frame()
 	assertValidRGBA(t, tt.Image())
 
-	// Switch to Plan only with ReduceMotion enabled and Light mode -> clean static render.
+	// Switch back to Ask for approval with ReduceMotion enabled and Light mode -> clean static render.
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.SetDark(false)
 	tt.Frame()
 	if err := tt.Click("Permissions: Full access"); err != nil {
 		t.Fatalf("open access picker in ReduceMotion failed: %v", err)
 	}
-	if err := tt.Click("Plan only"); err != nil {
-		t.Fatalf("select Plan only failed: %v", err)
+	if err := tt.Click("Ask for approval"); err != nil {
+		t.Fatalf("select Ask for approval failed: %v", err)
 	}
 	tt.Advance(120 * time.Millisecond)
 	tt.Frame()
-	if !tt.HasText("Plan only") || st.Preferences.DefaultPermissions != protocol.PermissionPlan {
-		t.Fatalf("expected Plan only selected, got %q; texts=%q", st.Preferences.DefaultPermissions, tt.Texts())
+	if !tt.HasText("Ask for approval") || st.Preferences.DefaultPermissions != protocol.PermissionSupervised {
+		t.Fatalf("expected Ask for approval selected, got %q; texts=%q", st.Preferences.DefaultPermissions, tt.Texts())
 	}
 	assertValidRGBA(t, tt.Image())
 
@@ -2272,6 +2292,312 @@ func TestGlitchedHeroViewShimmerThinkingQueueAndStop(t *testing.T) {
 	}
 	if len(mb.stoppedThreads) != 1 || mb.stoppedThreads[0].ThreadID != tid {
 		t.Fatalf("expected StopThread RPC on circular Stop click, got %+v", mb.stoppedThreads)
+	}
+	assertValidRGBA(t, ct.Image())
+}
+
+func TestModelPickerFastAndSuperfastModesAndRPC(t *testing.T) {
+	mb := &mockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.Projects = []protocol.Project{{ID: "p1", Name: "nova", RootPath: "/tmp/nova", DefaultBranch: "main"}}
+	st.SetProviders([]protocol.ProviderInfo{
+		{
+			ID:            "claude",
+			Name:          "Claude Code",
+			Available:     true,
+			Authenticated: true,
+			DefaultModel:  "claude-opus-4-6",
+			Models: []protocol.ModelInfo{
+				{
+					ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6",
+					Enabled: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast},
+				},
+			},
+		},
+		{
+			ID:            "codex",
+			Name:          "Codex",
+			Available:     true,
+			Authenticated: true,
+			DefaultModel:  "gpt-5.3-codex",
+			Models: []protocol.ModelInfo{
+				{
+					ID: "gpt-5.3-codex", ProviderID: "codex", Name: "GPT-5.3 Codex",
+					Enabled: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast},
+				},
+			},
+		},
+		{
+			ID:            "antigravity",
+			Name:          "Antigravity",
+			Available:     true,
+			Authenticated: true,
+			DefaultModel:  "gemini-3-pro",
+			Models: []protocol.ModelInfo{
+				{
+					ID: "gemini-3-pro", ProviderID: "antigravity", Name: "Gemini 3 Pro",
+					Enabled: true, Speeds: nil,
+				},
+			},
+		},
+		{
+			ID:            "grok",
+			Name:          "Grok",
+			Available:     true,
+			Authenticated: true,
+			DefaultModel:  "grok-4",
+			Models: []protocol.ModelInfo{
+				{ID: "grok-4", ProviderID: "grok", Name: "Grok 4", Enabled: true},
+			},
+		},
+	})
+
+	// 1. HomeView: Anthropic model supports only Fast (no Superfast).
+	ht := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, st.ResolvedAccentColor())
+		thread.HomeView(c, st)
+	}, 1280, 840)
+
+	if err := ht.Click("Model: Claude Opus 4.6"); err != nil {
+		t.Fatalf("open Home model picker: %v", err)
+	}
+	// Verify all 4 real lab names appear in the left rail.
+	for _, lab := range []string{"Anthropic", "OpenAI", "Google", "xAI"} {
+		if !ht.HasText(lab) {
+			t.Fatalf("expected lab name %q in model picker; texts=%q", lab, ht.Texts())
+		}
+	}
+	if !ht.HasText("Fast") {
+		t.Fatalf("expected Fast toggle for fast-capable Anthropic model; texts=%q", ht.Texts())
+	}
+	if ht.HasText("Superfast") {
+		t.Fatalf("did not expect Superfast toggle when model only supports Fast; texts=%q", ht.Texts())
+	}
+	// Toggle Fast ON and advance frame for DrawBoltStrike + ElectricBorder.
+	if err := ht.Click("Fast"); err != nil {
+		t.Fatalf("click Fast toggle: %v", err)
+	}
+	ht.Advance(60 * time.Millisecond)
+	ht.Frame()
+	assertValidRGBA(t, ht.Image())
+
+	// Close popover and launch a thread: Speed=fast must flow into ThreadCreateParams.
+	ht.Key(0, ui.KeyEscape)
+	ht.Frame()
+	if err := ht.Click("Ask anything, / for commands, @ for context"); err != nil {
+		t.Fatalf("focus Home composer: %v", err)
+	}
+	ht.Type("Ship fast mode")
+	if err := ht.Click("Start"); err != nil {
+		t.Fatalf("click Start: %v", err)
+	}
+	if len(mb.createdThreads) != 1 || mb.createdThreads[0].Speed != protocol.ModelSpeedFast {
+		t.Fatalf("expected ThreadCreateParams.Speed=fast, got %+v", mb.createdThreads)
+	}
+
+	// 2. ChatView: Hydrate Ultrafast from Thread.Speed on OpenAI model supporting [fast, ultrafast].
+	tid := "th-speed-1"
+	st.UpsertThread(protocol.Thread{
+		ID:         tid,
+		ProjectID:  "p1",
+		Title:      "Speed test thread",
+		Status:     protocol.ThreadStatusIdle,
+		ProviderID: "codex",
+		ModelID:    "gpt-5.3-codex",
+		Effort:     protocol.EffortMedium,
+		Speed:      protocol.ModelSpeedUltrafast,
+	})
+	ct := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, st.ResolvedAccentColor())
+		thread.ChatView(c, st, tid)
+	}, 1180, 820)
+
+	// Send message: hydrated Speed=ultrafast must flow into MessageSendParams.
+	if err := ct.Click("Ask anything, / for commands, @ for context"); err != nil {
+		t.Fatalf("focus Chat composer: %v", err)
+	}
+	ct.Type("Run ultrafast check")
+	if err := ct.Click("Send"); err != nil {
+		t.Fatalf("click Send: %v", err)
+	}
+	if len(mb.sentMessages) != 1 || mb.sentMessages[0].Speed != protocol.ModelSpeedUltrafast {
+		t.Fatalf("expected MessageSendParams.Speed=ultrafast, got %+v", mb.sentMessages)
+	}
+
+	// Open ModelPicker: both Fast and Superfast must appear for GPT-5.3 Codex.
+	if err := ct.Click("Model: GPT-5.3 Codex"); err != nil {
+		t.Fatalf("open Chat model picker: %v", err)
+	}
+	if !ct.HasText("Fast") || !ct.HasText("Superfast") {
+		t.Fatalf("expected both Fast and Superfast toggles for GPT-5.3 Codex; texts=%q", ct.Texts())
+	}
+
+	// Clicking Superfast while active toggles back to Standard and persists via UpdateThread.
+	if err := ct.Click("Superfast"); err != nil {
+		t.Fatalf("toggle Superfast off: %v", err)
+	}
+	if len(mb.updatedThreads) != 1 || mb.updatedThreads[0].Speed == nil || *mb.updatedThreads[0].Speed != protocol.ModelSpeedStandard {
+		t.Fatalf("expected UpdateThread clearing Speed to standard, got %+v", mb.updatedThreads)
+	}
+
+	// Toggle Superfast back ON with ReduceMotion -> clean static electric border + UpdateThread.
+	ct.SetPreferences(ui.Preferences{ReduceMotion: true})
+	ct.Frame()
+	if err := ct.Click("Superfast"); err != nil {
+		t.Fatalf("toggle Superfast on: %v", err)
+	}
+	if len(mb.updatedThreads) != 2 || mb.updatedThreads[1].Speed == nil || *mb.updatedThreads[1].Speed != protocol.ModelSpeedUltrafast {
+		t.Fatalf("expected UpdateThread with Speed=ultrafast, got %+v", mb.updatedThreads)
+	}
+	ct.Advance(60 * time.Millisecond)
+	ct.Frame()
+	assertValidRGBA(t, ct.Image())
+
+	// Switch to Google -> Gemini 3 Pro (no speeds): Speed must auto-clear to Standard and hide speed toggles.
+	if err := ct.Click("Google"); err != nil {
+		t.Fatalf("click Google lab: %v", err)
+	}
+	if err := ct.Click("Gemini 3 Pro"); err != nil {
+		t.Fatalf("click Gemini 3 Pro: %v", err)
+	}
+	if len(mb.updatedThreads) != 3 || mb.updatedThreads[2].Speed == nil || *mb.updatedThreads[2].Speed != protocol.ModelSpeedStandard {
+		t.Fatalf("expected switching to non-speed model to clear Speed via UpdateThread, got %+v", mb.updatedThreads)
+	}
+	if err := ct.Click("Model: Gemini 3 Pro"); err != nil {
+		t.Fatalf("re-open model picker on Gemini 3 Pro: %v", err)
+	}
+	if ct.HasText("Fast") || ct.HasText("Superfast") {
+		t.Fatalf("expected Fast and Superfast toggles hidden for non-speed model; texts=%q", ct.Texts())
+	}
+}
+
+func TestLegacyPermissionPlanDisplaysAsAskForApproval(t *testing.T) {
+	mb := &mockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	tid := "th-legacy-plan"
+	st.UpsertThread(protocol.Thread{
+		ID:             tid,
+		Title:          "Legacy plan thread",
+		Status:         protocol.ThreadStatusIdle,
+		PermissionMode: protocol.PermissionPlan,
+	})
+
+	ct := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, st.ResolvedAccentColor())
+		thread.ChatView(c, st, tid)
+	}, 1080, 820)
+
+	// Legacy PermissionPlan thread displays cleanly as "Ask for approval" in the access picker.
+	if !ct.HasText("Ask for approval") {
+		t.Fatalf("expected legacy PermissionPlan thread to display 'Ask for approval'; texts=%q", ct.Texts())
+	}
+	if ct.HasText("Plan only") {
+		t.Fatalf("did not expect 'Plan only' text; texts=%q", ct.Texts())
+	}
+	if err := ct.Click("Permissions: Ask for approval"); err != nil {
+		t.Fatalf("open access picker: %v", err)
+	}
+	if ct.HasText("Plan only") {
+		t.Fatalf("did not expect 'Plan only' option in access popover; texts=%q", ct.Texts())
+	}
+	for _, want := range []string{"Ask for approval", "Approve for me", "Full access"} {
+		if !ct.HasText(want) {
+			t.Fatalf("expected %q in access popover; texts=%q", want, ct.Texts())
+		}
+	}
+}
+
+func TestHomeViewFoldedAddProjectNoManageMachinesAndWindWake(t *testing.T) {
+	origHook := thread.OnAddProjectFolder
+	t.Cleanup(func() { thread.OnAddProjectFolder = origHook })
+	thread.OnAddProjectFolder = nil
+
+	mb := &mockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.Preferences.WindBackground = true
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "Local Mac", Kind: protocol.HostKindLocal, IsLocal: true, Status: protocol.HostStatusOnline, Enabled: true},
+		{ID: "host-remote-1", Name: "gpu-box", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Enabled: true},
+	}
+
+	ht := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, st.ResolvedAccentColor())
+		thread.HomeView(c, st)
+	}, 1280, 840)
+
+	// 1. No standalone onboarding card even when 0 projects exist.
+	if ht.HasText("Link your first local repository") {
+		t.Fatalf("expected no standalone onboarding card on HomeView; texts=%q", ht.Texts())
+	}
+
+	// 2. Host picker menu does NOT contain "Manage machines & sandboxes…".
+	if err := ht.Click("Host: Local Mac"); err != nil {
+		t.Fatalf("open Host picker: %v", err)
+	}
+	if err := ht.ChooseMenuItem("Manage machines & sandboxes…"); err == nil {
+		t.Fatalf("expected 'Manage machines & sandboxes…' removed from Host picker menu")
+	}
+	ht.Key(0, ui.KeyEscape)
+	ht.Frame()
+
+	// 3. Project picker menu does NOT contain "Manage machines & sandboxes…" and opens inline Add project strip.
+	if err := ht.Click("Project: No project (Scratch)"); err != nil {
+		t.Fatalf("open Project picker: %v", err)
+	}
+	if err := ht.ChooseMenuItem("Manage machines & sandboxes…"); err == nil {
+		t.Fatalf("expected 'Manage machines & sandboxes…' removed from Project picker menu")
+	}
+	if err := ht.ChooseMenuItem("+ Add project…"); err != nil {
+		t.Fatalf("choose '+ Add project…' failed: %v", err)
+	}
+	ht.Frame()
+	if !ht.HasText("Add project") {
+		t.Fatalf("expected inline Add project panel; texts=%q", ht.Texts())
+	}
+
+	// Close button dismisses the inline strip.
+	if err := ht.Click("Close add project"); err != nil {
+		t.Fatalf("click Close add project: %v", err)
+	}
+	ht.Frame()
+	if ht.HasText("Repository path") {
+		t.Fatalf("expected inline Add project strip closed; texts=%q", ht.Texts())
+	}
+
+	// 4. Typing in the composer wakes the Wind background (st.WakeWind increments WindWakeSeq).
+	beforeWake := st.WindWakeSeq
+	if err := ht.Click("Ask anything, / for commands, @ for context"); err != nil {
+		t.Fatalf("focus Home composer: %v", err)
+	}
+	ht.Type("hello wind")
+	ht.Frame()
+	if st.WindWakeSeq <= beforeWake {
+		t.Fatalf("expected typing in composer to call st.WakeWind() (before=%d, after=%d)", beforeWake, st.WindWakeSeq)
+	}
+	assertValidRGBA(t, ht.Image())
+
+	// 5. ChatView with WindBackground=true renders cleanly and wakes wind on keystrokes too.
+	tid := "th-wind-1"
+	st.UpsertThread(protocol.Thread{
+		ID:     tid,
+		Title:  "Wind chat",
+		Status: protocol.ThreadStatusIdle,
+	})
+	ct := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, st.ResolvedAccentColor())
+		thread.ChatView(c, st, tid)
+	}, 1080, 820)
+	beforeChatWake := st.WindWakeSeq
+	if err := ct.Click("Ask anything, / for commands, @ for context"); err != nil {
+		t.Fatalf("focus Chat composer: %v", err)
+	}
+	ct.Type("stir")
+	ct.Frame()
+	if st.WindWakeSeq <= beforeChatWake {
+		t.Fatalf("expected typing in ChatView composer to call st.WakeWind() (before=%d, after=%d)", beforeChatWake, st.WindWakeSeq)
 	}
 	assertValidRGBA(t, ct.Image())
 }

@@ -26,6 +26,10 @@ type mockMobileBackend struct {
 	stopped      []string
 	rpcCalls     []rpcCallRecord
 	prefsUpdated []protocol.AppPreferences
+	cliChecks    []protocol.ProviderCheckUpdatesParams
+	cliUpdates   []protocol.CLIUpdateStatus
+	cliUpdateReq []protocol.ProviderUpdateCLIParams
+	cliUpdateRes map[string]protocol.ProviderUpdateCLIResult
 	threads      []protocol.Thread
 	projects     []protocol.Project
 	providers    []protocol.ProviderInfo
@@ -162,6 +166,37 @@ func (m *mockMobileBackend) UpdateSettings(_ context.Context, prefs protocol.App
 	defer m.mu.Unlock()
 	m.prefsUpdated = append(m.prefsUpdated, prefs)
 	return prefs, nil
+}
+
+func (m *mockMobileBackend) CheckCLIUpdates(_ context.Context, p protocol.ProviderCheckUpdatesParams) (*protocol.ProviderCheckUpdatesResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cliChecks = append(m.cliChecks, p)
+	out := make([]protocol.CLIUpdateStatus, len(m.cliUpdates))
+	copy(out, m.cliUpdates)
+	return &protocol.ProviderCheckUpdatesResult{Updates: out}, nil
+}
+
+func (m *mockMobileBackend) UpdateProviderCLI(_ context.Context, p protocol.ProviderUpdateCLIParams) (*protocol.ProviderUpdateCLIResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cliUpdateReq = append(m.cliUpdateReq, p)
+	key := p.HostID + "|" + p.Provider
+	if m.cliUpdateRes != nil {
+		if res, ok := m.cliUpdateRes[key]; ok {
+			resCopy := res
+			return &resCopy, nil
+		}
+	}
+	return &protocol.ProviderUpdateCLIResult{
+		Status: protocol.CLIUpdateStatus{
+			HostID:    p.HostID,
+			Provider:  p.Provider,
+			Installed: "2.0.0",
+			Latest:    "2.0.0",
+			Available: false,
+		},
+	}, nil
 }
 
 type mockMobileHubs struct {
@@ -442,7 +477,7 @@ func TestOpenThreadSendMessageAndBottomSheets(t *testing.T) {
 		t.Fatalf("expected DraftEffort=high, got %q", sh.DraftEffort)
 	}
 
-	tapByLabel(t, tt, "GPT-5 Codex, Codex")
+	tapByLabel(t, tt, "GPT-5 Codex, OpenAI")
 	advanceFrames(tt, 1*time.Second)
 	if sh.DraftModelID != "gpt-5-codex" || sh.DraftProviderID != "codex" {
 		t.Fatalf("expected codex/gpt-5-codex selected, got %q/%q", sh.DraftProviderID, sh.DraftModelID)
@@ -452,13 +487,13 @@ func TestOpenThreadSendMessageAndBottomSheets(t *testing.T) {
 	}
 
 	// Open Access bottom sheet, pick Full access.
-	tapByLabel(t, tt, "Access Ask")
+	tapByLabel(t, tt, "Access Ask for approval")
 	if !sh.AccessSheetOpen {
 		t.Fatalf("expected AccessSheetOpen=true")
 	}
 	advanceFrames(tt, 1*time.Second)
 
-	tapByLabel(t, tt, "Full, Run commands and edit files without asking")
+	tapByLabel(t, tt, "Full access, Run commands and edit files without asking")
 	advanceFrames(tt, 1*time.Second)
 	if sh.DraftPermission != protocol.PermissionFullAccess {
 		t.Fatalf("expected PermissionFullAccess, got %q", sh.DraftPermission)
@@ -579,15 +614,9 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 	}
 
 	// Scroll down to Appearance section on 390x844 phone screen.
-	tt.FingerDown(195, 700)
+	sh.MachinesScroll.Y = 360
 	tt.Frame()
-	for y := float32(660); y >= 180; y -= 40 {
-		tt.FingerMove(195, y)
-		tt.Frame()
-		tt.Advance(16 * time.Millisecond)
-	}
-	tt.FingerUp(195, 180)
-	advanceFrames(tt, 600*time.Millisecond)
+	tt.Frame()
 
 	// Toggle Dark theme mode and Teal accent swatch.
 	tapByLabel(t, tt, "Dark")
@@ -686,5 +715,361 @@ func TestClarifyTakeoverAndProjectSheet(t *testing.T) {
 	}
 	if sh.ProjectSheetOpen {
 		t.Fatalf("expected ProjectSheetOpen=false after attaching path")
+	}
+}
+
+func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
+	be := &mockMobileBackend{}
+	hubs := &mockMobileHubs{}
+	st := seededAppState(be, hubs)
+	// Seed legacy PermissionPlan to ensure it maps cleanly to Ask for approval.
+	st.Threads[0].PermissionMode = protocol.PermissionPlan
+
+	sh := NewShell()
+	sh.ActiveThreadID = "th-1"
+	sh.LastThreadID = "th-1"
+	sh.MessagesLoaded["th-1"] = true
+
+	tt := newPhoneTester(st, sh)
+
+	// Composer pill shows Ask for approval (never Plan / Plan only).
+	if _, ok := tt.Find("Access Ask for approval"); !ok {
+		t.Fatalf("expected legacy Plan thread normalized to 'Access Ask for approval'; texts=%q", tt.Texts())
+	}
+
+	tapByLabel(t, tt, "Access Ask for approval")
+	advanceFrames(tt, 600*time.Millisecond)
+
+	for _, want := range []string{"Ask for approval", "Approve for me", "Full access"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected access option %q; texts=%q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("Plan") || tt.HasText("Plan only") {
+		t.Fatalf("expected no Plan / Plan only option in mobile access picker; texts=%q", tt.Texts())
+	}
+
+	tapByLabel(t, tt, "Approve for me, Edit files automatically; ask before shell commands")
+	advanceFrames(tt, 600*time.Millisecond)
+	if sh.DraftPermission != protocol.PermissionAutoEdit {
+		t.Fatalf("expected PermissionAutoEdit, got %q", sh.DraftPermission)
+	}
+}
+
+func TestMobileLabNamesAndFastSuperfastSpeedModes(t *testing.T) {
+	be := &mockMobileBackend{}
+	hubs := &mockMobileHubs{}
+	st := seededAppState(be, hubs)
+	st.SetProviders([]protocol.ProviderInfo{
+		{
+			ID:   "claude",
+			Name: "Claude Code",
+			Models: []protocol.ModelInfo{
+				{
+					ID:         "claude-opus-4-6",
+					ProviderID: "claude",
+					Name:       "Claude Opus 4.6",
+					Enabled:    true,
+					Speeds:     []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast},
+				},
+			},
+		},
+		{
+			ID:   "codex",
+			Name: "Codex",
+			Models: []protocol.ModelInfo{
+				{
+					ID:         "gpt-5-codex",
+					ProviderID: "codex",
+					Name:       "GPT-5 Codex",
+					Enabled:    true,
+					// No Speeds supported!
+				},
+			},
+		},
+		{
+			ID:   "antigravity",
+			Name: "Antigravity",
+			Models: []protocol.ModelInfo{
+				{
+					ID:         "gemini-2.5-pro",
+					ProviderID: "antigravity",
+					Name:       "Gemini 2.5 Pro",
+					Enabled:    true,
+					Speeds:     []protocol.ModelSpeed{protocol.ModelSpeedFast},
+				},
+			},
+		},
+	})
+	st.Threads[0].ProviderID = "claude"
+	st.Threads[0].ModelID = "claude-opus-4-6"
+
+	sh := NewShell()
+	sh.ActiveThreadID = "th-1"
+	sh.LastThreadID = "th-1"
+	sh.MessagesLoaded["th-1"] = true
+
+	tt := newPhoneTester(st, sh)
+
+	// Open model sheet on Anthropic model that supports Fast + Superfast.
+	tapByLabel(t, tt, "Model Claude Opus 4.6")
+	advanceFrames(tt, 600*time.Millisecond)
+
+	// Verify real lab names (Anthropic, OpenAI, Google) and Speed toggles.
+	for _, want := range []string{"Anthropic", "OpenAI", "Google", "Fast", "Superfast"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in mobile model sheet; texts=%q", want, tt.Texts())
+		}
+	}
+
+	// Pick Superfast -> calls UpdateThread with Speed=ultrafast and displays electric Speed Superfast pill.
+	tapByLabel(t, tt, "Superfast")
+	if sh.DraftSpeed != protocol.ModelSpeedUltrafast {
+		t.Fatalf("expected DraftSpeed=ultrafast, got %q", sh.DraftSpeed)
+	}
+	be.mu.Lock()
+	updCount := len(be.updated)
+	var lastUpd protocol.ThreadUpdateParams
+	if updCount > 0 {
+		lastUpd = be.updated[updCount-1]
+	}
+	be.mu.Unlock()
+	if updCount == 0 || lastUpd.Speed == nil || *lastUpd.Speed != protocol.ModelSpeedUltrafast {
+		t.Fatalf("expected UpdateThread with Speed=ultrafast, got %+v", lastUpd)
+	}
+
+	// Close sheet and verify electric lightning pill + SendMessage carries Speed.
+	sh.ModelSheetOpen = false
+	advanceFrames(tt, 1*time.Second)
+	if _, ok := tt.Find("Speed Superfast"); !ok {
+		t.Fatalf("expected electric 'Speed Superfast' pill in composer; texts=%q", tt.Texts())
+	}
+
+	sh.DraftText = "Run ultrafast build"
+	tt.Frame()
+	tapByLabel(t, tt, "Send message")
+	be.mu.Lock()
+	sent := append([]protocol.MessageSendParams(nil), be.sent...)
+	be.mu.Unlock()
+	if len(sent) != 1 || sent[0].Speed != protocol.ModelSpeedUltrafast {
+		t.Fatalf("expected SendMessage with Speed=ultrafast, got %+v", sent)
+	}
+
+	// Switch to GPT-5 Codex (no Speeds supported) -> Speed resets to standard and toggles hide.
+	tapByLabel(t, tt, "Model Claude Opus 4.6")
+	advanceFrames(tt, 600*time.Millisecond)
+	tapByLabel(t, tt, "GPT-5 Codex, OpenAI")
+	advanceFrames(tt, 600*time.Millisecond)
+	if sh.DraftSpeed != protocol.ModelSpeedStandard {
+		t.Fatalf("expected DraftSpeed cleared on unsupported model, got %q", sh.DraftSpeed)
+	}
+	tapByLabel(t, tt, "Model GPT-5 Codex")
+	advanceFrames(tt, 600*time.Millisecond)
+	if tt.HasText("Superfast") || tt.HasText("Fast") {
+		t.Fatalf("expected no Fast/Superfast toggles for model without Speeds; texts=%q", tt.Texts())
+	}
+
+	// Creating a new thread with Fast enabled passes Speed on CreateThread.
+	sh.ModelSheetOpen = false
+	advanceFrames(tt, 1*time.Second)
+	sh.ActiveThreadID = ""
+	sh.ComposingNew = true
+	sh.DraftProviderID = "antigravity"
+	sh.DraftModelID = "gemini-2.5-pro"
+	sh.DraftSpeed = protocol.ModelSpeedFast
+	sh.DraftText = "Start fast thread"
+	tt.Frame()
+	tapByLabel(t, tt, "Send message")
+	be.mu.Lock()
+	created := append([]protocol.ThreadCreateParams(nil), be.created...)
+	be.mu.Unlock()
+	if len(created) != 1 || created[0].Speed != protocol.ModelSpeedFast {
+		t.Fatalf("expected CreateThread with Speed=fast, got %+v", created)
+	}
+}
+
+func TestMobileActivityBucketsSnoozeSettleAndCaptainsUntouched(t *testing.T) {
+	be := &mockMobileBackend{}
+	hubs := &mockMobileHubs{}
+	st := seededAppState(be, hubs)
+	now := time.Now()
+	st.Threads = []protocol.Thread{
+		{ID: "th-inbox", Title: "Review PR", ProjectID: "proj-1", Status: protocol.ThreadStatusIdle, Disposition: protocol.DispositionOpen, UpdatedAt: now},
+		{ID: "th-working", Title: "Build server", ProjectID: "proj-1", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-9", UpdatedAt: now},
+		{ID: "cap-in-threads", Kind: protocol.ThreadKindCaptain, Title: "Nightly Captain", Status: protocol.ThreadStatusIdle, UpdatedAt: now},
+	}
+
+	sh := NewShell()
+	tt := newPhoneTester(st, sh)
+
+	// Inbox shows normal open thread, NOT working thread and NOT Captain.
+	if !tt.HasText("Review PR") {
+		t.Fatalf("expected Review PR in Inbox; texts=%q", tt.Texts())
+	}
+	if tt.HasText("Build server") || tt.HasText("Nightly Captain") {
+		t.Fatalf("expected working thread and Captain excluded from Inbox; texts=%q", tt.Texts())
+	}
+
+	// Working bucket shows working thread only.
+	tapByLabel(t, tt, "Filter Working")
+	if !tt.HasText("Build server") || tt.HasText("Review PR") {
+		t.Fatalf("expected only Build server in Working bucket; texts=%q", tt.Texts())
+	}
+
+	// Return to Inbox and open Snooze sheet -> tap Later today.
+	tapByLabel(t, tt, "Filter Inbox")
+	tapByLabel(t, tt, "Snooze Review PR")
+	advanceFrames(tt, 600*time.Millisecond)
+	for _, want := range []string{"☕ Later today", "🌙 Tomorrow", "🏝 Next week"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected snooze preset %q; texts=%q", want, tt.Texts())
+		}
+	}
+	tapByLabel(t, tt, "☕ Later today, "+computeMobileSnoozeUntil(tt.Now(), "later").Format("3:04 PM"))
+	advanceFrames(tt, 1*time.Second)
+
+	// Inbox is now empty -> exact copy "Inbox zero. Nothing needs you."
+	if !tt.HasText("Inbox zero. Nothing needs you.") {
+		t.Fatalf("expected 'Inbox zero. Nothing needs you.' empty state; texts=%q", tt.Texts())
+	}
+
+	// Switch to Snoozed bucket -> Review PR appears -> tap Back to inbox.
+	tapByLabel(t, tt, "Filter Snoozed")
+	if !tt.HasText("Review PR") {
+		t.Fatalf("expected Review PR in Snoozed bucket; texts=%q", tt.Texts())
+	}
+	tapByLabel(t, tt, "Back to inbox Review PR")
+	tt.Frame()
+
+	// Return to Inbox -> Review PR is back -> tap Settle -> toast "Settled. Phew." and moves to Settled.
+	tapByLabel(t, tt, "Filter Inbox")
+	if !tt.HasText("Review PR") {
+		t.Fatalf("expected Review PR back in Inbox; texts=%q", tt.Texts())
+	}
+	tapByLabel(t, tt, "Settle Review PR")
+	tt.Frame()
+	if len(st.Toasts) == 0 || st.Toasts[len(st.Toasts)-1].Title != "Settled. Phew." {
+		t.Fatalf("expected 'Settled. Phew.' toast, got %+v", st.Toasts)
+	}
+	tapByLabel(t, tt, "Filter Settled")
+	if !tt.HasText("Review PR") {
+		t.Fatalf("expected Review PR in Settled bucket; texts=%q", tt.Texts())
+	}
+
+	// Captains remain completely untouched on the Agents tab.
+	tapByLabel(t, tt, "Agents")
+	if !tt.HasText("Release Captain") || !tt.HasText("Nightly Captain") {
+		t.Fatalf("expected Captains untouched in Agents tab; texts=%q", tt.Texts())
+	}
+}
+
+func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
+	be := &mockMobileBackend{
+		cliUpdateRes: map[string]protocol.ProviderUpdateCLIResult{
+			"host-vps|codex": {
+				Busy: true,
+			},
+			"local|claude": {
+				Status: protocol.CLIUpdateStatus{
+					HostID:    "local",
+					HostName:  "Prod VPS",
+					Provider:  "claude",
+					Installed: "1.5.0",
+					Latest:    "1.5.0",
+					Available: false,
+				},
+			},
+		},
+	}
+	hubs := &mockMobileHubs{}
+	st := seededAppState(be, hubs)
+	sh := NewShell()
+	sh.ActiveTab = TabMachines
+	sh.MachinesFetched = true
+	sh.HubsFetched = true
+
+	tt := newPhoneTester(st, sh)
+
+	// Scroll to Appearance Wind background & Preferences section.
+	sh.MachinesScroll.Y = 580
+	tt.Frame()
+	tt.Frame()
+
+	// 1. Wind background toggle + New wind reseed.
+	beforeSeed := st.WindSeed
+	tapByLabel(t, tt, "Toggle Wind background")
+	if !st.Preferences.WindBackground {
+		t.Fatalf("expected WindBackground=true after toggling mobile switch")
+	}
+	tapByLabel(t, tt, "New wind, Generate a fresh wind pattern")
+	if st.WindSeed == beforeSeed {
+		t.Fatalf("expected WindSeed incremented by New wind")
+	}
+
+	// Scroll further down to Preferences toggles + Check now.
+	sh.MachinesScroll.Y = 900
+	tt.Frame()
+	tt.Frame()
+
+	// 2. Compact before cache expires & Check for CLI updates toggles.
+	if !st.Preferences.CompactBeforeExpireEnabled() {
+		t.Fatalf("expected CompactBeforeExpireEnabled default true")
+	}
+	tapByLabel(t, tt, "Toggle Compact before cache expires")
+	if st.Preferences.CompactBeforeExpireEnabled() {
+		t.Fatalf("expected CompactBeforeExpire toggled to false")
+	}
+	tapByLabel(t, tt, "Toggle Check for CLI updates")
+	if st.Preferences.CheckCLIUpdatesEnabled() {
+		t.Fatalf("expected CheckCLIUpdates toggled to false")
+	}
+
+	// 3. Check now with outdated CLIs (normal, busy, manual) opens Mobile CLI Update Bottom Sheet.
+	be.cliUpdates = []protocol.CLIUpdateStatus{
+		{HostID: "local", HostName: "Prod VPS", Provider: "claude", Installed: "1.4.0", Latest: "1.5.0", Available: true},
+		{HostID: "host-vps", HostName: "GPU Node", Provider: "codex", Installed: "0.40.0", Latest: "0.42.0", Available: true},
+		{HostID: "host-mac", HostName: "Mac Studio", Provider: "antigravity", Installed: "0.8.0", Latest: "0.9.0", Available: true, Manual: "brew upgrade antigravity"},
+	}
+	tapByLabel(t, tt, "Check now, Check connected machines for CLI updates")
+	advanceFrames(tt, 600*time.Millisecond)
+
+	if !st.ShowCLIUpdatePopup || !sh.CLIUpdateSheetOpen {
+		t.Fatalf("expected mobile CLI update sheet open, popup=%v sheet=%v", st.ShowCLIUpdatePopup, sh.CLIUpdateSheetOpen)
+	}
+	for _, want := range []string{"CLI updates available", "Anthropic", "Prod VPS", "v1.4.0 → v1.5.0", "OpenAI", "GPU Node", "v0.40.0 → v0.42.0", "Google", "Mac Studio", "Copy command", "Later"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in mobile CLI update sheet; texts=%q", want, tt.Texts())
+		}
+	}
+
+	// Tap Copy command on manual entry.
+	tapByLabel(t, tt, "Copy command")
+	if tt.Clipboard() != "brew upgrade antigravity" {
+		t.Fatalf("expected clipboard 'brew upgrade antigravity', got %q", tt.Clipboard())
+	}
+
+	// Tap Update on first outdated entry (claude -> succeeds) then second (codex -> Busy -> shows Update when idle).
+	tapByLabel(t, tt, "Update")
+	tt.Frame()
+	tapByLabel(t, tt, "Update")
+	tt.Frame()
+	if !tt.HasText("Update when idle") {
+		t.Fatalf("expected 'Update when idle' button after Busy response; texts=%q", tt.Texts())
+	}
+	tapByLabel(t, tt, "Update when idle")
+	tt.Frame()
+
+	be.mu.Lock()
+	reqs := append([]protocol.ProviderUpdateCLIParams(nil), be.cliUpdateReq...)
+	be.mu.Unlock()
+	if len(reqs) < 3 || !reqs[2].WhenIdle || reqs[2].Provider != "codex" {
+		t.Fatalf("expected UpdateProviderCLI(WhenIdle: true) for codex, got %+v", reqs)
+	}
+
+	// Tap Later to dismiss remaining manual CLI update sheet.
+	tapByLabel(t, tt, "Later")
+	advanceFrames(tt, 600*time.Millisecond)
+	if st.ShowCLIUpdatePopup || sh.CLIUpdateSheetOpen {
+		t.Fatalf("expected CLI update sheet dismissed after Later, popup=%v sheet=%v", st.ShowCLIUpdatePopup, sh.CLIUpdateSheetOpen)
 	}
 }

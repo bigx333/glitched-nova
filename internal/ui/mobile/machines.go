@@ -48,7 +48,7 @@ func renderMachinesTab(c *ui.Context, st *state.AppState, s *Shell, p theme.Pale
 					renderRemoteMachinesSection(c, st, p)
 					renderSandboxesSection(c, st, s, p)
 					renderAppearanceSection(c, st, p)
-					renderMobilePreferencesSection(c, st)
+					renderMobilePreferencesSection(c, st, p)
 				})
 		})
 }
@@ -399,10 +399,39 @@ func renderAppearanceSection(c *ui.Context, st *state.AppState, p theme.Palette)
 						}
 					})
 			})
+
+		// Glitched Wind background toggle + New wind reseed action
+		umobile.ListRow(c.Key("pref-wind-bg"), umobile.RowOptions{
+			Title:    "Wind background",
+			Subtitle: "Characters lit by a passing wind behind the chat",
+			Trailing: func() {
+				if umobile.Switch(c.Key("sw-wind-bg"), &st.Preferences.WindBackground).Label("Toggle Wind background").Changed() {
+					persistPreferences(st)
+				}
+			},
+		})
+		if umobile.ListRow(c.Key("pref-wind-reseed"), umobile.RowOptions{
+			Title:    "New wind",
+			Subtitle: "Generate a fresh wind pattern",
+			Trailing: func() {
+				ui.Text(c, "Reseed").FontSize(13).FontWeight(500).TextColor(p.Accent).SingleLine()
+			},
+		}).Clicked() {
+			mygo.Haptics.Selection()
+			st.ReseedWind()
+		}
 	})
 }
 
-func renderMobilePreferencesSection(c *ui.Context, st *state.AppState) {
+func ensureMobileBoolPref(ptr **bool, defaultVal bool) *bool {
+	if *ptr == nil {
+		v := defaultVal
+		*ptr = &v
+	}
+	return *ptr
+}
+
+func renderMobilePreferencesSection(c *ui.Context, st *state.AppState, p theme.Palette) {
 	umobile.Section(c.Key("mach-sec-prefs"), "Preferences", func() {
 		umobile.ListRow(c.Key("pref-notifs"), umobile.RowOptions{
 			Title:    "Notifications",
@@ -422,6 +451,47 @@ func renderMobilePreferencesSection(c *ui.Context, st *state.AppState) {
 				}
 			},
 		})
+		umobile.ListRow(c.Key("pref-compact-expire"), umobile.RowOptions{
+			Title:    "Compact before cache expires",
+			Subtitle: "Compact idle threads over 200k tokens before 1h prompt cache expires",
+			Trailing: func() {
+				compactPtr := ensureMobileBoolPref(&st.Preferences.CompactBeforeExpire, true)
+				if umobile.Switch(c.Key("sw-compact-expire"), compactPtr).Label("Toggle Compact before cache expires").Changed() {
+					persistPreferences(st)
+				}
+			},
+		})
+		umobile.ListRow(c.Key("pref-cli-updates"), umobile.RowOptions{
+			Title:    "Check for CLI updates",
+			Subtitle: "Check connected servers periodically for newer CLI versions",
+			Trailing: func() {
+				cliPtr := ensureMobileBoolPref(&st.Preferences.CheckCLIUpdates, true)
+				if umobile.Switch(c.Key("sw-cli-updates"), cliPtr).Label("Toggle Check for CLI updates").Changed() {
+					persistPreferences(st)
+				}
+			},
+		})
+		checkTitle := "Check now"
+		checkSub := "Check connected machines for CLI updates"
+		if st.CLIUpdatesLoading {
+			checkTitle = "Checking…"
+			checkSub = "Checking connected provider CLIs"
+		} else if n := len(st.OutdatedCLIUpdates()); n > 0 {
+			checkSub = fmt.Sprintf("%d update(s) available", n)
+		}
+		if umobile.ListRow(c.Key("pref-cli-check-now"), umobile.RowOptions{
+			Title:      checkTitle,
+			Subtitle:   checkSub,
+			Disclosure: true,
+			Trailing: func() {
+				ui.Text(c, "Check now").FontSize(13).FontWeight(500).TextColor(p.Accent).SingleLine()
+			},
+		}).Clicked() {
+			if !st.CLIUpdatesLoading {
+				mygo.Haptics.Selection()
+				checkMobileCLIUpdatesNow(st)
+			}
+		}
 	})
 }
 

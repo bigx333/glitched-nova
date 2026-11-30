@@ -68,15 +68,18 @@ type composerState struct {
 	Initialized     bool
 	UserPickedModel bool
 	UserPickedPerm  bool
+	UserPickedSpeed bool
 	Draft           string
 	ProviderID      string
 	ModelID         string
-	Effort         protocol.ReasoningEffort
-	PermissionMode protocol.PermissionMode
-	Attachments    []composerAttachment
-	EnvVars        []composerEnvDraft
-	FolderID       string
-	TagIDs         []string
+	Effort          protocol.ReasoningEffort
+	Speed           protocol.ModelSpeed
+	SpeedChangedAt  time.Time
+	PermissionMode  protocol.PermissionMode
+	Attachments     []composerAttachment
+	EnvVars         []composerEnvDraft
+	FolderID        string
+	TagIDs          []string
 
 	// HomeView-specific launch configuration
 	HostID                  string
@@ -90,15 +93,15 @@ type composerState struct {
 	NewProjectName          string
 	NewProjectPath          string
 
-	// Remote project inline strip (HomeView when targeting a VPS hub or remote host)
-	ShowRemoteProjectStrip bool
-	RemoteProjectMode      int // 0=Existing path on host, 1=Clone Git repo onto host
-	RemoteProjectName      string
-	RemoteProjectPath      string
-	RemoteCloneURL         string
-	RemoteCloneTargetDir   string
-	RemoteProjectBusy      bool
-	RemoteProjectError     string
+	// Unified inline Add Project strip (HomeView for both local Mac and remote hosts)
+	ShowAddProjectStrip  bool
+	RemoteProjectMode    int // 0=Existing path on host, 1=Clone Git repo onto host
+	RemoteProjectName    string
+	RemoteProjectPath    string
+	RemoteCloneURL       string
+	RemoteCloneTargetDir string
+	RemoteProjectBusy    bool
+	RemoteProjectError   string
 
 	// Inline drawers / popovers
 	ShowAttachBar       bool
@@ -231,30 +234,22 @@ func groupedProvidersForHost(st *state.AppState, hostID string) []providerModelG
 	order := make([]string, 0, 4)
 
 	ensureGroup := func(id, name, defModel string, avail, auth bool) *providerModelGroup {
+		labName := theme.LabName(id)
+		if labName == "" {
+			labName = strings.TrimSpace(name)
+		}
 		if g, ok := byProv[id]; ok {
-			if name != "" {
-				g.ProviderName = name
+			if labName != "" {
+				g.ProviderName = labName
 			}
 			if defModel != "" && g.DefaultModel == "" {
 				g.DefaultModel = defModel
 			}
 			return g
 		}
-		if name == "" {
-			switch id {
-			case "claude":
-				name = "Claude Code"
-			case "codex":
-				name = "Codex"
-			case "antigravity":
-				name = "Antigravity"
-			default:
-				name = strings.ToUpper(id[:min(1, len(id))]) + id[min(1, len(id)):]
-			}
-		}
 		g := &providerModelGroup{
 			ProviderID:    id,
-			ProviderName:  name,
+			ProviderName:  labName,
 			DefaultModel:  defModel,
 			Available:     avail,
 			Authenticated: auth,
@@ -434,6 +429,9 @@ func resolveComposerDefaults(cs *composerState, st *state.AppState, threadID str
 					if th.Effort != "" {
 						cs.Effort = th.Effort
 					}
+					if th.Speed != "" {
+						cs.Speed = th.Speed
+					}
 					if th.PermissionMode != "" {
 						cs.PermissionMode = th.PermissionMode
 					}
@@ -461,6 +459,13 @@ func resolveComposerDefaults(cs *composerState, st *state.AppState, threadID str
 			}
 		} else if st.Preferences.DefaultPermissions != "" {
 			cs.PermissionMode = st.Preferences.DefaultPermissions
+		}
+	}
+
+	// Keep speed synced with thread before manual override.
+	if !cs.UserPickedSpeed && st != nil && threadID != "" && cs.Speed == protocol.ModelSpeedStandard {
+		if th, ok := st.FindThread(threadID); ok && th.Speed != "" {
+			cs.Speed = th.Speed
 		}
 	}
 
@@ -515,6 +520,12 @@ func resolveComposerDefaults(cs *composerState, st *state.AppState, threadID str
 			cs.ModelID = mid
 		}
 	}
+
+	if cs.Speed != protocol.ModelSpeedStandard && modelExistsInGroups(groups, cs.ProviderID, cs.ModelID) {
+		if !slices.Contains(supportedSpeedsForModel(groups, cs.ProviderID, cs.ModelID), cs.Speed) {
+			cs.Speed = protocol.ModelSpeedStandard
+		}
+	}
 }
 
 func modelDisplayName(st *state.AppState, providerID, modelID string) string {
@@ -551,6 +562,9 @@ func modelDisplayNameForHost(st *state.AppState, hostID, providerID, modelID str
 		return trimmed
 	}
 	if providerID != "" {
+		if lab := theme.LabName(providerID); lab != "" {
+			return lab + " Default"
+		}
 		for _, g := range groups {
 			if g.ProviderID == providerID {
 				return g.ProviderName + " Default"
@@ -913,6 +927,9 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 					Label(placeholder)
 				if opts.IsHome {
 					ta.Grow(1)
+				}
+				if ta.Changed() && st != nil {
+					st.WakeWind()
 				}
 
 				cmdEnterMode := st != nil && st.Preferences.SubmitBehavior == "cmd_enter"
@@ -2554,7 +2571,7 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 					if th != nil {
 						curHostID = th.HostID
 					}
-					addFooterLabel := "+ Add project folder…"
+					addFooterLabel := "+ Add project…"
 					if st != nil && !st.IsLocalMacHost(curHostID) {
 						addFooterLabel = "+ Add project on " + st.HostDisplayName(curHostID) + "…"
 					}

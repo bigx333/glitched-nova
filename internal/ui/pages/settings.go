@@ -265,7 +265,7 @@ func settingsSectionSubtitle(section string) string {
 	case "shortcuts":
 		return "Search, inspect, and rebind Nova desktop keyboard shortcuts."
 	case "models":
-		return "Local Claude Code & Codex CLI provider status, defaults, favorites, and auto-compaction."
+		return "Local Anthropic, OpenAI, and Google CLI provider status, defaults, favorites, and auto-compaction."
 	case "projects":
 		return "Linked local repositories, setup hooks, environment variables, and git worktrees."
 	case "mcp":
@@ -339,6 +339,73 @@ func persistPrefs(st *state.AppState) {
 	}, nil)
 }
 
+func ensureBoolPref(ptr **bool, defaultVal bool) *bool {
+	if *ptr == nil {
+		v := defaultVal
+		*ptr = &v
+	}
+	return *ptr
+}
+
+func checkCLIUpdatesNow(st *state.AppState) {
+	if st == nil || st.Backend == nil || st.CLIUpdatesLoading {
+		return
+	}
+	st.CLIUpdatesLoading = true
+	var res *protocol.ProviderCheckUpdatesResult
+	runRPC(st, func(ctx context.Context) error {
+		var err error
+		res, err = st.Backend.CheckCLIUpdates(ctx, protocol.ProviderCheckUpdatesParams{Force: true})
+		return err
+	}, func(err error) {
+		st.CLIUpdatesLoading = false
+		if err != nil {
+			st.PushToast(state.ToastError, "CLI update check failed", err.Error())
+			return
+		}
+		var updates []protocol.CLIUpdateStatus
+		if res != nil {
+			updates = res.Updates
+		}
+		st.ApplyCLIUpdates(updates, true)
+		if len(st.OutdatedCLIUpdates()) > 0 {
+			st.ShowCLIUpdatePopup = true
+		} else {
+			st.PushToast(state.ToastSuccess, "All CLIs up to date", "All connected provider CLIs are up to date.")
+		}
+	})
+}
+
+func findProviderCLIUpdate(updates []protocol.CLIUpdateStatus, providerID string) (protocol.CLIUpdateStatus, bool) {
+	want := strings.ToLower(strings.TrimSpace(providerID))
+	var fallback protocol.CLIUpdateStatus
+	hasFallback := false
+	for _, u := range updates {
+		if !strings.EqualFold(strings.TrimSpace(u.Provider), want) {
+			continue
+		}
+		if u.Available {
+			return u, true
+		}
+		if !hasFallback {
+			fallback = u
+			hasFallback = true
+		}
+	}
+	return fallback, hasFallback
+}
+
+func formatVersionTag(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(v), "v") {
+		return v
+	}
+	return "v" + v
+}
+
 // --- 1. General ---
 
 func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q string) {
@@ -402,6 +469,46 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 				persistPrefs(st)
 			}
 		})
+
+		settingRowItem(
+			c,
+			"gen-compact-before-expire",
+			"Compact before cache expires",
+			"Compact idle threads over 200k tokens automatically before their 1-hour prompt cache expires (Claude and Gemini on Antigravity).",
+			"compact cache expire idle 200k claude gemini antigravity",
+			q,
+			func() {
+				compactPtr := ensureBoolPref(&st.Preferences.CompactBeforeExpire, true)
+				if ui.Switch(c.Key("set-compact-before-expire"), compactPtr).Label("Toggle Compact before cache expires").Changed() {
+					persistPrefs(st)
+				}
+			},
+		)
+
+		settingRowItem(
+			c,
+			"gen-cli-updates",
+			"Check for CLI updates",
+			"Check connected servers periodically for newer Anthropic, OpenAI, and Google CLI releases.",
+			"cli updates version check claude codex antigravity",
+			q,
+			func() {
+				checkPtr := ensureBoolPref(&st.Preferences.CheckCLIUpdates, true)
+				if ui.Switch(c.Key("set-check-cli-updates"), checkPtr).Label("Toggle Check for CLI updates").Changed() {
+					persistPrefs(st)
+				}
+				checkLbl := "Check now"
+				if st.CLIUpdatesLoading {
+					checkLbl = "Checking…"
+				}
+				btn := subtleActionButton(c, "set-cli-check-now", "arrow.clockwise", checkLbl, false, func() {
+					checkCLIUpdatesNow(st)
+				}).Label("Check now")
+				if st.CLIUpdatesLoading {
+					btn.Disabled(true)
+				}
+			},
+		)
 
 		settingRowItem(c, "gen-worktree-dir", "Worktree folder", "Local base directory for Nova-managed git worktrees.", "worktree folder path git", q, func() {
 			ui.TextInput(c.Key("set-worktree-folder"), &st.Preferences.WorktreeFolder).Width(220).Height(28).Placeholder("~/.glitched-nova/worktrees")
@@ -541,6 +648,23 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 				persistPrefs(st)
 			}
 		})
+
+		settingRowItem(
+			c,
+			"app-wind-bg",
+			"Wind background",
+			"Characters lit by a passing wind behind the chat. Move the pointer to warm the air, click to blow a ripple.",
+			"wind background characters ripple glitched ambient",
+			q,
+			func() {
+				if ui.Switch(c.Key("set-wind-background"), &st.Preferences.WindBackground).Label("Toggle Wind background").Changed() {
+					persistPrefs(st)
+				}
+				subtleActionButton(c, "set-wind-reseed", "arrow.clockwise", "New wind", false, func() {
+					st.ReseedWind()
+				})
+			},
+		)
 	})
 
 	// Custom Theme Editor card
@@ -868,30 +992,22 @@ func groupedPageProviders(st *state.AppState) []pageProviderModelGroup {
 	order := make([]string, 0, 4)
 
 	ensureGroup := func(id, name, defModel string, avail, auth bool) *pageProviderModelGroup {
+		labName := theme.LabName(id)
+		if labName == "" {
+			labName = name
+		}
 		if g, ok := byProv[id]; ok {
-			if name != "" {
-				g.ProviderName = name
+			if labName != "" {
+				g.ProviderName = labName
 			}
 			if defModel != "" && g.DefaultModel == "" {
 				g.DefaultModel = defModel
 			}
 			return g
 		}
-		if name == "" {
-			switch id {
-			case "claude":
-				name = "Claude Code"
-			case "codex":
-				name = "Codex"
-			case "antigravity":
-				name = "Antigravity"
-			default:
-				name = strings.ToUpper(id[:min(1, len(id))]) + id[min(1, len(id)):]
-			}
-		}
 		g := &pageProviderModelGroup{
 			ProviderID:    id,
-			ProviderName:  name,
+			ProviderName:  labName,
 			DefaultModel:  defModel,
 			Available:     avail,
 			Authenticated: auth,
@@ -1132,32 +1248,39 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 
 	// Local CLI Providers live probe card
 	cardBox(c, "prov-cli-card").Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			ui.Column(c).Gap(2).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).Wrap().Children(func() {
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(200).Gap(2).Children(func() {
 				ui.Text(c, "Local CLI Providers").FontSize(13.5).Bold().TextColor(pal.Text)
-				ui.Text(c, "Live probe of local `claude` and `codex` binaries, login state, and supported models.").FontSize(12).TextColor(pal.TextMuted)
+				ui.Text(c, "Live probe of Anthropic, OpenAI, and Google CLIs, login state, versions, and supported models.").FontSize(12).TextColor(pal.TextMuted)
 			})
-			primaryActionButton(c, "prov-reprobe", "arrow.clockwise", "Re-probe CLIs", func() {
-				ss.ProbingProviders = true
-				refreshProvidersAndModels(st, func(err error) {
-					ss.ProbingProviders = false
-					if err != nil {
-						st.PushToast(state.ToastError, "Provider probe failed", err.Error())
-						return
-					}
-					st.PushToast(state.ToastSuccess, "Providers probed", fmt.Sprintf("Checked CLIs and discovered %d live models", len(st.Models)))
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
+				primaryActionButton(c, "prov-reprobe", "arrow.clockwise", "Re-probe CLIs", func() {
+					ss.ProbingProviders = true
+					refreshProvidersAndModels(st, func(err error) {
+						ss.ProbingProviders = false
+						if err != nil {
+							st.PushToast(state.ToastError, "Provider probe failed", err.Error())
+							return
+						}
+						st.PushToast(state.ToastSuccess, "Providers probed", fmt.Sprintf("Checked CLIs and discovered %d live models", len(st.Models)))
+					})
 				})
 			})
 		})
 
 		if len(providers) == 0 {
-			ui.Text(c, "No CLI providers probed yet. Click Re-probe CLIs to discover installed claude and codex CLIs and live models.").
+			ui.Text(c, "No CLI providers probed yet. Click Re-probe CLIs to discover installed CLIs and live models.").
 				FontSize(12).
 				TextColor(pal.TextMuted)
 		}
 
 		for _, pr := range providers {
 			prov := pr
+			updInfo, hasUpdInfo := findProviderCLIUpdate(st.CLIUpdates, prov.ID)
+			labName := theme.LabName(prov.ID)
+			labSub := theme.LabSubtitle(prov.ID)
+			versionStr := nonEmpty(prov.Version, updInfo.Installed)
+
 			ui.Row(c.Key("prov-row-"+prov.ID)).
 				FillWidth().
 				Padding(10, 12).
@@ -1166,29 +1289,55 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 				Border(1, pal.BorderSubtle).
 				AlignItems(ui.Center).
 				Justify(ui.SpaceBetween).
+				Gap(10).
 				Children(func() {
-					ui.Column(c).Gap(3).Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-							ui.Text(c, prov.Name).FontSize(13).Bold().TextColor(pal.Text)
-							if prov.Version != "" {
-								theme.Badge(c, prov.Version, pal.TextMuted, pal.Surface)
+					ui.Row(c).Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center).Gap(12).Children(func() {
+						theme.ProviderTile(c, prov.ID, 28)
+						ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
+							ui.Row(c).AlignItems(ui.Center).Wrap().Gap(6).Children(func() {
+								ui.Text(c, labName).FontSize(13.5).Bold().TextColor(pal.Text).SingleLine()
+								if labSub != "" && !strings.EqualFold(labSub, labName) {
+									ui.Text(c, labSub).FontSize(12).TextColor(pal.TextMuted).SingleLine()
+								}
+								if versionStr != "" {
+									theme.Badge(c, formatVersionTag(versionStr), pal.TextMuted, pal.Surface)
+								}
+								if hasUpdInfo && updInfo.Available {
+									updText := "Update available"
+									if updInfo.Latest != "" {
+										updText = "Update " + formatVersionTag(updInfo.Latest)
+									}
+									updBtn := ui.ButtonBase(c.Key("prov-upd-"+prov.ID)).
+										Padding(2, 7).
+										Radius(999).
+										Background(pal.WarningSoft).
+										Label(updText).
+										OnClick(func() {
+											st.ShowCLIUpdatePopup = true
+										})
+									updBtn.Children(func() {
+										ui.Text(c, updText).FontSize(11).FontWeight(600).TextColor(pal.Warning).SingleLine()
+									})
+								} else if hasUpdInfo && (!updInfo.Checked.IsZero() || updInfo.Latest != "") {
+									theme.Badge(c, "Up to date", pal.Success, pal.SuccessSoft)
+								}
+								if prov.Available {
+									theme.Badge(c, "Installed", pal.Success, pal.SuccessSoft)
+								} else {
+									theme.Badge(c, "Not Found", pal.Danger, pal.DangerSoft)
+								}
+								if prov.Authenticated {
+									theme.Badge(c, "Logged In", pal.Success, pal.SuccessSoft)
+								} else {
+									theme.Badge(c, "Sign In Needed", pal.Warning, pal.WarningSoft)
+								}
+							})
+							meta := nonEmpty(prov.BinaryPath, prov.ID)
+							if prov.AccountLabel != "" {
+								meta += " · " + prov.AccountLabel
 							}
-							if prov.Available {
-								theme.Badge(c, "Installed", pal.Success, pal.SuccessSoft)
-							} else {
-								theme.Badge(c, "Not Found", pal.Danger, pal.DangerSoft)
-							}
-							if prov.Authenticated {
-								theme.Badge(c, "Logged In", pal.Success, pal.SuccessSoft)
-							} else {
-								theme.Badge(c, "Sign In Needed", pal.Warning, pal.WarningSoft)
-							}
+							ui.Text(c, meta).FontSize(11.5).Font("monospace").TextColor(pal.TextMuted).SingleLine()
 						})
-						meta := nonEmpty(prov.BinaryPath, prov.ID)
-						if prov.AccountLabel != "" {
-							meta += " · " + prov.AccountLabel
-						}
-						ui.Text(c, meta).FontSize(11.5).Font("monospace").TextColor(pal.TextMuted)
 					})
 					if prov.DefaultModel != "" {
 						theme.Badge(c, prov.DefaultModel, pal.Accent, pal.AccentSoft)
@@ -1229,7 +1378,7 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 		}, providerDisplayName(st, effectiveProv))
 	})
 
-	settingRowCard(c, "mod-def-model", "Default model", "Live CLI model selected for new threads across Claude Code and Codex.", "model default claude codex", q, func() {
+	settingRowCard(c, "mod-def-model", "Default model", "Live CLI model selected for new threads across Anthropic, OpenAI, and Google.", "model default anthropic openai google claude codex", q, func() {
 		renderThreadFilterMenu(c, "set-def-model", "Model", effectiveModel, func(m *ui.Menu) {
 			buildGroupedModelMenu(m, st, effectiveProv, effectiveModel, "", func(provID, modelID string) {
 				st.Preferences.DefaultProviderID = provID
@@ -1287,8 +1436,9 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 			mid := mod.ID
 			ui.Row(c.Key("mod-fav-"+mod.ProviderID+"-"+mid)).FillWidth().Padding(6, 8).Radius(6).Background(pal.Panel).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+					theme.ProviderTile(c, mod.ProviderID, 18)
 					ui.Text(c, nonEmpty(mod.Name, mod.ID)).FontSize(12.5).TextColor(pal.Text)
-					theme.Badge(c, mod.ProviderID, pal.TextMuted, pal.Surface)
+					theme.Badge(c, theme.LabName(mod.ProviderID), pal.TextMuted, pal.Surface)
 				})
 				renderCheckToggle(c, "mod-fav-chk-"+mod.ProviderID+"-"+mid, mod.Favorite, func() {
 					mod.Favorite = !mod.Favorite
