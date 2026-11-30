@@ -52,6 +52,22 @@ go run ./cmd/nova --dev
 nova --hub https://hub.example.com --hub-pair NOVA-XXXX-XXXX
 ```
 
+### Android Emulator Quick Start
+
+```bash
+# First-time setup: install Android SDK packages + NDK and create a Nova_Pixel AVD
+./scripts/start-android.sh --setup
+
+# Boot/reuse emulator, start local Mac hub, wire adb reverse, run mygo dev, and auto-pair
+./scripts/start-android.sh
+
+# Pair with an isolated dev hub and also open the macOS desktop GUI
+./scripts/start-android.sh --dev --with-gui
+
+# Build and install a standalone APK instead of running live-reload mygo dev
+./scripts/start-android.sh --build-only
+```
+
 ### Run a Headless Linux / VPS Hub
 
 ```bash

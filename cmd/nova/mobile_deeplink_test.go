@@ -1,0 +1,237 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/mobile"
+	"glitched-nova/internal/ui/state"
+)
+
+type stubMobileHubController struct {
+	mu           sync.Mutex
+	addCalls     []state.HubConnectParams
+	addResult    state.HubProfileView
+	addErr       error
+	listProfiles []state.HubProfileView
+	listActiveID string
+}
+
+func (s *stubMobileHubController) ListHubs(_ context.Context) ([]state.HubProfileView, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]state.HubProfileView, len(s.listProfiles))
+	copy(out, s.listProfiles)
+	return out, s.listActiveID, nil
+}
+
+func (s *stubMobileHubController) SwitchHub(_ context.Context, _ string) error {
+	return nil
+}
+
+func (s *stubMobileHubController) AddAndConnectHub(_ context.Context, params state.HubConnectParams) (state.HubProfileView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.addCalls = append(s.addCalls, params)
+	if s.addErr != nil {
+		return state.HubProfileView{}, s.addErr
+	}
+	res := s.addResult
+	if res.ID == "" {
+		res = state.HubProfileView{
+			ID:      "hub-1",
+			Name:    params.Name,
+			Kind:    "remote",
+			Address: params.Address,
+			Active:  true,
+		}
+	}
+	s.listProfiles = []state.HubProfileView{res}
+	s.listActiveID = res.ID
+	return res, nil
+}
+
+func (s *stubMobileHubController) TestHub(_ context.Context, _ state.HubConnectParams) (state.HubProfileView, error) {
+	return state.HubProfileView{}, nil
+}
+
+func (s *stubMobileHubController) RemoveHub(_ context.Context, _ string) error {
+	return nil
+}
+
+func (s *stubMobileHubController) JoinCurrentHubAsPeer(_ context.Context, _ string) (protocol.Host, error) {
+	return protocol.Host{}, nil
+}
+
+func (s *stubMobileHubController) calls() []state.HubConnectParams {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]state.HubConnectParams, len(s.addCalls))
+	copy(out, s.addCalls)
+	return out
+}
+
+func TestApplyMobileDeepLinkPairAutoConnectSuccess(t *testing.T) {
+	origDispatch := mobileAutoPairDispatch
+	done := make(chan struct{})
+	var doneOnce sync.Once
+	mobileAutoPairDispatch = func(st *state.AppState, fn func()) {
+		st.Dispatch(fn)
+		doneOnce.Do(func() { close(done) })
+	}
+	t.Cleanup(func() {
+		mobileAutoPairDispatch = origDispatch
+	})
+
+	ctrl := &stubMobileHubController{
+		addResult: state.HubProfileView{
+			ID:      "hub-mac-1",
+			Name:    "Mac Hub",
+			Kind:    "remote",
+			Address: "http://127.0.0.1:28480",
+			Active:  true,
+		},
+	}
+	st := state.NewAppState(nil)
+	st.ActiveHub = state.HubProfileView{}
+	st.Connection = state.ConnDisconnected
+	st.Hubs = ctrl
+
+	sh := mobile.NewShell()
+	sh.HubConnectMode = 1
+	sh.HubPairSheetOpen = true
+
+	rawURL := "nova://pair?url=http%3A%2F%2F127.0.0.1%3A28480&code=NOVA-1234-5678&name=Mac%20Hub&connect=1"
+	if ok := applyMobileDeepLink(rawURL, st, sh); !ok {
+		t.Fatalf("applyMobileDeepLink(%q) = false, want true", rawURL)
+	}
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for auto-pair completion")
+	}
+
+	calls := ctrl.calls()
+	if len(calls) != 1 {
+		t.Fatalf("AddAndConnectHub call count = %d, want 1", len(calls))
+	}
+	got := calls[0]
+	want := state.HubConnectParams{
+		Name:        "Mac Hub",
+		Address:     "http://127.0.0.1:28480",
+		PairingCode: "NOVA-1234-5678",
+		Activate:    true,
+	}
+	if got != want {
+		t.Fatalf("AddAndConnectHub params = %+v, want %+v", got, want)
+	}
+
+	if sh.HubConnectBusy {
+		t.Fatalf("expected HubConnectBusy=false after completion")
+	}
+	if sh.HubPairSheetOpen {
+		t.Fatalf("expected HubPairSheetOpen=false after successful auto-pair")
+	}
+	if sh.HubStatusIsErr {
+		t.Fatalf("expected HubStatusIsErr=false, got err msg %q", sh.HubStatusMsg)
+	}
+	if st.Connection != state.ConnConnected || st.ActiveHub.ID != "hub-mac-1" {
+		t.Fatalf("expected connected hub-mac-1, got conn=%v active=%+v", st.Connection, st.ActiveHub)
+	}
+	if len(st.Toasts) != 1 || st.Toasts[0].Kind != state.ToastSuccess {
+		t.Fatalf("expected 1 success toast, got %+v", st.Toasts)
+	}
+}
+
+func TestApplyMobileDeepLinkPairAutoConnectAliasAndError(t *testing.T) {
+	origDispatch := mobileAutoPairDispatch
+	done := make(chan struct{})
+	var doneOnce sync.Once
+	mobileAutoPairDispatch = func(st *state.AppState, fn func()) {
+		st.Dispatch(fn)
+		doneOnce.Do(func() { close(done) })
+	}
+	t.Cleanup(func() {
+		mobileAutoPairDispatch = origDispatch
+	})
+
+	ctrl := &stubMobileHubController{
+		addErr: errors.New("pairing code expired"),
+	}
+	st := state.NewAppState(nil)
+	st.ActiveHub = state.HubProfileView{}
+	st.Connection = state.ConnDisconnected
+	st.Hubs = ctrl
+
+	sh := mobile.NewShell()
+	rawURL := "glitched-nova://pair?hub=https%3A%2F%2Fhub.example.com&code=NOVA-AAAA-BBBB&auto=1"
+	if ok := applyMobileDeepLink(rawURL, st, sh); !ok {
+		t.Fatalf("applyMobileDeepLink(%q) = false, want true", rawURL)
+	}
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for auto-pair failure completion")
+	}
+
+	calls := ctrl.calls()
+	if len(calls) != 1 {
+		t.Fatalf("AddAndConnectHub call count = %d, want 1", len(calls))
+	}
+	if calls[0].Address != "https://hub.example.com" || calls[0].PairingCode != "NOVA-AAAA-BBBB" || !calls[0].Activate {
+		t.Fatalf("unexpected AddAndConnectHub params: %+v", calls[0])
+	}
+	if sh.HubConnectBusy {
+		t.Fatalf("expected HubConnectBusy=false after error")
+	}
+	if !sh.HubStatusIsErr || sh.HubStatusMsg != "pairing code expired" {
+		t.Fatalf("expected error status %q, got isErr=%v msg=%q", "pairing code expired", sh.HubStatusIsErr, sh.HubStatusMsg)
+	}
+	if len(st.Toasts) != 1 || st.Toasts[0].Kind != state.ToastError {
+		t.Fatalf("expected 1 error toast, got %+v", st.Toasts)
+	}
+}
+
+func TestApplyMobileDeepLinkPairPrefillOnlyWithoutAutoFlag(t *testing.T) {
+	ctrl := &stubMobileHubController{}
+	st := state.NewAppState(nil)
+	st.ActiveHub = state.HubProfileView{ID: "hub-existing", Kind: "remote", Active: true}
+	st.Connection = state.ConnConnected
+	st.Hubs = ctrl
+
+	sh := mobile.NewShell()
+	sh.HubConnectMode = 1
+
+	rawURL := "nova://pair?url=http%3A%2F%2F127.0.0.1%3A28480&code=NOVA-9999-0000&name=Dev%20Mac"
+	if ok := applyMobileDeepLink(rawURL, st, sh); !ok {
+		t.Fatalf("applyMobileDeepLink(%q) = false, want true", rawURL)
+	}
+
+	if len(ctrl.calls()) != 0 {
+		t.Fatalf("expected 0 AddAndConnectHub calls without connect/auto flag, got %d", len(ctrl.calls()))
+	}
+	if sh.HubURL != "http://127.0.0.1:28480" {
+		t.Fatalf("HubURL = %q, want http://127.0.0.1:28480", sh.HubURL)
+	}
+	if sh.HubPairingCode != "NOVA-9999-0000" {
+		t.Fatalf("HubPairingCode = %q, want NOVA-9999-0000", sh.HubPairingCode)
+	}
+	if sh.HubName != "Dev Mac" {
+		t.Fatalf("HubName = %q, want Dev Mac", sh.HubName)
+	}
+	if sh.HubConnectMode != 0 {
+		t.Fatalf("HubConnectMode = %d, want 0", sh.HubConnectMode)
+	}
+	if !sh.HubPairSheetOpen {
+		t.Fatalf("expected HubPairSheetOpen=true when already connected")
+	}
+	if sh.HubConnectBusy {
+		t.Fatalf("expected HubConnectBusy=false")
+	}
+}

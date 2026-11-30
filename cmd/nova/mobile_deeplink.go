@@ -1,0 +1,210 @@
+package main
+
+import (
+	"context"
+	"net/url"
+	"strings"
+
+	"glitched-nova/internal/ui/mobile"
+	"glitched-nova/internal/ui/state"
+)
+
+// mobileAutoPairDispatch executes UI-thread state updates after background
+// auto-pairing completes. Tests may wrap it to synchronize without sleeping.
+var mobileAutoPairDispatch = func(st *state.AppState, fn func()) {
+	st.Dispatch(fn)
+}
+
+func isTruthyDeepLinkFlag(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+// applyMobileDeepLink handles nova:// and glitched-nova:// URLs on mobile.
+// Supported pairing format:
+//
+//	nova://pair?url=<HUB_URL>&code=<NOVA-XXXX-XXXX>&name=<NAME>&connect=1
+//
+// Accepts hub= as an alias for url= and auto=1 / connect=true to trigger
+// automatic pairing in the background without manual typing.
+func applyMobileDeepLink(rawURL string, st *state.AppState, sh *mobile.Shell) bool {
+	return applyMobileDeepLinkWithContext(context.Background(), rawURL, st, sh)
+}
+
+func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *state.AppState, sh *mobile.Shell) bool {
+	if sh == nil {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (!strings.EqualFold(u.Scheme, "nova") && !strings.EqualFold(u.Scheme, "glitched-nova")) {
+		return false
+	}
+
+	host := strings.ToLower(strings.TrimSpace(u.Host))
+	pathParts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(pathParts) == 1 && pathParts[0] == "" {
+		pathParts = nil
+	}
+	id := ""
+	if len(pathParts) > 0 {
+		id = strings.TrimSpace(pathParts[0])
+	}
+
+	switch host {
+	case "", "new", "home":
+		sh.ActiveThreadID = ""
+		sh.ComposingNew = true
+		return true
+	case "thread", "t":
+		if id == "" {
+			sh.ActiveThreadID = ""
+			sh.ComposingNew = false
+			sh.ActiveTab = mobile.TabInbox
+			return true
+		}
+		sh.ActiveThreadID = id
+		sh.LastThreadID = id
+		sh.ComposingNew = false
+		return true
+	case "threads", "inbox":
+		sh.ActiveThreadID = ""
+		sh.ComposingNew = false
+		sh.ActiveTab = mobile.TabInbox
+		return true
+	case "chat":
+		sh.ActiveThreadID = ""
+		sh.ComposingNew = false
+		sh.ActiveTab = mobile.TabChat
+		return true
+	case "agents", "captains":
+		sh.ActiveThreadID = ""
+		sh.ComposingNew = false
+		sh.ActiveTab = mobile.TabAgents
+		return true
+	case "machines", "hosts", "hubs":
+		sh.ActiveThreadID = ""
+		sh.ComposingNew = false
+		sh.ActiveTab = mobile.TabMachines
+		return true
+	case "pair":
+		q := u.Query()
+		hubURL := strings.TrimSpace(q.Get("url"))
+		if hubURL == "" {
+			hubURL = strings.TrimSpace(q.Get("hub"))
+		}
+		code := strings.TrimSpace(q.Get("code"))
+		name := strings.TrimSpace(q.Get("name"))
+		autoConnect := isTruthyDeepLinkFlag(q.Get("connect")) || isTruthyDeepLinkFlag(q.Get("auto"))
+
+		if hubURL != "" {
+			sh.HubURL = hubURL
+		}
+		if code != "" {
+			sh.HubPairingCode = code
+			sh.HubConnectMode = 0
+		}
+		if name != "" {
+			sh.HubName = name
+		}
+
+		if autoConnect && hubURL != "" && code != "" && st != nil && st.Hubs != nil {
+			triggerMobileAutoPair(ctx, st, sh, state.HubConnectParams{
+				Name:        name,
+				Address:     hubURL,
+				PairingCode: code,
+				Activate:    true,
+			})
+			return true
+		}
+
+		if st != nil && (st.IsRemoteHub() || st.Connection == state.ConnConnected) {
+			sh.HubPairSheetOpen = true
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// triggerMobileAutoPair starts a background AddAndConnectHub call on the mobile
+// shell, updating busy/status state, closing the pairing sheet on success, and
+// pushing a toast on completion. Must be called on the UI thread.
+func triggerMobileAutoPair(ctx context.Context, st *state.AppState, sh *mobile.Shell, params state.HubConnectParams) bool {
+	if st == nil || st.Hubs == nil || sh == nil || sh.HubConnectBusy {
+		return false
+	}
+	params.Address = strings.TrimSpace(params.Address)
+	params.PairingCode = strings.TrimSpace(params.PairingCode)
+	params.Token = strings.TrimSpace(params.Token)
+	params.Name = strings.TrimSpace(params.Name)
+	if params.Address == "" || (params.PairingCode == "" && params.Token == "") {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	sh.HubURL = params.Address
+	if params.PairingCode != "" {
+		sh.HubPairingCode = params.PairingCode
+		sh.HubConnectMode = 0
+	}
+	if params.Name != "" {
+		sh.HubName = params.Name
+	}
+	sh.HubConnectBusy = true
+	sh.HubStatusMsg = "Pairing with hub…"
+	sh.HubStatusIsErr = false
+	st.HubSwitching = true
+
+	hubs := st.Hubs
+	dispatch := mobileAutoPairDispatch
+
+	go func() {
+		added, err := hubs.AddAndConnectHub(ctx, params)
+		dispatch(st, func() {
+			sh.HubConnectBusy = false
+			st.HubSwitching = false
+			if err != nil {
+				sh.HubStatusMsg = err.Error()
+				sh.HubStatusIsErr = true
+				st.PushToast(state.ToastError, "Hub pairing failed", err.Error())
+				return
+			}
+			if added.Kind == "" {
+				added.Kind = "remote"
+			}
+			if added.Address == "" {
+				added.Address = params.Address
+			}
+			added.Active = true
+			st.ActiveHub = added
+			st.Connection = state.ConnConnected
+			st.ConnectionError = ""
+			sh.HubURL = ""
+			sh.HubPairingCode = ""
+			sh.HubToken = ""
+			sh.HubTokenHeader = ""
+			sh.HubName = ""
+			sh.HubStatusMsg = ""
+			sh.HubStatusIsErr = false
+			sh.HubPairSheetOpen = false
+			sh.MachinesFetched = false
+
+			label := strings.TrimSpace(added.Name)
+			if label == "" {
+				label = params.Name
+			}
+			if label == "" {
+				label = added.Address
+			}
+			st.PushToast(state.ToastSuccess, "Connected to hub", label)
+			st.RefreshHubs()
+		})
+	}()
+	return true
+}

@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"log"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,83 +75,6 @@ func snapshotKeptMobileState(saved *mobileKeepState, sh *mobile.Shell) {
 	saved.DraftProjectID = sh.DraftProjectID
 }
 
-// applyMobileDeepLink handles nova:// and glitched-nova:// URLs on mobile.
-func applyMobileDeepLink(rawURL string, st *state.AppState, sh *mobile.Shell) bool {
-	if sh == nil {
-		return false
-	}
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || (!strings.EqualFold(u.Scheme, "nova") && !strings.EqualFold(u.Scheme, "glitched-nova")) {
-		return false
-	}
-
-	host := strings.ToLower(strings.TrimSpace(u.Host))
-	pathParts := strings.Split(strings.Trim(u.Path, "/"), "/")
-	if len(pathParts) == 1 && pathParts[0] == "" {
-		pathParts = nil
-	}
-	id := ""
-	if len(pathParts) > 0 {
-		id = strings.TrimSpace(pathParts[0])
-	}
-
-	switch host {
-	case "", "new", "home":
-		sh.ActiveThreadID = ""
-		sh.ComposingNew = true
-		return true
-	case "thread", "t":
-		if id == "" {
-			sh.ActiveThreadID = ""
-			sh.ComposingNew = false
-			sh.ActiveTab = mobile.TabInbox
-			return true
-		}
-		sh.ActiveThreadID = id
-		sh.LastThreadID = id
-		sh.ComposingNew = false
-		return true
-	case "threads", "inbox":
-		sh.ActiveThreadID = ""
-		sh.ComposingNew = false
-		sh.ActiveTab = mobile.TabInbox
-		return true
-	case "chat":
-		sh.ActiveThreadID = ""
-		sh.ComposingNew = false
-		sh.ActiveTab = mobile.TabChat
-		return true
-	case "agents", "captains":
-		sh.ActiveThreadID = ""
-		sh.ComposingNew = false
-		sh.ActiveTab = mobile.TabAgents
-		return true
-	case "machines", "hosts", "hubs":
-		sh.ActiveThreadID = ""
-		sh.ComposingNew = false
-		sh.ActiveTab = mobile.TabMachines
-		return true
-	case "pair":
-		q := u.Query()
-		if hubURL := strings.TrimSpace(q.Get("url")); hubURL != "" {
-			sh.HubURL = hubURL
-		}
-		if code := strings.TrimSpace(q.Get("code")); code != "" {
-			sh.HubPairingCode = code
-			sh.HubConnectMode = 0
-		}
-		if name := strings.TrimSpace(q.Get("name")); name != "" {
-			sh.HubName = name
-		}
-		if st != nil && (st.IsRemoteHub() || st.Connection == state.ConnConnected) {
-			sh.HubPairSheetOpen = true
-		}
-		return true
-	default:
-		return false
-	}
-}
-
 func resolveMobileDataDir() string {
 	if dir, err := mygo.App.Path(mygo.PathUserData); err == nil && strings.TrimSpace(dir) != "" {
 		return dir
@@ -176,6 +98,7 @@ func main() {
 		appMu       sync.Mutex
 		appState    *state.AppState
 		appShell    *mobile.Shell
+		appCtx      context.Context
 		pendingURLs []string
 	)
 
@@ -183,6 +106,7 @@ func main() {
 		appMu.Lock()
 		st := appState
 		sh := appShell
+		ctx := appCtx
 		if st == nil || sh == nil {
 			pendingURLs = append(pendingURLs, rawURL)
 			appMu.Unlock()
@@ -191,7 +115,7 @@ func main() {
 		appMu.Unlock()
 
 		st.Dispatch(func() {
-			applyMobileDeepLink(rawURL, st, sh)
+			applyMobileDeepLinkWithContext(ctx, rawURL, st, sh)
 		})
 	}
 
@@ -263,6 +187,7 @@ func main() {
 		appMu.Lock()
 		appState = st
 		appShell = sh
+		appCtx = bgCtx
 		queued := pendingURLs
 		pendingURLs = nil
 		appMu.Unlock()
@@ -275,6 +200,26 @@ func main() {
 			if err := hubMgr.Start(bgCtx); err != nil && bgCtx.Err() == nil {
 				log.Printf("nova mobile: hub startup: %v", err)
 			}
+			if bgCtx.Err() != nil {
+				return
+			}
+			envHubURL := strings.TrimSpace(os.Getenv("NOVA_HUB_URL"))
+			envPairCode := strings.TrimSpace(os.Getenv("NOVA_HUB_PAIR"))
+			envHubName := strings.TrimSpace(os.Getenv("NOVA_HUB_NAME"))
+			if envHubURL == "" || envPairCode == "" {
+				return
+			}
+			st.Dispatch(func() {
+				if (st.IsRemoteHub() && st.Connection == state.ConnConnected) || sh.HubConnectBusy {
+					return
+				}
+				triggerMobileAutoPair(bgCtx, st, sh, state.HubConnectParams{
+					Name:        envHubName,
+					Address:     envHubURL,
+					PairingCode: envPairCode,
+					Activate:    true,
+				})
+			})
 		}()
 	})
 
