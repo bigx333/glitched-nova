@@ -817,12 +817,46 @@ func TestThreadsMessagesVersionsFoldersTagsCaptains(t *testing.T) {
 
 	// Captains & Crew promotion/move/demotion.
 	cap1, err := s.CreateCaptain(ctx, protocol.CaptainCreateParams{
-		Title:     "Architect",
-		ProjectID: proj.ID,
-		Meta:      protocol.CaptainMeta{Alias: "arch", AvatarEmoji: "🧭"},
+		Title:          "Architect",
+		HostID:         "host-remote-1",
+		ProjectID:      proj.ID,
+		WorktreeMode:   "worktree",
+		WorktreePath:   "/tmp/wt-arch",
+		Branch:         "feat/arch",
+		ProviderID:     "claude",
+		ModelID:        "claude-opus-4-6",
+		Effort:         protocol.EffortHigh,
+		Speed:          protocol.ModelSpeedFast,
+		PermissionMode: protocol.PermissionAutoEdit,
+		Meta:           protocol.CaptainMeta{Alias: "arch", AvatarEmoji: "🧭"},
 	})
 	if err != nil {
 		t.Fatalf("CreateCaptain: %v", err)
+	}
+	if cap1.HostID != "host-remote-1" || cap1.ProjectID != proj.ID ||
+		cap1.WorktreeMode != "worktree" || cap1.WorktreePath != "/tmp/wt-arch" || cap1.Branch != "feat/arch" ||
+		cap1.ProviderID != "claude" || cap1.ModelID != "claude-opus-4-6" ||
+		cap1.Effort != protocol.EffortHigh || cap1.Speed != protocol.ModelSpeedFast ||
+		cap1.PermissionMode != protocol.PermissionAutoEdit {
+		t.Fatalf("CreateCaptain did not persist full fields: %+v", cap1)
+	}
+
+	// Default title derivation when Title is omitted: "<ProjectName> Captain" or "Captain".
+	capProjDefault, err := s.CreateCaptain(ctx, protocol.CaptainCreateParams{
+		ProjectID: proj.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateCaptain project default title: %v", err)
+	}
+	if capProjDefault.Title != proj.Name+" Captain" {
+		t.Fatalf("expected default project captain title %q, got %q", proj.Name+" Captain", capProjDefault.Title)
+	}
+	capScratchDefault, err := s.CreateCaptain(ctx, protocol.CaptainCreateParams{})
+	if err != nil {
+		t.Fatalf("CreateCaptain scratch default title: %v", err)
+	}
+	if capScratchDefault.Title != "Captain" {
+		t.Fatalf("expected default scratch captain title 'Captain', got %q", capScratchDefault.Title)
 	}
 	cap2, err := s.PromoteThreadToCaptain(ctx, protocol.CaptainPromoteThreadParams{
 		ThreadID: t2.ID,

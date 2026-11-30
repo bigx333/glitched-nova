@@ -1089,6 +1089,33 @@ func TestEngine_CaptainCrewPromptsRulesAndDriveInstructions(t *testing.T) {
 			t.Fatalf("crew SystemPrompt missing %q:\n%s", want, crewPreview.SystemPrompt)
 		}
 	}
+
+	// Custom Captain & Crew prompt overrides in preferences replace the built-in role prompts.
+	if _, err := st.UpdatePreferences(ctx, []byte(`{"captainPrompt":"Custom Captain Directive: coordinate release trains strictly.","crewPrompt":"Custom Crew Directive: always include benchmark timings."}`)); err != nil {
+		t.Fatalf("UpdatePreferences: %v", err)
+	}
+
+	customCapPreview, err := eng.BuildContextPreview(ctx, capThread.ID)
+	if err != nil {
+		t.Fatalf("BuildContextPreview custom captain: %v", err)
+	}
+	if !strings.Contains(customCapPreview.SystemPrompt, "Custom Captain Directive: coordinate release trains strictly.") {
+		t.Fatalf("expected custom captain prompt in SystemPrompt:\n%s", customCapPreview.SystemPrompt)
+	}
+	if strings.Contains(customCapPreview.SystemPrompt, "## Captain Orchestration Role") {
+		t.Fatalf("expected built-in captain role header replaced when custom prompt is set:\n%s", customCapPreview.SystemPrompt)
+	}
+
+	customCrewPreview, err := eng.BuildContextPreview(ctx, crewThread.ID)
+	if err != nil {
+		t.Fatalf("BuildContextPreview custom crew: %v", err)
+	}
+	if !strings.Contains(customCrewPreview.SystemPrompt, "Custom Crew Directive: always include benchmark timings.") {
+		t.Fatalf("expected custom crew prompt in SystemPrompt:\n%s", customCrewPreview.SystemPrompt)
+	}
+	if strings.Contains(customCrewPreview.SystemPrompt, "## Crew Worker Role") {
+		t.Fatalf("expected built-in crew role header replaced when custom prompt is set:\n%s", customCrewPreview.SystemPrompt)
+	}
 }
 
 func TestEngine_MemoryAndInstructionsPromptInjection(t *testing.T) {

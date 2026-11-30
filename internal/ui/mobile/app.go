@@ -46,6 +46,7 @@ type Shell struct {
 	ProjectSheetOpen    bool
 	HubPairSheetOpen    bool
 	NewSandboxSheetOpen bool
+	NewCaptainSheetOpen bool
 	SnoozeSheetOpen     bool
 	CLIUpdateSheetOpen  bool
 
@@ -118,6 +119,20 @@ type Shell struct {
 	NewSandboxRepoURL  string
 	NewSandboxBusy     bool
 	NewSandboxError    string
+
+	// New Captain sheet form state.
+	NewCaptainInitialized bool
+	NewCaptainTitle       string
+	NewCaptainHostID      string
+	NewCaptainProjectID   string
+	NewCaptainProviderID  string
+	NewCaptainModelID     string
+	NewCaptainEffort      protocol.ReasoningEffort
+	NewCaptainSpeed       protocol.ModelSpeed
+	NewCaptainPermission  protocol.PermissionMode
+	NewCaptainBusy        bool
+	NewCaptainError       string
+	NewCaptainHostProvs   map[string]bool
 }
 
 // NewShell returns an initialized mobile Shell with Glitched Nova defaults.
@@ -132,10 +147,14 @@ func NewShell() *Shell {
 		EnvDrafts:          make(map[string]*string),
 		EnvRevealed:        make(map[string]bool),
 		EnvScopes:          make(map[string]protocol.EnvVarScope),
-		SwipeStates:        make(map[string]*umobile.SwipeState),
-		SandboxBusy:        make(map[string]bool),
-		NewSandboxProvider: protocol.SandboxProviderBoat,
-		NewSandboxSize:     "default",
+		SwipeStates:          make(map[string]*umobile.SwipeState),
+		SandboxBusy:          make(map[string]bool),
+		NewSandboxProvider:   protocol.SandboxProviderBoat,
+		NewSandboxSize:       "default",
+		NewCaptainPermission: protocol.PermissionSupervised,
+		NewCaptainEffort:     protocol.EffortMedium,
+		NewCaptainSpeed:      protocol.ModelSpeedStandard,
+		NewCaptainHostProvs:  make(map[string]bool),
 		MarkdownOpts: markdown.Options{
 			WrapCode: true,
 		},
@@ -178,6 +197,12 @@ func (s *Shell) ensureMaps() {
 	}
 	if s.NewSandboxSize == "" {
 		s.NewSandboxSize = "default"
+	}
+	if s.NewCaptainHostProvs == nil {
+		s.NewCaptainHostProvs = make(map[string]bool)
+	}
+	if s.NewCaptainPermission == "" || s.NewCaptainPermission == protocol.PermissionPlan {
+		s.NewCaptainPermission = protocol.PermissionSupervised
 	}
 }
 
@@ -235,6 +260,7 @@ func RootView(c *ui.Context, st *state.AppState, s *Shell) ui.Element {
 	renderProjectHostSheet(c, st, s, p)
 	renderHubPairSheet(c, st, s, p)
 	renderNewSandboxSheet(c, st, s, p)
+	renderNewCaptainSheet(c, st, s, p)
 	renderSnoozeSheet(c, st, s, p)
 	renderCLIUpdateSheet(c, st, s, p)
 
@@ -1046,7 +1072,8 @@ func renderMobileToast(c *ui.Context, st *state.AppState, p theme.Palette) {
 
 func (s *Shell) anySheetOpen() bool {
 	return s.ModelSheetOpen || s.AccessSheetOpen || s.ProjectSheetOpen ||
-		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.SnoozeSheetOpen || s.CLIUpdateSheetOpen
+		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
+		s.SnoozeSheetOpen || s.CLIUpdateSheetOpen
 }
 
 func (s *Shell) openThread(st *state.AppState, threadID string) {

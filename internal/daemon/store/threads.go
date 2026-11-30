@@ -876,16 +876,36 @@ func (s *Store) ListCaptains(ctx context.Context) ([]protocol.Thread, error) {
 	return res.Threads, nil
 }
 
-// CreateCaptain creates a new captain thread with CaptainMeta.
+// CreateCaptain creates a new captain thread with CaptainMeta, forwarding full
+// execution settings (host, project, workspace, provider, model, effort, speed,
+// permission mode) and deriving a clean default title when omitted.
 func (s *Store) CreateCaptain(ctx context.Context, p protocol.CaptainCreateParams) (protocol.Thread, error) {
+	title := strings.TrimSpace(p.Title)
+	if title == "" {
+		if pid := strings.TrimSpace(p.ProjectID); pid != "" {
+			if proj, err := s.GetProject(ctx, pid); err == nil && strings.TrimSpace(proj.Name) != "" {
+				title = strings.TrimSpace(proj.Name) + " Captain"
+			}
+		}
+		if title == "" {
+			title = "Captain"
+		}
+	}
 	meta := p.Meta
 	return s.CreateThread(ctx, protocol.ThreadCreateParams{
-		Kind:        protocol.ThreadKindCaptain,
-		Title:       p.Title,
-		ProjectID:   p.ProjectID,
-		ProviderID:  p.ProviderID,
-		ModelID:     p.ModelID,
-		CaptainMeta: &meta,
+		HostID:         p.HostID,
+		Kind:           protocol.ThreadKindCaptain,
+		Title:          title,
+		ProjectID:      p.ProjectID,
+		WorktreeMode:   p.WorktreeMode,
+		WorktreePath:   p.WorktreePath,
+		BaseBranch:     p.Branch,
+		ProviderID:     p.ProviderID,
+		ModelID:        p.ModelID,
+		Effort:         p.Effort,
+		Speed:          p.Speed,
+		PermissionMode: p.PermissionMode,
+		CaptainMeta:    &meta,
 	})
 }
 

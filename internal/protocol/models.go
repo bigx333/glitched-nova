@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -1277,15 +1278,18 @@ type AppPreferences struct {
 	SidebarNavItems []SidebarNavItem `json:"sidebarNavItems,omitempty"`
 
 	// Appearance
-	ThemeMode           string  `json:"themeMode"` // "system" | "light" | "dark"
-	ActiveThemeID       string  `json:"activeThemeId,omitempty"`
-	CodeFontSize        float32 `json:"codeFontSize"`
-	DiffLayout          string  `json:"diffLayout"` // "split" | "unified"
-	Wallpaper           string  `json:"wallpaper,omitempty"`
-	WindBackground      bool    `json:"windBackground,omitempty"`
-	AutoUpdateSkills    bool    `json:"autoUpdateSkills,omitempty"`
-	CompactBeforeExpire *bool   `json:"compactBeforeExpire,omitempty"`
-	CheckCLIUpdates     *bool   `json:"checkCliUpdates,omitempty"`
+	ThemeMode              string  `json:"themeMode"` // "system" | "light" | "dark"
+	ActiveThemeID          string  `json:"activeThemeId,omitempty"`
+	CodeFontSize           float32 `json:"codeFontSize"`
+	DiffLayout             string  `json:"diffLayout"` // "split" | "unified"
+	Wallpaper              string  `json:"wallpaper,omitempty"`
+	WindBackground         bool    `json:"windBackground,omitempty"`
+	BackgroundMode         string  `json:"backgroundMode,omitempty"` // "wind" (default) | "color" | "aurora" | "dots" | "stars" | "image"
+	BackgroundImage        string  `json:"backgroundImage,omitempty"`
+	BackgroundImageOpacity float32 `json:"backgroundImageOpacity,omitempty"`
+	AutoUpdateSkills       bool    `json:"autoUpdateSkills,omitempty"`
+	CompactBeforeExpire    *bool   `json:"compactBeforeExpire,omitempty"`
+	CheckCLIUpdates        *bool   `json:"checkCliUpdates,omitempty"`
 
 	// Composer & Terminal
 	SubmitBehavior    string `json:"submitBehavior"` // "enter" | "cmd_enter"
@@ -1301,15 +1305,17 @@ type AppPreferences struct {
 	WorktreeFolder string `json:"worktreeFolder,omitempty"`
 
 	// Models & Agent Defaults
-	DefaultProviderID   string          `json:"defaultProviderId,omitempty"`
-	DefaultModelID      string          `json:"defaultModelId,omitempty"`
-	DefaultEffort       ReasoningEffort `json:"defaultEffort,omitempty"`
-	DefaultPermissions  PermissionMode  `json:"defaultPermissions,omitempty"`
-	GlobalInstructions  string          `json:"globalInstructions,omitempty"`
-	TitlePrompt         string          `json:"titlePrompt,omitempty"`
-	MaxConcurrentAgents int             `json:"maxConcurrentAgents,omitempty"`
-	MaxSubagentDepth    int             `json:"maxSubagentDepth,omitempty"`
-	FavoriteModelIDs    []string        `json:"favoriteModelIds,omitempty"`
+	DefaultProviderID   string           `json:"defaultProviderId,omitempty"`
+	DefaultModelID      string           `json:"defaultModelId,omitempty"`
+	DefaultEffort       ReasoningEffort  `json:"defaultEffort,omitempty"`
+	DefaultPermissions  PermissionMode   `json:"defaultPermissions,omitempty"`
+	GlobalInstructions  string           `json:"globalInstructions,omitempty"`
+	CaptainPrompt       string           `json:"captainPrompt,omitempty"`
+	CrewPrompt          string           `json:"crewPrompt,omitempty"`
+	TitlePrompt         string           `json:"titlePrompt,omitempty"`
+	MaxConcurrentAgents int              `json:"maxConcurrentAgents,omitempty"`
+	MaxSubagentDepth    int              `json:"maxSubagentDepth,omitempty"`
+	FavoriteModelIDs    []string         `json:"favoriteModelIds,omitempty"`
 	CompactAtOverrides  map[string]int64 `json:"compactAtOverrides,omitempty"`
 
 	// Notifications & Sounds
@@ -1322,6 +1328,52 @@ type AppPreferences struct {
 
 	// Issue tracker prefix
 	IssuePrefix string `json:"issuePrefix,omitempty"`
+}
+
+// DefaultCaptainRolePrompt is the default system prompt appended for persistent
+// Nova Captain threads when AppPreferences.CaptainPrompt is empty.
+const DefaultCaptainRolePrompt = `## Captain Orchestration Role
+You are a persistent Nova Captain coordinating a Crew of independent worker threads.
+- **Delegate & orchestrate:** Spawn focused crew threads with ` + "`nova_crew_spawn`" + ` (pass ` + "`prompt`" + ` to start immediately, ` + "`worktree: \"worktree\"`" + ` when isolating parallel code changes, and optional ` + "`host_id`" + ` to target a remote machine or managed sandbox from ` + "`nova_host_list`" + ` / ` + "`nova_sandbox_create`" + `).
+- **Manage Hosts & Sandboxes:** Inspect available machines and sandbox providers with ` + "`nova_host_list`" + `, ` + "`nova_sandbox_providers`" + `, and ` + "`nova_sandbox_list`" + `; provision or wake isolated sandboxes on demand with ` + "`nova_sandbox_create`" + `, ` + "`nova_sandbox_start`" + `, and ` + "`nova_sandbox_stop`" + `.
+- **Monitor & steer:** Track fleet health with ` + "`nova_captain_status`" + ` and ` + "`nova_crew_list`" + `, wait for crew milestones with ` + "`nova_crew_wait`" + ` / ` + "`nova_wait`" + `, inspect transcripts with ` + "`nova_crew_read`" + `, steer in-flight workers with ` + "`nova_crew_message`" + `, and halt stuck workers with ` + "`nova_crew_stop`" + ` / ` + "`nova_crew_remove`" + `.
+- **Maintain Captain Drive, Issues & Credentials:** Keep ` + "`NOTES.md`" + `, ` + "`AGENTS.md`" + `, and ` + "`CREW.md`" + ` current via ` + "`nova_drive_*`" + `, track work with ` + "`nova_issue_*`" + `, escalate user decisions via ` + "`nova_clarify_questions`" + `, and request secrets on behalf of crew threads via ` + "`nova_request_credentials`" + ` (subagents/crew cannot prompt the user directly for credentials).`
+
+// DefaultCrewRolePrompt is the default system prompt appended for Crew worker
+// threads operating under a Captain when AppPreferences.CrewPrompt is empty.
+const DefaultCrewRolePrompt = `## Crew Worker Role
+You are a Crew thread operating under your Captain.
+- Follow any Captain Crew Rules (` + "`CREW.md`" + `) and Captain Notes (` + "`NOTES.md`" + `) injected below.
+- Report progress, blockers, and final outcomes upward to your Captain using ` + "`nova_message_agent`" + ` with ` + "`to`" + ` omitted and ` + "`state`" + ` set to ` + "`working`" + `, ` + "`final`" + `, or ` + "`needs_you`" + `.`
+
+// EffectiveBackgroundMode returns the canonical canvas background mode for p,
+// defaulting to "wind" when unset (or "color" if explicitly "color"/"none").
+func (p AppPreferences) EffectiveBackgroundMode() string {
+	switch strings.ToLower(strings.TrimSpace(p.BackgroundMode)) {
+	case "color", "none":
+		return "color"
+	case "wind":
+		return "wind"
+	case "aurora":
+		return "aurora"
+	case "dots":
+		return "dots"
+	case "stars":
+		return "stars"
+	case "image":
+		return "image"
+	default:
+		return "wind"
+	}
+}
+
+// EffectiveBackgroundImageOpacity returns the wallpaper image opacity, defaulting
+// to 0.35 when unset or non-positive.
+func (p AppPreferences) EffectiveBackgroundImageOpacity() float32 {
+	if p.BackgroundImageOpacity <= 0 {
+		return 0.35
+	}
+	return p.BackgroundImageOpacity
 }
 
 // CompactBeforeExpireEnabled reports whether automatic idle compaction before

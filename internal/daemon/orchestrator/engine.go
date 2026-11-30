@@ -4134,7 +4134,7 @@ func formatNovaBasePrompt(thread protocol.Thread) string {
 	return b.String()
 }
 
-func formatCaptainRolePrompt(thread protocol.Thread) string {
+func formatCaptainRolePrompt(thread protocol.Thread, prefs protocol.AppPreferences) string {
 	name := strings.TrimSpace(thread.Title)
 	if name == "" {
 		name = thread.ID
@@ -4143,15 +4143,18 @@ func formatCaptainRolePrompt(thread protocol.Thread) string {
 	if thread.CaptainMeta != nil && strings.TrimSpace(thread.CaptainMeta.Alias) != "" {
 		alias = fmt.Sprintf(" (alias `%s`)", strings.TrimSpace(thread.CaptainMeta.Alias))
 	}
-	return fmt.Sprintf(`## Captain Orchestration Role
-You are **%s**%s, a persistent Nova Captain coordinating a Crew of independent worker threads.
-- **Delegate & orchestrate:** Spawn focused crew threads with `+"`nova_crew_spawn`"+` (pass `+"`prompt`"+` to start immediately, `+"`worktree: \"worktree\"`"+` when isolating parallel code changes, and optional `+"`host_id`"+` to target a remote machine or managed sandbox from `+"`nova_host_list`"+` / `+"`nova_sandbox_create`"+`).
-- **Manage Hosts & Sandboxes:** Inspect available machines and sandbox providers with `+"`nova_host_list`"+`, `+"`nova_sandbox_providers`"+`, and `+"`nova_sandbox_list`"+`; provision or wake isolated sandboxes on demand with `+"`nova_sandbox_create`"+`, `+"`nova_sandbox_start`"+`, and `+"`nova_sandbox_stop`"+`.
-- **Monitor & steer:** Track fleet health with `+"`nova_captain_status`"+` and `+"`nova_crew_list`"+`, wait for crew milestones with `+"`nova_crew_wait`"+` / `+"`nova_wait`"+`, inspect transcripts with `+"`nova_crew_read`"+`, steer in-flight workers with `+"`nova_crew_message`"+`, and halt stuck workers with `+"`nova_crew_stop`"+` / `+"`nova_crew_remove`"+`.
-- **Maintain Captain Drive, Issues & Credentials:** Keep `+"`NOTES.md`"+`, `+"`AGENTS.md`"+`, and `+"`CREW.md`"+` current via `+"`nova_drive_*`"+`, track work with `+"`nova_issue_*`"+`, escalate user decisions via `+"`nova_clarify_questions`"+`, and request secrets on behalf of crew threads via `+"`nova_request_credentials`"+` (subagents/crew cannot prompt the user directly for credentials).`, name, alias)
+	if custom := strings.TrimSpace(prefs.CaptainPrompt); custom != "" {
+		return fmt.Sprintf("Captain identity: **%s**%s.\n\n%s", name, alias, custom)
+	}
+	return strings.Replace(
+		protocol.DefaultCaptainRolePrompt,
+		"You are a persistent Nova Captain",
+		fmt.Sprintf("You are **%s**%s, a persistent Nova Captain", name, alias),
+		1,
+	)
 }
 
-func formatCrewRolePrompt(captain *protocol.Thread) string {
+func formatCrewRolePrompt(captain *protocol.Thread, prefs protocol.AppPreferences) string {
 	label := captain.ID
 	if strings.TrimSpace(captain.Title) != "" {
 		label = fmt.Sprintf("%s (`%s`)", strings.TrimSpace(captain.Title), captain.ID)
@@ -4159,10 +4162,15 @@ func formatCrewRolePrompt(captain *protocol.Thread) string {
 	if captain.CaptainMeta != nil && strings.TrimSpace(captain.CaptainMeta.Alias) != "" {
 		label += fmt.Sprintf(" [alias: `%s`]", strings.TrimSpace(captain.CaptainMeta.Alias))
 	}
-	return fmt.Sprintf(`## Crew Worker Role
-You are a Crew thread operating under Captain **%s**.
-- Follow any Captain Crew Rules (`+"`CREW.md`"+`) and Captain Notes (`+"`NOTES.md`"+`) injected below.
-- Report progress, blockers, and final outcomes upward to your Captain using `+"`nova_message_agent`"+` with `+"`to`"+` omitted and `+"`state`"+` set to `+"`working`"+`, `+"`final`"+`, or `+"`needs_you`"+`.`, label)
+	if custom := strings.TrimSpace(prefs.CrewPrompt); custom != "" {
+		return fmt.Sprintf("Parent Captain: **%s**.\n\n%s", label, custom)
+	}
+	return strings.Replace(
+		protocol.DefaultCrewRolePrompt,
+		"operating under your Captain.",
+		fmt.Sprintf("operating under Captain **%s**.", label),
+		1,
+	)
 }
 
 func (e *Engine) formatSystemPrompt(
@@ -4177,11 +4185,11 @@ func (e *Engine) formatSystemPrompt(
 
 	var parentCaptain *protocol.Thread
 	if thread.Kind == protocol.ThreadKindCaptain {
-		parts = append(parts, formatCaptainRolePrompt(thread))
+		parts = append(parts, formatCaptainRolePrompt(thread, prefs))
 	} else if thread.CaptainID != "" && thread.CaptainID != thread.ID {
 		if capThread, err := e.store.GetThread(ctx, thread.CaptainID); err == nil {
 			parentCaptain = &capThread
-			parts = append(parts, formatCrewRolePrompt(parentCaptain))
+			parts = append(parts, formatCrewRolePrompt(parentCaptain, prefs))
 		}
 	}
 

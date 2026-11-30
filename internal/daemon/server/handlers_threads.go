@@ -1612,6 +1612,24 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		for i := range captains {
+			if captains[i].HostID == "" {
+				captains[i].HostID = hosts.LocalHostIDAlias
+			}
+		}
+		for _, h := range s.onlineRemoteHosts(ctx) {
+			var remote protocol.ThreadListResult
+			if perr := s.proxyTypedRPC(ctx, h.ID, protocol.MethodThreadList, protocol.ThreadListParams{
+				HostID: hosts.LocalHostIDAlias,
+				Kind:   protocol.ThreadKindCaptain,
+			}, &remote); perr == nil {
+				for i := range remote.Threads {
+					remote.Threads[i].HostID = h.ID
+					s.rememberRemoteThread(remote.Threads[i].ID, h.ID)
+				}
+				captains = append(captains, remote.Threads...)
+			}
+		}
 		return protocol.CaptainListResult{Captains: captains}, nil
 
 	case protocol.MethodCaptainCreate:
@@ -1619,11 +1637,167 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		targetHost := ""
+		if s.isRemoteHost(p.HostID) {
+			targetHost = p.HostID
+		} else if strings.TrimSpace(p.HostID) == "" && strings.TrimSpace(p.ProjectID) != "" {
+			targetHost = s.resolveProjectHost(ctx, p.ProjectID)
+		}
+		if targetHost != "" {
+			rp := p
+			rp.HostID = ""
+			var remote protocol.Thread
+			if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodCaptainCreate, rp, &remote); err != nil {
+				return nil, err
+			}
+			remote.HostID = targetHost
+			s.rememberRemoteThread(remote.ID, targetHost)
+			return remote, nil
+		}
+
+		p.ProjectID = strings.TrimSpace(p.ProjectID)
+		p.WorktreeMode = strings.TrimSpace(p.WorktreeMode)
+		p.WorktreePath = strings.TrimSpace(p.WorktreePath)
+		p.Branch = strings.TrimSpace(p.Branch)
+
+		var (
+			createdWT   *protocol.Worktree
+			projectName string
+		)
+		switch {
+		case p.WorktreeMode == "existing_worktree" || (p.WorktreeMode == "worktree" && p.WorktreePath != ""):
+			wtPath, verr := validateExistingWorktreeDir(p.WorktreePath)
+			if verr != nil {
+				return nil, verr
+			}
+			p.WorktreePath = wtPath
+			if p.ProjectID != "" {
+				proj, perr := s.store.GetProject(ctx, p.ProjectID)
+				if perr != nil {
+					return nil, perr
+				}
+				projectName = proj.Name
+			}
+			if p.Branch == "" {
+				p.Branch = s.detectBranch(ctx, wtPath)
+			}
+
+		case p.WorktreePath != "":
+			if p.ProjectID != "" {
+				proj, perr := s.store.GetProject(ctx, p.ProjectID)
+				if perr != nil {
+					return nil, perr
+				}
+				projectName = proj.Name
+			}
+			if p.Branch == "" {
+				p.Branch = s.detectBranch(ctx, p.WorktreePath)
+			}
+
+		case p.ProjectID != "":
+			proj, perr := s.store.GetProject(ctx, p.ProjectID)
+			if perr != nil {
+				return nil, perr
+			}
+			projectName = proj.Name
+			if strings.TrimSpace(proj.RootPath) == "" {
+				return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, fmt.Sprintf("project %q has no rootPath configured", proj.Name), false)
+			}
+			switch p.WorktreeMode {
+			case "worktree":
+				if s.worktrees == nil {
+					return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "worktree manager unavailable", false)
+				}
+				wt, werr := s.worktrees.Ensure(ctx, git.EnsureWorktreeParams{
+					RepoPath:   proj.RootPath,
+					ProjectID:  proj.ID,
+					Name:       firstString(p.Title, proj.Name+"-captain"),
+					BaseBranch: firstString(p.Branch, proj.DefaultBranch),
+				})
+				if werr != nil {
+					return nil, protocol.NewRPCError(protocol.ErrCodeGitError, fmt.Sprintf("failed to create worktree: %v", werr), false)
+				}
+				p.WorktreePath = wt.Path
+				p.Branch = wt.Branch
+				createdWT = &wt
+			case "scratch":
+				if s.worktrees == nil {
+					return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "worktree manager unavailable", false)
+				}
+				scratchDir, serr := s.worktrees.EnsureScratch("")
+				if serr != nil {
+					return nil, protocol.NewRPCError(protocol.ErrCodeFSError, fmt.Sprintf("failed to create scratch directory: %v", serr), false)
+				}
+				p.WorktreePath = scratchDir
+			default:
+				p.WorktreePath = proj.RootPath
+				if p.WorktreeMode == "" {
+					p.WorktreeMode = "checkout"
+				}
+				if p.Branch == "" {
+					p.Branch = firstString(s.detectBranch(ctx, proj.RootPath), proj.DefaultBranch)
+				}
+			}
+
+		default:
+			if p.WorktreeMode == "worktree" {
+				return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "projectId or worktreePath is required for worktree mode", false)
+			}
+			if p.WorktreeMode == "" {
+				p.WorktreeMode = "scratch"
+			}
+			if p.WorktreeMode == "scratch" && s.worktrees != nil {
+				scratchDir, serr := s.worktrees.EnsureScratch("")
+				if serr != nil {
+					return nil, protocol.NewRPCError(protocol.ErrCodeFSError, fmt.Sprintf("failed to create scratch directory: %v", serr), false)
+				}
+				p.WorktreePath = scratchDir
+			}
+		}
+
 		c, err := s.store.CreateCaptain(ctx, p)
 		if err != nil {
 			return nil, err
 		}
+		if createdWT != nil {
+			createdWT.ThreadID = c.ID
+			savedWT, werr := s.store.UpsertWorktree(ctx, *createdWT)
+			if werr != nil {
+				return nil, werr
+			}
+			_ = s.store.UpdateThreadWorktree(ctx, c.ID, savedWT.Path, "worktree", savedWT.Branch)
+			c.WorktreePath = savedWT.Path
+			c.WorktreeMode = "worktree"
+			c.Branch = savedWT.Branch
+			s.engine.EmitHint(ctx, protocol.TableWorktrees, protocol.HintInsert, savedWT.ID, protocol.HintScopes{
+				ProjectID: savedWT.ProjectID,
+				ThreadID:  c.ID,
+			})
+		}
 		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintInsert, c.ID, protocol.HintScopes{ProjectID: c.ProjectID, ThreadID: c.ID})
+
+		if p.AutoStart && s.engine != nil && !s.shutting.Load() {
+			captain := c
+			bootstrapPrompt := captainBootstrapPrompt(captain, projectName)
+			s.serveWG.Add(1)
+			go func() {
+				defer s.serveWG.Done()
+				if s.shutting.Load() {
+					return
+				}
+				startCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				_, _ = s.engine.SendMessage(startCtx, "", protocol.MessageSendParams{
+					ThreadID:       captain.ID,
+					Text:           bootstrapPrompt,
+					ProviderID:     captain.ProviderID,
+					ModelID:        captain.ModelID,
+					Effort:         captain.Effort,
+					Speed:          captain.Speed,
+					PermissionMode: captain.PermissionMode,
+				})
+			}()
+		}
 		return c, nil
 
 	case protocol.MethodCaptainUpdate:
@@ -1741,4 +1915,21 @@ func firstString(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func captainBootstrapPrompt(c protocol.Thread, projectName string) string {
+	var b strings.Builder
+	b.WriteString("You have been launched as a Nova Captain")
+	if strings.TrimSpace(projectName) != "" {
+		b.WriteString(" for project `" + strings.TrimSpace(projectName) + "`")
+	}
+	if strings.TrimSpace(c.Branch) != "" {
+		b.WriteString(" on branch `" + strings.TrimSpace(c.Branch) + "`")
+	}
+	b.WriteString(".\n\n")
+	b.WriteString("Follow your built-in Captain orchestration instructions:\n")
+	b.WriteString("1. Briefly inspect the workspace and project layout (or note if running in a scratch workspace).\n")
+	b.WriteString("2. Check your Captain Drive documents (`NOTES.md`, `AGENTS.md`, `CREW.md`) and initialize them if needed.\n")
+	b.WriteString("3. Introduce yourself concisely and confirm you are ready to coordinate crew threads, issues, and tasks.")
+	return b.String()
 }

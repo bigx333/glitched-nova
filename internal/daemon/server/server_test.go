@@ -1345,3 +1345,90 @@ func TestServerStart_FallbackToEphemeralLoopbackOnAddrInUse(t *testing.T) {
 		t.Fatalf("expected syscall.EADDRINUSE for strict listen collision, got: %v", err)
 	}
 }
+
+func TestServer_CaptainCreateFullFieldsAndAutoStart(t *testing.T) {
+	ctx := context.Background()
+	srv := startTestServer(t)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+
+	repoDir := initTempGitRepo(t)
+	proj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:          "Alpha Core",
+		Code:          "ALP",
+		RootPath:      repoDir,
+		DefaultBranch: "main",
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate: %v", err)
+	}
+
+	// 1. Create Captain with empty Title, full execution settings, and AutoStart: true.
+	capTh, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		ProjectID:      proj.ID,
+		WorktreeMode:   "worktree",
+		Branch:         "main",
+		ProviderID:     provider.MockDriverID,
+		ModelID:        "mock-fast",
+		Effort:         protocol.EffortHigh,
+		Speed:          protocol.ModelSpeedFast,
+		PermissionMode: protocol.PermissionAutoEdit,
+		AutoStart:      true,
+	})
+	if err != nil {
+		t.Fatalf("CaptainCreate: %v", err)
+	}
+	if capTh.Kind != protocol.ThreadKindCaptain {
+		t.Fatalf("expected ThreadKindCaptain, got %q", capTh.Kind)
+	}
+	if capTh.Title != "Alpha Core Captain" {
+		t.Fatalf("expected derived title 'Alpha Core Captain', got %q", capTh.Title)
+	}
+	if capTh.ProjectID != proj.ID || capTh.WorktreeMode != "worktree" || capTh.WorktreePath == "" {
+		t.Fatalf("expected worktree resolved on project, got proj=%q mode=%q path=%q", capTh.ProjectID, capTh.WorktreeMode, capTh.WorktreePath)
+	}
+	if capTh.ProviderID != provider.MockDriverID || capTh.ModelID != "mock-fast" ||
+		capTh.Effort != protocol.EffortHigh || capTh.Speed != protocol.ModelSpeedFast ||
+		capTh.PermissionMode != protocol.PermissionAutoEdit {
+		t.Fatalf("expected execution fields persisted, got %+v", capTh)
+	}
+
+	// Built-in Captain orchestration prompt is attached automatically.
+	preview, err := cli.ThreadContextPreview(ctx, capTh.ID)
+	if err != nil {
+		t.Fatalf("ThreadContextPreview: %v", err)
+	}
+	if !strings.Contains(preview.SystemPrompt, "Captain Orchestration Role") {
+		t.Fatalf("expected built-in Captain Orchestration Role in system prompt:\n%s", preview.SystemPrompt)
+	}
+
+	// AutoStart triggers the onboarding turn asynchronously using the built-in bootstrap prompt.
+	deadline := time.Now().Add(5 * time.Second)
+	var msgs protocol.MessageListResult
+	for time.Now().Before(deadline) {
+		res, merr := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: capTh.ID})
+		if merr == nil && res != nil && len(res.Messages) > 0 {
+			msgs = *res
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if len(msgs.Messages) == 0 {
+		t.Fatalf("expected AutoStart onboarding message persisted for captain %s", capTh.ID)
+	}
+	if !strings.Contains(msgs.Messages[0].Text, "Nova Captain") {
+		t.Fatalf("expected built-in Captain bootstrap prompt, got %q", msgs.Messages[0].Text)
+	}
+
+	// 2. AutoStart with an unregistered provider must still succeed immediately without failing captain.create.
+	unregCap, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		ProviderID: "nonexistent-provider",
+		ModelID:    "nonexistent-model",
+		AutoStart:  true,
+	})
+	if err != nil {
+		t.Fatalf("CaptainCreate with unregistered provider should not fail: %v", err)
+	}
+	if unregCap.Title != "Captain" || unregCap.WorktreeMode != "scratch" {
+		t.Fatalf("unexpected scratch default captain: %+v", unregCap)
+	}
+}

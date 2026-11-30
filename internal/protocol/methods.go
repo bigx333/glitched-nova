@@ -792,11 +792,19 @@ type CaptainListResult struct {
 }
 
 type CaptainCreateParams struct {
-	Title      string      `json:"title"`
-	ProjectID  string      `json:"projectId,omitempty"`
-	ProviderID string      `json:"providerId,omitempty"`
-	ModelID    string      `json:"modelId,omitempty"`
-	Meta       CaptainMeta `json:"meta"`
+	Title          string          `json:"title,omitempty"`
+	HostID         string          `json:"hostId,omitempty"`
+	ProjectID      string          `json:"projectId,omitempty"`
+	WorktreeMode   string          `json:"worktreeMode,omitempty"`
+	WorktreePath   string          `json:"worktreePath,omitempty"`
+	Branch         string          `json:"branch,omitempty"`
+	ProviderID     string          `json:"providerId,omitempty"`
+	ModelID        string          `json:"modelId,omitempty"`
+	Effort         ReasoningEffort `json:"effort,omitempty"`
+	Speed          ModelSpeed      `json:"speed,omitempty"`
+	PermissionMode PermissionMode  `json:"permissionMode,omitempty"`
+	AutoStart      bool            `json:"autoStart,omitempty"`
+	Meta           CaptainMeta     `json:"meta"`
 }
 
 type CaptainUpdateParams struct {
