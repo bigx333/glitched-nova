@@ -99,6 +99,9 @@ func (f *FS) ResolvePath(rootPath, relPath string, allowMissingLeaf bool) (strin
 		return "", fmt.Errorf("workspace fs: resolve root: %w", err)
 	}
 	canonRoot = filepath.Clean(canonRoot)
+	if f.isInsideDataDir(canonRoot) {
+		return "", ErrForbiddenPath
+	}
 
 	// Normalize relative path and validate every segment before touching disk.
 	cleanedRel := strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/")
@@ -107,9 +110,6 @@ func (f *FS) ResolvePath(rootPath, relPath string, allowMissingLeaf bool) (strin
 		return "", ErrPathEscape
 	}
 	if cleanedRel == "" || cleanedRel == "." {
-		if f.isInsideDataDir(canonRoot) {
-			return "", ErrForbiddenPath
-		}
 		return canonRoot, nil
 	}
 
@@ -163,10 +163,26 @@ func (f *FS) ResolvePath(rootPath, relPath string, allowMissingLeaf bool) (strin
 }
 
 func (f *FS) isInsideDataDir(absPath string) bool {
-	if f.dataDir == "" {
+	if f.dataDir == "" || !isContained(f.dataDir, absPath) {
 		return false
 	}
-	return isContained(f.dataDir, absPath)
+	rel, err := filepath.Rel(f.dataDir, absPath)
+	if err != nil {
+		return true
+	}
+	parts := strings.Split(filepath.ToSlash(filepath.Clean(rel)), "/")
+	// Allow paths strictly inside a specific scratch workspace: {dataDir}/scratch/<slug>/...
+	if len(parts) >= 2 && parts[0] == "scratch" &&
+		parts[1] != "" && parts[1] != "." && parts[1] != ".." {
+		return false
+	}
+	// Allow paths strictly inside a specific managed worktree: {dataDir}/worktrees/<repo>/<slug>/...
+	if len(parts) >= 3 && parts[0] == "worktrees" &&
+		parts[1] != "" && parts[1] != "." && parts[1] != ".." &&
+		parts[2] != "" && parts[2] != "." && parts[2] != ".." {
+		return false
+	}
+	return true
 }
 
 func isUNCOrInvalid(p string) bool {
@@ -304,9 +320,9 @@ func (f *FS) ListEntries(ctx context.Context, rootPath, relPath string, depth in
 			if f.isInsideDataDir(abs) {
 				continue
 			}
-			// Do not follow symlinks escaping root.
+			// Do not follow symlinks escaping root or entering daemon internal data.
 			if de.Type()&os.ModeSymlink != 0 {
-				if resolved, err := filepath.EvalSymlinks(abs); err != nil || !isContained(canonRoot, resolved) {
+				if resolved, err := filepath.EvalSymlinks(abs); err != nil || !isContained(canonRoot, resolved) || f.isInsideDataDir(resolved) {
 					continue
 				}
 			}

@@ -220,6 +220,105 @@ func TestFSPathJailTraversalOptimisticSHAAndFIFO(t *testing.T) {
 	}
 }
 
+func TestFSScratchAndManagedWorktreeAllowedAndJailed(t *testing.T) {
+	dataDir := t.TempDir()
+	scratchRoot := filepath.Join(dataDir, "scratch", "scratch-abc")
+	otherScratch := filepath.Join(dataDir, "scratch", "other")
+	worktreeRoot := filepath.Join(dataDir, "worktrees", "repo", "wt-1")
+	secretsDir := filepath.Join(dataDir, "secrets")
+
+	for _, d := range []string{scratchRoot, otherScratch, worktreeRoot, secretsDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "state.db"), []byte("sqlite"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(otherScratch, "secret.txt"), []byte("other-scratch"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secretsDir, "token"), []byte("secret-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Symlink escape attempts inside scratch-abc pointing to daemon state and sibling scratch.
+	if err := os.Symlink(filepath.Join(dataDir, "state.db"), filepath.Join(scratchRoot, "link-state")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(otherScratch, "secret.txt"), filepath.Join(scratchRoot, "link-other")); err != nil {
+		t.Fatal(err)
+	}
+
+	wfs := NewFS(WithDataDir(dataDir))
+	ctx := context.Background()
+
+	// Both {dataDir}/scratch/<slug> and {dataDir}/worktrees/<repo>/<slug> must allow full CRUD & tree listing.
+	for _, tc := range []struct {
+		name string
+		root string
+	}{
+		{"scratch", scratchRoot},
+		{"worktree", worktreeRoot},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := wfs.Mkdir(ctx, tc.root, "nested/dir"); err != nil {
+				t.Fatalf("Mkdir: %v", err)
+			}
+			wr, err := wfs.WriteFile(ctx, tc.root, "nested/dir/notes.md", "hello\nworld\n", "")
+			if err != nil || wr.SHA256 == "" {
+				t.Fatalf("WriteFile: %+v err=%v", wr, err)
+			}
+			rc, err := wfs.ReadFile(ctx, tc.root, "nested/dir/notes.md", 0)
+			if err != nil || rc.Content != "hello\nworld\n" {
+				t.Fatalf("ReadFile: %+v err=%v", rc, err)
+			}
+			entries, err := wfs.ListEntries(ctx, tc.root, "", 3)
+			if err != nil {
+				t.Fatalf("ListEntries: %v", err)
+			}
+			found := false
+			for _, e := range entries {
+				if e.Path == "nested/dir/notes.md" {
+					found = true
+				}
+				if e.Name == "link-state" || e.Name == "link-other" {
+					t.Fatalf("ListEntries leaked escaping symlink: %+v", e)
+				}
+			}
+			if !found {
+				t.Fatalf("ListEntries missing nested/dir/notes.md: %+v", entries)
+			}
+			if err := wfs.DeleteFile(ctx, tc.root, "nested/dir/notes.md"); err != nil {
+				t.Fatalf("DeleteFile: %v", err)
+			}
+		})
+	}
+
+	// Escapes from scratch-abc to sibling scratch or daemon state must fail with ErrPathEscape.
+	for _, rel := range []string{"../other/secret.txt", "../../state.db", "link-state", "link-other"} {
+		if _, err := wfs.ReadFile(ctx, scratchRoot, rel, 0); !errors.Is(err, ErrPathEscape) {
+			t.Errorf("ReadFile(scratchRoot, %q): expected ErrPathEscape, got %v", rel, err)
+		}
+	}
+
+	// Forbidden roots under dataDir must still fail with ErrForbiddenPath.
+	forbiddenRoots := []string{
+		dataDir,
+		filepath.Join(dataDir, "scratch"),
+		filepath.Join(dataDir, "worktrees"),
+		filepath.Join(dataDir, "worktrees", "repo"),
+		secretsDir,
+	}
+	for _, badRoot := range forbiddenRoots {
+		if _, err := wfs.ListEntries(ctx, badRoot, "", 2); !errors.Is(err, ErrForbiddenPath) {
+			t.Errorf("ListEntries(%q): expected ErrForbiddenPath, got %v", badRoot, err)
+		}
+	}
+	if _, err := wfs.ReadFile(ctx, filepath.Join(dataDir, "scratch"), "other/secret.txt", 0); !errors.Is(err, ErrForbiddenPath) {
+		t.Errorf("ReadFile(dataDir/scratch, other/secret.txt): expected ErrForbiddenPath, got %v", err)
+	}
+}
+
 func TestFsWatchHubDebouncedHeadlessNotifications(t *testing.T) {
 	root := t.TempDir()
 	hub := NewFsWatchHub(

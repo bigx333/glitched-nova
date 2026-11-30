@@ -106,8 +106,17 @@ func TestRepoIdentityStatusBranchesCommitLogAndDiff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DiffUncommitted: %v", err)
 	}
-	if len(diffRes.Files) != 1 || diffRes.Files[0].Path != "README.md" || diffRes.Files[0].Additions != 1 {
-		t.Fatalf("unexpected DiffUncommitted: %+v", diffRes)
+	if len(diffRes.Files) != 2 {
+		t.Fatalf("expected 2 files (README.md + untracked notes.txt), got %+v", diffRes)
+	}
+	if diffRes.Files[0].Path != "README.md" || diffRes.Files[0].Additions != 1 {
+		t.Fatalf("unexpected tracked diff in DiffUncommitted: %+v", diffRes.Files[0])
+	}
+	if diffRes.Files[1].Path != "notes.txt" || diffRes.Files[1].Status != "added" || diffRes.Files[1].Additions != 1 || !strings.Contains(diffRes.Files[1].Patch, "@@ -0,0 +1,1 @@\n+hello") {
+		t.Fatalf("unexpected untracked diff in DiffUncommitted: %+v", diffRes.Files[1])
+	}
+	if diffRes.DiffStat.FilesChanged != 2 || diffRes.DiffStat.Additions != 2 {
+		t.Fatalf("unexpected DiffStat in DiffUncommitted: %+v", diffRes.DiffStat)
 	}
 
 	sha, err := r.Commit(ctx, repoDir, "feat: update readme", nil)
@@ -120,6 +129,118 @@ func TestRepoIdentityStatusBranchesCommitLogAndDiff(t *testing.T) {
 	}
 	if len(commits) != 2 || commits[0].Subject != "feat: update readme" {
 		t.Fatalf("unexpected Log: %+v", commits)
+	}
+}
+
+func TestDiffUncommittedNonGitUnbornAndUntracked(t *testing.T) {
+	r := NewRunner()
+	ctx := context.Background()
+
+	// 1. Non-git temp dir (e.g. scratch workspace) returns empty GitDiffResult cleanly with nil error.
+	nonGitDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(nonGitDir, "draft.txt"), []byte("scratch note\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nonGitRes, err := r.DiffUncommitted(ctx, nonGitDir, "")
+	if err != nil {
+		t.Fatalf("DiffUncommitted on non-git dir returned error: %v", err)
+	}
+	if nonGitRes.Scope != protocol.DiffScopeUncommitted || len(nonGitRes.Files) != 0 || nonGitRes.DiffStat.FilesChanged != 0 {
+		t.Fatalf("expected empty uncommitted diff on non-git dir, got %+v", nonGitRes)
+	}
+
+	// 2. Unborn git init repo with staged + untracked (text + binary) + ignored files.
+	unbornDir := t.TempDir()
+	if _, _, err := r.Run(ctx, unbornDir, PriorityInteractive, nil, "init", "-b", "main"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(unbornDir, ".gitignore"), []byte("ignored.log\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unbornDir, "staged.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.Run(ctx, unbornDir, PriorityInteractive, nil, "add", "staged.go", ".gitignore"); err != nil {
+		t.Fatalf("git add: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(unbornDir, "untracked.txt"), []byte("alpha\nbeta\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unbornDir, "blob.bin"), []byte{0x00, 0x01, 0x02, 0x03}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unbornDir, "ignored.log"), []byte("skip me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	unbornRes, err := r.DiffUncommitted(ctx, unbornDir, "")
+	if err != nil {
+		t.Fatalf("DiffUncommitted on unborn repo: %v", err)
+	}
+	if unbornRes.FromSHA != EmptyTreeSHA {
+		t.Fatalf("expected EmptyTreeSHA on unborn repo, got %q", unbornRes.FromSHA)
+	}
+	byPath := make(map[string]protocol.DiffFile, len(unbornRes.Files))
+	for _, f := range unbornRes.Files {
+		byPath[f.Path] = f
+	}
+	if _, leaked := byPath["ignored.log"]; leaked {
+		t.Fatalf("ignored.log should not appear in DiffUncommitted")
+	}
+	stagedFile, ok := byPath["staged.go"]
+	if !ok || stagedFile.Status != "added" || stagedFile.Additions != 2 {
+		t.Fatalf("unexpected staged.go entry: %+v", stagedFile)
+	}
+	untrackedFile, ok := byPath["untracked.txt"]
+	if !ok || untrackedFile.Status != "added" || untrackedFile.Binary || untrackedFile.Additions != 2 ||
+		!strings.Contains(untrackedFile.Patch, "@@ -0,0 +1,2 @@\n+alpha\n+beta\n") {
+		t.Fatalf("unexpected untracked.txt entry: %+v", untrackedFile)
+	}
+	binFile, ok := byPath["blob.bin"]
+	if !ok || binFile.Status != "added" || !binFile.Binary || binFile.Additions != 0 {
+		t.Fatalf("unexpected blob.bin entry: %+v", binFile)
+	}
+	if unbornRes.DiffStat.FilesChanged != len(unbornRes.Files) {
+		t.Fatalf("DiffStat.FilesChanged=%d != len(Files)=%d", unbornRes.DiffStat.FilesChanged, len(unbornRes.Files))
+	}
+
+	// Path filter works for untracked files too.
+	filteredRes, err := r.DiffUncommitted(ctx, unbornDir, "untracked.txt")
+	if err != nil {
+		t.Fatalf("DiffUncommitted filtered: %v", err)
+	}
+	if len(filteredRes.Files) != 1 || filteredRes.Files[0].Path != "untracked.txt" {
+		t.Fatalf("unexpected filtered DiffUncommitted: %+v", filteredRes)
+	}
+
+	// 3. Committed repo with modified tracked file + untracked file.
+	committedDir := initTestRepo(t, r)
+	if err := os.WriteFile(filepath.Join(committedDir, "README.md"), []byte("# Widget\nline 2 updated\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(committedDir, "fresh.md"), []byte("new doc\nsecond line"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	committedRes, err := r.DiffUncommitted(ctx, committedDir, "")
+	if err != nil {
+		t.Fatalf("DiffUncommitted on committed repo: %v", err)
+	}
+	if len(committedRes.Files) != 2 {
+		t.Fatalf("expected 2 files on committed repo, got %+v", committedRes)
+	}
+	cByPath := make(map[string]protocol.DiffFile, len(committedRes.Files))
+	for _, f := range committedRes.Files {
+		cByPath[f.Path] = f
+	}
+	if cByPath["README.md"].Status != "modified" || cByPath["README.md"].Additions != 1 || cByPath["README.md"].Deletions != 1 {
+		t.Fatalf("unexpected README.md diff: %+v", cByPath["README.md"])
+	}
+	fresh := cByPath["fresh.md"]
+	if fresh.Status != "added" || fresh.Additions != 2 || !strings.Contains(fresh.Patch, "@@ -0,0 +1,2 @@\n+new doc\n+second line\n\\ No newline at end of file\n") {
+		t.Fatalf("unexpected fresh.md diff: %+v", fresh)
+	}
+	if committedRes.DiffStat.FilesChanged != 2 || committedRes.DiffStat.Additions != 3 || committedRes.DiffStat.Deletions != 1 {
+		t.Fatalf("unexpected DiffStat on committed repo: %+v", committedRes.DiffStat)
 	}
 }
 

@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -357,9 +359,21 @@ func (r *Runner) MergeBase(ctx context.Context, dir, a, b string) (string, error
 }
 
 // DiffUncommitted computes deterministic unified diffs for uncommitted working
-// tree changes against HEAD (bounded by MaxDiffTotalBytes and MaxDiffFileBytes).
+// tree changes against HEAD (bounded by MaxDiffTotalBytes and MaxDiffFileBytes),
+// including untracked non-ignored files as added DiffFile entries.
+// For directories outside any git repository, it returns an empty GitDiffResult
+// with nil error.
 func (r *Runner) DiffUncommitted(ctx context.Context, dir, pathFilter string) (protocol.GitDiffResult, error) {
-	headSHA, err := r.ResolveRev(ctx, dir, "HEAD")
+	topLevel, err := r.RunText(ctx, dir, PriorityInteractive, nil, "rev-parse", "--show-toplevel")
+	if err != nil || strings.TrimSpace(topLevel) == "" {
+		if ctx != nil && ctx.Err() != nil {
+			return protocol.GitDiffResult{}, ctx.Err()
+		}
+		return protocol.GitDiffResult{Scope: protocol.DiffScopeUncommitted}, nil
+	}
+	topLevel = canonicalPath(resolveRelative(dir, topLevel))
+
+	headSHA, err := r.ResolveRev(ctx, topLevel, "HEAD")
 	if err != nil {
 		headSHA = EmptyTreeSHA
 	}
@@ -369,20 +383,135 @@ func (r *Runner) DiffUncommitted(ctx context.Context, dir, pathFilter string) (p
 	} else {
 		args = append(args, "--cached")
 	}
-	if strings.TrimSpace(pathFilter) != "" {
+	pathFilter = strings.TrimSpace(pathFilter)
+	if pathFilter != "" {
 		args = append(args, "--", pathFilter)
 	}
-	rawPatch, _, err := r.Run(ctx, dir, PriorityInteractive, nil, args...)
+	rawPatch, _, err := r.Run(ctx, topLevel, PriorityInteractive, nil, args...)
 	if err != nil {
 		return protocol.GitDiffResult{}, err
 	}
 	files, stat := parseUnifiedDiff(string(rawPatch), MaxDiffTotalBytes, MaxDiffFileBytes)
+
+	// Append untracked non-ignored files so new files show up before git add.
+	usedTotal := 0
+	seen := make(map[string]struct{}, len(files))
+	for _, df := range files {
+		usedTotal += len(df.Patch)
+		if df.Path != "" {
+			seen[df.Path] = struct{}{}
+		}
+	}
+
+	lsArgs := []string{"-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard", "-z"}
+	if pathFilter != "" {
+		lsArgs = append(lsArgs, "--", pathFilter)
+	}
+	if untrackedOut, _, lsErr := r.Run(ctx, topLevel, PriorityInteractive, nil, lsArgs...); lsErr == nil && len(untrackedOut) > 0 {
+		for _, rec := range bytes.Split(untrackedOut, []byte{0}) {
+			relPath := string(rec)
+			if relPath == "" {
+				continue
+			}
+			if _, exists := seen[relPath]; exists {
+				continue
+			}
+			df, ok := buildUntrackedDiffFile(topLevel, relPath, MaxDiffFileBytes, MaxDiffTotalBytes-usedTotal)
+			if !ok {
+				continue
+			}
+			seen[relPath] = struct{}{}
+			usedTotal += len(df.Patch)
+			stat.FilesChanged++
+			stat.Additions += df.Additions
+			files = append(files, df)
+		}
+	}
+
 	return protocol.GitDiffResult{
 		Scope:    protocol.DiffScopeUncommitted,
 		FromSHA:  headSHA,
 		Files:    files,
 		DiffStat: stat,
 	}, nil
+}
+
+func buildUntrackedDiffFile(topLevel, relPath string, maxFileBytes, remainingTotalBytes int) (protocol.DiffFile, bool) {
+	absPath := filepath.Join(topLevel, filepath.FromSlash(relPath))
+	fi, err := os.Lstat(absPath)
+	if err != nil || !fi.Mode().IsRegular() {
+		return protocol.DiffFile{}, false
+	}
+
+	f, err := os.Open(absPath)
+	if err != nil {
+		return protocol.DiffFile{}, false
+	}
+	defer f.Close()
+
+	readCap := int64(maxFileBytes)
+	if readCap <= 0 {
+		readCap = MaxDiffFileBytes
+	}
+	data, err := io.ReadAll(io.LimitReader(f, readCap+1))
+	if err != nil {
+		return protocol.DiffFile{}, false
+	}
+	truncated := false
+	if int64(len(data)) > readCap {
+		data = data[:readCap]
+		truncated = true
+	}
+
+	df := protocol.DiffFile{
+		Path:      relPath,
+		Status:    "added",
+		Truncated: truncated,
+	}
+
+	var rawPatch string
+	if bytes.IndexByte(data, 0) >= 0 {
+		df.Binary = true
+		rawPatch = fmt.Sprintf(
+			"diff --git a/%s b/%s\nnew file mode 100644\nBinary files /dev/null and b/%s differ\n",
+			relPath, relPath, relPath,
+		)
+	} else if len(data) == 0 {
+		rawPatch = fmt.Sprintf("diff --git a/%s b/%s\nnew file mode 100644\n", relPath, relPath)
+	} else {
+		text := string(data)
+		hasTrailingNewline := strings.HasSuffix(text, "\n")
+		trimmed := strings.TrimSuffix(text, "\n")
+		lines := strings.Split(trimmed, "\n")
+		df.Additions = len(lines)
+
+		var b strings.Builder
+		fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n",
+			relPath, relPath, relPath, len(lines))
+		for _, line := range lines {
+			b.WriteByte('+')
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
+		if !hasTrailingNewline && !truncated {
+			b.WriteString("\\ No newline at end of file\n")
+		}
+		rawPatch = b.String()
+	}
+
+	if maxFileBytes > 0 && len(rawPatch) > maxFileBytes {
+		rawPatch = rawPatch[:maxFileBytes]
+		df.Truncated = true
+	}
+	if remainingTotalBytes <= 0 {
+		rawPatch = ""
+		df.Truncated = true
+	} else if len(rawPatch) > remainingTotalBytes {
+		rawPatch = rawPatch[:remainingTotalBytes]
+		df.Truncated = true
+	}
+	df.Patch = rawPatch
+	return df, true
 }
 
 // --- Parsing & Path Helpers ---
