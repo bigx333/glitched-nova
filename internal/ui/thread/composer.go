@@ -65,10 +65,11 @@ type composerEnvDraft struct {
 // composerState holds persistent per-composer state stored via ui.Local.
 // All fields are plain Go types or non-transient ui.Handle values.
 type composerState struct {
-	Initialized     bool
-	UserPickedModel bool
-	UserPickedPerm  bool
-	UserPickedSpeed bool
+	Initialized            bool
+	UserPickedModel        bool
+	UserPickedPerm         bool
+	UserPickedSpeed        bool
+	SkipPersistDefaultPerm bool
 	Draft           string
 	ProviderID      string
 	ModelID         string
@@ -530,6 +531,12 @@ func resolveComposerDefaults(cs *composerState, st *state.AppState, threadID str
 			cs.Speed = protocol.ModelSpeedStandard
 		}
 	}
+}
+
+// ModelDisplayNameForHost returns the human-readable model label for hostID,
+// providerID, and modelID using live discovered provider models.
+func ModelDisplayNameForHost(st *state.AppState, hostID, providerID, modelID string) string {
+	return modelDisplayNameForHost(st, hostID, providerID, modelID)
 }
 
 func modelDisplayName(st *state.AppState, providerID, modelID string) string {

@@ -131,11 +131,11 @@ func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 								})
 
 								// Subtle env-row directly below the floating card: Project, Host, Worktree, Branch.
-								renderHomeControlBar(c, st, cs)
+								renderHomeControlBar(c, st, cs, "home")
 
 								// Unified inline Add project panel (local Mac or remote host).
 								if cs.ShowAddProjectStrip {
-									renderHomeAddProjectStrip(c, st, cs)
+									renderHomeAddProjectStrip(c, st, cs, "home")
 								}
 							})
 					})
@@ -321,20 +321,23 @@ func cloneAndCreateProjectOnHost(st *state.AppState, cs *composerState, hostID, 
 	})
 }
 
-func renderHomeAddProjectStrip(c *ui.Context, st *state.AppState, cs *composerState) {
+func renderHomeAddProjectStrip(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix string) {
+	if strings.TrimSpace(keyPrefix) == "" {
+		keyPrefix = "home"
+	}
 	if st.IsLocalMacHost(cs.HostID) {
-		renderHomeLocalAddProjectStrip(c, st, cs)
+		renderHomeLocalAddProjectStrip(c, st, cs, keyPrefix)
 		return
 	}
-	renderHomeRemoteProjectStrip(c, st, cs)
+	renderHomeRemoteProjectStrip(c, st, cs, keyPrefix)
 }
 
-func renderHomeLocalAddProjectStrip(c *ui.Context, st *state.AppState, cs *composerState) {
+func renderHomeLocalAddProjectStrip(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix string) {
 	p := threadPalette(c, st)
 	tk := novaStyle(p)
 
 	card := applyCardChrome(
-		ui.Column(c.Key("home-local-project-strip")).
+		ui.Column(c.Key(keyPrefix+"-local-project-strip")).
 			FillWidth().
 			Padding(12, 14).
 			Margin(8, 0, 0, 0).
@@ -347,15 +350,15 @@ func renderHomeLocalAddProjectStrip(c *ui.Context, st *state.AppState, cs *compo
 				theme.Icon(c, "folder", 13, p.Accent)
 				ui.Text(c, "Add local project").FontSize(12.5).FontWeight(500).TextColor(p.Text)
 			})
-			theme.IconButton(c.Key("home-local-proj-close"), "xmark", "Close add project", false).
+			theme.IconButton(c.Key(keyPrefix+"-local-proj-close"), "xmark", "Close add project", false).
 				OnClick(func() {
 					cs.ShowAddProjectStrip = false
 					cs.RemoteProjectError = ""
 				})
 		})
 
-		ui.Row(c.Key("home-local-proj-row")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.TextInput(c.Key("home-local-proj-name"), &cs.NewProjectName).
+		ui.Row(c.Key(keyPrefix+"-local-proj-row")).FillWidth().AlignItems(ui.Center).Wrap().Gap(8).Children(func() {
+			ui.TextInput(c.Key(keyPrefix+"-local-proj-name"), &cs.NewProjectName).
 				Width(150).
 				Height(30).
 				Padding(0, 10).
@@ -363,8 +366,9 @@ func renderHomeLocalAddProjectStrip(c *ui.Context, st *state.AppState, cs *compo
 				Placeholder("Project name (optional)").
 				Label("Project name").
 				FontSize(12)
-			ui.TextInput(c.Key("home-local-proj-path"), &cs.NewProjectPath).
+			ui.TextInput(c.Key(keyPrefix+"-local-proj-path"), &cs.NewProjectPath).
 				Grow(1).
+				MinWidth(140).
 				Height(30).
 				Padding(0, 10).
 				Radius(novaRadiusControl).
@@ -372,7 +376,7 @@ func renderHomeLocalAddProjectStrip(c *ui.Context, st *state.AppState, cs *compo
 				Label("Repository path").
 				FontSize(12)
 			if OnAddProjectFolder != nil {
-				browseBtn := ui.Button(c.Key("home-local-proj-browse"), "Browse…").
+				browseBtn := ui.Button(c.Key(keyPrefix+"-local-proj-browse"), "Browse…").
 					Height(28).
 					Padding(0, 10).
 					Radius(novaRadiusControl).
@@ -402,7 +406,7 @@ func renderHomeLocalAddProjectStrip(c *ui.Context, st *state.AppState, cs *compo
 			if cs.RemoteProjectBusy {
 				addLbl = "Adding…"
 			}
-			addBtn := ui.PrimaryButton(c.Key("home-local-proj-submit"), addLbl).
+			addBtn := ui.PrimaryButton(c.Key(keyPrefix+"-local-proj-submit"), addLbl).
 				Height(28).
 				Padding(0, 12).
 				Radius(novaRadiusControl).
@@ -451,13 +455,13 @@ func renderHomeLocalAddProjectStrip(c *ui.Context, st *state.AppState, cs *compo
 	})
 }
 
-func renderHomeRemoteProjectStrip(c *ui.Context, st *state.AppState, cs *composerState) {
+func renderHomeRemoteProjectStrip(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix string) {
 	p := threadPalette(c, st)
 	tk := novaStyle(p)
 	hostLabel := st.HostDisplayName(cs.HostID)
 
 	card := applyCardChrome(
-		ui.Column(c.Key("home-remote-project-strip")).
+		ui.Column(c.Key(keyPrefix+"-remote-project-strip")).
 			FillWidth().
 			Padding(12, 14).
 			Margin(8, 0, 0, 0).
@@ -471,8 +475,8 @@ func renderHomeRemoteProjectStrip(c *ui.Context, st *state.AppState, cs *compose
 				ui.Text(c, "Add project on "+hostLabel).FontSize(12.5).FontWeight(500).TextColor(p.Text)
 			})
 			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-				ui.Segmented(c.Key("home-remote-proj-mode"), &cs.RemoteProjectMode, "Existing path", "Clone Git repo").Label("Remote project mode")
-				theme.IconButton(c.Key("home-remote-proj-close"), "xmark", "Close add remote project", false).
+				ui.Segmented(c.Key(keyPrefix+"-remote-proj-mode"), &cs.RemoteProjectMode, "Existing path", "Clone Git repo").Label("Remote project mode")
+				theme.IconButton(c.Key(keyPrefix+"-remote-proj-close"), "xmark", "Close add remote project", false).
 					OnClick(func() {
 						cs.ShowAddProjectStrip = false
 						cs.RemoteProjectError = ""
@@ -481,8 +485,8 @@ func renderHomeRemoteProjectStrip(c *ui.Context, st *state.AppState, cs *compose
 		})
 
 		if cs.RemoteProjectMode == 0 {
-			ui.Row(c.Key("home-remote-path-row")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.TextInput(c.Key("home-remote-proj-name"), &cs.RemoteProjectName).
+			ui.Row(c.Key(keyPrefix+"-remote-path-row")).FillWidth().AlignItems(ui.Center).Wrap().Gap(8).Children(func() {
+				ui.TextInput(c.Key(keyPrefix+"-remote-proj-name"), &cs.RemoteProjectName).
 					Width(145).
 					Height(30).
 					Padding(0, 10).
@@ -490,8 +494,9 @@ func renderHomeRemoteProjectStrip(c *ui.Context, st *state.AppState, cs *compose
 					Placeholder("Name (optional)").
 					Label("Remote project name").
 					FontSize(12)
-				ui.TextInput(c.Key("home-remote-proj-path"), &cs.RemoteProjectPath).
+				ui.TextInput(c.Key(keyPrefix+"-remote-proj-path"), &cs.RemoteProjectPath).
 					Grow(1).
+					MinWidth(140).
 					Height(30).
 					Padding(0, 10).
 					Radius(novaRadiusControl).
@@ -502,7 +507,7 @@ func renderHomeRemoteProjectStrip(c *ui.Context, st *state.AppState, cs *compose
 				if cs.RemoteProjectBusy {
 					addLbl = "Adding…"
 				}
-				addBtn := ui.PrimaryButton(c.Key("home-remote-proj-submit"), addLbl).
+				addBtn := ui.PrimaryButton(c.Key(keyPrefix+"-remote-proj-submit"), addLbl).
 					Height(28).
 					Padding(0, 10).
 					Radius(novaRadiusControl).
@@ -528,16 +533,17 @@ func renderHomeRemoteProjectStrip(c *ui.Context, st *state.AppState, cs *compose
 				})
 			})
 		} else {
-			ui.Row(c.Key("home-remote-clone-row")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.TextInput(c.Key("home-remote-clone-url"), &cs.RemoteCloneURL).
+			ui.Row(c.Key(keyPrefix+"-remote-clone-row")).FillWidth().AlignItems(ui.Center).Wrap().Gap(8).Children(func() {
+				ui.TextInput(c.Key(keyPrefix+"-remote-clone-url"), &cs.RemoteCloneURL).
 					Grow(1).
+					MinWidth(160).
 					Height(30).
 					Padding(0, 10).
 					Radius(novaRadiusControl).
 					Placeholder("https://github.com/org/repo.git").
 					Label("Git repository URL").
 					FontSize(12)
-				ui.TextInput(c.Key("home-remote-clone-target"), &cs.RemoteCloneTargetDir).
+				ui.TextInput(c.Key(keyPrefix+"-remote-clone-target"), &cs.RemoteCloneTargetDir).
 					Width(175).
 					Height(30).
 					Padding(0, 10).
@@ -549,7 +555,7 @@ func renderHomeRemoteProjectStrip(c *ui.Context, st *state.AppState, cs *compose
 				if cs.RemoteProjectBusy {
 					cloneLbl = "Cloning…"
 				}
-				cloneBtn := ui.PrimaryButton(c.Key("home-remote-clone-submit"), cloneLbl).
+				cloneBtn := ui.PrimaryButton(c.Key(keyPrefix+"-remote-clone-submit"), cloneLbl).
 					Height(28).
 					Padding(0, 10).
 					Radius(novaRadiusControl).
@@ -720,7 +726,10 @@ func hostMenuSubtitle(h protocol.Host) string {
 	return strings.Join(parts, " · ")
 }
 
-func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) {
+func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix string) {
+	if strings.TrimSpace(keyPrefix) == "" {
+		keyPrefix = "home"
+	}
 	p := threadPalette(c, st)
 	tk := novaStyle(p)
 
@@ -765,15 +774,17 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 	runOnLabel := runOnDisplayLabel(cs.RunOn)
 	showHostSelector := len(st.Hosts) > 1 || st.HasConfiguredSandboxProvider() || st.IsRemoteHost(cs.HostID) || st.IsRemoteHub()
 
-	ui.Row(c.Key("home-control-bar")).
+	bar := ui.Row(c.Key(keyPrefix+"-control-bar")).
 		FillWidth().
 		MinHeight(28).
-		Padding(8, 6, 0, 6).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
 		Wrap().
-		Gap(8).
-		Children(func() {
+		Gap(8)
+	if keyPrefix == "home" {
+		bar.Padding(8, 6, 0, 6)
+	}
+	bar.Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
 				// 0. Host selector pill (shown when multiple hosts, remote hub, or configured sandbox providers exist)
 				if showHostSelector {
@@ -784,7 +795,7 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 					} else if st.IsRemoteHub() && !st.IsRemoteHost(cs.HostID) {
 						hostIcon = "server.rack"
 					}
-					hostBtn := controlChipButton(c.Key("home-host-select"), hostIcon, hostLabel, "Host: "+hostLabel)
+					hostBtn := controlChipButton(c.Key(keyPrefix+"-host-select"), hostIcon, hostLabel, "Host: "+hostLabel)
 					hostBtn.PopoverMenuButton(func(m *ui.Menu) {
 						localName := st.HostDisplayName("")
 						localSub := "This computer"
@@ -849,7 +860,7 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 				}
 
 				// 1. ProjectSelect (bare Nova selector, scoped to selected HostID)
-				projBtn := controlChipButton(c.Key("home-project-select"), "folder", projLabel, "Project: "+projLabel)
+				projBtn := controlChipButton(c.Key(keyPrefix+"-project-select"), "folder", projLabel, "Project: "+projLabel)
 				projBtn.PopoverMenuButton(func(m *ui.Menu) {
 					if m.Item("No project (Scratch)").Radio(cs.ProjectID == "").Chosen() {
 						cs.ProjectID = ""
@@ -895,7 +906,7 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 						SingleLine()
 				} else {
 					// 2. RunOnSelect (Local Worktree vs Current Checkout vs Existing Worktree)
-					runOnBtn := controlChipButton(c.Key("home-runon-select"), "rectangle.split.2x1", runOnLabel, "Run on: "+runOnLabel)
+					runOnBtn := controlChipButton(c.Key(keyPrefix+"-runon-select"), "rectangle.split.2x1", runOnLabel, "Run on: "+runOnLabel)
 					runOnBtn.PopoverMenuButton(func(m *ui.Menu) {
 						modes := []struct {
 							id   string
@@ -932,7 +943,7 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 
 			// 3. BranchSelect right-aligned (shown only when a real project is selected)
 			if hasProject {
-				branchBtn := controlChipButton(c.Key("home-branch-select"), "arrow.triangle.pull", branchLabel, "Base branch: "+branchLabel)
+				branchBtn := controlChipButton(c.Key(keyPrefix+"-branch-select"), "arrow.triangle.pull", branchLabel, "Base branch: "+branchLabel)
 				branches := collectBranchCandidates(activeProject, branchLabel, fetchedBranches, hasFetchedBranches)
 				branchBtn.PopoverMenuButton(func(m *ui.Menu) {
 					for _, br := range branches {
@@ -949,11 +960,14 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 		})
 
 	if hasProject && cs.RunOn == "existing_worktree" {
-		renderExistingWorktreePicker(c, st, cs)
+		renderExistingWorktreePicker(c, st, cs, keyPrefix)
 	}
 }
 
-func renderExistingWorktreePicker(c *ui.Context, st *state.AppState, cs *composerState) {
+func renderExistingWorktreePicker(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix string) {
+	if strings.TrimSpace(keyPrefix) == "" {
+		keyPrefix = "home"
+	}
 	p := theme.Current(c)
 	tk := novaStyle(p)
 	worktrees := st.WorktreesForProject(cs.ProjectID)
@@ -966,7 +980,7 @@ func renderExistingWorktreePicker(c *ui.Context, st *state.AppState, cs *compose
 		}
 	}
 
-	ui.Column(c.Key("home-existing-wt-row")).
+	ui.Column(c.Key(keyPrefix+"-existing-wt-row")).
 		FillWidth().
 		Padding(6, 10).
 		Margin(8, 0, 0, 0).
@@ -985,7 +999,7 @@ func renderExistingWorktreePicker(c *ui.Context, st *state.AppState, cs *compose
 					})
 					ui.Row(c).AlignItems(ui.Center).Gap(4).Shrink(0).Children(func() {
 						if OnAddProjectFolder != nil && st.IsLocalMacHost(cs.HostID) {
-							browseBtn := ui.Button(c.Key("home-wt-browse-empty"), "Browse…").
+							browseBtn := ui.Button(c.Key(keyPrefix+"-wt-browse-empty"), "Browse…").
 								Height(24).
 								Padding(0, 8).
 								Radius(novaRadiusControl).
@@ -999,7 +1013,7 @@ func renderExistingWorktreePicker(c *ui.Context, st *state.AppState, cs *compose
 								})
 							})
 						}
-						customBtn := ui.Button(c.Key("home-wt-custom-toggle"), "Custom path").
+						customBtn := ui.Button(c.Key(keyPrefix+"-wt-custom-toggle"), "Custom path").
 							Height(24).
 							Padding(0, 8).
 							Radius(novaRadiusControl).
@@ -1021,7 +1035,7 @@ func renderExistingWorktreePicker(c *ui.Context, st *state.AppState, cs *compose
 						} else if strings.TrimSpace(cs.WorktreePath) != "" {
 							pickerLabel = filepath.Base(strings.TrimSpace(cs.WorktreePath))
 						}
-						wtBtn := controlChipButton(c.Key("home-existing-wt-select"), "arrow.triangle.branch", pickerLabel, "Existing worktree: "+pickerLabel)
+						wtBtn := controlChipButton(c.Key(keyPrefix+"-existing-wt-select"), "arrow.triangle.branch", pickerLabel, "Existing worktree: "+pickerLabel)
 						wtBtn.PopoverMenuButton(func(m *ui.Menu) {
 							for _, wt := range worktrees {
 								item := wt
@@ -1068,9 +1082,9 @@ func renderExistingWorktreePicker(c *ui.Context, st *state.AppState, cs *compose
 			}
 
 			if cs.ShowCustomWorktreeInput {
-				ui.Row(c.Key("home-wt-custom-row")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Row(c.Key(keyPrefix+"-wt-custom-row")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 					ui.Text(c, "Path:").FontSize(11.5).TextColor(tk.Muted2).SingleLine()
-					ui.TextInput(c.Key("home-wt-path-input"), &cs.WorktreePath).
+					ui.TextInput(c.Key(keyPrefix+"-wt-path-input"), &cs.WorktreePath).
 						Grow(1).
 						Height(28).
 						Padding(0, 10).

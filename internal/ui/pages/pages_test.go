@@ -1198,12 +1198,12 @@ func TestPagesInteractiveModalsAndFlows(t *testing.T) {
 	}
 	pg.Captains.ModalOpen = true
 	tt.Frame()
-	for _, want := range []string{"New Captain", "Uses built-in Captain orchestration prompts automatically.", "Where it runs", "Project & Workspace", "Model", "Access", "Launch Captain"} {
+	for _, want := range []string{"New Captain", "Starts automatically with your Captain prompt.", "Full access", "glitched-nova", "Local Worktree", "main", "Launch Captain"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected New Captain modal to render %q; texts=%q", want, tt.Texts())
 		}
 	}
-	for _, forbid := range []string{"Captain Setup", "Promote Thread", "Plan only", "Role & responsibilities..."} {
+	for _, forbid := range []string{"Captain Setup", "Promote Thread", "Plan only", "Role & responsibilities...", "Where it runs", "Project & Workspace"} {
 		if tt.HasText(forbid) {
 			t.Fatalf("expected %q removed from New Captain modal; texts=%q", forbid, tt.Texts())
 		}
@@ -1613,66 +1613,140 @@ func TestCaptainsRealRPCWiring(t *testing.T) {
 		t.Fatalf("expected captain.crewAdd to receive daemon-returned ThreadID, got %q", cp.ThreadID)
 	}
 
+	// Keep global DefaultPermissions as Supervised to verify Captains independently default to Full access.
+	st.Preferences.DefaultPermissions = protocol.PermissionSupervised
+
 	// Open New Captain modal via toolbar button.
 	if err := tt.Click("New Captain"); err != nil {
 		t.Fatalf("click New Captain: %v", err)
 	}
 	tt.Frame()
 
-	// Verify sleek New Captain modal renders real LabNames, 3 access levels, Run on, conditional Speed, and zero clutter.
+	// Verify compact New Captain dialog reuses the exact New Thread Model, Access, Host, Project, Run on, and Branch pills.
 	for _, want := range []string{
 		"New Captain",
-		"Uses built-in Captain orchestration prompts automatically.",
-		"Where it runs",
-		"Project & Workspace",
-		"Local Worktree",
-		"Current Checkout",
-		"Anthropic",
-		"OpenAI",
+		"Starts automatically with your Captain prompt.",
 		"Claude Opus 4.6",
-		"GPT-5 Codex",
-		"Fast",
-		"Superfast",
-		"Ask for approval",
-		"Approve for me",
 		"Full access",
+		"glitched-nova",
+		"Local Worktree",
+		"main",
 		"Launch Captain",
 	} {
 		if !tt.HasText(want) {
-			t.Fatalf("expected %q in New Captain modal; texts=%q", want, tt.Texts())
+			t.Fatalf("expected %q in compact New Captain modal; texts=%q", want, tt.Texts())
 		}
 	}
-	for _, forbid := range []string{"Captain Setup", "Promote Thread", "Plan only", "Role & responsibilities..."} {
+	for _, forbid := range []string{"Captain Setup", "Promote Thread", "Plan only", "Role & responsibilities...", "Where it runs", "Project & Workspace"} {
 		if tt.HasText(forbid) {
-			t.Fatalf("did not expect %q in New Captain modal; texts=%q", forbid, tt.Texts())
+			t.Fatalf("did not expect %q in compact New Captain modal; texts=%q", forbid, tt.Texts())
 		}
+	}
+	if pg.Captains.Launch.PermissionMode != protocol.PermissionFullAccess {
+		t.Fatalf("expected New Captain to default to PermissionFullAccess, got %q", pg.Captains.Launch.PermissionMode)
 	}
 
-	// Picking GPT-5 Codex (which has no Speeds) hides Fast / Superfast toggles.
+	// Open the reused 2-pane Model Picker popover inside DialogBase and verify Lab+Model, Effort Slider, and conditional Speed.
+	if err := tt.Click("Model: Claude Opus 4.6"); err != nil {
+		t.Fatalf("click reused Model picker pill: %v", err)
+	}
+	tt.Frame()
+	for _, want := range []string{"Anthropic", "OpenAI", "Claude Opus 4.6", "Effort", "Faster", "Smarter", "Fast", "Superfast"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in reused Model Picker popover; texts=%q", want, tt.Texts())
+		}
+	}
+	if !pg.Captains.ModalOpen {
+		t.Fatalf("expected New Captain modal to remain open while interacting with Model Picker popover")
+	}
+
+	// Switch to OpenAI -> GPT-5 Codex (no Speeds) -> Fast / Superfast hide cleanly.
+	if err := tt.Click("OpenAI"); err != nil {
+		t.Fatalf("click OpenAI family: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("GPT-5 Codex"); err != nil {
 		t.Fatalf("click GPT-5 Codex: %v", err)
 	}
 	tt.Frame()
-	if tt.HasText("Fast") || tt.HasText("Superfast") {
-		t.Fatalf("expected Fast/Superfast hidden for model without speeds; texts=%q", tt.Texts())
+	if _, hasFast := tt.Find("Fast"); hasFast {
+		t.Fatalf("expected Fast toggle hidden for model without speeds; texts=%q", tt.Texts())
+	}
+	if _, hasSuper := tt.Find("Superfast"); hasSuper {
+		t.Fatalf("expected Superfast toggle hidden for model without speeds; texts=%q", tt.Texts())
 	}
 
-	// Switch back to Claude Opus 4.6, pick High effort, Fast speed, Current Checkout, Full access, leave Name EMPTY!
+	// Switch back to Anthropic -> Claude Opus 4.6, toggle Fast speed, and adjust the Glitched Effort Slider.
+	if err := tt.Click("Anthropic"); err != nil {
+		t.Fatalf("click Anthropic family: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Claude Opus 4.6"); err != nil {
 		t.Fatalf("click Claude Opus 4.6: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("Current Checkout"); err != nil {
-		t.Fatalf("click Current Checkout: %v", err)
-	}
-	if err := tt.Click("High"); err != nil {
-		t.Fatalf("click High effort: %v", err)
-	}
 	if err := tt.Click("Fast"); err != nil {
-		t.Fatalf("click Fast speed: %v", err)
+		t.Fatalf("click Fast speed toggle: %v", err)
 	}
+	tt.Frame()
+	sliderInfo, ok := tt.AccessByRole(ui.RoleSlider, "Effort")
+	if !ok {
+		t.Fatalf("expected Glitched Effort slider (RoleSlider) inside Model Picker popover; texts=%q", tt.Texts())
+	}
+	sr := sliderInfo.Bounds
+	highX := sr.X + 10 + (sr.W-20)*2/3
+	tt.ClickAt(highX, sr.Y+sr.H/2)
+	tt.Frame()
+	if pg.Captains.Launch.Effort != protocol.EffortHigh {
+		t.Fatalf("expected EffortHigh after clicking Glitched Effort Slider, got %q", pg.Captains.Launch.Effort)
+	}
+	// Dismiss Model Picker popover via Escape and verify dialog stays open.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if !pg.Captains.ModalOpen {
+		t.Fatalf("expected New Captain modal to remain open after closing Model Picker popover")
+	}
+
+	// Open the reused Access Picker popover inside DialogBase -> verify 3 Glitched levels, lowering does NOT mutate global prefs, then restore Full access.
+	if err := tt.Click("Permissions: Full access"); err != nil {
+		t.Fatalf("click reused Access picker pill: %v", err)
+	}
+	tt.Frame()
+	for _, want := range []string{"Ask for approval", "Approve for me", "Full access"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in reused Access Picker popover; texts=%q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("Plan only") {
+		t.Fatalf("expected no Plan only option in Access Picker popover; texts=%q", tt.Texts())
+	}
+	beforeSettingsCalls := len(bk.updateSettings)
+	if err := tt.Click("Approve for me"); err != nil {
+		t.Fatalf("click Approve for me: %v", err)
+	}
+	tt.Frame()
+	if pg.Captains.Launch.PermissionMode != protocol.PermissionAutoEdit {
+		t.Fatalf("expected PermissionAutoEdit selected, got %q", pg.Captains.Launch.PermissionMode)
+	}
+	if st.Preferences.DefaultPermissions != protocol.PermissionSupervised || len(bk.updateSettings) != beforeSettingsCalls {
+		t.Fatalf("expected Captain access selection not to mutate global DefaultPermissions, pref=%q calls=%d", st.Preferences.DefaultPermissions, len(bk.updateSettings))
+	}
+	if err := tt.Click("Permissions: Approve for me"); err != nil {
+		t.Fatalf("re-open Access picker pill: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Full access"); err != nil {
 		t.Fatalf("click Full access: %v", err)
+	}
+	tt.Frame()
+
+	// Exercise the reused Run on PopoverMenuButton inside DialogBase -> switch to Current Checkout.
+	if err := tt.Click("Run on: Local Worktree"); err != nil {
+		t.Fatalf("click Run on pill: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Current Checkout"); err != nil {
+		t.Fatalf("click Current Checkout: %v", err)
 	}
 	tt.Frame()
 

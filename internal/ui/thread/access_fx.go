@@ -275,7 +275,7 @@ func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerS
 				})
 				return err
 			}, nil)
-		} else if st != nil {
+		} else if st != nil && !cs.SkipPersistDefaultPerm {
 			st.Preferences.DefaultPermissions = next
 			prefsCopy := st.Preferences
 			runBackend(st, func(ctx context.Context) error {

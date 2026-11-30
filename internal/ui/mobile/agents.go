@@ -219,7 +219,7 @@ func openMobileNewCaptainSheet(st *state.AppState, s *Shell) {
 	s.NewCaptainModelID = ""
 	s.NewCaptainEffort = protocol.EffortMedium
 	s.NewCaptainSpeed = protocol.ModelSpeedStandard
-	s.NewCaptainPermission = protocol.PermissionSupervised
+	s.NewCaptainPermission = protocol.PermissionFullAccess
 	s.NewCaptainBusy = false
 	s.NewCaptainError = ""
 	s.NewCaptainInitialized = false
@@ -246,9 +246,9 @@ func ensureMobileNewCaptainDefaults(st *state.AppState, s *Shell) {
 			if st.Preferences.DefaultEffort != "" {
 				s.NewCaptainEffort = st.Preferences.DefaultEffort
 			}
-			if st.Preferences.DefaultPermissions != "" && st.Preferences.DefaultPermissions != protocol.PermissionPlan {
-				s.NewCaptainPermission = st.Preferences.DefaultPermissions
-			}
+		}
+		if s.NewCaptainPermission == "" || s.NewCaptainPermission == protocol.PermissionPlan {
+			s.NewCaptainPermission = protocol.PermissionFullAccess
 		}
 		s.NewCaptainInitialized = true
 	}
@@ -280,7 +280,7 @@ func ensureMobileNewCaptainDefaults(st *state.AppState, s *Shell) {
 		s.NewCaptainEffort = protocol.EffortMedium
 	}
 	if s.NewCaptainPermission == "" || s.NewCaptainPermission == protocol.PermissionPlan {
-		s.NewCaptainPermission = protocol.PermissionSupervised
+		s.NewCaptainPermission = protocol.PermissionFullAccess
 	}
 	if s.NewCaptainSpeed != protocol.ModelSpeedStandard {
 		if mod, ok := findMobileModelInfo(st, s.NewCaptainHostID, s.NewCaptainProviderID, s.NewCaptainModelID); !ok || !modelSupportsSpeed(mod, s.NewCaptainSpeed) {
@@ -576,7 +576,7 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 	}
 	perm := s.NewCaptainPermission
 	if perm == "" || perm == protocol.PermissionPlan {
-		perm = protocol.PermissionSupervised
+		perm = protocol.PermissionFullAccess
 	}
 
 	params := protocol.CaptainCreateParams{

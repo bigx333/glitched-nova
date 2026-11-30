@@ -1,0 +1,173 @@
+package thread
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+)
+
+// LaunchConfig holds launch configuration edited by RenderLaunchPickers and
+// read directly by callers (such as New Captain) on submit.
+type LaunchConfig struct {
+	HostID         string
+	ProjectID      string
+	RunOn          string // "worktree" | "checkout" | "existing_worktree" | "scratch"
+	WorktreePath   string
+	Branch         string
+	ProviderID     string
+	ModelID        string
+	Effort         protocol.ReasoningEffort
+	Speed          protocol.ModelSpeed
+	PermissionMode protocol.PermissionMode
+}
+
+// RenderLaunchPickers renders the exact reusable New Thread launch pickers:
+//   - Row 1: Two-pane Model Picker (with Glitched Effort Slider & conditional Fast/Superfast)
+//     and 3-level tactile Access Picker.
+//   - Row 2: Host, Project (with folded "+ Add project…"), Run on, and Branch pills
+//     (plus inline Existing Worktree / Add Project strips when opened).
+//
+// Updated values are written back into *cfg on every frame. Changing the Access
+// picker here never mutates global AppPreferences.DefaultPermissions.
+func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cfg *LaunchConfig, defaultPerm protocol.PermissionMode) {
+	if st == nil {
+		st = state.NewAppState(nil)
+	}
+	if strings.TrimSpace(keyPrefix) == "" {
+		keyPrefix = "launch"
+	}
+
+	p := threadPalette(c, st)
+	tk := novaStyle(p)
+	reduceMotion := c.Preferences().ReduceMotion
+
+	root := ui.Column(c.Key(keyPrefix + "-launch-pickers")).
+		FillWidth().
+		Gap(8)
+
+	cs := ui.Local(root, composerStateKey{}, func() composerState {
+		return composerState{}
+	})
+	cs.SkipPersistDefaultPerm = true
+
+	firstInit := !cs.Initialized
+	resolveComposerDefaults(cs, st, "")
+	if firstInit {
+		if defaultPerm != "" {
+			cs.PermissionMode = normalizePermissionMode(defaultPerm)
+			cs.UserPickedPerm = true
+		}
+		if cfg != nil {
+			if hid := strings.TrimSpace(cfg.HostID); hid != "" {
+				selectHomeHost(st, cs, hid)
+			}
+			if pid := strings.TrimSpace(cfg.ProjectID); pid != "" {
+				cs.ProjectID = pid
+				cs.SkipProjectSetup = false
+			}
+			if ro := strings.TrimSpace(cfg.RunOn); ro != "" {
+				cs.RunOn = ro
+			}
+			if wt := strings.TrimSpace(cfg.WorktreePath); wt != "" {
+				cs.WorktreePath = wt
+			}
+			if br := strings.TrimSpace(cfg.Branch); br != "" {
+				cs.Branch = br
+			}
+			if prov := strings.TrimSpace(cfg.ProviderID); prov != "" {
+				cs.ProviderID = prov
+				cs.UserPickedModel = true
+			}
+			if mod := strings.TrimSpace(cfg.ModelID); mod != "" {
+				cs.ModelID = mod
+				cs.UserPickedModel = true
+			}
+			if cfg.Effort != "" {
+				cs.Effort = cfg.Effort
+			}
+			if cfg.Speed != "" {
+				cs.Speed = cfg.Speed
+				cs.UserPickedSpeed = true
+			}
+			if cfg.PermissionMode != "" {
+				cs.PermissionMode = normalizePermissionMode(cfg.PermissionMode)
+				cs.UserPickedPerm = true
+			}
+		}
+	}
+
+	// Keep selected project synced to the active host's projects (same as HomeView).
+	hostProjects := st.ProjectsForHost(cs.HostID)
+	if cs.ProjectID != "" && !slices.ContainsFunc(hostProjects, func(pr protocol.Project) bool { return pr.ID == cs.ProjectID }) {
+		cs.ProjectID = ""
+		cs.WorktreePath = ""
+	}
+	if cs.ProjectID == "" && len(hostProjects) > 0 && !cs.SkipProjectSetup {
+		cs.ProjectID = hostProjects[0].ID
+		if hostProjects[0].DefaultBranch != "" {
+			cs.Branch = hostProjects[0].DefaultBranch
+		}
+	}
+	if cs.ProjectID == "" {
+		cs.RunOn = "scratch"
+		cs.WorktreePath = ""
+	} else if cs.RunOn == "" || cs.RunOn == "scratch" {
+		cs.RunOn = "worktree"
+	}
+
+	root.Children(func() {
+		// Row 1: Exact reused Model Picker (2-pane Lab+Model + Effort Slider + Speed) | Access Picker
+		bar := ui.Row(c.Key(keyPrefix + "-launch-bar")).
+			FillWidth().
+			Padding(5, 8).
+			Radius(novaRadiusCard).
+			Background(tk.Section).
+			Border(0.5, tk.Border1).
+			AlignItems(ui.Center).
+			Wrap().
+			Gap(4)
+
+		fxMode := cs.AccessChangedMode
+		if fxMode == "" {
+			fxMode = cs.PermissionMode
+		}
+		ApplyAccessEffects(bar, fxMode, cs.AccessChangedAt, reduceMotion)
+
+		bar.Children(func() {
+			renderModelPickerButton(c, st, cs, keyPrefix, "")
+			ui.Box(c).Size(1, 16).Background(p.Border).Margin(0, 4).Shrink(0)
+			renderPermissionModeButton(c, st, cs, keyPrefix, "")
+		})
+
+		// Row 2: Exact reused Host, Project (+ Add project…), Run on, and Branch pills
+		renderHomeControlBar(c, st, cs, keyPrefix)
+
+		if cs.ShowAddProjectStrip {
+			renderHomeAddProjectStrip(c, st, cs, keyPrefix)
+		}
+	})
+
+	if cfg != nil {
+		cfg.HostID = cs.HostID
+		cfg.ProjectID = cs.ProjectID
+		cfg.RunOn = cs.RunOn
+		cfg.WorktreePath = cs.WorktreePath
+		cfg.Branch = cs.Branch
+		if cfg.ProjectID == "" {
+			cfg.RunOn = "scratch"
+			cfg.WorktreePath = ""
+			cfg.Branch = ""
+		} else if cfg.RunOn == "" || cfg.RunOn == "scratch" {
+			cfg.RunOn = "worktree"
+		}
+		cfg.ProviderID = cs.ProviderID
+		cfg.ModelID = cs.ModelID
+		cfg.Effort = cs.Effort
+		cfg.Speed = cs.Speed
+		cfg.PermissionMode = normalizePermissionMode(cs.PermissionMode)
+	}
+}

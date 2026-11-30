@@ -1157,10 +1157,14 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 		t.Fatalf("expected zero Promote UI on mobile Agents tab; texts=%q", tt.Texts())
 	}
 
-	// Tap New Captain to open the launch bottom sheet.
+	// Tap New Captain to open the launch bottom sheet (should default permission to Full access even if global default is Supervised).
+	st.Preferences.DefaultPermissions = protocol.PermissionSupervised
 	tapByLabel(t, tt, "New Captain")
 	if !sh.NewCaptainSheetOpen {
 		t.Fatalf("expected NewCaptainSheetOpen=true")
+	}
+	if sh.NewCaptainPermission != protocol.PermissionFullAccess {
+		t.Fatalf("expected mobile New Captain to default to PermissionFullAccess, got %q", sh.NewCaptainPermission)
 	}
 	advanceFrames(tt, 600*time.Millisecond)
 
