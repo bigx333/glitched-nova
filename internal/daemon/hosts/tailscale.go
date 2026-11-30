@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -21,17 +24,26 @@ const (
 	DefaultTailscaleTimeout = 5 * time.Second
 	// defaultTailscaleProbeTimeout bounds each peer's /healthz probe when ProbeNova is true.
 	defaultTailscaleProbeTimeout = 1500 * time.Millisecond
+	// tailscaleNotInstalledWarning is returned when no Tailscale CLI binary can be located.
+	tailscaleNotInstalledWarning = "Tailscale not installed (checked PATH and Tailscale.app)"
+)
+
+var (
+	tailscaleLookPath   = exec.LookPath
+	tailscaleGOOS       = runtime.GOOS
+	tailscaleUserHome   = os.UserHomeDir
+	tailscaleCandidates = defaultTailscaleCandidates
 )
 
 // TailscaleDiscoverOptions configures Tailscale peer discovery and optional novad probing.
 type TailscaleDiscoverOptions struct {
-	// Binary overrides the `tailscale` CLI executable (defaults to "tailscale").
+	// Binary overrides the `tailscale` CLI executable (defaults to PATH and platform fallbacks).
 	Binary string
 	// Timeout overrides DefaultTailscaleTimeout (5s).
 	Timeout time.Duration
 	// ProbeNova probes each online peer's /healthz endpoint on Port.
 	ProbeNova bool
-	// Port is the novad HTTP port to probe when ProbeNova is true (defaults to 27480).
+	// Port is the novad HTTP port to probe when ProbeNova is true (defaults to 28480).
 	Port int
 	// HTTPClient is used for /healthz probes when ProbeNova is true.
 	HTTPClient *http.Client
@@ -67,6 +79,71 @@ func DiscoverTailscale(ctx context.Context) ([]protocol.TailscalePeer, error) {
 	return res.Peers, nil
 }
 
+// resolveTailscaleBinary locates the Tailscale CLI binary.
+// Resolution order:
+//  1. explicit non-empty override
+//  2. `tailscale` on PATH
+//  3. platform-specific fallback executable paths (e.g. Tailscale.app on macOS)
+func resolveTailscaleBinary(explicit string) (string, bool) {
+	if bin := strings.TrimSpace(explicit); bin != "" {
+		return bin, true
+	}
+	if tailscaleLookPath != nil {
+		if path, err := tailscaleLookPath("tailscale"); err == nil && strings.TrimSpace(path) != "" {
+			return path, true
+		}
+	}
+	var home string
+	if tailscaleUserHome != nil {
+		if h, err := tailscaleUserHome(); err == nil {
+			home = strings.TrimSpace(h)
+		}
+	}
+	if tailscaleCandidates != nil {
+		for _, candidate := range tailscaleCandidates(tailscaleGOOS, home) {
+			if isExecutableFile(candidate) {
+				return candidate, true
+			}
+		}
+	}
+	return "", false
+}
+
+func defaultTailscaleCandidates(goos, home string) []string {
+	switch goos {
+	case "darwin":
+		candidates := []string{
+			"/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+		}
+		if strings.TrimSpace(home) != "" {
+			candidates = append(candidates, filepath.Join(home, "Applications", "Tailscale.app", "Contents", "MacOS", "Tailscale"))
+		}
+		candidates = append(candidates,
+			"/opt/homebrew/bin/tailscale",
+			"/usr/local/bin/tailscale",
+		)
+		return candidates
+	case "linux":
+		return []string{
+			"/usr/bin/tailscale",
+			"/usr/local/bin/tailscale",
+		}
+	default:
+		return nil
+	}
+}
+
+func isExecutableFile(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	return info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
+}
+
 // DiscoverTailscaleDetailed runs `tailscale status --json`, classifies common
 // non-fatal states (absent CLI, logged out, daemon stopped) into Result.Warning
 // without leaking raw stderr, and optionally probes online peers for running novad.
@@ -74,9 +151,12 @@ func DiscoverTailscaleDetailed(ctx context.Context, opts TailscaleDiscoverOption
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	bin := strings.TrimSpace(opts.Binary)
-	if bin == "" {
-		bin = "tailscale"
+	bin, ok := resolveTailscaleBinary(opts.Binary)
+	if !ok {
+		return protocol.HostDiscoverTailscaleResult{
+			Peers:   []protocol.TailscalePeer{},
+			Warning: tailscaleNotInstalledWarning,
+		}, nil
 	}
 	timeout := opts.Timeout
 	if timeout <= 0 {
@@ -93,10 +173,10 @@ func DiscoverTailscaleDetailed(ctx context.Context, opts TailscaleDiscoverOption
 
 	err := cmd.Run()
 	if err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
+		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 			return protocol.HostDiscoverTailscaleResult{
 				Peers:   []protocol.TailscalePeer{},
-				Warning: "tailscale CLI not installed",
+				Warning: tailscaleNotInstalledWarning,
 			}, nil
 		}
 		// Classify stderr safely without leaking raw stderr (which may contain auth URLs/keys).

@@ -22,7 +22,7 @@ import (
 
 const (
 	// DefaultRemoteNovadPort is the standard loopback port for a remote novad instance.
-	DefaultRemoteNovadPort = 27480
+	DefaultRemoteNovadPort = 28480
 	// DefaultSSHTunnelReadyTimeout bounds waiting for an ssh -N -L tunnel to bind its local port.
 	DefaultSSHTunnelReadyTimeout = 10 * time.Second
 	// maxSSHStderrBytes caps diagnostic stderr captured from an ssh subprocess.
