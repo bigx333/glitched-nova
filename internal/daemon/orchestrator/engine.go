@@ -27,6 +27,7 @@ import (
 	"capy/internal/daemon/provider"
 	"capy/internal/daemon/runtime/git"
 	"capy/internal/daemon/runtime/workspace"
+	"capy/internal/daemon/secrets"
 	"capy/internal/daemon/store"
 	"capy/internal/protocol"
 )
@@ -123,6 +124,7 @@ type Engine struct {
 	hub       *EventPubSub
 	cmdHub    *CommandOutputHub
 	keepAwake *KeepAwakeController
+	vault     *secrets.Vault
 	nowFn     func() time.Time
 
 	threadLocks *KeyedLock
@@ -171,9 +173,11 @@ type activeSession struct {
 	activeMessageID string
 	activeTurnID    string
 	turnOrdinal     int
-	assistantText   strings.Builder
-	assistantReason strings.Builder
-	lastFlush       time.Time
+	assistantText    strings.Builder
+	assistantReason  strings.Builder
+	textRedactHeld   string
+	reasonRedactHeld string
+	lastFlush        time.Time
 	latestUsage     *protocol.TokenUsage
 	latestContext   *protocol.ContextUsage
 
@@ -220,6 +224,11 @@ func NewEngine(cfg Config) (*Engine, error) {
 		cfg.KeepAwake.SetEnabled(prefs.KeepAwake)
 	}
 
+	var vault *secrets.Vault
+	if dataDir := strings.TrimSpace(cfg.Store.DataDir()); dataDir != "" {
+		vault = secrets.New(secrets.Under(dataDir))
+	}
+
 	return &Engine{
 		store:         cfg.Store,
 		registry:      cfg.Registry,
@@ -233,6 +242,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		hub:           cfg.Hub,
 		cmdHub:        cfg.CmdHub,
 		keepAwake:     cfg.KeepAwake,
+		vault:         vault,
 		nowFn:         cfg.Now,
 		threadLocks:   NewKeyedLock(),
 		sessions:      make(map[string]*activeSession),
@@ -247,6 +257,17 @@ func (e *Engine) Hub() *EventPubSub { return e.hub }
 
 // CommandOutputHub returns the Engine's CommandOutputHub.
 func (e *Engine) CommandOutputHub() *CommandOutputHub { return e.cmdHub }
+
+// Vault returns the Engine's per-thread secrets vault, or nil when Store has no DataDir.
+func (e *Engine) Vault() *secrets.Vault { return e.vault }
+
+// DeleteThreadSecrets permanently deletes any stored secrets for threadID.
+func (e *Engine) DeleteThreadSecrets(threadID string) {
+	if e.vault == nil || strings.TrimSpace(threadID) == "" {
+		return
+	}
+	_ = e.vault.Delete(threadID)
+}
 
 // Store returns the Engine's Store.
 func (e *Engine) Store() *store.Store { return e.store }
@@ -1076,6 +1097,20 @@ func (e *Engine) CreateRuntimeRequest(ctx context.Context, p protocol.RequestCre
 		}
 	}
 
+	envFile := strings.TrimSpace(p.EnvFile)
+	if envFile == "" && len(p.Payload) > 0 {
+		var payloadMeta struct {
+			EnvFile      string `json:"envFile"`
+			EnvFileSnake string `json:"env_file"`
+		}
+		if json.Unmarshal(p.Payload, &payloadMeta) == nil {
+			envFile = strings.TrimSpace(payloadMeta.EnvFile)
+			if envFile == "" {
+				envFile = strings.TrimSpace(payloadMeta.EnvFileSnake)
+			}
+		}
+	}
+
 	now := e.nowFn()
 	created, err := e.store.CreateRuntimeRequest(ctx, protocol.RuntimeRequest{
 		ThreadID:    threadID,
@@ -1086,6 +1121,7 @@ func (e *Engine) CreateRuntimeRequest(ctx context.Context, p protocol.RequestCre
 		Title:       title,
 		Description: strings.TrimSpace(p.Description),
 		ToolName:    strings.TrimSpace(p.ToolName),
+		EnvFile:     envFile,
 		Questions:   p.Questions,
 		EnvFields:   p.EnvFields,
 		CreatedAt:   now,
@@ -1128,43 +1164,106 @@ func (e *Engine) RespondRequest(ctx context.Context, commandID string, p protoco
 	unlock := e.threadLocks.Lock(existing.ThreadID)
 	defer unlock()
 
-	// If env_request provides env values, persist them into env_vars.
-	if existing.Kind == protocol.RequestKindEnvRequest && len(p.Resolution.EnvValues) > 0 {
-		thread, _ := e.store.GetThread(ctx, existing.ThreadID)
-		scope := p.Resolution.EnvScope
-		scopeID := existing.ThreadID
-		if scope == "" {
-			scope = protocol.EnvScopeThread
+	thread, _ := e.store.GetThread(ctx, existing.ThreadID)
+	resCopy := p.Resolution
+
+	// If env_request provides env values, validate names & optional git-ignored
+	// envFile BEFORE marking resolved, persist into the private 0600 Vault and
+	// env_vars store, and strip raw values before writing SQLite/events/effects.
+	if existing.Kind == protocol.RequestKindEnvRequest {
+		if len(p.Resolution.EnvValues) > 0 {
+			savedKeys := make([]string, 0, len(p.Resolution.EnvValues))
+			for k := range p.Resolution.EnvValues {
+				if !secrets.ValidEnvName(k) {
+					return protocol.RuntimeRequest{}, fmt.Errorf("%w: invalid environment variable name %q", store.ErrInvalidInput, k)
+				}
+				savedKeys = append(savedKeys, k)
+			}
+			sort.Strings(savedKeys)
+
+			var dotenvPath string
+			if existing.EnvFile != "" {
+				cwd := e.resolveThreadCwd(ctx, thread)
+				resolvedPath, ferr := secrets.EnvFile(cwd, existing.EnvFile)
+				if ferr != nil {
+					return protocol.RuntimeRequest{}, fmt.Errorf("%w: %v", store.ErrInvalidInput, ferr)
+				}
+				dotenvPath = resolvedPath
+			}
+
+			if e.vault != nil {
+				if verr := e.vault.Put(existing.ThreadID, p.Resolution.EnvValues); verr != nil {
+					return protocol.RuntimeRequest{}, fmt.Errorf("save thread secrets: %w", verr)
+				}
+			}
+
+			scope := p.Resolution.EnvScope
+			scopeID := existing.ThreadID
+			if scope == "" {
+				scope = protocol.EnvScopeThread
+			}
+			if scope == protocol.EnvScopeProject && thread.ProjectID != "" {
+				scopeID = thread.ProjectID
+			} else if scope == protocol.EnvScopeGlobal {
+				scopeID = ""
+			}
+			for _, k := range savedKeys {
+				_, _ = e.store.SetEnvVar(ctx, protocol.ProjectEnvSetParams{
+					Scope:   scope,
+					ScopeID: scopeID,
+					Key:     k,
+					Value:   p.Resolution.EnvValues[k],
+					Secret:  true,
+				})
+			}
+
+			if dotenvPath != "" {
+				if werr := secrets.WriteDotenv(dotenvPath, p.Resolution.EnvValues); werr != nil {
+					return protocol.RuntimeRequest{}, fmt.Errorf("write env file %q: %w", existing.EnvFile, werr)
+				}
+				resCopy.EnvFilePath = dotenvPath
+			}
+
+			resCopy.SavedKeys = savedKeys
+			if e.vault != nil {
+				resCopy.EnvScriptPath = e.vault.EnvScriptPath(existing.ThreadID)
+				secretFiles := make(map[string]string, len(savedKeys))
+				for _, k := range savedKeys {
+					if fp := e.vault.FilePath(existing.ThreadID, k); fp != "" {
+						secretFiles[k] = fp
+					}
+				}
+				if len(secretFiles) > 0 {
+					resCopy.SecretFiles = secretFiles
+				}
+			}
 		}
-		if scope == protocol.EnvScopeProject && thread.ProjectID != "" {
-			scopeID = thread.ProjectID
-		} else if scope == protocol.EnvScopeGlobal {
-			scopeID = ""
+
+		// CRITICAL REDACTION: never store or broadcast raw secret values in
+		// runtime_requests, WebSocket deltas, durable effects, or LLM results.
+		if resCopy.Note != "" {
+			if len(p.Resolution.EnvValues) > 0 {
+				resCopy.Note = secrets.Redact(resCopy.Note, p.Resolution.EnvValues)
+			}
+			if e.vault != nil {
+				if rv := e.vault.RedactValues(existing.ThreadID); len(rv) > 0 {
+					resCopy.Note = secrets.Redact(resCopy.Note, rv)
+				}
+			}
 		}
-		for k, v := range p.Resolution.EnvValues {
-			_, _ = e.store.SetEnvVar(ctx, protocol.ProjectEnvSetParams{
-				Scope:   scope,
-				ScopeID: scopeID,
-				Key:     k,
-				Value:   v,
-				Secret:  true,
-			})
-		}
+		resCopy.EnvValues = nil
 	}
 
 	now := e.nowFn()
-	resJSON, _ := json.Marshal(p.Resolution)
+	resJSON, _ := json.Marshal(resCopy)
 	newStatus := protocol.RequestStatusResolved
-	if dec := strings.ToLower(strings.TrimSpace(p.Resolution.Decision)); dec == "later" || dec == "dismiss" {
+	if dec := strings.ToLower(strings.TrimSpace(resCopy.Decision)); dec == "later" || dec == "dismiss" {
 		newStatus = protocol.RequestStatusDismissed
 	}
 	resolved := existing
 	resolved.Status = newStatus
-	resCopy := p.Resolution
 	resolved.Resolution = &resCopy
 	resolved.ResolvedAt = &now
-
-	thread, _ := e.store.GetThread(ctx, existing.ThreadID)
 
 	hint := protocol.HintEvent{
 		Table:     protocol.TableRuntimeRequests,
@@ -1185,7 +1284,7 @@ func (e *Engine) RespondRequest(ctx context.Context, commandID string, p protoco
 	effectRaw, _ := json.Marshal(requestRespondEffectPayload{
 		ThreadID:   resolved.ThreadID,
 		RequestID:  resolved.ID,
-		Resolution: p.Resolution,
+		Resolution: resCopy,
 	})
 
 	_, err = e.commitAndPublish(ctx, store.CommitRequest{
@@ -1242,7 +1341,7 @@ func (e *Engine) RespondRequest(ctx context.Context, commandID string, p protoco
 	}
 
 	// Deliver directly to the live session immediately as well (idempotent with effect worker).
-	e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, p.Resolution)
+	e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, resCopy)
 	return resolved, nil
 }
 
@@ -1872,6 +1971,8 @@ func (e *Engine) dispatchTurnToSession(
 	as.turnOrdinal = p.RunOrdinal
 	as.assistantText.Reset()
 	as.assistantReason.Reset()
+	as.textRedactHeld = ""
+	as.reasonRedactHeld = ""
 	as.lastFlush = now
 	as.latestUsage = nil
 	as.latestContext = nil
@@ -2249,6 +2350,19 @@ func (e *Engine) ensureSession(
 	}
 
 	envVars, _ := e.store.ResolveEnvVars(ctx, thread.ProjectID, thread.ID)
+	if e.vault != nil {
+		if _, verr := e.vault.Prepare(thread.ID); verr == nil {
+			if envVars == nil {
+				envVars = make(map[string]string, 2)
+			}
+			if claudeEnv := e.vault.ClaudeEnvPath(thread.ID); claudeEnv != "" {
+				envVars["CLAUDE_ENV_FILE"] = claudeEnv
+			}
+			if envScript := e.vault.EnvScriptPath(thread.ID); envScript != "" {
+				envVars["CAPY_SECRETS_ENV"] = envScript
+			}
+		}
+	}
 	var systemPrompt string
 	if preview, perr := e.BuildContextPreview(ctx, thread.ID); perr == nil {
 		systemPrompt = preview.SystemPrompt
@@ -2382,10 +2496,62 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 	}
 }
 
+func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.AgentEvent {
+	if len(vals) == 0 {
+		return ev
+	}
+	if len(ev.Raw) > 0 {
+		ev.Raw = secrets.RedactJSON(ev.Raw, vals)
+	}
+	if ev.TextDelta != nil {
+		cp := *ev.TextDelta
+		cp.Delta = secrets.Redact(cp.Delta, vals)
+		ev.TextDelta = &cp
+	}
+	if ev.ReasoningDelta != nil {
+		cp := *ev.ReasoningDelta
+		cp.Delta = secrets.Redact(cp.Delta, vals)
+		ev.ReasoningDelta = &cp
+	}
+	if ev.ToolCallUpdate != nil {
+		cp := *ev.ToolCallUpdate
+		cp.Title = secrets.Redact(cp.Title, vals)
+		cp.InputSummary = secrets.Redact(cp.InputSummary, vals)
+		cp.InputJSON = secrets.Redact(cp.InputJSON, vals)
+		cp.OutputPreview = secrets.Redact(cp.OutputPreview, vals)
+		cp.Error = secrets.Redact(cp.Error, vals)
+		ev.ToolCallUpdate = &cp
+	}
+	if ev.CommandOutputChunk != nil {
+		cp := *ev.CommandOutputChunk
+		cp.Chunk = secrets.Redact(cp.Chunk, vals)
+		ev.CommandOutputChunk = &cp
+	}
+	if ev.Error != nil {
+		cp := *ev.Error
+		cp.Message = secrets.Redact(cp.Message, vals)
+		ev.Error = &cp
+	}
+	if ev.TurnCompleted != nil {
+		cp := *ev.TurnCompleted
+		cp.Error = secrets.Redact(cp.Error, vals)
+		ev.TurnCompleted = &cp
+	}
+	return ev
+}
+
 func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev provider.AgentEvent) {
 	now := ev.Timestamp
 	if now.IsZero() {
 		now = e.nowFn()
+	}
+
+	var redactVals map[string]string
+	if e.vault != nil {
+		redactVals = e.vault.RedactValues(as.threadID)
+	}
+	if len(redactVals) > 0 {
+		ev = redactAgentEvent(ev, redactVals)
 	}
 
 	// Append non-output lifecycle events to per-thread RunJournal.
@@ -2447,7 +2613,16 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
-		as.assistantText.WriteString(ev.TextDelta.Delta)
+		deltaText := ev.TextDelta.Delta
+		if len(redactVals) > 0 {
+			deltaText, as.textRedactHeld = secrets.RedactStream(as.textRedactHeld+deltaText, redactVals, ev.TextDelta.Done)
+		} else if as.textRedactHeld != "" {
+			deltaText = as.textRedactHeld + deltaText
+			as.textRedactHeld = ""
+		}
+		if deltaText != "" {
+			as.assistantText.WriteString(deltaText)
+		}
 		msgID := as.activeMessageID
 		runID := as.activeRunID
 		shouldFlush := ev.TextDelta.Done || now.Sub(as.lastFlush) >= streamMessageFlushPeriod
@@ -2458,21 +2633,27 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 		as.mu.Unlock()
 
+		if len(redactVals) > 0 {
+			textSnap = secrets.Redact(textSnap, redactVals)
+			reasonSnap = secrets.Redact(reasonSnap, redactVals)
+		}
 		if shouldFlush && msgID != "" {
 			e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", textSnap, reasonSnap, as.modelID, nil)
 		}
-		e.hub.PublishDelta(protocol.DeltaEvent{
-			Kind:      protocol.DeltaTextDelta,
-			ThreadID:  as.threadID,
-			RunID:     runID,
-			Timestamp: now,
-			Text: &protocol.TextDelta{
-				MessageID: msgID,
-				Index:     ev.TextDelta.Index,
-				Delta:     ev.TextDelta.Delta,
-				Done:      ev.TextDelta.Done,
-			},
-		})
+		if deltaText != "" || ev.TextDelta.Done {
+			e.hub.PublishDelta(protocol.DeltaEvent{
+				Kind:      protocol.DeltaTextDelta,
+				ThreadID:  as.threadID,
+				RunID:     runID,
+				Timestamp: now,
+				Text: &protocol.TextDelta{
+					MessageID: msgID,
+					Index:     ev.TextDelta.Index,
+					Delta:     deltaText,
+					Done:      ev.TextDelta.Done,
+				},
+			})
+		}
 
 	case provider.EventReasoningDelta:
 		if ev.ReasoningDelta == nil {
@@ -2481,7 +2662,16 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
-		as.assistantReason.WriteString(ev.ReasoningDelta.Delta)
+		deltaReason := ev.ReasoningDelta.Delta
+		if len(redactVals) > 0 {
+			deltaReason, as.reasonRedactHeld = secrets.RedactStream(as.reasonRedactHeld+deltaReason, redactVals, ev.ReasoningDelta.Done)
+		} else if as.reasonRedactHeld != "" {
+			deltaReason = as.reasonRedactHeld + deltaReason
+			as.reasonRedactHeld = ""
+		}
+		if deltaReason != "" {
+			as.assistantReason.WriteString(deltaReason)
+		}
 		msgID := as.activeMessageID
 		runID := as.activeRunID
 		shouldFlush := ev.ReasoningDelta.Done || now.Sub(as.lastFlush) >= streamMessageFlushPeriod
@@ -2492,21 +2682,27 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 		as.mu.Unlock()
 
+		if len(redactVals) > 0 {
+			textSnap = secrets.Redact(textSnap, redactVals)
+			reasonSnap = secrets.Redact(reasonSnap, redactVals)
+		}
 		if shouldFlush && msgID != "" {
 			e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", textSnap, reasonSnap, as.modelID, nil)
 		}
-		e.hub.PublishDelta(protocol.DeltaEvent{
-			Kind:      protocol.DeltaReasoningDelta,
-			ThreadID:  as.threadID,
-			RunID:     runID,
-			Timestamp: now,
-			Reasoning: &protocol.ReasoningDelta{
-				MessageID: msgID,
-				Index:     ev.ReasoningDelta.Index,
-				Delta:     ev.ReasoningDelta.Delta,
-				Done:      ev.ReasoningDelta.Done,
-			},
-		})
+		if deltaReason != "" || ev.ReasoningDelta.Done {
+			e.hub.PublishDelta(protocol.DeltaEvent{
+				Kind:      protocol.DeltaReasoningDelta,
+				ThreadID:  as.threadID,
+				RunID:     runID,
+				Timestamp: now,
+				Reasoning: &protocol.ReasoningDelta{
+					MessageID: msgID,
+					Index:     ev.ReasoningDelta.Index,
+					Delta:     deltaReason,
+					Done:      ev.ReasoningDelta.Done,
+				},
+			})
+		}
 
 	case provider.EventToolCallUpdate:
 		if ev.ToolCallUpdate == nil {
@@ -2626,7 +2822,11 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			}
 			item.JournalLength += jLen
 			if len(co.Chunk) > 0 {
-				item.OutputPreview = truncateTail(item.OutputPreview+co.Chunk, maxToolPreviewBytes)
+				preview := truncateTail(item.OutputPreview+co.Chunk, maxToolPreviewBytes)
+				if len(redactVals) > 0 {
+					preview = secrets.Redact(preview, redactVals)
+				}
+				item.OutputPreview = preview
 			}
 		}
 		as.mu.Unlock()
@@ -2770,6 +2970,14 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outcome, errMsg string, finalUsage *protocol.TokenUsage) {
 	now := e.nowFn()
 
+	var redactVals map[string]string
+	if e.vault != nil {
+		redactVals = e.vault.RedactValues(as.threadID)
+	}
+	if len(redactVals) > 0 && errMsg != "" {
+		errMsg = secrets.Redact(errMsg, redactVals)
+	}
+
 	as.mu.Lock()
 	runID := as.activeRunID
 	if runID == "" {
@@ -2780,8 +2988,23 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 	turnID := as.activeTurnID
 	turnOrdinal := as.turnOrdinal
 	providerSessionID := as.providerSessionID
+	var trailingText, trailingReason string
+	if as.textRedactHeld != "" {
+		trailingText = secrets.Redact(as.textRedactHeld, redactVals)
+		as.assistantText.WriteString(trailingText)
+		as.textRedactHeld = ""
+	}
+	if as.reasonRedactHeld != "" {
+		trailingReason = secrets.Redact(as.reasonRedactHeld, redactVals)
+		as.assistantReason.WriteString(trailingReason)
+		as.reasonRedactHeld = ""
+	}
 	textSnap := as.assistantText.String()
 	reasonSnap := as.assistantReason.String()
+	if len(redactVals) > 0 {
+		textSnap = secrets.Redact(textSnap, redactVals)
+		reasonSnap = secrets.Redact(reasonSnap, redactVals)
+	}
 	usage := finalUsage
 	if usage == nil {
 		usage = as.latestUsage
@@ -2839,7 +3062,33 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 		threadStatus = protocol.ThreadStatusError
 	}
 
-	// 1. Flush final assistant message.
+	// 1. Flush any held stream tail deltas and final assistant message.
+	if trailingText != "" {
+		e.hub.PublishDelta(protocol.DeltaEvent{
+			Kind:      protocol.DeltaTextDelta,
+			ThreadID:  as.threadID,
+			RunID:     runID,
+			Timestamp: now,
+			Text: &protocol.TextDelta{
+				MessageID: msgID,
+				Delta:     trailingText,
+				Done:      true,
+			},
+		})
+	}
+	if trailingReason != "" {
+		e.hub.PublishDelta(protocol.DeltaEvent{
+			Kind:      protocol.DeltaReasoningDelta,
+			ThreadID:  as.threadID,
+			RunID:     runID,
+			Timestamp: now,
+			Reasoning: &protocol.ReasoningDelta{
+				MessageID: msgID,
+				Delta:     trailingReason,
+				Done:      true,
+			},
+		})
+	}
 	if msgID != "" {
 		e.flushAssistantMessage(ctx, as.threadID, runID, msgID, msgStatus, textSnap, reasonSnap, as.modelID, usage)
 	}
@@ -3747,7 +3996,7 @@ func formatCapyBasePrompt(thread protocol.Thread) string {
 	}
 	b.WriteString(" with the built-in `capy` MCP server connected.\n")
 	b.WriteString("Use Capy's native MCP tools whenever appropriate:\n")
-	b.WriteString("- **Todos & Clarification:** `capy_todos_get`, `capy_todos_set`, `capy_clarify_questions` (opens an interactive takeover card for structured user choices).\n")
+	b.WriteString("- **Todos, Clarification & Secrets:** `capy_todos_get`, `capy_todos_set`, `capy_clarify_questions` (interactive takeover card for structured user choices), `capy_request_credentials` (ask the user for API keys/tokens/passwords via a private masked takeover card — never ask for secrets in chat or print/echo secret files; Claude Code exports them automatically via `CLAUDE_ENV_FILE`, other shells source `CAPY_SECRETS_ENV`).\n")
 	b.WriteString("- **Memory & Drive:** `capy_memory_list`, `capy_memory_get`, `capy_memory_save`, `capy_memory_forget`, `capy_memory_supersede`, `capy_drive_volumes`, `capy_drive_tree`, `capy_drive_read`, `capy_drive_write`.\n")
 	b.WriteString("- **Issues, PRs, & Automations:** `capy_issue_list`, `capy_issue_create`, `capy_issue_update`, `capy_issue_comment`, `capy_pr_list`, `capy_pr_overview`, `capy_pr_checks`, `capy_pr_comments`, `capy_pr_comment`, `capy_automation_list`, `capy_automation_create` (defaults `enabled: false` for human approval), `capy_automation_trigger`.\n")
 	b.WriteString("- **Threads, Subagents, & Wait:** `capy_subagent_list`, `capy_subagent_create` (optional `host_id` to run on a remote machine or sandbox), `capy_subagent_stop`, `capy_thread_list`, `capy_thread_get`, `capy_thread_rename`, `capy_thread_archive`, `capy_wait`, `capy_ports_list`, `capy_skills_list`.\n")
@@ -3769,7 +4018,7 @@ You are **%s**%s, a persistent Capy Captain coordinating a Crew of independent w
 - **Delegate & orchestrate:** Spawn focused crew threads with `+"`capy_crew_spawn`"+` (pass `+"`prompt`"+` to start immediately, `+"`worktree: \"worktree\"`"+` when isolating parallel code changes, and optional `+"`host_id`"+` to target a remote machine or managed sandbox from `+"`capy_host_list`"+` / `+"`capy_sandbox_create`"+`).
 - **Manage Hosts & Sandboxes:** Inspect available machines and sandbox providers with `+"`capy_host_list`"+`, `+"`capy_sandbox_providers`"+`, and `+"`capy_sandbox_list`"+`; provision or wake isolated sandboxes on demand with `+"`capy_sandbox_create`"+`, `+"`capy_sandbox_start`"+`, and `+"`capy_sandbox_stop`"+`.
 - **Monitor & steer:** Track fleet health with `+"`capy_captain_status`"+` and `+"`capy_crew_list`"+`, wait for crew milestones with `+"`capy_crew_wait`"+` / `+"`capy_wait`"+`, inspect transcripts with `+"`capy_crew_read`"+`, steer in-flight workers with `+"`capy_crew_message`"+`, and halt stuck workers with `+"`capy_crew_stop`"+` / `+"`capy_crew_remove`"+`.
-- **Maintain Captain Drive & Issues:** Keep `+"`NOTES.md`"+`, `+"`AGENTS.md`"+`, and `+"`CREW.md`"+` current via `+"`capy_drive_*`"+`, track work with `+"`capy_issue_*`"+`, and escalate user decisions via `+"`capy_clarify_questions`"+`.`, name, alias)
+- **Maintain Captain Drive, Issues & Credentials:** Keep `+"`NOTES.md`"+`, `+"`AGENTS.md`"+`, and `+"`CREW.md`"+` current via `+"`capy_drive_*`"+`, track work with `+"`capy_issue_*`"+`, escalate user decisions via `+"`capy_clarify_questions`"+`, and request secrets on behalf of crew threads via `+"`capy_request_credentials`"+` (subagents/crew cannot prompt the user directly for credentials).`, name, alias)
 }
 
 func formatCrewRolePrompt(captain *protocol.Thread) string {

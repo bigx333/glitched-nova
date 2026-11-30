@@ -374,6 +374,7 @@ func (s *Server) registerDefaultTools() {
 
 	s.registerOrchestrationTools()
 	s.registerMultiHostTools()
+	s.registerSecretsTools()
 }
 
 // --- Memory handlers ---

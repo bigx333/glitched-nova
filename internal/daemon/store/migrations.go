@@ -706,6 +706,13 @@ var schemaMigrations = []Migration{
 			`CREATE INDEX IF NOT EXISTS idx_worktrees_host ON worktrees(host_id, archived_at)`,
 		},
 	},
+	{
+		Version: 4,
+		Name:    "runtime_request_env_file",
+		Statements: []string{
+			`ALTER TABLE runtime_requests ADD COLUMN env_file TEXT NOT NULL DEFAULT ''`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

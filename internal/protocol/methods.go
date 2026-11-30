@@ -711,8 +711,10 @@ type RequestCreateParams struct {
 	Title       string             `json:"title"`
 	Description string             `json:"description,omitempty"`
 	ToolName    string             `json:"toolName,omitempty"`
+	EnvFile     string             `json:"envFile,omitempty"`
 	Questions   []ClarifyQuestion  `json:"questions,omitempty"`
 	EnvFields   []EnvRequestField  `json:"envFields,omitempty"`
+	Payload     json.RawMessage    `json:"payload,omitempty"`
 }
 
 type RequestResolveParams struct {

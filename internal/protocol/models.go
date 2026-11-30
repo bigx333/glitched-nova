@@ -484,6 +484,7 @@ type ClarifyQuestion struct {
 type EnvRequestField struct {
 	Key         string `json:"key"`
 	Description string `json:"description,omitempty"`
+	URL         string `json:"url,omitempty"`
 	Secret      bool   `json:"secret,omitempty"`
 	Required    bool   `json:"required,omitempty"`
 	DefaultVal  string `json:"defaultValue,omitempty"`
@@ -491,12 +492,16 @@ type EnvRequestField struct {
 
 // RuntimeRequestResolution captures the user's answer to a RuntimeRequest.
 type RuntimeRequestResolution struct {
-	Decision    string              `json:"decision,omitempty"` // "allow" | "always" | "deny" | "submit" | "later"
-	RulePattern string              `json:"rulePattern,omitempty"`
-	Answers     map[string][]string `json:"answers,omitempty"` // questionID -> selected option IDs / custom text
-	EnvValues   map[string]string   `json:"envValues,omitempty"`
-	EnvScope    EnvVarScope         `json:"envScope,omitempty"` // "thread" | "project"
-	Note        string              `json:"note,omitempty"`
+	Decision      string              `json:"decision,omitempty"` // "allow" | "always" | "deny" | "submit" | "later"
+	RulePattern   string              `json:"rulePattern,omitempty"`
+	Answers       map[string][]string `json:"answers,omitempty"` // questionID -> selected option IDs / custom text
+	EnvValues     map[string]string   `json:"envValues,omitempty"`
+	EnvScope      EnvVarScope         `json:"envScope,omitempty"` // "thread" | "project" | "global"
+	SavedKeys     []string            `json:"savedKeys,omitempty"`
+	EnvScriptPath string              `json:"envScriptPath,omitempty"`
+	SecretFiles   map[string]string   `json:"secretFiles,omitempty"`
+	EnvFilePath   string              `json:"envFilePath,omitempty"`
+	Note          string              `json:"note,omitempty"`
 }
 
 // RuntimeRequest represents a pending or resolved takeover prompt (clarify,
@@ -513,6 +518,7 @@ type RuntimeRequest struct {
 	ToolName    string                    `json:"toolName,omitempty"`
 	Command     string                    `json:"command,omitempty"`
 	TargetPath  string                    `json:"targetPath,omitempty"`
+	EnvFile     string                    `json:"envFile,omitempty"`
 	Questions   []ClarifyQuestion         `json:"questions,omitempty"`
 	EnvFields   []EnvRequestField         `json:"envFields,omitempty"`
 	Resolution  *RuntimeRequestResolution `json:"resolution,omitempty"`

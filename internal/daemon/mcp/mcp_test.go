@@ -9,6 +9,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -20,6 +23,7 @@ import (
 	"capy/internal/client"
 	"capy/internal/daemon/mcp"
 	"capy/internal/daemon/provider"
+	"capy/internal/daemon/secrets"
 	"capy/internal/daemon/server"
 	"capy/internal/protocol"
 )
@@ -359,6 +363,10 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		"capy_sandbox_create",
 		"capy_sandbox_start",
 		"capy_sandbox_stop",
+		"capy_request_credentials",
+	}
+	if len(expectedTools) != 52 {
+		t.Fatalf("expectedTools count = %d, want 52", len(expectedTools))
 	}
 	gotNames := make([]string, 0, len(listResult.Tools))
 	for _, tool := range listResult.Tools {
@@ -449,6 +457,18 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		{"capy_sandbox_start", map[string]any{"sandbox_id": "sbx_1", "provider_id": "bogus"}},
 		{"capy_sandbox_stop", map[string]any{}},
 		{"capy_sandbox_stop", map[string]any{"sandbox_id": "sbx_1", "provider_id": "bogus"}},
+		{"capy_request_credentials", map[string]any{}},
+		{"capy_request_credentials", map[string]any{"reason": "Need key", "fields": []any{}}},
+		{"capy_request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "1BAD"}}}},
+		{"capy_request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "BAD-NAME"}}}},
+		{"capy_request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "ENV"}}}},
+		{"capy_request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "env"}}}},
+		{"capy_request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "claude.env"}}}},
+		{"capy_request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "API_KEY"}, {"name": "api_key"}}}},
+		{"capy_request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "API_KEY", "url": "http://insecure.example.com"}}}},
+		{"capy_request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "API_KEY"}}, "scope": "workspace"}},
+		{"capy_request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "API_KEY"}}, "env_file": "../escape.env"}},
+		{"capy_request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "API_KEY"}}, "timeout_seconds": 9999}},
 	}
 	for _, tc := range invalidCases {
 		_, resp := h.callTool(tc.name, tc.args)
@@ -2165,5 +2185,247 @@ func TestMCP_CrossHostSubagentAndCrew_HostValidationAndPermissionCeiling(t *test
 	})
 	if okMsgRes.IsError {
 		t.Fatalf("expected downward capy_crew_message to succeed, got %+v", okMsgRes)
+	}
+}
+
+func TestMCP_RequestCredentials(t *testing.T) {
+	ctx := context.Background()
+	srv, dataDir := startTestDaemon(t)
+	fullClient := connectDaemonClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+
+	repoDir := t.TempDir()
+	if out, gerr := exec.Command("git", "init", repoDir).CombinedOutput(); gerr != nil {
+		t.Fatalf("git init: %v (%s)", gerr, string(out))
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, ".gitignore"), []byte(".env.local\n"), 0o644); err != nil {
+		t.Fatalf("write .gitignore: %v", err)
+	}
+
+	proj, err := fullClient.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Credentials Project",
+		Code:     "CRED",
+		RootPath: repoDir,
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate: %v", err)
+	}
+	parent, err := fullClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID:  proj.ID,
+		Title:      "Root Thread",
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-fast",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate(parent): %v", err)
+	}
+	child, err := fullClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID:      proj.ID,
+		ParentThreadID: parent.ID,
+		Kind:           protocol.ThreadKindSubagent,
+		Title:          "Child Worker",
+		ProviderID:     provider.MockDriverID,
+		ModelID:        "mock-fast",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate(child): %v", err)
+	}
+
+	parentHarness := newServerHarness(t, mcp.Config{
+		DataDir:   dataDir,
+		ThreadID:  parent.ID,
+		ProjectID: proj.ID,
+		Client:    fullClient,
+	})
+
+	// 1. Valid request: waits for user resolution and returns strictly non-secret metadata.
+	const secretOpenAI = "sk-super-secret-openai-99999"
+	const secretStripe = "rk_live_super_secret_88888"
+
+	resolveErrCh := make(chan error, 1)
+	var capturedReq protocol.RuntimeRequest
+	go func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			reqs, rerr := fullClient.RequestList(ctx, protocol.RequestListParams{
+				ThreadID: parent.ID,
+				Status:   protocol.RequestStatusPending,
+			})
+			if rerr == nil && reqs != nil && len(reqs.Requests) > 0 {
+				capturedReq = reqs.Requests[0]
+				_, rerr = fullClient.RequestResolve(ctx, protocol.RequestResolveParams{
+					ID: capturedReq.ID,
+					Resolution: protocol.RuntimeRequestResolution{
+						Decision: "submit",
+						EnvScope: protocol.EnvScopeProject,
+						EnvValues: map[string]string{
+							"OPENAI_API_KEY": secretOpenAI,
+							"STRIPE_API_KEY": secretStripe,
+						},
+						Note: "should never leak " + secretOpenAI,
+					},
+				})
+				resolveErrCh <- rerr
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		resolveErrCh <- context.DeadlineExceeded
+	}()
+
+	credRes, credRPC := parentHarness.callTool("capy_request_credentials", map[string]any{
+		"reason": "Need OpenAI and Stripe API keys to run integration tests.",
+		"fields": []map[string]any{
+			{
+				"name":  "OPENAI_API_KEY",
+				"label": "OpenAI API key",
+				"url":   "https://platform.openai.com/api-keys",
+			},
+			{
+				"name":     "STRIPE_API_KEY",
+				"label":    "Stripe restricted key",
+				"required": false,
+			},
+		},
+		"env_file":        ".env.local",
+		"scope":           "project",
+		"timeout_seconds": 10,
+	})
+	if err := <-resolveErrCh; err != nil {
+		t.Fatalf("background RequestResolve failed: %v", err)
+	}
+	if credRPC.Error != nil {
+		t.Fatalf("unexpected JSON-RPC error: %+v", credRPC.Error)
+	}
+
+	// Verify the created RuntimeRequest used RequestKindEnvRequest with secret EnvFields.
+	if capturedReq.Kind != protocol.RequestKindEnvRequest {
+		t.Fatalf("created request kind = %q, want %q", capturedReq.Kind, protocol.RequestKindEnvRequest)
+	}
+	if capturedReq.Title != "Credentials requested" {
+		t.Fatalf("created request title = %q, want Credentials requested", capturedReq.Title)
+	}
+	if !strings.Contains(capturedReq.Description, "integration tests") || !strings.Contains(capturedReq.Description, ".env.local") {
+		t.Fatalf("created request description = %q, want reason + env_file note", capturedReq.Description)
+	}
+	if len(capturedReq.EnvFields) != 2 ||
+		capturedReq.EnvFields[0].Key != "OPENAI_API_KEY" || !capturedReq.EnvFields[0].Secret || !capturedReq.EnvFields[0].Required ||
+		!strings.Contains(capturedReq.EnvFields[0].Description, "OpenAI API key") || !strings.Contains(capturedReq.EnvFields[0].Description, "https://platform.openai.com/api-keys") ||
+		capturedReq.EnvFields[1].Key != "STRIPE_API_KEY" || !capturedReq.EnvFields[1].Secret || capturedReq.EnvFields[1].Required {
+		t.Fatalf("unexpected created EnvFields: %+v", capturedReq.EnvFields)
+	}
+
+	// CRITICAL: verify zero raw secret values appear anywhere in the MCP response text or JSON-RPC frame.
+	rawText := credRes.Content[0].Text
+	if strings.Contains(rawText, secretOpenAI) || strings.Contains(rawText, secretStripe) ||
+		strings.Contains(string(credRPC.Result), secretOpenAI) || strings.Contains(string(credRPC.Result), secretStripe) {
+		t.Fatalf("SECURITY FAILURE: raw secret value leaked into capy_request_credentials response: %s", rawText)
+	}
+
+	got := decodeToolJSON[struct {
+		Status        string               `json:"status"`
+		RequestID     string               `json:"requestId"`
+		SavedKeys     []string             `json:"savedKeys"`
+		EnvScriptPath string               `json:"envScriptPath"`
+		SecretFiles   map[string]string    `json:"secretFiles"`
+		EnvFile       string               `json:"envFile"`
+		Scope         protocol.EnvVarScope `json:"scope"`
+		Note          string               `json:"note"`
+	}](t, credRes)
+
+	wantVault := secrets.New(secrets.Under(dataDir))
+	if got.Status != string(protocol.RequestStatusResolved) {
+		t.Fatalf("status = %q, want resolved", got.Status)
+	}
+	if got.RequestID != capturedReq.ID {
+		t.Fatalf("requestId = %q, want %q", got.RequestID, capturedReq.ID)
+	}
+	if !reflect.DeepEqual(got.SavedKeys, []string{"OPENAI_API_KEY", "STRIPE_API_KEY"}) {
+		t.Fatalf("savedKeys = %v, want [OPENAI_API_KEY STRIPE_API_KEY]", got.SavedKeys)
+	}
+	if got.EnvScriptPath != wantVault.EnvScriptPath(parent.ID) {
+		t.Fatalf("envScriptPath = %q, want %q", got.EnvScriptPath, wantVault.EnvScriptPath(parent.ID))
+	}
+	wantFiles := map[string]string{
+		"OPENAI_API_KEY": filepath.Join(dataDir, "secrets", parent.ID, "OPENAI_API_KEY"),
+		"STRIPE_API_KEY": filepath.Join(dataDir, "secrets", parent.ID, "STRIPE_API_KEY"),
+	}
+	if !reflect.DeepEqual(got.SecretFiles, wantFiles) {
+		t.Fatalf("secretFiles = %v, want %v", got.SecretFiles, wantFiles)
+	}
+	if got.EnvFile != ".env.local" || got.Scope != protocol.EnvScopeProject {
+		t.Fatalf("envFile=%q scope=%q, want .env.local / project", got.EnvFile, got.Scope)
+	}
+	if !strings.Contains(got.Note, ".env.local") || !strings.Contains(got.Note, got.EnvScriptPath) {
+		t.Fatalf("unexpected note: %q", got.Note)
+	}
+
+	// 2. Dismissal handling: returns status="dismissed" with no savedKeys/files.
+	dismissErrCh := make(chan error, 1)
+	go func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			reqs, rerr := fullClient.RequestList(ctx, protocol.RequestListParams{
+				ThreadID: parent.ID,
+				Status:   protocol.RequestStatusPending,
+			})
+			if rerr == nil && reqs != nil && len(reqs.Requests) > 0 {
+				_, rerr = fullClient.RequestDismiss(ctx, reqs.Requests[0].ID)
+				dismissErrCh <- rerr
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		dismissErrCh <- context.DeadlineExceeded
+	}()
+
+	dismissRes, dismissRPC := parentHarness.callTool("capy_request_credentials", map[string]any{
+		"reason":          "Optional analytics token.",
+		"fields":          []map[string]any{{"name": "ANALYTICS_TOKEN"}},
+		"env_file":        ".env.local",
+		"timeout_seconds": 10,
+	})
+	if err := <-dismissErrCh; err != nil {
+		t.Fatalf("background RequestDismiss failed: %v", err)
+	}
+	if dismissRPC.Error != nil {
+		t.Fatalf("unexpected JSON-RPC error on dismiss: %+v", dismissRPC.Error)
+	}
+	dismissed := decodeToolJSON[struct {
+		Status        string            `json:"status"`
+		RequestID     string            `json:"requestId"`
+		SavedKeys     []string          `json:"savedKeys"`
+		EnvScriptPath string            `json:"envScriptPath"`
+		SecretFiles   map[string]string `json:"secretFiles"`
+		EnvFile       string            `json:"envFile"`
+		Note          string            `json:"note"`
+	}](t, dismissRes)
+	if dismissed.Status != string(protocol.RequestStatusDismissed) || dismissed.RequestID == "" ||
+		len(dismissed.SavedKeys) != 0 || dismissed.EnvScriptPath != "" || len(dismissed.SecretFiles) != 0 || dismissed.EnvFile != "" {
+		t.Fatalf("unexpected dismissed result: %+v", dismissed)
+	}
+
+	// 3. Child-thread refusal: child/subagent threads cannot directly ask the user for credentials.
+	childHarness := newServerHarness(t, mcp.Config{
+		DataDir:   dataDir,
+		ThreadID:  child.ID,
+		ProjectID: proj.ID,
+		Client:    fullClient,
+	})
+	childRes, childRPC := childHarness.callTool("capy_request_credentials", map[string]any{
+		"reason": "Child trying to ask user directly.",
+		"fields": []map[string]any{{"name": "OPENAI_API_KEY"}},
+	})
+	if childRPC.Error != nil {
+		t.Fatalf("expected MCP tool error (isError=true) for child thread, got JSON-RPC error: %+v", childRPC.Error)
+	}
+	if !childRes.IsError || len(childRes.Content) == 0 || !strings.Contains(strings.ToLower(childRes.Content[0].Text), "parent") {
+		t.Fatalf("expected actionable parent-thread refusal for child, got: %+v", childRes)
+	}
+	childReqs, err := fullClient.RequestList(ctx, protocol.RequestListParams{ThreadID: child.ID})
+	if err != nil {
+		t.Fatalf("RequestList(child): %v", err)
+	}
+	if len(childReqs.Requests) != 0 {
+		t.Fatalf("expected zero runtime requests created for refused child thread, got %+v", childReqs.Requests)
 	}
 }

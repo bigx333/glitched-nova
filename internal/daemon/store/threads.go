@@ -2138,12 +2138,12 @@ func (s *Store) CreateRuntimeRequest(ctx context.Context, req protocol.RuntimeRe
 		{
 			SQL: `INSERT INTO runtime_requests (
 				id, thread_id, run_id, tool_call_id, kind, status, title, description,
-				tool_name, command, target_path, questions_json, env_fields_json, resolution_json,
+				tool_name, command, target_path, env_file, questions_json, env_fields_json, resolution_json,
 				created_at, resolved_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			Args: []any{
 				req.ID, req.ThreadID, req.RunID, req.ToolCallID, string(req.Kind), string(req.Status),
-				req.Title, req.Description, req.ToolName, req.Command, req.TargetPath,
+				req.Title, req.Description, req.ToolName, req.Command, req.TargetPath, req.EnvFile,
 				qJSON, envJSON, resJSON, timeToInt64(req.CreatedAt), nullTime(req.ResolvedAt),
 			},
 		},
@@ -2158,7 +2158,7 @@ func (s *Store) CreateRuntimeRequest(ctx context.Context, req protocol.RuntimeRe
 // GetRuntimeRequest returns a single runtime request by ID.
 func (s *Store) GetRuntimeRequest(ctx context.Context, id string) (protocol.RuntimeRequest, error) {
 	rows, err := s.readQuery(ctx, `SELECT id, thread_id, run_id, tool_call_id, kind, status, title, description,
-		tool_name, command, target_path, questions_json, env_fields_json, resolution_json, created_at, resolved_at
+		tool_name, command, target_path, env_file, questions_json, env_fields_json, resolution_json, created_at, resolved_at
 		FROM runtime_requests WHERE id = ?`, id)
 	if err != nil {
 		return protocol.RuntimeRequest{}, err
@@ -2192,7 +2192,7 @@ func listRuntimeRequestsConn(ctx context.Context, db *sqlite.DB, p protocol.Requ
 		args = append(args, string(p.Status))
 	}
 	query := `SELECT id, thread_id, run_id, tool_call_id, kind, status, title, description,
-		tool_name, command, target_path, questions_json, env_fields_json, resolution_json, created_at, resolved_at
+		tool_name, command, target_path, env_file, questions_json, env_fields_json, resolution_json, created_at, resolved_at
 		FROM runtime_requests`
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
@@ -2264,16 +2264,17 @@ func scanRuntimeRequest(r []any) protocol.RuntimeRequest {
 		ToolName:    asString(r[8]),
 		Command:     asString(r[9]),
 		TargetPath:  asString(r[10]),
-		CreatedAt:   asTime(r[14]),
-		ResolvedAt:  asTimePtr(r[15]),
+		EnvFile:     asString(r[11]),
+		CreatedAt:   asTime(r[15]),
+		ResolvedAt:  asTimePtr(r[16]),
 	}
-	if q := asString(r[11]); q != "" {
+	if q := asString(r[12]); q != "" {
 		_ = unmarshalJSONString(q, &req.Questions)
 	}
-	if ef := asString(r[12]); ef != "" {
+	if ef := asString(r[13]); ef != "" {
 		_ = unmarshalJSONString(ef, &req.EnvFields)
 	}
-	if res := asString(r[13]); res != "" {
+	if res := asString(r[14]); res != "" {
 		var rr protocol.RuntimeRequestResolution
 		if unmarshalJSONString(res, &rr) == nil {
 			req.Resolution = &rr

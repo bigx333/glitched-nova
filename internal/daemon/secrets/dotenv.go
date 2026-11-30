@@ -1,0 +1,86 @@
+package secrets
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// EnvFile resolves the dotenv file rel inside workspace and verifies that git
+// ignores it, so secret values written there can never be accidentally committed.
+func EnvFile(workspace, rel string) (string, error) {
+	if strings.TrimSpace(workspace) == "" {
+		return "", errors.New("env_file requires a non-empty workspace path")
+	}
+	if rel == "" || rel == "." || filepath.IsAbs(rel) || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("env_file %q must be a relative path inside the thread's workspace", rel)
+	}
+	path := filepath.Join(workspace, rel)
+	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("env_file %q is not a regular file", rel)
+	}
+	cmd := exec.Command("git", "-C", workspace, "check-ignore", "-q", "--", rel)
+	switch err := cmd.Run(); {
+	case err == nil:
+		return path, nil
+	case cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1:
+		return "", fmt.Errorf("env_file %q is not ignored by git, so its values could be committed; add it to .gitignore first", rel)
+	default:
+		return "", fmt.Errorf("env_file %q: git could not verify whether it is ignored: %v", rel, err)
+	}
+}
+
+var assignment = regexp.MustCompile(`^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=`)
+
+// WriteDotenv sets values in the dotenv file at path: an assignment of
+// each name already there is replaced in place (deduplicating repeated
+// occurrences of updated keys), and new names are appended in sorted order.
+// Comments and unrelated lines stay untouched.
+func WriteDotenv(path string, values map[string]string) error {
+	b, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	left := maps.Clone(values)
+	var out strings.Builder
+	sc := bufio.NewScanner(strings.NewReader(string(b)))
+	sc.Buffer(nil, 1<<20)
+	for sc.Scan() {
+		line := sc.Text()
+		if m := assignment.FindStringSubmatch(line); m != nil {
+			if v, ok := values[m[1]]; ok {
+				if _, first := left[m[1]]; !first {
+					continue
+				}
+				line = m[1] + "=" + dotenvQuote(v)
+				delete(left, m[1])
+			}
+		}
+		out.WriteString(line + "\n")
+	}
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(left)) {
+		out.WriteString(name + "=" + dotenvQuote(left[name]) + "\n")
+	}
+	return replace(path, out.String())
+}
+
+// dotenvQuote formats v so dotenv parsers read it back verbatim: single quotes
+// preserve the value literally when it has no single quote or newlines; values
+// with single quotes or newlines use double quotes with escapes.
+func dotenvQuote(v string) string {
+	if !strings.ContainsAny(v, "'\r\n") {
+		return "'" + v + "'"
+	}
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "\n", `\n`, "\r", `\r`).Replace(v) + `"`
+}

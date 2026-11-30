@@ -605,6 +605,22 @@ func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 		if req.Description != "" {
 			ui.Text(c, req.Description).FontSize(12.5).TextColor(tk.Muted1)
 		}
+		if req.EnvFile != "" {
+			ui.Row(c.Key("env-file-note-"+req.ID)).
+				FillWidth().
+				Padding(6, 8).
+				Radius(capyRadiusControl).
+				Background(p.InfoSoft).
+				AlignItems(ui.Center).
+				Gap(6).
+				Children(func() {
+					theme.Icon(c, "doc.text", 12, tk.Info)
+					ui.Text(c, fmt.Sprintf("Also writes to git-ignored %s", req.EnvFile)).
+						FontSize(11.5).
+						FontWeight(500).
+						TextColor(tk.Info)
+				})
+		}
 
 		for _, field := range req.EnvFields {
 			f := field
@@ -612,15 +628,44 @@ func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 			revealed := ts.EnvReveals[req.ID][f.Key]
 
 			ui.Column(c.Key("env-field-"+req.ID+"-"+f.Key)).FillWidth().Gap(3).Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 					label := f.Key
 					if f.Required {
 						label += " *"
 					}
-					ui.Text(c, label).Font("monospace").FontSize(12).FontWeight(500).TextColor(p.Text)
-					if f.Description != "" {
-						ui.Text(c, f.Description).FontSize(11.5).TextColor(tk.Muted2)
-					}
+					ui.Text(c, label).Font("monospace").FontSize(12).FontWeight(500).TextColor(p.Text).Shrink(0)
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+						desc := f.Description
+						if f.URL != "" {
+							desc = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(desc), "("+f.URL+")"))
+							if desc == f.URL {
+								desc = ""
+							}
+						}
+						if desc != "" {
+							ui.Text(c, desc).FontSize(11.5).TextColor(tk.Muted2)
+						}
+						if f.URL != "" {
+							urlTarget := f.URL
+							linkBtn := ui.ButtonBase(c.Key("env-url-"+req.ID+"-"+f.Key)).
+								Height(20).
+								Padding(0, 6).
+								Radius(capyRadiusControl).
+								AlignItems(ui.Center).
+								Gap(3).
+								Label(urlTarget)
+							if linkBtn.Hovered() {
+								linkBtn.Background(p.AccentSoft)
+							}
+							linkBtn.OnClick(func() {
+								c.OpenURL(urlTarget)
+							})
+							linkBtn.Children(func() {
+								ui.Text(c, urlTarget).FontSize(11).TextColor(p.Accent).SingleLine()
+								theme.Icon(c, "arrow.up.right.square", 10, p.Accent)
+							})
+						}
+					})
 				})
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 					inp := ui.TextInput(c.Key("env-in-"+req.ID+"-"+f.Key), &val).
@@ -706,6 +751,7 @@ func resolveRuntimeRequest(
 		if reqs[i].ID == reqID {
 			reqs[i].Status = newStatus
 			resCopy := res
+			resCopy.EnvValues = nil
 			reqs[i].Resolution = &resCopy
 			reqs[i].ResolvedAt = &now
 			break
