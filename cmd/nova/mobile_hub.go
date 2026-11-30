@@ -1,0 +1,877 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo"
+
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+)
+
+const (
+	mobileHubKeychainService = "glitched-nova.hub"
+	mobileDisableKeychainEnv = "NOVA_DISABLE_KEYCHAIN"
+	mobileLocalHubErrMsg     = "Mobile connects to a remote Mac or VPS hub."
+)
+
+// mobileHubSecretStore stores remote hub tokens in Android Keystore / iOS
+// Keychain via mygo.Secrets.Service("glitched-nova.hub"), falling back to
+// client.FileHubSecretStore(dataDir) when native secrets are unavailable.
+type mobileHubSecretStore struct {
+	svc      mygo.SecretsModule
+	fallback *client.FileHubSecretStore
+	disabled atomic.Bool
+}
+
+var _ client.HubSecretStore = (*mobileHubSecretStore)(nil)
+
+func newMobileHubSecretStore(dataDir string, allowSecrets bool) client.HubSecretStore {
+	fallback := client.NewFileHubSecretStore(dataDir)
+	if !allowSecrets || testing.Testing() || mobileEnvFlagTruthy(os.Getenv(mobileDisableKeychainEnv)) {
+		return fallback
+	}
+	return &mobileHubSecretStore{
+		svc:      mygo.Secrets.Service(mobileHubKeychainService),
+		fallback: fallback,
+	}
+}
+
+func (s *mobileHubSecretStore) Get(hubID string) (string, error) {
+	hubID = strings.TrimSpace(hubID)
+	if hubID == "" {
+		return "", os.ErrNotExist
+	}
+	if !s.disabled.Load() {
+		raw, err := s.svc.Get(hubID)
+		if err == nil {
+			tok := strings.TrimSpace(string(raw))
+			if tok != "" {
+				return tok, nil
+			}
+		} else if errors.Is(err, mygo.ErrSecretNotFound) {
+			if tok, ferr := s.fallback.Get(hubID); ferr == nil && tok != "" {
+				return tok, nil
+			}
+			return "", os.ErrNotExist
+		} else {
+			s.disabled.Store(true)
+		}
+	}
+	return s.fallback.Get(hubID)
+}
+
+func (s *mobileHubSecretStore) Set(hubID, token string) error {
+	hubID = strings.TrimSpace(hubID)
+	token = strings.TrimSpace(token)
+	if hubID == "" {
+		return errors.New("mobile hub secret: hubID is required")
+	}
+	if token == "" {
+		return s.Delete(hubID)
+	}
+	if !s.disabled.Load() {
+		if err := s.svc.Set(hubID, []byte(token)); err == nil {
+			_ = s.fallback.Delete(hubID)
+			return nil
+		}
+		s.disabled.Store(true)
+	}
+	return s.fallback.Set(hubID, token)
+}
+
+func (s *mobileHubSecretStore) Delete(hubID string) error {
+	hubID = strings.TrimSpace(hubID)
+	if hubID == "" {
+		return nil
+	}
+	_ = s.fallback.Delete(hubID)
+	if !s.disabled.Load() {
+		err := s.svc.Delete(hubID)
+		if err == nil || errors.Is(err, mygo.ErrSecretNotFound) {
+			return nil
+		}
+		s.disabled.Store(true)
+	}
+	return nil
+}
+
+// MobileHubManagerOptions configures a MobileHubManager.
+type MobileHubManagerOptions struct {
+	DataDir       string
+	Store         *client.HubStore
+	Backend       *clientBackend
+	State         *state.AppState
+	HTTPClient    *http.Client
+	AllowKeychain bool
+}
+
+// MobileHubManager implements state.HubController for Android and iOS clients.
+// It connects exclusively to remote Mac or VPS novad hubs over HTTP/WS and
+// never imports, spawns, or manages a local daemon.
+type MobileHubManager struct {
+	store      *client.HubStore
+	backend    *clientBackend
+	state      *state.AppState
+	httpClient *http.Client
+
+	opMu       sync.Mutex
+	connMu     sync.Mutex
+	parentCtx  context.Context
+	connCancel context.CancelFunc
+	streamDone chan struct{}
+	activeCli  *client.Client
+}
+
+var _ state.HubController = (*MobileHubManager)(nil)
+
+// NewMobileHubManager constructs a remote-only hub manager backed by HubStore
+// and native mobile secrets (Keystore/Keychain with file fallback).
+func NewMobileHubManager(opts MobileHubManagerOptions) *MobileHubManager {
+	store := opts.Store
+	if store == nil {
+		secretStore := newMobileHubSecretStore(opts.DataDir, opts.AllowKeychain)
+		store = client.NewHubStore(opts.DataDir, secretStore)
+	}
+	httpCli := opts.HTTPClient
+	if httpCli == nil {
+		httpCli = &http.Client{Timeout: 15 * time.Second}
+	}
+	return &MobileHubManager{
+		store:      store,
+		backend:    opts.Backend,
+		state:      opts.State,
+		httpClient: httpCli,
+	}
+}
+
+// LoadInitialProfiles reads saved remote hub profiles from disk and populates
+// AppState synchronously before the first UI frame.
+func (m *MobileHubManager) LoadInitialProfiles() {
+	if m == nil || m.state == nil {
+		return
+	}
+	views, activeID, err := m.ListHubs(context.Background())
+	if err != nil {
+		return
+	}
+	m.dispatchUI(func() {
+		m.applyMobileHubViewsOnUI(views, activeID)
+	})
+}
+
+// Start connects to the currently active saved remote hub if one exists.
+// When no remote hub is active yet (fresh phone launch), it stays cleanly
+// disconnected so the mobile onboarding screen renders with any saved hubs.
+func (m *MobileHubManager) Start(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.connMu.Lock()
+	m.parentCtx = ctx
+	m.connMu.Unlock()
+
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+
+	active, err := m.store.Active()
+	if err != nil {
+		views, activeID := m.snapshotRemoteViewsLocked("")
+		m.markDisconnectedOnUI(err, views, activeID)
+		return err
+	}
+	if active.Kind != client.HubKindRemote || strings.EqualFold(active.ID, client.LocalHubID) {
+		views, _ := m.snapshotRemoteViewsLocked("")
+		if m.state != nil {
+			m.dispatchUI(func() {
+				m.applyMobileHubViewsOnUI(views, "")
+				m.state.Connection = state.ConnDisconnected
+				m.state.ConnectionError = ""
+				m.state.HubSwitching = false
+			})
+		}
+		return nil
+	}
+	return m.connectTargetLocked(ctx, active, false)
+}
+
+// ListHubs implements state.HubController, returning only remote hubs.
+func (m *MobileHubManager) ListHubs(_ context.Context) ([]state.HubProfileView, string, error) {
+	if m == nil || m.store == nil {
+		return nil, "", nil
+	}
+	profiles, activeID, err := m.store.List()
+	if err != nil {
+		return nil, "", err
+	}
+	if strings.EqualFold(strings.TrimSpace(activeID), client.LocalHubID) {
+		activeID = ""
+	}
+	views := make([]state.HubProfileView, 0, len(profiles))
+	activeFound := false
+	for _, p := range profiles {
+		if p.Kind != client.HubKindRemote || strings.EqualFold(strings.TrimSpace(p.ID), client.LocalHubID) {
+			continue
+		}
+		isActive := activeID != "" && p.ID == activeID
+		if isActive {
+			activeFound = true
+		}
+		views = append(views, mobileHubProfileToView(p, isActive))
+	}
+	if !activeFound {
+		activeID = ""
+	}
+	return views, activeID, nil
+}
+
+// SwitchHub implements state.HubController. Selecting "local" returns a clear
+// error explaining that mobile connects to a remote Mac or VPS hub.
+func (m *MobileHubManager) SwitchHub(ctx context.Context, hubID string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	hubID = strings.TrimSpace(hubID)
+	if hubID == "" {
+		return fmt.Errorf("%w: empty hub id", client.ErrHubNotFound)
+	}
+	if strings.EqualFold(hubID, client.LocalHubID) {
+		return errors.New(mobileLocalHubErrMsg)
+	}
+
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+
+	return m.switchHubLocked(ctx, hubID)
+}
+
+func (m *MobileHubManager) switchHubLocked(ctx context.Context, hubID string) error {
+	if strings.EqualFold(strings.TrimSpace(hubID), client.LocalHubID) {
+		return errors.New(mobileLocalHubErrMsg)
+	}
+	target, ok, err := m.store.Get(hubID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		target, ok, err = m.store.Resolve(hubID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%w: %s", client.ErrHubNotFound, hubID)
+		}
+	}
+	if target.Kind != client.HubKindRemote || strings.EqualFold(target.ID, client.LocalHubID) {
+		return errors.New(mobileLocalHubErrMsg)
+	}
+	if err := m.store.SetActive(target.ID); err != nil {
+		return err
+	}
+	return m.connectTargetLocked(ctx, target, true)
+}
+
+// AddAndConnectHub implements state.HubController via client.RedeemPairingCode
+// or client.TestHubAuth, persisting the remote profile and token in HubStore.
+func (m *MobileHubManager) AddAndConnectHub(ctx context.Context, params state.HubConnectParams) (state.HubProfileView, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	httpBase, _, err := client.NormalizeHubAddress(params.Address)
+	if err != nil {
+		return state.HubProfileView{}, err
+	}
+
+	pairCode := strings.TrimSpace(params.PairingCode)
+	token := strings.TrimSpace(params.Token)
+	tokenHeader := strings.TrimSpace(params.TokenHeader)
+	displayName := strings.TrimSpace(params.Name)
+
+	var prof client.HubProfile
+	switch {
+	case pairCode != "":
+		redeemed, health, err := client.RedeemPairingCode(ctx, m.httpClient, httpBase, pairCode, mobileHubClientLabel())
+		if err != nil {
+			return state.HubProfileView{}, err
+		}
+		token = redeemed.Token
+		prof = buildMobileHubProfileFromRedeem(httpBase, displayName, tokenHeader, redeemed, health)
+
+	case token != "":
+		health, info, err := client.TestHubAuth(ctx, m.httpClient, httpBase, token, tokenHeader, "")
+		if err != nil {
+			return state.HubProfileView{}, err
+		}
+		prof = buildMobileHubProfileFromAuth(httpBase, displayName, tokenHeader, health, info)
+
+	default:
+		return state.HubProfileView{}, errors.New("enter a pairing code or bearer token")
+	}
+
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+
+	if existing := m.findSavedRemoteLocked(prof.HostID, httpBase); existing != nil {
+		prof.ID = existing.ID
+		if prof.Name == "" {
+			prof.Name = existing.Name
+		}
+	}
+
+	saved, err := m.store.Save(prof, token)
+	if err != nil {
+		return state.HubProfileView{}, err
+	}
+
+	view := mobileHubProfileToView(saved, false)
+	if params.Activate {
+		if err := m.switchHubLocked(ctx, saved.ID); err != nil {
+			return view, err
+		}
+		view.Active = true
+		if latest, ok, gerr := m.store.Get(saved.ID); gerr == nil && ok {
+			view = mobileHubProfileToView(latest, true)
+		}
+		return view, nil
+	}
+
+	views, activeID := m.snapshotRemoteViewsLocked("")
+	if m.state != nil {
+		m.dispatchUI(func() {
+			m.applyMobileHubViewsOnUI(views, activeID)
+		})
+	}
+	return view, nil
+}
+
+// TestHub implements state.HubController without consuming a pairing code.
+func (m *MobileHubManager) TestHub(ctx context.Context, params state.HubConnectParams) (state.HubProfileView, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	httpBase, _, err := client.NormalizeHubAddress(params.Address)
+	if err != nil {
+		return state.HubProfileView{}, err
+	}
+
+	token := strings.TrimSpace(params.Token)
+	tokenHeader := strings.TrimSpace(params.TokenHeader)
+	hostFallback := mobileHostFromAddress(httpBase)
+
+	if token != "" {
+		health, info, err := client.TestHubAuth(ctx, m.httpClient, httpBase, token, tokenHeader, "")
+		if err != nil {
+			return state.HubProfileView{}, err
+		}
+		return state.HubProfileView{
+			Name:        mobileNonEmpty(strings.TrimSpace(params.Name), hostFallback),
+			Kind:        string(client.HubKindRemote),
+			Address:     httpBase,
+			TokenHeader: tokenHeader,
+			HostID:      mobileNonEmpty(info.HostID, health.HostID),
+			Hostname:    hostFallback,
+			Platform:    mobileNonEmpty(info.Platform, health.Platform),
+			Arch:        mobileNonEmpty(info.Arch, health.Arch),
+			Version:     mobileNonEmpty(info.Version, health.Version),
+		}, nil
+	}
+
+	health, err := client.ProbeHub(ctx, m.httpClient, httpBase, "")
+	if err != nil {
+		return state.HubProfileView{}, err
+	}
+	return state.HubProfileView{
+		Name:     mobileNonEmpty(strings.TrimSpace(params.Name), hostFallback),
+		Kind:     string(client.HubKindRemote),
+		Address:  httpBase,
+		HostID:   health.HostID,
+		Hostname: hostFallback,
+		Platform: health.Platform,
+		Arch:     health.Arch,
+		Version:  health.Version,
+	}, nil
+}
+
+// RemoveHub implements state.HubController. If the removed hub was active, the
+// active connection is closed and the app returns cleanly to the disconnected
+// onboarding/saved-hubs state without attempting to start a local daemon.
+func (m *MobileHubManager) RemoveHub(ctx context.Context, hubID string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	hubID = strings.TrimSpace(hubID)
+	if strings.EqualFold(hubID, client.LocalHubID) {
+		return errors.New(mobileLocalHubErrMsg)
+	}
+
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+
+	wasActive := false
+	if active, err := m.store.Active(); err == nil && active.ID == hubID {
+		wasActive = true
+	}
+	if m.state != nil && m.state.ActiveHub.ID == hubID {
+		wasActive = true
+	}
+
+	if err := m.store.Delete(hubID); err != nil {
+		return err
+	}
+
+	if wasActive {
+		m.stopActiveConnectionLocked()
+		views, _ := m.snapshotRemoteViewsLocked("")
+		if m.state != nil {
+			m.dispatchUI(func() {
+				m.state.ResetForHubSwitch()
+				m.applyMobileHubViewsOnUI(views, "")
+				m.state.Connection = state.ConnDisconnected
+				m.state.ConnectionError = ""
+				m.state.HubSwitching = false
+			})
+		}
+		return nil
+	}
+
+	views, activeID := m.snapshotRemoteViewsLocked("")
+	if m.state != nil {
+		m.dispatchUI(func() {
+			m.applyMobileHubViewsOnUI(views, activeID)
+		})
+	}
+	return nil
+}
+
+// JoinCurrentHubAsPeer implements state.HubController. Phones do not run a
+// local daemon peer.
+func (m *MobileHubManager) JoinCurrentHubAsPeer(_ context.Context, _ string) (protocol.Host, error) {
+	return protocol.Host{}, errors.New(mobileLocalHubErrMsg)
+}
+
+// Reconnect probes or reconnects the active client after app foreground/resume,
+// or starts the active saved remote hub if not currently connected.
+func (m *MobileHubManager) Reconnect(ctx context.Context) error {
+	if m == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.connMu.Lock()
+	cli := m.activeCli
+	m.connMu.Unlock()
+	if cli != nil {
+		return cli.ProbeOrReconnect(ctx)
+	}
+	return m.Start(ctx)
+}
+
+// Close tears down the active connection and background event stream cleanly.
+func (m *MobileHubManager) Close() {
+	if m == nil {
+		return
+	}
+	m.opMu.Lock()
+	m.stopActiveConnectionLocked()
+	m.opMu.Unlock()
+}
+
+func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target client.HubProfile, resetState bool) error {
+	if target.Kind != client.HubKindRemote || strings.EqualFold(target.ID, client.LocalHubID) {
+		return errors.New(mobileLocalHubErrMsg)
+	}
+
+	if m.state != nil {
+		m.dispatchUI(func() {
+			m.state.HubSwitching = true
+			m.state.Connection = state.ConnReconnecting
+			m.state.ConnectionError = ""
+		})
+	}
+
+	m.stopActiveConnectionLocked()
+
+	m.connMu.Lock()
+	parentCtx := m.parentCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	m.connMu.Unlock()
+
+	views, activeID := m.snapshotRemoteViewsLocked(target.ID)
+	if m.state != nil {
+		m.dispatchUI(func() {
+			if resetState {
+				m.state.ResetForHubSwitch()
+			}
+			m.applyMobileHubViewsOnUI(views, activeID)
+		})
+	}
+
+	tok, err := m.store.TokenFor(target.ID)
+	if err != nil || strings.TrimSpace(tok) == "" {
+		missingErr := fmt.Errorf("missing credentials for remote hub %q; re-pair or provide a token", mobileNonEmpty(target.Name, target.Address))
+		m.markDisconnectedOnUI(missingErr, views, activeID)
+		return missingErr
+	}
+
+	tokenHeader := strings.TrimSpace(target.TokenHeader)
+	bootstrap := client.RemoteBootstrap(target.Address, tok, tokenHeader, target.HostID, m.httpClient)
+
+	connCtx, connCancel := context.WithCancel(parentCtx)
+
+	cli, err := client.New(client.Options{
+		Bootstrap:   bootstrap,
+		HTTPClient:  m.httpClient,
+		TokenHeader: tokenHeader,
+		OnStateChange: func(cs client.State) {
+			if connCtx.Err() != nil || m.state == nil {
+				return
+			}
+			m.dispatchUI(func() {
+				if connCtx.Err() != nil {
+					return
+				}
+				switch cs {
+				case client.StateConnected:
+					m.state.Connection = state.ConnConnected
+					m.state.ConnectionError = ""
+				case client.StateConnecting, client.StateReconnecting:
+					m.state.Connection = state.ConnReconnecting
+				default:
+					m.state.Connection = state.ConnDisconnected
+				}
+			})
+		},
+		OnReconnect: func() {
+			if connCtx.Err() != nil || m.backend == nil || m.state == nil {
+				return
+			}
+			go func() {
+				if connCtx.Err() != nil {
+					return
+				}
+				_ = m.backend.Hydrate(connCtx, m.state)
+			}()
+		},
+	})
+	if err != nil {
+		connCancel()
+		m.markDisconnectedOnUI(err, views, activeID)
+		return err
+	}
+
+	if err := cli.Connect(ctx); err != nil {
+		connCancel()
+		_ = cli.Close()
+		if ctx.Err() != nil {
+			m.clearSwitchingOnUI()
+			return ctx.Err()
+		}
+		m.markDisconnectedOnUI(err, views, activeID)
+		return err
+	}
+
+	infoCtx, infoCancel := context.WithTimeout(ctx, 5*time.Second)
+	if info, ierr := cli.DaemonInfo(infoCtx); ierr == nil && info != nil {
+		target = mobileMergeDaemonInfo(target, *info)
+		target.LastConnectedAt = time.Now().UTC()
+		if updated, serr := m.store.Save(target, ""); serr == nil {
+			target = updated
+		}
+	}
+	infoCancel()
+
+	if m.backend != nil {
+		m.backend.SetClient(cli)
+	}
+
+	streamDone := make(chan struct{})
+	m.connMu.Lock()
+	m.connCancel = connCancel
+	m.streamDone = streamDone
+	m.activeCli = cli
+	m.connMu.Unlock()
+
+	refreshedViews, refreshedActiveID := m.snapshotRemoteViewsLocked(target.ID)
+	if m.state != nil {
+		m.dispatchUI(func() {
+			m.applyMobileHubViewsOnUI(refreshedViews, refreshedActiveID)
+			m.state.Connection = state.ConnConnected
+			m.state.ConnectionError = ""
+			m.state.HubSwitching = false
+		})
+	}
+
+	if m.backend != nil && m.state != nil {
+		if err := m.backend.Hydrate(ctx, m.state); err != nil && ctx.Err() == nil && connCtx.Err() == nil {
+			log.Printf("nova mobile: hub hydrate warning (%s): %v", target.ID, err)
+		}
+		go func() {
+			defer close(streamDone)
+			if err := m.backend.RunEventStream(connCtx, m.state, m.state.Sound); err != nil && connCtx.Err() == nil && !errors.Is(err, client.ErrClientClosed) {
+				log.Printf("nova mobile: event stream stopped (%s): %v", target.ID, err)
+			}
+		}()
+	} else {
+		close(streamDone)
+	}
+
+	return nil
+}
+
+func (m *MobileHubManager) stopActiveConnectionLocked() {
+	m.connMu.Lock()
+	prevCancel := m.connCancel
+	prevDone := m.streamDone
+	prevCli := m.activeCli
+	m.connCancel = nil
+	m.streamDone = nil
+	m.activeCli = nil
+	m.connMu.Unlock()
+
+	if m.backend != nil {
+		m.backend.SetClient(nil)
+	}
+	if prevCancel != nil {
+		prevCancel()
+	}
+	if prevCli != nil {
+		_ = prevCli.Close()
+	}
+	if prevDone != nil {
+		select {
+		case <-prevDone:
+		case <-time.After(3 * time.Second):
+		}
+	}
+}
+
+func (m *MobileHubManager) snapshotRemoteViewsLocked(overrideActiveID string) ([]state.HubProfileView, string) {
+	if m.store == nil {
+		return nil, ""
+	}
+	profiles, activeID, err := m.store.List()
+	if err != nil {
+		return nil, ""
+	}
+	if overrideActiveID != "" {
+		activeID = overrideActiveID
+	}
+	if strings.EqualFold(strings.TrimSpace(activeID), client.LocalHubID) {
+		activeID = ""
+	}
+	views := make([]state.HubProfileView, 0, len(profiles))
+	activeFound := false
+	for _, p := range profiles {
+		if p.Kind != client.HubKindRemote || strings.EqualFold(strings.TrimSpace(p.ID), client.LocalHubID) {
+			continue
+		}
+		isActive := activeID != "" && p.ID == activeID
+		if isActive {
+			activeFound = true
+		}
+		views = append(views, mobileHubProfileToView(p, isActive))
+	}
+	if !activeFound {
+		activeID = ""
+	}
+	return views, activeID
+}
+
+func (m *MobileHubManager) applyMobileHubViewsOnUI(views []state.HubProfileView, activeID string) {
+	if m.state == nil {
+		return
+	}
+	if activeID != "" {
+		m.state.ApplyHubProfiles(views, activeID)
+		return
+	}
+	cloned := make([]state.HubProfileView, len(views))
+	copy(cloned, views)
+	for i := range cloned {
+		cloned[i].Active = false
+	}
+	m.state.SavedHubs = cloned
+	m.state.ActiveHub = state.HubProfileView{}
+}
+
+func (m *MobileHubManager) findSavedRemoteLocked(hostID, httpBase string) *client.HubProfile {
+	profiles, _, err := m.store.List()
+	if err != nil {
+		return nil
+	}
+	hostID = strings.TrimSpace(hostID)
+	if hostID != "" {
+		for i := range profiles {
+			if profiles[i].Kind == client.HubKindRemote && profiles[i].HostID == hostID {
+				cp := profiles[i]
+				return &cp
+			}
+		}
+	}
+	for i := range profiles {
+		if profiles[i].Kind == client.HubKindRemote && strings.EqualFold(strings.TrimRight(profiles[i].Address, "/"), strings.TrimRight(httpBase, "/")) {
+			cp := profiles[i]
+			return &cp
+		}
+	}
+	return nil
+}
+
+func (m *MobileHubManager) dispatchUI(fn func()) {
+	if fn == nil {
+		return
+	}
+	if m.backend != nil {
+		m.backend.dispatchUI(m.state, fn)
+		return
+	}
+	if m.state != nil {
+		m.state.Dispatch(fn)
+		return
+	}
+	fn()
+}
+
+func (m *MobileHubManager) markDisconnectedOnUI(err error, views []state.HubProfileView, activeID string) {
+	if m.state == nil {
+		return
+	}
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	m.dispatchUI(func() {
+		m.applyMobileHubViewsOnUI(views, activeID)
+		m.state.Connection = state.ConnDisconnected
+		m.state.ConnectionError = msg
+		m.state.HubSwitching = false
+	})
+}
+
+func (m *MobileHubManager) clearSwitchingOnUI() {
+	if m.state == nil {
+		return
+	}
+	m.dispatchUI(func() {
+		m.state.HubSwitching = false
+	})
+}
+
+func buildMobileHubProfileFromRedeem(httpBase, displayName, tokenHeader string, redeemed protocol.HostPairRedeemResult, health protocol.HealthStatus) client.HubProfile {
+	hostname := mobileNonEmpty(strings.TrimSpace(redeemed.Name), mobileHostFromAddress(httpBase))
+	name := mobileNonEmpty(strings.TrimSpace(displayName), hostname)
+	return client.HubProfile{
+		Name:        name,
+		Kind:        client.HubKindRemote,
+		Address:     httpBase,
+		TokenHeader: strings.TrimSpace(tokenHeader),
+		HostID:      mobileNonEmpty(strings.TrimSpace(redeemed.HostID), strings.TrimSpace(health.HostID)),
+		Hostname:    hostname,
+		Platform:    mobileNonEmpty(strings.TrimSpace(redeemed.Platform), strings.TrimSpace(health.Platform)),
+		Arch:        mobileNonEmpty(strings.TrimSpace(redeemed.Arch), strings.TrimSpace(health.Arch)),
+		Version:     mobileNonEmpty(strings.TrimSpace(redeemed.Version), strings.TrimSpace(health.Version)),
+	}
+}
+
+func buildMobileHubProfileFromAuth(httpBase, displayName, tokenHeader string, health protocol.HealthStatus, info protocol.DaemonInfo) client.HubProfile {
+	hostname := mobileHostFromAddress(httpBase)
+	name := mobileNonEmpty(strings.TrimSpace(displayName), hostname)
+	return client.HubProfile{
+		Name:        name,
+		Kind:        client.HubKindRemote,
+		Address:     httpBase,
+		TokenHeader: strings.TrimSpace(tokenHeader),
+		HostID:      mobileNonEmpty(strings.TrimSpace(info.HostID), strings.TrimSpace(health.HostID)),
+		Hostname:    hostname,
+		Platform:    mobileNonEmpty(strings.TrimSpace(info.Platform), strings.TrimSpace(health.Platform)),
+		Arch:        mobileNonEmpty(strings.TrimSpace(info.Arch), strings.TrimSpace(health.Arch)),
+		Version:     mobileNonEmpty(strings.TrimSpace(info.Version), strings.TrimSpace(health.Version)),
+	}
+}
+
+func mobileMergeDaemonInfo(p client.HubProfile, info protocol.DaemonInfo) client.HubProfile {
+	if id := strings.TrimSpace(info.HostID); id != "" && p.HostID == "" {
+		p.HostID = id
+	}
+	if plat := strings.TrimSpace(info.Platform); plat != "" {
+		p.Platform = plat
+	}
+	if arch := strings.TrimSpace(info.Arch); arch != "" {
+		p.Arch = arch
+	}
+	if ver := strings.TrimSpace(info.Version); ver != "" {
+		p.Version = ver
+	}
+	return p
+}
+
+func mobileHubProfileToView(p client.HubProfile, active bool) state.HubProfileView {
+	return state.HubProfileView{
+		ID:          p.ID,
+		Name:        strings.TrimSpace(p.Name),
+		Kind:        string(p.Kind),
+		Address:     p.Address,
+		TokenHeader: p.TokenHeader,
+		HostID:      p.HostID,
+		Hostname:    p.Hostname,
+		Platform:    p.Platform,
+		Arch:        p.Arch,
+		Version:     p.Version,
+		Active:      active,
+	}
+}
+
+func mobileHubClientLabel() string {
+	switch runtime.GOOS {
+	case "android":
+		return "Glitched Nova Android"
+	case "ios":
+		return "Glitched Nova iOS"
+	default:
+		return "Glitched Nova Mobile"
+	}
+}
+
+func mobileHostFromAddress(httpBase string) string {
+	if u, err := url.Parse(strings.TrimSpace(httpBase)); err == nil && u.Host != "" {
+		if h := strings.TrimSpace(u.Hostname()); h != "" {
+			return h
+		}
+		return u.Host
+	}
+	return strings.TrimSpace(httpBase)
+}
+
+func mobileNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func mobileEnvFlagTruthy(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}

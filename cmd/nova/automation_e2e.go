@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build e2e && !android && !ios
 
 package main
 

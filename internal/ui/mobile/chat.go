@@ -1,0 +1,1712 @@
+package mobile
+
+import (
+	"context"
+	"fmt"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
+	umobile "github.com/egoist/mygo/ui/mobile"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force bool) {
+	if st == nil || st.Backend == nil || s == nil || threadID == "" {
+		return
+	}
+	if !force && (s.MessagesLoaded[threadID] || s.MessagesLoading[threadID]) {
+		return
+	}
+	if !force && len(st.MessagesFor(threadID)) > 0 {
+		s.MessagesLoaded[threadID] = true
+		return
+	}
+	s.MessagesLoading[threadID] = true
+	var res protocol.MessageListResult
+	runBackend(st, func(ctx context.Context) error {
+		var err error
+		res, err = st.Backend.ListMessages(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 200})
+		return err
+	}, func(err error) {
+		s.MessagesLoading[threadID] = false
+		if err == nil {
+			s.MessagesLoaded[threadID] = true
+			st.ApplyMessageList(threadID, res)
+		}
+	})
+}
+
+func renderChatView(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, threadID string, bottomBarVisible bool) {
+	if threadID != "" {
+		ensureThreadMessages(st, s, threadID, false)
+	}
+
+	var th *protocol.Thread
+	if threadID != "" {
+		if found, ok := st.FindThread(threadID); ok {
+			th = found
+		}
+	}
+
+	isWorking := th != nil && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
+	msgs := st.MessagesFor(threadID)
+	items := st.TurnItemsFor(threadID)
+	pendingReqs := st.PendingRequestsFor(threadID)
+
+	ui.Box(c.Key("mobile-chat-root-"+threadID)).Fill().Children(func() {
+		// Glitched ambient accent wash pinned to the top of the chat canvas.
+		theme.AmbientGlow(c, p.Accent)
+
+		ui.Column(c).Fill().Children(func() {
+			// Scrollable conversation timeline
+			scroll := ui.Scroll(c.Key("mobile-chat-scroll-"+threadID)).
+				TrackScroll(&s.ChatScroll).
+				Grow(1).
+				Basis(0).
+				FillWidth()
+
+			scroll.Children(func() {
+				ui.Column(c).
+					FillWidth().
+					Padding(16, 14, 16, 14).
+					Gap(14).
+					Children(func() {
+						if len(msgs) == 0 && len(items) == 0 && !isWorking {
+							renderChatEmpty(c, st, s, p, th)
+							return
+						}
+
+						for i, msg := range msgs {
+							renderMessageItem(c, s, p, i, msg)
+						}
+
+						if len(items) > 0 {
+							renderToolActivityList(c, p, items)
+						}
+
+						if isWorking {
+							renderThinkingRow(c, p)
+						}
+					})
+			})
+
+			// Interactive takeover cards docked directly above the composer.
+			if len(pendingReqs) > 0 {
+				ui.Column(c.Key("mobile-takeovers-"+threadID)).
+					FillWidth().
+					Padding(4, 12, 6, 12).
+					Gap(10).
+					Shrink(0).
+					Children(func() {
+						for _, req := range pendingReqs {
+							renderTakeoverCard(c, st, s, p, threadID, req)
+						}
+					})
+			}
+
+			// Glitched floating frosted touch composer + host/project bar.
+			renderTouchComposer(c, st, s, p, threadID, th, isWorking, bottomBarVisible)
+		})
+	})
+}
+
+func renderChatEmpty(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, th *protocol.Thread) {
+	hostID := s.DraftHostID
+	projID := s.DraftProjectID
+	if th != nil {
+		if th.HostID != "" {
+			hostID = th.HostID
+		}
+		if th.ProjectID != "" {
+			projID = th.ProjectID
+		}
+	}
+	hostLabel := st.HostDisplayName(hostID)
+	projLabel := projectNameByID(st, projID)
+	subtitle := "Running on " + hostLabel
+	if projLabel != "" {
+		subtitle = projLabel + " · " + hostLabel
+	}
+	ui.Column(c.Key("mobile-chat-empty")).
+		FillWidth().
+		AlignItems(ui.Center).
+		Padding(56, 20, 24, 20).
+		Gap(8).
+		Children(func() {
+			ui.Text(c, "What should we build?").
+				FontSize(20).
+				FontWeight(600).
+				TextColor(p.Text).
+				TextAlign(ui.Center)
+			ui.Text(c, subtitle).
+				FontSize(13).
+				TextColor(p.TextMuted).
+				TextAlign(ui.Center)
+		})
+}
+
+func renderMessageItem(c *ui.Context, s *Shell, p theme.Palette, idx int, msg protocol.Message) {
+	key := msg.ID
+	if key == "" {
+		key = fmt.Sprintf("msg-%d", idx)
+	}
+	switch msg.Role {
+	case protocol.RoleUser:
+		ui.Row(c.Key("u-"+key)).
+			FillWidth().
+			Justify(ui.End).
+			Children(func() {
+				ui.Column(c).
+					MaxWidth(310).
+					Padding(10, 14).
+					Radius(18, 18, 4, 18).
+					Background(p.AccentSoft).
+					Border(1, p.Accent.Alpha(0.22)).
+					Children(func() {
+						ui.Text(c, msg.Text).
+							FontSize(15).
+							TextColor(p.Text)
+					})
+			})
+
+	case protocol.RoleSystem:
+		ui.Row(c.Key("sys-"+key)).
+			FillWidth().
+			Justify(ui.Center).
+			Padding(2, 12).
+			Children(func() {
+				ui.Text(c, msg.Text).
+					FontSize(12).
+					TextColor(p.TextMuted).
+					TextAlign(ui.Center)
+			})
+
+	default:
+		ui.Column(c.Key("a-"+key)).
+			FillWidth().
+			Gap(6).
+			Children(func() {
+				if strings.TrimSpace(msg.Text) != "" {
+					if msg.Status == "streaming" {
+						markdown.Stream(c.Key("md-"+key), msg.Text, &s.MarkdownOpts)
+					} else {
+						markdown.View(c.Key("md-"+key), msg.Text, &s.MarkdownOpts)
+					}
+				}
+				if msg.Status == "error" {
+					ui.Text(c, "Run ended with an error.").FontSize(12).TextColor(p.Red)
+				} else if msg.Status == "aborted" {
+					ui.Text(c, "Stopped.").FontSize(12).TextColor(p.TextMuted)
+				}
+			})
+	}
+}
+
+func renderToolActivityList(c *ui.Context, p theme.Palette, items []protocol.TurnItem) {
+	ui.Column(c.Key("mobile-tool-items")).
+		FillWidth().
+		Gap(6).
+		Children(func() {
+			for i, it := range items {
+				key := it.ID
+				if key == "" {
+					key = fmt.Sprintf("ti-%d", i)
+				}
+				dotColor := p.TextMuted
+				switch it.Phase {
+				case protocol.TurnPhaseRunning, protocol.TurnPhaseForming:
+					dotColor = p.Accent
+				case protocol.TurnPhaseDone:
+					dotColor = p.Green
+				case protocol.TurnPhaseFailed:
+					dotColor = p.Red
+				}
+				title := nonEmpty(it.Title, nonEmpty(it.ToolName, string(it.Kind)))
+				detail := nonEmpty(it.InputSummary, it.Error)
+
+				ui.Row(c.Key("ti-"+key)).
+					FillWidth().
+					Padding(8, 12).
+					Gap(8).
+					AlignItems(ui.Center).
+					Radius(10).
+					Background(p.Surface).
+					Border(1, p.Border).
+					Children(func() {
+						ui.Box(c).Size(7, 7).Radius(3.5).Background(dotColor).Shrink(0)
+						ui.Column(c).Grow(1).Basis(0).Gap(1).Children(func() {
+							ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(p.Text).MaxLines(1)
+							if detail != "" {
+								ui.Text(c, detail).FontSize(12).TextColor(p.TextMuted).MaxLines(1)
+							}
+						})
+					})
+			}
+		})
+}
+
+func renderThinkingRow(c *ui.Context, p theme.Palette) {
+	ui.Row(c.Key("mobile-thinking")).
+		FillWidth().
+		AlignItems(ui.Center).
+		Gap(8).
+		Padding(2, 2).
+		Children(func() {
+			ui.Box(c).Size(7, 7).Radius(3.5).Background(p.Accent).Shrink(0)
+			if c.Preferences().ReduceMotion {
+				ui.Text(c, "Thinking…").FontSize(12).TextColor(p.TextMuted)
+			} else {
+				theme.ShimmerText(c, "Thinking…", 12, p.TextMuted, p.Text)
+			}
+		})
+}
+
+// --- Touch-Native Interactive Takeover Cards ---
+
+func renderTakeoverCard(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
+	switch req.Kind {
+	case protocol.RequestKindPermission:
+		renderPermissionTakeover(c, st, p, threadID, req)
+	case protocol.RequestKindClarify:
+		renderClarifyTakeover(c, st, s, p, threadID, req)
+	case protocol.RequestKindEnvRequest:
+		renderEnvTakeover(c, st, s, p, threadID, req)
+	}
+}
+
+func renderPermissionTakeover(c *ui.Context, st *state.AppState, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
+	title := nonEmpty(req.Title, "Permission required")
+	summary := nonEmpty(req.Command, nonEmpty(req.Description, req.TargetPath))
+
+	ui.Column(c.Key("perm-card-"+req.ID)).
+		FillWidth().
+		Padding(14).
+		Gap(10).
+		Radius(16).
+		Background(p.Surface).
+		Border(1, p.Amber.Alpha(0.55)).
+		Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+				ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(p.Text)
+				if req.ToolName != "" {
+					ui.Text(c, req.ToolName).FontSize(12).FontWeight(500).TextColor(p.Amber)
+				}
+			})
+
+			if summary != "" {
+				ui.Box(c).
+					FillWidth().
+					Padding(10, 12).
+					Radius(10).
+					Background(p.CodeBg).
+					Border(1, p.Border).
+					Children(func() {
+						ui.Text(c, summary).FontSize(13).TextColor(p.Text).MaxLines(4)
+					})
+			}
+
+			ui.Row(c).FillWidth().Gap(8).Children(func() {
+				reqID := req.ID
+				ui.Row(c.Key("perm-allow-"+reqID)).
+					Grow(1).
+					Basis(0).
+					MinHeight(44).
+					Center().
+					Radius(10).
+					Background(p.Accent).
+					Role(ui.RoleButton).
+					Label("Allow once").
+					OnClick(func() {
+						mygo.Haptics.Selection()
+						resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+							Decision: "allow",
+						})
+					}).
+					Children(func() {
+						ui.Text(c, "Allow once").FontSize(13).FontWeight(600).TextColor(p.AccentText).SingleLine()
+					})
+
+				ui.Row(c.Key("perm-always-"+reqID)).
+					Grow(1).
+					Basis(0).
+					MinHeight(44).
+					Center().
+					Radius(10).
+					Background(p.SurfaceHover).
+					Border(1, p.Border).
+					Role(ui.RoleButton).
+					Label("Always allow").
+					OnClick(func() {
+						mygo.Haptics.Selection()
+						resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+							Decision: "always",
+						})
+					}).
+					Children(func() {
+						ui.Text(c, "Always allow").FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
+					})
+
+				ui.Row(c.Key("perm-deny-"+reqID)).
+					MinWidth(74).
+					MinHeight(44).
+					PaddingX(12).
+					Center().
+					Radius(10).
+					Background(p.DangerSoft).
+					Role(ui.RoleButton).
+					Label("Deny").
+					OnClick(func() {
+						mygo.Haptics.Warning()
+						resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+							Decision: "deny",
+						})
+					}).
+					Children(func() {
+						ui.Text(c, "Deny").FontSize(13).FontWeight(600).TextColor(p.Red).SingleLine()
+					})
+			})
+		})
+}
+
+func renderClarifyTakeover(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
+	title := nonEmpty(req.Title, "Clarifying question")
+
+	ui.Column(c.Key("clarify-card-"+req.ID)).
+		FillWidth().
+		Padding(14).
+		Gap(10).
+		Radius(16).
+		Background(p.Surface).
+		Border(1, p.Accent.Alpha(0.5)).
+		Children(func() {
+			ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(p.Text)
+			if req.Description != "" {
+				ui.Text(c, req.Description).FontSize(13).TextColor(p.TextMuted)
+			}
+
+			for qi, q := range req.Questions {
+				qID := q.ID
+				if qID == "" {
+					qID = fmt.Sprintf("q-%d", qi)
+				}
+				draftKey := req.ID + ":" + qID
+				selMap := s.ClarifySelected[draftKey]
+				if selMap == nil {
+					selMap = make(map[string]bool)
+					s.ClarifySelected[draftKey] = selMap
+				}
+
+				ui.Column(c.Key("clarify-q-"+draftKey)).FillWidth().Gap(8).Children(func() {
+					if q.Prompt != "" {
+						ui.Text(c, q.Prompt).FontSize(14).FontWeight(500).TextColor(p.Text)
+					}
+					if len(q.Options) > 0 {
+						ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
+							for _, opt := range q.Options {
+								o := opt
+								chosen := selMap[o.ID]
+								pill := ui.Row(c.Key("clarify-opt-"+draftKey+"-"+o.ID)).
+									MinHeight(44).
+									Padding(10, 14).
+									AlignItems(ui.Center).
+									Radius(10).
+									Role(ui.RoleButton).
+									Label(o.Label).
+									Checked(chosen).
+									OnClick(func() {
+										mygo.Haptics.Selection()
+										if !q.MultiSelect {
+											for k := range selMap {
+												delete(selMap, k)
+											}
+											selMap[o.ID] = true
+										} else {
+											selMap[o.ID] = !selMap[o.ID]
+										}
+									})
+								if chosen {
+									pill.Background(p.AccentSoft).Border(1, p.Accent)
+								} else {
+									pill.Background(p.Canvas).Border(1, p.Border)
+								}
+								pill.Children(func() {
+									col := p.Text
+									if chosen {
+										col = p.AccentInk
+									}
+									ui.Text(c, o.Label).FontSize(13).FontWeight(500).TextColor(col)
+								})
+							}
+						})
+					}
+
+					if q.AllowOther || len(q.Options) == 0 {
+						otherPtr := s.clarifyOtherPtr(draftKey)
+						ui.TextInput(c.Key("clarify-other-"+draftKey), otherPtr).
+							FillWidth().
+							MinHeight(44).
+							Padding(10, 12).
+							Radius(10).
+							Background(p.Canvas).
+							Border(1, p.Border).
+							FontSize(14).
+							Placeholder("Write an answer…").
+							Label("Answer " + q.Prompt)
+					}
+				})
+			}
+
+			ui.Row(c).FillWidth().Gap(8).Children(func() {
+				reqID := req.ID
+				ui.Row(c.Key("clarify-send-"+reqID)).
+					Grow(1).
+					Basis(0).
+					MinHeight(44).
+					Center().
+					Radius(10).
+					Background(p.Accent).
+					Role(ui.RoleButton).
+					Label("Send answer").
+					OnClick(func() {
+						mygo.Haptics.Success()
+						answers := make(map[string][]string, len(req.Questions))
+						for qi, q := range req.Questions {
+							qID := q.ID
+							if qID == "" {
+								qID = fmt.Sprintf("q-%d", qi)
+							}
+							draftKey := reqID + ":" + qID
+							var vals []string
+							for _, opt := range q.Options {
+								if s.ClarifySelected[draftKey][opt.ID] {
+									vals = append(vals, opt.ID)
+								}
+							}
+							if pOther := s.ClarifyOther[draftKey]; pOther != nil {
+								if other := strings.TrimSpace(*pOther); other != "" {
+									vals = append(vals, other)
+								}
+							}
+							if len(vals) > 0 {
+								answers[qID] = vals
+							}
+							delete(s.ClarifySelected, draftKey)
+							delete(s.ClarifyOther, draftKey)
+						}
+						resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+							Decision: "submit",
+							Answers:  answers,
+						})
+					}).
+					Children(func() {
+						ui.Text(c, "Send answer").FontSize(13).FontWeight(600).TextColor(p.AccentText)
+					})
+
+				ui.Row(c.Key("clarify-dismiss-"+reqID)).
+					MinWidth(84).
+					MinHeight(44).
+					PaddingX(12).
+					Center().
+					Radius(10).
+					Background(p.SurfaceHover).
+					Border(1, p.Border).
+					Role(ui.RoleButton).
+					Label("Dismiss").
+					OnClick(func() {
+						resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
+							Decision: "later",
+						})
+					}).
+					Children(func() {
+						ui.Text(c, "Dismiss").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
+					})
+			})
+		})
+}
+
+func renderEnvTakeover(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
+	services := c.Services()
+	title := nonEmpty(req.Title, "Credentials needed")
+	envFile := nonEmpty(req.EnvFile, ".env")
+
+	ui.Column(c.Key("env-card-"+req.ID)).
+		FillWidth().
+		Padding(14).
+		Gap(10).
+		Radius(16).
+		Background(p.Surface).
+		Border(1, p.Accent.Alpha(0.5)).
+		Children(func() {
+			ui.Column(c).FillWidth().Gap(3).Children(func() {
+				ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(p.Text)
+				if req.Description != "" {
+					ui.Text(c, req.Description).FontSize(13).TextColor(p.TextMuted)
+				}
+				ui.Text(c, fmt.Sprintf("Saved to git-ignored %s. Values are never exposed to the model.", envFile)).
+					FontSize(12).
+					TextColor(p.TextMuted)
+			})
+
+			for _, field := range req.EnvFields {
+				f := field
+				dKey := req.ID + ":" + f.Key
+				valPtr := s.envDraftPtr(dKey, f.DefaultVal)
+				revealed := s.EnvRevealed[dKey]
+
+				ui.Column(c.Key("env-field-"+dKey)).FillWidth().Gap(4).Children(func() {
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
+						ui.Text(c, f.Key).FontSize(13).FontWeight(600).TextColor(p.Text)
+						if f.URL != "" {
+							urlStr := f.URL
+							ui.Row(c.Key("env-url-"+dKey)).
+								Padding(2, 6).
+								Radius(6).
+								Role(ui.RoleLink).
+								Label("Get key " + urlStr).
+								OnClick(func() {
+									services.OpenURL(urlStr)
+								}).
+								Children(func() {
+									ui.Text(c, urlStr).FontSize(11).TextColor(p.TextLink).MaxLines(1)
+								})
+						}
+					})
+					if f.Description != "" {
+						ui.Text(c, f.Description).FontSize(12).TextColor(p.TextMuted)
+					}
+
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						in := ui.TextInput(c.Key("env-in-"+dKey), valPtr).
+							Grow(1).
+							Basis(0).
+							MinHeight(44).
+							Padding(10, 12).
+							Radius(10).
+							Background(p.Canvas).
+							Border(1, p.Border).
+							FontSize(14).
+							Placeholder("Enter " + f.Key).
+							Capitalize(ui.CapitalizeNone).
+							Autocorrect(false).
+							Label(f.Key)
+						if !revealed {
+							in.Password()
+						}
+
+						toggleText := "Show"
+						if revealed {
+							toggleText = "Hide"
+						}
+						ui.Row(c.Key("env-eye-"+dKey)).
+							MinHeight(44).
+							MinWidth(56).
+							PaddingX(10).
+							Center().
+							Radius(10).
+							Background(p.Canvas).
+							Border(1, p.Border).
+							Role(ui.RoleButton).
+							Label(toggleText + " " + f.Key).
+							OnClick(func() {
+								s.EnvRevealed[dKey] = !s.EnvRevealed[dKey]
+							}).
+							Children(func() {
+								ui.Text(c, toggleText).FontSize(12).FontWeight(500).TextColor(p.TextMuted)
+							})
+					})
+				})
+			}
+
+			ui.Row(c).FillWidth().Gap(8).Children(func() {
+				reqID := req.ID
+				ui.Row(c.Key("env-save-"+reqID)).
+					Grow(1).
+					Basis(0).
+					MinHeight(44).
+					Center().
+					Radius(10).
+					Background(p.Accent).
+					Role(ui.RoleButton).
+					Label("Save secrets").
+					OnClick(func() {
+						mygo.Haptics.Success()
+						vals := make(map[string]string, len(req.EnvFields))
+						savedKeys := make([]string, 0, len(req.EnvFields))
+						for _, f := range req.EnvFields {
+							dKey := reqID + ":" + f.Key
+							if vPtr := s.EnvDrafts[dKey]; vPtr != nil && *vPtr != "" {
+								vals[f.Key] = *vPtr
+								savedKeys = append(savedKeys, f.Key)
+							}
+							delete(s.EnvDrafts, dKey)
+							delete(s.EnvRevealed, dKey)
+						}
+						scope := s.EnvScopes[reqID]
+						if scope == "" {
+							scope = protocol.EnvScopeProject
+						}
+						resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+							Decision:    "submit",
+							EnvValues:   vals,
+							EnvScope:    scope,
+							SavedKeys:   savedKeys,
+							EnvFilePath: req.EnvFile,
+						})
+					}).
+					Children(func() {
+						ui.Text(c, "Save secrets").FontSize(13).FontWeight(600).TextColor(p.AccentText)
+					})
+
+				ui.Row(c.Key("env-dismiss-"+reqID)).
+					MinWidth(84).
+					MinHeight(44).
+					PaddingX(12).
+					Center().
+					Radius(10).
+					Background(p.SurfaceHover).
+					Border(1, p.Border).
+					Role(ui.RoleButton).
+					Label("Dismiss").
+					OnClick(func() {
+						for _, f := range req.EnvFields {
+							dKey := reqID + ":" + f.Key
+							delete(s.EnvDrafts, dKey)
+							delete(s.EnvRevealed, dKey)
+						}
+						resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
+							Decision: "later",
+						})
+					}).
+					Children(func() {
+						ui.Text(c, "Dismiss").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
+					})
+			})
+		})
+}
+
+func resolveMobileRequest(
+	st *state.AppState,
+	threadID, reqID string,
+	newStatus protocol.RuntimeRequestStatus,
+	res protocol.RuntimeRequestResolution,
+) {
+	if st == nil || reqID == "" {
+		return
+	}
+	now := time.Now()
+	reqs := st.ActiveRequests[threadID]
+	for i := range reqs {
+		if reqs[i].ID == reqID {
+			reqs[i].Status = newStatus
+			resCopy := res
+			resCopy.EnvValues = nil // Never retain raw secret values in UI memory.
+			reqs[i].Resolution = &resCopy
+			reqs[i].ResolvedAt = &now
+			break
+		}
+	}
+	st.ActiveRequests[threadID] = reqs
+
+	if th, ok := st.FindThread(threadID); ok {
+		hasPending := len(st.PendingRequestsFor(threadID)) > 0
+		th.NeedsAttention = hasPending
+		if !hasPending && th.Status == protocol.ThreadStatusWaiting {
+			th.Status = protocol.ThreadStatusWorking
+		}
+	}
+
+	params := protocol.RequestResolveParams{
+		ID:         reqID,
+		Resolution: res,
+	}
+	runBackend(st, func(ctx context.Context) error {
+		return st.Backend.ResolveRequest(ctx, params)
+	}, func(err error) {
+		if err != nil {
+			st.PushToast(state.ToastError, "Request failed", err.Error())
+		}
+	})
+}
+
+// --- Glitched Touch Composer ---
+
+func renderTouchComposer(
+	c *ui.Context,
+	st *state.AppState,
+	s *Shell,
+	p theme.Palette,
+	threadID string,
+	th *protocol.Thread,
+	isWorking bool,
+	bottomBarVisible bool,
+) {
+	_, _, bottomInset, _ := c.SafeArea()
+	padBottom := float32(8)
+	if !bottomBarVisible {
+		padBottom = max(bottomInset, 10)
+	}
+
+	provID, modelID, effort, perm, hostID, projID := activeComposerConfig(st, s, th)
+
+	ui.Column(c.Key("mobile-composer-dock")).
+		FillWidth().
+		Padding(6, 12, padBottom, 12).
+		Gap(6).
+		Shrink(0).
+		Children(func() {
+			// Floating Radius(20) frosted card with Glitched WorkingGlow.
+			card := ui.Column(c.Key("mobile-composer-card")).
+				FillWidth().
+				Radius(20).
+				Padding(10, 12, 10, 12).
+				Gap(8)
+			theme.Frosted(c, card, p)
+			theme.WorkingGlow(c, card, isWorking, 20, p.Accent)
+
+			card.Children(func() {
+				// Multiline text input
+				ui.TextArea(c.Key("mobile-composer-input"), &s.DraftText).
+					Bind(&s.ComposerHandle).
+					FillWidth().
+					MinHeight(44).
+					MaxHeight(120).
+					Padding(4, 2).
+					Background(ui.Transparent).
+					Border(0, ui.Transparent).
+					FontSize(15).
+					TextColor(p.Text).
+					Placeholder("Message Glitched Nova…").
+					Label("Message")
+
+				// Bottom control strip: Model pill, Access pill, circular 36x36 Send/Stop button
+				ui.Row(c.Key("mobile-composer-controls")).
+					FillWidth().
+					AlignItems(ui.Center).
+					Justify(ui.SpaceBetween).
+					Gap(8).
+					Children(func() {
+						ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).Basis(0).Children(func() {
+							// Model & effort trigger pill
+							modelLabel := shortModelLabel(st, hostID, modelID)
+							if effort != "" {
+								modelLabel += " · " + effortShortLabel(effort)
+							}
+							ui.Row(c.Key("mobile-model-pill")).
+								MinHeight(36).
+								Padding(6, 10).
+								Gap(6).
+								AlignItems(ui.Center).
+								Radius(18).
+								Background(p.SurfaceHover).
+								Border(1, p.Border).
+								Role(ui.RoleButton).
+								Label("Model " + modelLabel).
+								OnClick(func() {
+									mygo.Haptics.Selection()
+									s.ModelSheetOpen = true
+								}).
+								Children(func() {
+									theme.ProviderTile(c, provID, 18)
+									ui.Text(c, modelLabel).
+										FontSize(12).
+										FontWeight(500).
+										TextColor(p.Text).
+										MaxLines(1).
+										SingleLine()
+								})
+
+							// Access permission trigger pill
+							accLabel, accFG, accBG := accessModeVisuals(p, perm)
+							ui.Row(c.Key("mobile-access-pill")).
+								MinHeight(36).
+								Padding(6, 10).
+								AlignItems(ui.Center).
+								Radius(18).
+								Background(accBG).
+								Border(1, accFG.Alpha(0.28)).
+								Role(ui.RoleButton).
+								Label("Access " + accLabel).
+								OnClick(func() {
+									mygo.Haptics.Selection()
+									s.AccessSheetOpen = true
+								}).
+								Children(func() {
+									ui.Text(c, accLabel).
+										FontSize(12).
+										FontWeight(600).
+										TextColor(accFG).
+										SingleLine()
+								})
+						})
+
+						// Circular 36x36 Radius(18) Send / Stop button
+						if isWorking {
+							stopBtn := ui.Row(c.Key("mobile-stop-btn")).
+								Size(36, 36).
+								Center().
+								Radius(18).
+								Background(p.Red).
+								Role(ui.RoleButton).
+								Label("Stop run").
+								OnClick(func() {
+									mygo.Haptics.Medium()
+									stopMobileThread(st, threadID)
+								})
+							stopBtn.Draw(func(pt *ui.Painter, r ui.Rect) {
+								sq := ui.Rect{X: r.X + 12, Y: r.Y + 12, W: 12, H: 12}
+								pt.Fill(sq, ui.Hex("#ffffff"), 2.5)
+							})
+						} else {
+							canSend := strings.TrimSpace(s.DraftText) != "" && !s.Sending
+							sendBG := p.Accent
+							if !canSend {
+								sendBG = p.BorderStrong
+							}
+							sendBtn := ui.Row(c.Key("mobile-send-btn")).
+								Size(36, 36).
+								Center().
+								Radius(18).
+								Background(sendBG).
+								Role(ui.RoleButton).
+								Label("Send message").
+								Disabled(!canSend).
+								OnClick(func() {
+									if canSend {
+										mygo.Haptics.Light()
+										sendMobileMessage(st, s, threadID, provID, modelID, effort, perm, hostID, projID)
+									}
+								})
+							sendBtn.Draw(func(pt *ui.Painter, r ui.Rect) {
+								cx, cy := r.X+r.W/2, r.Y+r.H/2
+								var path ui.Path
+								path.MoveTo(cx, cy+6).LineTo(cx, cy-6)
+								path.MoveTo(cx-5, cy-1).LineTo(cx, cy-6).LineTo(cx+5, cy-1)
+								pt.StrokePath(&path, 2, ui.Hex("#ffffff"))
+							})
+						}
+					})
+			})
+
+			// Subtle host & project bar below composer -> opens Project & Host Sheet
+			hostName := st.HostDisplayName(hostID)
+			projName := projectNameByID(st, projID)
+			ctxText := hostName
+			if projName != "" {
+				ctxText = hostName + " · " + projName
+			} else {
+				ctxText = hostName + " · Scratch workspace"
+			}
+			ui.Row(c.Key("mobile-project-host-bar")).
+				FillWidth().
+				MinHeight(32).
+				Padding(4, 10).
+				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween).
+				Radius(10).
+				Role(ui.RoleButton).
+				Label("Project and host " + ctxText).
+				OnClick(func() {
+					mygo.Haptics.Selection()
+					s.ProjectSheetOpen = true
+				}).
+				Children(func() {
+					ui.Text(c, ctxText).FontSize(12).TextColor(p.TextMuted).MaxLines(1).SingleLine()
+					ui.Text(c, "Change ›").FontSize(12).FontWeight(500).TextColor(p.TextMuted).SingleLine()
+				})
+		})
+}
+
+func sendMobileMessage(
+	st *state.AppState,
+	s *Shell,
+	threadID, providerID, modelID string,
+	effort protocol.ReasoningEffort,
+	perm protocol.PermissionMode,
+	hostID, projectID string,
+) {
+	text := strings.TrimSpace(s.DraftText)
+	if text == "" || st == nil || st.Backend == nil || s.Sending {
+		return
+	}
+	s.Sending = true
+	s.DraftText = ""
+
+	if threadID == "" {
+		// Create new thread with InitialPrompt.
+		params := protocol.ThreadCreateParams{
+			HostID:         hostID,
+			ProjectID:      projectID,
+			ProviderID:     providerID,
+			ModelID:        modelID,
+			Effort:         effort,
+			PermissionMode: perm,
+			InitialPrompt:  text,
+		}
+		var created protocol.Thread
+		runBackend(st, func(ctx context.Context) error {
+			var err error
+			created, err = st.Backend.CreateThread(ctx, params)
+			return err
+		}, func(err error) {
+			s.Sending = false
+			if err != nil {
+				s.DraftText = text
+				st.PushToast(state.ToastError, "Could not start thread", err.Error())
+				return
+			}
+			st.UpsertThread(created)
+			s.LastThreadID = created.ID
+			if s.ComposingNew {
+				s.ActiveThreadID = created.ID
+				s.ComposingNew = false
+			}
+			st.ActiveMessages[created.ID] = append(st.ActiveMessages[created.ID], protocol.Message{
+				ID:        fmt.Sprintf("local-u-%d", time.Now().UnixNano()),
+				ThreadID:  created.ID,
+				Role:      protocol.RoleUser,
+				Status:    "complete",
+				Text:      text,
+				CreatedAt: time.Now(),
+				UpdatedAt: time.Now(),
+			})
+		})
+		return
+	}
+
+	// Optimistically append user message to active thread timeline.
+	now := time.Now()
+	st.ActiveMessages[threadID] = append(st.ActiveMessages[threadID], protocol.Message{
+		ID:        fmt.Sprintf("local-u-%d", now.UnixNano()),
+		ThreadID:  threadID,
+		Role:      protocol.RoleUser,
+		Status:    "complete",
+		Text:      text,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+
+	params := protocol.MessageSendParams{
+		ThreadID:       threadID,
+		Text:           text,
+		ProviderID:     providerID,
+		ModelID:        modelID,
+		Effort:         effort,
+		PermissionMode: perm,
+	}
+	var res protocol.MessageSendResult
+	runBackend(st, func(ctx context.Context) error {
+		var err error
+		res, err = st.Backend.SendMessage(ctx, params)
+		return err
+	}, func(err error) {
+		s.Sending = false
+		if err != nil {
+			s.DraftText = text
+			st.PushToast(state.ToastError, "Send failed", err.Error())
+			return
+		}
+		if res.Run != nil {
+			if th, ok := st.FindThread(threadID); ok {
+				th.Status = protocol.ThreadStatusWorking
+				th.ActiveRunID = res.Run.ID
+			}
+		}
+	})
+}
+
+func stopMobileThread(st *state.AppState, threadID string) {
+	if st == nil || st.Backend == nil || threadID == "" {
+		return
+	}
+	runBackend(st, func(ctx context.Context) error {
+		return st.Backend.StopThread(ctx, protocol.ThreadStopParams{ThreadID: threadID})
+	}, func(err error) {
+		if err != nil {
+			st.PushToast(state.ToastError, "Stop failed", err.Error())
+			return
+		}
+		if th, ok := st.FindThread(threadID); ok {
+			th.Status = protocol.ThreadStatusIdle
+			th.ActiveRunID = ""
+		}
+	})
+}
+
+// --- Model & Effort Bottom Sheet ---
+
+func renderModelSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
+	bg := p.Surface
+	umobile.Sheet(c, &s.ModelSheetOpen, umobile.SheetOptions{
+		Detents:    []float32{0.62, 0.9},
+		Background: &bg,
+		Label:      "Model and effort",
+	}, func() {
+		threadID := s.currentChatThreadID(st)
+		var th *protocol.Thread
+		if threadID != "" {
+			if found, ok := st.FindThread(threadID); ok {
+				th = found
+			}
+		}
+		curProv, curModel, curEffort, _, hostID, _ := activeComposerConfig(st, s, th)
+
+		ui.Column(c).Fill().Padding(6, 16, 16, 16).Gap(14).Children(func() {
+			ui.Text(c, "Model & effort").FontSize(18).FontWeight(600).TextColor(p.Text)
+
+			// Effort selector
+			ui.Column(c).FillWidth().Gap(6).Children(func() {
+				ui.Text(c, "Reasoning effort").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
+				efforts := []struct {
+					val   protocol.ReasoningEffort
+					label string
+				}{
+					{protocol.EffortLow, "Low"},
+					{protocol.EffortMedium, "Medium"},
+					{protocol.EffortHigh, "High"},
+					{protocol.EffortMax, "Max"},
+				}
+				selIdx := 1
+				for i, ef := range efforts {
+					if ef.val == curEffort {
+						selIdx = i
+					}
+				}
+				labels := []string{"Low", "Medium", "High", "Max"}
+				renderSegmentedControl(c, "mobile-effort-seg", p, selIdx, labels, func(idx int) {
+					chosen := efforts[idx].val
+					s.DraftEffort = chosen
+					if th != nil {
+						th.Effort = chosen
+						persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, Effort: &chosen})
+					}
+				})
+			})
+
+			// Provider filter row (Claude Code, Codex, Antigravity, etc.)
+			provs := availableProviders(st, hostID)
+			ui.Row(c.Key("mobile-model-prov-tabs")).FillWidth().Gap(6).Wrap().Children(func() {
+				renderProviderFilterPill(c, p, s, "", "All")
+				for _, pr := range provs {
+					renderProviderFilterPill(c, p, s, pr.ID, nonEmpty(pr.Name, pr.ID))
+				}
+			})
+
+			// Scrollable models list
+			models := availableModels(st, hostID, s.ModelProviderFilter)
+			ui.Scroll(c.Key("mobile-models-scroll")).Grow(1).Basis(0).FillWidth().Children(func() {
+				ui.Column(c).FillWidth().Dividers(0.5, p.Border).Children(func() {
+					for _, m := range models {
+						mod := m
+						selected := mod.ID == curModel && (curProv == "" || mod.ProviderID == curProv)
+						row := umobile.ListRow(c.Key("mod-"+mod.ProviderID+"-"+mod.ID), umobile.RowOptions{
+							Title:    nonEmpty(mod.Name, mod.ID),
+							Subtitle: providerDisplayName(mod.ProviderID),
+							Leading: func() {
+								theme.ProviderTile(c, mod.ProviderID, 24)
+							},
+							Trailing: func() {
+								if selected {
+									ui.Text(c, "✓").FontSize(16).FontWeight(700).TextColor(p.Accent)
+								}
+							},
+						})
+						if row.Clicked() {
+							mygo.Haptics.Selection()
+							s.DraftProviderID = mod.ProviderID
+							s.DraftModelID = mod.ID
+							if th != nil {
+								th.ProviderID = mod.ProviderID
+								th.ModelID = mod.ID
+								pID, mID := mod.ProviderID, mod.ID
+								persistThreadUpdate(st, protocol.ThreadUpdateParams{
+									ID:         th.ID,
+									ProviderID: &pID,
+									ModelID:    &mID,
+								})
+							}
+							s.ModelSheetOpen = false
+						}
+					}
+				})
+			})
+		})
+	})
+}
+
+func renderProviderFilterPill(c *ui.Context, p theme.Palette, s *Shell, provID, label string) {
+	active := s.ModelProviderFilter == provID
+	pill := ui.Row(c.Key("prov-filter-"+provID)).
+		MinHeight(36).
+		Padding(6, 12).
+		Gap(6).
+		AlignItems(ui.Center).
+		Radius(18).
+		Role(ui.RoleTab).
+		Label(label).
+		Checked(active).
+		OnClick(func() {
+			mygo.Haptics.Selection()
+			s.ModelProviderFilter = provID
+		})
+	if active {
+		pill.Background(p.AccentSoft).Border(1, p.Accent)
+	} else {
+		pill.Background(p.Canvas).Border(1, p.Border)
+	}
+	pill.Children(func() {
+		if provID != "" {
+			theme.ProviderTile(c, provID, 16)
+		}
+		col := p.TextMuted
+		if active {
+			col = p.AccentInk
+		}
+		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(col).SingleLine()
+	})
+}
+
+// --- Access Permission Bottom Sheet ---
+
+func renderAccessSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
+	bg := p.Surface
+	umobile.Sheet(c, &s.AccessSheetOpen, umobile.SheetOptions{
+		Detents:    []float32{0.5},
+		Background: &bg,
+		Label:      "Access mode",
+	}, func() {
+		threadID := s.currentChatThreadID(st)
+		var th *protocol.Thread
+		if threadID != "" {
+			if found, ok := st.FindThread(threadID); ok {
+				th = found
+			}
+		}
+		_, _, _, curPerm, _, _ := activeComposerConfig(st, s, th)
+
+		options := []struct {
+			mode protocol.PermissionMode
+			name string
+			desc string
+		}{
+			{protocol.PermissionSupervised, "Ask", "Ask before editing files or running shell commands"},
+			{protocol.PermissionAutoEdit, "Auto", "Edit files automatically; ask before shell commands"},
+			{protocol.PermissionFullAccess, "Full", "Run commands and edit files without asking"},
+			{protocol.PermissionPlan, "Plan", "Read-only planning without modifying files"},
+		}
+
+		ui.Column(c).Fill().Padding(6, 16, 16, 16).Gap(10).Children(func() {
+			ui.Text(c, "Access mode").FontSize(18).FontWeight(600).TextColor(p.Text)
+			ui.Column(c).FillWidth().Dividers(0.5, p.Border).Children(func() {
+				for _, opt := range options {
+					o := opt
+					selected := curPerm == o.mode
+					_, fg, _ := accessModeVisuals(p, o.mode)
+					row := umobile.ListRow(c.Key("access-"+string(o.mode)), umobile.RowOptions{
+						Title:    o.name,
+						Subtitle: o.desc,
+						Leading: func() {
+							ui.Box(c).Size(10, 10).Radius(5).Background(fg).Shrink(0)
+						},
+						Trailing: func() {
+							if selected {
+								ui.Text(c, "✓").FontSize(16).FontWeight(700).TextColor(p.Accent)
+							}
+						},
+					})
+					if row.Clicked() {
+						mygo.Haptics.Selection()
+						s.DraftPermission = o.mode
+						if th != nil {
+							th.PermissionMode = o.mode
+							pm := o.mode
+							persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &pm})
+						}
+						s.AccessSheetOpen = false
+					}
+				}
+			})
+		})
+	})
+}
+
+// --- Project & Host Bottom Sheet ---
+
+func renderProjectHostSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
+	bg := p.Surface
+	umobile.Sheet(c, &s.ProjectSheetOpen, umobile.SheetOptions{
+		Detents:    []float32{0.68, 0.92},
+		Background: &bg,
+		Label:      "Project and host",
+	}, func() {
+		threadID := s.currentChatThreadID(st)
+		var th *protocol.Thread
+		if threadID != "" {
+			if found, ok := st.FindThread(threadID); ok {
+				th = found
+			}
+		}
+		_, _, _, _, curHostID, curProjID := activeComposerConfig(st, s, th)
+
+		ui.Column(c).Fill().Padding(6, 16, 16, 16).Gap(12).Children(func() {
+			ui.Text(c, "Project & host").FontSize(18).FontWeight(600).TextColor(p.Text)
+
+			// Host selector pills
+			ui.Column(c).FillWidth().Gap(6).Children(func() {
+				ui.Text(c, "Target host").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
+				ui.Row(c.Key("mobile-host-pills")).FillWidth().Wrap().Gap(8).Children(func() {
+					renderHostChoicePill(c, p, s, "", st.ActiveHubLabel(), curHostID == "" || curHostID == "local")
+					for _, h := range st.Hosts {
+						if h.IsLocal || h.Kind == protocol.HostKindLocal {
+							continue
+						}
+						renderHostChoicePill(c, p, s, h.ID, nonEmpty(h.Name, h.ID), curHostID == h.ID)
+					}
+				})
+			})
+
+			// Mode toggle: Projects | Remote path | Clone Git URL
+			renderSegmentedControl(c, "mobile-proj-mode", p, s.ProjectSheetMode, []string{"Projects", "Remote path", "Clone URL"}, func(idx int) {
+				s.ProjectSheetMode = idx
+			})
+
+			switch s.ProjectSheetMode {
+			case 0:
+				projects := st.ProjectsForHost(curHostID)
+				ui.Scroll(c.Key("mobile-proj-list")).Grow(1).Basis(0).FillWidth().Children(func() {
+					ui.Column(c).FillWidth().Dividers(0.5, p.Border).Children(func() {
+						if umobile.ListRow(c.Key("proj-scratch"), umobile.RowOptions{
+							Title:    "Scratch workspace",
+							Subtitle: "Run without attaching a project directory",
+							Trailing: func() {
+								if curProjID == "" {
+									ui.Text(c, "✓").FontSize(16).FontWeight(700).TextColor(p.Accent)
+								}
+							},
+						}).Clicked() {
+							mygo.Haptics.Selection()
+							s.DraftProjectID = ""
+							s.ProjectSheetOpen = false
+						}
+						for _, proj := range projects {
+							pr := proj
+							selected := pr.ID == curProjID
+							if umobile.ListRow(c.Key("proj-"+pr.ID), umobile.RowOptions{
+								Title:    nonEmpty(pr.Name, pr.RootPath),
+								Subtitle: pr.RootPath,
+								Trailing: func() {
+									if selected {
+										ui.Text(c, "✓").FontSize(16).FontWeight(700).TextColor(p.Accent)
+									}
+								},
+							}).Clicked() {
+								mygo.Haptics.Selection()
+								s.DraftProjectID = pr.ID
+								if th != nil {
+									th.ProjectID = pr.ID
+									id := pr.ID
+									persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, ProjectID: &id})
+								}
+								s.ProjectSheetOpen = false
+							}
+						}
+					})
+				})
+
+			case 1:
+				ui.Column(c.Key("mobile-remote-path-form")).FillWidth().Gap(10).Children(func() {
+					ui.TextInput(c.Key("mobile-remote-path-in"), &s.RemotePathInput).
+						FillWidth().
+						MinHeight(48).
+						Padding(12, 14).
+						Radius(12).
+						Background(p.Canvas).
+						Border(1, p.Border).
+						FontSize(15).
+						Placeholder("/srv/repos/my-app").
+						Capitalize(ui.CapitalizeNone).
+						Autocorrect(false).
+						Label("Remote path")
+
+					ui.TextInput(c.Key("mobile-remote-name-in"), &s.RemoteProjectName).
+						FillWidth().
+						MinHeight(48).
+						Padding(12, 14).
+						Radius(12).
+						Background(p.Canvas).
+						Border(1, p.Border).
+						FontSize(15).
+						Placeholder("Project name (optional)").
+						Label("Project name")
+
+					if s.ProjectActionStatus != "" {
+						col := p.Green
+						if s.ProjectActionIsErr {
+							col = p.Red
+						}
+						ui.Text(c, s.ProjectActionStatus).FontSize(13).TextColor(col)
+					}
+
+					btnLbl := "Attach remote path"
+					if s.ProjectActionBusy {
+						btnLbl = "Attaching…"
+					}
+					ui.Row(c.Key("mobile-attach-path-btn")).
+						FillWidth().
+						MinHeight(48).
+						Center().
+						Radius(12).
+						Background(p.Accent).
+						Role(ui.RoleButton).
+						Label(btnLbl).
+						Disabled(s.ProjectActionBusy).
+						OnClick(func() {
+							attachRemotePath(st, s, curHostID)
+						}).
+						Children(func() {
+							ui.Text(c, btnLbl).FontSize(15).FontWeight(600).TextColor(p.AccentText)
+						})
+				})
+
+			case 2:
+				ui.Column(c.Key("mobile-clone-url-form")).FillWidth().Gap(10).Children(func() {
+					ui.TextInput(c.Key("mobile-clone-url-in"), &s.CloneURLInput).
+						FillWidth().
+						MinHeight(48).
+						Padding(12, 14).
+						Radius(12).
+						Background(p.Canvas).
+						Border(1, p.Border).
+						FontSize(15).
+						Placeholder("https://github.com/org/repo.git").
+						Keyboard(ui.KeyboardURL).
+						Capitalize(ui.CapitalizeNone).
+						Autocorrect(false).
+						Label("Git repository URL")
+
+					if s.ProjectActionStatus != "" {
+						col := p.Green
+						if s.ProjectActionIsErr {
+							col = p.Red
+						}
+						ui.Text(c, s.ProjectActionStatus).FontSize(13).TextColor(col)
+					}
+
+					btnLbl := "Clone on host"
+					if s.ProjectActionBusy {
+						btnLbl = "Cloning…"
+					}
+					ui.Row(c.Key("mobile-clone-url-btn")).
+						FillWidth().
+						MinHeight(48).
+						Center().
+						Radius(12).
+						Background(p.Accent).
+						Role(ui.RoleButton).
+						Label(btnLbl).
+						Disabled(s.ProjectActionBusy).
+						OnClick(func() {
+							cloneRemoteRepo(st, s, curHostID)
+						}).
+						Children(func() {
+							ui.Text(c, btnLbl).FontSize(15).FontWeight(600).TextColor(p.AccentText)
+						})
+				})
+			}
+		})
+	})
+}
+
+func renderHostChoicePill(c *ui.Context, p theme.Palette, s *Shell, hostID, label string, active bool) {
+	pill := ui.Row(c.Key("host-choice-"+hostID)).
+		MinHeight(38).
+		Padding(6, 12).
+		AlignItems(ui.Center).
+		Radius(18).
+		Role(ui.RoleButton).
+		Label("Host " + label).
+		Checked(active).
+		OnClick(func() {
+			mygo.Haptics.Selection()
+			s.DraftHostID = hostID
+		})
+	if active {
+		pill.Background(p.AccentSoft).Border(1, p.Accent)
+	} else {
+		pill.Background(p.Canvas).Border(1, p.Border)
+	}
+	pill.Children(func() {
+		col := p.TextMuted
+		if active {
+			col = p.AccentInk
+		}
+		ui.Text(c, label).FontSize(13).FontWeight(500).TextColor(col).SingleLine()
+	})
+}
+
+func attachRemotePath(st *state.AppState, s *Shell, hostID string) {
+	rootPath := strings.TrimSpace(s.RemotePathInput)
+	if rootPath == "" {
+		s.ProjectActionStatus = "Enter a path on the host."
+		s.ProjectActionIsErr = true
+		return
+	}
+	name := strings.TrimSpace(s.RemoteProjectName)
+	if name == "" {
+		name = path.Base(strings.TrimRight(rootPath, "/"))
+	}
+	s.ProjectActionBusy = true
+	s.ProjectActionStatus = ""
+	s.ProjectActionIsErr = false
+
+	var created protocol.Project
+	runBackend(st, func(ctx context.Context) error {
+		var err error
+		created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
+			HostID:   hostID,
+			Name:     name,
+			RootPath: rootPath,
+		})
+		return err
+	}, func(err error) {
+		s.ProjectActionBusy = false
+		if err != nil {
+			s.ProjectActionStatus = err.Error()
+			s.ProjectActionIsErr = true
+			return
+		}
+		st.Projects = append([]protocol.Project{created}, st.Projects...)
+		s.DraftProjectID = created.ID
+		s.RemotePathInput = ""
+		s.RemoteProjectName = ""
+		s.ProjectActionStatus = ""
+		s.ProjectSheetOpen = false
+	})
+}
+
+func cloneRemoteRepo(st *state.AppState, s *Shell, hostID string) {
+	repoURL := strings.TrimSpace(s.CloneURLInput)
+	if repoURL == "" {
+		s.ProjectActionStatus = "Enter a Git repository URL."
+		s.ProjectActionIsErr = true
+		return
+	}
+	s.ProjectActionBusy = true
+	s.ProjectActionStatus = ""
+	s.ProjectActionIsErr = false
+
+	var cloned protocol.ProjectCloneResult
+	var created protocol.Project
+	runBackend(st, func(ctx context.Context) error {
+		if err := st.Backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
+			HostID:    hostID,
+			RemoteURL: repoURL,
+		}, &cloned); err != nil {
+			return err
+		}
+		name := strings.TrimSuffix(path.Base(strings.TrimRight(repoURL, "/")), ".git")
+		if cloned.Checkout.RepoFullName != "" {
+			name = cloned.Checkout.RepoFullName
+		}
+		var err error
+		created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
+			HostID:   hostID,
+			Name:     nonEmpty(name, "Cloned repo"),
+			RootPath: cloned.Path,
+		})
+		return err
+	}, func(err error) {
+		s.ProjectActionBusy = false
+		if err != nil {
+			s.ProjectActionStatus = err.Error()
+			s.ProjectActionIsErr = true
+			return
+		}
+		st.Projects = append([]protocol.Project{created}, st.Projects...)
+		s.DraftProjectID = created.ID
+		s.CloneURLInput = ""
+		s.ProjectActionStatus = ""
+		s.ProjectSheetOpen = false
+	})
+}
+
+func persistThreadUpdate(st *state.AppState, params protocol.ThreadUpdateParams) {
+	if st == nil || st.Backend == nil || params.ID == "" {
+		return
+	}
+	runBackend(st, func(ctx context.Context) error {
+		_, err := st.Backend.UpdateThread(ctx, params)
+		return err
+	}, nil)
+}
+
+func (s *Shell) currentChatThreadID(st *state.AppState) string {
+	if s.ActiveThreadID != "" {
+		return s.ActiveThreadID
+	}
+	if !s.ComposingNew && s.ActiveTab == TabChat {
+		return s.chatTabThreadID(st)
+	}
+	return ""
+}
+
+func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
+	provID, modelID string,
+	effort protocol.ReasoningEffort,
+	perm protocol.PermissionMode,
+	hostID, projID string,
+) {
+	provID = s.DraftProviderID
+	modelID = s.DraftModelID
+	effort = s.DraftEffort
+	perm = s.DraftPermission
+	hostID = s.DraftHostID
+	projID = s.DraftProjectID
+
+	if th != nil {
+		if th.ProviderID != "" {
+			provID = th.ProviderID
+		}
+		if th.ModelID != "" {
+			modelID = th.ModelID
+		}
+		if th.Effort != "" {
+			effort = th.Effort
+		}
+		if th.PermissionMode != "" {
+			perm = th.PermissionMode
+		}
+		if th.HostID != "" {
+			hostID = th.HostID
+		}
+		if th.ProjectID != "" {
+			projID = th.ProjectID
+		}
+	}
+	if provID == "" && st != nil && st.Preferences.DefaultProviderID != "" {
+		provID = st.Preferences.DefaultProviderID
+	}
+	if modelID == "" && st != nil && st.Preferences.DefaultModelID != "" {
+		modelID = st.Preferences.DefaultModelID
+	}
+	if modelID == "" {
+		if models := availableModels(st, hostID, ""); len(models) > 0 {
+			modelID = models[0].ID
+			if provID == "" {
+				provID = models[0].ProviderID
+			}
+		}
+	}
+	if provID == "" {
+		provID = "claude"
+	}
+	if perm == "" {
+		perm = protocol.PermissionSupervised
+	}
+	return provID, modelID, effort, perm, hostID, projID
+}
+
+func availableProviders(st *state.AppState, hostID string) []protocol.ProviderInfo {
+	if st != nil {
+		if provs := st.ProvidersForHost(hostID); len(provs) > 0 {
+			return provs
+		}
+	}
+	return []protocol.ProviderInfo{
+		{ID: "claude", Name: "Claude Code"},
+		{ID: "codex", Name: "Codex"},
+		{ID: "antigravity", Name: "Antigravity"},
+	}
+}
+
+func availableModels(st *state.AppState, hostID, providerFilter string) []protocol.ModelInfo {
+	var list []protocol.ModelInfo
+	if st != nil {
+		list = st.ModelsForHost(hostID)
+	}
+	if len(list) == 0 {
+		list = []protocol.ModelInfo{
+			{ID: "claude-sonnet-4-5", ProviderID: "claude", Name: "Claude Sonnet 4.5", Enabled: true},
+			{ID: "claude-opus-4-5", ProviderID: "claude", Name: "Claude Opus 4.5", Enabled: true},
+			{ID: "gpt-5-codex", ProviderID: "codex", Name: "GPT-5 Codex", Enabled: true},
+			{ID: "gemini-2.5-pro", ProviderID: "antigravity", Name: "Gemini 2.5 Pro", Enabled: true},
+		}
+	}
+	if providerFilter == "" {
+		return list
+	}
+	filtered := make([]protocol.ModelInfo, 0, len(list))
+	for _, m := range list {
+		if m.ProviderID == providerFilter {
+			filtered = append(filtered, m)
+		}
+	}
+	return filtered
+}
+
+func shortModelLabel(st *state.AppState, hostID, modelID string) string {
+	if modelID == "" {
+		return "Model"
+	}
+	for _, m := range availableModels(st, hostID, "") {
+		if m.ID == modelID && strings.TrimSpace(m.Name) != "" {
+			return shortName(m.Name)
+		}
+	}
+	return shortName(modelID)
+}
+
+func shortName(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > 18 {
+		return s[:17] + "…"
+	}
+	return s
+}
+
+func providerDisplayName(id string) string {
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case "claude":
+		return "Claude Code"
+	case "codex":
+		return "Codex"
+	case "antigravity":
+		return "Antigravity"
+	default:
+		return id
+	}
+}
+
+func effortShortLabel(e protocol.ReasoningEffort) string {
+	switch e {
+	case protocol.EffortLow:
+		return "Low"
+	case protocol.EffortMedium:
+		return "Med"
+	case protocol.EffortHigh:
+		return "High"
+	case protocol.EffortMax, protocol.EffortXHigh:
+		return "Max"
+	default:
+		return string(e)
+	}
+}
+
+func accessModeVisuals(p theme.Palette, mode protocol.PermissionMode) (label string, fg, bg ui.Color) {
+	switch mode {
+	case protocol.PermissionAutoEdit:
+		return "Auto", p.Blue, p.InfoSoft
+	case protocol.PermissionFullAccess:
+		return "Full", p.Danger, p.DangerSoft
+	case protocol.PermissionPlan:
+		return "Plan", p.AccentInk, p.AccentSoft
+	default:
+		return "Ask", p.TextMuted, p.SurfaceHover
+	}
+}

@@ -7,5 +7,14 @@
   "urlSchemes": ["glitched-nova", "nova"],
   "macos": {
     "minimumSystemVersion": "13.0"
+  },
+  "android": {
+    "permissions": ["INTERNET"],
+    "splash": "#0c0c0e"
+  },
+  "ios": {
+    "launchScreen": {
+      "background": "#0c0c0e"
+    }
   }
 }

@@ -1,0 +1,1164 @@
+// Package mobile implements Glitched Nova's native phone UI (Android-first,
+// iOS-ready) on top of MyGo v0.10.0's ui and ui/mobile primitives.
+//
+// It talks exclusively to state.AppState (state.Backend and state.HubController)
+// over HTTP/WS to a remote VPS or Mac novad hub, with zero daemon, SQLite, PTY,
+// or desktop-only imports.
+package mobile
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
+	umobile "github.com/egoist/mygo/ui/mobile"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+// Top-level bottom navigation tab indices.
+const (
+	TabInbox    = 0
+	TabChat     = 1
+	TabAgents   = 2
+	TabMachines = 3
+)
+
+// Shell holds persistent, mygo-vet-safe UI state for the mobile navigation
+// shell, composer, bottom sheets, onboarding/pairing form, and takeover drafts.
+// Strictly zero transient ui.Element or *ui.Context values are stored.
+type Shell struct {
+	// Primary navigation state.
+	ActiveTab      int
+	ActiveThreadID string
+	ComposingNew   bool
+	LastThreadID   string
+
+	// Bottom sheet open flags.
+	ModelSheetOpen      bool
+	AccessSheetOpen     bool
+	ProjectSheetOpen    bool
+	HubPairSheetOpen    bool
+	NewSandboxSheetOpen bool
+
+	// Composer & thread chat state.
+	DraftText           string
+	ComposerHandle      ui.Handle
+	DraftProviderID     string
+	DraftModelID        string
+	DraftEffort         protocol.ReasoningEffort
+	DraftPermission     protocol.PermissionMode
+	DraftHostID         string
+	DraftProjectID      string
+	ModelProviderFilter string
+	Sending             bool
+	MessagesLoaded      map[string]bool
+	MessagesLoading     map[string]bool
+	ChatScroll          ui.ScrollState
+	MarkdownOpts        markdown.Options
+
+	// Project & host bottom sheet inputs.
+	ProjectSheetMode    int // 0=Projects, 1=Remote path, 2=Clone Git URL
+	RemotePathInput     string
+	RemoteProjectName   string
+	CloneURLInput       string
+	ProjectActionBusy   bool
+	ProjectActionStatus string
+	ProjectActionIsErr  bool
+
+	// Interactive takeover card drafts (never persisted).
+	ClarifySelected map[string]map[string]bool
+	ClarifyOther    map[string]*string
+	EnvDrafts       map[string]*string
+	EnvRevealed     map[string]bool
+	EnvScopes       map[string]protocol.EnvVarScope
+
+	// Inbox search, scroll, pull-to-refresh, and swipe states.
+	SearchQuery string
+	InboxScroll ui.ScrollState
+	Refresh     ui.RefreshState
+	SwipeStates map[string]*umobile.SwipeState
+
+	// Agents & Machines state.
+	AgentsScroll    ui.ScrollState
+	MachinesScroll  ui.ScrollState
+	MachinesFetched bool
+	MachinesLoading bool
+	HubsFetched     bool
+	SandboxBusy     map[string]bool
+
+	// Hub onboarding & pairing sheet form state.
+	HubConnectMode   int // 0=Pair with code, 1=URL + Token
+	HubURL           string
+	HubPairingCode   string
+	HubToken         string
+	HubTokenHeader   string
+	HubName          string
+	HubTokenRevealed bool
+	HubConnectBusy   bool
+	HubStatusMsg     string
+	HubStatusIsErr   bool
+
+	// New sandbox sheet form state.
+	NewSandboxProvider protocol.SandboxProviderID
+	NewSandboxName     string
+	NewSandboxSize     string
+	NewSandboxRepoURL  string
+	NewSandboxBusy     bool
+	NewSandboxError    string
+}
+
+// NewShell returns an initialized mobile Shell with Glitched Nova defaults.
+func NewShell() *Shell {
+	return &Shell{
+		ActiveTab:          TabInbox,
+		DraftPermission:    protocol.PermissionSupervised,
+		MessagesLoaded:     make(map[string]bool),
+		MessagesLoading:    make(map[string]bool),
+		ClarifySelected:    make(map[string]map[string]bool),
+		ClarifyOther:       make(map[string]*string),
+		EnvDrafts:          make(map[string]*string),
+		EnvRevealed:        make(map[string]bool),
+		EnvScopes:          make(map[string]protocol.EnvVarScope),
+		SwipeStates:        make(map[string]*umobile.SwipeState),
+		SandboxBusy:        make(map[string]bool),
+		NewSandboxProvider: protocol.SandboxProviderBoat,
+		NewSandboxSize:     "default",
+		MarkdownOpts: markdown.Options{
+			WrapCode: true,
+		},
+	}
+}
+
+func (s *Shell) ensureMaps() {
+	if s.MessagesLoaded == nil {
+		s.MessagesLoaded = make(map[string]bool)
+	}
+	if s.MessagesLoading == nil {
+		s.MessagesLoading = make(map[string]bool)
+	}
+	if s.ClarifySelected == nil {
+		s.ClarifySelected = make(map[string]map[string]bool)
+	}
+	if s.ClarifyOther == nil {
+		s.ClarifyOther = make(map[string]*string)
+	}
+	if s.EnvDrafts == nil {
+		s.EnvDrafts = make(map[string]*string)
+	}
+	if s.EnvRevealed == nil {
+		s.EnvRevealed = make(map[string]bool)
+	}
+	if s.EnvScopes == nil {
+		s.EnvScopes = make(map[string]protocol.EnvVarScope)
+	}
+	if s.SwipeStates == nil {
+		s.SwipeStates = make(map[string]*umobile.SwipeState)
+	}
+	if s.SandboxBusy == nil {
+		s.SandboxBusy = make(map[string]bool)
+	}
+	if s.DraftPermission == "" {
+		s.DraftPermission = protocol.PermissionSupervised
+	}
+	if s.NewSandboxProvider == "" {
+		s.NewSandboxProvider = protocol.SandboxProviderBoat
+	}
+	if s.NewSandboxSize == "" {
+		s.NewSandboxSize = "default"
+	}
+}
+
+// RootView renders the complete Glitched Nova mobile experience: either the
+// first-launch Hub pairing onboarding flow or the 4-tab navigation shell with
+// pushed thread detail screens and bottom sheets.
+func RootView(c *ui.Context, st *state.AppState, s *Shell) ui.Element {
+	if st == nil {
+		st = state.NewAppState(nil)
+	}
+	if s == nil {
+		s = NewShell()
+	}
+	s.ensureMaps()
+
+	dark := c.Theme().Dark
+	switch st.ThemeMode {
+	case "dark":
+		dark = true
+	case "light":
+		dark = false
+	}
+	st.DarkMode = dark
+
+	accentCol := st.ResolvedAccentColor()
+	p := theme.ApplyTheme(c, dark, accentCol)
+	if st.Accent != "" {
+		p = theme.WithAccent(p, st.Accent)
+	}
+
+	c.Root().Background(p.Canvas)
+	st.PruneExpiredToasts(c.Now())
+
+	root := ui.Column(c.Key("mobile-root")).
+		Fill().
+		Background(p.Canvas)
+	theme.NoteGPU(root)
+
+	root.Children(func() {
+		if !st.IsRemoteHub() && st.Connection != state.ConnConnected {
+			renderOnboarding(c, st, s, p)
+			renderMobileToast(c, st, p)
+			return
+		}
+
+		pushedChat := s.ActiveThreadID != "" || s.ComposingNew
+		if pushedChat {
+			renderPushedThreadScreen(c, st, s, p)
+		} else {
+			renderTopLevelShell(c, st, s, p)
+		}
+
+		renderMobileToast(c, st, p)
+	})
+
+	// Global bottom sheets always mount cleanly at root level.
+	renderModelSheet(c, st, s, p)
+	renderAccessSheet(c, st, s, p)
+	renderProjectHostSheet(c, st, s, p)
+	renderHubPairSheet(c, st, s, p)
+	renderNewSandboxSheet(c, st, s, p)
+
+	return root
+}
+
+func renderPushedThreadScreen(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
+	top, _, _, _ := c.SafeArea()
+	goBack := func() {
+		mygo.Haptics.Selection()
+		s.ActiveThreadID = ""
+		s.ComposingNew = false
+		s.ActiveTab = TabInbox
+	}
+
+	// Bind Escape / Android system back when no bottom sheet is intercepting it.
+	if !s.anySheetOpen() {
+		c.OnShortcut(0, ui.KeyEscape, goBack)
+	}
+
+	title := "New thread"
+	hostName := st.HostDisplayName(s.DraftHostID)
+	working := false
+	if s.ActiveThreadID != "" {
+		if th, ok := st.FindThread(s.ActiveThreadID); ok {
+			title = threadDisplayTitle(*th)
+			hostName = st.HostDisplayName(th.HostID)
+			working = th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""
+		}
+	}
+
+	bg := p.Canvas
+	ui.Column(c.Key("mobile-pushed-header")).
+		FillWidth().
+		Background(bg).
+		Padding(top, 0, 0, 0).
+		Shrink(0).
+		Children(func() {
+			umobile.TopBar(c, umobile.TopBarOptions{
+				Title:      title,
+				Background: &bg,
+				Leading: func() {
+					backBtn := ui.Row(c.Key("mobile-back-btn")).
+						Size(48, 48).
+						Center().
+						Radius(24).
+						Role(ui.RoleButton).
+						Label("Back").
+						OnClick(goBack)
+					backBtn.Draw(func(pt *ui.Painter, r ui.Rect) {
+						var path ui.Path
+						cx, cy := r.X+r.W/2, r.Y+r.H/2
+						path.MoveTo(cx+4, cy-7).LineTo(cx-4, cy).LineTo(cx+4, cy+7)
+						pt.StrokePath(&path, 2, p.Text)
+					})
+				},
+				Trailing: func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Padding(0, 12, 0, 0).Children(func() {
+						if working {
+							ui.Box(c).Size(8, 8).Radius(4).Background(p.Accent)
+						}
+						if hostName != "" {
+							ui.Text(c, hostName).
+								FontSize(12).
+								TextColor(p.TextMuted).
+								MaxLines(1).
+								SingleLine()
+						}
+					})
+				},
+			})
+			ui.Box(c).FillWidth().Height(0.5).Background(p.Border)
+		})
+
+	ui.Box(c.Key("mobile-pushed-body")).
+		Grow(1).
+		Basis(0).
+		FillWidth().
+		Children(func() {
+			renderChatView(c, st, s, p, s.ActiveThreadID, false)
+		})
+}
+
+func renderTopLevelShell(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
+	top, _, _, _ := c.SafeArea()
+	tabTitles := []string{"Inbox", "Chat", "Agents", "Machines"}
+	if s.ActiveTab < 0 || s.ActiveTab >= len(tabTitles) {
+		s.ActiveTab = TabInbox
+	}
+	headerTitle := tabTitles[s.ActiveTab]
+	if s.ActiveTab == TabChat {
+		if tid := s.chatTabThreadID(st); tid != "" {
+			if th, ok := st.FindThread(tid); ok {
+				headerTitle = threadDisplayTitle(*th)
+			}
+		} else {
+			headerTitle = "New thread"
+		}
+	}
+
+	bg := p.Canvas
+	ui.Column(c.Key("mobile-top-header")).
+		FillWidth().
+		Background(bg).
+		Padding(top, 0, 0, 0).
+		Shrink(0).
+		Children(func() {
+			umobile.TopBar(c, umobile.TopBarOptions{
+				Title:      headerTitle,
+				Background: &bg,
+				Leading: func() {
+					if s.ActiveTab == TabChat && s.chatTabThreadID(st) != "" {
+						ui.Row(c.Key("mobile-chat-new-btn")).
+							MinHeight(44).
+							PaddingX(10).
+							AlignItems(ui.Center).
+							Radius(10).
+							Role(ui.RoleButton).
+							Label("New thread").
+							OnClick(func() {
+								mygo.Haptics.Selection()
+								s.LastThreadID = ""
+								s.DraftText = ""
+							}).
+							Children(func() {
+								ui.Text(c, "New").FontSize(14).FontWeight(500).TextColor(p.Accent)
+							})
+					}
+				},
+				Trailing: func() {
+					renderHubStatusPill(c, st, s, p)
+				},
+			})
+			ui.Box(c).FillWidth().Height(0.5).Background(p.Border)
+		})
+
+	ui.Box(c.Key(fmt.Sprintf("mobile-tab-content-%d", s.ActiveTab))).
+		Grow(1).
+		Basis(0).
+		FillWidth().
+		Children(func() {
+			switch s.ActiveTab {
+			case TabInbox:
+				renderInboxTab(c, st, s, p)
+			case TabChat:
+				renderChatView(c, st, s, p, s.chatTabThreadID(st), true)
+			case TabAgents:
+				renderAgentsTab(c, st, s, p)
+			case TabMachines:
+				renderMachinesTab(c, st, s, p)
+			}
+		})
+
+	ui.Box(c).FillWidth().Height(0.5).Background(p.Border).Shrink(0)
+	bar := umobile.BottomBar(c, &s.ActiveTab, navBarButtons(st)...)
+	if bar.Changed() {
+		mygo.Haptics.Selection()
+	}
+}
+
+func renderHubStatusPill(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
+	dotColor := p.Green
+	switch st.Connection {
+	case state.ConnReconnecting:
+		dotColor = p.Amber
+	case state.ConnDisconnected:
+		dotColor = p.Red
+	}
+	label := st.ActiveHubLabel()
+	pill := ui.Row(c.Key("mobile-hub-pill")).
+		MinHeight(36).
+		Padding(6, 10).
+		Margin(0, 10, 0, 0).
+		Gap(6).
+		AlignItems(ui.Center).
+		Radius(18).
+		Background(p.Surface).
+		Border(1, p.Border).
+		Role(ui.RoleButton).
+		Label("Hub " + label).
+		OnClick(func() {
+			mygo.Haptics.Selection()
+			s.ActiveTab = TabMachines
+		})
+	pill.Children(func() {
+		ui.Box(c).Size(7, 7).Radius(3.5).Background(dotColor).Shrink(0)
+		ui.Text(c, label).
+			FontSize(12).
+			FontWeight(500).
+			TextColor(p.Text).
+			MaxLines(1).
+			SingleLine()
+	})
+}
+
+func navBarButtons(st *state.AppState) []umobile.BarButton {
+	attnCount := 0
+	for _, th := range st.Threads {
+		if th.Archived || th.ArchivedAt != nil {
+			continue
+		}
+		if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || len(st.PendingRequestsFor(th.ID)) > 0 {
+			attnCount++
+		}
+	}
+	inboxBadge := ""
+	if attnCount > 0 {
+		inboxBadge = fmt.Sprintf("%d", attnCount)
+	}
+
+	activeAgents := 0
+	for _, th := range st.Threads {
+		if !th.Archived && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "") {
+			activeAgents++
+		}
+	}
+	agentsBadge := ""
+	if activeAgents > 0 {
+		agentsBadge = fmt.Sprintf("%d", activeAgents)
+	}
+
+	return []umobile.BarButton{
+		{
+			Label: "Inbox",
+			Badge: inboxBadge,
+			Icon: strokeIcon(func(path *ui.Path, r ui.Rect) {
+				// Inbox tray outline
+				path.MoveTo(r.X+3, r.Y+6).LineTo(r.X+21, r.Y+6).
+					LineTo(r.X+21, r.Y+18).LineTo(r.X+3, r.Y+18).Close()
+				path.MoveTo(r.X+3, r.Y+13).LineTo(r.X+8, r.Y+13).
+					LineTo(r.X+10, r.Y+15.5).LineTo(r.X+14, r.Y+15.5).
+					LineTo(r.X+16, r.Y+13).LineTo(r.X+21, r.Y+13)
+			}),
+		},
+		{
+			Label: "Chat",
+			Icon: strokeIcon(func(path *ui.Path, r ui.Rect) {
+				// Speech bubble
+				path.MoveTo(r.X+4, r.Y+5).LineTo(r.X+20, r.Y+5).
+					LineTo(r.X+20, r.Y+16).LineTo(r.X+10, r.Y+16).
+					LineTo(r.X+5, r.Y+20).LineTo(r.X+5, r.Y+16).
+					LineTo(r.X+4, r.Y+16).Close()
+			}),
+		},
+		{
+			Label: "Agents",
+			Badge: agentsBadge,
+			Icon: strokeIcon(func(path *ui.Path, r ui.Rect) {
+				// Four-point spark / agent emblem
+				path.MoveTo(r.X+12, r.Y+3).
+					LineTo(r.X+14.5, r.Y+9.5).
+					LineTo(r.X+21, r.Y+12).
+					LineTo(r.X+14.5, r.Y+14.5).
+					LineTo(r.X+12, r.Y+21).
+					LineTo(r.X+9.5, r.Y+14.5).
+					LineTo(r.X+3, r.Y+12).
+					LineTo(r.X+9.5, r.Y+9.5).Close()
+			}),
+		},
+		{
+			Label: "Machines",
+			Icon: strokeIcon(func(path *ui.Path, r ui.Rect) {
+				// Stacked server rack
+				path.MoveTo(r.X+4, r.Y+5).LineTo(r.X+20, r.Y+5).
+					LineTo(r.X+20, r.Y+11).LineTo(r.X+4, r.Y+11).Close()
+				path.MoveTo(r.X+4, r.Y+13).LineTo(r.X+20, r.Y+13).
+					LineTo(r.X+20, r.Y+19).LineTo(r.X+4, r.Y+19).Close()
+			}),
+		},
+	}
+}
+
+func strokeIcon(build func(path *ui.Path, r ui.Rect)) func(pt *ui.Painter, r ui.Rect, color ui.Color) {
+	return func(pt *ui.Painter, r ui.Rect, color ui.Color) {
+		var path ui.Path
+		build(&path, r)
+		pt.StrokePath(&path, 1.8, color)
+	}
+}
+
+func renderOnboarding(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
+	top, _, bottom, _ := c.SafeArea()
+	if !s.HubsFetched && st.Hubs != nil {
+		s.HubsFetched = true
+		st.RefreshHubs()
+	}
+
+	ui.Box(c.Key("mobile-onboarding-wrap")).Fill().Children(func() {
+		theme.AmbientGlow(c, p.Accent)
+
+		ui.Scroll(c.Key("mobile-onboarding-scroll")).Fill().Children(func() {
+			ui.Column(c).
+				FillWidth().
+				AlignItems(ui.Center).
+				Padding(max(top, 20)+24, 20, max(bottom, 24)+24, 20).
+				Children(func() {
+					ui.Column(c).
+						FillWidth().
+						MaxWidth(440).
+						Gap(20).
+						Children(func() {
+							ui.Column(c).FillWidth().Gap(8).Children(func() {
+								ui.Text(c, "Connect to Glitched Nova").
+									FontSize(26).
+									FontWeight(700).
+									TextColor(p.Text).
+									Role(ui.RoleHeading).
+									Level(1)
+								ui.Text(c, "Pair with your remote VPS or Mac hub to run agents from your phone.").
+									FontSize(14).
+									TextColor(p.TextMuted)
+							})
+
+							renderHubConnectForm(c, st, s, p, "onboard", false)
+
+							if len(st.SavedHubs) > 0 {
+								ui.Column(c).FillWidth().Gap(8).Padding(8, 0, 0, 0).Children(func() {
+									ui.Text(c, "Saved hubs").
+										FontSize(13).
+										FontWeight(500).
+										TextColor(p.TextMuted)
+									ui.Column(c).
+										FillWidth().
+										Background(p.Surface).
+										Radius(14).
+										Border(1, p.Border).
+										Dividers(0.5, p.Border).
+										Clip().
+										Children(func() {
+											for _, h := range st.SavedHubs {
+												hub := h
+												sub := hub.Address
+												if sub == "" {
+													sub = hub.Hostname
+												}
+												if umobile.ListRow(c.Key("onboard-saved-"+hub.ID), umobile.RowOptions{
+													Title:      nonEmpty(hub.Name, hub.ID),
+													Subtitle:   sub,
+													Disclosure: true,
+												}).Clicked() {
+													switchHub(st, s, hub.ID)
+												}
+											}
+										})
+								})
+							}
+						})
+				})
+		})
+	})
+}
+
+func renderHubConnectForm(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, prefix string, inSheet bool) {
+	ui.Column(c.Key(prefix+"-hub-form")).FillWidth().Gap(14).Children(func() {
+		// Connected segmented mode switcher (Pair with code vs URL + Token).
+		renderSegmentedControl(c, prefix+"-mode", p, s.HubConnectMode, []string{"Pair with code", "URL + Token"}, func(idx int) {
+			s.HubConnectMode = idx
+		})
+
+		// Hub URL input
+		ui.Column(c).FillWidth().Gap(6).Children(func() {
+			ui.Text(c, "Hub URL").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
+			ui.TextInput(c.Key(prefix+"-url"), &s.HubURL).
+				FillWidth().
+				MinHeight(48).
+				Padding(12, 14).
+				Radius(12).
+				Background(p.Surface).
+				Border(1, p.Border).
+				FontSize(15).
+				Placeholder("https://vps.tailnet:3773").
+				Keyboard(ui.KeyboardURL).
+				Capitalize(ui.CapitalizeNone).
+				Autocorrect(false).
+				Label("Hub URL")
+		})
+
+		if s.HubConnectMode == 0 {
+			ui.Column(c).FillWidth().Gap(6).Children(func() {
+				ui.Text(c, "Pairing code").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
+				ui.TextInput(c.Key(prefix+"-code"), &s.HubPairingCode).
+					FillWidth().
+					MinHeight(48).
+					Padding(12, 14).
+					Radius(12).
+					Background(p.Surface).
+					Border(1, p.Border).
+					FontSize(15).
+					Placeholder("NOVA-XXXX-XXXX").
+					Capitalize(ui.CapitalizeCharacters).
+					Autocorrect(false).
+					Label("Pairing code")
+			})
+		} else {
+			ui.Column(c).FillWidth().Gap(6).Children(func() {
+				ui.Text(c, "Access token").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					tokIn := ui.TextInput(c.Key(prefix+"-token"), &s.HubToken).
+						Grow(1).
+						Basis(0).
+						MinHeight(48).
+						Padding(12, 14).
+						Radius(12).
+						Background(p.Surface).
+						Border(1, p.Border).
+						FontSize(15).
+						Placeholder("Bearer token").
+						Capitalize(ui.CapitalizeNone).
+						Autocorrect(false).
+						Label("Access token")
+					if !s.HubTokenRevealed {
+						tokIn.Password()
+					}
+					toggleLbl := "Show"
+					if s.HubTokenRevealed {
+						toggleLbl = "Hide"
+					}
+					ui.Row(c.Key(prefix+"-token-toggle")).
+						MinHeight(48).
+						MinWidth(56).
+						PaddingX(12).
+						Center().
+						Radius(12).
+						Background(p.Surface).
+						Border(1, p.Border).
+						Role(ui.RoleButton).
+						Label(toggleLbl + " token").
+						OnClick(func() {
+							s.HubTokenRevealed = !s.HubTokenRevealed
+						}).
+						Children(func() {
+							ui.Text(c, toggleLbl).FontSize(13).FontWeight(500).TextColor(p.TextMuted)
+						})
+				})
+			})
+		}
+
+		ui.Column(c).FillWidth().Gap(6).Children(func() {
+			ui.Text(c, "Hub name (optional)").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
+			ui.TextInput(c.Key(prefix+"-name"), &s.HubName).
+				FillWidth().
+				MinHeight(48).
+				Padding(12, 14).
+				Radius(12).
+				Background(p.Surface).
+				Border(1, p.Border).
+				FontSize(15).
+				Placeholder("Production VPS").
+				Label("Hub name")
+		})
+
+		if s.HubStatusMsg != "" {
+			msgColor := p.Green
+			if s.HubStatusIsErr {
+				msgColor = p.Red
+			}
+			ui.Text(c, s.HubStatusMsg).FontSize(13).TextColor(msgColor)
+		}
+
+		btnLabel := "Connect"
+		if s.HubConnectBusy {
+			btnLabel = "Connecting…"
+		}
+		connectBtn := ui.Row(c.Key(prefix+"-connect-btn")).
+			FillWidth().
+			MinHeight(48).
+			Center().
+			Radius(12).
+			Background(p.Accent).
+			Role(ui.RoleButton).
+			Label(btnLabel).
+			OnClick(func() {
+				submitHubConnect(st, s, inSheet)
+			})
+		if s.HubConnectBusy {
+			connectBtn.Disabled(true).Opacity(0.55)
+		}
+		connectBtn.Children(func() {
+			ui.Text(c, btnLabel).FontSize(15).FontWeight(600).TextColor(p.AccentText)
+		})
+	})
+}
+
+func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
+	if s.HubConnectBusy || st == nil {
+		return
+	}
+	if st.Hubs == nil {
+		s.HubStatusMsg = "Hub controller unavailable."
+		s.HubStatusIsErr = true
+		return
+	}
+	addr := strings.TrimSpace(s.HubURL)
+	if addr == "" {
+		s.HubStatusMsg = "Enter a hub URL to connect."
+		s.HubStatusIsErr = true
+		return
+	}
+	params := state.HubConnectParams{
+		Name:     strings.TrimSpace(s.HubName),
+		Address:  addr,
+		Activate: true,
+	}
+	if s.HubConnectMode == 0 {
+		code := strings.TrimSpace(s.HubPairingCode)
+		if code == "" {
+			s.HubStatusMsg = "Enter your NOVA-XXXX-XXXX pairing code."
+			s.HubStatusIsErr = true
+			return
+		}
+		params.PairingCode = code
+	} else {
+		params.Token = strings.TrimSpace(s.HubToken)
+		params.TokenHeader = strings.TrimSpace(s.HubTokenHeader)
+	}
+
+	s.HubConnectBusy = true
+	st.HubSwitching = true
+	s.HubStatusMsg = ""
+	s.HubStatusIsErr = false
+
+	var added state.HubProfileView
+	runHub(st, func(ctx context.Context) error {
+		var err error
+		added, err = st.Hubs.AddAndConnectHub(ctx, params)
+		return err
+	}, func(err error) {
+		s.HubConnectBusy = false
+		st.HubSwitching = false
+		if err != nil {
+			s.HubStatusMsg = err.Error()
+			s.HubStatusIsErr = true
+			mygo.Haptics.Error()
+			return
+		}
+		mygo.Haptics.Success()
+		if added.Kind == "" {
+			added.Kind = "remote"
+		}
+		if added.Address == "" {
+			added.Address = params.Address
+		}
+		added.Active = true
+		st.ActiveHub = added
+		st.Connection = state.ConnConnected
+		st.ConnectionError = ""
+		s.HubURL = ""
+		s.HubPairingCode = ""
+		s.HubToken = ""
+		s.HubTokenHeader = ""
+		s.HubName = ""
+		s.HubStatusMsg = ""
+		s.HubStatusIsErr = false
+		if closeSheet {
+			s.HubPairSheetOpen = false
+		}
+		s.MachinesFetched = false
+		st.RefreshHubs()
+		refreshAll(st, s)
+	})
+}
+
+func switchHub(st *state.AppState, s *Shell, hubID string) {
+	if st == nil || st.Hubs == nil || st.HubSwitching || hubID == "" {
+		return
+	}
+	st.HubSwitching = true
+	s.HubStatusMsg = ""
+	s.HubStatusIsErr = false
+	runHub(st, func(ctx context.Context) error {
+		return st.Hubs.SwitchHub(ctx, hubID)
+	}, func(err error) {
+		st.HubSwitching = false
+		if err != nil {
+			s.HubStatusMsg = err.Error()
+			s.HubStatusIsErr = true
+			st.PushToast(state.ToastError, "Switch failed", err.Error())
+			mygo.Haptics.Error()
+			return
+		}
+		mygo.Haptics.Success()
+		st.Connection = state.ConnConnected
+		for i := range st.SavedHubs {
+			st.SavedHubs[i].Active = st.SavedHubs[i].ID == hubID
+			if st.SavedHubs[i].Active {
+				st.ActiveHub = st.SavedHubs[i]
+			}
+		}
+		s.ActiveThreadID = ""
+		s.ComposingNew = false
+		s.LastThreadID = ""
+		s.MachinesFetched = false
+		s.MessagesLoaded = make(map[string]bool)
+		st.RefreshHubs()
+		refreshAll(st, s)
+	})
+}
+
+func renderSegmentedControl(c *ui.Context, key string, p theme.Palette, selected int, labels []string, onSelect func(int)) {
+	ui.Row(c.Key(key)).
+		FillWidth().
+		Padding(3).
+		Gap(2).
+		Radius(12).
+		Background(p.Surface).
+		Border(1, p.Border).
+		Children(func() {
+			for i, lbl := range labels {
+				idx := i
+				active := selected == idx
+				seg := ui.Row(c.Key(fmt.Sprintf("%s-%d", key, idx))).
+					Grow(1).
+					Basis(0).
+					MinHeight(40).
+					Center().
+					Radius(9).
+					Role(ui.RoleTab).
+					Label(lbl).
+					Checked(active).
+					OnClick(func() {
+						if selected != idx {
+							mygo.Haptics.Selection()
+							if onSelect != nil {
+								onSelect(idx)
+							}
+						}
+					})
+				if active {
+					seg.Background(p.Accent)
+				}
+				seg.Children(func() {
+					col := p.TextMuted
+					if active {
+						col = p.AccentText
+					}
+					ui.Text(c, lbl).FontSize(13).FontWeight(500).TextColor(col).SingleLine()
+				})
+			}
+		})
+}
+
+func (s *Shell) clarifyOtherPtr(key string) *string {
+	if p, ok := s.ClarifyOther[key]; ok && p != nil {
+		return p
+	}
+	v := ""
+	s.ClarifyOther[key] = &v
+	return &v
+}
+
+func (s *Shell) envDraftPtr(key, defaultVal string) *string {
+	if p, ok := s.EnvDrafts[key]; ok && p != nil {
+		return p
+	}
+	v := defaultVal
+	s.EnvDrafts[key] = &v
+	return &v
+}
+
+func renderMobileToast(c *ui.Context, st *state.AppState, p theme.Palette) {
+	if len(st.Toasts) == 0 {
+		return
+	}
+	latest := st.Toasts[len(st.Toasts)-1]
+	top, _, _, _ := c.SafeArea()
+	dotColor := p.Accent
+	switch latest.Kind {
+	case state.ToastSuccess:
+		dotColor = p.Green
+	case state.ToastWarning:
+		dotColor = p.Amber
+	case state.ToastError:
+		dotColor = p.Red
+	}
+	toast := ui.Row(c.Key("mobile-toast-"+latest.ID)).
+		Absolute().
+		Top(max(top, 12)+8).
+		Left(16).
+		Right(16).
+		Padding(10, 14).
+		Gap(10).
+		AlignItems(ui.Center).
+		Radius(14).
+		Shadow(0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.22)).
+		OnClick(func() {
+			st.DismissToast(latest.ID)
+		})
+	theme.Frosted(c, toast, p)
+	toast.Children(func() {
+		ui.Box(c).Size(8, 8).Radius(4).Background(dotColor).Shrink(0)
+		ui.Column(c).Grow(1).Basis(0).Gap(1).Children(func() {
+			if latest.Title != "" {
+				ui.Text(c, latest.Title).FontSize(13).FontWeight(600).TextColor(p.Text).MaxLines(1)
+			}
+			if latest.Body != "" {
+				ui.Text(c, latest.Body).FontSize(12).TextColor(p.TextMuted).MaxLines(2)
+			}
+		})
+	})
+}
+
+func (s *Shell) anySheetOpen() bool {
+	return s.ModelSheetOpen || s.AccessSheetOpen || s.ProjectSheetOpen || s.HubPairSheetOpen || s.NewSandboxSheetOpen
+}
+
+func (s *Shell) openThread(st *state.AppState, threadID string) {
+	s.ActiveThreadID = threadID
+	s.LastThreadID = threadID
+	s.ComposingNew = false
+	if th, ok := st.FindThread(threadID); ok {
+		if th.ProviderID != "" {
+			s.DraftProviderID = th.ProviderID
+		}
+		if th.ModelID != "" {
+			s.DraftModelID = th.ModelID
+		}
+		if th.Effort != "" {
+			s.DraftEffort = th.Effort
+		}
+		if th.PermissionMode != "" {
+			s.DraftPermission = th.PermissionMode
+		}
+		if th.HostID != "" {
+			s.DraftHostID = th.HostID
+		}
+		if th.ProjectID != "" {
+			s.DraftProjectID = th.ProjectID
+		}
+	}
+	ensureThreadMessages(st, s, threadID, false)
+}
+
+func (s *Shell) startNewThread(st *state.AppState) {
+	s.ActiveThreadID = ""
+	s.ComposingNew = true
+	s.DraftText = ""
+	if s.DraftProviderID == "" && st != nil && st.Preferences.DefaultProviderID != "" {
+		s.DraftProviderID = st.Preferences.DefaultProviderID
+	}
+	if s.DraftModelID == "" && st != nil && st.Preferences.DefaultModelID != "" {
+		s.DraftModelID = st.Preferences.DefaultModelID
+	}
+}
+
+func (s *Shell) chatTabThreadID(st *state.AppState) string {
+	if s.LastThreadID != "" {
+		if _, ok := st.FindThread(s.LastThreadID); ok {
+			return s.LastThreadID
+		}
+	}
+	return ""
+}
+
+// refreshAll refreshes threads, projects, captains, providers, hosts, sandboxes,
+// and saved hubs from the active backend, clearing s.Refresh.Refreshing on completion.
+func refreshAll(st *state.AppState, s *Shell) {
+	if st == nil || st.Backend == nil {
+		if s != nil {
+			s.Refresh.Refreshing = false
+		}
+		return
+	}
+	var (
+		threadsRes  protocol.ThreadListResult
+		projectsRes protocol.ProjectListResult
+		captainsRes protocol.CaptainListResult
+		provRes     protocol.ProviderListResult
+		hostsRes    protocol.HostListResult
+		sbProvRes   protocol.SandboxProvidersResult
+		sbListRes   protocol.SandboxListResult
+
+		gotThreads, gotProjects, gotCaptains, gotProv, gotHosts, gotSBProv, gotSBList bool
+	)
+	runBackend(st, func(ctx context.Context) error {
+		if r, err := st.Backend.ListThreads(ctx, protocol.ThreadListParams{IncludeSubagent: true}); err == nil {
+			threadsRes, gotThreads = r, true
+		}
+		if r, err := st.Backend.ListProjects(ctx, protocol.ProjectListParams{}); err == nil {
+			projectsRes, gotProjects = r, true
+		}
+		if r, err := st.Backend.ListCaptains(ctx); err == nil {
+			captainsRes, gotCaptains = r, true
+		}
+		if r, err := st.Backend.ListProviders(ctx); err == nil {
+			provRes, gotProv = r, true
+		}
+		if err := st.Backend.Call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, &hostsRes); err == nil {
+			gotHosts = true
+		}
+		if err := st.Backend.Call(ctx, protocol.MethodSandboxProviders, nil, &sbProvRes); err == nil {
+			gotSBProv = true
+		}
+		if err := st.Backend.Call(ctx, protocol.MethodSandboxList, protocol.SandboxListParams{Refresh: true}, &sbListRes); err == nil {
+			gotSBList = true
+		}
+		return nil
+	}, func(_ error) {
+		if gotThreads {
+			st.Threads = threadsRes.Threads
+			st.SyncPendingThreadFlags()
+		}
+		if gotProjects {
+			st.Projects = projectsRes.Projects
+		}
+		if gotCaptains {
+			st.Captains = captainsRes.Captains
+		}
+		if gotProv {
+			st.SetProviders(provRes.Providers)
+		}
+		if gotHosts {
+			st.Hosts = hostsRes.Hosts
+		}
+		if gotSBProv {
+			st.SandboxProviders = sbProvRes.Providers
+		}
+		if gotSBList {
+			st.Sandboxes = sbListRes.Sandboxes
+		}
+		if s != nil {
+			s.Refresh.Refreshing = false
+			s.MachinesFetched = true
+			s.MachinesLoading = false
+		}
+	})
+	if st.Hubs != nil {
+		st.RefreshHubs()
+	}
+}
+
+func runBackend(st *state.AppState, call func(ctx context.Context) error, onDone func(err error)) {
+	if st == nil || st.Backend == nil || call == nil {
+		return
+	}
+	if st.Window() == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		err := call(ctx)
+		if onDone != nil {
+			onDone(err)
+		}
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		err := call(ctx)
+		if onDone != nil {
+			st.Dispatch(func() {
+				onDone(err)
+			})
+		}
+	}()
+}
+
+func runHub(st *state.AppState, call func(ctx context.Context) error, onDone func(err error)) {
+	if st == nil || st.Hubs == nil || call == nil {
+		return
+	}
+	if st.Window() == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		err := call(ctx)
+		if onDone != nil {
+			onDone(err)
+		}
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		err := call(ctx)
+		if onDone != nil {
+			st.Dispatch(func() {
+				onDone(err)
+			})
+		}
+	}()
+}
+
+func persistPreferences(st *state.AppState) {
+	if st == nil || st.Backend == nil {
+		return
+	}
+	prefs := st.Preferences
+	runBackend(st, func(ctx context.Context) error {
+		_, err := st.Backend.UpdateSettings(ctx, prefs)
+		return err
+	}, nil)
+}
+
+func nonEmpty(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return strings.TrimSpace(a)
+	}
+	return strings.TrimSpace(b)
+}
+
+func threadDisplayTitle(th protocol.Thread) string {
+	if t := strings.TrimSpace(th.Title); t != "" {
+		return t
+	}
+	if th.CaptainMeta != nil && strings.TrimSpace(th.CaptainMeta.Alias) != "" {
+		return strings.TrimSpace(th.CaptainMeta.Alias)
+	}
+	if th.Code != "" {
+		return th.Code
+	}
+	return "Untitled thread"
+}
+
+func relativeTime(now, ts time.Time) string {
+	if ts.IsZero() {
+		return ""
+	}
+	d := now.Sub(ts)
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	default:
+		days := int(d.Hours() / 24)
+		return fmt.Sprintf("%dd ago", days)
+	}
+}
