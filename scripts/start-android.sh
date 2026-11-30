@@ -410,9 +410,7 @@ run_setup() {
   fi
 
   local need_create=0
-  if [[ -z "${existing_avds}" ]]; then
-    need_create=1
-  elif [[ -n "${AVD_NAME}" ]] && ! printf '%s\n' "${existing_avds}" | grep -Fxq "${AVD_NAME}"; then
+  if [[ -z "${existing_avds}" ]] || ! printf '%s\n' "${existing_avds}" | grep -Fxq "${target_avd}"; then
     need_create=1
   fi
 
@@ -427,8 +425,7 @@ run_setup() {
     fi
     info "Created AVD '${target_avd}'."
   else
-    info "Existing AVD(s) already available:"
-    printf '%s\n' "${existing_avds}" | sed 's/^/  - /'
+    info "AVD '${target_avd}' already exists."
   fi
 
   info "Android setup complete! Run ./scripts/start-android.sh to boot and auto-pair."
