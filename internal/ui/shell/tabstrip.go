@@ -104,8 +104,15 @@ func DesktopTabStrip(c *ui.Context, st *state.AppState) ui.Element {
 				})
 		})
 
-		// Right side: quiet daemon connection indicator
-		renderConnectionBadge(c, st)
+		// Right side: quiet CLI update icon + daemon connection indicator
+		ui.Row(c.Key("tabstrip-trailing")).
+			AlignItems(ui.Center).
+			Gap(6).
+			Shrink(0).
+			Children(func() {
+				renderCLIUpdateIndicator(c, st)
+				renderConnectionBadge(c, st)
+			})
 	})
 
 	return strip

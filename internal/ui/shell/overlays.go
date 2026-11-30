@@ -1,19 +1,36 @@
 package shell
 
 import (
+	"time"
+
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
 
-// ToastStack renders Nova's bottom-right notification toast viewport.
+// ToastStack renders Nova's bottom-right notification toast viewport with
+// smooth enter, exit, and stack-reposition transitions (honoring ReduceMotion).
 func ToastStack(c *ui.Context, st *state.AppState) {
-	if len(st.Toasts) == 0 {
-		return
-	}
 	p := theme.Current(c)
+	reduceMotion := c.Preferences().ReduceMotion
+	now := c.Now()
 
+	// Schedule next expiration wake while any toast has a pending ExpiresAt.
+	var nextWake time.Duration
+	for _, t := range st.Toasts {
+		if !t.ExpiresAt.IsZero() {
+			if rem := t.ExpiresAt.Sub(now); rem > 0 && (nextWake == 0 || rem < nextWake) {
+				nextWake = rem
+			}
+		}
+	}
+	if nextWake > 0 {
+		c.After(nextWake)
+	}
+
+	// Keep the pass-through toast viewport mounted even when empty so the first
+	// toast animates in and the last toast animates out cleanly.
 	ui.Overlay(c.Key("nova-toast-overlay"), func() {
 		ui.Column(c.Key("nova-toast-stack")).
 			Absolute().
@@ -21,6 +38,7 @@ func ToastStack(c *ui.Context, st *state.AppState) {
 			Bottom(18).
 			Width(340).
 			Gap(8).
+			PassThrough().
 			Children(func() {
 				for _, toast := range st.Toasts {
 					t := toast
@@ -35,6 +53,26 @@ func ToastStack(c *ui.Context, st *state.AppState) {
 						Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.14)).
 						AlignItems(ui.Start).
 						Gap(10)
+
+					if !reduceMotion {
+						card.Transition(ui.ElementTransition{
+							Position:     true,
+							Duration:     220 * time.Millisecond,
+							Ease:         theme.EaseOut,
+							ExitDuration: 160 * time.Millisecond,
+							ExitEase:     theme.Ease,
+							Enter: &ui.Motion{
+								Y:       16,
+								Scale:   0.95,
+								Opacity: 0,
+							},
+							Exit: &ui.Motion{
+								X:       24,
+								Scale:   0.96,
+								Opacity: 0,
+							},
+						})
+					}
 
 					card.Children(func() {
 						ui.Row(c).Padding(2, 0, 0, 0).Shrink(0).Children(func() {

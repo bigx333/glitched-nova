@@ -618,24 +618,32 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// Toggle Dark theme mode and Teal accent swatch.
+	// Verify standalone Accent swatches are replaced by coordinated Themes presets.
+	if tt.HasText("Accent") {
+		t.Fatalf("expected standalone Accent row removed from mobile Appearance; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Themes") || !tt.HasText("Default") || !tt.HasText("Glitched Dark") {
+		t.Fatalf("expected Themes presets rendered in mobile Appearance; texts=%q", tt.Texts())
+	}
+
+	// Toggle Dark theme mode and select Glitched Light / Forest Pine preset.
 	tapByLabel(t, tt, "Dark")
 	if st.ThemeMode != "dark" || !st.DarkMode {
 		t.Fatalf("expected dark mode enabled, got mode=%q dark=%v", st.ThemeMode, st.DarkMode)
 	}
 
-	tapByLabel(t, tt, "Accent Teal")
-	if st.Accent != "Teal" {
-		t.Fatalf("expected st.Accent=Teal, got %q", st.Accent)
+	tapByLabel(t, tt, "Theme Glitched Light")
+	if st.Preferences.ActiveThemeID != "glitched-light" || st.ThemeMode != "light" {
+		t.Fatalf("expected Glitched Light preset applied, got id=%q mode=%q", st.Preferences.ActiveThemeID, st.ThemeMode)
 	}
-	if st.ResolvedAccentColor() != theme.AccentByName("Teal") {
-		t.Fatalf("expected resolved accent color to match Teal")
+	if st.ResolvedAccentColor() != theme.AccentByName("Violet") {
+		t.Fatalf("expected resolved accent color to match Glitched Light violet")
 	}
 	be.mu.Lock()
 	prefsCount := len(be.prefsUpdated)
 	be.mu.Unlock()
 	if prefsCount < 2 {
-		t.Fatalf("expected UpdateSettings called for theme and accent changes, got %d", prefsCount)
+		t.Fatalf("expected UpdateSettings called for theme mode and preset changes, got %d", prefsCount)
 	}
 }
 
@@ -995,15 +1003,13 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	// 1. Wind background toggle + New wind reseed.
-	beforeSeed := st.WindSeed
+	// 1. Wind background toggle (no "New wind" reseed row).
 	tapByLabel(t, tt, "Toggle Wind background")
 	if !st.Preferences.WindBackground {
 		t.Fatalf("expected WindBackground=true after toggling mobile switch")
 	}
-	tapByLabel(t, tt, "New wind, Generate a fresh wind pattern")
-	if st.WindSeed == beforeSeed {
-		t.Fatalf("expected WindSeed incremented by New wind")
+	if tt.HasText("New wind") {
+		t.Fatalf("expected no New wind reseed row on mobile")
 	}
 
 	// Scroll further down to Preferences toggles + Check now.
@@ -1024,19 +1030,37 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 		t.Fatalf("expected CheckCLIUpdates toggled to false")
 	}
 
-	// 3. Check now with outdated CLIs (normal, busy, manual) opens Mobile CLI Update Bottom Sheet.
+	// 3. Check now with outdated CLIs (normal, busy, manual) does NOT auto-open sheet;
+	// instead it surfaces the quiet header update icon, and tapping it opens the bottom sheet!
 	be.cliUpdates = []protocol.CLIUpdateStatus{
 		{HostID: "local", HostName: "Prod VPS", Provider: "claude", Installed: "1.4.0", Latest: "1.5.0", Available: true},
 		{HostID: "host-vps", HostName: "GPU Node", Provider: "codex", Installed: "0.40.0", Latest: "0.42.0", Available: true},
 		{HostID: "host-mac", HostName: "Mac Studio", Provider: "antigravity", Installed: "0.8.0", Latest: "0.9.0", Available: true, Manual: "brew upgrade antigravity"},
 	}
 	tapByLabel(t, tt, "Check now, Check connected machines for CLI updates")
+	advanceFrames(tt, 300*time.Millisecond)
+
+	if st.ShowCLIUpdatePopup || sh.CLIUpdateSheetOpen {
+		t.Fatalf("expected mobile CLI update sheet NOT auto-opened on check, popup=%v sheet=%v", st.ShowCLIUpdatePopup, sh.CLIUpdateSheetOpen)
+	}
+	if !st.HasUndismissedCLIUpdates() {
+		t.Fatalf("expected HasUndismissedCLIUpdates()=true")
+	}
+	// Clear toast so top header icon is unobstructed for tapping.
+	st.Toasts = nil
+	tt.Frame()
+	if _, ok := tt.Find("CLI updates icon"); !ok {
+		t.Fatalf("expected quiet header update icon in mobile top bar")
+	}
+
+	// Tap the header update icon to open the touch-friendly CLI update bottom sheet.
+	tapByLabel(t, tt, "CLI updates icon")
 	advanceFrames(tt, 600*time.Millisecond)
 
 	if !st.ShowCLIUpdatePopup || !sh.CLIUpdateSheetOpen {
-		t.Fatalf("expected mobile CLI update sheet open, popup=%v sheet=%v", st.ShowCLIUpdatePopup, sh.CLIUpdateSheetOpen)
+		t.Fatalf("expected mobile CLI update sheet open after tapping header icon, popup=%v sheet=%v", st.ShowCLIUpdatePopup, sh.CLIUpdateSheetOpen)
 	}
-	for _, want := range []string{"CLI updates available", "Anthropic", "Prod VPS", "v1.4.0 → v1.5.0", "OpenAI", "GPU Node", "v0.40.0 → v0.42.0", "Google", "Mac Studio", "Copy command", "Later"} {
+	for _, want := range []string{"CLI updates available", "Anthropic", "Prod VPS", "v1.4.0 → v1.5.0", "OpenAI", "GPU Node", "v0.40.0 → v0.42.0", "Google", "Mac Studio", "Copy command", "Dismiss"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected %q in mobile CLI update sheet; texts=%q", want, tt.Texts())
 		}
@@ -1066,10 +1090,16 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 		t.Fatalf("expected UpdateProviderCLI(WhenIdle: true) for codex, got %+v", reqs)
 	}
 
-	// Tap Later to dismiss remaining manual CLI update sheet.
-	tapByLabel(t, tt, "Later")
-	advanceFrames(tt, 600*time.Millisecond)
+	// Tap Dismiss to dismiss remaining manual CLI update sheet and hide header icon.
+	tapByLabel(t, tt, "Dismiss")
+	advanceFrames(tt, 1*time.Second)
 	if st.ShowCLIUpdatePopup || sh.CLIUpdateSheetOpen {
-		t.Fatalf("expected CLI update sheet dismissed after Later, popup=%v sheet=%v", st.ShowCLIUpdatePopup, sh.CLIUpdateSheetOpen)
+		t.Fatalf("expected CLI update sheet dismissed after Dismiss, popup=%v sheet=%v", st.ShowCLIUpdatePopup, sh.CLIUpdateSheetOpen)
+	}
+	if st.HasUndismissedCLIUpdates() {
+		t.Fatalf("expected HasUndismissedCLIUpdates()=false after Dismiss")
+	}
+	if _, ok := tt.Find("CLI updates icon"); ok {
+		t.Fatalf("expected header update icon hidden after Dismiss")
 	}
 }

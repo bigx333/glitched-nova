@@ -353,7 +353,7 @@ func TestWindBackgroundToggleReseedWakeAndHeadlessSafety(t *testing.T) {
 	assertValidShellImage(t, tt.Image())
 }
 
-func TestCLIUpdatePopupRenderingBusyWhenIdleCopyAndDismiss(t *testing.T) {
+func TestCLIUpdateIndicatorHoverPopoverBusyWhenIdleCopyAndDismiss(t *testing.T) {
 	mb := &glitchedShellMockBackend{}
 	mb.cliHandler = func(p protocol.ProviderUpdateCLIParams) (*protocol.ProviderUpdateCLIResult, error) {
 		if p.Provider == "claude" && !p.WhenIdle {
@@ -405,15 +405,48 @@ func TestCLIUpdatePopupRenderingBusyWhenIdleCopyAndDismiss(t *testing.T) {
 		},
 	}, true)
 
-	if !st.ShowCLIUpdatePopup {
-		t.Fatal("expected ApplyCLIUpdates(..., true) to set ShowCLIUpdatePopup=true")
+	// 1. Background arrival must NOT open a blocking modal; only the quiet top-bar icon appears.
+	if st.ShowCLIUpdatePopup {
+		t.Fatal("expected ApplyCLIUpdates(..., true) NOT to auto-open ShowCLIUpdatePopup")
+	}
+	if !st.HasUndismissedCLIUpdates() {
+		t.Fatal("expected HasUndismissedCLIUpdates()=true")
 	}
 
 	tt := ui.NewTester(func(c *ui.Context) {
 		shell.RootView(c, st, shell.RouteRenderer{})
 	}, 1280, 800)
 
-	// 1. Verify header, count subtitle, lab names, host pills, version diffs, and buttons.
+	if tt.HasText("Update all") || tt.HasText("3 outdated CLIs across your connected servers") || tt.HasText("Dismiss") {
+		t.Fatalf("expected no popup open before clicking indicator; texts=%q", tt.Texts())
+	}
+
+	// 2. Top bar shows the quiet update icon; hovering reveals multi-line tooltip with versions + server names.
+	iconRect, ok := tt.Find("CLI updates available")
+	if !ok {
+		t.Fatalf("expected quiet top-bar update icon with label 'CLI updates available'")
+	}
+	tt.Move(iconRect.X+iconRect.W/2, iconRect.Y+iconRect.H/2)
+	tt.Advance(700 * time.Millisecond)
+	for _, want := range []string{
+		"CLI updates available",
+		"Anthropic · v1.0.0 → v1.2.0 · This machine",
+		"OpenAI · v0.9.0 → v0.10.0 · prod-vps",
+		"Google · v0.1.0 → v0.2.0 · This machine",
+		"Click to update",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("hover tooltip missing expected text %q; texts=%q", want, tt.Texts())
+		}
+	}
+
+	// 3. Clicking the icon opens the anchored popover with per-server rows and actions.
+	if err := tt.Click("CLI updates available"); err != nil {
+		t.Fatalf("click CLI updates indicator failed: %v", err)
+	}
+	if !st.ShowCLIUpdatePopup {
+		t.Fatal("expected ShowCLIUpdatePopup=true after clicking update icon")
+	}
 	for _, want := range []string{
 		"CLI updates available",
 		"3 outdated CLIs across your connected servers",
@@ -429,14 +462,31 @@ func TestCLIUpdatePopupRenderingBusyWhenIdleCopyAndDismiss(t *testing.T) {
 		"brew upgrade gemini-cli",
 		"Copy command",
 		"Update all",
-		"Later",
+		"Dismiss",
 	} {
 		if !tt.HasText(want) {
-			t.Fatalf("CLIUpdatePopup missing expected text %q; texts=%q", want, tt.Texts())
+			t.Fatalf("CLI update popover missing expected text %q; texts=%q", want, tt.Texts())
 		}
 	}
 
-	// 2. Copy command copies to clipboard and pushes "Command copied" toast.
+	// Pressing Escape closes the popover WITHOUT dismissing the top-bar icon.
+	tt.Key(0, ui.KeyEscape)
+	if st.ShowCLIUpdatePopup {
+		t.Fatal("expected Escape to close anchored popover")
+	}
+	if !st.HasUndismissedCLIUpdates() {
+		t.Fatal("expected Escape NOT to dismiss undismissed CLI updates")
+	}
+	if _, ok := tt.Find("CLI updates available"); !ok {
+		t.Fatal("expected top-bar update icon to remain visible after Escape")
+	}
+
+	// Re-open the anchored popover.
+	if err := tt.Click("CLI updates available"); err != nil {
+		t.Fatalf("re-click CLI updates indicator failed: %v", err)
+	}
+
+	// 4. Copy command copies to clipboard and pushes "Command copied" toast.
 	if err := tt.Click("Copy command"); err != nil {
 		t.Fatalf("click Copy command failed: %v", err)
 	}
@@ -454,7 +504,7 @@ func TestCLIUpdatePopupRenderingBusyWhenIdleCopyAndDismiss(t *testing.T) {
 		t.Fatalf("expected 'Command copied' toast, got %+v", st.Toasts)
 	}
 
-	// 3. Clicking first "Update" (claude) returns Busy: true -> sets CLIUpdateNeedsIdle + shows "Turn running" + "Update when idle".
+	// 5. Clicking first "Update" (claude) returns Busy: true -> sets CLIUpdateNeedsIdle + shows "Turn running" + "Update when idle".
 	if err := tt.Click("Update"); err != nil {
 		t.Fatalf("click Update failed: %v", err)
 	}
@@ -468,7 +518,7 @@ func TestCLIUpdatePopupRenderingBusyWhenIdleCopyAndDismiss(t *testing.T) {
 		t.Fatalf("expected inline error text after Busy response; texts=%q", tt.Texts())
 	}
 
-	// 4. Clicking "Update when idle" calls UpdateProviderCLI with WhenIdle: true and updates status!
+	// 6. Clicking "Update when idle" calls UpdateProviderCLI with WhenIdle: true and updates status!
 	if err := tt.Click("Update when idle"); err != nil {
 		t.Fatalf("click Update when idle failed: %v", err)
 	}
@@ -493,14 +543,56 @@ func TestCLIUpdatePopupRenderingBusyWhenIdleCopyAndDismiss(t *testing.T) {
 		t.Fatalf("expected success toast for Anthropic update, got %+v", st.Toasts)
 	}
 
-	// 5. Clicking "Later" calls st.DismissCLIUpdatePopup() and hides the modal.
-	if err := tt.Click("Later"); err != nil {
-		t.Fatalf("click Later failed: %v", err)
+	// 7. Clicking "Dismiss" calls st.DismissCLIUpdatePopup(), hiding both popover and quiet icon.
+	if err := tt.Click("Dismiss"); err != nil {
+		t.Fatalf("click Dismiss failed: %v", err)
 	}
 	if st.ShowCLIUpdatePopup {
-		t.Fatal("expected ShowCLIUpdatePopup=false after clicking Later")
+		t.Fatal("expected ShowCLIUpdatePopup=false after clicking Dismiss")
 	}
-	if tt.HasText("CLI updates available") {
-		t.Fatal("expected CLIUpdatePopup hidden after clicking Later")
+	if st.HasUndismissedCLIUpdates() {
+		t.Fatal("expected HasUndismissedCLIUpdates()=false after clicking Dismiss")
+	}
+	if _, ok := tt.Find("CLI updates available"); ok {
+		t.Fatal("expected top-bar update icon hidden after clicking Dismiss")
+	}
+}
+
+func TestToastStackEnterExitAnimationAndReduceMotion(t *testing.T) {
+	st := seedTestState()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}, 1280, 800)
+
+	// Push toast -> enters cleanly and animates across frames without panic.
+	id := st.PushToast(state.ToastSuccess, "Saved changes", "All settings persisted")
+	tt.Frame()
+	if !tt.HasText("Saved changes") {
+		t.Fatalf("expected toast visible after push; texts=%q", tt.Texts())
+	}
+	tt.Advance(100 * time.Millisecond)
+	tt.Advance(150 * time.Millisecond)
+	assertValidShellImage(t, tt.Image())
+
+	// Dismiss -> exit transition runs cleanly and completes.
+	st.DismissToast(id)
+	tt.Frame()
+	tt.Advance(80 * time.Millisecond)
+	tt.Advance(120 * time.Millisecond)
+	if tt.HasText("Saved changes") {
+		t.Fatalf("expected dismissed toast gone after exit duration; texts=%q", tt.Texts())
+	}
+
+	// ReduceMotion skips transitions immediately.
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	id2 := st.PushToast(state.ToastInfo, "Instant notice", "Reduced motion")
+	tt.Frame()
+	if !tt.HasText("Instant notice") {
+		t.Fatalf("expected instant toast under ReduceMotion; texts=%q", tt.Texts())
+	}
+	st.DismissToast(id2)
+	tt.Frame()
+	if tt.HasText("Instant notice") {
+		t.Fatalf("expected immediate removal under ReduceMotion; texts=%q", tt.Texts())
 	}
 }

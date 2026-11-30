@@ -199,11 +199,14 @@ func (p *Pages) RenderSettings(c *ui.Context, st *state.AppState, section string
 							MaxWidth(768).
 							Gap(20).
 							Children(func() {
-								// Page header (22px weight 500 title + 13px muted subtitle)
-								ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-									ui.Column(c).Gap(4).Children(func() {
-										ui.Text(c, state.SettingsSectionTitle(section)).FontSize(22).FontWeight(500).TextColor(pal.Text)
-										ui.Text(c, settingsSectionSubtitle(section)).FontSize(13).TextColor(tk.Muted1)
+								// Page header (44px Glitched AppLogo + 22px weight 500 title + 13px muted subtitle)
+								ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Children(func() {
+									ui.Row(c).AlignItems(ui.Center).Gap(12).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+										theme.AppLogo(c, 44)
+										ui.Column(c).Gap(4).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+											ui.Text(c, state.SettingsSectionTitle(section)).FontSize(22).FontWeight(500).TextColor(pal.Text)
+											ui.Text(c, settingsSectionSubtitle(section)).FontSize(13).TextColor(tk.Muted1)
+										})
 									})
 									if searchQuery != "" {
 										theme.Pill(c, "magnifyingglass", "Filtering: "+searchQuery, tk.PrimaryInk, pal.AccentSoft)
@@ -257,7 +260,7 @@ func settingsSectionSubtitle(section string) string {
 	case "general":
 		return "Sidebar layout, navigation placement, external editor, submit behavior, and worktree defaults."
 	case "appearance":
-		return "Theme mode, accent color, custom theme tokens, code font sizing, and diff layout."
+		return "Theme presets, appearance mode, custom theme tokens, code font sizing, and diff layout."
 	case "profile":
 		return "Local author identity used for comments, commits, and local profile metadata."
 	case "notifications":
@@ -367,9 +370,17 @@ func checkCLIUpdatesNow(st *state.AppState) {
 		if res != nil {
 			updates = res.Updates
 		}
-		st.ApplyCLIUpdates(updates, true)
-		if len(st.OutdatedCLIUpdates()) > 0 {
-			st.ShowCLIUpdatePopup = true
+		st.ApplyCLIUpdates(updates, false)
+		outdated := st.OutdatedCLIUpdates()
+		if len(outdated) > 0 {
+			if st.CLIUpdateDismissed != nil {
+				clear(st.CLIUpdateDismissed)
+			}
+			msg := "1 CLI update available — click the update icon in the top bar"
+			if len(outdated) > 1 {
+				msg = fmt.Sprintf("%d CLI updates available — click the update icon in the top bar", len(outdated))
+			}
+			st.PushToast(state.ToastInfo, "CLI updates available", msg)
 		} else {
 			st.PushToast(state.ToastSuccess, "All CLIs up to date", "All connected provider CLIs are up to date.")
 		}
@@ -474,7 +485,7 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 			c,
 			"gen-compact-before-expire",
 			"Compact before cache expires",
-			"Compact idle threads over 200k tokens automatically before their 1-hour prompt cache expires (Claude and Gemini on Antigravity).",
+			"Compact idle threads over 200k tokens automatically before their 1-hour prompt cache expires (Claude Code, and Gemini models on Antigravity).",
 			"compact cache expire idle 200k claude gemini antigravity",
 			q,
 			func() {
@@ -524,9 +535,63 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 
 func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q string) {
 	pal := theme.Current(c)
+	tk := novaStyle(pal)
 	ss := &p.Settings
 
-	novaSectionHeading(c, "Theme & typography", nil)
+	var resetAction func()
+	if st.HasCustomThemeColors() {
+		resetAction = func() {
+			subtleActionButton(c, "app-reset-theme-bg", "arrow.counterclockwise", "Reset to default", false, func() {
+				st.ClearCustomThemeColors()
+				st.Preferences.ActiveThemeID = ""
+				st.Accent = theme.DefaultAccentName
+				st.AccentColor = theme.AccentByName(theme.DefaultAccentName)
+				persistPrefs(st)
+				st.PushToast(state.ToastInfo, "Theme reset", "Restored default background and surface colors")
+			})
+		}
+	}
+
+	// Coordinated Themes preset gallery (replaces standalone conflicting accent swatches)
+	novaSectionHeading(c, "Themes", resetAction)
+	cardBox(c, "set-themes-card").Children(func() {
+		ui.Text(c, "Choose a coordinated canvas, surface, and accent palette. Syncs with Explore → Themes.").
+			FontSize(12.5).
+			TextColor(tk.Muted1)
+
+		ui.Row(c.Key("set-themes-grid")).FillWidth().Wrap().Gap(10).Children(func() {
+			// Default (Glitched) reset card
+			isDefault := st.Preferences.ActiveThemeID == "" || theme.NormalizeAccentName(st.Preferences.ActiveThemeID) != ""
+			defBg := ui.Hex("#0c0c0e")
+			defSurf := ui.Hex("#18181b")
+			if !pal.Dark {
+				defBg = ui.Hex("#ffffff")
+				defSurf = ui.Hex("#f6f6f7")
+			}
+			defAcc := theme.DefaultDarkAccent
+			renderSettingsThemeCard(c, "default", "Default (Glitched)", "system", defBg, defSurf, defAcc, isDefault, pal, tk, func() {
+				st.ClearCustomThemeColors()
+				st.Preferences.ActiveThemeID = ""
+				st.Accent = theme.DefaultAccentName
+				st.AccentColor = theme.AccentByName(theme.DefaultAccentName)
+				persistPrefs(st)
+				st.PushToast(state.ToastSuccess, "Theme applied", "Default (Glitched)")
+			})
+
+			for _, tp := range theme.BuiltInPresets {
+				preset := tp
+				isActive := st.Preferences.ActiveThemeID == preset.ID
+				bgCol := parseColorOr(preset.BgHex, pal.Panel)
+				surfCol := parseColorOr(preset.SurfaceHex, pal.Surface)
+				accCol := parseColorOr(preset.AccentHex, pal.Accent)
+				renderSettingsThemeCard(c, preset.ID, preset.Name, preset.Appearance, bgCol, surfCol, accCol, isActive, pal, tk, func() {
+					applyThemePreset(st, preset)
+				})
+			}
+		})
+	})
+
+	novaSectionHeading(c, "Appearance & typography", nil)
 	dividedSettingsCard(c, "set-app-card", func() {
 		modeIdx := 0
 		switch st.ThemeMode {
@@ -541,86 +606,6 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 				st.SetThemeMode(modes[modeIdx])
 				persistPrefs(st)
 			}
-		})
-
-		if st.HasCustomThemeColors() {
-			bgSummary := fmt.Sprintf("Background %s · Surface %s", nonEmpty(st.BackgroundHex, "default"), nonEmpty(st.SurfaceHex, "default"))
-			settingRowItem(c, "app-theme-bg", "Theme background & surface", bgSummary, "background surface custom theme reset default", q, func() {
-				if st.BackgroundColor != (ui.Color{}) {
-					ui.Box(c).Size(18, 18).Radius(4).Background(st.BackgroundColor).Border(0.5, pal.Border)
-				}
-				if st.SurfaceColor != (ui.Color{}) {
-					ui.Box(c).Size(18, 18).Radius(4).Background(st.SurfaceColor).Border(0.5, pal.Border)
-				}
-				subtleActionButton(c, "app-reset-theme-bg", "arrow.counterclockwise", "Reset to default", false, func() {
-					st.ClearCustomThemeColors()
-					if theme.NormalizeAccentName(st.Preferences.ActiveThemeID) == "" {
-						st.Preferences.ActiveThemeID = ""
-					}
-					persistPrefs(st)
-					st.PushToast(state.ToastInfo, "Theme reset", "Restored default background and surface colors")
-				})
-			})
-		}
-
-		activeAccent := st.Accent
-		if activeAccent == "" {
-			activeAccent = theme.AccentNameForColor(st.ResolvedAccentColor())
-		}
-		settingRowItem(c, "app-accent", "Accent color", "Choose Glitched Nova's accent across ambient glow, active controls, and focus rings.", "accent color swatch violet blue teal orange pink theme", q, func() {
-			ui.Row(c.Key("accent-swatches")).AlignItems(ui.Center).Gap(6).Children(func() {
-				for _, acc := range theme.Accents {
-					ac := acc
-					isActive := strings.EqualFold(activeAccent, ac.Name)
-					sw := ui.ButtonBase(c.Key("accent-"+ac.Name)).
-						Column().
-						AlignItems(ui.Center).
-						Gap(5).
-						Padding(4, 6).
-						Radius(8).
-						Cursor(ui.CursorPointer).
-						Transition(theme.HoverFade).
-						Tooltip(ac.Name).
-						Label(ac.Name)
-					if sw.Hovered() && !isActive {
-						sw.Background(pal.SurfaceHover)
-					}
-					sw.OnClick(func() {
-						st.Accent = ac.Name
-						st.AccentColor = ac.Color
-						ss.CustomThemeAccent = ac.Hex
-						st.Preferences.ActiveThemeID = "accent-" + strings.ToLower(ac.Name)
-						persistPrefs(st)
-					})
-					sw.Children(func() {
-						ui.Box(c).Size(32, 32).Center().Children(func() {
-							if isActive {
-								ui.Box(c.Key("ring")).
-									Absolute().
-									Top(1).
-									Left(1).
-									Right(1).
-									Bottom(1).
-									Radius(15).
-									Border(2, ac.Color).
-									PassThrough()
-							}
-							ui.Box(c).
-								Size(24, 24).
-								Radius(12).
-								Background(ac.Color).
-								Border(0.5, ui.RGBA(255, 255, 255, 0.18))
-						})
-						lblColor := pal.TextMuted
-						lblWeight := 450
-						if isActive {
-							lblColor = pal.Text
-							lblWeight = 600
-						}
-						ui.Text(c, ac.Name).FontSize(11).FontWeight(lblWeight).TextColor(lblColor).SingleLine()
-					})
-				}
-			})
 		})
 
 		fontSizes := []string{"11", "12", "13", "14", "15", "16", "18"}
@@ -660,9 +645,6 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 				if ui.Switch(c.Key("set-wind-background"), &st.Preferences.WindBackground).Label("Toggle Wind background").Changed() {
 					persistPrefs(st)
 				}
-				subtleActionButton(c, "set-wind-reseed", "arrow.clockwise", "New wind", false, func() {
-					st.ReseedWind()
-				})
 			},
 		)
 	})
@@ -737,6 +719,67 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 				})
 				ui.TextInput(c.Key("ct-surface"), &ss.CustomThemeSurface).FillWidth().Height(28).Placeholder("#18221F")
 			})
+		})
+	})
+}
+
+func renderSettingsThemeCard(
+	c *ui.Context,
+	id, name, appearance string,
+	bgCol, surfCol, accCol ui.Color,
+	isActive bool,
+	pal theme.Palette,
+	tk novaTokens,
+	onClick func(),
+) {
+	card := ui.ButtonBase(c.Key("set-theme-"+id)).
+		Column().
+		Width(168).
+		Padding(10).
+		Gap(8).
+		Radius(novaRadiusCard).
+		Background(pal.Panel).
+		Cursor(ui.CursorPointer).
+		Transition(theme.HoverFade).
+		Label(name)
+	if isActive {
+		card.Border(1.5, pal.Accent)
+	} else if card.Hovered() {
+		card.Border(1, pal.BorderStrong).Background(pal.SurfaceHover)
+	} else {
+		card.Border(1, pal.BorderSubtle)
+	}
+	card.OnClick(onClick)
+	card.Children(func() {
+		// Miniature coordinated canvas + surface + accent preview
+		ui.Row(c).
+			FillWidth().
+			Height(42).
+			Padding(7).
+			Radius(novaRadiusControl).
+			Background(bgCol).
+			Border(0.5, tk.Border2).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Children(func() {
+				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Size(18, 18).Radius(4).Background(accCol)
+					ui.Box(c).Size(18, 18).Radius(4).Background(surfCol).Border(0.5, tk.Border2)
+					ui.Box(c).Size(18, 18).Radius(4).Background(bgCol).Border(0.5, tk.Border2)
+				})
+				theme.Badge(c, appearance, accCol, accCol.Alpha(0.18))
+			})
+
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(4).Children(func() {
+			lblColor := pal.Text
+			lblWeight := 500
+			if isActive {
+				lblWeight = 600
+			}
+			ui.Text(c, name).FontSize(12).FontWeight(lblWeight).TextColor(lblColor).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			if isActive {
+				theme.Icon(c, "checkmark", 12, pal.Accent)
+			}
 		})
 	})
 }

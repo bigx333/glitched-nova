@@ -213,23 +213,24 @@ func TestClientBackendStageABWiring(t *testing.T) {
 		_ = backend.RunEventStream(streamCtx, st, st.Sound)
 	}()
 
-	// Wait for the initial async CheckCLIUpdates to populate st.CLIUpdates and open popup.
+	// Wait for the initial async CheckCLIUpdates to populate st.CLIUpdates quietly (without auto-opening popup).
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		queue.Drain()
-		if st.ShowCLIUpdatePopup && len(st.OutdatedCLIUpdates()) == 1 && st.CLIUpdates[0].Latest == "2.5.0" {
+		if st.HasUndismissedCLIUpdates() && len(st.OutdatedCLIUpdates()) == 1 && st.CLIUpdates[0].Latest == "2.5.0" {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	if !st.ShowCLIUpdatePopup || len(st.OutdatedCLIUpdates()) != 1 {
-		t.Fatalf("expected initial async CheckCLIUpdates to populate CLIUpdates and open popup; popup=%v updates=%+v", st.ShowCLIUpdatePopup, st.CLIUpdates)
+	if st.ShowCLIUpdatePopup || !st.HasUndismissedCLIUpdates() || len(st.OutdatedCLIUpdates()) != 1 {
+		t.Fatalf("expected initial async CheckCLIUpdates to populate undismissed CLIUpdates without auto-opening popup; popup=%v undismissed=%v updates=%+v",
+			st.ShowCLIUpdatePopup, st.HasUndismissedCLIUpdates(), st.CLIUpdates)
 	}
 
-	// Dismiss current popup, then publish a newer EventCLIUpdatesAvailable delta from daemon Engine.
+	// Dismiss current updates, then publish a newer EventCLIUpdatesAvailable delta from daemon Engine.
 	st.DismissCLIUpdatePopup()
-	if st.ShowCLIUpdatePopup {
-		t.Fatal("expected popup dismissed")
+	if st.ShowCLIUpdatePopup || st.HasUndismissedCLIUpdates() {
+		t.Fatal("expected updates dismissed")
 	}
 
 	pushed := protocol.ProviderCheckUpdatesResult{
@@ -251,13 +252,14 @@ func TestClientBackendStageABWiring(t *testing.T) {
 	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		queue.Drain()
-		if st.ShowCLIUpdatePopup && len(st.CLIUpdates) == 1 && st.CLIUpdates[0].Latest == "3.0.0" {
+		if st.HasUndismissedCLIUpdates() && len(st.CLIUpdates) == 1 && st.CLIUpdates[0].Latest == "3.0.0" {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	if !st.ShowCLIUpdatePopup || len(st.CLIUpdates) != 1 || st.CLIUpdates[0].Latest != "3.0.0" {
-		t.Fatalf("expected EventCLIUpdatesAvailable WS delta to apply CLIUpdates and reopen popup; popup=%v updates=%+v", st.ShowCLIUpdatePopup, st.CLIUpdates)
+	if st.ShowCLIUpdatePopup || !st.HasUndismissedCLIUpdates() || len(st.CLIUpdates) != 1 || st.CLIUpdates[0].Latest != "3.0.0" {
+		t.Fatalf("expected EventCLIUpdatesAvailable WS delta to apply undismissed CLIUpdates without auto-opening popup; popup=%v undismissed=%v updates=%+v",
+			st.ShowCLIUpdatePopup, st.HasUndismissedCLIUpdates(), st.CLIUpdates)
 	}
 
 	streamCancel()

@@ -673,27 +673,35 @@ func TestCLIUpdatesHelpersAndRealtimeProjection(t *testing.T) {
 		{HostID: "local", Provider: "codex", Installed: "2.0.0", Latest: "2.0.0", Available: false},
 	}
 
-	// openPopupIfNew=false stores updates without opening popup.
+	// ApplyCLIUpdates stores updates without auto-opening a blocking popup;
+	// undismissed updates surface quietly via UndismissedCLIUpdates / HasUndismissedCLIUpdates.
 	st.CLIUpdatesLoading = true
 	st.ApplyCLIUpdates(updates, false)
 	if st.CLIUpdatesLoading {
 		t.Fatal("expected CLIUpdatesLoading cleared by ApplyCLIUpdates")
 	}
 	if st.ShowCLIUpdatePopup {
-		t.Fatal("expected popup closed when openPopupIfNew=false")
+		t.Fatal("expected popup closed after ApplyCLIUpdates(..., false)")
 	}
 	outdated := st.OutdatedCLIUpdates()
 	if len(outdated) != 1 || outdated[0].Provider != "claude" {
 		t.Fatalf("unexpected OutdatedCLIUpdates: %+v", outdated)
 	}
-
-	// openPopupIfNew=true opens popup when an undismissed available update exists.
-	st.ApplyCLIUpdates(updates, true)
-	if !st.ShowCLIUpdatePopup {
-		t.Fatal("expected popup opened for undismissed available CLI update")
+	if !st.HasUndismissedCLIUpdates() || len(st.UndismissedCLIUpdates()) != 1 {
+		t.Fatalf("expected 1 undismissed CLI update, got %+v", st.UndismissedCLIUpdates())
 	}
 
-	// Dismissing marks current latest version dismissed and hides popup.
+	// Even with openPopupIfNew=true, background arrivals must NOT auto-open ShowCLIUpdatePopup.
+	st.ApplyCLIUpdates(updates, true)
+	if st.ShowCLIUpdatePopup {
+		t.Fatal("expected ApplyCLIUpdates(..., true) never to auto-open blocking popup")
+	}
+	if !st.HasUndismissedCLIUpdates() {
+		t.Fatal("expected HasUndismissedCLIUpdates()=true for undismissed update")
+	}
+
+	// User explicitly opens popover, then dismisses -> marks current latest dismissed and hides popover & indicator.
+	st.ShowCLIUpdatePopup = true
 	st.DismissCLIUpdatePopup()
 	if st.ShowCLIUpdatePopup {
 		t.Fatal("expected popup hidden after DismissCLIUpdatePopup")
@@ -701,14 +709,17 @@ func TestCLIUpdatesHelpersAndRealtimeProjection(t *testing.T) {
 	if !st.CLIUpdateDismissed["local|claude|1.1.0"] {
 		t.Fatalf("expected dismissed key local|claude|1.1.0, got %+v", st.CLIUpdateDismissed)
 	}
-
-	// Re-applying the same version must NOT reopen the popup.
-	st.ApplyCLIUpdates(updates, true)
-	if st.ShowCLIUpdatePopup {
-		t.Fatal("expected dismissed CLI update version not to reopen popup")
+	if st.HasUndismissedCLIUpdates() || len(st.UndismissedCLIUpdates()) != 0 {
+		t.Fatalf("expected 0 undismissed updates after DismissCLIUpdatePopup, got %+v", st.UndismissedCLIUpdates())
 	}
 
-	// A newer version arriving via EventCLIUpdatesAvailable DOES reopen popup.
+	// Re-applying the same version keeps it dismissed and never opens the popup.
+	st.ApplyCLIUpdates(updates, true)
+	if st.ShowCLIUpdatePopup || st.HasUndismissedCLIUpdates() {
+		t.Fatal("expected dismissed CLI update version to remain quiet and undismissed=false")
+	}
+
+	// A newer version arriving via EventCLIUpdatesAvailable surfaces as undismissed WITHOUT auto-opening popup.
 	newer := protocol.ProviderCheckUpdatesResult{
 		Updates: []protocol.CLIUpdateStatus{
 			{HostID: "local", Provider: "claude", Installed: "1.0.0", Latest: "1.2.0", Available: true},
@@ -722,11 +733,14 @@ func TestCLIUpdatesHelpersAndRealtimeProjection(t *testing.T) {
 			CLIUpdates: &newer,
 		},
 	})
-	if !st.ShowCLIUpdatePopup || len(st.OutdatedCLIUpdates()) != 1 || st.CLIUpdates[0].Latest != "1.2.0" {
-		t.Fatalf("expected EventCLIUpdatesAvailable to update CLIUpdates and open popup, got popup=%v updates=%+v", st.ShowCLIUpdatePopup, st.CLIUpdates)
+	if st.ShowCLIUpdatePopup {
+		t.Fatal("expected EventCLIUpdatesAvailable NOT to auto-open ShowCLIUpdatePopup")
+	}
+	if !st.HasUndismissedCLIUpdates() || len(st.OutdatedCLIUpdates()) != 1 || st.CLIUpdates[0].Latest != "1.2.0" {
+		t.Fatalf("expected EventCLIUpdatesAvailable to populate undismissed CLIUpdates, got undismissed=%v updates=%+v", st.HasUndismissedCLIUpdates(), st.CLIUpdates)
 	}
 
-	// Payload-only fallback (without typed CLIUpdates pointer) also projects cleanly.
+	// Payload-only fallback (without typed CLIUpdates pointer) also projects cleanly without auto-opening popup.
 	st.DismissCLIUpdatePopup()
 	rawPayload, err := json.Marshal(protocol.ProviderCheckUpdatesResult{
 		Updates: []protocol.CLIUpdateStatus{
@@ -744,8 +758,20 @@ func TestCLIUpdatesHelpersAndRealtimeProjection(t *testing.T) {
 			Payload: rawPayload,
 		},
 	})
-	if !st.ShowCLIUpdatePopup || len(st.OutdatedCLIUpdates()) != 1 || st.CLIUpdates[0].HostID != "host-2" {
-		t.Fatalf("expected Payload fallback for EventCLIUpdatesAvailable, got popup=%v updates=%+v", st.ShowCLIUpdatePopup, st.CLIUpdates)
+	if st.ShowCLIUpdatePopup {
+		t.Fatal("expected Payload fallback NOT to auto-open ShowCLIUpdatePopup")
+	}
+	if !st.HasUndismissedCLIUpdates() || len(st.OutdatedCLIUpdates()) != 1 || st.CLIUpdates[0].HostID != "host-2" {
+		t.Fatalf("expected Payload fallback for EventCLIUpdatesAvailable, got undismissed=%v updates=%+v", st.HasUndismissedCLIUpdates(), st.CLIUpdates)
+	}
+
+	// HasBusyCLIUpdate reflects active update jobs.
+	if st.HasBusyCLIUpdate() {
+		t.Fatal("expected HasBusyCLIUpdate()=false initially")
+	}
+	st.CLIUpdateBusy["local|claude"] = true
+	if !st.HasBusyCLIUpdate() {
+		t.Fatal("expected HasBusyCLIUpdate()=true when an update is running")
 	}
 
 	// ResetForHubSwitch clears CLI/skill transient caches.

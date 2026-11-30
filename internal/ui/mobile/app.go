@@ -242,7 +242,6 @@ func RootView(c *ui.Context, st *state.AppState, s *Shell) ui.Element {
 }
 
 func renderPushedThreadScreen(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
-	top, _, _, _ := c.SafeArea()
 	goBack := func() {
 		mygo.Haptics.Selection()
 		s.ActiveThreadID = ""
@@ -270,7 +269,6 @@ func renderPushedThreadScreen(c *ui.Context, st *state.AppState, s *Shell, p the
 	ui.Column(c.Key("mobile-pushed-header")).
 		FillWidth().
 		Background(bg).
-		Padding(top, 0, 0, 0).
 		Shrink(0).
 		Children(func() {
 			umobile.TopBar(c, umobile.TopBarOptions{
@@ -319,7 +317,6 @@ func renderPushedThreadScreen(c *ui.Context, st *state.AppState, s *Shell, p the
 }
 
 func renderTopLevelShell(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
-	top, _, _, _ := c.SafeArea()
 	tabTitles := []string{"Inbox", "Chat", "Agents", "Machines"}
 	if s.ActiveTab < 0 || s.ActiveTab >= len(tabTitles) {
 		s.ActiveTab = TabInbox
@@ -339,7 +336,6 @@ func renderTopLevelShell(c *ui.Context, st *state.AppState, s *Shell, p theme.Pa
 	ui.Column(c.Key("mobile-top-header")).
 		FillWidth().
 		Background(bg).
-		Padding(top, 0, 0, 0).
 		Shrink(0).
 		Children(func() {
 			umobile.TopBar(c, umobile.TopBarOptions{
@@ -362,10 +358,23 @@ func renderTopLevelShell(c *ui.Context, st *state.AppState, s *Shell, p theme.Pa
 							Children(func() {
 								ui.Text(c, "New").FontSize(14).FontWeight(500).TextColor(p.Accent)
 							})
+					} else {
+						ui.Row(c.Key("mobile-header-logo")).
+							Padding(0, 0, 0, 12).
+							AlignItems(ui.Center).
+							Children(func() {
+								theme.AppLogo(c, 24)
+							})
 					}
 				},
 				Trailing: func() {
-					renderHubStatusPill(c, st, s, p)
+					ui.Row(c.Key("mobile-top-trailing")).
+						AlignItems(ui.Center).
+						Gap(6).
+						Children(func() {
+							renderMobileCLIUpdateIcon(c, st, s, p)
+							renderHubStatusPill(c, st, s, p)
+						})
 				},
 			})
 			ui.Box(c).FillWidth().Height(0.5).Background(p.Border)
@@ -393,6 +402,69 @@ func renderTopLevelShell(c *ui.Context, st *state.AppState, s *Shell, p theme.Pa
 	if bar.Changed() {
 		mygo.Haptics.Selection()
 	}
+}
+
+func renderMobileCLIUpdateIcon(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
+	if st == nil {
+		return
+	}
+	undismissed := st.UndismissedCLIUpdates()
+	anyBusy := st.HasBusyCLIUpdate()
+	if len(undismissed) == 0 && !anyBusy {
+		return
+	}
+	items := undismissed
+	if len(items) == 0 {
+		items = st.OutdatedCLIUpdates()
+	}
+	lines := make([]string, 0, len(items))
+	for _, u := range items {
+		hostName := nonEmpty(u.HostName, st.HostDisplayName(u.HostID))
+		lines = append(lines, fmt.Sprintf("%s · %s · %s", theme.LabName(u.Provider), formatCLIVersionDiff(u.Installed, u.Latest), hostName))
+	}
+	desc := "CLI updates available"
+	if len(lines) > 0 {
+		desc += "\n" + strings.Join(lines, "\n")
+	}
+
+	btn := ui.Row(c.Key("mobile-cli-update-icon")).
+		Size(36, 36).
+		Center().
+		Radius(18).
+		Background(p.AccentSoft).
+		Border(1, p.Accent.Alpha(0.35)).
+		Role(ui.RoleButton).
+		Label("CLI updates icon").
+		Description(desc).
+		Tooltip(desc).
+		Shrink(0).
+		OnClick(func() {
+			mygo.Haptics.Selection()
+			st.ShowCLIUpdatePopup = true
+			s.CLIUpdateSheetOpen = true
+		})
+	btn.Children(func() {
+		if anyBusy {
+			theme.Spinner(c, 15, p.Accent)
+		} else {
+			ui.Box(c).Size(18, 18).Draw(func(pt *ui.Painter, r ui.Rect) {
+				var path ui.Path
+				cx, cy := r.X+r.W/2, r.Y+r.H/2
+				// Downward arrow
+				path.MoveTo(cx, cy-5).LineTo(cx, cy+4)
+				path.MoveTo(cx-3.5, cy+1).LineTo(cx, cy+4.5).LineTo(cx+3.5, cy+1)
+				pt.StrokePath(&path, 1.8, p.Accent)
+			})
+			ui.Box(c.Key("mobile-cli-update-dot")).
+				Absolute().
+				Top(4).
+				Right(4).
+				Size(6, 6).
+				Radius(3).
+				Background(p.Accent).
+				PassThrough()
+		}
+	})
 }
 
 func renderHubStatusPill(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
@@ -516,7 +588,6 @@ func strokeIcon(build func(path *ui.Path, r ui.Rect)) func(pt *ui.Painter, r ui.
 }
 
 func renderOnboarding(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
-	top, _, bottom, _ := c.SafeArea()
 	if !s.HubsFetched && st.Hubs != nil {
 		s.HubsFetched = true
 		st.RefreshHubs()
@@ -529,14 +600,15 @@ func renderOnboarding(c *ui.Context, st *state.AppState, s *Shell, p theme.Palet
 			ui.Column(c).
 				FillWidth().
 				AlignItems(ui.Center).
-				Padding(max(top, 20)+24, 20, max(bottom, 24)+24, 20).
+				Padding(24, 20, 28, 20).
 				Children(func() {
 					ui.Column(c).
 						FillWidth().
 						MaxWidth(440).
 						Gap(20).
 						Children(func() {
-							ui.Column(c).FillWidth().Gap(8).Children(func() {
+							ui.Column(c).FillWidth().Gap(10).Children(func() {
+								theme.AppLogo(c, 52)
 								ui.Text(c, "Connect to Glitched Nova").
 									FontSize(26).
 									FontWeight(700).
@@ -895,45 +967,81 @@ func (s *Shell) envDraftPtr(key, defaultVal string) *string {
 }
 
 func renderMobileToast(c *ui.Context, st *state.AppState, p theme.Palette) {
-	if len(st.Toasts) == 0 {
-		return
+	reduceMotion := c.Preferences().ReduceMotion
+	now := c.Now()
+
+	if len(st.Toasts) > 0 {
+		latest := st.Toasts[len(st.Toasts)-1]
+		if !latest.ExpiresAt.IsZero() {
+			if rem := latest.ExpiresAt.Sub(now); rem > 0 {
+				c.After(rem)
+			}
+		}
 	}
-	latest := st.Toasts[len(st.Toasts)-1]
-	top, _, _, _ := c.SafeArea()
-	dotColor := p.Accent
-	switch latest.Kind {
-	case state.ToastSuccess:
-		dotColor = p.Green
-	case state.ToastWarning:
-		dotColor = p.Amber
-	case state.ToastError:
-		dotColor = p.Red
-	}
-	toast := ui.Row(c.Key("mobile-toast-"+latest.ID)).
+
+	// Keep the pass-through toast slot mounted even when empty so enter and
+	// exit animations play cleanly for the first and last toast.
+	ui.Box(c.Key("mobile-toast-slot")).
 		Absolute().
-		Top(max(top, 12)+8).
+		Top(12).
 		Left(16).
 		Right(16).
-		Padding(10, 14).
-		Gap(10).
-		AlignItems(ui.Center).
-		Radius(14).
-		Shadow(0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.22)).
-		OnClick(func() {
-			st.DismissToast(latest.ID)
-		})
-	theme.Frosted(c, toast, p)
-	toast.Children(func() {
-		ui.Box(c).Size(8, 8).Radius(4).Background(dotColor).Shrink(0)
-		ui.Column(c).Grow(1).Basis(0).Gap(1).Children(func() {
-			if latest.Title != "" {
-				ui.Text(c, latest.Title).FontSize(13).FontWeight(600).TextColor(p.Text).MaxLines(1)
+		PassThrough().
+		Children(func() {
+			if len(st.Toasts) == 0 {
+				return
 			}
-			if latest.Body != "" {
-				ui.Text(c, latest.Body).FontSize(12).TextColor(p.TextMuted).MaxLines(2)
+			latest := st.Toasts[len(st.Toasts)-1]
+			dotColor := p.Accent
+			switch latest.Kind {
+			case state.ToastSuccess:
+				dotColor = p.Green
+			case state.ToastWarning:
+				dotColor = p.Amber
+			case state.ToastError:
+				dotColor = p.Red
 			}
+			toast := ui.Row(c.Key("mobile-toast-"+latest.ID)).
+				FillWidth().
+				Padding(10, 14).
+				Gap(10).
+				AlignItems(ui.Center).
+				Radius(14).
+				Shadow(0, 4, 14, 0, ui.RGBA(0, 0, 0, 0.22)).
+				OnClick(func() {
+					st.DismissToast(latest.ID)
+				})
+			theme.Frosted(c, toast, p)
+			if !reduceMotion {
+				toast.Transition(ui.ElementTransition{
+					Duration:     220 * time.Millisecond,
+					Ease:         theme.EaseOut,
+					ExitDuration: 160 * time.Millisecond,
+					ExitEase:     theme.Ease,
+					Enter: &ui.Motion{
+						Y:       -16,
+						Scale:   0.95,
+						Opacity: 0,
+					},
+					Exit: &ui.Motion{
+						Y:       -12,
+						Scale:   0.96,
+						Opacity: 0,
+					},
+				})
+			}
+			toast.Children(func() {
+				ui.Box(c).Size(8, 8).Radius(4).Background(dotColor).Shrink(0)
+				ui.Column(c).Grow(1).Basis(0).Gap(1).Children(func() {
+					if latest.Title != "" {
+						ui.Text(c, latest.Title).FontSize(13).FontWeight(600).TextColor(p.Text).MaxLines(1)
+					}
+					if latest.Body != "" {
+						ui.Text(c, latest.Body).FontSize(12).TextColor(p.TextMuted).MaxLines(2)
+					}
+				})
+			})
 		})
-	})
 }
 
 func (s *Shell) anySheetOpen() bool {
@@ -1217,9 +1325,17 @@ func checkMobileCLIUpdatesNow(st *state.AppState) {
 		if res != nil {
 			updates = res.Updates
 		}
-		st.ApplyCLIUpdates(updates, true)
-		if len(st.OutdatedCLIUpdates()) > 0 {
-			st.ShowCLIUpdatePopup = true
+		st.ApplyCLIUpdates(updates, false)
+		outdated := st.OutdatedCLIUpdates()
+		if len(outdated) > 0 {
+			if st.CLIUpdateDismissed != nil {
+				clear(st.CLIUpdateDismissed)
+			}
+			msg := "1 CLI update available — tap the update icon in the header"
+			if len(outdated) > 1 {
+				msg = fmt.Sprintf("%d CLI updates available — tap the update icon in the header", len(outdated))
+			}
+			st.PushToast(state.ToastInfo, "CLI updates available", msg)
 		} else {
 			mygo.Haptics.Success()
 			st.PushToast(state.ToastSuccess, "All CLIs up to date", "Every connected CLI is on the latest version.")
@@ -1462,7 +1578,7 @@ func renderCLIUpdateSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.P
 				})
 			})
 
-			ui.Row(c.Key("cli-upd-later")).
+			ui.Row(c.Key("cli-upd-dismiss")).
 				FillWidth().
 				MinHeight(46).
 				Center().
@@ -1470,19 +1586,21 @@ func renderCLIUpdateSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.P
 				Background(p.SurfaceHover).
 				Border(1, p.Border).
 				Role(ui.RoleButton).
-				Label("Later").
+				Label("Dismiss").
 				OnClick(func() {
 					mygo.Haptics.Selection()
 					s.CLIUpdateSheetOpen = false
 					st.DismissCLIUpdatePopup()
 				}).
 				Children(func() {
-					ui.Text(c, "Later").FontSize(14).FontWeight(600).TextColor(p.TextMuted).SingleLine()
+					ui.Text(c, "Dismiss").FontSize(14).FontWeight(600).TextColor(p.TextMuted).SingleLine()
 				})
 		})
 	})
 
+	// Closing the sheet by swiping down or tapping the scrim keeps the quiet
+	// header update icon visible; only tapping "Dismiss" suppresses the icon.
 	if wantOpen && !s.CLIUpdateSheetOpen {
-		st.DismissCLIUpdatePopup()
+		st.ShowCLIUpdatePopup = false
 	}
 }

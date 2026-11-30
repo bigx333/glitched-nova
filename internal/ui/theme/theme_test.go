@@ -191,9 +191,14 @@ func TestThemeComponentsAndGlitchedPrimitivesRenderHeadless(t *testing.T) {
 }
 
 func TestBuiltInPresetsAndThemeOverridesPropagation(t *testing.T) {
-	for _, id := range []string{"glitched-dark", "glitched-light", "emerald-pine", "amber-studio", "rose-quartz", "violet-dusk", "nova-dark", "nova-light"} {
+	for _, id := range []string{"glitched-dark", "glitched-light", "emerald-pine", "amber-studio", "rose-quartz", "violet-dusk"} {
 		if _, ok := theme.FindBuiltInPreset(id); !ok {
 			t.Fatalf("expected built-in preset %q to exist", id)
+		}
+	}
+	for _, removed := range []string{"nova-dark", "nova-light"} {
+		if p, ok := theme.FindBuiltInPreset(removed); ok {
+			t.Fatalf("expected removed preset %q to be absent, got %+v", removed, p)
 		}
 	}
 
@@ -357,4 +362,45 @@ func TestElectricBorderAndFXHelpersHeadless(t *testing.T) {
 	tt.SetDark(true)
 	tt.Frame()
 	assertNonEmptyRGBA(t, tt.Image())
+}
+
+func TestAppLogoAndPureBlackAmbientGlow(t *testing.T) {
+	bmp := theme.AppLogoBitmap()
+	if bmp == nil {
+		t.Fatal("AppLogoBitmap() returned nil")
+	}
+	if theme.AppLogoBitmap() != bmp {
+		t.Fatal("AppLogoBitmap() should return the same lazily decoded bitmap instance")
+	}
+
+	render := func(c *ui.Context) {
+		p := theme.ApplyTheme(c, c.Theme().Dark, theme.AccentByName("Violet"))
+		ui.Column(c).Fill().Background(p.Canvas).Padding(24).Gap(12).Children(func() {
+			theme.AmbientGlow(c, p.Accent)
+			theme.AppLogo(c, 48)
+		})
+	}
+
+	// Light mode: pure white canvas (#ffffff) with no gradient wash, plus visible app logo.
+	tt := ui.NewTester(render, 180, 140)
+	lightImg := tt.Image()
+	assertNonEmptyRGBA(t, lightImg)
+	lightBg := lightImg.RGBAAt(150, 12)
+	wantLight := ui.Hex("#ffffff")
+	if lightBg.R != wantLight.R || lightBg.G != wantLight.G || lightBg.B != wantLight.B {
+		t.Fatalf("light top canvas pixel = (%d,%d,%d), want pure white (%d,%d,%d) without gradient wash",
+			lightBg.R, lightBg.G, lightBg.B, wantLight.R, wantLight.G, wantLight.B)
+	}
+
+	// Dark mode: pure dark canvas (#0c0c0e) with no gradient wash, plus visible app logo.
+	tt.SetDark(true)
+	tt.Frame()
+	darkImg := tt.Image()
+	assertNonEmptyRGBA(t, darkImg)
+	darkBg := darkImg.RGBAAt(150, 12)
+	wantDark := ui.Hex("#0c0c0e")
+	if darkBg.R != wantDark.R || darkBg.G != wantDark.G || darkBg.B != wantDark.B {
+		t.Fatalf("dark top canvas pixel = (%d,%d,%d), want pure dark (%d,%d,%d) without gradient wash",
+			darkBg.R, darkBg.G, darkBg.B, wantDark.R, wantDark.G, wantDark.B)
+	}
 }

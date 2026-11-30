@@ -16,60 +16,29 @@ import (
 
 const speedStrikeTime = 450 * time.Millisecond
 
-type effortSpec struct {
-	val  protocol.ReasoningEffort
-	name string
-	pill string
-	sub  string
-}
-
-var composerEffortOptions = []effortSpec{
-	{protocol.EffortLow, "Low", "Low", "Fastest, concise reasoning"},
-	{protocol.EffortMedium, "Medium", "Med", "Balanced speed and depth"},
-	{protocol.EffortHigh, "High", "High", "Thorough multi-step analysis"},
-	{protocol.EffortMax, "Max", "Max", "Deepest reasoning budget"},
-}
-
 // effortPillMeta returns the compact pill label and Glitched semantic tint for
 // a reasoning effort level, adapting contrast for both Dark and Light themes.
 func effortPillMeta(e protocol.ReasoningEffort, p theme.Palette) (pill string, col ui.Color) {
-	switch e {
+	info := effortInfoFor(e, p.Dark)
+	switch info.id {
 	case protocol.EffortLow:
-		if p.Dark {
-			return "Low", ui.Hex("#60a5fa")
-		}
-		return "Low", ui.Hex("#2563eb")
+		return "Low", info.color
 	case protocol.EffortMedium:
-		if p.Dark {
-			return "Med", ui.Hex("#a78bfa")
-		}
-		return "Med", ui.Hex("#7c3aed")
+		return "Med", info.color
 	case protocol.EffortHigh:
-		if p.Dark {
-			return "High", ui.Hex("#f472b6")
-		}
-		return "High", ui.Hex("#db2777")
+		return "High", info.color
 	case protocol.EffortMax:
-		if p.Dark {
-			return "Max", ui.Hex("#f87171")
-		}
-		return "Max", ui.Hex("#dc2626")
+		return "Max", info.color
 	case protocol.EffortXHigh:
-		if p.Dark {
-			return "X-High", ui.Hex("#fb7185")
-		}
-		return "X-High", ui.Hex("#e11d48")
+		return "X-High", info.color
 	case protocol.EffortInstant:
-		if p.Dark {
-			return "Instant", ui.Hex("#38bdf8")
-		}
-		return "Instant", ui.Hex("#0284c7")
+		return "Instant", info.color
 	case protocol.EffortMinimal:
-		if p.Dark {
-			return "Min", ui.Hex("#60a5fa")
-		}
-		return "Min", ui.Hex("#2563eb")
+		return "Min", info.color
 	default:
+		if info.label != "" {
+			return info.label, info.color
+		}
 		return "", p.TextMuted
 	}
 }
@@ -232,6 +201,8 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 	groups := groupedProvidersForHost(st, hostID)
 	label := modelDisplayNameForHost(st, hostID, cs.ProviderID, cs.ModelID)
 	activeProv := resolveActiveProviderID(cs, groups)
+	efforts := effortsForSelection(groups, activeProv, cs.ModelID, p.Dark)
+	activeEffort := efforts[effortLevelIndex(efforts, cs.Effort)]
 	effPill, effColor := effortPillMeta(cs.Effort, p)
 	speeds := supportedSpeeds(st, cs, hostID)
 	if cs.Speed != protocol.ModelSpeedStandard && modelExistsInGroups(groups, cs.ProviderID, cs.ModelID) && !slices.Contains(speeds, cs.Speed) {
@@ -260,6 +231,7 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 	})
 
 	btn.Children(func() {
+		renderPickerEffortGlow(c, btn, activeEffort, hasSpeed)
 		if hasSpeed {
 			theme.ElectricBorder(c, string(cs.Speed), cs.SpeedChangedAt, 10)
 		}
@@ -606,189 +578,127 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 					// Bottom hairline divider.
 					ui.Box(c).FillWidth().Height(1).Background(p.Border).Shrink(0)
 
-					// Bottom Effort & Speed bar: connected segmented control + Fast/Superfast toggles + CLI refresh.
-					ui.Row(c.Key(keyPrefix+"-effort-bar")).
-						FillWidth().
-						Padding(8, 10).
-						AlignItems(ui.Center).
-						Justify(ui.SpaceBetween).
-						Gap(8).
-						Children(func() {
-							ui.Row(c).AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
-								ui.Text(c, "Effort").
-									FontSize(12).
-									FontWeight(500).
-									TextColor(p.TextMuted).
-									SingleLine()
-
-								ui.Row(c.Key(keyPrefix+"-effort-seg")).
-									Padding(2).
-									Gap(2).
-									Radius(8).
-									Background(p.SurfaceHover).
-									Border(0.5, p.Border).
-									AlignItems(ui.Center).
-									Children(func() {
-										for _, ef := range composerEffortOptions {
-											opt := ef
-											active := cs.Effort == opt.val
-											_, col := effortPillMeta(opt.val, p)
-											seg := ui.ButtonBase(c.Key(keyPrefix+"-eff-"+string(opt.val))).
-												Height(24).
-												Padding(0, 8).
-												Radius(6).
-												Center().
-												Cursor(ui.CursorPointer).
-												Transition(theme.HoverFade).
-												Tooltip(opt.sub).
-												Label(opt.name)
-											fg := p.TextMuted
-											weight := 500
-											switch {
-											case active:
-												seg.Background(col.Alpha(0.18)).
-													Shadow(0, 0, 0, 1, col.Alpha(0.32))
-												fg = col
-												weight = 600
-											case seg.Hovered():
-												seg.Background(p.SurfaceActive)
-												fg = p.Text
-											default:
-												seg.Background(ui.Transparent)
-											}
-											seg.OnClick(func() {
-												persistEffort(opt.val)
-											})
-											seg.Children(func() {
-												ui.Text(c, opt.name).
-													FontSize(11.5).
-													FontWeight(weight).
-													TextColor(fg).
-													SingleLine()
-											})
+					// Glitched Effort Slider + right-aligned conditional Fast/Superfast toggles & CLI refresh.
+					renderEffortSlider(c, p, keyPrefix, efforts, cs.Effort, persistEffort, func() {
+						ui.Row(c).AlignItems(ui.Center).Gap(4).Shrink(0).Children(func() {
+							if len(speeds) > 0 {
+								if slices.Contains(speeds, protocol.ModelSpeedFast) {
+									isFast := cs.Speed == protocol.ModelSpeedFast
+									fastFg := p.TextMuted
+									fastIconCol := p.TextMuted
+									fastWeight := 500
+									fastBtn := ui.ButtonBase(c.Key(keyPrefix+"-speed-fast")).
+										Height(26).
+										Padding(0, 8).
+										Gap(4).
+										Radius(theme.ControlRadius).
+										AlignItems(ui.Center).
+										Role(ui.RoleSwitch).
+										Checked(isFast).
+										Cursor(ui.CursorPointer).
+										Transition(theme.HoverFade).
+										Tooltip("Fast mode").
+										Label("Fast")
+									switch {
+									case isFast:
+										fastBtn.Background(theme.ElectricBlue.Alpha(0.16)).
+											Shadow(0, 0, 0, 1, theme.ElectricBlue.Alpha(0.45))
+										fastIconCol = theme.ElectricBlue
+										fastFg = theme.ElectricBlue
+										if !p.Dark {
+											fastFg = ui.Hex("#0284c7")
+										}
+										fastWeight = 600
+									case fastBtn.Hovered():
+										fastBtn.Background(p.SurfaceHover)
+										fastFg = p.Text
+										fastIconCol = p.Text
+									default:
+										fastBtn.Background(ui.Transparent)
+									}
+									fastBtn.OnClick(func() {
+										if cs.Speed == protocol.ModelSpeedFast {
+											persistSpeed(protocol.ModelSpeedStandard)
+										} else {
+											persistSpeed(protocol.ModelSpeedFast)
 										}
 									})
-							})
-
-							ui.Row(c).AlignItems(ui.Center).Gap(4).Shrink(0).Children(func() {
-								if len(speeds) > 0 {
-									if slices.Contains(speeds, protocol.ModelSpeedFast) {
-										isFast := cs.Speed == protocol.ModelSpeedFast
-										fastFg := p.TextMuted
-										fastIconCol := p.TextMuted
-										fastWeight := 500
-										fastBtn := ui.ButtonBase(c.Key(keyPrefix+"-speed-fast")).
-											Height(26).
-											Padding(0, 8).
-											Gap(4).
-											Radius(theme.ControlRadius).
-											AlignItems(ui.Center).
-											Role(ui.RoleSwitch).
-											Checked(isFast).
-											Cursor(ui.CursorPointer).
-											Transition(theme.HoverFade).
-											Tooltip("Fast mode").
-											Label("Fast")
-										switch {
-										case isFast:
-											fastBtn.Background(theme.ElectricBlue.Alpha(0.16)).
-												Shadow(0, 0, 0, 1, theme.ElectricBlue.Alpha(0.45))
-											fastIconCol = theme.ElectricBlue
-											fastFg = theme.ElectricBlue
-											if !p.Dark {
-												fastFg = ui.Hex("#0284c7")
-											}
-											fastWeight = 600
-										case fastBtn.Hovered():
-											fastBtn.Background(p.SurfaceHover)
-											fastFg = p.Text
-											fastIconCol = p.Text
-										default:
-											fastBtn.Background(ui.Transparent)
-										}
-										fastBtn.OnClick(func() {
-											if cs.Speed == protocol.ModelSpeedFast {
-												persistSpeed(protocol.ModelSpeedStandard)
-											} else {
-												persistSpeed(protocol.ModelSpeedFast)
-											}
-										})
-										fastBtn.Children(func() {
-											renderZapIcon(c, keyPrefix+"-speed-fast-zap", 12, protocol.ModelSpeedFast, isFast, fastIconCol, cs.SpeedChangedAt, isFast)
-											ui.Text(c, "Fast").
-												FontSize(11.5).
-												FontWeight(fastWeight).
-												TextColor(fastFg).
-												SingleLine()
-										})
-									}
-
-									if slices.Contains(speeds, protocol.ModelSpeedUltrafast) {
-										isUltra := cs.Speed == protocol.ModelSpeedUltrafast
-										ultraFg := p.TextMuted
-										ultraIconCol := p.TextMuted
-										ultraWeight := 500
-										ultraBtn := ui.ButtonBase(c.Key(keyPrefix+"-speed-ultrafast")).
-											Height(26).
-											Padding(0, 8).
-											Gap(4).
-											Radius(theme.ControlRadius).
-											AlignItems(ui.Center).
-											Role(ui.RoleSwitch).
-											Checked(isUltra).
-											Cursor(ui.CursorPointer).
-											Transition(theme.HoverFade).
-											Tooltip("Superfast mode").
-											Label("Superfast")
-										switch {
-										case isUltra:
-											ultraBtn.Background(theme.UltrafastColor.Alpha(0.16)).
-												Shadow(0, 0, 0, 1, theme.UltrafastColor.Alpha(0.45))
-											ultraIconCol = theme.UltrafastColor
-											ultraFg = theme.UltrafastColor
-											if !p.Dark {
-												ultraFg = theme.UltraCool
-											}
-											ultraWeight = 600
-										case ultraBtn.Hovered():
-											ultraBtn.Background(p.SurfaceHover)
-											ultraFg = p.Text
-											ultraIconCol = p.Text
-										default:
-											ultraBtn.Background(ui.Transparent)
-										}
-										ultraBtn.OnClick(func() {
-											if cs.Speed == protocol.ModelSpeedUltrafast {
-												persistSpeed(protocol.ModelSpeedStandard)
-											} else {
-												persistSpeed(protocol.ModelSpeedUltrafast)
-											}
-										})
-										ultraBtn.Children(func() {
-											renderZapIcon(c, keyPrefix+"-speed-ultra-zap", 12, protocol.ModelSpeedUltrafast, isUltra, ultraIconCol, cs.SpeedChangedAt, isUltra)
-											ui.Text(c, "Superfast").
-												FontSize(11.5).
-												FontWeight(ultraWeight).
-												TextColor(ultraFg).
-												SingleLine()
-										})
-									}
+									fastBtn.Children(func() {
+										renderZapIcon(c, keyPrefix+"-speed-fast-zap", 12, protocol.ModelSpeedFast, isFast, fastIconCol, cs.SpeedChangedAt, isFast)
+										ui.Text(c, "Fast").
+											FontSize(11.5).
+											FontWeight(fastWeight).
+											TextColor(fastFg).
+											SingleLine()
+									})
 								}
 
-								refreshBtn := theme.GhostButton(c, keyPrefix+"-model-refresh", p, false).
-									Size(26, 26).
-									Padding(0).
-									Center().
-									Tooltip("Re-probe installed CLI providers").
-									Label("Refresh models")
-								refreshBtn.OnClick(func() {
-									refreshComposerModels(st, hostID)
-								})
-								refreshBtn.Children(func() {
-									refreshIcon(c, 12.5, p.TextMuted)
-								})
+								if slices.Contains(speeds, protocol.ModelSpeedUltrafast) {
+									isUltra := cs.Speed == protocol.ModelSpeedUltrafast
+									ultraFg := p.TextMuted
+									ultraIconCol := p.TextMuted
+									ultraWeight := 500
+									ultraBtn := ui.ButtonBase(c.Key(keyPrefix+"-speed-ultrafast")).
+										Height(26).
+										Padding(0, 8).
+										Gap(4).
+										Radius(theme.ControlRadius).
+										AlignItems(ui.Center).
+										Role(ui.RoleSwitch).
+										Checked(isUltra).
+										Cursor(ui.CursorPointer).
+										Transition(theme.HoverFade).
+										Tooltip("Superfast mode").
+										Label("Superfast")
+									switch {
+									case isUltra:
+										ultraBtn.Background(theme.UltrafastColor.Alpha(0.16)).
+											Shadow(0, 0, 0, 1, theme.UltrafastColor.Alpha(0.45))
+										ultraIconCol = theme.UltrafastColor
+										ultraFg = theme.UltrafastColor
+										if !p.Dark {
+											ultraFg = theme.UltraCool
+										}
+										ultraWeight = 600
+									case ultraBtn.Hovered():
+										ultraBtn.Background(p.SurfaceHover)
+										ultraFg = p.Text
+										ultraIconCol = p.Text
+									default:
+										ultraBtn.Background(ui.Transparent)
+									}
+									ultraBtn.OnClick(func() {
+										if cs.Speed == protocol.ModelSpeedUltrafast {
+											persistSpeed(protocol.ModelSpeedStandard)
+										} else {
+											persistSpeed(protocol.ModelSpeedUltrafast)
+										}
+									})
+									ultraBtn.Children(func() {
+										renderZapIcon(c, keyPrefix+"-speed-ultra-zap", 12, protocol.ModelSpeedUltrafast, isUltra, ultraIconCol, cs.SpeedChangedAt, isUltra)
+										ui.Text(c, "Superfast").
+											FontSize(11.5).
+											FontWeight(ultraWeight).
+											TextColor(ultraFg).
+											SingleLine()
+									})
+								}
+							}
+
+							refreshBtn := theme.GhostButton(c, keyPrefix+"-model-refresh", p, false).
+								Size(26, 26).
+								Padding(0).
+								Center().
+								Tooltip("Re-probe installed CLI providers").
+								Label("Refresh models")
+							refreshBtn.OnClick(func() {
+								refreshComposerModels(st, hostID)
+							})
+							refreshBtn.Children(func() {
+								refreshIcon(c, 12.5, p.TextMuted)
 							})
 						})
+					})
 				})
 			})
 	})

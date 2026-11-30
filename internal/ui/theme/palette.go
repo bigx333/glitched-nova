@@ -72,8 +72,6 @@ type Preset struct {
 var BuiltInPresets = []Preset{
 	{ID: "glitched-dark", Name: "Glitched Dark", Appearance: "dark", AccentHex: "#8b7cf6", SurfaceHex: "#18181b", BgHex: "#0c0c0e", Tagline: "Glitched's default graphite canvas with signature violet accent"},
 	{ID: "glitched-light", Name: "Glitched Light", Appearance: "light", AccentHex: "#8b7cf6", SurfaceHex: "#f6f6f7", BgHex: "#ffffff", Tagline: "Glitched's crisp daylight canvas with signature violet accent"},
-	{ID: "nova-light", Name: "Nova Daylight", Appearance: "light", AccentHex: "#3B5DE8", SurfaceHex: "#FAFAFB", BgHex: "#F2F2F4", Tagline: "Nova's neutral light ladder with crisp cobalt accent"},
-	{ID: "nova-dark", Name: "Nova Midnight", Appearance: "dark", AccentHex: "#456AF6", SurfaceHex: "#121213", BgHex: "#09090A", Tagline: "Nova's neutral graphite dark workspace"},
 	{ID: "emerald-pine", Name: "Forest Pine", Appearance: "dark", AccentHex: "#10B981", SurfaceHex: "#18221F", BgHex: "#111917", Tagline: "Calm emerald focus for long coding sessions"},
 	{ID: "amber-studio", Name: "Ember Studio", Appearance: "dark", AccentHex: "#F59E0B", SurfaceHex: "#24201A", BgHex: "#1B1814", Tagline: "Warm amber contrast with muted graphite"},
 	{ID: "rose-quartz", Name: "Rose Quartz", Appearance: "light", AccentHex: "#E11D48", SurfaceHex: "#FFF5F7", BgHex: "#FFFFFF", Tagline: "Vibrant crimson highlight on clean ivory"},

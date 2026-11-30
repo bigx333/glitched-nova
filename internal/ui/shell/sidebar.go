@@ -446,8 +446,8 @@ func AppSidebar(c *ui.Context, st *state.AppState) ui.Element {
 						st.Navigate(state.Route{Kind: state.RouteNew})
 					})
 					brand.Children(func() {
-						theme.IconFilled(c, "sparkles", 14, p.Accent)
-						ui.Text(c, "Nova").FontSize(13.5).FontWeight(560).TextColor(p.Text).SingleLine()
+						theme.AppLogo(c, 22)
+						ui.Text(c, "Glitched Nova").FontSize(13.5).FontWeight(560).TextColor(p.Text).SingleLine()
 					})
 				}
 

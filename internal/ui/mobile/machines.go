@@ -343,64 +343,58 @@ func renderAppearanceSection(c *ui.Context, st *state.AppState, p theme.Palette)
 				})
 			})
 
-		// 5 Glitched Accent Swatches (Violet, Blue, Teal, Orange, Pink)
-		ui.Column(c.Key("mach-accent-row")).
+		// Coordinated Theme presets (replaces standalone conflicting accent swatches)
+		ui.Column(c.Key("mach-themes-row")).
 			FillWidth().
 			Padding(12, 16).
 			Gap(10).
 			Children(func() {
-				ui.Text(c, "Accent").FontSize(14).FontWeight(500).TextColor(p.Text)
-				ui.Row(c.Key("mobile-accent-swatches")).
+				ui.Text(c, "Themes").FontSize(14).FontWeight(500).TextColor(p.Text)
+				ui.ScrollHorizontal(c.Key("mobile-theme-presets")).
 					FillWidth().
-					Justify(ui.SpaceBetween).
-					Gap(6).
+					Gap(8).
 					Children(func() {
-						activeName := theme.NormalizeAccentName(st.Accent)
-						if activeName == "" {
-							activeName = theme.DefaultAccentName
+						isDefault := st.Preferences.ActiveThemeID == "" || theme.NormalizeAccentName(st.Preferences.ActiveThemeID) != ""
+						defBg := ui.Hex("#0c0c0e")
+						defSurf := ui.Hex("#18181b")
+						if !p.Dark {
+							defBg = ui.Hex("#ffffff")
+							defSurf = ui.Hex("#f6f6f7")
 						}
-						for _, opt := range theme.Accents {
-							a := opt
-							selected := strings.EqualFold(activeName, a.Name)
-							swatchBtn := ui.Column(c.Key("accent-swatch-"+a.Name)).
-								Grow(1).
-								Basis(0).
-								MinHeight(56).
-								Center().
-								Gap(6).
-								Radius(12).
-								Role(ui.RoleButton).
-								Label("Accent " + a.Name).
-								Checked(selected).
-								OnClick(func() {
-									mygo.Haptics.Selection()
-									st.Accent = a.Name
-									st.AccentColor = a.Color
-									st.Preferences.ActiveThemeID = "accent-" + strings.ToLower(a.Name)
-									persistPreferences(st)
-								})
-							if selected {
-								swatchBtn.Background(p.SurfaceHover)
+						renderMobileThemeChip(c, "default", "Default", defBg, defSurf, theme.DefaultDarkAccent, isDefault, p, func() {
+							mygo.Haptics.Selection()
+							st.ClearCustomThemeColors()
+							st.Preferences.ActiveThemeID = ""
+							st.Accent = theme.DefaultAccentName
+							st.AccentColor = theme.AccentByName(theme.DefaultAccentName)
+							persistPreferences(st)
+						})
+
+						for _, tp := range theme.BuiltInPresets {
+							preset := tp
+							selected := st.Preferences.ActiveThemeID == preset.ID
+							bgCol, _ := theme.ParseHex(preset.BgHex)
+							if bgCol == (ui.Color{}) {
+								bgCol = p.Canvas
 							}
-							swatchBtn.Children(func() {
-								ring := ui.Row(c).Size(30, 30).Center().Radius(15)
-								if selected {
-									ring.Border(2, a.Color)
-								}
-								ring.Children(func() {
-									ui.Box(c).Size(22, 22).Radius(11).Background(a.Color)
-								})
-								lblCol := p.TextMuted
-								if selected {
-									lblCol = p.Text
-								}
-								ui.Text(c, a.Name).FontSize(11).FontWeight(500).TextColor(lblCol).SingleLine()
+							surfCol, _ := theme.ParseHex(preset.SurfaceHex)
+							if surfCol == (ui.Color{}) {
+								surfCol = p.Surface
+							}
+							accCol, _ := theme.ParseHex(preset.AccentHex)
+							if accCol == (ui.Color{}) {
+								accCol = p.Accent
+							}
+							renderMobileThemeChip(c, preset.ID, preset.Name, bgCol, surfCol, accCol, selected, p, func() {
+								mygo.Haptics.Selection()
+								st.ApplyThemePreset(preset)
+								persistPreferences(st)
 							})
 						}
 					})
 			})
 
-		// Glitched Wind background toggle + New wind reseed action
+		// Glitched Wind background toggle
 		umobile.ListRow(c.Key("pref-wind-bg"), umobile.RowOptions{
 			Title:    "Wind background",
 			Subtitle: "Characters lit by a passing wind behind the chat",
@@ -410,16 +404,53 @@ func renderAppearanceSection(c *ui.Context, st *state.AppState, p theme.Palette)
 				}
 			},
 		})
-		if umobile.ListRow(c.Key("pref-wind-reseed"), umobile.RowOptions{
-			Title:    "New wind",
-			Subtitle: "Generate a fresh wind pattern",
-			Trailing: func() {
-				ui.Text(c, "Reseed").FontSize(13).FontWeight(500).TextColor(p.Accent).SingleLine()
-			},
-		}).Clicked() {
-			mygo.Haptics.Selection()
-			st.ReseedWind()
+	})
+}
+
+func renderMobileThemeChip(
+	c *ui.Context,
+	id, name string,
+	bgCol, surfCol, accCol ui.Color,
+	selected bool,
+	p theme.Palette,
+	onClick func(),
+) {
+	card := ui.Column(c.Key("theme-chip-"+id)).
+		Width(116).
+		Padding(8).
+		Gap(6).
+		Radius(12).
+		Background(p.Canvas).
+		Role(ui.RoleButton).
+		Label("Theme " + name).
+		Checked(selected).
+		Shrink(0).
+		OnClick(onClick)
+	if selected {
+		card.Border(2, p.Accent)
+	} else {
+		card.Border(1, p.Border)
+	}
+	card.Children(func() {
+		ui.Row(c).
+			FillWidth().
+			Height(32).
+			Padding(5).
+			Gap(4).
+			Radius(7).
+			Background(bgCol).
+			Border(0.5, p.Border).
+			AlignItems(ui.Center).
+			Children(func() {
+				ui.Box(c).Size(14, 14).Radius(4).Background(accCol)
+				ui.Box(c).Size(14, 14).Radius(4).Background(surfCol).Border(0.5, p.Border)
+				ui.Box(c).Size(14, 14).Radius(4).Background(bgCol).Border(0.5, p.Border)
+			})
+		lblCol := p.TextMuted
+		if selected {
+			lblCol = p.Text
 		}
+		ui.Text(c, name).FontSize(11.5).FontWeight(500).TextColor(lblCol).SingleLine()
 	})
 }
 
@@ -453,7 +484,7 @@ func renderMobilePreferencesSection(c *ui.Context, st *state.AppState, p theme.P
 		})
 		umobile.ListRow(c.Key("pref-compact-expire"), umobile.RowOptions{
 			Title:    "Compact before cache expires",
-			Subtitle: "Compact idle threads over 200k tokens before 1h prompt cache expires",
+			Subtitle: "Auto-compact idle threads over 200k tokens before their 1-hour cache expires (Claude Code, and Gemini on Antigravity).",
 			Trailing: func() {
 				compactPtr := ensureMobileBoolPref(&st.Preferences.CompactBeforeExpire, true)
 				if umobile.Switch(c.Key("sw-compact-expire"), compactPtr).Label("Toggle Compact before cache expires").Changed() {

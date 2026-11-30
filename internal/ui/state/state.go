@@ -1046,10 +1046,10 @@ func (s *AppState) cliUpdateDismissKey(u protocol.CLIUpdateStatus) string {
 	return s.CLIUpdateKey(u.HostID, u.Provider) + "|" + strings.TrimSpace(u.Latest)
 }
 
-// ApplyCLIUpdates stores updates on CLIUpdates and, when openPopupIfNew is true
-// and at least one entry is Available and not yet dismissed for its latest
-// version, opens the CLI update popup.
-func (s *AppState) ApplyCLIUpdates(updates []protocol.CLIUpdateStatus, openPopupIfNew bool) {
+// ApplyCLIUpdates stores updates on CLIUpdates and clears CLIUpdatesLoading.
+// Background arrivals never auto-open ShowCLIUpdatePopup; instead, undismissed
+// updates surface quietly via the desktop top-bar and mobile header indicators.
+func (s *AppState) ApplyCLIUpdates(updates []protocol.CLIUpdateStatus, _ bool) {
 	if s == nil {
 		return
 	}
@@ -1057,17 +1057,8 @@ func (s *AppState) ApplyCLIUpdates(updates []protocol.CLIUpdateStatus, openPopup
 	copy(cloned, updates)
 	s.CLIUpdates = cloned
 	s.CLIUpdatesLoading = false
-	if !openPopupIfNew {
-		return
-	}
-	for _, u := range cloned {
-		if !u.Available {
-			continue
-		}
-		if !s.CLIUpdateDismissed[s.cliUpdateDismissKey(u)] {
-			s.ShowCLIUpdatePopup = true
-			return
-		}
+	if len(s.OutdatedCLIUpdates()) == 0 {
+		s.ShowCLIUpdatePopup = false
 	}
 }
 
@@ -1083,6 +1074,44 @@ func (s *AppState) OutdatedCLIUpdates() []protocol.CLIUpdateStatus {
 		}
 	}
 	return out
+}
+
+// UndismissedCLIUpdates returns cached CLIUpdateStatus entries with Available == true
+// whose hostId|provider|latest key is not in CLIUpdateDismissed.
+func (s *AppState) UndismissedCLIUpdates() []protocol.CLIUpdateStatus {
+	if s == nil || len(s.CLIUpdates) == 0 {
+		return nil
+	}
+	out := make([]protocol.CLIUpdateStatus, 0, len(s.CLIUpdates))
+	for _, u := range s.CLIUpdates {
+		if !u.Available {
+			continue
+		}
+		if s.CLIUpdateDismissed != nil && s.CLIUpdateDismissed[s.cliUpdateDismissKey(u)] {
+			continue
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
+// HasUndismissedCLIUpdates reports whether at least one outdated CLI update
+// has not yet been dismissed for its latest version.
+func (s *AppState) HasUndismissedCLIUpdates() bool {
+	return len(s.UndismissedCLIUpdates()) > 0
+}
+
+// HasBusyCLIUpdate reports whether any provider CLI update is currently running.
+func (s *AppState) HasBusyCLIUpdate() bool {
+	if s == nil || len(s.CLIUpdateBusy) == 0 {
+		return false
+	}
+	for _, busy := range s.CLIUpdateBusy {
+		if busy {
+			return true
+		}
+	}
+	return false
 }
 
 // DismissCLIUpdatePopup marks all currently outdated CLI updates as dismissed
@@ -1566,11 +1595,11 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 
 	case protocol.EventCLIUpdatesAvailable:
 		if d.CLIUpdates != nil {
-			s.ApplyCLIUpdates(d.CLIUpdates.Updates, true)
+			s.ApplyCLIUpdates(d.CLIUpdates.Updates, false)
 		} else if len(d.Payload) > 0 {
 			var res protocol.ProviderCheckUpdatesResult
 			if err := json.Unmarshal(d.Payload, &res); err == nil {
-				s.ApplyCLIUpdates(res.Updates, true)
+				s.ApplyCLIUpdates(res.Updates, false)
 			}
 		}
 	}

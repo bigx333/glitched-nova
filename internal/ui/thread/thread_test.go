@@ -2064,8 +2064,8 @@ func TestGlitchedTwoPaneModelPickerHoverClickAndEffort(t *testing.T) {
 	if !tt.HasText("Claude Haiku 4.5") {
 		t.Fatalf("expected Anthropic models in right pane initially; texts=%q", tt.Texts())
 	}
-	if !tt.HasText("Effort") || !tt.HasText("Low") || !tt.HasText("High") || !tt.HasText("Max") {
-		t.Fatalf("expected Effort segmented bar inside model popover; texts=%q", tt.Texts())
+	if !tt.HasText("Effort") || !tt.HasText("Medium") || !tt.HasText("Faster") || !tt.HasText("Smarter") {
+		t.Fatalf("expected Glitched Effort slider inside model popover; texts=%q", tt.Texts())
 	}
 
 	// 3. Hovering a lab family in the left column switches the active family in the right column.
@@ -2079,18 +2079,27 @@ func TestGlitchedTwoPaneModelPickerHoverClickAndEffort(t *testing.T) {
 		t.Fatalf("expected hovering OpenAI family to show GPT-5.3 Codex; texts=%q", tt.Texts())
 	}
 
-	// 4. Clicking Google switches to Google models; choosing Effort -> High persists via UpdateThread.
+	// 4. Clicking Google switches to Google models; clicking High stop on the Effort slider persists via UpdateThread.
 	if err := tt.Click("Google"); err != nil {
 		t.Fatalf("click Google family failed: %v", err)
 	}
 	if !tt.HasText("Gemini 3 Pro") || !tt.HasText("Gemini 3 Flash") {
 		t.Fatalf("expected Google models in right column; texts=%q", tt.Texts())
 	}
-	if err := tt.Click("High"); err != nil {
-		t.Fatalf("click High effort failed: %v", err)
+	sliderInfo, okSlider := tt.AccessByRole(ui.RoleSlider, "Effort")
+	if !okSlider {
+		t.Fatalf("expected Effort slider with RoleSlider in model popover")
 	}
+	sr := sliderInfo.Bounds
+	highX := sr.X + 10 + (sr.W-20)*2/3
+	tt.ClickAt(highX, sr.Y+sr.H/2)
+	tt.Advance(350 * time.Millisecond)
+	tt.Frame()
 	if len(mb.updatedThreads) != 1 || mb.updatedThreads[0].Effort == nil || *mb.updatedThreads[0].Effort != protocol.EffortHigh {
 		t.Fatalf("expected UpdateThread with EffortHigh, got %+v", mb.updatedThreads)
+	}
+	if !tt.HasText("High") {
+		t.Fatalf("expected Effort slider header updated to High; texts=%q", tt.Texts())
 	}
 
 	// 5. Clicking Gemini 3 Flash selects (antigravity, gemini-3-flash), persists, and closes popover.
@@ -2368,10 +2377,10 @@ func TestModelPickerFastAndSuperfastModesAndRPC(t *testing.T) {
 			t.Fatalf("expected lab name %q in model picker; texts=%q", lab, ht.Texts())
 		}
 	}
-	if !ht.HasText("Fast") {
+	if _, ok := ht.AccessByRole(ui.RoleSwitch, "Fast"); !ok {
 		t.Fatalf("expected Fast toggle for fast-capable Anthropic model; texts=%q", ht.Texts())
 	}
-	if ht.HasText("Superfast") {
+	if _, ok := ht.AccessByRole(ui.RoleSwitch, "Superfast"); ok {
 		t.Fatalf("did not expect Superfast toggle when model only supports Fast; texts=%q", ht.Texts())
 	}
 	// Toggle Fast ON and advance frame for DrawBoltStrike + ElectricBorder.
@@ -2429,8 +2438,11 @@ func TestModelPickerFastAndSuperfastModesAndRPC(t *testing.T) {
 	if err := ct.Click("Model: GPT-5.3 Codex"); err != nil {
 		t.Fatalf("open Chat model picker: %v", err)
 	}
-	if !ct.HasText("Fast") || !ct.HasText("Superfast") {
-		t.Fatalf("expected both Fast and Superfast toggles for GPT-5.3 Codex; texts=%q", ct.Texts())
+	if _, okFast := ct.AccessByRole(ui.RoleSwitch, "Fast"); !okFast {
+		t.Fatalf("expected Fast toggle for GPT-5.3 Codex; texts=%q", ct.Texts())
+	}
+	if _, okSuper := ct.AccessByRole(ui.RoleSwitch, "Superfast"); !okSuper {
+		t.Fatalf("expected Superfast toggle for GPT-5.3 Codex; texts=%q", ct.Texts())
 	}
 
 	// Clicking Superfast while active toggles back to Standard and persists via UpdateThread.
@@ -2467,8 +2479,11 @@ func TestModelPickerFastAndSuperfastModesAndRPC(t *testing.T) {
 	if err := ct.Click("Model: Gemini 3 Pro"); err != nil {
 		t.Fatalf("re-open model picker on Gemini 3 Pro: %v", err)
 	}
-	if ct.HasText("Fast") || ct.HasText("Superfast") {
-		t.Fatalf("expected Fast and Superfast toggles hidden for non-speed model; texts=%q", ct.Texts())
+	if _, okFast := ct.AccessByRole(ui.RoleSwitch, "Fast"); okFast {
+		t.Fatalf("expected Fast toggle hidden for non-speed model; texts=%q", ct.Texts())
+	}
+	if _, okSuper := ct.AccessByRole(ui.RoleSwitch, "Superfast"); okSuper {
+		t.Fatalf("expected Superfast toggle hidden for non-speed model; texts=%q", ct.Texts())
 	}
 }
 
@@ -2600,4 +2615,147 @@ func TestHomeViewFoldedAddProjectNoManageMachinesAndWindWake(t *testing.T) {
 		t.Fatalf("expected typing in ChatView composer to call st.WakeWind() (before=%d, after=%d)", beforeChatWake, st.WindWakeSeq)
 	}
 	assertValidRGBA(t, ct.Image())
+}
+
+func TestGlitchedEffortSliderClickDragKeyboardMaxBurstAndDynamicLevels(t *testing.T) {
+	mb := &mockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.Projects = []protocol.Project{{ID: "p1", Name: "nova", RootPath: "/tmp/nova", DefaultBranch: "main"}}
+	st.SetProviders([]protocol.ProviderInfo{
+		{
+			ID:            "claude",
+			Name:          "Claude Code",
+			Available:     true,
+			Authenticated: true,
+			DefaultModel:  "claude-opus-4-6",
+			Capabilities: protocol.ProviderCapabilities{
+				EffortLevels: []string{
+					string(protocol.EffortLow),
+					string(protocol.EffortMedium),
+					string(protocol.EffortHigh),
+					string(protocol.EffortXHigh),
+					string(protocol.EffortMax),
+				},
+			},
+			Models: []protocol.ModelInfo{
+				{
+					ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6",
+					Enabled: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast},
+				},
+			},
+		},
+	})
+
+	tid := "th-effort-slider-1"
+	st.UpsertThread(protocol.Thread{
+		ID:         tid,
+		ProjectID:  "p1",
+		Title:      "Effort slider test",
+		Status:     protocol.ThreadStatusIdle,
+		ProviderID: "claude",
+		ModelID:    "claude-opus-4-6",
+		Effort:     protocol.EffortMedium,
+	})
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, st.ResolvedAccentColor())
+		thread.ChatView(c, st, tid)
+	}, 1180, 820)
+
+	// Open model picker popover and verify Effort header, Faster/Smarter footer, and Fast toggle on same row.
+	if err := tt.Click("Model: Claude Opus 4.6"); err != nil {
+		t.Fatalf("open model picker: %v", err)
+	}
+	for _, want := range []string{"Effort", "Medium", "Faster", "Smarter", "Fast"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in effort slider section; texts=%q", want, tt.Texts())
+		}
+	}
+
+	sliderInfo, ok := tt.AccessByRole(ui.RoleSlider, "Effort")
+	if !ok {
+		t.Fatalf("expected Effort RoleSlider")
+	}
+	sr := sliderInfo.Bounds
+	if sr.W <= 40 || sr.H != 28 {
+		t.Fatalf("expected slider bounds W>40 H=28, got %+v", sr)
+	}
+	stopX := func(idx, count int) float32 {
+		return sr.X + 10 + (sr.W-20)*float32(idx)/float32(count-1)
+	}
+	cy := sr.Y + sr.H/2
+
+	// 1. Click stop 3 ("Extra high" on 5-level Claude effort spectrum) -> updates label & persists EffortXHigh.
+	tt.ClickAt(stopX(3, 5), cy)
+	tt.Advance(120 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("Extra high") {
+		t.Fatalf("expected dynamic 5-level stop 3 to display 'Extra high'; texts=%q", tt.Texts())
+	}
+	if len(mb.updatedThreads) != 1 || mb.updatedThreads[0].Effort == nil || *mb.updatedThreads[0].Effort != protocol.EffortXHigh {
+		t.Fatalf("expected UpdateThread with EffortXHigh, got %+v", mb.updatedThreads)
+	}
+
+	// 2. Keyboard right arrow advances from Extra high -> Max, triggering Max arrival glow/burst.
+	tt.Key(0, ui.KeyRight)
+	tt.Advance(100 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("Max") {
+		t.Fatalf("expected KeyRight to advance slider to Max; texts=%q", tt.Texts())
+	}
+	if len(mb.updatedThreads) != 2 || mb.updatedThreads[1].Effort == nil || *mb.updatedThreads[1].Effort != protocol.EffortMax {
+		t.Fatalf("expected UpdateThread with EffortMax after KeyRight, got %+v", mb.updatedThreads)
+	}
+	assertValidRGBA(t, tt.Image())
+
+	// Advance past burst duration (650ms) and verify clean render.
+	tt.Advance(700 * time.Millisecond)
+	tt.Frame()
+	assertValidRGBA(t, tt.Image())
+
+	// 3. Keyboard left arrow steps back from Max -> Extra high.
+	tt.Key(0, ui.KeyLeft)
+	tt.Advance(320 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("Extra high") {
+		t.Fatalf("expected KeyLeft to step slider back to Extra high; texts=%q", tt.Texts())
+	}
+	if len(mb.updatedThreads) != 3 || mb.updatedThreads[2].Effort == nil || *mb.updatedThreads[2].Effort != protocol.EffortXHigh {
+		t.Fatalf("expected UpdateThread with EffortXHigh after KeyLeft, got %+v", mb.updatedThreads)
+	}
+
+	// 4. Pointer drag from Extra high (3) partway toward High (2.55 — outside snapZone) and release
+	// must NOT change level; dragging into stop 0 ("Low") snapZone locks onto Low.
+	tt.Press(stopX(3, 5), cy)
+	tt.Move(sr.X+10+(sr.W-20)*2.55/4.0, cy)
+	tt.Release(sr.X+10+(sr.W-20)*2.55/4.0, cy)
+	tt.Advance(350 * time.Millisecond)
+	tt.Frame()
+	if len(mb.updatedThreads) != 3 {
+		t.Fatalf("expected mid-drag release outside snapZone to spring back without changing effort, got %+v", mb.updatedThreads)
+	}
+
+	tt.Press(stopX(3, 5), cy)
+	tt.Move(stopX(0, 5), cy)
+	tt.Release(stopX(0, 5), cy)
+	tt.Advance(350 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("Low") {
+		t.Fatalf("expected dragging into Low stop to update label to Low; texts=%q", tt.Texts())
+	}
+	if len(mb.updatedThreads) != 4 || mb.updatedThreads[3].Effort == nil || *mb.updatedThreads[3].Effort != protocol.EffortLow {
+		t.Fatalf("expected UpdateThread with EffortLow after drag, got %+v", mb.updatedThreads)
+	}
+
+	// 5. ReduceMotion + Light mode + Max selection renders cleanly without animation churn.
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.SetDark(false)
+	tt.Frame()
+	tt.ClickAt(stopX(4, 5), cy)
+	tt.Frame()
+	if !tt.HasText("Max") {
+		t.Fatalf("expected Max selected in Light+ReduceMotion; texts=%q", tt.Texts())
+	}
+	assertValidRGBA(t, tt.Image())
 }

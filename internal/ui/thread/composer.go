@@ -161,6 +161,7 @@ type providerModelGroup struct {
 	DefaultModel  string
 	Available     bool
 	Authenticated bool
+	EffortLevels  []string
 	Models        []protocol.ModelInfo
 }
 
@@ -268,6 +269,9 @@ func groupedProvidersForHost(st *state.AppState, hostID string) []providerModelG
 		}
 		for _, pr := range provs {
 			g := ensureGroup(pr.ID, pr.Name, pr.DefaultModel, pr.Available, pr.Authenticated)
+			if len(pr.Capabilities.EffortLevels) > 0 && len(g.EffortLevels) == 0 {
+				g.EffortLevels = slices.Clone(pr.Capabilities.EffortLevels)
+			}
 			for _, m := range pr.Models {
 				if m.ID != "" && m.Enabled {
 					g.Models = append(g.Models, m)

@@ -158,7 +158,6 @@ func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Elemen
 		// 3. Global Overlays
 		CommandPalette(c, st)
 		GlobalModal(c, st)
-		CLIUpdatePopup(c, st)
 		ToastStack(c, st)
 	})
 
@@ -207,7 +206,7 @@ func renderMainPanel(c *ui.Context, st *state.AppState, routes RouteRenderer, si
 			Clip()
 
 		var windTex *wind.Texture
-		if st.Preferences.WindBackground {
+		if st.Preferences.WindBackground && (route.Kind == state.RouteNew || route.Kind == state.RouteThread) {
 			windTex = syncWindLayer(c, st, panel, outlet)
 		}
 

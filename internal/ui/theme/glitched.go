@@ -62,27 +62,11 @@ func NoteGPU(root ui.Element) {
 	})
 }
 
-// AmbientGlow renders Glitched's signature 420px accent gradient wash pinned to
-// the top edge of its containing surface. It is non-interactive (PassThrough).
-func AmbientGlow(c *ui.Context, accent ui.Color) ui.Element {
-	if accent == (ui.Color{}) {
-		accent = Current(c).Accent
-	}
-	return ui.Box(c).
-		Absolute().
-		Top(0).
-		Left(0).
-		Right(0).
-		Height(420).
-		PassThrough().
-		LinearGradient(ui.LinearGradient{
-			Stops: []ui.GradientStop{
-				{Color: accent.Alpha(0.16), At: 0},
-				{Color: accent.Alpha(0.04), At: 0.55},
-				{Color: accent.Alpha(0), At: 1},
-			},
-			Angle: 180,
-		})
+// AmbientGlow is retained as a zero-size non-interactive no-op so existing
+// callers keep clean pure-black dark surfaces (#0c0c0e) and pure-white light
+// surfaces without a top gradient wash.
+func AmbientGlow(c *ui.Context, _ ui.Color) ui.Element {
+	return ui.Box(c).Absolute().Size(0, 0).PassThrough()
 }
 
 // Frosted styles a floating surface (composer, popover, toast, command palette)

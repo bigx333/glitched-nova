@@ -748,11 +748,8 @@ func renderTouchComposer(
 	isWorking bool,
 	bottomBarVisible bool,
 ) {
-	_, _, bottomInset, _ := c.SafeArea()
-	padBottom := float32(8)
-	if !bottomBarVisible {
-		padBottom = max(bottomInset, 10)
-	}
+	_ = bottomBarVisible
+	padBottom := float32(10)
 
 	provID, modelID, effort, speed, perm, hostID, projID := activeComposerConfig(st, s, th)
 

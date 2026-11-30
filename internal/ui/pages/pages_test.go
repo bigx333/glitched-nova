@@ -1110,7 +1110,7 @@ func TestAllPagesLightAndDark(t *testing.T) {
 	pg.Explore.ActiveTab = 1
 	renderBothModes(t, tt, st, "Explore MCP", "Starter local MCP templates")
 	pg.Explore.ActiveTab = 2
-	renderBothModes(t, tt, st, "Explore Themes", "Nova Midnight")
+	renderBothModes(t, tt, st, "Explore Themes", "Glitched Dark")
 
 	// 9. Settings sections
 	settingsCases := []struct {
@@ -1620,18 +1620,24 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 		t.Fatalf("expected mcp.probe call after mcp.upsert on Add & Probe; got %d probes", len(probeCalls))
 	}
 
-	// 2. Settings Appearance Accent swatch persists via UpdateSettings
+	// 2. Settings Appearance replaces standalone Accent color with coordinated Theme presets
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
 	tt.Frame()
+	if tt.HasText("Accent color") {
+		t.Fatalf("expected standalone 'Accent color' row removed from Settings -> Appearance; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Themes") || !tt.HasText("Default (Glitched)") || !tt.HasText("Forest Pine") {
+		t.Fatalf("expected Themes preset cards in Settings -> Appearance; texts=%q", tt.Texts())
+	}
 	beforeSettings := len(bk.updateSettings)
-	if err := tt.Click("Teal"); err != nil {
-		t.Fatalf("click Teal swatch: %v", err)
+	if err := tt.Click("Forest Pine"); err != nil {
+		t.Fatalf("click Forest Pine theme card: %v", err)
 	}
 	if len(bk.updateSettings) <= beforeSettings {
-		t.Fatalf("expected UpdateSettings call on Accent swatch click")
+		t.Fatalf("expected UpdateSettings call on Theme preset click")
 	}
-	if st.Accent != "Teal" || st.AccentColor != theme.AccentByName("Teal") {
-		t.Fatalf("expected Accent=Teal after click, got name=%q color=%v", st.Accent, st.AccentColor)
+	if st.Preferences.ActiveThemeID != "emerald-pine" || st.BackgroundColor != ui.Hex("#111917") || st.AccentColor != ui.Hex("#10B981") {
+		t.Fatalf("expected Forest Pine theme applied, got id=%q bg=%v accent=%v", st.Preferences.ActiveThemeID, st.BackgroundColor, st.AccentColor)
 	}
 
 	// 3. Settings Projects & Worktrees fetches worktree.list + project.envList and persists mutations
@@ -2465,13 +2471,15 @@ func TestSettingsWindCompactBeforeExpireCLIUpdatesAndLabProviders(t *testing.T) 
 		shell.RootView(c, st, routes)
 	}, 1440, 1400)
 
-	// 1. Appearance: Wind background switch + New wind reseed button.
+	// 1. Appearance: Wind background switch only (no "New wind" reseed button).
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
 	tt.Frame()
-	if !tt.HasText("Wind background") || !tt.HasText("New wind") {
-		t.Fatalf("expected Wind background and New wind controls; texts=%q", tt.Texts())
+	if !tt.HasText("Wind background") {
+		t.Fatalf("expected Wind background control; texts=%q", tt.Texts())
 	}
-	beforeSeed := st.WindSeed
+	if tt.HasText("New wind") {
+		t.Fatalf("expected no New wind reseed button in Appearance; texts=%q", tt.Texts())
+	}
 	beforeSettings := len(bk.updateSettings)
 	if err := tt.Click("Toggle Wind background"); err != nil {
 		t.Fatalf("click Toggle Wind background switch: %v", err)
@@ -2479,12 +2487,6 @@ func TestSettingsWindCompactBeforeExpireCLIUpdatesAndLabProviders(t *testing.T) 
 	tt.Frame()
 	if !st.Preferences.WindBackground || len(bk.updateSettings) <= beforeSettings {
 		t.Fatalf("expected WindBackground=true persisted, pref=%v calls=%d", st.Preferences.WindBackground, len(bk.updateSettings))
-	}
-	if err := tt.Click("New wind"); err != nil {
-		t.Fatalf("click New wind: %v", err)
-	}
-	if st.WindSeed == beforeSeed {
-		t.Fatalf("expected WindSeed incremented by New wind, still %d", st.WindSeed)
 	}
 
 	// 2. General: Compact before cache expires + Check for CLI updates + Check now.
@@ -2522,7 +2524,7 @@ func TestSettingsWindCompactBeforeExpireCLIUpdatesAndLabProviders(t *testing.T) 
 		t.Fatalf("expected 'All CLIs up to date' toast, got %+v", st.Toasts)
 	}
 
-	// Check now when outdated -> updates st.CLIUpdates and opens ShowCLIUpdatePopup!
+	// Check now when outdated -> updates st.CLIUpdates and pushes a quiet toast without flashing a blocking modal!
 	bk.cliUpdates = []protocol.CLIUpdateStatus{
 		{HostID: "local", HostName: "Local Mac", Provider: "claude", Installed: "1.4.0", Latest: "1.5.0", Available: true, Checked: time.Now()},
 		{HostID: "local", HostName: "Local Mac", Provider: "codex", Installed: "0.42.0", Latest: "0.42.0", Available: false, Checked: time.Now()},
@@ -2531,8 +2533,14 @@ func TestSettingsWindCompactBeforeExpireCLIUpdatesAndLabProviders(t *testing.T) 
 		t.Fatalf("click Check now (outdated): %v", err)
 	}
 	tt.Frame()
-	if !st.ShowCLIUpdatePopup {
-		t.Fatalf("expected ShowCLIUpdatePopup=true when outdated CLI found")
+	if st.ShowCLIUpdatePopup {
+		t.Fatalf("expected ShowCLIUpdatePopup=false (quiet top-bar icon instead of blocking modal)")
+	}
+	if !st.HasUndismissedCLIUpdates() {
+		t.Fatalf("expected HasUndismissedCLIUpdates()=true when outdated CLI found")
+	}
+	if len(st.Toasts) == 0 || st.Toasts[len(st.Toasts)-1].Title != "CLI updates available" {
+		t.Fatalf("expected quiet 'CLI updates available' toast, got %+v", st.Toasts)
 	}
 
 	// 3. Providers section: Anthropic / OpenAI / Google headings + inline version & update badges.
