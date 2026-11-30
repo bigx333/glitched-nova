@@ -14,13 +14,13 @@ import (
 	"testing"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 // TestHelperACPProcess is invoked as a subprocess by ACP tests to emulate
 // a full ACP JSON-RPC 2.0 stdio agent (like `agy acp --stdio`).
 func TestHelperACPProcess(t *testing.T) {
-	if os.Getenv("CAPY_ACP_HELPER") != "1" {
+	if os.Getenv("NOVA_ACP_HELPER") != "1" {
 		return
 	}
 	args := extractHelperArgs(os.Args)
@@ -45,7 +45,7 @@ func makeACPHelperBinary(t *testing.T) string {
 func helperAntigravityAdapter(t *testing.T, mode string, extraEnv map[string]string) *ACPAdapter {
 	t.Helper()
 	env := map[string]string{
-		"CAPY_ACP_HELPER": "1",
+		"NOVA_ACP_HELPER": "1",
 		"ACP_HELPER_MODE": mode,
 	}
 	for k, v := range extraEnv {
@@ -500,7 +500,7 @@ func runHelperACP(args []string) {
 								"sessionUpdate": "tool_call_update",
 								"toolCallId":    "tc_1",
 								"status":        "completed",
-								"rawOutput":     map[string]any{"output": "ok capy/internal/daemon/provider"},
+								"rawOutput":     map[string]any{"output": "ok glitched-nova/internal/daemon/provider"},
 							},
 						},
 					})
@@ -721,13 +721,13 @@ func TestACPAdapter_SessionMCPStreamingAndConfig(t *testing.T) {
 	tmpDir := t.TempDir()
 	stateFile := filepath.Join(tmpDir, "state.json")
 
-	// Write a Capy-style MCP config JSON with stdio (capy + custom env) + HTTP + SSE.
+	// Write a Nova-style MCP config JSON with stdio (nova + custom env) + HTTP + SSE.
 	mcpPath := filepath.Join(tmpDir, "mcp.json")
 	mcpDoc := map[string]any{
 		"mcpServers": map[string]any{
-			"capy": map[string]any{
-				"command": "/usr/local/bin/capy",
-				"args":    []string{"mcp", "--data-dir", "/tmp/capy", "--thread", "thr_1"},
+			"nova": map[string]any{
+				"command": "/usr/local/bin/nova",
+				"args":    []string{"mcp", "--data-dir", "/tmp/nova", "--thread", "thr_1"},
 				"env": map[string]string{
 					"Z_VAR": "last",
 					"A_VAR": "first",
@@ -764,7 +764,7 @@ func TestACPAdapter_SessionMCPStreamingAndConfig(t *testing.T) {
 		Model:          "gemini-2.5-flash",
 		Effort:         protocol.EffortHigh,
 		PermissionMode: protocol.PermissionPlan,
-		SystemPrompt:   "You are Captain Capy. Use capy MCP tools.",
+		SystemPrompt:   "You are Captain Nova. Use nova MCP tools.",
 		MCPConfigPath:  mcpPath,
 	}, ctrl)
 	if err != nil {
@@ -830,7 +830,7 @@ func TestACPAdapter_SessionMCPStreamingAndConfig(t *testing.T) {
 					if ev.ToolCallUpdate.Phase == protocol.TurnPhaseRunning {
 						toolRunning = true
 					}
-					if ev.ToolCallUpdate.Phase == protocol.TurnPhaseDone && strings.Contains(ev.ToolCallUpdate.OutputPreview, "ok capy/internal/daemon/provider") {
+					if ev.ToolCallUpdate.Phase == protocol.TurnPhaseDone && strings.Contains(ev.ToolCallUpdate.OutputPreview, "ok glitched-nova/internal/daemon/provider") {
 						toolDone = true
 					}
 				}
@@ -886,15 +886,15 @@ func TestACPAdapter_SessionMCPStreamingAndConfig(t *testing.T) {
 	if err := json.Unmarshal(rawState, &st); err != nil {
 		t.Fatalf("unmarshal state: %v", err)
 	}
-	// Agent advertised http=true, sse=false -> should receive capy (stdio) + remote_http (http), NOT remote_sse.
+	// Agent advertised http=true, sse=false -> should receive nova (stdio) + remote_http (http), NOT remote_sse.
 	if len(st.MCPServers) != 2 {
-		t.Fatalf("expected 2 MCP servers (capy + remote_http), got %d: %+v", len(st.MCPServers), st.MCPServers)
+		t.Fatalf("expected 2 MCP servers (nova + remote_http), got %d: %+v", len(st.MCPServers), st.MCPServers)
 	}
-	if st.MCPServers[0].Name != "capy" || st.MCPServers[0].Command != "/usr/local/bin/capy" {
-		t.Fatalf("unexpected capy MCP server: %+v", st.MCPServers[0])
+	if st.MCPServers[0].Name != "nova" || st.MCPServers[0].Command != "/usr/local/bin/nova" {
+		t.Fatalf("unexpected nova MCP server: %+v", st.MCPServers[0])
 	}
 	if len(st.MCPServers[0].Env) != 2 || st.MCPServers[0].Env[0].Name != "A_VAR" || st.MCPServers[0].Env[1].Name != "Z_VAR" {
-		t.Fatalf("expected sorted env array for capy MCP server, got %+v", st.MCPServers[0].Env)
+		t.Fatalf("expected sorted env array for nova MCP server, got %+v", st.MCPServers[0].Env)
 	}
 	if st.MCPServers[1].Name != "remote_http" || st.MCPServers[1].Type != "http" || len(st.MCPServers[1].Headers) != 2 {
 		t.Fatalf("unexpected remote_http MCP server: %+v", st.MCPServers[1])
@@ -902,7 +902,7 @@ func TestACPAdapter_SessionMCPStreamingAndConfig(t *testing.T) {
 	if st.Model != "gemini-2.5-flash" || st.Mode != "plan" || st.Effort != "high" {
 		t.Fatalf("expected model/mode/effort applied via configOptions, got model=%q mode=%q effort=%q", st.Model, st.Mode, st.Effort)
 	}
-	if len(st.Prompts) != 1 || !strings.Contains(string(st.Prompts[0]), "Captain Capy") || !strings.Contains(string(st.Prompts[0]), `"type":"image"`) {
+	if len(st.Prompts) != 1 || !strings.Contains(string(st.Prompts[0]), "Captain Nova") || !strings.Contains(string(st.Prompts[0]), `"type":"image"`) {
 		t.Fatalf("expected system prompt and image block in prompt payload, got %s", string(st.Prompts[0]))
 	}
 }
@@ -1082,8 +1082,8 @@ func TestACPAdapter_SessionLoadAndFallback(t *testing.T) {
 }
 
 func TestAntigravityACPLiveSmoke(t *testing.T) {
-	if os.Getenv("CAPY_LIVE_AGY_TEST") != "1" {
-		t.Skip("set CAPY_LIVE_AGY_TEST=1 to run live smoke test against installed agy acp binary")
+	if os.Getenv("NOVA_LIVE_AGY_TEST") != "1" {
+		t.Skip("set NOVA_LIVE_AGY_TEST=1 to run live smoke test against installed agy acp binary")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

@@ -1,4 +1,4 @@
-// Package lifecycle manages the capyd daemon's local filesystem paths,
+// Package lifecycle manages the novad daemon's local filesystem paths,
 // single-instance OS flock ownership, dual rotated 0600 IPC bearer tokens,
 // daemon.json discovery metadata, and detached process auto-start/shutdown.
 package lifecycle
@@ -12,27 +12,23 @@ import (
 )
 
 const (
-	// DefaultProdPort is the default localhost TCP port for production capyd.
+	// DefaultProdPort is the default localhost TCP port for production novad.
 	DefaultProdPort = 27480
-	// DefaultDevPort is the default localhost TCP port for development capyd.
+	// DefaultDevPort is the default localhost TCP port for development novad.
 	DefaultDevPort = 27481
 
 	// DefaultProdDirName is the isolated production data directory under $HOME.
-	// Capy Local never touches Electron Capy's ~/.capy directory.
-	DefaultProdDirName = ".capy-local"
+	DefaultProdDirName = ".glitched-nova"
 	// DefaultDevDirName is the isolated development data directory under $HOME.
-	DefaultDevDirName = ".capy-local-dev"
-	// ForbiddenElectronDirName is Electron Capy's legacy directory, which
-	// Capy Local strictly refuses to touch.
-	ForbiddenElectronDirName = ".capy"
+	DefaultDevDirName = ".glitched-nova-dev"
 
 	// EnvDataDir overrides the daemon data directory.
-	EnvDataDir = "CAPY_DATA_DIR"
+	EnvDataDir = "NOVA_DATA_DIR"
 	// EnvAllowProdInDev permits a dev build to target the prod data dir or port
 	// when explicitly set to "1" or "true".
-	EnvAllowProdInDev = "CAPY_ALLOW_PROD_IN_DEV"
-	// EnvRemoteToken supplies a static remote bearer token for non-loopback capyd.
-	EnvRemoteToken = "CAPY_REMOTE_TOKEN"
+	EnvAllowProdInDev = "NOVA_ALLOW_PROD_IN_DEV"
+	// EnvRemoteToken supplies a static remote bearer token for non-loopback novad.
+	EnvRemoteToken = "NOVA_REMOTE_TOKEN"
 
 	// Well-known filenames inside the daemon data directory.
 	LockFileName        = "daemon.lock"
@@ -41,18 +37,14 @@ const (
 	AgentTokenFileName  = "ipc-token-agent"
 	RemoteTokenFileName = "remote-token"
 	HostIDFileName      = "host-id"
-	SocketFileName      = "capyd.sock"
-	DBFileName          = "capy.sqlite"
+	SocketFileName      = "novad.sock"
+	DBFileName          = "nova.sqlite"
 )
 
 var (
 	// ErrDevProdDirConflict is returned when a dev build attempts to run against
 	// the production data directory or production port without explicit override.
 	ErrDevProdDirConflict = errors.New("refusing to run dev build against production data directory or port without explicit override")
-
-	// ErrElectronDirForbidden is returned when a resolved data directory points
-	// to Electron Capy's ~/.capy directory.
-	ErrElectronDirForbidden = errors.New("refusing to use Electron Capy's ~/.capy directory; use ~/.capy-local or ~/.capy-local-dev")
 )
 
 // Mode distinguishes production and development daemon environments.
@@ -79,10 +71,10 @@ func DefaultPort(mode Mode) int {
 
 // PathConfig configures how ResolvePaths computes isolated daemon paths and ports.
 type PathConfig struct {
-	// Mode selects prod (~/.capy-local, 27480) or dev (~/.capy-local-dev, 27481).
+	// Mode selects prod (~/.glitched-nova, 27480) or dev (~/.glitched-nova-dev, 27481).
 	// Empty defaults to ModeProd.
 	Mode Mode
-	// DataDir overrides the data directory. When empty, CAPY_DATA_DIR is checked
+	// DataDir overrides the data directory. When empty, NOVA_DATA_DIR is checked
 	// before falling back to the mode default under HomeDir.
 	DataDir string
 	// Port overrides the listen port. When 0 and EphemeralPort is false, the mode
@@ -116,7 +108,7 @@ type Paths struct {
 	AttachmentsDir string
 }
 
-// ResolvePaths computes isolated paths and validates dev/prod and ~/.capy safety guards.
+// ResolvePaths computes isolated paths and validates dev/prod safety guards.
 func ResolvePaths(cfg PathConfig) (Paths, error) {
 	mode := cfg.Mode
 	if mode == "" {
@@ -144,7 +136,6 @@ func ResolvePaths(cfg PathConfig) (Paths, error) {
 
 	prodDir := filepath.Join(homeDir, DefaultProdDirName)
 	devDir := filepath.Join(homeDir, DefaultDevDirName)
-	electronDir := filepath.Join(homeDir, ForbiddenElectronDirName)
 
 	rawDir := strings.TrimSpace(cfg.DataDir)
 	if rawDir == "" {
@@ -163,10 +154,6 @@ func ResolvePaths(cfg PathConfig) (Paths, error) {
 	dataDir, err := normalizePath(rawDir)
 	if err != nil {
 		return Paths{}, fmt.Errorf("resolve data directory %q: %w", rawDir, err)
-	}
-
-	if isSameOrSubpath(dataDir, electronDir) {
-		return Paths{}, fmt.Errorf("%w: %s", ErrElectronDirForbidden, dataDir)
 	}
 
 	port := cfg.Port

@@ -19,7 +19,7 @@ import (
 	"syscall"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const (
@@ -137,7 +137,7 @@ type ManagerOptions struct {
 	// ExpectedBuildID, when non-empty, causes EnsureRunning to compare the
 	// running daemon's BuildID against ExpectedBuildID and cleanly restart an
 	// idle stale daemon (ActiveRuns == 0) so rebuilt binaries never stay stuck
-	// talking to an outdated detached capyd process.
+	// talking to an outdated detached novad process.
 	ExpectedBuildID string
 	// RequestShutdown optionally performs an in-band graceful shutdown call
 	// (e.g. daemon.shutdown RPC) before Stop falls back to SIGTERM.
@@ -187,7 +187,7 @@ func ExecutableBuildID(configuredBuildID string) string {
 }
 
 // DaemonManager supervises discovering, spawning, bootstrapping, and stopping
-// a detached capyd instance from the MyGo desktop app or CLI.
+// a detached novad instance from the MyGo desktop app or CLI.
 type DaemonManager struct {
 	opts ManagerOptions
 
@@ -286,7 +286,7 @@ func (m *DaemonManager) Probe(ctx context.Context) (*protocol.HealthStatus, Daem
 
 // EnsureRunning probes GET /healthz and, if the daemon is not yet running (or
 // is an idle stale build when ExpectedBuildID is configured), checks
-// daemon.lock, enforces spawn spacing, spawns a detached capyd process with
+// daemon.lock, enforces spawn spacing, spawns a detached novad process with
 // Setsid and a background reaper goroutine, and polls /healthz until ready.
 func (m *DaemonManager) EnsureRunning(ctx context.Context) (*protocol.HealthStatus, error) {
 	m.ensureMu.Lock()

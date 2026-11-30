@@ -1,4 +1,4 @@
-// Package tile implements Capy's recursive binary-split tiling surface for
+// Package tile implements Nova's recursive binary-split tiling surface for
 // Thread workspaces, supporting arbitrary row/col splits, draggable pane tabs,
 // 5-zone (center/left/right/top/bottom) drop-to-split indicators, ratio
 // persistence with double-click 50/50 reset, and per-pane maximize/restore.
@@ -7,8 +7,8 @@ package tile
 import (
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 // DragTab is the typed in-window drag payload carried when dragging a pane tab
@@ -133,7 +133,7 @@ func renderNode(
 			}
 		})
 
-		// 0.5px Capy TileDivider hairline (BorderSubtle); highlights cleanly on hover/drag
+		// 0.5px Nova TileDivider hairline (BorderSubtle); highlights cleanly on hover/drag
 		div := ui.Box(c.Key("split-div-"+node.ID)).Shrink(0)
 		if vertical {
 			div.FillWidth().Height(1)

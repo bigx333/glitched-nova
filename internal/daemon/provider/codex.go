@@ -17,7 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 
 	"github.com/google/uuid"
 )
@@ -406,8 +406,8 @@ func (a *CodexAdapter) discoverModelsLive(ctx context.Context, bin string) ([]pr
 
 		if _, err := call("initialize", map[string]any{
 			"clientInfo": map[string]any{
-				"name":    "capy",
-				"title":   "Capy",
+				"name":    "nova",
+				"title":   "Nova",
 				"version": "0.1.0",
 			},
 			"capabilities": map[string]any{
@@ -1057,8 +1057,8 @@ func (s *codexSession) notify(method string, params any) error {
 func (s *codexSession) handshake(ctx context.Context) error {
 	_, err := s.call(ctx, "initialize", map[string]any{
 		"clientInfo": map[string]any{
-			"name":    "capy",
-			"title":   "Capy",
+			"name":    "nova",
+			"title":   "Nova",
 			"version": "0.1.0",
 		},
 		"capabilities": map[string]any{
@@ -1554,7 +1554,7 @@ func (s *codexSession) RespondRequest(ctx context.Context, reqID string, resolut
 	return nil
 }
 
-// formatCodexUserInputAnswers encodes Capy's questionID -> []optionIDOrText map
+// formatCodexUserInputAnswers encodes Nova's questionID -> []optionIDOrText map
 // into Codex's ToolRequestUserInputResponse schema: { "<id>": { "answers": [...] } }.
 func formatCodexUserInputAnswers(questions []protocol.ClarifyQuestion, rawAnswers any) map[string]any {
 	byQID := normalizeAnswerMap(rawAnswers)

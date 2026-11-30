@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"capy/internal/daemon/orchestrator"
-	"capy/internal/daemon/runtime/workspace"
-	"capy/internal/protocol"
+	"glitched-nova/internal/daemon/orchestrator"
+	"glitched-nova/internal/daemon/runtime/workspace"
+	"glitched-nova/internal/protocol"
 )
 
 // --- 18. issue.* ---

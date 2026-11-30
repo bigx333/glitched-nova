@@ -214,8 +214,8 @@ func TestActionsActAsTheSnapshotNamed(t *testing.T) {
 }
 
 func TestPreloadScriptAndSecret(t *testing.T) {
-	if !strings.HasPrefix(key, "__capy_") {
-		t.Errorf("key %q does not have __capy_ prefix", key)
+	if !strings.HasPrefix(key, "__nova_") {
+		t.Errorf("key %q does not have __nova_ prefix", key)
 	}
 	pre := PreloadScript()
 	if !strings.Contains(pre, `"op":"install"`) || !strings.Contains(pre, key) || !strings.Contains(pre, secret) {

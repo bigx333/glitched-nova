@@ -18,12 +18,12 @@ import (
 	"testing"
 	"time"
 
-	"capy/internal/client"
-	"capy/internal/daemon/lifecycle"
-	"capy/internal/daemon/provider"
-	"capy/internal/daemon/sandbox"
-	"capy/internal/daemon/server"
-	"capy/internal/protocol"
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/protocol"
 )
 
 // mockSandboxAdapter implements sandbox.Adapter, sandbox.Forker, and sandbox.Snapshotter
@@ -213,7 +213,7 @@ func (m *mockSandboxAdapter) Endpoint(_ context.Context, _ map[string]string, id
 		HTTPURL:   m.targetServer.URL(),
 		WSURL:     m.targetServer.WSURL(),
 		Headers: map[string]string{
-			"X-Capy-Token": m.targetServer.Tokens().Full,
+			"X-Nova-Token": m.targetServer.Tokens().Full,
 		},
 	}, nil
 }
@@ -277,10 +277,10 @@ func initMultiHostClonedRepos(t *testing.T) (string, string) {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=Capy Test",
-			"GIT_AUTHOR_EMAIL=test@capy.local",
-			"GIT_COMMITTER_NAME=Capy Test",
-			"GIT_COMMITTER_EMAIL=test@capy.local",
+			"GIT_AUTHOR_NAME=Nova Test",
+			"GIT_AUTHOR_EMAIL=test@nova.local",
+			"GIT_COMMITTER_NAME=Nova Test",
+			"GIT_COMMITTER_EMAIL=test@nova.local",
 		)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
@@ -324,8 +324,8 @@ func TestMultiHost_HealthzAuthHeadersAndFailClosedNonLoopback(t *testing.T) {
 		t.Fatalf("expected non-loopback Start without remote auth to fail closed")
 	}
 
-	// 2. RemoteToken configured: accepts BOTH Authorization: Bearer AND X-Capy-Token
-	//    (including X-Capy-Token alongside a foreign proxy Authorization header).
+	// 2. RemoteToken configured: accepts BOTH Authorization: Bearer AND X-Nova-Token
+	//    (including X-Nova-Token alongside a foreign proxy Authorization header).
 	remoteSecret := "static-remote-secret-token-xyz"
 	dataDir := t.TempDir()
 	srv, err := server.New(server.Config{
@@ -365,27 +365,27 @@ func TestMultiHost_HealthzAuthHeadersAndFailClosedNonLoopback(t *testing.T) {
 		t.Fatalf("unexpected health metadata: %+v", health)
 	}
 
-	// Connect via X-Capy-Token while Authorization holds a separate reverse-proxy token!
+	// Connect via X-Nova-Token while Authorization holds a separate reverse-proxy token!
 	cfg := protocol.BootstrapConfig{
 		HTTPURL:         srv.URL(),
 		WSURL:           srv.WSURL(),
 		Token:           remoteSecret,
-		TokenHeader:     "X-Capy-Token",
+		TokenHeader:     "X-Nova-Token",
 		ExtraHeaders:    map[string]string{"Authorization": "Bearer edge-proxy-token"},
 		Scope:           protocol.ScopeFull,
 		ProtocolVersion: protocol.ProtocolVersion,
 	}
 	cli, err := client.New(client.Options{
 		StaticConfig: &cfg,
-		TokenHeader:  "X-Capy-Token",
+		TokenHeader:  "X-Nova-Token",
 		ExtraHeaders: map[string]string{"Authorization": "Bearer edge-proxy-token"},
 	})
 	if err != nil {
-		t.Fatalf("client.New X-Capy-Token: %v", err)
+		t.Fatalf("client.New X-Nova-Token: %v", err)
 	}
 	defer func() { _ = cli.Close() }()
 	if err := cli.Connect(ctx); err != nil {
-		t.Fatalf("client.Connect with X-Capy-Token failed: %v", err)
+		t.Fatalf("client.Connect with X-Nova-Token failed: %v", err)
 	}
 	info, err := cli.DaemonInfo(ctx)
 	if err != nil {
@@ -395,17 +395,17 @@ func TestMultiHost_HealthzAuthHeadersAndFailClosedNonLoopback(t *testing.T) {
 		t.Fatalf("unexpected DaemonInfo: %+v", info)
 	}
 
-	// Verify HTTP /api/ws-ticket also accepts X-Capy-Token.
+	// Verify HTTP /api/ws-ticket also accepts X-Nova-Token.
 	ticketReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL()+"/api/ws-ticket", nil)
 	ticketReq.Header.Set("Authorization", "Bearer foreign-proxy-token")
-	ticketReq.Header.Set("X-Capy-Token", remoteSecret)
+	ticketReq.Header.Set("X-Nova-Token", remoteSecret)
 	ticketResp, err := http.DefaultClient.Do(ticketReq)
 	if err != nil {
 		t.Fatalf("POST /api/ws-ticket: %v", err)
 	}
 	ticketResp.Body.Close()
 	if ticketResp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 for X-Capy-Token /api/ws-ticket, got %d", ticketResp.StatusCode)
+		t.Fatalf("expected 200 for X-Nova-Token /api/ws-ticket, got %d", ticketResp.StatusCode)
 	}
 }
 
@@ -458,7 +458,7 @@ func TestMultiHost_TwoDaemonE2E_PairingProxySandboxAndMoveHost(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Peer B HostPairCreate: %v", err)
 	}
-	if !strings.HasPrefix(pairCode.Code, "CAPY-") || pairCode.HostID != peerB.HostID() {
+	if !strings.HasPrefix(pairCode.Code, "NOVA-") || pairCode.HostID != peerB.HostID() {
 		t.Fatalf("unexpected pairing code: %+v", pairCode)
 	}
 
@@ -884,7 +884,7 @@ func TestMultiHost_PromptsAndPublishRealtime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ThreadContextPreview regular: %v", err)
 	}
-	for _, want := range []string{"capy_host_list", "capy_sandbox_providers", "capy_sandbox_list", "capy_sandbox_create", "capy_sandbox_start", "capy_sandbox_stop", "host_id"} {
+	for _, want := range []string{"nova_host_list", "nova_sandbox_providers", "nova_sandbox_list", "nova_sandbox_create", "nova_sandbox_start", "nova_sandbox_stop", "host_id"} {
 		if !strings.Contains(preview.SystemPrompt, want) {
 			t.Fatalf("base system prompt missing %q:\n%s", want, preview.SystemPrompt)
 		}
@@ -901,7 +901,7 @@ func TestMultiHost_PromptsAndPublishRealtime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ThreadContextPreview captain: %v", err)
 	}
-	for _, want := range []string{"capy_crew_spawn", "host_id", "capy_sandbox_create", "capy_host_list"} {
+	for _, want := range []string{"nova_crew_spawn", "host_id", "nova_sandbox_create", "nova_host_list"} {
 		if !strings.Contains(capPreview.SystemPrompt, want) {
 			t.Fatalf("captain system prompt missing %q:\n%s", want, capPreview.SystemPrompt)
 		}

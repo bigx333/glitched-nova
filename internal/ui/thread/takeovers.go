@@ -9,9 +9,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 // takeoverUIState stores ephemeral user input state for pending RuntimeRequest cards.
@@ -57,7 +57,7 @@ func renderTakeoverStack(c *ui.Context, st *state.AppState, threadID string) ui.
 		return ui.Element{}
 	}
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 
 	container := ui.Column(c.Key("takeover-stack-"+threadID)).
 		FillWidth().
@@ -89,7 +89,7 @@ func renderTakeoverStack(c *ui.Context, st *state.AppState, threadID string) ui.
 						pill := ui.ButtonBase(c.Key("tk-tab-"+r.ID)).
 							Height(24).
 							Padding(0, 8).
-							Radius(capyRadiusControl).
+							Radius(novaRadiusControl).
 							AlignItems(ui.Center).
 							Gap(5).
 							Label(takeoverShortLabel(r, idx))
@@ -228,7 +228,7 @@ func renderClarifyTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIStat
 		})
 	}
 
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	card := applyCardChrome(
 		ui.Column(c.Key("clarify-card-"+req.ID)).
 			FillWidth().
@@ -281,7 +281,7 @@ func renderClarifyTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIStat
 					row := ui.ButtonBase(c.Key(fmt.Sprintf("clarify-opt-%s-%s-%d", req.ID, q.ID, idx))).
 						FillWidth().
 						Padding(8, 10).
-						Radius(capyRadiusControl).
+						Radius(novaRadiusControl).
 						AlignItems(ui.Center).
 						Justify(ui.SpaceBetween).
 						Gap(8).
@@ -349,7 +349,7 @@ func renderClarifyTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIStat
 						Bind(&ts.OtherInputHandle).
 						Grow(1).
 						Height(28).
-						Radius(capyRadiusControl).
+						Radius(novaRadiusControl).
 						Placeholder("Type a custom answer...").
 						FontSize(12.5)
 					if inp.Changed() || otherVal != ts.ClarifyOther[req.ID][q.ID] {
@@ -371,7 +371,7 @@ func renderClarifyTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIStat
 			Children(func() {
 				ui.Button(c.Key("clarify-dismiss-"+req.ID), "Later").
 					Height(28).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					FontSize(12).
 					OnClick(func() {
 						resolveRuntimeRequest(st, threadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
@@ -383,7 +383,7 @@ func renderClarifyTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIStat
 					if step > 0 {
 						ui.Button(c.Key("clarify-prev-"+req.ID), "Back").
 							Height(28).
-							Radius(capyRadiusControl).
+							Radius(novaRadiusControl).
 							FontSize(12).
 							OnClick(func() {
 								ts.ClarifyStep[req.ID] = step - 1
@@ -393,7 +393,7 @@ func renderClarifyTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIStat
 						ui.PrimaryButton(c.Key("clarify-next-"+req.ID), "Next").
 							Height(28).
 							Padding(0, 12).
-							Radius(capyRadiusControl).
+							Radius(novaRadiusControl).
 							FontSize(12).
 							OnClick(func() {
 								ts.ClarifyStep[req.ID] = step + 1
@@ -402,7 +402,7 @@ func renderClarifyTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIStat
 						ui.PrimaryButton(c.Key("clarify-submit-"+req.ID), "Submit").
 							Height(28).
 							Padding(0, 12).
-							Radius(capyRadiusControl).
+							Radius(novaRadiusControl).
 							FontSize(12).
 							OnClick(submitClarify)
 					}
@@ -445,7 +445,7 @@ func renderPermissionTakeover(c *ui.Context, st *state.AppState, threadID string
 	// Cmd+Enter approves the active permission request.
 	c.OnWindowShortcut(ui.Cmd, ui.KeyEnter, allowNow)
 
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	card := applyCardChrome(
 		ui.Column(c.Key("perm-card-"+req.ID)).
 			FillWidth().
@@ -479,7 +479,7 @@ func renderPermissionTakeover(c *ui.Context, st *state.AppState, threadID string
 				FillWidth().
 				Padding(8, 10).
 				Gap(4).
-				Radius(capyRadiusControl).
+				Radius(novaRadiusControl).
 				Background(p.Panel).
 				Border(0.5, tk.Border1).
 				Children(func() {
@@ -504,7 +504,7 @@ func renderPermissionTakeover(c *ui.Context, st *state.AppState, threadID string
 					denyBtn := ui.ButtonBase(c.Key("perm-deny-"+req.ID)).
 						Height(28).
 						Padding(0, 10).
-						Radius(capyRadiusControl).
+						Radius(novaRadiusControl).
 						Background(p.DangerSoft).
 						Border(0.5, tk.Destructive.Alpha(0.32)).
 						AlignItems(ui.Center).
@@ -519,7 +519,7 @@ func renderPermissionTakeover(c *ui.Context, st *state.AppState, threadID string
 
 					ui.Button(c.Key("perm-later-"+req.ID), "Later").
 						Height(28).
-						Radius(capyRadiusControl).
+						Radius(novaRadiusControl).
 						FontSize(12).
 						OnClick(deferLater)
 				})
@@ -527,14 +527,14 @@ func renderPermissionTakeover(c *ui.Context, st *state.AppState, threadID string
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 					ui.Button(c.Key("perm-always-"+req.ID), "Always allow").
 						Height(28).
-						Radius(capyRadiusControl).
+						Radius(novaRadiusControl).
 						FontSize(12).
 						OnClick(alwaysAllow)
 
 					allowBtn := ui.ButtonBase(c.Key("perm-allow-"+req.ID)).
 						Height(28).
 						Padding(0, 12).
-						Radius(capyRadiusControl).
+						Radius(novaRadiusControl).
 						Background(p.Accent).
 						Border(0.5, tk.PrimarySolidBorder).
 						InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.14)).
@@ -580,7 +580,7 @@ func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 		})
 	}
 
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	card := applyCardChrome(
 		ui.Column(c.Key("env-card-"+req.ID)).
 			FillWidth().
@@ -609,7 +609,7 @@ func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 			ui.Row(c.Key("env-file-note-"+req.ID)).
 				FillWidth().
 				Padding(6, 8).
-				Radius(capyRadiusControl).
+				Radius(novaRadiusControl).
 				Background(p.InfoSoft).
 				AlignItems(ui.Center).
 				Gap(6).
@@ -650,7 +650,7 @@ func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 							linkBtn := ui.ButtonBase(c.Key("env-url-"+req.ID+"-"+f.Key)).
 								Height(20).
 								Padding(0, 6).
-								Radius(capyRadiusControl).
+								Radius(novaRadiusControl).
 								AlignItems(ui.Center).
 								Gap(3).
 								Label(urlTarget)
@@ -671,7 +671,7 @@ func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 					inp := ui.TextInput(c.Key("env-in-"+req.ID+"-"+f.Key), &val).
 						Grow(1).
 						Height(28).
-						Radius(capyRadiusControl).
+						Radius(novaRadiusControl).
 						Placeholder("Enter " + f.Key).
 						FontSize(12.5)
 					if f.Secret && !revealed {
@@ -687,7 +687,7 @@ func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 						}
 						ui.Button(c.Key("env-rev-"+req.ID+"-"+f.Key), lbl).
 							Height(28).
-							Radius(capyRadiusControl).
+							Radius(novaRadiusControl).
 							FontSize(11.5).
 							OnClick(func() {
 								ts.EnvReveals[req.ID][f.Key] = !revealed
@@ -706,7 +706,7 @@ func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 			Children(func() {
 				ui.Button(c.Key("env-later-"+req.ID), "Later").
 					Height(28).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					FontSize(12).
 					OnClick(func() {
 						resolveRuntimeRequest(st, threadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
@@ -717,7 +717,7 @@ func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 					ui.Button(c.Key("env-save-project-"+req.ID), "Save to Project").
 						Height(28).
-						Radius(capyRadiusControl).
+						Radius(novaRadiusControl).
 						FontSize(12).
 						OnClick(func() {
 							saveEnv(protocol.EnvScopeProject)
@@ -726,7 +726,7 @@ func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 					ui.PrimaryButton(c.Key("env-save-thread-"+req.ID), "Save to Thread").
 						Height(28).
 						Padding(0, 12).
-						Radius(capyRadiusControl).
+						Radius(novaRadiusControl).
 						FontSize(12).
 						OnClick(func() {
 							saveEnv(protocol.EnvScopeThread)

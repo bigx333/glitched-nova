@@ -7,17 +7,17 @@ import (
 	"strings"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
-// registerMultiHostTools registers Capy MCP tools for cross-machine and
+// registerMultiHostTools registers Nova MCP tools for cross-machine and
 // BYOA/K sandbox discovery and lifecycle management. Every tool invokes only
 // ScopeAgent-allowed daemon RPCs and strictly redacts credentials, tokens,
 // network addresses, and internal URLs from responses.
 func (s *Server) registerMultiHostTools() {
 	s.registerTool(
-		"capy_host_list",
-		"List available Capy hosts (local machine, paired remote machines, and managed sandboxes) with redacted status, platform, and capability summaries.",
+		"nova_host_list",
+		"List available Nova hosts (local machine, paired remote machines, and managed sandboxes) with redacted status, platform, and capability summaries.",
 		objSchema(map[string]any{
 			"kind": enumSchema("string", "Optional host kind filter.", "local", "machine", "sandbox"),
 		}),
@@ -25,14 +25,14 @@ func (s *Server) registerMultiHostTools() {
 	)
 
 	s.registerTool(
-		"capy_sandbox_providers",
+		"nova_sandbox_providers",
 		"List available BYOA/K sandbox providers with configuration status, capabilities, and compute sizes (credentials are never exposed).",
 		objSchema(map[string]any{}),
 		s.handleSandboxProviders,
 	)
 
 	s.registerTool(
-		"capy_sandbox_list",
+		"nova_sandbox_list",
 		"List existing managed sandboxes with provider, status, and linked host ID.",
 		objSchema(map[string]any{
 			"provider_id": enumSchema("string", "Optional sandbox provider ID filter.", "boat", "docker", "daytona", "sprites", "e2b"),
@@ -43,7 +43,7 @@ func (s *Server) registerMultiHostTools() {
 	)
 
 	s.registerTool(
-		"capy_sandbox_create",
+		"nova_sandbox_create",
 		"Provision a new managed sandbox host on demand using a configured BYOA/K sandbox provider.",
 		objSchema(map[string]any{
 			"provider_id": enumSchema("string", "Sandbox provider ID.", "boat", "docker", "daytona", "sprites", "e2b"),
@@ -61,7 +61,7 @@ func (s *Server) registerMultiHostTools() {
 	)
 
 	s.registerTool(
-		"capy_sandbox_start",
+		"nova_sandbox_start",
 		"Start or resume a stopped managed sandbox by sandbox ID or host ID.",
 		objSchema(map[string]any{
 			"sandbox_id":  strSchema("Target sandbox ID to start."),
@@ -76,7 +76,7 @@ func (s *Server) registerMultiHostTools() {
 	)
 
 	s.registerTool(
-		"capy_sandbox_stop",
+		"nova_sandbox_stop",
 		"Stop (pause) a running managed sandbox by sandbox ID or host ID.",
 		objSchema(map[string]any{
 			"sandbox_id":  strSchema("Target sandbox ID to stop."),
@@ -610,7 +610,7 @@ func isSameHost(currentHostID string, target protocol.Host) bool {
 	return cur == target.ID
 }
 
-// permissionModeRank orders Capy permission modes from least privileged (0)
+// permissionModeRank orders Nova permission modes from least privileged (0)
 // to most privileged (3) for downward-only ceiling enforcement:
 //
 //	plan (0) < supervised/ask (1) < auto_edit (2) < full_access (3)

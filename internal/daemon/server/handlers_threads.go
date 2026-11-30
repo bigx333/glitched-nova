@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"capy/internal/daemon/hosts"
-	"capy/internal/daemon/runtime/git"
-	"capy/internal/protocol"
+	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/runtime/git"
+	"glitched-nova/internal/protocol"
 )
 
 // --- 2. project.* ---

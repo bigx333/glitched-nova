@@ -14,7 +14,7 @@ const (
 	HintDelete HintOp = "delete"
 )
 
-// Table constants for CDC invalidation hints matching Capy's local SQLite schema.
+// Table constants for CDC invalidation hints matching Nova's local SQLite schema.
 const (
 	TableProjects         = "projects"
 	TableProjectRepos     = "project_repos"

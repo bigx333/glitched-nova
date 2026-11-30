@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 // CheckoutIdentity resolves canonical checkout metadata via

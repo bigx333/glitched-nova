@@ -17,8 +17,8 @@ import (
 
 	"github.com/coder/websocket"
 
-	"capy/internal/daemon/lifecycle"
-	"capy/internal/protocol"
+	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/protocol"
 )
 
 type mockDaemon struct {
@@ -759,8 +759,8 @@ func TestClientTokenHeaderAndExtraHeaders(t *testing.T) {
 		mu.Lock()
 		wsHeaders = r.Header.Clone()
 		mu.Unlock()
-		if r.Header.Get("X-Capy-Token") != "capy-remote-secret" {
-			http.Error(w, "missing X-Capy-Token", http.StatusUnauthorized)
+		if r.Header.Get("X-Nova-Token") != "nova-remote-secret" {
+			http.Error(w, "missing X-Nova-Token", http.StatusUnauthorized)
 			return
 		}
 		if r.Header.Get("Authorization") != "Bearer edge-proxy-token" {
@@ -797,7 +797,7 @@ func TestClientTokenHeaderAndExtraHeaders(t *testing.T) {
 		mu.Lock()
 		uploadHeaders = r.Header.Clone()
 		mu.Unlock()
-		if r.Header.Get("X-Capy-Token") != "capy-remote-secret" {
+		if r.Header.Get("X-Nova-Token") != "nova-remote-secret" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -808,7 +808,7 @@ func TestClientTokenHeaderAndExtraHeaders(t *testing.T) {
 		mu.Lock()
 		downloadHeader = r.Header.Clone()
 		mu.Unlock()
-		if r.Header.Get("X-Capy-Token") != "capy-remote-secret" {
+		if r.Header.Get("X-Nova-Token") != "nova-remote-secret" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -824,9 +824,9 @@ func TestClientTokenHeaderAndExtraHeaders(t *testing.T) {
 		StaticConfig: &protocol.BootstrapConfig{
 			HTTPURL: srv.URL,
 			WSURL:   wsURL,
-			Token:   "capy-remote-secret",
+			Token:   "nova-remote-secret",
 		},
-		TokenHeader: "X-Capy-Token",
+		TokenHeader: "X-Nova-Token",
 		ExtraHeaders: map[string]string{
 			"Authorization":           "Bearer edge-proxy-token",
 			"X-Daytona-Preview-Token": "preview-123",
@@ -841,7 +841,7 @@ func TestClientTokenHeaderAndExtraHeaders(t *testing.T) {
 	defer cancel()
 
 	if err := c.Connect(ctx); err != nil {
-		t.Fatalf("Connect with X-Capy-Token + ExtraHeaders failed: %v", err)
+		t.Fatalf("Connect with X-Nova-Token + ExtraHeaders failed: %v", err)
 	}
 	hosts, err := c.HostList(ctx, protocol.HostListParams{})
 	if err != nil || len(hosts.Hosts) != 1 || hosts.Hosts[0].ID != "h1" {
@@ -869,8 +869,8 @@ func TestClientTokenHeaderAndExtraHeaders(t *testing.T) {
 		"upload":   uploadHeaders,
 		"download": downloadHeader,
 	} {
-		if h.Get("X-Capy-Token") != "capy-remote-secret" {
-			t.Fatalf("%s missing X-Capy-Token: %v", name, h)
+		if h.Get("X-Nova-Token") != "nova-remote-secret" {
+			t.Fatalf("%s missing X-Nova-Token: %v", name, h)
 		}
 		if h.Get("Authorization") != "Bearer edge-proxy-token" {
 			t.Fatalf("%s missing edge Authorization: %v", name, h)

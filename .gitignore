@@ -5,8 +5,8 @@
 *.dmg
 *.exe
 mygo_windows_*.syso
-/capy
-/capyd
+/nova
+/novad
 
 # Local databases & runtime files
 *.sqlite

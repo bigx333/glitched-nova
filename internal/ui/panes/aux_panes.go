@@ -9,9 +9,9 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 // --- PaneSetup (Project setup scripts, execution log, Run Setup again) ---
@@ -143,7 +143,7 @@ func (m *Manager) renderSetup(c *ui.Context, st *state.AppState, threadID string
 		Background(p.Panel)
 
 	root.Children(func() {
-		tk := capyStyle(p)
+		tk := novaStyle(p)
 		paneToolbar(c, "setup-bar-"+key, func() {
 			theme.Icon(c, "wrench.and.screwdriver", 13, tk.Muted1)
 			ui.Text(c, "Project Setup").FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
@@ -181,10 +181,10 @@ func (m *Manager) renderSetup(c *ui.Context, st *state.AppState, threadID string
 			Gap(12).
 			Children(func() {
 				// Setup scripts & hooks card
-				capyCard(c, "setup-scripts-"+key, tk).
+				novaCard(c, "setup-scripts-"+key, tk).
 					Padding(4, 0, 10, 0).
 					Children(func() {
-						capySectionHeader(c, "Setup scripts", tk, func() {
+						novaSectionHeader(c, "Setup scripts", tk, func() {
 							if ss.setup.Version > 0 {
 								theme.Badge(c, fmt.Sprintf("v%d", ss.setup.Version), tk.Muted2, tk.Secondary)
 							}
@@ -201,7 +201,7 @@ func (m *Manager) renderSetup(c *ui.Context, st *state.AppState, threadID string
 								Gap(3).
 								Children(func() {
 									ui.Text(c, hook.Name).FontSize(12.5).FontWeight(500).TextColor(p.Text)
-									ui.Row(c).FillWidth().Padding(6, 8).Radius(capyRadiusControl).Background(p.Panel).Border(0.5, tk.Border1).Children(func() {
+									ui.Row(c).FillWidth().Padding(6, 8).Radius(novaRadiusControl).Background(p.Panel).Border(0.5, tk.Border1).Children(func() {
 										ui.Text(c, hook.Command).Font("monospace").FontSize(12).TextColor(tk.Muted1)
 									})
 								})
@@ -209,7 +209,7 @@ func (m *Manager) renderSetup(c *ui.Context, st *state.AppState, threadID string
 						if ss.setup.InstallScript != "" {
 							ui.Column(c).FillWidth().Padding(6, 12).Gap(3).Children(func() {
 								ui.Text(c, "Install script").FontSize(12.5).FontWeight(500).TextColor(p.Text)
-								ui.Row(c).FillWidth().Padding(6, 8).Radius(capyRadiusControl).Background(p.Panel).Border(0.5, tk.Border1).Children(func() {
+								ui.Row(c).FillWidth().Padding(6, 8).Radius(novaRadiusControl).Background(p.Panel).Border(0.5, tk.Border1).Children(func() {
 									ui.Text(c, ss.setup.InstallScript).Font("monospace").FontSize(12).TextColor(tk.Muted1)
 								})
 							})
@@ -217,7 +217,7 @@ func (m *Manager) renderSetup(c *ui.Context, st *state.AppState, threadID string
 						if ss.setup.RunScript != "" {
 							ui.Column(c).FillWidth().Padding(6, 12).Gap(3).Children(func() {
 								ui.Text(c, "Dev run script").FontSize(12.5).FontWeight(500).TextColor(p.Text)
-								ui.Row(c).FillWidth().Padding(6, 8).Radius(capyRadiusControl).Background(p.Panel).Border(0.5, tk.Border1).Children(func() {
+								ui.Row(c).FillWidth().Padding(6, 8).Radius(novaRadiusControl).Background(p.Panel).Border(0.5, tk.Border1).Children(func() {
 									ui.Text(c, ss.setup.RunScript).Font("monospace").FontSize(12).TextColor(tk.Muted1)
 								})
 							})
@@ -225,10 +225,10 @@ func (m *Manager) renderSetup(c *ui.Context, st *state.AppState, threadID string
 					})
 
 				// Live execution log output card
-				capyCard(c, "setup-log-"+key, tk).
+				novaCard(c, "setup-log-"+key, tk).
 					Padding(4, 0, 10, 0).
 					Children(func() {
-						capySectionHeader(c, "Execution log", tk, func() {
+						novaSectionHeader(c, "Execution log", tk, func() {
 							if ss.running {
 								theme.Spinner(c, 12, tk.PrimaryInk)
 							}
@@ -241,7 +241,7 @@ func (m *Manager) renderSetup(c *ui.Context, st *state.AppState, threadID string
 							FillWidth().
 							Padding(8, 12).
 							Margin(4, 10, 0, 10).
-							Radius(capyRadiusControl).
+							Radius(novaRadiusControl).
 							Background(p.Panel).
 							Border(0.5, tk.Border1).
 							Children(func() {
@@ -331,7 +331,7 @@ func (m *Manager) renderNestedThreadPane(c *ui.Context, st *state.AppState, pare
 		Background(p.Panel)
 
 	root.Children(func() {
-		tk := capyStyle(p)
+		tk := novaStyle(p)
 		paneToolbar(c, "nested-bar-"+key, func() {
 			theme.Icon(c, iconName, 13, tk.Muted1)
 			ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(p.Text).Grow(1).SingleLine()
@@ -376,7 +376,7 @@ func (m *Manager) renderNestedThreadPane(c *ui.Context, st *state.AppState, pare
 								ui.Column(c).
 									MaxWidthPercent(80).
 									Padding(8, 12).
-									Radius(capyRadiusCard).
+									Radius(novaRadiusCard).
 									Background(tk.Secondary).
 									Children(func() {
 										ui.Text(c, msg.Text).FontSize(13).FontWeight(450).TextColor(p.Text)
@@ -402,7 +402,7 @@ func (m *Manager) renderNestedThreadPane(c *ui.Context, st *state.AppState, pare
 									FillWidth().
 									MinHeight(28).
 									Padding(4, 8).
-									Radius(capyRadiusControl).
+									Radius(novaRadiusControl).
 									Background(tk.Card).
 									Border(0.5, tk.Border1).
 									AlignItems(ui.Center).
@@ -434,7 +434,7 @@ func (m *Manager) renderNestedThreadPane(c *ui.Context, st *state.AppState, pare
 				inp := ui.TextInput(c.Key("nested-in-"+key), &aux.draftMessage).
 					Bind(&aux.draftInput).
 					Height(28).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					Placeholder("Message " + title + "...").
 					Grow(1)
 				sendFn := func() {
@@ -485,7 +485,7 @@ func (m *Manager) renderPR(c *ui.Context, st *state.AppState, threadID string, t
 		Background(p.Panel)
 
 	root.Children(func() {
-		tk := capyStyle(p)
+		tk := novaStyle(p)
 		paneToolbar(c, "pr-bar-"+key, func() {
 			theme.Icon(c, "arrow.triangle.pull", 13, tk.Muted1)
 			hdr := "Pull Request"
@@ -542,10 +542,10 @@ func (m *Manager) renderPR(c *ui.Context, st *state.AppState, threadID string, t
 
 				// CI Checks compact rows
 				if len(pr.Checks) > 0 {
-					capyCard(c, "pr-checks-"+key, tk).
+					novaCard(c, "pr-checks-"+key, tk).
 						Padding(4, 0, 8, 0).
 						Children(func() {
-							capySectionHeader(c, "CI checks", tk, func() {
+							novaSectionHeader(c, "CI checks", tk, func() {
 								theme.Badge(c, fmt.Sprintf("%d", len(pr.Checks)), tk.Muted2, tk.Secondary)
 							})
 							for i, chk := range pr.Checks {
@@ -583,7 +583,7 @@ func (m *Manager) renderPR(c *ui.Context, st *state.AppState, threadID string, t
 					body = pr.GuideSummary
 				}
 				if body != "" {
-					capyCard(c, "pr-body-"+key, tk).
+					novaCard(c, "pr-body-"+key, tk).
 						Padding(12, 14).
 						Children(func() {
 							markdown.View(c.Key("pr-md-"+key), body, &m.mdOpts).FillWidth()
@@ -632,7 +632,7 @@ func (m *Manager) renderIssue(c *ui.Context, st *state.AppState, threadID string
 		Background(p.Panel)
 
 	root.Children(func() {
-		tk := capyStyle(p)
+		tk := novaStyle(p)
 		paneToolbar(c, "issue-bar-"+key, func() {
 			theme.Icon(c, "circle.inset.filled", 13, tk.Muted1)
 			hdr := "Issue"
@@ -679,7 +679,7 @@ func (m *Manager) renderIssue(c *ui.Context, st *state.AppState, threadID string
 				})
 
 				if issue.Description != "" {
-					capyCard(c, "issue-desc-"+key, tk).
+					novaCard(c, "issue-desc-"+key, tk).
 						Padding(12, 14).
 						Children(func() {
 							markdown.View(c.Key("issue-md-"+key), issue.Description, &m.mdOpts).FillWidth()
@@ -697,7 +697,7 @@ func (m *Manager) renderIssue(c *ui.Context, st *state.AppState, threadID string
 
 func (m *Manager) renderCaptainIssues(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, leafID string, _ bool) ui.Element {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	key := paneKey(threadID, tab.ID)
 	scroll := m.scrollFor(key)
 
@@ -754,7 +754,7 @@ func (m *Manager) renderCaptainIssues(c *ui.Context, st *state.AppState, threadI
 						Padding(7, 10).
 						AlignItems(ui.Center).
 						Gap(8).
-						Radius(capyRadiusCard).
+						Radius(novaRadiusCard).
 						Background(tk.Card).
 						Border(0.5, tk.CardBorder)
 					if row.Hovered() {

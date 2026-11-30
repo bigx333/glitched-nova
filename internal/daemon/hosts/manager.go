@@ -17,11 +17,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"capy/internal/client"
-	"capy/internal/daemon/lifecycle"
-	"capy/internal/daemon/runtime/git"
-	"capy/internal/daemon/store"
-	"capy/internal/protocol"
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/daemon/runtime/git"
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
 )
 
 const (
@@ -341,7 +341,7 @@ func (m *Manager) AddHost(ctx context.Context, params protocol.HostAddParams) (p
 			return protocol.Host{}, errors.New("hosts: ssh.target is required for ssh transport")
 		}
 		if h.SSH.RemotePort <= 0 {
-			h.SSH.RemotePort = DefaultRemoteCapydPort
+			h.SSH.RemotePort = DefaultRemoteNovadPort
 		}
 	case protocol.HostTransportDirect, protocol.HostTransportTailscale, protocol.HostTransportSandbox:
 		if h.HTTPURL != "" || h.Address != "" {
@@ -964,7 +964,7 @@ func (m *Manager) Connect(ctx context.Context, hostID string) (protocol.Host, er
 }
 
 // Disconnect cleanly stops the peer client, fan-in stream, and any local SSH tunnel
-// for hostID (leaving the remote capyd running!).
+// for hostID (leaving the remote novad running!).
 func (m *Manager) Disconnect(ctx context.Context, hostID string) (protocol.Host, error) {
 	hostID = strings.TrimSpace(hostID)
 	if m.IsLocalHost(hostID) {
@@ -1081,7 +1081,7 @@ func (m *Manager) ProxyStream(ctx context.Context, hostID, method string, params
 	return cli.Subscribe(ctx, method, params)
 }
 
-// PairRedeem exchanges a short-lived single-use pairing code with a remote capyd via
+// PairRedeem exchanges a short-lived single-use pairing code with a remote novad via
 // POST /api/pair/redeem, verifies its /healthz hostId, saves the paired host record,
 // caches its secret, and returns the saved Host alongside the minted long-lived token.
 func (m *Manager) PairRedeem(ctx context.Context, address, code, name string) (protocol.Host, string, error) {
@@ -1197,10 +1197,10 @@ func (m *Manager) PairRedeem(ctx context.Context, address, code, name string) (p
 	return m.enrichHost(saved), redeemRes.Token, nil
 }
 
-// DiscoverTailscale runs local Tailscale peer discovery and optional capyd probing.
+// DiscoverTailscale runs local Tailscale peer discovery and optional novad probing.
 func (m *Manager) DiscoverTailscale(ctx context.Context, params protocol.HostDiscoverTailscaleParams) (protocol.HostDiscoverTailscaleResult, error) {
 	return DiscoverTailscaleDetailed(ctx, TailscaleDiscoverOptions{
-		ProbeCapy:  params.ProbeCapy,
+		ProbeNova:  params.ProbeNova,
 		Port:       params.Port,
 		HTTPClient: m.httpClient,
 	})
@@ -1282,7 +1282,7 @@ func (m *Manager) stopPeer(pc *peerConn) {
 func (m *Manager) verifyRemoteIdentity(ctx context.Context, host protocol.Host, httpURL string, extraHeaders map[string]string) (protocol.HealthStatus, int64, error) {
 	var proxyHeaders map[string]string
 	// Never transmit daemon bearer tokens on /healthz; sandbox edge proxies may require
-	// non-capyd edge routing headers when host.Kind == HostKindSandbox.
+	// non-novad edge routing headers when host.Kind == HostKindSandbox.
 	if host.Kind == protocol.HostKindSandbox && len(extraHeaders) > 0 {
 		proxyHeaders = extraHeaders
 	}

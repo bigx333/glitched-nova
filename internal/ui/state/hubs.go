@@ -5,11 +5,11 @@ import (
 	"strings"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
-// HubProfileView is a pure UI value describing a saved Capy hub (either the
-// local Mac daemon or a remote always-on VPS capyd control server).
+// HubProfileView is a pure UI value describing a saved Nova hub (either the
+// local Mac daemon or a remote always-on VPS novad control server).
 type HubProfileView struct {
 	ID          string
 	Name        string
@@ -25,7 +25,7 @@ type HubProfileView struct {
 }
 
 // HubConnectParams carries user-supplied parameters to test or add and connect
-// to a remote VPS Capy hub via a one-time pairing code or bearer token.
+// to a remote VPS Nova hub via a one-time pairing code or bearer token.
 type HubConnectParams struct {
 	Name        string
 	Address     string
@@ -37,7 +37,7 @@ type HubConnectParams struct {
 
 // HubController abstracts multi-hub management (listing, hot-switching, pairing,
 // testing, removing remote hubs, and optionally joining the current VPS hub as
-// a peer). Implemented by cmd/capy and mocked in UI tests.
+// a peer). Implemented by cmd/nova and mocked in UI tests.
 type HubController interface {
 	ListHubs(ctx context.Context) ([]HubProfileView, string, error)
 	SwitchHub(ctx context.Context, hubID string) error

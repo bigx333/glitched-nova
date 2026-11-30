@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 var (

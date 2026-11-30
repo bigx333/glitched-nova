@@ -9,9 +9,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 type sandboxCredDraft struct {
@@ -279,7 +279,7 @@ func (p *Pages) renderSettingsMachinesAndSandboxes(c *ui.Context, st *state.AppS
 
 func (p *Pages) renderActiveHubCard(c *ui.Context, st *state.AppState, q string) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	ss := &p.Settings
 
 	toggleLbl := "Connect to VPS / Remote Hub"
@@ -288,7 +288,7 @@ func (p *Pages) renderActiveHubCard(c *ui.Context, st *state.AppState, q string)
 		toggleLbl = "Close form"
 		toggleIcon = "xmark"
 	}
-	capySectionHeading(c, "Active Hub (Control Server)", func() {
+	novaSectionHeading(c, "Active Hub (Control Server)", func() {
 		primaryActionButton(c, "hub-connect-toggle", toggleIcon, toggleLbl, func() {
 			ss.ShowConnectHub = !ss.ShowConnectHub
 			if !ss.ShowConnectHub {
@@ -463,7 +463,7 @@ func (p *Pages) renderActiveHubCard(c *ui.Context, st *state.AppState, q string)
 
 func (p *Pages) renderConnectHubForm(c *ui.Context, st *state.AppState) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	ss := &p.Settings
 
 	buildParams := func(activate bool) state.HubConnectParams {
@@ -494,7 +494,7 @@ func (p *Pages) renderConnectHubForm(c *ui.Context, st *state.AppState) {
 
 		if ss.ConnectHubMode == 0 {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.TextInput(c.Key("hub-pair-code"), &ss.HubDraftPairingCode).Grow(1).Height(28).Placeholder("CAPY-XXXX-XXXX").Label("Hub pairing code")
+				ui.TextInput(c.Key("hub-pair-code"), &ss.HubDraftPairingCode).Grow(1).Height(28).Placeholder("NOVA-XXXX-XXXX").Label("Hub pairing code")
 			})
 		} else {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
@@ -631,7 +631,7 @@ func (p *Pages) renderConnectHubForm(c *ui.Context, st *state.AppState) {
 
 func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q string) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	ss := &p.Settings
 	services := c.Services()
 	isRemoteHub := st.IsRemoteHub()
@@ -645,7 +645,7 @@ func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q stri
 		sectionTitle = fmt.Sprintf("Hub server (%s)", hostName)
 	}
 
-	capySectionHeading(c, sectionTitle, nil)
+	novaSectionHeading(c, sectionTitle, nil)
 	if isRemoteHub {
 		ui.Text(c, "Threads created on this host run directly on your connected VPS hub.").
 			FontSize(12).
@@ -657,14 +657,14 @@ func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q stri
 		awakeSub := "Prevent macOS idle sleep while local agent runs are active."
 		clonePlaceholder := "~/Projects"
 		wtTitle := "Local storage path for thread git worktrees."
-		wtPlaceholder := "~/.capy-local/worktrees"
+		wtPlaceholder := "~/.glitched-nova/worktrees"
 		savedToast := "Local machine settings updated"
 		if isRemoteHub {
 			awakeTitle = "Hub keep-awake"
 			awakeSub = "Prevent the connected hub server from idling while agent runs are active."
 			clonePlaceholder = "/srv/repos"
 			wtTitle = "Storage path on the hub server for thread git worktrees."
-			wtPlaceholder = "/var/lib/capy/worktrees"
+			wtPlaceholder = "/var/lib/nova/worktrees"
 			savedToast = "Hub server settings updated"
 		}
 		settingRowItem(c, "dev-awake", awakeTitle, awakeSub, "keep awake sleep caffeinate hub", q, func() {
@@ -682,7 +682,7 @@ func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q stri
 				st.PushToast(state.ToastSuccess, "Saved", savedToast)
 			})
 		})
-		settingRowItem(c, "dev-share", "Machine pairing", "Generate a one-time pairing code so another Capy desktop can connect to this daemon.", "share pair pairing code remote host", q, func() {
+		settingRowItem(c, "dev-share", "Machine pairing", "Generate a one-time pairing code so another Nova desktop can connect to this daemon.", "share pair pairing code remote host", q, func() {
 			label := "Share this machine"
 			if ss.PairCodeCreating {
 				label = "Generating…"
@@ -695,7 +695,7 @@ func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q stri
 				var pair protocol.HostPairCode
 				runRPC(st, func(ctx context.Context) error {
 					return st.Backend.Call(ctx, protocol.MethodHostPairCreate, protocol.HostPairCreateParams{
-						Label: "Capy Desktop",
+						Label: "Glitched Nova Desktop",
 					}, &pair)
 				}, func(err error) {
 					ss.PairCodeCreating = false
@@ -754,7 +754,7 @@ func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q stri
 
 func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q string) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	ss := &p.Settings
 
 	var machines []protocol.Host
@@ -767,7 +767,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 		}
 	}
 
-	capySectionHeading(c, "Remote computers", func() {
+	novaSectionHeading(c, "Remote computers", func() {
 		if st.IsRemoteHub() && st.Hubs != nil {
 			peerLbl := "Pair this MacBook as a peer"
 			if ss.PeerJoinBusy {
@@ -811,7 +811,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 			var res protocol.HostDiscoverTailscaleResult
 			runRPC(st, func(ctx context.Context) error {
 				return st.Backend.Call(ctx, protocol.MethodHostDiscoverTailscale, protocol.HostDiscoverTailscaleParams{
-					ProbeCapy: true,
+					ProbeNova: true,
 				}, &res)
 			}, func(err error) {
 				ss.TailscaleScanning = false
@@ -877,7 +877,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 					ui.Row(c.Key("ts-peer-"+nonEmpty(pr.ID, pr.HostName))).
 						FillWidth().
 						Padding(8, 10).
-						Radius(capyRadiusControl).
+						Radius(novaRadiusControl).
 						Background(tk.Card).
 						Border(0.5, tk.Border1).
 						AlignItems(ui.Center).
@@ -892,8 +892,8 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 									}
 									ui.Box(c).Size(7, 7).Radius(3.5).Background(dotColor).Shrink(0)
 									ui.Text(c, nonEmpty(pr.HostName, pr.DNSName)).FontSize(12.5).FontWeight(500).TextColor(pal.Text)
-									if pr.CapyDetected {
-										theme.Badge(c, "capyd", tk.Success, pal.SuccessSoft)
+									if pr.NovaDetected {
+										theme.Badge(c, "novad", tk.Success, pal.SuccessSoft)
 									}
 									if pr.OS != "" {
 										theme.Badge(c, pr.OS, tk.Muted1, tk.Secondary)
@@ -1081,7 +1081,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 
 func (p *Pages) renderAddMachineForm(c *ui.Context, st *state.AppState) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	ss := &p.Settings
 
 	ui.Column(c.Key("mach-add-form")).FillWidth().Padding(14, 16).Background(tk.Section).Gap(10).Children(func() {
@@ -1160,7 +1160,7 @@ func (p *Pages) renderAddMachineForm(c *ui.Context, st *state.AppState) {
 			})
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.TextInput(c.Key("mach-dir-token"), &ss.MachineDraftToken).Grow(1).Height(28).Password().Placeholder("Remote token (optional with pair code)").Label("Remote token")
-				ui.TextInput(c.Key("mach-dir-pair"), &ss.MachineDraftPairCode).Width(190).Height(28).Placeholder("Pair code (CAPY-XXXX-XXXX)").Label("Pairing code")
+				ui.TextInput(c.Key("mach-dir-pair"), &ss.MachineDraftPairCode).Width(190).Height(28).Placeholder("Pair code (NOVA-XXXX-XXXX)").Label("Pairing code")
 				primaryActionButton(c, "mach-save-direct", "plus", "Save machine", func() {
 					name := strings.TrimSpace(ss.MachineDraftName)
 					addr := strings.TrimSpace(ss.MachineDraftAddress)
@@ -1256,12 +1256,12 @@ func (p *Pages) renderAddMachineForm(c *ui.Context, st *state.AppState) {
 
 func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q string) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	ss := &p.Settings
 
 	providers := mergedSandboxProviders(st)
 
-	capySectionHeading(c, "Sandbox providers (BYOA/K)", nil)
+	novaSectionHeading(c, "Sandbox providers (BYOA/K)", nil)
 	dividedSettingsCard(c, "set-sb-providers-card", func() {
 		for _, sp := range providers {
 			prov := sp
@@ -1463,10 +1463,10 @@ func updateSandboxProviderCredStatus(st *state.AppState, id protocol.SandboxProv
 
 func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q string) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	ss := &p.Settings
 
-	capySectionHeading(c, "Managed sandboxes", func() {
+	novaSectionHeading(c, "Managed sandboxes", func() {
 		subtleActionButton(c, "sb-refresh", "arrow.clockwise", "Refresh", false, func() {
 			fetchMachinesAndSandboxes(st, ss, true)
 		})
@@ -1661,7 +1661,7 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 
 func (p *Pages) renderNewSandboxForm(c *ui.Context, st *state.AppState) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	ss := &p.Settings
 
 	if ss.NewSandboxProviderIdx < 0 || ss.NewSandboxProviderIdx >= len(canonicalSandboxOrder) {
@@ -1750,7 +1750,7 @@ func (p *Pages) renderNewSandboxForm(c *ui.Context, st *state.AppState) {
 	})
 }
 
-func hostStatusDisplay(pal theme.Palette, tk capyTokens, status protocol.HostStatus) (string, ui.Color, ui.Color) {
+func hostStatusDisplay(pal theme.Palette, tk novaTokens, status protocol.HostStatus) (string, ui.Color, ui.Color) {
 	switch status {
 	case protocol.HostStatusOnline:
 		return "Online", tk.Success, pal.SuccessSoft
@@ -1765,7 +1765,7 @@ func hostStatusDisplay(pal theme.Palette, tk capyTokens, status protocol.HostSta
 	}
 }
 
-func sandboxStateColors(pal theme.Palette, tk capyTokens, stateStr string) (ui.Color, ui.Color) {
+func sandboxStateColors(pal theme.Palette, tk novaTokens, stateStr string) (ui.Color, ui.Color) {
 	switch strings.ToLower(strings.TrimSpace(stateStr)) {
 	case "running":
 		return tk.Success, pal.SuccessSoft

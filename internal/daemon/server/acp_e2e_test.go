@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"capy/internal/daemon/provider"
-	"capy/internal/protocol"
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/protocol"
 )
 
 // TestHelperServerACPProcess emulates `agy acp --stdio` for end-to-end daemon server tests.
 func TestHelperServerACPProcess(t *testing.T) {
-	if os.Getenv("CAPY_SERVER_ACP_HELPER") != "1" {
+	if os.Getenv("NOVA_SERVER_ACP_HELPER") != "1" {
 		return
 	}
 	var args []string
@@ -104,7 +104,7 @@ func TestHelperServerACPProcess(t *testing.T) {
 				MCPServers json.RawMessage `json:"mcpServers"`
 			}
 			_ = json.Unmarshal(msg.Params, &p)
-			if path := os.Getenv("CAPY_SERVER_ACP_MCP_FILE"); path != "" && len(p.MCPServers) > 2 {
+			if path := os.Getenv("NOVA_SERVER_ACP_MCP_FILE"); path != "" && len(p.MCPServers) > 2 {
 				_ = os.WriteFile(path, p.MCPServers, 0o600)
 			}
 			writeFrame(map[string]any{
@@ -129,7 +129,7 @@ func TestHelperServerACPProcess(t *testing.T) {
 		case "session/prompt":
 			rawID := append(json.RawMessage(nil), msg.ID...)
 			go func() {
-				// Request interactive permission from Capy daemon & UI.
+				// Request interactive permission from Nova daemon & UI.
 				ch := make(chan rpcMsg, 1)
 				mu.Lock()
 				pendingClient["perm_e2e_1"] = ch
@@ -219,8 +219,8 @@ func TestServer_AntigravityACPThreadMCPAndPermissionResolution(t *testing.T) {
 		ModelDiscoveryTimeout: 5 * time.Second,
 		KillGrace:             300 * time.Millisecond,
 		Env: map[string]string{
-			"CAPY_SERVER_ACP_HELPER":   "1",
-			"CAPY_SERVER_ACP_MCP_FILE": mcpRecordPath,
+			"NOVA_SERVER_ACP_HELPER":   "1",
+			"NOVA_SERVER_ACP_MCP_FILE": mcpRecordPath,
 		},
 	})
 
@@ -326,10 +326,10 @@ func TestServer_AntigravityACPThreadMCPAndPermissionResolution(t *testing.T) {
 		t.Fatalf("unexpected assistant response: %q", gotText.String())
 	}
 
-	// 5. Verify `capy` MCP server was injected into ACP `session/new`!
+	// 5. Verify `nova` MCP server was injected into ACP `session/new`!
 	rawMCP, err := os.ReadFile(mcpRecordPath)
 	if err != nil {
-		t.Fatalf("expected capy MCP config to be passed to session/new: %v", err)
+		t.Fatalf("expected nova MCP config to be passed to session/new: %v", err)
 	}
 	var mcpServers []struct {
 		Name    string   `json:"name"`
@@ -339,16 +339,16 @@ func TestServer_AntigravityACPThreadMCPAndPermissionResolution(t *testing.T) {
 	if err := json.Unmarshal(rawMCP, &mcpServers); err != nil {
 		t.Fatalf("unmarshal recorded mcpServers: %v", err)
 	}
-	foundCapy := false
+	foundNova := false
 	for _, srv := range mcpServers {
-		if srv.Name == "capy" && srv.Command != "" && len(srv.Args) >= 1 && srv.Args[0] == "mcp" {
-			foundCapy = true
+		if srv.Name == "nova" && srv.Command != "" && len(srv.Args) >= 1 && srv.Args[0] == "mcp" {
+			foundNova = true
 			if !strings.Contains(strings.Join(srv.Args, " "), thread.ID) {
-				t.Fatalf("expected capy mcp args to include thread ID %s, got %v", thread.ID, srv.Args)
+				t.Fatalf("expected nova mcp args to include thread ID %s, got %v", thread.ID, srv.Args)
 			}
 		}
 	}
-	if !foundCapy {
-		t.Fatalf("expected built-in 'capy' MCP server in ACP session/new mcpServers, got: %s", string(rawMCP))
+	if !foundNova {
+		t.Fatalf("expected built-in 'nova' MCP server in ACP session/new mcpServers, got: %s", string(rawMCP))
 	}
 }

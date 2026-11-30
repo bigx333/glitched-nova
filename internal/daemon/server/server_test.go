@@ -18,11 +18,11 @@ import (
 
 	"github.com/coder/websocket"
 
-	"capy/internal/client"
-	"capy/internal/daemon/orchestrator"
-	"capy/internal/daemon/provider"
-	"capy/internal/daemon/server"
-	"capy/internal/protocol"
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/orchestrator"
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/protocol"
 )
 
 func initTempGitRepo(t *testing.T) string {
@@ -33,17 +33,17 @@ func initTempGitRepo(t *testing.T) string {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=Capy Test",
-			"GIT_AUTHOR_EMAIL=test@capy.local",
-			"GIT_COMMITTER_NAME=Capy Test",
-			"GIT_COMMITTER_EMAIL=test@capy.local",
+			"GIT_AUTHOR_NAME=Nova Test",
+			"GIT_AUTHOR_EMAIL=test@nova.local",
+			"GIT_COMMITTER_NAME=Nova Test",
+			"GIT_COMMITTER_EMAIL=test@nova.local",
 		)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
 		}
 	}
 	runGit("init", "-b", "main")
-	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Capy Test Repo\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Nova Test Repo\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	runGit("add", "README.md")
@@ -243,7 +243,7 @@ func TestServer_EndToEndAgentTurnStreamingAndShadowCheckpoint(t *testing.T) {
 
 	// 1. Create Project + managed Worktree + Thread.
 	proj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
-		Name:     "Capy Demo",
+		Name:     "Nova Demo",
 		Code:     "CAP",
 		RootPath: repoDir,
 	})
@@ -470,7 +470,7 @@ func TestServer_PTYTerminalConnEchoAndResize(t *testing.T) {
 	}
 
 	// Send echo command and verify live PTY output arrives through TerminalConn.Read.
-	if _, err := tconn.Write([]byte("echo CAPY_PTY_OK\n")); err != nil {
+	if _, err := tconn.Write([]byte("echo NOVA_PTY_OK\n")); err != nil {
 		t.Fatalf("TerminalConn.Write: %v", err)
 	}
 
@@ -482,7 +482,7 @@ func TestServer_PTYTerminalConnEchoAndResize(t *testing.T) {
 			n, rerr := tconn.Read(tmp)
 			if n > 0 {
 				buf.Write(tmp[:n])
-				if strings.Contains(buf.String(), "CAPY_PTY_OK") {
+				if strings.Contains(buf.String(), "NOVA_PTY_OK") {
 					outCh <- buf.String()
 					return
 				}
@@ -496,8 +496,8 @@ func TestServer_PTYTerminalConnEchoAndResize(t *testing.T) {
 
 	select {
 	case out := <-outCh:
-		if !strings.Contains(out, "CAPY_PTY_OK") {
-			t.Fatalf("expected CAPY_PTY_OK in PTY output, got %q", out)
+		if !strings.Contains(out, "NOVA_PTY_OK") {
+			t.Fatalf("expected NOVA_PTY_OK in PTY output, got %q", out)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for PTY echo")

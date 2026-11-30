@@ -12,11 +12,11 @@ import (
 	"sync"
 	"time"
 
-	"capy/internal/daemon/hosts"
-	"capy/internal/daemon/lifecycle"
-	"capy/internal/daemon/sandbox"
-	"capy/internal/daemon/store"
-	"capy/internal/protocol"
+	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
 )
 
 const hostSecretsFileName = "host-secrets.json"
@@ -506,7 +506,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			if adapter, aerr := s.sandboxes.Adapter(inst.ProviderID); aerr == nil {
 				creds, _ := s.sandboxes.Secrets().Get(inst.ProviderID)
 				if remoteTok, terr := lifecycle.GenerateToken(); terr == nil {
-					if bootEP, berr := sandbox.BootstrapCapyd(ctx, adapter, creds, inst, s.cfg.CapydBinaryPath, remoteTok, sandbox.DefaultCapydPort); berr == nil {
+					if bootEP, berr := sandbox.BootstrapNovad(ctx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort); berr == nil {
 						ep = &bootEP
 						hasToken = true
 						_ = s.hostSecrets.Save(inst.HostID, remoteTok, bootEP.Headers, bootEP.TokenHeader)
@@ -515,7 +515,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			}
 		}
 		if ep == nil {
-			if resolvedEP, eperr := s.sandboxes.EnsureEndpoint(ctx, inst.ProviderID, inst.ID, sandbox.DefaultCapydPort); eperr == nil {
+			if resolvedEP, eperr := s.sandboxes.EnsureEndpoint(ctx, inst.ProviderID, inst.ID, sandbox.DefaultNovadPort); eperr == nil {
 				ep = &resolvedEP
 				if len(resolvedEP.Headers) > 0 || resolvedEP.TokenHeader != "" {
 					_ = s.hostSecrets.Save(inst.HostID, "", resolvedEP.Headers, resolvedEP.TokenHeader)
@@ -573,7 +573,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		}
 
 		var ep *sandbox.EndpointInfo
-		if resolvedEP, eperr := s.sandboxes.EnsureEndpoint(ctx, providerID, sandboxID, sandbox.DefaultCapydPort); eperr == nil {
+		if resolvedEP, eperr := s.sandboxes.EnsureEndpoint(ctx, providerID, sandboxID, sandbox.DefaultNovadPort); eperr == nil {
 			ep = &resolvedEP
 			if resolvedEP.HTTPURL != "" {
 				inst.HTTPURL = resolvedEP.HTTPURL
@@ -680,7 +680,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		}
 
 		var ep *sandbox.EndpointInfo
-		if resolvedEP, eperr := s.sandboxes.EnsureEndpoint(ctx, inst.ProviderID, inst.ID, sandbox.DefaultCapydPort); eperr == nil {
+		if resolvedEP, eperr := s.sandboxes.EnsureEndpoint(ctx, inst.ProviderID, inst.ID, sandbox.DefaultNovadPort); eperr == nil {
 			ep = &resolvedEP
 			if resolvedEP.HTTPURL != "" {
 				inst.HTTPURL = resolvedEP.HTTPURL
@@ -953,7 +953,7 @@ func applySandboxEndpointToHost(h *protocol.Host, ep sandbox.EndpointInfo) {
 
 // wakeSandboxHost is wired into hosts.Manager.Config.SandboxWaker so connecting
 // or proxying to a stopped sandbox host automatically starts the sandbox and
-// resolves its fresh capyd endpoint.
+// resolves its fresh novad endpoint.
 func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (protocol.Host, error) {
 	if s.sandboxes == nil {
 		return protocol.Host{}, errors.New("sandbox registry unavailable")
@@ -965,7 +965,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 	if err != nil {
 		return protocol.Host{}, err
 	}
-	ep, err := s.sandboxes.EnsureEndpoint(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, sandbox.DefaultCapydPort)
+	ep, err := s.sandboxes.EnsureEndpoint(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, sandbox.DefaultNovadPort)
 	if err != nil {
 		return protocol.Host{}, err
 	}

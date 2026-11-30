@@ -14,7 +14,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const (
@@ -313,7 +313,7 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".capy-tmp-*")
+	tmp, err := os.CreateTemp(dir, ".nova-tmp-*")
 	if err != nil {
 		return err
 	}

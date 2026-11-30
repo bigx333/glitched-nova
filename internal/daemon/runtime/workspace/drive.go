@@ -17,7 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 var (

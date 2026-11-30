@@ -1,5 +1,5 @@
 // Package client implements a pure-Go WebSocket NDJSON RPC and HTTP client for
-// the Capy local daemon (capyd), including a single connection retry supervisor,
+// the Nova local daemon (novad), including a single connection retry supervisor,
 // multiplexed unary and streaming RPCs with credit ACKs, attachment transfers,
 // and a MyGo plugins/terminal compatible TerminalConn.
 package client
@@ -23,7 +23,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const (
@@ -101,7 +101,7 @@ type Options struct {
 	ExtraHeaders map[string]string
 	// TokenHeader selects the HTTP header carrying the daemon auth token.
 	// Defaults to "Authorization" (formatted as "Bearer <token>").
-	// Set to "X-Capy-Token" when traversing edge proxies that consume Authorization.
+	// Set to "X-Nova-Token" when traversing edge proxies that consume Authorization.
 	TokenHeader string
 }
 
@@ -125,7 +125,7 @@ type unaryResult struct {
 	err  error
 }
 
-// Client is a multiplexed NDJSON WebSocket RPC and HTTP client for capyd.
+// Client is a multiplexed NDJSON WebSocket RPC and HTTP client for novad.
 type Client struct {
 	opts Options
 
@@ -212,7 +212,7 @@ func (c *Client) BootstrapConfig() protocol.BootstrapConfig {
 	return c.bootstrap
 }
 
-// Connect loads bootstrap metadata, dials capyd's WebSocket endpoint, and starts
+// Connect loads bootstrap metadata, dials novad's WebSocket endpoint, and starts
 // the single retry supervisor goroutine.
 func (c *Client) Connect(ctx context.Context) error {
 	c.connMu.Lock()

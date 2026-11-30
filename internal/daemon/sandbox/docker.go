@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const (
@@ -158,10 +158,10 @@ func (a *DockerAdapter) Create(ctx context.Context, creds map[string]string, par
 	if image == "" {
 		image = defaultDockerImage
 	}
-	portKey := fmt.Sprintf("%d/tcp", DefaultCapydPort)
-	labels := mergeLabels(params.Labels, "capy.size", strings.TrimSpace(params.Size))
+	portKey := fmt.Sprintf("%d/tcp", DefaultNovadPort)
+	labels := mergeLabels(params.Labels, "nova.size", strings.TrimSpace(params.Size))
 	if name := strings.TrimSpace(params.Name); name != "" {
-		labels["capy.name"] = name
+		labels["nova.name"] = name
 	}
 
 	var envList []string
@@ -244,7 +244,7 @@ func (a *DockerAdapter) List(ctx context.Context, creds map[string]string) ([]pr
 		if len(c.Names) > 0 {
 			name = strings.TrimPrefix(c.Names[0], "/")
 		}
-		if labelName := strings.TrimSpace(c.Labels["capy.name"]); labelName != "" {
+		if labelName := strings.TrimSpace(c.Labels["nova.name"]); labelName != "" {
 			name = labelName
 		}
 		created := time.Unix(c.Created, 0).UTC()
@@ -253,7 +253,7 @@ func (a *DockerAdapter) List(ctx context.Context, creds map[string]string) ([]pr
 			ProviderID: protocol.SandboxProviderDocker,
 			Name:       name,
 			State:      normalizeDockerState(c.State),
-			Size:       c.Labels["capy.size"],
+			Size:       c.Labels["nova.size"],
 			Image:      c.Image,
 			Platform:   "linux",
 			WorkDir:    "/workspace",
@@ -262,7 +262,7 @@ func (a *DockerAdapter) List(ctx context.Context, creds map[string]string) ([]pr
 			UpdatedAt:  created,
 		}
 		for _, p := range c.Ports {
-			if p.PrivatePort == DefaultCapydPort && p.PublicPort > 0 {
+			if p.PrivatePort == DefaultNovadPort && p.PublicPort > 0 {
 				ip := p.IP
 				if ip == "" || ip == "0.0.0.0" {
 					ip = "127.0.0.1"
@@ -294,7 +294,7 @@ func (a *DockerAdapter) Get(ctx context.Context, creds map[string]string, id str
 	}
 
 	name := strings.TrimPrefix(info.Name, "/")
-	if labelName := strings.TrimSpace(info.Config.Labels["capy.name"]); labelName != "" {
+	if labelName := strings.TrimSpace(info.Config.Labels["nova.name"]); labelName != "" {
 		name = labelName
 	}
 	inst := protocol.SandboxInstance{
@@ -302,7 +302,7 @@ func (a *DockerAdapter) Get(ctx context.Context, creds map[string]string, id str
 		ProviderID: protocol.SandboxProviderDocker,
 		Name:       name,
 		State:      normalizeDockerState(info.State.Status),
-		Size:       info.Config.Labels["capy.size"],
+		Size:       info.Config.Labels["nova.size"],
 		Image:      info.Config.Image,
 		Platform:   "linux",
 		Arch:       info.Platform,
@@ -315,7 +315,7 @@ func (a *DockerAdapter) Get(ctx context.Context, creds map[string]string, id str
 	if inst.WorkDir == "" {
 		inst.WorkDir = "/workspace"
 	}
-	if ep, epErr := extractDockerEndpoint(info, DefaultCapydPort); epErr == nil {
+	if ep, epErr := extractDockerEndpoint(info, DefaultNovadPort); epErr == nil {
 		inst.HTTPURL = ep.HTTPURL
 		inst.WSURL = ep.WSURL
 	}
@@ -496,7 +496,7 @@ func (a *DockerAdapter) Endpoint(ctx context.Context, creds map[string]string, i
 		return EndpointInfo{}, errors.New("container ID is required")
 	}
 	if port <= 0 {
-		port = DefaultCapydPort
+		port = DefaultNovadPort
 	}
 
 	inspectURL := fmt.Sprintf("%s/%s/containers/%s/json", baseURL, dockerAPIVersion, url.PathEscape(id))

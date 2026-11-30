@@ -113,7 +113,7 @@ var epochs atomic.Uint64
 // resetting it. Full isolation across origins/wrappers awaits an upstream
 // MyGo WKContentWorld / CDP isolated-world hook.
 var (
-	key    = "__capy_" + cryptorand.Text()
+	key    = "__nova_" + cryptorand.Text()
 	secret = cryptorand.Text()
 )
 

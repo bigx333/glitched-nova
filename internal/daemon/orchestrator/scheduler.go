@@ -10,8 +10,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/robfig/cron/v3"
 
-	"capy/internal/daemon/store"
-	"capy/internal/protocol"
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
 )
 
 var cronParser = cron.NewParser(

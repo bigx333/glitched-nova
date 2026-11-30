@@ -6,7 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/ui/theme"
 )
 
 func assertNonEmptyRGBA(t *testing.T, img *image.RGBA) {

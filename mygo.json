@@ -1,10 +1,10 @@
 {
-  "name": "Capy",
-  "identifier": "ai.capy.local",
+  "name": "Glitched Nova",
+  "identifier": "dev.glitched.nova",
   "version": "0.1.0",
-  "main": "./cmd/capy",
+  "main": "./cmd/nova",
   "out": "build",
-  "urlSchemes": ["capy"],
+  "urlSchemes": ["glitched-nova", "nova"],
   "macos": {
     "minimumSystemVersion": "13.0"
   }

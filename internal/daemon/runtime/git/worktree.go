@@ -14,16 +14,16 @@ import (
 
 	"github.com/google/uuid"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
-const archiveMarkerFile = ".capy-worktree-archived.json"
+const archiveMarkerFile = ".nova-worktree-archived.json"
 
 type archiveMetadata struct {
 	ArchivedAt time.Time `json:"archivedAt"`
 }
 
-// WorktreeManager manages Capy worktrees under `{dataDir}/worktrees/<repo>/<slug>`
+// WorktreeManager manages Nova worktrees under `{dataDir}/worktrees/<repo>/<slug>`
 // and projectless scratch workspaces under `{dataDir}/scratch/<id>`.
 type WorktreeManager struct {
 	runner       *Runner
@@ -40,7 +40,7 @@ func NewWorktreeManager(runner *Runner, dataDir, worktreesDirOverride string) *W
 	}
 	wtDir := strings.TrimSpace(worktreesDirOverride)
 	if wtDir == "" {
-		wtDir = strings.TrimSpace(os.Getenv("CAPY_WORKTREES_DIR"))
+		wtDir = strings.TrimSpace(os.Getenv("NOVA_WORKTREES_DIR"))
 	}
 	if wtDir == "" {
 		wtDir = filepath.Join(dataDir, "worktrees")
@@ -87,7 +87,7 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 	targetPath := filepath.Join(m.worktreesDir, repoSlug, slug)
 	branch := strings.TrimSpace(params.Branch)
 	if branch == "" {
-		branch = "capy/" + slug
+		branch = "glitched-nova/" + slug
 	}
 	baseBranch := strings.TrimSpace(params.BaseBranch)
 	if baseBranch == "" {

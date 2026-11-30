@@ -1,4 +1,4 @@
-// Package hosts implements Capy's Hub-Proxy multi-host federation layer:
+// Package hosts implements Nova's Hub-Proxy multi-host federation layer:
 // managed OpenSSH loopback tunnels, Tailscale peer discovery, remote daemon
 // lifecycle & RPC/stream proxying, realtime event fan-in, pairing redemption,
 // and atomic cross-host thread handoff.
@@ -17,12 +17,12 @@ import (
 	"syscall"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const (
-	// DefaultRemoteCapydPort is the standard loopback port for a remote capyd instance.
-	DefaultRemoteCapydPort = 27480
+	// DefaultRemoteNovadPort is the standard loopback port for a remote novad instance.
+	DefaultRemoteNovadPort = 27480
 	// DefaultSSHTunnelReadyTimeout bounds waiting for an ssh -N -L tunnel to bind its local port.
 	DefaultSSHTunnelReadyTimeout = 10 * time.Second
 	// maxSSHStderrBytes caps diagnostic stderr captured from an ssh subprocess.
@@ -118,7 +118,7 @@ func (t *activeTunnel) stop() error {
 	t.mu.Unlock()
 
 	if proc != nil {
-		// Graceful SIGTERM first so ssh exits cleanly; never touches remote capyd.
+		// Graceful SIGTERM first so ssh exits cleanly; never touches remote novad.
 		_ = proc.Signal(syscall.SIGTERM)
 		select {
 		case <-t.doneCh:
@@ -131,7 +131,7 @@ func (t *activeTunnel) stop() error {
 	return nil
 }
 
-// SSHTunnelManager manages local `ssh -N -L` loopback tunnels to remote capyd instances.
+// SSHTunnelManager manages local `ssh -N -L` loopback tunnels to remote novad instances.
 // It inherits ~/.ssh/config and ssh-agent from the user's environment and never terminates
 // remote daemons on disconnect (respecting KeepRemoteAlive).
 type SSHTunnelManager struct {
@@ -166,7 +166,7 @@ func NewSSHTunnelManager(opts ...SSHTunnelOption) *SSHTunnelManager {
 func BuildSSHArgs(localPort int, cfg protocol.HostSSHConfig) []string {
 	remotePort := cfg.RemotePort
 	if remotePort <= 0 {
-		remotePort = DefaultRemoteCapydPort
+		remotePort = DefaultRemoteNovadPort
 	}
 	args := []string{
 		"-N",
@@ -191,7 +191,7 @@ func BuildSSHArgs(localPort int, cfg protocol.HostSSHConfig) []string {
 
 // Open establishes (or reuses an existing live) SSH loopback tunnel for hostID.
 // Disconnecting the tunnel kills only the local ssh process and leaves the remote
-// capyd untouched (KeepRemoteAlive defaults to true).
+// novad untouched (KeepRemoteAlive defaults to true).
 func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol.HostSSHConfig) (TunnelInfo, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -205,9 +205,9 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 		return TunnelInfo{}, errors.New("ssh tunnel: ssh target is required")
 	}
 	if cfg.RemotePort <= 0 {
-		cfg.RemotePort = DefaultRemoteCapydPort
+		cfg.RemotePort = DefaultRemoteNovadPort
 	}
-	// Default KeepRemoteAlive is always preserved; disconnecting a tunnel never kills remote capyd.
+	// Default KeepRemoteAlive is always preserved; disconnecting a tunnel never kills remote novad.
 	keepRemoteAlive := true
 	if cfg.KeepRemoteAlive {
 		keepRemoteAlive = true
@@ -344,7 +344,7 @@ func (m *SSHTunnelManager) ActiveCount() int {
 }
 
 // Disconnect terminates the local SSH tunnel subprocess for hostID without
-// affecting the remote capyd daemon (KeepRemoteAlive is always respected).
+// affecting the remote novad daemon (KeepRemoteAlive is always respected).
 func (m *SSHTunnelManager) Disconnect(hostID string) error {
 	hostID = strings.TrimSpace(hostID)
 	m.mu.Lock()

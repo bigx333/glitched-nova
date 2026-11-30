@@ -9,9 +9,9 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 type memoryPageState struct {
@@ -34,7 +34,7 @@ func newMemoryPageState() memoryPageState {
 	return memoryPageState{}
 }
 
-// RenderMemory renders Capy's inspectable/editable local agent Memory page
+// RenderMemory renders Nova's inspectable/editable local agent Memory page
 // with scope filters, searchable topic list, inline Markdown editor + live
 // preview, Save, Forget, Undo/Restore, and source thread links.
 func (p *Pages) RenderMemory(c *ui.Context, st *state.AppState) ui.Element {
@@ -97,9 +97,9 @@ func (p *Pages) RenderMemory(c *ui.Context, st *state.AppState) ui.Element {
 			ms.SelectedID = filtered[0].ID
 		}
 
-		tk := capyStyle(pal)
+		tk := novaStyle(pal)
 		ui.Row(c.Key("memory-body")).Grow(1).FillWidth().Clip().Children(func() {
-			// Left list of memory topics on Capy section wash
+			// Left list of memory topics on Nova section wash
 			ui.Column(c.Key("memory-list-col")).
 				Width(330).
 				FillHeight().
@@ -109,7 +109,7 @@ func (p *Pages) RenderMemory(c *ui.Context, st *state.AppState) ui.Element {
 				Shrink(0).
 				Children(func() {
 					if len(filtered) == 0 {
-						theme.EmptyState(c, "brain", "No memory topics", "Create a topic or let Capy remember preferences from threads.", nil)
+						theme.EmptyState(c, "brain", "No memory topics", "Create a topic or let Nova remember preferences from threads.", nil)
 						return
 					}
 					ui.Scroll(c.Key("mem-list-scroll")).TrackScroll(&ms.ListScroll).Grow(1).FillWidth().Gap(6).Children(func() {
@@ -175,7 +175,7 @@ func (p *Pages) RenderMemory(c *ui.Context, st *state.AppState) ui.Element {
 
 func (p *Pages) renderMemoryDetail(c *ui.Context, st *state.AppState, ms *memoryPageState, topic *protocol.MemoryTopic) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	if ms.DraftLoadedID != topic.ID {
 		ms.DraftLoadedID = topic.ID
 		ms.DraftTitle = topic.Title

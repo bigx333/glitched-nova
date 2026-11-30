@@ -19,22 +19,22 @@ import (
 
 	"github.com/egoist/mygo"
 
-	"capy/internal/client"
-	"capy/internal/daemon/hosts"
-	"capy/internal/daemon/lifecycle"
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
 )
 
 const (
-	envDisableKeychain = "CAPY_DISABLE_KEYCHAIN"
-	envHubURL          = "CAPY_HUB_URL"
-	envHubToken        = "CAPY_HUB_TOKEN"
-	hubKeychainService = "capy.hub"
+	envDisableKeychain = "NOVA_DISABLE_KEYCHAIN"
+	envHubURL          = "NOVA_HUB_URL"
+	envHubToken        = "NOVA_HUB_TOKEN"
+	hubKeychainService = "glitched-nova.hub"
 )
 
 // hubLaunchOverride captures CLI/environment overrides that target a specific
-// Capy control hub at startup without launching a local daemon.
+// Nova control hub at startup without launching a local daemon.
 type hubLaunchOverride struct {
 	HubURL      string
 	PairCode    string
@@ -48,9 +48,9 @@ func (o *hubLaunchOverride) active() bool {
 }
 
 // keychainHubSecretStore implements client.HubSecretStore using the native OS
-// Keychain via mygo.Secrets.Service("capy.hub"), gracefully degrading to
+// Keychain via mygo.Secrets.Service("glitched-nova.hub"), gracefully degrading to
 // client.FileHubSecretStore(dataDir) when Keychain is disabled or unavailable
-// (headless Linux/CI, tests, or CAPY_DISABLE_KEYCHAIN=1).
+// (headless Linux/CI, tests, or NOVA_DISABLE_KEYCHAIN=1).
 type keychainHubSecretStore struct {
 	svc      mygo.SecretsModule
 	fallback *client.FileHubSecretStore
@@ -135,7 +135,7 @@ func (s *keychainHubSecretStore) Delete(hubID string) error {
 	return nil
 }
 
-// HubManager manages Capy's active control server lifecycle across the local
+// HubManager manages Nova's active control server lifecycle across the local
 // daemon and saved remote VPS hubs, implementing state.HubController.
 type HubManager struct {
 	store      *client.HubStore
@@ -351,7 +351,7 @@ func (m *HubManager) resolveOverrideToken(override *hubLaunchOverride, saved *cl
 			return tok, nil
 		}
 	}
-	return "", errors.New("remote hub token not configured (provide --hub-pair, --hub-token-env, --hub-token-file, or CAPY_HUB_TOKEN)")
+	return "", errors.New("remote hub token not configured (provide --hub-pair, --hub-token-env, --hub-token-file, or NOVA_HUB_TOKEN)")
 }
 
 // ListHubs implements state.HubController.
@@ -602,12 +602,12 @@ func (m *HubManager) connectTargetLocked(ctx context.Context, target client.HubP
 
 	if m.backend != nil && m.state != nil {
 		if err := m.backend.Hydrate(ctx, m.state); err != nil && ctx.Err() == nil && connCtx.Err() == nil {
-			log.Printf("capy: hub hydrate warning (%s): %v", target.ID, err)
+			log.Printf("nova: hub hydrate warning (%s): %v", target.ID, err)
 		}
 		go func() {
 			defer close(streamDone)
 			if err := m.backend.RunEventStream(connCtx, m.state, m.state.Sound); err != nil && connCtx.Err() == nil && !errors.Is(err, client.ErrClientClosed) {
-				log.Printf("capy: event stream stopped (%s): %v", target.ID, err)
+				log.Printf("nova: event stream stopped (%s): %v", target.ID, err)
 			}
 		}()
 	} else {
@@ -826,7 +826,7 @@ func (m *HubManager) JoinCurrentHubAsPeer(ctx context.Context, listenAddr string
 				detail = " (" + strings.TrimSpace(tsRes.Warning) + ")"
 			}
 			remoteTokPath := filepath.Join(m.paths.DataDir, lifecycle.RemoteTokenFileName)
-			return protocol.Host{}, fmt.Errorf("Tailscale address unavailable on this MacBook%s. Start Tailscale or run: capy daemon --listen <tailscale-ip>:%d --remote-token-file %s", detail, port, remoteTokPath)
+			return protocol.Host{}, fmt.Errorf("Tailscale address unavailable on this MacBook%s. Start Tailscale or run: nova daemon --listen <tailscale-ip>:%d --remote-token-file %s", detail, port, remoteTokPath)
 		}
 		dnsName := strings.TrimSpace(tsRes.SelfDNSName)
 		peerHTTPBase = fmt.Sprintf("http://%s:%d", dnsName, port)
@@ -871,7 +871,7 @@ func (m *HubManager) JoinCurrentHubAsPeer(ctx context.Context, listenAddr string
 				_, lperr := client.ProbeHub(localProbeCtx, m.httpClient, localInfo.HTTPURL, "")
 				localProbeCancel()
 				if lperr == nil {
-					return protocol.Host{}, fmt.Errorf("local daemon is running in loopback-only mode (%s) and not reachable at %s; restart it with: capy daemon --listen %s --remote-token-file %s",
+					return protocol.Host{}, fmt.Errorf("local daemon is running in loopback-only mode (%s) and not reachable at %s; restart it with: nova daemon --listen %s --remote-token-file %s",
 						localInfo.HTTPURL, peerHTTPBase, bindAddr, remoteTokPath)
 				}
 			}
@@ -909,7 +909,7 @@ func (m *HubManager) JoinCurrentHubAsPeer(ctx context.Context, listenAddr string
 			return protocol.Host{}, fmt.Errorf("init local peer daemon manager: %w", merr)
 		}
 		if _, serr := peerMgr.EnsureRunning(ctx); serr != nil {
-			return protocol.Host{}, fmt.Errorf("start local daemon on %s: %w (you can also start it manually with: capy daemon --listen %s --remote-token-file %s)",
+			return protocol.Host{}, fmt.Errorf("start local daemon on %s: %w (you can also start it manually with: nova daemon --listen %s --remote-token-file %s)",
 				bindAddr, serr, bindAddr, remoteTokPath)
 		}
 		m.connMu.Lock()
@@ -993,7 +993,7 @@ func (m *HubManager) ensureDaemonManagerLocked() (*lifecycle.DaemonManager, erro
 	mgr, err := lifecycle.NewDaemonManager(lifecycle.ManagerOptions{
 		Paths:           m.paths,
 		ExpectedBuildID: lifecycle.ExecutableBuildID(m.buildID),
-		// Strip MYGO_AUTOMATION so detached capyd never collides with the GUI's E2E socket.
+		// Strip MYGO_AUTOMATION so detached novad never collides with the GUI's E2E socket.
 		Env: []string{"MYGO_AUTOMATION="},
 	})
 	if err != nil {
@@ -1216,7 +1216,7 @@ func defaultHubClientLabel() string {
 	if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
 		return strings.TrimSpace(hn)
 	}
-	return "Capy Desktop"
+	return "Glitched Nova Desktop"
 }
 
 func hostFromAddress(httpBase string) string {

@@ -5,16 +5,16 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/ui/theme"
 )
 
 const (
-	capyRadiusControl float32 = 6
-	capyRadiusCard    float32 = 8
-	capyRadiusPanel   float32 = 12
+	novaRadiusControl float32 = 6
+	novaRadiusCard    float32 = 8
+	novaRadiusPanel   float32 = 12
 )
 
-type capyTokens struct {
+type novaTokens struct {
 	Dark bool
 
 	Card           ui.Color
@@ -48,9 +48,9 @@ type capyTokens struct {
 	DiffDelWash ui.Color
 }
 
-func capyStyle(p theme.Palette) capyTokens {
+func novaStyle(p theme.Palette) novaTokens {
 	if p.Dark {
-		return capyTokens{
+		return novaTokens{
 			Dark: true,
 
 			Card:           ui.Hex("#1A1A1B"),
@@ -84,7 +84,7 @@ func capyStyle(p theme.Palette) capyTokens {
 			DiffDelWash: ui.Hex("#2B2222"),
 		}
 	}
-	return capyTokens{
+	return novaTokens{
 		Dark: false,
 
 		Card:           ui.Hex("#FFFFFF"),
@@ -119,16 +119,16 @@ func capyStyle(p theme.Palette) capyTokens {
 	}
 }
 
-func hairlineH(c *ui.Context, tk capyTokens) ui.Element {
+func hairlineH(c *ui.Context, tk novaTokens) ui.Element {
 	return ui.Box(c).FillWidth().Height(0.5).Background(tk.Border1).Shrink(0)
 }
 
-func hairlineV(c *ui.Context, tk capyTokens) ui.Element {
+func hairlineV(c *ui.Context, tk novaTokens) ui.Element {
 	return ui.Box(c).Width(0.5).FillHeight().Background(tk.Border1).Shrink(0)
 }
 
-func applyCardChrome(el ui.Element, tk capyTokens) ui.Element {
-	el.Radius(capyRadiusCard).
+func applyCardChrome(el ui.Element, tk novaTokens) ui.Element {
+	el.Radius(novaRadiusCard).
 		Background(tk.Card).
 		Border(0.5, tk.CardBorder)
 	if tk.Dark {
@@ -139,16 +139,16 @@ func applyCardChrome(el ui.Element, tk capyTokens) ui.Element {
 	return el
 }
 
-// sectionGroupBar renders Capy's 36px bg-section 8px-radius group header bar
+// sectionGroupBar renders Nova's 36px bg-section 8px-radius group header bar
 // used in Threads, Pull Requests, and Issues list groups.
 func sectionGroupBar(c *ui.Context, key, title string, count int, dotColor ui.Color, trailing func()) ui.Element {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	return ui.Row(c.Key(key)).
 		FillWidth().
 		Height(36).
 		Padding(0, 10).
-		Radius(capyRadiusCard).
+		Radius(novaRadiusCard).
 		Background(tk.Section).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
@@ -174,8 +174,8 @@ func sectionGroupBar(c *ui.Context, key, title string, count int, dotColor ui.Co
 		})
 }
 
-// capySectionHeading renders a sentence-case 14px section heading with optional trailing actions.
-func capySectionHeading(c *ui.Context, title string, trailing func()) ui.Element {
+// novaSectionHeading renders a sentence-case 14px section heading with optional trailing actions.
+func novaSectionHeading(c *ui.Context, title string, trailing func()) ui.Element {
 	pal := theme.Current(c)
 	return ui.Row(c).
 		FillWidth().
@@ -191,10 +191,10 @@ func capySectionHeading(c *ui.Context, title string, trailing func()) ui.Element
 		})
 }
 
-// dividedSettingsCard renders Capy's Card (bg-card, 8px radius, 0.5px border,
+// dividedSettingsCard renders Nova's Card (bg-card, 8px radius, 0.5px border,
 // --sh-card shadow, internal 0.5px row dividers) for Settings sections.
 func dividedSettingsCard(c *ui.Context, key string, children func()) ui.Element {
-	tk := capyStyle(theme.Current(c))
+	tk := novaStyle(theme.Current(c))
 	return applyCardChrome(
 		ui.Column(c.Key(key)).
 			FillWidth().

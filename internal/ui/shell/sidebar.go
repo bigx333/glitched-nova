@@ -8,9 +8,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 func runShellBackend(st *state.AppState, fn func(ctx context.Context) error) {
@@ -245,7 +245,7 @@ type SettingsRowEntry struct {
 	Keywords string
 }
 
-// SettingsSectionDef defines one page in Capy's local SettingsSidebar.
+// SettingsSectionDef defines one page in Nova's local SettingsSidebar.
 type SettingsSectionDef struct {
 	Group   string
 	Slug    string
@@ -254,7 +254,7 @@ type SettingsSectionDef struct {
 	Rows    []SettingsRowEntry
 }
 
-// SettingsCatalog returns the local-first Capy settings sections & searchable rows.
+// SettingsCatalog returns the local-first Nova settings sections & searchable rows.
 func SettingsCatalog() []SettingsSectionDef {
 	return []SettingsSectionDef{
 		{
@@ -374,7 +374,7 @@ func SettingsCatalog() []SettingsSectionDef {
 	}
 }
 
-// LeftSidebar renders Capy's resizable left sidebar, automatically swapping
+// LeftSidebar renders Nova's resizable left sidebar, automatically swapping
 // between AppSidebar on normal routes and SettingsSidebar on settings routes.
 func LeftSidebar(c *ui.Context, st *state.AppState) ui.Element {
 	if st.ActiveRoute().IsSettings() {
@@ -383,7 +383,7 @@ func LeftSidebar(c *ui.Context, st *state.AppState) ui.Element {
 	return AppSidebar(c, st)
 }
 
-// AppSidebar renders Capy's primary workspace sidebar: 44px header with
+// AppSidebar renders Nova's primary workspace sidebar: 44px header with
 // Hybrid/Split mode toggle + Search + New Thread, optional Top Nav,
 // collapsible Captains section (in Hybrid mode) above grouped SidebarThreads
 // (Flat / Projects / Folders), and Bottom icon nav footer.
@@ -408,7 +408,7 @@ func AppSidebar(c *ui.Context, st *state.AppState) ui.Element {
 			Shrink(0).
 			Children(func() {
 				if st.Sidebar.Mode == state.SidebarSplit {
-					// Split mode: Capy segmented Threads | Captains toggle (bg-secondary track + bg-card thumb)
+					// Split mode: Nova segmented Threads | Captains toggle (bg-secondary track + bg-card thumb)
 					ui.Row(c.Key("sb-split-toggle")).
 						Padding(2).
 						Radius(theme.CardRadius).
@@ -424,14 +424,14 @@ func AppSidebar(c *ui.Context, st *state.AppState) ui.Element {
 							})
 						})
 				} else {
-					// Hybrid mode: Capy home logo button
+					// Hybrid mode: Nova home logo button
 					brand := ui.ButtonBase(c.Key("sb-brand")).
 						Height(28).
 						Padding(0, 6).
 						Radius(theme.ControlRadius).
 						AlignItems(ui.Center).
 						Gap(6).
-						Label("Capy Home")
+						Label("Nova Home")
 					if brand.Hovered() {
 						brand.Background(p.SurfaceHover)
 					}
@@ -440,7 +440,7 @@ func AppSidebar(c *ui.Context, st *state.AppState) ui.Element {
 					})
 					brand.Children(func() {
 						theme.IconFilled(c, "sparkles", 14, p.Accent)
-						ui.Text(c, "Capy").FontSize(13.5).FontWeight(560).TextColor(p.Text).SingleLine()
+						ui.Text(c, "Nova").FontSize(13.5).FontWeight(560).TextColor(p.Text).SingleLine()
 					})
 				}
 
@@ -1604,7 +1604,7 @@ func renderSidebarFooter(c *ui.Context, st *state.AppState) {
 }
 
 // SettingsSidebar replaces AppSidebar on settings routes and provides live
-// row-level search across every local Capy setting section.
+// row-level search across every local Nova setting section.
 func SettingsSidebar(c *ui.Context, st *state.AppState) ui.Element {
 	p := theme.Current(c)
 	activeSection := st.Sidebar.ActiveSettingsSection

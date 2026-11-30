@@ -19,7 +19,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 func TestResolvePaths(t *testing.T) {
@@ -51,33 +51,17 @@ func TestResolvePaths(t *testing.T) {
 		t.Fatalf("expected dev dir %s, got %s", DefaultDevDirName, dev.DataDir)
 	}
 
-	// CAPY_DATA_DIR override
-	customDir := filepath.Join(home, "custom-capy")
+	// NOVA_DATA_DIR override
+	customDir := filepath.Join(home, "custom-nova")
 	t.Setenv(EnvDataDir, customDir)
 	overridden, err := ResolvePaths(PathConfig{Mode: ModeDev, HomeDir: home})
 	if err != nil {
 		t.Fatalf("ResolvePaths env override failed: %v", err)
 	}
-	if filepath.Base(overridden.DataDir) != "custom-capy" {
-		t.Fatalf("expected custom-capy dataDir, got %s", overridden.DataDir)
+	if filepath.Base(overridden.DataDir) != "custom-nova" {
+		t.Fatalf("expected custom-nova dataDir, got %s", overridden.DataDir)
 	}
 	t.Setenv(EnvDataDir, "")
-
-	// Refuse Electron Capy's ~/.capy (exact and subpath)
-	if _, err := ResolvePaths(PathConfig{
-		Mode:    ModeProd,
-		HomeDir: home,
-		DataDir: filepath.Join(home, ".capy"),
-	}); !errors.Is(err, ErrElectronDirForbidden) {
-		t.Fatalf("expected ErrElectronDirForbidden for ~/.capy, got %v", err)
-	}
-	if _, err := ResolvePaths(PathConfig{
-		Mode:    ModeProd,
-		HomeDir: home,
-		DataDir: filepath.Join(home, ".capy", "nested"),
-	}); !errors.Is(err, ErrElectronDirForbidden) {
-		t.Fatalf("expected ErrElectronDirForbidden for ~/.capy/nested, got %v", err)
-	}
 
 	// Refuse dev mode against prod dir
 	if _, err := ResolvePaths(PathConfig{
@@ -318,7 +302,7 @@ func TestDaemonManagerProbeDetachedSpawnAndStop(t *testing.T) {
 		ArgsBuilder: func(p Paths) []string {
 			return []string{"-test.run=^TestHelperProcess$", "--", "daemon", "--data-dir", p.DataDir}
 		},
-		Env:                 []string{"CAPY_LIFECYCLE_HELPER=serve"},
+		Env:                 []string{"NOVA_LIFECYCLE_HELPER=serve"},
 		SpawnSpacing:        50 * time.Millisecond,
 		PollInterval:        25 * time.Millisecond,
 		ReadyTimeout:        10 * time.Second,
@@ -414,9 +398,9 @@ func TestDaemonManagerRestartsStaleBuildWhenIdle(t *testing.T) {
 				return []string{"-test.run=^TestHelperProcess$", "--", "daemon", "--data-dir", p.DataDir}
 			},
 			Env: []string{
-				"CAPY_LIFECYCLE_HELPER=serve",
-				"CAPY_HELPER_BUILD_ID=" + buildID,
-				"CAPY_HELPER_ACTIVE_RUNS=" + strconv.Itoa(activeRuns),
+				"NOVA_LIFECYCLE_HELPER=serve",
+				"NOVA_HELPER_BUILD_ID=" + buildID,
+				"NOVA_HELPER_ACTIVE_RUNS=" + strconv.Itoa(activeRuns),
 			},
 			SpawnSpacing:        10 * time.Millisecond,
 			PollInterval:        20 * time.Millisecond,
@@ -504,7 +488,7 @@ func TestDaemonManagerCrashRetryAndStderrTail(t *testing.T) {
 		ArgsBuilder: func(p Paths) []string {
 			return []string{"-test.run=^TestHelperProcess$", "--", "daemon", "--data-dir", p.DataDir}
 		},
-		Env:                 []string{"CAPY_LIFECYCLE_HELPER=crash"},
+		Env:                 []string{"NOVA_LIFECYCLE_HELPER=crash"},
 		SpawnSpacing:        10 * time.Millisecond,
 		PollInterval:        10 * time.Millisecond,
 		ReadyTimeout:        5 * time.Second,
@@ -528,10 +512,10 @@ func TestDaemonManagerCrashRetryAndStderrTail(t *testing.T) {
 	}
 }
 
-// TestHelperProcess acts as a mock detached capyd binary when invoked by tests
-// with CAPY_LIFECYCLE_HELPER set.
+// TestHelperProcess acts as a mock detached novad binary when invoked by tests
+// with NOVA_LIFECYCLE_HELPER set.
 func TestHelperProcess(t *testing.T) {
-	mode := os.Getenv("CAPY_LIFECYCLE_HELPER")
+	mode := os.Getenv("NOVA_LIFECYCLE_HELPER")
 	if mode == "" {
 		return
 	}
@@ -573,11 +557,11 @@ func TestHelperProcess(t *testing.T) {
 		}
 		port := ln.Addr().(*net.TCPAddr).Port
 
-		helperBuildID := strings.TrimSpace(os.Getenv("CAPY_HELPER_BUILD_ID"))
+		helperBuildID := strings.TrimSpace(os.Getenv("NOVA_HELPER_BUILD_ID"))
 		if helperBuildID == "" {
 			helperBuildID = "helper-build"
 		}
-		helperActiveRuns, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("CAPY_HELPER_ACTIVE_RUNS")))
+		helperActiveRuns, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("NOVA_HELPER_ACTIVE_RUNS")))
 
 		startedAt := time.Now().UTC()
 		mux := http.NewServeMux()
@@ -718,14 +702,14 @@ func TestRemoteTokensAndPairingCodes(t *testing.T) {
 		t.Fatalf("ReadRemoteToken(file) = (%q, %v), want %q", gotFile, err, tok)
 	}
 
-	// Fallback to CAPY_REMOTE_TOKEN env var when filePath is empty.
+	// Fallback to NOVA_REMOTE_TOKEN env var when filePath is empty.
 	t.Setenv(EnvRemoteToken, "env-secret-token")
 	gotEnv, err := ReadRemoteToken("")
 	if err != nil || gotEnv != "env-secret-token" {
 		t.Fatalf("ReadRemoteToken(env) = (%q, %v), want env-secret-token", gotEnv, err)
 	}
-	t.Setenv("CUSTOM_CAPY_TOK", "custom-env-token")
-	gotCustom, err := ReadRemoteTokenWithEnv("", "CUSTOM_CAPY_TOK")
+	t.Setenv("CUSTOM_NOVA_TOK", "custom-env-token")
+	gotCustom, err := ReadRemoteTokenWithEnv("", "CUSTOM_NOVA_TOK")
 	if err != nil || gotCustom != "custom-env-token" {
 		t.Fatalf("ReadRemoteTokenWithEnv = (%q, %v), want custom-env-token", gotCustom, err)
 	}
@@ -745,12 +729,12 @@ func TestRemoteTokensAndPairingCodes(t *testing.T) {
 		t.Fatalf("unexpected HashToken: %q vs %q", h1, h2)
 	}
 
-	// GeneratePairingCode produces human-friendly CAPY-XXXX-XXXX with TTL.
+	// GeneratePairingCode produces human-friendly NOVA-XXXX-XXXX with TTL.
 	pc, err := GeneratePairingCode(5 * time.Minute)
 	if err != nil {
 		t.Fatalf("GeneratePairingCode: %v", err)
 	}
-	if !strings.HasPrefix(pc.Code, "CAPY-") || len(pc.Code) != len("CAPY-XXXX-XXXX") {
+	if !strings.HasPrefix(pc.Code, "NOVA-") || len(pc.Code) != len("NOVA-XXXX-XXXX") {
 		t.Fatalf("unexpected pairing code format: %q", pc.Code)
 	}
 	if strings.ContainsAny(pc.Code[5:], "0O1I") {

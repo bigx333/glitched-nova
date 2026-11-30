@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 	"go.yaml.in/yaml/v3"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 var (

@@ -19,7 +19,7 @@ type SoundPlayer struct {
 	muted  bool
 }
 
-// NewSoundPlayer constructs a SoundPlayer preloaded with Capy's built-in cues.
+// NewSoundPlayer constructs a SoundPlayer preloaded with Nova's built-in cues.
 func NewSoundPlayer() *SoundPlayer {
 	sp := &SoundPlayer{
 		sounds: make(map[string]*audio.Sound, 5),

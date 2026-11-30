@@ -14,10 +14,10 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
-	"capy/internal/ui/tile"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/tile"
 )
 
 type timelineEntryKind uint8
@@ -78,7 +78,7 @@ func newChatViewState() chatViewState {
 	}
 }
 
-// ThreadWorkspaceView renders Capy's full tiling workspace for threadID, wiring
+// ThreadWorkspaceView renders Nova's full tiling workspace for threadID, wiring
 // ChatView into PaneChat tabs and delegating all other pane kinds to renderPane.
 func ThreadWorkspaceView(c *ui.Context, st *state.AppState, threadID string, renderPane tile.PaneRenderer) ui.Element {
 	return tile.Surface(c, st, threadID, func(pc *ui.Context, tab state.PaneTab, leafID string, active bool) ui.Element {
@@ -97,7 +97,7 @@ func ThreadWorkspaceView(c *ui.Context, st *state.AppState, threadID string, ren
 	})
 }
 
-// ChatView renders Capy's complete Thread Chat column:
+// ChatView renders Nova's complete Thread Chat column:
 //   - Virtualized ui.List timeline with FollowEnd auto-scroll + floating ScrollToEndPill
 //   - UserMessage (edit, retry, < 1/N > branch version switcher)
 //   - AgentMessage (live markdown.Stream / markdown.View, reasoning disclosure, copy, file/PR chips)
@@ -260,7 +260,7 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 
 					// Floating ScrollToEndPill when scrolled up from the end.
 					if !ts.ListState.AtEnd() {
-						tk := capyStyle(p)
+						tk := novaStyle(p)
 						pillWrap := ui.Row(c.Key("scroll-end-wrap-"+threadID)).
 							Absolute().
 							Bottom(12).
@@ -350,7 +350,7 @@ func renderThreadActionHeader(
 	onRollback func(),
 ) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	title := "Thread"
 	if th != nil && strings.TrimSpace(th.Title) != "" {
 		title = th.Title
@@ -380,7 +380,7 @@ func renderThreadActionHeader(
 				forkBtn := ui.ButtonBase(c.Key("chat-hdr-fork-"+threadID)).
 					Height(24).
 					Padding(0, 8).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					AlignItems(ui.Center).
 					Gap(4).
 					Tooltip("Fork thread into a new conversation (/fork)").
@@ -403,7 +403,7 @@ func renderThreadActionHeader(
 				rbBtn := ui.ButtonBase(c.Key("chat-hdr-rollback-"+threadID)).
 					Height(24).
 					Padding(0, 8).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					AlignItems(ui.Center).
 					Gap(4).
 					Tooltip("Rollback workspace to latest checkpoint (/rollback)").
@@ -434,7 +434,7 @@ func buildMarkdownOptions(
 	p theme.Palette,
 	services ui.Services,
 ) *markdown.Options {
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	def := markdown.DefaultTheme(c.Theme())
 	def.FontSize = 13.5
 	def.Text = p.Text
@@ -738,7 +738,7 @@ func renderTimelineRow(
 
 func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, threadID string, msgIdx int, msg protocol.Message) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	isEditing := ts.EditingMsgID == msg.ID
 
 	totalVersions := max(msg.VersionCount, len(msg.Versions))
@@ -752,7 +752,7 @@ func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 		}
 	}
 
-	// Capy 0.10.0 User Message: RIGHT-ALIGNED inside max-w-3xl, max-w-[77%],
+	// Nova 0.10.0 User Message: RIGHT-ALIGNED inside max-w-3xl, max-w-[77%],
 	// bg-secondary fill, 8px radius, NO border, 13.5px text, subtle actions below.
 	ui.Column(c.Key("umsg-"+msg.ID)).
 		FillWidth().
@@ -774,7 +774,7 @@ func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 					ui.Row(c).FillWidth().Justify(ui.End).Gap(6).Children(func() {
 						ui.Button(c.Key("umsg-edit-cancel-"+msg.ID), "Cancel").
 							Height(28).
-							Radius(capyRadiusControl).
+							Radius(novaRadiusControl).
 							FontSize(12).
 							OnClick(func() {
 								ts.EditingMsgID = ""
@@ -783,7 +783,7 @@ func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 						ui.PrimaryButton(c.Key("umsg-edit-save-"+msg.ID), "Save & Branch").
 							Height(28).
 							Padding(0, 12).
-							Radius(capyRadiusControl).
+							Radius(novaRadiusControl).
 							FontSize(12).
 							OnClick(func() {
 								saveEditedMessage(st, threadID, msgIdx, strings.TrimSpace(ts.EditDraft))
@@ -800,7 +800,7 @@ func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 				MaxWidthPercent(77).
 				Padding(8, 12).
 				Gap(6).
-				Radius(capyRadiusCard).
+				Radius(novaRadiusCard).
 				Background(tk.Secondary).
 				Children(func() {
 					ui.Text(c, msg.Text).
@@ -816,7 +816,7 @@ func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 								a := att
 								chip := ui.ButtonBase(c.Key("umsg-att-"+msg.ID+"-"+a.ID)).
 									Padding(2, 7).
-									Radius(capyRadiusControl).
+									Radius(novaRadiusControl).
 									Background(tk.Card).
 									Border(0.5, tk.Border1).
 									AlignItems(ui.Center).
@@ -1064,10 +1064,10 @@ func renderAgentMessage(
 	services ui.Services,
 ) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	streaming := msg.Status == "streaming"
 
-	// Capy 0.10.0 Assistant Message: LEFT-ALIGNED, flat unboxed markdown with
+	// Nova 0.10.0 Assistant Message: LEFT-ALIGNED, flat unboxed markdown with
 	// quiet copy/metadata actions below (no card wrapper or border).
 	ui.Column(c.Key("amsg-"+msg.ID)).
 		FillWidth().
@@ -1081,7 +1081,7 @@ func renderAgentMessage(
 					ui.Column(c).
 						FillWidth().
 						Padding(8, 12).
-						Radius(capyRadiusCard).
+						Radius(novaRadiusCard).
 						Background(tk.Card).
 						Border(0.5, tk.Border1).
 						Children(func() {
@@ -1127,7 +1127,7 @@ func renderAgentMessage(
 						chip := ui.ButtonBase(c.Key(fmt.Sprintf("amsg-chip-%s-%d", msg.ID, i))).
 							Height(24).
 							Padding(0, 8).
-							Radius(capyRadiusControl).
+							Radius(novaRadiusControl).
 							Background(tk.Card).
 							Border(0.5, tk.Border1).
 							AlignItems(ui.Center).
@@ -1164,7 +1164,7 @@ func renderAgentMessage(
 				copyBtn := ui.ButtonBase(c.Key("amsg-copy-"+msg.ID)).
 					Height(24).
 					Padding(0, 7).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					AlignItems(ui.Center).
 					Gap(4).
 					Label("Copy message")
@@ -1221,7 +1221,7 @@ func renderActivityCluster(
 	items []protocol.TurnItem,
 ) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	runningCount, failedCount := 0, 0
 	var totalMs int64
 	for _, it := range items {
@@ -1257,7 +1257,7 @@ func renderActivityCluster(
 		FillWidth().
 		Gap(4).
 		Children(func() {
-			// Capy ActivityLine: full-width centered rule-flanked disclosure row.
+			// Nova ActivityLine: full-width centered rule-flanked disclosure row.
 			ui.Row(c.Key(clusterKey+"-line")).
 				FillWidth().
 				AlignItems(ui.Center).
@@ -1268,7 +1268,7 @@ func renderActivityCluster(
 					hdr := ui.ButtonBase(c.Key(clusterKey+"-hdr")).
 						Height(24).
 						Padding(0, 8).
-						Radius(capyRadiusControl).
+						Radius(novaRadiusControl).
 						AlignItems(ui.Center).
 						Gap(6).
 						Shrink(0).
@@ -1317,7 +1317,7 @@ func renderActivityCluster(
 
 func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadID string, item protocol.TurnItem) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	title := item.Title
 	if title == "" {
 		title = item.ToolName
@@ -1333,7 +1333,7 @@ func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 	hasOutput := liveOut != "" || item.Error != "" || item.JournalLength > 0
 	showOut := ts.ExpandedToolOut[item.ID]
 
-	// Capy TimelineRow: compact 28px unboxed row with expandable Card 8px mono output panel.
+	// Nova TimelineRow: compact 28px unboxed row with expandable Card 8px mono output panel.
 	ui.Column(c.Key("trow-"+item.ID)).
 		FillWidth().
 		Gap(4).
@@ -1342,7 +1342,7 @@ func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 				FillWidth().
 				MinHeight(28).
 				Padding(2, 6).
-				Radius(capyRadiusControl).
+				Radius(novaRadiusControl).
 				AlignItems(ui.Center).
 				Justify(ui.SpaceBetween).
 				Gap(8)
@@ -1391,7 +1391,7 @@ func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 						btn := ui.ButtonBase(c.Key("trow-out-btn-"+item.ID)).
 							Height(22).
 							Padding(0, 6).
-							Radius(capyRadiusControl).
+							Radius(novaRadiusControl).
 							AlignItems(ui.Center).
 							Gap(3).
 							Label(lbl + " " + title)
@@ -1423,7 +1423,7 @@ func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 						chip := ui.ButtonBase(c.Key(fmt.Sprintf("trow-fp-%s-%d", item.ID, i))).
 							Height(22).
 							Padding(0, 6).
-							Radius(capyRadiusControl).
+							Radius(novaRadiusControl).
 							Background(tk.Card).
 							Border(0.5, tk.Border1).
 							AlignItems(ui.Center).
@@ -1448,13 +1448,13 @@ func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 				})
 			}
 
-			// Expandable live command output tail in Capy's Card 8px-radius mono panel
+			// Expandable live command output tail in Nova's Card 8px-radius mono panel
 			if showOut {
 				ui.Column(c.Key("trow-out-box-"+item.ID)).
 					FillWidth().
 					Padding(8, 12).
 					Gap(6).
-					Radius(capyRadiusCard).
+					Radius(novaRadiusCard).
 					Background(tk.Card).
 					Border(0.5, tk.Border1).
 					Children(func() {
@@ -1483,7 +1483,7 @@ func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 							ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
 								ui.Button(c.Key("trow-loadfull-"+item.ID), loadLbl).
 									Height(24).
-									Radius(capyRadiusControl).
+									Radius(novaRadiusControl).
 									FontSize(11.5).
 									Disabled(ts.LoadingFullOut[item.ID]).
 									OnClick(func() {
@@ -1554,7 +1554,7 @@ func toolPhaseColors(phase protocol.TurnItemPhase, p theme.Palette) (fg, bg ui.C
 // renderDiffCard renders an inline DiffCard that jumps to the Diffs pane when clicked.
 func renderDiffCard(c *ui.Context, st *state.AppState, threadID, key string, paths []string) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	primary := ""
 	if len(paths) > 0 {
 		primary = paths[0]
@@ -1587,7 +1587,7 @@ func renderDiffCard(c *ui.Context, st *state.AppState, threadID, key string, pat
 	})
 	card.Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Children(func() {
-			ui.Row(c).Size(24, 24).Center().Radius(capyRadiusControl).Background(tk.DiffAddWash).Shrink(0).Children(func() {
+			ui.Row(c).Size(24, 24).Center().Radius(novaRadiusControl).Background(tk.DiffAddWash).Shrink(0).Children(func() {
 				theme.Icon(c, "doc.on.doc", 12, tk.DiffAdd)
 			})
 			ui.Column(c).Grow(1).Gap(2).Children(func() {
@@ -1604,11 +1604,11 @@ func renderDiffCard(c *ui.Context, st *state.AppState, threadID, key string, pat
 
 func renderWaitingMarker(c *ui.Context, key, title, detail string, onCancel func()) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	ui.Row(c.Key(key)).
 		FillWidth().
 		Padding(8, 12).
-		Radius(capyRadiusCard).
+		Radius(novaRadiusCard).
 		Background(tk.Section).
 		Border(0.5, tk.Border1).
 		AlignItems(ui.Center).
@@ -1625,7 +1625,7 @@ func renderWaitingMarker(c *ui.Context, key, title, detail string, onCancel func
 			if onCancel != nil {
 				ui.Button(c.Key(key+"-cancel"), "Cancel").
 					Height(24).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					FontSize(11.5).
 					Label("Cancel active run").
 					OnClick(onCancel)
@@ -1635,10 +1635,10 @@ func renderWaitingMarker(c *ui.Context, key, title, detail string, onCancel func
 
 func renderSummaryCard(c *ui.Context, ts *chatViewState, key, title, detail string) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	open := ts.ExpandedSummary[key]
 
-	// Capy ActivityLine style: centered rule-flanked compaction divider
+	// Nova ActivityLine style: centered rule-flanked compaction divider
 	ui.Column(c.Key(key)).
 		FillWidth().
 		Gap(6).
@@ -1648,7 +1648,7 @@ func renderSummaryCard(c *ui.Context, ts *chatViewState, key, title, detail stri
 				row := ui.ButtonBase(c.Key(key+"-toggle")).
 					Height(24).
 					Padding(0, 8).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					AlignItems(ui.Center).
 					Gap(6).
 					Shrink(0).
@@ -1676,7 +1676,7 @@ func renderSummaryCard(c *ui.Context, ts *chatViewState, key, title, detail stri
 				ui.Column(c).
 					FillWidth().
 					Padding(8, 12).
-					Radius(capyRadiusCard).
+					Radius(novaRadiusCard).
 					Background(tk.Card).
 					Border(0.5, tk.Border1).
 					Children(func() {
@@ -1688,14 +1688,14 @@ func renderSummaryCard(c *ui.Context, ts *chatViewState, key, title, detail stri
 
 func renderErrorRow(c *ui.Context, st *state.AppState, threadID, key, msgID, detail string) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	if detail == "" {
 		detail = "An unexpected error occurred during this run."
 	}
 	ui.Row(c.Key(key)).
 		FillWidth().
 		Padding(10, 12).
-		Radius(capyRadiusCard).
+		Radius(novaRadiusCard).
 		Background(p.DangerSoft).
 		Border(0.5, tk.Destructive.Alpha(0.35)).
 		AlignItems(ui.Center).
@@ -1709,7 +1709,7 @@ func renderErrorRow(c *ui.Context, st *state.AppState, threadID, key, msgID, det
 			if msgID != "" {
 				ui.Button(c.Key(key+"-retry"), "Retry").
 					Height(26).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					FontSize(12).
 					OnClick(func() {
 						retryMessage(st, threadID, msgID)
@@ -1718,7 +1718,7 @@ func renderErrorRow(c *ui.Context, st *state.AppState, threadID, key, msgID, det
 		})
 }
 
-// renderChatMinimap renders Capy's right-edge jump rail for quick navigation
+// renderChatMinimap renders Nova's right-edge jump rail for quick navigation
 // across turns, tool clusters, diffs, and errors.
 func renderChatMinimap(c *ui.Context, ts *chatViewState, threadID string, entries []timelineEntry) {
 	p := theme.Current(c)

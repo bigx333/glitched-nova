@@ -1,6 +1,6 @@
 // Package store implements the pure-Go SQLite WAL persistence layer, single-tx
 // EventSink + durable EffectOutbox, domain repositories, and batched per-thread
-// JSONL RunJournal for capyd.
+// JSONL RunJournal for novad.
 package store
 
 import (
@@ -38,10 +38,10 @@ const (
 
 // Options configures opening a Store.
 type Options struct {
-	// DataDir is the daemon data root (used for capy.sqlite and journals/).
+	// DataDir is the daemon data root (used for nova.sqlite and journals/).
 	// If empty and DBPath is set, defaults to filepath.Dir(DBPath).
 	DataDir string
-	// DBPath overrides the SQLite file path. Defaults to {DataDir}/capy.sqlite.
+	// DBPath overrides the SQLite file path. Defaults to {DataDir}/nova.sqlite.
 	DBPath string
 	// ReaderPoolSize is the number of concurrent ReadOnly WAL connections.
 	// Defaults to 4.
@@ -112,7 +112,7 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 	dataDir := opts.DataDir
 	dbPath := opts.DBPath
 	if dbPath == "" {
-		dbPath = filepath.Join(dataDir, "capy.sqlite")
+		dbPath = filepath.Join(dataDir, "nova.sqlite")
 	}
 	if dataDir == "" {
 		dataDir = filepath.Dir(dbPath)

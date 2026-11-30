@@ -18,7 +18,7 @@ type Migration struct {
 var schemaMigrations = []Migration{
 	{
 		Version: 1,
-		Name:    "initial_capy_schema",
+		Name:    "initial_nova_schema",
 		Statements: []string{
 			// --- Projects, Repos, Setups, Env Vars, Worktrees ---
 			`CREATE TABLE IF NOT EXISTS projects (

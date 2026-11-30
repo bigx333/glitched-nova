@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"capy/internal/daemon/lifecycle"
+	"glitched-nova/internal/daemon/lifecycle"
 )
 
 func TestVersionAndHelp(t *testing.T) {
@@ -14,7 +14,7 @@ func TestVersionAndHelp(t *testing.T) {
 	if err := run([]string{"version"}, strings.NewReader(""), &out, &errBuf); err != nil {
 		t.Fatalf("version failed: %v", err)
 	}
-	if !strings.Contains(out.String(), "capyd ") || !strings.Contains(out.String(), "protocol v") {
+	if !strings.Contains(out.String(), "novad ") || !strings.Contains(out.String(), "protocol v") {
 		t.Fatalf("unexpected version output: %q", out.String())
 	}
 
@@ -58,8 +58,8 @@ func TestResolveDaemonStartupFailClosedAndRemoteTokens(t *testing.T) {
 	}
 
 	// Non-loopback with --remote-token-env succeeds.
-	t.Setenv("MY_CAPY_REMOTE_TOK", "remote-secret-from-env")
-	dfEnv, err := parseDaemonFlags([]string{"--data-dir", dir, "--listen", "100.64.0.10:27480", "--remote-token-env", "MY_CAPY_REMOTE_TOK"}, &bytes.Buffer{})
+	t.Setenv("MY_NOVA_REMOTE_TOK", "remote-secret-from-env")
+	dfEnv, err := parseDaemonFlags([]string{"--data-dir", dir, "--listen", "100.64.0.10:27480", "--remote-token-env", "MY_NOVA_REMOTE_TOK"}, &bytes.Buffer{})
 	if err != nil {
 		t.Fatalf("parseDaemonFlags env: %v", err)
 	}

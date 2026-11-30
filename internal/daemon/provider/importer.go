@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 
 	"github.com/google/uuid"
 )
@@ -30,7 +30,7 @@ type ImporterOptions struct {
 }
 
 // ImportedSession holds a fully normalized local CLI session ready to persist
-// into Capy's local SQLite store.
+// into Nova's local SQLite store.
 type ImportedSession struct {
 	Candidate         protocol.ImportCandidate `json:"candidate"`
 	ProviderSessionID string                   `json:"providerSessionId"`

@@ -20,16 +20,16 @@ import (
 	"github.com/egoist/mygo/plugins/permissionflow"
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/browse/sysweb"
-	"capy/internal/browsermcp"
-	"capy/internal/client"
-	"capy/internal/protocol"
-	"capy/internal/ui/pages"
-	"capy/internal/ui/panes"
-	"capy/internal/ui/shell"
-	"capy/internal/ui/state"
-	"capy/internal/ui/tile"
-	"capy/internal/ui/thread"
+	"glitched-nova/internal/browse/sysweb"
+	"glitched-nova/internal/browsermcp"
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/pages"
+	"glitched-nova/internal/ui/panes"
+	"glitched-nova/internal/ui/shell"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/tile"
+	"glitched-nova/internal/ui/thread"
 )
 
 type guiLaunchConfig struct {
@@ -59,7 +59,7 @@ func (c guiLaunchConfig) hubOverride() *hubLaunchOverride {
 func parseGUILaunchArgs(args []string) guiLaunchConfig {
 	cfg := guiLaunchConfig{
 		port:   -1,
-		dev:    strings.EqualFold(strings.TrimSpace(os.Getenv("CAPY_DEV")), "1") || strings.EqualFold(strings.TrimSpace(os.Getenv("CAPY_DEV")), "true"),
+		dev:    strings.EqualFold(strings.TrimSpace(os.Getenv("NOVA_DEV")), "1") || strings.EqualFold(strings.TrimSpace(os.Getenv("NOVA_DEV")), "true"),
 		hubURL: strings.TrimSpace(os.Getenv(envHubURL)),
 	}
 	for i := 0; i < len(args); i++ {
@@ -198,8 +198,8 @@ func activeThreadHostID(st *state.AppState) string {
 	return "local"
 }
 
-// buildRouteRenderer wires all Capy UI screens (Home, ThreadWorkspace + panes,
-// and all Full-Capy-Parity pages) into shell.RouteRenderer.
+// buildRouteRenderer wires all Nova UI screens (Home, ThreadWorkspace + panes,
+// and all Full-Nova-Parity pages) into shell.RouteRenderer.
 func buildRouteRenderer(paneMgr *panes.Manager, pg *pages.Pages) shell.RouteRenderer {
 	var routes shell.RouteRenderer
 	if pg != nil {
@@ -264,10 +264,10 @@ func newTerminalOpenerWithTracker(backend *clientBackend, tracker *terminalHostT
 	}
 }
 
-// parseCapyURL parses capy:// deep-link URLs into a Capy navigation Route.
-func parseCapyURL(rawURL string) (state.Route, bool) {
+// parseNovaURL parses nova:// and glitched-nova:// deep-link URLs into a navigation Route.
+func parseNovaURL(rawURL string) (state.Route, bool) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || !strings.EqualFold(u.Scheme, "capy") {
+	if err != nil || (!strings.EqualFold(u.Scheme, "nova") && !strings.EqualFold(u.Scheme, "glitched-nova")) {
 		return state.Route{}, false
 	}
 
@@ -380,7 +380,7 @@ func openInExternalEditor(editorPref, targetPath string) {
 func runGUI(args []string) error {
 	launchCfg := parseGUILaunchArgs(args)
 
-	mygo.App.SetName("Capy")
+	mygo.App.SetName("Glitched Nova")
 	mygo.App.SetVersion(appVersion)
 
 	if !mygo.App.RequestSingleInstanceLock() {
@@ -395,7 +395,7 @@ func runGUI(args []string) error {
 	)
 
 	routeURL := func(raw string) {
-		route, ok := parseCapyURL(raw)
+		route, ok := parseNovaURL(raw)
 		if !ok {
 			return
 		}
@@ -424,14 +424,15 @@ func runGUI(args []string) error {
 	}
 
 	// Register deep-link and second-instance handlers before App.Run() so launch
-	// arguments and capy:// URLs are never missed.
+	// arguments and nova:// / glitched-nova:// URLs are never missed.
 	mygo.App.OnOpenURL(func(rawURL string) {
 		routeURL(rawURL)
 	})
 
 	mygo.App.OnSecondInstance(func(secondArgs []string, _ string) {
 		for _, a := range secondArgs {
-			if strings.HasPrefix(strings.ToLower(a), "capy://") {
+			lower := strings.ToLower(a)
+			if strings.HasPrefix(lower, "nova://") || strings.HasPrefix(lower, "glitched-nova://") {
 				routeURL(a)
 			}
 		}
@@ -555,7 +556,7 @@ func runGUI(args []string) error {
 		}
 
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:                "Capy",
+			Title:                "Glitched Nova",
 			Width:                1440,
 			Height:               900,
 			MinWidth:             900,
@@ -576,21 +577,21 @@ func runGUI(args []string) error {
 		win.OnReadyToShow(win.Show)
 
 		// Start the local browsermcp Unix socket bridge so live agent runs can
-		// drive Capy's embedded browser pane tabs via `capy browser-mcp`.
+		// drive Nova's embedded browser pane tabs via `nova browser-mcp`.
 		var browserLn net.Listener
 		if pathsErr == nil && strings.TrimSpace(paths.DataDir) != "" {
 			if mkErr := os.MkdirAll(paths.DataDir, 0o700); mkErr != nil {
-				log.Printf("capy: browser socket dir: %v", mkErr)
+				log.Printf("nova: browser socket dir: %v", mkErr)
 			} else if chErr := os.Chmod(paths.DataDir, 0o700); chErr != nil {
-				log.Printf("capy: browser socket dir chmod: %v", chErr)
+				log.Printf("nova: browser socket dir chmod: %v", chErr)
 			} else if ln, lerr := browsermcp.Listen(paths.DataDir); lerr != nil {
-				log.Printf("capy: browser socket unavailable: %v", lerr)
+				log.Printf("nova: browser socket unavailable: %v", lerr)
 			} else {
 				browserLn = ln
 				ab := paneMgr.AgentBrowser(st)
 				go func() {
 					if aerr := browsermcp.Accept(ln, ab.Call); aerr != nil {
-						log.Printf("capy: browser socket: %v", aerr)
+						log.Printf("nova: browser socket: %v", aerr)
 					}
 				}()
 			}
@@ -670,7 +671,7 @@ func runGUI(args []string) error {
 		shell.InstallAppMenu(st, requestQuit)
 		tray, err := shell.SetupTray(st, nil, showMainWindow)
 		if err != nil {
-			log.Printf("capy: menu bar tray unavailable: %v", err)
+			log.Printf("nova: menu bar tray unavailable: %v", err)
 		}
 		hooks := &shell.DesktopHooks{
 			State:  st,
@@ -706,7 +707,7 @@ func runGUI(args []string) error {
 			_ = shell.SaveShellPrefs(st)
 			paneMgr.Close()
 			if hubMgr != nil {
-				stopLocal := strings.EqualFold(strings.TrimSpace(os.Getenv("CAPY_STOP_DAEMON_ON_QUIT")), "1")
+				stopLocal := strings.EqualFold(strings.TrimSpace(os.Getenv("NOVA_STOP_DAEMON_ON_QUIT")), "1")
 				hubMgr.Close(stopLocal)
 			} else if cli := backend.Client(); cli != nil {
 				_ = cli.Close()
@@ -746,7 +747,7 @@ func runGUI(args []string) error {
 			}
 		})
 
-		// Replay any capy:// URLs that arrived before WhenReady completed.
+		// Replay any nova:// URLs that arrived before WhenReady completed.
 		for _, raw := range queued {
 			routeURL(raw)
 		}
@@ -767,7 +768,7 @@ func runGUI(args []string) error {
 				return
 			}
 			if err := hubMgr.Start(bgCtx, launchCfg.hubOverride()); err != nil && bgCtx.Err() == nil {
-				log.Printf("capy: hub startup error: %v", err)
+				log.Printf("nova: hub startup error: %v", err)
 			}
 		}()
 	})

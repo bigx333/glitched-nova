@@ -1,4 +1,4 @@
-// Package panes implements Capy's workspace thread panes rendered inside
+// Package panes implements Nova's workspace thread panes rendered inside
 // tile.Surface: Overview, Files tree, File/Drive/Attachment viewer & editor,
 // Turn-by-turn Diffs, Ghostty VT Shell, Browser & Service Preview, Setup,
 // Task/SideThread, and inline PR/Issue/CaptainIssues viewers.
@@ -19,11 +19,11 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 
-	"capy/internal/browse"
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
-	"capy/internal/ui/tile"
+	"glitched-nova/internal/browse"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/tile"
 )
 
 // TerminalOpener opens or attaches to a daemon-backed PTY connection suitable
@@ -37,7 +37,7 @@ type TerminalOpener func(ctx context.Context, workspaceRoot, existingSessionID s
 type Manager struct {
 	mu sync.Mutex
 
-	// Optional runtime hooks wired by cmd/capy or tests.
+	// Optional runtime hooks wired by cmd/nova or tests.
 	TerminalOpener       TerminalOpener
 	OnSendReviewComment  func(threadID, comment string)
 	OnOpenExternalEditor func(path string)
@@ -366,7 +366,7 @@ func (m *Manager) RenderPane(c *ui.Context, st *state.AppState, threadID string,
 	case state.PaneCaptainIssues:
 		return m.renderCaptainIssues(c, st, threadID, tab, leafID, active)
 	case state.PaneChat:
-		return theme.EmptyState(c, "bubble.left.and.bubble.right", "Chat", "Route chat tabs to thread.ChatView in cmd/capy.", nil)
+		return theme.EmptyState(c, "bubble.left.and.bubble.right", "Chat", "Route chat tabs to thread.ChatView in cmd/nova.", nil)
 	default:
 		label, icon := state.PaneKindMeta(tab.Kind)
 		return theme.EmptyState(c, icon, label, "Unsupported pane kind: "+string(tab.Kind), nil)
@@ -463,7 +463,7 @@ func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string
 	}
 }
 
-// paneToolbar renders a consistent 40px Capy sub-toolbar on bg-panel.
+// paneToolbar renders a consistent 40px Nova sub-toolbar on bg-panel.
 func paneToolbar(c *ui.Context, key string, children func()) ui.Element {
 	p := theme.Current(c)
 	return ui.Row(c.Key(key)).
@@ -477,16 +477,16 @@ func paneToolbar(c *ui.Context, key string, children func()) ui.Element {
 		Children(children)
 }
 
-// compactButton renders a 28px 6px-radius Capy toolbar button with 0.5px hairlines.
+// compactButton renders a 28px 6px-radius Nova toolbar button with 0.5px hairlines.
 func compactButton(c *ui.Context, key, iconName, label string, active bool) ui.Element {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	btn := ui.ButtonBase(c.Key(key)).
 		Height(28).
 		Padding(0, 8).
 		AlignItems(ui.Center).
 		Gap(5).
-		Radius(capyRadiusControl).
+		Radius(novaRadiusControl).
 		Shrink(0)
 	if label != "" {
 		btn.Label(label)

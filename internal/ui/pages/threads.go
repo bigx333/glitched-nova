@@ -8,9 +8,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 type threadsViewTab string
@@ -43,11 +43,11 @@ func newThreadsPageState() threadsPageState {
 	}
 }
 
-// RenderThreads renders Capy's full-page Threads directory with saved views,
+// RenderThreads renders Nova's full-page Threads directory with saved views,
 // rich filters, grouping modes, multi-select checkboxes, and BulkBar actions.
 func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	ts := &p.Threads
 	if ts.Selected == nil {
 		ts.Selected = make(map[string]bool)
@@ -332,7 +332,7 @@ func selectedThreadIDs(visible []protocol.Thread, sel map[string]bool) []string 
 
 func renderThreadFilterMenu(c *ui.Context, key, label, current string, build func(m *ui.Menu), display string) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	text := label
 	if display != "" {
 		text = label + ": " + display
@@ -340,7 +340,7 @@ func renderThreadFilterMenu(c *ui.Context, key, label, current string, build fun
 	btn := ui.ButtonBase(c.Key(key)).
 		Height(28).
 		Padding(0, 9).
-		Radius(capyRadiusControl).
+		Radius(novaRadiusControl).
 		AlignItems(ui.Center).
 		Gap(5).
 		Background(tk.Card).
@@ -530,7 +530,7 @@ func renderThreadsBulkBar(c *ui.Context, st *state.AppState, ts *threadsPageStat
 }
 
 func renderThreadsDirByProject(c *ui.Context, st *state.AppState, ts *threadsPageState, threads []protocol.Thread) {
-	tk := capyStyle(theme.Current(c))
+	tk := novaStyle(theme.Current(c))
 	byProj := make(map[string][]protocol.Thread)
 	for _, th := range threads {
 		byProj[th.ProjectID] = append(byProj[th.ProjectID], th)
@@ -563,7 +563,7 @@ func renderThreadsDirByProject(c *ui.Context, st *state.AppState, ts *threadsPag
 }
 
 func renderThreadsDirByFolder(c *ui.Context, st *state.AppState, ts *threadsPageState, threads []protocol.Thread) {
-	tk := capyStyle(theme.Current(c))
+	tk := novaStyle(theme.Current(c))
 	byFld := make(map[string][]protocol.Thread)
 	for _, th := range threads {
 		byFld[th.FolderID] = append(byFld[th.FolderID], th)
@@ -597,16 +597,16 @@ func renderThreadsDirByFolder(c *ui.Context, st *state.AppState, ts *threadsPage
 
 func renderThreadDirectoryRow(c *ui.Context, st *state.AppState, ts *threadsPageState, th protocol.Thread) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	checked := ts.Selected[th.ID]
 	tid := th.ID
 
-	// Capy 44px flat directory row with 6px hover fill (separated by 0.5px hairlines).
+	// Nova 44px flat directory row with 6px hover fill (separated by 0.5px hairlines).
 	row := ui.Row(c.Key("th-dir-row-"+tid)).
 		FillWidth().
 		MinHeight(44).
 		Padding(6, 10).
-		Radius(capyRadiusControl).
+		Radius(novaRadiusControl).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
 		Gap(10)

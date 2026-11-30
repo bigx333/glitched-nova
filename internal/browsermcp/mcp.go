@@ -1,5 +1,5 @@
 // Package browsermcp gives agents the app's browser as tools: an MCP
-// server on stdio, which agents start for each run (capy browser-mcp),
+// server on stdio, which agents start for each run (nova browser-mcp),
 // and the socket it reaches the app through, where the browser pane is.
 //
 // The server knows nothing of tabs or pages: each tool call goes to the
@@ -40,7 +40,7 @@ const tabArg = `"tab": {"type": "integer", "description": "The tab's id, as brow
 var Tools = []Tool{
 	{
 		Name: "browser_tabs",
-		Description: "List, open, show, close, or release the tabs of the browser in the Capy app, the pane beside the user's chat. " +
+		Description: "List, open, show, close, or release the tabs of the browser in the Nova app, the pane beside the user's chat. " +
 			"Each tab has an id the other tools take. Opening one at a url loads it, leases it to this thread so other threads won't overwrite it, and returns its snapshot. " +
 			"Every tool using a tab leases it the same way, and refuses a tab another thread leases. " +
 			"A tool given no tab acts on the tab the user is shown; when another thread leases that one, on the tab this thread used last. " +
@@ -54,7 +54,7 @@ var Tools = []Tool{
 	},
 	{
 		Name: "browser_navigate",
-		Description: "Load an address in a tab of the Capy browser, or go back, forward or reload, and wait for the page to load. " +
+		Description: "Load an address in a tab of the Nova browser, or go back, forward or reload, and wait for the page to load. " +
 			"Shows the browser pane and the tab, so the user sees it. Returns the page's snapshot.",
 		InputSchema: json.RawMessage(`{"type": "object", "properties": {
 			"url": {"type": "string", "description": "The address, http or https; one without a scheme loads over https, or http on this machine and the local network."},
@@ -65,7 +65,7 @@ var Tools = []Tool{
 	},
 	{
 		Name: "browser_snapshot",
-		Description: "Read what a tab of the Capy browser shows, as lines of roles and names, as an accessibility tree reads. " +
+		Description: "Read what a tab of the Nova browser shows, as lines of roles and names, as an accessibility tree reads. " +
 			"Each element to act on has a ref, as [ref=s12e3], which browser_click, browser_type, and browser_select take while this snapshot is the tab's latest.",
 		InputSchema: json.RawMessage(`{"type": "object", "properties": {
 			"full": {"type": "boolean", "description": "Also list the page's structure (landmarks, lists, tables) around the elements to act on."},
@@ -77,7 +77,7 @@ var Tools = []Tool{
 	},
 	{
 		Name:        "browser_screenshot",
-		Description: "Capture a PNG screenshot of a tab in the Capy browser so you can visually inspect layout, styling, and rendering.",
+		Description: "Capture a PNG screenshot of a tab in the Nova browser so you can visually inspect layout, styling, and rendering.",
 		InputSchema: json.RawMessage(`{"type": "object", "properties": {
 			` + tabArg + `
 		}}`),
@@ -85,7 +85,7 @@ var Tools = []Tool{
 	},
 	{
 		Name: "browser_click",
-		Description: "Click an element of a page in the Capy browser, by its ref from the tab's latest snapshot. " +
+		Description: "Click an element of a page in the Nova browser, by its ref from the tab's latest snapshot. " +
 			"Waits for any page it loads, and returns the new snapshot.",
 		InputSchema: json.RawMessage(`{"type": "object", "properties": {
 			"ref": {"type": "string", "description": "The element's ref, as s12e3."}
@@ -94,7 +94,7 @@ var Tools = []Tool{
 	},
 	{
 		Name: "browser_type",
-		Description: "Replace the text of a text box or editor of a page in the Capy browser, by its ref from the tab's latest snapshot, " +
+		Description: "Replace the text of a text box or editor of a page in the Nova browser, by its ref from the tab's latest snapshot, " +
 			"and press Enter after it with submit. Returns the new snapshot.",
 		InputSchema: json.RawMessage(`{"type": "object", "properties": {
 			"ref": {"type": "string", "description": "The element's ref, as s12e3."},
@@ -105,7 +105,7 @@ var Tools = []Tool{
 	},
 	{
 		Name: "browser_select",
-		Description: "Choose an option in a <select> dropdown in the Capy browser, by its ref from the tab's latest snapshot, " +
+		Description: "Choose an option in a <select> dropdown in the Nova browser, by its ref from the tab's latest snapshot, " +
 			"matching by value or visible label. Waits for any page update and returns the new snapshot.",
 		InputSchema: json.RawMessage(`{"type": "object", "properties": {
 			"ref": {"type": "string", "description": "The <select> element's ref, as s12e3."},
@@ -116,7 +116,7 @@ var Tools = []Tool{
 	},
 	{
 		Name:        "browser_scroll",
-		Description: "Scroll the page or a specific element by ref in the Capy browser, then return a fresh snapshot.",
+		Description: "Scroll the page or a specific element by ref in the Nova browser, then return a fresh snapshot.",
 		InputSchema: json.RawMessage(`{"type": "object", "properties": {
 			"direction": {"type": "string", "enum": ["up", "down", "left", "right", "top", "bottom"], "description": "Direction or edge to scroll toward. If omitted with ref, scrolls the element into view."},
 			"amount": {"type": "integer", "description": "Scroll distance in CSS pixels for up/down/left/right (defaults to 400)."},
@@ -127,7 +127,7 @@ var Tools = []Tool{
 	},
 	{
 		Name:        "browser_wait_for",
-		Description: "Wait until a page in the Capy browser shows or hides matching text, CSS selector, or URL substring (up to timeout_ms), then return its snapshot.",
+		Description: "Wait until a page in the Nova browser shows or hides matching text, CSS selector, or URL substring (up to timeout_ms), then return its snapshot.",
 		InputSchema: json.RawMessage(`{"type": "object", "properties": {
 			"text": {"type": "string", "description": "Visible page text substring to wait for."},
 			"selector": {"type": "string", "description": "CSS selector for a visible element to wait for."},
@@ -153,7 +153,7 @@ func Text(s string) Reply { return Reply{Text: s} }
 
 type threadKey struct{}
 
-// WithThread attaches the calling agent's Capy thread id to ctx.
+// WithThread attaches the calling agent's Nova thread id to ctx.
 func WithThread(ctx context.Context, thread string) context.Context {
 	return context.WithValue(ctx, threadKey{}, thread)
 }
@@ -294,7 +294,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, call Call) error {
 				"protocolVersion": v,
 				"capabilities":    map[string]any{"tools": map[string]any{}},
 				"serverInfo":      map[string]string{"name": ServerName, "version": "1"},
-				"instructions": "These tools drive the browser in the Capy app, beside the user's chat, which the user sees. " +
+				"instructions": "These tools drive the browser in the Nova app, beside the user's chat, which the user sees. " +
 					"Take a snapshot to find an element's ref, then click, type, select, or scroll by ref, or take a screenshot.",
 			}})
 		case "ping":

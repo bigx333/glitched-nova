@@ -1,5 +1,5 @@
-// Package pages implements all Full-Capy-Parity local workspace pages for
-// Capy's native macOS desktop UI: Threads directory, Issues (List + Kanban
+// Package pages implements all Full-Nova-Parity local workspace pages for
+// Nova's native macOS desktop UI: Threads directory, Issues (List + Kanban
 // board with drag-and-drop), Pull Requests (Overview/Guide/Diff), Automations,
 // Drive (versioned local volumes), Memory, Captains & Crew, Explore (Skills,
 // MCP, Themes), and all local Settings sections including the ui/chart Usage
@@ -20,20 +20,20 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/shell"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/shell"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 // Pages coordinates non-transient per-page filter, selection, editor, and
-// scroll state across all Capy full-screen pages.
+// scroll state across all Nova full-screen pages.
 //
 // Every field is plain Go state or a persistent MyGo state struct
 // (ui.ScrollState, ui.Handle, ui.OutlineState, editor.State, editor.DiffState,
 // markdown.Options). No transient ui.* build values are ever stored.
 type Pages struct {
-	// Optional desktop integration hooks supplied by cmd/capy.
+	// Optional desktop integration hooks supplied by cmd/nova.
 	OnBrowseFolder  func(onPick func(path string))
 	OnBrowseFile    func(cb func(path string))
 	CheckPermission func(p permissionflow.Permission) (permissionflow.Status, error)
@@ -54,7 +54,7 @@ type Pages struct {
 	Settings    settingsPageState
 }
 
-// NewPages creates a Pages coordinator with sensible Capy defaults.
+// NewPages creates a Pages coordinator with sensible Nova defaults.
 func NewPages() *Pages {
 	p := &Pages{
 		CheckPermission: permissionflow.Check,
@@ -138,10 +138,10 @@ func pageShell(c *ui.Context, key string) ui.Element {
 		Clip()
 }
 
-// pageToolbar renders Capy's 44px AppTopBar with a crisp 0.5px bottom hairline.
+// pageToolbar renders Nova's 44px AppTopBar with a crisp 0.5px bottom hairline.
 func pageToolbar(c *ui.Context, key string, build func()) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	ui.Row(c.Key(key)).
 		FillWidth().
 		MinHeight(44).
@@ -155,14 +155,14 @@ func pageToolbar(c *ui.Context, key string, build func()) {
 	hairlineH(c, tk)
 }
 
-// filterChip renders a Capy 28px 6px-radius ghost/pill filter tab button.
+// filterChip renders a Nova 28px 6px-radius ghost/pill filter tab button.
 func filterChip(c *ui.Context, key, label string, count int, active bool, onClick func()) ui.Element {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	btn := ui.ButtonBase(c.Key(key)).
 		Height(28).
 		Padding(0, 8).
-		Radius(capyRadiusControl).
+		Radius(novaRadiusControl).
 		AlignItems(ui.Center).
 		Gap(6).
 		Shrink(0).
@@ -191,14 +191,14 @@ func filterChip(c *ui.Context, key, label string, count int, active bool, onClic
 	return btn
 }
 
-// tabButton renders a Capy 28px 6px-radius pill sub-navigation tab.
+// tabButton renders a Nova 28px 6px-radius pill sub-navigation tab.
 func tabButton(c *ui.Context, key, icon, label string, active bool, onClick func()) ui.Element {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	btn := ui.ButtonBase(c.Key(key)).
 		Height(28).
 		Padding(0, 10).
-		Radius(capyRadiusControl).
+		Radius(novaRadiusControl).
 		AlignItems(ui.Center).
 		Gap(6).
 		Shrink(0).
@@ -223,9 +223,9 @@ func tabButton(c *ui.Context, key, icon, label string, active bool, onClick func
 	return btn
 }
 
-// cardBox renders a Capy bg-card 8px-radius card with 0.5px hairline border and subtle elevation.
+// cardBox renders a Nova bg-card 8px-radius card with 0.5px hairline border and subtle elevation.
 func cardBox(c *ui.Context, key string) ui.Element {
-	tk := capyStyle(theme.Current(c))
+	tk := novaStyle(theme.Current(c))
 	return applyCardChrome(
 		ui.Column(c.Key(key)).
 			FillWidth().
@@ -235,14 +235,14 @@ func cardBox(c *ui.Context, key string) ui.Element {
 	)
 }
 
-// subtleActionButton renders a Capy 28px 6px-radius neutral solid button (0.5px border).
+// subtleActionButton renders a Nova 28px 6px-radius neutral solid button (0.5px border).
 func subtleActionButton(c *ui.Context, key, icon, label string, danger bool, onClick func()) ui.Element {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	btn := ui.ButtonBase(c.Key(key)).
 		Height(28).
 		Padding(0, 10).
-		Radius(capyRadiusControl).
+		Radius(novaRadiusControl).
 		AlignItems(ui.Center).
 		Gap(5).
 		Shrink(0).
@@ -276,14 +276,14 @@ func subtleActionButton(c *ui.Context, key, icon, label string, danger bool, onC
 	return btn
 }
 
-// primaryActionButton renders a Capy 28px 6px-radius solid accent CTA button.
+// primaryActionButton renders a Nova 28px 6px-radius solid accent CTA button.
 func primaryActionButton(c *ui.Context, key, icon, label string, onClick func()) ui.Element {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	btn := ui.ButtonBase(c.Key(key)).
 		Height(28).
 		Padding(0, 10).
-		Radius(capyRadiusControl).
+		Radius(novaRadiusControl).
 		AlignItems(ui.Center).
 		Gap(6).
 		Shrink(0).

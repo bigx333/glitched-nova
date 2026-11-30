@@ -5,8 +5,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 // DragWindowTab is the typed drag payload for reordering tabs in DesktopTabStrip.
@@ -14,7 +14,7 @@ type DragWindowTab struct {
 	TabID string
 }
 
-// DesktopTabStrip renders Capy 0.10.0's 40px top window chrome bar with the 76px
+// DesktopTabStrip renders Nova 0.10.0's 40px top window chrome bar with the 76px
 // macOS traffic-light inset, sidebar-aligned right-justified Sidebar/Back/Forward
 // controls, 28px 8px-radius tabs (active = Popover/Card fill + subtle shadow,
 // inactive = Panel fill, pinned = 36px icon-only), "+", and subtle daemon status.
@@ -263,7 +263,7 @@ func renderConnectionBadge(c *ui.Context, st *state.AppState) {
 		dotColor = p.Accent
 		textColor = p.AccentInk
 		text = "Switching…"
-		tooltip = "Switching active Capy hub"
+		tooltip = "Switching active Nova hub"
 		spinning = true
 
 	case remote && st.Connection == state.ConnConnected:
@@ -305,7 +305,7 @@ func renderConnectionBadge(c *ui.Context, st *state.AppState) {
 		dotColor = p.Success
 		textColor = p.TextMuted
 		text = "Local"
-		tooltip = "Connected to local capyd daemon — click to manage hubs"
+		tooltip = "Connected to local novad daemon — click to manage hubs"
 
 	case st.Connection == state.ConnReconnecting:
 		bg = p.WarningSoft
@@ -314,7 +314,7 @@ func renderConnectionBadge(c *ui.Context, st *state.AppState) {
 		dotColor = p.Warning
 		textColor = p.Warning
 		text = "Reconnecting"
-		tooltip = "Reconnecting to local capyd daemon — click to manage hubs"
+		tooltip = "Reconnecting to local novad daemon — click to manage hubs"
 		spinning = true
 
 	default:

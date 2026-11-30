@@ -115,7 +115,7 @@ func TestCoreModelsRoundTrip(t *testing.T) {
 	bootstrap := BootstrapConfig{
 		HTTPURL:         "http://127.0.0.1:27480",
 		WSURL:           "ws://127.0.0.1:27480/ws",
-		SocketPath:      "/tmp/capyd.sock",
+		SocketPath:      "/tmp/novad.sock",
 		Token:           "secret-token",
 		Scope:           ScopeFull,
 		ProtocolVersion: ProtocolVersion,
@@ -123,7 +123,7 @@ func TestCoreModelsRoundTrip(t *testing.T) {
 			Version:         "0.1.0",
 			ProtocolVersion: ProtocolVersion,
 			PID:             1234,
-			DataDir:         "/Users/test/.capy-local",
+			DataDir:         "/Users/test/.glitched-nova",
 			HTTPURL:         "http://127.0.0.1:27480",
 			WSURL:           "ws://127.0.0.1:27480/ws",
 			StartedAt:       now,
@@ -149,16 +149,16 @@ func TestCoreModelsRoundTrip(t *testing.T) {
 
 	proj := Project{
 		ID:            "proj_1",
-		Name:          "capy-swarm",
-		Code:          "CAPY",
-		RootPath:      "/Users/test/Projects/capy-swarm",
+		Name:          "glitched-nova",
+		Code:          "NOVA",
+		RootPath:      "/Users/test/Projects/glitched-nova",
 		DefaultBranch: "main",
 		Repos: []ProjectRepo{{
 			ID:           "repo_1",
 			ProjectID:    "proj_1",
-			Name:         "capy-swarm",
-			RepoFullName: "acme/capy-swarm",
-			LocalPath:    "/Users/test/Projects/capy-swarm",
+			Name:         "glitched-nova",
+			RepoFullName: "acme/glitched-nova",
+			LocalPath:    "/Users/test/Projects/glitched-nova",
 			BaseBranch:   "main",
 			Mode:         "worktree",
 		}},
@@ -177,7 +177,7 @@ func TestCoreModelsRoundTrip(t *testing.T) {
 
 	thread := Thread{
 		ID:             "thr_1",
-		Code:           "CAPY-1",
+		Code:           "NOVA-1",
 		Kind:           ThreadKindCaptain,
 		ProjectID:      "proj_1",
 		Title:          "Release Captain",
@@ -191,8 +191,8 @@ func TestCoreModelsRoundTrip(t *testing.T) {
 		ModelID:        "claude-sonnet-4-6",
 		Effort:         EffortHigh,
 		PermissionMode: PermissionSupervised,
-		WorktreePath:   "/Users/test/.capy-local/worktrees/capy-swarm/release",
-		Branch:         "capy/release",
+		WorktreePath:   "/Users/test/.glitched-nova/worktrees/glitched-nova/release",
+		Branch:         "glitched-nova/release",
 		DiffStat:       &DiffStat{FilesChanged: 4, Additions: 120, Deletions: 18},
 		ContextUsage: &ContextUsage{
 			UsedTokens:      45000,
@@ -275,7 +275,7 @@ func TestCoreModelsRoundTrip(t *testing.T) {
 
 	// Verify remaining domain structs round-trip cleanly.
 	_ = roundTrip(t, EnvVar{ID: "env_1", Scope: EnvScopeProject, ScopeID: "proj_1", Key: "FOO", Value: "bar", CreatedAt: now, UpdatedAt: now})
-	_ = roundTrip(t, Worktree{ID: "wt_1", ProjectID: "proj_1", Name: "feat", Path: "/tmp/wt", RepoPath: "/tmp/repo", Branch: "capy/feat", CreatedAt: now, UpdatedAt: now})
+	_ = roundTrip(t, Worktree{ID: "wt_1", ProjectID: "proj_1", Name: "feat", Path: "/tmp/wt", RepoPath: "/tmp/repo", Branch: "glitched-nova/feat", CreatedAt: now, UpdatedAt: now})
 	_ = roundTrip(t, CheckoutInfo{Path: "/tmp/repo", Branch: "main", Dirty: true})
 	_ = roundTrip(t, Run{ID: "run_1", ThreadID: "thr_1", Ordinal: 1, ProviderID: "claude", ModelID: "claude-sonnet-4-6", Status: RunStatusCompleted, Usage: &TokenUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150}, StartedAt: now})
 	_ = roundTrip(t, QueuedMessage{ID: "qm_1", ThreadID: "thr_1", Text: "follow up", Mode: "queue", CreatedAt: now})
@@ -285,9 +285,9 @@ func TestCoreModelsRoundTrip(t *testing.T) {
 	_ = roundTrip(t, TurnDiff{TurnIndex: 1, FromSHA: "def", ToSHA: "abc", Stats: DiffStat{FilesChanged: 1, Additions: 5}, CreatedAt: now})
 	_ = roundTrip(t, GitStatus{WorktreePath: "/tmp/wt", Branch: "main", Clean: false, Modified: []string{"main.go"}})
 	_ = roundTrip(t, DiffFile{Path: "main.go", Status: "modified", Additions: 5, Deletions: 1, Patch: "@@ -1 +1 @@"})
-	_ = roundTrip(t, FileEntry{Name: "main.go", Path: "cmd/capy/main.go", Size: 512, ModTime: now})
-	_ = roundTrip(t, FileContent{Path: "cmd/capy/main.go", Kind: "text", Content: "package main", Size: 12})
-	_ = roundTrip(t, SearchResult{Query: "main", Files: []string{"cmd/capy/main.go"}, Matches: []SearchMatch{{Path: "cmd/capy/main.go", Line: 1, LineText: "package main"}}})
+	_ = roundTrip(t, FileEntry{Name: "main.go", Path: "cmd/nova/main.go", Size: 512, ModTime: now})
+	_ = roundTrip(t, FileContent{Path: "cmd/nova/main.go", Kind: "text", Content: "package main", Size: 12})
+	_ = roundTrip(t, SearchResult{Query: "main", Files: []string{"cmd/nova/main.go"}, Matches: []SearchMatch{{Path: "cmd/nova/main.go", Line: 1, LineText: "package main"}}})
 	_ = roundTrip(t, ListeningPort{Port: 3000, Host: "127.0.0.1", URL: "http://127.0.0.1:3000", PID: 99, Workspace: true})
 	_ = roundTrip(t, TerminalSession{ID: "term_1", Cwd: "/tmp", Cols: 120, Rows: 40, Running: true, CreatedAt: now})
 	_ = roundTrip(t, TerminalEvent{TerminalID: "term_1", Seq: 1, Kind: TerminalEventData, DataBase64: "aGVsbG8=", Timestamp: now})
@@ -298,7 +298,7 @@ func TestCoreModelsRoundTrip(t *testing.T) {
 	_ = roundTrip(t, IssueState{ID: "st_1", Name: "In Progress", Category: IssueCategoryStarted, Color: "#3b82f6", Position: 1})
 	_ = roundTrip(t, IssueLabel{ID: "lbl_1", Name: "ui", Color: "#8b5cf6"})
 	_ = roundTrip(t, IssueComment{ID: "cmt_1", IssueID: "iss_1", Author: "nelson", Body: "Looks good", CreatedAt: now, UpdatedAt: now})
-	_ = roundTrip(t, PullRequest{ID: "acme/capy#1", RepoFullName: "acme/capy", Number: 1, Title: "Scaffold", State: PullStateOpen, URL: "https://github.com/acme/capy/pull/1", Author: "nelson", HeadBranch: "feat", BaseBranch: "main", Checks: []PullCheck{{Name: "test", Status: "completed", Conclusion: "success"}}, Reviews: []PullReview{{ID: "rev_1", Author: "bot", State: "APPROVED", SubmittedAt: now}}, CreatedAt: now, UpdatedAt: now})
+	_ = roundTrip(t, PullRequest{ID: "acme/nova#1", RepoFullName: "acme/nova", Number: 1, Title: "Scaffold", State: PullStateOpen, URL: "https://github.com/acme/nova/pull/1", Author: "nelson", HeadBranch: "feat", BaseBranch: "main", Checks: []PullCheck{{Name: "test", Status: "completed", Conclusion: "success"}}, Reviews: []PullReview{{ID: "rev_1", Author: "bot", State: "APPROVED", SubmittedAt: now}}, CreatedAt: now, UpdatedAt: now})
 	_ = roundTrip(t, PullComment{ID: "pc_1", Author: "nelson", Body: "Nice", Path: "main.go", Line: 10, CreatedAt: now, UpdatedAt: now})
 	_ = roundTrip(t, PullDiffFile{DiffFile: DiffFile{Path: "main.go", Status: "added", Additions: 20}, Viewed: true})
 	_ = roundTrip(t, Automation{ID: "auto_1", Name: "Nightly audit", Prompt: "Run tests", CronExpr: "0 2 * * *", Enabled: true, CreatedAt: now, UpdatedAt: now})
@@ -311,7 +311,7 @@ func TestCoreModelsRoundTrip(t *testing.T) {
 	_ = roundTrip(t, Skill{ID: "sk_1", Name: "mygo", Scope: "project", Enabled: true})
 	_ = roundTrip(t, MCPServer{ID: "mcp_1", Name: "fs", Scope: "global", Transport: MCPTransportStdio, Command: "npx", Enabled: true, Tools: []MCPTool{{Name: "read", Enabled: true}}, CreatedAt: now, UpdatedAt: now})
 	_ = roundTrip(t, AppPreferences{SidebarOpen: true, SidebarWidth: 240, SidebarLayout: "hybrid", SidebarGroup: "projects", ThemeMode: "system", CodeFontSize: 13, DiffLayout: "split", SubmitBehavior: "enter", Shortcuts: []ShortcutBinding{{Action: "commandMenu.toggle", Keys: "Cmd+K"}}})
-	_ = roundTrip(t, CustomTheme{ID: "thm_1", Name: "Capy Warm", Appearance: "dark", Tokens: map[string]string{"accent": "#f59e0b"}, CreatedAt: now, UpdatedAt: now})
+	_ = roundTrip(t, CustomTheme{ID: "thm_1", Name: "Nova Warm", Appearance: "dark", Tokens: map[string]string{"accent": "#f59e0b"}, CreatedAt: now, UpdatedAt: now})
 	_ = roundTrip(t, UsageSummary{From: now, To: now, TotalRuns: 3, TotalTokens: 9000, ByDay: []UsageBucket{{Key: "2026-11-29", TotalTokens: 9000}}})
 	_ = roundTrip(t, NotificationItem{ID: "ntf_1", Kind: "turn_done", Title: "Done", ThreadID: "thr_1", CreatedAt: now})
 }
@@ -395,7 +395,7 @@ func TestMultiHostAndSandboxModelsRoundTrip(t *testing.T) {
 		Version:         "0.2.0",
 		ProtocolVersion: ProtocolVersion,
 		PID:             100,
-		DataDir:         "/tmp/capy",
+		DataDir:         "/tmp/nova",
 		HTTPURL:         "http://127.0.0.1:27480",
 		WSURL:           "ws://127.0.0.1:27480/ws",
 		HostID:          "host-uuid-1",
@@ -432,7 +432,7 @@ func TestMultiHostAndSandboxModelsRoundTrip(t *testing.T) {
 		HTTPURL:     "https://bx-27480.on.boat.dev",
 		WSURL:       "wss://bx-27480.on.boat.dev/ws",
 		TLSRequired: true,
-		TokenHeader: "X-Capy-Token",
+		TokenHeader: "X-Nova-Token",
 		ExtraHeaders: map[string]string{
 			"X-Proxy-Token": "tok",
 		},
@@ -464,7 +464,7 @@ func TestMultiHostAndSandboxModelsRoundTrip(t *testing.T) {
 	}
 
 	pair := HostPairCode{
-		Code:      "CAPY-ABCD-EFGH",
+		Code:      "NOVA-ABCD-EFGH",
 		HostID:    "host-1",
 		Label:     "MacBook",
 		HTTPURL:   "https://box.ts.net:27480",
@@ -482,8 +482,8 @@ func TestMultiHostAndSandboxModelsRoundTrip(t *testing.T) {
 		TailscaleIPs: []string{"100.64.0.2"},
 		OS:           "linux",
 		Online:       true,
-		CapyDetected: true,
-		CapyHostID:   "host-gpu",
+		NovaDetected: true,
+		NovaHostID:   "host-gpu",
 	}
 	if got := roundTrip(t, peer); !reflect.DeepEqual(got, peer) {
 		t.Fatalf("TailscalePeer mismatch:\ngot:  %+v\nwant: %+v", got, peer)
@@ -529,7 +529,7 @@ func TestMultiHostAndSandboxModelsRoundTrip(t *testing.T) {
 		Platform:   "linux",
 		Arch:       "amd64",
 		WorkDir:    "/home/user",
-		Labels:     map[string]string{"capy.managed": "true"},
+		Labels:     map[string]string{"nova.managed": "true"},
 		CreatedAt:  now,
 		UpdatedAt:  now,
 	}
@@ -541,7 +541,7 @@ func TestMultiHostAndSandboxModelsRoundTrip(t *testing.T) {
 		ID:         "snap_1",
 		ProviderID: SandboxProviderBoat,
 		SandboxID:  "bx_12345",
-		Name:       "capy-base",
+		Name:       "nova-base",
 		SizeBytes:  1024 * 1024,
 		Status:     "ready",
 		CreatedAt:  now,

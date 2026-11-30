@@ -11,18 +11,18 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 // OnAddProjectFolder is an optional native directory-picker hook wired by the
-// desktop host (cmd/capy/gui.go) or tests. When set, selecting "+ Add project
+// desktop host (cmd/nova/gui.go) or tests. When set, selecting "+ Add project
 // folder…" in ProjectSelect, ComposerFooter, or HomeWelcome opens a native
 // folder picker and passes the chosen directory path to cb on the UI thread.
 var OnAddProjectFolder func(cb func(path string))
 
-// HomeView renders Capy's centered hero New Thread (/new) screen with:
+// HomeView renders Nova's centered hero New Thread (/new) screen with:
 //   - Welcome empty-state project picker when st.Projects is empty
 //   - Above-composer control bar (ProjectSelect, RunOnSelect, BranchSelect)
 //   - Full rich composer (multiline TextArea, @ mentions, / commands, + menu,
@@ -32,9 +32,9 @@ func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 		st = state.NewAppState(nil)
 	}
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 
-	root := ui.Scroll(c.Key("capy-home-scroll")).
+	root := ui.Scroll(c.Key("nova-home-scroll")).
 		Grow(1).
 		Fill().
 		Background(p.Panel).
@@ -72,16 +72,16 @@ func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 	}
 
 	root.Children(func() {
-		// Centered airy column with Capy's exact 712px max width, lifted slightly above
+		// Centered airy column with Nova's exact 712px max width, lifted slightly above
 		// vertical center (~10dvh bottom offset) and zero hero headline above the composer.
-		ui.Column(c.Key("capy-home-center")).
+		ui.Column(c.Key("nova-home-center")).
 			FillWidth().
 			MinHeightPercent(100).
 			AlignItems(ui.Center).
 			Justify(ui.Center).
 			Padding(32, 24, 96, 24).
 			Children(func() {
-				ui.Column(c.Key("capy-home-hero")).
+				ui.Column(c.Key("nova-home-hero")).
 					FillWidth().
 					MaxWidth(712).
 					Gap(0).
@@ -101,7 +101,7 @@ func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 							renderHomeRemoteProjectStrip(c, st, cs)
 						}
 
-						// Full rich Capy composer card
+						// Full rich Nova composer card
 						renderComposer(c, st, cs, composerOptions{
 							KeyPrefix:         "home",
 							IsHome:            true,
@@ -124,7 +124,7 @@ func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 
 func renderHomeWelcomeCard(c *ui.Context, st *state.AppState, cs *composerState) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 
 	card := applyCardChrome(
 		ui.Column(c.Key("home-welcome-card")).
@@ -144,7 +144,7 @@ func renderHomeWelcomeCard(c *ui.Context, st *state.AppState, cs *composerState)
 			})
 			theme.Badge(c, "Local-first", p.Accent, p.AccentSoft)
 		})
-		ui.Text(c, "Add a local Git repository so Capy can spin up clean worktrees, track turn-by-turn diffs, and run setup hooks.").
+		ui.Text(c, "Add a local Git repository so Nova can spin up clean worktrees, track turn-by-turn diffs, and run setup hooks.").
 			FontSize(12.5).
 			TextColor(tk.Muted1)
 
@@ -152,20 +152,20 @@ func renderHomeWelcomeCard(c *ui.Context, st *state.AppState, cs *composerState)
 			ui.TextInput(c.Key("welcome-proj-name"), &cs.NewProjectName).
 				Width(180).
 				Height(28).
-				Radius(capyRadiusControl).
-				Placeholder("Project name (e.g. capy)").
+				Radius(novaRadiusControl).
+				Placeholder("Project name (e.g. nova)").
 				FontSize(12.5)
 			ui.TextInput(c.Key("welcome-proj-path"), &cs.NewProjectPath).
 				Grow(1).
 				Height(28).
-				Radius(capyRadiusControl).
-				Placeholder("Repository path (e.g. /Users/dev/capy)").
+				Radius(novaRadiusControl).
+				Placeholder("Repository path (e.g. /Users/dev/nova)").
 				FontSize(12.5)
 			if OnAddProjectFolder != nil && st.IsLocalMacHost(cs.HostID) {
 				browseBtn := ui.Button(c.Key("welcome-browse-folder"), "Browse…").
 					Height(28).
 					Padding(0, 10).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					FontSize(12)
 				browseBtn.OnClick(func() {
 					OnAddProjectFolder(func(picked string) {
@@ -178,7 +178,7 @@ func renderHomeWelcomeCard(c *ui.Context, st *state.AppState, cs *composerState)
 		ui.Row(c.Key("welcome-actions")).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 			scratchBtn := ui.Button(c.Key("welcome-skip"), "Use scratch workspace").
 				Height(28).
-				Radius(capyRadiusControl).
+				Radius(novaRadiusControl).
 				FontSize(12)
 			scratchBtn.OnClick(func() {
 				cs.SkipProjectSetup = true
@@ -190,7 +190,7 @@ func renderHomeWelcomeCard(c *ui.Context, st *state.AppState, cs *composerState)
 			addBtn := ui.PrimaryButton(c.Key("welcome-add-proj"), "Add Project").
 				Height(28).
 				Padding(0, 12).
-				Radius(capyRadiusControl).
+				Radius(novaRadiusControl).
 				FontSize(12)
 			addBtn.OnClick(func() {
 				rootPath := strings.TrimSpace(cs.NewProjectPath)
@@ -399,7 +399,7 @@ func cloneAndCreateProjectOnHost(st *state.AppState, cs *composerState, hostID, 
 
 func renderHomeRemoteProjectStrip(c *ui.Context, st *state.AppState, cs *composerState) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	hostLabel := st.HostDisplayName(cs.HostID)
 
 	card := applyCardChrome(
@@ -431,14 +431,14 @@ func renderHomeRemoteProjectStrip(c *ui.Context, st *state.AppState, cs *compose
 				ui.TextInput(c.Key("home-remote-proj-name"), &cs.RemoteProjectName).
 					Width(145).
 					Height(28).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					Placeholder("Name (optional)").
 					Label("Remote project name").
 					FontSize(12)
 				ui.TextInput(c.Key("home-remote-proj-path"), &cs.RemoteProjectPath).
 					Grow(1).
 					Height(28).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					Placeholder("/srv/repos/myapp").
 					Label("Remote project path").
 					FontSize(12)
@@ -449,7 +449,7 @@ func renderHomeRemoteProjectStrip(c *ui.Context, st *state.AppState, cs *compose
 				addBtn := ui.PrimaryButton(c.Key("home-remote-proj-submit"), addLbl).
 					Height(28).
 					Padding(0, 10).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					FontSize(12).
 					Label("Add remote project")
 				if cs.RemoteProjectBusy {
@@ -476,14 +476,14 @@ func renderHomeRemoteProjectStrip(c *ui.Context, st *state.AppState, cs *compose
 				ui.TextInput(c.Key("home-remote-clone-url"), &cs.RemoteCloneURL).
 					Grow(1).
 					Height(28).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					Placeholder("https://github.com/org/repo.git").
 					Label("Git repository URL").
 					FontSize(12)
 				ui.TextInput(c.Key("home-remote-clone-target"), &cs.RemoteCloneTargetDir).
 					Width(175).
 					Height(28).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					Placeholder("Target dir (optional)").
 					Label("Clone target directory").
 					FontSize(12)
@@ -494,7 +494,7 @@ func renderHomeRemoteProjectStrip(c *ui.Context, st *state.AppState, cs *compose
 				cloneBtn := ui.PrimaryButton(c.Key("home-remote-clone-submit"), cloneLbl).
 					Height(28).
 					Padding(0, 10).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					FontSize(12).
 					Label("Clone remote project")
 				if cs.RemoteProjectBusy {
@@ -658,7 +658,7 @@ func hostMenuSubtitle(h protocol.Host) string {
 
 func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 
 	hostProjects := st.ProjectsForHost(cs.HostID)
 	var activeProject *protocol.Project
@@ -787,7 +787,7 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 					})
 				}
 
-				// 1. ProjectSelect (bare Capy selector, scoped to selected HostID)
+				// 1. ProjectSelect (bare Nova selector, scoped to selected HostID)
 				projBtn := controlChipButton(c.Key("home-project-select"), "folder", projLabel, "Project: "+projLabel)
 				projBtn.PopoverMenuButton(func(m *ui.Menu) {
 					if m.Item("No project (Scratch)").Radio(cs.ProjectID == "").Chosen() {
@@ -858,7 +858,7 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 						}{
 							{"worktree", "Local Worktree", "Isolated git worktree on a new branch"},
 							{"checkout", "Current Checkout", "Edit directly in the project's active working tree"},
-							{"existing_worktree", "Existing Worktree", "Attach to an existing Capy worktree on disk"},
+							{"existing_worktree", "Existing Worktree", "Attach to an existing Nova worktree on disk"},
 						}
 						for _, mode := range modes {
 							md := mode
@@ -909,7 +909,7 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState) 
 
 func renderExistingWorktreePicker(c *ui.Context, st *state.AppState, cs *composerState) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	worktrees := st.WorktreesForProject(cs.ProjectID)
 
 	var selectedWT *protocol.Worktree
@@ -924,7 +924,7 @@ func renderExistingWorktreePicker(c *ui.Context, st *state.AppState, cs *compose
 		FillWidth().
 		Padding(6, 10).
 		Margin(0, 0, 8, 0).
-		Radius(capyRadiusCard).
+		Radius(novaRadiusCard).
 		Background(tk.Card).
 		Border(0.5, tk.Border2).
 		Gap(6).
@@ -942,7 +942,7 @@ func renderExistingWorktreePicker(c *ui.Context, st *state.AppState, cs *compose
 							browseBtn := ui.Button(c.Key("home-wt-browse-empty"), "Browse…").
 								Height(24).
 								Padding(0, 8).
-								Radius(capyRadiusControl).
+								Radius(novaRadiusControl).
 								FontSize(11.5)
 							browseBtn.OnClick(func() {
 								OnAddProjectFolder(func(picked string) {
@@ -956,7 +956,7 @@ func renderExistingWorktreePicker(c *ui.Context, st *state.AppState, cs *compose
 						customBtn := ui.Button(c.Key("home-wt-custom-toggle"), "Custom path").
 							Height(24).
 							Padding(0, 8).
-							Radius(capyRadiusControl).
+							Radius(novaRadiusControl).
 							FontSize(11.5)
 						customBtn.OnClick(func() {
 							cs.ShowCustomWorktreeInput = !cs.ShowCustomWorktreeInput
@@ -1036,11 +1036,11 @@ func renderExistingWorktreePicker(c *ui.Context, st *state.AppState, cs *compose
 
 func controlChipButton(c *ui.Context, iconName, text, label string) ui.Element {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	btn := ui.ButtonBase(c).
 		Height(26).
 		Padding(0, 6).
-		Radius(capyRadiusControl).
+		Radius(novaRadiusControl).
 		AlignItems(ui.Center).
 		Gap(5).
 		Label(label)
@@ -1100,7 +1100,7 @@ func collectBranchCandidates(proj *protocol.Project, current string, fetched pro
 	return out
 }
 
-func renderHomeStarterChips(c *ui.Context, cs *composerState, tk capyTokens) {
+func renderHomeStarterChips(c *ui.Context, cs *composerState, tk novaTokens) {
 	p := theme.Current(c)
 	prompts := []struct {
 		label  string
@@ -1122,7 +1122,7 @@ func renderHomeStarterChips(c *ui.Context, cs *composerState, tk capyTokens) {
 				chip := ui.ButtonBase(c.Key(fmt.Sprintf("starter-%d", i))).
 					Height(28).
 					Padding(0, 10).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					Background(ui.Transparent).
 					Border(0.5, tk.Border2).
 					AlignItems(ui.Center).

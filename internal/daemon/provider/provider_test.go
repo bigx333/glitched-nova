@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 // TestHelperProcess is invoked as a subprocess by unit tests to emulate
@@ -97,7 +97,7 @@ func runHelperClaude(args []string) {
 		return
 	}
 	if len(args) >= 3 && args[0] == "auth" && args[1] == "status" && args[2] == "--json" {
-		fmt.Println(`{"loggedIn":true,"email":"dev@capy.local","subscriptionType":"max","authMethod":"oauth"}`)
+		fmt.Println(`{"loggedIn":true,"email":"dev@nova.local","subscriptionType":"max","authMethod":"oauth"}`)
 		return
 	}
 
@@ -328,7 +328,7 @@ func runHelperClaude(args []string) {
 						{
 							"type":        "tool_result",
 							"tool_use_id": "toolu_1",
-							"content":     "PASS\nok capy/internal/daemon/provider 0.12s\n",
+							"content":     "PASS\nok glitched-nova/internal/daemon/provider 0.12s\n",
 							"is_error":    false,
 						},
 					},
@@ -521,7 +521,7 @@ func runHelperCodex(args []string) {
 	}
 	if len(args) >= 2 && args[0] == "login" && args[1] == "status" {
 		// Real codex-cli prints login status to stderr with exit code 0.
-		fmt.Fprintln(os.Stderr, "Logged in using ChatGPT (dev@capy.local)")
+		fmt.Fprintln(os.Stderr, "Logged in using ChatGPT (dev@nova.local)")
 		return
 	}
 	if len(args) == 0 || args[0] != "app-server" {
@@ -944,7 +944,7 @@ func TestClaudeAdapterPassiveProbe(t *testing.T) {
 	if info.Version != "2.1.12 (Claude Code)" {
 		t.Fatalf("unexpected version: %q", info.Version)
 	}
-	if info.AccountLabel != "dev@capy.local" || info.PlanLabel != "max" {
+	if info.AccountLabel != "dev@nova.local" || info.PlanLabel != "max" {
 		t.Fatalf("unexpected account/plan: %q / %q", info.AccountLabel, info.PlanLabel)
 	}
 	if info.DefaultModel != "claude-opus-5-5" {
@@ -959,7 +959,7 @@ func TestClaudeAdapterPassiveProbe(t *testing.T) {
 
 	// Missing binary probe should return Available=false cleanly with ZERO fake models.
 	missing := NewClaudeAdapter(ClaudeConfig{
-		BinaryPath: "/nonexistent/capy-claude-missing",
+		BinaryPath: "/nonexistent/nova-claude-missing",
 		Env:        map[string]string{"CLAUDE_CONFIG_DIR": t.TempDir()},
 	})
 	minfo, err := missing.Probe(context.Background())
@@ -1065,7 +1065,7 @@ func TestCodexLiveModelDiscoveryCacheAndConfig(t *testing.T) {
 
 	// Missing Codex binary must return empty models (no hardcoded stale models).
 	missing := NewCodexAdapter(CodexConfig{
-		BinaryPath: "/nonexistent/capy-codex-missing",
+		BinaryPath: "/nonexistent/nova-codex-missing",
 		Env:        map[string]string{"CODEX_HOME": t.TempDir()},
 	})
 	minfo, err := missing.Probe(context.Background())
@@ -1264,7 +1264,7 @@ func TestCodexAdapterPassiveProbe(t *testing.T) {
 	if !info.Available || !info.Authenticated {
 		t.Fatalf("expected available & authenticated Codex probe, got %+v", info)
 	}
-	if info.Version != "codex-cli 0.42.0" || info.AccountLabel != "dev@capy.local" || info.PlanLabel != "ChatGPT" {
+	if info.Version != "codex-cli 0.42.0" || info.AccountLabel != "dev@nova.local" || info.PlanLabel != "ChatGPT" {
 		t.Fatalf("unexpected Codex probe details: %+v", info)
 	}
 
@@ -1560,7 +1560,7 @@ func TestImporterClaudeAndCodex(t *testing.T) {
 		`{"timestamp":"2026-11-28T12:00:01Z","type":"response_item","payload":{"type":"message","id":"m1","role":"user","content":[{"type":"input_text","text":"Add codex app-server tests"}]}}`,
 		`{"timestamp":"2026-11-28T12:00:02Z","type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"Need TestHelperProcess"}]}}`,
 		`{"timestamp":"2026-11-28T12:00:03Z","type":"response_item","payload":{"type":"function_call","call_id":"call_1","name":"shell_command","arguments":"{\"command\":\"go test ./...\"}"}}`,
-		`{"timestamp":"2026-11-28T12:00:04Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"ok capy/internal/daemon/provider"}}`,
+		`{"timestamp":"2026-11-28T12:00:04Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"ok glitched-nova/internal/daemon/provider"}}`,
 		`{"timestamp":"2026-11-28T12:00:05Z","type":"response_item","payload":{"type":"message","id":"m2","role":"assistant","content":[{"type":"output_text","text":"Added full JSON-RPC tests."}]}}`,
 	}, "\n")
 	if err := os.WriteFile(codexPath, []byte(codexJSONL), 0o644); err != nil {
@@ -1625,7 +1625,7 @@ func TestImporterClaudeAndCodex(t *testing.T) {
 	if len(codexParsed.Messages) != 2 || codexParsed.Messages[1].Reasoning != "Need TestHelperProcess" {
 		t.Fatalf("unexpected codex messages: %+v", codexParsed.Messages)
 	}
-	if len(codexParsed.TurnItems) != 1 || !strings.Contains(codexParsed.TurnItems[0].OutputPreview, "ok capy/internal/daemon/provider") {
+	if len(codexParsed.TurnItems) != 1 || !strings.Contains(codexParsed.TurnItems[0].OutputPreview, "ok glitched-nova/internal/daemon/provider") {
 		t.Fatalf("unexpected codex turn items: %+v", codexParsed.TurnItems)
 	}
 }
@@ -1723,8 +1723,8 @@ func TestCodexAdapterCapabilitiesHonest(t *testing.T) {
 }
 
 func TestEnrichedPATHPreservesBaseAndAppendsStandardDirs(t *testing.T) {
-	t.Setenv("CAPY_SKIP_SHELL_PATH", "1")
-	home := filepath.Join(string(os.PathSeparator), "tmp", "capy-test-home")
+	t.Setenv("NOVA_SKIP_SHELL_PATH", "1")
+	home := filepath.Join(string(os.PathSeparator), "tmp", "nova-test-home")
 	got := enrichedPATH("/custom/first:/usr/bin:/bin", home)
 	parts := filepath.SplitList(got)
 	if len(parts) < 5 {
@@ -1833,8 +1833,8 @@ func TestRegistryRefreshSingleflightCoalescesConcurrentProbes(t *testing.T) {
 }
 
 func TestLiveLocalCLIProbe(t *testing.T) {
-	if os.Getenv("CAPY_LIVE_CLI_PROBE") != "1" {
-		t.Skip("set CAPY_LIVE_CLI_PROBE=1 to run read-only live probe against installed local CLIs")
+	if os.Getenv("NOVA_LIVE_CLI_PROBE") != "1" {
+		t.Skip("set NOVA_LIVE_CLI_PROBE=1 to run read-only live probe against installed local CLIs")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -1908,8 +1908,8 @@ done
 	codexSess, err := codexAdapter.StartSession(context.Background(), SessionRequest{
 		ThreadID: "thr_codex_mcp",
 		CodexMCPArgs: []string{
-			"-c", `mcp_servers.capy.command="/usr/local/bin/capy"`,
-			"-c", `mcp_servers.capy.args=["mcp", "--thread", "thr_codex_mcp"]`,
+			"-c", `mcp_servers.nova.command="/usr/local/bin/nova"`,
+			"-c", `mcp_servers.nova.args=["mcp", "--thread", "thr_codex_mcp"]`,
 			"-c", `mcp_servers.docs.url="https://docs.example.com/mcp"`,
 		},
 	}, NewTurnControl(context.Background()))
@@ -1924,23 +1924,23 @@ done
 	}
 	codexLines := strings.Split(strings.TrimSpace(string(codexRaw)), "\n")
 	appServerIdx := -1
-	capyCmdIdx := -1
+	novaCmdIdx := -1
 	docsURLIdx := -1
 	for i, arg := range codexLines {
 		if arg == "app-server" {
 			appServerIdx = i
 		}
-		if strings.HasPrefix(arg, "mcp_servers.capy.command=") {
-			capyCmdIdx = i
+		if strings.HasPrefix(arg, "mcp_servers.nova.command=") {
+			novaCmdIdx = i
 		}
 		if strings.HasPrefix(arg, "mcp_servers.docs.url=") {
 			docsURLIdx = i
 		}
 	}
-	if appServerIdx < 0 || capyCmdIdx < 0 || docsURLIdx < 0 {
+	if appServerIdx < 0 || novaCmdIdx < 0 || docsURLIdx < 0 {
 		t.Fatalf("missing expected Codex MCP args or app-server in %v", codexLines)
 	}
-	if capyCmdIdx >= appServerIdx || docsURLIdx >= appServerIdx {
+	if novaCmdIdx >= appServerIdx || docsURLIdx >= appServerIdx {
 		t.Fatalf("expected Codex -c mcp_servers.* args BEFORE app-server, got %v", codexLines)
 	}
 
@@ -1956,7 +1956,7 @@ cat >/dev/null
 		t.Fatal(err)
 	}
 	mcpJSONPath := filepath.Join(tmp, "mcp.json")
-	if err := os.WriteFile(mcpJSONPath, []byte(`{"mcpServers":{"capy":{"command":"capy","args":["mcp"]}}}`), 0o600); err != nil {
+	if err := os.WriteFile(mcpJSONPath, []byte(`{"mcpServers":{"nova":{"command":"nova","args":["mcp"]}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2393,10 +2393,10 @@ done
 }
 
 // TestLiveClaudeStdioPermissionRoundtrip runs a REAL end-to-end permission prompt
-// roundtrip against the locally installed `claude` CLI when CAPY_LIVE_CLAUDE_PERM_TEST=1.
+// roundtrip against the locally installed `claude` CLI when NOVA_LIVE_CLAUDE_PERM_TEST=1.
 func TestLiveClaudeStdioPermissionRoundtrip(t *testing.T) {
-	if os.Getenv("CAPY_LIVE_CLAUDE_PERM_TEST") != "1" {
-		t.Skip("set CAPY_LIVE_CLAUDE_PERM_TEST=1 to run live Claude CLI permission roundtrip")
+	if os.Getenv("NOVA_LIVE_CLAUDE_PERM_TEST") != "1" {
+		t.Skip("set NOVA_LIVE_CLAUDE_PERM_TEST=1 to run live Claude CLI permission roundtrip")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -2419,8 +2419,8 @@ func TestLiveClaudeStdioPermissionRoundtrip(t *testing.T) {
 	}
 	defer sess.Close()
 
-	probeFile := filepath.Join(os.TempDir(), fmt.Sprintf("capy_live_perm_%d", time.Now().UnixNano()))
-	prompt := fmt.Sprintf("Use the Bash tool right now to run: touch %s && echo CAPY_PERM_OK && rm -f %s . Reply with the exact output.", probeFile, probeFile)
+	probeFile := filepath.Join(os.TempDir(), fmt.Sprintf("nova_live_perm_%d", time.Now().UnixNano()))
+	prompt := fmt.Sprintf("Use the Bash tool right now to run: touch %s && echo NOVA_PERM_OK && rm -f %s . Reply with the exact output.", probeFile, probeFile)
 	if err := sess.SendTurn(ctx, TurnInput{Text: prompt}); err != nil {
 		t.Fatalf("SendTurn(live claude): %v", err)
 	}
@@ -2466,8 +2466,8 @@ func TestLiveClaudeStdioPermissionRoundtrip(t *testing.T) {
 	if !gotPermReq {
 		t.Fatalf("expected live Claude CLI to emit a real EventRuntimeRequest (can_use_tool), got none; text=%q", gotText.String())
 	}
-	if !strings.Contains(gotText.String(), "CAPY_PERM_OK") && !strings.Contains(gotCmdOut.String(), "CAPY_PERM_OK") {
-		t.Fatalf("expected CAPY_PERM_OK in response or command output; tool=%q text=%q cmdOut=%q", gotPermTool, gotText.String(), gotCmdOut.String())
+	if !strings.Contains(gotText.String(), "NOVA_PERM_OK") && !strings.Contains(gotCmdOut.String(), "NOVA_PERM_OK") {
+		t.Fatalf("expected NOVA_PERM_OK in response or command output; tool=%q text=%q cmdOut=%q", gotPermTool, gotText.String(), gotCmdOut.String())
 	}
 	t.Logf("LIVE ROUNDTRIP PASSED: tool=%s text=%q cmdOut=%q", gotPermTool, gotText.String(), gotCmdOut.String())
 }

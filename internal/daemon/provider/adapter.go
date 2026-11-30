@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 
 	"github.com/google/uuid"
 )
@@ -735,7 +735,7 @@ func loginShellPATH() []string {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return nil
 	}
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("CAPY_SKIP_SHELL_PATH")), "1") {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("NOVA_SKIP_SHELL_PATH")), "1") {
 		return nil
 	}
 	loginShellPathOnce.Do(func() {

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 
 	"github.com/google/uuid"
 )

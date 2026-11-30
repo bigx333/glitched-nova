@@ -15,10 +15,10 @@ import (
 	"github.com/egoist/mygo/plugins/permissionflow"
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/pages"
-	"capy/internal/ui/shell"
-	"capy/internal/ui/state"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/pages"
+	"glitched-nova/internal/ui/shell"
+	"glitched-nova/internal/ui/state"
 )
 
 type recordedCall struct {
@@ -132,8 +132,8 @@ func (b *recordingBackend) Call(_ context.Context, method string, params any, re
 	case protocol.MethodPRCreate:
 		p, _ := params.(protocol.PRCreateParams)
 		return decodeInto(protocol.PullRequest{
-			ID:           "org/capy#99",
-			RepoFullName: "org/capy",
+			ID:           "org/nova#99",
+			RepoFullName: "org/nova",
 			Number:       99,
 			Title:        p.Title,
 			Body:         p.Body,
@@ -178,8 +178,8 @@ func (b *recordingBackend) Call(_ context.Context, method string, params any, re
 			stVal = protocol.PullStateOpen
 		}
 		return decodeInto(protocol.PullRequest{
-			ID:           fmt.Sprintf("org/capy#%d", p.Number),
-			RepoFullName: "org/capy",
+			ID:           fmt.Sprintf("org/nova#%d", p.Number),
+			RepoFullName: "org/nova",
 			Number:       p.Number,
 			Title:        "feat: native full-parity pages",
 			State:        stVal,
@@ -444,7 +444,7 @@ func (b *recordingBackend) Call(_ context.Context, method string, params any, re
 
 	case protocol.MethodHostPairCreate:
 		return decodeInto(protocol.HostPairCode{
-			Code:      "CAPY-8F3K-9Q2M",
+			Code:      "NOVA-8F3K-9Q2M",
 			HostID:    "local",
 			HTTPURL:   "http://127.0.0.1:47831",
 			ExpiresAt: now.Add(10 * time.Minute),
@@ -460,7 +460,7 @@ func (b *recordingBackend) Call(_ context.Context, method string, params any, re
 				TailscaleIPs: []string{"100.64.0.12"},
 				OS:           "linux",
 				Online:       true,
-				CapyDetected: true,
+				NovaDetected: true,
 				HTTPURL:      "http://linux-box.tailnet.ts.net:47831",
 			}},
 		}, result)
@@ -686,7 +686,7 @@ func seedPagesTestStateWithBackend(bk *recordingBackend) *state.AppState {
 	now := time.Now()
 
 	st.Projects = []protocol.Project{
-		{ID: "proj-1", Name: "capy-swarm", RootPath: "/Users/dev/capy-swarm", DefaultBranch: "main"},
+		{ID: "proj-1", Name: "glitched-nova", RootPath: "/Users/dev/glitched-nova", DefaultBranch: "main"},
 		{ID: "proj-2", Name: "docs-site", RootPath: "/Users/dev/docs-site", DefaultBranch: "main"},
 	}
 	st.Folders = []protocol.Folder{
@@ -749,7 +749,7 @@ func seedPagesTestStateWithBackend(bk *recordingBackend) *state.AppState {
 			Assignee:        "nelson",
 			LabelIDs:        []string{"lbl-1"},
 			LinkedThreadIDs: []string{"th-1"},
-			LinkedPRURLs:    []string{"https://github.com/org/capy/pull/7"},
+			LinkedPRURLs:    []string{"https://github.com/org/nova/pull/7"},
 			Relations: []protocol.IssueRelation{
 				{ID: "rel-1", IssueID: "iss-1", TargetIssueID: "iss-2", TargetCode: "CAP-11", TargetTitle: "Ship native settings", Kind: protocol.IssueRelationBlocks},
 			},
@@ -768,9 +768,9 @@ func seedPagesTestStateWithBackend(bk *recordingBackend) *state.AppState {
 	}
 	st.Pulls = []protocol.PullRequest{
 		{
-			ID:           "org/capy#7",
+			ID:           "org/nova#7",
 			ProjectID:    "proj-1",
-			RepoFullName: "org/capy",
+			RepoFullName: "org/nova",
 			Number:       7,
 			Title:        "feat: native full-parity pages",
 			Body:         "## Summary\n\nAdds Threads, Issues, Pulls, Automations, Drive, Memory, Captains, Explore, and Settings.",
@@ -989,12 +989,12 @@ func TestAllPagesLightAndDark(t *testing.T) {
 	pg.Issues.ViewMode = 1
 	renderBothModes(t, tt, st, "Issues Kanban Board", "In Progress")
 
-	// 3. Pull Requests: List View + Detail (Overview, Guide, Diff + ChatWithCapy)
+	// 3. Pull Requests: List View + Detail (Overview, Guide, Diff + ChatWithNova)
 	st.Navigate(state.Route{Kind: state.RoutePulls})
 	pg.Pulls.SelectedPullID = ""
 	renderBothModes(t, tt, st, "Pulls List", "feat: native full-parity pages")
 
-	st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "org/capy#7"})
+	st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "org/nova#7"})
 	renderBothModes(t, tt, st, "Pull Detail Overview", "Squash & Merge")
 
 	pg.Pulls.DetailTab = "guide"
@@ -1034,7 +1034,7 @@ func TestAllPagesLightAndDark(t *testing.T) {
 	pg.Explore.ActiveTab = 1
 	renderBothModes(t, tt, st, "Explore MCP", "Starter local MCP templates")
 	pg.Explore.ActiveTab = 2
-	renderBothModes(t, tt, st, "Explore Themes", "Capy Midnight")
+	renderBothModes(t, tt, st, "Explore Themes", "Nova Midnight")
 
 	// 9. Settings sections
 	settingsCases := []struct {
@@ -1153,7 +1153,7 @@ func TestPullsRealRPCWiring(t *testing.T) {
 	}, 1440, 1280)
 
 	// Open PR detail -> fetches pr.get, pr.checks, pr.comments with real RepoPath
-	st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "org/capy#7"})
+	st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "org/nova#7"})
 	tt.Frame()
 	for _, m := range []string{protocol.MethodPRGet, protocol.MethodPRChecks, protocol.MethodPRComments} {
 		calls := bk.callsFor(m)
@@ -1161,8 +1161,8 @@ func TestPullsRealRPCWiring(t *testing.T) {
 			t.Fatalf("expected %s call on PR detail open", m)
 		}
 		p := calls[0].Params.(protocol.PRGetParams)
-		if p.RepoPath != "/Users/dev/capy-swarm" {
-			t.Fatalf("%s RepoPath = %q, want /Users/dev/capy-swarm", m, p.RepoPath)
+		if p.RepoPath != "/Users/dev/glitched-nova" {
+			t.Fatalf("%s RepoPath = %q, want /Users/dev/glitched-nova", m, p.RepoPath)
 		}
 	}
 
@@ -1171,7 +1171,7 @@ func TestPullsRealRPCWiring(t *testing.T) {
 		t.Fatalf("click Convert to Draft: %v", err)
 	}
 	actCalls := bk.callsFor(protocol.MethodPRAction)
-	if len(actCalls) == 0 || actCalls[0].Params.(protocol.PRActionParams).RepoPath != "/Users/dev/capy-swarm" || actCalls[0].Params.(protocol.PRActionParams).Action != "draft" {
+	if len(actCalls) == 0 || actCalls[0].Params.(protocol.PRActionParams).RepoPath != "/Users/dev/glitched-nova" || actCalls[0].Params.(protocol.PRActionParams).Action != "draft" {
 		t.Fatalf("expected pr.action(draft) with RepoPath, got %+v", actCalls)
 	}
 
@@ -1180,7 +1180,7 @@ func TestPullsRealRPCWiring(t *testing.T) {
 		t.Fatalf("click Squash & Merge: %v", err)
 	}
 	mergeCalls := bk.callsFor(protocol.MethodPRMerge)
-	if len(mergeCalls) == 0 || mergeCalls[0].Params.(protocol.PRMergeParams).RepoPath != "/Users/dev/capy-swarm" {
+	if len(mergeCalls) == 0 || mergeCalls[0].Params.(protocol.PRMergeParams).RepoPath != "/Users/dev/glitched-nova" {
 		t.Fatalf("expected pr.merge with RepoPath, got %+v", mergeCalls)
 	}
 
@@ -1190,7 +1190,7 @@ func TestPullsRealRPCWiring(t *testing.T) {
 	}
 	tt.Frame()
 	diffCalls := bk.callsFor(protocol.MethodPRDiff)
-	if len(diffCalls) == 0 || diffCalls[0].Params.(protocol.PRGetParams).RepoPath != "/Users/dev/capy-swarm" {
+	if len(diffCalls) == 0 || diffCalls[0].Params.(protocol.PRGetParams).RepoPath != "/Users/dev/glitched-nova" {
 		t.Fatalf("expected pr.diff with RepoPath, got %+v", diffCalls)
 	}
 	if !tt.HasText("internal/ui/pages/pulls.go") || tt.HasText("README.md") {
@@ -1206,11 +1206,11 @@ func TestPullsRealRPCWiring(t *testing.T) {
 		t.Fatalf("click Submit Review: %v", err)
 	}
 	revCalls := bk.callsFor(protocol.MethodPRReview)
-	if len(revCalls) == 0 || revCalls[0].Params.(protocol.PRReviewParams).RepoPath != "/Users/dev/capy-swarm" {
+	if len(revCalls) == 0 || revCalls[0].Params.(protocol.PRReviewParams).RepoPath != "/Users/dev/glitched-nova" {
 		t.Fatalf("expected pr.review with RepoPath, got %+v", revCalls)
 	}
 
-	// ChatWithCapy -> real CreateThread using daemon-returned Thread.ID
+	// ChatWithNova -> real CreateThread using daemon-returned Thread.ID
 	pg.Pulls.ChatPanelOpen = true
 	pg.Pulls.ChatPromptDraft = "Check edge cases"
 	tt.Frame()
@@ -1218,7 +1218,7 @@ func TestPullsRealRPCWiring(t *testing.T) {
 		t.Fatalf("click Open in Thread: %v", err)
 	}
 	if len(bk.createThreads) == 0 {
-		t.Fatalf("expected CreateThread RPC call from ChatWithCapy")
+		t.Fatalf("expected CreateThread RPC call from ChatWithNova")
 	}
 	if st.ActiveRoute().Kind != state.RouteThread || st.ActiveRoute().ID == "" || st.ActiveRoute().ID[:10] != "th-daemon-" {
 		t.Fatalf("expected navigation to daemon-returned thread ID, got route=%+v", st.ActiveRoute())
@@ -1235,14 +1235,14 @@ func TestPullsRealRPCWiring(t *testing.T) {
 		t.Fatalf("click Create PR: %v", err)
 	}
 	createCalls := bk.callsFor(protocol.MethodPRCreate)
-	if len(createCalls) == 0 || createCalls[0].Params.(protocol.PRCreateParams).RepoPath != "/Users/dev/capy-swarm" {
+	if len(createCalls) == 0 || createCalls[0].Params.(protocol.PRCreateParams).RepoPath != "/Users/dev/glitched-nova" {
 		t.Fatalf("expected pr.create with RepoPath, got %+v", createCalls)
 	}
 	if len(bk.listPulls) == 0 {
 		t.Fatalf("expected ListPulls refresh after pr.create")
 	}
-	if pg.Pulls.SelectedPullID != "org/capy#99" {
-		t.Fatalf("expected daemon-returned PR ID org/capy#99, got %q", pg.Pulls.SelectedPullID)
+	if pg.Pulls.SelectedPullID != "org/nova#99" {
+		t.Fatalf("expected daemon-returned PR ID org/nova#99, got %q", pg.Pulls.SelectedPullID)
 	}
 }
 
@@ -1720,14 +1720,14 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	if !bk.hasCall(protocol.MethodHostPairCreate) {
 		t.Fatalf("expected host.pairCreate RPC call")
 	}
-	if !tt.HasText("CAPY-8F3K-9Q2M") {
+	if !tt.HasText("NOVA-8F3K-9Q2M") {
 		t.Fatalf("expected pairing code displayed; texts=%q", tt.Texts())
 	}
 	if err := tt.Click("Copy code"); err != nil {
 		t.Fatalf("click Copy code: %v", err)
 	}
-	if tt.Clipboard() != "CAPY-8F3K-9Q2M" {
-		t.Fatalf("expected clipboard CAPY-8F3K-9Q2M, got %q", tt.Clipboard())
+	if tt.Clipboard() != "NOVA-8F3K-9Q2M" {
+		t.Fatalf("expected clipboard NOVA-8F3K-9Q2M, got %q", tt.Clipboard())
 	}
 
 	// 3. Tailscale discovery + one-click Add.
@@ -1982,14 +1982,14 @@ func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
 	tt.Frame()
 	pg.Settings.HubDraftAddress = "https://vps.tailnet:3773"
 	pg.Settings.HubDraftName = "prod-vps"
-	pg.Settings.HubDraftPairingCode = "CAPY-1234-5678"
+	pg.Settings.HubDraftPairingCode = "NOVA-1234-5678"
 	tt.Frame()
 
 	if err := tt.Click("Test hub"); err != nil {
 		t.Fatalf("click Test hub: %v", err)
 	}
 	tt.Frame()
-	if len(hubCtrl.tested) != 1 || hubCtrl.tested[0].Address != "https://vps.tailnet:3773" || hubCtrl.tested[0].PairingCode != "CAPY-1234-5678" {
+	if len(hubCtrl.tested) != 1 || hubCtrl.tested[0].Address != "https://vps.tailnet:3773" || hubCtrl.tested[0].PairingCode != "NOVA-1234-5678" {
 		t.Fatalf("unexpected TestHub calls: %+v", hubCtrl.tested)
 	}
 	if !tt.HasText("Reachable: vps-01") {
@@ -2002,7 +2002,7 @@ func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
 	pg.Settings.DevicesFetched = true
 	tt.Frame()
 
-	if len(hubCtrl.added) != 1 || !hubCtrl.added[0].Activate || hubCtrl.added[0].PairingCode != "CAPY-1234-5678" {
+	if len(hubCtrl.added) != 1 || !hubCtrl.added[0].Activate || hubCtrl.added[0].PairingCode != "NOVA-1234-5678" {
 		t.Fatalf("unexpected AddAndConnectHub calls: %+v", hubCtrl.added)
 	}
 	if !st.IsRemoteHub() || st.ActiveHubLabel() != "prod-vps" {

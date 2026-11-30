@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 // Registry manages registered BYOA/K sandbox provider adapters and coordinates

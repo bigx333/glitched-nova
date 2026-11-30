@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const defaultPortProbeTimeout = 250 * time.Millisecond

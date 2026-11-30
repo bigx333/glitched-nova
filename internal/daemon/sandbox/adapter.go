@@ -1,6 +1,6 @@
 // Package sandbox implements BYOA/K cloud and container sandbox provider adapters,
-// OS-keychain-backed credential storage, headless Linux capyd bootstrapping, and
-// a unified provider registry for Capy multi-host orchestration.
+// OS-keychain-backed credential storage, headless Linux novad bootstrapping, and
+// a unified provider registry for Nova multi-host orchestration.
 package sandbox
 
 import (
@@ -15,15 +15,15 @@ import (
 	"strings"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const (
-	// DefaultCapydPort is the default TCP port capyd listens on inside sandboxes.
-	DefaultCapydPort = 27480
+	// DefaultNovadPort is the default TCP port novad listens on inside sandboxes.
+	DefaultNovadPort = 27480
 
-	// LabelManaged marks sandboxes created or managed by Capy.
-	LabelManaged = "capy.sandbox"
+	// LabelManaged marks sandboxes created or managed by Nova.
+	LabelManaged = "glitched-nova.sandbox"
 
 	// Normalized sandbox lifecycle states matching protocol.SandboxInstance.State.
 	StateStarting = "starting"
@@ -55,7 +55,7 @@ var (
 	ErrUnauthorized = errors.New("sandbox provider authentication failed")
 )
 
-// EndpointTransport describes how HostManager connects to capyd inside a sandbox.
+// EndpointTransport describes how HostManager connects to novad inside a sandbox.
 type EndpointTransport string
 
 const (
@@ -64,7 +64,7 @@ const (
 	EndpointSSHTunnel  EndpointTransport = "ssh_tunnel"  // e.g. Boat /sshkey -> ssh -N -L
 )
 
-// SSHEndpointInfo describes an SSH target for tunneling to a loopback-bound capyd.
+// SSHEndpointInfo describes an SSH target for tunneling to a loopback-bound novad.
 type SSHEndpointInfo struct {
 	Host           string `json:"host"`
 	Port           int    `json:"port"`
@@ -76,7 +76,7 @@ type SSHEndpointInfo struct {
 	Endpoint       string `json:"endpoint,omitempty"`
 }
 
-// EndpointInfo describes how HostManager reaches a capyd HTTP + WebSocket server
+// EndpointInfo describes how HostManager reaches a novad HTTP + WebSocket server
 // running inside a sandbox.
 type EndpointInfo struct {
 	Transport   EndpointTransport `json:"transport"`

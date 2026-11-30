@@ -11,9 +11,9 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 type pullFilterTab string
@@ -278,8 +278,8 @@ func fetchPullDiff(st *state.AppState, ps *pullsPageState, pr protocol.PullReque
 	})
 }
 
-// RenderPulls renders Capy's local `gh`-backed Pull Request dashboard and
-// 3-tab PR Detail view (Overview, Guide, Diff) with ChatWithCapy panel.
+// RenderPulls renders Nova's local `gh`-backed Pull Request dashboard and
+// 3-tab PR Detail view (Overview, Guide, Diff) with ChatWithNova panel.
 func (p *Pages) RenderPulls(c *ui.Context, st *state.AppState, route state.Route) ui.Element {
 	ps := &p.Pulls
 	ensurePullsMaps(ps)
@@ -372,7 +372,7 @@ func (p *Pages) renderPullListView(c *ui.Context, st *state.AppState) {
 		return
 	}
 
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	type prGroup struct {
 		key   string
 		title string
@@ -427,7 +427,7 @@ func (p *Pages) renderPullListView(c *ui.Context, st *state.AppState) {
 								FillWidth().
 								MinHeight(44).
 								Padding(6, 10).
-								Radius(capyRadiusControl).
+								Radius(novaRadiusControl).
 								AlignItems(ui.Center).
 								Justify(ui.SpaceBetween).
 								Gap(10).
@@ -492,7 +492,7 @@ func (p *Pages) renderPullDetailView(c *ui.Context, st *state.AppState, pr *prot
 	ps := &p.Pulls
 	prID := pr.ID
 
-	// Header bar with Back, PR title/branch, tabs, and ChatWithCapy toggle
+	// Header bar with Back, PR title/branch, tabs, and ChatWithNova toggle
 	pageToolbar(c, "pr-detail-toolbar", func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 			theme.IconButton(c.Key("pr-det-back"), "chevron.left", "Back to Pull requests", false).OnClick(func() {
@@ -517,7 +517,7 @@ func (p *Pages) renderPullDetailView(c *ui.Context, st *state.AppState, pr *prot
 				ps.DetailTab = pullTabDiff
 				fetchPullDiff(st, ps, *pr, false)
 			})
-			primaryActionButton(c, "pr-chat-capy", "sparkles", "Chat with Capy", func() {
+			primaryActionButton(c, "pr-chat-nova", "sparkles", "Chat with Nova", func() {
 				ps.ChatPanelOpen = !ps.ChatPanelOpen
 			})
 		})
@@ -537,7 +537,7 @@ func (p *Pages) renderPullDetailView(c *ui.Context, st *state.AppState, pr *prot
 
 		if ps.ChatPanelOpen {
 			theme.VerticalDivider(c)
-			renderPullChatWithCapyPanel(c, st, ps, pr)
+			renderPullChatWithNovaPanel(c, st, ps, pr)
 		}
 	})
 }
@@ -819,7 +819,7 @@ func (p *Pages) renderPullGuideTab(c *ui.Context, pr *protocol.PullRequest) {
 				"### Review Checklist\n"+
 				"1. Inspect the modified files in the **Diff** tab and check off each file as viewed.\n"+
 				"2. Verify CI checks pass in **Overview**.\n"+
-				"3. Use **Chat with Capy** to ask for targeted edge-case or regression analysis.",
+				"3. Use **Chat with Nova** to ask for targeted edge-case or regression analysis.",
 			pr.Number, pr.HeadBranch, pr.BaseBranch, pr.Additions, pr.Deletions, pr.ChangedFiles, len(pr.Checks),
 		)
 	}
@@ -1099,9 +1099,9 @@ func (p *Pages) renderPullDiffTab(c *ui.Context, st *state.AppState, pr *protoco
 	})
 }
 
-func renderPullChatWithCapyPanel(c *ui.Context, st *state.AppState, ps *pullsPageState, pr *protocol.PullRequest) {
+func renderPullChatWithNovaPanel(c *ui.Context, st *state.AppState, ps *pullsPageState, pr *protocol.PullRequest) {
 	pal := theme.Current(c)
-	ui.Column(c.Key("pr-capy-panel")).
+	ui.Column(c.Key("pr-nova-panel")).
 		Width(340).
 		FillHeight().
 		Background(pal.Panel).
@@ -1112,9 +1112,9 @@ func renderPullChatWithCapyPanel(c *ui.Context, st *state.AppState, ps *pullsPag
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 					theme.IconFilled(c, "sparkles", 14, pal.Accent)
-					ui.Text(c, "Chat with Capy").FontSize(13).Bold().TextColor(pal.Text)
+					ui.Text(c, "Chat with Nova").FontSize(13).Bold().TextColor(pal.Text)
 				})
-				theme.IconButton(c.Key("pr-capy-close"), "xmark", "Close panel", false).OnClick(func() {
+				theme.IconButton(c.Key("pr-nova-close"), "xmark", "Close panel", false).OnClick(func() {
 					ps.ChatPanelOpen = false
 				})
 			})
@@ -1127,12 +1127,12 @@ func renderPullChatWithCapyPanel(c *ui.Context, st *state.AppState, ps *pullsPag
 				})
 			}
 
-			ui.TextArea(c.Key("pr-capy-prompt"), &ps.ChatPromptDraft).
+			ui.TextArea(c.Key("pr-nova-prompt"), &ps.ChatPromptDraft).
 				FillWidth().
 				Height(110).
-				Placeholder("Ask Capy to review diffs, explain changes, or fix failing checks...")
+				Placeholder("Ask Nova to review diffs, explain changes, or fix failing checks...")
 
-			primaryActionButton(c, "pr-capy-launch", "sparkles", "Open in Thread", func() {
+			primaryActionButton(c, "pr-nova-launch", "sparkles", "Open in Thread", func() {
 				prompt := strings.TrimSpace(ps.ChatPromptDraft)
 				if prompt == "" {
 					prompt = fmt.Sprintf("Review PR #%d: %s", pr.Number, pr.Title)
@@ -1297,7 +1297,7 @@ func filterPulls(pulls []protocol.PullRequest, ps *pullsPageState) []protocol.Pu
 }
 
 func pullStateVisuals(pal theme.Palette, pr protocol.PullRequest) (ui.Color, ui.Color, string) {
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	switch {
 	case pr.State == protocol.PullStateMerged:
 		return tk.Complete, tk.Complete.Alpha(0.14), "Merged"
@@ -1323,7 +1323,7 @@ func summarizeChecks(checks []protocol.PullCheck) (passed, failed int) {
 }
 
 func checkVisuals(pal theme.Palette, chk protocol.PullCheck) (ui.Color, ui.Color, string) {
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	switch strings.ToLower(chk.Conclusion) {
 	case "success":
 		return tk.Success, pal.SuccessSoft, "checkmark"

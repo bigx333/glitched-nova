@@ -1,4 +1,4 @@
-// Package orchestrator implements the Capy daemon's realtime event fan-out
+// Package orchestrator implements the Nova daemon's realtime event fan-out
 // hubs, per-thread serialized command orchestration engine, durable outbox
 // workers, crash recovery, and cron automation scheduler.
 package orchestrator
@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const (

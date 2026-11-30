@@ -16,13 +16,13 @@ import (
 	"testing"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 // TestHelperMCPStdioServer acts as a real subprocess stdio MCP server when invoked
-// with CAPY_TEST_MCP_STDIO=1 by TestMCPHostStdioAndHTTPSSE.
+// with NOVA_TEST_MCP_STDIO=1 by TestMCPHostStdioAndHTTPSSE.
 func TestHelperMCPStdioServer(t *testing.T) {
-	if os.Getenv("CAPY_TEST_MCP_STDIO") != "1" {
+	if os.Getenv("NOVA_TEST_MCP_STDIO") != "1" {
 		return
 	}
 	sc := bufio.NewScanner(os.Stdin)
@@ -104,7 +104,7 @@ func TestHelperMCPStdioServer(t *testing.T) {
 func TestFSPathJailTraversalOptimisticSHAAndFIFO(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()
-	dataDir := filepath.Join(root, ".capy-data")
+	dataDir := filepath.Join(root, ".nova-data")
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestFSPathJailTraversalOptimisticSHAAndFIFO(t *testing.T) {
 		{".GIT/HEAD", ErrForbiddenPath},
 		{"GIT~1/config", ErrForbiddenPath},
 		{"//evil-host/share/file", ErrForbiddenPath},
-		{".capy-data/state.db", ErrForbiddenPath},
+		{".nova-data/state.db", ErrForbiddenPath},
 	}
 	for _, tc := range badPaths {
 		if _, err := wfs.ReadFile(ctx, root, tc.rel, 0); !errors.Is(err, tc.wantErr) {
@@ -185,7 +185,7 @@ func TestFSPathJailTraversalOptimisticSHAAndFIFO(t *testing.T) {
 		t.Fatalf("ListEntries: %v", err)
 	}
 	for _, e := range entries {
-		if strings.Contains(e.Path, ".git") || strings.Contains(e.Path, ".capy-data") {
+		if strings.Contains(e.Path, ".git") || strings.Contains(e.Path, ".nova-data") {
 			t.Fatalf("ListEntries leaked forbidden entry: %+v", e)
 		}
 	}
@@ -605,7 +605,7 @@ func TestMCPHostStdioAndHTTPSSE(t *testing.T) {
 		Transport: protocol.MCPTransportStdio,
 		Command:   os.Args[0],
 		Args:      []string{"-test.run=^TestHelperMCPStdioServer$"},
-		Env:       map[string]string{"CAPY_TEST_MCP_STDIO": "1"},
+		Env:       map[string]string{"NOVA_TEST_MCP_STDIO": "1"},
 		Enabled:   true,
 	}
 

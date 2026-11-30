@@ -9,9 +9,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 type captainsPageState struct {
@@ -42,12 +42,12 @@ func newCaptainsPageState() captainsPageState {
 	}
 }
 
-// RenderCaptains renders Capy's Captains & Crew management view with roster
+// RenderCaptains renders Nova's Captains & Crew management view with roster
 // cards, Create/Promote modal, Crew management, Drive shortcuts, and Captain
 // Issues tab.
 func (p *Pages) RenderCaptains(c *ui.Context, st *state.AppState) ui.Element {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	cs := &p.Captains
 
 	root := pageShell(c, "page-captains")
@@ -108,7 +108,7 @@ func (p *Pages) RenderCaptains(c *ui.Context, st *state.AppState) ui.Element {
 		}
 
 		ui.Row(c.Key("captains-body")).Grow(1).FillWidth().Clip().Children(func() {
-			// Left roster column on quiet Capy section wash
+			// Left roster column on quiet Nova section wash
 			ui.Scroll(c.Key("cap-roster-scroll")).
 				TrackScroll(&cs.ListScroll).
 				Width(380).
@@ -150,7 +150,7 @@ func (p *Pages) RenderCaptains(c *ui.Context, st *state.AppState) ui.Element {
 
 func renderCaptainRosterCard(c *ui.Context, st *state.AppState, cs *captainsPageState, capThread protocol.Thread) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	isSel := cs.SelectedCaptainID == capThread.ID
 	id := capThread.ID
 
@@ -232,7 +232,7 @@ func renderCaptainRosterCard(c *ui.Context, st *state.AppState, cs *captainsPage
 
 func renderCaptainDetailPane(c *ui.Context, st *state.AppState, cs *captainsPageState, capThread *protocol.Thread) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	cid := capThread.ID
 	meta := protocol.CaptainMeta{}
 	if capThread.CaptainMeta != nil {
@@ -354,7 +354,7 @@ func renderCaptainCrewTab(c *ui.Context, st *state.AppState, cs *captainsPageSta
 		})
 	})
 
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	sectionGroupBar(c, "cap-crew-hdr-"+cid, "Crew threads", len(crew), pal.Accent, nil)
 	if len(crew) == 0 {
 		ui.Text(c, "No crew threads assigned to this Captain yet.").FontSize(12.5).TextColor(tk.Muted2).Padding(4, 10)
@@ -430,7 +430,7 @@ func renderCaptainCrewTab(c *ui.Context, st *state.AppState, cs *captainsPageSta
 
 func renderCaptainIssuesTab(c *ui.Context, st *state.AppState, capThread *protocol.Thread) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	cid := capThread.ID
 	issues := make([]protocol.Issue, 0)
 	for _, iss := range st.Issues {
@@ -459,7 +459,7 @@ func renderCaptainIssuesTab(c *ui.Context, st *state.AppState, capThread *protoc
 				FillWidth().
 				MinHeight(44).
 				Padding(8, 10).
-				Radius(capyRadiusControl).
+				Radius(novaRadiusControl).
 				AlignItems(ui.Center).
 				Justify(ui.SpaceBetween).
 				Label(item.Code + " " + item.Title)
@@ -483,11 +483,11 @@ func renderCaptainIssuesTab(c *ui.Context, st *state.AppState, capThread *protoc
 
 func renderCaptainModal(c *ui.Context, st *state.AppState, cs *captainsPageState) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	open := true
 	ui.DialogBase(c.Key("captain-modal"), &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.45)).Center().Padding(24)
-		panel.Width(480).Radius(capyRadiusPanel).Background(tk.Card).Border(0.5, tk.Border2).Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.16)).Padding(20).Gap(12)
+		panel.Width(480).Radius(novaRadiusPanel).Background(tk.Card).Border(0.5, tk.Border2).Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.16)).Padding(20).Gap(12)
 
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 			ui.Text(c, "Captain Setup").FontSize(15).Bold().TextColor(pal.Text)

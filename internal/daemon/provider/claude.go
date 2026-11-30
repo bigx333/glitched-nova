@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 
 	"github.com/google/uuid"
 )
@@ -405,7 +405,7 @@ func (a *ClaudeAdapter) discoverModelsLive(ctx context.Context, bin string) ([]p
 		ctrl.MarkProcessExited()
 	}
 
-	const probeID = "capy-init-probe"
+	const probeID = "nova-init-probe"
 
 	type probeRes struct {
 		models   []protocol.ModelInfo
@@ -1373,7 +1373,7 @@ func isDenyDecision(decision string) bool {
 	}
 }
 
-// formatClaudeClarifyAnswers maps Capy's questionID -> []optionIDOrText answers
+// formatClaudeClarifyAnswers maps Nova's questionID -> []optionIDOrText answers
 // into Claude Code's AskUserQuestion wire format: question text -> string
 // (single-select) or []string (multi-select) using option labels.
 func formatClaudeClarifyAnswers(questions []protocol.ClarifyQuestion, rawAnswers any) map[string]any {

@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"capy/internal/client"
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 // NotifyFunc delivers an optional native OS notification.
@@ -501,7 +501,7 @@ func (b *clientBackend) SearchGlobal(ctx context.Context, p protocol.SearchGloba
 	return *res, nil
 }
 
-// UploadAttachment uploads binary file bytes to capyd's POST /api/attachments endpoint.
+// UploadAttachment uploads binary file bytes to novad's POST /api/attachments endpoint.
 func (b *clientBackend) UploadAttachment(ctx context.Context, threadID, filename, mimeType string, data []byte) (protocol.Attachment, error) {
 	cli, err := b.ready()
 	if err != nil {
@@ -561,7 +561,7 @@ type hydrateSnapshot struct {
 	hasSandboxes        bool
 }
 
-// Hydrate loads the initial daemon state across all Capy domains concurrently
+// Hydrate loads the initial daemon state across all Nova domains concurrently
 // and applies the snapshot onto st on the UI thread via st.Dispatch.
 func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	cli, err := b.ready()
@@ -1117,7 +1117,7 @@ func (b *clientBackend) handleSideEffectsOnUI(st *state.AppState, ev protocol.Re
 				subtitle = th.Title
 			}
 			if d.RunEnd.Status == protocol.RunStatusCompleted || d.RunEnd.Status == protocol.RunStatusFailed {
-				b.notifyUser(title, subtitle, body, "capy.run."+d.ThreadID)
+				b.notifyUser(title, subtitle, body, "nova.run."+d.ThreadID)
 			}
 		}
 
@@ -1146,7 +1146,7 @@ func (b *clientBackend) handleSideEffectsOnUI(st *state.AppState, ev protocol.Re
 			if body == "" {
 				body = fmt.Sprintf("Thread needs your %s response.", req.Kind)
 			}
-			b.notifyUser("Capy needs your input", subtitle, body, "capy.req."+req.ID)
+			b.notifyUser("Nova needs your input", subtitle, body, "nova.req."+req.ID)
 		}
 	}
 }

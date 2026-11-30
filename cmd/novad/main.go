@@ -1,4 +1,4 @@
-// Command capyd is the slim, zero-GUI headless Capy daemon and CLI binary for
+// Command novad is the slim, zero-GUI headless Nova daemon and CLI binary for
 // Linux servers, remote machines, and BYOA/K cloud/container sandboxes.
 package main
 
@@ -18,12 +18,12 @@ import (
 	"syscall"
 	"time"
 
-	"capy/internal/browsermcp"
-	"capy/internal/client"
-	"capy/internal/daemon/lifecycle"
-	"capy/internal/daemon/mcp"
-	"capy/internal/daemon/server"
-	"capy/internal/protocol"
+	"glitched-nova/internal/browsermcp"
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/daemon/mcp"
+	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/protocol"
 )
 
 var (
@@ -50,11 +50,11 @@ func main() {
 		var exitErr *cliExitError
 		if errors.As(err, &exitErr) {
 			if exitErr.err != nil {
-				fmt.Fprintf(os.Stderr, "capyd: %v\n", exitErr.err)
+				fmt.Fprintf(os.Stderr, "novad: %v\n", exitErr.err)
 			}
 			os.Exit(exitErr.code)
 		}
-		fmt.Fprintf(os.Stderr, "capyd: %v\n", err)
+		fmt.Fprintf(os.Stderr, "novad: %v\n", err)
 		os.Exit(1)
 	}
 }
@@ -77,7 +77,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	case "browser-mcp":
 		return runBrowserMCP(args[1:], stdin, stdout)
 	case "version", "--version", "-v":
-		fmt.Fprintf(stdout, "capyd %s (build %s, protocol v%d, %s/%s)\n",
+		fmt.Fprintf(stdout, "novad %s (build %s, protocol v%d, %s/%s)\n",
 			appVersion, lifecycle.ExecutableBuildID(buildID), protocol.ProtocolVersion, runtime.GOOS, runtime.GOARCH)
 		return nil
 	case "help", "--help", "-h":
@@ -87,29 +87,29 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		if strings.HasPrefix(args[0], "-") {
 			return runDaemon(args, stdout, stderr)
 		}
-		return fmt.Errorf("unknown subcommand %q (run `capyd help` for usage)", args[0])
+		return fmt.Errorf("unknown subcommand %q (run `novad help` for usage)", args[0])
 	}
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintf(w, `capyd %s (headless Capy daemon, protocol v%d, %s/%s)
+	fmt.Fprintf(w, `novad %s (headless Nova daemon, protocol v%d, %s/%s)
 
 Usage:
-  capyd [daemon] [flags]                                      Run headless capyd server in foreground
-  capyd status   [--data-dir D] [--dev] [--json]              Probe running daemon status
-  capyd stop     [--data-dir D] [--dev]                       Stop running daemon
-  capyd pair     [--data-dir D] [--ttl 10m] [--dev] [--json]  Generate a one-time pairing code
-  capyd mcp         [--data-dir D] --thread T [--project P]     Run stdio MCP JSON-RPC 2.0 server
-  capyd browser-mcp -dir D [-thread T]                          Run stdio MCP bridge for Capy browser pane
-  capyd version                                               Print version, build ID, and protocol version
+  novad [daemon] [flags]                                      Run headless novad server in foreground
+  novad status   [--data-dir D] [--dev] [--json]              Probe running daemon status
+  novad stop     [--data-dir D] [--dev]                       Stop running daemon
+  novad pair     [--data-dir D] [--ttl 10m] [--dev] [--json]  Generate a one-time pairing code
+  novad mcp         [--data-dir D] --thread T [--project P]     Run stdio MCP JSON-RPC 2.0 server
+  novad browser-mcp -dir D [-thread T]                          Run stdio MCP bridge for Nova browser pane
+  novad version                                               Print version, build ID, and protocol version
 
 Daemon flags:
-  --data-dir D            Override daemon data directory (~/.capy-local)
+  --data-dir D            Override daemon data directory (~/.glitched-nova)
   --listen ADDR           Bind address (default 127.0.0.1:<port>; non-loopback requires remote token)
   --port P                Listen port (default 27480 prod / 27481 dev; 0 for ephemeral)
   --remote-token-file F   Read static bearer token from 0600 file
-  --remote-token-env E    Environment variable name for static bearer token (default CAPY_REMOTE_TOKEN)
-  --dev                   Run in isolated development mode (~/.capy-local-dev, port 27481)
+  --remote-token-env E    Environment variable name for static bearer token (default NOVA_REMOTE_TOKEN)
+  --dev                   Run in isolated development mode (~/.glitched-nova-dev, port 27481)
 `, appVersion, protocol.ProtocolVersion, runtime.GOOS, runtime.GOARCH)
 }
 
@@ -153,7 +153,7 @@ func parseDaemonFlags(args []string, stderr io.Writer) (daemonFlags, error) {
 	fs.IntVar(&df.port, "port", -1, "Listen port (0 for ephemeral)")
 	fs.StringVar(&df.remoteTokenFile, "remote-token-file", "", "Path to 0600 file containing static remote bearer token")
 	fs.StringVar(&df.remoteTokenEnv, "remote-token-env", lifecycle.EnvRemoteToken, "Env var containing static remote bearer token")
-	fs.BoolVar(&df.dev, "dev", false, "Run in isolated development mode (~/.capy-local-dev, port 27481)")
+	fs.BoolVar(&df.dev, "dev", false, "Run in isolated development mode (~/.glitched-nova-dev, port 27481)")
 
 	if err := fs.Parse(args); err != nil {
 		return daemonFlags{}, err
@@ -212,7 +212,7 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 	}
 
 	// When using a static remote token, persist ipc-token and ipc-token-agent (0600)
-	// so local `capyd mcp`, `capyd status`, and `capyd stop` work against this dataDir.
+	// so local `novad mcp`, `novad status`, and `novad stop` work against this dataDir.
 	if tokens != nil {
 		if err := lifecycle.WriteToken(paths.TokenFile, tokens.Full); err != nil {
 			return fmt.Errorf("write %s: %w", lifecycle.TokenFileName, err)
@@ -256,7 +256,7 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	fmt.Fprintf(stdout, "capyd %s listening on %s (hostId=%s, dataDir=%s, pid=%d)\n",
+	fmt.Fprintf(stdout, "novad %s listening on %s (hostId=%s, dataDir=%s, pid=%d)\n",
 		appVersion, srv.URL(), hostID, paths.DataDir, os.Getpid())
 
 	<-ctx.Done()
@@ -355,10 +355,10 @@ func runStatus(args []string, stdout, stderr io.Writer) error {
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(out)
 	} else if out.Running {
-		fmt.Fprintf(stdout, "capyd running (pid=%d, port=%d, version=%s, protocol=v%d, ready=%t, activeRuns=%d, activeTerminals=%d, dataDir=%s)\n",
+		fmt.Fprintf(stdout, "novad running (pid=%d, port=%d, version=%s, protocol=v%d, ready=%t, activeRuns=%d, activeTerminals=%d, dataDir=%s)\n",
 			out.PID, out.Port, out.Version, out.ProtocolVersion, out.Ready, out.ActiveRuns, out.ActiveTerminals, out.DataDir)
 	} else {
-		fmt.Fprintf(stdout, "capyd not running (dataDir=%s, port=%d): %s\n", out.DataDir, out.Port, out.Error)
+		fmt.Fprintf(stdout, "novad not running (dataDir=%s, port=%d): %s\n", out.DataDir, out.Port, out.Error)
 	}
 
 	if !out.Running {
@@ -398,7 +398,7 @@ func runStop(args []string, stdout, stderr io.Writer) error {
 	if err := mgr.Stop(ctx); err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "capyd stopped (dataDir=%s)\n", paths.DataDir)
+	fmt.Fprintf(stdout, "novad stopped (dataDir=%s)\n", paths.DataDir)
 	return nil
 }
 
@@ -422,7 +422,7 @@ func runPair(args []string, stdout, stderr io.Writer) error {
 		asJSON  bool
 	)
 	fs.StringVar(&dataDir, "data-dir", "", "Override daemon data directory")
-	fs.BoolVar(&dev, "dev", false, "Connect to isolated development daemon (~/.capy-local-dev)")
+	fs.BoolVar(&dev, "dev", false, "Connect to isolated development daemon (~/.glitched-nova-dev)")
 	fs.DurationVar(&ttl, "ttl", lifecycle.DefaultPairingCodeTTL, "Pairing code validity duration (e.g. 10m)")
 	fs.StringVar(&label, "label", "", "Optional label for the paired client")
 	fs.BoolVar(&asJSON, "json", false, "Emit structured JSON output")
@@ -441,7 +441,7 @@ func runPair(args []string, stdout, stderr io.Writer) error {
 
 	info, err := lifecycle.ReadDaemonInfo(paths.DataDir)
 	if err != nil {
-		return fmt.Errorf("read daemon info (%s): %w (is capyd running?)", paths.DataDir, err)
+		return fmt.Errorf("read daemon info (%s): %w (is novad running?)", paths.DataDir, err)
 	}
 	tok, err := lifecycle.ReadToken(paths.TokenFile)
 	if err != nil {
@@ -467,7 +467,7 @@ func runPair(args []string, stdout, stderr io.Writer) error {
 	defer func() { _ = cli.Close() }()
 
 	if err := cli.Connect(ctx); err != nil {
-		return fmt.Errorf("connect to capyd (%s): %w", paths.DataDir, err)
+		return fmt.Errorf("connect to novad (%s): %w", paths.DataDir, err)
 	}
 
 	pc, err := cli.HostPairCreate(ctx, protocol.HostPairCreateParams{
@@ -550,10 +550,10 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		projAlt   string
 	)
 	fs.StringVar(&dataDir, "data-dir", "", "Override daemon data directory")
-	fs.BoolVar(&dev, "dev", false, "Connect to isolated development daemon (~/.capy-local-dev)")
-	fs.StringVar(&threadID, "thread", "", "Calling Capy thread ID to pin MCP tools to")
+	fs.BoolVar(&dev, "dev", false, "Connect to isolated development daemon (~/.glitched-nova-dev)")
+	fs.StringVar(&threadID, "thread", "", "Calling Nova thread ID to pin MCP tools to")
 	fs.StringVar(&threadAlt, "thread-id", "", "Alias for --thread")
-	fs.StringVar(&projID, "project", "", "Calling Capy project ID")
+	fs.StringVar(&projID, "project", "", "Calling Nova project ID")
 	fs.StringVar(&projAlt, "project-id", "", "Alias for --project")
 
 	if err := fs.Parse(args); err != nil {

@@ -14,7 +14,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/sqlite"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 func openTestStore(t *testing.T) *Store {
@@ -181,7 +181,7 @@ func TestWALConcurrentReadsAndWrites(t *testing.T) {
 	proj, err := s.CreateProject(ctx, protocol.ProjectCreateParams{
 		Name:     "Concurrency Repo",
 		Code:     "CONC",
-		RootPath: "/tmp/capy-conc",
+		RootPath: "/tmp/nova-conc",
 	})
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
@@ -600,39 +600,39 @@ func TestProjectsReposSetupsEnvVarsWorktrees(t *testing.T) {
 	s := openTestStore(t)
 
 	proj, err := s.CreateProject(ctx, protocol.ProjectCreateParams{
-		Name:          "Capy Local",
-		Code:          "capy",
+		Name:          "Glitched Nova",
+		Code:          "nova",
 		Description:   "Local daemon",
-		RootPath:      "/Users/dev/capy",
+		RootPath:      "/Users/dev/nova",
 		DefaultBranch: "main",
 	})
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
 	}
-	if proj.Code != "CAPY" {
-		t.Fatalf("expected uppercased code CAPY, got %q", proj.Code)
+	if proj.Code != "NOVA" {
+		t.Fatalf("expected uppercased code NOVA, got %q", proj.Code)
 	}
 
 	// Duplicate rootPath should return ErrAlreadyExists.
 	if _, err := s.CreateProject(ctx, protocol.ProjectCreateParams{
 		Name:     "Dup",
-		RootPath: "/Users/dev/capy",
+		RootPath: "/Users/dev/nova",
 	}); !errors.Is(err, ErrAlreadyExists) {
 		t.Fatalf("expected ErrAlreadyExists on duplicate rootPath, got %v", err)
 	}
 
-	newName := "Capy Core"
+	newName := "Nova Core"
 	proj, err = s.UpdateProject(ctx, protocol.ProjectUpdateParams{ID: proj.ID, Name: &newName})
-	if err != nil || proj.Name != "Capy Core" {
+	if err != nil || proj.Name != "Nova Core" {
 		t.Fatalf("UpdateProject = (%+v, %v)", proj, err)
 	}
 
 	// Repos & Setup.
 	repo, err := s.UpsertProjectRepo(ctx, protocol.ProjectRepo{
 		ProjectID:    proj.ID,
-		Name:         "capy-swarm",
-		RepoFullName: "org/capy-swarm",
-		LocalPath:    "/Users/dev/capy",
+		Name:         "glitched-nova",
+		RepoFullName: "org/glitched-nova",
+		LocalPath:    "/Users/dev/nova",
 		BaseBranch:   "main",
 	})
 	if err != nil {
@@ -694,7 +694,7 @@ func TestProjectsReposSetupsEnvVarsWorktrees(t *testing.T) {
 		Name:       "feat-store",
 		Path:       "/tmp/wt/feat-store",
 		RepoPath:   proj.RootPath,
-		Branch:     "capy/feat-store",
+		Branch:     "glitched-nova/feat-store",
 		BaseBranch: "main",
 	})
 	if err != nil {
@@ -1384,7 +1384,7 @@ func TestHostsRemoteTokensPairingAndSandboxes(t *testing.T) {
 		HTTPURL:     "https://bx1-27480.on.boat.dev",
 		WSURL:       "wss://bx1-27480.on.boat.dev/ws",
 		TLSRequired: true,
-		TokenHeader: "X-Capy-Token",
+		TokenHeader: "X-Nova-Token",
 		ExtraHeaders: map[string]string{
 			"X-Proxy-Auth": "abc",
 		},
@@ -1480,29 +1480,29 @@ func TestHostsRemoteTokensPairingAndSandboxes(t *testing.T) {
 
 	// --- Pairing Codes CRUD (single-use + expiry) ---
 	pc, err := s.CreatePairingCode(ctx, protocol.HostPairCode{
-		Code:      "capy-ab23-cd45",
+		Code:      "nova-ab23-cd45",
 		HostID:    "host-local",
 		Label:     "Linux Box",
 		HTTPURL:   "http://100.64.0.1:27480",
 		ExpiresAt: time.Now().UTC().Add(5 * time.Minute),
 	})
-	if err != nil || pc.Code != "CAPY-AB23-CD45" {
+	if err != nil || pc.Code != "NOVA-AB23-CD45" {
 		t.Fatalf("CreatePairingCode = (%+v, %v)", pc, err)
 	}
-	redeemed, err := s.RedeemPairingCode(ctx, "capy-ab23-cd45")
+	redeemed, err := s.RedeemPairingCode(ctx, "nova-ab23-cd45")
 	if err != nil || redeemed.RedeemedAt == nil {
 		t.Fatalf("RedeemPairingCode first = (%+v, %v)", redeemed, err)
 	}
-	if _, err := s.RedeemPairingCode(ctx, "CAPY-AB23-CD45"); !errors.Is(err, ErrPairingCodeRedeemed) {
+	if _, err := s.RedeemPairingCode(ctx, "NOVA-AB23-CD45"); !errors.Is(err, ErrPairingCodeRedeemed) {
 		t.Fatalf("second RedeemPairingCode err = %v, want ErrPairingCodeRedeemed", err)
 	}
 	if _, err := s.CreatePairingCode(ctx, protocol.HostPairCode{
-		Code:      "CAPY-EXP1-EXP2",
+		Code:      "NOVA-EXP1-EXP2",
 		ExpiresAt: time.Now().UTC().Add(-1 * time.Minute),
 	}); err != nil {
 		t.Fatalf("CreatePairingCode expired: %v", err)
 	}
-	if _, err := s.RedeemPairingCode(ctx, "CAPY-EXP1-EXP2"); !errors.Is(err, ErrPairingCodeExpired) {
+	if _, err := s.RedeemPairingCode(ctx, "NOVA-EXP1-EXP2"); !errors.Is(err, ErrPairingCodeExpired) {
 		t.Fatalf("expired RedeemPairingCode err = %v, want ErrPairingCodeExpired", err)
 	}
 
@@ -1517,9 +1517,9 @@ func TestHostsRemoteTokensPairingAndSandboxes(t *testing.T) {
 		Platform:   "linux",
 		Arch:       "amd64",
 		WorkDir:    "/home/user",
-		Labels:     map[string]string{"capy.managed": "true"},
+		Labels:     map[string]string{"nova.managed": "true"},
 	})
-	if err != nil || sb1.Labels["capy.managed"] != "true" {
+	if err != nil || sb1.Labels["nova.managed"] != "true" {
 		t.Fatalf("UpsertSandbox boat = (%+v, %v)", sb1, err)
 	}
 	if _, err := s.UpsertSandbox(ctx, protocol.SandboxInstance{

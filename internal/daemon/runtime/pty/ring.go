@@ -4,7 +4,7 @@ import (
 	"encoding/base64"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const (

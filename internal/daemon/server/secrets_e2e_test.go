@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"capy/internal/daemon/mcp"
-	"capy/internal/daemon/provider"
-	"capy/internal/daemon/secrets"
-	"capy/internal/daemon/server"
-	"capy/internal/protocol"
+	"glitched-nova/internal/daemon/mcp"
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/secrets"
+	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/protocol"
 )
 
 func callStdioMCPTool(
@@ -112,7 +112,7 @@ func TestSecrets_ZeroExposureEndToEnd(t *testing.T) {
 	defer cancel()
 
 	const (
-		secretAPI = "sk-live-capy-zero-exposure-987654321"
+		secretAPI = "sk-live-nova-zero-exposure-987654321"
 		secretDB  = "postgres://user:supersecretpass123@db.local/app"
 	)
 
@@ -263,7 +263,7 @@ func TestSecrets_ZeroExposureEndToEnd(t *testing.T) {
 		t.Fatalf("dismiss non-ignored request: %v", err)
 	}
 
-	// 2. Full capy_request_credentials -> RequestKindEnvRequest -> RequestResolve flow
+	// 2. Full nova_request_credentials -> RequestKindEnvRequest -> RequestResolve flow
 	//    with git-ignored .env.local.
 	resolveErrCh := make(chan error, 1)
 	var resolvedReq protocol.RuntimeRequest
@@ -312,7 +312,7 @@ func TestSecrets_ZeroExposureEndToEnd(t *testing.T) {
 		ThreadID:  parent.ID,
 		ProjectID: proj.ID,
 		Client:    agentClient,
-	}, "capy_request_credentials", map[string]any{
+	}, "nova_request_credentials", map[string]any{
 		"reason": "Need OpenAI key and database URL for verification.",
 		"fields": []map[string]any{
 			{"name": "OPENAI_API_KEY", "label": "OpenAI API key", "url": "https://platform.openai.com/api-keys"},
@@ -325,7 +325,7 @@ func TestSecrets_ZeroExposureEndToEnd(t *testing.T) {
 		t.Fatalf("RequestResolve failed: %v", err)
 	}
 	if mcpErr {
-		t.Fatalf("capy_request_credentials returned tool error: %s", mcpText)
+		t.Fatalf("nova_request_credentials returned tool error: %s", mcpText)
 	}
 
 	// Verify MCP response & resolved RPC response contain ZERO raw secret values.
@@ -396,7 +396,7 @@ func TestSecrets_ZeroExposureEndToEnd(t *testing.T) {
 		t.Fatalf("SECURITY FAILURE: raw secret stored in SQLite runtime_requests.resolution_json: %s", resJSONStr)
 	}
 
-	// 3. Run a turn on parent thread: verify CLAUDE_ENV_FILE + CAPY_SECRETS_ENV
+	// 3. Run a turn on parent thread: verify CLAUDE_ENV_FILE + NOVA_SECRETS_ENV
 	//    injection and verify ALL streamed assistant/reasoning/tool/command output
 	//    containing raw secrets is redacted to [KEY_NAME]!
 	if _, err := fullClient.MessageSend(ctx, protocol.MessageSendParams{
@@ -426,8 +426,8 @@ func TestSecrets_ZeroExposureEndToEnd(t *testing.T) {
 	if sessEnv["CLAUDE_ENV_FILE"] != vault.ClaudeEnvPath(parent.ID) {
 		t.Fatalf("CLAUDE_ENV_FILE = %q, want %q", sessEnv["CLAUDE_ENV_FILE"], vault.ClaudeEnvPath(parent.ID))
 	}
-	if sessEnv["CAPY_SECRETS_ENV"] != vault.EnvScriptPath(parent.ID) {
-		t.Fatalf("CAPY_SECRETS_ENV = %q, want %q", sessEnv["CAPY_SECRETS_ENV"], vault.EnvScriptPath(parent.ID))
+	if sessEnv["NOVA_SECRETS_ENV"] != vault.EnvScriptPath(parent.ID) {
+		t.Fatalf("NOVA_SECRETS_ENV = %q, want %q", sessEnv["NOVA_SECRETS_ENV"], vault.EnvScriptPath(parent.ID))
 	}
 
 	// Verify persisted messages and turn items have redacted secrets.
@@ -471,13 +471,13 @@ func TestSecrets_ZeroExposureEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 4. Child thread calling capy_request_credentials must be refused.
+	// 4. Child thread calling nova_request_credentials must be refused.
 	_, childText, childIsErr := callStdioMCPTool(t, ctx, mcp.Config{
 		DataDir:   dataDir,
 		ThreadID:  child.ID,
 		ProjectID: proj.ID,
 		Client:    agentClient,
-	}, "capy_request_credentials", map[string]any{
+	}, "nova_request_credentials", map[string]any{
 		"reason": "Child requesting credentials",
 		"fields": []map[string]any{{"name": "OPENAI_API_KEY"}},
 	})

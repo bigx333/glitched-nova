@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 // MCPServerSpec is the unified transport-agnostic MCP server configuration
@@ -21,9 +21,9 @@ type MCPServerSpec struct {
 	Headers   map[string]string     `json:"headers,omitempty"`
 }
 
-// BuiltinCapyServerSpec builds the stdio MCPServerSpec for Capy's built-in
-// `capy mcp` server pinned to the given daemon dataDir, threadID, and projectID.
-func BuiltinCapyServerSpec(capyBinary, dataDir, threadID, projectID string) MCPServerSpec {
+// BuiltinNovaServerSpec builds the stdio MCPServerSpec for Nova's built-in
+// `nova mcp` server pinned to the given daemon dataDir, threadID, and projectID.
+func BuiltinNovaServerSpec(novaBinary, dataDir, threadID, projectID string) MCPServerSpec {
 	args := []string{"mcp"}
 	if d := strings.TrimSpace(dataDir); d != "" {
 		args = append(args, "--data-dir", d)
@@ -36,14 +36,14 @@ func BuiltinCapyServerSpec(capyBinary, dataDir, threadID, projectID string) MCPS
 	}
 	return MCPServerSpec{
 		Transport: protocol.MCPTransportStdio,
-		Command:   strings.TrimSpace(capyBinary),
+		Command:   strings.TrimSpace(novaBinary),
 		Args:      args,
 	}
 }
 
-// BuiltinBrowserServerSpec builds the stdio MCPServerSpec for Capy's built-in
-// `capy browser-mcp` bridge pinned to the given dataDir and threadID.
-func BuiltinBrowserServerSpec(capyBinary, dataDir, threadID string) MCPServerSpec {
+// BuiltinBrowserServerSpec builds the stdio MCPServerSpec for Nova's built-in
+// `nova browser-mcp` bridge pinned to the given dataDir and threadID.
+func BuiltinBrowserServerSpec(novaBinary, dataDir, threadID string) MCPServerSpec {
 	args := []string{"browser-mcp"}
 	if d := strings.TrimSpace(dataDir); d != "" {
 		args = append(args, "-dir", d)
@@ -53,7 +53,7 @@ func BuiltinBrowserServerSpec(capyBinary, dataDir, threadID string) MCPServerSpe
 	}
 	return MCPServerSpec{
 		Transport: protocol.MCPTransportStdio,
-		Command:   strings.TrimSpace(capyBinary),
+		Command:   strings.TrimSpace(novaBinary),
 		Args:      args,
 	}
 }

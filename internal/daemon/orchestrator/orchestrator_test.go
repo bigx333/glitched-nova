@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"capy/internal/daemon/provider"
-	"capy/internal/daemon/runtime/workspace"
-	"capy/internal/daemon/store"
-	"capy/internal/protocol"
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/runtime/workspace"
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
 )
 
 func openTestStore(t *testing.T) *store.Store {
@@ -907,13 +907,13 @@ func TestEngine_MCPConfigInjectionAndCleanup(t *testing.T) {
 		t.Fatalf("unmarshal MCP config: %v", err)
 	}
 	if len(cfg.MCPServers) != 4 {
-		t.Fatalf("expected built-in capy + capy-browser + 2 enabled matching MCP servers (4 total), got %+v", cfg.MCPServers)
+		t.Fatalf("expected built-in nova + nova-browser + 2 enabled matching MCP servers (4 total), got %+v", cfg.MCPServers)
 	}
-	if _, ok := cfg.MCPServers["capy"]; !ok {
-		t.Fatalf("expected built-in capy MCP server in Claude config, got %+v", cfg.MCPServers)
+	if _, ok := cfg.MCPServers["nova"]; !ok {
+		t.Fatalf("expected built-in nova MCP server in Claude config, got %+v", cfg.MCPServers)
 	}
-	if _, ok := cfg.MCPServers["capy-browser"]; !ok {
-		t.Fatalf("expected built-in capy-browser MCP server in Claude config, got %+v", cfg.MCPServers)
+	if _, ok := cfg.MCPServers["nova-browser"]; !ok {
+		t.Fatalf("expected built-in nova-browser MCP server in Claude config, got %+v", cfg.MCPServers)
 	}
 	if cfg.MCPServers["fs-mcp"]["command"] != "/usr/local/bin/mcp-fs" {
 		t.Fatalf("unexpected stdio MCP config: %+v", cfg.MCPServers["fs-mcp"])
@@ -923,10 +923,10 @@ func TestEngine_MCPConfigInjectionAndCleanup(t *testing.T) {
 	}
 	codexJoined := strings.Join(sess1.Request().CodexMCPArgs, " ")
 	for _, wantSub := range []string{
-		"mcp_servers.capy.command=",
-		"mcp_servers.capy.args=",
-		"mcp_servers.capy-browser.command=",
-		"mcp_servers.capy-browser.args=",
+		"mcp_servers.nova.command=",
+		"mcp_servers.nova.args=",
+		"mcp_servers.nova-browser.command=",
+		"mcp_servers.nova-browser.args=",
 		"mcp_servers.fs-mcp.command=",
 		"mcp_servers.linear-http.url=",
 	} {
@@ -935,12 +935,12 @@ func TestEngine_MCPConfigInjectionAndCleanup(t *testing.T) {
 		}
 	}
 
-	// Disable all user servers -> built-in capy + capy-browser MCP servers remain active for BOTH Claude & Codex,
+	// Disable all user servers -> built-in nova + nova-browser MCP servers remain active for BOTH Claude & Codex,
 	// while disabled user servers are removed and trigger a session restart.
 	_, _ = st.ToggleMCPServer(ctx, srvGlobal.ID, false)
 	_, _ = st.ToggleMCPServer(ctx, srvProjA.ID, false)
 
-	if _, err := eng.SendMessage(ctx, "mcp-2", protocol.MessageSendParams{ThreadID: th.ID, Text: "only builtin capy mcp now"}); err != nil {
+	if _, err := eng.SendMessage(ctx, "mcp-2", protocol.MessageSendParams{ThreadID: th.ID, Text: "only builtin nova mcp now"}); err != nil {
 		t.Fatalf("SendMessage 2: %v", err)
 	}
 	waitUntil(t, 3*time.Second, func() bool {
@@ -953,7 +953,7 @@ func TestEngine_MCPConfigInjectionAndCleanup(t *testing.T) {
 		t.Fatalf("expected session restart after MCP server change, got %d sessions", len(sessions))
 	}
 	if sessions[1].Request().MCPConfigPath != wantPath {
-		t.Fatalf("expected built-in capy MCPConfigPath %q, got %q", wantPath, sessions[1].Request().MCPConfigPath)
+		t.Fatalf("expected built-in nova MCPConfigPath %q, got %q", wantPath, sessions[1].Request().MCPConfigPath)
 	}
 	raw2, err := os.ReadFile(wantPath)
 	if err != nil {
@@ -965,12 +965,12 @@ func TestEngine_MCPConfigInjectionAndCleanup(t *testing.T) {
 	if err := json.Unmarshal(raw2, &cfg2); err != nil {
 		t.Fatalf("unmarshal updated MCP config: %v", err)
 	}
-	if len(cfg2.MCPServers) != 2 || cfg2.MCPServers["capy"] == nil || cfg2.MCPServers["capy-browser"] == nil {
-		t.Fatalf("expected only built-in capy + capy-browser servers after disabling user servers, got %+v", cfg2.MCPServers)
+	if len(cfg2.MCPServers) != 2 || cfg2.MCPServers["nova"] == nil || cfg2.MCPServers["nova-browser"] == nil {
+		t.Fatalf("expected only built-in nova + nova-browser servers after disabling user servers, got %+v", cfg2.MCPServers)
 	}
 	codexJoined2 := strings.Join(sessions[1].Request().CodexMCPArgs, " ")
-	if !strings.Contains(codexJoined2, "mcp_servers.capy.command=") || !strings.Contains(codexJoined2, "mcp_servers.capy-browser.command=") || strings.Contains(codexJoined2, "fs-mcp") {
-		t.Fatalf("expected only built-in capy + capy-browser in CodexMCPArgs, got %v", sessions[1].Request().CodexMCPArgs)
+	if !strings.Contains(codexJoined2, "mcp_servers.nova.command=") || !strings.Contains(codexJoined2, "mcp_servers.nova-browser.command=") || strings.Contains(codexJoined2, "fs-mcp") {
+		t.Fatalf("expected only built-in nova + nova-browser in CodexMCPArgs, got %v", sessions[1].Request().CodexMCPArgs)
 	}
 
 	// CleanupThreadMCPConfig removes the generated config file cleanly.
@@ -1000,13 +1000,13 @@ func TestEngine_CaptainCrewPromptsRulesAndDriveInstructions(t *testing.T) {
 	defer func() { _ = eng.Shutdown(context.Background()) }()
 
 	repoDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(repoDir, ".capy", "rules"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(repoDir, ".nova", "rules"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(repoDir, ".cursor", "rules"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(repoDir, ".capy", "rules", "style.md"), []byte("Use pure Go without CGO."), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(repoDir, ".nova", "rules", "style.md"), []byte("Use pure Go without CGO."), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(repoDir, ".cursor", "rules", "safety.mdc"), []byte("Never force push main."), 0o644); err != nil {
@@ -1052,15 +1052,15 @@ func TestEngine_CaptainCrewPromptsRulesAndDriveInstructions(t *testing.T) {
 		t.Fatalf("CreateThread crew: %v", err)
 	}
 
-	// Captain preview: base Capy prompt + Captain role prompt + .capy/rules + .cursor/rules + Captain Drive docs.
+	// Captain preview: base Nova prompt + Captain role prompt + .nova/rules + .cursor/rules + Captain Drive docs.
 	capPreview, err := eng.BuildContextPreview(ctx, capThread.ID)
 	if err != nil {
 		t.Fatalf("BuildContextPreview captain: %v", err)
 	}
 	for _, want := range []string{
-		"Capy Local Workspace & Built-in MCP Tools",
+		"Glitched Nova Workspace & Built-in MCP Tools",
 		"Captain Orchestration Role",
-		"capy_crew_spawn",
+		"nova_crew_spawn",
 		"Use pure Go without CGO.",
 		"Never force push main.",
 		"Report PRs and blockers only.",
@@ -1072,16 +1072,16 @@ func TestEngine_CaptainCrewPromptsRulesAndDriveInstructions(t *testing.T) {
 		}
 	}
 
-	// Crew preview: base Capy prompt + Crew role prompt (naming Platform + capy_message_agent) + Captain Drive docs.
+	// Crew preview: base Nova prompt + Crew role prompt (naming Platform + nova_message_agent) + Captain Drive docs.
 	crewPreview, err := eng.BuildContextPreview(ctx, crewThread.ID)
 	if err != nil {
 		t.Fatalf("BuildContextPreview crew: %v", err)
 	}
 	for _, want := range []string{
-		"Capy Local Workspace & Built-in MCP Tools",
+		"Glitched Nova Workspace & Built-in MCP Tools",
 		"Crew Worker Role",
 		"Platform",
-		"capy_message_agent",
+		"nova_message_agent",
 		"End with a concise handoff summary.",
 		"Ship MCP injection.",
 	} {

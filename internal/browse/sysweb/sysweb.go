@@ -13,8 +13,8 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/browse"
-	"capy/internal/webtarget"
+	"glitched-nova/internal/browse"
+	"glitched-nova/internal/webtarget"
 )
 
 // Background fills a page until it paints: the app's dark surface.

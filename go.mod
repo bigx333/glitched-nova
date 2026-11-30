@@ -1,4 +1,4 @@
-module capy
+module glitched-nova
 
 go 1.27.3
 

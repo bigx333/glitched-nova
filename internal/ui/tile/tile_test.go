@@ -6,9 +6,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
-	"capy/internal/ui/tile"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/tile"
 )
 
 func assertValidRGBA(t *testing.T, img *image.RGBA) {

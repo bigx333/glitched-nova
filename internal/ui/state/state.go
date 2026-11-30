@@ -11,11 +11,11 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/theme"
 )
 
-// SidebarMode switches between Capy's hybrid threads+captains list and split tabs.
+// SidebarMode switches between Nova's hybrid threads+captains list and split tabs.
 type SidebarMode string
 
 const (
@@ -57,7 +57,7 @@ type NavPage struct {
 	Visible bool      `json:"visible"`
 }
 
-// DefaultNavPages returns Capy's 8 configurable sidebar navigation pages.
+// DefaultNavPages returns Nova's 8 configurable sidebar navigation pages.
 func DefaultNavPages() []NavPage {
 	return []NavPage{
 		{ID: "new", Route: RouteNew, Label: "New thread", Icon: "square.and.pencil", Visible: true},
@@ -241,7 +241,7 @@ type AppState struct {
 	OnFSChange     func(protocol.FSChangeDelta)
 }
 
-// NewAppState creates a ready-to-render AppState with sensible Capy defaults.
+// NewAppState creates a ready-to-render AppState with sensible Nova defaults.
 func NewAppState(backend Backend) *AppState {
 	if backend == nil {
 		backend = BaseBackend{}
@@ -628,7 +628,7 @@ func (s *AppState) ToggleSidebar() {
 	}
 }
 
-// SetSidebarWidth clamps width to Capy's [224..330] bounds, snapping closed below 112px.
+// SetSidebarWidth clamps width to Nova's [224..330] bounds, snapping closed below 112px.
 func (s *AppState) SetSidebarWidth(w float32) {
 	if w < theme.SidebarSnapCloseWidth {
 		s.Sidebar.Open = false

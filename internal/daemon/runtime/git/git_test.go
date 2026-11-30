@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 func initTestRepo(t *testing.T, r *Runner) string {
@@ -26,8 +26,8 @@ func initTestRepo(t *testing.T, r *Runner) string {
 		}
 	}
 	mustRun("init", "-b", "main")
-	mustRun("config", "user.name", "Capy Test")
-	mustRun("config", "user.email", "test@capy.local")
+	mustRun("config", "user.name", "Nova Test")
+	mustRun("config", "user.email", "test@nova.local")
 	mustRun("remote", "add", "origin", "git@github.com:acme/widget.git")
 
 	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Widget\nline 2\n"), 0o644); err != nil {
@@ -292,7 +292,7 @@ func TestWorktreeLifecycleAndFindCheckouts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	if wt.Branch != "capy/feat-login" || !strings.Contains(wt.Path, "feat-login") {
+	if wt.Branch != "glitched-nova/feat-login" || !strings.Contains(wt.Path, "feat-login") {
 		t.Fatalf("unexpected worktree: %+v", wt)
 	}
 

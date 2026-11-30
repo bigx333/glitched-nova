@@ -20,11 +20,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const (
-	// LocalHubID is the synthetic identifier for the local capyd hub.
+	// LocalHubID is the synthetic identifier for the local novad hub.
 	LocalHubID = "local"
 
 	hubsFileName       = "hubs.json"
@@ -70,7 +70,7 @@ const (
 	HubKindRemote HubKind = "remote"
 )
 
-// HubProfile describes a selectable Capy control server (local daemon or remote VPS).
+// HubProfile describes a selectable Nova control server (local daemon or remote VPS).
 // Plaintext auth tokens are never stored in HubProfile; they live in HubSecretStore.
 type HubProfile struct {
 	ID              string    `json:"id"`

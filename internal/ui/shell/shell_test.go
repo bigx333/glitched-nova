@@ -14,17 +14,17 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/shell"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/shell"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 func seedTestState() *state.AppState {
 	st := state.NewAppState(nil)
 	st.Sound.SetMuted(true)
 	st.Projects = []protocol.Project{
-		{ID: "proj-1", Name: "capy-swarm", RootPath: "/Users/dev/capy-swarm"},
+		{ID: "proj-1", Name: "glitched-nova", RootPath: "/Users/dev/glitched-nova"},
 	}
 	st.Folders = []protocol.Folder{
 		{ID: "fld-1", Name: "Core UI"},
@@ -47,7 +47,7 @@ func seedTestState() *state.AppState {
 		{ID: "iss-2", Code: "CAP-2", Title: "Shipped item", StateID: "st-done"},
 	}
 	st.Pulls = []protocol.PullRequest{
-		{ID: "org/capy#7", Number: 7, RepoFullName: "org/capy", Title: "feat: native shell", HeadBranch: "feat/shell"},
+		{ID: "org/nova#7", Number: 7, RepoFullName: "org/nova", Title: "feat: native shell", HeadBranch: "feat/shell"},
 	}
 	return st
 }
@@ -192,7 +192,7 @@ func TestRootViewLightDarkSidebarPaletteTabsAndTiles(t *testing.T) {
 	st.Sidebar.ActiveSplitTab = state.SplitTabThreads
 	st.Sidebar.ThreadGrouping = state.GroupProjects
 	tt.Frame()
-	if !tt.HasText("capy-swarm") {
+	if !tt.HasText("glitched-nova") {
 		t.Fatalf("expected Projects grouping header; texts=%q", tt.Texts())
 	}
 	st.Sidebar.ThreadGrouping = state.GroupFolders
@@ -205,7 +205,7 @@ func TestRootViewLightDarkSidebarPaletteTabsAndTiles(t *testing.T) {
 	st.Connection = state.ConnReconnecting
 	st.PushToast(state.ToastSuccess, "Saved layout", "All tiles synced locally.")
 	tt.Frame()
-	if !tt.HasText("Reconnecting to local Capy daemon...") || !tt.HasText("Saved layout") {
+	if !tt.HasText("Reconnecting to local Nova daemon...") || !tt.HasText("Saved layout") {
 		t.Fatalf("expected banner and toast visible; texts=%q", tt.Texts())
 	}
 
@@ -464,7 +464,7 @@ func TestRenderTrayIconPNGActiveRunCountAndTrayMenu(t *testing.T) {
 		it.Click(it, nil)
 	}
 	if !quitCalled {
-		t.Fatal("expected tray Quit Capy callback to run")
+		t.Fatal("expected tray Quit Nova callback to run")
 	}
 
 	// Nil tray UpdateTray is a safe no-op.
@@ -853,7 +853,7 @@ func TestSidebarCaptainsHybridAndSplitModes(t *testing.T) {
 	}
 }
 
-func TestCapyChromeSurfaceLadderAndFooterFitAt240(t *testing.T) {
+func TestNovaChromeSurfaceLadderAndFooterFitAt240(t *testing.T) {
 	st := seedTestState()
 	st.Sidebar.Open = true
 	st.Sidebar.Width = theme.SidebarDefaultWidth
@@ -866,7 +866,7 @@ func TestCapyChromeSurfaceLadderAndFooterFitAt240(t *testing.T) {
 	}
 	tt := ui.NewTester(view, 1280, 800)
 
-	// Verify exact Capy Light chrome (#F2F2F4) in outer frame and panel (#FAFAFB) inside inset card.
+	// Verify exact Nova Light chrome (#F2F2F4) in outer frame and panel (#FAFAFB) inside inset card.
 	lightImg := tt.Image()
 	chromePx := lightImg.RGBAAt(2, 2)
 	if chromePx.R != 0xF2 || chromePx.G != 0xF2 || chromePx.B != 0xF4 {
@@ -886,7 +886,7 @@ func TestCapyChromeSurfaceLadderAndFooterFitAt240(t *testing.T) {
 		t.Fatalf("sidebar footer Settings button clips past 240px: right=%.1f", settingsRect.X+settingsRect.W)
 	}
 
-	// Verify exact Capy Dark chrome (#09090A) in outer frame.
+	// Verify exact Nova Dark chrome (#09090A) in outer frame.
 	tt.SetDark(true)
 	tt.Frame()
 	darkImg := tt.Image()

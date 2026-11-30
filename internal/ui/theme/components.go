@@ -246,7 +246,7 @@ func EmptyState(c *ui.Context, iconName, title, subtitle string, action func()) 
 		})
 }
 
-// SectionHeader renders Capy's quiet 12px sentence-case section heading with an
+// SectionHeader renders Nova's quiet 12px sentence-case section heading with an
 // optional right-side slot.
 func SectionHeader(c *ui.Context, title string, trailing func()) ui.Element {
 	p := Current(c)
@@ -292,7 +292,7 @@ func Keycap(c *ui.Context, label string) ui.Element {
 		})
 }
 
-// IconButton creates a 28x28 Capy ghost icon button with quiet hover and selected states.
+// IconButton creates a 28x28 Nova ghost icon button with quiet hover and selected states.
 func IconButton(c *ui.Context, sfName, tooltip string, active bool) ui.Element {
 	p := Current(c)
 	btn := ui.ButtonBase(c).

@@ -10,7 +10,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 	"github.com/google/uuid"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const threadSelectCols = `

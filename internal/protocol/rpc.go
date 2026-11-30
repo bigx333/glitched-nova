@@ -1,6 +1,6 @@
 // Package protocol defines the shared NDJSON RPC wire envelope, domain models,
-// realtime event contracts, and typed RPC methods exchanged between the Capy
-// local daemon (capyd), the native MyGo desktop UI, CLI commands, and injected
+// realtime event contracts, and typed RPC methods exchanged between the Nova
+// local daemon (novad), the native MyGo desktop UI, CLI commands, and injected
 // MCP servers.
 package protocol
 
@@ -9,7 +9,7 @@ import (
 	"fmt"
 )
 
-// ProtocolVersion is the wire protocol version negotiated between clients and capyd.
+// ProtocolVersion is the wire protocol version negotiated between clients and novad.
 const ProtocolVersion = 1
 
 // Scope identifies the authorization authority of an IPC bearer token or session.

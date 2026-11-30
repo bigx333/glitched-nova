@@ -1,4 +1,4 @@
-// Package shell implements Capy's top-level native macOS application shell:
+// Package shell implements Nova's top-level native macOS application shell:
 // the 40px DesktopTabStrip, resizable LeftSidebar (AppSidebar / SettingsSidebar),
 // inset MainPanel with sticky AppTopBar, Cmd+K CommandPalette, bottom-right
 // Toasts, global keyboard shortcuts, and native macOS desktop hooks.
@@ -7,9 +7,9 @@ package shell
 import (
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
-	"capy/internal/ui/tile"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/tile"
 )
 
 type sidebarResizeKey struct{}
@@ -19,7 +19,7 @@ type sidebarResizeState struct {
 	rawWidth float32
 }
 
-// RouteRenderer lets cmd/capy and Stage 3 UI packages plug concrete screens into
+// RouteRenderer lets cmd/nova and Stage 3 UI packages plug concrete screens into
 // shell.RootView while keeping clean built-in defaults for any unset route.
 type RouteRenderer struct {
 	RenderHome        func(c *ui.Context, st *state.AppState) ui.Element
@@ -39,7 +39,7 @@ type RouteRenderer struct {
 	RenderPane tile.PaneRenderer
 }
 
-// RootView builds the complete Capy application window UI tree.
+// RootView builds the complete Nova application window UI tree.
 func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Element {
 	if st == nil {
 		st = state.NewAppState(nil)
@@ -62,7 +62,7 @@ func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Elemen
 	st.PruneExpiredToasts(c.Now())
 	HandleGlobalShortcuts(c, st)
 
-	root := ui.Column(c.Key("capy-shell-root")).
+	root := ui.Column(c.Key("nova-shell-root")).
 		Fill().
 		Background(p.Chrome)
 
@@ -71,7 +71,7 @@ func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Elemen
 		DesktopTabStrip(c, st)
 
 		// 2. Main Body Row: Resizable bg-chrome LeftSidebar + Floating Inset bg-panel MainPanel
-		body := ui.Row(c.Key("capy-shell-body")).
+		body := ui.Row(c.Key("nova-shell-body")).
 			Grow(1).
 			FillWidth().
 			AlignItems(ui.Stretch)
@@ -88,7 +88,7 @@ func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Elemen
 				}
 				sbWidth := st.Sidebar.Width
 
-				ui.Box(c.Key("capy-sidebar-slot")).
+				ui.Box(c.Key("nova-sidebar-slot")).
 					Width(sbWidth).
 					FillHeight().
 					Shrink(0).
@@ -100,7 +100,7 @@ func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Elemen
 				renderMainPanel(c, st, routes, true)
 
 				// Invisible 8px resize rail straddling sidebar right edge; highlights 2px bar on hover/drag.
-				rail := ui.Box(c.Key("capy-sidebar-rail")).
+				rail := ui.Box(c.Key("nova-sidebar-rail")).
 					Absolute().
 					Left(sbWidth - 4).
 					Top(0).
@@ -166,7 +166,7 @@ func renderMainPanel(c *ui.Context, st *state.AppState, routes RouteRenderer, si
 
 	// Floating inset MainPanel: bg-panel, 12px radius, 0 top margin under 40px tab strip,
 	// 8px right & bottom (and 8px left when sidebar closed), 0.5px hairline + subtle shadow.
-	panel := ui.Column(c.Key("capy-main-panel")).
+	panel := ui.Column(c.Key("nova-main-panel")).
 		Grow(1).
 		FillHeight().
 		Margin(0, 8, 8, leftMargin).
@@ -191,7 +191,7 @@ func renderMainPanel(c *ui.Context, st *state.AppState, routes RouteRenderer, si
 		}
 
 		// Active route outlet
-		outlet := ui.Column(c.Key("capy-route-outlet-"+string(route.Kind))).
+		outlet := ui.Column(c.Key("nova-route-outlet-"+string(route.Kind))).
 			Grow(1).
 			FillWidth().
 			Clip()
@@ -227,7 +227,7 @@ func renderGlobalBanner(c *ui.Context, st *state.AppState) {
 		if st.IsRemoteHub() {
 			text = "Reconnecting to remote VPS hub (" + st.ActiveHubLabel() + ")..."
 		} else {
-			text = "Reconnecting to local Capy daemon..."
+			text = "Reconnecting to local Nova daemon..."
 		}
 	case st.BannerMessage != "":
 		icon = "info.circle"
@@ -249,7 +249,7 @@ func renderGlobalBanner(c *ui.Context, st *state.AppState) {
 		return
 	}
 
-	ui.Row(c.Key("capy-global-banner")).
+	ui.Row(c.Key("nova-global-banner")).
 		FillWidth().
 		Padding(6, 12).
 		AlignItems(ui.Center).
@@ -284,7 +284,7 @@ func renderGlobalBanner(c *ui.Context, st *state.AppState) {
 	theme.Divider(c)
 }
 
-// AppTopBar renders Capy's sticky 44px page header bar with leading context,
+// AppTopBar renders Nova's sticky 44px page header bar with leading context,
 // route title, and trailing quick actions.
 func AppTopBar(c *ui.Context, st *state.AppState, route state.Route) ui.Element {
 	p := theme.Current(c)
@@ -293,7 +293,7 @@ func AppTopBar(c *ui.Context, st *state.AppState, route state.Route) ui.Element 
 		title = tab.Title
 	}
 
-	return ui.Row(c.Key("capy-app-topbar")).
+	return ui.Row(c.Key("nova-app-topbar")).
 		FillWidth().
 		Height(theme.HeaderHeight).
 		Padding(0, 12).
@@ -380,7 +380,7 @@ func renderRouteContent(c *ui.Context, st *state.AppState, route state.Route, ro
 		if routes.RenderDrive != nil {
 			return routes.RenderDrive(c, st, route)
 		}
-		return defaultRoutePlaceholder(c, st, "externaldrive", "Capy Drive", "Inspect and edit local versioned workspace, project, and user volumes.")
+		return defaultRoutePlaceholder(c, st, "externaldrive", "Nova Drive", "Inspect and edit local versioned workspace, project, and user volumes.")
 
 	case state.RouteMemory:
 		if routes.RenderMemory != nil {
@@ -411,7 +411,7 @@ func renderRouteContent(c *ui.Context, st *state.AppState, route state.Route, ro
 		if routes.RenderSettings != nil {
 			return routes.RenderSettings(c, st, section)
 		}
-		return defaultRoutePlaceholder(c, st, "gearshape", state.SettingsSectionTitle(section), "Configure local Capy preferences for "+state.SettingsSectionTitle(section)+".")
+		return defaultRoutePlaceholder(c, st, "gearshape", state.SettingsSectionTitle(section), "Configure local Nova preferences for "+state.SettingsSectionTitle(section)+".")
 
 	default:
 		return defaultRoutePlaceholder(c, st, "app", route.DefaultTitle(), "Select a route from the sidebar or press ⌘K.")

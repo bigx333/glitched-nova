@@ -20,7 +20,7 @@ import (
 
 	"github.com/bmatcuk/doublestar/v4"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const (

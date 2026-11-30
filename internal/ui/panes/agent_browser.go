@@ -11,14 +11,14 @@ import (
 	"sync"
 	"time"
 
-	"capy/internal/browse"
-	"capy/internal/browsermcp"
-	"capy/internal/ui/state"
-	"capy/internal/webtarget"
+	"glitched-nova/internal/browse"
+	"glitched-nova/internal/browsermcp"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/webtarget"
 )
 
 // AgentBrowser answers agents' browser tools (package browsermcp), which reach
-// the desktop app on its browser socket. Tools act on Capy's PaneBrowser tabs
+// the desktop app on its browser socket. Tools act on Nova's PaneBrowser tabs
 // so the user sees what an agent does, while per-thread tab leasing keeps
 // concurrent threads from overwriting one another's tabs.
 //

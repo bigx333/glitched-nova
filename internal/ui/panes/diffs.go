@@ -10,9 +10,9 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 type diffCommentItem struct {
@@ -343,7 +343,7 @@ func (m *Manager) renderDiffs(c *ui.Context, st *state.AppState, threadID string
 					m.loadDiffs(st, ds, threadID)
 				})
 		})
-		hairlineH(c, capyStyle(p))
+		hairlineH(c, novaStyle(p))
 
 		if ds.errMsg != "" {
 			ui.Row(c).FillWidth().Padding(6, 12).Background(p.DangerSoft).Children(func() {
@@ -475,8 +475,8 @@ func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 		m.loadDiffs(st, ds, threadID)
 	})
 
-	// Aggregate diff stats pill (exact Capy diff colors)
-	tk := capyStyle(p)
+	// Aggregate diff stats pill (exact Nova diff colors)
+	tk := novaStyle(p)
 	totalAdd, totalDel := 0, 0
 	for _, f := range ds.files {
 		totalAdd += f.Additions
@@ -493,13 +493,13 @@ func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 
 func renderDiffFileSidebar(c *ui.Context, ds *diffsPaneState, key string) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	ui.Column(c.Key("diff-sidebar-" + key)).
 		Grow(1).
 		Fill().
 		Background(p.Panel).
 		Children(func() {
-			capySectionHeader(c, "Changed files", tk, func() {
+			novaSectionHeader(c, "Changed files", tk, func() {
 				theme.Badge(c, fmt.Sprintf("%d", len(ds.files)), tk.Muted2, tk.Secondary)
 			})
 			ui.Scroll(c.Key("diff-flist-" + key)).
@@ -517,7 +517,7 @@ func renderDiffFileSidebar(c *ui.Context, ds *diffsPaneState, key string) {
 							Padding(5, 8).
 							AlignItems(ui.Center).
 							Gap(6).
-							Radius(capyRadiusControl)
+							Radius(novaRadiusControl)
 						switch {
 						case selected:
 							row.Background(tk.Secondary)
@@ -618,7 +618,7 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 		ap := theme.Current(ac)
 		k, _ := a.Key.(string)
 		if strings.HasPrefix(k, "posted:") {
-			atk := capyStyle(ap)
+			atk := novaStyle(ap)
 			id := strings.TrimPrefix(k, "posted:")
 			for _, cm := range ds.postedComments {
 				if cm.ID == id {
@@ -629,7 +629,7 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 						AlignItems(ui.Center).
 						Background(atk.Card).
 						Border(0.5, atk.Border2).
-						Radius(capyRadiusCard).
+						Radius(novaRadiusCard).
 						Children(func() {
 							theme.Icon(ac, "bubble.left.and.bubble.right", 12, atk.PrimaryInk)
 							ui.Text(ac, cm.Body).FontSize(12.5).TextColor(ap.Text).Grow(1)
@@ -641,14 +641,14 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 			return
 		}
 		if strings.HasPrefix(k, "draft:") {
-			atk := capyStyle(ap)
+			atk := novaStyle(ap)
 			ui.Column(ac.Key("ann-draft-"+key)).
 				FillWidth().
 				Padding(8, 10).
 				Gap(6).
 				Background(atk.Card).
 				Border(0.5, atk.Border2).
-				Radius(capyRadiusCard).
+				Radius(novaRadiusCard).
 				Children(func() {
 					ui.Row(ac).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 						theme.Icon(ac, "text.bubble", 12, ap.Accent)
@@ -695,7 +695,7 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 		}
 	}
 
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	ui.Column(c.Key("diff-body-" + key + "-" + filePath)).
 		Grow(1).
 		Fill().

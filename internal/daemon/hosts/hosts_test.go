@@ -18,12 +18,12 @@ import (
 	"testing"
 	"time"
 
-	"capy/internal/daemon/hosts"
-	"capy/internal/daemon/lifecycle"
-	"capy/internal/daemon/provider"
-	"capy/internal/daemon/runtime/git"
-	"capy/internal/daemon/server"
-	"capy/internal/protocol"
+	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/runtime/git"
+	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/protocol"
 )
 
 // TestSSHHelperProcess acts as a deterministic mock `ssh -N -L` subprocess when
@@ -33,8 +33,8 @@ func TestSSHHelperProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_SSH_HELPER") != "1" {
 		return
 	}
-	localPort := os.Getenv("CAPY_TEST_LOCAL_PORT")
-	remotePort := os.Getenv("CAPY_TEST_REMOTE_PORT")
+	localPort := os.Getenv("NOVA_TEST_LOCAL_PORT")
+	remotePort := os.Getenv("NOVA_TEST_REMOTE_PORT")
 	if localPort == "" || remotePort == "" {
 		fmt.Fprintln(os.Stderr, "missing local or remote port")
 		os.Exit(2)
@@ -92,7 +92,7 @@ func TestSSHTunnelManager(t *testing.T) {
 		}
 	}
 
-	// 2. Spin up a simulated remote capyd HTTP endpoint that must stay alive after disconnect.
+	// 2. Spin up a simulated remote novad HTTP endpoint that must stay alive after disconnect.
 	var remoteHits atomic.Int32
 	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		remoteHits.Add(1)
@@ -116,7 +116,7 @@ func TestSSHTunnelManager(t *testing.T) {
 	// Note: pass ports via a small shell wrapper script so each allocated ephemeral localPort
 	// is forwarded cleanly without global env races.
 	helperScript := filepath.Join(t.TempDir(), "mock-ssh.sh")
-	scriptBody := fmt.Sprintf("#!/bin/sh\nexport GO_WANT_SSH_HELPER=1\nexport CAPY_TEST_LOCAL_PORT=\"$1\"\nexport CAPY_TEST_REMOTE_PORT=\"$2\"\nexec %q -test.run=^TestSSHHelperProcess$\n", os.Args[0])
+	scriptBody := fmt.Sprintf("#!/bin/sh\nexport GO_WANT_SSH_HELPER=1\nexport NOVA_TEST_LOCAL_PORT=\"$1\"\nexport NOVA_TEST_REMOTE_PORT=\"$2\"\nexec %q -test.run=^TestSSHHelperProcess$\n", os.Args[0])
 	if err := os.WriteFile(helperScript, []byte(scriptBody), 0o755); err != nil {
 		t.Fatalf("write mock ssh script: %v", err)
 	}
@@ -279,7 +279,7 @@ func TestHealthzHostIDMismatchRejectsBeforeSendingBearerToken(t *testing.T) {
 	var healthzHits atomic.Int32
 
 	spoofSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "" || r.Header.Get("X-Capy-Token") != "" {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("X-Nova-Token") != "" {
 			sawAuthHeader.Store(true)
 		}
 		if r.URL.Path == "/healthz" {
@@ -475,7 +475,7 @@ func TestTwoDaemonFederationAndThreadHandoff(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	// 1. Spin up TWO real capyd Server instances: Hub A and Remote Peer B.
+	// 1. Spin up TWO real novad Server instances: Hub A and Remote Peer B.
 	hubA := startTestDaemon(t, "hub-a")
 	peerB := startTestDaemon(t, "peer-b")
 
@@ -754,7 +754,7 @@ func TestTwoDaemonFederationAndThreadHandoff(t *testing.T) {
 	}
 
 	// Create dirty git state on Hub A: modify tracked README.md + add untracked handoff-note.txt.
-	modifiedReadme := "# Shared Capy Repo\n\nInitial line.\nAdded on Hub A before handoff!\n"
+	modifiedReadme := "# Shared Nova Repo\n\nInitial line.\nAdded on Hub A before handoff!\n"
 	if err := os.WriteFile(filepath.Join(repoA, "README.md"), []byte(modifiedReadme), 0o644); err != nil {
 		t.Fatalf("modify README.md on Hub A: %v", err)
 	}
@@ -871,7 +871,7 @@ func TestWrongTokenSSHEndToEndAndPatchConflictWarning(t *testing.T) {
 	_, _ = fmt.Sscanf(peerPortStr, "%d", &peerPort)
 
 	helperScript := filepath.Join(t.TempDir(), "mock-ssh-e2e.sh")
-	scriptBody := fmt.Sprintf("#!/bin/sh\nexport GO_WANT_SSH_HELPER=1\nexport CAPY_TEST_LOCAL_PORT=\"$1\"\nexport CAPY_TEST_REMOTE_PORT=\"$2\"\nexec %q -test.run=^TestSSHHelperProcess$\n", os.Args[0])
+	scriptBody := fmt.Sprintf("#!/bin/sh\nexport GO_WANT_SSH_HELPER=1\nexport NOVA_TEST_LOCAL_PORT=\"$1\"\nexport NOVA_TEST_REMOTE_PORT=\"$2\"\nexec %q -test.run=^TestSSHHelperProcess$\n", os.Args[0])
 	if err := os.WriteFile(helperScript, []byte(scriptBody), 0o755); err != nil {
 		t.Fatalf("write mock ssh script: %v", err)
 	}
@@ -957,7 +957,7 @@ func TestWrongTokenSSHEndToEndAndPatchConflictWarning(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repoB, "README.md"), []byte("completely different file content on target\n"), 0o644); err != nil {
 		t.Fatalf("diverge repoB: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(repoA, "README.md"), []byte("# Shared Capy Repo\n\nInitial line.\nHub A edit\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(repoA, "README.md"), []byte("# Shared Nova Repo\n\nInitial line.\nHub A edit\n"), 0o644); err != nil {
 		t.Fatalf("edit repoA: %v", err)
 	}
 
@@ -1044,10 +1044,10 @@ func initSharedClonedRepos(t *testing.T) (string, string) {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=Capy Test",
-			"GIT_AUTHOR_EMAIL=test@capy.local",
-			"GIT_COMMITTER_NAME=Capy Test",
-			"GIT_COMMITTER_EMAIL=test@capy.local",
+			"GIT_AUTHOR_NAME=Nova Test",
+			"GIT_AUTHOR_EMAIL=test@nova.local",
+			"GIT_COMMITTER_NAME=Nova Test",
+			"GIT_COMMITTER_EMAIL=test@nova.local",
 		)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
@@ -1063,7 +1063,7 @@ func initSharedClonedRepos(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 	runGit(repoA, "init", "-b", "main")
-	if err := os.WriteFile(filepath.Join(repoA, "README.md"), []byte("# Shared Capy Repo\n\nInitial line.\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(repoA, "README.md"), []byte("# Shared Nova Repo\n\nInitial line.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	runGit(repoA, "add", "README.md")

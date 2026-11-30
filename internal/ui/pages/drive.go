@@ -13,9 +13,9 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 type drivePageState struct {
@@ -198,7 +198,7 @@ func writeDriveFile(st *state.AppState, ds *drivePageState, volID, cleanPath, co
 	})
 }
 
-// RenderDrive renders Capy's local versioned Drive volumes with scope switcher,
+// RenderDrive renders Nova's local versioned Drive volumes with scope switcher,
 // ui.Outline directory tree, inline ui/editor.View & ui/markdown.View, New File,
 // Upload, Delete, and VolumeHistory panel with one-click version restore.
 func (p *Pages) RenderDrive(c *ui.Context, st *state.AppState, route state.Route) ui.Element {
@@ -331,7 +331,7 @@ func (p *Pages) RenderDrive(c *ui.Context, st *state.AppState, route state.Route
 		}
 
 		// Volume selector strip if multiple volumes exist in scope
-		tk := capyStyle(pal)
+		tk := novaStyle(pal)
 		if len(volumes) > 1 {
 			ui.Row(c.Key("drv-vol-strip")).FillWidth().Padding(6, 16).Gap(6).Background(pal.Panel).Shrink(0).Children(func() {
 				for _, v := range volumes {
@@ -421,7 +421,7 @@ func renderDriveTreeSidebar(c *ui.Context, st *state.AppState, ds *drivePageStat
 		}
 	}
 
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	ui.Column(c.Key("drv-tree-col")).
 		Width(240).
 		FillHeight().
@@ -463,7 +463,7 @@ func renderDriveTreeSidebar(c *ui.Context, st *state.AppState, ds *drivePageStat
 						FillWidth().
 						Height(28).
 						Padding(0, 6).
-						Radius(capyRadiusControl).
+						Radius(novaRadiusControl).
 						AlignItems(ui.Center).
 						Gap(6).
 						Label(path.Base(nodePath))
@@ -529,7 +529,7 @@ func (p *Pages) renderDriveEditorPane(c *ui.Context, st *state.AppState, ds *dri
 	isMarkdown := strings.HasSuffix(strings.ToLower(curPath), ".md")
 	vid := vol.ID
 
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	ui.Column(c.Key("drv-editor-col")).Grow(1).FillHeight().Background(pal.Panel).Clip().Children(func() {
 		// File header bar
 		ui.Row(c).FillWidth().Height(40).Padding(0, 14).AlignItems(ui.Center).Justify(ui.SpaceBetween).Background(pal.Panel).Shrink(0).Children(func() {
@@ -603,7 +603,7 @@ func (p *Pages) renderDriveEditorPane(c *ui.Context, st *state.AppState, ds *dri
 
 func renderDriveHistoryPanel(c *ui.Context, st *state.AppState, ds *drivePageState, vol *protocol.DriveVolume) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	versions := ds.Versions[vol.ID]
 
 	ui.Column(c.Key("drv-history-panel")).
@@ -660,12 +660,12 @@ func renderDriveHistoryPanel(c *ui.Context, st *state.AppState, ds *drivePageSta
 
 func renderNewDriveFileModal(c *ui.Context, st *state.AppState, ds *drivePageState, vol *protocol.DriveVolume) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	open := true
 	vid := vol.ID
 	ui.DialogBase(c.Key("drv-new-file-modal"), &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.45)).Center().Padding(24)
-		panel.Width(480).Radius(capyRadiusPanel).Background(tk.Card).Border(0.5, tk.Border2).Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.16)).Padding(20).Gap(12)
+		panel.Width(480).Radius(novaRadiusPanel).Background(tk.Card).Border(0.5, tk.Border2).Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.16)).Padding(20).Gap(12)
 
 		ui.Text(c, "New File in "+vol.Name).FontSize(15).FontWeight(500).TextColor(pal.Text)
 		ui.TextInput(c.Key("drv-nf-path"), &ds.NewFilePath).FillWidth().Placeholder("path/to/file.md")
@@ -694,11 +694,11 @@ func renderNewDriveFileModal(c *ui.Context, st *state.AppState, ds *drivePageSta
 
 func renderNewDriveVolumeModal(c *ui.Context, st *state.AppState, ds *drivePageState) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	open := true
 	ui.DialogBase(c.Key("drv-new-vol-modal"), &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.45)).Center().Padding(24)
-		panel.Width(420).Radius(capyRadiusPanel).Background(tk.Card).Border(0.5, tk.Border2).Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.16)).Padding(20).Gap(12)
+		panel.Width(420).Radius(novaRadiusPanel).Background(tk.Card).Border(0.5, tk.Border2).Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.16)).Padding(20).Gap(12)
 
 		ui.Text(c, "Create Drive Volume").FontSize(15).FontWeight(500).TextColor(pal.Text)
 		ui.TextInput(c.Key("drv-nv-name"), &ds.NewVolName).FillWidth().Placeholder("Volume name...")

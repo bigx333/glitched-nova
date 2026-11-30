@@ -12,10 +12,10 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/panes"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 type mockPaneBackend struct {
@@ -99,7 +99,7 @@ func TestPaneOverviewHierarchyTodosCrewAndPRs(t *testing.T) {
 	st := state.NewAppState(nil)
 	tid := "captain-1"
 	st.Projects = []protocol.Project{
-		{ID: "proj-1", Name: "Capy Native", RootPath: "/tmp/capy-demo"},
+		{ID: "proj-1", Name: "Nova Native", RootPath: "/tmp/nova-demo"},
 	}
 	st.Threads = []protocol.Thread{
 		{
@@ -126,7 +126,7 @@ func TestPaneOverviewHierarchyTodosCrewAndPRs(t *testing.T) {
 	}
 	st.Pulls = []protocol.PullRequest{
 		{
-			ID:             "org/capy#42",
+			ID:             "org/nova#42",
 			Number:         42,
 			Title:          "Native workspace panes",
 			State:          protocol.PullStateOpen,
@@ -210,7 +210,7 @@ func TestPaneFilesAndPaneFileCodeMarkdownCSV(t *testing.T) {
 	// 2. Test PaneFile code editor with git gutter DiffBase
 	codeTab := state.PaneTab{ID: "tab-code", Kind: state.PaneFile, Title: "main.go", Path: "cmd/main.go", Closable: true}
 	mgr.SetFileContent(tid, codeTab.ID, "cmd/main.go",
-		"package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"hello capy\")\n}\n",
+		"package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"hello nova\")\n}\n",
 		"package main\n\nfunc main() {}\n",
 		"sha-123",
 	)
@@ -225,7 +225,7 @@ func TestPaneFilesAndPaneFileCodeMarkdownCSV(t *testing.T) {
 
 	// 3. Test PaneFile Markdown with toggleable Preview
 	mdTab := state.PaneTab{ID: "tab-md", Kind: state.PaneFile, Title: "README.md", Path: "README.md", Closable: true}
-	mgr.SetFileContent(tid, mdTab.ID, "README.md", "# Capy Workspace\n\nNative **MyGo** panes.\n", "", "sha-md")
+	mgr.SetFileContent(tid, mdTab.ID, "README.md", "# Nova Workspace\n\nNative **MyGo** panes.\n", "", "sha-md")
 	mdView := func(c *ui.Context) {
 		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
 		mgr.RenderPane(c, st, tid, mdTab, "side", true)
@@ -234,7 +234,7 @@ func TestPaneFilesAndPaneFileCodeMarkdownCSV(t *testing.T) {
 	if err := ttMD.Click("Preview"); err != nil {
 		t.Fatalf("click Markdown Preview toggle failed: %v", err)
 	}
-	if !ttMD.HasText("Capy Workspace") {
+	if !ttMD.HasText("Nova Workspace") {
 		t.Fatalf("expected rendered markdown heading; texts=%q", ttMD.Texts())
 	}
 
@@ -367,7 +367,7 @@ func TestPaneBrowserAndServicePreview(t *testing.T) {
 	defer mgr.Close()
 
 	// 1. PaneBrowser headless placeholder + omnibox
-	brTab := state.PaneTab{ID: "tab-br", Kind: state.PaneBrowser, Title: "Browser", Path: "https://capy.local/docs", Closable: true}
+	brTab := state.PaneTab{ID: "tab-br", Kind: state.PaneBrowser, Title: "Browser", Path: "https://nova.local/docs", Closable: true}
 	brView := func(c *ui.Context) {
 		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
 		mgr.RenderPane(c, st, tid, brTab, "side", true)
@@ -381,7 +381,7 @@ func TestPaneBrowserAndServicePreview(t *testing.T) {
 	spTab := state.PaneTab{ID: "tab-sp", Kind: state.PaneServicePreview, Title: "Preview", Closable: true}
 	mgr.SetServicePorts(tid, spTab.ID, []protocol.ListeningPort{
 		{Port: 3000, Host: "127.0.0.1", URL: "http://127.0.0.1:3000", PID: 1234, Command: "vite"},
-		{Port: 8080, Host: "127.0.0.1", URL: "http://127.0.0.1:8080", PID: 5678, Command: "capyd"},
+		{Port: 8080, Host: "127.0.0.1", URL: "http://127.0.0.1:8080", PID: 5678, Command: "novad"},
 	})
 	spView := func(c *ui.Context) {
 		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
@@ -391,7 +391,7 @@ func TestPaneBrowserAndServicePreview(t *testing.T) {
 	if !ttSp.HasText(":3000 vite") || !ttSp.HasText("http://127.0.0.1:3000") {
 		t.Fatalf("expected service preview port strip and active URL; texts=%q", ttSp.Texts())
 	}
-	if err := ttSp.Click(":8080 capyd"); err != nil {
+	if err := ttSp.Click(":8080 novad"); err != nil {
 		t.Fatalf("click port :8080 failed: %v", err)
 	}
 	if !ttSp.HasText("http://127.0.0.1:8080") {
@@ -403,7 +403,7 @@ func TestAuxPanesSetupTaskSideThreadPRIssueCaptainIssues(t *testing.T) {
 	st := state.NewAppState(nil)
 	tid := "thread-main"
 	st.Projects = []protocol.Project{
-		{ID: "p1", Name: "Capy", RootPath: "/tmp/capy"},
+		{ID: "p1", Name: "Nova", RootPath: "/tmp/nova"},
 	}
 	st.Threads = []protocol.Thread{
 		{ID: tid, ProjectID: "p1", Title: "Main Thread", Status: protocol.ThreadStatusIdle},
@@ -416,7 +416,7 @@ func TestAuxPanesSetupTaskSideThreadPRIssueCaptainIssues(t *testing.T) {
 	}
 	st.Pulls = []protocol.PullRequest{
 		{
-			ID:             "org/capy#77",
+			ID:             "org/nova#77",
 			Number:         77,
 			Title:          "Add native panes",
 			Body:           "## Summary\nAdds all workspace panes.",
@@ -488,7 +488,7 @@ func TestAuxPanesSetupTaskSideThreadPRIssueCaptainIssues(t *testing.T) {
 	})
 
 	// 4. PanePR + Open Full Page navigation
-	prTab := state.PaneTab{ID: "tab-pr", Kind: state.PanePR, Title: "PR #77", ResourceID: "org/capy#77", Closable: true}
+	prTab := state.PaneTab{ID: "tab-pr", Kind: state.PanePR, Title: "PR #77", ResourceID: "org/nova#77", Closable: true}
 	ttPR, _, _ := renderInBothModes(t, func(c *ui.Context) {
 		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
 		mgr.RenderPane(c, st, tid, prTab, "side", true)
@@ -499,7 +499,7 @@ func TestAuxPanesSetupTaskSideThreadPRIssueCaptainIssues(t *testing.T) {
 	if err := ttPR.Click("Open Full Page"); err != nil {
 		t.Fatalf("click Open Full Page on PR failed: %v", err)
 	}
-	if st.ActiveRoute().Kind != state.RoutePullDetail || st.ActiveRoute().ID != "org/capy#77" {
+	if st.ActiveRoute().Kind != state.RoutePullDetail || st.ActiveRoute().ID != "org/nova#77" {
 		t.Fatalf("expected RoutePullDetail navigation, got %+v", st.ActiveRoute())
 	}
 

@@ -14,10 +14,10 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
-	"capy/internal/ui/thread"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 type mockBackend struct {
@@ -323,7 +323,7 @@ func TestHomeViewEmptyProjectPickerModelAndSubmit(t *testing.T) {
 		t.Fatalf("expected HomeWelcome empty project card; texts=%q", tt.Texts())
 	}
 	if tt.HasText("Start a new thread") {
-		t.Fatalf("expected no hero greeting headline on Capy /new; texts=%q", tt.Texts())
+		t.Fatalf("expected no hero greeting headline on Nova /new; texts=%q", tt.Texts())
 	}
 	lightImg := tt.Image()
 	assertValidRGBA(t, lightImg)
@@ -381,7 +381,7 @@ func TestHomeViewEmptyProjectPickerModelAndSubmit(t *testing.T) {
 
 func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 	mb := &mockBackend{
-		fullToolOutput: "PASS\nok capy/internal/ui/thread 0.42s\nFULL_JOURNAL_LINE",
+		fullToolOutput: "PASS\nok glitched-nova/internal/ui/thread 0.42s\nFULL_JOURNAL_LINE",
 	}
 	st := state.NewAppState(mb)
 	st.Sound.SetMuted(true)
@@ -390,7 +390,7 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 	exitZero := 0
 
 	st.Projects = []protocol.Project{
-		{ID: "proj-1", Name: "capy-swarm", RootPath: "/Users/dev/capy-swarm", DefaultBranch: "main"},
+		{ID: "proj-1", Name: "glitched-nova", RootPath: "/Users/dev/glitched-nova", DefaultBranch: "main"},
 	}
 	st.UpsertThread(protocol.Thread{
 		ID:           tid,
@@ -401,7 +401,7 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 		ModelID:      "claude-sonnet-4-6",
 		Effort:       protocol.EffortHigh,
 		WorktreeMode: "worktree",
-		WorktreePath: "/tmp/wt/capy-chat",
+		WorktreePath: "/tmp/wt/nova-chat",
 		Branch:       "feat/chat-ui",
 		DiffStat:     &protocol.DiffStat{FilesChanged: 3, Additions: 128, Deletions: 14},
 		ContextUsage: &protocol.ContextUsage{
@@ -441,7 +441,7 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 			Status:    "streaming",
 			ModelID:   "claude-sonnet-4-6",
 			Reasoning: "Checking layout geometry and virtualized list bindings.",
-			Text:      "## Summary\n\n> [!NOTE]\n> Streaming markdown works with GFM alerts, inline math $E=mc^2$, and `internal/ui/thread/timeline.go`.\n\n```go\nfmt.Println(\"hello capy\")\n```\n",
+			Text:      "## Summary\n\n> [!NOTE]\n> Streaming markdown works with GFM alerts, inline math $E=mc^2$, and `internal/ui/thread/timeline.go`.\n\n```go\nfmt.Println(\"hello nova\")\n```\n",
 			Parts: []protocol.ContentPart{
 				{Type: "diff_ref", Path: "internal/ui/thread/timeline.go"},
 			},
@@ -480,7 +480,7 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 			Phase:         protocol.TurnPhaseDone,
 			ToolName:      "bash",
 			Title:         "go test ./internal/ui/thread",
-			OutputPreview: "ok capy/internal/ui/thread",
+			OutputPreview: "ok glitched-nova/internal/ui/thread",
 			ExitCode:      &exitZero,
 			DurationMs:    420,
 			JournalLength: 1024,
@@ -501,7 +501,7 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 			UpdatedAt:    now,
 		},
 	}
-	st.CommandOutputs["ti-1"] = "ok capy/internal/ui/thread (tail)"
+	st.CommandOutputs["ti-1"] = "ok glitched-nova/internal/ui/thread (tail)"
 
 	view := func(c *ui.Context) {
 		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
@@ -539,7 +539,7 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 	if err := tt.Click("Output go test ./internal/ui/thread"); err != nil {
 		t.Fatalf("click Output toggle failed: %v", err)
 	}
-	if !tt.HasText("ok capy/internal/ui/thread (tail)") {
+	if !tt.HasText("ok glitched-nova/internal/ui/thread (tail)") {
 		t.Fatalf("expected live output tail; texts=%q", tt.Texts())
 	}
 	if err := tt.Click("Load full output"); err != nil {
@@ -762,7 +762,7 @@ func TestComposerMentionsSlashCommandsContextMeterAndEnterNewline(t *testing.T) 
 		ID:           tid,
 		Title:        "Composer interactions",
 		Status:       protocol.ThreadStatusIdle,
-		WorktreePath: "/tmp/wt/capy-comp",
+		WorktreePath: "/tmp/wt/nova-comp",
 		Branch:       "feat/real-branches",
 		ContextUsage: &protocol.ContextUsage{
 			UsedTokens:  84000,
@@ -791,7 +791,7 @@ func TestComposerMentionsSlashCommandsContextMeterAndEnterNewline(t *testing.T) 
 		t.Fatal("expected search.files RPC call for @ mention")
 	}
 	lastSearch := mb.searchCalls[len(mb.searchCalls)-1]
-	if lastSearch.RootPath != "/tmp/wt/capy-comp" || lastSearch.Query != "README" || lastSearch.Limit != 12 {
+	if lastSearch.RootPath != "/tmp/wt/nova-comp" || lastSearch.Query != "README" || lastSearch.Limit != 12 {
 		t.Fatalf("unexpected search.files params: %+v", lastSearch)
 	}
 	if !tt.HasText("Mention file or symbol") || !tt.HasText("README.md") || !tt.HasText("docs/readme-guide.md") {
@@ -882,7 +882,7 @@ func TestMentionFallbackOnlyTouchedPathsWhenOffline(t *testing.T) {
 	if !tt.HasText("pkg/custom/touched.go") {
 		t.Fatalf("expected TouchedPaths fallback when backend unavailable; texts=%q", tt.Texts())
 	}
-	if tt.HasText("cmd/capy/main.go") || tt.HasText("go.mod") {
+	if tt.HasText("cmd/nova/main.go") || tt.HasText("go.mod") {
 		t.Fatalf("expected hardcoded fallback paths removed; texts=%q", tt.Texts())
 	}
 }
@@ -897,7 +897,7 @@ func TestRealGitBranchesInHomeAndComposerFooter(t *testing.T) {
 	st := state.NewAppState(mb)
 	st.Sound.SetMuted(true)
 	st.Projects = []protocol.Project{
-		{ID: "proj-1", Name: "capy-swarm", RootPath: "/workspace/capy-swarm"},
+		{ID: "proj-1", Name: "glitched-nova", RootPath: "/workspace/glitched-nova"},
 	}
 
 	// 1. HomeView branch picker fetches real branches via git.branches RPC.
@@ -906,7 +906,7 @@ func TestRealGitBranchesInHomeAndComposerFooter(t *testing.T) {
 		thread.HomeView(c, st)
 	}
 	ttHome := ui.NewTester(homeView, 1100, 760)
-	if len(mb.branchCalls) == 0 || mb.branchCalls[0].WorktreePath != "/workspace/capy-swarm" {
+	if len(mb.branchCalls) == 0 || mb.branchCalls[0].WorktreePath != "/workspace/glitched-nova" {
 		t.Fatalf("expected HomeView git.branches RPC call for project root, got %+v", mb.branchCalls)
 	}
 	if !ttHome.HasText("feat/parity-wave-1") {
@@ -1059,7 +1059,7 @@ func TestHomeViewConsumesRouteNewQueryAndComposeDraft(t *testing.T) {
 	st := state.NewAppState(mb)
 	st.Sound.SetMuted(true)
 	st.Projects = []protocol.Project{
-		{ID: "proj-1", Name: "capy-swarm", RootPath: "/tmp/capy"},
+		{ID: "proj-1", Name: "glitched-nova", RootPath: "/tmp/nova"},
 	}
 
 	// 1. Simulate Issues "Start Thread" navigating with RouteNew{Query: ...}.
@@ -1240,7 +1240,7 @@ func TestHomeViewHydratedModelsAutoSelectAndNoGenericCLIDefault(t *testing.T) {
 	}
 	st := state.NewAppState(mb)
 	st.Sound.SetMuted(true)
-	st.Projects = []protocol.Project{{ID: "p1", Name: "capy", RootPath: "/tmp/capy", DefaultBranch: "main"}}
+	st.Projects = []protocol.Project{{ID: "p1", Name: "nova", RootPath: "/tmp/nova", DefaultBranch: "main"}}
 	// Simulate an upgraded user DB that still had a stale legacy default model ID.
 	st.Preferences.DefaultModelID = "claude-opus-4-6"
 
@@ -1302,7 +1302,7 @@ func TestHomeViewProviderScopedFallbackWhenAuthenticatedZeroModels(t *testing.T)
 	mb := &mockBackend{}
 	st := state.NewAppState(mb)
 	st.Sound.SetMuted(true)
-	st.Projects = []protocol.Project{{ID: "p1", Name: "capy", RootPath: "/tmp/capy", DefaultBranch: "main"}}
+	st.Projects = []protocol.Project{{ID: "p1", Name: "nova", RootPath: "/tmp/nova", DefaultBranch: "main"}}
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID:            "claude",
@@ -1401,7 +1401,7 @@ func TestHomeViewScratchHidesRunOnBranchExistingWorktreesAndCreateError(t *testi
 			ID:        "wt-1",
 			ProjectID: "proj-created",
 			Name:      "payments-wt",
-			Path:      "/tmp/capy/worktrees/payments-wt",
+			Path:      "/tmp/nova/worktrees/payments-wt",
 			Branch:    "feat/payments",
 			Dirty:     true,
 		},
@@ -1409,7 +1409,7 @@ func TestHomeViewScratchHidesRunOnBranchExistingWorktreesAndCreateError(t *testi
 			ID:        "wt-2",
 			ProjectID: "proj-created",
 			Name:      "login-wt",
-			Path:      "/tmp/capy/worktrees/login-wt",
+			Path:      "/tmp/nova/worktrees/login-wt",
 			Branch:    "fix/login",
 		},
 	}
@@ -1489,7 +1489,7 @@ func TestComposerFooterProjectWorktreeMenuAndUpdateThread(t *testing.T) {
 				ID:        "wt-payments",
 				ProjectID: "proj-1",
 				Name:      "payments-wt",
-				Path:      "/tmp/capy/worktrees/payments-wt",
+				Path:      "/tmp/nova/worktrees/payments-wt",
 				Branch:    "feat/payments",
 				Dirty:     true,
 			},
@@ -1510,7 +1510,7 @@ func TestComposerFooterProjectWorktreeMenuAndUpdateThread(t *testing.T) {
 		if p.WorktreePath != nil {
 			th.WorktreePath = *p.WorktreePath
 		} else if th.WorktreeMode == "worktree" {
-			th.WorktreePath = "/tmp/capy/worktrees/new-wt"
+			th.WorktreePath = "/tmp/nova/worktrees/new-wt"
 		}
 		if p.BaseBranch != nil {
 			th.Branch = *p.BaseBranch
@@ -1521,7 +1521,7 @@ func TestComposerFooterProjectWorktreeMenuAndUpdateThread(t *testing.T) {
 	st := state.NewAppState(mb)
 	st.Sound.SetMuted(true)
 	st.Projects = []protocol.Project{
-		{ID: "proj-1", Name: "capy-swarm", RootPath: "/Users/dev/capy-swarm", DefaultBranch: "main"},
+		{ID: "proj-1", Name: "glitched-nova", RootPath: "/Users/dev/glitched-nova", DefaultBranch: "main"},
 	}
 	st.Worktrees = slices.Clone(mb.worktrees)
 	tid := "th-scratch-1"
@@ -1538,12 +1538,12 @@ func TestComposerFooterProjectWorktreeMenuAndUpdateThread(t *testing.T) {
 	}
 	tt := ui.NewTester(view, 960, 760)
 
-	// 1. Attach scratch thread to a new worktree in capy-swarm.
+	// 1. Attach scratch thread to a new worktree in glitched-nova.
 	if err := tt.Click("Workspace Scratch workspace"); err != nil {
 		t.Fatalf("click footer workspace chip failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("capy-swarm", "New worktree in capy-swarm"); err != nil {
-		t.Fatalf("choose New worktree in capy-swarm failed: %v", err)
+	if err := tt.ChooseMenuItem("glitched-nova", "New worktree in glitched-nova"); err != nil {
+		t.Fatalf("choose New worktree in glitched-nova failed: %v", err)
 	}
 	if len(mb.updatedThreads) != 1 {
 		t.Fatalf("expected 1 UpdateThread call, got %d", len(mb.updatedThreads))
@@ -1553,7 +1553,7 @@ func TestComposerFooterProjectWorktreeMenuAndUpdateThread(t *testing.T) {
 		t.Fatalf("unexpected UpdateThread params: %+v", u0)
 	}
 	th, _ := st.FindThread(tid)
-	if th.ProjectID != "proj-1" || th.WorktreeMode != "worktree" || th.WorktreePath != "/tmp/capy/worktrees/new-wt" {
+	if th.ProjectID != "proj-1" || th.WorktreeMode != "worktree" || th.WorktreePath != "/tmp/nova/worktrees/new-wt" {
 		t.Fatalf("expected thread upserted with worktree metadata, got %+v", th)
 	}
 
@@ -1562,14 +1562,14 @@ func TestComposerFooterProjectWorktreeMenuAndUpdateThread(t *testing.T) {
 	if err := tt.Click("Workspace Worktree · new-wt"); err != nil {
 		t.Fatalf("click updated footer workspace chip failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("capy-swarm", "payments-wt (feat/payments) · dirty"); err != nil {
+	if err := tt.ChooseMenuItem("glitched-nova", "payments-wt (feat/payments) · dirty"); err != nil {
 		t.Fatalf("choose existing worktree in footer failed: %v", err)
 	}
 	if len(mb.updatedThreads) != 2 {
 		t.Fatalf("expected 2 UpdateThread calls, got %d", len(mb.updatedThreads))
 	}
 	u1 := mb.updatedThreads[1]
-	if u1.WorktreeMode == nil || *u1.WorktreeMode != "existing_worktree" || u1.WorktreePath == nil || *u1.WorktreePath != "/tmp/capy/worktrees/payments-wt" {
+	if u1.WorktreeMode == nil || *u1.WorktreeMode != "existing_worktree" || u1.WorktreePath == nil || *u1.WorktreePath != "/tmp/nova/worktrees/payments-wt" {
 		t.Fatalf("unexpected existing_worktree UpdateThread params: %+v", u1)
 	}
 
@@ -1595,7 +1595,7 @@ func TestComposerFooterProjectWorktreeMenuAndUpdateThread(t *testing.T) {
 	if err := tt.Click("Workspace Scratch workspace"); err != nil {
 		t.Fatalf("click footer chip for error test failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("capy-swarm", "Current checkout in capy-swarm"); err != nil {
+	if err := tt.ChooseMenuItem("glitched-nova", "Current checkout in glitched-nova"); err != nil {
 		t.Fatalf("choose Current checkout failed: %v", err)
 	}
 	foundErr := false
@@ -1614,7 +1614,7 @@ func TestComposerPermissionModePickerAndTakeoverResolution(t *testing.T) {
 	mb := &mockBackend{}
 	st := state.NewAppState(mb)
 	st.Sound.SetMuted(true)
-	st.Projects = []protocol.Project{{ID: "p1", Name: "capy", RootPath: "/tmp/capy", DefaultBranch: "main"}}
+	st.Projects = []protocol.Project{{ID: "p1", Name: "nova", RootPath: "/tmp/nova", DefaultBranch: "main"}}
 
 	// 1. HomeView shows Permission Mode picker and switches to Full Access.
 	homeView := func(c *ui.Context) {

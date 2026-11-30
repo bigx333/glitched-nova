@@ -10,9 +10,9 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 // dragIssueCard is the typed in-window drag payload when dragging a Kanban
@@ -132,7 +132,7 @@ func activeIssueStates(st *state.AppState) []protocol.IssueState {
 	return defaultIssueStates()
 }
 
-// RenderIssues renders Capy's Linear-style local Issue tracker with List View,
+// RenderIssues renders Nova's Linear-style local Issue tracker with List View,
 // drag-and-drop Kanban Board View, New Issue modal, and slide-in Detail panel.
 func (p *Pages) RenderIssues(c *ui.Context, st *state.AppState, route state.Route) ui.Element {
 	pal := theme.Current(c)
@@ -426,7 +426,7 @@ func renderIssuesBulkBar(c *ui.Context, st *state.AppState, is *issuesPageState,
 
 func renderIssuesList(c *ui.Context, st *state.AppState, is *issuesPageState, states []protocol.IssueState, issues []protocol.Issue) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	ensureIssuesMaps(is)
 	if len(issues) == 0 {
 		theme.EmptyState(c, "circle.inset.filled", "No issues found", "Create your first local issue to track work in List or Kanban view.", func() {
@@ -500,7 +500,7 @@ func renderIssuesList(c *ui.Context, st *state.AppState, is *issuesPageState, st
 
 func renderIssueListRow(c *ui.Context, st *state.AppState, is *issuesPageState, iss protocol.Issue, stateCol ui.Color) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	selected := is.SelectedIssueID == iss.ID
 	checked := is.Selected[iss.ID]
 	id := iss.ID
@@ -509,7 +509,7 @@ func renderIssueListRow(c *ui.Context, st *state.AppState, is *issuesPageState, 
 		FillWidth().
 		MinHeight(44).
 		Padding(6, 10).
-		Radius(capyRadiusControl).
+		Radius(novaRadiusControl).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
 		Gap(10)
@@ -570,11 +570,11 @@ func renderIssueListRow(c *ui.Context, st *state.AppState, is *issuesPageState, 
 	})
 }
 
-// renderIssuesBoard builds Capy's Kanban board: 272px bg-section 8px-radius
+// renderIssuesBoard builds Nova's Kanban board: 272px bg-section 8px-radius
 // columns with Card 8px-radius p-2.5 cards, 0.5px borders, and ui.Drag/ui.Drop.
 func renderIssuesBoard(c *ui.Context, st *state.AppState, is *issuesPageState, states []protocol.IssueState, issues []protocol.Issue) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	byState := make(map[string][]protocol.Issue)
 	for _, iss := range issues {
 		byState[iss.StateID] = append(byState[iss.StateID], iss)
@@ -599,7 +599,7 @@ func renderIssuesBoard(c *ui.Context, st *state.AppState, is *issuesPageState, s
 					Width(272).
 					FillHeight().
 					Padding(6).
-					Radius(capyRadiusCard).
+					Radius(novaRadiusCard).
 					Background(tk.Section).
 					Gap(6).
 					Shrink(0)
@@ -637,7 +637,7 @@ func renderIssuesBoard(c *ui.Context, st *state.AppState, is *issuesPageState, s
 						Gap(6).
 						Children(func() {
 							if len(colIssues) == 0 {
-								ui.Row(c).FillWidth().Padding(14, 8).Center().Radius(capyRadiusCard).Border(0.5, tk.Border1).Children(func() {
+								ui.Row(c).FillWidth().Padding(14, 8).Center().Radius(novaRadiusCard).Border(0.5, tk.Border1).Children(func() {
 									ui.Text(c, "Drop issues here").FontSize(12).TextColor(tk.Muted3)
 								})
 								return
@@ -647,12 +647,12 @@ func renderIssuesBoard(c *ui.Context, st *state.AppState, is *issuesPageState, s
 							}
 						})
 
-					// Capy footer "+ New issue" row (32px)
+					// Nova footer "+ New issue" row (32px)
 					addRow := ui.ButtonBase(c.Key("kanban-foot-add-"+stDef.ID)).
 						FillWidth().
 						Height(32).
 						Padding(0, 8).
-						Radius(capyRadiusControl).
+						Radius(novaRadiusControl).
 						AlignItems(ui.Center).
 						Gap(5).
 						Label("New issue in " + stDef.Name)
@@ -680,11 +680,11 @@ func renderIssuesBoard(c *ui.Context, st *state.AppState, is *issuesPageState, s
 
 func renderKanbanCard(c *ui.Context, st *state.AppState, is *issuesPageState, iss protocol.Issue) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	id := iss.ID
 	selected := is.SelectedIssueID == id
 
-	// Capy BoardCard: bg-card, 8px radius, 0.5px hairline + --sh-card, p-2.5 (10px), gap-1.5 (6px).
+	// Nova BoardCard: bg-card, 8px radius, 0.5px hairline + --sh-card, p-2.5 (10px), gap-1.5 (6px).
 	card := applyCardChrome(
 		ui.ButtonBase(c.Key("kanban-card-"+id)).
 			FillWidth().
@@ -1232,7 +1232,7 @@ func priorityColors(pal theme.Palette, pr protocol.IssuePriority) (ui.Color, ui.
 }
 
 func stateColor(pal theme.Palette, s protocol.IssueState) ui.Color {
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	if col, ok := theme.ParseHex(s.Color); ok {
 		return col
 	}

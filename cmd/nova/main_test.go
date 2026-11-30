@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"capy/internal/browsermcp"
-	"capy/internal/client"
-	"capy/internal/daemon/provider"
-	"capy/internal/daemon/server"
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
+	"glitched-nova/internal/browsermcp"
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
 )
 
 func TestCLIVersionAndStatus(t *testing.T) {
@@ -87,7 +87,7 @@ func TestCLIVersionAndStatus(t *testing.T) {
 	}
 }
 
-func TestParseCapyURL(t *testing.T) {
+func TestParseNovaURL(t *testing.T) {
 	cases := []struct {
 		raw      string
 		wantKind state.RouteKind
@@ -95,32 +95,34 @@ func TestParseCapyURL(t *testing.T) {
 		wantSec  string
 		wantSub  string
 	}{
-		{"capy://new", state.RouteNew, "", "", ""},
-		{"capy://thread/th-123", state.RouteThread, "th-123", "", ""},
-		{"capy://threads", state.RouteThreads, "", "", ""},
-		{"capy://issues", state.RouteIssues, "", "", ""},
-		{"capy://issues/CAP-7", state.RouteIssueDetail, "CAP-7", "", ""},
-		{"capy://pulls/42", state.RoutePullDetail, "42", "", ""},
-		{"capy://automations/auto-9", state.RouteAutomationDetail, "auto-9", "", ""},
-		{"capy://drive/vol-1/docs/plan.md", state.RouteDrive, "vol-1", "", "docs/plan.md"},
-		{"capy://memory", state.RouteMemory, "", "", ""},
-		{"capy://captains", state.RouteCaptains, "", "", ""},
-		{"capy://explore", state.RouteExplore, "", "", ""},
-		{"capy://settings/usage", state.RouteSettings, "", "usage", ""},
+		{"nova://new", state.RouteNew, "", "", ""},
+		{"glitched-nova://new", state.RouteNew, "", "", ""},
+		{"nova://thread/th-123", state.RouteThread, "th-123", "", ""},
+		{"glitched-nova://thread/th-456", state.RouteThread, "th-456", "", ""},
+		{"nova://threads", state.RouteThreads, "", "", ""},
+		{"nova://issues", state.RouteIssues, "", "", ""},
+		{"nova://issues/CAP-7", state.RouteIssueDetail, "CAP-7", "", ""},
+		{"nova://pulls/42", state.RoutePullDetail, "42", "", ""},
+		{"nova://automations/auto-9", state.RouteAutomationDetail, "auto-9", "", ""},
+		{"nova://drive/vol-1/docs/plan.md", state.RouteDrive, "vol-1", "", "docs/plan.md"},
+		{"nova://memory", state.RouteMemory, "", "", ""},
+		{"nova://captains", state.RouteCaptains, "", "", ""},
+		{"nova://explore", state.RouteExplore, "", "", ""},
+		{"nova://settings/usage", state.RouteSettings, "", "usage", ""},
 	}
 	for _, tc := range cases {
-		got, ok := parseCapyURL(tc.raw)
+		got, ok := parseNovaURL(tc.raw)
 		if !ok {
-			t.Fatalf("parseCapyURL(%q) returned ok=false", tc.raw)
+			t.Fatalf("parseNovaURL(%q) returned ok=false", tc.raw)
 		}
 		if got.Kind != tc.wantKind || got.ID != tc.wantID || got.Section != tc.wantSec || got.SubPath != tc.wantSub {
-			t.Fatalf("parseCapyURL(%q) = %+v, want kind=%q id=%q section=%q subPath=%q",
+			t.Fatalf("parseNovaURL(%q) = %+v, want kind=%q id=%q section=%q subPath=%q",
 				tc.raw, got, tc.wantKind, tc.wantID, tc.wantSec, tc.wantSub)
 		}
 	}
 
-	if _, ok := parseCapyURL("https://example.com/thread/1"); ok {
-		t.Fatal("expected non-capy scheme to be rejected")
+	if _, ok := parseNovaURL("https://example.com/thread/1"); ok {
+		t.Fatal("expected non-nova scheme to be rejected")
 	}
 }
 
@@ -186,7 +188,7 @@ func TestCLIMCPSubcommand(t *testing.T) {
 	resultMap, _ := listResp["result"].(map[string]any)
 	toolsSlice, _ := resultMap["tools"].([]any)
 	if len(toolsSlice) != 52 {
-		t.Fatalf("expected 52 MCP tools from capy mcp CLI, got %d", len(toolsSlice))
+		t.Fatalf("expected 52 MCP tools from nova mcp CLI, got %d", len(toolsSlice))
 	}
 
 	_ = inW.Close()
@@ -201,14 +203,14 @@ func TestCLIMCPSubcommand(t *testing.T) {
 }
 
 func TestCLIBrowserMCPSubcommand(t *testing.T) {
-	// Verify --help documents capy browser-mcp.
+	// Verify --help documents nova browser-mcp.
 	var helpOut, helpErr bytes.Buffer
 	handled, err := dispatchCLI([]string{"--help"}, &helpOut, &helpErr)
 	if !handled || err != nil {
 		t.Fatalf("dispatchCLI(--help) = (%v, %v)", handled, err)
 	}
-	if !strings.Contains(helpOut.String(), "capy browser-mcp") {
-		t.Fatalf("expected usage output to document capy browser-mcp, got:\n%s", helpOut.String())
+	if !strings.Contains(helpOut.String(), "nova browser-mcp") {
+		t.Fatalf("expected usage output to document nova browser-mcp, got:\n%s", helpOut.String())
 	}
 
 	// Verify browser-mcp stdio server initializes, lists all 9 browser_* tools,
@@ -266,7 +268,7 @@ func TestCLIBrowserMCPSubcommand(t *testing.T) {
 	resultMap, _ := listResp["result"].(map[string]any)
 	toolsSlice, _ := resultMap["tools"].([]any)
 	if len(toolsSlice) != 9 {
-		t.Fatalf("expected 9 browser MCP tools from capy browser-mcp, got %d", len(toolsSlice))
+		t.Fatalf("expected 9 browser MCP tools from nova browser-mcp, got %d", len(toolsSlice))
 	}
 
 	callResp := send(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_tabs","arguments":{"action":"list"}}}`)
@@ -298,35 +300,35 @@ func TestCLIHubSubcommandsAndLaunchArgs(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	// 1. Verify parseGUILaunchArgs handles --hub flags and CAPY_HUB_URL env.
+	// 1. Verify parseGUILaunchArgs handles --hub flags and NOVA_HUB_URL env.
 	t.Setenv(envHubURL, "https://env-vps.tailnet:3773")
 	envCfg := parseGUILaunchArgs(nil)
 	if envCfg.hubURL != "https://env-vps.tailnet:3773" || envCfg.hubOverride() == nil {
-		t.Fatalf("expected CAPY_HUB_URL to populate guiLaunchConfig, got %+v", envCfg)
+		t.Fatalf("expected NOVA_HUB_URL to populate guiLaunchConfig, got %+v", envCfg)
 	}
 	flagCfg := parseGUILaunchArgs([]string{
 		"--data-dir", "/tmp/x",
 		"--hub", "https://flag-vps.tailnet:3773",
-		"--hub-pair=CAPY-ABCD-EFGH",
+		"--hub-pair=NOVA-ABCD-EFGH",
 		"--hub-token-env", "MY_TOK",
 		"--hub-token-file=/tmp/tok",
-		"--hub-token-header=X-Capy-Token",
+		"--hub-token-header=X-Nova-Token",
 	})
 	if flagCfg.hubURL != "https://flag-vps.tailnet:3773" ||
-		flagCfg.hubPair != "CAPY-ABCD-EFGH" ||
+		flagCfg.hubPair != "NOVA-ABCD-EFGH" ||
 		flagCfg.hubTokenEnv != "MY_TOK" ||
 		flagCfg.hubTokenFile != "/tmp/tok" ||
-		flagCfg.hubTokenHeader != "X-Capy-Token" {
+		flagCfg.hubTokenHeader != "X-Nova-Token" {
 		t.Fatalf("unexpected parsed GUI launch flags: %+v", flagCfg)
 	}
 
-	// Verify --help documents capy hub and --hub flags.
+	// Verify --help documents nova hub and --hub flags.
 	var stdout, stderr bytes.Buffer
 	handled, err := dispatchCLI([]string{"--help"}, &stdout, &stderr)
 	if !handled || err != nil {
 		t.Fatalf("dispatchCLI(--help) = (%v, %v)", handled, err)
 	}
-	if !strings.Contains(stdout.String(), "capy hub") || !strings.Contains(stdout.String(), "--hub URL") {
+	if !strings.Contains(stdout.String(), "nova hub") || !strings.Contains(stdout.String(), "--hub URL") {
 		t.Fatalf("expected usage output to document hub commands and flags, got:\n%s", stdout.String())
 	}
 
@@ -376,7 +378,7 @@ func TestCLIHubSubcommandsAndLaunchArgs(t *testing.T) {
 
 	cliDataDir := t.TempDir()
 
-	// 3. capy hub list on empty dir -> only local is active.
+	// 3. nova hub list on empty dir -> only local is active.
 	stdout.Reset()
 	stderr.Reset()
 	handled, err = dispatchCLI([]string{"hub", "list", "--data-dir", cliDataDir, "--json"}, &stdout, &stderr)
@@ -391,7 +393,7 @@ func TestCLIHubSubcommandsAndLaunchArgs(t *testing.T) {
 		t.Fatalf("unexpected initial hub list: %+v", listOut)
 	}
 
-	// 4. capy hub add with --pair and --use.
+	// 4. nova hub add with --pair and --use.
 	stdout.Reset()
 	stderr.Reset()
 	handled, err = dispatchCLI([]string{
@@ -423,7 +425,7 @@ func TestCLIHubSubcommandsAndLaunchArgs(t *testing.T) {
 		t.Fatal("hubs.json must never contain plaintext remote token")
 	}
 
-	// 5. capy hub list confirms prod-vps is active.
+	// 5. nova hub list confirms prod-vps is active.
 	stdout.Reset()
 	stderr.Reset()
 	handled, err = dispatchCLI([]string{"hub", "list", "--data-dir", cliDataDir, "--json"}, &stdout, &stderr)
@@ -437,7 +439,7 @@ func TestCLIHubSubcommandsAndLaunchArgs(t *testing.T) {
 		t.Fatalf("unexpected hub list #2: %+v", listOut)
 	}
 
-	// 6. capy hub use local, then capy hub use prod-vps (flags after positional arg too).
+	// 6. nova hub use local, then nova hub use prod-vps (flags after positional arg too).
 	stdout.Reset()
 	stderr.Reset()
 	if _, err := dispatchCLI([]string{"hub", "use", "local", "--data-dir", cliDataDir, "--json"}, &stdout, &stderr); err != nil {
@@ -449,15 +451,15 @@ func TestCLIHubSubcommandsAndLaunchArgs(t *testing.T) {
 		t.Fatalf("hub use prod-vps failed: %v", err)
 	}
 
-	// 7. capy hub add via --token-env deduplicates by HostID/address and updates cleanly.
-	t.Setenv("CAPY_TEST_CLI_HUB_TOK", remoteSecret)
+	// 7. nova hub add via --token-env deduplicates by HostID/address and updates cleanly.
+	t.Setenv("NOVA_TEST_CLI_HUB_TOK", remoteSecret)
 	stdout.Reset()
 	stderr.Reset()
 	if _, err := dispatchCLI([]string{
 		"hub", "add",
 		"--data-dir", cliDataDir,
 		"--address", vpsSrv.URL(),
-		"--token-env", "CAPY_TEST_CLI_HUB_TOK",
+		"--token-env", "NOVA_TEST_CLI_HUB_TOK",
 		"--name", "prod-vps-renamed",
 		"--json",
 	}, &stdout, &stderr); err != nil {
@@ -471,7 +473,7 @@ func TestCLIHubSubcommandsAndLaunchArgs(t *testing.T) {
 		t.Fatalf("expected deduplicated hub update with ID %s, got %+v", added.ID, updated)
 	}
 
-	// 8. capy hub remove local must fail; removing prod-vps-renamed resets active to local.
+	// 8. nova hub remove local must fail; removing prod-vps-renamed resets active to local.
 	stdout.Reset()
 	stderr.Reset()
 	if _, err := dispatchCLI([]string{"hub", "remove", "--data-dir", cliDataDir, "local"}, &stdout, &stderr); !errors.Is(err, client.ErrHubCannotDeleteLocal) {

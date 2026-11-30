@@ -13,27 +13,27 @@ import (
 	"sync"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const (
 	// DefaultTailscaleTimeout bounds `tailscale status --json` execution.
 	DefaultTailscaleTimeout = 5 * time.Second
-	// defaultTailscaleProbeTimeout bounds each peer's /healthz probe when ProbeCapy is true.
+	// defaultTailscaleProbeTimeout bounds each peer's /healthz probe when ProbeNova is true.
 	defaultTailscaleProbeTimeout = 1500 * time.Millisecond
 )
 
-// TailscaleDiscoverOptions configures Tailscale peer discovery and optional capyd probing.
+// TailscaleDiscoverOptions configures Tailscale peer discovery and optional novad probing.
 type TailscaleDiscoverOptions struct {
 	// Binary overrides the `tailscale` CLI executable (defaults to "tailscale").
 	Binary string
 	// Timeout overrides DefaultTailscaleTimeout (5s).
 	Timeout time.Duration
-	// ProbeCapy probes each online peer's /healthz endpoint on Port.
-	ProbeCapy bool
-	// Port is the capyd HTTP port to probe when ProbeCapy is true (defaults to 27480).
+	// ProbeNova probes each online peer's /healthz endpoint on Port.
+	ProbeNova bool
+	// Port is the novad HTTP port to probe when ProbeNova is true (defaults to 27480).
 	Port int
-	// HTTPClient is used for /healthz probes when ProbeCapy is true.
+	// HTTPClient is used for /healthz probes when ProbeNova is true.
 	HTTPClient *http.Client
 }
 
@@ -69,7 +69,7 @@ func DiscoverTailscale(ctx context.Context) ([]protocol.TailscalePeer, error) {
 
 // DiscoverTailscaleDetailed runs `tailscale status --json`, classifies common
 // non-fatal states (absent CLI, logged out, daemon stopped) into Result.Warning
-// without leaking raw stderr, and optionally probes online peers for running capyd.
+// without leaking raw stderr, and optionally probes online peers for running novad.
 func DiscoverTailscaleDetailed(ctx context.Context, opts TailscaleDiscoverOptions) (protocol.HostDiscoverTailscaleResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -136,10 +136,10 @@ func DiscoverTailscaleDetailed(ctx context.Context, opts TailscaleDiscoverOption
 		}, fmt.Errorf("parse tailscale status: %w", err)
 	}
 
-	if opts.ProbeCapy && len(peers) > 0 {
+	if opts.ProbeNova && len(peers) > 0 {
 		port := opts.Port
 		if port <= 0 {
-			port = DefaultRemoteCapydPort
+			port = DefaultRemoteNovadPort
 		}
 		probeTailscalePeers(ctx, peers, port, opts.HTTPClient)
 	}
@@ -275,8 +275,8 @@ func probeTailscalePeers(ctx context.Context, peers []protocol.TailscalePeer, po
 			if err != nil || !health.Ready {
 				return
 			}
-			peers[idx].CapyDetected = true
-			peers[idx].CapyHostID = health.HostID
+			peers[idx].NovaDetected = true
+			peers[idx].NovaHostID = health.HostID
 			peers[idx].HTTPURL = baseURL
 			peers[idx].WSURL = fmt.Sprintf("ws://%s:%d/ws", formatHostForURL(host), port)
 			peers[idx].Version = health.Version

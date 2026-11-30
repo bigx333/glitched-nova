@@ -3,19 +3,19 @@ package shell
 import (
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
-// ToastStack renders Capy's bottom-right notification toast viewport.
+// ToastStack renders Nova's bottom-right notification toast viewport.
 func ToastStack(c *ui.Context, st *state.AppState) {
 	if len(st.Toasts) == 0 {
 		return
 	}
 	p := theme.Current(c)
 
-	ui.Overlay(c.Key("capy-toast-overlay"), func() {
-		ui.Column(c.Key("capy-toast-stack")).
+	ui.Overlay(c.Key("nova-toast-overlay"), func() {
+		ui.Column(c.Key("nova-toast-stack")).
 			Absolute().
 			Right(18).
 			Bottom(18).
@@ -87,7 +87,7 @@ func GlobalModal(c *ui.Context, st *state.AppState) ui.Element {
 	m := st.Modal
 	open := true
 
-	el := ui.DialogBase(c.Key("capy-global-modal"), &open, func(backdrop, panel ui.Element) {
+	el := ui.DialogBase(c.Key("nova-global-modal"), &open, func(backdrop, panel ui.Element) {
 		scrim := ui.RGBA(0, 0, 0, 0.40)
 		if p.Dark {
 			scrim = ui.RGBA(0, 0, 0, 0.55)

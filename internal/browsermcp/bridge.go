@@ -35,7 +35,7 @@ func TokenPath(dir string) string { return filepath.Join(dir, "browser.token") }
 
 // Command is the command line, of the program running, that serves the
 // browser of the app on the state directory dir to an agent: both the
-// capy CLI and the app answer browser-mcp (Main). Nil where the
+// nova CLI and the app answer browser-mcp (Main). Nil where the
 // program can't be found.
 func Command(dir string) []string {
 	self, err := os.Executable()
@@ -53,7 +53,7 @@ func Command(dir string) []string {
 func Main(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
 	fs := flag.NewFlagSet("browser-mcp", flag.ContinueOnError)
 	dir := fs.String("dir", "", "the app's state directory")
-	thread := fs.String("thread", os.Getenv("CAPY_THREAD"), "the calling thread id")
+	thread := fs.String("thread", os.Getenv("NOVA_THREAD"), "the calling thread id")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -83,13 +83,13 @@ func Server(dir string) (ServerConfig, bool) {
 }
 
 // ServerName is the browser's server among a run's MCP servers. It is not
-// capy mcp's "capy", whose tools a run allows without asking: the
+// nova mcp's "nova", whose tools a run allows without asking: the
 // browser's go through the agent's permissions, as Claude Code's
-// mcp__capy-browser__browser_*.
-const ServerName = "capy-browser"
+// mcp__nova-browser__browser_*.
+const ServerName = "nova-browser"
 
 // ErrNoApp is why a tool fails while the app isn't open.
-var ErrNoApp = errors.New("The Capy app isn't open on this machine, so its browser can't be reached. Ask the user to open Capy, then try again.")
+var ErrNoApp = errors.New("The Nova app isn't open on this machine, so its browser can't be reached. Ask the user to open Nova, then try again.")
 
 type bridgeRequest struct {
 	Token  string          `json:"token,omitempty"`
@@ -138,7 +138,7 @@ func DialWithThread(dir, thread string) Call {
 		case ctx.Err() != nil:
 			return Reply{}, ctx.Err()
 		case denied(err):
-			return Reply{}, fmt.Errorf("The Capy app's browser can't be reached: %w", err)
+			return Reply{}, fmt.Errorf("The Nova app's browser can't be reached: %w", err)
 		case err != nil:
 			return Reply{}, ErrNoApp
 		}
@@ -161,7 +161,7 @@ func DialWithThread(dir, thread string) Call {
 			if ctx.Err() != nil {
 				return Reply{}, ctx.Err()
 			}
-			return Reply{}, errors.New("The Capy app closed before it answered.")
+			return Reply{}, errors.New("The Nova app closed before it answered.")
 		}
 		if r.Error != "" {
 			return Reply{}, errors.New(r.Error)
@@ -178,7 +178,7 @@ func Listen(dir string) (net.Listener, error) {
 	path := Socket(dir)
 	if conn, err := net.DialTimeout("unix", path, time.Second); err == nil {
 		conn.Close()
-		return nil, fmt.Errorf("browser: another Capy app serves its browser at %s", path)
+		return nil, fmt.Errorf("browser: another Nova app serves its browser at %s", path)
 	}
 	os.Remove(path)
 	ln, err := net.Listen("unix", path)

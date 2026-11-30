@@ -18,13 +18,13 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/preferences"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 const (
-	prefsShellKey  = "capy.shell.v1"
+	prefsShellKey  = "nova.shell.v1"
 	maxTrayThreads = 8
 )
 
@@ -37,13 +37,13 @@ var (
 	}
 )
 
-// KeepRunningAfterQuit reports whether quitting Capy skips the active-run
+// KeepRunningAfterQuit reports whether quitting Nova skips the active-run
 // confirmation prompt and leaves local daemon runs running in the background.
 func KeepRunningAfterQuit() bool {
 	return keepRunningAfterQuit.Load()
 }
 
-// SetKeepRunningAfterQuit sets whether quitting Capy keeps active daemon runs
+// SetKeepRunningAfterQuit sets whether quitting Nova keeps active daemon runs
 // running in the background without prompting.
 func SetKeepRunningAfterQuit(v bool) {
 	keepRunningAfterQuit.Store(v)
@@ -71,7 +71,7 @@ type ShellPrefs struct {
 }
 
 // DesktopHooks coordinates native macOS menu bar, tray status item, OS
-// notifications, and plugins/preferences persistence for a live Capy window.
+// notifications, and plugins/preferences persistence for a live Nova window.
 type DesktopHooks struct {
 	State          *state.AppState
 	Tray           *mygo.Tray
@@ -89,7 +89,7 @@ func (h *DesktopHooks) RefreshTray() error {
 	return UpdateTray(h.Tray, h.State, h.OnShow, h.OnNewThread, h.OnSelectThread, h.OnQuit)
 }
 
-// BuildAppMenu builds Capy's native macOS application menu bar.
+// BuildAppMenu builds Nova's native macOS application menu bar.
 // Always includes RoleAppMenu and RoleEditMenu so Cmd+Q/C/V/X/A/Z work in
 // native inputs, editors, and Ghostty terminals.
 func BuildAppMenu(st *state.AppState, onQuit func()) *mygo.Menu {
@@ -147,7 +147,7 @@ func BuildAppMenu(st *state.AppState, onQuit func()) *mygo.Menu {
 				mygo.Separator(),
 				{
 					ID:          "file.quit",
-					Label:       "Quit Capy",
+					Label:       "Quit Glitched Nova",
 					Accelerator: "CmdOrCtrl+Q",
 					Click: func(*mygo.MenuItem, *mygo.Window) {
 						if onQuit != nil {
@@ -193,7 +193,7 @@ func BuildAppMenu(st *state.AppState, onQuit func()) *mygo.Menu {
 	})
 }
 
-// InstallAppMenu installs Capy's native macOS menu bar on mygo.App.
+// InstallAppMenu installs Nova's native macOS menu bar on mygo.App.
 func InstallAppMenu(st *state.AppState, onQuit func()) {
 	mygo.App.SetMenu(BuildAppMenu(st, onQuit))
 }
@@ -296,7 +296,7 @@ func TrayStatusSummary(st *state.AppState) string {
 }
 
 // RenderTrayIconPNG renders a crisp 36x36 (@2x for 18x18pt macOS menu bar)
-// pure-Go PNG icon for Capy with a dynamic status badge dot overlay:
+// pure-Go PNG icon for Nova with a dynamic status badge dot overlay:
 //   - TrayBadgeIdle: monochrome template glyph (black ink on transparent, use IconIsTemplate=true)
 //   - TrayBadgeActive: crisp emblem with emerald green active-run dot
 //   - TrayBadgeAttention: crisp emblem with warm amber attention dot
@@ -508,7 +508,7 @@ func truncateTrayLabel(s string, maxRunes int) string {
 // BuildTrayMenu constructs the live macOS menu bar tray menu containing:
 //   - Status summary line ("N active · M needs you" or "Idle")
 //   - Up to 8 prioritized threads (needs-you, active, recent)
-//   - New Thread, Show Capy, Quit Capy
+//   - New Thread, Show Nova, Quit Nova
 func BuildTrayMenu(
 	st *state.AppState,
 	onShow func(),
@@ -582,7 +582,7 @@ func BuildTrayMenu(
 		},
 		&mygo.MenuItem{
 			ID:    "tray.show",
-			Label: "Show Capy",
+			Label: "Show Glitched Nova",
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				if onShow != nil {
 					onShow()
@@ -592,7 +592,7 @@ func BuildTrayMenu(
 		mygo.Separator(),
 		&mygo.MenuItem{
 			ID:    "tray.quit",
-			Label: "Quit Capy",
+			Label: "Quit Glitched Nova",
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				if onQuit != nil {
 					onQuit()
@@ -624,12 +624,12 @@ func UpdateTray(
 	if err := tray.SetIcon(icon, badge == TrayBadgeIdle); err != nil {
 		return err
 	}
-	tray.SetToolTip("Capy — " + TrayStatusSummary(st))
+	tray.SetToolTip("Glitched Nova — " + TrayStatusSummary(st))
 	tray.SetMenu(BuildTrayMenu(st, onShow, onNewThread, onSelectThread, onQuit))
 	return nil
 }
 
-// SetupTray creates a native macOS menu bar status item for quick Capy access.
+// SetupTray creates a native macOS menu bar status item for quick Nova access.
 // When iconPNG is empty, it renders a crisp pure-Go PNG with dynamic status
 // badge overlay via RenderTrayIconPNG. Call UpdateTray to refresh whenever
 // thread/run state changes.
@@ -641,10 +641,10 @@ func SetupTray(st *state.AppState, iconPNG []byte, onShow func()) (*mygo.Tray, e
 	}
 	menu := BuildTrayMenu(st, onShow, nil, nil, nil)
 	return mygo.NewTray(mygo.TrayOptions{
-		ID:             "ai.capy.local.tray",
+		ID:             "dev.glitched.nova.tray",
 		Icon:           iconPNG,
 		IconIsTemplate: isTemplate,
-		ToolTip:        "Capy — " + TrayStatusSummary(st),
+		ToolTip:        "Glitched Nova — " + TrayStatusSummary(st),
 		Menu:           menu,
 	})
 }

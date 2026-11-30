@@ -11,7 +11,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 	"github.com/google/uuid"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const (
@@ -67,7 +67,7 @@ func (s *Store) DeleteSetting(ctx context.Context, key string) error {
 
 // --- App Preferences & Custom Themes ---
 
-// DefaultPreferences returns Capy's default local AppPreferences.
+// DefaultPreferences returns Nova's default local AppPreferences.
 func DefaultPreferences() protocol.AppPreferences {
 	return protocol.AppPreferences{
 		DefaultProviderID:   "", // empty = CLI default

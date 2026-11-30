@@ -21,8 +21,8 @@ import (
 	"testing"
 	"time"
 
-	"capy/internal/daemon/lifecycle"
-	"capy/internal/protocol"
+	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/protocol"
 )
 
 func TestBoatAdapter(t *testing.T) {
@@ -82,7 +82,7 @@ func TestBoatAdapter(t *testing.T) {
 			}
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			if body["type"] != "large" || body["from"] != "capy-base" || body["name"] != "dev-box" {
+			if body["type"] != "large" || body["from"] != "nova-base" || body["name"] != "dev-box" {
 				t.Errorf("unexpected create body: %#v", body)
 			}
 			w.WriteHeader(http.StatusAccepted)
@@ -237,7 +237,7 @@ func TestBoatAdapter(t *testing.T) {
 				"type": "snapshot.saved.list",
 				"snapshots": []map[string]any{
 					{
-						"name":            "capy-base",
+						"name":            "nova-base",
 						"status":          "ready",
 						"sourceSandboxId": "bx_23456789",
 						"snapshotId":      "snap_uuid_1",
@@ -360,7 +360,7 @@ func TestBoatAdapter(t *testing.T) {
 	inst, err := adapter.Create(ctx, creds, protocol.SandboxCreateParams{
 		Name:       "dev-box",
 		Size:       "large",
-		SnapshotID: "capy-base",
+		SnapshotID: "nova-base",
 		TTLSeconds: 3600,
 		Env:        map[string]string{"FOO": "bar"},
 	})
@@ -406,8 +406,8 @@ func TestBoatAdapter(t *testing.T) {
 	mu.Unlock()
 
 	// Snapshots.
-	snap, err := adapter.CreateSnapshot(ctx, creds, "bx_23456789", "Capy Base!")
-	if err != nil || snap.Name != "capy-base" || snap.Status != "saving" {
+	snap, err := adapter.CreateSnapshot(ctx, creds, "bx_23456789", "Nova Base!")
+	if err != nil || snap.Name != "nova-base" || snap.Status != "saving" {
 		t.Fatalf("CreateSnapshot: %+v err=%v", snap, err)
 	}
 	snaps, err := adapter.ListSnapshots(ctx, creds)
@@ -447,7 +447,7 @@ func TestBoatAdapter(t *testing.T) {
 	if err != nil || sshInfo.Host != "203.0.113.10" || sshInfo.Port != 22001 || sshInfo.User != "user" {
 		t.Fatalf("ConfigureSSHKey: %+v err=%v", sshInfo, err)
 	}
-	ep, err := adapter.Endpoint(ctx, creds, "bx_23456789", DefaultCapydPort)
+	ep, err := adapter.Endpoint(ctx, creds, "bx_23456789", DefaultNovadPort)
 	if err != nil {
 		t.Fatalf("Endpoint: %v", err)
 	}
@@ -522,14 +522,14 @@ func TestDockerAdapterUnixSocket(t *testing.T) {
 		mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"Id":       "ctr_abc123",
-			"Name":     "/capy-local-box",
+			"Name":     "/nova-local-box",
 			"Created":  "2026-05-31T12:00:00Z",
 			"Platform": "amd64",
 			"State":    map[string]any{"Status": curState},
 			"Config": map[string]any{
 				"Image":      "ubuntu:24.04",
 				"WorkingDir": "/workspace",
-				"Labels":     map[string]string{LabelManaged: "true", "capy.name": "local-box"},
+				"Labels":     map[string]string{LabelManaged: "true", "nova.name": "local-box"},
 			},
 			"NetworkSettings": map[string]any{
 				"Ports": map[string]any{
@@ -545,13 +545,13 @@ func TestDockerAdapterUnixSocket(t *testing.T) {
 		_ = json.NewEncoder(w).Encode([]map[string]any{
 			{
 				"Id":      "ctr_abc123",
-				"Names":   []string{"/capy-local-box"},
+				"Names":   []string{"/nova-local-box"},
 				"Image":   "ubuntu:24.04",
 				"Created": time.Now().Unix(),
 				"State":   "running",
-				"Labels":  map[string]string{LabelManaged: "true", "capy.name": "local-box"},
+				"Labels":  map[string]string{LabelManaged: "true", "nova.name": "local-box"},
 				"Ports": []map[string]any{
-					{"IP": "127.0.0.1", "PrivatePort": DefaultCapydPort, "PublicPort": 49152, "Type": "tcp"},
+					{"IP": "127.0.0.1", "PrivatePort": DefaultNovadPort, "PublicPort": 49152, "Type": "tcp"},
 				},
 			},
 		})
@@ -634,7 +634,7 @@ func TestDockerAdapterUnixSocket(t *testing.T) {
 		t.Fatalf("uploaded tar mismatch: hdr=%+v content=%q err=%v", hdr, string(content), herr)
 	}
 
-	ep, err := adapter.Endpoint(ctx, nil, "ctr_abc123", DefaultCapydPort)
+	ep, err := adapter.Endpoint(ctx, nil, "ctr_abc123", DefaultNovadPort)
 	if err != nil || ep.Transport != EndpointDirect || ep.HTTPURL != "http://127.0.0.1:49152" || ep.WSURL != "ws://127.0.0.1:49152/ws" {
 		t.Fatalf("Endpoint: %+v err=%v", ep, err)
 	}
@@ -721,7 +721,7 @@ func TestDaytonaAdapter(t *testing.T) {
 	if err != nil || res.Stdout != "daytona-ok\n" {
 		t.Fatalf("Exec: %+v err=%v", res, err)
 	}
-	ep, err := adapter.Endpoint(ctx, creds, "dtn_sb_1", DefaultCapydPort)
+	ep, err := adapter.Endpoint(ctx, creds, "dtn_sb_1", DefaultNovadPort)
 	if err != nil || ep.Headers["X-Daytona-Preview-Token"] != "preview_tok_abc" || ep.WSURL != "wss://27480-dtn_sb_1.proxy.daytona.work/ws" {
 		t.Fatalf("Endpoint: %+v err=%v", ep, err)
 	}
@@ -761,12 +761,12 @@ func TestSpritesAdapter(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"name": "my-sprite", "url": "https://my-sprite-org.sprites.app", "status": "running",
 			})
-		case r.Method == http.MethodPut && r.URL.Path == "/v1/sprites/my-sprite/services/capyd":
+		case r.Method == http.MethodPut && r.URL.Path == "/v1/sprites/my-sprite/services/novad":
 			serviceRegistered = true
 			w.WriteHeader(http.StatusOK)
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/sprites/my-sprite/services/capyd/start":
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/sprites/my-sprite/services/novad/start":
 			w.WriteHeader(http.StatusOK)
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/sprites/my-sprite/services/capyd/stop":
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/sprites/my-sprite/services/novad/stop":
 			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/sprites/my-sprite/exec":
 			_ = json.NewEncoder(w).Encode(map[string]any{"exit_code": 0, "stdout": "sprite-ok\n"})
@@ -805,8 +805,8 @@ func TestSpritesAdapter(t *testing.T) {
 	if err := adapter.UploadFile(ctx, creds, "my-sprite", "/tmp/a.bin", []byte("data")); err != nil {
 		t.Fatalf("UploadFile: %v", err)
 	}
-	ep, err := adapter.Endpoint(ctx, creds, "my-sprite", DefaultCapydPort)
-	if err != nil || !serviceRegistered || ep.TokenHeader != "X-Capy-Token" ||
+	ep, err := adapter.Endpoint(ctx, creds, "my-sprite", DefaultNovadPort)
+	if err != nil || !serviceRegistered || ep.TokenHeader != "X-Nova-Token" ||
 		ep.WSURL != "wss://my-sprite-org.sprites.app/ws" || ep.Headers["Authorization"] != "Bearer "+token {
 		t.Fatalf("Endpoint: %+v registered=%v err=%v", ep, serviceRegistered, err)
 	}
@@ -877,12 +877,12 @@ func TestE2BAdapter(t *testing.T) {
 				"domain":             "e2b.app",
 				"envdAccessToken":    "envd_tok_1",
 				"trafficAccessToken": "traffic_tok_1",
-				"metadata":           map[string]string{"capy.name": "e2b-box"},
+				"metadata":           map[string]string{"nova.name": "e2b-box"},
 				"startedAt":          "2026-05-31T12:00:00Z",
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/v2/sandboxes":
 			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"sandboxID": "sbx_e2b_1", "templateID": "base", "state": "running", "metadata": map[string]string{"capy.name": "e2b-box"}},
+				{"sandboxID": "sbx_e2b_1", "templateID": "base", "state": "running", "metadata": map[string]string{"nova.name": "e2b-box"}},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/sandboxes/sbx_e2b_1/pause":
 			w.WriteHeader(http.StatusNoContent)
@@ -918,7 +918,7 @@ func TestE2BAdapter(t *testing.T) {
 	if err != nil || res.ExitCode != 0 || res.Stdout != "e2b-stdout\n" || res.Stderr != "e2b-stderr\n" || res.CommandID != "99" {
 		t.Fatalf("Exec Connect-RPC: %+v err=%v", res, err)
 	}
-	ep, err := adapter.Endpoint(ctx, creds, "sbx_e2b_1", DefaultCapydPort)
+	ep, err := adapter.Endpoint(ctx, creds, "sbx_e2b_1", DefaultNovadPort)
 	if err != nil || ep.HTTPURL != "https://27480-sbx_e2b_1.e2b.app" || ep.WSURL != "wss://27480-sbx_e2b_1.e2b.app/ws" ||
 		ep.Headers["e2b-traffic-access-token"] != "traffic_tok_1" {
 		t.Fatalf("Endpoint: %+v err=%v", ep, err)
@@ -1104,7 +1104,7 @@ func (m *mockBootstrapAdapter) Exec(_ context.Context, _ map[string]string, _ st
 	m.mu.Lock()
 	m.execCalls = append(m.execCalls, params)
 	m.mu.Unlock()
-	if strings.Contains(params.Command, "command -v capyd") && !strings.Contains(params.Command, "nohup") {
+	if strings.Contains(params.Command, "command -v novad") && !strings.Contains(params.Command, "nohup") {
 		return protocol.SandboxExecResult{ExitCode: 1}, nil // not installed yet
 	}
 	return protocol.SandboxExecResult{ExitCode: 0}, nil
@@ -1129,7 +1129,7 @@ func (m *mockBootstrapExecOnlyAdapter) ID() protocol.SandboxProviderID {
 	return protocol.SandboxProviderDaytona
 }
 
-func TestBootstrapCapydRoundtrip(t *testing.T) {
+func TestBootstrapNovadRoundtrip(t *testing.T) {
 	origInterval := BootstrapPollInterval
 	origTimeout := BootstrapHealthTimeout
 	BootstrapPollInterval = 10 * time.Millisecond
@@ -1158,8 +1158,8 @@ func TestBootstrapCapydRoundtrip(t *testing.T) {
 	}))
 	defer healthSrv.Close()
 
-	fakeBinPath := filepath.Join(t.TempDir(), "capyd-linux-amd64")
-	fakeBinContent := []byte("ELF-FAKE-CAPYD-BINARY-PAYLOAD-FOR-TEST")
+	fakeBinPath := filepath.Join(t.TempDir(), "novad-linux-amd64")
+	fakeBinContent := []byte("ELF-FAKE-NOVAD-BINARY-PAYLOAD-FOR-TEST")
 	if err := os.WriteFile(fakeBinPath, fakeBinContent, 0o755); err != nil {
 		t.Fatalf("write fake binary: %v", err)
 	}
@@ -1175,9 +1175,9 @@ func TestBootstrapCapydRoundtrip(t *testing.T) {
 		},
 	}
 	inst := protocol.SandboxInstance{ID: "bx_boot1", ProviderID: protocol.SandboxProviderBoat, Arch: "amd64"}
-	ep, err := BootstrapCapyd(context.Background(), mock, nil, inst, fakeBinPath, "remote_tok_abc", DefaultCapydPort)
+	ep, err := BootstrapNovad(context.Background(), mock, nil, inst, fakeBinPath, "remote_tok_abc", DefaultNovadPort)
 	if err != nil {
-		t.Fatalf("BootstrapCapyd with FileUploader: %v", err)
+		t.Fatalf("BootstrapNovad with FileUploader: %v", err)
 	}
 	if ep.HTTPURL != healthSrv.URL || healthHits.Load() < 2 {
 		t.Fatalf("unexpected endpoint or health hits=%d: %+v", healthHits.Load(), ep)
@@ -1192,7 +1192,7 @@ func TestBootstrapCapydRoundtrip(t *testing.T) {
 	if !bytes.Equal(decompressed, fakeBinContent) {
 		t.Fatalf("uploaded binary mismatch: got %q", string(decompressed))
 	}
-	// Verify launch command included --data-dir, --listen, Detached=true, and CAPY_REMOTE_TOKEN env.
+	// Verify launch command included --data-dir, --listen, Detached=true, and NOVA_REMOTE_TOKEN env.
 	foundLaunch := false
 	for _, call := range mock.execCalls {
 		if call.Detached &&
@@ -1203,7 +1203,7 @@ func TestBootstrapCapydRoundtrip(t *testing.T) {
 		}
 	}
 	if !foundLaunch {
-		t.Fatalf("expected detached capyd launch exec call, got: %+v", mock.execCalls)
+		t.Fatalf("expected detached novad launch exec call, got: %+v", mock.execCalls)
 	}
 
 	// 2. Without FileUploader (chunked base64 exec fallback).
@@ -1212,8 +1212,8 @@ func TestBootstrapCapydRoundtrip(t *testing.T) {
 			endpoint: mock.endpoint,
 		},
 	}
-	if _, err := BootstrapCapyd(context.Background(), execOnly, nil, inst, fakeBinPath, "remote_tok_abc", DefaultCapydPort); err != nil {
-		t.Fatalf("BootstrapCapyd base64 fallback: %v", err)
+	if _, err := BootstrapNovad(context.Background(), execOnly, nil, inst, fakeBinPath, "remote_tok_abc", DefaultNovadPort); err != nil {
+		t.Fatalf("BootstrapNovad base64 fallback: %v", err)
 	}
 	foundB64 := false
 	for _, call := range execOnly.execCalls {
@@ -1231,7 +1231,7 @@ func TestRegistryEndToEnd(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/me":
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "type": "user.info", "user": map[string]any{"login": "capydev"}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "type": "user.info", "user": map[string]any{"login": "novadev"}})
 		case r.Method == http.MethodPost && r.URL.Path == "/sandboxes":
 			w.WriteHeader(http.StatusAccepted)
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -1288,7 +1288,7 @@ func TestRegistryEndToEnd(t *testing.T) {
 	if err != nil || inst.ID != "bx_reg12345" {
 		t.Fatalf("Registry.Create: %+v err=%v", inst, err)
 	}
-	ep, err := reg.EnsureEndpoint(ctx, protocol.SandboxProviderBoat, "bx_reg12345", DefaultCapydPort)
+	ep, err := reg.EnsureEndpoint(ctx, protocol.SandboxProviderBoat, "bx_reg12345", DefaultNovadPort)
 	if err != nil || ep.WSURL != "wss://reg-27480.on.boat.dev/ws?_token=t1" {
 		t.Fatalf("Registry.EnsureEndpoint: %+v err=%v", ep, err)
 	}

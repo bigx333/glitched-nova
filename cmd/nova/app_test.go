@@ -14,15 +14,15 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/client"
-	"capy/internal/daemon/lifecycle"
-	"capy/internal/daemon/provider"
-	"capy/internal/daemon/server"
-	"capy/internal/protocol"
-	"capy/internal/ui/pages"
-	"capy/internal/ui/panes"
-	"capy/internal/ui/shell"
-	"capy/internal/ui/state"
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/pages"
+	"glitched-nova/internal/ui/panes"
+	"glitched-nova/internal/ui/shell"
+	"glitched-nova/internal/ui/state"
 )
 
 func initIntegrationGitRepo(t *testing.T) string {
@@ -33,17 +33,17 @@ func initIntegrationGitRepo(t *testing.T) string {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=Capy Test",
-			"GIT_AUTHOR_EMAIL=test@capy.local",
-			"GIT_COMMITTER_NAME=Capy Test",
-			"GIT_COMMITTER_EMAIL=test@capy.local",
+			"GIT_AUTHOR_NAME=Nova Test",
+			"GIT_AUTHOR_EMAIL=test@nova.local",
+			"GIT_COMMITTER_NAME=Nova Test",
+			"GIT_COMMITTER_EMAIL=test@nova.local",
 		)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
 		}
 	}
 	runGit("init", "-b", "main")
-	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Capy Full-Stack Repo\n\nLocal agent workspace.\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Nova Full-Stack Repo\n\nLocal agent workspace.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
@@ -116,7 +116,7 @@ func TestFullStackDaemonClientUIAndAllRoutesLightDark(t *testing.T) {
 				Kind:         protocol.TurnItemCommand,
 				Title:        "Run verification check",
 				InputSummary: "go test ./...",
-				OutputChunks: []string{"ok capy/cmd/capy\n"},
+				OutputChunks: []string{"ok glitched-nova/cmd/nova\n"},
 				TouchedPaths: []string{"README.md"},
 				ExitCode:     &exitZero,
 			},
@@ -193,7 +193,7 @@ func TestFullStackDaemonClientUIAndAllRoutesLightDark(t *testing.T) {
 
 	// 4. Seed real daemon data across projects, threads, issues, automations, drive, memory, folders, tags, captains.
 	proj, err := backend.CreateProject(ctx, protocol.ProjectCreateParams{
-		Name:     "Capy Integration Repo",
+		Name:     "Nova Integration Repo",
 		Code:     "CAP",
 		RootPath: repoDir,
 	})
@@ -359,7 +359,7 @@ func TestFullStackDaemonClientUIAndAllRoutesLightDark(t *testing.T) {
 	if termID == "" {
 		t.Fatal("expected non-empty daemon terminal session ID")
 	}
-	if _, err := io.WriteString(termConn, "echo capy_fullstack_pty_ok\n"); err != nil {
+	if _, err := io.WriteString(termConn, "echo nova_fullstack_pty_ok\n"); err != nil {
 		t.Fatalf("TerminalConn.Write: %v", err)
 	}
 	readDone := make(chan string, 1)
@@ -370,7 +370,7 @@ func TestFullStackDaemonClientUIAndAllRoutesLightDark(t *testing.T) {
 			n, rerr := termConn.Read(buf)
 			if n > 0 {
 				out.Write(buf[:n])
-				if strings.Contains(out.String(), "capy_fullstack_pty_ok") {
+				if strings.Contains(out.String(), "nova_fullstack_pty_ok") {
 					readDone <- out.String()
 					return
 				}
@@ -383,7 +383,7 @@ func TestFullStackDaemonClientUIAndAllRoutesLightDark(t *testing.T) {
 	}()
 	select {
 	case out := <-readDone:
-		if !strings.Contains(out, "capy_fullstack_pty_ok") {
+		if !strings.Contains(out, "nova_fullstack_pty_ok") {
 			t.Fatalf("expected PTY output to contain echo marker, got %q", out)
 		}
 	case <-time.After(5 * time.Second):
@@ -399,10 +399,10 @@ func TestFullStackDaemonClientUIAndAllRoutesLightDark(t *testing.T) {
 	// Seed a PR and Usage summary buckets so Pulls and Settings->Usage render rich content.
 	st.Pulls = []protocol.PullRequest{
 		{
-			ID:           "local/capy#1",
+			ID:           "local/nova#1",
 			Number:       1,
-			RepoFullName: "local/capy",
-			Title:        "feat: native MyGo Capy workspace",
+			RepoFullName: "local/nova",
+			Title:        "feat: native MyGo Nova workspace",
 			State:        "open",
 			HeadBranch:   "feat/native",
 			BaseBranch:   "main",
@@ -712,7 +712,7 @@ func TestOverviewTodosPersistenceAcrossSQLiteReloadAndAttachmentUpload(t *testin
 	}
 
 	// Verify real attachment upload roundtrip via clientBackend.UploadAttachment -> POST /api/attachments.
-	payload := []byte("capy wave-2 real attachment bytes\n")
+	payload := []byte("nova wave-2 real attachment bytes\n")
 	att, err := backend1.UploadAttachment(ctx, th.ID, "spec.txt", "text/plain", payload)
 	if err != nil {
 		t.Fatalf("clientBackend.UploadAttachment: %v", err)

@@ -18,12 +18,12 @@ import (
 
 	"github.com/egoist/mygo/plugins/sqlite"
 
-	"capy/internal/browsermcp"
-	"capy/internal/client"
-	"capy/internal/daemon/lifecycle"
-	"capy/internal/daemon/mcp"
-	"capy/internal/daemon/server"
-	"capy/internal/protocol"
+	"glitched-nova/internal/browsermcp"
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/daemon/mcp"
+	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/protocol"
 )
 
 var (
@@ -68,7 +68,7 @@ func dispatchCLI(args []string, stdout, stderr io.Writer) (bool, error) {
 	case "hub":
 		return true, runHubCLI(args[1:], stdout, stderr)
 	case "version", "--version", "-v":
-		fmt.Fprintf(stdout, "capy %s (build %s, protocol v%d)\n", appVersion, lifecycle.ExecutableBuildID(buildID), protocol.ProtocolVersion)
+		fmt.Fprintf(stdout, "nova %s (build %s, protocol v%d)\n", appVersion, lifecycle.ExecutableBuildID(buildID), protocol.ProtocolVersion)
 		return true, nil
 	case "help", "--help", "-h":
 		printUsage(stdout)
@@ -79,20 +79,20 @@ func dispatchCLI(args []string, stdout, stderr io.Writer) (bool, error) {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintf(w, `Capy Local %s (protocol v%d)
+	fmt.Fprintf(w, `Glitched Nova %s (protocol v%d)
 
 Usage:
-  capy [gui flags]                                                Launch native macOS GUI
+  nova [gui flags]                                                Launch native macOS GUI
        [--hub URL] [--hub-pair CODE] [--hub-token-env E] [--hub-token-file F]
-  capy daemon [--data-dir D] [--listen ADDR] [--port P] [--dev]   Run local capyd server in foreground
+  nova daemon [--data-dir D] [--listen ADDR] [--port P] [--dev]   Run local novad server in foreground
               [--remote-token-file F] [--remote-token-env E]
-  capy hub    <list|add|use|remove> [flags]                       Manage saved local & remote VPS hubs
-  capy pair   [--data-dir D] [--ttl 10m] [--dev] [--json]         Generate a one-time pairing code
-  capy mcp         [--data-dir D] --thread T [--project P] [--dev] Run stdio MCP JSON-RPC 2.0 server
-  capy browser-mcp -dir D [-thread T]                              Run stdio MCP bridge for Capy browser pane
-  capy status [--data-dir D] [--dev] [--json]                     Probe running local daemon status
-  capy stop   [--data-dir D] [--dev]                              Stop running local daemon
-  capy version                                                    Print version, build ID, and protocol version
+  nova hub    <list|add|use|remove> [flags]                       Manage saved local & remote VPS hubs
+  nova pair   [--data-dir D] [--ttl 10m] [--dev] [--json]         Generate a one-time pairing code
+  nova mcp         [--data-dir D] --thread T [--project P] [--dev] Run stdio MCP JSON-RPC 2.0 server
+  nova browser-mcp -dir D [-thread T]                              Run stdio MCP bridge for Nova browser pane
+  nova status [--data-dir D] [--dev] [--json]                     Probe running local daemon status
+  nova stop   [--data-dir D] [--dev]                              Stop running local daemon
+  nova version                                                    Print version, build ID, and protocol version
 `, appVersion, protocol.ProtocolVersion)
 }
 
@@ -137,7 +137,7 @@ func runDaemonCLI(args []string, stdout, stderr io.Writer) error {
 	fs.IntVar(&port, "port", -1, "Listen port on 127.0.0.1 (0 for ephemeral)")
 	fs.StringVar(&remoteTokenFile, "remote-token-file", "", "Path to 0600 file containing static remote bearer token")
 	fs.StringVar(&remoteTokenEnv, "remote-token-env", lifecycle.EnvRemoteToken, "Env var containing static remote bearer token")
-	fs.BoolVar(&dev, "dev", false, "Run in isolated development mode (~/.capy-local-dev, port 27481)")
+	fs.BoolVar(&dev, "dev", false, "Run in isolated development mode (~/.glitched-nova-dev, port 27481)")
 	fs.StringVar(&checkSQLitePath, "check-sqlite", "", "Verify SQLite WAL availability at path and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -218,7 +218,7 @@ func runDaemonCLI(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	fmt.Fprintf(stdout, "capyd %s listening on %s (hostId=%s, dataDir=%s, pid=%d)\n", appVersion, srv.URL(), hostID, paths.DataDir, os.Getpid())
+	fmt.Fprintf(stdout, "novad %s listening on %s (hostId=%s, dataDir=%s, pid=%d)\n", appVersion, srv.URL(), hostID, paths.DataDir, os.Getpid())
 
 	<-ctx.Done()
 
@@ -310,10 +310,10 @@ func runStatusCLI(args []string, stdout, stderr io.Writer) error {
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(out)
 	} else if out.Running {
-		fmt.Fprintf(stdout, "capyd running (pid=%d, port=%d, version=%s, protocol=v%d, ready=%t, activeRuns=%d, activeTerminals=%d, dataDir=%s)\n",
+		fmt.Fprintf(stdout, "novad running (pid=%d, port=%d, version=%s, protocol=v%d, ready=%t, activeRuns=%d, activeTerminals=%d, dataDir=%s)\n",
 			out.PID, out.Port, out.Version, out.ProtocolVersion, out.Ready, out.ActiveRuns, out.ActiveTerminals, out.DataDir)
 	} else {
-		fmt.Fprintf(stdout, "capyd not running (dataDir=%s, port=%d): %s\n", out.DataDir, out.Port, out.Error)
+		fmt.Fprintf(stdout, "novad not running (dataDir=%s, port=%d): %s\n", out.DataDir, out.Port, out.Error)
 	}
 
 	if !out.Running {
@@ -353,7 +353,7 @@ func runStopCLI(args []string, stdout, stderr io.Writer) error {
 	if err := mgr.Stop(ctx); err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "capyd stopped (dataDir=%s)\n", paths.DataDir)
+	fmt.Fprintf(stdout, "novad stopped (dataDir=%s)\n", paths.DataDir)
 	return nil
 }
 
@@ -377,7 +377,7 @@ func runPairCLI(args []string, stdout, stderr io.Writer) error {
 		asJSON  bool
 	)
 	fs.StringVar(&dataDir, "data-dir", "", "Override daemon data directory")
-	fs.BoolVar(&dev, "dev", false, "Connect to isolated development daemon (~/.capy-local-dev)")
+	fs.BoolVar(&dev, "dev", false, "Connect to isolated development daemon (~/.glitched-nova-dev)")
 	fs.DurationVar(&ttl, "ttl", lifecycle.DefaultPairingCodeTTL, "Pairing code validity duration (e.g. 10m)")
 	fs.StringVar(&label, "label", "", "Optional label for the paired client")
 	fs.BoolVar(&asJSON, "json", false, "Emit structured JSON output")
@@ -396,7 +396,7 @@ func runPairCLI(args []string, stdout, stderr io.Writer) error {
 
 	info, err := lifecycle.ReadDaemonInfo(paths.DataDir)
 	if err != nil {
-		return fmt.Errorf("read daemon info (%s): %w (is capyd running?)", paths.DataDir, err)
+		return fmt.Errorf("read daemon info (%s): %w (is novad running?)", paths.DataDir, err)
 	}
 	tok, err := lifecycle.ReadToken(paths.TokenFile)
 	if err != nil {
@@ -422,7 +422,7 @@ func runPairCLI(args []string, stdout, stderr io.Writer) error {
 	defer func() { _ = cli.Close() }()
 
 	if err := cli.Connect(ctx); err != nil {
-		return fmt.Errorf("connect to capyd (%s): %w", paths.DataDir, err)
+		return fmt.Errorf("connect to novad (%s): %w", paths.DataDir, err)
 	}
 
 	pc, err := cli.HostPairCreate(ctx, protocol.HostPairCreateParams{
@@ -505,10 +505,10 @@ func runMCPCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		projAlt   string
 	)
 	fs.StringVar(&dataDir, "data-dir", "", "Override daemon data directory")
-	fs.BoolVar(&dev, "dev", false, "Connect to isolated development daemon (~/.capy-local-dev)")
-	fs.StringVar(&threadID, "thread", "", "Calling Capy thread ID to pin MCP tools to")
+	fs.BoolVar(&dev, "dev", false, "Connect to isolated development daemon (~/.glitched-nova-dev)")
+	fs.StringVar(&threadID, "thread", "", "Calling Nova thread ID to pin MCP tools to")
 	fs.StringVar(&threadAlt, "thread-id", "", "Alias for --thread")
-	fs.StringVar(&projID, "project", "", "Calling Capy project ID")
+	fs.StringVar(&projID, "project", "", "Calling Nova project ID")
 	fs.StringVar(&projAlt, "project-id", "", "Alias for --project")
 
 	if err := fs.Parse(args); err != nil {
@@ -560,13 +560,13 @@ func checkSQLite(dbPath string, stdout io.Writer) error {
 	if len(rows.Values) != 1 || len(rows.Values[0]) != 1 || !strings.EqualFold(fmt.Sprint(rows.Values[0][0]), "wal") {
 		return fmt.Errorf("unexpected journal_mode: %+v", rows.Values)
 	}
-	if _, err := db.Execute(ctx, "CREATE TABLE IF NOT EXISTS _capy_check (id INTEGER PRIMARY KEY, val TEXT)"); err != nil {
+	if _, err := db.Execute(ctx, "CREATE TABLE IF NOT EXISTS _nova_check (id INTEGER PRIMARY KEY, val TEXT)"); err != nil {
 		return err
 	}
-	if _, err := db.Execute(ctx, "INSERT OR REPLACE INTO _capy_check (id, val) VALUES (1, 'ok')"); err != nil {
+	if _, err := db.Execute(ctx, "INSERT OR REPLACE INTO _nova_check (id, val) VALUES (1, 'ok')"); err != nil {
 		return err
 	}
-	got, err := db.Query(ctx, "SELECT val FROM _capy_check WHERE id = 1")
+	got, err := db.Query(ctx, "SELECT val FROM _nova_check WHERE id = 1")
 	if err != nil {
 		return err
 	}
@@ -598,11 +598,11 @@ type hubCLIListOutput struct {
 
 func printHubUsage(w io.Writer) {
 	fmt.Fprintf(w, `Usage:
-  capy hub list   [--data-dir D] [--dev] [--json]
-  capy hub add    [--data-dir D] [--dev] --address URL [--pair CODE | --token-env E | --token-file F]
+  nova hub list   [--data-dir D] [--dev] [--json]
+  nova hub add    [--data-dir D] [--dev] --address URL [--pair CODE | --token-env E | --token-file F]
                   [--token-header H] [--name N] [--use] [--json]
-  capy hub use    [--data-dir D] [--dev] [--json] <local|id|name>
-  capy hub remove [--data-dir D] [--dev] [--json] <id|name>
+  nova hub use    [--data-dir D] [--dev] [--json] <local|id|name>
+  nova hub remove [--data-dir D] [--dev] [--json] <id|name>
 `)
 }
 
@@ -672,8 +672,8 @@ func runHubListCLI(args []string, stdout, stderr io.Writer) error {
 		dev     bool
 		asJSON  bool
 	)
-	fs.StringVar(&dataDir, "data-dir", "", "Override Capy data directory")
-	fs.BoolVar(&dev, "dev", false, "Use isolated development data directory (~/.capy-local-dev)")
+	fs.StringVar(&dataDir, "data-dir", "", "Override Nova data directory")
+	fs.BoolVar(&dev, "dev", false, "Use isolated development data directory (~/.glitched-nova-dev)")
 	fs.BoolVar(&asJSON, "json", false, "Emit structured JSON output")
 
 	if err := fs.Parse(reorderFlagsBeforePositionals(args, map[string]bool{"data-dir": true})); err != nil {
@@ -749,10 +749,10 @@ func runHubAddCLI(args []string, stdout, stderr io.Writer) error {
 		activate    bool
 		asJSON      bool
 	)
-	fs.StringVar(&dataDir, "data-dir", "", "Override Capy data directory")
-	fs.BoolVar(&dev, "dev", false, "Use isolated development data directory (~/.capy-local-dev)")
+	fs.StringVar(&dataDir, "data-dir", "", "Override Nova data directory")
+	fs.BoolVar(&dev, "dev", false, "Use isolated development data directory (~/.glitched-nova-dev)")
 	fs.StringVar(&address, "address", "", "Remote VPS hub URL (e.g. https://vps.tailnet:3773)")
-	fs.StringVar(&pairCode, "pair", "", "One-time pairing code generated on the VPS (CAPY-XXXX-XXXX)")
+	fs.StringVar(&pairCode, "pair", "", "One-time pairing code generated on the VPS (NOVA-XXXX-XXXX)")
 	fs.StringVar(&tokenEnv, "token-env", "", "Environment variable containing remote hub bearer token")
 	fs.StringVar(&tokenFile, "token-file", "", "Path to 0600 file containing remote hub bearer token")
 	fs.StringVar(&tokenHeader, "token-header", "", "Custom HTTP header for remote hub token")
@@ -827,7 +827,7 @@ func runHubAddCLI(args []string, stdout, stderr io.Writer) error {
 			token = strings.TrimSpace(os.Getenv(envHubToken))
 		}
 		if token == "" {
-			return errors.New("provide --pair, --token-file, --token-env, or CAPY_HUB_TOKEN")
+			return errors.New("provide --pair, --token-file, --token-env, or NOVA_HUB_TOKEN")
 		}
 		health, info, err := client.TestHubAuth(ctx, nil, httpBase, token, tokenHeader, "")
 		if err != nil {
@@ -908,15 +908,15 @@ func runHubUseCLI(args []string, stdout, stderr io.Writer) error {
 		dev     bool
 		asJSON  bool
 	)
-	fs.StringVar(&dataDir, "data-dir", "", "Override Capy data directory")
-	fs.BoolVar(&dev, "dev", false, "Use isolated development data directory (~/.capy-local-dev)")
+	fs.StringVar(&dataDir, "data-dir", "", "Override Nova data directory")
+	fs.BoolVar(&dev, "dev", false, "Use isolated development data directory (~/.glitched-nova-dev)")
 	fs.BoolVar(&asJSON, "json", false, "Emit structured JSON output")
 
 	if err := fs.Parse(reorderFlagsBeforePositionals(args, map[string]bool{"data-dir": true})); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
-		return errors.New("usage: capy hub use <local|id|name>")
+		return errors.New("usage: nova hub use <local|id|name>")
 	}
 	selector := strings.TrimSpace(fs.Arg(0))
 
@@ -966,15 +966,15 @@ func runHubRemoveCLI(args []string, stdout, stderr io.Writer) error {
 		dev     bool
 		asJSON  bool
 	)
-	fs.StringVar(&dataDir, "data-dir", "", "Override Capy data directory")
-	fs.BoolVar(&dev, "dev", false, "Use isolated development data directory (~/.capy-local-dev)")
+	fs.StringVar(&dataDir, "data-dir", "", "Override Nova data directory")
+	fs.BoolVar(&dev, "dev", false, "Use isolated development data directory (~/.glitched-nova-dev)")
 	fs.BoolVar(&asJSON, "json", false, "Emit structured JSON output")
 
 	if err := fs.Parse(reorderFlagsBeforePositionals(args, map[string]bool{"data-dir": true})); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
-		return errors.New("usage: capy hub remove <id|name>")
+		return errors.New("usage: nova hub remove <id|name>")
 	}
 	selector := strings.TrimSpace(fs.Arg(0))
 

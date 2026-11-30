@@ -17,7 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 func TestHubStoreCRUDAndSecretIsolation(t *testing.T) {
@@ -55,8 +55,8 @@ func TestHubStoreCRUDAndSecretIsolation(t *testing.T) {
 	secretToken := "super-secret-vps-token-987654321"
 	saved, err := store.Save(HubProfile{
 		Name:        "Prod VPS",
-		Address:     "  https://vps.example.com/capy/  ",
-		TokenHeader: "X-Capy-Token",
+		Address:     "  https://vps.example.com/nova/  ",
+		TokenHeader: "X-Nova-Token",
 		HostID:      "host-vps-1",
 		Hostname:    "vps-01",
 		Platform:    "linux",
@@ -72,7 +72,7 @@ func TestHubStoreCRUDAndSecretIsolation(t *testing.T) {
 	if saved.Kind != HubKindRemote {
 		t.Fatalf("expected Kind=%q, got %q", HubKindRemote, saved.Kind)
 	}
-	if saved.Address != "https://vps.example.com/capy" {
+	if saved.Address != "https://vps.example.com/nova" {
 		t.Fatalf("expected normalized address, got %q", saved.Address)
 	}
 	if saved.CreatedAt.IsZero() {
@@ -131,7 +131,7 @@ func TestHubStoreCRUDAndSecretIsolation(t *testing.T) {
 
 	// TLS downgrade on existing HTTPS profile is rejected.
 	downgraded := updated
-	downgraded.Address = "http://vps.example.com/capy"
+	downgraded.Address = "http://vps.example.com/nova"
 	if _, err := store.Save(downgraded, ""); !errors.Is(err, ErrHubTLSDowngrade) {
 		t.Fatalf("expected ErrHubTLSDowngrade on https->http update, got %v", err)
 	}
@@ -297,15 +297,15 @@ func TestNormalizeHubAddress(t *testing.T) {
 		},
 		{
 			name:     "https custom path prefix",
-			raw:      "https://edge.example.com/capy/hub/",
-			wantHTTP: "https://edge.example.com/capy/hub",
-			wantWS:   "wss://edge.example.com/capy/hub/ws",
+			raw:      "https://edge.example.com/nova/hub/",
+			wantHTTP: "https://edge.example.com/nova/hub",
+			wantWS:   "wss://edge.example.com/nova/hub/ws",
 		},
 		{
 			name:     "wss with ws suffix normalized",
-			raw:      "wss://edge.example.com/capy/ws",
-			wantHTTP: "https://edge.example.com/capy",
-			wantWS:   "wss://edge.example.com/capy/ws",
+			raw:      "wss://edge.example.com/nova/ws",
+			wantHTTP: "https://edge.example.com/nova",
+			wantWS:   "wss://edge.example.com/nova/ws",
 		},
 		{
 			name:     "explicit host port defaults to http",
@@ -408,7 +408,7 @@ func TestProbeHubIdentityAndTLSDowngrade(t *testing.T) {
 
 	var authHeaderSeen atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "" || r.Header.Get("X-Capy-Token") != "" {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("X-Nova-Token") != "" {
 			authHeaderSeen.Store(true)
 		}
 		switch r.URL.Path {
@@ -498,7 +498,7 @@ func TestRedeemPairingCode(t *testing.T) {
 			}
 			switch mode.Load() {
 			case 0:
-				if p.Code != "CAPY-ABCD-1234" {
+				if p.Code != "NOVA-ABCD-1234" {
 					http.Error(w, "code not normalized: "+p.Code, http.StatusBadRequest)
 					return
 				}
@@ -535,7 +535,7 @@ func TestRedeemPairingCode(t *testing.T) {
 
 	// 1. Success path.
 	mode.Store(0)
-	res, health, err := RedeemPairingCode(context.Background(), srv.Client(), srv.URL, " capy-abcd-1234 ", "My MacBook")
+	res, health, err := RedeemPairingCode(context.Background(), srv.Client(), srv.URL, " nova-abcd-1234 ", "My MacBook")
 	if err != nil {
 		t.Fatalf("RedeemPairingCode success: %v", err)
 	}
@@ -548,7 +548,7 @@ func TestRedeemPairingCode(t *testing.T) {
 
 	// 2. 409 Conflict (already redeemed).
 	mode.Store(1)
-	_, _, err = RedeemPairingCode(context.Background(), srv.Client(), srv.URL, "CAPY-ABCD-1234", "My MacBook")
+	_, _, err = RedeemPairingCode(context.Background(), srv.Client(), srv.URL, "NOVA-ABCD-1234", "My MacBook")
 	var httpErr *HubHTTPError
 	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusConflict {
 		t.Fatalf("expected HubHTTPError 409, got %v", err)
@@ -556,14 +556,14 @@ func TestRedeemPairingCode(t *testing.T) {
 
 	// 3. 401 Unauthorized.
 	mode.Store(2)
-	_, _, err = RedeemPairingCode(context.Background(), srv.Client(), srv.URL, "CAPY-ABCD-1234", "My MacBook")
+	_, _, err = RedeemPairingCode(context.Background(), srv.Client(), srv.URL, "NOVA-ABCD-1234", "My MacBook")
 	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected HubHTTPError 401, got %v", err)
 	}
 
 	// 4. hostId mismatch between /healthz and /api/pair/redeem.
 	mode.Store(3)
-	_, _, err = RedeemPairingCode(context.Background(), srv.Client(), srv.URL, "CAPY-ABCD-1234", "My MacBook")
+	_, _, err = RedeemPairingCode(context.Background(), srv.Client(), srv.URL, "NOVA-ABCD-1234", "My MacBook")
 	if !errors.Is(err, ErrHubIdentityMismatch) {
 		t.Fatalf("expected ErrHubIdentityMismatch, got %v", err)
 	}
@@ -576,7 +576,7 @@ func TestRemoteBootstrapRefusesCredentialsOnHostIDMismatch(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/healthz":
-			if r.Header.Get("Authorization") != "" || r.Header.Get("X-Capy-Token") != "" {
+			if r.Header.Get("Authorization") != "" || r.Header.Get("X-Nova-Token") != "" {
 				wsTokenSeen.Store(true)
 			}
 			w.Header().Set("Content-Type", "application/json")
@@ -586,7 +586,7 @@ func TestRemoteBootstrapRefusesCredentialsOnHostIDMismatch(t *testing.T) {
 				Version: "1.0.0",
 			})
 		case "/ws":
-			if r.Header.Get("Authorization") != "" || r.Header.Get("X-Capy-Token") != "" {
+			if r.Header.Get("Authorization") != "" || r.Header.Get("X-Nova-Token") != "" {
 				wsTokenSeen.Store(true)
 			}
 			http.Error(w, "should never be reached", http.StatusForbidden)
@@ -594,7 +594,7 @@ func TestRemoteBootstrapRefusesCredentialsOnHostIDMismatch(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	bootstrap := RemoteBootstrap(srv.URL, "top-secret-token", "X-Capy-Token", "host-expected", srv.Client())
+	bootstrap := RemoteBootstrap(srv.URL, "top-secret-token", "X-Nova-Token", "host-expected", srv.Client())
 	cfg, err := bootstrap(context.Background())
 	if !errors.Is(err, ErrHubIdentityMismatch) {
 		t.Fatalf("expected ErrHubIdentityMismatch from RemoteBootstrap, got %v", err)
@@ -607,7 +607,7 @@ func TestRemoteBootstrapRefusesCredentialsOnHostIDMismatch(t *testing.T) {
 	cli, err := New(Options{
 		Bootstrap:   bootstrap,
 		HTTPClient:  srv.Client(),
-		TokenHeader: "X-Capy-Token",
+		TokenHeader: "X-Nova-Token",
 	})
 	if err != nil {
 		t.Fatalf("New(): %v", err)
@@ -644,7 +644,7 @@ func TestTestHubAuthSuccessAndRejection(t *testing.T) {
 			})
 		case "/ws":
 			auth := r.Header.Get("Authorization")
-			xTok := r.Header.Get("X-Capy-Token")
+			xTok := r.Header.Get("X-Nova-Token")
 			if auth != "" || xTok != "" {
 				wsAuthSeen.Store(true)
 			}
@@ -703,10 +703,10 @@ func TestTestHubAuthSuccessAndRejection(t *testing.T) {
 		t.Fatalf("unexpected TestHubAuth result: health=%+v info=%+v", health, info)
 	}
 
-	// 3. Valid token with custom X-Capy-Token header succeeds.
-	_, info, err = TestHubAuth(context.Background(), srv.Client(), srv.URL, validToken, "X-Capy-Token", realHostID)
+	// 3. Valid token with custom X-Nova-Token header succeeds.
+	_, info, err = TestHubAuth(context.Background(), srv.Client(), srv.URL, validToken, "X-Nova-Token", realHostID)
 	if err != nil {
-		t.Fatalf("TestHubAuth X-Capy-Token: %v", err)
+		t.Fatalf("TestHubAuth X-Nova-Token: %v", err)
 	}
 	if info.HostID != realHostID {
 		t.Fatalf("unexpected info: %+v", info)

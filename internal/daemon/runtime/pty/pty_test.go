@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 func collectUntil(t *testing.T, ch <-chan protocol.TerminalEvent, timeout time.Duration, pred func(accum string, evs []protocol.TerminalEvent) bool) (string, []protocol.TerminalEvent) {
@@ -53,7 +53,7 @@ func TestPTYEchoWriteResizeAndDetach(t *testing.T) {
 		Rows:     40,
 		Env: map[string]string{
 			"PS1":      "$ ",
-			"CAPY_TAG": "hello-pty",
+			"NOVA_TAG": "hello-pty",
 		},
 	})
 	if err != nil {
@@ -91,7 +91,7 @@ func TestPTYEchoWriteResizeAndDetach(t *testing.T) {
 	}
 
 	// Write commands and check echo + stty size + clean env.
-	if err := mgr.Write(sess.ID, []byte("echo MARKER_$CAPY_TAG && stty size\n")); err != nil {
+	if err := mgr.Write(sess.ID, []byte("echo MARKER_$NOVA_TAG && stty size\n")); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 

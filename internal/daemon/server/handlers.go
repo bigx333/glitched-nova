@@ -7,14 +7,14 @@ import (
 	"fmt"
 	"strings"
 
-	"capy/internal/daemon/hosts"
-	"capy/internal/daemon/provider"
-	"capy/internal/daemon/runtime/git"
-	"capy/internal/daemon/runtime/pty"
-	"capy/internal/daemon/runtime/workspace"
-	"capy/internal/daemon/sandbox"
-	"capy/internal/daemon/store"
-	"capy/internal/protocol"
+	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/runtime/git"
+	"glitched-nova/internal/daemon/runtime/pty"
+	"glitched-nova/internal/daemon/runtime/workspace"
+	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
 )
 
 // mapRPCError translates internal store/git/fs/provider errors into structured

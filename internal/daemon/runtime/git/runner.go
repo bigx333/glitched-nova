@@ -1,6 +1,6 @@
 // Package git implements subprocess-backed git operations, canonical checkout
 // identity, isolated GIT_OBJECT_DIRECTORY shadow turn snapshots, managed git
-// worktrees, and gh-CLI pull request integration for capyd.
+// worktrees, and gh-CLI pull request integration for novad.
 package git
 
 import (

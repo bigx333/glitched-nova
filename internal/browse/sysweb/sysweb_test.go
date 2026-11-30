@@ -8,14 +8,14 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/browse"
-	"capy/internal/browse/conformance"
+	"glitched-nova/internal/browse"
+	"glitched-nova/internal/browse/conformance"
 )
 
 // The suite opens a window and runs the system's web view, so it runs
-// only where CAPY_ENGINE_TESTS=1, on a desktop: the app's own event
+// only where NOVA_ENGINE_TESTS=1, on a desktop: the app's own event
 // loop holds the main thread, and the tests run beside it.
-var engine = os.Getenv("CAPY_ENGINE_TESTS") == "1"
+var engine = os.Getenv("NOVA_ENGINE_TESTS") == "1"
 
 // win is the window the suite's pages show in, and shown the page it
 // shows.
@@ -36,7 +36,7 @@ func TestMain(m *testing.M) {
 	}
 	code := 0
 	mygo.App.WhenReady(func() {
-		win = mygo.NewWindow(mygo.WindowOptions{Title: "Capy engine conformance", Width: 900, Height: 640,
+		win = mygo.NewWindow(mygo.WindowOptions{Title: "Nova engine conformance", Width: 900, Height: 640,
 			Content: ui.View(func(c *ui.Context) {
 				if shown != nil {
 					shown.Show(c).Fill()
@@ -65,7 +65,7 @@ func do(fn func()) {
 
 func TestConformance(t *testing.T) {
 	if !engine {
-		t.Skip("CAPY_ENGINE_TESTS is not 1: the suite opens a window")
+		t.Skip("NOVA_ENGINE_TESTS is not 1: the suite opens a window")
 	}
 	conformance.Run(t, conformance.Harness{
 		Open: Opener(win),

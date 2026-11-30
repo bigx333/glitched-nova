@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	// ExitCodeAlreadyOwned is the dedicated process exit code returned by capyd
+	// ExitCodeAlreadyOwned is the dedicated process exit code returned by novad
 	// when another daemon already owns daemon.lock.
 	ExitCodeAlreadyOwned = 42
 

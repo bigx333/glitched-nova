@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"capy/internal/daemon/lifecycle"
-	"capy/internal/daemon/secrets"
-	"capy/internal/protocol"
+	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/daemon/secrets"
+	"glitched-nova/internal/protocol"
 )
 
 const (
@@ -28,7 +28,7 @@ const (
 
 func (s *Server) registerSecretsTools() {
 	s.registerTool(
-		"capy_request_credentials",
+		"nova_request_credentials",
 		"Ask the user for secrets (API keys, tokens, passwords) via a private masked takeover card instead of asking in chat. "+
 			"Batch every value you know you need into one call. The call waits until the user answers. "+
 			"You never see raw secret values: each is saved in a private file and exported by an env script (plus an optional git-ignored dotenv file). "+
@@ -217,7 +217,7 @@ func (s *Server) handleRequestCredentials(ctx context.Context, raw json.RawMessa
 		return nil, err
 	}
 	if strings.TrimSpace(thread.ParentThreadID) != "" || thread.Kind == protocol.ThreadKindSubagent {
-		return nil, errors.New("capy_request_credentials: child threads cannot request credentials directly from the user. Report the needed secret names and reason up to your parent thread so it can vet the request, ask the user, and share the approved secret file paths with you")
+		return nil, errors.New("nova_request_credentials: child threads cannot request credentials directly from the user. Report the needed secret names and reason up to your parent thread so it can vet the request, ask the user, and share the approved secret file paths with you")
 	}
 
 	description := reason
@@ -236,7 +236,7 @@ func (s *Server) handleRequestCredentials(ctx context.Context, raw json.RawMessa
 		Kind:        protocol.RequestKindEnvRequest,
 		Title:       "Credentials requested",
 		Description: description,
-		ToolName:    "capy_request_credentials",
+		ToolName:    "nova_request_credentials",
 		EnvFile:     envFile,
 		EnvFields:   envFields,
 		Payload:     payloadRaw,

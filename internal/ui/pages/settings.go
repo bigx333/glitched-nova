@@ -13,9 +13,9 @@ import (
 	"github.com/egoist/mygo/ui/chart"
 	"github.com/egoist/mygo/ui/markdown"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 type settingsPageState struct {
@@ -176,7 +176,7 @@ func (p *Pages) RenderSettings(c *ui.Context, st *state.AppState, section string
 	searchQuery := strings.TrimSpace(st.Sidebar.SettingsSearch)
 
 	root := pageShell(c, "page-settings-"+section)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	root.Children(func() {
 		ui.Scroll(c.Key("settings-scroll-"+section)).
 			TrackScroll(&ss.Scroll).
@@ -258,7 +258,7 @@ func settingsSectionSubtitle(section string) string {
 	case "notifications":
 		return "macOS notification permissions, alerts, and synthesized completion chimes."
 	case "shortcuts":
-		return "Search, inspect, and rebind Capy desktop keyboard shortcuts."
+		return "Search, inspect, and rebind Nova desktop keyboard shortcuts."
 	case "models":
 		return "Local Claude Code & Codex CLI provider status, defaults, favorites, and auto-compaction."
 	case "projects":
@@ -282,14 +282,14 @@ func settingsSectionSubtitle(section string) string {
 	case "usage":
 		return "Local token consumption, run activity trends, and estimated model cost."
 	default:
-		return "Configure local Capy desktop settings."
+		return "Configure local Nova desktop settings."
 	}
 }
 
-// settingRowItem renders a 16px-padded row inside a Capy dividedSettingsCard.
+// settingRowItem renders a 16px-padded row inside a Nova dividedSettingsCard.
 func settingRowItem(c *ui.Context, key, title, desc, keywords, searchQuery string, control func()) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	matched := searchQuery != "" && matchesQuery(searchQuery, title, desc, keywords)
 
 	row := ui.Row(c.Key("set-row-"+key)).
@@ -337,7 +337,7 @@ func persistPrefs(st *state.AppState) {
 // --- 1. General ---
 
 func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q string) {
-	capySectionHeading(c, "Workspace & navigation", nil)
+	novaSectionHeading(c, "Workspace & navigation", nil)
 	dividedSettingsCard(c, "set-gen-nav-card", func() {
 		layoutIdx := 0
 		if st.Sidebar.Mode == state.SidebarSplit {
@@ -367,7 +367,7 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 
 		editors := []string{"VS Code", "Cursor", "Zed", "Windsurf", "Neovim"}
 		curEd := nonEmpty(st.Preferences.ExternalEditor, "Cursor")
-		settingRowItem(c, "gen-ext-editor", "External editor", "Preferred editor used when opening local files or folders from Capy.", "vscode cursor zed windsurf neovim editor", q, func() {
+		settingRowItem(c, "gen-ext-editor", "External editor", "Preferred editor used when opening local files or folders from Nova.", "vscode cursor zed windsurf neovim editor", q, func() {
 			if ui.Select(c.Key("set-ext-editor"), &curEd, editors).Width(150).Height(28).Changed() {
 				st.Preferences.ExternalEditor = curEd
 				persistPrefs(st)
@@ -375,7 +375,7 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 		})
 	})
 
-	capySectionHeading(c, "Composer & runtime", nil)
+	novaSectionHeading(c, "Composer & runtime", nil)
 	dividedSettingsCard(c, "set-gen-run-card", func() {
 		submitIdx := 0
 		if st.Preferences.SubmitBehavior == "cmd_enter" {
@@ -398,8 +398,8 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 			}
 		})
 
-		settingRowItem(c, "gen-worktree-dir", "Worktree folder", "Local base directory for Capy-managed git worktrees.", "worktree folder path git", q, func() {
-			ui.TextInput(c.Key("set-worktree-folder"), &st.Preferences.WorktreeFolder).Width(220).Height(28).Placeholder("~/.capy-local/worktrees")
+		settingRowItem(c, "gen-worktree-dir", "Worktree folder", "Local base directory for Nova-managed git worktrees.", "worktree folder path git", q, func() {
+			ui.TextInput(c.Key("set-worktree-folder"), &st.Preferences.WorktreeFolder).Width(220).Height(28).Placeholder("~/.glitched-nova/worktrees")
 			subtleActionButton(c, "set-wt-save", "checkmark", "Save", false, func() {
 				persistPrefs(st)
 				st.PushToast(state.ToastSuccess, "Saved", "Worktree folder updated")
@@ -414,7 +414,7 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 	pal := theme.Current(c)
 	ss := &p.Settings
 
-	capySectionHeading(c, "Theme & typography", nil)
+	novaSectionHeading(c, "Theme & typography", nil)
 	dividedSettingsCard(c, "set-app-card", func() {
 		modeIdx := 0
 		switch st.ThemeMode {
@@ -445,7 +445,7 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 			{"Rose", "#E11D48"},
 			{"Violet", "#8B5CF6"},
 		}
-		settingRowItem(c, "app-accent", "Accent color", "Choose Capy's primary highlight color across buttons, active states, and focus rings.", "accent color swatch theme", q, func() {
+		settingRowItem(c, "app-accent", "Accent color", "Choose Nova's primary highlight color across buttons, active states, and focus rings.", "accent color swatch theme", q, func() {
 			for _, a := range accents {
 				ac := a
 				col := parseColorOr(ac.hex, pal.Accent)
@@ -493,7 +493,7 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 	})
 
 	// Custom Theme Editor card
-	capySectionHeading(c, "Custom theme", nil)
+	novaSectionHeading(c, "Custom theme", nil)
 	cardBox(c, "app-custom-theme").Children(func() {
 		ui.Text(c, "Custom Theme Editor").FontSize(13.5).FontWeight(500).TextColor(pal.Text)
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
@@ -528,7 +528,7 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 // --- 3. Profile ---
 
 func (p *Pages) renderSettingsProfile(c *ui.Context, st *state.AppState, q string) {
-	capySectionHeading(c, "Local author identity", nil)
+	novaSectionHeading(c, "Local author identity", nil)
 	dividedSettingsCard(c, "set-prof-card", func() {
 		settingRowItem(c, "prof-name", "Display / Git Name", "Local author name used for issue comments and git commits.", "profile name author", q, func() {
 			ui.TextInput(c.Key("set-prof-name"), &st.Preferences.UserName).Width(240).Height(28).Placeholder("Local Developer")
@@ -547,13 +547,13 @@ func (p *Pages) renderSettingsProfile(c *ui.Context, st *state.AppState, q strin
 
 func (p *Pages) renderSettingsNotifications(c *ui.Context, st *state.AppState, q string) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	ss := &p.Settings
 	if ss.PermStatuses == nil {
 		ss.PermStatuses = make(map[permissionflow.Permission]permissionflow.Status)
 	}
 
-	capySectionHeading(c, "Alerts & sound", nil)
+	novaSectionHeading(c, "Alerts & sound", nil)
 	dividedSettingsCard(c, "set-notif-card", func() {
 		settingRowItem(c, "notif-sys", "System notifications", "Send native macOS notifications when agent turns finish or need approval.", "notifications alerts macos", q, func() {
 			if ui.Switch(c.Key("set-sys-notif"), &st.Preferences.SystemNotifications).Changed() {
@@ -613,7 +613,7 @@ func (p *Pages) renderSettingsNotifications(c *ui.Context, st *state.AppState, q
 		ss.PermChecked = true
 	}
 
-	capySectionHeading(c, "macOS System Permissions", func() {
+	novaSectionHeading(c, "macOS System Permissions", func() {
 		subtleActionButton(c, "perm-refresh", "arrow.clockwise", "Check Permissions", false, func() {
 			checkAll()
 			st.PushToast(state.ToastInfo, "Permissions checked", "Updated macOS TCC permission status")
@@ -707,7 +707,7 @@ func (p *Pages) renderSettingsShortcuts(c *ui.Context, st *state.AppState, q str
 			st.Preferences.Shortcuts = defaultShortcutsCatalog()
 			ss.RebindingAction = ""
 			persistPrefs(st)
-			st.PushToast(state.ToastInfo, "Shortcuts reset", "Restored default Capy keybindings")
+			st.PushToast(state.ToastInfo, "Shortcuts reset", "Restored default Nova keybindings")
 		})
 	})
 
@@ -1335,7 +1335,7 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 								}
 							})
 						} else {
-							st.PushToast(state.ToastInfo, "Browse folder", "Enter a local repository path below or wire OnBrowseFolder in cmd/capy.")
+							st.PushToast(state.ToastInfo, "Browse folder", "Enter a local repository path below or wire OnBrowseFolder in cmd/nova.")
 						}
 					})
 				}
@@ -1612,7 +1612,7 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 			})
 		})
 		if len(ss.Worktrees) == 0 {
-			ui.Text(c, "No active Capy worktrees on disk yet.").FontSize(12).TextColor(pal.TextMuted)
+			ui.Text(c, "No active Nova worktrees on disk yet.").FontSize(12).TextColor(pal.TextMuted)
 		}
 		for _, wt := range ss.Worktrees {
 			w := wt
@@ -1837,7 +1837,7 @@ func (p *Pages) renderSettingsImport(c *ui.Context, st *state.AppState, q string
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 			ui.Column(c).Gap(2).Children(func() {
 				ui.Text(c, "Import Local CLI Sessions").FontSize(13.5).Bold().TextColor(pal.Text)
-				ui.Text(c, "Scan ~/.claude and ~/.codex transcripts and import them into local Capy threads.").FontSize(12).TextColor(pal.TextMuted)
+				ui.Text(c, "Scan ~/.claude and ~/.codex transcripts and import them into local Nova threads.").FontSize(12).TextColor(pal.TextMuted)
 			})
 			ui.Row(c).Gap(8).Children(func() {
 				subtleActionButton(c, "imp-scan", "magnifyingglass", "Scan Disk", false, func() {
@@ -1910,7 +1910,7 @@ func (p *Pages) renderSettingsImport(c *ui.Context, st *state.AppState, q string
 		if ss.ImportSummary != nil {
 			ui.Row(c).FillWidth().Padding(8, 12).Radius(7).Background(pal.SuccessSoft).AlignItems(ui.Center).Gap(8).Children(func() {
 				theme.Icon(c, "checkmark", 13, pal.Success)
-				ui.Textf(c, "Imported %d session(s) into local Capy threads (%d skipped).", ss.ImportSummary.ImportedCount, ss.ImportSummary.SkippedCount).
+				ui.Textf(c, "Imported %d session(s) into local Nova threads (%d skipped).", ss.ImportSummary.ImportedCount, ss.ImportSummary.SkippedCount).
 					FontSize(12).TextColor(pal.Success)
 			})
 		}
@@ -2022,7 +2022,7 @@ func (p *Pages) renderSettingsThreads(c *ui.Context, st *state.AppState, q strin
 			ss.ArchiveIdleDays = strconv.FormatInt(days, 10)
 		}
 	}
-	capySectionHeading(c, "Thread behavior", nil)
+	novaSectionHeading(c, "Thread behavior", nil)
 	dividedSettingsCard(c, "set-threads-card", func() {
 		settingRowItem(c, "th-title-prompt", "Title generation instructions", "Custom prompt guidance used when auto-naming local threads.", "title generation prompt", q, func() {
 			ui.TextInput(c.Key("set-title-prompt"), &st.Preferences.TitlePrompt).Width(260).Height(28).Placeholder("Concise 3-5 word imperative title")
@@ -2051,18 +2051,18 @@ func (p *Pages) renderSettingsThreads(c *ui.Context, st *state.AppState, q strin
 }
 
 func (p *Pages) renderSettingsGit(c *ui.Context, st *state.AppState, q string) {
-	capySectionHeading(c, "Commit & branch defaults", nil)
+	novaSectionHeading(c, "Commit & branch defaults", nil)
 	dividedSettingsCard(c, "set-git-card", func() {
-		settingRowItem(c, "git-author", "Commit author name", "Default git author name for commits made from Capy.", "git author commit name", q, func() {
+		settingRowItem(c, "git-author", "Commit author name", "Default git author name for commits made from Nova.", "git author commit name", q, func() {
 			ui.TextInput(c.Key("set-git-name"), &st.Preferences.UserName).Width(220).Height(28).Placeholder("Your Name")
 		})
 		settingRowItem(c, "git-email", "Commit author email", "Default git author email for commits.", "git email commit", q, func() {
 			ui.TextInput(c.Key("set-git-email"), &st.Preferences.UserEmail).Width(220).Height(28).Placeholder("you@example.com")
 		})
-		settingRowItem(c, "git-branch-pref", "Branch prefix", "Prefix prepended to Capy-created worktree branches (e.g. capy/ or feat/).", "git branch prefix", q, func() {
-			ui.TextInput(c.Key("set-git-branch-pref"), &st.Preferences.BranchPref).Width(160).Height(28).Placeholder("capy/")
+		settingRowItem(c, "git-branch-pref", "Branch prefix", "Prefix prepended to Nova-created worktree branches (e.g. nova/ or feat/).", "git branch prefix", q, func() {
+			ui.TextInput(c.Key("set-git-branch-pref"), &st.Preferences.BranchPref).Width(160).Height(28).Placeholder("glitched-nova/")
 		})
-		settingRowItem(c, "git-sign", "Sign commits (GPG / SSH)", "Pass -S when committing from Capy.", "git sign gpg ssh", q, func() {
+		settingRowItem(c, "git-sign", "Sign commits (GPG / SSH)", "Pass -S when committing from Nova.", "git sign gpg ssh", q, func() {
 			if ui.Switch(c.Key("set-git-sign"), &st.Preferences.GitSign).Changed() {
 				persistPrefs(st)
 			}

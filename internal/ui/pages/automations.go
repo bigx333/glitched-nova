@@ -9,9 +9,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 type automationTemplate struct {
@@ -116,7 +116,7 @@ func fetchAutomationRuns(st *state.AppState, as *automationsPageState, autoID st
 	})
 }
 
-// RenderAutomations renders Capy's Automations page with status/project
+// RenderAutomations renders Nova's Automations page with status/project
 // filters, built-in starter templates, AutomationEditor, and Run History table.
 func (p *Pages) RenderAutomations(c *ui.Context, st *state.AppState, route state.Route) ui.Element {
 	as := &p.Automations
@@ -161,7 +161,7 @@ func (p *Pages) RenderAutomations(c *ui.Context, st *state.AppState, route state
 		})
 
 		ui.Row(c.Key("auto-split-body")).Grow(1).FillWidth().Clip().Children(func() {
-			tk := capyStyle(theme.Current(c))
+			tk := novaStyle(theme.Current(c))
 			// Left column: Automations list + Starter Templates
 			ui.Scroll(c.Key("auto-list-scroll")).
 				TrackScroll(&as.ListScroll).
@@ -187,7 +187,7 @@ func (p *Pages) RenderAutomations(c *ui.Context, st *state.AppState, route state
 
 func renderAutomationsListSection(c *ui.Context, st *state.AppState, as *automationsPageState) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	filtered := make([]protocol.Automation, 0, len(st.Automations))
 	for _, a := range st.Automations {
 		if as.StatusFilter == 1 && !a.Enabled {
@@ -291,8 +291,8 @@ func renderAutomationsListSection(c *ui.Context, st *state.AppState, as *automat
 
 func renderStarterTemplatesSection(c *ui.Context, st *state.AppState, as *automationsPageState) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
-	capySectionHeading(c, "Starter templates", nil)
+	tk := novaStyle(pal)
+	novaSectionHeading(c, "Starter templates", nil)
 
 	ui.Row(c.Key("auto-templates-row")).FillWidth().Wrap().Gap(10).Children(func() {
 		for i, tmpl := range starterAutomationTemplates {
@@ -322,7 +322,7 @@ func renderStarterTemplatesSection(c *ui.Context, st *state.AppState, as *automa
 
 func renderAutomationEditorPanel(c *ui.Context, st *state.AppState, as *automationsPageState) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	isNew := as.EditingID == "new"
 
 	ui.Column(c.Key("auto-editor-panel")).
@@ -462,7 +462,7 @@ func renderAutomationEditorPanel(c *ui.Context, st *state.AppState, as *automati
 
 func renderAutomationRunHistory(c *ui.Context, st *state.AppState, as *automationsPageState, autoID string) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	ensureAutomationMaps(as)
 	if !as.RunsFetched[autoID] && !as.RunsLoading[autoID] {
 		fetchAutomationRuns(st, as, autoID, false)

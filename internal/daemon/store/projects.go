@@ -9,7 +9,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 	"github.com/google/uuid"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 // --- Projects ---
@@ -606,7 +606,7 @@ func (s *Store) ResolveEnvVars(ctx context.Context, projectID, threadID string) 
 
 // --- Worktrees ---
 
-// UpsertWorktree inserts or updates a Capy-managed git worktree record.
+// UpsertWorktree inserts or updates a Nova-managed git worktree record.
 func (s *Store) UpsertWorktree(ctx context.Context, wt protocol.Worktree) (protocol.Worktree, error) {
 	if wt.Path == "" || wt.RepoPath == "" {
 		return protocol.Worktree{}, fmt.Errorf("%w: worktree path and repoPath are required", ErrInvalidInput)

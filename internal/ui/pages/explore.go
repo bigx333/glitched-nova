@@ -8,9 +8,9 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 type themePreset struct {
@@ -24,8 +24,8 @@ type themePreset struct {
 }
 
 var builtInThemeGallery = []themePreset{
-	{ID: "capy-light", Name: "Capy Daylight", Appearance: "light", AccentHex: "#3B5DE8", SurfaceHex: "#FAFAFB", BgHex: "#F2F2F4", Tagline: "Capy's neutral light ladder with crisp cobalt accent"},
-	{ID: "capy-dark", Name: "Capy Midnight", Appearance: "dark", AccentHex: "#456AF6", SurfaceHex: "#121213", BgHex: "#09090A", Tagline: "Capy's neutral graphite dark workspace"},
+	{ID: "nova-light", Name: "Nova Daylight", Appearance: "light", AccentHex: "#3B5DE8", SurfaceHex: "#FAFAFB", BgHex: "#F2F2F4", Tagline: "Nova's neutral light ladder with crisp cobalt accent"},
+	{ID: "nova-dark", Name: "Nova Midnight", Appearance: "dark", AccentHex: "#456AF6", SurfaceHex: "#121213", BgHex: "#09090A", Tagline: "Nova's neutral graphite dark workspace"},
 	{ID: "emerald-pine", Name: "Forest Pine", Appearance: "dark", AccentHex: "#10B981", SurfaceHex: "#18221F", BgHex: "#111917", Tagline: "Calm emerald focus for long coding sessions"},
 	{ID: "amber-studio", Name: "Ember Studio", Appearance: "dark", AccentHex: "#F59E0B", SurfaceHex: "#24201A", BgHex: "#1B1814", Tagline: "Warm amber contrast with muted graphite"},
 	{ID: "rose-quartz", Name: "Rose Quartz", Appearance: "light", AccentHex: "#E11D48", SurfaceHex: "#FFF5F7", BgHex: "#FFFFFF", Tagline: "Vibrant crimson highlight on clean ivory"},
@@ -62,7 +62,7 @@ func newExplorePageState() explorePageState {
 	return explorePageState{}
 }
 
-// RenderExplore renders Capy's local Explore hub with 3 tabs: Skills,
+// RenderExplore renders Nova's local Explore hub with 3 tabs: Skills,
 // MCP Servers, and Themes gallery with live palette previews & Apply buttons.
 func (p *Pages) RenderExplore(c *ui.Context, st *state.AppState) ui.Element {
 	es := &p.Explore
@@ -120,7 +120,7 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 		return
 	}
 
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	ui.Row(c.Key("exp-skills-body")).Grow(1).FillWidth().Clip().Children(func() {
 		ui.Scroll(c.Key("exp-skills-list")).
 			TrackScroll(&es.ListScroll).
@@ -282,7 +282,7 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 
 func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	ui.Scroll(c.Key("exp-mcp-scroll")).TrackScroll(&es.ListScroll).Grow(1).FillWidth().Padding(16).Gap(16).Children(func() {
 		sectionGroupBar(c, "exp-mcp-configured-hdr", "Configured local MCP servers", len(st.MCPServers), pal.Accent, func() {
 			subtleActionButton(c, "exp-mcp-settings", "gearshape", "Manage in Settings", false, func() {
@@ -337,7 +337,7 @@ func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState
 			}
 		}
 
-		capySectionHeading(c, "Starter local MCP templates", nil)
+		novaSectionHeading(c, "Starter local MCP templates", nil)
 		ui.Row(c.Key("exp-mcp-templates")).FillWidth().Wrap().Gap(10).Children(func() {
 			for i, tmpl := range starterMCPTemplates {
 				if !matchesQuery(es.Search, tmpl.Name, tmpl.Description, tmpl.Command) {
@@ -413,9 +413,9 @@ func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState
 
 func renderExploreThemesTab(c *ui.Context, st *state.AppState, es *explorePageState) {
 	pal := theme.Current(c)
-	tk := capyStyle(pal)
+	tk := novaStyle(pal)
 	ui.Scroll(c.Key("exp-themes-scroll")).TrackScroll(&es.ListScroll).Grow(1).FillWidth().Padding(16).Gap(14).Children(func() {
-		capySectionHeading(c, "Color theme gallery", nil)
+		novaSectionHeading(c, "Color theme gallery", nil)
 		ui.Row(c.Key("exp-themes-grid")).FillWidth().Wrap().Gap(12).Children(func() {
 			for _, tp := range builtInThemeGallery {
 				if !matchesQuery(es.Search, tp.Name, tp.Appearance, tp.Tagline) {
@@ -439,11 +439,11 @@ func renderExploreThemesTab(c *ui.Context, st *state.AppState, es *explorePageSt
 				}
 				card.Children(func() {
 					// Live miniature swatch preview
-					ui.Row(c).FillWidth().Height(54).Padding(8).Radius(capyRadiusCard).Background(bgCol).Border(0.5, tk.Border2).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+					ui.Row(c).FillWidth().Height(54).Padding(8).Radius(novaRadiusCard).Background(bgCol).Border(0.5, tk.Border2).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Box(c).Size(24, 24).Radius(capyRadiusControl).Background(accentCol)
-							ui.Box(c).Size(24, 24).Radius(capyRadiusControl).Background(surfCol).Border(0.5, tk.Border2)
-							ui.Box(c).Size(24, 24).Radius(capyRadiusControl).Background(bgCol).Border(0.5, tk.Border2)
+							ui.Box(c).Size(24, 24).Radius(novaRadiusControl).Background(accentCol)
+							ui.Box(c).Size(24, 24).Radius(novaRadiusControl).Background(surfCol).Border(0.5, tk.Border2)
+							ui.Box(c).Size(24, 24).Radius(novaRadiusControl).Background(bgCol).Border(0.5, tk.Border2)
 						})
 						theme.Badge(c, preset.Appearance, accentCol, accentCol.Alpha(0.16))
 					})

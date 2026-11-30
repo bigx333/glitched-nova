@@ -6,8 +6,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 type paletteItem struct {
@@ -20,7 +20,7 @@ type paletteItem struct {
 	Run      func()
 }
 
-// CommandPalette renders Capy's Cmd+K modal overlay with fuzzy search across
+// CommandPalette renders Nova's Cmd+K modal overlay with fuzzy search across
 // threads, captains, issues, PRs, automations, settings rows, navigation, and
 // ">" action mode, plus structured key:value filter tokens and quick New Thread.
 func CommandPalette(c *ui.Context, st *state.AppState) ui.Element {

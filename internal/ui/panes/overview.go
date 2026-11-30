@@ -10,9 +10,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 // ThreadTodosUpdateParams carries thread todo mutations over protocol.MethodThreadUpdate.
@@ -71,7 +71,7 @@ func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID str
 		Background(p.Panel)
 
 	root.Children(func() {
-		tk := capyStyle(p)
+		tk := novaStyle(p)
 		// Quick actions toolbar
 		paneToolbar(c, "ov-bar-"+key, func() {
 			ui.Text(c, "Workspace Overview").FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
@@ -130,8 +130,8 @@ func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID str
 
 func renderOverviewSummaryCard(c *ui.Context, st *state.AppState, th *protocol.Thread, key string) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
-	capyCard(c, "ov-summary-"+key, tk).
+	tk := novaStyle(p)
+	novaCard(c, "ov-summary-"+key, tk).
 		Padding(12, 14).
 		Gap(8).
 		Children(func() {
@@ -227,11 +227,11 @@ func (m *Manager) renderOverviewTodos(c *ui.Context, st *state.AppState, threadI
 		}
 	}
 
-	tk := capyStyle(p)
-	capyCard(c, "ov-todos-"+key, tk).
+	tk := novaStyle(p)
+	novaCard(c, "ov-todos-"+key, tk).
 		Padding(4, 0, 8, 0).
 		Children(func() {
-			capySectionHeader(c, "Todos", tk, func() {
+			novaSectionHeader(c, "Todos", tk, func() {
 				if len(todos) > 0 {
 					theme.Badge(c, fmt.Sprintf("%d/%d", doneCount, len(todos)), tk.Muted2, tk.Secondary)
 				}
@@ -355,11 +355,11 @@ func renderOverviewSubagents(c *ui.Context, st *state.AppState, threadID, leafID
 
 	roots := childrenOf(threadID)
 
-	tk := capyStyle(p)
-	capyCard(c, "ov-subagents-"+key, tk).
+	tk := novaStyle(p)
+	novaCard(c, "ov-subagents-"+key, tk).
 		Padding(4, 0, 8, 0).
 		Children(func() {
-			capySectionHeader(c, "Subagents & tasks", tk, func() {
+			novaSectionHeader(c, "Subagents & tasks", tk, func() {
 				if len(roots) > 0 {
 					theme.Badge(c, fmt.Sprintf("%d", len(roots)), tk.Muted2, tk.Secondary)
 				}
@@ -446,11 +446,11 @@ func renderOverviewCaptainCrew(c *ui.Context, st *state.AppState, threadID, leaf
 		}
 	}
 
-	tk := capyStyle(p)
-	capyCard(c, "ov-crew-"+key, tk).
+	tk := novaStyle(p)
+	novaCard(c, "ov-crew-"+key, tk).
 		Padding(4, 0, 8, 0).
 		Children(func() {
-			capySectionHeader(c, "Captain crew", tk, func() {
+			novaSectionHeader(c, "Captain crew", tk, func() {
 				theme.Badge(c, fmt.Sprintf("%d", len(crew)), tk.Muted2, tk.Secondary)
 				compactButton(c, "ov-cap-issues-"+key, "circle.inset.filled", "Issues", false).OnClick(func() {
 					st.OpenPaneTab(threadID, leafID, state.PaneTab{
@@ -507,11 +507,11 @@ func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID
 		}
 	}
 
-	tk := capyStyle(p)
-	capyCard(c, "ov-prs-"+key, tk).
+	tk := novaStyle(p)
+	novaCard(c, "ov-prs-"+key, tk).
 		Padding(4, 0, 8, 0).
 		Children(func() {
-			capySectionHeader(c, "Linked pull requests", tk, func() {
+			novaSectionHeader(c, "Linked pull requests", tk, func() {
 				if len(linked) > 0 {
 					theme.Badge(c, fmt.Sprintf("%d", len(linked)), tk.Muted2, tk.Secondary)
 				}
@@ -556,7 +556,7 @@ func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID
 
 func renderOverviewDriveSection(c *ui.Context, st *state.AppState, threadID, leafID string, th *protocol.Thread, key string) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	var vols []protocol.DriveVolume
 	for _, v := range st.DriveVolumes {
 		if v.ScopeID == threadID || (th != nil && th.ProjectID != "" && v.ScopeID == th.ProjectID) || v.Scope == protocol.DriveScopeUser {
@@ -564,10 +564,10 @@ func renderOverviewDriveSection(c *ui.Context, st *state.AppState, threadID, lea
 		}
 	}
 
-	capyCard(c, "ov-drive-"+key, tk).
+	novaCard(c, "ov-drive-"+key, tk).
 		Padding(4, 0, 8, 0).
 		Children(func() {
-			capySectionHeader(c, "Recent Drive volumes", tk, func() {
+			novaSectionHeader(c, "Recent Drive volumes", tk, func() {
 				if len(vols) > 0 {
 					theme.Badge(c, fmt.Sprintf("%d", len(vols)), tk.Muted2, tk.Secondary)
 				}
@@ -606,7 +606,7 @@ func renderOverviewDriveSection(c *ui.Context, st *state.AppState, threadID, lea
 }
 
 func threadStatusColors(p theme.Palette, s protocol.ThreadStatus) (fg, bg ui.Color) {
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	switch s {
 	case protocol.ThreadStatusWorking:
 		return tk.PrimaryInk, p.AccentSoft
@@ -620,7 +620,7 @@ func threadStatusColors(p theme.Palette, s protocol.ThreadStatus) (fg, bg ui.Col
 }
 
 func pullStateColor(p theme.Palette, s protocol.PullState) ui.Color {
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	switch s {
 	case protocol.PullStateOpen:
 		return tk.Success
@@ -634,7 +634,7 @@ func pullStateColor(p theme.Palette, s protocol.PullState) ui.Color {
 }
 
 func pullStateBg(p theme.Palette, s protocol.PullState) ui.Color {
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	switch s {
 	case protocol.PullStateOpen:
 		return p.SuccessSoft

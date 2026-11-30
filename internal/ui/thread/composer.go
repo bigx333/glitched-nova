@@ -1,4 +1,4 @@
-// Package thread implements Capy's Home (/new) hero composer, Thread Chat
+// Package thread implements Nova's Home (/new) hero composer, Thread Chat
 // virtualized streaming timeline, inline RuntimeRequest takeover cards
 // (Clarify, Permission, Environment), MessageQueue, rich multiline Composer
 // with @ mentions, / slash commands, model/effort pickers, ContextMeter, and
@@ -24,15 +24,15 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 const maxAttachmentBytes = 16 << 20 // 16 MiB
 
 // attachmentUploader is optionally implemented by state.Backend adapters that
-// upload raw attachment bytes to capyd's /api/attachments endpoint.
+// upload raw attachment bytes to novad's /api/attachments endpoint.
 type attachmentUploader interface {
 	UploadAttachment(ctx context.Context, threadID, filename, mimeType string, data []byte) (protocol.Attachment, error)
 }
@@ -625,13 +625,13 @@ func renderMessageQueue(c *ui.Context, st *state.AppState, threadID string) ui.E
 		return ui.Element{}
 	}
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 
 	box := ui.Column(c.Key("msg-queue-"+threadID)).
 		FillWidth().
 		Padding(8, 10).
 		Gap(6).
-		Radius(capyRadiusCard).
+		Radius(novaRadiusCard).
 		Background(tk.Section).
 		Border(0.5, tk.Border1).
 		Shrink(0)
@@ -658,7 +658,7 @@ func renderMessageQueue(c *ui.Context, st *state.AppState, threadID string) ui.E
 			ui.Row(c.Key("qrow-"+qm.ID)).
 				FillWidth().
 				Padding(6, 8).
-				Radius(capyRadiusControl).
+				Radius(novaRadiusControl).
 				Background(tk.Card).
 				Border(0.5, tk.Border1).
 				AlignItems(ui.Center).
@@ -677,7 +677,7 @@ func renderMessageQueue(c *ui.Context, st *state.AppState, threadID string) ui.E
 						sendNowBtn := ui.ButtonBase(c.Key("qsend-"+qm.ID)).
 							Height(24).
 							Padding(0, 8).
-							Radius(capyRadiusControl).
+							Radius(novaRadiusControl).
 							Background(p.AccentSoft).
 							AlignItems(ui.Center).
 							Gap(4).
@@ -696,7 +696,7 @@ func renderMessageQueue(c *ui.Context, st *state.AppState, threadID string) ui.E
 						cancelBtn := ui.ButtonBase(c.Key("qcancel-"+qm.ID)).
 							Height(24).
 							Padding(0, 7).
-							Radius(capyRadiusControl).
+							Radius(novaRadiusControl).
 							Background(tk.Card).
 							Border(0.5, tk.Border2).
 							AlignItems(ui.Center).
@@ -758,10 +758,10 @@ func cancelQueuedMessage(st *state.AppState, threadID, itemID string) {
 	}, nil)
 }
 
-// renderComposer builds Capy's rich composer card (shared by HomeView and ChatView).
+// renderComposer builds Nova's rich composer card (shared by HomeView and ChatView).
 func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts composerOptions) ui.Element {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	resolveComposerDefaults(cs, st, opts.ThreadID)
 
 	// Cmd+. stops an active run in a thread.
@@ -813,14 +813,14 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 			renderEnvDraftPanel(c, st, cs, opts.KeyPrefix, opts.ThreadID)
 		}
 
-		// Capy 0.10.0 Composer Card: bg-card, 8px radius, 0.5px hairline border,
+		// Nova 0.10.0 Composer Card: bg-card, 8px radius, 0.5px hairline border,
 		// gentle elevation, 12px inner padding, 64px min-height editor.
 		card := applyComposerElevation(
 			ui.Column(c.Key(opts.KeyPrefix+"-composer-card")).
 				FillWidth().
 				Padding(12).
 				Gap(8).
-				Radius(capyRadiusCard).
+				Radius(novaRadiusCard).
 				Background(tk.Card).
 				Border(0.5, tk.Border2),
 			tk,
@@ -846,7 +846,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 								AlignItems(ui.Center).
 								Gap(5).
 								Padding(2, 7).
-								Radius(capyRadiusControl).
+								Radius(novaRadiusControl).
 								Background(tk.Secondary).
 								Border(0.5, tk.Border1).
 								Children(func() {
@@ -894,7 +894,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 					})
 			}
 
-			// Multiline TextArea (64px min-height, 14px weight 450, Capy placeholder)
+			// Multiline TextArea (64px min-height, 14px weight 450, Nova placeholder)
 			placeholder := opts.Placeholder
 			if placeholder == "" {
 				if opts.IsRunning {
@@ -988,7 +988,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 								qBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-queue-btn")).
 									Height(28).
 									Padding(0, 10).
-									Radius(capyRadiusControl).
+									Radius(novaRadiusControl).
 									Background(p.AccentSoft).
 									AlignItems(ui.Center).
 									Gap(5).
@@ -1007,7 +1007,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 							stopBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-stop-btn")).
 								Size(28, 28).
 								Center().
-								Radius(capyRadiusControl).
+								Radius(novaRadiusControl).
 								Background(p.DangerSoft).
 								Border(0.5, tk.Destructive.Alpha(0.35)).
 								Tooltip("Stop run (⌘.)").
@@ -1028,11 +1028,11 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 							if submitLabel == "" {
 								submitLabel = "Send"
 							}
-							// Capy's signature 28x28 6px-radius square-rounded Accent Send button.
+							// Nova's signature 28x28 6px-radius square-rounded Accent Send button.
 							sendBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-send-btn")).
 								Size(28, 28).
 								Center().
-								Radius(capyRadiusControl).
+								Radius(novaRadiusControl).
 								Background(p.Accent).
 								Border(0.5, tk.PrimarySolidBorder).
 								InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.14)).
@@ -1064,12 +1064,12 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 
 func renderPlusMenuButton(c *ui.Context, st *state.AppState, cs *composerState, opts composerOptions) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	active := cs.ShowAttachBar || cs.ShowEnvPanel
 	plusBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-plus-menu")).
 		Size(28, 28).
 		Center().
-		Radius(capyRadiusControl).
+		Radius(novaRadiusControl).
 		Shrink(0).
 		Tooltip("Attach, environment, organize").
 		Label("Attach, environment, organize")
@@ -1144,17 +1144,17 @@ func renderPlusMenuButton(c *ui.Context, st *state.AppState, cs *composerState, 
 
 func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix, threadID string) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	hostID := activeHostForComposer(st, cs, threadID)
 	groups := groupedProvidersForHost(st, hostID)
 	label := modelDisplayNameForHost(st, hostID, cs.ProviderID, cs.ModelID)
 	effLbl := effortLabel(cs.Effort)
 
-	// Capy ModelPicker: ghost 28px 6px-radius button showing provider icon + model name + muted effort text + chevron.
+	// Nova ModelPicker: ghost 28px 6px-radius button showing provider icon + model name + muted effort text + chevron.
 	btn := ui.ButtonBase(c.Key(keyPrefix+"-model-picker")).
 		Height(28).
 		Padding(0, 8).
-		Radius(capyRadiusControl).
+		Radius(novaRadiusControl).
 		AlignItems(ui.Center).
 		Gap(6).
 		Tooltip("Select provider, model, and reasoning effort").
@@ -1304,7 +1304,7 @@ func permissionModeLabel(mode protocol.PermissionMode) string {
 
 func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix, threadID string) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	curMode := cs.PermissionMode
 	if curMode == "" {
 		curMode = protocol.PermissionSupervised
@@ -1328,7 +1328,7 @@ func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerS
 	btn := ui.ButtonBase(c.Key(keyPrefix+"-perm-picker")).
 		Height(28).
 		Padding(0, 8).
-		Radius(capyRadiusControl).
+		Radius(novaRadiusControl).
 		AlignItems(ui.Center).
 		Gap(5).
 		Tooltip("Tool permission mode: " + label).
@@ -1422,7 +1422,7 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 		}
 	}
 
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	pct := usage.PercentUsed
 	if pct <= 0 && usage.LimitTokens > 0 {
 		pct = float64(usage.UsedTokens) / float64(usage.LimitTokens) * 100
@@ -1440,7 +1440,7 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 		Bind(&cs.ContextHandle).
 		Height(28).
 		Padding(0, 7).
-		Radius(capyRadiusControl).
+		Radius(novaRadiusControl).
 		AlignItems(ui.Center).
 		Gap(5).
 		Tooltip("Context window usage").
@@ -1733,7 +1733,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 
 func renderAttachBar(c *ui.Context, st *state.AppState, cs *composerState, opts composerOptions) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	keyPrefix := opts.KeyPrefix
 	submitAttach := func() {
 		attachLocalFile(st, cs, opts.ThreadID, cs.AttachPathText)
@@ -1741,7 +1741,7 @@ func renderAttachBar(c *ui.Context, st *state.AppState, cs *composerState, opts 
 	ui.Row(c.Key(keyPrefix+"-attach-bar")).
 		FillWidth().
 		Padding(8, 10).
-		Radius(capyRadiusCard).
+		Radius(novaRadiusCard).
 		Background(tk.Card).
 		Border(0.5, tk.Border2).
 		AlignItems(ui.Center).
@@ -1759,7 +1759,7 @@ func renderAttachBar(c *ui.Context, st *state.AppState, cs *composerState, opts 
 			if OnPickAttachmentFile != nil {
 				browseBtn := ui.Button(c.Key(keyPrefix+"-attach-browse"), "Browse...").
 					Height(28).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					FontSize(12).
 					Disabled(cs.UploadingAttachment)
 				browseBtn.OnClick(func() {
@@ -1788,7 +1788,7 @@ func renderAttachBar(c *ui.Context, st *state.AppState, cs *composerState, opts 
 			}
 			addBtn := ui.Button(c.Key(keyPrefix+"-attach-add"), addLbl).
 				Height(28).
-				Radius(capyRadiusControl).
+				Radius(novaRadiusControl).
 				FontSize(12).
 				Disabled(cs.UploadingAttachment)
 			addBtn.OnClick(submitAttach)
@@ -1799,12 +1799,12 @@ func renderAttachBar(c *ui.Context, st *state.AppState, cs *composerState, opts 
 
 func renderEnvDraftPanel(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix, threadID string) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	ui.Column(c.Key(keyPrefix+"-env-panel")).
 		FillWidth().
 		Padding(10, 12).
 		Gap(6).
-		Radius(capyRadiusCard).
+		Radius(novaRadiusCard).
 		Background(tk.Card).
 		Border(0.5, tk.Border2).
 		Children(func() {
@@ -2012,12 +2012,12 @@ func renderMentionPopup(c *ui.Context, st *state.AppState, cs *composerState, ke
 		return
 	}
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	ui.Column(c.Key(keyPrefix+"-mention-pop")).
 		FillWidth().
 		Padding(6).
 		Gap(2).
-		Radius(capyRadiusCard).
+		Radius(novaRadiusCard).
 		Background(tk.Card).
 		Border(0.5, tk.Border2).
 		Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.08)).
@@ -2032,7 +2032,7 @@ func renderMentionPopup(c *ui.Context, st *state.AppState, cs *composerState, ke
 					FillWidth().
 					Height(28).
 					Padding(0, 8).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					AlignItems(ui.Center).
 					Justify(ui.SpaceBetween).
 					Gap(8).
@@ -2124,12 +2124,12 @@ func renderSlashPopup(c *ui.Context, st *state.AppState, cs *composerState, opts
 		return
 	}
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	ui.Column(c.Key(opts.KeyPrefix+"-slash-pop")).
 		FillWidth().
 		Padding(6).
 		Gap(2).
-		Radius(capyRadiusCard).
+		Radius(novaRadiusCard).
 		Background(tk.Card).
 		Border(0.5, tk.Border2).
 		Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.08)).
@@ -2141,7 +2141,7 @@ func renderSlashPopup(c *ui.Context, st *state.AppState, cs *composerState, opts
 					FillWidth().
 					Height(28).
 					Padding(0, 8).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					AlignItems(ui.Center).
 					Justify(ui.SpaceBetween).
 					Gap(8).
@@ -2739,7 +2739,7 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 	wsDisplay := truncateLabel(wsLabel, 24)
 	branchDisplay := truncateLabel(branch, 22)
 
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	return ui.Row(c.Key("composer-footer-"+threadID)).
 		FillWidth().
 		MinHeight(32).
@@ -2775,7 +2775,7 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 				wsBtn := ui.ButtonBase(c.Key("footer-workspace-"+threadID)).
 					Height(24).
 					Padding(0, 6).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					AlignItems(ui.Center).
 					Gap(4).
 					Shrink(1).
@@ -2882,7 +2882,7 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 				branchBtn := ui.ButtonBase(c.Key("footer-branch-"+threadID)).
 					Height(24).
 					Padding(0, 6).
-					Radius(capyRadiusControl).
+					Radius(novaRadiusControl).
 					AlignItems(ui.Center).
 					Gap(4).
 					Shrink(1).
@@ -2945,7 +2945,7 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 			diffChip := ui.ButtonBase(c.Key("footer-diffstat-"+threadID)).
 				Height(24).
 				Padding(0, 7).
-				Radius(capyRadiusControl).
+				Radius(novaRadiusControl).
 				AlignItems(ui.Center).
 				Gap(5).
 				Shrink(0).

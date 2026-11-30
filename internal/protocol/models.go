@@ -7,7 +7,7 @@ import (
 
 // --- Daemon & Bootstrap ---
 
-// DaemonInfo describes the running capyd process and its local endpoints.
+// DaemonInfo describes the running novad process and its local endpoints.
 type DaemonInfo struct {
 	Version         string    `json:"version"`
 	BuildID         string    `json:"buildId,omitempty"`
@@ -42,7 +42,7 @@ type HealthStatus struct {
 }
 
 // BootstrapConfig is passed from the desktop host to the UI or CLI to connect
-// to capyd with a freshly read bearer token or short-lived WS ticket.
+// to novad with a freshly read bearer token or short-lived WS ticket.
 type BootstrapConfig struct {
 	HTTPURL         string            `json:"httpUrl"`
 	WSURL           string            `json:"wsUrl"`
@@ -58,12 +58,12 @@ type BootstrapConfig struct {
 
 // --- Projects, Worktrees & Environment ---
 
-// Project represents a local repository/workspace collection managed by Capy.
+// Project represents a local repository/workspace collection managed by Nova.
 type Project struct {
 	ID            string        `json:"id"`
 	HostID        string        `json:"hostId,omitempty"`
 	Name          string        `json:"name"`
-	Code          string        `json:"code,omitempty"` // Prefix for thread/issue codes (e.g. "CAPY")
+	Code          string        `json:"code,omitempty"` // Prefix for thread/issue codes (e.g. "NOVA")
 	Description   string        `json:"description,omitempty"`
 	RootPath      string        `json:"rootPath"`
 	RepoIdentity  string        `json:"repoIdentity,omitempty"`
@@ -134,7 +134,7 @@ type EnvVar struct {
 	UpdatedAt time.Time   `json:"updatedAt"`
 }
 
-// Worktree represents a Capy-managed git worktree on disk.
+// Worktree represents a Nova-managed git worktree on disk.
 type Worktree struct {
 	ID            string     `json:"id"`
 	HostID        string     `json:"hostId,omitempty"`
@@ -270,11 +270,11 @@ type TodoItem struct {
 	Status string `json:"status"` // "pending" | "in_progress" | "completed" | "canceled"
 }
 
-// Thread is the core conversation & workspace entity (Capy "Jam").
+// Thread is the core conversation & workspace entity (Nova "Jam").
 type Thread struct {
 	ID                string          `json:"id"`
 	HostID            string          `json:"hostId,omitempty"`
-	Code              string          `json:"code,omitempty"` // e.g. "CAPY-42"
+	Code              string          `json:"code,omitempty"` // e.g. "NOVA-42"
 	Kind              ThreadKind      `json:"kind"`
 	ProjectID         string          `json:"projectId,omitempty"`
 	ParentThreadID    string          `json:"parentThreadId,omitempty"`
@@ -1129,7 +1129,7 @@ type Skill struct {
 	Content     string   `json:"content,omitempty"`
 }
 
-// MCPTransport identifies how Capy connects to an MCP server.
+// MCPTransport identifies how Nova connects to an MCP server.
 type MCPTransport string
 
 const (
@@ -1308,7 +1308,7 @@ const (
 	HostKindSandbox HostKind = "sandbox"
 )
 
-// HostTransport identifies how the local Hub connects to a Host's capyd daemon.
+// HostTransport identifies how the local Hub connects to a Host's novad daemon.
 type HostTransport string
 
 const (
@@ -1331,7 +1331,7 @@ const (
 	HostStatusError        HostStatus = "error"
 )
 
-// HostSSHConfig configures an SSH loopback tunnel (`ssh -N -L`) to a remote capyd.
+// HostSSHConfig configures an SSH loopback tunnel (`ssh -N -L`) to a remote novad.
 type HostSSHConfig struct {
 	Target          string `json:"target"`
 	Port            int    `json:"port,omitempty"`
@@ -1356,7 +1356,7 @@ type HostSandboxMeta struct {
 	Ephemeral      bool              `json:"ephemeral,omitempty"`
 }
 
-// Host describes a local, remote machine, or sandbox capyd daemon managed by the Hub.
+// Host describes a local, remote machine, or sandbox novad daemon managed by the Hub.
 // Raw auth tokens are never exposed in read models; only HasToken is returned.
 type Host struct {
 	ID              string            `json:"id"`
@@ -1391,7 +1391,7 @@ type Host struct {
 	UpdatedAt       time.Time         `json:"updatedAt"`
 }
 
-// HostPairCode represents a short-lived single-use code for pairing a remote capyd.
+// HostPairCode represents a short-lived single-use code for pairing a remote novad.
 type HostPairCode struct {
 	Code       string     `json:"code"`
 	HostID     string     `json:"hostId,omitempty"`
@@ -1411,8 +1411,8 @@ type TailscalePeer struct {
 	TailscaleIPs []string `json:"tailscaleIps,omitempty"`
 	OS           string   `json:"os,omitempty"`
 	Online       bool     `json:"online"`
-	CapyDetected bool     `json:"capyDetected,omitempty"`
-	CapyHostID   string   `json:"capyHostId,omitempty"`
+	NovaDetected bool     `json:"novaDetected,omitempty"`
+	NovaHostID   string   `json:"novaHostId,omitempty"`
 	HTTPURL      string   `json:"httpUrl,omitempty"`
 	WSURL        string   `json:"wsUrl,omitempty"`
 	Version      string   `json:"version,omitempty"`

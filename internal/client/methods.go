@@ -3,7 +3,7 @@ package client
 import (
 	"context"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 // --- 1. daemon.* ---

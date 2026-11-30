@@ -18,9 +18,9 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/netimage"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 // --- PaneFiles (Workspace + Drive file tree with ui.Outline) ---
@@ -288,11 +288,11 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 					}
 				})
 		})
-		hairlineH(c, capyStyle(p))
+		hairlineH(c, novaStyle(p))
 
 		// Optional inline New File bar
 		if fs.showNewFile {
-			tk := capyStyle(p)
+			tk := novaStyle(p)
 			ui.Row(c.Key("files-new-row-" + key)).
 				FillWidth().
 				Padding(6, 10).
@@ -448,7 +448,7 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 
 		// Optional Drive volumes footer strip
 		if len(st.DriveVolumes) > 0 {
-			tk := capyStyle(p)
+			tk := novaStyle(p)
 			hairlineH(c, tk)
 			ui.Column(c.Key("files-drive-foot-" + key)).
 				FillWidth().
@@ -493,7 +493,7 @@ func selectedAbsPath(fs *filesPaneState, rootPath string) string {
 }
 
 func renderGitStatusBadge(c *ui.Context, p theme.Palette, status string) {
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	fg := tk.Muted2
 	bg := tk.Secondary
 	switch status {
@@ -947,7 +947,7 @@ func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string,
 					m.loadFileContent(st, fs, tab, rootPath)
 				})
 		})
-		hairlineH(c, capyStyle(p))
+		hairlineH(c, novaStyle(p))
 
 		if fs.errMsg != "" {
 			ui.Row(c).FillWidth().Padding(6, 12).Background(p.DangerSoft).Children(func() {

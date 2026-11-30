@@ -17,34 +17,34 @@ import (
 	"strings"
 	"time"
 
-	"capy/internal/daemon/lifecycle"
-	"capy/internal/protocol"
+	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/protocol"
 )
 
 const (
-	remoteCapydDir    = "$HOME/.local/bin"
-	remoteCapydPath   = "$HOME/.local/bin/capyd"
-	remoteCapydData   = "$HOME/.capy-local"
-	remoteUploadGz    = "/tmp/capyd-bootstrap.gz"
+	remoteNovadDir    = "$HOME/.local/bin"
+	remoteNovadPath   = "$HOME/.local/bin/novad"
+	remoteNovadData   = "$HOME/.glitched-nova"
+	remoteUploadGz    = "/tmp/novad-bootstrap.gz"
 	base64ChunkLength = 48 * 1024 // stays safely below POSIX ARG_MAX
 )
 
 var (
-	// BootstrapHealthTimeout bounds how long BootstrapCapyd waits for /healthz.
+	// BootstrapHealthTimeout bounds how long BootstrapNovad waits for /healthz.
 	BootstrapHealthTimeout = 30 * time.Second
 	// BootstrapPollInterval is the delay between /healthz polls during bootstrap.
 	BootstrapPollInterval = 250 * time.Millisecond
 )
 
-// BootstrapCapyd uploads (when needed) and launches the headless Linux capyd
+// BootstrapNovad uploads (when needed) and launches the headless Linux novad
 // binary inside a running sandbox, waits until /healthz reports ready, and
-// returns the EndpointInfo HostManager uses to connect to capyd.
-func BootstrapCapyd(
+// returns the EndpointInfo HostManager uses to connect to novad.
+func BootstrapNovad(
 	ctx context.Context,
 	adapter Adapter,
 	creds map[string]string,
 	inst protocol.SandboxInstance,
-	capydBinaryPath string,
+	novadBinaryPath string,
 	remoteToken string,
 	port int,
 ) (EndpointInfo, error) {
@@ -56,60 +56,60 @@ func BootstrapCapyd(
 	}
 	remoteToken = strings.TrimSpace(remoteToken)
 	if remoteToken == "" {
-		return EndpointInfo{}, errors.New("remote token is required to bootstrap capyd")
+		return EndpointInfo{}, errors.New("remote token is required to bootstrap novad")
 	}
 	if port <= 0 {
-		port = DefaultCapydPort
+		port = DefaultNovadPort
 	}
 
-	// 1. Check whether capyd is already installed on the sandbox.
+	// 1. Check whether novad is already installed on the sandbox.
 	installed := false
 	probeRes, probeErr := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
-		Command:        `command -v capyd >/dev/null 2>&1 || [ -x "$HOME/.local/bin/capyd" ]`,
+		Command:        `command -v novad >/dev/null 2>&1 || [ -x "$HOME/.local/bin/novad" ]`,
 		TimeoutSeconds: 15,
 	})
 	if probeErr == nil && probeRes.ExitCode == 0 {
 		installed = true
 	}
 
-	// 2. Upload gzipped Linux capyd binary if missing (or explicit binary path was provided).
-	binPath := strings.TrimSpace(capydBinaryPath)
+	// 2. Upload gzipped Linux novad binary if missing (or explicit binary path was provided).
+	binPath := strings.TrimSpace(novadBinaryPath)
 	if !installed || binPath != "" {
 		if binPath == "" {
 			arch := normalizeLinuxArch(inst.Arch)
-			builtPath, err := BuildOrCacheLinuxCapyd(ctx, "", "", arch)
+			builtPath, err := BuildOrCacheLinuxNovad(ctx, "", "", arch)
 			if err != nil {
-				return EndpointInfo{}, fmt.Errorf("resolve headless Linux capyd binary: %w", err)
+				return EndpointInfo{}, fmt.Errorf("resolve headless Linux novad binary: %w", err)
 			}
 			binPath = builtPath
 		}
 
 		rawBin, err := os.ReadFile(binPath)
 		if err != nil {
-			return EndpointInfo{}, fmt.Errorf("read capyd binary %s: %w", binPath, err)
+			return EndpointInfo{}, fmt.Errorf("read novad binary %s: %w", binPath, err)
 		}
 		if len(rawBin) == 0 {
-			return EndpointInfo{}, fmt.Errorf("capyd binary %s is empty", binPath)
+			return EndpointInfo{}, fmt.Errorf("novad binary %s is empty", binPath)
 		}
 
 		gzData, err := gzipBytes(rawBin)
 		if err != nil {
-			return EndpointInfo{}, fmt.Errorf("compress capyd binary: %w", err)
+			return EndpointInfo{}, fmt.Errorf("compress novad binary: %w", err)
 		}
 
 		if err := uploadBootstrapArchive(ctx, adapter, creds, inst.ID, remoteUploadGz, gzData); err != nil {
-			return EndpointInfo{}, fmt.Errorf("upload capyd binary: %w", err)
+			return EndpointInfo{}, fmt.Errorf("upload novad binary: %w", err)
 		}
 
 		installCmd := fmt.Sprintf(
 			`mkdir -p %s %s && gzip -dc %s > %s.tmp && chmod 0755 %s.tmp && mv %s.tmp %s && rm -f %s %s.b64`,
-			remoteCapydDir,
-			remoteCapydData,
+			remoteNovadDir,
+			remoteNovadData,
 			shellQuote(remoteUploadGz),
-			remoteCapydPath,
-			remoteCapydPath,
-			remoteCapydPath,
-			remoteCapydPath,
+			remoteNovadPath,
+			remoteNovadPath,
+			remoteNovadPath,
+			remoteNovadPath,
 			shellQuote(remoteUploadGz),
 			shellQuote(remoteUploadGz),
 		)
@@ -118,10 +118,10 @@ func BootstrapCapyd(
 			TimeoutSeconds: 60,
 		})
 		if err != nil {
-			return EndpointInfo{}, fmt.Errorf("install capyd binary: %w", err)
+			return EndpointInfo{}, fmt.Errorf("install novad binary: %w", err)
 		}
 		if installRes.ExitCode != 0 {
-			return EndpointInfo{}, fmt.Errorf("install capyd failed (exit %d): %s", installRes.ExitCode, strings.TrimSpace(installRes.Stderr))
+			return EndpointInfo{}, fmt.Errorf("install novad failed (exit %d): %s", installRes.ExitCode, strings.TrimSpace(installRes.Stderr))
 		}
 	}
 
@@ -133,23 +133,23 @@ func BootstrapCapyd(
 		listenAddr = fmt.Sprintf("127.0.0.1:%d", port)
 	}
 
-	// 4. Write 0600 remote-token file and launch capyd detached with CAPY_REMOTE_TOKEN.
+	// 4. Write 0600 remote-token file and launch novad detached with NOVA_REMOTE_TOKEN.
 	// Using a 0600 token file avoids leaking the token in process argument lists while
-	// also setting CAPY_REMOTE_TOKEN in the exec env for adapters/tests that inspect Env.
+	// also setting NOVA_REMOTE_TOKEN in the exec env for adapters/tests that inspect Env.
 	tokenB64 := base64.StdEncoding.EncodeToString([]byte(remoteToken))
 	launchCmd := fmt.Sprintf(
 		`mkdir -p %s && umask 077 && printf '%%s' %s | base64 -d > %s/remote-token && chmod 600 %s/remote-token && `+
-			`CAPYD_BIN="$(command -v capyd 2>/dev/null || echo %s)" && `+
-			`nohup "$CAPYD_BIN" daemon --data-dir %s --listen %s --remote-token-file %s/remote-token >%s/capyd.log 2>&1 </dev/null &`,
-		remoteCapydData,
+			`NOVAD_BIN="$(command -v novad 2>/dev/null || echo %s)" && `+
+			`nohup "$NOVAD_BIN" daemon --data-dir %s --listen %s --remote-token-file %s/remote-token >%s/novad.log 2>&1 </dev/null &`,
+		remoteNovadData,
 		shellQuote(tokenB64),
-		remoteCapydData,
-		remoteCapydData,
-		remoteCapydPath,
-		remoteCapydData,
+		remoteNovadData,
+		remoteNovadData,
+		remoteNovadPath,
+		remoteNovadData,
 		shellQuote(listenAddr),
-		remoteCapydData,
-		remoteCapydData,
+		remoteNovadData,
+		remoteNovadData,
 	)
 	startRes, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
 		Command: launchCmd,
@@ -160,10 +160,10 @@ func BootstrapCapyd(
 		Detached:       true,
 	})
 	if err != nil {
-		return EndpointInfo{}, fmt.Errorf("start capyd inside sandbox: %w", err)
+		return EndpointInfo{}, fmt.Errorf("start novad inside sandbox: %w", err)
 	}
 	if startRes.ExitCode != 0 {
-		return EndpointInfo{}, fmt.Errorf("start capyd failed (exit %d): %s", startRes.ExitCode, strings.TrimSpace(startRes.Stderr))
+		return EndpointInfo{}, fmt.Errorf("start novad failed (exit %d): %s", startRes.ExitCode, strings.TrimSpace(startRes.Stderr))
 	}
 
 	// 5. Resolve sandbox endpoint (loopback port, provider HTTPS/WSS proxy, or SSH tunnel).
@@ -172,33 +172,33 @@ func BootstrapCapyd(
 		return EndpointInfo{}, fmt.Errorf("resolve sandbox endpoint for port %d: %w", port, err)
 	}
 
-	// 6. Wait for capyd /healthz readiness.
-	if err := waitForCapydHealth(ctx, adapter, creds, inst.ID, ep, port); err != nil {
-		return EndpointInfo{}, fmt.Errorf("wait for capyd /healthz: %w", err)
+	// 6. Wait for novad /healthz readiness.
+	if err := waitForNovadHealth(ctx, adapter, creds, inst.ID, ep, port); err != nil {
+		return EndpointInfo{}, fmt.Errorf("wait for novad /healthz: %w", err)
 	}
 
 	return ep, nil
 }
 
-// BuildOrCacheLinuxCapyd builds a static headless Linux capyd binary using
-// `GOOS=linux GOARCH=<arch> CGO_ENABLED=0 go build -ldflags="-s -w" ./cmd/capyd`
-// and caches it under cacheDir (defaulting to os.TempDir()/capy-bootstrap-cache).
-func BuildOrCacheLinuxCapyd(ctx context.Context, repoDir, cacheDir, arch string) (string, error) {
+// BuildOrCacheLinuxNovad builds a static headless Linux novad binary using
+// `GOOS=linux GOARCH=<arch> CGO_ENABLED=0 go build -ldflags="-s -w" ./cmd/novad`
+// and caches it under cacheDir (defaulting to os.TempDir()/nova-bootstrap-cache).
+func BuildOrCacheLinuxNovad(ctx context.Context, repoDir, cacheDir, arch string) (string, error) {
 	arch = normalizeLinuxArch(arch)
 	if strings.TrimSpace(cacheDir) == "" {
-		cacheDir = filepath.Join(os.TempDir(), "capy-bootstrap-cache")
+		cacheDir = filepath.Join(os.TempDir(), "nova-bootstrap-cache")
 	}
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		return "", fmt.Errorf("create capyd cache dir: %w", err)
+		return "", fmt.Errorf("create novad cache dir: %w", err)
 	}
 
-	outPath := filepath.Join(cacheDir, fmt.Sprintf("capyd-linux-%s", arch))
+	outPath := filepath.Join(cacheDir, fmt.Sprintf("novad-linux-%s", arch))
 	if st, err := os.Stat(outPath); err == nil && st.Size() > 0 {
 		return outPath, nil
 	}
 
 	tmpPath := outPath + ".tmp"
-	cmd := exec.CommandContext(ctx, "go", "build", "-ldflags=-s -w", "-o", tmpPath, "./cmd/capyd")
+	cmd := exec.CommandContext(ctx, "go", "build", "-ldflags=-s -w", "-o", tmpPath, "./cmd/novad")
 	if strings.TrimSpace(repoDir) != "" {
 		cmd.Dir = repoDir
 	}
@@ -210,11 +210,11 @@ func BuildOrCacheLinuxCapyd(ctx context.Context, repoDir, cacheDir, arch string)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		_ = os.Remove(tmpPath)
-		return "", fmt.Errorf("cross-compile linux/%s capyd: %w: %s", arch, err, strings.TrimSpace(string(output)))
+		return "", fmt.Errorf("cross-compile linux/%s novad: %w: %s", arch, err, strings.TrimSpace(string(output)))
 	}
 	if err := os.Rename(tmpPath, outPath); err != nil {
 		_ = os.Remove(tmpPath)
-		return "", fmt.Errorf("finalize cached capyd binary: %w", err)
+		return "", fmt.Errorf("finalize cached novad binary: %w", err)
 	}
 	return outPath, nil
 }
@@ -277,7 +277,7 @@ func uploadBootstrapArchive(
 	return nil
 }
 
-func waitForCapydHealth(
+func waitForNovadHealth(
 	ctx context.Context,
 	adapter Adapter,
 	creds map[string]string,

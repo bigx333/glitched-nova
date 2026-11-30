@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 // TokenByteLen is the raw CSPRNG byte length of each IPC bearer token (32 bytes = 64 hex chars).
@@ -298,13 +298,13 @@ func WriteRemoteToken(path, token string) error {
 }
 
 // ReadRemoteToken resolves a remote daemon bearer token from filePath when provided,
-// or falls back to the CAPY_REMOTE_TOKEN environment variable when filePath is empty.
+// or falls back to the NOVA_REMOTE_TOKEN environment variable when filePath is empty.
 func ReadRemoteToken(filePath string) (string, error) {
 	return ReadRemoteTokenWithEnv(filePath, EnvRemoteToken)
 }
 
 // ReadRemoteTokenWithEnv resolves a remote daemon bearer token from filePath when
-// non-empty, or otherwise from the named environment variable (defaulting to CAPY_REMOTE_TOKEN).
+// non-empty, or otherwise from the named environment variable (defaulting to NOVA_REMOTE_TOKEN).
 func ReadRemoteTokenWithEnv(filePath, envVar string) (string, error) {
 	filePath = strings.TrimSpace(filePath)
 	if filePath != "" {
@@ -334,7 +334,7 @@ func HashToken(token string) string {
 }
 
 // GeneratePairingCode creates a human-friendly CSPRNG pairing code formatted as
-// "CAPY-XXXX-XXXX" (using an unambiguous 32-character alphabet) with the given TTL.
+// "NOVA-XXXX-XXXX" (using an unambiguous 32-character alphabet) with the given TTL.
 // If ttl <= 0, DefaultPairingCodeTTL (10 minutes) is used.
 func GeneratePairingCode(ttl time.Duration) (PairingCode, error) {
 	if ttl <= 0 {
@@ -351,7 +351,7 @@ func GeneratePairingCode(ttl time.Duration) (PairingCode, error) {
 	}
 	now := time.Now().UTC()
 	return PairingCode{
-		Code:      fmt.Sprintf("CAPY-%s-%s", string(chars[:4]), string(chars[4:])),
+		Code:      fmt.Sprintf("NOVA-%s-%s", string(chars[:4]), string(chars[4:])),
 		CreatedAt: now,
 		ExpiresAt: now.Add(ttl),
 	}, nil

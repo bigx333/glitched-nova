@@ -240,7 +240,7 @@ type ThreadLayout struct {
 	LastSideTabs   []PaneTab `json:"lastSideTabs,omitempty"`
 }
 
-// DefaultThreadLayout constructs Capy's signature initial thread workspace:
+// DefaultThreadLayout constructs Nova's signature initial thread workspace:
 // a left "main" leaf with a pinned Chat tab and a right "side" inspector leaf
 // with Overview, Diffs, and Files tabs.
 func DefaultThreadLayout(threadID string) *ThreadLayout {

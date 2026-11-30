@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 func TestTabHistoryReopenAndPin(t *testing.T) {
@@ -215,11 +215,11 @@ func TestRealtimeEventProjection(t *testing.T) {
 		Type: protocol.RealtimeDelta,
 		Delta: &protocol.DeltaEvent{
 			Seq: 13, Kind: protocol.DeltaTextDelta, ThreadID: "th-1", RunID: "run-1",
-			Text: &protocol.TextDelta{MessageID: "msg-1", Delta: "Capy!", Done: true},
+			Text: &protocol.TextDelta{MessageID: "msg-1", Delta: "Nova!", Done: true},
 		},
 	})
 	msgs := st.MessagesFor("th-1")
-	if len(msgs) != 1 || msgs[0].Text != "Hello Capy!" || msgs[0].Status != "complete" {
+	if len(msgs) != 1 || msgs[0].Text != "Hello Nova!" || msgs[0].Status != "complete" {
 		t.Fatalf("unexpected messages after text delta: %+v", msgs)
 	}
 

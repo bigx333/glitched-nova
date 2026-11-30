@@ -1,6 +1,6 @@
 // Package mcp implements the pure-Go stdio Model Context Protocol (MCP)
-// JSON-RPC 2.0 server (`capy mcp`) that exposes Capy-native tools to both
-// Claude Code and Codex CLI agents, authenticated via capyd's restricted
+// JSON-RPC 2.0 server (`nova mcp`) that exposes Nova-native tools to both
+// Claude Code and Codex CLI agents, authenticated via novad's restricted
 // ipc-token-agent token and pinned to the calling thread/project.
 package mcp
 
@@ -17,16 +17,16 @@ import (
 	"strings"
 	"sync"
 
-	"capy/internal/client"
-	"capy/internal/daemon/lifecycle"
-	"capy/internal/protocol"
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/protocol"
 )
 
 const (
-	// ProtocolVersion is the MCP specification revision advertised by capy-mcp.
+	// ProtocolVersion is the MCP specification revision advertised by nova mcp.
 	ProtocolVersion = "2025-03-26"
 	// ServerName is the MCP serverInfo.name advertised during initialize.
-	ServerName = "capy-mcp"
+	ServerName = "nova"
 	// ServerVersion is the MCP serverInfo.version advertised during initialize.
 	ServerVersion = "0.1.0"
 )
@@ -40,7 +40,7 @@ const (
 	JSONRPCInternalError  = -32603
 )
 
-// Config configures an in-process or stdio Capy MCP Server.
+// Config configures an in-process or stdio Nova MCP Server.
 type Config struct {
 	DataDir   string
 	ThreadID  string
@@ -130,7 +130,7 @@ func errInvalidArgs(format string, args ...any) error {
 }
 
 // Server implements a line-delimited stdio MCP JSON-RPC 2.0 server backed by
-// a connected capyd RPC client pinned to a thread/project context.
+// a connected novad RPC client pinned to a thread/project context.
 type Server struct {
 	dataDir   string
 	threadID  string
@@ -144,7 +144,7 @@ type Server struct {
 	tools     map[string]registeredTool
 }
 
-// NewServer constructs a Capy MCP Server with all built-in tools registered.
+// NewServer constructs a Nova MCP Server with all built-in tools registered.
 func NewServer(cfg Config) (*Server, error) {
 	in := cfg.In
 	if in == nil {
@@ -177,7 +177,7 @@ func (s *Server) Tools() []ToolDefinition {
 }
 
 // RunStdio reads daemon.json and ipc-token-agent from dataDir, connects an
-// agent-scoped client to capyd, and serves MCP JSON-RPC 2.0 over os.Stdin and
+// agent-scoped client to novad, and serves MCP JSON-RPC 2.0 over os.Stdin and
 // os.Stdout until EOF or ctx cancellation.
 func RunStdio(ctx context.Context, dataDir, threadID, projectID string) error {
 	return RunStdioWithIO(ctx, dataDir, threadID, projectID, os.Stdin, os.Stdout)
@@ -222,7 +222,7 @@ func RunStdioWithIO(ctx context.Context, dataDir, threadID, projectID string, in
 		return fmt.Errorf("mcp: init daemon client: %w", err)
 	}
 	if err := rpcClient.Connect(ctx); err != nil {
-		return fmt.Errorf("mcp: connect to capyd: %w", err)
+		return fmt.Errorf("mcp: connect to novad: %w", err)
 	}
 	defer func() { _ = rpcClient.Close() }()
 

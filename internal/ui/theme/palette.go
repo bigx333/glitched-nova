@@ -1,4 +1,4 @@
-// Package theme provides Capy's native macOS light and dark palettes,
+// Package theme provides Nova's native macOS light and dark palettes,
 // typography and geometry tokens, SF Symbol and loading-spinner helpers,
 // reusable pure-Go UI primitives, and procedural completion audio cues.
 package theme
@@ -10,7 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Exact Capy 0.10.0 shell & layout geometry constants (DIPs).
+// Exact Nova 0.10.0 shell & layout geometry constants (DIPs).
 const (
 	TabStripHeight        float32 = 40
 	TrafficLightInset     float32 = 76
@@ -28,7 +28,7 @@ const (
 	HairlineWidth         float32 = 0.5
 )
 
-// Palette defines Capy's semantic color tokens for both Light and Dark modes.
+// Palette defines Nova's semantic color tokens for both Light and Dark modes.
 type Palette struct {
 	Dark bool
 
@@ -98,13 +98,13 @@ type Palette struct {
 	InverseText ui.Color
 }
 
-// DefaultLightAccent is Capy 0.10.0's electric indigo-blue accent for Light mode (--primary).
+// DefaultLightAccent is Nova 0.10.0's electric indigo-blue accent for Light mode (--primary).
 var DefaultLightAccent = ui.Hex("#3B5DE8")
 
-// DefaultDarkAccent is Capy 0.10.0's electric indigo-blue accent for Dark mode (--primary).
+// DefaultDarkAccent is Nova 0.10.0's electric indigo-blue accent for Dark mode (--primary).
 var DefaultDarkAccent = ui.Hex("#456AF6")
 
-// LightPalette builds Capy 0.10.0's exact Light sRGB palette with an optional accent override.
+// LightPalette builds Nova 0.10.0's exact Light sRGB palette with an optional accent override.
 func LightPalette(accent ui.Color) Palette {
 	if accent == (ui.Color{}) {
 		accent = DefaultLightAccent
@@ -172,7 +172,7 @@ func LightPalette(accent ui.Color) Palette {
 	}
 }
 
-// DarkPalette builds Capy 0.10.0's exact Dark sRGB palette with an optional accent override.
+// DarkPalette builds Nova 0.10.0's exact Dark sRGB palette with an optional accent override.
 func DarkPalette(accent ui.Color) Palette {
 	accentInk := ui.Hex("#7699FB")
 	if accent == (ui.Color{}) {
@@ -243,7 +243,7 @@ func DarkPalette(accent ui.Color) Palette {
 	}
 }
 
-// Current derives Capy's Palette from the active ui.Context theme.
+// Current derives Nova's Palette from the active ui.Context theme.
 func Current(c *ui.Context) Palette {
 	if c == nil {
 		return LightPalette(ui.Color{})
@@ -259,7 +259,7 @@ func Current(c *ui.Context) Palette {
 }
 
 // ApplyTheme configures MyGo v0.10.0's ui.Theme on c for the requested mode and
-// accent, enables themed popover menus, and returns the resulting Capy Palette.
+// accent, enables themed popover menus, and returns the resulting Nova Palette.
 func ApplyTheme(c *ui.Context, dark bool, accent ui.Color) Palette {
 	var p Palette
 	if dark {

@@ -12,11 +12,11 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/browse"
-	"capy/internal/browsermcp"
-	"capy/internal/ui/panes"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/browse"
+	"glitched-nova/internal/browsermcp"
+	"glitched-nova/internal/ui/panes"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 type fakeBrowsePage struct {
@@ -364,10 +364,10 @@ func TestAgentBrowser_AllToolsAndTabLeasing(t *testing.T) {
 	emailRef := extractRef(t, clickRep.Text, `textbox "Email"`)
 	typeRep, err := callBrowserTool(t, ab, ctxA, "browser_type", map[string]any{
 		"ref":    emailRef,
-		"text":   "alice@capy.local",
+		"text":   "alice@nova.local",
 		"submit": true,
 	})
-	if err != nil || !strings.Contains(typeRep.Text, "typed=alice@capy.local submit=true") {
+	if err != nil || !strings.Contains(typeRep.Text, "typed=alice@nova.local submit=true") {
 		t.Fatalf("browser_type = (%q, %v)", typeRep.Text, err)
 	}
 

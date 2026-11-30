@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/ui/state"
+	"glitched-nova/internal/ui/state"
 )
 
 // defaultShortcutSpecs maps every global shell action ID (matching Settings'
@@ -40,7 +40,7 @@ var defaultShortcutSpecs = map[string]string{
 	"request.allow":       "Cmd+Enter",
 }
 
-// DefaultShortcutBindings returns a copy of Capy's default action-to-shortcut
+// DefaultShortcutBindings returns a copy of Nova's default action-to-shortcut
 // binding table matching Settings' shortcut action IDs.
 func DefaultShortcutBindings() map[string]string {
 	out := make(map[string]string, len(defaultShortcutSpecs))
@@ -216,7 +216,7 @@ func ResolveShortcut(st *state.AppState, action string) (ui.Modifiers, ui.Key, b
 	return 0, ui.KeyUnknown, false
 }
 
-// HandleGlobalShortcuts dynamically binds Capy's macOS keyboard shortcuts from
+// HandleGlobalShortcuts dynamically binds Nova's macOS keyboard shortcuts from
 // st.Preferences.Shortcuts (falling back to defaultShortcutSpecs) so rebinding
 // a shortcut in Settings immediately takes effect in RootView.
 func HandleGlobalShortcuts(c *ui.Context, st *state.AppState) {

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const (
@@ -17,14 +17,14 @@ const (
 	clarifyPollInterval   = 100 * time.Millisecond
 )
 
-// registerOrchestrationTools registers the extended Capy orchestration,
+// registerOrchestrationTools registers the extended Nova orchestration,
 // clarify-takeover, captain/subagent, thread, PR, automation, wait, and
 // memory-supersede MCP tools.
 func (s *Server) registerOrchestrationTools() {
 	// --- Interactive Clarification & Agent Messaging ---
 	s.registerTool(
-		"capy_clarify_questions",
-		"Ask the user structured multiple-choice clarification questions via Capy's Clarify takeover card and wait for their answers.",
+		"nova_clarify_questions",
+		"Ask the user structured multiple-choice clarification questions via Nova's Clarify takeover card and wait for their answers.",
 		objSchema(map[string]any{
 			"title":       strSchema("Optional takeover card title. Defaults to 'Clarification needed'."),
 			"description": strSchema("Optional short context explaining why clarification is needed."),
@@ -52,7 +52,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"capy_message_agent",
+		"nova_message_agent",
 		"Send a message to another agent thread, or omit 'to' to report status upward to this thread's parent/Captain.",
 		objSchema(map[string]any{
 			"to":       strSchema("Target thread ID or code. Omit to report upward to this thread's parent or Captain."),
@@ -66,7 +66,7 @@ func (s *Server) registerOrchestrationTools() {
 
 	// --- Captain Management ---
 	s.registerTool(
-		"capy_captain_create",
+		"nova_captain_create",
 		"Create a new persistent Captain thread to coordinate a Crew of worker threads.",
 		objSchema(map[string]any{
 			"name":         strSchema("Captain display name / title."),
@@ -89,8 +89,8 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"capy_captain_list",
-		"List all Captains in Capy, optionally filtered by a search query.",
+		"nova_captain_list",
+		"List all Captains in Nova, optionally filtered by a search query.",
 		objSchema(map[string]any{
 			"search": strSchema("Optional substring filter over Captain name, alias, description, or code."),
 			"query":  strSchema("Alias for search."),
@@ -99,7 +99,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"capy_captain_status",
+		"nova_captain_status",
 		"Inspect fleet health, crew counts by status, crew roster, and token usage for a Captain (defaults to 'this').",
 		objSchema(map[string]any{
 			"captain": strSchema("Captain thread ID, code, alias, name, or 'this'. Defaults to 'this'."),
@@ -108,7 +108,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"capy_crew_remove",
+		"nova_crew_remove",
 		"Detach one or more crew threads from the current Captain's crew.",
 		objSchema(map[string]any{
 			"thread_id":  strSchema("Single crew thread ID to detach."),
@@ -122,14 +122,14 @@ func (s *Server) registerOrchestrationTools() {
 
 	// --- Subagent Lifecycle ---
 	s.registerTool(
-		"capy_subagent_list",
+		"nova_subagent_list",
 		"List direct child subagent threads spawned under the current thread.",
 		objSchema(map[string]any{}),
 		s.handleSubagentList,
 	)
 
 	s.registerTool(
-		"capy_subagent_create",
+		"nova_subagent_create",
 		"Spawn a child subagent thread under the current thread and optionally start it immediately with a prompt.",
 		objSchema(map[string]any{
 			"title":           strSchema("Title for the subagent thread."),
@@ -155,7 +155,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"capy_subagent_stop",
+		"nova_subagent_stop",
 		"Stop one, selected, or all direct child subagent threads of the current thread.",
 		objSchema(map[string]any{
 			"thread_id":  strSchema("Single child subagent thread ID to stop."),
@@ -170,8 +170,8 @@ func (s *Server) registerOrchestrationTools() {
 
 	// --- Thread Management ---
 	s.registerTool(
-		"capy_thread_list",
-		"List Capy threads with optional host, project, captain, kind, status, or search filters.",
+		"nova_thread_list",
+		"List Nova threads with optional host, project, captain, kind, status, or search filters.",
 		objSchema(map[string]any{
 			"host_id":           strSchema("Optional host ID filter (e.g. 'local', a machine host ID, or a sandbox host ID)."),
 			"hostId":            strSchema("Alias for host_id."),
@@ -194,7 +194,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"capy_thread_get",
+		"nova_thread_get",
 		"Read metadata (and optionally recent messages) for a thread. Defaults to the current thread ('this').",
 		objSchema(map[string]any{
 			"thread_id":        strSchema("Thread ID or 'this'. Defaults to the current thread."),
@@ -208,7 +208,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"capy_thread_rename",
+		"nova_thread_rename",
 		"Rename a thread (defaults to the current thread 'this') and mark its title as custom.",
 		objSchema(map[string]any{
 			"thread_id": strSchema("Thread ID or 'this'. Defaults to the current thread."),
@@ -219,7 +219,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"capy_thread_archive",
+		"nova_thread_archive",
 		"Archive (or unarchive) a thread. Defaults to archiving the current thread ('this').",
 		objSchema(map[string]any{
 			"thread_id": strSchema("Thread ID or 'this'. Defaults to the current thread."),
@@ -231,7 +231,7 @@ func (s *Server) registerOrchestrationTools() {
 
 	// --- Async Wait ---
 	s.registerTool(
-		"capy_wait",
+		"nova_wait",
 		"Wait for specified thread(s) to settle or need attention (return_when: 'any' | 'all'), or sleep for duration_seconds.",
 		objSchema(map[string]any{
 			"thread_ids":       strArraySchema("Thread IDs to wait on. Omit with duration_seconds for a timed wait."),
@@ -247,7 +247,7 @@ func (s *Server) registerOrchestrationTools() {
 
 	// --- Pull Requests ---
 	s.registerTool(
-		"capy_pr_list",
+		"nova_pr_list",
 		"List GitHub pull requests for the current project or repository.",
 		objSchema(map[string]any{
 			"project_id": strSchema("Project ID filter. Defaults to the current project."),
@@ -262,7 +262,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"capy_pr_overview",
+		"nova_pr_overview",
 		"Read pull request overview, metadata, review decision, and diff stats by PR number.",
 		objSchema(map[string]any{
 			"number":         intMinSchema("Pull request number.", 1),
@@ -276,7 +276,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"capy_pr_checks",
+		"nova_pr_checks",
 		"List CI checks for a pull request along with an aggregate verdict (green, failed, running, none, no_pass).",
 		objSchema(map[string]any{
 			"number":         intMinSchema("Pull request number.", 1),
@@ -290,7 +290,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"capy_pr_comments",
+		"nova_pr_comments",
 		"List issue and inline review comments on a pull request.",
 		objSchema(map[string]any{
 			"number":         intMinSchema("Pull request number.", 1),
@@ -304,7 +304,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"capy_pr_comment",
+		"nova_pr_comment",
 		"Post a top-level or inline review comment on a pull request.",
 		objSchema(map[string]any{
 			"number":    intMinSchema("Pull request number.", 1),
@@ -320,8 +320,8 @@ func (s *Server) registerOrchestrationTools() {
 
 	// --- Automations ---
 	s.registerTool(
-		"capy_automation_list",
-		"List configured Capy automations for the current project or globally.",
+		"nova_automation_list",
+		"List configured Nova automations for the current project or globally.",
 		objSchema(map[string]any{
 			"project_id": strSchema("Project ID filter. Defaults to the current project."),
 			"projectId":  strSchema("Alias for project_id."),
@@ -330,8 +330,8 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"capy_automation_create",
-		"Propose/create a scheduled or manual Capy automation. Defaults to enabled=false so a human can review and enable it.",
+		"nova_automation_create",
+		"Propose/create a scheduled or manual Nova automation. Defaults to enabled=false so a human can review and enable it.",
 		objSchema(map[string]any{
 			"name":        strSchema("Automation display name."),
 			"prompt":      strSchema("Task prompt executed when the automation runs."),
@@ -352,8 +352,8 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"capy_automation_trigger",
-		"Manually trigger an existing Capy automation by ID.",
+		"nova_automation_trigger",
+		"Manually trigger an existing Nova automation by ID.",
 		objSchema(map[string]any{
 			"id": strSchema("Automation ID to trigger."),
 		}, "id"),
@@ -362,11 +362,11 @@ func (s *Server) registerOrchestrationTools() {
 
 	// --- Memory Supersede ---
 	s.registerTool(
-		"capy_memory_supersede",
+		"nova_memory_supersede",
 		"Mark an existing memory topic as superseded by a permanent rules/docs file and optionally retire (soft-forget) it.",
 		objSchema(map[string]any{
 			"id":            strSchema("Memory topic ID to supersede."),
-			"superseded_by": strSchema("Repository rules/instructions file path that now owns this rule (e.g. 'AGENTS.md' or '.capy/rules/auth.md')."),
+			"superseded_by": strSchema("Repository rules/instructions file path that now owns this rule (e.g. 'AGENTS.md' or '.nova/rules/auth.md')."),
 			"supersededBy":  strSchema("Alias for superseded_by."),
 			"rules_file":    strSchema("Alias for superseded_by."),
 			"retire":        boolSchema("Soft-forget the superseded memory topic so it no longer loads into context (defaults to true)."),
@@ -518,7 +518,7 @@ func (s *Server) handleClarifyQuestions(ctx context.Context, raw json.RawMessage
 		Kind:        protocol.RequestKindClarify,
 		Title:       title,
 		Description: strings.TrimSpace(args.Description),
-		ToolName:    "capy_clarify_questions",
+		ToolName:    "nova_clarify_questions",
 		Questions:   questions,
 	})
 	if err != nil {
@@ -1699,7 +1699,7 @@ func (s *Server) handleAutomationCreate(ctx context.Context, raw json.RawMessage
 		return nil, err
 	}
 
-	// Per Capy convention, agent-created automations default to enabled=false for human approval.
+	// Per Nova convention, agent-created automations default to enabled=false for human approval.
 	enabled := false
 	if args.Enabled != nil {
 		enabled = *args.Enabled

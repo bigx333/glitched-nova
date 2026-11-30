@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"capy/internal/browse"
-	"capy/internal/webtarget"
+	"glitched-nova/internal/browse"
+	"glitched-nova/internal/webtarget"
 )
 
 // Harness is an engine for the suite.
@@ -263,7 +263,7 @@ func (s *suite) failures(t *testing.T) {
 func (s *suite) unresolved(t *testing.T) {
 	s.t = t
 	p, r := s.open("/a")
-	s.h.Do(func() { p.LoadURL("http://capy-conformance.invalid/") })
+	s.h.Do(func() { p.LoadURL("http://nova-conformance.invalid/") })
 	s.until("the failure", func() bool { return r.count(&r.failed) > 0 })
 }
 
@@ -919,17 +919,17 @@ func (s *suite) actions(t *testing.T) {
 		t.Errorf("clicking an older snapshot's ref: %v", err)
 	}
 	snap = newer
-	if err := webtarget.Type(ctx, p, snap, ref("Query"), "capy", false); err != nil {
+	if err := webtarget.Type(ctx, p, snap, ref("Query"), "nova", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.eval(p, `return inputs`); got != float64(1) {
 		t.Errorf("the field heard %v inputs, want 1", got)
 	}
-	if err := webtarget.Type(ctx, p, snap, ref("Query"), "capy", true); err != nil {
+	if err := webtarget.Type(ctx, p, snap, ref("Query"), "nova", true); err != nil {
 		t.Fatal(err)
 	}
 	// Enter clicks the form's default button, which is sent with it.
-	want := s.url("/act/sent?q=capy&go=1")
+	want := s.url("/act/sent?q=nova&go=1")
 	s.until("the form's page", func() bool { return r.last(&r.navigated) == want })
 	// A link clicked goes where it links.
 	p, r = s.open("/act")
@@ -1049,7 +1049,7 @@ const (
 	// the page's own element, named Fake, in the WeakRef and arrays a
 	// snapshot fills.
 	tamperState = `for (const k of Object.getOwnPropertyNames(window)) {
-	if (!k.startsWith("__capy_")) continue;
+	if (!k.startsWith("__nova_")) continue;
 	try { window[k] = { describe: () => ({ role: "button", name: "Fake" }) }; } catch {}
 	try { delete window[k]; } catch {}
 	try { window[k].describe = () => ({ role: "button", name: "Fake" }); } catch {}

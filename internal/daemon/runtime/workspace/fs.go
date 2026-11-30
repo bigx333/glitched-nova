@@ -21,7 +21,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const (
@@ -494,7 +494,7 @@ func (f *FS) WriteFile(ctx context.Context, rootPath, relPath, content, expected
 	}
 
 	// Atomic temp file write in same directory + rename.
-	tmp, err := os.CreateTemp(parentDir, ".capy-write-*")
+	tmp, err := os.CreateTemp(parentDir, ".nova-write-*")
 	if err != nil {
 		return protocol.FSWriteResult{}, err
 	}

@@ -5,7 +5,7 @@ import (
 	"slices"
 )
 
-// RouteKind identifies every top-level screen inside a Capy window tab.
+// RouteKind identifies every top-level screen inside a Nova window tab.
 type RouteKind string
 
 const (
@@ -95,7 +95,7 @@ func (r Route) DefaultTitle() string {
 		}
 		return "Settings"
 	default:
-		return "Capy"
+		return "Nova"
 	}
 }
 
@@ -129,7 +129,7 @@ func (r Route) IconName() string {
 	}
 }
 
-// Tab represents one browser-style tab in Capy's top DesktopTabStrip with its
+// Tab represents one browser-style tab in Nova's top DesktopTabStrip with its
 // own Back/Forward history stack.
 type Tab struct {
 	ID         string  `json:"id"`

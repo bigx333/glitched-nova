@@ -1,4 +1,4 @@
-// Package pty manages local pseudo-terminal (PTY) shell sessions for capyd.
+// Package pty manages local pseudo-terminal (PTY) shell sessions for novad.
 //
 // It uses github.com/creack/pty to spawn isolated login shells with a sanitized
 // environment, maintains a 1 MiB sequenced replay ring buffer per session,
@@ -27,7 +27,7 @@ import (
 	creackpty "github.com/creack/pty"
 	"github.com/google/uuid"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const (
@@ -65,7 +65,7 @@ var (
 // github.com/egoist/mygo/plugins/terminal Mirror when libghostty-vt is loaded by
 // the desktop host). Because plugins/terminal imports mygo/ui and loads a native
 // dylib, internal/daemon/runtime/pty keeps it strictly behind this interface so
-// standalone capyd and headless tests stay 100% pure Go.
+// standalone novad and headless tests stay 100% pure Go.
 type FrameMirror interface {
 	Feed(data []byte)
 	Resize(cols, rows int)

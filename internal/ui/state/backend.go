@@ -1,4 +1,4 @@
-// Package state manages Capy's persistent UI state, window tabs, sidebar
+// Package state manages Nova's persistent UI state, window tabs, sidebar
 // configuration, recursive binary-split tiling trees, domain caches, realtime
 // event projection, and daemon backend abstraction.
 //
@@ -9,13 +9,13 @@ import (
 	"context"
 	"errors"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 // ErrBackendUnavailable is returned by BaseBackend stubs when no daemon client is wired.
 var ErrBackendUnavailable = errors.New("backend unavailable")
 
-// Backend abstracts local capyd RPC calls so UI packages compile and test
+// Backend abstracts local novad RPC calls so UI packages compile and test
 // cleanly against either the real internal/client or an in-memory mock.
 type Backend interface {
 	// Call invokes an arbitrary daemon RPC method for specialized/extension flows.

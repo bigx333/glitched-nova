@@ -5,12 +5,12 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/ui/theme"
 )
 
-// capyTokens holds Capy 0.10.0 exact sRGB sub-surface, hairline, foreground,
+// novaTokens holds Nova 0.10.0 exact sRGB sub-surface, hairline, foreground,
 // semantic, and diff tokens derived from the active Light/Dark theme.Palette.
-type capyTokens struct {
+type novaTokens struct {
 	Dark bool
 
 	// Surfaces
@@ -51,14 +51,14 @@ type capyTokens struct {
 }
 
 const (
-	capyRadiusControl float32 = 6
-	capyRadiusCard    float32 = 8
-	capyRadiusPanel   float32 = 12
+	novaRadiusControl float32 = 6
+	novaRadiusCard    float32 = 8
+	novaRadiusPanel   float32 = 12
 )
 
-func capyStyle(p theme.Palette) capyTokens {
+func novaStyle(p theme.Palette) novaTokens {
 	if p.Dark {
-		return capyTokens{
+		return novaTokens{
 			Dark: true,
 
 			Card:           ui.Hex("#1A1A1B"),
@@ -93,7 +93,7 @@ func capyStyle(p theme.Palette) capyTokens {
 			DiffDelWash: ui.Hex("#2B2222"),
 		}
 	}
-	return capyTokens{
+	return novaTokens{
 		Dark: false,
 
 		Card:           ui.Hex("#FFFFFF"),
@@ -129,8 +129,8 @@ func capyStyle(p theme.Palette) capyTokens {
 	}
 }
 
-func applyCardChrome(el ui.Element, tk capyTokens) ui.Element {
-	el.Radius(capyRadiusCard).
+func applyCardChrome(el ui.Element, tk novaTokens) ui.Element {
+	el.Radius(novaRadiusCard).
 		Background(tk.Card).
 		Border(0.5, tk.CardBorder)
 	if tk.Dark {
@@ -141,14 +141,14 @@ func applyCardChrome(el ui.Element, tk capyTokens) ui.Element {
 	return el
 }
 
-func applyComposerElevation(el ui.Element, tk capyTokens) ui.Element {
+func applyComposerElevation(el ui.Element, tk novaTokens) ui.Element {
 	if tk.Dark {
 		return el.Shadow(0, 3, 10, 0, ui.RGBA(0, 0, 0, 0.18))
 	}
 	return el.Shadow(0, 4, 12, 0, ui.RGBA(0, 0, 0, 0.04))
 }
 
-func hairlineDivider(c *ui.Context, tk capyTokens) ui.Element {
+func hairlineDivider(c *ui.Context, tk novaTokens) ui.Element {
 	return ui.Box(c).FillWidth().Height(0.5).Background(tk.Border1).Shrink(0)
 }
 

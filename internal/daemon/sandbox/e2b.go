@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const (
@@ -148,9 +148,9 @@ func (a *E2BAdapter) Create(ctx context.Context, creds map[string]string, params
 	if timeout <= 0 {
 		timeout = 300
 	}
-	meta := mergeLabels(params.Labels, "capy.size", strings.TrimSpace(params.Size))
+	meta := mergeLabels(params.Labels, "nova.size", strings.TrimSpace(params.Size))
 	if name := strings.TrimSpace(params.Name); name != "" {
-		meta["capy.name"] = name
+		meta["nova.name"] = name
 	}
 
 	reqBody := e2bCreateRequest{
@@ -371,7 +371,7 @@ func (a *E2BAdapter) Endpoint(_ context.Context, creds map[string]string, id str
 		return EndpointInfo{}, errors.New("sandbox ID is required")
 	}
 	if port <= 0 {
-		port = DefaultCapydPort
+		port = DefaultNovadPort
 	}
 
 	sess := a.getSession(id)
@@ -445,7 +445,7 @@ func (a *E2BAdapter) forgetSession(id string) {
 }
 
 func (a *E2BAdapter) toInstance(sb e2bSandbox) protocol.SandboxInstance {
-	name := strings.TrimSpace(sb.Metadata["capy.name"])
+	name := strings.TrimSpace(sb.Metadata["nova.name"])
 	if name == "" {
 		name = strings.TrimSpace(sb.Alias)
 	}
@@ -467,7 +467,7 @@ func (a *E2BAdapter) toInstance(sb e2bSandbox) protocol.SandboxInstance {
 		ProviderID:   protocol.SandboxProviderE2B,
 		Name:         name,
 		State:        normalizeE2BState(sb.State),
-		Size:         sb.Metadata["capy.size"],
+		Size:         sb.Metadata["nova.size"],
 		Image:        sb.TemplateID,
 		Platform:     "linux",
 		Arch:         "amd64",

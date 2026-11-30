@@ -10,10 +10,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"capy/internal/daemon/hosts"
-	"capy/internal/daemon/orchestrator"
-	"capy/internal/daemon/runtime/pty"
-	"capy/internal/protocol"
+	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/orchestrator"
+	"glitched-nova/internal/daemon/runtime/pty"
+	"glitched-nova/internal/protocol"
 )
 
 // --- 12. terminal.* ---

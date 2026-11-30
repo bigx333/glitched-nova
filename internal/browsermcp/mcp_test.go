@@ -53,7 +53,7 @@ func session(t *testing.T, call Call) func(msg string) map[string]any {
 // for one on macOS, whose socket paths end at 104 bytes.
 func socketDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "capy")
+	dir, err := os.MkdirTemp("", "nova")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestTheBridgeReachesTheApp(t *testing.T) {
 		return Text(tool + " " + string(args)), nil
 	})
 	defer ln.Close()
-	if _, err := Listen(dir); err == nil || !strings.Contains(err.Error(), "another Capy app") {
+	if _, err := Listen(dir); err == nil || !strings.Contains(err.Error(), "another Nova app") {
 		t.Errorf("a second app listening: %v", err)
 	}
 	if got, err := call(context.Background(), "browser_tabs", json.RawMessage(`{"action":"list"}`)); err != nil || got.Text != `browser_tabs {"action":"list"}` {

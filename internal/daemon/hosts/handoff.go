@@ -10,10 +10,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"capy/internal/client"
-	"capy/internal/daemon/runtime/git"
-	"capy/internal/daemon/store"
-	"capy/internal/protocol"
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/runtime/git"
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
 )
 
 const (

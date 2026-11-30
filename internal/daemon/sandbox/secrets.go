@@ -9,22 +9,22 @@ import (
 	"strings"
 	"sync"
 
-	"capy/internal/daemon/lifecycle"
-	"capy/internal/protocol"
+	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/protocol"
 
 	"github.com/egoist/mygo"
 )
 
 const (
-	// SecretServiceName is the OS keychain service name used by Capy sandbox credentials.
-	SecretServiceName = "capy.sandbox"
+	// SecretServiceName is the OS keychain service name used by Glitched Nova sandbox credentials.
+	SecretServiceName = "glitched-nova.sandbox"
 
 	// SecretFallbackFileName is the 0600 fallback file inside dataDir used when
 	// the OS credential store returns errors.ErrUnsupported (headless Linux / tests).
 	SecretFallbackFileName = "sandbox-secrets.json"
 )
 
-// SecretBackend abstracts OS keyring storage (mygo.Secrets.Service("capy.sandbox"))
+// SecretBackend abstracts OS keyring storage (mygo.Secrets.Service("glitched-nova.sandbox"))
 // so tests can simulate keychain availability or errors.ErrUnsupported cleanly.
 type SecretBackend interface {
 	Get(key string) ([]byte, error)
@@ -87,7 +87,7 @@ type SecretStoreOptions struct {
 }
 
 // SecretStore manages BYOA/K sandbox provider credentials strictly on the local machine.
-// It uses mygo.Secrets.Service("capy.sandbox") by default and automatically falls back
+// It uses mygo.Secrets.Service("glitched-nova.sandbox") by default and automatically falls back
 // to an atomic 0600 JSON file ({dataDir}/sandbox-secrets.json) when the OS keyring
 // reports errors.ErrUnsupported, plus optional environment variable fallback.
 type SecretStore struct {
@@ -99,7 +99,7 @@ type SecretStore struct {
 	envLookup       func(string) string
 }
 
-// NewSecretStore creates a SecretStore backed by mygo.Secrets.Service("capy.sandbox")
+// NewSecretStore creates a SecretStore backed by mygo.Secrets.Service("glitched-nova.sandbox")
 // with automatic 0600 file fallback inside dataDir and env-var fallback.
 func NewSecretStore(dataDir string) *SecretStore {
 	return NewSecretStoreWithOptions(SecretStoreOptions{
@@ -182,7 +182,7 @@ func (s *SecretStore) Set(providerID protocol.SandboxProviderID, creds map[strin
 }
 
 // Delete removes stored credentials for providerID from both OS keychain and
-// fallback file (environment variables remain external to Capy).
+// fallback file (environment variables remain external to Nova).
 func (s *SecretStore) Delete(providerID protocol.SandboxProviderID) error {
 	if strings.TrimSpace(string(providerID)) == "" {
 		return errors.New("provider ID is required")

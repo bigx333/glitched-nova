@@ -1,4 +1,4 @@
-// Package server implements the Capy local daemon (capyd) HTTP and WebSocket
+// Package server implements the Nova local daemon (novad) HTTP and WebSocket
 // NDJSON RPC server, dual-scope Bearer/ticket authentication, Origin guard,
 // per-terminal ordered FIFO lanes, credit-windowed streaming, and handlers for
 // all 26 protocol RPC namespaces.
@@ -25,16 +25,16 @@ import (
 
 	"github.com/coder/websocket"
 
-	"capy/internal/daemon/hosts"
-	"capy/internal/daemon/lifecycle"
-	"capy/internal/daemon/orchestrator"
-	"capy/internal/daemon/provider"
-	"capy/internal/daemon/runtime/git"
-	"capy/internal/daemon/runtime/pty"
-	"capy/internal/daemon/runtime/workspace"
-	"capy/internal/daemon/sandbox"
-	"capy/internal/daemon/store"
-	"capy/internal/protocol"
+	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/daemon/orchestrator"
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/runtime/git"
+	"glitched-nova/internal/daemon/runtime/pty"
+	"glitched-nova/internal/daemon/runtime/workspace"
+	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
 )
 
 const (
@@ -56,7 +56,7 @@ const (
 	ResumeMaxBytes  = 1 << 20
 )
 
-// Config configures a standalone or embedded Capy daemon Server.
+// Config configures a standalone or embedded Nova daemon Server.
 type Config struct {
 	DataDir    string
 	ListenAddr string // Defaults to "127.0.0.1:0"
@@ -85,10 +85,10 @@ type Config struct {
 	Hosts     *hosts.Manager
 	Sandboxes *sandbox.Registry
 
-	// Optional static remote bearer token (accepted via Authorization: Bearer or X-Capy-Token).
+	// Optional static remote bearer token (accepted via Authorization: Bearer or X-Nova-Token).
 	RemoteToken string
-	// Optional path to a prebuilt Linux capyd binary used when bootstrapping sandboxes.
-	CapydBinaryPath string
+	// Optional path to a prebuilt Linux novad binary used when bootstrapping sandboxes.
+	NovadBinaryPath string
 
 	// Optional explicit token pair (rotated on Start into DataDir if nil).
 	Tokens *lifecycle.TokenPair
@@ -105,7 +105,7 @@ type wsTicket struct {
 	expiresAt time.Time
 }
 
-// Server is the standalone-and-embeddable Capy local daemon server.
+// Server is the standalone-and-embeddable Nova local daemon server.
 type Server struct {
 	cfg Config
 
@@ -974,9 +974,9 @@ func extractRawAuthToken(headerOrToken string) string {
 }
 
 func (s *Server) authenticateBearer(r *http.Request) (protocol.Scope, bool) {
-	// Accept BOTH X-Capy-Token and Authorization: Bearer <token> so Capy works
+	// Accept BOTH X-Nova-Token and Authorization: Bearer <token> so Nova works
 	// seamlessly behind reverse proxies that reserve Authorization for proxy auth.
-	if xTok := strings.TrimSpace(r.Header.Get("X-Capy-Token")); xTok != "" {
+	if xTok := strings.TrimSpace(r.Header.Get("X-Nova-Token")); xTok != "" {
 		if scope, ok := s.validateToken(r.Context(), xTok); ok {
 			return scope, true
 		}
@@ -1003,13 +1003,13 @@ func (s *Server) authenticateWS(r *http.Request) (protocol.Scope, string, bool) 
 	for _, raw := range r.Header.Values("Sec-WebSocket-Protocol") {
 		for _, part := range strings.Split(raw, ",") {
 			p := strings.TrimSpace(part)
-			if strings.HasPrefix(p, "capy-ticket.") {
-				if scope, ok := s.consumeTicket(strings.TrimPrefix(p, "capy-ticket.")); ok {
+			if strings.HasPrefix(p, "nova-ticket.") {
+				if scope, ok := s.consumeTicket(strings.TrimPrefix(p, "nova-ticket.")); ok {
 					return scope, p, true
 				}
 			}
-			if strings.HasPrefix(p, "capy-bearer.") {
-				if scope, ok := s.validateToken(r.Context(), strings.TrimPrefix(p, "capy-bearer.")); ok {
+			if strings.HasPrefix(p, "nova-bearer.") {
+				if scope, ok := s.validateToken(r.Context(), strings.TrimPrefix(p, "nova-bearer.")); ok {
 					return scope, p, true
 				}
 			}
@@ -1053,7 +1053,7 @@ func isAllowedOrigin(origin string) bool {
 		return false
 	}
 	switch strings.ToLower(u.Scheme) {
-	case "capy", "mygo", "wails":
+	case "nova", "glitched-nova", "mygo", "wails":
 		return true
 	case "http", "https":
 		host := strings.ToLower(u.Hostname())

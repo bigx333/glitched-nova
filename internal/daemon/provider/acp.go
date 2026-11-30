@@ -20,7 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 
 	"github.com/google/uuid"
 )
@@ -691,8 +691,8 @@ func acpInitializeParams() map[string]any {
 			"terminal": false,
 		},
 		"clientInfo": map[string]any{
-			"name":    "capy",
-			"title":   "Capy",
+			"name":    "glitched-nova",
+			"title":   "Glitched Nova",
 			"version": "1.0.0",
 		},
 	}
@@ -874,7 +874,7 @@ func acpModelFamily(id string) string {
 
 // --- MCP Config Translation ---
 
-// parseACPMCPServers reads Capy's generated `{"mcpServers": {...}}` file and
+// parseACPMCPServers reads Nova's generated `{"mcpServers": {...}}` file and
 // translates it into ACP's `mcpServers` array format (sorted deterministically).
 func parseACPMCPServers(path string, caps acpMCPCapabilities) []map[string]any {
 	out := make([]map[string]any, 0)

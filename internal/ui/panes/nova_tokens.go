@@ -3,15 +3,15 @@ package panes
 import (
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/ui/theme"
 )
 
 const (
-	capyRadiusControl float32 = 6
-	capyRadiusCard    float32 = 8
+	novaRadiusControl float32 = 6
+	novaRadiusCard    float32 = 8
 )
 
-type capyTokens struct {
+type novaTokens struct {
 	Dark bool
 
 	Card           ui.Color
@@ -44,9 +44,9 @@ type capyTokens struct {
 	DiffDelWash ui.Color
 }
 
-func capyStyle(p theme.Palette) capyTokens {
+func novaStyle(p theme.Palette) novaTokens {
 	if p.Dark {
-		return capyTokens{
+		return novaTokens{
 			Dark: true,
 
 			Card:           ui.Hex("#1A1A1B"),
@@ -79,7 +79,7 @@ func capyStyle(p theme.Palette) capyTokens {
 			DiffDelWash: ui.Hex("#2B2222"),
 		}
 	}
-	return capyTokens{
+	return novaTokens{
 		Dark: false,
 
 		Card:           ui.Hex("#FFFFFF"),
@@ -113,14 +113,14 @@ func capyStyle(p theme.Palette) capyTokens {
 	}
 }
 
-func hairlineH(c *ui.Context, tk capyTokens) ui.Element {
+func hairlineH(c *ui.Context, tk novaTokens) ui.Element {
 	return ui.Box(c).FillWidth().Height(0.5).Background(tk.Border1).Shrink(0)
 }
 
-func capyCard(c *ui.Context, key string, tk capyTokens) ui.Element {
+func novaCard(c *ui.Context, key string, tk novaTokens) ui.Element {
 	el := ui.Column(c.Key(key)).
 		FillWidth().
-		Radius(capyRadiusCard).
+		Radius(novaRadiusCard).
 		Background(tk.Card).
 		Border(0.5, tk.CardBorder)
 	if tk.Dark {
@@ -131,7 +131,7 @@ func capyCard(c *ui.Context, key string, tk capyTokens) ui.Element {
 	return el
 }
 
-func capySectionHeader(c *ui.Context, title string, tk capyTokens, trailing func()) ui.Element {
+func novaSectionHeader(c *ui.Context, title string, tk novaTokens, trailing func()) ui.Element {
 	return ui.Row(c).
 		FillWidth().
 		MinHeight(30).

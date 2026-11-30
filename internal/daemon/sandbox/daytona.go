@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const (
@@ -130,7 +130,7 @@ func (a *DaytonaAdapter) Create(ctx context.Context, creds map[string]string, pa
 		Name:     strings.TrimSpace(params.Name),
 		Snapshot: strings.TrimSpace(params.SnapshotID),
 		Image:    strings.TrimSpace(params.Image),
-		Labels:   mergeLabels(params.Labels, "capy.size", strings.TrimSpace(params.Size)),
+		Labels:   mergeLabels(params.Labels, "nova.size", strings.TrimSpace(params.Size)),
 		Env:      cloneStringMap(params.Env),
 	}
 	switch strings.ToLower(strings.TrimSpace(params.Size)) {
@@ -318,7 +318,7 @@ func (a *DaytonaAdapter) Endpoint(ctx context.Context, creds map[string]string, 
 		return EndpointInfo{}, errors.New("sandbox ID is required")
 	}
 	if port <= 0 {
-		port = DefaultCapydPort
+		port = DefaultNovadPort
 	}
 	baseURL := resolveBaseURL(creds, a.BaseURL, DefaultDaytonaBaseURL)
 
@@ -385,7 +385,7 @@ func (a *DaytonaAdapter) toInstance(sb daytonaSandbox) protocol.SandboxInstance 
 		ProviderID: protocol.SandboxProviderDaytona,
 		Name:       name,
 		State:      normalizeDaytonaState(sb.State),
-		Size:       sb.Labels["capy.size"],
+		Size:       sb.Labels["nova.size"],
 		Image:      sb.Image,
 		SnapshotID: sb.Snapshot,
 		Platform:   "linux",

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 type modelFlagOverride struct {

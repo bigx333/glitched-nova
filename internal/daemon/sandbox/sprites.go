@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const (
@@ -198,8 +198,8 @@ func (a *SpritesAdapter) Start(ctx context.Context, creds map[string]string, id 
 	}
 	baseURL := resolveBaseURL(creds, a.BaseURL, DefaultSpritesBaseURL)
 
-	// Start the managed capyd service (auto-wakes the Sprite). Ignore 404 if service not registered yet.
-	status, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPost, baseURL+"/sprites/"+url.PathEscape(id)+"/services/capyd/start", a.headers(creds), nil, nil)
+	// Start the managed novad service (auto-wakes the Sprite). Ignore 404 if service not registered yet.
+	status, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPost, baseURL+"/sprites/"+url.PathEscape(id)+"/services/novad/start", a.headers(creds), nil, nil)
 	if err != nil && status != http.StatusNotFound {
 		return protocol.SandboxInstance{}, err
 	}
@@ -221,8 +221,8 @@ func (a *SpritesAdapter) Stop(ctx context.Context, creds map[string]string, id s
 	}
 	baseURL := resolveBaseURL(creds, a.BaseURL, DefaultSpritesBaseURL)
 
-	// Stop the managed capyd service so the Sprite can hibernate cleanly.
-	status, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPost, baseURL+"/sprites/"+url.PathEscape(id)+"/services/capyd/stop", a.headers(creds), nil, nil)
+	// Stop the managed novad service so the Sprite can hibernate cleanly.
+	status, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPost, baseURL+"/sprites/"+url.PathEscape(id)+"/services/novad/stop", a.headers(creds), nil, nil)
 	if err != nil && status != http.StatusNotFound {
 		return protocol.SandboxInstance{}, err
 	}
@@ -288,9 +288,9 @@ func (a *SpritesAdapter) Exec(ctx context.Context, creds map[string]string, id s
 	}, nil
 }
 
-// ConfigureCapydService registers a managed Sprites service (`PUT /sprites/{name}/services/capyd`)
-// so Fly Sprites automatically restarts capyd whenever the Sprite wakes from hibernation.
-func (a *SpritesAdapter) ConfigureCapydService(ctx context.Context, creds map[string]string, id string, port int) error {
+// ConfigureNovadService registers a managed Sprites service (`PUT /sprites/{name}/services/novad`)
+// so Fly Sprites automatically restarts novad whenever the Sprite wakes from hibernation.
+func (a *SpritesAdapter) ConfigureNovadService(ctx context.Context, creds map[string]string, id string, port int) error {
 	if err := a.requireKey(creds); err != nil {
 		return err
 	}
@@ -299,22 +299,22 @@ func (a *SpritesAdapter) ConfigureCapydService(ctx context.Context, creds map[st
 		return errors.New("sprite name is required")
 	}
 	if port <= 0 {
-		port = DefaultCapydPort
+		port = DefaultNovadPort
 	}
 	baseURL := resolveBaseURL(creds, a.BaseURL, DefaultSpritesBaseURL)
 
 	svcBody := spriteServiceRequest{
 		Cmd:      "/bin/sh",
-		Args:     []string{"-lc", fmt.Sprintf(`exec "${HOME}/.local/bin/capyd" daemon --data-dir "${HOME}/.capy-local" --listen 0.0.0.0:%d --remote-token-file "${HOME}/.capy-local/remote-token"`, port)},
+		Args:     []string{"-lc", fmt.Sprintf(`exec "${HOME}/.local/bin/novad" daemon --data-dir "${HOME}/.glitched-nova" --listen 0.0.0.0:%d --remote-token-file "${HOME}/.glitched-nova/remote-token"`, port)},
 		HTTPPort: port,
 	}
-	_, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPut, baseURL+"/sprites/"+url.PathEscape(id)+"/services/capyd", a.headers(creds), svcBody, nil)
+	_, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPut, baseURL+"/sprites/"+url.PathEscape(id)+"/services/novad", a.headers(creds), svcBody, nil)
 	return err
 }
 
-// Endpoint configures the managed capyd service on port and returns the Sprite's
+// Endpoint configures the managed novad service on port and returns the Sprite's
 // *.sprites.app HTTPS/WSS endpoint. Because Fly's private Sprites edge uses the
-// Authorization header for the Sprite token, capyd auth is passed via X-Capy-Token.
+// Authorization header for the Sprite token, novad auth is passed via X-Nova-Token.
 func (a *SpritesAdapter) Endpoint(ctx context.Context, creds map[string]string, id string, port int) (EndpointInfo, error) {
 	if err := a.requireKey(creds); err != nil {
 		return EndpointInfo{}, err
@@ -324,11 +324,11 @@ func (a *SpritesAdapter) Endpoint(ctx context.Context, creds map[string]string, 
 		return EndpointInfo{}, errors.New("sprite name is required")
 	}
 	if port <= 0 {
-		port = DefaultCapydPort
+		port = DefaultNovadPort
 	}
 
-	// Best-effort register managed capyd HTTP service on the requested port.
-	_ = a.ConfigureCapydService(ctx, creds, id, port)
+	// Best-effort register managed novad HTTP service on the requested port.
+	_ = a.ConfigureNovadService(ctx, creds, id, port)
 
 	inst, err := a.Get(ctx, creds, id)
 	if err != nil {
@@ -344,7 +344,7 @@ func (a *SpritesAdapter) Endpoint(ctx context.Context, creds map[string]string, 
 		Transport:   EndpointHTTPSProxy,
 		HTTPURL:     rawURL,
 		WSURL:       httpToWSURL(rawURL),
-		TokenHeader: "X-Capy-Token",
+		TokenHeader: "X-Nova-Token",
 		Headers: map[string]string{
 			"Authorization": "Bearer " + strings.TrimSpace(creds[CredAPIKey]),
 		},
@@ -533,7 +533,7 @@ func sanitizeSpriteName(name string) string {
 func generateSpriteName() string {
 	var raw [4]byte
 	_, _ = rand.Read(raw[:])
-	return "capy-" + hex.EncodeToString(raw[:])
+	return "nova-" + hex.EncodeToString(raw[:])
 }
 
 // --- Sprites REST v1 wire types ---

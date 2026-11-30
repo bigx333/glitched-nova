@@ -18,7 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const (
@@ -222,7 +222,7 @@ func (h *MCPHost) ensureConnected(ctx context.Context, server protocol.MCPServer
 		"protocolVersion": mcpProtocolVersion,
 		"capabilities":    map[string]any{},
 		"clientInfo": map[string]any{
-			"name":    "capy",
+			"name":    "nova",
 			"version": "0.1.0",
 		},
 	})

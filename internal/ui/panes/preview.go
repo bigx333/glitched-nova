@@ -12,10 +12,10 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/browse"
-	"capy/internal/protocol"
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/browse"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 // --- PaneBrowser ---
@@ -538,7 +538,7 @@ func (m *Manager) renderBrowser(c *ui.Context, st *state.AppState, threadID stri
 					}
 				})
 		})
-		hairlineH(c, capyStyle(p))
+		hairlineH(c, novaStyle(p))
 
 		if br.page != nil {
 			ui.Column(c.Key("br-page-" + key)).
@@ -745,7 +745,7 @@ func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, thread
 				}
 			})
 		})
-		tk := capyStyle(p)
+		tk := novaStyle(p)
 		hairlineH(c, tk)
 
 		// Discovered listening ports strip

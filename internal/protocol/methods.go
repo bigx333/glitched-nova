@@ -1617,7 +1617,7 @@ type HostPairRedeemResult struct {
 }
 
 type HostDiscoverTailscaleParams struct {
-	ProbeCapy bool `json:"probeCapy,omitempty"`
+	ProbeNova bool `json:"probeNova,omitempty"`
 	Port      int  `json:"port,omitempty"`
 }
 

@@ -11,8 +11,8 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 
-	"capy/internal/ui/state"
-	"capy/internal/ui/theme"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 type shellPaneState struct {
@@ -278,12 +278,12 @@ func (m *Manager) renderShell(c *ui.Context, st *state.AppState, threadID string
 					m.attachShell(st, sh, threadID, leafID, workspaceRoot, "")
 				})
 		})
-		hairlineH(c, capyStyle(p))
+		hairlineH(c, novaStyle(p))
 
 		// Built-in ShellFindBar (MyGo v0.10.0 Search / SearchNext / SearchPrevious / EndSearch / SearchStatus)
 		if sh.findOpen {
 			renderShellFindBar(c, sh, term, key)
-			hairlineH(c, capyStyle(p))
+			hairlineH(c, novaStyle(p))
 		}
 
 		// Terminal viewport or headless-safe fallback
@@ -316,7 +316,7 @@ func (m *Manager) renderShell(c *ui.Context, st *state.AppState, threadID string
 
 func renderShellFindBar(c *ui.Context, sh *shellPaneState, term *terminal.Terminal, key string) {
 	p := theme.Current(c)
-	tk := capyStyle(p)
+	tk := novaStyle(p)
 	ui.Row(c.Key("shell-find-bar-" + key)).
 		FillWidth().
 		Height(36).

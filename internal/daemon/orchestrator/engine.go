@@ -23,14 +23,14 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 	"github.com/google/uuid"
 
-	"capy/internal/browsermcp"
-	"capy/internal/daemon/mcp"
-	"capy/internal/daemon/provider"
-	"capy/internal/daemon/runtime/git"
-	"capy/internal/daemon/runtime/workspace"
-	"capy/internal/daemon/secrets"
-	"capy/internal/daemon/store"
-	"capy/internal/protocol"
+	"glitched-nova/internal/browsermcp"
+	"glitched-nova/internal/daemon/mcp"
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/runtime/git"
+	"glitched-nova/internal/daemon/runtime/workspace"
+	"glitched-nova/internal/daemon/secrets"
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
 )
 
 // Durable effect kinds persisted in effect_outbox.
@@ -1063,7 +1063,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 }
 
 // CreateRuntimeRequest creates a pending clarify/permission/env_request takeover
-// card on a thread (for example from the built-in capy_clarify_questions MCP tool),
+// card on a thread (for example from the built-in nova_clarify_questions MCP tool),
 // marks the thread as waiting/needs-attention, and notifies subscribed UI clients.
 func (e *Engine) CreateRuntimeRequest(ctx context.Context, p protocol.RequestCreateParams) (protocol.RuntimeRequest, error) {
 	threadID := strings.TrimSpace(p.ThreadID)
@@ -2206,7 +2206,7 @@ func (e *Engine) latestProviderSessionID(ctx context.Context, threadID, provider
 	return ""
 }
 
-// prepareMCPConfig builds the unified MCP server set (built-in `capy` stdio MCP
+// prepareMCPConfig builds the unified MCP server set (built-in `nova` stdio MCP
 // server pinned to thread + all enabled global and project user MCP servers),
 // writes Claude Code's `--mcp-config` JSON file to {dataDir}/mcp-configs/{threadID}.json,
 // and returns (claudeConfigPath, codexCLIArgs, configHash).
@@ -2259,13 +2259,13 @@ func (e *Engine) prepareMCPConfig(ctx context.Context, thread protocol.Thread) (
 		addServer(srv)
 	}
 
-	// Always inject Capy's built-in stdio MCP servers pinned to this thread/project.
-	capyBin, err := os.Executable()
-	if err != nil || strings.TrimSpace(capyBin) == "" {
-		capyBin = "capy"
+	// Always inject Nova's built-in stdio MCP servers pinned to this thread/project.
+	novaBin, err := os.Executable()
+	if err != nil || strings.TrimSpace(novaBin) == "" {
+		novaBin = "nova"
 	}
-	specs["capy"] = mcp.BuiltinCapyServerSpec(capyBin, dataDir, thread.ID, thread.ProjectID)
-	specs[browsermcp.ServerName] = mcp.BuiltinBrowserServerSpec(capyBin, dataDir, thread.ID)
+	specs["nova"] = mcp.BuiltinNovaServerSpec(novaBin, dataDir, thread.ID, thread.ProjectID)
+	specs[browsermcp.ServerName] = mcp.BuiltinBrowserServerSpec(novaBin, dataDir, thread.ID)
 
 	raw, err := mcp.ClaudeMCPConfigJSON(specs)
 	if err != nil {
@@ -2361,7 +2361,7 @@ func (e *Engine) ensureSession(
 				envVars["CLAUDE_ENV_FILE"] = claudeEnv
 			}
 			if envScript := e.vault.EnvScriptPath(thread.ID); envScript != "" {
-				envVars["CAPY_SECRETS_ENV"] = envScript
+				envVars["NOVA_SECRETS_ENV"] = envScript
 			}
 		}
 	}
@@ -3908,7 +3908,7 @@ func (e *Engine) loadInstructionFiles(ctx context.Context, thread protocol.Threa
 				}
 			}
 		}
-		for _, rulesDir := range []string{filepath.Join(".capy", "rules"), filepath.Join(".cursor", "rules")} {
+		for _, rulesDir := range []string{filepath.Join(".nova", "rules"), filepath.Join(".cursor", "rules")} {
 			ruleSecs, ruleFiles := e.loadRulesDirectory(ctx, cleanCwd, rulesDir)
 			sections = append(sections, ruleSecs...)
 			previewFiles = append(previewFiles, ruleFiles...)
@@ -3982,10 +3982,10 @@ func (e *Engine) buildSystemPrompt(ctx context.Context, thread protocol.Thread, 
 	return e.formatSystemPrompt(ctx, thread, prefs, instrSections, memories)
 }
 
-func formatCapyBasePrompt(thread protocol.Thread) string {
+func formatNovaBasePrompt(thread protocol.Thread) string {
 	var b strings.Builder
-	b.WriteString("## Capy Local Workspace & Built-in MCP Tools\n")
-	b.WriteString("You are running inside Capy Local")
+	b.WriteString("## Glitched Nova Workspace & Built-in MCP Tools\n")
+	b.WriteString("You are running inside Glitched Nova")
 	if thread.ID != "" {
 		fmt.Fprintf(&b, " (thread `%s`", thread.ID)
 		if thread.Code != "" {
@@ -3996,14 +3996,14 @@ func formatCapyBasePrompt(thread protocol.Thread) string {
 		}
 		b.WriteString(")")
 	}
-	b.WriteString(" with the built-in `capy` MCP server connected.\n")
-	b.WriteString("Use Capy's native MCP tools whenever appropriate:\n")
-	b.WriteString("- **Todos, Clarification & Secrets:** `capy_todos_get`, `capy_todos_set`, `capy_clarify_questions` (interactive takeover card for structured user choices), `capy_request_credentials` (ask the user for API keys/tokens/passwords via a private masked takeover card — never ask for secrets in chat or print/echo secret files; Claude Code exports them automatically via `CLAUDE_ENV_FILE`, other shells source `CAPY_SECRETS_ENV`).\n")
-	b.WriteString("- **In-App Browser (`capy-browser`):** `browser_tabs`, `browser_navigate`, `browser_snapshot`, `browser_screenshot`, `browser_click`, `browser_type`, `browser_select`, `browser_scroll`, `browser_wait_for` (drive tabs in Capy's desktop browser pane with per-thread tab leasing; take a snapshot first to get element refs like `s1e3`).\n")
-	b.WriteString("- **Memory & Drive:** `capy_memory_list`, `capy_memory_get`, `capy_memory_save`, `capy_memory_forget`, `capy_memory_supersede`, `capy_drive_volumes`, `capy_drive_tree`, `capy_drive_read`, `capy_drive_write`.\n")
-	b.WriteString("- **Issues, PRs, & Automations:** `capy_issue_list`, `capy_issue_create`, `capy_issue_update`, `capy_issue_comment`, `capy_pr_list`, `capy_pr_overview`, `capy_pr_checks`, `capy_pr_comments`, `capy_pr_comment`, `capy_automation_list`, `capy_automation_create` (defaults `enabled: false` for human approval), `capy_automation_trigger`.\n")
-	b.WriteString("- **Threads, Subagents, & Wait:** `capy_subagent_list`, `capy_subagent_create` (optional `host_id` to run on a remote machine or sandbox), `capy_subagent_stop`, `capy_thread_list`, `capy_thread_get`, `capy_thread_rename`, `capy_thread_archive`, `capy_wait`, `capy_ports_list`, `capy_skills_list`.\n")
-	b.WriteString("- **Multi-Host & Sandboxes:** `capy_host_list`, `capy_sandbox_providers`, `capy_sandbox_list`, `capy_sandbox_create`, `capy_sandbox_start`, `capy_sandbox_stop` (pass optional `host_id` on `capy_subagent_create` or `capy_crew_spawn` to delegate work across machines or cloud/Docker sandboxes).")
+	b.WriteString(" with the built-in `nova` MCP server connected.\n")
+	b.WriteString("Use Nova's native MCP tools whenever appropriate:\n")
+	b.WriteString("- **Todos, Clarification & Secrets:** `nova_todos_get`, `nova_todos_set`, `nova_clarify_questions` (interactive takeover card for structured user choices), `nova_request_credentials` (ask the user for API keys/tokens/passwords via a private masked takeover card — never ask for secrets in chat or print/echo secret files; Claude Code exports them automatically via `CLAUDE_ENV_FILE`, other shells source `NOVA_SECRETS_ENV`).\n")
+	b.WriteString("- **In-App Browser (`nova-browser`):** `browser_tabs`, `browser_navigate`, `browser_snapshot`, `browser_screenshot`, `browser_click`, `browser_type`, `browser_select`, `browser_scroll`, `browser_wait_for` (drive tabs in Nova's desktop browser pane with per-thread tab leasing; take a snapshot first to get element refs like `s1e3`).\n")
+	b.WriteString("- **Memory & Drive:** `nova_memory_list`, `nova_memory_get`, `nova_memory_save`, `nova_memory_forget`, `nova_memory_supersede`, `nova_drive_volumes`, `nova_drive_tree`, `nova_drive_read`, `nova_drive_write`.\n")
+	b.WriteString("- **Issues, PRs, & Automations:** `nova_issue_list`, `nova_issue_create`, `nova_issue_update`, `nova_issue_comment`, `nova_pr_list`, `nova_pr_overview`, `nova_pr_checks`, `nova_pr_comments`, `nova_pr_comment`, `nova_automation_list`, `nova_automation_create` (defaults `enabled: false` for human approval), `nova_automation_trigger`.\n")
+	b.WriteString("- **Threads, Subagents, & Wait:** `nova_subagent_list`, `nova_subagent_create` (optional `host_id` to run on a remote machine or sandbox), `nova_subagent_stop`, `nova_thread_list`, `nova_thread_get`, `nova_thread_rename`, `nova_thread_archive`, `nova_wait`, `nova_ports_list`, `nova_skills_list`.\n")
+	b.WriteString("- **Multi-Host & Sandboxes:** `nova_host_list`, `nova_sandbox_providers`, `nova_sandbox_list`, `nova_sandbox_create`, `nova_sandbox_start`, `nova_sandbox_stop` (pass optional `host_id` on `nova_subagent_create` or `nova_crew_spawn` to delegate work across machines or cloud/Docker sandboxes).")
 	return b.String()
 }
 
@@ -4017,11 +4017,11 @@ func formatCaptainRolePrompt(thread protocol.Thread) string {
 		alias = fmt.Sprintf(" (alias `%s`)", strings.TrimSpace(thread.CaptainMeta.Alias))
 	}
 	return fmt.Sprintf(`## Captain Orchestration Role
-You are **%s**%s, a persistent Capy Captain coordinating a Crew of independent worker threads.
-- **Delegate & orchestrate:** Spawn focused crew threads with `+"`capy_crew_spawn`"+` (pass `+"`prompt`"+` to start immediately, `+"`worktree: \"worktree\"`"+` when isolating parallel code changes, and optional `+"`host_id`"+` to target a remote machine or managed sandbox from `+"`capy_host_list`"+` / `+"`capy_sandbox_create`"+`).
-- **Manage Hosts & Sandboxes:** Inspect available machines and sandbox providers with `+"`capy_host_list`"+`, `+"`capy_sandbox_providers`"+`, and `+"`capy_sandbox_list`"+`; provision or wake isolated sandboxes on demand with `+"`capy_sandbox_create`"+`, `+"`capy_sandbox_start`"+`, and `+"`capy_sandbox_stop`"+`.
-- **Monitor & steer:** Track fleet health with `+"`capy_captain_status`"+` and `+"`capy_crew_list`"+`, wait for crew milestones with `+"`capy_crew_wait`"+` / `+"`capy_wait`"+`, inspect transcripts with `+"`capy_crew_read`"+`, steer in-flight workers with `+"`capy_crew_message`"+`, and halt stuck workers with `+"`capy_crew_stop`"+` / `+"`capy_crew_remove`"+`.
-- **Maintain Captain Drive, Issues & Credentials:** Keep `+"`NOTES.md`"+`, `+"`AGENTS.md`"+`, and `+"`CREW.md`"+` current via `+"`capy_drive_*`"+`, track work with `+"`capy_issue_*`"+`, escalate user decisions via `+"`capy_clarify_questions`"+`, and request secrets on behalf of crew threads via `+"`capy_request_credentials`"+` (subagents/crew cannot prompt the user directly for credentials).`, name, alias)
+You are **%s**%s, a persistent Nova Captain coordinating a Crew of independent worker threads.
+- **Delegate & orchestrate:** Spawn focused crew threads with `+"`nova_crew_spawn`"+` (pass `+"`prompt`"+` to start immediately, `+"`worktree: \"worktree\"`"+` when isolating parallel code changes, and optional `+"`host_id`"+` to target a remote machine or managed sandbox from `+"`nova_host_list`"+` / `+"`nova_sandbox_create`"+`).
+- **Manage Hosts & Sandboxes:** Inspect available machines and sandbox providers with `+"`nova_host_list`"+`, `+"`nova_sandbox_providers`"+`, and `+"`nova_sandbox_list`"+`; provision or wake isolated sandboxes on demand with `+"`nova_sandbox_create`"+`, `+"`nova_sandbox_start`"+`, and `+"`nova_sandbox_stop`"+`.
+- **Monitor & steer:** Track fleet health with `+"`nova_captain_status`"+` and `+"`nova_crew_list`"+`, wait for crew milestones with `+"`nova_crew_wait`"+` / `+"`nova_wait`"+`, inspect transcripts with `+"`nova_crew_read`"+`, steer in-flight workers with `+"`nova_crew_message`"+`, and halt stuck workers with `+"`nova_crew_stop`"+` / `+"`nova_crew_remove`"+`.
+- **Maintain Captain Drive, Issues & Credentials:** Keep `+"`NOTES.md`"+`, `+"`AGENTS.md`"+`, and `+"`CREW.md`"+` current via `+"`nova_drive_*`"+`, track work with `+"`nova_issue_*`"+`, escalate user decisions via `+"`nova_clarify_questions`"+`, and request secrets on behalf of crew threads via `+"`nova_request_credentials`"+` (subagents/crew cannot prompt the user directly for credentials).`, name, alias)
 }
 
 func formatCrewRolePrompt(captain *protocol.Thread) string {
@@ -4035,7 +4035,7 @@ func formatCrewRolePrompt(captain *protocol.Thread) string {
 	return fmt.Sprintf(`## Crew Worker Role
 You are a Crew thread operating under Captain **%s**.
 - Follow any Captain Crew Rules (`+"`CREW.md`"+`) and Captain Notes (`+"`NOTES.md`"+`) injected below.
-- Report progress, blockers, and final outcomes upward to your Captain using `+"`capy_message_agent`"+` with `+"`to`"+` omitted and `+"`state`"+` set to `+"`working`"+`, `+"`final`"+`, or `+"`needs_you`"+`.`, label)
+- Report progress, blockers, and final outcomes upward to your Captain using `+"`nova_message_agent`"+` with `+"`to`"+` omitted and `+"`state`"+` set to `+"`working`"+`, `+"`final`"+`, or `+"`needs_you`"+`.`, label)
 }
 
 func (e *Engine) formatSystemPrompt(
@@ -4046,7 +4046,7 @@ func (e *Engine) formatSystemPrompt(
 	memories []protocol.MemoryTopic,
 ) string {
 	var parts []string
-	parts = append(parts, formatCapyBasePrompt(thread))
+	parts = append(parts, formatNovaBasePrompt(thread))
 
 	var parentCaptain *protocol.Thread
 	if thread.Kind == protocol.ThreadKindCaptain {
@@ -4074,9 +4074,9 @@ func (e *Engine) formatSystemPrompt(
 	return strings.Join(parts, "\n\n")
 }
 
-// BuildContextPreview assembles the effective system prompt (including Capy base
+// BuildContextPreview assembles the effective system prompt (including Nova base
 // and Captain/Crew orchestration prompts, global instructions, global/workspace
-// AGENTS.md, CLAUDE.md, .capy/rules/*, .cursor/rules/*, Captain Drive docs,
+// AGENTS.md, CLAUDE.md, .nova/rules/*, .cursor/rules/*, Captain Drive docs,
 // captain notes, and active memory topics), workspace files, active skills, and
 // memory topic count for thread.contextPreview and session launch injection.
 func (e *Engine) BuildContextPreview(ctx context.Context, threadID string) (protocol.ThreadContextPreviewResult, error) {

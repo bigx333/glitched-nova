@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"capy/internal/protocol"
+	"glitched-nova/internal/protocol"
 )
 
 const (
@@ -354,14 +354,14 @@ func (a *BoatAdapter) Endpoint(ctx context.Context, creds map[string]string, id 
 		return EndpointInfo{}, errors.New("sandbox ID is required")
 	}
 	if port <= 0 {
-		port = DefaultCapydPort
+		port = DefaultNovadPort
 	}
 	baseURL := resolveBaseURL(creds, a.BaseURL, DefaultBoatBaseURL)
 
 	reqBody := boatHostPortRequest{
 		Port:   port,
 		Public: false,
-		Title:  "capyd",
+		Title:  "novad",
 	}
 	var resp boatHostPortResponse
 	_, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPost, baseURL+"/sandboxes/"+url.PathEscape(id)+"/host", a.headers(creds), reqBody, &resp)
@@ -562,7 +562,7 @@ func (a *BoatAdapter) ConfigureSSHKey(ctx context.Context, creds map[string]stri
 		Port:       22,
 		User:       user,
 		HostKey:    strings.TrimSpace(resp.HostKey),
-		RemotePort: DefaultCapydPort,
+		RemotePort: DefaultNovadPort,
 		PublicKey:  publicKey,
 		Endpoint:   strings.TrimSpace(resp.SSHEndpoint),
 	}
