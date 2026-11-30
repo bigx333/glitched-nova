@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -671,7 +672,6 @@ func captainCrewStats(st *state.AppState, capThread protocol.Thread) (crewCount,
 func renderSidebarCaptains(c *ui.Context, st *state.AppState, collapsible bool) {
 	p := theme.Current(c)
 	filter := strings.ToLower(strings.TrimSpace(st.Sidebar.ThreadFilter))
-	onCaptainsRoute := st.ActiveRoute().Kind == state.RouteCaptains
 
 	totalCaptains := 0
 	visible := make([]protocol.Thread, 0, len(st.Captains))
@@ -739,16 +739,16 @@ func renderSidebarCaptains(c *ui.Context, st *state.AppState, collapsible bool) 
 					}
 				})
 
-				addBtn := ui.ButtonBase(c.Key("sb-open-captains")).
+				addBtn := ui.ButtonBase(c.Key("sb-new-captain")).
 					Size(24, 24).
 					Center().
 					Radius(theme.ControlRadius).
-					Tooltip("Manage Captains").
-					Label("Manage Captains").
+					Tooltip("New Captain").
+					Label("New Captain").
 					Shrink(0)
 				addFg := p.TextMuted
 				switch {
-				case onCaptainsRoute:
+				case st.ShowNewCaptainModal:
 					addBtn.Background(p.SurfaceActive)
 					addFg = p.Text
 				case addBtn.Pressed():
@@ -759,7 +759,7 @@ func renderSidebarCaptains(c *ui.Context, st *state.AppState, collapsible bool) 
 					addFg = p.Text
 				}
 				addBtn.OnClick(func() {
-					st.Navigate(state.Route{Kind: state.RouteCaptains})
+					st.OpenNewCaptainModal()
 				})
 				addBtn.Children(func() {
 					theme.Icon(c, "plus", 12, addFg)
@@ -767,8 +767,8 @@ func renderSidebarCaptains(c *ui.Context, st *state.AppState, collapsible bool) 
 			})
 	} else {
 		theme.SectionHeader(c, "Captains", func() {
-			theme.IconButton(c.Key("sb-open-captains"), "plus", "Manage Captains", onCaptainsRoute).
-				OnClick(func() { st.Navigate(state.Route{Kind: state.RouteCaptains}) })
+			theme.IconButton(c.Key("sb-new-captain"), "plus", "New Captain", st.ShowNewCaptainModal).
+				OnClick(func() { st.OpenNewCaptainModal() })
 		})
 	}
 
@@ -793,7 +793,6 @@ func renderSidebarCaptains(c *ui.Context, st *state.AppState, collapsible bool) 
 
 func renderCreateCaptainRow(c *ui.Context, st *state.AppState) {
 	p := theme.Current(c)
-	onCaptains := st.ActiveRoute().Kind == state.RouteCaptains
 
 	row := ui.ButtonBase(c.Key("sb-create-captain-row")).
 		FillWidth().
@@ -806,7 +805,7 @@ func renderCreateCaptainRow(c *ui.Context, st *state.AppState) {
 		Cursor(ui.CursorPointer).
 		Label("Create a Captain…")
 	fg := p.TextMuted
-	if onCaptains {
+	if st.ShowNewCaptainModal {
 		row.Background(p.SurfaceActive)
 		fg = p.Text
 	} else if row.Hovered() {
@@ -816,7 +815,7 @@ func renderCreateCaptainRow(c *ui.Context, st *state.AppState) {
 		row.Background(ui.Transparent).Transition(theme.HoverFade)
 	}
 	row.OnClick(func() {
-		st.Navigate(state.Route{Kind: state.RouteCaptains})
+		st.OpenNewCaptainModal()
 	})
 	row.Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(7).Grow(1).Children(func() {
@@ -875,8 +874,16 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thre
 		if m.Item("Open in New Tab").Chosen() {
 			st.NewTab(state.Route{Kind: state.RouteThread, ID: captainID})
 		}
-		if m.Item("Manage Captains").Chosen() {
-			st.Navigate(state.Route{Kind: state.RouteCaptains})
+		if m.Item("Demote to Thread").Chosen() {
+			st.Captains = slices.DeleteFunc(st.Captains, func(t protocol.Thread) bool { return t.ID == captainID })
+			if th, ok := st.FindThread(captainID); ok {
+				th.Kind = protocol.ThreadKindThread
+				th.CaptainMeta = nil
+			}
+			runShellBackend(st, func(ctx context.Context) error {
+				return st.Backend.Call(ctx, protocol.MethodCaptainDemote, protocol.IDParams{ID: captainID}, nil)
+			})
+			st.PushToast(state.ToastInfo, "Captain demoted", "Converted back to a standard thread")
 		}
 		m.Separator()
 		if m.Item("Archive").Danger().Chosen() {

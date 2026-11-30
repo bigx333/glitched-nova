@@ -775,6 +775,15 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 	reduceMotion := c.Preferences().ReduceMotion
 	resolveComposerDefaults(cs, st, opts.ThreadID)
 
+	isCaptain := false
+	if st != nil && opts.ThreadID != "" {
+		if th, ok := st.FindThread(opts.ThreadID); ok && th != nil && th.Kind == protocol.ThreadKindCaptain {
+			isCaptain = true
+			cs.PermissionMode = protocol.PermissionFullAccess
+			cs.UserPickedPerm = true
+		}
+	}
+
 	// Cmd+. stops an active run in a thread.
 	if opts.IsRunning && opts.OnStop != nil {
 		c.OnWindowShortcut(ui.Cmd, ui.KeyPeriod, opts.OnStop)
@@ -784,6 +793,9 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" && len(cs.Attachments) == 0 {
 			return
+		}
+		if isCaptain {
+			cs.PermissionMode = protocol.PermissionFullAccess
 		}
 		if handled := tryExecuteSlashCommand(trimmed, st, cs, opts); handled {
 			cs.Draft = ""
@@ -836,11 +848,13 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 			card.Shadow(0, 0, 0, 3, p.Accent.Alpha(0.22))
 		}
 
-		fxMode := cs.AccessChangedMode
-		if fxMode == "" {
-			fxMode = cs.PermissionMode
+		if !isCaptain {
+			fxMode := cs.AccessChangedMode
+			if fxMode == "" {
+				fxMode = cs.PermissionMode
+			}
+			ApplyAccessEffects(card, fxMode, cs.AccessChangedAt, reduceMotion)
 		}
-		ApplyAccessEffects(card, fxMode, cs.AccessChangedAt, reduceMotion)
 
 		theme.Frosted(c, card, p).
 			Shadow(0, 12, 32, 0, composerShadowColor(p)).
@@ -997,11 +1011,13 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 					Justify(ui.SpaceBetween).
 					Gap(8).
 					Children(func() {
-						// Left controls: Two-Pane Model Picker | 1x16 divider | Access Picker
+						// Left controls: Two-Pane Model Picker | optional 1x16 divider | optional Access Picker (hidden on Captains)
 						ui.Row(c).AlignItems(ui.Center).Gap(2).Children(func() {
 							renderModelPickerButton(c, st, cs, opts.KeyPrefix, opts.ThreadID)
-							ui.Box(c).Size(1, 16).Background(p.Border).Margin(0, 4).Shrink(0)
-							renderPermissionModeButton(c, st, cs, opts.KeyPrefix, opts.ThreadID)
+							if !isCaptain {
+								ui.Box(c).Size(1, 16).Background(p.Border).Margin(0, 4).Shrink(0)
+								renderPermissionModeButton(c, st, cs, opts.KeyPrefix, opts.ThreadID)
+							}
 						})
 
 						// Right controls: ContextMeter (thread only) + Paperclip attach + Queue pill + Circular 30x30 Send/Stop

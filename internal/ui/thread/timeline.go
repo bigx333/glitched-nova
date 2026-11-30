@@ -1863,6 +1863,11 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 		}
 	}
 
+	perm := cs.PermissionMode
+	if th, ok := st.FindThread(threadID); ok && th != nil && th.Kind == protocol.ThreadKindCaptain {
+		perm = protocol.PermissionFullAccess
+	}
+
 	params := protocol.MessageSendParams{
 		ThreadID:       threadID,
 		Text:           text,
@@ -1872,7 +1877,7 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 		ModelID:        cs.ModelID,
 		Effort:         cs.Effort,
 		Speed:          cs.Speed,
-		PermissionMode: cs.PermissionMode,
+		PermissionMode: perm,
 	}
 	runBackend(st, func(ctx context.Context) error {
 		_, err := st.Backend.SendMessage(ctx, params)

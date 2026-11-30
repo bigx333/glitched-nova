@@ -279,9 +279,7 @@ func ensureMobileNewCaptainDefaults(st *state.AppState, s *Shell) {
 	if s.NewCaptainEffort == "" {
 		s.NewCaptainEffort = protocol.EffortMedium
 	}
-	if s.NewCaptainPermission == "" || s.NewCaptainPermission == protocol.PermissionPlan {
-		s.NewCaptainPermission = protocol.PermissionFullAccess
-	}
+	s.NewCaptainPermission = protocol.PermissionFullAccess
 	if s.NewCaptainSpeed != protocol.ModelSpeedStandard {
 		if mod, ok := findMobileModelInfo(st, s.NewCaptainHostID, s.NewCaptainProviderID, s.NewCaptainModelID); !ok || !modelSupportsSpeed(mod, s.NewCaptainSpeed) {
 			s.NewCaptainSpeed = protocol.ModelSpeedStandard
@@ -426,55 +424,24 @@ func renderNewCaptainSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.
 						})
 					})
 
-					// 4. Access (strictly 3 Glitched levels — NO Plan only)
-					ui.Column(c.Key("mobile-cap-access-sec")).FillWidth().Gap(6).Children(func() {
-						ui.Text(c, "Access").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
-						opts := []struct {
-							mode protocol.PermissionMode
-							name string
-						}{
-							{protocol.PermissionSupervised, "Ask for approval"},
-							{protocol.PermissionAutoEdit, "Approve for me"},
-							{protocol.PermissionFullAccess, "Full access"},
-						}
-						ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
-							for _, opt := range opts {
-								o := opt
-								active := s.NewCaptainPermission == o.mode
-								_, icon, fg, bgCol := accessModeVisuals(p, o.mode)
-								pill := ui.Row(c.Key("cap-acc-"+string(o.mode))).
-									MinHeight(38).
-									Padding(6, 12).
-									Gap(6).
-									AlignItems(ui.Center).
-									Radius(18).
-									Role(ui.RoleButton).
-									Label("Captain access " + o.name).
-									Checked(active).
-									OnClick(func() {
-										mygo.Haptics.Selection()
-										s.NewCaptainPermission = o.mode
-									})
-								if active {
-									pill.Background(bgCol).Border(1, fg.Alpha(0.55))
-								} else {
-									pill.Background(p.Canvas).Border(1, p.Border)
-								}
-								pill.Children(func() {
-									icCol := p.TextMuted
-									txtCol := p.TextMuted
-									if active {
-										icCol = fg
-										txtCol = fg
-									}
-									if icon != nil {
-										ui.Icon(c, icon).Size(14, 14).TextColor(icCol)
-									}
-									ui.Text(c, o.name).FontSize(12.5).FontWeight(500).TextColor(txtCol).SingleLine()
-								})
-							}
-						})
-					})
+					// 4. Local sandbox recommendation note (Captains always run with Full access)
+					if isLocalMobileCaptainHost(st, s.NewCaptainHostID) {
+						ui.Row(c.Key("mobile-cap-local-sandbox-note")).
+							FillWidth().
+							Padding(8, 10).
+							Radius(8).
+							Background(p.Amber.Alpha(0.10)).
+							Border(0.5, p.Amber.Alpha(0.32)).
+							AlignItems(ui.Center).
+							Gap(8).
+							Children(func() {
+								theme.Icon(c, "shield", 14, p.Amber).Shrink(0)
+								ui.Text(c, "Captains run with full autonomous access. Running locally — we recommend a sandbox.").
+									FontSize(12.5).
+									TextColor(p.TextSecondary).
+									Grow(1)
+							})
+					}
 
 					// 5. Optional Name
 					ui.Column(c.Key("mobile-cap-name-sec")).FillWidth().Gap(6).Children(func() {
@@ -556,6 +523,19 @@ func renderMobileCaptainPill(c *ui.Context, p theme.Palette, key, a11yLabel, tex
 	})
 }
 
+func isLocalMobileCaptainHost(st *state.AppState, hostID string) bool {
+	trimmed := strings.TrimSpace(hostID)
+	if trimmed == "" || trimmed == "local" {
+		return true
+	}
+	if st != nil {
+		if h, ok := st.HostByID(trimmed); ok && h != nil {
+			return h.IsLocal || h.Kind == protocol.HostKindLocal
+		}
+	}
+	return false
+}
+
 func launchMobileCaptain(st *state.AppState, s *Shell) {
 	if st == nil || st.Backend == nil || s.NewCaptainBusy {
 		return
@@ -574,10 +554,6 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 			}
 		}
 	}
-	perm := s.NewCaptainPermission
-	if perm == "" || perm == protocol.PermissionPlan {
-		perm = protocol.PermissionFullAccess
-	}
 
 	params := protocol.CaptainCreateParams{
 		Title:          title,
@@ -589,7 +565,7 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 		ModelID:        strings.TrimSpace(s.NewCaptainModelID),
 		Effort:         s.NewCaptainEffort,
 		Speed:          s.NewCaptainSpeed,
-		PermissionMode: perm,
+		PermissionMode: protocol.PermissionFullAccess,
 		AutoStart:      true,
 	}
 

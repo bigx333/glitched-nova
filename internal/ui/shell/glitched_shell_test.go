@@ -82,7 +82,7 @@ func TestSidebarActivityModeBucketingAndCaptainsUntouched(t *testing.T) {
 
 	now := tt.Now()
 	past := now.Add(-15 * time.Minute)
-	future3h := now.Add(3 * time.Hour)
+	future45m := now.Add(45 * time.Minute)
 
 	st.Captains = []protocol.Thread{
 		{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Release Captain", Status: protocol.ThreadStatusIdle},
@@ -93,7 +93,7 @@ func TestSidebarActivityModeBucketingAndCaptainsUntouched(t *testing.T) {
 		{ID: "th-woke", ProjectID: "proj-1", ProviderID: "codex", Title: "Woke from nap", Status: protocol.ThreadStatusIdle, Disposition: protocol.DispositionSnoozed, SnoozedUntil: &past, UpdatedAt: now},
 		{ID: "th-work", ProjectID: "proj-1", ProviderID: "claude", Title: "Build wind shader", Status: protocol.ThreadStatusWorking, UpdatedAt: now},
 		{ID: "th-wait", ProjectID: "proj-1", ProviderID: "gemini", Title: "Approve deploy", Status: protocol.ThreadStatusWaiting, NeedsAttention: true, UpdatedAt: now},
-		{ID: "th-snooze", ProjectID: "proj-1", ProviderID: "claude", Title: "Later refactor", Status: protocol.ThreadStatusIdle, Disposition: protocol.DispositionSnoozed, SnoozedUntil: &future3h, UpdatedAt: now},
+		{ID: "th-snooze", ProjectID: "proj-1", ProviderID: "claude", Title: "Later refactor", Status: protocol.ThreadStatusIdle, Disposition: protocol.DispositionSnoozed, SnoozedUntil: &future45m, UpdatedAt: now},
 		{ID: "th-settled", ProjectID: "proj-1", ProviderID: "codex", Title: "Shipped patch", Status: protocol.ThreadStatusIdle, Disposition: protocol.DispositionSettled, Settled: true, UpdatedAt: now},
 		{ID: "th-archived", ProjectID: "proj-1", Title: "Archived ghost", Archived: true, UpdatedAt: now},
 	}
@@ -144,12 +144,12 @@ func TestSidebarActivityModeBucketingAndCaptainsUntouched(t *testing.T) {
 		t.Fatal("expected Settled section collapsed by default")
 	}
 
-	// Expand Snoozed -> reveals snoozed thread + remaining duration label ("3h").
+	// Expand Snoozed -> reveals snoozed thread + remaining duration label ("45m", deterministic 24h a day).
 	if err := tt.Click("Snoozed"); err != nil {
 		t.Fatalf("click Snoozed header failed: %v", err)
 	}
-	if !tt.HasText("Later refactor") || !tt.HasText("3h") {
-		t.Fatalf("expected snoozed thread and '3h' label after expanding Snoozed; texts=%q", tt.Texts())
+	if !tt.HasText("Later refactor") || !tt.HasText("45m") {
+		t.Fatalf("expected snoozed thread and '45m' label after expanding Snoozed; texts=%q", tt.Texts())
 	}
 
 	// Expand Settled -> reveals settled thread.

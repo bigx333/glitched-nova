@@ -465,7 +465,6 @@ func TestFullStackDaemonClientUIAndAllRoutesLightDark(t *testing.T) {
 		{name: "Automations", route: state.Route{Kind: state.RouteAutomations}},
 		{name: "Drive", route: state.Route{Kind: state.RouteDrive}},
 		{name: "Memory", route: state.Route{Kind: state.RouteMemory}},
-		{name: "Captains", route: state.Route{Kind: state.RouteCaptains}},
 		{name: "Explore", route: state.Route{Kind: state.RouteExplore}},
 		{name: "Settings-General", route: state.Route{Kind: state.RouteSettings, Section: "general"}},
 		{name: "Settings-Usage", route: state.Route{Kind: state.RouteSettings, Section: "usage"}},

@@ -2823,3 +2823,63 @@ func TestGlitchedEffortSliderClickDragKeyboardMaxBurstAndDynamicLevels(t *testin
 	}
 	assertValidRGBA(t, tt.Image())
 }
+
+func TestCaptainThreadComposerHidesAccessPickerAndSendsFullAccess(t *testing.T) {
+	mb := &mockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.Preferences.DefaultPermissions = protocol.PermissionSupervised
+	st.SetProviders([]protocol.ProviderInfo{
+		{
+			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+			Models: []protocol.ModelInfo{
+				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true},
+			},
+		},
+	})
+	st.UpsertThread(protocol.Thread{
+		ID:             "cap-1",
+		Kind:           protocol.ThreadKindCaptain,
+		Title:          "Release Captain",
+		ProviderID:     "claude",
+		ModelID:        "claude-opus-4-6",
+		PermissionMode: protocol.PermissionSupervised, // Even if stale/supervised, Captain composer must force Full access
+		Status:         protocol.ThreadStatusIdle,
+	})
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, "cap-1")
+	}, 1280, 840)
+
+	// Model picker stays visible, while Access picker is hidden completely.
+	if !tt.HasText("Claude Opus 4.6") {
+		t.Fatalf("expected Model picker visible on Captain thread; texts=%q", tt.Texts())
+	}
+	for _, forbid := range []string{"Ask for approval", "Approve for me", "Full access"} {
+		if tt.HasText(forbid) {
+			t.Fatalf("expected no Access picker text %q on Captain thread composer; texts=%q", forbid, tt.Texts())
+		}
+	}
+	for _, forbidLabel := range []string{"Permissions: Full access", "Permissions: Ask for approval", "Permissions: Approve for me"} {
+		if _, found := tt.Find(forbidLabel); found {
+			t.Fatalf("expected no Access picker button %q on Captain thread composer", forbidLabel)
+		}
+	}
+
+	// Sending a message to a Captain always submits PermissionFullAccess.
+	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
+		t.Fatalf("focus Captain composer: %v", err)
+	}
+	tt.Type("Coordinate release checks")
+	tt.Frame()
+	if err := tt.Click("Send"); err != nil {
+		t.Fatalf("click Send on Captain composer: %v", err)
+	}
+	if len(mb.sentMessages) != 1 {
+		t.Fatalf("expected 1 SendMessage call, got %d", len(mb.sentMessages))
+	}
+	if mb.sentMessages[0].PermissionMode != protocol.PermissionFullAccess {
+		t.Fatalf("expected Captain SendMessage PermissionMode=PermissionFullAccess, got %q", mb.sentMessages[0].PermissionMode)
+	}
+}

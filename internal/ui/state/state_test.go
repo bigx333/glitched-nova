@@ -774,7 +774,16 @@ func TestCLIUpdatesHelpersAndRealtimeProjection(t *testing.T) {
 		t.Fatal("expected HasBusyCLIUpdate()=true when an update is running")
 	}
 
-	// ResetForHubSwitch clears CLI/skill transient caches.
+	// ResetForHubSwitch clears CLI/skill transient caches and global New Captain modal.
+	st.OpenNewCaptainModal()
+	if !st.ShowNewCaptainModal {
+		t.Fatal("expected OpenNewCaptainModal to set ShowNewCaptainModal=true")
+	}
+	st.CloseNewCaptainModal()
+	if st.ShowNewCaptainModal {
+		t.Fatal("expected CloseNewCaptainModal to set ShowNewCaptainModal=false")
+	}
+	st.OpenNewCaptainModal()
 	st.SkillRegistryResults = []protocol.SkillRegistryItem{{ID: "s1"}}
 	st.SkillUpdates = []protocol.SkillUpdateInfo{{Name: "s1", UpdateAvailable: true}}
 	st.CLIUpdateBusy["local|claude"] = true
@@ -782,11 +791,11 @@ func TestCLIUpdatesHelpersAndRealtimeProjection(t *testing.T) {
 	st.CLIUpdateOutput["local|claude"] = "ok"
 	st.CLIUpdateError["local|claude"] = "err"
 	st.ResetForHubSwitch()
-	if len(st.CLIUpdates) != 0 || st.ShowCLIUpdatePopup || len(st.CLIUpdateDismissed) != 0 ||
+	if len(st.CLIUpdates) != 0 || st.ShowCLIUpdatePopup || st.ShowNewCaptainModal || len(st.CLIUpdateDismissed) != 0 ||
 		len(st.CLIUpdateBusy) != 0 || len(st.CLIUpdateNeedsIdle) != 0 ||
 		len(st.CLIUpdateOutput) != 0 || len(st.CLIUpdateError) != 0 ||
 		len(st.SkillRegistryResults) != 0 || len(st.SkillUpdates) != 0 {
-		t.Fatal("expected ResetForHubSwitch to clear CLI and skill update state")
+		t.Fatal("expected ResetForHubSwitch to clear CLI, New Captain modal, and skill update state")
 	}
 }
 

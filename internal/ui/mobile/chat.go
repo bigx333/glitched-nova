@@ -751,7 +751,11 @@ func renderTouchComposer(
 	_ = bottomBarVisible
 	padBottom := float32(10)
 
+	isCaptain := th != nil && th.Kind == protocol.ThreadKindCaptain
 	provID, modelID, effort, speed, perm, hostID, projID := activeComposerConfig(st, s, th)
+	if isCaptain {
+		perm = protocol.PermissionFullAccess
+	}
 
 	ui.Column(c.Key("mobile-composer-dock")).
 		FillWidth().
@@ -850,32 +854,34 @@ func renderTouchComposer(
 								})
 							}
 
-							// Access permission trigger pill (strictly 3 levels)
-							accLabel, accIcon, accFG, accBG := accessModeVisuals(p, perm)
-							ui.Row(c.Key("mobile-access-pill")).
-								MinHeight(36).
-								Padding(6, 10).
-								Gap(5).
-								AlignItems(ui.Center).
-								Radius(18).
-								Background(accBG).
-								Border(1, accFG.Alpha(0.28)).
-								Role(ui.RoleButton).
-								Label("Access " + accLabel).
-								OnClick(func() {
-									mygo.Haptics.Selection()
-									s.AccessSheetOpen = true
-								}).
-								Children(func() {
-									if accIcon != nil {
-										ui.Icon(c, accIcon).FontSize(13).TextColor(accFG)
-									}
-									ui.Text(c, accLabel).
-										FontSize(12).
-										FontWeight(600).
-										TextColor(accFG).
-										SingleLine()
-								})
+							// Access permission trigger pill (strictly 3 levels; hidden for Captains which always run Full access)
+							if !isCaptain {
+								accLabel, accIcon, accFG, accBG := accessModeVisuals(p, perm)
+								ui.Row(c.Key("mobile-access-pill")).
+									MinHeight(36).
+									Padding(6, 10).
+									Gap(5).
+									AlignItems(ui.Center).
+									Radius(18).
+									Background(accBG).
+									Border(1, accFG.Alpha(0.28)).
+									Role(ui.RoleButton).
+									Label("Access " + accLabel).
+									OnClick(func() {
+										mygo.Haptics.Selection()
+										s.AccessSheetOpen = true
+									}).
+									Children(func() {
+										if accIcon != nil {
+											ui.Icon(c, accIcon).FontSize(13).TextColor(accFG)
+										}
+										ui.Text(c, accLabel).
+											FontSize(12).
+											FontWeight(600).
+											TextColor(accFG).
+											SingleLine()
+									})
+							}
 						})
 
 						// Circular 36x36 Radius(18) Send / Stop button
@@ -1736,7 +1742,9 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 	if provID == "" {
 		provID = "claude"
 	}
-	if perm == "" || perm == protocol.PermissionPlan {
+	if th != nil && th.Kind == protocol.ThreadKindCaptain {
+		perm = protocol.PermissionFullAccess
+	} else if perm == "" || perm == protocol.PermissionPlan {
 		perm = protocol.PermissionSupervised
 	}
 	if speed != protocol.ModelSpeedStandard {

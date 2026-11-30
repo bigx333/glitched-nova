@@ -108,7 +108,7 @@ func TestParseNovaURL(t *testing.T) {
 		{"nova://automations/auto-9", state.RouteAutomationDetail, "auto-9", "", ""},
 		{"nova://drive/vol-1/docs/plan.md", state.RouteDrive, "vol-1", "", "docs/plan.md"},
 		{"nova://memory", state.RouteMemory, "", "", ""},
-		{"nova://captains", state.RouteCaptains, "", "", ""},
+		{"nova://captain/cap-7", state.RouteThread, "cap-7", "", ""},
 		{"nova://explore", state.RouteExplore, "", "", ""},
 		{"nova://settings/usage", state.RouteSettings, "", "usage", ""},
 	}
@@ -125,6 +125,22 @@ func TestParseNovaURL(t *testing.T) {
 
 	if _, ok := parseNovaURL("https://example.com/thread/1"); ok {
 		t.Fatal("expected non-nova scheme to be rejected")
+	}
+	if _, ok := parseNovaURL("nova://captains"); ok {
+		t.Fatal("expected nova://captains not to resolve to a page route")
+	}
+	if _, ok := parseNovaURL("nova://captains/new"); ok {
+		t.Fatal("expected nova://captains/new not to resolve to a page route")
+	}
+	for _, raw := range []string{"nova://captains", "nova://captains/new", "nova://captain", "glitched-nova://captains/new"} {
+		if !isNewCaptainURL(raw) {
+			t.Fatalf("expected isNewCaptainURL(%q) == true", raw)
+		}
+	}
+	for _, raw := range []string{"nova://captain/cap-7", "nova://threads", "https://example.com/captains"} {
+		if isNewCaptainURL(raw) {
+			t.Fatalf("expected isNewCaptainURL(%q) == false", raw)
+		}
 	}
 }
 

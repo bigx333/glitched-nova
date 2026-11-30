@@ -891,6 +891,10 @@ func (s *Store) CreateCaptain(ctx context.Context, p protocol.CaptainCreateParam
 			title = "Captain"
 		}
 	}
+	perm := p.PermissionMode
+	if perm == "" {
+		perm = protocol.PermissionFullAccess
+	}
 	meta := p.Meta
 	return s.CreateThread(ctx, protocol.ThreadCreateParams{
 		HostID:         p.HostID,
@@ -904,7 +908,7 @@ func (s *Store) CreateCaptain(ctx context.Context, p protocol.CaptainCreateParam
 		ModelID:        p.ModelID,
 		Effort:         p.Effort,
 		Speed:          p.Speed,
-		PermissionMode: p.PermissionMode,
+		PermissionMode: perm,
 		CaptainMeta:    &meta,
 	})
 }

@@ -1157,7 +1157,7 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 		t.Fatalf("expected zero Promote UI on mobile Agents tab; texts=%q", tt.Texts())
 	}
 
-	// Tap New Captain to open the launch bottom sheet (should default permission to Full access even if global default is Supervised).
+	// Tap New Captain to open the launch bottom sheet (always Full access, NO Access picker, shows local sandbox note).
 	st.Preferences.DefaultPermissions = protocol.PermissionSupervised
 	tapByLabel(t, tt, "New Captain")
 	if !sh.NewCaptainSheetOpen {
@@ -1168,6 +1168,7 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 	}
 	advanceFrames(tt, 600*time.Millisecond)
 
+	const localSandboxNote = "Captains run with full autonomous access. Running locally — we recommend a sandbox."
 	for _, want := range []string{
 		"New Captain",
 		"Uses built-in Captain orchestration prompts automatically.",
@@ -1177,26 +1178,36 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 		"Anthropic",
 		"OpenAI",
 		"Google",
-		"Access",
-		"Ask for approval",
-		"Approve for me",
-		"Full access",
+		localSandboxNote,
 		"Launch Captain",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected %q in mobile New Captain sheet; texts=%q", want, tt.Texts())
 		}
 	}
-	if tt.HasText("Plan only") || tt.HasText("Promote") {
-		t.Fatalf("expected no Plan only or Promote in mobile New Captain sheet; texts=%q", tt.Texts())
+	for _, forbid := range []string{"Access", "Ask for approval", "Approve for me", "Full access", "Plan only", "Promote"} {
+		if tt.HasText(forbid) {
+			t.Fatalf("expected no %q in mobile New Captain sheet; texts=%q", forbid, tt.Texts())
+		}
 	}
 
-	// Pick model GPT-5 Codex and Full access, keep optional name empty, and launch!
+	// Selecting the sandbox host hides the local sandbox recommendation note; switching back to local restores it.
+	tapByLabel(t, tt, "Host boat-worker")
+	tt.Frame()
+	if tt.HasText(localSandboxNote) {
+		t.Fatalf("expected local sandbox note hidden when sandbox host selected; texts=%q", tt.Texts())
+	}
+	tapByLabel(t, tt, "Host Prod VPS")
+	tt.Frame()
+	if !tt.HasText(localSandboxNote) {
+		t.Fatalf("expected local sandbox note visible again when local host selected; texts=%q", tt.Texts())
+	}
+
+	// Pick model GPT-5 Codex, keep optional name empty, and launch!
 	tapByLabel(t, tt, "GPT-5 Codex, OpenAI")
-	tapByLabel(t, tt, "Captain access Full access")
 	tt.Frame()
 	tapByLabel(t, tt, "Launch Captain")
-	advanceFrames(tt, 600*time.Millisecond)
+	advanceFrames(tt, 1*time.Second)
 
 	be.mu.Lock()
 	var capCalls []protocol.CaptainCreateParams
@@ -1221,5 +1232,29 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 	}
 	if sh.ActiveThreadID != "cap-mobile-1" {
 		t.Fatalf("expected mobile Chat opened on new Captain thread cap-mobile-1, got %q", sh.ActiveThreadID)
+	}
+
+	// On the opened Captain thread in mobile Chat, the Access pill is hidden and sending a message uses PermissionFullAccess.
+	if th, ok := st.FindThread("cap-mobile-1"); ok {
+		th.Status = protocol.ThreadStatusIdle
+	}
+	tt.Frame()
+	for _, forbidLabel := range []string{"Access Full access", "Access Ask for approval", "Access Approve for me"} {
+		if _, found := tt.Find(forbidLabel); found {
+			t.Fatalf("expected mobile Captain composer to hide %q", forbidLabel)
+		}
+	}
+	sh.DraftText = "Ship it"
+	tt.Frame()
+	tapByLabel(t, tt, "Send message")
+	be.mu.Lock()
+	sentCount := len(be.sent)
+	var lastSent protocol.MessageSendParams
+	if sentCount > 0 {
+		lastSent = be.sent[sentCount-1]
+	}
+	be.mu.Unlock()
+	if sentCount == 0 || lastSent.PermissionMode != protocol.PermissionFullAccess {
+		t.Fatalf("expected mobile Captain SendMessage with PermissionFullAccess, got count=%d last=%+v", sentCount, lastSent)
 	}
 }

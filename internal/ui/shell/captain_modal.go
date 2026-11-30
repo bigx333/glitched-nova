@@ -1,0 +1,259 @@
+package shell
+
+import (
+	"context"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
+)
+
+type captainModalStateKey struct{}
+
+// captainModalState stores per-open modal form state in ui.Local on the
+// DialogBase panel. Strictly plain Go data (zero transient UI values).
+type captainModalState struct {
+	Title     string
+	Launch    thread.LaunchConfig
+	Launching bool
+}
+
+// NewCaptainDialog renders the global compact 480px frosted Glitched New Captain
+// dialog whenever st.ShowNewCaptainModal is true, floating over any active route.
+func NewCaptainDialog(c *ui.Context, st *state.AppState) ui.Element {
+	if st == nil || !st.ShowNewCaptainModal {
+		return ui.Element{}
+	}
+
+	pal := theme.Current(c)
+
+	return ui.DialogBase(c.Key("captain-modal"), &st.ShowNewCaptainModal, func(backdrop, panel ui.Element) {
+		backdrop.Background(ui.RGBA(0, 0, 0, 0.48)).Center().Padding(24)
+		panel.
+			Width(480).
+			Radius(theme.PanelRadius).
+			Padding(18).
+			Gap(12).
+			Shadow(0, 16, 40, 0, ui.RGBA(0, 0, 0, 0.28))
+		theme.Frosted(c, panel, pal)
+
+		ms := ui.Local(panel, captainModalStateKey{}, func() captainModalState {
+			return captainModalState{}
+		})
+
+		// Header: New Captain + quiet 1-line subtitle + close button
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+			ui.Column(c).Gap(2).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(7).Children(func() {
+					if svg := theme.GlitchedSVG("sparkles"); svg != nil {
+						ui.Icon(c, svg).Size(15, 15).TextColor(pal.Accent)
+					} else {
+						theme.IconFilled(c, "sparkles", 14, pal.Accent)
+					}
+					ui.Text(c, "New Captain").FontSize(15).FontWeight(600).TextColor(pal.Text).SingleLine()
+				})
+				ui.Text(c, "Starts automatically with your Captain prompt.").
+					FontSize(12).
+					TextColor(pal.TextMuted).
+					SingleLine()
+			})
+			theme.IconButton(c.Key("cap-mod-close"), "xmark", "Close New Captain", false).
+				OnClick(func() {
+					st.CloseNewCaptainModal()
+				})
+		})
+
+		// Compact optional name field
+		ui.TextInput(c.Key("cap-new-title"), &ms.Title).
+			FillWidth().
+			Height(32).
+			Padding(0, 10).
+			Placeholder("Captain name (optional)").
+			Label("Captain name")
+
+		// Exact reused New Thread Model, Host, Project, Run on, and Branch pickers (Captains always run with Full access)
+		ms.Launch.HidePermissionPicker = true
+		thread.RenderLaunchPickers(c, st, "captain-new", &ms.Launch, protocol.PermissionFullAccess)
+
+		if isLocalCaptainHost(st, ms.Launch.HostID) {
+			ui.Row(c.Key("cap-local-sandbox-note")).
+				FillWidth().
+				Padding(8, 10).
+				Radius(8).
+				Background(pal.Amber.Alpha(0.10)).
+				Border(theme.HairlineWidth, pal.Amber.Alpha(0.32)).
+				AlignItems(ui.Center).
+				Gap(8).
+				Children(func() {
+					theme.Icon(c, "shield", 13, pal.Amber).Shrink(0)
+					ui.Text(c, "Captains run with full autonomous access. Running locally — we recommend a sandbox.").
+						FontSize(12).
+						TextColor(pal.TextSecondary).
+						Grow(1)
+				})
+		}
+
+		theme.Divider(c)
+
+		// Footer: Cancel + Launch Captain
+		ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Button(c.Key("cap-mod-cancel"), "Cancel").OnClick(func() {
+				st.CloseNewCaptainModal()
+			})
+			launchLbl := "Launch Captain"
+			if ms.Launching {
+				launchLbl = "Launching…"
+			}
+			launchBtn := captainPrimaryButton(c, "cap-mod-submit", "sparkles", launchLbl, func() {
+				if ms.Launching {
+					return
+				}
+				submitNewCaptain(st, ms)
+			})
+			if ms.Launching {
+				launchBtn.Disabled(true)
+			}
+		})
+	})
+}
+
+func captainPrimaryButton(c *ui.Context, key, icon, label string, onClick func()) ui.Element {
+	pal := theme.Current(c)
+	btn := ui.ButtonBase(c.Key(key)).
+		Height(28).
+		Padding(0, 10).
+		Radius(theme.ControlRadius).
+		AlignItems(ui.Center).
+		Gap(6).
+		Shrink(0).
+		Background(pal.Accent).
+		Border(theme.HairlineWidth, pal.Accent.Alpha(0.35)).
+		InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.14)).
+		Cursor(ui.CursorPointer).
+		Label(label)
+	if btn.Pressed() {
+		btn.Background(pal.AccentPressed)
+	} else if btn.Hovered() {
+		btn.Background(pal.AccentHover)
+	}
+	if onClick != nil {
+		btn.OnClick(onClick)
+	}
+	btn.Children(func() {
+		if icon != "" {
+			theme.Icon(c, icon, 12.5, pal.AccentText)
+		}
+		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(pal.AccentText).SingleLine()
+	})
+	return btn
+}
+
+func isLocalCaptainHost(st *state.AppState, hostID string) bool {
+	trimmed := strings.TrimSpace(hostID)
+	if trimmed == "" || trimmed == "local" {
+		return true
+	}
+	if st != nil {
+		if h, ok := st.HostByID(trimmed); ok && h != nil {
+			return h.IsLocal || h.Kind == protocol.HostKindLocal
+		}
+	}
+	return false
+}
+
+func submitNewCaptain(st *state.AppState, ms *captainModalState) {
+	if st == nil || st.Backend == nil || ms == nil {
+		return
+	}
+	cfg := ms.Launch
+	title := strings.TrimSpace(ms.Title)
+	projID := strings.TrimSpace(cfg.ProjectID)
+	wtMode := strings.TrimSpace(cfg.RunOn)
+	wtPath := strings.TrimSpace(cfg.WorktreePath)
+	branch := strings.TrimSpace(cfg.Branch)
+	if projID == "" {
+		wtMode = "scratch"
+		wtPath = ""
+		branch = ""
+	} else if wtMode == "" || wtMode == "scratch" {
+		wtMode = "worktree"
+	}
+	effort := cfg.Effort
+	if effort == "" {
+		effort = protocol.EffortMedium
+	}
+
+	params := protocol.CaptainCreateParams{
+		Title:          title,
+		HostID:         strings.TrimSpace(cfg.HostID),
+		ProjectID:      projID,
+		WorktreeMode:   wtMode,
+		WorktreePath:   wtPath,
+		Branch:         branch,
+		ProviderID:     strings.TrimSpace(cfg.ProviderID),
+		ModelID:        strings.TrimSpace(cfg.ModelID),
+		Effort:         effort,
+		Speed:          cfg.Speed,
+		PermissionMode: protocol.PermissionFullAccess,
+		AutoStart:      true,
+	}
+
+	ms.Launching = true
+	var created protocol.Thread
+	runShellBackendResult(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodCaptainCreate, params, &created)
+	}, func(err error) {
+		ms.Launching = false
+		if err != nil {
+			st.PushToast(state.ToastError, "Launch captain failed", err.Error())
+			return
+		}
+		if created.ID == "" {
+			st.PushToast(state.ToastError, "Launch captain failed", "daemon returned empty captain ID")
+			return
+		}
+		created.Kind = protocol.ThreadKindCaptain
+		if created.Title == "" {
+			if title != "" {
+				created.Title = title
+			} else if projID != "" {
+				if name := sidebarProjectName(st, projID); name != "" {
+					created.Title = name + " Captain"
+				} else {
+					created.Title = projID + " Captain"
+				}
+			} else {
+				created.Title = "Captain"
+			}
+		}
+		if created.HostID == "" && params.HostID != "" {
+			created.HostID = params.HostID
+		}
+		if created.ProjectID == "" {
+			created.ProjectID = params.ProjectID
+		}
+		if created.ProviderID == "" {
+			created.ProviderID = params.ProviderID
+		}
+		if created.ModelID == "" {
+			created.ModelID = params.ModelID
+		}
+		if created.Effort == "" {
+			created.Effort = params.Effort
+		}
+		if created.Speed == "" {
+			created.Speed = params.Speed
+		}
+		if created.PermissionMode == "" {
+			created.PermissionMode = params.PermissionMode
+		}
+		st.UpsertThread(created)
+		st.CloseNewCaptainModal()
+		st.Navigate(state.Route{Kind: state.RouteThread, ID: created.ID})
+		st.PushToast(state.ToastSuccess, "Captain created", created.Title)
+	})
+}

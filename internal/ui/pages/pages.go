@@ -1,7 +1,7 @@
 // Package pages implements all Full-Nova-Parity local workspace pages for
 // Nova's native macOS desktop UI: Threads directory, Issues (List + Kanban
 // board with drag-and-drop), Pull Requests (Overview/Guide/Diff), Automations,
-// Drive (versioned local volumes), Memory, Captains & Crew, Explore (Skills,
+// Drive (versioned local volumes), Memory, Explore (Skills,
 // MCP, Themes), and all local Settings sections including the ui/chart Usage
 // dashboard.
 //
@@ -55,7 +55,6 @@ type Pages struct {
 	Automations automationsPageState
 	Drive       drivePageState
 	Memory      memoryPageState
-	Captains    captainsPageState
 	Explore     explorePageState
 	Settings    settingsPageState
 }
@@ -71,7 +70,6 @@ func NewPages() *Pages {
 	p.Automations = newAutomationsPageState()
 	p.Drive = newDrivePageState()
 	p.Memory = newMemoryPageState()
-	p.Captains = newCaptainsPageState()
 	p.Explore = newExplorePageState()
 	p.Settings = newSettingsPageState()
 	return p
@@ -88,7 +86,6 @@ func (p *Pages) BindRoutes(r *shell.RouteRenderer) {
 	r.RenderAutomations = p.RenderAutomations
 	r.RenderDrive = p.RenderDrive
 	r.RenderMemory = p.RenderMemory
-	r.RenderCaptains = p.RenderCaptains
 	r.RenderExplore = p.RenderExplore
 	r.RenderSettings = p.RenderSettings
 }

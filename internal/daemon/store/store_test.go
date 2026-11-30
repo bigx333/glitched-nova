@@ -848,15 +848,15 @@ func TestThreadsMessagesVersionsFoldersTagsCaptains(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateCaptain project default title: %v", err)
 	}
-	if capProjDefault.Title != proj.Name+" Captain" {
-		t.Fatalf("expected default project captain title %q, got %q", proj.Name+" Captain", capProjDefault.Title)
+	if capProjDefault.Title != proj.Name+" Captain" || capProjDefault.PermissionMode != protocol.PermissionFullAccess {
+		t.Fatalf("expected default project captain title %q and full_access permission, got title=%q perm=%q", proj.Name+" Captain", capProjDefault.Title, capProjDefault.PermissionMode)
 	}
 	capScratchDefault, err := s.CreateCaptain(ctx, protocol.CaptainCreateParams{})
 	if err != nil {
 		t.Fatalf("CreateCaptain scratch default title: %v", err)
 	}
-	if capScratchDefault.Title != "Captain" {
-		t.Fatalf("expected default scratch captain title 'Captain', got %q", capScratchDefault.Title)
+	if capScratchDefault.Title != "Captain" || capScratchDefault.PermissionMode != protocol.PermissionFullAccess {
+		t.Fatalf("expected default scratch captain title 'Captain' and full_access permission, got title=%q perm=%q", capScratchDefault.Title, capScratchDefault.PermissionMode)
 	}
 	cap2, err := s.PromoteThreadToCaptain(ctx, protocol.CaptainPromoteThreadParams{
 		ThreadID: t2.ID,

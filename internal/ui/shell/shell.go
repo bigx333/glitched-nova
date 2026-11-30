@@ -44,7 +44,6 @@ type RouteRenderer struct {
 	RenderAutomations func(c *ui.Context, st *state.AppState, route state.Route) ui.Element
 	RenderDrive       func(c *ui.Context, st *state.AppState, route state.Route) ui.Element
 	RenderMemory      func(c *ui.Context, st *state.AppState) ui.Element
-	RenderCaptains    func(c *ui.Context, st *state.AppState) ui.Element
 	RenderExplore     func(c *ui.Context, st *state.AppState) ui.Element
 	RenderSettings    func(c *ui.Context, st *state.AppState, section string) ui.Element
 
@@ -157,6 +156,7 @@ func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Elemen
 
 		// 3. Global Overlays
 		CommandPalette(c, st)
+		NewCaptainDialog(c, st)
 		GlobalModal(c, st)
 		ToastStack(c, st)
 	})
@@ -512,12 +512,6 @@ func renderRouteContent(c *ui.Context, st *state.AppState, route state.Route, ro
 			return routes.RenderMemory(c, st)
 		}
 		return defaultRoutePlaceholder(c, st, "brain", "Memory", "Review, edit, or forget structured agent memory topics.")
-
-	case state.RouteCaptains:
-		if routes.RenderCaptains != nil {
-			return routes.RenderCaptains(c, st)
-		}
-		return defaultRoutePlaceholder(c, st, "sparkles", "Captains & Crew", "Manage persistent agent personas and their crew threads.")
 
 	case state.RouteExplore:
 		if routes.RenderExplore != nil {

@@ -318,7 +318,10 @@ func parseNovaURL(rawURL string) (state.Route, bool) {
 	case "memory":
 		return state.Route{Kind: state.RouteMemory}, true
 	case "captain", "captains":
-		return state.Route{Kind: state.RouteCaptains}, true
+		if id != "" && !strings.EqualFold(id, "new") {
+			return state.Route{Kind: state.RouteThread, ID: id}, true
+		}
+		return state.Route{}, false
 	case "explore", "skills", "mcp", "themes":
 		return state.Route{Kind: state.RouteExplore}, true
 	case "settings":
@@ -330,6 +333,21 @@ func parseNovaURL(rawURL string) (state.Route, bool) {
 	default:
 		return state.Route{}, false
 	}
+}
+
+// isNewCaptainURL reports whether rawURL is a nova://captains or nova://captains/new
+// deep link that should open the global New Captain popup directly.
+func isNewCaptainURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (!strings.EqualFold(u.Scheme, "nova") && !strings.EqualFold(u.Scheme, "glitched-nova")) {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Host))
+	if host != "captain" && host != "captains" {
+		return false
+	}
+	trimmed := strings.Trim(u.Path, "/")
+	return trimmed == "" || strings.EqualFold(trimmed, "new")
 }
 
 func openInExternalEditor(editorPref, targetPath string) {
@@ -397,8 +415,9 @@ func runGUI(args []string) error {
 	)
 
 	routeURL := func(raw string) {
+		openNewCaptain := isNewCaptainURL(raw)
 		route, ok := parseNovaURL(raw)
-		if !ok {
+		if !ok && !openNewCaptain {
 			return
 		}
 		appMu.Lock()
@@ -412,6 +431,10 @@ func runGUI(args []string) error {
 		appMu.Unlock()
 
 		st.Dispatch(func() {
+			if openNewCaptain {
+				st.OpenNewCaptainModal()
+				return
+			}
 			if route.Kind == state.RouteThread && route.ID != "" {
 				st.OpenOrFocusThread(route.ID)
 			} else {

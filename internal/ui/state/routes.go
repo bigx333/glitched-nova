@@ -20,7 +20,6 @@ const (
 	RouteAutomationDetail RouteKind = "automation_detail"
 	RouteDrive            RouteKind = "drive"
 	RouteMemory           RouteKind = "memory"
-	RouteCaptains         RouteKind = "captains"
 	RouteExplore          RouteKind = "explore"
 	RouteSettings         RouteKind = "settings"
 )
@@ -85,8 +84,6 @@ func (r Route) DefaultTitle() string {
 		return "Drive"
 	case RouteMemory:
 		return "Memory"
-	case RouteCaptains:
-		return "Captains"
 	case RouteExplore:
 		return "Explore"
 	case RouteSettings:
@@ -118,8 +115,6 @@ func (r Route) IconName() string {
 		return "externaldrive"
 	case RouteMemory:
 		return "brain"
-	case RouteCaptains:
-		return "sparkles"
 	case RouteExplore:
 		return "compass"
 	case RouteSettings:

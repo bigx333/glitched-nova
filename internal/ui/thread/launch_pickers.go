@@ -13,16 +13,17 @@ import (
 // LaunchConfig holds launch configuration edited by RenderLaunchPickers and
 // read directly by callers (such as New Captain) on submit.
 type LaunchConfig struct {
-	HostID         string
-	ProjectID      string
-	RunOn          string // "worktree" | "checkout" | "existing_worktree" | "scratch"
-	WorktreePath   string
-	Branch         string
-	ProviderID     string
-	ModelID        string
-	Effort         protocol.ReasoningEffort
-	Speed          protocol.ModelSpeed
-	PermissionMode protocol.PermissionMode
+	HostID               string
+	ProjectID            string
+	RunOn                string // "worktree" | "checkout" | "existing_worktree" | "scratch"
+	WorktreePath         string
+	Branch               string
+	ProviderID           string
+	ModelID              string
+	Effort               protocol.ReasoningEffort
+	Speed                protocol.ModelSpeed
+	PermissionMode       protocol.PermissionMode
+	HidePermissionPicker bool
 }
 
 // RenderLaunchPickers renders the exact reusable New Thread launch pickers:
@@ -119,8 +120,14 @@ func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cf
 		cs.RunOn = "worktree"
 	}
 
+	hidePerm := cfg != nil && cfg.HidePermissionPicker
+	if hidePerm {
+		cs.PermissionMode = protocol.PermissionFullAccess
+		cs.UserPickedPerm = true
+	}
+
 	root.Children(func() {
-		// Row 1: Exact reused Model Picker (2-pane Lab+Model + Effort Slider + Speed) | Access Picker
+		// Row 1: Exact reused Model Picker (2-pane Lab+Model + Effort Slider + Speed) | optional Access Picker
 		bar := ui.Row(c.Key(keyPrefix + "-launch-bar")).
 			FillWidth().
 			Padding(5, 8).
@@ -131,16 +138,20 @@ func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cf
 			Wrap().
 			Gap(4)
 
-		fxMode := cs.AccessChangedMode
-		if fxMode == "" {
-			fxMode = cs.PermissionMode
+		if !hidePerm {
+			fxMode := cs.AccessChangedMode
+			if fxMode == "" {
+				fxMode = cs.PermissionMode
+			}
+			ApplyAccessEffects(bar, fxMode, cs.AccessChangedAt, reduceMotion)
 		}
-		ApplyAccessEffects(bar, fxMode, cs.AccessChangedAt, reduceMotion)
 
 		bar.Children(func() {
 			renderModelPickerButton(c, st, cs, keyPrefix, "")
-			ui.Box(c).Size(1, 16).Background(p.Border).Margin(0, 4).Shrink(0)
-			renderPermissionModeButton(c, st, cs, keyPrefix, "")
+			if !hidePerm {
+				ui.Box(c).Size(1, 16).Background(p.Border).Margin(0, 4).Shrink(0)
+				renderPermissionModeButton(c, st, cs, keyPrefix, "")
+			}
 		})
 
 		// Row 2: Exact reused Host, Project (+ Add project…), Run on, and Branch pills
@@ -168,6 +179,10 @@ func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cf
 		cfg.ModelID = cs.ModelID
 		cfg.Effort = cs.Effort
 		cfg.Speed = cs.Speed
-		cfg.PermissionMode = normalizePermissionMode(cs.PermissionMode)
+		if hidePerm {
+			cfg.PermissionMode = protocol.PermissionFullAccess
+		} else {
+			cfg.PermissionMode = normalizePermissionMode(cs.PermissionMode)
+		}
 	}
 }

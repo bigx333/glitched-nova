@@ -717,23 +717,40 @@ func TestSidebarCaptainsHybridAndSplitModes(t *testing.T) {
 		t.Fatalf("expected Captains section and Create a Captain… row in default Hybrid mode; texts=%q", tt.Texts())
 	}
 
-	// Clicking "Create a Captain…" opens RouteCaptains.
+	// Clicking "Create a Captain…" opens the New Captain popup directly WITHOUT changing ActiveRoute.
 	if err := tt.Click("Create a Captain…"); err != nil {
 		t.Fatalf("failed to click Create a Captain…: %v", err)
 	}
-	if st.ActiveRoute().Kind != state.RouteCaptains {
-		t.Fatalf("expected Create a Captain… click to open RouteCaptains, got %+v", st.ActiveRoute())
+	if !st.ShowNewCaptainModal {
+		t.Fatal("expected Create a Captain… click to set st.ShowNewCaptainModal = true")
+	}
+	if st.ActiveRoute().Kind != state.RouteNew {
+		t.Fatalf("expected Create a Captain… click NOT to change route, got %+v", st.ActiveRoute())
+	}
+	if !tt.HasText("New Captain") || !tt.HasText("Starts automatically with your Captain prompt.") || !tt.HasText("Launch Captain") {
+		t.Fatalf("expected compact New Captain dialog open; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatalf("failed to click Cancel on New Captain dialog: %v", err)
+	}
+	if st.ShowNewCaptainModal {
+		t.Fatal("expected Cancel to close New Captain dialog")
 	}
 
-	// Clicking the header "+" ("Manage Captains") action also opens RouteCaptains.
-	st.Navigate(state.Route{Kind: state.RouteNew})
+	// Clicking the header "+" ("New Captain") action also opens the popup directly WITHOUT changing ActiveRoute.
+	st.Navigate(state.Route{Kind: state.RouteThreads})
 	tt.Frame()
-	if err := tt.Click("Manage Captains"); err != nil {
-		t.Fatalf("failed to click Manage Captains action: %v", err)
+	if err := tt.Click("New Captain"); err != nil {
+		t.Fatalf("failed to click New Captain (+) action: %v", err)
 	}
-	if st.ActiveRoute().Kind != state.RouteCaptains {
-		t.Fatalf("expected Manage Captains click to open RouteCaptains, got %+v", st.ActiveRoute())
+	if !st.ShowNewCaptainModal {
+		t.Fatal("expected New Captain (+) click to set st.ShowNewCaptainModal = true")
 	}
+	if st.ActiveRoute().Kind != state.RouteThreads {
+		t.Fatalf("expected New Captain (+) click NOT to navigate away from RouteThreads, got %+v", st.ActiveRoute())
+	}
+	st.CloseNewCaptainModal()
+	tt.Frame()
 
 	// 2. Populated Captains in Hybrid mode: positioned above Pinned/Threads with crew/active badges and no duplication.
 	st.Navigate(state.Route{Kind: state.RouteNew})
@@ -793,13 +810,18 @@ func TestSidebarCaptainsHybridAndSplitModes(t *testing.T) {
 		t.Fatalf("expected clicking captain row to open RouteThread cap-1, got %+v", got)
 	}
 
-	// Clicking Manage Captains (+) navigates to RouteCaptains from populated state.
-	if err := tt.Click("Manage Captains"); err != nil {
-		t.Fatalf("failed to click Manage Captains button: %v", err)
+	// Clicking New Captain (+) opens the popup directly over the active thread without navigating away.
+	if err := tt.Click("New Captain"); err != nil {
+		t.Fatalf("failed to click New Captain (+) button: %v", err)
 	}
-	if st.ActiveRoute().Kind != state.RouteCaptains {
-		t.Fatalf("expected Manage Captains click to open RouteCaptains, got %+v", st.ActiveRoute())
+	if !st.ShowNewCaptainModal {
+		t.Fatal("expected New Captain (+) click to open New Captain modal from populated state")
 	}
+	if got := st.ActiveRoute(); got.Kind != state.RouteThread || got.ID != "cap-1" {
+		t.Fatalf("expected ActiveRoute to remain RouteThread cap-1 while modal is open, got %+v", got)
+	}
+	st.CloseNewCaptainModal()
+	tt.Frame()
 
 	// 3. Collapsing and expanding Captains in Hybrid mode.
 	st.Navigate(state.Route{Kind: state.RouteNew})
@@ -1164,5 +1186,272 @@ func TestTopBarHubPillLocalAndRemoteVPS(t *testing.T) {
 	tt.Frame()
 	if got := st.ActiveRoute(); got.Kind != state.RouteSettings || got.Section != "devices" {
 		t.Fatalf("expected RouteSettings/devices after clicking VPS Offline pill, got %+v", got)
+	}
+}
+
+type captainCreateMockBackend struct {
+	state.BaseBackend
+	mu             sync.Mutex
+	calls          []recordedCall
+	updateSettings []protocol.AppPreferences
+	seq            int
+}
+
+func (b *captainCreateMockBackend) Call(_ context.Context, method string, params any, result any) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.calls = append(b.calls, recordedCall{Method: method, Params: params})
+	if method == protocol.MethodCaptainCreate {
+		b.seq++
+		if out, ok := result.(*protocol.Thread); ok {
+			p, _ := params.(protocol.CaptainCreateParams)
+			*out = protocol.Thread{
+				ID:             fmt.Sprintf("cap-daemon-%d", b.seq),
+				Kind:           protocol.ThreadKindCaptain,
+				Title:          p.Title,
+				HostID:         p.HostID,
+				ProjectID:      p.ProjectID,
+				WorktreeMode:   p.WorktreeMode,
+				Branch:         p.Branch,
+				ProviderID:     p.ProviderID,
+				ModelID:        p.ModelID,
+				Effort:         p.Effort,
+				Speed:          p.Speed,
+				PermissionMode: p.PermissionMode,
+				Status:         protocol.ThreadStatusWorking,
+			}
+		}
+	}
+	return nil
+}
+
+func (b *captainCreateMockBackend) UpdateSettings(_ context.Context, prefs protocol.AppPreferences) (protocol.AppPreferences, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.updateSettings = append(b.updateSettings, prefs)
+	return prefs, nil
+}
+
+func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
+	mb := &captainCreateMockBackend{}
+	st := seedTestState()
+	st.Backend = mb
+	st.Projects = []protocol.Project{
+		{ID: "proj-1", Name: "glitched-nova", RootPath: "/Users/dev/glitched-nova", DefaultBranch: "main"},
+		{ID: "proj-sb-1", HostID: "host-sb-1", Name: "sandbox-repo", RootPath: "/workspace/sandbox-repo", DefaultBranch: "main"},
+		{ID: "proj-remote-1", HostID: "host-vps-1", Name: "remote-api", RootPath: "/srv/repos/remote-api", DefaultBranch: "release"},
+	}
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, Status: protocol.HostStatusOnline, IsLocal: true},
+		{ID: "host-sb-1", Name: "Boat Sandbox", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64"},
+		{ID: "host-vps-1", Name: "Prod VPS", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64"},
+	}
+	st.SetProviders([]protocol.ProviderInfo{
+		{
+			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+			Models: []protocol.ModelInfo{
+				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast}},
+			},
+		},
+		{
+			ID: "codex", Name: "Codex CLI", Available: true, Authenticated: true, DefaultModel: "gpt-5-codex",
+			Models: []protocol.ModelInfo{
+				{ID: "gpt-5-codex", ProviderID: "codex", Name: "GPT-5 Codex", Enabled: true},
+			},
+		},
+	})
+	// Keep global DefaultPermissions as Supervised to verify Captains independently run with Full access.
+	st.Preferences.DefaultPermissions = protocol.PermissionSupervised
+	st.Navigate(state.Route{Kind: state.RouteIssues})
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}, 1440, 1000)
+
+	// 1. Open New Captain directly from sidebar "+" over RouteIssues without navigating away.
+	if err := tt.Click("New Captain"); err != nil {
+		t.Fatalf("click sidebar New Captain (+): %v", err)
+	}
+	tt.Frame()
+	if !st.ShowNewCaptainModal {
+		t.Fatal("expected st.ShowNewCaptainModal == true")
+	}
+	if st.ActiveRoute().Kind != state.RouteIssues {
+		t.Fatalf("expected ActiveRoute to stay RouteIssues, got %+v", st.ActiveRoute())
+	}
+
+	// Verify compact frosted dialog shows Model, Host, Project, Run on, Branch, and local sandbox note — with NO Access picker.
+	const localSandboxNote = "Captains run with full autonomous access. Running locally — we recommend a sandbox."
+	for _, want := range []string{
+		"New Captain",
+		"Starts automatically with your Captain prompt.",
+		"Claude Opus 4.6",
+		"glitched-nova",
+		"Local Worktree",
+		"main",
+		localSandboxNote,
+		"Launch Captain",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in compact New Captain modal; texts=%q", want, tt.Texts())
+		}
+	}
+	for _, forbid := range []string{
+		"Full access",
+		"Ask for approval",
+		"Approve for me",
+		"Captain Setup",
+		"Promote Thread",
+		"Plan only",
+		"Role & responsibilities...",
+		"Where it runs",
+		"Project & Workspace",
+	} {
+		if tt.HasText(forbid) {
+			t.Fatalf("did not expect %q in compact New Captain modal; texts=%q", forbid, tt.Texts())
+		}
+	}
+	if _, hasAccessBtn := tt.Find("Permissions: Full access"); hasAccessBtn {
+		t.Fatal("expected NO Access picker button in New Captain modal")
+	}
+
+	// 2. Switching Host to a sandbox hides the local sandbox recommendation note; switching back to local restores it.
+	if err := tt.Click("Host: This machine"); err != nil {
+		t.Fatalf("click Host picker pill: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Boat Sandbox"); err != nil {
+		t.Fatalf("choose Boat Sandbox host: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText(localSandboxNote) {
+		t.Fatalf("expected local sandbox note hidden when sandbox host selected; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Host: Boat Sandbox"); err != nil {
+		t.Fatalf("re-open Host picker pill: %v", err)
+	}
+	if err := tt.ChooseMenuItem("This machine"); err != nil {
+		t.Fatalf("choose This machine host: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText(localSandboxNote) {
+		t.Fatalf("expected local sandbox note visible again when local host selected; texts=%q", tt.Texts())
+	}
+
+	// 3. Open reused 2-pane Model Picker popover inside DialogBase: switch labs, toggle Fast, adjust Effort slider.
+	if err := tt.Click("Model: Claude Opus 4.6"); err != nil {
+		t.Fatalf("click Model picker pill: %v", err)
+	}
+	tt.Frame()
+	for _, want := range []string{"Anthropic", "OpenAI", "Claude Opus 4.6", "Effort", "Faster", "Smarter", "Fast", "Superfast"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in Model Picker popover; texts=%q", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("OpenAI"); err != nil {
+		t.Fatalf("click OpenAI family: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("GPT-5 Codex"); err != nil {
+		t.Fatalf("click GPT-5 Codex: %v", err)
+	}
+	tt.Frame()
+	if _, hasFast := tt.Find("Fast"); hasFast {
+		t.Fatalf("expected Fast toggle hidden for model without speeds; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Anthropic"); err != nil {
+		t.Fatalf("click Anthropic family: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Claude Opus 4.6"); err != nil {
+		t.Fatalf("click Claude Opus 4.6: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Fast"); err != nil {
+		t.Fatalf("click Fast speed toggle: %v", err)
+	}
+	tt.Frame()
+	sliderInfo, ok := tt.AccessByRole(ui.RoleSlider, "Effort")
+	if !ok {
+		t.Fatalf("expected Glitched Effort slider inside Model Picker popover; texts=%q", tt.Texts())
+	}
+	sr := sliderInfo.Bounds
+	tt.ClickAt(sr.X+10+(sr.W-20)*2/3, sr.Y+sr.H/2)
+	tt.Frame()
+	// Escape dismisses Model Picker popover while keeping New Captain dialog open.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if !st.ShowNewCaptainModal {
+		t.Fatal("expected New Captain modal to remain open after dismissing Model Picker popover")
+	}
+
+	// 4. Switch Run on to Current Checkout and submit Launch Captain -> always submits PermissionFullAccess without mutating global prefs.
+	if err := tt.Click("Run on: Local Worktree"); err != nil {
+		t.Fatalf("click Run on pill: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Current Checkout"); err != nil {
+		t.Fatalf("click Current Checkout: %v", err)
+	}
+	tt.Frame()
+
+	if err := tt.Click("Launch Captain"); err != nil {
+		t.Fatalf("click Launch Captain: %v", err)
+	}
+	tt.Frame()
+
+	var createCalls []recordedCall
+	for _, call := range mb.calls {
+		if call.Method == protocol.MethodCaptainCreate {
+			createCalls = append(createCalls, call)
+		}
+	}
+	if len(createCalls) != 1 {
+		t.Fatalf("expected 1 captain.create RPC call, got %+v", mb.calls)
+	}
+	gotParams, ok := createCalls[0].Params.(protocol.CaptainCreateParams)
+	if !ok {
+		t.Fatalf("expected CaptainCreateParams, got %T", createCalls[0].Params)
+	}
+	if gotParams.ProjectID != "proj-1" || gotParams.WorktreeMode != "checkout" || gotParams.Branch != "main" ||
+		gotParams.ProviderID != "claude" || gotParams.ModelID != "claude-opus-4-6" ||
+		gotParams.Effort != protocol.EffortHigh || gotParams.Speed != protocol.ModelSpeedFast ||
+		gotParams.PermissionMode != protocol.PermissionFullAccess || !gotParams.AutoStart {
+		t.Fatalf("unexpected CaptainCreateParams: %+v", gotParams)
+	}
+	if st.Preferences.DefaultPermissions != protocol.PermissionSupervised || len(mb.updateSettings) != 0 {
+		t.Fatalf("expected Captain launch not to mutate global prefs; pref=%q calls=%d", st.Preferences.DefaultPermissions, len(mb.updateSettings))
+	}
+	if st.ShowNewCaptainModal {
+		t.Fatal("expected New Captain modal closed after launch")
+	}
+	route := st.ActiveRoute()
+	if route.Kind != state.RouteThread || route.ID != "cap-daemon-1" {
+		t.Fatalf("expected direct navigation into new Captain thread cap-daemon-1, got %+v", route)
+	}
+	if _, found := st.FindThread("cap-daemon-1"); !found {
+		t.Fatal("expected created captain upserted into st.Threads and st.Captains")
+	}
+	foundToast := false
+	for _, toast := range st.Toasts {
+		if toast.Kind == state.ToastSuccess && toast.Title == "Captain created" {
+			foundToast = true
+			break
+		}
+	}
+	if !foundToast {
+		t.Fatalf("expected 'Captain created' success toast, got %+v", st.Toasts)
+	}
+
+	// 5. Command Palette ">new captain" opens the global New Captain modal directly.
+	tt.Key(ui.Cmd, ui.KeyK)
+	st.CommandPalette.Query = ">new captain"
+	tt.Frame()
+	if !tt.HasText("New Captain") {
+		t.Fatalf("expected New Captain action in Command Palette; texts=%q", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if !st.ShowNewCaptainModal {
+		t.Fatal("expected Command Palette New Captain action to set st.ShowNewCaptainModal = true")
 	}
 }

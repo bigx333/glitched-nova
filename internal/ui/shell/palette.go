@@ -292,6 +292,10 @@ func buildPaletteItems(st *state.AppState) []paletteItem {
 				Run: func() { st.Navigate(state.Route{Kind: state.RouteNew}) },
 			},
 			{
+				ID: "act-new-captain", Category: "Actions", Title: "New Captain", Subtitle: "Launch a persistent Captain", Icon: "sparkles",
+				Run: func() { st.OpenNewCaptainModal() },
+			},
+			{
 				ID: "act-new-tab", Category: "Actions", Title: "New Window Tab", Icon: "plus", Shortcut: "⌘T",
 				Run: func() { st.NewTab(state.Route{Kind: state.RouteNew}) },
 			},

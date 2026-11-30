@@ -192,13 +192,14 @@ type AppState struct {
 	Layouts map[string]*ThreadLayout
 
 	// Global Overlays & Connection State
-	CommandPalette  CommandPaletteState
-	Toasts          []Toast
-	Connection      ConnectionStatus
-	ConnectionError string
-	Modal           *ModalState
-	BannerMessage   string
-	BannerKind      ToastKind
+	CommandPalette      CommandPaletteState
+	ShowNewCaptainModal bool
+	Toasts              []Toast
+	Connection          ConnectionStatus
+	ConnectionError     string
+	Modal               *ModalState
+	BannerMessage       string
+	BannerKind          ToastKind
 
 	// Active Hub & Multi-Hub Control Server State
 	Hubs         HubController
@@ -698,6 +699,22 @@ func (s *AppState) ToggleCommandPalette(mode CommandPaletteMode) {
 func (s *AppState) CloseCommandPalette() {
 	s.CommandPalette.Open = false
 	s.CommandPalette.SelectedIndex = 0
+}
+
+// OpenNewCaptainModal opens the global compact New Captain popup over any active view.
+func (s *AppState) OpenNewCaptainModal() {
+	if s == nil {
+		return
+	}
+	s.ShowNewCaptainModal = true
+}
+
+// CloseNewCaptainModal closes the global compact New Captain popup.
+func (s *AppState) CloseNewCaptainModal() {
+	if s == nil {
+		return
+	}
+	s.ShowNewCaptainModal = false
 }
 
 // PushToast adds a toast to the bottom-right stack (keeping up to 5 visible).
