@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"capy/internal/browsermcp"
 	"capy/internal/client"
 	"capy/internal/daemon/lifecycle"
 	"capy/internal/daemon/mcp"
@@ -73,6 +74,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		return runPair(args[1:], stdout, stderr)
 	case "mcp":
 		return runMCP(args[1:], stdin, stdout, stderr)
+	case "browser-mcp":
+		return runBrowserMCP(args[1:], stdin, stdout)
 	case "version", "--version", "-v":
 		fmt.Fprintf(stdout, "capyd %s (build %s, protocol v%d, %s/%s)\n",
 			appVersion, lifecycle.ExecutableBuildID(buildID), protocol.ProtocolVersion, runtime.GOOS, runtime.GOARCH)
@@ -96,7 +99,8 @@ Usage:
   capyd status   [--data-dir D] [--dev] [--json]              Probe running daemon status
   capyd stop     [--data-dir D] [--dev]                       Stop running daemon
   capyd pair     [--data-dir D] [--ttl 10m] [--dev] [--json]  Generate a one-time pairing code
-  capyd mcp      [--data-dir D] --thread T [--project P]      Run stdio MCP JSON-RPC 2.0 server
+  capyd mcp         [--data-dir D] --thread T [--project P]     Run stdio MCP JSON-RPC 2.0 server
+  capyd browser-mcp -dir D [-thread T]                          Run stdio MCP bridge for Capy browser pane
   capyd version                                               Print version, build ID, and protocol version
 
 Daemon flags:
@@ -575,4 +579,10 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	defer stopSignals()
 
 	return mcp.RunStdioWithIO(ctx, resolvedDir, threadID, projID, stdin, stdout)
+}
+
+func runBrowserMCP(args []string, stdin io.Reader, stdout io.Writer) error {
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	return browsermcp.Main(ctx, args, stdin, stdout)
 }

@@ -18,6 +18,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/sqlite"
 
+	"capy/internal/browsermcp"
 	"capy/internal/client"
 	"capy/internal/daemon/lifecycle"
 	"capy/internal/daemon/mcp"
@@ -56,6 +57,8 @@ func dispatchCLI(args []string, stdout, stderr io.Writer) (bool, error) {
 		return true, runDaemonCLI(args[1:], stdout, stderr)
 	case "mcp":
 		return true, runMCPCLI(args[1:], os.Stdin, stdout, stderr)
+	case "browser-mcp":
+		return true, runBrowserMCPCLI(args[1:], os.Stdin, stdout, stderr)
 	case "status":
 		return true, runStatusCLI(args[1:], stdout, stderr)
 	case "stop":
@@ -85,7 +88,8 @@ Usage:
               [--remote-token-file F] [--remote-token-env E]
   capy hub    <list|add|use|remove> [flags]                       Manage saved local & remote VPS hubs
   capy pair   [--data-dir D] [--ttl 10m] [--dev] [--json]         Generate a one-time pairing code
-  capy mcp    [--data-dir D] --thread T [--project P] [--dev]     Run stdio MCP JSON-RPC 2.0 server
+  capy mcp         [--data-dir D] --thread T [--project P] [--dev] Run stdio MCP JSON-RPC 2.0 server
+  capy browser-mcp -dir D [-thread T]                              Run stdio MCP bridge for Capy browser pane
   capy status [--data-dir D] [--dev] [--json]                     Probe running local daemon status
   capy stop   [--data-dir D] [--dev]                              Stop running local daemon
   capy version                                                    Print version, build ID, and protocol version
@@ -530,6 +534,12 @@ func runMCPCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	defer stopSignals()
 
 	return mcp.RunStdioWithIO(ctx, resolvedDir, threadID, projID, stdin, stdout)
+}
+
+func runBrowserMCPCLI(args []string, stdin io.Reader, stdout, _ io.Writer) error {
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	return browsermcp.Main(ctx, args, stdin, stdout)
 }
 
 func checkSQLite(dbPath string, stdout io.Writer) error {

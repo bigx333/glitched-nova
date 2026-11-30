@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"capy/internal/browse"
 	"capy/internal/protocol"
 	"capy/internal/ui/state"
 	"capy/internal/ui/theme"
@@ -17,19 +20,122 @@ import (
 
 // --- PaneBrowser ---
 
-type browserPaneState struct {
-	webView       *mygo.WebView
-	webViewFailed bool
-	webViewErr    string
+type browserTab struct {
+	id       int
+	key      string
+	threadID string
+	tabID    string
 
-	urlInput     string
-	currentURL   string
-	history      []string
-	historyIdx   int
+	page       browse.Page
+	pageFailed bool
+	failed     bool
+	errMsg     string
+
+	title      string
+	url        string
+	urlInput   string
+	loading    bool
+	history    []string
+	historyIdx int
+
 	omniboxInput ui.Handle
 }
 
-func (m *Manager) browserStateFor(key, initialURL string) *browserPaneState {
+func (b *browserTab) closePage() {
+	if b.page != nil {
+		b.page.Close()
+		b.page = nil
+	}
+	b.loading = false
+}
+
+func (b *browserTab) canGoBack() bool {
+	if b.page != nil {
+		return b.page.CanGoBack()
+	}
+	return b.historyIdx > 0
+}
+
+func (b *browserTab) canGoForward() bool {
+	if b.page != nil {
+		return b.page.CanGoForward()
+	}
+	return b.historyIdx >= 0 && b.historyIdx+1 < len(b.history)
+}
+
+func (b *browserTab) isLoading() bool {
+	if b.page != nil {
+		return b.page.IsLoading()
+	}
+	return b.loading
+}
+
+func (b *browserTab) goBack() {
+	if b.page != nil {
+		b.page.GoBack()
+		b.loading = b.page.IsLoading()
+		return
+	}
+	if b.historyIdx > 0 {
+		b.historyIdx--
+		b.url = b.history[b.historyIdx]
+		b.urlInput = b.url
+	}
+}
+
+func (b *browserTab) goForward() {
+	if b.page != nil {
+		b.page.GoForward()
+		b.loading = b.page.IsLoading()
+		return
+	}
+	if b.historyIdx+1 < len(b.history) {
+		b.historyIdx++
+		b.url = b.history[b.historyIdx]
+		b.urlInput = b.url
+	}
+}
+
+func (b *browserTab) stop() {
+	if b.page != nil {
+		b.page.Stop()
+		b.loading = b.page.IsLoading()
+	} else {
+		b.loading = false
+	}
+}
+
+func (b *browserTab) recordHistory(u string) {
+	if u == "" {
+		return
+	}
+	if b.historyIdx >= 0 && b.historyIdx+1 < len(b.history) {
+		b.history = append([]string(nil), b.history[:b.historyIdx+1]...)
+	}
+	if len(b.history) == 0 || b.history[len(b.history)-1] != u {
+		b.history = append(b.history, u)
+		b.historyIdx = len(b.history) - 1
+	}
+}
+
+func browserTabLabel(t *browserTab) string {
+	if t == nil {
+		return "Browser"
+	}
+	if s := strings.TrimSpace(t.title); s != "" {
+		return s
+	}
+	if u, err := url.Parse(t.url); err == nil && u.Host != "" {
+		return u.Host
+	}
+	if t.url != "" {
+		return t.url
+	}
+	return "Browser"
+}
+
+func (m *Manager) browserTabForPane(threadID, tabID, initialURL string) *browserTab {
+	key := paneKey(threadID, tabID)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if s, ok := m.browsers[key]; ok {
@@ -39,68 +145,343 @@ func (m *Manager) browserStateFor(key, initialURL string) *browserPaneState {
 	if u == "" {
 		u = "https://example.com"
 	}
-	s := &browserPaneState{
+	m.nextBrowserTabID++
+	s := &browserTab{
+		id:         m.nextBrowserTabID,
+		key:        key,
+		threadID:   threadID,
+		tabID:      tabID,
+		url:        u,
 		urlInput:   u,
-		currentURL: u,
 		history:    []string{u},
 		historyIdx: 0,
 	}
 	m.browsers[key] = s
+	m.browserOrder = append(m.browserOrder, s)
+	if m.activeBrowserID == 0 {
+		m.activeBrowserID = s.id
+	}
 	return s
 }
 
-func (b *browserPaneState) ensureWebView(st *state.AppState) {
-	if b.webView != nil && !b.webView.IsDestroyed() {
-		return
-	}
-	if b.webViewFailed {
-		return
-	}
-	win := st.Window()
-	if win == nil {
-		// Running headless (e.g. ui.NewTester): use clean placeholder without failing permanently.
-		return
-	}
-	wv, err := win.NewWebView(mygo.WebViewOptions{URL: b.currentURL})
-	if err != nil {
-		b.webViewFailed = true
-		b.webViewErr = err.Error()
-		return
-	}
-	b.webView = wv
+func (m *Manager) setActiveBrowserID(id int) {
+	m.mu.Lock()
+	m.activeBrowserID = id
+	m.mu.Unlock()
 }
 
-func (b *browserPaneState) navigate(raw string) {
-	u := normalizeBrowserURL(raw)
+func (m *Manager) browserTabsSnapshot() (tabs []*browserTab, activeID int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tabs = slices.Clone(m.browserOrder)
+	activeID = m.activeBrowserID
+	return tabs, activeID
+}
+
+func (m *Manager) activeBrowserTab() *browserTab {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.browserOrder) == 0 {
+		return nil
+	}
+	for _, t := range m.browserOrder {
+		if t.id == m.activeBrowserID {
+			return t
+		}
+	}
+	return m.browserOrder[len(m.browserOrder)-1]
+}
+
+// openBrowserTab creates a new PaneBrowser tab in st's layout for threadID and
+// registers its browserTab with a fresh monotonic integer ID. Must run on the UI thread.
+func (m *Manager) openBrowserTab(st *state.AppState, threadID, rawURL string) *browserTab {
+	u := normalizeBrowserURL(rawURL)
 	if u == "" {
+		u = "https://example.com"
+	}
+	m.mu.Lock()
+	m.nextBrowserTabID++
+	id := m.nextBrowserTabID
+	m.mu.Unlock()
+
+	if strings.TrimSpace(threadID) == "" {
+		threadID = "default"
+	}
+	tabTitle := "Browser"
+	if parsed, err := url.Parse(u); err == nil && parsed.Host != "" {
+		tabTitle = parsed.Host
+	}
+	tabID := fmt.Sprintf("btab-%d", id)
+	if st != nil {
+		tabID = st.OpenPaneTab(threadID, "", state.PaneTab{
+			Kind:       state.PaneBrowser,
+			Title:      tabTitle,
+			Icon:       "safari",
+			ResourceID: fmt.Sprintf("browser-%d", id),
+			Path:       u,
+			Closable:   true,
+		})
+	}
+	key := paneKey(threadID, tabID)
+	bt := &browserTab{
+		id:         id,
+		key:        key,
+		threadID:   threadID,
+		tabID:      tabID,
+		url:        u,
+		urlInput:   u,
+		history:    []string{u},
+		historyIdx: 0,
+	}
+	m.mu.Lock()
+	m.browsers[key] = bt
+	m.browserOrder = append(m.browserOrder, bt)
+	m.activeBrowserID = bt.id
+	m.mu.Unlock()
+	return bt
+}
+
+// showBrowserTab focuses bt's PaneBrowser tab in st so the user sees it.
+// Must run on the UI thread.
+func (m *Manager) showBrowserTab(st *state.AppState, bt *browserTab) {
+	if bt == nil {
 		return
 	}
-	b.urlInput = u
-	b.currentURL = u
-	if b.historyIdx >= 0 && b.historyIdx+1 < len(b.history) {
-		b.history = append([]string(nil), b.history[:b.historyIdx+1]...)
+	m.setActiveBrowserID(bt.id)
+	if st == nil || bt.threadID == "" {
+		return
 	}
-	if len(b.history) == 0 || b.history[len(b.history)-1] != u {
-		b.history = append(b.history, u)
-		b.historyIdx = len(b.history) - 1
+	l := st.LayoutForThread(bt.threadID)
+	if leaf := findLeafContainingTab(l.Root, bt.tabID); leaf != nil {
+		st.FocusPaneTab(bt.threadID, leaf.ID, bt.tabID)
+		return
 	}
-	if b.webView != nil && !b.webView.IsDestroyed() {
-		_ = b.webView.Page().LoadURL(u)
+	// If the user previously closed the side pane, reopen the tab in a side leaf.
+	st.OpenPaneTab(bt.threadID, "", state.PaneTab{
+		ID:         bt.tabID,
+		Kind:       state.PaneBrowser,
+		Title:      browserTabLabel(bt),
+		Icon:       "safari",
+		ResourceID: fmt.Sprintf("browser-%d", bt.id),
+		Path:       bt.url,
+		Closable:   true,
+	})
+}
+
+// closeBrowserTab closes bt's PaneTab in st and destroys its underlying browse.Page.
+// Must run on the UI thread.
+func (m *Manager) closeBrowserTab(st *state.AppState, bt *browserTab) {
+	if bt == nil {
+		return
+	}
+	if st != nil && bt.threadID != "" {
+		l := st.LayoutForThread(bt.threadID)
+		if leaf := findLeafContainingTab(l.Root, bt.tabID); leaf != nil {
+			st.ClosePaneTab(bt.threadID, leaf.ID, bt.tabID)
+		}
+	}
+	m.closeKey(bt.key)
+}
+
+func (m *Manager) isBrowserTabOpen(bt *browserTab) bool {
+	if bt == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.browsers[bt.key] == bt
+}
+
+func (m *Manager) isBrowserTabVisible(st *state.AppState, bt *browserTab) bool {
+	if st == nil || bt == nil || bt.threadID == "" {
+		return true
+	}
+	l := st.LayoutForThread(bt.threadID)
+	leaf := findLeafContainingTab(l.Root, bt.tabID)
+	return leaf != nil && leaf.ActiveTabID == bt.tabID
+}
+
+func (m *Manager) browserTabNavigated(st *state.AppState, bt *browserTab, u string) {
+	if bt == nil || u == "" {
+		return
+	}
+	bt.url = u
+	bt.urlInput = u
+	bt.failed = false
+	bt.errMsg = ""
+	bt.recordHistory(u)
+	m.syncBrowserPaneTabMeta(st, bt)
+}
+
+func (m *Manager) browserTabTitled(st *state.AppState, bt *browserTab, title string) {
+	if bt == nil {
+		return
+	}
+	bt.title = strings.TrimSpace(title)
+	m.syncBrowserPaneTabMeta(st, bt)
+}
+
+func (m *Manager) syncBrowserPaneTabMeta(st *state.AppState, bt *browserTab) {
+	if st == nil || bt == nil || bt.threadID == "" {
+		return
+	}
+	l := st.LayoutForThread(bt.threadID)
+	leaf := findLeafContainingTab(l.Root, bt.tabID)
+	if leaf == nil {
+		return
+	}
+	label := browserTabLabel(bt)
+	if len(label) > 28 {
+		label = label[:27] + "…"
+	}
+	for i := range leaf.Tabs {
+		if leaf.Tabs[i].ID == bt.tabID {
+			leaf.Tabs[i].Title = label
+			leaf.Tabs[i].Path = bt.url
+			break
+		}
 	}
 }
 
-func (m *Manager) renderBrowser(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, _ string, _ bool) ui.Element {
+func findLeafContainingTab(n *state.TileNode, tabID string) *state.TileNode {
+	if n == nil || tabID == "" {
+		return nil
+	}
+	if n.IsSplit {
+		if found := findLeafContainingTab(n.First, tabID); found != nil {
+			return found
+		}
+		return findLeafContainingTab(n.Second, tabID)
+	}
+	for _, t := range n.Tabs {
+		if t.ID == tabID {
+			return n
+		}
+	}
+	return nil
+}
+
+// ensureBrowserPage lazily creates bt's browse.Page via Manager's configured
+// browse.Opener. Returns nil when running headless (no opener set) or on error.
+// Must run on the UI thread.
+func (m *Manager) ensureBrowserPage(st *state.AppState, bt *browserTab) browse.Page {
+	if bt == nil {
+		return nil
+	}
+	if bt.page != nil {
+		return bt.page
+	}
+	if bt.pageFailed || bt.url == "" {
+		return nil
+	}
+	opener := m.getBrowserOpener()
+	if opener == nil {
+		return nil
+	}
+	page, err := opener(bt.url, browse.Events{
+		Navigated: func(u string) {
+			if !m.isBrowserTabOpen(bt) {
+				return
+			}
+			m.browserTabNavigated(st, bt, u)
+		},
+		Titled: func(title string) {
+			if !m.isBrowserTabOpen(bt) {
+				return
+			}
+			m.browserTabTitled(st, bt, title)
+		},
+		Failed: func(u, why string) {
+			if !m.isBrowserTabOpen(bt) {
+				return
+			}
+			bt.failed = true
+			bt.errMsg = why
+			bt.loading = false
+		},
+		Opened: func(u string) {
+			if !m.isBrowserTabOpen(bt) {
+				return
+			}
+			if u = normalizeBrowserURL(u); u == "" {
+				return
+			}
+			opened := m.openBrowserTab(st, bt.threadID, u)
+			_ = m.ensureBrowserPage(st, opened)
+		},
+		Changed: func() {
+			if !m.isBrowserTabOpen(bt) {
+				return
+			}
+			if bt.page != nil {
+				bt.loading = bt.page.IsLoading()
+			}
+		},
+	})
+	if err != nil {
+		bt.pageFailed = true
+		bt.errMsg = err.Error()
+		return nil
+	}
+	bt.page = page
+	bt.pageFailed = false
+	bt.failed = false
+	bt.errMsg = ""
+	bt.loading = page.IsLoading()
+	return page
+}
+
+func (m *Manager) navigateBrowserTab(st *state.AppState, bt *browserTab, raw string) {
+	u := normalizeBrowserURL(raw)
+	if bt == nil || u == "" {
+		return
+	}
+	bt.url = u
+	bt.urlInput = u
+	bt.failed = false
+	bt.errMsg = ""
+	bt.recordHistory(u)
+	m.syncBrowserPaneTabMeta(st, bt)
+	if bt.page != nil {
+		if err := bt.page.LoadURL(u); err != nil {
+			bt.failed = true
+			bt.errMsg = err.Error()
+		} else {
+			bt.loading = bt.page.IsLoading()
+		}
+		return
+	}
+	bt.pageFailed = false
+	_ = m.ensureBrowserPage(st, bt)
+}
+
+func (m *Manager) reloadBrowserTab(st *state.AppState, bt *browserTab) {
+	if bt == nil {
+		return
+	}
+	bt.failed = false
+	bt.errMsg = ""
+	if bt.page != nil {
+		bt.page.Reload()
+		bt.loading = bt.page.IsLoading()
+		return
+	}
+	bt.pageFailed = false
+	_ = m.ensureBrowserPage(st, bt)
+}
+
+func (m *Manager) renderBrowser(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, _ string, active bool) ui.Element {
 	p := theme.Current(c)
 	key := paneKey(threadID, tab.ID)
-	br := m.browserStateFor(key, tab.Path)
-	br.ensureWebView(st)
-
-	canBack := br.historyIdx > 0
-	canFwd := br.historyIdx >= 0 && br.historyIdx+1 < len(br.history)
-	if br.webView != nil && !br.webView.IsDestroyed() {
-		canBack = br.webView.Page().CanGoBack()
-		canFwd = br.webView.Page().CanGoForward()
+	br := m.browserTabForPane(threadID, tab.ID, tab.Path)
+	if active {
+		m.setActiveBrowserID(br.id)
 	}
+	m.ensureBrowserPage(st, br)
+
+	canBack := br.canGoBack()
+	canFwd := br.canGoForward()
+	loading := br.isLoading()
 
 	root := ui.Column(c.Key("pane-browser-" + key)).
 		Grow(1).
@@ -108,22 +489,14 @@ func (m *Manager) renderBrowser(c *ui.Context, st *state.AppState, threadID stri
 		Background(p.Panel)
 
 	root.Children(func() {
-		// Omnibox toolbar: Back, Forward, Reload, URL input, Open External
+		// Omnibox toolbar: Back, Forward, Reload/Stop, URL input, Go, Open External
 		paneToolbar(c, "browser-bar-"+key, func() {
 			backBtn := theme.IconButton(c.Key("br-back-"+key), "chevron.left", "Back", false)
 			if !canBack {
 				backBtn.Disabled(true)
 			}
 			backBtn.OnClick(func() {
-				if br.webView != nil && !br.webView.IsDestroyed() {
-					br.webView.Page().GoBack()
-					return
-				}
-				if br.historyIdx > 0 {
-					br.historyIdx--
-					br.currentURL = br.history[br.historyIdx]
-					br.urlInput = br.currentURL
-				}
+				br.goBack()
 			})
 
 			fwdBtn := theme.IconButton(c.Key("br-fwd-"+key), "chevron.right", "Forward", false)
@@ -131,56 +504,58 @@ func (m *Manager) renderBrowser(c *ui.Context, st *state.AppState, threadID stri
 				fwdBtn.Disabled(true)
 			}
 			fwdBtn.OnClick(func() {
-				if br.webView != nil && !br.webView.IsDestroyed() {
-					br.webView.Page().GoForward()
-					return
-				}
-				if br.historyIdx+1 < len(br.history) {
-					br.historyIdx++
-					br.currentURL = br.history[br.historyIdx]
-					br.urlInput = br.currentURL
-				}
+				br.goForward()
 			})
 
-			theme.IconButton(c.Key("br-reload-"+key), "arrow.clockwise", "Reload", false).
-				OnClick(func() {
-					if br.webView != nil && !br.webView.IsDestroyed() {
-						br.webView.Page().Reload()
-					}
-				})
+			if loading {
+				theme.IconButton(c.Key("br-stop-"+key), "xmark", "Stop", false).
+					OnClick(func() {
+						br.stop()
+					})
+			} else {
+				theme.IconButton(c.Key("br-reload-"+key), "arrow.clockwise", "Reload", false).
+					OnClick(func() {
+						m.reloadBrowserTab(st, br)
+					})
+			}
 
 			inp := ui.TextInput(c.Key("br-omni-"+key), &br.urlInput).
 				Bind(&br.omniboxInput).
 				Placeholder("Enter URL (https://...)").
 				Grow(1)
 			inp.OnSubmit(func() {
-				br.navigate(br.urlInput)
+				m.navigateBrowserTab(st, br, br.urlInput)
 			})
 
 			compactButton(c, "br-go-"+key, "arrow.right", "Go", false).OnClick(func() {
-				br.navigate(br.urlInput)
+				m.navigateBrowserTab(st, br, br.urlInput)
 			})
 
 			theme.IconButton(c.Key("br-ext-"+key), "arrow.up.right.square", "Open in System Browser", false).
 				OnClick(func() {
-					if br.currentURL != "" {
-						c.OpenURL(br.currentURL)
+					if br.url != "" {
+						c.OpenURL(br.url)
 					}
 				})
 		})
 		hairlineH(c, capyStyle(p))
 
-		if br.webView != nil && !br.webView.IsDestroyed() {
-			ui.WebView(c.Key("br-wv-"+key), br.webView).Grow(1).Fill()
+		if br.page != nil {
+			ui.Column(c.Key("br-page-" + key)).
+				Grow(1).
+				Fill().
+				Children(func() {
+					br.page.Show(c).Grow(1).Fill()
+				})
 		} else {
-			subtitle := "Active URL: " + br.currentURL
-			if br.webViewErr != "" {
-				subtitle = br.webViewErr
+			subtitle := "Active URL: " + br.url
+			if br.errMsg != "" {
+				subtitle = br.errMsg
 			}
 			theme.EmptyState(c, "safari", "Embedded Browser", subtitle, func() {
 				compactButton(c, "br-empty-ext-"+key, "arrow.up.right.square", "Open External", true).
 					OnClick(func() {
-						c.OpenURL(br.currentURL)
+						c.OpenURL(br.url)
 					})
 			})
 		}

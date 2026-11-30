@@ -23,6 +23,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 	"github.com/google/uuid"
 
+	"capy/internal/browsermcp"
 	"capy/internal/daemon/mcp"
 	"capy/internal/daemon/provider"
 	"capy/internal/daemon/runtime/git"
@@ -2258,12 +2259,13 @@ func (e *Engine) prepareMCPConfig(ctx context.Context, thread protocol.Thread) (
 		addServer(srv)
 	}
 
-	// Always inject Capy's built-in stdio MCP server pinned to this thread/project.
+	// Always inject Capy's built-in stdio MCP servers pinned to this thread/project.
 	capyBin, err := os.Executable()
 	if err != nil || strings.TrimSpace(capyBin) == "" {
 		capyBin = "capy"
 	}
 	specs["capy"] = mcp.BuiltinCapyServerSpec(capyBin, dataDir, thread.ID, thread.ProjectID)
+	specs[browsermcp.ServerName] = mcp.BuiltinBrowserServerSpec(capyBin, dataDir, thread.ID)
 
 	raw, err := mcp.ClaudeMCPConfigJSON(specs)
 	if err != nil {
@@ -3997,6 +3999,7 @@ func formatCapyBasePrompt(thread protocol.Thread) string {
 	b.WriteString(" with the built-in `capy` MCP server connected.\n")
 	b.WriteString("Use Capy's native MCP tools whenever appropriate:\n")
 	b.WriteString("- **Todos, Clarification & Secrets:** `capy_todos_get`, `capy_todos_set`, `capy_clarify_questions` (interactive takeover card for structured user choices), `capy_request_credentials` (ask the user for API keys/tokens/passwords via a private masked takeover card — never ask for secrets in chat or print/echo secret files; Claude Code exports them automatically via `CLAUDE_ENV_FILE`, other shells source `CAPY_SECRETS_ENV`).\n")
+	b.WriteString("- **In-App Browser (`capy-browser`):** `browser_tabs`, `browser_navigate`, `browser_snapshot`, `browser_screenshot`, `browser_click`, `browser_type`, `browser_select`, `browser_scroll`, `browser_wait_for` (drive tabs in Capy's desktop browser pane with per-thread tab leasing; take a snapshot first to get element refs like `s1e3`).\n")
 	b.WriteString("- **Memory & Drive:** `capy_memory_list`, `capy_memory_get`, `capy_memory_save`, `capy_memory_forget`, `capy_memory_supersede`, `capy_drive_volumes`, `capy_drive_tree`, `capy_drive_read`, `capy_drive_write`.\n")
 	b.WriteString("- **Issues, PRs, & Automations:** `capy_issue_list`, `capy_issue_create`, `capy_issue_update`, `capy_issue_comment`, `capy_pr_list`, `capy_pr_overview`, `capy_pr_checks`, `capy_pr_comments`, `capy_pr_comment`, `capy_automation_list`, `capy_automation_create` (defaults `enabled: false` for human approval), `capy_automation_trigger`.\n")
 	b.WriteString("- **Threads, Subagents, & Wait:** `capy_subagent_list`, `capy_subagent_create` (optional `host_id` to run on a remote machine or sandbox), `capy_subagent_stop`, `capy_thread_list`, `capy_thread_get`, `capy_thread_rename`, `capy_thread_archive`, `capy_wait`, `capy_ports_list`, `capy_skills_list`.\n")

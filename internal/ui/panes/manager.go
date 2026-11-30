@@ -19,6 +19,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 
+	"capy/internal/browse"
 	"capy/internal/protocol"
 	"capy/internal/ui/state"
 	"capy/internal/ui/theme"
@@ -40,6 +41,7 @@ type Manager struct {
 	TerminalOpener       TerminalOpener
 	OnSendReviewComment  func(threadID, comment string)
 	OnOpenExternalEditor func(path string)
+	browserOpener        browse.Opener
 
 	// Shared markdown rendering options (non-transient).
 	mdOpts markdown.Options
@@ -51,10 +53,15 @@ type Manager struct {
 	files     map[string]*filePaneState
 	diffs     map[string]*diffsPaneState
 	shells    map[string]*shellPaneState
-	browsers  map[string]*browserPaneState
+	browsers  map[string]*browserTab
 	previews  map[string]*servicePreviewState
 	setups    map[string]*setupPaneState
 	auxPanes  map[string]*auxPaneState
+
+	// Ordered browser tabs registry for multi-tab navigation & AgentBrowser.
+	nextBrowserTabID int
+	browserOrder     []*browserTab
+	activeBrowserID  int
 
 	// Thread-safe queue for marshaling background updates onto the UI goroutine
 	// when running headless (st.Window() == nil, e.g. ui.NewTester).
@@ -71,11 +78,32 @@ func NewManager() *Manager {
 		files:     make(map[string]*filePaneState),
 		diffs:     make(map[string]*diffsPaneState),
 		shells:    make(map[string]*shellPaneState),
-		browsers:  make(map[string]*browserPaneState),
+		browsers:  make(map[string]*browserTab),
 		previews:  make(map[string]*servicePreviewState),
 		setups:    make(map[string]*setupPaneState),
 		auxPanes:  make(map[string]*auxPaneState),
 	}
+}
+
+// SetBrowserOpener configures the browse.Opener used by PaneBrowser tabs
+// (for example sysweb.Opener(win) in the desktop app, or a fake opener in tests).
+// When nil, PaneBrowser renders a clean headless placeholder.
+func (m *Manager) SetBrowserOpener(opener browse.Opener) {
+	m.mu.Lock()
+	m.browserOpener = opener
+	m.mu.Unlock()
+}
+
+func (m *Manager) getBrowserOpener() browse.Opener {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.browserOpener
+}
+
+// AgentBrowser returns a browsermcp controller driving this Manager's
+// PaneBrowser tabs inside st on the UI thread.
+func (m *Manager) AgentBrowser(st *state.AppState) *AgentBrowser {
+	return NewAgentBrowser(m, st, nil)
 }
 
 func paneKey(threadID, tabID string) string {
@@ -112,6 +140,21 @@ func (m *Manager) closeKey(key string) {
 	delete(m.diffs, key)
 	delete(m.shells, key)
 	delete(m.browsers, key)
+	if br != nil {
+		for i, t := range m.browserOrder {
+			if t == br {
+				m.browserOrder = append(m.browserOrder[:i], m.browserOrder[i+1:]...)
+				break
+			}
+		}
+		if m.activeBrowserID == br.id {
+			if len(m.browserOrder) > 0 {
+				m.activeBrowserID = m.browserOrder[len(m.browserOrder)-1].id
+			} else {
+				m.activeBrowserID = 0
+			}
+		}
+	}
 	delete(m.previews, key)
 	delete(m.setups, key)
 	delete(m.auxPanes, key)
@@ -120,9 +163,8 @@ func (m *Manager) closeKey(key string) {
 	if sh != nil {
 		sh.closeTerminal()
 	}
-	if br != nil && br.webView != nil && !br.webView.IsDestroyed() {
-		br.webView.Destroy()
-		br.webView = nil
+	if br != nil {
+		br.closePage()
 	}
 	if pr != nil && pr.webView != nil && !pr.webView.IsDestroyed() {
 		pr.webView.Destroy()

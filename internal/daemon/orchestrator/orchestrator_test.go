@@ -906,11 +906,14 @@ func TestEngine_MCPConfigInjectionAndCleanup(t *testing.T) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatalf("unmarshal MCP config: %v", err)
 	}
-	if len(cfg.MCPServers) != 3 {
-		t.Fatalf("expected built-in capy + 2 enabled matching MCP servers (3 total), got %+v", cfg.MCPServers)
+	if len(cfg.MCPServers) != 4 {
+		t.Fatalf("expected built-in capy + capy-browser + 2 enabled matching MCP servers (4 total), got %+v", cfg.MCPServers)
 	}
 	if _, ok := cfg.MCPServers["capy"]; !ok {
 		t.Fatalf("expected built-in capy MCP server in Claude config, got %+v", cfg.MCPServers)
+	}
+	if _, ok := cfg.MCPServers["capy-browser"]; !ok {
+		t.Fatalf("expected built-in capy-browser MCP server in Claude config, got %+v", cfg.MCPServers)
 	}
 	if cfg.MCPServers["fs-mcp"]["command"] != "/usr/local/bin/mcp-fs" {
 		t.Fatalf("unexpected stdio MCP config: %+v", cfg.MCPServers["fs-mcp"])
@@ -922,6 +925,8 @@ func TestEngine_MCPConfigInjectionAndCleanup(t *testing.T) {
 	for _, wantSub := range []string{
 		"mcp_servers.capy.command=",
 		"mcp_servers.capy.args=",
+		"mcp_servers.capy-browser.command=",
+		"mcp_servers.capy-browser.args=",
 		"mcp_servers.fs-mcp.command=",
 		"mcp_servers.linear-http.url=",
 	} {
@@ -930,7 +935,7 @@ func TestEngine_MCPConfigInjectionAndCleanup(t *testing.T) {
 		}
 	}
 
-	// Disable all user servers -> built-in capy MCP server remains active for BOTH Claude & Codex,
+	// Disable all user servers -> built-in capy + capy-browser MCP servers remain active for BOTH Claude & Codex,
 	// while disabled user servers are removed and trigger a session restart.
 	_, _ = st.ToggleMCPServer(ctx, srvGlobal.ID, false)
 	_, _ = st.ToggleMCPServer(ctx, srvProjA.ID, false)
@@ -960,12 +965,12 @@ func TestEngine_MCPConfigInjectionAndCleanup(t *testing.T) {
 	if err := json.Unmarshal(raw2, &cfg2); err != nil {
 		t.Fatalf("unmarshal updated MCP config: %v", err)
 	}
-	if len(cfg2.MCPServers) != 1 || cfg2.MCPServers["capy"] == nil {
-		t.Fatalf("expected only built-in capy server after disabling user servers, got %+v", cfg2.MCPServers)
+	if len(cfg2.MCPServers) != 2 || cfg2.MCPServers["capy"] == nil || cfg2.MCPServers["capy-browser"] == nil {
+		t.Fatalf("expected only built-in capy + capy-browser servers after disabling user servers, got %+v", cfg2.MCPServers)
 	}
 	codexJoined2 := strings.Join(sessions[1].Request().CodexMCPArgs, " ")
-	if !strings.Contains(codexJoined2, "mcp_servers.capy.command=") || strings.Contains(codexJoined2, "fs-mcp") {
-		t.Fatalf("expected only built-in capy in CodexMCPArgs, got %v", sessions[1].Request().CodexMCPArgs)
+	if !strings.Contains(codexJoined2, "mcp_servers.capy.command=") || !strings.Contains(codexJoined2, "mcp_servers.capy-browser.command=") || strings.Contains(codexJoined2, "fs-mcp") {
+		t.Fatalf("expected only built-in capy + capy-browser in CodexMCPArgs, got %v", sessions[1].Request().CodexMCPArgs)
 	}
 
 	// CleanupThreadMCPConfig removes the generated config file cleanly.

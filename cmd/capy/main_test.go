@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"capy/internal/browsermcp"
 	"capy/internal/client"
 	"capy/internal/daemon/provider"
 	"capy/internal/daemon/server"
@@ -196,6 +197,100 @@ func TestCLIMCPSubcommand(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("runMCPCLI did not exit on EOF")
+	}
+}
+
+func TestCLIBrowserMCPSubcommand(t *testing.T) {
+	// Verify --help documents capy browser-mcp.
+	var helpOut, helpErr bytes.Buffer
+	handled, err := dispatchCLI([]string{"--help"}, &helpOut, &helpErr)
+	if !handled || err != nil {
+		t.Fatalf("dispatchCLI(--help) = (%v, %v)", handled, err)
+	}
+	if !strings.Contains(helpOut.String(), "capy browser-mcp") {
+		t.Fatalf("expected usage output to document capy browser-mcp, got:\n%s", helpOut.String())
+	}
+
+	// Verify browser-mcp stdio server initializes, lists all 9 browser_* tools,
+	// and bridges calls over the local browser.sock + browser.token.
+	dataDir := t.TempDir()
+	ln, err := browsermcp.Listen(dataDir)
+	if err != nil {
+		t.Fatalf("browsermcp.Listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		_ = browsermcp.Accept(ln, func(ctx context.Context, tool string, _ json.RawMessage) (browsermcp.Reply, error) {
+			return browsermcp.Text("ok:" + tool + ":" + browsermcp.ThreadFromContext(ctx)), nil
+		})
+	}()
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	var stderr bytes.Buffer
+
+	doneCh := make(chan error, 1)
+	go func() {
+		err := runBrowserMCPCLI([]string{"-dir", dataDir, "-thread", "thr_browser"}, inR, outW, &stderr)
+		_ = outW.Close()
+		doneCh <- err
+	}()
+
+	reader := bufio.NewReader(outR)
+	send := func(line string) map[string]any {
+		t.Helper()
+		if _, err := io.WriteString(inW, line+"\n"); err != nil {
+			t.Fatalf("write stdin: %v", err)
+		}
+		raw, err := reader.ReadBytes('\n')
+		if err != nil {
+			t.Fatalf("read stdout: %v (stderr=%s)", err, stderr.String())
+		}
+		var resp map[string]any
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			t.Fatalf("decode response %q: %v", string(raw), err)
+		}
+		return resp
+	}
+
+	initResp := send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`)
+	if initResp["error"] != nil {
+		t.Fatalf("initialize error: %+v", initResp["error"])
+	}
+
+	listResp := send(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	if listResp["error"] != nil {
+		t.Fatalf("tools/list error: %+v", listResp["error"])
+	}
+	resultMap, _ := listResp["result"].(map[string]any)
+	toolsSlice, _ := resultMap["tools"].([]any)
+	if len(toolsSlice) != 9 {
+		t.Fatalf("expected 9 browser MCP tools from capy browser-mcp, got %d", len(toolsSlice))
+	}
+
+	callResp := send(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_tabs","arguments":{"action":"list"}}}`)
+	if callResp["error"] != nil {
+		t.Fatalf("tools/call error: %+v", callResp["error"])
+	}
+	callResMap, _ := callResp["result"].(map[string]any)
+	contentSlice, _ := callResMap["content"].([]any)
+	if len(contentSlice) == 0 {
+		t.Fatalf("expected content in tools/call result, got %+v", callResMap)
+	}
+	firstBlock, _ := contentSlice[0].(map[string]any)
+	if firstBlock["text"] != "ok:browser_tabs:thr_browser" {
+		t.Fatalf("unexpected tools/call response text: %+v", firstBlock)
+	}
+
+	_ = inW.Close()
+	select {
+	case err := <-doneCh:
+		if err != nil {
+			t.Fatalf("runBrowserMCPCLI returned error: %v (stderr=%s)", err, stderr.String())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("runBrowserMCPCLI did not exit on EOF")
 	}
 }
 

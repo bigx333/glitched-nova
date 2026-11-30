@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -19,6 +20,8 @@ import (
 	"github.com/egoist/mygo/plugins/permissionflow"
 	"github.com/egoist/mygo/ui"
 
+	"capy/internal/browse/sysweb"
+	"capy/internal/browsermcp"
 	"capy/internal/client"
 	"capy/internal/protocol"
 	"capy/internal/ui/pages"
@@ -569,7 +572,29 @@ func runGUI(args []string) error {
 		})
 
 		st.AttachWindow(win)
+		paneMgr.SetBrowserOpener(sysweb.Opener(win))
 		win.OnReadyToShow(win.Show)
+
+		// Start the local browsermcp Unix socket bridge so live agent runs can
+		// drive Capy's embedded browser pane tabs via `capy browser-mcp`.
+		var browserLn net.Listener
+		if pathsErr == nil && strings.TrimSpace(paths.DataDir) != "" {
+			if mkErr := os.MkdirAll(paths.DataDir, 0o700); mkErr != nil {
+				log.Printf("capy: browser socket dir: %v", mkErr)
+			} else if chErr := os.Chmod(paths.DataDir, 0o700); chErr != nil {
+				log.Printf("capy: browser socket dir chmod: %v", chErr)
+			} else if ln, lerr := browsermcp.Listen(paths.DataDir); lerr != nil {
+				log.Printf("capy: browser socket unavailable: %v", lerr)
+			} else {
+				browserLn = ln
+				ab := paneMgr.AgentBrowser(st)
+				go func() {
+					if aerr := browsermcp.Accept(ln, ab.Call); aerr != nil {
+						log.Printf("capy: browser socket: %v", aerr)
+					}
+				}()
+			}
+		}
 
 		// Wire native folder & file pickers on a background goroutine so the UI thread never blocks.
 		pickProjectFolder := func(onPick func(path string)) {
@@ -672,6 +697,9 @@ func runGUI(args []string) error {
 
 		cleanup := func() {
 			bgCancel()
+			if browserLn != nil {
+				_ = browserLn.Close()
+			}
 			backend.SetTraySyncFunc(nil)
 			thread.OnPickAttachmentFile = nil
 			thread.OnAddProjectFolder = nil

@@ -41,6 +41,23 @@ func BuiltinCapyServerSpec(capyBinary, dataDir, threadID, projectID string) MCPS
 	}
 }
 
+// BuiltinBrowserServerSpec builds the stdio MCPServerSpec for Capy's built-in
+// `capy browser-mcp` bridge pinned to the given dataDir and threadID.
+func BuiltinBrowserServerSpec(capyBinary, dataDir, threadID string) MCPServerSpec {
+	args := []string{"browser-mcp"}
+	if d := strings.TrimSpace(dataDir); d != "" {
+		args = append(args, "-dir", d)
+	}
+	if t := strings.TrimSpace(threadID); t != "" {
+		args = append(args, "-thread", t)
+	}
+	return MCPServerSpec{
+		Transport: protocol.MCPTransportStdio,
+		Command:   strings.TrimSpace(capyBinary),
+		Args:      args,
+	}
+}
+
 // SpecFromProtocol converts a stored protocol.MCPServer into a unified MCPServerSpec.
 // It returns ok=false when the server has neither a valid command nor URL for its transport.
 func SpecFromProtocol(srv protocol.MCPServer) (MCPServerSpec, bool) {
