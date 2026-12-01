@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -224,7 +225,7 @@ func submitNewCaptain(st *state.AppState, ms *captainModalState) {
 	}
 	timeout := 20 * time.Second
 	if isCloud {
-		timeout = 2 * time.Minute
+		timeout = state.SandboxProvisionTimeout
 		st.PushToast(state.ToastInfo, "Starting cloud sandbox…", state.SandboxProviderShortName(cloudProviderID))
 	}
 
@@ -232,6 +233,7 @@ func submitNewCaptain(st *state.AppState, ms *captainModalState) {
 	var (
 		created       protocol.Thread
 		createdSB     protocol.SandboxCreateResult
+		createdHostID string
 		hasCreatedSB  bool
 		remoteProj    protocol.Project
 		hasRemoteProj bool
@@ -243,6 +245,7 @@ func submitNewCaptain(st *state.AppState, ms *captainModalState) {
 				return err
 			}
 			createdSB = sbRes
+			createdHostID = targetHostID
 			hasCreatedSB = true
 			params.HostID = targetHostID
 			params.WorktreePath = ""
@@ -266,15 +269,21 @@ func submitNewCaptain(st *state.AppState, ms *captainModalState) {
 				params.Branch = ""
 			}
 		}
-		return st.Backend.Call(ctx, protocol.MethodCaptainCreate, params, &created)
+		err := st.Backend.Call(ctx, protocol.MethodCaptainCreate, params, &created)
+		if err != nil || strings.TrimSpace(created.ID) == "" {
+			if hasCreatedSB {
+				state.CleanupCloudSandbox(ctx, st.Backend, cloudProviderID, createdSB, createdHostID)
+				hasCreatedSB = false
+				hasRemoteProj = false
+			}
+			if err != nil {
+				return err
+			}
+			return errors.New("daemon returned empty captain ID")
+		}
+		return nil
 	}, func(err error) {
 		ms.Launching = false
-		if hasCreatedSB {
-			st.ApplyCreatedSandbox(createdSB)
-		}
-		if hasRemoteProj {
-			st.UpsertProject(remoteProj)
-		}
 		if err != nil {
 			st.PushToast(state.ToastError, "Launch captain failed", err.Error())
 			return
@@ -282,6 +291,12 @@ func submitNewCaptain(st *state.AppState, ms *captainModalState) {
 		if created.ID == "" {
 			st.PushToast(state.ToastError, "Launch captain failed", "daemon returned empty captain ID")
 			return
+		}
+		if hasCreatedSB {
+			st.ApplyCreatedSandbox(createdSB)
+		}
+		if hasRemoteProj {
+			st.UpsertProject(remoteProj)
 		}
 		created.Kind = protocol.ThreadKindCaptain
 		if created.Title == "" {

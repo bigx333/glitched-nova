@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -232,6 +233,9 @@ func ensureMobileNewCaptainDefaults(st *state.AppState, s *Shell) {
 	if s.NewCaptainHostProvs == nil {
 		s.NewCaptainHostProvs = make(map[string]bool)
 	}
+	if s.NewCaptainHostID != "" {
+		s.NewCaptainHostID = st.NormalizeLaunchHostID(s.NewCaptainHostID)
+	}
 	if !s.NewCaptainInitialized {
 		if st != nil {
 			projs := st.ProjectsForHost(s.NewCaptainHostID)
@@ -289,11 +293,7 @@ func ensureMobileNewCaptainDefaults(st *state.AppState, s *Shell) {
 }
 
 func selectMobileCaptainHost(st *state.AppState, s *Shell, hostID string) {
-	if !st.IsRemoteHost(hostID) {
-		s.NewCaptainHostID = ""
-	} else {
-		s.NewCaptainHostID = strings.TrimSpace(hostID)
-	}
+	s.NewCaptainHostID = st.NormalizeLaunchHostID(hostID)
 	projs := st.ProjectsForHost(s.NewCaptainHostID)
 	if len(projs) > 0 {
 		s.NewCaptainProjectID = projs[0].ID
@@ -380,7 +380,7 @@ func renderNewCaptainSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.
 								}
 							}
 							for _, h := range st.Hosts {
-								if h.IsLocal || h.Kind == protocol.HostKindLocal {
+								if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
 									continue
 								}
 								host := h
@@ -608,7 +608,7 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 	}
 	timeout := 15 * time.Second
 	if isCloud {
-		timeout = 2 * time.Minute
+		timeout = state.SandboxProvisionTimeout
 		st.PushToast(state.ToastInfo, "Starting cloud sandbox…", state.SandboxProviderShortName(cloudProviderID))
 	}
 
@@ -617,6 +617,7 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 	var (
 		created       protocol.Thread
 		createdSB     protocol.SandboxCreateResult
+		createdHostID string
 		hasCreatedSB  bool
 		remoteProj    protocol.Project
 		hasRemoteProj bool
@@ -628,6 +629,7 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 				return err
 			}
 			createdSB = sbRes
+			createdHostID = targetHostID
 			hasCreatedSB = true
 			params.HostID = targetHostID
 			if hasSelectedProj && cloudRepoURL != "" {
@@ -650,15 +652,21 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 				params.Branch = ""
 			}
 		}
-		return st.Backend.Call(ctx, protocol.MethodCaptainCreate, params, &created)
+		err := st.Backend.Call(ctx, protocol.MethodCaptainCreate, params, &created)
+		if err != nil || strings.TrimSpace(created.ID) == "" {
+			if hasCreatedSB {
+				state.CleanupCloudSandbox(ctx, st.Backend, cloudProviderID, createdSB, createdHostID)
+				hasCreatedSB = false
+				hasRemoteProj = false
+			}
+			if err != nil {
+				return err
+			}
+			return errors.New("daemon returned empty Captain ID")
+		}
+		return nil
 	}, func(err error) {
 		s.NewCaptainBusy = false
-		if hasCreatedSB {
-			st.ApplyCreatedSandbox(createdSB)
-		}
-		if hasRemoteProj {
-			st.UpsertProject(remoteProj)
-		}
 		if err != nil {
 			s.NewCaptainError = err.Error()
 			st.PushToast(state.ToastError, "Could not launch Captain", err.Error())
@@ -668,6 +676,12 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 			s.NewCaptainError = "daemon returned empty Captain ID"
 			st.PushToast(state.ToastError, "Could not launch Captain", "daemon returned empty Captain ID")
 			return
+		}
+		if hasCreatedSB {
+			st.ApplyCreatedSandbox(createdSB)
+		}
+		if hasRemoteProj {
+			st.UpsertProject(remoteProj)
 		}
 		created.Kind = protocol.ThreadKindCaptain
 		if created.Title == "" {

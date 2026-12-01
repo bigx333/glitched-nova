@@ -1766,16 +1766,18 @@ func TestHomeHostSelectorAndComposerMoveToHost(t *testing.T) {
 	}
 	st.Projects = []protocol.Project{
 		{ID: "proj-local", Name: "local-repo", RootPath: "/Users/dev/local-repo", DefaultBranch: "main"},
+		{ID: "proj-linux", HostID: "host-linux-1", Name: "linux-repo", RootPath: "/srv/linux-repo", DefaultBranch: "main"},
 		{ID: "proj-boat", HostID: "host-boat-1", Name: "boat-repo", RootPath: "/workspace/boat-repo", DefaultBranch: "main"},
 	}
 	st.SetProviders([]protocol.ProviderInfo{
 		{ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, DefaultModel: "claude-sonnet-4", Models: []protocol.ModelInfo{{ID: "claude-sonnet-4", Name: "Claude Sonnet 4", ProviderID: "claude", Enabled: true}}},
 	})
-	st.SetHostProviders("host-boat-1", []protocol.ProviderInfo{
-		{ID: "codex", Name: "Codex", HostID: "host-boat-1", Available: true, Authenticated: true, DefaultModel: "gpt-5-codex", Models: []protocol.ModelInfo{{ID: "gpt-5-codex", Name: "GPT-5 Codex", ProviderID: "codex", HostID: "host-boat-1", Enabled: true}}},
+	st.SetHostProviders("host-linux-1", []protocol.ProviderInfo{
+		{ID: "codex", Name: "Codex", HostID: "host-linux-1", Available: true, Authenticated: true, DefaultModel: "gpt-5-codex", Models: []protocol.ModelInfo{{ID: "gpt-5-codex", Name: "GPT-5 Codex", ProviderID: "codex", HostID: "host-linux-1", Enabled: true}}},
 	})
 
-	// 1. HomeView renders Host selector, switches to boat-api, scopes project & model, and passes HostID on launch.
+	// 1. HomeView renders Host selector hiding individual HostKindSandbox instances,
+	// switches to paired remote machine linux-box, scopes project & model, and passes HostID on launch.
 	ht := ui.NewTester(func(c *ui.Context) {
 		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
 		thread.HomeView(c, st)
@@ -1784,12 +1786,18 @@ func TestHomeHostSelectorAndComposerMoveToHost(t *testing.T) {
 	if err := ht.Click("Host: Local Mac"); err != nil {
 		t.Fatalf("click Home Host selector failed: %v", err)
 	}
-	if err := ht.ChooseMenuItem("boat-api"); err != nil {
-		t.Fatalf("choose boat-api host failed: %v", err)
+	if ht.HasText("boat-api") || slices.Contains(ht.Texts(), "Sandboxes") {
+		t.Fatalf("expected individual sandbox hosts hidden from Home host picker; texts=%q", ht.Texts())
+	}
+	if !ht.HasText("linux-box") || !ht.HasText("Manage Sandboxes") {
+		t.Fatalf("expected paired remote machine linux-box and Manage Sandboxes in Home host picker; texts=%q", ht.Texts())
+	}
+	if err := ht.ChooseMenuItem("linux-box"); err != nil {
+		t.Fatalf("choose linux-box host failed: %v", err)
 	}
 	ht.Frame()
-	if !ht.HasText("boat-repo") || !ht.HasText("GPT-5 Codex") {
-		t.Fatalf("expected project & model scoped to boat-api; texts=%q", ht.Texts())
+	if !ht.HasText("linux-repo") || !ht.HasText("GPT-5 Codex") {
+		t.Fatalf("expected project & model scoped to linux-box; texts=%q", ht.Texts())
 	}
 	if err := ht.Click("Ask anything, / for commands, @ for context"); err != nil {
 		t.Fatalf("focus home composer: %v", err)
@@ -1799,8 +1807,8 @@ func TestHomeHostSelectorAndComposerMoveToHost(t *testing.T) {
 	if err := ht.Click("Start"); err != nil {
 		t.Fatalf("click Start: %v", err)
 	}
-	if len(mb.createdThreads) != 1 || mb.createdThreads[0].HostID != "host-boat-1" || mb.createdThreads[0].ProjectID != "proj-boat" {
-		t.Fatalf("expected ThreadCreateParams with HostID=host-boat-1, ProjectID=proj-boat, got %+v", mb.createdThreads)
+	if len(mb.createdThreads) != 1 || mb.createdThreads[0].HostID != "host-linux-1" || mb.createdThreads[0].ProjectID != "proj-linux" {
+		t.Fatalf("expected ThreadCreateParams with HostID=host-linux-1, ProjectID=proj-linux, got %+v", mb.createdThreads)
 	}
 
 	// 2. ChatView shows remote host badge in ComposerFooter and Move to Machine / Sandbox calls thread.moveHost.
@@ -2887,22 +2895,28 @@ func TestCaptainThreadComposerHidesAccessPickerAndSendsFullAccess(t *testing.T) 
 
 type cloudLaunchMockBackend struct {
 	state.BaseBackend
-	mu            sync.Mutex
-	rpcMethods    []string
-	sandboxParams []protocol.SandboxCreateParams
-	cloneParams   []protocol.ProjectCloneParams
-	projectParams []protocol.ProjectCreateParams
-	threadParams  []protocol.ThreadCreateParams
-	seq           int
-	projSeq       int
+	mu                     sync.Mutex
+	rpcMethods             []string
+	sandboxParams          []protocol.SandboxCreateParams
+	sandboxDeletes         []protocol.SandboxActionParams
+	sandboxCreateRemaining time.Duration
+	cloneParams            []protocol.ProjectCloneParams
+	projectParams          []protocol.ProjectCreateParams
+	threadParams           []protocol.ThreadCreateParams
+	createThreadErr        error
+	seq                    int
+	projSeq                int
 }
 
-func (m *cloudLaunchMockBackend) Call(_ context.Context, method string, params any, result any) error {
+func (m *cloudLaunchMockBackend) Call(ctx context.Context, method string, params any, result any) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.rpcMethods = append(m.rpcMethods, method)
 	switch method {
 	case protocol.MethodSandboxCreate:
+		if dl, ok := ctx.Deadline(); ok {
+			m.sandboxCreateRemaining = time.Until(dl)
+		}
 		p, _ := params.(protocol.SandboxCreateParams)
 		m.sandboxParams = append(m.sandboxParams, p)
 		m.seq++
@@ -2923,6 +2937,9 @@ func (m *cloudLaunchMockBackend) Call(_ context.Context, method string, params a
 				},
 			}
 		}
+	case protocol.MethodSandboxDelete:
+		p, _ := params.(protocol.SandboxActionParams)
+		m.sandboxDeletes = append(m.sandboxDeletes, p)
 	case protocol.MethodProjectClone:
 		p, _ := params.(protocol.ProjectCloneParams)
 		m.cloneParams = append(m.cloneParams, p)
@@ -2960,6 +2977,9 @@ func (m *cloudLaunchMockBackend) CreateThread(_ context.Context, p protocol.Thre
 	defer m.mu.Unlock()
 	m.rpcMethods = append(m.rpcMethods, protocol.MethodThreadCreate)
 	m.threadParams = append(m.threadParams, p)
+	if m.createThreadErr != nil {
+		return protocol.Thread{}, m.createThreadErr
+	}
 	return protocol.Thread{
 		ID:           fmt.Sprintf("th-cloud-%d", len(m.threadParams)),
 		HostID:       p.HostID,
@@ -3205,6 +3225,111 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		}
 		if len(mb.threadParams) != 1 || mb.threadParams[0].HostID != "host-cloud-daytona-1" {
 			t.Fatalf("expected thread created on host-cloud-daytona-1, got %+v", mb.threadParams)
+		}
+	})
+
+	// 4. Failed thread.create after sandbox.create cleans up the orphaned sandbox,
+	// does NOT upsert it into AppState, and uses the extended 4-minute provisioning timeout.
+	t.Run("FailedThreadCreateCleansUpOrphanSandboxAndUses4mTimeout", func(t *testing.T) {
+		mb := &cloudLaunchMockBackend{createThreadErr: errors.New("remote daemon unavailable")}
+		st := state.NewAppState(mb)
+		st.Sound.SetMuted(true)
+		st.Hosts = []protocol.Host{
+			{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
+		}
+		st.SandboxProviders = []protocol.SandboxProviderInfo{
+			{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+		}
+		st.SetProviders([]protocol.ProviderInfo{
+			{
+				ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			},
+		})
+
+		tt := ui.NewTester(func(c *ui.Context) {
+			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+			thread.HomeView(c, st)
+		}, 1280, 840)
+
+		if err := tt.Click("Host: This machine"); err != nil {
+			t.Fatalf("open Host menu: %v", err)
+		}
+		if err := tt.ChooseMenuItem("Cloud"); err != nil {
+			t.Fatalf("choose Cloud: %v", err)
+		}
+		tt.Frame()
+
+		if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
+			t.Fatalf("focus composer: %v", err)
+		}
+		tt.Type("Launch cloud thread that fails")
+		tt.Frame()
+		if err := tt.Click("Start"); err != nil {
+			t.Fatalf("click Start: %v", err)
+		}
+		tt.Frame()
+
+		if mb.sandboxCreateRemaining < 3*time.Minute || mb.sandboxCreateRemaining > 4*time.Minute+5*time.Second {
+			t.Fatalf("expected ~4m provisioning timeout on cloud sandbox.create, got %v", mb.sandboxCreateRemaining)
+		}
+		if len(mb.sandboxDeletes) != 1 {
+			t.Fatalf("expected 1 sandbox.delete orphan cleanup call, got %d (%+v)", len(mb.sandboxDeletes), mb.sandboxDeletes)
+		}
+		del := mb.sandboxDeletes[0]
+		if del.ProviderID != protocol.SandboxProviderBoat || del.SandboxID != "sb-boat-1" || del.HostID != "host-cloud-boat-1" {
+			t.Fatalf("unexpected orphan cleanup params: %+v", del)
+		}
+		if len(st.Sandboxes) != 0 {
+			t.Fatalf("expected failed cloud launch not to upsert sandbox into AppState, got %+v", st.Sandboxes)
+		}
+		if _, exists := st.HostByID("host-cloud-boat-1"); exists {
+			t.Fatalf("expected failed cloud launch not to upsert sandbox host into AppState, got %+v", st.Hosts)
+		}
+	})
+
+	// 5. HomeView falls back gracefully to Local when preselected/active host is deleted or a sandbox host.
+	t.Run("HomeHostFallbackForDeletedOrSandboxHost", func(t *testing.T) {
+		mb := &cloudLaunchMockBackend{}
+		st := state.NewAppState(mb)
+		st.Sound.SetMuted(true)
+		st.Hosts = []protocol.Host{
+			{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
+			{ID: "host-vps", Name: "Dev VPS", Kind: protocol.HostKindMachine},
+			{ID: "host-sb-dead", Name: "hi", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusError},
+		}
+		st.SetProviders([]protocol.ProviderInfo{
+			{
+				ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			},
+		})
+		st.Navigate(state.Route{Kind: state.RouteNew, ID: "host-sb-dead"})
+
+		tt := ui.NewTester(func(c *ui.Context) {
+			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+			thread.HomeView(c, st)
+		}, 1280, 840)
+
+		if _, ok := tt.Find("Host: This machine"); !ok {
+			t.Fatalf("expected HomeView to fall back to local host when routed to sandbox host; texts=%q", tt.Texts())
+		}
+
+		// Select paired remote machine Dev VPS, then remove it from st.Hosts -> falls back to local.
+		if err := tt.Click("Host: This machine"); err != nil {
+			t.Fatalf("open Host menu: %v", err)
+		}
+		if err := tt.ChooseMenuItem("Dev VPS"); err != nil {
+			t.Fatalf("choose Dev VPS: %v", err)
+		}
+		tt.Frame()
+		if _, ok := tt.Find("Host: Dev VPS"); !ok {
+			t.Fatalf("expected Host: Dev VPS selected; texts=%q", tt.Texts())
+		}
+		st.RemoveHost("host-vps")
+		tt.Frame()
+		if _, ok := tt.Find("Host: This machine"); !ok {
+			t.Fatalf("expected fallback to Host: This machine after Dev VPS removed; texts=%q", tt.Texts())
 		}
 	})
 }

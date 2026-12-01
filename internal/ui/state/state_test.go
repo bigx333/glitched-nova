@@ -1003,3 +1003,104 @@ func TestCloudProviderHostHelpersAndEnsureCloudSandbox(t *testing.T) {
 		}
 	}
 }
+
+type cleanupCloudSandboxTestBackend struct {
+	state.BaseBackend
+	deleted          []protocol.SandboxActionParams
+	ctxErr           error
+	timeoutRemaining time.Duration
+	hasDeadline      bool
+}
+
+func (b *cleanupCloudSandboxTestBackend) Call(ctx context.Context, method string, params any, _ any) error {
+	if method != protocol.MethodSandboxDelete {
+		return nil
+	}
+	b.ctxErr = ctx.Err()
+	if dl, ok := ctx.Deadline(); ok {
+		b.hasDeadline = true
+		b.timeoutRemaining = time.Until(dl)
+	}
+	if p, ok := params.(protocol.SandboxActionParams); ok {
+		b.deleted = append(b.deleted, p)
+	}
+	return nil
+}
+
+func TestNormalizeLaunchHostIDAndCleanupCloudSandbox(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
+		{ID: "host-vps-1", Name: "Prod VPS", Kind: protocol.HostKindMachine},
+		{
+			ID:      "host-boat-1",
+			Name:    "boat-api",
+			Kind:    protocol.HostKindSandbox,
+			Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "sb-1"},
+		},
+		{
+			ID:      "host-e2b-1",
+			Name:    "e2b-api",
+			Kind:    protocol.HostKindSandbox,
+			Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderE2B, SandboxID: "sb-2"},
+		},
+	}
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+		{ID: protocol.SandboxProviderE2B, Name: "E2B", Credentials: protocol.SandboxCredentialStatus{Configured: false}},
+	}
+
+	if got := st.NormalizeLaunchHostID(""); got != "" {
+		t.Fatalf("NormalizeLaunchHostID(\"\") = %q, want empty", got)
+	}
+	if got := st.NormalizeLaunchHostID("local"); got != "" {
+		t.Fatalf("NormalizeLaunchHostID(local) = %q, want empty", got)
+	}
+	if got := st.NormalizeLaunchHostID("host-vps-1"); got != "host-vps-1" {
+		t.Fatalf("NormalizeLaunchHostID(host-vps-1) = %q, want host-vps-1", got)
+	}
+	if got := st.NormalizeLaunchHostID("cloud:boat"); got != "cloud:boat" {
+		t.Fatalf("NormalizeLaunchHostID(cloud:boat) = %q, want cloud:boat", got)
+	}
+	if got := st.NormalizeLaunchHostID("cloud:e2b"); got != "" {
+		t.Fatalf("NormalizeLaunchHostID(unconfigured cloud:e2b) = %q, want empty", got)
+	}
+	if got := st.NormalizeLaunchHostID("host-boat-1"); got != "cloud:boat" {
+		t.Fatalf("NormalizeLaunchHostID(sandbox with configured provider) = %q, want cloud:boat", got)
+	}
+	if got := st.NormalizeLaunchHostID("host-e2b-1"); got != "" {
+		t.Fatalf("NormalizeLaunchHostID(sandbox with unconfigured provider) = %q, want empty", got)
+	}
+	if got := st.NormalizeLaunchHostID("host-deleted"); got != "" {
+		t.Fatalf("NormalizeLaunchHostID(deleted host) = %q, want empty", got)
+	}
+
+	// CleanupCloudSandbox detaches from a cancelled caller context and sends sandbox.delete.
+	parentCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	bk := &cleanupCloudSandboxTestBackend{}
+	sbRes := protocol.SandboxCreateResult{
+		Sandbox: protocol.SandboxInstance{
+			ID:         "sb-orphan-1",
+			ProviderID: protocol.SandboxProviderBoat,
+			HostID:     "host-sb-orphan-1",
+		},
+		Host: &protocol.Host{
+			ID:   "host-sb-orphan-1",
+			Kind: protocol.HostKindSandbox,
+		},
+	}
+	state.CleanupCloudSandbox(parentCtx, bk, protocol.SandboxProviderBoat, sbRes, "host-sb-orphan-1")
+	if len(bk.deleted) != 1 {
+		t.Fatalf("expected 1 sandbox.delete cleanup call, got %d", len(bk.deleted))
+	}
+	if bk.deleted[0].ProviderID != protocol.SandboxProviderBoat || bk.deleted[0].SandboxID != "sb-orphan-1" || bk.deleted[0].HostID != "host-sb-orphan-1" {
+		t.Fatalf("unexpected cleanup SandboxActionParams: %+v", bk.deleted[0])
+	}
+	if bk.ctxErr != nil {
+		t.Fatalf("expected cleanup ctx detached from parent cancellation, got err=%v", bk.ctxErr)
+	}
+	if !bk.hasDeadline || bk.timeoutRemaining <= 5*time.Second || bk.timeoutRemaining > 20*time.Second {
+		t.Fatalf("expected ~15s cleanup timeout, got hasDeadline=%v remaining=%v", bk.hasDeadline, bk.timeoutRemaining)
+	}
+}

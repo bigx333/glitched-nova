@@ -53,6 +53,8 @@ func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 	// Consume RouteNew.ID when navigated from Settings ("Open Thread" on a sandbox/host).
 	if preHost := consumeHomeHostID(st); preHost != "" {
 		selectHomeHost(st, cs, preHost)
+	} else if cs.HostID != "" && st.NormalizeLaunchHostID(cs.HostID) != cs.HostID {
+		selectHomeHost(st, cs, cs.HostID)
 	}
 
 	resolveComposerDefaults(cs, st, "")
@@ -798,11 +800,7 @@ func selectHomeHost(st *state.AppState, cs *composerState, hostID string) {
 	if cs == nil {
 		return
 	}
-	if !st.IsRemoteHost(hostID) {
-		cs.HostID = ""
-	} else {
-		cs.HostID = strings.TrimSpace(hostID)
-	}
+	cs.HostID = st.NormalizeLaunchHostID(hostID)
 	cs.WorktreePath = ""
 	cs.ShowCustomWorktreeInput = false
 	cs.RemoteProjectError = ""
@@ -979,37 +977,17 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 						}
 
 						var machines []protocol.Host
-						var sandboxes []protocol.Host
 						for _, h := range st.Hosts {
-							if h.IsLocal || h.Kind == protocol.HostKindLocal {
+							if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
 								continue
 							}
-							if h.Kind == protocol.HostKindSandbox {
-								sandboxes = append(sandboxes, h)
-							} else {
-								machines = append(machines, h)
-							}
+							machines = append(machines, h)
 						}
 
 						if len(machines) > 0 {
 							m.Separator()
 							m.Item("Remote machines").Disabled(true)
 							for _, h := range machines {
-								host := h
-								name := host.Name
-								if name == "" {
-									name = host.ID
-								}
-								if m.Item(name).Subtitle(hostMenuSubtitle(host)).Radio(cs.HostID == host.ID).Chosen() {
-									selectHomeHost(st, cs, host.ID)
-								}
-							}
-						}
-
-						if len(sandboxes) > 0 {
-							m.Separator()
-							m.Item("Sandboxes").Disabled(true)
-							for _, h := range sandboxes {
 								host := h
 								name := host.Name
 								if name == "" {
@@ -1405,7 +1383,7 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 	}
 	timeout := 20 * time.Second
 	if isCloud {
-		timeout = 2 * time.Minute
+		timeout = state.SandboxProvisionTimeout
 		st.PushToast(state.ToastInfo, "Starting cloud sandbox…", state.SandboxProviderShortName(cloudProviderID))
 	}
 
@@ -1413,6 +1391,7 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 	var (
 		created       protocol.Thread
 		createdSB     protocol.SandboxCreateResult
+		createdHostID string
 		hasCreatedSB  bool
 		remoteProj    protocol.Project
 		hasRemoteProj bool
@@ -1426,6 +1405,7 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 				return err
 			}
 			createdSB = sbRes
+			createdHostID = targetHostID
 			hasCreatedSB = true
 			params.HostID = targetHostID
 			params.WorktreePath = ""
@@ -1450,8 +1430,16 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 			}
 		}
 		th, err := st.Backend.CreateThread(ctx, params)
-		if err != nil {
-			return err
+		if err != nil || strings.TrimSpace(th.ID) == "" {
+			if hasCreatedSB {
+				state.CleanupCloudSandbox(ctx, st.Backend, cloudProviderID, createdSB, createdHostID)
+				hasCreatedSB = false
+				hasRemoteProj = false
+			}
+			if err != nil {
+				return err
+			}
+			return errors.New("daemon returned an empty thread ID")
 		}
 		created = th
 		if th.WorktreeMode == "worktree" || th.WorktreeMode == "existing_worktree" {
@@ -1464,12 +1452,6 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 		return nil
 	}, func(err error) {
 		cs.Launching = false
-		if hasCreatedSB {
-			st.ApplyCreatedSandbox(createdSB)
-		}
-		if hasRemoteProj {
-			st.UpsertProject(remoteProj)
-		}
 		if err != nil {
 			st.PushToast(state.ToastError, "Could not create thread", err.Error())
 			return
@@ -1477,6 +1459,12 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 		if created.ID == "" {
 			st.PushToast(state.ToastError, "Could not create thread", "daemon returned an empty thread ID")
 			return
+		}
+		if hasCreatedSB {
+			st.ApplyCreatedSandbox(createdSB)
+		}
+		if hasRemoteProj {
+			st.UpsertProject(remoteProj)
 		}
 		cs.Draft = ""
 		cs.Attachments = nil

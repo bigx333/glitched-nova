@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -980,7 +981,7 @@ func sendMobileMessage(
 	if threadID == "" {
 		// Create new thread with InitialPrompt.
 		params := protocol.ThreadCreateParams{
-			HostID:         hostID,
+			HostID:         st.NormalizeLaunchHostID(hostID),
 			ProjectID:      projectID,
 			ProviderID:     providerID,
 			ModelID:        modelID,
@@ -989,17 +990,89 @@ func sendMobileMessage(
 			PermissionMode: perm,
 			InitialPrompt:  text,
 		}
-		var created protocol.Thread
-		runBackend(st, func(ctx context.Context) error {
+		cloudProviderID, isCloud := state.ParseCloudProviderHostID(params.HostID)
+		var (
+			selectedProj    protocol.Project
+			hasSelectedProj bool
+			cloudRepoURL    string
+		)
+		if isCloud && projectID != "" {
+			for _, pr := range st.Projects {
+				if pr.ID == projectID {
+					selectedProj = pr
+					hasSelectedProj = true
+					cloudRepoURL = state.ProjectCloneURL(pr)
+					break
+				}
+			}
+		}
+		timeout := 15 * time.Second
+		if isCloud {
+			timeout = state.SandboxProvisionTimeout
+			st.PushToast(state.ToastInfo, "Starting cloud sandbox…", state.SandboxProviderShortName(cloudProviderID))
+		}
+		var (
+			created       protocol.Thread
+			createdSB     protocol.SandboxCreateResult
+			createdHostID string
+			hasCreatedSB  bool
+			remoteProj    protocol.Project
+			hasRemoteProj bool
+		)
+		runBackendWithTimeout(st, timeout, func(ctx context.Context) error {
+			if isCloud {
+				sbRes, targetHostID, err := state.EnsureCloudSandbox(ctx, st.Backend, cloudProviderID, text, cloudRepoURL)
+				if err != nil {
+					return err
+				}
+				createdSB = sbRes
+				createdHostID = targetHostID
+				hasCreatedSB = true
+				params.HostID = targetHostID
+				if hasSelectedProj && cloudRepoURL != "" {
+					if rp, ok := state.PrepareCloudSandboxProject(ctx, st.Backend, targetHostID, selectedProj, cloudRepoURL, ""); ok {
+						remoteProj = rp
+						hasRemoteProj = true
+						params.ProjectID = rp.ID
+						params.WorktreeMode = "checkout"
+						if rp.DefaultBranch != "" {
+							params.BaseBranch = rp.DefaultBranch
+						}
+					} else {
+						params.ProjectID = ""
+						params.WorktreeMode = "scratch"
+					}
+				} else {
+					params.ProjectID = ""
+					params.WorktreeMode = "scratch"
+				}
+			}
 			var err error
 			created, err = st.Backend.CreateThread(ctx, params)
-			return err
+			if err != nil || strings.TrimSpace(created.ID) == "" {
+				if hasCreatedSB {
+					state.CleanupCloudSandbox(ctx, st.Backend, cloudProviderID, createdSB, createdHostID)
+					hasCreatedSB = false
+					hasRemoteProj = false
+				}
+				if err != nil {
+					return err
+				}
+				return errors.New("daemon returned an empty thread ID")
+			}
+			return nil
 		}, func(err error) {
 			s.Sending = false
 			if err != nil {
 				s.DraftText = text
 				st.PushToast(state.ToastError, "Could not start thread", err.Error())
 				return
+			}
+			if hasCreatedSB {
+				st.ApplyCreatedSandbox(createdSB)
+			}
+			if hasRemoteProj {
+				st.UpsertProject(remoteProj)
 			}
 			st.UpsertThread(created)
 			s.LastThreadID = created.ID
@@ -1384,6 +1457,10 @@ func renderProjectHostSheet(c *ui.Context, st *state.AppState, s *Shell, p theme
 			}
 		}
 		_, _, _, _, _, curHostID, curProjID := activeComposerConfig(st, s, th)
+		if th == nil && s.DraftHostID != "" {
+			s.DraftHostID = st.NormalizeLaunchHostID(s.DraftHostID)
+			curHostID = s.DraftHostID
+		}
 
 		ui.Column(c).Fill().Padding(6, 16, 16, 16).Gap(12).Children(func() {
 			ui.Text(c, "Project & host").FontSize(18).FontWeight(600).TextColor(p.Text)
@@ -1393,8 +1470,22 @@ func renderProjectHostSheet(c *ui.Context, st *state.AppState, s *Shell, p theme
 				ui.Text(c, "Target host").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
 				ui.Row(c.Key("mobile-host-pills")).FillWidth().Wrap().Gap(8).Children(func() {
 					renderHostChoicePill(c, p, s, "", st.ActiveHubLabel(), curHostID == "" || curHostID == "local")
+					if th == nil {
+						configuredProviders := st.ConfiguredSandboxProviders()
+						if len(configuredProviders) == 1 {
+							sp := configuredProviders[0]
+							cloudID := state.CloudProviderHostID(sp.ID)
+							renderHostChoicePill(c, p, s, cloudID, "Cloud", curHostID == cloudID)
+						} else if len(configuredProviders) > 1 {
+							for _, sp := range configuredProviders {
+								cloudID := state.CloudProviderHostID(sp.ID)
+								lbl := "Cloud · " + state.SandboxProviderShortName(sp.ID)
+								renderHostChoicePill(c, p, s, cloudID, lbl, curHostID == cloudID)
+							}
+						}
+					}
 					for _, h := range st.Hosts {
-						if h.IsLocal || h.Kind == protocol.HostKindLocal {
+						if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
 							continue
 						}
 						renderHostChoicePill(c, p, s, h.ID, nonEmpty(h.Name, h.ID), curHostID == h.ID)

@@ -463,6 +463,11 @@ func (s *AppState) IsCloudProviderHost(hostID string) bool {
 	return ok
 }
 
+// SandboxProvisionTimeout is the RPC timeout used for sandbox provisioning
+// actions (create, start, fork, snapshot, and cloud thread/captain launches),
+// which may pull container images or build base snapshots on first run.
+const SandboxProvisionTimeout = 4 * time.Minute
+
 // ConfiguredSandboxProviders returns all sandbox providers with configured
 // credentials, preserving deterministic order.
 func (s *AppState) ConfiguredSandboxProviders() []protocol.SandboxProviderInfo {
@@ -476,6 +481,47 @@ func (s *AppState) ConfiguredSandboxProviders() []protocol.SandboxProviderInfo {
 		}
 	}
 	return out
+}
+
+// IsSandboxProviderConfigured reports whether providerID has configured credentials.
+func (s *AppState) IsSandboxProviderConfigured(providerID protocol.SandboxProviderID) bool {
+	for _, sp := range s.ConfiguredSandboxProviders() {
+		if sp.ID == providerID {
+			return true
+		}
+	}
+	return false
+}
+
+// NormalizeLaunchHostID resolves a host selection for thread and captain
+// creation pickers. Individual sandbox instances are never selectable as
+// standalone launch targets (they map to their configured cloud provider or
+// fall back to local), and deleted/unknown host IDs fall back to local ("").
+func (s *AppState) NormalizeLaunchHostID(hostID string) string {
+	trimmed := strings.TrimSpace(hostID)
+	if trimmed == "" || trimmed == "local" {
+		return ""
+	}
+	if pid, ok := ParseCloudProviderHostID(trimmed); ok {
+		if s == nil || len(s.SandboxProviders) == 0 || s.IsSandboxProviderConfigured(pid) {
+			return CloudProviderHostID(pid)
+		}
+		return ""
+	}
+	if s == nil {
+		return ""
+	}
+	h, ok := s.HostByID(trimmed)
+	if !ok || h == nil || h.IsLocal || h.Kind == protocol.HostKindLocal {
+		return ""
+	}
+	if h.Kind == protocol.HostKindSandbox {
+		if h.Sandbox != nil && s.IsSandboxProviderConfigured(h.Sandbox.ProviderID) {
+			return CloudProviderHostID(h.Sandbox.ProviderID)
+		}
+		return ""
+	}
+	return h.ID
 }
 
 // ProjectCloneURL extracts a cloneable Git URL from proj, checking linked
@@ -639,6 +685,42 @@ func (s *AppState) ApplyCreatedSandbox(res protocol.SandboxCreateResult) {
 	if res.Host != nil && res.Host.ID != "" {
 		s.UpsertHost(*res.Host)
 	}
+}
+
+// CleanupCloudSandbox performs a best-effort sandbox.delete for an ephemeral
+// cloud sandbox when thread or captain creation fails after sandbox creation.
+// It uses context.WithoutCancel with a short 15s timeout so cleanup runs even
+// if the parent launch context timed out or was cancelled.
+func CleanupCloudSandbox(ctx context.Context, backend Backend, providerID protocol.SandboxProviderID, sb protocol.SandboxCreateResult, targetHostID string) {
+	if backend == nil {
+		return
+	}
+	sandboxID := strings.TrimSpace(sb.Sandbox.ID)
+	hostID := strings.TrimSpace(targetHostID)
+	if hostID == "" {
+		if sb.Host != nil {
+			hostID = strings.TrimSpace(sb.Host.ID)
+		}
+		if hostID == "" {
+			hostID = strings.TrimSpace(sb.Sandbox.HostID)
+		}
+	}
+	if providerID == "" {
+		providerID = sb.Sandbox.ProviderID
+	}
+	if sandboxID == "" && hostID == "" {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	_ = backend.Call(cleanCtx, protocol.MethodSandboxDelete, protocol.SandboxActionParams{
+		ProviderID: providerID,
+		SandboxID:  sandboxID,
+		HostID:     hostID,
+	}, nil)
 }
 
 // HostDisplayName returns a concise human-readable label for hostID.

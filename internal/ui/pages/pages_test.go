@@ -23,8 +23,9 @@ import (
 )
 
 type recordedCall struct {
-	Method string
-	Params any
+	Method           string
+	Params           any
+	TimeoutRemaining time.Duration
 }
 
 type recordingBackend struct {
@@ -114,10 +115,14 @@ func decodeInto(src any, dst any) error {
 	return json.Unmarshal(raw, dst)
 }
 
-func (b *recordingBackend) Call(_ context.Context, method string, params any, result any) error {
+func (b *recordingBackend) Call(ctx context.Context, method string, params any, result any) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.calls = append(b.calls, recordedCall{Method: method, Params: params})
+	var remaining time.Duration
+	if dl, ok := ctx.Deadline(); ok {
+		remaining = time.Until(dl)
+	}
+	b.calls = append(b.calls, recordedCall{Method: method, Params: params, TimeoutRemaining: remaining})
 	now := time.Now()
 
 	switch method {
@@ -1861,6 +1866,9 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	if len(createCalls) == 0 {
 		t.Fatalf("expected sandbox.create RPC call")
 	}
+	if createCalls[0].TimeoutRemaining < 3*time.Minute || createCalls[0].TimeoutRemaining > 4*time.Minute+5*time.Second {
+		t.Fatalf("expected ~4m timeout for sandbox.create, got %v", createCalls[0].TimeoutRemaining)
+	}
 	crParams := createCalls[0].Params.(protocol.SandboxCreateParams)
 	if crParams.ProviderID != protocol.SandboxProviderBoat || crParams.Name != "boat-api" || crParams.Size != "default" {
 		t.Fatalf("unexpected sandbox.create params: %+v", crParams)
@@ -1874,6 +1882,9 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	tt.Frame()
 	if !bk.hasCall(protocol.MethodSandboxStop) || st.Sandboxes[0].State != "stopped" {
 		t.Fatalf("expected sandbox.stop call and state=stopped, got %+v", st.Sandboxes[0])
+	}
+	if stopCalls := bk.callsFor(protocol.MethodSandboxStop); len(stopCalls) == 0 || stopCalls[0].TimeoutRemaining > 20*time.Second {
+		t.Fatalf("expected standard 15s timeout for sandbox.stop, got %+v", stopCalls)
 	}
 	// Running sandboxes are shown by default; stopped sandboxes stay hidden until Show stopped is clicked.
 	if tt.HasText("Start boat-api") {
@@ -1893,18 +1904,28 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	if !bk.hasCall(protocol.MethodSandboxStart) || st.Sandboxes[0].State != "running" {
 		t.Fatalf("expected sandbox.start call and state=running, got %+v", st.Sandboxes[0])
 	}
+	if startCalls := bk.callsFor(protocol.MethodSandboxStart); len(startCalls) == 0 || startCalls[0].TimeoutRemaining < 3*time.Minute {
+		t.Fatalf("expected ~4m timeout for sandbox.start, got %+v", startCalls)
+	}
+	if err := tt.Click("Fork boat-api"); err != nil {
+		t.Fatalf("click Fork boat-api: %v", err)
+	}
+	tt.Frame()
+	if forkCalls := bk.callsFor(protocol.MethodSandboxFork); len(forkCalls) == 0 || forkCalls[0].TimeoutRemaining < 3*time.Minute {
+		t.Fatalf("expected ~4m timeout for sandbox.fork, got %+v", forkCalls)
+	}
 	if err := tt.Click("Snapshot boat-api"); err != nil {
 		t.Fatalf("click Snapshot boat-api: %v", err)
 	}
-	if !bk.hasCall(protocol.MethodSandboxSnapshotCreate) {
-		t.Fatalf("expected sandbox.snapshotCreate RPC call")
+	if snapCalls := bk.callsFor(protocol.MethodSandboxSnapshotCreate); len(snapCalls) == 0 || snapCalls[0].TimeoutRemaining < 3*time.Minute {
+		t.Fatalf("expected ~4m timeout for sandbox.snapshotCreate, got %+v", snapCalls)
 	}
 	tt.Frame()
 	if err := tt.Click("Delete boat-api"); err != nil {
 		t.Fatalf("click Delete boat-api: %v", err)
 	}
-	if !bk.hasCall(protocol.MethodSandboxDelete) || len(st.Sandboxes) != 0 {
-		t.Fatalf("expected sandbox.delete call and empty st.Sandboxes, got %+v", st.Sandboxes)
+	if !bk.hasCall(protocol.MethodSandboxDelete) || len(st.Sandboxes) != 1 {
+		t.Fatalf("expected sandbox.delete call and only forked sandbox remaining, got %+v", st.Sandboxes)
 	}
 }
 

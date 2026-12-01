@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -288,12 +289,14 @@ func toggleSandboxState(st *state.AppState, s *Shell, sb protocol.SandboxInstanc
 	s.SandboxBusy[sb.ID] = true
 	method := protocol.MethodSandboxStop
 	targetState := "stopped"
+	timeout := 15 * time.Second
 	if start {
 		method = protocol.MethodSandboxStart
 		targetState = "running"
+		timeout = state.SandboxProvisionTimeout
 	}
 	var updated protocol.SandboxInstance
-	runBackend(st, func(ctx context.Context) error {
+	runBackendWithTimeout(st, timeout, func(ctx context.Context) error {
 		return st.Backend.Call(ctx, method, protocol.SandboxActionParams{
 			ProviderID: sb.ProviderID,
 			SandboxID:  sb.ID,
@@ -713,7 +716,7 @@ func createMobileSandbox(st *state.AppState, s *Shell) {
 		RepoURL:    strings.TrimSpace(s.NewSandboxRepoURL),
 	}
 	var res protocol.SandboxCreateResult
-	runBackend(st, func(ctx context.Context) error {
+	runBackendWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
 		return st.Backend.Call(ctx, protocol.MethodSandboxCreate, params, &res)
 	}, func(err error) {
 		s.NewSandboxBusy = false

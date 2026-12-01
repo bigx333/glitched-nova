@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1191,17 +1192,22 @@ func TestTopBarHubPillLocalAndRemoteVPS(t *testing.T) {
 
 type captainCreateMockBackend struct {
 	state.BaseBackend
-	mu             sync.Mutex
-	calls          []recordedCall
-	updateSettings []protocol.AppPreferences
-	seq            int
+	mu                     sync.Mutex
+	calls                  []recordedCall
+	updateSettings         []protocol.AppPreferences
+	captainCreateErr       error
+	sandboxCreateRemaining time.Duration
+	seq                    int
 }
 
-func (b *captainCreateMockBackend) Call(_ context.Context, method string, params any, result any) error {
+func (b *captainCreateMockBackend) Call(ctx context.Context, method string, params any, result any) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.calls = append(b.calls, recordedCall{Method: method, Params: params})
 	if method == protocol.MethodSandboxCreate {
+		if dl, ok := ctx.Deadline(); ok {
+			b.sandboxCreateRemaining = time.Until(dl)
+		}
 		b.seq++
 		if out, ok := result.(*protocol.SandboxCreateResult); ok {
 			p, _ := params.(protocol.SandboxCreateParams)
@@ -1224,6 +1230,9 @@ func (b *captainCreateMockBackend) Call(_ context.Context, method string, params
 		return nil
 	}
 	if method == protocol.MethodCaptainCreate {
+		if b.captainCreateErr != nil {
+			return b.captainCreateErr
+		}
 		b.seq++
 		if out, ok := result.(*protocol.Thread); ok {
 			p, _ := params.(protocol.CaptainCreateParams)
@@ -1337,18 +1346,25 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 		t.Fatal("expected NO Access picker button in New Captain modal")
 	}
 
-	// 2. Switching Host to a sandbox hides the local sandbox recommendation note; switching back to local restores it.
+	// 2. Host picker hides individual HostKindSandbox instances ("Boat Sandbox") and keeps paired remote machines ("Prod VPS").
+	// Switching Host to a non-local machine hides the local sandbox recommendation note; switching back to local restores it.
 	if err := tt.Click("Host: This machine"); err != nil {
 		t.Fatalf("click Host picker pill: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Boat Sandbox"); err != nil {
-		t.Fatalf("choose Boat Sandbox host: %v", err)
+	if tt.HasText("Boat Sandbox") || slices.Contains(tt.Texts(), "Sandboxes") {
+		t.Fatalf("expected individual sandbox host hidden in Captain modal host picker; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Prod VPS") || !tt.HasText("Manage Sandboxes") {
+		t.Fatalf("expected Prod VPS and Manage Sandboxes in Captain modal host picker; texts=%q", tt.Texts())
+	}
+	if err := tt.ChooseMenuItem("Prod VPS"); err != nil {
+		t.Fatalf("choose Prod VPS host: %v", err)
 	}
 	tt.Frame()
 	if tt.HasText(localSandboxNote) {
-		t.Fatalf("expected local sandbox note hidden when sandbox host selected; texts=%q", tt.Texts())
+		t.Fatalf("expected local sandbox note hidden when remote host selected; texts=%q", tt.Texts())
 	}
-	if err := tt.Click("Host: Boat Sandbox"); err != nil {
+	if err := tt.Click("Host: Prod VPS"); err != nil {
 		t.Fatalf("re-open Host picker pill: %v", err)
 	}
 	if err := tt.ChooseMenuItem("This machine"); err != nil {
@@ -1552,5 +1568,65 @@ func TestNewCaptainModalCloudAutoSandboxLaunch(t *testing.T) {
 	}
 	if _, ok := st.HostByID("host-cap-sb-boat-1"); !ok || len(st.Sandboxes) != 1 {
 		t.Fatalf("expected sandbox and host upserted in AppState; hosts=%+v sandboxes=%+v", st.Hosts, st.Sandboxes)
+	}
+}
+
+func TestNewCaptainModalCloudFailureCleansUpOrphanSandbox(t *testing.T) {
+	mb := &captainCreateMockBackend{captainCreateErr: fmt.Errorf("captain boot failed")}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
+	}
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+	}
+	st.SetProviders([]protocol.ProviderInfo{
+		{
+			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+		},
+	})
+	st.OpenNewCaptainModal()
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}, 1280, 820)
+
+	if err := tt.Click("Host: This machine"); err != nil {
+		t.Fatalf("open Host menu: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Cloud"); err != nil {
+		t.Fatalf("choose Cloud: %v", err)
+	}
+	tt.Frame()
+
+	if err := tt.Click("Launch Captain"); err != nil {
+		t.Fatalf("click Launch Captain: %v", err)
+	}
+	tt.Frame()
+
+	if mb.sandboxCreateRemaining < 3*time.Minute || mb.sandboxCreateRemaining > 4*time.Minute+5*time.Second {
+		t.Fatalf("expected ~4m provisioning timeout on cloud captain sandbox.create, got %v", mb.sandboxCreateRemaining)
+	}
+	var delCalls []protocol.SandboxActionParams
+	for _, call := range mb.calls {
+		if call.Method == protocol.MethodSandboxDelete {
+			if p, ok := call.Params.(protocol.SandboxActionParams); ok {
+				delCalls = append(delCalls, p)
+			}
+		}
+	}
+	if len(delCalls) != 1 {
+		t.Fatalf("expected 1 sandbox.delete orphan cleanup call, got %d (%+v)", len(delCalls), mb.calls)
+	}
+	if delCalls[0].ProviderID != protocol.SandboxProviderBoat || delCalls[0].SandboxID != "sb-cap-1" || delCalls[0].HostID != "host-cap-sb-boat-1" {
+		t.Fatalf("unexpected orphan cleanup params: %+v", delCalls[0])
+	}
+	if len(st.Sandboxes) != 0 {
+		t.Fatalf("expected failed cloud captain not to upsert sandbox into AppState, got %+v", st.Sandboxes)
+	}
+	if _, exists := st.HostByID("host-cap-sb-boat-1"); exists {
+		t.Fatalf("expected failed cloud captain not to upsert sandbox host into AppState, got %+v", st.Hosts)
 	}
 }

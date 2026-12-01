@@ -101,6 +101,10 @@ func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cf
 		}
 	}
 
+	if cs.HostID != "" && st.NormalizeLaunchHostID(cs.HostID) != cs.HostID {
+		selectHomeHost(st, cs, cs.HostID)
+	}
+
 	// Keep selected project synced to the active host's projects (same as HomeView).
 	hostProjects := st.ProjectsForHost(cs.HostID)
 	if cs.ProjectID != "" && !slices.ContainsFunc(hostProjects, func(pr protocol.Project) bool { return pr.ID == cs.ProjectID }) {

@@ -32,22 +32,29 @@ type mockMobileBackend struct {
 	cliUpdates   []protocol.CLIUpdateStatus
 	cliUpdateReq []protocol.ProviderUpdateCLIParams
 	cliUpdateRes map[string]protocol.ProviderUpdateCLIResult
-	threads      []protocol.Thread
-	projects     []protocol.Project
-	providers    []protocol.ProviderInfo
-	hosts        []protocol.Host
-	sandboxes    []protocol.SandboxInstance
+	threads          []protocol.Thread
+	projects         []protocol.Project
+	providers        []protocol.ProviderInfo
+	hosts            []protocol.Host
+	sandboxes        []protocol.SandboxInstance
+	captainCreateErr error
+	createThreadErr  error
 }
 
 type rpcCallRecord struct {
-	Method string
-	Params any
+	Method           string
+	Params           any
+	TimeoutRemaining time.Duration
 }
 
-func (m *mockMobileBackend) Call(_ context.Context, method string, params any, result any) error {
+func (m *mockMobileBackend) Call(ctx context.Context, method string, params any, result any) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.rpcCalls = append(m.rpcCalls, rpcCallRecord{Method: method, Params: params})
+	var remaining time.Duration
+	if dl, ok := ctx.Deadline(); ok {
+		remaining = time.Until(dl)
+	}
+	m.rpcCalls = append(m.rpcCalls, rpcCallRecord{Method: method, Params: params, TimeoutRemaining: remaining})
 	switch method {
 	case protocol.MethodHostList:
 		return copyJSON(protocol.HostListResult{Hosts: m.hosts}, result)
@@ -71,6 +78,8 @@ func (m *mockMobileBackend) Call(_ context.Context, method string, params any, r
 			Name:       "boat-worker",
 			State:      "running",
 		}, result)
+	case protocol.MethodSandboxDelete:
+		return copyJSON(protocol.OKResult{OK: true}, result)
 	case protocol.MethodSandboxCreate:
 		p, _ := params.(protocol.SandboxCreateParams)
 		hostID := "host-mobile-sb-" + string(p.ProviderID)
@@ -89,6 +98,9 @@ func (m *mockMobileBackend) Call(_ context.Context, method string, params any, r
 			},
 		}, result)
 	case protocol.MethodCaptainCreate:
+		if m.captainCreateErr != nil {
+			return m.captainCreateErr
+		}
 		p, _ := params.(protocol.CaptainCreateParams)
 		title := p.Title
 		if title == "" {
@@ -1177,6 +1189,9 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 	}
 
 	// Tap New Captain to open the launch bottom sheet (always Full access, NO Access picker, shows local sandbox note).
+	st.Hosts = append(st.Hosts, protocol.Host{
+		ID: "host-gpu-1", Name: "gpu-node", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64",
+	})
 	st.Preferences.DefaultPermissions = protocol.PermissionSupervised
 	tapByLabel(t, tt, "New Captain")
 	if !sh.NewCaptainSheetOpen {
@@ -1210,11 +1225,15 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 		}
 	}
 
-	// Selecting the sandbox host hides the local sandbox recommendation note; switching back to local restores it.
-	tapByLabel(t, tt, "Host boat-worker")
+	// Individual HostKindSandbox instances (boat-worker) are hidden from host pills; paired remote machines (gpu-node) remain shown.
+	if _, found := tt.Find("Host boat-worker"); found {
+		t.Fatalf("expected individual sandbox host boat-worker hidden from mobile New Captain host pills; texts=%q", tt.Texts())
+	}
+	// Selecting a remote machine hides the local sandbox recommendation note; switching back to local restores it.
+	tapByLabel(t, tt, "Host gpu-node")
 	tt.Frame()
 	if tt.HasText(localSandboxNote) {
-		t.Fatalf("expected local sandbox note hidden when sandbox host selected; texts=%q", tt.Texts())
+		t.Fatalf("expected local sandbox note hidden when remote machine selected; texts=%q", tt.Texts())
 	}
 	tapByLabel(t, tt, "Host Prod VPS")
 	tt.Frame()
@@ -1373,6 +1392,118 @@ func TestMobileNewCaptainCloudAutoSandboxOptionsAndLaunch(t *testing.T) {
 	}
 	if _, ok := tt.Find("Host Cloud · Daytona"); !ok {
 		t.Fatalf("expected 'Host Cloud · Daytona' pill; texts=%q", tt.Texts())
+	}
+}
+
+func TestMobileSandboxHideOrphanCleanupAndExtendedTimeouts(t *testing.T) {
+	be := &mockMobileBackend{captainCreateErr: context.DeadlineExceeded}
+	hubs := &mockMobileHubs{}
+	st := seededAppState(be, hubs)
+	st.Hosts = append(st.Hosts, protocol.Host{
+		ID: "host-vps-1", Name: "dev-vps", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64",
+	})
+	for i := range st.Hosts {
+		if st.Hosts[i].ID == "host-boat-1" {
+			st.Hosts[i].Sandbox = &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "sb-1"}
+		}
+	}
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+	}
+	st.Sandboxes = nil
+
+	sh := NewShell()
+	sh.ActiveTab = TabChat
+	sh.ComposingNew = true
+	sh.ProjectSheetOpen = true
+	sh.DraftHostID = "host-boat-1" // stale sandbox host should normalize cleanly
+
+	tt := newPhoneTester(st, sh)
+	advanceFrames(tt, 600*time.Millisecond)
+
+	// 1. Mobile Chat Project & Host sheet hides HostKindSandbox (boat-worker) and keeps Local, Cloud, and dev-vps.
+	if _, found := tt.Find("Host boat-worker"); found {
+		t.Fatalf("expected HostKindSandbox boat-worker hidden in mobile Project & Host sheet; texts=%q", tt.Texts())
+	}
+	if _, found := tt.Find("Host Cloud"); !found {
+		t.Fatalf("expected Host Cloud pill in mobile Project & Host sheet; texts=%q", tt.Texts())
+	}
+	if _, found := tt.Find("Host dev-vps"); !found {
+		t.Fatalf("expected paired remote machine dev-vps in mobile Project & Host sheet; texts=%q", tt.Texts())
+	}
+	if sh.DraftHostID != "cloud:boat" {
+		t.Fatalf("expected stale boat sandbox DraftHostID normalized to cloud:boat, got %q", sh.DraftHostID)
+	}
+
+	// 2. Failed mobile cloud CaptainCreate triggers sandbox.delete cleanup, uses 4m timeout, and does not leak into AppState.
+	shCap := NewShell()
+	shCap.ActiveTab = TabAgents
+	ttCap := newPhoneTester(st, shCap)
+	tapByLabel(t, ttCap, "New Captain")
+	if !shCap.NewCaptainSheetOpen {
+		t.Fatalf("expected NewCaptainSheetOpen=true")
+	}
+	advanceFrames(ttCap, 600*time.Millisecond)
+	if _, found := ttCap.Find("Host boat-worker"); found {
+		t.Fatalf("expected HostKindSandbox boat-worker hidden in mobile New Captain sheet")
+	}
+	tapByLabel(t, ttCap, "Host Cloud")
+	ttCap.Frame()
+	tapByLabel(t, ttCap, "Launch Captain")
+	advanceFrames(ttCap, 600*time.Millisecond)
+
+	be.mu.Lock()
+	var (
+		sbCreateTimeout time.Duration
+		delCalls        []protocol.SandboxActionParams
+	)
+	for _, c := range be.rpcCalls {
+		switch c.Method {
+		case protocol.MethodSandboxCreate:
+			sbCreateTimeout = c.TimeoutRemaining
+		case protocol.MethodSandboxDelete:
+			if p, ok := c.Params.(protocol.SandboxActionParams); ok {
+				delCalls = append(delCalls, p)
+			}
+		}
+	}
+	be.mu.Unlock()
+
+	if sbCreateTimeout < 3*time.Minute || sbCreateTimeout > 4*time.Minute+5*time.Second {
+		t.Fatalf("expected ~4m provisioning timeout for mobile cloud sandbox.create, got %v", sbCreateTimeout)
+	}
+	if len(delCalls) != 1 || delCalls[0].ProviderID != protocol.SandboxProviderBoat || delCalls[0].SandboxID != "sb-mobile-boat" || delCalls[0].HostID != "host-mobile-sb-boat" {
+		t.Fatalf("expected 1 sandbox.delete orphan cleanup call, got %+v", delCalls)
+	}
+	if len(st.Sandboxes) != 0 {
+		t.Fatalf("expected failed mobile cloud captain not to upsert sandbox into AppState, got %+v", st.Sandboxes)
+	}
+	if _, exists := st.HostByID("host-mobile-sb-boat"); exists {
+		t.Fatalf("expected failed mobile cloud captain not to upsert sandbox host into AppState, got %+v", st.Hosts)
+	}
+
+	// 3. Mobile Machines sandbox create & start use 4m provisioning timeout.
+	be.mu.Lock()
+	be.rpcCalls = nil
+	be.mu.Unlock()
+	createMobileSandbox(st, sh)
+	toggleSandboxState(st, sh, protocol.SandboxInstance{
+		ID: "sb-1", ProviderID: protocol.SandboxProviderBoat, HostID: "host-boat-1", Name: "boat-worker", State: "stopped",
+	}, true)
+
+	be.mu.Lock()
+	var createRem, startRem time.Duration
+	for _, c := range be.rpcCalls {
+		if c.Method == protocol.MethodSandboxCreate {
+			createRem = c.TimeoutRemaining
+		}
+		if c.Method == protocol.MethodSandboxStart {
+			startRem = c.TimeoutRemaining
+		}
+	}
+	be.mu.Unlock()
+	if createRem < 3*time.Minute || startRem < 3*time.Minute {
+		t.Fatalf("expected ~4m timeout for mobile sandbox create (%v) and start (%v)", createRem, startRem)
 	}
 }
 

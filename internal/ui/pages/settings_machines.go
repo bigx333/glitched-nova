@@ -1605,7 +1605,7 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 					if sb.State == "stopped" || sb.State == "error" {
 						subtleActionButton(c, "sb-start-"+sbID, "play.fill", "Start / Resume", false, func() {
 							var updated protocol.SandboxInstance
-							runRPC(st, func(ctx context.Context) error {
+							runRPCWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
 								return st.Backend.Call(ctx, protocol.MethodSandboxStart, actionParams, &updated)
 							}, func(err error) {
 								if err != nil {
@@ -1645,7 +1645,7 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 
 					subtleActionButton(c, "sb-fork-"+sbID, "arrow.triangle.branch", "Fork", false, func() {
 						var res protocol.SandboxCreateResult
-						runRPC(st, func(ctx context.Context) error {
+						runRPCWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
 							return st.Backend.Call(ctx, protocol.MethodSandboxFork, protocol.SandboxForkParams{
 								ProviderID: sbProv,
 								SandboxID:  sbID,
@@ -1670,7 +1670,7 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 					subtleActionButton(c, "sb-snap-"+sbID, "camera", "Snapshot", false, func() {
 						snapName := sanitizeSnapshotName(sbName) + "-" + time.Now().Format("0102-1504")
 						var snap protocol.SandboxSnapshot
-						runRPC(st, func(ctx context.Context) error {
+						runRPCWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
 							return st.Backend.Call(ctx, protocol.MethodSandboxSnapshotCreate, protocol.SandboxSnapshotCreateParams{
 								ProviderID: sbProv,
 								SandboxID:  sbID,
@@ -1801,7 +1801,7 @@ func (p *Pages) renderNewSandboxForm(c *ui.Context, st *state.AppState) {
 
 				ss.SandboxCreating = true
 				var res protocol.SandboxCreateResult
-				runRPC(st, func(ctx context.Context) error {
+				runRPCWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
 					return st.Backend.Call(ctx, protocol.MethodSandboxCreate, params, &res)
 				}, func(err error) {
 					ss.SandboxCreating = false

@@ -38,15 +38,17 @@ func runShellBackendResultWithTimeout(st *state.AppState, timeout time.Duration,
 	if st == nil || st.Backend == nil || work == nil {
 		return
 	}
+	if timeout <= 0 {
+		timeout = 20 * time.Second
+	}
 	if st.Window() == nil {
-		err := work(context.Background())
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		err := work(ctx)
 		if apply != nil {
 			apply(err)
 		}
 		return
-	}
-	if timeout <= 0 {
-		timeout = 20 * time.Second
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
