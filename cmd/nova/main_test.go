@@ -515,3 +515,25 @@ func TestCLIHubSubcommandsAndLaunchArgs(t *testing.T) {
 		t.Fatalf("expected fallback to local hub after remove, got %+v", listOut)
 	}
 }
+
+func TestDesktopHubSecretStoreUses0600File(t *testing.T) {
+	dir := t.TempDir()
+	store := newHubSecretStore(dir, true)
+	if _, ok := store.(*client.FileHubSecretStore); !ok {
+		t.Fatalf("expected desktop newHubSecretStore to return *client.FileHubSecretStore, got %T", store)
+	}
+	if err := store.Set("hub-1", "tok-secret-123"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	got, err := store.Get("hub-1")
+	if err != nil || got != "tok-secret-123" {
+		t.Fatalf("Get: got=%q err=%v", got, err)
+	}
+	fi, err := os.Stat(filepath.Join(dir, "hub-secrets.json"))
+	if err != nil {
+		t.Fatalf("stat hub-secrets.json: %v", err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("expected 0600 permissions on hub-secrets.json, got %04o", perm)
+	}
+}

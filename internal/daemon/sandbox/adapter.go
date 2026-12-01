@@ -1,5 +1,5 @@
 // Package sandbox implements BYOA/K cloud and container sandbox provider adapters,
-// OS-keychain-backed credential storage, headless Linux novad bootstrapping, and
+// atomic 0600 file credential storage, headless Linux novad bootstrapping, and
 // a unified provider registry for Nova multi-host orchestration.
 package sandbox
 

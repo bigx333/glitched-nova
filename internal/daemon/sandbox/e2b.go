@@ -84,7 +84,7 @@ func (a *E2BAdapter) Info() protocol.SandboxProviderInfo {
 			{
 				Key:         CredAPIKey,
 				Label:       "API Key",
-				Description: "E2B API key (e2b_..., sent via X-API-Key). Stored locally in OS Keychain.",
+				Description: "E2B API key (e2b_..., sent via X-API-Key). Stored locally in 0600 config file.",
 				EnvVar:      "E2B_API_KEY",
 				Secret:      true,
 				Required:    true,

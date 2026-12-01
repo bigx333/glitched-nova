@@ -8,45 +8,26 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"testing"
 
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/protocol"
-
-	"github.com/egoist/mygo"
 )
 
 const (
-	// SecretServiceName is the OS keychain service name used by Glitched Nova sandbox credentials.
+	// SecretServiceName is the legacy credential service name retained for compatibility.
 	SecretServiceName = "glitched-nova.sandbox"
 
-	// SecretFallbackFileName is the 0600 fallback file inside dataDir used when
-	// the OS credential store returns errors.ErrUnsupported (headless Linux / tests).
+	// SecretFallbackFileName is the atomic 0600 credentials file inside dataDir
+	// used by default to store sandbox provider credentials.
 	SecretFallbackFileName = "sandbox-secrets.json"
 )
 
-// SecretBackend abstracts OS keyring storage (mygo.Secrets.Service("glitched-nova.sandbox"))
-// so tests can simulate keychain availability or errors.ErrUnsupported cleanly.
+// SecretBackend abstracts optional external secret storage (primarily for tests
+// verifying backend fallback behavior).
 type SecretBackend interface {
 	Get(key string) ([]byte, error)
 	Set(key string, value []byte) error
 	Delete(key string) error
-}
-
-type mygoSecretBackend struct {
-	svc mygo.SecretsModule
-}
-
-func (b mygoSecretBackend) Get(key string) ([]byte, error) {
-	return b.svc.Get(key)
-}
-
-func (b mygoSecretBackend) Set(key string, value []byte) error {
-	return b.svc.Set(key, value)
-}
-
-func (b mygoSecretBackend) Delete(key string) error {
-	return b.svc.Delete(key)
 }
 
 type providerEnvMapping struct {
@@ -88,9 +69,9 @@ type SecretStoreOptions struct {
 }
 
 // SecretStore manages BYOA/K sandbox provider credentials strictly on the local machine.
-// It uses mygo.Secrets.Service("glitched-nova.sandbox") by default and automatically falls back
-// to an atomic 0600 JSON file ({dataDir}/sandbox-secrets.json) when the OS keyring
-// reports errors.ErrUnsupported, plus optional environment variable fallback.
+// By default it stores credentials in an atomic 0600 JSON file ({dataDir}/sandbox-secrets.json)
+// with optional environment variable fallback, and supports an explicit SecretBackend override
+// (primarily for unit tests).
 type SecretStore struct {
 	mu              sync.RWMutex
 	dataDir         string
@@ -100,26 +81,17 @@ type SecretStore struct {
 	envLookup       func(string) string
 }
 
-// NewSecretStore creates a SecretStore backed by mygo.Secrets.Service("glitched-nova.sandbox")
-// with automatic 0600 file fallback inside dataDir and env-var fallback.
-// Under `go test` or NOVA_DISABLE_KEYCHAIN=1, OS keychain access is bypassed
-// automatically so test binaries never trigger interactive OS keychain prompts.
+// NewSecretStore creates a SecretStore backed by an atomic 0600 JSON file
+// inside dataDir ({dataDir}/sandbox-secrets.json) plus env-var fallback.
 func NewSecretStore(dataDir string) *SecretStore {
 	return NewSecretStoreWithOptions(SecretStoreOptions{
 		DataDir: dataDir,
 	})
 }
 
-func sandboxEnvTruthy(raw string) bool {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
-	}
-}
-
 // NewSecretStoreWithOptions creates a SecretStore with explicit options.
+// When opts.Backend is nil, credentials are always stored in the 0600 JSON file
+// inside dataDir (with env-var fallback) without touching any OS keychain.
 func NewSecretStoreWithOptions(opts SecretStoreOptions) *SecretStore {
 	lookup := opts.EnvLookup
 	if lookup == nil {
@@ -128,11 +100,7 @@ func NewSecretStoreWithOptions(opts SecretStoreOptions) *SecretStore {
 	disableKeychain := opts.DisableKeychain
 	backend := opts.Backend
 	if backend == nil {
-		if testing.Testing() || sandboxEnvTruthy(lookup("NOVA_DISABLE_KEYCHAIN")) {
-			disableKeychain = true
-		} else if !disableKeychain {
-			backend = mygoSecretBackend{svc: mygo.Secrets.Service(SecretServiceName)}
-		}
+		disableKeychain = true
 	}
 	return &SecretStore{
 		dataDir:         strings.TrimSpace(opts.DataDir),
@@ -464,7 +432,6 @@ func isNotFoundOrUnsupported(err error) bool {
 	if err == nil {
 		return false
 	}
-	return errors.Is(err, mygo.ErrSecretNotFound) ||
-		errors.Is(err, errors.ErrUnsupported) ||
+	return errors.Is(err, errors.ErrUnsupported) ||
 		errors.Is(err, os.ErrNotExist)
 }

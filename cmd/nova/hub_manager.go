@@ -15,11 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
-	"testing"
 	"time"
-
-	"github.com/egoist/mygo"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/hosts"
@@ -29,10 +25,8 @@ import (
 )
 
 const (
-	envDisableKeychain = "NOVA_DISABLE_KEYCHAIN"
-	envHubURL          = "NOVA_HUB_URL"
-	envHubToken        = "NOVA_HUB_TOKEN"
-	hubKeychainService = "glitched-nova.hub"
+	envHubURL   = "NOVA_HUB_URL"
+	envHubToken = "NOVA_HUB_TOKEN"
 )
 
 // hubLaunchOverride captures CLI/environment overrides that target a specific
@@ -49,92 +43,12 @@ func (o *hubLaunchOverride) active() bool {
 	return o != nil && strings.TrimSpace(o.HubURL) != ""
 }
 
-// keychainHubSecretStore implements client.HubSecretStore using the native OS
-// Keychain via mygo.Secrets.Service("glitched-nova.hub"), gracefully degrading to
-// client.FileHubSecretStore(dataDir) when Keychain is disabled or unavailable
-// (headless Linux/CI, tests, or NOVA_DISABLE_KEYCHAIN=1).
-type keychainHubSecretStore struct {
-	svc      mygo.SecretsModule
-	fallback *client.FileHubSecretStore
-	disabled atomic.Bool
-}
-
-var _ client.HubSecretStore = (*keychainHubSecretStore)(nil)
-
-func newHubSecretStore(dataDir string, allowKeychain bool) client.HubSecretStore {
-	fallback := client.NewFileHubSecretStore(dataDir)
-	if !allowKeychain || testing.Testing() || envFlagTruthy(os.Getenv(envDisableKeychain)) {
-		return fallback
-	}
-	return &keychainHubSecretStore{
-		svc:      mygo.Secrets.Service(hubKeychainService),
-		fallback: fallback,
-	}
-}
-
-func (s *keychainHubSecretStore) Get(hubID string) (string, error) {
-	hubID = strings.TrimSpace(hubID)
-	if hubID == "" {
-		return "", os.ErrNotExist
-	}
-	if !s.disabled.Load() {
-		raw, err := s.svc.Get(hubID)
-		if err == nil {
-			tok := strings.TrimSpace(string(raw))
-			if tok != "" {
-				return tok, nil
-			}
-		} else if errors.Is(err, mygo.ErrSecretNotFound) {
-			// Check fallback file in case the hub was paired via headless CLI or earlier fallback.
-			if tok, ferr := s.fallback.Get(hubID); ferr == nil && tok != "" {
-				return tok, nil
-			}
-			return "", os.ErrNotExist
-		} else {
-			// Keychain unavailable / unsupported / denied in headless context — fall back cleanly.
-			s.disabled.Store(true)
-		}
-	}
-	return s.fallback.Get(hubID)
-}
-
-func (s *keychainHubSecretStore) Set(hubID, token string) error {
-	hubID = strings.TrimSpace(hubID)
-	token = strings.TrimSpace(token)
-	if hubID == "" {
-		return errors.New("hub secret: hubID is required")
-	}
-	if token == "" {
-		return s.Delete(hubID)
-	}
-	if !s.disabled.Load() {
-		if err := s.svc.Set(hubID, []byte(token)); err == nil {
-			_ = s.fallback.Delete(hubID)
-			return nil
-		}
-		s.disabled.Store(true)
-	}
-	return s.fallback.Set(hubID, token)
-}
-
-func (s *keychainHubSecretStore) Delete(hubID string) error {
-	hubID = strings.TrimSpace(hubID)
-	if hubID == "" {
-		return nil
-	}
-	_ = s.fallback.Delete(hubID)
-	if !s.disabled.Load() {
-		err := s.svc.Delete(hubID)
-		if err == nil || errors.Is(err, mygo.ErrSecretNotFound) {
-			return nil
-		}
-		if errors.Is(err, errors.ErrUnsupported) {
-			s.disabled.Store(true)
-			return nil
-		}
-		s.disabled.Store(true)
-	}
-	return nil
+// newHubSecretStore returns the desktop hub token store backed by an atomic
+// 0600 JSON file ({dataDir}/hub-secrets.json). Desktop builds avoid OS Keychain
+// prompts on ad-hoc signed binaries; mobile builds keep OS Keychain/Keystore in
+// mobile_hub.go.
+func newHubSecretStore(dataDir string, _ bool) client.HubSecretStore {
+	return client.NewFileHubSecretStore(dataDir)
 }
 
 // HubManager manages Nova's active control server lifecycle across the local
@@ -1238,13 +1152,4 @@ func nonEmptyStr(vals ...string) string {
 		}
 	}
 	return ""
-}
-
-func envFlagTruthy(v string) bool {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
-	}
 }

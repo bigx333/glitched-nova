@@ -67,7 +67,7 @@ func (a *DaytonaAdapter) Info() protocol.SandboxProviderInfo {
 			{
 				Key:         CredAPIKey,
 				Label:       "API Key",
-				Description: "Daytona API key (Bearer token). Stored locally in OS Keychain.",
+				Description: "Daytona API key (Bearer token). Stored locally in 0600 config file.",
 				EnvVar:      "DAYTONA_API_KEY",
 				Secret:      true,
 				Required:    true,

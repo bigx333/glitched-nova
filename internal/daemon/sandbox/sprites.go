@@ -63,7 +63,7 @@ func (a *SpritesAdapter) Info() protocol.SandboxProviderInfo {
 			{
 				Key:         CredAPIKey,
 				Label:       "Sprites Token",
-				Description: "Fly.io Sprites bearer token. Stored locally in OS Keychain.",
+				Description: "Fly.io Sprites bearer token. Stored locally in 0600 config file.",
 				EnvVar:      "SPRITES_TOKEN",
 				Secret:      true,
 				Required:    true,

@@ -1329,7 +1329,7 @@ func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q 
 						Gap(8).
 						Children(func() {
 							if prov.Capabilities.RequiresAPIKey {
-								keyPlaceholder := "API key (stored in OS Keychain)"
+								keyPlaceholder := "API key (stored in 0600 secrets file)"
 								if prov.ID == protocol.SandboxProviderBoat {
 									keyPlaceholder = "boat.dev API key (BOAT_API_KEY)"
 								}
@@ -1434,7 +1434,7 @@ func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q 
 											status.Configured = true
 										}
 										if status.Source == "" {
-											status.Source = "keychain"
+											status.Source = "file"
 										}
 										updateSandboxProviderCredStatus(st, pid, status)
 										draft.APIKey = ""

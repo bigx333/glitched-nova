@@ -977,7 +977,24 @@ func (m *mockKeychain) Delete(key string) error {
 }
 
 func TestSecretStoreFallbackEnvAndRedaction(t *testing.T) {
-	// 1. OS Keychain mock path.
+	// 0. Default NewSecretStore uses atomic 0600 file directly (no OS keychain).
+	defaultDir := t.TempDir()
+	storeDefault := NewSecretStore(defaultDir)
+	if err := storeDefault.Set(protocol.SandboxProviderBoat, map[string]string{
+		CredAPIKey: "boat_default_file_5555",
+	}); err != nil {
+		t.Fatalf("Set default 0600 file: %v", err)
+	}
+	if fi, err := os.Stat(storeDefault.FallbackFilePath()); err != nil {
+		t.Fatalf("stat default secrets file: %v", err)
+	} else if perm := fi.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("expected 0600 permissions on default sandbox-secrets.json, got %04o", perm)
+	}
+	if stDef := storeDefault.Status(protocol.SandboxProviderBoat); !stDef.Configured || stDef.Source != "file" || stDef.MaskedHint != "boat_...5555" {
+		t.Fatalf("unexpected default file status: %+v", stDef)
+	}
+
+	// 1. Optional custom SecretBackend hook (mock path).
 	kc := &mockKeychain{}
 	storeKC := NewSecretStoreWithOptions(SecretStoreOptions{
 		DataDir:   t.TempDir(),

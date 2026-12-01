@@ -72,7 +72,7 @@ func (a *BoatAdapter) Info() protocol.SandboxProviderInfo {
 			{
 				Key:         CredAPIKey,
 				Label:       "API Key",
-				Description: "Boat bearer API key (boat_...). Stored locally in OS Keychain.",
+				Description: "Boat bearer API key (boat_...). Stored locally in 0600 config file.",
 				EnvVar:      "BOAT_API_KEY",
 				Secret:      true,
 				Required:    true,
