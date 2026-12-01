@@ -106,6 +106,8 @@ type Config struct {
 	RemoteToken string
 	// Optional path to a prebuilt Linux novad binary used when bootstrapping sandboxes.
 	NovadBinaryPath string
+	// SkipSandboxBootstrap skips bootstrapping novad inside sandboxes on create/start (useful for tests).
+	SkipSandboxBootstrap bool
 
 	// Optional explicit token pair (rotated on Start into DataDir if nil).
 	Tokens *lifecycle.TokenPair

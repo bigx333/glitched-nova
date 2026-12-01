@@ -355,8 +355,20 @@ func TestNormalizeHubAddress(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:    "query string rejected",
-			raw:     "https://vps.example.com?foo=bar",
+			name:     "boat proxy token query preserved",
+			raw:      "https://sub-28480.on.boat.dev?_token=tok123",
+			wantHTTP: "https://sub-28480.on.boat.dev?_token=tok123",
+			wantWS:   "wss://sub-28480.on.boat.dev/ws?_token=tok123",
+		},
+		{
+			name:     "boat proxy path and token query preserved",
+			raw:      "wss://sub-28480.on.boat.dev/proxy/ws?_token=tok123",
+			wantHTTP: "https://sub-28480.on.boat.dev/proxy?_token=tok123",
+			wantWS:   "wss://sub-28480.on.boat.dev/proxy/ws?_token=tok123",
+		},
+		{
+			name:    "fragment rejected",
+			raw:     "https://vps.example.com#frag",
 			wantErr: true,
 		},
 	}
@@ -440,6 +452,33 @@ func TestProbeHubIdentityAndTLSDowngrade(t *testing.T) {
 	}
 	if authHeaderSeen.Load() {
 		t.Fatal("ProbeHub must never send auth headers on /healthz")
+	}
+
+	// ProbeHub with Boat-style query token places /healthz before ?_token=...
+	var gotQueryToken string
+	querySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			http.NotFound(w, r)
+			return
+		}
+		gotQueryToken = r.URL.Query().Get("_token")
+		if gotQueryToken != "tok123" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(protocol.HealthStatus{
+			Ready:  true,
+			HostID: "sbx_boat_query",
+		})
+	}))
+	defer querySrv.Close()
+	qHealth, err := ProbeHub(context.Background(), querySrv.Client(), querySrv.URL+"?_token=tok123", "sbx_boat_query")
+	if err != nil {
+		t.Fatalf("ProbeHub with query token: %v", err)
+	}
+	if gotQueryToken != "tok123" || qHealth.HostID != "sbx_boat_query" {
+		t.Fatalf("unexpected query probe result: token=%q health=%+v", gotQueryToken, qHealth)
 	}
 
 	// Mismatched expectedHostID must fail with ErrHubIdentityMismatch.

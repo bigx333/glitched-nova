@@ -573,7 +573,10 @@ func (c *Client) UploadAttachment(ctx context.Context, threadID, filename, mimeT
 		return nil, fmt.Errorf("close multipart writer: %w", err)
 	}
 
-	endpoint := strings.TrimRight(cfg.HTTPURL, "/") + "/api/attachments"
+	endpoint, err := appendHubURLPath(cfg.HTTPURL, "/api/attachments")
+	if err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &buf)
 	if err != nil {
 		return nil, err
@@ -613,7 +616,10 @@ func (c *Client) DownloadAttachment(ctx context.Context, attachmentID string) (i
 		return nil, "", errors.New("daemon httpUrl is empty")
 	}
 
-	endpoint := strings.TrimRight(cfg.HTTPURL, "/") + "/api/attachments/" + url.PathEscape(attachmentID)
+	endpoint, err := appendHubURLPath(cfg.HTTPURL, "/api/attachments/"+url.PathEscape(attachmentID))
+	if err != nil {
+		return nil, "", err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, "", err

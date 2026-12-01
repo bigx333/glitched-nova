@@ -624,8 +624,8 @@ func NormalizeHubAddress(raw string) (httpBase string, wsURL string, err error) 
 	if u.User != nil {
 		return "", "", fmt.Errorf("client: hub address must not contain credentials")
 	}
-	if u.RawQuery != "" || u.Fragment != "" {
-		return "", "", fmt.Errorf("client: hub address must not contain query or fragment")
+	if u.Fragment != "" {
+		return "", "", fmt.Errorf("client: hub address must not contain fragment")
 	}
 
 	hostname := strings.TrimSpace(u.Hostname())
@@ -657,14 +657,36 @@ func NormalizeHubAddress(raw string) (httpBase string, wsURL string, err error) 
 
 	basePath := strings.TrimRight(u.Path, "/")
 	basePath = strings.TrimSuffix(basePath, "/ws")
-	httpBase = scheme + "://" + u.Host + basePath
+
+	httpCopy := *u
+	httpCopy.Scheme = scheme
+	httpCopy.Path = basePath
+	httpCopy.RawPath = ""
+	httpCopy.Fragment = ""
+	httpBase = httpCopy.String()
 
 	wsScheme := "ws"
 	if scheme == "https" {
 		wsScheme = "wss"
 	}
-	wsURL = wsScheme + "://" + u.Host + basePath + "/ws"
+	wsCopy := *u
+	wsCopy.Scheme = wsScheme
+	wsCopy.Path = basePath + "/ws"
+	wsCopy.RawPath = ""
+	wsCopy.Fragment = ""
+	wsURL = wsCopy.String()
 	return httpBase, wsURL, nil
+}
+
+func appendHubURLPath(baseURL, suffix string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "", fmt.Errorf("client: invalid hub URL %q", baseURL)
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + suffix
+	u.RawPath = ""
+	u.Fragment = ""
+	return u.String(), nil
 }
 
 // ValidateNoTLSDowngrade rejects candidateAddr when pinnedAddr uses TLS (https/wss)
@@ -704,7 +726,10 @@ func ProbeHub(ctx context.Context, httpClient *http.Client, address, expectedHos
 	}
 	tlsRequired := strings.HasPrefix(httpBase, "https://")
 
-	endpoint := httpBase + "/healthz"
+	endpoint, err := appendHubURLPath(httpBase, "/healthz")
+	if err != nil {
+		return protocol.HealthStatus{}, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return protocol.HealthStatus{}, err
@@ -776,7 +801,10 @@ func RedeemPairingCode(ctx context.Context, httpClient *http.Client, address, co
 		return protocol.HostPairRedeemResult{}, health, err
 	}
 
-	endpoint := httpBase + "/api/pair/redeem"
+	endpoint, err := appendHubURLPath(httpBase, "/api/pair/redeem")
+	if err != nil {
+		return protocol.HostPairRedeemResult{}, health, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return protocol.HostPairRedeemResult{}, health, err

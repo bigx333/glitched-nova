@@ -1305,3 +1305,101 @@ func TestRegistryEndToEnd(t *testing.T) {
 		t.Fatalf("expected ErrProviderNotFound, got %v", err)
 	}
 }
+
+func TestBuildOrCacheLinuxNovadPrebuiltResolution(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Explicit cacheDir prebuilt binary resolves without invoking `go build`.
+	cacheDir := t.TempDir()
+	cachedBin := filepath.Join(cacheDir, "novad-linux-amd64")
+	if err := os.WriteFile(cachedBin, []byte("PREBUILT-CACHED-NOVAD"), 0o755); err != nil {
+		t.Fatalf("write cached bin: %v", err)
+	}
+	t.Setenv("NOVA_LINUX_NOVAD_BIN", "")
+	gotCached, err := BuildOrCacheLinuxNovad(ctx, "/nonexistent-repo", cacheDir, "amd64")
+	if err != nil {
+		t.Fatalf("BuildOrCacheLinuxNovad(cacheDir): %v", err)
+	}
+	if gotCached != cachedBin {
+		t.Fatalf("expected cached binary %q, got %q", cachedBin, gotCached)
+	}
+
+	// 2. NOVA_LINUX_NOVAD_BIN takes precedence over cacheDir and works even without a Go repo.
+	envBin := filepath.Join(t.TempDir(), "custom-novad-linux-arm64")
+	if err := os.WriteFile(envBin, []byte("PREBUILT-ENV-NOVAD"), 0o755); err != nil {
+		t.Fatalf("write env bin: %v", err)
+	}
+	t.Setenv("NOVA_LINUX_NOVAD_BIN", envBin)
+	gotEnv, err := BuildOrCacheLinuxNovad(ctx, "/nonexistent-repo", cacheDir, "arm64")
+	if err != nil {
+		t.Fatalf("BuildOrCacheLinuxNovad(NOVA_LINUX_NOVAD_BIN): %v", err)
+	}
+	if gotEnv != envBin {
+		t.Fatalf("expected env binary %q, got %q", envBin, gotEnv)
+	}
+}
+
+func TestBootstrapNovadTimeoutIncludesLogTailAndStopsStaleDaemon(t *testing.T) {
+	origInterval := BootstrapPollInterval
+	origTimeout := BootstrapHealthTimeout
+	BootstrapPollInterval = 10 * time.Millisecond
+	BootstrapHealthTimeout = 80 * time.Millisecond
+	t.Cleanup(func() {
+		BootstrapPollInterval = origInterval
+		BootstrapHealthTimeout = origTimeout
+	})
+
+	// Server always returns 503 so waitForNovadHealth times out.
+	unhealthySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer unhealthySrv.Close()
+
+	mock := &mockBootstrapAdapter{
+		endpoint: EndpointInfo{
+			Transport: EndpointHTTPSProxy,
+			HTTPURL:   unhealthySrv.URL,
+			WSURL:     httpToWSURL(unhealthySrv.URL),
+		},
+	}
+	logMock := &mockLogTailBootstrapAdapter{
+		mockBootstrapAdapter: mock,
+		logTail:              "fatal: bind 0.0.0.0:27480: address already in use",
+	}
+
+	fakeBinPath := filepath.Join(t.TempDir(), "novad-linux-amd64")
+	if err := os.WriteFile(fakeBinPath, []byte("ELF-FAKE-NOVAD"), 0o755); err != nil {
+		t.Fatalf("write fake binary: %v", err)
+	}
+
+	inst := protocol.SandboxInstance{ID: "bx_timeout", ProviderID: protocol.SandboxProviderBoat, Arch: "amd64"}
+	_, err := BootstrapNovad(context.Background(), logMock, nil, inst, fakeBinPath, "tok_xyz", DefaultNovadPort)
+	if err == nil {
+		t.Fatalf("expected timeout error from BootstrapNovad")
+	}
+	if !strings.Contains(err.Error(), "address already in use") {
+		t.Fatalf("expected novad.log tail in timeout error, got: %v", err)
+	}
+
+	foundPkill := false
+	for _, call := range mock.execCalls {
+		if call.Detached && strings.Contains(call.Command, "pkill -f '[n]ovad daemon'") {
+			foundPkill = true
+		}
+	}
+	if !foundPkill {
+		t.Fatalf("expected launchCmd to stop stale novad daemon with pkill, got calls: %+v", mock.execCalls)
+	}
+}
+
+type mockLogTailBootstrapAdapter struct {
+	*mockBootstrapAdapter
+	logTail string
+}
+
+func (m *mockLogTailBootstrapAdapter) Exec(ctx context.Context, creds map[string]string, id string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+	if strings.Contains(params.Command, "tail -n 20") {
+		return protocol.SandboxExecResult{ExitCode: 0, Stdout: m.logTail + "\n"}, nil
+	}
+	return m.mockBootstrapAdapter.Exec(ctx, creds, id, params)
+}

@@ -1113,7 +1113,10 @@ func (m *Manager) PairRedeem(ctx context.Context, address, code, name string) (p
 	if err != nil {
 		return protocol.Host{}, "", err
 	}
-	redeemURL := strings.TrimRight(httpURL, "/") + "/api/pair/redeem"
+	redeemURL, err := appendURLPath(httpURL, "/api/pair/redeem")
+	if err != nil {
+		return protocol.Host{}, "", err
+	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, redeemURL, bytes.NewReader(reqBody))
 	if err != nil {
 		return protocol.Host{}, "", err
@@ -1621,7 +1624,14 @@ func resolveEndpoints(h protocol.Host) (string, string, error) {
 		if scheme == "wss" {
 			httpScheme = "https"
 		}
-		httpURL = httpScheme + "://" + u.Host
+		basePath := strings.TrimRight(u.Path, "/")
+		basePath = strings.TrimSuffix(basePath, "/ws")
+		httpCopy := *u
+		httpCopy.Scheme = httpScheme
+		httpCopy.Path = basePath
+		httpCopy.RawPath = ""
+		httpCopy.Fragment = ""
+		httpURL = httpCopy.String()
 	} else {
 		return "", "", errors.New("hosts: no httpUrl, wsUrl, or address configured")
 	}
@@ -1665,13 +1675,37 @@ func resolveAddressEndpoints(raw string, tlsRequired bool) (string, string, erro
 	}
 	basePath := strings.TrimRight(u.Path, "/")
 	basePath = strings.TrimSuffix(basePath, "/ws")
-	httpURL := scheme + "://" + u.Host + basePath
+
+	httpCopy := *u
+	httpCopy.Scheme = scheme
+	httpCopy.Path = basePath
+	httpCopy.RawPath = ""
+	httpCopy.Fragment = ""
+	httpURL := httpCopy.String()
+
 	wsScheme := "ws"
 	if scheme == "https" {
 		wsScheme = "wss"
 	}
-	wsURL := wsScheme + "://" + u.Host + basePath + "/ws"
+	wsCopy := *u
+	wsCopy.Scheme = wsScheme
+	wsCopy.Path = basePath + "/ws"
+	wsCopy.RawPath = ""
+	wsCopy.Fragment = ""
+	wsURL := wsCopy.String()
 	return httpURL, wsURL, nil
+}
+
+func appendURLPath(baseURL, suffix string) (string, error) {
+	trimmed := strings.TrimSpace(baseURL)
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "", fmt.Errorf("hosts: invalid URL %q", baseURL)
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + suffix
+	u.RawPath = ""
+	u.Fragment = ""
+	return u.String(), nil
 }
 
 func probeHealthz(ctx context.Context, httpClient *http.Client, baseURL string, tlsRequired bool) (protocol.HealthStatus, int64, error) {
@@ -1679,11 +1713,21 @@ func probeHealthz(ctx context.Context, httpClient *http.Client, baseURL string, 
 }
 
 func probeHealthzWithHeaders(ctx context.Context, httpClient *http.Client, baseURL string, tlsRequired bool, headers map[string]string) (protocol.HealthStatus, int64, error) {
-	if tlsRequired && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(baseURL)), "https://") {
+	trimmed := strings.TrimSpace(baseURL)
+	if tlsRequired && !strings.HasPrefix(strings.ToLower(trimmed), "https://") {
 		return protocol.HealthStatus{}, 0, ErrTLSDowngrade
 	}
-	endpoint := strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/healthz"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return protocol.HealthStatus{}, 0, fmt.Errorf("hosts: invalid healthz base URL %q", baseURL)
+	}
+	if tlsRequired && !strings.EqualFold(u.Scheme, "https") {
+		return protocol.HealthStatus{}, 0, ErrTLSDowngrade
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + "/healthz"
+	u.RawPath = ""
+	u.Fragment = ""
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return protocol.HealthStatus{}, 0, err
 	}

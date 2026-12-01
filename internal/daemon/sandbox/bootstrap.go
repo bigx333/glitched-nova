@@ -31,7 +31,7 @@ const (
 
 var (
 	// BootstrapHealthTimeout bounds how long BootstrapNovad waits for /healthz.
-	BootstrapHealthTimeout = 30 * time.Second
+	BootstrapHealthTimeout = 45 * time.Second
 	// BootstrapPollInterval is the delay between /healthz polls during bootstrap.
 	BootstrapPollInterval = 250 * time.Millisecond
 )
@@ -140,6 +140,7 @@ func BootstrapNovad(
 	launchCmd := fmt.Sprintf(
 		`mkdir -p %s && umask 077 && printf '%%s' %s | base64 -d > %s/remote-token && chmod 600 %s/remote-token && `+
 			`NOVAD_BIN="$(command -v novad 2>/dev/null || echo %s)" && `+
+			`(pkill -f '[n]ovad daemon' 2>/dev/null || true) && `+
 			`nohup "$NOVAD_BIN" daemon --data-dir %s --listen %s --remote-token-file %s/remote-token >%s/novad.log 2>&1 </dev/null &`,
 		remoteNovadData,
 		shellQuote(tokenB64),
@@ -180,28 +181,88 @@ func BootstrapNovad(
 	return ep, nil
 }
 
-// BuildOrCacheLinuxNovad builds a static headless Linux novad binary using
-// `GOOS=linux GOARCH=<arch> CGO_ENABLED=0 go build -ldflags="-s -w" ./cmd/novad`
-// and caches it under cacheDir (defaulting to os.TempDir()/nova-bootstrap-cache).
+// BuildOrCacheLinuxNovad resolves a prebuilt static headless Linux novad binary
+// (from NOVA_LINUX_NOVAD_BIN, bundled app Resources, persistent cache, or cacheDir)
+// or cross-compiles one using `GOOS=linux GOARCH=<arch> CGO_ENABLED=0 go build`.
 func BuildOrCacheLinuxNovad(ctx context.Context, repoDir, cacheDir, arch string) (string, error) {
 	arch = normalizeLinuxArch(arch)
-	if strings.TrimSpace(cacheDir) == "" {
-		cacheDir = filepath.Join(os.TempDir(), "nova-bootstrap-cache")
+	binName := fmt.Sprintf("novad-linux-%s", arch)
+
+	// 1. Explicit env override.
+	if envBin := strings.TrimSpace(os.Getenv("NOVA_LINUX_NOVAD_BIN")); fileExistsNonEmpty(envBin) {
+		return envBin, nil
 	}
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+
+	// 2. Bundled app resources relative to os.Executable().
+	if exePath, err := os.Executable(); err == nil && exePath != "" {
+		exeDir := filepath.Dir(exePath)
+		for _, candidate := range []string{
+			filepath.Join(exeDir, "..", "Resources", binName),
+			filepath.Join(exeDir, binName),
+		} {
+			cleaned := filepath.Clean(candidate)
+			if fileExistsNonEmpty(cleaned) {
+				return cleaned, nil
+			}
+		}
+	}
+
+	// 3. Persistent cache (~/.glitched-nova/bin/novad-linux-<arch>) when cacheDir == "".
+	persistentCacheDir := ""
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		persistentCacheDir = filepath.Join(home, ".glitched-nova", "bin")
+	}
+	trimmedCacheDir := strings.TrimSpace(cacheDir)
+	if trimmedCacheDir == "" && persistentCacheDir != "" {
+		candidate := filepath.Join(persistentCacheDir, binName)
+		if fileExistsNonEmpty(candidate) {
+			return candidate, nil
+		}
+	}
+
+	// 4. Explicit cacheDir or temp bootstrap cache.
+	tempCacheDir := filepath.Join(os.TempDir(), "nova-bootstrap-cache")
+	if trimmedCacheDir != "" {
+		candidate := filepath.Join(trimmedCacheDir, binName)
+		if fileExistsNonEmpty(candidate) {
+			return candidate, nil
+		}
+	} else {
+		candidate := filepath.Join(tempCacheDir, binName)
+		if fileExistsNonEmpty(candidate) {
+			return candidate, nil
+		}
+	}
+
+	// Fallback: cross-compile from source into persistent cache (or explicit cacheDir).
+	goBin, err := findGoBinary()
+	if err != nil {
+		return "", err
+	}
+	modRoot, err := findNovaModuleRoot(repoDir)
+	if err != nil {
+		return "", err
+	}
+
+	targetDir := trimmedCacheDir
+	if targetDir == "" {
+		if persistentCacheDir != "" {
+			if mkErr := os.MkdirAll(persistentCacheDir, 0o700); mkErr == nil {
+				targetDir = persistentCacheDir
+			}
+		}
+		if targetDir == "" {
+			targetDir = tempCacheDir
+		}
+	}
+	if err := os.MkdirAll(targetDir, 0o700); err != nil {
 		return "", fmt.Errorf("create novad cache dir: %w", err)
 	}
 
-	outPath := filepath.Join(cacheDir, fmt.Sprintf("novad-linux-%s", arch))
-	if st, err := os.Stat(outPath); err == nil && st.Size() > 0 {
-		return outPath, nil
-	}
-
+	outPath := filepath.Join(targetDir, binName)
 	tmpPath := outPath + ".tmp"
-	cmd := exec.CommandContext(ctx, "go", "build", "-ldflags=-s -w", "-o", tmpPath, "./cmd/novad")
-	if strings.TrimSpace(repoDir) != "" {
-		cmd.Dir = repoDir
-	}
+	cmd := exec.CommandContext(ctx, goBin, "build", "-ldflags=-s -w", "-o", tmpPath, "./cmd/novad")
+	cmd.Dir = modRoot
 	cmd.Env = append(os.Environ(),
 		"CGO_ENABLED=0",
 		"GOOS=linux",
@@ -217,6 +278,80 @@ func BuildOrCacheLinuxNovad(ctx context.Context, repoDir, cacheDir, arch string)
 		return "", fmt.Errorf("finalize cached novad binary: %w", err)
 	}
 	return outPath, nil
+}
+
+func fileExistsNonEmpty(p string) bool {
+	if strings.TrimSpace(p) == "" {
+		return false
+	}
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir() && st.Size() > 0
+}
+
+func findGoBinary() (string, error) {
+	if p, err := exec.LookPath("go"); err == nil && p != "" {
+		return p, nil
+	}
+	for _, candidate := range []string{
+		"/opt/homebrew/bin/go",
+		"/usr/local/go/bin/go",
+		"/usr/local/bin/go",
+	} {
+		if fileExistsNonEmpty(candidate) {
+			return candidate, nil
+		}
+	}
+	return "", errors.New("go toolchain not found in PATH or standard locations; set NOVA_LINUX_NOVAD_BIN to a prebuilt Linux novad binary")
+}
+
+func isNovaModuleRoot(dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	if !fileExistsNonEmpty(filepath.Join(dir, "go.mod")) {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(dir, "cmd", "novad"))
+	return err == nil && st.IsDir()
+}
+
+func findNovaModuleRoot(repoDir string) (string, error) {
+	var starts []string
+	if d := strings.TrimSpace(repoDir); d != "" {
+		starts = append(starts, d)
+	}
+	if d := strings.TrimSpace(os.Getenv("NOVA_REPO_DIR")); d != "" {
+		starts = append(starts, d)
+	}
+	if cwd, err := os.Getwd(); err == nil && cwd != "" {
+		starts = append(starts, cwd)
+	}
+	if exePath, err := os.Executable(); err == nil && exePath != "" {
+		starts = append(starts, filepath.Dir(exePath))
+	}
+
+	seen := make(map[string]struct{})
+	for _, start := range starts {
+		dir, err := filepath.Abs(start)
+		if err != nil {
+			dir = filepath.Clean(start)
+		}
+		for {
+			if _, ok := seen[dir]; ok {
+				break
+			}
+			seen[dir] = struct{}{}
+			if isNovaModuleRoot(dir) {
+				return dir, nil
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+	}
+	return "", errors.New("could not locate glitched-nova Go module root (go.mod + cmd/novad); set NOVA_LINUX_NOVAD_BIN or NOVA_REPO_DIR")
 }
 
 func uploadBootstrapArchive(
@@ -287,7 +422,7 @@ func waitForNovadHealth(
 ) error {
 	timeout := BootstrapHealthTimeout
 	if timeout <= 0 {
-		timeout = 30 * time.Second
+		timeout = 45 * time.Second
 	}
 	interval := BootstrapPollInterval
 	if interval <= 0 {
@@ -327,13 +462,43 @@ func waitForNovadHealth(
 
 		select {
 		case <-deadlineCtx.Done():
+			logTail := ""
+			if errors.Is(deadlineCtx.Err(), context.DeadlineExceeded) {
+				logTail = readRemoteNovadLogTail(ctx, adapter, creds, sandboxID)
+			}
+			if lastErr != nil && logTail != "" {
+				return fmt.Errorf("%w (last error: %v; novad.log tail: %s)", deadlineCtx.Err(), lastErr, logTail)
+			}
 			if lastErr != nil {
 				return fmt.Errorf("%w (last error: %v)", deadlineCtx.Err(), lastErr)
+			}
+			if logTail != "" {
+				return fmt.Errorf("%w (novad.log tail: %s)", deadlineCtx.Err(), logTail)
 			}
 			return deadlineCtx.Err()
 		case <-time.After(interval):
 		}
 	}
+}
+
+func readRemoteNovadLogTail(ctx context.Context, adapter Adapter, creds map[string]string, sandboxID string) string {
+	if adapter == nil {
+		return ""
+	}
+	logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	res, err := adapter.Exec(logCtx, creds, sandboxID, protocol.SandboxExecParams{
+		Command:        fmt.Sprintf(`tail -n 20 %s/novad.log 2>/dev/null || true`, remoteNovadData),
+		TimeoutSeconds: 5,
+	})
+	if err != nil {
+		return ""
+	}
+	out := strings.TrimSpace(res.Stdout)
+	if out == "" {
+		out = strings.TrimSpace(res.Stderr)
+	}
+	return out
 }
 
 func probeHTTPHealthz(ctx context.Context, client *http.Client, ep EndpointInfo) error {

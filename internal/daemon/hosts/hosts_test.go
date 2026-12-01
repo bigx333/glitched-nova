@@ -1006,6 +1006,71 @@ func TestWrongTokenSSHEndToEndAndPatchConflictWarning(t *testing.T) {
 	resp.Body.Close()
 }
 
+func TestResolveAddressEndpointsAndProbeHealthzPreserveBoatTokenQuery(t *testing.T) {
+	t.Parallel()
+
+	// 1. resolveAddressEndpoints preserves ?_token=... on both httpURL and wsURL,
+	// placing /ws before the query string and stripping any fragment.
+	httpURL, wsURL, err := hosts.ResolveAddressEndpointsForTest("https://sub-28480.on.boat.dev?_token=tok123#frag", true)
+	if err != nil {
+		t.Fatalf("ResolveAddressEndpointsForTest: %v", err)
+	}
+	if httpURL != "https://sub-28480.on.boat.dev?_token=tok123" {
+		t.Fatalf("unexpected httpURL: got %q, want %q", httpURL, "https://sub-28480.on.boat.dev?_token=tok123")
+	}
+	if wsURL != "wss://sub-28480.on.boat.dev/ws?_token=tok123" {
+		t.Fatalf("unexpected wsURL: got %q, want %q", wsURL, "wss://sub-28480.on.boat.dev/ws?_token=tok123")
+	}
+
+	httpWithPath, wsWithPath, err := hosts.ResolveAddressEndpointsForTest("wss://sub-28480.on.boat.dev/proxy/ws?_token=tok123", true)
+	if err != nil {
+		t.Fatalf("ResolveAddressEndpointsForTest with path: %v", err)
+	}
+	if httpWithPath != "https://sub-28480.on.boat.dev/proxy?_token=tok123" {
+		t.Fatalf("unexpected httpWithPath: %q", httpWithPath)
+	}
+	if wsWithPath != "wss://sub-28480.on.boat.dev/proxy/ws?_token=tok123" {
+		t.Fatalf("unexpected wsWithPath: %q", wsWithPath)
+	}
+
+	// 2. probeHealthzWithHeaders inserts /healthz BEFORE ?_token=... and forwards headers.
+	var gotPath, gotToken, gotHeader string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotToken = r.URL.Query().Get("_token")
+		gotHeader = r.Header.Get("X-Proxy-Extra")
+		if r.URL.Path != "/healthz" || gotToken != "tok123" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(protocol.HealthStatus{
+			Ready:   true,
+			HostID:  "sbx_boat_123",
+			Version: "0.2.0-boat",
+		})
+	}))
+	defer srv.Close()
+
+	baseWithQuery := srv.URL + "?_token=tok123"
+	health, _, err := hosts.ProbeHealthzWithHeadersForTest(
+		context.Background(),
+		srv.Client(),
+		baseWithQuery,
+		true,
+		map[string]string{"X-Proxy-Extra": "ok"},
+	)
+	if err != nil {
+		t.Fatalf("ProbeHealthzWithHeadersForTest(%q): %v", baseWithQuery, err)
+	}
+	if gotPath != "/healthz" || gotToken != "tok123" || gotHeader != "ok" {
+		t.Fatalf("unexpected request: path=%q _token=%q header=%q", gotPath, gotToken, gotHeader)
+	}
+	if !health.Ready || health.HostID != "sbx_boat_123" {
+		t.Fatalf("unexpected health response: %+v", health)
+	}
+}
+
 // --- Test Helpers ---
 
 func startTestDaemon(t *testing.T, label string) *server.Server {

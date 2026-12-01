@@ -944,3 +944,175 @@ func TestMultiHost_PromptsAndPublishRealtime(t *testing.T) {
 		t.Fatalf("unexpected fanned-in event: %+v", got)
 	}
 }
+
+type startingSandboxAdapter struct {
+	*mockSandboxAdapter
+	pollsBeforeReady int
+	getCalls         atomic.Int32
+	execCalls        atomic.Int32
+	failExec         bool
+	terminalState    string
+}
+
+func (a *startingSandboxAdapter) Create(ctx context.Context, creds map[string]string, params protocol.SandboxCreateParams) (protocol.SandboxInstance, error) {
+	inst, err := a.mockSandboxAdapter.Create(ctx, creds, params)
+	if err != nil {
+		return inst, err
+	}
+	inst.State = sandbox.StateStarting
+	a.mu.Lock()
+	a.sandboxes[inst.ID] = inst
+	a.mu.Unlock()
+	return inst, nil
+}
+
+func (a *startingSandboxAdapter) Get(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
+	n := int(a.getCalls.Add(1))
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	sb, ok := a.sandboxes[id]
+	if !ok {
+		return protocol.SandboxInstance{}, sandbox.ErrSandboxNotFound
+	}
+	if a.terminalState != "" && n >= 1 {
+		sb.State = a.terminalState
+		sb.LastError = "vm boot crashed"
+		a.sandboxes[id] = sb
+		return sb, nil
+	}
+	if n >= a.pollsBeforeReady {
+		sb.State = sandbox.StateRunning
+		a.sandboxes[id] = sb
+	}
+	return sb, nil
+}
+
+func (a *startingSandboxAdapter) Exec(ctx context.Context, creds map[string]string, id string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+	a.execCalls.Add(1)
+	if a.failExec {
+		return protocol.SandboxExecResult{ExitCode: 1, Stderr: "novad launch exploded"}, nil
+	}
+	return a.mockSandboxAdapter.Exec(ctx, creds, id, params)
+}
+
+func TestSandboxCreateWaitsForRunningAndSurfacesBootstrapFailure(t *testing.T) {
+	restorePoll := server.SetSandboxWaitPollIntervalForTest(10 * time.Millisecond)
+	t.Cleanup(restorePoll)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// Spin up a peer novad server to answer /healthz during BootstrapNovad.
+	peer, err := server.New(server.Config{
+		DataDir:    t.TempDir(),
+		ListenAddr: "127.0.0.1:0",
+		Version:    "0.2.0-peer",
+		Registry:   provider.NewRegistry(provider.NewMockAdapter()),
+	})
+	if err != nil {
+		t.Fatalf("peer server.New: %v", err)
+	}
+	if err := peer.Start(ctx); err != nil {
+		t.Fatalf("peer server.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = peer.Shutdown(context.Background()) })
+
+	// 1. Sandbox starts in StateStarting, transitions to StateRunning after 2 Get() polls,
+	//    and then BootstrapNovad succeeds.
+	okAdapter := &startingSandboxAdapter{
+		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		pollsBeforeReady:   2,
+	}
+	hubDir := t.TempDir()
+	sbSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
+		DataDir:         hubDir,
+		DisableKeychain: true,
+		EnvLookup:       func(string) string { return "" },
+	})
+	sbReg := sandbox.NewRegistry(sbSecrets, okAdapter)
+	hub, err := server.New(server.Config{
+		DataDir:    hubDir,
+		ListenAddr: "127.0.0.1:0",
+		Version:    "0.2.0-hub",
+		Registry:   provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes:  sbReg,
+	})
+	if err != nil {
+		t.Fatalf("hub server.New: %v", err)
+	}
+	if err := hub.Start(ctx); err != nil {
+		t.Fatalf("hub server.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+
+	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	if _, err := cli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		APIKey:     "boat_live_test_token_1234",
+	}); err != nil {
+		t.Fatalf("SandboxSetCredentials: %v", err)
+	}
+
+	created, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		Name:       "boat-starting-box",
+	})
+	if err != nil {
+		t.Fatalf("SandboxCreate waiting for running: %v", err)
+	}
+	if okAdapter.getCalls.Load() < 2 {
+		t.Fatalf("expected >=2 Get polls waiting for running, got %d", okAdapter.getCalls.Load())
+	}
+	if okAdapter.execCalls.Load() == 0 {
+		t.Fatalf("expected BootstrapNovad to run Exec calls after sandbox reached running")
+	}
+	if created.Sandbox.State != sandbox.StateRunning {
+		t.Fatalf("expected sandbox state running, got %q", created.Sandbox.State)
+	}
+	if created.Host == nil || !created.Host.HasToken {
+		t.Fatalf("expected host persisted with HasToken=true, got %+v", created.Host)
+	}
+
+	// 2. When BootstrapNovad fails, SandboxCreate MUST return a clear RPC error instead of
+	//    swallowing it, AND must still persist the sandbox so the user can see/delete it.
+	okAdapter.failExec = true
+	okAdapter.getCalls.Store(0)
+	okAdapter.execCalls.Store(0)
+
+	// Provide a dummy novad binary path via NOVA_LINUX_NOVAD_BIN so BootstrapNovad skips `go build`
+	// and reaches the failing install/start Exec step quickly.
+	dummyBin := filepath.Join(t.TempDir(), "novad-linux-amd64")
+	if err := os.WriteFile(dummyBin, []byte("FAKE-NOVAD-BIN"), 0o755); err != nil {
+		t.Fatalf("write dummy novad bin: %v", err)
+	}
+	t.Setenv("NOVA_LINUX_NOVAD_BIN", dummyBin)
+
+	_, bootErr := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		Name:       "boat-broken-bootstrap",
+	})
+	if bootErr == nil {
+		t.Fatalf("expected SandboxCreate to fail when BootstrapNovad fails, got nil")
+	}
+	if !strings.Contains(bootErr.Error(), "failed to set up novad") {
+		t.Fatalf("expected clear bootstrap error message, got: %v", bootErr)
+	}
+
+	// Verify the failed-bootstrap sandbox was still persisted in store for visibility/deletion.
+	listed, err := cli.SandboxList(ctx, protocol.SandboxListParams{ProviderID: protocol.SandboxProviderBoat})
+	if err != nil {
+		t.Fatalf("SandboxList after failed bootstrap: %v", err)
+	}
+	foundBroken := false
+	for _, sb := range listed.Sandboxes {
+		if sb.Name == "boat-broken-bootstrap" {
+			foundBroken = true
+			if sb.LastError == "" {
+				t.Fatalf("expected persisted failed sandbox to record LastError")
+			}
+		}
+	}
+	if !foundBroken {
+		t.Fatalf("expected failed-bootstrap sandbox to be persisted in store, got %+v", listed.Sandboxes)
+	}
+}

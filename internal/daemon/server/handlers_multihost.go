@@ -21,6 +21,8 @@ import (
 
 const hostSecretsFileName = "host-secrets.json"
 
+var sandboxWaitPollInterval = 1500 * time.Millisecond
+
 type hostSecretEntry struct {
 	Token        string            `json:"token,omitempty"`
 	ExtraHeaders map[string]string `json:"extraHeaders,omitempty"`
@@ -500,19 +502,60 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			inst.Name = firstString(p.Name, fmt.Sprintf("%s-%s", inst.ProviderID, inst.ID))
 		}
 
-		var ep *sandbox.EndpointInfo
-		hasToken := false
-		if !p.SkipBootstrap && strings.EqualFold(inst.State, sandbox.StateRunning) {
-			if adapter, aerr := s.sandboxes.Adapter(inst.ProviderID); aerr == nil {
-				creds, _ := s.sandboxes.Secrets().Get(inst.ProviderID)
-				if remoteTok, terr := lifecycle.GenerateToken(); terr == nil {
-					if bootEP, berr := sandbox.BootstrapNovad(ctx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort); berr == nil {
-						ep = &bootEP
-						hasToken = true
-						_ = s.hostSecrets.Save(inst.HostID, remoteTok, bootEP.Headers, bootEP.TokenHeader)
-					}
+		persistCreateAndHint := func(persistCtx context.Context, sb protocol.SandboxInstance, ep *sandbox.EndpointInfo, hasToken bool) (protocol.SandboxInstance, *protocol.Host, error) {
+			if ep != nil {
+				if ep.HTTPURL != "" {
+					sb.HTTPURL = ep.HTTPURL
+				}
+				if ep.WSURL != "" {
+					sb.WSURL = ep.WSURL
 				}
 			}
+			savedSB, uerr := s.store.UpsertSandbox(persistCtx, sb)
+			if uerr != nil {
+				return sb, nil, uerr
+			}
+			savedHost := s.syncSandboxHostRecord(persistCtx, savedSB, ep, p.Ephemeral, p.AutoStopIdleMs, hasToken)
+			s.engine.EmitHint(persistCtx, protocol.TableSandboxes, protocol.HintInsert, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
+			if savedHost != nil {
+				s.engine.EmitHint(persistCtx, protocol.TableHosts, protocol.HintInsert, savedHost.ID, protocol.HintScopes{HostID: savedHost.ID})
+			}
+			return savedSB, savedHost, nil
+		}
+
+		var ep *sandbox.EndpointInfo
+		hasToken := false
+		if !p.SkipBootstrap && !s.cfg.SkipSandboxBootstrap {
+			readyInst, werr := s.waitForSandboxRunning(ctx, inst.ProviderID, inst, 90*time.Second)
+			if werr != nil {
+				readyInst.LastError = werr.Error()
+				_, _, _ = persistCreateAndHint(context.WithoutCancel(ctx), readyInst, nil, false)
+				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s failed to reach running state: %v", readyInst.ID, werr), true)
+			}
+			inst = readyInst
+
+			adapter, aerr := s.sandboxes.Adapter(inst.ProviderID)
+			if aerr != nil {
+				inst.LastError = aerr.Error()
+				_, _, _ = persistCreateAndHint(context.WithoutCancel(ctx), inst, nil, false)
+				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, aerr), true)
+			}
+			creds, _ := s.sandboxes.Secrets().Get(inst.ProviderID)
+			remoteTok, terr := lifecycle.GenerateToken()
+			if terr != nil {
+				inst.LastError = terr.Error()
+				_, _, _ = persistCreateAndHint(context.WithoutCancel(ctx), inst, nil, false)
+				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, terr), true)
+			}
+			bootEP, berr := sandbox.BootstrapNovad(ctx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort)
+			if berr != nil {
+				inst.LastError = berr.Error()
+				_, _, _ = persistCreateAndHint(context.WithoutCancel(ctx), inst, nil, false)
+				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, berr), true)
+			}
+			ep = &bootEP
+			hasToken = true
+			_ = s.hostSecrets.Save(inst.HostID, remoteTok, bootEP.Headers, bootEP.TokenHeader)
 		}
 		if ep == nil {
 			if resolvedEP, eperr := s.sandboxes.EnsureEndpoint(ctx, inst.ProviderID, inst.ID, sandbox.DefaultNovadPort); eperr == nil {
@@ -522,24 +565,10 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				}
 			}
 		}
-		if ep != nil {
-			if ep.HTTPURL != "" {
-				inst.HTTPURL = ep.HTTPURL
-			}
-			if ep.WSURL != "" {
-				inst.WSURL = ep.WSURL
-			}
-		}
 
-		savedSB, err := s.store.UpsertSandbox(ctx, inst)
+		savedSB, savedHost, err := persistCreateAndHint(ctx, inst, ep, hasToken)
 		if err != nil {
 			return nil, err
-		}
-		savedHost := s.syncSandboxHostRecord(ctx, savedSB, ep, p.Ephemeral, p.AutoStopIdleMs, hasToken)
-
-		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintInsert, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
-		if savedHost != nil {
-			s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintInsert, savedHost.ID, protocol.HintScopes{HostID: savedHost.ID})
 		}
 		return protocol.SandboxCreateResult{
 			Sandbox: savedSB,
@@ -572,25 +601,69 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			inst.State = sandbox.StateRunning
 		}
 
-		var ep *sandbox.EndpointInfo
-		if resolvedEP, eperr := s.sandboxes.EnsureEndpoint(ctx, providerID, sandboxID, sandbox.DefaultNovadPort); eperr == nil {
-			ep = &resolvedEP
-			if resolvedEP.HTTPURL != "" {
-				inst.HTTPURL = resolvedEP.HTTPURL
+		persistStartAndHint := func(persistCtx context.Context, sb protocol.SandboxInstance, ep *sandbox.EndpointInfo, hasToken bool) (protocol.SandboxInstance, error) {
+			if ep != nil {
+				if ep.HTTPURL != "" {
+					sb.HTTPURL = ep.HTTPURL
+				}
+				if ep.WSURL != "" {
+					sb.WSURL = ep.WSURL
+				}
 			}
-			if resolvedEP.WSURL != "" {
-				inst.WSURL = resolvedEP.WSURL
+			savedSB, uerr := s.store.UpsertSandbox(persistCtx, sb)
+			if uerr != nil {
+				return sb, uerr
+			}
+			savedHost := s.syncSandboxHostRecord(persistCtx, savedSB, ep, false, 0, hasToken)
+			s.engine.EmitHint(persistCtx, protocol.TableSandboxes, protocol.HintUpdate, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
+			if savedHost != nil {
+				s.engine.EmitHint(persistCtx, protocol.TableHosts, protocol.HintUpdate, savedHost.ID, protocol.HintScopes{HostID: savedHost.ID})
+			}
+			return savedSB, nil
+		}
+
+		readyInst, werr := s.waitForSandboxRunning(ctx, providerID, inst, 90*time.Second)
+		if werr != nil {
+			readyInst.LastError = werr.Error()
+			_, _ = persistStartAndHint(context.WithoutCancel(ctx), readyInst, nil, false)
+			return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s failed to reach running state: %v", readyInst.ID, werr), true)
+		}
+		inst = readyInst
+
+		var ep *sandbox.EndpointInfo
+		hasToken := false
+		if !s.cfg.SkipSandboxBootstrap {
+			if adapter, aerr := s.sandboxes.Adapter(inst.ProviderID); aerr == nil && adapter != nil {
+				creds, _ := s.sandboxes.Secrets().Get(inst.ProviderID)
+				remoteTok, terr := lifecycle.GenerateToken()
+				if terr != nil {
+					inst.LastError = terr.Error()
+					_, _ = persistStartAndHint(context.WithoutCancel(ctx), inst, nil, false)
+					return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, terr), true)
+				}
+				bootEP, berr := sandbox.BootstrapNovad(ctx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort)
+				if berr != nil {
+					inst.LastError = berr.Error()
+					_, _ = persistStartAndHint(context.WithoutCancel(ctx), inst, nil, false)
+					return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, berr), true)
+				}
+				ep = &bootEP
+				hasToken = true
+				_ = s.hostSecrets.Save(inst.HostID, remoteTok, bootEP.Headers, bootEP.TokenHeader)
+			}
+		}
+		if ep == nil {
+			if resolvedEP, eperr := s.sandboxes.EnsureEndpoint(ctx, providerID, sandboxID, sandbox.DefaultNovadPort); eperr == nil {
+				ep = &resolvedEP
+				if len(resolvedEP.Headers) > 0 || resolvedEP.TokenHeader != "" {
+					_ = s.hostSecrets.Save(inst.HostID, "", resolvedEP.Headers, resolvedEP.TokenHeader)
+				}
 			}
 		}
 
-		savedSB, err := s.store.UpsertSandbox(ctx, inst)
+		savedSB, err := persistStartAndHint(ctx, inst, ep, hasToken)
 		if err != nil {
 			return nil, err
-		}
-		savedHost := s.syncSandboxHostRecord(ctx, savedSB, ep, false, 0, false)
-		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
-		if savedHost != nil {
-			s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, savedHost.ID, protocol.HintScopes{HostID: savedHost.ID})
 		}
 		return savedSB, nil
 
@@ -756,6 +829,87 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 
 func sandboxHostID(providerID protocol.SandboxProviderID, sandboxID string) string {
 	return fmt.Sprintf("sbx_%s_%s", strings.TrimSpace(string(providerID)), strings.TrimSpace(sandboxID))
+}
+
+func (s *Server) waitForSandboxRunning(
+	ctx context.Context,
+	providerID protocol.SandboxProviderID,
+	inst protocol.SandboxInstance,
+	timeout time.Duration,
+) (protocol.SandboxInstance, error) {
+	checkState := func(cur protocol.SandboxInstance) (bool, error) {
+		state := strings.ToLower(strings.TrimSpace(cur.State))
+		switch state {
+		case sandbox.StateRunning:
+			return true, nil
+		case "failed", sandbox.StateError, sandbox.StateDeleted, "destroyed":
+			if msg := strings.TrimSpace(cur.LastError); msg != "" {
+				return false, fmt.Errorf("sandbox %s entered %s state: %s", cur.ID, state, msg)
+			}
+			return false, fmt.Errorf("sandbox %s entered %s state", cur.ID, state)
+		default:
+			return false, nil
+		}
+	}
+
+	if ready, err := checkState(inst); ready || err != nil {
+		return inst, err
+	}
+
+	if timeout <= 0 {
+		timeout = 90 * time.Second
+	}
+	interval := sandboxWaitPollInterval
+	if interval <= 0 {
+		interval = 1500 * time.Millisecond
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	origProviderID := inst.ProviderID
+	if origProviderID == "" {
+		origProviderID = providerID
+	}
+	origHostID := inst.HostID
+	origName := inst.Name
+
+	cur := inst
+	var lastErr error
+	for {
+		select {
+		case <-waitCtx.Done():
+			if lastErr != nil {
+				return cur, fmt.Errorf("timed out waiting for sandbox %s to reach running state (state=%q, last error: %v): %w", cur.ID, cur.State, lastErr, waitCtx.Err())
+			}
+			return cur, fmt.Errorf("timed out waiting for sandbox %s to reach running state (state=%q): %w", cur.ID, cur.State, waitCtx.Err())
+		case <-time.After(interval):
+		}
+
+		polled, err := s.sandboxes.Get(waitCtx, providerID, cur.ID)
+		if err != nil {
+			if errors.Is(err, sandbox.ErrSandboxNotFound) {
+				cur.State = sandbox.StateDeleted
+				return cur, fmt.Errorf("sandbox %s not found while starting: %w", cur.ID, err)
+			}
+			lastErr = err
+			continue
+		}
+		lastErr = nil
+		if polled.ProviderID == "" {
+			polled.ProviderID = origProviderID
+		}
+		if polled.HostID == "" {
+			polled.HostID = origHostID
+		}
+		if strings.TrimSpace(polled.Name) == "" {
+			polled.Name = origName
+		}
+		cur = polled
+		if ready, err := checkState(cur); ready || err != nil {
+			return cur, err
+		}
+	}
 }
 
 func (s *Server) resolveSandboxTarget(
@@ -965,17 +1119,23 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 	if err != nil {
 		return protocol.Host{}, err
 	}
-	ep, err := s.sandboxes.EnsureEndpoint(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, sandbox.DefaultNovadPort)
-	if err != nil {
-		return protocol.Host{}, err
-	}
-
 	inst.HostID = host.ID
 	if inst.ProviderID == "" {
 		inst.ProviderID = host.Sandbox.ProviderID
 	}
+	if inst.Name == "" {
+		inst.Name = host.Name
+	}
 	if inst.State == "" {
 		inst.State = sandbox.StateRunning
+	}
+	inst, err = s.waitForSandboxRunning(ctx, host.Sandbox.ProviderID, inst, 90*time.Second)
+	if err != nil {
+		return protocol.Host{}, err
+	}
+	ep, err := s.sandboxes.EnsureEndpoint(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, sandbox.DefaultNovadPort)
+	if err != nil {
+		return protocol.Host{}, err
 	}
 	if ep.HTTPURL != "" {
 		inst.HTTPURL = ep.HTTPURL
