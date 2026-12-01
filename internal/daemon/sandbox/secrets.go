@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"testing"
 
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/protocol"
@@ -101,11 +102,21 @@ type SecretStore struct {
 
 // NewSecretStore creates a SecretStore backed by mygo.Secrets.Service("glitched-nova.sandbox")
 // with automatic 0600 file fallback inside dataDir and env-var fallback.
+// Under `go test` or NOVA_DISABLE_KEYCHAIN=1, OS keychain access is bypassed
+// automatically so test binaries never trigger interactive OS keychain prompts.
 func NewSecretStore(dataDir string) *SecretStore {
 	return NewSecretStoreWithOptions(SecretStoreOptions{
 		DataDir: dataDir,
-		Backend: mygoSecretBackend{svc: mygo.Secrets.Service(SecretServiceName)},
 	})
+}
+
+func sandboxEnvTruthy(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 // NewSecretStoreWithOptions creates a SecretStore with explicit options.
@@ -114,14 +125,19 @@ func NewSecretStoreWithOptions(opts SecretStoreOptions) *SecretStore {
 	if lookup == nil {
 		lookup = os.Getenv
 	}
+	disableKeychain := opts.DisableKeychain
 	backend := opts.Backend
-	if backend == nil && !opts.DisableKeychain {
-		backend = mygoSecretBackend{svc: mygo.Secrets.Service(SecretServiceName)}
+	if backend == nil {
+		if testing.Testing() || sandboxEnvTruthy(lookup("NOVA_DISABLE_KEYCHAIN")) {
+			disableKeychain = true
+		} else if !disableKeychain {
+			backend = mygoSecretBackend{svc: mygo.Secrets.Service(SecretServiceName)}
+		}
 	}
 	return &SecretStore{
 		dataDir:         strings.TrimSpace(opts.DataDir),
 		backend:         backend,
-		disableKeychain: opts.DisableKeychain,
+		disableKeychain: disableKeychain,
 		disableEnv:      opts.DisableEnv,
 		envLookup:       lookup,
 	}

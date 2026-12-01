@@ -917,14 +917,14 @@ func TestCloudProviderHostHelpersAndEnsureCloudSandbox(t *testing.T) {
 
 	// EnsureCloudSandbox + ApplyCreatedSandbox provisions and upserts sandbox & host.
 	bk := &cloudSandboxTestBackend{}
-	res, targetHostID, err := state.EnsureCloudSandbox(context.Background(), bk, protocol.SandboxProviderDaytona, "Ship OAuth fix!")
+	res, targetHostID, err := state.EnsureCloudSandbox(context.Background(), bk, protocol.SandboxProviderDaytona, "Ship OAuth fix!", "https://github.com/org/repo.git")
 	if err != nil {
 		t.Fatalf("EnsureCloudSandbox failed: %v", err)
 	}
 	if targetHostID != "host-sb-daytona" {
 		t.Fatalf("targetHostID = %q, want host-sb-daytona", targetHostID)
 	}
-	if len(bk.calls) != 1 || bk.calls[0].ProviderID != protocol.SandboxProviderDaytona || !bk.calls[0].Ephemeral {
+	if len(bk.calls) != 1 || bk.calls[0].ProviderID != protocol.SandboxProviderDaytona || !bk.calls[0].Ephemeral || bk.calls[0].RepoURL != "https://github.com/org/repo.git" {
 		t.Fatalf("unexpected sandbox.create params: %+v", bk.calls)
 	}
 	st.ApplyCreatedSandbox(res)
@@ -933,5 +933,73 @@ func TestCloudProviderHostHelpersAndEnsureCloudSandbox(t *testing.T) {
 	}
 	if len(st.Sandboxes) != 1 || st.Sandboxes[0].ID != "sb-daytona" {
 		t.Fatalf("expected ApplyCreatedSandbox to upsert sb-daytona, got %+v", st.Sandboxes)
+	}
+
+	// ProjectsForHost: Cloud includes both local checkout and Cloud Git-URL hub projects;
+	// local host skips empty-RootPath Cloud projects; concrete remote host only returns its own.
+	st.Projects = []protocol.Project{
+		{ID: "p-local", Name: "local-app", RootPath: "/tmp/local-app"},
+		{ID: "p-cloud", Name: "cloud-app", RepoIdentity: "https://github.com/org/cloud-app.git"},
+		{ID: "p-remote", HostID: "host-sb-daytona", Name: "remote-app", RootPath: "/workspace/remote-app"},
+	}
+	localProjs := st.ProjectsForHost("")
+	if len(localProjs) != 1 || localProjs[0].ID != "p-local" {
+		t.Fatalf("ProjectsForHost(\"\") = %+v, want [p-local]", localProjs)
+	}
+	cloudProjs := st.ProjectsForHost(boatCloud)
+	if len(cloudProjs) != 2 || cloudProjs[0].ID != "p-local" || cloudProjs[1].ID != "p-cloud" {
+		t.Fatalf("ProjectsForHost(cloud:boat) = %+v, want [p-local, p-cloud]", cloudProjs)
+	}
+	remoteProjs := st.ProjectsForHost("host-sb-daytona")
+	if len(remoteProjs) != 1 || remoteProjs[0].ID != "p-remote" {
+		t.Fatalf("ProjectsForHost(host-sb-daytona) = %+v, want [p-remote]", remoteProjs)
+	}
+
+	// ProjectCloneURL extracts linked repo remote URL or RepoIdentity and normalizes owner/repo.
+	urlCases := []struct {
+		proj protocol.Project
+		want string
+	}{
+		{
+			proj: protocol.Project{Repos: []protocol.ProjectRepo{{RemoteURL: "https://github.com/org/linked.git"}}, RepoIdentity: "root:abc"},
+			want: "https://github.com/org/linked.git",
+		},
+		{
+			proj: protocol.Project{RepoIdentity: "https://github.com/org/repo.git"},
+			want: "https://github.com/org/repo.git",
+		},
+		{
+			proj: protocol.Project{RepoIdentity: "http://git.internal/team/app"},
+			want: "http://git.internal/team/app",
+		},
+		{
+			proj: protocol.Project{RepoIdentity: "ssh://git@github.com/org/repo.git"},
+			want: "ssh://git@github.com/org/repo.git",
+		},
+		{
+			proj: protocol.Project{RepoIdentity: "git@github.com:org/repo.git"},
+			want: "git@github.com:org/repo.git",
+		},
+		{
+			proj: protocol.Project{RepoIdentity: "acme/widgets"},
+			want: "https://github.com/acme/widgets.git",
+		},
+		{
+			proj: protocol.Project{RepoIdentity: "remote:acme/widgets"},
+			want: "https://github.com/acme/widgets.git",
+		},
+		{
+			proj: protocol.Project{RepoIdentity: "root:deadbeef"},
+			want: "",
+		},
+		{
+			proj: protocol.Project{RepoIdentity: "/tmp/local-repo"},
+			want: "",
+		},
+	}
+	for _, tc := range urlCases {
+		if got := state.ProjectCloneURL(tc.proj); got != tc.want {
+			t.Fatalf("ProjectCloneURL(%+v) = %q, want %q", tc.proj, got, tc.want)
+		}
 	}
 }

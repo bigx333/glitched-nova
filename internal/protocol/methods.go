@@ -383,7 +383,8 @@ type ProjectCreateParams struct {
 	Name          string `json:"name"`
 	Code          string `json:"code,omitempty"`
 	Description   string `json:"description,omitempty"`
-	RootPath      string `json:"rootPath"`
+	RootPath      string `json:"rootPath,omitempty"`
+	RepoURL       string `json:"repoUrl,omitempty"`
 	DefaultBranch string `json:"defaultBranch,omitempty"`
 	Icon          string `json:"icon,omitempty"`
 	Color         string `json:"color,omitempty"`

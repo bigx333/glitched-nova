@@ -95,8 +95,8 @@ func TestOpenPragmasMigrationsHealthAndVacuum(t *testing.T) {
 		t.Fatalf("HealthCheck: %v", err)
 	}
 	ver, err := s.SchemaVersion(ctx)
-	if err != nil || ver != 5 {
-		t.Fatalf("SchemaVersion = (%d, %v), want (5, nil)", ver, err)
+	if err != nil || ver != 6 {
+		t.Fatalf("SchemaVersion = (%d, %v), want (6, nil)", ver, err)
 	}
 
 	// Verify seeded default issue states (6 states).
@@ -1635,5 +1635,60 @@ func TestHostsRemoteTokensPairingAndSandboxes(t *testing.T) {
 	allThreads, err := s.ListThreads(ctx, protocol.ThreadListParams{})
 	if err != nil || allThreads.Total != 3 {
 		t.Fatalf("ListThreads(all) = (%d, %v), want 3", allThreads.Total, err)
+	}
+}
+
+func TestCreateCloudRepoURLProjects(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	// Accepts Name + RepoURL with empty RootPath and stores RepoIdentity.
+	p1, err := s.CreateProject(ctx, protocol.ProjectCreateParams{
+		Name:    "cloud-api",
+		RepoURL: "https://github.com/org/cloud-api.git",
+	})
+	if err != nil {
+		t.Fatalf("CreateProject cloud 1: %v", err)
+	}
+	if p1.RootPath != "" || p1.RepoIdentity != "https://github.com/org/cloud-api.git" {
+		t.Fatalf("unexpected cloud project 1: %+v", p1)
+	}
+
+	// Second cloud-only project with empty RootPath must also succeed cleanly.
+	p2, err := s.CreateProject(ctx, protocol.ProjectCreateParams{
+		Name:    "cloud-web",
+		RepoURL: "git@github.com:org/cloud-web.git",
+	})
+	if err != nil {
+		t.Fatalf("CreateProject cloud 2: %v", err)
+	}
+	if p2.RootPath != "" || p2.RepoIdentity != "git@github.com:org/cloud-web.git" {
+		t.Fatalf("unexpected cloud project 2: %+v", p2)
+	}
+
+	got1, err := s.GetProject(ctx, p1.ID)
+	if err != nil {
+		t.Fatalf("GetProject cloud 1: %v", err)
+	}
+	if got1.RepoIdentity != "https://github.com/org/cloud-api.git" || got1.RootPath != "" {
+		t.Fatalf("GetProject cloud 1 mismatch: %+v", got1)
+	}
+
+	// Empty rootPath lookup must not match cloud-only projects.
+	if _, err := s.GetProjectByRootPath(ctx, ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetProjectByRootPath(\"\") = %v, want ErrNotFound", err)
+	}
+
+	// Missing both rootPath and repoUrl still returns ErrInvalidInput.
+	if _, err := s.CreateProject(ctx, protocol.ProjectCreateParams{Name: "empty"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("CreateProject without rootPath or repoUrl = %v, want ErrInvalidInput", err)
+	}
+
+	// Non-empty rootPath uniqueness is still enforced.
+	if _, err := s.CreateProject(ctx, protocol.ProjectCreateParams{Name: "local-a", RootPath: "/tmp/dup-root"}); err != nil {
+		t.Fatalf("CreateProject local-a: %v", err)
+	}
+	if _, err := s.CreateProject(ctx, protocol.ProjectCreateParams{Name: "local-b", RootPath: "/tmp/dup-root"}); err == nil {
+		t.Fatal("expected duplicate non-empty root_path to fail")
 	}
 }

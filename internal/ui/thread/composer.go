@@ -95,8 +95,10 @@ type composerState struct {
 	NewProjectName          string
 	NewProjectPath          string
 
-	// Unified inline Add Project strip (HomeView for both local Mac and remote hosts)
+	// Unified inline Add Project strip (HomeView for local Mac, Cloud, and remote hosts)
 	ShowAddProjectStrip  bool
+	CloudProjectURL      string
+	CloudProjectName     string
 	RemoteProjectMode    int // 0=Existing path on host, 1=Clone Git repo onto host
 	RemoteProjectName    string
 	RemoteProjectPath    string
@@ -455,10 +457,10 @@ func resolveComposerDefaults(cs *composerState, st *state.AppState, threadID str
 						cs.TagIDs = slices.Clone(th.Tags)
 					}
 				}
-			} else if len(st.Projects) > 0 {
-				cs.ProjectID = st.Projects[0].ID
-				if st.Projects[0].DefaultBranch != "" {
-					cs.Branch = st.Projects[0].DefaultBranch
+			} else if hostProjs := st.ProjectsForHost(cs.HostID); len(hostProjs) > 0 {
+				cs.ProjectID = hostProjs[0].ID
+				if hostProjs[0].DefaultBranch != "" {
+					cs.Branch = hostProjs[0].DefaultBranch
 				}
 			}
 		}
@@ -1299,8 +1301,11 @@ func composerWorkspaceRoot(st *state.AppState, cs *composerState, threadID strin
 	}
 	if st != nil && cs != nil && cs.ProjectID != "" {
 		for _, pr := range st.Projects {
-			if pr.ID == cs.ProjectID && strings.TrimSpace(pr.RootPath) != "" {
-				return strings.TrimSpace(pr.RootPath)
+			if pr.ID == cs.ProjectID {
+				if root := strings.TrimSpace(pr.RootPath); root != "" {
+					return root
+				}
+				return strings.TrimSpace(cs.WorktreePath)
 			}
 		}
 	}

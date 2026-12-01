@@ -591,6 +591,21 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 	}
 
 	cloudProviderID, isCloud := state.ParseCloudProviderHostID(params.HostID)
+	var (
+		selectedProj    protocol.Project
+		hasSelectedProj bool
+		cloudRepoURL    string
+	)
+	if isCloud && projID != "" {
+		for _, pr := range st.Projects {
+			if pr.ID == projID {
+				selectedProj = pr
+				hasSelectedProj = true
+				cloudRepoURL = state.ProjectCloneURL(pr)
+				break
+			}
+		}
+	}
 	timeout := 15 * time.Second
 	if isCloud {
 		timeout = 2 * time.Minute
@@ -600,28 +615,49 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 	s.NewCaptainBusy = true
 	s.NewCaptainError = ""
 	var (
-		created      protocol.Thread
-		createdSB    protocol.SandboxCreateResult
-		hasCreatedSB bool
+		created       protocol.Thread
+		createdSB     protocol.SandboxCreateResult
+		hasCreatedSB  bool
+		remoteProj    protocol.Project
+		hasRemoteProj bool
 	)
 	runBackendWithTimeout(st, timeout, func(ctx context.Context) error {
 		if isCloud {
-			sbRes, targetHostID, err := state.EnsureCloudSandbox(ctx, st.Backend, cloudProviderID, title)
+			sbRes, targetHostID, err := state.EnsureCloudSandbox(ctx, st.Backend, cloudProviderID, title, cloudRepoURL)
 			if err != nil {
 				return err
 			}
 			createdSB = sbRes
 			hasCreatedSB = true
 			params.HostID = targetHostID
-			params.ProjectID = ""
-			params.WorktreeMode = "scratch"
-			params.Branch = ""
+			if hasSelectedProj && cloudRepoURL != "" {
+				if rp, ok := state.PrepareCloudSandboxProject(ctx, st.Backend, targetHostID, selectedProj, cloudRepoURL, branch); ok {
+					remoteProj = rp
+					hasRemoteProj = true
+					params.ProjectID = rp.ID
+					params.WorktreeMode = "checkout"
+					if rp.DefaultBranch != "" && params.Branch == "" {
+						params.Branch = rp.DefaultBranch
+					}
+				} else {
+					params.ProjectID = ""
+					params.WorktreeMode = "scratch"
+					params.Branch = ""
+				}
+			} else {
+				params.ProjectID = ""
+				params.WorktreeMode = "scratch"
+				params.Branch = ""
+			}
 		}
 		return st.Backend.Call(ctx, protocol.MethodCaptainCreate, params, &created)
 	}, func(err error) {
 		s.NewCaptainBusy = false
 		if hasCreatedSB {
 			st.ApplyCreatedSandbox(createdSB)
+		}
+		if hasRemoteProj {
+			st.UpsertProject(remoteProj)
 		}
 		if err != nil {
 			s.NewCaptainError = err.Error()

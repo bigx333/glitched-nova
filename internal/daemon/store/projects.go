@@ -14,12 +14,13 @@ import (
 
 // --- Projects ---
 
-// CreateProject inserts a new local project and returns it.
+// CreateProject inserts a new project (local path or Cloud Git URL) and returns it.
 func (s *Store) CreateProject(ctx context.Context, p protocol.ProjectCreateParams) (protocol.Project, error) {
 	name := strings.TrimSpace(p.Name)
 	rootPath := strings.TrimSpace(p.RootPath)
-	if name == "" || rootPath == "" {
-		return protocol.Project{}, fmt.Errorf("%w: project name and rootPath are required", ErrInvalidInput)
+	repoURL := strings.TrimSpace(p.RepoURL)
+	if name == "" || (rootPath == "" && repoURL == "") {
+		return protocol.Project{}, fmt.Errorf("%w: project name and rootPath or repoUrl are required", ErrInvalidInput)
 	}
 	now := nowUTC()
 	nowNS := timeToInt64(now)
@@ -30,6 +31,7 @@ func (s *Store) CreateProject(ctx context.Context, p protocol.ProjectCreateParam
 		Code:          strings.ToUpper(strings.TrimSpace(p.Code)),
 		Description:   p.Description,
 		RootPath:      rootPath,
+		RepoIdentity:  repoURL,
 		DefaultBranch: p.DefaultBranch,
 		Icon:          p.Icon,
 		Color:         p.Color,
@@ -42,9 +44,9 @@ func (s *Store) CreateProject(ctx context.Context, p protocol.ProjectCreateParam
 		{
 			SQL: `INSERT INTO projects
 			      (id, name, code, description, root_path, repo_identity, default_branch, icon, color, logo_path, archived_at, last_touched_at, created_at, updated_at, host_id)
-			      VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, '', NULL, ?, ?, ?, ?)`,
+			      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', NULL, ?, ?, ?, ?)`,
 			Args: []any{
-				proj.ID, proj.Name, proj.Code, proj.Description, proj.RootPath,
+				proj.ID, proj.Name, proj.Code, proj.Description, proj.RootPath, proj.RepoIdentity,
 				proj.DefaultBranch, proj.Icon, proj.Color, nowNS, nowNS, nowNS, proj.HostID,
 			},
 		},
@@ -86,8 +88,11 @@ func (s *Store) GetProject(ctx context.Context, id string) (protocol.Project, er
 	return proj, err
 }
 
-// GetProjectByRootPath looks up a project by its unique root_path.
+// GetProjectByRootPath looks up a project by its unique non-empty root_path.
 func (s *Store) GetProjectByRootPath(ctx context.Context, rootPath string) (protocol.Project, error) {
+	if strings.TrimSpace(rootPath) == "" {
+		return protocol.Project{}, ErrNotFound
+	}
 	rows, err := s.readQuery(ctx, `SELECT id FROM projects WHERE root_path = ?`, rootPath)
 	if err != nil {
 		return protocol.Project{}, err

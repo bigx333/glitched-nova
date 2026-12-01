@@ -172,6 +172,70 @@ func createLocalProject(st *state.AppState, cs *composerState, name, rootPath st
 	createProjectOnHost(st, cs, "", name, rootPath)
 }
 
+func createCloudProject(st *state.AppState, cs *composerState, name, repoURL string) {
+	trimmedURL := strings.TrimSpace(repoURL)
+	trimmedName := strings.TrimSpace(name)
+	if trimmedName == "" {
+		trimmedName = deriveRemoteRepoName(trimmedURL, "")
+	}
+	params := protocol.ProjectCreateParams{
+		Name:    trimmedName,
+		RepoURL: trimmedURL,
+	}
+	cs.RemoteProjectBusy = true
+	cs.RemoteProjectError = ""
+	var created protocol.Project
+	runBackend(st, func(ctx context.Context) error {
+		proj, err := st.Backend.CreateProject(ctx, params)
+		if err != nil {
+			return err
+		}
+		created = proj
+		return nil
+	}, func(err error) {
+		cs.RemoteProjectBusy = false
+		if err != nil {
+			if !errors.Is(err, state.ErrBackendUnavailable) {
+				cs.RemoteProjectError = err.Error()
+				st.PushToast(state.ToastError, "Failed to add project", err.Error())
+				return
+			}
+			now := time.Now()
+			created = protocol.Project{
+				ID:            fmt.Sprintf("proj-%d", now.UnixNano()),
+				Name:          trimmedName,
+				RepoIdentity:  trimmedURL,
+				DefaultBranch: "main",
+				CreatedAt:     now,
+				UpdatedAt:     now,
+			}
+		}
+		if created.ID == "" {
+			cs.RemoteProjectError = "daemon returned an empty project ID"
+			st.PushToast(state.ToastError, "Failed to add project", "daemon returned an empty project ID")
+			return
+		}
+		if strings.TrimSpace(created.RepoIdentity) == "" {
+			created.RepoIdentity = trimmedURL
+		}
+		upsertProjectInState(st, created)
+		cs.ProjectID = created.ID
+		cs.Branch = created.DefaultBranch
+		if cs.Branch == "" {
+			cs.Branch = "main"
+		}
+		cs.RunOn = "checkout"
+		cs.WorktreePath = ""
+		cs.ShowCustomWorktreeInput = false
+		cs.CloudProjectURL = ""
+		cs.CloudProjectName = ""
+		cs.RemoteProjectError = ""
+		cs.ShowAddProjectStrip = false
+		cs.SkipProjectSetup = false
+		st.PushToast(state.ToastSuccess, "Project added", created.Name)
+	})
+}
+
 func createProjectOnHost(st *state.AppState, cs *composerState, hostID, name, rootPath string) {
 	params := protocol.ProjectCreateParams{
 		HostID:   strings.TrimSpace(hostID),
@@ -325,11 +389,94 @@ func renderHomeAddProjectStrip(c *ui.Context, st *state.AppState, cs *composerSt
 	if strings.TrimSpace(keyPrefix) == "" {
 		keyPrefix = "home"
 	}
+	if st.IsCloudProviderHost(cs.HostID) {
+		renderHomeCloudProjectStrip(c, st, cs, keyPrefix)
+		return
+	}
 	if st.IsLocalMacHost(cs.HostID) {
 		renderHomeLocalAddProjectStrip(c, st, cs, keyPrefix)
 		return
 	}
 	renderHomeRemoteProjectStrip(c, st, cs, keyPrefix)
+}
+
+func renderHomeCloudProjectStrip(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix string) {
+	p := threadPalette(c, st)
+	tk := novaStyle(p)
+
+	card := applyCardChrome(
+		ui.Column(c.Key(keyPrefix+"-cloud-project-strip")).
+			FillWidth().
+			Padding(12, 14).
+			Margin(8, 0, 0, 0).
+			Gap(8),
+		tk,
+	)
+	card.Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+				theme.Icon(c, "cloud", 13, p.Accent)
+				ui.Text(c, "Add project for Cloud").FontSize(12.5).FontWeight(500).TextColor(p.Text)
+			})
+			theme.IconButton(c.Key(keyPrefix+"-cloud-proj-close"), "xmark", "Close add project", false).
+				OnClick(func() {
+					cs.ShowAddProjectStrip = false
+					cs.RemoteProjectError = ""
+				})
+		})
+
+		ui.Row(c.Key(keyPrefix+"-cloud-proj-row")).FillWidth().AlignItems(ui.Center).Wrap().Gap(8).Children(func() {
+			ui.TextInput(c.Key(keyPrefix+"-cloud-proj-url"), &cs.CloudProjectURL).
+				Grow(1).
+				MinWidth(180).
+				Height(30).
+				Padding(0, 10).
+				Radius(novaRadiusControl).
+				Placeholder("https://github.com/org/repo.git").
+				Label("Git repository URL").
+				FontSize(12)
+			ui.TextInput(c.Key(keyPrefix+"-cloud-proj-name"), &cs.CloudProjectName).
+				Width(150).
+				Height(30).
+				Padding(0, 10).
+				Radius(novaRadiusControl).
+				Placeholder("Name (optional)").
+				Label("Project name").
+				FontSize(12)
+			addLbl := "Add project"
+			if cs.RemoteProjectBusy {
+				addLbl = "Adding…"
+			}
+			addBtn := ui.PrimaryButton(c.Key(keyPrefix+"-cloud-proj-submit"), addLbl).
+				Height(28).
+				Padding(0, 12).
+				Radius(novaRadiusControl).
+				FontSize(12).
+				Label("Add project")
+			if cs.RemoteProjectBusy {
+				addBtn.Disabled(true)
+			}
+			addBtn.OnClick(func() {
+				if cs.RemoteProjectBusy {
+					return
+				}
+				repoURL := strings.TrimSpace(cs.CloudProjectURL)
+				if repoURL == "" {
+					cs.RemoteProjectError = "Enter a Git repository URL (e.g. https://github.com/org/repo.git)."
+					return
+				}
+				name := strings.TrimSpace(cs.CloudProjectName)
+				if name == "" {
+					name = deriveRemoteRepoName(repoURL, "")
+				}
+				createCloudProject(st, cs, name, repoURL)
+			})
+		})
+
+		if cs.RemoteProjectError != "" {
+			ui.Text(c, cs.RemoteProjectError).FontSize(11.5).TextColor(p.Danger)
+		}
+	})
 }
 
 func renderHomeLocalAddProjectStrip(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix string) {
@@ -755,14 +902,16 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 	hasFetchedBranches := false
 	branchLabel := cs.Branch
 	if hasProject {
-		root := composerWorkspaceRoot(st, cs, "")
-		fetchedBranches, hasFetchedBranches = ensureBranchesLoaded(st, cs, root, "")
-		if hasFetchedBranches && fetchedBranches.Current != "" {
-			// If current branch wasn't explicitly chosen or doesn't exist in repo branches,
-			// prefer the repository's live current branch.
-			if branchLabel == "" || (len(fetchedBranches.Branches) > 0 && !slices.Contains(fetchedBranches.Branches, branchLabel) && branchLabel != fetchedBranches.Current) {
-				branchLabel = fetchedBranches.Current
-				cs.Branch = fetchedBranches.Current
+		if strings.TrimSpace(activeProject.RootPath) != "" {
+			root := composerWorkspaceRoot(st, cs, "")
+			fetchedBranches, hasFetchedBranches = ensureBranchesLoaded(st, cs, root, "")
+			if hasFetchedBranches && fetchedBranches.Current != "" {
+				// If current branch wasn't explicitly chosen or doesn't exist in repo branches,
+				// prefer the repository's live current branch.
+				if branchLabel == "" || (len(fetchedBranches.Branches) > 0 && !slices.Contains(fetchedBranches.Branches, branchLabel) && branchLabel != fetchedBranches.Current) {
+					branchLabel = fetchedBranches.Current
+					cs.Branch = fetchedBranches.Current
+				}
 			}
 		}
 		if branchLabel == "" {
@@ -898,7 +1047,11 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 					}
 					for _, pr := range hostProjects {
 						proj := pr
-						if m.Item(proj.Name).Subtitle(proj.RootPath).Radio(cs.ProjectID == proj.ID).Chosen() {
+						projSub := strings.TrimSpace(proj.RootPath)
+						if projSub == "" {
+							projSub = strings.TrimSpace(proj.RepoIdentity)
+						}
+						if m.Item(proj.Name).Subtitle(projSub).Radio(cs.ProjectID == proj.ID).Chosen() {
 							cs.ProjectID = proj.ID
 							cs.SkipProjectSetup = false
 							cs.Branch = proj.DefaultBranch
@@ -909,16 +1062,14 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 							}
 						}
 					}
-					if !st.IsCloudProviderHost(cs.HostID) {
-						m.Separator()
-						addProjLabel := "+ Add project…"
-						if !st.IsLocalMacHost(cs.HostID) {
-							addProjLabel = "+ Add project on " + st.HostDisplayName(cs.HostID) + "…"
-						}
-						if m.Item(addProjLabel).Chosen() {
-							cs.ShowAddProjectStrip = !cs.ShowAddProjectStrip
-							cs.RemoteProjectError = ""
-						}
+					m.Separator()
+					addProjLabel := "+ Add project…"
+					if !st.IsLocalMacHost(cs.HostID) && !st.IsCloudProviderHost(cs.HostID) {
+						addProjLabel = "+ Add project on " + st.HostDisplayName(cs.HostID) + "…"
+					}
+					if m.Item(addProjLabel).Chosen() {
+						cs.ShowAddProjectStrip = !cs.ShowAddProjectStrip
+						cs.RemoteProjectError = ""
 					}
 				}, ui.PopoverMenuButtonOptions{
 					At:   ui.AnchorBottomStart,
@@ -927,6 +1078,11 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 
 				if !hasProject {
 					ui.Text(c, "Scratch workspace").
+						FontSize(12).
+						TextColor(tk.Muted2).
+						SingleLine()
+				} else if st.IsCloudProviderHost(cs.HostID) {
+					ui.Text(c, "Cloud sandbox").
 						FontSize(12).
 						TextColor(tk.Muted2).
 						SingleLine()
@@ -985,7 +1141,7 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 			}
 		})
 
-	if hasProject && cs.RunOn == "existing_worktree" {
+	if hasProject && !st.IsCloudProviderHost(cs.HostID) && cs.RunOn == "existing_worktree" {
 		renderExistingWorktreePicker(c, st, cs, keyPrefix)
 	}
 }
@@ -1232,6 +1388,21 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 	}
 
 	cloudProviderID, isCloud := state.ParseCloudProviderHostID(params.HostID)
+	var (
+		selectedProj    protocol.Project
+		hasSelectedProj bool
+		cloudRepoURL    string
+	)
+	if isCloud && params.ProjectID != "" {
+		for _, pr := range st.Projects {
+			if pr.ID == params.ProjectID {
+				selectedProj = pr
+				hasSelectedProj = true
+				cloudRepoURL = state.ProjectCloneURL(pr)
+				break
+			}
+		}
+	}
 	timeout := 20 * time.Second
 	if isCloud {
 		timeout = 2 * time.Minute
@@ -1240,25 +1411,43 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 
 	cs.Launching = true
 	var (
-		created      protocol.Thread
-		createdSB    protocol.SandboxCreateResult
-		hasCreatedSB bool
-		refreshedWTs []protocol.Worktree
-		refreshed    bool
+		created       protocol.Thread
+		createdSB     protocol.SandboxCreateResult
+		hasCreatedSB  bool
+		remoteProj    protocol.Project
+		hasRemoteProj bool
+		refreshedWTs  []protocol.Worktree
+		refreshed     bool
 	)
 	runBackendWithTimeout(st, timeout, func(ctx context.Context) error {
 		if isCloud {
-			sbRes, targetHostID, err := state.EnsureCloudSandbox(ctx, st.Backend, cloudProviderID, title)
+			sbRes, targetHostID, err := state.EnsureCloudSandbox(ctx, st.Backend, cloudProviderID, title, cloudRepoURL)
 			if err != nil {
 				return err
 			}
 			createdSB = sbRes
 			hasCreatedSB = true
 			params.HostID = targetHostID
-			params.ProjectID = ""
-			params.WorktreeMode = "scratch"
 			params.WorktreePath = ""
-			params.BaseBranch = ""
+			if hasSelectedProj && cloudRepoURL != "" {
+				if rp, ok := state.PrepareCloudSandboxProject(ctx, st.Backend, targetHostID, selectedProj, cloudRepoURL, baseBranch); ok {
+					remoteProj = rp
+					hasRemoteProj = true
+					params.ProjectID = rp.ID
+					params.WorktreeMode = "checkout"
+					if rp.DefaultBranch != "" && params.BaseBranch == "" {
+						params.BaseBranch = rp.DefaultBranch
+					}
+				} else {
+					params.ProjectID = ""
+					params.WorktreeMode = "scratch"
+					params.BaseBranch = ""
+				}
+			} else {
+				params.ProjectID = ""
+				params.WorktreeMode = "scratch"
+				params.BaseBranch = ""
+			}
 		}
 		th, err := st.Backend.CreateThread(ctx, params)
 		if err != nil {
@@ -1277,6 +1466,9 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 		cs.Launching = false
 		if hasCreatedSB {
 			st.ApplyCreatedSandbox(createdSB)
+		}
+		if hasRemoteProj {
+			st.UpsertProject(remoteProj)
 		}
 		if err != nil {
 			st.PushToast(state.ToastError, "Could not create thread", err.Error())

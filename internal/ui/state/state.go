@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -477,9 +478,55 @@ func (s *AppState) ConfiguredSandboxProviders() []protocol.SandboxProviderInfo {
 	return out
 }
 
+// ProjectCloneURL extracts a cloneable Git URL from proj, checking linked
+// project repos first and then proj.RepoIdentity. It accepts http://, https://,
+// ssh://, and git@ URLs, and normalizes shorthand "owner/repo" (and
+// "remote:owner/repo") to "https://github.com/owner/repo.git". Returns "" when
+// proj has no cloneable remote URL (for example local-only "root:<sha>" repos).
+func ProjectCloneURL(proj protocol.Project) string {
+	for _, r := range proj.Repos {
+		if u := normalizeProjectCloneURL(r.RemoteURL); u != "" {
+			return u
+		}
+	}
+	return normalizeProjectCloneURL(proj.RepoIdentity)
+}
+
+func normalizeProjectCloneURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "root:") || strings.HasPrefix(lower, "gitdir:") {
+		return ""
+	}
+	if strings.HasPrefix(lower, "remote:") {
+		trimmed = strings.TrimSpace(trimmed[len("remote:"):])
+		lower = strings.ToLower(trimmed)
+	}
+	if strings.HasPrefix(lower, "https://") ||
+		strings.HasPrefix(lower, "http://") ||
+		strings.HasPrefix(lower, "ssh://") ||
+		strings.HasPrefix(lower, "git@") {
+		return trimmed
+	}
+	if !strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, ".") && !strings.ContainsAny(trimmed, " \t\n\r:\\") {
+		parts := strings.Split(trimmed, "/")
+		if len(parts) == 2 && parts[0] != "" && parts[1] != "" && parts[0] != "." && parts[0] != ".." && parts[1] != "." && parts[1] != ".." {
+			repo := strings.TrimSuffix(parts[1], ".git")
+			if repo != "" {
+				return "https://github.com/" + parts[0] + "/" + repo + ".git"
+			}
+		}
+	}
+	return ""
+}
+
 // EnsureCloudSandbox provisions a fresh ephemeral sandbox for providerID via
-// sandbox.create and returns the result alongside the resolved target host ID.
-func EnsureCloudSandbox(ctx context.Context, backend Backend, providerID protocol.SandboxProviderID, hintTitle string) (protocol.SandboxCreateResult, string, error) {
+// sandbox.create (passing optional repoURL) and returns the result alongside
+// the resolved target host ID.
+func EnsureCloudSandbox(ctx context.Context, backend Backend, providerID protocol.SandboxProviderID, hintTitle, repoURL string) (protocol.SandboxCreateResult, string, error) {
 	if backend == nil {
 		return protocol.SandboxCreateResult{}, "", ErrBackendUnavailable
 	}
@@ -487,6 +534,7 @@ func EnsureCloudSandbox(ctx context.Context, backend Backend, providerID protoco
 	params := protocol.SandboxCreateParams{
 		ProviderID: providerID,
 		Name:       cloudSandboxAutoName(providerID, hintTitle),
+		RepoURL:    strings.TrimSpace(repoURL),
 		Ephemeral:  true,
 	}
 	if err := backend.Call(ctx, protocol.MethodSandboxCreate, params, &sbRes); err != nil {
@@ -502,6 +550,56 @@ func EnsureCloudSandbox(ctx context.Context, backend Backend, providerID protoco
 		return sbRes, "", fmt.Errorf("cloud sandbox %q did not return a target host ID", sbRes.Sandbox.ID)
 	}
 	return sbRes, targetHostID, nil
+}
+
+// PrepareCloudSandboxProject clones repoURL onto targetHostID and registers a
+// bound project record on that sandbox host. Returns (project, true) on
+// success, or (zero, false) when repoURL is empty or cloning/binding fails.
+func PrepareCloudSandboxProject(ctx context.Context, backend Backend, targetHostID string, proj protocol.Project, repoURL, branch string) (protocol.Project, bool) {
+	targetHostID = strings.TrimSpace(targetHostID)
+	repoURL = strings.TrimSpace(repoURL)
+	if backend == nil || targetHostID == "" || repoURL == "" {
+		return protocol.Project{}, false
+	}
+	var cloneRes protocol.ProjectCloneResult
+	if err := backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
+		HostID:    targetHostID,
+		RemoteURL: repoURL,
+	}, &cloneRes); err != nil {
+		return protocol.Project{}, false
+	}
+	clonedPath := strings.TrimSpace(cloneRes.Path)
+	if clonedPath == "" {
+		return protocol.Project{}, false
+	}
+	name := strings.TrimSpace(proj.Name)
+	if name == "" {
+		name = "project"
+	}
+	defBranch := strings.TrimSpace(branch)
+	if defBranch == "" {
+		defBranch = strings.TrimSpace(cloneRes.Checkout.Branch)
+	}
+	if defBranch == "" {
+		defBranch = strings.TrimSpace(proj.DefaultBranch)
+	}
+	createParams := protocol.ProjectCreateParams{
+		HostID:        targetHostID,
+		Name:          name,
+		RootPath:      clonedPath,
+		DefaultBranch: defBranch,
+	}
+	remoteProj, err := backend.CreateProject(ctx, createParams)
+	if errors.Is(err, ErrBackendUnavailable) {
+		err = backend.Call(ctx, protocol.MethodProjectCreate, createParams, &remoteProj)
+	}
+	if err != nil || strings.TrimSpace(remoteProj.ID) == "" {
+		return protocol.Project{}, false
+	}
+	if remoteProj.HostID == "" {
+		remoteProj.HostID = targetHostID
+	}
+	return remoteProj, true
 }
 
 func cloudSandboxAutoName(providerID protocol.SandboxProviderID, hintTitle string) string {
@@ -747,20 +845,44 @@ func (s *AppState) ModelsForHost(hostID string) []protocol.ModelInfo {
 	return out
 }
 
+// UpsertProject inserts or updates a project in s.Projects by ID.
+func (s *AppState) UpsertProject(p protocol.Project) {
+	if s == nil || p.ID == "" {
+		return
+	}
+	if idx := slices.IndexFunc(s.Projects, func(c protocol.Project) bool { return c.ID == p.ID }); idx >= 0 {
+		s.Projects[idx] = p
+		return
+	}
+	s.Projects = append(s.Projects, p)
+}
+
 // ProjectsForHost returns cached projects belonging to hostID.
+// For on-demand Cloud provider hosts, returns all hub/local projects (both
+// local checkouts and Cloud Git-URL projects). For local hosts, returns only
+// hub/local projects with a non-empty RootPath. For concrete remote hosts,
+// returns projects belonging to that host.
 func (s *AppState) ProjectsForHost(hostID string) []protocol.Project {
 	if s == nil {
 		return nil
 	}
+	isCloud := s.IsCloudProviderHost(hostID)
 	isRemote := s.IsRemoteHost(hostID)
 	out := make([]protocol.Project, 0, len(s.Projects))
 	for _, pr := range s.Projects {
-		if isRemote {
+		switch {
+		case isCloud:
+			if !s.IsRemoteHost(pr.HostID) {
+				out = append(out, pr)
+			}
+		case isRemote:
 			if pr.HostID == hostID {
 				out = append(out, pr)
 			}
-		} else if !s.IsRemoteHost(pr.HostID) {
-			out = append(out, pr)
+		default:
+			if !s.IsRemoteHost(pr.HostID) && strings.TrimSpace(pr.RootPath) != "" {
+				out = append(out, pr)
+			}
 		}
 	}
 	return out

@@ -10,9 +10,10 @@ import (
 
 // Migration is an immutable, append-only SQLite schema migration.
 type Migration struct {
-	Version    int
-	Name       string
-	Statements []string
+	Version            int
+	Name               string
+	DisableForeignKeys bool
+	Statements         []string
 }
 
 var schemaMigrations = []Migration{
@@ -725,6 +726,37 @@ var schemaMigrations = []Migration{
 			`UPDATE threads SET disposition = 'settled' WHERE settled = 1 AND disposition = 'open'`,
 		},
 	},
+	{
+		Version:            6,
+		Name:               "projects_partial_unique_root_path",
+		DisableForeignKeys: true,
+		Statements: []string{
+			`CREATE TABLE projects_new (
+				id TEXT PRIMARY KEY,
+				name TEXT NOT NULL,
+				code TEXT NOT NULL DEFAULT '',
+				description TEXT NOT NULL DEFAULT '',
+				root_path TEXT NOT NULL DEFAULT '',
+				repo_identity TEXT NOT NULL DEFAULT '',
+				default_branch TEXT NOT NULL DEFAULT '',
+				icon TEXT NOT NULL DEFAULT '',
+				color TEXT NOT NULL DEFAULT '',
+				logo_path TEXT NOT NULL DEFAULT '',
+				archived_at INTEGER,
+				last_touched_at INTEGER,
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL,
+				host_id TEXT NOT NULL DEFAULT ''
+			)`,
+			`INSERT INTO projects_new (id, name, code, description, root_path, repo_identity, default_branch, icon, color, logo_path, archived_at, last_touched_at, created_at, updated_at, host_id)
+			 SELECT id, name, code, description, root_path, repo_identity, default_branch, icon, color, logo_path, archived_at, last_touched_at, created_at, updated_at, host_id FROM projects`,
+			`DROP TABLE projects`,
+			`ALTER TABLE projects_new RENAME TO projects`,
+			`CREATE INDEX IF NOT EXISTS idx_projects_archived_updated ON projects(archived_at, updated_at DESC)`,
+			`CREATE INDEX IF NOT EXISTS idx_projects_host ON projects(host_id, archived_at, updated_at DESC)`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_root_path_nonempty ON projects(root_path) WHERE root_path != ''`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -760,6 +792,11 @@ func (s *Store) migrate(ctx context.Context) error {
 		if applied[m.Version] {
 			continue
 		}
+		if m.DisableForeignKeys {
+			if _, err := s.writer.Execute(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
+				return fmt.Errorf("disable foreign_keys for migration %d (%s): %w", m.Version, m.Name, err)
+			}
+		}
 		stmts := make([]sqlite.Statement, 0, len(m.Statements)+1)
 		for _, sqlText := range m.Statements {
 			stmts = append(stmts, sqlite.Statement{SQL: sqlText})
@@ -768,8 +805,12 @@ func (s *Store) migrate(ctx context.Context) error {
 			SQL:  "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
 			Args: []any{m.Version, m.Name, timeToInt64(nowUTC())},
 		})
-		if _, err := s.writer.Transaction(ctx, stmts); err != nil {
-			return fmt.Errorf("apply migration %d (%s): %w", m.Version, m.Name, err)
+		_, txErr := s.writer.Transaction(ctx, stmts)
+		if m.DisableForeignKeys {
+			_, _ = s.writer.Execute(ctx, "PRAGMA foreign_keys = ON")
+		}
+		if txErr != nil {
+			return fmt.Errorf("apply migration %d (%s): %w", m.Version, m.Name, txErr)
 		}
 	}
 	return nil

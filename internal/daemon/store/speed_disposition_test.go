@@ -18,8 +18,8 @@ func TestStoreMigrationV5ThreadSpeedDispositionAndPreferences(t *testing.T) {
 	defer st.Close()
 
 	ver, err := st.SchemaVersion(ctx)
-	if err != nil || ver != 5 {
-		t.Fatalf("SchemaVersion = (%d, %v), want (5, nil)", ver, err)
+	if err != nil || ver < 5 {
+		t.Fatalf("SchemaVersion = (%d, %v), want >= 5", ver, err)
 	}
 
 	// 1. Create thread with Speed = fast; defaults to Disposition = open, SnoozedUntil = nil.

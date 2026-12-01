@@ -2890,15 +2890,19 @@ type cloudLaunchMockBackend struct {
 	mu            sync.Mutex
 	rpcMethods    []string
 	sandboxParams []protocol.SandboxCreateParams
+	cloneParams   []protocol.ProjectCloneParams
+	projectParams []protocol.ProjectCreateParams
 	threadParams  []protocol.ThreadCreateParams
 	seq           int
+	projSeq       int
 }
 
 func (m *cloudLaunchMockBackend) Call(_ context.Context, method string, params any, result any) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.rpcMethods = append(m.rpcMethods, method)
-	if method == protocol.MethodSandboxCreate {
+	switch method {
+	case protocol.MethodSandboxCreate:
 		p, _ := params.(protocol.SandboxCreateParams)
 		m.sandboxParams = append(m.sandboxParams, p)
 		m.seq++
@@ -2919,8 +2923,36 @@ func (m *cloudLaunchMockBackend) Call(_ context.Context, method string, params a
 				},
 			}
 		}
+	case protocol.MethodProjectClone:
+		p, _ := params.(protocol.ProjectCloneParams)
+		m.cloneParams = append(m.cloneParams, p)
+		if out, ok := result.(*protocol.ProjectCloneResult); ok {
+			*out = protocol.ProjectCloneResult{
+				Path: "/workspace/repo",
+				Checkout: protocol.CheckoutInfo{
+					Path:   "/workspace/repo",
+					Branch: "main",
+				},
+			}
+		}
 	}
 	return nil
+}
+
+func (m *cloudLaunchMockBackend) CreateProject(_ context.Context, p protocol.ProjectCreateParams) (protocol.Project, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rpcMethods = append(m.rpcMethods, protocol.MethodProjectCreate)
+	m.projectParams = append(m.projectParams, p)
+	m.projSeq++
+	return protocol.Project{
+		ID:            fmt.Sprintf("proj-created-%d", m.projSeq),
+		HostID:        p.HostID,
+		Name:          p.Name,
+		RootPath:      p.RootPath,
+		RepoIdentity:  p.RepoURL,
+		DefaultBranch: p.DefaultBranch,
+	}, nil
 }
 
 func (m *cloudLaunchMockBackend) CreateThread(_ context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error) {
@@ -3032,17 +3064,51 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 			}
 		}
 
-		// Project menu omits "+ Add project…" for Cloud host.
-		if err := tt.Click("Project: No project (Scratch)"); err != nil {
+		// Existing hub project is selectable on Cloud, shows "Cloud sandbox" label,
+		// and Project menu keeps "+ Add project…" visible.
+		if !tt.HasText("Cloud sandbox") {
+			t.Fatalf("expected 'Cloud sandbox' workspace label when project selected on Cloud; texts=%q", tt.Texts())
+		}
+		if err := tt.Click("Project: glitched-nova"); err != nil {
 			t.Fatalf("open Project menu: %v", err)
 		}
-		if tt.HasText("+ Add project…") || tt.HasText("+ Add project on Cloud…") {
-			t.Fatalf("expected Add project omitted for Cloud host; texts=%q", tt.Texts())
+		if !tt.HasText("+ Add project…") {
+			t.Fatalf("expected '+ Add project…' visible in Project menu for Cloud host; texts=%q", tt.Texts())
 		}
-		tt.Key(0, ui.KeyEscape)
+		if err := tt.ChooseMenuItem("+ Add project…"); err != nil {
+			t.Fatalf("choose '+ Add project…': %v", err)
+		}
 		tt.Frame()
 
-		// Submit a prompt -> auto-creates boat sandbox then creates thread on that sandbox host.
+		// Cloud Add Project inline strip opens with Git URL input and creates & selects the project.
+		if !tt.HasText("Add project for Cloud") {
+			t.Fatalf("expected 'Add project for Cloud' strip open; texts=%q", tt.Texts())
+		}
+		if err := tt.Click("Git repository URL"); err != nil {
+			t.Fatalf("focus Cloud Git repository URL input: %v", err)
+		}
+		tt.Type("https://github.com/org/repo.git")
+		tt.Frame()
+		if err := tt.Click("Add project"); err != nil {
+			t.Fatalf("click Add project: %v", err)
+		}
+		tt.Frame()
+
+		if len(mb.projectParams) != 1 || mb.projectParams[0].Name != "repo" || mb.projectParams[0].RepoURL != "https://github.com/org/repo.git" {
+			t.Fatalf("expected hub CreateProject with derived name & RepoURL, got %+v", mb.projectParams)
+		}
+		if tt.HasText("Add project for Cloud") {
+			t.Fatalf("expected Cloud Add Project strip to close after submit; texts=%q", tt.Texts())
+		}
+		if _, ok := tt.Find("Project: repo"); !ok {
+			t.Fatalf("expected newly created cloud project selected ('Project: repo'); texts=%q", tt.Texts())
+		}
+		// Local host ProjectsForHost skips cloud-only projects without RootPath.
+		if localProjs := st.ProjectsForHost(""); len(localProjs) != 1 || localProjs[0].ID != "proj-1" {
+			t.Fatalf("expected local ProjectsForHost to exclude cloud-only project, got %+v", localProjs)
+		}
+
+		// Submit a prompt -> auto-creates boat sandbox with RepoURL, clones & binds repo, then creates thread.
 		if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
 			t.Fatalf("focus composer: %v", err)
 		}
@@ -3053,24 +3119,30 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		}
 		tt.Frame()
 
-		if len(mb.sandboxParams) != 1 || mb.sandboxParams[0].ProviderID != protocol.SandboxProviderBoat || !mb.sandboxParams[0].Ephemeral {
-			t.Fatalf("expected 1 ephemeral boat sandbox.create call, got %+v", mb.sandboxParams)
+		if len(mb.sandboxParams) != 1 || mb.sandboxParams[0].ProviderID != protocol.SandboxProviderBoat || !mb.sandboxParams[0].Ephemeral || mb.sandboxParams[0].RepoURL != "https://github.com/org/repo.git" {
+			t.Fatalf("expected 1 ephemeral boat sandbox.create call with RepoURL, got %+v", mb.sandboxParams)
+		}
+		if len(mb.cloneParams) != 1 || mb.cloneParams[0].HostID != "host-cloud-boat-1" || mb.cloneParams[0].RemoteURL != "https://github.com/org/repo.git" {
+			t.Fatalf("expected 1 project.clone on new sandbox host, got %+v", mb.cloneParams)
+		}
+		if len(mb.projectParams) != 2 || mb.projectParams[1].HostID != "host-cloud-boat-1" || mb.projectParams[1].RootPath != "/workspace/repo" {
+			t.Fatalf("expected remote project.create binding cloned repo on sandbox host, got %+v", mb.projectParams)
 		}
 		if len(mb.threadParams) != 1 {
 			t.Fatalf("expected 1 thread.create call, got %+v", mb.threadParams)
 		}
 		tp := mb.threadParams[0]
-		if tp.HostID != "host-cloud-boat-1" || tp.ProjectID != "" || tp.WorktreeMode != "scratch" {
-			t.Fatalf("unexpected thread.create params for cloud launch: %+v", tp)
+		if tp.HostID != "host-cloud-boat-1" || tp.ProjectID != "proj-created-2" || tp.WorktreeMode != "checkout" {
+			t.Fatalf("unexpected thread.create params for cloud repo launch: %+v", tp)
 		}
 		var launchOrder []string
 		for _, m := range mb.rpcMethods {
-			if m == protocol.MethodSandboxCreate || m == protocol.MethodThreadCreate {
+			if m == protocol.MethodSandboxCreate || m == protocol.MethodProjectClone || m == protocol.MethodThreadCreate {
 				launchOrder = append(launchOrder, m)
 			}
 		}
-		if len(launchOrder) != 2 || launchOrder[0] != protocol.MethodSandboxCreate || launchOrder[1] != protocol.MethodThreadCreate {
-			t.Fatalf("expected sandbox.create before thread.create, got order=%+v (all=%+v)", launchOrder, mb.rpcMethods)
+		if len(launchOrder) != 3 || launchOrder[0] != protocol.MethodSandboxCreate || launchOrder[1] != protocol.MethodProjectClone || launchOrder[2] != protocol.MethodThreadCreate {
+			t.Fatalf("expected sandbox.create -> project.clone -> thread.create, got order=%+v (all=%+v)", launchOrder, mb.rpcMethods)
 		}
 		if _, ok := st.HostByID("host-cloud-boat-1"); !ok || len(st.Sandboxes) != 1 {
 			t.Fatalf("expected created sandbox & host upserted in AppState; hosts=%+v sandboxes=%+v", st.Hosts, st.Sandboxes)
