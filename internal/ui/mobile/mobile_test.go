@@ -3,12 +3,14 @@ package mobile
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -1371,5 +1373,97 @@ func TestMobileNewCaptainCloudAutoSandboxOptionsAndLaunch(t *testing.T) {
 	}
 	if _, ok := tt.Find("Host Cloud · Daytona"); !ok {
 		t.Fatalf("expected 'Host Cloud · Daytona' pill; texts=%q", tt.Texts())
+	}
+}
+
+func TestMobileProviderCacheHydratesWithoutLoadingAndPersistsFresh(t *testing.T) {
+	dataDir := t.TempDir()
+	cachePath := filepath.Join(dataDir, client.ClientModelsCacheFileName)
+
+	hub1Cached := []protocol.ProviderInfo{
+		{
+			ID:           "claude",
+			Name:         "Claude Code",
+			Available:    true,
+			DefaultModel: "claude-sonnet-4-6",
+			Models: []protocol.ModelInfo{
+				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Sonnet 4.6", Enabled: true},
+			},
+		},
+	}
+	hub2Cached := []protocol.ProviderInfo{
+		{
+			ID:           "codex",
+			Name:         "Codex",
+			Available:    true,
+			DefaultModel: "gpt-5.4",
+			Models: []protocol.ModelInfo{
+				{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true},
+			},
+		},
+	}
+	if err := client.SaveProviderCache(cachePath, "hub-remote-1", hub1Cached); err != nil {
+		t.Fatalf("SaveProviderCache(hub-remote-1): %v", err)
+	}
+	if err := client.SaveProviderCache(cachePath, "hub-remote-2", hub2Cached); err != nil {
+		t.Fatalf("SaveProviderCache(hub-remote-2): %v", err)
+	}
+
+	freshProviders := []protocol.ProviderInfo{
+		{
+			ID:           "claude",
+			Name:         "Claude Code",
+			Available:    true,
+			DefaultModel: "claude-opus-5-0",
+			Models: []protocol.ModelInfo{
+				{ID: "claude-opus-5-0", ProviderID: "claude", Name: "Opus 5.0", Enabled: true},
+				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Sonnet 4.6", Enabled: true},
+			},
+		},
+	}
+	backend := &mockMobileBackend{providers: freshProviders}
+	st := state.NewAppState(backend)
+	st.Connection = state.ConnConnected
+	st.ActiveHub = state.HubProfileView{ID: "hub-remote-1", Name: "VPS 1", Kind: "remote", Active: true}
+	st.SavedHubs = []state.HubProfileView{
+		st.ActiveHub,
+		{ID: "hub-remote-2", Name: "VPS 2", Kind: "remote"},
+	}
+
+	sh := NewShell()
+	sh.DataDir = dataDir
+
+	// 1. First frame hydrates cached providers without setting ProvidersLoading = true.
+	tt := ui.NewTester(func(c *ui.Context) {
+		RootView(c, st, sh)
+	}, 390, 844)
+	tt.Frame()
+
+	if !st.ProvidersLoaded || st.ProvidersLoading {
+		t.Fatalf("expected cached providers loaded without ProvidersLoading, loaded=%v loading=%v", st.ProvidersLoaded, st.ProvidersLoading)
+	}
+	if len(st.Models) != 1 || st.Models[0].ID != "claude-sonnet-4-6" {
+		t.Fatalf("expected cached hub-remote-1 model on Frame 1, got %+v", st.Models)
+	}
+
+	// 2. Refreshing from backend updates state and persists fresh providers to disk.
+	refreshAll(st, sh)
+	if len(st.Models) != 2 || st.Providers[0].DefaultModel != "claude-opus-5-0" {
+		t.Fatalf("expected fresh providers after refreshAll, got providers=%+v models=%+v", st.Providers, st.Models)
+	}
+	persisted, ok := client.LoadProviderCache(cachePath, "hub-remote-1")
+	if !ok || len(persisted) != 1 || persisted[0].DefaultModel != "claude-opus-5-0" || len(persisted[0].Models) != 2 {
+		t.Fatalf("expected fresh providers persisted to disk, got (%+v, %v)", persisted, ok)
+	}
+
+	// 3. Hub switch resets state and hydrates target hub's cached providers cleanly.
+	st.ResetForHubSwitch()
+	st.ActiveHub = st.SavedHubs[1]
+	if !sh.HydrateCachedProviders(st) {
+		t.Fatal("expected HydrateCachedProviders(hub-remote-2) == true")
+	}
+	if !st.ProvidersLoaded || st.ProvidersLoading || len(st.Models) != 1 || st.Models[0].ID != "gpt-5.4" {
+		t.Fatalf("expected hub-remote-2 cached model without loading flag, loaded=%v loading=%v models=%+v",
+			st.ProvidersLoaded, st.ProvidersLoading, st.Models)
 	}
 }

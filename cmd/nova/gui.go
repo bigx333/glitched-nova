@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -517,6 +518,9 @@ func runGUI(args []string) error {
 		paths, pathsErr := resolveCLIPaths(launchCfg.dataDir, launchCfg.port, launchCfg.dev)
 		var hubMgr *HubManager
 		if pathsErr == nil {
+			if strings.TrimSpace(paths.DataDir) != "" {
+				backend.SetProviderCachePath(filepath.Join(paths.DataDir, client.ClientModelsCacheFileName))
+			}
 			hubMgr = newHubManager(hubManagerOptions{
 				Backend:       backend,
 				State:         st,

@@ -2471,3 +2471,180 @@ func TestLiveClaudeStdioPermissionRoundtrip(t *testing.T) {
 	}
 	t.Logf("LIVE ROUNDTRIP PASSED: tool=%s text=%q cmdOut=%q", gotPermTool, gotText.String(), gotCmdOut.String())
 }
+
+type countingCacheAdapter struct {
+	id         string
+	mu         sync.Mutex
+	probeCount int
+	models     []protocol.ModelInfo
+	defModel   string
+}
+
+func (a *countingCacheAdapter) DriverID() string { return a.id }
+
+func (a *countingCacheAdapter) Capabilities() protocol.ProviderCapabilities {
+	return protocol.ProviderCapabilities{Streaming: true}
+}
+
+func (a *countingCacheAdapter) Probe(_ context.Context) (protocol.ProviderInfo, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.probeCount++
+	models := make([]protocol.ModelInfo, len(a.models))
+	copy(models, a.models)
+	now := time.Now().UTC()
+	return protocol.ProviderInfo{
+		ID:            a.id,
+		Name:          "Test " + a.id,
+		Available:     true,
+		Authenticated: true,
+		DefaultModel:  a.defModel,
+		Capabilities:  a.Capabilities(),
+		Models:        models,
+		CheckedAt:     &now,
+	}, nil
+}
+
+func (a *countingCacheAdapter) Models(_ context.Context) ([]protocol.ModelInfo, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	models := make([]protocol.ModelInfo, len(a.models))
+	copy(models, a.models)
+	return models, nil
+}
+
+func (a *countingCacheAdapter) StartSession(_ context.Context, _ SessionRequest, _ *TurnControl) (Session, error) {
+	return nil, ErrUnsupported
+}
+
+func (a *countingCacheAdapter) count() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.probeCount
+}
+
+func TestRegistryDiskCachePersistenceAndRefresh(t *testing.T) {
+	ctx := context.Background()
+	cachePath := filepath.Join(t.TempDir(), "provider-models-cache.json")
+
+	// Missing cache file is ignored gracefully.
+	cold := NewRegistry(&countingCacheAdapter{id: "claude"})
+	cold.SetCachePath(cachePath)
+	if cold.LoadCache() {
+		t.Fatal("expected LoadCache() == false when cache file does not exist")
+	}
+
+	// 1. Refresh writes cache file with 0600 permissions.
+	ad1 := &countingCacheAdapter{
+		id:       "claude",
+		defModel: "claude-sonnet-4-6",
+		models: []protocol.ModelInfo{
+			{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Sonnet 4.6", Enabled: true},
+		},
+	}
+	reg1 := NewRegistry(ad1)
+	reg1.SetCachePath(cachePath)
+	provs, err := reg1.Refresh(ctx)
+	if err != nil {
+		t.Fatalf("reg1.Refresh: %v", err)
+	}
+	if ad1.count() != 1 || len(provs) != 1 || len(provs[0].Models) != 1 {
+		t.Fatalf("unexpected reg1.Refresh result: count=%d provs=%+v", ad1.count(), provs)
+	}
+	fi, err := os.Stat(cachePath)
+	if err != nil {
+		t.Fatalf("stat cache file: %v", err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("cache file perm = %#o, want 0600", perm)
+	}
+
+	// Inject an unregistered provider into the cache file to verify LoadCache skips unknown IDs.
+	raw, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatalf("read cache file: %v", err)
+	}
+	var cf providerCacheFile
+	if err := json.Unmarshal(raw, &cf); err != nil {
+		t.Fatalf("unmarshal cache file: %v", err)
+	}
+	cf.Providers = append(cf.Providers, protocol.ProviderInfo{
+		ID:        "unregistered-driver",
+		Name:      "Unregistered",
+		Available: true,
+		Models:    []protocol.ModelInfo{{ID: "ghost-1", ProviderID: "unregistered-driver", Name: "Ghost"}},
+	})
+	patched, _ := json.Marshal(cf)
+	if err := os.WriteFile(cachePath, patched, 0o600); err != nil {
+		t.Fatalf("write patched cache: %v", err)
+	}
+
+	// 2. Fresh Registry loads from disk and serves Providers(ctx) WITHOUT calling Probe(),
+	// while preserving model flag overrides and skipping unregistered providers.
+	ad2 := &countingCacheAdapter{
+		id:       "claude",
+		defModel: "claude-opus-5-0",
+		models: []protocol.ModelInfo{
+			{ID: "claude-opus-5-0", ProviderID: "claude", Name: "Opus 5.0", Enabled: true},
+			{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Sonnet 4.6", Enabled: true},
+		},
+	}
+	reg2 := NewRegistry(ad2)
+	reg2.SetCachePath(cachePath)
+	favTrue := true
+	if err := reg2.SetModelFlags("claude", "claude-sonnet-4-6", nil, &favTrue); err != nil {
+		t.Fatalf("SetModelFlags: %v", err)
+	}
+	if !reg2.LoadCache() {
+		t.Fatal("expected reg2.LoadCache() == true")
+	}
+
+	cachedProvs, err := reg2.Providers(ctx)
+	if err != nil {
+		t.Fatalf("reg2.Providers: %v", err)
+	}
+	if ad2.count() != 0 {
+		t.Fatalf("expected 0 Probe() calls after LoadCache(), got %d", ad2.count())
+	}
+	if len(cachedProvs) != 1 || cachedProvs[0].ID != "claude" {
+		t.Fatalf("expected only registered claude provider, got %+v", cachedProvs)
+	}
+	if len(cachedProvs[0].Models) != 1 || cachedProvs[0].Models[0].ID != "claude-sonnet-4-6" || !cachedProvs[0].Models[0].Favorite {
+		t.Fatalf("expected cached model with preserved favorite flag, got %+v", cachedProvs[0].Models)
+	}
+
+	// 3. Explicit Refresh(ctx) probes live and updates cache on disk.
+	refreshed, err := reg2.Refresh(ctx)
+	if err != nil {
+		t.Fatalf("reg2.Refresh: %v", err)
+	}
+	if ad2.count() != 1 || len(refreshed) != 1 || len(refreshed[0].Models) != 2 {
+		t.Fatalf("expected live refresh with 2 models, count=%d refreshed=%+v", ad2.count(), refreshed)
+	}
+
+	// Verify updated cache on disk loads into reg3 without probing.
+	ad3 := &countingCacheAdapter{id: "claude"}
+	reg3 := NewRegistry(ad3)
+	reg3.SetCachePath(cachePath)
+	if !reg3.LoadCache() {
+		t.Fatal("expected reg3.LoadCache() == true")
+	}
+	reloaded, err := reg3.Providers(ctx)
+	if err != nil {
+		t.Fatalf("reg3.Providers: %v", err)
+	}
+	if ad3.count() != 0 || len(reloaded) != 1 || len(reloaded[0].Models) != 2 || reloaded[0].DefaultModel != "claude-opus-5-0" {
+		t.Fatalf("expected reloaded cache with 2 models and default claude-opus-5-0, count=%d reloaded=%+v", ad3.count(), reloaded)
+	}
+
+	// 4. Corrupt cache file is ignored gracefully.
+	corruptPath := filepath.Join(t.TempDir(), "corrupt-cache.json")
+	if err := os.WriteFile(corruptPath, []byte("{not-valid-json"), 0o600); err != nil {
+		t.Fatalf("write corrupt cache: %v", err)
+	}
+	regCorrupt := NewRegistry(&countingCacheAdapter{id: "claude"})
+	regCorrupt.SetCachePath(corruptPath)
+	if regCorrupt.LoadCache() {
+		t.Fatal("expected LoadCache() == false for corrupt JSON file")
+	}
+}

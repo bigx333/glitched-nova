@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1430,5 +1431,139 @@ func TestServer_CaptainCreateFullFieldsAndAutoStart(t *testing.T) {
 	}
 	if unregCap.Title != "Captain" || unregCap.WorktreeMode != "scratch" {
 		t.Fatalf("unexpected scratch default captain: %+v", unregCap)
+	}
+}
+
+type probeCountingAdapter struct {
+	id     string
+	probes atomic.Int32
+	models []protocol.ModelInfo
+}
+
+func (a *probeCountingAdapter) DriverID() string { return a.id }
+
+func (a *probeCountingAdapter) Capabilities() protocol.ProviderCapabilities {
+	return protocol.ProviderCapabilities{Streaming: true}
+}
+
+func (a *probeCountingAdapter) Probe(_ context.Context) (protocol.ProviderInfo, error) {
+	a.probes.Add(1)
+	now := time.Now().UTC()
+	return protocol.ProviderInfo{
+		ID:            a.id,
+		Name:          "Test " + a.id,
+		Available:     true,
+		Authenticated: true,
+		DefaultModel:  "cached-model-1",
+		Capabilities:  a.Capabilities(),
+		Models:        a.models,
+		CheckedAt:     &now,
+	}, nil
+}
+
+func (a *probeCountingAdapter) Models(_ context.Context) ([]protocol.ModelInfo, error) {
+	return a.models, nil
+}
+
+func (a *probeCountingAdapter) StartSession(_ context.Context, _ provider.SessionRequest, _ *provider.TurnControl) (provider.Session, error) {
+	return nil, provider.ErrUnsupported
+}
+
+func TestServerLoadsProviderModelsCacheOnRestartWithoutProbing(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	dataDir := t.TempDir()
+	models := []protocol.ModelInfo{
+		{ID: "cached-model-1", ProviderID: "claude", Name: "Cached Model 1", Enabled: true},
+	}
+
+	// Boot #1: probe writes provider-models-cache.json to dataDir.
+	ad1 := &probeCountingAdapter{id: "claude", models: models}
+	srv1, err := server.New(server.Config{
+		DataDir:    dataDir,
+		ListenAddr: "127.0.0.1:0",
+		Registry:   provider.NewRegistry(ad1),
+		SkipLock:   true,
+	})
+	if err != nil {
+		t.Fatalf("srv1 New: %v", err)
+	}
+	if err := srv1.Start(ctx); err != nil {
+		t.Fatalf("srv1 Start: %v", err)
+	}
+	cli1, err := client.New(client.Options{StaticConfig: &protocol.BootstrapConfig{
+		HTTPURL:         srv1.URL(),
+		WSURL:           srv1.WSURL(),
+		Token:           srv1.Tokens().Full,
+		Scope:           protocol.ScopeFull,
+		ProtocolVersion: protocol.ProtocolVersion,
+	}})
+	if err != nil {
+		t.Fatalf("cli1 New: %v", err)
+	}
+	if err := cli1.Connect(ctx); err != nil {
+		t.Fatalf("cli1 Connect: %v", err)
+	}
+	res1, err := cli1.ProviderList(ctx)
+	if err != nil {
+		t.Fatalf("cli1 ProviderList: %v", err)
+	}
+	if len(res1.Providers) != 1 || len(res1.Providers[0].Models) != 1 {
+		t.Fatalf("unexpected boot 1 providers: %+v", res1.Providers)
+	}
+	_ = cli1.Close()
+	_ = srv1.Shutdown(ctx)
+
+	cachePath := filepath.Join(dataDir, "provider-models-cache.json")
+	if _, err := os.Stat(cachePath); err != nil {
+		t.Fatalf("expected daemon cache file %s to exist: %v", cachePath, err)
+	}
+
+	// Boot #2 on the same dataDir: loads provider-models-cache.json immediately and
+	// serves provider.list with ZERO calls to adapter.Probe().
+	ad2 := &probeCountingAdapter{id: "claude", models: models}
+	srv2, err := server.New(server.Config{
+		DataDir:    dataDir,
+		ListenAddr: "127.0.0.1:0",
+		Registry:   provider.NewRegistry(ad2),
+		SkipLock:   true,
+	})
+	if err != nil {
+		t.Fatalf("srv2 New: %v", err)
+	}
+	if err := srv2.Start(ctx); err != nil {
+		t.Fatalf("srv2 Start: %v", err)
+	}
+	t.Cleanup(func() {
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shutCancel()
+		_ = srv2.Shutdown(shutCtx)
+	})
+
+	cli2, err := client.New(client.Options{StaticConfig: &protocol.BootstrapConfig{
+		HTTPURL:         srv2.URL(),
+		WSURL:           srv2.WSURL(),
+		Token:           srv2.Tokens().Full,
+		Scope:           protocol.ScopeFull,
+		ProtocolVersion: protocol.ProtocolVersion,
+	}})
+	if err != nil {
+		t.Fatalf("cli2 New: %v", err)
+	}
+	if err := cli2.Connect(ctx); err != nil {
+		t.Fatalf("cli2 Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = cli2.Close() })
+
+	res2, err := cli2.ProviderList(ctx)
+	if err != nil {
+		t.Fatalf("cli2 ProviderList: %v", err)
+	}
+	if ad2.probes.Load() != 0 {
+		t.Fatalf("expected 0 live Probe() calls on cached boot, got %d", ad2.probes.Load())
+	}
+	if len(res2.Providers) != 1 || len(res2.Providers[0].Models) != 1 || res2.Providers[0].Models[0].ID != "cached-model-1" {
+		t.Fatalf("unexpected cached boot 2 providers: %+v", res2.Providers)
 	}
 }

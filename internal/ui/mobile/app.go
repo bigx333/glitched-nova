@@ -9,6 +9,7 @@ package mobile
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 	umobile "github.com/egoist/mygo/ui/mobile"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -39,6 +41,10 @@ type Shell struct {
 	ActiveThreadID string
 	ComposingNew   bool
 	LastThreadID   string
+
+	// Client data directory used for per-hub provider/model disk caching.
+	DataDir      string
+	cachedHubKey string
 
 	// Bottom sheet open flags.
 	ModelSheetOpen      bool
@@ -206,6 +212,49 @@ func (s *Shell) ensureMaps() {
 	}
 }
 
+// ProviderCachePath returns the per-hub provider/model cache file path when
+// DataDir is configured, or "" otherwise.
+func (s *Shell) ProviderCachePath() string {
+	if s == nil || strings.TrimSpace(s.DataDir) == "" {
+		return ""
+	}
+	return filepath.Join(strings.TrimSpace(s.DataDir), client.ClientModelsCacheFileName)
+}
+
+func mobileHubCacheKey(st *state.AppState) string {
+	if st == nil {
+		return client.LocalHubID
+	}
+	if id := strings.TrimSpace(st.ActiveHub.ID); id != "" {
+		return id
+	}
+	if addr := strings.TrimSpace(st.ActiveHub.Address); addr != "" {
+		return addr
+	}
+	return client.LocalHubID
+}
+
+// HydrateCachedProviders loads cached providers for the active hub from disk
+// and applies them to st via st.SetProviders so models are immediately ready
+// on Frame 1 / hub switch before network provider.list returns.
+func (s *Shell) HydrateCachedProviders(st *state.AppState) bool {
+	if s == nil || st == nil {
+		return false
+	}
+	cachePath := s.ProviderCachePath()
+	if cachePath == "" {
+		return false
+	}
+	hubKey := mobileHubCacheKey(st)
+	cached, ok := client.LoadProviderCache(cachePath, hubKey)
+	if !ok || len(cached) == 0 {
+		return false
+	}
+	st.SetProviders(cached)
+	s.cachedHubKey = hubKey
+	return true
+}
+
 // RootView renders the complete Glitched Nova mobile experience: either the
 // first-launch Hub pairing onboarding flow or the 4-tab navigation shell with
 // pushed thread detail screens and bottom sheets.
@@ -217,6 +266,12 @@ func RootView(c *ui.Context, st *state.AppState, s *Shell) ui.Element {
 		s = NewShell()
 	}
 	s.ensureMaps()
+	if s.DataDir != "" && !st.ProvidersLoaded {
+		if hk := mobileHubCacheKey(st); hk != s.cachedHubKey {
+			s.cachedHubKey = hk
+			s.HydrateCachedProviders(st)
+		}
+	}
 
 	dark := c.Theme().Dark
 	switch st.ThemeMode {
@@ -890,6 +945,7 @@ func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
 			s.HubPairSheetOpen = false
 		}
 		s.MachinesFetched = false
+		s.HydrateCachedProviders(st)
 		st.RefreshHubs()
 		refreshAll(st, s)
 	})
@@ -926,6 +982,7 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 		s.LastThreadID = ""
 		s.MachinesFetched = false
 		s.MessagesLoaded = make(map[string]bool)
+		s.HydrateCachedProviders(st)
 		st.RefreshHubs()
 		refreshAll(st, s)
 	})
@@ -1148,6 +1205,11 @@ func refreshAll(st *state.AppState, s *Shell) {
 
 		gotThreads, gotProjects, gotCaptains, gotProv, gotHosts, gotSBProv, gotSBList bool
 	)
+	cachePath := ""
+	if s != nil {
+		cachePath = s.ProviderCachePath()
+	}
+	hubKey := mobileHubCacheKey(st)
 	runBackend(st, func(ctx context.Context) error {
 		if r, err := st.Backend.ListThreads(ctx, protocol.ThreadListParams{IncludeSubagent: true}); err == nil {
 			threadsRes, gotThreads = r, true
@@ -1160,6 +1222,9 @@ func refreshAll(st *state.AppState, s *Shell) {
 		}
 		if r, err := st.Backend.ListProviders(ctx); err == nil {
 			provRes, gotProv = r, true
+			if cachePath != "" && len(r.Providers) > 0 {
+				_ = client.SaveProviderCache(cachePath, hubKey, r.Providers)
+			}
 		}
 		if err := st.Backend.Call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, &hostsRes); err == nil {
 			gotHosts = true

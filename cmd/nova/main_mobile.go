@@ -135,6 +135,7 @@ func main() {
 		st.Connection = state.ConnDisconnected
 
 		sh := mobile.NewShell()
+		sh.DataDir = dataDir
 		applyKeptMobileState(sh, kept)
 
 		hubMgr := NewMobileHubManager(MobileHubManagerOptions{

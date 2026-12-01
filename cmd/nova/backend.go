@@ -28,6 +28,8 @@ type clientBackend struct {
 	onTraySync            func()
 	dispatch              func(func())
 	cliUpdateInitialDelay time.Duration
+	providerCachePath     string
+	activeHubKey          string
 }
 
 var _ state.Backend = (*clientBackend)(nil)
@@ -83,6 +85,70 @@ func (b *clientBackend) SetDispatcher(fn func(func())) {
 	b.mu.Lock()
 	b.dispatch = fn
 	b.mu.Unlock()
+}
+
+// SetProviderCachePath sets the on-disk per-hub provider/model cache file path.
+func (b *clientBackend) SetProviderCachePath(path string) {
+	b.mu.Lock()
+	b.providerCachePath = strings.TrimSpace(path)
+	b.mu.Unlock()
+}
+
+// ProviderCachePath returns the configured on-disk provider cache file path.
+func (b *clientBackend) ProviderCachePath() string {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.providerCachePath
+}
+
+// SetActiveHubKey records the active hub identifier used to key cached providers.
+func (b *clientBackend) SetActiveHubKey(hubKey string) {
+	b.mu.Lock()
+	b.activeHubKey = strings.TrimSpace(hubKey)
+	b.mu.Unlock()
+}
+
+// HydrateCachedProviders loads cached providers for hubKey (or the active hub
+// key when hubKey is empty) from disk and applies them onto st so Frame 1
+// displays models immediately with ProvidersLoaded == true.
+func (b *clientBackend) HydrateCachedProviders(st *state.AppState, hubKey string) bool {
+	if b == nil || st == nil {
+		return false
+	}
+	b.mu.Lock()
+	path := b.providerCachePath
+	if k := strings.TrimSpace(hubKey); k != "" {
+		b.activeHubKey = k
+		hubKey = k
+	} else {
+		hubKey = b.activeHubKey
+	}
+	b.mu.Unlock()
+	if path == "" {
+		return false
+	}
+	cached, ok := client.LoadProviderCache(path, hubKey)
+	if !ok || len(cached) == 0 {
+		return false
+	}
+	b.dispatchUI(st, func() {
+		st.SetProviders(cached)
+	})
+	return true
+}
+
+func (b *clientBackend) saveProviderCache(providers []protocol.ProviderInfo) {
+	if b == nil || len(providers) == 0 {
+		return
+	}
+	b.mu.RLock()
+	path := b.providerCachePath
+	hubKey := b.activeHubKey
+	b.mu.RUnlock()
+	if path == "" {
+		return
+	}
+	_ = client.SaveProviderCache(path, hubKey, providers)
 }
 
 func (b *clientBackend) dispatchUI(st *state.AppState, fn func()) {
@@ -350,6 +416,9 @@ func (b *clientBackend) ListProviders(ctx context.Context) (protocol.ProviderLis
 	res, err := cli.ProviderList(ctx)
 	if err != nil || res == nil {
 		return protocol.ProviderListResult{}, err
+	}
+	if len(res.Providers) > 0 {
+		b.saveProviderCache(res.Providers)
 	}
 	return *res, nil
 }
@@ -928,6 +997,10 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 
 	if len(coreErrs) > 0 && !snap.hasProjects && !snap.hasThreads {
 		return errors.Join(coreErrs...)
+	}
+
+	if snap.hasProviders && len(snap.providers) > 0 {
+		b.saveProviderCache(snap.providers)
 	}
 
 	b.dispatchUI(st, func() {
@@ -1514,6 +1587,9 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 	case protocol.TableProviders:
 		res, err := cli.ProviderList(ctx)
 		if err == nil && res != nil {
+			if len(res.Providers) > 0 {
+				r.backend.saveProviderCache(res.Providers)
+			}
 			r.backend.dispatchUI(r.state, func() { r.state.SetProviders(res.Providers) })
 		}
 

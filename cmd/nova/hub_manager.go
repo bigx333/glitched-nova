@@ -98,6 +98,9 @@ func newHubManager(opts hubManagerOptions) *HubManager {
 	if httpCli == nil {
 		httpCli = &http.Client{Timeout: 15 * time.Second}
 	}
+	if opts.Backend != nil && strings.TrimSpace(opts.Paths.DataDir) != "" && opts.Backend.ProviderCachePath() == "" {
+		opts.Backend.SetProviderCachePath(filepath.Join(strings.TrimSpace(opts.Paths.DataDir), client.ClientModelsCacheFileName))
+	}
 	return &HubManager{
 		store:                  store,
 		backend:                opts.Backend,
@@ -110,9 +113,32 @@ func newHubManager(opts hubManagerOptions) *HubManager {
 	}
 }
 
+func hubCacheKey(id, address string) string {
+	id = strings.TrimSpace(id)
+	if id == "adhoc-remote" && strings.TrimSpace(address) != "" {
+		return strings.TrimSpace(address)
+	}
+	return id
+}
+
+func (m *HubManager) providerCachePath() string {
+	if m == nil {
+		return ""
+	}
+	if m.backend != nil {
+		if p := m.backend.ProviderCachePath(); p != "" {
+			return p
+		}
+	}
+	if dir := strings.TrimSpace(m.paths.DataDir); dir != "" {
+		return filepath.Join(dir, client.ClientModelsCacheFileName)
+	}
+	return ""
+}
+
 // LoadInitialProfiles reads saved hub profiles from disk and populates AppState
 // synchronously before the first UI frame so the top-bar pill and Settings reflect
-// the active hub immediately.
+// the active hub immediately, and hydrates cached providers/models on Frame 1.
 func (m *HubManager) LoadInitialProfiles() {
 	if m == nil || m.state == nil {
 		return
@@ -121,8 +147,23 @@ func (m *HubManager) LoadInitialProfiles() {
 	if err != nil {
 		return
 	}
+	activeAddr := ""
+	for _, h := range list {
+		if h.ID == activeID {
+			activeAddr = h.Address
+			break
+		}
+	}
+	cacheKey := hubCacheKey(activeID, activeAddr)
+	if m.backend != nil {
+		m.backend.SetActiveHubKey(cacheKey)
+	}
+	cachedProviders, hasCachedProviders := client.LoadProviderCache(m.providerCachePath(), cacheKey)
 	m.dispatchUI(func() {
 		m.state.ApplyHubProfiles(list, activeID)
+		if hasCachedProviders {
+			m.state.SetProviders(cachedProviders)
+		}
 	})
 }
 
@@ -365,12 +406,22 @@ func (m *HubManager) connectTargetLocked(ctx context.Context, target client.HubP
 		return nil
 	}(), target.ID)
 
+	cacheKey := hubCacheKey(target.ID, target.Address)
+	if m.backend != nil {
+		m.backend.SetActiveHubKey(cacheKey)
+	}
+	cachedProviders, hasCachedProviders := client.LoadProviderCache(m.providerCachePath(), cacheKey)
+
 	if m.state != nil {
 		m.dispatchUI(func() {
+			prevActiveID := m.state.ActiveHub.ID
 			if resetState {
 				m.state.ResetForHubSwitch()
 			}
 			m.state.ApplyHubProfiles(views, activeID)
+			if hasCachedProviders && (resetState || !m.state.ProvidersLoaded || prevActiveID != activeID) {
+				m.state.SetProviders(cachedProviders)
+			}
 		})
 	}
 

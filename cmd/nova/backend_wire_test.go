@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/cliupdate"
+	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
@@ -288,5 +290,121 @@ func TestClientBackendStageABWiring(t *testing.T) {
 
 	if len(stDisabled.CLIUpdates) != 0 || stDisabled.ShowCLIUpdatePopup {
 		t.Fatalf("expected initial CLI update check skipped when preference disabled, got popup=%v updates=%+v", stDisabled.ShowCLIUpdatePopup, stDisabled.CLIUpdates)
+	}
+}
+
+func TestDesktopProviderCacheStartupAndHydrateWithoutLoading(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// Start a real novad server with a stub provider that returns a fresh model.
+	daemonDataDir := t.TempDir()
+	claudeAdapter := &stubCLIAdapter{
+		id:         "claude",
+		binaryPath: "/usr/local/bin/claude",
+		version:    "2.0.0",
+	}
+	srv, err := server.New(server.Config{
+		DataDir:    daemonDataDir,
+		ListenAddr: "127.0.0.1:0",
+		Version:    "0.1.0-test",
+		Registry:   provider.NewRegistry(claudeAdapter),
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("server.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shutCancel()
+		_ = srv.Shutdown(shutCtx)
+	})
+
+	// Seed desktop client cache BEFORE startup so Frame 1 renders cached models immediately.
+	clientDataDir := t.TempDir()
+	cachePath := filepath.Join(clientDataDir, client.ClientModelsCacheFileName)
+	cachedLocal := []protocol.ProviderInfo{
+		{
+			ID:           "claude",
+			Name:         "Claude Code",
+			Available:    true,
+			DefaultModel: "claude-sonnet-4-6",
+			Models: []protocol.ModelInfo{
+				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Sonnet 4.6", Enabled: true},
+			},
+		},
+	}
+	if err := client.SaveProviderCache(cachePath, client.LocalHubID, cachedLocal); err != nil {
+		t.Fatalf("SaveProviderCache: %v", err)
+	}
+
+	paths, err := lifecycle.ResolvePaths(lifecycle.PathConfig{DataDir: clientDataDir, EphemeralPort: true})
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+
+	backend := newClientBackend(nil)
+	backend.SetProviderCachePath(cachePath)
+	st := state.NewAppState(backend)
+	st.Sound.SetMuted(true)
+
+	var (
+		mu             sync.Mutex
+		sawLoadingTrue bool
+	)
+	backend.SetDispatcher(func(fn func()) {
+		mu.Lock()
+		defer mu.Unlock()
+		fn()
+		if st.ProvidersLoading {
+			sawLoadingTrue = true
+		}
+	})
+
+	bootCfg := protocol.BootstrapConfig{
+		HTTPURL:         srv.URL(),
+		WSURL:           srv.WSURL(),
+		Token:           srv.Tokens().Full,
+		Scope:           protocol.ScopeFull,
+		ProtocolVersion: protocol.ProtocolVersion,
+	}
+	hubMgr := newHubManager(hubManagerOptions{
+		Backend: backend,
+		State:   st,
+		Paths:   paths,
+		BuildID: "test-cache",
+		LocalBootstrapOverride: func(context.Context) (protocol.BootstrapConfig, error) {
+			return bootCfg, nil
+		},
+	})
+	t.Cleanup(func() { hubMgr.Close(false) })
+
+	// 1. LoadInitialProfiles synchronously populates st.Providers from disk cache before network connects.
+	hubMgr.LoadInitialProfiles()
+	mu.Lock()
+	if !st.ProvidersLoaded || st.ProvidersLoading || len(st.Models) != 1 || st.Models[0].ID != "claude-sonnet-4-6" {
+		mu.Unlock()
+		t.Fatalf("expected cached local providers before network, loaded=%v loading=%v models=%+v",
+			st.ProvidersLoaded, st.ProvidersLoading, st.Models)
+	}
+	mu.Unlock()
+
+	// 2. HubManager.Start connects & hydrates live without ever setting ProvidersLoading = true.
+	if err := hubMgr.Start(ctx, nil); err != nil {
+		t.Fatalf("hubMgr.Start: %v", err)
+	}
+	mu.Lock()
+	if sawLoadingTrue {
+		mu.Unlock()
+		t.Fatal("expected ProvidersLoading to remain false throughout startup & hydration")
+	}
+	mu.Unlock()
+
+	// 3. Verify fresh daemon providers were saved to client-models-cache.json.
+	persisted, ok := client.LoadProviderCache(cachePath, client.LocalHubID)
+	if !ok || len(persisted) == 0 || persisted[0].ID != "claude" || persisted[0].Version != "2.0.0" {
+		t.Fatalf("expected refreshed daemon provider saved to client cache, got (%+v, %v)", persisted, ok)
 	}
 }

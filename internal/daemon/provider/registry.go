@@ -1,14 +1,27 @@
 package provider
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"glitched-nova/internal/protocol"
 )
+
+const providerCacheVersion = 1
+
+type providerCacheFile struct {
+	Version   int                     `json:"version"`
+	UpdatedAt time.Time               `json:"updatedAt"`
+	Providers []protocol.ProviderInfo `json:"providers"`
+}
 
 type modelFlagOverride struct {
 	enabled  *bool
@@ -24,11 +37,14 @@ type refreshFlight struct {
 // Registry manages registered CLI provider adapters, caches passive probe
 // results, aggregates model catalogs, and resolves adapters by driver ID.
 type Registry struct {
-	mu       sync.RWMutex
-	adapters map[string]ProviderAdapter
-	probes   map[string]protocol.ProviderInfo
-	flags    map[string]modelFlagOverride // key: providerID + "\x00" + modelID
-	inFlight *refreshFlight
+	mu          sync.RWMutex
+	cacheMu     sync.Mutex
+	adapters    map[string]ProviderAdapter
+	probes      map[string]protocol.ProviderInfo
+	flags       map[string]modelFlagOverride // key: providerID + "\x00" + modelID
+	inFlight    *refreshFlight
+	cachePath   string
+	cacheLoaded bool
 }
 
 // NewRegistry creates a Registry initialized with the given adapters.
@@ -55,6 +71,84 @@ func NewDefaultRegistry() *Registry {
 	)
 }
 
+// SetCachePath configures the on-disk JSON cache file path used to persist
+// discovered providers and models across daemon restarts.
+func (r *Registry) SetCachePath(path string) {
+	r.mu.Lock()
+	r.cachePath = strings.TrimSpace(path)
+	r.mu.Unlock()
+}
+
+// LoadCache reads the on-disk provider/model cache configured by SetCachePath
+// and populates cached probe entries ONLY for currently registered adapters
+// (leaving model flag overrides intact). Missing or corrupt files are ignored.
+// It returns true when at least one registered provider was loaded.
+func (r *Registry) LoadCache() bool {
+	r.cacheMu.Lock()
+	defer r.cacheMu.Unlock()
+
+	r.mu.RLock()
+	path := r.cachePath
+	r.mu.RUnlock()
+	if path == "" {
+		return false
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return false
+	}
+
+	var cf providerCacheFile
+	if err := json.Unmarshal(raw, &cf); err != nil {
+		return false
+	}
+	if cf.Version != providerCacheVersion || len(cf.Providers) == 0 {
+		return false
+	}
+
+	r.mu.Lock()
+	loaded := 0
+	for _, p := range cf.Providers {
+		id := strings.TrimSpace(p.ID)
+		if id == "" {
+			continue
+		}
+		if _, ok := r.adapters[id]; !ok {
+			continue
+		}
+		p.ID = id
+		r.probes[id] = cloneProviderInfo(p)
+		loaded++
+	}
+	if loaded > 0 {
+		r.cacheLoaded = true
+	}
+	r.mu.Unlock()
+	return loaded > 0
+}
+
+// saveCache persists the current probed provider snapshot atomically (0600)
+// when cachePath is configured and at least one provider has been probed.
+func (r *Registry) saveCache() error {
+	r.cacheMu.Lock()
+	defer r.cacheMu.Unlock()
+
+	r.mu.RLock()
+	path := r.cachePath
+	if path == "" || len(r.probes) == 0 {
+		r.mu.RUnlock()
+		return nil
+	}
+	providers := r.rawProbesSnapshotLocked()
+	r.mu.RUnlock()
+
+	if len(providers) == 0 {
+		return nil
+	}
+	return writeProviderCacheAtomic(path, providers)
+}
+
 // Register adds or replaces an adapter in the registry and invalidates its cached probe.
 func (r *Registry) Register(adapter ProviderAdapter) {
 	if adapter == nil {
@@ -65,6 +159,7 @@ func (r *Registry) Register(adapter ProviderAdapter) {
 	defer r.mu.Unlock()
 	r.adapters[id] = adapter
 	delete(r.probes, id)
+	r.cacheLoaded = false
 }
 
 // Get resolves a registered ProviderAdapter by driverID.
@@ -169,9 +264,48 @@ func (r *Registry) runRefresh(ctx context.Context, adapters []ProviderAdapter) (
 	for _, res := range results {
 		r.probes[res.id] = res.info
 	}
+	r.cacheLoaded = false
 	out := r.snapshotProvidersLocked()
 	r.mu.Unlock()
+	if len(out) > 0 {
+		_ = r.saveCache()
+	}
 	return out, nil
+}
+
+func cloneProviderInfo(p protocol.ProviderInfo) protocol.ProviderInfo {
+	if p.CheckedAt != nil {
+		ts := *p.CheckedAt
+		p.CheckedAt = &ts
+	}
+	if len(p.Capabilities.PermissionModes) > 0 {
+		pm := make([]string, len(p.Capabilities.PermissionModes))
+		copy(pm, p.Capabilities.PermissionModes)
+		p.Capabilities.PermissionModes = pm
+	}
+	if len(p.Capabilities.EffortLevels) > 0 {
+		el := make([]string, len(p.Capabilities.EffortLevels))
+		copy(el, p.Capabilities.EffortLevels)
+		p.Capabilities.EffortLevels = el
+	}
+	if len(p.Models) > 0 {
+		models := make([]protocol.ModelInfo, len(p.Models))
+		for i, m := range p.Models {
+			if len(m.Speeds) > 0 {
+				sp := make([]protocol.ModelSpeed, len(m.Speeds))
+				copy(sp, m.Speeds)
+				m.Speeds = sp
+			}
+			if len(m.Tags) > 0 {
+				tg := make([]string, len(m.Tags))
+				copy(tg, m.Tags)
+				m.Tags = tg
+			}
+			models[i] = m
+		}
+		p.Models = models
+	}
+	return p
 }
 
 func cloneProviderInfos(in []protocol.ProviderInfo) []protocol.ProviderInfo {
@@ -180,12 +314,7 @@ func cloneProviderInfos(in []protocol.ProviderInfo) []protocol.ProviderInfo {
 	}
 	out := make([]protocol.ProviderInfo, len(in))
 	for i, p := range in {
-		if len(p.Models) > 0 {
-			models := make([]protocol.ModelInfo, len(p.Models))
-			copy(models, p.Models)
-			p.Models = models
-		}
-		out[i] = p
+		out[i] = cloneProviderInfo(p)
 	}
 	return out
 }
@@ -214,6 +343,9 @@ func (r *Registry) ProbeOne(ctx context.Context, driverID string) (protocol.Prov
 	r.probes[adapter.DriverID()] = info
 	enriched := r.applyFlagsToProviderLocked(info)
 	r.mu.Unlock()
+	if probeErr == nil {
+		_ = r.saveCache()
+	}
 	return enriched, probeErr
 }
 
@@ -230,7 +362,7 @@ func (r *Registry) Providers(ctx context.Context) ([]protocol.ProviderInfo, erro
 			}
 		}
 	}
-	if !needsRefresh {
+	if !needsRefresh || (r.cacheLoaded && len(r.probes) > 0) {
 		out := r.snapshotProvidersLocked()
 		r.mu.RUnlock()
 		return out, nil
@@ -315,7 +447,7 @@ type cachedModelProvider interface {
 	CachedModels() ([]protocol.ModelInfo, string)
 }
 
-func (r *Registry) snapshotProvidersLocked() []protocol.ProviderInfo {
+func (r *Registry) rawProbesSnapshotLocked() []protocol.ProviderInfo {
 	ids := make([]string, 0, len(r.adapters))
 	for id := range r.adapters {
 		ids = append(ids, id)
@@ -332,10 +464,67 @@ func (r *Registry) snapshotProvidersLocked() []protocol.ProviderInfo {
 					}
 				}
 			}
-			out = append(out, r.applyFlagsToProviderLocked(info))
+			out = append(out, cloneProviderInfo(info))
 		}
 	}
 	return out
+}
+
+func (r *Registry) snapshotProvidersLocked() []protocol.ProviderInfo {
+	raw := r.rawProbesSnapshotLocked()
+	out := make([]protocol.ProviderInfo, 0, len(raw))
+	for _, info := range raw {
+		out = append(out, r.applyFlagsToProviderLocked(info))
+	}
+	return out
+}
+
+func writeProviderCacheAtomic(path string, providers []protocol.ProviderInfo) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create provider cache dir %s: %w", dir, err)
+	}
+	payload := providerCacheFile{
+		Version:   providerCacheVersion,
+		UpdatedAt: time.Now().UTC(),
+		Providers: providers,
+	}
+	raw, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal provider cache: %w", err)
+	}
+	raw = append(raw, '\n')
+
+	tmp, err := os.CreateTemp(dir, ".provider-models-cache-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create provider cache temp file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		cleanup()
+		return fmt.Errorf("write provider cache temp file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return fmt.Errorf("sync provider cache temp file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("close provider cache temp file: %w", err)
+	}
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("chmod provider cache temp file: %w", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("rename provider cache temp file: %w", err)
+	}
+	return nil
 }
 
 func (r *Registry) applyFlagsToProviderLocked(info protocol.ProviderInfo) protocol.ProviderInfo {

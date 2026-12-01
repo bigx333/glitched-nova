@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -123,6 +124,7 @@ type MobileHubManagerOptions struct {
 // It connects exclusively to remote Mac or VPS novad hubs over HTTP/WS and
 // never imports, spawns, or manages a local daemon.
 type MobileHubManager struct {
+	dataDir    string
 	store      *client.HubStore
 	backend    *clientBackend
 	state      *state.AppState
@@ -141,16 +143,21 @@ var _ state.HubController = (*MobileHubManager)(nil)
 // NewMobileHubManager constructs a remote-only hub manager backed by HubStore
 // and native mobile secrets (Keystore/Keychain with file fallback).
 func NewMobileHubManager(opts MobileHubManagerOptions) *MobileHubManager {
+	dataDir := strings.TrimSpace(opts.DataDir)
 	store := opts.Store
 	if store == nil {
-		secretStore := newMobileHubSecretStore(opts.DataDir, opts.AllowKeychain)
-		store = client.NewHubStore(opts.DataDir, secretStore)
+		secretStore := newMobileHubSecretStore(dataDir, opts.AllowKeychain)
+		store = client.NewHubStore(dataDir, secretStore)
 	}
 	httpCli := opts.HTTPClient
 	if httpCli == nil {
 		httpCli = &http.Client{Timeout: 15 * time.Second}
 	}
+	if opts.Backend != nil && dataDir != "" && opts.Backend.ProviderCachePath() == "" {
+		opts.Backend.SetProviderCachePath(filepath.Join(dataDir, client.ClientModelsCacheFileName))
+	}
 	return &MobileHubManager{
+		dataDir:    dataDir,
 		store:      store,
 		backend:    opts.Backend,
 		state:      opts.State,
@@ -158,8 +165,24 @@ func NewMobileHubManager(opts MobileHubManagerOptions) *MobileHubManager {
 	}
 }
 
+func (m *MobileHubManager) providerCachePath() string {
+	if m == nil {
+		return ""
+	}
+	if m.backend != nil {
+		if p := m.backend.ProviderCachePath(); p != "" {
+			return p
+		}
+	}
+	if m.dataDir != "" {
+		return filepath.Join(m.dataDir, client.ClientModelsCacheFileName)
+	}
+	return ""
+}
+
 // LoadInitialProfiles reads saved remote hub profiles from disk and populates
-// AppState synchronously before the first UI frame.
+// AppState synchronously before the first UI frame, including any cached
+// provider/model catalog for the active hub.
 func (m *MobileHubManager) LoadInitialProfiles() {
 	if m == nil || m.state == nil {
 		return
@@ -168,8 +191,21 @@ func (m *MobileHubManager) LoadInitialProfiles() {
 	if err != nil {
 		return
 	}
+	var (
+		cachedProviders    []protocol.ProviderInfo
+		hasCachedProviders bool
+	)
+	if activeID != "" {
+		if m.backend != nil {
+			m.backend.SetActiveHubKey(activeID)
+		}
+		cachedProviders, hasCachedProviders = client.LoadProviderCache(m.providerCachePath(), activeID)
+	}
 	m.dispatchUI(func() {
 		m.applyMobileHubViewsOnUI(views, activeID)
+		if hasCachedProviders {
+			m.state.SetProviders(cachedProviders)
+		}
 	})
 }
 
@@ -513,12 +549,20 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 	m.connMu.Unlock()
 
 	views, activeID := m.snapshotRemoteViewsLocked(target.ID)
+	if m.backend != nil {
+		m.backend.SetActiveHubKey(target.ID)
+	}
+	cachedProviders, hasCachedProviders := client.LoadProviderCache(m.providerCachePath(), target.ID)
 	if m.state != nil {
 		m.dispatchUI(func() {
+			prevActiveID := m.state.ActiveHub.ID
 			if resetState {
 				m.state.ResetForHubSwitch()
 			}
 			m.applyMobileHubViewsOnUI(views, activeID)
+			if hasCachedProviders && (resetState || !m.state.ProvidersLoaded || prevActiveID != activeID) {
+				m.state.SetProviders(cachedProviders)
+			}
 		})
 	}
 

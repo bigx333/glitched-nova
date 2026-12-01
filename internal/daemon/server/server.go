@@ -22,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"testing"
 	"time"
 
 	"github.com/coder/websocket"
@@ -207,6 +208,8 @@ type Server struct {
 	cliUpdating  map[string]chan struct{}
 	cliRunUpdate func(ctx context.Context, command, env []string) (string, error)
 
+	providersLoadedFromCache bool
+
 	bgCancel context.CancelFunc
 	serveWG  sync.WaitGroup
 }
@@ -247,6 +250,11 @@ func New(cfg Config) (*Server, error) {
 	reg := cfg.Registry
 	if reg == nil {
 		reg = provider.NewDefaultRegistry()
+	}
+	var providersLoadedFromCache bool
+	if cfg.DataDir != "" && reg != nil {
+		reg.SetCachePath(filepath.Join(cfg.DataDir, "provider-models-cache.json"))
+		providersLoadedFromCache = reg.LoadCache()
 	}
 	gitRunner := cfg.Git
 	if gitRunner == nil {
@@ -380,9 +388,10 @@ func New(cfg Config) (*Server, error) {
 		termLanes:        make(map[string]*terminalLane),
 		prViewed:         make(map[string]map[string]bool),
 		importCandidates: make(map[string]protocol.ImportCandidate),
-		cliChecker:       cliChecker,
-		cliUpdating:      make(map[string]chan struct{}),
-		cliRunUpdate:     cfg.CLIRunUpdate,
+		cliChecker:               cliChecker,
+		cliUpdating:              make(map[string]chan struct{}),
+		cliRunUpdate:             cfg.CLIRunUpdate,
+		providersLoadedFromCache: providersLoadedFromCache,
 	}
 
 	hostMgr := cfg.Hosts
@@ -548,17 +557,34 @@ func (s *Server) Start(ctx context.Context) error {
 		_ = s.httpServer.Serve(ln)
 	}()
 
-	// Warm provider & live CLI model discovery asynchronously on boot so the
-	// first UI connection receives discovered models immediately (or via CDC hint).
-	s.serveWG.Add(1)
-	go func() {
-		defer s.serveWG.Done()
-		probeCtx, cancel := context.WithTimeout(bgCtx, 25*time.Second)
-		defer cancel()
-		if _, err := s.registry.Providers(probeCtx); err == nil && bgCtx.Err() == nil {
-			s.engine.EmitHint(bgCtx, protocol.TableProviders, protocol.HintUpdate, "providers", protocol.HintScopes{})
+	// Warm or refresh provider & live CLI model discovery asynchronously on boot.
+	// When providers were loaded from disk cache, serve them immediately and refresh
+	// live in the background (skipped under testing.Testing() to avoid CLI spawns in unit tests).
+	if s.providersLoadedFromCache {
+		if !testing.Testing() {
+			s.serveWG.Add(1)
+			go func() {
+				defer s.serveWG.Done()
+				probeCtx, cancel := context.WithTimeout(bgCtx, 25*time.Second)
+				defer cancel()
+				before, _ := s.registry.Providers(probeCtx)
+				after, err := s.registry.Refresh(probeCtx)
+				if err == nil && bgCtx.Err() == nil && !providerSnapshotsEqual(before, after) {
+					s.engine.EmitHint(bgCtx, protocol.TableProviders, protocol.HintUpdate, "all", protocol.HintScopes{})
+				}
+			}()
 		}
-	}()
+	} else {
+		s.serveWG.Add(1)
+		go func() {
+			defer s.serveWG.Done()
+			probeCtx, cancel := context.WithTimeout(bgCtx, 25*time.Second)
+			defer cancel()
+			if _, err := s.registry.Providers(probeCtx); err == nil && bgCtx.Err() == nil {
+				s.engine.EmitHint(bgCtx, protocol.TableProviders, protocol.HintUpdate, "providers", protocol.HintScopes{})
+			}
+		}()
+	}
 
 	// Activate outbox workers (resuming replay_safe effects) and cron scheduler
 	// AFTER /healthz is ready.
@@ -576,6 +602,22 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+func providerSnapshotsEqual(a, b []protocol.ProviderInfo) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	norm := func(in []protocol.ProviderInfo) []byte {
+		cp := make([]protocol.ProviderInfo, len(in))
+		copy(cp, in)
+		for i := range cp {
+			cp[i].CheckedAt = nil
+		}
+		raw, _ := json.Marshal(cp)
+		return raw
+	}
+	return bytes.Equal(norm(a), norm(b))
 }
 
 func (s *Server) runSkillAutoUpdater(ctx context.Context) {
