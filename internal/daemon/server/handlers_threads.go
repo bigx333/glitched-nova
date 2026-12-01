@@ -957,7 +957,38 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return nil, err
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, p)
+			var (
+				host               protocol.Host
+				isEphemeralSandbox bool
+			)
+			if s.hosts != nil {
+				if h, herr := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID}); herr == nil {
+					host = h
+					isEphemeralSandbox = isEphemeralSandboxHost(h)
+				}
+			}
+
+			res, perr := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, p)
+			if perr != nil {
+				if !isEphemeralSandbox {
+					return nil, perr
+				}
+				s.forgetRemoteThread(p.ID)
+				if s.countRemoteThreadsForHost(hostID) == 0 {
+					s.teardownEphemeralSandboxHost(ctx, host)
+				}
+				s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, p.ID, protocol.HintScopes{
+					HostID:   hostID,
+					ThreadID: p.ID,
+				})
+				return protocol.OKResult{OK: true}, nil
+			}
+
+			s.forgetRemoteThread(p.ID)
+			if isEphemeralSandbox && s.remainingThreadsOnHost(ctx, hostID, p.ID) == 0 {
+				s.teardownEphemeralSandboxHost(ctx, host)
+			}
+			return res, nil
 		}
 		th, _ := s.store.GetThread(ctx, p.ID)
 		_ = s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: p.ID, Teardown: true})
@@ -984,6 +1015,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, err
 			}
 			remote.HostID = hostID
+			if p.Value {
+				s.maybeStopIdleEphemeralSandbox(ctx, hostID)
+			}
 			return remote, nil
 		}
 		th, err := s.store.SetThreadArchived(ctx, p.ID, p.Value)

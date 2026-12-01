@@ -29,22 +29,36 @@ import (
 // mockSandboxAdapter implements sandbox.Adapter, sandbox.Forker, and sandbox.Snapshotter
 // for deterministic E2E server tests without external network or Docker dependencies.
 type mockSandboxAdapter struct {
-	mu           sync.Mutex
-	providerID   protocol.SandboxProviderID
-	targetServer *server.Server
-	sandboxes    map[string]protocol.SandboxInstance
-	snapshots    []protocol.SandboxSnapshot
-	startCalls   atomic.Int32
-	stopCalls    atomic.Int32
-	nextSeq      int
+	mu               sync.Mutex
+	providerID       protocol.SandboxProviderID
+	targetServer     *server.Server
+	targetServers    []*server.Server
+	sandboxTargets   map[string]*server.Server
+	sandboxes        map[string]protocol.SandboxInstance
+	snapshots        []protocol.SandboxSnapshot
+	startCalls       atomic.Int32
+	stopCalls        atomic.Int32
+	deleteCalls      atomic.Int32
+	execCalls        atomic.Int32
+	deletedIDs       []string
+	lastCreateParams protocol.SandboxCreateParams
+	nextSeq          int
 }
 
 func newMockSandboxAdapter(providerID protocol.SandboxProviderID, target *server.Server) *mockSandboxAdapter {
 	return &mockSandboxAdapter{
-		providerID:   providerID,
-		targetServer: target,
-		sandboxes:    make(map[string]protocol.SandboxInstance),
+		providerID:     providerID,
+		targetServer:   target,
+		sandboxTargets: make(map[string]*server.Server),
+		sandboxes:      make(map[string]protocol.SandboxInstance),
 	}
+}
+
+func (m *mockSandboxAdapter) targetForSandboxLocked(id string) *server.Server {
+	if srv, ok := m.sandboxTargets[id]; ok && srv != nil {
+		return srv
+	}
+	return m.targetServer
 }
 
 func (m *mockSandboxAdapter) ID() protocol.SandboxProviderID { return m.providerID }
@@ -94,6 +108,7 @@ func (m *mockSandboxAdapter) ValidateCredentials(_ context.Context, creds map[st
 func (m *mockSandboxAdapter) Create(_ context.Context, _ map[string]string, params protocol.SandboxCreateParams) (protocol.SandboxInstance, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.lastCreateParams = params
 	m.nextSeq++
 	id := fmt.Sprintf("sbx-%d", m.nextSeq)
 	name := strings.TrimSpace(params.Name)
@@ -103,6 +118,15 @@ func (m *mockSandboxAdapter) Create(_ context.Context, _ map[string]string, para
 	size := params.Size
 	if size == "" {
 		size = "default"
+	}
+	target := m.targetServer
+	if len(m.targetServers) > 0 {
+		target = m.targetServers[0]
+		m.targetServers = m.targetServers[1:]
+		if m.sandboxTargets == nil {
+			m.sandboxTargets = make(map[string]*server.Server)
+		}
+		m.sandboxTargets[id] = target
 	}
 	now := time.Now().UTC()
 	inst := protocol.SandboxInstance{
@@ -119,9 +143,9 @@ func (m *mockSandboxAdapter) Create(_ context.Context, _ map[string]string, para
 		CreatedAt:  now,
 		UpdatedAt:  now,
 	}
-	if m.targetServer != nil {
-		inst.HTTPURL = m.targetServer.URL()
-		inst.WSURL = m.targetServer.WSURL()
+	if target != nil {
+		inst.HTTPURL = target.URL()
+		inst.WSURL = target.WSURL()
 	}
 	m.sandboxes[id] = inst
 	return inst, nil
@@ -176,8 +200,10 @@ func (m *mockSandboxAdapter) Stop(_ context.Context, _ map[string]string, id str
 }
 
 func (m *mockSandboxAdapter) Delete(_ context.Context, _ map[string]string, id string) error {
+	m.deleteCalls.Add(1)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.deletedIDs = append(m.deletedIDs, id)
 	if _, ok := m.sandboxes[id]; !ok {
 		return sandbox.ErrSandboxNotFound
 	}
@@ -186,6 +212,7 @@ func (m *mockSandboxAdapter) Delete(_ context.Context, _ map[string]string, id s
 }
 
 func (m *mockSandboxAdapter) Exec(_ context.Context, _ map[string]string, id string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+	m.execCalls.Add(1)
 	m.mu.Lock()
 	_, ok := m.sandboxes[id]
 	m.mu.Unlock()
@@ -201,19 +228,20 @@ func (m *mockSandboxAdapter) Exec(_ context.Context, _ map[string]string, id str
 func (m *mockSandboxAdapter) Endpoint(_ context.Context, _ map[string]string, id string, _ int) (sandbox.EndpointInfo, error) {
 	m.mu.Lock()
 	_, ok := m.sandboxes[id]
+	target := m.targetForSandboxLocked(id)
 	m.mu.Unlock()
 	if !ok {
 		return sandbox.EndpointInfo{}, sandbox.ErrSandboxNotFound
 	}
-	if m.targetServer == nil {
+	if target == nil {
 		return sandbox.EndpointInfo{}, errors.New("no target server configured")
 	}
 	return sandbox.EndpointInfo{
 		Transport: sandbox.EndpointDirect,
-		HTTPURL:   m.targetServer.URL(),
-		WSURL:     m.targetServer.WSURL(),
+		HTTPURL:   target.URL(),
+		WSURL:     target.WSURL(),
 		Headers: map[string]string{
-			"X-Nova-Token": m.targetServer.Tokens().Full,
+			"X-Nova-Token": target.Tokens().Full,
 		},
 	}, nil
 }
@@ -1114,5 +1142,454 @@ func TestSandboxCreateWaitsForRunningAndSurfacesBootstrapFailure(t *testing.T) {
 	}
 	if !foundBroken {
 		t.Fatalf("expected failed-bootstrap sandbox to be persisted in store, got %+v", listed.Sandboxes)
+	}
+}
+
+func TestSandboxCreateEphemeralFailureCleansUpRemoteAndStore(t *testing.T) {
+	restorePoll := server.SetSandboxWaitPollIntervalForTest(10 * time.Millisecond)
+	t.Cleanup(restorePoll)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	peer := startTestServer(t)
+	adapter := &startingSandboxAdapter{
+		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		pollsBeforeReady:   1,
+		failExec:           true,
+	}
+
+	hubDir := t.TempDir()
+	sbSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
+		DataDir:         hubDir,
+		DisableKeychain: true,
+		DisableEnv:      true,
+	})
+	sbReg := sandbox.NewRegistry(sbSecrets, adapter)
+	hub, err := server.New(server.Config{
+		DataDir:    hubDir,
+		ListenAddr: "127.0.0.1:0",
+		Version:    "0.2.0-hub",
+		Registry:   provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes:  sbReg,
+	})
+	if err != nil {
+		t.Fatalf("hub server.New: %v", err)
+	}
+	if err := hub.Start(ctx); err != nil {
+		t.Fatalf("hub server.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+
+	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	if _, err := cli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		APIKey:     "boat_live_ephemeral_test_1234",
+	}); err != nil {
+		t.Fatalf("SandboxSetCredentials: %v", err)
+	}
+
+	dummyBin := filepath.Join(t.TempDir(), "novad-linux-amd64")
+	if err := os.WriteFile(dummyBin, []byte("FAKE-NOVAD-BIN"), 0o755); err != nil {
+		t.Fatalf("write dummy novad bin: %v", err)
+	}
+	t.Setenv("NOVA_LINUX_NOVAD_BIN", dummyBin)
+
+	// 1. Ephemeral bootstrap failure: deletes remote sandbox, persists NO sandbox/host rows, returns clear error.
+	_, bootErr := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		Name:       "ephemeral-broken-bootstrap",
+		Ephemeral:  true,
+	})
+	if bootErr == nil {
+		t.Fatalf("expected ephemeral SandboxCreate to fail when BootstrapNovad fails")
+	}
+	if !strings.Contains(bootErr.Error(), "failed to set up novad") || !strings.Contains(bootErr.Error(), "novad launch exploded") {
+		t.Fatalf("expected clear bootstrap error with diagnostic, got: %v", bootErr)
+	}
+	if adapter.deleteCalls.Load() != 1 {
+		t.Fatalf("expected adapter.Delete to be called once on ephemeral bootstrap failure, got %d", adapter.deleteCalls.Load())
+	}
+	if listed, err := cli.SandboxList(ctx, protocol.SandboxListParams{ProviderID: protocol.SandboxProviderBoat}); err != nil || len(listed.Sandboxes) != 0 {
+		t.Fatalf("expected 0 persisted sandboxes after ephemeral bootstrap failure, got %+v err=%v", listed, err)
+	}
+	if hostsRes, err := cli.HostList(ctx, protocol.HostListParams{}); err != nil || len(hostsRes.Hosts) != 1 || !hostsRes.Hosts[0].IsLocal {
+		t.Fatalf("expected only local host after ephemeral bootstrap failure, got %+v err=%v", hostsRes, err)
+	}
+	if _, statErr := os.Stat(filepath.Join(hubDir, "host-secrets.json")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected no persisted host secrets after ephemeral failure, statErr=%v", statErr)
+	}
+
+	// 2. Ephemeral waitForSandboxRunning failure also cleans up remote sandbox and leaves no rows.
+	adapter.failExec = false
+	adapter.terminalState = sandbox.StateError
+	adapter.getCalls.Store(0)
+
+	_, waitErr := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		Name:       "ephemeral-boot-crash",
+		Ephemeral:  true,
+	})
+	if waitErr == nil {
+		t.Fatalf("expected ephemeral SandboxCreate to fail when sandbox enters error state")
+	}
+	if !strings.Contains(waitErr.Error(), "failed to reach running state") || !strings.Contains(waitErr.Error(), "vm boot crashed") {
+		t.Fatalf("expected clear wait failure error, got: %v", waitErr)
+	}
+	if adapter.deleteCalls.Load() != 2 {
+		t.Fatalf("expected adapter.Delete to be called for crashed ephemeral sandbox, got %d", adapter.deleteCalls.Load())
+	}
+	if listed, err := cli.SandboxList(ctx, protocol.SandboxListParams{ProviderID: protocol.SandboxProviderBoat}); err != nil || len(listed.Sandboxes) != 0 {
+		t.Fatalf("expected 0 persisted sandboxes after ephemeral wait failure, got %+v err=%v", listed, err)
+	}
+	if hostsRes, err := cli.HostList(ctx, protocol.HostListParams{}); err != nil || len(hostsRes.Hosts) != 1 || !hostsRes.Hosts[0].IsLocal {
+		t.Fatalf("expected only local host after ephemeral wait failure, got %+v err=%v", hostsRes, err)
+	}
+
+	// 3. Server SkipSandboxBootstrap forwards SkipBootstrap: true on params passed to adapter.Create.
+	skipAdapter := newMockSandboxAdapter(protocol.SandboxProviderBoat, peer)
+	skipHubDir := t.TempDir()
+	skipSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
+		DataDir:         skipHubDir,
+		DisableKeychain: true,
+		DisableEnv:      true,
+	})
+	skipHub, err := server.New(server.Config{
+		DataDir:              skipHubDir,
+		ListenAddr:           "127.0.0.1:0",
+		Version:              "0.2.0-hub",
+		Registry:             provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes:            sandbox.NewRegistry(skipSecrets, skipAdapter),
+		SkipSandboxBootstrap: true,
+	})
+	if err != nil {
+		t.Fatalf("skipHub server.New: %v", err)
+	}
+	if err := skipHub.Start(ctx); err != nil {
+		t.Fatalf("skipHub server.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = skipHub.Shutdown(context.Background()) })
+
+	skipCli := newConnectedClient(t, skipHub, skipHub.Tokens().Full, protocol.ScopeFull)
+	if _, err := skipCli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		APIKey:     "boat_live_skip_test_1234",
+	}); err != nil {
+		t.Fatalf("skipCli SandboxSetCredentials: %v", err)
+	}
+	if _, err := skipCli.SandboxCreate(ctx, protocol.SandboxCreateParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		Name:       "skip-bootstrap-box",
+	}); err != nil {
+		t.Fatalf("skipCli SandboxCreate: %v", err)
+	}
+	skipAdapter.mu.Lock()
+	forwardedSkip := skipAdapter.lastCreateParams.SkipBootstrap
+	skipAdapter.mu.Unlock()
+	if !forwardedSkip {
+		t.Fatalf("expected SkipSandboxBootstrap=true to set SkipBootstrap=true on create params passed to registry")
+	}
+	if skipAdapter.execCalls.Load() != 0 {
+		t.Fatalf("expected no BootstrapNovad Exec calls when SkipSandboxBootstrap=true, got %d", skipAdapter.execCalls.Load())
+	}
+}
+
+func TestEphemeralSandbox_ThreadDeleteTeardownAndNonEphemeralPreservation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	peerEph := startTestServer(t)
+	peerManual := startTestServer(t)
+	peerDead := startTestServer(t)
+
+	adapter := newMockSandboxAdapter(protocol.SandboxProviderBoat, nil)
+	adapter.targetServers = []*server.Server{peerEph, peerManual, peerDead}
+
+	hubDir := t.TempDir()
+	sbSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
+		DataDir:         hubDir,
+		DisableKeychain: true,
+		DisableEnv:      true,
+	})
+	hub, err := server.New(server.Config{
+		DataDir:              hubDir,
+		ListenAddr:           "127.0.0.1:0",
+		Version:              "0.2.0-hub",
+		Registry:             provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes:            sandbox.NewRegistry(sbSecrets, adapter),
+		SkipSandboxBootstrap: true,
+	})
+	if err != nil {
+		t.Fatalf("hub server.New: %v", err)
+	}
+	if err := hub.Start(ctx); err != nil {
+		t.Fatalf("hub server.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+
+	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	if _, err := cli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		APIKey:     "boat_live_lifecycle_1234",
+	}); err != nil {
+		t.Fatalf("SandboxSetCredentials: %v", err)
+	}
+
+	// 1. Ephemeral sandbox with 2 threads: deleting 1st preserves sandbox, deleting 2nd tears it down.
+	ephSB, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		Name:       "eph-two-threads",
+		Ephemeral:  true,
+	})
+	if err != nil || ephSB.Host == nil {
+		t.Fatalf("SandboxCreate ephemeral: %+v err=%v", ephSB, err)
+	}
+	t1, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		HostID:       ephSB.Host.ID,
+		Title:        "Eph Thread 1",
+		WorktreeMode: "scratch",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate t1: %v", err)
+	}
+	t2, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		HostID:       ephSB.Host.ID,
+		Title:        "Eph Thread 2",
+		WorktreeMode: "scratch",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate t2: %v", err)
+	}
+
+	if _, err := cli.ThreadDelete(ctx, t1.ID); err != nil {
+		t.Fatalf("ThreadDelete t1: %v", err)
+	}
+	if adapter.deleteCalls.Load() != 0 {
+		t.Fatalf("expected ephemeral sandbox to stay alive while t2 remains, got deleteCalls=%d", adapter.deleteCalls.Load())
+	}
+	if _, err := cli.HostGet(ctx, protocol.HostGetParams{ID: ephSB.Host.ID}); err != nil {
+		t.Fatalf("expected ephemeral host to remain while t2 exists, err=%v", err)
+	}
+
+	if _, err := cli.ThreadDelete(ctx, t2.ID); err != nil {
+		t.Fatalf("ThreadDelete t2: %v", err)
+	}
+	if adapter.deleteCalls.Load() != 1 {
+		t.Fatalf("expected ephemeral sandbox to tear down after last thread deleted, got deleteCalls=%d", adapter.deleteCalls.Load())
+	}
+	if _, err := cli.HostGet(ctx, protocol.HostGetParams{ID: ephSB.Host.ID}); err == nil {
+		t.Fatalf("expected ephemeral host %s to be removed after last thread deleted", ephSB.Host.ID)
+	}
+	if sbList, err := cli.SandboxList(ctx, protocol.SandboxListParams{}); err != nil || len(sbList.Sandboxes) != 0 {
+		t.Fatalf("expected 0 sandboxes after ephemeral teardown, got %+v err=%v", sbList, err)
+	}
+
+	// 2. Non-ephemeral sandbox: deleting its last thread MUST NOT tear down the sandbox.
+	manualSB, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		Name:       "manual-box",
+		Ephemeral:  false,
+	})
+	if err != nil || manualSB.Host == nil {
+		t.Fatalf("SandboxCreate manual: %+v err=%v", manualSB, err)
+	}
+	t3, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		HostID:       manualSB.Host.ID,
+		Title:        "Manual Thread",
+		WorktreeMode: "scratch",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate t3: %v", err)
+	}
+	if _, err := cli.ThreadDelete(ctx, t3.ID); err != nil {
+		t.Fatalf("ThreadDelete t3: %v", err)
+	}
+	if adapter.deleteCalls.Load() != 1 {
+		t.Fatalf("expected non-ephemeral sandbox NOT to be deleted, got deleteCalls=%d", adapter.deleteCalls.Load())
+	}
+	if _, err := cli.HostGet(ctx, protocol.HostGetParams{ID: manualSB.Host.ID}); err != nil {
+		t.Fatalf("expected non-ephemeral host to remain after thread delete, err=%v", err)
+	}
+
+	// 3. Offline/dead ephemeral sandbox: ThreadDelete still succeeds and tears down the dead sandbox.
+	deadSB, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		Name:       "eph-dead-box",
+		Ephemeral:  true,
+	})
+	if err != nil || deadSB.Host == nil {
+		t.Fatalf("SandboxCreate deadSB: %+v err=%v", deadSB, err)
+	}
+	t4, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		HostID:       deadSB.Host.ID,
+		Title:        "Dead Sandbox Thread",
+		WorktreeMode: "scratch",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate t4: %v", err)
+	}
+	// Shut down backing peer so proxying ThreadDelete fails.
+	_ = peerDead.Shutdown(ctx)
+
+	if _, err := cli.ThreadDelete(ctx, t4.ID); err != nil {
+		t.Fatalf("expected ThreadDelete on dead ephemeral sandbox to succeed and clean up, got: %v", err)
+	}
+	if adapter.deleteCalls.Load() != 2 {
+		t.Fatalf("expected dead ephemeral sandbox to be torn down, got deleteCalls=%d", adapter.deleteCalls.Load())
+	}
+	if _, err := cli.HostGet(ctx, protocol.HostGetParams{ID: deadSB.Host.ID}); err == nil {
+		t.Fatalf("expected dead ephemeral host %s to be removed", deadSB.Host.ID)
+	}
+}
+
+func TestEphemeralSandbox_ThreadArchiveStopsAndWakeReBootstraps(t *testing.T) {
+	restorePoll := server.SetSandboxWaitPollIntervalForTest(10 * time.Millisecond)
+	t.Cleanup(restorePoll)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	peerEph := startTestServer(t)
+	peerManual := startTestServer(t)
+
+	adapter := newMockSandboxAdapter(protocol.SandboxProviderBoat, nil)
+	adapter.targetServers = []*server.Server{peerEph, peerManual}
+
+	hubDir := t.TempDir()
+	sbSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
+		DataDir:         hubDir,
+		DisableKeychain: true,
+		DisableEnv:      true,
+	})
+	hub, err := server.New(server.Config{
+		DataDir:    hubDir,
+		ListenAddr: "127.0.0.1:0",
+		Version:    "0.2.0-hub",
+		Registry:   provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes:  sandbox.NewRegistry(sbSecrets, adapter),
+	})
+	if err != nil {
+		t.Fatalf("hub server.New: %v", err)
+	}
+	if err := hub.Start(ctx); err != nil {
+		t.Fatalf("hub server.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+
+	dummyBin := filepath.Join(t.TempDir(), "novad-linux-amd64")
+	if err := os.WriteFile(dummyBin, []byte("FAKE-NOVAD-BIN"), 0o755); err != nil {
+		t.Fatalf("write dummy novad bin: %v", err)
+	}
+	t.Setenv("NOVA_LINUX_NOVAD_BIN", dummyBin)
+
+	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	if _, err := cli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		APIKey:     "boat_live_archive_wake_1234",
+	}); err != nil {
+		t.Fatalf("SandboxSetCredentials: %v", err)
+	}
+
+	// Create an ephemeral sandbox with 2 threads.
+	ephSB, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		Name:       "eph-archive-box",
+		Ephemeral:  true,
+	})
+	if err != nil || ephSB.Host == nil {
+		t.Fatalf("SandboxCreate ephemeral: %+v err=%v", ephSB, err)
+	}
+	t1, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		HostID:       ephSB.Host.ID,
+		Title:        "Archive Thread 1",
+		WorktreeMode: "scratch",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate t1: %v", err)
+	}
+	t2, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		HostID:       ephSB.Host.ID,
+		Title:        "Archive Thread 2",
+		WorktreeMode: "scratch",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate t2: %v", err)
+	}
+
+	// Archiving 1 of 2 active threads MUST NOT stop the ephemeral sandbox.
+	archived1, err := cli.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: t1.ID, Value: true})
+	if err != nil || !archived1.Archived {
+		t.Fatalf("ThreadArchive t1: %+v err=%v", archived1, err)
+	}
+	if adapter.stopCalls.Load() != 0 {
+		t.Fatalf("expected sandbox to keep running while t2 is active, got stopCalls=%d", adapter.stopCalls.Load())
+	}
+
+	// Archiving the last active thread MUST stop the ephemeral sandbox and update host/sandbox state.
+	archived2, err := cli.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: t2.ID, Value: true})
+	if err != nil || !archived2.Archived {
+		t.Fatalf("ThreadArchive t2: %+v err=%v", archived2, err)
+	}
+	if adapter.stopCalls.Load() != 1 {
+		t.Fatalf("expected ephemeral sandbox to stop when 0 active threads remain, got stopCalls=%d", adapter.stopCalls.Load())
+	}
+	stoppedHost, err := cli.HostGet(ctx, protocol.HostGetParams{ID: ephSB.Host.ID})
+	if err != nil {
+		t.Fatalf("HostGet stopped ephemeral host: %v", err)
+	}
+	if stoppedHost.Status != protocol.HostStatusStopped {
+		t.Fatalf("expected ephemeral host status stopped, got %s", stoppedHost.Status)
+	}
+	sbList, err := cli.SandboxList(ctx, protocol.SandboxListParams{ProviderID: protocol.SandboxProviderBoat})
+	if err != nil || len(sbList.Sandboxes) != 1 || sbList.Sandboxes[0].State != sandbox.StateStopped {
+		t.Fatalf("expected sandbox state stopped, got %+v err=%v", sbList, err)
+	}
+
+	// Unarchiving t2 transparently wakes the stopped ephemeral sandbox via wakeSandboxHost,
+	// which MUST re-bootstrap novad (Exec calls) and bring the host back online!
+	adapter.startCalls.Store(0)
+	adapter.execCalls.Store(0)
+
+	reopened, err := cli.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: t2.ID, Value: false})
+	if err != nil || reopened.Archived {
+		t.Fatalf("ThreadArchive(false) to wake stopped ephemeral sandbox: %+v err=%v", reopened, err)
+	}
+	if adapter.startCalls.Load() < 1 {
+		t.Fatalf("expected wakeSandboxHost to call adapter.Start, got %d", adapter.startCalls.Load())
+	}
+	if adapter.execCalls.Load() < 1 {
+		t.Fatalf("expected wakeSandboxHost to re-bootstrap novad via Exec, got %d", adapter.execCalls.Load())
+	}
+	wokenHost, err := cli.HostGet(ctx, protocol.HostGetParams{ID: ephSB.Host.ID})
+	if err != nil {
+		t.Fatalf("HostGet woken host: %v", err)
+	}
+	if wokenHost.Status != protocol.HostStatusOnline || !wokenHost.HasToken {
+		t.Fatalf("expected woken host online with HasToken=true, got %+v", wokenHost)
+	}
+
+	// Non-ephemeral sandbox: archiving its only thread MUST NOT stop the sandbox.
+	manualSB, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
+		ProviderID:    protocol.SandboxProviderBoat,
+		Name:          "manual-archive-box",
+		Ephemeral:     false,
+		SkipBootstrap: true,
+	})
+	if err != nil || manualSB.Host == nil {
+		t.Fatalf("SandboxCreate manual: %+v err=%v", manualSB, err)
+	}
+	t3, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		HostID:       manualSB.Host.ID,
+		Title:        "Manual Archive Thread",
+		WorktreeMode: "scratch",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate t3: %v", err)
+	}
+	if _, err := cli.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: t3.ID, Value: true}); err != nil {
+		t.Fatalf("ThreadArchive t3: %v", err)
+	}
+	if adapter.stopCalls.Load() != 1 {
+		t.Fatalf("expected non-ephemeral sandbox NOT to stop on archive, got stopCalls=%d", adapter.stopCalls.Load())
 	}
 }

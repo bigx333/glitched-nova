@@ -488,7 +488,11 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		inst, err := s.sandboxes.Create(ctx, p)
+		createParams := p
+		if s.cfg.SkipSandboxBootstrap {
+			createParams.SkipBootstrap = true
+		}
+		inst, err := s.sandboxes.Create(ctx, createParams)
 		if err != nil {
 			return nil, err
 		}
@@ -523,35 +527,65 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			return savedSB, savedHost, nil
 		}
 
+		cleanupEphemeral := func(sb protocol.SandboxInstance) {
+			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			providerID := sb.ProviderID
+			if providerID == "" {
+				providerID = inst.ProviderID
+			}
+			sandboxID := sb.ID
+			if sandboxID == "" {
+				sandboxID = inst.ID
+			}
+			hostID := sb.HostID
+			if hostID == "" {
+				hostID = inst.HostID
+			}
+			if providerID != "" && sandboxID != "" {
+				if derr := s.sandboxes.Delete(cleanCtx, providerID, sandboxID); derr != nil && !errors.Is(derr, sandbox.ErrSandboxNotFound) {
+					_ = derr
+				}
+			}
+			if s.hostSecrets != nil && hostID != "" {
+				_ = s.hostSecrets.Delete(hostID)
+			}
+		}
+
+		handleCreateFailure := func(sb protocol.SandboxInstance, cause error, rpcMsg string) (any, error) {
+			if p.Ephemeral {
+				cleanupEphemeral(sb)
+			} else {
+				sb.LastError = cause.Error()
+				_, _, _ = persistCreateAndHint(context.WithoutCancel(ctx), sb, nil, false)
+			}
+			return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, rpcMsg, true)
+		}
+
 		var ep *sandbox.EndpointInfo
 		hasToken := false
 		if !p.SkipBootstrap && !s.cfg.SkipSandboxBootstrap {
 			readyInst, werr := s.waitForSandboxRunning(ctx, inst.ProviderID, inst, 90*time.Second)
 			if werr != nil {
-				readyInst.LastError = werr.Error()
-				_, _, _ = persistCreateAndHint(context.WithoutCancel(ctx), readyInst, nil, false)
-				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s failed to reach running state: %v", readyInst.ID, werr), true)
+				return handleCreateFailure(readyInst, werr, fmt.Sprintf("sandbox %s failed to reach running state: %v", readyInst.ID, werr))
 			}
 			inst = readyInst
 
 			adapter, aerr := s.sandboxes.Adapter(inst.ProviderID)
+			if aerr == nil && adapter == nil {
+				aerr = fmt.Errorf("sandbox adapter %s unavailable", inst.ProviderID)
+			}
 			if aerr != nil {
-				inst.LastError = aerr.Error()
-				_, _, _ = persistCreateAndHint(context.WithoutCancel(ctx), inst, nil, false)
-				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, aerr), true)
+				return handleCreateFailure(inst, aerr, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, aerr))
 			}
 			creds, _ := s.sandboxes.Secrets().Get(inst.ProviderID)
 			remoteTok, terr := lifecycle.GenerateToken()
 			if terr != nil {
-				inst.LastError = terr.Error()
-				_, _, _ = persistCreateAndHint(context.WithoutCancel(ctx), inst, nil, false)
-				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, terr), true)
+				return handleCreateFailure(inst, terr, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, terr))
 			}
 			bootEP, berr := sandbox.BootstrapNovad(ctx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort)
 			if berr != nil {
-				inst.LastError = berr.Error()
-				_, _, _ = persistCreateAndHint(context.WithoutCancel(ctx), inst, nil, false)
-				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, berr), true)
+				return handleCreateFailure(inst, berr, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, berr))
 			}
 			ep = &bootEP
 			hasToken = true
@@ -568,6 +602,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 
 		savedSB, savedHost, err := persistCreateAndHint(ctx, inst, ep, hasToken)
 		if err != nil {
+			if p.Ephemeral {
+				cleanupEphemeral(inst)
+			}
 			return nil, err
 		}
 		return protocol.SandboxCreateResult{
@@ -1106,8 +1143,8 @@ func applySandboxEndpointToHost(h *protocol.Host, ep sandbox.EndpointInfo) {
 }
 
 // wakeSandboxHost is wired into hosts.Manager.Config.SandboxWaker so connecting
-// or proxying to a stopped sandbox host automatically starts the sandbox and
-// resolves its fresh novad endpoint.
+// or proxying to a stopped sandbox host automatically starts the sandbox,
+// re-bootstraps novad when needed, and resolves its fresh novad endpoint.
 func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (protocol.Host, error) {
 	if s.sandboxes == nil {
 		return protocol.Host{}, errors.New("sandbox registry unavailable")
@@ -1133,10 +1170,57 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 	if err != nil {
 		return protocol.Host{}, err
 	}
-	ep, err := s.sandboxes.EnsureEndpoint(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, sandbox.DefaultNovadPort)
-	if err != nil {
-		return protocol.Host{}, err
+
+	var ep sandbox.EndpointInfo
+	hasEP := false
+	if !s.cfg.SkipSandboxBootstrap {
+		adapter, aerr := s.sandboxes.Adapter(inst.ProviderID)
+		if aerr == nil && adapter == nil {
+			aerr = fmt.Errorf("sandbox adapter %s unavailable", inst.ProviderID)
+		}
+		if aerr != nil {
+			return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, aerr)
+		}
+		creds, _ := s.sandboxes.Secrets().Get(inst.ProviderID)
+		var remoteTok string
+		if s.hostSecrets != nil {
+			if tok, _, _, lerr := s.hostSecrets.Lookup(host.ID); lerr == nil && strings.TrimSpace(tok) != "" {
+				remoteTok = strings.TrimSpace(tok)
+			}
+		}
+		if remoteTok == "" {
+			generated, terr := lifecycle.GenerateToken()
+			if terr != nil {
+				return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, terr)
+			}
+			remoteTok = generated
+		}
+		bootEP, berr := sandbox.BootstrapNovad(ctx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort)
+		if berr != nil {
+			return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, berr)
+		}
+		ep = bootEP
+		hasEP = true
+		host.HasToken = true
+		if s.hostSecrets != nil {
+			_ = s.hostSecrets.Save(host.ID, remoteTok, bootEP.Headers, bootEP.TokenHeader)
+		}
 	}
+	if !hasEP {
+		resolvedEP, eperr := s.sandboxes.EnsureEndpoint(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, sandbox.DefaultNovadPort)
+		if eperr != nil {
+			return protocol.Host{}, eperr
+		}
+		ep = resolvedEP
+		if s.hostSecrets != nil && (len(resolvedEP.Headers) > 0 || resolvedEP.TokenHeader != "") {
+			tok := ""
+			if existingTok, _, _, lerr := s.hostSecrets.Lookup(host.ID); lerr == nil {
+				tok = existingTok
+			}
+			_ = s.hostSecrets.Save(host.ID, tok, resolvedEP.Headers, resolvedEP.TokenHeader)
+		}
+	}
+
 	if ep.HTTPURL != "" {
 		inst.HTTPURL = ep.HTTPURL
 	}
@@ -1151,6 +1235,125 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 
 	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, inst.ID, protocol.HintScopes{HostID: host.ID})
 	return host, nil
+}
+
+func isEphemeralSandboxHost(h protocol.Host) bool {
+	return h.Kind == protocol.HostKindSandbox && h.Sandbox != nil && h.Sandbox.Ephemeral
+}
+
+func (s *Server) remainingThreadsOnHost(ctx context.Context, hostID, deletedThreadID string) int {
+	var list protocol.ThreadListResult
+	err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadList, protocol.ThreadListParams{
+		HostID:          hosts.LocalHostIDAlias,
+		IncludeArchived: true,
+	}, &list)
+	if err == nil {
+		count := 0
+		for _, th := range list.Threads {
+			if th.ID != "" && th.ID != deletedThreadID {
+				count++
+			}
+		}
+		return count
+	}
+	return s.countRemoteThreadsForHost(hostID)
+}
+
+func (s *Server) teardownEphemeralSandboxHost(ctx context.Context, host protocol.Host) {
+	if !isEphemeralSandboxHost(host) {
+		return
+	}
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+
+	providerID := host.Sandbox.ProviderID
+	sandboxID := host.Sandbox.SandboxID
+	hostID := host.ID
+
+	if hostID != "" && s.hosts != nil {
+		_ = s.hosts.RemoveHost(cleanCtx, hostID)
+	}
+	if s.sandboxes != nil && providerID != "" && sandboxID != "" {
+		_ = s.sandboxes.Delete(cleanCtx, providerID, sandboxID)
+	}
+	if s.store != nil && sandboxID != "" {
+		_ = s.store.DeleteSandbox(cleanCtx, sandboxID)
+	}
+	if s.hostSecrets != nil && hostID != "" {
+		_ = s.hostSecrets.Delete(hostID)
+	}
+	s.forgetRemoteHost(hostID)
+
+	if sandboxID != "" {
+		s.engine.EmitHint(cleanCtx, protocol.TableSandboxes, protocol.HintDelete, sandboxID, protocol.HintScopes{HostID: hostID})
+	}
+	if hostID != "" {
+		s.engine.EmitHint(cleanCtx, protocol.TableHosts, protocol.HintDelete, hostID, protocol.HintScopes{HostID: hostID})
+	}
+}
+
+func (s *Server) maybeStopIdleEphemeralSandbox(ctx context.Context, hostID string) {
+	if hostID == "" || s.hosts == nil || s.sandboxes == nil {
+		return
+	}
+	host, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
+	if err != nil || !isEphemeralSandboxHost(host) {
+		return
+	}
+	var list protocol.ThreadListResult
+	if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadList, protocol.ThreadListParams{
+		HostID:          hosts.LocalHostIDAlias,
+		IncludeArchived: false,
+	}, &list); err != nil {
+		return
+	}
+	if len(list.Threads) == 0 {
+		s.stopEphemeralSandboxHost(ctx, host)
+	}
+}
+
+func (s *Server) stopEphemeralSandboxHost(ctx context.Context, host protocol.Host) {
+	if !isEphemeralSandboxHost(host) || s.sandboxes == nil {
+		return
+	}
+	providerID := host.Sandbox.ProviderID
+	sandboxID := host.Sandbox.SandboxID
+	hostID := host.ID
+	if providerID == "" || sandboxID == "" {
+		return
+	}
+
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+
+	if hostID != "" && s.hosts != nil {
+		_, _ = s.hosts.Disconnect(stopCtx, hostID)
+	}
+	inst, err := s.sandboxes.Stop(stopCtx, providerID, sandboxID)
+	if err != nil {
+		return
+	}
+	existing, _ := s.store.GetSandbox(stopCtx, sandboxID)
+	if inst.ProviderID == "" {
+		inst.ProviderID = providerID
+	}
+	if inst.HostID == "" {
+		inst.HostID = firstString(existing.HostID, hostID, sandboxHostID(providerID, sandboxID))
+	}
+	if inst.Name == "" {
+		inst.Name = firstString(existing.Name, host.Name)
+	}
+	inst.State = sandbox.StateStopped
+
+	savedSB, uerr := s.store.UpsertSandbox(stopCtx, inst)
+	if uerr != nil {
+		return
+	}
+	savedHost := s.syncSandboxHostRecord(stopCtx, savedSB, nil, true, 0, false)
+	s.engine.EmitHint(stopCtx, protocol.TableSandboxes, protocol.HintUpdate, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
+	if savedHost != nil {
+		s.engine.EmitHint(stopCtx, protocol.TableHosts, protocol.HintUpdate, savedHost.ID, protocol.HintScopes{HostID: savedHost.ID})
+	}
 }
 
 // --- Transparent Multi-Host Routing & Aggregation Helpers ---
@@ -1183,6 +1386,58 @@ func (s *Server) rememberRemoteThread(threadID, hostID string) {
 	}
 	s.remoteIndexMu.Lock()
 	s.remoteThreads[threadID] = hostID
+	s.remoteIndexMu.Unlock()
+}
+
+func (s *Server) forgetRemoteThread(threadID string) {
+	if threadID == "" {
+		return
+	}
+	s.remoteIndexMu.Lock()
+	delete(s.remoteThreads, threadID)
+	s.remoteIndexMu.Unlock()
+}
+
+func (s *Server) countRemoteThreadsForHost(hostID string) int {
+	if hostID == "" {
+		return 0
+	}
+	s.remoteIndexMu.RLock()
+	defer s.remoteIndexMu.RUnlock()
+	count := 0
+	for _, hid := range s.remoteThreads {
+		if hid == hostID {
+			count++
+		}
+	}
+	return count
+}
+
+func (s *Server) forgetRemoteHost(hostID string) {
+	if hostID == "" {
+		return
+	}
+	s.remoteIndexMu.Lock()
+	for id, hid := range s.remoteThreads {
+		if hid == hostID {
+			delete(s.remoteThreads, id)
+		}
+	}
+	for id, hid := range s.remoteProjects {
+		if hid == hostID {
+			delete(s.remoteProjects, id)
+		}
+	}
+	for id, hid := range s.remoteTerms {
+		if hid == hostID {
+			delete(s.remoteTerms, id)
+		}
+	}
+	for id, hid := range s.remoteReqs {
+		if hid == hostID {
+			delete(s.remoteReqs, id)
+		}
+	}
 	s.remoteIndexMu.Unlock()
 }
 
