@@ -4,7 +4,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,14 +18,16 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"glitched-nova/internal/protocol"
 )
 
 const (
-	dockerAPIVersion   = "v1.47"
-	defaultDockerImage = "ubuntu:24.04"
+	dockerAPIVersion    = "v1.47"
+	defaultDockerImage  = "ubuntu:24.04"
+	dockerBaseImageRepo = "glitched-nova-sandbox"
 )
 
 // DockerAdapter implements Adapter and FileUploader against Docker Engine API v1.47
@@ -32,6 +36,9 @@ const (
 type DockerAdapter struct {
 	SocketPath string
 	HTTPClient *http.Client
+
+	buildMu    sync.Mutex
+	buildLocks map[string]*sync.Mutex
 }
 
 // NewDockerAdapter creates a DockerAdapter that auto-discovers local Docker/OrbStack/Colima sockets.
@@ -195,17 +202,38 @@ func (a *DockerAdapter) Create(ctx context.Context, creds map[string]string, par
 		HostConfig:   hostCfg,
 	}
 
-	createURL := baseURL + "/" + dockerAPIVersion + "/containers/create"
-	if name := sanitizeDockerContainerName(params.Name); name != "" {
-		createURL += "?name=" + url.QueryEscape(name)
-	}
+	baseName := sanitizeDockerContainerName(params.Name)
+	candidateName := baseName
+	pulled := false
+	const maxNameCollisionRetries = 3
+	nameRetries := 0
 
 	var createResp struct {
 		ID       string   `json:"Id"`
 		Warnings []string `json:"Warnings"`
 	}
-	if _, _, err := doJSONRequest(ctx, client, a.ID(), http.MethodPost, createURL, nil, reqBody, &createResp); err != nil {
-		return protocol.SandboxInstance{}, err
+	for {
+		createURL := baseURL + "/" + dockerAPIVersion + "/containers/create"
+		if candidateName != "" {
+			createURL += "?name=" + url.QueryEscape(candidateName)
+		}
+		status, _, createErr := doJSONRequest(ctx, client, a.ID(), http.MethodPost, createURL, nil, reqBody, &createResp)
+		if createErr == nil {
+			break
+		}
+		if status == http.StatusNotFound && !pulled {
+			pulled = true
+			if pullErr := a.pullImage(ctx, client, baseURL, image); pullErr != nil {
+				return protocol.SandboxInstance{}, fmt.Errorf("pull docker image %s: %w", image, pullErr)
+			}
+			continue
+		}
+		if status == http.StatusConflict && baseName != "" && nameRetries < maxNameCollisionRetries {
+			nameRetries++
+			candidateName = appendDockerNameSuffix(baseName, randomHex(3))
+			continue
+		}
+		return protocol.SandboxInstance{}, createErr
 	}
 	if strings.TrimSpace(createResp.ID) == "" {
 		return protocol.SandboxInstance{}, errors.New("docker create container returned empty ID")
@@ -297,6 +325,7 @@ func (a *DockerAdapter) Get(ctx context.Context, creds map[string]string, id str
 	if labelName := strings.TrimSpace(info.Config.Labels["nova.name"]); labelName != "" {
 		name = labelName
 	}
+	arch := a.resolveContainerArch(ctx, client, baseURL, info)
 	inst := protocol.SandboxInstance{
 		ID:         info.ID,
 		ProviderID: protocol.SandboxProviderDocker,
@@ -305,7 +334,7 @@ func (a *DockerAdapter) Get(ctx context.Context, creds map[string]string, id str
 		Size:       info.Config.Labels["nova.size"],
 		Image:      info.Config.Image,
 		Platform:   "linux",
-		Arch:       info.Platform,
+		Arch:       arch,
 		WorkDir:    info.Config.WorkingDir,
 		Labels:     cloneStringMap(info.Config.Labels),
 		LastError:  info.State.Error,
@@ -560,6 +589,328 @@ func (a *DockerAdapter) UploadFile(ctx context.Context, creds map[string]string,
 	return nil
 }
 
+// EnsureBaseImage guarantees that a clean, credential-free Docker image tagged
+// `glitched-nova-sandbox:<sanitizedBase>-<arch>-<fingerprint>` exists locally
+// with the novad + libSqlitecore.so + .novad-version bundle pre-installed.
+func (a *DockerAdapter) EnsureBaseImage(
+	ctx context.Context,
+	creds map[string]string,
+	baseImage string,
+	novadPath string,
+	sqlitePath string,
+	fingerprint string,
+) (string, error) {
+	client, baseURL, _, err := a.clientFor(creds)
+	if err != nil {
+		return "", err
+	}
+	baseImage = strings.TrimSpace(baseImage)
+	if baseImage == "" {
+		baseImage = defaultDockerImage
+	}
+	novadPath = strings.TrimSpace(novadPath)
+	if novadPath == "" {
+		return "", errors.New("novad binary path is required to build base image")
+	}
+	fingerprint = strings.TrimSpace(fingerprint)
+	if fingerprint == "" {
+		var fpErr error
+		fingerprint, fpErr = computeBundleFingerprintFiles(novadPath, sqlitePath)
+		if fpErr != nil {
+			return "", fmt.Errorf("compute novad bundle fingerprint: %w", fpErr)
+		}
+	}
+
+	arch := a.detectDockerArch(ctx, client, baseURL, baseImage)
+	tagSuffix := formatDockerBaseTagSuffix(baseImage, arch, fingerprint)
+	fullTag := dockerBaseImageRepo + ":" + tagSuffix
+
+	// Fast-path before taking the per-tag build lock.
+	if a.imageExists(ctx, client, baseURL, fullTag) {
+		return fullTag, nil
+	}
+
+	unlock := a.lockImageBuild(fullTag)
+	defer unlock()
+
+	// Double-check after acquiring the per-tag lock in case a concurrent caller built it.
+	if a.imageExists(ctx, client, baseURL, fullTag) {
+		return fullTag, nil
+	}
+
+	// Ensure base image is present locally.
+	if !a.imageExists(ctx, client, baseURL, baseImage) {
+		if err := a.pullImage(ctx, client, baseURL, baseImage); err != nil {
+			return "", fmt.Errorf("pull base docker image %s: %w", baseImage, err)
+		}
+	}
+
+	// Create temporary builder container without Nova managed label or credentials.
+	builderReq := dockerCreateRequest{
+		Image:      baseImage,
+		Cmd:        []string{"sleep", "infinity"},
+		WorkingDir: "/workspace",
+		Labels: map[string]string{
+			"glitched-nova.builder": "true",
+		},
+	}
+	var createResp struct {
+		ID string `json:"Id"`
+	}
+	createURL := baseURL + "/" + dockerAPIVersion + "/containers/create"
+	if _, _, err := doJSONRequest(ctx, client, a.ID(), http.MethodPost, createURL, nil, builderReq, &createResp); err != nil {
+		return "", fmt.Errorf("create base image builder container: %w", err)
+	}
+	builderID := strings.TrimSpace(createResp.ID)
+	if builderID == "" {
+		return "", errors.New("docker create builder container returned empty ID")
+	}
+	defer func() {
+		_ = a.Delete(context.WithoutCancel(ctx), creds, builderID)
+	}()
+
+	startURL := fmt.Sprintf("%s/%s/containers/%s/start", baseURL, dockerAPIVersion, url.PathEscape(builderID))
+	if status, _, err := doJSONRequest(ctx, client, a.ID(), http.MethodPost, startURL, nil, nil, nil); err != nil && status != http.StatusNotModified {
+		return "", fmt.Errorf("start base image builder container: %w", err)
+	}
+
+	builderInst := protocol.SandboxInstance{
+		ID:         builderID,
+		ProviderID: a.ID(),
+		Arch:       arch,
+	}
+	if err := InstallNovadBundle(ctx, a, creds, builderInst, novadPath, sqlitePath, fingerprint); err != nil {
+		return "", fmt.Errorf("install novad bundle in base image builder: %w", err)
+	}
+
+	commitURL := fmt.Sprintf(
+		"%s/%s/commit?container=%s&repo=%s&tag=%s",
+		baseURL,
+		dockerAPIVersion,
+		url.QueryEscape(builderID),
+		url.QueryEscape(dockerBaseImageRepo),
+		url.QueryEscape(tagSuffix),
+	)
+	if _, _, err := doJSONRequest(ctx, client, a.ID(), http.MethodPost, commitURL, nil, nil, nil); err != nil {
+		return "", fmt.Errorf("commit docker base image %s: %w", fullTag, err)
+	}
+	return fullTag, nil
+}
+
+func (a *DockerAdapter) lockImageBuild(tag string) func() {
+	a.buildMu.Lock()
+	if a.buildLocks == nil {
+		a.buildLocks = make(map[string]*sync.Mutex)
+	}
+	m, ok := a.buildLocks[tag]
+	if !ok {
+		m = &sync.Mutex{}
+		a.buildLocks[tag] = m
+	}
+	a.buildMu.Unlock()
+	m.Lock()
+	return m.Unlock
+}
+
+func (a *DockerAdapter) imageExists(ctx context.Context, client *http.Client, baseURL, image string) bool {
+	inspectURL := fmt.Sprintf("%s/%s/images/%s/json", baseURL, dockerAPIVersion, url.PathEscape(image))
+	status, _, err := doJSONRequest(ctx, client, a.ID(), http.MethodGet, inspectURL, nil, nil, nil)
+	return err == nil && status == http.StatusOK
+}
+
+func (a *DockerAdapter) pullImage(ctx context.Context, client *http.Client, baseURL, image string) error {
+	repo, tag := splitDockerImageRef(image)
+	if repo == "" {
+		return errors.New("docker image reference is empty")
+	}
+
+	q := url.Values{}
+	q.Set("fromImage", repo)
+	if tag != "" {
+		q.Set("tag", tag)
+	}
+	pullURL := fmt.Sprintf("%s/%s/images/create?%s", baseURL, dockerAPIVersion, q.Encode())
+
+	// Image pulls can take minutes over slow links; use a context-bound client
+	// sharing the same transport without a short fixed HTTP timeout.
+	pullClient := &http.Client{Transport: pickHTTPClient(client).Transport}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, pullURL, nil)
+	if err != nil {
+		return fmt.Errorf("build docker pull request: %w", err)
+	}
+	resp, err := pullClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("docker pull %s: %w", image, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return parseAPIError(a.ID(), resp.StatusCode, raw)
+	}
+
+	dec := json.NewDecoder(resp.Body)
+	for {
+		var line struct {
+			Error       string `json:"error"`
+			ErrorDetail *struct {
+				Message string `json:"message"`
+			} `json:"errorDetail"`
+		}
+		if err := dec.Decode(&line); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return fmt.Errorf("read docker pull stream for %s: %w", image, err)
+		}
+		if line.ErrorDetail != nil && strings.TrimSpace(line.ErrorDetail.Message) != "" {
+			return fmt.Errorf("docker pull %s failed: %s", image, strings.TrimSpace(line.ErrorDetail.Message))
+		}
+		if strings.TrimSpace(line.Error) != "" {
+			return fmt.Errorf("docker pull %s failed: %s", image, strings.TrimSpace(line.Error))
+		}
+	}
+	return nil
+}
+
+func (a *DockerAdapter) resolveContainerArch(ctx context.Context, client *http.Client, baseURL string, info dockerContainerInspect) string {
+	for _, ref := range []string{info.Image, info.Config.Image} {
+		if arch := a.inspectImageArch(ctx, client, baseURL, ref); arch != "" {
+			return arch
+		}
+	}
+	if arch := a.inspectDaemonArch(ctx, client, baseURL); arch != "" {
+		return arch
+	}
+	// Never return generic OS values like "linux" as CPU arch.
+	if arch, ok := parseKnownLinuxArch(info.Platform); ok {
+		return arch
+	}
+	return ""
+}
+
+func (a *DockerAdapter) detectDockerArch(ctx context.Context, client *http.Client, baseURL, image string) string {
+	if arch := a.inspectImageArch(ctx, client, baseURL, image); arch != "" {
+		return arch
+	}
+	if arch := a.inspectDaemonArch(ctx, client, baseURL); arch != "" {
+		return arch
+	}
+	return "amd64"
+}
+
+func (a *DockerAdapter) detectDaemonArch(ctx context.Context, creds map[string]string) string {
+	client, baseURL, _, err := a.clientFor(creds)
+	if err != nil {
+		return "amd64"
+	}
+	if arch := a.inspectDaemonArch(ctx, client, baseURL); arch != "" {
+		return arch
+	}
+	return "amd64"
+}
+
+func (a *DockerAdapter) inspectImageArch(ctx context.Context, client *http.Client, baseURL, imageRef string) string {
+	imageRef = strings.TrimSpace(imageRef)
+	if imageRef == "" {
+		return ""
+	}
+	var img struct {
+		Architecture string `json:"Architecture"`
+	}
+	inspectURL := fmt.Sprintf("%s/%s/images/%s/json", baseURL, dockerAPIVersion, url.PathEscape(imageRef))
+	if _, _, err := doJSONRequest(ctx, client, a.ID(), http.MethodGet, inspectURL, nil, nil, &img); err == nil && strings.TrimSpace(img.Architecture) != "" {
+		return normalizeLinuxArch(img.Architecture)
+	}
+	return ""
+}
+
+func (a *DockerAdapter) inspectDaemonArch(ctx context.Context, client *http.Client, baseURL string) string {
+	var sysInfo struct {
+		Architecture string `json:"Architecture"`
+	}
+	infoURL := fmt.Sprintf("%s/%s/info", baseURL, dockerAPIVersion)
+	if _, _, err := doJSONRequest(ctx, client, a.ID(), http.MethodGet, infoURL, nil, nil, &sysInfo); err == nil && strings.TrimSpace(sysInfo.Architecture) != "" {
+		return normalizeLinuxArch(sysInfo.Architecture)
+	}
+	return ""
+}
+
+func splitDockerImageRef(image string) (repo, tag string) {
+	image = strings.TrimSpace(image)
+	if image == "" {
+		return "", ""
+	}
+	if strings.Contains(image, "@") {
+		return image, ""
+	}
+	lastSlash := strings.LastIndex(image, "/")
+	lastColon := strings.LastIndex(image, ":")
+	if lastColon > lastSlash {
+		repo = strings.TrimSpace(image[:lastColon])
+		tag = strings.TrimSpace(image[lastColon+1:])
+		if tag == "" {
+			tag = "latest"
+		}
+		return repo, tag
+	}
+	return image, "latest"
+}
+
+func formatDockerBaseTagSuffix(baseImage, arch, fingerprint string) string {
+	sanitized := sanitizeDockerTagPart(baseImage)
+	if sanitized == "" {
+		sanitized = "base"
+	}
+	suffix := fmt.Sprintf("-%s-%s", normalizeLinuxArch(arch), fingerprint)
+	const maxTagLen = 128
+	if len(sanitized)+len(suffix) > maxTagLen {
+		maxBase := maxTagLen - len(suffix)
+		if maxBase < 1 {
+			maxBase = 1
+		}
+		sanitized = strings.TrimRight(sanitized[:maxBase], "-.")
+	}
+	return sanitized + suffix
+}
+
+func sanitizeDockerTagPart(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var b strings.Builder
+	lastDash := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' {
+			b.WriteByte(c)
+			lastDash = false
+		} else if !lastDash && b.Len() > 0 {
+			b.WriteByte('-')
+			lastDash = true
+		}
+	}
+	return strings.Trim(b.String(), "-.")
+}
+
+func appendDockerNameSuffix(baseName, suffix string) string {
+	const maxLen = 64
+	if len(baseName)+1+len(suffix) > maxLen {
+		baseName = strings.TrimRight(baseName[:maxLen-1-len(suffix)], "-.")
+	}
+	return baseName + "-" + suffix
+}
+
+func randomHex(numBytes int) string {
+	if numBytes <= 0 {
+		numBytes = 3
+	}
+	b := make([]byte, numBytes)
+	if _, err := rand.Read(b); err != nil {
+		now := fmt.Sprintf("%016x", time.Now().UnixNano())
+		return now[len(now)-numBytes*2:]
+	}
+	return hex.EncodeToString(b)
+}
+
 func (a *DockerAdapter) clientFor(creds map[string]string) (client *http.Client, baseURL string, label string, err error) {
 	target := firstNonEmpty(
 		creds[CredSocketPath],
@@ -773,6 +1124,7 @@ type dockerContainerSummary struct {
 type dockerContainerInspect struct {
 	ID       string `json:"Id"`
 	Name     string `json:"Name"`
+	Image    string `json:"Image"`
 	Created  string `json:"Created"`
 	Platform string `json:"Platform"`
 	State    struct {

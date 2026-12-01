@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"glitched-nova/internal/protocol"
@@ -26,12 +27,27 @@ const (
 	boatMaxTTLSeconds      = 2592000         // 1..2592000s cap on CreateSandboxRequest.ttlSeconds
 )
 
+var (
+	// BoatBaseSnapshotPollInterval controls polling cadence while waiting for
+	// temporary Boat base-snapshot builders and saved snapshots.
+	BoatBaseSnapshotPollInterval = 1 * time.Second
+	// BoatBaseSnapshotWaitTimeout bounds how long EnsureBaseSnapshot waits for
+	// the temporary builder VM to reach StateRunning.
+	BoatBaseSnapshotWaitTimeout = 90 * time.Second
+	// BoatBaseSnapshotReadyTimeout bounds how long EnsureBaseSnapshot waits for
+	// a newly saved Boat snapshot to transition from saving to ready.
+	BoatBaseSnapshotReadyTimeout = 60 * time.Second
+)
+
 // BoatAdapter implements Adapter, Forker, Snapshotter, FileUploader,
 // SSHKeyConfigurer, and DesktopProvider against boat.dev's Public API v1
 // (https://docs.boat.dev/openapi/boat-v1.yaml).
 type BoatAdapter struct {
 	BaseURL    string
 	HTTPClient *http.Client
+
+	snapMu    sync.Mutex
+	snapLocks map[string]*sync.Mutex
 }
 
 // NewBoatAdapter creates a BoatAdapter pointing at DefaultBoatBaseURL.
@@ -477,6 +493,240 @@ func (a *BoatAdapter) ListSnapshots(ctx context.Context, creds map[string]string
 		out = append(out, a.toSnapshot(s))
 	}
 	return out, nil
+}
+
+// EnsureBaseSnapshot guarantees that a clean, credential-free Boat.dev saved
+// snapshot named `nova-base-<fingerprint>` exists with the novad +
+// libSqlitecore.so + .novad-version bundle pre-installed. Concurrent launches
+// for the same fingerprint share a per-name lock so only one builder VM runs.
+func (a *BoatAdapter) EnsureBaseSnapshot(
+	ctx context.Context,
+	creds map[string]string,
+	size string,
+	novadPath string,
+	sqlitePath string,
+	fingerprint string,
+) (string, error) {
+	if err := a.requireKey(creds); err != nil {
+		return "", err
+	}
+	novadPath = strings.TrimSpace(novadPath)
+	if novadPath == "" {
+		return "", errors.New("novad binary path is required to build base snapshot")
+	}
+	fingerprint = strings.TrimSpace(fingerprint)
+	if fingerprint == "" {
+		var fpErr error
+		fingerprint, fpErr = computeBundleFingerprintFiles(novadPath, sqlitePath)
+		if fpErr != nil {
+			return "", fmt.Errorf("compute novad bundle fingerprint: %w", fpErr)
+		}
+	}
+
+	snapName := sanitizeBoatSnapshotName("nova-base-" + fingerprint)
+	if snapName == "" {
+		return "", errors.New("invalid base snapshot name")
+	}
+
+	// Fast-path before taking the per-snapshot build lock.
+	snaps, err := a.ListSnapshots(ctx, creds)
+	if err != nil {
+		return "", fmt.Errorf("list boat snapshots: %w", err)
+	}
+	if hasReadyBoatSnapshot(snaps, snapName) {
+		return snapName, nil
+	}
+
+	unlock := a.lockSnapshotBuild(snapName)
+	defer unlock()
+
+	// Double-check after acquiring lock in case a concurrent caller already saved it.
+	snaps, err = a.ListSnapshots(ctx, creds)
+	if err != nil {
+		return "", fmt.Errorf("list boat snapshots: %w", err)
+	}
+	if hasReadyBoatSnapshot(snaps, snapName) {
+		return snapName, nil
+	}
+	if hasSavingBoatSnapshot(snaps, snapName) {
+		if err := a.waitForBoatSnapshotReady(ctx, creds, snapName); err == nil {
+			return snapName, nil
+		}
+	}
+
+	// Slow-path: spin up a temporary credential-free builder VM, install ONLY
+	// the novad bundle, save the snapshot, and always delete the builder VM.
+	builderSize := strings.TrimSpace(size)
+	if builderSize == "" {
+		builderSize = "default"
+	}
+	builder, err := a.Create(ctx, creds, protocol.SandboxCreateParams{
+		Name:       "nova-base-builder-" + fingerprint,
+		Size:       builderSize,
+		TTLSeconds: 600,
+		Labels: map[string]string{
+			"nova.role": "base-snapshot-builder",
+		},
+	})
+	if err != nil {
+		return "", fmt.Errorf("create boat base-snapshot builder: %w", err)
+	}
+	if strings.TrimSpace(builder.ID) == "" {
+		return "", errors.New("boat base-snapshot builder returned empty ID")
+	}
+	defer func() {
+		_ = a.Delete(context.WithoutCancel(ctx), creds, builder.ID)
+	}()
+
+	readyBuilder, err := a.waitForBoatSandboxRunning(ctx, creds, builder)
+	if err != nil {
+		return "", fmt.Errorf("wait for boat base-snapshot builder %s: %w", builder.ID, err)
+	}
+
+	if err := InstallNovadBundle(ctx, a, creds, readyBuilder, novadPath, sqlitePath, fingerprint); err != nil {
+		return "", fmt.Errorf("install novad bundle in boat base-snapshot builder %s: %w", builder.ID, err)
+	}
+
+	snap, err := a.CreateSnapshot(ctx, creds, builder.ID, snapName)
+	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict {
+			if werr := a.waitForBoatSnapshotReady(ctx, creds, snapName); werr == nil {
+				return snapName, nil
+			}
+		}
+		return "", fmt.Errorf("create boat base snapshot %s: %w", snapName, err)
+	}
+
+	if !boatSnapshotReady(snap.Status) {
+		if err := a.waitForBoatSnapshotReady(ctx, creds, snapName); err != nil {
+			return "", fmt.Errorf("wait for boat base snapshot %s ready: %w", snapName, err)
+		}
+	}
+	return snapName, nil
+}
+
+func (a *BoatAdapter) lockSnapshotBuild(snapName string) func() {
+	a.snapMu.Lock()
+	if a.snapLocks == nil {
+		a.snapLocks = make(map[string]*sync.Mutex)
+	}
+	m, ok := a.snapLocks[snapName]
+	if !ok {
+		m = &sync.Mutex{}
+		a.snapLocks[snapName] = m
+	}
+	a.snapMu.Unlock()
+	m.Lock()
+	return m.Unlock
+}
+
+func (a *BoatAdapter) waitForBoatSandboxRunning(ctx context.Context, creds map[string]string, inst protocol.SandboxInstance) (protocol.SandboxInstance, error) {
+	if inst.State == StateRunning {
+		return inst, nil
+	}
+	timeout := BoatBaseSnapshotWaitTimeout
+	if timeout <= 0 {
+		timeout = 90 * time.Second
+	}
+	interval := BoatBaseSnapshotPollInterval
+	if interval <= 0 {
+		interval = time.Second
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	cur := inst
+	for {
+		switch cur.State {
+		case StateRunning:
+			return cur, nil
+		case StateError, StateDeleted:
+			if strings.TrimSpace(cur.LastError) != "" {
+				return cur, fmt.Errorf("sandbox entered %s state: %s", cur.State, cur.LastError)
+			}
+			return cur, fmt.Errorf("sandbox entered %s state", cur.State)
+		}
+		select {
+		case <-waitCtx.Done():
+			return cur, waitCtx.Err()
+		case <-time.After(interval):
+		}
+		next, err := a.Get(waitCtx, creds, inst.ID)
+		if err != nil {
+			if waitCtx.Err() != nil {
+				return cur, waitCtx.Err()
+			}
+			continue
+		}
+		cur = next
+	}
+}
+
+func (a *BoatAdapter) waitForBoatSnapshotReady(ctx context.Context, creds map[string]string, snapName string) error {
+	timeout := BoatBaseSnapshotReadyTimeout
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	interval := BoatBaseSnapshotPollInterval
+	if interval <= 0 {
+		interval = time.Second
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	for {
+		snaps, err := a.ListSnapshots(waitCtx, creds)
+		if err == nil {
+			for _, s := range snaps {
+				if !strings.EqualFold(strings.TrimSpace(s.Name), snapName) {
+					continue
+				}
+				if boatSnapshotReady(s.Status) {
+					return nil
+				}
+				if boatSnapshotFailed(s.Status) {
+					return fmt.Errorf("snapshot %s entered failed state %q", snapName, s.Status)
+				}
+			}
+		}
+		select {
+		case <-waitCtx.Done():
+			return waitCtx.Err()
+		case <-time.After(interval):
+		}
+	}
+}
+
+func boatSnapshotReady(status string) bool {
+	return strings.EqualFold(strings.TrimSpace(status), "ready")
+}
+
+func boatSnapshotFailed(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "error", "failed", "deleted", "cancelled":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasReadyBoatSnapshot(snaps []protocol.SandboxSnapshot, snapName string) bool {
+	for _, s := range snaps {
+		if strings.EqualFold(strings.TrimSpace(s.Name), snapName) && boatSnapshotReady(s.Status) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSavingBoatSnapshot(snaps []protocol.SandboxSnapshot, snapName string) bool {
+	for _, s := range snaps {
+		if strings.EqualFold(strings.TrimSpace(s.Name), snapName) && !boatSnapshotReady(s.Status) && !boatSnapshotFailed(s.Status) {
+			return true
+		}
+	}
+	return false
 }
 
 // UploadFile implements FileUploader. Files <= 5 MiB use PUT /sandboxes/{id}/files

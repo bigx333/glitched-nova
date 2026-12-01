@@ -3,8 +3,10 @@ package sandbox
 import (
 	"context"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"glitched-nova/internal/protocol"
@@ -17,6 +19,10 @@ type Registry struct {
 	adapters map[protocol.SandboxProviderID]Adapter
 	order    []protocol.SandboxProviderID
 	secrets  *SecretStore
+
+	// AllowBaseEnvInTests opts in to opportunistic base image / snapshot
+	// preparation in Registry.Create during `go test` runs.
+	AllowBaseEnvInTests bool
 }
 
 // NewRegistry creates a Registry backed by secrets. When adapters are omitted,
@@ -212,12 +218,70 @@ func (r *Registry) Get(ctx context.Context, providerID protocol.SandboxProviderI
 }
 
 // Create provisions a new sandbox using the selected provider adapter.
+// When bootstrap is enabled and no custom image/snapshot is requested, Create
+// opportunistically prepares or reuses a credential-free pre-baked Docker base
+// image or Boat.dev saved snapshot; any preparation failure logs and falls back
+// cleanly to a standard create.
 func (r *Registry) Create(ctx context.Context, params protocol.SandboxCreateParams) (protocol.SandboxInstance, error) {
 	a, creds, err := r.adapterAndCreds(params.ProviderID)
 	if err != nil {
 		return protocol.SandboxInstance{}, err
 	}
+	params = r.prepareBaseEnv(ctx, a, creds, params)
 	return a.Create(ctx, creds, params)
+}
+
+func (r *Registry) prepareBaseEnv(
+	ctx context.Context,
+	a Adapter,
+	creds map[string]string,
+	params protocol.SandboxCreateParams,
+) protocol.SandboxCreateParams {
+	if params.SkipBootstrap {
+		return params
+	}
+	if testing.Testing() && !r.AllowBaseEnvInTests {
+		return params
+	}
+
+	allowDownload := !testing.Testing()
+	switch adapter := a.(type) {
+	case *DockerAdapter:
+		if strings.TrimSpace(params.Image) != "" {
+			return params
+		}
+		arch := adapter.detectDaemonArch(ctx, creds)
+		novadPath, sqlitePath, fingerprint, err := resolveLocalNovadBundle(ctx, arch, allowDownload)
+		if err != nil {
+			log.Printf("sandbox: skipping docker base image prep: %v", err)
+			return params
+		}
+		baseTag, err := adapter.EnsureBaseImage(ctx, creds, defaultDockerImage, novadPath, sqlitePath, fingerprint)
+		if err != nil {
+			log.Printf("sandbox: docker base image prep failed (falling back to %s): %v", defaultDockerImage, err)
+			return params
+		}
+		params.Image = baseTag
+		return params
+
+	case *BoatAdapter:
+		if strings.TrimSpace(params.SnapshotID) != "" {
+			return params
+		}
+		novadPath, sqlitePath, fingerprint, err := resolveLocalNovadBundle(ctx, "amd64", allowDownload)
+		if err != nil {
+			log.Printf("sandbox: skipping boat base snapshot prep: %v", err)
+			return params
+		}
+		snapName, err := adapter.EnsureBaseSnapshot(ctx, creds, params.Size, novadPath, sqlitePath, fingerprint)
+		if err != nil {
+			log.Printf("sandbox: boat base snapshot prep failed (falling back to fresh VM): %v", err)
+			return params
+		}
+		params.SnapshotID = snapName
+		return params
+	}
+	return params
 }
 
 // Start starts or resumes a sandbox.

@@ -1,10 +1,13 @@
 package sandbox
 
 import (
+	"archive/tar"
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"testing"
 	"time"
 
 	"glitched-nova/internal/daemon/lifecycle"
@@ -22,23 +26,52 @@ import (
 )
 
 const (
-	remoteNovadDir    = "$HOME/.local/bin"
-	remoteNovadPath   = "$HOME/.local/bin/novad"
-	remoteNovadData   = "$HOME/.glitched-nova"
-	remoteUploadGz    = "/tmp/novad-bootstrap.gz"
-	base64ChunkLength = 48 * 1024 // stays safely below POSIX ARG_MAX
+	remoteNovadDir       = "$HOME/.local/bin"
+	remoteNovadPath      = "$HOME/.local/bin/novad"
+	remoteSqlitecorePath = "$HOME/.local/bin/libSqlitecore.so"
+	remoteNovadVersion   = "$HOME/.local/bin/.novad-version"
+	remoteNovadData      = "$HOME/.glitched-nova"
+	remoteUploadTarGz    = "/tmp/novad-bootstrap.tar.gz"
+	base64ChunkLength    = 48 * 1024 // stays safely below POSIX ARG_MAX
+
+	sqlitecoreMaxDownloadBytes = 64 << 20 // 64 MiB safety cap
 )
+
+type sqlitecoreReleaseSpec struct {
+	URL    string
+	SHA256 string
+}
 
 var (
 	// BootstrapHealthTimeout bounds how long BootstrapNovad waits for /healthz.
 	BootstrapHealthTimeout = 45 * time.Second
 	// BootstrapPollInterval is the delay between /healthz polls during bootstrap.
 	BootstrapPollInterval = 250 * time.Millisecond
+
+	// sqlitecoreReleases pins the official prebuilt MyGo v0.10.0 Sqlitecore
+	// Linux shared libraries and their verified SHA-256 digests.
+	sqlitecoreReleases = map[string]sqlitecoreReleaseSpec{
+		"amd64": {
+			URL:    "https://github.com/egoist/mygo/releases/download/native-sqlitecore/Sqlitecore-linux-amd64-81aad721b6fd.so",
+			SHA256: "81aad721b6fd3673bca25436d9521b2896e4b01e75fa6d41af1b52cd1485fd33",
+		},
+		"arm64": {
+			URL:    "https://github.com/egoist/mygo/releases/download/native-sqlitecore/Sqlitecore-linux-arm64-2a0725d65873.so",
+			SHA256: "2a0725d6587388fefe3f04b28f9eafbd66b2f67aa6d413f89aee32238d1ff4ef",
+		},
+	}
+
+	// sqlitecoreTempSearchDirs lists fallback temp directories searched for
+	// pre-downloaded libSqlitecore-linux-<arch>.so files.
+	sqlitecoreTempSearchDirs = []string{"/tmp/nova-sqlitecore"}
+
+	sqlitecoreHTTPClient = &http.Client{Timeout: 60 * time.Second}
 )
 
 // BootstrapNovad uploads (when needed) and launches the headless Linux novad
-// binary inside a running sandbox, waits until /healthz reports ready, and
-// returns the EndpointInfo HostManager uses to connect to novad.
+// binary (along with libSqlitecore.so for MyGo FFI) inside a running sandbox,
+// waits until /healthz reports ready, and returns the EndpointInfo HostManager
+// uses to connect to novad.
 func BootstrapNovad(
 	ctx context.Context,
 	adapter Adapter,
@@ -62,70 +95,55 @@ func BootstrapNovad(
 		port = DefaultNovadPort
 	}
 
-	// 1. Check whether novad is already installed on the sandbox.
+	// 1. Resolve target Linux CPU architecture (probing uname -m when inst.Arch
+	// is empty or generic like "linux").
+	arch := detectSandboxArch(ctx, adapter, creds, inst)
+
+	// 2. Resolve local Linux novad binary and matching libSqlitecore.so.
+	explicitBin := strings.TrimSpace(novadBinaryPath) != "" || strings.TrimSpace(os.Getenv("NOVA_LINUX_NOVAD_BIN")) != ""
+	binPath := strings.TrimSpace(novadBinaryPath)
+	if binPath == "" {
+		builtPath, err := BuildOrCacheLinuxNovad(ctx, "", "", arch)
+		if err != nil {
+			return EndpointInfo{}, fmt.Errorf("resolve headless Linux novad binary: %w", err)
+		}
+		binPath = builtPath
+	}
+
+	allowDownload := !(testing.Testing() && explicitBin)
+	sqlitePath, err := resolveLinuxSqlitecoreForNovad(ctx, "", arch, binPath, allowDownload)
+	if err != nil {
+		if !allowDownload && errors.Is(err, os.ErrNotExist) {
+			sqlitePath = ""
+		} else {
+			return EndpointInfo{}, fmt.Errorf("resolve Linux libSqlitecore.so (%s): %w", arch, err)
+		}
+	}
+
+	fingerprint, err := computeBundleFingerprintFiles(binPath, sqlitePath)
+	if err != nil {
+		return EndpointInfo{}, fmt.Errorf("fingerprint novad bundle: %w", err)
+	}
+
+	// 3. Probe remote sandbox for matching .novad-version + executable novad
+	// (+ libSqlitecore.so when bundled). Skip upload completely on cache hit.
+	probeCmd := buildVersionProbeCommand(fingerprint, sqlitePath != "")
 	installed := false
 	probeRes, probeErr := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
-		Command:        `command -v novad >/dev/null 2>&1 || [ -x "$HOME/.local/bin/novad" ]`,
+		Command:        probeCmd,
 		TimeoutSeconds: 15,
 	})
 	if probeErr == nil && probeRes.ExitCode == 0 {
 		installed = true
 	}
 
-	// 2. Upload gzipped Linux novad binary if missing (or explicit binary path was provided).
-	binPath := strings.TrimSpace(novadBinaryPath)
-	if !installed || binPath != "" {
-		if binPath == "" {
-			arch := normalizeLinuxArch(inst.Arch)
-			builtPath, err := BuildOrCacheLinuxNovad(ctx, "", "", arch)
-			if err != nil {
-				return EndpointInfo{}, fmt.Errorf("resolve headless Linux novad binary: %w", err)
-			}
-			binPath = builtPath
-		}
-
-		rawBin, err := os.ReadFile(binPath)
-		if err != nil {
-			return EndpointInfo{}, fmt.Errorf("read novad binary %s: %w", binPath, err)
-		}
-		if len(rawBin) == 0 {
-			return EndpointInfo{}, fmt.Errorf("novad binary %s is empty", binPath)
-		}
-
-		gzData, err := gzipBytes(rawBin)
-		if err != nil {
-			return EndpointInfo{}, fmt.Errorf("compress novad binary: %w", err)
-		}
-
-		if err := uploadBootstrapArchive(ctx, adapter, creds, inst.ID, remoteUploadGz, gzData); err != nil {
-			return EndpointInfo{}, fmt.Errorf("upload novad binary: %w", err)
-		}
-
-		installCmd := fmt.Sprintf(
-			`mkdir -p %s %s && gzip -dc %s > %s.tmp && chmod 0755 %s.tmp && mv %s.tmp %s && rm -f %s %s.b64`,
-			remoteNovadDir,
-			remoteNovadData,
-			shellQuote(remoteUploadGz),
-			remoteNovadPath,
-			remoteNovadPath,
-			remoteNovadPath,
-			remoteNovadPath,
-			shellQuote(remoteUploadGz),
-			shellQuote(remoteUploadGz),
-		)
-		installRes, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
-			Command:        installCmd,
-			TimeoutSeconds: 60,
-		})
-		if err != nil {
-			return EndpointInfo{}, fmt.Errorf("install novad binary: %w", err)
-		}
-		if installRes.ExitCode != 0 {
-			return EndpointInfo{}, fmt.Errorf("install novad failed (exit %d): %s", installRes.ExitCode, strings.TrimSpace(installRes.Stderr))
+	if !installed {
+		if err := InstallNovadBundle(ctx, adapter, creds, inst, binPath, sqlitePath, fingerprint); err != nil {
+			return EndpointInfo{}, err
 		}
 	}
 
-	// 3. Choose bind address: 0.0.0.0:<port> when exposed via provider HTTP/WSS proxy or
+	// 4. Choose bind address: 0.0.0.0:<port> when exposed via provider HTTP/WSS proxy or
 	// Docker port forwarding; 127.0.0.1:<port> when reached strictly via SSH loopback tunnel.
 	caps := adapter.Info().Capabilities
 	listenAddr := fmt.Sprintf("0.0.0.0:%d", port)
@@ -133,19 +151,21 @@ func BootstrapNovad(
 		listenAddr = fmt.Sprintf("127.0.0.1:%d", port)
 	}
 
-	// 4. Write 0600 remote-token file and launch novad detached with NOVA_REMOTE_TOKEN.
-	// Using a 0600 token file avoids leaking the token in process argument lists while
-	// also setting NOVA_REMOTE_TOKEN in the exec env for adapters/tests that inspect Env.
+	// 5. Write 0600 remote-token file and launch novad detached with NOVA_REMOTE_TOKEN
+	// and MYGO_NATIVE_SQLITECORE pointing to the sibling libSqlitecore.so.
 	tokenB64 := base64.StdEncoding.EncodeToString([]byte(remoteToken))
 	launchCmd := fmt.Sprintf(
 		`mkdir -p %s && umask 077 && printf '%%s' %s | base64 -d > %s/remote-token && chmod 600 %s/remote-token && `+
-			`NOVAD_BIN="$(command -v novad 2>/dev/null || echo %s)" && `+
-			`(pkill -f '[n]ovad daemon' 2>/dev/null || true) && `+
-			`nohup "$NOVAD_BIN" daemon --data-dir %s --listen %s --remote-token-file %s/remote-token >%s/novad.log 2>&1 </dev/null &`,
+			`{ NOVAD_BIN=%s; [ -x "$NOVAD_BIN" ] || NOVAD_BIN="$(command -v novad 2>/dev/null || echo %s)"; `+
+			`NOVAD_DIR="$(dirname "$NOVAD_BIN")"; `+
+			`if [ -f "$NOVAD_DIR/libSqlitecore.so" ]; then export MYGO_NATIVE_SQLITECORE="$NOVAD_DIR/libSqlitecore.so" LD_LIBRARY_PATH="$NOVAD_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi; `+
+			`(pkill -f '[n]ovad daemon' 2>/dev/null || true); `+
+			`nohup "$NOVAD_BIN" daemon --data-dir %s --listen %s --remote-token-file %s/remote-token >%s/novad.log 2>&1 </dev/null & }`,
 		remoteNovadData,
 		shellQuote(tokenB64),
 		remoteNovadData,
 		remoteNovadData,
+		remoteNovadPath,
 		remoteNovadPath,
 		remoteNovadData,
 		shellQuote(listenAddr),
@@ -167,18 +187,427 @@ func BootstrapNovad(
 		return EndpointInfo{}, fmt.Errorf("start novad failed (exit %d): %s", startRes.ExitCode, strings.TrimSpace(startRes.Stderr))
 	}
 
-	// 5. Resolve sandbox endpoint (loopback port, provider HTTPS/WSS proxy, or SSH tunnel).
+	// 6. Resolve sandbox endpoint (loopback port, provider HTTPS/WSS proxy, or SSH tunnel).
 	ep, err := adapter.Endpoint(ctx, creds, inst.ID, port)
 	if err != nil {
 		return EndpointInfo{}, fmt.Errorf("resolve sandbox endpoint for port %d: %w", port, err)
 	}
 
-	// 6. Wait for novad /healthz readiness.
+	// 7. Wait for novad /healthz readiness.
 	if err := waitForNovadHealth(ctx, adapter, creds, inst.ID, ep, port); err != nil {
 		return EndpointInfo{}, fmt.Errorf("wait for novad /healthz: %w", err)
 	}
 
 	return ep, nil
+}
+
+// InstallNovadBundle packs novad, optional libSqlitecore.so, and .novad-version
+// into a single .tar.gz archive, uploads it to the sandbox, and extracts it
+// atomically into $HOME/.local/bin/. It installs ONLY the binaries and version
+// marker and NEVER writes remote-token or any credentials, making it safe for
+// building reusable pre-baked base images and snapshots.
+func InstallNovadBundle(
+	ctx context.Context,
+	adapter Adapter,
+	creds map[string]string,
+	inst protocol.SandboxInstance,
+	novadPath string,
+	sqlitePath string,
+	fingerprint string,
+) error {
+	if adapter == nil {
+		return errors.New("sandbox adapter is nil")
+	}
+	if strings.TrimSpace(inst.ID) == "" {
+		return errors.New("sandbox instance ID is required")
+	}
+	novadPath = strings.TrimSpace(novadPath)
+	if novadPath == "" {
+		return errors.New("novad binary path is required")
+	}
+
+	rawNovad, err := os.ReadFile(novadPath)
+	if err != nil {
+		return fmt.Errorf("read novad binary %s: %w", novadPath, err)
+	}
+	if len(rawNovad) == 0 {
+		return fmt.Errorf("novad binary %s is empty", novadPath)
+	}
+
+	var rawSqlite []byte
+	sqlitePath = strings.TrimSpace(sqlitePath)
+	if sqlitePath != "" {
+		rawSqlite, err = os.ReadFile(sqlitePath)
+		if err != nil {
+			return fmt.Errorf("read libSqlitecore.so %s: %w", sqlitePath, err)
+		}
+		if len(rawSqlite) == 0 {
+			return fmt.Errorf("libSqlitecore.so %s is empty", sqlitePath)
+		}
+	}
+
+	fingerprint = strings.TrimSpace(fingerprint)
+	if fingerprint == "" {
+		fingerprint = computeBundleFingerprint(rawNovad, rawSqlite)
+	}
+
+	archiveData, err := packNovadBundleTarGz(rawNovad, rawSqlite, fingerprint)
+	if err != nil {
+		return fmt.Errorf("pack novad bundle archive: %w", err)
+	}
+
+	if err := uploadBootstrapArchive(ctx, adapter, creds, inst.ID, remoteUploadTarGz, archiveData); err != nil {
+		return fmt.Errorf("upload novad bundle: %w", err)
+	}
+
+	installCmd := fmt.Sprintf(
+		`mkdir -p %s && TMPDIR_NOVAD="%s/.novad-install.$$" && rm -rf "$TMPDIR_NOVAD" && mkdir -p "$TMPDIR_NOVAD" && `+
+			`(tar -xzf %s -C "$TMPDIR_NOVAD" && chmod 0755 "$TMPDIR_NOVAD/novad" && mv -f "$TMPDIR_NOVAD/novad" %s && `+
+			`([ ! -f "$TMPDIR_NOVAD/libSqlitecore.so" ] || (chmod 0755 "$TMPDIR_NOVAD/libSqlitecore.so" && mv -f "$TMPDIR_NOVAD/libSqlitecore.so" %s)) && `+
+			`chmod 0644 "$TMPDIR_NOVAD/.novad-version" && mv -f "$TMPDIR_NOVAD/.novad-version" %s); `+
+			`RC=$?; rm -rf "$TMPDIR_NOVAD" %s %s; exit $RC`,
+		remoteNovadDir,
+		remoteNovadDir,
+		shellQuote(remoteUploadTarGz),
+		remoteNovadPath,
+		remoteSqlitecorePath,
+		remoteNovadVersion,
+		shellQuote(remoteUploadTarGz),
+		shellQuote(remoteUploadTarGz+".b64"),
+	)
+	installRes, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
+		Command:        installCmd,
+		TimeoutSeconds: 60,
+	})
+	if err != nil {
+		return fmt.Errorf("install novad bundle: %w", err)
+	}
+	if installRes.ExitCode != 0 {
+		return fmt.Errorf("install novad bundle failed (exit %d): %s", installRes.ExitCode, strings.TrimSpace(installRes.Stderr))
+	}
+	return nil
+}
+
+// ResolveLinuxSqlitecore resolves the Linux libSqlitecore.so shared library
+// required by MyGo's SQLite FFI plugin, checking env override, bundled app
+// resources, sibling of NOVA_LINUX_NOVAD_BIN, persistent cache, explicit/temp
+// cache, and falling back to a SHA-256 verified download from the pinned MyGo
+// release URL.
+func ResolveLinuxSqlitecore(ctx context.Context, cacheDir, arch string) (string, error) {
+	return resolveLinuxSqlitecoreForNovad(ctx, cacheDir, arch, "", true)
+}
+
+func resolveLinuxSqlitecoreForNovad(ctx context.Context, cacheDir, arch, novadPath string, allowDownload bool) (string, error) {
+	arch = normalizeLinuxArch(arch)
+	libName := fmt.Sprintf("libSqlitecore-linux-%s.so", arch)
+
+	// 1. Explicit env override.
+	if envLib := strings.TrimSpace(os.Getenv("NOVA_LINUX_SQLITECORE_LIB")); fileExistsNonEmpty(envLib) {
+		return envLib, nil
+	}
+
+	// 2. Bundled app resources relative to os.Executable().
+	if exePath, err := os.Executable(); err == nil && exePath != "" {
+		exeDir := filepath.Dir(exePath)
+		for _, candidate := range []string{
+			filepath.Join(exeDir, "..", "Resources", libName),
+			filepath.Join(exeDir, libName),
+		} {
+			cleaned := filepath.Clean(candidate)
+			if fileExistsNonEmpty(cleaned) {
+				return cleaned, nil
+			}
+		}
+	}
+
+	// 3. Sibling of resolved novad binary (or NOVA_LINUX_NOVAD_BIN).
+	refNovad := strings.TrimSpace(novadPath)
+	if refNovad == "" {
+		refNovad = strings.TrimSpace(os.Getenv("NOVA_LINUX_NOVAD_BIN"))
+	}
+	if refNovad != "" {
+		novadDir := filepath.Dir(refNovad)
+		for _, candidate := range []string{
+			filepath.Join(novadDir, libName),
+			filepath.Join(novadDir, "libSqlitecore.so"),
+		} {
+			cleaned := filepath.Clean(candidate)
+			if fileExistsNonEmpty(cleaned) {
+				return cleaned, nil
+			}
+		}
+	}
+
+	persistentCacheDir := ""
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		persistentCacheDir = filepath.Join(home, ".glitched-nova", "bin")
+	}
+	trimmedCacheDir := strings.TrimSpace(cacheDir)
+	tempCacheDir := filepath.Join(os.TempDir(), "nova-bootstrap-cache")
+
+	if trimmedCacheDir != "" {
+		// 5a. Explicit cacheDir.
+		candidate := filepath.Join(trimmedCacheDir, libName)
+		if fileExistsNonEmpty(candidate) {
+			return candidate, nil
+		}
+	} else {
+		// 4. Persistent cache (~/.glitched-nova/bin/libSqlitecore-linux-<arch>.so).
+		if persistentCacheDir != "" {
+			candidate := filepath.Join(persistentCacheDir, libName)
+			if fileExistsNonEmpty(candidate) {
+				return candidate, nil
+			}
+		}
+		// 5b. Pre-downloaded temp dirs (e.g. /tmp/nova-sqlitecore) and temp bootstrap cache.
+		for _, dir := range sqlitecoreTempSearchDirs {
+			if strings.TrimSpace(dir) == "" {
+				continue
+			}
+			candidate := filepath.Join(dir, libName)
+			if fileExistsNonEmpty(candidate) {
+				return candidate, nil
+			}
+		}
+		candidate := filepath.Join(tempCacheDir, libName)
+		if fileExistsNonEmpty(candidate) {
+			return candidate, nil
+		}
+	}
+
+	if !allowDownload {
+		return "", fmt.Errorf("libSqlitecore.so for linux/%s not found locally: %w", arch, os.ErrNotExist)
+	}
+
+	// 6. Fallback HTTP download with strict SHA-256 verification and atomic rename.
+	spec, ok := sqlitecoreReleases[arch]
+	if !ok || strings.TrimSpace(spec.URL) == "" {
+		return "", fmt.Errorf("no prebuilt libSqlitecore.so release configured for linux/%s", arch)
+	}
+
+	targetDir := trimmedCacheDir
+	if targetDir == "" {
+		if persistentCacheDir != "" {
+			if mkErr := os.MkdirAll(persistentCacheDir, 0o700); mkErr == nil {
+				targetDir = persistentCacheDir
+			}
+		}
+		if targetDir == "" {
+			targetDir = tempCacheDir
+		}
+	}
+	if err := os.MkdirAll(targetDir, 0o700); err != nil {
+		return "", fmt.Errorf("create sqlitecore cache dir: %w", err)
+	}
+
+	outPath := filepath.Join(targetDir, libName)
+	if err := downloadVerifiedFile(ctx, sqlitecoreHTTPClient, spec.URL, spec.SHA256, outPath, 0o755); err != nil {
+		return "", fmt.Errorf("download libSqlitecore.so for linux/%s: %w", arch, err)
+	}
+	return outPath, nil
+}
+
+func downloadVerifiedFile(ctx context.Context, client *http.Client, rawURL, expectedSHA256, destPath string, perm os.FileMode) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := pickHTTPClient(client).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, redactURLForError(rawURL))
+	}
+
+	tmpFile, err := os.CreateTemp(filepath.Dir(destPath), filepath.Base(destPath)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(tmpFile, h), io.LimitReader(resp.Body, sqlitecoreMaxDownloadBytes+1))
+	closeErr := tmpFile.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if n == 0 {
+		return errors.New("downloaded file is empty")
+	}
+	if n > sqlitecoreMaxDownloadBytes {
+		return fmt.Errorf("downloaded file exceeds %d byte limit", sqlitecoreMaxDownloadBytes)
+	}
+
+	want := strings.ToLower(strings.TrimSpace(expectedSHA256))
+	got := hex.EncodeToString(h.Sum(nil))
+	if want != "" && got != want {
+		return fmt.Errorf("sha256 mismatch: got %s, want %s", got, want)
+	}
+	if err := os.Chmod(tmpPath, perm); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func buildVersionProbeCommand(fingerprint string, requireSqlite bool) string {
+	if requireSqlite {
+		return fmt.Sprintf(
+			`[ -x %s ] && [ -f %s ] && [ -f %s ] && [ "$(cat %s)" = %s ]`,
+			remoteNovadPath,
+			remoteSqlitecorePath,
+			remoteNovadVersion,
+			remoteNovadVersion,
+			shellQuote(fingerprint),
+		)
+	}
+	return fmt.Sprintf(
+		`[ -x %s ] && [ -f %s ] && [ "$(cat %s)" = %s ]`,
+		remoteNovadPath,
+		remoteNovadVersion,
+		remoteNovadVersion,
+		shellQuote(fingerprint),
+	)
+}
+
+func detectSandboxArch(ctx context.Context, adapter Adapter, creds map[string]string, inst protocol.SandboxInstance) string {
+	if arch, ok := parseKnownLinuxArch(inst.Arch); ok {
+		return arch
+	}
+	if adapter != nil && strings.TrimSpace(inst.ID) != "" {
+		res, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
+			Command:        "uname -m",
+			TimeoutSeconds: 10,
+		})
+		if err == nil && res.ExitCode == 0 {
+			if arch, ok := parseKnownLinuxArch(res.Stdout); ok {
+				return arch
+			}
+		}
+	}
+	return "amd64"
+}
+
+func computeBundleFingerprint(novadBytes, sqliteBytes []byte) string {
+	h := sha256.New()
+	_, _ = h.Write(novadBytes)
+	if len(sqliteBytes) > 0 {
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write(sqliteBytes)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:12]
+}
+
+func computeBundleFingerprintFiles(novadPath, sqlitePath string) (string, error) {
+	h := sha256.New()
+	if err := hashFileInto(h, novadPath); err != nil {
+		return "", fmt.Errorf("hash novad binary %s: %w", novadPath, err)
+	}
+	if strings.TrimSpace(sqlitePath) != "" {
+		_, _ = h.Write([]byte{0})
+		if err := hashFileInto(h, sqlitePath); err != nil {
+			return "", fmt.Errorf("hash libSqlitecore.so %s: %w", sqlitePath, err)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))[:12], nil
+}
+
+func hashFileInto(w io.Writer, path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	n, err := io.Copy(w, f)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("file %s is empty", path)
+	}
+	return nil
+}
+
+func packNovadBundleTarGz(novadBytes, sqliteBytes []byte, fingerprint string) ([]byte, error) {
+	var buf bytes.Buffer
+	gz, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		return nil, err
+	}
+	tw := tar.NewWriter(gz)
+	writeEntry := func(name string, mode int64, data []byte) error {
+		if err := tw.WriteHeader(&tar.Header{
+			Name:     name,
+			Mode:     mode,
+			Size:     int64(len(data)),
+			Typeflag: tar.TypeReg,
+		}); err != nil {
+			return err
+		}
+		_, err := tw.Write(data)
+		return err
+	}
+	if err := writeEntry("novad", 0o755, novadBytes); err != nil {
+		_ = tw.Close()
+		_ = gz.Close()
+		return nil, err
+	}
+	if len(sqliteBytes) > 0 {
+		if err := writeEntry("libSqlitecore.so", 0o755, sqliteBytes); err != nil {
+			_ = tw.Close()
+			_ = gz.Close()
+			return nil, err
+		}
+	}
+	if err := writeEntry(".novad-version", 0o644, []byte(fingerprint)); err != nil {
+		_ = tw.Close()
+		_ = gz.Close()
+		return nil, err
+	}
+	if err := tw.Close(); err != nil {
+		_ = gz.Close()
+		return nil, err
+	}
+	if err := gz.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func resolveLocalNovadBundle(ctx context.Context, arch string, allowDownload bool) (novadPath, sqlitePath, fingerprint string, err error) {
+	arch = normalizeLinuxArch(arch)
+	novadPath, err = BuildOrCacheLinuxNovad(ctx, "", "", arch)
+	if err != nil {
+		return "", "", "", err
+	}
+	sqlitePath, err = resolveLinuxSqlitecoreForNovad(ctx, "", arch, novadPath, allowDownload)
+	if err != nil {
+		if !allowDownload && errors.Is(err, os.ErrNotExist) {
+			sqlitePath = ""
+		} else {
+			return "", "", "", err
+		}
+	}
+	fingerprint, err = computeBundleFingerprintFiles(novadPath, sqlitePath)
+	if err != nil {
+		return "", "", "", err
+	}
+	return novadPath, sqlitePath, fingerprint, nil
 }
 
 // BuildOrCacheLinuxNovad resolves a prebuilt static headless Linux novad binary
@@ -566,27 +995,20 @@ func healthBodyReady(body []byte) bool {
 	return true
 }
 
-func gzipBytes(raw []byte) ([]byte, error) {
-	var buf bytes.Buffer
-	gz, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
-	if err != nil {
-		return nil, err
+func parseKnownLinuxArch(arch string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(arch)) {
+	case "arm64", "aarch64":
+		return "arm64", true
+	case "amd64", "x86_64", "x64":
+		return "amd64", true
+	default:
+		return "", false
 	}
-	if _, err := gz.Write(raw); err != nil {
-		_ = gz.Close()
-		return nil, err
-	}
-	if err := gz.Close(); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
 }
 
 func normalizeLinuxArch(arch string) string {
-	switch strings.ToLower(strings.TrimSpace(arch)) {
-	case "arm64", "aarch64":
-		return "arm64"
-	default:
-		return "amd64"
+	if a, ok := parseKnownLinuxArch(arch); ok {
+		return a
 	}
+	return "amd64"
 }

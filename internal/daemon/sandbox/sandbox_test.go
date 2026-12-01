@@ -5,10 +5,13 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -1082,11 +1085,14 @@ func TestSecretStoreFallbackEnvAndRedaction(t *testing.T) {
 }
 
 type mockBootstrapAdapter struct {
-	mu           sync.Mutex
-	endpoint     EndpointInfo
-	execCalls    []protocol.SandboxExecParams
-	uploadedPath string
-	uploadedData []byte
+	mu              sync.Mutex
+	endpoint        EndpointInfo
+	execCalls       []protocol.SandboxExecParams
+	uploadedPath    string
+	uploadedData    []byte
+	uploadCount     int
+	versionMatch    bool
+	unameArchStdout string
 }
 
 func (m *mockBootstrapAdapter) ID() protocol.SandboxProviderID { return protocol.SandboxProviderBoat }
@@ -1120,8 +1126,19 @@ func (m *mockBootstrapAdapter) Delete(context.Context, map[string]string, string
 func (m *mockBootstrapAdapter) Exec(_ context.Context, _ map[string]string, _ string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
 	m.mu.Lock()
 	m.execCalls = append(m.execCalls, params)
+	versionMatch := m.versionMatch
+	unameOut := m.unameArchStdout
 	m.mu.Unlock()
-	if strings.Contains(params.Command, "command -v novad") && !strings.Contains(params.Command, "nohup") {
+	if strings.TrimSpace(params.Command) == "uname -m" {
+		if unameOut == "" {
+			unameOut = "x86_64\n"
+		}
+		return protocol.SandboxExecResult{ExitCode: 0, Stdout: unameOut}, nil
+	}
+	if strings.Contains(params.Command, ".novad-version") && !strings.Contains(params.Command, "tar -xzf") && !strings.Contains(params.Command, "nohup") {
+		if versionMatch {
+			return protocol.SandboxExecResult{ExitCode: 0}, nil
+		}
 		return protocol.SandboxExecResult{ExitCode: 1}, nil // not installed yet
 	}
 	return protocol.SandboxExecResult{ExitCode: 0}, nil
@@ -1131,6 +1148,7 @@ func (m *mockBootstrapAdapter) Endpoint(_ context.Context, _ map[string]string, 
 }
 func (m *mockBootstrapAdapter) UploadFile(_ context.Context, _ map[string]string, _ string, remotePath string, data []byte) error {
 	m.mu.Lock()
+	m.uploadCount++
 	m.uploadedPath = remotePath
 	m.uploadedData = append([]byte(nil), data...)
 	m.mu.Unlock()
@@ -1144,6 +1162,41 @@ type mockBootstrapExecOnlyAdapter struct {
 
 func (m *mockBootstrapExecOnlyAdapter) ID() protocol.SandboxProviderID {
 	return protocol.SandboxProviderDaytona
+}
+
+func readTarGzEntries(t *testing.T, data []byte) map[string]struct {
+	mode int64
+	body []byte
+} {
+	t.Helper()
+	gzr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	defer gzr.Close()
+	tr := tar.NewReader(gzr)
+	out := make(map[string]struct {
+		mode int64
+		body []byte
+	})
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("tar next: %v", err)
+		}
+		body, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatalf("tar read %s: %v", hdr.Name, err)
+		}
+		out[hdr.Name] = struct {
+			mode int64
+			body []byte
+		}{mode: hdr.Mode, body: body}
+	}
+	return out
 }
 
 func TestBootstrapNovadRoundtrip(t *testing.T) {
@@ -1175,11 +1228,20 @@ func TestBootstrapNovadRoundtrip(t *testing.T) {
 	}))
 	defer healthSrv.Close()
 
-	fakeBinPath := filepath.Join(t.TempDir(), "novad-linux-amd64")
+	binDir := t.TempDir()
+	fakeBinPath := filepath.Join(binDir, "novad-linux-amd64")
 	fakeBinContent := []byte("ELF-FAKE-NOVAD-BINARY-PAYLOAD-FOR-TEST")
 	if err := os.WriteFile(fakeBinPath, fakeBinContent, 0o755); err != nil {
 		t.Fatalf("write fake binary: %v", err)
 	}
+	fakeSqlitePath := filepath.Join(binDir, "libSqlitecore-linux-amd64.so")
+	fakeSqliteContent := []byte("ELF-FAKE-SQLITECORE-SO-PAYLOAD")
+	if err := os.WriteFile(fakeSqlitePath, fakeSqliteContent, 0o755); err != nil {
+		t.Fatalf("write fake sqlitecore: %v", err)
+	}
+	t.Setenv("NOVA_LINUX_SQLITECORE_LIB", "")
+
+	expectedFP := computeBundleFingerprint(fakeBinContent, fakeSqliteContent)
 
 	// 1. With FileUploader adapter.
 	mock := &mockBootstrapAdapter{
@@ -1199,22 +1261,24 @@ func TestBootstrapNovadRoundtrip(t *testing.T) {
 	if ep.HTTPURL != healthSrv.URL || healthHits.Load() < 2 {
 		t.Fatalf("unexpected endpoint or health hits=%d: %+v", healthHits.Load(), ep)
 	}
-	// Verify uploaded gzip decompresses back to fakeBinContent.
-	gzr, err := gzip.NewReader(bytes.NewReader(mock.uploadedData))
-	if err != nil {
-		t.Fatalf("gzip reader: %v", err)
+	// Verify uploaded .tar.gz contains novad (0755), libSqlitecore.so (0755), and .novad-version (0644).
+	entries := readTarGzEntries(t, mock.uploadedData)
+	if got := entries["novad"]; !bytes.Equal(got.body, fakeBinContent) || got.mode != 0o755 {
+		t.Fatalf("uploaded novad entry mismatch: mode=%o body=%q", got.mode, string(got.body))
 	}
-	decompressed, _ := io.ReadAll(gzr)
-	_ = gzr.Close()
-	if !bytes.Equal(decompressed, fakeBinContent) {
-		t.Fatalf("uploaded binary mismatch: got %q", string(decompressed))
+	if got := entries["libSqlitecore.so"]; !bytes.Equal(got.body, fakeSqliteContent) || got.mode != 0o755 {
+		t.Fatalf("uploaded libSqlitecore.so entry mismatch: mode=%o body=%q", got.mode, string(got.body))
 	}
-	// Verify launch command included --data-dir, --listen, Detached=true, and NOVA_REMOTE_TOKEN env.
+	if got := entries[".novad-version"]; string(got.body) != expectedFP || got.mode != 0o644 {
+		t.Fatalf("uploaded .novad-version entry mismatch: mode=%o body=%q want=%q", got.mode, string(got.body), expectedFP)
+	}
+	// Verify launch command included --data-dir, --listen, MYGO_NATIVE_SQLITECORE, Detached=true, and NOVA_REMOTE_TOKEN env.
 	foundLaunch := false
 	for _, call := range mock.execCalls {
 		if call.Detached &&
 			strings.Contains(call.Command, "--data-dir") &&
 			strings.Contains(call.Command, "--listen '0.0.0.0:27480'") &&
+			strings.Contains(call.Command, "MYGO_NATIVE_SQLITECORE") &&
 			call.Env[lifecycle.EnvRemoteToken] == "remote_tok_abc" {
 			foundLaunch = true
 		}
@@ -1419,4 +1483,823 @@ func (m *mockLogTailBootstrapAdapter) Exec(ctx context.Context, creds map[string
 		return protocol.SandboxExecResult{ExitCode: 0, Stdout: m.logTail + "\n"}, nil
 	}
 	return m.mockBootstrapAdapter.Exec(ctx, creds, id, params)
+}
+
+func TestResolveLinuxSqlitecore(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. NOVA_LINUX_SQLITECORE_LIB env override wins over everything.
+	envFile := filepath.Join(t.TempDir(), "custom-sqlite.so")
+	if err := os.WriteFile(envFile, []byte("ENV-SQLITE-SO"), 0o755); err != nil {
+		t.Fatalf("write env file: %v", err)
+	}
+	t.Setenv("NOVA_LINUX_SQLITECORE_LIB", envFile)
+	got, err := ResolveLinuxSqlitecore(ctx, t.TempDir(), "amd64")
+	if err != nil || got != envFile {
+		t.Fatalf("env override: got=%q err=%v want=%q", got, err, envFile)
+	}
+	t.Setenv("NOVA_LINUX_SQLITECORE_LIB", "")
+
+	// 2. Sibling of resolved novad binary (both arch-specific and libSqlitecore.so).
+	sibDir := t.TempDir()
+	fakeNovad := filepath.Join(sibDir, "novad-linux-arm64")
+	if err := os.WriteFile(fakeNovad, []byte("NOVAD"), 0o755); err != nil {
+		t.Fatalf("write fake novad: %v", err)
+	}
+	sibGeneric := filepath.Join(sibDir, "libSqlitecore.so")
+	if err := os.WriteFile(sibGeneric, []byte("SIBLING-GENERIC"), 0o755); err != nil {
+		t.Fatalf("write sibling generic: %v", err)
+	}
+	t.Setenv("NOVA_LINUX_NOVAD_BIN", fakeNovad)
+	got, err = ResolveLinuxSqlitecore(ctx, t.TempDir(), "arm64")
+	if err != nil || got != sibGeneric {
+		t.Fatalf("sibling generic: got=%q err=%v want=%q", got, err, sibGeneric)
+	}
+	sibArch := filepath.Join(sibDir, "libSqlitecore-linux-arm64.so")
+	if err := os.WriteFile(sibArch, []byte("SIBLING-ARCH"), 0o755); err != nil {
+		t.Fatalf("write sibling arch: %v", err)
+	}
+	got, err = ResolveLinuxSqlitecore(ctx, t.TempDir(), "arm64")
+	if err != nil || got != sibArch {
+		t.Fatalf("sibling arch: got=%q err=%v want=%q", got, err, sibArch)
+	}
+	t.Setenv("NOVA_LINUX_NOVAD_BIN", "")
+
+	// 3. Explicit cacheDir hit.
+	cacheDir := t.TempDir()
+	cachedSO := filepath.Join(cacheDir, "libSqlitecore-linux-amd64.so")
+	if err := os.WriteFile(cachedSO, []byte("CACHED-SO"), 0o755); err != nil {
+		t.Fatalf("write cached so: %v", err)
+	}
+	got, err = ResolveLinuxSqlitecore(ctx, cacheDir, "amd64")
+	if err != nil || got != cachedSO {
+		t.Fatalf("cacheDir hit: got=%q err=%v want=%q", got, err, cachedSO)
+	}
+
+	// 4. HTTP download with strict SHA-256 verification (valid + mismatch).
+	validPayload := []byte("VALID-DOWNLOADED-SQLITECORE-ELF")
+	validSum := sha256.Sum256(validPayload)
+	validHash := hex.EncodeToString(validSum[:])
+
+	var serveCorrupt atomic.Bool
+	dlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveCorrupt.Load() {
+			_, _ = w.Write([]byte("CORRUPTED-PAYLOAD"))
+			return
+		}
+		_, _ = w.Write(validPayload)
+	}))
+	defer dlSrv.Close()
+
+	origSpecs := sqlitecoreReleases
+	origClient := sqlitecoreHTTPClient
+	sqlitecoreReleases = map[string]sqlitecoreReleaseSpec{
+		"amd64": {URL: dlSrv.URL + "/sqlite.so", SHA256: validHash},
+	}
+	sqlitecoreHTTPClient = dlSrv.Client()
+	t.Cleanup(func() {
+		sqlitecoreReleases = origSpecs
+		sqlitecoreHTTPClient = origClient
+	})
+
+	// 4a. Mismatched SHA-256 must fail and leave no file in cacheDir.
+	serveCorrupt.Store(true)
+	badCacheDir := t.TempDir()
+	if _, err := ResolveLinuxSqlitecore(ctx, badCacheDir, "amd64"); err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
+		t.Fatalf("expected sha256 mismatch error, got: %v", err)
+	}
+	entries, _ := os.ReadDir(badCacheDir)
+	if len(entries) != 0 {
+		t.Fatalf("expected clean cacheDir after failed download, found %d files", len(entries))
+	}
+
+	// 4b. Valid SHA-256 must download and rename atomically into cacheDir.
+	serveCorrupt.Store(false)
+	goodCacheDir := t.TempDir()
+	got, err = ResolveLinuxSqlitecore(ctx, goodCacheDir, "amd64")
+	if err != nil {
+		t.Fatalf("valid download failed: %v", err)
+	}
+	expectedOut := filepath.Join(goodCacheDir, "libSqlitecore-linux-amd64.so")
+	if got != expectedOut {
+		t.Fatalf("downloaded path=%q want=%q", got, expectedOut)
+	}
+	raw, err := os.ReadFile(got)
+	if err != nil || !bytes.Equal(raw, validPayload) {
+		t.Fatalf("downloaded content mismatch: got=%q err=%v", string(raw), err)
+	}
+}
+
+func TestBootstrapNovadCacheHitSkipsUploadAndArchProbe(t *testing.T) {
+	origInterval := BootstrapPollInterval
+	origTimeout := BootstrapHealthTimeout
+	BootstrapPollInterval = 10 * time.Millisecond
+	BootstrapHealthTimeout = 3 * time.Second
+	t.Cleanup(func() {
+		BootstrapPollInterval = origInterval
+		BootstrapHealthTimeout = origTimeout
+	})
+
+	healthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(protocol.HealthStatus{Ready: true})
+	}))
+	defer healthSrv.Close()
+
+	dir := t.TempDir()
+	fakeNovad := filepath.Join(dir, "novad-linux-arm64")
+	fakeSqlite := filepath.Join(dir, "libSqlitecore-linux-arm64.so")
+	if err := os.WriteFile(fakeNovad, []byte("NOVAD-ARM64"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fakeSqlite, []byte("SQLITE-ARM64"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NOVA_LINUX_SQLITECORE_LIB", "")
+
+	mock := &mockBootstrapAdapter{
+		endpoint: EndpointInfo{
+			Transport: EndpointDirect,
+			HTTPURL:   healthSrv.URL,
+			WSURL:     httpToWSURL(healthSrv.URL),
+		},
+		versionMatch:    true,
+		unameArchStdout: "aarch64\n",
+	}
+
+	// Generic "linux" arch must trigger uname -m probe; matching .novad-version must skip upload.
+	inst := protocol.SandboxInstance{ID: "ctr_cached", ProviderID: protocol.SandboxProviderDocker, Arch: "linux"}
+	if _, err := BootstrapNovad(context.Background(), mock, nil, inst, fakeNovad, "tok_cache_hit", DefaultNovadPort); err != nil {
+		t.Fatalf("BootstrapNovad cache hit: %v", err)
+	}
+	if mock.uploadCount != 0 {
+		t.Fatalf("expected 0 uploads on .novad-version cache hit, got %d", mock.uploadCount)
+	}
+	sawUname := false
+	sawTar := false
+	sawLaunch := false
+	for _, call := range mock.execCalls {
+		if strings.TrimSpace(call.Command) == "uname -m" {
+			sawUname = true
+		}
+		if strings.Contains(call.Command, "tar -xzf") {
+			sawTar = true
+		}
+		if call.Detached && strings.Contains(call.Command, "nohup") {
+			sawLaunch = true
+		}
+	}
+	if !sawUname {
+		t.Fatalf("expected uname -m probe when inst.Arch is generic 'linux'")
+	}
+	if sawTar {
+		t.Fatalf("expected tar extraction to be skipped on .novad-version cache hit")
+	}
+	if !sawLaunch {
+		t.Fatalf("expected novad launch command even on cache hit")
+	}
+}
+
+func TestInstallNovadBundleContainsNoCredentials(t *testing.T) {
+	dir := t.TempDir()
+	fakeNovad := filepath.Join(dir, "novad")
+	fakeSqlite := filepath.Join(dir, "libSqlitecore.so")
+	if err := os.WriteFile(fakeNovad, []byte("NOVAD-BIN"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fakeSqlite, []byte("SQLITE-SO"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	mock := &mockBootstrapAdapter{}
+	inst := protocol.SandboxInstance{ID: "builder_1", ProviderID: protocol.SandboxProviderDocker, Arch: "amd64"}
+	if err := InstallNovadBundle(context.Background(), mock, nil, inst, fakeNovad, fakeSqlite, ""); err != nil {
+		t.Fatalf("InstallNovadBundle: %v", err)
+	}
+	if mock.uploadCount != 1 {
+		t.Fatalf("expected 1 archive upload, got %d", mock.uploadCount)
+	}
+	for _, call := range mock.execCalls {
+		if strings.Contains(call.Command, "remote-token") || call.Env[lifecycle.EnvRemoteToken] != "" {
+			t.Fatalf("InstallNovadBundle must never write remote-token or secrets: %+v", call)
+		}
+	}
+	entries := readTarGzEntries(t, mock.uploadedData)
+	if len(entries) != 3 {
+		t.Fatalf("expected exactly 3 archive entries (novad, libSqlitecore.so, .novad-version), got %d", len(entries))
+	}
+}
+
+func TestDockerCreateAutoPull404AndNameCollision409(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		createAttempts []string
+		pullCalls      int
+		pullQuery      string
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/"+dockerAPIVersion+"/containers/create":
+			name := r.URL.Query().Get("name")
+			mu.Lock()
+			createAttempts = append(createAttempts, name)
+			attempt := len(createAttempts)
+			mu.Unlock()
+			switch attempt {
+			case 1:
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]string{"message": "No such image: ubuntu:24.04"})
+			case 2:
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]string{"message": "Conflict. The container name is already in use"})
+			default:
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "ctr_pulled_1"})
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/"+dockerAPIVersion+"/images/create":
+			mu.Lock()
+			pullCalls++
+			pullQuery = r.URL.RawQuery
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("{\"status\":\"Pulling from library/ubuntu\"}\n{\"status\":\"Status: Downloaded newer image for ubuntu:24.04\"}\n"))
+		case r.Method == http.MethodPost && r.URL.Path == "/"+dockerAPIVersion+"/containers/ctr_pulled_1/start":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/"+dockerAPIVersion+"/containers/ctr_pulled_1/json":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id":       "ctr_pulled_1",
+				"Name":     "/my-box-abcdef",
+				"Image":    "sha256:abc",
+				"Platform": "linux",
+				"State":    map[string]any{"Status": "running"},
+				"Config":   map[string]any{"Image": "ubuntu:24.04", "WorkingDir": "/workspace", "Labels": map[string]string{LabelManaged: "true"}},
+				"NetworkSettings": map[string]any{
+					"Ports": map[string]any{"27480/tcp": []map[string]string{{"HostIp": "127.0.0.1", "HostPort": "50001"}}},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/"+dockerAPIVersion+"/images/sha256:abc/json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Architecture": "arm64"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := &DockerAdapter{SocketPath: srv.URL, HTTPClient: srv.Client()}
+	inst, err := adapter.Create(context.Background(), nil, protocol.SandboxCreateParams{Name: "my-box"})
+	if err != nil {
+		t.Fatalf("Create with 404 auto-pull + 409 retry: %v", err)
+	}
+	if inst.ID != "ctr_pulled_1" || inst.Arch != "arm64" {
+		t.Fatalf("unexpected created instance: %+v", inst)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if pullCalls != 1 || !strings.Contains(pullQuery, "fromImage=ubuntu") || !strings.Contains(pullQuery, "tag=24.04") {
+		t.Fatalf("unexpected pull calls=%d query=%q", pullCalls, pullQuery)
+	}
+	if len(createAttempts) != 3 {
+		t.Fatalf("expected 3 create attempts (404 -> pull -> 409 -> suffixed ok), got %v", createAttempts)
+	}
+	if createAttempts[0] != "my-box" || createAttempts[1] != "my-box" || !strings.HasPrefix(createAttempts[2], "my-box-") || len(createAttempts[2]) != len("my-box-")+6 {
+		t.Fatalf("unexpected container name retries: %v", createAttempts)
+	}
+}
+
+func TestDockerPullStreamErrorFails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/" + dockerAPIVersion + "/containers/create":
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "No such image"})
+		case "/" + dockerAPIVersion + "/images/create":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("{\"status\":\"Pulling\"}\n{\"errorDetail\":{\"message\":\"pull access denied\"}}\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := &DockerAdapter{SocketPath: srv.URL, HTTPClient: srv.Client()}
+	_, err := adapter.Create(context.Background(), nil, protocol.SandboxCreateParams{Image: "private/missing:latest"})
+	if err == nil || !strings.Contains(err.Error(), "pull access denied") {
+		t.Fatalf("expected pull stream error, got: %v", err)
+	}
+}
+
+func TestDockerGetResolvesRealArch(t *testing.T) {
+	var (
+		imageArch  string
+		daemonArch string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/" + dockerAPIVersion + "/containers/ctr_arch/json":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id":       "ctr_arch",
+				"Name":     "/arch-box",
+				"Image":    "sha256:img1",
+				"Platform": "linux", // Docker returns OS here, never CPU arch.
+				"State":    map[string]any{"Status": "running"},
+				"Config":   map[string]any{"Image": "ubuntu:24.04"},
+			})
+		case "/" + dockerAPIVersion + "/images/sha256:img1/json":
+			if imageArch == "" {
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"Architecture": imageArch})
+		case "/" + dockerAPIVersion + "/info":
+			if daemonArch == "" {
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"Architecture": daemonArch})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := &DockerAdapter{SocketPath: srv.URL, HTTPClient: srv.Client()}
+	ctx := context.Background()
+
+	// 1. Image Architecture -> arm64.
+	imageArch = "arm64"
+	daemonArch = "x86_64"
+	inst, err := adapter.Get(ctx, nil, "ctr_arch")
+	if err != nil || inst.Arch != "arm64" {
+		t.Fatalf("expected arch arm64 from image inspect, got %q err=%v", inst.Arch, err)
+	}
+
+	// 2. Fallback to daemon /info Architecture ("x86_64" -> "amd64").
+	imageArch = ""
+	daemonArch = "x86_64"
+	inst, err = adapter.Get(ctx, nil, "ctr_arch")
+	if err != nil || inst.Arch != "amd64" {
+		t.Fatalf("expected arch amd64 from /info, got %q err=%v", inst.Arch, err)
+	}
+
+	// 3. Neither endpoint available -> empty arch (never "linux").
+	imageArch = ""
+	daemonArch = ""
+	inst, err = adapter.Get(ctx, nil, "ctr_arch")
+	if err != nil || inst.Arch != "" {
+		t.Fatalf("expected empty arch instead of 'linux', got %q err=%v", inst.Arch, err)
+	}
+}
+
+func TestDockerEnsureBaseImageBuildAndReuse(t *testing.T) {
+	dir := t.TempDir()
+	novadPath := filepath.Join(dir, "novad-linux-arm64")
+	sqlitePath := filepath.Join(dir, "libSqlitecore-linux-arm64.so")
+	if err := os.WriteFile(novadPath, []byte("NOVAD-BASE-IMG"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sqlitePath, []byte("SQLITE-BASE-IMG"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fp, err := computeBundleFingerprintFiles(novadPath, sqlitePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedTag := fmt.Sprintf("glitched-nova-sandbox:ubuntu-24.04-arm64-%s", fp)
+
+	var (
+		mu             sync.Mutex
+		images         = map[string]string{"ubuntu:24.04": "arm64"}
+		builderCreated int
+		builderDeleted int
+		commitCount    int
+		uploadedCount  int
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/"+dockerAPIVersion+"/images/") && strings.HasSuffix(r.URL.Path, "/json"):
+			imgName := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"+dockerAPIVersion+"/images/"), "/json")
+			mu.Lock()
+			arch, ok := images[imgName]
+			mu.Unlock()
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"Architecture": arch})
+
+		case r.Method == http.MethodGet && r.URL.Path == "/"+dockerAPIVersion+"/info":
+			_ = json.NewEncoder(w).Encode(map[string]string{"Architecture": "aarch64"})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/"+dockerAPIVersion+"/containers/create":
+			var req dockerCreateRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Labels[LabelManaged] == "true" {
+				t.Errorf("builder container must not carry LabelManaged")
+			}
+			mu.Lock()
+			builderCreated++
+			id := fmt.Sprintf("builder_%d", builderCreated)
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": id})
+
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/start") && strings.Contains(r.URL.Path, "/containers/"):
+			w.WriteHeader(http.StatusNoContent)
+
+		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/archive"):
+			mu.Lock()
+			uploadedCount++
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/exec"):
+			var req dockerExecCreateRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			for _, part := range req.Cmd {
+				if strings.Contains(part, "remote-token") {
+					t.Errorf("base image builder must never write remote-token: %v", req.Cmd)
+				}
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec_b1"})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/"+dockerAPIVersion+"/exec/exec_b1/start":
+			w.WriteHeader(http.StatusOK)
+
+		case r.Method == http.MethodGet && r.URL.Path == "/"+dockerAPIVersion+"/exec/exec_b1/json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Running": false, "ExitCode": 0})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/"+dockerAPIVersion+"/commit":
+			repo := r.URL.Query().Get("repo")
+			tag := r.URL.Query().Get("tag")
+			mu.Lock()
+			commitCount++
+			images[repo+":"+tag] = "arm64"
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "sha256:committed"})
+
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/"+dockerAPIVersion+"/containers/"):
+			mu.Lock()
+			builderDeleted++
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := &DockerAdapter{SocketPath: srv.URL, HTTPClient: srv.Client()}
+	ctx := context.Background()
+
+	// Concurrent calls must serialize on the per-tag lock and build only once.
+	var wg sync.WaitGroup
+	tags := make([]string, 3)
+	errs := make([]error, 3)
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			tags[idx], errs[idx] = adapter.EnsureBaseImage(ctx, nil, "ubuntu:24.04", novadPath, sqlitePath, fp)
+		}(i)
+	}
+	wg.Wait()
+	for i := range tags {
+		if errs[i] != nil || tags[i] != expectedTag {
+			t.Fatalf("caller %d: tag=%q err=%v want=%q", i, tags[i], errs[i], expectedTag)
+		}
+	}
+
+	// Subsequent call hits fast-path immediately without creating any builder.
+	tag2, err := adapter.EnsureBaseImage(ctx, nil, "ubuntu:24.04", novadPath, sqlitePath, fp)
+	if err != nil || tag2 != expectedTag {
+		t.Fatalf("reuse call: tag=%q err=%v want=%q", tag2, err, expectedTag)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if builderCreated != 1 || builderDeleted != 1 || commitCount != 1 || uploadedCount != 1 {
+		t.Fatalf("expected single build & cleanup: created=%d deleted=%d commits=%d uploads=%d", builderCreated, builderDeleted, commitCount, uploadedCount)
+	}
+}
+
+func TestBoatEnsureBaseSnapshotBuildReuseAndCleanup(t *testing.T) {
+	origPoll := BoatBaseSnapshotPollInterval
+	origWait := BoatBaseSnapshotWaitTimeout
+	origReady := BoatBaseSnapshotReadyTimeout
+	BoatBaseSnapshotPollInterval = 10 * time.Millisecond
+	BoatBaseSnapshotWaitTimeout = 2 * time.Second
+	BoatBaseSnapshotReadyTimeout = 2 * time.Second
+	t.Cleanup(func() {
+		BoatBaseSnapshotPollInterval = origPoll
+		BoatBaseSnapshotWaitTimeout = origWait
+		BoatBaseSnapshotReadyTimeout = origReady
+	})
+
+	dir := t.TempDir()
+	novadPath := filepath.Join(dir, "novad-linux-amd64")
+	sqlitePath := filepath.Join(dir, "libSqlitecore-linux-amd64.so")
+	if err := os.WriteFile(novadPath, []byte("BOAT-NOVAD-BIN"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sqlitePath, []byte("BOAT-SQLITE-SO"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fp, err := computeBundleFingerprintFiles(novadPath, sqlitePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedSnap := sanitizeBoatSnapshotName("nova-base-" + fp)
+
+	var (
+		mu              sync.Mutex
+		buildersCreated int
+		buildersDeleted []string
+		getPolls        int
+		snapPolls       int
+		savedSnaps      []map[string]any
+		failSnapshot    bool
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/saved-snapshots":
+			mu.Lock()
+			if len(savedSnaps) > 0 && savedSnaps[0]["status"] == "saving" {
+				snapPolls++
+				if snapPolls >= 2 {
+					savedSnaps[0]["status"] = "ready"
+				}
+			}
+			listCopy := append([]map[string]any(nil), savedSnaps...)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "type": "snapshot.saved.list", "snapshots": listCopy,
+			})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/sandboxes":
+			mu.Lock()
+			buildersCreated++
+			id := fmt.Sprintf("bx_builder_%d", buildersCreated)
+			getPolls = 0
+			mu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "type": "sandbox.created", "status": "provisioning",
+				"sandbox": map[string]any{"id": id, "name": "builder", "state": "provisioning", "type": "default"},
+			})
+
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/sandboxes/bx_builder_"):
+			id := strings.TrimPrefix(r.URL.Path, "/sandboxes/")
+			mu.Lock()
+			getPolls++
+			st := "provisioning"
+			if getPolls >= 2 {
+				st = "ready"
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "type": "sandbox.info",
+				"sandbox": map[string]any{"id": id, "name": "builder", "state": st, "type": "default"},
+			})
+
+		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/files"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "success": true})
+
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/commands"):
+			var req boatCommandRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if strings.Contains(req.Command, "remote-token") {
+				t.Errorf("boat base snapshot builder must never write remote-token: %s", req.Command)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "type": "command.finished", "exitCode": 0})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/saved-snapshots":
+			var req boatSavedSnapshotSaveRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			shouldFail := failSnapshot
+			mu.Unlock()
+			if shouldFail {
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "code": "api_key_action_forbidden", "message": "snapshot forbidden"})
+				return
+			}
+			mu.Lock()
+			snapPolls = 0
+			savedSnaps = []map[string]any{{
+				"name":            req.Name,
+				"status":          "saving",
+				"sourceSandboxId": req.SandboxID,
+				"snapshotId":      "snap_base_1",
+			}}
+			mu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "type": "snapshot.saved.saving", "status": "saving",
+				"snapshot": map[string]any{"name": req.Name, "status": "saving", "sourceSandboxId": req.SandboxID},
+			})
+
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/sandboxes/bx_builder_"):
+			id := strings.TrimPrefix(r.URL.Path, "/sandboxes/")
+			if r.Header.Get("X-Ascii-Confirm-Delete") != id {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			mu.Lock()
+			buildersDeleted = append(buildersDeleted, id)
+			mu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := &BoatAdapter{BaseURL: srv.URL, HTTPClient: srv.Client()}
+	creds := map[string]string{CredAPIKey: "boat_snap_key_1234"}
+	ctx := context.Background()
+
+	// 1. Error path: CreateSnapshot fails -> temporary builder MUST still be deleted.
+	mu.Lock()
+	failSnapshot = true
+	mu.Unlock()
+	if _, err := adapter.EnsureBaseSnapshot(ctx, creds, "default", novadPath, sqlitePath, fp); err == nil {
+		t.Fatalf("expected error when CreateSnapshot is forbidden")
+	}
+	mu.Lock()
+	if len(buildersDeleted) != 1 || buildersDeleted[0] != "bx_builder_1" {
+		t.Fatalf("expected failed builder bx_builder_1 to be deleted, got %v", buildersDeleted)
+	}
+	failSnapshot = false
+	mu.Unlock()
+
+	// 2. Success path: builds snapshot, waits until ready, deletes builder.
+	snapName, err := adapter.EnsureBaseSnapshot(ctx, creds, "default", novadPath, sqlitePath, fp)
+	if err != nil || snapName != expectedSnap {
+		t.Fatalf("EnsureBaseSnapshot build: snap=%q err=%v want=%q", snapName, err, expectedSnap)
+	}
+
+	// 3. Reuse path: snapshot already ready -> returns immediately without building another VM.
+	snapName2, err := adapter.EnsureBaseSnapshot(ctx, creds, "default", novadPath, sqlitePath, fp)
+	if err != nil || snapName2 != expectedSnap {
+		t.Fatalf("EnsureBaseSnapshot reuse: snap=%q err=%v want=%q", snapName2, err, expectedSnap)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if buildersCreated != 2 || len(buildersDeleted) != 2 {
+		t.Fatalf("expected exactly 2 total builders (1 failed + 1 built, 0 on reuse), created=%d deleted=%v", buildersCreated, buildersDeleted)
+	}
+}
+
+func TestRegistryCreatePrebakedBaseEnvAndFallback(t *testing.T) {
+	dir := t.TempDir()
+	novadPath := filepath.Join(dir, "novad-linux-amd64")
+	sqlitePath := filepath.Join(dir, "libSqlitecore-linux-amd64.so")
+	if err := os.WriteFile(novadPath, []byte("REG-NOVAD-BIN"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sqlitePath, []byte("REG-SQLITE-SO"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NOVA_LINUX_NOVAD_BIN", novadPath)
+	t.Setenv("NOVA_LINUX_SQLITECORE_LIB", sqlitePath)
+	fp, err := computeBundleFingerprintFiles(novadPath, sqlitePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedDockerTag := fmt.Sprintf("glitched-nova-sandbox:ubuntu-24.04-amd64-%s", fp)
+	expectedBoatSnap := sanitizeBoatSnapshotName("nova-base-" + fp)
+
+	// 1. Docker Registry.Create reuses pre-baked image when params.Image == "".
+	var (
+		dockerMu     sync.Mutex
+		dockerImages []string
+	)
+	dockerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/"+dockerAPIVersion+"/info":
+			_ = json.NewEncoder(w).Encode(map[string]string{"Architecture": "x86_64"})
+		case r.Method == http.MethodGet && r.URL.Path == "/"+dockerAPIVersion+"/images/"+expectedDockerTag+"/json":
+			_ = json.NewEncoder(w).Encode(map[string]string{"Architecture": "amd64"})
+		case r.Method == http.MethodPost && r.URL.Path == "/"+dockerAPIVersion+"/containers/create":
+			var req dockerCreateRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			dockerMu.Lock()
+			dockerImages = append(dockerImages, req.Image)
+			dockerMu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "ctr_reg_1"})
+		case r.Method == http.MethodPost && r.URL.Path == "/"+dockerAPIVersion+"/containers/ctr_reg_1/start":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/"+dockerAPIVersion+"/containers/ctr_reg_1/json":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id": "ctr_reg_1", "Name": "/reg", "Platform": "linux",
+				"State":  map[string]any{"Status": "running"},
+				"Config": map[string]any{"Image": expectedDockerTag},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer dockerSrv.Close()
+
+	// 2. Boat Registry.Create reuses ready snapshot, and falls back gracefully on 403.
+	var (
+		boatMu        sync.Mutex
+		forbidSnaps   bool
+		boatFromField []string
+	)
+	boatSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/saved-snapshots":
+			boatMu.Lock()
+			forbid := forbidSnaps
+			boatMu.Unlock()
+			if forbid {
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "code": "api_key_action_forbidden", "message": "no snapshot perm"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "type": "snapshot.saved.list",
+				"snapshots": []map[string]any{{"name": expectedBoatSnap, "status": "ready"}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/sandboxes":
+			var req boatCreateSandboxRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			boatMu.Lock()
+			boatFromField = append(boatFromField, req.From)
+			boatMu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "type": "sandbox.created", "status": "ready",
+				"sandbox": map[string]any{"id": "bx_reg_base", "name": req.Name, "state": "ready", "type": "default"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer boatSrv.Close()
+
+	secrets := NewSecretStoreWithOptions(SecretStoreOptions{
+		DataDir:         t.TempDir(),
+		DisableKeychain: true,
+		EnvLookup:       func(string) string { return "" },
+	})
+	reg := NewRegistry(secrets,
+		&DockerAdapter{SocketPath: dockerSrv.URL, HTTPClient: dockerSrv.Client()},
+		&BoatAdapter{BaseURL: boatSrv.URL, HTTPClient: boatSrv.Client()},
+	)
+	reg.AllowBaseEnvInTests = true
+	ctx := context.Background()
+	if _, err := reg.SetCredentials(ctx, protocol.SandboxSetCredentialsParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		APIKey:     "boat_reg_key_1234",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Docker default create uses pre-baked base image; custom image skips prep.
+	if _, err := reg.Create(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderDocker, Name: "d1"}); err != nil {
+		t.Fatalf("Docker Registry.Create default: %v", err)
+	}
+	if _, err := reg.Create(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderDocker, Name: "d2", Image: "debian:bookworm"}); err != nil {
+		t.Fatalf("Docker Registry.Create custom: %v", err)
+	}
+	dockerMu.Lock()
+	if len(dockerImages) != 2 || dockerImages[0] != expectedDockerTag || dockerImages[1] != "debian:bookworm" {
+		t.Fatalf("unexpected docker create images: %v", dockerImages)
+	}
+	dockerMu.Unlock()
+
+	// Boat create reuses ready base snapshot.
+	if _, err := reg.Create(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "b1"}); err != nil {
+		t.Fatalf("Boat Registry.Create base snapshot: %v", err)
+	}
+	// Boat create with 403 on snapshots falls back cleanly to normal create (from == "").
+	boatMu.Lock()
+	forbidSnaps = true
+	boatMu.Unlock()
+	if _, err := reg.Create(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "b2"}); err != nil {
+		t.Fatalf("Boat Registry.Create graceful fallback on 403: %v", err)
+	}
+	boatMu.Lock()
+	if len(boatFromField) != 2 || boatFromField[0] != expectedBoatSnap || boatFromField[1] != "" {
+		t.Fatalf("unexpected boat from fields: %v", boatFromField)
+	}
+	boatMu.Unlock()
 }
