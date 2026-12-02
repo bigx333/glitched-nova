@@ -82,6 +82,8 @@ func (s *Server) effectiveProjectID(explicit string) string {
 //   - Workspace: ports.list, skill.list
 //   - Hosts:     host.list, sandbox.providers, sandbox.list, sandbox.create, sandbox.start, sandbox.stop
 func (s *Server) registerDefaultTools() {
+	s.registerDiscoveryTools()
+
 	// --- Memory ---
 	s.registerTool(
 		"nova_memory_list",
@@ -375,6 +377,7 @@ func (s *Server) registerDefaultTools() {
 	s.registerOrchestrationTools()
 	s.registerMultiHostTools()
 	s.registerSecretsTools()
+	s.registerItemAndVisualTools()
 }
 
 // --- Memory handlers ---

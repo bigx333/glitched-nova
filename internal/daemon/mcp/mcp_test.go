@@ -299,7 +299,7 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		t.Fatalf("ping result = %s, want {}", string(pingResp.Result))
 	}
 
-	// 3. tools/list returns all 18 built-in tools with valid JSON Schema.
+	// 3a. tools/list in default deferred mode returns the 7 eager core tools with valid JSON Schema.
 	listResp := h.call("tools/list", nil)
 	if listResp.Error != nil {
 		t.Fatalf("tools/list error: %+v", listResp.Error)
@@ -311,7 +311,53 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		t.Fatalf("decode tools/list: %v", err)
 	}
 
+	expectedEagerTools := []string{
+		"nova_tool_search",
+		"nova_tool_call",
+		"nova_todos_set",
+		"nova_clarify_questions",
+		"nova_request_credentials",
+		"nova_thread_read_item",
+		"nova_html_render",
+	}
+	gotEagerNames := make([]string, 0, len(listResult.Tools))
+	for _, tool := range listResult.Tools {
+		gotEagerNames = append(gotEagerNames, tool.Name)
+		if strings.TrimSpace(tool.Description) == "" {
+			t.Fatalf("tool %s missing description", tool.Name)
+		}
+		var schema map[string]any
+		if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+			t.Fatalf("tool %s invalid inputSchema JSON: %v", tool.Name, err)
+		}
+		if schema["type"] != "object" {
+			t.Fatalf("tool %s schema type = %v, want object", tool.Name, schema["type"])
+		}
+	}
+	if !reflect.DeepEqual(gotEagerNames, expectedEagerTools) {
+		t.Fatalf("deferred tools/list names = %v, want %v", gotEagerNames, expectedEagerTools)
+	}
+
+	// 3b. tools/list with ExposeAllTools=true returns all 56 built-in tools with valid JSON Schema.
+	allH := newServerHarness(t, mcp.Config{
+		ThreadID:       "thr_unit",
+		ProjectID:      "proj_unit",
+		ExposeAllTools: true,
+	})
+	allListResp := allH.call("tools/list", nil)
+	if allListResp.Error != nil {
+		t.Fatalf("ExposeAllTools tools/list error: %+v", allListResp.Error)
+	}
+	var allListResult struct {
+		Tools []mcp.ToolDefinition `json:"tools"`
+	}
+	if err := json.Unmarshal(allListResp.Result, &allListResult); err != nil {
+		t.Fatalf("decode ExposeAllTools tools/list: %v", err)
+	}
+
 	expectedTools := []string{
+		"nova_tool_search",
+		"nova_tool_call",
 		"nova_memory_list",
 		"nova_memory_get",
 		"nova_memory_save",
@@ -364,12 +410,14 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		"nova_sandbox_start",
 		"nova_sandbox_stop",
 		"nova_request_credentials",
+		"nova_thread_read_item",
+		"nova_html_render",
 	}
-	if len(expectedTools) != 52 {
-		t.Fatalf("expectedTools count = %d, want 52", len(expectedTools))
+	if len(expectedTools) != 56 {
+		t.Fatalf("expectedTools count = %d, want 56", len(expectedTools))
 	}
-	gotNames := make([]string, 0, len(listResult.Tools))
-	for _, tool := range listResult.Tools {
+	gotNames := make([]string, 0, len(allListResult.Tools))
+	for _, tool := range allListResult.Tools {
 		gotNames = append(gotNames, tool.Name)
 		if strings.TrimSpace(tool.Description) == "" {
 			t.Fatalf("tool %s missing description", tool.Name)
@@ -383,7 +431,7 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		}
 	}
 	if !reflect.DeepEqual(gotNames, expectedTools) {
-		t.Fatalf("tools/list names = %v, want %v", gotNames, expectedTools)
+		t.Fatalf("ExposeAllTools tools/list names = %v, want %v", gotNames, expectedTools)
 	}
 
 	// 4. Error handling: parse error, invalid request, unknown method, unknown tool, invalid args.
@@ -2535,58 +2583,136 @@ func validateGeminiSchema(t *testing.T, path string, node any, isRoot bool) {
 }
 
 func TestMCP_AllToolSchemasGeminiCompliant(t *testing.T) {
-	h := newServerHarness(t, mcp.Config{
+	validateList := func(label string, tools []mcp.ToolDefinition, wantMin int) map[string]map[string]any {
+		t.Helper()
+		if len(tools) < wantMin {
+			t.Fatalf("%s: got %d tools, want >= %d", label, len(tools), wantMin)
+		}
+		schemas := make(map[string]map[string]any, len(tools))
+		for _, tool := range tools {
+			if strings.TrimSpace(tool.Name) == "" {
+				t.Errorf("%s: registered tool has empty name", label)
+				continue
+			}
+			var schema any
+			if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+				t.Errorf("%s: tool %s invalid inputSchema JSON: %v", label, tool.Name, err)
+				continue
+			}
+			validateGeminiSchema(t, label+"."+tool.Name+".parameters", schema, true)
+			if m, ok := schema.(map[string]any); ok {
+				schemas[tool.Name] = m
+			}
+		}
+		return schemas
+	}
+
+	// 1. Validate default eager tools/list (7 core tools).
+	eagerH := newServerHarness(t, mcp.Config{
 		ThreadID:  "thr_schema_audit",
 		ProjectID: "proj_schema_audit",
 	})
-
-	listResp := h.call("tools/list", nil)
-	if listResp.Error != nil {
-		t.Fatalf("tools/list error: %+v", listResp.Error)
+	eagerResp := eagerH.call("tools/list", nil)
+	if eagerResp.Error != nil {
+		t.Fatalf("eager tools/list error: %+v", eagerResp.Error)
 	}
-	var listResult struct {
+	var eagerList struct {
 		Tools []mcp.ToolDefinition `json:"tools"`
 	}
-	if err := json.Unmarshal(listResp.Result, &listResult); err != nil {
-		t.Fatalf("decode tools/list: %v", err)
+	if err := json.Unmarshal(eagerResp.Result, &eagerList); err != nil {
+		t.Fatalf("decode eager tools/list: %v", err)
 	}
-	if len(listResult.Tools) == 0 {
-		t.Fatal("expected registered MCP tools from tools/list, got 0")
+	eagerSchemas := validateList("eager", eagerList.Tools, 7)
+	for _, mustExist := range []string{
+		"nova_tool_search",
+		"nova_tool_call",
+		"nova_todos_set",
+		"nova_clarify_questions",
+		"nova_request_credentials",
+		"nova_thread_read_item",
+		"nova_html_render",
+	} {
+		if _, ok := eagerSchemas[mustExist]; !ok {
+			t.Fatalf("eager tools/list missing %s", mustExist)
+		}
 	}
 
-	var sawClarify bool
-	for _, tool := range listResult.Tools {
-		if strings.TrimSpace(tool.Name) == "" {
-			t.Errorf("registered tool has empty name")
-			continue
-		}
-		var schema any
-		if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
-			t.Errorf("tool %s: invalid inputSchema JSON: %v", tool.Name, err)
-			continue
-		}
-		validateGeminiSchema(t, tool.Name+".parameters", schema, true)
-
-		if tool.Name == "nova_clarify_questions" {
-			sawClarify = true
-			// Explicitly assert the previously failing nested path:
-			// parameters.properties[questions].items.properties[options].items
-			root := schema.(map[string]any)
-			qItems := root["properties"].(map[string]any)["questions"].(map[string]any)["items"].(map[string]any)
-			opts := qItems["properties"].(map[string]any)["options"].(map[string]any)
-			optItems, ok := opts["items"].(map[string]any)
-			if !ok || optItems["type"] != "object" {
-				t.Fatalf("nova_clarify_questions options.items = %#v, want object schema", opts["items"])
-			}
-			optProps, _ := optItems["properties"].(map[string]any)
-			for _, field := range []string{"id", "label", "description", "recommended"} {
-				if _, exists := optProps[field]; !exists {
-					t.Errorf("nova_clarify_questions options.items.properties missing %q", field)
-				}
-			}
-		}
+	// 2. Validate Captain eager tools/list (11 tools).
+	capH := newServerHarness(t, mcp.Config{
+		ThreadID:   "thr_schema_captain",
+		ProjectID:  "proj_schema_audit",
+		ThreadKind: protocol.ThreadKindCaptain,
+	})
+	capResp := capH.call("tools/list", nil)
+	if capResp.Error != nil {
+		t.Fatalf("captain tools/list error: %+v", capResp.Error)
 	}
-	if !sawClarify {
-		t.Fatal("nova_clarify_questions not found in tools/list")
+	var capList struct {
+		Tools []mcp.ToolDefinition `json:"tools"`
+	}
+	if err := json.Unmarshal(capResp.Result, &capList); err != nil {
+		t.Fatalf("decode captain tools/list: %v", err)
+	}
+	validateList("captain", capList.Tools, 11)
+
+	// 3. Validate the FULL internal catalog of ALL registered tools (eager + deferred).
+	fullH := newServerHarness(t, mcp.Config{
+		ThreadID:       "thr_schema_audit_all",
+		ProjectID:      "proj_schema_audit",
+		ExposeAllTools: true,
+	})
+	fullResp := fullH.call("tools/list", nil)
+	if fullResp.Error != nil {
+		t.Fatalf("ExposeAllTools tools/list error: %+v", fullResp.Error)
+	}
+	var fullList struct {
+		Tools []mcp.ToolDefinition `json:"tools"`
+	}
+	if err := json.Unmarshal(fullResp.Result, &fullList); err != nil {
+		t.Fatalf("decode ExposeAllTools tools/list: %v", err)
+	}
+	fullSchemas := validateList("full", fullList.Tools, 56)
+
+	srv, err := mcp.NewServer(mcp.Config{ThreadID: "thr_all", ProjectID: "proj_all"})
+	if err != nil {
+		t.Fatalf("mcp.NewServer: %v", err)
+	}
+	if len(srv.AllTools()) != len(fullList.Tools) {
+		t.Fatalf("srv.AllTools() count = %d, ExposeAllTools tools/list count = %d", len(srv.AllTools()), len(fullList.Tools))
+	}
+	validateList("allTools", srv.AllTools(), 56)
+
+	// Verify nova_tool_call declares Gemini-safe arguments + arguments_json without additionalProperties on arguments.
+	toolCallRoot := fullSchemas["nova_tool_call"]
+	toolCallProps := toolCallRoot["properties"].(map[string]any)
+	argSchema, ok := toolCallProps["arguments"].(map[string]any)
+	if !ok || argSchema["type"] != "object" {
+		t.Fatalf("nova_tool_call.arguments schema = %#v, want object schema", toolCallProps["arguments"])
+	}
+	if _, hasAddl := argSchema["additionalProperties"]; hasAddl {
+		t.Fatalf("nova_tool_call.arguments must not set additionalProperties for Gemini compatibility")
+	}
+	argJSONSchema, ok := toolCallProps["arguments_json"].(map[string]any)
+	if !ok || argJSONSchema["type"] != "string" {
+		t.Fatalf("nova_tool_call.arguments_json schema = %#v, want string schema", toolCallProps["arguments_json"])
+	}
+
+	// Explicitly assert the previously failing nested path on nova_clarify_questions:
+	// parameters.properties[questions].items.properties[options].items
+	clarifyRoot, ok := fullSchemas["nova_clarify_questions"]
+	if !ok {
+		t.Fatal("nova_clarify_questions not found in full tool catalog")
+	}
+	qItems := clarifyRoot["properties"].(map[string]any)["questions"].(map[string]any)["items"].(map[string]any)
+	opts := qItems["properties"].(map[string]any)["options"].(map[string]any)
+	optItems, ok := opts["items"].(map[string]any)
+	if !ok || optItems["type"] != "object" {
+		t.Fatalf("nova_clarify_questions options.items = %#v, want object schema", opts["items"])
+	}
+	optProps, _ := optItems["properties"].(map[string]any)
+	for _, field := range []string{"id", "label", "description", "recommended"} {
+		if _, exists := optProps[field]; !exists {
+			t.Errorf("nova_clarify_questions options.items.properties missing %q", field)
+		}
 	}
 }

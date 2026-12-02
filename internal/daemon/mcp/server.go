@@ -42,12 +42,15 @@ const (
 
 // Config configures an in-process or stdio Nova MCP Server.
 type Config struct {
-	DataDir   string
-	ThreadID  string
-	ProjectID string
-	Client    *client.Client
-	In        io.Reader
-	Out       io.Writer
+	DataDir        string
+	WorkspaceDir   string
+	ThreadID       string
+	ProjectID      string
+	ThreadKind     protocol.ThreadKind
+	ExposeAllTools bool
+	Client         *client.Client
+	In             io.Reader
+	Out            io.Writer
 }
 
 type jsonRPCRequest struct {
@@ -132,12 +135,18 @@ func errInvalidArgs(format string, args ...any) error {
 // Server implements a line-delimited stdio MCP JSON-RPC 2.0 server backed by
 // a connected novad RPC client pinned to a thread/project context.
 type Server struct {
-	dataDir   string
-	threadID  string
-	projectID string
-	client    *client.Client
-	in        io.Reader
-	out       io.Writer
+	dataDir        string
+	workspaceDir   string
+	threadID       string
+	projectID      string
+	exposeAllTools bool
+	client         *client.Client
+	in             io.Reader
+	out            io.Writer
+
+	threadKindMu       sync.Mutex
+	threadKind         protocol.ThreadKind
+	threadKindResolved bool
 
 	writeMu   sync.Mutex
 	toolOrder []string
@@ -155,25 +164,82 @@ func NewServer(cfg Config) (*Server, error) {
 		out = os.Stdout
 	}
 	s := &Server{
-		dataDir:   strings.TrimSpace(cfg.DataDir),
-		threadID:  strings.TrimSpace(cfg.ThreadID),
-		projectID: strings.TrimSpace(cfg.ProjectID),
-		client:    cfg.Client,
-		in:        in,
-		out:       out,
-		tools:     make(map[string]registeredTool),
+		dataDir:        strings.TrimSpace(cfg.DataDir),
+		workspaceDir:   strings.TrimSpace(cfg.WorkspaceDir),
+		threadID:       strings.TrimSpace(cfg.ThreadID),
+		projectID:      strings.TrimSpace(cfg.ProjectID),
+		exposeAllTools: cfg.ExposeAllTools || parseEnvBool(os.Getenv("NOVA_MCP_EXPOSE_ALL")),
+		client:         cfg.Client,
+		in:             in,
+		out:            out,
+		tools:          make(map[string]registeredTool),
+	}
+	tk := protocol.ThreadKind(strings.ToLower(strings.TrimSpace(string(cfg.ThreadKind))))
+	if tk == "" {
+		tk = protocol.ThreadKind(strings.ToLower(strings.TrimSpace(os.Getenv("NOVA_THREAD_KIND"))))
+	}
+	if tk != "" {
+		s.threadKind = tk
+		s.threadKindResolved = true
 	}
 	s.registerDefaultTools()
 	return s, nil
 }
 
-// Tools returns the ordered list of registered MCP tool definitions.
-func (s *Server) Tools() []ToolDefinition {
+// AllTools returns the ordered list of all registered MCP tool definitions,
+// including both eagerly exposed and deferred tools.
+func (s *Server) AllTools() []ToolDefinition {
 	defs := make([]ToolDefinition, 0, len(s.toolOrder))
 	for _, name := range s.toolOrder {
 		defs = append(defs, s.tools[name].def)
 	}
 	return defs
+}
+
+// Tools returns the ordered list of MCP tool definitions exposed in tools/list
+// for the server's currently known thread context and discovery mode.
+func (s *Server) Tools() []ToolDefinition {
+	s.threadKindMu.Lock()
+	tk := s.threadKind
+	s.threadKindMu.Unlock()
+	return s.exposedToolsForKind(tk)
+}
+
+func (s *Server) toolsForContext(ctx context.Context) []ToolDefinition {
+	return s.exposedToolsForKind(s.resolveThreadKind(ctx))
+}
+
+func (s *Server) resolveThreadKind(ctx context.Context) protocol.ThreadKind {
+	s.threadKindMu.Lock()
+	if s.threadKindResolved {
+		tk := s.threadKind
+		s.threadKindMu.Unlock()
+		return tk
+	}
+	s.threadKindMu.Unlock()
+
+	if s.client == nil || s.threadID == "" {
+		return ""
+	}
+	th, err := s.client.ThreadGet(ctx, s.threadID)
+	s.threadKindMu.Lock()
+	defer s.threadKindMu.Unlock()
+	if !s.threadKindResolved {
+		if err == nil && th != nil {
+			s.threadKind = protocol.ThreadKind(strings.ToLower(strings.TrimSpace(string(th.Kind))))
+		}
+		s.threadKindResolved = true
+	}
+	return s.threadKind
+}
+
+func parseEnvBool(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }
 
 // RunStdio reads daemon.json and ipc-token-agent from dataDir, connects an
@@ -349,7 +415,7 @@ func (s *Server) handleLine(ctx context.Context, raw []byte) error {
 		return s.writeResult(req.ID, map[string]any{})
 
 	case "tools/list":
-		return s.writeResult(req.ID, toolsListResult{Tools: s.Tools()})
+		return s.writeResult(req.ID, toolsListResult{Tools: s.toolsForContext(ctx)})
 
 	case "tools/call":
 		return s.handleToolsCall(ctx, req.ID, req.Params)
