@@ -1213,12 +1213,16 @@ func TestThreadErrorsHintsRemovalAndErrorNotifDedup(t *testing.T) {
 	if len(st.Captains) != 1 || st.Captains[0].Status != protocol.ThreadStatusError {
 		t.Fatalf("expected Captain status=error, got %+v", st.Captains)
 	}
+	if st.Captains[0].LastError != "⚠ claude not found in PATH" {
+		t.Fatalf("expected Captain LastError updated on DeltaRunEnd(failed), got %q", st.Captains[0].LastError)
+	}
 	if got := st.ThreadErrorMessage(st.Captains[0]); got != "claude not found in PATH" {
 		t.Fatalf("ThreadErrorMessage = %q, want %q", got, "claude not found in PATH")
 	}
 
-	// 2. Fallback to latest error message in ActiveMessages when ThreadErrors has no entry.
+	// 2. Fallback to latest error message in ActiveMessages when ThreadErrors and LastError are empty.
 	delete(st.ThreadErrors, capTh.ID)
+	st.Captains[0].LastError = ""
 	st.ActiveMessages[capTh.ID] = []protocol.Message{
 		{ID: "m-old", ThreadID: capTh.ID, Role: protocol.RoleAssistant, Status: "error", Text: "⚠ older error"},
 		{ID: "m-user", ThreadID: capTh.ID, Role: protocol.RoleUser, Status: "complete", Text: "try again"},
@@ -1231,8 +1235,9 @@ func TestThreadErrorsHintsRemovalAndErrorNotifDedup(t *testing.T) {
 		t.Fatalf("LastUserMessageID = %q, want m-user", got)
 	}
 
-	// 3. DeltaRunStart clears ThreadErrors.
+	// 3. DeltaRunStart clears ThreadErrors and LastError.
 	st.ThreadErrors[capTh.ID] = "temporary failure"
+	st.Captains[0].LastError = "temporary failure"
 	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
 		Type: protocol.RealtimeDelta,
 		Delta: &protocol.DeltaEvent{
@@ -1245,6 +1250,9 @@ func TestThreadErrorsHintsRemovalAndErrorNotifDedup(t *testing.T) {
 	})
 	if _, ok := st.ThreadErrors[capTh.ID]; ok {
 		t.Fatalf("expected DeltaRunStart to clear ThreadErrors, got %q", st.ThreadErrors[capTh.ID])
+	}
+	if st.Captains[0].LastError != "" {
+		t.Fatalf("expected DeltaRunStart to clear Captain LastError, got %q", st.Captains[0].LastError)
 	}
 
 	// 4. ErrorRecoveryHint & ErrorNeedsModelsSettings across all error categories.
@@ -1317,6 +1325,121 @@ func TestThreadErrorsHintsRemovalAndErrorNotifDedup(t *testing.T) {
 	st.ResetForHubSwitch()
 	if len(st.ThreadErrors) != 0 {
 		t.Fatalf("expected ResetForHubSwitch to clear ThreadErrors, got %+v", st.ThreadErrors)
+	}
+}
+
+func TestThreadErrorMessageUsesLastErrorAndSyncNotificationsToasts(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	now := time.Now()
+
+	// 1. Pre-existing errored Captain hydrated on startup (empty ThreadErrors and ActiveMessages)
+	// MUST surface protocol.Thread.LastError.
+	preExisting := protocol.Thread{
+		ID:        "cap-startup-err",
+		Kind:      protocol.ThreadKindCaptain,
+		Title:     "Release Captain",
+		Status:    protocol.ThreadStatusError,
+		LastError: "  ⚠ provider binary not available: claude not found in PATH  ",
+		UpdatedAt: now,
+	}
+	st.UpsertThread(preExisting)
+	if len(st.ThreadErrors) != 0 || len(st.ActiveMessages) != 0 {
+		t.Fatalf("expected empty ThreadErrors and ActiveMessages before test")
+	}
+	if got := st.ThreadErrorMessage(preExisting); got != "provider binary not available: claude not found in PATH" {
+		t.Fatalf("ThreadErrorMessage(LastError) = %q, want %q", got, "provider binary not available: claude not found in PATH")
+	}
+
+	// 2. Live ThreadErrors takes precedence over an older th.LastError copy.
+	st.ThreadErrors[preExisting.ID] = "live turn error: 401 unauthorized"
+	if got := st.ThreadErrorMessage(preExisting); got != "live turn error: 401 unauthorized" {
+		t.Fatalf("ThreadErrorMessage(live override) = %q, want %q", got, "live turn error: 401 unauthorized")
+	}
+
+	// 3. SetThreadStatus(Working) clears LastError across both Threads and Captains (e.g. Retry).
+	delete(st.ThreadErrors, preExisting.ID)
+	st.SetThreadStatus(preExisting.ID, protocol.ThreadStatusWorking)
+	if st.Captains[0].LastError != "" || st.Threads[0].LastError != "" {
+		t.Fatalf("expected SetThreadStatus(Working) to clear LastError, got captain=%q thread=%q",
+			st.Captains[0].LastError, st.Threads[0].LastError)
+	}
+
+	// 4. DeltaRunEnd(completed) clears LastError.
+	st.Captains[0].LastError = "old error"
+	st.Threads[0].LastError = "old error"
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeDelta,
+		Delta: &protocol.DeltaEvent{
+			Seq:      200,
+			Kind:     protocol.DeltaRunEnd,
+			ThreadID: preExisting.ID,
+			RunID:    "run-ok",
+			RunEnd:   &protocol.RunEndDelta{RunID: "run-ok", Status: protocol.RunStatusCompleted},
+		},
+	})
+	if st.Captains[0].LastError != "" || st.Threads[0].LastError != "" {
+		t.Fatalf("expected DeltaRunEnd(completed) to clear LastError, got captain=%q thread=%q",
+			st.Captains[0].LastError, st.Threads[0].LastError)
+	}
+
+	// 5. SyncNotifications(false) during hydration marks pre-existing unread errors seen without spamming toasts.
+	oldErr := protocol.NotificationItem{
+		ID:        "notif-old-err",
+		Kind:      "error",
+		Title:     "Old failure",
+		Body:      "yesterday",
+		CreatedAt: now.Add(-time.Hour),
+	}
+	st.SyncNotifications([]protocol.NotificationItem{oldErr}, false)
+	if len(st.Toasts) != 0 {
+		t.Fatalf("expected hydration SyncNotifications(false) to push 0 toasts, got %+v", st.Toasts)
+	}
+
+	// 6. CDC TableNotifications SyncNotifications(true) surfaces newly inserted unread error notifications
+	// as ToastError and deduplicates if DeltaNotification arrives for the same ID.
+	newErr := protocol.NotificationItem{
+		ID:        "notif-new-cap-err",
+		Kind:      "error",
+		Title:     `Captain "Ops" failed to start`,
+		Body:      "claude not found in PATH",
+		CreatedAt: now,
+	}
+	st.SyncNotifications([]protocol.NotificationItem{newErr, oldErr}, true)
+	if len(st.Toasts) != 1 || st.Toasts[0].Kind != state.ToastError || st.Toasts[0].Title != newErr.Title {
+		t.Fatalf("expected 1 ToastError from CDC SyncNotifications(true), got %+v", st.Toasts)
+	}
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeDelta,
+		Delta: &protocol.DeltaEvent{
+			Seq:          201,
+			Kind:         protocol.DeltaNotification,
+			Notification: &protocol.NotificationDelta{Notification: newErr},
+		},
+	})
+	if len(st.Toasts) != 1 {
+		t.Fatalf("expected DeltaNotification for already-toasted ID to dedupe, got %d toasts", len(st.Toasts))
+	}
+
+	// 7. DeltaNotification with empty ID and Kind=="error" must push exactly 1 toast (not 2).
+	st.Toasts = nil
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeDelta,
+		Delta: &protocol.DeltaEvent{
+			Seq:  202,
+			Kind: protocol.DeltaNotification,
+			Notification: &protocol.NotificationDelta{
+				Notification: protocol.NotificationItem{
+					Kind:      "error",
+					Title:     "Ephemeral error",
+					Body:      "details",
+					CreatedAt: now,
+				},
+			},
+		},
+	})
+	if len(st.Toasts) != 1 || st.Toasts[0].Kind != state.ToastError {
+		t.Fatalf("expected 1 ToastError for empty-ID DeltaNotification, got %+v", st.Toasts)
 	}
 }
 

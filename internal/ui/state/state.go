@@ -1222,22 +1222,29 @@ func (s *AppState) RemoveThread(id string) {
 	}
 }
 
-// SetThreadStatus updates Status (and optionally clears ActiveRunID) across
-// both Threads and Captains caches for threadID.
+// SetThreadStatus updates Status (and clears LastError when leaving the error
+// state) across both Threads and Captains caches for threadID.
 func (s *AppState) SetThreadStatus(threadID string, status protocol.ThreadStatus) {
 	if s == nil || threadID == "" {
 		return
 	}
 	now := time.Now()
+	clearErr := status != protocol.ThreadStatusError
 	for i := range s.Threads {
 		if s.Threads[i].ID == threadID {
 			s.Threads[i].Status = status
+			if clearErr {
+				s.Threads[i].LastError = ""
+			}
 			s.Threads[i].UpdatedAt = now
 		}
 	}
 	for i := range s.Captains {
 		if s.Captains[i].ID == threadID {
 			s.Captains[i].Status = status
+			if clearErr {
+				s.Captains[i].LastError = ""
+			}
 			s.Captains[i].UpdatedAt = now
 		}
 	}
@@ -1267,17 +1274,19 @@ func cleanThreadErrorText(raw string) string {
 }
 
 // ThreadErrorMessage returns the best available human-readable error message
-// for th, checking tracked run errors and falling back to the latest error
-// message cached in ActiveMessages.
+// for th, preferring live tracked run errors, then persisted th.LastError, and
+// falling back to the latest error message cached in ActiveMessages.
 func (s *AppState) ThreadErrorMessage(th protocol.Thread) string {
-	// TODO(land): check th.LastError first once protocol.Thread.LastError lands
-	if s == nil || th.ID == "" {
-		return ""
-	}
-	if s.ThreadErrors != nil {
+	if s != nil && th.ID != "" && s.ThreadErrors != nil {
 		if msg := cleanThreadErrorText(s.ThreadErrors[th.ID]); msg != "" {
 			return msg
 		}
+	}
+	if msg := cleanThreadErrorText(th.LastError); msg != "" {
+		return msg
+	}
+	if s == nil || th.ID == "" {
+		return ""
 	}
 	msgs := s.ActiveMessages[th.ID]
 	for i := len(msgs) - 1; i >= 0; i-- {
@@ -1393,6 +1402,43 @@ func (s *AppState) UpsertNotification(n protocol.NotificationItem) {
 	}
 	if !n.Read && n.Kind == "error" {
 		s.pushNotificationToast(n)
+	}
+}
+
+// SyncNotifications replaces s.Notifications with a fresh server snapshot.
+// When toastNewErrors is false (initial hydration), existing notification IDs
+// are marked seen so historical unread errors do not spam toasts on startup.
+// When toastNewErrors is true (CDC TableNotifications refresh), any newly
+// arrived unread error notification is routed through UpsertNotification so it
+// surfaces as a deduplicated ToastError even if DeltaNotification was missed.
+func (s *AppState) SyncNotifications(items []protocol.NotificationItem, toastNewErrors bool) {
+	if s == nil {
+		return
+	}
+	if s.toastedNotifIDs == nil {
+		s.toastedNotifIDs = make(map[string]bool)
+	}
+	prev := make(map[string]bool, len(s.Notifications))
+	for _, existing := range s.Notifications {
+		if existing.ID != "" {
+			prev[existing.ID] = true
+		}
+	}
+	cloned := make([]protocol.NotificationItem, len(items))
+	copy(cloned, items)
+	s.Notifications = cloned
+	if !toastNewErrors {
+		for _, n := range cloned {
+			if n.ID != "" {
+				s.toastedNotifIDs[n.ID] = true
+			}
+		}
+		return
+	}
+	for _, n := range cloned {
+		if !n.Read && n.Kind == "error" && (n.ID == "" || !prev[n.ID]) {
+			s.UpsertNotification(n)
+		}
 	}
 }
 
@@ -2044,6 +2090,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		delete(s.ThreadErrors, tid)
 		applyRunStart := func(th *protocol.Thread) {
 			th.Status = protocol.ThreadStatusWorking
+			th.LastError = ""
 			if d.RunStart != nil {
 				th.ActiveRunID = d.RunStart.RunID
 				if d.RunStart.ModelID != "" {
@@ -2068,9 +2115,11 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 	case protocol.DeltaRunEnd:
 		now := time.Now()
 		nextStatus := protocol.ThreadStatusIdle
+		var runErr string
 		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusFailed {
 			nextStatus = protocol.ThreadStatusError
 			if errMsg := strings.TrimSpace(d.RunEnd.Error); errMsg != "" {
+				runErr = errMsg
 				if s.ThreadErrors == nil {
 					s.ThreadErrors = make(map[string]string)
 				}
@@ -2079,18 +2128,26 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		} else if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted {
 			delete(s.ThreadErrors, tid)
 		}
+		applyRunEnd := func(th *protocol.Thread) {
+			th.ActiveRunID = ""
+			th.Status = nextStatus
+			if nextStatus == protocol.ThreadStatusError {
+				if runErr != "" {
+					th.LastError = runErr
+				}
+			} else {
+				th.LastError = ""
+			}
+			th.UpdatedAt = now
+		}
 		for i := range s.Threads {
 			if s.Threads[i].ID == tid {
-				s.Threads[i].ActiveRunID = ""
-				s.Threads[i].Status = nextStatus
-				s.Threads[i].UpdatedAt = now
+				applyRunEnd(&s.Threads[i])
 			}
 		}
 		for i := range s.Captains {
 			if s.Captains[i].ID == tid {
-				s.Captains[i].ActiveRunID = ""
-				s.Captains[i].Status = nextStatus
-				s.Captains[i].UpdatedAt = now
+				applyRunEnd(&s.Captains[i])
 			}
 		}
 		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted && s.Sound != nil && s.Preferences.CompletionSound != "" {
@@ -2299,7 +2356,12 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		}
 		n := d.Notification.Notification
 		s.UpsertNotification(n)
-		s.pushNotificationToast(n)
+		// UpsertNotification already surfaces unread error notifications via
+		// pushNotificationToast (deduped by ID); surface non-error live
+		// notifications here without double-toasting empty-ID error items.
+		if !n.Read && n.Kind != "error" {
+			s.pushNotificationToast(n)
+		}
 		if s.OnNotification != nil {
 			s.OnNotification(n)
 		}

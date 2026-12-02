@@ -1063,7 +1063,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.Usage = &u
 		}
 		if snap.hasNotifs {
-			st.Notifications = snap.notifications
+			st.SyncNotifications(snap.notifications, false)
 		}
 		if snap.hasHosts {
 			st.Hosts = snap.hosts
@@ -1621,7 +1621,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 	case protocol.TableNotifications:
 		res, err := cli.SettingsNotificationList(ctx, protocol.SettingsNotifListParams{Limit: 100})
 		if err == nil && res != nil {
-			r.backend.dispatchUI(r.state, func() { r.state.Notifications = res.Notifications })
+			r.backend.dispatchUI(r.state, func() { r.state.SyncNotifications(res.Notifications, true) })
 		}
 
 	case protocol.TableHosts:
