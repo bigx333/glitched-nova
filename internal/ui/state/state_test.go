@@ -1104,3 +1104,72 @@ func TestNormalizeLaunchHostIDAndCleanupCloudSandbox(t *testing.T) {
 		t.Fatalf("expected ~15s cleanup timeout, got hasDeadline=%v remaining=%v", bk.hasDeadline, bk.timeoutRemaining)
 	}
 }
+
+func TestCloudProvidersPreferSandboxCompatibleOverAntigravity(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderDocker, Name: "Docker", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+	}
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
+		{ID: "host-mac-remote", Name: "Mac Studio", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline},
+	}
+	st.SetProviders([]protocol.ProviderInfo{
+		{
+			ID: "antigravity", Name: "Antigravity", Available: true, Authenticated: true, DefaultModel: "gemini-3-pro",
+			Models: []protocol.ModelInfo{{ID: "gemini-3-pro", ProviderID: "antigravity", Name: "Gemini 3 Pro", Enabled: true}},
+		},
+		{
+			ID: "claude", Name: "Claude", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+		},
+		{
+			ID: "codex", Name: "Codex", Available: true, Authenticated: true, DefaultModel: "gpt-5.4",
+			Models: []protocol.ModelInfo{{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true}},
+		},
+	})
+	st.SetHostProviders("host-mac-remote", []protocol.ProviderInfo{
+		{
+			ID: "antigravity", Name: "Antigravity", Available: true, Authenticated: true, DefaultModel: "gemini-3-pro",
+			Models: []protocol.ModelInfo{{ID: "gemini-3-pro", ProviderID: "antigravity", Name: "Gemini 3 Pro", Enabled: true}},
+		},
+	})
+
+	// 1. Cloud provider host filters out macOS-only antigravity when claude/codex are available.
+	dockerCloud := state.CloudProviderHostID(protocol.SandboxProviderDocker)
+	cloudProvs := st.ProvidersForHost(dockerCloud)
+	if len(cloudProvs) != 2 || cloudProvs[0].ID != "claude" || cloudProvs[1].ID != "codex" {
+		t.Fatalf("ProvidersForHost(cloud:docker) = %+v, want [claude, codex]", cloudProvs)
+	}
+	cloudModels := st.ModelsForHost(dockerCloud)
+	if len(cloudModels) != 2 || cloudModels[0].ProviderID != "claude" || cloudModels[1].ProviderID != "codex" {
+		t.Fatalf("ModelsForHost(cloud:docker) = %+v, want claude+codex only", cloudModels)
+	}
+
+	// 2. Local host keeps antigravity available.
+	localProvs := st.ProvidersForHost("")
+	if len(localProvs) != 3 || localProvs[0].ID != "antigravity" {
+		t.Fatalf("ProvidersForHost(\"\") = %+v, want all 3 including antigravity", localProvs)
+	}
+
+	// 3. Paired remote machine whose live HostProviders reports antigravity keeps antigravity.
+	remoteProvs := st.ProvidersForHost("host-mac-remote")
+	if len(remoteProvs) != 1 || remoteProvs[0].ID != "antigravity" {
+		t.Fatalf("ProvidersForHost(host-mac-remote) = %+v, want [antigravity]", remoteProvs)
+	}
+
+	// 4. Graceful fallback when only non-sandbox providers exist (e.g. unit mocks).
+	stOnlyMock := state.NewAppState(nil)
+	stOnlyMock.SetProviders([]protocol.ProviderInfo{
+		{
+			ID: "antigravity", Name: "Antigravity", Available: true, Authenticated: true,
+			Models: []protocol.ModelInfo{{ID: "gemini-3-pro", ProviderID: "antigravity", Name: "Gemini 3 Pro", Enabled: true}},
+		},
+	})
+	if fb := stOnlyMock.ProvidersForHost(dockerCloud); len(fb) != 1 || fb[0].ID != "antigravity" {
+		t.Fatalf("expected graceful fallback when only antigravity exists, got %+v", fb)
+	}
+	if fbM := stOnlyMock.ModelsForHost(dockerCloud); len(fbM) != 1 || fbM[0].ID != "gemini-3-pro" {
+		t.Fatalf("expected graceful model fallback when only antigravity exists, got %+v", fbM)
+	}
+}

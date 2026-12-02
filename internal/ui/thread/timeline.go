@@ -635,19 +635,19 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 		}
 
 		switch {
+		case isErrorMessage(m):
+			entries = append(entries, timelineEntry{
+				Key:        "err-" + m.ID,
+				Kind:       entryErrorRow,
+				MessageIdx: i,
+				Detail:     errorMessageDetail(m),
+			})
 		case isCompactionMessage(m):
 			entries = append(entries, timelineEntry{
 				Key:        "summary-" + m.ID,
 				Kind:       entrySummaryCard,
 				MessageIdx: i,
 				Title:      "Context compacted",
-				Detail:     m.Text,
-			})
-		case isErrorMessage(m):
-			entries = append(entries, timelineEntry{
-				Key:        "err-" + m.ID,
-				Kind:       entryErrorRow,
-				MessageIdx: i,
 				Detail:     m.Text,
 			})
 		case m.Role == protocol.RoleUser:
@@ -720,6 +720,23 @@ func isErrorMessage(m protocol.Message) bool {
 		}
 	}
 	return false
+}
+
+func errorMessageDetail(m protocol.Message) string {
+	if text := strings.TrimSpace(m.Text); text != "" {
+		return text
+	}
+	for _, pt := range m.Parts {
+		if pt.Type == "error" && strings.TrimSpace(pt.Text) != "" {
+			return strings.TrimSpace(pt.Text)
+		}
+	}
+	for _, pt := range m.Parts {
+		if strings.TrimSpace(pt.Text) != "" {
+			return strings.TrimSpace(pt.Text)
+		}
+	}
+	return ""
 }
 
 func renderTimelineRow(
@@ -1725,6 +1742,7 @@ func renderSummaryCard(c *ui.Context, ts *chatViewState, key, title, detail stri
 func renderErrorRow(c *ui.Context, st *state.AppState, threadID, key, msgID, detail string) {
 	p := theme.Current(c)
 	tk := novaStyle(p)
+	detail = strings.TrimSpace(detail)
 	if detail == "" {
 		detail = "An unexpected error occurred during this run."
 	}
@@ -1738,15 +1756,16 @@ func renderErrorRow(c *ui.Context, st *state.AppState, threadID, key, msgID, det
 		Justify(ui.SpaceBetween).
 		Gap(10).
 		Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Children(func() {
-				theme.Icon(c, "exclamationmark.triangle", 14, tk.Destructive)
-				ui.Text(c, detail).FontSize(12.5).TextColor(tk.Destructive)
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).MinWidth(0).Children(func() {
+				theme.Icon(c, "exclamationmark.triangle", 14, tk.Destructive).Shrink(0)
+				ui.Text(c, detail).FontSize(12.5).TextColor(tk.Destructive).Grow(1).Basis(0)
 			})
 			if msgID != "" {
 				ui.Button(c.Key(key+"-retry"), "Retry").
 					Height(26).
 					Radius(novaRadiusControl).
 					FontSize(12).
+					Shrink(0).
 					OnClick(func() {
 						retryMessage(st, threadID, msgID)
 					})

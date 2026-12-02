@@ -360,9 +360,37 @@ func (s *Server) handleDriveRPC(ctx context.Context, req protocol.Request) (any,
 		if err != nil {
 			return nil, err
 		}
+		if hostID := s.resolveDriveScopeHost(ctx, p.Scope, p.ScopeID); hostID != "" {
+			var remote protocol.DriveVolumeListResult
+			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodDriveVolumeList, p, &remote); err != nil {
+				return nil, err
+			}
+			for _, vol := range remote.Volumes {
+				s.rememberRemoteDriveVolume(vol.ID, hostID)
+			}
+			return remote, nil
+		}
 		vols, err := s.drive.ListVolumes(p.Scope, p.ScopeID)
 		if err != nil {
 			return nil, err
+		}
+		if strings.TrimSpace(p.ScopeID) == "" {
+			seen := make(map[string]struct{}, len(vols))
+			for _, v := range vols {
+				seen[v.ID] = struct{}{}
+			}
+			for _, h := range s.onlineRemoteHosts(ctx) {
+				var remote protocol.DriveVolumeListResult
+				if perr := s.proxyTypedRPC(ctx, h.ID, protocol.MethodDriveVolumeList, p, &remote); perr == nil {
+					for _, vol := range remote.Volumes {
+						s.rememberRemoteDriveVolume(vol.ID, h.ID)
+						if _, dup := seen[vol.ID]; !dup {
+							seen[vol.ID] = struct{}{}
+							vols = append(vols, vol)
+						}
+					}
+				}
+			}
 		}
 		return protocol.DriveVolumeListResult{Volumes: vols}, nil
 
@@ -370,6 +398,14 @@ func (s *Server) handleDriveRPC(ctx context.Context, req protocol.Request) (any,
 		p, err := decodeParams[protocol.DriveVolumeCreateParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if hostID := s.resolveDriveScopeHost(ctx, p.Scope, p.ScopeID); hostID != "" {
+			var remote protocol.DriveVolume
+			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodDriveVolumeCreate, p, &remote); err != nil {
+				return nil, err
+			}
+			s.rememberRemoteDriveVolume(remote.ID, hostID)
+			return remote, nil
 		}
 		vol, err := s.drive.CreateVolume(p.Scope, p.ScopeID, p.Name)
 		if err != nil {
@@ -383,6 +419,9 @@ func (s *Server) handleDriveRPC(ctx context.Context, req protocol.Request) (any,
 		if err != nil {
 			return nil, err
 		}
+		if hostID := s.resolveDriveVolumeHost(ctx, p.VolumeID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodDriveTree, p)
+		}
 		entries, err := s.drive.Tree(p.VolumeID, p.Prefix)
 		if err != nil {
 			return nil, err
@@ -394,12 +433,18 @@ func (s *Server) handleDriveRPC(ctx context.Context, req protocol.Request) (any,
 		if err != nil {
 			return nil, err
 		}
+		if hostID := s.resolveDriveVolumeHost(ctx, p.VolumeID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodDriveRead, p)
+		}
 		return s.drive.Read(p.VolumeID, p.Path, p.Version)
 
 	case protocol.MethodDriveWrite:
 		p, err := decodeParams[protocol.DriveWriteParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if hostID := s.resolveDriveVolumeHost(ctx, p.VolumeID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodDriveWrite, p)
 		}
 		entry, ver, err := s.drive.Write(p.VolumeID, p.Path, []byte(p.Content), p.Message)
 		if err != nil {
@@ -414,6 +459,9 @@ func (s *Server) handleDriveRPC(ctx context.Context, req protocol.Request) (any,
 		if err != nil {
 			return nil, err
 		}
+		if hostID := s.resolveDriveVolumeHost(ctx, p.VolumeID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodDriveDelete, p)
+		}
 		ver, err := s.drive.Delete(p.VolumeID, p.Path, p.Message)
 		if err != nil {
 			return nil, err
@@ -427,6 +475,9 @@ func (s *Server) handleDriveRPC(ctx context.Context, req protocol.Request) (any,
 		if err != nil {
 			return nil, err
 		}
+		if hostID := s.resolveDriveVolumeHost(ctx, p.ID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodDriveVersions, p)
+		}
 		versions, err := s.drive.Versions(p.ID)
 		if err != nil {
 			return nil, err
@@ -437,6 +488,9 @@ func (s *Server) handleDriveRPC(ctx context.Context, req protocol.Request) (any,
 		p, err := decodeParams[protocol.DriveRestoreParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if hostID := s.resolveDriveVolumeHost(ctx, p.VolumeID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodDriveRestore, p)
 		}
 		vol, ver, err := s.drive.Restore(p.VolumeID, p.Version)
 		if err != nil {

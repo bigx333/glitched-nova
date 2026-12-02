@@ -619,6 +619,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		} else if strings.TrimSpace(p.HostID) == "" && strings.TrimSpace(p.ProjectID) != "" {
 			targetHost = s.resolveProjectHost(ctx, p.ProjectID)
 		}
+		if targetHost == "" && strings.TrimSpace(p.HostID) == "" && strings.TrimSpace(p.CaptainID) != "" {
+			targetHost = s.resolveThreadHost(ctx, p.CaptainID)
+		}
 		if targetHost != "" {
 			rp := p
 			rp.HostID = ""
@@ -1843,6 +1846,15 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
+			var remote protocol.Thread
+			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodCaptainUpdate, p, &remote); err != nil {
+				return nil, err
+			}
+			remote.HostID = hostID
+			s.rememberRemoteThread(remote.ID, hostID)
+			return remote, nil
+		}
 		c, err := s.store.UpdateCaptain(ctx, p)
 		if err != nil {
 			return nil, err
@@ -1854,6 +1866,15 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		p, err := decodeParams[protocol.CaptainPromoteThreadParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			var remote protocol.Thread
+			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodCaptainPromoteThread, p, &remote); err != nil {
+				return nil, err
+			}
+			remote.HostID = hostID
+			s.rememberRemoteThread(remote.ID, hostID)
+			return remote, nil
 		}
 		c, err := s.store.PromoteThreadToCaptain(ctx, p)
 		if err != nil {
@@ -1867,6 +1888,15 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
+			var remote protocol.Thread
+			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodCaptainDemote, p, &remote); err != nil {
+				return nil, err
+			}
+			remote.HostID = hostID
+			s.rememberRemoteThread(remote.ID, hostID)
+			return remote, nil
+		}
 		c, err := s.store.DemoteCaptain(ctx, p.ID)
 		if err != nil {
 			return nil, err
@@ -1879,6 +1909,17 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
+			var remote protocol.ThreadListResult
+			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodCaptainCrewList, p, &remote); err != nil {
+				return nil, err
+			}
+			for i := range remote.Threads {
+				remote.Threads[i].HostID = hostID
+				s.rememberRemoteThread(remote.Threads[i].ID, hostID)
+			}
+			return remote, nil
+		}
 		crew, err := s.store.ListCaptainCrew(ctx, p.ID)
 		if err != nil {
 			return nil, err
@@ -1889,6 +1930,13 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		p, err := decodeParams[protocol.CaptainCrewParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		hostID := s.resolveThreadHost(ctx, p.CaptainID)
+		if hostID == "" {
+			hostID = s.resolveThreadHost(ctx, p.ThreadID)
+		}
+		if hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodCaptainCrewAdd, p)
 		}
 		if err := s.store.AddCaptainCrew(ctx, p.CaptainID, p.ThreadID); err != nil {
 			return nil, err
@@ -1901,6 +1949,13 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		hostID := s.resolveThreadHost(ctx, p.CaptainID)
+		if hostID == "" {
+			hostID = s.resolveThreadHost(ctx, p.ThreadID)
+		}
+		if hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodCaptainCrewRemove, p)
+		}
 		if err := s.store.RemoveCaptainCrew(ctx, p.CaptainID, p.ThreadID); err != nil {
 			return nil, err
 		}
@@ -1911,6 +1966,16 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		p, err := decodeParams[protocol.CaptainCrewMoveParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		hostID := s.resolveThreadHost(ctx, p.FromCaptainID)
+		if hostID == "" {
+			hostID = s.resolveThreadHost(ctx, p.ToCaptainID)
+		}
+		if hostID == "" {
+			hostID = s.resolveThreadHost(ctx, p.ThreadID)
+		}
+		if hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodCaptainCrewMove, p)
 		}
 		if err := s.store.MoveCaptainCrew(ctx, p); err != nil {
 			return nil, err

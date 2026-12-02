@@ -607,6 +607,16 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			}
 			return nil, err
 		}
+		// Eagerly connect freshly bootstrapped sandbox hosts (best-effort) so they
+		// transition immediately to online, start realtime event fan-in, and appear
+		// in onlineRemoteHosts for captain.list / thread.list.
+		if hasToken && savedHost != nil && s.hosts != nil {
+			connectCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			if connected, cerr := s.hosts.Connect(connectCtx, savedHost.ID); cerr == nil {
+				savedHost = &connected
+			}
+			cancel()
+		}
 		return protocol.SandboxCreateResult{
 			Sandbox: savedSB,
 			Host:    savedHost,
@@ -701,6 +711,11 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		savedSB, err := persistStartAndHint(ctx, inst, ep, hasToken)
 		if err != nil {
 			return nil, err
+		}
+		if hasToken && savedSB.HostID != "" && s.hosts != nil {
+			connectCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			_, _ = s.hosts.Connect(connectCtx, savedSB.HostID)
+			cancel()
 		}
 		return savedSB, nil
 
@@ -1438,6 +1453,11 @@ func (s *Server) forgetRemoteHost(hostID string) {
 			delete(s.remoteReqs, id)
 		}
 	}
+	for id, hid := range s.remoteDriveVolumes {
+		if hid == hostID {
+			delete(s.remoteDriveVolumes, id)
+		}
+	}
 	s.remoteIndexMu.Unlock()
 }
 
@@ -1475,6 +1495,66 @@ func (s *Server) rememberRemoteRequest(reqID, hostID string) {
 	s.remoteIndexMu.Lock()
 	s.remoteReqs[reqID] = hostID
 	s.remoteIndexMu.Unlock()
+}
+
+func (s *Server) rememberRemoteDriveVolume(volumeID, hostID string) {
+	if volumeID == "" || !s.isRemoteHost(hostID) {
+		return
+	}
+	s.remoteIndexMu.Lock()
+	s.remoteDriveVolumes[volumeID] = hostID
+	s.remoteIndexMu.Unlock()
+}
+
+func (s *Server) resolveDriveScopeHost(ctx context.Context, scope protocol.DriveVolumeScope, scopeID string) string {
+	scopeID = strings.TrimSpace(scopeID)
+	if scopeID == "" || s.hosts == nil {
+		return ""
+	}
+	switch scope {
+	case protocol.DriveScopeCaptain, protocol.DriveScopeThread:
+		return s.resolveThreadHost(ctx, scopeID)
+	case protocol.DriveScopeProject:
+		return s.resolveProjectHost(ctx, scopeID)
+	case "":
+		if hid := s.resolveThreadHost(ctx, scopeID); hid != "" {
+			return hid
+		}
+		return s.resolveProjectHost(ctx, scopeID)
+	default:
+		return ""
+	}
+}
+
+func (s *Server) resolveDriveVolumeHost(ctx context.Context, volumeID string) string {
+	volumeID = strings.TrimSpace(volumeID)
+	if volumeID == "" || s.hosts == nil {
+		return ""
+	}
+	if s.drive != nil {
+		if _, err := s.drive.GetVolume(volumeID); err == nil {
+			return ""
+		}
+	}
+	s.remoteIndexMu.RLock()
+	cached := s.remoteDriveVolumes[volumeID]
+	s.remoteIndexMu.RUnlock()
+	if cached != "" {
+		return cached
+	}
+	for _, h := range s.onlineRemoteHosts(ctx) {
+		var remote protocol.DriveVolumeListResult
+		if err := s.proxyTypedRPC(ctx, h.ID, protocol.MethodDriveVolumeList, protocol.DriveVolumeListParams{}, &remote); err != nil {
+			continue
+		}
+		for _, vol := range remote.Volumes {
+			s.rememberRemoteDriveVolume(vol.ID, h.ID)
+			if vol.ID == volumeID {
+				return h.ID
+			}
+		}
+	}
+	return ""
 }
 
 func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string {
@@ -1653,6 +1733,27 @@ func (s *Server) proxyTypedRPC(ctx context.Context, hostID, method string, param
 		}
 	}
 	return nil
+}
+
+// publishRemoteRealtime forwards peer host hints and deltas into the local Hub's
+// EventPubSub after clearing the remote daemon's SQLite sequence number so peer
+// events are never dropped against the Hub's local highWaterSeq (and never
+// skew Hub clients' local LastEventSeq cursors).
+func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
+	if s.engine == nil {
+		return
+	}
+	if ev.Hint != nil {
+		cp := *ev.Hint
+		cp.Seq = 0
+		ev.Hint = &cp
+	}
+	if ev.Delta != nil {
+		cp := *ev.Delta
+		cp.Seq = 0
+		ev.Delta = &cp
+	}
+	s.engine.PublishRealtime(ev)
 }
 
 func (s *Server) proxyRemoteStream(ctx context.Context, hostID, method string, params any, stampRealtime bool, emit func(any) error) error {

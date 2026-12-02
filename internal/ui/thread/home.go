@@ -831,6 +831,10 @@ func selectHomeHost(st *state.AppState, cs *composerState, hostID string) {
 			cs.ProviderID = pid
 			cs.ModelID = mid
 		}
+	} else if len(groups) == 0 && st != nil && st.IsCloudProviderHost(cs.HostID) && cs.ProviderID != "" && !state.IsSandboxCompatibleProvider(cs.ProviderID) {
+		cs.UserPickedModel = false
+		cs.ProviderID = ""
+		cs.ModelID = ""
 	}
 	if cs.Speed != protocol.ModelSpeedStandard && modelExistsInGroups(groups, cs.ProviderID, cs.ModelID) {
 		if !slices.Contains(supportedSpeedsForModel(groups, cs.ProviderID, cs.ModelID), cs.Speed) {

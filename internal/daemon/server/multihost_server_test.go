@@ -1593,3 +1593,268 @@ func TestEphemeralSandbox_ThreadArchiveStopsAndWakeReBootstraps(t *testing.T) {
 		t.Fatalf("expected non-ephemeral sandbox NOT to stop on archive, got stopCalls=%d", adapter.stopCalls.Load())
 	}
 }
+
+func TestMultiHost_SandboxCreateEagerConnectAndCaptainFullProxy(t *testing.T) {
+	restorePoll := server.SetSandboxWaitPollIntervalForTest(10 * time.Millisecond)
+	t.Cleanup(restorePoll)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// Spin up a backing peer novad server representing a freshly bootstrapped sandbox.
+	peer := startTestServer(t)
+	adapter := newMockSandboxAdapter(protocol.SandboxProviderBoat, peer)
+
+	hubDir := t.TempDir()
+	sbSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
+		DataDir:         hubDir,
+		DisableKeychain: true,
+		DisableEnv:      true,
+	})
+	hub, err := server.New(server.Config{
+		DataDir:    hubDir,
+		ListenAddr: "127.0.0.1:0",
+		Version:    "0.2.0-hub",
+		Registry:   provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes:  sandbox.NewRegistry(sbSecrets, adapter),
+	})
+	if err != nil {
+		t.Fatalf("hub server.New: %v", err)
+	}
+	if err := hub.Start(ctx); err != nil {
+		t.Fatalf("hub server.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+
+	dummyBin := filepath.Join(t.TempDir(), "novad-linux-amd64")
+	if err := os.WriteFile(dummyBin, []byte("FAKE-NOVAD-BIN"), 0o755); err != nil {
+		t.Fatalf("write dummy novad bin: %v", err)
+	}
+	t.Setenv("NOVA_LINUX_NOVAD_BIN", dummyBin)
+
+	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	if _, err := cli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		APIKey:     "boat_live_captain_multihost_1234",
+	}); err != nil {
+		t.Fatalf("SandboxSetCredentials: %v", err)
+	}
+
+	// 1. Fresh bootstrapped sandbox host connects eagerly and reports online immediately.
+	createdSB, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		Name:       "captain-box",
+	})
+	if err != nil || createdSB.Host == nil {
+		t.Fatalf("SandboxCreate: %+v err=%v", createdSB, err)
+	}
+	sbHostID := createdSB.Host.ID
+	if createdSB.Host.Status != protocol.HostStatusOnline {
+		t.Fatalf("expected freshly bootstrapped sandbox host to connect eagerly and return status=online, got %s", createdSB.Host.Status)
+	}
+
+	// Subscribe to realtime events for this newly connected sandbox host BEFORE creating a Captain.
+	evStream, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{
+		HostID: sbHostID,
+	})
+	if err != nil {
+		t.Fatalf("SubscribeEvents(%s): %v", sbHostID, err)
+	}
+	defer func() { _ = evStream.Cancel() }()
+
+	// Wait briefly for subscription registration on the Hub pubsub.
+	subDeadline := time.Now().Add(2 * time.Second)
+	for hub.Engine().Hub().SubscriberCount() == 0 && time.Now().Before(subDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// 2. Remote CaptainCreate -> immediately visible in CaptainList AND emits fanned-in realtime hint.
+	cap1, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		HostID:       sbHostID,
+		Title:        "Sandbox Captain Alpha",
+		WorktreeMode: "scratch",
+		ProviderID:   "mock",
+		ModelID:      "mock-fast",
+		Meta:         protocol.CaptainMeta{Alias: "alpha"},
+	})
+	if err != nil {
+		t.Fatalf("CaptainCreate remote: %v", err)
+	}
+	if cap1.HostID != sbHostID || cap1.Kind != protocol.ThreadKindCaptain {
+		t.Fatalf("unexpected remote captain: %+v", cap1)
+	}
+
+	// Verify realtime hint from the sandbox daemon reached Hub subscribers stamped with sbHostID.
+	readCtx, readCancel := context.WithTimeout(ctx, 3*time.Second)
+	var gotHint protocol.RealtimeEvent
+	ok, err := evStream.NextContext(readCtx, &gotHint)
+	readCancel()
+	if !ok || err != nil || gotHint.Hint == nil || gotHint.Hint.Scopes.HostID != sbHostID {
+		t.Fatalf("expected fanned-in realtime hint for %s, got ok=%v err=%v ev=%+v", sbHostID, ok, err, gotHint)
+	}
+
+	capList, err := cli.CaptainList(ctx)
+	if err != nil {
+		t.Fatalf("CaptainList: %v", err)
+	}
+	foundCap := false
+	for _, c := range capList.Captains {
+		if c.ID == cap1.ID && c.HostID == sbHostID {
+			foundCap = true
+		}
+	}
+	if !foundCap {
+		t.Fatalf("expected remote captain %s (host=%s) in CaptainList, got %+v", cap1.ID, sbHostID, capList.Captains)
+	}
+
+	// 3. Remote CaptainUpdate proxies cleanly and stamps HostID.
+	newTitle := "Sandbox Captain Alpha Prime"
+	newMeta := protocol.CaptainMeta{Alias: "alpha-prime", Description: "Updated remotely"}
+	updatedCap, err := cli.CaptainUpdate(ctx, protocol.CaptainUpdateParams{
+		ID:    cap1.ID,
+		Title: &newTitle,
+		Meta:  newMeta,
+	})
+	if err != nil {
+		t.Fatalf("CaptainUpdate remote: %v", err)
+	}
+	if updatedCap.HostID != sbHostID || updatedCap.Title != newTitle {
+		t.Fatalf("unexpected remote CaptainUpdate result: %+v", updatedCap)
+	}
+
+	// 4. Remote CaptainCrewAdd / CaptainCrewList / CaptainPromoteThread / CaptainCrewMove / CaptainCrewRemove / CaptainDemote.
+	crew1, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		HostID:       sbHostID,
+		Title:        "Remote Crew 1",
+		WorktreeMode: "scratch",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate crew1: %v", err)
+	}
+	// ThreadCreate with CaptainID and empty HostID also resolves to the Captain's remote host.
+	crew2, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		CaptainID:    cap1.ID,
+		Title:        "Remote Crew 2",
+		WorktreeMode: "scratch",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate crew2 via CaptainID: %v", err)
+	}
+	if crew2.HostID != sbHostID {
+		t.Fatalf("expected crew2.HostID=%s, got %q", sbHostID, crew2.HostID)
+	}
+
+	if _, err := cli.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{
+		CaptainID: cap1.ID,
+		ThreadID:  crew1.ID,
+	}); err != nil {
+		t.Fatalf("CaptainCrewAdd remote: %v", err)
+	}
+
+	crewList, err := cli.CaptainCrewList(ctx, cap1.ID)
+	if err != nil {
+		t.Fatalf("CaptainCrewList remote: %v", err)
+	}
+	if len(crewList.Threads) != 2 {
+		t.Fatalf("expected 2 remote crew threads, got %+v", crewList.Threads)
+	}
+	for _, ct := range crewList.Threads {
+		if ct.HostID != sbHostID {
+			t.Fatalf("expected stamped HostID=%s on remote crew thread %s, got %q", sbHostID, ct.ID, ct.HostID)
+		}
+	}
+
+	// Promote another remote thread to a second Captain and move crew1 to it.
+	cap2Thread, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		HostID:       sbHostID,
+		Title:        "Promoted Remote Captain",
+		WorktreeMode: "scratch",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate cap2Thread: %v", err)
+	}
+	cap2, err := cli.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{
+		ThreadID: cap2Thread.ID,
+		Meta:     protocol.CaptainMeta{Alias: "beta"},
+	})
+	if err != nil {
+		t.Fatalf("CaptainPromoteThread remote: %v", err)
+	}
+	if cap2.HostID != sbHostID || cap2.Kind != protocol.ThreadKindCaptain {
+		t.Fatalf("unexpected remote CaptainPromoteThread result: %+v", cap2)
+	}
+
+	if _, err := cli.CaptainCrewMove(ctx, protocol.CaptainCrewMoveParams{
+		FromCaptainID: cap1.ID,
+		ToCaptainID:   cap2.ID,
+		ThreadID:      crew1.ID,
+	}); err != nil {
+		t.Fatalf("CaptainCrewMove remote: %v", err)
+	}
+	cap2Crew, err := cli.CaptainCrewList(ctx, cap2.ID)
+	if err != nil {
+		t.Fatalf("CaptainCrewList cap2: %v", err)
+	}
+	if len(cap2Crew.Threads) != 1 || cap2Crew.Threads[0].ID != crew1.ID {
+		t.Fatalf("expected crew1 moved to cap2, got %+v", cap2Crew.Threads)
+	}
+
+	if _, err := cli.CaptainCrewRemove(ctx, protocol.CaptainCrewParams{
+		CaptainID: cap2.ID,
+		ThreadID:  crew1.ID,
+	}); err != nil {
+		t.Fatalf("CaptainCrewRemove remote: %v", err)
+	}
+	cap2CrewAfter, err := cli.CaptainCrewList(ctx, cap2.ID)
+	if err != nil {
+		t.Fatalf("CaptainCrewList cap2 after remove: %v", err)
+	}
+	if len(cap2CrewAfter.Threads) != 0 {
+		t.Fatalf("expected 0 crew on cap2 after remove, got %+v", cap2CrewAfter.Threads)
+	}
+
+	demoted, err := cli.CaptainDemote(ctx, cap2.ID)
+	if err != nil {
+		t.Fatalf("CaptainDemote remote: %v", err)
+	}
+	if demoted.HostID != sbHostID || demoted.Kind == protocol.ThreadKindCaptain {
+		t.Fatalf("unexpected remote CaptainDemote result: %+v", demoted)
+	}
+
+	// 5. Remote Captain Drive RPCs (NOTES.md / AGENTS.md / CREW.md) proxy cleanly to the sandbox daemon.
+	vol, err := cli.DriveVolumeCreate(ctx, protocol.DriveVolumeCreateParams{
+		Scope:   protocol.DriveScopeCaptain,
+		ScopeID: cap1.ID,
+		Name:    "Captain Notes",
+	})
+	if err != nil {
+		t.Fatalf("DriveVolumeCreate remote captain: %v", err)
+	}
+	if _, err := cli.DriveWrite(ctx, protocol.DriveWriteParams{
+		VolumeID: vol.ID,
+		Path:     "NOTES.md",
+		Content:  "# Captain Alpha Notes\nRemote sandbox OK.\n",
+		Message:  "init notes",
+	}); err != nil {
+		t.Fatalf("DriveWrite remote captain: %v", err)
+	}
+	volsRes, err := cli.DriveVolumeList(ctx, protocol.DriveVolumeListParams{
+		Scope:   protocol.DriveScopeCaptain,
+		ScopeID: cap1.ID,
+	})
+	if err != nil || len(volsRes.Volumes) != 1 || volsRes.Volumes[0].ID != vol.ID {
+		t.Fatalf("DriveVolumeList remote captain: %+v err=%v", volsRes, err)
+	}
+	treeRes, err := cli.DriveTree(ctx, protocol.DriveTreeParams{VolumeID: vol.ID})
+	if err != nil || len(treeRes.Entries) != 1 || treeRes.Entries[0].Path != "NOTES.md" {
+		t.Fatalf("DriveTree remote captain: %+v err=%v", treeRes, err)
+	}
+	readRes, err := cli.DriveRead(ctx, protocol.DriveReadParams{VolumeID: vol.ID, Path: "NOTES.md"})
+	if err != nil || !strings.Contains(readRes.Content, "Remote sandbox OK.") {
+		t.Fatalf("DriveRead remote captain: %+v err=%v", readRes, err)
+	}
+	versRes, err := cli.DriveVersions(ctx, vol.ID)
+	if err != nil || len(versRes.Versions) == 0 {
+		t.Fatalf("DriveVersions remote captain: %+v err=%v", versRes, err)
+	}
+}

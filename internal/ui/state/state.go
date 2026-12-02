@@ -854,23 +854,50 @@ func (s *AppState) SetHostProviders(hostID string, providers []protocol.Provider
 	s.HostProviders[hostID] = cloned
 }
 
+// IsSandboxCompatibleProvider reports whether providerID is supported inside
+// Linux cloud/Docker sandboxes (where macOS-only CLIs such as antigravity/agy
+// are unavailable).
+func IsSandboxCompatibleProvider(providerID string) bool {
+	switch strings.ToLower(strings.TrimSpace(providerID)) {
+	case "claude", "codex":
+		return true
+	default:
+		return false
+	}
+}
+
 // ProvidersForHost returns providers scoped to hostID, falling back cleanly to
 // local providers when hostID is local, empty, or an on-demand cloud provider.
+// For on-demand cloud providers, Linux-sandbox-compatible providers (claude,
+// codex) are preferred over local-only providers such as antigravity when
+// available.
 func (s *AppState) ProvidersForHost(hostID string) []protocol.ProviderInfo {
 	if s == nil {
 		return nil
 	}
-	if !s.IsRemoteHost(hostID) || s.IsCloudProviderHost(hostID) {
+	isCloud := s.IsCloudProviderHost(hostID)
+	if !s.IsRemoteHost(hostID) || isCloud {
 		out := make([]protocol.ProviderInfo, 0, len(s.Providers))
 		for _, pr := range s.Providers {
 			if !s.IsRemoteHost(pr.HostID) {
 				out = append(out, pr)
 			}
 		}
-		if len(out) > 0 {
-			return out
+		if len(out) == 0 {
+			out = slices.Clone(s.Providers)
 		}
-		return slices.Clone(s.Providers)
+		if isCloud {
+			compat := make([]protocol.ProviderInfo, 0, len(out))
+			for _, pr := range out {
+				if IsSandboxCompatibleProvider(pr.ID) {
+					compat = append(compat, pr)
+				}
+			}
+			if len(compat) > 0 {
+				return compat
+			}
+		}
+		return out
 	}
 	if s.HostProviders != nil {
 		if cached := s.HostProviders[hostID]; len(cached) > 0 {
@@ -888,10 +915,14 @@ func (s *AppState) ProvidersForHost(hostID string) []protocol.ProviderInfo {
 
 // ModelsForHost returns deduplicated models available on hostID, falling back
 // cleanly to local models when hostID is local, empty, or an on-demand cloud provider.
+// For on-demand cloud providers, Linux-sandbox-compatible providers (claude,
+// codex) are preferred over local-only providers such as antigravity when
+// available.
 func (s *AppState) ModelsForHost(hostID string) []protocol.ModelInfo {
 	if s == nil {
 		return nil
 	}
+	isCloud := s.IsCloudProviderHost(hostID)
 	provs := s.ProvidersForHost(hostID)
 	out := make([]protocol.ModelInfo, 0, len(provs)*4)
 	seen := make(map[string]struct{})
@@ -914,7 +945,7 @@ func (s *AppState) ModelsForHost(hostID string) []protocol.ModelInfo {
 			addModel(m, pr.ID)
 		}
 	}
-	isRemote := s.IsRemoteHost(hostID) && !s.IsCloudProviderHost(hostID)
+	isRemote := s.IsRemoteHost(hostID) && !isCloud
 	for _, m := range s.Models {
 		if isRemote {
 			if m.HostID == hostID {
@@ -922,6 +953,17 @@ func (s *AppState) ModelsForHost(hostID string) []protocol.ModelInfo {
 			}
 		} else if !s.IsRemoteHost(m.HostID) {
 			addModel(m, m.ProviderID)
+		}
+	}
+	if isCloud {
+		compat := make([]protocol.ModelInfo, 0, len(out))
+		for _, m := range out {
+			if IsSandboxCompatibleProvider(m.ProviderID) {
+				compat = append(compat, m)
+			}
+		}
+		if len(compat) > 0 {
+			return compat
 		}
 	}
 	return out

@@ -1598,3 +1598,102 @@ func TestMobileProviderCacheHydratesWithoutLoadingAndPersistsFresh(t *testing.T)
 			st.ProvidersLoaded, st.ProvidersLoading, st.Models)
 	}
 }
+
+func TestMobileCloudPickerPrefersClaudeCodexOverAntigravity(t *testing.T) {
+	be := &mockMobileBackend{}
+	hubs := &mockMobileHubs{}
+	st := seededAppState(be, hubs)
+	st.Preferences.DefaultProviderID = "antigravity"
+	st.Preferences.DefaultModelID = "gemini-2.5-pro"
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderDocker, Name: "Docker", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+	}
+	st.SetProviders([]protocol.ProviderInfo{
+		{
+			ID: "antigravity", Name: "Antigravity", Available: true, Authenticated: true, DefaultModel: "gemini-2.5-pro",
+			Models: []protocol.ModelInfo{{ID: "gemini-2.5-pro", ProviderID: "antigravity", Name: "Gemini 2.5 Pro", Enabled: true}},
+		},
+		{
+			ID: "claude", Name: "Claude", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+		},
+		{
+			ID: "codex", Name: "Codex", Available: true, Authenticated: true, DefaultModel: "gpt-5.4",
+			Models: []protocol.ModelInfo{{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true}},
+		},
+	})
+
+	// 1. Mobile New Captain sheet: tapping Cloud hides antigravity and selects claude/codex.
+	shCap := NewShell()
+	shCap.ActiveTab = TabAgents
+	ttCap := newPhoneTester(st, shCap)
+	tapByLabel(t, ttCap, "New Captain")
+	advanceFrames(ttCap, 600*time.Millisecond)
+	if shCap.NewCaptainProviderID != "antigravity" {
+		t.Fatalf("expected Local mobile New Captain to start on antigravity default, got %q", shCap.NewCaptainProviderID)
+	}
+	tapByLabel(t, ttCap, "Host Cloud")
+	ttCap.Frame()
+	if shCap.NewCaptainProviderID != "claude" || shCap.NewCaptainModelID != "claude-opus-4-6" {
+		t.Fatalf("expected Cloud mobile New Captain to switch to claude/claude-opus-4-6, got %q/%q", shCap.NewCaptainProviderID, shCap.NewCaptainModelID)
+	}
+	if ttCap.HasText("Gemini 2.5 Pro") {
+		t.Fatalf("expected Gemini 2.5 Pro omitted from Cloud mobile New Captain models; texts=%q", ttCap.Texts())
+	}
+
+	// 2. Mobile Chat Project & Host sheet: tapping Cloud switches DraftProviderID away from antigravity.
+	shChat := NewShell()
+	shChat.ActiveTab = TabChat
+	shChat.ComposingNew = true
+	shChat.ProjectSheetOpen = true
+	shChat.DraftProviderID = "antigravity"
+	shChat.DraftModelID = "gemini-2.5-pro"
+	ttChat := newPhoneTester(st, shChat)
+	advanceFrames(ttChat, 600*time.Millisecond)
+
+	tapByLabel(t, ttChat, "Host Cloud")
+	ttChat.Frame()
+	if shChat.DraftHostID != "cloud:docker" {
+		t.Fatalf("expected DraftHostID=cloud:docker, got %q", shChat.DraftHostID)
+	}
+	if shChat.DraftProviderID != "claude" || shChat.DraftModelID != "claude-opus-4-6" {
+		t.Fatalf("expected Cloud mobile chat draft to switch to claude/claude-opus-4-6, got %q/%q", shChat.DraftProviderID, shChat.DraftModelID)
+	}
+}
+
+func TestMobileChatRendersErrorMessagesVisibly(t *testing.T) {
+	be := &mockMobileBackend{}
+	hubs := &mockMobileHubs{}
+	st := seededAppState(be, hubs)
+	now := time.Now()
+	const tid = "th-mobile-err"
+	st.Threads = append(st.Threads, protocol.Thread{
+		ID: tid, Title: "Mobile Error Thread", Status: protocol.ThreadStatusIdle, UpdatedAt: now,
+	})
+	st.ActiveMessages[tid] = []protocol.Message{
+		{
+			ID: "m-mob-err-1", ThreadID: tid, Role: protocol.RoleAssistant, Status: "error",
+			Text: "Provider binary agy not available in sandbox", CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			ID: "m-mob-err-2", ThreadID: tid, Role: protocol.RoleAssistant, Status: "error",
+			CreatedAt: now, UpdatedAt: now,
+		},
+	}
+
+	sh := NewShell()
+	sh.ActiveTab = TabChat
+	sh.ActiveThreadID = tid
+	tt := newPhoneTester(st, sh)
+	tt.Frame()
+
+	for _, want := range []string{
+		"Run ended with an error.",
+		"Provider binary agy not available in sandbox",
+		"An unexpected error occurred during this run.",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q rendered visibly in mobile chat; texts=%q", want, tt.Texts())
+		}
+	}
+}

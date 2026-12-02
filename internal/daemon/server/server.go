@@ -164,11 +164,12 @@ type Server struct {
 
 	// Lightweight remote resource routing caches (entityID -> hostID) for
 	// transparent Hub-Proxy forwarding when callers omit hostId.
-	remoteIndexMu  sync.RWMutex
-	remoteThreads  map[string]string
-	remoteProjects map[string]string
-	remoteTerms    map[string]string
-	remoteReqs     map[string]string
+	remoteIndexMu      sync.RWMutex
+	remoteThreads      map[string]string
+	remoteProjects     map[string]string
+	remoteTerms        map[string]string
+	remoteReqs         map[string]string
+	remoteDriveVolumes map[string]string
 
 	mu         sync.RWMutex
 	started    bool
@@ -379,10 +380,11 @@ func New(cfg Config) (*Server, error) {
 		hostSecrets:      hostSec,
 		engine:           engine,
 		scheduler:        sched,
-		remoteThreads:    make(map[string]string),
-		remoteProjects:   make(map[string]string),
-		remoteTerms:      make(map[string]string),
-		remoteReqs:       make(map[string]string),
+		remoteThreads:      make(map[string]string),
+		remoteProjects:     make(map[string]string),
+		remoteTerms:        make(map[string]string),
+		remoteReqs:         make(map[string]string),
+		remoteDriveVolumes: make(map[string]string),
 		tickets:          make(map[string]wsTicket),
 		conns:            make(map[*wsConn]struct{}),
 		termLanes:        make(map[string]*terminalLane),
@@ -403,7 +405,7 @@ func New(cfg Config) (*Server, error) {
 			Store:          st,
 			LocalGit:       gitRunner,
 			LocalWorktrees: wtMgr,
-			EventSink:      engine.PublishRealtime,
+			EventSink:      s.publishRemoteRealtime,
 			SecretLookup:   hostSec.Lookup,
 			SecretSave:     hostSec.Save,
 			SecretDelete:   hostSec.Delete,

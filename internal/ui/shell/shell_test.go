@@ -1630,3 +1630,77 @@ func TestNewCaptainModalCloudFailureCleansUpOrphanSandbox(t *testing.T) {
 		t.Fatalf("expected failed cloud captain not to upsert sandbox host into AppState, got %+v", st.Hosts)
 	}
 }
+
+func TestNewCaptainModalCloudPrefersSandboxCompatibleProviders(t *testing.T) {
+	mb := &captainCreateMockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.Preferences.DefaultProviderID = "antigravity"
+	st.Preferences.DefaultModelID = "gemini-3-pro"
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
+	}
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderDocker, Name: "Docker", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+	}
+	st.SetProviders([]protocol.ProviderInfo{
+		{
+			ID: "antigravity", Name: "Antigravity", Available: true, Authenticated: true, DefaultModel: "gemini-3-pro",
+			Models: []protocol.ModelInfo{{ID: "gemini-3-pro", ProviderID: "antigravity", Name: "Gemini 3 Pro", Enabled: true}},
+		},
+		{
+			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+		},
+		{
+			ID: "codex", Name: "Codex", Available: true, Authenticated: true, DefaultModel: "gpt-5.4",
+			Models: []protocol.ModelInfo{{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true}},
+		},
+	})
+	st.OpenNewCaptainModal()
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}, 1280, 820)
+
+	if !tt.HasText("Gemini 3 Pro") {
+		t.Fatalf("expected New Captain modal on Local to default to Gemini 3 Pro; texts=%q", tt.Texts())
+	}
+
+	if err := tt.Click("Host: This machine"); err != nil {
+		t.Fatalf("open Host menu: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Cloud"); err != nil {
+		t.Fatalf("choose Cloud: %v", err)
+	}
+	tt.Frame()
+
+	if !tt.HasText("Claude Opus 4.6") {
+		t.Fatalf("expected Cloud New Captain modal to switch to Claude Opus 4.6; texts=%q", tt.Texts())
+	}
+	if tt.HasText("Gemini 3 Pro") {
+		t.Fatalf("expected Gemini 3 Pro not selected for Cloud New Captain; texts=%q", tt.Texts())
+	}
+
+	if err := tt.Click("Launch Captain"); err != nil {
+		t.Fatalf("click Launch Captain: %v", err)
+	}
+	tt.Frame()
+
+	var capParams protocol.CaptainCreateParams
+	foundCap := false
+	for _, call := range mb.calls {
+		if call.Method == protocol.MethodCaptainCreate {
+			if p, ok := call.Params.(protocol.CaptainCreateParams); ok {
+				capParams = p
+				foundCap = true
+			}
+		}
+	}
+	if !foundCap {
+		t.Fatalf("expected captain.create call, got %+v", mb.calls)
+	}
+	if capParams.ProviderID != "claude" || capParams.ModelID != "claude-opus-4-6" {
+		t.Fatalf("expected Cloud CaptainCreate with claude/claude-opus-4-6, got %+v", capParams)
+	}
+}

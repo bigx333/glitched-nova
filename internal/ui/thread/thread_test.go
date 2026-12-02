@@ -3333,3 +3333,114 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		}
 	})
 }
+
+func TestHomeCloudPickerPrefersClaudeCodexOverAntigravity(t *testing.T) {
+	mb := &cloudLaunchMockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.Preferences.DefaultProviderID = "antigravity"
+	st.Preferences.DefaultModelID = "gemini-3-pro"
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
+	}
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderDocker, Name: "Docker", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+	}
+	st.SetProviders([]protocol.ProviderInfo{
+		{
+			ID: "antigravity", Name: "Antigravity", Available: true, Authenticated: true, DefaultModel: "gemini-3-pro",
+			Models: []protocol.ModelInfo{{ID: "gemini-3-pro", ProviderID: "antigravity", Name: "Gemini 3 Pro", Enabled: true}},
+		},
+		{
+			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+		},
+		{
+			ID: "codex", Name: "Codex", Available: true, Authenticated: true, DefaultModel: "gpt-5.4",
+			Models: []protocol.ModelInfo{{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true}},
+		},
+	})
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.HomeView(c, st)
+	}, 1280, 840)
+
+	// On Local, default antigravity model is active.
+	if !tt.HasText("Gemini 3 Pro") {
+		t.Fatalf("expected Local HomeView to default to Gemini 3 Pro; texts=%q", tt.Texts())
+	}
+
+	// Switch Host to Cloud (Docker) -> switches automatically from antigravity to claude!
+	if err := tt.Click("Host: This machine"); err != nil {
+		t.Fatalf("open Host menu: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Cloud"); err != nil {
+		t.Fatalf("choose Cloud: %v", err)
+	}
+	tt.Frame()
+
+	if !tt.HasText("Claude Opus 4.6") {
+		t.Fatalf("expected Cloud HomeView to switch to Claude Opus 4.6; texts=%q", tt.Texts())
+	}
+	if tt.HasText("Gemini 3 Pro") {
+		t.Fatalf("expected macOS-only Gemini 3 Pro not selected on Cloud; texts=%q", tt.Texts())
+	}
+
+	// Submitting a Cloud thread sends ProviderID="claude", never "antigravity".
+	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
+		t.Fatalf("focus composer: %v", err)
+	}
+	tt.Type("Build inside Docker sandbox")
+	tt.Frame()
+	if err := tt.Click("Start"); err != nil {
+		t.Fatalf("click Start: %v", err)
+	}
+	tt.Frame()
+
+	if len(mb.threadParams) != 1 || mb.threadParams[0].ProviderID != "claude" || mb.threadParams[0].ModelID != "claude-opus-4-6" {
+		t.Fatalf("expected Cloud thread launch with claude/claude-opus-4-6, got %+v", mb.threadParams)
+	}
+}
+
+func TestTimelineRendersErrorAssistantMessagesVisibly(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	now := time.Now()
+	const tid = "th-err-vis"
+	st.Threads = []protocol.Thread{
+		{ID: tid, Title: "Error Visibility", Status: protocol.ThreadStatusIdle, UpdatedAt: now},
+	}
+	st.ActiveMessages[tid] = []protocol.Message{
+		{
+			ID: "m-err-text", ThreadID: tid, Role: protocol.RoleAssistant, Status: "error",
+			Text: "Provider binary agy not found in Linux sandbox", CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			ID: "m-err-part", ThreadID: tid, Role: protocol.RoleAssistant, Status: "error",
+			Parts: []protocol.ContentPart{{Type: "error", Text: "Sandbox container exited unexpectedly"}}, CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			ID: "m-err-empty", ThreadID: tid, Role: protocol.RoleAssistant, Status: "error",
+			CreatedAt: now, UpdatedAt: now,
+		},
+	}
+	st.Navigate(state.Route{Kind: state.RouteThread, ID: tid})
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}, 1024, 720)
+	tt.Frame()
+
+	for _, want := range []string{
+		"Provider binary agy not found in Linux sandbox",
+		"Sandbox container exited unexpectedly",
+		"An unexpected error occurred during this run.",
+		"Retry",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected error message text %q rendered visibly in desktop timeline; texts=%q", want, tt.Texts())
+		}
+	}
+}

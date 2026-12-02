@@ -179,6 +179,10 @@ func renderMessageItem(c *ui.Context, s *Shell, p theme.Palette, idx int, msg pr
 			})
 
 	case protocol.RoleSystem:
+		if isMobileErrorMessage(msg) {
+			renderMobileErrorBubble(c, p, key, msg)
+			return
+		}
 		ui.Row(c.Key("sys-"+key)).
 			FillWidth().
 			Justify(ui.Center).
@@ -191,6 +195,10 @@ func renderMessageItem(c *ui.Context, s *Shell, p theme.Palette, idx int, msg pr
 			})
 
 	default:
+		if isMobileErrorMessage(msg) {
+			renderMobileErrorBubble(c, p, key, msg)
+			return
+		}
 		ui.Column(c.Key("a-"+key)).
 			FillWidth().
 			Gap(6).
@@ -202,13 +210,58 @@ func renderMessageItem(c *ui.Context, s *Shell, p theme.Palette, idx int, msg pr
 						markdown.View(c.Key("md-"+key), msg.Text, &s.MarkdownOpts)
 					}
 				}
-				if msg.Status == "error" {
-					ui.Text(c, "Run ended with an error.").FontSize(12).TextColor(p.Red)
-				} else if msg.Status == "aborted" {
+				if msg.Status == "aborted" {
 					ui.Text(c, "Stopped.").FontSize(12).TextColor(p.TextMuted)
 				}
 			})
 	}
+}
+
+func isMobileErrorMessage(msg protocol.Message) bool {
+	if msg.Status == "error" {
+		return true
+	}
+	for _, pt := range msg.Parts {
+		if pt.Type == "error" {
+			return true
+		}
+	}
+	return false
+}
+
+func mobileErrorMessageDetail(msg protocol.Message) string {
+	if text := strings.TrimSpace(msg.Text); text != "" {
+		return text
+	}
+	for _, pt := range msg.Parts {
+		if pt.Type == "error" && strings.TrimSpace(pt.Text) != "" {
+			return strings.TrimSpace(pt.Text)
+		}
+	}
+	for _, pt := range msg.Parts {
+		if strings.TrimSpace(pt.Text) != "" {
+			return strings.TrimSpace(pt.Text)
+		}
+	}
+	return "An unexpected error occurred during this run."
+}
+
+func renderMobileErrorBubble(c *ui.Context, p theme.Palette, key string, msg protocol.Message) {
+	detail := mobileErrorMessageDetail(msg)
+	ui.Column(c.Key("err-"+key)).
+		FillWidth().
+		Padding(10, 12).
+		Gap(6).
+		Radius(12).
+		Background(p.DangerSoft).
+		Border(1, p.Red.Alpha(0.40)).
+		Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+				theme.Icon(c, "exclamationmark.triangle", 13, p.Red).Shrink(0)
+				ui.Text(c, "Run ended with an error.").FontSize(12.5).FontWeight(600).TextColor(p.Red)
+			})
+			ui.Text(c, detail).FontSize(13.5).TextColor(p.Red)
+		})
 }
 
 func renderToolActivityList(c *ui.Context, p theme.Palette, items []protocol.TurnItem) {
@@ -1469,18 +1522,18 @@ func renderProjectHostSheet(c *ui.Context, st *state.AppState, s *Shell, p theme
 			ui.Column(c).FillWidth().Gap(6).Children(func() {
 				ui.Text(c, "Target host").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
 				ui.Row(c.Key("mobile-host-pills")).FillWidth().Wrap().Gap(8).Children(func() {
-					renderHostChoicePill(c, p, s, "", st.ActiveHubLabel(), curHostID == "" || curHostID == "local")
+					renderHostChoicePill(c, st, p, s, "", st.ActiveHubLabel(), curHostID == "" || curHostID == "local")
 					if th == nil {
 						configuredProviders := st.ConfiguredSandboxProviders()
 						if len(configuredProviders) == 1 {
 							sp := configuredProviders[0]
 							cloudID := state.CloudProviderHostID(sp.ID)
-							renderHostChoicePill(c, p, s, cloudID, "Cloud", curHostID == cloudID)
+							renderHostChoicePill(c, st, p, s, cloudID, "Cloud", curHostID == cloudID)
 						} else if len(configuredProviders) > 1 {
 							for _, sp := range configuredProviders {
 								cloudID := state.CloudProviderHostID(sp.ID)
 								lbl := "Cloud · " + state.SandboxProviderShortName(sp.ID)
-								renderHostChoicePill(c, p, s, cloudID, lbl, curHostID == cloudID)
+								renderHostChoicePill(c, st, p, s, cloudID, lbl, curHostID == cloudID)
 							}
 						}
 					}
@@ -1488,7 +1541,7 @@ func renderProjectHostSheet(c *ui.Context, st *state.AppState, s *Shell, p theme
 						if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
 							continue
 						}
-						renderHostChoicePill(c, p, s, h.ID, nonEmpty(h.Name, h.ID), curHostID == h.ID)
+						renderHostChoicePill(c, st, p, s, h.ID, nonEmpty(h.Name, h.ID), curHostID == h.ID)
 					}
 				})
 			})
@@ -1645,7 +1698,7 @@ func renderProjectHostSheet(c *ui.Context, st *state.AppState, s *Shell, p theme
 	})
 }
 
-func renderHostChoicePill(c *ui.Context, p theme.Palette, s *Shell, hostID, label string, active bool) {
+func renderHostChoicePill(c *ui.Context, st *state.AppState, p theme.Palette, s *Shell, hostID, label string, active bool) {
 	pill := ui.Row(c.Key("host-choice-"+hostID)).
 		MinHeight(38).
 		Padding(6, 12).
@@ -1657,6 +1710,19 @@ func renderHostChoicePill(c *ui.Context, p theme.Palette, s *Shell, hostID, labe
 		OnClick(func() {
 			mygo.Haptics.Selection()
 			s.DraftHostID = hostID
+			if models := availableModels(st, hostID, ""); len(models) > 0 {
+				found := false
+				for _, m := range models {
+					if m.ID == s.DraftModelID && (s.DraftProviderID == "" || m.ProviderID == s.DraftProviderID) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					s.DraftProviderID = models[0].ProviderID
+					s.DraftModelID = models[0].ID
+				}
+			}
 		})
 	if active {
 		pill.Background(p.AccentSoft).Border(1, p.Accent)
@@ -1822,6 +1888,24 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 	if modelID == "" && st != nil && st.Preferences.DefaultModelID != "" {
 		modelID = st.Preferences.DefaultModelID
 	}
+	if th == nil && st != nil && st.IsCloudProviderHost(hostID) {
+		if models := availableModels(st, hostID, ""); len(models) > 0 {
+			found := false
+			for _, m := range models {
+				if m.ID == modelID && (provID == "" || m.ProviderID == provID) {
+					if provID == "" {
+						provID = m.ProviderID
+					}
+					found = true
+					break
+				}
+			}
+			if !found {
+				provID = models[0].ProviderID
+				modelID = models[0].ID
+			}
+		}
+	}
 	if modelID == "" {
 		if models := availableModels(st, hostID, ""); len(models) > 0 {
 			modelID = models[0].ID
@@ -1852,6 +1936,12 @@ func availableProviders(st *state.AppState, hostID string) []protocol.ProviderIn
 			return provs
 		}
 	}
+	if st != nil && st.IsCloudProviderHost(hostID) {
+		return []protocol.ProviderInfo{
+			{ID: "claude", Name: theme.LabName("claude")},
+			{ID: "codex", Name: theme.LabName("codex")},
+		}
+	}
 	return []protocol.ProviderInfo{
 		{ID: "claude", Name: theme.LabName("claude")},
 		{ID: "codex", Name: theme.LabName("codex")},
@@ -1869,7 +1959,9 @@ func availableModels(st *state.AppState, hostID, providerFilter string) []protoc
 			{ID: "claude-sonnet-4-5", ProviderID: "claude", Name: "Claude Sonnet 4.5", Enabled: true},
 			{ID: "claude-opus-4-5", ProviderID: "claude", Name: "Claude Opus 4.5", Enabled: true},
 			{ID: "gpt-5-codex", ProviderID: "codex", Name: "GPT-5 Codex", Enabled: true},
-			{ID: "gemini-2.5-pro", ProviderID: "antigravity", Name: "Gemini 2.5 Pro", Enabled: true},
+		}
+		if st == nil || !st.IsCloudProviderHost(hostID) {
+			list = append(list, protocol.ModelInfo{ID: "gemini-2.5-pro", ProviderID: "antigravity", Name: "Gemini 2.5 Pro", Enabled: true})
 		}
 	}
 	if providerFilter == "" {

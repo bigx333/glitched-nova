@@ -486,8 +486,20 @@ func resolveComposerDefaults(cs *composerState, st *state.AppState, threadID str
 		}
 	}
 
-	if cs.UserPickedModel || st == nil {
+	if st == nil {
 		return
+	}
+	if cs.UserPickedModel {
+		if threadID == "" && st.IsCloudProviderHost(cs.HostID) && cs.ProviderID != "" {
+			groups := groupedProvidersForHost(st, cs.HostID)
+			if len(groups) > 0 && !slices.ContainsFunc(groups, func(g providerModelGroup) bool { return g.ProviderID == cs.ProviderID }) {
+				cs.UserPickedModel = false
+			} else {
+				return
+			}
+		} else {
+			return
+		}
 	}
 
 	// Keep model/provider synced when daemon hydration or a CLI probe completes
@@ -524,9 +536,10 @@ func resolveComposerDefaults(cs *composerState, st *state.AppState, threadID str
 	}
 
 	// Auto-select a real (ProviderID, ModelID) when unset, or when HomeView has
-	// a stale/legacy model ID that does not exist in the live CLI catalog.
+	// a stale/legacy/host-incompatible model or provider ID.
 	hasAnyModels := slices.ContainsFunc(groups, func(g providerModelGroup) bool { return len(g.Models) > 0 })
-	needsAutoPick := cs.ModelID == "" || (threadID == "" && hasAnyModels && !modelExistsInGroups(groups, cs.ProviderID, cs.ModelID))
+	providerMissing := cs.ProviderID != "" && !slices.ContainsFunc(groups, func(g providerModelGroup) bool { return g.ProviderID == cs.ProviderID })
+	needsAutoPick := cs.ModelID == "" || (threadID == "" && ((hasAnyModels && !modelExistsInGroups(groups, cs.ProviderID, cs.ModelID)) || providerMissing))
 	if needsAutoPick {
 		preferred := cs.ProviderID
 		if preferred == "" {
