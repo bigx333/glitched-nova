@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/protocol"
 )
@@ -588,6 +589,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				res.Threads[i].HostID = hosts.LocalHostIDAlias
 			}
 		}
+		s.hydrateThreadsAttention(ctx, res.Threads)
 		if strings.TrimSpace(p.HostID) == "" {
 			for _, h := range s.onlineRemoteHosts(ctx) {
 				rp := p
@@ -625,7 +627,12 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			s.rememberRemoteThread(remote.ID, hostID)
 			return remote, nil
 		}
-		return s.store.GetThread(ctx, p.ID)
+		th, err := s.store.GetThread(ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		s.hydrateThreadAttention(ctx, &th)
+		return th, nil
 
 	case protocol.MethodThreadCreate:
 		p, err := decodeParams[protocol.ThreadCreateParams](req.Params)
@@ -1212,6 +1219,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
+		s.hydrateThreadsAttention(ctx, children)
 		return protocol.ThreadChildrenResult{Children: children}, nil
 
 	case protocol.MethodThreadStop:
@@ -1322,6 +1330,34 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			})
 		}
 		return res, nil
+
+	case protocol.MethodThreadNotify:
+		p, err := decodeParams[protocol.ThreadNotifyParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(p.ThreadID) == "" {
+			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "threadId is required", false)
+		}
+		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadNotify, p)
+		}
+		res, err := s.engine.DeliverAgentNotification(ctx, orchestrator.AgentNotificationParams{
+			TargetThreadID: p.ThreadID,
+			FromThreadID:   p.FromThreadID,
+			FromTitle:      p.FromTitle,
+			State:          p.State,
+			Status:         p.Status,
+			Summary:        p.Summary,
+			Delivery:       p.Delivery,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return protocol.ThreadNotifyResult{
+			Item:   res.Item,
+			Result: res.Result,
+		}, nil
 	}
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
 }
@@ -1513,7 +1549,59 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		if hostID := s.resolveRequestHost(ctx, p.ID); hostID != "" {
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodRequestResolve, p)
 		}
-		return s.engine.RespondRequest(ctx, req.CommandID, p)
+		resolved, err := s.engine.RespondRequest(ctx, req.CommandID, p)
+		if err != nil {
+			return nil, err
+		}
+
+		// Ensure thread attention clears cleanly when no pending requests remain.
+		remaining, rerr := s.store.ListRuntimeRequests(ctx, protocol.RequestListParams{
+			ThreadID: resolved.ThreadID,
+			Status:   protocol.RequestStatusPending,
+		})
+		if rerr == nil && len(remaining) == 0 {
+			if th, terr := s.store.GetThread(ctx, resolved.ThreadID); terr == nil && th.NeedsAttention {
+				nextStatus := protocol.ThreadStatusIdle
+				if th.ActiveRunID != "" || s.engine.HasActiveRun(resolved.ThreadID) {
+					nextStatus = protocol.ThreadStatusWorking
+				}
+				_ = s.store.UpdateThreadRuntimeState(ctx, resolved.ThreadID, nextStatus, th.ActiveRunID, false)
+				s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, resolved.ThreadID, protocol.HintScopes{
+					ProjectID: th.ProjectID,
+					ThreadID:  resolved.ThreadID,
+				})
+			}
+		}
+
+		// For persistent Needs you clarify cards: wake an idle thread with the
+		// user's structured decision on Confirm; never wake on Dismiss/Cancel/Deny.
+		if resolved.Kind == protocol.RequestKindClarify && !isClarifyDismissDecision(p.Resolution.Decision) && !s.shutting.Load() {
+			if !s.engine.HasActiveRun(resolved.ThreadID) {
+				if th, terr := s.store.GetThread(ctx, resolved.ThreadID); terr == nil && !th.Archived && th.ArchivedAt == nil && th.ActiveRunID == "" {
+					wakeText := formatClarifyDecisionMessage(resolved, p.Resolution)
+					threadID := resolved.ThreadID
+					s.serveWG.Add(1)
+					go func() {
+						defer s.serveWG.Done()
+						if s.shutting.Load() || s.engine == nil || s.store == nil {
+							return
+						}
+						wakeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+						defer cancel()
+						fresh, ferr := s.store.GetThread(wakeCtx, threadID)
+						if ferr != nil || fresh.Archived || fresh.ArchivedAt != nil || fresh.ActiveRunID != "" || s.engine.HasActiveRun(threadID) {
+							return
+						}
+						_, _ = s.engine.SendMessage(wakeCtx, "", protocol.MessageSendParams{
+							ThreadID: threadID,
+							Text:     wakeText,
+							Delivery: "auto",
+						})
+					}()
+				}
+			}
+		}
+		return resolved, nil
 
 	case protocol.MethodRequestDismiss:
 		p, err := decodeParams[protocol.IDParams](req.Params)
@@ -1695,6 +1783,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				captains[i].HostID = hosts.LocalHostIDAlias
 			}
 		}
+		s.hydrateThreadsAttention(ctx, captains)
 		for _, h := range s.onlineRemoteHosts(ctx) {
 			var remote protocol.ThreadListResult
 			if perr := s.proxyTypedRPC(ctx, h.ID, protocol.MethodThreadList, protocol.ThreadListParams{
@@ -1981,6 +2070,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		s.hydrateThreadsAttention(ctx, crew)
 		return protocol.ThreadListResult{Threads: crew, Total: len(crew)}, nil
 
 	case protocol.MethodCaptainCrewAdd:
@@ -2075,6 +2165,157 @@ func firstString(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func (s *Server) hydrateThreadAttention(ctx context.Context, th *protocol.Thread) {
+	if th == nil || s.store == nil || strings.TrimSpace(th.ID) == "" {
+		return
+	}
+	reqs, err := s.store.ListRuntimeRequests(ctx, protocol.RequestListParams{
+		ThreadID: th.ID,
+		Status:   protocol.RequestStatusPending,
+	})
+	if err != nil {
+		return
+	}
+	if len(reqs) > 0 {
+		th.NeedsAttention = true
+		th.AttentionReason = strings.TrimSpace(firstString(reqs[0].Title, reqs[0].Description))
+		return
+	}
+	th.AttentionReason = ""
+}
+
+func (s *Server) hydrateThreadsAttention(ctx context.Context, threads []protocol.Thread) {
+	if len(threads) == 0 || s.store == nil {
+		return
+	}
+	reqs, err := s.store.ListRuntimeRequests(ctx, protocol.RequestListParams{
+		Status: protocol.RequestStatusPending,
+	})
+	if err != nil {
+		return
+	}
+	reasonByThread := make(map[string]string, len(reqs))
+	for _, r := range reqs {
+		if _, exists := reasonByThread[r.ThreadID]; exists {
+			continue
+		}
+		reasonByThread[r.ThreadID] = strings.TrimSpace(firstString(r.Title, r.Description))
+	}
+	for i := range threads {
+		if reason, ok := reasonByThread[threads[i].ID]; ok {
+			threads[i].NeedsAttention = true
+			threads[i].AttentionReason = reason
+		} else {
+			threads[i].AttentionReason = ""
+		}
+	}
+}
+
+func isClarifyDismissDecision(decision string) bool {
+	switch strings.ToLower(strings.TrimSpace(decision)) {
+	case "dismiss", "cancel", "deny", "rejected", "later":
+		return true
+	default:
+		return false
+	}
+}
+
+func formatClarifyDecisionMessage(req protocol.RuntimeRequest, res protocol.RuntimeRequestResolution) string {
+	title := strings.TrimSpace(firstString(req.Title, req.Description))
+	var lines []string
+	if title != "" {
+		lines = append(lines, fmt.Sprintf("Decision for %q:", title))
+	} else {
+		lines = append(lines, "Decision:")
+	}
+
+	resolveOptionLabels := func(q protocol.ClarifyQuestion, vals []string) []string {
+		labelByID := make(map[string]string, len(q.Options))
+		for _, opt := range q.Options {
+			if id := strings.TrimSpace(opt.ID); id != "" && strings.TrimSpace(opt.Label) != "" {
+				labelByID[id] = strings.TrimSpace(opt.Label)
+			}
+		}
+		var out []string
+		for _, raw := range vals {
+			v := strings.TrimSpace(raw)
+			if v == "" {
+				continue
+			}
+			if lbl, ok := labelByID[v]; ok {
+				out = append(out, lbl)
+			} else {
+				out = append(out, v)
+			}
+		}
+		return out
+	}
+
+	consumed := make(map[string]bool, len(req.Questions))
+	answeredCount := 0
+	for _, q := range req.Questions {
+		vals := res.Answers[q.ID]
+		consumed[q.ID] = true
+		labels := resolveOptionLabels(q, vals)
+		if len(labels) == 0 {
+			continue
+		}
+		answeredCount++
+		if len(req.Questions) == 1 {
+			for _, lbl := range labels {
+				lines = append(lines, "- "+lbl)
+			}
+		} else {
+			prompt := strings.TrimSpace(q.Prompt)
+			if prompt != "" {
+				lines = append(lines, fmt.Sprintf("- %s: %s", prompt, strings.Join(labels, ", ")))
+			} else {
+				lines = append(lines, "- "+strings.Join(labels, ", "))
+			}
+		}
+	}
+
+	// Include any extra answer keys not matched to req.Questions (deterministic order).
+	var extraKeys []string
+	for k := range res.Answers {
+		if !consumed[k] {
+			extraKeys = append(extraKeys, k)
+		}
+	}
+	sort.Strings(extraKeys)
+	for _, k := range extraKeys {
+		var vals []string
+		for _, raw := range res.Answers[k] {
+			if v := strings.TrimSpace(raw); v != "" {
+				vals = append(vals, v)
+			}
+		}
+		if len(vals) == 0 {
+			continue
+		}
+		answeredCount++
+		if len(req.Questions) == 0 && len(extraKeys) == 1 {
+			for _, v := range vals {
+				lines = append(lines, "- "+v)
+			}
+		} else {
+			lines = append(lines, fmt.Sprintf("- %s: %s", k, strings.Join(vals, ", ")))
+		}
+	}
+
+	note := strings.TrimSpace(res.Note)
+	if note != "" {
+		if answeredCount == 0 {
+			lines = append(lines, "- "+note)
+		} else {
+			lines = append(lines, "- Note: "+note)
+		}
+	} else if answeredCount == 0 {
+		lines = append(lines, "- Confirmed")
+	}
+	return strings.Join(lines, "\n")
 }
 
 func captainBootstrapPrompt(c protocol.Thread, projectName string) string {

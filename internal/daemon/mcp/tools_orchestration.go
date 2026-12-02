@@ -22,15 +22,33 @@ const (
 // memory-supersede MCP tools.
 func (s *Server) registerOrchestrationTools() {
 	// --- Interactive Clarification & Agent Messaging ---
+	clarifyOptionSchema := objSchema(map[string]any{
+		"id":          strSchema("Optional stable option ID."),
+		"label":       strSchema("Display label for the option."),
+		"description": strSchema("Optional one-line explanation of this option."),
+		"recommended": boolSchema("Mark true for the recommended option."),
+	}, "label")
+
 	s.registerTool(
 		"nova_clarify_questions",
-		"Ask the user structured multiple-choice clarification questions via Nova's Clarify takeover card and wait for their answers.",
+		"Post a persistent Devin-style 'Needs you' decision card for the user. Defaults to non-blocking (blocking: false): returns immediately so you can end your turn and auto-wake when the user confirms. Set blocking: true only to poll synchronously mid-turn.",
 		objSchema(map[string]any{
-			"title":       strSchema("Optional takeover card title. Defaults to 'Clarification needed'."),
-			"description": strSchema("Optional short context explaining why clarification is needed."),
+			"title":       strSchema("Short card title stating what you need from the user (e.g. 'Approve migration plan'). Defaults to 'Clarification needed'."),
+			"description": strSchema("Optional brief context and your recommendation explaining why clarification is needed."),
+			"options": map[string]any{
+				"type":        "array",
+				"description": "Single-ask shorthand: selectable answer options for a single decision card (alternative to 'questions').",
+				"items":       clarifyOptionSchema,
+			},
+			"allow_other":  boolSchema("Single-ask shorthand: allow custom free-text 'Other' answer (defaults to true)."),
+			"allowOther":   boolSchema("Alias for allow_other."),
+			"multi_select": boolSchema("Single-ask shorthand: allow selecting multiple options when true."),
+			"multiSelect":  boolSchema("Alias for multi_select."),
+			"blocking":     boolSchema("When false (default), posts a persistent Needs you card and returns immediately so you can end your turn; user confirmation auto-wakes this thread. Set true to block and poll synchronously mid-turn."),
+			"wait":         boolSchema("Alias for blocking."),
 			"questions": map[string]any{
 				"type":        "array",
-				"description": "Ordered list of clarification questions to present to the user.",
+				"description": "Ordered list of clarification questions to present to the user (optional when top-level 'options' is provided).",
 				"items": objSchema(map[string]any{
 					"id":           strSchema("Optional stable question ID. Auto-generated if omitted."),
 					"question":     strSchema("The question prompt shown to the user."),
@@ -42,18 +60,13 @@ func (s *Server) registerOrchestrationTools() {
 					"options": map[string]any{
 						"type":        "array",
 						"description": "Selectable answer options.",
-						"items": objSchema(map[string]any{
-							"id":          strSchema("Optional stable option ID."),
-							"label":       strSchema("Display label for the option."),
-							"description": strSchema("Optional one-line explanation of this option."),
-							"recommended": boolSchema("Mark true for the recommended option."),
-						}, "label"),
+						"items":       clarifyOptionSchema,
 					},
 				}),
 			},
-			"timeout_seconds": intRangeSchema("Maximum seconds to wait for user response (default 300, max 600).", 1, maxClarifyTimeout),
+			"timeout_seconds": intRangeSchema("Maximum seconds to wait for user response when blocking is true (default 300, max 600).", 1, maxClarifyTimeout),
 			"timeoutSeconds":  intRangeSchema("Alias for timeout_seconds.", 1, maxClarifyTimeout),
-		}, "questions"),
+		}),
 		s.handleClarifyQuestions,
 	)
 
@@ -394,6 +407,13 @@ type clarifyQuestionInput struct {
 	Options     []json.RawMessage `json:"options"`
 }
 
+type clarifyAsyncResponse struct {
+	Status    string `json:"status"`
+	RequestID string `json:"requestId"`
+	Title     string `json:"title"`
+	Message   string `json:"message"`
+}
+
 type clarifyResponse struct {
 	RequestID  string                             `json:"requestId"`
 	Status     protocol.RuntimeRequestStatus      `json:"status"`
@@ -451,14 +471,28 @@ func (s *Server) handleClarifyQuestions(ctx context.Context, raw json.RawMessage
 		Title        string                 `json:"title"`
 		Description  string                 `json:"description"`
 		Questions    []clarifyQuestionInput `json:"questions"`
+		Options      []json.RawMessage      `json:"options"`
+		AllowOther   *bool                  `json:"allow_other"`
+		AllowCamel   *bool                  `json:"allowOther"`
+		MultiSelect  *bool                  `json:"multi_select"`
+		MultiCamel   *bool                  `json:"multiSelect"`
+		Blocking     *bool                  `json:"blocking"`
+		Wait         *bool                  `json:"wait"`
 		TimeoutSnake *int                   `json:"timeout_seconds"`
 		TimeoutCamel *int                   `json:"timeoutSeconds"`
 	}](raw)
 	if err != nil {
 		return nil, err
 	}
-	if len(args.Questions) == 0 {
-		return nil, errInvalidArgs("questions must contain at least one question")
+	if len(args.Questions) == 0 && len(args.Options) == 0 {
+		return nil, errInvalidArgs("questions or options must contain at least one item")
+	}
+
+	blocking := false
+	if args.Blocking != nil {
+		blocking = *args.Blocking
+	} else if args.Wait != nil {
+		blocking = *args.Wait
 	}
 
 	timeoutSec := defaultClarifyTimeout
@@ -471,39 +505,75 @@ func (s *Server) handleClarifyQuestions(ctx context.Context, raw json.RawMessage
 		return nil, errInvalidArgs("timeout_seconds must be between 1 and %d", maxClarifyTimeout)
 	}
 
-	questions := make([]protocol.ClarifyQuestion, 0, len(args.Questions))
-	for i, qi := range args.Questions {
-		prompt := firstNonEmptyStr(qi.Question, qi.Prompt)
-		if prompt == "" {
-			return nil, errInvalidArgs("questions[%d].question is required", i)
+	title := strings.TrimSpace(args.Title)
+	if title == "" {
+		title = "Clarification needed"
+	}
+	description := strings.TrimSpace(args.Description)
+
+	var questions []protocol.ClarifyQuestion
+	if len(args.Questions) > 0 {
+		questions = make([]protocol.ClarifyQuestion, 0, len(args.Questions))
+		for i, qi := range args.Questions {
+			prompt := firstNonEmptyStr(qi.Question, qi.Prompt)
+			if prompt == "" {
+				return nil, errInvalidArgs("questions[%d].question is required", i)
+			}
+			opts, err := parseClarifyOptions(i, qi.Options)
+			if err != nil {
+				return nil, err
+			}
+			qID := strings.TrimSpace(qi.ID)
+			if qID == "" {
+				qID = fmt.Sprintf("q-%d", i+1)
+			}
+			multi := false
+			if qi.MultiSelect != nil {
+				multi = *qi.MultiSelect
+			} else if qi.MultiCamel != nil {
+				multi = *qi.MultiCamel
+			}
+			allowOther := true
+			if qi.AllowOther != nil {
+				allowOther = *qi.AllowOther
+			} else if qi.AllowCamel != nil {
+				allowOther = *qi.AllowCamel
+			}
+			questions = append(questions, protocol.ClarifyQuestion{
+				ID:          qID,
+				Prompt:      prompt,
+				MultiSelect: multi,
+				AllowOther:  allowOther,
+				Options:     opts,
+			})
 		}
-		opts, err := parseClarifyOptions(i, qi.Options)
+	} else {
+		opts, err := parseClarifyOptions(0, args.Options)
 		if err != nil {
 			return nil, err
 		}
-		qID := strings.TrimSpace(qi.ID)
-		if qID == "" {
-			qID = fmt.Sprintf("q-%d", i+1)
-		}
 		multi := false
-		if qi.MultiSelect != nil {
-			multi = *qi.MultiSelect
-		} else if qi.MultiCamel != nil {
-			multi = *qi.MultiCamel
+		if args.MultiSelect != nil {
+			multi = *args.MultiSelect
+		} else if args.MultiCamel != nil {
+			multi = *args.MultiCamel
 		}
 		allowOther := true
-		if qi.AllowOther != nil {
-			allowOther = *qi.AllowOther
-		} else if qi.AllowCamel != nil {
-			allowOther = *qi.AllowCamel
+		if args.AllowOther != nil {
+			allowOther = *args.AllowOther
+		} else if args.AllowCamel != nil {
+			allowOther = *args.AllowCamel
 		}
-		questions = append(questions, protocol.ClarifyQuestion{
-			ID:          qID,
-			Prompt:      prompt,
-			MultiSelect: multi,
-			AllowOther:  allowOther,
-			Options:     opts,
-		})
+		prompt := firstNonEmptyStr(args.Title, description, "Choose an option")
+		questions = []protocol.ClarifyQuestion{
+			{
+				ID:          "q-1",
+				Prompt:      prompt,
+				MultiSelect: multi,
+				AllowOther:  allowOther,
+				Options:     opts,
+			},
+		}
 	}
 
 	threadID, err := s.requireThreadID()
@@ -514,21 +584,25 @@ func (s *Server) handleClarifyQuestions(ctx context.Context, raw json.RawMessage
 		return nil, err
 	}
 
-	title := strings.TrimSpace(args.Title)
-	if title == "" {
-		title = "Clarification needed"
-	}
-
 	created, err := s.client.RequestCreate(ctx, protocol.RequestCreateParams{
 		ThreadID:    threadID,
 		Kind:        protocol.RequestKindClarify,
 		Title:       title,
-		Description: strings.TrimSpace(args.Description),
+		Description: description,
 		ToolName:    "nova_clarify_questions",
 		Questions:   questions,
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	if !blocking {
+		return clarifyAsyncResponse{
+			Status:    "waiting_for_user",
+			RequestID: created.ID,
+			Title:     created.Title,
+			Message:   "Posted Needs you card. End your turn and wait for the user's selection.",
+		}, nil
 	}
 
 	deadline := time.Now().Add(time.Duration(timeoutSec) * time.Second)
@@ -575,13 +649,14 @@ func (s *Server) handleClarifyQuestions(ctx context.Context, raw json.RawMessage
 // --- Message Agent ---
 
 type messageAgentResponse struct {
-	FromThreadID string                      `json:"fromThreadId"`
-	ToThreadID   string                      `json:"toThreadId"`
-	ToCode       string                      `json:"toCode,omitempty"`
-	ToTitle      string                      `json:"toTitle,omitempty"`
-	Upward       bool                        `json:"upward"`
-	State        string                      `json:"state"`
-	Result       *protocol.MessageSendResult `json:"result,omitempty"`
+	FromThreadID       string                      `json:"fromThreadId"`
+	ToThreadID         string                      `json:"toThreadId"`
+	ToCode             string                      `json:"toCode,omitempty"`
+	ToTitle            string                      `json:"toTitle,omitempty"`
+	Upward             bool                        `json:"upward"`
+	State              string                      `json:"state"`
+	NotificationItemID string                      `json:"notificationItemId,omitempty"`
+	Result             *protocol.MessageSendResult `json:"result,omitempty"`
 }
 
 func (s *Server) resolveThreadRef(ctx context.Context, ref string) (*protocol.Thread, error) {
@@ -677,26 +752,50 @@ func (s *Server) handleMessageAgent(ctx context.Context, raw json.RawMessage) (a
 		}
 	}
 
-	senderLabel := firstNonEmptyStr(current.Code, current.Title, current.ID)
-	formatted := fmt.Sprintf("[agent report from %s (%s) | state=%s]\n%s", senderLabel, current.ID, state, body)
-
-	sendRes, err := s.client.MessageSend(ctx, protocol.MessageSendParams{
-		ThreadID: target.ID,
-		Text:     formatted,
-		Delivery: delivery,
+	senderTitle := firstNonEmptyStr(current.Title, current.Code, current.ID)
+	notifyRes, err := s.client.ThreadNotify(ctx, protocol.ThreadNotifyParams{
+		ThreadID:     target.ID,
+		FromThreadID: current.ID,
+		FromTitle:    senderTitle,
+		State:        state,
+		Summary:      body,
+		Delivery:     delivery,
 	})
+	var (
+		sendRes            *protocol.MessageSendResult
+		notificationItemID string
+	)
 	if err != nil {
-		return nil, err
+		var rpcErr *protocol.RPCError
+		if errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound {
+			senderLabel := firstNonEmptyStr(current.Code, current.Title, current.ID)
+			formatted := fmt.Sprintf("[agent report from %s (%s) | state=%s]\n%s", senderLabel, current.ID, state, body)
+			sendRes, err = s.client.MessageSend(ctx, protocol.MessageSendParams{
+				ThreadID: target.ID,
+				Text:     formatted,
+				Delivery: delivery,
+			})
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			return nil, err
+		}
+	} else if notifyRes != nil {
+		resCopy := notifyRes.Result
+		sendRes = &resCopy
+		notificationItemID = notifyRes.Item.ID
 	}
 
 	return messageAgentResponse{
-		FromThreadID: current.ID,
-		ToThreadID:   target.ID,
-		ToCode:       target.Code,
-		ToTitle:      target.Title,
-		Upward:       upward,
-		State:        state,
-		Result:       sendRes,
+		FromThreadID:       current.ID,
+		ToThreadID:         target.ID,
+		ToCode:             target.Code,
+		ToTitle:            target.Title,
+		Upward:             upward,
+		State:              state,
+		NotificationItemID: notificationItemID,
+		Result:             sendRes,
 	}, nil
 }
 

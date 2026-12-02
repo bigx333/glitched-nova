@@ -1199,6 +1199,7 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 				"options":  []string{"SQLite", "Postgres"},
 			},
 		},
+		"blocking":        true,
 		"timeout_seconds": 10,
 	})
 	if err := <-resolveDone; err != nil {
@@ -1225,12 +1226,13 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		"state":   "final",
 	})
 	upward := decodeToolJSON[struct {
-		FromThreadID string `json:"fromThreadId"`
-		ToThreadID   string `json:"toThreadId"`
-		Upward       bool   `json:"upward"`
-		State        string `json:"state"`
+		FromThreadID       string `json:"fromThreadId"`
+		ToThreadID         string `json:"toThreadId"`
+		Upward             bool   `json:"upward"`
+		State              string `json:"state"`
+		NotificationItemID string `json:"notificationItemId"`
 	}](t, upwardRes)
-	if !upward.Upward || upward.FromThreadID != spawned.Thread.ID || upward.ToThreadID != captain.ID || upward.State != "final" {
+	if !upward.Upward || upward.FromThreadID != spawned.Thread.ID || upward.ToThreadID != captain.ID || upward.State != "final" || upward.NotificationItemID == "" {
 		t.Fatalf("unexpected upward nova_message_agent result: %+v", upward)
 	}
 
@@ -2713,6 +2715,239 @@ func TestMCP_AllToolSchemasGeminiCompliant(t *testing.T) {
 	for _, field := range []string{"id", "label", "description", "recommended"} {
 		if _, exists := optProps[field]; !exists {
 			t.Errorf("nova_clarify_questions options.items.properties missing %q", field)
+		}
+	}
+
+	// Also assert the top-level single-ask shorthand options.items schema and blocking flag.
+	clarifyProps := clarifyRoot["properties"].(map[string]any)
+	topOpts, ok := clarifyProps["options"].(map[string]any)
+	if !ok || topOpts["type"] != "array" {
+		t.Fatalf("nova_clarify_questions top-level options = %#v, want array schema", clarifyProps["options"])
+	}
+	if _, ok := clarifyProps["blocking"].(map[string]any); !ok {
+		t.Fatalf("nova_clarify_questions missing blocking boolean property")
+	}
+}
+
+func TestMCP_ClarifyQuestions_NonBlockingDefaultShorthandAndBlocking(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	srv, dataDir := startTestDaemon(t)
+	fullClient := connectDaemonClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	agentClient := connectDaemonClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
+
+	proj, err := fullClient.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Clarify Async Project",
+		Code:     "CLRF",
+		RootPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate: %v", err)
+	}
+	capThread, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		Title:     "Clarify Captain",
+		ProjectID: proj.ID,
+	})
+	if err != nil {
+		t.Fatalf("CaptainCreate: %v", err)
+	}
+
+	h := newServerHarness(t, mcp.Config{
+		DataDir:    dataDir,
+		ThreadID:   capThread.ID,
+		ProjectID:  proj.ID,
+		ThreadKind: protocol.ThreadKindCaptain,
+		Client:     agentClient,
+	})
+
+	// 1. Default blocking: false with top-level single-ask shorthand returns immediately.
+	start := time.Now()
+	asyncRes, rpc := h.callTool("nova_clarify_questions", map[string]any{
+		"title":       "Approve database migration",
+		"description": "Zero-downtime expand/contract migration is recommended.",
+		"options": []map[string]any{
+			{"id": "expand", "label": "Run expand/contract", "description": "Zero downtime", "recommended": true},
+			{"id": "offline", "label": "Offline maintenance window"},
+		},
+		"allow_other":  true,
+		"multi_select": false,
+	})
+	if rpc.Error != nil {
+		t.Fatalf("nova_clarify_questions async RPC error: %+v", rpc.Error)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("default nova_clarify_questions should return immediately, took %v", elapsed)
+	}
+	asyncOut := decodeToolJSON[struct {
+		Status    string `json:"status"`
+		RequestID string `json:"requestId"`
+		Title     string `json:"title"`
+		Message   string `json:"message"`
+	}](t, asyncRes)
+	if asyncOut.Status != "waiting_for_user" || asyncOut.RequestID == "" || asyncOut.Title != "Approve database migration" {
+		t.Fatalf("unexpected async clarify output: %+v", asyncOut)
+	}
+	if !strings.Contains(asyncOut.Message, "Posted Needs you card") {
+		t.Fatalf("unexpected async clarify message: %q", asyncOut.Message)
+	}
+
+	// Verify persisted pending request and thread NeedsAttention + AttentionReason.
+	storedReq, err := fullClient.RequestGet(ctx, asyncOut.RequestID)
+	if err != nil {
+		t.Fatalf("RequestGet: %v", err)
+	}
+	if storedReq.Status != protocol.RequestStatusPending || storedReq.Kind != protocol.RequestKindClarify || len(storedReq.Questions) != 1 {
+		t.Fatalf("unexpected stored clarify request: %+v", storedReq)
+	}
+	if len(storedReq.Questions[0].Options) != 2 || !storedReq.Questions[0].Options[0].Recommended || !storedReq.Questions[0].AllowOther {
+		t.Fatalf("unexpected shorthand question options: %+v", storedReq.Questions[0])
+	}
+	gotThread, err := fullClient.ThreadGet(ctx, capThread.ID)
+	if err != nil {
+		t.Fatalf("ThreadGet: %v", err)
+	}
+	if !gotThread.NeedsAttention || gotThread.AttentionReason != "Approve database migration" {
+		t.Fatalf("expected NeedsAttention=true and AttentionReason='Approve database migration', got %+v", gotThread)
+	}
+
+	// Dismiss the first card cleanly without waking.
+	if _, err := fullClient.RequestResolve(ctx, protocol.RequestResolveParams{
+		ID:         asyncOut.RequestID,
+		Resolution: protocol.RuntimeRequestResolution{Decision: "dismiss"},
+	}); err != nil {
+		t.Fatalf("RequestResolve dismiss: %v", err)
+	}
+
+	// 2. Explicit blocking: true (via 'wait' alias) polls synchronously until resolved.
+	resolveErr := make(chan error, 1)
+	go func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			reqs, rerr := fullClient.RequestList(ctx, protocol.RequestListParams{
+				ThreadID: capThread.ID,
+				Status:   protocol.RequestStatusPending,
+			})
+			if rerr == nil && reqs != nil && len(reqs.Requests) > 0 {
+				_, rerr = fullClient.RequestResolve(ctx, protocol.RequestResolveParams{
+					ID: reqs.Requests[0].ID,
+					Resolution: protocol.RuntimeRequestResolution{
+						Decision: "submit",
+						Answers:  map[string][]string{"q-1": {"opt-1"}},
+					},
+				})
+				resolveErr <- rerr
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		resolveErr <- context.DeadlineExceeded
+	}()
+
+	syncRes, rpc := h.callTool("nova_clarify_questions", map[string]any{
+		"title":           "Sync Pick",
+		"options":         []string{"Option A", "Option B"},
+		"wait":            true,
+		"timeout_seconds": 10,
+	})
+	if rpc.Error != nil {
+		t.Fatalf("nova_clarify_questions blocking RPC error: %+v", rpc.Error)
+	}
+	if err := <-resolveErr; err != nil {
+		t.Fatalf("background RequestResolve failed: %v", err)
+	}
+	syncOut := decodeToolJSON[struct {
+		Status   protocol.RuntimeRequestStatus `json:"status"`
+		Decision string                        `json:"decision"`
+		Answers  map[string][]string           `json:"answers"`
+	}](t, syncRes)
+	if syncOut.Status != protocol.RequestStatusResolved || syncOut.Decision != "submit" || len(syncOut.Answers["q-1"]) != 1 || syncOut.Answers["q-1"][0] != "opt-1" {
+		t.Fatalf("unexpected sync clarify output: %+v", syncOut)
+	}
+}
+
+func TestMCP_MessageAgent_DeliversStructuredNotification(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	srv, dataDir := startTestDaemon(t)
+	fullClient := connectDaemonClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	agentClient := connectDaemonClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
+
+	proj, err := fullClient.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Notify Project",
+		Code:     "NTFY",
+		RootPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate: %v", err)
+	}
+	captain, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		Title:     "Ops Captain",
+		ProjectID: proj.ID,
+	})
+	if err != nil {
+		t.Fatalf("CaptainCreate: %v", err)
+	}
+	crew, err := fullClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		Title:          "Migration Worker",
+		ProjectID:      proj.ID,
+		ParentThreadID: captain.ID,
+		CaptainID:      captain.ID,
+		Kind:           protocol.ThreadKindSubagent,
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate: %v", err)
+	}
+
+	crewHarness := newServerHarness(t, mcp.Config{
+		DataDir:   dataDir,
+		ThreadID:  crew.ID,
+		ProjectID: proj.ID,
+		Client:    agentClient,
+	})
+
+	res, rpc := crewHarness.callTool("nova_message_agent", map[string]any{
+		"message": "Migration verified green with 0 regressions.",
+		"state":   "final",
+	})
+	if rpc.Error != nil {
+		t.Fatalf("nova_message_agent RPC error: %+v", rpc.Error)
+	}
+	out := decodeToolJSON[struct {
+		FromThreadID       string `json:"fromThreadId"`
+		ToThreadID         string `json:"toThreadId"`
+		Upward             bool   `json:"upward"`
+		State              string `json:"state"`
+		NotificationItemID string `json:"notificationItemId"`
+	}](t, res)
+	if !out.Upward || out.FromThreadID != crew.ID || out.ToThreadID != captain.ID || out.State != "final" || out.NotificationItemID == "" {
+		t.Fatalf("unexpected nova_message_agent output: %+v", out)
+	}
+
+	// Verify the Captain received a structured notification TurnItem and NOT a raw `[agent report from ...]` user bubble.
+	msgList, err := fullClient.MessageList(ctx, protocol.MessageListParams{ThreadID: captain.ID, Limit: 50})
+	if err != nil {
+		t.Fatalf("MessageList: %v", err)
+	}
+	foundNotif := false
+	for _, item := range msgList.TurnItems {
+		if item.ID == out.NotificationItemID && item.Kind == protocol.TurnItemKindNotification {
+			foundNotif = true
+			if !strings.Contains(item.OutputPreview, "Migration verified green") {
+				t.Fatalf("expected notification preview to contain summary, got %q", item.OutputPreview)
+			}
+			if item.SubThreadID != crew.ID {
+				t.Fatalf("expected notification SubThreadID=%q, got %q", crew.ID, item.SubThreadID)
+			}
+		}
+	}
+	if !foundNotif {
+		t.Fatalf("expected TurnItemKindNotification %q in Captain turn items, got %+v", out.NotificationItemID, msgList.TurnItems)
+	}
+	for _, msg := range msgList.Messages {
+		if msg.Role == protocol.RoleUser && strings.Contains(msg.Text, "[agent report from") {
+			t.Fatalf("unexpected raw user bubble on Captain timeline: %q", msg.Text)
 		}
 	}
 }

@@ -420,13 +420,23 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 	}
 	report.AbortedRuns = aborted
 
-	// Cancel any pending runtime requests from dead runs.
+	// Cancel any pending process-bound runtime requests from dead runs.
+	// Persistent clarify ("Needs you") cards survive daemon restarts so the
+	// user can still answer later and auto-wake the thread.
 	pendingReqs, err := e.store.ListRuntimeRequests(ctx, protocol.RequestListParams{
 		Status: protocol.RequestStatusPending,
 	})
 	if err == nil {
+		clarifyThreads := make(map[string]bool)
 		for _, r := range pendingReqs {
+			if r.Kind == protocol.RequestKindClarify {
+				clarifyThreads[r.ThreadID] = true
+				continue
+			}
 			_ = e.store.DismissRuntimeRequest(ctx, r.ID)
+		}
+		for tid := range clarifyThreads {
+			_ = e.store.UpdateThreadRuntimeState(ctx, tid, protocol.ThreadStatusWaiting, "", true)
 		}
 	}
 
@@ -1386,7 +1396,8 @@ func (e *Engine) RespondRequest(ctx context.Context, commandID string, p protoco
 	now := e.nowFn()
 	resJSON, _ := json.Marshal(resCopy)
 	newStatus := protocol.RequestStatusResolved
-	if dec := strings.ToLower(strings.TrimSpace(resCopy.Decision)); dec == "later" || dec == "dismiss" {
+	dec := strings.ToLower(strings.TrimSpace(resCopy.Decision))
+	if dec == "later" || dec == "dismiss" || (existing.Kind == protocol.RequestKindClarify && (dec == "cancel" || dec == "deny" || dec == "rejected")) {
 		newStatus = protocol.RequestStatusDismissed
 	}
 	resolved := existing
@@ -1401,6 +1412,13 @@ func (e *Engine) RespondRequest(ctx context.Context, commandID string, p protoco
 		Scopes:    protocol.HintScopes{ProjectID: thread.ProjectID, ThreadID: resolved.ThreadID, RunID: resolved.RunID},
 		Timestamp: now,
 	}
+	threadHint := protocol.HintEvent{
+		Table:     protocol.TableThreads,
+		Op:        protocol.HintUpdate,
+		EntityID:  resolved.ThreadID,
+		Scopes:    protocol.HintScopes{ProjectID: thread.ProjectID, ThreadID: resolved.ThreadID, RunID: resolved.RunID},
+		Timestamp: now,
+	}
 	delta := protocol.DeltaEvent{
 		Kind:           protocol.DeltaRuntimeRequest,
 		ThreadID:       resolved.ThreadID,
@@ -1409,6 +1427,7 @@ func (e *Engine) RespondRequest(ctx context.Context, commandID string, p protoco
 		RuntimeRequest: &protocol.RuntimeRequestDelta{Request: resolved},
 	}
 	hintRaw, _ := json.Marshal(hint)
+	threadHintRaw, _ := json.Marshal(threadHint)
 	deltaRaw, _ := json.Marshal(delta)
 	effectRaw, _ := json.Marshal(requestRespondEffectPayload{
 		ThreadID:   resolved.ThreadID,
@@ -1445,6 +1464,7 @@ func (e *Engine) RespondRequest(ctx context.Context, commandID string, p protoco
 		},
 		Events: []store.EventInput{
 			{ThreadID: resolved.ThreadID, RunID: resolved.RunID, EventType: string(protocol.RealtimeHint), Payload: hintRaw, OccurredAt: now},
+			{ThreadID: resolved.ThreadID, RunID: resolved.RunID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
 			{ThreadID: resolved.ThreadID, RunID: resolved.RunID, EventType: string(protocol.RealtimeDelta), Payload: deltaRaw, OccurredAt: now},
 		},
 		Effects: []store.EffectInput{
@@ -1458,11 +1478,13 @@ func (e *Engine) RespondRequest(ctx context.Context, commandID string, p protoco
 			},
 		},
 	}, func(events []store.StoredEvent) {
-		if len(events) >= 2 {
+		if len(events) >= 3 {
 			hint.Seq = events[0].Seq
-			delta.Seq = events[1].Seq
+			threadHint.Seq = events[1].Seq
+			delta.Seq = events[2].Seq
 		}
 		e.hub.PublishHint(hint)
+		e.hub.PublishHint(threadHint)
 		e.hub.PublishDelta(delta)
 	})
 	if err != nil {
@@ -1490,13 +1512,31 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 	if err != nil {
 		return protocol.RuntimeRequest{}, err
 	}
+	thread, _ := e.store.GetThread(ctx, updated.ThreadID)
+	remaining, rerr := e.store.ListRuntimeRequests(ctx, protocol.RequestListParams{
+		ThreadID: updated.ThreadID,
+		Status:   protocol.RequestStatusPending,
+	})
+	if rerr == nil && len(remaining) == 0 {
+		nextStatus := protocol.ThreadStatusIdle
+		if thread.ActiveRunID != "" || e.hasActiveRun(updated.ThreadID) {
+			nextStatus = protocol.ThreadStatusWorking
+		}
+		_ = e.store.UpdateThreadRuntimeState(ctx, updated.ThreadID, nextStatus, thread.ActiveRunID, false)
+	}
 	e.deliverRequestResolution(ctx, updated.ThreadID, updated.ID, protocol.RuntimeRequestResolution{
 		Decision: "deny",
 		Note:     "dismissed by user",
 	})
 	e.EmitHint(ctx, protocol.TableRuntimeRequests, protocol.HintUpdate, updated.ID, protocol.HintScopes{
-		ThreadID: updated.ThreadID,
-		RunID:    updated.RunID,
+		ProjectID: thread.ProjectID,
+		ThreadID:  updated.ThreadID,
+		RunID:     updated.RunID,
+	})
+	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, updated.ThreadID, protocol.HintScopes{
+		ProjectID: thread.ProjectID,
+		ThreadID:  updated.ThreadID,
+		RunID:     updated.RunID,
 	})
 	e.hub.PublishDelta(protocol.DeltaEvent{
 		Kind:           protocol.DeltaRuntimeRequest,
@@ -3336,8 +3376,20 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 	}
 
 	// 4. Update Run + Thread projections in SQLite.
+	// Preserve waiting / needs_attention when persistent runtime requests
+	// (such as non-blocking nova_clarify_questions cards) remain pending.
+	needsAttention := false
+	if pendingReqs, perr := e.store.ListRuntimeRequests(ctx, protocol.RequestListParams{
+		ThreadID: as.threadID,
+		Status:   protocol.RequestStatusPending,
+	}); perr == nil && len(pendingReqs) > 0 {
+		needsAttention = true
+		if threadStatus == protocol.ThreadStatusIdle {
+			threadStatus = protocol.ThreadStatusWaiting
+		}
+	}
 	_ = e.store.UpdateRunStatus(ctx, runID, runStatus, providerSessionID, errMsg, usage, &now)
-	_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, threadStatus, "", false)
+	_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, threadStatus, "", needsAttention)
 	_ = e.store.UpdateThreadLastTurnEndedAt(ctx, as.threadID, now)
 	if runStatus == protocol.RunStatusCompleted && !cacheExpires.IsZero() {
 		ce := cacheExpires.UTC()
@@ -3885,6 +3937,11 @@ func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msg
 	})
 }
 
+// HasActiveRun reports whether threadID currently has an active in-flight run.
+func (e *Engine) HasActiveRun(threadID string) bool {
+	return e.hasActiveRun(threadID)
+}
+
 func (e *Engine) hasActiveRun(threadID string) bool {
 	e.sessionsMu.Lock()
 	as := e.sessions[threadID]
@@ -4328,7 +4385,8 @@ func formatNovaBasePrompt(thread protocol.Thread) string {
 	}
 	b.WriteString(" with the built-in `nova` MCP server connected.\n")
 	b.WriteString("Use Nova's native MCP tools whenever appropriate:\n")
-	b.WriteString("- **Todos, Clarification & Secrets:** `nova_todos_get`, `nova_todos_set`, `nova_clarify_questions` (interactive takeover card for structured user choices), `nova_request_credentials` (ask the user for API keys/tokens/passwords via a private masked takeover card — never ask for secrets in chat or print/echo secret files; Claude Code exports them automatically via `CLAUDE_ENV_FILE`, other shells source `NOVA_SECRETS_ENV`).\n")
+	b.WriteString("- **User Decisions (`Needs you` cards):** Whenever you need a user decision, approval, clarification, or next-step pick to continue, **ALWAYS call `nova_clarify_questions`** with a concise `title` (what you need), brief `description` (context + your recommendation), and 2–4 concrete `options` (marking one `recommended: true`, with `allow_other: true`), then finish your turn and wait — NEVER bury questions inside prose at the end of a turn.\n")
+	b.WriteString("- **Todos, Secrets, Tool Discovery, History & Visuals:** `nova_todos_get`, `nova_todos_set`, `nova_request_credentials` (ask the user for API keys/tokens/passwords via a private masked takeover card — never ask for secrets in chat or print/echo secret files; Claude Code exports them automatically via `CLAUDE_ENV_FILE`, other shells source `NOVA_SECRETS_ENV`), `nova_tool_search` / `nova_tool_call` (discover and invoke specialized deferred Nova tools on demand), `nova_thread_read_item` (read full text/output of omitted or truncated items after a provider switch), `nova_html_render` (render interactive visual reports, charts, and diagrams).\n")
 	b.WriteString("- **In-App Browser (`nova-browser`):** `browser_tabs`, `browser_navigate`, `browser_snapshot`, `browser_screenshot`, `browser_click`, `browser_type`, `browser_select`, `browser_scroll`, `browser_wait_for` (drive tabs in Nova's desktop browser pane with per-thread tab leasing; take a snapshot first to get element refs like `s1e3`).\n")
 	b.WriteString("- **Memory & Drive:** `nova_memory_list`, `nova_memory_get`, `nova_memory_save`, `nova_memory_forget`, `nova_memory_supersede`, `nova_drive_volumes`, `nova_drive_tree`, `nova_drive_read`, `nova_drive_write`.\n")
 	b.WriteString("- **Issues, PRs, & Automations:** `nova_issue_list`, `nova_issue_create`, `nova_issue_update`, `nova_issue_comment`, `nova_pr_list`, `nova_pr_overview`, `nova_pr_checks`, `nova_pr_comments`, `nova_pr_comment`, `nova_automation_list`, `nova_automation_create` (defaults `enabled: false` for human approval), `nova_automation_trigger`.\n")

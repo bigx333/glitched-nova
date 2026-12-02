@@ -1061,6 +1061,12 @@ func TestEngine_CaptainCrewPromptsRulesAndDriveInstructions(t *testing.T) {
 		"Glitched Nova Workspace & Built-in MCP Tools",
 		"Captain Orchestration Role",
 		"nova_crew_spawn",
+		"nova_clarify_questions",
+		"nova_tool_search",
+		"nova_tool_call",
+		"nova_thread_read_item",
+		"nova_html_render",
+		"Needs you",
 		"Use pure Go without CGO.",
 		"Never force push main.",
 		"Report PRs and blockers only.",
@@ -1609,5 +1615,70 @@ func TestEngine_ImmediateRunFailurePersistsErrorMessageAndEmitsHint(t *testing.T
 	if foundErrMsg2.Status != "error" || foundErrMsg2.Text != "⚠ "+fatalErrText {
 		t.Fatalf("fatal error message = {status:%q text:%q}, want {status:\"error\" text:%q}",
 			foundErrMsg2.Status, foundErrMsg2.Text, "⚠ "+fatalErrText)
+	}
+}
+
+func TestEngine_PersistentClarifySurvivesRestart(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Persistent Clarify Thread"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           provider.NewRegistry(provider.NewMockAdapter()),
+		EffectPollInterval: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	clarifyReq, err := eng.CreateRuntimeRequest(ctx, protocol.RequestCreateParams{
+		ThreadID: th.ID,
+		Kind:     protocol.RequestKindClarify,
+		Title:    "Pick rollout window",
+	})
+	if err != nil {
+		t.Fatalf("CreateRuntimeRequest clarify: %v", err)
+	}
+	permReq, err := eng.CreateRuntimeRequest(ctx, protocol.RequestCreateParams{
+		ThreadID: th.ID,
+		Kind:     protocol.RequestKindPermission,
+		Title:    "Run bash command",
+	})
+	if err != nil {
+		t.Fatalf("CreateRuntimeRequest permission: %v", err)
+	}
+
+	if _, err := eng.RecoverOnBoot(ctx); err != nil {
+		t.Fatalf("RecoverOnBoot: %v", err)
+	}
+
+	gotClarify, err := st.GetRuntimeRequest(ctx, clarifyReq.ID)
+	if err != nil {
+		t.Fatalf("GetRuntimeRequest clarify: %v", err)
+	}
+	if gotClarify.Status != protocol.RequestStatusPending {
+		t.Fatalf("expected clarify request to remain pending after restart, got %s", gotClarify.Status)
+	}
+
+	gotPerm, err := st.GetRuntimeRequest(ctx, permReq.ID)
+	if err != nil {
+		t.Fatalf("GetRuntimeRequest permission: %v", err)
+	}
+	if gotPerm.Status != protocol.RequestStatusDismissed {
+		t.Fatalf("expected permission request to be dismissed after restart, got %s", gotPerm.Status)
+	}
+
+	gotThread, err := st.GetThread(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("GetThread: %v", err)
+	}
+	if !gotThread.NeedsAttention || gotThread.Status != protocol.ThreadStatusWaiting {
+		t.Fatalf("expected thread to retain NeedsAttention=true and Status=waiting after restart, got NeedsAttention=%v Status=%s",
+			gotThread.NeedsAttention, gotThread.Status)
 	}
 }

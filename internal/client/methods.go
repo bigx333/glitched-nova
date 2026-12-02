@@ -342,6 +342,14 @@ func (c *Client) ThreadMoveHost(ctx context.Context, p protocol.ThreadMoveHostPa
 	return &out, nil
 }
 
+func (c *Client) ThreadNotify(ctx context.Context, p protocol.ThreadNotifyParams) (*protocol.ThreadNotifyResult, error) {
+	var out protocol.ThreadNotifyResult
+	if err := c.Call(ctx, protocol.MethodThreadNotify, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // --- 5. message.* ---
 
 func (c *Client) MessageList(ctx context.Context, p protocol.MessageListParams) (*protocol.MessageListResult, error) {

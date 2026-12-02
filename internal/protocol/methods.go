@@ -55,6 +55,7 @@ const (
 	MethodThreadReadToolOutput  = "thread.readToolOutput"
 	MethodThreadContextPreview  = "thread.contextPreview"
 	MethodThreadMoveHost        = "thread.moveHost"
+	MethodThreadNotify          = "thread.notify"
 
 	// host.*
 	MethodHostList              = "host.list"
@@ -294,6 +295,7 @@ var agentAllowedMethods = map[string]bool{
 	MethodThreadArchive:     true,
 	MethodThreadChildren:    true,
 	MethodThreadStop:        true,
+	MethodThreadNotify:      true,
 	MethodMessageList:       true,
 	MethodMessageSend:       true,
 	MethodRequestList:       true,
@@ -642,6 +644,21 @@ type ThreadMoveHostResult struct {
 	PatchApplied       bool     `json:"patchApplied"`
 	AttachmentsCopied  int      `json:"attachmentsCopied,omitempty"`
 	Warnings           []string `json:"warnings,omitempty"`
+}
+
+type ThreadNotifyParams struct {
+	ThreadID     string `json:"threadId"`
+	FromThreadID string `json:"fromThreadId,omitempty"`
+	FromTitle    string `json:"fromTitle,omitempty"`
+	State        string `json:"state,omitempty"`
+	Status       string `json:"status,omitempty"`
+	Summary      string `json:"summary,omitempty"`
+	Delivery     string `json:"delivery,omitempty"`
+}
+
+type ThreadNotifyResult struct {
+	Item   TurnItem          `json:"item"`
+	Result MessageSendResult `json:"result"`
 }
 
 // --- message.* ---

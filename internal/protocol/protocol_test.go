@@ -100,6 +100,9 @@ func TestMethodScopes(t *testing.T) {
 	if got := RequiredScope(MethodMemorySave); got != ScopeAgent {
 		t.Fatalf("memory.save scope = %q, want %q", got, ScopeAgent)
 	}
+	if got := RequiredScope(MethodThreadNotify); got != ScopeAgent {
+		t.Fatalf("thread.notify scope = %q, want %q", got, ScopeAgent)
+	}
 	if got := RequiredScope(MethodDaemonShutdown); got != ScopeFull {
 		t.Fatalf("daemon.shutdown scope = %q, want %q", got, ScopeFull)
 	}

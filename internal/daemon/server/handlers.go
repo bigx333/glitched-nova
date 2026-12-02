@@ -160,7 +160,8 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodThreadRollback,
 		protocol.MethodThreadReadToolOutput,
 		protocol.MethodThreadContextPreview,
-		protocol.MethodThreadMoveHost:
+		protocol.MethodThreadMoveHost,
+		protocol.MethodThreadNotify:
 		return s.handleThreadRPC(ctx, req)
 
 	// --- 5. message.* ---

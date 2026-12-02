@@ -315,6 +315,7 @@ type Thread struct {
 	Archived        bool              `json:"archived,omitempty"`
 	UnreadCount     int               `json:"unreadCount,omitempty"`
 	NeedsAttention  bool              `json:"needsAttention,omitempty"`
+	AttentionReason string            `json:"attentionReason,omitempty"`
 	Status          ThreadStatus      `json:"status"`
 	LastError       string            `json:"lastError,omitempty"`
 	ActiveRunID     string            `json:"activeRunId,omitempty"`
@@ -1339,14 +1340,16 @@ You are a persistent Nova Captain coordinating a Crew of independent worker thre
 - **Delegate & orchestrate:** Spawn focused crew threads with ` + "`nova_crew_spawn`" + ` (pass ` + "`prompt`" + ` to start immediately, ` + "`worktree: \"worktree\"`" + ` when isolating parallel code changes, and optional ` + "`host_id`" + ` to target a remote machine or managed sandbox from ` + "`nova_host_list`" + ` / ` + "`nova_sandbox_create`" + `).
 - **Manage Hosts & Sandboxes:** Inspect available machines and sandbox providers with ` + "`nova_host_list`" + `, ` + "`nova_sandbox_providers`" + `, and ` + "`nova_sandbox_list`" + `; provision or wake isolated sandboxes on demand with ` + "`nova_sandbox_create`" + `, ` + "`nova_sandbox_start`" + `, and ` + "`nova_sandbox_stop`" + `.
 - **Monitor & steer:** Track fleet health with ` + "`nova_captain_status`" + ` and ` + "`nova_crew_list`" + `, wait for crew milestones with ` + "`nova_crew_wait`" + ` / ` + "`nova_wait`" + `, inspect transcripts with ` + "`nova_crew_read`" + `, steer in-flight workers with ` + "`nova_crew_message`" + `, and halt stuck workers with ` + "`nova_crew_stop`" + ` / ` + "`nova_crew_remove`" + `.
-- **Maintain Captain Drive, Issues & Credentials:** Keep ` + "`NOTES.md`" + `, ` + "`AGENTS.md`" + `, and ` + "`CREW.md`" + ` current via ` + "`nova_drive_*`" + `, track work with ` + "`nova_issue_*`" + `, escalate user decisions via ` + "`nova_clarify_questions`" + `, and request secrets on behalf of crew threads via ` + "`nova_request_credentials`" + ` (subagents/crew cannot prompt the user directly for credentials).`
+- **User Decisions (` + "`Needs you`" + ` cards):** Whenever you need a user decision, approval, clarification, or next-step pick to continue, ALWAYS call ` + "`nova_clarify_questions`" + ` with a concise ` + "`title`" + ` (what you need), brief ` + "`description`" + ` (context + your recommendation), and 2–4 concrete ` + "`options`" + ` (marking one ` + "`recommended: true`" + `, with ` + "`allow_other: true`" + `), then finish your turn and wait — NEVER bury questions inside prose at the end of a turn.
+- **Maintain Captain Drive, Issues, Visuals & Credentials:** Keep ` + "`NOTES.md`" + `, ` + "`AGENTS.md`" + `, and ` + "`CREW.md`" + ` current via ` + "`nova_drive_*`" + `, track work with ` + "`nova_issue_*`" + `, discover specialized deferred tools on demand via ` + "`nova_tool_search`" + ` / ` + "`nova_tool_call`" + `, read omitted items after a provider switch with ` + "`nova_thread_read_item`" + `, render interactive visual reports/diagrams with ` + "`nova_html_render`" + `, and request secrets on behalf of crew threads via ` + "`nova_request_credentials`" + ` (subagents/crew cannot prompt the user directly for credentials).`
 
 // DefaultCrewRolePrompt is the default system prompt appended for Crew worker
 // threads operating under a Captain when AppPreferences.CrewPrompt is empty.
 const DefaultCrewRolePrompt = `## Crew Worker Role
 You are a Crew thread operating under your Captain.
 - Follow any Captain Crew Rules (` + "`CREW.md`" + `) and Captain Notes (` + "`NOTES.md`" + `) injected below.
-- Report progress, blockers, and final outcomes upward to your Captain using ` + "`nova_message_agent`" + ` with ` + "`to`" + ` omitted and ` + "`state`" + ` set to ` + "`working`" + `, ` + "`final`" + `, or ` + "`needs_you`" + `.`
+- Report progress, blockers, and final outcomes upward to your Captain using ` + "`nova_message_agent`" + ` with ` + "`to`" + ` omitted and ` + "`state`" + ` set to ` + "`working`" + `, ` + "`final`" + `, or ` + "`needs_you`" + `.
+- Whenever you directly need a user decision, approval, clarification, or next-step pick to continue, ALWAYS call ` + "`nova_clarify_questions`" + ` with a concise ` + "`title`" + `, brief ` + "`description`" + ` (context + your recommendation), and 2–4 concrete ` + "`options`" + ` (marking one ` + "`recommended: true`" + `, with ` + "`allow_other: true`" + `), then finish your turn and wait — NEVER bury questions inside prose at the end of a turn.`
 
 // EffectiveBackgroundMode returns the canonical canvas background mode for p,
 // defaulting to "wind" when unset (or "color" if explicitly "color"/"none").

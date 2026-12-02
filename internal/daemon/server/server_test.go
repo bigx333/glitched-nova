@@ -1924,3 +1924,213 @@ func TestServer_SetupProgressEventsForThreadCaptainAndClone(t *testing.T) {
 	streamCancel()
 	<-streamDone
 }
+
+func TestServer_NeedsYouWorkflowAndThreadNotify(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	srv := startTestServer(t)
+	fullCli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	agentCli := newConnectedClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
+
+	proj, err := fullCli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "NeedsYouProj",
+		RootPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate: %v", err)
+	}
+	captain, err := fullCli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		Title:      "Release Captain",
+		ProjectID:  proj.ID,
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-fast",
+	})
+	if err != nil {
+		t.Fatalf("CaptainCreate: %v", err)
+	}
+
+	// 1. RequestCreate sets NeedsAttention + AttentionReason on ThreadGet and CaptainList.
+	req1, err := agentCli.RequestCreate(ctx, protocol.RequestCreateParams{
+		ThreadID:    captain.ID,
+		Kind:        protocol.RequestKindClarify,
+		Title:       "Pick deployment strategy",
+		Description: "Canary rollout is recommended.",
+		Questions: []protocol.ClarifyQuestion{{
+			ID:         "q-1",
+			Prompt:     "Pick deployment strategy",
+			AllowOther: true,
+			Options: []protocol.ClarifyOption{
+				{ID: "canary", Label: "Canary 10% -> 100%", Recommended: true},
+				{ID: "all", Label: "Roll out 100% immediately"},
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("RequestCreate: %v", err)
+	}
+
+	gotCap, err := fullCli.ThreadGet(ctx, captain.ID)
+	if err != nil {
+		t.Fatalf("ThreadGet: %v", err)
+	}
+	if !gotCap.NeedsAttention || gotCap.AttentionReason != "Pick deployment strategy" {
+		t.Fatalf("expected NeedsAttention=true and AttentionReason='Pick deployment strategy', got %+v", gotCap)
+	}
+	capList, err := fullCli.CaptainList(ctx)
+	if err != nil {
+		t.Fatalf("CaptainList: %v", err)
+	}
+	foundReason := false
+	for _, c := range capList.Captains {
+		if c.ID == captain.ID && c.NeedsAttention && c.AttentionReason == "Pick deployment strategy" {
+			foundReason = true
+		}
+	}
+	if !foundReason {
+		t.Fatalf("expected CaptainList to hydrate AttentionReason, got %+v", capList.Captains)
+	}
+
+	// 2. RequestResolve with Dismiss clears attention WITHOUT waking the thread.
+	dismissed, err := fullCli.RequestResolve(ctx, protocol.RequestResolveParams{
+		ID:         req1.ID,
+		Resolution: protocol.RuntimeRequestResolution{Decision: "dismiss"},
+	})
+	if err != nil {
+		t.Fatalf("RequestResolve(dismiss): %v", err)
+	}
+	if dismissed.Status != protocol.RequestStatusDismissed {
+		t.Fatalf("expected dismissed status, got %s", dismissed.Status)
+	}
+	gotAfterDismiss, err := fullCli.ThreadGet(ctx, captain.ID)
+	if err != nil {
+		t.Fatalf("ThreadGet after dismiss: %v", err)
+	}
+	if gotAfterDismiss.NeedsAttention || gotAfterDismiss.AttentionReason != "" {
+		t.Fatalf("expected cleared attention after dismiss, got NeedsAttention=%v AttentionReason=%q", gotAfterDismiss.NeedsAttention, gotAfterDismiss.AttentionReason)
+	}
+	time.Sleep(150 * time.Millisecond)
+	runsAfterDismiss, err := srv.Store().ListRuns(ctx, captain.ID)
+	if err != nil {
+		t.Fatalf("ListRuns: %v", err)
+	}
+	if len(runsAfterDismiss) != 0 {
+		t.Fatalf("expected dismiss NOT to wake thread, but found %d run(s)", len(runsAfterDismiss))
+	}
+
+	// 3. RequestResolve with Confirm clears attention and auto-wakes the idle thread with the structured decision.
+	req2, err := agentCli.RequestCreate(ctx, protocol.RequestCreateParams{
+		ThreadID:    captain.ID,
+		Kind:        protocol.RequestKindClarify,
+		Title:       "Choose cache backend",
+		Description: "Pick between Redis and in-memory LRU.",
+		Questions: []protocol.ClarifyQuestion{{
+			ID:         "q-1",
+			Prompt:     "Choose cache backend",
+			AllowOther: true,
+			Options: []protocol.ClarifyOption{
+				{ID: "redis", Label: "Redis cluster", Recommended: true},
+				{ID: "lru", Label: "In-memory LRU"},
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("RequestCreate req2: %v", err)
+	}
+	resolved, err := fullCli.RequestResolve(ctx, protocol.RequestResolveParams{
+		ID: req2.ID,
+		Resolution: protocol.RuntimeRequestResolution{
+			Decision: "submit",
+			Answers:  map[string][]string{"q-1": {"redis"}},
+			Note:     "Enable TLS",
+		},
+	})
+	if err != nil {
+		t.Fatalf("RequestResolve(submit): %v", err)
+	}
+	if resolved.Status != protocol.RequestStatusResolved {
+		t.Fatalf("expected resolved status, got %s", resolved.Status)
+	}
+
+	// Wait for the async auto-wake message & completed run on the Captain thread.
+	deadline := time.Now().Add(5 * time.Second)
+	var wakeMsg string
+	runDone := false
+	for time.Now().Before(deadline) {
+		msgs, merr := fullCli.MessageList(ctx, protocol.MessageListParams{ThreadID: captain.ID, Limit: 20})
+		if merr == nil && msgs != nil {
+			for _, m := range msgs.Messages {
+				if m.Role == protocol.RoleUser && strings.Contains(m.Text, `Decision for "Choose cache backend":`) {
+					wakeMsg = m.Text
+				}
+			}
+		}
+		runs, rerr := srv.Store().ListRuns(ctx, captain.ID)
+		if rerr == nil && len(runs) >= 1 && runs[0].Status == protocol.RunStatusCompleted {
+			runDone = true
+		}
+		if wakeMsg != "" && runDone {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if wakeMsg == "" {
+		t.Fatalf("expected auto-wake user decision message on Captain thread")
+	}
+	if !strings.Contains(wakeMsg, "- Redis cluster") || !strings.Contains(wakeMsg, "- Note: Enable TLS") {
+		t.Fatalf("unexpected formatted decision message:\n%s", wakeMsg)
+	}
+	if !runDone {
+		t.Fatalf("expected auto-wake run to complete on Captain thread")
+	}
+	gotAfterConfirm, err := fullCli.ThreadGet(ctx, captain.ID)
+	if err != nil {
+		t.Fatalf("ThreadGet after confirm: %v", err)
+	}
+	if gotAfterConfirm.NeedsAttention || gotAfterConfirm.AttentionReason != "" {
+		t.Fatalf("expected attention cleared after confirm, got NeedsAttention=%v AttentionReason=%q", gotAfterConfirm.NeedsAttention, gotAfterConfirm.AttentionReason)
+	}
+
+	// 4. MethodThreadNotify (via agent-scoped client) creates a TurnItemKindNotification item.
+	crew, err := fullCli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		Title:          "Backend Worker",
+		ProjectID:      proj.ID,
+		ParentThreadID: captain.ID,
+		CaptainID:      captain.ID,
+		Kind:           protocol.ThreadKindSubagent,
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate crew: %v", err)
+	}
+	notifyRes, err := agentCli.ThreadNotify(ctx, protocol.ThreadNotifyParams{
+		ThreadID:     captain.ID,
+		FromThreadID: crew.ID,
+		FromTitle:    crew.Title,
+		State:        "final",
+		Status:       "completed",
+		Summary:      "API endpoints implemented and passing race tests.",
+		Delivery:     "auto",
+	})
+	if err != nil {
+		t.Fatalf("ThreadNotify: %v", err)
+	}
+	if notifyRes.Item.Kind != protocol.TurnItemKindNotification {
+		t.Fatalf("expected TurnItemKindNotification, got %q", notifyRes.Item.Kind)
+	}
+	if notifyRes.Item.SubThreadID != crew.ID || !strings.Contains(notifyRes.Item.OutputPreview, "API endpoints implemented") {
+		t.Fatalf("unexpected notification TurnItem: %+v", notifyRes.Item)
+	}
+	msgs, err := fullCli.MessageList(ctx, protocol.MessageListParams{ThreadID: captain.ID, Limit: 50})
+	if err != nil {
+		t.Fatalf("MessageList after ThreadNotify: %v", err)
+	}
+	foundItem := false
+	for _, it := range msgs.TurnItems {
+		if it.ID == notifyRes.Item.ID && it.Kind == protocol.TurnItemKindNotification {
+			foundItem = true
+		}
+	}
+	if !foundItem {
+		t.Fatalf("expected notification item %q in MessageList.TurnItems, got %+v", notifyRes.Item.ID, msgs.TurnItems)
+	}
+}
