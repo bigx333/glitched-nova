@@ -948,12 +948,15 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thre
 		Gap(4).
 		Cursor(ui.CursorPointer)
 
+	needsAttention := capThread.NeedsAttention || capThread.Status == protocol.ThreadStatusWaiting || len(st.PendingRequestsFor(capThread.ID)) > 0
 	if isError {
 		tipDetail := errMsg
 		if tipDetail == "" {
 			tipDetail = "Captain run failed."
 		}
 		row.Tooltip(tipDetail + "\n" + state.ErrorRecoveryHint(errMsg))
+	} else if needsAttention {
+		row.Tooltip(st.AttentionTooltip(capThread))
 	}
 
 	hovered := row.Hovered()
@@ -1062,7 +1065,7 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thre
 						theme.Spinner(c, 12, p.AccentInk)
 					case isError:
 						ui.Box(c).Size(6, 6).Radius(3).Background(p.Danger).Shrink(0)
-					case capThread.NeedsAttention || capThread.Status == protocol.ThreadStatusWaiting || capThread.UnreadCount > 0:
+					case needsAttention || capThread.UnreadCount > 0:
 						ui.Box(c).Size(6, 6).Radius(3).Background(p.Accent).Shrink(0)
 					}
 				})
@@ -1076,8 +1079,8 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thre
 							stepLbl = "Setting up…"
 						}
 						ui.Text(c, stepLbl).FontSize(11.5).FontWeight(500).TextColor(p.AccentInk).SingleLine()
-					case capThread.NeedsAttention || capThread.Status == protocol.ThreadStatusWaiting:
-						ui.Text(c, "Needs you").FontSize(11.5).FontWeight(500).TextColor(p.AccentInk).SingleLine()
+					case needsAttention:
+						ui.Text(c, st.AttentionLabel(capThread)).FontSize(11.5).FontWeight(500).TextColor(p.AccentInk).SingleLine()
 					case isError:
 						sub := "Error · Click for options"
 						if summary := state.CompactErrorSummary(errMsg, 44); summary != "" {
@@ -1449,6 +1452,11 @@ func renderThreadRow(c *ui.Context, st *state.AppState, act *sidebarActivityStat
 		Label(title).
 		Drag(DragSidebarThread{ThreadID: th.ID})
 
+	needsAttention := th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0)
+	if needsAttention {
+		row.Tooltip(st.AttentionTooltip(th))
+	}
+
 	if row.Dragging() {
 		row.Opacity(0.45)
 	}
@@ -1505,7 +1513,7 @@ func renderThreadRow(c *ui.Context, st *state.AppState, act *sidebarActivityStat
 					theme.Spinner(c, 12, p.AccentInk)
 				case th.Status == protocol.ThreadStatusError:
 					ui.Box(c).Size(6, 6).Radius(3).Background(p.Danger).Shrink(0)
-				case unread || th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting:
+				case unread || needsAttention:
 					ui.Box(c).Size(6, 6).Radius(3).Background(p.Accent).Shrink(0)
 				}
 
@@ -1541,8 +1549,8 @@ func renderThreadRow(c *ui.Context, st *state.AppState, act *sidebarActivityStat
 						subText = "Setting up…"
 					}
 					subColor = p.AccentInk
-				case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting:
-					subText = "Needs you"
+				case needsAttention:
+					subText = st.AttentionLabel(th)
 					subColor = p.AccentInk
 				case th.Status == protocol.ThreadStatusError:
 					subText = "Failed"
@@ -2210,6 +2218,11 @@ func renderActivityRow(c *ui.Context, st *state.AppState, act *sidebarActivitySt
 		Cursor(ui.CursorPointer).
 		Drag(DragSidebarThread{ThreadID: th.ID})
 
+	needsAttention := th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0)
+	if needsAttention {
+		row.Tooltip(st.AttentionTooltip(th))
+	}
+
 	if row.Dragging() {
 		row.Opacity(0.45)
 	}
@@ -2274,6 +2287,12 @@ func renderActivityRow(c *ui.Context, st *state.AppState, act *sidebarActivitySt
 						stepLbl = "Setting up…"
 					}
 					ui.Text(c, stepLbl).
+						FontSize(10.5).
+						FontWeight(500).
+						TextColor(p.AccentInk).
+						SingleLine()
+				} else if needsAttention {
+					ui.Text(c, st.AttentionLabel(th)).
 						FontSize(10.5).
 						FontWeight(500).
 						TextColor(p.AccentInk).

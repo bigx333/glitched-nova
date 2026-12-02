@@ -1941,3 +1941,62 @@ func TestNewCaptainImmediatePendingChatAndSidebarStepLabel(t *testing.T) {
 		}
 	}
 }
+
+func TestSidebarCaptainAndThreadPendingRequestTitle(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	now := time.Now()
+
+	capThread := protocol.Thread{
+		ID:             "cap-ask-1",
+		Kind:           protocol.ThreadKindCaptain,
+		Title:          "Release Captain",
+		Status:         protocol.ThreadStatusWaiting,
+		NeedsAttention: true,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	normThread := protocol.Thread{
+		ID:             "th-ask-1",
+		Kind:           protocol.ThreadKindThread,
+		Title:          "Database Migration",
+		Status:         protocol.ThreadStatusWaiting,
+		NeedsAttention: true,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	st.Captains = []protocol.Thread{capThread}
+	st.Threads = []protocol.Thread{capThread, normThread}
+	st.ActiveRequests["cap-ask-1"] = []protocol.RuntimeRequest{
+		{
+			ID:          "req-cap-1",
+			ThreadID:    "cap-ask-1",
+			Kind:        protocol.RequestKindClarify,
+			Status:      protocol.RequestStatusPending,
+			Title:       "Approve staging deploy",
+			Description: "Confirm deploying release branch to staging.",
+			CreatedAt:   now,
+		},
+	}
+	st.ActiveRequests["th-ask-1"] = []protocol.RuntimeRequest{
+		{
+			ID:        "req-th-1",
+			ThreadID:  "th-ask-1",
+			Kind:      protocol.RequestKindClarify,
+			Status:    protocol.RequestStatusPending,
+			Title:     "Select SQLite or Postgres",
+			CreatedAt: now,
+		},
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}, 1280, 820)
+
+	if !tt.HasText("Release Captain") || !tt.HasText("Approve staging deploy") {
+		t.Fatalf("expected Captain sidebar row to display pending request title 'Approve staging deploy'; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Database Migration") || !tt.HasText("Select SQLite or Postgres") {
+		t.Fatalf("expected Thread sidebar row to display pending request title 'Select SQLite or Postgres'; texts=%q", tt.Texts())
+	}
+}

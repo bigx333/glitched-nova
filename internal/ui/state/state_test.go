@@ -1657,3 +1657,87 @@ func containsSubstring(s, sub string) bool {
 	}
 	return false
 }
+
+func TestFormatRelativeAgoAttentionAndVisualArtifactHelpers(t *testing.T) {
+	now := time.Date(2026, 12, 2, 18, 0, 0, 0, time.UTC)
+	if got := state.FormatRelativeAgo(now, time.Time{}); got != "Just now" {
+		t.Fatalf("zero time = %q, want Just now", got)
+	}
+	if got := state.FormatRelativeAgo(now, now.Add(-20*time.Second)); got != "Just now" {
+		t.Fatalf("20s ago = %q, want Just now", got)
+	}
+	if got := state.FormatRelativeAgo(now, now.Add(-5*time.Minute)); got != "5m ago" {
+		t.Fatalf("5m ago = %q, want 5m ago", got)
+	}
+	if got := state.FormatRelativeAgo(now, now.Add(-2*time.Hour)); got != "2h ago" {
+		t.Fatalf("2h ago = %q, want 2h ago", got)
+	}
+	if got := state.FormatRelativeAgo(now, now.Add(-49*time.Hour)); got != "2d ago" {
+		t.Fatalf("49h ago = %q, want 2d ago", got)
+	}
+
+	st := state.NewAppState(nil)
+	th := protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Release Captain", NeedsAttention: true}
+	if got := st.AttentionLabel(th); got != "Needs you" {
+		t.Fatalf("fallback AttentionLabel = %q, want Needs you", got)
+	}
+	st.ActiveRequests["cap-1"] = []protocol.RuntimeRequest{
+		{
+			ID:          "req-1",
+			ThreadID:    "cap-1",
+			Kind:        protocol.RequestKindClarify,
+			Status:      protocol.RequestStatusPending,
+			Title:       "Approve prod rollout",
+			Description: "Ready to deploy v2.4 to production cluster.",
+		},
+	}
+	if got := st.AttentionLabel(th); got != "Approve prod rollout" {
+		t.Fatalf("AttentionLabel = %q, want Approve prod rollout", got)
+	}
+	if tip := st.AttentionTooltip(th); !containsSubstring(tip, "Approve prod rollout") || !containsSubstring(tip, "Ready to deploy v2.4") {
+		t.Fatalf("unexpected AttentionTooltip: %q", tip)
+	}
+
+	// ParseNotificationTurnItem
+	ntfItem := protocol.TurnItem{
+		ID:            "ntf-1",
+		Kind:          protocol.TurnItemKindNotification,
+		Phase:         protocol.TurnPhaseDone,
+		Title:         "Agent completed: Auth Refresh Worker",
+		InputSummary:  `{"fromThreadId":"thr-crew-7","fromTitle":"Auth Refresh Worker","status":"completed","summary":"Migrated JWT refresh flow and added 12 tests.","branch":"feat/jwt-refresh"}`,
+		OutputPreview: "Migrated JWT refresh flow and added 12 tests.",
+	}
+	ntf := state.ParseNotificationTurnItem(ntfItem)
+	if ntf.StatusLabel != "Completed" || ntf.FromThreadID != "thr-crew-7" || ntf.Branch != "feat/jwt-refresh" {
+		t.Fatalf("unexpected ParseNotificationTurnItem: %+v", ntf)
+	}
+
+	// ParseHTMLVisualTurnItem + OpenVisualArtifact
+	visItem := protocol.TurnItem{
+		ID:            "vis-1",
+		Kind:          protocol.TurnItemMCPTool,
+		ToolName:      "nova_html_render",
+		OutputPreview: `{"kind":"html_visual","id":"html_arch_1","title":"Architecture Flow","description":"Component dependency graph","fileUrl":"file:///tmp/arch.html","artifactPath":"/tmp/arch.html"}`,
+	}
+	vis, ok := state.ParseHTMLVisualTurnItem(visItem, "")
+	if !ok || vis.Title != "Architecture Flow" || vis.Description != "Component dependency graph" || vis.FileURL != "file:///tmp/arch.html" {
+		t.Fatalf("unexpected ParseHTMLVisualTurnItem: ok=%v vis=%+v", ok, vis)
+	}
+
+	tabID := st.OpenVisualArtifact("cap-1", vis.FileURL, vis.Title)
+	if tabID == "" {
+		t.Fatal("expected non-empty tabID from OpenVisualArtifact")
+	}
+	if st.PreviewURLs["cap-1"] != "file:///tmp/arch.html" {
+		t.Fatalf("expected PreviewURLs[cap-1] stored, got %q", st.PreviewURLs["cap-1"])
+	}
+	layout := st.LayoutForThread("cap-1")
+	side := layout.Root.FindNode(layout.ActivePaneID)
+	if side == nil || side.ActiveTab() == nil {
+		t.Fatalf("expected active side tab after OpenVisualArtifact, got layout=%+v", layout)
+	}
+	tab := side.ActiveTab()
+	if tab.Kind != state.PanePreview || tab.Path != "file:///tmp/arch.html" || tab.Title != "Architecture Flow" {
+		t.Fatalf("unexpected PanePreview tab: %+v", tab)
+	}
+}

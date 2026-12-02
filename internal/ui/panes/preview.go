@@ -574,6 +574,7 @@ type servicePreviewState struct {
 	ports       []protocol.ListeningPort
 	activePort  int
 	activeURL   string
+	lastTabPath string
 	manualPort  string
 	portInput   ui.Handle
 	loading     bool
@@ -600,8 +601,20 @@ func (m *Manager) SetServicePorts(threadID, tabID string, ports []protocol.Liste
 	ps.loaded = true
 	ps.loading = false
 	ps.errMsg = ""
-	if ps.activePort == 0 && len(ports) > 0 {
+	if ps.activePort == 0 && ps.activeURL == "" && len(ports) > 0 {
 		ps.selectPort(ports[0].Port, ports[0].URL)
+	}
+}
+
+func (ps *servicePreviewState) setDirectURL(u string) {
+	u = strings.TrimSpace(u)
+	if u == "" || u == ps.activeURL {
+		return
+	}
+	ps.activePort = 0
+	ps.activeURL = u
+	if ps.webView != nil && !ps.webView.IsDestroyed() {
+		_ = ps.webView.Page().LoadURL(ps.activeURL)
 	}
 }
 
@@ -673,7 +686,7 @@ func (m *Manager) loadListeningPorts(st *state.AppState, ps *servicePreviewState
 			}
 			if len(res.Ports) > 0 {
 				ps.ports = res.Ports
-				if ps.activePort == 0 {
+				if ps.activePort == 0 && ps.activeURL == "" {
 					ps.selectPort(res.Ports[0].Port, res.Ports[0].URL)
 				}
 			}
@@ -686,15 +699,28 @@ func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, thread
 	key := paneKey(threadID, tab.ID)
 	ps := m.previewStateFor(key)
 
-	if !ps.loaded && !ps.loading {
-		if tab.Path != "" {
-			if port, err := strconv.Atoi(strings.TrimPrefix(tab.Path, ":")); err == nil && port > 0 {
-				ps.selectPort(port, "")
-			} else if strings.HasPrefix(tab.Path, "http://") || strings.HasPrefix(tab.Path, "https://") {
-				ps.activeURL = tab.Path
-			}
+	tabPath := strings.TrimSpace(tab.Path)
+	if tabPath == "" && st != nil && st.PreviewURLs != nil && !ps.loaded {
+		tabPath = strings.TrimSpace(st.PreviewURLs[threadID])
+	}
+	if tabPath != "" && tabPath != ps.lastTabPath {
+		ps.lastTabPath = tabPath
+		if port, err := strconv.Atoi(strings.TrimPrefix(tabPath, ":")); err == nil && port > 0 {
+			ps.selectPort(port, "")
+		} else if isSupportedPreviewURL(tabPath) {
+			ps.setDirectURL(tabPath)
+		} else if normalized := state.NormalizeVisualURL(tabPath); isSupportedPreviewURL(normalized) {
+			ps.setDirectURL(normalized)
 		}
-		m.loadListeningPorts(st, ps, threadID)
+	}
+
+	isFilePreview := strings.HasPrefix(strings.ToLower(ps.activeURL), "file://") || tab.ResourceID == "visual"
+	if !ps.loaded && !ps.loading {
+		if isFilePreview {
+			ps.loaded = true
+		} else {
+			m.loadListeningPorts(st, ps, threadID)
+		}
 	}
 	ps.ensureWebView(st)
 
@@ -704,36 +730,55 @@ func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, thread
 		Background(p.Panel)
 
 	root.Children(func() {
-		// Toolbar: manual port input + Refresh ports + Reload + Open in Browser
+		// Toolbar: visual artifact header OR localhost port input + Refresh/Reload + Open in Browser
 		paneToolbar(c, "prev-bar-"+key, func() {
-			theme.Icon(c, "globe", 13, p.Accent)
-			urlLabel := ps.activeURL
-			if urlLabel == "" {
-				urlLabel = "Localhost Preview"
-			}
-			ui.Text(c, urlLabel).FontSize(12).Bold().TextColor(p.Text).Grow(1).SingleLine()
-
-			inp := ui.TextInput(c.Key("prev-port-in-"+key), &ps.manualPort).
-				Bind(&ps.portInput).
-				Placeholder("Port (e.g. 3000)").
-				Width(120)
-			connectManual := func() {
-				raw := strings.TrimSpace(strings.TrimPrefix(ps.manualPort, ":"))
-				if port, err := strconv.Atoi(raw); err == nil && port > 0 && port <= 65535 {
-					ps.selectPort(port, "")
-					ps.manualPort = ""
+			if isFilePreview {
+				theme.Icon(c, "sparkles", 13, p.Accent)
+				titleLabel := strings.TrimSpace(tab.Title)
+				if titleLabel == "" || titleLabel == "Preview" {
+					titleLabel = ps.activeURL
 				}
-			}
-			inp.OnSubmit(connectManual)
-			compactButton(c, "prev-port-go-"+key, "play", "Open", false).OnClick(connectManual)
+				if titleLabel == "" {
+					titleLabel = "Interactive Visual"
+				}
+				ui.Text(c, titleLabel).FontSize(12).Bold().TextColor(p.Text).Grow(1).SingleLine()
 
-			theme.IconButton(c.Key("prev-refresh-"+key), "arrow.clockwise", "Refresh listening ports", false).
-				OnClick(func() {
-					m.loadListeningPorts(st, ps, threadID)
-					if ps.webView != nil && !ps.webView.IsDestroyed() {
-						ps.webView.Page().Reload()
+				theme.IconButton(c.Key("prev-refresh-"+key), "arrow.clockwise", "Reload visual", false).
+					OnClick(func() {
+						if ps.webView != nil && !ps.webView.IsDestroyed() {
+							ps.webView.Page().Reload()
+						}
+					})
+			} else {
+				theme.Icon(c, "globe", 13, p.Accent)
+				urlLabel := ps.activeURL
+				if urlLabel == "" {
+					urlLabel = "Localhost Preview"
+				}
+				ui.Text(c, urlLabel).FontSize(12).Bold().TextColor(p.Text).Grow(1).SingleLine()
+
+				inp := ui.TextInput(c.Key("prev-port-in-"+key), &ps.manualPort).
+					Bind(&ps.portInput).
+					Placeholder("Port (e.g. 3000)").
+					Width(120)
+				connectManual := func() {
+					raw := strings.TrimSpace(strings.TrimPrefix(ps.manualPort, ":"))
+					if port, err := strconv.Atoi(raw); err == nil && port > 0 && port <= 65535 {
+						ps.selectPort(port, "")
+						ps.manualPort = ""
 					}
-				})
+				}
+				inp.OnSubmit(connectManual)
+				compactButton(c, "prev-port-go-"+key, "play", "Open", false).OnClick(connectManual)
+
+				theme.IconButton(c.Key("prev-refresh-"+key), "arrow.clockwise", "Refresh listening ports", false).
+					OnClick(func() {
+						m.loadListeningPorts(st, ps, threadID)
+						if ps.webView != nil && !ps.webView.IsDestroyed() {
+							ps.webView.Page().Reload()
+						}
+					})
+			}
 
 			extBtn := theme.IconButton(c.Key("prev-ext-"+key), "arrow.up.right.square", "Open in Browser", false)
 			if ps.activeURL == "" {
@@ -748,36 +793,38 @@ func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, thread
 		tk := novaStyle(p)
 		hairlineH(c, tk)
 
-		// Discovered listening ports strip
-		ui.Row(c.Key("prev-ports-strip-" + key)).
-			FillWidth().
-			Padding(6, 10).
-			AlignItems(ui.Center).
-			Gap(6).
-			Wrap().
-			Background(tk.Section).
-			Shrink(0).
-			Children(func() {
-				ui.Text(c, "Ports").FontSize(12).FontWeight(500).TextColor(tk.Muted2)
-				if len(ps.ports) == 0 {
-					ui.Text(c, "No listening dev servers detected — enter a port above.").
-						FontSize(12).TextColor(tk.Muted2)
-				} else {
-					for _, lp := range ps.ports {
-						item := lp
-						label := fmt.Sprintf(":%d", item.Port)
-						if item.Command != "" {
-							label = fmt.Sprintf(":%d %s", item.Port, item.Command)
+		if !isFilePreview {
+			// Discovered listening ports strip
+			ui.Row(c.Key("prev-ports-strip-" + key)).
+				FillWidth().
+				Padding(6, 10).
+				AlignItems(ui.Center).
+				Gap(6).
+				Wrap().
+				Background(tk.Section).
+				Shrink(0).
+				Children(func() {
+					ui.Text(c, "Ports").FontSize(12).FontWeight(500).TextColor(tk.Muted2)
+					if len(ps.ports) == 0 {
+						ui.Text(c, "No listening dev servers detected — enter a port above.").
+							FontSize(12).TextColor(tk.Muted2)
+					} else {
+						for _, lp := range ps.ports {
+							item := lp
+							label := fmt.Sprintf(":%d", item.Port)
+							if item.Command != "" {
+								label = fmt.Sprintf(":%d %s", item.Port, item.Command)
+							}
+							isSel := ps.activePort == item.Port
+							compactButton(c, fmt.Sprintf("prev-port-%s-%d", key, item.Port), "circle.inset.filled", label, isSel).
+								OnClick(func() {
+									ps.selectPort(item.Port, item.URL)
+								})
 						}
-						isSel := ps.activePort == item.Port
-						compactButton(c, fmt.Sprintf("prev-port-%s-%d", key, item.Port), "circle.inset.filled", label, isSel).
-							OnClick(func() {
-								ps.selectPort(item.Port, item.URL)
-							})
 					}
-				}
-			})
-		hairlineH(c, tk)
+				})
+			hairlineH(c, tk)
+		}
 
 		if ps.errMsg != "" {
 			ui.Row(c).FillWidth().Padding(6, 12).Background(p.DangerSoft).Children(func() {
@@ -809,13 +856,23 @@ func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, thread
 	return root
 }
 
+func isSupportedPreviewURL(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(lower, "http://") ||
+		strings.HasPrefix(lower, "https://") ||
+		strings.HasPrefix(lower, "file://")
+}
+
 func normalizeBrowserURL(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
 	}
 	lower := strings.ToLower(s)
-	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "about:") {
+	if strings.HasPrefix(lower, "http://") ||
+		strings.HasPrefix(lower, "https://") ||
+		strings.HasPrefix(lower, "file://") ||
+		strings.HasPrefix(lower, "about:") {
 		return s
 	}
 	if strings.HasPrefix(s, "localhost") || strings.HasPrefix(s, "127.0.0.1") {

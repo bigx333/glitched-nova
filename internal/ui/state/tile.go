@@ -18,6 +18,8 @@ const (
 	PaneShell          PaneKind = "shell"
 	PaneBrowser        PaneKind = "browser"
 	PaneServicePreview PaneKind = "service_preview"
+	// PanePreview aliases PaneServicePreview for visual artifact & localhost previews.
+	PanePreview        PaneKind = PaneServicePreview
 	PanePR             PaneKind = "pr"
 	PaneIssue          PaneKind = "issue"
 	PaneCaptainIssues  PaneKind = "captain_issues"

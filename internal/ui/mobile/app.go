@@ -83,12 +83,16 @@ type Shell struct {
 	ProjectActionStatus string
 	ProjectActionIsErr  bool
 
-	// Interactive takeover card drafts (never persisted).
-	ClarifySelected map[string]map[string]bool
-	ClarifyOther    map[string]*string
-	EnvDrafts       map[string]*string
-	EnvRevealed     map[string]bool
-	EnvScopes       map[string]protocol.EnvVarScope
+	// Interactive takeover card drafts & collapsible timeline items (never persisted).
+	ClarifySelected  map[string]map[string]bool
+	ClarifyOther     map[string]*string
+	ClarifyUseOther  map[string]bool
+	ClarifyStep      map[string]int
+	ClarifyActiveIdx map[string]int
+	ExpandedItems    map[string]bool
+	EnvDrafts        map[string]*string
+	EnvRevealed      map[string]bool
+	EnvScopes        map[string]protocol.EnvVarScope
 
 	// Inbox search, activity bucket, snooze target, scroll, pull-to-refresh, and swipe states.
 	SearchQuery          string
@@ -148,9 +152,13 @@ func NewShell() *Shell {
 		DraftPermission:    protocol.PermissionSupervised,
 		MessagesLoaded:     make(map[string]bool),
 		MessagesLoading:    make(map[string]bool),
-		ClarifySelected:    make(map[string]map[string]bool),
-		ClarifyOther:       make(map[string]*string),
-		EnvDrafts:          make(map[string]*string),
+		ClarifySelected:  make(map[string]map[string]bool),
+		ClarifyOther:     make(map[string]*string),
+		ClarifyUseOther:  make(map[string]bool),
+		ClarifyStep:      make(map[string]int),
+		ClarifyActiveIdx: make(map[string]int),
+		ExpandedItems:    make(map[string]bool),
+		EnvDrafts:        make(map[string]*string),
 		EnvRevealed:        make(map[string]bool),
 		EnvScopes:          make(map[string]protocol.EnvVarScope),
 		SwipeStates:          make(map[string]*umobile.SwipeState),
@@ -179,6 +187,18 @@ func (s *Shell) ensureMaps() {
 	}
 	if s.ClarifyOther == nil {
 		s.ClarifyOther = make(map[string]*string)
+	}
+	if s.ClarifyUseOther == nil {
+		s.ClarifyUseOther = make(map[string]bool)
+	}
+	if s.ClarifyStep == nil {
+		s.ClarifyStep = make(map[string]int)
+	}
+	if s.ClarifyActiveIdx == nil {
+		s.ClarifyActiveIdx = make(map[string]int)
+	}
+	if s.ExpandedItems == nil {
+		s.ExpandedItems = make(map[string]bool)
 	}
 	if s.EnvDrafts == nil {
 		s.EnvDrafts = make(map[string]*string)

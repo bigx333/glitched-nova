@@ -23,13 +23,14 @@ type takeoverUIState struct {
 	ClarifyStep     map[string]int
 	ClarifySelected map[string]map[string][]string // reqID -> questionID -> optionIDs
 	ClarifyOther    map[string]map[string]string   // reqID -> questionID -> custom text
+	ClarifyOtherPtr map[string]*string             // reqID+":"+questionID -> persistent TextInput binding
 	ClarifyUseOther map[string]map[string]bool     // reqID -> questionID -> using other
 
 	// EnvironmentRequestTakeover per-request field values (reqID -> key -> value)
 	EnvValues  map[string]map[string]string
 	EnvReveals map[string]map[string]bool
 
-	// Non-transient handle to guard 1-9 hotkeys when typing in "Other" field
+	// Non-transient handle to guard A-Z / 1-9 / Enter hotkeys when typing in "Other" field
 	OtherInputHandle ui.Handle
 }
 
@@ -40,10 +41,43 @@ func newTakeoverUIState() takeoverUIState {
 		ClarifyStep:     make(map[string]int),
 		ClarifySelected: make(map[string]map[string][]string),
 		ClarifyOther:    make(map[string]map[string]string),
+		ClarifyOtherPtr: make(map[string]*string),
 		ClarifyUseOther: make(map[string]map[string]bool),
 		EnvValues:       make(map[string]map[string]string),
 		EnvReveals:      make(map[string]map[string]bool),
 	}
+}
+
+func (ts *takeoverUIState) otherPtr(reqID, qID string) *string {
+	if ts.ClarifyOtherPtr == nil {
+		ts.ClarifyOtherPtr = make(map[string]*string)
+	}
+	k := reqID + ":" + qID
+	if ptr, ok := ts.ClarifyOtherPtr[k]; ok && ptr != nil {
+		return ptr
+	}
+	initial := ""
+	if m := ts.ClarifyOther[reqID]; m != nil {
+		initial = m[qID]
+	}
+	ts.ClarifyOtherPtr[k] = &initial
+	return ts.ClarifyOtherPtr[k]
+}
+
+var (
+	takeoverChevronUpSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3.5 10 8 5.5 12.5 10"/></svg>`))
+	takeoverChevronDnSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3.5 6 8 10.5 12.5 6"/></svg>`))
+)
+
+var clarifyLetterKeys = [26]ui.Key{
+	ui.KeyA, ui.KeyB, ui.KeyC, ui.KeyD, ui.KeyE, ui.KeyF, ui.KeyG, ui.KeyH, ui.KeyI,
+	ui.KeyJ, ui.KeyK, ui.KeyL, ui.KeyM, ui.KeyN, ui.KeyO, ui.KeyP, ui.KeyQ, ui.KeyR,
+	ui.KeyS, ui.KeyT, ui.KeyU, ui.KeyV, ui.KeyW, ui.KeyX, ui.KeyY, ui.KeyZ,
+}
+
+var clarifyDigitKeys = [9]ui.Key{
+	ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5,
+	ui.Key6, ui.Key7, ui.Key8, ui.Key9,
 }
 
 // renderTakeoverStack renders inline takeover cards above the composer when
@@ -73,8 +107,11 @@ func renderTakeoverStack(c *ui.Context, st *state.AppState, threadID string) ui.
 	}
 
 	container.Children(func() {
-		// Multi-request switcher pills when >1 pending request is queued.
-		if len(pending) > 1 {
+		activeReq := pending[ts.ActiveIndex]
+
+		// Multi-request switcher pills for non-Clarify cards when >1 pending request is queued.
+		// Clarify cards carry their own built-in Devin-style "Needs you 1/N" header with ^ / v cyclers.
+		if len(pending) > 1 && activeReq.Kind != protocol.RequestKindClarify {
 			ui.Row(c.Key("takeover-tabs-"+threadID)).
 				FillWidth().
 				AlignItems(ui.Center).
@@ -114,10 +151,9 @@ func renderTakeoverStack(c *ui.Context, st *state.AppState, threadID string) ui.
 				})
 		}
 
-		activeReq := pending[ts.ActiveIndex]
 		switch activeReq.Kind {
 		case protocol.RequestKindClarify:
-			renderClarifyTakeover(c, st, ts, threadID, activeReq)
+			renderClarifyTakeover(c, st, ts, threadID, activeReq, ts.ActiveIndex, len(pending))
 		case protocol.RequestKindPermission:
 			renderPermissionTakeover(c, st, threadID, activeReq)
 		case protocol.RequestKindEnvRequest:
@@ -146,10 +182,20 @@ func takeoverShortLabel(req protocol.RuntimeRequest, idx int) string {
 	}
 }
 
-// renderClarifyTakeover renders step-by-step radio/multi-select questions with
-// 1-9 number hotkeys, custom "Other" text input, and Submit.
-func renderClarifyTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest) {
+// renderClarifyTakeover renders a crisp Devin-style "Needs you 1/N" card with
+// lettered A-Z / 1-9 options, Recommended inline badges, inline Other input,
+// Dismiss, and Confirm actions.
+func renderClarifyTakeover(
+	c *ui.Context,
+	st *state.AppState,
+	ts *takeoverUIState,
+	threadID string,
+	req protocol.RuntimeRequest,
+	pendingIdx int,
+	pendingCount int,
+) {
 	p := theme.Current(c)
+	tk := novaStyle(p)
 	questions := req.Questions
 	if len(questions) == 0 {
 		questions = []protocol.ClarifyQuestion{
@@ -169,6 +215,9 @@ func renderClarifyTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIStat
 		step = len(questions) - 1
 	}
 	q := questions[step]
+	if q.ID == "" {
+		q.ID = fmt.Sprintf("q-%d", step)
+	}
 
 	if ts.ClarifySelected[req.ID] == nil {
 		ts.ClarifySelected[req.ID] = make(map[string][]string)
@@ -180,234 +229,512 @@ func renderClarifyTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIStat
 		ts.ClarifyUseOther[req.ID] = make(map[string]bool)
 	}
 
+	otherPtr := ts.otherPtr(req.ID, q.ID)
+	ts.ClarifyOther[req.ID][q.ID] = *otherPtr
+	allowOther := q.AllowOther || len(q.Options) == 0
+	useOther := ts.ClarifyUseOther[req.ID][q.ID] || (len(q.Options) == 0)
+
 	selected := ts.ClarifySelected[req.ID][q.ID]
 	toggleOption := func(optID string) {
+		cur := ts.ClarifySelected[req.ID][q.ID]
 		if q.MultiSelect {
-			if slices.Contains(selected, optID) {
-				selected = slices.DeleteFunc(selected, func(id string) bool { return id == optID })
+			if slices.Contains(cur, optID) {
+				cur = slices.DeleteFunc(cur, func(id string) bool { return id == optID })
 			} else {
-				selected = append(selected, optID)
+				cur = append(cur, optID)
 			}
 		} else {
-			selected = []string{optID}
+			cur = []string{optID}
 			ts.ClarifyUseOther[req.ID][q.ID] = false
 		}
-		ts.ClarifySelected[req.ID][q.ID] = selected
+		ts.ClarifySelected[req.ID][q.ID] = cur
 	}
-
-	// Register 1-9 hotkeys when not typing into the custom "Other" text input.
-	digitKeys := [9]ui.Key{
-		ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5,
-		ui.Key6, ui.Key7, ui.Key8, ui.Key9,
-	}
-	if !ts.OtherInputHandle.Focused(c) {
-		for i := 0; i < len(q.Options) && i < len(digitKeys); i++ {
-			optID := q.Options[i].ID
-			if optID == "" {
-				optID = q.Options[i].Label
-			}
-			c.OnWindowShortcut(0, digitKeys[i], func() {
-				toggleOption(optID)
-			})
+	selectOther := func() {
+		ts.ClarifyUseOther[req.ID][q.ID] = true
+		if !q.MultiSelect {
+			ts.ClarifySelected[req.ID][q.ID] = nil
 		}
+		ts.OtherInputHandle.Focus(c)
 	}
 
-	submitClarify := func() {
+	otherTrimmed := strings.TrimSpace(*otherPtr)
+	canConfirm := len(selected) > 0 || (useOther && otherTrimmed != "")
+
+	dismissClarify := func() {
+		resolveRuntimeRequest(st, threadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
+			Decision: "dismiss",
+		})
+	}
+	confirmClarify := func() {
+		if !canConfirm {
+			return
+		}
 		answers := make(map[string][]string, len(questions))
-		for _, qq := range questions {
-			vals := slices.Clone(ts.ClarifySelected[req.ID][qq.ID])
-			otherTxt := strings.TrimSpace(ts.ClarifyOther[req.ID][qq.ID])
-			if otherTxt != "" && (ts.ClarifyUseOther[req.ID][qq.ID] || len(vals) == 0) {
+		for qi, qq := range questions {
+			qID := qq.ID
+			if qID == "" {
+				qID = fmt.Sprintf("q-%d", qi)
+			}
+			vals := slices.Clone(ts.ClarifySelected[req.ID][qID])
+			otherTxt := strings.TrimSpace(*ts.otherPtr(req.ID, qID))
+			if otherTxt != "" && (ts.ClarifyUseOther[req.ID][qID] || len(vals) == 0) {
 				vals = append(vals, otherTxt)
 			}
-			answers[qq.ID] = vals
+			answers[qID] = vals
 		}
 		resolveRuntimeRequest(st, threadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
-			Decision: "submit",
+			Decision: "confirm",
 			Answers:  answers,
 		})
 	}
 
-	tk := novaStyle(p)
+	// Register A-Z, 1-9, and Enter hotkeys when not typing into the custom "Other" text input.
+	if !ts.OtherInputHandle.Focused(c) {
+		for i := 0; i < len(q.Options); i++ {
+			optID := q.Options[i].ID
+			if optID == "" {
+				optID = q.Options[i].Label
+			}
+			id := optID
+			if i < len(clarifyLetterKeys) {
+				c.OnWindowShortcut(0, clarifyLetterKeys[i], func() {
+					toggleOption(id)
+				})
+			}
+			if i < len(clarifyDigitKeys) {
+				c.OnWindowShortcut(0, clarifyDigitKeys[i], func() {
+					toggleOption(id)
+				})
+			}
+		}
+		if allowOther {
+			otherIdx := len(q.Options)
+			if otherIdx < len(clarifyLetterKeys) {
+				c.OnWindowShortcut(0, clarifyLetterKeys[otherIdx], selectOther)
+			}
+			if otherIdx < len(clarifyDigitKeys) {
+				c.OnWindowShortcut(0, clarifyDigitKeys[otherIdx], selectOther)
+			}
+		}
+		if canConfirm {
+			c.OnWindowShortcut(0, ui.KeyEnter, func() {
+				if step < len(questions)-1 {
+					ts.ClarifyStep[req.ID] = step + 1
+				} else {
+					confirmClarify()
+				}
+			})
+		}
+	}
+
+	// Determine counter ("1/N") and ^ / v prev/next cycling behavior.
+	counterIdx := 1
+	counterTotal := 1
+	var onPrev, onNext func()
+	if len(questions) > 1 {
+		counterIdx = step + 1
+		counterTotal = len(questions)
+		onPrev = func() {
+			if step > 0 {
+				ts.ClarifyStep[req.ID] = step - 1
+			} else if pendingCount > 1 {
+				ts.ActiveIndex = (pendingIdx - 1 + pendingCount) % pendingCount
+			} else {
+				ts.ClarifyStep[req.ID] = len(questions) - 1
+			}
+		}
+		onNext = func() {
+			if step < len(questions)-1 {
+				ts.ClarifyStep[req.ID] = step + 1
+			} else if pendingCount > 1 {
+				ts.ActiveIndex = (pendingIdx + 1) % pendingCount
+			} else {
+				ts.ClarifyStep[req.ID] = 0
+			}
+		}
+	} else if pendingCount > 1 {
+		counterIdx = pendingIdx + 1
+		counterTotal = pendingCount
+		onPrev = func() {
+			ts.ActiveIndex = (pendingIdx - 1 + pendingCount) % pendingCount
+		}
+		onNext = func() {
+			ts.ActiveIndex = (pendingIdx + 1) % pendingCount
+		}
+	}
+
+	cardTitle := strings.TrimSpace(req.Title)
+	if cardTitle == "" {
+		cardTitle = strings.TrimSpace(q.Prompt)
+	}
+	if cardTitle == "" {
+		cardTitle = "Clarification needed"
+	}
+	relTime := state.FormatRelativeAgo(c.Now(), req.CreatedAt)
+
 	card := applyCardChrome(
 		ui.Column(c.Key("clarify-card-"+req.ID)).
 			FillWidth().
-			Padding(12, 14).
-			Gap(10),
+			Padding(14, 16).
+			Gap(12),
 		tk,
-	).Border(0.5, tk.Border2)
+	).Radius(novaRadiusPanel).Border(0.5, tk.Border2)
 
 	card.Children(func() {
-		// Header
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(7).Children(func() {
-				theme.Icon(c, "sparkles", 14, tk.PrimaryInk)
-				title := req.Title
-				if title == "" {
-					title = "Agent needs clarification"
-				}
-				ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
-			})
-			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-				if len(questions) > 1 {
-					theme.Badge(c, fmt.Sprintf("Step %d/%d", step+1, len(questions)), tk.PrimaryInk, p.AccentSoft)
-				}
-				if len(q.Options) > 0 {
-					theme.Keycap(c, fmt.Sprintf("1-%d", min(len(q.Options), 9)))
-				}
-			})
-		})
-
-		// Question prompt
-		if q.Prompt != "" {
-			ui.Text(c, q.Prompt).FontSize(13).TextColor(p.Text)
-		}
-		if q.MultiSelect {
-			ui.Text(c, "Select one or more options").FontSize(11.5).TextColor(tk.Muted2)
-		}
-
-		// Options list (1-9 hotkey badges + radio/checkbox state)
-		if len(q.Options) > 0 {
-			ui.Column(c.Key("clarify-opts-"+req.ID+"-"+q.ID)).FillWidth().Gap(5).Children(func() {
-				for i, opt := range q.Options {
-					o := opt
-					idx := i
-					optID := o.ID
-					if optID == "" {
-						optID = o.Label
-					}
-					isChosen := slices.Contains(ts.ClarifySelected[req.ID][q.ID], optID)
-
-					row := ui.ButtonBase(c.Key(fmt.Sprintf("clarify-opt-%s-%s-%d", req.ID, q.ID, idx))).
-						FillWidth().
-						Padding(8, 10).
-						Radius(novaRadiusControl).
-						AlignItems(ui.Center).
-						Justify(ui.SpaceBetween).
-						Gap(8).
-						Label(o.Label)
-
-					switch {
-					case isChosen:
-						row.Background(p.AccentSoft).Border(0.5, p.Accent.Alpha(0.65))
-					case row.Hovered():
-						row.Background(tk.CardHover).Border(0.5, tk.Border2)
-					default:
-						row.Background(p.Panel).Border(0.5, tk.Border1)
-					}
-
-					row.OnClick(func() {
-						toggleOption(optID)
-					})
-
-					row.Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Children(func() {
-							// Selection indicator
-							if isChosen {
-								ui.Row(c).Size(16, 16).Center().Radius(8).Background(p.Accent).Shrink(0).Children(func() {
-									theme.Icon(c, "checkmark", 10, p.AccentText)
-								})
-							} else {
-								r := float32(8)
-								if q.MultiSelect {
-									r = 4
-								}
-								ui.Box(c).Size(16, 16).Radius(r).Border(1, tk.Border3).Shrink(0)
-							}
-
-							ui.Column(c).Grow(1).Gap(2).Children(func() {
-								ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-									ui.Text(c, o.Label).FontSize(13).FontWeight(500).TextColor(p.Text)
-									if o.Recommended {
-										theme.Badge(c, "Recommended", tk.Success, p.SuccessSoft)
-									}
-								})
-								if o.Description != "" {
-									ui.Text(c, o.Description).FontSize(12).TextColor(tk.Muted1)
-								}
-							})
-						})
-
-						if idx < 9 {
-							theme.Keycap(c, fmt.Sprintf("%d", idx+1))
-						}
-					})
-				}
-			})
-		}
-
-		// Custom "Other" input
-		if q.AllowOther || len(q.Options) == 0 {
-			otherVal := ts.ClarifyOther[req.ID][q.ID]
-			ui.Row(c.Key("clarify-other-row-"+req.ID+"-"+q.ID)).
-				FillWidth().
-				AlignItems(ui.Center).
-				Gap(8).
-				Children(func() {
-					ui.Text(c, "Other:").FontSize(12).TextColor(tk.Muted1).Shrink(0)
-					inp := ui.TextInput(c.Key("clarify-other-input-"+req.ID+"-"+q.ID), &otherVal).
-						Bind(&ts.OtherInputHandle).
-						Grow(1).
-						Height(30).
-						Padding(0, 10).
-						Radius(novaRadiusControl).
-						Placeholder("Type a custom answer...").
-						FontSize(12.5)
-					if inp.Changed() || otherVal != ts.ClarifyOther[req.ID][q.ID] {
-						ts.ClarifyOther[req.ID][q.ID] = otherVal
-						ts.ClarifyUseOther[req.ID][q.ID] = strings.TrimSpace(otherVal) != ""
-						if !q.MultiSelect && strings.TrimSpace(otherVal) != "" {
-							ts.ClarifySelected[req.ID][q.ID] = nil
-						}
-					}
-				})
-		}
-
-		// Footer controls: Later/Dismiss | Prev / Next / Submit
-		ui.Row(c.Key("clarify-footer-"+req.ID)).
+		// 1. Top header bar: "Needs you" + "1/N" counter | right-aligned ^ / v cyclers + x dismiss
+		ui.Row(c.Key("clarify-hdr-"+req.ID)).
 			FillWidth().
 			AlignItems(ui.Center).
 			Justify(ui.SpaceBetween).
 			Gap(8).
 			Children(func() {
-				ui.Button(c.Key("clarify-dismiss-"+req.ID), "Later").
-					Height(28).
-					Radius(novaRadiusControl).
-					FontSize(12).
-					OnClick(func() {
-						resolveRuntimeRequest(st, threadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
-							Decision: "later",
-						})
-					})
-
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					if step > 0 {
-						ui.Button(c.Key("clarify-prev-"+req.ID), "Back").
-							Height(28).
-							Radius(novaRadiusControl).
-							FontSize(12).
-							OnClick(func() {
-								ts.ClarifyStep[req.ID] = step - 1
-							})
-					}
-					if step < len(questions)-1 {
-						ui.PrimaryButton(c.Key("clarify-next-"+req.ID), "Next").
-							Height(28).
-							Padding(0, 12).
-							Radius(novaRadiusControl).
-							FontSize(12).
-							OnClick(func() {
-								ts.ClarifyStep[req.ID] = step + 1
-							})
-					} else {
-						ui.PrimaryButton(c.Key("clarify-submit-"+req.ID), "Submit").
-							Height(28).
-							Padding(0, 12).
-							Radius(novaRadiusControl).
-							FontSize(12).
-							OnClick(submitClarify)
-					}
+					ui.Box(c).Size(6, 6).Radius(3).Background(p.Accent).Shrink(0)
+					ui.Text(c, "Needs you").
+						FontSize(12).
+						FontWeight(500).
+						TextColor(p.TextMuted).
+						SingleLine()
+					ui.Text(c, fmt.Sprintf("%d/%d", counterIdx, counterTotal)).
+						FontSize(12).
+						FontWeight(500).
+						TextColor(p.TextFaint).
+						FontFeatures("tnum").
+						SingleLine()
 				})
+
+				ui.Row(c).AlignItems(ui.Center).Gap(2).Shrink(0).Children(func() {
+					if counterTotal > 1 {
+						prevBtn := ui.ButtonBase(c.Key("clarify-cyc-prev-"+req.ID)).
+							Size(24, 24).
+							Center().
+							Radius(5).
+							Cursor(ui.CursorPointer).
+							Tooltip("Previous").
+							Label("Previous")
+						prevFg := p.TextMuted
+						if prevBtn.Hovered() {
+							prevBtn.Background(p.SurfaceHover)
+							prevFg = p.Text
+						}
+						prevBtn.OnClick(onPrev)
+						prevBtn.Children(func() {
+							ui.Icon(c, takeoverChevronUpSVG).Size(12, 12).TextColor(prevFg)
+						})
+
+						nextBtn := ui.ButtonBase(c.Key("clarify-cyc-next-"+req.ID)).
+							Size(24, 24).
+							Center().
+							Radius(5).
+							Cursor(ui.CursorPointer).
+							Tooltip("Next").
+							Label("Next")
+						nextFg := p.TextMuted
+						if nextBtn.Hovered() {
+							nextBtn.Background(p.SurfaceHover)
+							nextFg = p.Text
+						}
+						nextBtn.OnClick(onNext)
+						nextBtn.Children(func() {
+							ui.Icon(c, takeoverChevronDnSVG).Size(12, 12).TextColor(nextFg)
+						})
+					}
+
+					closeBtn := ui.ButtonBase(c.Key("clarify-close-"+req.ID)).
+						Size(24, 24).
+						Center().
+						Radius(5).
+						Cursor(ui.CursorPointer).
+						Tooltip("Dismiss").
+						Label("Close")
+					closeFg := p.TextMuted
+					if closeBtn.Hovered() {
+						closeBtn.Background(p.SurfaceHover)
+						closeFg = p.Text
+					}
+					closeBtn.OnClick(dismissClarify)
+					closeBtn.Children(func() {
+						theme.Icon(c, "xmark", 11, closeFg)
+					})
+				})
+			})
+
+		// 2. Bold title + relative timestamp directly underneath
+		ui.Column(c.Key("clarify-title-blk-"+req.ID)).FillWidth().Gap(2).Children(func() {
+			ui.Text(c, cardTitle).
+				FontSize(16).
+				FontWeight(600).
+				TextColor(p.Text)
+			ui.Text(c, relTime).
+				FontSize(12).
+				TextColor(p.TextMuted).
+				SingleLine()
+		})
+
+		// 3. Context body: wrapped description + distinct question prompt
+		desc := strings.TrimSpace(req.Description)
+		prompt := strings.TrimSpace(q.Prompt)
+		if desc != "" || (prompt != "" && prompt != cardTitle) || q.MultiSelect {
+			ui.Column(c.Key("clarify-body-"+req.ID)).FillWidth().Gap(5).Children(func() {
+				if desc != "" && desc != cardTitle {
+					ui.Text(c, desc).
+						FontSize(13).
+						TextColor(tk.Muted1)
+				}
+				if prompt != "" && prompt != cardTitle && prompt != desc {
+					ui.Text(c, prompt).
+						FontSize(13).
+						FontWeight(500).
+						TextColor(p.Text)
+				}
+				if q.MultiSelect {
+					ui.Text(c, "Select one or more options").
+						FontSize(11.5).
+						TextColor(p.TextMuted)
+				}
+			})
+		}
+
+		// 4. Lettered option rows (A, B, C, D, ...) + dynamic Other row
+		ui.Column(c.Key("clarify-opts-"+req.ID+"-"+q.ID)).FillWidth().Gap(4).Children(func() {
+			for i, opt := range q.Options {
+				o := opt
+				idx := i
+				optID := o.ID
+				if optID == "" {
+					optID = o.Label
+				}
+				letter := string(rune('A' + idx%26))
+				isChosen := slices.Contains(ts.ClarifySelected[req.ID][q.ID], optID)
+
+				row := ui.ButtonBase(c.Key(fmt.Sprintf("clarify-opt-%s-%s-%d", req.ID, q.ID, idx))).
+					FillWidth().
+					Padding(8, 10).
+					Radius(8).
+					AlignItems(ui.Start).
+					Gap(10).
+					Cursor(ui.CursorPointer).
+					Label(o.Label)
+
+				switch {
+				case isChosen:
+					row.Background(p.AccentSoft).Border(0.5, p.Accent.Alpha(0.45))
+				case row.Hovered():
+					row.Background(p.SurfaceHover).Border(0.5, tk.Border1)
+				default:
+					row.Background(ui.Transparent).Border(0.5, ui.Transparent)
+				}
+
+				row.OnClick(func() {
+					toggleOption(optID)
+				})
+
+				row.Children(func() {
+					// Crisp 22x22 rounded (5px) letter keycap
+					kcBg := p.SurfaceHover
+					kcFg := p.TextMuted
+					kcBorder := tk.Border1
+					if isChosen {
+						kcBg = p.Accent
+						kcFg = p.AccentText
+						kcBorder = p.Accent
+					}
+					ui.Row(c).
+						Size(22, 22).
+						Center().
+						Radius(5).
+						Background(kcBg).
+						Border(0.5, kcBorder).
+						Shrink(0).
+						Children(func() {
+							ui.Text(c, letter).
+								FontSize(11.5).
+								FontWeight(600).
+								TextColor(kcFg).
+								SingleLine()
+						})
+
+					ui.Column(c).Grow(1).Gap(2).Children(func() {
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Wrap().Gap(6).Children(func() {
+							ui.Text(c, o.Label).
+								FontSize(13.5).
+								FontWeight(500).
+								TextColor(p.Text)
+							if o.Recommended {
+								ui.Text(c, "· Recommended").
+									FontSize(12).
+									FontWeight(500).
+									TextColor(p.TextMuted).
+									SingleLine()
+							}
+						})
+						if o.Description != "" {
+							ui.Text(c, o.Description).
+								FontSize(12).
+								TextColor(p.TextMuted)
+						}
+					})
+				})
+			}
+
+			// Final lettered row: [E] Other (when AllowOther is true or no options exist)
+			if allowOther {
+				otherLetter := string(rune('A' + len(q.Options)%26))
+				otherRow := ui.ButtonBase(c.Key("clarify-other-opt-"+req.ID+"-"+q.ID)).
+					FillWidth().
+					Padding(8, 10).
+					Radius(8).
+					AlignItems(ui.Center).
+					Gap(10).
+					Cursor(ui.CursorPointer).
+					Label("Other")
+
+				switch {
+				case useOther:
+					otherRow.Background(p.AccentSoft).Border(0.5, p.Accent.Alpha(0.45))
+				case otherRow.Hovered():
+					otherRow.Background(p.SurfaceHover).Border(0.5, tk.Border1)
+				default:
+					otherRow.Background(ui.Transparent).Border(0.5, ui.Transparent)
+				}
+
+				otherRow.OnClick(selectOther)
+
+				otherRow.Children(func() {
+					kcBg := p.SurfaceHover
+					kcFg := p.TextMuted
+					kcBorder := tk.Border1
+					if useOther {
+						kcBg = p.Accent
+						kcFg = p.AccentText
+						kcBorder = p.Accent
+					}
+					ui.Row(c).
+						Size(22, 22).
+						Center().
+						Radius(5).
+						Background(kcBg).
+						Border(0.5, kcBorder).
+						Shrink(0).
+						Children(func() {
+							ui.Text(c, otherLetter).
+								FontSize(11.5).
+								FontWeight(600).
+								TextColor(kcFg).
+								SingleLine()
+						})
+					ui.Text(c, "Other").
+						FontSize(13.5).
+						FontWeight(500).
+						TextColor(p.Text)
+				})
+
+				if useOther {
+					ui.Row(c.Key("clarify-other-in-wrap-"+req.ID+"-"+q.ID)).
+						FillWidth().
+						Padding(2, 0, 2, 32).
+						Children(func() {
+							inp := ui.TextInput(c.Key("clarify-other-input-"+req.ID+"-"+q.ID), otherPtr).
+								Bind(&ts.OtherInputHandle).
+								Grow(1).
+								Height(32).
+								Padding(0, 10).
+								Radius(novaRadiusControl).
+								Background(p.Panel).
+								Border(0.5, tk.Border2).
+								Placeholder("Type a custom answer...").
+								Label("Type a custom answer...").
+								FontSize(13)
+							if inp.Changed() {
+								ts.ClarifyOther[req.ID][q.ID] = *otherPtr
+								if !q.MultiSelect && strings.TrimSpace(*otherPtr) != "" {
+									ts.ClarifySelected[req.ID][q.ID] = nil
+								}
+							}
+							inp.OnSubmit(func() {
+								ts.ClarifyOther[req.ID][q.ID] = *otherPtr
+								if strings.TrimSpace(*otherPtr) != "" {
+									if step < len(questions)-1 {
+										ts.ClarifyStep[req.ID] = step + 1
+									} else {
+										canConfirm = true
+										confirmClarify()
+									}
+								}
+							})
+						})
+				}
+			}
+		})
+
+		// 5. Right-aligned footer bar: subtle "Dismiss" + high-contrast primary pill "Confirm"
+		ui.Row(c.Key("clarify-footer-"+req.ID)).
+			FillWidth().
+			AlignItems(ui.Center).
+			Justify(ui.End).
+			Gap(8).
+			Children(func() {
+				dismissBtn := ui.ButtonBase(c.Key("clarify-dismiss-"+req.ID)).
+					Height(30).
+					Padding(0, 12).
+					Radius(theme.PillRadius).
+					AlignItems(ui.Center).
+					Cursor(ui.CursorPointer).
+					Label("Dismiss")
+				dismissFg := p.TextMuted
+				if dismissBtn.Hovered() {
+					dismissBtn.Background(p.SurfaceHover)
+					dismissFg = p.Text
+				}
+				dismissBtn.OnClick(dismissClarify)
+				dismissBtn.Children(func() {
+					ui.Text(c, "Dismiss").FontSize(12.5).FontWeight(500).TextColor(dismissFg).SingleLine()
+				})
+
+				if step < len(questions)-1 {
+					nextBtn := ui.ButtonBase(c.Key("clarify-step-next-"+req.ID)).
+						Height(30).
+						Padding(0, 16).
+						Radius(theme.PillRadius).
+						Background(p.Accent).
+						Border(0.5, tk.PrimarySolidBorder).
+						AlignItems(ui.Center).
+						Cursor(ui.CursorPointer).
+						Label("Next question")
+					if !canConfirm {
+						nextBtn.Disabled(true).Opacity(0.45)
+					} else if nextBtn.Hovered() {
+						nextBtn.Background(tk.PrimarySolidHover)
+					}
+					nextBtn.OnClick(func() {
+						if canConfirm {
+							ts.ClarifyStep[req.ID] = step + 1
+						}
+					})
+					nextBtn.Children(func() {
+						ui.Text(c, "Next").FontSize(12.5).FontWeight(600).TextColor(p.AccentText).SingleLine()
+					})
+				} else {
+					confirmBtn := ui.ButtonBase(c.Key("clarify-confirm-"+req.ID)).
+						Height(30).
+						Padding(0, 16).
+						Radius(theme.PillRadius).
+						Background(p.Accent).
+						Border(0.5, tk.PrimarySolidBorder).
+						InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.14)).
+						AlignItems(ui.Center).
+						Cursor(ui.CursorPointer).
+						Label("Confirm")
+					if !canConfirm {
+						confirmBtn.Disabled(true).Opacity(0.45)
+					} else if confirmBtn.Hovered() {
+						confirmBtn.Background(tk.PrimarySolidHover)
+					}
+					confirmBtn.OnClick(confirmClarify)
+					confirmBtn.Children(func() {
+						ui.Text(c, "Confirm").FontSize(12.5).FontWeight(600).TextColor(p.AccentText).SingleLine()
+					})
+				}
 			})
 	})
 }

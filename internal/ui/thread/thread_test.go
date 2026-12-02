@@ -672,16 +672,19 @@ func TestTakeoversClarifyHotkeyPermissionEnvAndMessageQueue(t *testing.T) {
 
 	tt := ui.NewTester(view, 980, 900)
 
-	// 1. ClarifyTakeover should be active first; press hotkey '2' to select PostgreSQL, then click Submit.
+	// 1. ClarifyTakeover should be active first; press hotkey '2' to select PostgreSQL, then click Confirm.
 	if !tt.HasText("Choose deployment target") || !tt.HasText("PostgreSQL") {
 		t.Fatalf("expected ClarifyTakeover visible; texts=%q", tt.Texts())
 	}
 	tt.Key(0, ui.Key2)
-	if err := tt.Click("Submit"); err != nil {
-		t.Fatalf("click Clarify Submit failed: %v", err)
+	if err := tt.Click("Confirm"); err != nil {
+		t.Fatalf("click Clarify Confirm failed: %v", err)
 	}
 	if len(mb.resolvedRequests) != 1 || mb.resolvedRequests[0].ID != "req-clarify-1" {
 		t.Fatalf("expected Clarify request resolved, got %+v", mb.resolvedRequests)
+	}
+	if mb.resolvedRequests[0].Resolution.Decision != "confirm" {
+		t.Fatalf("expected Clarify decision 'confirm', got %+v", mb.resolvedRequests[0].Resolution)
 	}
 	gotAns := mb.resolvedRequests[0].Resolution.Answers["q1"]
 	if len(gotAns) != 1 || gotAns[0] != "postgres" {
@@ -3647,5 +3650,291 @@ func TestChatViewSetupProgressCardAndRetryDismiss(t *testing.T) {
 	}
 	if st.ActiveRoute().Kind != state.RouteNew {
 		t.Fatalf("expected RouteNew after Dismiss, got %+v", st.ActiveRoute())
+	}
+}
+
+func TestDevinNeedsYouClarifyCardOptionsOtherDismissAndConfirm(t *testing.T) {
+	mb := &mockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	tid := "th-devin-clarify"
+	now := time.Now()
+
+	st.UpsertThread(protocol.Thread{
+		ID:             tid,
+		Title:          "Devin Needs You",
+		Status:         protocol.ThreadStatusWaiting,
+		NeedsAttention: true,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	})
+	st.ActiveRequests[tid] = []protocol.RuntimeRequest{
+		{
+			ID:          "req-ask-1",
+			ThreadID:    tid,
+			Kind:        protocol.RequestKindClarify,
+			Status:      protocol.RequestStatusPending,
+			Title:       "Choose caching strategy",
+			Description: "Select how session tokens should be cached across restarts.",
+			CreatedAt:   now.Add(-5 * time.Minute),
+			Questions: []protocol.ClarifyQuestion{
+				{
+					ID:         "q-cache",
+					Prompt:     "Which cache store should we use?",
+					AllowOther: true,
+					Options: []protocol.ClarifyOption{
+						{ID: "redis", Label: "Redis cluster", Description: "Shared across nodes", Recommended: true},
+						{ID: "memory", Label: "In-memory LRU", Description: "Fast single-node default"},
+					},
+				},
+			},
+		},
+		{
+			ID:          "req-ask-2",
+			ThreadID:    tid,
+			Kind:        protocol.RequestKindClarify,
+			Status:      protocol.RequestStatusPending,
+			Title:       "Confirm rollback window",
+			Description: "Pick how long to keep old snapshots.",
+			CreatedAt:   now.Add(-2 * time.Hour),
+			Questions: []protocol.ClarifyQuestion{
+				{
+					ID:         "q-window",
+					Prompt:     "Retention period?",
+					AllowOther: true,
+					Options: []protocol.ClarifyOption{
+						{ID: "7d", Label: "7 days", Recommended: true},
+						{ID: "30d", Label: "30 days"},
+					},
+				},
+			},
+		},
+	}
+
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}
+	tt := ui.NewTester(view, 980, 900)
+
+	// 1. Verify header, counter, title, relative time, description, lettered options, Recommended, Other, Dismiss, Confirm.
+	for _, want := range []string{
+		"Needs you",
+		"1/2",
+		"Choose caching strategy",
+		"5m ago",
+		"Select how session tokens should be cached across restarts.",
+		"A",
+		"Redis cluster",
+		"· Recommended",
+		"Shared across nodes",
+		"B",
+		"In-memory LRU",
+		"C",
+		"Other",
+		"Dismiss",
+		"Confirm",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in Devin Needs You card; texts=%q", want, tt.Texts())
+		}
+	}
+
+	// 2. Confirm is disabled until an option is selected.
+	_ = tt.Click("Confirm")
+	if len(mb.resolvedRequests) != 0 {
+		t.Fatalf("expected Confirm disabled with no selection, got %+v", mb.resolvedRequests)
+	}
+
+	// 3. Cycle to 2/2 with Next button and dismiss it with Decision="dismiss".
+	if err := tt.Click("Next"); err != nil {
+		t.Fatalf("click cycler Next failed: %v", err)
+	}
+	if !tt.HasText("2/2") || !tt.HasText("Confirm rollback window") || !tt.HasText("2h ago") {
+		t.Fatalf("expected second request after clicking Next; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Dismiss"); err != nil {
+		t.Fatalf("click Dismiss failed: %v", err)
+	}
+	if len(mb.resolvedRequests) != 1 || mb.resolvedRequests[0].ID != "req-ask-2" || mb.resolvedRequests[0].Resolution.Decision != "dismiss" {
+		t.Fatalf("expected req-ask-2 dismissed with Decision=dismiss, got %+v", mb.resolvedRequests)
+	}
+
+	// 4. Back on req-ask-1 (now 1/1): select Option B via letter hotkey 'b' and press Enter to confirm.
+	if !tt.HasText("1/1") || !tt.HasText("Choose caching strategy") {
+		t.Fatalf("expected req-ask-1 active as 1/1; texts=%q", tt.Texts())
+	}
+	tt.Key(0, ui.KeyB)
+	tt.Key(0, ui.KeyEnter)
+	if len(mb.resolvedRequests) != 2 || mb.resolvedRequests[1].ID != "req-ask-1" || mb.resolvedRequests[1].Resolution.Decision != "confirm" {
+		t.Fatalf("expected req-ask-1 confirmed via KeyB + Enter, got %+v", mb.resolvedRequests)
+	}
+	gotAns := mb.resolvedRequests[1].Resolution.Answers["q-cache"]
+	if len(gotAns) != 1 || gotAns[0] != "memory" {
+		t.Fatalf("expected answer 'memory', got %+v", gotAns)
+	}
+
+	// 5. Selecting Other opens inline TextInput and accepts custom text without A-Z stealing focus.
+	st.ActiveRequests[tid] = append(st.ActiveRequests[tid], protocol.RuntimeRequest{
+		ID:        "req-ask-other",
+		ThreadID:  tid,
+		Kind:      protocol.RequestKindClarify,
+		Status:    protocol.RequestStatusPending,
+		Title:     "Custom target",
+		CreatedAt: now,
+		Questions: []protocol.ClarifyQuestion{
+			{
+				ID:         "q-custom",
+				AllowOther: true,
+				Options:    []protocol.ClarifyOption{{ID: "a1", Label: "Alpha"}},
+			},
+		},
+	})
+	tt.Frame()
+	if err := tt.Click("Other"); err != nil {
+		t.Fatalf("click Other failed: %v", err)
+	}
+	if _, ok := tt.Find("Type a custom answer..."); !ok {
+		t.Fatalf("expected inline Other text input visible; texts=%q", tt.Texts())
+	}
+	tt.Type("badgerdb")
+	if err := tt.Click("Confirm"); err != nil {
+		t.Fatalf("click Confirm with Other answer failed: %v", err)
+	}
+	if len(mb.resolvedRequests) != 3 || mb.resolvedRequests[2].ID != "req-ask-other" || mb.resolvedRequests[2].Resolution.Decision != "confirm" {
+		t.Fatalf("expected req-ask-other confirmed, got %+v", mb.resolvedRequests)
+	}
+	if got := mb.resolvedRequests[2].Resolution.Answers["q-custom"]; len(got) != 1 || got[0] != "badgerdb" {
+		t.Fatalf("expected custom answer 'badgerdb', got %+v", got)
+	}
+}
+
+func TestNotificationTurnItemCardAndOpenCrewThread(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	tid := "cap-notif-1"
+	crewID := "thr-crew-auth"
+	now := time.Now()
+
+	st.UpsertThread(protocol.Thread{ID: tid, Kind: protocol.ThreadKindCaptain, Title: "Main Captain", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now})
+	st.UpsertThread(protocol.Thread{ID: crewID, Kind: protocol.ThreadKindThread, Title: "Auth Worker", CaptainID: tid, Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now})
+	st.OpenOrFocusThread(tid)
+
+	st.ActiveMessages[tid] = []protocol.Message{
+		{ID: "m1", ThreadID: tid, Role: protocol.RoleUser, Text: "Coordinate auth refresh", CreatedAt: now, UpdatedAt: now},
+	}
+	st.ActiveTurnItems[tid] = []protocol.TurnItem{
+		{
+			ID:            "tool-1",
+			ThreadID:      tid,
+			Kind:          protocol.TurnItemCommand,
+			Phase:         protocol.TurnPhaseDone,
+			ToolName:      "bash",
+			Title:         "Run unit tests",
+			OutputPreview: "PASS",
+			CreatedAt:     now,
+		},
+		{
+			ID:            "ntf-crew-1",
+			ThreadID:      tid,
+			Kind:          protocol.TurnItemKindNotification,
+			Phase:         protocol.TurnPhaseDone,
+			ToolName:      "agent_notification",
+			Title:         "Agent completed: Auth Worker",
+			InputSummary:  `{"fromThreadId":"thr-crew-auth","fromTitle":"Auth Worker","status":"completed","summary":"Full summary: rotated OAuth tokens and passed 18 tests.","branch":"feat/oauth"}`,
+			OutputPreview: "Short preview: OAuth tokens rotated.",
+			CreatedAt:     now,
+		},
+	}
+
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}
+	tt := ui.NewTester(view, 980, 900)
+
+	// Notification card is rendered standalone (NOT hidden inside collapsed 1-item tool cluster).
+	if !tt.HasText("1 tool action") {
+		t.Fatalf("expected only 1 normal tool action in ActivityCluster; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Agent completed: Auth Worker") || !tt.HasText("Completed") || !tt.HasText("Short preview: OAuth tokens rotated.") {
+		t.Fatalf("expected collapsed notification card with title, status badge, and preview; texts=%q", tt.Texts())
+	}
+	if tt.HasText("Open crew thread") {
+		t.Fatalf("expected Open crew thread hidden while notification card is collapsed; texts=%q", tt.Texts())
+	}
+
+	// Click notification header to expand -> reveals full summary and Open crew thread button.
+	if err := tt.Click("Agent completed: Auth Worker"); err != nil {
+		t.Fatalf("click notification header to expand failed: %v", err)
+	}
+	if !tt.HasText("Full summary: rotated OAuth tokens and passed 18 tests.") || !tt.HasText("Open crew thread") {
+		t.Fatalf("expected expanded notification body and Open crew thread button; texts=%q", tt.Texts())
+	}
+
+	// Clicking Open crew thread focuses fromThreadId.
+	if err := tt.Click("Open crew thread"); err != nil {
+		t.Fatalf("click Open crew thread failed: %v", err)
+	}
+	if st.ActiveRoute().Kind != state.RouteThread || st.ActiveRoute().ID != crewID {
+		t.Fatalf("expected Open crew thread to navigate to %q, got %+v", crewID, st.ActiveRoute())
+	}
+}
+
+func TestHTMLVisualCardOpensPreviewPane(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	tid := "th-visual-1"
+	now := time.Now()
+
+	st.UpsertThread(protocol.Thread{ID: tid, Title: "Visual Architecture", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now})
+	st.ActiveMessages[tid] = []protocol.Message{
+		{ID: "m1", ThreadID: tid, Role: protocol.RoleUser, Text: "Diagram the request pipeline", CreatedAt: now, UpdatedAt: now},
+	}
+	fileURL := "file:///tmp/nova-artifacts/pipeline-diagram.html"
+	st.ActiveTurnItems[tid] = []protocol.TurnItem{
+		{
+			ID:            "ti-vis-1",
+			ThreadID:      tid,
+			Kind:          protocol.TurnItemMCPTool,
+			Phase:         protocol.TurnPhaseDone,
+			ToolName:      "nova_html_render",
+			Title:         "nova_html_render",
+			OutputPreview: `{"kind":"html_visual","id":"html_pipe_1","title":"Request Pipeline","description":"Interactive trace of RPC dispatch stages","fileUrl":"file:///tmp/nova-artifacts/pipeline-diagram.html","artifactPath":"/tmp/nova-artifacts/pipeline-diagram.html"}`,
+			CreatedAt:     now,
+		},
+	}
+
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}
+	tt := ui.NewTester(view, 980, 900)
+
+	// Rendered inline as an HTML Visual Card, NOT hidden in a collapsed tool cluster.
+	for _, want := range []string{"Interactive Visual", "Request Pipeline", "Interactive trace of RPC dispatch stages", "Open Visual"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in inline HTML Visual Card; texts=%q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("1 tool action") {
+		t.Fatalf("expected nova_html_render NOT buried in ActivityCluster; texts=%q", tt.Texts())
+	}
+
+	// Clicking "Open Visual" opens PanePreview with the artifact URL.
+	if err := tt.Click("Open Visual"); err != nil {
+		t.Fatalf("click Open Visual failed: %v", err)
+	}
+	if st.PreviewURLs[tid] != fileURL {
+		t.Fatalf("expected st.PreviewURLs[%q] = %q, got %q", tid, fileURL, st.PreviewURLs[tid])
+	}
+	layout := st.LayoutForThread(tid)
+	activeLeaf := layout.Root.FindNode(layout.ActivePaneID)
+	if activeLeaf == nil || activeLeaf.ActiveTab() == nil {
+		t.Fatalf("expected active leaf after Open Visual, got %+v", layout)
+	}
+	tab := activeLeaf.ActiveTab()
+	if tab.Kind != state.PanePreview || tab.Path != fileURL || tab.Title != "Request Pipeline" {
+		t.Fatalf("expected PanePreview tab with artifact URL, got %+v", tab)
 	}
 }

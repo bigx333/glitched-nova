@@ -756,14 +756,15 @@ func TestClarifyTakeoverAndProjectSheet(t *testing.T) {
 
 	tt := newPhoneTester(st, sh)
 
-	// Select "Android" option and submit clarifying answer.
+	// Select "Android" option and confirm clarifying answer.
 	tapByLabel(t, tt, "Android")
-	tapByLabel(t, tt, "Send answer")
+	tapByLabel(t, tt, "Confirm")
 
 	be.mu.Lock()
 	resolved := append([]protocol.RequestResolveParams(nil), be.resolved...)
 	be.mu.Unlock()
 	if len(resolved) != 1 || resolved[0].ID != "req-clarify-1" ||
+		resolved[0].Resolution.Decision != "confirm" ||
 		len(resolved[0].Resolution.Answers["q1"]) != 1 ||
 		resolved[0].Resolution.Answers["q1"][0] != "android" {
 		t.Fatalf("unexpected clarify resolution: %+v", resolved)
@@ -1899,5 +1900,147 @@ func TestMobileSetupProgressCardAndImmediatePendingLaunch(t *testing.T) {
 	}
 	if len(st.MessagesFor(sh.ActiveThreadID)) != 1 || st.MessagesFor(sh.ActiveThreadID)[0].Text != "Fix flaky tests" {
 		t.Fatalf("expected initial prompt migrated cleanly without duplicates, got %+v", st.MessagesFor(sh.ActiveThreadID))
+	}
+}
+
+func TestMobileNeedsYouNotificationVisualAndCaptainAskTitle(t *testing.T) {
+	be := &mockMobileBackend{}
+	hubs := &mockMobileHubs{}
+	st := seededAppState(be, hubs)
+	now := time.Now()
+
+	capThread := protocol.Thread{
+		ID:             "cap-mob-ask",
+		Kind:           protocol.ThreadKindCaptain,
+		Title:          "Deploy Captain",
+		Status:         protocol.ThreadStatusWaiting,
+		NeedsAttention: true,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	crewThread := protocol.Thread{
+		ID:        "thr-mob-crew",
+		Kind:      protocol.ThreadKindThread,
+		Title:     "Build Worker",
+		CaptainID: capThread.ID,
+		Status:    protocol.ThreadStatusIdle,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	st.Captains = append(st.Captains, capThread)
+	st.Threads = append(st.Threads, capThread, crewThread)
+	st.ActiveRequests[capThread.ID] = []protocol.RuntimeRequest{
+		{
+			ID:          "req-mob-1",
+			ThreadID:    capThread.ID,
+			Kind:        protocol.RequestKindClarify,
+			Status:      protocol.RequestStatusPending,
+			Title:       "Approve canary rollout",
+			Description: "Choose rollout percentage for canary fleet.",
+			CreatedAt:   now.Add(-10 * time.Minute),
+			Questions: []protocol.ClarifyQuestion{
+				{
+					ID:         "q-canary",
+					AllowOther: true,
+					Options: []protocol.ClarifyOption{
+						{ID: "p10", Label: "10% traffic", Recommended: true},
+						{ID: "p50", Label: "50% traffic"},
+					},
+				},
+			},
+		},
+		{
+			ID:        "req-mob-2",
+			ThreadID:  capThread.ID,
+			Kind:      protocol.RequestKindClarify,
+			Status:    protocol.RequestStatusPending,
+			Title:     "Confirm alert channel",
+			CreatedAt: now,
+			Questions: []protocol.ClarifyQuestion{
+				{ID: "q-chan", AllowOther: true, Options: []protocol.ClarifyOption{{ID: "ops", Label: "#ops"}}},
+			},
+		},
+	}
+	st.ActiveTurnItems[capThread.ID] = []protocol.TurnItem{
+		{
+			ID:            "ntf-mob-1",
+			ThreadID:      capThread.ID,
+			Kind:          protocol.TurnItemKindNotification,
+			Phase:         protocol.TurnPhaseDone,
+			Title:         "Agent completed: Build Worker",
+			InputSummary:  `{"fromThreadId":"thr-mob-crew","status":"completed","summary":"Built release APK and verified checksums."}`,
+			OutputPreview: "Built release APK.",
+			CreatedAt:     now,
+		},
+		{
+			ID:            "vis-mob-1",
+			ThreadID:      capThread.ID,
+			Kind:          protocol.TurnItemMCPTool,
+			Phase:         protocol.TurnPhaseDone,
+			ToolName:      "nova_html_render",
+			OutputPreview: `{"kind":"html_visual","title":"Canary Metrics","description":"Latency and error rate chart","fileUrl":"file:///tmp/canary.html"}`,
+			CreatedAt:     now,
+		},
+	}
+
+	sh := NewShell()
+	sh.ActiveTab = TabAgents
+	sh.MessagesLoaded[capThread.ID] = true
+	tt := newPhoneTester(st, sh)
+
+	// 1. Mobile Agents tab Captain row displays the active pending request title.
+	if !tt.HasText("Deploy Captain") || !tt.HasText("Approve canary rollout") {
+		t.Fatalf("expected mobile Captain row to display pending request title; texts=%q", tt.Texts())
+	}
+
+	// Open Captain thread chat.
+	sh.openThread(st, capThread.ID)
+	tt.Frame()
+
+	// 2. Devin-style Needs you 1/2 card renders lettered options, Recommended, Other, Dismiss, Confirm.
+	for _, want := range []string{
+		"Needs you", "1/2", "Approve canary rollout", "10m ago",
+		"A", "10% traffic", "· Recommended", "B", "50% traffic", "C", "Other",
+		"Dismiss", "Confirm",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in mobile Needs you card; texts=%q", want, tt.Texts())
+		}
+	}
+
+	// Dismiss first request -> sends Decision="dismiss".
+	tapByLabel(t, tt, "Dismiss")
+	be.mu.Lock()
+	resolved := append([]protocol.RequestResolveParams(nil), be.resolved...)
+	be.mu.Unlock()
+	if len(resolved) != 1 || resolved[0].ID != "req-mob-1" || resolved[0].Resolution.Decision != "dismiss" {
+		t.Fatalf("expected req-mob-1 dismissed, got %+v", resolved)
+	}
+
+	// Confirm second request -> sends Decision="confirm".
+	tapByLabel(t, tt, "#ops")
+	tapByLabel(t, tt, "Confirm")
+	be.mu.Lock()
+	resolved = append([]protocol.RequestResolveParams(nil), be.resolved...)
+	be.mu.Unlock()
+	if len(resolved) != 2 || resolved[1].ID != "req-mob-2" || resolved[1].Resolution.Decision != "confirm" {
+		t.Fatalf("expected req-mob-2 confirmed, got %+v", resolved)
+	}
+
+	// 3. Collapsible notification card and inline HTML Visual Card render in mobile timeline.
+	if !tt.HasText("Agent completed: Build Worker") || !tt.HasText("Completed") || !tt.HasText("Built release APK.") {
+		t.Fatalf("expected mobile notification card; texts=%q", tt.Texts())
+	}
+	tapByLabel(t, tt, "Agent completed: Build Worker")
+	if !tt.HasText("Built release APK and verified checksums.") || !tt.HasText("Open crew thread") {
+		t.Fatalf("expected expanded mobile notification card; texts=%q", tt.Texts())
+	}
+
+	if !tt.HasText("Interactive Visual") || !tt.HasText("Canary Metrics") || !tt.HasText("Open Visual") {
+		t.Fatalf("expected mobile HTML Visual Card; texts=%q", tt.Texts())
+	}
+	tapByLabel(t, tt, "Open Visual")
+	if st.PreviewURLs[capThread.ID] != "file:///tmp/canary.html" {
+		t.Fatalf("expected st.PreviewURLs updated on mobile Open Visual, got %q", st.PreviewURLs[capThread.ID])
 	}
 }

@@ -265,6 +265,7 @@ type AppState struct {
 	ActiveRequests  map[string][]protocol.RuntimeRequest
 	QueuedMessages  map[string][]protocol.QueuedMessage
 	CommandOutputs  map[string]string
+	PreviewURLs     map[string]string
 	Folders         []protocol.Folder
 	Tags            []protocol.Tag
 	Captains        []protocol.Thread
@@ -351,6 +352,7 @@ func NewAppState(backend Backend) *AppState {
 		ActiveRequests:     make(map[string][]protocol.RuntimeRequest),
 		QueuedMessages:     make(map[string][]protocol.QueuedMessage),
 		CommandOutputs:     make(map[string]string),
+		PreviewURLs:        make(map[string]string),
 		AutomationRuns:     make(map[string][]protocol.AutomationRun),
 		HostProviders:      make(map[string][]protocol.ProviderInfo),
 		SkillInstallBusy:   make(map[string]bool),
@@ -1936,6 +1938,96 @@ func (s *AppState) PendingRequestsFor(threadID string) []protocol.RuntimeRequest
 		}
 	}
 	return out
+}
+
+// PendingRequestTitle returns a concise title for the first pending runtime
+// takeover request on threadID, or "" when none is pending.
+func (s *AppState) PendingRequestTitle(threadID string) string {
+	if s == nil || threadID == "" {
+		return ""
+	}
+	pending := s.PendingRequestsFor(threadID)
+	if len(pending) == 0 {
+		return ""
+	}
+	req := pending[0]
+	if t := strings.TrimSpace(req.Title); t != "" {
+		return t
+	}
+	if len(req.Questions) > 0 {
+		if p := strings.TrimSpace(req.Questions[0].Prompt); p != "" {
+			return p
+		}
+	}
+	if d := strings.TrimSpace(req.Description); d != "" {
+		return d
+	}
+	if cmd := strings.TrimSpace(req.Command); cmd != "" {
+		return cmd
+	}
+	if tn := strings.TrimSpace(req.ToolName); tn != "" {
+		return "Allow " + tn
+	}
+	return ""
+}
+
+// AttentionLabel returns the concise subtitle displayed in sidebar and mobile
+// rows when a Captain or Thread needs user attention.
+func (s *AppState) AttentionLabel(th protocol.Thread) string {
+	if s != nil {
+		if title := s.PendingRequestTitle(th.ID); title != "" {
+			return title
+		}
+	}
+	return "Needs you"
+}
+
+// AttentionTooltip returns the full hover tooltip text for a Captain or Thread
+// that needs user attention.
+func (s *AppState) AttentionTooltip(th protocol.Thread) string {
+	if s != nil {
+		pending := s.PendingRequestsFor(th.ID)
+		if len(pending) > 0 {
+			req := pending[0]
+			title := s.PendingRequestTitle(th.ID)
+			desc := strings.TrimSpace(req.Description)
+			if title != "" && desc != "" && !strings.EqualFold(title, desc) {
+				return title + "\n" + desc
+			}
+			if title != "" {
+				return title
+			}
+		}
+	}
+	return "Needs you"
+}
+
+// OpenVisualArtifact records rawURL as the active preview URL for threadID and
+// opens (or focuses) a PanePreview tab in threadID's tiling workspace.
+func (s *AppState) OpenVisualArtifact(threadID, rawURL, title string) string {
+	if s == nil || strings.TrimSpace(threadID) == "" {
+		return ""
+	}
+	targetURL := NormalizeVisualURL(rawURL)
+	if targetURL == "" {
+		return ""
+	}
+	cleanTitle := strings.TrimSpace(title)
+	if cleanTitle == "" {
+		cleanTitle = "Interactive Visual"
+	}
+	if s.PreviewURLs == nil {
+		s.PreviewURLs = make(map[string]string)
+	}
+	s.PreviewURLs[threadID] = targetURL
+	return s.OpenPaneTab(threadID, "", PaneTab{
+		Kind:       PanePreview,
+		Title:      cleanTitle,
+		Icon:       "sparkles",
+		ResourceID: "visual",
+		Path:       targetURL,
+		Closable:   true,
+	})
 }
 
 // ApplyMessageList reconciles a daemon message.list response (messages, turn

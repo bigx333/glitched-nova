@@ -701,3 +701,41 @@ func TestCSVTableColumnSortingAscendingAndDescending(t *testing.T) {
 		t.Fatalf("expected alphabetical descending order Shell < Files < Diffs, got indices (%d, %d, %d) in %q", iShell, iFiles, iDiffs, texts)
 	}
 }
+
+func TestPanePreviewAcceptsFileURLVisualArtifact(t *testing.T) {
+	st := state.NewAppState(nil)
+	tid := "thread-visual"
+	mgr := panes.NewManager()
+	defer mgr.Close()
+
+	fileURL := "file:///tmp/nova-visuals/arch-flow.html"
+	tabID := st.OpenVisualArtifact(tid, fileURL, "Architecture Flow")
+	layout := st.LayoutForThread(tid)
+	leaf := layout.Root.FindNode(layout.ActivePaneID)
+	if leaf == nil || leaf.ActiveTab() == nil || leaf.ActiveTab().ID != tabID {
+		t.Fatalf("expected active PanePreview tab %q, got leaf=%+v", tabID, leaf)
+	}
+	tab := *leaf.ActiveTab()
+
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, tab, leaf.ID, true)
+	}
+	tt, _, _ := renderInBothModes(t, view)
+
+	if !tt.HasText("Architecture Flow") || !tt.HasText(fileURL) {
+		t.Fatalf("expected visual artifact title and file:// URL rendered in PanePreview; texts=%q", tt.Texts())
+	}
+	if tt.HasText("No listening dev servers detected") {
+		t.Fatalf("did not expect localhost ports empty strip on file:// visual artifact preview; texts=%q", tt.Texts())
+	}
+
+	// Ensure SetServicePorts does not clobber an explicit file:// active URL.
+	mgr.SetServicePorts(tid, tab.ID, []protocol.ListeningPort{
+		{Port: 3000, Host: "127.0.0.1", URL: "http://127.0.0.1:3000", Command: "vite"},
+	})
+	tt.Frame()
+	if !tt.HasText(fileURL) {
+		t.Fatalf("expected file:// URL preserved after SetServicePorts; texts=%q", tt.Texts())
+	}
+}

@@ -27,6 +27,8 @@ const (
 	entryUserMessage timelineEntryKind = iota
 	entryAgentMessage
 	entryActivityCluster
+	entryNotificationCard
+	entryHTMLVisualCard
 	entryDiffCard
 	entryWaitingMarker
 	entrySummaryCard
@@ -598,12 +600,63 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 		if len(group) == 0 {
 			return
 		}
-		entries = append(entries, timelineEntry{
-			Key:        "cluster-" + keySuffix,
-			Kind:       entryActivityCluster,
-			MessageIdx: -1,
-			Items:      group,
-		})
+		var clusterBuf []protocol.TurnItem
+		clusterSeq := 0
+		flushCluster := func() {
+			if len(clusterBuf) == 0 {
+				return
+			}
+			key := "cluster-" + keySuffix
+			if clusterSeq > 0 {
+				key = fmt.Sprintf("cluster-%s-%d", keySuffix, clusterSeq)
+			}
+			clusterSeq++
+			entries = append(entries, timelineEntry{
+				Key:        key,
+				Kind:       entryActivityCluster,
+				MessageIdx: -1,
+				Items:      clusterBuf,
+			})
+			clusterBuf = nil
+		}
+
+		for idx, it := range group {
+			if it.Kind == protocol.TurnItemKindNotification {
+				flushCluster()
+				itemKey := it.ID
+				if itemKey == "" {
+					itemKey = fmt.Sprintf("%s-%d", keySuffix, idx)
+				}
+				entries = append(entries, timelineEntry{
+					Key:        "notif-" + itemKey,
+					Kind:       entryNotificationCard,
+					MessageIdx: -1,
+					Items:      []protocol.TurnItem{it},
+				})
+				continue
+			}
+			liveOut := ""
+			if st != nil {
+				liveOut = st.CommandOutputs[it.ID]
+			}
+			if _, isVisual := state.ParseHTMLVisualTurnItem(it, liveOut); isVisual {
+				flushCluster()
+				itemKey := it.ID
+				if itemKey == "" {
+					itemKey = fmt.Sprintf("%s-%d", keySuffix, idx)
+				}
+				entries = append(entries, timelineEntry{
+					Key:        "visual-" + itemKey,
+					Kind:       entryHTMLVisualCard,
+					MessageIdx: -1,
+					Items:      []protocol.TurnItem{it},
+				})
+				continue
+			}
+			clusterBuf = append(clusterBuf, it)
+		}
+		flushCluster()
+
 		// Emit inline DiffCard when any item is a file_edit with touched paths.
 		var diffPaths []string
 		for _, it := range group {
@@ -795,6 +848,14 @@ func renderTimelineRow(
 		}
 	case entryActivityCluster:
 		renderActivityCluster(c, st, ts, threadID, entry.Key, entry.Items)
+	case entryNotificationCard:
+		if len(entry.Items) > 0 {
+			renderNotificationCard(c, st, ts, entry.Key, entry.Items[0])
+		}
+	case entryHTMLVisualCard:
+		if len(entry.Items) > 0 {
+			renderHTMLVisualCard(c, st, threadID, entry.Key, entry.Items[0])
+		}
 	case entryDiffCard:
 		renderDiffCard(c, st, threadID, entry.Key, entry.DiffPaths)
 	case entryWaitingMarker:
@@ -2037,6 +2098,252 @@ func toolPhaseColors(phase protocol.TurnItemPhase, p theme.Palette) (fg, bg ui.C
 	}
 }
 
+var notifBellSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6a4 4 0 0 0-8 0c0 3.5-1.5 5-1.5 5h11S12 9.5 12 6z"/><path d="M6.7 13a1.5 1.5 0 0 0 2.6 0"/></svg>`))
+
+// renderNotificationCard renders a dedicated collapsible Crew / Agent
+// Notification Card for protocol.TurnItemKindNotification items.
+func renderNotificationCard(
+	c *ui.Context,
+	st *state.AppState,
+	ts *chatViewState,
+	key string,
+	item protocol.TurnItem,
+) {
+	p := theme.Current(c)
+	tk := novaStyle(p)
+	data := state.ParseNotificationTurnItem(item)
+
+	expandKey := item.ID
+	if expandKey == "" {
+		expandKey = key
+	}
+	expanded := ts.ExpandedToolOut[expandKey]
+
+	badgeFg, badgeBg := tk.Success, p.SuccessSoft
+	tintBg := tk.Card
+	borderCol := tk.Border2
+	iconCol := tk.PrimaryInk
+	switch data.StatusKind {
+	case "failed":
+		badgeFg, badgeBg = tk.Destructive, p.DangerSoft
+		tintBg = p.DangerSoft.Alpha(0.45)
+		borderCol = tk.Destructive.Alpha(0.35)
+		iconCol = tk.Destructive
+	case "needs_you":
+		badgeFg, badgeBg = tk.PrimaryInk, p.AccentSoft
+		tintBg = p.AccentSoft.Alpha(0.42)
+		borderCol = p.Accent.Alpha(0.35)
+		iconCol = tk.PrimaryInk
+	case "working":
+		badgeFg, badgeBg = tk.Info, p.InfoSoft
+		tintBg = p.InfoSoft.Alpha(0.38)
+		borderCol = tk.Info.Alpha(0.35)
+		iconCol = tk.Info
+	default:
+		tintBg = p.AccentSoft.Alpha(0.22)
+		borderCol = p.Accent.Alpha(0.28)
+		iconCol = tk.PrimaryInk
+	}
+
+	ui.Column(c.Key(key)).
+		FillWidth().
+		Padding(10, 12).
+		Gap(6).
+		Radius(novaRadiusCard).
+		Background(tintBg).
+		Border(0.5, borderCol).
+		Children(func() {
+			hdr := ui.ButtonBase(c.Key(key+"-toggle")).
+				FillWidth().
+				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween).
+				Gap(8).
+				Cursor(ui.CursorPointer).
+				Label(data.Title)
+			hdr.OnClick(func() {
+				ts.ExpandedToolOut[expandKey] = !expanded
+			})
+			hdr.Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).MinWidth(0).Children(func() {
+					ui.Row(c).
+						Size(22, 22).
+						Center().
+						Radius(6).
+						Background(badgeBg).
+						Shrink(0).
+						Children(func() {
+							ui.Icon(c, notifBellSVG).Size(12, 12).TextColor(iconCol)
+						})
+					ui.Text(c, data.Title).
+						FontSize(13).
+						FontWeight(600).
+						TextColor(p.Text).
+						SingleLine().
+						Grow(1)
+				})
+
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+					theme.Badge(c, data.StatusLabel, badgeFg, badgeBg)
+					chev := "chevron.right"
+					if expanded {
+						chev = "chevron.down"
+					}
+					theme.Icon(c, chev, 10.5, tk.Muted2)
+				})
+			})
+
+			if !expanded {
+				if data.Preview != "" {
+					ui.Text(c, data.Preview).
+						FontSize(12).
+						TextColor(tk.Muted1).
+						SingleLine()
+				}
+			} else {
+				ui.Column(c.Key(key+"-body")).
+					FillWidth().
+					Padding(4, 2, 2, 30).
+					Gap(8).
+					Children(func() {
+						ui.Text(c, data.FullBody).
+							FontSize(12.5).
+							TextColor(p.Text)
+
+						if data.Branch != "" || data.FromThreadID != "" {
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Wrap().Gap(8).Children(func() {
+								if data.Branch != "" {
+									ui.Text(c, "Branch: "+data.Branch).
+										Font("monospace").
+										FontSize(11).
+										TextColor(tk.Muted2).
+										SingleLine()
+								}
+								if data.FromThreadID != "" {
+									targetID := data.FromThreadID
+									linkBtn := ui.ButtonBase(c.Key(key+"-open-crew")).
+										Height(24).
+										Padding(0, 8).
+										Radius(novaRadiusControl).
+										Background(p.AccentSoft).
+										Border(0.5, p.Accent.Alpha(0.35)).
+										AlignItems(ui.Center).
+										Gap(4).
+										Cursor(ui.CursorPointer).
+										Label("Open crew thread")
+									if linkBtn.Hovered() {
+										linkBtn.Background(p.Accent.Alpha(0.22))
+									}
+									linkBtn.OnClick(func() {
+										st.OpenOrFocusThread(targetID)
+									})
+									linkBtn.Children(func() {
+										theme.Icon(c, "bubble.left.and.bubble.right", 11, tk.PrimaryInk)
+										ui.Text(c, "Open crew thread").
+											FontSize(11.5).
+											FontWeight(500).
+											TextColor(tk.PrimaryInk).
+											SingleLine()
+									})
+								}
+							})
+						}
+					})
+			}
+		})
+}
+
+// renderHTMLVisualCard renders an inline Interactive HTML Visual Card for
+// nova_html_render tool items whose "Open Visual" button opens the artifact
+// inside the thread's PanePreview (sysweb WebView) rather than embedding a
+// WebView inside the virtualized ui.List.
+func renderHTMLVisualCard(
+	c *ui.Context,
+	st *state.AppState,
+	threadID, key string,
+	item protocol.TurnItem,
+) {
+	p := theme.Current(c)
+	tk := novaStyle(p)
+	liveOut := ""
+	if st != nil {
+		liveOut = st.CommandOutputs[item.ID]
+	}
+	vis, _ := state.ParseHTMLVisualTurnItem(item, liveOut)
+	hasURL := strings.TrimSpace(vis.FileURL) != ""
+
+	card := applyCardChrome(
+		ui.Row(c.Key(key)).
+			FillWidth().
+			Padding(12, 14).
+			AlignItems(ui.Center).
+			Justify(ui.SpaceBetween).
+			Gap(12),
+		tk,
+	).Radius(novaRadiusCard).Border(0.5, p.Accent.Alpha(0.35))
+
+	card.Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(10).Grow(1).MinWidth(0).Children(func() {
+			ui.Row(c).
+				Size(32, 32).
+				Center().
+				Radius(8).
+				Background(p.AccentSoft).
+				Border(0.5, p.Accent.Alpha(0.32)).
+				Shrink(0).
+				Children(func() {
+					theme.Icon(c, "sparkles", 15, tk.PrimaryInk)
+				})
+
+			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Wrap().Gap(6).Children(func() {
+					theme.Badge(c, "Interactive Visual", tk.PrimaryInk, p.AccentSoft)
+					ui.Text(c, vis.Title).
+						FontSize(13.5).
+						FontWeight(600).
+						TextColor(p.Text).
+						SingleLine()
+				})
+				if vis.Description != "" {
+					ui.Text(c, vis.Description).
+						FontSize(12).
+						TextColor(tk.Muted1)
+				}
+			})
+		})
+
+		openBtn := ui.ButtonBase(c.Key(key+"-open-visual")).
+			Height(30).
+			Padding(0, 14).
+			Radius(theme.PillRadius).
+			Background(p.Accent).
+			Border(0.5, tk.PrimarySolidBorder).
+			InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.14)).
+			AlignItems(ui.Center).
+			Gap(5).
+			Cursor(ui.CursorPointer).
+			Shrink(0).
+			Label("Open Visual")
+		if !hasURL {
+			openBtn.Disabled(true).Opacity(0.45)
+		} else if openBtn.Hovered() {
+			openBtn.Background(tk.PrimarySolidHover)
+		}
+		openBtn.OnClick(func() {
+			if hasURL {
+				st.OpenVisualArtifact(threadID, vis.FileURL, vis.Title)
+			}
+		})
+		openBtn.Children(func() {
+			theme.Icon(c, "sparkles", 11.5, p.AccentText)
+			ui.Text(c, "Open Visual").
+				FontSize(12).
+				FontWeight(600).
+				TextColor(p.AccentText).
+				SingleLine()
+		})
+	})
+}
+
 // renderDiffCard renders an inline DiffCard that jumps to the Diffs pane when clicked.
 func renderDiffCard(c *ui.Context, st *state.AppState, threadID, key string, paths []string) {
 	p := theme.Current(c)
@@ -2246,6 +2553,12 @@ func renderChatMinimap(c *ui.Context, ts *chatViewState, threadID string, entrie
 				case entryActivityCluster:
 					col = p.Warning
 					w = 7
+				case entryNotificationCard:
+					col = p.Info
+					w = 9
+				case entryHTMLVisualCard:
+					col = p.Accent
+					w = 9
 				case entryDiffCard:
 					col = p.Success
 					w = 9

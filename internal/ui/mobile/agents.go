@@ -198,6 +198,42 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, s *Shell, p theme.Palet
 		return
 	}
 
+	needsAttention := th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || len(st.PendingRequestsFor(tid)) > 0
+	if needsAttention {
+		askSub := st.AttentionLabel(th)
+		minH := float32(44)
+		if umobile.Current() == umobile.Material {
+			minH = 56
+		}
+		row := ui.Row(c.Key("captain-"+tid)).
+			FillWidth().
+			MinHeight(minH).
+			AlignItems(ui.Center).
+			Padding(10, 16).
+			Gap(12).
+			Role(ui.RoleButton).
+			Label(name + ", " + askSub).
+			OnClick(func() {
+				mygo.Haptics.Selection()
+				s.openThread(st, tid)
+			})
+		if row.Pressed() {
+			row.Background(p.SurfaceHover)
+		}
+		row.Children(func() {
+			renderLeading()
+			ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+				ui.Text(c, name).TextColor(p.Text).MaxLines(1)
+				ui.Text(c, askSub).FontSize(14).FontWeight(500).TextColor(p.AccentInk).MaxLines(1)
+			})
+			ui.Box(c).Size(8, 8).Radius(4).Background(p.Accent).Shrink(0)
+			if umobile.Current() == umobile.Cupertino {
+				ui.Text(c, "›").FontSize(20).TextColor(p.TextMuted)
+			}
+		})
+		return
+	}
+
 	row := umobile.ListRow(c.Key("captain-"+tid), umobile.RowOptions{
 		Title:      name,
 		Subtitle:   sub,

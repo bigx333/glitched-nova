@@ -95,7 +95,7 @@ func renderChatView(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette
 						}
 
 						if len(items) > 0 {
-							renderToolActivityList(c, p, items)
+							renderToolActivityList(c, st, s, p, threadID, items)
 						}
 
 						if isWorking && pl == nil {
@@ -109,17 +109,20 @@ func renderChatView(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette
 				renderMobileErrorBanner(c, st, s, p, th, threadID)
 			}
 
-			// Interactive takeover cards docked directly above the composer.
+			// Interactive takeover card docked directly above the composer.
 			if len(pendingReqs) > 0 {
+				activeIdx := s.ClarifyActiveIdx[threadID]
+				if activeIdx < 0 || activeIdx >= len(pendingReqs) {
+					activeIdx = 0
+					s.ClarifyActiveIdx[threadID] = 0
+				}
 				ui.Column(c.Key("mobile-takeovers-"+threadID)).
 					FillWidth().
 					Padding(4, 12, 6, 12).
 					Gap(10).
 					Shrink(0).
 					Children(func() {
-						for _, req := range pendingReqs {
-							renderTakeoverCard(c, st, s, p, threadID, req)
-						}
+						renderTakeoverCard(c, st, s, p, threadID, pendingReqs[activeIdx], activeIdx, len(pendingReqs))
 					})
 			}
 
@@ -694,16 +697,35 @@ func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threa
 	})
 }
 
-func renderToolActivityList(c *ui.Context, p theme.Palette, items []protocol.TurnItem) {
+var (
+	mobileNotifBellSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6a4 4 0 0 0-8 0c0 3.5-1.5 5-1.5 5h11S12 9.5 12 6z"/><path d="M6.7 13a1.5 1.5 0 0 0 2.6 0"/></svg>`))
+	mobileChevronUpSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3.5 10 8 5.5 12.5 10"/></svg>`))
+	mobileChevronDnSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3.5 6 8 10.5 12.5 6"/></svg>`))
+)
+
+func renderToolActivityList(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, threadID string, items []protocol.TurnItem) {
 	ui.Column(c.Key("mobile-tool-items")).
 		FillWidth().
-		Gap(6).
+		Gap(8).
 		Children(func() {
 			for i, it := range items {
 				key := it.ID
 				if key == "" {
 					key = fmt.Sprintf("ti-%d", i)
 				}
+				if it.Kind == protocol.TurnItemKindNotification {
+					renderMobileNotificationCard(c, st, s, p, key, it)
+					continue
+				}
+				liveOut := ""
+				if st != nil {
+					liveOut = st.CommandOutputs[it.ID]
+				}
+				if vis, ok := state.ParseHTMLVisualTurnItem(it, liveOut); ok {
+					renderMobileHTMLVisualCard(c, st, p, threadID, key, vis)
+					continue
+				}
+
 				dotColor := p.TextMuted
 				switch it.Phase {
 				case protocol.TurnPhaseRunning, protocol.TurnPhaseForming:
@@ -737,6 +759,181 @@ func renderToolActivityList(c *ui.Context, p theme.Palette, items []protocol.Tur
 		})
 }
 
+func renderMobileNotificationCard(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, key string, it protocol.TurnItem) {
+	data := state.ParseNotificationTurnItem(it)
+	expanded := s.ExpandedItems[key]
+
+	badgeFg, badgeBg := p.Success, p.SuccessSoft
+	cardBg := p.AccentSoft.Alpha(0.28)
+	borderCol := p.Accent.Alpha(0.32)
+	iconCol := p.AccentInk
+	switch data.StatusKind {
+	case "failed":
+		badgeFg, badgeBg = p.Red, p.DangerSoft
+		cardBg = p.DangerSoft.Alpha(0.55)
+		borderCol = p.Red.Alpha(0.38)
+		iconCol = p.Red
+	case "needs_you":
+		badgeFg, badgeBg = p.AccentInk, p.AccentSoft
+		cardBg = p.AccentSoft.Alpha(0.45)
+		borderCol = p.Accent.Alpha(0.42)
+		iconCol = p.AccentInk
+	case "working":
+		badgeFg, badgeBg = p.Info, p.InfoSoft
+		cardBg = p.InfoSoft.Alpha(0.40)
+		borderCol = p.Info.Alpha(0.38)
+		iconCol = p.Info
+	}
+
+	ui.Column(c.Key("m-ntf-"+key)).
+		FillWidth().
+		Padding(10, 12).
+		Gap(6).
+		Radius(12).
+		Background(cardBg).
+		Border(1, borderCol).
+		Children(func() {
+			ui.Row(c.Key("m-ntf-hdr-"+key)).
+				FillWidth().
+				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween).
+				Gap(8).
+				Role(ui.RoleButton).
+				Label(data.Title).
+				OnClick(func() {
+					mygo.Haptics.Selection()
+					s.ExpandedItems[key] = !expanded
+				}).
+				Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Basis(0).Children(func() {
+						ui.Row(c).
+							Size(24, 24).
+							Center().
+							Radius(6).
+							Background(badgeBg).
+							Shrink(0).
+							Children(func() {
+								ui.Icon(c, mobileNotifBellSVG).Size(13, 13).TextColor(iconCol)
+							})
+						ui.Text(c, data.Title).FontSize(13.5).FontWeight(600).TextColor(p.Text).MaxLines(1)
+					})
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+						ui.Row(c).
+							Padding(2, 7).
+							Radius(theme.PillRadius).
+							Background(badgeBg).
+							AlignItems(ui.Center).
+							Children(func() {
+								ui.Text(c, data.StatusLabel).FontSize(11).FontWeight(600).TextColor(badgeFg).SingleLine()
+							})
+						chev := "chevron.right"
+						if expanded {
+							chev = "chevron.down"
+						}
+						theme.Icon(c, chev, 11, p.TextMuted)
+					})
+				})
+
+			if !expanded {
+				if data.Preview != "" {
+					ui.Text(c, data.Preview).FontSize(12.5).TextColor(p.TextMuted).MaxLines(1)
+				}
+			} else {
+				ui.Column(c.Key("m-ntf-body-"+key)).FillWidth().Gap(8).Padding(2, 0, 0, 0).Children(func() {
+					ui.Text(c, data.FullBody).FontSize(13).TextColor(p.Text)
+					if data.FromThreadID != "" {
+						targetID := data.FromThreadID
+						ui.Row(c.Key("m-ntf-open-"+key)).
+							MinHeight(36).
+							Padding(6, 12).
+							Radius(10).
+							Background(p.AccentSoft).
+							Border(1, p.Accent.Alpha(0.35)).
+							AlignItems(ui.Center).
+							Gap(6).
+							Role(ui.RoleButton).
+							Label("Open crew thread").
+							OnClick(func() {
+								mygo.Haptics.Selection()
+								s.openThread(st, targetID)
+							}).
+							Children(func() {
+								theme.Icon(c, "bubble.left.and.bubble.right", 12, p.AccentInk)
+								ui.Text(c, "Open crew thread").FontSize(12.5).FontWeight(600).TextColor(p.AccentInk).SingleLine()
+							})
+					}
+				})
+			}
+		})
+}
+
+func renderMobileHTMLVisualCard(c *ui.Context, st *state.AppState, p theme.Palette, threadID, key string, vis state.HTMLVisualData) {
+	services := c.Services()
+	hasURL := strings.TrimSpace(vis.FileURL) != ""
+
+	ui.Column(c.Key("m-vis-"+key)).
+		FillWidth().
+		Padding(12, 14).
+		Gap(10).
+		Radius(14).
+		Background(p.Surface).
+		Border(1, p.Accent.Alpha(0.42)).
+		Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
+				ui.Row(c).
+					Size(32, 32).
+					Center().
+					Radius(8).
+					Background(p.AccentSoft).
+					Shrink(0).
+					Children(func() {
+						theme.Icon(c, "sparkles", 15, p.AccentInk)
+					})
+				ui.Column(c).Grow(1).Basis(0).Gap(3).Children(func() {
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Wrap().Gap(6).Children(func() {
+						ui.Row(c).
+							Padding(2, 7).
+							Radius(theme.PillRadius).
+							Background(p.AccentSoft).
+							AlignItems(ui.Center).
+							Children(func() {
+								ui.Text(c, "Interactive Visual").FontSize(10.5).FontWeight(600).TextColor(p.AccentInk).SingleLine()
+							})
+						ui.Text(c, vis.Title).FontSize(14).FontWeight(600).TextColor(p.Text).MaxLines(1)
+					})
+					if vis.Description != "" {
+						ui.Text(c, vis.Description).FontSize(12.5).TextColor(p.TextMuted).MaxLines(2)
+					}
+				})
+			})
+
+			openBtn := ui.Row(c.Key("m-vis-open-"+key)).
+				FillWidth().
+				MinHeight(40).
+				Center().
+				Radius(theme.PillRadius).
+				Background(p.Accent).
+				Gap(6).
+				Role(ui.RoleButton).
+				Label("Open Visual")
+			if !hasURL {
+				openBtn.Disabled(true).Opacity(0.45)
+			}
+			openBtn.OnClick(func() {
+				if !hasURL {
+					return
+				}
+				mygo.Haptics.Selection()
+				st.OpenVisualArtifact(threadID, vis.FileURL, vis.Title)
+				services.OpenURL(vis.FileURL)
+			})
+			openBtn.Children(func() {
+				theme.Icon(c, "sparkles", 12.5, p.AccentText)
+				ui.Text(c, "Open Visual").FontSize(13).FontWeight(600).TextColor(p.AccentText).SingleLine()
+			})
+		})
+}
+
 func renderThinkingRow(c *ui.Context, p theme.Palette) {
 	ui.Row(c.Key("mobile-thinking")).
 		FillWidth().
@@ -755,12 +952,12 @@ func renderThinkingRow(c *ui.Context, p theme.Palette) {
 
 // --- Touch-Native Interactive Takeover Cards ---
 
-func renderTakeoverCard(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
+func renderTakeoverCard(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest, pendingIdx, pendingCount int) {
 	switch req.Kind {
 	case protocol.RequestKindPermission:
 		renderPermissionTakeover(c, st, p, threadID, req)
 	case protocol.RequestKindClarify:
-		renderClarifyTakeover(c, st, s, p, threadID, req)
+		renderClarifyTakeover(c, st, s, p, threadID, req, pendingIdx, pendingCount)
 	case protocol.RequestKindEnvRequest:
 		renderEnvTakeover(c, st, s, p, threadID, req)
 	}
@@ -860,8 +1057,139 @@ func renderPermissionTakeover(c *ui.Context, st *state.AppState, p theme.Palette
 		})
 }
 
-func renderClarifyTakeover(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
-	title := nonEmpty(req.Title, "Clarifying question")
+func renderClarifyTakeover(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest, pendingIdx, pendingCount int) {
+	questions := req.Questions
+	if len(questions) == 0 {
+		questions = []protocol.ClarifyQuestion{
+			{
+				ID:         "q-default",
+				Prompt:     req.Description,
+				AllowOther: true,
+			},
+		}
+	}
+
+	step := s.ClarifyStep[req.ID]
+	if step < 0 {
+		step = 0
+	}
+	if step >= len(questions) {
+		step = len(questions) - 1
+	}
+	q := questions[step]
+	qID := q.ID
+	if qID == "" {
+		qID = fmt.Sprintf("q-%d", step)
+	}
+	draftKey := req.ID + ":" + qID
+	selMap := s.ClarifySelected[draftKey]
+	if selMap == nil {
+		selMap = make(map[string]bool)
+		s.ClarifySelected[draftKey] = selMap
+	}
+
+	otherPtr := s.clarifyOtherPtr(draftKey)
+	allowOther := q.AllowOther || len(q.Options) == 0
+	useOther := s.ClarifyUseOther[draftKey] || len(q.Options) == 0
+
+	hasSelectedOpt := false
+	for _, opt := range q.Options {
+		oid := opt.ID
+		if oid == "" {
+			oid = opt.Label
+		}
+		if selMap[oid] {
+			hasSelectedOpt = true
+			break
+		}
+	}
+	canConfirm := hasSelectedOpt || (useOther && strings.TrimSpace(*otherPtr) != "")
+
+	counterIdx := 1
+	counterTotal := 1
+	var onPrev, onNext func()
+	if len(questions) > 1 {
+		counterIdx = step + 1
+		counterTotal = len(questions)
+		onPrev = func() {
+			if step > 0 {
+				s.ClarifyStep[req.ID] = step - 1
+			} else if pendingCount > 1 {
+				s.ClarifyActiveIdx[threadID] = (pendingIdx - 1 + pendingCount) % pendingCount
+			} else {
+				s.ClarifyStep[req.ID] = len(questions) - 1
+			}
+		}
+		onNext = func() {
+			if step < len(questions)-1 {
+				s.ClarifyStep[req.ID] = step + 1
+			} else if pendingCount > 1 {
+				s.ClarifyActiveIdx[threadID] = (pendingIdx + 1) % pendingCount
+			} else {
+				s.ClarifyStep[req.ID] = 0
+			}
+		}
+	} else if pendingCount > 1 {
+		counterIdx = pendingIdx + 1
+		counterTotal = pendingCount
+		onPrev = func() {
+			s.ClarifyActiveIdx[threadID] = (pendingIdx - 1 + pendingCount) % pendingCount
+		}
+		onNext = func() {
+			s.ClarifyActiveIdx[threadID] = (pendingIdx + 1) % pendingCount
+		}
+	}
+
+	cardTitle := nonEmpty(strings.TrimSpace(req.Title), nonEmpty(strings.TrimSpace(q.Prompt), "Clarification needed"))
+	relTime := state.FormatRelativeAgo(c.Now(), req.CreatedAt)
+
+	reqID := req.ID
+	dismissClarify := func() {
+		mygo.Haptics.Selection()
+		resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
+			Decision: "dismiss",
+		})
+	}
+	confirmClarify := func() {
+		if !canConfirm {
+			return
+		}
+		mygo.Haptics.Success()
+		answers := make(map[string][]string, len(questions))
+		for qi, qq := range questions {
+			qqID := qq.ID
+			if qqID == "" {
+				qqID = fmt.Sprintf("q-%d", qi)
+			}
+			dk := reqID + ":" + qqID
+			var vals []string
+			for _, opt := range qq.Options {
+				oid := opt.ID
+				if oid == "" {
+					oid = opt.Label
+				}
+				if s.ClarifySelected[dk][oid] {
+					vals = append(vals, oid)
+				}
+			}
+			if pOther := s.ClarifyOther[dk]; pOther != nil {
+				if other := strings.TrimSpace(*pOther); other != "" && (s.ClarifyUseOther[dk] || len(vals) == 0) {
+					vals = append(vals, other)
+				}
+			}
+			if len(vals) > 0 {
+				answers[qqID] = vals
+			}
+			delete(s.ClarifySelected, dk)
+			delete(s.ClarifyOther, dk)
+			delete(s.ClarifyUseOther, dk)
+		}
+		delete(s.ClarifyStep, reqID)
+		resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+			Decision: "confirm",
+			Answers:  answers,
+		})
+	}
 
 	ui.Column(c.Key("clarify-card-"+req.ID)).
 		FillWidth().
@@ -869,71 +1197,203 @@ func renderClarifyTakeover(c *ui.Context, st *state.AppState, s *Shell, p theme.
 		Gap(10).
 		Radius(16).
 		Background(p.Surface).
-		Border(1, p.Accent.Alpha(0.5)).
+		Border(1, p.Border).
 		Children(func() {
-			ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(p.Text)
-			if req.Description != "" {
-				ui.Text(c, req.Description).FontSize(13).TextColor(p.TextMuted)
+			// 1. Top header bar: "Needs you" + "1/N" | ^ / v cyclers + x dismiss
+			ui.Row(c.Key("m-clarify-hdr-"+req.ID)).
+				FillWidth().
+				AlignItems(ui.Center).
+				Justify(ui.SpaceBetween).
+				Gap(8).
+				Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+						ui.Box(c).Size(6, 6).Radius(3).Background(p.Accent).Shrink(0)
+						ui.Text(c, "Needs you").FontSize(12).FontWeight(500).TextColor(p.TextMuted).SingleLine()
+						ui.Text(c, fmt.Sprintf("%d/%d", counterIdx, counterTotal)).
+							FontSize(12).
+							FontWeight(500).
+							TextColor(p.TextFaint).
+							FontFeatures("tnum").
+							SingleLine()
+					})
+
+					ui.Row(c).AlignItems(ui.Center).Gap(4).Shrink(0).Children(func() {
+						if counterTotal > 1 {
+							ui.Row(c.Key("m-clarify-prev-"+req.ID)).
+								Size(28, 28).
+								Center().
+								Radius(6).
+								Background(p.SurfaceHover).
+								Role(ui.RoleButton).
+								Label("Previous").
+								OnClick(func() {
+									mygo.Haptics.Selection()
+									onPrev()
+								}).
+								Children(func() {
+									ui.Icon(c, mobileChevronUpSVG).Size(12, 12).TextColor(p.TextMuted)
+								})
+
+							ui.Row(c.Key("m-clarify-next-"+req.ID)).
+								Size(28, 28).
+								Center().
+								Radius(6).
+								Background(p.SurfaceHover).
+								Role(ui.RoleButton).
+								Label("Next").
+								OnClick(func() {
+									mygo.Haptics.Selection()
+									onNext()
+								}).
+								Children(func() {
+									ui.Icon(c, mobileChevronDnSVG).Size(12, 12).TextColor(p.TextMuted)
+								})
+						}
+
+						ui.Row(c.Key("m-clarify-close-"+req.ID)).
+							Size(28, 28).
+							Center().
+							Radius(6).
+							Role(ui.RoleButton).
+							Label("Close").
+							OnClick(dismissClarify).
+							Children(func() {
+								theme.Icon(c, "xmark", 12, p.TextMuted)
+							})
+					})
+				})
+
+			// 2. Title + relative timestamp
+			ui.Column(c).FillWidth().Gap(2).Children(func() {
+				ui.Text(c, cardTitle).FontSize(16).FontWeight(600).TextColor(p.Text)
+				ui.Text(c, relTime).FontSize(12).TextColor(p.TextMuted).SingleLine()
+			})
+
+			// 3. Context description + distinct prompt
+			desc := strings.TrimSpace(req.Description)
+			prompt := strings.TrimSpace(q.Prompt)
+			if desc != "" && desc != cardTitle {
+				ui.Text(c, desc).FontSize(13).TextColor(p.TextMuted)
+			}
+			if prompt != "" && prompt != cardTitle && prompt != desc {
+				ui.Text(c, prompt).FontSize(13.5).FontWeight(500).TextColor(p.Text)
 			}
 
-			for qi, q := range req.Questions {
-				qID := q.ID
-				if qID == "" {
-					qID = fmt.Sprintf("q-%d", qi)
-				}
-				draftKey := req.ID + ":" + qID
-				selMap := s.ClarifySelected[draftKey]
-				if selMap == nil {
-					selMap = make(map[string]bool)
-					s.ClarifySelected[draftKey] = selMap
-				}
-
-				ui.Column(c.Key("clarify-q-"+draftKey)).FillWidth().Gap(8).Children(func() {
-					if q.Prompt != "" {
-						ui.Text(c, q.Prompt).FontSize(14).FontWeight(500).TextColor(p.Text)
+			// 4. Lettered option rows ([A], [B], ..., [E] Other)
+			ui.Column(c.Key("clarify-q-"+draftKey)).FillWidth().Gap(6).Children(func() {
+				for idx, opt := range q.Options {
+					o := opt
+					oid := o.ID
+					if oid == "" {
+						oid = o.Label
 					}
-					if len(q.Options) > 0 {
-						ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
-							for _, opt := range q.Options {
-								o := opt
-								chosen := selMap[o.ID]
-								pill := ui.Row(c.Key("clarify-opt-"+draftKey+"-"+o.ID)).
-									MinHeight(44).
-									Padding(10, 14).
-									AlignItems(ui.Center).
-									Radius(10).
-									Role(ui.RoleButton).
-									Label(o.Label).
-									Checked(chosen).
-									OnClick(func() {
-										mygo.Haptics.Selection()
-										if !q.MultiSelect {
-											for k := range selMap {
-												delete(selMap, k)
-											}
-											selMap[o.ID] = true
-										} else {
-											selMap[o.ID] = !selMap[o.ID]
-										}
-									})
-								if chosen {
-									pill.Background(p.AccentSoft).Border(1, p.Accent)
-								} else {
-									pill.Background(p.Canvas).Border(1, p.Border)
+					letter := string(rune('A' + idx%26))
+					chosen := selMap[oid]
+
+					row := ui.Row(c.Key("clarify-opt-"+draftKey+"-"+oid)).
+						FillWidth().
+						MinHeight(44).
+						Padding(8, 10).
+						AlignItems(ui.Center).
+						Gap(10).
+						Radius(10).
+						Role(ui.RoleButton).
+						Label(o.Label).
+						Checked(chosen).
+						OnClick(func() {
+							mygo.Haptics.Selection()
+							if !q.MultiSelect {
+								for k := range selMap {
+									delete(selMap, k)
 								}
-								pill.Children(func() {
-									col := p.Text
-									if chosen {
-										col = p.AccentInk
-									}
-									ui.Text(c, o.Label).FontSize(13).FontWeight(500).TextColor(col)
-								})
+								selMap[oid] = true
+								s.ClarifyUseOther[draftKey] = false
+							} else {
+								selMap[oid] = !selMap[oid]
 							}
 						})
+					if chosen {
+						row.Background(p.AccentSoft).Border(1, p.Accent.Alpha(0.55))
+					} else {
+						row.Background(ui.Transparent).Border(1, p.Border)
 					}
+					row.Children(func() {
+						kcBg := p.SurfaceHover
+						kcFg := p.TextMuted
+						if chosen {
+							kcBg = p.Accent
+							kcFg = p.AccentText
+						}
+						ui.Row(c).
+							Size(24, 24).
+							Center().
+							Radius(5).
+							Background(kcBg).
+							Shrink(0).
+							Children(func() {
+								ui.Text(c, letter).FontSize(12).FontWeight(600).TextColor(kcFg).SingleLine()
+							})
 
-					if q.AllowOther || len(q.Options) == 0 {
-						otherPtr := s.clarifyOtherPtr(draftKey)
+						ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Wrap().Gap(6).Children(func() {
+								ui.Text(c, o.Label).FontSize(14).FontWeight(500).TextColor(p.Text)
+								if o.Recommended {
+									ui.Text(c, "· Recommended").FontSize(12).FontWeight(500).TextColor(p.TextMuted).SingleLine()
+								}
+							})
+							if o.Description != "" {
+								ui.Text(c, o.Description).FontSize(12).TextColor(p.TextMuted).MaxLines(2)
+							}
+						})
+					})
+				}
+
+				if allowOther {
+					otherLetter := string(rune('A' + len(q.Options)%26))
+					otherRow := ui.Row(c.Key("clarify-other-opt-"+draftKey)).
+						FillWidth().
+						MinHeight(44).
+						Padding(8, 10).
+						AlignItems(ui.Center).
+						Gap(10).
+						Radius(10).
+						Role(ui.RoleButton).
+						Label("Other").
+						Checked(useOther).
+						OnClick(func() {
+							mygo.Haptics.Selection()
+							s.ClarifyUseOther[draftKey] = true
+							if !q.MultiSelect {
+								for k := range selMap {
+									delete(selMap, k)
+								}
+							}
+						})
+					if useOther {
+						otherRow.Background(p.AccentSoft).Border(1, p.Accent.Alpha(0.55))
+					} else {
+						otherRow.Background(ui.Transparent).Border(1, p.Border)
+					}
+					otherRow.Children(func() {
+						kcBg := p.SurfaceHover
+						kcFg := p.TextMuted
+						if useOther {
+							kcBg = p.Accent
+							kcFg = p.AccentText
+						}
+						ui.Row(c).
+							Size(24, 24).
+							Center().
+							Radius(5).
+							Background(kcBg).
+							Shrink(0).
+							Children(func() {
+								ui.Text(c, otherLetter).FontSize(12).FontWeight(600).TextColor(kcFg).SingleLine()
+							})
+						ui.Text(c, "Other").FontSize(14).FontWeight(500).TextColor(p.Text)
+					})
+
+					if useOther {
 						ui.TextInput(c.Key("clarify-other-"+draftKey), otherPtr).
 							FillWidth().
 							MinHeight(44).
@@ -942,76 +1402,68 @@ func renderClarifyTakeover(c *ui.Context, st *state.AppState, s *Shell, p theme.
 							Background(p.Canvas).
 							Border(1, p.Border).
 							FontSize(14).
-							Placeholder("Write an answer…").
-							Label("Answer " + q.Prompt)
+							Placeholder("Type a custom answer…").
+							Label("Other answer")
 					}
-				})
-			}
+				}
+			})
 
-			ui.Row(c).FillWidth().Gap(8).Children(func() {
-				reqID := req.ID
-				ui.Row(c.Key("clarify-send-"+reqID)).
-					Grow(1).
-					Basis(0).
-					MinHeight(44).
-					Center().
-					Radius(10).
-					Background(p.Accent).
-					Role(ui.RoleButton).
-					Label("Send answer").
-					OnClick(func() {
-						mygo.Haptics.Success()
-						answers := make(map[string][]string, len(req.Questions))
-						for qi, q := range req.Questions {
-							qID := q.ID
-							if qID == "" {
-								qID = fmt.Sprintf("q-%d", qi)
-							}
-							draftKey := reqID + ":" + qID
-							var vals []string
-							for _, opt := range q.Options {
-								if s.ClarifySelected[draftKey][opt.ID] {
-									vals = append(vals, opt.ID)
-								}
-							}
-							if pOther := s.ClarifyOther[draftKey]; pOther != nil {
-								if other := strings.TrimSpace(*pOther); other != "" {
-									vals = append(vals, other)
-								}
-							}
-							if len(vals) > 0 {
-								answers[qID] = vals
-							}
-							delete(s.ClarifySelected, draftKey)
-							delete(s.ClarifyOther, draftKey)
-						}
-						resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
-							Decision: "submit",
-							Answers:  answers,
-						})
-					}).
-					Children(func() {
-						ui.Text(c, "Send answer").FontSize(13).FontWeight(600).TextColor(p.AccentText)
-					})
-
+			// 5. Right-aligned footer: Dismiss + Confirm
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.End).Gap(8).Children(func() {
 				ui.Row(c.Key("clarify-dismiss-"+reqID)).
 					MinWidth(84).
-					MinHeight(44).
-					PaddingX(12).
+					MinHeight(40).
+					Padding(0, 14).
 					Center().
-					Radius(10).
+					Radius(theme.PillRadius).
 					Background(p.SurfaceHover).
-					Border(1, p.Border).
 					Role(ui.RoleButton).
 					Label("Dismiss").
-					OnClick(func() {
-						resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
-							Decision: "later",
-						})
-					}).
+					OnClick(dismissClarify).
 					Children(func() {
-						ui.Text(c, "Dismiss").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
+						ui.Text(c, "Dismiss").FontSize(13).FontWeight(500).TextColor(p.TextMuted).SingleLine()
 					})
+
+				if step < len(questions)-1 {
+					nextBtn := ui.Row(c.Key("clarify-step-next-"+reqID)).
+						MinWidth(92).
+						MinHeight(40).
+						Padding(0, 18).
+						Center().
+						Radius(theme.PillRadius).
+						Background(p.Accent).
+						Role(ui.RoleButton).
+						Label("Next question")
+					if !canConfirm {
+						nextBtn.Disabled(true).Opacity(0.45)
+					}
+					nextBtn.OnClick(func() {
+						if canConfirm {
+							mygo.Haptics.Selection()
+							s.ClarifyStep[reqID] = step + 1
+						}
+					})
+					nextBtn.Children(func() {
+						ui.Text(c, "Next").FontSize(13).FontWeight(600).TextColor(p.AccentText).SingleLine()
+					})
+				} else {
+					confirmBtn := ui.Row(c.Key("clarify-confirm-"+reqID)).
+						MinWidth(96).
+						MinHeight(40).
+						Padding(0, 18).
+						Center().
+						Radius(theme.PillRadius).
+						Background(p.Accent).
+						Role(ui.RoleButton).
+						Label("Confirm")
+					if !canConfirm {
+						confirmBtn.Disabled(true).Opacity(0.45)
+					}
+					confirmBtn.OnClick(confirmClarify)
+					confirmBtn.Children(func() {
+						ui.Text(c, "Confirm").FontSize(13).FontWeight(600).TextColor(p.AccentText).SingleLine()
+					})
+				}
 			})
 		})
 }
