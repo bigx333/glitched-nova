@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -1272,10 +1273,12 @@ func TestBootstrapNovadRoundtrip(t *testing.T) {
 	if got := entries[".novad-version"]; string(got.body) != expectedFP || got.mode != 0o644 {
 		t.Fatalf("uploaded .novad-version entry mismatch: mode=%o body=%q want=%q", got.mode, string(got.body), expectedFP)
 	}
-	// Verify launch command included --data-dir, --listen, MYGO_NATIVE_SQLITECORE, Detached=true, and NOVA_REMOTE_TOKEN env.
+	// Verify launch command included PATH export, /run/nova-host-auth sync, --data-dir, --listen, MYGO_NATIVE_SQLITECORE, Detached=true, and NOVA_REMOTE_TOKEN env.
 	foundLaunch := false
 	for _, call := range mock.execCalls {
 		if call.Detached &&
+			strings.Contains(call.Command, `export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"`) &&
+			strings.Contains(call.Command, "/run/nova-host-auth") &&
 			strings.Contains(call.Command, "--data-dir") &&
 			strings.Contains(call.Command, "--listen '0.0.0.0:27480'") &&
 			strings.Contains(call.Command, "MYGO_NATIVE_SQLITECORE") &&
@@ -1867,15 +1870,31 @@ func TestDockerEnsureBaseImageBuildAndReuse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expectedTag := fmt.Sprintf("glitched-nova-sandbox:ubuntu-24.04-arm64-%s", fp)
+	expectedTag := fmt.Sprintf("glitched-nova-sandbox:ubuntu-24.04-%s-arm64-%s", dockerBaseEnvRecipeVersion, fp)
+
+	// Populate host secrets and host auth directories to prove EnsureBaseImage NEVER leaks them.
+	fakeHostHome := t.TempDir()
+	for _, d := range []string{".codex", ".claude", ".gemini"} {
+		if err := os.MkdirAll(filepath.Join(fakeHostHome, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(fakeHostHome, ".claude.json"), []byte(`{"oauthAccount":"secret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-secret-must-not-bake")
+	t.Setenv("OPENAI_API_KEY", "sk-openai-secret-must-not-bake")
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-secret-must-not-bake")
 
 	var (
-		mu             sync.Mutex
-		images         = map[string]string{"ubuntu:24.04": "arm64"}
-		builderCreated int
-		builderDeleted int
-		commitCount    int
-		uploadedCount  int
+		mu               sync.Mutex
+		images           = map[string]string{"ubuntu:24.04": "arm64"}
+		builderCreated   int
+		builderDeleted   int
+		commitCount      int
+		uploadedCount    int
+		sawToolchainPrep bool
+		sawBundleInstall bool
 	)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1901,6 +1920,12 @@ func TestDockerEnsureBaseImageBuildAndReuse(t *testing.T) {
 			if req.Labels[LabelManaged] == "true" {
 				t.Errorf("builder container must not carry LabelManaged")
 			}
+			if len(req.HostConfig.Binds) > 0 {
+				t.Errorf("builder container must never receive host binds: %v", req.HostConfig.Binds)
+			}
+			if len(req.Env) > 0 {
+				t.Errorf("builder container must never receive host/secret env vars: %v", req.Env)
+			}
 			mu.Lock()
 			builderCreated++
 			id := fmt.Sprintf("builder_%d", builderCreated)
@@ -1920,11 +1945,33 @@ func TestDockerEnsureBaseImageBuildAndReuse(t *testing.T) {
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/exec"):
 			var req dockerExecCreateRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
-			for _, part := range req.Cmd {
-				if strings.Contains(part, "remote-token") {
-					t.Errorf("base image builder must never write remote-token: %v", req.Cmd)
+			joined := strings.Join(req.Cmd, " ")
+			if strings.Contains(joined, "remote-token") ||
+				strings.Contains(joined, "sk-ant-secret") ||
+				strings.Contains(joined, "sk-openai-secret") ||
+				strings.Contains(joined, "oauth-secret") {
+				t.Errorf("base image builder must never write remote-token or secrets: %v", req.Cmd)
+			}
+			for _, kv := range req.Env {
+				for _, secretKey := range dockerForwardedHostEnvVars {
+					if strings.HasPrefix(kv, secretKey+"=") {
+						t.Errorf("base image builder exec must not receive %s", secretKey)
+					}
 				}
 			}
+			mu.Lock()
+			if strings.Contains(joined, "apt-get") &&
+				strings.Contains(joined, "@anthropic-ai/claude-code") &&
+				strings.Contains(joined, "@openai/codex") &&
+				strings.Contains(joined, "git --version") &&
+				strings.Contains(joined, "claude --version") &&
+				strings.Contains(joined, "codex --version") {
+				sawToolchainPrep = true
+			}
+			if strings.Contains(joined, "tar -xzf") {
+				sawBundleInstall = true
+			}
+			mu.Unlock()
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec_b1"})
 
@@ -1956,7 +2003,12 @@ func TestDockerEnsureBaseImageBuildAndReuse(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	adapter := &DockerAdapter{SocketPath: srv.URL, HTTPClient: srv.Client()}
+	adapter := &DockerAdapter{
+		SocketPath:                 srv.URL,
+		HTTPClient:                 srv.Client(),
+		AllowHostAuthMountsInTests: true,
+		HostHomeDir:                fakeHostHome,
+	}
 	ctx := context.Background()
 
 	// Concurrent calls must serialize on the per-tag lock and build only once.
@@ -1987,6 +2039,9 @@ func TestDockerEnsureBaseImageBuildAndReuse(t *testing.T) {
 	defer mu.Unlock()
 	if builderCreated != 1 || builderDeleted != 1 || commitCount != 1 || uploadedCount != 1 {
 		t.Fatalf("expected single build & cleanup: created=%d deleted=%d commits=%d uploads=%d", builderCreated, builderDeleted, commitCount, uploadedCount)
+	}
+	if !sawToolchainPrep || !sawBundleInstall {
+		t.Fatalf("expected both toolchain prep and novad bundle install inside builder: toolchain=%v bundle=%v", sawToolchainPrep, sawBundleInstall)
 	}
 }
 
@@ -2179,7 +2234,7 @@ func TestRegistryCreatePrebakedBaseEnvAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expectedDockerTag := fmt.Sprintf("glitched-nova-sandbox:ubuntu-24.04-amd64-%s", fp)
+	expectedDockerTag := fmt.Sprintf("glitched-nova-sandbox:ubuntu-24.04-%s-amd64-%s", dockerBaseEnvRecipeVersion, fp)
 	expectedBoatSnap := sanitizeBoatSnapshotName("nova-base-" + fp)
 
 	// 1. Docker Registry.Create reuses pre-baked image when params.Image == "".
@@ -2302,4 +2357,221 @@ func TestRegistryCreatePrebakedBaseEnvAndFallback(t *testing.T) {
 		t.Fatalf("unexpected boat from fields: %v", boatFromField)
 	}
 	boatMu.Unlock()
+}
+
+func TestDockerCreateForwardsEnvAndHostAuthBinds(t *testing.T) {
+	hostHome := t.TempDir()
+	// Create .codex dir, .claude dir, .claude.json file, and a wrong-type .gemini file (must be skipped since expectDir=true).
+	if err := os.MkdirAll(filepath.Join(hostHome, ".codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(hostHome, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hostHome, ".claude.json"), []byte(`{"ok":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hostHome, ".gemini"), []byte("not-a-dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-host")
+	t.Setenv("OPENAI_API_KEY", "sk-openai-host")
+	t.Setenv("GEMINI_API_KEY", "gem-host")
+	t.Setenv("GOOGLE_API_KEY", "")
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-host")
+
+	var (
+		mu       sync.Mutex
+		requests []dockerCreateRequest
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/"+dockerAPIVersion+"/containers/create":
+			var req dockerCreateRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			requests = append(requests, req)
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "ctr_auth_1"})
+		case r.Method == http.MethodPost && r.URL.Path == "/"+dockerAPIVersion+"/containers/ctr_auth_1/start":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/"+dockerAPIVersion+"/containers/ctr_auth_1/json":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id": "ctr_auth_1", "Name": "/auth-box", "Platform": "linux",
+				"State":  map[string]any{"Status": "running"},
+				"Config": map[string]any{"Image": "ubuntu:24.04"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+
+	// 1. Default under `go test`: host auth binds are skipped, host env vars forwarded (except caller overrides).
+	isolatedAdapter := &DockerAdapter{
+		SocketPath:  srv.URL,
+		HTTPClient:  srv.Client(),
+		HostHomeDir: hostHome,
+	}
+	if _, err := isolatedAdapter.Create(ctx, nil, protocol.SandboxCreateParams{
+		Name: "auth-1",
+		Env: map[string]string{
+			"OPENAI_API_KEY": "sk-openai-override",
+			"CUSTOM_VAR":     "yes",
+		},
+	}); err != nil {
+		t.Fatalf("Create (isolated test default): %v", err)
+	}
+
+	// 2. Opted in: read-only host auth binds are mounted for existing matching paths only.
+	mountedAdapter := &DockerAdapter{
+		SocketPath:                 srv.URL,
+		HTTPClient:                 srv.Client(),
+		AllowHostAuthMountsInTests: true,
+		HostHomeDir:                hostHome,
+	}
+	if _, err := mountedAdapter.Create(ctx, nil, protocol.SandboxCreateParams{Name: "auth-2"}); err != nil {
+		t.Fatalf("Create (with host auth mounts): %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) != 2 {
+		t.Fatalf("expected 2 create requests, got %d", len(requests))
+	}
+
+	// Check request 1: no binds, env forwarding preserves caller override and omits empty GOOGLE_API_KEY.
+	req1 := requests[0]
+	if len(req1.HostConfig.Binds) != 0 {
+		t.Fatalf("expected 0 host auth binds in isolated test mode, got %v", req1.HostConfig.Binds)
+	}
+	env1 := make(map[string]string, len(req1.Env))
+	for _, kv := range req1.Env {
+		k, v, _ := strings.Cut(kv, "=")
+		env1[k] = v
+	}
+	if env1["ANTHROPIC_API_KEY"] != "sk-ant-host" ||
+		env1["OPENAI_API_KEY"] != "sk-openai-override" ||
+		env1["GEMINI_API_KEY"] != "gem-host" ||
+		env1["CLAUDE_CODE_OAUTH_TOKEN"] != "oauth-host" ||
+		env1["CUSTOM_VAR"] != "yes" {
+		t.Fatalf("unexpected forwarded env: %#v", env1)
+	}
+	if _, hasGoogle := env1["GOOGLE_API_KEY"]; hasGoogle {
+		t.Fatalf("expected empty GOOGLE_API_KEY not to be forwarded: %#v", env1)
+	}
+
+	// Check request 2: exact read-only mounts for .codex, .claude, .claude.json (not wrong-type .gemini).
+	req2 := requests[1]
+	wantBinds := map[string]bool{
+		filepath.Join(hostHome, ".codex") + ":/run/nova-host-auth/codex:ro":             true,
+		filepath.Join(hostHome, ".claude") + ":/run/nova-host-auth/claude:ro":           true,
+		filepath.Join(hostHome, ".claude.json") + ":/run/nova-host-auth/claude.json:ro": true,
+	}
+	if len(req2.HostConfig.Binds) != len(wantBinds) {
+		t.Fatalf("unexpected host auth binds (%d): %v", len(req2.HostConfig.Binds), req2.HostConfig.Binds)
+	}
+	for _, b := range req2.HostConfig.Binds {
+		if !wantBinds[b] {
+			t.Fatalf("unexpected bind mount %q in %v", b, req2.HostConfig.Binds)
+		}
+	}
+}
+
+func TestHostAuthSyncShellSnippetCopiesAuthOnlyWith0600(t *testing.T) {
+	// Verify POSIX /bin/sh syntax of both scripts and test hostAuthSyncShellSnippet behavior.
+	for name, script := range map[string]string{
+		"dockerBaseToolchainPrepScript": dockerBaseToolchainPrepScript,
+		"hostAuthSyncShellSnippet":      hostAuthSyncShellSnippet,
+	} {
+		cmd := exec.Command("/bin/sh", "-n", "-c", script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s failed /bin/sh -n syntax check: %v: %s", name, err, string(out))
+		}
+	}
+
+	root := t.TempDir()
+	fakeMount := filepath.Join(root, "mount")
+	fakeHome := filepath.Join(root, "home")
+	for _, dir := range []string{
+		filepath.Join(fakeMount, "codex"),
+		filepath.Join(fakeMount, "claude"),
+		filepath.Join(fakeMount, "gemini"),
+		filepath.Join(fakeHome, ".codex"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Populate mount with auth files (loose 0644 perms) + non-auth files that must NOT be copied.
+	mustWrite := func(p, body string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(filepath.Join(fakeMount, "codex", "auth.json"), `{"token":"codex-new"}`)
+	mustWrite(filepath.Join(fakeMount, "codex", "config.toml"), `model = "gpt-5.3-codex"`)
+	mustWrite(filepath.Join(fakeMount, "codex", "history.jsonl"), `{"secret":"do-not-copy"}`)
+	mustWrite(filepath.Join(fakeMount, "claude", ".credentials.json"), `{"claudeAiOauth":"tok"}`)
+	mustWrite(filepath.Join(fakeMount, "claude", "settings.json"), `{"model":"sonnet"}`)
+	mustWrite(filepath.Join(fakeMount, "claude", "transcripts.jsonl"), `skip`)
+	mustWrite(filepath.Join(fakeMount, "claude.json"), `{"hasCompletedOnboarding":true}`)
+	mustWrite(filepath.Join(fakeMount, "gemini", "oauth_creds.json"), `{"access_token":"gem"}`)
+	// Pre-existing target file must NOT be overwritten.
+	mustWrite(filepath.Join(fakeHome, ".codex", "config.toml"), `model = "container-local"`)
+
+	rewritten := strings.ReplaceAll(hostAuthSyncShellSnippet, "/run/nova-host-auth", fakeMount)
+	cmd := exec.Command("/bin/sh", "-c", "umask 077 && "+rewritten)
+	cmd.Env = []string{"HOME=" + fakeHome, "PATH=/usr/bin:/bin"}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("hostAuthSyncShellSnippet execution failed: %v: %s", err, string(out))
+	}
+	if strings.TrimSpace(string(out)) != "" {
+		t.Fatalf("hostAuthSyncShellSnippet must not print secret values or noise, got: %q", string(out))
+	}
+
+	assertCopied := func(rel, wantBody string) {
+		t.Helper()
+		p := filepath.Join(fakeHome, rel)
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("expected copied file %s: %v", rel, err)
+		}
+		if string(raw) != wantBody {
+			t.Fatalf("file %s content=%q want=%q", rel, string(raw), wantBody)
+		}
+		st, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := st.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("file %s perm=%o want=0600", rel, perm)
+		}
+	}
+	assertCopied(filepath.Join(".codex", "auth.json"), `{"token":"codex-new"}`)
+	assertCopied(filepath.Join(".claude", ".credentials.json"), `{"claudeAiOauth":"tok"}`)
+	assertCopied(filepath.Join(".claude", "settings.json"), `{"model":"sonnet"}`)
+	assertCopied(".claude.json", `{"hasCompletedOnboarding":true}`)
+	assertCopied(filepath.Join(".gemini", "oauth_creds.json"), `{"access_token":"gem"}`)
+
+	// Pre-existing config.toml must stay untouched.
+	if raw, err := os.ReadFile(filepath.Join(fakeHome, ".codex", "config.toml")); err != nil || string(raw) != `model = "container-local"` {
+		t.Fatalf("expected pre-existing config.toml to be preserved, got %q err=%v", string(raw), err)
+	}
+	// Non-auth files must NOT be copied.
+	for _, skipped := range []string{
+		filepath.Join(fakeHome, ".codex", "history.jsonl"),
+		filepath.Join(fakeHome, ".claude", "transcripts.jsonl"),
+	} {
+		if _, err := os.Stat(skipped); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected non-auth file %s not to be copied (err=%v)", skipped, err)
+		}
+	}
 }

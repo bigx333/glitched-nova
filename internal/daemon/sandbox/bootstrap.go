@@ -35,6 +35,38 @@ const (
 	base64ChunkLength    = 48 * 1024 // stays safely below POSIX ARG_MAX
 
 	sqlitecoreMaxDownloadBytes = 64 << 20 // 64 MiB safety cap
+
+	// remoteNovadLaunchPath guarantees novad and its child agent CLIs find tools
+	// in ~/.local/bin, /usr/local/bin, /usr/bin, and /bin across Docker and cloud VMs.
+	remoteNovadLaunchPath = `$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH`
+
+	// hostAuthSyncShellSnippet copies only CLI auth/config files (never transcripts
+	// or caches) from a read-only /run/nova-host-auth mount into $HOME with 0600
+	// permissions when not already present, without modifying the mount or logging
+	// any secret values.
+	hostAuthSyncShellSnippet = `if [ -d /run/nova-host-auth ]; then ` +
+		`if [ -d /run/nova-host-auth/codex ]; then ` +
+		`mkdir -p "$HOME/.codex" && chmod 700 "$HOME/.codex"; ` +
+		`for f in auth.json config.toml credentials.json; do ` +
+		`if [ -f "/run/nova-host-auth/codex/$f" ] && [ ! -e "$HOME/.codex/$f" ]; then ` +
+		`(cp "/run/nova-host-auth/codex/$f" "$HOME/.codex/$f" && chmod 600 "$HOME/.codex/$f") || true; ` +
+		`fi; done; fi; ` +
+		`if [ -d /run/nova-host-auth/claude ]; then ` +
+		`mkdir -p "$HOME/.claude" && chmod 700 "$HOME/.claude"; ` +
+		`for f in .credentials.json credentials.json settings.json settings.local.json; do ` +
+		`if [ -f "/run/nova-host-auth/claude/$f" ] && [ ! -e "$HOME/.claude/$f" ]; then ` +
+		`(cp "/run/nova-host-auth/claude/$f" "$HOME/.claude/$f" && chmod 600 "$HOME/.claude/$f") || true; ` +
+		`fi; done; fi; ` +
+		`if [ -f /run/nova-host-auth/claude.json ] && [ ! -e "$HOME/.claude.json" ]; then ` +
+		`(cp /run/nova-host-auth/claude.json "$HOME/.claude.json" && chmod 600 "$HOME/.claude.json") || true; ` +
+		`fi; ` +
+		`if [ -d /run/nova-host-auth/gemini ]; then ` +
+		`mkdir -p "$HOME/.gemini" && chmod 700 "$HOME/.gemini"; ` +
+		`for f in oauth_creds.json settings.json google_accounts.json credentials.json; do ` +
+		`if [ -f "/run/nova-host-auth/gemini/$f" ] && [ ! -e "$HOME/.gemini/$f" ]; then ` +
+		`(cp "/run/nova-host-auth/gemini/$f" "$HOME/.gemini/$f" && chmod 600 "$HOME/.gemini/$f") || true; ` +
+		`fi; done; fi; ` +
+		`fi`
 )
 
 type sqlitecoreReleaseSpec struct {
@@ -151,20 +183,24 @@ func BootstrapNovad(
 		listenAddr = fmt.Sprintf("127.0.0.1:%d", port)
 	}
 
-	// 5. Write 0600 remote-token file and launch novad detached with NOVA_REMOTE_TOKEN
+	// 5. Export PATH, write 0600 remote-token file, copy any read-only host auth
+	// config files into $HOME (0600), and launch novad detached with NOVA_REMOTE_TOKEN
 	// and MYGO_NATIVE_SQLITECORE pointing to the sibling libSqlitecore.so.
 	tokenB64 := base64.StdEncoding.EncodeToString([]byte(remoteToken))
 	launchCmd := fmt.Sprintf(
-		`mkdir -p %s && umask 077 && printf '%%s' %s | base64 -d > %s/remote-token && chmod 600 %s/remote-token && `+
-			`{ NOVAD_BIN=%s; [ -x "$NOVAD_BIN" ] || NOVAD_BIN="$(command -v novad 2>/dev/null || echo %s)"; `+
+		`export PATH="%s" && `+
+			`mkdir -p %s && umask 077 && printf '%%s' %s | base64 -d > %s/remote-token && chmod 600 %s/remote-token && `+
+			`{ %s; NOVAD_BIN=%s; [ -x "$NOVAD_BIN" ] || NOVAD_BIN="$(command -v novad 2>/dev/null || echo %s)"; `+
 			`NOVAD_DIR="$(dirname "$NOVAD_BIN")"; `+
 			`if [ -f "$NOVAD_DIR/libSqlitecore.so" ]; then export MYGO_NATIVE_SQLITECORE="$NOVAD_DIR/libSqlitecore.so" LD_LIBRARY_PATH="$NOVAD_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi; `+
 			`(pkill -f '[n]ovad daemon' 2>/dev/null || true); `+
 			`nohup "$NOVAD_BIN" daemon --data-dir %s --listen %s --remote-token-file %s/remote-token >%s/novad.log 2>&1 </dev/null & }`,
+		remoteNovadLaunchPath,
 		remoteNovadData,
 		shellQuote(tokenB64),
 		remoteNovadData,
 		remoteNovadData,
+		hostAuthSyncShellSnippet,
 		remoteNovadPath,
 		remoteNovadPath,
 		remoteNovadData,

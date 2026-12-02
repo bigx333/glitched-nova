@@ -23,7 +23,7 @@ func TestDockerLiveBootstrapNovadWithSqlitecore(t *testing.T) {
 		t.Skipf("skipping live Docker test: local Docker socket unavailable (%v)", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
 	arch := adapter.detectDaemonArch(ctx, nil)
@@ -37,10 +37,26 @@ func TestDockerLiveBootstrapNovadWithSqlitecore(t *testing.T) {
 	}
 	t.Setenv("NOVA_LINUX_SQLITECORE_LIB", sqlitePath)
 
+	fp, err := computeBundleFingerprintFiles(novadPath, sqlitePath)
+	if err != nil {
+		t.Fatalf("computeBundleFingerprintFiles: %v", err)
+	}
+
+	// Build or reuse the real v2 pre-baked base image (with git, Node, claude, codex, novad, libSqlitecore.so).
+	baseTag, err := adapter.EnsureBaseImage(ctx, nil, defaultDockerImage, novadPath, sqlitePath, fp)
+	if err != nil {
+		t.Fatalf("DockerAdapter.EnsureBaseImage: %v", err)
+	}
+	if !strings.Contains(baseTag, "-"+dockerBaseEnvRecipeVersion+"-") {
+		t.Fatalf("expected base image tag to contain recipe version -%s-, got %q", dockerBaseEnvRecipeVersion, baseTag)
+	}
+	t.Logf("using Docker v2 base image: %s", baseTag)
+
 	containerName := fmt.Sprintf("nova-live-test-%s", randomHex(4))
 	inst, err := adapter.Create(ctx, nil, protocol.SandboxCreateParams{
-		Name: containerName,
-		Size: "small",
+		Name:  containerName,
+		Image: baseTag,
+		Size:  "small",
 	})
 	if err != nil {
 		t.Fatalf("DockerAdapter.Create: %v", err)
@@ -90,5 +106,25 @@ func TestDockerLiveBootstrapNovadWithSqlitecore(t *testing.T) {
 	})
 	if err != nil || checkRes.ExitCode != 0 {
 		t.Fatalf("expected novad bundle files inside container: res=%+v err=%v", checkRes, err)
+	}
+
+	// Verify git, claude, and codex CLIs are installed and runnable inside the v2 container.
+	for _, tc := range []struct {
+		name string
+		cmd  string
+	}{
+		{name: "git", cmd: `export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"; git --version`},
+		{name: "claude", cmd: `export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"; claude --version`},
+		{name: "codex", cmd: `export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"; codex --version`},
+	} {
+		res, err := adapter.Exec(ctx, nil, inst.ID, protocol.SandboxExecParams{
+			Command:        tc.cmd,
+			TimeoutSeconds: 20,
+		})
+		if err != nil || res.ExitCode != 0 || strings.TrimSpace(res.Stdout) == "" {
+			t.Fatalf("%s --version failed inside v2 container: exit=%d stdout=%q stderr=%q err=%v",
+				tc.name, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr), err)
+		}
+		t.Logf("%s version inside container: %s", tc.name, strings.TrimSpace(res.Stdout))
 	}
 }

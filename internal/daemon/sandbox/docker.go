@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -19,16 +20,92 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"glitched-nova/internal/protocol"
 )
 
 const (
-	dockerAPIVersion    = "v1.47"
-	defaultDockerImage  = "ubuntu:24.04"
-	dockerBaseImageRepo = "glitched-nova-sandbox"
+	dockerAPIVersion           = "v1.47"
+	defaultDockerImage         = "ubuntu:24.04"
+	dockerBaseImageRepo        = "glitched-nova-sandbox"
+	dockerBaseEnvRecipeVersion = "v2"
+	dockerHostAuthMountRoot    = "/run/nova-host-auth"
 )
+
+var dockerForwardedHostEnvVars = []string{
+	"ANTHROPIC_API_KEY",
+	"OPENAI_API_KEY",
+	"GEMINI_API_KEY",
+	"GOOGLE_API_KEY",
+	"CLAUDE_CODE_OAUTH_TOKEN",
+}
+
+type hostAuthBindSpec struct {
+	relHostPath   string
+	containerPath string
+	expectDir     bool
+}
+
+var dockerHostAuthBindSpecs = []hostAuthBindSpec{
+	{relHostPath: ".codex", containerPath: dockerHostAuthMountRoot + "/codex", expectDir: true},
+	{relHostPath: ".claude", containerPath: dockerHostAuthMountRoot + "/claude", expectDir: true},
+	{relHostPath: ".claude.json", containerPath: dockerHostAuthMountRoot + "/claude.json", expectDir: false},
+	{relHostPath: ".gemini", containerPath: dockerHostAuthMountRoot + "/gemini", expectDir: true},
+}
+
+// dockerBaseToolchainPrepScript installs the base Linux development toolchain,
+// Node.js (>=20, preferring Node 22 LTS via NodeSource with distro fallback),
+// and the Claude Code (@anthropic-ai/claude-code) and Codex (@openai/codex)
+// CLIs inside the temporary EnsureBaseImage builder container before commit.
+//
+// Antigravity CLI (agy) has no public Linux package repository (it is
+// distributed via a host/desktop auto-updater rather than npm/apt), so Linux
+// Docker sandbox base images pre-install claude and codex.
+//
+// Individual agent CLI npm installs and --version probes emit non-fatal warnings
+// on offline or restricted networks so base toolchain prep still completes,
+// while standard online builds install and verify git, claude, and codex.
+const dockerBaseToolchainPrepScript = `set -e
+export DEBIAN_FRONTEND=noninteractive
+export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+if command -v apt-get >/dev/null 2>&1; then
+  apt-get update
+  apt-get install -y --no-install-recommends \
+    ca-certificates curl git openssh-client bash procps ripgrep jq python3 gnupg xz-utils
+  NODE_MAJOR="$(node -p 'parseInt(process.versions.node,10)' 2>/dev/null || echo 0)"
+  if [ "${NODE_MAJOR:-0}" -lt 20 ]; then
+    NS_SCRIPT="/tmp/nodesource-setup-22.sh"
+    if curl -fsSL https://deb.nodesource.com/setup_22.x -o "$NS_SCRIPT" && bash "$NS_SCRIPT"; then
+      apt-get install -y --no-install-recommends nodejs
+    else
+      echo "WARN: NodeSource Node 22 setup failed, falling back to distro nodejs/npm" >&2
+      apt-get install -y --no-install-recommends nodejs npm
+    fi
+    rm -f "$NS_SCRIPT"
+  fi
+  rm -rf /var/lib/apt/lists/*
+fi
+git --version
+if command -v npm >/dev/null 2>&1; then
+  npm install -g --no-audit --no-fund @anthropic-ai/claude-code || echo "WARN: failed to install @anthropic-ai/claude-code" >&2
+  npm install -g --no-audit --no-fund @openai/codex || echo "WARN: failed to install @openai/codex" >&2
+  npm cache clean --force >/dev/null 2>&1 || true
+else
+  echo "WARN: npm not found; skipping agent CLI installation" >&2
+fi
+if command -v claude >/dev/null 2>&1; then
+  claude --version || echo "WARN: claude --version failed" >&2
+else
+  echo "WARN: claude binary not found after install" >&2
+fi
+if command -v codex >/dev/null 2>&1; then
+  codex --version || echo "WARN: codex --version failed" >&2
+else
+  echo "WARN: codex binary not found after install" >&2
+fi
+`
 
 // DockerAdapter implements Adapter and FileUploader against Docker Engine API v1.47
 // over a local Unix socket (Docker Desktop, OrbStack, Colima, Podman) or DOCKER_HOST
@@ -36,6 +113,12 @@ const (
 type DockerAdapter struct {
 	SocketPath string
 	HTTPClient *http.Client
+
+	// AllowHostAuthMountsInTests opts in to mounting local host CLI auth files
+	// read-only under /run/nova-host-auth during `go test` runs.
+	AllowHostAuthMountsInTests bool
+	// HostHomeDir overrides os.UserHomeDir when resolving host CLI auth mounts (used in tests).
+	HostHomeDir string
 
 	buildMu    sync.Mutex
 	buildLocks map[string]*sync.Mutex
@@ -172,9 +255,20 @@ func (a *DockerAdapter) Create(ctx context.Context, creds map[string]string, par
 	}
 
 	var envList []string
+	seenEnv := make(map[string]struct{}, len(params.Env)+len(dockerForwardedHostEnvVars))
 	for k, v := range params.Env {
 		if isValidEnvKey(k) {
 			envList = append(envList, k+"="+v)
+			seenEnv[k] = struct{}{}
+		}
+	}
+	for _, k := range dockerForwardedHostEnvVars {
+		if _, exists := seenEnv[k]; exists {
+			continue
+		}
+		if v := os.Getenv(k); strings.TrimSpace(v) != "" {
+			envList = append(envList, k+"="+v)
+			seenEnv[k] = struct{}{}
 		}
 	}
 
@@ -182,6 +276,11 @@ func (a *DockerAdapter) Create(ctx context.Context, creds map[string]string, par
 		PortBindings: map[string][]dockerPortBinding{
 			portKey: {{HostIP: "127.0.0.1", HostPort: "0"}},
 		},
+	}
+	if !testing.Testing() || a.AllowHostAuthMountsInTests {
+		if binds := a.resolveHostAuthBinds(); len(binds) > 0 {
+			hostCfg.Binds = binds
+		}
 	}
 	switch strings.ToLower(strings.TrimSpace(params.Size)) {
 	case "small":
@@ -467,7 +566,13 @@ func (a *DockerAdapter) Exec(ctx context.Context, creds map[string]string, id st
 		return protocol.SandboxExecResult{}, err
 	}
 	startReq.Header.Set("Content-Type", "application/json")
-	startResp, err := client.Do(startReq)
+	execClient := client
+	if params.TimeoutSeconds > 0 {
+		// Let execCtx's explicit TimeoutSeconds govern long-running commands (such as
+		// apt-get/npm during base image prep) instead of client's default 60s HTTP timeout.
+		execClient = &http.Client{Transport: pickHTTPClient(client).Transport}
+	}
+	startResp, err := execClient.Do(startReq)
 	if err != nil {
 		if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
 			return protocol.SandboxExecResult{ExitCode: 124, TimedOut: true, CommandID: createResp.ID}, nil
@@ -590,8 +695,9 @@ func (a *DockerAdapter) UploadFile(ctx context.Context, creds map[string]string,
 }
 
 // EnsureBaseImage guarantees that a clean, credential-free Docker image tagged
-// `glitched-nova-sandbox:<sanitizedBase>-<arch>-<fingerprint>` exists locally
-// with the novad + libSqlitecore.so + .novad-version bundle pre-installed.
+// `glitched-nova-sandbox:<sanitizedBase>-<recipeVersion>-<arch>-<fingerprint>`
+// exists locally with the base Linux toolchain (git, curl, Node, claude, codex)
+// and the novad + libSqlitecore.so + .novad-version bundle pre-installed.
 func (a *DockerAdapter) EnsureBaseImage(
 	ctx context.Context,
 	creds map[string]string,
@@ -678,6 +784,9 @@ func (a *DockerAdapter) EnsureBaseImage(
 		ID:         builderID,
 		ProviderID: a.ID(),
 		Arch:       arch,
+	}
+	if err := a.prepareDockerBaseToolchain(ctx, creds, builderID); err != nil {
+		return "", fmt.Errorf("prepare toolchain in base image builder: %w", err)
 	}
 	if err := InstallNovadBundle(ctx, a, creds, builderInst, novadPath, sqlitePath, fingerprint); err != nil {
 		return "", fmt.Errorf("install novad bundle in base image builder: %w", err)
@@ -857,12 +966,68 @@ func splitDockerImageRef(image string) (repo, tag string) {
 	return image, "latest"
 }
 
+func (a *DockerAdapter) prepareDockerBaseToolchain(ctx context.Context, creds map[string]string, builderID string) error {
+	res, err := a.Exec(ctx, creds, builderID, protocol.SandboxExecParams{
+		Command:        dockerBaseToolchainPrepScript,
+		TimeoutSeconds: 300,
+	})
+	if err != nil {
+		return err
+	}
+	if res.ExitCode != 0 {
+		detail := strings.TrimSpace(firstNonEmpty(res.Stderr, res.Stdout))
+		if detail == "" {
+			return fmt.Errorf("toolchain prep exited with status %d", res.ExitCode)
+		}
+		return fmt.Errorf("toolchain prep exited with status %d: %s", res.ExitCode, detail)
+	}
+	if warn := extractToolchainWarnings(res.Stderr); warn != "" {
+		log.Printf("sandbox: docker base image toolchain warnings: %s", warn)
+	}
+	return nil
+}
+
+func extractToolchainWarnings(stderr string) string {
+	var warns []string
+	for _, line := range strings.Split(stderr, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "WARN:") {
+			warns = append(warns, trimmed)
+		}
+	}
+	return strings.Join(warns, "; ")
+}
+
+func (a *DockerAdapter) resolveHostAuthBinds() []string {
+	home := strings.TrimSpace(a.HostHomeDir)
+	if home == "" {
+		var err error
+		home, err = os.UserHomeDir()
+		if err != nil || strings.TrimSpace(home) == "" {
+			return nil
+		}
+	}
+	var binds []string
+	for _, spec := range dockerHostAuthBindSpecs {
+		hostPath := filepath.Join(home, spec.relHostPath)
+		st, err := os.Stat(hostPath)
+		if err != nil {
+			continue
+		}
+		if st.IsDir() != spec.expectDir {
+			continue
+		}
+		binds = append(binds, fmt.Sprintf("%s:%s:ro", hostPath, spec.containerPath))
+	}
+	return binds
+}
+
 func formatDockerBaseTagSuffix(baseImage, arch, fingerprint string) string {
 	sanitized := sanitizeDockerTagPart(baseImage)
 	if sanitized == "" {
 		sanitized = "base"
 	}
-	suffix := fmt.Sprintf("-%s-%s", normalizeLinuxArch(arch), fingerprint)
+	suffix := fmt.Sprintf("-%s-%s-%s", dockerBaseEnvRecipeVersion, normalizeLinuxArch(arch), fingerprint)
 	const maxTagLen = 128
 	if len(sanitized)+len(suffix) > maxTagLen {
 		maxBase := maxTagLen - len(suffix)
@@ -1091,6 +1256,7 @@ type dockerPortBinding struct {
 }
 
 type dockerHostConfig struct {
+	Binds        []string                       `json:"Binds,omitempty"`
 	PortBindings map[string][]dockerPortBinding `json:"PortBindings,omitempty"`
 	Memory       int64                          `json:"Memory,omitempty"`
 	NanoCPUs     int64                          `json:"NanoCpus,omitempty"`
