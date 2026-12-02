@@ -2429,3 +2429,164 @@ func TestMCP_RequestCredentials(t *testing.T) {
 		t.Fatalf("expected zero runtime requests created for refused child thread, got %+v", childReqs.Requests)
 	}
 }
+
+// validateGeminiSchema recursively verifies that a JSON Schema object strictly
+// complies with Gemini GenerateContentRequest.tools[].function_declarations[]
+// Schema constraints:
+//   - Every node must declare a valid "type" (string, number, integer, boolean, array, object).
+//   - Every "array" must declare a non-empty "items" schema that recursively validates.
+//   - Every "object" with "properties" must have valid child schemas and every
+//     entry in "required" must exist in "properties" without duplicates.
+//   - Any "enum" must be a non-empty list of strings on a "string" schema.
+func validateGeminiSchema(t *testing.T, path string, node any, isRoot bool) {
+	t.Helper()
+	m, ok := node.(map[string]any)
+	if !ok || len(m) == 0 {
+		t.Errorf("%s: schema must be a non-empty JSON object, got %T", path, node)
+		return
+	}
+
+	rawType, hasType := m["type"]
+	if !hasType {
+		t.Errorf("%s: missing required 'type' field", path)
+		return
+	}
+	typ, ok := rawType.(string)
+	if !ok || typ == "" {
+		t.Errorf("%s: 'type' must be a non-empty string, got %T (%v)", path, rawType, rawType)
+		return
+	}
+
+	if isRoot && typ != "object" {
+		t.Errorf("%s: root inputSchema type = %q, want \"object\"", path, typ)
+	}
+
+	switch typ {
+	case "string", "number", "integer", "boolean", "array", "object":
+	default:
+		t.Errorf("%s: unsupported Gemini schema type %q", path, typ)
+		return
+	}
+
+	if rawEnum, hasEnum := m["enum"]; hasEnum {
+		if typ != "string" {
+			t.Errorf("%s: 'enum' is only valid for string schemas in Gemini, got type=%q", path, typ)
+		}
+		vals, ok := rawEnum.([]any)
+		if !ok || len(vals) == 0 {
+			t.Errorf("%s: 'enum' must be a non-empty array, got %T", path, rawEnum)
+		} else {
+			for i, v := range vals {
+				if _, ok := v.(string); !ok {
+					t.Errorf("%s.enum[%d]: enum value must be a string, got %T", path, i, v)
+				}
+			}
+		}
+	}
+
+	switch typ {
+	case "array":
+		items, hasItems := m["items"]
+		if !hasItems || items == nil {
+			t.Errorf("%s: array schema is missing required 'items' field (rejected by Gemini HTTP 400)", path)
+			return
+		}
+		validateGeminiSchema(t, path+".items", items, false)
+
+	case "object":
+		propsRaw, hasProps := m["properties"]
+		var props map[string]any
+		if hasProps {
+			props, ok = propsRaw.(map[string]any)
+			if !ok {
+				t.Errorf("%s.properties: must be a JSON object, got %T", path, propsRaw)
+				return
+			}
+			for propName, propSchema := range props {
+				validateGeminiSchema(t, path+".properties["+propName+"]", propSchema, false)
+			}
+		} else if isRoot {
+			t.Errorf("%s: root object schema must declare 'properties'", path)
+		}
+
+		if reqRaw, hasReq := m["required"]; hasReq {
+			reqList, ok := reqRaw.([]any)
+			if !ok {
+				t.Errorf("%s.required: must be an array of strings, got %T", path, reqRaw)
+				return
+			}
+			seen := make(map[string]bool, len(reqList))
+			for i, entry := range reqList {
+				name, ok := entry.(string)
+				if !ok || name == "" {
+					t.Errorf("%s.required[%d]: must be a non-empty string, got %T", path, i, entry)
+					continue
+				}
+				if seen[name] {
+					t.Errorf("%s.required[%d]: duplicate required property %q", path, i, name)
+				}
+				seen[name] = true
+				if _, exists := props[name]; !exists {
+					t.Errorf("%s.required[%d]: required property %q is not defined in properties", path, i, name)
+				}
+			}
+		}
+	}
+}
+
+func TestMCP_AllToolSchemasGeminiCompliant(t *testing.T) {
+	h := newServerHarness(t, mcp.Config{
+		ThreadID:  "thr_schema_audit",
+		ProjectID: "proj_schema_audit",
+	})
+
+	listResp := h.call("tools/list", nil)
+	if listResp.Error != nil {
+		t.Fatalf("tools/list error: %+v", listResp.Error)
+	}
+	var listResult struct {
+		Tools []mcp.ToolDefinition `json:"tools"`
+	}
+	if err := json.Unmarshal(listResp.Result, &listResult); err != nil {
+		t.Fatalf("decode tools/list: %v", err)
+	}
+	if len(listResult.Tools) == 0 {
+		t.Fatal("expected registered MCP tools from tools/list, got 0")
+	}
+
+	var sawClarify bool
+	for _, tool := range listResult.Tools {
+		if strings.TrimSpace(tool.Name) == "" {
+			t.Errorf("registered tool has empty name")
+			continue
+		}
+		var schema any
+		if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+			t.Errorf("tool %s: invalid inputSchema JSON: %v", tool.Name, err)
+			continue
+		}
+		validateGeminiSchema(t, tool.Name+".parameters", schema, true)
+
+		if tool.Name == "nova_clarify_questions" {
+			sawClarify = true
+			// Explicitly assert the previously failing nested path:
+			// parameters.properties[questions].items.properties[options].items
+			root := schema.(map[string]any)
+			qItems := root["properties"].(map[string]any)["questions"].(map[string]any)["items"].(map[string]any)
+			opts := qItems["properties"].(map[string]any)["options"].(map[string]any)
+			optItems, ok := opts["items"].(map[string]any)
+			if !ok || optItems["type"] != "object" {
+				t.Fatalf("nova_clarify_questions options.items = %#v, want object schema", opts["items"])
+			}
+			optProps, _ := optItems["properties"].(map[string]any)
+			for _, field := range []string{"id", "label", "description", "recommended"} {
+				if _, exists := optProps[field]; !exists {
+					t.Errorf("nova_clarify_questions options.items.properties missing %q", field)
+				}
+			}
+		}
+	}
+	if !sawClarify {
+		t.Fatal("nova_clarify_questions not found in tools/list")
+	}
+}

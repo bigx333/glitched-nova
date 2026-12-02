@@ -1359,3 +1359,255 @@ func TestEngine_AttachmentBlobResolutionAndForkRollbackHints(t *testing.T) {
 		}
 	}
 }
+
+type failingProviderAdapter struct {
+	driverID    string
+	startErr    error
+	fatalErrMsg string
+}
+
+func (a *failingProviderAdapter) DriverID() string { return a.driverID }
+func (a *failingProviderAdapter) Capabilities() protocol.ProviderCapabilities {
+	return protocol.ProviderCapabilities{Streaming: true}
+}
+func (a *failingProviderAdapter) Probe(context.Context) (protocol.ProviderInfo, error) {
+	return protocol.ProviderInfo{ID: a.driverID, Available: a.startErr == nil, Capabilities: a.Capabilities()}, nil
+}
+func (a *failingProviderAdapter) Models(context.Context) ([]protocol.ModelInfo, error) {
+	return []protocol.ModelInfo{{ID: a.driverID + "-default", ProviderID: a.driverID, Name: "Default", Enabled: true}}, nil
+}
+func (a *failingProviderAdapter) StartSession(_ context.Context, _ provider.SessionRequest, _ *provider.TurnControl) (provider.Session, error) {
+	if a.startErr != nil {
+		return nil, a.startErr
+	}
+	return &fatalErrorSession{
+		errMsg: a.fatalErrMsg,
+		events: make(chan provider.AgentEvent, 8),
+	}, nil
+}
+
+type fatalErrorSession struct {
+	errMsg    string
+	events    chan provider.AgentEvent
+	closeOnce sync.Once
+}
+
+func (s *fatalErrorSession) Events() <-chan provider.AgentEvent { return s.events }
+func (s *fatalErrorSession) ProviderSessionID() string          { return "fatal-sess" }
+func (s *fatalErrorSession) Close() error {
+	s.closeOnce.Do(func() { close(s.events) })
+	return nil
+}
+func (s *fatalErrorSession) StopTurn(context.Context) error                              { return nil }
+func (s *fatalErrorSession) Steer(context.Context, string, string) error                 { return provider.ErrUnsupported }
+func (s *fatalErrorSession) RespondRequest(context.Context, string, map[string]any) error { return nil }
+func (s *fatalErrorSession) SendTurn(_ context.Context, input provider.TurnInput) error {
+	go func() {
+		s.events <- provider.AgentEvent{
+			Kind:        provider.EventTurnStarted,
+			TurnStarted: &provider.TurnStartedEvent{TurnID: input.TurnID, MessageID: input.MessageID},
+		}
+		s.events <- provider.AgentEvent{
+			Kind: provider.EventError,
+			Error: &provider.ErrorEvent{
+				Code:    "invalid_argument",
+				Message: s.errMsg,
+				Fatal:   true,
+			},
+		}
+	}()
+	return nil
+}
+
+func TestEngine_ImmediateRunFailurePersistsErrorMessageAndEmitsHint(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	const startErrText = "provider binary not available: agy not found in PATH"
+	const fatalErrText = "INVALID_ARGUMENT (code 400): bad tool schema"
+
+	reg := provider.NewRegistry()
+	reg.Register(&failingProviderAdapter{
+		driverID: "agy-missing",
+		startErr: errors.New(startErrText),
+	})
+	reg.Register(&failingProviderAdapter{
+		driverID:    "agy-fatal",
+		fatalErrMsg: fatalErrText,
+	})
+
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           reg,
+		EffectPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	eng.StartEffectWorkers(ctx)
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	// Case 1: Immediate StartSession failure (failRunImmediately path).
+	th1, err := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Title:      "Missing Binary Captain",
+		ProviderID: "agy-missing",
+		ModelID:    "agy-missing-default",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread th1: %v", err)
+	}
+
+	sub1 := eng.Hub().Subscribe(EventFilter{ThreadID: th1.ID})
+	defer sub1.Close()
+
+	sendRes1, err := eng.SendMessage(ctx, "fail-immediate-1", protocol.MessageSendParams{
+		ThreadID: th1.ID,
+		Text:     "Start captain",
+	})
+	if err != nil {
+		t.Fatalf("SendMessage th1: %v", err)
+	}
+
+	var (
+		sawMsgHint1   bool
+		sawTextDelta1 bool
+		sawTurnEnd1   bool
+		sawRunEnd1    bool
+		errMsgID1     string
+	)
+	deadline1 := time.After(3 * time.Second)
+	for !(sawMsgHint1 && sawTextDelta1 && sawTurnEnd1 && sawRunEnd1) {
+		select {
+		case ev := <-sub1.Events():
+			if ev.Type == protocol.RealtimeHint && ev.Hint != nil &&
+				ev.Hint.Table == protocol.TableMessages &&
+				ev.Hint.Scopes.RunID == sendRes1.Run.ID &&
+				ev.Hint.EntityID != sendRes1.Message.ID {
+				sawMsgHint1 = true
+				errMsgID1 = ev.Hint.EntityID
+			}
+			if ev.Type == protocol.RealtimeDelta && ev.Delta != nil {
+				switch ev.Delta.Kind {
+				case protocol.DeltaTextDelta:
+					if ev.Delta.Text != nil && strings.Contains(ev.Delta.Text.Delta, startErrText) {
+						sawTextDelta1 = true
+					}
+				case protocol.DeltaTurnEnd:
+					if ev.Delta.TurnEnd != nil && ev.Delta.TurnEnd.Outcome == "error" {
+						sawTurnEnd1 = true
+					}
+				case protocol.DeltaRunEnd:
+					if ev.Delta.RunEnd != nil && ev.Delta.RunEnd.Status == protocol.RunStatusFailed {
+						sawRunEnd1 = true
+					}
+				}
+			}
+		case <-deadline1:
+			t.Fatalf("timed out waiting for failRunImmediately events: msgHint=%v textDelta=%v turnEnd=%v runEnd=%v",
+				sawMsgHint1, sawTextDelta1, sawTurnEnd1, sawRunEnd1)
+		}
+	}
+
+	gotTh1, err := st.GetThread(ctx, th1.ID)
+	if err != nil {
+		t.Fatalf("GetThread th1: %v", err)
+	}
+	if gotTh1.Status != protocol.ThreadStatusError {
+		t.Fatalf("thread status = %q, want %q", gotTh1.Status, protocol.ThreadStatusError)
+	}
+	gotRun1, err := st.GetRun(ctx, sendRes1.Run.ID)
+	if err != nil {
+		t.Fatalf("GetRun th1: %v", err)
+	}
+	if gotRun1.Status != protocol.RunStatusFailed {
+		t.Fatalf("run status = %q, want %q", gotRun1.Status, protocol.RunStatusFailed)
+	}
+
+	msgs1, err := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th1.ID, Limit: 20})
+	if err != nil {
+		t.Fatalf("ListMessages th1: %v", err)
+	}
+	var foundErrMsg1 *protocol.Message
+	for i := range msgs1.Messages {
+		m := &msgs1.Messages[i]
+		if m.Role == protocol.RoleAssistant && m.RunID == sendRes1.Run.ID {
+			foundErrMsg1 = m
+			break
+		}
+	}
+	if foundErrMsg1 == nil {
+		t.Fatalf("expected persisted assistant error message for run %s, got messages: %+v", sendRes1.Run.ID, msgs1.Messages)
+	}
+	if foundErrMsg1.ID != errMsgID1 {
+		t.Fatalf("TableMessages hint entityId = %q, persisted error msg id = %q", errMsgID1, foundErrMsg1.ID)
+	}
+	if foundErrMsg1.Status != "error" {
+		t.Fatalf("assistant error message status = %q, want \"error\"", foundErrMsg1.Status)
+	}
+	wantText1 := "⚠ " + startErrText
+	if foundErrMsg1.Text != wantText1 {
+		t.Fatalf("assistant error message text = %q, want %q", foundErrMsg1.Text, wantText1)
+	}
+
+	// Case 2: Fatal provider EventError before any assistant text (settleTurnTerminal path).
+	th2, err := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Title:      "Fatal EventError Thread",
+		ProviderID: "agy-fatal",
+		ModelID:    "agy-fatal-default",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread th2: %v", err)
+	}
+
+	sub2 := eng.Hub().Subscribe(EventFilter{ThreadID: th2.ID})
+	defer sub2.Close()
+
+	sendRes2, err := eng.SendMessage(ctx, "fail-fatal-2", protocol.MessageSendParams{
+		ThreadID: th2.ID,
+		Text:     "Run tool call",
+	})
+	if err != nil {
+		t.Fatalf("SendMessage th2: %v", err)
+	}
+
+	var sawMsgHint2, sawRunEnd2 bool
+	deadline2 := time.After(3 * time.Second)
+	for !(sawMsgHint2 && sawRunEnd2) {
+		select {
+		case ev := <-sub2.Events():
+			if ev.Type == protocol.RealtimeHint && ev.Hint != nil &&
+				ev.Hint.Table == protocol.TableMessages &&
+				ev.Hint.Scopes.RunID == sendRes2.Run.ID &&
+				ev.Hint.EntityID != sendRes2.Message.ID {
+				sawMsgHint2 = true
+			}
+			if ev.Type == protocol.RealtimeDelta && ev.Delta != nil &&
+				ev.Delta.Kind == protocol.DeltaRunEnd &&
+				ev.Delta.RunEnd != nil && ev.Delta.RunEnd.Status == protocol.RunStatusFailed {
+				sawRunEnd2 = true
+			}
+		case <-deadline2:
+			t.Fatalf("timed out waiting for fatal EventError settlement: msgHint=%v runEnd=%v", sawMsgHint2, sawRunEnd2)
+		}
+	}
+
+	msgs2, err := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th2.ID, Limit: 20})
+	if err != nil {
+		t.Fatalf("ListMessages th2: %v", err)
+	}
+	var foundErrMsg2 *protocol.Message
+	for i := range msgs2.Messages {
+		m := &msgs2.Messages[i]
+		if m.Role == protocol.RoleAssistant && m.RunID == sendRes2.Run.ID {
+			foundErrMsg2 = m
+			break
+		}
+	}
+	if foundErrMsg2 == nil {
+		t.Fatalf("expected persisted assistant error message for run %s, got %+v", sendRes2.Run.ID, msgs2.Messages)
+	}
+	if foundErrMsg2.Status != "error" || foundErrMsg2.Text != "⚠ "+fatalErrText {
+		t.Fatalf("fatal error message = {status:%q text:%q}, want {status:\"error\" text:%q}",
+			foundErrMsg2.Status, foundErrMsg2.Text, "⚠ "+fatalErrText)
+	}
+}

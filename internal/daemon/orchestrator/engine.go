@@ -3172,6 +3172,26 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 	}
 
 	// 1. Flush any held stream tail deltas and final assistant message.
+	// If a run failed before emitting any assistant text, surface the error
+	// message visibly in the assistant message so live clients and reloads
+	// never see an empty/silent failed turn.
+	var errorMsgHintOp protocol.HintOp
+	if runStatus == protocol.RunStatusFailed && strings.TrimSpace(textSnap) == "" && strings.TrimSpace(errMsg) != "" {
+		if msgID != "" {
+			errText := formatRunErrorText(errMsg)
+			textSnap = errText
+			trailingText = errText
+			errorMsgHintOp = protocol.HintUpdate
+		} else {
+			createdID, errText, hintOp := e.ensureRunErrorMessage(ctx, as.threadID, as.modelID, runID, errMsg, now)
+			if createdID != "" {
+				msgID = createdID
+				textSnap = errText
+				trailingText = errText
+				errorMsgHintOp = hintOp
+			}
+		}
+	}
 	if trailingText != "" {
 		e.hub.PublishDelta(protocol.DeltaEvent{
 			Kind:      protocol.DeltaTextDelta,
@@ -3198,7 +3218,7 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 			},
 		})
 	}
-	if msgID != "" {
+	if msgID != "" && errorMsgHintOp != protocol.HintInsert {
 		e.flushAssistantMessage(ctx, as.threadID, runID, msgID, msgStatus, textSnap, reasonSnap, as.modelID, usage)
 	}
 
@@ -3374,6 +3394,14 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 		e.hub.PublishDelta(runEndDelta)
 		e.hub.PublishHint(threadHint)
 	})
+
+	if errorMsgHintOp != "" && msgID != "" {
+		e.EmitHint(ctx, protocol.TableMessages, errorMsgHintOp, msgID, protocol.HintScopes{
+			ProjectID: thread.ProjectID,
+			ThreadID:  as.threadID,
+			RunID:     runID,
+		})
+	}
 
 	// Notify automation scheduler hook if registered.
 	e.onThreadRunEndMu.RLock()
@@ -3643,11 +3671,106 @@ func (e *Engine) runTitleGenerate(ctx context.Context, p titleGenerateEffectPayl
 	return nil
 }
 
+func formatRunErrorText(errMsg string) string {
+	trimmed := strings.TrimSpace(errMsg)
+	if trimmed == "" {
+		trimmed = "run failed"
+	}
+	if strings.HasPrefix(trimmed, "⚠") {
+		return trimmed
+	}
+	return "⚠ " + trimmed
+}
+
+// ensureRunErrorMessage guarantees a failed run leaves a visible, persisted
+// assistant error message in SQLite. If an assistant message for runID already
+// exists with content, it is preserved untouched; if an empty streaming/error
+// placeholder exists for runID, it is updated in place; otherwise a new
+// assistant error message is inserted.
+func (e *Engine) ensureRunErrorMessage(ctx context.Context, threadID, modelID, runID, errMsg string, now time.Time) (string, string, protocol.HintOp) {
+	errText := formatRunErrorText(errMsg)
+
+	if runID != "" {
+		if list, err := e.store.ListMessages(ctx, protocol.MessageListParams{
+			ThreadID: threadID,
+			Limit:    20,
+		}); err == nil {
+			for i := len(list.Messages) - 1; i >= 0; i-- {
+				m := list.Messages[i]
+				if m.RunID != runID || m.Role != protocol.RoleAssistant {
+					continue
+				}
+				if strings.TrimSpace(m.Text) != "" {
+					// An assistant message with content/error already exists for this run.
+					return "", "", ""
+				}
+				m.Status = "error"
+				m.Text = errText
+				if m.ModelID == "" {
+					m.ModelID = modelID
+				}
+				m.UpdatedAt = now
+				if updated, uerr := e.store.UpdateMessage(ctx, m); uerr == nil {
+					return updated.ID, errText, protocol.HintUpdate
+				}
+				return "", "", ""
+			}
+		}
+	}
+
+	created, err := e.store.CreateMessage(ctx, protocol.Message{
+		ID:        uuid.NewString(),
+		ThreadID:  threadID,
+		RunID:     runID,
+		Role:      protocol.RoleAssistant,
+		Status:    "error",
+		Text:      errText,
+		ModelID:   modelID,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	if err != nil {
+		return "", "", ""
+	}
+	return created.ID, errText, protocol.HintInsert
+}
+
 func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread, runID, errMsg string) {
 	now := e.nowFn()
+	if e.vault != nil && errMsg != "" {
+		if redactVals := e.vault.RedactValues(thread.ID); len(redactVals) > 0 {
+			errMsg = secrets.Redact(errMsg, redactVals)
+		}
+	}
+
 	_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusFailed, "", errMsg, nil, &now)
 	_ = e.store.UpdateThreadRuntimeState(ctx, thread.ID, protocol.ThreadStatusError, "", false)
 	e.syncKeepAwake()
+
+	errMsgID, errText, hintOp := e.ensureRunErrorMessage(ctx, thread.ID, thread.ModelID, runID, errMsg, now)
+	if errMsgID != "" && errText != "" {
+		e.hub.PublishDelta(protocol.DeltaEvent{
+			Kind:      protocol.DeltaTextDelta,
+			ThreadID:  thread.ID,
+			RunID:     runID,
+			Timestamp: now,
+			Text: &protocol.TextDelta{
+				MessageID: errMsgID,
+				Delta:     errText,
+				Done:      true,
+			},
+		})
+		e.hub.PublishDelta(protocol.DeltaEvent{
+			Kind:      protocol.DeltaTurnEnd,
+			ThreadID:  thread.ID,
+			RunID:     runID,
+			Timestamp: now,
+			TurnEnd: &protocol.TurnEndDelta{
+				MessageID: errMsgID,
+				Outcome:   "error",
+			},
+		})
+	}
 
 	e.hub.PublishDelta(protocol.DeltaEvent{
 		Kind:      protocol.DeltaRunEnd,
@@ -3660,11 +3783,23 @@ func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread,
 			Error:  errMsg,
 		},
 	})
-	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, protocol.HintScopes{
+
+	scopes := protocol.HintScopes{
 		ProjectID: thread.ProjectID,
 		ThreadID:  thread.ID,
 		RunID:     runID,
-	})
+	}
+	if errMsgID != "" && hintOp != "" {
+		e.EmitHint(ctx, protocol.TableMessages, hintOp, errMsgID, scopes)
+	}
+	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, scopes)
+
+	e.onThreadRunEndMu.RLock()
+	hook := e.onThreadRunEnd
+	e.onThreadRunEndMu.RUnlock()
+	if hook != nil {
+		hook(thread.ID, protocol.RunStatusFailed, errMsg)
+	}
 }
 
 func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msgID, status, text, reasoning, modelID string, usage *protocol.TokenUsage) {

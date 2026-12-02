@@ -514,3 +514,127 @@ func TestBridgePropagatesThread(t *testing.T) {
 		t.Errorf("DialWithThread: %+v, %v", r, err)
 	}
 }
+
+func validateBrowserGeminiSchema(t *testing.T, path string, node any, isRoot bool) {
+	t.Helper()
+	m, ok := node.(map[string]any)
+	if !ok || len(m) == 0 {
+		t.Errorf("%s: schema must be a non-empty JSON object, got %T", path, node)
+		return
+	}
+
+	rawType, hasType := m["type"]
+	if !hasType {
+		t.Errorf("%s: missing required 'type' field", path)
+		return
+	}
+	typ, ok := rawType.(string)
+	if !ok || typ == "" {
+		t.Errorf("%s: 'type' must be a non-empty string, got %T (%v)", path, rawType, rawType)
+		return
+	}
+	if isRoot && typ != "object" {
+		t.Errorf("%s: root inputSchema type = %q, want \"object\"", path, typ)
+	}
+	switch typ {
+	case "string", "number", "integer", "boolean", "array", "object":
+	default:
+		t.Errorf("%s: unsupported Gemini schema type %q", path, typ)
+		return
+	}
+
+	if rawEnum, hasEnum := m["enum"]; hasEnum {
+		if typ != "string" {
+			t.Errorf("%s: 'enum' is only valid for string schemas in Gemini, got type=%q", path, typ)
+		}
+		vals, ok := rawEnum.([]any)
+		if !ok || len(vals) == 0 {
+			t.Errorf("%s: 'enum' must be a non-empty array, got %T", path, rawEnum)
+		} else {
+			for i, v := range vals {
+				if _, ok := v.(string); !ok {
+					t.Errorf("%s.enum[%d]: enum value must be a string, got %T", path, i, v)
+				}
+			}
+		}
+	}
+
+	switch typ {
+	case "array":
+		items, hasItems := m["items"]
+		if !hasItems || items == nil {
+			t.Errorf("%s: array schema is missing required 'items' field", path)
+			return
+		}
+		validateBrowserGeminiSchema(t, path+".items", items, false)
+
+	case "object":
+		propsRaw, hasProps := m["properties"]
+		var props map[string]any
+		if hasProps {
+			props, ok = propsRaw.(map[string]any)
+			if !ok {
+				t.Errorf("%s.properties: must be a JSON object, got %T", path, propsRaw)
+				return
+			}
+			for propName, propSchema := range props {
+				validateBrowserGeminiSchema(t, path+".properties["+propName+"]", propSchema, false)
+			}
+		} else if isRoot {
+			t.Errorf("%s: root object schema must declare 'properties'", path)
+		}
+
+		if reqRaw, hasReq := m["required"]; hasReq {
+			reqList, ok := reqRaw.([]any)
+			if !ok {
+				t.Errorf("%s.required: must be an array of strings, got %T", path, reqRaw)
+				return
+			}
+			seen := make(map[string]bool, len(reqList))
+			for i, entry := range reqList {
+				name, ok := entry.(string)
+				if !ok || name == "" {
+					t.Errorf("%s.required[%d]: must be a non-empty string, got %T", path, i, entry)
+					continue
+				}
+				if seen[name] {
+					t.Errorf("%s.required[%d]: duplicate required property %q", path, i, name)
+				}
+				seen[name] = true
+				if _, exists := props[name]; !exists {
+					t.Errorf("%s.required[%d]: required property %q is not defined in properties", path, i, name)
+				}
+			}
+		}
+	}
+}
+
+func TestBrowserMCP_AllToolSchemasGeminiCompliant(t *testing.T) {
+	send := session(t, func(context.Context, string, json.RawMessage) (Reply, error) {
+		return Text("ok"), nil
+	})
+	list := send(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	res, ok := list["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("tools/list returned unexpected result: %v", list)
+	}
+	tools, ok := res["tools"].([]any)
+	if !ok || len(tools) == 0 {
+		t.Fatalf("tools/list returned no tools: %v", res)
+	}
+	if len(tools) != len(Tools) {
+		t.Fatalf("tools/list returned %d tools, want %d", len(tools), len(Tools))
+	}
+	for _, rawTool := range tools {
+		tool, ok := rawTool.(map[string]any)
+		if !ok {
+			t.Fatalf("tool entry is not an object: %T", rawTool)
+		}
+		name, _ := tool["name"].(string)
+		if strings.TrimSpace(name) == "" {
+			t.Errorf("browser tool has empty name")
+			continue
+		}
+		validateBrowserGeminiSchema(t, name+".parameters", tool["inputSchema"], true)
+	}
+}

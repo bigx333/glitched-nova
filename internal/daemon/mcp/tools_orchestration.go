@@ -41,7 +41,13 @@ func (s *Server) registerOrchestrationTools() {
 					"allowOther":   boolSchema("Alias for allow_other."),
 					"options": map[string]any{
 						"type":        "array",
-						"description": "Selectable answer options (plain strings or objects with id/label/description/recommended).",
+						"description": "Selectable answer options.",
+						"items": objSchema(map[string]any{
+							"id":          strSchema("Optional stable option ID."),
+							"label":       strSchema("Display label for the option."),
+							"description": strSchema("Optional one-line explanation of this option."),
+							"recommended": boolSchema("Mark true for the recommended option."),
+						}, "label"),
 					},
 				}),
 			},
