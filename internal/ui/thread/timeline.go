@@ -337,6 +337,9 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 				MaxWidth(768).
 				Gap(6).
 				Children(func() {
+					if th != nil && th.Status == protocol.ThreadStatusError {
+						renderThreadErrorBanner(c, st, cs, th, threadID)
+					}
 					renderTakeoverStack(c, st, threadID)
 					renderMessageQueue(c, st, threadID)
 					renderComposer(c, st, cs, composerOptions{
@@ -1083,9 +1086,8 @@ func saveEditedMessage(st *state.AppState, threadID string, msgIdx int, newText 
 }
 
 func retryMessage(st *state.AppState, threadID, msgID string) {
-	if th, ok := st.FindThread(threadID); ok {
-		th.Status = protocol.ThreadStatusWorking
-	}
+	delete(st.ThreadErrors, threadID)
+	st.SetThreadStatus(threadID, protocol.ThreadStatusWorking)
 	st.PushToast(state.ToastInfo, "Retrying turn", "Regenerating assistant response.")
 	runBackend(st, func(ctx context.Context) error {
 		return st.Backend.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{
@@ -1093,6 +1095,164 @@ func retryMessage(st *state.AppState, threadID, msgID string) {
 			MessageID: msgID,
 		}, nil)
 	}, nil)
+}
+
+func retryFailedThread(st *state.AppState, cs *composerState, th *protocol.Thread, threadID string) {
+	if st == nil || threadID == "" {
+		return
+	}
+	if msgID := st.LastUserMessageID(threadID); msgID != "" {
+		retryMessage(st, threadID, msgID)
+		return
+	}
+	prompt := "Retry starting this session and report your status."
+	if th != nil && th.Kind == protocol.ThreadKindCaptain {
+		prompt = "Retry starting this Captain session and report your status."
+	}
+	sendThreadMessage(st, cs, threadID, prompt, false)
+}
+
+func deleteFailedThread(st *state.AppState, th *protocol.Thread, threadID string) {
+	if st == nil || threadID == "" {
+		return
+	}
+	isCaptain := th != nil && th.Kind == protocol.ThreadKindCaptain
+	title := ""
+	if th != nil {
+		title = th.Title
+	}
+	st.RemoveThread(threadID)
+	toastTitle := "Thread deleted"
+	if isCaptain {
+		toastTitle = "Captain deleted"
+	}
+	st.PushToast(state.ToastInfo, toastTitle, title)
+	runBackend(st, func(ctx context.Context) error {
+		err := st.Backend.DeleteThread(ctx, threadID)
+		if errors.Is(err, state.ErrBackendUnavailable) {
+			err = st.Backend.Call(ctx, protocol.MethodThreadDelete, protocol.IDParams{ID: threadID}, nil)
+		}
+		return err
+	}, func(err error) {
+		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+			st.PushToast(state.ToastError, "Delete failed", err.Error())
+		}
+	})
+}
+
+func renderThreadErrorBanner(
+	c *ui.Context,
+	st *state.AppState,
+	cs *composerState,
+	th *protocol.Thread,
+	threadID string,
+) {
+	p := threadPalette(c, st)
+	tk := novaStyle(p)
+	isCaptain := th != nil && th.Kind == protocol.ThreadKindCaptain
+
+	title := "Thread error"
+	deleteLabel := "Delete Thread"
+	if isCaptain {
+		title = "Captain failed"
+		deleteLabel = "Delete Captain"
+	}
+
+	errMsg := ""
+	if th != nil {
+		errMsg = st.ThreadErrorMessage(*th)
+	}
+	detail := errMsg
+	if detail == "" {
+		detail = "The last run exited with an error."
+	}
+	hint := state.ErrorRecoveryHint(errMsg)
+	needsModels := state.ErrorNeedsModelsSettings(errMsg)
+
+	ui.Column(c.Key("chat-err-banner-"+threadID)).
+		FillWidth().
+		Padding(12, 14).
+		Gap(8).
+		Radius(novaRadiusCard).
+		Background(p.DangerSoft).
+		Border(0.5, tk.Destructive.Alpha(0.45)).
+		Shrink(0).
+		Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(7).Children(func() {
+				theme.Icon(c, "exclamationmark.triangle", 15, tk.Destructive).Shrink(0)
+				ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(tk.Destructive).SingleLine()
+			})
+
+			ui.Text(c, detail).FontSize(12.5).TextColor(p.Text)
+			ui.Text(c, hint).FontSize(12).TextColor(p.TextSecondary)
+
+			ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(8).Children(func() {
+				retryBtn := ui.ButtonBase(c.Key("chat-err-retry-"+threadID)).
+					Height(28).
+					Padding(0, 10).
+					Radius(novaRadiusControl).
+					Background(tk.Card).
+					Border(0.5, tk.Border2).
+					AlignItems(ui.Center).
+					Gap(5).
+					Cursor(ui.CursorPointer).
+					Label("Retry")
+				if retryBtn.Hovered() {
+					retryBtn.Background(tk.CardHover)
+				}
+				retryBtn.OnClick(func() {
+					retryFailedThread(st, cs, th, threadID)
+				})
+				retryBtn.Children(func() {
+					refreshIcon(c, 12, p.Text)
+					ui.Text(c, "Retry").FontSize(12).FontWeight(500).TextColor(p.Text).SingleLine()
+				})
+
+				if needsModels {
+					modelsBtn := ui.ButtonBase(c.Key("chat-err-models-"+threadID)).
+						Height(28).
+						Padding(0, 10).
+						Radius(novaRadiusControl).
+						Background(tk.Card).
+						Border(0.5, tk.Border2).
+						AlignItems(ui.Center).
+						Gap(5).
+						Cursor(ui.CursorPointer).
+						Label("Models & Providers")
+					if modelsBtn.Hovered() {
+						modelsBtn.Background(tk.CardHover)
+					}
+					modelsBtn.OnClick(func() {
+						st.Navigate(state.Route{Kind: state.RouteSettings, Section: "models"})
+					})
+					modelsBtn.Children(func() {
+						theme.Icon(c, "gearshape", 12, p.Text)
+						ui.Text(c, "Models & Providers").FontSize(12).FontWeight(500).TextColor(p.Text).SingleLine()
+					})
+				}
+
+				delBtn := ui.ButtonBase(c.Key("chat-err-delete-"+threadID)).
+					Height(28).
+					Padding(0, 10).
+					Radius(novaRadiusControl).
+					Background(tk.Destructive.Alpha(0.14)).
+					Border(0.5, tk.Destructive.Alpha(0.45)).
+					AlignItems(ui.Center).
+					Gap(5).
+					Cursor(ui.CursorPointer).
+					Label(deleteLabel)
+				if delBtn.Hovered() {
+					delBtn.Background(tk.Destructive.Alpha(0.24))
+				}
+				delBtn.OnClick(func() {
+					deleteFailedThread(st, th, threadID)
+				})
+				delBtn.Children(func() {
+					theme.Icon(c, "trash", 12, tk.Destructive)
+					ui.Text(c, deleteLabel).FontSize(12).FontWeight(500).TextColor(tk.Destructive).SingleLine()
+				})
+			})
+		})
 }
 
 func renderAgentMessage(
@@ -1876,10 +2036,8 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 			UpdatedAt:     now,
 		}
 		st.ActiveMessages[threadID] = append(st.ActiveMessages[threadID], msg)
-		if th, ok := st.FindThread(threadID); ok {
-			th.Status = protocol.ThreadStatusWorking
-			th.UpdatedAt = now
-		}
+		delete(st.ThreadErrors, threadID)
+		st.SetThreadStatus(threadID, protocol.ThreadStatusWorking)
 	}
 
 	perm := cs.PermissionMode

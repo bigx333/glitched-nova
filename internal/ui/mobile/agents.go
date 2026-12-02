@@ -138,26 +138,66 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, s *Shell, p theme.Palet
 	}
 
 	dotCol, active := threadStatusColor(st, p, th)
+	renderLeading := func() {
+		if th.ProviderID != "" {
+			theme.ProviderTile(c, th.ProviderID, 28)
+			return
+		}
+		ui.Row(c).
+			Size(34, 34).
+			Center().
+			Radius(10).
+			Background(avatarBg.Alpha(0.18)).
+			Border(1, avatarBg.Alpha(0.35)).
+			Shrink(0).
+			Children(func() {
+				ui.Text(c, glyph).FontSize(14).FontWeight(700).TextColor(avatarBg).SingleLine()
+			})
+	}
+
+	if th.Status == protocol.ThreadStatusError {
+		errSub := "Error"
+		if errMsg := state.CompactErrorSummary(st.ThreadErrorMessage(th), 60); errMsg != "" {
+			errSub = "Error · " + errMsg
+		}
+		minH := float32(44)
+		if umobile.Current() == umobile.Material {
+			minH = 56
+		}
+		row := ui.Row(c.Key("captain-"+tid)).
+			FillWidth().
+			MinHeight(minH).
+			AlignItems(ui.Center).
+			Padding(10, 16).
+			Gap(12).
+			Role(ui.RoleButton).
+			Label(name + ", " + errSub).
+			OnClick(func() {
+				mygo.Haptics.Selection()
+				s.openThread(st, tid)
+			})
+		if row.Pressed() {
+			row.Background(p.SurfaceHover)
+		}
+		row.Children(func() {
+			renderLeading()
+			ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+				ui.Text(c, name).TextColor(p.Text).MaxLines(1)
+				ui.Text(c, errSub).FontSize(14).TextColor(p.Red).MaxLines(1)
+			})
+			ui.Box(c).Size(8, 8).Radius(4).Background(p.Red).Shrink(0)
+			if umobile.Current() == umobile.Cupertino {
+				ui.Text(c, "›").FontSize(20).TextColor(p.TextMuted)
+			}
+		})
+		return
+	}
+
 	row := umobile.ListRow(c.Key("captain-"+tid), umobile.RowOptions{
 		Title:      name,
 		Subtitle:   sub,
 		Disclosure: true,
-		Leading: func() {
-			if th.ProviderID != "" {
-				theme.ProviderTile(c, th.ProviderID, 28)
-				return
-			}
-			ui.Row(c).
-				Size(34, 34).
-				Center().
-				Radius(10).
-				Background(avatarBg.Alpha(0.18)).
-				Border(1, avatarBg.Alpha(0.35)).
-				Shrink(0).
-				Children(func() {
-					ui.Text(c, glyph).FontSize(14).FontWeight(700).TextColor(avatarBg).SingleLine()
-				})
-		},
+		Leading:    renderLeading,
 		Trailing: func() {
 			if active {
 				ui.Box(c).Size(8, 8).Radius(4).Background(dotCol).Shrink(0)

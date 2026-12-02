@@ -213,6 +213,7 @@ type AppState struct {
 	Projects        []protocol.Project
 	Worktrees       []protocol.Worktree
 	Threads         []protocol.Thread
+	ThreadErrors    map[string]string
 	ActiveMessages  map[string][]protocol.Message
 	ActiveTurnItems map[string][]protocol.TurnItem
 	ActiveRequests  map[string][]protocol.RuntimeRequest
@@ -258,6 +259,7 @@ type AppState struct {
 	Preferences      protocol.AppPreferences
 	Usage           *protocol.UsageSummary
 	Notifications   []protocol.NotificationItem
+	toastedNotifIDs map[string]bool
 
 	// CDC invalidation tracking & hooks
 	DirtyTables    map[string]int64
@@ -296,6 +298,7 @@ func NewAppState(backend Backend) *AppState {
 			CollapsedGroups:       make(map[string]bool),
 		},
 		Layouts:            make(map[string]*ThreadLayout),
+		ThreadErrors:       make(map[string]string),
 		ActiveMessages:     make(map[string][]protocol.Message),
 		ActiveTurnItems:    make(map[string][]protocol.TurnItem),
 		ActiveRequests:     make(map[string][]protocol.RuntimeRequest),
@@ -310,6 +313,7 @@ func NewAppState(backend Backend) *AppState {
 		CLIUpdateNeedsIdle: make(map[string]bool),
 		CLIUpdateOutput:    make(map[string]string),
 		CLIUpdateError:     make(map[string]string),
+		toastedNotifIDs:    make(map[string]bool),
 		DirtyTables:        make(map[string]int64),
 		Preferences: protocol.AppPreferences{
 			SidebarOpen:         true,
@@ -1183,6 +1187,240 @@ func (s *AppState) UpsertThread(th protocol.Thread) {
 	}
 }
 
+// RemoveThread removes thread id from Threads and Captains, clears its cached
+// errors/messages/runtime state, and navigates away if the active tab is
+// currently showing the deleted thread or Captain.
+func (s *AppState) RemoveThread(id string) {
+	if s == nil || id == "" {
+		return
+	}
+	s.Threads = slices.DeleteFunc(s.Threads, func(th protocol.Thread) bool { return th.ID == id })
+	s.Captains = slices.DeleteFunc(s.Captains, func(th protocol.Thread) bool { return th.ID == id })
+	delete(s.ThreadErrors, id)
+	delete(s.ActiveMessages, id)
+	delete(s.ActiveTurnItems, id)
+	delete(s.ActiveRequests, id)
+	delete(s.QueuedMessages, id)
+	delete(s.Layouts, id)
+
+	s.ClosedTabs = slices.DeleteFunc(s.ClosedTabs, func(tab Tab) bool {
+		return tab.Route.Kind == RouteThread && tab.Route.ID == id
+	})
+
+	active := s.ActiveTab()
+	activeDeleted := active != nil && active.Route.Kind == RouteThread && active.Route.ID == id
+	s.Tabs = slices.DeleteFunc(s.Tabs, func(tab Tab) bool {
+		if tab.Route.Kind != RouteThread || tab.Route.ID != id {
+			return false
+		}
+		return active == nil || tab.ID != active.ID
+	})
+	if activeDeleted {
+		s.Navigate(Route{Kind: RouteNew})
+	} else if len(s.Tabs) == 0 {
+		s.NewTab(Route{Kind: RouteNew})
+	}
+}
+
+// SetThreadStatus updates Status (and optionally clears ActiveRunID) across
+// both Threads and Captains caches for threadID.
+func (s *AppState) SetThreadStatus(threadID string, status protocol.ThreadStatus) {
+	if s == nil || threadID == "" {
+		return
+	}
+	now := time.Now()
+	for i := range s.Threads {
+		if s.Threads[i].ID == threadID {
+			s.Threads[i].Status = status
+			s.Threads[i].UpdatedAt = now
+		}
+	}
+	for i := range s.Captains {
+		if s.Captains[i].ID == threadID {
+			s.Captains[i].Status = status
+			s.Captains[i].UpdatedAt = now
+		}
+	}
+}
+
+// LastUserMessageID returns the ID of the most recent user message cached for
+// threadID, or "" if none exists.
+func (s *AppState) LastUserMessageID(threadID string) string {
+	if s == nil || threadID == "" {
+		return ""
+	}
+	msgs := s.ActiveMessages[threadID]
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == protocol.RoleUser && strings.TrimSpace(msgs[i].ID) != "" {
+			return msgs[i].ID
+		}
+	}
+	return ""
+}
+
+func cleanThreadErrorText(raw string) string {
+	s := strings.TrimSpace(raw)
+	for strings.HasPrefix(s, "⚠") {
+		s = strings.TrimSpace(strings.TrimPrefix(s, "⚠"))
+	}
+	return s
+}
+
+// ThreadErrorMessage returns the best available human-readable error message
+// for th, checking tracked run errors and falling back to the latest error
+// message cached in ActiveMessages.
+func (s *AppState) ThreadErrorMessage(th protocol.Thread) string {
+	// TODO(land): check th.LastError first once protocol.Thread.LastError lands
+	if s == nil || th.ID == "" {
+		return ""
+	}
+	if s.ThreadErrors != nil {
+		if msg := cleanThreadErrorText(s.ThreadErrors[th.ID]); msg != "" {
+			return msg
+		}
+	}
+	msgs := s.ActiveMessages[th.ID]
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		isErr := m.Status == "error"
+		if !isErr {
+			for _, pt := range m.Parts {
+				if pt.Type == "error" {
+					isErr = true
+					break
+				}
+			}
+		}
+		if !isErr {
+			continue
+		}
+		if txt := cleanThreadErrorText(m.Text); txt != "" {
+			return txt
+		}
+		for _, pt := range m.Parts {
+			if pt.Type == "error" {
+				if txt := cleanThreadErrorText(pt.Text); txt != "" {
+					return txt
+				}
+			}
+		}
+		for _, pt := range m.Parts {
+			if txt := cleanThreadErrorText(pt.Text); txt != "" {
+				return txt
+			}
+		}
+	}
+	return ""
+}
+
+// CompactErrorSummary collapses whitespace and truncates errMsg to at most
+// maxRunes runes for single-line sidebar and mobile row subtitles.
+func CompactErrorSummary(errMsg string, maxRunes int) string {
+	fields := strings.Fields(cleanThreadErrorText(errMsg))
+	if len(fields) == 0 {
+		return ""
+	}
+	joined := strings.Join(fields, " ")
+	if maxRunes <= 0 {
+		return joined
+	}
+	r := []rune(joined)
+	if len(r) <= maxRunes {
+		return joined
+	}
+	if maxRunes <= 1 {
+		return "…"
+	}
+	return strings.TrimSpace(string(r[:maxRunes-1])) + "…"
+}
+
+func errorMatchesAny(lower string, needles ...string) bool {
+	for _, n := range needles {
+		if strings.Contains(lower, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// ErrorRecoveryHint returns a concise, actionable 1-line next-step hint for an
+// agent/captain error message.
+func ErrorRecoveryHint(errMsg string) string {
+	lower := strings.ToLower(strings.TrimSpace(errMsg))
+	switch {
+	case errorMatchesAny(lower, "not found in path", "provider binary not available", "unregistered"):
+		return "Provider CLI is unavailable on this host. Switch model/provider or install it in Settings → Models."
+	case errorMatchesAny(lower, "not authenticated", "unauthorized", "api key", "401"):
+		return "Authentication required. Sign in or update credentials in Settings → Models."
+	case errorMatchesAny(lower, "sandbox", "docker", "boat", "healthz", "unreachable", "connection refused"):
+		return "Sandbox or host could not be reached. Retry to reconnect, or delete this Captain to clean up its sandbox."
+	case errorMatchesAny(lower, "invalid_argument", "code 400"):
+		return "The model rejected the request. Retry or switch to another model."
+	default:
+		return "Retry the last turn, switch model, or delete if no longer needed."
+	}
+}
+
+// ErrorNeedsModelsSettings reports whether errMsg indicates a provider CLI or
+// authentication problem resolvable in Settings → Models.
+func ErrorNeedsModelsSettings(errMsg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(errMsg))
+	return errorMatchesAny(lower,
+		"not found in path",
+		"provider binary not available",
+		"unregistered",
+		"not authenticated",
+		"unauthorized",
+		"api key",
+		"401",
+	)
+}
+
+// UpsertNotification inserts or updates a notification item and surfaces unread
+// error notifications as a deduplicated ToastError.
+func (s *AppState) UpsertNotification(n protocol.NotificationItem) {
+	if s == nil {
+		return
+	}
+	if n.ID != "" {
+		if idx := slices.IndexFunc(s.Notifications, func(cur protocol.NotificationItem) bool { return cur.ID == n.ID }); idx >= 0 {
+			s.Notifications[idx] = n
+		} else {
+			s.Notifications = append([]protocol.NotificationItem{n}, s.Notifications...)
+		}
+	} else {
+		s.Notifications = append([]protocol.NotificationItem{n}, s.Notifications...)
+	}
+	if !n.Read && n.Kind == "error" {
+		s.pushNotificationToast(n)
+	}
+}
+
+func (s *AppState) pushNotificationToast(n protocol.NotificationItem) {
+	if s == nil {
+		return
+	}
+	if n.ID != "" {
+		if s.toastedNotifIDs == nil {
+			s.toastedNotifIDs = make(map[string]bool)
+		}
+		if s.toastedNotifIDs[n.ID] {
+			return
+		}
+		s.toastedNotifIDs[n.ID] = true
+	}
+	kind := ToastInfo
+	switch n.Kind {
+	case "error":
+		kind = ToastError
+	case "approval", "clarify":
+		kind = ToastWarning
+	case "turn_done":
+		kind = ToastSuccess
+	}
+	s.PushToast(kind, n.Title, n.Body)
+}
+
 // MessagesFor returns cached timeline messages for threadID.
 func (s *AppState) MessagesFor(threadID string) []protocol.Message {
 	return s.ActiveMessages[threadID]
@@ -1750,6 +1988,33 @@ func (s *AppState) applyThemeTokens(appearance, accentHex, bgHex, surfaceHex str
 	}
 }
 
+// ApplyHint projects a CDC invalidation hint into AppState (updating DirtyTables,
+// pruning deleted threads/captains immediately, and invoking OnHint).
+func (s *AppState) ApplyHint(h protocol.HintEvent) {
+	if s == nil {
+		return
+	}
+	if h.Seq > s.LastEventSeq {
+		s.LastEventSeq = h.Seq
+	}
+	if s.DirtyTables == nil {
+		s.DirtyTables = make(map[string]int64)
+	}
+	s.DirtyTables[h.Table] = h.Seq
+	if h.Table == protocol.TableThreads && h.Op == protocol.HintDelete {
+		delID := strings.TrimSpace(h.EntityID)
+		if delID == "" {
+			delID = strings.TrimSpace(h.Scopes.ThreadID)
+		}
+		if delID != "" {
+			s.RemoveThread(delID)
+		}
+	}
+	if s.OnHint != nil {
+		s.OnHint(h)
+	}
+}
+
 // ApplyRealtimeEvent projects an incoming daemon HintEvent or DeltaEvent into
 // AppState's in-memory caches for zero-latency streaming UI updates.
 func (s *AppState) ApplyRealtimeEvent(ev protocol.RealtimeEvent) {
@@ -1758,16 +2023,7 @@ func (s *AppState) ApplyRealtimeEvent(ev protocol.RealtimeEvent) {
 		if ev.Hint == nil {
 			return
 		}
-		if ev.Hint.Seq > s.LastEventSeq {
-			s.LastEventSeq = ev.Hint.Seq
-		}
-		if s.DirtyTables == nil {
-			s.DirtyTables = make(map[string]int64)
-		}
-		s.DirtyTables[ev.Hint.Table] = ev.Hint.Seq
-		if s.OnHint != nil {
-			s.OnHint(*ev.Hint)
-		}
+		s.ApplyHint(*ev.Hint)
 
 	case protocol.RealtimeDelta:
 		if ev.Delta == nil {
@@ -1785,7 +2041,8 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 	tid := d.ThreadID
 	switch d.Kind {
 	case protocol.DeltaRunStart:
-		if th, ok := s.FindThread(tid); ok {
+		delete(s.ThreadErrors, tid)
+		applyRunStart := func(th *protocol.Thread) {
 			th.Status = protocol.ThreadStatusWorking
 			if d.RunStart != nil {
 				th.ActiveRunID = d.RunStart.RunID
@@ -1797,17 +2054,44 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				}
 			}
 		}
+		for i := range s.Threads {
+			if s.Threads[i].ID == tid {
+				applyRunStart(&s.Threads[i])
+			}
+		}
+		for i := range s.Captains {
+			if s.Captains[i].ID == tid {
+				applyRunStart(&s.Captains[i])
+			}
+		}
 
 	case protocol.DeltaRunEnd:
-		if th, ok := s.FindThread(tid); ok {
-			th.ActiveRunID = ""
-			if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusFailed {
-				th.Status = protocol.ThreadStatusError
-			} else {
-				th.Status = protocol.ThreadStatusIdle
+		now := time.Now()
+		nextStatus := protocol.ThreadStatusIdle
+		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusFailed {
+			nextStatus = protocol.ThreadStatusError
+			if errMsg := strings.TrimSpace(d.RunEnd.Error); errMsg != "" {
+				if s.ThreadErrors == nil {
+					s.ThreadErrors = make(map[string]string)
+				}
+				s.ThreadErrors[tid] = errMsg
 			}
-			now := time.Now()
-			th.UpdatedAt = now
+		} else if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted {
+			delete(s.ThreadErrors, tid)
+		}
+		for i := range s.Threads {
+			if s.Threads[i].ID == tid {
+				s.Threads[i].ActiveRunID = ""
+				s.Threads[i].Status = nextStatus
+				s.Threads[i].UpdatedAt = now
+			}
+		}
+		for i := range s.Captains {
+			if s.Captains[i].ID == tid {
+				s.Captains[i].ActiveRunID = ""
+				s.Captains[i].Status = nextStatus
+				s.Captains[i].UpdatedAt = now
+			}
 		}
 		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted && s.Sound != nil && s.Preferences.CompletionSound != "" {
 			s.Sound.Play(s.Preferences.CompletionSound)
@@ -2014,17 +2298,8 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			return
 		}
 		n := d.Notification.Notification
-		s.Notifications = append([]protocol.NotificationItem{n}, s.Notifications...)
-		kind := ToastInfo
-		switch n.Kind {
-		case "error":
-			kind = ToastError
-		case "approval", "clarify":
-			kind = ToastWarning
-		case "turn_done":
-			kind = ToastSuccess
-		}
-		s.PushToast(kind, n.Title, n.Body)
+		s.UpsertNotification(n)
+		s.pushNotificationToast(n)
 		if s.OnNotification != nil {
 			s.OnNotification(n)
 		}

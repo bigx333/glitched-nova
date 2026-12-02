@@ -1704,3 +1704,120 @@ func TestNewCaptainModalCloudPrefersSandboxCompatibleProviders(t *testing.T) {
 		t.Fatalf("expected Cloud CaptainCreate with claude/claude-opus-4-6, got %+v", capParams)
 	}
 }
+
+func TestSidebarErroredCaptainShowsDetailMenuRetryAndDelete(t *testing.T) {
+	rec := &recordingBackend{}
+	st := state.NewAppState(rec)
+	st.Sound.SetMuted(true)
+	now := time.Now()
+
+	capErr := protocol.Thread{
+		ID:        "cap-err-sb",
+		Kind:      protocol.ThreadKindCaptain,
+		Title:     "Broken Captain",
+		Status:    protocol.ThreadStatusError,
+		UpdatedAt: now,
+	}
+	capEmpty := protocol.Thread{
+		ID:        "cap-err-empty",
+		Kind:      protocol.ThreadKindCaptain,
+		Title:     "Silent Captain",
+		Status:    protocol.ThreadStatusError,
+		UpdatedAt: now,
+	}
+	st.UpsertThread(capErr)
+	st.UpsertThread(capEmpty)
+	st.ThreadErrors[capErr.ID] = "⚠ claude not found in PATH"
+	st.ActiveMessages[capErr.ID] = []protocol.Message{
+		{ID: "msg-u-1", ThreadID: capErr.ID, Role: protocol.RoleUser, Status: "complete", Text: "Boot captain"},
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}, 1280, 820)
+
+	// 1. Errored Captain displays error detail (and fallback when empty).
+	if !tt.HasText("Error · claude not found in PATH") {
+		t.Fatalf("expected errored Captain row to display compact error detail; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Error · Click for options") {
+		t.Fatalf("expected errored Captain without detail to show fallback subtitle; texts=%q", tt.Texts())
+	}
+
+	// 2. Context menu on errored Captain has Retry and Delete; Retry invokes MethodMessageRetry.
+	if err := tt.RightClick("Broken Captain"); err != nil {
+		t.Fatalf("right click Broken Captain: %v", err)
+	}
+	if !tt.HasText("Retry") || !tt.HasText("Delete") {
+		t.Fatalf("expected Retry and Delete in errored Captain context menu; texts=%q", tt.Texts())
+	}
+	if err := tt.ChooseMenuItem("Retry"); err != nil {
+		t.Fatalf("choose Retry menu item: %v", err)
+	}
+	tt.Frame()
+
+	var retried bool
+	for _, call := range rec.calls {
+		if call.Method == protocol.MethodMessageRetry {
+			if p, ok := call.Params.(protocol.MessageRetryParams); ok && p.ThreadID == capErr.ID && p.MessageID == "msg-u-1" {
+				retried = true
+			}
+		}
+	}
+	if !retried {
+		t.Fatalf("expected MethodMessageRetry for Broken Captain, got calls=%+v", rec.calls)
+	}
+	if st.ActiveRoute().Kind != state.RouteThread || st.ActiveRoute().ID != capErr.ID {
+		t.Fatalf("expected Retry to open Broken Captain thread, got %+v", st.ActiveRoute())
+	}
+
+	// 3. Inline 1-click Delete icon button on errored Captain removes it and invokes MethodThreadDelete.
+	st.OpenOrFocusThread(capEmpty.ID)
+	tt.Frame()
+	if err := tt.Click("Delete Silent Captain"); err != nil {
+		t.Fatalf("click inline Delete Silent Captain button: %v", err)
+	}
+	tt.Frame()
+
+	var deletedSilent bool
+	for _, call := range rec.calls {
+		if call.Method == protocol.MethodThreadDelete {
+			if p, ok := call.Params.(protocol.IDParams); ok && p.ID == capEmpty.ID {
+				deletedSilent = true
+			}
+		}
+	}
+	if !deletedSilent {
+		t.Fatalf("expected MethodThreadDelete for Silent Captain, got calls=%+v", rec.calls)
+	}
+	if slices.ContainsFunc(st.Captains, func(th protocol.Thread) bool { return th.ID == capEmpty.ID }) {
+		t.Fatalf("expected Silent Captain removed from st.Captains, got %+v", st.Captains)
+	}
+	if st.ActiveRoute().Kind != state.RouteNew {
+		t.Fatalf("expected deleting active Captain to navigate to RouteNew, got %+v", st.ActiveRoute())
+	}
+
+	// 4. Context menu Delete on a non-errored Captain also works and invokes MethodThreadDelete.
+	if err := tt.RightClick("Broken Captain"); err != nil {
+		t.Fatalf("right click Broken Captain for Delete: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Delete"); err != nil {
+		t.Fatalf("choose Delete menu item: %v", err)
+	}
+	tt.Frame()
+
+	var deletedBroken bool
+	for _, call := range rec.calls {
+		if call.Method == protocol.MethodThreadDelete {
+			if p, ok := call.Params.(protocol.IDParams); ok && p.ID == capErr.ID {
+				deletedBroken = true
+			}
+		}
+	}
+	if !deletedBroken {
+		t.Fatalf("expected MethodThreadDelete for Broken Captain via menu, got calls=%+v", rec.calls)
+	}
+	if len(st.Captains) != 0 {
+		t.Fatalf("expected all Captains removed after Delete, got %+v", st.Captains)
+	}
+}

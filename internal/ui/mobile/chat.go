@@ -99,6 +99,11 @@ func renderChatView(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette
 					})
 			})
 
+			// Actionable error banner docked above the composer when a thread/Captain errored.
+			if th != nil && th.Status == protocol.ThreadStatusError {
+				renderMobileErrorBanner(c, st, s, p, th, threadID)
+			}
+
 			// Interactive takeover cards docked directly above the composer.
 			if len(pendingReqs) > 0 {
 				ui.Column(c.Key("mobile-takeovers-"+threadID)).
@@ -262,6 +267,186 @@ func renderMobileErrorBubble(c *ui.Context, p theme.Palette, key string, msg pro
 			})
 			ui.Text(c, detail).FontSize(13.5).TextColor(p.Red)
 		})
+}
+
+func renderMobileErrorBanner(
+	c *ui.Context,
+	st *state.AppState,
+	s *Shell,
+	p theme.Palette,
+	th *protocol.Thread,
+	threadID string,
+) {
+	isCaptain := th != nil && th.Kind == protocol.ThreadKindCaptain
+	title := "Thread error"
+	deleteLabel := "Delete Thread"
+	if isCaptain {
+		title = "Captain failed"
+		deleteLabel = "Delete Captain"
+	}
+
+	errMsg := ""
+	if th != nil {
+		errMsg = st.ThreadErrorMessage(*th)
+	}
+	detail := errMsg
+	if detail == "" {
+		detail = "The last run exited with an error."
+	}
+	hint := state.ErrorRecoveryHint(errMsg)
+
+	ui.Column(c.Key("mobile-err-banner-"+threadID)).
+		FillWidth().
+		Padding(4, 12, 6, 12).
+		Shrink(0).
+		Children(func() {
+			ui.Column(c).
+				FillWidth().
+				Padding(12, 14).
+				Gap(8).
+				Radius(16).
+				Background(p.DangerSoft).
+				Border(1, p.Red.Alpha(0.45)).
+				Children(func() {
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+						theme.Icon(c, "exclamationmark.triangle", 14, p.Red).Shrink(0)
+						ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(p.Red).SingleLine()
+					})
+
+					ui.Text(c, detail).FontSize(13).TextColor(p.Text)
+					ui.Text(c, hint).FontSize(12).TextColor(p.TextSecondary)
+
+					ui.Row(c).FillWidth().Gap(8).Children(func() {
+						ui.Row(c.Key("mobile-err-retry-"+threadID)).
+							Grow(1).
+							Basis(0).
+							MinHeight(44).
+							Center().
+							Radius(10).
+							Background(p.Surface).
+							Border(1, p.Border).
+							Role(ui.RoleButton).
+							Label("Retry").
+							OnClick(func() {
+								mygo.Haptics.Selection()
+								retryMobileThread(st, s, th, threadID)
+							}).
+							Children(func() {
+								ui.Text(c, "Retry").FontSize(13).FontWeight(600).TextColor(p.Text).SingleLine()
+							})
+
+						ui.Row(c.Key("mobile-err-delete-"+threadID)).
+							Grow(1).
+							Basis(0).
+							MinHeight(44).
+							Center().
+							Radius(10).
+							Background(p.Red.Alpha(0.14)).
+							Border(1, p.Red.Alpha(0.45)).
+							Role(ui.RoleButton).
+							Label(deleteLabel).
+							OnClick(func() {
+								mygo.Haptics.Warning()
+								deleteMobileThread(st, s, th, threadID)
+							}).
+							Children(func() {
+								ui.Text(c, deleteLabel).FontSize(13).FontWeight(600).TextColor(p.Red).SingleLine()
+							})
+					})
+				})
+		})
+}
+
+func retryMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threadID string) {
+	if st == nil || st.Backend == nil || threadID == "" {
+		return
+	}
+	delete(st.ThreadErrors, threadID)
+	st.SetThreadStatus(threadID, protocol.ThreadStatusWorking)
+	st.PushToast(state.ToastInfo, "Retrying turn", "Regenerating assistant response.")
+
+	if msgID := st.LastUserMessageID(threadID); msgID != "" {
+		runBackend(st, func(ctx context.Context) error {
+			return st.Backend.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{
+				ThreadID:  threadID,
+				MessageID: msgID,
+			}, nil)
+		}, func(err error) {
+			if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+				st.PushToast(state.ToastError, "Retry failed", err.Error())
+			}
+		})
+		return
+	}
+
+	provID, modelID, effort, speed, perm, _, _ := activeComposerConfig(st, s, th)
+	prompt := "Retry starting this session and report your status."
+	if th != nil && th.Kind == protocol.ThreadKindCaptain {
+		perm = protocol.PermissionFullAccess
+		prompt = "Retry starting this Captain session and report your status."
+	}
+	params := protocol.MessageSendParams{
+		ThreadID:       threadID,
+		Text:           prompt,
+		ProviderID:     provID,
+		ModelID:        modelID,
+		Effort:         effort,
+		Speed:          speed,
+		PermissionMode: perm,
+	}
+	runBackend(st, func(ctx context.Context) error {
+		_, err := st.Backend.SendMessage(ctx, params)
+		if errors.Is(err, state.ErrBackendUnavailable) {
+			return st.Backend.Call(ctx, protocol.MethodMessageSend, params, nil)
+		}
+		return err
+	}, func(err error) {
+		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+			st.PushToast(state.ToastError, "Retry failed", err.Error())
+		}
+	})
+}
+
+func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threadID string) {
+	if st == nil || threadID == "" {
+		return
+	}
+	isCaptain := th != nil && th.Kind == protocol.ThreadKindCaptain
+	title := ""
+	if th != nil {
+		title = th.Title
+	}
+	st.RemoveThread(threadID)
+	if s != nil {
+		if s.ActiveThreadID == threadID {
+			s.ActiveThreadID = ""
+		}
+		if s.LastThreadID == threadID {
+			s.LastThreadID = ""
+		}
+		s.ComposingNew = false
+		if isCaptain {
+			s.ActiveTab = TabAgents
+		} else {
+			s.ActiveTab = TabInbox
+		}
+	}
+	toastTitle := "Thread deleted"
+	if isCaptain {
+		toastTitle = "Captain deleted"
+	}
+	st.PushToast(state.ToastInfo, toastTitle, title)
+	runBackend(st, func(ctx context.Context) error {
+		err := st.Backend.DeleteThread(ctx, threadID)
+		if errors.Is(err, state.ErrBackendUnavailable) {
+			err = st.Backend.Call(ctx, protocol.MethodThreadDelete, protocol.IDParams{ID: threadID}, nil)
+		}
+		return err
+	}, func(err error) {
+		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+			st.PushToast(state.ToastError, "Delete failed", err.Error())
+		}
+	})
 }
 
 func renderToolActivityList(c *ui.Context, p theme.Palette, items []protocol.TurnItem) {

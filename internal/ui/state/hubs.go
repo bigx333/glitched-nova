@@ -121,6 +121,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.Projects = nil
 	s.Worktrees = nil
 	s.Threads = nil
+	s.ThreadErrors = make(map[string]string)
 	s.ActiveMessages = make(map[string][]protocol.Message)
 	s.ActiveTurnItems = make(map[string][]protocol.TurnItem)
 	s.ActiveRequests = make(map[string][]protocol.RuntimeRequest)
@@ -165,6 +166,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.Sandboxes = nil
 	s.Usage = nil
 	s.Notifications = nil
+	s.toastedNotifIDs = make(map[string]bool)
 	s.DirtyTables = make(map[string]int64)
 	s.LastEventSeq = 0
 	s.Layouts = make(map[string]*ThreadLayout)

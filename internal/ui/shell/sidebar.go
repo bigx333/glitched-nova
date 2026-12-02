@@ -859,6 +859,61 @@ func renderCreateCaptainRow(c *ui.Context, st *state.AppState) {
 	})
 }
 
+func deleteCaptainThread(st *state.AppState, captainID, title string) {
+	if st == nil || captainID == "" {
+		return
+	}
+	st.RemoveThread(captainID)
+	st.PushToast(state.ToastInfo, "Captain deleted", title)
+	runShellBackendResult(st, func(ctx context.Context) error {
+		err := st.Backend.DeleteThread(ctx, captainID)
+		if errors.Is(err, state.ErrBackendUnavailable) {
+			err = st.Backend.Call(ctx, protocol.MethodThreadDelete, protocol.IDParams{ID: captainID}, nil)
+		}
+		return err
+	}, func(err error) {
+		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+			st.PushToast(state.ToastError, "Failed to delete Captain", err.Error())
+		}
+	})
+}
+
+func retryCaptainThread(st *state.AppState, capThread protocol.Thread) {
+	if st == nil || capThread.ID == "" {
+		return
+	}
+	captainID := capThread.ID
+	delete(st.ThreadErrors, captainID)
+	st.SetThreadStatus(captainID, protocol.ThreadStatusWorking)
+	st.PushToast(state.ToastInfo, "Retrying Captain", capThread.Title)
+
+	if msgID := st.LastUserMessageID(captainID); msgID != "" {
+		runShellBackend(st, func(ctx context.Context) error {
+			return st.Backend.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{
+				ThreadID:  captainID,
+				MessageID: msgID,
+			}, nil)
+		})
+		return
+	}
+	params := protocol.MessageSendParams{
+		ThreadID:       captainID,
+		Text:           "Retry starting this Captain session and report your status.",
+		ProviderID:     capThread.ProviderID,
+		ModelID:        capThread.ModelID,
+		Effort:         capThread.Effort,
+		Speed:          capThread.Speed,
+		PermissionMode: protocol.PermissionFullAccess,
+	}
+	runShellBackend(st, func(ctx context.Context) error {
+		_, err := st.Backend.SendMessage(ctx, params)
+		if errors.Is(err, state.ErrBackendUnavailable) {
+			return st.Backend.Call(ctx, protocol.MethodMessageSend, params, nil)
+		}
+		return err
+	})
+}
+
 func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thread) {
 	p := theme.Current(c)
 	activeRoute := st.ActiveRoute()
@@ -870,15 +925,28 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thre
 		title = "Untitled captain"
 	}
 
-	row := ui.ButtonBase(c.Key("crow-cap-"+capThread.ID)).
+	isError := capThread.Status == protocol.ThreadStatusError
+	errMsg := ""
+	if isError {
+		errMsg = st.ThreadErrorMessage(capThread)
+	}
+
+	row := ui.Row(c.Key("crow-cap-"+capThread.ID)).
 		FillWidth().
 		Height(48).
-		Padding(6, 8).
+		Padding(4, 6, 4, 8).
 		Radius(theme.SidebarRowRadius).
 		AlignItems(ui.Center).
-		Gap(8).
-		Cursor(ui.CursorPointer).
-		Label(title)
+		Gap(4).
+		Cursor(ui.CursorPointer)
+
+	if isError {
+		tipDetail := errMsg
+		if tipDetail == "" {
+			tipDetail = "Captain run failed."
+		}
+		row.Tooltip(tipDetail + "\n" + state.ErrorRecoveryHint(errMsg))
+	}
 
 	hovered := row.Hovered()
 	fg := p.TextMuted
@@ -899,13 +967,15 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thre
 	}
 
 	captainID := capThread.ID
-	row.OnClick(func() {
-		st.OpenOrFocusThread(captainID)
-	})
-
 	row.PopoverMenu(func(m *ui.Menu) {
 		if m.Item("Open in New Tab").Chosen() {
 			st.NewTab(state.Route{Kind: state.RouteThread, ID: captainID})
+		}
+		if isError {
+			if m.Item("Retry").Chosen() {
+				retryCaptainThread(st, capThread)
+				st.OpenOrFocusThread(captainID)
+			}
 		}
 		if m.Item("Demote to Thread").Chosen() {
 			st.Captains = slices.DeleteFunc(st.Captains, func(t protocol.Thread) bool { return t.ID == captainID })
@@ -934,62 +1004,108 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thre
 				return st.Backend.ArchiveThread(ctx, captainID, true)
 			})
 		}
+		if m.Item("Delete").Danger().Chosen() {
+			deleteCaptainThread(st, captainID, title)
+		}
 	})
 
 	row.Children(func() {
-		// 28x28 rounded Captain avatar face
-		ui.Row(c).
-			Size(28, 28).
-			Center().
-			Radius(theme.ControlRadius).
-			Background(p.SurfaceHover).
-			Border(theme.HairlineWidth, p.BorderSubtle).
-			Shrink(0).
-			Children(func() {
-				if capThread.CaptainMeta != nil && capThread.CaptainMeta.AvatarEmoji != "" {
-					ui.Text(c, capThread.CaptainMeta.AvatarEmoji).FontSize(14).SingleLine()
-				} else {
-					theme.Icon(c, "sparkles", 13, p.AccentInk)
-				}
-			})
+		openBtn := ui.ButtonBase(c.Key("crow-cap-open-"+captainID)).
+			Grow(1).
+			Shrink(1).
+			FillHeight().
+			AlignItems(ui.Center).
+			Gap(8).
+			Cursor(ui.CursorPointer).
+			Label(title)
+		openBtn.OnClick(func() {
+			st.OpenOrFocusThread(captainID)
+		})
 
-		ui.Column(c).Grow(1).Gap(2).Children(func() {
-			// Line 1: Title + status spinner/dot
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-				ui.Text(c, title).FontSize(13.5).FontWeight(weight).TextColor(fg).SingleLine().Grow(1)
-				switch {
-				case capThread.Status == protocol.ThreadStatusWorking:
-					theme.Spinner(c, 12, p.AccentInk)
-				case capThread.Status == protocol.ThreadStatusError:
-					ui.Box(c).Size(6, 6).Radius(3).Background(p.Danger).Shrink(0)
-				case capThread.NeedsAttention || capThread.Status == protocol.ThreadStatusWaiting || capThread.UnreadCount > 0:
-					ui.Box(c).Size(6, 6).Radius(3).Background(p.Accent).Shrink(0)
-				}
-			})
-
-			// Line 2: Status/crew subtitle or quiet badge
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-				switch {
-				case capThread.NeedsAttention || capThread.Status == protocol.ThreadStatusWaiting:
-					ui.Text(c, "Needs you").FontSize(11.5).FontWeight(500).TextColor(p.AccentInk).SingleLine()
-				case capThread.Status == protocol.ThreadStatusError:
-					ui.Text(c, "Error").FontSize(11.5).FontWeight(500).TextColor(p.Danger).SingleLine()
-				case crewCount > 0 && (activeCrew > 0 || capThread.Status == protocol.ThreadStatusWorking):
-					ui.Text(c, fmt.Sprintf("%d crew", crewCount)).FontSize(11.5).TextColor(p.TextMuted).SingleLine()
-					ui.Box(c).Size(5, 5).Radius(3).Background(p.Success).Shrink(0)
-				case crewCount > 0:
-					ui.Text(c, fmt.Sprintf("%d crew", crewCount)).FontSize(11.5).TextColor(p.TextFaint).SingleLine()
-				case capThread.Status == protocol.ThreadStatusWorking:
-					ui.Text(c, "Active").FontSize(11.5).TextColor(p.AccentInk).SingleLine()
-				default:
-					sub := "Captain"
-					if capThread.CaptainMeta != nil && capThread.CaptainMeta.Alias != "" {
-						sub = "@" + capThread.CaptainMeta.Alias
+		openBtn.Children(func() {
+			// 28x28 rounded Captain avatar face
+			ui.Row(c).
+				Size(28, 28).
+				Center().
+				Radius(theme.ControlRadius).
+				Background(p.SurfaceHover).
+				Border(theme.HairlineWidth, p.BorderSubtle).
+				Shrink(0).
+				Children(func() {
+					if capThread.CaptainMeta != nil && capThread.CaptainMeta.AvatarEmoji != "" {
+						ui.Text(c, capThread.CaptainMeta.AvatarEmoji).FontSize(14).SingleLine()
+					} else {
+						theme.Icon(c, "sparkles", 13, p.AccentInk)
 					}
-					ui.Text(c, sub).FontSize(11.5).TextColor(p.TextFaint).SingleLine()
-				}
+				})
+
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+				// Line 1: Title + status spinner/dot
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+					ui.Text(c, title).FontSize(13.5).FontWeight(weight).TextColor(fg).SingleLine().Grow(1)
+					switch {
+					case capThread.Status == protocol.ThreadStatusWorking:
+						theme.Spinner(c, 12, p.AccentInk)
+					case isError:
+						ui.Box(c).Size(6, 6).Radius(3).Background(p.Danger).Shrink(0)
+					case capThread.NeedsAttention || capThread.Status == protocol.ThreadStatusWaiting || capThread.UnreadCount > 0:
+						ui.Box(c).Size(6, 6).Radius(3).Background(p.Accent).Shrink(0)
+					}
+				})
+
+				// Line 2: Status/crew subtitle or quiet badge
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+					switch {
+					case capThread.NeedsAttention || capThread.Status == protocol.ThreadStatusWaiting:
+						ui.Text(c, "Needs you").FontSize(11.5).FontWeight(500).TextColor(p.AccentInk).SingleLine()
+					case isError:
+						sub := "Error · Click for options"
+						if summary := state.CompactErrorSummary(errMsg, 44); summary != "" {
+							sub = "Error · " + summary
+						}
+						ui.Text(c, sub).FontSize(11.5).FontWeight(500).TextColor(p.Danger).SingleLine()
+					case crewCount > 0 && (activeCrew > 0 || capThread.Status == protocol.ThreadStatusWorking):
+						ui.Text(c, fmt.Sprintf("%d crew", crewCount)).FontSize(11.5).TextColor(p.TextMuted).SingleLine()
+						ui.Box(c).Size(5, 5).Radius(3).Background(p.Success).Shrink(0)
+					case crewCount > 0:
+						ui.Text(c, fmt.Sprintf("%d crew", crewCount)).FontSize(11.5).TextColor(p.TextFaint).SingleLine()
+					case capThread.Status == protocol.ThreadStatusWorking:
+						ui.Text(c, "Active").FontSize(11.5).TextColor(p.AccentInk).SingleLine()
+					default:
+						sub := "Captain"
+						if capThread.CaptainMeta != nil && capThread.CaptainMeta.Alias != "" {
+							sub = "@" + capThread.CaptainMeta.Alias
+						}
+						ui.Text(c, sub).FontSize(11.5).TextColor(p.TextFaint).SingleLine()
+					}
+				})
 			})
 		})
+
+		if isError {
+			delBtn := ui.ButtonBase(c.Key("crow-cap-del-"+captainID)).
+				Size(24, 24).
+				Center().
+				Radius(theme.ControlRadius).
+				Cursor(ui.CursorPointer).
+				Transition(theme.HoverFade).
+				Tooltip("Delete " + title).
+				Label("Delete " + title).
+				Shrink(0)
+			delFg := p.Danger.Alpha(0.75)
+			if delBtn.Pressed() || delBtn.Hovered() {
+				delBtn.Background(p.DangerSoft)
+				delFg = p.Danger
+			} else if hovered {
+				delFg = p.Danger
+			}
+			delBtn.OnClick(func() {
+				deleteCaptainThread(st, captainID, title)
+			})
+			delBtn.Children(func() {
+				theme.Icon(c, "trash", 12, delFg)
+			})
+		}
 	})
 }
 

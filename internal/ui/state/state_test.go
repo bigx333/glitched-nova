@@ -1173,3 +1173,161 @@ func TestCloudProvidersPreferSandboxCompatibleOverAntigravity(t *testing.T) {
 		t.Fatalf("expected graceful model fallback when only antigravity exists, got %+v", fbM)
 	}
 }
+
+func TestThreadErrorsHintsRemovalAndErrorNotifDedup(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	now := time.Now()
+
+	capTh := protocol.Thread{
+		ID:        "cap-err-1",
+		Kind:      protocol.ThreadKindCaptain,
+		Title:     "Ops Captain",
+		Status:    protocol.ThreadStatusWorking,
+		UpdatedAt: now,
+	}
+	st.UpsertThread(capTh)
+	st.OpenOrFocusThread(capTh.ID)
+	if st.ActiveRoute().Kind != state.RouteThread || st.ActiveRoute().ID != capTh.ID {
+		t.Fatalf("expected active route on %s, got %+v", capTh.ID, st.ActiveRoute())
+	}
+
+	// 1. DeltaRunEnd(failed) stores ThreadErrors and marks both Threads and Captains as error.
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeDelta,
+		Delta: &protocol.DeltaEvent{
+			Seq:      100,
+			Kind:     protocol.DeltaRunEnd,
+			ThreadID: capTh.ID,
+			RunID:    "run-fail-1",
+			RunEnd: &protocol.RunEndDelta{
+				RunID:  "run-fail-1",
+				Status: protocol.RunStatusFailed,
+				Error:  "  ⚠ claude not found in PATH  ",
+			},
+		},
+	})
+	if st.ThreadErrors[capTh.ID] != "⚠ claude not found in PATH" {
+		t.Fatalf("expected raw trimmed error stored in ThreadErrors, got %q", st.ThreadErrors[capTh.ID])
+	}
+	if len(st.Captains) != 1 || st.Captains[0].Status != protocol.ThreadStatusError {
+		t.Fatalf("expected Captain status=error, got %+v", st.Captains)
+	}
+	if got := st.ThreadErrorMessage(st.Captains[0]); got != "claude not found in PATH" {
+		t.Fatalf("ThreadErrorMessage = %q, want %q", got, "claude not found in PATH")
+	}
+
+	// 2. Fallback to latest error message in ActiveMessages when ThreadErrors has no entry.
+	delete(st.ThreadErrors, capTh.ID)
+	st.ActiveMessages[capTh.ID] = []protocol.Message{
+		{ID: "m-old", ThreadID: capTh.ID, Role: protocol.RoleAssistant, Status: "error", Text: "⚠ older error"},
+		{ID: "m-user", ThreadID: capTh.ID, Role: protocol.RoleUser, Status: "complete", Text: "try again"},
+		{ID: "m-new", ThreadID: capTh.ID, Role: protocol.RoleAssistant, Status: "error", Text: "⚠ sandbox healthz unreachable"},
+	}
+	if got := st.ThreadErrorMessage(st.Captains[0]); got != "sandbox healthz unreachable" {
+		t.Fatalf("ThreadErrorMessage fallback = %q, want %q", got, "sandbox healthz unreachable")
+	}
+	if got := st.LastUserMessageID(capTh.ID); got != "m-user" {
+		t.Fatalf("LastUserMessageID = %q, want m-user", got)
+	}
+
+	// 3. DeltaRunStart clears ThreadErrors.
+	st.ThreadErrors[capTh.ID] = "temporary failure"
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeDelta,
+		Delta: &protocol.DeltaEvent{
+			Seq:      101,
+			Kind:     protocol.DeltaRunStart,
+			ThreadID: capTh.ID,
+			RunID:    "run-2",
+			RunStart: &protocol.RunStartDelta{RunID: "run-2"},
+		},
+	})
+	if _, ok := st.ThreadErrors[capTh.ID]; ok {
+		t.Fatalf("expected DeltaRunStart to clear ThreadErrors, got %q", st.ThreadErrors[capTh.ID])
+	}
+
+	// 4. ErrorRecoveryHint & ErrorNeedsModelsSettings across all error categories.
+	hintCases := []struct {
+		errMsg     string
+		wantSubstr string
+		wantModels bool
+	}{
+		{"claude not found in PATH", "Settings → Models", true},
+		{"provider binary not available on sandbox", "Settings → Models", true},
+		{"provider unregistered", "Settings → Models", true},
+		{"401 unauthorized: API key missing", "Authentication required", true},
+		{"not authenticated with provider", "Authentication required", true},
+		{"boat sandbox healthz connection refused", "delete this Captain to clean up its sandbox", false},
+		{"docker daemon unreachable", "Sandbox or host could not be reached", false},
+		{"INVALID_ARGUMENT: bad payload (code 400)", "The model rejected the request", false},
+		{"unexpected EOF", "Retry the last turn, switch model, or delete", false},
+	}
+	for _, tc := range hintCases {
+		gotHint := state.ErrorRecoveryHint(tc.errMsg)
+		if !containsSubstring(gotHint, tc.wantSubstr) {
+			t.Fatalf("ErrorRecoveryHint(%q) = %q, want substring %q", tc.errMsg, gotHint, tc.wantSubstr)
+		}
+		if gotModels := state.ErrorNeedsModelsSettings(tc.errMsg); gotModels != tc.wantModels {
+			t.Fatalf("ErrorNeedsModelsSettings(%q) = %v, want %v", tc.errMsg, gotModels, tc.wantModels)
+		}
+	}
+
+	// 5. HintDelete on TableThreads removes Captain from both slices, clears error/messages, and navigates away.
+	st.ThreadErrors[capTh.ID] = "broken sandbox"
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeHint,
+		Hint: &protocol.HintEvent{
+			Seq:      102,
+			Table:    protocol.TableThreads,
+			Op:       protocol.HintDelete,
+			EntityID: capTh.ID,
+		},
+	})
+	if len(st.Captains) != 0 || len(st.Threads) != 0 {
+		t.Fatalf("expected HintDelete to remove Captain from both slices, got captains=%d threads=%d", len(st.Captains), len(st.Threads))
+	}
+	if _, ok := st.ThreadErrors[capTh.ID]; ok {
+		t.Fatal("expected HintDelete to clear ThreadErrors")
+	}
+	if _, ok := st.ActiveMessages[capTh.ID]; ok {
+		t.Fatal("expected HintDelete to clear ActiveMessages")
+	}
+	if st.ActiveRoute().Kind != state.RouteNew {
+		t.Fatalf("expected HintDelete on active Captain to navigate to RouteNew, got %+v", st.ActiveRoute())
+	}
+
+	// 6. UpsertNotification with Kind=="error" pushes ToastError deduped by notification ID.
+	st.Toasts = nil
+	errNotif := protocol.NotificationItem{
+		ID:        "notif-cap-fail-1",
+		Kind:      "error",
+		Title:     "Captain Ops failed to start",
+		Body:      "sandbox unreachable",
+		CreatedAt: now,
+	}
+	st.UpsertNotification(errNotif)
+	st.UpsertNotification(errNotif) // duplicate ID must not push a second toast
+	if len(st.Toasts) != 1 || st.Toasts[0].Kind != state.ToastError || st.Toasts[0].Title != errNotif.Title {
+		t.Fatalf("expected 1 deduped ToastError, got %+v", st.Toasts)
+	}
+
+	// 7. ResetForHubSwitch clears ThreadErrors.
+	st.ThreadErrors["th-x"] = "stale error"
+	st.ResetForHubSwitch()
+	if len(st.ThreadErrors) != 0 {
+		t.Fatalf("expected ResetForHubSwitch to clear ThreadErrors, got %+v", st.ThreadErrors)
+	}
+}
+
+func containsSubstring(s, sub string) bool {
+	if len(sub) == 0 {
+		return true
+	}
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
+}

@@ -3444,3 +3444,83 @@ func TestTimelineRendersErrorAssistantMessagesVisibly(t *testing.T) {
 		}
 	}
 }
+
+func TestChatViewActionableErrorBannerRetryModelsAndDelete(t *testing.T) {
+	mb := &mockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	now := time.Now()
+
+	const capID = "cap-err-chat"
+	st.UpsertThread(protocol.Thread{
+		ID:        capID,
+		Kind:      protocol.ThreadKindCaptain,
+		Title:     "Broken Captain",
+		Status:    protocol.ThreadStatusError,
+		UpdatedAt: now,
+	})
+	st.ThreadErrors[capID] = "provider binary not available: claude not found in PATH"
+	st.ActiveMessages[capID] = []protocol.Message{
+		{ID: "u-cap-1", ThreadID: capID, Role: protocol.RoleUser, Status: "complete", Text: "Start work", CreatedAt: now, UpdatedAt: now},
+	}
+	st.Navigate(state.Route{Kind: state.RouteThread, ID: capID})
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, capID)
+	}, 1024, 760)
+	tt.Frame()
+
+	for _, want := range []string{
+		"Captain failed",
+		"provider binary not available: claude not found in PATH",
+		"Provider CLI is unavailable on this host.",
+		"Retry",
+		"Models & Providers",
+		"Delete Captain",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in ChatView error banner; texts=%q", want, tt.Texts())
+		}
+	}
+
+	// 1. Clicking Models & Providers navigates to Settings -> models.
+	if err := tt.Click("Models & Providers"); err != nil {
+		t.Fatalf("click Models & Providers: %v", err)
+	}
+	if st.ActiveRoute().Kind != state.RouteSettings || st.ActiveRoute().Section != "models" {
+		t.Fatalf("expected RouteSettings{Section: models}, got %+v", st.ActiveRoute())
+	}
+
+	// 2. Navigate back and click Retry -> invokes MethodMessageRetry.
+	st.Navigate(state.Route{Kind: state.RouteThread, ID: capID})
+	tt.Frame()
+	if err := tt.Click("Retry"); err != nil {
+		t.Fatalf("click Retry on error banner: %v", err)
+	}
+	tt.Frame()
+	if !slices.Contains(mb.calledMethods, protocol.MethodMessageRetry) {
+		t.Fatalf("expected MethodMessageRetry called, got %v", mb.calledMethods)
+	}
+
+	// 3. Restore error state and click Delete Captain -> invokes MethodThreadDelete, removes Captain, navigates to RouteNew.
+	st.SetThreadStatus(capID, protocol.ThreadStatusError)
+	st.ThreadErrors[capID] = "sandbox docker unreachable"
+	tt.Frame()
+	if tt.HasText("Models & Providers") {
+		t.Fatalf("did not expect Models & Providers button for sandbox error; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Delete Captain"); err != nil {
+		t.Fatalf("click Delete Captain: %v", err)
+	}
+	tt.Frame()
+	if !slices.Contains(mb.calledMethods, protocol.MethodThreadDelete) {
+		t.Fatalf("expected MethodThreadDelete called, got %v", mb.calledMethods)
+	}
+	if len(st.Captains) != 0 || len(st.Threads) != 0 {
+		t.Fatalf("expected Captain removed from state, got captains=%d threads=%d", len(st.Captains), len(st.Threads))
+	}
+	if st.ActiveRoute().Kind != state.RouteNew {
+		t.Fatalf("expected RouteNew after deleting active Captain, got %+v", st.ActiveRoute())
+	}
+}

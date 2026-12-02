@@ -1697,3 +1697,92 @@ func TestMobileChatRendersErrorMessagesVisibly(t *testing.T) {
 		}
 	}
 }
+
+func TestMobileCaptainErrorRowAndActionableChatBanner(t *testing.T) {
+	be := &mockMobileBackend{}
+	hubs := &mockMobileHubs{}
+	st := seededAppState(be, hubs)
+	now := time.Now()
+
+	const capID = "cap-mob-err-1"
+	capTh := protocol.Thread{
+		ID:        capID,
+		Kind:      protocol.ThreadKindCaptain,
+		Title:     "Cloud Captain",
+		Status:    protocol.ThreadStatusError,
+		UpdatedAt: now,
+	}
+	st.UpsertThread(capTh)
+	st.ThreadErrors[capID] = "boat sandbox healthz unreachable"
+	st.ActiveMessages[capID] = []protocol.Message{
+		{ID: "mob-u-1", ThreadID: capID, Role: protocol.RoleUser, Status: "complete", Text: "Deploy fix", CreatedAt: now, UpdatedAt: now},
+	}
+
+	// 1. Mobile Agents tab shows errored Captain with "Error · <detail>" subtitle.
+	sh := NewShell()
+	sh.ActiveTab = TabAgents
+	tt := newPhoneTester(st, sh)
+	tt.Frame()
+
+	if !tt.HasText("Error · boat sandbox healthz unreachable") {
+		t.Fatalf("expected mobile Captain row to show error detail subtitle; texts=%q", tt.Texts())
+	}
+
+	// 2. Opening the errored Captain renders actionable error banner with Retry and Delete Captain.
+	tapByLabel(t, tt, "Cloud Captain, Error · boat sandbox healthz unreachable")
+	tt.Frame()
+	if sh.ActiveThreadID != capID {
+		t.Fatalf("expected tapping errored Captain row to open %s, got %q", capID, sh.ActiveThreadID)
+	}
+	for _, want := range []string{
+		"Captain failed",
+		"boat sandbox healthz unreachable",
+		"Sandbox or host could not be reached.",
+		"Retry",
+		"Delete Captain",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in mobile chat error banner; texts=%q", want, tt.Texts())
+		}
+	}
+
+	// 3. Tapping Retry invokes MethodMessageRetry.
+	tapByLabel(t, tt, "Retry")
+	tt.Frame()
+	var retried bool
+	for _, call := range be.rpcCalls {
+		if call.Method == protocol.MethodMessageRetry {
+			if p, ok := call.Params.(protocol.MessageRetryParams); ok && p.ThreadID == capID && p.MessageID == "mob-u-1" {
+				retried = true
+			}
+		}
+	}
+	if !retried {
+		t.Fatalf("expected MethodMessageRetry called on mobile Retry tap, got %+v", be.rpcCalls)
+	}
+
+	// 4. Restore error status and tap Delete Captain -> invokes MethodThreadDelete and removes Captain.
+	st.SetThreadStatus(capID, protocol.ThreadStatusError)
+	st.ThreadErrors[capID] = "boat sandbox healthz unreachable"
+	tt.Frame()
+
+	tapByLabel(t, tt, "Delete Captain")
+	tt.Frame()
+	var deleted bool
+	for _, call := range be.rpcCalls {
+		if call.Method == protocol.MethodThreadDelete {
+			if p, ok := call.Params.(protocol.IDParams); ok && p.ID == capID {
+				deleted = true
+			}
+		}
+	}
+	if !deleted {
+		t.Fatalf("expected MethodThreadDelete called on mobile Delete Captain tap, got %+v", be.rpcCalls)
+	}
+	if sh.ActiveThreadID != "" {
+		t.Fatalf("expected mobile ActiveThreadID cleared after Delete Captain, got %q", sh.ActiveThreadID)
+	}
+	if _, ok := st.FindThread(capID); ok {
+		t.Fatal("expected deleted Captain removed from AppState")
+	}
+}
