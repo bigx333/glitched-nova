@@ -40,14 +40,16 @@ const (
 	// in ~/.local/bin, /usr/local/bin, /usr/bin, and /bin across Docker and cloud VMs.
 	remoteNovadLaunchPath = `$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH`
 
-	// hostAuthSyncShellSnippet copies only CLI auth/config files (never transcripts
-	// or caches) from a read-only /run/nova-host-auth mount into $HOME with 0600
-	// permissions when not already present, without modifying the mount or logging
-	// any secret values.
+	// hostAuthSyncShellSnippet copies only CLI auth/settings files needed for
+	// authentication (omitting codex config.toml which often references host-OS
+	// absolute paths like model_catalog_json that fail on Linux, and omitting
+	// transcripts/caches) from a read-only /run/nova-host-auth mount into $HOME
+	// with 0600 permissions when not already present, without modifying the mount
+	// or logging any secret values.
 	hostAuthSyncShellSnippet = `if [ -d /run/nova-host-auth ]; then ` +
 		`if [ -d /run/nova-host-auth/codex ]; then ` +
 		`mkdir -p "$HOME/.codex" && chmod 700 "$HOME/.codex"; ` +
-		`for f in auth.json config.toml credentials.json; do ` +
+		`for f in auth.json credentials.json; do ` +
 		`if [ -f "/run/nova-host-auth/codex/$f" ] && [ ! -e "$HOME/.codex/$f" ]; then ` +
 		`(cp "/run/nova-host-auth/codex/$f" "$HOME/.codex/$f" && chmod 600 "$HOME/.codex/$f") || true; ` +
 		`fi; done; fi; ` +
@@ -183,12 +185,14 @@ func BootstrapNovad(
 		listenAddr = fmt.Sprintf("127.0.0.1:%d", port)
 	}
 
-	// 5. Export PATH, write 0600 remote-token file, copy any read-only host auth
-	// config files into $HOME (0600), and launch novad detached with NOVA_REMOTE_TOKEN
-	// and MYGO_NATIVE_SQLITECORE pointing to the sibling libSqlitecore.so.
+	// 5. Export PATH and IS_SANDBOX=1 (so Claude Code permits bypassPermissions when
+	// running as root inside isolated containers/VMs), write 0600 remote-token file,
+	// copy any read-only host auth credential files into $HOME (0600), and launch
+	// novad detached with NOVA_REMOTE_TOKEN and MYGO_NATIVE_SQLITECORE pointing to
+	// the sibling libSqlitecore.so.
 	tokenB64 := base64.StdEncoding.EncodeToString([]byte(remoteToken))
 	launchCmd := fmt.Sprintf(
-		`export PATH="%s" && `+
+		`export PATH="%s" IS_SANDBOX=1 && `+
 			`mkdir -p %s && umask 077 && printf '%%s' %s | base64 -d > %s/remote-token && chmod 600 %s/remote-token && `+
 			`{ %s; NOVAD_BIN=%s; [ -x "$NOVAD_BIN" ] || NOVAD_BIN="$(command -v novad 2>/dev/null || echo %s)"; `+
 			`NOVAD_DIR="$(dirname "$NOVAD_BIN")"; `+

@@ -1273,11 +1273,11 @@ func TestBootstrapNovadRoundtrip(t *testing.T) {
 	if got := entries[".novad-version"]; string(got.body) != expectedFP || got.mode != 0o644 {
 		t.Fatalf("uploaded .novad-version entry mismatch: mode=%o body=%q want=%q", got.mode, string(got.body), expectedFP)
 	}
-	// Verify launch command included PATH export, /run/nova-host-auth sync, --data-dir, --listen, MYGO_NATIVE_SQLITECORE, Detached=true, and NOVA_REMOTE_TOKEN env.
+	// Verify launch command included PATH + IS_SANDBOX=1 export, /run/nova-host-auth sync, --data-dir, --listen, MYGO_NATIVE_SQLITECORE, Detached=true, and NOVA_REMOTE_TOKEN env.
 	foundLaunch := false
 	for _, call := range mock.execCalls {
 		if call.Detached &&
-			strings.Contains(call.Command, `export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"`) &&
+			strings.Contains(call.Command, `export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH" IS_SANDBOX=1`) &&
 			strings.Contains(call.Command, "/run/nova-host-auth") &&
 			strings.Contains(call.Command, "--data-dir") &&
 			strings.Contains(call.Command, "--listen '0.0.0.0:27480'") &&
@@ -2516,6 +2516,7 @@ func TestHostAuthSyncShellSnippetCopiesAuthOnlyWith0600(t *testing.T) {
 		}
 	}
 	mustWrite(filepath.Join(fakeMount, "codex", "auth.json"), `{"token":"codex-new"}`)
+	mustWrite(filepath.Join(fakeMount, "codex", "credentials.json"), `{"token":"host-overwrite-attempt"}`)
 	mustWrite(filepath.Join(fakeMount, "codex", "config.toml"), `model = "gpt-5.3-codex"`)
 	mustWrite(filepath.Join(fakeMount, "codex", "history.jsonl"), `{"secret":"do-not-copy"}`)
 	mustWrite(filepath.Join(fakeMount, "claude", ".credentials.json"), `{"claudeAiOauth":"tok"}`)
@@ -2523,8 +2524,8 @@ func TestHostAuthSyncShellSnippetCopiesAuthOnlyWith0600(t *testing.T) {
 	mustWrite(filepath.Join(fakeMount, "claude", "transcripts.jsonl"), `skip`)
 	mustWrite(filepath.Join(fakeMount, "claude.json"), `{"hasCompletedOnboarding":true}`)
 	mustWrite(filepath.Join(fakeMount, "gemini", "oauth_creds.json"), `{"access_token":"gem"}`)
-	// Pre-existing target file must NOT be overwritten.
-	mustWrite(filepath.Join(fakeHome, ".codex", "config.toml"), `model = "container-local"`)
+	// Pre-existing auth file must NOT be overwritten.
+	mustWrite(filepath.Join(fakeHome, ".codex", "credentials.json"), `{"token":"container-local"}`)
 
 	rewritten := strings.ReplaceAll(hostAuthSyncShellSnippet, "/run/nova-host-auth", fakeMount)
 	cmd := exec.Command("/bin/sh", "-c", "umask 077 && "+rewritten)
@@ -2561,17 +2562,18 @@ func TestHostAuthSyncShellSnippetCopiesAuthOnlyWith0600(t *testing.T) {
 	assertCopied(".claude.json", `{"hasCompletedOnboarding":true}`)
 	assertCopied(filepath.Join(".gemini", "oauth_creds.json"), `{"access_token":"gem"}`)
 
-	// Pre-existing config.toml must stay untouched.
-	if raw, err := os.ReadFile(filepath.Join(fakeHome, ".codex", "config.toml")); err != nil || string(raw) != `model = "container-local"` {
-		t.Fatalf("expected pre-existing config.toml to be preserved, got %q err=%v", string(raw), err)
+	// Pre-existing credentials.json must stay untouched.
+	if raw, err := os.ReadFile(filepath.Join(fakeHome, ".codex", "credentials.json")); err != nil || string(raw) != `{"token":"container-local"}` {
+		t.Fatalf("expected pre-existing credentials.json to be preserved, got %q err=%v", string(raw), err)
 	}
-	// Non-auth files must NOT be copied.
+	// Host codex config.toml (may reference host-OS paths) and non-auth files must NOT be copied.
 	for _, skipped := range []string{
+		filepath.Join(fakeHome, ".codex", "config.toml"),
 		filepath.Join(fakeHome, ".codex", "history.jsonl"),
 		filepath.Join(fakeHome, ".claude", "transcripts.jsonl"),
 	} {
 		if _, err := os.Stat(skipped); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("expected non-auth file %s not to be copied (err=%v)", skipped, err)
+			t.Fatalf("expected non-auth/host-config file %s not to be copied (err=%v)", skipped, err)
 		}
 	}
 }
