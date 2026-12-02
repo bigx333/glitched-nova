@@ -20,7 +20,7 @@ import (
 )
 
 func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force bool) {
-	if st == nil || st.Backend == nil || s == nil || threadID == "" {
+	if st == nil || st.Backend == nil || s == nil || threadID == "" || state.IsPendingLaunchID(threadID) {
 		return
 	}
 	if !force && (s.MessagesLoaded[threadID] || s.MessagesLoading[threadID]) {
@@ -57,6 +57,7 @@ func renderChatView(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette
 		}
 	}
 
+	pl := st.PendingLaunch(threadID)
 	isWorking := th != nil && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
 	msgs := st.MessagesFor(threadID)
 	items := st.TurnItemsFor(threadID)
@@ -80,7 +81,7 @@ func renderChatView(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette
 					Padding(16, 14, 16, 14).
 					Gap(14).
 					Children(func() {
-						if len(msgs) == 0 && len(items) == 0 && !isWorking {
+						if pl == nil && len(msgs) == 0 && len(items) == 0 && !isWorking {
 							renderChatEmpty(c, st, s, p, th)
 							return
 						}
@@ -89,18 +90,22 @@ func renderChatView(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette
 							renderMessageItem(c, s, p, i, msg)
 						}
 
+						if pl != nil {
+							renderMobileSetupProgressCard(c, st, s, p, pl)
+						}
+
 						if len(items) > 0 {
 							renderToolActivityList(c, p, items)
 						}
 
-						if isWorking {
+						if isWorking && pl == nil {
 							renderThinkingRow(c, p)
 						}
 					})
 			})
 
 			// Actionable error banner docked above the composer when a thread/Captain errored.
-			if th != nil && th.Status == protocol.ThreadStatusError {
+			if th != nil && th.Status == protocol.ThreadStatusError && pl == nil {
 				renderMobileErrorBanner(c, st, s, p, th, threadID)
 			}
 
@@ -121,6 +126,238 @@ func renderChatView(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette
 			// Glitched floating frosted touch composer + host/project bar.
 			renderTouchComposer(c, st, s, p, threadID, th, isWorking, bottomBarVisible)
 		})
+	})
+}
+
+func formatMobileElapsedSetup(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	secs := int(d.Seconds())
+	if secs < 60 {
+		return fmt.Sprintf("%ds", secs)
+	}
+	return fmt.Sprintf("%dm %02ds", secs/60, secs%60)
+}
+
+func renderMobileSetupProgressCard(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, pl *state.PendingLaunch) {
+	if pl == nil {
+		return
+	}
+	title := "Setting up workspace…"
+	if pl.Failed {
+		title = "Setup failed"
+	} else if strings.TrimSpace(pl.HostLabel) != "" {
+		title = "Setting up " + strings.TrimSpace(pl.HostLabel) + "…"
+	}
+
+	var elapsed string
+	if !pl.StartedAt.IsZero() {
+		now := c.Now()
+		end := now
+		if pl.Failed {
+			for i := len(pl.Steps) - 1; i >= 0; i-- {
+				if !pl.Steps[i].EndedAt.IsZero() {
+					end = pl.Steps[i].EndedAt
+					break
+				}
+			}
+		}
+		elapsed = formatMobileElapsedSetup(end.Sub(pl.StartedAt))
+	}
+
+	cardBG := p.Surface
+	cardBorder := p.Border
+	if pl.Failed {
+		cardBG = p.DangerSoft
+		cardBorder = p.Red.Alpha(0.45)
+	}
+
+	card := ui.Column(c.Key("mobile-setup-card-"+pl.ID)).
+		FillWidth().
+		Padding(14, 14).
+		Gap(10).
+		Radius(16).
+		Background(cardBG).
+		Border(1, cardBorder)
+	if !pl.Failed {
+		theme.Frosted(c, card, p)
+	}
+
+	card.Children(func() {
+		// Header: status icon + title + elapsed
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Children(func() {
+				if pl.Failed {
+					theme.Icon(c, "exclamationmark.triangle", 15, p.Red).Shrink(0)
+					ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(p.Red).MaxLines(1)
+				} else {
+					theme.Spinner(c, 14, p.AccentInk)
+					ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(p.Text).MaxLines(1)
+				}
+			})
+			if elapsed != "" {
+				ui.Text(c, elapsed).
+					FontSize(11.5).
+					TextColor(p.TextMuted).
+					Font("monospace").
+					FontFeatures("tnum").
+					SingleLine().
+					Shrink(0)
+			}
+		})
+
+		// Compact metadata chips
+		var chips []string
+		if h := strings.TrimSpace(pl.HostLabel); h != "" {
+			chips = append(chips, h)
+		}
+		if pn := strings.TrimSpace(pl.ProjectName); pn != "" {
+			chips = append(chips, pn)
+		}
+		if br := strings.TrimSpace(pl.Branch); br != "" {
+			chips = append(chips, br)
+		}
+		if pl.ModelID != "" {
+			if ml := strings.TrimSpace(shortModelLabel(st, pl.HostID, pl.ModelID)); ml != "" {
+				chips = append(chips, ml)
+			}
+		}
+		if len(chips) > 0 {
+			ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(6).Children(func() {
+				for idx, chip := range chips {
+					ui.Row(c.Key(fmt.Sprintf("mobile-setup-chip-%s-%d", pl.ID, idx))).
+						Padding(2, 8).
+						Radius(theme.PillRadius).
+						Background(p.SurfaceHover).
+						Border(1, p.BorderSubtle).
+						AlignItems(ui.Center).
+						Children(func() {
+							ui.Text(c, chip).FontSize(11).FontWeight(500).TextColor(p.TextMuted).SingleLine()
+						})
+				}
+			})
+		}
+
+		// Step rows
+		if len(pl.Steps) > 0 {
+			ui.Column(c.Key("mobile-setup-steps-"+pl.ID)).FillWidth().Gap(8).Children(func() {
+				for _, step := range pl.Steps {
+					stItem := step
+					ui.Row(c.Key("mobile-setup-step-"+pl.ID+"-"+stItem.Key)).
+						FillWidth().
+						AlignItems(ui.Start).
+						Gap(8).
+						Children(func() {
+							ui.Row(c).Size(18, 18).Center().Shrink(0).Children(func() {
+								switch stItem.Status {
+								case state.LaunchStepRunning:
+									theme.Spinner(c, 13, p.AccentInk)
+								case state.LaunchStepDone:
+									ui.Row(c).
+										Size(16, 16).
+										Center().
+										Radius(8).
+										Background(p.SuccessSoft).
+										Children(func() {
+											theme.Icon(c, "checkmark", 10, p.Success)
+										})
+								case state.LaunchStepError:
+									theme.Icon(c, "exclamationmark.triangle", 13.5, p.Red)
+								default:
+									ui.Box(c).Size(8, 8).Radius(4).Border(1.2, p.TextFaint)
+								}
+							})
+
+							lblColor := p.TextFaint
+							lblWeight := 450
+							switch stItem.Status {
+							case state.LaunchStepRunning:
+								lblColor = p.Text
+								lblWeight = 600
+							case state.LaunchStepDone:
+								lblColor = p.TextSecondary
+							case state.LaunchStepError:
+								lblColor = p.Red
+								lblWeight = 600
+							}
+							ui.Column(c).Grow(1).Gap(2).Children(func() {
+								ui.Text(c, stItem.Label).FontSize(13).FontWeight(lblWeight).TextColor(lblColor)
+								if detail := strings.TrimSpace(stItem.Detail); detail != "" {
+									ui.Text(c, detail).FontSize(11.5).TextColor(p.TextMuted)
+								}
+							})
+						})
+				}
+			})
+		}
+
+		// Failure error + recovery hint + Retry / Dismiss buttons
+		if pl.Failed {
+			errText := strings.TrimSpace(pl.Error)
+			if errText == "" {
+				errText = "Setup could not be completed."
+			}
+			ui.Text(c, errText).FontSize(13).TextColor(p.Text)
+			ui.Text(c, state.ErrorRecoveryHint(errText)).FontSize(12).TextColor(p.TextSecondary)
+
+			pendingID := pl.ID
+			isCaptain := pl.Kind == protocol.ThreadKindCaptain
+			retryFn := pl.RetryFn
+			ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(8).Children(func() {
+				if retryFn != nil {
+					ui.Row(c.Key("mobile-setup-retry-"+pendingID)).
+						MinHeight(38).
+						Padding(8, 14).
+						Radius(10).
+						Background(p.Surface).
+						Border(1, p.BorderStrong).
+						AlignItems(ui.Center).
+						Gap(6).
+						Role(ui.RoleButton).
+						Label("Retry").
+						OnClick(func() {
+							mygo.Haptics.Selection()
+							retryFn()
+						}).
+						Children(func() {
+							ui.Text(c, "Retry").FontSize(13).FontWeight(600).TextColor(p.Text).SingleLine()
+						})
+				}
+
+				ui.Row(c.Key("mobile-setup-dismiss-"+pendingID)).
+					MinHeight(38).
+					Padding(8, 14).
+					Radius(10).
+					Background(p.Red.Alpha(0.14)).
+					Border(1, p.Red.Alpha(0.45)).
+					AlignItems(ui.Center).
+					Gap(6).
+					Role(ui.RoleButton).
+					Label("Dismiss").
+					OnClick(func() {
+						mygo.Haptics.Medium()
+						st.DismissPendingLaunch(pendingID)
+						if s != nil {
+							if s.ActiveThreadID == pendingID {
+								s.ActiveThreadID = ""
+							}
+							if s.LastThreadID == pendingID {
+								s.LastThreadID = ""
+							}
+							s.ComposingNew = false
+							if isCaptain {
+								s.ActiveTab = TabAgents
+							} else {
+								s.ActiveTab = TabInbox
+							}
+						}
+					}).
+					Children(func() {
+						ui.Text(c, "Dismiss").FontSize(13).FontWeight(600).TextColor(p.Red).SingleLine()
+					})
+			})
+		}
 	})
 }
 
@@ -416,7 +653,12 @@ func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threa
 	if th != nil {
 		title = th.Title
 	}
-	st.RemoveThread(threadID)
+	isPending := state.IsPendingLaunchID(threadID)
+	if isPending {
+		st.DismissPendingLaunch(threadID)
+	} else {
+		st.RemoveThread(threadID)
+	}
 	if s != nil {
 		if s.ActiveThreadID == threadID {
 			s.ActiveThreadID = ""
@@ -430,6 +672,9 @@ func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threa
 		} else {
 			s.ActiveTab = TabInbox
 		}
+	}
+	if isPending {
+		return
 	}
 	toastTitle := "Thread deleted"
 	if isCaptain {
@@ -996,6 +1241,17 @@ func renderTouchComposer(
 		perm = protocol.PermissionFullAccess
 	}
 
+	pl := st.PendingLaunch(threadID)
+	isPending := pl != nil
+	composerPlaceholder := "Message Glitched Nova…"
+	if isPending {
+		if pl.Failed {
+			composerPlaceholder = "Setup failed — retry or dismiss above"
+		} else {
+			composerPlaceholder = "Setting up environment…"
+		}
+	}
+
 	ui.Column(c.Key("mobile-composer-dock")).
 		FillWidth().
 		Padding(6, 12, padBottom, 12).
@@ -1009,7 +1265,7 @@ func renderTouchComposer(
 				Padding(10, 12, 10, 12).
 				Gap(8)
 			theme.Frosted(c, card, p)
-			theme.WorkingGlow(c, card, isWorking, 20, p.Accent)
+			theme.WorkingGlow(c, card, isWorking && !isPending, 20, p.Accent)
 
 			card.Children(func() {
 				// Multiline text input
@@ -1023,7 +1279,7 @@ func renderTouchComposer(
 					Border(0, ui.Transparent).
 					FontSize(15).
 					TextColor(p.Text).
-					Placeholder("Message Glitched Nova…").
+					Placeholder(composerPlaceholder).
 					Label("Message")
 
 				// Bottom control strip: Model pill, optional Speed pill, Access pill, circular 36x36 Send/Stop button
@@ -1124,7 +1380,7 @@ func renderTouchComposer(
 						})
 
 						// Circular 36x36 Radius(18) Send / Stop button
-						if isWorking {
+						if isWorking && !isPending {
 							stopBtn := ui.Row(c.Key("mobile-stop-btn")).
 								Size(36, 36).
 								Center().
@@ -1141,7 +1397,7 @@ func renderTouchComposer(
 								pt.Fill(sq, ui.Hex("#ffffff"), 2.5)
 							})
 						} else {
-							canSend := strings.TrimSpace(s.DraftText) != "" && !s.Sending
+							canSend := !isPending && strings.TrimSpace(s.DraftText) != "" && !s.Sending
 							sendBG := p.Accent
 							if !canSend {
 								sendBG = p.BorderStrong
@@ -1200,6 +1456,202 @@ func renderTouchComposer(
 		})
 }
 
+type mobileThreadLaunchSnapshot struct {
+	Params          protocol.ThreadCreateParams
+	Prompt          string
+	Title           string
+	ProjectName     string
+	IsCloud         bool
+	CloudProviderID protocol.SandboxProviderID
+	SelectedProj    protocol.Project
+	HasSelectedProj bool
+	CloudRepoURL    string
+}
+
+func runMobileThreadLaunch(st *state.AppState, s *Shell, pendingID string, snap mobileThreadLaunchSnapshot) {
+	if st == nil || st.Backend == nil || s == nil {
+		return
+	}
+	now := time.Now()
+	params := snap.Params
+	// TODO(land): pass LaunchID: pendingID on params (protocol.ThreadCreateParams)
+
+	var steps []state.LaunchStep
+	switch {
+	case snap.IsCloud:
+		steps = append(steps, state.LaunchStep{
+			Key:       "sandbox",
+			Label:     "Setting up " + state.SandboxProviderShortName(snap.CloudProviderID) + " sandbox",
+			Status:    state.LaunchStepRunning,
+			StartedAt: now,
+		})
+		if snap.HasSelectedProj && snap.CloudRepoURL != "" {
+			cloneLabel := "Cloning repository"
+			if snap.ProjectName != "" {
+				cloneLabel = "Cloning " + snap.ProjectName
+			}
+			steps = append(steps, state.LaunchStep{
+				Key:    "clone_repo",
+				Label:  cloneLabel,
+				Status: state.LaunchStepPending,
+			})
+		}
+		steps = append(steps, state.LaunchStep{
+			Key:    "create_thread",
+			Label:  "Starting thread",
+			Status: state.LaunchStepPending,
+		})
+	case params.WorktreeMode == "worktree":
+		steps = append(steps,
+			state.LaunchStep{
+				Key:       "create_worktree",
+				Label:     "Creating git worktree",
+				Detail:    params.BaseBranch,
+				Status:    state.LaunchStepRunning,
+				StartedAt: now,
+			},
+			state.LaunchStep{
+				Key:    "create_thread",
+				Label:  "Starting thread",
+				Status: state.LaunchStepPending,
+			},
+		)
+	default:
+		steps = append(steps, state.LaunchStep{
+			Key:       "create_thread",
+			Label:     "Starting thread",
+			Status:    state.LaunchStepRunning,
+			StartedAt: now,
+		})
+	}
+
+	pl := &state.PendingLaunch{
+		ID:            pendingID,
+		Kind:          protocol.ThreadKindThread,
+		Title:         snap.Title,
+		HostID:        params.HostID,
+		HostLabel:     st.HostDisplayName(params.HostID),
+		ProjectID:     params.ProjectID,
+		ProjectName:   snap.ProjectName,
+		WorktreeMode:  params.WorktreeMode,
+		Branch:        params.BaseBranch,
+		ProviderID:    params.ProviderID,
+		ModelID:       params.ModelID,
+		InitialPrompt: snap.Prompt,
+		StartedAt:     now,
+		Steps:         steps,
+		RetryFn: func() {
+			runMobileThreadLaunch(st, s, pendingID, snap)
+		},
+	}
+	st.StartPendingLaunch(pl)
+	s.openThread(st, pendingID)
+
+	timeout := 15 * time.Second
+	if snap.IsCloud {
+		timeout = state.SandboxProvisionTimeout
+	}
+
+	reportStep := func(stepKey, label, detail, phase, errMsg string) {
+		st.Dispatch(func() {
+			st.ApplySetupProgress(pendingID, stepKey, label, detail, phase, errMsg)
+		})
+	}
+
+	var (
+		created       protocol.Thread
+		createdSB     protocol.SandboxCreateResult
+		createdHostID string
+		hasCreatedSB  bool
+		remoteProj    protocol.Project
+		hasRemoteProj bool
+	)
+	runBackendWithTimeout(st, timeout, func(ctx context.Context) error {
+		if snap.IsCloud {
+			reportStep("sandbox", "", "Provisioning sandbox environment", "running", "")
+			sbRes, targetHostID, err := state.EnsureCloudSandboxWithLaunchID(ctx, st.Backend, snap.CloudProviderID, snap.Prompt, snap.CloudRepoURL, pendingID)
+			if err != nil {
+				return err
+			}
+			createdSB = sbRes
+			createdHostID = targetHostID
+			hasCreatedSB = true
+			params.HostID = targetHostID
+			reportStep("sandbox", "", "Sandbox ready", "done", "")
+			if snap.HasSelectedProj && snap.CloudRepoURL != "" {
+				reportStep("clone_repo", "", snap.CloudRepoURL, "running", "")
+				if rp, ok := state.PrepareCloudSandboxProjectWithLaunchID(ctx, st.Backend, targetHostID, snap.SelectedProj, snap.CloudRepoURL, "", pendingID); ok {
+					remoteProj = rp
+					hasRemoteProj = true
+					params.ProjectID = rp.ID
+					params.WorktreeMode = "checkout"
+					if rp.DefaultBranch != "" {
+						params.BaseBranch = rp.DefaultBranch
+					}
+					reportStep("clone_repo", "", rp.RootPath, "done", "")
+				} else {
+					params.ProjectID = ""
+					params.WorktreeMode = "scratch"
+					reportStep("clone_repo", "", "Continuing in scratch workspace", "done", "")
+				}
+			} else {
+				params.ProjectID = ""
+				params.WorktreeMode = "scratch"
+			}
+			reportStep("create_thread", "", "", "running", "")
+		} else if params.WorktreeMode == "worktree" {
+			reportStep("create_worktree", "", params.BaseBranch, "running", "")
+		} else {
+			reportStep("create_thread", "", "", "running", "")
+		}
+
+		var err error
+		created, err = st.Backend.CreateThread(ctx, params)
+		if err != nil || strings.TrimSpace(created.ID) == "" {
+			if hasCreatedSB {
+				state.CleanupCloudSandbox(ctx, st.Backend, snap.CloudProviderID, createdSB, createdHostID)
+				hasCreatedSB = false
+				hasRemoteProj = false
+			}
+			if err != nil {
+				return err
+			}
+			return errors.New("daemon returned an empty thread ID")
+		}
+		if params.WorktreeMode == "worktree" {
+			reportStep("create_worktree", "", created.Branch, "done", "")
+		}
+		reportStep("create_thread", "", "", "done", "")
+		return nil
+	}, func(err error) {
+		if err != nil {
+			st.FailPendingLaunch(pendingID, err.Error())
+			st.PushToast(state.ToastError, "Could not start thread", err.Error())
+			return
+		}
+		if created.ID == "" {
+			msg := "daemon returned an empty thread ID"
+			st.FailPendingLaunch(pendingID, msg)
+			st.PushToast(state.ToastError, "Could not start thread", msg)
+			return
+		}
+		if hasCreatedSB {
+			st.ApplyCreatedSandbox(createdSB)
+		}
+		if hasRemoteProj {
+			st.UpsertProject(remoteProj)
+		}
+		st.CompletePendingLaunch(pendingID, created)
+		if s.ActiveThreadID == pendingID {
+			s.ActiveThreadID = created.ID
+		}
+		if s.LastThreadID == pendingID {
+			s.LastThreadID = created.ID
+		}
+		s.ComposingNew = false
+	})
+}
+
 func sendMobileMessage(
 	st *state.AppState,
 	s *Shell,
@@ -1210,14 +1662,17 @@ func sendMobileMessage(
 	hostID, projectID string,
 ) {
 	text := strings.TrimSpace(s.DraftText)
-	if text == "" || st == nil || st.Backend == nil || s.Sending {
+	if text == "" || st == nil || st.Backend == nil || s.Sending || state.IsPendingLaunchID(threadID) {
 		return
 	}
-	s.Sending = true
 	s.DraftText = ""
 
 	if threadID == "" {
-		// Create new thread with InitialPrompt.
+		// Create new thread immediately with a live PendingLaunch chat view.
+		title := text
+		if len(title) > 56 {
+			title = title[:56] + "…"
+		}
 		params := protocol.ThreadCreateParams{
 			HostID:         st.NormalizeLaunchHostID(hostID),
 			ProjectID:      projectID,
@@ -1233,103 +1688,37 @@ func sendMobileMessage(
 			selectedProj    protocol.Project
 			hasSelectedProj bool
 			cloudRepoURL    string
+			projName        string
 		)
-		if isCloud && projectID != "" {
+		if projectID != "" {
 			for _, pr := range st.Projects {
 				if pr.ID == projectID {
 					selectedProj = pr
 					hasSelectedProj = true
-					cloudRepoURL = state.ProjectCloneURL(pr)
+					projName = strings.TrimSpace(pr.Name)
+					if isCloud {
+						cloudRepoURL = state.ProjectCloneURL(pr)
+					}
 					break
 				}
 			}
 		}
-		timeout := 15 * time.Second
-		if isCloud {
-			timeout = state.SandboxProvisionTimeout
-			st.PushToast(state.ToastInfo, "Starting cloud sandbox…", state.SandboxProviderShortName(cloudProviderID))
+		snap := mobileThreadLaunchSnapshot{
+			Params:          params,
+			Prompt:          text,
+			Title:           title,
+			ProjectName:     projName,
+			IsCloud:         isCloud,
+			CloudProviderID: cloudProviderID,
+			SelectedProj:    selectedProj,
+			HasSelectedProj: hasSelectedProj,
+			CloudRepoURL:    cloudRepoURL,
 		}
-		var (
-			created       protocol.Thread
-			createdSB     protocol.SandboxCreateResult
-			createdHostID string
-			hasCreatedSB  bool
-			remoteProj    protocol.Project
-			hasRemoteProj bool
-		)
-		runBackendWithTimeout(st, timeout, func(ctx context.Context) error {
-			if isCloud {
-				sbRes, targetHostID, err := state.EnsureCloudSandbox(ctx, st.Backend, cloudProviderID, text, cloudRepoURL)
-				if err != nil {
-					return err
-				}
-				createdSB = sbRes
-				createdHostID = targetHostID
-				hasCreatedSB = true
-				params.HostID = targetHostID
-				if hasSelectedProj && cloudRepoURL != "" {
-					if rp, ok := state.PrepareCloudSandboxProject(ctx, st.Backend, targetHostID, selectedProj, cloudRepoURL, ""); ok {
-						remoteProj = rp
-						hasRemoteProj = true
-						params.ProjectID = rp.ID
-						params.WorktreeMode = "checkout"
-						if rp.DefaultBranch != "" {
-							params.BaseBranch = rp.DefaultBranch
-						}
-					} else {
-						params.ProjectID = ""
-						params.WorktreeMode = "scratch"
-					}
-				} else {
-					params.ProjectID = ""
-					params.WorktreeMode = "scratch"
-				}
-			}
-			var err error
-			created, err = st.Backend.CreateThread(ctx, params)
-			if err != nil || strings.TrimSpace(created.ID) == "" {
-				if hasCreatedSB {
-					state.CleanupCloudSandbox(ctx, st.Backend, cloudProviderID, createdSB, createdHostID)
-					hasCreatedSB = false
-					hasRemoteProj = false
-				}
-				if err != nil {
-					return err
-				}
-				return errors.New("daemon returned an empty thread ID")
-			}
-			return nil
-		}, func(err error) {
-			s.Sending = false
-			if err != nil {
-				s.DraftText = text
-				st.PushToast(state.ToastError, "Could not start thread", err.Error())
-				return
-			}
-			if hasCreatedSB {
-				st.ApplyCreatedSandbox(createdSB)
-			}
-			if hasRemoteProj {
-				st.UpsertProject(remoteProj)
-			}
-			st.UpsertThread(created)
-			s.LastThreadID = created.ID
-			if s.ComposingNew {
-				s.ActiveThreadID = created.ID
-				s.ComposingNew = false
-			}
-			st.ActiveMessages[created.ID] = append(st.ActiveMessages[created.ID], protocol.Message{
-				ID:        fmt.Sprintf("local-u-%d", time.Now().UnixNano()),
-				ThreadID:  created.ID,
-				Role:      protocol.RoleUser,
-				Status:    "complete",
-				Text:      text,
-				CreatedAt: time.Now(),
-				UpdatedAt: time.Now(),
-			})
-		})
+		pendingID := st.NextPendingLaunchID()
+		runMobileThreadLaunch(st, s, pendingID, snap)
 		return
 	}
+	s.Sending = true
 
 	// Optimistically append user message to active thread timeline.
 	now := time.Now()

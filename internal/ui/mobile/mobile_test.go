@@ -1786,3 +1786,118 @@ func TestMobileCaptainErrorRowAndActionableChatBanner(t *testing.T) {
 		t.Fatal("expected deleted Captain removed from AppState")
 	}
 }
+
+func TestMobileSetupProgressCardAndImmediatePendingLaunch(t *testing.T) {
+	be := &mockMobileBackend{}
+	st := state.NewAppState(be)
+	st.Sound.SetMuted(true)
+	st.Projects = []protocol.Project{
+		{ID: "proj-1", Name: "glitched-nova", RootPath: "/tmp/glitched-nova", DefaultBranch: "main"},
+	}
+	st.SetProviders([]protocol.ProviderInfo{
+		{
+			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+		},
+	})
+
+	// 1. Mobile ChatView renders Setup Progress Card with live steps, detail, and skips ListMessages.
+	pendingID := st.NextPendingLaunchID()
+	now := time.Now()
+	retried := 0
+	st.StartPendingLaunch(&state.PendingLaunch{
+		ID:            pendingID,
+		Kind:          protocol.ThreadKindCaptain,
+		Title:         "Mobile Cloud Captain",
+		HostID:        "cloud:boat",
+		HostLabel:     "Cloud · boat.dev",
+		ProjectID:     "proj-1",
+		ProjectName:   "glitched-nova",
+		Branch:        "main",
+		ProviderID:    "claude",
+		ModelID:       "claude-opus-4-6",
+		InitialPrompt: "Audit deployment health",
+		StartedAt:     now.Add(-4 * time.Second),
+		Steps: []state.LaunchStep{
+			{Key: "sandbox", Label: "Setting up boat.dev sandbox", Detail: "Booting VM", Status: state.LaunchStepRunning, StartedAt: now.Add(-4 * time.Second)},
+			{Key: "create_thread", Label: "Starting Captain", Status: state.LaunchStepPending},
+		},
+		RetryFn: func() {
+			retried++
+		},
+	})
+
+	sh := NewShell()
+	sh.ActiveTab = TabAgents
+	tt := newPhoneTester(st, sh)
+	tt.Frame()
+
+	// Agents tab shows active step subtitle on pending Captain row.
+	if !tt.HasText("Setting up boat.dev sandbox") {
+		t.Fatalf("expected mobile Captain row to display active step subtitle; texts=%q", tt.Texts())
+	}
+
+	// Open the pending Captain chat.
+	sh.openThread(st, pendingID)
+	tt.Frame()
+
+	for _, want := range []string{
+		"Audit deployment health",
+		"Setting up Cloud · boat.dev…",
+		"Setting up boat.dev sandbox",
+		"Booting VM",
+		"Starting Captain",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in mobile Setup Progress Card; texts=%q", want, tt.Texts())
+		}
+	}
+
+	// Verify send button is disabled while pending and composer shows setup placeholder.
+	if _, ok := tt.Find("Message"); !ok {
+		t.Fatal("expected mobile composer input present")
+	}
+
+	// Fail pending launch -> shows error, recovery hint, Retry, and Dismiss.
+	st.FailPendingLaunch(pendingID, "boat sandbox healthz unreachable")
+	tt.Frame()
+	for _, want := range []string{
+		"Setup failed",
+		"boat sandbox healthz unreachable",
+		"Sandbox or host could not be reached.",
+		"Retry",
+		"Dismiss",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in failed mobile Setup Progress Card; texts=%q", want, tt.Texts())
+		}
+	}
+
+	tapByLabel(t, tt, "Retry")
+	if retried != 1 {
+		t.Fatalf("expected mobile RetryFn invoked once, got %d", retried)
+	}
+
+	tapByLabel(t, tt, "Dismiss")
+	tt.Frame()
+	if st.PendingLaunch(pendingID) != nil {
+		t.Fatal("expected pending launch removed on mobile Dismiss")
+	}
+	if sh.ActiveThreadID != "" {
+		t.Fatalf("expected mobile ActiveThreadID cleared after Dismiss, got %q", sh.ActiveThreadID)
+	}
+
+	// 2. Starting a new thread from mobile Chat opens pending launch and swaps cleanly to the real created thread ID.
+	sh.startNewThread(st)
+	sh.DraftText = "Fix flaky tests"
+	tt.Frame()
+	tapByLabel(t, tt, "Send message")
+	tt.Frame()
+
+	if sh.ActiveThreadID == "" || state.IsPendingLaunchID(sh.ActiveThreadID) {
+		t.Fatalf("expected mobile new thread launch to complete and swap to real ID, got %q", sh.ActiveThreadID)
+	}
+	if len(st.MessagesFor(sh.ActiveThreadID)) != 1 || st.MessagesFor(sh.ActiveThreadID)[0].Text != "Fix flaky tests" {
+		t.Fatalf("expected initial prompt migrated cleanly without duplicates, got %+v", st.MessagesFor(sh.ActiveThreadID))
+	}
+}

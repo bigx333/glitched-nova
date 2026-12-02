@@ -149,6 +149,7 @@ type composerOptions struct {
 	ThreadID          string // empty for HomeView
 	IsHome            bool
 	IsRunning         bool
+	Disabled          bool
 	KeepDraftOnSubmit bool
 	SubmitLabel       string
 	Placeholder       string
@@ -815,6 +816,9 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 	}
 
 	submitNow := func(raw string) {
+		if opts.Disabled {
+			return
+		}
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" && len(cs.Attachments) == 0 {
 			return
@@ -1002,6 +1006,9 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 					if k.Key != ui.KeyEnter {
 						return false
 					}
+					if opts.Disabled {
+						return true
+					}
 					if cmdEnterMode {
 						if k.Mods&ui.Cmd != 0 {
 							text := k.Text()
@@ -1070,8 +1077,8 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 								paperclipIcon(c, 14, attachColor)
 							})
 
-							hasContent := strings.TrimSpace(cs.Draft) != "" || len(cs.Attachments) > 0
-							if opts.IsRunning {
+							hasContent := !opts.Disabled && (strings.TrimSpace(cs.Draft) != "" || len(cs.Attachments) > 0)
+							if opts.IsRunning && !opts.Disabled {
 								if hasContent {
 									qBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-queue-btn")).
 										Height(30).

@@ -31,6 +31,7 @@ const (
 	entryWaitingMarker
 	entrySummaryCard
 	entryErrorRow
+	entrySetupProgress
 )
 
 type timelineEntry struct {
@@ -141,11 +142,14 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 
 	// Lazily load persisted thread history (messages, turn items, pending requests,
 	// queued messages) from the daemon when opening a thread or reconnecting.
+	// Never query the daemon for client-side pending launch placeholder IDs.
+	isPending := state.IsPendingLaunchID(threadID)
+	pl := st.PendingLaunch(threadID)
 	if st.Connection == state.ConnConnected && ts.LastConn != state.ConnConnected {
 		ts.HistoryLoaded = false
 	}
 	ts.LastConn = st.Connection
-	if threadID != "" && st.Backend != nil && st.Connection == state.ConnConnected && !ts.HistoryLoaded && !ts.HistoryLoading {
+	if threadID != "" && !isPending && st.Backend != nil && st.Connection == state.ConnConnected && !ts.HistoryLoaded && !ts.HistoryLoading {
 		ts.HistoryLoading = true
 		tid := threadID
 		var loaded protocol.MessageListResult
@@ -337,18 +341,32 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 				MaxWidth(768).
 				Gap(6).
 				Children(func() {
-					if th != nil && th.Status == protocol.ThreadStatusError {
+					if th != nil && th.Status == protocol.ThreadStatusError && pl == nil {
 						renderThreadErrorBanner(c, st, cs, th, threadID)
 					}
 					renderTakeoverStack(c, st, threadID)
 					renderMessageQueue(c, st, threadID)
+					composerDisabled := pl != nil
+					composerPlaceholder := ""
+					if pl != nil {
+						if pl.Failed {
+							composerPlaceholder = "Setup failed — retry or dismiss above"
+						} else {
+							composerPlaceholder = "Setting up environment…"
+						}
+					}
 					renderComposer(c, st, cs, composerOptions{
 						KeyPrefix:   "chat-" + threadID,
 						ThreadID:    threadID,
 						IsHome:      false,
-						IsRunning:   isRunning,
+						IsRunning:   isRunning && pl == nil,
+						Disabled:    composerDisabled,
 						SubmitLabel: "Send",
+						Placeholder: composerPlaceholder,
 						OnSubmit: func(text string) {
+							if pl != nil {
+								return
+							}
 							sendThreadMessage(st, cs, threadID, text, isRunning)
 							ts.ListState.FollowEnd = true
 							ts.ListState.ScrollToEnd()
@@ -402,53 +420,55 @@ func renderThreadActionHeader(
 					theme.Badge(c, "Plan mode", tk.Info, p.InfoSoft)
 				}
 			})
-			ui.Row(c).AlignItems(ui.Center).Gap(4).Shrink(0).Children(func() {
-				forkBtn := ui.ButtonBase(c.Key("chat-hdr-fork-"+threadID)).
-					Height(24).
-					Padding(0, 8).
-					Radius(novaRadiusControl).
-					AlignItems(ui.Center).
-					Gap(4).
-					Tooltip("Fork thread into a new conversation (/fork)").
-					Label("Fork thread")
-				forkFg := tk.Muted1
-				if forkBtn.Hovered() {
-					forkBtn.Background(tk.Secondary)
-					forkFg = p.Text
-				}
-				forkBtn.OnClick(func() {
-					if onFork != nil {
-						onFork()
+			if !state.IsPendingLaunchID(threadID) {
+				ui.Row(c).AlignItems(ui.Center).Gap(4).Shrink(0).Children(func() {
+					forkBtn := ui.ButtonBase(c.Key("chat-hdr-fork-"+threadID)).
+						Height(24).
+						Padding(0, 8).
+						Radius(novaRadiusControl).
+						AlignItems(ui.Center).
+						Gap(4).
+						Tooltip("Fork thread into a new conversation (/fork)").
+						Label("Fork thread")
+					forkFg := tk.Muted1
+					if forkBtn.Hovered() {
+						forkBtn.Background(tk.Secondary)
+						forkFg = p.Text
 					}
-				})
-				forkBtn.Children(func() {
-					theme.Icon(c, "arrow.triangle.branch", 11.5, forkFg)
-					ui.Text(c, "Fork").FontSize(12).FontWeight(500).TextColor(forkFg).SingleLine()
-				})
+					forkBtn.OnClick(func() {
+						if onFork != nil {
+							onFork()
+						}
+					})
+					forkBtn.Children(func() {
+						theme.Icon(c, "arrow.triangle.branch", 11.5, forkFg)
+						ui.Text(c, "Fork").FontSize(12).FontWeight(500).TextColor(forkFg).SingleLine()
+					})
 
-				rbBtn := ui.ButtonBase(c.Key("chat-hdr-rollback-"+threadID)).
-					Height(24).
-					Padding(0, 8).
-					Radius(novaRadiusControl).
-					AlignItems(ui.Center).
-					Gap(4).
-					Tooltip("Rollback workspace to latest checkpoint (/rollback)").
-					Label("Rollback")
-				rbFg := tk.Muted1
-				if rbBtn.Hovered() {
-					rbBtn.Background(tk.Secondary)
-					rbFg = p.Text
-				}
-				rbBtn.OnClick(func() {
-					if onRollback != nil {
-						onRollback()
+					rbBtn := ui.ButtonBase(c.Key("chat-hdr-rollback-"+threadID)).
+						Height(24).
+						Padding(0, 8).
+						Radius(novaRadiusControl).
+						AlignItems(ui.Center).
+						Gap(4).
+						Tooltip("Rollback workspace to latest checkpoint (/rollback)").
+						Label("Rollback")
+					rbFg := tk.Muted1
+					if rbBtn.Hovered() {
+						rbBtn.Background(tk.Secondary)
+						rbFg = p.Text
 					}
+					rbBtn.OnClick(func() {
+						if onRollback != nil {
+							onRollback()
+						}
+					})
+					rbBtn.Children(func() {
+						theme.Icon(c, "arrow.uturn.backward", 11.5, rbFg)
+						ui.Text(c, "Rollback").FontSize(12).FontWeight(500).TextColor(rbFg).SingleLine()
+					})
 				})
-				rbBtn.Children(func() {
-					theme.Icon(c, "arrow.uturn.backward", 11.5, rbFg)
-					ui.Text(c, "Rollback").FontSize(12).FontWeight(500).TextColor(rbFg).SingleLine()
-				})
-			})
+			}
 		})
 	hairlineDivider(c, tk)
 }
@@ -687,6 +707,17 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 		appendItemsEntries("orphan", orphanItems)
 	}
 
+	// Render the live Setup Progress Card right below the initial prompt while
+	// this thread or Captain is still provisioning its environment.
+	if st != nil && st.PendingLaunch(threadID) != nil {
+		entries = append(entries, timelineEntry{
+			Key:        "setup-progress-" + threadID,
+			Kind:       entrySetupProgress,
+			MessageIdx: -1,
+		})
+		return entries
+	}
+
 	// Show Glitched ShimmerText thinking row when thread is actively working without a streaming reply yet.
 	if th != nil && th.Status == protocol.ThreadStatusWorking && !hasStreamingAssistant {
 		entries = append(entries, timelineEntry{
@@ -776,7 +807,260 @@ func renderTimelineRow(
 			msgID = msgs[entry.MessageIdx].ID
 		}
 		renderErrorRow(c, st, threadID, entry.Key, msgID, entry.Detail)
+	case entrySetupProgress:
+		renderSetupProgressCard(c, st, threadID)
 	}
+}
+
+func formatElapsedSetup(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	secs := int(d.Seconds())
+	if secs < 60 {
+		return fmt.Sprintf("%ds", secs)
+	}
+	mins := secs / 60
+	rem := secs % 60
+	return fmt.Sprintf("%dm %02ds", mins, rem)
+}
+
+func renderSetupProgressCard(c *ui.Context, st *state.AppState, threadID string) {
+	if st == nil {
+		return
+	}
+	pl := st.PendingLaunch(threadID)
+	if pl == nil {
+		return
+	}
+	p := threadPalette(c, st)
+	tk := novaStyle(p)
+
+	title := "Setting up workspace…"
+	if pl.Failed {
+		title = "Setup failed"
+	} else if strings.TrimSpace(pl.HostLabel) != "" {
+		title = "Setting up " + strings.TrimSpace(pl.HostLabel) + "…"
+	}
+
+	cardBG := tk.Card
+	cardBorder := tk.Border1
+	if pl.Failed {
+		cardBG = p.DangerSoft
+		cardBorder = tk.Destructive.Alpha(0.45)
+	}
+
+	var elapsedText string
+	if !pl.StartedAt.IsZero() {
+		now := c.Now()
+		if !pl.Failed {
+			elapsedText = formatElapsedSetup(now.Sub(pl.StartedAt))
+		} else {
+			end := now
+			for i := len(pl.Steps) - 1; i >= 0; i-- {
+				if !pl.Steps[i].EndedAt.IsZero() {
+					end = pl.Steps[i].EndedAt
+					break
+				}
+			}
+			elapsedText = formatElapsedSetup(end.Sub(pl.StartedAt))
+		}
+	}
+
+	card := ui.Column(c.Key("setup-progress-card-"+threadID)).
+		FillWidth().
+		Padding(14, 16).
+		Gap(10).
+		Radius(novaRadiusCard).
+		Background(cardBG).
+		Border(0.5, cardBorder)
+	if !pl.Failed {
+		theme.Frosted(c, card, p)
+	}
+
+	card.Children(func() {
+		// Header row: spinner/warning + title + elapsed time
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Children(func() {
+				if pl.Failed {
+					theme.Icon(c, "exclamationmark.triangle", 15, tk.Destructive).Shrink(0)
+					ui.Text(c, title).FontSize(13.5).FontWeight(600).TextColor(tk.Destructive).SingleLine()
+				} else {
+					theme.Spinner(c, 14, p.AccentInk)
+					ui.Text(c, title).FontSize(13.5).FontWeight(600).TextColor(p.Text).SingleLine()
+				}
+			})
+			if elapsedText != "" {
+				ui.Text(c, elapsedText).
+					FontSize(11.5).
+					TextColor(p.TextMuted).
+					Font("monospace").
+					FontFeatures("tnum").
+					SingleLine().
+					Shrink(0)
+			}
+		})
+
+		// Subtle metadata chips (host, project, branch, model)
+		var chips []string
+		if h := strings.TrimSpace(pl.HostLabel); h != "" {
+			chips = append(chips, h)
+		}
+		if pn := strings.TrimSpace(pl.ProjectName); pn != "" {
+			chips = append(chips, pn)
+		}
+		if br := strings.TrimSpace(pl.Branch); br != "" {
+			chips = append(chips, br)
+		}
+		if pl.ModelID != "" || pl.ProviderID != "" {
+			if ml := strings.TrimSpace(modelDisplayNameForHost(st, pl.HostID, pl.ProviderID, pl.ModelID)); ml != "" && ml != "Select model" {
+				chips = append(chips, ml)
+			}
+		}
+		if len(chips) > 0 {
+			ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(6).Children(func() {
+				for idx, chip := range chips {
+					ui.Row(c.Key(fmt.Sprintf("setup-chip-%s-%d", threadID, idx))).
+						Padding(2, 8).
+						Radius(theme.PillRadius).
+						Background(tk.Secondary).
+						Border(0.5, tk.Border1).
+						AlignItems(ui.Center).
+						Children(func() {
+							ui.Text(c, chip).FontSize(11).FontWeight(500).TextColor(p.TextMuted).SingleLine()
+						})
+				}
+			})
+		}
+
+		// Ordered setup steps
+		if len(pl.Steps) > 0 {
+			ui.Column(c.Key("setup-steps-"+threadID)).FillWidth().Gap(8).Children(func() {
+				for _, step := range pl.Steps {
+					s := step
+					ui.Row(c.Key("setup-step-"+threadID+"-"+s.Key)).
+						FillWidth().
+						AlignItems(ui.Start).
+						Gap(9).
+						Children(func() {
+							// Status icon column (fixed 18x18 aligned to first line of text)
+							ui.Row(c).Size(18, 18).Center().Shrink(0).Children(func() {
+								switch s.Status {
+								case state.LaunchStepRunning:
+									theme.Spinner(c, 13, p.AccentInk)
+								case state.LaunchStepDone:
+									ui.Row(c).
+										Size(16, 16).
+										Center().
+										Radius(8).
+										Background(p.SuccessSoft).
+										Children(func() {
+											theme.Icon(c, "checkmark", 10, p.Success)
+										})
+								case state.LaunchStepError:
+									theme.Icon(c, "exclamationmark.triangle", 13.5, tk.Destructive)
+								default:
+									ui.Box(c).Size(8, 8).Radius(4).Border(1.2, p.TextFaint)
+								}
+							})
+
+							// Label + muted detail underneath
+							lblColor := p.TextFaint
+							lblWeight := 450
+							switch s.Status {
+							case state.LaunchStepRunning:
+								lblColor = p.Text
+								lblWeight = 550
+							case state.LaunchStepDone:
+								lblColor = p.TextSecondary
+							case state.LaunchStepError:
+								lblColor = tk.Destructive
+								lblWeight = 550
+							}
+							ui.Column(c).Grow(1).Gap(2).Children(func() {
+								ui.Text(c, s.Label).FontSize(12.5).FontWeight(lblWeight).TextColor(lblColor)
+								if detail := strings.TrimSpace(s.Detail); detail != "" {
+									ui.Text(c, detail).FontSize(11.5).TextColor(p.TextMuted)
+								}
+							})
+
+							// Optional step duration when completed
+							if s.Status == state.LaunchStepDone && !s.StartedAt.IsZero() && !s.EndedAt.IsZero() {
+								ms := s.EndedAt.Sub(s.StartedAt).Milliseconds()
+								if ms > 0 {
+									ui.Text(c, formatDurationMs(ms)).
+										FontSize(11).
+										TextColor(p.TextFaint).
+										Font("monospace").
+										FontFeatures("tnum").
+										SingleLine().
+										Shrink(0)
+								}
+							}
+						})
+				}
+			})
+		}
+
+		// Failure error details + recovery hint + Retry/Dismiss buttons
+		if pl.Failed {
+			hairlineDivider(c, tk)
+			errText := strings.TrimSpace(pl.Error)
+			if errText == "" {
+				errText = "Setup could not be completed."
+			}
+			ui.Text(c, errText).FontSize(12.5).TextColor(p.Text)
+			ui.Text(c, state.ErrorRecoveryHint(errText)).FontSize(12).TextColor(p.TextSecondary)
+
+			pendingID := pl.ID
+			retryFn := pl.RetryFn
+			ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(8).Children(func() {
+				if retryFn != nil {
+					retryBtn := ui.ButtonBase(c.Key("setup-retry-"+pendingID)).
+						Height(28).
+						Padding(0, 12).
+						Radius(novaRadiusControl).
+						Background(tk.Card).
+						Border(0.5, tk.Border2).
+						AlignItems(ui.Center).
+						Gap(5).
+						Cursor(ui.CursorPointer).
+						Label("Retry")
+					if retryBtn.Hovered() {
+						retryBtn.Background(tk.CardHover)
+					}
+					retryBtn.OnClick(func() {
+						retryFn()
+					})
+					retryBtn.Children(func() {
+						refreshIcon(c, 12, p.Text)
+						ui.Text(c, "Retry").FontSize(12).FontWeight(500).TextColor(p.Text).SingleLine()
+					})
+				}
+
+				dismissBtn := ui.ButtonBase(c.Key("setup-dismiss-"+pendingID)).
+					Height(28).
+					Padding(0, 12).
+					Radius(novaRadiusControl).
+					Background(tk.Destructive.Alpha(0.14)).
+					Border(0.5, tk.Destructive.Alpha(0.45)).
+					AlignItems(ui.Center).
+					Gap(5).
+					Cursor(ui.CursorPointer).
+					Label("Dismiss")
+				if dismissBtn.Hovered() {
+					dismissBtn.Background(tk.Destructive.Alpha(0.24))
+				}
+				dismissBtn.OnClick(func() {
+					st.DismissPendingLaunch(pendingID)
+				})
+				dismissBtn.Children(func() {
+					theme.Icon(c, "xmark", 11.5, tk.Destructive)
+					ui.Text(c, "Dismiss").FontSize(12).FontWeight(500).TextColor(tk.Destructive).SingleLine()
+				})
+			})
+		}
+	})
 }
 
 func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, threadID string, msgIdx int, msg protocol.Message) {
@@ -942,61 +1226,63 @@ func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 						})
 					}
 
-					editBtn := ui.ButtonBase(c.Key("umsg-edit-"+msg.ID)).
-						Height(20).
-						Padding(0, 6).
-						Radius(4).
-						AlignItems(ui.Center).
-						Label("Edit")
-					editFg := tk.Muted2
-					if editBtn.Hovered() {
-						editBtn.Background(tk.Secondary)
-						editFg = p.Text
-					}
-					editBtn.OnClick(func() {
-						ts.EditingMsgID = msg.ID
-						ts.EditDraft = msg.Text
-					})
-					editBtn.Children(func() {
-						ui.Text(c, "Edit").FontSize(11).TextColor(editFg).SingleLine()
-					})
+					if !state.IsPendingLaunchID(threadID) {
+						editBtn := ui.ButtonBase(c.Key("umsg-edit-"+msg.ID)).
+							Height(20).
+							Padding(0, 6).
+							Radius(4).
+							AlignItems(ui.Center).
+							Label("Edit")
+						editFg := tk.Muted2
+						if editBtn.Hovered() {
+							editBtn.Background(tk.Secondary)
+							editFg = p.Text
+						}
+						editBtn.OnClick(func() {
+							ts.EditingMsgID = msg.ID
+							ts.EditDraft = msg.Text
+						})
+						editBtn.Children(func() {
+							ui.Text(c, "Edit").FontSize(11).TextColor(editFg).SingleLine()
+						})
 
-					retryBtn := ui.ButtonBase(c.Key("umsg-retry-"+msg.ID)).
-						Height(20).
-						Padding(0, 6).
-						Radius(4).
-						AlignItems(ui.Center).
-						Label("Retry")
-					retryFg := tk.Muted2
-					if retryBtn.Hovered() {
-						retryBtn.Background(tk.Secondary)
-						retryFg = p.Text
-					}
-					retryBtn.OnClick(func() {
-						retryMessage(st, threadID, msg.ID)
-					})
-					retryBtn.Children(func() {
-						ui.Text(c, "Retry").FontSize(11).TextColor(retryFg).SingleLine()
-					})
+						retryBtn := ui.ButtonBase(c.Key("umsg-retry-"+msg.ID)).
+							Height(20).
+							Padding(0, 6).
+							Radius(4).
+							AlignItems(ui.Center).
+							Label("Retry")
+						retryFg := tk.Muted2
+						if retryBtn.Hovered() {
+							retryBtn.Background(tk.Secondary)
+							retryFg = p.Text
+						}
+						retryBtn.OnClick(func() {
+							retryMessage(st, threadID, msg.ID)
+						})
+						retryBtn.Children(func() {
+							ui.Text(c, "Retry").FontSize(11).TextColor(retryFg).SingleLine()
+						})
 
-					forkMsgBtn := ui.ButtonBase(c.Key("umsg-fork-"+msg.ID)).
-						Height(20).
-						Padding(0, 6).
-						Radius(4).
-						AlignItems(ui.Center).
-						Tooltip("Fork thread from this message").
-						Label("Fork from " + msg.ID)
-					forkFg := tk.Muted2
-					if forkMsgBtn.Hovered() {
-						forkMsgBtn.Background(tk.Secondary)
-						forkFg = p.Text
+						forkMsgBtn := ui.ButtonBase(c.Key("umsg-fork-"+msg.ID)).
+							Height(20).
+							Padding(0, 6).
+							Radius(4).
+							AlignItems(ui.Center).
+							Tooltip("Fork thread from this message").
+							Label("Fork from " + msg.ID)
+						forkFg := tk.Muted2
+						if forkMsgBtn.Hovered() {
+							forkMsgBtn.Background(tk.Secondary)
+							forkFg = p.Text
+						}
+						forkMsgBtn.OnClick(func() {
+							forkThread(st, threadID, msg.ID)
+						})
+						forkMsgBtn.Children(func() {
+							ui.Text(c, "Fork here").FontSize(11).TextColor(forkFg).SingleLine()
+						})
 					}
-					forkMsgBtn.OnClick(func() {
-						forkThread(st, threadID, msg.ID)
-					})
-					forkMsgBtn.Children(func() {
-						ui.Text(c, "Fork here").FontSize(11).TextColor(forkFg).SingleLine()
-					})
 				})
 		})
 }

@@ -159,6 +159,51 @@ type ModalState struct {
 	OnConfirm    func()
 }
 
+// LaunchStepStatus tracks the lifecycle state of a single setup step during an
+// asynchronous thread or Captain launch.
+type LaunchStepStatus string
+
+const (
+	LaunchStepPending LaunchStepStatus = "pending"
+	LaunchStepRunning LaunchStepStatus = "running"
+	LaunchStepDone    LaunchStepStatus = "done"
+	LaunchStepError   LaunchStepStatus = "error"
+)
+
+// LaunchStep represents one visible step inside the in-chat Setup Progress Card.
+type LaunchStep struct {
+	Key       string
+	Label     string
+	Detail    string
+	Status    LaunchStepStatus
+	Error     string
+	StartedAt time.Time
+	EndedAt   time.Time
+}
+
+// PendingLaunch tracks an in-flight thread or Captain setup (sandbox provisioning,
+// repository clone, worktree creation, and daemon thread/Captain startup) while
+// the user is already viewing the live chat screen.
+type PendingLaunch struct {
+	ID            string // "pending-..." (also used as daemon LaunchID)
+	Kind          protocol.ThreadKind
+	Title         string
+	HostID        string
+	HostLabel     string
+	ProjectID     string
+	ProjectName   string
+	WorktreeMode  string
+	Branch        string
+	ProviderID    string
+	ModelID       string
+	InitialPrompt string
+	StartedAt     time.Time
+	Steps         []LaunchStep
+	Error         string
+	Failed        bool
+	RetryFn       func()
+}
+
 // AppState is the central UI state store shared across shell, tile, and Stage 3 views.
 // Every field is persistent data or non-transient MyGo widget state (strictly mygo vet safe).
 type AppState struct {
@@ -213,6 +258,7 @@ type AppState struct {
 	Projects        []protocol.Project
 	Worktrees       []protocol.Worktree
 	Threads         []protocol.Thread
+	PendingLaunches map[string]*PendingLaunch
 	ThreadErrors    map[string]string
 	ActiveMessages  map[string][]protocol.Message
 	ActiveTurnItems map[string][]protocol.TurnItem
@@ -298,6 +344,7 @@ func NewAppState(backend Backend) *AppState {
 			CollapsedGroups:       make(map[string]bool),
 		},
 		Layouts:            make(map[string]*ThreadLayout),
+		PendingLaunches:    make(map[string]*PendingLaunch),
 		ThreadErrors:       make(map[string]string),
 		ActiveMessages:     make(map[string][]protocol.Message),
 		ActiveTurnItems:    make(map[string][]protocol.TurnItem),
@@ -577,15 +624,24 @@ func normalizeProjectCloneURL(raw string) string {
 // sandbox.create (passing optional repoURL) and returns the result alongside
 // the resolved target host ID.
 func EnsureCloudSandbox(ctx context.Context, backend Backend, providerID protocol.SandboxProviderID, hintTitle, repoURL string) (protocol.SandboxCreateResult, string, error) {
+	return EnsureCloudSandboxWithLaunchID(ctx, backend, providerID, hintTitle, repoURL, "")
+}
+
+// EnsureCloudSandboxWithLaunchID provisions a fresh ephemeral sandbox for
+// providerID via sandbox.create, associating live daemon setup progress events
+// with launchID when supported by the protocol.
+func EnsureCloudSandboxWithLaunchID(ctx context.Context, backend Backend, providerID protocol.SandboxProviderID, hintTitle, repoURL, launchID string) (protocol.SandboxCreateResult, string, error) {
 	if backend == nil {
 		return protocol.SandboxCreateResult{}, "", ErrBackendUnavailable
 	}
+	_ = launchID
 	var sbRes protocol.SandboxCreateResult
 	params := protocol.SandboxCreateParams{
 		ProviderID: providerID,
 		Name:       cloudSandboxAutoName(providerID, hintTitle),
 		RepoURL:    strings.TrimSpace(repoURL),
 		Ephemeral:  true,
+		// TODO(land): pass LaunchID: launchID
 	}
 	if err := backend.Call(ctx, protocol.MethodSandboxCreate, params, &sbRes); err != nil {
 		return protocol.SandboxCreateResult{}, "", err
@@ -606,8 +662,16 @@ func EnsureCloudSandbox(ctx context.Context, backend Backend, providerID protoco
 // bound project record on that sandbox host. Returns (project, true) on
 // success, or (zero, false) when repoURL is empty or cloning/binding fails.
 func PrepareCloudSandboxProject(ctx context.Context, backend Backend, targetHostID string, proj protocol.Project, repoURL, branch string) (protocol.Project, bool) {
+	return PrepareCloudSandboxProjectWithLaunchID(ctx, backend, targetHostID, proj, repoURL, branch, "")
+}
+
+// PrepareCloudSandboxProjectWithLaunchID clones repoURL onto targetHostID and
+// registers a bound project record on that sandbox host, associating live
+// daemon setup progress events with launchID when supported by the protocol.
+func PrepareCloudSandboxProjectWithLaunchID(ctx context.Context, backend Backend, targetHostID string, proj protocol.Project, repoURL, branch, launchID string) (protocol.Project, bool) {
 	targetHostID = strings.TrimSpace(targetHostID)
 	repoURL = strings.TrimSpace(repoURL)
+	_ = launchID
 	if backend == nil || targetHostID == "" || repoURL == "" {
 		return protocol.Project{}, false
 	}
@@ -615,6 +679,7 @@ func PrepareCloudSandboxProject(ctx context.Context, backend Backend, targetHost
 	if err := backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
 		HostID:    targetHostID,
 		RemoteURL: repoURL,
+		// TODO(land): pass LaunchID: launchID
 	}, &cloneRes); err != nil {
 		return protocol.Project{}, false
 	}
@@ -1194,6 +1259,7 @@ func (s *AppState) RemoveThread(id string) {
 	if s == nil || id == "" {
 		return
 	}
+	delete(s.PendingLaunches, id)
 	s.Threads = slices.DeleteFunc(s.Threads, func(th protocol.Thread) bool { return th.ID == id })
 	s.Captains = slices.DeleteFunc(s.Captains, func(th protocol.Thread) bool { return th.ID == id })
 	delete(s.ThreadErrors, id)
@@ -1220,6 +1286,391 @@ func (s *AppState) RemoveThread(id string) {
 	} else if len(s.Tabs) == 0 {
 		s.NewTab(Route{Kind: RouteNew})
 	}
+}
+
+// IsPendingLaunchID reports whether id is a client-side placeholder ID for an
+// in-flight thread or Captain setup.
+func IsPendingLaunchID(id string) bool {
+	return strings.HasPrefix(id, "pending-")
+}
+
+// NextPendingLaunchID generates a unique client-side pending launch ID
+// ("pending-...") suitable for use as both the temporary thread ID and the
+// daemon LaunchID.
+func (s *AppState) NextPendingLaunchID() string {
+	seq := int64(0)
+	if s != nil {
+		seq = s.idSeq.Add(1)
+	}
+	return fmt.Sprintf("pending-%d-%d", time.Now().UnixNano(), seq)
+}
+
+// PendingLaunch returns the tracked PendingLaunch for id, or nil if none exists.
+func (s *AppState) PendingLaunch(id string) *PendingLaunch {
+	if s == nil || s.PendingLaunches == nil || id == "" {
+		return nil
+	}
+	return s.PendingLaunches[id]
+}
+
+// ActivePendingStepLabel returns the label of the currently running setup step
+// (or the failed step label when setup failed) for sidebar and list subtitles.
+func (s *AppState) ActivePendingStepLabel(id string) string {
+	pl := s.PendingLaunch(id)
+	if pl == nil {
+		return ""
+	}
+	if pl.Failed {
+		for i := len(pl.Steps) - 1; i >= 0; i-- {
+			if pl.Steps[i].Status == LaunchStepError && strings.TrimSpace(pl.Steps[i].Label) != "" {
+				return pl.Steps[i].Label
+			}
+		}
+		return "Setup failed"
+	}
+	// Prefer the most specific (last) currently running step so granular daemon
+	// sub-steps show up live in the sidebar while outer stages are active.
+	for i := len(pl.Steps) - 1; i >= 0; i-- {
+		if pl.Steps[i].Status == LaunchStepRunning && strings.TrimSpace(pl.Steps[i].Label) != "" {
+			return pl.Steps[i].Label
+		}
+	}
+	for _, st := range pl.Steps {
+		if st.Status == LaunchStepPending && strings.TrimSpace(st.Label) != "" {
+			return st.Label
+		}
+	}
+	return "Setting up…"
+}
+
+// StartPendingLaunch registers an immediate placeholder thread/Captain in
+// AppState, seeds its initial user prompt if present, and opens the chat tab
+// right away so the user watches live setup progress inside the conversation.
+func (s *AppState) StartPendingLaunch(pl *PendingLaunch) {
+	if s == nil || pl == nil {
+		return
+	}
+	if strings.TrimSpace(pl.ID) == "" {
+		pl.ID = s.NextPendingLaunchID()
+	}
+	if pl.StartedAt.IsZero() {
+		pl.StartedAt = time.Now()
+	}
+	if pl.Kind == "" {
+		pl.Kind = protocol.ThreadKindThread
+	}
+	if strings.TrimSpace(pl.Title) == "" {
+		if pl.Kind == protocol.ThreadKindCaptain {
+			pl.Title = "Captain"
+		} else {
+			pl.Title = "New thread"
+		}
+	}
+	pl.Failed = false
+	pl.Error = ""
+	if s.PendingLaunches == nil {
+		s.PendingLaunches = make(map[string]*PendingLaunch)
+	}
+	s.PendingLaunches[pl.ID] = pl
+	delete(s.ThreadErrors, pl.ID)
+
+	now := pl.StartedAt
+	placeholder := protocol.Thread{
+		ID:           pl.ID,
+		Kind:         pl.Kind,
+		Title:        pl.Title,
+		Status:       protocol.ThreadStatusWorking,
+		HostID:       pl.HostID,
+		ProjectID:    pl.ProjectID,
+		WorktreeMode: pl.WorktreeMode,
+		Branch:       pl.Branch,
+		ProviderID:   pl.ProviderID,
+		ModelID:      pl.ModelID,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	s.UpsertThread(placeholder)
+
+	if prompt := strings.TrimSpace(pl.InitialPrompt); prompt != "" && len(s.ActiveMessages[pl.ID]) == 0 {
+		s.ActiveMessages[pl.ID] = []protocol.Message{
+			{
+				ID:            fmt.Sprintf("msg-init-%s", pl.ID),
+				ThreadID:      pl.ID,
+				Role:          protocol.RoleUser,
+				Status:        "complete",
+				Text:          prompt,
+				ActiveVersion: 1,
+				VersionCount:  1,
+				CreatedAt:     now,
+				UpdatedAt:     now,
+			},
+		}
+	}
+
+	s.OpenOrFocusThread(pl.ID)
+}
+
+// ApplySetupProgress updates an existing step by key on a PendingLaunch, or
+// inserts a new granular daemon sub-step (such as "base_image", "wait_running",
+// "bootstrap_novad", "wait_healthz", "connect_host") before the final
+// "create_thread" step.
+func (s *AppState) ApplySetupProgress(launchID, stepKey, label, detail, phase, errMsg string) {
+	pl := s.PendingLaunch(launchID)
+	if pl == nil {
+		return
+	}
+	stepKey = strings.TrimSpace(stepKey)
+	if stepKey == "" {
+		return
+	}
+	now := time.Now()
+	status := LaunchStepRunning
+	switch strings.ToLower(strings.TrimSpace(phase)) {
+	case "pending":
+		status = LaunchStepPending
+	case "done", "completed", "complete":
+		status = LaunchStepDone
+	case "error", "failed":
+		status = LaunchStepError
+	default:
+		status = LaunchStepRunning
+	}
+
+	idx := slices.IndexFunc(pl.Steps, func(st LaunchStep) bool { return st.Key == stepKey })
+	if idx >= 0 {
+		step := &pl.Steps[idx]
+		if trimmed := strings.TrimSpace(label); trimmed != "" {
+			step.Label = trimmed
+		}
+		if detail != "" {
+			step.Detail = detail
+		}
+		switch status {
+		case LaunchStepRunning:
+			if step.StartedAt.IsZero() {
+				step.StartedAt = now
+			}
+			step.EndedAt = time.Time{}
+			step.Error = ""
+			// Moving forward to a planned step cleanly completes earlier running steps.
+			for j := 0; j < idx; j++ {
+				if pl.Steps[j].Status == LaunchStepRunning {
+					pl.Steps[j].Status = LaunchStepDone
+					if pl.Steps[j].EndedAt.IsZero() {
+						pl.Steps[j].EndedAt = now
+					}
+				}
+			}
+		case LaunchStepDone:
+			if step.StartedAt.IsZero() {
+				step.StartedAt = now
+			}
+			step.EndedAt = now
+			step.Error = ""
+			// Completing an outer stage such as "sandbox" also finishes any
+			// still-running granular sub-steps inserted directly after it.
+			if stepKey == "sandbox" {
+				for j := idx + 1; j < len(pl.Steps); j++ {
+					k := pl.Steps[j].Key
+					if k == "clone_repo" || k == "create_worktree" || k == "create_thread" {
+						break
+					}
+					if pl.Steps[j].Status == LaunchStepRunning {
+						pl.Steps[j].Status = LaunchStepDone
+						if pl.Steps[j].EndedAt.IsZero() {
+							pl.Steps[j].EndedAt = now
+						}
+					}
+				}
+			}
+		case LaunchStepError:
+			if step.StartedAt.IsZero() {
+				step.StartedAt = now
+			}
+			step.EndedAt = now
+			step.Error = strings.TrimSpace(errMsg)
+		}
+		step.Status = status
+		return
+	}
+
+	stepLabel := strings.TrimSpace(label)
+	if stepLabel == "" {
+		stepLabel = stepKey
+	}
+	ns := LaunchStep{
+		Key:    stepKey,
+		Label:  stepLabel,
+		Detail: detail,
+		Status: status,
+		Error:  strings.TrimSpace(errMsg),
+	}
+	if status == LaunchStepRunning || status == LaunchStepDone || status == LaunchStepError {
+		ns.StartedAt = now
+	}
+	if status == LaunchStepDone || status == LaunchStepError {
+		ns.EndedAt = now
+	}
+
+	// Insert granular daemon sub-steps before any pending "clone_repo" /
+	// "create_worktree" step, or before the final "create_thread" step.
+	insertAt := len(pl.Steps)
+	for i, existing := range pl.Steps {
+		if existing.Key == "clone_repo" && existing.Status == LaunchStepPending {
+			insertAt = i
+			break
+		}
+		if existing.Key == "create_worktree" && existing.Status == LaunchStepPending {
+			insertAt = i
+			break
+		}
+		if existing.Key == "create_thread" {
+			insertAt = i
+			break
+		}
+	}
+	pl.Steps = slices.Insert(pl.Steps, insertAt, ns)
+}
+
+// CompletePendingLaunch swaps the temporary pending placeholder ID to the real
+// daemon Thread/Captain seamlessly across Threads, Captains, ActiveMessages,
+// open Tabs, Tab History, ClosedTabs, and tiling Layouts without closing tabs.
+func (s *AppState) CompletePendingLaunch(pendingID string, real protocol.Thread) {
+	if s == nil || pendingID == "" || strings.TrimSpace(real.ID) == "" {
+		return
+	}
+	delete(s.PendingLaunches, pendingID)
+	delete(s.ThreadErrors, pendingID)
+
+	// Remove placeholder without closing tabs.
+	s.Threads = slices.DeleteFunc(s.Threads, func(th protocol.Thread) bool { return th.ID == pendingID })
+	s.Captains = slices.DeleteFunc(s.Captains, func(th protocol.Thread) bool { return th.ID == pendingID })
+
+	s.UpsertThread(real)
+
+	// Migrate seeded initial prompt / messages if the real thread has none yet.
+	if pendingMsgs, ok := s.ActiveMessages[pendingID]; ok {
+		if len(s.ActiveMessages[real.ID]) == 0 && len(pendingMsgs) > 0 {
+			migrated := make([]protocol.Message, len(pendingMsgs))
+			for i, m := range pendingMsgs {
+				m.ThreadID = real.ID
+				migrated[i] = m
+			}
+			s.ActiveMessages[real.ID] = migrated
+		}
+		delete(s.ActiveMessages, pendingID)
+	}
+	delete(s.ActiveTurnItems, pendingID)
+	delete(s.ActiveRequests, pendingID)
+	delete(s.QueuedMessages, pendingID)
+
+	// Migrate tiling layout workspace so open panes/splits persist seamlessly.
+	if s.Layouts != nil {
+		if lay, ok := s.Layouts[pendingID]; ok {
+			if _, exists := s.Layouts[real.ID]; !exists && lay != nil {
+				lay.ThreadID = real.ID
+				s.Layouts[real.ID] = lay
+			}
+			delete(s.Layouts, pendingID)
+		}
+	}
+
+	// Rewrite every tab route and history entry pointing at pendingID -> real.ID.
+	rewriteTab := func(tab *Tab) {
+		if tab.Route.Kind == RouteThread && tab.Route.ID == pendingID {
+			tab.Route.ID = real.ID
+			if real.Title != "" {
+				tab.Title = real.Title
+			} else {
+				tab.Title = s.resolveRouteTitle(tab.Route)
+			}
+		}
+		for j := range tab.History {
+			if tab.History[j].Kind == RouteThread && tab.History[j].ID == pendingID {
+				tab.History[j].ID = real.ID
+			}
+		}
+	}
+	for i := range s.Tabs {
+		rewriteTab(&s.Tabs[i])
+	}
+	for i := range s.ClosedTabs {
+		rewriteTab(&s.ClosedTabs[i])
+	}
+}
+
+// FailPendingLaunch marks pendingID as failed, records errMsg on the active
+// step and thread caches, and keeps the placeholder chat open so the user can
+// inspect the error and click Retry or Dismiss.
+func (s *AppState) FailPendingLaunch(pendingID string, errMsg string) {
+	if s == nil || pendingID == "" {
+		return
+	}
+	msg := strings.TrimSpace(errMsg)
+	if msg == "" {
+		msg = "Setup failed"
+	}
+	now := time.Now()
+	if pl := s.PendingLaunch(pendingID); pl != nil {
+		pl.Failed = true
+		pl.Error = msg
+		marked := false
+		for i := len(pl.Steps) - 1; i >= 0; i-- {
+			if pl.Steps[i].Status == LaunchStepRunning {
+				pl.Steps[i].Status = LaunchStepError
+				pl.Steps[i].Error = msg
+				pl.Steps[i].EndedAt = now
+				marked = true
+				break
+			}
+		}
+		if !marked {
+			hasErr := slices.ContainsFunc(pl.Steps, func(st LaunchStep) bool { return st.Status == LaunchStepError })
+			if !hasErr && len(pl.Steps) > 0 {
+				target := len(pl.Steps) - 1
+				for i := range pl.Steps {
+					if pl.Steps[i].Status == LaunchStepPending {
+						target = i
+						break
+					}
+				}
+				pl.Steps[target].Status = LaunchStepError
+				pl.Steps[target].Error = msg
+				if pl.Steps[target].StartedAt.IsZero() {
+					pl.Steps[target].StartedAt = now
+				}
+				pl.Steps[target].EndedAt = now
+			}
+		}
+	}
+	if s.ThreadErrors == nil {
+		s.ThreadErrors = make(map[string]string)
+	}
+	s.ThreadErrors[pendingID] = msg
+	for i := range s.Threads {
+		if s.Threads[i].ID == pendingID {
+			s.Threads[i].Status = protocol.ThreadStatusError
+			s.Threads[i].LastError = msg
+			s.Threads[i].UpdatedAt = now
+		}
+	}
+	for i := range s.Captains {
+		if s.Captains[i].ID == pendingID {
+			s.Captains[i].Status = protocol.ThreadStatusError
+			s.Captains[i].LastError = msg
+			s.Captains[i].UpdatedAt = now
+		}
+	}
+}
+
+// DismissPendingLaunch removes a pending launch and its placeholder thread,
+// navigating away from the placeholder tab if it is active.
+func (s *AppState) DismissPendingLaunch(pendingID string) {
+	if s == nil || pendingID == "" {
+		return
+	}
+	delete(s.PendingLaunches, pendingID)
+	s.RemoveThread(pendingID)
 }
 
 // SetThreadStatus updates Status (and clears LastError when leaving the error
@@ -2375,6 +2826,12 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				s.ApplyCLIUpdates(res.Updates, false)
 			}
 		}
+		// TODO(land): wire DeltaSetupProgress -> ApplySetupProgress
+		// case protocol.DeltaSetupProgress:
+		// 	if d.SetupProgress != nil {
+		// 		sp := d.SetupProgress
+		// 		s.ApplySetupProgress(sp.LaunchID, sp.Step, sp.Label, sp.Detail, sp.Phase, sp.Error)
+		// 	}
 	}
 }
 

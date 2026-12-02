@@ -1443,6 +1443,209 @@ func TestThreadErrorMessageUsesLastErrorAndSyncNotificationsToasts(t *testing.T)
 	}
 }
 
+func TestPendingLaunchLifecycleAndSubSteps(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+
+	// 1. StartPendingLaunch opens chat immediately, seeds placeholder + initial prompt.
+	pendingID := st.NextPendingLaunchID()
+	if !state.IsPendingLaunchID(pendingID) {
+		t.Fatalf("expected NextPendingLaunchID to start with pending-, got %q", pendingID)
+	}
+	if state.IsPendingLaunchID("th-real-1") {
+		t.Fatal("expected th-real-1 not to be a pending launch ID")
+	}
+
+	now := time.Now()
+	pl := &state.PendingLaunch{
+		ID:            pendingID,
+		Kind:          protocol.ThreadKindCaptain,
+		Title:         "Cloud Ops Captain",
+		HostID:        "cloud:boat",
+		HostLabel:     "Cloud · boat.dev",
+		ProjectID:     "proj-1",
+		ProjectName:   "glitched-nova",
+		WorktreeMode:  "checkout",
+		Branch:        "main",
+		ProviderID:    "claude",
+		ModelID:       "claude-opus-4-6",
+		InitialPrompt: "Inspect the staging cluster",
+		StartedAt:     now,
+		Steps: []state.LaunchStep{
+			{Key: "sandbox", Label: "Setting up boat.dev sandbox", Status: state.LaunchStepRunning, StartedAt: now},
+			{Key: "clone_repo", Label: "Cloning glitched-nova", Status: state.LaunchStepPending},
+			{Key: "create_thread", Label: "Starting Captain", Status: state.LaunchStepPending},
+		},
+	}
+	st.StartPendingLaunch(pl)
+
+	if st.PendingLaunch(pendingID) == nil {
+		t.Fatalf("expected PendingLaunch stored for %s", pendingID)
+	}
+	if st.ActiveRoute().Kind != state.RouteThread || st.ActiveRoute().ID != pendingID {
+		t.Fatalf("expected active route to open %s immediately, got %+v", pendingID, st.ActiveRoute())
+	}
+	if th, ok := st.FindThread(pendingID); !ok || th.Kind != protocol.ThreadKindCaptain || th.Status != protocol.ThreadStatusWorking {
+		t.Fatalf("expected placeholder Captain in working status, got ok=%v th=%+v", ok, th)
+	}
+	if len(st.Captains) != 1 || st.Captains[0].ID != pendingID {
+		t.Fatalf("expected placeholder Captain in st.Captains, got %+v", st.Captains)
+	}
+	msgs := st.MessagesFor(pendingID)
+	if len(msgs) != 1 || msgs[0].Role != protocol.RoleUser || msgs[0].Text != "Inspect the staging cluster" {
+		t.Fatalf("expected initial prompt seeded in ActiveMessages, got %+v", msgs)
+	}
+	if lbl := st.ActivePendingStepLabel(pendingID); lbl != "Setting up boat.dev sandbox" {
+		t.Fatalf("expected active step label 'Setting up boat.dev sandbox', got %q", lbl)
+	}
+
+	// Open a second tab pointing to the same pending thread and create a layout for it.
+	st.NewTab(state.Route{Kind: state.RouteThread, ID: pendingID})
+	lay := state.DefaultThreadLayout(pendingID)
+	st.Layouts[pendingID] = lay
+	if lay == nil || lay.ThreadID != pendingID {
+		t.Fatalf("expected layout created for %s, got %+v", pendingID, lay)
+	}
+
+	// 2. ApplySetupProgress dynamically inserts granular daemon sub-steps before pending clone_repo/create_thread.
+	st.ApplySetupProgress(pendingID, "base_image", "Pulling base image", "ubuntu:24.04", "running", "")
+	if lbl := st.ActivePendingStepLabel(pendingID); lbl != "Pulling base image" {
+		t.Fatalf("expected active step label to reflect granular sub-step, got %q", lbl)
+	}
+	st.ApplySetupProgress(pendingID, "base_image", "", "Image ready", "done", "")
+	st.ApplySetupProgress(pendingID, "wait_running", "Starting container", "Waiting for sandbox VM", "running", "")
+	st.ApplySetupProgress(pendingID, "sandbox", "", "Sandbox ready", "done", "")
+	st.ApplySetupProgress(pendingID, "clone_repo", "", "https://github.com/acme/nova.git", "running", "")
+	if lbl := st.ActivePendingStepLabel(pendingID); lbl != "Cloning glitched-nova" {
+		t.Fatalf("expected active step label 'Cloning glitched-nova', got %q", lbl)
+	}
+
+	// Verify ordering: sandbox -> base_image -> wait_running -> clone_repo -> create_thread
+	gotKeys := make([]string, 0, len(pl.Steps))
+	for _, s := range pl.Steps {
+		gotKeys = append(gotKeys, s.Key)
+	}
+	wantKeys := []string{"sandbox", "base_image", "wait_running", "clone_repo", "create_thread"}
+	if len(gotKeys) != len(wantKeys) {
+		t.Fatalf("unexpected step keys %v, want %v", gotKeys, wantKeys)
+	}
+	for i := range wantKeys {
+		if gotKeys[i] != wantKeys[i] {
+			t.Fatalf("step[%d]=%q, want %q (all=%v)", i, gotKeys[i], wantKeys[i], gotKeys)
+		}
+	}
+	if pl.Steps[2].Status != state.LaunchStepDone {
+		t.Fatalf("expected wait_running completed when sandbox finished, got %s", pl.Steps[2].Status)
+	}
+
+	// 3. CompletePendingLaunch seamlessly swaps pendingID -> real ID across tabs, history, layouts, and messages.
+	realCap := protocol.Thread{
+		ID:         "cap-real-42",
+		Kind:       protocol.ThreadKindCaptain,
+		Title:      "Cloud Ops Captain (Live)",
+		Status:     protocol.ThreadStatusWorking,
+		HostID:     "host-boat-42",
+		ProjectID:  "proj-remote-1",
+		ProviderID: "claude",
+		ModelID:    "claude-opus-4-6",
+	}
+	st.CompletePendingLaunch(pendingID, realCap)
+
+	if st.PendingLaunch(pendingID) != nil {
+		t.Fatal("expected PendingLaunch removed after CompletePendingLaunch")
+	}
+	if _, ok := st.FindThread(pendingID); ok {
+		t.Fatal("expected placeholder thread removed after CompletePendingLaunch")
+	}
+	if th, ok := st.FindThread("cap-real-42"); !ok || th.Title != "Cloud Ops Captain (Live)" {
+		t.Fatalf("expected real Captain upserted, got ok=%v th=%+v", ok, th)
+	}
+	if len(st.Captains) != 1 || st.Captains[0].ID != "cap-real-42" {
+		t.Fatalf("expected only real Captain in st.Captains, got %+v", st.Captains)
+	}
+	if len(st.Tabs) != 2 {
+		t.Fatalf("expected tabs preserved (2), got %d", len(st.Tabs))
+	}
+	for i, tab := range st.Tabs {
+		if tab.Route.Kind != state.RouteThread || tab.Route.ID != "cap-real-42" {
+			t.Fatalf("tab[%d] route not migrated: %+v", i, tab.Route)
+		}
+		if tab.Title != "Cloud Ops Captain (Live)" {
+			t.Fatalf("tab[%d] title not updated: %q", i, tab.Title)
+		}
+		for j, h := range tab.History {
+			if h.Kind == state.RouteThread && h.ID == pendingID {
+				t.Fatalf("tab[%d].History[%d] still points to pendingID", i, j)
+			}
+		}
+	}
+	migratedMsgs := st.MessagesFor("cap-real-42")
+	if len(migratedMsgs) != 1 || migratedMsgs[0].ThreadID != "cap-real-42" || migratedMsgs[0].Text != "Inspect the staging cluster" {
+		t.Fatalf("expected messages migrated to cap-real-42, got %+v", migratedMsgs)
+	}
+	if len(st.MessagesFor(pendingID)) != 0 {
+		t.Fatalf("expected pending messages deleted, got %+v", st.MessagesFor(pendingID))
+	}
+	if _, stillPending := st.Layouts[pendingID]; stillPending {
+		t.Fatal("expected pending layout entry deleted")
+	}
+	if migratedLay := st.Layouts["cap-real-42"]; migratedLay == nil || migratedLay.ThreadID != "cap-real-42" {
+		t.Fatalf("expected layout migrated to cap-real-42, got %+v", migratedLay)
+	}
+
+	// 4. FailPendingLaunch & DismissPendingLaunch
+	failID := st.NextPendingLaunchID()
+	st.StartPendingLaunch(&state.PendingLaunch{
+		ID:    failID,
+		Kind:  protocol.ThreadKindThread,
+		Title: "Failing launch",
+		Steps: []state.LaunchStep{
+			{Key: "sandbox", Label: "Setting up Docker sandbox", Status: state.LaunchStepRunning, StartedAt: now},
+			{Key: "create_thread", Label: "Starting thread", Status: state.LaunchStepPending},
+		},
+	})
+	st.FailPendingLaunch(failID, "docker daemon unreachable")
+
+	fpl := st.PendingLaunch(failID)
+	if fpl == nil || !fpl.Failed || fpl.Error != "docker daemon unreachable" {
+		t.Fatalf("expected failed PendingLaunch, got %+v", fpl)
+	}
+	if fpl.Steps[0].Status != state.LaunchStepError || fpl.Steps[0].Error != "docker daemon unreachable" {
+		t.Fatalf("expected running step marked LaunchStepError, got %+v", fpl.Steps[0])
+	}
+	if lbl := st.ActivePendingStepLabel(failID); lbl != "Setting up Docker sandbox" {
+		t.Fatalf("expected failed step label, got %q", lbl)
+	}
+	if th, ok := st.FindThread(failID); !ok || th.Status != protocol.ThreadStatusError {
+		t.Fatalf("expected placeholder thread marked error, got ok=%v th=%+v", ok, th)
+	}
+	if st.ThreadErrors[failID] != "docker daemon unreachable" {
+		t.Fatalf("expected ThreadErrors populated, got %q", st.ThreadErrors[failID])
+	}
+
+	st.DismissPendingLaunch(failID)
+	if st.PendingLaunch(failID) != nil {
+		t.Fatal("expected DismissPendingLaunch to delete pending launch")
+	}
+	if _, ok := st.FindThread(failID); ok {
+		t.Fatal("expected DismissPendingLaunch to remove placeholder thread")
+	}
+	if st.ActiveRoute().Kind != state.RouteNew {
+		t.Fatalf("expected dismissing active pending thread to navigate to RouteNew, got %+v", st.ActiveRoute())
+	}
+
+	// 5. ResetForHubSwitch clears PendingLaunches.
+	hubID := st.NextPendingLaunchID()
+	st.StartPendingLaunch(&state.PendingLaunch{
+		ID:    hubID,
+		Title: "Switch test",
+	})
+	st.ResetForHubSwitch()
+	if len(st.PendingLaunches) != 0 {
+		t.Fatalf("expected ResetForHubSwitch to clear PendingLaunches, got %+v", st.PendingLaunches)
+	}
+}
+
 func containsSubstring(s, sub string) bool {
 	if len(sub) == 0 {
 		return true

@@ -863,6 +863,10 @@ func deleteCaptainThread(st *state.AppState, captainID, title string) {
 	if st == nil || captainID == "" {
 		return
 	}
+	if state.IsPendingLaunchID(captainID) {
+		st.DismissPendingLaunch(captainID)
+		return
+	}
 	st.RemoveThread(captainID)
 	st.PushToast(state.ToastInfo, "Captain deleted", title)
 	runShellBackendResult(st, func(ctx context.Context) error {
@@ -883,6 +887,10 @@ func retryCaptainThread(st *state.AppState, capThread protocol.Thread) {
 		return
 	}
 	captainID := capThread.ID
+	if pl := st.PendingLaunch(captainID); pl != nil && pl.RetryFn != nil {
+		pl.RetryFn()
+		return
+	}
 	delete(st.ThreadErrors, captainID)
 	st.SetThreadStatus(captainID, protocol.ThreadStatusWorking)
 	st.PushToast(state.ToastInfo, "Retrying Captain", capThread.Title)
@@ -967,6 +975,8 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thre
 	}
 
 	captainID := capThread.ID
+	pendingLaunch := st.PendingLaunch(captainID)
+	isPending := state.IsPendingLaunchID(captainID)
 	row.PopoverMenu(func(m *ui.Menu) {
 		if m.Item("Open in New Tab").Chosen() {
 			st.NewTab(state.Route{Kind: state.RouteThread, ID: captainID})
@@ -977,32 +987,36 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thre
 				st.OpenOrFocusThread(captainID)
 			}
 		}
-		if m.Item("Demote to Thread").Chosen() {
-			st.Captains = slices.DeleteFunc(st.Captains, func(t protocol.Thread) bool { return t.ID == captainID })
-			if th, ok := st.FindThread(captainID); ok {
-				th.Kind = protocol.ThreadKindThread
-				th.CaptainMeta = nil
-			}
-			runShellBackend(st, func(ctx context.Context) error {
-				return st.Backend.Call(ctx, protocol.MethodCaptainDemote, protocol.IDParams{ID: captainID}, nil)
-			})
-			st.PushToast(state.ToastInfo, "Captain demoted", "Converted back to a standard thread")
-		}
-		m.Separator()
-		if m.Item("Archive").Danger().Chosen() {
-			for i := range st.Captains {
-				if st.Captains[i].ID == captainID {
-					st.Captains[i].Archived = true
+		if !isPending {
+			if m.Item("Demote to Thread").Chosen() {
+				st.Captains = slices.DeleteFunc(st.Captains, func(t protocol.Thread) bool { return t.ID == captainID })
+				if th, ok := st.FindThread(captainID); ok {
+					th.Kind = protocol.ThreadKindThread
+					th.CaptainMeta = nil
 				}
+				runShellBackend(st, func(ctx context.Context) error {
+					return st.Backend.Call(ctx, protocol.MethodCaptainDemote, protocol.IDParams{ID: captainID}, nil)
+				})
+				st.PushToast(state.ToastInfo, "Captain demoted", "Converted back to a standard thread")
 			}
-			for i := range st.Threads {
-				if st.Threads[i].ID == captainID {
-					st.Threads[i].Archived = true
+			m.Separator()
+			if m.Item("Archive").Danger().Chosen() {
+				for i := range st.Captains {
+					if st.Captains[i].ID == captainID {
+						st.Captains[i].Archived = true
+					}
 				}
+				for i := range st.Threads {
+					if st.Threads[i].ID == captainID {
+						st.Threads[i].Archived = true
+					}
+				}
+				runShellBackend(st, func(ctx context.Context) error {
+					return st.Backend.ArchiveThread(ctx, captainID, true)
+				})
 			}
-			runShellBackend(st, func(ctx context.Context) error {
-				return st.Backend.ArchiveThread(ctx, captainID, true)
-			})
+		} else {
+			m.Separator()
 		}
 		if m.Item("Delete").Danger().Chosen() {
 			deleteCaptainThread(st, captainID, title)
@@ -1056,6 +1070,12 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thre
 				// Line 2: Status/crew subtitle or quiet badge
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 					switch {
+					case pendingLaunch != nil && !pendingLaunch.Failed:
+						stepLbl := st.ActivePendingStepLabel(captainID)
+						if stepLbl == "" {
+							stepLbl = "Setting up…"
+						}
+						ui.Text(c, stepLbl).FontSize(11.5).FontWeight(500).TextColor(p.AccentInk).SingleLine()
 					case capThread.NeedsAttention || capThread.Status == protocol.ThreadStatusWaiting:
 						ui.Text(c, "Needs you").FontSize(11.5).FontWeight(500).TextColor(p.AccentInk).SingleLine()
 					case isError:
@@ -1513,12 +1533,24 @@ func renderThreadRow(c *ui.Context, st *state.AppState, act *sidebarActivityStat
 
 				subText := ""
 				subColor := p.TextFaint
+				pendingLaunch := st.PendingLaunch(th.ID)
 				switch {
+				case pendingLaunch != nil && !pendingLaunch.Failed:
+					subText = st.ActivePendingStepLabel(th.ID)
+					if subText == "" {
+						subText = "Setting up…"
+					}
+					subColor = p.AccentInk
 				case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting:
 					subText = "Needs you"
 					subColor = p.AccentInk
 				case th.Status == protocol.ThreadStatusError:
 					subText = "Failed"
+					if pendingLaunch != nil {
+						if stepLbl := st.ActivePendingStepLabel(th.ID); stepLbl != "" && stepLbl != "Setup failed" {
+							subText = "Failed · " + stepLbl
+						}
+					}
 					subColor = p.Danger
 				case th.Branch != "" && projName != "":
 					subText = projName + " · " + th.Branch
@@ -1827,6 +1859,19 @@ func buildThreadContextMenu(c *ui.Context, m *ui.Menu, st *state.AppState, act *
 
 	if m.Item("Open in New Tab").Chosen() {
 		st.NewTab(state.Route{Kind: state.RouteThread, ID: threadID})
+	}
+	if state.IsPendingLaunchID(threadID) {
+		if pl := st.PendingLaunch(threadID); pl != nil && pl.Failed && pl.RetryFn != nil {
+			if m.Item("Retry").Chosen() {
+				pl.RetryFn()
+				st.OpenOrFocusThread(threadID)
+			}
+		}
+		m.Separator()
+		if m.Item("Delete").Danger().Chosen() {
+			st.DismissPendingLaunch(threadID)
+		}
+		return
 	}
 	m.Separator()
 
@@ -2223,7 +2268,17 @@ func renderActivityRow(c *ui.Context, st *state.AppState, act *sidebarActivitySt
 					FontWeight(titleWeight).
 					TextColor(titleColor).
 					SingleLine()
-				if projName != "" || th.Branch != "" {
+				if pl := st.PendingLaunch(th.ID); pl != nil && !pl.Failed {
+					stepLbl := st.ActivePendingStepLabel(th.ID)
+					if stepLbl == "" {
+						stepLbl = "Setting up…"
+					}
+					ui.Text(c, stepLbl).
+						FontSize(10.5).
+						FontWeight(500).
+						TextColor(p.AccentInk).
+						SingleLine()
+				} else if projName != "" || th.Branch != "" {
 					sub := projName
 					if th.Branch != "" {
 						if sub != "" {

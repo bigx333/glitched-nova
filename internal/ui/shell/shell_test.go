@@ -1821,3 +1821,123 @@ func TestSidebarErroredCaptainShowsDetailMenuRetryAndDelete(t *testing.T) {
 		t.Fatalf("expected all Captains removed after Delete, got %+v", st.Captains)
 	}
 }
+
+type inspectDuringCaptainCreateBackend struct {
+	captainCreateMockBackend
+	onCaptainCreate func()
+}
+
+func (b *inspectDuringCaptainCreateBackend) Call(ctx context.Context, method string, params any, result any) error {
+	if method == protocol.MethodCaptainCreate && b.onCaptainCreate != nil {
+		b.onCaptainCreate()
+	}
+	return b.captainCreateMockBackend.Call(ctx, method, params, result)
+}
+
+func TestNewCaptainImmediatePendingChatAndSidebarStepLabel(t *testing.T) {
+	var (
+		modalOpenDuringRPC bool
+		routeDuringRPC     state.Route
+		pendingStepDuring  string
+	)
+	var st *state.AppState
+	mb := &inspectDuringCaptainCreateBackend{
+		onCaptainCreate: func() {
+			modalOpenDuringRPC = st.ShowNewCaptainModal
+			routeDuringRPC = st.ActiveRoute()
+			pendingStepDuring = st.ActivePendingStepLabel(routeDuringRPC.ID)
+		},
+	}
+	st = state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.Projects = []protocol.Project{
+		{ID: "proj-1", Name: "glitched-nova", RootPath: "/tmp/glitched-nova", DefaultBranch: "main"},
+	}
+	st.SetProviders([]protocol.ProviderInfo{
+		{
+			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+		},
+	})
+	st.OpenNewCaptainModal()
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}, 1280, 820)
+
+	if err := tt.Click("Launch Captain"); err != nil {
+		t.Fatalf("click Launch Captain: %v", err)
+	}
+	tt.Frame()
+
+	// 1. Modal closed and pending Captain chat opened IMMEDIATELY BEFORE captain.create finished.
+	if modalOpenDuringRPC {
+		t.Fatal("expected NewCaptainModal closed immediately before captain.create RPC ran")
+	}
+	if routeDuringRPC.Kind != state.RouteThread || !state.IsPendingLaunchID(routeDuringRPC.ID) {
+		t.Fatalf("expected active route to be pending launch during RPC, got %+v", routeDuringRPC)
+	}
+	if pendingStepDuring != "Creating git worktree" {
+		t.Fatalf("expected live step 'Creating git worktree' during RPC, got %q", pendingStepDuring)
+	}
+
+	// 2. Once captain.create completes, active route swaps seamlessly to the real Captain ID.
+	if st.ActiveRoute().Kind != state.RouteThread || st.ActiveRoute().ID != "cap-daemon-1" {
+		t.Fatalf("expected seamless swap to cap-daemon-1, got %+v", st.ActiveRoute())
+	}
+	if st.PendingLaunch(routeDuringRPC.ID) != nil {
+		t.Fatal("expected pending launch cleared after completion")
+	}
+
+	// 3. Sidebar displays live ActivePendingStepLabel on both pending Captain and pending Thread rows,
+	// and deleting a pending row dismisses it without calling daemon thread.delete.
+	pendingCapID := st.NextPendingLaunchID()
+	st.StartPendingLaunch(&state.PendingLaunch{
+		ID:        pendingCapID,
+		Kind:      protocol.ThreadKindCaptain,
+		Title:     "Sandbox Captain",
+		HostID:    "cloud:docker",
+		HostLabel: "Cloud · Docker",
+		Steps: []state.LaunchStep{
+			{Key: "sandbox", Label: "Setting up Docker sandbox", Status: state.LaunchStepRunning},
+			{Key: "create_thread", Label: "Starting Captain", Status: state.LaunchStepPending},
+		},
+	})
+	pendingThreadID := st.NextPendingLaunchID()
+	st.StartPendingLaunch(&state.PendingLaunch{
+		ID:        pendingThreadID,
+		Kind:      protocol.ThreadKindThread,
+		Title:     "Refactor router",
+		HostLabel: "Local Mac",
+		Steps: []state.LaunchStep{
+			{Key: "create_worktree", Label: "Creating git worktree", Status: state.LaunchStepRunning},
+			{Key: "create_thread", Label: "Starting thread", Status: state.LaunchStepPending},
+		},
+	})
+	tt.Frame()
+
+	if !tt.HasText("Setting up Docker sandbox") {
+		t.Fatalf("expected sidebar Captain row to display live step subtitle 'Setting up Docker sandbox'; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Creating git worktree") {
+		t.Fatalf("expected sidebar Thread row to display live step subtitle 'Creating git worktree'; texts=%q", tt.Texts())
+	}
+
+	// Delete pending Captain via context menu -> dismisses locally without MethodThreadDelete.
+	if err := tt.RightClick("Sandbox Captain"); err != nil {
+		t.Fatalf("right click pending Captain: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Delete"); err != nil {
+		t.Fatalf("choose Delete on pending Captain: %v", err)
+	}
+	tt.Frame()
+
+	if st.PendingLaunch(pendingCapID) != nil {
+		t.Fatal("expected pending Captain dismissed via sidebar Delete")
+	}
+	for _, call := range mb.calls {
+		if call.Method == protocol.MethodThreadDelete {
+			t.Fatalf("did not expect MethodThreadDelete called for pending launch, got calls=%+v", mb.calls)
+		}
+	}
+}

@@ -1469,7 +1469,8 @@ func TestHomeViewScratchHidesRunOnBranchExistingWorktreesAndCreateError(t *testi
 		t.Fatalf("expected RunOn/Branch/worktree controls hidden in Scratch mode; texts=%q", tt.Texts())
 	}
 
-	// 5. CreateThread error must show ToastError, keep draft intact, and NEVER fabricate a ghost thread.
+	// 5. CreateThread error immediately opens the pending chat with a failed Setup Progress Card,
+	// pushes ToastError, and lets the user Retry the exact same prompt directly into the real thread.
 	if err := tt.Click("Project: No project (Scratch)"); err != nil {
 		t.Fatalf("re-open ProjectSelect failed: %v", err)
 	}
@@ -1484,11 +1485,17 @@ func TestHomeViewScratchHidesRunOnBranchExistingWorktreesAndCreateError(t *testi
 	if err := tt.Click("Start"); err != nil {
 		t.Fatalf("click Start failed: %v", err)
 	}
-	if len(st.Threads) != 0 {
-		t.Fatalf("expected ZERO ghost threads on CreateThread error, got %+v", st.Threads)
+	routeAfterErr := st.ActiveRoute()
+	if routeAfterErr.Kind != state.RouteThread || !state.IsPendingLaunchID(routeAfterErr.ID) {
+		t.Fatalf("expected immediate navigation to pending launch route on Start, got %+v", routeAfterErr)
 	}
-	if st.ActiveRoute().Kind != state.RouteNew {
-		t.Fatalf("expected route to stay on RouteNew on CreateThread error, got %+v", st.ActiveRoute())
+	pendingID := routeAfterErr.ID
+	pl := st.PendingLaunch(pendingID)
+	if pl == nil || !pl.Failed || !strings.Contains(pl.Error, "not a git repository") {
+		t.Fatalf("expected failed PendingLaunch recording error, got %+v", pl)
+	}
+	if pl.RetryFn == nil {
+		t.Fatal("expected PendingLaunch.RetryFn to be populated")
 	}
 	foundErrToast := false
 	for _, toast := range st.Toasts {
@@ -1500,16 +1507,17 @@ func TestHomeViewScratchHidesRunOnBranchExistingWorktreesAndCreateError(t *testi
 	if !foundErrToast {
 		t.Fatalf("expected ToastError containing daemon error, got toasts=%+v", st.Toasts)
 	}
-	// Draft must remain intact so clicking Start again (once backend succeeds) submits the exact same prompt.
+	// Invoking Retry from the pending launch submits the exact same prompt and swaps seamlessly to the real thread.
 	mb.createThreadErr = nil
-	if err := tt.Click("Start"); err != nil {
-		t.Fatalf("retry click Start failed: %v", err)
-	}
+	pl.RetryFn()
 	if len(mb.createdThreads) != 2 || !strings.Contains(mb.createdThreads[1].InitialPrompt, "Review my uncommitted changes") {
-		t.Fatalf("expected user draft preserved in composer after CreateThread error, got createdThreads=%+v", mb.createdThreads)
+		t.Fatalf("expected user prompt preserved across pending launch retry, got createdThreads=%+v", mb.createdThreads)
 	}
 	if st.ActiveRoute().Kind != state.RouteThread || st.ActiveRoute().ID != "th-new-1" {
-		t.Fatalf("expected navigation to real thread after retry succeeded, got %+v", st.ActiveRoute())
+		t.Fatalf("expected seamless swap to real thread after retry succeeded, got %+v", st.ActiveRoute())
+	}
+	if st.PendingLaunch(pendingID) != nil {
+		t.Fatal("expected pending launch cleared after retry succeeded")
 	}
 }
 
@@ -3522,5 +3530,122 @@ func TestChatViewActionableErrorBannerRetryModelsAndDelete(t *testing.T) {
 	}
 	if st.ActiveRoute().Kind != state.RouteNew {
 		t.Fatalf("expected RouteNew after deleting active Captain, got %+v", st.ActiveRoute())
+	}
+}
+
+func TestChatViewSetupProgressCardAndRetryDismiss(t *testing.T) {
+	mb := &mockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.SetProviders([]protocol.ProviderInfo{
+		{
+			ID:            "claude",
+			Name:          "Claude Code",
+			Available:     true,
+			Authenticated: true,
+			DefaultModel:  "claude-opus-4-6",
+			Models: []protocol.ModelInfo{
+				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true},
+			},
+		},
+	})
+
+	pendingID := st.NextPendingLaunchID()
+	now := time.Now()
+	retried := 0
+	pl := &state.PendingLaunch{
+		ID:            pendingID,
+		Kind:          protocol.ThreadKindThread,
+		Title:         "Ship auth middleware",
+		HostID:        "cloud:docker",
+		HostLabel:     "Cloud · Docker",
+		ProjectID:     "proj-1",
+		ProjectName:   "glitched-nova",
+		WorktreeMode:  "checkout",
+		Branch:        "main",
+		ProviderID:    "claude",
+		ModelID:       "claude-opus-4-6",
+		InitialPrompt: "Add JWT middleware and tests",
+		StartedAt:     now.Add(-5 * time.Second),
+		Steps: []state.LaunchStep{
+			{Key: "sandbox", Label: "Setting up Docker sandbox", Detail: "Container started", Status: state.LaunchStepDone, StartedAt: now.Add(-5 * time.Second), EndedAt: now.Add(-2 * time.Second)},
+			{Key: "clone_repo", Label: "Cloning glitched-nova", Detail: "Fetching origin/main", Status: state.LaunchStepRunning, StartedAt: now.Add(-2 * time.Second)},
+			{Key: "create_thread", Label: "Starting thread", Status: state.LaunchStepPending},
+		},
+		RetryFn: func() {
+			retried++
+		},
+	}
+	st.StartPendingLaunch(pl)
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, pendingID)
+	}, 1024, 760)
+	tt.Frame()
+
+	// 1. Must NOT call ListMessages on a pending launch ID.
+	if slices.Contains(mb.calledMethods, protocol.MethodMessageList) {
+		t.Fatalf("expected ListMessages skipped for pending ID, got calls=%v", mb.calledMethods)
+	}
+
+	// 2. Renders initial prompt, live Setup Progress Card header, metadata chips, steps, detail, and disabled composer placeholder.
+	for _, want := range []string{
+		"Add JWT middleware and tests",
+		"Setting up Cloud · Docker…",
+		"glitched-nova",
+		"Claude Opus 4.6",
+		"Setting up Docker sandbox",
+		"Cloning glitched-nova",
+		"Fetching origin/main",
+		"Starting thread",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in pending ChatView; texts=%q", want, tt.Texts())
+		}
+	}
+	if _, ok := tt.Find("Setting up environment…"); !ok {
+		t.Fatalf("expected disabled composer placeholder 'Setting up environment…'; texts=%q", tt.Texts())
+	}
+
+	// 3. Dynamic granular daemon sub-step renders live on next frame.
+	st.ApplySetupProgress(pendingID, "bootstrap_novad", "Bootstrapping novad", "Installing daemon binary", "running", "")
+	tt.Frame()
+	if !tt.HasText("Bootstrapping novad") || !tt.HasText("Installing daemon binary") {
+		t.Fatalf("expected granular sub-step rendered live; texts=%q", tt.Texts())
+	}
+
+	// 4. Failing the pending launch renders exact error, recovery hint, Retry, and Dismiss buttons.
+	st.FailPendingLaunch(pendingID, "docker daemon connection refused")
+	tt.Frame()
+	for _, want := range []string{
+		"Setup failed",
+		"docker daemon connection refused",
+		"Sandbox or host could not be reached.",
+		"Retry",
+		"Dismiss",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in failed Setup Progress Card; texts=%q", want, tt.Texts())
+		}
+	}
+
+	// 5. Clicking Retry invokes RetryFn.
+	if err := tt.Click("Retry"); err != nil {
+		t.Fatalf("click Retry failed: %v", err)
+	}
+	if retried != 1 {
+		t.Fatalf("expected RetryFn invoked once, got %d", retried)
+	}
+
+	// 6. Clicking Dismiss removes the pending launch & navigates back to RouteNew.
+	if err := tt.Click("Dismiss"); err != nil {
+		t.Fatalf("click Dismiss failed: %v", err)
+	}
+	if st.PendingLaunch(pendingID) != nil {
+		t.Fatal("expected pending launch removed after Dismiss")
+	}
+	if st.ActiveRoute().Kind != state.RouteNew {
+		t.Fatalf("expected RouteNew after Dismiss, got %+v", st.ActiveRoute())
 	}
 }

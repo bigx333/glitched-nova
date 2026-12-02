@@ -170,6 +170,18 @@ func isLocalCaptainHost(st *state.AppState, hostID string) bool {
 	return false
 }
 
+type captainLaunchSnapshot struct {
+	Params          protocol.CaptainCreateParams
+	Title           string
+	DisplayTitle    string
+	ProjectName     string
+	IsCloud         bool
+	CloudProviderID protocol.SandboxProviderID
+	SelectedProj    protocol.Project
+	HasSelectedProj bool
+	CloudRepoURL    string
+}
+
 func submitNewCaptain(st *state.AppState, ms *captainModalState) {
 	if st == nil || st.Backend == nil || ms == nil {
 		return
@@ -212,24 +224,140 @@ func submitNewCaptain(st *state.AppState, ms *captainModalState) {
 		selectedProj    protocol.Project
 		hasSelectedProj bool
 		cloudRepoURL    string
+		projName        string
 	)
-	if isCloud && projID != "" {
+	if projID != "" {
 		for _, pr := range st.Projects {
 			if pr.ID == projID {
 				selectedProj = pr
 				hasSelectedProj = true
-				cloudRepoURL = state.ProjectCloneURL(pr)
+				projName = strings.TrimSpace(pr.Name)
+				if isCloud {
+					cloudRepoURL = state.ProjectCloneURL(pr)
+				}
 				break
 			}
 		}
 	}
-	timeout := 20 * time.Second
-	if isCloud {
-		timeout = state.SandboxProvisionTimeout
-		st.PushToast(state.ToastInfo, "Starting cloud sandbox…", state.SandboxProviderShortName(cloudProviderID))
+
+	displayTitle := title
+	if displayTitle == "" {
+		if projName != "" {
+			displayTitle = projName + " Captain"
+		} else if projID != "" {
+			displayTitle = projID + " Captain"
+		} else {
+			displayTitle = "Captain"
+		}
 	}
 
-	ms.Launching = true
+	snap := captainLaunchSnapshot{
+		Params:          params,
+		Title:           title,
+		DisplayTitle:    displayTitle,
+		ProjectName:     projName,
+		IsCloud:         isCloud,
+		CloudProviderID: cloudProviderID,
+		SelectedProj:    selectedProj,
+		HasSelectedProj: hasSelectedProj,
+		CloudRepoURL:    cloudRepoURL,
+	}
+
+	// Close the modal immediately (0ms) and open the live pending Captain chat.
+	ms.Launching = false
+	st.CloseNewCaptainModal()
+	pendingID := st.NextPendingLaunchID()
+	runCaptainLaunch(st, pendingID, snap)
+}
+
+func runCaptainLaunch(st *state.AppState, pendingID string, snap captainLaunchSnapshot) {
+	if st == nil || st.Backend == nil {
+		return
+	}
+	now := time.Now()
+	params := snap.Params
+	// TODO(land): pass LaunchID: pendingID on params (protocol.CaptainCreateParams)
+
+	var steps []state.LaunchStep
+	switch {
+	case snap.IsCloud:
+		steps = append(steps, state.LaunchStep{
+			Key:       "sandbox",
+			Label:     "Setting up " + state.SandboxProviderShortName(snap.CloudProviderID) + " sandbox",
+			Status:    state.LaunchStepRunning,
+			StartedAt: now,
+		})
+		if snap.HasSelectedProj && snap.CloudRepoURL != "" {
+			cloneLabel := "Cloning repository"
+			if snap.ProjectName != "" {
+				cloneLabel = "Cloning " + snap.ProjectName
+			}
+			steps = append(steps, state.LaunchStep{
+				Key:    "clone_repo",
+				Label:  cloneLabel,
+				Status: state.LaunchStepPending,
+			})
+		}
+		steps = append(steps, state.LaunchStep{
+			Key:    "create_thread",
+			Label:  "Starting Captain",
+			Status: state.LaunchStepPending,
+		})
+	case params.WorktreeMode == "worktree":
+		steps = append(steps,
+			state.LaunchStep{
+				Key:       "create_worktree",
+				Label:     "Creating git worktree",
+				Detail:    params.Branch,
+				Status:    state.LaunchStepRunning,
+				StartedAt: now,
+			},
+			state.LaunchStep{
+				Key:    "create_thread",
+				Label:  "Starting Captain",
+				Status: state.LaunchStepPending,
+			},
+		)
+	default:
+		steps = append(steps, state.LaunchStep{
+			Key:       "create_thread",
+			Label:     "Starting Captain",
+			Status:    state.LaunchStepRunning,
+			StartedAt: now,
+		})
+	}
+
+	pl := &state.PendingLaunch{
+		ID:           pendingID,
+		Kind:         protocol.ThreadKindCaptain,
+		Title:        snap.DisplayTitle,
+		HostID:       params.HostID,
+		HostLabel:    st.HostDisplayName(params.HostID),
+		ProjectID:    params.ProjectID,
+		ProjectName:  snap.ProjectName,
+		WorktreeMode: params.WorktreeMode,
+		Branch:       params.Branch,
+		ProviderID:   params.ProviderID,
+		ModelID:      params.ModelID,
+		StartedAt:    now,
+		Steps:        steps,
+		RetryFn: func() {
+			runCaptainLaunch(st, pendingID, snap)
+		},
+	}
+	st.StartPendingLaunch(pl)
+
+	timeout := 20 * time.Second
+	if snap.IsCloud {
+		timeout = state.SandboxProvisionTimeout
+	}
+
+	reportStep := func(stepKey, label, detail, phase, errMsg string) {
+		st.Dispatch(func() {
+			st.ApplySetupProgress(pendingID, stepKey, label, detail, phase, errMsg)
+		})
+	}
+
 	var (
 		created       protocol.Thread
 		createdSB     protocol.SandboxCreateResult
@@ -239,8 +367,9 @@ func submitNewCaptain(st *state.AppState, ms *captainModalState) {
 		hasRemoteProj bool
 	)
 	runShellBackendResultWithTimeout(st, timeout, func(ctx context.Context) error {
-		if isCloud {
-			sbRes, targetHostID, err := state.EnsureCloudSandbox(ctx, st.Backend, cloudProviderID, title, cloudRepoURL)
+		if snap.IsCloud {
+			reportStep("sandbox", "", "Provisioning sandbox environment", "running", "")
+			sbRes, targetHostID, err := state.EnsureCloudSandboxWithLaunchID(ctx, st.Backend, snap.CloudProviderID, snap.Title, snap.CloudRepoURL, pendingID)
 			if err != nil {
 				return err
 			}
@@ -249,8 +378,10 @@ func submitNewCaptain(st *state.AppState, ms *captainModalState) {
 			hasCreatedSB = true
 			params.HostID = targetHostID
 			params.WorktreePath = ""
-			if hasSelectedProj && cloudRepoURL != "" {
-				if rp, ok := state.PrepareCloudSandboxProject(ctx, st.Backend, targetHostID, selectedProj, cloudRepoURL, branch); ok {
+			reportStep("sandbox", "", "Sandbox ready", "done", "")
+			if snap.HasSelectedProj && snap.CloudRepoURL != "" {
+				reportStep("clone_repo", "", snap.CloudRepoURL, "running", "")
+				if rp, ok := state.PrepareCloudSandboxProjectWithLaunchID(ctx, st.Backend, targetHostID, snap.SelectedProj, snap.CloudRepoURL, params.Branch, pendingID); ok {
 					remoteProj = rp
 					hasRemoteProj = true
 					params.ProjectID = rp.ID
@@ -258,21 +389,28 @@ func submitNewCaptain(st *state.AppState, ms *captainModalState) {
 					if rp.DefaultBranch != "" && params.Branch == "" {
 						params.Branch = rp.DefaultBranch
 					}
+					reportStep("clone_repo", "", rp.RootPath, "done", "")
 				} else {
 					params.ProjectID = ""
 					params.WorktreeMode = "scratch"
 					params.Branch = ""
+					reportStep("clone_repo", "", "Continuing in scratch workspace", "done", "")
 				}
 			} else {
 				params.ProjectID = ""
 				params.WorktreeMode = "scratch"
 				params.Branch = ""
 			}
+			reportStep("create_thread", "", "", "running", "")
+		} else if params.WorktreeMode == "worktree" {
+			reportStep("create_worktree", "", params.Branch, "running", "")
+		} else {
+			reportStep("create_thread", "", "", "running", "")
 		}
 		err := st.Backend.Call(ctx, protocol.MethodCaptainCreate, params, &created)
 		if err != nil || strings.TrimSpace(created.ID) == "" {
 			if hasCreatedSB {
-				state.CleanupCloudSandbox(ctx, st.Backend, cloudProviderID, createdSB, createdHostID)
+				state.CleanupCloudSandbox(ctx, st.Backend, snap.CloudProviderID, createdSB, createdHostID)
 				hasCreatedSB = false
 				hasRemoteProj = false
 			}
@@ -281,15 +419,21 @@ func submitNewCaptain(st *state.AppState, ms *captainModalState) {
 			}
 			return errors.New("daemon returned empty captain ID")
 		}
+		if params.WorktreeMode == "worktree" {
+			reportStep("create_worktree", "", created.Branch, "done", "")
+		}
+		reportStep("create_thread", "", "", "done", "")
 		return nil
 	}, func(err error) {
-		ms.Launching = false
 		if err != nil {
+			st.FailPendingLaunch(pendingID, err.Error())
 			st.PushToast(state.ToastError, "Launch captain failed", err.Error())
 			return
 		}
 		if created.ID == "" {
-			st.PushToast(state.ToastError, "Launch captain failed", "daemon returned empty captain ID")
+			msg := "daemon returned empty captain ID"
+			st.FailPendingLaunch(pendingID, msg)
+			st.PushToast(state.ToastError, "Launch captain failed", msg)
 			return
 		}
 		if hasCreatedSB {
@@ -300,8 +444,8 @@ func submitNewCaptain(st *state.AppState, ms *captainModalState) {
 		}
 		created.Kind = protocol.ThreadKindCaptain
 		if created.Title == "" {
-			if title != "" {
-				created.Title = title
+			if snap.Title != "" {
+				created.Title = snap.Title
 			} else if params.ProjectID != "" {
 				if name := sidebarProjectName(st, params.ProjectID); name != "" {
 					created.Title = name + " Captain"
@@ -333,9 +477,7 @@ func submitNewCaptain(st *state.AppState, ms *captainModalState) {
 		if created.PermissionMode == "" {
 			created.PermissionMode = params.PermissionMode
 		}
-		st.UpsertThread(created)
-		st.CloseNewCaptainModal()
-		st.Navigate(state.Route{Kind: state.RouteThread, ID: created.ID})
+		st.CompletePendingLaunch(pendingID, created)
 		st.PushToast(state.ToastSuccess, "Captain created", created.Title)
 	})
 }

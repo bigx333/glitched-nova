@@ -733,6 +733,11 @@ func threadMatchesQuery(st *state.AppState, th protocol.Thread, q string) bool {
 }
 
 func threadMetaLine(c *ui.Context, st *state.AppState, th protocol.Thread) string {
+	if pl := st.PendingLaunch(th.ID); pl != nil && !pl.Failed {
+		if stepLbl := st.ActivePendingStepLabel(th.ID); stepLbl != "" {
+			return stepLbl
+		}
+	}
 	var parts []string
 	if proj := projectNameByID(st, th.ProjectID); proj != "" {
 		parts = append(parts, proj)
