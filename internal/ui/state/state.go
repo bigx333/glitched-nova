@@ -634,14 +634,13 @@ func EnsureCloudSandboxWithLaunchID(ctx context.Context, backend Backend, provid
 	if backend == nil {
 		return protocol.SandboxCreateResult{}, "", ErrBackendUnavailable
 	}
-	_ = launchID
 	var sbRes protocol.SandboxCreateResult
 	params := protocol.SandboxCreateParams{
 		ProviderID: providerID,
 		Name:       cloudSandboxAutoName(providerID, hintTitle),
 		RepoURL:    strings.TrimSpace(repoURL),
 		Ephemeral:  true,
-		// TODO(land): pass LaunchID: launchID
+		LaunchID:   strings.TrimSpace(launchID),
 	}
 	if err := backend.Call(ctx, protocol.MethodSandboxCreate, params, &sbRes); err != nil {
 		return protocol.SandboxCreateResult{}, "", err
@@ -671,7 +670,6 @@ func PrepareCloudSandboxProject(ctx context.Context, backend Backend, targetHost
 func PrepareCloudSandboxProjectWithLaunchID(ctx context.Context, backend Backend, targetHostID string, proj protocol.Project, repoURL, branch, launchID string) (protocol.Project, bool) {
 	targetHostID = strings.TrimSpace(targetHostID)
 	repoURL = strings.TrimSpace(repoURL)
-	_ = launchID
 	if backend == nil || targetHostID == "" || repoURL == "" {
 		return protocol.Project{}, false
 	}
@@ -679,7 +677,7 @@ func PrepareCloudSandboxProjectWithLaunchID(ctx context.Context, backend Backend
 	if err := backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
 		HostID:    targetHostID,
 		RemoteURL: repoURL,
-		// TODO(land): pass LaunchID: launchID
+		LaunchID:  strings.TrimSpace(launchID),
 	}, &cloneRes); err != nil {
 		return protocol.Project{}, false
 	}
@@ -2826,12 +2824,17 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				s.ApplyCLIUpdates(res.Updates, false)
 			}
 		}
-		// TODO(land): wire DeltaSetupProgress -> ApplySetupProgress
-		// case protocol.DeltaSetupProgress:
-		// 	if d.SetupProgress != nil {
-		// 		sp := d.SetupProgress
-		// 		s.ApplySetupProgress(sp.LaunchID, sp.Step, sp.Label, sp.Detail, sp.Phase, sp.Error)
-		// 	}
+
+	case protocol.DeltaSetupProgress:
+		if d.SetupProgress != nil {
+			sp := d.SetupProgress
+			s.ApplySetupProgress(sp.LaunchID, sp.Step, sp.Label, sp.Detail, sp.Phase, sp.Error)
+		} else if len(d.Payload) > 0 {
+			var sp protocol.SetupProgressDelta
+			if err := json.Unmarshal(d.Payload, &sp); err == nil {
+				s.ApplySetupProgress(sp.LaunchID, sp.Step, sp.Label, sp.Detail, sp.Phase, sp.Error)
+			}
+		}
 	}
 }
 

@@ -1430,7 +1430,7 @@ func runHomeThreadLaunch(st *state.AppState, pendingID string, snap homeLaunchSn
 	}
 	now := time.Now()
 	params := snap.Params
-	// TODO(land): pass LaunchID: pendingID on params (protocol.ThreadCreateParams)
+	params.LaunchID = pendingID
 
 	var steps []state.LaunchStep
 	switch {

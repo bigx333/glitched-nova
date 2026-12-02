@@ -276,7 +276,7 @@ func runCaptainLaunch(st *state.AppState, pendingID string, snap captainLaunchSn
 	}
 	now := time.Now()
 	params := snap.Params
-	// TODO(land): pass LaunchID: pendingID on params (protocol.CaptainCreateParams)
+	params.LaunchID = pendingID
 
 	var steps []state.LaunchStep
 	switch {

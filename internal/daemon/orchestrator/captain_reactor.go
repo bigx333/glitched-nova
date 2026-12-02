@@ -16,10 +16,9 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// TurnItemKindNotification identifies structured agent/crew notification turn
-// items rendered in a thread timeline without polluting it with raw user text.
-// TODO(land): move TurnItemKindNotification into internal/protocol alongside TurnItemToolCall et al.
-const TurnItemKindNotification protocol.TurnItemKind = "notification"
+// TurnItemKindNotification aliases protocol.TurnItemKindNotification for
+// callers in the orchestrator package.
+const TurnItemKindNotification = protocol.TurnItemKindNotification
 
 const (
 	// DefaultCaptainReactorCoalesceWindow bounds how long crew completions for
@@ -169,7 +168,7 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 	item := protocol.TurnItem{
 		ID:            "ntf_" + uuid.NewString(),
 		ThreadID:      target.ID,
-		Kind:          TurnItemKindNotification,
+		Kind:          protocol.TurnItemKindNotification,
 		Phase:         phase,
 		ToolName:      "agent_notification",
 		Title:         title,

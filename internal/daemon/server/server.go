@@ -608,9 +608,10 @@ func (s *Server) Start(ctx context.Context) error {
 		}()
 	}
 
-	// Activate outbox workers (resuming replay_safe effects) and cron scheduler
-	// AFTER /healthz is ready.
+	// Activate outbox workers (resuming replay_safe effects), Captain crew
+	// completion reactor, and cron scheduler AFTER /healthz is ready.
 	s.engine.StartEffectWorkers(context.Background())
+	s.engine.EnableCaptainReactor()
 	_ = s.scheduler.Start(ctx)
 
 	// Background skills auto-updater (initial check after 30s, then every 6h).

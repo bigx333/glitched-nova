@@ -421,14 +421,15 @@ type Message struct {
 type TurnItemKind string
 
 const (
-	TurnItemToolCall  TurnItemKind = "tool_call"
-	TurnItemCommand   TurnItemKind = "command"
-	TurnItemFileEdit  TurnItemKind = "file_edit"
-	TurnItemFileRead  TurnItemKind = "file_read"
-	TurnItemSearch    TurnItemKind = "search"
-	TurnItemSubagent  TurnItemKind = "subagent"
-	TurnItemMCPTool   TurnItemKind = "mcp_tool"
-	TurnItemWebSearch TurnItemKind = "web_search"
+	TurnItemToolCall         TurnItemKind = "tool_call"
+	TurnItemCommand          TurnItemKind = "command"
+	TurnItemFileEdit         TurnItemKind = "file_edit"
+	TurnItemFileRead         TurnItemKind = "file_read"
+	TurnItemSearch           TurnItemKind = "search"
+	TurnItemSubagent         TurnItemKind = "subagent"
+	TurnItemMCPTool          TurnItemKind = "mcp_tool"
+	TurnItemWebSearch        TurnItemKind = "web_search"
+	TurnItemKindNotification TurnItemKind = "notification"
 )
 
 // TurnItemPhase tracks the live phase of a TurnItem.

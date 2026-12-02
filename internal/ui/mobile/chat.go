@@ -1474,7 +1474,7 @@ func runMobileThreadLaunch(st *state.AppState, s *Shell, pendingID string, snap 
 	}
 	now := time.Now()
 	params := snap.Params
-	// TODO(land): pass LaunchID: pendingID on params (protocol.ThreadCreateParams)
+	params.LaunchID = pendingID
 
 	var steps []state.LaunchStep
 	switch {
