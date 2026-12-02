@@ -160,6 +160,14 @@ type Engine struct {
 	compactMu          sync.Mutex
 	activeCompactions  map[string]*activeIdleCompaction
 	silentCompactedRun map[string]string
+
+	// Optional automatic crew-completion reactor attached via EnableCaptainReactor.
+	captainReactorMu sync.Mutex
+	captainReactor   *CaptainReactor
+
+	// Optional override for mid-thread provider-switch context handoff synthesis.
+	handoffCfgMu sync.RWMutex
+	handoffCfg   HandoffConfig
 }
 
 // activeSession tracks a live provider subprocess session attached to one thread.
@@ -181,6 +189,8 @@ type activeSession struct {
 	resumeConfirmed bool
 	resumeRetried   bool
 	resumeRetry     *resumeRetryState
+	handoffNeeded   bool
+	handoffInjected bool
 
 	activeRunID     string
 	activeMessageID string
@@ -481,6 +491,14 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 		return nil
 	}
 
+	// Stop automatic crew-completion reactor before tearing down sessions/hubs.
+	e.captainReactorMu.Lock()
+	reactor := e.captainReactor
+	e.captainReactorMu.Unlock()
+	if reactor != nil {
+		reactor.Stop()
+	}
+
 	// Cancel background effect workers.
 	e.lanesMu.Lock()
 	cancel := e.workersCan
@@ -649,9 +667,10 @@ type turnStartEffectPayload struct {
 }
 
 type turnSteerEffectPayload struct {
-	ThreadID string `json:"threadId"`
-	SteerID  string `json:"steerId"`
-	Text     string `json:"text"`
+	ThreadID     string `json:"threadId"`
+	SteerID      string `json:"steerId"`
+	Text         string `json:"text"`
+	Notification bool   `json:"notification,omitempty"`
 }
 
 type turnInterruptEffectPayload struct {
@@ -2117,6 +2136,11 @@ func (e *Engine) dispatchTurnToSession(
 	sess := as.session
 	resumedFrom := as.resumedFrom
 	resumeConfirmed := as.resumeConfirmed
+	shouldBuildHandoff := as.handoffNeeded && !as.handoffInjected && as.resumedFrom == ""
+	if shouldBuildHandoff {
+		as.handoffInjected = true
+		as.handoffNeeded = false
+	}
 	as.mu.Unlock()
 
 	e.syncKeepAwake()
@@ -2132,10 +2156,21 @@ func (e *Engine) dispatchTurnToSession(
 		})
 	}
 
+	turnText := p.Text
+	if shouldBuildHandoff {
+		if preamble := e.buildProviderHandoffPreamble(ctx, thread, p.ProviderID, p.RunID, p.UserMessageID, assistantMsgID); preamble != "" {
+			if strings.TrimSpace(turnText) != "" {
+				turnText = preamble + "\n\n---\n\nCurrent user message:\n" + turnText
+			} else {
+				turnText = preamble
+			}
+		}
+	}
+
 	if err := sess.SendTurn(ctx, provider.TurnInput{
 		TurnID:      turnID,
 		MessageID:   assistantMsgID,
-		Text:        p.Text,
+		Text:        turnText,
 		Attachments: turnAtts,
 		Model:       p.ModelID,
 		Effort:      protocol.ReasoningEffort(p.Effort),
@@ -2558,6 +2593,7 @@ func (e *Engine) ensureSession(
 		providerSessionID: sess.ProviderSessionID(),
 		mcpConfigHash:     mcpHash,
 		resumedFrom:       resumeID,
+		handoffNeeded:     resumeID == "",
 		session:           sess,
 		ctrl:              ctrl,
 		openItems:         make(map[string]*protocol.TurnItem),
@@ -3450,14 +3486,18 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 			for _, a := range next.Attachments {
 				attIDs = append(attIDs, a.ID)
 			}
-			go func(tid, text string, atts []string) {
+			go func(tid, text, mode string, atts []string) {
+				if mode == queuedMessageModeNotification {
+					_, _ = e.sendNotificationWake(context.Background(), tid, text, "auto")
+					return
+				}
 				_, _ = e.SendMessage(context.Background(), "", protocol.MessageSendParams{
 					ThreadID:      tid,
 					Text:          text,
 					AttachmentIDs: atts,
 					Delivery:      "auto",
 				})
-			}(as.threadID, next.Text, attIDs)
+			}(as.threadID, next.Text, next.Mode, attIDs)
 		}
 	}
 }
@@ -3469,6 +3509,10 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 
 	if as == nil {
 		// Session already exited before steer ran; dispatch as a fresh turn.
+		if p.Notification {
+			_, err := e.sendNotificationWake(ctx, p.ThreadID, p.Text, "auto")
+			return err
+		}
 		_, err := e.SendMessage(ctx, "", protocol.MessageSendParams{
 			ThreadID: p.ThreadID,
 			Text:     p.Text,
@@ -3484,6 +3528,10 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 	as.mu.Unlock()
 
 	if closed || sess == nil {
+		if p.Notification {
+			_, err := e.sendNotificationWake(ctx, p.ThreadID, p.Text, "auto")
+			return err
+		}
 		_, err := e.SendMessage(ctx, "", protocol.MessageSendParams{
 			ThreadID: p.ThreadID,
 			Text:     p.Text,

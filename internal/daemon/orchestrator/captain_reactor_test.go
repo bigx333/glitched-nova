@@ -1,0 +1,711 @@
+package orchestrator
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/protocol"
+)
+
+func TestCaptainReactor_CrewCompletedWakesCaptainWithNotificationTurnItem(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	mock := provider.NewMockAdapter(
+		provider.MockTurnScript{
+			TextChunks: []string{"Implemented JWT refresh rotation and added unit tests."},
+			Outcome:    "settled",
+		},
+		provider.MockTurnScript{
+			TextChunks: []string{"Acknowledged crew completion; moving to integration."},
+			Outcome:    "settled",
+		},
+	)
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           provider.NewRegistry(mock),
+		EffectPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	reactor := eng.EnableCaptainReactor()
+	reactor.SetCoalesceWindow(25 * time.Millisecond)
+
+	eng.StartEffectWorkers(ctx)
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	captain, err := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:       protocol.ThreadKindCaptain,
+		Title:      "Platform Captain",
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-sonnet",
+	})
+	if err != nil {
+		t.Fatalf("create captain: %v", err)
+	}
+	crew, err := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:         protocol.ThreadKindThread,
+		CaptainID:    captain.ID,
+		Title:        "Auth Refresh Worker",
+		ProviderID:   provider.MockDriverID,
+		ModelID:      "mock-sonnet",
+		BaseBranch:   "feat/jwt-refresh",
+		WorktreePath: "/tmp/wt-jwt-refresh",
+	})
+	if err != nil {
+		t.Fatalf("create crew: %v", err)
+	}
+
+	// Subscribe to Captain realtime stream to verify TableTurnItems hint + DeltaToolActivity.
+	sub, err := eng.Hub().SubscribeBeforeSnapshot(ctx, EventFilter{ThreadID: captain.ID}, func(context.Context) (int64, []protocol.RealtimeEvent, error) {
+		return 0, nil, nil
+	})
+	if err != nil {
+		t.Fatalf("subscribe captain events: %v", err)
+	}
+	defer sub.Close()
+
+	var (
+		evMu            sync.Mutex
+		sawTurnItemHint bool
+		sawNotifDelta   bool
+	)
+	evDone := make(chan struct{})
+	go func() {
+		defer close(evDone)
+		for ev := range sub.Events() {
+			evMu.Lock()
+			if ev.Type == protocol.RealtimeHint && ev.Hint != nil && ev.Hint.Table == protocol.TableTurnItems {
+				sawTurnItemHint = true
+			}
+			if ev.Type == protocol.RealtimeDelta && ev.Delta != nil && ev.Delta.Kind == protocol.DeltaToolActivity &&
+				ev.Delta.ToolActivity != nil && ev.Delta.ToolActivity.Kind == TurnItemKindNotification {
+				sawNotifDelta = true
+			}
+			evMu.Unlock()
+		}
+	}()
+
+	if _, err := eng.SendMessage(ctx, "crew-1", protocol.MessageSendParams{
+		ThreadID: crew.ID,
+		Text:     "Implement JWT refresh rotation",
+	}); err != nil {
+		t.Fatalf("crew SendMessage: %v", err)
+	}
+
+	// Wait for Captain to automatically wake and complete its turn.
+	waitUntil(t, 4*time.Second, func() bool {
+		runs, _ := st.ListRuns(ctx, captain.ID)
+		return len(runs) >= 1 && runs[0].Status == protocol.RunStatusCompleted
+	}, "captain did not wake and complete after crew finished")
+
+	// Verify structured notification TurnItem on Captain thread.
+	items, err := st.ListTurnItems(ctx, captain.ID, "")
+	if err != nil {
+		t.Fatalf("ListTurnItems: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("expected 1 notification TurnItem on captain, got %d (%+v)", len(items), items)
+	}
+	ntf := items[0]
+	if ntf.Kind != TurnItemKindNotification {
+		t.Fatalf("expected TurnItem kind %q, got %q", TurnItemKindNotification, ntf.Kind)
+	}
+	if ntf.Phase != protocol.TurnPhaseDone {
+		t.Fatalf("expected TurnItem phase %q, got %q", protocol.TurnPhaseDone, ntf.Phase)
+	}
+	if !strings.Contains(ntf.Title, "Auth Refresh Worker") {
+		t.Fatalf("expected notification title to mention crew title, got %q", ntf.Title)
+	}
+	if !strings.Contains(ntf.OutputPreview, "Implemented JWT refresh rotation") {
+		t.Fatalf("expected notification preview to include crew summary, got %q", ntf.OutputPreview)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(ntf.InputSummary), &payload); err != nil {
+		t.Fatalf("unmarshal notification InputSummary JSON: %v (raw=%q)", err, ntf.InputSummary)
+	}
+	if payload["fromThreadId"] != crew.ID || payload["fromTitle"] != "Auth Refresh Worker" ||
+		payload["status"] != string(protocol.RunStatusCompleted) || payload["state"] != "final" {
+		t.Fatalf("unexpected notification InputSummary payload: %+v", payload)
+	}
+
+	// Verify Captain timeline was NOT polluted with raw "[agent report from ...]" user bubbles.
+	capMsgs, err := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: captain.ID, Limit: 20})
+	if err != nil {
+		t.Fatalf("ListMessages captain: %v", err)
+	}
+	for _, m := range capMsgs.Messages {
+		if m.Role == protocol.RoleUser || strings.Contains(m.Text, "[agent report from") {
+			t.Fatalf("captain timeline should not contain raw user report bubbles, found: %+v", m)
+		}
+	}
+
+	// Verify the Captain's provider session received the structured wake prompt.
+	var captainPrompt string
+	for _, s := range mock.Sessions() {
+		if s.Request().ThreadID == captain.ID {
+			turns := s.SentTurns()
+			if len(turns) > 0 {
+				captainPrompt = turns[0].Text
+			}
+		}
+	}
+	for _, want := range []string{crew.ID, "Auth Refresh Worker", "completed", "feat/jwt-refresh", "/tmp/wt-jwt-refresh", "Implemented JWT refresh rotation"} {
+		if !strings.Contains(captainPrompt, want) {
+			t.Fatalf("expected captain wake prompt to contain %q, got:\n%s", want, captainPrompt)
+		}
+	}
+
+	// Verify realtime events emitted TableTurnItems hint and DeltaToolActivity.
+	waitUntil(t, 2*time.Second, func() bool {
+		evMu.Lock()
+		defer evMu.Unlock()
+		return sawTurnItemHint && sawNotifDelta
+	}, "expected TableTurnItems hint and DeltaToolActivity for notification item")
+	sub.Close()
+	<-evDone
+}
+
+func TestCaptainReactor_CrewFailedWakesCaptainWithError(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	// Per-thread routing via mock sessions: crew fails, captain succeeds.
+	reg := provider.NewRegistry()
+	crewMock := provider.NewMockAdapter(provider.MockTurnScript{
+		Outcome: "error",
+		Error:   "go test failed: exit status 1 in pkg/auth",
+	})
+	crewMock.SetDriverID("mock-crew")
+	capMock := provider.NewMockAdapter(provider.MockTurnScript{
+		TextChunks: []string{"Noted failure; will dispatch fix."},
+		Outcome:    "settled",
+	})
+	capMock.SetDriverID("mock-cap")
+	reg.Register(crewMock)
+	reg.Register(capMock)
+
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           reg,
+		EffectPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	reactor := eng.EnableCaptainReactor()
+	reactor.SetCoalesceWindow(20 * time.Millisecond)
+	eng.StartEffectWorkers(ctx)
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	captain, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:       protocol.ThreadKindCaptain,
+		Title:      "CI Captain",
+		ProviderID: "mock-cap",
+		ModelID:    "mock-sonnet",
+	})
+	crew, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:       protocol.ThreadKindThread,
+		CaptainID:  captain.ID,
+		Title:      "Failing Test Worker",
+		ProviderID: "mock-crew",
+		ModelID:    "mock-sonnet",
+	})
+
+	if _, err := eng.SendMessage(ctx, "fail-1", protocol.MessageSendParams{
+		ThreadID: crew.ID,
+		Text:     "Run tests",
+	}); err != nil {
+		t.Fatalf("crew SendMessage: %v", err)
+	}
+
+	waitUntil(t, 4*time.Second, func() bool {
+		runs, _ := st.ListRuns(ctx, captain.ID)
+		return len(runs) >= 1 && runs[0].Status == protocol.RunStatusCompleted
+	}, "captain did not wake on crew failure")
+
+	items, _ := st.ListTurnItems(ctx, captain.ID, "")
+	if len(items) != 1 {
+		t.Fatalf("expected 1 failed notification TurnItem, got %d", len(items))
+	}
+	if items[0].Kind != TurnItemKindNotification || items[0].Phase != protocol.TurnPhaseFailed {
+		t.Fatalf("expected failed notification item, got kind=%q phase=%q", items[0].Kind, items[0].Phase)
+	}
+	if !strings.Contains(items[0].Error, "go test failed: exit status 1") {
+		t.Fatalf("expected error detail in TurnItem.Error, got %q", items[0].Error)
+	}
+
+	capSessions := capMock.Sessions()
+	if len(capSessions) == 0 || len(capSessions[0].SentTurns()) == 0 {
+		t.Fatalf("expected captain session to receive failure wake turn")
+	}
+	prompt := capSessions[0].SentTurns()[0].Text
+	if !strings.Contains(prompt, "failed") || !strings.Contains(prompt, "go test failed: exit status 1 in pkg/auth") {
+		t.Fatalf("expected error detail in captain wake prompt, got:\n%s", prompt)
+	}
+}
+
+func TestCaptainReactor_CrewAbortedDoesNotWakeCaptain(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	reg := provider.NewRegistry()
+	crewMock := provider.NewMockAdapter(provider.MockTurnScript{
+		WaitUntilStopped: true,
+	})
+	crewMock.SetDriverID("mock-crew")
+	capMock := provider.NewMockAdapter()
+	capMock.SetDriverID("mock-cap")
+	reg.Register(crewMock)
+	reg.Register(capMock)
+
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           reg,
+		EffectPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	reactor := eng.EnableCaptainReactor()
+	reactor.SetCoalesceWindow(20 * time.Millisecond)
+	eng.StartEffectWorkers(ctx)
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	captain, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:       protocol.ThreadKindCaptain,
+		Title:      "Quiet Captain",
+		ProviderID: "mock-cap",
+		ModelID:    "mock-sonnet",
+	})
+	crew, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:       protocol.ThreadKindThread,
+		CaptainID:  captain.ID,
+		Title:      "Stopped Worker",
+		ProviderID: "mock-crew",
+		ModelID:    "mock-sonnet",
+	})
+
+	if _, err := eng.SendMessage(ctx, "abort-1", protocol.MessageSendParams{
+		ThreadID: crew.ID,
+		Text:     "Long running task",
+	}); err != nil {
+		t.Fatalf("crew SendMessage: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		return eng.hasActiveRun(crew.ID)
+	}, "crew run did not start")
+
+	// Captain-initiated stop -> crew run settles as interrupted/aborted.
+	if err := eng.StopThread(ctx, "stop-crew", protocol.ThreadStopParams{ThreadID: crew.ID}); err != nil {
+		t.Fatalf("StopThread: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		runs, _ := st.ListRuns(ctx, crew.ID)
+		return len(runs) == 1 && (runs[0].Status == protocol.RunStatusInterrupted || runs[0].Status == protocol.RunStatusAborted)
+	}, "crew run did not settle as aborted/interrupted")
+
+	// Wait comfortably past coalesce window and verify Captain was NEVER woken.
+	time.Sleep(100 * time.Millisecond)
+	capRuns, _ := st.ListRuns(ctx, captain.ID)
+	if len(capRuns) != 0 {
+		t.Fatalf("expected 0 captain runs after crew abort, got %d", len(capRuns))
+	}
+	capItems, _ := st.ListTurnItems(ctx, captain.ID, "")
+	if len(capItems) != 0 {
+		t.Fatalf("expected 0 notification items after crew abort, got %d", len(capItems))
+	}
+}
+
+func TestCaptainReactor_CoalescesMultipleCrewRunsAndDeduplicatesRunID(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	reg := provider.NewRegistry()
+	crewMock := provider.NewMockAdapter(
+		provider.MockTurnScript{TextChunks: []string{"Worker finished cleanly."}, Outcome: "settled"},
+	)
+	crewMock.SetDriverID("mock-crew")
+	capMock := provider.NewMockAdapter(
+		provider.MockTurnScript{TextChunks: []string{"Reviewed all crew reports."}, Outcome: "settled"},
+	)
+	capMock.SetDriverID("mock-cap")
+	reg.Register(crewMock)
+	reg.Register(capMock)
+
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           reg,
+		EffectPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	reactor := eng.EnableCaptainReactor()
+	reactor.SetCoalesceWindow(120 * time.Millisecond)
+	eng.StartEffectWorkers(ctx)
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	captain, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:       protocol.ThreadKindCaptain,
+		Title:      "Batch Captain",
+		ProviderID: "mock-cap",
+		ModelID:    "mock-sonnet",
+	})
+
+	crewTitles := []string{"Crew Alpha", "Crew Beta", "Crew Gamma"}
+	crews := make([]protocol.Thread, len(crewTitles))
+	for i, title := range crewTitles {
+		// Mix CaptainID and ParentThreadID pointing to Captain to verify both paths.
+		params := protocol.ThreadCreateParams{
+			Kind:       protocol.ThreadKindThread,
+			Title:      title,
+			ProviderID: "mock-crew",
+			ModelID:    "mock-sonnet",
+		}
+		if i == 2 {
+			params.ParentThreadID = captain.ID
+		} else {
+			params.CaptainID = captain.ID
+		}
+		c, cerr := st.CreateThread(ctx, params)
+		if cerr != nil {
+			t.Fatalf("create crew %s: %v", title, cerr)
+		}
+		crews[i] = c
+	}
+
+	for i, c := range crews {
+		if _, err := eng.SendMessage(ctx, "batch-crew-"+string(rune('a'+i)), protocol.MessageSendParams{
+			ThreadID: c.ID,
+			Text:     "Run task " + c.Title,
+		}); err != nil {
+			t.Fatalf("send crew %s: %v", c.Title, err)
+		}
+	}
+
+	// Wait for all 3 crew runs to settle, then for Captain's single coalesced wake.
+	waitUntil(t, 4*time.Second, func() bool {
+		runs, _ := st.ListRuns(ctx, captain.ID)
+		return len(runs) >= 1 && runs[0].Status == protocol.RunStatusCompleted
+	}, "captain did not wake after coalesced crew completions")
+
+	// Give any stray second wake time to arrive (it must not).
+	time.Sleep(180 * time.Millisecond)
+
+	capRuns, _ := st.ListRuns(ctx, captain.ID)
+	if len(capRuns) != 1 {
+		t.Fatalf("expected 1 coalesced captain wake run for 3 simultaneous crews, got %d", len(capRuns))
+	}
+
+	capItems, _ := st.ListTurnItems(ctx, captain.ID, "")
+	if len(capItems) != 1 {
+		t.Fatalf("expected 1 coalesced notification TurnItem, got %d", len(capItems))
+	}
+	var payload struct {
+		Reports []CrewCompletionSummary `json:"reports"`
+	}
+	if err := json.Unmarshal([]byte(capItems[0].InputSummary), &payload); err != nil {
+		t.Fatalf("unmarshal coalesced InputSummary: %v", err)
+	}
+	if len(payload.Reports) != 3 {
+		t.Fatalf("expected 3 coalesced reports in notification payload, got %d (%+v)", len(payload.Reports), payload.Reports)
+	}
+
+	capPrompt := capMock.Sessions()[0].SentTurns()[0].Text
+	for _, title := range crewTitles {
+		if !strings.Contains(capPrompt, title) {
+			t.Fatalf("expected coalesced captain wake prompt to include %q, got:\n%s", title, capPrompt)
+		}
+	}
+
+	// Duplicate notification for the same runID must be ignored.
+	crew0Runs, _ := st.ListRuns(ctx, crews[0].ID)
+	reactor.handleThreadRunEnd(crews[0].ID, crew0Runs[0].ID, protocol.RunStatusCompleted, "")
+	time.Sleep(180 * time.Millisecond)
+
+	capRuns, _ = st.ListRuns(ctx, captain.ID)
+	if len(capRuns) != 1 {
+		t.Fatalf("duplicate runID triggered extra wake: got %d runs", len(capRuns))
+	}
+}
+
+func TestCaptainReactor_BusyCaptainQueuesWakeWithoutInterrupting(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	reg := provider.NewRegistry()
+	crewMock := provider.NewMockAdapter(
+		provider.MockTurnScript{TextChunks: []string{"Background migration completed."}, Outcome: "settled"},
+	)
+	crewMock.SetDriverID("mock-crew")
+
+	// Captain's first turn blocks on a clarify/permission request until we release it,
+	// guaranteeing deterministic busy-state verification without sleep races.
+	capMock := provider.NewMockAdapter(
+		provider.MockTurnScript{
+			TextChunks: []string{"Captain working on initial plan..."},
+			Requests: []provider.MockRequestScript{
+				{
+					ID:    "gate-req-1",
+					Kind:  protocol.RequestKindPermission,
+					Title: "Hold turn 1 open",
+				},
+			},
+			Outcome: "settled",
+		},
+		provider.MockTurnScript{
+			TextChunks: []string{"Captain processed queued crew completion."},
+			Outcome:    "settled",
+		},
+	)
+	capMock.SetDriverID("mock-cap")
+	reg.Register(crewMock)
+	reg.Register(capMock)
+
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           reg,
+		EffectPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	reactor := eng.EnableCaptainReactor()
+	reactor.SetCoalesceWindow(20 * time.Millisecond)
+	eng.StartEffectWorkers(ctx)
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	captain, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:       protocol.ThreadKindCaptain,
+		Title:      "Busy Captain",
+		ProviderID: "mock-cap",
+		ModelID:    "mock-sonnet",
+	})
+	crew, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:       protocol.ThreadKindThread,
+		CaptainID:  captain.ID,
+		Title:      "Migration Worker",
+		ProviderID: "mock-crew",
+		ModelID:    "mock-sonnet",
+	})
+
+	// 1. Start Captain Turn 1 and wait until it is actively waiting on gate-req-1.
+	if _, err := eng.SendMessage(ctx, "cap-busy-1", protocol.MessageSendParams{
+		ThreadID: captain.ID,
+		Text:     "Start planning release",
+	}); err != nil {
+		t.Fatalf("captain SendMessage: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		reqs, _ := st.ListRuntimeRequests(ctx, protocol.RequestListParams{
+			ThreadID: captain.ID,
+			Status:   protocol.RequestStatusPending,
+		})
+		return len(reqs) == 1 && eng.hasActiveRun(captain.ID)
+	}, "captain turn 1 did not reach waiting state")
+
+	// 2. While Captain is busy, Crew runs and finishes.
+	if _, err := eng.SendMessage(ctx, "crew-bg-1", protocol.MessageSendParams{
+		ThreadID: crew.ID,
+		Text:     "Run migration",
+	}); err != nil {
+		t.Fatalf("crew SendMessage: %v", err)
+	}
+
+	// Verify Captain gets the notification TurnItem + queued wake while Turn 1 is still active!
+	waitUntil(t, 3*time.Second, func() bool {
+		items, _ := st.ListTurnItems(ctx, captain.ID, "")
+		queued, _ := st.ListQueuedMessages(ctx, captain.ID)
+		return len(items) == 1 && len(queued) == 1
+	}, "expected notification item and queued wake while captain is busy")
+
+	// Confirm Captain Turn 1 was NOT interrupted!
+	capRunsMid, _ := st.ListRuns(ctx, captain.ID)
+	if len(capRunsMid) != 1 || capRunsMid[0].Status == protocol.RunStatusInterrupted || capRunsMid[0].Status == protocol.RunStatusAborted {
+		t.Fatalf("busy captain turn 1 should not have been interrupted, runs=%+v", capRunsMid)
+	}
+	queued, _ := st.ListQueuedMessages(ctx, captain.ID)
+	if queued[0].Mode != queuedMessageModeNotification {
+		t.Fatalf("expected queued notification mode %q, got %q", queuedMessageModeNotification, queued[0].Mode)
+	}
+
+	// 3. Release Captain Turn 1 -> Turn 1 completes cleanly and Turn 2 drains the queued notification.
+	if _, err := eng.RespondRequest(ctx, "resp-gate", protocol.RequestResolveParams{
+		ID: "gate-req-1",
+		Resolution: protocol.RuntimeRequestResolution{
+			Decision: "allow",
+		},
+	}); err != nil {
+		t.Fatalf("RespondRequest: %v", err)
+	}
+
+	waitUntil(t, 4*time.Second, func() bool {
+		runs, _ := st.ListRuns(ctx, captain.ID)
+		return len(runs) >= 2 && runs[0].Status == protocol.RunStatusCompleted && runs[1].Status == protocol.RunStatusCompleted
+	}, "captain did not finish turn 1 and auto-drain queued notification as turn 2")
+
+	// Verify Captain Turn 2 received the migration summary and only 1 user message exists (from Turn 1).
+	capSessions := capMock.Sessions()
+	if len(capSessions) == 0 || len(capSessions[0].SentTurns()) < 2 {
+		t.Fatalf("expected at least 2 turns on captain session")
+	}
+	turn2Text := capSessions[0].SentTurns()[1].Text
+	if !strings.Contains(turn2Text, "Migration Worker") || !strings.Contains(turn2Text, "Background migration completed") {
+		t.Fatalf("expected captain turn 2 prompt to contain queued crew completion, got:\n%s", turn2Text)
+	}
+
+	capMsgs, _ := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: captain.ID, Limit: 20})
+	userMsgCount := 0
+	for _, m := range capMsgs.Messages {
+		if m.Role == protocol.RoleUser {
+			userMsgCount++
+			if strings.Contains(m.Text, "[agent report from") {
+				t.Fatalf("unexpected raw agent report user bubble: %+v", m)
+			}
+		}
+	}
+	if userMsgCount != 1 {
+		t.Fatalf("expected only 1 user message (the original user prompt), got %d", userMsgCount)
+	}
+}
+
+func TestCaptainReactor_SkipsArchivedCaptainAndNonCaptainParent(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	mock := provider.NewMockAdapter(
+		provider.MockTurnScript{TextChunks: []string{"Done."}, Outcome: "settled"},
+	)
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           provider.NewRegistry(mock),
+		EffectPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	reactor := eng.EnableCaptainReactor()
+	reactor.SetCoalesceWindow(20 * time.Millisecond)
+	eng.StartEffectWorkers(ctx)
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	// Archived Captain must never be woken.
+	archivedCap, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:       protocol.ThreadKindCaptain,
+		Title:      "Archived Captain",
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-sonnet",
+	})
+	if _, err := st.SetThreadArchived(ctx, archivedCap.ID, true); err != nil {
+		t.Fatalf("SetThreadArchived: %v", err)
+	}
+
+	crewUnderArchived, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:       protocol.ThreadKindThread,
+		CaptainID:  archivedCap.ID,
+		Title:      "Orphan Crew",
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-sonnet",
+	})
+
+	// Non-Captain parent thread must not be woken by ParentThreadID subagent completion.
+	normalParent, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:       protocol.ThreadKindThread,
+		Title:      "Normal Thread",
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-sonnet",
+	})
+	subagent, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:           protocol.ThreadKindSubagent,
+		ParentThreadID: normalParent.ID,
+		Title:          "Regular Subagent",
+		ProviderID:     provider.MockDriverID,
+		ModelID:        "mock-sonnet",
+	})
+
+	_, _ = eng.SendMessage(ctx, "arch-1", protocol.MessageSendParams{ThreadID: crewUnderArchived.ID, Text: "Work"})
+	_, _ = eng.SendMessage(ctx, "sub-1", protocol.MessageSendParams{ThreadID: subagent.ID, Text: "Work"})
+
+	waitUntil(t, 3*time.Second, func() bool {
+		r1, _ := st.ListRuns(ctx, crewUnderArchived.ID)
+		r2, _ := st.ListRuns(ctx, subagent.ID)
+		return len(r1) == 1 && r1[0].Status == protocol.RunStatusCompleted &&
+			len(r2) == 1 && r2[0].Status == protocol.RunStatusCompleted
+	}, "crew/subagent runs did not complete")
+
+	time.Sleep(100 * time.Millisecond)
+	if r, _ := st.ListRuns(ctx, archivedCap.ID); len(r) != 0 {
+		t.Fatalf("archived captain should never wake, got %d runs", len(r))
+	}
+	if r, _ := st.ListRuns(ctx, normalParent.ID); len(r) != 0 {
+		t.Fatalf("non-captain parent should not be woken by CaptainReactor, got %d runs", len(r))
+	}
+}
+
+func TestEngine_DeliverAgentNotification_DirectStructuredPayload(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	mock := provider.NewMockAdapter(
+		provider.MockTurnScript{TextChunks: []string{"Received direct report."}, Outcome: "settled"},
+	)
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           provider.NewRegistry(mock),
+		EffectPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	eng.StartEffectWorkers(ctx)
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	captain, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:       protocol.ThreadKindCaptain,
+		Title:      "Lead Captain",
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-sonnet",
+	})
+
+	res, err := eng.DeliverAgentNotification(ctx, AgentNotificationParams{
+		TargetThreadID: captain.ID,
+		FromThreadID:   "thr_crew_42",
+		FromTitle:      "DB Schema Worker",
+		State:          "needs_you",
+		Status:         "completed",
+		Title:          "Migration needs approval",
+		Summary:        "Added column users.role; waiting for Captain sign-off.",
+		Delivery:       "queue",
+	})
+	if err != nil {
+		t.Fatalf("DeliverAgentNotification: %v", err)
+	}
+	if res.Item.Kind != TurnItemKindNotification {
+		t.Fatalf("expected notification item kind, got %q", res.Item.Kind)
+	}
+	if res.Result.Run == nil {
+		t.Fatalf("expected idle captain to start a wake run immediately")
+	}
+
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(res.Item.InputSummary), &decoded); err != nil {
+		t.Fatalf("unmarshal InputSummary: %v", err)
+	}
+	if decoded["fromThreadId"] != "thr_crew_42" || decoded["fromTitle"] != "DB Schema Worker" ||
+		decoded["state"] != "needs_you" || decoded["status"] != "completed" ||
+		decoded["summary"] != "Added column users.role; waiting for Captain sign-off." {
+		t.Fatalf("unexpected notification InputSummary JSON: %+v", decoded)
+	}
+
+	waitUntil(t, 3*time.Second, func() bool {
+		runs, _ := st.ListRuns(ctx, captain.ID)
+		return len(runs) == 1 && runs[0].Status == protocol.RunStatusCompleted
+	}, "captain wake run did not complete")
+}
