@@ -1681,6 +1681,27 @@ func TestFormatRelativeAgoAttentionAndVisualArtifactHelpers(t *testing.T) {
 	if got := st.AttentionLabel(th); got != "Needs you" {
 		t.Fatalf("fallback AttentionLabel = %q, want Needs you", got)
 	}
+	if tip := st.AttentionTooltip(th); tip != "Needs you" {
+		t.Fatalf("fallback AttentionTooltip = %q, want Needs you", tip)
+	}
+
+	// Thread.AttentionReason surfaces before ActiveRequests[th.ID] is fetched.
+	thWithReason := protocol.Thread{
+		ID:              "cap-reason",
+		Kind:            protocol.ThreadKindCaptain,
+		Title:           "Deploy Captain",
+		NeedsAttention:  true,
+		AttentionReason: "  Pick deployment strategy  ",
+	}
+	if got := st.AttentionLabel(thWithReason); got != "Pick deployment strategy" {
+		t.Fatalf("AttentionLabel with AttentionReason = %q, want Pick deployment strategy", got)
+	}
+	if tip := st.AttentionTooltip(thWithReason); tip != "Pick deployment strategy" {
+		t.Fatalf("AttentionTooltip with AttentionReason = %q, want Pick deployment strategy", tip)
+	}
+
+	// Once ActiveRequests[th.ID] is populated, PendingRequestTitle takes precedence.
+	th.AttentionReason = "Hydrated fallback reason"
 	st.ActiveRequests["cap-1"] = []protocol.RuntimeRequest{
 		{
 			ID:          "req-1",
@@ -1722,6 +1743,18 @@ func TestFormatRelativeAgoAttentionAndVisualArtifactHelpers(t *testing.T) {
 	vis, ok := state.ParseHTMLVisualTurnItem(visItem, "")
 	if !ok || vis.Title != "Architecture Flow" || vis.Description != "Component dependency graph" || vis.FileURL != "file:///tmp/arch.html" {
 		t.Fatalf("unexpected ParseHTMLVisualTurnItem: ok=%v vis=%+v", ok, vis)
+	}
+
+	// Also unwrap nova_tool_call envelopes around nova_html_render.
+	wrappedVisItem := protocol.TurnItem{
+		ID:            "vis-wrapped",
+		Kind:          protocol.TurnItemMCPTool,
+		ToolName:      "mcp__nova__nova_tool_call",
+		OutputPreview: `{"tool":"nova_html_render","result":{"kind":"html_visual","id":"html_wrapped_1","title":"Latency Chart","description":"p95 over time","fileUrl":"file:///tmp/latency.html","artifactPath":"/tmp/latency.html"}}`,
+	}
+	wrappedVis, ok := state.ParseHTMLVisualTurnItem(wrappedVisItem, "")
+	if !ok || wrappedVis.Title != "Latency Chart" || wrappedVis.FileURL != "file:///tmp/latency.html" {
+		t.Fatalf("unexpected wrapped ParseHTMLVisualTurnItem: ok=%v vis=%+v", ok, wrappedVis)
 	}
 
 	tabID := st.OpenVisualArtifact("cap-1", vis.FileURL, vis.Title)

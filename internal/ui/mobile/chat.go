@@ -1654,8 +1654,15 @@ func resolveMobileRequest(
 	if th, ok := st.FindThread(threadID); ok {
 		hasPending := len(st.PendingRequestsFor(threadID)) > 0
 		th.NeedsAttention = hasPending
-		if !hasPending && th.Status == protocol.ThreadStatusWaiting {
-			th.Status = protocol.ThreadStatusWorking
+		if !hasPending {
+			th.AttentionReason = ""
+			if th.Status == protocol.ThreadStatusWaiting {
+				if newStatus == protocol.RequestStatusDismissed && th.ActiveRunID == "" {
+					th.Status = protocol.ThreadStatusIdle
+				} else {
+					th.Status = protocol.ThreadStatusWorking
+				}
+			}
 		}
 	}
 

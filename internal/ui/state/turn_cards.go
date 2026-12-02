@@ -190,23 +190,40 @@ type htmlVisualJSONPayload struct {
 	Bytes        int    `json:"bytes"`
 }
 
+func decodeHTMLVisualJSONObject(raw []byte) (htmlVisualJSONPayload, bool) {
+	var out htmlVisualJSONPayload
+	if err := json.Unmarshal(raw, &out); err == nil {
+		if out.Kind == "html_visual" || out.FileURL != "" || out.ArtifactPath != "" {
+			return out, true
+		}
+	}
+	// Also unwrap nova_tool_call envelopes: {"tool":"nova_html_render","result":{...}}.
+	var wrapped struct {
+		Tool   string          `json:"tool"`
+		Result json.RawMessage `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &wrapped); err == nil && len(wrapped.Result) > 0 {
+		if err := json.Unmarshal(wrapped.Result, &out); err == nil {
+			if out.Kind == "html_visual" || out.FileURL != "" || out.ArtifactPath != "" {
+				return out, true
+			}
+		}
+	}
+	return htmlVisualJSONPayload{}, false
+}
+
 func decodeHTMLVisualJSON(raw string) (htmlVisualJSONPayload, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return htmlVisualJSONPayload{}, false
 	}
-	var out htmlVisualJSONPayload
-	if err := json.Unmarshal([]byte(s), &out); err == nil {
-		if out.Kind == "html_visual" || out.FileURL != "" || out.ArtifactPath != "" {
-			return out, true
-		}
+	if out, ok := decodeHTMLVisualJSONObject([]byte(s)); ok {
+		return out, true
 	}
 	if start := strings.IndexByte(s, '{'); start >= 0 {
 		if end := strings.LastIndexByte(s, '}'); end > start {
-			if err := json.Unmarshal([]byte(s[start:end+1]), &out); err == nil {
-				if out.Kind == "html_visual" || out.FileURL != "" || out.ArtifactPath != "" {
-					return out, true
-				}
+			if out, ok := decodeHTMLVisualJSONObject([]byte(s[start : end+1])); ok {
+				return out, true
 			}
 		}
 	}
@@ -217,7 +234,11 @@ func decodeHTMLVisualJSON(raw string) (htmlVisualJSONPayload, bool) {
 // name or by an "html_visual" JSON payload in OutputPreview / liveOutput / Meta).
 func ParseHTMLVisualTurnItem(item protocol.TurnItem, liveOutput string) (HTMLVisualData, bool) {
 	toolLower := strings.ToLower(strings.TrimSpace(item.ToolName))
-	isHTMLTool := toolLower == "nova_html_render" || strings.HasSuffix(toolLower, "__nova_html_render") || strings.HasSuffix(toolLower, ".nova_html_render")
+	isHTMLTool := toolLower == "nova_html_render" ||
+		strings.HasSuffix(toolLower, "__nova_html_render") ||
+		strings.HasSuffix(toolLower, ".nova_html_render") ||
+		strings.HasSuffix(toolLower, ":nova_html_render") ||
+		strings.HasSuffix(toolLower, "/nova_html_render")
 
 	var payload htmlVisualJSONPayload
 	hasPayload := false

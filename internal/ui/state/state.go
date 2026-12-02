@@ -1979,6 +1979,9 @@ func (s *AppState) AttentionLabel(th protocol.Thread) string {
 			return title
 		}
 	}
+	if reason := strings.TrimSpace(th.AttentionReason); reason != "" {
+		return reason
+	}
 	return "Needs you"
 }
 
@@ -1998,6 +2001,9 @@ func (s *AppState) AttentionTooltip(th protocol.Thread) string {
 				return title
 			}
 		}
+	}
+	if reason := strings.TrimSpace(th.AttentionReason); reason != "" {
+		return reason
 	}
 	return "Needs you"
 }
@@ -2139,11 +2145,17 @@ func (s *AppState) syncThreadAttention(threadID string) {
 	th.NeedsAttention = hasPending
 	if hasPending {
 		th.Status = protocol.ThreadStatusWaiting
-	} else if th.Status == protocol.ThreadStatusWaiting {
-		if th.ActiveRunID != "" {
-			th.Status = protocol.ThreadStatusWorking
-		} else {
-			th.Status = protocol.ThreadStatusIdle
+		if title := s.PendingRequestTitle(threadID); title != "" {
+			th.AttentionReason = title
+		}
+	} else {
+		th.AttentionReason = ""
+		if th.Status == protocol.ThreadStatusWaiting {
+			if th.ActiveRunID != "" {
+				th.Status = protocol.ThreadStatusWorking
+			} else {
+				th.Status = protocol.ThreadStatusIdle
+			}
 		}
 	}
 }
@@ -2826,15 +2838,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			reqs = append(reqs, req)
 		}
 		s.ActiveRequests[reqThreadID] = reqs
-		if th, ok := s.FindThread(reqThreadID); ok {
-			hasPending := len(s.PendingRequestsFor(reqThreadID)) > 0
-			th.NeedsAttention = hasPending
-			if hasPending {
-				th.Status = protocol.ThreadStatusWaiting
-			} else if th.Status == protocol.ThreadStatusWaiting {
-				th.Status = protocol.ThreadStatusWorking
-			}
-		}
+		s.syncThreadAttention(reqThreadID)
 
 	case protocol.DeltaTerminalData:
 		if d.TerminalData != nil && s.OnTerminalData != nil {
