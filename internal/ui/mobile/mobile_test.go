@@ -3,7 +3,10 @@ package mobile
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"path"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -34,11 +37,17 @@ type mockMobileBackend struct {
 	cliUpdateRes map[string]protocol.ProviderUpdateCLIResult
 	threads          []protocol.Thread
 	projects         []protocol.Project
+	createdProjects  []protocol.ProjectCreateParams
 	providers        []protocol.ProviderInfo
 	hosts            []protocol.Host
 	sandboxes        []protocol.SandboxInstance
 	captainCreateErr error
 	createThreadErr  error
+	searchGHFunc     func(p protocol.ProjectSearchGitHubParams) (protocol.ProjectSearchGitHubResult, error)
+	browseDirsFunc   func(p protocol.ProjectBrowseDirsParams) (protocol.ProjectBrowseDirsResult, error)
+	inspectDirFunc   func(p protocol.ProjectInspectDirParams) (protocol.ProjectInspectDirResult, error)
+	findCheckouts    []protocol.CheckoutInfo
+	cloneFunc        func(p protocol.ProjectCloneParams) (protocol.ProjectCloneResult, error)
 }
 
 type rpcCallRecord struct {
@@ -121,6 +130,65 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 			PermissionMode: p.PermissionMode,
 			Status:         protocol.ThreadStatusWorking,
 			UpdatedAt:      time.Now(),
+		}, result)
+	case protocol.MethodProjectSearchGitHub:
+		p, _ := params.(protocol.ProjectSearchGitHubParams)
+		if m.searchGHFunc != nil {
+			res, err := m.searchGHFunc(p)
+			if err != nil {
+				return err
+			}
+			return copyJSON(res, result)
+		}
+		return copyJSON(protocol.ProjectSearchGitHubResult{GHAvailable: true, GHAuthenticated: true}, result)
+	case protocol.MethodProjectBrowseDirs:
+		p, _ := params.(protocol.ProjectBrowseDirsParams)
+		if m.browseDirsFunc != nil {
+			res, err := m.browseDirsFunc(p)
+			if err != nil {
+				return err
+			}
+			return copyJSON(res, result)
+		}
+		return copyJSON(protocol.ProjectBrowseDirsResult{}, result)
+	case protocol.MethodProjectInspectDir:
+		p, _ := params.(protocol.ProjectInspectDirParams)
+		if m.inspectDirFunc != nil {
+			res, err := m.inspectDirFunc(p)
+			if err != nil {
+				return err
+			}
+			return copyJSON(res, result)
+		}
+		return copyJSON(protocol.ProjectInspectDirResult{}, result)
+	case protocol.MethodProjectFindCheckout:
+		return copyJSON(protocol.ProjectFindCheckoutsResult{Checkouts: m.findCheckouts}, result)
+	case protocol.MethodProjectClone:
+		p, _ := params.(protocol.ProjectCloneParams)
+		if m.cloneFunc != nil {
+			res, err := m.cloneFunc(p)
+			if err != nil {
+				return err
+			}
+			return copyJSON(res, result)
+		}
+		base := p.BaseDir
+		if base == "" {
+			base = "/srv/clones"
+		}
+		repoName := strings.TrimSuffix(path.Base(strings.TrimRight(p.RemoteURL, "/")), ".git")
+		if repoName == "" || repoName == "." {
+			repoName = "repo"
+		}
+		clonedPath := path.Join(base, repoName)
+		return copyJSON(protocol.ProjectCloneResult{
+			Path: clonedPath,
+			Checkout: protocol.CheckoutInfo{
+				Path:          clonedPath,
+				RepoFullName:  normalizeRepoKey(p.RemoteURL),
+				RemoteURL:     normalizeRepoURLForProject(p.RemoteURL),
+				DefaultBranch: nonEmpty(p.Branch, "main"),
+			},
 		}, result)
 	}
 	return nil
@@ -714,11 +782,18 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 func (m *mockMobileBackend) CreateProject(_ context.Context, p protocol.ProjectCreateParams) (protocol.Project, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.createdProjects = append(m.createdProjects, p)
+	id := "proj-remote-1"
+	if len(m.createdProjects) > 1 {
+		id = fmt.Sprintf("proj-remote-%d", len(m.createdProjects))
+	}
 	proj := protocol.Project{
-		ID:       "proj-remote-1",
-		HostID:   p.HostID,
-		Name:     p.Name,
-		RootPath: p.RootPath,
+		ID:            id,
+		HostID:        p.HostID,
+		Name:          p.Name,
+		RootPath:      p.RootPath,
+		RepoIdentity:  p.RepoURL,
+		DefaultBranch: p.DefaultBranch,
 	}
 	m.projects = append(m.projects, proj)
 	return proj, nil
@@ -770,17 +845,17 @@ func TestClarifyTakeoverAndProjectSheet(t *testing.T) {
 		t.Fatalf("unexpected clarify resolution: %+v", resolved)
 	}
 
-	// Open Project & Host sheet, switch to Remote path, and attach a path on VPS.
+	// Open Project & Host sheet, switch to Browse, and attach a path on VPS.
 	tapByLabel(t, tt, "Project and host Prod VPS · capy-swarm")
 	if !sh.ProjectSheetOpen {
 		t.Fatalf("expected ProjectSheetOpen=true")
 	}
 	advanceFrames(tt, 1*time.Second)
 
-	tapByLabel(t, tt, "Remote path")
+	tapByLabel(t, tt, "Browse")
 	sh.RemotePathInput = "/srv/repos/nova-mobile"
 	tt.Frame()
-	tapByLabel(t, tt, "Attach remote path")
+	tapByLabel(t, tt, "Attach project")
 	advanceFrames(tt, 500*time.Millisecond)
 
 	if sh.DraftProjectID != "proj-remote-1" {
@@ -2042,5 +2117,437 @@ func TestMobileNeedsYouNotificationVisualAndCaptainAskTitle(t *testing.T) {
 	tapByLabel(t, tt, "Open Visual")
 	if st.PreviewURLs[capThread.ID] != "file:///tmp/canary.html" {
 		t.Fatalf("expected st.PreviewURLs updated on mobile Open Visual, got %q", st.PreviewURLs[capThread.ID])
+	}
+}
+
+func TestMobileProjectSheetGitHubSearchDuplicateAndCloneWithBaseDir(t *testing.T) {
+	be := &mockMobileBackend{
+		searchGHFunc: func(p protocol.ProjectSearchGitHubParams) (protocol.ProjectSearchGitHubResult, error) {
+			if p.Query == "acme/widget" {
+				return protocol.ProjectSearchGitHubResult{
+					GHAvailable:     true,
+					GHAuthenticated: true,
+					Account:         "octocat",
+					Repos: []protocol.GitHubRepo{
+						{
+							FullName:      "acme/widget",
+							Name:          "widget",
+							Owner:         "acme",
+							Description:   "Core widget service",
+							URL:           "https://github.com/acme/widget",
+							CloneURL:      "https://github.com/acme/widget.git",
+							DefaultBranch: "main",
+							Language:      "Go",
+							Private:       true,
+							Stars:         42,
+						},
+					},
+				}, nil
+			}
+			return protocol.ProjectSearchGitHubResult{
+				GHAvailable:     true,
+				GHAuthenticated: true,
+				Account:         "octocat",
+				Repos: []protocol.GitHubRepo{
+					{
+						FullName:      "acme/capy-swarm",
+						Name:          "capy-swarm",
+						Owner:         "acme",
+						Description:   "Already linked swarm repo",
+						URL:           "https://github.com/acme/capy-swarm",
+						CloneURL:      "https://github.com/acme/capy-swarm.git",
+						DefaultBranch: "main",
+						Language:      "Go",
+						Private:       true,
+						Stars:         128,
+					},
+					{
+						FullName:      "acme/nova-cli",
+						Name:          "nova-cli",
+						Owner:         "acme",
+						Description:   "Fast CLI companion",
+						URL:           "https://github.com/acme/nova-cli",
+						CloneURL:      "https://github.com/acme/nova-cli.git",
+						DefaultBranch: "main",
+						Language:      "Rust",
+						Stars:         15,
+					},
+				},
+			}, nil
+		},
+	}
+	hubs := &mockMobileHubs{}
+	st := seededAppState(be, hubs)
+	st.Projects[0].RepoIdentity = "https://github.com/acme/capy-swarm.git"
+
+	sh := NewShell()
+	sh.ActiveTab = TabChat
+	sh.ComposingNew = true
+	sh.ProjectSheetOpen = true
+	tt := newPhoneTester(st, sh)
+	advanceFrames(tt, 600*time.Millisecond)
+
+	// 1. Switch to GitHub tab -> auto-loads recent repos (Query="", Limit=25).
+	tapByLabel(t, tt, "GitHub")
+	tt.Frame()
+
+	for _, want := range []string{"acme/capy-swarm", "Private", "Go", "★ 128", "Added", "acme/nova-cli", "Clone"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in GitHub recent repo list; texts=%q", want, tt.Texts())
+		}
+	}
+
+	be.mu.Lock()
+	var ghCalls []protocol.ProjectSearchGitHubParams
+	for _, c := range be.rpcCalls {
+		if c.Method == protocol.MethodProjectSearchGitHub {
+			if p, ok := c.Params.(protocol.ProjectSearchGitHubParams); ok {
+				ghCalls = append(ghCalls, p)
+			}
+		}
+	}
+	be.mu.Unlock()
+	if len(ghCalls) != 1 || ghCalls[0].Query != "" || ghCalls[0].Limit != 25 {
+		t.Fatalf("expected initial GitHub search with Query=\"\" Limit=25, got %+v", ghCalls)
+	}
+
+	// 2. Tapping an already-added repo selects the existing project without cloning or creating.
+	tapByLabel(t, tt, "Added acme/capy-swarm")
+	if sh.DraftProjectID != "proj-1" || sh.ProjectSheetOpen {
+		t.Fatalf("expected duplicate repo tap to select proj-1 and close sheet, got draft=%q open=%v", sh.DraftProjectID, sh.ProjectSheetOpen)
+	}
+	be.mu.Lock()
+	createdAfterDup := len(be.createdProjects)
+	be.mu.Unlock()
+	if createdAfterDup != 0 {
+		t.Fatalf("expected 0 CreateProject calls for duplicate repo, got %d", createdAfterDup)
+	}
+
+	// 3. Re-open sheet on GitHub tab, search "acme/widget", set optional BaseDir, and Clone.
+	sh.ProjectSheetOpen = true
+	sh.ProjectSheetMode = 1
+	tt.Frame()
+	advanceFrames(tt, 500*time.Millisecond)
+
+	sh.ProjectGHQuery = "acme/widget"
+	sh.ProjectGHCloneBaseDir = "/srv/dev"
+	tt.Frame()
+	tapByLabel(t, tt, "Search")
+	tt.Frame()
+
+	if !tt.HasText("acme/widget") || !tt.HasText("Core widget service") || !tt.HasText("★ 42") {
+		t.Fatalf("expected searched repo acme/widget rendered; texts=%q", tt.Texts())
+	}
+
+	tapByLabel(t, tt, "Clone acme/widget")
+	advanceFrames(tt, 300*time.Millisecond)
+
+	be.mu.Lock()
+	var cloneCalls []protocol.ProjectCloneParams
+	for _, c := range be.rpcCalls {
+		if c.Method == protocol.MethodProjectClone {
+			if p, ok := c.Params.(protocol.ProjectCloneParams); ok {
+				cloneCalls = append(cloneCalls, p)
+			}
+		}
+	}
+	created := append([]protocol.ProjectCreateParams(nil), be.createdProjects...)
+	be.mu.Unlock()
+
+	if len(cloneCalls) != 1 || cloneCalls[0].RemoteURL != "https://github.com/acme/widget.git" || cloneCalls[0].BaseDir != "/srv/dev" || cloneCalls[0].Branch != "main" {
+		t.Fatalf("unexpected project.clone call: %+v", cloneCalls)
+	}
+	if len(created) != 1 || created[0].RootPath != "/srv/dev/widget" || created[0].RepoURL != "https://github.com/acme/widget.git" || created[0].DefaultBranch != "main" {
+		t.Fatalf("unexpected CreateProject call after GitHub clone: %+v", created)
+	}
+	if sh.DraftProjectID != "proj-remote-1" || sh.ProjectSheetOpen {
+		t.Fatalf("expected newly cloned project selected and sheet closed, got draft=%q open=%v", sh.DraftProjectID, sh.ProjectSheetOpen)
+	}
+}
+
+func TestMobileProjectSheetGitHubUnauthenticatedAndCloudAdd(t *testing.T) {
+	unauth := true
+	be := &mockMobileBackend{
+		searchGHFunc: func(p protocol.ProjectSearchGitHubParams) (protocol.ProjectSearchGitHubResult, error) {
+			if unauth {
+				return protocol.ProjectSearchGitHubResult{
+					GHAvailable:     true,
+					GHAuthenticated: false,
+					Error:           "Run `gh auth login` on this host to browse GitHub repositories.",
+				}, nil
+			}
+			return protocol.ProjectSearchGitHubResult{
+				GHAvailable:     true,
+				GHAuthenticated: true,
+				Repos: []protocol.GitHubRepo{
+					{
+						FullName:      "acme/cloud-svc",
+						Name:          "cloud-svc",
+						CloneURL:      "https://github.com/acme/cloud-svc.git",
+						DefaultBranch: "main",
+						Language:      "TypeScript",
+						Stars:         7,
+					},
+				},
+			}, nil
+		},
+	}
+	hubs := &mockMobileHubs{}
+	st := seededAppState(be, hubs)
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+	}
+
+	sh := NewShell()
+	sh.ActiveTab = TabChat
+	sh.ComposingNew = true
+	sh.ProjectSheetOpen = true
+	sh.ProjectSheetMode = 1
+	tt := newPhoneTester(st, sh)
+	advanceFrames(tt, 600*time.Millisecond)
+
+	// 1. Unauthenticated gh shows friendly error hint and button jumping to Clone URL tab.
+	if !tt.HasText("Run `gh auth login` on this host to browse GitHub repositories.") {
+		t.Fatalf("expected unauthenticated gh hint; texts=%q", tt.Texts())
+	}
+	tapByLabel(t, tt, "Use Clone URL")
+	if sh.ProjectSheetMode != 3 {
+		t.Fatalf("expected jumping to Clone URL tab (mode 3), got %d", sh.ProjectSheetMode)
+	}
+
+	// 2. Cloud host 1-tap Add creates a hub Cloud project directly without project.clone.
+	unauth = false
+	sh.resetProjectSheetCache()
+	sh.DraftHostID = state.CloudProviderHostID(protocol.SandboxProviderBoat)
+	sh.ProjectSheetMode = 1
+	tt.Frame()
+	tt.Frame()
+
+	if !tt.HasText("acme/cloud-svc") || !tt.HasText("Add") {
+		t.Fatalf("expected Cloud GitHub row with Add action; texts=%q", tt.Texts())
+	}
+	tapByLabel(t, tt, "Add acme/cloud-svc")
+	advanceFrames(tt, 300*time.Millisecond)
+
+	be.mu.Lock()
+	var cloneCount int
+	for _, c := range be.rpcCalls {
+		if c.Method == protocol.MethodProjectClone {
+			cloneCount++
+		}
+	}
+	created := append([]protocol.ProjectCreateParams(nil), be.createdProjects...)
+	be.mu.Unlock()
+
+	if cloneCount != 0 {
+		t.Fatalf("expected 0 project.clone calls for Cloud 1-tap Add, got %d", cloneCount)
+	}
+	if len(created) != 1 || created[0].HostID != "" || created[0].RootPath != "" || created[0].RepoURL != "https://github.com/acme/cloud-svc.git" || created[0].DefaultBranch != "main" {
+		t.Fatalf("unexpected Cloud CreateProject params: %+v", created)
+	}
+	if sh.ProjectSheetOpen || sh.DraftProjectID != "proj-remote-1" {
+		t.Fatalf("expected Cloud project selected and sheet closed, got draft=%q open=%v", sh.DraftProjectID, sh.ProjectSheetOpen)
+	}
+}
+
+func TestMobileProjectSheetBrowseDiscoverDirsInspectAndInitGit(t *testing.T) {
+	be := &mockMobileBackend{
+		findCheckouts: []protocol.CheckoutInfo{
+			// Already linked in seededAppState -> must be filtered out.
+			{Path: "/srv/repos/capy-swarm", RepoFullName: "acme/capy-swarm", Branch: "main"},
+			// Unlinked -> must appear as 1-tap card.
+			{Path: "/srv/repos/nova-api", RepoFullName: "acme/nova-api", RemoteURL: "https://github.com/acme/nova-api.git", Branch: "develop", DefaultBranch: "main"},
+		},
+		browseDirsFunc: func(p protocol.ProjectBrowseDirsParams) (protocol.ProjectBrowseDirsResult, error) {
+			switch p.Path {
+			case "/srv/repos":
+				return protocol.ProjectBrowseDirsResult{
+					Path:       "/srv/repos",
+					ParentPath: "/srv",
+					HomePath:   "/home/dev",
+					QuickRoots: []string{"/home/dev/Projects", "/srv/repos"},
+					Entries: []protocol.ProjectDirEntry{
+						{Name: "fresh-app", Path: "/srv/repos/fresh-app", IsGitRepo: false},
+						{Name: "nova-api", Path: "/srv/repos/nova-api", IsGitRepo: true},
+					},
+				}, nil
+			case "/srv/repos/fresh-app":
+				return protocol.ProjectBrowseDirsResult{
+					Path:       "/srv/repos/fresh-app",
+					ParentPath: "/srv/repos",
+					HomePath:   "/home/dev",
+					QuickRoots: []string{"/home/dev/Projects", "/srv/repos"},
+					Entries:    nil,
+				}, nil
+			default:
+				return protocol.ProjectBrowseDirsResult{
+					Path:       "/home/dev",
+					ParentPath: "/home",
+					HomePath:   "/home/dev",
+					QuickRoots: []string{"/home/dev/Projects", "/srv/repos"},
+					Entries: []protocol.ProjectDirEntry{
+						{Name: "Projects", Path: "/home/dev/Projects", IsGitRepo: false},
+					},
+				}, nil
+			}
+		},
+		inspectDirFunc: func(p protocol.ProjectInspectDirParams) (protocol.ProjectInspectDirResult, error) {
+			return protocol.ProjectInspectDirResult{
+				Path:          p.Path,
+				Exists:        true,
+				IsDir:         true,
+				IsGitRepo:     false,
+				SuggestedName: "fresh-app",
+				DetectedStack: []string{"Go", "Docker"},
+			}, nil
+		},
+	}
+	hubs := &mockMobileHubs{}
+	st := seededAppState(be, hubs)
+
+	sh := NewShell()
+	sh.ActiveTab = TabChat
+	sh.ComposingNew = true
+	sh.ProjectSheetOpen = true
+	sh.ProjectSheetMode = 2
+	tt := newPhoneTester(st, sh)
+	advanceFrames(tt, 600*time.Millisecond)
+
+	// 1. Discovered repositories shows unlinked nova-api and hides already-linked capy-swarm.
+	if !tt.HasText("Discovered repositories") || !tt.HasText("acme/nova-api") {
+		t.Fatalf("expected unlinked discovered repo acme/nova-api; texts=%q", tt.Texts())
+	}
+	if _, found := tt.Find("Attach acme/capy-swarm"); found {
+		t.Fatalf("expected already-linked capy-swarm excluded from discovered repositories")
+	}
+
+	// 2. Folder browser: tap quick root "repos" -> click "fresh-app" -> tap "Up" -> back into "fresh-app" -> "Use this folder".
+	tapByLabel(t, tt, "repos")
+	tt.Frame()
+	if sh.ProjectBrowsePath != "/srv/repos" {
+		t.Fatalf("expected browse path /srv/repos after quick root tap, got %q", sh.ProjectBrowsePath)
+	}
+	if !tt.HasText("fresh-app") || !tt.HasText("Git") {
+		t.Fatalf("expected directory entries and Git badge; texts=%q", tt.Texts())
+	}
+
+	tapByLabel(t, tt, "Folder fresh-app")
+	tt.Frame()
+	if sh.ProjectBrowsePath != "/srv/repos/fresh-app" {
+		t.Fatalf("expected browse path /srv/repos/fresh-app, got %q", sh.ProjectBrowsePath)
+	}
+
+	tapByLabel(t, tt, "Up")
+	tt.Frame()
+	if sh.ProjectBrowsePath != "/srv/repos" {
+		t.Fatalf("expected Up to return to /srv/repos, got %q", sh.ProjectBrowsePath)
+	}
+
+	tapByLabel(t, tt, "Folder fresh-app")
+	tt.Frame()
+	tapByLabel(t, tt, "Use this folder")
+	tt.Frame()
+	if sh.RemotePathInput != "/srv/repos/fresh-app" {
+		t.Fatalf("expected RemotePathInput=/srv/repos/fresh-app after Use this folder, got %q", sh.RemotePathInput)
+	}
+	if sh.ProjectInspectResult == nil || !sh.ProjectInspectResult.IsDir || sh.ProjectInspectResult.SuggestedName != "fresh-app" {
+		t.Fatalf("expected project.inspectDir populated on Use this folder, got %+v", sh.ProjectInspectResult)
+	}
+
+	// 3. Scroll to manual form, toggle "Initialize Git repository", and attach with InitGit=true.
+	sh.ProjectBrowseScroll.Y = 380
+	tt.Frame()
+	tt.Frame()
+	tapByLabel(t, tt, "Toggle Initialize Git repository")
+	if !sh.ProjectInitGit {
+		t.Fatalf("expected ProjectInitGit=true after toggling switch")
+	}
+	tapByLabel(t, tt, "Attach project")
+	advanceFrames(tt, 300*time.Millisecond)
+
+	be.mu.Lock()
+	created := append([]protocol.ProjectCreateParams(nil), be.createdProjects...)
+	be.mu.Unlock()
+	if len(created) != 1 || created[0].RootPath != "/srv/repos/fresh-app" || created[0].Name != "fresh-app" || !created[0].InitGit {
+		t.Fatalf("expected CreateProject with InitGit=true for /srv/repos/fresh-app, got %+v", created)
+	}
+	if sh.ProjectSheetOpen || sh.ProjectInitGit {
+		t.Fatalf("expected sheet closed and ProjectInitGit reset after create, open=%v initGit=%v", sh.ProjectSheetOpen, sh.ProjectInitGit)
+	}
+
+	// 4. Re-open Browse tab and 1-tap attach discovered checkout acme/nova-api.
+	sh.ProjectSheetOpen = true
+	sh.ProjectSheetMode = 2
+	sh.ProjectBrowseScroll.Y = 0
+	tt.Frame()
+	advanceFrames(tt, 500*time.Millisecond)
+
+	tapByLabel(t, tt, "Attach acme/nova-api")
+	advanceFrames(tt, 300*time.Millisecond)
+
+	be.mu.Lock()
+	created = append([]protocol.ProjectCreateParams(nil), be.createdProjects...)
+	be.mu.Unlock()
+	if len(created) != 2 || created[1].RootPath != "/srv/repos/nova-api" || created[1].RepoURL != "https://github.com/acme/nova-api.git" || created[1].DefaultBranch != "main" {
+		t.Fatalf("expected 1-tap discovered checkout attach, got %+v", created)
+	}
+}
+
+func TestMobileProjectSheetCloneURLShorthandAndDuplicateGuard(t *testing.T) {
+	be := &mockMobileBackend{}
+	hubs := &mockMobileHubs{}
+	st := seededAppState(be, hubs)
+	st.Projects[0].RepoIdentity = "https://github.com/org/existing-app.git"
+
+	sh := NewShell()
+	sh.ActiveTab = TabChat
+	sh.ComposingNew = true
+	sh.ProjectSheetOpen = true
+	sh.ProjectSheetMode = 3
+	tt := newPhoneTester(st, sh)
+	advanceFrames(tt, 600*time.Millisecond)
+
+	// 1. Duplicate owner/repo shorthand detects already-linked project and selects it without cloning.
+	sh.CloneURLInput = "org/existing-app"
+	tt.Frame()
+	if !tt.HasText("Already linked as capy-swarm") {
+		t.Fatalf("expected duplicate notice for org/existing-app; texts=%q", tt.Texts())
+	}
+	tapByLabel(t, tt, "Select existing project")
+	if sh.DraftProjectID != "proj-1" || sh.ProjectSheetOpen {
+		t.Fatalf("expected duplicate shorthand to select proj-1 and close sheet, draft=%q open=%v", sh.DraftProjectID, sh.ProjectSheetOpen)
+	}
+
+	// 2. Fresh owner/repo shorthand with optional BaseDir clones via project.clone and creates project.
+	sh.ProjectSheetOpen = true
+	sh.ProjectSheetMode = 3
+	sh.CloneURLInput = "org/fresh-repo"
+	sh.CloneBaseDirInput = "/srv/work"
+	tt.Frame()
+	advanceFrames(tt, 500*time.Millisecond)
+
+	tapByLabel(t, tt, "Clone on host")
+	advanceFrames(tt, 300*time.Millisecond)
+
+	be.mu.Lock()
+	var cloneCalls []protocol.ProjectCloneParams
+	for _, c := range be.rpcCalls {
+		if c.Method == protocol.MethodProjectClone {
+			if p, ok := c.Params.(protocol.ProjectCloneParams); ok {
+				cloneCalls = append(cloneCalls, p)
+			}
+		}
+	}
+	created := append([]protocol.ProjectCreateParams(nil), be.createdProjects...)
+	be.mu.Unlock()
+
+	if len(cloneCalls) != 1 || cloneCalls[0].RemoteURL != "org/fresh-repo" || cloneCalls[0].BaseDir != "/srv/work" {
+		t.Fatalf("expected project.clone with owner/repo shorthand and BaseDir, got %+v", cloneCalls)
+	}
+	if len(created) != 1 || created[0].RootPath != "/srv/work/fresh-repo" || created[0].RepoURL != "https://github.com/org/fresh-repo.git" {
+		t.Fatalf("unexpected CreateProject after shorthand clone: %+v", created)
+	}
+	if sh.DraftProjectID != "proj-remote-1" || sh.ProjectSheetOpen || sh.CloneURLInput != "" || sh.CloneBaseDirInput != "" {
+		t.Fatalf("expected clean state after clone, draft=%q open=%v url=%q base=%q", sh.DraftProjectID, sh.ProjectSheetOpen, sh.CloneURLInput, sh.CloneBaseDirInput)
 	}
 }

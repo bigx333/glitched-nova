@@ -2528,10 +2528,51 @@ func renderAccessSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Pale
 
 // --- Project & Host Bottom Sheet ---
 
+var mobileLockSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>`))
+
+func (s *Shell) resetProjectSheetCache() {
+	if s == nil {
+		return
+	}
+	s.ProjectGHRequestSeq++
+	s.ProjectGHHostID = ""
+	s.ProjectGHLoaded = false
+	s.ProjectGHLoading = false
+	s.ProjectGHAvailable = false
+	s.ProjectGHAuthenticated = false
+	s.ProjectGHAccount = ""
+	s.ProjectGHError = ""
+	s.ProjectGHRepos = nil
+
+	s.ProjectBrowseRequestSeq++
+	s.ProjectBrowseHostID = ""
+	s.ProjectBrowseLoaded = false
+	s.ProjectBrowseLoading = false
+	s.ProjectBrowsePath = ""
+	s.ProjectBrowseParentPath = ""
+	s.ProjectBrowseHomePath = ""
+	s.ProjectBrowseQuickRoots = nil
+	s.ProjectBrowseEntries = nil
+	s.ProjectBrowseError = ""
+
+	s.ProjectCheckoutsRequestSeq++
+	s.ProjectCheckoutsHostID = ""
+	s.ProjectCheckoutsLoaded = false
+	s.ProjectCheckoutsLoading = false
+	s.ProjectCheckouts = nil
+	s.ProjectCheckoutsError = ""
+
+	s.ProjectInspectRequestSeq++
+	s.ProjectInspectHostID = ""
+	s.ProjectInspectPath = ""
+	s.ProjectInspectLoading = false
+	s.ProjectInspectResult = nil
+}
+
 func renderProjectHostSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
 	bg := p.Surface
 	umobile.Sheet(c, &s.ProjectSheetOpen, umobile.SheetOptions{
-		Detents:    []float32{0.68, 0.92},
+		Detents:    []float32{0.92},
 		Background: &bg,
 		Label:      "Project and host",
 	}, func() {
@@ -2579,156 +2620,772 @@ func renderProjectHostSheet(c *ui.Context, st *state.AppState, s *Shell, p theme
 				})
 			})
 
-			// Mode toggle: Projects | Remote path | Clone Git URL
-			renderSegmentedControl(c, "mobile-proj-mode", p, s.ProjectSheetMode, []string{"Projects", "Remote path", "Clone URL"}, func(idx int) {
+			if s.ProjectSheetMode < 0 || s.ProjectSheetMode > 3 {
+				s.ProjectSheetMode = 0
+			}
+
+			// Mode toggle: Projects | GitHub | Browse | Clone URL
+			renderSegmentedControl(c, "mobile-proj-mode", p, s.ProjectSheetMode, []string{"Projects", "GitHub", "Browse", "Clone URL"}, func(idx int) {
 				s.ProjectSheetMode = idx
+				s.ProjectActionStatus = ""
+				s.ProjectActionIsErr = false
 			})
 
 			switch s.ProjectSheetMode {
 			case 0:
-				projects := st.ProjectsForHost(curHostID)
-				ui.Scroll(c.Key("mobile-proj-list")).Grow(1).Basis(0).FillWidth().Children(func() {
-					ui.Column(c).FillWidth().Dividers(0.5, p.Border).Children(func() {
-						if umobile.ListRow(c.Key("proj-scratch"), umobile.RowOptions{
-							Title:    "Scratch workspace",
-							Subtitle: "Run without attaching a project directory",
-							Trailing: func() {
-								if curProjID == "" {
-									ui.Text(c, "✓").FontSize(16).FontWeight(700).TextColor(p.Accent)
-								}
-							},
-						}).Clicked() {
-							mygo.Haptics.Selection()
-							s.DraftProjectID = ""
-							s.ProjectSheetOpen = false
-						}
-						for _, proj := range projects {
-							pr := proj
-							selected := pr.ID == curProjID
-							if umobile.ListRow(c.Key("proj-"+pr.ID), umobile.RowOptions{
-								Title:    nonEmpty(pr.Name, pr.RootPath),
-								Subtitle: pr.RootPath,
-								Trailing: func() {
-									if selected {
-										ui.Text(c, "✓").FontSize(16).FontWeight(700).TextColor(p.Accent)
-									}
-								},
-							}).Clicked() {
-								mygo.Haptics.Selection()
-								s.DraftProjectID = pr.ID
-								if th != nil {
-									th.ProjectID = pr.ID
-									id := pr.ID
-									persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, ProjectID: &id})
-								}
-								s.ProjectSheetOpen = false
-							}
-						}
-					})
-				})
-
+				renderProjectListTab(c, st, s, p, th, curHostID, curProjID)
 			case 1:
-				ui.Column(c.Key("mobile-remote-path-form")).FillWidth().Gap(10).Children(func() {
-					ui.TextInput(c.Key("mobile-remote-path-in"), &s.RemotePathInput).
-						FillWidth().
-						MinHeight(48).
-						Padding(12, 14).
-						Radius(12).
-						Background(p.Canvas).
-						Border(1, p.Border).
-						FontSize(15).
-						Placeholder("/srv/repos/my-app").
-						Capitalize(ui.CapitalizeNone).
-						Autocorrect(false).
-						Label("Remote path")
-
-					ui.TextInput(c.Key("mobile-remote-name-in"), &s.RemoteProjectName).
-						FillWidth().
-						MinHeight(48).
-						Padding(12, 14).
-						Radius(12).
-						Background(p.Canvas).
-						Border(1, p.Border).
-						FontSize(15).
-						Placeholder("Project name (optional)").
-						Label("Project name")
-
-					if s.ProjectActionStatus != "" {
-						col := p.Green
-						if s.ProjectActionIsErr {
-							col = p.Red
-						}
-						ui.Text(c, s.ProjectActionStatus).FontSize(13).TextColor(col)
-					}
-
-					btnLbl := "Attach remote path"
-					if s.ProjectActionBusy {
-						btnLbl = "Attaching…"
-					}
-					ui.Row(c.Key("mobile-attach-path-btn")).
-						FillWidth().
-						MinHeight(48).
-						Center().
-						Radius(12).
-						Background(p.Accent).
-						Role(ui.RoleButton).
-						Label(btnLbl).
-						Disabled(s.ProjectActionBusy).
-						OnClick(func() {
-							attachRemotePath(st, s, curHostID)
-						}).
-						Children(func() {
-							ui.Text(c, btnLbl).FontSize(15).FontWeight(600).TextColor(p.AccentText)
-						})
-				})
-
+				renderProjectGitHubTab(c, st, s, p, th, curHostID)
 			case 2:
-				ui.Column(c.Key("mobile-clone-url-form")).FillWidth().Gap(10).Children(func() {
-					ui.TextInput(c.Key("mobile-clone-url-in"), &s.CloneURLInput).
-						FillWidth().
-						MinHeight(48).
-						Padding(12, 14).
-						Radius(12).
-						Background(p.Canvas).
-						Border(1, p.Border).
-						FontSize(15).
-						Placeholder("https://github.com/org/repo.git").
-						Keyboard(ui.KeyboardURL).
-						Capitalize(ui.CapitalizeNone).
-						Autocorrect(false).
-						Label("Git repository URL")
-
-					if s.ProjectActionStatus != "" {
-						col := p.Green
-						if s.ProjectActionIsErr {
-							col = p.Red
-						}
-						ui.Text(c, s.ProjectActionStatus).FontSize(13).TextColor(col)
-					}
-
-					btnLbl := "Clone on host"
-					if s.ProjectActionBusy {
-						btnLbl = "Cloning…"
-					}
-					ui.Row(c.Key("mobile-clone-url-btn")).
-						FillWidth().
-						MinHeight(48).
-						Center().
-						Radius(12).
-						Background(p.Accent).
-						Role(ui.RoleButton).
-						Label(btnLbl).
-						Disabled(s.ProjectActionBusy).
-						OnClick(func() {
-							cloneRemoteRepo(st, s, curHostID)
-						}).
-						Children(func() {
-							ui.Text(c, btnLbl).FontSize(15).FontWeight(600).TextColor(p.AccentText)
-						})
-				})
+				renderProjectBrowseTab(c, st, s, p, th, curHostID)
+			case 3:
+				renderProjectCloneURLTab(c, st, s, p, th, curHostID)
 			}
 		})
 	})
+}
+
+func renderProjectListTab(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, th *protocol.Thread, curHostID, curProjID string) {
+	projects := st.ProjectsForHost(curHostID)
+	ui.Scroll(c.Key("mobile-proj-list")).Grow(1).Basis(0).FillWidth().Children(func() {
+		ui.Column(c).FillWidth().Dividers(0.5, p.Border).Children(func() {
+			if umobile.ListRow(c.Key("proj-scratch"), umobile.RowOptions{
+				Title:    "Scratch workspace",
+				Subtitle: "Run without attaching a project directory",
+				Trailing: func() {
+					if curProjID == "" {
+						ui.Text(c, "✓").FontSize(16).FontWeight(700).TextColor(p.Accent)
+					}
+				},
+			}).Clicked() {
+				mygo.Haptics.Selection()
+				s.DraftProjectID = ""
+				s.ProjectSheetOpen = false
+			}
+			for _, proj := range projects {
+				pr := proj
+				selected := pr.ID == curProjID
+				subtitle := firstNonEmptyStr(pr.RootPath, state.ProjectCloneURL(pr), pr.RepoIdentity)
+				if umobile.ListRow(c.Key("proj-"+pr.ID), umobile.RowOptions{
+					Title:    firstNonEmptyStr(pr.Name, pr.RootPath, pr.RepoIdentity),
+					Subtitle: subtitle,
+					Trailing: func() {
+						if selected {
+							ui.Text(c, "✓").FontSize(16).FontWeight(700).TextColor(p.Accent)
+						}
+					},
+				}).Clicked() {
+					mygo.Haptics.Selection()
+					selectProjectFromSheet(st, s, th, pr)
+				}
+			}
+		})
+	})
+}
+
+func renderProjectGitHubTab(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, th *protocol.Thread, curHostID string) {
+	isCloud := st.IsCloudProviderHost(curHostID)
+	ghHostID := projectRPCHostID(st, curHostID)
+
+	if s.ProjectSheetOpen && (!s.ProjectGHLoaded || s.ProjectGHHostID != ghHostID) && !s.ProjectGHLoading {
+		searchGitHubRepos(st, s, ghHostID, strings.TrimSpace(s.ProjectGHQuery))
+	}
+
+	ui.Column(c.Key("mobile-gh-tab")).Grow(1).Basis(0).FillWidth().Gap(10).Children(func() {
+		// Search bar row
+		ui.Row(c.Key("mobile-gh-search-row")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.TextInput(c.Key("mobile-gh-search-in"), &s.ProjectGHQuery).
+				Grow(1).
+				Basis(0).
+				MinHeight(48).
+				Padding(12, 14).
+				Radius(12).
+				Background(p.Canvas).
+				Border(1, p.Border).
+				FontSize(15).
+				Placeholder("Search GitHub or owner/repo…").
+				Capitalize(ui.CapitalizeNone).
+				Autocorrect(false).
+				Label("Search GitHub repositories").
+				OnSubmit(func() {
+					searchGitHubRepos(st, s, ghHostID, strings.TrimSpace(s.ProjectGHQuery))
+				})
+
+			searchLbl := "Search"
+			if s.ProjectGHLoading {
+				searchLbl = "…"
+			}
+			ui.Row(c.Key("mobile-gh-search-btn")).
+				MinHeight(48).
+				Padding(0, 14).
+				Center().
+				Radius(12).
+				Background(p.Accent).
+				Role(ui.RoleButton).
+				Label("Search").
+				Disabled(s.ProjectGHLoading).
+				OnClick(func() {
+					mygo.Haptics.Selection()
+					searchGitHubRepos(st, s, ghHostID, strings.TrimSpace(s.ProjectGHQuery))
+				}).
+				Children(func() {
+					ui.Text(c, searchLbl).FontSize(14).FontWeight(600).TextColor(p.AccentText).SingleLine()
+				})
+		})
+
+		if !isCloud {
+			ui.TextInput(c.Key("mobile-gh-basedir-in"), &s.ProjectGHCloneBaseDir).
+				FillWidth().
+				MinHeight(48).
+				Padding(12, 14).
+				Radius(12).
+				Background(p.Canvas).
+				Border(1, p.Border).
+				FontSize(14).
+				Placeholder(cloneBaseDirPlaceholder(st)).
+				Capitalize(ui.CapitalizeNone).
+				Autocorrect(false).
+				Label("Clone folder (optional)")
+		}
+
+		renderProjectActionStatus(c, s, p)
+
+		ui.Scroll(c.Key("mobile-gh-list")).TrackScroll(&s.ProjectGHScroll).Grow(1).Basis(0).FillWidth().Children(func() {
+			ui.Column(c).FillWidth().Gap(8).Children(func() {
+				if s.ProjectGHLoading {
+					ui.Text(c, "Searching GitHub repositories…").FontSize(13).TextColor(p.TextMuted)
+					return
+				}
+				if s.ProjectGHLoaded && (!s.ProjectGHAvailable || !s.ProjectGHAuthenticated) {
+					hint := nonEmpty(s.ProjectGHError, "GitHub CLI (gh) is not signed in on this host. Run gh auth login or paste a Git URL.")
+					ui.Column(c.Key("mobile-gh-unauth-card")).
+						FillWidth().
+						Padding(14).
+						Gap(10).
+						Radius(12).
+						Background(p.Canvas).
+						Border(1, p.Border).
+						Children(func() {
+							ui.Text(c, "GitHub CLI not connected").FontSize(15).FontWeight(600).TextColor(p.Text)
+							ui.Text(c, hint).FontSize(13).TextColor(p.TextMuted)
+							ui.Row(c.Key("mobile-gh-jump-clone")).
+								FillWidth().
+								MinHeight(48).
+								Center().
+								Radius(12).
+								Background(p.Accent).
+								Role(ui.RoleButton).
+								Label("Use Clone URL").
+								OnClick(func() {
+									mygo.Haptics.Selection()
+									s.ProjectSheetMode = 3
+									s.ProjectActionStatus = ""
+									s.ProjectActionIsErr = false
+								}).
+								Children(func() {
+									ui.Text(c, "Use Clone URL").FontSize(14).FontWeight(600).TextColor(p.AccentText)
+								})
+						})
+					return
+				}
+				if s.ProjectGHError != "" {
+					ui.Column(c.Key("mobile-gh-err-card")).
+						FillWidth().
+						Padding(14).
+						Gap(10).
+						Radius(12).
+						Background(p.Canvas).
+						Border(1, p.Border).
+						Children(func() {
+							ui.Text(c, s.ProjectGHError).FontSize(13).TextColor(p.Red)
+							ui.Row(c.Key("mobile-gh-retry-btn")).
+								FillWidth().
+								MinHeight(48).
+								Center().
+								Radius(12).
+								Background(p.AccentSoft).
+								Border(1, p.Accent).
+								Role(ui.RoleButton).
+								Label("Retry search").
+								OnClick(func() {
+									mygo.Haptics.Selection()
+									searchGitHubRepos(st, s, ghHostID, strings.TrimSpace(s.ProjectGHQuery))
+								}).
+								Children(func() {
+									ui.Text(c, "Retry").FontSize(14).FontWeight(600).TextColor(p.AccentInk)
+								})
+						})
+					return
+				}
+				if len(s.ProjectGHRepos) == 0 {
+					ui.Text(c, "No matching GitHub repositories.").FontSize(13).TextColor(p.TextMuted)
+					return
+				}
+				if s.ProjectGHAccount != "" {
+					ui.Text(c, "Signed in as @"+s.ProjectGHAccount).FontSize(12).TextColor(p.TextMuted)
+				}
+				for _, r := range s.ProjectGHRepos {
+					repo := r
+					dupProj, isAdded := findDuplicateProjectForGitHubRepo(st, curHostID, repo)
+					actionText := "Clone"
+					if isAdded {
+						actionText = "Added"
+					} else if isCloud {
+						actionText = "Add"
+					}
+					rowLabel := actionText + " " + nonEmpty(repo.FullName, repo.Name)
+					ui.Row(c.Key("gh-repo-"+nonEmpty(repo.FullName, repo.Name))).
+						FillWidth().
+						MinHeight(60).
+						Padding(10, 12).
+						Gap(10).
+						AlignItems(ui.Center).
+						Radius(12).
+						Background(p.Canvas).
+						Border(1, p.Border).
+						Role(ui.RoleButton).
+						Label(rowLabel).
+						Disabled(s.ProjectActionBusy).
+						OnClick(func() {
+							mygo.Haptics.Selection()
+							if isAdded {
+								selectProjectFromSheet(st, s, th, dupProj)
+								return
+							}
+							if isCloud {
+								addCloudGitHubRepo(st, s, th, repo)
+								return
+							}
+							cloneGitHubRepo(st, s, th, curHostID, repo)
+						}).
+						Children(func() {
+							ui.Column(c).Grow(1).Basis(0).Gap(3).Children(func() {
+								ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+									ui.Text(c, nonEmpty(repo.FullName, repo.Name)).
+										FontSize(14).
+										FontWeight(600).
+										TextColor(p.Text).
+										MaxLines(1).
+										SingleLine()
+									if repo.Private {
+										ui.Row(c).
+											Padding(2, 6).
+											Gap(3).
+											AlignItems(ui.Center).
+											Radius(999).
+											Background(p.Surface).
+											Border(1, p.Border).
+											Shrink(0).
+											Children(func() {
+												ui.Icon(c, mobileLockSVG).Size(11, 11).TextColor(p.TextMuted)
+												ui.Text(c, "Private").FontSize(11).FontWeight(500).TextColor(p.TextMuted).SingleLine()
+											})
+									}
+								})
+								if desc := strings.TrimSpace(repo.Description); desc != "" {
+									ui.Text(c, desc).FontSize(12).TextColor(p.TextMuted).MaxLines(2)
+								}
+								if repo.Language != "" || repo.Stars > 0 {
+									ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+										if repo.Language != "" {
+											ui.Text(c, repo.Language).FontSize(11).FontWeight(500).TextColor(p.TextMuted).SingleLine()
+										}
+										if repo.Stars > 0 {
+											ui.Text(c, "★ "+formatStarCount(repo.Stars)).FontSize(11).TextColor(p.TextMuted).SingleLine()
+										}
+									})
+								}
+							})
+
+							pillBg := p.Accent
+							pillFg := p.AccentText
+							if isAdded {
+								pillBg = p.AccentSoft
+								pillFg = p.Green
+							}
+							ui.Row(c).
+								MinHeight(34).
+								Padding(0, 12).
+								Center().
+								Radius(999).
+								Background(pillBg).
+								Shrink(0).
+								Children(func() {
+									ui.Text(c, actionText).FontSize(12).FontWeight(600).TextColor(pillFg).SingleLine()
+								})
+						})
+				}
+			})
+		})
+	})
+}
+
+func renderProjectBrowseTab(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, th *protocol.Thread, curHostID string) {
+	if st.IsCloudProviderHost(curHostID) {
+		ui.Column(c.Key("mobile-browse-cloud-hint")).
+			FillWidth().
+			Padding(14).
+			Gap(10).
+			Radius(12).
+			Background(p.Canvas).
+			Border(1, p.Border).
+			Children(func() {
+				ui.Text(c, "Cloud sandboxes clone repositories on launch").FontSize(15).FontWeight(600).TextColor(p.Text)
+				ui.Text(c, "Select a repository from GitHub or paste a Git URL to attach it to Cloud.").FontSize(13).TextColor(p.TextMuted)
+				ui.Row(c).FillWidth().Gap(8).Children(func() {
+					ui.Row(c.Key("mobile-cloud-to-gh")).
+						Grow(1).
+						Basis(0).
+						MinHeight(48).
+						Center().
+						Radius(12).
+						Background(p.Accent).
+						Role(ui.RoleButton).
+						Label("Open GitHub").
+						OnClick(func() {
+							mygo.Haptics.Selection()
+							s.ProjectSheetMode = 1
+						}).
+						Children(func() {
+							ui.Text(c, "GitHub").FontSize(14).FontWeight(600).TextColor(p.AccentText)
+						})
+					ui.Row(c.Key("mobile-cloud-to-clone")).
+						Grow(1).
+						Basis(0).
+						MinHeight(48).
+						Center().
+						Radius(12).
+						Background(p.Surface).
+						Border(1, p.Border).
+						Role(ui.RoleButton).
+						Label("Open Clone URL").
+						OnClick(func() {
+							mygo.Haptics.Selection()
+							s.ProjectSheetMode = 3
+						}).
+						Children(func() {
+							ui.Text(c, "Clone URL").FontSize(14).FontWeight(600).TextColor(p.Text)
+						})
+				})
+			})
+		return
+	}
+
+	rpcHostID := projectRPCHostID(st, curHostID)
+	if s.ProjectSheetOpen {
+		if (!s.ProjectCheckoutsLoaded || s.ProjectCheckoutsHostID != rpcHostID) && !s.ProjectCheckoutsLoading {
+			loadDiscoveredCheckouts(st, s, rpcHostID)
+		}
+		if (!s.ProjectBrowseLoaded || s.ProjectBrowseHostID != rpcHostID) && !s.ProjectBrowseLoading {
+			browseProjectDirs(st, s, rpcHostID, "")
+		}
+	}
+
+	unlinked := unlinkedCheckouts(st, curHostID, s.ProjectCheckouts)
+	dupProj, hasDup := findDuplicateProjectByPath(st, curHostID, s.RemotePathInput)
+
+	ui.Scroll(c.Key("mobile-browse-scroll")).TrackScroll(&s.ProjectBrowseScroll).Grow(1).Basis(0).FillWidth().Children(func() {
+		ui.Column(c).FillWidth().Gap(12).Padding(0, 0, 12, 0).Children(func() {
+			// 1. Discovered unlinked git repositories on host
+			if s.ProjectCheckoutsLoading || len(unlinked) > 0 {
+				ui.Column(c.Key("mobile-discovered-sec")).FillWidth().Gap(8).Children(func() {
+					ui.Text(c, "Discovered repositories").FontSize(13).FontWeight(600).TextColor(p.TextMuted)
+					if s.ProjectCheckoutsLoading {
+						ui.Text(c, "Scanning host for Git repos…").FontSize(13).TextColor(p.TextMuted)
+					}
+					for _, co := range unlinked {
+						checkout := co
+						displayName := firstNonEmptyStr(checkout.RepoFullName, path.Base(strings.TrimRight(checkout.Path, "/")), checkout.Path)
+						ui.Row(c.Key("disc-co-"+checkout.Path)).
+							FillWidth().
+							MinHeight(56).
+							Padding(10, 12).
+							Gap(10).
+							AlignItems(ui.Center).
+							Radius(12).
+							Background(p.Canvas).
+							Border(1, p.Border).
+							Role(ui.RoleButton).
+							Label("Attach " + displayName).
+							Disabled(s.ProjectActionBusy).
+							OnClick(func() {
+								mygo.Haptics.Selection()
+								attachDiscoveredCheckout(st, s, th, curHostID, checkout)
+							}).
+							Children(func() {
+								ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+									ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+										ui.Text(c, displayName).FontSize(14).FontWeight(600).TextColor(p.Text).MaxLines(1).SingleLine()
+										if checkout.Branch != "" {
+											ui.Row(c).
+												Padding(1, 6).
+												Radius(999).
+												Background(p.Surface).
+												Border(1, p.Border).
+												Shrink(0).
+												Children(func() {
+													ui.Text(c, checkout.Branch).FontSize(11).TextColor(p.TextMuted).SingleLine()
+												})
+										}
+									})
+									ui.Text(c, checkout.Path).FontSize(12).TextColor(p.TextMuted).MaxLines(1).SingleLine()
+								})
+								ui.Row(c).
+									MinHeight(34).
+									Padding(0, 12).
+									Center().
+									Radius(999).
+									Background(p.AccentSoft).
+									Shrink(0).
+									Children(func() {
+										ui.Text(c, "Attach").FontSize(12).FontWeight(600).TextColor(p.AccentInk).SingleLine()
+									})
+							})
+					}
+				})
+			}
+
+			// 2. Interactive Folder Browser
+			if s.ProjectBrowseLoading || s.ProjectBrowsePath != "" || len(s.ProjectBrowseQuickRoots) > 0 || s.ProjectBrowseError != "" {
+				ui.Column(c.Key("mobile-browse-sec")).FillWidth().Gap(8).Children(func() {
+					ui.Text(c, "Browse folders").FontSize(13).FontWeight(600).TextColor(p.TextMuted)
+
+					if len(s.ProjectBrowseQuickRoots) > 0 {
+						ui.Row(c.Key("mobile-browse-roots")).FillWidth().Wrap().Gap(6).Children(func() {
+							for _, root := range s.ProjectBrowseQuickRoots {
+								r := root
+								lbl := formatQuickRootLabel(r, s.ProjectBrowseHomePath)
+								active := cleanProjectPath(r) == cleanProjectPath(s.ProjectBrowsePath)
+								chip := ui.Row(c.Key("browse-root-"+r)).
+									MinHeight(48).
+									Padding(0, 12).
+									Center().
+									Radius(24).
+									Role(ui.RoleButton).
+									Label(lbl).
+									Checked(active).
+									OnClick(func() {
+										mygo.Haptics.Selection()
+										browseProjectDirs(st, s, rpcHostID, r)
+									})
+								if active {
+									chip.Background(p.AccentSoft).Border(1, p.Accent)
+								} else {
+									chip.Background(p.Canvas).Border(1, p.Border)
+								}
+								chip.Children(func() {
+									fg := p.TextMuted
+									if active {
+										fg = p.AccentInk
+									}
+									ui.Text(c, lbl).FontSize(13).FontWeight(500).TextColor(fg).SingleLine()
+								})
+							}
+						})
+					}
+
+					if s.ProjectBrowsePath != "" {
+						ui.Text(c, s.ProjectBrowsePath).FontSize(12).TextColor(p.TextMuted).MaxLines(2)
+						ui.Row(c.Key("mobile-browse-nav")).FillWidth().Gap(8).Children(func() {
+							upDisabled := s.ProjectBrowseParentPath == "" || s.ProjectBrowseLoading
+							ui.Row(c.Key("mobile-browse-up")).
+								MinHeight(48).
+								Padding(0, 14).
+								Center().
+								Radius(12).
+								Background(p.Canvas).
+								Border(1, p.Border).
+								Role(ui.RoleButton).
+								Label("Up").
+								Disabled(upDisabled).
+								OnClick(func() {
+									mygo.Haptics.Selection()
+									browseProjectDirs(st, s, rpcHostID, s.ProjectBrowseParentPath)
+								}).
+								Children(func() {
+									fg := p.Text
+									if upDisabled {
+										fg = p.TextMuted
+									}
+									ui.Text(c, "↑ Up").FontSize(14).FontWeight(600).TextColor(fg).SingleLine()
+								})
+
+							ui.Row(c.Key("mobile-browse-use")).
+								Grow(1).
+								Basis(0).
+								MinHeight(48).
+								Padding(0, 14).
+								Center().
+								Radius(12).
+								Background(p.AccentSoft).
+								Border(1, p.Accent).
+								Role(ui.RoleButton).
+								Label("Use this folder").
+								OnClick(func() {
+									mygo.Haptics.Selection()
+									s.RemotePathInput = s.ProjectBrowsePath
+									s.ProjectActionStatus = ""
+									s.ProjectActionIsErr = false
+									inspectProjectDir(st, s, rpcHostID, s.ProjectBrowsePath)
+								}).
+								Children(func() {
+									ui.Text(c, "Use this folder").FontSize(14).FontWeight(600).TextColor(p.AccentInk).SingleLine()
+								})
+						})
+					}
+
+					if s.ProjectBrowseLoading {
+						ui.Text(c, "Loading folders…").FontSize(13).TextColor(p.TextMuted)
+					} else if s.ProjectBrowseError != "" {
+						ui.Text(c, s.ProjectBrowseError).FontSize(13).TextColor(p.Red)
+					} else if len(s.ProjectBrowseEntries) > 0 {
+						ui.Column(c.Key("mobile-browse-entries")).
+							FillWidth().
+							Radius(12).
+							Background(p.Canvas).
+							Border(1, p.Border).
+							Dividers(0.5, p.Border).
+							Children(func() {
+								for _, de := range s.ProjectBrowseEntries {
+									entry := de
+									ui.Row(c.Key("browse-dir-"+entry.Path)).
+										FillWidth().
+										MinHeight(48).
+										Padding(10, 12).
+										Gap(8).
+										AlignItems(ui.Center).
+										Role(ui.RoleButton).
+										Label("Folder " + entry.Name).
+										OnClick(func() {
+											mygo.Haptics.Selection()
+											browseProjectDirs(st, s, rpcHostID, entry.Path)
+										}).
+										Children(func() {
+											theme.Icon(c, "folder", 16, p.TextMuted)
+											ui.Text(c, entry.Name).
+												Grow(1).
+												Basis(0).
+												FontSize(14).
+												TextColor(p.Text).
+												MaxLines(1).
+												SingleLine()
+											if entry.IsGitRepo {
+												ui.Row(c).
+													Padding(2, 6).
+													Radius(999).
+													Background(p.AccentSoft).
+													Shrink(0).
+													Children(func() {
+														ui.Text(c, "Git").FontSize(11).FontWeight(600).TextColor(p.AccentInk).SingleLine()
+													})
+											}
+											theme.Icon(c, "chevron.right", 14, p.TextMuted)
+										})
+								}
+							})
+					}
+				})
+			}
+
+			// 3. Manual path, inspection preview, git init toggle, and attach button
+			ui.Column(c.Key("mobile-remote-path-form")).FillWidth().Gap(10).Children(func() {
+				ui.Text(c, "Path & options").FontSize(13).FontWeight(600).TextColor(p.TextMuted)
+
+				ui.TextInput(c.Key("mobile-remote-path-in"), &s.RemotePathInput).
+					FillWidth().
+					MinHeight(48).
+					Padding(12, 14).
+					Radius(12).
+					Background(p.Canvas).
+					Border(1, p.Border).
+					FontSize(15).
+					Placeholder("/srv/repos/my-app").
+					Capitalize(ui.CapitalizeNone).
+					Autocorrect(false).
+					Label("Remote path")
+
+				if s.ProjectInspectResult != nil &&
+					cleanProjectPath(s.ProjectInspectResult.Path) != "" &&
+					cleanProjectPath(s.ProjectInspectResult.Path) == cleanProjectPath(s.RemotePathInput) {
+					insp := s.ProjectInspectResult
+					ui.Row(c.Key("mobile-inspect-badges")).FillWidth().Wrap().Gap(6).Children(func() {
+						if insp.IsGitRepo {
+							lbl := "Git repo"
+							if insp.Branch != "" {
+								lbl += " · " + insp.Branch
+							}
+							ui.Row(c).Padding(3, 8).Radius(999).Background(p.AccentSoft).Children(func() {
+								ui.Text(c, lbl).FontSize(11).FontWeight(600).TextColor(p.AccentInk).SingleLine()
+							})
+						} else if insp.Exists && insp.IsDir {
+							ui.Row(c).Padding(3, 8).Radius(999).Background(p.Canvas).Border(1, p.Border).Children(func() {
+								ui.Text(c, "Not a Git repo").FontSize(11).TextColor(p.TextMuted).SingleLine()
+							})
+						}
+						for _, tech := range insp.DetectedStack {
+							ui.Row(c).Padding(3, 8).Radius(999).Background(p.Canvas).Border(1, p.Border).Children(func() {
+								ui.Text(c, tech).FontSize(11).TextColor(p.TextMuted).SingleLine()
+							})
+						}
+					})
+				}
+
+				namePlaceholder := "Project name (optional)"
+				if s.ProjectInspectResult != nil &&
+					cleanProjectPath(s.ProjectInspectResult.Path) == cleanProjectPath(s.RemotePathInput) &&
+					s.ProjectInspectResult.SuggestedName != "" {
+					namePlaceholder = "Project name (default: " + s.ProjectInspectResult.SuggestedName + ")"
+				}
+				ui.TextInput(c.Key("mobile-remote-name-in"), &s.RemoteProjectName).
+					FillWidth().
+					MinHeight(48).
+					Padding(12, 14).
+					Radius(12).
+					Background(p.Canvas).
+					Border(1, p.Border).
+					FontSize(15).
+					Placeholder(namePlaceholder).
+					Label("Project name")
+
+				// Initialize Git repository toggle
+				ui.Row(c.Key("mobile-init-git-row")).
+					FillWidth().
+					MinHeight(48).
+					Padding(10, 12).
+					Gap(10).
+					AlignItems(ui.Center).
+					Radius(12).
+					Background(p.Canvas).
+					Border(1, p.Border).
+					Children(func() {
+						ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+							ui.Text(c, "Initialize Git repository").FontSize(14).FontWeight(500).TextColor(p.Text)
+							ui.Text(c, "Run git init if this folder is not a repo yet").FontSize(12).TextColor(p.TextMuted)
+						})
+						if umobile.Switch(c.Key("mobile-init-git-sw"), &s.ProjectInitGit).Label("Toggle Initialize Git repository").Changed() {
+							mygo.Haptics.Selection()
+						}
+					})
+
+				if hasDup {
+					ui.Text(c, "Already linked as "+nonEmpty(dupProj.Name, dupProj.RootPath)).FontSize(13).TextColor(p.AccentInk)
+				}
+
+				renderProjectActionStatus(c, s, p)
+
+				btnLbl := "Attach project"
+				if s.ProjectActionBusy {
+					btnLbl = "Attaching…"
+				} else if hasDup {
+					btnLbl = "Select existing project"
+				}
+				ui.Row(c.Key("mobile-attach-path-btn")).
+					FillWidth().
+					MinHeight(48).
+					Center().
+					Radius(12).
+					Background(p.Accent).
+					Role(ui.RoleButton).
+					Label(btnLbl).
+					Disabled(s.ProjectActionBusy).
+					OnClick(func() {
+						mygo.Haptics.Selection()
+						attachRemotePath(st, s, th, curHostID)
+					}).
+					Children(func() {
+						ui.Text(c, btnLbl).FontSize(15).FontWeight(600).TextColor(p.AccentText)
+					})
+			})
+		})
+	})
+}
+
+func renderProjectCloneURLTab(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, th *protocol.Thread, curHostID string) {
+	isCloud := st.IsCloudProviderHost(curHostID)
+	dupProj, hasDup := findDuplicateProjectByRemoteURL(st, curHostID, s.CloneURLInput)
+
+	ui.Scroll(c.Key("mobile-clone-scroll")).Grow(1).Basis(0).FillWidth().Children(func() {
+		ui.Column(c.Key("mobile-clone-url-form")).FillWidth().Gap(10).Children(func() {
+			ui.TextInput(c.Key("mobile-clone-url-in"), &s.CloneURLInput).
+				FillWidth().
+				MinHeight(48).
+				Padding(12, 14).
+				Radius(12).
+				Background(p.Canvas).
+				Border(1, p.Border).
+				FontSize(15).
+				Placeholder("owner/repo or https://github.com/org/repo.git").
+				Keyboard(ui.KeyboardURL).
+				Capitalize(ui.CapitalizeNone).
+				Autocorrect(false).
+				Label("Git repository URL")
+
+			if !isCloud {
+				ui.TextInput(c.Key("mobile-clone-basedir-in"), &s.CloneBaseDirInput).
+					FillWidth().
+					MinHeight(48).
+					Padding(12, 14).
+					Radius(12).
+					Background(p.Canvas).
+					Border(1, p.Border).
+					FontSize(14).
+					Placeholder(cloneBaseDirPlaceholder(st)).
+					Capitalize(ui.CapitalizeNone).
+					Autocorrect(false).
+					Label("Clone destination folder")
+			}
+
+			if hasDup {
+				ui.Text(c, "Already linked as "+nonEmpty(dupProj.Name, dupProj.RootPath)).FontSize(13).TextColor(p.AccentInk)
+			}
+
+			renderProjectActionStatus(c, s, p)
+
+			btnLbl := "Clone on host"
+			if s.ProjectActionBusy {
+				if isCloud {
+					btnLbl = "Adding…"
+				} else {
+					btnLbl = "Cloning…"
+				}
+			} else if hasDup {
+				btnLbl = "Select existing project"
+			} else if isCloud {
+				btnLbl = "Add to Cloud"
+			}
+			ui.Row(c.Key("mobile-clone-url-btn")).
+				FillWidth().
+				MinHeight(48).
+				Center().
+				Radius(12).
+				Background(p.Accent).
+				Role(ui.RoleButton).
+				Label(btnLbl).
+				Disabled(s.ProjectActionBusy).
+				OnClick(func() {
+					mygo.Haptics.Selection()
+					if isCloud {
+						addCloudRepoURL(st, s, th, curHostID, s.CloneURLInput)
+						return
+					}
+					cloneRemoteRepo(st, s, th, curHostID)
+				}).
+				Children(func() {
+					ui.Text(c, btnLbl).FontSize(15).FontWeight(600).TextColor(p.AccentText)
+				})
+		})
+	})
+}
+
+func renderProjectActionStatus(c *ui.Context, s *Shell, p theme.Palette) {
+	if s.ProjectActionStatus == "" {
+		return
+	}
+	col := p.Green
+	if s.ProjectActionIsErr {
+		col = p.Red
+	}
+	ui.Text(c, s.ProjectActionStatus).FontSize(13).TextColor(col)
 }
 
 func renderHostChoicePill(c *ui.Context, st *state.AppState, p theme.Palette, s *Shell, hostID, label string, active bool) {
@@ -2743,6 +3400,8 @@ func renderHostChoicePill(c *ui.Context, st *state.AppState, p theme.Palette, s 
 		OnClick(func() {
 			mygo.Haptics.Selection()
 			s.DraftHostID = hostID
+			s.ProjectActionStatus = ""
+			s.ProjectActionIsErr = false
 			if models := availableModels(st, hostID, ""); len(models) > 0 {
 				found := false
 				for _, m := range models {
@@ -2771,16 +3430,427 @@ func renderHostChoicePill(c *ui.Context, st *state.AppState, p theme.Palette, s 
 	})
 }
 
-func attachRemotePath(st *state.AppState, s *Shell, hostID string) {
-	rootPath := strings.TrimSpace(s.RemotePathInput)
-	if rootPath == "" {
-		s.ProjectActionStatus = "Enter a path on the host."
-		s.ProjectActionIsErr = true
+func projectRPCHostID(st *state.AppState, hostID string) string {
+	trimmed := strings.TrimSpace(hostID)
+	if trimmed == "" || trimmed == "local" {
+		return ""
+	}
+	if st != nil && (st.IsCloudProviderHost(trimmed) || !st.IsRemoteHost(trimmed)) {
+		return ""
+	}
+	return trimmed
+}
+
+func cloneBaseDirPlaceholder(st *state.AppState) string {
+	if st != nil && strings.TrimSpace(st.Preferences.CloneFolder) != "" {
+		return "Clone folder (default: " + strings.TrimSpace(st.Preferences.CloneFolder) + ")"
+	}
+	return "Clone folder (optional)"
+}
+
+func formatStarCount(stars int) string {
+	if stars >= 1000 {
+		return fmt.Sprintf("%.1fk", float64(stars)/1000.0)
+	}
+	return fmt.Sprintf("%d", stars)
+}
+
+func formatQuickRootLabel(root, homePath string) string {
+	cleanRoot := cleanProjectPath(root)
+	cleanHome := cleanProjectPath(homePath)
+	if cleanHome != "" && cleanRoot == cleanHome {
+		return "~"
+	}
+	if cleanHome != "" && strings.HasPrefix(cleanRoot, cleanHome+"/") {
+		return "~/" + strings.TrimPrefix(cleanRoot, cleanHome+"/")
+	}
+	if base := path.Base(cleanRoot); base != "" && base != "." && base != "/" {
+		return base
+	}
+	return cleanRoot
+}
+
+func cleanProjectPath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	cleaned := path.Clean(strings.ReplaceAll(trimmed, "\\", "/"))
+	if cleaned == "." {
+		return ""
+	}
+	return cleaned
+}
+
+func normalizeRepoKey(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "root:") || strings.HasPrefix(lower, "gitdir:") || strings.HasPrefix(lower, "/") || strings.HasPrefix(lower, ".") {
+		return ""
+	}
+	if strings.HasPrefix(lower, "remote:") {
+		lower = strings.TrimSpace(lower[len("remote:"):])
+	}
+	lower = strings.TrimRight(lower, "/")
+	lower = strings.TrimSuffix(lower, ".git")
+	switch {
+	case strings.HasPrefix(lower, "https://"):
+		lower = strings.TrimPrefix(lower, "https://")
+	case strings.HasPrefix(lower, "http://"):
+		lower = strings.TrimPrefix(lower, "http://")
+	case strings.HasPrefix(lower, "ssh://"):
+		lower = strings.TrimPrefix(lower, "ssh://")
+		if at := strings.Index(lower, "@"); at >= 0 {
+			lower = lower[at+1:]
+		}
+	case strings.HasPrefix(lower, "git@"):
+		lower = strings.TrimPrefix(lower, "git@")
+		lower = strings.Replace(lower, ":", "/", 1)
+	}
+	lower = strings.TrimPrefix(lower, "www.")
+	lower = strings.TrimPrefix(lower, "github.com/")
+	lower = strings.Trim(lower, "/")
+	if !strings.Contains(lower, "/") || strings.ContainsAny(lower, " \t\n\r") {
+		return ""
+	}
+	return lower
+}
+
+func normalizeRepoURLForProject(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "https://") ||
+		strings.HasPrefix(lower, "http://") ||
+		strings.HasPrefix(lower, "ssh://") ||
+		strings.HasPrefix(lower, "git@") {
+		return trimmed
+	}
+	if !strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, ".") && !strings.ContainsAny(trimmed, " \t\n\r:\\") {
+		parts := strings.Split(trimmed, "/")
+		if len(parts) == 2 && parts[0] != "" && parts[1] != "" && parts[0] != "." && parts[0] != ".." && parts[1] != "." && parts[1] != ".." {
+			repo := strings.TrimSuffix(parts[1], ".git")
+			if repo != "" {
+				return "https://github.com/" + parts[0] + "/" + repo + ".git"
+			}
+		}
+	}
+	return trimmed
+}
+
+func deriveRepoNameFromInput(raw string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if idx := strings.LastIndexAny(trimmed, "/:"); idx >= 0 {
+		trimmed = trimmed[idx+1:]
+	}
+	name := strings.TrimSuffix(trimmed, ".git")
+	if name == "" || name == "." || name == ".." {
+		return "Cloned repo"
+	}
+	return name
+}
+
+func projectMatchesRepoKey(pr protocol.Project, wantKey string) bool {
+	if wantKey == "" {
+		return false
+	}
+	if normalizeRepoKey(pr.RepoIdentity) == wantKey {
+		return true
+	}
+	if normalizeRepoKey(state.ProjectCloneURL(pr)) == wantKey {
+		return true
+	}
+	for _, r := range pr.Repos {
+		if normalizeRepoKey(r.RepoFullName) == wantKey || normalizeRepoKey(r.RemoteURL) == wantKey {
+			return true
+		}
+	}
+	return false
+}
+
+func findDuplicateProjectForGitHubRepo(st *state.AppState, hostID string, repo protocol.GitHubRepo) (protocol.Project, bool) {
+	if st == nil {
+		return protocol.Project{}, false
+	}
+	keys := []string{
+		normalizeRepoKey(repo.FullName),
+		normalizeRepoKey(repo.CloneURL),
+		normalizeRepoKey(repo.URL),
+		normalizeRepoKey(repo.SSHURL),
+	}
+	fullName := strings.TrimSpace(repo.FullName)
+	shortName := strings.TrimSpace(repo.Name)
+	for _, pr := range st.ProjectsForHost(hostID) {
+		for _, key := range keys {
+			if projectMatchesRepoKey(pr, key) {
+				return pr, true
+			}
+		}
+		if fullName != "" && strings.EqualFold(strings.TrimSpace(pr.Name), fullName) {
+			return pr, true
+		}
+		if shortName != "" && normalizeRepoKey(pr.RepoIdentity) == "" && len(pr.Repos) == 0 && strings.EqualFold(strings.TrimSpace(pr.Name), shortName) {
+			return pr, true
+		}
+	}
+	return protocol.Project{}, false
+}
+
+func findDuplicateProjectByPath(st *state.AppState, hostID, rawPath string) (protocol.Project, bool) {
+	if st == nil {
+		return protocol.Project{}, false
+	}
+	want := cleanProjectPath(rawPath)
+	if want == "" {
+		return protocol.Project{}, false
+	}
+	for _, pr := range st.ProjectsForHost(hostID) {
+		if cleanProjectPath(pr.RootPath) == want {
+			return pr, true
+		}
+		for _, r := range pr.Repos {
+			if cleanProjectPath(r.LocalPath) == want {
+				return pr, true
+			}
+		}
+	}
+	return protocol.Project{}, false
+}
+
+func findDuplicateProjectByRemoteURL(st *state.AppState, hostID, rawURL string) (protocol.Project, bool) {
+	if st == nil {
+		return protocol.Project{}, false
+	}
+	wantKey := normalizeRepoKey(rawURL)
+	if wantKey == "" {
+		return protocol.Project{}, false
+	}
+	for _, pr := range st.ProjectsForHost(hostID) {
+		if projectMatchesRepoKey(pr, wantKey) {
+			return pr, true
+		}
+		if strings.EqualFold(strings.TrimSpace(pr.Name), wantKey) {
+			return pr, true
+		}
+	}
+	return protocol.Project{}, false
+}
+
+func unlinkedCheckouts(st *state.AppState, hostID string, checkouts []protocol.CheckoutInfo) []protocol.CheckoutInfo {
+	if len(checkouts) == 0 {
+		return nil
+	}
+	out := make([]protocol.CheckoutInfo, 0, len(checkouts))
+	for _, co := range checkouts {
+		if _, exists := findDuplicateProjectByPath(st, hostID, co.Path); exists {
+			continue
+		}
+		out = append(out, co)
+	}
+	return out
+}
+
+func selectProjectFromSheet(st *state.AppState, s *Shell, th *protocol.Thread, proj protocol.Project) {
+	if s == nil {
 		return
 	}
-	name := strings.TrimSpace(s.RemoteProjectName)
-	if name == "" {
-		name = path.Base(strings.TrimRight(rootPath, "/"))
+	s.DraftProjectID = proj.ID
+	if th != nil && proj.ID != "" {
+		th.ProjectID = proj.ID
+		id := proj.ID
+		persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, ProjectID: &id})
+	}
+	s.ProjectActionStatus = ""
+	s.ProjectActionIsErr = false
+	s.ProjectSheetOpen = false
+}
+
+func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, created protocol.Project) {
+	if st != nil && created.ID != "" {
+		if idx := slices.IndexFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == created.ID }); idx >= 0 {
+			st.Projects[idx] = created
+		} else {
+			st.Projects = append([]protocol.Project{created}, st.Projects...)
+		}
+	}
+	selectProjectFromSheet(st, s, th, created)
+}
+
+func searchGitHubRepos(st *state.AppState, s *Shell, ghHostID, query string) {
+	if s == nil {
+		return
+	}
+	if st == nil || st.Backend == nil {
+		s.ProjectGHHostID = ghHostID
+		s.ProjectGHLoaded = true
+		s.ProjectGHLoading = false
+		return
+	}
+	s.ProjectGHRequestSeq++
+	seq := s.ProjectGHRequestSeq
+	s.ProjectGHHostID = ghHostID
+	s.ProjectGHLoading = true
+	s.ProjectGHError = ""
+
+	var res protocol.ProjectSearchGitHubResult
+	runBackend(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodProjectSearchGitHub, protocol.ProjectSearchGitHubParams{
+			HostID: ghHostID,
+			Query:  query,
+			Limit:  25,
+		}, &res)
+	}, func(err error) {
+		if seq != s.ProjectGHRequestSeq {
+			return
+		}
+		s.ProjectGHLoading = false
+		s.ProjectGHLoaded = true
+		s.ProjectGHHostID = ghHostID
+		if err != nil {
+			s.ProjectGHAvailable = true
+			s.ProjectGHAuthenticated = true
+			s.ProjectGHError = err.Error()
+			s.ProjectGHRepos = nil
+			return
+		}
+		s.ProjectGHAvailable = res.GHAvailable
+		s.ProjectGHAuthenticated = res.GHAuthenticated
+		s.ProjectGHAccount = res.Account
+		s.ProjectGHError = res.Error
+		s.ProjectGHRepos = res.Repos
+	})
+}
+
+func loadDiscoveredCheckouts(st *state.AppState, s *Shell, rpcHostID string) {
+	if s == nil {
+		return
+	}
+	if st == nil || st.Backend == nil {
+		s.ProjectCheckoutsHostID = rpcHostID
+		s.ProjectCheckoutsLoaded = true
+		s.ProjectCheckoutsLoading = false
+		return
+	}
+	s.ProjectCheckoutsRequestSeq++
+	seq := s.ProjectCheckoutsRequestSeq
+	s.ProjectCheckoutsHostID = rpcHostID
+	s.ProjectCheckoutsLoading = true
+	s.ProjectCheckoutsError = ""
+
+	var res protocol.ProjectFindCheckoutsResult
+	runBackend(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodProjectFindCheckout, protocol.ProjectFindCheckoutsParams{
+			HostID: rpcHostID,
+		}, &res)
+	}, func(err error) {
+		if seq != s.ProjectCheckoutsRequestSeq {
+			return
+		}
+		s.ProjectCheckoutsLoading = false
+		s.ProjectCheckoutsLoaded = true
+		s.ProjectCheckoutsHostID = rpcHostID
+		if err != nil {
+			s.ProjectCheckoutsError = err.Error()
+			s.ProjectCheckouts = nil
+			return
+		}
+		s.ProjectCheckouts = res.Checkouts
+	})
+}
+
+func browseProjectDirs(st *state.AppState, s *Shell, rpcHostID, dirPath string) {
+	if s == nil {
+		return
+	}
+	if st == nil || st.Backend == nil {
+		s.ProjectBrowseHostID = rpcHostID
+		s.ProjectBrowseLoaded = true
+		s.ProjectBrowseLoading = false
+		return
+	}
+	s.ProjectBrowseRequestSeq++
+	seq := s.ProjectBrowseRequestSeq
+	s.ProjectBrowseHostID = rpcHostID
+	s.ProjectBrowseLoading = true
+	s.ProjectBrowseError = ""
+
+	var res protocol.ProjectBrowseDirsResult
+	runBackend(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodProjectBrowseDirs, protocol.ProjectBrowseDirsParams{
+			HostID: rpcHostID,
+			Path:   dirPath,
+		}, &res)
+	}, func(err error) {
+		if seq != s.ProjectBrowseRequestSeq {
+			return
+		}
+		s.ProjectBrowseLoading = false
+		s.ProjectBrowseLoaded = true
+		s.ProjectBrowseHostID = rpcHostID
+		if err != nil {
+			s.ProjectBrowseError = err.Error()
+			return
+		}
+		s.ProjectBrowsePath = res.Path
+		s.ProjectBrowseParentPath = res.ParentPath
+		s.ProjectBrowseHomePath = res.HomePath
+		s.ProjectBrowseQuickRoots = res.QuickRoots
+		s.ProjectBrowseEntries = res.Entries
+	})
+}
+
+func inspectProjectDir(st *state.AppState, s *Shell, rpcHostID, dirPath string) {
+	if s == nil || strings.TrimSpace(dirPath) == "" || st == nil || st.Backend == nil {
+		return
+	}
+	s.ProjectInspectRequestSeq++
+	seq := s.ProjectInspectRequestSeq
+	s.ProjectInspectHostID = rpcHostID
+	s.ProjectInspectPath = dirPath
+	s.ProjectInspectLoading = true
+
+	var res protocol.ProjectInspectDirResult
+	runBackend(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodProjectInspectDir, protocol.ProjectInspectDirParams{
+			HostID: rpcHostID,
+			Path:   dirPath,
+		}, &res)
+	}, func(err error) {
+		if seq != s.ProjectInspectRequestSeq {
+			return
+		}
+		s.ProjectInspectLoading = false
+		if err != nil || res.Path == "" {
+			return
+		}
+		inspCopy := res
+		s.ProjectInspectResult = &inspCopy
+	})
+}
+
+func firstNonEmptyStr(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func addCloudGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, repo protocol.GitHubRepo) {
+	if s.ProjectActionBusy {
+		return
+	}
+	repoURL := firstNonEmptyStr(repo.CloneURL, repo.URL, normalizeRepoURLForProject(repo.FullName))
+	if repoURL == "" {
+		s.ProjectActionStatus = "Repository URL is missing."
+		s.ProjectActionIsErr = true
+		return
 	}
 	s.ProjectActionBusy = true
 	s.ProjectActionStatus = ""
@@ -2790,9 +3860,9 @@ func attachRemotePath(st *state.AppState, s *Shell, hostID string) {
 	runBackend(st, func(ctx context.Context) error {
 		var err error
 		created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
-			HostID:   hostID,
-			Name:     name,
-			RootPath: rootPath,
+			Name:          firstNonEmptyStr(repo.Name, repo.FullName, deriveRepoNameFromInput(repoURL)),
+			RepoURL:       repoURL,
+			DefaultBranch: repo.DefaultBranch,
 		})
 		return err
 	}, func(err error) {
@@ -2802,44 +3872,47 @@ func attachRemotePath(st *state.AppState, s *Shell, hostID string) {
 			s.ProjectActionIsErr = true
 			return
 		}
-		st.Projects = append([]protocol.Project{created}, st.Projects...)
-		s.DraftProjectID = created.ID
-		s.RemotePathInput = ""
-		s.RemoteProjectName = ""
-		s.ProjectActionStatus = ""
-		s.ProjectSheetOpen = false
+		if strings.TrimSpace(created.RepoIdentity) == "" {
+			created.RepoIdentity = nonEmpty(repo.FullName, repoURL)
+		}
+		upsertAndSelectProject(st, s, th, created)
 	})
 }
 
-func cloneRemoteRepo(st *state.AppState, s *Shell, hostID string) {
-	repoURL := strings.TrimSpace(s.CloneURLInput)
+func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID string, repo protocol.GitHubRepo) {
+	if s.ProjectActionBusy {
+		return
+	}
+	repoURL := firstNonEmptyStr(repo.CloneURL, repo.URL, repo.FullName)
 	if repoURL == "" {
-		s.ProjectActionStatus = "Enter a Git repository URL."
+		s.ProjectActionStatus = "Repository URL is missing."
 		s.ProjectActionIsErr = true
 		return
 	}
+	rpcHostID := projectRPCHostID(st, hostID)
+	baseDir := strings.TrimSpace(s.ProjectGHCloneBaseDir)
 	s.ProjectActionBusy = true
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
 
 	var cloned protocol.ProjectCloneResult
 	var created protocol.Project
-	runBackend(st, func(ctx context.Context) error {
+	runBackendWithTimeout(st, 2*time.Minute, func(ctx context.Context) error {
 		if err := st.Backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
-			HostID:    hostID,
+			HostID:    rpcHostID,
 			RemoteURL: repoURL,
+			BaseDir:   baseDir,
+			Branch:    repo.DefaultBranch,
 		}, &cloned); err != nil {
 			return err
 		}
-		name := strings.TrimSuffix(path.Base(strings.TrimRight(repoURL, "/")), ".git")
-		if cloned.Checkout.RepoFullName != "" {
-			name = cloned.Checkout.RepoFullName
-		}
 		var err error
 		created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
-			HostID:   hostID,
-			Name:     nonEmpty(name, "Cloned repo"),
-			RootPath: cloned.Path,
+			HostID:        rpcHostID,
+			Name:          firstNonEmptyStr(repo.Name, cloned.Checkout.RepoFullName, repo.FullName, deriveRepoNameFromInput(repoURL)),
+			RootPath:      cloned.Path,
+			RepoURL:       nonEmpty(repo.CloneURL, repo.URL),
+			DefaultBranch: nonEmpty(repo.DefaultBranch, cloned.Checkout.DefaultBranch),
 		})
 		return err
 	}, func(err error) {
@@ -2849,11 +3922,201 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, hostID string) {
 			s.ProjectActionIsErr = true
 			return
 		}
-		st.Projects = append([]protocol.Project{created}, st.Projects...)
-		s.DraftProjectID = created.ID
+		if strings.TrimSpace(created.RepoIdentity) == "" {
+			created.RepoIdentity = firstNonEmptyStr(repo.FullName, cloned.Checkout.RepoIdentity, repo.CloneURL)
+		}
+		upsertAndSelectProject(st, s, th, created)
+	})
+}
+
+func attachDiscoveredCheckout(st *state.AppState, s *Shell, th *protocol.Thread, hostID string, co protocol.CheckoutInfo) {
+	if s.ProjectActionBusy {
+		return
+	}
+	if existing, ok := findDuplicateProjectByPath(st, hostID, co.Path); ok {
+		selectProjectFromSheet(st, s, th, existing)
+		return
+	}
+	rpcHostID := projectRPCHostID(st, hostID)
+	name := firstNonEmptyStr(co.RepoFullName, path.Base(strings.TrimRight(co.Path, "/")), co.Path)
+	s.ProjectActionBusy = true
+	s.ProjectActionStatus = ""
+	s.ProjectActionIsErr = false
+
+	var created protocol.Project
+	runBackend(st, func(ctx context.Context) error {
+		var err error
+		created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
+			HostID:        rpcHostID,
+			Name:          name,
+			RootPath:      co.Path,
+			RepoURL:       co.RemoteURL,
+			DefaultBranch: nonEmpty(co.DefaultBranch, co.Branch),
+		})
+		return err
+	}, func(err error) {
+		s.ProjectActionBusy = false
+		if err != nil {
+			s.ProjectActionStatus = err.Error()
+			s.ProjectActionIsErr = true
+			return
+		}
+		upsertAndSelectProject(st, s, th, created)
+	})
+}
+
+func attachRemotePath(st *state.AppState, s *Shell, th *protocol.Thread, hostID string) {
+	if s.ProjectActionBusy {
+		return
+	}
+	rootPath := strings.TrimSpace(s.RemotePathInput)
+	if rootPath == "" {
+		s.ProjectActionStatus = "Enter a path on the host."
+		s.ProjectActionIsErr = true
+		return
+	}
+	if existing, ok := findDuplicateProjectByPath(st, hostID, rootPath); ok {
+		selectProjectFromSheet(st, s, th, existing)
+		return
+	}
+	name := strings.TrimSpace(s.RemoteProjectName)
+	if name == "" {
+		if s.ProjectInspectResult != nil && cleanProjectPath(s.ProjectInspectResult.Path) == cleanProjectPath(rootPath) && s.ProjectInspectResult.SuggestedName != "" {
+			name = s.ProjectInspectResult.SuggestedName
+		} else {
+			name = path.Base(strings.TrimRight(rootPath, "/"))
+		}
+	}
+	rpcHostID := projectRPCHostID(st, hostID)
+	initGit := s.ProjectInitGit
+	s.ProjectActionBusy = true
+	s.ProjectActionStatus = ""
+	s.ProjectActionIsErr = false
+
+	var created protocol.Project
+	runBackend(st, func(ctx context.Context) error {
+		var err error
+		created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
+			HostID:   rpcHostID,
+			Name:     name,
+			RootPath: rootPath,
+			InitGit:  initGit,
+		})
+		return err
+	}, func(err error) {
+		s.ProjectActionBusy = false
+		if err != nil {
+			s.ProjectActionStatus = err.Error()
+			s.ProjectActionIsErr = true
+			return
+		}
+		s.RemotePathInput = ""
+		s.RemoteProjectName = ""
+		s.ProjectInitGit = false
+		s.ProjectInspectResult = nil
+		upsertAndSelectProject(st, s, th, created)
+	})
+}
+
+func addCloudRepoURL(st *state.AppState, s *Shell, th *protocol.Thread, hostID, rawURL string) {
+	if s.ProjectActionBusy {
+		return
+	}
+	repoURL := strings.TrimSpace(rawURL)
+	if repoURL == "" {
+		s.ProjectActionStatus = "Enter a Git repository URL or owner/repo."
+		s.ProjectActionIsErr = true
+		return
+	}
+	if existing, ok := findDuplicateProjectByRemoteURL(st, hostID, repoURL); ok {
+		selectProjectFromSheet(st, s, th, existing)
+		return
+	}
+	normalized := normalizeRepoURLForProject(repoURL)
+	name := deriveRepoNameFromInput(repoURL)
+	s.ProjectActionBusy = true
+	s.ProjectActionStatus = ""
+	s.ProjectActionIsErr = false
+
+	var created protocol.Project
+	runBackend(st, func(ctx context.Context) error {
+		var err error
+		created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
+			Name:    name,
+			RepoURL: normalized,
+		})
+		return err
+	}, func(err error) {
+		s.ProjectActionBusy = false
+		if err != nil {
+			s.ProjectActionStatus = err.Error()
+			s.ProjectActionIsErr = true
+			return
+		}
+		if strings.TrimSpace(created.RepoIdentity) == "" {
+			created.RepoIdentity = normalized
+		}
 		s.CloneURLInput = ""
-		s.ProjectActionStatus = ""
-		s.ProjectSheetOpen = false
+		upsertAndSelectProject(st, s, th, created)
+	})
+}
+
+func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID string) {
+	if s.ProjectActionBusy {
+		return
+	}
+	repoURL := strings.TrimSpace(s.CloneURLInput)
+	if repoURL == "" {
+		s.ProjectActionStatus = "Enter a Git repository URL or owner/repo."
+		s.ProjectActionIsErr = true
+		return
+	}
+	if existing, ok := findDuplicateProjectByRemoteURL(st, hostID, repoURL); ok {
+		selectProjectFromSheet(st, s, th, existing)
+		return
+	}
+	rpcHostID := projectRPCHostID(st, hostID)
+	baseDir := strings.TrimSpace(s.CloneBaseDirInput)
+	s.ProjectActionBusy = true
+	s.ProjectActionStatus = ""
+	s.ProjectActionIsErr = false
+
+	var cloned protocol.ProjectCloneResult
+	var created protocol.Project
+	runBackendWithTimeout(st, 2*time.Minute, func(ctx context.Context) error {
+		if err := st.Backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
+			HostID:    rpcHostID,
+			RemoteURL: repoURL,
+			BaseDir:   baseDir,
+		}, &cloned); err != nil {
+			return err
+		}
+		name := deriveRepoNameFromInput(repoURL)
+		if cloned.Checkout.RepoFullName != "" {
+			name = cloned.Checkout.RepoFullName
+		}
+		var err error
+		created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
+			HostID:        rpcHostID,
+			Name:          nonEmpty(name, "Cloned repo"),
+			RootPath:      cloned.Path,
+			RepoURL:       normalizeRepoURLForProject(repoURL),
+			DefaultBranch: cloned.Checkout.DefaultBranch,
+		})
+		return err
+	}, func(err error) {
+		s.ProjectActionBusy = false
+		if err != nil {
+			s.ProjectActionStatus = err.Error()
+			s.ProjectActionIsErr = true
+			return
+		}
+		if strings.TrimSpace(created.RepoIdentity) == "" {
+			created.RepoIdentity = nonEmpty(cloned.Checkout.RepoIdentity, normalizeRepoURLForProject(repoURL))
+		}
+		s.CloneURLInput = ""
+		s.CloneBaseDirInput = ""
+		upsertAndSelectProject(st, s, th, created)
 	})
 }
 

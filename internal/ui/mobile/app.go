@@ -74,14 +74,54 @@ type Shell struct {
 	ChatScroll          ui.ScrollState
 	MarkdownOpts        markdown.Options
 
-	// Project & host bottom sheet inputs.
-	ProjectSheetMode    int // 0=Projects, 1=Remote path, 2=Clone Git URL
+	// Project & host bottom sheet inputs and cached discovery state.
+	ProjectSheetMode    int // 0=Projects, 1=GitHub, 2=Browse / Path, 3=Clone URL
 	RemotePathInput     string
 	RemoteProjectName   string
+	ProjectInitGit      bool
 	CloneURLInput       string
+	CloneBaseDirInput   string
 	ProjectActionBusy   bool
 	ProjectActionStatus string
 	ProjectActionIsErr  bool
+
+	// Project Sheet: GitHub search state.
+	ProjectGHQuery         string
+	ProjectGHHostID        string
+	ProjectGHLoaded        bool
+	ProjectGHLoading       bool
+	ProjectGHAvailable     bool
+	ProjectGHAuthenticated bool
+	ProjectGHAccount       string
+	ProjectGHError         string
+	ProjectGHRepos         []protocol.GitHubRepo
+	ProjectGHCloneBaseDir  string
+	ProjectGHRequestSeq    int
+	ProjectGHScroll        ui.ScrollState
+
+	// Project Sheet: Browse / Path, dir inspect, and discovered checkouts state.
+	ProjectBrowseHostID        string
+	ProjectBrowseLoaded        bool
+	ProjectBrowseLoading       bool
+	ProjectBrowsePath          string
+	ProjectBrowseParentPath    string
+	ProjectBrowseHomePath      string
+	ProjectBrowseQuickRoots    []string
+	ProjectBrowseEntries       []protocol.ProjectDirEntry
+	ProjectBrowseError         string
+	ProjectBrowseRequestSeq    int
+	ProjectBrowseScroll        ui.ScrollState
+	ProjectCheckoutsHostID     string
+	ProjectCheckoutsLoaded     bool
+	ProjectCheckoutsLoading    bool
+	ProjectCheckouts           []protocol.CheckoutInfo
+	ProjectCheckoutsError      string
+	ProjectCheckoutsRequestSeq int
+	ProjectInspectHostID       string
+	ProjectInspectPath         string
+	ProjectInspectLoading      bool
+	ProjectInspectResult       *protocol.ProjectInspectDirResult
+	ProjectInspectRequestSeq   int
 
 	// Interactive takeover card drafts & collapsible timeline items (never persisted).
 	ClarifySelected  map[string]map[string]bool
@@ -1002,6 +1042,7 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 		s.LastThreadID = ""
 		s.MachinesFetched = false
 		s.MessagesLoaded = make(map[string]bool)
+		s.resetProjectSheetCache()
 		s.HydrateCachedProviders(st)
 		st.RefreshHubs()
 		refreshAll(st, s)
