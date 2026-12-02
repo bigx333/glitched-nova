@@ -334,6 +334,7 @@ func TestDeltaEventsRoundTrip(t *testing.T) {
 		{Seq: 13, Kind: DeltaFSChange, Timestamp: now, FSChange: &FSChangeDelta{RootPath: "/tmp/wt", Paths: []string{"main.go"}}},
 		{Seq: 14, Kind: DeltaAutomationRun, Timestamp: now, AutomationRun: &AutomationRunDelta{Run: AutomationRun{ID: "ar_1", AutomationID: "auto_1", Status: AutomationRunRunning, StartedAt: now}}},
 		{Seq: 15, Kind: DeltaNotification, Timestamp: now, Notification: &NotificationDelta{Notification: NotificationItem{ID: "n1", Kind: "info", Title: "Ready", CreatedAt: now}}},
+		{Seq: 16, Kind: DeltaSetupProgress, Timestamp: now, SetupProgress: &SetupProgressDelta{LaunchID: "pending-1", Step: "base_image", Label: "Preparing Docker environment", Detail: "Pulling ubuntu:24.04…", Phase: "running"}},
 	}
 
 	for _, ev := range events {

@@ -188,11 +188,14 @@ func (a *BoatAdapter) Create(ctx context.Context, creds map[string]string, param
 		}
 	}
 
+	ReportProgress(ctx, "create_sandbox", "Creating cloud VM", "Requesting Boat.dev VM…", "running")
+
 	var resp boatCreateSandboxResponse
 	_, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), http.MethodPost, baseURL+"/sandboxes", a.headers(creds), reqBody, &resp)
 	if err != nil {
 		return protocol.SandboxInstance{}, err
 	}
+	ReportProgress(ctx, "create_sandbox", "Creating cloud VM", "Boat.dev VM created", "done")
 	return a.toInstance(resp.Sandbox), nil
 }
 
@@ -528,12 +531,15 @@ func (a *BoatAdapter) EnsureBaseSnapshot(
 		return "", errors.New("invalid base snapshot name")
 	}
 
+	ReportProgress(ctx, "base_snapshot", "Preparing cloud base snapshot", "Checking saved snapshots…", "running")
+
 	// Fast-path before taking the per-snapshot build lock.
 	snaps, err := a.ListSnapshots(ctx, creds)
 	if err != nil {
 		return "", fmt.Errorf("list boat snapshots: %w", err)
 	}
 	if hasReadyBoatSnapshot(snaps, snapName) {
+		ReportProgress(ctx, "base_snapshot", "Preparing cloud base snapshot", "Reusing saved base snapshot", "done")
 		return snapName, nil
 	}
 
@@ -546,10 +552,13 @@ func (a *BoatAdapter) EnsureBaseSnapshot(
 		return "", fmt.Errorf("list boat snapshots: %w", err)
 	}
 	if hasReadyBoatSnapshot(snaps, snapName) {
+		ReportProgress(ctx, "base_snapshot", "Preparing cloud base snapshot", "Reusing saved base snapshot", "done")
 		return snapName, nil
 	}
 	if hasSavingBoatSnapshot(snaps, snapName) {
+		ReportProgress(ctx, "base_snapshot", "Preparing cloud base snapshot", "Saving reusable snapshot…", "running")
 		if err := a.waitForBoatSnapshotReady(ctx, creds, snapName); err == nil {
+			ReportProgress(ctx, "base_snapshot", "Preparing cloud base snapshot", "Base snapshot ready", "done")
 			return snapName, nil
 		}
 	}
@@ -560,7 +569,9 @@ func (a *BoatAdapter) EnsureBaseSnapshot(
 	if builderSize == "" {
 		builderSize = "default"
 	}
-	builder, err := a.Create(ctx, creds, protocol.SandboxCreateParams{
+	ReportProgress(ctx, "base_snapshot", "Preparing cloud base snapshot", "Creating builder VM…", "running")
+	builderCtx := withoutProgress(ctx)
+	builder, err := a.Create(builderCtx, creds, protocol.SandboxCreateParams{
 		Name:       "nova-base-builder-" + fingerprint,
 		Size:       builderSize,
 		TTLSeconds: 600,
@@ -578,20 +589,23 @@ func (a *BoatAdapter) EnsureBaseSnapshot(
 		_ = a.Delete(context.WithoutCancel(ctx), creds, builder.ID)
 	}()
 
-	readyBuilder, err := a.waitForBoatSandboxRunning(ctx, creds, builder)
+	readyBuilder, err := a.waitForBoatSandboxRunning(builderCtx, creds, builder)
 	if err != nil {
 		return "", fmt.Errorf("wait for boat base-snapshot builder %s: %w", builder.ID, err)
 	}
 
-	if err := InstallNovadBundle(ctx, a, creds, readyBuilder, novadPath, sqlitePath, fingerprint); err != nil {
+	ReportProgress(ctx, "base_snapshot", "Preparing cloud base snapshot", "Installing novad into snapshot…", "running")
+	if err := InstallNovadBundle(builderCtx, a, creds, readyBuilder, novadPath, sqlitePath, fingerprint); err != nil {
 		return "", fmt.Errorf("install novad bundle in boat base-snapshot builder %s: %w", builder.ID, err)
 	}
 
-	snap, err := a.CreateSnapshot(ctx, creds, builder.ID, snapName)
+	ReportProgress(ctx, "base_snapshot", "Preparing cloud base snapshot", "Saving reusable snapshot…", "running")
+	snap, err := a.CreateSnapshot(builderCtx, creds, builder.ID, snapName)
 	if err != nil {
 		var apiErr *APIError
 		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict {
-			if werr := a.waitForBoatSnapshotReady(ctx, creds, snapName); werr == nil {
+			if werr := a.waitForBoatSnapshotReady(builderCtx, creds, snapName); werr == nil {
+				ReportProgress(ctx, "base_snapshot", "Preparing cloud base snapshot", "Base snapshot ready", "done")
 				return snapName, nil
 			}
 		}
@@ -599,10 +613,11 @@ func (a *BoatAdapter) EnsureBaseSnapshot(
 	}
 
 	if !boatSnapshotReady(snap.Status) {
-		if err := a.waitForBoatSnapshotReady(ctx, creds, snapName); err != nil {
+		if err := a.waitForBoatSnapshotReady(builderCtx, creds, snapName); err != nil {
 			return "", fmt.Errorf("wait for boat base snapshot %s ready: %w", snapName, err)
 		}
 	}
+	ReportProgress(ctx, "base_snapshot", "Preparing cloud base snapshot", "Base snapshot ready", "done")
 	return snapName, nil
 }
 

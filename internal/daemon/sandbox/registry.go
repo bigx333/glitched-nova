@@ -259,6 +259,7 @@ func (r *Registry) prepareBaseEnv(
 		baseTag, err := adapter.EnsureBaseImage(ctx, creds, defaultDockerImage, novadPath, sqlitePath, fingerprint)
 		if err != nil {
 			log.Printf("sandbox: docker base image prep failed (falling back to %s): %v", defaultDockerImage, err)
+			ReportProgress(ctx, "base_image", "Preparing Docker environment", "Falling back to "+defaultDockerImage, "done")
 			return params
 		}
 		params.Image = baseTag
@@ -276,6 +277,7 @@ func (r *Registry) prepareBaseEnv(
 		snapName, err := adapter.EnsureBaseSnapshot(ctx, creds, params.Size, novadPath, sqlitePath, fingerprint)
 		if err != nil {
 			log.Printf("sandbox: boat base snapshot prep failed (falling back to fresh VM): %v", err)
+			ReportProgress(ctx, "base_snapshot", "Preparing cloud base snapshot", "Falling back to fresh VM", "done")
 			return params
 		}
 		params.SnapshotID = snapName

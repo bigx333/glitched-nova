@@ -129,6 +129,8 @@ func BootstrapNovad(
 		port = DefaultNovadPort
 	}
 
+	ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", "Checking novad installation…", "running")
+
 	// 1. Resolve target Linux CPU architecture (probing uname -m when inst.Arch
 	// is empty or generic like "linux").
 	arch := detectSandboxArch(ctx, adapter, creds, inst)
@@ -139,7 +141,9 @@ func BootstrapNovad(
 	if binPath == "" {
 		builtPath, err := BuildOrCacheLinuxNovad(ctx, "", "", arch)
 		if err != nil {
-			return EndpointInfo{}, fmt.Errorf("resolve headless Linux novad binary: %w", err)
+			err = fmt.Errorf("resolve headless Linux novad binary: %w", err)
+			ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", err.Error(), "error")
+			return EndpointInfo{}, err
 		}
 		binPath = builtPath
 	}
@@ -150,13 +154,17 @@ func BootstrapNovad(
 		if !allowDownload && errors.Is(err, os.ErrNotExist) {
 			sqlitePath = ""
 		} else {
-			return EndpointInfo{}, fmt.Errorf("resolve Linux libSqlitecore.so (%s): %w", arch, err)
+			err = fmt.Errorf("resolve Linux libSqlitecore.so (%s): %w", arch, err)
+			ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", err.Error(), "error")
+			return EndpointInfo{}, err
 		}
 	}
 
 	fingerprint, err := computeBundleFingerprintFiles(binPath, sqlitePath)
 	if err != nil {
-		return EndpointInfo{}, fmt.Errorf("fingerprint novad bundle: %w", err)
+		err = fmt.Errorf("fingerprint novad bundle: %w", err)
+		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", err.Error(), "error")
+		return EndpointInfo{}, err
 	}
 
 	// 3. Probe remote sandbox for matching .novad-version + executable novad
@@ -172,9 +180,13 @@ func BootstrapNovad(
 	}
 
 	if !installed {
+		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", "Uploading novad + SQLite runtime…", "running")
 		if err := InstallNovadBundle(ctx, adapter, creds, inst, binPath, sqlitePath, fingerprint); err != nil {
+			ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", err.Error(), "error")
 			return EndpointInfo{}, err
 		}
+	} else {
+		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", "Reusing pre-installed novad", "running")
 	}
 
 	// 4. Choose bind address: 0.0.0.0:<port> when exposed via provider HTTP/WSS proxy or
@@ -190,6 +202,7 @@ func BootstrapNovad(
 	// copy any read-only host auth credential files into $HOME (0600), and launch
 	// novad detached with NOVA_REMOTE_TOKEN and MYGO_NATIVE_SQLITECORE pointing to
 	// the sibling libSqlitecore.so.
+	ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", "Starting novad daemon…", "running")
 	tokenB64 := base64.StdEncoding.EncodeToString([]byte(remoteToken))
 	launchCmd := fmt.Sprintf(
 		`export PATH="%s" IS_SANDBOX=1 && `+
@@ -221,22 +234,33 @@ func BootstrapNovad(
 		Detached:       true,
 	})
 	if err != nil {
-		return EndpointInfo{}, fmt.Errorf("start novad inside sandbox: %w", err)
+		err = fmt.Errorf("start novad inside sandbox: %w", err)
+		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", err.Error(), "error")
+		return EndpointInfo{}, err
 	}
 	if startRes.ExitCode != 0 {
-		return EndpointInfo{}, fmt.Errorf("start novad failed (exit %d): %s", startRes.ExitCode, strings.TrimSpace(startRes.Stderr))
+		err = fmt.Errorf("start novad failed (exit %d): %s", startRes.ExitCode, strings.TrimSpace(startRes.Stderr))
+		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", err.Error(), "error")
+		return EndpointInfo{}, err
 	}
 
 	// 6. Resolve sandbox endpoint (loopback port, provider HTTPS/WSS proxy, or SSH tunnel).
 	ep, err := adapter.Endpoint(ctx, creds, inst.ID, port)
 	if err != nil {
-		return EndpointInfo{}, fmt.Errorf("resolve sandbox endpoint for port %d: %w", port, err)
+		err = fmt.Errorf("resolve sandbox endpoint for port %d: %w", port, err)
+		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", err.Error(), "error")
+		return EndpointInfo{}, err
 	}
+	ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", "novad started", "done")
 
 	// 7. Wait for novad /healthz readiness.
+	ReportProgress(ctx, "wait_healthz", "Waiting for daemon readiness", "Polling /healthz…", "running")
 	if err := waitForNovadHealth(ctx, adapter, creds, inst.ID, ep, port); err != nil {
-		return EndpointInfo{}, fmt.Errorf("wait for novad /healthz: %w", err)
+		err = fmt.Errorf("wait for novad /healthz: %w", err)
+		ReportProgress(ctx, "wait_healthz", "Waiting for daemon readiness", err.Error(), "error")
+		return EndpointInfo{}, err
 	}
+	ReportProgress(ctx, "wait_healthz", "Waiting for daemon readiness", "Daemon ready", "done")
 
 	return ep, nil
 }

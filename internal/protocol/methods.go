@@ -417,6 +417,7 @@ type ProjectCloneParams struct {
 	RemoteURL string `json:"remoteUrl"`
 	TargetDir string `json:"targetDir,omitempty"`
 	Branch    string `json:"branch,omitempty"`
+	LaunchID  string `json:"launchId,omitempty"`
 }
 
 type ProjectCloneResult struct {
@@ -529,6 +530,7 @@ type ThreadCreateParams struct {
 	InitialPrompt  string          `json:"initialPrompt,omitempty"`
 	AttachmentIDs  []string        `json:"attachmentIds,omitempty"`
 	CaptainMeta    *CaptainMeta    `json:"captainMeta,omitempty"`
+	LaunchID       string          `json:"launchId,omitempty"`
 }
 
 type ThreadUpdateParams struct {
@@ -806,6 +808,7 @@ type CaptainCreateParams struct {
 	PermissionMode PermissionMode  `json:"permissionMode,omitempty"`
 	AutoStart      bool            `json:"autoStart,omitempty"`
 	Meta           CaptainMeta     `json:"meta"`
+	LaunchID       string          `json:"launchId,omitempty"`
 }
 
 type CaptainUpdateParams struct {
@@ -1770,6 +1773,7 @@ type SandboxCreateParams struct {
 	RepoURL        string            `json:"repoUrl,omitempty"`
 	Ephemeral      bool              `json:"ephemeral,omitempty"`
 	SkipBootstrap  bool              `json:"skipBootstrap,omitempty"`
+	LaunchID       string            `json:"launchId,omitempty"`
 }
 
 type SandboxCreateResult struct {

@@ -492,8 +492,19 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if s.cfg.SkipSandboxBootstrap {
 			createParams.SkipBootstrap = true
 		}
-		inst, err := s.sandboxes.Create(ctx, createParams)
+		progressCtx := ctx
+		if strings.TrimSpace(p.LaunchID) != "" {
+			progressCtx = sandbox.WithProgress(ctx, func(step, label, detail, phase string) {
+				errMsg := ""
+				if phase == "error" {
+					errMsg = detail
+				}
+				s.emitSetupProgress(p.LaunchID, step, label, detail, phase, errMsg)
+			})
+		}
+		inst, err := s.sandboxes.Create(progressCtx, createParams)
 		if err != nil {
+			s.emitSetupProgress(p.LaunchID, "create_sandbox", sandboxCreateStepLabel(p.ProviderID), "", "error", err.Error())
 			return nil, err
 		}
 		if inst.ProviderID == "" {
@@ -565,7 +576,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		var ep *sandbox.EndpointInfo
 		hasToken := false
 		if !p.SkipBootstrap && !s.cfg.SkipSandboxBootstrap {
-			readyInst, werr := s.waitForSandboxRunning(ctx, inst.ProviderID, inst, 90*time.Second)
+			readyInst, werr := s.waitForSandboxRunning(progressCtx, inst.ProviderID, inst, 90*time.Second)
 			if werr != nil {
 				return handleCreateFailure(readyInst, werr, fmt.Sprintf("sandbox %s failed to reach running state: %v", readyInst.ID, werr))
 			}
@@ -576,14 +587,16 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				aerr = fmt.Errorf("sandbox adapter %s unavailable", inst.ProviderID)
 			}
 			if aerr != nil {
+				s.emitSetupProgress(p.LaunchID, "bootstrap_novad", "Setting up sandbox daemon", "", "error", aerr.Error())
 				return handleCreateFailure(inst, aerr, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, aerr))
 			}
 			creds, _ := s.sandboxes.Secrets().Get(inst.ProviderID)
 			remoteTok, terr := lifecycle.GenerateToken()
 			if terr != nil {
+				s.emitSetupProgress(p.LaunchID, "bootstrap_novad", "Setting up sandbox daemon", "", "error", terr.Error())
 				return handleCreateFailure(inst, terr, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, terr))
 			}
-			bootEP, berr := sandbox.BootstrapNovad(ctx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort)
+			bootEP, berr := sandbox.BootstrapNovad(progressCtx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort)
 			if berr != nil {
 				return handleCreateFailure(inst, berr, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, berr))
 			}
@@ -611,9 +624,13 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		// transition immediately to online, start realtime event fan-in, and appear
 		// in onlineRemoteHosts for captain.list / thread.list.
 		if hasToken && savedHost != nil && s.hosts != nil {
+			s.emitSetupProgress(p.LaunchID, "connect_host", "Connecting to sandbox", "Opening RPC & event stream…", "running", "")
 			connectCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			if connected, cerr := s.hosts.Connect(connectCtx, savedHost.ID); cerr == nil {
 				savedHost = &connected
+				s.emitSetupProgress(p.LaunchID, "connect_host", "Connecting to sandbox", "Connected", "done", "")
+			} else {
+				s.emitSetupProgress(p.LaunchID, "connect_host", "Connecting to sandbox", cerr.Error(), "error", cerr.Error())
 			}
 			cancel()
 		}
@@ -879,6 +896,39 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
 }
 
+func (s *Server) emitSetupProgress(launchID, step, label, detail, phase, errMsg string) {
+	launchID = strings.TrimSpace(launchID)
+	if launchID == "" || s.engine == nil {
+		return
+	}
+	s.engine.PublishRealtime(protocol.RealtimeEvent{
+		Type: protocol.RealtimeDelta,
+		Delta: &protocol.DeltaEvent{
+			Kind:      protocol.DeltaSetupProgress,
+			Timestamp: time.Now().UTC(),
+			SetupProgress: &protocol.SetupProgressDelta{
+				LaunchID: launchID,
+				Step:     step,
+				Label:    label,
+				Detail:   detail,
+				Phase:    phase,
+				Error:    errMsg,
+			},
+		},
+	})
+}
+
+func sandboxCreateStepLabel(providerID protocol.SandboxProviderID) string {
+	switch providerID {
+	case protocol.SandboxProviderDocker:
+		return "Starting Docker container"
+	case protocol.SandboxProviderBoat:
+		return "Creating cloud VM"
+	default:
+		return "Creating sandbox"
+	}
+}
+
 func sandboxHostID(providerID protocol.SandboxProviderID, sandboxID string) string {
 	return fmt.Sprintf("sbx_%s_%s", strings.TrimSpace(string(providerID)), strings.TrimSpace(sandboxID))
 }
@@ -905,8 +955,19 @@ func (s *Server) waitForSandboxRunning(
 	}
 
 	if ready, err := checkState(inst); ready || err != nil {
+		if err != nil {
+			sandbox.ReportProgress(ctx, "wait_running", "Waiting for sandbox to boot", err.Error(), "error")
+		} else {
+			sandbox.ReportProgress(ctx, "wait_running", "Waiting for sandbox to boot", "Sandbox running", "done")
+		}
 		return inst, err
 	}
+
+	initDetail := "Waiting for sandbox…"
+	if st := strings.TrimSpace(inst.State); st != "" {
+		initDetail = fmt.Sprintf("State: %s…", st)
+	}
+	sandbox.ReportProgress(ctx, "wait_running", "Waiting for sandbox to boot", initDetail, "running")
 
 	if timeout <= 0 {
 		timeout = 90 * time.Second
@@ -931,10 +992,14 @@ func (s *Server) waitForSandboxRunning(
 	for {
 		select {
 		case <-waitCtx.Done():
+			var err error
 			if lastErr != nil {
-				return cur, fmt.Errorf("timed out waiting for sandbox %s to reach running state (state=%q, last error: %v): %w", cur.ID, cur.State, lastErr, waitCtx.Err())
+				err = fmt.Errorf("timed out waiting for sandbox %s to reach running state (state=%q, last error: %v): %w", cur.ID, cur.State, lastErr, waitCtx.Err())
+			} else {
+				err = fmt.Errorf("timed out waiting for sandbox %s to reach running state (state=%q): %w", cur.ID, cur.State, waitCtx.Err())
 			}
-			return cur, fmt.Errorf("timed out waiting for sandbox %s to reach running state (state=%q): %w", cur.ID, cur.State, waitCtx.Err())
+			sandbox.ReportProgress(ctx, "wait_running", "Waiting for sandbox to boot", err.Error(), "error")
+			return cur, err
 		case <-time.After(interval):
 		}
 
@@ -942,7 +1007,9 @@ func (s *Server) waitForSandboxRunning(
 		if err != nil {
 			if errors.Is(err, sandbox.ErrSandboxNotFound) {
 				cur.State = sandbox.StateDeleted
-				return cur, fmt.Errorf("sandbox %s not found while starting: %w", cur.ID, err)
+				nfErr := fmt.Errorf("sandbox %s not found while starting: %w", cur.ID, err)
+				sandbox.ReportProgress(ctx, "wait_running", "Waiting for sandbox to boot", nfErr.Error(), "error")
+				return cur, nfErr
 			}
 			lastErr = err
 			continue
@@ -959,8 +1026,18 @@ func (s *Server) waitForSandboxRunning(
 		}
 		cur = polled
 		if ready, err := checkState(cur); ready || err != nil {
+			if err != nil {
+				sandbox.ReportProgress(ctx, "wait_running", "Waiting for sandbox to boot", err.Error(), "error")
+			} else {
+				sandbox.ReportProgress(ctx, "wait_running", "Waiting for sandbox to boot", "Sandbox running", "done")
+			}
 			return cur, err
 		}
+		state := strings.TrimSpace(cur.State)
+		if state == "" {
+			state = "starting"
+		}
+		sandbox.ReportProgress(ctx, "wait_running", "Waiting for sandbox to boot", fmt.Sprintf("State: %s…", state), "running")
 	}
 }
 

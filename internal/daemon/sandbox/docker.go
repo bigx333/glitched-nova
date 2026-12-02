@@ -307,6 +307,8 @@ func (a *DockerAdapter) Create(ctx context.Context, creds map[string]string, par
 	const maxNameCollisionRetries = 3
 	nameRetries := 0
 
+	ReportProgress(ctx, "create_sandbox", "Starting Docker container", "Creating container…", "running")
+
 	var createResp struct {
 		ID       string   `json:"Id"`
 		Warnings []string `json:"Warnings"`
@@ -322,6 +324,7 @@ func (a *DockerAdapter) Create(ctx context.Context, creds map[string]string, par
 		}
 		if status == http.StatusNotFound && !pulled {
 			pulled = true
+			ReportProgress(ctx, "create_sandbox", "Starting Docker container", "Pulling "+image+"…", "running")
 			if pullErr := a.pullImage(ctx, client, baseURL, image); pullErr != nil {
 				return protocol.SandboxInstance{}, fmt.Errorf("pull docker image %s: %w", image, pullErr)
 			}
@@ -339,6 +342,7 @@ func (a *DockerAdapter) Create(ctx context.Context, creds map[string]string, par
 	}
 
 	// Start the newly created container immediately so it has an active loopback port binding.
+	ReportProgress(ctx, "create_sandbox", "Starting Docker container", "Starting container…", "running")
 	startURL := fmt.Sprintf("%s/%s/containers/%s/start", baseURL, dockerAPIVersion, url.PathEscape(createResp.ID))
 	status, raw, err := doJSONRequest(ctx, client, a.ID(), http.MethodPost, startURL, nil, nil, nil)
 	if err != nil && status != http.StatusNotModified {
@@ -346,7 +350,12 @@ func (a *DockerAdapter) Create(ctx context.Context, creds map[string]string, par
 		return protocol.SandboxInstance{}, err
 	}
 
-	return a.Get(ctx, creds, createResp.ID)
+	inst, err := a.Get(ctx, creds, createResp.ID)
+	if err != nil {
+		return protocol.SandboxInstance{}, err
+	}
+	ReportProgress(ctx, "create_sandbox", "Starting Docker container", "Container running", "done")
+	return inst, nil
 }
 
 func (a *DockerAdapter) List(ctx context.Context, creds map[string]string) ([]protocol.SandboxInstance, error) {
@@ -731,8 +740,11 @@ func (a *DockerAdapter) EnsureBaseImage(
 	tagSuffix := formatDockerBaseTagSuffix(baseImage, arch, fingerprint)
 	fullTag := dockerBaseImageRepo + ":" + tagSuffix
 
+	ReportProgress(ctx, "base_image", "Preparing Docker environment", "Checking cached base image…", "running")
+
 	// Fast-path before taking the per-tag build lock.
 	if a.imageExists(ctx, client, baseURL, fullTag) {
+		ReportProgress(ctx, "base_image", "Preparing Docker environment", "Reusing cached base image", "done")
 		return fullTag, nil
 	}
 
@@ -741,11 +753,13 @@ func (a *DockerAdapter) EnsureBaseImage(
 
 	// Double-check after acquiring the per-tag lock in case a concurrent caller built it.
 	if a.imageExists(ctx, client, baseURL, fullTag) {
+		ReportProgress(ctx, "base_image", "Preparing Docker environment", "Reusing cached base image", "done")
 		return fullTag, nil
 	}
 
 	// Ensure base image is present locally.
 	if !a.imageExists(ctx, client, baseURL, baseImage) {
+		ReportProgress(ctx, "base_image", "Preparing Docker environment", "Pulling "+baseImage+"…", "running")
 		if err := a.pullImage(ctx, client, baseURL, baseImage); err != nil {
 			return "", fmt.Errorf("pull base docker image %s: %w", baseImage, err)
 		}
@@ -785,13 +799,16 @@ func (a *DockerAdapter) EnsureBaseImage(
 		ProviderID: a.ID(),
 		Arch:       arch,
 	}
+	ReportProgress(ctx, "base_image", "Preparing Docker environment", "Installing git, Node.js, Claude Code, and Codex…", "running")
 	if err := a.prepareDockerBaseToolchain(ctx, creds, builderID); err != nil {
 		return "", fmt.Errorf("prepare toolchain in base image builder: %w", err)
 	}
+	ReportProgress(ctx, "base_image", "Preparing Docker environment", "Installing novad daemon…", "running")
 	if err := InstallNovadBundle(ctx, a, creds, builderInst, novadPath, sqlitePath, fingerprint); err != nil {
 		return "", fmt.Errorf("install novad bundle in base image builder: %w", err)
 	}
 
+	ReportProgress(ctx, "base_image", "Preparing Docker environment", "Saving reusable base image…", "running")
 	commitURL := fmt.Sprintf(
 		"%s/%s/commit?container=%s&repo=%s&tag=%s",
 		baseURL,
@@ -803,6 +820,7 @@ func (a *DockerAdapter) EnsureBaseImage(
 	if _, _, err := doJSONRequest(ctx, client, a.ID(), http.MethodPost, commitURL, nil, nil, nil); err != nil {
 		return "", fmt.Errorf("commit docker base image %s: %w", fullTag, err)
 	}
+	ReportProgress(ctx, "base_image", "Preparing Docker environment", "Base image ready", "done")
 	return fullTag, nil
 }
 

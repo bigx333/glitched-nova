@@ -2036,3 +2036,151 @@ func TestEphemeralSandbox_NewbornCaptainAutoStartFailureTeardown(t *testing.T) {
 		t.Fatalf("expected non-ephemeral sandbox host to remain alive, err=%v", herr)
 	}
 }
+
+func TestSandboxCreateStreamsSetupProgress(t *testing.T) {
+	restorePoll := server.SetSandboxWaitPollIntervalForTest(10 * time.Millisecond)
+	t.Cleanup(restorePoll)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	peer := startTestServer(t)
+	adapter := &startingSandboxAdapter{
+		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		pollsBeforeReady:   2,
+	}
+
+	hubDir := t.TempDir()
+	sbSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
+		DataDir:         hubDir,
+		DisableKeychain: true,
+		DisableEnv:      true,
+	})
+	hub, err := server.New(server.Config{
+		DataDir:    hubDir,
+		ListenAddr: "127.0.0.1:0",
+		Version:    "0.2.0-hub",
+		Registry:   provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes:  sandbox.NewRegistry(sbSecrets, adapter),
+	})
+	if err != nil {
+		t.Fatalf("hub server.New: %v", err)
+	}
+	if err := hub.Start(ctx); err != nil {
+		t.Fatalf("hub server.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+
+	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	if _, err := cli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		APIKey:     "boat_live_progress_test_1234",
+	}); err != nil {
+		t.Fatalf("SandboxSetCredentials: %v", err)
+	}
+
+	dummyBin := filepath.Join(t.TempDir(), "novad-linux-amd64")
+	if err := os.WriteFile(dummyBin, []byte("FAKE-NOVAD-PROGRESS"), 0o755); err != nil {
+		t.Fatalf("write dummy novad bin: %v", err)
+	}
+	t.Setenv("NOVA_LINUX_NOVAD_BIN", dummyBin)
+
+	evStream, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{})
+	if err != nil {
+		t.Fatalf("SubscribeEvents: %v", err)
+	}
+	defer func() { _ = evStream.Cancel() }()
+
+	subDeadline := time.Now().Add(2 * time.Second)
+	for hub.Engine().Hub().SubscriberCount() == 0 && time.Now().Before(subDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	const launchID = "pending-sbx-progress-1"
+	var (
+		mu       sync.Mutex
+		progress []protocol.SetupProgressDelta
+	)
+	streamCtx, streamCancel := context.WithCancel(ctx)
+	streamDone := make(chan struct{})
+	go func() {
+		defer close(streamDone)
+		for {
+			var ev protocol.RealtimeEvent
+			ok, _ := evStream.NextContext(streamCtx, &ev)
+			if !ok {
+				return
+			}
+			if ev.Delta != nil && ev.Delta.Kind == protocol.DeltaSetupProgress && ev.Delta.SetupProgress != nil {
+				if ev.Delta.SetupProgress.LaunchID == launchID {
+					mu.Lock()
+					progress = append(progress, *ev.Delta.SetupProgress)
+					mu.Unlock()
+				}
+			}
+		}
+	}()
+
+	res, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		Name:       "progress-sandbox",
+		LaunchID:   launchID,
+	})
+	if err != nil || res == nil || res.Host == nil {
+		t.Fatalf("SandboxCreate: res=%+v err=%v", res, err)
+	}
+
+	// Wait briefly for buffered realtime events to drain.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(progress)
+		lastStep := ""
+		if n > 0 {
+			lastStep = progress[n-1].Step
+		}
+		mu.Unlock()
+		if lastStep == "connect_host" && n >= 7 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	streamCancel()
+	<-streamDone
+
+	mu.Lock()
+	got := append([]protocol.SetupProgressDelta(nil), progress...)
+	mu.Unlock()
+
+	if len(got) == 0 {
+		t.Fatal("expected DeltaSetupProgress events during SandboxCreate, got none")
+	}
+	for _, ev := range got {
+		if ev.LaunchID != launchID {
+			t.Fatalf("unexpected LaunchID %q in %+v", ev.LaunchID, ev)
+		}
+	}
+
+	// Verify ordered progression across wait_running -> bootstrap_novad -> wait_healthz -> connect_host.
+	expectedOrder := []struct {
+		step  string
+		phase string
+	}{
+		{step: "wait_running", phase: "running"},
+		{step: "wait_running", phase: "done"},
+		{step: "bootstrap_novad", phase: "running"},
+		{step: "bootstrap_novad", phase: "done"},
+		{step: "wait_healthz", phase: "running"},
+		{step: "wait_healthz", phase: "done"},
+		{step: "connect_host", phase: "running"},
+	}
+	cursor := 0
+	for _, ev := range got {
+		if cursor < len(expectedOrder) && ev.Step == expectedOrder[cursor].step && ev.Phase == expectedOrder[cursor].phase {
+			cursor++
+		}
+	}
+	if cursor != len(expectedOrder) {
+		t.Fatalf("expected ordered setup progress %+v, matched %d/%d; got: %+v", expectedOrder, cursor, len(expectedOrder), got)
+	}
+}

@@ -110,6 +110,7 @@ const (
 	DeltaAutomationRun       DeltaKind = "automation_run"
 	DeltaNotification        DeltaKind = "notification"
 	EventCLIUpdatesAvailable DeltaKind = "cli.updates"
+	DeltaSetupProgress       DeltaKind = "setup_progress"
 )
 
 // DeltaEvent carries a live streaming update over a subscription stream.
@@ -141,6 +142,7 @@ type DeltaEvent struct {
 	AutomationRun  *AutomationRunDelta         `json:"automationRun,omitempty"`
 	Notification   *NotificationDelta          `json:"notification,omitempty"`
 	CLIUpdates     *ProviderCheckUpdatesResult `json:"cliUpdates,omitempty"`
+	SetupProgress  *SetupProgressDelta         `json:"setupProgress,omitempty"`
 }
 
 // RealtimeEventKind discriminates top-level messages pushed on subscription streams.
@@ -282,4 +284,15 @@ type AutomationRunDelta struct {
 // NotificationDelta delivers a local desktop notification / inbox item.
 type NotificationDelta struct {
 	Notification NotificationItem `json:"notification"`
+}
+
+// SetupProgressDelta streams live environment provisioning steps (VM/Docker
+// sandbox, novad bootstrap, repo clone, git worktree) correlated by LaunchID.
+type SetupProgressDelta struct {
+	LaunchID string `json:"launchId"`
+	Step     string `json:"step"`
+	Label    string `json:"label"`
+	Detail   string `json:"detail,omitempty"`
+	Phase    string `json:"phase"` // "running" | "done" | "error"
+	Error    string `json:"error,omitempty"`
 }

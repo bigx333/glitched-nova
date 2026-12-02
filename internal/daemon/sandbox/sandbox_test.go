@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2575,5 +2576,317 @@ func TestHostAuthSyncShellSnippetCopiesAuthOnlyWith0600(t *testing.T) {
 		if _, err := os.Stat(skipped); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("expected non-auth/host-config file %s not to be copied (err=%v)", skipped, err)
 		}
+	}
+}
+
+func TestSetupProgressReportingDockerBoatAndBootstrap(t *testing.T) {
+	type progressRec struct {
+		step, label, detail, phase string
+	}
+	collect := func(ctx context.Context) (context.Context, func() []progressRec) {
+		var (
+			mu   sync.Mutex
+			recs []progressRec
+		)
+		pctx := WithProgress(ctx, func(step, label, detail, phase string) {
+			mu.Lock()
+			recs = append(recs, progressRec{step: step, label: label, detail: detail, phase: phase})
+			mu.Unlock()
+		})
+		return pctx, func() []progressRec {
+			mu.Lock()
+			defer mu.Unlock()
+			out := make([]progressRec, len(recs))
+			copy(out, recs)
+			return out
+		}
+	}
+
+	// Nil safety for WithProgress / ReportProgress.
+	ReportProgress(context.Background(), "noop", "Noop", "ignored", "running")
+
+	// 1. Docker EnsureBaseImage (miss -> hit) and Create (404 pull -> start -> done).
+	dir := t.TempDir()
+	novadPath := filepath.Join(dir, "novad-linux-amd64")
+	sqlitePath := filepath.Join(dir, "libSqlitecore-linux-amd64.so")
+	if err := os.WriteFile(novadPath, []byte("NOVAD-PROGRESS"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sqlitePath, []byte("SQLITE-PROGRESS"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fp, err := computeBundleFingerprintFiles(novadPath, sqlitePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedTag := fmt.Sprintf("glitched-nova-sandbox:ubuntu-24.04-%s-amd64-%s", dockerBaseEnvRecipeVersion, fp)
+
+	var (
+		mu          sync.Mutex
+		images      = map[string]bool{}
+		createTries int
+	)
+	dockerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/"+dockerAPIVersion+"/info":
+			_ = json.NewEncoder(w).Encode(map[string]string{"Architecture": "x86_64"})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/"+dockerAPIVersion+"/images/") && strings.HasSuffix(r.URL.Path, "/json"):
+			img := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"+dockerAPIVersion+"/images/"), "/json")
+			mu.Lock()
+			ok := images[img]
+			mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]string{"message": "not found"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"Architecture": "amd64"})
+		case r.Method == http.MethodPost && r.URL.Path == "/"+dockerAPIVersion+"/images/create":
+			from := r.URL.Query().Get("fromImage")
+			tag := r.URL.Query().Get("tag")
+			ref := from
+			if tag != "" {
+				ref = from + ":" + tag
+			}
+			mu.Lock()
+			images[ref] = true
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"status":"Pull complete"}` + "\n"))
+		case r.Method == http.MethodPost && r.URL.Path == "/"+dockerAPIVersion+"/containers/create":
+			var req dockerCreateRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Labels["glitched-nova.builder"] == "true" {
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "ctr_builder"})
+				return
+			}
+			mu.Lock()
+			createTries++
+			try := createTries
+			mu.Unlock()
+			if try == 1 {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]string{"message": "No such image"})
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "ctr_run"})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/start") && strings.Contains(r.URL.Path, "/containers/"):
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/exec"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec_1"})
+		case r.Method == http.MethodPost && r.URL.Path == "/"+dockerAPIVersion+"/exec/exec_1/start":
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet && r.URL.Path == "/"+dockerAPIVersion+"/exec/exec_1/json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Running": false, "ExitCode": 0})
+		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/archive"):
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && r.URL.Path == "/"+dockerAPIVersion+"/commit":
+			mu.Lock()
+			images[expectedTag] = true
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "sha256:committed"})
+		case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/containers/"):
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/"+dockerAPIVersion+"/containers/ctr_run/json":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id": "ctr_run", "Name": "/run", "Platform": "linux",
+				"State":  map[string]any{"Status": "running"},
+				"Config": map[string]any{"Image": "ubuntu:24.04"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer dockerSrv.Close()
+
+	dockerAdapter := &DockerAdapter{SocketPath: dockerSrv.URL, HTTPClient: dockerSrv.Client()}
+
+	// 1a. EnsureBaseImage cache miss.
+	pctx, getRecs := collect(context.Background())
+	if tag, err := dockerAdapter.EnsureBaseImage(pctx, nil, "ubuntu:24.04", novadPath, sqlitePath, fp); err != nil || tag != expectedTag {
+		t.Fatalf("EnsureBaseImage miss: tag=%q err=%v", tag, err)
+	}
+	wantDockerMiss := []progressRec{
+		{step: "base_image", label: "Preparing Docker environment", detail: "Checking cached base image…", phase: "running"},
+		{step: "base_image", label: "Preparing Docker environment", detail: "Pulling ubuntu:24.04…", phase: "running"},
+		{step: "base_image", label: "Preparing Docker environment", detail: "Installing git, Node.js, Claude Code, and Codex…", phase: "running"},
+		{step: "base_image", label: "Preparing Docker environment", detail: "Installing novad daemon…", phase: "running"},
+		{step: "base_image", label: "Preparing Docker environment", detail: "Saving reusable base image…", phase: "running"},
+		{step: "base_image", label: "Preparing Docker environment", detail: "Base image ready", phase: "done"},
+	}
+	if got := getRecs(); !reflect.DeepEqual(got, wantDockerMiss) {
+		t.Fatalf("Docker EnsureBaseImage miss progress mismatch:\ngot:  %+v\nwant: %+v", got, wantDockerMiss)
+	}
+
+	// 1b. EnsureBaseImage cache hit.
+	pctx, getRecs = collect(context.Background())
+	if tag, err := dockerAdapter.EnsureBaseImage(pctx, nil, "ubuntu:24.04", novadPath, sqlitePath, fp); err != nil || tag != expectedTag {
+		t.Fatalf("EnsureBaseImage hit: tag=%q err=%v", tag, err)
+	}
+	wantDockerHit := []progressRec{
+		{step: "base_image", label: "Preparing Docker environment", detail: "Checking cached base image…", phase: "running"},
+		{step: "base_image", label: "Preparing Docker environment", detail: "Reusing cached base image", phase: "done"},
+	}
+	if got := getRecs(); !reflect.DeepEqual(got, wantDockerHit) {
+		t.Fatalf("Docker EnsureBaseImage hit progress mismatch:\ngot:  %+v\nwant: %+v", got, wantDockerHit)
+	}
+
+	// 1c. Docker Create with 404 pull retry.
+	pctx, getRecs = collect(context.Background())
+	if _, err := dockerAdapter.Create(pctx, nil, protocol.SandboxCreateParams{Name: "prog-box", Image: "ubuntu:24.04"}); err != nil {
+		t.Fatalf("Docker Create: %v", err)
+	}
+	wantDockerCreate := []progressRec{
+		{step: "create_sandbox", label: "Starting Docker container", detail: "Creating container…", phase: "running"},
+		{step: "create_sandbox", label: "Starting Docker container", detail: "Pulling ubuntu:24.04…", phase: "running"},
+		{step: "create_sandbox", label: "Starting Docker container", detail: "Starting container…", phase: "running"},
+		{step: "create_sandbox", label: "Starting Docker container", detail: "Container running", phase: "done"},
+	}
+	if got := getRecs(); !reflect.DeepEqual(got, wantDockerCreate) {
+		t.Fatalf("Docker Create progress mismatch:\ngot:  %+v\nwant: %+v", got, wantDockerCreate)
+	}
+
+	// 2. Boat EnsureBaseSnapshot (miss without spurious create_sandbox, then hit) + Boat Create.
+	origBoatPoll := BoatBaseSnapshotPollInterval
+	BoatBaseSnapshotPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { BoatBaseSnapshotPollInterval = origBoatPoll })
+
+	expectedSnap := sanitizeBoatSnapshotName("nova-base-" + fp)
+	var (
+		boatMu    sync.Mutex
+		snapReady bool
+	)
+	boatSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/saved-snapshots":
+			boatMu.Lock()
+			ready := snapReady
+			boatMu.Unlock()
+			snaps := []map[string]any{}
+			if ready {
+				snaps = append(snaps, map[string]any{"name": expectedSnap, "status": "ready"})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "snapshots": snaps})
+		case r.Method == http.MethodPost && r.URL.Path == "/sandboxes":
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":      true,
+				"sandbox": map[string]any{"id": "bx_prog", "name": "prog", "state": "ready", "type": "default"},
+			})
+		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/files"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/commands"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "exitCode": 0})
+		case r.Method == http.MethodPost && r.URL.Path == "/saved-snapshots":
+			boatMu.Lock()
+			snapReady = true
+			boatMu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "snapshot": map[string]any{"name": expectedSnap, "status": "ready"}})
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/sandboxes/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer boatSrv.Close()
+
+	boatAdapter := &BoatAdapter{BaseURL: boatSrv.URL, HTTPClient: boatSrv.Client()}
+	boatCreds := map[string]string{CredAPIKey: "boat_progress_test"}
+
+	pctx, getRecs = collect(context.Background())
+	if snap, err := boatAdapter.EnsureBaseSnapshot(pctx, boatCreds, "default", novadPath, sqlitePath, fp); err != nil || snap != expectedSnap {
+		t.Fatalf("Boat EnsureBaseSnapshot miss: snap=%q err=%v", snap, err)
+	}
+	wantBoatMiss := []progressRec{
+		{step: "base_snapshot", label: "Preparing cloud base snapshot", detail: "Checking saved snapshots…", phase: "running"},
+		{step: "base_snapshot", label: "Preparing cloud base snapshot", detail: "Creating builder VM…", phase: "running"},
+		{step: "base_snapshot", label: "Preparing cloud base snapshot", detail: "Installing novad into snapshot…", phase: "running"},
+		{step: "base_snapshot", label: "Preparing cloud base snapshot", detail: "Saving reusable snapshot…", phase: "running"},
+		{step: "base_snapshot", label: "Preparing cloud base snapshot", detail: "Base snapshot ready", phase: "done"},
+	}
+	if got := getRecs(); !reflect.DeepEqual(got, wantBoatMiss) {
+		t.Fatalf("Boat EnsureBaseSnapshot miss progress mismatch:\ngot:  %+v\nwant: %+v", got, wantBoatMiss)
+	}
+
+	pctx, getRecs = collect(context.Background())
+	if snap, err := boatAdapter.EnsureBaseSnapshot(pctx, boatCreds, "default", novadPath, sqlitePath, fp); err != nil || snap != expectedSnap {
+		t.Fatalf("Boat EnsureBaseSnapshot hit: snap=%q err=%v", snap, err)
+	}
+	wantBoatHit := []progressRec{
+		{step: "base_snapshot", label: "Preparing cloud base snapshot", detail: "Checking saved snapshots…", phase: "running"},
+		{step: "base_snapshot", label: "Preparing cloud base snapshot", detail: "Reusing saved base snapshot", phase: "done"},
+	}
+	if got := getRecs(); !reflect.DeepEqual(got, wantBoatHit) {
+		t.Fatalf("Boat EnsureBaseSnapshot hit progress mismatch:\ngot:  %+v\nwant: %+v", got, wantBoatHit)
+	}
+
+	pctx, getRecs = collect(context.Background())
+	if _, err := boatAdapter.Create(pctx, boatCreds, protocol.SandboxCreateParams{Name: "boat-prog"}); err != nil {
+		t.Fatalf("Boat Create: %v", err)
+	}
+	gotBoatCreate := getRecs()
+	if len(gotBoatCreate) != 2 || gotBoatCreate[0].step != "create_sandbox" || gotBoatCreate[0].detail != "Requesting Boat.dev VM…" || gotBoatCreate[0].phase != "running" || gotBoatCreate[1].step != "create_sandbox" || gotBoatCreate[1].phase != "done" {
+		t.Fatalf("unexpected Boat Create progress: %+v", gotBoatCreate)
+	}
+
+	// 3. BootstrapNovad progress (upload path and cached path).
+	healthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			_ = json.NewEncoder(w).Encode(protocol.HealthStatus{Ready: true})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer healthSrv.Close()
+
+	origBootPoll := BootstrapPollInterval
+	BootstrapPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { BootstrapPollInterval = origBootPoll })
+
+	// 3a. Upload path (probe returns non-zero).
+	fake := &mockBootstrapAdapter{
+		versionMatch: false,
+		endpoint: EndpointInfo{
+			Transport: EndpointDirect,
+			HTTPURL:   healthSrv.URL,
+			WSURL:     httpToWSURL(healthSrv.URL),
+		},
+	}
+	pctx, getRecs = collect(context.Background())
+	if _, err := BootstrapNovad(pctx, fake, nil, protocol.SandboxInstance{ID: "sbx_boot_1", Arch: "amd64"}, novadPath, "tok-secret", DefaultNovadPort); err != nil {
+		t.Fatalf("BootstrapNovad upload: %v", err)
+	}
+	wantBootUpload := []progressRec{
+		{step: "bootstrap_novad", label: "Setting up sandbox daemon", detail: "Checking novad installation…", phase: "running"},
+		{step: "bootstrap_novad", label: "Setting up sandbox daemon", detail: "Uploading novad + SQLite runtime…", phase: "running"},
+		{step: "bootstrap_novad", label: "Setting up sandbox daemon", detail: "Starting novad daemon…", phase: "running"},
+		{step: "bootstrap_novad", label: "Setting up sandbox daemon", detail: "novad started", phase: "done"},
+		{step: "wait_healthz", label: "Waiting for daemon readiness", detail: "Polling /healthz…", phase: "running"},
+		{step: "wait_healthz", label: "Waiting for daemon readiness", detail: "Daemon ready", phase: "done"},
+	}
+	if got := getRecs(); !reflect.DeepEqual(got, wantBootUpload) {
+		t.Fatalf("BootstrapNovad upload progress mismatch:\ngot:  %+v\nwant: %+v", got, wantBootUpload)
+	}
+
+	// 3b. Cached path (probe returns 0).
+	fake.versionMatch = true
+	pctx, getRecs = collect(context.Background())
+	if _, err := BootstrapNovad(pctx, fake, nil, protocol.SandboxInstance{ID: "sbx_boot_1", Arch: "amd64"}, novadPath, "tok-secret", DefaultNovadPort); err != nil {
+		t.Fatalf("BootstrapNovad cached: %v", err)
+	}
+	wantBootCached := []progressRec{
+		{step: "bootstrap_novad", label: "Setting up sandbox daemon", detail: "Checking novad installation…", phase: "running"},
+		{step: "bootstrap_novad", label: "Setting up sandbox daemon", detail: "Reusing pre-installed novad", phase: "running"},
+		{step: "bootstrap_novad", label: "Setting up sandbox daemon", detail: "Starting novad daemon…", phase: "running"},
+		{step: "bootstrap_novad", label: "Setting up sandbox daemon", detail: "novad started", phase: "done"},
+		{step: "wait_healthz", label: "Waiting for daemon readiness", detail: "Polling /healthz…", phase: "running"},
+		{step: "wait_healthz", label: "Waiting for daemon readiness", detail: "Daemon ready", phase: "done"},
+	}
+	if got := getRecs(); !reflect.DeepEqual(got, wantBootCached) {
+		t.Fatalf("BootstrapNovad cached progress mismatch:\ngot:  %+v\nwant: %+v", got, wantBootCached)
 	}
 }

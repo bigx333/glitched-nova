@@ -191,12 +191,28 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		launchID := strings.TrimSpace(p.LaunchID)
+		remoteURL := strings.TrimSpace(p.RemoteURL)
 		if s.isRemoteHost(p.HostID) {
 			hostID := p.HostID
 			p.HostID = ""
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodProjectClone, p)
+			p.LaunchID = ""
+			if launchID != "" {
+				s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", fmt.Sprintf("Cloning %s…", remoteURL), "running", "")
+			}
+			res, perr := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodProjectClone, p)
+			if perr != nil {
+				if launchID != "" {
+					s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", "", "error", perr.Error())
+				}
+				return nil, perr
+			}
+			if launchID != "" {
+				s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", "Repository cloned", "done", "")
+			}
+			return res, nil
 		}
-		if strings.TrimSpace(p.RemoteURL) == "" {
+		if remoteURL == "" {
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "remoteUrl is required", false)
 		}
 		target := strings.TrimSpace(p.TargetDir)
@@ -206,7 +222,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 			if base == "" {
 				base = filepath.Join(s.cfg.DataDir, "clones")
 			}
-			repoName := strings.TrimSuffix(filepath.Base(strings.TrimRight(p.RemoteURL, "/")), ".git")
+			repoName := strings.TrimSuffix(filepath.Base(strings.TrimRight(remoteURL, "/")), ".git")
 			if repoName == "" || repoName == "." {
 				repoName = "repo"
 			}
@@ -216,11 +232,14 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		if p.Branch != "" {
 			args = append(args, "--branch", p.Branch)
 		}
-		args = append(args, p.RemoteURL, target)
+		args = append(args, remoteURL, target)
+		s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", fmt.Sprintf("Cloning %s…", remoteURL), "running", "")
 		if _, _, err := s.git.Run(ctx, "", git.PriorityInteractive, nil, args...); err != nil {
+			s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", "", "error", err.Error())
 			return nil, err
 		}
 		checkout, _ := s.git.CheckoutIdentity(ctx, target)
+		s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", "Repository cloned", "done", "")
 		return protocol.ProjectCloneResult{Path: target, Checkout: checkout}, nil
 
 	case protocol.MethodProjectSetupGet:
@@ -677,17 +696,26 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			switch p.WorktreeMode {
 			case "worktree":
 				if s.worktrees == nil {
+					s.emitSetupProgress(p.LaunchID, "create_worktree", "Creating git worktree", "", "error", "worktree manager unavailable")
 					return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "worktree manager unavailable", false)
 				}
+				branch := firstString(p.BaseBranch, proj.DefaultBranch)
+				wtDetail := "Preparing worktree…"
+				if branch != "" {
+					wtDetail = fmt.Sprintf("Branch %s…", branch)
+				}
+				s.emitSetupProgress(p.LaunchID, "create_worktree", "Creating git worktree", wtDetail, "running", "")
 				wt, werr := s.worktrees.Ensure(ctx, git.EnsureWorktreeParams{
 					RepoPath:   proj.RootPath,
 					ProjectID:  proj.ID,
 					Name:       p.Title,
-					BaseBranch: firstString(p.BaseBranch, proj.DefaultBranch),
+					BaseBranch: branch,
 				})
 				if werr != nil {
+					s.emitSetupProgress(p.LaunchID, "create_worktree", "Creating git worktree", "", "error", werr.Error())
 					return nil, protocol.NewRPCError(protocol.ErrCodeGitError, fmt.Sprintf("failed to create worktree: %v", werr), false)
 				}
+				s.emitSetupProgress(p.LaunchID, "create_worktree", "Creating git worktree", "Worktree ready", "done", "")
 				p.WorktreePath = wt.Path
 				p.BaseBranch = wt.Branch
 				createdWT = &wt
@@ -729,14 +757,21 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 		}
 
+		threadStepLabel := "Starting thread"
+		if p.Kind == protocol.ThreadKindCaptain {
+			threadStepLabel = "Starting Captain"
+		}
+		s.emitSetupProgress(p.LaunchID, "create_thread", threadStepLabel, "Creating thread…", "running", "")
 		th, err := s.store.CreateThread(ctx, p)
 		if err != nil {
+			s.emitSetupProgress(p.LaunchID, "create_thread", threadStepLabel, "", "error", err.Error())
 			return nil, err
 		}
 		if createdWT != nil {
 			createdWT.ThreadID = th.ID
 			savedWT, werr := s.store.UpsertWorktree(ctx, *createdWT)
 			if werr != nil {
+				s.emitSetupProgress(p.LaunchID, "create_thread", threadStepLabel, "", "error", werr.Error())
 				return nil, werr
 			}
 			_ = s.store.UpdateThreadWorktree(ctx, th.ID, savedWT.Path, "worktree", savedWT.Branch)
@@ -772,6 +807,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				th = fresh
 			}
 		}
+		s.emitSetupProgress(p.LaunchID, "create_thread", threadStepLabel, "Thread ready", "done", "")
 		return th, nil
 
 	case protocol.MethodThreadUpdate:
@@ -1748,17 +1784,26 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			switch p.WorktreeMode {
 			case "worktree":
 				if s.worktrees == nil {
+					s.emitSetupProgress(p.LaunchID, "create_worktree", "Creating git worktree", "", "error", "worktree manager unavailable")
 					return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "worktree manager unavailable", false)
 				}
+				branch := firstString(p.Branch, proj.DefaultBranch)
+				wtDetail := "Preparing worktree…"
+				if branch != "" {
+					wtDetail = fmt.Sprintf("Branch %s…", branch)
+				}
+				s.emitSetupProgress(p.LaunchID, "create_worktree", "Creating git worktree", wtDetail, "running", "")
 				wt, werr := s.worktrees.Ensure(ctx, git.EnsureWorktreeParams{
 					RepoPath:   proj.RootPath,
 					ProjectID:  proj.ID,
 					Name:       firstString(p.Title, proj.Name+"-captain"),
-					BaseBranch: firstString(p.Branch, proj.DefaultBranch),
+					BaseBranch: branch,
 				})
 				if werr != nil {
+					s.emitSetupProgress(p.LaunchID, "create_worktree", "Creating git worktree", "", "error", werr.Error())
 					return nil, protocol.NewRPCError(protocol.ErrCodeGitError, fmt.Sprintf("failed to create worktree: %v", werr), false)
 				}
+				s.emitSetupProgress(p.LaunchID, "create_worktree", "Creating git worktree", "Worktree ready", "done", "")
 				p.WorktreePath = wt.Path
 				p.Branch = wt.Branch
 				createdWT = &wt
@@ -1797,14 +1842,17 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			}
 		}
 
+		s.emitSetupProgress(p.LaunchID, "create_thread", "Starting Captain", "Creating Captain…", "running", "")
 		c, err := s.store.CreateCaptain(ctx, p)
 		if err != nil {
+			s.emitSetupProgress(p.LaunchID, "create_thread", "Starting Captain", "", "error", err.Error())
 			return nil, err
 		}
 		if createdWT != nil {
 			createdWT.ThreadID = c.ID
 			savedWT, werr := s.store.UpsertWorktree(ctx, *createdWT)
 			if werr != nil {
+				s.emitSetupProgress(p.LaunchID, "create_thread", "Starting Captain", "", "error", werr.Error())
 				return nil, werr
 			}
 			_ = s.store.UpdateThreadWorktree(ctx, c.ID, savedWT.Path, "worktree", savedWT.Branch)
@@ -1817,6 +1865,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			})
 		}
 		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintInsert, c.ID, protocol.HintScopes{ProjectID: c.ProjectID, ThreadID: c.ID})
+		s.emitSetupProgress(p.LaunchID, "create_thread", "Starting Captain", "Captain ready", "done", "")
 
 		if p.AutoStart && s.engine != nil && !s.shutting.Load() {
 			captain := c

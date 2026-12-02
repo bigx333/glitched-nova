@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -1786,4 +1787,140 @@ func TestServer_EstablishedCaptainFailurePreservedWithLastError(t *testing.T) {
 	if manualErr.Status != protocol.ThreadStatusError || !strings.Contains(manualErr.LastError, "manual-missing-provider") {
 		t.Fatalf("expected manual captain preserved with LastError, got %+v", manualErr)
 	}
+}
+
+func TestServer_SetupProgressEventsForThreadCaptainAndClone(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	srv := startTestServer(t)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+
+	repoDir := initTempGitRepo(t)
+	proj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:          "ProgressProj",
+		RootPath:      repoDir,
+		DefaultBranch: "main",
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate: %v", err)
+	}
+
+	evStream, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{})
+	if err != nil {
+		t.Fatalf("SubscribeEvents: %v", err)
+	}
+	defer func() { _ = evStream.Cancel() }()
+
+	subDeadline := time.Now().Add(2 * time.Second)
+	for srv.Engine().Hub().SubscriberCount() == 0 && time.Now().Before(subDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	var (
+		mu       sync.Mutex
+		byLaunch = map[string][]protocol.SetupProgressDelta{}
+	)
+	streamCtx, streamCancel := context.WithCancel(ctx)
+	streamDone := make(chan struct{})
+	go func() {
+		defer close(streamDone)
+		for {
+			var ev protocol.RealtimeEvent
+			ok, _ := evStream.NextContext(streamCtx, &ev)
+			if !ok {
+				return
+			}
+			if ev.Delta != nil && ev.Delta.Kind == protocol.DeltaSetupProgress && ev.Delta.SetupProgress != nil {
+				sp := *ev.Delta.SetupProgress
+				mu.Lock()
+				byLaunch[sp.LaunchID] = append(byLaunch[sp.LaunchID], sp)
+				mu.Unlock()
+			}
+		}
+	}()
+
+	waitForCount := func(launchID string, want int) []protocol.SetupProgressDelta {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			got := append([]protocol.SetupProgressDelta(nil), byLaunch[launchID]...)
+			mu.Unlock()
+			if len(got) >= want {
+				return got
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		mu.Lock()
+		got := append([]protocol.SetupProgressDelta(nil), byLaunch[launchID]...)
+		mu.Unlock()
+		t.Fatalf("timed out waiting for %d setup progress events for %q, got %d: %+v", want, launchID, len(got), got)
+		return nil
+	}
+
+	// 1. ThreadCreate with worktree emits create_worktree (running -> done) then create_thread (running -> done).
+	const threadLaunch = "pending-thread-wt-1"
+	if _, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID:    proj.ID,
+		Title:        "Worktree Progress Thread",
+		WorktreeMode: "worktree",
+		BaseBranch:   "main",
+		LaunchID:     threadLaunch,
+	}); err != nil {
+		t.Fatalf("ThreadCreate worktree: %v", err)
+	}
+	thEvents := waitForCount(threadLaunch, 4)
+	wantThread := [][2]string{
+		{"create_worktree", "running"},
+		{"create_worktree", "done"},
+		{"create_thread", "running"},
+		{"create_thread", "done"},
+	}
+	for i, w := range wantThread {
+		if thEvents[i].Step != w[0] || thEvents[i].Phase != w[1] || thEvents[i].LaunchID != threadLaunch {
+			t.Fatalf("thread progress[%d] = %+v, want step=%q phase=%q launchId=%q", i, thEvents[i], w[0], w[1], threadLaunch)
+		}
+	}
+
+	// 2. CaptainCreate with worktree emits create_worktree (running -> done) then create_thread ("Starting Captain", running -> done).
+	const captainLaunch = "pending-captain-wt-1"
+	if _, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		ProjectID:    proj.ID,
+		Title:        "Worktree Progress Captain",
+		WorktreeMode: "worktree",
+		Branch:       "main",
+		AutoStart:    false,
+		LaunchID:     captainLaunch,
+	}); err != nil {
+		t.Fatalf("CaptainCreate worktree: %v", err)
+	}
+	capEvents := waitForCount(captainLaunch, 4)
+	for i, w := range wantThread {
+		if capEvents[i].Step != w[0] || capEvents[i].Phase != w[1] || capEvents[i].LaunchID != captainLaunch {
+			t.Fatalf("captain progress[%d] = %+v, want step=%q phase=%q launchId=%q", i, capEvents[i], w[0], w[1], captainLaunch)
+		}
+	}
+	if capEvents[2].Label != "Starting Captain" || capEvents[3].Label != "Starting Captain" {
+		t.Fatalf("expected Starting Captain label, got %+v", capEvents[2:4])
+	}
+
+	// 3. ProjectClone emits clone_repo (running -> done).
+	const cloneLaunch = "pending-clone-1"
+	cloneTarget := filepath.Join(t.TempDir(), "cloned-repo")
+	if _, err := cli.ProjectClone(ctx, protocol.ProjectCloneParams{
+		RemoteURL: repoDir,
+		TargetDir: cloneTarget,
+		LaunchID:  cloneLaunch,
+	}); err != nil {
+		t.Fatalf("ProjectClone: %v", err)
+	}
+	cloneEvents := waitForCount(cloneLaunch, 2)
+	if cloneEvents[0].Step != "clone_repo" || cloneEvents[0].Phase != "running" ||
+		cloneEvents[1].Step != "clone_repo" || cloneEvents[1].Phase != "done" {
+		t.Fatalf("unexpected clone progress events: %+v", cloneEvents)
+	}
+
+	streamCancel()
+	<-streamDone
 }
