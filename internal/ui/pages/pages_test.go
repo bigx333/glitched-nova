@@ -2722,3 +2722,41 @@ func TestManagedSandboxesOnlyConfiguredProvidersInNewForm(t *testing.T) {
 		t.Fatalf("expected first configured provider Daytona, got %q", gotProv)
 	}
 }
+
+func TestSettingsProjectsAddProjectModalAndCloneTargetBrowse(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	pg := newTestPages()
+	pg.OnBrowseFolder = func(cb func(path string)) {
+		cb("/Users/dev/PickedCloneDir")
+	}
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 1200)
+
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
+	tt.Frame()
+
+	// 1. "+ Add Project" button in Settings -> Projects opens unified AddProjectModal.
+	if err := tt.Click("+ Add Project"); err != nil {
+		t.Fatalf("click + Add Project in Settings -> Projects: %v", err)
+	}
+	tt.Frame()
+	if !st.AddProjectModal.Open || st.AddProjectModal.OnCreated == nil {
+		t.Fatalf("expected AddProjectModal opened from Settings -> Projects, got %+v", st.AddProjectModal)
+	}
+	st.CloseAddProjectModal()
+	tt.Frame()
+
+	// 2. Switching to Clone Git URL mode on Local Mac shows "Browse…" next to Clone target folder.
+	pg.Settings.NewProjectMode = 1
+	tt.Frame()
+	if err := tt.Click("Browse…"); err != nil {
+		t.Fatalf("click Browse… next to Clone target folder: %v", err)
+	}
+	tt.Frame()
+	if pg.Settings.CloneTargetDir != "/Users/dev/PickedCloneDir" {
+		t.Fatalf("expected CloneTargetDir updated via Browse…, got %q", pg.Settings.CloneTargetDir)
+	}
+}

@@ -160,10 +160,6 @@ func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cf
 
 		// Row 2: Exact reused Host, Project (+ Add project…), Run on, and Branch pills
 		renderHomeControlBar(c, st, cs, keyPrefix)
-
-		if cs.ShowAddProjectStrip {
-			renderHomeAddProjectStrip(c, st, cs, keyPrefix)
-		}
 	})
 
 	if cfg != nil {

@@ -157,6 +157,7 @@ func RootView(c *ui.Context, st *state.AppState, routes RouteRenderer) ui.Elemen
 		// 3. Global Overlays
 		CommandPalette(c, st)
 		NewCaptainDialog(c, st)
+		AddProjectDialog(c, st)
 		GlobalModal(c, st)
 		ToastStack(c, st)
 	})

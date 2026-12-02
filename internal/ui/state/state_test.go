@@ -1774,3 +1774,104 @@ func TestFormatRelativeAgoAttentionAndVisualArtifactHelpers(t *testing.T) {
 		t.Fatalf("unexpected PanePreview tab: %+v", tab)
 	}
 }
+
+func TestAddProjectModalStateAndFindExistingProject(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "Local Mac", Kind: protocol.HostKindLocal, IsLocal: true},
+		{ID: "vps-1", Name: "prod-vps", Kind: protocol.HostKindMachine},
+	}
+
+	// OpenAddProjectModal populates fields and increments OpenSeq.
+	called := false
+	st.OpenAddProjectModal("vps-1", "GitHub", func(p protocol.Project) {
+		called = true
+	})
+	if !st.AddProjectModal.Open || st.AddProjectModal.HostID != "vps-1" || st.AddProjectModal.InitialTab != "github" || st.AddProjectModal.OpenSeq != 1 || st.AddProjectModal.OnCreated == nil {
+		t.Fatalf("unexpected AddProjectModal state after Open: %+v", st.AddProjectModal)
+	}
+	st.AddProjectModal.OnCreated(protocol.Project{ID: "p1"})
+	if !called {
+		t.Fatal("expected OnCreated callback to be invoked")
+	}
+
+	// CloseAddProjectModal resets fields but preserves OpenSeq.
+	st.CloseAddProjectModal()
+	if st.AddProjectModal.Open || st.AddProjectModal.HostID != "" || st.AddProjectModal.InitialTab != "" || st.AddProjectModal.OnCreated != nil || st.AddProjectModal.OpenSeq != 1 {
+		t.Fatalf("unexpected AddProjectModal state after Close: %+v", st.AddProjectModal)
+	}
+
+	// ResetForHubSwitch closes AddProjectModal cleanly.
+	st.OpenAddProjectModal("cloud:boat", "url", func(protocol.Project) {})
+	if st.AddProjectModal.OpenSeq != 2 {
+		t.Fatalf("expected OpenSeq=2 on reopen, got %d", st.AddProjectModal.OpenSeq)
+	}
+	st.ResetForHubSwitch()
+	if st.AddProjectModal.Open || st.AddProjectModal.OnCreated != nil {
+		t.Fatalf("expected ResetForHubSwitch to close AddProjectModal, got %+v", st.AddProjectModal)
+	}
+
+	// NormalizeRepoRef across URL, SSH, remote:, shorthand, and local-only inputs.
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"Owner/Repo", "owner/repo"},
+		{"remote:Owner/Repo.git", "owner/repo"},
+		{"https://github.com/Owner/Repo.git", "owner/repo"},
+		{"http://github.com/Owner/Repo/", "owner/repo"},
+		{"ssh://git@github.com/Owner/Repo.git", "owner/repo"},
+		{"git@github.com:Owner/Repo.git", "owner/repo"},
+		{"root:deadbeef", ""},
+		{"gitdir:/tmp/foo", ""},
+		{"/Users/dev/my-repo", ""},
+		{"~/Projects/my-repo", ""},
+	}
+	for _, tc := range cases {
+		if got := state.NormalizeRepoRef(tc.in); got != tc.want {
+			t.Errorf("NormalizeRepoRef(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// FindExistingProject matches cleaned path, RepoIdentity, and Repos[] within host scope.
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "Local Mac", Kind: protocol.HostKindLocal, IsLocal: true},
+		{ID: "vps-1", Name: "prod-vps", Kind: protocol.HostKindMachine},
+	}
+	st.UpsertProject(protocol.Project{
+		ID:           "p-local",
+		Name:         "nova",
+		RootPath:     "/Users/dev/nova/",
+		RepoIdentity: "remote:acme/nova",
+	})
+	st.UpsertProject(protocol.Project{
+		ID:       "p-remote",
+		HostID:   "vps-1",
+		Name:     "nova-vps",
+		RootPath: "/srv/repos/nova",
+		Repos: []protocol.ProjectRepo{
+			{RemoteURL: "git@github.com:acme/nova.git", LocalPath: "/srv/repos/nova"},
+		},
+	})
+	st.UpsertProject(protocol.Project{
+		ID:           "p-cloud",
+		Name:         "cloud-api",
+		RepoIdentity: "https://github.com/acme/cloud-api.git",
+	})
+
+	if got, ok := st.FindExistingProject("", "/Users/dev/nova", ""); !ok || got.ID != "p-local" {
+		t.Fatalf("expected local path match p-local, got ok=%v proj=%+v", ok, got)
+	}
+	if got, ok := st.FindExistingProject("local", "", "https://github.com/Acme/Nova.git"); !ok || got.ID != "p-local" {
+		t.Fatalf("expected local repoRef match p-local, got ok=%v proj=%+v", ok, got)
+	}
+	if got, ok := st.FindExistingProject("vps-1", "", "acme/nova"); !ok || got.ID != "p-remote" {
+		t.Fatalf("expected remote repoRef match p-remote, got ok=%v proj=%+v", ok, got)
+	}
+	if _, ok := st.FindExistingProject("vps-1", "/Users/dev/nova", ""); ok {
+		t.Fatal("expected local path NOT to match remote host scope")
+	}
+	if got, ok := st.FindExistingProject("cloud:boat", "", "acme/cloud-api"); !ok || got.ID != "p-cloud" {
+		t.Fatalf("expected cloud repoRef match p-cloud, got ok=%v proj=%+v", ok, got)
+	}
+}

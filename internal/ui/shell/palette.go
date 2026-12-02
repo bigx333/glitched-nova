@@ -296,6 +296,10 @@ func buildPaletteItems(st *state.AppState) []paletteItem {
 				Run: func() { st.OpenNewCaptainModal() },
 			},
 			{
+				ID: "act-add-project", Category: "Actions", Title: "Add Project", Subtitle: "Search GitHub, pick a folder, or clone a repo", Icon: "folder.badge.plus",
+				Run: func() { st.OpenAddProjectModal("", "", nil) },
+			},
+			{
 				ID: "act-new-tab", Category: "Actions", Title: "New Window Tab", Icon: "plus", Shortcut: "⌘T",
 				Run: func() { st.NewTab(state.Route{Kind: state.RouteNew}) },
 			},

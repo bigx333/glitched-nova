@@ -541,6 +541,10 @@ func AppSidebar(c *ui.Context, st *state.AppState) ui.Element {
 						}
 						persistShellLayoutPrefs(st)
 					}
+					m.Separator()
+					if m.Item("Add project…").Chosen() {
+						st.OpenAddProjectModal("", "", nil)
+					}
 				}, ui.PopoverMenuButtonOptions{
 					At:   ui.AnchorBottomEnd,
 					Self: ui.AnchorTopEnd,
@@ -1160,6 +1164,9 @@ func renderSidebarThreads(c *ui.Context, st *state.AppState, act *sidebarActivit
 		ui.Column(c).FillWidth().Padding(16, 10).Gap(6).Children(func() {
 			ui.Text(c, msg).FontSize(12).TextColor(p.TextMuted)
 			ui.Text(c, "Press ⌘N to start a conversation.").FontSize(11.5).TextColor(p.TextFaint)
+			if st.Sidebar.ThreadGrouping == state.GroupProjects && filter == "" {
+				renderSidebarAddProjectButton(c, st)
+			}
 		})
 		return
 	}
@@ -1217,6 +1224,34 @@ func renderThreadsByProject(c *ui.Context, st *state.AppState, act *sidebarActiv
 	if scratch := byProj[""]; len(scratch) > 0 {
 		renderThreadGroup(c, st, act, "proj-none", "Scratch", scratch)
 	}
+	renderSidebarAddProjectButton(c, st)
+}
+
+func renderSidebarAddProjectButton(c *ui.Context, st *state.AppState) {
+	p := theme.Current(c)
+	addBtn := ui.ButtonBase(c.Key("sb-add-project-btn")).
+		FillWidth().
+		Height(26).
+		Padding(0, 8).
+		Margin(4, 0, 0, 0).
+		Radius(theme.SidebarRowRadius).
+		AlignItems(ui.Center).
+		Gap(6).
+		Cursor(ui.CursorPointer).
+		Transition(theme.HoverFade).
+		Label("+ Add project")
+	fg := p.TextMuted
+	if addBtn.Hovered() {
+		addBtn.Background(p.SurfaceHover)
+		fg = p.Text
+	}
+	addBtn.OnClick(func() {
+		st.OpenAddProjectModal("", "", nil)
+	})
+	addBtn.Children(func() {
+		theme.Icon(c, "folder.badge.plus", 12, fg)
+		ui.Text(c, "+ Add project").FontSize(12).FontWeight(450).TextColor(fg).SingleLine()
+	})
 }
 
 // DragSidebarThread is the typed drag payload for moving a thread between

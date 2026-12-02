@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -159,6 +160,15 @@ type ModalState struct {
 	OnConfirm    func()
 }
 
+// AddProjectModalState tracks the unified global Add Project modal overlay.
+type AddProjectModalState struct {
+	Open       bool
+	HostID     string
+	InitialTab string // "", "github", "folder", "url"
+	OnCreated  func(proj protocol.Project)
+	OpenSeq    uint64
+}
+
 // LaunchStepStatus tracks the lifecycle state of a single setup step during an
 // asynchronous thread or Captain launch.
 type LaunchStepStatus string
@@ -241,6 +251,7 @@ type AppState struct {
 	// Global Overlays & Connection State
 	CommandPalette      CommandPaletteState
 	ShowNewCaptainModal bool
+	AddProjectModal     AddProjectModalState
 	Toasts              []Toast
 	Connection          ConnectionStatus
 	ConnectionError     string
@@ -317,6 +328,7 @@ type AppState struct {
 	OnTerminalExit func(protocol.TerminalExitDelta)
 	OnGitChange    func(protocol.GitChangeDelta)
 	OnFSChange     func(protocol.FSChangeDelta)
+	OnBrowseFolder func(cb func(path string))
 }
 
 // NewAppState creates a ready-to-render AppState with sensible Nova defaults.
@@ -1050,6 +1062,136 @@ func (s *AppState) UpsertProject(p protocol.Project) {
 	s.Projects = append(s.Projects, p)
 }
 
+// NormalizeRepoRef normalizes a GitHub repository reference, Git URL, or
+// RepoIdentity into a canonical lowercased "owner/repo" (or host-stripped repo
+// path) for duplicate detection. Returns "" for local-only identities such as
+// "root:..." or "gitdir:..." and filesystem paths.
+func NormalizeRepoRef(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "root:") || strings.HasPrefix(lower, "gitdir:") {
+		return ""
+	}
+	if strings.HasPrefix(lower, "remote:") {
+		s = strings.TrimSpace(s[len("remote:"):])
+	}
+	if s == "" || strings.HasPrefix(s, "/") || strings.HasPrefix(s, ".") || strings.HasPrefix(s, "~") {
+		return ""
+	}
+	if idx := strings.Index(s, "://"); idx >= 0 {
+		rest := s[idx+3:]
+		if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+			s = rest[slash+1:]
+		} else {
+			return ""
+		}
+	} else if strings.Contains(s, "@") && strings.Contains(s, ":") {
+		if colon := strings.IndexByte(s, ':'); colon >= 0 {
+			s = s[colon+1:]
+		}
+	}
+	if q := strings.IndexAny(s, "?#"); q >= 0 {
+		s = s[:q]
+	}
+	s = strings.Trim(s, "/")
+	s = strings.TrimSuffix(s, ".git")
+	s = strings.Trim(s, "/")
+	if s == "" || strings.ContainsAny(s, " \t\n\r\\") {
+		return ""
+	}
+	parts := strings.Split(s, "/")
+	if len(parts) >= 3 && strings.Contains(parts[0], ".") {
+		parts = parts[1:]
+	}
+	if len(parts) < 2 {
+		return ""
+	}
+	for _, p := range parts {
+		if p == "" || p == "." || p == ".." {
+			return ""
+		}
+	}
+	return strings.ToLower(strings.Join(parts, "/"))
+}
+
+// FindExistingProject checks s.Projects on the matching host scope (normalizing
+// local/empty host, cleaned path, and normalized owner/repo from RepoIdentity
+// or linked repo URLs) for instant duplicate detection.
+func (s *AppState) FindExistingProject(hostID, rootPath, repoRef string) (protocol.Project, bool) {
+	if s == nil {
+		return protocol.Project{}, false
+	}
+	cleanPath := ""
+	if trimmedPath := strings.TrimSpace(rootPath); trimmedPath != "" {
+		cleanPath = filepath.Clean(trimmedPath)
+	}
+	normRef := NormalizeRepoRef(repoRef)
+	if cleanPath == "" && normRef == "" {
+		return protocol.Project{}, false
+	}
+
+	isCloud := s.IsCloudProviderHost(hostID)
+	isRemote := s.IsRemoteHost(hostID) && !isCloud
+	trimmedHost := strings.TrimSpace(hostID)
+
+	matchesHost := func(pr protocol.Project) bool {
+		switch {
+		case isCloud:
+			return !s.IsRemoteHost(pr.HostID)
+		case isRemote:
+			return strings.TrimSpace(pr.HostID) == trimmedHost
+		default:
+			return !s.IsRemoteHost(pr.HostID)
+		}
+	}
+
+	matchesProject := func(pr protocol.Project) bool {
+		if cleanPath != "" {
+			if prPath := strings.TrimSpace(pr.RootPath); prPath != "" && filepath.Clean(prPath) == cleanPath {
+				return true
+			}
+			for _, r := range pr.Repos {
+				if rp := strings.TrimSpace(r.LocalPath); rp != "" && filepath.Clean(rp) == cleanPath {
+					return true
+				}
+			}
+		}
+		if normRef != "" {
+			if NormalizeRepoRef(pr.RepoIdentity) == normRef {
+				return true
+			}
+			for _, r := range pr.Repos {
+				if NormalizeRepoRef(r.RepoFullName) == normRef || NormalizeRepoRef(r.RemoteURL) == normRef {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	var fallback *protocol.Project
+	for i := range s.Projects {
+		pr := s.Projects[i]
+		if !matchesHost(pr) || !matchesProject(pr) {
+			continue
+		}
+		if isCloud || strings.TrimSpace(pr.RootPath) != "" {
+			return pr, true
+		}
+		if fallback == nil {
+			pCopy := pr
+			fallback = &pCopy
+		}
+	}
+	if fallback != nil {
+		return *fallback, true
+	}
+	return protocol.Project{}, false
+}
+
 // ProjectsForHost returns cached projects belonging to hostID.
 // For on-demand Cloud provider hosts, returns all hub/local projects (both
 // local checkouts and Cloud Git-URL projects). For local hosts, returns only
@@ -1153,6 +1295,29 @@ func (s *AppState) CloseNewCaptainModal() {
 		return
 	}
 	s.ShowNewCaptainModal = false
+}
+
+// OpenAddProjectModal opens the global unified Add Project dialog targeting
+// hostID and optional initialTab ("", "github", "folder", "url").
+func (s *AppState) OpenAddProjectModal(hostID, initialTab string, onCreated func(protocol.Project)) {
+	if s == nil {
+		return
+	}
+	s.AddProjectModal.OpenSeq++
+	s.AddProjectModal.Open = true
+	s.AddProjectModal.HostID = strings.TrimSpace(hostID)
+	s.AddProjectModal.InitialTab = strings.ToLower(strings.TrimSpace(initialTab))
+	s.AddProjectModal.OnCreated = onCreated
+}
+
+// CloseAddProjectModal closes the global unified Add Project dialog and clears
+// transient invocation fields while preserving the monotonic OpenSeq counter.
+func (s *AppState) CloseAddProjectModal() {
+	if s == nil {
+		return
+	}
+	seq := s.AddProjectModal.OpenSeq
+	s.AddProjectModal = AddProjectModalState{OpenSeq: seq}
 }
 
 // PushToast adds a toast to the bottom-right stack (keeping up to 5 visible).

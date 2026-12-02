@@ -332,7 +332,8 @@ func TestHomeViewEmptyProjectPickerModelAndSubmit(t *testing.T) {
 	lightImg := tt.Image()
 	assertValidRGBA(t, lightImg)
 
-	// Add a project via the folded "+ Add project…" option inside the Project picker.
+	// Add a project via the folded "+ Add project…" option inside the Project picker,
+	// which opens the unified global Add Project modal and selects the created project via OnCreated.
 	if err := tt.Click("Project: No project (Scratch)"); err != nil {
 		t.Fatalf("click Project picker failed: %v", err)
 	}
@@ -340,17 +341,20 @@ func TestHomeViewEmptyProjectPickerModelAndSubmit(t *testing.T) {
 		t.Fatalf("choose + Add project… failed: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("Repository path"); err != nil {
-		t.Fatalf("focus Repository path failed: %v", err)
+	if !st.AddProjectModal.Open || st.AddProjectModal.HostID != "" || st.AddProjectModal.OnCreated == nil {
+		t.Fatalf("expected AddProjectModal open for local host with OnCreated callback, got %+v", st.AddProjectModal)
 	}
-	tt.Type("/Users/dev/nova")
+	createdProj := protocol.Project{ID: "proj-nova", Name: "nova", RootPath: "/Users/dev/nova", DefaultBranch: "main"}
+	st.UpsertProject(createdProj)
+	onCreated := st.AddProjectModal.OnCreated
+	st.CloseAddProjectModal()
+	onCreated(createdProj)
 	tt.Frame()
-	if err := tt.Click("Add project"); err != nil {
-		t.Fatalf("click Add project failed: %v", err)
+	if len(st.Projects) != 1 || st.Projects[0].RootPath != "/Users/dev/nova" {
+		t.Fatalf("expected 1 project for /Users/dev/nova, got state=%+v", st.Projects)
 	}
-	tt.Frame()
-	if len(st.Projects) != 1 || len(mb.createdProjects) != 1 || mb.createdProjects[0].RootPath != "/Users/dev/nova" {
-		t.Fatalf("expected 1 created project for /Users/dev/nova, got state=%d backend=%+v", len(st.Projects), mb.createdProjects)
+	if _, ok := tt.Find("Project: nova"); !ok {
+		t.Fatalf("expected created project selected ('Project: nova'); texts=%q", tt.Texts())
 	}
 
 	// 2. Open two-pane ModelPicker, switch lab family to OpenAI, and pick GPT-5.3 Codex.
@@ -1395,11 +1399,8 @@ func TestHomeViewScratchHidesRunOnBranchExistingWorktreesAndCreateError(t *testi
 		t.Fatalf("expected Scratch workspace label when ProjectID is empty; texts=%q", tt.Texts())
 	}
 
-	// 2. "+ Add project…" inside ProjectSelect toggles the compact inline Add project panel,
-	// whose Browse… button invokes OnAddProjectFolder and creates the project.
-	thread.OnAddProjectFolder = func(cb func(path string)) {
-		cb("/tmp/demo-repo")
-	}
+	// 2. "+ Add project…" inside ProjectSelect opens the unified Add Project modal
+	// and its OnCreated callback selects the new project in HomeView.
 	if err := tt.Click("Project: No project (Scratch)"); err != nil {
 		t.Fatalf("click ProjectSelect failed: %v", err)
 	}
@@ -1407,13 +1408,15 @@ func TestHomeViewScratchHidesRunOnBranchExistingWorktreesAndCreateError(t *testi
 		t.Fatalf("choose + Add project… failed: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("Browse…"); err != nil {
-		t.Fatalf("click Browse… in inline Add project panel failed: %v", err)
+	if !st.AddProjectModal.Open || st.AddProjectModal.HostID != "" || st.AddProjectModal.OnCreated == nil {
+		t.Fatalf("expected AddProjectModal opened for local host, got %+v", st.AddProjectModal)
 	}
+	demoProj := protocol.Project{ID: "proj-created", Name: "demo-repo", RootPath: "/tmp/demo-repo", DefaultBranch: "main"}
+	st.UpsertProject(demoProj)
+	cb := st.AddProjectModal.OnCreated
+	st.CloseAddProjectModal()
+	cb(demoProj)
 	tt.Frame()
-	if len(mb.createdProjects) != 1 || mb.createdProjects[0].RootPath != "/tmp/demo-repo" {
-		t.Fatalf("expected CreateProject for /tmp/demo-repo, got %+v", mb.createdProjects)
-	}
 	if len(st.Projects) != 1 || st.Projects[0].ID != "proj-created" {
 		t.Fatalf("expected project upserted into st.Projects, got %+v", st.Projects)
 	}
@@ -1652,6 +1655,32 @@ func TestComposerFooterProjectWorktreeMenuAndUpdateThread(t *testing.T) {
 	}
 	if !foundErr {
 		t.Fatalf("expected ToastError with branch checkout failed, got %+v", st.Toasts)
+	}
+
+	// 5. "+ Add project…" in Composer footer opens AddProjectModal and OnCreated attaches thread.
+	mb.updateThreadErr = nil
+	tt.Frame()
+	if err := tt.Click("Workspace Scratch workspace"); err != nil {
+		t.Fatalf("click footer chip for add-project test failed: %v", err)
+	}
+	if err := tt.ChooseMenuItem("+ Add project…"); err != nil {
+		t.Fatalf("choose + Add project… in composer footer failed: %v", err)
+	}
+	tt.Frame()
+	if !st.AddProjectModal.Open || st.AddProjectModal.OnCreated == nil {
+		t.Fatalf("expected AddProjectModal opened from Composer footer, got %+v", st.AddProjectModal)
+	}
+	newProj := protocol.Project{ID: "proj-new", Name: "new-repo", RootPath: "/tmp/new-repo", DefaultBranch: "main"}
+	st.UpsertProject(newProj)
+	onCreated := st.AddProjectModal.OnCreated
+	st.CloseAddProjectModal()
+	onCreated(newProj)
+	if len(mb.updatedThreads) != 5 {
+		t.Fatalf("expected UpdateThread called via AddProjectModal OnCreated, got %d calls", len(mb.updatedThreads))
+	}
+	u3 := mb.updatedThreads[4]
+	if u3.ProjectID == nil || *u3.ProjectID != "proj-new" || u3.WorktreeMode == nil || *u3.WorktreeMode != "worktree" {
+		t.Fatalf("unexpected UpdateThread params from AddProjectModal OnCreated: %+v", u3)
 	}
 }
 
@@ -1956,7 +1985,7 @@ func TestHomeRemoteHubProjectPathAndCloneNoFinder(t *testing.T) {
 		t.Fatalf("did not expect local macOS welcome card on remote VPS hub")
 	}
 
-	// 2. Open ProjectSelect -> "+ Add project on prod-vps…" must open inline strip and NEVER invoke OnAddProjectFolder.
+	// 2. Open ProjectSelect -> "+ Add project on prod-vps…" opens AddProjectModal and NEVER invokes OnAddProjectFolder.
 	if err := ht.Click("Project: No project (Scratch)"); err != nil {
 		t.Fatalf("click Project selector: %v", err)
 	}
@@ -1967,56 +1996,22 @@ func TestHomeRemoteHubProjectPathAndCloneNoFinder(t *testing.T) {
 	if finderCalled {
 		t.Fatalf("OnAddProjectFolder must NOT be called when connected to a remote VPS hub")
 	}
-	if !ht.HasText("Add project on prod-vps") {
-		t.Fatalf("expected inline Add Remote Project strip; texts=%q", ht.Texts())
+	if !st.AddProjectModal.Open || st.AddProjectModal.HostID != "" || st.AddProjectModal.OnCreated == nil {
+		t.Fatalf("expected AddProjectModal open for active VPS hub, got %+v", st.AddProjectModal)
 	}
 
-	// 3. Add existing path on VPS hub.
-	if err := ht.Click("Remote project path"); err != nil {
-		t.Fatalf("focus Remote project path: %v", err)
-	}
-	ht.Type("/srv/repos/myapp")
+	// 3. OnCreated callback selects newly added remote VPS project in HomeView.
+	vpsProj := protocol.Project{ID: "proj-vps-1", Name: "myapp", RootPath: "/srv/repos/myapp", DefaultBranch: "main"}
+	st.UpsertProject(vpsProj)
+	onCreated := st.AddProjectModal.OnCreated
+	st.CloseAddProjectModal()
+	onCreated(vpsProj)
 	ht.Frame()
-	if err := ht.Click("Add remote project"); err != nil {
-		t.Fatalf("click Add remote project: %v", err)
-	}
-	ht.Frame()
-	if len(mb.createdProjects) != 1 || mb.createdProjects[0].RootPath != "/srv/repos/myapp" || mb.createdProjects[0].Name != "myapp" {
-		t.Fatalf("unexpected CreateProject params for existing VPS path: %+v", mb.createdProjects)
-	}
 	if !ht.HasText("myapp") {
 		t.Fatalf("expected newly added project myapp selected in Home; texts=%q", ht.Texts())
 	}
-
-	// 4. Open inline strip again, switch to "Clone Git repo", clone onto VPS hub, then create project.
-	if err := ht.Click("Project: myapp"); err != nil {
-		t.Fatalf("click Project selector (myapp): %v", err)
-	}
-	if err := ht.ChooseMenuItem("+ Add project on prod-vps…"); err != nil {
-		t.Fatalf("choose + Add project on prod-vps… (2): %v", err)
-	}
-	ht.Frame()
-	if err := ht.Click("Clone Git repo"); err != nil {
-		t.Fatalf("click Clone Git repo tab: %v", err)
-	}
-	ht.Frame()
-	if err := ht.Click("Git repository URL"); err != nil {
-		t.Fatalf("focus Git repository URL: %v", err)
-	}
-	ht.Type("https://github.com/org/demo.git")
-	ht.Frame()
-	if err := ht.Click("Clone remote project"); err != nil {
-		t.Fatalf("click Clone remote project: %v", err)
-	}
-	ht.Frame()
 	if finderCalled {
-		t.Fatalf("OnAddProjectFolder must NEVER be called during remote clone flow")
-	}
-	if len(mb.cloneCalls) != 1 || mb.cloneCalls[0].RemoteURL != "https://github.com/org/demo.git" {
-		t.Fatalf("unexpected project.clone calls: %+v", mb.cloneCalls)
-	}
-	if len(mb.createdProjects) != 2 || mb.createdProjects[1].RootPath != "/srv/repos/demo" || mb.createdProjects[1].Name != "demo" {
-		t.Fatalf("expected CreateProject after clone with /srv/repos/demo, got %+v", mb.createdProjects)
+		t.Fatalf("OnAddProjectFolder must NEVER be called on remote VPS hub")
 	}
 }
 
@@ -2642,7 +2637,7 @@ func TestHomeViewFoldedAddProjectNoManageMachinesAndWindWake(t *testing.T) {
 	ht.Key(0, ui.KeyEscape)
 	ht.Frame()
 
-	// 3. Project picker menu does NOT contain "Manage machines & sandboxes…" and opens inline Add project strip.
+	// 3. Project picker menu does NOT contain "Manage machines & sandboxes…" and opens unified AddProjectModal.
 	if err := ht.Click("Project: No project (Scratch)"); err != nil {
 		t.Fatalf("open Project picker: %v", err)
 	}
@@ -2653,18 +2648,11 @@ func TestHomeViewFoldedAddProjectNoManageMachinesAndWindWake(t *testing.T) {
 		t.Fatalf("choose '+ Add project…' failed: %v", err)
 	}
 	ht.Frame()
-	if !ht.HasText("Add project") {
-		t.Fatalf("expected inline Add project panel; texts=%q", ht.Texts())
+	if !st.AddProjectModal.Open || st.AddProjectModal.HostID != "" || st.AddProjectModal.OnCreated == nil {
+		t.Fatalf("expected AddProjectModal open for local host; got %+v", st.AddProjectModal)
 	}
-
-	// Close button dismisses the inline strip.
-	if err := ht.Click("Close add project"); err != nil {
-		t.Fatalf("click Close add project: %v", err)
-	}
+	st.CloseAddProjectModal()
 	ht.Frame()
-	if ht.HasText("Repository path") {
-		t.Fatalf("expected inline Add project strip closed; texts=%q", ht.Texts())
-	}
 
 	// 4. Typing in the composer wakes the Wind background (st.WakeWind increments WindWakeSeq).
 	beforeWake := st.WindWakeSeq
@@ -3111,26 +3099,22 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		}
 		tt.Frame()
 
-		// Cloud Add Project inline strip opens with Git URL input and creates & selects the project.
-		if !tt.HasText("Add project for Cloud") {
-			t.Fatalf("expected 'Add project for Cloud' strip open; texts=%q", tt.Texts())
+		// Cloud "+ Add project…" opens unified AddProjectModal targeting the cloud host and selects the created project.
+		if !st.AddProjectModal.Open || st.AddProjectModal.HostID != state.CloudProviderHostID(protocol.SandboxProviderBoat) || st.AddProjectModal.OnCreated == nil {
+			t.Fatalf("expected AddProjectModal open for cloud:boat, got %+v", st.AddProjectModal)
 		}
-		if err := tt.Click("Git repository URL"); err != nil {
-			t.Fatalf("focus Cloud Git repository URL input: %v", err)
+		cloudProj := protocol.Project{
+			ID:            "proj-cloud-1",
+			Name:          "repo",
+			RepoIdentity:  "https://github.com/org/repo.git",
+			DefaultBranch: "main",
 		}
-		tt.Type("https://github.com/org/repo.git")
-		tt.Frame()
-		if err := tt.Click("Add project"); err != nil {
-			t.Fatalf("click Add project: %v", err)
-		}
+		st.UpsertProject(cloudProj)
+		onCreated := st.AddProjectModal.OnCreated
+		st.CloseAddProjectModal()
+		onCreated(cloudProj)
 		tt.Frame()
 
-		if len(mb.projectParams) != 1 || mb.projectParams[0].Name != "repo" || mb.projectParams[0].RepoURL != "https://github.com/org/repo.git" {
-			t.Fatalf("expected hub CreateProject with derived name & RepoURL, got %+v", mb.projectParams)
-		}
-		if tt.HasText("Add project for Cloud") {
-			t.Fatalf("expected Cloud Add Project strip to close after submit; texts=%q", tt.Texts())
-		}
 		if _, ok := tt.Find("Project: repo"); !ok {
 			t.Fatalf("expected newly created cloud project selected ('Project: repo'); texts=%q", tt.Texts())
 		}
@@ -3156,14 +3140,14 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		if len(mb.cloneParams) != 1 || mb.cloneParams[0].HostID != "host-cloud-boat-1" || mb.cloneParams[0].RemoteURL != "https://github.com/org/repo.git" {
 			t.Fatalf("expected 1 project.clone on new sandbox host, got %+v", mb.cloneParams)
 		}
-		if len(mb.projectParams) != 2 || mb.projectParams[1].HostID != "host-cloud-boat-1" || mb.projectParams[1].RootPath != "/workspace/repo" {
+		if len(mb.projectParams) != 1 || mb.projectParams[0].HostID != "host-cloud-boat-1" || mb.projectParams[0].RootPath != "/workspace/repo" {
 			t.Fatalf("expected remote project.create binding cloned repo on sandbox host, got %+v", mb.projectParams)
 		}
 		if len(mb.threadParams) != 1 {
 			t.Fatalf("expected 1 thread.create call, got %+v", mb.threadParams)
 		}
 		tp := mb.threadParams[0]
-		if tp.HostID != "host-cloud-boat-1" || tp.ProjectID != "proj-created-2" || tp.WorktreeMode != "checkout" {
+		if tp.HostID != "host-cloud-boat-1" || tp.ProjectID != "proj-created-1" || tp.WorktreeMode != "checkout" {
 			t.Fatalf("unexpected thread.create params for cloud repo launch: %+v", tp)
 		}
 		var launchOrder []string

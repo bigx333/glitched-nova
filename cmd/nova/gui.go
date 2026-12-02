@@ -649,6 +649,7 @@ func runGUI(args []string) error {
 		}
 		pg.OnBrowseFolder = pickProjectFolder
 		thread.OnAddProjectFolder = pickProjectFolder
+		st.OnBrowseFolder = pickProjectFolder
 
 		pickFile := func(title, buttonLabel string, onPick func(path string)) {
 			if onPick == nil {
@@ -759,6 +760,7 @@ func runGUI(args []string) error {
 			pages.OnPickBackgroundImage = nil
 			thread.OnPickAttachmentFile = nil
 			thread.OnAddProjectFolder = nil
+			st.OnBrowseFolder = nil
 			_ = shell.SaveShellPrefs(st)
 			paneMgr.Close()
 			if hubMgr != nil {

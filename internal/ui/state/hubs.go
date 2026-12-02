@@ -157,6 +157,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.CLIUpdatesLoading = false
 	s.ShowCLIUpdatePopup = false
 	s.ShowNewCaptainModal = false
+	s.CloseAddProjectModal()
 	s.CLIUpdateDismissed = make(map[string]bool)
 	s.CLIUpdateBusy = make(map[string]bool)
 	s.CLIUpdateNeedsIdle = make(map[string]bool)

@@ -1828,11 +1828,25 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
 			ui.Text(c, cardTitle).FontSize(13.5).Bold().TextColor(pal.Text)
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				primaryActionButton(c, "proj-open-add-modal", "plus", "+ Add Project", func() {
+					st.OpenAddProjectModal("", "", func(proj protocol.Project) {
+						if proj.ID == "" {
+							return
+						}
+						ss.SelectedProjectID = proj.ID
+						fetchProjectEnvVars(st, ss, proj.ID, true)
+						fetchSettingsWorktrees(st, ss, proj.ID, true)
+					})
+				})
 				ui.Segmented(c.Key("proj-add-mode"), &ss.NewProjectMode, "Enter path", "Clone Git URL").Label("Project add mode")
 				if !isRemoteHub && ss.NewProjectMode == 0 {
 					subtleActionButton(c, "proj-browse-btn", "folder", "Browse Folder...", false, func() {
-						if p.OnBrowseFolder != nil {
-							p.OnBrowseFolder(func(picked string) {
+						browse := p.OnBrowseFolder
+						if browse == nil {
+							browse = st.OnBrowseFolder
+						}
+						if browse != nil {
+							browse(func(picked string) {
 								if picked != "" {
 									ss.NewProjectPath = picked
 								}
@@ -1899,6 +1913,23 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.TextInput(c.Key("proj-clone-url"), &ss.CloneRepoURL).Grow(1).Placeholder("https://github.com/org/repo.git").Label("Clone Git URL")
 				ui.TextInput(c.Key("proj-clone-target"), &ss.CloneTargetDir).Width(200).Placeholder(targetPlaceholder).Label("Clone target folder")
+				if !isRemoteHub {
+					subtleActionButton(c, "proj-clone-target-browse", "folder", "Browse…", false, func() {
+						browse := p.OnBrowseFolder
+						if browse == nil {
+							browse = st.OnBrowseFolder
+						}
+						if browse != nil {
+							browse(func(picked string) {
+								if picked != "" {
+									ss.CloneTargetDir = picked
+								}
+							})
+						} else {
+							st.PushToast(state.ToastInfo, "Browse folder", "Enter a clone target folder path or wire OnBrowseFolder in cmd/nova.")
+						}
+					})
+				}
 				btn := primaryActionButton(c, "proj-clone-submit", "arrow.down.circle", cloneLabel, func() {
 					if ss.CloneBusy {
 						return

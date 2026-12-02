@@ -92,20 +92,6 @@ type composerState struct {
 	Branch                  string
 	SkipProjectSetup        bool
 	ShowCustomWorktreeInput bool
-	NewProjectName          string
-	NewProjectPath          string
-
-	// Unified inline Add Project strip (HomeView for local Mac, Cloud, and remote hosts)
-	ShowAddProjectStrip  bool
-	CloudProjectURL      string
-	CloudProjectName     string
-	RemoteProjectMode    int // 0=Existing path on host, 1=Clone Git repo onto host
-	RemoteProjectName    string
-	RemoteProjectPath    string
-	RemoteCloneURL       string
-	RemoteCloneTargetDir string
-	RemoteProjectBusy    bool
-	RemoteProjectError   string
 
 	// Inline drawers / popovers
 	ShowAttachBar       bool
@@ -2342,40 +2328,6 @@ func updateThreadWorkspace(st *state.AppState, cs *composerState, threadID, proj
 	})
 }
 
-func addProjectAndAttachThread(st *state.AppState, cs *composerState, threadID, picked string) {
-	rootPath := strings.TrimSpace(picked)
-	if st == nil || rootPath == "" {
-		return
-	}
-	name := filepath.Base(rootPath)
-	if name == "" || name == "." || name == "/" {
-		name = rootPath
-	}
-	var created protocol.Project
-	runBackend(st, func(ctx context.Context) error {
-		proj, err := st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
-			Name:     name,
-			RootPath: rootPath,
-		})
-		if err != nil {
-			return err
-		}
-		created = proj
-		return nil
-	}, func(err error) {
-		if err != nil {
-			st.PushToast(state.ToastError, "Failed to add project", err.Error())
-			return
-		}
-		if created.ID == "" {
-			st.PushToast(state.ToastError, "Failed to add project", "daemon returned an empty project ID")
-			return
-		}
-		upsertProjectInState(st, created)
-		updateThreadWorkspace(st, cs, threadID, created.ID, "worktree", "", created.DefaultBranch)
-	})
-}
-
 func moveTargetHosts(st *state.AppState, currentHostID string) []protocol.Host {
 	if st == nil {
 		return nil
@@ -2635,17 +2587,17 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 						curHostID = th.HostID
 					}
 					addFooterLabel := "+ Add project…"
-					if st != nil && !st.IsLocalMacHost(curHostID) {
+					if st != nil && !st.IsLocalMacHost(curHostID) && !st.IsCloudProviderHost(curHostID) {
 						addFooterLabel = "+ Add project on " + st.HostDisplayName(curHostID) + "…"
 					}
-					if m.Item(addFooterLabel).Chosen() {
-						if OnAddProjectFolder != nil && (st == nil || st.IsLocalMacHost(curHostID)) {
-							OnAddProjectFolder(func(picked string) {
-								addProjectAndAttachThread(st, cs, threadID, picked)
-							})
-						} else if st != nil {
-							st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
-						}
+					if m.Item(addFooterLabel).Chosen() && st != nil {
+						targetHostID := curHostID
+						st.OpenAddProjectModal(targetHostID, "", func(proj protocol.Project) {
+							if proj.ID == "" {
+								return
+							}
+							updateThreadWorkspace(st, cs, threadID, proj.ID, "worktree", "", proj.DefaultBranch)
+						})
 					}
 					if targets := moveTargetHosts(st, curHostID); len(targets) > 0 {
 						m.Separator()
