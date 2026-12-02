@@ -605,3 +605,119 @@ func TestMultiHostAndSandboxModelsRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected ProjectCreateParams: %+v", got)
 	}
 }
+
+func TestAddProjectProtocolRoundTrip(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+
+	for _, method := range []string{
+		MethodProjectSearchGitHub,
+		MethodProjectBrowseDirs,
+		MethodProjectInspectDir,
+	} {
+		if got := RequiredScope(method); got != ScopeFull {
+			t.Fatalf("%s scope = %q, want %q", method, got, ScopeFull)
+		}
+	}
+
+	createParams := ProjectCreateParams{
+		HostID:   "local",
+		Name:     "New App",
+		RootPath: "~/Projects/new-app",
+		InitGit:  true,
+	}
+	if got := roundTrip(t, createParams); !reflect.DeepEqual(got, createParams) {
+		t.Fatalf("ProjectCreateParams mismatch:\ngot:  %+v\nwant: %+v", got, createParams)
+	}
+
+	cloneParams := ProjectCloneParams{
+		HostID:    "local",
+		RemoteURL: "acme/widget",
+		BaseDir:   "~/Projects",
+		Branch:    "main",
+		LaunchID:  "launch-1",
+	}
+	if got := roundTrip(t, cloneParams); !reflect.DeepEqual(got, cloneParams) {
+		t.Fatalf("ProjectCloneParams mismatch:\ngot:  %+v\nwant: %+v", got, cloneParams)
+	}
+
+	searchParams := ProjectSearchGitHubParams{
+		HostID: "local",
+		Query:  "acme/widget",
+		Limit:  25,
+	}
+	if got := roundTrip(t, searchParams); !reflect.DeepEqual(got, searchParams) {
+		t.Fatalf("ProjectSearchGitHubParams mismatch:\ngot:  %+v\nwant: %+v", got, searchParams)
+	}
+
+	searchRes := ProjectSearchGitHubResult{
+		Repos: []GitHubRepo{{
+			FullName:      "acme/widget",
+			Name:          "widget",
+			Owner:         "acme",
+			Description:   "Core widget repo",
+			URL:           "https://github.com/acme/widget",
+			CloneURL:      "https://github.com/acme/widget.git",
+			SSHURL:        "git@github.com:acme/widget.git",
+			DefaultBranch: "main",
+			Language:      "Go",
+			Private:       true,
+			Archived:      false,
+			Fork:          false,
+			Stars:         42,
+			UpdatedAt:     now,
+		}},
+		GHAvailable:     true,
+		GHAuthenticated: true,
+		Account:         "octocat",
+	}
+	if got := roundTrip(t, searchRes); !reflect.DeepEqual(got, searchRes) {
+		t.Fatalf("ProjectSearchGitHubResult mismatch:\ngot:  %+v\nwant: %+v", got, searchRes)
+	}
+
+	browseParams := ProjectBrowseDirsParams{
+		HostID:     "local",
+		Path:       "~/Projects",
+		ShowHidden: true,
+	}
+	if got := roundTrip(t, browseParams); !reflect.DeepEqual(got, browseParams) {
+		t.Fatalf("ProjectBrowseDirsParams mismatch:\ngot:  %+v\nwant: %+v", got, browseParams)
+	}
+
+	browseRes := ProjectBrowseDirsResult{
+		Path:       "/Users/test/Projects",
+		ParentPath: "/Users/test",
+		HomePath:   "/Users/test",
+		QuickRoots: []string{"/Users/test/Projects", "/Users/test/Code"},
+		Entries: []ProjectDirEntry{
+			{Name: "widget", Path: "/Users/test/Projects/widget", IsGitRepo: true},
+			{Name: "notes", Path: "/Users/test/Projects/notes"},
+		},
+	}
+	if got := roundTrip(t, browseRes); !reflect.DeepEqual(got, browseRes) {
+		t.Fatalf("ProjectBrowseDirsResult mismatch:\ngot:  %+v\nwant: %+v", got, browseRes)
+	}
+
+	inspectParams := ProjectInspectDirParams{
+		HostID: "local",
+		Path:   "~/Projects/widget",
+	}
+	if got := roundTrip(t, inspectParams); !reflect.DeepEqual(got, inspectParams) {
+		t.Fatalf("ProjectInspectDirParams mismatch:\ngot:  %+v\nwant: %+v", got, inspectParams)
+	}
+
+	inspectRes := ProjectInspectDirResult{
+		Path:          "/Users/test/Projects/widget",
+		Exists:        true,
+		IsDir:         true,
+		IsGitRepo:     true,
+		SuggestedName: "widget",
+		RepoFullName:  "acme/widget",
+		RemoteURL:     "git@github.com:acme/widget.git",
+		Branch:        "main",
+		DefaultBranch: "main",
+		DetectedStack: []string{"Go", "Docker"},
+	}
+	if got := roundTrip(t, inspectRes); !reflect.DeepEqual(got, inspectRes) {
+		t.Fatalf("ProjectInspectDirResult mismatch:\ngot:  %+v\nwant: %+v", got, inspectRes)
+	}
+}

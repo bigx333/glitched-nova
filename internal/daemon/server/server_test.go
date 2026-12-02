@@ -25,6 +25,7 @@ import (
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 )
@@ -2132,5 +2133,293 @@ func TestServer_NeedsYouWorkflowAndThreadNotify(t *testing.T) {
 	}
 	if !foundItem {
 		t.Fatalf("expected notification item %q in MessageList.TurnItems, got %+v", notifyRes.Item.ID, msgs.TurnItems)
+	}
+}
+
+func TestServer_AddProjectRPCs(t *testing.T) {
+	ctx := context.Background()
+
+	// Isolate HOME so ~/Projects, quickRoots, and default findCheckouts roots are deterministic.
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
+	projectsRoot := filepath.Join(fakeHome, "Projects")
+	if err := os.MkdirAll(projectsRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cloneRoot := filepath.Join(fakeHome, "CustomClones")
+	if err := os.MkdirAll(cloneRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a real git repo inside ~/Projects/alpha-repo with origin remote + Go/Docker stack.
+	alphaDir := filepath.Join(projectsRoot, "alpha-repo")
+	if err := os.MkdirAll(alphaDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Nova Test",
+			"GIT_AUTHOR_EMAIL=test@nova.local",
+			"GIT_COMMITTER_NAME=Nova Test",
+			"GIT_COMMITTER_EMAIL=test@nova.local",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v in %s: %v\n%s", args, dir, err, string(out))
+		}
+	}
+	runGit(alphaDir, "init", "-b", "main")
+	runGit(alphaDir, "remote", "add", "origin", "git@github.com:acme/alpha-repo.git")
+	if err := os.WriteFile(filepath.Join(alphaDir, "go.mod"), []byte("module alpha\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(alphaDir, "Dockerfile"), []byte("FROM scratch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(alphaDir, "add", ".")
+	runGit(alphaDir, "commit", "-m", "initial")
+
+	// Non-git folder + hidden folder + plain file under ~/Projects.
+	betaDir := filepath.Join(projectsRoot, "Beta-App")
+	if err := os.MkdirAll(betaDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(betaDir, "package.json"), []byte(`{"name":"beta"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(betaDir, "pyproject.toml"), []byte("[project]\nname='beta'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hiddenDir := filepath.Join(projectsRoot, ".secret-dir")
+	if err := os.MkdirAll(hiddenDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectsRoot, "notes.txt"), []byte("not a dir\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fake `gh` CLI for project.searchGitHub.
+	fakeGH := filepath.Join(t.TempDir(), "gh-fake")
+	ghScript := `#!/bin/sh
+if [ "$1" = "api" ]; then
+  echo '[{"full_name":"acme/alpha-repo","name":"alpha-repo","owner":{"login":"acme"},"description":"Alpha","html_url":"https://github.com/acme/alpha-repo","clone_url":"https://github.com/acme/alpha-repo.git","ssh_url":"git@github.com:acme/alpha-repo.git","default_branch":"main","language":"Go","private":true,"stargazers_count":12,"pushed_at":"2026-12-02T00:00:00Z"}]'
+  exit 0
+fi
+if [ "$1" = "repo" ] && [ "$2" = "view" ] && [ "$3" = "acme/demo" ]; then
+  echo '{"nameWithOwner":"acme/demo","name":"demo","owner":{"login":"acme"},"description":"Demo repo","url":"https://github.com/acme/demo","sshUrl":"git@github.com:acme/demo.git","defaultBranchRef":{"name":"main"},"primaryLanguage":{"name":"Go"},"stargazerCount":5,"pushedAt":"2026-12-02T00:00:00Z"}'
+  exit 0
+fi
+if [ "$1" = "search" ] && [ "$2" = "repos" ]; then
+  echo '[{"fullName":"acme/demo","name":"demo","owner":{"login":"acme"},"description":"Demo search","url":"https://github.com/acme/demo","defaultBranch":"main","language":"Go","stargazersCount":5,"updatedAt":"2026-12-01T00:00:00Z"}]'
+  exit 0
+fi
+echo "unexpected gh args: $*" >&2
+exit 2
+`
+	if err := os.WriteFile(fakeGH, []byte(ghScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wrapper `git` binary that intercepts `clone https://github.com/acme/demo.git <dst>`
+	// and redirects it to our local alphaDir repo while delegating all other git calls directly.
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("LookPath git: %v", err)
+	}
+	cloneArgLog := filepath.Join(t.TempDir(), "clone-url.log")
+	wrapperGit := filepath.Join(t.TempDir(), "git-wrap")
+	gitScript := `#!/bin/sh
+if [ "$1" = "clone" ]; then
+  for a in "$@"; do
+    if [ "$a" = "https://github.com/acme/demo.git" ]; then
+      printf '%s\n' "$a" > "` + cloneArgLog + `"
+      shift
+      # Replace the normalized GitHub URL with our local repo path.
+      newargs=""
+      exec "` + realGit + `" clone "` + alphaDir + `" "$2"
+    fi
+  done
+fi
+exec "` + realGit + `" "$@"
+`
+	if err := os.WriteFile(wrapperGit, []byte(gitScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	gitRunner := git.NewRunner(git.WithGitBinary(wrapperGit))
+	pullsClient := git.NewPullsClient(gitRunner, git.WithGHBinary(fakeGH))
+	srv, err := server.New(server.Config{
+		DataDir:    t.TempDir(),
+		ListenAddr: "127.0.0.1:0",
+		Version:    "0.1.0-test",
+		Registry:   provider.NewRegistry(provider.NewMockAdapter()),
+		Git:        gitRunner,
+		Pulls:      pullsClient,
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("server.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	})
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+
+	// Configure prefs.CloneFolder so quickRoots includes it.
+	if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: json.RawMessage(`{"cloneFolder":"~/CustomClones"}`)}); err != nil {
+		t.Fatalf("SettingsUpdate cloneFolder: %v", err)
+	}
+
+	// 1. project.searchGitHub (empty query + shorthand query).
+	recentRes, err := cli.ProjectSearchGitHub(ctx, protocol.ProjectSearchGitHubParams{})
+	if err != nil {
+		t.Fatalf("ProjectSearchGitHub empty: %v", err)
+	}
+	if !recentRes.GHAvailable || !recentRes.GHAuthenticated || len(recentRes.Repos) != 1 || recentRes.Repos[0].FullName != "acme/alpha-repo" {
+		t.Fatalf("unexpected recent search result: %+v", recentRes)
+	}
+	queryRes, err := cli.ProjectSearchGitHub(ctx, protocol.ProjectSearchGitHubParams{Query: "acme/demo", Limit: 10})
+	if err != nil {
+		t.Fatalf("ProjectSearchGitHub query: %v", err)
+	}
+	if len(queryRes.Repos) != 1 || queryRes.Repos[0].FullName != "acme/demo" || queryRes.Repos[0].Description != "Demo repo" {
+		t.Fatalf("unexpected query search result: %+v", queryRes)
+	}
+
+	// 2. project.browseDirs (hidden off vs on, dirs only, git flag, quickRoots, parentPath).
+	browseRes, err := cli.ProjectBrowseDirs(ctx, protocol.ProjectBrowseDirsParams{Path: "~/Projects"})
+	if err != nil {
+		t.Fatalf("ProjectBrowseDirs: %v", err)
+	}
+	if browseRes.Path != projectsRoot || browseRes.ParentPath != fakeHome || browseRes.HomePath != fakeHome {
+		t.Fatalf("unexpected browse paths: %+v", browseRes)
+	}
+	if len(browseRes.Entries) != 2 {
+		t.Fatalf("expected 2 non-hidden dirs (alpha-repo, Beta-App), got %+v", browseRes.Entries)
+	}
+	if browseRes.Entries[0].Name != "alpha-repo" || !browseRes.Entries[0].IsGitRepo {
+		t.Fatalf("expected alpha-repo first with IsGitRepo=true, got %+v", browseRes.Entries[0])
+	}
+	if browseRes.Entries[1].Name != "Beta-App" || browseRes.Entries[1].IsGitRepo {
+		t.Fatalf("expected Beta-App second with IsGitRepo=false, got %+v", browseRes.Entries[1])
+	}
+	hasCloneQuickRoot, hasProjectsQuickRoot := false, false
+	for _, qr := range browseRes.QuickRoots {
+		if qr == cloneRoot {
+			hasCloneQuickRoot = true
+		}
+		if qr == projectsRoot {
+			hasProjectsQuickRoot = true
+		}
+	}
+	if !hasCloneQuickRoot || !hasProjectsQuickRoot {
+		t.Fatalf("expected quickRoots to include %s and %s, got %+v", cloneRoot, projectsRoot, browseRes.QuickRoots)
+	}
+	browseHiddenRes, err := cli.ProjectBrowseDirs(ctx, protocol.ProjectBrowseDirsParams{Path: "~/Projects", ShowHidden: true})
+	if err != nil {
+		t.Fatalf("ProjectBrowseDirs showHidden: %v", err)
+	}
+	if len(browseHiddenRes.Entries) != 3 || browseHiddenRes.Entries[0].Name != ".secret-dir" {
+		t.Fatalf("expected .secret-dir included when showHidden=true, got %+v", browseHiddenRes.Entries)
+	}
+
+	// 3. project.inspectDir (git repo, non-git dir with stack, non-existent path).
+	inspectGit, err := cli.ProjectInspectDir(ctx, protocol.ProjectInspectDirParams{Path: "~/Projects/alpha-repo"})
+	if err != nil {
+		t.Fatalf("ProjectInspectDir git: %v", err)
+	}
+	if !inspectGit.Exists || !inspectGit.IsDir || !inspectGit.IsGitRepo ||
+		inspectGit.SuggestedName != "alpha-repo" || inspectGit.RepoFullName != "acme/alpha-repo" ||
+		inspectGit.Branch != "main" || inspectGit.DefaultBranch != "main" {
+		t.Fatalf("unexpected inspectGit: %+v", inspectGit)
+	}
+	if strings.Join(inspectGit.DetectedStack, ",") != "Go,Docker" {
+		t.Fatalf("expected DetectedStack [Go Docker], got %+v", inspectGit.DetectedStack)
+	}
+
+	inspectNonGit, err := cli.ProjectInspectDir(ctx, protocol.ProjectInspectDirParams{Path: betaDir})
+	if err != nil {
+		t.Fatalf("ProjectInspectDir non-git: %v", err)
+	}
+	if !inspectNonGit.Exists || !inspectNonGit.IsDir || inspectNonGit.IsGitRepo || inspectNonGit.SuggestedName != "Beta-App" {
+		t.Fatalf("unexpected inspectNonGit: %+v", inspectNonGit)
+	}
+	if strings.Join(inspectNonGit.DetectedStack, ",") != "Node.js,Python" {
+		t.Fatalf("expected DetectedStack [Node.js Python], got %+v", inspectNonGit.DetectedStack)
+	}
+
+	inspectMissing, err := cli.ProjectInspectDir(ctx, protocol.ProjectInspectDirParams{Path: filepath.Join(projectsRoot, "does-not-exist")})
+	if err != nil {
+		t.Fatalf("ProjectInspectDir missing: %v", err)
+	}
+	if inspectMissing.Exists || inspectMissing.IsDir || inspectMissing.IsGitRepo || inspectMissing.SuggestedName != "does-not-exist" {
+		t.Fatalf("unexpected inspectMissing: %+v", inspectMissing)
+	}
+
+	// 4. project.findCheckouts with empty SearchRoots discovers repos in default roots (~/Projects).
+	foundRes, err := cli.ProjectFindCheckouts(ctx, protocol.ProjectFindCheckoutsParams{})
+	if err != nil {
+		t.Fatalf("ProjectFindCheckouts default roots: %v", err)
+	}
+	foundAlpha := false
+	for _, co := range foundRes.Checkouts {
+		if co.RepoFullName == "acme/alpha-repo" {
+			foundAlpha = true
+		}
+	}
+	if !foundAlpha {
+		t.Fatalf("expected default findCheckouts to discover acme/alpha-repo, got %+v", foundRes.Checkouts)
+	}
+
+	// 5. project.create with InitGit: true and ~ path creates dir + initializes git repo.
+	createdProj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Fresh App",
+		RootPath: "~/Projects/fresh-app",
+		InitGit:  true,
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate with InitGit: %v", err)
+	}
+	expectedFreshPath := filepath.Join(projectsRoot, "fresh-app")
+	if createdProj.RootPath != expectedFreshPath || createdProj.DefaultBranch != "main" {
+		t.Fatalf("unexpected created project: %+v", createdProj)
+	}
+	if _, err := os.Stat(filepath.Join(expectedFreshPath, ".git")); err != nil {
+		t.Fatalf("expected .git directory to be created in %s: %v", expectedFreshPath, err)
+	}
+
+	// 6. project.clone with BaseDir + owner/repo shorthand + non-empty collision error.
+	cloneBase := filepath.Join(t.TempDir(), "my-clones")
+	cloneRes, err := cli.ProjectClone(ctx, protocol.ProjectCloneParams{
+		RemoteURL: "acme/demo",
+		BaseDir:   cloneBase,
+	})
+	if err != nil {
+		t.Fatalf("ProjectClone shorthand with BaseDir: %v", err)
+	}
+	expectedClonePath := filepath.Join(cloneBase, "demo")
+	if cloneRes.Path != expectedClonePath {
+		t.Fatalf("clone path = %q, want %q", cloneRes.Path, expectedClonePath)
+	}
+	loggedURL, err := os.ReadFile(cloneArgLog)
+	if err != nil || strings.TrimSpace(string(loggedURL)) != "https://github.com/acme/demo.git" {
+		t.Fatalf("expected normalized clone URL https://github.com/acme/demo.git, got %q (err=%v)", string(loggedURL), err)
+	}
+
+	// Re-cloning into the same non-empty destination returns a clear collision RPC error.
+	_, err = cli.ProjectClone(ctx, protocol.ProjectCloneParams{
+		RemoteURL: "acme/demo",
+		BaseDir:   cloneBase,
+	})
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || !strings.Contains(rpcErr.Message, "already exists — choose another folder or link it directly") {
+		t.Fatalf("expected clear collision RPCError, got %v", err)
 	}
 }

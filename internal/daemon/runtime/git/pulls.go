@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"glitched-nova/internal/protocol"
@@ -42,10 +43,18 @@ func (e *GHError) Unwrap() error {
 	return e.Err
 }
 
+type recentReposCacheEntry struct {
+	result    protocol.ProjectSearchGitHubResult
+	fetchedAt time.Time
+}
+
 // PullsClient wraps local `gh` CLI + `git` for GitHub pull request operations.
 type PullsClient struct {
 	ghBin  string
 	runner *Runner
+
+	recentMu    sync.Mutex
+	recentCache map[int]recentReposCacheEntry
 }
 
 // PullsOption configures a PullsClient.
@@ -66,8 +75,9 @@ func NewPullsClient(runner *Runner, opts ...PullsOption) *PullsClient {
 		runner = NewRunner()
 	}
 	c := &PullsClient{
-		ghBin:  "gh",
-		runner: runner,
+		ghBin:       "gh",
+		runner:      runner,
+		recentCache: make(map[int]recentReposCacheEntry),
 	}
 	for _, opt := range opts {
 		if opt != nil {

@@ -169,6 +169,31 @@ type CheckoutInfo struct {
 	IsWorktree    bool   `json:"isWorktree"`
 }
 
+// GitHubRepo describes a GitHub repository returned by project.searchGitHub.
+type GitHubRepo struct {
+	FullName      string    `json:"fullName"`
+	Name          string    `json:"name"`
+	Owner         string    `json:"owner"`
+	Description   string    `json:"description,omitempty"`
+	URL           string    `json:"url"`
+	CloneURL      string    `json:"cloneUrl"`
+	SSHURL        string    `json:"sshUrl,omitempty"`
+	DefaultBranch string    `json:"defaultBranch,omitempty"`
+	Language      string    `json:"language,omitempty"`
+	Private       bool      `json:"private,omitempty"`
+	Archived      bool      `json:"archived,omitempty"`
+	Fork          bool      `json:"fork,omitempty"`
+	Stars         int       `json:"stars,omitempty"`
+	UpdatedAt     time.Time `json:"updatedAt,omitempty"`
+}
+
+// ProjectDirEntry describes a subdirectory returned by project.browseDirs.
+type ProjectDirEntry struct {
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	IsGitRepo bool   `json:"isGitRepo,omitempty"`
+}
+
 // --- Threads, Captains, Runs, Messages & Takeovers ---
 
 // ThreadKind distinguishes normal threads from captains, side threads, subagents, and automations.

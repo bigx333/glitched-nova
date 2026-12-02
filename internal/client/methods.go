@@ -98,6 +98,30 @@ func (c *Client) ProjectClone(ctx context.Context, p protocol.ProjectCloneParams
 	return &out, nil
 }
 
+func (c *Client) ProjectSearchGitHub(ctx context.Context, p protocol.ProjectSearchGitHubParams) (*protocol.ProjectSearchGitHubResult, error) {
+	var out protocol.ProjectSearchGitHubResult
+	if err := c.Call(ctx, protocol.MethodProjectSearchGitHub, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) ProjectBrowseDirs(ctx context.Context, p protocol.ProjectBrowseDirsParams) (*protocol.ProjectBrowseDirsResult, error) {
+	var out protocol.ProjectBrowseDirsResult
+	if err := c.Call(ctx, protocol.MethodProjectBrowseDirs, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) ProjectInspectDir(ctx context.Context, p protocol.ProjectInspectDirParams) (*protocol.ProjectInspectDirResult, error) {
+	var out protocol.ProjectInspectDirResult
+	if err := c.Call(ctx, protocol.MethodProjectInspectDir, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *Client) ProjectSetupGet(ctx context.Context, projectID string) (*protocol.ProjectSetup, error) {
 	var out protocol.ProjectSetup
 	if err := c.Call(ctx, protocol.MethodProjectSetupGet, protocol.IDParams{ID: projectID}, &out); err != nil {

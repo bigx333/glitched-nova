@@ -95,6 +95,22 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 			s.rememberRemoteProject(remote.ID, hostID)
 			return remote, nil
 		}
+		if strings.TrimSpace(p.RootPath) != "" {
+			homePath, _ := os.UserHomeDir()
+			p.RootPath = expandHomePath(p.RootPath, homePath)
+		}
+		if p.InitGit && p.RootPath != "" {
+			if err := os.MkdirAll(p.RootPath, 0o755); err != nil {
+				return nil, protocol.NewRPCError(protocol.ErrCodeFSError, fmt.Sprintf("create project folder %s: %v", p.RootPath, err), false)
+			}
+			if _, statErr := os.Stat(filepath.Join(p.RootPath, ".git")); os.IsNotExist(statErr) && s.git != nil {
+				if _, _, initErr := s.git.Run(ctx, p.RootPath, git.PriorityInteractive, nil, "init", "-b", "main"); initErr != nil {
+					if _, _, fallbackErr := s.git.Run(ctx, p.RootPath, git.PriorityInteractive, nil, "init"); fallbackErr != nil {
+						return nil, fallbackErr
+					}
+				}
+			}
+		}
 		if p.DefaultBranch == "" && p.RootPath != "" && s.git != nil {
 			if info, cerr := s.git.CheckoutIdentity(ctx, p.RootPath); cerr == nil && info.DefaultBranch != "" {
 				p.DefaultBranch = info.DefaultBranch
@@ -181,6 +197,21 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 			p.HostID = ""
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodProjectFindCheckout, p)
 		}
+		homePath, _ := os.UserHomeDir()
+		if len(p.SearchRoots) == 0 {
+			p.SearchRoots = s.defaultProjectQuickRoots(ctx, homePath)
+			if p.MaxDepth <= 0 {
+				p.MaxDepth = 3
+			}
+		} else {
+			expanded := make([]string, 0, len(p.SearchRoots))
+			for _, root := range p.SearchRoots {
+				if r := expandHomePath(root, homePath); r != "" {
+					expanded = append(expanded, r)
+				}
+			}
+			p.SearchRoots = expanded
+		}
 		checkouts, err := s.worktrees.FindCheckouts(ctx, p.SearchRoots, p.RepoFilter, p.MaxDepth)
 		if err != nil {
 			return nil, err
@@ -193,7 +224,8 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 			return nil, err
 		}
 		launchID := strings.TrimSpace(p.LaunchID)
-		remoteURL := strings.TrimSpace(p.RemoteURL)
+		remoteURL := git.NormalizeCloneURL(p.RemoteURL)
+		p.RemoteURL = remoteURL
 		if s.isRemoteHost(p.HostID) {
 			hostID := p.HostID
 			p.HostID = ""
@@ -216,18 +248,42 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		if remoteURL == "" {
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "remoteUrl is required", false)
 		}
-		target := strings.TrimSpace(p.TargetDir)
+		homePath, _ := os.UserHomeDir()
+		target := expandHomePath(p.TargetDir, homePath)
 		if target == "" {
 			prefs, _ := s.store.GetPreferences(ctx)
-			base := prefs.CloneFolder
-			if base == "" {
-				base = filepath.Join(s.cfg.DataDir, "clones")
+			base := firstNonEmpty(
+				expandHomePath(p.BaseDir, homePath),
+				expandHomePath(prefs.CloneFolder, homePath),
+				filepath.Join(s.cfg.DataDir, "clones"),
+			)
+			trimmed := strings.TrimRight(remoteURL, "/")
+			if idx := strings.LastIndexAny(trimmed, "/:"); idx >= 0 {
+				trimmed = trimmed[idx+1:]
 			}
-			repoName := strings.TrimSuffix(filepath.Base(strings.TrimRight(remoteURL, "/")), ".git")
-			if repoName == "" || repoName == "." {
+			repoName := strings.TrimSuffix(trimmed, ".git")
+			if repoName == "" || repoName == "." || repoName == ".." {
 				repoName = "repo"
 			}
 			target = filepath.Join(base, repoName)
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return nil, protocol.NewRPCError(protocol.ErrCodeFSError, fmt.Sprintf("create destination parent %s: %v", filepath.Dir(target), err), false)
+		}
+		if fi, statErr := os.Stat(target); statErr == nil {
+			nonEmpty := !fi.IsDir()
+			if fi.IsDir() {
+				if entries, readErr := os.ReadDir(target); readErr == nil && len(entries) > 0 {
+					nonEmpty = true
+				}
+			}
+			if nonEmpty {
+				return nil, protocol.NewRPCError(
+					protocol.ErrCodeAlreadyExists,
+					fmt.Sprintf("destination folder %s already exists — choose another folder or link it directly", target),
+					false,
+				)
+			}
 		}
 		args := []string{"clone"}
 		if p.Branch != "" {
@@ -242,6 +298,150 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		checkout, _ := s.git.CheckoutIdentity(ctx, target)
 		s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", "Repository cloned", "done", "")
 		return protocol.ProjectCloneResult{Path: target, Checkout: checkout}, nil
+
+	case protocol.MethodProjectSearchGitHub:
+		p, err := decodeParams[protocol.ProjectSearchGitHubParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if s.isRemoteHost(p.HostID) {
+			hostID := p.HostID
+			rp := p
+			rp.HostID = ""
+			var remote protocol.ProjectSearchGitHubResult
+			if perr := s.proxyTypedRPC(ctx, hostID, protocol.MethodProjectSearchGitHub, rp, &remote); perr == nil && remote.GHAvailable && remote.GHAuthenticated {
+				return remote, nil
+			}
+		}
+		if s.pulls == nil {
+			return protocol.ProjectSearchGitHubResult{
+				Repos:       []protocol.GitHubRepo{},
+				GHAvailable: false,
+				Error:       "GitHub CLI (gh) is not installed. Install gh or paste a Git URL.",
+			}, nil
+		}
+		return s.pulls.SearchGitHubRepos(ctx, p.Query, p.Limit)
+
+	case protocol.MethodProjectBrowseDirs:
+		p, err := decodeParams[protocol.ProjectBrowseDirsParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if s.isRemoteHost(p.HostID) {
+			hostID := p.HostID
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodProjectBrowseDirs, p)
+		}
+		homePath, _ := os.UserHomeDir()
+		dir := expandHomePath(p.Path, homePath)
+		if dir == "" {
+			dir = homePath
+			if dir == "" {
+				dir = "/"
+			}
+		}
+		if !filepath.IsAbs(dir) {
+			if abs, aerr := filepath.Abs(dir); aerr == nil {
+				dir = abs
+			}
+		}
+		dir = filepath.Clean(dir)
+
+		dirEntries, readErr := os.ReadDir(dir)
+		if readErr != nil {
+			if os.IsNotExist(readErr) {
+				return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, fmt.Sprintf("directory not found: %s", dir), false)
+			}
+			return nil, protocol.NewRPCError(protocol.ErrCodeFSError, fmt.Sprintf("read directory %s: %v", dir, readErr), false)
+		}
+		entries := make([]protocol.ProjectDirEntry, 0, len(dirEntries))
+		for _, de := range dirEntries {
+			name := de.Name()
+			if !p.ShowHidden && strings.HasPrefix(name, ".") {
+				continue
+			}
+			entryPath := filepath.Join(dir, name)
+			isDir := de.IsDir()
+			if !isDir && de.Type()&os.ModeSymlink != 0 {
+				if fi, serr := os.Stat(entryPath); serr == nil && fi.IsDir() {
+					isDir = true
+				}
+			}
+			if !isDir {
+				continue
+			}
+			_, gitErr := os.Stat(filepath.Join(entryPath, ".git"))
+			entries = append(entries, protocol.ProjectDirEntry{
+				Name:      name,
+				Path:      entryPath,
+				IsGitRepo: gitErr == nil,
+			})
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			li := strings.ToLower(entries[i].Name)
+			lj := strings.ToLower(entries[j].Name)
+			if li != lj {
+				return li < lj
+			}
+			return entries[i].Name < entries[j].Name
+		})
+		parentPath := ""
+		if parent := filepath.Dir(dir); parent != dir {
+			parentPath = parent
+		}
+		return protocol.ProjectBrowseDirsResult{
+			Path:       dir,
+			ParentPath: parentPath,
+			HomePath:   homePath,
+			QuickRoots: s.defaultProjectQuickRoots(ctx, homePath),
+			Entries:    entries,
+		}, nil
+
+	case protocol.MethodProjectInspectDir:
+		p, err := decodeParams[protocol.ProjectInspectDirParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if s.isRemoteHost(p.HostID) {
+			hostID := p.HostID
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodProjectInspectDir, p)
+		}
+		homePath, _ := os.UserHomeDir()
+		dir := expandHomePath(p.Path, homePath)
+		if dir == "" {
+			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "path is required", false)
+		}
+		if !filepath.IsAbs(dir) {
+			if abs, aerr := filepath.Abs(dir); aerr == nil {
+				dir = abs
+			}
+		}
+		dir = filepath.Clean(dir)
+		res := protocol.ProjectInspectDirResult{
+			Path:          dir,
+			SuggestedName: filepath.Base(dir),
+		}
+		fi, statErr := os.Stat(dir)
+		if statErr == nil {
+			res.Exists = true
+			res.IsDir = fi.IsDir()
+		}
+		if res.IsDir {
+			if _, gitErr := os.Stat(filepath.Join(dir, ".git")); gitErr == nil {
+				res.IsGitRepo = true
+				if s.git != nil {
+					if ident, cerr := s.git.CheckoutIdentity(ctx, dir); cerr == nil {
+						res.RepoFullName = ident.RepoFullName
+						res.RemoteURL = ident.RemoteURL
+						res.Branch = ident.Branch
+						res.DefaultBranch = ident.DefaultBranch
+					}
+				}
+			}
+			res.DetectedStack = detectProjectStack(dir)
+		}
+		return res, nil
 
 	case protocol.MethodProjectSetupGet:
 		p, err := decodeParams[protocol.IDParams](req.Params)
@@ -369,6 +569,94 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		return protocol.OKResult{OK: true}, nil
 	}
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+func expandHomePath(raw, home string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if s == "~" {
+		if home != "" {
+			return filepath.Clean(home)
+		}
+		return s
+	}
+	if strings.HasPrefix(s, "~/") || strings.HasPrefix(s, "~\\") {
+		if home != "" {
+			return filepath.Clean(filepath.Join(home, s[2:]))
+		}
+	}
+	return filepath.Clean(s)
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func (s *Server) defaultProjectQuickRoots(ctx context.Context, homePath string) []string {
+	candidates := make([]string, 0, 9)
+	if s.store != nil {
+		if prefs, err := s.store.GetPreferences(ctx); err == nil && strings.TrimSpace(prefs.CloneFolder) != "" {
+			candidates = append(candidates, expandHomePath(prefs.CloneFolder, homePath))
+		}
+	}
+	if homePath != "" {
+		for _, rel := range []string{"Projects", "Code", "Developer", "dev", "src", "workspace", "repos"} {
+			candidates = append(candidates, filepath.Join(homePath, rel))
+		}
+	}
+	candidates = append(candidates, "/srv/repos")
+
+	seen := make(map[string]struct{}, len(candidates))
+	roots := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		if c == "" {
+			continue
+		}
+		clean := filepath.Clean(c)
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		fi, err := os.Stat(clean)
+		if err != nil || !fi.IsDir() {
+			continue
+		}
+		seen[clean] = struct{}{}
+		roots = append(roots, clean)
+	}
+	return roots
+}
+
+func detectProjectStack(dir string) []string {
+	checks := []struct {
+		label string
+		files []string
+	}{
+		{"Go", []string{"go.mod"}},
+		{"Node.js", []string{"package.json"}},
+		{"Rust", []string{"Cargo.toml"}},
+		{"Python", []string{"pyproject.toml", "requirements.txt"}},
+		{"Swift", []string{"Package.swift"}},
+		{"Docker", []string{"Dockerfile"}},
+		{"Ruby", []string{"Gemfile"}},
+		{"Java", []string{"pom.xml", "build.gradle", "build.gradle.kts"}},
+	}
+	var stack []string
+	for _, check := range checks {
+		for _, name := range check.files {
+			if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+				stack = append(stack, check.label)
+				break
+			}
+		}
+	}
+	return stack
 }
 
 // --- 3. worktree.* ---

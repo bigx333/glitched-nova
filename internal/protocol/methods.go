@@ -21,6 +21,9 @@ const (
 	MethodProjectRestore      = "project.restore"
 	MethodProjectFindCheckout = "project.findCheckouts"
 	MethodProjectClone        = "project.clone"
+	MethodProjectSearchGitHub = "project.searchGitHub"
+	MethodProjectBrowseDirs   = "project.browseDirs"
+	MethodProjectInspectDir   = "project.inspectDir"
 	MethodProjectSetupGet     = "project.setupGet"
 	MethodProjectSetupUpdate  = "project.setupUpdate"
 	MethodProjectSetupRun     = "project.setupRun"
@@ -390,6 +393,7 @@ type ProjectCreateParams struct {
 	DefaultBranch string `json:"defaultBranch,omitempty"`
 	Icon          string `json:"icon,omitempty"`
 	Color         string `json:"color,omitempty"`
+	InitGit       bool   `json:"initGit,omitempty"`
 }
 
 type ProjectUpdateParams struct {
@@ -418,13 +422,60 @@ type ProjectCloneParams struct {
 	HostID    string `json:"hostId,omitempty"`
 	RemoteURL string `json:"remoteUrl"`
 	TargetDir string `json:"targetDir,omitempty"`
+	BaseDir   string `json:"baseDir,omitempty"`
 	Branch    string `json:"branch,omitempty"`
 	LaunchID  string `json:"launchId,omitempty"`
 }
 
 type ProjectCloneResult struct {
-	Path    string       `json:"path"`
+	Path     string       `json:"path"`
 	Checkout CheckoutInfo `json:"checkout"`
+}
+
+type ProjectSearchGitHubParams struct {
+	HostID string `json:"hostId,omitempty"`
+	Query  string `json:"query,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+}
+
+type ProjectSearchGitHubResult struct {
+	Repos           []GitHubRepo `json:"repos"`
+	GHAvailable     bool         `json:"ghAvailable"`
+	GHAuthenticated bool         `json:"ghAuthenticated"`
+	Account         string       `json:"account,omitempty"`
+	Error           string       `json:"error,omitempty"`
+}
+
+type ProjectBrowseDirsParams struct {
+	HostID     string `json:"hostId,omitempty"`
+	Path       string `json:"path,omitempty"`
+	ShowHidden bool   `json:"showHidden,omitempty"`
+}
+
+type ProjectBrowseDirsResult struct {
+	Path       string            `json:"path"`
+	ParentPath string            `json:"parentPath,omitempty"`
+	HomePath   string            `json:"homePath,omitempty"`
+	QuickRoots []string          `json:"quickRoots,omitempty"`
+	Entries    []ProjectDirEntry `json:"entries"`
+}
+
+type ProjectInspectDirParams struct {
+	HostID string `json:"hostId,omitempty"`
+	Path   string `json:"path"`
+}
+
+type ProjectInspectDirResult struct {
+	Path          string   `json:"path"`
+	Exists        bool     `json:"exists"`
+	IsDir         bool     `json:"isDir"`
+	IsGitRepo     bool     `json:"isGitRepo"`
+	SuggestedName string   `json:"suggestedName,omitempty"`
+	RepoFullName  string   `json:"repoFullName,omitempty"`
+	RemoteURL     string   `json:"remoteUrl,omitempty"`
+	Branch        string   `json:"branch,omitempty"`
+	DefaultBranch string   `json:"defaultBranch,omitempty"`
+	DetectedStack []string `json:"detectedStack,omitempty"`
 }
 
 type ProjectSetupUpdateParams struct {

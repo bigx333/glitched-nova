@@ -572,3 +572,210 @@ esac
 		t.Fatalf("SetDraft(false): %v", err)
 	}
 }
+
+func TestNormalizeGitHubShorthandAndCloneURL(t *testing.T) {
+	shorthandCases := []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{"acme/widget", "acme/widget", true},
+		{"  acme/widget.git  ", "acme/widget", true},
+		{"https://github.com/acme/widget", "acme/widget", true},
+		{"https://github.com/acme/widget.git", "acme/widget", true},
+		{"https://github.com/acme/widget/", "acme/widget", true},
+		{"http://github.com/acme/widget.git", "acme/widget", true},
+		{"git@github.com:acme/widget.git", "acme/widget", true},
+		{"git@github.com:acme/widget", "acme/widget", true},
+		{"ssh://git@github.com/acme/widget.git", "acme/widget", true},
+		{"https://gitlab.com/acme/widget", "", false},
+		{"https://github.com/acme/widget/pulls", "", false},
+		{"/Users/test/repo", "", false},
+		{"./local/repo", "", false},
+		{"~/Projects/repo", "", false},
+		{"hello world", "", false},
+		{"-bad/repo", "", false},
+		{"", "", false},
+	}
+	for _, tc := range shorthandCases {
+		got, ok := NormalizeGitHubShorthand(tc.in)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("NormalizeGitHubShorthand(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	cloneCases := []struct {
+		in   string
+		want string
+	}{
+		{"  acme/widget  ", "https://github.com/acme/widget.git"},
+		{"acme/widget.git", "https://github.com/acme/widget.git"},
+		{"https://github.com/acme/widget", "https://github.com/acme/widget"},
+		{"https://github.com/acme/widget.git", "https://github.com/acme/widget.git"},
+		{"http://git.internal/acme/widget.git", "http://git.internal/acme/widget.git"},
+		{"ssh://git@github.com/acme/widget.git", "ssh://git@github.com/acme/widget.git"},
+		{"git@github.com:acme/widget.git", "git@github.com:acme/widget.git"},
+		{"file:///tmp/bare.git", "file:///tmp/bare.git"},
+		{"/tmp/local-repo", "/tmp/local-repo"},
+		{"./local-repo", "./local-repo"},
+		{"../local-repo", "../local-repo"},
+		{"~/Projects/repo", "~/Projects/repo"},
+		{"   ", ""},
+	}
+	for _, tc := range cloneCases {
+		if got := NormalizeCloneURL(tc.in); got != tc.want {
+			t.Errorf("NormalizeCloneURL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestSearchGitHubRepos(t *testing.T) {
+	r := NewRunner()
+	ctx := context.Background()
+
+	// 1. Missing gh binary returns friendly result and nil error.
+	missingClient := NewPullsClient(r, WithGHBinary("/nonexistent/gh-missing-xyz"))
+	missingRes, err := missingClient.SearchGitHubRepos(ctx, "", 0)
+	if err != nil {
+		t.Fatalf("missing gh returned error: %v", err)
+	}
+	if missingRes.GHAvailable || missingRes.GHAuthenticated || !strings.Contains(missingRes.Error, "not installed") {
+		t.Fatalf("unexpected missing gh result: %+v", missingRes)
+	}
+
+	// 2. Unauthenticated gh returns friendly result and nil error.
+	unauthScript := filepath.Join(t.TempDir(), "gh-unauth")
+	if err := os.WriteFile(unauthScript, []byte("#!/bin/sh\necho 'To get started with GitHub CLI, please run:  gh auth login' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	unauthClient := NewPullsClient(r, WithGHBinary(unauthScript))
+	unauthRes, err := unauthClient.SearchGitHubRepos(ctx, "widget", 10)
+	if err != nil {
+		t.Fatalf("unauth gh returned error: %v", err)
+	}
+	if !unauthRes.GHAvailable || unauthRes.GHAuthenticated || !strings.Contains(unauthRes.Error, "gh auth login") {
+		t.Fatalf("unexpected unauth gh result: %+v", unauthRes)
+	}
+
+	// 3. Empty query hits `gh api user/repos` and caches for 30s (subsequent call does not re-run script).
+	counterFile := filepath.Join(t.TempDir(), "api-count")
+	apiScript := filepath.Join(t.TempDir(), "gh-api")
+	apiBody := `#!/bin/sh
+echo "x" >> "` + counterFile + `"
+if [ "$1" = "api" ]; then
+  echo "$2" | grep -q "per_page=50" || { echo "expected clamped per_page=50, got $2" >&2; exit 2; }
+  echo '[{"full_name":"acme/alpha","name":"alpha","owner":{"login":"acme"},"description":"Alpha repo","html_url":"https://github.com/acme/alpha","clone_url":"","ssh_url":"","default_branch":"main","language":"Go","private":true,"archived":false,"fork":false,"stargazers_count":15,"pushed_at":"2026-12-01T10:00:00Z","updated_at":"2026-11-30T10:00:00Z"}]'
+  exit 0
+fi
+echo "unexpected: $*" >&2
+exit 2
+`
+	if err := os.WriteFile(apiScript, []byte(apiBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	apiClient := NewPullsClient(r, WithGHBinary(apiScript))
+	res1, err := apiClient.SearchGitHubRepos(ctx, "", 200) // clamped to 50
+	if err != nil {
+		t.Fatalf("SearchGitHubRepos empty query: %v", err)
+	}
+	if !res1.GHAvailable || !res1.GHAuthenticated || len(res1.Repos) != 1 {
+		t.Fatalf("unexpected api result: %+v", res1)
+	}
+	repo := res1.Repos[0]
+	if repo.FullName != "acme/alpha" || repo.Owner != "acme" || repo.CloneURL != "https://github.com/acme/alpha.git" || repo.SSHURL != "git@github.com:acme/alpha.git" || repo.Stars != 15 || !repo.Private {
+		t.Fatalf("unexpected normalized api repo: %+v", repo)
+	}
+	// Second call hits 30s cache without invoking script again.
+	res2, err := apiClient.SearchGitHubRepos(ctx, "", 200)
+	if err != nil || len(res2.Repos) != 1 {
+		t.Fatalf("cached SearchGitHubRepos failed: res=%+v err=%v", res2, err)
+	}
+	countRaw, err := os.ReadFile(counterFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Split(strings.TrimSpace(string(countRaw)), "\n"); len(lines) != 1 {
+		t.Fatalf("expected 1 gh api invocation due to 30s cache, got %d", len(lines))
+	}
+
+	// 4. Fallback to `gh repo list` when `gh api` fails with non-auth error.
+	fallbackScript := filepath.Join(t.TempDir(), "gh-fallback")
+	fallbackBody := `#!/bin/sh
+if [ "$1" = "api" ]; then
+  echo "HTTP 500: temporary api error" >&2
+  exit 1
+fi
+if [ "$1" = "repo" ] && [ "$2" = "list" ]; then
+  echo '[{"nameWithOwner":"org/fallback","name":"fallback","owner":{"login":"org"},"description":"Fallback repo","url":"https://github.com/org/fallback","sshUrl":"","defaultBranchRef":{"name":"develop"},"primaryLanguage":{"name":"Rust"},"isPrivate":false,"isArchived":false,"isFork":true,"stargazerCount":7,"pushedAt":"2026-12-01T08:00:00Z"}]'
+  exit 0
+fi
+echo "unexpected: $*" >&2
+exit 2
+`
+	if err := os.WriteFile(fallbackScript, []byte(fallbackBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fallbackClient := NewPullsClient(r, WithGHBinary(fallbackScript))
+	fbRes, err := fallbackClient.SearchGitHubRepos(ctx, "", 10)
+	if err != nil {
+		t.Fatalf("SearchGitHubRepos fallback: %v", err)
+	}
+	if len(fbRes.Repos) != 1 || fbRes.Repos[0].FullName != "org/fallback" || fbRes.Repos[0].DefaultBranch != "develop" || fbRes.Repos[0].Language != "Rust" || !fbRes.Repos[0].Fork || fbRes.Repos[0].CloneURL != "https://github.com/org/fallback.git" {
+		t.Fatalf("unexpected fallback result: %+v", fbRes)
+	}
+
+	// 5. Non-empty query: `gh search repos` (including hyphenated query) + exact `owner/repo` and GitHub URL lookup with dedupe.
+	searchScript := filepath.Join(t.TempDir(), "gh-search")
+	searchBody := `#!/bin/sh
+if [ "$1" = "repo" ] && [ "$2" = "view" ]; then
+  if [ "$3" = "acme/cool-tool" ]; then
+    echo '{"nameWithOwner":"acme/cool-tool","name":"cool-tool","owner":{"login":"acme"},"description":"Exact match","url":"https://github.com/acme/cool-tool","sshUrl":"git@github.com:acme/cool-tool.git","defaultBranchRef":{"name":"main"},"primaryLanguage":{"name":"Go"},"isPrivate":false,"isArchived":false,"isFork":false,"stargazerCount":99,"pushedAt":"2026-12-02T00:00:00Z"}'
+    exit 0
+  fi
+  echo "GraphQL: Could not resolve to a Repository" >&2
+  exit 1
+fi
+if [ "$1" = "search" ] && [ "$2" = "repos" ]; then
+  # Verify "--" precedes query argument so hyphenated queries are safe.
+  echo "$*" | grep -q " -- " || { echo "missing -- separator: $*" >&2; exit 2; }
+  echo '[{"fullName":"other/cool-tool-2","name":"cool-tool-2","owner":{"login":"other"},"description":"Search match","url":"https://github.com/other/cool-tool-2","defaultBranch":"main","language":"TypeScript","isPrivate":false,"isArchived":false,"isFork":false,"stargazersCount":3,"updatedAt":"2026-12-01T00:00:00Z"},{"fullName":"ACME/cool-tool","name":"cool-tool","owner":{"login":"ACME"},"description":"Duplicate case","url":"https://github.com/ACME/cool-tool","defaultBranch":"main","language":"Go","isPrivate":false,"isArchived":false,"isFork":false,"stargazersCount":99,"updatedAt":"2026-12-01T00:00:00Z"}]'
+  exit 0
+fi
+echo "unexpected: $*" >&2
+exit 2
+`
+	if err := os.WriteFile(searchScript, []byte(searchBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	searchClient := NewPullsClient(r, WithGHBinary(searchScript))
+
+	// Exact owner/repo shorthand puts exact match at index 0 and deduplicates case-insensitively.
+	exactRes, err := searchClient.SearchGitHubRepos(ctx, "acme/cool-tool", 10)
+	if err != nil {
+		t.Fatalf("SearchGitHubRepos exact shorthand: %v", err)
+	}
+	if len(exactRes.Repos) != 2 {
+		t.Fatalf("expected 2 deduplicated repos, got %+v", exactRes.Repos)
+	}
+	if exactRes.Repos[0].FullName != "acme/cool-tool" || exactRes.Repos[0].Description != "Exact match" {
+		t.Fatalf("expected exact match at index 0, got %+v", exactRes.Repos[0])
+	}
+	if exactRes.Repos[1].FullName != "other/cool-tool-2" || exactRes.Repos[1].CloneURL != "https://github.com/other/cool-tool-2.git" || exactRes.Repos[1].SSHURL != "git@github.com:other/cool-tool-2.git" {
+		t.Fatalf("unexpected second search repo: %+v", exactRes.Repos[1])
+	}
+
+	// Exact GitHub URL lookup also places exact match at index 0.
+	urlRes, err := searchClient.SearchGitHubRepos(ctx, "https://github.com/acme/cool-tool.git", 10)
+	if err != nil {
+		t.Fatalf("SearchGitHubRepos GitHub URL: %v", err)
+	}
+	if len(urlRes.Repos) != 2 || urlRes.Repos[0].FullName != "acme/cool-tool" {
+		t.Fatalf("expected URL exact match at index 0, got %+v", urlRes.Repos)
+	}
+
+	// Hyphenated non-shorthand query goes straight to `gh search repos -- -my-query`.
+	hyphenRes, err := searchClient.SearchGitHubRepos(ctx, "-cool-tool", 10)
+	if err != nil || len(hyphenRes.Repos) != 2 {
+		t.Fatalf("SearchGitHubRepos hyphenated query: res=%+v err=%v", hyphenRes, err)
+	}
+}
