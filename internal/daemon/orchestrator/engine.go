@@ -146,9 +146,10 @@ type Engine struct {
 
 	pollInterval time.Duration
 
-	// Optional hook invoked when an automation run's spawned thread settles.
-	onThreadRunEndMu sync.RWMutex
-	onThreadRunEnd   func(threadID string, status protocol.RunStatus, errMsg string)
+	// Optional hooks invoked when a thread run reaches a terminal state.
+	onThreadRunEndMu    sync.RWMutex
+	onThreadRunEnd      func(threadID string, status protocol.RunStatus, errMsg string)
+	onThreadRunEndHooks []func(threadID, runID string, status protocol.RunStatus, errMsg string)
 
 	// Automatic idle compaction before prompt cache expiry.
 	idleCompactEnabled atomic.Bool
@@ -320,6 +321,35 @@ func (e *Engine) SetOnThreadRunEnd(fn func(threadID string, status protocol.RunS
 	e.onThreadRunEndMu.Lock()
 	e.onThreadRunEnd = fn
 	e.onThreadRunEndMu.Unlock()
+}
+
+// AddOnThreadRunEnd appends an additional callback invoked whenever any thread
+// run reaches a terminal state (both settleTurnTerminal and failRunImmediately).
+func (e *Engine) AddOnThreadRunEnd(fn func(threadID, runID string, status protocol.RunStatus, errMsg string)) {
+	if fn == nil {
+		return
+	}
+	e.onThreadRunEndMu.Lock()
+	e.onThreadRunEndHooks = append(e.onThreadRunEndHooks, fn)
+	e.onThreadRunEndMu.Unlock()
+}
+
+func (e *Engine) notifyThreadRunEnd(threadID, runID string, status protocol.RunStatus, errMsg string) {
+	e.onThreadRunEndMu.RLock()
+	hook := e.onThreadRunEnd
+	var hooks []func(threadID, runID string, status protocol.RunStatus, errMsg string)
+	if len(e.onThreadRunEndHooks) > 0 {
+		hooks = make([]func(threadID, runID string, status protocol.RunStatus, errMsg string), len(e.onThreadRunEndHooks))
+		copy(hooks, e.onThreadRunEndHooks)
+	}
+	e.onThreadRunEndMu.RUnlock()
+
+	if hook != nil {
+		hook(threadID, status, errMsg)
+	}
+	for _, fn := range hooks {
+		fn(threadID, runID, status, errMsg)
+	}
 }
 
 // ActiveRunCount returns the number of threads with an active in-flight run.
@@ -3403,13 +3433,8 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 		})
 	}
 
-	// Notify automation scheduler hook if registered.
-	e.onThreadRunEndMu.RLock()
-	hook := e.onThreadRunEnd
-	e.onThreadRunEndMu.RUnlock()
-	if hook != nil {
-		hook(as.threadID, runStatus, errMsg)
-	}
+	// Notify automation scheduler and registered run-end hooks.
+	e.notifyThreadRunEnd(as.threadID, runID, runStatus, errMsg)
 
 	// Re-evaluate automatic idle compaction window after turn completion.
 	e.NotifyThreadChanged(as.threadID)
@@ -3794,12 +3819,7 @@ func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread,
 	}
 	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, scopes)
 
-	e.onThreadRunEndMu.RLock()
-	hook := e.onThreadRunEnd
-	e.onThreadRunEndMu.RUnlock()
-	if hook != nil {
-		hook(thread.ID, protocol.RunStatusFailed, errMsg)
-	}
+	e.notifyThreadRunEnd(thread.ID, runID, protocol.RunStatusFailed, errMsg)
 }
 
 func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msgID, status, text, reasoning, modelID string, usage *protocol.TokenUsage) {

@@ -993,6 +993,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			return res, nil
 		}
+		s.untrackNewbornCaptain(p.ID)
 		th, _ := s.store.GetThread(ctx, p.ID)
 		_ = s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: p.ID, Teardown: true})
 		s.engine.CleanupThreadMCPConfig(p.ID)
@@ -1819,16 +1820,18 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 
 		if p.AutoStart && s.engine != nil && !s.shutting.Load() {
 			captain := c
+			s.trackNewbornCaptain(captain)
 			bootstrapPrompt := captainBootstrapPrompt(captain, projectName)
 			s.serveWG.Add(1)
 			go func() {
 				defer s.serveWG.Done()
 				if s.shutting.Load() {
+					s.untrackNewbornCaptain(captain.ID)
 					return
 				}
 				startCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
-				_, _ = s.engine.SendMessage(startCtx, "", protocol.MessageSendParams{
+				_, sendErr := s.engine.SendMessage(startCtx, "", protocol.MessageSendParams{
 					ThreadID:       captain.ID,
 					Text:           bootstrapPrompt,
 					ProviderID:     captain.ProviderID,
@@ -1837,6 +1840,11 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 					Speed:          captain.Speed,
 					PermissionMode: captain.PermissionMode,
 				})
+				if sendErr != nil {
+					if watched, ok := s.popNewbornCaptain(captain.ID); ok {
+						s.cleanupFailedNewbornCaptain(watched, sendErr.Error())
+					}
+				}
 			}()
 		}
 		return c, nil
@@ -2035,4 +2043,148 @@ func captainBootstrapPrompt(c protocol.Thread, projectName string) string {
 	b.WriteString("2. Check your Captain Drive documents (`NOTES.md`, `AGENTS.md`, `CREW.md`) and initialize them if needed.\n")
 	b.WriteString("3. Introduce yourself concisely and confirm you are ready to coordinate crew threads, issues, and tasks.")
 	return b.String()
+}
+
+func (s *Server) trackNewbornCaptain(c protocol.Thread) {
+	if strings.TrimSpace(c.ID) == "" {
+		return
+	}
+	s.newbornCaptainsMu.Lock()
+	s.newbornCaptains[c.ID] = newbornCaptainWatch{
+		id:        c.ID,
+		title:     c.Title,
+		projectID: c.ProjectID,
+	}
+	s.newbornCaptainsMu.Unlock()
+}
+
+func (s *Server) untrackNewbornCaptain(id string) {
+	if strings.TrimSpace(id) == "" {
+		return
+	}
+	s.newbornCaptainsMu.Lock()
+	delete(s.newbornCaptains, id)
+	s.newbornCaptainsMu.Unlock()
+}
+
+func (s *Server) popNewbornCaptain(id string) (newbornCaptainWatch, bool) {
+	if strings.TrimSpace(id) == "" {
+		return newbornCaptainWatch{}, false
+	}
+	s.newbornCaptainsMu.Lock()
+	w, ok := s.newbornCaptains[id]
+	if ok {
+		delete(s.newbornCaptains, id)
+	}
+	s.newbornCaptainsMu.Unlock()
+	return w, ok
+}
+
+func (s *Server) handleEngineThreadRunEnd(threadID, _ string, status protocol.RunStatus, errMsg string) {
+	watched, ok := s.popNewbornCaptain(threadID)
+	if !ok {
+		return
+	}
+	if status != protocol.RunStatusFailed || s.shutting.Load() {
+		return
+	}
+	s.goCleanup(func() {
+		s.cleanupFailedNewbornCaptain(watched, errMsg)
+	})
+}
+
+func (s *Server) cleanupFailedNewbornCaptain(watched newbornCaptainWatch, errMsg string) {
+	if s.shutting.Load() || s.store == nil || s.engine == nil || strings.TrimSpace(watched.id) == "" {
+		return
+	}
+	cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	th, err := s.store.GetThread(cleanCtx, watched.id)
+	if err != nil || th.Kind != protocol.ThreadKindCaptain {
+		return
+	}
+	if th.CaptainMeta != nil && len(th.CaptainMeta.CrewIDs) > 0 {
+		return
+	}
+	if crewRes, cerr := s.store.ListThreads(cleanCtx, protocol.ThreadListParams{
+		CaptainID:       watched.id,
+		IncludeArchived: true,
+	}); cerr == nil && len(crewRes.Threads) > 0 {
+		return
+	}
+	if runs, rerr := s.store.ListRuns(cleanCtx, watched.id); rerr == nil {
+		if len(runs) > 1 {
+			return
+		}
+		for _, r := range runs {
+			if r.Status == protocol.RunStatusCompleted {
+				return
+			}
+		}
+	}
+	if msgs, merr := s.store.ListMessages(cleanCtx, protocol.MessageListParams{
+		ThreadID: watched.id,
+		Limit:    20,
+	}); merr == nil {
+		userMsgs := 0
+		for _, m := range msgs.Messages {
+			if m.Role == protocol.RoleUser {
+				userMsgs++
+			}
+		}
+		if userMsgs > 1 {
+			return
+		}
+	}
+	if queued, qerr := s.store.ListQueuedMessages(cleanCtx, watched.id); qerr == nil && len(queued) > 0 {
+		return
+	}
+
+	title := strings.TrimSpace(th.Title)
+	if title == "" {
+		title = strings.TrimSpace(watched.title)
+	}
+	if title == "" {
+		title = "Captain"
+	}
+	body := strings.TrimSpace(errMsg)
+	if body == "" {
+		body = strings.TrimSpace(th.LastError)
+	}
+	if body == "" {
+		body = "Initial startup run failed."
+	}
+
+	if notif, nerr := s.store.CreateNotification(cleanCtx, protocol.NotificationItem{
+		Kind:     "error",
+		Title:    fmt.Sprintf("Captain %q failed to start", title),
+		Body:     body,
+		ThreadID: watched.id,
+	}); nerr == nil {
+		s.engine.Hub().PublishDelta(protocol.DeltaEvent{
+			Kind:      protocol.DeltaNotification,
+			ThreadID:  watched.id,
+			Timestamp: notif.CreatedAt,
+			Notification: &protocol.NotificationDelta{
+				Notification: notif,
+			},
+		})
+		s.engine.EmitHint(cleanCtx, protocol.TableNotifications, protocol.HintInsert, notif.ID, protocol.HintScopes{
+			ProjectID: th.ProjectID,
+			ThreadID:  watched.id,
+		})
+	}
+
+	_ = s.engine.StopThread(cleanCtx, "", protocol.ThreadStopParams{ThreadID: watched.id, Teardown: true})
+	s.engine.CleanupThreadMCPConfig(watched.id)
+	s.engine.DeleteThreadSecrets(watched.id)
+	if derr := s.store.DeleteThread(cleanCtx, watched.id); derr != nil {
+		return
+	}
+	s.engine.NotifyThreadChanged(watched.id)
+	s.engine.EmitHint(cleanCtx, protocol.TableThreads, protocol.HintDelete, watched.id, protocol.HintScopes{
+		ProjectID: th.ProjectID,
+		ThreadID:  watched.id,
+	})
 }

@@ -1858,3 +1858,181 @@ func TestMultiHost_SandboxCreateEagerConnectAndCaptainFullProxy(t *testing.T) {
 		t.Fatalf("DriveVersions remote captain: %+v err=%v", versRes, err)
 	}
 }
+
+func TestEphemeralSandbox_NewbornCaptainAutoStartFailureTeardown(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	peerEph := startTestServer(t)
+	peerManual := startTestServer(t)
+
+	adapter := newMockSandboxAdapter(protocol.SandboxProviderBoat, nil)
+	adapter.targetServers = []*server.Server{peerEph, peerManual}
+
+	hubDir := t.TempDir()
+	sbSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
+		DataDir:         hubDir,
+		DisableKeychain: true,
+		DisableEnv:      true,
+	})
+	hub, err := server.New(server.Config{
+		DataDir:              hubDir,
+		ListenAddr:           "127.0.0.1:0",
+		Version:              "0.2.0-hub",
+		Registry:             provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes:            sandbox.NewRegistry(sbSecrets, adapter),
+		SkipSandboxBootstrap: true,
+	})
+	if err != nil {
+		t.Fatalf("hub server.New: %v", err)
+	}
+	if err := hub.Start(ctx); err != nil {
+		t.Fatalf("hub server.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+
+	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	if _, err := cli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		APIKey:     "boat_live_newborn_teardown_1234",
+	}); err != nil {
+		t.Fatalf("SandboxSetCredentials: %v", err)
+	}
+
+	evStream, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{})
+	if err != nil {
+		t.Fatalf("SubscribeEvents: %v", err)
+	}
+	defer func() { _ = evStream.Cancel() }()
+
+	subDeadline := time.Now().Add(2 * time.Second)
+	for hub.Engine().Hub().SubscriberCount() == 0 && time.Now().Before(subDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// 1. Ephemeral sandbox: failed newborn Captain auto-deletes itself AND tears down the empty ephemeral sandbox.
+	ephSB, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		Name:       "eph-broken-captain",
+		Ephemeral:  true,
+	})
+	if err != nil || ephSB.Host == nil {
+		t.Fatalf("SandboxCreate ephemeral: %+v err=%v", ephSB, err)
+	}
+
+	capEph, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		HostID:     ephSB.Host.ID,
+		Title:      "Sandbox Newborn",
+		ProviderID: "nonexistent-sandbox-provider",
+		ModelID:    "nonexistent-model",
+		AutoStart:  true,
+	})
+	if err != nil {
+		t.Fatalf("CaptainCreate remote ephemeral: %v", err)
+	}
+
+	// Wait for Hub to receive the error notification delta and tear down the ephemeral sandbox.
+	var (
+		gotNotif     bool
+		gotThreadDel bool
+		doneCh       = make(chan struct{})
+	)
+	go func() {
+		defer close(doneCh)
+		for !(gotNotif && gotThreadDel) {
+			var ev protocol.RealtimeEvent
+			ok, _ := evStream.NextContext(ctx, &ev)
+			if !ok {
+				return
+			}
+			if ev.Delta != nil && ev.Delta.Kind == protocol.DeltaNotification && ev.Delta.Notification != nil {
+				n := ev.Delta.Notification.Notification
+				if n.ThreadID == capEph.ID && n.Kind == "error" && strings.Contains(n.Body, "nonexistent-sandbox-provider") {
+					gotNotif = true
+				}
+			}
+			if ev.Hint != nil && ev.Hint.Table == protocol.TableThreads && ev.Hint.Op == protocol.HintDelete && ev.Hint.EntityID == capEph.ID {
+				gotThreadDel = true
+			}
+		}
+	}()
+
+	select {
+	case <-doneCh:
+	case <-time.After(6 * time.Second):
+		t.Fatalf("timed out waiting for remote newborn captain cleanup events: gotNotif=%v gotThreadDel=%v", gotNotif, gotThreadDel)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if adapter.deleteCalls.Load() == 1 {
+			if _, herr := cli.HostGet(ctx, protocol.HostGetParams{ID: ephSB.Host.ID}); herr != nil {
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if adapter.deleteCalls.Load() != 1 {
+		t.Fatalf("expected ephemeral sandbox to tear down after failed newborn captain auto-deleted, got deleteCalls=%d", adapter.deleteCalls.Load())
+	}
+	if _, herr := cli.HostGet(ctx, protocol.HostGetParams{ID: ephSB.Host.ID}); herr == nil {
+		t.Fatalf("expected ephemeral sandbox host %s to be removed after auto-cleanup", ephSB.Host.ID)
+	}
+	if sbList, serr := cli.SandboxList(ctx, protocol.SandboxListParams{}); serr != nil || len(sbList.Sandboxes) != 0 {
+		t.Fatalf("expected 0 sandboxes after ephemeral teardown, got %+v err=%v", sbList, serr)
+	}
+
+	// Error notification must also be persisted in Hub's inbox even after sandbox teardown.
+	notifs, err := cli.SettingsNotificationList(ctx, protocol.SettingsNotifListParams{})
+	if err != nil {
+		t.Fatalf("SettingsNotificationList on Hub: %v", err)
+	}
+	foundHubNotif := false
+	for _, n := range notifs.Notifications {
+		if n.ThreadID == capEph.ID && n.Kind == "error" && strings.Contains(n.Body, "nonexistent-sandbox-provider") {
+			foundHubNotif = true
+			break
+		}
+	}
+	if !foundHubNotif {
+		t.Fatalf("expected error notification mirrored in Hub inbox after sandbox teardown, got %+v", notifs.Notifications)
+	}
+
+	// 2. Non-ephemeral sandbox: failed newborn Captain auto-deletes itself, but sandbox stays alive.
+	manualSB, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		Name:       "manual-broken-captain",
+		Ephemeral:  false,
+	})
+	if err != nil || manualSB.Host == nil {
+		t.Fatalf("SandboxCreate manual: %+v err=%v", manualSB, err)
+	}
+	capManual, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		HostID:     manualSB.Host.ID,
+		Title:      "Manual Sandbox Newborn",
+		ProviderID: "nonexistent-manual-provider",
+		ModelID:    "nonexistent-model",
+		AutoStart:  true,
+	})
+	if err != nil {
+		t.Fatalf("CaptainCreate remote manual: %v", err)
+	}
+
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, gerr := cli.ThreadGet(ctx, capManual.ID); gerr != nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if _, gerr := cli.ThreadGet(ctx, capManual.ID); gerr == nil {
+		t.Fatalf("expected failed newborn captain %s on non-ephemeral sandbox to be auto-deleted", capManual.ID)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if adapter.deleteCalls.Load() != 1 {
+		t.Fatalf("expected non-ephemeral sandbox NOT to be torn down, got deleteCalls=%d", adapter.deleteCalls.Load())
+	}
+	if _, herr := cli.HostGet(ctx, protocol.HostGetParams{ID: manualSB.Host.ID}); herr != nil {
+		t.Fatalf("expected non-ephemeral sandbox host to remain alive, err=%v", herr)
+	}
+}

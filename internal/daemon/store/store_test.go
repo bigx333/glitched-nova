@@ -1692,3 +1692,97 @@ func TestCreateCloudRepoURLProjects(t *testing.T) {
 		t.Fatal("expected duplicate non-empty root_path to fail")
 	}
 }
+
+func TestThreadLastErrorHydration(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	capTh, err := s.CreateCaptain(ctx, protocol.CaptainCreateParams{
+		Title:      "Hydration Captain",
+		ProviderID: "claude",
+		ModelID:    "claude-sonnet-4-6",
+	})
+	if err != nil {
+		t.Fatalf("CreateCaptain: %v", err)
+	}
+	if capTh.LastError != "" {
+		t.Fatalf("expected empty LastError on idle captain, got %q", capTh.LastError)
+	}
+
+	now := time.Now().UTC()
+	r1, err := s.CreateRun(ctx, protocol.Run{
+		ThreadID:   capTh.ID,
+		Ordinal:    1,
+		ProviderID: "claude",
+		ModelID:    "claude-sonnet-4-6",
+		Status:     protocol.RunStatusStarting,
+		StartedAt:  now,
+	})
+	if err != nil {
+		t.Fatalf("CreateRun 1: %v", err)
+	}
+	if err := s.UpdateRunStatus(ctx, r1.ID, protocol.RunStatusFailed, "", "first failure: missing API key", nil, &now); err != nil {
+		t.Fatalf("UpdateRunStatus 1: %v", err)
+	}
+	if err := s.UpdateThreadRuntimeState(ctx, capTh.ID, protocol.ThreadStatusError, "", false); err != nil {
+		t.Fatalf("UpdateThreadRuntimeState error 1: %v", err)
+	}
+
+	got, err := s.GetThread(ctx, capTh.ID)
+	if err != nil {
+		t.Fatalf("GetThread error 1: %v", err)
+	}
+	if got.Status != protocol.ThreadStatusError || got.LastError != "first failure: missing API key" {
+		t.Fatalf("expected hydrated LastError from run 1, got status=%q lastError=%q", got.Status, got.LastError)
+	}
+
+	// Second failed run overrides LastError with the latest failed run error.
+	r2, err := s.CreateRun(ctx, protocol.Run{
+		ThreadID:   capTh.ID,
+		Ordinal:    2,
+		ProviderID: "claude",
+		ModelID:    "claude-sonnet-4-6",
+		Status:     protocol.RunStatusStarting,
+		StartedAt:  now.Add(time.Second),
+	})
+	if err != nil {
+		t.Fatalf("CreateRun 2: %v", err)
+	}
+	later := now.Add(2 * time.Second)
+	if err := s.UpdateRunStatus(ctx, r2.ID, protocol.RunStatusFailed, "", "second failure: quota exceeded", nil, &later); err != nil {
+		t.Fatalf("UpdateRunStatus 2: %v", err)
+	}
+
+	// Verify GetThread, ListThreads, and ListCaptains all hydrate the latest failed error.
+	got, err = s.GetThread(ctx, capTh.ID)
+	if err != nil {
+		t.Fatalf("GetThread error 2: %v", err)
+	}
+	if got.LastError != "second failure: quota exceeded" {
+		t.Fatalf("expected latest failed run error on GetThread, got %q", got.LastError)
+	}
+	listed, err := s.ListThreads(ctx, protocol.ThreadListParams{Kind: protocol.ThreadKindCaptain})
+	if err != nil || len(listed.Threads) != 1 || listed.Threads[0].LastError != "second failure: quota exceeded" {
+		t.Fatalf("expected latest failed run error on ListThreads, got %+v err=%v", listed, err)
+	}
+	caps, err := s.ListCaptains(ctx)
+	if err != nil || len(caps) != 1 || caps[0].LastError != "second failure: quota exceeded" {
+		t.Fatalf("expected latest failed run error on ListCaptains, got %+v err=%v", caps, err)
+	}
+
+	// Returning thread to idle clears LastError even though historical failed runs remain in DB.
+	if err := s.UpdateThreadRuntimeState(ctx, capTh.ID, protocol.ThreadStatusIdle, "", false); err != nil {
+		t.Fatalf("UpdateThreadRuntimeState idle: %v", err)
+	}
+	gotIdle, err := s.GetThread(ctx, capTh.ID)
+	if err != nil {
+		t.Fatalf("GetThread idle: %v", err)
+	}
+	if gotIdle.Status != protocol.ThreadStatusIdle || gotIdle.LastError != "" {
+		t.Fatalf("expected empty LastError when idle, got status=%q lastError=%q", gotIdle.Status, gotIdle.LastError)
+	}
+	capsIdle, err := s.ListCaptains(ctx)
+	if err != nil || len(capsIdle) != 1 || capsIdle[0].LastError != "" {
+		t.Fatalf("expected empty LastError on ListCaptains when idle, got %+v err=%v", capsIdle, err)
+	}
+}

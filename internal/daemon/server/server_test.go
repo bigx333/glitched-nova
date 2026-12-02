@@ -1567,3 +1567,223 @@ func TestServerLoadsProviderModelsCacheOnRestartWithoutProbing(t *testing.T) {
 		t.Fatalf("unexpected cached boot 2 providers: %+v", res2.Providers)
 	}
 }
+
+func TestServer_NewbornCaptainAutoStartFailureAutoCleansUp(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	srv := startTestServer(t)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+
+	evStream, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{})
+	if err != nil {
+		t.Fatalf("SubscribeEvents: %v", err)
+	}
+	defer func() { _ = evStream.Cancel() }()
+
+	subDeadline := time.Now().Add(2 * time.Second)
+	for srv.Engine().Hub().SubscriberCount() == 0 && time.Now().Before(subDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	capTh, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		Title:      "Broken Newborn",
+		ProviderID: "nonexistent-provider",
+		ModelID:    "nonexistent-model",
+		AutoStart:  true,
+	})
+	if err != nil {
+		t.Fatalf("CaptainCreate: %v", err)
+	}
+
+	var (
+		gotNotifDelta  *protocol.NotificationItem
+		gotNotifHint   bool
+		gotThreadDel   bool
+		collectErr     error
+		eventsCollected = make(chan struct{})
+	)
+	go func() {
+		defer close(eventsCollected)
+		for !(gotNotifDelta != nil && gotNotifHint && gotThreadDel) {
+			var ev protocol.RealtimeEvent
+			ok, rerr := evStream.NextContext(ctx, &ev)
+			if !ok {
+				collectErr = rerr
+				return
+			}
+			if ev.Delta != nil && ev.Delta.Kind == protocol.DeltaNotification && ev.Delta.Notification != nil {
+				n := ev.Delta.Notification.Notification
+				if n.ThreadID == capTh.ID && n.Kind == "error" {
+					gotNotifDelta = &n
+				}
+			}
+			if ev.Hint != nil {
+				if ev.Hint.Table == protocol.TableNotifications && ev.Hint.Op == protocol.HintInsert && ev.Hint.Scopes.ThreadID == capTh.ID {
+					gotNotifHint = true
+				}
+				if ev.Hint.Table == protocol.TableThreads && ev.Hint.Op == protocol.HintDelete && ev.Hint.EntityID == capTh.ID {
+					gotThreadDel = true
+				}
+			}
+		}
+	}()
+
+	select {
+	case <-eventsCollected:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for auto-cleanup events: delta=%v notifHint=%v threadDel=%v", gotNotifDelta != nil, gotNotifHint, gotThreadDel)
+	}
+	if collectErr != nil {
+		t.Fatalf("event stream error: %v", collectErr)
+	}
+	if gotNotifDelta == nil {
+		t.Fatal("expected DeltaNotification for failed newborn captain")
+	}
+	if gotNotifDelta.Title != `Captain "Broken Newborn" failed to start` {
+		t.Fatalf("unexpected notification title: %q", gotNotifDelta.Title)
+	}
+	if !strings.Contains(gotNotifDelta.Body, "nonexistent-provider") {
+		t.Fatalf("expected notification body to explain provider failure, got %q", gotNotifDelta.Body)
+	}
+
+	// Dead newborn Captain must be deleted from store and CaptainList.
+	if _, err := cli.ThreadGet(ctx, capTh.ID); err == nil {
+		t.Fatalf("expected dead newborn captain %s to be deleted", capTh.ID)
+	}
+	capList, err := cli.CaptainList(ctx)
+	if err != nil {
+		t.Fatalf("CaptainList: %v", err)
+	}
+	for _, c := range capList.Captains {
+		if c.ID == capTh.ID {
+			t.Fatalf("expected dead newborn captain %s absent from CaptainList, got %+v", capTh.ID, capList.Captains)
+		}
+	}
+
+	// Error notification must be persisted in daemon inbox.
+	notifs, err := cli.SettingsNotificationList(ctx, protocol.SettingsNotifListParams{})
+	if err != nil {
+		t.Fatalf("SettingsNotificationList: %v", err)
+	}
+	foundNotif := false
+	for _, n := range notifs.Notifications {
+		if n.ID == gotNotifDelta.ID && n.Kind == "error" && strings.Contains(n.Body, "nonexistent-provider") {
+			foundNotif = true
+			break
+		}
+	}
+	if !foundNotif {
+		t.Fatalf("expected persisted error notification in inbox, got %+v", notifs.Notifications)
+	}
+}
+
+func TestServer_EstablishedCaptainFailurePreservedWithLastError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	srv := startTestServer(t)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+
+	// 1. Established Captain (completes its AutoStart run) later hits a provider error -> MUST stay with Status=error and LastError populated.
+	estCap, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		Title:      "Established Captain",
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-fast",
+		AutoStart:  true,
+	})
+	if err != nil {
+		t.Fatalf("CaptainCreate established: %v", err)
+	}
+
+	// Wait for run 1 to complete cleanly.
+	deadline := time.Now().Add(5 * time.Second)
+	run1Done := false
+	for time.Now().Before(deadline) {
+		runs, rerr := srv.Store().ListRuns(ctx, estCap.ID)
+		if rerr == nil && len(runs) >= 1 && runs[0].Status == protocol.RunStatusCompleted {
+			run1Done = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !run1Done {
+		t.Fatalf("timed out waiting for established captain %s run 1 to complete", estCap.ID)
+	}
+
+	// Trigger a second turn with a missing provider so run 2 fails.
+	if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{
+		ThreadID:   estCap.ID,
+		Text:       "Run with missing provider",
+		ProviderID: "missing-provider-later",
+		ModelID:    "missing-model",
+	}); err != nil {
+		t.Fatalf("MessageSend run 2: %v", err)
+	}
+
+	deadline = time.Now().Add(5 * time.Second)
+	var errCap protocol.Thread
+	for time.Now().Before(deadline) {
+		got, gerr := cli.ThreadGet(ctx, estCap.ID)
+		if gerr == nil && got != nil && got.Status == protocol.ThreadStatusError {
+			errCap = *got
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if errCap.Status != protocol.ThreadStatusError {
+		t.Fatalf("expected established captain %s to reach ThreadStatusError", estCap.ID)
+	}
+	if !strings.Contains(errCap.LastError, "missing-provider-later") {
+		t.Fatalf("expected established captain LastError to include failure reason, got %q", errCap.LastError)
+	}
+
+	// Ensure it is NOT auto-deleted even after giving background goroutines time to run.
+	time.Sleep(150 * time.Millisecond)
+	capList, err := cli.CaptainList(ctx)
+	if err != nil {
+		t.Fatalf("CaptainList: %v", err)
+	}
+	foundEst := false
+	for _, c := range capList.Captains {
+		if c.ID == estCap.ID {
+			foundEst = true
+			if c.Status != protocol.ThreadStatusError || !strings.Contains(c.LastError, "missing-provider-later") {
+				t.Fatalf("unexpected established captain in CaptainList: %+v", c)
+			}
+		}
+	}
+	if !foundEst {
+		t.Fatalf("established captain %s must NOT be auto-deleted on later error", estCap.ID)
+	}
+
+	// 2. Manual Captain (AutoStart: false) that fails on its first turn MUST also be preserved with LastError.
+	manualCap, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		Title:      "Manual Captain",
+		ProviderID: "manual-missing-provider",
+		ModelID:    "manual-missing-model",
+		AutoStart:  false,
+	})
+	if err != nil {
+		t.Fatalf("CaptainCreate manual: %v", err)
+	}
+	if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{
+		ThreadID: manualCap.ID,
+		Text:     "Start manually",
+	}); err != nil {
+		t.Fatalf("MessageSend manual: %v", err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	var manualErr protocol.Thread
+	for time.Now().Before(deadline) {
+		got, gerr := cli.ThreadGet(ctx, manualCap.ID)
+		if gerr == nil && got != nil && got.Status == protocol.ThreadStatusError {
+			manualErr = *got
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if manualErr.Status != protocol.ThreadStatusError || !strings.Contains(manualErr.LastError, "manual-missing-provider") {
+		t.Fatalf("expected manual captain preserved with LastError, got %+v", manualErr)
+	}
+}

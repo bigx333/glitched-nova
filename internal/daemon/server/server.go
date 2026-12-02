@@ -211,8 +211,24 @@ type Server struct {
 
 	providersLoadedFromCache bool
 
+	newbornCaptainsMu sync.Mutex
+	newbornCaptains   map[string]newbornCaptainWatch
+
+	ephemeralTeardownMu sync.Mutex
+	ephemeralTeardowns  map[string]chan struct{}
+
+	cleanupMu     sync.Mutex
+	cleanupClosed bool
+	cleanupWG     sync.WaitGroup
+
 	bgCancel context.CancelFunc
 	serveWG  sync.WaitGroup
+}
+
+type newbornCaptainWatch struct {
+	id        string
+	title     string
+	projectID string
 }
 
 // New constructs a Server and wires all runtime services, orchestrator, and scheduler.
@@ -394,7 +410,11 @@ func New(cfg Config) (*Server, error) {
 		cliUpdating:              make(map[string]chan struct{}),
 		cliRunUpdate:             cfg.CLIRunUpdate,
 		providersLoadedFromCache: providersLoadedFromCache,
+		newbornCaptains:          make(map[string]newbornCaptainWatch),
+		ephemeralTeardowns:       make(map[string]chan struct{}),
 	}
+
+	engine.AddOnThreadRunEnd(s.handleEngineThreadRunEnd)
 
 	hostMgr := cfg.Hosts
 	if hostMgr == nil {
@@ -664,12 +684,29 @@ func (s *Server) runSkillAutoUpdateOnce(ctx context.Context) {
 	}
 }
 
+func (s *Server) goCleanup(fn func()) {
+	s.cleanupMu.Lock()
+	if s.cleanupClosed || s.shutting.Load() {
+		s.cleanupMu.Unlock()
+		return
+	}
+	s.cleanupWG.Add(1)
+	s.cleanupMu.Unlock()
+	go func() {
+		defer s.cleanupWG.Done()
+		fn()
+	}()
+}
+
 // Shutdown gracefully drains HTTP/WS connections, stops PTYs, MCP servers,
 // FsWatchHub, scheduler, orchestrator, and store, and releases daemon.lock.
 func (s *Server) Shutdown(ctx context.Context) error {
 	if !s.shutting.CompareAndSwap(false, true) {
 		return nil
 	}
+	s.cleanupMu.Lock()
+	s.cleanupClosed = true
+	s.cleanupMu.Unlock()
 	s.ready.Store(false)
 
 	if ctx == nil {
@@ -704,6 +741,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		_ = srv.Shutdown(ctx)
 	}
 	s.serveWG.Wait()
+	s.cleanupWG.Wait()
 
 	// Drain terminal lanes.
 	s.closeTerminalLanes()

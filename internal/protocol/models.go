@@ -316,6 +316,7 @@ type Thread struct {
 	UnreadCount     int               `json:"unreadCount,omitempty"`
 	NeedsAttention  bool              `json:"needsAttention,omitempty"`
 	Status          ThreadStatus      `json:"status"`
+	LastError       string            `json:"lastError,omitempty"`
 	ActiveRunID     string            `json:"activeRunId,omitempty"`
 	ProviderID      string            `json:"providerId,omitempty"`
 	ModelID         string            `json:"modelId,omitempty"`

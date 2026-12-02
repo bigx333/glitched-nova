@@ -2824,5 +2824,17 @@ func hydrateThreadConn(ctx context.Context, db *sqlite.DB, thr *protocol.Thread)
 			thr.CaptainMeta.CrewIDs = nil
 		}
 	}
+
+	if thr.Status == protocol.ThreadStatusError {
+		errRows, err := db.Query(ctx, `SELECT error FROM runs WHERE thread_id = ? AND status = 'failed' AND error != '' ORDER BY rowid DESC LIMIT 1`, thr.ID)
+		if err != nil {
+			return err
+		}
+		if len(errRows.Values) > 0 {
+			thr.LastError = strings.TrimSpace(asString(errRows.Values[0][0]))
+		}
+	} else {
+		thr.LastError = ""
+	}
 	return nil
 }

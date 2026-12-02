@@ -1278,12 +1278,30 @@ func (s *Server) teardownEphemeralSandboxHost(ctx context.Context, host protocol
 	if !isEphemeralSandboxHost(host) {
 		return
 	}
+	hostID := host.ID
+	if hostID != "" {
+		s.ephemeralTeardownMu.Lock()
+		if done, exists := s.ephemeralTeardowns[hostID]; exists {
+			s.ephemeralTeardownMu.Unlock()
+			if done != nil {
+				select {
+				case <-done:
+				case <-ctx.Done():
+				}
+			}
+			return
+		}
+		done := make(chan struct{})
+		s.ephemeralTeardowns[hostID] = done
+		s.ephemeralTeardownMu.Unlock()
+		defer close(done)
+	}
+
 	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 
 	providerID := host.Sandbox.ProviderID
 	sandboxID := host.Sandbox.SandboxID
-	hostID := host.ID
 
 	if hostID != "" && s.hosts != nil {
 		_ = s.hosts.RemoveHost(cleanCtx, hostID)
@@ -1304,6 +1322,22 @@ func (s *Server) teardownEphemeralSandboxHost(ctx context.Context, host protocol
 	}
 	if hostID != "" {
 		s.engine.EmitHint(cleanCtx, protocol.TableHosts, protocol.HintDelete, hostID, protocol.HintScopes{HostID: hostID})
+	}
+}
+
+func (s *Server) maybeTeardownEmptyEphemeralSandbox(hostID, deletedThreadID string) {
+	if hostID == "" || s.shutting.Load() || s.hosts == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	host, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
+	if err != nil || !isEphemeralSandboxHost(host) {
+		return
+	}
+	if s.remainingThreadsOnHost(ctx, hostID, deletedThreadID) == 0 {
+		s.teardownEphemeralSandboxHost(ctx, host)
 	}
 }
 
@@ -1743,17 +1777,35 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 	if s.engine == nil {
 		return
 	}
+	var deletedHostID, deletedThreadID string
 	if ev.Hint != nil {
 		cp := *ev.Hint
 		cp.Seq = 0
 		ev.Hint = &cp
+		if cp.Table == protocol.TableThreads && cp.Op == protocol.HintDelete {
+			deletedThreadID = strings.TrimSpace(cp.EntityID)
+			deletedHostID = strings.TrimSpace(cp.Scopes.HostID)
+			if deletedThreadID != "" {
+				s.forgetRemoteThread(deletedThreadID)
+			}
+		}
 	}
 	if ev.Delta != nil {
 		cp := *ev.Delta
 		cp.Seq = 0
 		ev.Delta = &cp
+		if cp.Kind == protocol.DeltaNotification && cp.Notification != nil && s.store != nil && s.isRemoteHost(cp.HostID) {
+			persistCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, _ = s.store.CreateNotification(persistCtx, cp.Notification.Notification)
+			cancel()
+		}
 	}
 	s.engine.PublishRealtime(ev)
+	if deletedHostID != "" && s.isRemoteHost(deletedHostID) {
+		s.goCleanup(func() {
+			s.maybeTeardownEmptyEphemeralSandbox(deletedHostID, deletedThreadID)
+		})
+	}
 }
 
 func (s *Server) proxyRemoteStream(ctx context.Context, hostID, method string, params any, stampRealtime bool, emit func(any) error) error {
