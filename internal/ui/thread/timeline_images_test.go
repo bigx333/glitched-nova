@@ -213,3 +213,22 @@ func TestSentUserMessageThumbnailRetriesFailedDownload(t *testing.T) {
 		t.Fatalf("downloads = %v, want a single retry", db.downloads)
 	}
 }
+
+func TestSentUserMessageUndecodableImageIsNotRetried(t *testing.T) {
+	st, _, tt, _ := imageComposerFixture(t, true)
+	db := &downloadBackend{blobs: map[string][]byte{"att-bad-png": []byte("not really a png")}}
+	st.Backend = db
+	st.ActiveHub.Kind = "remote"
+	setSentUserMessage(st, "th-img-1",
+		protocol.Attachment{ID: "att-bad-png", Filename: "bad.png", MimeType: "image/png"})
+	defer thread.SetSentThumbRetryAfter(0)()
+	for range 3 {
+		tt.Frame()
+	}
+	if !slices.Contains(tt.Texts(), "bad.png") {
+		t.Fatalf("undecodable image should show the chip; texts=%q", tt.Texts())
+	}
+	if len(db.downloads) != 1 {
+		t.Fatalf("an image that downloads but can't be previewed must not be re-downloaded; downloads=%v", db.downloads)
+	}
+}

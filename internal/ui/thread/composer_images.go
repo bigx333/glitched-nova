@@ -324,9 +324,10 @@ var sentThumbRetryAfter = 30 * time.Second
 
 // sentThumb is the preview state of one sent image attachment.
 type sentThumb struct {
-	bitmap   *ui.Bitmap
-	loading  bool
-	failedAt time.Time
+	bitmap      *ui.Bitmap
+	loading     bool
+	failedAt    time.Time
+	undecodable bool // loaded but not previewable: never retried
 }
 
 // sentThumbs caches previews of image attachments on sent messages by
@@ -368,7 +369,7 @@ func sentAttachmentThumb(st *state.AppState, a protocol.Attachment) *ui.Bitmap {
 
 	sentThumbs.Lock()
 	entry := sentThumbs.m[a.ID]
-	if entry.bitmap != nil || entry.loading ||
+	if entry.bitmap != nil || entry.loading || entry.undecodable ||
 		(!entry.failedAt.IsZero() && time.Since(entry.failedAt) < sentThumbRetryAfter) {
 		sentThumbs.Unlock()
 		return entry.bitmap
@@ -377,6 +378,7 @@ func sentAttachmentThumb(st *state.AppState, a protocol.Attachment) *ui.Bitmap {
 	sentThumbs.Unlock()
 
 	var thumb *ui.Bitmap
+	undecodable := false
 	runBackend(st, func(ctx context.Context) error {
 		var data []byte
 		var err error
@@ -391,6 +393,7 @@ func sentAttachmentThumb(st *state.AppState, a protocol.Attachment) *ui.Bitmap {
 		}
 		// Decode here, off the UI thread: MyGo bitmaps are plain pixels until drawn.
 		if thumb = attachmentThumbnail(mimeType, data); thumb == nil {
+			undecodable = true
 			return fmt.Errorf("cannot preview %s", a.Filename)
 		}
 		return nil
@@ -398,7 +401,7 @@ func sentAttachmentThumb(st *state.AppState, a protocol.Attachment) *ui.Bitmap {
 		sentThumbs.Lock()
 		defer sentThumbs.Unlock()
 		if err != nil {
-			sentThumbs.m[a.ID] = sentThumb{failedAt: time.Now()}
+			sentThumbs.m[a.ID] = sentThumb{failedAt: time.Now(), undecodable: undecodable}
 			return
 		}
 		sentThumbs.m[a.ID] = sentThumb{bitmap: thumb}
