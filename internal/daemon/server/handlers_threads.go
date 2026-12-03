@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -463,6 +465,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 				}
 			}
 			res.DetectedStack = detectProjectStack(dir)
+			res.SuggestedInstallScript, res.SuggestedRunScript, res.SuggestedSetupNote = detectProjectSetup(dir)
 		}
 		return res, nil
 
@@ -471,12 +474,18 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		if hostID := s.resolveProjectHost(ctx, p.ID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodProjectSetupGet, p)
+		}
 		return s.store.GetProjectSetup(ctx, p.ID)
 
 	case protocol.MethodProjectSetupUpdate:
 		p, err := decodeParams[protocol.ProjectSetupUpdateParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if hostID := s.resolveProjectHost(ctx, p.ProjectID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodProjectSetupUpdate, p)
 		}
 		setup, err := s.store.UpsertProjectSetup(ctx, p)
 		if err != nil {
@@ -664,7 +673,7 @@ func detectProjectStack(dir string) []string {
 		{"Go", []string{"go.mod"}},
 		{"Node.js", []string{"package.json"}},
 		{"Rust", []string{"Cargo.toml"}},
-		{"Python", []string{"pyproject.toml", "requirements.txt"}},
+		{"Python", []string{"uv.lock", "pyproject.toml", "requirements.txt"}},
 		{"Swift", []string{"Package.swift"}},
 		{"Docker", []string{"Dockerfile"}},
 		{"Ruby", []string{"Gemfile"}},
@@ -680,6 +689,178 @@ func detectProjectStack(dir string) []string {
 		}
 	}
 	return stack
+}
+
+type detectedInstallStep struct {
+	install string
+	note    string
+	label   string
+}
+
+func detectProjectSetup(dir string) (installScript, runScript, note string) {
+	hasFile := func(name string) bool {
+		fi, err := os.Stat(filepath.Join(dir, name))
+		return err == nil && !fi.IsDir()
+	}
+
+	var steps []detectedInstallStep
+	var nodePM string
+	switch {
+	case hasFile("pnpm-lock.yaml"):
+		nodePM = "pnpm"
+		steps = append(steps, detectedInstallStep{
+			install: "pnpm install --frozen-lockfile || pnpm install",
+			note:    "Detected pnpm",
+			label:   "pnpm",
+		})
+	case hasFile("yarn.lock"):
+		nodePM = "yarn"
+		steps = append(steps, detectedInstallStep{
+			install: "yarn install",
+			note:    "Detected Yarn",
+			label:   "Yarn",
+		})
+	case hasFile("bun.lock") || hasFile("bun.lockb"):
+		nodePM = "bun"
+		steps = append(steps, detectedInstallStep{
+			install: "bun install",
+			note:    "Detected Bun",
+			label:   "Bun",
+		})
+	case hasFile("package-lock.json"):
+		nodePM = "npm"
+		steps = append(steps, detectedInstallStep{
+			install: "npm ci || npm install",
+			note:    "Detected npm",
+			label:   "npm",
+		})
+	case hasFile("package.json"):
+		nodePM = "npm"
+		steps = append(steps, detectedInstallStep{
+			install: "npm install",
+			note:    "Detected Node.js",
+			label:   "Node.js",
+		})
+	}
+
+	hasGo := hasFile("go.mod")
+	if hasGo {
+		steps = append(steps, detectedInstallStep{
+			install: "go mod download",
+			note:    "Detected Go module",
+			label:   "Go",
+		})
+	}
+
+	hasRust := hasFile("Cargo.toml")
+	if hasRust {
+		steps = append(steps, detectedInstallStep{
+			install: "cargo fetch",
+			note:    "Detected Cargo / Rust",
+			label:   "Rust",
+		})
+	}
+
+	switch {
+	case hasFile("uv.lock"):
+		steps = append(steps, detectedInstallStep{
+			install: "uv sync",
+			note:    "Detected uv / Python",
+			label:   "uv / Python",
+		})
+	case hasFile("pyproject.toml"):
+		steps = append(steps, detectedInstallStep{
+			install: "pip install -e .",
+			note:    "Detected Python project",
+			label:   "Python",
+		})
+	case hasFile("requirements.txt"):
+		steps = append(steps, detectedInstallStep{
+			install: "pip install -r requirements.txt",
+			note:    "Detected Python requirements",
+			label:   "Python",
+		})
+	}
+
+	if hasFile("Gemfile") {
+		steps = append(steps, detectedInstallStep{
+			install: "bundle install",
+			note:    "Detected Ruby Bundler",
+			label:   "Ruby",
+		})
+	}
+
+	if len(steps) == 1 {
+		installScript = steps[0].install
+		note = steps[0].note
+	} else if len(steps) > 1 {
+		cmds := make([]string, 0, len(steps))
+		labels := make([]string, 0, len(steps))
+		for _, step := range steps {
+			cmd := step.install
+			if strings.Contains(cmd, "||") {
+				cmd = "(" + cmd + ")"
+			}
+			cmds = append(cmds, cmd)
+			labels = append(labels, step.label)
+		}
+		installScript = strings.Join(cmds, " && ")
+		note = "Detected " + strings.Join(labels, " + ")
+	}
+
+	if hasFile(".env.example") && !hasFile(".env") && !hasFile(".env.local") {
+		if note != "" {
+			note += " · Tip: .env.example found"
+		} else {
+			note = "Tip: .env.example found"
+		}
+	}
+
+	if hasFile("package.json") {
+		pm := nodePM
+		if pm == "" {
+			pm = "npm"
+		}
+		scripts := readPackageJSONScripts(filepath.Join(dir, "package.json"))
+		switch {
+		case strings.TrimSpace(scripts["dev"]) != "":
+			runScript = pm + " run dev"
+		case strings.TrimSpace(scripts["start"]) != "":
+			runScript = pm + " run start"
+		case strings.TrimSpace(scripts["test"]) != "":
+			runScript = pm + " test"
+		}
+	}
+	if runScript == "" {
+		switch {
+		case hasGo:
+			runScript = "go test ./..."
+		case hasRust:
+			runScript = "cargo test"
+		}
+	}
+
+	return installScript, runScript, note
+}
+
+func readPackageJSONScripts(path string) map[string]string {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	const maxPackageJSONBytes = 32 * 1024
+	data, err := io.ReadAll(io.LimitReader(f, maxPackageJSONBytes+1))
+	if err != nil || len(data) == 0 || len(data) > maxPackageJSONBytes {
+		return nil
+	}
+	var pkg struct {
+		Scripts map[string]string `json:"scripts"`
+	}
+	if err := json.Unmarshal(data, &pkg); err != nil {
+		return nil
+	}
+	return pkg.Scripts
 }
 
 // --- 3. worktree.* ---

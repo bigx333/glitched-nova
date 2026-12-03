@@ -706,16 +706,19 @@ func TestAddProjectProtocolRoundTrip(t *testing.T) {
 	}
 
 	inspectRes := ProjectInspectDirResult{
-		Path:          "/Users/test/Projects/widget",
-		Exists:        true,
-		IsDir:         true,
-		IsGitRepo:     true,
-		SuggestedName: "widget",
-		RepoFullName:  "acme/widget",
-		RemoteURL:     "git@github.com:acme/widget.git",
-		Branch:        "main",
-		DefaultBranch: "main",
-		DetectedStack: []string{"Go", "Docker"},
+		Path:                   "/Users/test/Projects/widget",
+		Exists:                 true,
+		IsDir:                  true,
+		IsGitRepo:              true,
+		SuggestedName:          "widget",
+		RepoFullName:           "acme/widget",
+		RemoteURL:              "git@github.com:acme/widget.git",
+		Branch:                 "main",
+		DefaultBranch:          "main",
+		DetectedStack:          []string{"Go", "Docker"},
+		SuggestedInstallScript: "go mod download",
+		SuggestedRunScript:     "go test ./...",
+		SuggestedSetupNote:     "Detected Go module · Tip: .env.example found",
 	}
 	if got := roundTrip(t, inspectRes); !reflect.DeepEqual(got, inspectRes) {
 		t.Fatalf("ProjectInspectDirResult mismatch:\ngot:  %+v\nwant: %+v", got, inspectRes)

@@ -466,16 +466,19 @@ type ProjectInspectDirParams struct {
 }
 
 type ProjectInspectDirResult struct {
-	Path          string   `json:"path"`
-	Exists        bool     `json:"exists"`
-	IsDir         bool     `json:"isDir"`
-	IsGitRepo     bool     `json:"isGitRepo"`
-	SuggestedName string   `json:"suggestedName,omitempty"`
-	RepoFullName  string   `json:"repoFullName,omitempty"`
-	RemoteURL     string   `json:"remoteUrl,omitempty"`
-	Branch        string   `json:"branch,omitempty"`
-	DefaultBranch string   `json:"defaultBranch,omitempty"`
-	DetectedStack []string `json:"detectedStack,omitempty"`
+	Path                   string   `json:"path"`
+	Exists                 bool     `json:"exists"`
+	IsDir                  bool     `json:"isDir"`
+	IsGitRepo              bool     `json:"isGitRepo"`
+	SuggestedName          string   `json:"suggestedName,omitempty"`
+	RepoFullName           string   `json:"repoFullName,omitempty"`
+	RemoteURL              string   `json:"remoteUrl,omitempty"`
+	Branch                 string   `json:"branch,omitempty"`
+	DefaultBranch          string   `json:"defaultBranch,omitempty"`
+	DetectedStack          []string `json:"detectedStack,omitempty"`
+	SuggestedInstallScript string   `json:"suggestedInstallScript,omitempty"`
+	SuggestedRunScript     string   `json:"suggestedRunScript,omitempty"`
+	SuggestedSetupNote     string   `json:"suggestedSetupNote,omitempty"`
 }
 
 type ProjectSetupUpdateParams struct {

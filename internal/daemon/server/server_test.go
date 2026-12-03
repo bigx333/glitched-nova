@@ -2453,3 +2453,201 @@ exec "` + realGit + `" "$@"
 		t.Fatalf("expected persisted ProjectRepo on ProjectGet, got %+v", fetchedAlpha.Repos)
 	}
 }
+
+func TestServer_ProjectInspectDirSetupAutoDetection(t *testing.T) {
+	ctx := context.Background()
+	srv, err := server.New(server.Config{
+		DataDir:    t.TempDir(),
+		ListenAddr: "127.0.0.1:0",
+		Version:    "0.1.0-test",
+		Registry:   provider.NewRegistry(provider.NewMockAdapter()),
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("server.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	})
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+
+	writeFiles := func(t *testing.T, files map[string]string) string {
+		t.Helper()
+		dir := t.TempDir()
+		for name, body := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+				t.Fatalf("write %s: %v", name, err)
+			}
+		}
+		return dir
+	}
+
+	cases := []struct {
+		name        string
+		files       map[string]string
+		wantInstall string
+		wantRun     string
+		wantNote    string
+	}{
+		{
+			name: "pnpm with dev script",
+			files: map[string]string{
+				"pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+				"package.json":   `{"name":"web","scripts":{"dev":"vite","start":"vite preview","test":"vitest"}}`,
+			},
+			wantInstall: "pnpm install --frozen-lockfile || pnpm install",
+			wantRun:     "pnpm run dev",
+			wantNote:    "Detected pnpm",
+		},
+		{
+			name: "npm with start script and env example tip",
+			files: map[string]string{
+				"package-lock.json": `{"lockfileVersion":3}`,
+				"package.json":      `{"name":"api","scripts":{"start":"node server.js","test":"jest"}}`,
+				".env.example":      "PORT=3000\n",
+			},
+			wantInstall: "npm ci || npm install",
+			wantRun:     "npm run start",
+			wantNote:    "Detected npm · Tip: .env.example found",
+		},
+		{
+			name: "npm with env already present omits tip",
+			files: map[string]string{
+				"package-lock.json": `{"lockfileVersion":3}`,
+				"package.json":      `{"name":"api","scripts":{"test":"jest"}}`,
+				".env.example":      "PORT=3000\n",
+				".env":              "PORT=3000\n",
+			},
+			wantInstall: "npm ci || npm install",
+			wantRun:     "npm test",
+			wantNote:    "Detected npm",
+		},
+		{
+			name: "yarn with test script",
+			files: map[string]string{
+				"yarn.lock":    "# yarn lockfile v1\n",
+				"package.json": `{"name":"ui","scripts":{"test":"vitest"}}`,
+			},
+			wantInstall: "yarn install",
+			wantRun:     "yarn test",
+			wantNote:    "Detected Yarn",
+		},
+		{
+			name: "bun lockfile",
+			files: map[string]string{
+				"bun.lock":     "{}\n",
+				"package.json": `{"name":"bun-app","scripts":{"dev":"bun run index.ts"}}`,
+			},
+			wantInstall: "bun install",
+			wantRun:     "bun run dev",
+			wantNote:    "Detected Bun",
+		},
+		{
+			name: "node package.json without lockfile",
+			files: map[string]string{
+				"package.json": `{"name":"plain-node"}`,
+			},
+			wantInstall: "npm install",
+			wantRun:     "",
+			wantNote:    "Detected Node.js",
+		},
+		{
+			name: "go module",
+			files: map[string]string{
+				"go.mod": "module example.com/app\n\ngo 1.24\n",
+			},
+			wantInstall: "go mod download",
+			wantRun:     "go test ./...",
+			wantNote:    "Detected Go module",
+		},
+		{
+			name: "rust cargo",
+			files: map[string]string{
+				"Cargo.toml": "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+			},
+			wantInstall: "cargo fetch",
+			wantRun:     "cargo test",
+			wantNote:    "Detected Cargo / Rust",
+		},
+		{
+			name: "python uv lock",
+			files: map[string]string{
+				"uv.lock":        "version = 1\n",
+				"pyproject.toml": "[project]\nname = \"pyapp\"\n",
+			},
+			wantInstall: "uv sync",
+			wantRun:     "",
+			wantNote:    "Detected uv / Python",
+		},
+		{
+			name: "python pyproject",
+			files: map[string]string{
+				"pyproject.toml": "[project]\nname = \"pyapp\"\n",
+			},
+			wantInstall: "pip install -e .",
+			wantRun:     "",
+			wantNote:    "Detected Python project",
+		},
+		{
+			name: "python requirements",
+			files: map[string]string{
+				"requirements.txt": "fastapi==0.115.0\n",
+			},
+			wantInstall: "pip install -r requirements.txt",
+			wantRun:     "",
+			wantNote:    "Detected Python requirements",
+		},
+		{
+			name: "ruby bundler",
+			files: map[string]string{
+				"Gemfile": "source 'https://rubygems.org'\n",
+			},
+			wantInstall: "bundle install",
+			wantRun:     "",
+			wantNote:    "Detected Ruby Bundler",
+		},
+		{
+			name: "multi-stack pnpm plus go",
+			files: map[string]string{
+				"pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+				"package.json":   `{"name":"fullstack","scripts":{"dev":"next dev"}}`,
+				"go.mod":         "module example.com/fullstack\n",
+			},
+			wantInstall: "(pnpm install --frozen-lockfile || pnpm install) && go mod download",
+			wantRun:     "pnpm run dev",
+			wantNote:    "Detected pnpm + Go",
+		},
+		{
+			name: "oversized package.json bounded read",
+			files: map[string]string{
+				"package.json": `{"name":"big","scripts":{"dev":"vite"},"pad":"` + strings.Repeat("x", 40*1024) + `"}`,
+			},
+			wantInstall: "npm install",
+			wantRun:     "",
+			wantNote:    "Detected Node.js",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeFiles(t, tc.files)
+			res, err := cli.ProjectInspectDir(ctx, protocol.ProjectInspectDirParams{Path: dir})
+			if err != nil {
+				t.Fatalf("ProjectInspectDir(%s): %v", tc.name, err)
+			}
+			if res.SuggestedInstallScript != tc.wantInstall {
+				t.Errorf("SuggestedInstallScript = %q, want %q", res.SuggestedInstallScript, tc.wantInstall)
+			}
+			if res.SuggestedRunScript != tc.wantRun {
+				t.Errorf("SuggestedRunScript = %q, want %q", res.SuggestedRunScript, tc.wantRun)
+			}
+			if res.SuggestedSetupNote != tc.wantNote {
+				t.Errorf("SuggestedSetupNote = %q, want %q", res.SuggestedSetupNote, tc.wantNote)
+			}
+		})
+	}
+}

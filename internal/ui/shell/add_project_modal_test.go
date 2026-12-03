@@ -39,6 +39,9 @@ type addProjectMockBackend struct {
 
 	createCalls []protocol.ProjectCreateParams
 	createFn    func(p protocol.ProjectCreateParams) (protocol.Project, error)
+
+	setupUpdateCalls []protocol.ProjectSetupUpdateParams
+	setupUpdateFn    func(p protocol.ProjectSetupUpdateParams) (protocol.ProjectSetup, error)
 }
 
 func assignRPCResult(dst any, src any) error {
@@ -173,6 +176,26 @@ func (m *addProjectMockBackend) Call(_ context.Context, method string, params an
 				DefaultBranch: br,
 				RemoteURL:     p.RemoteURL,
 			},
+		})
+
+	case protocol.MethodProjectSetupUpdate:
+		p, err := decodeRPCParam[protocol.ProjectSetupUpdateParams](params)
+		if err != nil {
+			return err
+		}
+		m.setupUpdateCalls = append(m.setupUpdateCalls, p)
+		if m.setupUpdateFn != nil {
+			res, err := m.setupUpdateFn(p)
+			if err != nil {
+				return err
+			}
+			return assignRPCResult(result, res)
+		}
+		return assignRPCResult(result, protocol.ProjectSetup{
+			ProjectID:     p.ProjectID,
+			Version:       1,
+			InstallScript: p.InstallScript,
+			RunScript:     p.RunScript,
 		})
 	}
 	return state.ErrBackendUnavailable
@@ -792,5 +815,299 @@ func TestAddProjectModalCloneErrorSurfacesCleanly(t *testing.T) {
 	}
 	if !tt.HasText("destination folder already exists") {
 		t.Fatalf("expected clone error message displayed in modal; texts=%q", tt.Texts())
+	}
+}
+
+func TestAddProjectModalFolderAutoSuggestedSetupToggleAndApply(t *testing.T) {
+	mb := &addProjectMockBackend{}
+	mb.inspectDirFn = func(p protocol.ProjectInspectDirParams) (protocol.ProjectInspectDirResult, error) {
+		switch p.Path {
+		case "/Users/dev/web-app":
+			return protocol.ProjectInspectDirResult{
+				Path:                   p.Path,
+				Exists:                 true,
+				IsDir:                  true,
+				IsGitRepo:              true,
+				SuggestedName:          "web-app",
+				RepoFullName:           "acme/web-app",
+				Branch:                 "main",
+				DefaultBranch:          "main",
+				DetectedStack:          []string{"Node.js"},
+				SuggestedInstallScript: "pnpm install --frozen-lockfile || pnpm install",
+				SuggestedRunScript:     "pnpm run dev",
+				SuggestedSetupNote:     "Detected pnpm · Tip: .env.example found",
+			}, nil
+		case "/Users/dev/go-svc":
+			return protocol.ProjectInspectDirResult{
+				Path:                   p.Path,
+				Exists:                 true,
+				IsDir:                  true,
+				IsGitRepo:              true,
+				SuggestedName:          "go-svc",
+				Branch:                 "main",
+				DefaultBranch:          "main",
+				DetectedStack:          []string{"Go"},
+				SuggestedInstallScript: "go mod download",
+				SuggestedRunScript:     "go test ./...",
+				SuggestedSetupNote:     "Detected Go module",
+			}, nil
+		default:
+			return protocol.ProjectInspectDirResult{
+				Path:          p.Path,
+				Exists:        true,
+				IsDir:         true,
+				SuggestedName: filepath.Base(p.Path),
+			}, nil
+		}
+	}
+
+	st := newAddProjectTestState(mb)
+	pickedPath := "/Users/dev/web-app"
+	st.OnBrowseFolder = func(cb func(path string)) {
+		cb(pickedPath)
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}, 1280, 840)
+
+	// 1. Folder tab shows auto-configure checkbox + script previews + note, and calls setupUpdate when checked (default).
+	var addedProj protocol.Project
+	st.OpenAddProjectModal("", "folder", func(p protocol.Project) {
+		addedProj = p
+	})
+	tt.Frame()
+	if err := tt.Click("Choose Folder…"); err != nil {
+		t.Fatalf("click Choose Folder…: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Auto-configure worktree setup") {
+		t.Fatalf("expected Auto-configure worktree setup checkbox; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("pnpm install --frozen-lockfile || pnpm install") || !tt.HasText("pnpm run dev") || !tt.HasText("Detected pnpm · Tip: .env.example found") {
+		t.Fatalf("expected detected install/run script previews and setup note; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Confirm Add Project"); err != nil {
+		t.Fatalf("click Confirm Add Project: %v", err)
+	}
+	tt.Frame()
+	if addedProj.ID != "proj-web-app" || st.AddProjectModal.Open {
+		t.Fatalf("expected proj-web-app created and modal closed; proj=%+v open=%v", addedProj, st.AddProjectModal.Open)
+	}
+	if len(mb.setupUpdateCalls) != 1 {
+		t.Fatalf("expected 1 project.setupUpdate call, got %+v", mb.setupUpdateCalls)
+	}
+	su := mb.setupUpdateCalls[0]
+	if su.ProjectID != "proj-web-app" || su.InstallScript != "pnpm install --frozen-lockfile || pnpm install" || su.RunScript != "pnpm run dev" {
+		t.Fatalf("unexpected project.setupUpdate params: %+v", su)
+	}
+	if len(st.Toasts) == 0 || st.Toasts[len(st.Toasts)-1].Title != "Project added · Setup configured" {
+		t.Fatalf("expected 'Project added · Setup configured' toast, got %+v", st.Toasts)
+	}
+
+	// 2. Reopen on already-linked folder: hides auto-setup preview because folder is already linked.
+	st.OpenAddProjectModal("", "folder", nil)
+	tt.Frame()
+	if err := tt.Click("Choose Folder…"); err != nil {
+		t.Fatalf("click Choose Folder… for existing project: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Already added") || tt.HasText("Auto-configure worktree setup") {
+		t.Fatalf("expected already-added card without auto-setup toggle; texts=%q", tt.Texts())
+	}
+	st.CloseAddProjectModal()
+	tt.Frame()
+
+	// 3. Unchecking "Auto-configure worktree setup" skips project.setupUpdate.
+	pickedPath = "/Users/dev/go-svc"
+	st.OpenAddProjectModal("", "folder", nil)
+	tt.Frame()
+	if err := tt.Click("Choose Folder…"); err != nil {
+		t.Fatalf("click Choose Folder… for go-svc: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("go mod download") || !tt.HasText("go test ./...") {
+		t.Fatalf("expected Go setup previews; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Auto-configure worktree setup"); err != nil {
+		t.Fatalf("uncheck Auto-configure worktree setup: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Confirm Add Project"); err != nil {
+		t.Fatalf("click Confirm Add Project with auto-setup unchecked: %v", err)
+	}
+	tt.Frame()
+	if len(mb.setupUpdateCalls) != 1 {
+		t.Fatalf("expected project.setupUpdate skipped when unchecked, got %+v", mb.setupUpdateCalls)
+	}
+	if len(st.Toasts) == 0 || st.Toasts[len(st.Toasts)-1].Title != "Project added" {
+		t.Fatalf("expected plain 'Project added' toast when setup unchecked, got %+v", st.Toasts)
+	}
+
+	// 3b. Changing to a fresh path after unchecking resets ApplySuggestedSetup back to true.
+	mb.inspectDirFn = func(p protocol.ProjectInspectDirParams) (protocol.ProjectInspectDirResult, error) {
+		return protocol.ProjectInspectDirResult{
+			Path:                   p.Path,
+			Exists:                 true,
+			IsDir:                  true,
+			IsGitRepo:              true,
+			SuggestedName:          filepath.Base(p.Path),
+			SuggestedInstallScript: "cargo fetch",
+			SuggestedRunScript:     "cargo test",
+			SuggestedSetupNote:     "Detected Cargo / Rust",
+		}, nil
+	}
+	pickedPath = "/Users/dev/rust-a"
+	st.OpenAddProjectModal("", "folder", nil)
+	tt.Frame()
+	if err := tt.Click("Choose Folder…"); err != nil {
+		t.Fatalf("click Choose Folder… for rust-a: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Auto-configure worktree setup"); err != nil {
+		t.Fatalf("uncheck Auto-configure worktree setup on rust-a: %v", err)
+	}
+	tt.Frame()
+	pickedPath = "/Users/dev/rust-b"
+	if err := tt.Click("Choose Folder…"); err != nil {
+		t.Fatalf("click Choose Folder… for rust-b: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Confirm Add Project"); err != nil {
+		t.Fatalf("click Confirm Add Project for rust-b: %v", err)
+	}
+	tt.Frame()
+	if len(mb.setupUpdateCalls) != 2 || mb.setupUpdateCalls[1].ProjectID != "proj-rust-b" {
+		t.Fatalf("expected ApplySuggestedSetup reset to true after path change to rust-b, setupUpdateCalls=%+v", mb.setupUpdateCalls)
+	}
+
+	// 4. Non-fatal project.setupUpdate failure still succeeds project creation.
+	mb.setupUpdateFn = func(p protocol.ProjectSetupUpdateParams) (protocol.ProjectSetup, error) {
+		return protocol.ProjectSetup{}, errors.New("disk full")
+	}
+	pickedPath = "/Users/dev/rust-cli"
+	var rustProj protocol.Project
+	st.OpenAddProjectModal("", "folder", func(p protocol.Project) {
+		rustProj = p
+	})
+	tt.Frame()
+	if err := tt.Click("Choose Folder…"); err != nil {
+		t.Fatalf("click Choose Folder… for rust-cli: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Confirm Add Project"); err != nil {
+		t.Fatalf("click Confirm Add Project for rust-cli: %v", err)
+	}
+	tt.Frame()
+	if rustProj.ID != "proj-rust-cli" || st.AddProjectModal.Open {
+		t.Fatalf("expected project creation to succeed even if setupUpdate fails; proj=%+v open=%v", rustProj, st.AddProjectModal.Open)
+	}
+}
+
+func TestAddProjectModalCloneAutoInspectsAndConfiguresSetup(t *testing.T) {
+	mb := &addProjectMockBackend{}
+	mb.searchGitHubFn = func(p protocol.ProjectSearchGitHubParams) (protocol.ProjectSearchGitHubResult, error) {
+		return protocol.ProjectSearchGitHubResult{
+			GHAvailable:     true,
+			GHAuthenticated: true,
+			Account:         "octocat",
+			Repos: []protocol.GitHubRepo{
+				{
+					FullName:      "acme/cloned-web",
+					Name:          "cloned-web",
+					CloneURL:      "https://github.com/acme/cloned-web.git",
+					DefaultBranch: "main",
+				},
+			},
+		}, nil
+	}
+	mb.inspectDirFn = func(p protocol.ProjectInspectDirParams) (protocol.ProjectInspectDirResult, error) {
+		return protocol.ProjectInspectDirResult{
+			Path:                   p.Path,
+			Exists:                 true,
+			IsDir:                  true,
+			IsGitRepo:              true,
+			SuggestedName:          filepath.Base(p.Path),
+			SuggestedInstallScript: "pnpm install --frozen-lockfile || pnpm install",
+			SuggestedRunScript:     "pnpm run dev",
+			SuggestedSetupNote:     "Detected pnpm",
+		}, nil
+	}
+
+	st := newAddProjectTestState(mb)
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}, 1280, 840)
+
+	// 1. GitHub tab Clone & Add on Local Mac inspects cloned path and calls project.setupUpdate automatically.
+	var clonedGH protocol.Project
+	st.OpenAddProjectModal("", "github", func(p protocol.Project) {
+		clonedGH = p
+	})
+	tt.Frame()
+	if err := tt.Click("Clone & Add"); err != nil {
+		t.Fatalf("click Clone & Add on GitHub tab: %v", err)
+	}
+	tt.Frame()
+	if clonedGH.ID != "proj-cloned-web" || st.AddProjectModal.Open {
+		t.Fatalf("expected cloned-web added and modal closed; proj=%+v open=%v", clonedGH, st.AddProjectModal.Open)
+	}
+	if len(mb.inspectDirCalls) != 1 || mb.inspectDirCalls[0].Path != "/Users/dev/Projects/cloned-web" || mb.inspectDirCalls[0].HostID != "" {
+		t.Fatalf("expected inspectDir on cloned path, got %+v", mb.inspectDirCalls)
+	}
+	if len(mb.setupUpdateCalls) != 1 {
+		t.Fatalf("expected 1 setupUpdate call after GitHub Clone & Add, got %+v", mb.setupUpdateCalls)
+	}
+	if mb.setupUpdateCalls[0].ProjectID != "proj-cloned-web" ||
+		mb.setupUpdateCalls[0].InstallScript != "pnpm install --frozen-lockfile || pnpm install" ||
+		mb.setupUpdateCalls[0].RunScript != "pnpm run dev" {
+		t.Fatalf("unexpected setupUpdate params after GitHub Clone & Add: %+v", mb.setupUpdateCalls[0])
+	}
+	if len(st.Toasts) == 0 || st.Toasts[len(st.Toasts)-1].Title != "Project cloned · Setup configured" {
+		t.Fatalf("expected 'Project cloned · Setup configured' toast, got %+v", st.Toasts)
+	}
+
+	// 2. Git URL tab Clone & Add on Remote VPS passes HostID="vps-1" to inspectDir and configures setup.
+	st.OpenAddProjectModal("vps-1", "url", nil)
+	tt.Frame()
+	if err := tt.Click("Git URL or owner/repo"); err != nil {
+		t.Fatalf("focus Git URL input: %v", err)
+	}
+	tt.Type("acme/remote-svc")
+	tt.Frame()
+	if err := tt.Click("Clone & Add"); err != nil {
+		t.Fatalf("click Clone & Add on Remote VPS URL tab: %v", err)
+	}
+	tt.Frame()
+	if len(mb.inspectDirCalls) != 2 || mb.inspectDirCalls[1].HostID != "vps-1" || mb.inspectDirCalls[1].Path != "/Users/dev/Projects/remote-svc" {
+		t.Fatalf("expected Remote VPS inspectDir call with HostID=vps-1, got %+v", mb.inspectDirCalls)
+	}
+	if len(mb.setupUpdateCalls) != 2 || mb.setupUpdateCalls[1].ProjectID != "proj-remote-svc" {
+		t.Fatalf("expected Remote VPS setupUpdate call, got %+v", mb.setupUpdateCalls)
+	}
+	if len(st.Toasts) == 0 || st.Toasts[len(st.Toasts)-1].Title != "Project cloned · Setup configured" {
+		t.Fatalf("expected 'Project cloned · Setup configured' toast on Remote VPS clone, got %+v", st.Toasts)
+	}
+
+	// 3. Graceful fallback when inspectDir/setupUpdate return ErrBackendUnavailable.
+	mb.inspectDirFn = func(p protocol.ProjectInspectDirParams) (protocol.ProjectInspectDirResult, error) {
+		return protocol.ProjectInspectDirResult{}, state.ErrBackendUnavailable
+	}
+	st.OpenAddProjectModal("", "url", nil)
+	tt.Frame()
+	if err := tt.Click("Git URL or owner/repo"); err != nil {
+		t.Fatalf("focus Git URL input for unavailable backend: %v", err)
+	}
+	tt.Type("acme/plain-clone")
+	tt.Frame()
+	if err := tt.Click("Clone & Add"); err != nil {
+		t.Fatalf("click Clone & Add with unavailable inspectDir: %v", err)
+	}
+	tt.Frame()
+	if st.AddProjectModal.Open {
+		t.Fatal("expected modal closed even when inspectDir returns ErrBackendUnavailable")
+	}
+	if len(mb.setupUpdateCalls) != 2 {
+		t.Fatalf("expected no extra setupUpdate call when inspectDir unavailable, got %+v", mb.setupUpdateCalls)
 	}
 }

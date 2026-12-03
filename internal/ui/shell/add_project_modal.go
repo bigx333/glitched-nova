@@ -44,17 +44,18 @@ type addProjectModalState struct {
 	GHBusyKey        string
 
 	// Folder tab
-	FolderPath       string
-	FolderName       string
-	FolderInitGit    bool
-	FolderLastInsp   string
-	FolderInspectSeq uint64
-	FolderDebounce   uint64
-	FolderInspecting bool
-	FolderInsp       *protocol.ProjectInspectDirResult
-	FolderInspErr    string
-	FolderSubmitting bool
-	FolderError      string
+	FolderPath          string
+	FolderName          string
+	FolderInitGit       bool
+	ApplySuggestedSetup bool
+	FolderLastInsp      string
+	FolderInspectSeq    uint64
+	FolderDebounce      uint64
+	FolderInspecting    bool
+	FolderInsp          *protocol.ProjectInspectDirResult
+	FolderInspErr       string
+	FolderSubmitting    bool
+	FolderError         string
 
 	// Auto-discovered checkouts (Folder tab)
 	CheckoutsLoaded  bool
@@ -1200,7 +1201,50 @@ func renderFolderInspectPreview(c *ui.Context, st *state.AppState, ms *addProjec
 					}
 				})
 			}
+
+			if hasSuggestedSetup(insp) {
+				ui.Column(c.Key("add-proj-insp-setup")).
+					FillWidth().
+					Padding(8, 10).
+					Radius(theme.ControlRadius).
+					Background(pal.Card).
+					Border(theme.HairlineWidth, pal.Border).
+					Gap(4).
+					Children(func() {
+						ui.Checkbox(c.Key("add-proj-apply-setup"), &ms.ApplySuggestedSetup, "Auto-configure worktree setup")
+						if note := strings.TrimSpace(insp.SuggestedSetupNote); note != "" {
+							ui.Text(c, note).FontSize(11).TextColor(pal.TextMuted)
+						}
+						if inst := strings.TrimSpace(insp.SuggestedInstallScript); inst != "" {
+							ui.Row(c.Key("add-proj-insp-setup-install")).
+								FillWidth().
+								AlignItems(ui.Center).
+								Gap(6).
+								Children(func() {
+									ui.Text(c, "Install").FontSize(11).TextColor(pal.TextMuted).Shrink(0).SingleLine()
+									ui.Text(c, inst).Font("monospace").FontSize(11).TextColor(pal.TextSecondary).Grow(1).SingleLine()
+								})
+						}
+						if run := strings.TrimSpace(insp.SuggestedRunScript); run != "" {
+							ui.Row(c.Key("add-proj-insp-setup-run")).
+								FillWidth().
+								AlignItems(ui.Center).
+								Gap(6).
+								Children(func() {
+									ui.Text(c, "Run").FontSize(11).TextColor(pal.TextMuted).Shrink(0).SingleLine()
+									ui.Text(c, run).Font("monospace").FontSize(11).TextColor(pal.TextSecondary).Grow(1).SingleLine()
+								})
+						}
+					})
+			}
 		})
+}
+
+func hasSuggestedSetup(insp *protocol.ProjectInspectDirResult) bool {
+	if insp == nil {
+		return false
+	}
+	return strings.TrimSpace(insp.SuggestedInstallScript) != "" || strings.TrimSpace(insp.SuggestedRunScript) != ""
 }
 
 func renderDiscoveredCheckoutsSection(c *ui.Context, st *state.AppState, ms *addProjectModalState, hostID string, isLocalMac bool) {
@@ -1485,11 +1529,14 @@ func scheduleFolderInspect(st *state.AppState, ms *addProjectModalState, hostID 
 		ms.FolderInsp = nil
 		ms.FolderInspErr = ""
 		ms.FolderLastInsp = ""
+		ms.ApplySuggestedSetup = false
 		return
 	}
 	if trimmed == ms.FolderLastInsp {
 		return
 	}
+	ms.FolderInsp = nil
+	ms.ApplySuggestedSetup = false
 	ms.FolderDebounce++
 	gen := ms.FolderDebounce
 	openSeq := ms.OpenSeq
@@ -1517,7 +1564,12 @@ func inspectFolderForModal(st *state.AppState, ms *addProjectModalState, hostID,
 		ms.FolderInsp = nil
 		ms.FolderInspErr = ""
 		ms.FolderLastInsp = ""
+		ms.ApplySuggestedSetup = false
 		return
+	}
+	isFreshPath := trimmed != ms.FolderLastInsp || ms.FolderInsp == nil
+	if isFreshPath {
+		ms.ApplySuggestedSetup = false
 	}
 	ms.FolderInspectSeq++
 	seq := ms.FolderInspectSeq
@@ -1543,12 +1595,18 @@ func inspectFolderForModal(st *state.AppState, ms *addProjectModalState, hostID,
 				ms.FolderInspErr = err.Error()
 			}
 			ms.FolderInsp = nil
+			ms.ApplySuggestedSetup = false
 			return
 		}
 		copyRes := res
 		ms.FolderInsp = &copyRes
 		if copyRes.IsGitRepo {
 			ms.FolderInitGit = false
+		}
+		if isFreshPath {
+			ms.ApplySuggestedSetup = hasSuggestedSetup(&copyRes)
+		} else if !hasSuggestedSetup(&copyRes) {
+			ms.ApplySuggestedSetup = false
 		}
 	})
 }
@@ -1623,6 +1681,52 @@ func callCreateProjectWithFallback(ctx context.Context, backend state.Backend, p
 	return proj, err
 }
 
+func applySuggestedProjectSetup(ctx context.Context, backend state.Backend, proj *protocol.Project, installScript, runScript string) (bool, error) {
+	if backend == nil || proj == nil || proj.ID == "" {
+		return false, nil
+	}
+	installScript = strings.TrimSpace(installScript)
+	runScript = strings.TrimSpace(runScript)
+	if installScript == "" && runScript == "" {
+		return false, nil
+	}
+	var setupRes protocol.ProjectSetup
+	if err := backend.Call(ctx, protocol.MethodProjectSetupUpdate, protocol.ProjectSetupUpdateParams{
+		ProjectID:     proj.ID,
+		InstallScript: installScript,
+		RunScript:     runScript,
+	}, &setupRes); err != nil {
+		if errors.Is(err, state.ErrBackendUnavailable) {
+			return false, nil
+		}
+		return false, err
+	}
+	if setupRes.ProjectID == "" {
+		setupRes.ProjectID = proj.ID
+		setupRes.InstallScript = installScript
+		setupRes.RunScript = runScript
+	}
+	proj.Setup = &setupRes
+	return true, nil
+}
+
+func autoConfigureClonedProjectSetup(ctx context.Context, backend state.Backend, rpcHostID, clonedPath string, proj *protocol.Project) (bool, error) {
+	if backend == nil || proj == nil || proj.ID == "" || strings.TrimSpace(clonedPath) == "" {
+		return false, nil
+	}
+	var insp protocol.ProjectInspectDirResult
+	if err := backend.Call(ctx, protocol.MethodProjectInspectDir, protocol.ProjectInspectDirParams{
+		HostID: rpcHostID,
+		Path:   clonedPath,
+	}, &insp); err != nil {
+		if errors.Is(err, state.ErrBackendUnavailable) {
+			return false, nil
+		}
+		return false, err
+	}
+	return applySuggestedProjectSetup(ctx, backend, proj, insp.SuggestedInstallScript, insp.SuggestedRunScript)
+}
+
 func addCloudProjectFromModal(st *state.AppState, ms *addProjectModalState, busyKey, name, repoURL, branch string) {
 	if st == nil || st.Backend == nil || ms == nil {
 		return
@@ -1683,8 +1787,9 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 	rpcHostID := addProjectRPCHostID(st, hostID)
 
 	var (
-		cloneRes protocol.ProjectCloneResult
-		created  protocol.Project
+		cloneRes        protocol.ProjectCloneResult
+		created         protocol.Project
+		setupConfigured bool
 	)
 	runShellBackendResultWithTimeout(st, 3*time.Minute, func(ctx context.Context) error {
 		if err := st.Backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
@@ -1725,6 +1830,7 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 			return err
 		}
 		created = proj
+		setupConfigured, _ = autoConfigureClonedProjectSetup(ctx, st.Backend, rpcHostID, clonedPath, &created)
 		return nil
 	}, func(err error) {
 		if ms.OpenSeq == openSeq {
@@ -1746,7 +1852,11 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 		if created.HostID == "" && rpcHostID != "" {
 			created.HostID = rpcHostID
 		}
-		st.PushToast(state.ToastSuccess, "Repository cloned", created.Name)
+		if setupConfigured {
+			st.PushToast(state.ToastSuccess, "Project cloned · Setup configured", created.Name)
+		} else {
+			st.PushToast(state.ToastSuccess, "Repository cloned", created.Name)
+		}
 		finishAddProjectSelection(st, created)
 	})
 }
@@ -1771,6 +1881,8 @@ func submitFolderProjectFromModal(st *state.AppState, ms *addProjectModalState, 
 	defBranch := ""
 	repoURL := ""
 	initGit := ms.FolderInitGit
+	setupInstall := ""
+	setupRun := ""
 	if ms.FolderInsp != nil {
 		if ms.FolderInsp.IsGitRepo {
 			initGit = false
@@ -1780,6 +1892,10 @@ func submitFolderProjectFromModal(st *state.AppState, ms *addProjectModalState, 
 			defBranch = strings.TrimSpace(ms.FolderInsp.Branch)
 		}
 		repoURL = strings.TrimSpace(ms.FolderInsp.RemoteURL)
+		if ms.ApplySuggestedSetup {
+			setupInstall = strings.TrimSpace(ms.FolderInsp.SuggestedInstallScript)
+			setupRun = strings.TrimSpace(ms.FolderInsp.SuggestedRunScript)
+		}
 	}
 
 	openSeq := ms.OpenSeq
@@ -1797,13 +1913,18 @@ func submitFolderProjectFromModal(st *state.AppState, ms *addProjectModalState, 
 		InitGit:       initGit,
 	}
 
-	var created protocol.Project
+	var (
+		created         protocol.Project
+		setupConfigured bool
+		setupErr        error
+	)
 	runShellBackendResult(st, func(ctx context.Context) error {
 		proj, err := callCreateProjectWithFallback(ctx, st.Backend, params)
 		if err != nil {
 			return err
 		}
 		created = proj
+		setupConfigured, setupErr = applySuggestedProjectSetup(ctx, st.Backend, &created, setupInstall, setupRun)
 		return nil
 	}, func(err error) {
 		if ms.OpenSeq == openSeq {
@@ -1825,7 +1946,13 @@ func submitFolderProjectFromModal(st *state.AppState, ms *addProjectModalState, 
 		if created.HostID == "" && rpcHostID != "" {
 			created.HostID = rpcHostID
 		}
-		st.PushToast(state.ToastSuccess, "Project added", created.Name)
+		if setupConfigured {
+			st.PushToast(state.ToastSuccess, "Project added · Setup configured", created.Name)
+		} else if setupErr != nil {
+			st.PushToast(state.ToastWarning, "Project added", fmt.Sprintf("%s (auto-setup skipped: %v)", created.Name, setupErr))
+		} else {
+			st.PushToast(state.ToastSuccess, "Project added", created.Name)
+		}
 		finishAddProjectSelection(st, created)
 	})
 }
@@ -1947,8 +2074,9 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 	rpcHostID := addProjectRPCHostID(st, hostID)
 	baseDir := strings.TrimSpace(ms.CloneBaseDir)
 	var (
-		cloneRes protocol.ProjectCloneResult
-		created  protocol.Project
+		cloneRes        protocol.ProjectCloneResult
+		created         protocol.Project
+		setupConfigured bool
 	)
 	runShellBackendResultWithTimeout(st, 3*time.Minute, func(ctx context.Context) error {
 		if err := st.Backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
@@ -1989,6 +2117,7 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 			return err
 		}
 		created = proj
+		setupConfigured, _ = autoConfigureClonedProjectSetup(ctx, st.Backend, rpcHostID, clonedPath, &created)
 		return nil
 	}, func(err error) {
 		if ms.OpenSeq == openSeq {
@@ -2010,7 +2139,11 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 		if created.HostID == "" && rpcHostID != "" {
 			created.HostID = rpcHostID
 		}
-		st.PushToast(state.ToastSuccess, "Repository cloned", created.Name)
+		if setupConfigured {
+			st.PushToast(state.ToastSuccess, "Project cloned · Setup configured", created.Name)
+		} else {
+			st.PushToast(state.ToastSuccess, "Repository cloned", created.Name)
+		}
 		finishAddProjectSelection(st, created)
 	})
 }
