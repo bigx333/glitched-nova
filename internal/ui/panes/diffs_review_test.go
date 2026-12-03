@@ -41,6 +41,9 @@ func (b *diffReviewMockBackend) SendMessage(_ context.Context, params protocol.M
 	b.mu.Lock()
 	b.sentMessages = append(b.sentMessages, params)
 	b.mu.Unlock()
+	if params.Delivery == "queue" {
+		return protocol.MessageSendResult{Queued: &protocol.QueuedMessage{ThreadID: params.ThreadID, Text: params.Text}}, nil
+	}
 	return protocol.MessageSendResult{
 		Message: &protocol.Message{
 			ID:       "msg-1",
@@ -448,8 +451,8 @@ func TestDiffImmediateSendReviewCommentStillWorks(t *testing.T) {
 // setting: "auto" by default, "queue" when the user chose Queue.
 func TestReviewCommentDeliveryFollowsBusySetting(t *testing.T) {
 	for _, tc := range []struct {
-		pref, want string
-	}{{"", "auto"}, {"queue", "queue"}} {
+		pref, want, toast string
+	}{{"", "auto", "Review comment sent"}, {"queue", "queue", "Review comment queued"}} {
 		bk := &diffReviewMockBackend{}
 		st := state.NewAppState(bk)
 		st.Preferences.BusyDelivery = tc.pref
@@ -481,6 +484,14 @@ func TestReviewCommentDeliveryFollowsBusySetting(t *testing.T) {
 		if got := bk.snapshotSent()[0].Delivery; got != tc.want {
 			t.Fatalf("BusyDelivery=%q: review comment delivery = %q, want %q", tc.pref, got, tc.want)
 		}
+		waitUntil(t, tt, "review comment toast", func() bool {
+			for _, toast := range st.Toasts {
+				if toast.Kind == state.ToastSuccess && toast.Title == tc.toast {
+					return true
+				}
+			}
+			return false
+		})
 		mgr.Close()
 	}
 }

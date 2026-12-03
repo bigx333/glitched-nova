@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
@@ -453,6 +454,9 @@ func (m *Manager) openFileTab(st *state.AppState, threadID, leafID, relPath stri
 	return tabID
 }
 
+// reviewCommentSendTimeout bounds a review comment's SendMessage call.
+const reviewCommentSendTimeout = 15 * time.Second
+
 // sendReviewComment routes a diff or file review comment to OnSendReviewComment
 // or directly into the thread via Backend.SendMessage.
 func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string) {
@@ -468,16 +472,21 @@ func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string
 		backend := st.Backend
 		delivery := st.Preferences.MessageDelivery()
 		go func() {
-			_, err := backend.SendMessage(context.Background(), protocol.MessageSendParams{
+			ctx, cancel := context.WithTimeout(context.Background(), reviewCommentSendTimeout)
+			defer cancel()
+			res, err := backend.SendMessage(ctx, protocol.MessageSendParams{
 				ThreadID: threadID,
 				Text:     comment,
 				Delivery: delivery,
 			})
 			m.postUI(st, func() {
-				if err != nil {
+				switch {
+				case err != nil:
 					st.PushToast(state.ToastError, "Comment failed", err.Error())
-				} else {
-					st.PushToast(state.ToastSuccess, "Review comment sent", "Posted to thread composer.")
+				case res.Queued != nil:
+					st.PushToast(state.ToastSuccess, "Review comment queued", "Sends when the agent finishes its turn.")
+				default:
+					st.PushToast(state.ToastSuccess, "Review comment sent", "Posted to thread.")
 				}
 			})
 		}()
