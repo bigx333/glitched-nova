@@ -881,7 +881,12 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 		}
 		return false
 	}
-	send := func(raw string) {
+	// submit sends raw. clearInput empties the live text field; it runs only
+	// once the send is going ahead, so a blocked send keeps the draft.
+	submit := func(raw string, clearInput func()) {
+		if opts.Disabled {
+			return
+		}
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" && len(cs.Attachments) == 0 {
 			return
@@ -889,8 +894,26 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 		if isCaptain {
 			cs.PermissionMode = protocol.PermissionFullAccess
 		}
-		if handled := tryExecuteSlashCommand(trimmed, st, cs, opts); handled {
+		// Built-in commands send nothing, so attachments cannot block them.
+		if runBuiltinSlashCommand(trimmed, st, cs, opts) {
+			if !opts.KeepDraftOnSubmit {
+				clearInput()
+			}
 			cs.Draft = ""
+			return
+		}
+		if submitBlocked() {
+			return
+		}
+		if !opts.KeepDraftOnSubmit {
+			clearInput()
+		}
+		if runSkillSlashCommand(trimmed, st, cs, opts) {
+			// The skill prompt went out with the attachments.
+			cs.Draft = ""
+			if !opts.KeepDraftOnSubmit {
+				cs.Attachments = nil
+			}
 			return
 		}
 		if opts.OnSubmit != nil {
@@ -901,12 +924,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 			cs.Attachments = nil
 		}
 	}
-	submitNow := func(raw string) {
-		if submitBlocked() {
-			return
-		}
-		send(raw)
-	}
+	submitNow := func(raw string) { submit(raw, func() {}) }
 
 	outer := ui.Column(c.Key(opts.KeyPrefix+"-composer-outer")).
 		FillWidth().
@@ -1120,31 +1138,14 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 					}
 					if cmdEnterMode {
 						if k.Mods&ui.Cmd != 0 {
-							if submitBlocked() {
-								return true
-							}
-							text := k.Text()
-							if !opts.KeepDraftOnSubmit {
-								k.SetText("")
-							}
-							send(text)
+							submit(k.Text(), func() { k.SetText("") })
 							return true
 						}
 						return false
 					}
 					// Default: Enter submits, Shift+Enter inserts a newline.
 					if k.Mods == 0 {
-						text := k.Text()
-						if strings.TrimSpace(text) == "" && len(cs.Attachments) == 0 {
-							return true
-						}
-						if submitBlocked() {
-							return true
-						}
-						if !opts.KeepDraftOnSubmit {
-							k.SetText("")
-						}
-						send(text)
+						submit(k.Text(), func() { k.SetText("") })
 						return true
 					}
 					return false
@@ -2267,7 +2268,7 @@ func renderSlashPopup(c *ui.Context, st *state.AppState, cs *composerState, opts
 						cs.InputHandle.Focus(c)
 						return
 					}
-					if tryExecuteSlashCommand(sc.Command, st, cs, opts) {
+					if runBuiltinSlashCommand(sc.Command, st, cs, opts) {
 						cs.Draft = ""
 					}
 				})
@@ -2285,16 +2286,26 @@ func renderSlashPopup(c *ui.Context, st *state.AppState, cs *composerState, opts
 		})
 }
 
-func tryExecuteSlashCommand(trimmed string, st *state.AppState, cs *composerState, opts composerOptions) bool {
+// slashCommandFields splits a "/cmd args" draft into its lower-cased command
+// and the rest, or reports ok=false when it is not a slash command.
+func slashCommandFields(trimmed string) (cmd string, fields []string, rest string, ok bool) {
 	if !strings.HasPrefix(trimmed, "/") {
-		return false
+		return "", nil, "", false
 	}
-	fields := strings.Fields(trimmed)
+	fields = strings.Fields(trimmed)
 	if len(fields) == 0 {
+		return "", nil, "", false
+	}
+	return strings.ToLower(fields[0]), fields, strings.TrimSpace(strings.TrimPrefix(trimmed, fields[0])), true
+}
+
+// runBuiltinSlashCommand runs a built-in command such as /clear or /fork. These
+// act locally and send no message. It reports whether it handled trimmed.
+func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerState, opts composerOptions) bool {
+	cmd, fields, _, ok := slashCommandFields(trimmed)
+	if !ok {
 		return false
 	}
-	cmd := strings.ToLower(fields[0])
-	rest := strings.TrimSpace(strings.TrimPrefix(trimmed, fields[0]))
 
 	switch cmd {
 	case "/clear":
@@ -2383,21 +2394,29 @@ func tryExecuteSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 			return true
 		}
 		return false
-	default:
-		// Check discovered enabled skills matching /<skill.Name>.
-		for _, sc := range availableSlashCommands(st, opts) {
-			if sc.IsSkill && sc.Command == cmd {
-				expanded := formatSkillPrompt(sc.SkillName, sc.Description, sc.SkillContent, rest)
-				if opts.OnSubmit != nil {
-					opts.OnSubmit(expanded)
-					return true
-				}
-				cs.Draft = expanded
-				return false
-			}
-		}
+	}
+	return false
+}
+
+// runSkillSlashCommand expands a typed /<skill> command and submits it as a
+// prompt. It reports whether it submitted.
+func runSkillSlashCommand(trimmed string, st *state.AppState, cs *composerState, opts composerOptions) bool {
+	cmd, _, rest, ok := slashCommandFields(trimmed)
+	if !ok {
 		return false
 	}
+	for _, sc := range availableSlashCommands(st, opts) {
+		if sc.IsSkill && sc.Command == cmd {
+			expanded := formatSkillPrompt(sc.SkillName, sc.Description, sc.SkillContent, rest)
+			if opts.OnSubmit != nil {
+				opts.OnSubmit(expanded)
+				return true
+			}
+			cs.Draft = expanded
+			return false
+		}
+	}
+	return false
 }
 
 func forkThread(st *state.AppState, threadID, fromMessageID string) {

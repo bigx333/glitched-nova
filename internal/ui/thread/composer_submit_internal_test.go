@@ -186,3 +186,71 @@ func TestAttachmentThumbnailSkipsHugeDimensions(t *testing.T) {
 		t.Fatal("a 16-pixel image over a 15-pixel budget must not be decoded")
 	}
 }
+
+func TestComposerBuiltinCommandRunsWithBlockedImages(t *testing.T) {
+	st, cs, tt, sent := composerSubmitFixture(t, "enter")
+	cs.Attachments = []composerAttachment{{ID: "a1", Filename: "shot.png", MimeType: "image/png"}}
+	cs.ProviderID = "textonly"
+	typeDraft(t, tt, "/clear")
+
+	tt.Key(0, ui.KeyEnter)
+	if got := draftValue(tt); got != "" {
+		t.Fatalf("/clear must run despite the blocked image, draft=%q", got)
+	}
+	if hasToast(st, "Remove images to send") {
+		t.Fatalf("a built-in command sends nothing and must not be blocked, toasts=%+v", st.Toasts)
+	}
+	if len(*sent) != 0 || len(cs.Attachments) != 1 {
+		t.Fatalf("/clear must not send or drop attachments: sent=%q attachments=%d", *sent, len(cs.Attachments))
+	}
+
+	// A skill command submits a prompt, so the image block still applies.
+	st.Skills = []protocol.Skill{{Name: "review-pr", Enabled: true, Content: "Review it."}}
+	typeDraft(t, tt, "/review-pr now")
+	tt.Key(0, ui.KeyEnter)
+	if len(*sent) != 0 || !hasToast(st, "Remove images to send") {
+		t.Fatalf("skill command with a blocked image must not send: sent=%q toasts=%+v", *sent, st.Toasts)
+	}
+	if got := draftValue(tt); got != "/review-pr now" {
+		t.Fatalf("blocked skill command must keep its draft, got %q", got)
+	}
+}
+
+func TestComposerSkillCommandClearsSentAttachments(t *testing.T) {
+	st, cs, tt, sent := composerSubmitFixture(t, "enter")
+	st.Skills = []protocol.Skill{{Name: "review-pr", Enabled: true, Content: "Review it."}}
+	cs.Attachments = []composerAttachment{{ID: "a1", Filename: "shot.png", MimeType: "image/png"}}
+	typeDraft(t, tt, "/review-pr now")
+
+	tt.Key(0, ui.KeyEnter)
+	if len(*sent) != 1 || !strings.Contains((*sent)[0], "Review it.") {
+		t.Fatalf("expected the expanded skill prompt sent, got %q", *sent)
+	}
+	if len(cs.Attachments) != 0 {
+		t.Fatalf("attachments sent with the skill prompt must clear, got %d", len(cs.Attachments))
+	}
+	if got := draftValue(tt); got != "" {
+		t.Fatalf("draft should clear after the skill prompt is sent, got %q", got)
+	}
+}
+
+func TestRetryFailedThreadLeavesComposerAttachments(t *testing.T) {
+	st := state.NewAppState(nil)
+	tid := "th-retry"
+	st.UpsertThread(protocol.Thread{ID: tid, Status: protocol.ThreadStatusError})
+	cs := &composerState{Attachments: []composerAttachment{{ID: "a1", Filename: "shot.png", MimeType: "image/png"}}}
+
+	th, _ := st.FindThread(tid)
+	retryFailedThread(st, cs, th, tid)
+
+	msgs := st.ActiveMessages[tid]
+	if len(msgs) != 1 || !strings.HasPrefix(msgs[0].Text, "Retry starting") {
+		t.Fatalf("expected the retry prompt sent, got %+v", msgs)
+	}
+	if len(msgs[0].Attachments) != 0 {
+		t.Fatalf("the retry prompt must not carry the composer's attachments, got %+v", msgs[0].Attachments)
+	}
+	if len(cs.Attachments) != 1 {
+		t.Fatalf("the user's staged attachments must stay in the composer, got %d", len(cs.Attachments))
+	}
+}
