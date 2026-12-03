@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/runtime/workspace"
 	"glitched-nova/internal/daemon/skills"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -284,6 +286,12 @@ func (s *Server) handleAutomationRPC(ctx context.Context, req protocol.Request) 
 			if strings.TrimSpace(cronExpr) != "" {
 				if _, err := orchestrator.ValidateCronExpr(cronExpr, tz); err != nil {
 					return nil, err
+				}
+			} else if tz = strings.TrimSpace(tz); tz != "" {
+				// No schedule yet: still reject a bad timezone now rather than
+				// when a cron expression is added later.
+				if _, err := time.LoadLocation(tz); err != nil {
+					return nil, fmt.Errorf("%w: invalid timezone %q: %v", store.ErrInvalidInput, tz, err)
 				}
 			}
 		}

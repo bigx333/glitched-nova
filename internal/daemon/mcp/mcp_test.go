@@ -1183,9 +1183,18 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 	if badTZResp.Error == nil && !badTZRes.IsError {
 		t.Fatalf("expected invalid timezone to be rejected, got %+v", badTZRes)
 	}
+	// A cronless automation still rejects a bad timezone up front.
+	manualRes, _ := h.callTool("automation_create", map[string]any{"name": "Manual only", "prompt": "Run on demand"})
+	manualAuto := decodeToolJSON[protocol.Automation](t, manualRes)
+	manualTZRes, manualTZResp := h.callTool("automation_update", map[string]any{"id": manualAuto.ID, "timezone": "Not/AZone"})
+	if manualTZResp.Error == nil && !manualTZRes.IsError {
+		t.Fatalf("expected invalid timezone on a cronless automation to be rejected, got %+v", manualTZRes)
+	}
 	autoGetRes, _ := h.callTool("automation_list", map[string]any{})
-	if got := decodeToolJSON[protocol.AutomationListResult](t, autoGetRes).Automations[0]; got.Timezone == "Not/AZone" {
-		t.Fatalf("invalid timezone was saved: %+v", got)
+	for _, got := range decodeToolJSON[protocol.AutomationListResult](t, autoGetRes).Automations {
+		if got.Timezone == "Not/AZone" {
+			t.Fatalf("invalid timezone was saved: %+v", got)
+		}
 	}
 	autoTrigRes, _ := h.callTool("automation_trigger", map[string]any{"id": createdAuto.ID})
 	autoRun := decodeToolJSON[protocol.AutomationRun](t, autoTrigRes)
@@ -1400,6 +1409,14 @@ func TestMCP_RunStdioWithIO_AgentScopedToken(t *testing.T) {
 	auto := decodeToolJSON[protocol.Automation](t, autoRes)
 	if auto.Enabled {
 		t.Fatalf("expected enabled=false by default for agent automation, got %+v", auto)
+	}
+	// automation.update must be callable with the agent-scoped token nova mcp uses.
+	updRes, updResp := h.callTool("automation_update", map[string]any{"id": auto.ID, "prompt": "Check CI and lint"})
+	if updResp.Error != nil || updRes.IsError {
+		t.Fatalf("automation_update via agent token failed: rpc=%+v result=%+v", updResp.Error, updRes)
+	}
+	if upd := decodeToolJSON[protocol.Automation](t, updRes); upd.Prompt != "Check CI and lint" || upd.Enabled {
+		t.Fatalf("unexpected agent automation_update result: %+v", upd)
 	}
 
 	forgetRes, _ := h.callTool("memory_forget", map[string]any{"id": saved.ID})
