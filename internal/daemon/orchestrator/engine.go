@@ -2804,12 +2804,7 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 			}
 			if len(combined) > 0 || len(attIDs) > 0 {
 				go func(threadID, text string, attIDs []string) {
-					_, _ = e.SendMessage(context.Background(), "", protocol.MessageSendParams{
-						ThreadID:      threadID,
-						Text:          text,
-						AttachmentIDs: attIDs,
-						Delivery:      "auto",
-					})
+					_ = e.redispatchSteer(context.Background(), threadID, text, attIDs)
 				}(as.threadID, strings.Join(combined, "\n\n"), attIDs)
 			}
 		}
@@ -3769,7 +3764,7 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 			}
 			go func(tid, text, mode string, atts []string) {
 				if mode == queuedMessageModeNotification {
-					_, _ = e.sendNotificationWake(context.Background(), tid, text, "auto")
+					_, _ = e.sendWithoutUserMessage(context.Background(), tid, text, atts, "auto")
 					return
 				}
 				_, _ = e.SendMessage(context.Background(), "", protocol.MessageSendParams{
@@ -3794,17 +3789,7 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 
 	if as == nil {
 		// Session already exited before steer ran; dispatch as a fresh turn.
-		if p.Notification {
-			_, err := e.sendNotificationWake(ctx, p.ThreadID, p.Text, "auto")
-			return err
-		}
-		_, err := e.SendMessage(ctx, "", protocol.MessageSendParams{
-			ThreadID:      p.ThreadID,
-			Text:          p.Text,
-			AttachmentIDs: p.AttachmentIDs,
-			Delivery:      "auto",
-		})
-		return err
+		return e.redispatchSteer(ctx, p.ThreadID, p.Text, p.AttachmentIDs)
 	}
 
 	as.mu.Lock()
@@ -3814,17 +3799,7 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 	as.mu.Unlock()
 
 	if closed || sess == nil {
-		if p.Notification {
-			_, err := e.sendNotificationWake(ctx, p.ThreadID, p.Text, "auto")
-			return err
-		}
-		_, err := e.SendMessage(ctx, "", protocol.MessageSendParams{
-			ThreadID:      p.ThreadID,
-			Text:          p.Text,
-			AttachmentIDs: p.AttachmentIDs,
-			Delivery:      "auto",
-		})
-		return err
+		return e.redispatchSteer(ctx, p.ThreadID, p.Text, p.AttachmentIDs)
 	}
 
 	turnAtts := e.resolveTurnAttachments(ctx, p.AttachmentIDs)
@@ -3835,7 +3810,8 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 	if err := sess.Steer(ctx, p.SteerID, p.Text, turnAtts); err != nil {
 		e.disarmSteer(as, p.SteerID)
 		// If adapter doesn't support in-flight steering, leave it in steer ledger
-		// or queue it for the next turn.
+		// or queue it for the next turn. Notification mode re-sends the text
+		// without inserting a second user message.
 		if errors.Is(err, provider.ErrUnsupported) {
 			if ctrl != nil {
 				ctrl.AckSteer(p.SteerID)
@@ -3844,13 +3820,22 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 				ThreadID:    p.ThreadID,
 				Text:        p.Text,
 				Attachments: e.resolveAttachments(ctx, p.AttachmentIDs),
-				Mode:        "queue",
+				Mode:        queuedMessageModeNotification,
 			})
 			return nil
 		}
 		return err
 	}
 	return nil
+}
+
+// redispatchSteer re-delivers a steer the provider never confirmed. Its user
+// message (if any) was already persisted by steerLocked, so it goes through the
+// notification path, which starts, steers or queues a turn without inserting
+// another user message.
+func (e *Engine) redispatchSteer(ctx context.Context, threadID, text string, attachmentIDs []string) error {
+	_, err := e.sendWithoutUserMessage(ctx, threadID, text, attachmentIDs, "auto")
+	return err
 }
 
 func (e *Engine) stopActiveSessionLocked(ctx context.Context, threadID string, teardown bool) {

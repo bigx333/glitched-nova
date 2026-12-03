@@ -203,7 +203,7 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 			if serr != nil {
 				return AgentNotificationResult{}, serr
 			}
-			sendRes, qerr := e.enqueueNotificationLocked(ctx, target, wakePrompt)
+			sendRes, qerr := e.enqueueNotificationLocked(ctx, target, wakePrompt, nil)
 			if qerr != nil {
 				return AgentNotificationResult{Item: saved}, qerr
 			}
@@ -215,7 +215,7 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 			if serr != nil {
 				return AgentNotificationResult{}, serr
 			}
-			if serr := e.steerNotificationLocked(ctx, target, wakePrompt); serr != nil {
+			if serr := e.steerNotificationLocked(ctx, target, wakePrompt, nil); serr != nil {
 				return AgentNotificationResult{Item: saved}, serr
 			}
 			return AgentNotificationResult{Item: saved}, nil
@@ -231,7 +231,7 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 				if serr != nil {
 					return AgentNotificationResult{}, serr
 				}
-				if serr := e.steerNotificationLocked(ctx, target, wakePrompt); serr != nil {
+				if serr := e.steerNotificationLocked(ctx, target, wakePrompt, nil); serr != nil {
 					return AgentNotificationResult{Item: saved}, serr
 				}
 				return AgentNotificationResult{Item: saved}, nil
@@ -240,7 +240,7 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 			if serr != nil {
 				return AgentNotificationResult{}, serr
 			}
-			sendRes, qerr := e.enqueueNotificationLocked(ctx, target, wakePrompt)
+			sendRes, qerr := e.enqueueNotificationLocked(ctx, target, wakePrompt, nil)
 			if qerr != nil {
 				return AgentNotificationResult{Item: saved}, qerr
 			}
@@ -255,7 +255,7 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 		return AgentNotificationResult{}, serr
 	}
 
-	sendRes, terr := e.startNotificationTurnLocked(ctx, target, runID, wakePrompt, providerID, modelID, effort, speed, permMode)
+	sendRes, terr := e.startNotificationTurnLocked(ctx, target, runID, wakePrompt, nil, providerID, modelID, effort, speed, permMode)
 	if terr != nil {
 		return AgentNotificationResult{Item: saved}, terr
 	}
@@ -265,9 +265,16 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 // sendNotificationWake dispatches a previously queued or fallback notification
 // wake without creating a duplicate notification TurnItem or a user bubble.
 func (e *Engine) sendNotificationWake(ctx context.Context, threadID, wakePrompt, delivery string) (protocol.MessageSendResult, error) {
+	return e.sendWithoutUserMessage(ctx, threadID, wakePrompt, nil, delivery)
+}
+
+// sendWithoutUserMessage delivers text (and attachments) to the agent like
+// SendMessage, but persists no user message: used for notification wakes and
+// for re-dispatching steers whose user message already exists.
+func (e *Engine) sendWithoutUserMessage(ctx context.Context, threadID, wakePrompt string, attachmentIDs []string, delivery string) (protocol.MessageSendResult, error) {
 	threadID = strings.TrimSpace(threadID)
 	wakePrompt = strings.TrimSpace(wakePrompt)
-	if threadID == "" || wakePrompt == "" {
+	if threadID == "" || (wakePrompt == "" && len(attachmentIDs) == 0) {
 		return protocol.MessageSendResult{}, nil
 	}
 	delivery = strings.ToLower(strings.TrimSpace(delivery))
@@ -293,21 +300,24 @@ func (e *Engine) sendNotificationWake(ctx context.Context, threadID, wakePrompt,
 	if e.threadBusy(target) {
 		switch delivery {
 		case "queue":
-			return e.enqueueNotificationLocked(ctx, target, wakePrompt)
+			return e.enqueueNotificationLocked(ctx, target, wakePrompt, attachmentIDs)
 		case "steer":
-			return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt)
+			if len(attachmentIDs) > 0 && !e.providerSteersAttachments(providerID) {
+				return e.enqueueNotificationLocked(ctx, target, wakePrompt, attachmentIDs)
+			}
+			return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs)
 		case "interrupt":
 			e.stopActiveSessionLocked(ctx, target.ID, false)
 		default:
-			if adapter, err := e.registry.Get(providerID); err == nil && adapter.Capabilities().SteerInFlight && e.hasLiveSession(target.ID) {
-				return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt)
+			if e.canSteer(providerID, target.ID, attachmentIDs) {
+				return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs)
 			}
-			return e.enqueueNotificationLocked(ctx, target, wakePrompt)
+			return e.enqueueNotificationLocked(ctx, target, wakePrompt, attachmentIDs)
 		}
 	}
 
 	runID := uuid.NewString()
-	return e.startNotificationTurnLocked(ctx, target, runID, wakePrompt, providerID, modelID, effort, speed, permMode)
+	return e.startNotificationTurnLocked(ctx, target, runID, wakePrompt, attachmentIDs, providerID, modelID, effort, speed, permMode)
 }
 
 func (e *Engine) persistNotificationTurnItem(ctx context.Context, target protocol.Thread, item protocol.TurnItem) (protocol.TurnItem, error) {
@@ -392,16 +402,19 @@ func (e *Engine) resolveThreadExecutionConfigLocked(
 	return providerID, modelID, effort, speed, permMode, thread
 }
 
-func (e *Engine) enqueueNotificationLocked(ctx context.Context, thread protocol.Thread, wakePrompt string) (protocol.MessageSendResult, error) {
+func (e *Engine) enqueueNotificationLocked(ctx context.Context, thread protocol.Thread, wakePrompt string, attachmentIDs []string) (protocol.MessageSendResult, error) {
 	now := e.nowFn()
 	existingQueue, _ := e.store.ListQueuedMessages(ctx, thread.ID)
+	attachments := e.resolveAttachments(ctx, attachmentIDs)
+	attJSON, _ := json.Marshal(attachments)
 	qm := protocol.QueuedMessage{
-		ID:        uuid.NewString(),
-		ThreadID:  thread.ID,
-		Text:      wakePrompt,
-		Mode:      queuedMessageModeNotification,
-		Position:  len(existingQueue),
-		CreatedAt: now,
+		ID:          uuid.NewString(),
+		ThreadID:    thread.ID,
+		Text:        wakePrompt,
+		Attachments: attachments,
+		Mode:        queuedMessageModeNotification,
+		Position:    len(existingQueue),
+		CreatedAt:   now,
 	}
 
 	hint := protocol.HintEvent{
@@ -419,8 +432,8 @@ func (e *Engine) enqueueNotificationLocked(ctx context.Context, thread protocol.
 		ProjectionStatements: []sqlite.Statement{
 			{
 				SQL: `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at)
-				        VALUES (?, ?, ?, NULL, ?, ?, ?)`,
-				Args: []any{qm.ID, qm.ThreadID, qm.Text, qm.Mode, qm.Position, now.UnixNano()},
+				        VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				Args: []any{qm.ID, qm.ThreadID, qm.Text, nullableJSON(attJSON), qm.Mode, qm.Position, now.UnixNano()},
 			},
 		},
 		Events: []store.EventInput{
@@ -443,13 +456,14 @@ func (e *Engine) enqueueNotificationLocked(ctx context.Context, thread protocol.
 	return protocol.MessageSendResult{Queued: &qm}, nil
 }
 
-func (e *Engine) steerNotificationLocked(ctx context.Context, thread protocol.Thread, wakePrompt string) error {
+func (e *Engine) steerNotificationLocked(ctx context.Context, thread protocol.Thread, wakePrompt string, attachmentIDs []string) error {
 	now := e.nowFn()
 	effectPayload, _ := json.Marshal(turnSteerEffectPayload{
-		ThreadID:     thread.ID,
-		SteerID:      uuid.NewString(),
-		Text:         wakePrompt,
-		Notification: true,
+		ThreadID:      thread.ID,
+		SteerID:       uuid.NewString(),
+		Text:          wakePrompt,
+		AttachmentIDs: attachmentIDs,
+		Notification:  true,
 	})
 	_, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandType: "notification.steer",
@@ -477,7 +491,9 @@ func (e *Engine) steerNotificationLocked(ctx context.Context, thread protocol.Th
 func (e *Engine) startNotificationTurnLocked(
 	ctx context.Context,
 	thread protocol.Thread,
-	runID, wakePrompt, providerID, modelID string,
+	runID, wakePrompt string,
+	attachmentIDs []string,
+	providerID, modelID string,
 	effort protocol.ReasoningEffort,
 	speed protocol.ModelSpeed,
 	permMode protocol.PermissionMode,
@@ -497,15 +513,16 @@ func (e *Engine) startNotificationTurnLocked(
 	}
 
 	startPayload, _ := json.Marshal(turnStartEffectPayload{
-		ThreadID:   thread.ID,
-		RunID:      run.ID,
-		Text:       wakePrompt,
-		ProviderID: providerID,
-		ModelID:    modelID,
-		Effort:     string(effort),
-		Speed:      string(speed),
-		Permission: string(permMode),
-		RunOrdinal: ordinal,
+		ThreadID:      thread.ID,
+		RunID:         run.ID,
+		Text:          wakePrompt,
+		AttachmentIDs: attachmentIDs,
+		ProviderID:    providerID,
+		ModelID:       modelID,
+		Effort:        string(effort),
+		Speed:         string(speed),
+		Permission:    string(permMode),
+		RunOrdinal:    ordinal,
 	})
 
 	threadHint := protocol.HintEvent{

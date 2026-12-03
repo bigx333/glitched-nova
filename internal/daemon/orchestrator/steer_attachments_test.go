@@ -182,4 +182,7 @@ func TestEngine_SteerLedgerDrainKeepsAttachments(t *testing.T) {
 		}
 		return false
 	}, "drained steer was not re-dispatched with its attachment")
+	if got := countUserMessages(t, eng, th.ID, "Use this screenshot"); got != 1 {
+		t.Fatalf("re-dispatched steer duplicated its user message: %d copies", got)
+	}
 }

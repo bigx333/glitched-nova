@@ -992,6 +992,7 @@ type claudeSession struct {
 	blocks            map[int]*claudeBlockState
 	streamedTextMsgs  map[string]bool
 	streamedThinkMsgs map[string]bool
+	steerCommands     map[string]string // CLI command uuid -> steer ID
 	lastUsage         protocol.TokenUsage
 	cache             *claudeCacheState
 	lastPromptTokens  int64
@@ -1273,8 +1274,22 @@ func (s *claudeSession) Steer(ctx context.Context, steerID, text string, attachm
 	// Record in at-least-once steer ledger BEFORE writing to subprocess stdin.
 	entry := s.ctrl.RecordSteer(steerID, text, attachments)
 
+	// The CLI ignores steer_id but echoes a client-supplied uuid back as
+	// command_lifecycle.command_uuid; it must be a UUID, so map it to the steer.
+	commandID := entry.ID
+	if uuid.Validate(commandID) != nil {
+		commandID = uuid.NewString()
+	}
+	s.stateMu.Lock()
+	if s.steerCommands == nil {
+		s.steerCommands = make(map[string]string)
+	}
+	s.steerCommands[commandID] = entry.ID
+	s.stateMu.Unlock()
+
 	payload := map[string]any{
 		"type":     "user",
+		"uuid":     commandID,
 		"steer_id": entry.ID,
 		"message": map[string]any{
 			"role":    "user",
@@ -1744,9 +1759,47 @@ func (s *claudeSession) handleLine(line []byte) {
 		s.handleRateLimitEvent(line)
 	case "prompt_suggestion":
 		s.handlePromptSuggestion(line)
+	case "command_lifecycle":
+		s.handleCommandLifecycle(line)
 	case "result":
 		s.handleResult(env.Subtype, env.IsError, env.Result, env.Error, env.CostUSD, env.Usage, line)
 	}
+}
+
+// handleCommandLifecycle acks a steer once the CLI dequeues it into the
+// conversation ("started"). "queued" only means the CLI read stdin: a session
+// closed before "started" never delivered the steer, so it stays in the ledger.
+func (s *claudeSession) handleCommandLifecycle(rawLine []byte) {
+	var frame struct {
+		CommandID string `json:"command_uuid"`
+		State     string `json:"state"`
+	}
+	if err := json.Unmarshal(rawLine, &frame); err != nil {
+		return
+	}
+	if frame.State != "started" && frame.State != "completed" {
+		return
+	}
+	s.stateMu.Lock()
+	steerID, ok := s.steerCommands[frame.CommandID]
+	delete(s.steerCommands, frame.CommandID)
+	s.stateMu.Unlock()
+	if !ok {
+		return
+	}
+	acked, ok := s.ctrl.AckSteer(steerID)
+	if !ok {
+		return
+	}
+	s.emit(AgentEvent{
+		Kind: EventSteered,
+		Raw:  append(json.RawMessage(nil), rawLine...),
+		Steered: &SteeredEvent{
+			SteerID: acked.ID,
+			Text:    acked.Text,
+			TurnID:  s.ctrl.ActiveTurnID(),
+		},
+	})
 }
 
 func (s *claudeSession) handlePromptSuggestion(line []byte) {
