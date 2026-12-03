@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -753,8 +754,22 @@ func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, threadI
 	// Files a crew member created live only in its own worktree until merged,
 	// so a relative path missing here may still open from a crew worktree.
 	var crewRoots []crewWorktree
-	if tab.Kind == state.PaneFile && tab.Path != "" && !filepath.IsAbs(tab.Path) {
+	var isCaptain bool
+	var projectHostIDs map[string]string
+	checkCrewFallback := tab.Kind == state.PaneFile && tab.Path != "" && !filepath.IsAbs(tab.Path)
+	if checkCrewFallback {
 		crewRoots = crewWorktreesFor(st, threadID, hostID, rootPath)
+		if st != nil && threadID != "" {
+			if th, ok := st.FindThread(threadID); ok && th != nil {
+				isCaptain = th.Kind == protocol.ThreadKindCaptain || th.CaptainMeta != nil
+			}
+			if len(st.Projects) > 0 {
+				projectHostIDs = make(map[string]string, len(st.Projects))
+				for _, p := range st.Projects {
+					projectHostIDs[p.ID] = strings.TrimSpace(p.HostID)
+				}
+			}
+		}
 	}
 	readRoot, fromCrew := rootPath, ""
 
@@ -780,25 +795,64 @@ func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, threadI
 				loadErr = err
 				// Only a missing file falls back; other failures (permission,
 				// symlink rejection) must surface rather than open a different file.
-				if !isNotFoundErr(err) {
-					crewRoots = nil
-				}
-				for _, cw := range crewRoots {
-					var crewFC protocol.FileContent
-					crewErr := backend.Call(context.Background(), protocol.MethodFSRead, protocol.FSReadParams{
-						HostID:   hostID,
-						RootPath: cw.root,
-						RelPath:  tab.Path,
-					}, &crewFC)
-					if crewErr == nil {
-						fc, loadErr, readRoot, fromCrew = crewFC, nil, cw.root, cw.title
-						break
+				if checkCrewFallback && isNotFoundErr(err) {
+					triedRoots := map[string]bool{rootPath: true}
+					tryCrewRoots := func(candidates []crewWorktree) bool {
+						for _, cw := range candidates {
+							if triedRoots[cw.root] {
+								continue
+							}
+							triedRoots[cw.root] = true
+							readCtx, readCancel := context.WithTimeout(context.Background(), 10*time.Second)
+							var crewFC protocol.FileContent
+							crewErr := backend.Call(readCtx, protocol.MethodFSRead, protocol.FSReadParams{
+								HostID:   hostID,
+								RootPath: cw.root,
+								RelPath:  tab.Path,
+							}, &crewFC)
+							readCancel()
+							if crewErr == nil {
+								fc, loadErr, readRoot, fromCrew = crewFC, nil, cw.root, cw.title
+								return true
+							}
+							// Only skip to an older worktree when this one lacks the file
+							// too; any other failure surfaces instead of opening a stale copy.
+							if !isNotFoundErr(crewErr) {
+								loadErr = crewErr
+								return true
+							}
+						}
+						return false
 					}
-					// Only skip to an older worktree when this one lacks the file
-					// too; any other failure surfaces instead of opening a stale copy.
-					if !isNotFoundErr(crewErr) {
-						loadErr = crewErr
-						break
+					if !tryCrewRoots(crewRoots) && threadID != "" {
+						// Subagent crew/child threads are absent from desktop st.Threads;
+						// query the live crew roster and child threads as a fallback.
+						var fetched []protocol.Thread
+						if isCaptain {
+							crewCtx, crewCancel := context.WithTimeout(context.Background(), 5*time.Second)
+							var crewRes protocol.ThreadListResult
+							if cerr := backend.Call(crewCtx, protocol.MethodCaptainCrewList, protocol.IDParams{ID: threadID}, &crewRes); cerr == nil {
+								fetched = append(fetched, crewRes.Threads...)
+							}
+							crewCancel()
+						}
+						childCtx, childCancel := context.WithTimeout(context.Background(), 5*time.Second)
+						var childRes protocol.ThreadChildrenResult
+						if cerr := backend.Call(childCtx, protocol.MethodThreadChildren, protocol.IDParams{ID: threadID}, &childRes); cerr == nil {
+							fetched = append(fetched, childRes.Children...)
+						}
+						childCancel()
+						resolveFetchedHost := func(th protocol.Thread) string {
+							if hid := strings.TrimSpace(th.HostID); hid != "" {
+								return hid
+							}
+							if th.ProjectID != "" {
+								return projectHostIDs[th.ProjectID]
+							}
+							return ""
+						}
+						liveRoots := collectCrewWorktrees(fetched, threadID, hostID, rootPath, resolveFetchedHost, triedRoots)
+						tryCrewRoots(liveRoots)
 					}
 				}
 			}
@@ -1213,13 +1267,25 @@ func crewWorktreesFor(st *state.AppState, threadID, hostID, ownRoot string) []cr
 	if st == nil || threadID == "" {
 		return nil
 	}
+	return collectCrewWorktrees(st.Threads, threadID, hostID, ownRoot, func(th protocol.Thread) string {
+		return resolveThreadHostID(st, th.ID)
+	}, nil)
+}
+
+func collectCrewWorktrees(threads []protocol.Thread, threadID, hostID, ownRoot string, resolveHost func(protocol.Thread) string, exclude map[string]bool) []crewWorktree {
+	if threadID == "" {
+		return nil
+	}
 	var crew []protocol.Thread
-	for _, th := range st.Threads {
+	for _, th := range threads {
 		if th.ID == threadID || th.Archived || (th.ParentThreadID != threadID && th.CaptainID != threadID) {
 			continue
 		}
 		root := strings.TrimSpace(th.WorktreePath)
-		if root == "" || root == ownRoot || resolveThreadHostID(st, th.ID) != hostID {
+		if root == "" || root == ownRoot || exclude[root] {
+			continue
+		}
+		if resolveHost(th) != hostID {
 			continue
 		}
 		crew = append(crew, th)
@@ -1228,11 +1294,16 @@ func crewWorktreesFor(st *state.AppState, threadID, hostID, ownRoot string) []cr
 	out := make([]crewWorktree, 0, len(crew))
 	seen := make(map[string]bool, len(crew))
 	for _, th := range crew {
-		if seen[th.WorktreePath] {
+		root := strings.TrimSpace(th.WorktreePath)
+		if seen[root] {
 			continue
 		}
-		seen[th.WorktreePath] = true
-		out = append(out, crewWorktree{root: th.WorktreePath, title: th.Title})
+		seen[root] = true
+		title := th.Title
+		if title == "" {
+			title = th.ID
+		}
+		out = append(out, crewWorktree{root: root, title: title})
 	}
 	return out
 }

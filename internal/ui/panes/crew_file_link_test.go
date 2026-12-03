@@ -17,17 +17,34 @@ import (
 // rootedFSBackend serves fs.read per (root, relPath) and records reads/writes.
 type rootedFSBackend struct {
 	state.BaseBackend
-	mu     sync.Mutex
-	files  map[string]string // root + "|" + relPath -> content
-	denied map[string]bool   // roots whose reads fail with a non-not-found error
-	reads  []protocol.FSReadParams
-	writes []protocol.FSWriteParams
+	mu       sync.Mutex
+	files    map[string]string // root + "|" + relPath -> content
+	denied   map[string]bool   // roots whose reads fail with a non-not-found error
+	crew     []protocol.Thread
+	children []protocol.Thread
+	reads    []protocol.FSReadParams
+	writes   []protocol.FSWriteParams
 }
 
 func (b *rootedFSBackend) Call(_ context.Context, method string, params any, result any) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch method {
+	case protocol.MethodCaptainCrewList:
+		if len(b.crew) > 0 {
+			*result.(*protocol.ThreadListResult) = protocol.ThreadListResult{
+				Threads: append([]protocol.Thread(nil), b.crew...),
+				Total:   len(b.crew),
+			}
+			return nil
+		}
+	case protocol.MethodThreadChildren:
+		if len(b.children) > 0 {
+			*result.(*protocol.ThreadChildrenResult) = protocol.ThreadChildrenResult{
+				Children: append([]protocol.Thread(nil), b.children...),
+			}
+			return nil
+		}
 	case protocol.MethodFSRead:
 		p := params.(protocol.FSReadParams)
 		b.reads = append(b.reads, p)
@@ -202,4 +219,104 @@ func TestFileTabStopsOnNonNotFoundCrewError(t *testing.T) {
 	if len(backend.reads) != 2 || backend.reads[1].RootPath != "/wt/new" {
 		t.Fatalf("expected Captain read then the newest crew read only, got %+v", backend.reads)
 	}
+}
+
+func TestFileTabFallsBackToSubagentCrewWorktreeViaRPC(t *testing.T) {
+	t.Run("captain_subagent_crew_via_crew_list", func(t *testing.T) {
+		const (
+			captainID   = "thr-captain"
+			captainRoot = "/wt/Cognium"
+			subCrewRoot = "/wt/SubRec"
+		)
+		now := time.Now()
+		backend := &rootedFSBackend{
+			files: map[string]string{
+				subCrewRoot + "|docs/rec.md": "# Subagent recommendation",
+			},
+			crew: []protocol.Thread{{
+				ID:             "thr-sub-crew",
+				Kind:           protocol.ThreadKindSubagent,
+				CaptainID:      captainID,
+				ParentThreadID: captainID,
+				Title:          "Subagent Recommender",
+				WorktreePath:   subCrewRoot,
+				UpdatedAt:      now,
+			}},
+		}
+		st := state.NewAppState(backend)
+		st.Threads = []protocol.Thread{
+			{ID: captainID, Kind: protocol.ThreadKindCaptain, Title: "Cognium", WorktreePath: captainRoot},
+		}
+
+		mgr := panes.NewManager()
+		defer mgr.Close()
+		tab := state.PaneTab{ID: "tab-sub-rec", Kind: state.PaneFile, Title: "rec.md", Path: "docs/rec.md", Closable: true}
+		tt := ui.NewTester(func(c *ui.Context) {
+			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+			mgr.RenderPane(c, st, captainID, tab, "side", true)
+		}, 1000, 700)
+
+		waitUntil(t, tt, "file loaded from subagent crew worktree", func() bool {
+			return tt.HasText("From crew worktree: Subagent Recommender")
+		})
+		if tt.HasText("no such file or directory") {
+			t.Fatalf("error banner still shown; texts=%q", tt.Texts())
+		}
+
+		if err := tt.Click("Save"); err != nil {
+			t.Fatalf("click Save: %v", err)
+		}
+		waitUntil(t, tt, "save", func() bool {
+			backend.mu.Lock()
+			defer backend.mu.Unlock()
+			return len(backend.writes) == 1
+		})
+		backend.mu.Lock()
+		w := backend.writes[0]
+		backend.mu.Unlock()
+		if w.RootPath != subCrewRoot || w.RelPath != "docs/rec.md" {
+			t.Fatalf("save went to %q/%q, want subagent crew worktree %q", w.RootPath, w.RelPath, subCrewRoot)
+		}
+	})
+
+	t.Run("non_captain_subagent_child_via_thread_children", func(t *testing.T) {
+		const (
+			parentID      = "thr-parent"
+			parentRoot    = "/wt/parent"
+			subChildRoot  = "/wt/subchild"
+		)
+		now := time.Now()
+		backend := &rootedFSBackend{
+			files: map[string]string{
+				subChildRoot + "|notes.md": "# Subagent child notes",
+			},
+			children: []protocol.Thread{{
+				ID:             "thr-sub-child",
+				Kind:           protocol.ThreadKindSubagent,
+				ParentThreadID: parentID,
+				Title:          "Subagent Child",
+				WorktreePath:   subChildRoot,
+				UpdatedAt:      now,
+			}},
+		}
+		st := state.NewAppState(backend)
+		st.Threads = []protocol.Thread{
+			{ID: parentID, Kind: protocol.ThreadKindThread, Title: "Parent Thread", WorktreePath: parentRoot},
+		}
+
+		mgr := panes.NewManager()
+		defer mgr.Close()
+		tab := state.PaneTab{ID: "tab-sub-child", Kind: state.PaneFile, Title: "notes.md", Path: "notes.md", Closable: true}
+		tt := ui.NewTester(func(c *ui.Context) {
+			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+			mgr.RenderPane(c, st, parentID, tab, "side", true)
+		}, 1000, 700)
+
+		waitUntil(t, tt, "file loaded from subagent child worktree", func() bool {
+			return tt.HasText("From crew worktree: Subagent Child")
+		})
+		if tt.HasText("no such file or directory") {
+			t.Fatalf("error banner still shown; texts=%q", tt.Texts())
+		}
+	})
 }
