@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -22,7 +23,8 @@ import (
 const archiveMarkerFile = ".nova-worktree-archived.json"
 
 type archiveMetadata struct {
-	ArchivedAt time.Time `json:"archivedAt"`
+	ArchivedAt time.Time `json:"archivedAt,omitempty"`
+	RestoredAt time.Time `json:"restoredAt,omitempty"`
 }
 
 // WorktreeManager manages Nova worktrees under `{dataDir}/worktrees/<repo>/<slug>`
@@ -101,7 +103,6 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 
 	// Reuse if already exists as a valid git worktree.
 	if info, statErr := os.Stat(targetPath); statErr == nil && info.IsDir() {
-		m.migrateLegacyArchive(ctx, targetPath)
 		if existingIdent, idErr := m.runner.CheckoutIdentity(ctx, targetPath); idErr == nil {
 			now := time.Now().UTC()
 			return protocol.Worktree{
@@ -230,7 +231,6 @@ func (m *WorktreeManager) List(ctx context.Context, repoPath string) ([]protocol
 		if wt.bare {
 			continue
 		}
-		m.migrateLegacyArchive(ctx, wt.path)
 		porcelain, _, _ := m.runner.Run(ctx, wt.path, PriorityBackground, nil, "status", "--porcelain=v1", "-z")
 		info, _ := os.Stat(wt.path)
 		modTime := now
@@ -271,22 +271,17 @@ func (m *WorktreeManager) Archive(ctx context.Context, worktreePath string) erro
 	if err := m.writeArchiveMetadata(canonWT, meta); err != nil {
 		return err
 	}
-	m.removeLegacyArchive(ctx, canonWT)
 	return nil
 }
 
-// Restore clears the archived marker on a managed worktree.
+// Restore clears the archived state on a managed worktree without touching
+// any legacy marker file inside the user's checkout.
 func (m *WorktreeManager) Restore(ctx context.Context, worktreePath string) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
 	canonWT := canonicalPath(worktreePath)
-	err := os.Remove(m.archiveMetadataPath(canonWT))
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	m.removeLegacyArchive(ctx, canonWT)
-	return nil
+	return m.writeArchiveMetadata(canonWT, archiveMetadata{RestoredAt: time.Now().UTC()})
 }
 
 // Delete removes a git worktree via `git worktree remove` (with `--force` if set),
@@ -309,7 +304,6 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	}
 
 	_ = os.Remove(m.archiveMetadataPath(canonWT))
-	m.removeLegacyArchive(ctx, canonWT)
 
 	args := []string{"worktree", "remove"}
 	if force {
@@ -419,11 +413,34 @@ func (m *WorktreeManager) archiveMetadataPath(worktreePath string) string {
 }
 
 func parseArchiveMetadata(raw []byte) (archiveMetadata, bool) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return archiveMetadata{}, false
+	}
+	for key := range fields {
+		if key != "archivedAt" && key != "restoredAt" {
+			return archiveMetadata{}, false
+		}
+	}
 	var meta archiveMetadata
-	if err := json.Unmarshal(raw, &meta); err != nil || meta.ArchivedAt.IsZero() {
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return archiveMetadata{}, false
+	}
+	if meta.ArchivedAt.IsZero() && meta.RestoredAt.IsZero() {
 		return archiveMetadata{}, false
 	}
 	return meta, true
+}
+
+func archivedAtFromMetadata(meta archiveMetadata) *time.Time {
+	if meta.ArchivedAt.IsZero() {
+		return nil
+	}
+	if !meta.RestoredAt.IsZero() && !meta.ArchivedAt.After(meta.RestoredAt) {
+		return nil
+	}
+	t := meta.ArchivedAt
+	return &t
 }
 
 func (m *WorktreeManager) writeArchiveMetadata(worktreePath string, meta archiveMetadata) error {
@@ -438,62 +455,53 @@ func (m *WorktreeManager) writeArchiveMetadata(worktreePath string, meta archive
 	return os.WriteFile(metaPath, raw, 0o600)
 }
 
+const maxArchiveMetadataBytes = 4 << 10
+
 func readLegacyArchiveMetadata(worktreePath string) (archiveMetadata, bool) {
-	raw, err := os.ReadFile(filepath.Join(worktreePath, archiveMarkerFile))
-	if err != nil {
+	path := filepath.Join(worktreePath, archiveMarkerFile)
+	f, info, err := openRegularFileNoFollow(path)
+	if err != nil || info.Size() > maxArchiveMetadataBytes {
+		if f != nil {
+			_ = f.Close()
+		}
+		return archiveMetadata{}, false
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(f, maxArchiveMetadataBytes+1))
+	_ = f.Close()
+	if readErr != nil || len(raw) > maxArchiveMetadataBytes {
 		return archiveMetadata{}, false
 	}
 	return parseArchiveMetadata(raw)
 }
 
-func (m *WorktreeManager) isTracked(ctx context.Context, worktreePath, relPath string) bool {
-	_, _, err := m.runner.Run(ctx, worktreePath, PriorityBackground, nil, "ls-files", "--error-unmatch", "--", relPath)
+func (m *WorktreeManager) isKnownToGit(ctx context.Context, worktreePath, relPath string) bool {
+	if _, _, err := m.runner.Run(ctx, worktreePath, PriorityBackground, nil, "ls-files", "--error-unmatch", "--", relPath); err == nil {
+		return true
+	}
+	_, _, err := m.runner.Run(ctx, worktreePath, PriorityBackground, nil, "cat-file", "-e", "HEAD:"+relPath)
 	return err == nil
-}
-
-// migrateLegacyArchive converts metadata written inside a worktree by older
-// Nova versions into daemon-owned metadata. It only recognizes well-formed
-// untracked metadata; a tracked or otherwise user-owned file of the same name
-// is left alone.
-func (m *WorktreeManager) migrateLegacyArchive(ctx context.Context, worktreePath string) {
-	canonWT := canonicalPath(worktreePath)
-	meta, ok := readLegacyArchiveMetadata(canonWT)
-	if !ok || m.isTracked(ctx, canonWT, archiveMarkerFile) {
-		return
-	}
-	if err := m.writeArchiveMetadata(canonWT, meta); err != nil {
-		return
-	}
-	_ = os.Remove(filepath.Join(canonWT, archiveMarkerFile))
-}
-
-func (m *WorktreeManager) removeLegacyArchive(ctx context.Context, worktreePath string) {
-	canonWT := canonicalPath(worktreePath)
-	if _, ok := readLegacyArchiveMetadata(canonWT); !ok || m.isTracked(ctx, canonWT, archiveMarkerFile) {
-		return
-	}
-	_ = os.Remove(filepath.Join(canonWT, archiveMarkerFile))
 }
 
 func (m *WorktreeManager) readArchiveTime(ctx context.Context, worktreePath string) *time.Time {
 	canonWT := canonicalPath(worktreePath)
 	raw, err := os.ReadFile(m.archiveMetadataPath(canonWT))
-	if err != nil {
-		// Nova used to keep this metadata as an untracked file inside the
-		// worktree. Read untracked legacy metadata for compatibility, but new
-		// archives are external and tracked files are user content.
-		if meta, ok := readLegacyArchiveMetadata(canonWT); ok && !m.isTracked(ctx, canonWT, archiveMarkerFile) {
-			t := meta.ArchivedAt
-			return &t
+	if err == nil {
+		meta, ok := parseArchiveMetadata(raw)
+		if !ok {
+			return nil
 		}
+		return archivedAtFromMetadata(meta)
+	}
+	if !os.IsNotExist(err) {
 		return nil
 	}
-	meta, ok := parseArchiveMetadata(raw)
-	if !ok {
-		return nil
+	// Nova used to keep archive metadata as an untracked file inside the
+	// worktree. Read that state for compatibility, but never delete or hide
+	// the file; files known to git are user content.
+	if meta, ok := readLegacyArchiveMetadata(canonWT); ok && !m.isKnownToGit(ctx, canonWT, archiveMarkerFile) {
+		return archivedAtFromMetadata(meta)
 	}
-	t := meta.ArchivedAt
-	return &t
+	return nil
 }
 
 func dirDiskBytes(root string) int64 {

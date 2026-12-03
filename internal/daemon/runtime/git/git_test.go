@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -470,8 +471,9 @@ func TestWorktreeLifecycleAndFindCheckouts(t *testing.T) {
 	}
 
 	// Older Nova versions stored archive metadata as an untracked file inside
-	// the worktree. It remains readable, but is hidden from dirty/status/diff
-	// state and removed by Restore.
+	// the worktree. It remains readable for compatibility, but Nova never
+	// deletes or hides that user-visible file.
+	_ = os.Remove(wm.archiveMetadataPath(wt.Path))
 	legacyRaw := []byte(`{"archivedAt":"` + time.Now().UTC().Format(time.RFC3339Nano) + `"}`)
 	if err := os.WriteFile(filepath.Join(wt.Path, archiveMarkerFile), legacyRaw, 0o600); err != nil {
 		t.Fatal(err)
@@ -482,63 +484,91 @@ func TestWorktreeLifecycleAndFindCheckouts(t *testing.T) {
 	}
 	legacyArchived := false
 	for _, item := range legacyList {
-		if item.Path == wt.Path && item.ArchivedAt != nil && !item.Dirty {
+		if item.Path == wt.Path && item.ArchivedAt != nil && item.Dirty {
 			legacyArchived = true
 		}
 	}
 	if !legacyArchived {
-		t.Fatalf("expected clean archived worktree from legacy marker, got %+v", legacyList)
+		t.Fatalf("expected dirty archived worktree from legacy marker, got %+v", legacyList)
 	}
 	legacyStatus, err := r.Status(ctx, wt.Path)
-	if err != nil || !legacyStatus.Clean {
-		t.Fatalf("expected legacy archive marker to stay out of status: %+v err=%v", legacyStatus, err)
+	if err != nil || len(legacyStatus.Untracked) != 1 || legacyStatus.Untracked[0] != archiveMarkerFile {
+		t.Fatalf("expected legacy marker to stay visible in status: %+v err=%v", legacyStatus, err)
 	}
 	legacyDiff, err := r.DiffUncommitted(ctx, wt.Path, "")
-	if err != nil || len(legacyDiff.Files) != 0 {
-		t.Fatalf("expected legacy archive marker to stay out of diff: %+v err=%v", legacyDiff.Files, err)
-	}
-	if err := os.WriteFile(filepath.Join(wt.Path, "user-change.txt"), []byte("dirty\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	dirtyStatus, err := r.Status(ctx, wt.Path)
-	if err != nil || dirtyStatus.Clean || len(dirtyStatus.Untracked) != 1 || dirtyStatus.Untracked[0] != "user-change.txt" {
-		t.Fatalf("expected real user change to remain dirty, got %+v err=%v", dirtyStatus, err)
-	}
-	if err := os.Remove(filepath.Join(wt.Path, "user-change.txt")); err != nil {
-		t.Fatal(err)
+	if err != nil || len(legacyDiff.Files) != 1 || legacyDiff.Files[0].Path != archiveMarkerFile {
+		t.Fatalf("expected legacy marker to stay visible in diff: %+v err=%v", legacyDiff.Files, err)
 	}
 	if err := wm.Restore(ctx, wt.Path); err != nil {
 		t.Fatalf("Restore legacy archive: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(wt.Path, archiveMarkerFile)); !os.IsNotExist(err) {
-		t.Fatalf("expected legacy archive marker removed: %v", err)
+	if _, err := os.Stat(filepath.Join(wt.Path, archiveMarkerFile)); err != nil {
+		t.Fatalf("Restore must not delete legacy marker content: %v", err)
 	}
-
-	// A user file that merely shares the legacy marker name is still user
-	// content: it must remain visible in status/diff and must not be archived
-	// or migrated away.
-	if err := os.WriteFile(filepath.Join(wt.Path, archiveMarkerFile), []byte("user notes\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	userStatus, err := r.Status(ctx, wt.Path)
-	if err != nil || len(userStatus.Untracked) != 1 || userStatus.Untracked[0] != archiveMarkerFile {
-		t.Fatalf("expected user-owned marker-name file in status, got %+v err=%v", userStatus, err)
-	}
-	userDiff, err := r.DiffUncommitted(ctx, wt.Path, "")
-	if err != nil || len(userDiff.Files) != 1 || userDiff.Files[0].Path != archiveMarkerFile {
-		t.Fatalf("expected user-owned marker-name file in diff, got %+v err=%v", userDiff.Files, err)
-	}
-	userList, err := wm.List(ctx, repoDir)
+	restoredList, err := wm.List(ctx, repoDir)
 	if err != nil {
-		t.Fatalf("List user-owned marker-name file: %v", err)
+		t.Fatalf("List restored legacy archive: %v", err)
 	}
-	for _, item := range userList {
-		if item.Path == wt.Path && (!item.Dirty || item.ArchivedAt != nil) {
-			t.Fatalf("user-owned marker-name file was treated as archive metadata: %+v", item)
+	for _, item := range restoredList {
+		if item.Path == wt.Path && item.ArchivedAt != nil {
+			t.Fatalf("expected external restore state to supersede legacy marker: %+v", item)
 		}
 	}
 	if err := os.Remove(filepath.Join(wt.Path, archiveMarkerFile)); err != nil {
 		t.Fatal(err)
+	}
+	_ = os.Remove(wm.archiveMetadataPath(wt.Path))
+
+	// A marker-shaped JSON file with additional user fields is user content:
+	// it stays visible, is not interpreted as archive state, and is not deleted.
+	userJSON := []byte(`{"archivedAt":"` + time.Now().UTC().Format(time.RFC3339Nano) + `","notes":"keep me"}`)
+	if err := os.WriteFile(filepath.Join(wt.Path, archiveMarkerFile), userJSON, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	userList, err := wm.List(ctx, repoDir)
+	if err != nil {
+		t.Fatalf("List user JSON marker-name file: %v", err)
+	}
+	for _, item := range userList {
+		if item.Path == wt.Path && (!item.Dirty || item.ArchivedAt != nil) {
+			t.Fatalf("user JSON marker-name file was treated as archive metadata: %+v", item)
+		}
+	}
+	if err := os.Remove(filepath.Join(wt.Path, archiveMarkerFile)); err != nil {
+		t.Fatal(err)
+	}
+
+	// A hostile marker-path symlink must not be followed into an endless or
+	// blocking read while looking for legacy metadata.
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink("/dev/zero", filepath.Join(wt.Path, archiveMarkerFile)); err != nil {
+			t.Fatal(err)
+		}
+		type listResult struct {
+			items []protocol.Worktree
+			err   error
+		}
+		done := make(chan listResult, 1)
+		go func() {
+			items, err := wm.List(ctx, repoDir)
+			done <- listResult{items: items, err: err}
+		}()
+		select {
+		case result := <-done:
+			if result.err != nil {
+				t.Fatalf("List marker symlink: %v", result.err)
+			}
+			for _, item := range result.items {
+				if item.Path == wt.Path && item.ArchivedAt != nil {
+					t.Fatalf("marker symlink must not produce archive state: %+v", item)
+				}
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("List followed marker symlink into a blocking or endless read")
+		}
+		if err := os.Remove(filepath.Join(wt.Path, archiveMarkerFile)); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// If legacy metadata was accidentally committed, Archive must not delete
