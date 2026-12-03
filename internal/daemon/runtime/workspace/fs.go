@@ -531,10 +531,18 @@ func (f *FS) WriteFile(ctx context.Context, rootPath, relPath, content, expected
 		return protocol.FSWriteResult{}, err
 	}
 	if hasExistingOwnership {
-		if err := os.Chown(tmp.Name(), existingUID, existingGID); err != nil {
-			_ = tmp.Close()
-			_ = os.Remove(tmp.Name())
-			return protocol.FSWriteResult{}, fmt.Errorf("workspace fs: preserve ownership of %q: %w", relPath, err)
+		needsChown := true
+		if tmpInfo, statErr := tmp.Stat(); statErr == nil {
+			if uid, gid, ok := ownershipOf(tmpInfo); ok {
+				needsChown = uid != existingUID || gid != existingGID
+			}
+		}
+		if needsChown {
+			if err := os.Chown(tmp.Name(), existingUID, existingGID); err != nil {
+				_ = tmp.Close()
+				_ = os.Remove(tmp.Name())
+				return protocol.FSWriteResult{}, fmt.Errorf("workspace fs: preserve ownership of %q: %w", relPath, err)
+			}
 		}
 	}
 	if hasExistingMode {
