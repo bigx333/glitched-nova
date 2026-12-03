@@ -1338,9 +1338,16 @@ func TestEngine_AttachmentBlobResolutionAndForkRollbackHints(t *testing.T) {
 	if forked.ParentThreadID != th.ID {
 		t.Fatalf("expected forked parent %q, got %q", th.ID, forked.ParentThreadID)
 	}
-	ev := recvRealtime(t, sub.Events(), 2*time.Second)
-	if ev.Type != protocol.RealtimeHint || ev.Hint.Table != protocol.TableThreads || ev.Hint.EntityID != forked.ID {
-		t.Fatalf("expected TableThreads insert hint for fork, got %+v", ev)
+	// Late delta events from the settled attachment turn can still arrive on the
+	// new subscription, so skip anything that isn't the fork's thread hint.
+	forkDeadline := time.After(2 * time.Second)
+	for sawFork := false; !sawFork; {
+		select {
+		case ev := <-sub.Events():
+			sawFork = ev.Type == protocol.RealtimeHint && ev.Hint != nil && ev.Hint.Table == protocol.TableThreads && ev.Hint.EntityID == forked.ID
+		case <-forkDeadline:
+			t.Fatalf("expected TableThreads insert hint for fork %q", forked.ID)
+		}
 	}
 
 	cp, err := st.CreateCheckpoint(ctx, protocol.Checkpoint{
