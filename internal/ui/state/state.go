@@ -87,6 +87,9 @@ type SidebarState struct {
 	ThreadFilter          string
 	SettingsSearch        string
 	ActiveSettingsSection string
+	// SettingsProjectID asks Settings → Projects to select this project on its
+	// next render (e.g. from the sidebar's "Project settings…"); Settings clears it.
+	SettingsProjectID string
 	CollapsedGroups       map[string]bool
 
 	// Persistent MyGo widget states (non-transient).
@@ -1472,6 +1475,18 @@ func (s *AppState) PushToastAction(kind ToastKind, title, body, actionLabel stri
 			s.Toasts[i].ActionLabel = actionLabel
 			s.Toasts[i].OnAction = onAction
 			s.Toasts[i].ExpiresAt = s.Toasts[i].CreatedAt.Add(8 * time.Second)
+		}
+	}
+	return id
+}
+
+// PushStickyToastAction pushes an action toast that stays until the user acts
+// on it or dismisses it, for recovery paths that must not expire.
+func (s *AppState) PushStickyToastAction(kind ToastKind, title, body, actionLabel string, onAction func()) string {
+	id := s.PushToastAction(kind, title, body, actionLabel, onAction)
+	for i := range s.Toasts {
+		if s.Toasts[i].ID == id {
+			s.Toasts[i].ExpiresAt = time.Time{}
 		}
 	}
 	return id

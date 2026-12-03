@@ -3508,3 +3508,26 @@ func TestAutomationsClearsFilterForRemovedProject(t *testing.T) {
 		t.Fatalf("expected automation listed after clearing the filter; texts=%q", tt.Texts())
 	}
 }
+
+func TestSidebarProjectSettingsSelectsThatProject(t *testing.T) {
+	st := state.NewAppState(newRecordingBackend())
+	st.Projects = []protocol.Project{{ID: "p1", Name: "Alpha"}, {ID: "p2", Name: "Beta"}}
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 1280)
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
+	tt.Frame()
+	if pg.Settings.SelectedProjectID != "p1" {
+		t.Fatalf("expected first project selected by default, got %q", pg.Settings.SelectedProjectID)
+	}
+
+	// The sidebar's "Project settings…" on Beta asks Settings to select it.
+	st.Sidebar.SettingsProjectID = "p2"
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
+	tt.Frame()
+	if pg.Settings.SelectedProjectID != "p2" || st.Sidebar.SettingsProjectID != "" {
+		t.Fatalf("expected Beta selected and request cleared, got selected=%q pending=%q", pg.Settings.SelectedProjectID, st.Sidebar.SettingsProjectID)
+	}
+}

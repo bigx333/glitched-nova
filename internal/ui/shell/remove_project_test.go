@@ -12,10 +12,14 @@ import (
 type restoreBackend struct {
 	state.BaseBackend
 	failRestore bool
+	failDelete  bool
 	restores    int
 }
 
 func (b *restoreBackend) Call(_ context.Context, method string, _ any, _ any) error {
+	if method == protocol.MethodProjectDelete && b.failDelete {
+		return errors.New("hub rejected delete")
+	}
 	if method == protocol.MethodProjectRestore {
 		b.restores++
 		if b.failRestore {
@@ -38,10 +42,31 @@ func TestRestoreProjectOffersRetryUntilItSucceeds(t *testing.T) {
 	if last.Kind != state.ToastError || last.ActionLabel != "Retry" || last.OnAction == nil {
 		t.Fatalf("expected an error toast with Retry, got %+v", last)
 	}
+	if !last.ExpiresAt.IsZero() {
+		t.Fatalf("Retry toast must not expire while the project is still archived, expires at %v", last.ExpiresAt)
+	}
 
 	bk.failRestore = false
 	last.OnAction()
 	if bk.restores != 2 || len(st.Projects) != 1 || st.Projects[0].ID != "p1" {
 		t.Fatalf("Retry should restore the project, restores=%d projects=%+v", bk.restores, st.Projects)
+	}
+}
+
+func TestRemoveProjectCallsOnFailedOnlyWhenHubRejects(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		bk := &restoreBackend{failDelete: fail}
+		st := state.NewAppState(bk)
+		st.Projects = []protocol.Project{{ID: "p1", Name: "Alpha"}, {ID: "p2", Name: "Beta"}}
+		failed := false
+		removeProject(st, "p2", "Beta", func() {
+			failed = true
+			if len(st.Projects) != 2 {
+				t.Fatalf("onFailed must run after the project is restored, got %+v", st.Projects)
+			}
+		})
+		if failed != fail {
+			t.Fatalf("failDelete=%v: onFailed called=%v", fail, failed)
+		}
 	}
 }

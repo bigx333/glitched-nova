@@ -1456,6 +1456,7 @@ func renderFolderDropSection(c *ui.Context, st *state.AppState, act *sidebarActi
 
 func buildProjectGroupMenu(m *ui.Menu, st *state.AppState, projectID string) {
 	if m.Item("Project settings…").Chosen() {
+		st.Sidebar.SettingsProjectID = projectID
 		st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
 	}
 	m.Separator()

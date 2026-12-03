@@ -13,7 +13,9 @@ import (
 // removes the project from Glitched Nova. Removal is a soft archive on the
 // owning hub: files on disk, worktrees, and threads are left untouched, and
 // the success toast offers an Undo that restores the project.
-func ConfirmRemoveProject(st *state.AppState, projectID string, onRemoved func()) {
+// onFailed, when set, runs if the hub rejects the removal (after the project
+// is back in the list), so callers can restore UI state such as a selection.
+func ConfirmRemoveProject(st *state.AppState, projectID string, onFailed func()) {
 	if st == nil || projectID == "" {
 		return
 	}
@@ -39,22 +41,22 @@ func ConfirmRemoveProject(st *state.AppState, projectID string, onRemoved func()
 		Danger:       true,
 		TargetID:     projectID,
 		OnConfirm: func() {
-			removeProject(st, projectID, name, onRemoved)
+			removeProject(st, projectID, name, onFailed)
 		},
 	}
 }
 
-func removeProject(st *state.AppState, projectID, name string, onRemoved func()) {
+func removeProject(st *state.AppState, projectID, name string, onFailed func()) {
 	removed, idx, ok := st.RemoveProject(projectID)
-	if onRemoved != nil {
-		onRemoved()
-	}
 	runShellBackendResult(st, func(ctx context.Context) error {
 		return st.Backend.Call(ctx, protocol.MethodProjectDelete, protocol.IDParams{ID: projectID}, nil)
 	}, func(err error) {
 		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
 			if ok {
 				st.RestoreProjectAt(removed, idx)
+			}
+			if onFailed != nil {
+				onFailed()
 			}
 			st.PushToast(state.ToastError, "Failed to remove project", err.Error())
 			return
@@ -72,8 +74,8 @@ func restoreProject(st *state.AppState, projectID string, prev protocol.Project,
 	}, func(err error) {
 		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
 			// The Undo toast is gone and archived projects aren't listed, so
-			// keep a way back: offer Retry until the restore succeeds.
-			st.PushToastAction(state.ToastError, "Failed to restore project", err.Error(), "Retry", func() {
+			// keep a way back: a Retry that doesn't expire until the restore succeeds.
+			st.PushStickyToastAction(state.ToastError, "Failed to restore project", err.Error(), "Retry", func() {
 				restoreProject(st, projectID, prev, idx, havePrev)
 			})
 			return

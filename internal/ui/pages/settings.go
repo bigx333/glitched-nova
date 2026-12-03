@@ -1871,10 +1871,20 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 	if ss.EnvVarsLoading == nil {
 		ss.EnvVarsLoading = make(map[string]bool)
 	}
+	// Select the project the sidebar's "Project settings…" asked for.
+	if want := st.Sidebar.SettingsProjectID; want != "" {
+		st.Sidebar.SettingsProjectID = ""
+		if want != ss.SelectedProjectID && slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == want }) {
+			ss.SelectedProjectID = want
+			ss.SetupLoadedProjID = ""
+			ss.WorktreesFetched = false
+		}
+	}
 	// Drop a selection whose project was removed (from here, the sidebar, or another client).
 	if ss.SelectedProjectID != "" && !slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == ss.SelectedProjectID }) {
 		ss.SelectedProjectID = ""
 		ss.SetupLoadedProjID = ""
+		ss.WorktreesFetched = false
 	}
 	if ss.SelectedProjectID == "" && len(st.Projects) > 0 {
 		ss.SelectedProjectID = st.Projects[0].ID
@@ -2084,9 +2094,12 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 					theme.Badge(c, nonEmpty(proj.DefaultBranch, "main"), pal.TextMuted, pal.Surface)
 					theme.IconButton(c.Key("set-proj-rm-"+proj.ID), "trash", "Remove project "+proj.Name, false).OnClick(func() {
+						wasSelected := ss.SelectedProjectID == proj.ID
+						// The render below drops the selection once the project leaves the
+						// list; if the hub rejects the removal, select it again.
 						shell.ConfirmRemoveProject(st, proj.ID, func() {
-							if ss.SelectedProjectID == proj.ID {
-								ss.SelectedProjectID = ""
+							if wasSelected {
+								ss.SelectedProjectID = proj.ID
 								ss.SetupLoadedProjID = ""
 								ss.WorktreesFetched = false
 							}
