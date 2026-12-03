@@ -80,6 +80,7 @@ func (a *CodexAdapter) Capabilities() protocol.ProviderCapabilities {
 		},
 		NativePlanMode:    false,
 		PromptSuggestions: true,
+		SteerAttachments:  true,
 	}
 }
 
@@ -1352,30 +1353,9 @@ func (s *codexSession) SendTurn(ctx context.Context, input TurnInput) error {
 
 	s.ctrl.BeginTurn(turnID)
 
-	inputs := make([]map[string]any, 0, 1+len(input.Attachments))
-	if input.Text != "" || len(input.Attachments) == 0 {
-		inputs = append(inputs, map[string]any{
-			"type": "text",
-			"text": input.Text,
-		})
-	}
-	for _, att := range input.Attachments {
-		if att.Path != "" && strings.HasPrefix(att.MimeType, "image/") {
-			inputs = append(inputs, map[string]any{
-				"type": "localImage",
-				"path": att.Path,
-			})
-		} else if att.Path != "" {
-			inputs = append(inputs, map[string]any{
-				"type": "text",
-				"text": fmt.Sprintf("[Attachment: %s (%s)]", att.Filename, att.Path),
-			})
-		}
-	}
-
 	params := map[string]any{
 		"threadId":    threadID,
-		"input":       inputs,
+		"input":       buildCodexUserInputs(input.Text, input.Attachments),
 		"serviceTier": nil,
 	}
 	if model := normalizeWireModel(input.Model); model != "" {
@@ -1446,12 +1426,38 @@ func (s *codexSession) SendTurn(ctx context.Context, input TurnInput) error {
 	return nil
 }
 
-func (s *codexSession) Steer(ctx context.Context, steerID, text string) error {
+// buildCodexUserInputs converts a prompt and its attachments into app-server
+// UserInput items, shared by turn/start and turn/steer.
+func buildCodexUserInputs(text string, attachments []TurnAttachment) []map[string]any {
+	inputs := make([]map[string]any, 0, 1+len(attachments))
+	if text != "" || len(attachments) == 0 {
+		inputs = append(inputs, map[string]any{
+			"type": "text",
+			"text": text,
+		})
+	}
+	for _, att := range attachments {
+		if att.Path != "" && strings.HasPrefix(att.MimeType, "image/") {
+			inputs = append(inputs, map[string]any{
+				"type": "localImage",
+				"path": att.Path,
+			})
+		} else if att.Path != "" {
+			inputs = append(inputs, map[string]any{
+				"type": "text",
+				"text": fmt.Sprintf("[Attachment: %s (%s)]", att.Filename, att.Path),
+			})
+		}
+	}
+	return inputs
+}
+
+func (s *codexSession) Steer(ctx context.Context, steerID, text string, attachments []TurnAttachment) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	// Record in at-least-once steer ledger BEFORE RPC dispatch.
-	entry := s.ctrl.RecordSteer(steerID, text)
+	entry := s.ctrl.RecordSteer(steerID, text, attachments)
 
 	s.stateMu.Lock()
 	threadID := s.providerSessionID
@@ -1460,9 +1466,7 @@ func (s *codexSession) Steer(ctx context.Context, steerID, text string) error {
 
 	params := map[string]any{
 		"threadId": threadID,
-		"input": []map[string]any{
-			{"type": "text", "text": entry.Text},
-		},
+		"input":    buildCodexUserInputs(entry.Text, entry.Attachments),
 	}
 	if turnID != "" {
 		params["expectedTurnId"] = turnID

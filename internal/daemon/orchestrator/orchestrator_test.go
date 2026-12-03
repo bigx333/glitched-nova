@@ -269,12 +269,13 @@ func TestEngine_RecoverOnBootAndReplaySafeEffects(t *testing.T) {
 // crashes cleanly (closing its Events channel without acking the steer), while
 // its second session completes the re-dispatched steer turn.
 type crashOnSteerAdapter struct {
-	sessionNum atomic.Int32
+	sessionNum       atomic.Int32
+	steerAttachments bool
 }
 
 func (a *crashOnSteerAdapter) DriverID() string { return provider.MockDriverID }
 func (a *crashOnSteerAdapter) Capabilities() protocol.ProviderCapabilities {
-	return protocol.ProviderCapabilities{Streaming: true, SteerInFlight: true, StopTurnInPlace: true}
+	return protocol.ProviderCapabilities{Streaming: true, SteerInFlight: true, SteerAttachments: a.steerAttachments, StopTurnInPlace: true}
 }
 func (a *crashOnSteerAdapter) Probe(context.Context) (protocol.ProviderInfo, error) {
 	return protocol.ProviderInfo{ID: provider.MockDriverID, Available: true, Authenticated: true, Capabilities: a.Capabilities()}, nil
@@ -295,13 +296,29 @@ type crashOnSteerSession struct {
 	id         string
 	crashOnStr bool
 	events     chan provider.AgentEvent
-	closeOnce  sync.Once
+	mu         sync.Mutex
+	closed     bool
+}
+
+// send drops events after Close so late turn goroutines never send on a
+// closed channel.
+func (s *crashOnSteerSession) send(ev provider.AgentEvent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed {
+		s.events <- ev
+	}
 }
 
 func (s *crashOnSteerSession) Events() <-chan provider.AgentEvent { return s.events }
 func (s *crashOnSteerSession) ProviderSessionID() string          { return s.id }
 func (s *crashOnSteerSession) Close() error {
-	s.closeOnce.Do(func() { close(s.events) })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed {
+		s.closed = true
+		close(s.events)
+	}
 	return nil
 }
 func (s *crashOnSteerSession) StopTurn(context.Context) error { return s.Close() }
@@ -309,30 +326,34 @@ func (s *crashOnSteerSession) RespondRequest(context.Context, string, map[string
 	return nil
 }
 func (s *crashOnSteerSession) SendTurn(_ context.Context, input provider.TurnInput) error {
-	s.events <- provider.AgentEvent{
+	s.send(provider.AgentEvent{
 		Kind:        provider.EventTurnStarted,
 		TurnStarted: &provider.TurnStartedEvent{TurnID: input.TurnID, MessageID: input.MessageID},
-	}
+	})
 	if s.crashOnStr {
-		s.events <- provider.AgentEvent{
+		s.send(provider.AgentEvent{
 			Kind:      provider.EventTextDelta,
 			TextDelta: &provider.TextDeltaEvent{MessageID: input.MessageID, Delta: "working..."},
-		}
+		})
 		return nil
 	}
+	delta := "Recovered from steer: " + input.Text
+	for _, att := range input.Attachments {
+		delta += " [attachment:" + att.Filename + "]"
+	}
 	go func() {
-		s.events <- provider.AgentEvent{
+		s.send(provider.AgentEvent{
 			Kind:      provider.EventTextDelta,
-			TextDelta: &provider.TextDeltaEvent{MessageID: input.MessageID, Delta: "Recovered from steer: " + input.Text},
-		}
-		s.events <- provider.AgentEvent{
+			TextDelta: &provider.TextDeltaEvent{MessageID: input.MessageID, Delta: delta},
+		})
+		s.send(provider.AgentEvent{
 			Kind:          provider.EventTurnCompleted,
 			TurnCompleted: &provider.TurnCompletedEvent{TurnID: input.TurnID, MessageID: input.MessageID, Outcome: "settled"},
-		}
+		})
 	}()
 	return nil
 }
-func (s *crashOnSteerSession) Steer(_ context.Context, _, _ string) error {
+func (s *crashOnSteerSession) Steer(context.Context, string, string, []provider.TurnAttachment) error {
 	if s.crashOnStr {
 		_ = s.Close()
 	}
@@ -702,7 +723,7 @@ func (s *resumeTestSession) Close() error {
 	return nil
 }
 func (s *resumeTestSession) StopTurn(context.Context) error                              { return nil }
-func (s *resumeTestSession) Steer(context.Context, string, string) error                 { return provider.ErrUnsupported }
+func (s *resumeTestSession) Steer(context.Context, string, string, []provider.TurnAttachment) error { return provider.ErrUnsupported }
 func (s *resumeTestSession) RespondRequest(context.Context, string, map[string]any) error { return nil }
 func (s *resumeTestSession) SendTurn(_ context.Context, input provider.TurnInput) error {
 	go func() {
@@ -1425,7 +1446,7 @@ func (s *fatalErrorSession) Close() error {
 	return nil
 }
 func (s *fatalErrorSession) StopTurn(context.Context) error                              { return nil }
-func (s *fatalErrorSession) Steer(context.Context, string, string) error                 { return provider.ErrUnsupported }
+func (s *fatalErrorSession) Steer(context.Context, string, string, []provider.TurnAttachment) error { return provider.ErrUnsupported }
 func (s *fatalErrorSession) RespondRequest(context.Context, string, map[string]any) error { return nil }
 func (s *fatalErrorSession) SendTurn(_ context.Context, input provider.TurnInput) error {
 	go func() {
@@ -1960,7 +1981,7 @@ func (s *nonNativeFallbackSession) Close() error {
 	return nil
 }
 func (s *nonNativeFallbackSession) StopTurn(context.Context) error                              { return nil }
-func (s *nonNativeFallbackSession) Steer(context.Context, string, string) error                 { return provider.ErrUnsupported }
+func (s *nonNativeFallbackSession) Steer(context.Context, string, string, []provider.TurnAttachment) error { return provider.ErrUnsupported }
 func (s *nonNativeFallbackSession) RespondRequest(context.Context, string, map[string]any) error { return nil }
 func (s *nonNativeFallbackSession) SendTurn(_ context.Context, input provider.TurnInput) error {
 	s.adapter.mu.Lock()

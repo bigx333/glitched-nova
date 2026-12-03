@@ -92,6 +92,7 @@ func (a *ClaudeAdapter) Capabilities() protocol.ProviderCapabilities {
 		},
 		NativePlanMode:    true,
 		PromptSuggestions: true,
+		SteerAttachments:  true,
 	}
 }
 
@@ -1265,21 +1266,19 @@ func normalizeImageMediaType(mimeType, filename string, data []byte) string {
 	return ""
 }
 
-func (s *claudeSession) Steer(ctx context.Context, steerID, text string) error {
+func (s *claudeSession) Steer(ctx context.Context, steerID, text string, attachments []TurnAttachment) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	// Record in at-least-once steer ledger BEFORE writing to subprocess stdin.
-	entry := s.ctrl.RecordSteer(steerID, text)
+	entry := s.ctrl.RecordSteer(steerID, text, attachments)
 
 	payload := map[string]any{
 		"type":     "user",
 		"steer_id": entry.ID,
 		"message": map[string]any{
-			"role": "user",
-			"content": []map[string]any{
-				{"type": "text", "text": entry.Text},
-			},
+			"role":    "user",
+			"content": buildClaudeUserContent(TurnInput{Text: entry.Text, Attachments: entry.Attachments}),
 		},
 	}
 	if err := s.writeJSON(payload); err != nil {

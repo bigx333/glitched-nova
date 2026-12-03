@@ -1851,7 +1851,7 @@ func buildACPAttachmentBlock(att TurnAttachment, allowImages bool) map[string]an
 	}
 }
 
-func (s *acpSession) Steer(_ context.Context, _, _ string) error {
+func (s *acpSession) Steer(context.Context, string, string, []TurnAttachment) error {
 	return fmt.Errorf("%w: acp does not support in-flight steering", ErrUnsupported)
 }
 

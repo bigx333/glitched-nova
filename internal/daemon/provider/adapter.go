@@ -65,7 +65,10 @@ type ProviderAdapter interface {
 type Session interface {
 	Events() <-chan AgentEvent
 	SendTurn(ctx context.Context, input TurnInput) error
-	Steer(ctx context.Context, steerID, text string) error
+	// Steer injects a user message into the running turn. Adapters whose
+	// capabilities lack SteerAttachments may ignore attachments; the
+	// orchestrator queues such messages instead of steering them.
+	Steer(ctx context.Context, steerID, text string, attachments []TurnAttachment) error
 	StopTurn(ctx context.Context) error
 	RespondRequest(ctx context.Context, reqID string, resolution map[string]any) error
 	Close() error
@@ -381,9 +384,10 @@ func stripWrappedPair(s, open, close string) (string, bool) {
 // RoutedSteer tracks a steer message submitted to a live runtime until the
 // driver emits a Steered confirmation event (Zeron's at-least-once steer ledger).
 type RoutedSteer struct {
-	ID       string    `json:"id"`
-	Text     string    `json:"text"`
-	QueuedAt time.Time `json:"queuedAt"`
+	ID          string           `json:"id"`
+	Text        string           `json:"text"`
+	Attachments []TurnAttachment `json:"attachments,omitempty"`
+	QueuedAt    time.Time        `json:"queuedAt"`
 }
 
 // TurnControl separates in-place turn stopping (StopTurn) from full runtime
@@ -668,7 +672,7 @@ func isProcessGroupAlive(pgid int) bool {
 
 // RecordSteer adds a steer message to the at-least-once ledger prior to writing
 // it to the provider runtime.
-func (tc *TurnControl) RecordSteer(steerID, text string) RoutedSteer {
+func (tc *TurnControl) RecordSteer(steerID, text string, attachments []TurnAttachment) RoutedSteer {
 	if strings.TrimSpace(steerID) == "" {
 		steerID = uuid.NewString()
 	}
@@ -680,9 +684,10 @@ func (tc *TurnControl) RecordSteer(steerID, text string) RoutedSteer {
 		}
 	}
 	entry := RoutedSteer{
-		ID:       steerID,
-		Text:     text,
-		QueuedAt: time.Now().UTC(),
+		ID:          steerID,
+		Text:        text,
+		Attachments: attachments,
+		QueuedAt:    time.Now().UTC(),
 	}
 	tc.routedSteers = append(tc.routedSteers, entry)
 	return entry

@@ -111,6 +111,7 @@ func NewMockAdapter(scripts ...MockTurnScript) *MockAdapter {
 			},
 			NativePlanMode:    true,
 			PromptSuggestions: true,
+			SteerAttachments:  true,
 		},
 		models: []protocol.ModelInfo{
 			{
@@ -766,7 +767,7 @@ func (s *MockSession) emitTurnEnd(finish func(), turnID, msgID, outcome string, 
 	})
 }
 
-func (s *MockSession) Steer(ctx context.Context, steerID, text string) error {
+func (s *MockSession) Steer(ctx context.Context, steerID, text string, attachments []TurnAttachment) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -775,7 +776,7 @@ func (s *MockSession) Steer(ctx context.Context, steerID, text string) error {
 		s.mu.Unlock()
 		return ErrSessionClosed
 	}
-	entry := s.ctrl.RecordSteer(steerID, text)
+	entry := s.ctrl.RecordSteer(steerID, text, attachments)
 	s.steers = append(s.steers, entry)
 	s.mu.Unlock()
 

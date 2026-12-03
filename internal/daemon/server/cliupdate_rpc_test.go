@@ -129,7 +129,7 @@ func (s *fakeCLISession) emit(ev provider.AgentEvent) {
 
 func (s *fakeCLISession) Events() <-chan provider.AgentEvent { return s.events }
 func (s *fakeCLISession) ProviderSessionID() string          { return s.id }
-func (s *fakeCLISession) Steer(context.Context, string, string) error {
+func (s *fakeCLISession) Steer(context.Context, string, string, []provider.TurnAttachment) error {
 	return nil
 }
 func (s *fakeCLISession) StopTurn(context.Context) error { return nil }

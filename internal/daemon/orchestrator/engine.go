@@ -694,10 +694,11 @@ type turnStartEffectPayload struct {
 }
 
 type turnSteerEffectPayload struct {
-	ThreadID     string `json:"threadId"`
-	SteerID      string `json:"steerId"`
-	Text         string `json:"text"`
-	Notification bool   `json:"notification,omitempty"`
+	ThreadID      string   `json:"threadId"`
+	SteerID       string   `json:"steerId"`
+	Text          string   `json:"text"`
+	AttachmentIDs []string `json:"attachmentIds,omitempty"`
+	Notification  bool     `json:"notification,omitempty"`
 }
 
 type turnInterruptEffectPayload struct {
@@ -827,13 +828,16 @@ func (e *Engine) SendMessage(ctx context.Context, commandID string, p protocol.M
 		case "queue":
 			return e.enqueueMessageLocked(ctx, commandID, thread, p)
 		case "steer":
+			if len(p.AttachmentIDs) > 0 && !e.providerSteersAttachments(providerID) {
+				return e.enqueueMessageLocked(ctx, commandID, thread, p)
+			}
 			return e.steerLocked(ctx, commandID, thread, p)
 		case "interrupt":
 			e.interruptAndAwaitSettleLocked(ctx, thread.ID)
 			// Fall through to start a fresh turn.
 		default: // "auto"
 			// Steer if the active adapter declares SteerInFlight; else queue cleanly.
-			if adapter, err := e.registry.Get(providerID); err == nil && adapter.Capabilities().SteerInFlight && e.hasLiveSession(thread.ID) {
+			if e.canSteer(providerID, thread.ID, p.AttachmentIDs) {
 				return e.steerLocked(ctx, commandID, thread, p)
 			}
 			return e.enqueueMessageLocked(ctx, commandID, thread, p)
@@ -841,6 +845,22 @@ func (e *Engine) SendMessage(ctx context.Context, commandID string, p protocol.M
 	}
 
 	return e.startTurnLocked(ctx, commandID, thread, p, providerID, modelID, effort, speed, permMode)
+}
+
+// canSteer reports whether a message can be steered into the thread's running
+// turn. Messages with attachments need SteerAttachments so they are queued for
+// the next turn rather than steered without their images.
+func (e *Engine) canSteer(providerID, threadID string, attachmentIDs []string) bool {
+	adapter, err := e.registry.Get(providerID)
+	if err != nil || !adapter.Capabilities().SteerInFlight || !e.hasLiveSession(threadID) {
+		return false
+	}
+	return len(attachmentIDs) == 0 || adapter.Capabilities().SteerAttachments
+}
+
+func (e *Engine) providerSteersAttachments(providerID string) bool {
+	adapter, err := e.registry.Get(providerID)
+	return err == nil && adapter.Capabilities().SteerAttachments
 }
 
 func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thread protocol.Thread, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
@@ -918,10 +938,15 @@ func (e *Engine) steerLocked(ctx context.Context, commandID string, thread proto
 		UpdatedAt:   now,
 	}
 
+	var attIDs []string
+	for _, a := range attachments {
+		attIDs = append(attIDs, a.ID)
+	}
 	effectPayload, _ := json.Marshal(turnSteerEffectPayload{
-		ThreadID: thread.ID,
-		SteerID:  steerID,
-		Text:     p.Text,
+		ThreadID:      thread.ID,
+		SteerID:       steerID,
+		Text:          p.Text,
+		AttachmentIDs: attIDs,
 	})
 
 	hint := protocol.HintEvent{
@@ -1688,10 +1713,8 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 	// Steer the item into the running turn when the provider supports it;
 	// interrupting is only the fallback, since it tears the turn down.
 	delivery := "interrupt"
-	if th, err := e.store.GetThread(ctx, threadID); err == nil {
-		if adapter, err := e.registry.Get(th.ProviderID); err == nil && adapter.Capabilities().SteerInFlight && e.hasLiveSession(threadID) {
-			delivery = "steer"
-		}
+	if th, err := e.store.GetThread(ctx, threadID); err == nil && e.canSteer(th.ProviderID, threadID, attIDs) {
+		delivery = "steer"
 	}
 	return e.SendMessage(ctx, commandID, protocol.MessageSendParams{
 		ThreadID:      threadID,
@@ -2215,15 +2238,7 @@ func (e *Engine) dispatchTurnToSession(
 	e.ClearPromptSuggestion(thread.ID)
 	_ = e.store.UpdateRunStatus(ctx, p.RunID, protocol.RunStatusRunning, provSessionID, "", nil, nil)
 
-	var turnAtts []provider.TurnAttachment
-	for _, a := range e.resolveAttachments(ctx, p.AttachmentIDs) {
-		turnAtts = append(turnAtts, provider.TurnAttachment{
-			ID:       a.ID,
-			Filename: a.Filename,
-			MimeType: a.MimeType,
-			Path:     a.LocalPath,
-		})
-	}
+	turnAtts := e.resolveTurnAttachments(ctx, p.AttachmentIDs)
 
 	turnText := p.Text
 	if shouldBuildHandoff {
@@ -2718,20 +2733,24 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 	if as.ctrl != nil && !e.closed.Load() {
 		unacked := as.ctrl.DrainSteers()
 		if len(unacked) > 0 {
-			var combined []string
+			var combined, attIDs []string
 			for _, st := range unacked {
 				if strings.TrimSpace(st.Text) != "" {
 					combined = append(combined, st.Text)
 				}
+				for _, a := range st.Attachments {
+					attIDs = append(attIDs, a.ID)
+				}
 			}
-			if len(combined) > 0 {
-				go func(threadID, text string) {
+			if len(combined) > 0 || len(attIDs) > 0 {
+				go func(threadID, text string, attIDs []string) {
 					_, _ = e.SendMessage(context.Background(), "", protocol.MessageSendParams{
-						ThreadID: threadID,
-						Text:     strings.Join(combined, "\n\n"),
-						Delivery: "auto",
+						ThreadID:      threadID,
+						Text:          text,
+						AttachmentIDs: attIDs,
+						Delivery:      "auto",
 					})
-				}(as.threadID, strings.Join(combined, "\n\n"))
+				}(as.threadID, strings.Join(combined, "\n\n"), attIDs)
 			}
 		}
 	}
@@ -3621,9 +3640,10 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 			return err
 		}
 		_, err := e.SendMessage(ctx, "", protocol.MessageSendParams{
-			ThreadID: p.ThreadID,
-			Text:     p.Text,
-			Delivery: "auto",
+			ThreadID:      p.ThreadID,
+			Text:          p.Text,
+			AttachmentIDs: p.AttachmentIDs,
+			Delivery:      "auto",
 		})
 		return err
 	}
@@ -3640,17 +3660,19 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 			return err
 		}
 		_, err := e.SendMessage(ctx, "", protocol.MessageSendParams{
-			ThreadID: p.ThreadID,
-			Text:     p.Text,
-			Delivery: "auto",
+			ThreadID:      p.ThreadID,
+			Text:          p.Text,
+			AttachmentIDs: p.AttachmentIDs,
+			Delivery:      "auto",
 		})
 		return err
 	}
 
+	turnAtts := e.resolveTurnAttachments(ctx, p.AttachmentIDs)
 	if ctrl != nil {
-		ctrl.RecordSteer(p.SteerID, p.Text)
+		ctrl.RecordSteer(p.SteerID, p.Text, turnAtts)
 	}
-	if err := sess.Steer(ctx, p.SteerID, p.Text); err != nil {
+	if err := sess.Steer(ctx, p.SteerID, p.Text, turnAtts); err != nil {
 		// If adapter doesn't support in-flight steering, leave it in steer ledger
 		// or queue it for the next turn.
 		if errors.Is(err, provider.ErrUnsupported) {
@@ -3658,9 +3680,10 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 				ctrl.AckSteer(p.SteerID)
 			}
 			_, _ = e.store.EnqueueMessage(ctx, protocol.QueuedMessage{
-				ThreadID: p.ThreadID,
-				Text:     p.Text,
-				Mode:     "queue",
+				ThreadID:    p.ThreadID,
+				Text:        p.Text,
+				Attachments: e.resolveAttachments(ctx, p.AttachmentIDs),
+				Mode:        "queue",
 			})
 			return nil
 		}
@@ -4072,6 +4095,20 @@ func (e *Engine) hasLiveSession(threadID string) bool {
 	as.mu.Lock()
 	defer as.mu.Unlock()
 	return !as.closed && as.session != nil
+}
+
+// resolveTurnAttachments resolves attachment IDs into provider turn inputs.
+func (e *Engine) resolveTurnAttachments(ctx context.Context, ids []string) []provider.TurnAttachment {
+	var out []provider.TurnAttachment
+	for _, a := range e.resolveAttachments(ctx, ids) {
+		out = append(out, provider.TurnAttachment{
+			ID:       a.ID,
+			Filename: a.Filename,
+			MimeType: a.MimeType,
+			Path:     a.LocalPath,
+		})
+	}
+	return out
 }
 
 func (e *Engine) resolveAttachments(ctx context.Context, ids []string) []protocol.Attachment {

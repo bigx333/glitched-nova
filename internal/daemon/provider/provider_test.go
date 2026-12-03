@@ -379,6 +379,16 @@ func runHelperClaude(args []string) {
 					continue
 				}
 				if steerID, _ := steerIn["steer_id"].(string); steerID != "" {
+					msg, _ := steerIn["message"].(map[string]any)
+					rawContent, _ := json.Marshal(msg["content"])
+					writeLine(map[string]any{
+						"type": "stream_event",
+						"event": map[string]any{
+							"type":  "content_block_delta",
+							"index": 0,
+							"delta": map[string]any{"type": "text_delta", "text": "steer_content:" + string(rawContent)},
+						},
+					})
 					writeLine(map[string]any{
 						"type":     "system",
 						"subtype":  "steer_ack",
@@ -738,10 +748,16 @@ func runHelperCodex(args []string) {
 							"result":  map[string]any{"ok": true},
 						})
 						steerText := extractCodexPrompt(sub.Params)
+						rawInput, _ := json.Marshal(sub.Params["input"])
 						writeFrame(map[string]any{
 							"jsonrpc": "2.0",
 							"method":  "item/agentMessage/delta",
 							"params":  map[string]any{"itemId": "amsg_s", "delta": "steered:" + steerText},
+						})
+						writeFrame(map[string]any{
+							"jsonrpc": "2.0",
+							"method":  "item/agentMessage/delta",
+							"params":  map[string]any{"itemId": "amsg_s", "delta": "|steer_input:" + string(rawInput)},
 						})
 						writeFrame(map[string]any{
 							"jsonrpc": "2.0",
@@ -913,9 +929,9 @@ func TestTurnControlStopVsCancelAndProcessGroupKill(t *testing.T) {
 func TestTurnControlSteerLedger(t *testing.T) {
 	ctrl := NewTurnControl(context.Background())
 
-	s1 := ctrl.RecordSteer("st_1", "first steer")
-	ctrl.RecordSteer("st_1", "duplicate ignored")
-	s2 := ctrl.RecordSteer("st_2", "second steer")
+	s1 := ctrl.RecordSteer("st_1", "first steer", nil)
+	ctrl.RecordSteer("st_1", "duplicate ignored", nil)
+	s2 := ctrl.RecordSteer("st_2", "second steer", nil)
 
 	pending := ctrl.PendingSteers()
 	if len(pending) != 2 || pending[0].ID != s1.ID || pending[1].ID != s2.ID {
@@ -1170,7 +1186,7 @@ func TestClaudeAdapterStreamControlSteerStopAndHeartbeat(t *testing.T) {
 		t.Fatalf("SendTurn 2: %v", err)
 	}
 	_ = waitEvent(t, sess.Events(), EventTextDelta, 3*time.Second)
-	if err := sess.Steer(context.Background(), "steer_claude_1", "focus on provider tests"); err != nil {
+	if err := sess.Steer(context.Background(), "steer_claude_1", "focus on provider tests", nil); err != nil {
 		t.Fatalf("Steer: %v", err)
 	}
 	steeredEv := waitEvent(t, sess.Events(), EventSteered, 3*time.Second)
@@ -1235,7 +1251,7 @@ func TestClaudeAdapterSteerDrainOnCrash(t *testing.T) {
 	_ = waitEvent(t, sess.Events(), EventToolCallUpdate, 3*time.Second)
 
 	// Send steer; helper crashes immediately without emitting Steered.
-	if err := sess.Steer(context.Background(), "steer_lost", "do not lose me"); err != nil {
+	if err := sess.Steer(context.Background(), "steer_lost", "do not lose me", nil); err != nil {
 		t.Fatalf("Steer: %v", err)
 	}
 
@@ -1366,7 +1382,7 @@ func TestCodexAdapterJSONRPCApprovalsSteerStopAndResume(t *testing.T) {
 		t.Fatalf("SendTurn 2: %v", err)
 	}
 	_ = waitEvent(t, sess.Events(), EventTextDelta, 3*time.Second)
-	if err := sess.Steer(context.Background(), "st_codex_1", "add tests"); err != nil {
+	if err := sess.Steer(context.Background(), "st_codex_1", "add tests", nil); err != nil {
 		t.Fatalf("Steer: %v", err)
 	}
 	var gotSteered, gotTurn2Done bool
@@ -1522,7 +1538,7 @@ func TestMockAdapterAndRegistry(t *testing.T) {
 		t.Fatalf("Mock SendTurn 2: %v", err)
 	}
 	_ = waitEvent(t, sess.Events(), EventTurnStarted, time.Second)
-	if err := sess.Steer(context.Background(), "m_st_1", "pivot"); err != nil {
+	if err := sess.Steer(context.Background(), "m_st_1", "pivot", nil); err != nil {
 		t.Fatalf("Mock Steer: %v", err)
 	}
 	_ = waitEvent(t, sess.Events(), EventSteered, time.Second)
@@ -3123,4 +3139,107 @@ func TestCodexPromptSuggestionsThreadSample(t *testing.T) {
 		case <-time.After(150 * time.Millisecond):
 		}
 	})
+}
+
+func writeSteerTestPNG(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "steer.png")
+	if err := os.WriteFile(path, []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// waitTextDeltaContaining returns the first text delta containing marker.
+func waitTextDeltaContaining(t *testing.T, ch <-chan AgentEvent, marker string) string {
+	t.Helper()
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case ev, ok := <-ch:
+			if !ok {
+				t.Fatalf("events closed waiting for delta %q", marker)
+			}
+			if ev.Kind == EventTextDelta && strings.Contains(ev.TextDelta.Delta, marker) {
+				return ev.TextDelta.Delta
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for delta %q", marker)
+		}
+	}
+}
+
+func TestClaudeAdapterSteerCarriesImages(t *testing.T) {
+	imgPath := writeSteerTestPNG(t)
+	ctrl := NewTurnControl(context.Background())
+	sess, err := helperClaudeAdapter(t).StartSession(context.Background(), SessionRequest{ThreadID: "thr_steer_img", RunID: "run_steer_img"}, ctrl)
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer sess.Close()
+	_ = waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
+
+	if err := sess.SendTurn(context.Background(), TurnInput{Text: "steerable_turn"}); err != nil {
+		t.Fatalf("SendTurn: %v", err)
+	}
+	_ = waitEvent(t, sess.Events(), EventTextDelta, 3*time.Second)
+	if err := sess.Steer(context.Background(), "steer_img", "see screenshot", []TurnAttachment{
+		{ID: "a1", Filename: "steer.png", MimeType: "image/png", Path: imgPath},
+	}); err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+
+	delta := waitTextDeltaContaining(t, sess.Events(), "steer_content:")
+	var blocks []struct {
+		Type   string `json:"type"`
+		Text   string `json:"text"`
+		Source struct {
+			Type      string `json:"type"`
+			MediaType string `json:"media_type"`
+			Data      string `json:"data"`
+		} `json:"source"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(delta, "steer_content:")), &blocks); err != nil {
+		t.Fatalf("unmarshal steer content: %v (raw=%q)", err, delta)
+	}
+	if len(blocks) != 2 || blocks[0].Type != "text" || blocks[0].Text != "see screenshot" {
+		t.Fatalf("unexpected steer content blocks: %+v", blocks)
+	}
+	if blocks[1].Type != "image" || blocks[1].Source.Type != "base64" || blocks[1].Source.MediaType != "image/png" || blocks[1].Source.Data == "" {
+		t.Fatalf("expected inline base64 image block, got %+v", blocks[1])
+	}
+	_ = waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+}
+
+func TestCodexAdapterSteerCarriesImages(t *testing.T) {
+	imgPath := writeSteerTestPNG(t)
+	ctrl := NewTurnControl(context.Background())
+	sess, err := helperCodexAdapter(t, "").StartSession(context.Background(), SessionRequest{ThreadID: "thr_codex_steer_img", RunID: "run_codex_steer_img"}, ctrl)
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer sess.Close()
+	_ = waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
+
+	if err := sess.SendTurn(context.Background(), TurnInput{Text: "steerable_turn"}); err != nil {
+		t.Fatalf("SendTurn: %v", err)
+	}
+	_ = waitEvent(t, sess.Events(), EventTextDelta, 3*time.Second)
+	if err := sess.Steer(context.Background(), "st_codex_img", "see screenshot", []TurnAttachment{
+		{ID: "a1", Filename: "steer.png", MimeType: "image/png", Path: imgPath},
+	}); err != nil {
+		t.Fatalf("Steer: %v", err)
+	}
+
+	delta := waitTextDeltaContaining(t, sess.Events(), "|steer_input:")
+	var inputs []map[string]any
+	if err := json.Unmarshal([]byte(delta[strings.Index(delta, "|steer_input:")+len("|steer_input:"):]), &inputs); err != nil {
+		t.Fatalf("unmarshal steer input: %v (raw=%q)", err, delta)
+	}
+	if len(inputs) != 2 || inputs[0]["type"] != "text" || inputs[0]["text"] != "see screenshot" {
+		t.Fatalf("unexpected steer inputs: %+v", inputs)
+	}
+	if inputs[1]["type"] != "localImage" || inputs[1]["path"] != imgPath {
+		t.Fatalf("expected localImage steer input for %s, got %+v", imgPath, inputs[1])
+	}
 }

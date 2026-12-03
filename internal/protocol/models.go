@@ -801,6 +801,7 @@ type ProviderCapabilities struct {
 	ToolUse           bool     `json:"toolUse"`
 	Images            bool     `json:"images"`
 	SteerInFlight     bool     `json:"steerInFlight"`
+	SteerAttachments  bool     `json:"steerAttachments,omitempty"`
 	StopTurnInPlace   bool     `json:"stopTurnInPlace"`
 	ResumeSession     bool     `json:"resumeSession"`
 	ForkSession       bool     `json:"forkSession"`
