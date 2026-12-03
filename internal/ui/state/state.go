@@ -2986,12 +2986,12 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			th.Status = protocol.ThreadStatusWorking
 		}
 		if d.TurnStart != nil && d.TurnStart.MessageID != "" {
-			s.ensureAssistantMessage(tid, d.RunID, d.TurnStart.MessageID)
+			s.ensureAssistantMessage(tid, d.RunID, d.TurnStart.MessageID, d.Timestamp)
 		}
 
 	case protocol.DeltaTurnEnd:
 		if d.TurnEnd != nil && d.TurnEnd.MessageID != "" {
-			msg := s.ensureAssistantMessage(tid, d.RunID, d.TurnEnd.MessageID)
+			msg := s.ensureAssistantMessage(tid, d.RunID, d.TurnEnd.MessageID, d.Timestamp)
 			switch d.TurnEnd.Outcome {
 			case "aborted":
 				msg.Status = "aborted"
@@ -3013,7 +3013,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		if d.Text == nil {
 			return
 		}
-		msg := s.ensureAssistantMessage(tid, d.RunID, d.Text.MessageID)
+		msg := s.ensureAssistantMessage(tid, d.RunID, d.Text.MessageID, d.Timestamp)
 		msg.Text += d.Text.Delta
 		if d.Text.Done {
 			msg.Status = "complete"
@@ -3026,7 +3026,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		if d.Reasoning == nil {
 			return
 		}
-		msg := s.ensureAssistantMessage(tid, d.RunID, d.Reasoning.MessageID)
+		msg := s.ensureAssistantMessage(tid, d.RunID, d.Reasoning.MessageID, d.Timestamp)
 		msg.Reasoning += d.Reasoning.Delta
 		msg.UpdatedAt = time.Now()
 
@@ -3302,7 +3302,9 @@ func (s *AppState) ActivePromptSuggestion(tid string) (text string, runID string
 	return sug.Text, sug.RunID, true
 }
 
-func (s *AppState) ensureAssistantMessage(threadID, runID, messageID string) *protocol.Message {
+// at is the daemon event timestamp, so live messages sort on the same clock
+// as messages from message.list; it falls back to the local clock when unset.
+func (s *AppState) ensureAssistantMessage(threadID, runID, messageID string, at time.Time) *protocol.Message {
 	if messageID == "" {
 		messageID = s.nextID("msg")
 	}
@@ -3312,7 +3314,10 @@ func (s *AppState) ensureAssistantMessage(threadID, runID, messageID string) *pr
 			return &msgs[i]
 		}
 	}
-	now := time.Now()
+	now := at
+	if now.IsZero() {
+		now = time.Now()
+	}
 	msgs = append(msgs, protocol.Message{
 		ID:        messageID,
 		ThreadID:  threadID,
@@ -3329,11 +3334,9 @@ func (s *AppState) ensureAssistantMessage(threadID, runID, messageID string) *pr
 
 // sortMessagesByCreatedAt keeps a thread's live messages in the same order
 // message.list returns them, so mid-turn messages land where a reload puts them.
+// The sort is stable, so messages with equal timestamps keep their incoming order.
 func sortMessagesByCreatedAt(msgs []protocol.Message) {
 	slices.SortStableFunc(msgs, func(a, b protocol.Message) int {
-		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
-			return c
-		}
-		return strings.Compare(a.ID, b.ID)
+		return a.CreatedAt.Compare(b.CreatedAt)
 	})
 }

@@ -2293,3 +2293,29 @@ func TestApplyMessageListKeepsSteeredMessageAfterStreamingTurn(t *testing.T) {
 	st.ApplyMessageList("th-1", protocol.MessageListResult{Messages: []protocol.Message{user1, steered}})
 	assertOrder("after second turn", "u1", "a1", "u2", "a2")
 }
+
+// Live assistant messages take the daemon's event timestamp, so a desktop clock
+// behind a remote daemon can't sort the reply above the prompt that started it.
+// Messages with equal timestamps keep their incoming (server) order.
+func TestLiveMessagesUseDaemonClockAndKeepOrderOnTies(t *testing.T) {
+	st := state.NewAppState(nil)
+	daemonNow := time.Now().Add(10 * time.Minute) // remote daemon clock ahead of the desktop
+	prompt := protocol.Message{ID: "z-user", ThreadID: "th-1", RunID: "run-1", Role: protocol.RoleUser, Status: "complete", CreatedAt: daemonNow, UpdatedAt: daemonNow}
+	st.ApplyMessageList("th-1", protocol.MessageListResult{Messages: []protocol.Message{prompt}})
+
+	d := protocol.DeltaEvent{Seq: 1, Kind: protocol.DeltaTextDelta, ThreadID: "th-1", RunID: "run-1", Timestamp: daemonNow.Add(time.Second), Text: &protocol.TextDelta{MessageID: "a-reply", Delta: "hi"}}
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &d})
+	if got := st.ActiveMessages["th-1"]; len(got) != 2 || got[0].ID != "z-user" || got[1].ID != "a-reply" {
+		t.Fatalf("reply must sort after its prompt on the daemon clock, got %+v", got)
+	}
+
+	same := time.Now()
+	tied := []protocol.Message{
+		{ID: "b", ThreadID: "th-2", Role: protocol.RoleUser, CreatedAt: same},
+		{ID: "a", ThreadID: "th-2", Role: protocol.RoleAssistant, CreatedAt: same},
+	}
+	st.ApplyMessageList("th-2", protocol.MessageListResult{Messages: tied})
+	if got := st.ActiveMessages["th-2"]; got[0].ID != "b" || got[1].ID != "a" {
+		t.Fatalf("equal timestamps must keep incoming order, got %s,%s", got[0].ID, got[1].ID)
+	}
+}
