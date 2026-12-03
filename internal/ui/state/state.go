@@ -2320,6 +2320,7 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 			merged = append(merged, cur)
 		}
 	}
+	sortMessagesByCreatedAt(merged)
 	s.ActiveMessages[threadID] = merged
 
 	items := make([]protocol.TurnItem, len(res.TurnItems))
@@ -3321,6 +3322,18 @@ func (s *AppState) ensureAssistantMessage(threadID, runID, messageID string) *pr
 		CreatedAt: now,
 		UpdatedAt: now,
 	})
+	sortMessagesByCreatedAt(msgs)
 	s.ActiveMessages[threadID] = msgs
-	return &msgs[len(msgs)-1]
+	return &msgs[slices.IndexFunc(msgs, func(m protocol.Message) bool { return m.ID == messageID })]
+}
+
+// sortMessagesByCreatedAt keeps a thread's live messages in the same order
+// message.list returns them, so mid-turn messages land where a reload puts them.
+func sortMessagesByCreatedAt(msgs []protocol.Message) {
+	slices.SortStableFunc(msgs, func(a, b protocol.Message) int {
+		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
 }
