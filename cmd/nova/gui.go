@@ -728,8 +728,24 @@ func runGUI(args []string) error {
 				})
 			}()
 		}
-		thread.OnPickAttachmentFile = func(cb func(path string)) {
-			pickFile("Attach File", "Attach", cb)
+		thread.OnPickAttachmentFiles = func(cb func(paths []string)) {
+			if cb == nil {
+				return
+			}
+			go func() {
+				chosen, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+					Parent:      win,
+					Title:       "Attach Files",
+					ButtonLabel: "Attach",
+					Multiple:    true,
+				})
+				if err != nil || len(chosen) == 0 {
+					return
+				}
+				st.Dispatch(func() {
+					cb(chosen)
+				})
+			}()
 		}
 
 		// Native macOS desktop notifications for run completion & attention requests.
@@ -787,7 +803,7 @@ func runGUI(args []string) error {
 			}
 			backend.SetTraySyncFunc(nil)
 			pages.OnPickBackgroundImage = nil
-			thread.OnPickAttachmentFile = nil
+			thread.OnPickAttachmentFiles = nil
 			thread.OnAddProjectFolder = nil
 			st.OnBrowseFolder = nil
 			_ = shell.SaveShellPrefs(st)

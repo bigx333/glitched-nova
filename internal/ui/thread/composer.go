@@ -23,6 +23,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -42,11 +43,6 @@ type readerAttachmentUploader interface {
 	UploadAttachment(ctx context.Context, threadID, filename, mimeType string, body io.Reader) (*protocol.Attachment, error)
 }
 
-// OnPickAttachmentFile is an optional native file-picker hook wired by the
-// desktop host or tests. When set, clicking "Browse..." in the attachment bar
-// invokes it and attaches the chosen file path.
-var OnPickAttachmentFile func(cb func(path string))
-
 // composerAttachment is a file or media item staged in the composer before sending.
 type composerAttachment struct {
 	ID       string
@@ -54,6 +50,7 @@ type composerAttachment struct {
 	Path     string
 	MimeType string
 	Size     int64
+	Thumb    *ui.Bitmap // preview of an image attachment; nil shows a chip
 }
 
 // composerEnvDraft holds a pending environment variable added via the composer + menu.
@@ -96,20 +93,22 @@ type composerState struct {
 	ShowCustomWorktreeInput bool
 
 	// Inline drawers / popovers
-	ShowAttachBar       bool
-	AttachPathText      string
-	UploadingAttachment bool
-	ShowEnvPanel        bool
-	NewEnvKey           string
-	NewEnvVal           string
-	NewEnvSecret        bool
-	ShowContextPop      bool
-	ShowBranchMenu      bool
-	ShowModelPop        bool
-	ActiveModelFamily   string
-	ShowAccessPop       bool
-	AccessChangedAt     time.Time
-	AccessChangedMode   protocol.PermissionMode
+	ShowAttachBar     bool
+	AttachPathText    string
+	PendingUploads    int // attachment uploads queued or in flight; sending waits for them
+	uploadQueue       []queuedUpload
+	uploadRunning     bool
+	ShowEnvPanel      bool
+	NewEnvKey         string
+	NewEnvVal         string
+	NewEnvSecret      bool
+	ShowContextPop    bool
+	ShowBranchMenu    bool
+	ShowModelPop      bool
+	ActiveModelFamily string
+	ShowAccessPop     bool
+	AccessChangedAt   time.Time
+	AccessChangedMode protocol.PermissionMode
 
 	// Real @ file mention RPC cache & debounce state
 	MentionCache       map[string][]string
@@ -883,6 +882,12 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 		if opts.Disabled {
 			return
 		}
+		if composerUploadsPending(cs) {
+			if st != nil {
+				st.PushToast(state.ToastInfo, "Attachments still uploading", "Your message will be ready to send when they finish.")
+			}
+			return
+		}
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" && len(cs.Attachments) == 0 {
 			return
@@ -940,6 +945,14 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 		if card.FocusWithin() || cs.InputHandle.Focused(c) {
 			card.Shadow(0, 0, 0, 3, p.Accent.Alpha(0.22))
 		}
+		if !opts.Disabled {
+			if dropped := card.DroppedFiles(); len(dropped) > 0 {
+				attachLocalFiles(st, cs, opts.ThreadID, dropped)
+			}
+			if card.FileDragOver() {
+				card.Shadow(0, 0, 0, 3, p.Accent.Alpha(0.5))
+			}
+		}
 
 		if !isCaptain {
 			fxMode := cs.AccessChangedMode
@@ -955,8 +968,11 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 			Children(func() {
 				theme.WorkingGlow(c, card, opts.IsRunning, composerRadius, p.Accent)
 
+				renderAttachmentThumbs(c, cs, opts.KeyPrefix, tk)
+
 				// Staged attachments / metadata chip strip
-				if len(cs.Attachments) > 0 || len(cs.EnvVars) > 0 || cs.FolderID != "" || len(cs.TagIDs) > 0 {
+				hasChipAttachments := slices.ContainsFunc(cs.Attachments, func(a composerAttachment) bool { return a.Thumb == nil })
+				if hasChipAttachments || len(cs.EnvVars) > 0 || cs.FolderID != "" || len(cs.TagIDs) > 0 {
 					ui.Row(c.Key(opts.KeyPrefix+"-chips")).
 						FillWidth().
 						Padding(12, 14, 0, 14).
@@ -964,9 +980,11 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 						Gap(6).
 						AlignItems(ui.Center).
 						Children(func() {
-							for i, att := range cs.Attachments {
+							for _, att := range cs.Attachments {
+								if att.Thumb != nil {
+									continue
+								}
 								a := att
-								idx := i
 								ui.Row(c.Key(opts.KeyPrefix+"-att-"+a.ID)).
 									AlignItems(ui.Center).
 									Gap(5).
@@ -986,9 +1004,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 											rm.Background(tk.SecondaryHover)
 										}
 										rm.OnClick(func() {
-											if idx >= 0 && idx < len(cs.Attachments) {
-												cs.Attachments = slices.Delete(cs.Attachments, idx, idx+1)
-											}
+											cs.Attachments = slices.DeleteFunc(cs.Attachments, func(x composerAttachment) bool { return x.ID == a.ID })
 										})
 										rm.Children(func() {
 											theme.Icon(c, "xmark", 9, tk.Muted2)
@@ -1061,6 +1077,11 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 				if ta.Changed() && st != nil {
 					st.WakeWind()
 				}
+				svc := c.Services()
+				ta.OnPaste(func(text string) bool {
+					clip := svc.ReadClipboardData(transfer.FileList, transfer.PNG)
+					return pasteComposerImages(st, cs, opts.ThreadID, clip, text)
+				})
 
 				cmdEnterMode := st != nil && st.Preferences.SubmitBehavior == "cmd_enter"
 				ta.OnTextKey(func(k ui.TextKey) bool {
@@ -1151,26 +1172,34 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 								renderContextMeter(c, st, cs, opts.ThreadID, opts.OnCompact)
 							}
 
+							attachTip := "Attach files"
+							if reason := composerImagesUnsupported(st, cs, opts.ThreadID); reason != "" {
+								attachTip = "Attach files (images disabled: " + reason + ")"
+							}
 							attachBtn := theme.GhostButton(c, opts.KeyPrefix+"-attach-btn", p, cs.ShowAttachBar).
 								Size(28, 28).
 								Padding(0).
 								Center().
 								Shrink(0).
-								Tooltip("Attach files").
+								Tooltip(attachTip).
 								Label("Attach files")
 							attachColor := p.TextMuted
 							if cs.ShowAttachBar || attachBtn.Hovered() {
 								attachColor = p.Text
 							}
 							attachBtn.OnClick(func() {
-								cs.ShowAttachBar = !cs.ShowAttachBar
 								cs.ShowEnvPanel = false
+								if OnPickAttachmentFiles != nil {
+									pickComposerAttachments(st, cs, opts.ThreadID)
+									return
+								}
+								cs.ShowAttachBar = !cs.ShowAttachBar
 							})
 							attachBtn.Children(func() {
 								paperclipIcon(c, 14, attachColor)
 							})
 
-							hasContent := !opts.Disabled && (strings.TrimSpace(cs.Draft) != "" || len(cs.Attachments) > 0)
+							hasContent := !opts.Disabled && !composerUploadsPending(cs) && (strings.TrimSpace(cs.Draft) != "" || len(cs.Attachments) > 0)
 							if opts.IsRunning && !opts.Disabled {
 								if hasContent && composerCanSteer(st, cs, opts.ThreadID) {
 									steerDefault := busyDeliveryFor(st, cs, opts.ThreadID) == "steer"
@@ -1711,10 +1740,15 @@ func readAttachmentFile(st *state.AppState, cs *composerState, threadID, rawPath
 	return fullPath, filename, mimeType, data, nil
 }
 
-func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath string) {
-	if cs == nil {
-		return
-	}
+// uploadLocalFile reads one file and uploads it, calling done exactly once
+// when it has finished, failed or been rejected.
+func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath string, done func()) {
+	async := false
+	defer func() {
+		if !async {
+			done()
+		}
+	}()
 	fullPath, filename, mimeType, data, err := readAttachmentFile(st, cs, threadID, rawPath)
 	if err != nil {
 		if st != nil {
@@ -1722,6 +1756,15 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 		}
 		return
 	}
+	if isImageMIME(mimeType) {
+		if reason := composerImagesUnsupported(st, cs, threadID); reason != "" {
+			if st != nil {
+				st.PushToast(state.ToastWarning, "Image not attached", reason)
+			}
+			return
+		}
+	}
+	thumb := attachmentThumbnail(mimeType, data)
 
 	var backend state.Backend
 	if st != nil {
@@ -1729,7 +1772,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 	}
 
 	if uploader, ok := backend.(attachmentUploader); ok {
-		cs.UploadingAttachment = true
+		async = true
 		var uploaded protocol.Attachment
 		runBackend(st, func(ctx context.Context) error {
 			att, uerr := uploader.UploadAttachment(ctx, threadID, filename, mimeType, data)
@@ -1739,7 +1782,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 			uploaded = att
 			return nil
 		}, func(uerr error) {
-			cs.UploadingAttachment = false
+			defer done()
 			if uerr != nil {
 				if st != nil {
 					st.PushToast(state.ToastError, "Attachment upload failed", uerr.Error())
@@ -1770,6 +1813,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 				Path:     fullPath,
 				MimeType: mt,
 				Size:     sz,
+				Thumb:    thumb,
 			})
 			cs.AttachPathText = ""
 			cs.ShowAttachBar = false
@@ -1778,7 +1822,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 	}
 
 	if uploader, ok := backend.(readerAttachmentUploader); ok {
-		cs.UploadingAttachment = true
+		async = true
 		var uploaded *protocol.Attachment
 		runBackend(st, func(ctx context.Context) error {
 			att, uerr := uploader.UploadAttachment(ctx, threadID, filename, mimeType, bytes.NewReader(data))
@@ -1788,7 +1832,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 			uploaded = att
 			return nil
 		}, func(uerr error) {
-			cs.UploadingAttachment = false
+			defer done()
 			if uerr != nil || uploaded == nil || strings.TrimSpace(uploaded.ID) == "" {
 				msg := "backend returned empty attachment ID"
 				if uerr != nil {
@@ -1817,6 +1861,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 				Path:     fullPath,
 				MimeType: mt,
 				Size:     sz,
+				Thumb:    thumb,
 			})
 			cs.AttachPathText = ""
 			cs.ShowAttachBar = false
@@ -1831,6 +1876,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 		Path:     fullPath,
 		MimeType: mimeType,
 		Size:     int64(len(data)),
+		Thumb:    thumb,
 	})
 	cs.AttachPathText = ""
 	cs.ShowAttachBar = false
@@ -1862,41 +1908,15 @@ func renderAttachBar(c *ui.Context, st *state.AppState, cs *composerState, opts 
 				FontSize(12)
 			inp.OnSubmit(submitAttach)
 
-			if OnPickAttachmentFile != nil {
-				browseBtn := ui.Button(c.Key(keyPrefix+"-attach-browse"), "Browse...").
-					Height(28).
-					Radius(novaRadiusControl).
-					FontSize(12).
-					Disabled(cs.UploadingAttachment)
-				browseBtn.OnClick(func() {
-					picker := OnPickAttachmentFile
-					if picker == nil {
-						return
-					}
-					picker(func(chosen string) {
-						if strings.TrimSpace(chosen) == "" {
-							return
-						}
-						if st != nil {
-							st.Dispatch(func() {
-								attachLocalFile(st, cs, opts.ThreadID, chosen)
-							})
-						} else {
-							attachLocalFile(nil, cs, opts.ThreadID, chosen)
-						}
-					})
-				})
-			}
-
 			addLbl := "Attach"
-			if cs.UploadingAttachment {
+			if cs.PendingUploads > 0 {
 				addLbl = "Uploading..."
 			}
 			addBtn := ui.Button(c.Key(keyPrefix+"-attach-add"), addLbl).
 				Height(28).
 				Radius(novaRadiusControl).
 				FontSize(12).
-				Disabled(cs.UploadingAttachment)
+				Disabled(cs.PendingUploads > 0)
 			addBtn.OnClick(submitAttach)
 			theme.IconButton(c.Key(keyPrefix+"-attach-close"), "xmark", "Close", false).
 				OnClick(func() { cs.ShowAttachBar = false })

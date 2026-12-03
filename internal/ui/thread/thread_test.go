@@ -193,7 +193,7 @@ func (m *mockUploadBackend) UploadAttachment(_ context.Context, threadID, filena
 	}
 	att := m.uploadAtt
 	if att.ID == "" {
-		att.ID = "att-uploaded-42"
+		att.ID = fmt.Sprintf("att-uploaded-%d", 41+len(m.uploads))
 	}
 	if att.Filename == "" {
 		att.Filename = filename
@@ -1028,10 +1028,10 @@ func TestAttachmentUploaderRealBytesAndErrorHandling(t *testing.T) {
 		WorktreePath: tmpDir,
 	})
 
-	prevPicker := thread.OnPickAttachmentFile
-	defer func() { thread.OnPickAttachmentFile = prevPicker }()
-	thread.OnPickAttachmentFile = func(cb func(path string)) {
-		cb(samplePath)
+	prevPicker := thread.OnPickAttachmentFiles
+	defer func() { thread.OnPickAttachmentFiles = prevPicker }()
+	thread.OnPickAttachmentFiles = func(cb func(paths []string)) {
+		cb([]string{samplePath})
 	}
 
 	view := func(c *ui.Context) {
@@ -1041,12 +1041,9 @@ func TestAttachmentUploaderRealBytesAndErrorHandling(t *testing.T) {
 
 	tt := ui.NewTester(view, 920, 760)
 
-	// Open paperclip attach bar -> Browse...
+	// Paperclip opens the native picker.
 	if err := tt.Click("Attach files"); err != nil {
 		t.Fatalf("click paperclip attach button failed: %v", err)
-	}
-	if err := tt.Click("Browse..."); err != nil {
-		t.Fatalf("click Browse... failed: %v", err)
 	}
 
 	if len(ub.uploads) != 1 {
@@ -1074,10 +1071,7 @@ func TestAttachmentUploaderRealBytesAndErrorHandling(t *testing.T) {
 	// Verify upload error shows toast and never invents fake att-N IDs.
 	ub.uploadErr = errors.New("disk full")
 	if err := tt.Click("Attach files"); err != nil {
-		t.Fatalf("re-open paperclip attach bar failed: %v", err)
-	}
-	if err := tt.Click("Browse..."); err != nil {
-		t.Fatalf("click Browse... for failing upload failed: %v", err)
+		t.Fatalf("re-open paperclip picker failed: %v", err)
 	}
 	hasErrToast := false
 	for _, toast := range st.Toasts {

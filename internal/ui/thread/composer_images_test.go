@@ -1,0 +1,288 @@
+package thread_test
+
+import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/transfer"
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
+)
+
+func testPNG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 8, 6))
+	for y := range 6 {
+		for x := range 8 {
+			img.Set(x, y, color.RGBA{R: 200, G: uint8(x * 30), B: 80, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// imageComposerFixture sets up a ChatView whose thread runs on a provider
+// with the given image capability, backed by an upload-capable mock.
+func imageComposerFixture(t *testing.T, images bool) (*state.AppState, *mockUploadBackend, *ui.Tester, string) {
+	t.Helper()
+	t.Setenv("TMPDIR", t.TempDir()) // pasted images land here
+	ub := &mockUploadBackend{}
+	st := state.NewAppState(ub)
+	st.Sound.SetMuted(true)
+	st.SetProviders([]protocol.ProviderInfo{{
+		ID:            "codex",
+		Name:          "Codex",
+		Available:     true,
+		Authenticated: true,
+		DefaultModel:  "gpt-5",
+		Capabilities:  protocol.ProviderCapabilities{Images: images},
+		Models:        []protocol.ModelInfo{{ID: "gpt-5", ProviderID: "codex", Name: "GPT-5", Enabled: true}},
+	}})
+	dir := t.TempDir()
+	tid := "th-img-1"
+	st.UpsertThread(protocol.Thread{
+		ID:           tid,
+		Title:        "Image composer test",
+		Status:       protocol.ThreadStatusIdle,
+		ProviderID:   "codex",
+		ModelID:      "gpt-5",
+		WorktreePath: dir,
+	})
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}, 920, 760)
+	return st, ub, tt, dir
+}
+
+func writeTestPNG(t *testing.T, dir, name string) (string, []byte) {
+	t.Helper()
+	data := testPNG(t)
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatalf("write png: %v", err)
+	}
+	return path, data
+}
+
+func dropOnComposer(t *testing.T, tt *ui.Tester, paths ...string) {
+	t.Helper()
+	r, ok := tt.Find("Ask anything, / for commands, @ for context")
+	if !ok {
+		t.Fatalf("composer text area not found; texts=%q", tt.Texts())
+	}
+	if !tt.DropFiles(r.X+r.W/2, r.Y+r.H/2, paths...) {
+		t.Fatalf("composer did not take dropped files")
+	}
+}
+
+func TestComposerDroppedImageShowsThumbnailAndSendsID(t *testing.T) {
+	_, ub, tt, dir := imageComposerFixture(t, true)
+	shot, data := writeTestPNG(t, dir, "shot.png")
+	notes := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(notes, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dropOnComposer(t, tt, shot, notes)
+
+	if len(ub.uploads) != 2 {
+		t.Fatalf("expected 2 uploads, got %d", len(ub.uploads))
+	}
+	if up := ub.uploads[0]; up.Filename != "shot.png" || up.MimeType != "image/png" || !bytes.Equal(up.Data, data) {
+		t.Fatalf("unexpected image upload: %+v", up.Filename)
+	}
+	if _, ok := tt.Find("Preview of shot.png"); !ok {
+		t.Fatalf("expected thumbnail for shot.png; texts=%q", tt.Texts())
+	}
+	if _, ok := tt.Find("Preview of notes.txt"); ok {
+		t.Fatalf("non-image attachment must not get a thumbnail")
+	}
+	if !tt.HasText("notes.txt") {
+		t.Fatalf("expected file chip for notes.txt; texts=%q", tt.Texts())
+	}
+
+	if err := tt.Click("Send"); err != nil {
+		t.Fatalf("click Send: %v", err)
+	}
+	if len(ub.sentMessages) != 1 || len(ub.sentMessages[0].AttachmentIDs) != 2 {
+		t.Fatalf("expected one send with 2 attachment IDs, got %+v", ub.sentMessages)
+	}
+	if _, ok := tt.Find("Preview of shot.png"); ok {
+		t.Fatalf("thumbnail should clear after send")
+	}
+}
+
+func TestComposerThumbnailRemoveButton(t *testing.T) {
+	_, _, tt, dir := imageComposerFixture(t, true)
+	shot, _ := writeTestPNG(t, dir, "shot.png")
+	dropOnComposer(t, tt, shot)
+
+	if _, ok := tt.Find("Preview of shot.png"); !ok {
+		t.Fatalf("expected thumbnail; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Remove shot.png"); err != nil {
+		t.Fatalf("click remove: %v", err)
+	}
+	if _, ok := tt.Find("Preview of shot.png"); ok {
+		t.Fatalf("thumbnail still shown after remove; texts=%q", tt.Texts())
+	}
+}
+
+func TestComposerPastedImageUploadsAndAttaches(t *testing.T) {
+	_, ub, tt, _ := imageComposerFixture(t, true)
+	data := testPNG(t)
+
+	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
+		t.Fatalf("focus composer: %v", err)
+	}
+	tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, data))))
+	tt.Key(ui.Cmd, ui.KeyV)
+
+	if len(ub.uploads) != 1 {
+		t.Fatalf("expected 1 upload from paste, got %d", len(ub.uploads))
+	}
+	up := ub.uploads[0]
+	if up.MimeType != "image/png" || !strings.HasPrefix(up.Filename, "pasted-image-") || !bytes.Equal(up.Data, data) {
+		t.Fatalf("unexpected paste upload: %s %s", up.Filename, up.MimeType)
+	}
+	if _, ok := tt.Find("Preview of " + up.Filename); !ok {
+		t.Fatalf("expected thumbnail for pasted image; texts=%q", tt.Texts())
+	}
+
+	// Text still pastes as text.
+	tt.SetClipboard("plain words")
+	tt.Key(ui.Cmd, ui.KeyV)
+	if len(ub.uploads) != 1 {
+		t.Fatalf("text paste must not upload, got %d uploads", len(ub.uploads))
+	}
+	if info, _ := tt.Access("Ask anything, / for commands, @ for context"); info.Value != "plain words" {
+		t.Fatalf("expected pasted text in draft, got %q", info.Value)
+	}
+
+	if err := tt.Click("Send"); err != nil {
+		t.Fatalf("click Send: %v", err)
+	}
+	if len(ub.sentMessages) != 1 || !slices.Equal(ub.sentMessages[0].AttachmentIDs, []string{"att-uploaded-42"}) {
+		t.Fatalf("expected send with pasted attachment ID, got %+v", ub.sentMessages)
+	}
+}
+
+func TestComposerPickerAttachesMultipleFiles(t *testing.T) {
+	_, ub, tt, dir := imageComposerFixture(t, true)
+	a, _ := writeTestPNG(t, dir, "a.png")
+	b, _ := writeTestPNG(t, dir, "b.png")
+	prev := thread.OnPickAttachmentFiles
+	defer func() { thread.OnPickAttachmentFiles = prev }()
+	thread.OnPickAttachmentFiles = func(cb func(paths []string)) { cb([]string{a, b}) }
+
+	if err := tt.Click("Attach files"); err != nil {
+		t.Fatalf("click paperclip: %v", err)
+	}
+	if len(ub.uploads) != 2 {
+		t.Fatalf("expected 2 uploads, got %d", len(ub.uploads))
+	}
+	for _, name := range []string{"a.png", "b.png"} {
+		if _, ok := tt.Find("Preview of " + name); !ok {
+			t.Fatalf("expected thumbnail for %s; texts=%q", name, tt.Texts())
+		}
+	}
+}
+
+func TestComposerImagesDisabledForProviderWithoutImages(t *testing.T) {
+	st, ub, tt, dir := imageComposerFixture(t, false)
+
+	info, ok := tt.Access("Attach files")
+	if !ok {
+		t.Fatalf("paperclip not found")
+	}
+	if !strings.Contains(info.Description, "Codex doesn't support image attachments") {
+		t.Fatalf("expected paperclip tooltip to explain images are unsupported, got %q", info.Description)
+	}
+
+	shot, _ := writeTestPNG(t, dir, "shot.png")
+	notes := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(notes, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dropOnComposer(t, tt, shot, notes)
+
+	if len(ub.uploads) != 1 || ub.uploads[0].Filename != "notes.txt" {
+		t.Fatalf("expected only notes.txt uploaded, got %+v", ub.uploads)
+	}
+	if _, ok := tt.Find("Preview of shot.png"); ok {
+		t.Fatalf("image must not attach for a provider without images")
+	}
+	warned := false
+	for _, toast := range st.Toasts {
+		if toast.Kind == state.ToastWarning && strings.Contains(toast.Body, "doesn't support image") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatalf("expected unsupported-image toast, got %+v", st.Toasts)
+	}
+
+	// Pasted image data is refused too.
+	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
+		t.Fatalf("focus composer: %v", err)
+	}
+	tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, testPNG(t)))))
+	tt.Key(ui.Cmd, ui.KeyV)
+	if len(ub.uploads) != 1 {
+		t.Fatalf("pasted image must not upload, got %d uploads", len(ub.uploads))
+	}
+}
+
+// A clipboard carrying an image file plus unrelated text attaches the image
+// and still pastes the text; a Finder-style copy (text = file name) does not
+// paste the name.
+func TestComposerMixedFileAndTextPasteKeepsText(t *testing.T) {
+	_, ub, tt, dir := imageComposerFixture(t, true)
+	shot, _ := writeTestPNG(t, dir, "shot.png")
+	u := (&url.URL{Scheme: "file", Path: filepath.ToSlash(shot)}).String()
+	clipWith := func(text string) transfer.Data {
+		return transfer.New(transfer.NewItem(
+			transfer.Bytes(transfer.FileList, []byte(u)),
+			transfer.Bytes(transfer.URIList, []byte(u)),
+			transfer.Bytes(transfer.Text, []byte(text)),
+		))
+	}
+	const placeholder = "Ask anything, / for commands, @ for context"
+	if err := tt.Click(placeholder); err != nil {
+		t.Fatalf("focus composer: %v", err)
+	}
+
+	tt.SetClipboardData(clipWith("shot.png"))
+	tt.Key(ui.Cmd, ui.KeyV)
+	if len(ub.uploads) != 1 {
+		t.Fatalf("expected Finder-style paste to upload the image, got %d uploads", len(ub.uploads))
+	}
+	if info, _ := tt.Access(placeholder); info.Value != "" {
+		t.Fatalf("Finder-style paste must not insert the file name, draft=%q", info.Value)
+	}
+
+	tt.SetClipboardData(clipWith("see the screenshot"))
+	tt.Key(ui.Cmd, ui.KeyV)
+	if len(ub.uploads) != 2 {
+		t.Fatalf("expected mixed paste to upload the image too, got %d uploads", len(ub.uploads))
+	}
+	if info, _ := tt.Access(placeholder); info.Value != "see the screenshot" {
+		t.Fatalf("mixed paste must keep its text, draft=%q", info.Value)
+	}
+}
