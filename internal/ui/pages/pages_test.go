@@ -3730,3 +3730,61 @@ func TestSettingsReselectsProjectWhenRemovalIsRolledBack(t *testing.T) {
 		t.Fatalf("expected the user's pick Gamma kept, got %q", pg.Settings.SelectedProjectID)
 	}
 }
+
+func TestSettingsBusyDeliverySetting(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 1600)
+
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "models"})
+	tt.Frame()
+	if !tt.HasText("Messages sent while the agent is working") {
+		t.Fatalf("expected busy-delivery setting on the Models page; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Steer into the current turn"); err != nil {
+		t.Fatalf("open busy-delivery select (default Steer): %v; texts=%q", err, tt.Texts())
+	}
+	tt.Frame()
+	if err := chooseSelectOption(tt, "Queue until it finishes"); err != nil {
+		t.Fatalf("choose Queue: %v; texts=%q", err, tt.Texts())
+	}
+	tt.Frame()
+	if st.Preferences.BusyDelivery != "queue" {
+		t.Fatalf("expected BusyDelivery=queue, got %q", st.Preferences.BusyDelivery)
+	}
+	bk.mu.Lock()
+	n := len(bk.updateSettings)
+	last := protocol.AppPreferences{}
+	if n > 0 {
+		last = bk.updateSettings[n-1]
+	}
+	bk.mu.Unlock()
+	if n == 0 || last.BusyDelivery != "queue" {
+		t.Fatalf("expected UpdateSettings with BusyDelivery=queue, got %d calls, last=%q", n, last.BusyDelivery)
+	}
+
+	if err := tt.Click("Queue until it finishes"); err != nil {
+		t.Fatalf("reopen busy-delivery select: %v", err)
+	}
+	tt.Frame()
+	if err := chooseSelectOption(tt, "Steer into the current turn"); err != nil {
+		t.Fatalf("choose Steer: %v; texts=%q", err, tt.Texts())
+	}
+	tt.Frame()
+	if st.Preferences.BusyDelivery != "" {
+		t.Fatalf("expected BusyDelivery reset to steer (\"\"), got %q", st.Preferences.BusyDelivery)
+	}
+}
+
+// chooseSelectOption picks an option from an open ui.Select: a native menu
+// when one is shown, otherwise the popup's option row.
+func chooseSelectOption(tt *ui.Tester, label string) error {
+	if len(tt.Menu()) > 0 {
+		return tt.ChooseMenuItem(label)
+	}
+	return tt.Click(label)
+}

@@ -792,26 +792,6 @@ func busyDeliveryFor(st *state.AppState, cs *composerState, threadID string) str
 	return "steer"
 }
 
-// setBusyDelivery remembers the user's Steer/Queue choice.
-func setBusyDelivery(st *state.AppState, mode string) {
-	if st == nil {
-		return
-	}
-	pref := ""
-	if mode == "queue" {
-		pref = "queue"
-	}
-	if st.Preferences.BusyDelivery == pref {
-		return
-	}
-	st.Preferences.BusyDelivery = pref
-	prefsCopy := st.Preferences
-	runBackend(st, func(ctx context.Context) error {
-		_, err := st.Backend.UpdateSettings(ctx, prefsCopy)
-		return err
-	}, nil)
-}
-
 func steerQueuedMessage(st *state.AppState, threadID string, qm protocol.QueuedMessage) {
 	if st == nil {
 		return
@@ -1172,38 +1152,15 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 
 							hasContent := !opts.Disabled && (strings.TrimSpace(cs.Draft) != "" || len(cs.Attachments) > 0)
 							if opts.IsRunning && !opts.Disabled {
-								if hasContent && composerCanSteer(st, cs, opts.ThreadID) {
-									steerDefault := busyDeliveryFor(st, cs, opts.ThreadID) == "steer"
-									sBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-steer-btn")).
-										Height(30).
-										Padding(0, 12).
-										Radius(15).
-										Border(1, p.Border).
-										Background(ui.Transparent).
-										AlignItems(ui.Center).
-										Gap(6).
-										Shrink(0).
-										Cursor(ui.CursorPointer).
-										Transition(theme.HoverFade).
-										Tooltip("Send into the running turn").
-										Label("Steer")
-									if steerDefault {
-										sBtn.Background(p.AccentSoft).Border(1, p.Accent.Alpha(0.5))
-									}
-									if sBtn.Hovered() {
-										sBtn.Background(p.SurfaceHover)
-									}
-									sBtn.OnClick(func() {
-										setBusyDelivery(st, "steer")
-										submitNow(cs.Draft)
-									})
-									sBtn.Children(func() {
-										theme.Icon(c, "bolt", 12, p.TextMuted)
-										ui.Text(c, "Steer").FontSize(12).FontWeight(500).TextColor(p.Text).SingleLine()
-									})
-								}
 								if hasContent {
-									qBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-queue-btn")).
+									// One send pill whose action follows Settings → "Messages sent
+									// while the agent is working" (steer by default).
+									steer := busyDeliveryFor(st, cs, opts.ThreadID) == "steer"
+									label, tip := "Queue", "Send after this turn"
+									if steer {
+										label, tip = "Steer", "Send into the running turn"
+									}
+									busyBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-busy-send-btn")).
 										Height(30).
 										Padding(0, 12).
 										Radius(15).
@@ -1214,23 +1171,21 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 										Shrink(0).
 										Cursor(ui.CursorPointer).
 										Transition(theme.HoverFade).
-										Tooltip("Send after this turn").
-										Label("Queue")
-									if qBtn.Hovered() {
-										qBtn.Background(p.SurfaceHover)
+										Tooltip(tip).
+										Label(label)
+									if busyBtn.Hovered() {
+										busyBtn.Background(p.SurfaceHover)
 									}
-									if composerCanSteer(st, cs, opts.ThreadID) && busyDeliveryFor(st, cs, opts.ThreadID) == "queue" {
-										qBtn.Background(p.AccentSoft).Border(1, p.Accent.Alpha(0.5))
-									}
-									qBtn.OnClick(func() {
-										if composerCanSteer(st, cs, opts.ThreadID) {
-											setBusyDelivery(st, "queue")
-										}
+									busyBtn.OnClick(func() {
 										submitNow(cs.Draft)
 									})
-									qBtn.Children(func() {
-										clockIcon(c, 12, p.TextMuted)
-										ui.Text(c, "Queue").FontSize(12).FontWeight(500).TextColor(p.Text).SingleLine()
+									busyBtn.Children(func() {
+										if steer {
+											theme.Icon(c, "bolt", 12, p.TextMuted)
+										} else {
+											clockIcon(c, 12, p.TextMuted)
+										}
+										ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(p.Text).SingleLine()
 									})
 								}
 

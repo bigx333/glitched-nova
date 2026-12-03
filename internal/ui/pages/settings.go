@@ -1725,6 +1725,21 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 		}
 	})
 
+	busyOpts := []string{busyDeliverySteerLabel, busyDeliveryQueueLabel}
+	curBusy := busyDeliverySteerLabel
+	if st.Preferences.BusyDelivery == "queue" {
+		curBusy = busyDeliveryQueueLabel
+	}
+	settingRowCard(c, "mod-busy-delivery", "Messages sent while the agent is working", "Steer adds your message to the running turn (providers that can't steer queue it instead). Queue holds it until the turn finishes.", "steer queue busy running follow-up message interrupt", q, func() {
+		if ui.Select(c.Key("set-busy-delivery"), &curBusy, busyOpts).Width(230).Changed() {
+			st.Preferences.BusyDelivery = ""
+			if curBusy == busyDeliveryQueueLabel {
+				st.Preferences.BusyDelivery = "queue"
+			}
+			persistPrefs(st)
+		}
+	})
+
 	settingRowCard(c, "mod-compact-at", "Auto-compaction threshold (tokens)", "Automatically compact older messages when context approaches this token budget.", "compact compaction context tokens threshold", q, func() {
 		ui.TextInput(c.Key("set-compact-at"), &ss.CompactThresholdStr).Width(120).Placeholder("120000")
 		subtleActionButton(c, "set-compact-save", "checkmark", "Apply", false, func() {
@@ -1784,6 +1799,11 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 		}
 	})
 }
+
+const (
+	busyDeliverySteerLabel = "Steer into the current turn"
+	busyDeliveryQueueLabel = "Queue until it finishes"
+)
 
 // --- 7. Projects & Worktrees ---
 
