@@ -1,8 +1,13 @@
 package thread
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image"
+	_ "image/gif"  // DecodeConfig for thumbnail size checks
+	_ "image/jpeg" // DecodeConfig for thumbnail size checks
+	_ "image/png"  // DecodeConfig for thumbnail size checks
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +33,11 @@ const (
 	attachmentThumbMaxSide = 256 // decoded pixels
 )
 
+// attachmentThumbMaxPixels caps the source size we decode for a preview: the
+// decoder holds the full image before scaling, so a small but highly
+// compressible file with huge dimensions would allocate gigabytes.
+var attachmentThumbMaxPixels int64 = 50_000_000
+
 // composerUploadsPending reports whether attachment uploads (for example the
 // rest of a multi-file drop or picker batch) are still in flight. Sending
 // waits for them so a message never goes out with part of a batch.
@@ -40,9 +50,14 @@ func isImageMIME(mimeType string) bool {
 }
 
 // attachmentThumbnail decodes a small preview of image data, or nil for
-// non-images and formats MyGo cannot decode (those keep the file chip).
+// non-images, formats whose size cannot be checked, and images too large to
+// decode safely (those keep the file chip).
 func attachmentThumbnail(mimeType string, data []byte) *ui.Bitmap {
 	if !isImageMIME(mimeType) {
+		return nil
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || int64(cfg.Width)*int64(cfg.Height) > attachmentThumbMaxPixels {
 		return nil
 	}
 	b, err := ui.DecodeBitmapScaled(data, attachmentThumbMaxSide)
@@ -135,20 +150,15 @@ func pickComposerAttachments(st *state.AppState, cs *composerState, threadID str
 	}
 }
 
-// pasteComposerImages attaches the images on the clipboard: image files
-// copied in Finder, or image data when no text is pasted alongside it (so
+// pasteComposerImages attaches the images on the clipboard: files copied in
+// Finder when at least one is an image, or image data when no text is pasted alongside it (so
 // spreadsheet cells, which carry both, still paste as text). It reports
 // whether it took the paste.
 func pasteComposerImages(st *state.AppState, cs *composerState, threadID string, clip transfer.Data, text string) bool {
 	if files, err := clip.Files(); err == nil {
-		var images []string
-		for _, f := range files {
-			if isImageMIME(detectAttachmentMIME(f, nil)) {
-				images = append(images, f)
-			}
-		}
-		if len(images) > 0 {
-			attachLocalFiles(st, cs, threadID, images)
+		if slices.ContainsFunc(files, func(f string) bool { return isImageMIME(detectAttachmentMIME(f, nil)) }) {
+			// Attach every copied file, as a drop of the same files would.
+			attachLocalFiles(st, cs, threadID, files)
 			// Finder copies carry the file names as text; any other text that
 			// came along (a mixed paste) still pastes into the draft.
 			return clipboardTextIsFileNames(text, files)

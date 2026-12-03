@@ -1,0 +1,188 @@
+package thread
+
+import (
+	"bytes"
+	"encoding/binary"
+	"hash/crc32"
+	"image"
+	"image/color"
+	"image/png"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+const submitTestPlaceholder = "Ask anything, / for commands, @ for context"
+
+// composerSubmitFixture renders a bare composer over a state whose two
+// providers differ only in image support, recording what it sends.
+func composerSubmitFixture(t *testing.T, submitBehavior string) (*state.AppState, *composerState, *ui.Tester, *[]string) {
+	t.Helper()
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	st.Preferences.SubmitBehavior = submitBehavior
+	provider := func(id, name string, images bool) protocol.ProviderInfo {
+		return protocol.ProviderInfo{
+			ID: id, Name: name, Available: true, Authenticated: true, DefaultModel: "m-" + id,
+			Capabilities: protocol.ProviderCapabilities{Images: images},
+			Models:       []protocol.ModelInfo{{ID: "m-" + id, ProviderID: id, Name: "M " + id, Enabled: true}},
+		}
+	}
+	st.SetProviders([]protocol.ProviderInfo{provider("vision", "Vision", true), provider("textonly", "TextOnly", false)})
+	cs := &composerState{}
+	var sent []string
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		renderComposer(c, st, cs, composerOptions{
+			KeyPrefix: "t",
+			IsHome:    true,
+			OnSubmit:  func(text string) { sent = append(sent, text) },
+		})
+	}, 900, 500)
+	cs.ProviderID = "vision"
+	return st, cs, tt, &sent
+}
+
+func typeDraft(t *testing.T, tt *ui.Tester, text string) {
+	t.Helper()
+	if err := tt.Click(submitTestPlaceholder); err != nil {
+		t.Fatalf("focus composer: %v", err)
+	}
+	tt.Type(text)
+}
+
+func draftValue(tt *ui.Tester) string {
+	info, _ := tt.Access(submitTestPlaceholder)
+	return info.Value
+}
+
+func hasToast(st *state.AppState, sub string) bool {
+	for _, toast := range st.Toasts {
+		if strings.Contains(toast.Title+" "+toast.Body, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestComposerEnterWithPendingUploadsKeepsDraft(t *testing.T) {
+	for _, tc := range []struct {
+		behavior string
+		mods     ui.Modifiers
+	}{
+		{"enter", 0},
+		{"cmd_enter", ui.Cmd},
+	} {
+		t.Run(tc.behavior, func(t *testing.T) {
+			st, cs, tt, sent := composerSubmitFixture(t, tc.behavior)
+			typeDraft(t, tt, "hello there")
+			cs.PendingUploads = 1
+
+			tt.Key(tc.mods, ui.KeyEnter)
+			if len(*sent) != 0 {
+				t.Fatalf("nothing may send while uploads are pending, sent %q", *sent)
+			}
+			if got := draftValue(tt); got != "hello there" {
+				t.Fatalf("draft lost on blocked send: %q", got)
+			}
+			if !hasToast(st, "Attachments still uploading") {
+				t.Fatalf("expected uploading toast, got %+v", st.Toasts)
+			}
+
+			cs.PendingUploads = 0
+			tt.Key(tc.mods, ui.KeyEnter)
+			if len(*sent) != 1 || (*sent)[0] != "hello there" {
+				t.Fatalf("expected send once uploads finished, sent %q", *sent)
+			}
+			if got := draftValue(tt); got != "" {
+				t.Fatalf("draft should clear after send, got %q", got)
+			}
+		})
+	}
+}
+
+func TestComposerSendBlocksImagesForProviderWithoutImages(t *testing.T) {
+	st, cs, tt, sent := composerSubmitFixture(t, "enter")
+	cs.Attachments = []composerAttachment{
+		{ID: "a1", Filename: "shot.png", MimeType: "image/png"},
+		{ID: "a2", Filename: "notes.txt", MimeType: "text/plain"},
+	}
+	typeDraft(t, tt, "look")
+	// Attached under an image-capable provider, then switched away.
+	cs.ProviderID = "textonly"
+
+	tt.Key(0, ui.KeyEnter)
+	if len(*sent) != 0 {
+		t.Fatalf("images must not go to a provider without image support, sent %q", *sent)
+	}
+	if got := draftValue(tt); got != "look" || len(cs.Attachments) != 2 {
+		t.Fatalf("blocked send must keep draft and attachments: draft=%q attachments=%d", got, len(cs.Attachments))
+	}
+	if !hasToast(st, "TextOnly doesn't support image attachments") {
+		t.Fatalf("expected unsupported-image toast, got %+v", st.Toasts)
+	}
+
+	if err := tt.Click("Send"); err != nil {
+		t.Fatalf("click Send: %v", err)
+	}
+	if len(*sent) != 0 {
+		t.Fatalf("Send button must be blocked too, sent %q", *sent)
+	}
+
+	// Switching back to the image-capable provider allows the send.
+	cs.ProviderID = "vision"
+	tt.Key(0, ui.KeyEnter)
+	if len(*sent) != 1 || (*sent)[0] != "look" {
+		t.Fatalf("expected send after switching back, sent %q", *sent)
+	}
+}
+
+// hugePNGHeader returns a valid PNG signature and IHDR claiming the given
+// dimensions, with no image data: a few dozen bytes standing in for a small,
+// highly compressible file that would decode to gigabytes.
+func hugePNGHeader(w, h uint32) []byte {
+	var buf bytes.Buffer
+	buf.Write([]byte("\x89PNG\r\n\x1a\n"))
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr[0:], w)
+	binary.BigEndian.PutUint32(ihdr[4:], h)
+	ihdr[8], ihdr[9] = 8, 6 // 8-bit RGBA
+	chunk := append([]byte("IHDR"), ihdr...)
+	binary.Write(&buf, binary.BigEndian, uint32(len(ihdr)))
+	buf.Write(chunk)
+	binary.Write(&buf, binary.BigEndian, crc32.ChecksumIEEE(chunk))
+	return buf.Bytes()
+}
+
+func TestAttachmentThumbnailSkipsHugeDimensions(t *testing.T) {
+	huge := hugePNGHeader(30000, 30000)
+	if cfg, _, err := image.DecodeConfig(bytes.NewReader(huge)); err != nil || cfg.Width != 30000 {
+		t.Fatalf("test header must parse as a 30000px PNG: %+v %v", cfg, err)
+	}
+	if b := attachmentThumbnail("image/png", huge); b != nil {
+		t.Fatal("an image over the pixel budget must not be decoded for a thumbnail")
+	}
+
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	img.Set(1, 1, color.RGBA{R: 255, A: 255})
+	var small bytes.Buffer
+	if err := png.Encode(&small, img); err != nil {
+		t.Fatal(err)
+	}
+	if b := attachmentThumbnail("image/png", small.Bytes()); b == nil {
+		t.Fatal("a small image must still get a thumbnail")
+	}
+
+	// The budget applies to decodable images too, not only bad headers.
+	prev := attachmentThumbMaxPixels
+	defer func() { attachmentThumbMaxPixels = prev }()
+	attachmentThumbMaxPixels = 15
+	if b := attachmentThumbnail("image/png", small.Bytes()); b != nil {
+		t.Fatal("a 16-pixel image over a 15-pixel budget must not be decoded")
+	}
+}

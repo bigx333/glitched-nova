@@ -858,16 +858,30 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 		c.OnWindowShortcut(ui.Cmd, ui.KeyPeriod, opts.OnStop)
 	}
 
-	submitNow := func(raw string) {
+	// submitBlocked reports (and toasts) why the composer cannot send right
+	// now. Callers check it before clearing the text field so a blocked send
+	// keeps the draft and attachments.
+	submitBlocked := func() bool {
 		if opts.Disabled {
-			return
+			return true
 		}
 		if composerUploadsPending(cs) {
 			if st != nil {
 				st.PushToast(state.ToastInfo, "Attachments still uploading", "Your message will be ready to send when they finish.")
 			}
-			return
+			return true
 		}
+		if slices.ContainsFunc(cs.Attachments, func(a composerAttachment) bool { return isImageMIME(a.MimeType) }) {
+			if reason := composerImagesUnsupported(st, cs, opts.ThreadID); reason != "" {
+				if st != nil {
+					st.PushToast(state.ToastWarning, "Remove images to send", reason)
+				}
+				return true
+			}
+		}
+		return false
+	}
+	send := func(raw string) {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" && len(cs.Attachments) == 0 {
 			return
@@ -886,6 +900,12 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 			cs.Draft = ""
 			cs.Attachments = nil
 		}
+	}
+	submitNow := func(raw string) {
+		if submitBlocked() {
+			return
+		}
+		send(raw)
 	}
 
 	outer := ui.Column(c.Key(opts.KeyPrefix+"-composer-outer")).
@@ -1100,11 +1120,14 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 					}
 					if cmdEnterMode {
 						if k.Mods&ui.Cmd != 0 {
+							if submitBlocked() {
+								return true
+							}
 							text := k.Text()
 							if !opts.KeepDraftOnSubmit {
 								k.SetText("")
 							}
-							submitNow(text)
+							send(text)
 							return true
 						}
 						return false
@@ -1115,10 +1138,13 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 						if strings.TrimSpace(text) == "" && len(cs.Attachments) == 0 {
 							return true
 						}
+						if submitBlocked() {
+							return true
+						}
 						if !opts.KeepDraftOnSubmit {
 							k.SetText("")
 						}
-						submitNow(text)
+						send(text)
 						return true
 					}
 					return false
