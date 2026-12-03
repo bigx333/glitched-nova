@@ -1,0 +1,794 @@
+package panes_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+type diffReviewMockBackend struct {
+	state.BaseBackend
+	mu sync.Mutex
+
+	sentMessages []protocol.MessageSendParams
+	commitCalls  []protocol.GitCommitParams
+	pushCalls    []protocol.GitPushParams
+	prCalls      []protocol.PRCreateParams
+	diffCalls    []protocol.GitDiffParams
+
+	commitSHA string
+	commitErr error
+	pushErr   error
+	pushGate  chan struct{}
+	pushStart chan struct{}
+	prErr     error
+	prResult  protocol.PullRequest
+	diffFiles []protocol.DiffFile
+}
+
+func (b *diffReviewMockBackend) SendMessage(_ context.Context, params protocol.MessageSendParams) (protocol.MessageSendResult, error) {
+	b.mu.Lock()
+	b.sentMessages = append(b.sentMessages, params)
+	b.mu.Unlock()
+	return protocol.MessageSendResult{
+		Message: &protocol.Message{
+			ID:       "msg-1",
+			ThreadID: params.ThreadID,
+			Role:     protocol.RoleUser,
+			Text:     params.Text,
+		},
+	}, nil
+}
+
+func (b *diffReviewMockBackend) Call(_ context.Context, method string, params any, result any) error {
+	switch method {
+	case protocol.MethodGitCommit:
+		b.mu.Lock()
+		p, _ := params.(protocol.GitCommitParams)
+		b.commitCalls = append(b.commitCalls, p)
+		err := b.commitErr
+		sha := b.commitSHA
+		b.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		if res, ok := result.(*protocol.GitCommitResult); ok {
+			res.SHA = sha
+		}
+		return nil
+
+	case protocol.MethodGitPush:
+		b.mu.Lock()
+		p, _ := params.(protocol.GitPushParams)
+		b.pushCalls = append(b.pushCalls, p)
+		gate := b.pushGate
+		started := b.pushStart
+		err := b.pushErr
+		b.mu.Unlock()
+		if started != nil {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+		}
+		if gate != nil {
+			<-gate
+		}
+		if err != nil {
+			return err
+		}
+		if res, ok := result.(*protocol.OKResult); ok {
+			res.OK = true
+		}
+		return nil
+
+	case protocol.MethodPRCreate:
+		b.mu.Lock()
+		p, _ := params.(protocol.PRCreateParams)
+		b.prCalls = append(b.prCalls, p)
+		err := b.prErr
+		pr := b.prResult
+		b.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		if res, ok := result.(*protocol.PullRequest); ok {
+			*res = pr
+		}
+		return nil
+
+	case protocol.MethodGitDiff:
+		b.mu.Lock()
+		p, _ := params.(protocol.GitDiffParams)
+		b.diffCalls = append(b.diffCalls, p)
+		files := append([]protocol.DiffFile(nil), b.diffFiles...)
+		b.mu.Unlock()
+		if res, ok := result.(*protocol.GitDiffResult); ok {
+			res.Scope = p.Scope
+			res.Files = files
+		}
+		return nil
+
+	case protocol.MethodGitTurns:
+		if res, ok := result.(*protocol.GitTurnsResult); ok {
+			res.Turns = nil
+		}
+		return nil
+
+	default:
+		return state.ErrBackendUnavailable
+	}
+}
+
+func (b *diffReviewMockBackend) snapshotSent() []protocol.MessageSendParams {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]protocol.MessageSendParams(nil), b.sentMessages...)
+}
+
+func (b *diffReviewMockBackend) snapshotCommits() []protocol.GitCommitParams {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]protocol.GitCommitParams(nil), b.commitCalls...)
+}
+
+func (b *diffReviewMockBackend) snapshotPushes() []protocol.GitPushParams {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]protocol.GitPushParams(nil), b.pushCalls...)
+}
+
+func (b *diffReviewMockBackend) snapshotPRs() []protocol.PRCreateParams {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]protocol.PRCreateParams(nil), b.prCalls...)
+}
+
+func (b *diffReviewMockBackend) snapshotDiffs() []protocol.GitDiffParams {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]protocol.GitDiffParams(nil), b.diffCalls...)
+}
+
+func waitUntil(t *testing.T, tt *ui.Tester, desc string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", desc)
+}
+
+func sampleTwoFilePatch() string {
+	return strings.Join([]string{
+		"diff --git a/internal/app/greeter.go b/internal/app/greeter.go",
+		"--- a/internal/app/greeter.go",
+		"+++ b/internal/app/greeter.go",
+		"@@ -1,5 +1,6 @@ package app",
+		" package app",
+		" ",
+		" func Greet(name string) string {",
+		"-	return \"hi \" + name",
+		"+	if name == \"\" { name = \"world\" }",
+		"+	return \"hello \" + name",
+		" }",
+		"diff --git a/internal/app/helper.go b/internal/app/helper.go",
+		"--- a/internal/app/helper.go",
+		"+++ b/internal/app/helper.go",
+		"@@ -1,3 +1,4 @@ package app",
+		" package app",
+		" ",
+		"-func Clean(s string) string { return s }",
+		"+func Clean(s string) string {",
+		"+	return s",
+		"+}",
+		"",
+	}, "\n")
+}
+
+func TestDiffBatchReviewQueueRemoveAndSend(t *testing.T) {
+	bk := &diffReviewMockBackend{}
+	st := state.NewAppState(bk)
+	tid := "thread-review-1"
+	st.Threads = []protocol.Thread{
+		{ID: tid, Title: "Review thread", WorktreePath: "/workspace/nova", Branch: "feat/review"},
+	}
+
+	mgr := panes.NewManager()
+	defer mgr.Close()
+
+	diffTab := state.PaneTab{ID: "tab-diffs", Kind: state.PaneDiffs, Title: "Diffs", Closable: true}
+	if err := mgr.SetDiffPatch(tid, diffTab.ID, sampleTwoFilePatch()); err != nil {
+		t.Fatalf("SetDiffPatch failed: %v", err)
+	}
+
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, diffTab, "side", true)
+	}
+	tt := ui.NewTester(view, 1200, 760)
+
+	// 1. Queue comment #1 on greeter.go lines 3-5 (0-based 2..4 -> L3-5)
+	mgr.StartDiffComment(tid, diffTab.ID, "internal/app/greeter.go", editor.DiffLineRange{
+		Side:  editor.DiffNew,
+		Start: 2,
+		End:   4,
+	})
+	tt.Frame()
+	if !tt.HasText("Comment on internal/app/greeter.go:3-5") {
+		t.Fatalf("expected multi-line draft header; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Review comment"); err != nil {
+		t.Fatalf("click review input failed: %v", err)
+	}
+	tt.Type("Handle empty name before greeting.")
+	if err := tt.Click("Queue"); err != nil {
+		t.Fatalf("click Queue failed: %v", err)
+	}
+
+	// Verify agent was NOT woken yet and inline Queued annotation + strip appeared
+	if got := bk.snapshotSent(); len(got) != 0 {
+		t.Fatalf("expected 0 SendMessage calls after Queue, got %+v", got)
+	}
+	if !tt.HasText("Queued") || !tt.HasText("L3-5") || !tt.HasText("Send Review (1)") {
+		t.Fatalf("expected inline Queued badge, L3-5, and Send Review (1); texts=%q", tt.Texts())
+	}
+
+	// 2. Queue comment #2 on helper.go line 2 (0-based 1..1 -> L2)
+	mgr.StartDiffComment(tid, diffTab.ID, "internal/app/helper.go", editor.DiffLineRange{
+		Side:  editor.DiffNew,
+		Start: 1,
+		End:   1,
+	})
+	tt.Frame()
+	if err := tt.Click("Review comment"); err != nil {
+		t.Fatalf("click review input on helper.go failed: %v", err)
+	}
+	tt.Type("Use strings.TrimSpace here.")
+	if err := tt.Click("Queue"); err != nil {
+		t.Fatalf("click Queue #2 failed: %v", err)
+	}
+
+	if got := bk.snapshotSent(); len(got) != 0 {
+		t.Fatalf("expected still 0 SendMessage calls after 2nd Queue, got %+v", got)
+	}
+	if !tt.HasText("Queued") || !tt.HasText("L2") || !tt.HasText("Send Review (2)") {
+		t.Fatalf("expected Queued badge, L2, and Send Review (2); texts=%q", tt.Texts())
+	}
+
+	// Verify both Light & Dark render cleanly with queued strip + inline annotation
+	assertValidRGBA(t, tt.Image())
+	tt.SetDark(true)
+	tt.Frame()
+	assertValidRGBA(t, tt.Image())
+	tt.SetDark(false)
+	tt.Frame()
+
+	// 3. Remove the queued comment on helper.go (L2)
+	if err := tt.Click("Remove queued comment L2"); err != nil {
+		t.Fatalf("click remove queued comment failed: %v", err)
+	}
+	if !tt.HasText("Send Review (1)") {
+		t.Fatalf("expected Send Review (1) after removing one queued comment; texts=%q", tt.Texts())
+	}
+	if tt.HasText("Use strings.TrimSpace here.") {
+		t.Fatalf("expected removed comment body gone; texts=%q", tt.Texts())
+	}
+
+	// 4. Click "Send Review (1)" -> sends 1 formatted message via SendMessage
+	if err := tt.Click("Send Review (1)"); err != nil {
+		t.Fatalf("click Send Review (1) failed: %v", err)
+	}
+	waitUntil(t, tt, "SendMessage for batch review", func() bool {
+		return len(bk.snapshotSent()) == 1
+	})
+	sent := bk.snapshotSent()[0]
+	if sent.ThreadID != tid {
+		t.Fatalf("expected threadID %q, got %q", tid, sent.ThreadID)
+	}
+	if !strings.Contains(sent.Text, "`internal/app/greeter.go:3-5`") || !strings.Contains(sent.Text, "- Handle empty name before greeting.") {
+		t.Fatalf("unexpected formatted batch review message:\n%s", sent.Text)
+	}
+	if strings.Contains(sent.Text, "helper.go") {
+		t.Fatalf("removed comment should not be included in sent review:\n%s", sent.Text)
+	}
+
+	// Verify strip disappeared and "Review sent" toast was pushed
+	if tt.HasText("Send Review (") {
+		t.Fatalf("expected review strip cleared after sending; texts=%q", tt.Texts())
+	}
+	foundToast := false
+	for _, toast := range st.Toasts {
+		if toast.Kind == state.ToastSuccess && toast.Title == "Review sent" && strings.Contains(toast.Body, "1 inline comment") {
+			foundToast = true
+			break
+		}
+	}
+	if !foundToast {
+		t.Fatalf("expected 'Review sent' success toast, got %+v", st.Toasts)
+	}
+
+	// Switch back to greeter.go and confirm comment moved to postedComments (no longer Queued)
+	if err := tt.Click("greeter.go"); err != nil {
+		t.Fatalf("click greeter.go in sidebar failed: %v", err)
+	}
+	if tt.HasText("Queued") {
+		t.Fatalf("expected no Queued badge after sending; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Handle empty name before greeting.") || !tt.HasText("L3-5") {
+		t.Fatalf("expected posted comment annotation with L3-5; texts=%q", tt.Texts())
+	}
+
+	// 5. Queue a comment and verify Clear drops it without waking agent
+	mgr.StartDiffComment(tid, diffTab.ID, "internal/app/greeter.go", editor.DiffLineRange{Side: editor.DiffNew, Start: 0, End: 0})
+	tt.Frame()
+	if err := tt.Click("Review comment"); err != nil {
+		t.Fatalf("click review input failed: %v", err)
+	}
+	tt.Type("Temp note 1")
+	if err := tt.Click("Queue"); err != nil {
+		t.Fatalf("click Queue failed: %v", err)
+	}
+	if err := tt.Click("Clear"); err != nil {
+		t.Fatalf("click Clear failed: %v", err)
+	}
+	if tt.HasText("Send Review (") || len(bk.snapshotSent()) != 1 {
+		t.Fatalf("expected Clear to empty queue without sending; sent=%d texts=%q", len(bk.snapshotSent()), tt.Texts())
+	}
+
+	// 6. Queue 2 comments across 2 files and click "Send Review (2)" to verify grouped markdown format
+	mgr.StartDiffComment(tid, diffTab.ID, "internal/app/greeter.go", editor.DiffLineRange{Side: editor.DiffNew, Start: 3, End: 4})
+	tt.Frame()
+	if err := tt.Click("Review comment"); err != nil {
+		t.Fatalf("click review input failed: %v", err)
+	}
+	tt.Type("Avoid duplicating hello prefix.")
+	if err := tt.Click("Queue"); err != nil {
+		t.Fatalf("click Queue failed: %v", err)
+	}
+
+	mgr.StartDiffComment(tid, diffTab.ID, "internal/app/helper.go", editor.DiffLineRange{Side: editor.DiffNew, Start: 2, End: 2})
+	tt.Frame()
+	if err := tt.Click("Review comment"); err != nil {
+		t.Fatalf("click review input failed: %v", err)
+	}
+	tt.Type("Trim whitespace before returning.")
+	if err := tt.Click("Queue"); err != nil {
+		t.Fatalf("click Queue failed: %v", err)
+	}
+	if err := tt.Click("Send Review (2)"); err != nil {
+		t.Fatalf("click Send Review (2) failed: %v", err)
+	}
+	waitUntil(t, tt, "SendMessage for 2-comment batch review", func() bool {
+		return len(bk.snapshotSent()) == 2
+	})
+	batchMsg := bk.snapshotSent()[1].Text
+	for _, want := range []string{
+		"`internal/app/greeter.go:4-5`",
+		"- Avoid duplicating hello prefix.",
+		"`internal/app/helper.go:3`",
+		"- Trim whitespace before returning.",
+	} {
+		if !strings.Contains(batchMsg, want) {
+			t.Fatalf("expected %q in batch review message:\n%s", want, batchMsg)
+		}
+	}
+	foundBatchToast := false
+	for _, toast := range st.Toasts {
+		if toast.Kind == state.ToastSuccess && toast.Title == "Review sent" && strings.Contains(toast.Body, "2 inline comments sent to agent") {
+			foundBatchToast = true
+			break
+		}
+	}
+	if !foundBatchToast {
+		t.Fatalf("expected '2 inline comments sent to agent' toast, got %+v", st.Toasts)
+	}
+}
+
+func TestDiffImmediateSendReviewCommentStillWorks(t *testing.T) {
+	bk := &diffReviewMockBackend{}
+	st := state.NewAppState(bk)
+	tid := "thread-immediate"
+	mgr := panes.NewManager()
+	defer mgr.Close()
+
+	diffTab := state.PaneTab{ID: "tab-diffs", Kind: state.PaneDiffs, Title: "Diffs", Closable: true}
+	if err := mgr.SetDiffPatch(tid, diffTab.ID, sampleTwoFilePatch()); err != nil {
+		t.Fatalf("SetDiffPatch failed: %v", err)
+	}
+
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, diffTab, "side", true)
+	}
+	tt := ui.NewTester(view, 1200, 760)
+
+	if err := tt.Click("Comment"); err != nil {
+		t.Fatalf("click Comment failed: %v", err)
+	}
+	if err := tt.Click("Review comment"); err != nil {
+		t.Fatalf("click review input failed: %v", err)
+	}
+	tt.Type("Please add a doc comment here.")
+	if err := tt.Click("Send"); err != nil {
+		t.Fatalf("click Send failed: %v", err)
+	}
+
+	waitUntil(t, tt, "immediate SendMessage", func() bool {
+		return len(bk.snapshotSent()) == 1
+	})
+	sent := bk.snapshotSent()[0]
+	if !strings.Contains(sent.Text, "Review comment on `internal/app/greeter.go:1`:") || !strings.Contains(sent.Text, "Please add a doc comment here.") {
+		t.Fatalf("unexpected immediate review comment:\n%s", sent.Text)
+	}
+	if tt.HasText("Send Review (") || tt.HasText("Queued") {
+		t.Fatalf("expected immediate Send not to queue comment; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Please add a doc comment here.") {
+		t.Fatalf("expected posted annotation rendered; texts=%q", tt.Texts())
+	}
+}
+
+func TestDiffGitCommitAndCommitAndPush(t *testing.T) {
+	bk := &diffReviewMockBackend{
+		commitSHA: "a1b2c3d4e5f67890",
+		diffFiles: nil, // clean working tree after commit
+	}
+	st := state.NewAppState(bk)
+	tid := "thread-git-commit"
+	st.Projects = []protocol.Project{
+		{ID: "proj-1", HostID: "host-vps-1", Name: "Nova", RootPath: "/srv/repos/nova", DefaultBranch: "main"},
+	}
+	st.Threads = []protocol.Thread{
+		{
+			ID:           tid,
+			ProjectID:    "proj-1",
+			HostID:       "host-vps-1",
+			Title:        "Add diff review bar",
+			WorktreePath: "/srv/repos/nova-wt",
+			Branch:       "feat/diff-review",
+		},
+	}
+
+	mgr := panes.NewManager()
+	defer mgr.Close()
+
+	diffTab := state.PaneTab{ID: "tab-diffs", Kind: state.PaneDiffs, Title: "Diffs", Closable: true}
+	if err := mgr.SetDiffPatch(tid, diffTab.ID, sampleTwoFilePatch()); err != nil {
+		t.Fatalf("SetDiffPatch failed: %v", err)
+	}
+
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, diffTab, "side", true)
+	}
+	tt := ui.NewTester(view, 1200, 760)
+
+	// 1. Open inline Commit strip, enter message, click Submit commit ("Commit")
+	if err := tt.Click("Commit"); err != nil {
+		t.Fatalf("click Commit toolbar button failed: %v", err)
+	}
+	if !tt.HasText("Commit & Push") {
+		t.Fatalf("expected inline Commit strip open; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Commit message"); err != nil {
+		t.Fatalf("click Commit message input failed: %v", err)
+	}
+	tt.Type("feat: add diff review bar")
+	if err := tt.Click("Submit commit"); err != nil {
+		t.Fatalf("click Submit commit failed: %v", err)
+	}
+
+	waitUntil(t, tt, "git.commit and diff refresh", func() bool {
+		return len(bk.snapshotCommits()) == 1 && len(bk.snapshotDiffs()) >= 1 && tt.HasText("No changes")
+	})
+
+	cp := bk.snapshotCommits()[0]
+	if cp.HostID != "host-vps-1" || cp.WorktreePath != "/srv/repos/nova-wt" || cp.ThreadID != tid || cp.Message != "feat: add diff review bar" || len(cp.Paths) != 0 {
+		t.Fatalf("unexpected GitCommitParams: %+v", cp)
+	}
+	if len(bk.snapshotPushes()) != 0 {
+		t.Fatalf("expected 0 git.push calls on Commit-only, got %+v", bk.snapshotPushes())
+	}
+	if tt.HasText("Commit & Push") {
+		t.Fatalf("expected Commit strip closed after success; texts=%q", tt.Texts())
+	}
+
+	foundCommitToast := false
+	for _, toast := range st.Toasts {
+		if toast.Kind == state.ToastSuccess && toast.Title == "Committed" && strings.Contains(toast.Body, "a1b2c3d") {
+			foundCommitToast = true
+			break
+		}
+	}
+	if !foundCommitToast {
+		t.Fatalf("expected 'Committed' toast with short SHA a1b2c3d, got %+v", st.Toasts)
+	}
+
+	// Verify Push and Open PR stay usable even when working tree diff is empty!
+	if !tt.HasText("No changes") || !tt.HasText("Push") || !tt.HasText("Open PR") {
+		t.Fatalf("expected Push and Open PR usable on empty diff; texts=%q", tt.Texts())
+	}
+
+	// 2. Re-seed diff and test "Commit & Push"
+	if err := mgr.SetDiffPatch(tid, diffTab.ID, sampleTwoFilePatch()); err != nil {
+		t.Fatalf("SetDiffPatch failed: %v", err)
+	}
+	bk.mu.Lock()
+	bk.commitSHA = "deadbeef123456"
+	bk.mu.Unlock()
+	tt.Frame()
+
+	if err := tt.Click("Commit"); err != nil {
+		t.Fatalf("click Commit toolbar button #2 failed: %v", err)
+	}
+	if err := tt.Click("Commit message"); err != nil {
+		t.Fatalf("click Commit message input #2 failed: %v", err)
+	}
+	tt.Type("fix: polish git bar")
+	if err := tt.Click("Commit & Push"); err != nil {
+		t.Fatalf("click Commit & Push failed: %v", err)
+	}
+
+	waitUntil(t, tt, "git.commit + git.push + diff refresh", func() bool {
+		return len(bk.snapshotCommits()) == 2 && len(bk.snapshotPushes()) == 1 && len(bk.snapshotDiffs()) >= 2
+	})
+	pp := bk.snapshotPushes()[0]
+	if pp.HostID != "host-vps-1" || pp.WorktreePath != "/srv/repos/nova-wt" || pp.ThreadID != tid || pp.Branch != "feat/diff-review" || !pp.SetUpstream {
+		t.Fatalf("unexpected GitPushParams: %+v", pp)
+	}
+	foundCPToast := false
+	for _, toast := range st.Toasts {
+		if toast.Kind == state.ToastSuccess && toast.Title == "Committed & pushed" && strings.Contains(toast.Body, "deadbee") {
+			foundCPToast = true
+			break
+		}
+	}
+	if !foundCPToast {
+		t.Fatalf("expected 'Committed & pushed' toast with short SHA deadbee, got %+v", st.Toasts)
+	}
+}
+
+func TestDiffGitPushBusyAndError(t *testing.T) {
+	gate := make(chan struct{})
+	started := make(chan struct{}, 1)
+	bk := &diffReviewMockBackend{
+		pushGate:  gate,
+		pushStart: started,
+	}
+	st := state.NewAppState(bk)
+	tid := "thread-git-push"
+	st.Threads = []protocol.Thread{
+		{ID: tid, WorktreePath: "/workspace/demo", Branch: "feat/push-test"},
+	}
+
+	mgr := panes.NewManager()
+	defer mgr.Close()
+
+	diffTab := state.PaneTab{ID: "tab-diffs", Kind: state.PaneDiffs, Title: "Diffs", Closable: true}
+	// Intentionally leave diff files empty (post-commit state)
+	mgr.SetDiffFiles(tid, diffTab.ID, nil, nil)
+
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, diffTab, "side", true)
+	}
+	tt := ui.NewTester(view, 1200, 760)
+
+	// 1. Click Push -> enters busy "Pushing…" state
+	if err := tt.Click("Push"); err != nil {
+		t.Fatalf("click Push failed: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for git.push to start")
+	}
+	tt.Frame()
+	if !tt.HasText("Pushing…") {
+		t.Fatalf("expected 'Pushing…' label while push is in flight; texts=%q", tt.Texts())
+	}
+
+	// Release push gate -> success toast
+	close(gate)
+	waitUntil(t, tt, "push completion", func() bool {
+		return tt.HasText("Push") && !tt.HasText("Pushing…")
+	})
+	pushes := bk.snapshotPushes()
+	if len(pushes) != 1 || pushes[0].WorktreePath != "/workspace/demo" || pushes[0].Branch != "feat/push-test" || !pushes[0].SetUpstream {
+		t.Fatalf("unexpected GitPushParams: %+v", pushes)
+	}
+	foundPushToast := false
+	for _, toast := range st.Toasts {
+		if toast.Kind == state.ToastSuccess && toast.Title == "Pushed" && strings.Contains(toast.Body, "feat/push-test") {
+			foundPushToast = true
+			break
+		}
+	}
+	if !foundPushToast {
+		t.Fatalf("expected 'Pushed' success toast, got %+v", st.Toasts)
+	}
+
+	// 2. Push failure surfaces inline error and ToastError
+	bk.mu.Lock()
+	bk.pushGate = nil
+	bk.pushStart = nil
+	bk.pushErr = errors.New("rejected: non-fast-forward")
+	bk.mu.Unlock()
+
+	if err := tt.Click("Push"); err != nil {
+		t.Fatalf("click Push #2 failed: %v", err)
+	}
+	waitUntil(t, tt, "push error surfaced", func() bool {
+		return tt.HasText("rejected: non-fast-forward")
+	})
+	foundErrToast := false
+	for _, toast := range st.Toasts {
+		if toast.Kind == state.ToastError && toast.Title == "Push failed" && strings.Contains(toast.Body, "non-fast-forward") {
+			foundErrToast = true
+			break
+		}
+	}
+	if !foundErrToast {
+		t.Fatalf("expected 'Push failed' error toast, got %+v", st.Toasts)
+	}
+}
+
+func TestDiffOpenPRPrefillDraftCreateAndError(t *testing.T) {
+	bk := &diffReviewMockBackend{
+		prResult: protocol.PullRequest{
+			ID:         "org/nova#42",
+			Number:     42,
+			Title:      "Add diff review bar",
+			State:      protocol.PullStateDraft,
+			Draft:      true,
+			URL:        "https://github.com/org/nova/pull/42",
+			HeadBranch: "feat/diff-review",
+			BaseBranch: "main",
+		},
+	}
+	st := state.NewAppState(bk)
+	tid := "thread-pr-1"
+	st.Projects = []protocol.Project{
+		{ID: "proj-1", Name: "Nova", RootPath: "/workspace/nova", DefaultBranch: "main"},
+	}
+	st.Threads = []protocol.Thread{
+		{
+			ID:           tid,
+			ProjectID:    "proj-1",
+			Title:        "Add diff review bar",
+			WorktreePath: "/workspace/nova-wt",
+			Branch:       "feat/diff-review",
+		},
+	}
+
+	mgr := panes.NewManager()
+	defer mgr.Close()
+
+	diffTab := state.PaneTab{ID: "tab-diffs", Kind: state.PaneDiffs, Title: "Diffs", Closable: true}
+	// Empty uncommitted diff (right after commit & push)
+	mgr.SetDiffFiles(tid, diffTab.ID, nil, nil)
+
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, diffTab, "side", true)
+	}
+	tt := ui.NewTester(view, 1200, 760)
+
+	// Open Commit first, then click Open PR -> mutually exclusive switch to PR strip
+	if err := tt.Click("Commit"); err != nil {
+		t.Fatalf("click Commit failed: %v", err)
+	}
+	if !tt.HasText("Commit & Push") {
+		t.Fatalf("expected Commit strip open; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Open PR"); err != nil {
+		t.Fatalf("click Open PR failed: %v", err)
+	}
+	if tt.HasText("Commit & Push") {
+		t.Fatalf("expected Commit strip closed when Open PR opens; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Create PR") || !tt.HasText("Draft") || !tt.HasText("PR title") {
+		t.Fatalf("expected Open PR strip controls; texts=%q", tt.Texts())
+	}
+
+	// Render Open PR strip in both Light & Dark modes
+	assertValidRGBA(t, tt.Image())
+	tt.SetDark(true)
+	tt.Frame()
+	assertValidRGBA(t, tt.Image())
+	tt.SetDark(false)
+	tt.Frame()
+
+	// Fill optional description and toggle Draft (leaving auto-seeded PR title untouched!)
+	if err := tt.Click("PR description"); err != nil {
+		t.Fatalf("click PR description failed: %v", err)
+	}
+	tt.Type("Batch inline comments and quick git bar.")
+	if err := tt.Click("Draft"); err != nil {
+		t.Fatalf("click Draft checkbox failed: %v", err)
+	}
+	if err := tt.Click("Create PR"); err != nil {
+		t.Fatalf("click Create PR failed: %v", err)
+	}
+
+	waitUntil(t, tt, "pr.create completion", func() bool {
+		return len(bk.snapshotPRs()) == 1 && !tt.HasText("Create PR")
+	})
+
+	prp := bk.snapshotPRs()[0]
+	if prp.RepoPath != "/workspace/nova-wt" ||
+		prp.Title != "Add diff review bar" ||
+		prp.Body != "Batch inline comments and quick git bar." ||
+		prp.BaseBranch != "main" ||
+		prp.HeadBranch != "feat/diff-review" ||
+		!prp.Draft ||
+		prp.ThreadID != tid {
+		t.Fatalf("unexpected PRCreateParams: %+v", prp)
+	}
+
+	foundPRToast := false
+	for _, toast := range st.Toasts {
+		if toast.Kind == state.ToastSuccess &&
+			toast.Title == "PR #42 created" &&
+			strings.Contains(toast.Body, "https://github.com/org/nova/pull/42") {
+			foundPRToast = true
+			break
+		}
+	}
+	if !foundPRToast {
+		t.Fatalf("expected 'PR #42 created' success toast with URL, got %+v", st.Toasts)
+	}
+	if len(st.Pulls) != 1 || st.Pulls[0].ID != "org/nova#42" {
+		t.Fatalf("expected created PR appended to st.Pulls, got %+v", st.Pulls)
+	}
+
+	// Verify fallback to branch name when thread title is empty + inline error on failure
+	st.Threads[0].Title = ""
+	st.Threads[0].Branch = "feat/fallback-branch"
+	bk.mu.Lock()
+	bk.prErr = errors.New("gh: authentication required")
+	bk.mu.Unlock()
+
+	if err := tt.Click("Open PR"); err != nil {
+		t.Fatalf("click Open PR #2 failed: %v", err)
+	}
+	if err := tt.Click("Create PR"); err != nil {
+		t.Fatalf("click Create PR #2 failed: %v", err)
+	}
+	waitUntil(t, tt, "pr.create error surfaced", func() bool {
+		return len(bk.snapshotPRs()) == 2 && tt.HasText("gh: authentication required")
+	})
+	prp2 := bk.snapshotPRs()[1]
+	if prp2.Title != "feat/fallback-branch" {
+		t.Fatalf("expected PR title pre-filled from branch name, got %q", prp2.Title)
+	}
+	if !tt.HasText("Create PR") {
+		t.Fatalf("expected PR strip to remain open on error so user can retry; texts=%q", tt.Texts())
+	}
+	foundPRErrToast := false
+	for _, toast := range st.Toasts {
+		if toast.Kind == state.ToastError && toast.Title == "Create PR failed" && strings.Contains(toast.Body, "authentication required") {
+			foundPRErrToast = true
+			break
+		}
+	}
+	if !foundPRErrToast {
+		t.Fatalf("expected 'Create PR failed' error toast, got %+v", st.Toasts)
+	}
+}
