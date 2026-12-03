@@ -45,6 +45,50 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 	})
 }
 
+func ensurePromptSuggestion(st *state.AppState, s *Shell, threadID string, th *protocol.Thread, isWorking bool) {
+	if st == nil || st.Backend == nil || s == nil || threadID == "" || state.IsPendingLaunchID(threadID) {
+		return
+	}
+	if !st.Preferences.PromptSuggestionsEnabled() {
+		return
+	}
+	if isWorking || th == nil || th.Archived {
+		return
+	}
+	s.ensureMaps()
+	if s.PromptSuggestionLoaded[threadID] || s.PromptSuggestionLoading[threadID] {
+		return
+	}
+	if existing, ok := st.PromptSuggestions[threadID]; ok && strings.TrimSpace(existing.Text) != "" {
+		s.PromptSuggestionLoaded[threadID] = true
+		return
+	}
+	s.PromptSuggestionLoading[threadID] = true
+	var res protocol.ThreadPromptSuggestionResult
+	runBackend(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodThreadPromptSuggestion, protocol.IDParams{ID: threadID}, &res)
+	}, func(err error) {
+		s.PromptSuggestionLoading[threadID] = false
+		s.PromptSuggestionLoaded[threadID] = true
+		if err != nil {
+			if errors.Is(err, state.ErrBackendUnavailable) {
+				return
+			}
+			return
+		}
+		if res.Suggestion == nil || strings.TrimSpace(res.Suggestion.Text) == "" {
+			return
+		}
+		if curTh, ok := st.FindThread(threadID); !ok || curTh.Archived || curTh.Status == protocol.ThreadStatusWorking || curTh.ActiveRunID != "" {
+			return
+		}
+		if curSug, exists := st.PromptSuggestions[threadID]; exists && strings.TrimSpace(curSug.Text) != "" {
+			return
+		}
+		st.SetPromptSuggestion(threadID, res.Suggestion)
+	})
+}
+
 func renderChatView(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, threadID string, bottomBarVisible bool) {
 	if threadID != "" {
 		ensureThreadMessages(st, s, threadID, false)
@@ -59,6 +103,9 @@ func renderChatView(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette
 
 	pl := st.PendingLaunch(threadID)
 	isWorking := th != nil && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
+	if threadID != "" && pl == nil {
+		ensurePromptSuggestion(st, s, threadID, th, isWorking)
+	}
 	msgs := st.MessagesFor(threadID)
 	items := st.TurnItemsFor(threadID)
 	pendingReqs := st.PendingRequestsFor(threadID)
@@ -1717,6 +1764,13 @@ func renderTouchComposer(
 		Gap(6).
 		Shrink(0).
 		Children(func() {
+			// 1-tap ghost prompt suggestion pill directly above the composer input card.
+			if threadID != "" && !isPending && !isWorking && !s.Sending && strings.TrimSpace(s.DraftText) == "" {
+				if suggestedText, _, ok := st.ActivePromptSuggestion(threadID); ok {
+					renderMobilePromptSuggestionPill(c, st, s, p, threadID, suggestedText)
+				}
+			}
+
 			// Floating Radius(20) frosted card with Glitched WorkingGlow.
 			card := ui.Column(c.Key("mobile-composer-card")).
 				FillWidth().
@@ -1913,6 +1967,66 @@ func renderTouchComposer(
 					ui.Text(c, "Change ›").FontSize(12).FontWeight(500).TextColor(p.TextMuted).SingleLine()
 				})
 		})
+}
+
+func renderMobilePromptSuggestionPill(
+	c *ui.Context,
+	st *state.AppState,
+	s *Shell,
+	p theme.Palette,
+	threadID string,
+	suggestedText string,
+) {
+	pill := ui.Row(c.Key("mobile-prompt-suggestion-" + threadID)).
+		FillWidth().
+		MinHeight(44).
+		Radius(16).
+		AlignItems(ui.Center).
+		Shrink(0)
+	theme.Frosted(c, pill, p)
+	pill.Border(1, p.Accent.Alpha(0.32))
+
+	pill.Children(func() {
+		ui.Row(c.Key("mobile-prompt-suggestion-accept-"+threadID)).
+			Grow(1).
+			Basis(0).
+			MinHeight(44).
+			Padding(8, 6, 8, 12).
+			Gap(8).
+			AlignItems(ui.Center).
+			Role(ui.RoleButton).
+			Label("Use suggested prompt: " + suggestedText).
+			OnClick(func() {
+				mygo.Haptics.Selection()
+				s.DraftText = suggestedText
+				s.ComposerHandle.Focus(c)
+			}).
+			Children(func() {
+				theme.Icon(c, "sparkles", 14, p.AccentInk).Shrink(0)
+				ui.Column(c).Grow(1).Basis(0).Children(func() {
+					ui.Text(c, suggestedText).
+						FontSize(13.5).
+						FontWeight(500).
+						TextColor(p.Text).
+						MaxLines(2)
+				})
+			})
+
+		ui.Row(c.Key("mobile-prompt-suggestion-dismiss-"+threadID)).
+			Size(44, 44).
+			Center().
+			Radius(16).
+			Shrink(0).
+			Role(ui.RoleButton).
+			Label("Dismiss suggested prompt").
+			OnClick(func() {
+				mygo.Haptics.Selection()
+				st.DismissPromptSuggestion(threadID)
+			}).
+			Children(func() {
+				theme.Icon(c, "xmark", 12, p.TextMuted)
+			})
+	})
 }
 
 type mobileThreadLaunchSnapshot struct {

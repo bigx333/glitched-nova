@@ -48,6 +48,8 @@ type mockMobileBackend struct {
 	inspectDirFunc   func(p protocol.ProjectInspectDirParams) (protocol.ProjectInspectDirResult, error)
 	findCheckouts    []protocol.CheckoutInfo
 	cloneFunc        func(p protocol.ProjectCloneParams) (protocol.ProjectCloneResult, error)
+	promptSuggestions map[string]*protocol.PromptSuggestionDelta
+	promptSugErr      error
 }
 
 type rpcCallRecord struct {
@@ -190,6 +192,16 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 				DefaultBranch: nonEmpty(p.Branch, "main"),
 			},
 		}, result)
+	case protocol.MethodThreadPromptSuggestion:
+		if m.promptSugErr != nil {
+			return m.promptSugErr
+		}
+		p, _ := params.(protocol.IDParams)
+		var sug *protocol.PromptSuggestionDelta
+		if m.promptSuggestions != nil {
+			sug = m.promptSuggestions[p.ID]
+		}
+		return copyJSON(protocol.ThreadPromptSuggestionResult{Suggestion: sug}, result)
 	}
 	return nil
 }
@@ -2549,5 +2561,303 @@ func TestMobileProjectSheetCloneURLShorthandAndDuplicateGuard(t *testing.T) {
 	}
 	if sh.DraftProjectID != "proj-remote-1" || sh.ProjectSheetOpen || sh.CloneURLInput != "" || sh.CloneBaseDirInput != "" {
 		t.Fatalf("expected clean state after clone, draft=%q open=%v url=%q base=%q", sh.DraftProjectID, sh.ProjectSheetOpen, sh.CloneURLInput, sh.CloneBaseDirInput)
+	}
+}
+
+func TestMobilePromptSuggestionPillRegularThreadAndCaptain(t *testing.T) {
+	be := &mockMobileBackend{}
+	hubs := &mockMobileHubs{}
+	st := seededAppState(be, hubs)
+	// Make seeded Captain idle so it can display a suggestion too.
+	st.Captains[0].Status = protocol.ThreadStatusIdle
+	st.Captains[0].ActiveRunID = ""
+
+	st.SetPromptSuggestion("th-1", &protocol.PromptSuggestionDelta{
+		ThreadID: "th-1",
+		RunID:    "run-1",
+		Text:     "Run the unit tests",
+	})
+	st.SetPromptSuggestion("cap-1", &protocol.PromptSuggestionDelta{
+		ThreadID: "cap-1",
+		RunID:    "cap-run-1",
+		Text:     "Summarize crew blockers",
+	})
+
+	sh := NewShell()
+	sh.ActiveThreadID = "th-1"
+	sh.MessagesLoaded["th-1"] = true
+	sh.MessagesLoaded["cap-1"] = true
+	tt := newPhoneTester(st, sh)
+
+	// 1. Regular idle thread shows 1-tap suggestion pill with >=44px touch targets.
+	acceptLabel := "Use suggested prompt: Run the unit tests"
+	acceptNode, ok := tt.Find(acceptLabel)
+	if !ok {
+		t.Fatalf("expected regular thread suggestion pill %q; texts=%q", acceptLabel, tt.Texts())
+	}
+	if acceptNode.H < 44 {
+		t.Fatalf("expected suggestion accept target height >= 44, got %v", acceptNode.H)
+	}
+	dismissNode, ok := tt.Find("Dismiss suggested prompt")
+	if !ok {
+		t.Fatalf("expected dismiss button on suggestion pill")
+	}
+	if dismissNode.H < 44 || dismissNode.W < 44 {
+		t.Fatalf("expected dismiss touch target >= 44x44, got %vx%v", dismissNode.W, dismissNode.H)
+	}
+
+	// 2. Tapping the pill fills DraftText without sending and hides the pill.
+	tapByLabel(t, tt, acceptLabel)
+	tt.Frame()
+	if sh.DraftText != "Run the unit tests" {
+		t.Fatalf("expected DraftText filled from suggestion, got %q", sh.DraftText)
+	}
+	be.mu.Lock()
+	sentCount := len(be.sent)
+	be.mu.Unlock()
+	if sentCount != 0 {
+		t.Fatalf("expected tapping suggestion pill not to auto-send, got %d sends", sentCount)
+	}
+	if _, found := tt.Find(acceptLabel); found {
+		t.Fatalf("expected suggestion pill hidden while DraftText is non-empty")
+	}
+
+	// 3. Clearing DraftText restores the pill; tapping × dismisses it for this run.
+	sh.DraftText = ""
+	tt.Frame()
+	if _, found := tt.Find(acceptLabel); !found {
+		t.Fatalf("expected suggestion pill to reappear when DraftText cleared")
+	}
+	tapByLabel(t, tt, "Dismiss suggested prompt")
+	tt.Frame()
+	tt.Frame()
+	if _, found := tt.Find(acceptLabel); found {
+		t.Fatalf("expected suggestion pill hidden after tapping dismiss")
+	}
+
+	// 4. A newer run suggestion reappears after previous run was dismissed.
+	st.SetPromptSuggestion("th-1", &protocol.PromptSuggestionDelta{
+		ThreadID: "th-1",
+		RunID:    "run-2",
+		Text:     "Open a draft PR",
+	})
+	tt.Frame()
+	if _, found := tt.Find("Use suggested prompt: Open a draft PR"); !found {
+		t.Fatalf("expected newer run suggestion pill to appear; texts=%q", tt.Texts())
+	}
+
+	// 5. Captain thread also displays 1-tap suggestion pill, fills DraftText without sending, and dismisses cleanly.
+	sh.ActiveThreadID = "cap-1"
+	sh.DraftText = ""
+	tt.Frame()
+	capLabel := "Use suggested prompt: Summarize crew blockers"
+	if _, found := tt.Find(capLabel); !found {
+		t.Fatalf("expected Captain suggestion pill %q; texts=%q", capLabel, tt.Texts())
+	}
+	tapByLabel(t, tt, capLabel)
+	tt.Frame()
+	if sh.DraftText != "Summarize crew blockers" {
+		t.Fatalf("expected Captain DraftText populated from suggestion, got %q", sh.DraftText)
+	}
+	be.mu.Lock()
+	sentCount = len(be.sent)
+	be.mu.Unlock()
+	if sentCount != 0 {
+		t.Fatalf("expected Captain suggestion tap not to auto-send, got %d sends", sentCount)
+	}
+	sh.DraftText = ""
+	tt.Frame()
+	tapByLabel(t, tt, "Dismiss suggested prompt")
+	tt.Frame()
+	if _, found := tt.Find(capLabel); found {
+		t.Fatalf("expected Captain suggestion pill hidden after dismiss")
+	}
+}
+
+func TestMobilePromptSuggestionPillGuards(t *testing.T) {
+	be := &mockMobileBackend{}
+	hubs := &mockMobileHubs{}
+	st := seededAppState(be, hubs)
+	st.SetPromptSuggestion("th-1", &protocol.PromptSuggestionDelta{
+		ThreadID: "th-1",
+		RunID:    "run-1",
+		Text:     "Check CI logs",
+	})
+
+	sh := NewShell()
+	sh.ActiveThreadID = "th-1"
+	sh.MessagesLoaded["th-1"] = true
+	tt := newPhoneTester(st, sh)
+
+	pillLabel := "Use suggested prompt: Check CI logs"
+	if _, found := tt.Find(pillLabel); !found {
+		t.Fatalf("expected baseline suggestion pill visible")
+	}
+
+	// Guard 1: Non-empty DraftText hides pill.
+	sh.DraftText = "hello"
+	tt.Frame()
+	if _, found := tt.Find(pillLabel); found {
+		t.Fatalf("expected pill hidden when DraftText != \"\"")
+	}
+	sh.DraftText = ""
+	tt.Frame()
+	if _, found := tt.Find(pillLabel); !found {
+		t.Fatalf("expected pill visible again when DraftText cleared")
+	}
+
+	// Guard 2: Pending Needs-you request hides pill.
+	st.ActiveRequests["th-1"] = []protocol.RuntimeRequest{
+		{
+			ID:       "req-clarify-1",
+			ThreadID: "th-1",
+			Kind:     protocol.RequestKindClarify,
+			Status:   protocol.RequestStatusPending,
+			Title:    "Which environment?",
+		},
+	}
+	tt.Frame()
+	if _, found := tt.Find(pillLabel); found {
+		t.Fatalf("expected pill hidden while Needs you pending request exists")
+	}
+	delete(st.ActiveRequests, "th-1")
+	tt.Frame()
+	if _, found := tt.Find(pillLabel); !found {
+		t.Fatalf("expected pill visible once pending request is cleared")
+	}
+
+	// Guard 3: Running thread hides pill.
+	st.Threads[0].Status = protocol.ThreadStatusWorking
+	st.Threads[0].ActiveRunID = "run-active"
+	tt.Frame()
+	if _, found := tt.Find(pillLabel); found {
+		t.Fatalf("expected pill hidden while thread is running")
+	}
+	st.Threads[0].Status = protocol.ThreadStatusIdle
+	st.Threads[0].ActiveRunID = ""
+	tt.Frame()
+	if _, found := tt.Find(pillLabel); !found {
+		t.Fatalf("expected pill visible once thread returns to idle")
+	}
+
+	// Guard 4: PromptSuggestions preference == false hides pill.
+	off := false
+	st.Preferences.PromptSuggestions = &off
+	tt.Frame()
+	if _, found := tt.Find(pillLabel); found {
+		t.Fatalf("expected pill hidden when PromptSuggestions preference is false")
+	}
+	on := true
+	st.Preferences.PromptSuggestions = &on
+	tt.Frame()
+	if _, found := tt.Find(pillLabel); !found {
+		t.Fatalf("expected pill visible when PromptSuggestions preference is re-enabled")
+	}
+
+	// Guard 5: New-thread composer (threadID == "") never shows pill.
+	sh.ActiveThreadID = ""
+	sh.ComposingNew = true
+	tt.Frame()
+	if _, found := tt.Find(pillLabel); found {
+		t.Fatalf("expected pill hidden when composing a new thread")
+	}
+}
+
+func TestMobilePromptSuggestionLazyHydrationOnOpen(t *testing.T) {
+	be := &mockMobileBackend{
+		promptSuggestions: map[string]*protocol.PromptSuggestionDelta{
+			"th-1": {
+				ThreadID: "th-1",
+				RunID:    "run-hydr-1",
+				Text:     "Verify Android build",
+			},
+			"cap-1": {
+				ThreadID: "cap-1",
+				RunID:    "cap-hydr-1",
+				Text:     "Check nightly crew status",
+			},
+		},
+	}
+	hubs := &mockMobileHubs{}
+	st := seededAppState(be, hubs)
+	st.Captains[0].Status = protocol.ThreadStatusIdle
+	st.Captains[0].ActiveRunID = ""
+
+	sh := NewShell()
+	sh.MessagesLoaded["th-1"] = true
+	sh.MessagesLoaded["cap-1"] = true
+	sh.ActiveThreadID = "th-1"
+	tt := newPhoneTester(st, sh)
+	tt.Frame()
+	tt.Frame()
+
+	// 1. Opening idle regular thread hydrates suggestion once and renders the pill.
+	if _, found := tt.Find("Use suggested prompt: Verify Android build"); !found {
+		t.Fatalf("expected hydrated suggestion pill for th-1; texts=%q", tt.Texts())
+	}
+	countHydrationCalls := func(tid string) int {
+		be.mu.Lock()
+		defer be.mu.Unlock()
+		n := 0
+		for _, c := range be.rpcCalls {
+			if c.Method == protocol.MethodThreadPromptSuggestion {
+				if p, ok := c.Params.(protocol.IDParams); ok && p.ID == tid {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	if got := countHydrationCalls("th-1"); got != 1 {
+		t.Fatalf("expected exactly 1 thread.promptSuggestion call for th-1, got %d", got)
+	}
+
+	// 2. Opening idle Captain hydrates once and renders Captain suggestion pill.
+	sh.ActiveThreadID = "cap-1"
+	tt.Frame()
+	tt.Frame()
+	if _, found := tt.Find("Use suggested prompt: Check nightly crew status"); !found {
+		t.Fatalf("expected hydrated suggestion pill for cap-1; texts=%q", tt.Texts())
+	}
+	if got := countHydrationCalls("cap-1"); got != 1 {
+		t.Fatalf("expected exactly 1 thread.promptSuggestion call for cap-1, got %d", got)
+	}
+
+	// 3. Disabled preference skips hydration RPC.
+	st.Threads = append(st.Threads, protocol.Thread{
+		ID:     "th-pref-off",
+		Title:  "Pref off thread",
+		Status: protocol.ThreadStatusIdle,
+	})
+	sh.MessagesLoaded["th-pref-off"] = true
+	off := false
+	st.Preferences.PromptSuggestions = &off
+	sh.ActiveThreadID = "th-pref-off"
+	tt.Frame()
+	if got := countHydrationCalls("th-pref-off"); got != 0 {
+		t.Fatalf("expected 0 hydration calls when PromptSuggestions preference is false, got %d", got)
+	}
+
+	// 4. ErrBackendUnavailable is silently ignored and does not re-trigger every frame.
+	on := true
+	st.Preferences.PromptSuggestions = &on
+	st.Threads = append(st.Threads, protocol.Thread{
+		ID:     "th-unavail",
+		Title:  "Unavailable thread",
+		Status: protocol.ThreadStatusIdle,
+	})
+	sh.MessagesLoaded["th-unavail"] = true
+	be.mu.Lock()
+	be.promptSugErr = state.ErrBackendUnavailable
+	be.mu.Unlock()
+	sh.ActiveThreadID = "th-unavail"
+	tt.Frame()
+	tt.Frame()
+	tt.Frame()
+	if got := countHydrationCalls("th-unavail"); got != 1 {
+		t.Fatalf("expected single best-effort call on ErrBackendUnavailable, got %d", got)
+	}
+	if len(st.Toasts) != 0 {
+		t.Fatalf("expected no error toast on ErrBackendUnavailable, got %+v", st.Toasts)
 	}
 }

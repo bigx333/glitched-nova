@@ -71,6 +71,8 @@ type Shell struct {
 	Sending             bool
 	MessagesLoaded      map[string]bool
 	MessagesLoading     map[string]bool
+	PromptSuggestionLoaded  map[string]bool
+	PromptSuggestionLoading map[string]bool
 	ChatScroll          ui.ScrollState
 	MarkdownOpts        markdown.Options
 
@@ -194,6 +196,8 @@ func NewShell() *Shell {
 		DraftPermission:    protocol.PermissionSupervised,
 		MessagesLoaded:     make(map[string]bool),
 		MessagesLoading:    make(map[string]bool),
+		PromptSuggestionLoaded:  make(map[string]bool),
+		PromptSuggestionLoading: make(map[string]bool),
 		ClarifySelected:  make(map[string]map[string]bool),
 		ClarifyOther:     make(map[string]*string),
 		ClarifyUseOther:  make(map[string]bool),
@@ -223,6 +227,12 @@ func (s *Shell) ensureMaps() {
 	}
 	if s.MessagesLoading == nil {
 		s.MessagesLoading = make(map[string]bool)
+	}
+	if s.PromptSuggestionLoaded == nil {
+		s.PromptSuggestionLoaded = make(map[string]bool)
+	}
+	if s.PromptSuggestionLoading == nil {
+		s.PromptSuggestionLoading = make(map[string]bool)
 	}
 	if s.ClarifySelected == nil {
 		s.ClarifySelected = make(map[string]map[string]bool)
@@ -1044,6 +1054,8 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 		s.LastThreadID = ""
 		s.MachinesFetched = false
 		s.MessagesLoaded = make(map[string]bool)
+		s.PromptSuggestionLoaded = make(map[string]bool)
+		s.PromptSuggestionLoading = make(map[string]bool)
 		s.resetProjectSheetCache()
 		s.HydrateCachedProviders(st)
 		st.RefreshHubs()
