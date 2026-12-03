@@ -881,8 +881,11 @@ func renderToolActivityList(c *ui.Context, st *state.AppState, s *Shell, p theme
 }
 
 func renderMobileNotificationCard(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, key string, it protocol.TurnItem) {
+	if s != nil {
+		s.ensureMaps()
+	}
 	data := state.ParseNotificationTurnItem(it)
-	expanded := s.ExpandedItems[key]
+	expanded := s != nil && s.ExpandedItems[key]
 
 	badgeFg, badgeBg := p.Success, p.SuccessSoft
 	cardBg := p.AccentSoft.Alpha(0.28)
@@ -923,7 +926,10 @@ func renderMobileNotificationCard(c *ui.Context, st *state.AppState, s *Shell, p
 				Label(data.Title).
 				OnClick(func() {
 					mygo.Haptics.Selection()
-					s.ExpandedItems[key] = !expanded
+					if s != nil {
+						s.ensureMaps()
+						s.ExpandedItems[key] = !expanded
+					}
 				}).
 				Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Basis(0).Children(func() {

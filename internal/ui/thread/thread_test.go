@@ -536,8 +536,12 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 	if !tt.HasText("Implement version one prompt") || !tt.HasText("1/2") {
 		t.Fatalf("expected UserMessage with 1/2 version switcher; texts=%q", tt.Texts())
 	}
-	if !tt.HasText("go test ./internal/ui/thread") {
-		t.Fatalf("expected expanded running ActivityCluster with ToolRow; texts=%q", tt.Texts())
+	// ActivityCluster defaults to collapsed even while a tool is running (no expanded flash).
+	if !tt.HasText("2 tool actions · 1 running · 420ms") {
+		t.Fatalf("expected collapsed running ActivityCluster summary; texts=%q", tt.Texts())
+	}
+	if tt.HasText("go test ./internal/ui/thread") {
+		t.Fatalf("expected running ActivityCluster collapsed by default; texts=%q", tt.Texts())
 	}
 	if !tt.HasText("Context compacted") || !tt.HasText("Provider rate limit exceeded") {
 		t.Fatalf("expected SummaryCard and ErrorRow; texts=%q", tt.Texts())
@@ -557,7 +561,13 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 		t.Fatalf("expected switched message version 2/2; texts=%q", tt.Texts())
 	}
 
-	// 3. Expand tool output tail and click "Load full output".
+	// 3. Explicitly expand the ActivityCluster, then expand tool output tail and click "Load full output".
+	if err := tt.Click("2 tool actions · 1 running · 420ms"); err != nil {
+		t.Fatalf("click ActivityCluster header failed: %v", err)
+	}
+	if !tt.HasText("go test ./internal/ui/thread") {
+		t.Fatalf("expected ToolRow visible after explicitly expanding ActivityCluster; texts=%q", tt.Texts())
+	}
 	if err := tt.Click("Output go test ./internal/ui/thread"); err != nil {
 		t.Fatalf("click Output toggle failed: %v", err)
 	}
@@ -4275,5 +4285,452 @@ func TestTimelineMarkdownThreadLinksAndEntityLinks(t *testing.T) {
 	leaf := layout.Root.FindNode(layout.ActivePaneID)
 	if leaf == nil || leaf.ActiveTab() == nil || leaf.ActiveTab().Kind != state.PaneFile || leaf.ActiveTab().Path != "/tmp/demo/main.go" {
 		t.Fatalf("expected PaneFile /tmp/demo/main.go after clicking file:/// link, got leaf=%+v", leaf)
+	}
+}
+
+func TestTimelineActivityClusterStaysCollapsedAcrossIncomingToolActions(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	now := time.Now()
+	const tid = "th-cluster-no-flash"
+	const runID = "run-live-1"
+
+	st.UpsertThread(protocol.Thread{
+		ID:          tid,
+		Kind:        protocol.ThreadKindThread,
+		Title:       "Cluster stability",
+		Status:      protocol.ThreadStatusWorking,
+		ActiveRunID: runID,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	})
+	st.ActiveMessages[tid] = []protocol.Message{
+		{
+			ID:        "msg-u-1",
+			ThreadID:  tid,
+			Role:      protocol.RoleUser,
+			Status:    "complete",
+			Text:      "Run checks",
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}, 960, 760)
+
+	applyTool := func(id string, phase protocol.TurnItemPhase, title string, durMs int64) {
+		st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+			Type: protocol.RealtimeDelta,
+			Delta: &protocol.DeltaEvent{
+				Kind:      protocol.DeltaToolActivity,
+				ThreadID:  tid,
+				RunID:     runID,
+				Timestamp: now,
+				ToolActivity: &protocol.ToolActivityDelta{
+					ItemID:     id,
+					Kind:       protocol.TurnItemCommand,
+					Phase:      phase,
+					ToolName:   "bash",
+					Title:      title,
+					DurationMs: durMs,
+				},
+			},
+		})
+		tt.Frame()
+	}
+
+	// Tool 1 arrives forming -> running -> done: must never flash expanded.
+	applyTool("ti-live-1", protocol.TurnPhaseForming, "ls -la", 0)
+	if !tt.HasText("1 tool action · 1 running") {
+		t.Fatalf("expected 1 running tool summary; texts=%q", tt.Texts())
+	}
+	if tt.HasText("ls -la") {
+		t.Fatalf("tool cluster flashed expanded on forming tool; texts=%q", tt.Texts())
+	}
+
+	applyTool("ti-live-1", protocol.TurnPhaseRunning, "ls -la", 0)
+	if tt.HasText("ls -la") {
+		t.Fatalf("tool cluster flashed expanded on running tool; texts=%q", tt.Texts())
+	}
+
+	applyTool("ti-live-1", protocol.TurnPhaseDone, "ls -la", 120)
+	if !tt.HasText("1 tool action · 120ms") || tt.HasText("ls -la") {
+		t.Fatalf("expected cluster collapsed after tool 1 completed; texts=%q", tt.Texts())
+	}
+
+	// Tool 2 arrives running (orphan) -> assistant message arrives (attaches cluster to message) -> tool 2 completes.
+	applyTool("ti-live-2", protocol.TurnPhaseRunning, "go vet ./...", 0)
+	if !tt.HasText("2 tool actions · 1 running · 120ms") {
+		t.Fatalf("expected 2-tool running summary; texts=%q", tt.Texts())
+	}
+	if tt.HasText("ls -la") || tt.HasText("go vet ./...") {
+		t.Fatalf("tool cluster flashed expanded when second tool started; texts=%q", tt.Texts())
+	}
+
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeDelta,
+		Delta: &protocol.DeltaEvent{
+			Kind:      protocol.DeltaTextDelta,
+			ThreadID:  tid,
+			RunID:     runID,
+			Timestamp: now,
+			Text: &protocol.TextDelta{
+				MessageID: "msg-a-1",
+				Delta:     "Working on checks...",
+			},
+		},
+	})
+	tt.Frame()
+	if tt.HasText("ls -la") || tt.HasText("go vet ./...") {
+		t.Fatalf("tool cluster flashed expanded when assistant message attached; texts=%q", tt.Texts())
+	}
+
+	applyTool("ti-live-2", protocol.TurnPhaseDone, "go vet ./...", 280)
+	if !tt.HasText("2 tool actions · 400ms") || tt.HasText("go vet ./...") {
+		t.Fatalf("expected cluster still collapsed after tool 2 completed; texts=%q", tt.Texts())
+	}
+
+	// Explicit user click expands the cluster and preserves expanded state across subsequent running tools & message list reload.
+	if err := tt.Click("2 tool actions · 400ms"); err != nil {
+		t.Fatalf("click ActivityCluster to expand: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("ls -la") || !tt.HasText("go vet ./...") {
+		t.Fatalf("expected tool rows visible after explicit expand; texts=%q", tt.Texts())
+	}
+
+	applyTool("ti-live-3", protocol.TurnPhaseRunning, "go test ./...", 0)
+	if !tt.HasText("ls -la") || !tt.HasText("go test ./...") {
+		t.Fatalf("expected explicitly expanded cluster to remain open when tool 3 starts; texts=%q", tt.Texts())
+	}
+
+	// Reloading persisted history with MessageID populated keeps the same cluster key (no unintended collapse).
+	st.ApplyMessageList(tid, protocol.MessageListResult{
+		Messages: st.MessagesFor(tid),
+		TurnItems: []protocol.TurnItem{
+			{ID: "ti-live-1", ThreadID: tid, RunID: runID, MessageID: "msg-a-1", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone, Title: "ls -la", DurationMs: 120},
+			{ID: "ti-live-2", ThreadID: tid, RunID: runID, MessageID: "msg-a-1", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone, Title: "go vet ./...", DurationMs: 280},
+			{ID: "ti-live-3", ThreadID: tid, RunID: runID, MessageID: "msg-a-1", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone, Title: "go test ./...", DurationMs: 500},
+		},
+	})
+	tt.Frame()
+	if !tt.HasText("go test ./...") {
+		t.Fatalf("expected explicitly expanded cluster to remain open after ApplyMessageList; texts=%q", tt.Texts())
+	}
+
+	// Explicit second click collapses it back, and a new running tool keeps it collapsed.
+	if err := tt.Click("3 tool actions · 900ms"); err != nil {
+		t.Fatalf("click ActivityCluster to collapse: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("go test ./...") {
+		t.Fatalf("expected cluster collapsed after second click; texts=%q", tt.Texts())
+	}
+
+	applyTool("ti-live-4", protocol.TurnPhaseRunning, "git status", 0)
+	if tt.HasText("git status") || tt.HasText("ls -la") {
+		t.Fatalf("expected collapsed cluster to stay collapsed when tool 4 starts; texts=%q", tt.Texts())
+	}
+}
+
+func TestTimelineCaptainBootstrapCollapsedOnFirstRenderAndTransitions(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	now := time.Now()
+
+	const bootText = "You have been launched as a Nova Captain for project `capy-swarm` on branch `main`.\n\nFollow your built-in Captain orchestration instructions."
+
+	// Case 1: Bootstrap message present BEFORE thread metadata (st.Captains / st.Threads) is loaded.
+	// Must render collapsed on frame 0 (immediately inside ui.NewTester, before any extra Frame).
+	const earlyCapID = "cap-early-meta"
+	st.ActiveMessages[earlyCapID] = []protocol.Message{
+		{
+			ID:        "msg-early-boot",
+			ThreadID:  earlyCapID,
+			Role:      protocol.RoleUser,
+			Status:    "complete",
+			Text:      bootText,
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+	}
+
+	earlyTester := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, earlyCapID)
+	}, 960, 720)
+	if !earlyTester.HasText("Captain initialized") || !earlyTester.HasText("Show instructions") {
+		t.Fatalf("frame 0: expected collapsed Captain bootstrap pill before thread metadata loads; texts=%q", earlyTester.Texts())
+	}
+	if earlyTester.HasText("You have been launched as a Nova Captain") || earlyTester.HasText("Follow your built-in Captain") {
+		t.Fatalf("frame 0: Captain bootstrap instructions flashed uncollapsed before thread metadata loaded; texts=%q", earlyTester.Texts())
+	}
+
+	// Adding Captain thread metadata afterward keeps it collapsed without flashing.
+	st.UpsertThread(protocol.Thread{
+		ID:        earlyCapID,
+		Kind:      protocol.ThreadKindCaptain,
+		Title:     "Nova",
+		Status:    protocol.ThreadStatusWorking,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	earlyTester.Frame()
+	if earlyTester.HasText("You have been launched as a Nova Captain") {
+		t.Fatalf("Captain bootstrap instructions flashed uncollapsed after thread metadata arrived; texts=%q", earlyTester.Texts())
+	}
+
+	// Case 2: Full PendingLaunch -> CompletePendingLaunch -> ApplyMessageList -> streaming tools lifecycle.
+	pendingID := st.NextPendingLaunchID()
+	st.StartPendingLaunch(&state.PendingLaunch{
+		ID:        pendingID,
+		Kind:      protocol.ThreadKindCaptain,
+		Title:     "Ops Captain",
+		StartedAt: now,
+		Steps: []state.LaunchStep{
+			{Key: "create_thread", Label: "Starting Captain", Status: state.LaunchStepRunning, StartedAt: now},
+		},
+	})
+	activeID := pendingID
+	liveTester := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, activeID)
+	}, 960, 720)
+
+	const realCapID = "cap-live-boot"
+	st.CompletePendingLaunch(pendingID, protocol.Thread{
+		ID:        realCapID,
+		Kind:      protocol.ThreadKindCaptain,
+		Title:     "Ops Captain",
+		Status:    protocol.ThreadStatusWorking,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	activeID = realCapID
+	liveTester.Frame()
+
+	// Daemon delivers bootstrap prompt via ApplyMessageList.
+	st.ApplyMessageList(realCapID, protocol.MessageListResult{
+		Messages: []protocol.Message{
+			{
+				ID:        "msg-live-boot-1",
+				ThreadID:  realCapID,
+				Role:      protocol.RoleUser,
+				Status:    "complete",
+				Text:      bootText,
+				CreatedAt: now,
+				UpdatedAt: now,
+			},
+		},
+	})
+	liveTester.Frame()
+	if !liveTester.HasText("Captain initialized") || !liveTester.HasText("Show instructions") {
+		t.Fatalf("expected collapsed Captain bootstrap pill immediately on arrival; texts=%q", liveTester.Texts())
+	}
+	if liveTester.HasText("You have been launched as a Nova Captain") {
+		t.Fatalf("Captain bootstrap instructions flashed uncollapsed on arrival; texts=%q", liveTester.Texts())
+	}
+
+	// Incoming running tool actions during Captain initialization keep both bootstrap and tool cluster collapsed.
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeDelta,
+		Delta: &protocol.DeltaEvent{
+			Kind:      protocol.DeltaToolActivity,
+			ThreadID:  realCapID,
+			RunID:     "cap-run-1",
+			Timestamp: now,
+			ToolActivity: &protocol.ToolActivityDelta{
+				ItemID:   "cap-ti-1",
+				Kind:     protocol.TurnItemMCPTool,
+				Phase:    protocol.TurnPhaseRunning,
+				ToolName: "nova_drive_read",
+				Title:    "Read AGENTS.md",
+			},
+		},
+	})
+	liveTester.Frame()
+	if liveTester.HasText("You have been launched as a Nova Captain") || liveTester.HasText("Read AGENTS.md") {
+		t.Fatalf("expected Captain bootstrap and running tool cluster both collapsed; texts=%q", liveTester.Texts())
+	}
+}
+
+func TestTimelineAllCollapsiblesDefaultCollapsedAndTogglePersistently(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	now := time.Now()
+	const tid = "th-all-collapsibles"
+	const runID = "run-all-1"
+
+	const (
+		bootBody      = "You have been launched as a Nova Captain. Initialize workspace drive documents."
+		reasoningBody = "Comparing layout keys and state bindings across timeline rows."
+		toolTitle     = "go test ./internal/ui/thread"
+		toolOutput    = "PASS: all timeline checks green"
+		notifFullBody = "Finished refactoring worker queue and verified zero race conditions."
+		compactDetail = "Compacted 18 earlier messages into a concise summary."
+	)
+
+	st.UpsertThread(protocol.Thread{
+		ID:          tid,
+		Kind:        protocol.ThreadKindCaptain,
+		Title:       "Audit Captain",
+		Status:      protocol.ThreadStatusWorking,
+		ActiveRunID: runID,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	})
+	st.ActiveMessages[tid] = []protocol.Message{
+		{
+			ID:        "m-boot",
+			ThreadID:  tid,
+			Role:      protocol.RoleUser,
+			Status:    "complete",
+			Text:      bootBody,
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+		{
+			ID:        "m-asst",
+			ThreadID:  tid,
+			RunID:     runID,
+			Role:      protocol.RoleAssistant,
+			Status:    "streaming",
+			Reasoning: reasoningBody,
+			Text:      "Standing by with audit results.",
+			CreatedAt: now.Add(time.Second),
+			UpdatedAt: now.Add(time.Second),
+		},
+		{
+			ID:        "m-compact",
+			ThreadID:  tid,
+			Role:      protocol.RoleSystem,
+			Status:    "complete",
+			Text:      compactDetail,
+			Parts:     []protocol.ContentPart{{Type: "compact"}},
+			CreatedAt: now.Add(2 * time.Second),
+			UpdatedAt: now.Add(2 * time.Second),
+		},
+	}
+	st.ActiveTurnItems[tid] = []protocol.TurnItem{
+		{
+			ID:            "ti-audit-1",
+			ThreadID:      tid,
+			RunID:         runID,
+			MessageID:     "m-asst",
+			Kind:          protocol.TurnItemCommand,
+			Phase:         protocol.TurnPhaseRunning,
+			ToolName:      "bash",
+			Title:         toolTitle,
+			OutputPreview: toolOutput,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		},
+		{
+			ID:            "ti-notif-1",
+			ThreadID:      tid,
+			RunID:         runID,
+			MessageID:     "m-asst",
+			Kind:          protocol.TurnItemKindNotification,
+			Phase:         protocol.TurnPhaseRunning,
+			Title:         "Crew update: Auth Worker",
+			InputSummary:  `{"fromThreadId":"crew-1","fromTitle":"Auth Worker","state":"working","summary":"` + notifFullBody + `"}`,
+			OutputPreview: "Short one-line preview",
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		},
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}, 1024, 1400)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
+
+	// Frame 0 (before any extra frames): every collapsible defaults to collapsed.
+	assertAllCollapsed := func(stage string) {
+		t.Helper()
+		for _, hidden := range []string{
+			bootBody,
+			toolTitle,
+			toolOutput,
+			reasoningBody,
+			notifFullBody,
+			"Open crew thread",
+			compactDetail,
+		} {
+			if tt.HasText(hidden) {
+				t.Fatalf("%s: expected %q hidden while collapsed; texts=%q", stage, hidden, tt.Texts())
+			}
+		}
+	}
+	assertAllCollapsed("frame 0")
+
+	// Streaming additional reasoning and another running tool action never flashes any collapsible open.
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeDelta,
+		Delta: &protocol.DeltaEvent{
+			Kind:      protocol.DeltaReasoningDelta,
+			ThreadID:  tid,
+			RunID:     runID,
+			Timestamp: now,
+			Reasoning: &protocol.ReasoningDelta{
+				MessageID: "m-asst",
+				Delta:     " Verified no remount.",
+			},
+		},
+	})
+	tt.Frame()
+	assertAllCollapsed("after streaming reasoning delta")
+
+	// Clicking "Thinking" opens reasoning and STAYS open across subsequent frames (persistent *bool binding).
+	if err := tt.Click("Thinking"); err != nil {
+		t.Fatalf("click Thinking disclosure: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText(reasoningBody) {
+		t.Fatalf("expected Thinking reasoning body visible and persistent after click; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Thinking"); err != nil {
+		t.Fatalf("click Thinking disclosure to collapse: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText(reasoningBody) {
+		t.Fatalf("expected Thinking reasoning body hidden after second click; texts=%q", tt.Texts())
+	}
+
+	// Clicking Notification card expands body & "Open crew thread", second click collapses.
+	if err := tt.Click("Crew update: Auth Worker"); err != nil {
+		t.Fatalf("click Notification card: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText(notifFullBody) || !tt.HasText("Open crew thread") {
+		t.Fatalf("expected Notification card expanded after click; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Crew update: Auth Worker"); err != nil {
+		t.Fatalf("click Notification card to collapse: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText(notifFullBody) || tt.HasText("Open crew thread") {
+		t.Fatalf("expected Notification card collapsed after second click; texts=%q", tt.Texts())
+	}
+
+	// Clicking Compaction summary card expands detail, second click collapses.
+	if err := tt.Click("Context compacted"); err != nil {
+		t.Fatalf("click Context compacted card: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText(compactDetail) {
+		t.Fatalf("expected Compaction summary detail visible after click; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Context compacted"); err != nil {
+		t.Fatalf("click Context compacted card to collapse: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText(compactDetail) {
+		t.Fatalf("expected Compaction summary detail hidden after second click; texts=%q", tt.Texts())
 	}
 }

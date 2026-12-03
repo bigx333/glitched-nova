@@ -53,7 +53,7 @@ type chatViewState struct {
 	ListState         ui.ListState
 	ExpandedCluster   map[string]bool
 	ExpandedToolOut   map[string]bool
-	ExpandedReason    map[string]bool
+	ExpandedReason    map[string]*bool
 	ExpandedSummary   map[string]bool
 	ExpandedBootstrap map[string]bool
 	LoadedFullOut     map[string]bool
@@ -77,12 +77,28 @@ func newChatViewState() chatViewState {
 		},
 		ExpandedCluster:   make(map[string]bool),
 		ExpandedToolOut:   make(map[string]bool),
-		ExpandedReason:    make(map[string]bool),
+		ExpandedReason:    make(map[string]*bool),
 		ExpandedSummary:   make(map[string]bool),
 		ExpandedBootstrap: make(map[string]bool),
 		LoadedFullOut:     make(map[string]bool),
 		LoadingFullOut:    make(map[string]bool),
 	}
+}
+
+func (ts *chatViewState) reasonOpenPtr(key string) *bool {
+	if ts == nil {
+		open := false
+		return &open
+	}
+	if ts.ExpandedReason == nil {
+		ts.ExpandedReason = make(map[string]*bool)
+	}
+	if ptr, ok := ts.ExpandedReason[key]; ok && ptr != nil {
+		return ptr
+	}
+	open := false
+	ts.ExpandedReason[key] = &open
+	return ts.ExpandedReason[key]
 }
 
 // ThreadWorkspaceView renders Nova's full tiling workspace for threadID, wiring
@@ -630,6 +646,9 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 			key := "cluster-" + keySuffix
 			if clusterSeq > 0 {
 				key = fmt.Sprintf("cluster-%s-%d", keySuffix, clusterSeq)
+			}
+			if clusterBuf[0].ID != "" {
+				key = "cluster-" + clusterBuf[0].ID
 			}
 			clusterSeq++
 			entries = append(entries, timelineEntry{
@@ -1734,8 +1753,11 @@ func renderAgentMessage(
 		Children(func() {
 			// Optional collapsible Reasoning / Thinking block
 			if strings.TrimSpace(msg.Reasoning) != "" {
-				open := ts.ExpandedReason[msg.ID]
-				ui.Collapsible(c.Key("amsg-reason-"+msg.ID), "Thinking", &open, func() {
+				reasonKey := msg.ID
+				if reasonKey == "" {
+					reasonKey = "reasoning"
+				}
+				ui.Collapsible(c.Key("amsg-reason-"+reasonKey), "Thinking", ts.reasonOpenPtr(reasonKey), func() {
 					ui.Column(c).
 						FillWidth().
 						Padding(8, 12).
@@ -1746,7 +1768,6 @@ func renderAgentMessage(
 							ui.Text(c, msg.Reasoning).FontSize(12.5).TextColor(tk.Muted1)
 						})
 				})
-				ts.ExpandedReason[msg.ID] = open
 			}
 
 			// Flat unboxed Markdown body: Stream while live streaming, View when settled
@@ -1892,11 +1913,8 @@ func renderActivityCluster(
 		}
 	}
 
-	// Default expanded while tools are running, or explicitly toggled by user.
-	expanded, set := ts.ExpandedCluster[clusterKey]
-	if !set {
-		expanded = runningCount > 0
-	}
+	// Default collapsed; expand only when explicitly toggled by the user.
+	expanded := ts != nil && ts.ExpandedCluster[clusterKey]
 
 	summary := fmt.Sprintf("%d tool action", len(items))
 	if len(items) != 1 {
@@ -1937,7 +1955,12 @@ func renderActivityCluster(
 						fg = p.Text
 					}
 					hdr.OnClick(func() {
-						ts.ExpandedCluster[clusterKey] = !expanded
+						if ts != nil {
+							if ts.ExpandedCluster == nil {
+								ts.ExpandedCluster = make(map[string]bool)
+							}
+							ts.ExpandedCluster[clusterKey] = !expanded
+						}
 					})
 					hdr.Children(func() {
 						switch {
@@ -1989,7 +2012,7 @@ func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 		liveOut = item.OutputPreview
 	}
 	hasOutput := liveOut != "" || item.Error != "" || item.JournalLength > 0
-	showOut := ts.ExpandedToolOut[item.ID]
+	showOut := ts != nil && ts.ExpandedToolOut[item.ID]
 
 	// Nova TimelineRow: compact 28px unboxed row with expandable Card 8px mono output panel.
 	ui.Column(c.Key("trow-"+item.ID)).
@@ -2059,7 +2082,12 @@ func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 							btnFg = p.Text
 						}
 						btn.OnClick(func() {
-							ts.ExpandedToolOut[item.ID] = !showOut
+							if ts != nil {
+								if ts.ExpandedToolOut == nil {
+									ts.ExpandedToolOut = make(map[string]bool)
+								}
+								ts.ExpandedToolOut[item.ID] = !showOut
+							}
 						})
 						btn.Children(func() {
 							ui.Text(c, lbl).FontSize(11).FontWeight(500).TextColor(btnFg).SingleLine()
@@ -2228,7 +2256,7 @@ func renderNotificationCard(
 	if expandKey == "" {
 		expandKey = key
 	}
-	expanded := ts.ExpandedToolOut[expandKey]
+	expanded := ts != nil && ts.ExpandedToolOut[expandKey]
 
 	badgeFg, badgeBg := tk.Success, p.SuccessSoft
 	tintBg := tk.Card
@@ -2272,7 +2300,12 @@ func renderNotificationCard(
 				Cursor(ui.CursorPointer).
 				Label(data.Title)
 			hdr.OnClick(func() {
-				ts.ExpandedToolOut[expandKey] = !expanded
+				if ts != nil {
+					if ts.ExpandedToolOut == nil {
+						ts.ExpandedToolOut = make(map[string]bool)
+					}
+					ts.ExpandedToolOut[expandKey] = !expanded
+				}
 			})
 			hdr.Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).MinWidth(0).Children(func() {
@@ -2553,7 +2586,7 @@ func renderWaitingMarker(c *ui.Context, st *state.AppState, key, title, detail s
 func renderSummaryCard(c *ui.Context, ts *chatViewState, key, title, detail string) {
 	p := theme.Current(c)
 	tk := novaStyle(p)
-	open := ts.ExpandedSummary[key]
+	open := ts != nil && ts.ExpandedSummary[key]
 
 	// Nova ActivityLine style: centered rule-flanked compaction divider
 	ui.Column(c.Key(key)).
@@ -2576,7 +2609,12 @@ func renderSummaryCard(c *ui.Context, ts *chatViewState, key, title, detail stri
 					fg = p.Text
 				}
 				row.OnClick(func() {
-					ts.ExpandedSummary[key] = !open
+					if ts != nil {
+						if ts.ExpandedSummary == nil {
+							ts.ExpandedSummary = make(map[string]bool)
+						}
+						ts.ExpandedSummary[key] = !open
+					}
 				})
 				row.Children(func() {
 					theme.Icon(c, "arrow.down.right.and.arrow.up.left", 11, tk.Muted2)
