@@ -3421,15 +3421,6 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 		}
 	}
 	_ = e.store.UpdateRunStatus(ctx, runID, runStatus, providerSessionID, errMsg, usage, &now)
-	_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, threadStatus, "", needsAttention)
-	_ = e.store.UpdateThreadLastTurnEndedAt(ctx, as.threadID, now)
-	if runStatus == protocol.RunStatusCompleted && !cacheExpires.IsZero() {
-		ce := cacheExpires.UTC()
-		_ = e.store.UpdateThreadCacheExpires(ctx, as.threadID, &ce)
-	} else {
-		_ = e.store.UpdateThreadCacheExpires(ctx, as.threadID, nil)
-	}
-
 	thread, _ := e.store.GetThread(ctx, as.threadID)
 	if thread.Disposition == protocol.DispositionSnoozed || thread.SnoozedUntil != nil {
 		open := protocol.DispositionOpen
@@ -3440,6 +3431,14 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 		}); uerr == nil {
 			thread = updated
 		}
+	}
+	_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, threadStatus, "", needsAttention)
+	_ = e.store.UpdateThreadLastTurnEndedAt(ctx, as.threadID, now)
+	if runStatus == protocol.RunStatusCompleted && !cacheExpires.IsZero() {
+		ce := cacheExpires.UTC()
+		_ = e.store.UpdateThreadCacheExpires(ctx, as.threadID, &ce)
+	} else {
+		_ = e.store.UpdateThreadCacheExpires(ctx, as.threadID, nil)
 	}
 
 	// 5. Record UsageLedger if token usage was reported.

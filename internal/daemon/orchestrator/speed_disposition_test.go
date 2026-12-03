@@ -17,7 +17,7 @@ type recordingSpeedAdapter struct {
 	mu            sync.Mutex
 	startRequests []provider.SessionRequest
 	turnInputs    []provider.TurnInput
-	turnDelay     time.Duration
+	turnGate      <-chan struct{}
 }
 
 func (a *recordingSpeedAdapter) DriverID() string { return a.driverID }
@@ -106,12 +106,12 @@ func (s *recordingSpeedSession) Close() error {
 func (s *recordingSpeedSession) SendTurn(_ context.Context, input provider.TurnInput) error {
 	s.adapter.mu.Lock()
 	s.adapter.turnInputs = append(s.adapter.turnInputs, input)
-	delay := s.adapter.turnDelay
+	gate := s.adapter.turnGate
 	s.adapter.mu.Unlock()
 
 	go func() {
-		if delay > 0 {
-			time.Sleep(delay)
+		if gate != nil {
+			<-gate
 		}
 		s.emit(provider.AgentEvent{
 			Kind:      provider.EventTextDelta,
@@ -148,8 +148,9 @@ func TestEngineSpeedSessionRecreationAndDispositionAutoReopen(t *testing.T) {
 	}
 	defer st.Close()
 
+	releaseCodexTurn1 := make(chan struct{})
 	claudeAd := &recordingSpeedAdapter{driverID: provider.ClaudeDriverID}
-	codexAd := &recordingSpeedAdapter{driverID: provider.CodexDriverID, turnDelay: 80 * time.Millisecond}
+	codexAd := &recordingSpeedAdapter{driverID: provider.CodexDriverID, turnGate: releaseCodexTurn1}
 
 	reg := provider.NewRegistry()
 	reg.Register(claudeAd)
@@ -241,6 +242,7 @@ func TestEngineSpeedSessionRecreationAndDispositionAutoReopen(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("snooze codex thread: %v", err)
 	}
+	close(releaseCodexTurn1)
 
 	codexAfter1 := waitThreadIdle(t, st, codexTh.ID)
 	if codexAfter1.Disposition != protocol.DispositionOpen || codexAfter1.SnoozedUntil != nil {
