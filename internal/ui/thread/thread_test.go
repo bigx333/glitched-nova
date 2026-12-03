@@ -4858,14 +4858,29 @@ func TestChatMinimapMarksUserAndAgentMessages(t *testing.T) {
 		"Agent: " + strings.Repeat("Added the toggle to settings. ", 2)[:60] + "…",
 		"Agent: Reply held in parts",
 	}
+	var ticks []ui.AccessInfo
 	for _, name := range want {
-		if _, ok := tt.Access(name); !ok {
+		info, ok := tt.Access(name)
+		if !ok {
 			var names []string
 			for _, a := range tt.AccessAll() {
 				names = append(names, a.Name)
 			}
 			t.Fatalf("expected a jump-rail tick named %q; access names=%q", name, names)
 		}
+		ticks = append(ticks, info)
+	}
+	// Compact, left-aligned rail: thin ticks sharing one left edge, with user
+	// ticks longer than agent ticks.
+	user, agent := ticks[0].Bounds, ticks[1].Bounds
+	if user.H > 3 || agent.H > 3 {
+		t.Fatalf("expected thin rail ticks (<=3pt), got user=%+v agent=%+v", user, agent)
+	}
+	if user.X != agent.X || ticks[2].Bounds.X != user.X {
+		t.Fatalf("expected left-aligned rail ticks, got x=%.1f/%.1f/%.1f", user.X, agent.X, ticks[2].Bounds.X)
+	}
+	if user.W <= agent.W || user.W > 10 {
+		t.Fatalf("expected short user tick longer than agent tick, got user.W=%.1f agent.W=%.1f", user.W, agent.W)
 	}
 }
 

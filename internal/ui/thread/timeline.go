@@ -2725,12 +2725,14 @@ func renderChatMinimap(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 	visFirst, visLast := ts.ListState.Visible()
 	msgs := st.ActiveMessages[threadID]
 
+	// Compact, left-aligned ticks (like T3 Code's history rail): tick length
+	// tells you and the agent apart at a glance.
 	ui.Column(c.Key("chat-minimap-"+threadID)).
-		Width(16).
+		Width(minimapRailWidth).
 		FillHeight().
-		Padding(10, 3).
-		Gap(3).
-		AlignItems(ui.Center).
+		Padding(10, 2).
+		Gap(2).
+		AlignItems(ui.Start).
 		Background(ui.Transparent).
 		Shrink(0).
 		Children(func() {
@@ -2738,40 +2740,35 @@ func renderChatMinimap(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 				idx := i
 				inView := idx >= visFirst && idx <= visLast
 				var col ui.Color
-				var w float32 = 8
+				var w float32 = 4
 				switch e.Kind {
 				case entryUserMessage:
 					col = p.Accent
-					w = 12
+					w = 8
 				case entryAgentMessage:
 					col = p.Text
-					w = 10
+					w = 6
 				case entryActivityCluster:
 					col = p.Warning
-					w = 7
 				case entryNotificationCard:
 					col = p.Info
-					w = 9
 				case entryHTMLVisualCard:
 					col = p.Complete
-					w = 9
 				case entryDiffCard:
 					col = p.Success
-					w = 9
 				case entryErrorRow:
 					col = p.Danger
-					w = 10
+					w = 6
 				default:
 					col = p.TextFaint
-					w = 8
 				}
 				if !inView {
 					col = col.Alpha(0.42)
 				}
 				tip := minimapTickLabel(e, msgs)
 				tick := ui.ButtonBase(c.Key(fmt.Sprintf("mm-%s-%d", threadID, idx))).
-					Size(w, 4).
-					Radius(2).
+					Size(w, minimapTickHeight).
+					Radius(1).
 					Background(col).
 					Label(tip).
 					Tooltip(tip)
@@ -2785,6 +2782,11 @@ func renderChatMinimap(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 			}
 		})
 }
+
+const (
+	minimapRailWidth  float32 = 12
+	minimapTickHeight float32 = 2
+)
 
 // minimapTickLabel names a jump-rail tick, previewing message text so hovering
 // the rail tells turns apart.
