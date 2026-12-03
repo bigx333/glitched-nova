@@ -4382,3 +4382,38 @@ func TestTimelineOrphanNotificationRendersInTimeOrder(t *testing.T) {
 		t.Fatalf("item for an unloaded run must stay after the loaded chat: old=%d last=%d", old, last)
 	}
 }
+
+func TestChatMinimapMarksUserAndAgentMessages(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	now := time.Now()
+	const tid = "th-minimap"
+	st.Threads = []protocol.Thread{{ID: tid, Title: "Minimap", Status: protocol.ThreadStatusIdle, UpdatedAt: now}}
+	st.ActiveMessages[tid] = []protocol.Message{
+		{ID: "m-u", ThreadID: tid, Role: protocol.RoleUser, Status: "complete", Text: "Please add a\ndark mode toggle", CreatedAt: now, UpdatedAt: now},
+		{ID: "m-a", ThreadID: tid, Role: protocol.RoleAssistant, Status: "complete", Text: strings.Repeat("Added the toggle to settings. ", 5), CreatedAt: now.Add(time.Second), UpdatedAt: now.Add(time.Second)},
+		{ID: "m-p", ThreadID: tid, Role: protocol.RoleAssistant, Status: "complete", Parts: []protocol.ContentPart{{Type: "text", Text: "Reply held in parts"}}, CreatedAt: now.Add(2 * time.Second), UpdatedAt: now.Add(2 * time.Second)},
+	}
+	st.Navigate(state.Route{Kind: state.RouteThread, ID: tid})
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}, 1024, 720)
+	tt.Frame()
+
+	want := []string{
+		"You: Please add a dark mode toggle",
+		"Agent: " + strings.Repeat("Added the toggle to settings. ", 2)[:60] + "…",
+		"Agent: Reply held in parts",
+	}
+	for _, name := range want {
+		if _, ok := tt.Access(name); !ok {
+			var names []string
+			for _, a := range tt.AccessAll() {
+				names = append(names, a.Name)
+			}
+			t.Fatalf("expected a jump-rail tick named %q; access names=%q", name, names)
+		}
+	}
+}

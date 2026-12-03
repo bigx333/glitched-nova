@@ -328,7 +328,7 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 
 			// Right-edge ChatMinimap jump rail
 			if len(entries) > 0 {
-				renderChatMinimap(c, ts, threadID, entries)
+				renderChatMinimap(c, st, ts, threadID, entries)
 			}
 		})
 
@@ -2672,9 +2672,10 @@ func renderErrorRow(c *ui.Context, st *state.AppState, threadID, key, msgID, det
 
 // renderChatMinimap renders Nova's right-edge jump rail for quick navigation
 // across turns, tool clusters, diffs, and errors.
-func renderChatMinimap(c *ui.Context, ts *chatViewState, threadID string, entries []timelineEntry) {
+func renderChatMinimap(c *ui.Context, st *state.AppState, ts *chatViewState, threadID string, entries []timelineEntry) {
 	p := theme.Current(c)
 	visFirst, visLast := ts.ListState.Visible()
+	msgs := st.ActiveMessages[threadID]
 
 	ui.Column(c.Key("chat-minimap-"+threadID)).
 		Width(16).
@@ -2693,6 +2694,9 @@ func renderChatMinimap(c *ui.Context, ts *chatViewState, threadID string, entrie
 				switch e.Kind {
 				case entryUserMessage:
 					col = p.Accent
+					w = 12
+				case entryAgentMessage:
+					col = p.Text
 					w = 10
 				case entryActivityCluster:
 					col = p.Warning
@@ -2701,7 +2705,7 @@ func renderChatMinimap(c *ui.Context, ts *chatViewState, threadID string, entrie
 					col = p.Info
 					w = 9
 				case entryHTMLVisualCard:
-					col = p.Accent
+					col = p.Complete
 					w = 9
 				case entryDiffCard:
 					col = p.Success
@@ -2716,11 +2720,13 @@ func renderChatMinimap(c *ui.Context, ts *chatViewState, threadID string, entrie
 				if !inView {
 					col = col.Alpha(0.42)
 				}
+				tip := minimapTickLabel(e, msgs)
 				tick := ui.ButtonBase(c.Key(fmt.Sprintf("mm-%s-%d", threadID, idx))).
 					Size(w, 4).
 					Radius(2).
 					Background(col).
-					Label(fmt.Sprintf("Jump to item %d", idx+1))
+					Label(tip).
+					Tooltip(tip)
 				if tick.Hovered() {
 					tick.Background(p.Accent)
 				}
@@ -2730,6 +2736,56 @@ func renderChatMinimap(c *ui.Context, ts *chatViewState, threadID string, entrie
 				})
 			}
 		})
+}
+
+// minimapTickLabel names a jump-rail tick, previewing message text so hovering
+// the rail tells turns apart.
+func minimapTickLabel(e timelineEntry, msgs []protocol.Message) string {
+	var who string
+	switch e.Kind {
+	case entryUserMessage:
+		who = "You"
+	case entryAgentMessage:
+		who = "Agent"
+	case entryActivityCluster:
+		return "Tool activity"
+	case entryDiffCard:
+		return "File changes"
+	case entryErrorRow:
+		return "Error"
+	case entryNotificationCard:
+		return "Notification"
+	case entryHTMLVisualCard:
+		return "Visual"
+	case entryCaptainBootstrap:
+		return "Captain instructions"
+	default:
+		if e.Title != "" {
+			return e.Title
+		}
+		return "Timeline item"
+	}
+	var text string
+	if e.MessageIdx >= 0 && e.MessageIdx < len(msgs) {
+		m := msgs[e.MessageIdx]
+		text = m.Text
+		for _, part := range m.Parts {
+			if text != "" {
+				break
+			}
+			if part.Type == "text" {
+				text = part.Text
+			}
+		}
+		text = strings.Join(strings.Fields(text), " ")
+	}
+	if text == "" {
+		return who
+	}
+	if r := []rune(text); len(r) > 60 {
+		text = string(r[:60]) + "…"
+	}
+	return who + ": " + text
 }
 
 func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text string, isRunning bool) {
