@@ -234,14 +234,11 @@ ensure_remote_token() {
 ensure_app_built() {
   if [[ "${FORCE_BUILD}" -eq 1 || ! -x "${NOVA_BIN}" ]]; then
     if [[ "${FORCE_BUILD}" -eq 1 ]]; then
-      info "Building Glitched Nova.app (--build)..."
+      info "Building Glitched Nova.app (--build) via scripts/build-macos.sh..."
     else
-      info "Glitched Nova.app not found; building with go tool mygo build -skip-dmg..."
+      info "Glitched Nova.app not found; building via scripts/build-macos.sh..."
     fi
-    (
-      cd "${REPO_ROOT}"
-      go tool mygo build -skip-dmg
-    )
+    "${SCRIPT_DIR}/build-macos.sh"
     [[ -x "${NOVA_BIN}" ]] || die "expected binary not found after build: ${NOVA_BIN}"
   fi
 }

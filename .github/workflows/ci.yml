@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test-and-vet:
+    name: Vet, Test & Android Boundary
+    # macos-15 supports CGO_ENABLED=0 go test -race on darwin/arm64 (Linux requires cgo for -race)
+    # and exercises macOS-specific desktop/UI tests.
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: MyGo vet
+        run: go tool mygo vet .
+
+      - name: Run unit and integration tests with race detector
+        run: CGO_ENABLED=0 go test -race -count=1 ./...
+
+      - name: Check evals compile
+        run: CGO_ENABLED=0 go test -tags=eval -c -o /tmp/evals.test ./evals/... && rm -f /tmp/evals.test
+
+      - name: Check Android dependency boundary
+        run: |
+          bad=$(GOOS=android GOARCH=arm64 go list -f '{{join .Deps "\n"}}' ./cmd/nova | grep -E 'internal/daemon|plugins/sqlite|creack/pty|internal/browse/sysweb|internal/browsermcp' || true)
+          if [ -n "$bad" ]; then
+            echo "Forbidden Android deps: $bad"
+            exit 1
+          fi
