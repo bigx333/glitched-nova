@@ -93,20 +93,20 @@ type composerState struct {
 	ShowCustomWorktreeInput bool
 
 	// Inline drawers / popovers
-	ShowAttachBar       bool
-	AttachPathText      string
-	UploadingAttachment bool
-	ShowEnvPanel        bool
-	NewEnvKey           string
-	NewEnvVal           string
-	NewEnvSecret        bool
-	ShowContextPop      bool
-	ShowBranchMenu      bool
-	ShowModelPop        bool
-	ActiveModelFamily   string
-	ShowAccessPop       bool
-	AccessChangedAt     time.Time
-	AccessChangedMode   protocol.PermissionMode
+	ShowAttachBar     bool
+	AttachPathText    string
+	PendingUploads    int // attachment uploads still in flight; sending waits for them
+	ShowEnvPanel      bool
+	NewEnvKey         string
+	NewEnvVal         string
+	NewEnvSecret      bool
+	ShowContextPop    bool
+	ShowBranchMenu    bool
+	ShowModelPop      bool
+	ActiveModelFamily string
+	ShowAccessPop     bool
+	AccessChangedAt   time.Time
+	AccessChangedMode protocol.PermissionMode
 
 	// Real @ file mention RPC cache & debounce state
 	MentionCache       map[string][]string
@@ -880,6 +880,12 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 		if opts.Disabled {
 			return
 		}
+		if composerUploadsPending(cs) {
+			if st != nil {
+				st.PushToast(state.ToastInfo, "Attachments still uploading", "Your message will be ready to send when they finish.")
+			}
+			return
+		}
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" && len(cs.Attachments) == 0 {
 			return
@@ -1191,7 +1197,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 								paperclipIcon(c, 14, attachColor)
 							})
 
-							hasContent := !opts.Disabled && (strings.TrimSpace(cs.Draft) != "" || len(cs.Attachments) > 0)
+							hasContent := !opts.Disabled && !composerUploadsPending(cs) && (strings.TrimSpace(cs.Draft) != "" || len(cs.Attachments) > 0)
 							if opts.IsRunning && !opts.Disabled {
 								if hasContent && composerCanSteer(st, cs, opts.ThreadID) {
 									steerDefault := busyDeliveryFor(st, cs, opts.ThreadID) == "steer"
@@ -1759,7 +1765,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 	}
 
 	if uploader, ok := backend.(attachmentUploader); ok {
-		cs.UploadingAttachment = true
+		cs.PendingUploads++
 		var uploaded protocol.Attachment
 		runBackend(st, func(ctx context.Context) error {
 			att, uerr := uploader.UploadAttachment(ctx, threadID, filename, mimeType, data)
@@ -1769,7 +1775,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 			uploaded = att
 			return nil
 		}, func(uerr error) {
-			cs.UploadingAttachment = false
+			cs.PendingUploads--
 			if uerr != nil {
 				if st != nil {
 					st.PushToast(state.ToastError, "Attachment upload failed", uerr.Error())
@@ -1809,7 +1815,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 	}
 
 	if uploader, ok := backend.(readerAttachmentUploader); ok {
-		cs.UploadingAttachment = true
+		cs.PendingUploads++
 		var uploaded *protocol.Attachment
 		runBackend(st, func(ctx context.Context) error {
 			att, uerr := uploader.UploadAttachment(ctx, threadID, filename, mimeType, bytes.NewReader(data))
@@ -1819,7 +1825,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 			uploaded = att
 			return nil
 		}, func(uerr error) {
-			cs.UploadingAttachment = false
+			cs.PendingUploads--
 			if uerr != nil || uploaded == nil || strings.TrimSpace(uploaded.ID) == "" {
 				msg := "backend returned empty attachment ID"
 				if uerr != nil {
@@ -1896,14 +1902,14 @@ func renderAttachBar(c *ui.Context, st *state.AppState, cs *composerState, opts 
 			inp.OnSubmit(submitAttach)
 
 			addLbl := "Attach"
-			if cs.UploadingAttachment {
+			if cs.PendingUploads > 0 {
 				addLbl = "Uploading..."
 			}
 			addBtn := ui.Button(c.Key(keyPrefix+"-attach-add"), addLbl).
 				Height(28).
 				Radius(novaRadiusControl).
 				FontSize(12).
-				Disabled(cs.UploadingAttachment)
+				Disabled(cs.PendingUploads > 0)
 			addBtn.OnClick(submitAttach)
 			theme.IconButton(c.Key(keyPrefix+"-attach-close"), "xmark", "Close", false).
 				OnClick(func() { cs.ShowAttachBar = false })

@@ -1,0 +1,73 @@
+package thread
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestComposerUploadsPendingBlocksSubmit(t *testing.T) {
+	cs := &composerState{}
+	if composerUploadsPending(cs) {
+		t.Fatal("no uploads in flight must not block sending")
+	}
+	cs.PendingUploads = 2 // e.g. a two-file drop, neither finished
+	if !composerUploadsPending(cs) {
+		t.Fatal("in-flight batch uploads must block sending")
+	}
+	cs.PendingUploads-- // first upload done, second still pending
+	if !composerUploadsPending(cs) {
+		t.Fatal("sending must wait for the whole batch, not just the first upload")
+	}
+	cs.PendingUploads--
+	if composerUploadsPending(cs) {
+		t.Fatal("sending must be allowed once every upload finished")
+	}
+}
+
+func TestClipboardTextIsFileNames(t *testing.T) {
+	files := []string{"/Users/me/Desktop/shot.png", "/Users/me/Desktop/two.png"}
+	for text, want := range map[string]bool{
+		"":                          true,
+		"shot.png":                  true,
+		"shot.png\ntwo.png":         true,
+		"/Users/me/Desktop/two.png": true,
+		"see the screenshot":        false,
+		"shot.png\nand some notes":  false,
+	} {
+		if got := clipboardTextIsFileNames(text, files); got != want {
+			t.Errorf("clipboardTextIsFileNames(%q) = %v, want %v", text, got, want)
+		}
+	}
+}
+
+func TestPrunePastedImagesRemovesOnlyOldPastes(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	write := func(name string, age time.Duration) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mt := now.Add(-age)
+		if err := os.Chtimes(p, mt, mt); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	oldPaste := write("pasted-image-old.png", 48*time.Hour)
+	newPaste := write("pasted-image-new.png", time.Minute)
+	other := write("keep-me.png", 48*time.Hour)
+
+	prunePastedImages(dir, pastedImageRetention, now)
+
+	if _, err := os.Stat(oldPaste); !os.IsNotExist(err) {
+		t.Fatalf("expected old pasted image removed, stat err=%v", err)
+	}
+	for _, p := range []string{newPaste, other} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("expected %s kept: %v", filepath.Base(p), err)
+		}
+	}
+}

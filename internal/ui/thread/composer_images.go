@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -23,6 +24,13 @@ const (
 	attachmentThumbSize    = 56  // DIPs
 	attachmentThumbMaxSide = 256 // decoded pixels
 )
+
+// composerUploadsPending reports whether attachment uploads (for example the
+// rest of a multi-file drop or picker batch) are still in flight. Sending
+// waits for them so a message never goes out with part of a batch.
+func composerUploadsPending(cs *composerState) bool {
+	return cs != nil && cs.PendingUploads > 0
+}
 
 func isImageMIME(mimeType string) bool {
 	return strings.HasPrefix(mimeType, "image/")
@@ -105,7 +113,9 @@ func pasteComposerImages(st *state.AppState, cs *composerState, threadID string,
 		}
 		if len(images) > 0 {
 			attachLocalFiles(st, cs, threadID, images)
-			return true
+			// Finder copies carry the file names as text; any other text that
+			// came along (a mixed paste) still pastes into the draft.
+			return clipboardTextIsFileNames(text, files)
 		}
 	}
 	if strings.TrimSpace(text) != "" {
@@ -126,11 +136,54 @@ func pasteComposerImages(st *state.AppState, cs *composerState, threadID string,
 	return true
 }
 
+// clipboardTextIsFileNames reports whether text is empty or only the copied
+// files' names or paths, one per line, as Finder puts on the clipboard.
+func clipboardTextIsFileNames(text string, files []string) bool {
+	names := map[string]bool{}
+	for _, f := range files {
+		names[f] = true
+		names[filepath.Base(f)] = true
+	}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !names[line] {
+			return false
+		}
+	}
+	return true
+}
+
+// pastedImageRetention is how long pasted screenshots are kept on disk. They
+// are uploaded as attachment blobs right away, so the temp copy only has to
+// outlive the upload.
+const pastedImageRetention = 24 * time.Hour
+
+func pastedImagesDir() string {
+	return filepath.Join(os.TempDir(), "glitched-nova-pastes")
+}
+
+// prunePastedImages removes pasted-image temp files older than maxAge.
+func prunePastedImages(dir string, maxAge time.Duration, now time.Time) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), "pasted-image-") {
+			continue
+		}
+		if info, err := e.Info(); err == nil && now.Sub(info.ModTime()) > maxAge {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
 func savePastedImage(png []byte) (string, error) {
-	dir := filepath.Join(os.TempDir(), "glitched-nova-pastes")
+	dir := pastedImagesDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
+	prunePastedImages(dir, pastedImageRetention, time.Now())
 	f, err := os.CreateTemp(dir, "pasted-image-*.png")
 	if err != nil {
 		return "", err

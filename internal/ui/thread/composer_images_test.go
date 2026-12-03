@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -245,5 +246,43 @@ func TestComposerImagesDisabledForProviderWithoutImages(t *testing.T) {
 	tt.Key(ui.Cmd, ui.KeyV)
 	if len(ub.uploads) != 1 {
 		t.Fatalf("pasted image must not upload, got %d uploads", len(ub.uploads))
+	}
+}
+
+// A clipboard carrying an image file plus unrelated text attaches the image
+// and still pastes the text; a Finder-style copy (text = file name) does not
+// paste the name.
+func TestComposerMixedFileAndTextPasteKeepsText(t *testing.T) {
+	_, ub, tt, dir := imageComposerFixture(t, true)
+	shot, _ := writeTestPNG(t, dir, "shot.png")
+	u := (&url.URL{Scheme: "file", Path: filepath.ToSlash(shot)}).String()
+	clipWith := func(text string) transfer.Data {
+		return transfer.New(transfer.NewItem(
+			transfer.Bytes(transfer.FileList, []byte(u)),
+			transfer.Bytes(transfer.URIList, []byte(u)),
+			transfer.Bytes(transfer.Text, []byte(text)),
+		))
+	}
+	const placeholder = "Ask anything, / for commands, @ for context"
+	if err := tt.Click(placeholder); err != nil {
+		t.Fatalf("focus composer: %v", err)
+	}
+
+	tt.SetClipboardData(clipWith("shot.png"))
+	tt.Key(ui.Cmd, ui.KeyV)
+	if len(ub.uploads) != 1 {
+		t.Fatalf("expected Finder-style paste to upload the image, got %d uploads", len(ub.uploads))
+	}
+	if info, _ := tt.Access(placeholder); info.Value != "" {
+		t.Fatalf("Finder-style paste must not insert the file name, draft=%q", info.Value)
+	}
+
+	tt.SetClipboardData(clipWith("see the screenshot"))
+	tt.Key(ui.Cmd, ui.KeyV)
+	if len(ub.uploads) != 2 {
+		t.Fatalf("expected mixed paste to upload the image too, got %d uploads", len(ub.uploads))
+	}
+	if info, _ := tt.Access(placeholder); info.Value != "see the screenshot" {
+		t.Fatalf("mixed paste must keep its text, draft=%q", info.Value)
 	}
 }
