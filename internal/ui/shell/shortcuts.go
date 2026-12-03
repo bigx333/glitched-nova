@@ -19,6 +19,7 @@ var defaultShortcutSpecs = map[string]string{
 	"sidebar.toggle":      "Cmd+B",
 	"settings.open":       "Cmd+,",
 	"thread.new":          "Cmd+N",
+	"thread.nextNeedsYou": "Cmd+Shift+U", // ⇧⌘U — Next Needs You
 	"tab.new":             "Cmd+T",
 	"tab.close":           "Cmd+W",
 	"tab.reopen":          "Cmd+Shift+T",
@@ -216,6 +217,13 @@ func ResolveShortcut(st *state.AppState, action string) (ui.Modifiers, ui.Key, b
 	return 0, ui.KeyUnknown, false
 }
 
+func hasBlockingShellOverlay(st *state.AppState) bool {
+	if st == nil {
+		return false
+	}
+	return st.CommandPalette.Open || st.ShowNewCaptainModal || st.AddProjectModal.Open || st.Modal != nil
+}
+
 // HandleGlobalShortcuts dynamically binds Nova's macOS keyboard shortcuts from
 // st.Preferences.Shortcuts (falling back to defaultShortcutSpecs) so rebinding
 // a shortcut in Settings immediately takes effect in RootView.
@@ -246,6 +254,11 @@ func HandleGlobalShortcuts(c *ui.Context, st *state.AppState) {
 	// New Thread
 	if triggered("thread.new") {
 		st.Navigate(state.Route{Kind: state.RouteNew})
+	}
+
+	// Next Needs You queue cycler (⇧⌘U — Next Needs You)
+	if !hasBlockingShellOverlay(st) && triggered("thread.nextNeedsYou") {
+		jumpToNextNeedsYouWithFeedback(st)
 	}
 
 	// Window Tabs: new, close, reopen, select 1..9

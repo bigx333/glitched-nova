@@ -104,12 +104,13 @@ func DesktopTabStrip(c *ui.Context, st *state.AppState) ui.Element {
 				})
 		})
 
-		// Right side: quiet CLI update icon + daemon connection indicator
+		// Right side: global Needs you queue pill + quiet CLI update icon + daemon connection indicator
 		ui.Row(c.Key("tabstrip-trailing")).
 			AlignItems(ui.Center).
 			Gap(6).
 			Shrink(0).
 			Children(func() {
+				NeedsYouPill(c, st)
 				renderCLIUpdateIndicator(c, st)
 				renderConnectionBadge(c, st)
 			})

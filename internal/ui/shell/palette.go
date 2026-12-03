@@ -266,6 +266,11 @@ func buildPaletteItems(st *state.AppState) []paletteItem {
 	projectFilter := pq.filters["project"]
 
 	var items []paletteItem
+	attention := AttentionThreads(st)
+	projNames := make(map[string]string, len(st.Projects))
+	for _, pr := range st.Projects {
+		projNames[pr.ID] = strings.ToLower(pr.Name)
+	}
 
 	// Quick compose action when user types a freeform prompt in search mode
 	if !pq.actionsOnly && len(pq.terms) > 0 && kindFilter == "" {
@@ -284,9 +289,49 @@ func buildPaletteItems(st *state.AppState) []paletteItem {
 		})
 	}
 
+	// High-priority "Needs you" queue (waiting Captains & threads for instant jump)
+	shownInNeedsYou := make(map[string]bool, len(attention))
+	if !pq.actionsOnly && len(attention) > 0 &&
+		(kindFilter == "" || kindFilter == "thread" || kindFilter == "threads" || kindFilter == "needs-you" || kindFilter == "attention") {
+		for _, th := range attention {
+			if statusFilter != "" &&
+				strings.ToLower(string(th.Status)) != statusFilter &&
+				statusFilter != "waiting" &&
+				statusFilter != "needs-you" {
+				continue
+			}
+			if projectFilter != "" && !strings.Contains(projNames[th.ProjectID], projectFilter) {
+				continue
+			}
+			ask := st.AttentionLabel(th)
+			title := needsYouDisplayTitle(th)
+			if !fuzzyMatch(title+" "+th.Code+" "+th.Branch+" "+ask+" needs you", pq.terms) {
+				continue
+			}
+			tid := th.ID
+			icon := "bell.badge"
+			if isCaptainThread(st, th) {
+				icon = "sparkles"
+			}
+			shownInNeedsYou[tid] = true
+			items = append(items, paletteItem{
+				ID:       "needs-you-" + tid,
+				Category: "Needs you",
+				Title:    title,
+				Subtitle: ask,
+				Icon:     icon,
+				Run:      func() { st.OpenOrFocusThread(tid) },
+			})
+		}
+	}
+
 	// Actions (always available in ">" mode, and matched in search mode)
 	if kindFilter == "" || kindFilter == "action" || kindFilter == "actions" {
 		actions := []paletteItem{
+			{
+				ID: "act-next-needs-you", Category: "Actions", Title: "Jump to Next Needs You", Subtitle: needsYouCountSubtitle(len(attention)), Icon: "bell.badge", Shortcut: "⇧⌘U",
+				Run: func() { jumpToNextNeedsYouWithFeedback(st) },
+			},
 			{
 				ID: "act-new-thread", Category: "Actions", Title: "New Thread", Icon: "square.and.pencil", Shortcut: "⌘N",
 				Run: func() { st.Navigate(state.Route{Kind: state.RouteNew}) },
@@ -396,12 +441,8 @@ func buildPaletteItems(st *state.AppState) []paletteItem {
 
 	// Threads
 	if kindFilter == "" || kindFilter == "thread" || kindFilter == "threads" {
-		projNames := make(map[string]string, len(st.Projects))
-		for _, pr := range st.Projects {
-			projNames[pr.ID] = strings.ToLower(pr.Name)
-		}
 		for _, th := range st.Threads {
-			if th.Archived {
+			if th.Archived || shownInNeedsYou[th.ID] {
 				continue
 			}
 			if statusFilter != "" && strings.ToLower(string(th.Status)) != statusFilter {
