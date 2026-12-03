@@ -1,6 +1,7 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -310,7 +311,31 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	args = append(args, canonWT)
 
 	if _, _, err := m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, args...); err != nil {
-		return err
+		if force || !m.legacyMarkerOnlyObstruction(ctx, canonWT) {
+			return err
+		}
+		// Older Nova versions owned this exact metadata file. Atomically move
+		// only that file aside and retry without --force, so git still protects
+		// submodules and every real user change. The move preserves even a
+		// maliciously replaced file until the retry succeeds.
+		meta, raw, ok := readLegacyArchiveFile(canonWT)
+		if !ok || meta.ArchivedAt.IsZero() {
+			return err
+		}
+		markerPath := filepath.Join(canonWT, archiveMarkerFile)
+		backupPath := filepath.Join(filepath.Dir(canonWT), ".nova-legacy-marker-"+uuid.NewString())
+		if renameErr := os.Rename(markerPath, backupPath); renameErr != nil {
+			return err
+		}
+		if _, _, retryErr := m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, args...); retryErr != nil {
+			if _, statErr := os.Lstat(markerPath); os.IsNotExist(statErr) {
+				_ = os.Rename(backupPath, markerPath)
+			}
+			return retryErr
+		}
+		if backupRaw, _, readOK := readRegularFileNoFollow(backupPath, maxArchiveMetadataBytes); readOK && bytes.Equal(backupRaw, raw) {
+			_ = os.Remove(backupPath)
+		}
 	}
 	_ = os.Remove(m.archiveMetadataPath(canonWT))
 	_, _, _ = m.runner.Run(ctx, ident.Path, PriorityBackground, nil, "worktree", "prune")
@@ -456,21 +481,35 @@ func (m *WorktreeManager) writeArchiveMetadata(worktreePath string, meta archive
 
 const maxArchiveMetadataBytes = 4 << 10
 
-func readLegacyArchiveMetadata(worktreePath string) (archiveMetadata, bool) {
-	path := filepath.Join(worktreePath, archiveMarkerFile)
+func readRegularFileNoFollow(path string, maxBytes int64) ([]byte, os.FileInfo, bool) {
 	f, info, err := openRegularFileNoFollow(path)
-	if err != nil || info.Size() > maxArchiveMetadataBytes {
+	if err != nil || info.Size() > maxBytes {
 		if f != nil {
 			_ = f.Close()
 		}
-		return archiveMetadata{}, false
+		return nil, nil, false
 	}
-	raw, readErr := io.ReadAll(io.LimitReader(f, maxArchiveMetadataBytes+1))
+	raw, readErr := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	_ = f.Close()
-	if readErr != nil || len(raw) > maxArchiveMetadataBytes {
-		return archiveMetadata{}, false
+	if readErr != nil || int64(len(raw)) > maxBytes {
+		return nil, nil, false
 	}
-	return parseArchiveMetadata(raw)
+	return raw, info, true
+}
+
+func readLegacyArchiveFile(worktreePath string) (archiveMetadata, []byte, bool) {
+	path := filepath.Join(worktreePath, archiveMarkerFile)
+	raw, _, ok := readRegularFileNoFollow(path, maxArchiveMetadataBytes)
+	if !ok {
+		return archiveMetadata{}, nil, false
+	}
+	meta, ok := parseArchiveMetadata(raw)
+	return meta, raw, ok
+}
+
+func readLegacyArchiveMetadata(worktreePath string) (archiveMetadata, bool) {
+	meta, _, ok := readLegacyArchiveFile(worktreePath)
+	return meta, ok
 }
 
 func (m *WorktreeManager) isKnownToGit(ctx context.Context, worktreePath, relPath string) bool {
@@ -479,6 +518,15 @@ func (m *WorktreeManager) isKnownToGit(ctx context.Context, worktreePath, relPat
 	}
 	_, _, err := m.runner.Run(ctx, worktreePath, PriorityBackground, nil, "cat-file", "-e", "HEAD:"+relPath)
 	return err == nil
+}
+
+func (m *WorktreeManager) legacyMarkerOnlyObstruction(ctx context.Context, worktreePath string) bool {
+	meta, ok := readLegacyArchiveMetadata(worktreePath)
+	if !ok || meta.ArchivedAt.IsZero() || m.isKnownToGit(ctx, worktreePath, archiveMarkerFile) {
+		return false
+	}
+	porcelain, _, err := m.runner.Run(ctx, worktreePath, PriorityBackground, nil, "status", "--porcelain=v1", "-z")
+	return err == nil && bytes.Equal(porcelain, []byte("?? "+archiveMarkerFile+"\x00"))
 }
 
 func (m *WorktreeManager) readArchiveTime(ctx context.Context, worktreePath string) *time.Time {
