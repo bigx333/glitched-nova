@@ -902,7 +902,7 @@ func (s *Store) SearchGlobal(ctx context.Context, p protocol.SearchGlobalParams)
 
 	like := escapeLike(q)
 	autoRows, err := s.readQuery(ctx, `SELECT id, name, description, project_id, prompt, cron_expr, timezone, enabled,
-		provider_id, model_id, effort, volume_id, next_run_at, last_run_at, last_run_status, created_at, updated_at
+		provider_id, model_id, effort, volume_id, next_run_at, last_run_at, last_run_status, created_at, updated_at, permission_mode
 		FROM automations WHERE name LIKE ? ESCAPE '\' OR description LIKE ? ESCAPE '\' ORDER BY updated_at DESC LIMIT ?`, like, like, limit)
 	if err != nil {
 		return protocol.SearchGlobalResult{}, err

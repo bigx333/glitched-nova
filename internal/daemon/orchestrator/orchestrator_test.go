@@ -472,13 +472,14 @@ func TestEngine_CaptainCrewAndScheduler(t *testing.T) {
 	}
 
 	auto, err := st.CreateAutomation(ctx, protocol.AutomationCreateParams{
-		Name:       "Nightly Digest",
-		Prompt:     "Summarize recent activity",
-		CronExpr:   "0 9 * * *",
-		Timezone:   "UTC",
-		Enabled:    true,
-		ProviderID: provider.MockDriverID,
-		ModelID:    "mock-fast",
+		Name:           "Nightly Digest",
+		Prompt:         "Summarize recent activity",
+		CronExpr:       "0 9 * * *",
+		Timezone:       "UTC",
+		Enabled:        true,
+		ProviderID:     provider.MockDriverID,
+		ModelID:        "mock-fast",
+		PermissionMode: protocol.PermissionFullAccess,
 	})
 	if err != nil {
 		t.Fatalf("CreateAutomation: %v", err)
@@ -496,6 +497,9 @@ func TestEngine_CaptainCrewAndScheduler(t *testing.T) {
 	}
 	if run.ThreadID == "" {
 		t.Fatal("expected automation trigger to spawn a thread")
+	}
+	if thr, err := st.GetThread(ctx, run.ThreadID); err != nil || thr.PermissionMode != protocol.PermissionFullAccess {
+		t.Fatalf("automation run thread PermissionMode = (%q, %v), want %q", thr.PermissionMode, err, protocol.PermissionFullAccess)
 	}
 
 	waitUntil(t, 3*time.Second, func() bool {

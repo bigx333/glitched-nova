@@ -60,6 +60,7 @@ type automationsPageState struct {
 	DraftProjID string
 	DraftProvID string
 	DraftModel  string
+	DraftPerm   protocol.PermissionMode
 	DraftEnable bool
 
 	ListScroll   ui.ScrollState
@@ -418,6 +419,15 @@ func renderAutomationEditorPanel(c *ui.Context, st *state.AppState, as *automati
 								as.DraftModel = modelID
 							})
 						}, modelLabelOrFallback(st, as.DraftProvID, as.DraftModel))
+
+						renderThreadFilterMenu(c, "auto-ed-perm", "Access", string(as.DraftPerm), func(m *ui.Menu) {
+							for _, opt := range automationPermissionOptions {
+								mode := opt.mode
+								if m.Item(opt.label).Radio(as.DraftPerm == mode).Chosen() {
+									as.DraftPerm = mode
+								}
+							}
+						}, automationPermissionLabel(as.DraftPerm))
 					})
 
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Padding(4, 0).Children(func() {
@@ -530,6 +540,7 @@ func startNewAutomationDraft(as *automationsPageState, st *state.AppState, t aut
 	as.DraftPrompt = t.Prompt
 	as.DraftCron = nonEmpty(t.CronExpr, "0 9 * * 1-5")
 	as.DraftEnable = true
+	as.DraftPerm = ""
 	as.DraftProvID = st.Preferences.DefaultProviderID
 	as.DraftModel = st.Preferences.DefaultModelID
 	if as.DraftProvID == "" || as.DraftModel == "" {
@@ -555,7 +566,28 @@ func loadAutomationDraft(as *automationsPageState, a protocol.Automation) {
 	as.DraftProjID = a.ProjectID
 	as.DraftProvID = a.ProviderID
 	as.DraftModel = a.ModelID
+	as.DraftPerm = a.PermissionMode
 	as.DraftEnable = a.Enabled
+}
+
+var automationPermissionOptions = []struct {
+	mode  protocol.PermissionMode
+	label string
+}{
+	{"", "Default (inherit)"},
+	{protocol.PermissionSupervised, "Ask for approval"},
+	{protocol.PermissionAutoEdit, "Approve for me"},
+	{protocol.PermissionFullAccess, "Full access"},
+	{protocol.PermissionPlan, "Plan"},
+}
+
+func automationPermissionLabel(mode protocol.PermissionMode) string {
+	for _, opt := range automationPermissionOptions {
+		if opt.mode == mode {
+			return opt.label
+		}
+	}
+	return string(mode)
 }
 
 func saveAutomationDraft(st *state.AppState, as *automationsPageState) {
@@ -567,14 +599,15 @@ func saveAutomationDraft(st *state.AppState, as *automationsPageState) {
 	now := time.Now()
 	if as.EditingID == "new" {
 		params := protocol.AutomationCreateParams{
-			Name:        name,
-			Description: as.DraftDesc,
-			ProjectID:   as.DraftProjID,
-			Prompt:      as.DraftPrompt,
-			CronExpr:    as.DraftCron,
-			Enabled:     as.DraftEnable,
-			ProviderID:  as.DraftProvID,
-			ModelID:     as.DraftModel,
+			Name:           name,
+			Description:    as.DraftDesc,
+			ProjectID:      as.DraftProjID,
+			Prompt:         as.DraftPrompt,
+			CronExpr:       as.DraftCron,
+			Enabled:        as.DraftEnable,
+			ProviderID:     as.DraftProvID,
+			ModelID:        as.DraftModel,
+			PermissionMode: as.DraftPerm,
 		}
 		var created protocol.Automation
 		runRPC(st, func(ctx context.Context) error {
@@ -605,19 +638,21 @@ func saveAutomationDraft(st *state.AppState, as *automationsPageState) {
 			st.Automations[i].Enabled = as.DraftEnable
 			st.Automations[i].ProviderID = as.DraftProvID
 			st.Automations[i].ModelID = as.DraftModel
+			st.Automations[i].PermissionMode = as.DraftPerm
 			st.Automations[i].UpdatedAt = now
 			a := st.Automations[i]
 			runRPC(st, func(ctx context.Context) error {
 				return st.Backend.Call(ctx, protocol.MethodAutomationUpdate, protocol.AutomationUpdateParams{
-					ID:          a.ID,
-					Name:        &a.Name,
-					Description: &a.Description,
-					ProjectID:   &a.ProjectID,
-					Prompt:      &a.Prompt,
-					CronExpr:    &a.CronExpr,
-					Enabled:     &a.Enabled,
-					ProviderID:  &a.ProviderID,
-					ModelID:     &a.ModelID,
+					ID:             a.ID,
+					Name:           &a.Name,
+					Description:    &a.Description,
+					ProjectID:      &a.ProjectID,
+					Prompt:         &a.Prompt,
+					CronExpr:       &a.CronExpr,
+					Enabled:        &a.Enabled,
+					ProviderID:     &a.ProviderID,
+					ModelID:        &a.ModelID,
+					PermissionMode: &a.PermissionMode,
 				}, nil)
 			}, nil)
 			st.PushToast(state.ToastSuccess, "Automation saved", a.Name)

@@ -1412,6 +1412,8 @@ type AutomationCreateParams struct {
 	ProviderID  string          `json:"providerId,omitempty"`
 	ModelID     string          `json:"modelId,omitempty"`
 	Effort      ReasoningEffort `json:"effort,omitempty"`
+	// PermissionMode for each run's thread; empty inherits the global default.
+	PermissionMode PermissionMode `json:"permissionMode,omitempty"`
 }
 
 type AutomationUpdateParams struct {
@@ -1426,6 +1428,8 @@ type AutomationUpdateParams struct {
 	ProviderID  *string          `json:"providerId,omitempty"`
 	ModelID     *string          `json:"modelId,omitempty"`
 	Effort      *ReasoningEffort `json:"effort,omitempty"`
+	// PermissionMode sets each run's permission mode; "" inherits the default.
+	PermissionMode *PermissionMode `json:"permissionMode,omitempty"`
 }
 
 type AutomationToggleParams struct {
