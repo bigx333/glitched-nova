@@ -204,6 +204,7 @@ type activeSession struct {
 	activeRunID     string
 	activeMessageID string
 	activeTurnID    string
+	settling        bool
 	turnOrdinal     int
 	assistantText    strings.Builder
 	assistantReason  strings.Builder
@@ -3276,6 +3277,7 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 	as.activeRunID = ""
 	as.activeMessageID = ""
 	as.activeTurnID = ""
+	as.settling = true
 	as.resumeRetry = nil
 	if outcome == "settled" || outcome == "completed" || outcome == "" {
 		as.resumeConfirmed = true
@@ -3286,6 +3288,12 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 		as.ctrl.EndTurn()
 	}
 	as.mu.Unlock()
+	clearSettling := sync.OnceFunc(func() {
+		as.mu.Lock()
+		as.settling = false
+		as.mu.Unlock()
+	})
+	defer clearSettling()
 
 	e.syncKeepAwake()
 
@@ -3561,6 +3569,7 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 			RunID:     runID,
 		})
 	}
+	clearSettling()
 
 	// Notify automation scheduler and registered run-end hooks.
 	e.notifyThreadRunEnd(as.threadID, runID, runStatus, errMsg)
@@ -3715,7 +3724,7 @@ func (e *Engine) interruptAndAwaitSettleLocked(ctx context.Context, threadID str
 	turnSettled := func() bool {
 		as.mu.Lock()
 		defer as.mu.Unlock()
-		return as.activeRunID == "" || as.closed
+		return (as.activeRunID == "" && !as.settling) || as.closed
 	}
 	deadline := time.NewTimer(interruptSettleTimeout)
 	defer deadline.Stop()
