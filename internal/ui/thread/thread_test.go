@@ -3931,6 +3931,22 @@ func TestDevinNeedsYouClarifyCardOptionsOtherDismissAndConfirm(t *testing.T) {
 		},
 	})
 	tt.Frame()
+	// The Other label must line up with the option labels, not sit centered.
+	alphaRect, okAlpha := tt.Find("Alpha")
+	otherRect, okOther := tt.Find("Other")
+	if !okAlpha || !okOther {
+		t.Fatalf("expected Alpha and Other labels; texts=%q", tt.Texts())
+	}
+	img := tt.Image()
+	scale := float32(img.Bounds().Dx()) / 980
+	alphaInk := firstLabelInkX(img, alphaRect, scale)
+	otherInk := firstLabelInkX(img, otherRect, scale)
+	if alphaInk < 0 || otherInk < 0 {
+		t.Fatalf("could not find label ink: alpha=%d other=%d", alphaInk, otherInk)
+	}
+	if d := otherInk - alphaInk; d < -2 || d > 2 {
+		t.Fatalf("Other label starts at x=%d, option label at x=%d; want aligned", otherInk, alphaInk)
+	}
 	if err := tt.Click("Other"); err != nil {
 		t.Fatalf("click Other failed: %v", err)
 	}
@@ -4286,4 +4302,30 @@ func TestTimelineMarkdownThreadLinksAndEntityLinks(t *testing.T) {
 	if leaf == nil || leaf.ActiveTab() == nil || leaf.ActiveTab().Kind != state.PaneFile || leaf.ActiveTab().Path != "/tmp/demo/main.go" {
 		t.Fatalf("expected PaneFile /tmp/demo/main.go after clicking file:/// link, got leaf=%+v", leaf)
 	}
+}
+
+// firstLabelInkX returns the first pixel column, right of the 22px letter
+// keycap, where a clarify option row paints anything other than its
+// background, or -1.
+func firstLabelInkX(img *image.RGBA, r ui.Rect, scale float32) int {
+	x0 := int((r.X + 10 + 22 + 4) * scale)
+	x1 := int((r.X + r.W - 4) * scale)
+	y0 := int((r.Y + 6) * scale)
+	y1 := int((r.Y + r.H - 6) * scale)
+	bg := img.RGBAAt(x1, (y0+y1)/2)
+	diff := func(a, b uint8) int {
+		if a > b {
+			return int(a - b)
+		}
+		return int(b - a)
+	}
+	for x := x0; x < x1; x++ {
+		for y := y0; y < y1; y++ {
+			px := img.RGBAAt(x, y)
+			if diff(px.R, bg.R)+diff(px.G, bg.G)+diff(px.B, bg.B) > 60 {
+				return x
+			}
+		}
+	}
+	return -1
 }

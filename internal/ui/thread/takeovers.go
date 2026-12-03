@@ -623,10 +623,14 @@ func renderClarifyTakeover(
 								TextColor(kcFg).
 								SingleLine()
 						})
-					ui.Text(c, "Other").
-						FontSize(13.5).
-						FontWeight(500).
-						TextColor(p.Text)
+					// Grow like the option rows' label column so the label
+					// stays left-aligned (ButtonBase centers its children).
+					ui.Column(c).Grow(1).Children(func() {
+						ui.Text(c, "Other").
+							FontSize(13.5).
+							FontWeight(500).
+							TextColor(p.Text)
+					})
 				})
 
 				if useOther {
