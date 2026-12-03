@@ -514,6 +514,69 @@ func TestWorktreeLifecycleAndFindCheckouts(t *testing.T) {
 		t.Fatalf("expected legacy archive marker removed: %v", err)
 	}
 
+	// A user file that merely shares the legacy marker name is still user
+	// content: it must remain visible in status/diff and must not be archived
+	// or migrated away.
+	if err := os.WriteFile(filepath.Join(wt.Path, archiveMarkerFile), []byte("user notes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	userStatus, err := r.Status(ctx, wt.Path)
+	if err != nil || len(userStatus.Untracked) != 1 || userStatus.Untracked[0] != archiveMarkerFile {
+		t.Fatalf("expected user-owned marker-name file in status, got %+v err=%v", userStatus, err)
+	}
+	userDiff, err := r.DiffUncommitted(ctx, wt.Path, "")
+	if err != nil || len(userDiff.Files) != 1 || userDiff.Files[0].Path != archiveMarkerFile {
+		t.Fatalf("expected user-owned marker-name file in diff, got %+v err=%v", userDiff.Files, err)
+	}
+	userList, err := wm.List(ctx, repoDir)
+	if err != nil {
+		t.Fatalf("List user-owned marker-name file: %v", err)
+	}
+	for _, item := range userList {
+		if item.Path == wt.Path && (!item.Dirty || item.ArchivedAt != nil) {
+			t.Fatalf("user-owned marker-name file was treated as archive metadata: %+v", item)
+		}
+	}
+	if err := os.Remove(filepath.Join(wt.Path, archiveMarkerFile)); err != nil {
+		t.Fatal(err)
+	}
+
+	// If legacy metadata was accidentally committed, Archive must not delete
+	// the tracked file and leave an uncommitted deletion behind.
+	if err := os.WriteFile(filepath.Join(wt.Path, archiveMarkerFile), legacyRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.Run(ctx, wt.Path, PriorityInteractive, nil, "add", "--", archiveMarkerFile); err != nil {
+		t.Fatalf("git add tracked legacy marker: %v", err)
+	}
+	if _, _, err := r.Run(ctx, wt.Path, PriorityInteractive, nil, "commit", "-m", "track legacy marker"); err != nil {
+		t.Fatalf("git commit tracked legacy marker: %v", err)
+	}
+	if err := wm.Archive(ctx, wt.Path); err != nil {
+		t.Fatalf("Archive with tracked legacy marker: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wt.Path, archiveMarkerFile)); err != nil {
+		t.Fatalf("Archive must not delete a tracked legacy marker: %v", err)
+	}
+	if err := wm.Restore(ctx, wt.Path); err != nil {
+		t.Fatalf("Restore with tracked legacy marker: %v", err)
+	}
+	trackedList, err := wm.List(ctx, repoDir)
+	if err != nil {
+		t.Fatalf("List tracked legacy marker: %v", err)
+	}
+	for _, item := range trackedList {
+		if item.Path == wt.Path && item.ArchivedAt != nil {
+			t.Fatalf("tracked legacy marker must be user content after restore: %+v", item)
+		}
+	}
+	if _, _, err := r.Run(ctx, wt.Path, PriorityInteractive, nil, "rm", "-q", "--", archiveMarkerFile); err != nil {
+		t.Fatalf("git rm tracked legacy marker: %v", err)
+	}
+	if _, _, err := r.Run(ctx, wt.Path, PriorityInteractive, nil, "commit", "-m", "remove legacy marker"); err != nil {
+		t.Fatalf("git commit legacy marker removal: %v", err)
+	}
+
 	// FindCheckouts discovers repoDir and worktrees under parent dirs.
 	checkouts, err := wm.FindCheckouts(ctx, []string{filepath.Dir(repoDir)}, "widget", 3)
 	if err != nil {

@@ -101,6 +101,7 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 
 	// Reuse if already exists as a valid git worktree.
 	if info, statErr := os.Stat(targetPath); statErr == nil && info.IsDir() {
+		m.migrateLegacyArchive(ctx, targetPath)
 		if existingIdent, idErr := m.runner.CheckoutIdentity(ctx, targetPath); idErr == nil {
 			now := time.Now().UTC()
 			return protocol.Worktree{
@@ -114,7 +115,7 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 				BaseBranch: baseBranch,
 				HeadSHA:    existingIdent.HeadSHA,
 				Dirty:      existingIdent.Dirty,
-				ArchivedAt: m.readArchiveTime(existingIdent.Path),
+				ArchivedAt: m.readArchiveTime(ctx, existingIdent.Path),
 				CreatedAt:  now,
 				UpdatedAt:  now,
 			}, nil
@@ -229,6 +230,7 @@ func (m *WorktreeManager) List(ctx context.Context, repoPath string) ([]protocol
 		if wt.bare {
 			continue
 		}
+		m.migrateLegacyArchive(ctx, wt.path)
 		porcelain, _, _ := m.runner.Run(ctx, wt.path, PriorityBackground, nil, "status", "--porcelain=v1", "-z")
 		info, _ := os.Stat(wt.path)
 		modTime := now
@@ -242,9 +244,9 @@ func (m *WorktreeManager) List(ctx context.Context, repoPath string) ([]protocol
 			RepoPath:   ident.Path,
 			Branch:     wt.branch,
 			HeadSHA:    wt.head,
-			Dirty:      porcelainV1HasChanges(porcelain),
+			Dirty:      len(porcelain) > 0,
 			DiskBytes:  dirDiskBytes(wt.path),
-			ArchivedAt: m.readArchiveTime(wt.path),
+			ArchivedAt: m.readArchiveTime(ctx, wt.path),
 			CreatedAt:  modTime,
 			UpdatedAt:  modTime,
 		})
@@ -266,19 +268,10 @@ func (m *WorktreeManager) Archive(ctx context.Context, worktreePath string) erro
 		return fmt.Errorf("git worktree: path not found: %s", worktreePath)
 	}
 	meta := archiveMetadata{ArchivedAt: time.Now().UTC()}
-	raw, err := json.Marshal(meta)
-	if err != nil {
+	if err := m.writeArchiveMetadata(canonWT, meta); err != nil {
 		return err
 	}
-	metaPath := m.archiveMetadataPath(canonWT)
-	if err := os.MkdirAll(filepath.Dir(metaPath), 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(metaPath, raw, 0o600); err != nil {
-		return err
-	}
-	// Remove metadata written by older Nova versions inside the worktree.
-	_ = os.Remove(filepath.Join(canonWT, archiveMarkerFile))
+	m.removeLegacyArchive(ctx, canonWT)
 	return nil
 }
 
@@ -292,10 +285,7 @@ func (m *WorktreeManager) Restore(ctx context.Context, worktreePath string) erro
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	err = os.Remove(filepath.Join(canonWT, archiveMarkerFile))
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
+	m.removeLegacyArchive(ctx, canonWT)
 	return nil
 }
 
@@ -319,8 +309,7 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	}
 
 	_ = os.Remove(m.archiveMetadataPath(canonWT))
-	// Also remove metadata written inside the worktree by older Nova versions.
-	_ = os.Remove(filepath.Join(canonWT, archiveMarkerFile))
+	m.removeLegacyArchive(ctx, canonWT)
 
 	args := []string{"worktree", "remove"}
 	if force {
@@ -429,19 +418,78 @@ func (m *WorktreeManager) archiveMetadataPath(worktreePath string) string {
 	return filepath.Join(m.dataDir, "worktree-archives", hex.EncodeToString(sum[:])+".json")
 }
 
-func (m *WorktreeManager) readArchiveTime(worktreePath string) *time.Time {
+func parseArchiveMetadata(raw []byte) (archiveMetadata, bool) {
+	var meta archiveMetadata
+	if err := json.Unmarshal(raw, &meta); err != nil || meta.ArchivedAt.IsZero() {
+		return archiveMetadata{}, false
+	}
+	return meta, true
+}
+
+func (m *WorktreeManager) writeArchiveMetadata(worktreePath string, meta archiveMetadata) error {
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	metaPath := m.archiveMetadataPath(worktreePath)
+	if err := os.MkdirAll(filepath.Dir(metaPath), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(metaPath, raw, 0o600)
+}
+
+func readLegacyArchiveMetadata(worktreePath string) (archiveMetadata, bool) {
+	raw, err := os.ReadFile(filepath.Join(worktreePath, archiveMarkerFile))
+	if err != nil {
+		return archiveMetadata{}, false
+	}
+	return parseArchiveMetadata(raw)
+}
+
+func (m *WorktreeManager) isTracked(ctx context.Context, worktreePath, relPath string) bool {
+	_, _, err := m.runner.Run(ctx, worktreePath, PriorityBackground, nil, "ls-files", "--error-unmatch", "--", relPath)
+	return err == nil
+}
+
+// migrateLegacyArchive converts metadata written inside a worktree by older
+// Nova versions into daemon-owned metadata. It only recognizes well-formed
+// untracked metadata; a tracked or otherwise user-owned file of the same name
+// is left alone.
+func (m *WorktreeManager) migrateLegacyArchive(ctx context.Context, worktreePath string) {
+	canonWT := canonicalPath(worktreePath)
+	meta, ok := readLegacyArchiveMetadata(canonWT)
+	if !ok || m.isTracked(ctx, canonWT, archiveMarkerFile) {
+		return
+	}
+	if err := m.writeArchiveMetadata(canonWT, meta); err != nil {
+		return
+	}
+	_ = os.Remove(filepath.Join(canonWT, archiveMarkerFile))
+}
+
+func (m *WorktreeManager) removeLegacyArchive(ctx context.Context, worktreePath string) {
+	canonWT := canonicalPath(worktreePath)
+	if _, ok := readLegacyArchiveMetadata(canonWT); !ok || m.isTracked(ctx, canonWT, archiveMarkerFile) {
+		return
+	}
+	_ = os.Remove(filepath.Join(canonWT, archiveMarkerFile))
+}
+
+func (m *WorktreeManager) readArchiveTime(ctx context.Context, worktreePath string) *time.Time {
 	canonWT := canonicalPath(worktreePath)
 	raw, err := os.ReadFile(m.archiveMetadataPath(canonWT))
 	if err != nil {
 		// Nova used to keep this metadata as an untracked file inside the
-		// worktree. Read it for compatibility, but new archives are external.
-		raw, err = os.ReadFile(filepath.Join(canonWT, archiveMarkerFile))
-		if err != nil {
-			return nil
+		// worktree. Read untracked legacy metadata for compatibility, but new
+		// archives are external and tracked files are user content.
+		if meta, ok := readLegacyArchiveMetadata(canonWT); ok && !m.isTracked(ctx, canonWT, archiveMarkerFile) {
+			t := meta.ArchivedAt
+			return &t
 		}
+		return nil
 	}
-	var meta archiveMetadata
-	if err := json.Unmarshal(raw, &meta); err != nil || meta.ArchivedAt.IsZero() {
+	meta, ok := parseArchiveMetadata(raw)
+	if !ok {
 		return nil
 	}
 	t := meta.ArchivedAt
