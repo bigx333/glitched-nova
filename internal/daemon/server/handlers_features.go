@@ -266,13 +266,25 @@ func (s *Server) handleAutomationRPC(ctx context.Context, req protocol.Request) 
 		if err != nil {
 			return nil, err
 		}
-		if p.CronExpr != nil && strings.TrimSpace(*p.CronExpr) != "" {
-			tz := ""
+		// Validate the cron/timezone pair the automation will end up with, so a
+		// timezone-only (or cron-only) edit can't save a schedule the scheduler
+		// silently refuses to register.
+		if p.CronExpr != nil || p.Timezone != nil {
+			cur, err := s.store.GetAutomation(ctx, p.ID)
+			if err != nil {
+				return nil, err
+			}
+			cronExpr, tz := cur.CronExpr, cur.Timezone
+			if p.CronExpr != nil {
+				cronExpr = *p.CronExpr
+			}
 			if p.Timezone != nil {
 				tz = *p.Timezone
 			}
-			if _, err := orchestrator.ValidateCronExpr(*p.CronExpr, tz); err != nil {
-				return nil, err
+			if strings.TrimSpace(cronExpr) != "" {
+				if _, err := orchestrator.ValidateCronExpr(cronExpr, tz); err != nil {
+					return nil, err
+				}
 			}
 		}
 		auto, err := s.store.UpdateAutomation(ctx, p)

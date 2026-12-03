@@ -1177,6 +1177,16 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 	if paused := decodeToolJSON[protocol.Automation](t, autoPauseRes); paused.Enabled || paused.Name != "Weekly Health Check" {
 		t.Fatalf("expected automation paused with name kept, got %+v", paused)
 	}
+	// A timezone-only edit is validated against the stored cron schedule, so it
+	// can't leave an enabled automation the scheduler silently won't register.
+	badTZRes, badTZResp := h.callTool("automation_update", map[string]any{"id": createdAuto.ID, "timezone": "Not/AZone"})
+	if badTZResp.Error == nil && !badTZRes.IsError {
+		t.Fatalf("expected invalid timezone to be rejected, got %+v", badTZRes)
+	}
+	autoGetRes, _ := h.callTool("automation_list", map[string]any{})
+	if got := decodeToolJSON[protocol.AutomationListResult](t, autoGetRes).Automations[0]; got.Timezone == "Not/AZone" {
+		t.Fatalf("invalid timezone was saved: %+v", got)
+	}
 	autoTrigRes, _ := h.callTool("automation_trigger", map[string]any{"id": createdAuto.ID})
 	autoRun := decodeToolJSON[protocol.AutomationRun](t, autoTrigRes)
 	if autoRun.AutomationID != createdAuto.ID {
