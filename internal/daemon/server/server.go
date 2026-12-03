@@ -636,6 +636,9 @@ func (s *Server) Start(ctx context.Context) error {
 		s.engine.SetKeepAwakeEnabled(prefs.KeepAwake)
 		s.engine.SetIdleCompaction(prefs.CompactBeforeExpireEnabled())
 		s.engine.SetPromptSuggestionsEnabled(prefs.PromptSuggestionsEnabled())
+		if s.worktrees != nil {
+			s.worktrees.SetUseRift(prefs.UseRiftWorktrees)
+		}
 	}
 	s.engine.StartEffectWorkers(context.Background())
 	s.engine.EnableCaptainReactor()
@@ -915,11 +918,18 @@ func (s *Server) hasRemoteAuthConfigured(ctx context.Context) bool {
 }
 
 func (s *Server) daemonInfoLocked() protocol.DaemonInfo {
+	riftAvailable := false
+	if s.worktrees != nil {
+		riftAvailable = s.worktrees.RiftAvailable()
+	} else {
+		_, riftAvailable = git.ResolveRiftBinary("")
+	}
 	return protocol.DaemonInfo{
 		HostID:          s.hostID,
 		Platform:        runtime.GOOS,
 		Arch:            runtime.GOARCH,
 		Capabilities:    s.capabilities(),
+		RiftAvailable:   riftAvailable,
 		Version:         s.cfg.Version,
 		BuildID:         s.cfg.BuildID,
 		ProtocolVersion: protocol.ProtocolVersion,

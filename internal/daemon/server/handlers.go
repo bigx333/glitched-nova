@@ -73,6 +73,7 @@ func mapRPCError(err error) *protocol.RPCError {
 	if errors.Is(err, provider.ErrNotAvailable) ||
 		errors.Is(err, git.ErrGHNotFound) ||
 		errors.Is(err, git.ErrGHNotAuthenticated) ||
+		errors.Is(err, git.ErrRiftNotFound) ||
 		errors.Is(err, hosts.ErrHostDisabled) ||
 		errors.Is(err, hosts.ErrManagerClosed) {
 		return protocol.NewRPCError(protocol.ErrCodeUnavailable, err.Error(), false)
@@ -713,6 +714,9 @@ func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (a
 		s.engine.SetKeepAwakeEnabled(prefs.KeepAwake)
 		s.engine.SetIdleCompaction(prefs.CompactBeforeExpireEnabled())
 		s.engine.SetPromptSuggestionsEnabled(prefs.PromptSuggestionsEnabled())
+		if s.worktrees != nil {
+			s.worktrees.SetUseRift(prefs.UseRiftWorktrees)
+		}
 		s.engine.EmitHint(ctx, protocol.TablePreferences, protocol.HintUpdate, "preferences", protocol.HintScopes{})
 		return prefs, nil
 

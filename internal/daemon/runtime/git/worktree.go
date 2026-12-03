@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,6 +30,46 @@ type WorktreeManager struct {
 	runner       *Runner
 	dataDir      string
 	worktreesDir string
+
+	mu      sync.RWMutex
+	useRift bool
+	riftBin string
+}
+
+// SetUseRift toggles whether Ensure creates copy-on-write workspaces via anomalyco/rift
+// instead of `git worktree add`. Safe for concurrent calls from live Settings updates.
+func (m *WorktreeManager) SetUseRift(enabled bool) {
+	m.mu.Lock()
+	m.useRift = enabled
+	m.mu.Unlock()
+}
+
+// UseRift reports whether Rift copy-on-write worktrees are currently enabled.
+func (m *WorktreeManager) UseRift() bool {
+	m.mu.RLock()
+	enabled := m.useRift
+	m.mu.RUnlock()
+	return enabled
+}
+
+// SetRiftBinary overrides the rift CLI executable path (empty string restores auto-discovery).
+func (m *WorktreeManager) SetRiftBinary(path string) {
+	m.mu.Lock()
+	m.riftBin = strings.TrimSpace(path)
+	m.mu.Unlock()
+}
+
+// RiftAvailable reports whether a usable rift CLI binary can be resolved.
+func (m *WorktreeManager) RiftAvailable() bool {
+	_, ok := m.resolveRift()
+	return ok
+}
+
+func (m *WorktreeManager) resolveRift() (string, bool) {
+	m.mu.RLock()
+	explicit := m.riftBin
+	m.mu.RUnlock()
+	return ResolveRiftBinary(explicit)
 }
 
 // NewWorktreeManager creates a WorktreeManager rooted under dataDir.
@@ -117,6 +158,10 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 				UpdatedAt:  now,
 			}, nil
 		}
+	}
+
+	if m.UseRift() {
+		return m.ensureRift(ctx, ident, params, repoSlug, slug, branch, baseBranch)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
@@ -223,10 +268,12 @@ func (m *WorktreeManager) List(ctx context.Context, repoPath string) ([]protocol
 
 	now := time.Now().UTC()
 	result := make([]protocol.Worktree, 0, len(parsed))
+	seen := make(map[string]bool, len(parsed))
 	for _, wt := range parsed {
 		if wt.bare {
 			continue
 		}
+		seen[wt.path] = true
 		porcelain, _, _ := m.runner.Run(ctx, wt.path, PriorityBackground, nil, "status", "--porcelain=v1", "-z")
 		info, _ := os.Stat(wt.path)
 		modTime := now
@@ -246,6 +293,9 @@ func (m *WorktreeManager) List(ctx context.Context, repoPath string) ([]protocol
 			CreatedAt:  modTime,
 			UpdatedAt:  modTime,
 		})
+	}
+	if m.UseRift() || hasRiftMarker(ident.Path) {
+		result = append(result, m.listRiftWorktrees(ctx, ident, seen)...)
 	}
 	return result, nil
 }
@@ -289,6 +339,10 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	canonWT := canonicalPath(worktreePath)
 	if canonWT == ident.Path {
 		return errors.New("git worktree: refusing to delete primary repository checkout")
+	}
+
+	if hasRiftMarker(canonWT) {
+		return m.deleteRiftWorkspace(ctx, ident.Path, canonWT, force)
 	}
 
 	var branchToDelete string

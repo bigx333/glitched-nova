@@ -3327,3 +3327,84 @@ func TestSettingsTailscalePairingModeEmptyState(t *testing.T) {
 		t.Fatalf("expected helpful pairing empty state %q; texts=%q", wantMsg, tt.Texts())
 	}
 }
+
+func TestSettingsUseRiftWorktreesToggleAndSearch(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	st.DaemonInfo = &protocol.DaemonInfo{RiftAvailable: true}
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 1400)
+
+	// 1. General section shows "Use Rift for worktrees" row with "rift installed" badge,
+	//    defaults to false, and toggling persists UseRiftWorktrees: true via UpdateSettings.
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"})
+	tt.Frame()
+
+	if !tt.HasText("Use Rift for worktrees") {
+		t.Fatalf("expected 'Use Rift for worktrees' setting row in General; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("rift installed") {
+		t.Fatalf("expected 'rift installed' status badge when DaemonInfo.RiftAvailable=true; texts=%q", tt.Texts())
+	}
+	if st.Preferences.UseRiftWorktrees {
+		t.Fatalf("expected UseRiftWorktrees default false")
+	}
+
+	beforeCalls := len(bk.updateSettings)
+	if err := tt.Click("Toggle Use Rift for worktrees"); err != nil {
+		t.Fatalf("click Toggle Use Rift for worktrees (enable): %v", err)
+	}
+	tt.Frame()
+
+	if !st.Preferences.UseRiftWorktrees {
+		t.Fatalf("expected UseRiftWorktrees toggled to true")
+	}
+	if len(bk.updateSettings) <= beforeCalls {
+		t.Fatalf("expected UpdateSettings called on toggle, before=%d after=%d", beforeCalls, len(bk.updateSettings))
+	}
+	last := bk.updateSettings[len(bk.updateSettings)-1]
+	if !last.UseRiftWorktrees {
+		t.Fatalf("expected persisted UseRiftWorktrees=true, got %+v", last.UseRiftWorktrees)
+	}
+
+	// Verify badge updates to "rift not found" when DaemonInfo.RiftAvailable is false.
+	st.DaemonInfo = &protocol.DaemonInfo{RiftAvailable: false}
+	tt.Frame()
+	if !tt.HasText("rift not found") {
+		t.Fatalf("expected 'rift not found' status badge when DaemonInfo.RiftAvailable=false; texts=%q", tt.Texts())
+	}
+
+	// Toggle back off.
+	if err := tt.Click("Toggle Use Rift for worktrees"); err != nil {
+		t.Fatalf("click Toggle Use Rift for worktrees (disable): %v", err)
+	}
+	tt.Frame()
+	if st.Preferences.UseRiftWorktrees {
+		t.Fatalf("expected UseRiftWorktrees toggled back to false")
+	}
+	last = bk.updateSettings[len(bk.updateSettings)-1]
+	if last.UseRiftWorktrees {
+		t.Fatalf("expected persisted UseRiftWorktrees=false, got %+v", last.UseRiftWorktrees)
+	}
+
+	// 2. Settings sidebar search for "rift" surfaces "Use Rift for worktrees" and jumps to gen-use-rift-worktrees.
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
+	st.Sidebar.SettingsSearch = "rift"
+	tt.Frame()
+
+	if !tt.HasText("Use Rift for worktrees") {
+		t.Fatalf("expected 'Use Rift for worktrees' in Settings search results for 'rift'; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Use Rift for worktrees"); err != nil {
+		t.Fatalf("click 'Use Rift for worktrees' search result: %v", err)
+	}
+	tt.Frame()
+
+	route := st.ActiveRoute()
+	if route.Kind != state.RouteSettings || route.Section != "general" || route.SubPath != "gen-use-rift-worktrees" {
+		t.Fatalf("expected navigation to general/gen-use-rift-worktrees, got %+v", route)
+	}
+}

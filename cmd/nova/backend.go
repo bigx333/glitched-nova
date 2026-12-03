@@ -668,6 +668,7 @@ type hydrateSnapshot struct {
 	customThemes  []protocol.CustomTheme
 	hasThemes     bool
 	prefs         *protocol.AppPreferences
+	daemonInfo    *protocol.DaemonInfo
 	usage         *protocol.UsageSummary
 	notifications []protocol.NotificationItem
 	hasNotifs     bool
@@ -921,6 +922,17 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	})
 
 	fetch(false, func(c context.Context) error {
+		res, err := cli.DaemonInfo(c)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		snap.daemonInfo = res
+		mu.Unlock()
+		return nil
+	})
+
+	fetch(false, func(c context.Context) error {
 		from := time.Now().UTC().AddDate(0, 0, -30)
 		to := time.Now().UTC()
 		res, err := cli.UsageSummary(c, protocol.UsageSummaryParams{From: &from, To: &to})
@@ -1057,6 +1069,10 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		}
 		if snap.prefs != nil {
 			st.ApplyPreferences(*snap.prefs)
+		}
+		if snap.daemonInfo != nil {
+			info := *snap.daemonInfo
+			st.DaemonInfo = &info
 		}
 		if snap.usage != nil {
 			u := *snap.usage

@@ -22,6 +22,7 @@ type DaemonInfo struct {
 	Platform        string    `json:"platform,omitempty"`
 	Arch            string    `json:"arch,omitempty"`
 	Capabilities    []string  `json:"capabilities,omitempty"`
+	RiftAvailable   bool      `json:"riftAvailable,omitempty"`
 	StartedAt       time.Time `json:"startedAt"`
 }
 
@@ -1336,6 +1337,7 @@ type AppPreferences struct {
 	DockerAutoSleepMinutes *int   `json:"dockerAutoSleepMinutes,omitempty"`
 	CloneFolder            string `json:"cloneFolder,omitempty"`
 	WorktreeFolder         string `json:"worktreeFolder,omitempty"`
+	UseRiftWorktrees       bool   `json:"useRiftWorktrees"`
 
 	// Models & Agent Defaults
 	DefaultProviderID   string           `json:"defaultProviderId,omitempty"`

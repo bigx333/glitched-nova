@@ -276,6 +276,7 @@ func SettingsCatalog() []SettingsSectionDef {
 				{Group: "Personal", Section: "general", RowID: "external-editor", Title: "Open files in external editor", Keywords: "vscode cursor zed editor"},
 				{Group: "Personal", Section: "general", RowID: "submit-behavior", Title: "Enter vs Cmd+Enter submit", Keywords: "enter submit composer"},
 				{Group: "Personal", Section: "general", RowID: "gen-prompt-suggestions", Title: "Suggest next prompt", Keywords: "prompt suggestion predict tab ghost autocomplete captain"},
+				{Group: "Personal", Section: "general", RowID: "gen-use-rift-worktrees", Title: "Use Rift for worktrees", Keywords: "rift worktree copy-on-write snapshot"},
 			},
 		},
 		{

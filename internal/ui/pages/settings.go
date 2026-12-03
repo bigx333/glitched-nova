@@ -570,6 +570,29 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 				st.PushToast(state.ToastSuccess, "Saved", "Worktree folder updated")
 			})
 		})
+
+		settingRowItem(
+			c,
+			"gen-use-rift-worktrees",
+			"Use Rift for worktrees",
+			"Create isolated copy-on-write workspaces with anomalyco/rift (APFS/btrfs/reflinks) instead of git worktree add. Requires the rift CLI (npm install -g rift-snapshot).",
+			"rift worktree copy-on-write snapshot workspace clonefile",
+			q,
+			func() {
+				if st.DaemonInfo != nil {
+					pal := theme.Current(c)
+					tk := novaStyle(pal)
+					if st.DaemonInfo.RiftAvailable {
+						theme.Badge(c, "rift installed", tk.Success, pal.SuccessSoft)
+					} else {
+						theme.Badge(c, "rift not found", tk.Muted1, tk.Secondary)
+					}
+				}
+				if ui.Switch(c.Key("set-use-rift-worktrees"), &st.Preferences.UseRiftWorktrees).Label("Toggle Use Rift for worktrees").Changed() {
+					persistPrefs(st)
+				}
+			},
+		)
 	})
 }
 

@@ -315,6 +315,7 @@ type AppState struct {
 	Sandboxes        []protocol.SandboxInstance
 	CustomThemes     []protocol.CustomTheme
 	Preferences      protocol.AppPreferences
+	DaemonInfo       *protocol.DaemonInfo
 	Usage           *protocol.UsageSummary
 	Notifications   []protocol.NotificationItem
 	toastedNotifIDs map[string]bool
