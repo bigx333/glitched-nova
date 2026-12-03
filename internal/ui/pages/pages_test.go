@@ -1666,10 +1666,15 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 	if err := tt.Click("Delete"); err != nil {
 		t.Fatalf("click Worktree Delete: %v", err)
 	}
+	if bk.hasCall(protocol.MethodWorktreeDelete) || st.Modal == nil || st.Modal.Kind != "confirm" || !st.Modal.Danger {
+		t.Fatalf("expected Delete to ask for confirmation before worktree.delete, modal=%+v", st.Modal)
+	}
+	st.Modal.OnConfirm()
+	st.Modal = nil
 	st.Toasts = nil
 	tt.Frame()
 	if !bk.hasCall(protocol.MethodWorktreeDelete) {
-		t.Fatalf("expected worktree.delete RPC call")
+		t.Fatalf("expected worktree.delete RPC call after confirm")
 	}
 	if err := tt.Click("Delete env var"); err != nil {
 		t.Fatalf("click Delete env var: %v", err)
@@ -3481,5 +3486,84 @@ func TestPagesMarkdownThreadLinksInDriveAndMemory(t *testing.T) {
 	}
 	if got := st.ActiveRoute(); got.Kind != state.RouteThread || got.ID != targetID {
 		t.Fatalf("expected RouteThread %q after clicking Memory thread link, got %+v", targetID, got)
+	}
+}
+
+func TestAutomationsClearsFilterForRemovedProject(t *testing.T) {
+	st := state.NewAppState(newRecordingBackend())
+	st.Projects = []protocol.Project{{ID: "p1", Name: "Alpha"}}
+	st.Automations = []protocol.Automation{{ID: "a1", Name: "Nightly sweep", ProjectID: "p2"}}
+	pg := newTestPages()
+	pg.Automations.ProjectFilter = "p2" // filter left on a project that has since been removed
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 1280)
+	st.Navigate(state.Route{Kind: state.RouteAutomations})
+	tt.Frame()
+	if pg.Automations.ProjectFilter != "" {
+		t.Fatalf("expected stale project filter cleared, got %q", pg.Automations.ProjectFilter)
+	}
+	if !tt.HasText("Nightly sweep") {
+		t.Fatalf("expected automation listed after clearing the filter; texts=%q", tt.Texts())
+	}
+}
+
+func TestSidebarProjectSettingsSelectsThatProject(t *testing.T) {
+	st := state.NewAppState(newRecordingBackend())
+	st.Projects = []protocol.Project{{ID: "p1", Name: "Alpha"}, {ID: "p2", Name: "Beta"}}
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 1280)
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
+	tt.Frame()
+	if pg.Settings.SelectedProjectID != "p1" {
+		t.Fatalf("expected first project selected by default, got %q", pg.Settings.SelectedProjectID)
+	}
+
+	// The sidebar's "Project settings…" on Beta asks Settings to select it.
+	st.Sidebar.SettingsProjectID = "p2"
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
+	tt.Frame()
+	if pg.Settings.SelectedProjectID != "p2" || st.Sidebar.SettingsProjectID != "" {
+		t.Fatalf("expected Beta selected and request cleared, got selected=%q pending=%q", pg.Settings.SelectedProjectID, st.Sidebar.SettingsProjectID)
+	}
+}
+
+func TestSettingsReselectsProjectWhenRemovalIsRolledBack(t *testing.T) {
+	st := state.NewAppState(newRecordingBackend())
+	st.Projects = []protocol.Project{{ID: "p1", Name: "Alpha"}, {ID: "p2", Name: "Beta"}, {ID: "p3", Name: "Gamma"}}
+	pg := newTestPages()
+	pg.Settings.SelectedProjectID = "p2"
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 1280)
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
+	tt.Frame()
+
+	// Removed from anywhere (e.g. the sidebar): Settings falls back to the first project.
+	removed, idx, _ := st.RemoveProject("p2")
+	tt.Frame()
+	if pg.Settings.SelectedProjectID != "p1" {
+		t.Fatalf("expected fallback to Alpha after removal, got %q", pg.Settings.SelectedProjectID)
+	}
+	// The hub rejects the removal (or the user hits Undo): Beta comes back selected.
+	st.RestoreProjectAt(removed, idx)
+	tt.Frame()
+	if pg.Settings.SelectedProjectID != "p2" {
+		t.Fatalf("expected Beta re-selected when it comes back, got %q", pg.Settings.SelectedProjectID)
+	}
+
+	// If the user picked another project meanwhile, keep their choice.
+	removed, idx, _ = st.RemoveProject("p2")
+	tt.Frame()
+	pg.Settings.SelectedProjectID = "p3"
+	st.RestoreProjectAt(removed, idx)
+	tt.Frame()
+	if pg.Settings.SelectedProjectID != "p3" {
+		t.Fatalf("expected the user's pick Gamma kept, got %q", pg.Settings.SelectedProjectID)
 	}
 }

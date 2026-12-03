@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -63,6 +64,12 @@ type settingsPageState struct {
 
 	// Projects & Worktrees
 	SelectedProjectID string
+	// RemovedProjectID remembers a selection dropped because its project left
+	// the list, and FallbackProjectID the project auto-selected in its place.
+	// If the removed project comes back (failed removal or Undo) while the
+	// fallback is still selected, Settings selects it again.
+	RemovedProjectID  string
+	FallbackProjectID string
 	NewProjectMode    int // 0=Enter path, 1=Clone Git URL
 	NewProjectPath    string
 	NewProjectName    string
@@ -1870,8 +1877,40 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 	if ss.EnvVarsLoading == nil {
 		ss.EnvVarsLoading = make(map[string]bool)
 	}
+	// Select the project the sidebar's "Project settings…" asked for.
+	if want := st.Sidebar.SettingsProjectID; want != "" {
+		st.Sidebar.SettingsProjectID = ""
+		if want != ss.SelectedProjectID && slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == want }) {
+			ss.SelectedProjectID = want
+			ss.SetupLoadedProjID = ""
+			ss.WorktreesFetched = false
+		}
+	}
+	hasProject := func(id string) bool {
+		return slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == id })
+	}
+	// Re-select a removed project that came back, unless the user has since
+	// picked another one.
+	if ss.RemovedProjectID != "" && hasProject(ss.RemovedProjectID) {
+		if ss.SelectedProjectID == ss.FallbackProjectID {
+			ss.SelectedProjectID = ss.RemovedProjectID
+			ss.SetupLoadedProjID = ""
+			ss.WorktreesFetched = false
+		}
+		ss.RemovedProjectID, ss.FallbackProjectID = "", ""
+	}
+	// Drop a selection whose project was removed (from here, the sidebar, or another client).
+	if ss.SelectedProjectID != "" && !hasProject(ss.SelectedProjectID) {
+		ss.RemovedProjectID = ss.SelectedProjectID
+		ss.SelectedProjectID = ""
+		ss.SetupLoadedProjID = ""
+		ss.WorktreesFetched = false
+	}
 	if ss.SelectedProjectID == "" && len(st.Projects) > 0 {
 		ss.SelectedProjectID = st.Projects[0].ID
+		if ss.RemovedProjectID != "" {
+			ss.FallbackProjectID = ss.SelectedProjectID
+		}
 	}
 
 	if (!ss.WorktreesFetched || ss.WorktreesProject != ss.SelectedProjectID) && !ss.WorktreesLoading {
@@ -2075,7 +2114,12 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 					ui.Text(c, proj.Name).FontSize(12.5).Bold().TextColor(pal.Text)
 					ui.Text(c, proj.RootPath).FontSize(11.5).Font("monospace").TextColor(pal.TextMuted).SingleLine()
 				})
-				theme.Badge(c, nonEmpty(proj.DefaultBranch, "main"), pal.TextMuted, pal.Surface)
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+					theme.Badge(c, nonEmpty(proj.DefaultBranch, "main"), pal.TextMuted, pal.Surface)
+					theme.IconButton(c.Key("set-proj-rm-"+proj.ID), "trash", "Remove project "+proj.Name, false).OnClick(func() {
+						shell.ConfirmRemoveProject(st, proj.ID)
+					})
+				})
 			})
 		}
 	})
@@ -2210,8 +2254,8 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 		}
 		for _, wt := range ss.Worktrees {
 			w := wt
-			ui.Row(c.Key("wt-row-"+w.ID)).FillWidth().Padding(8, 10).Radius(7).Background(pal.Panel).Border(1, pal.BorderSubtle).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				ui.Column(c).Gap(2).Children(func() {
+			ui.Row(c.Key("wt-row-"+w.ID)).FillWidth().Padding(8, 10).Radius(7).Background(pal.Panel).Border(1, pal.BorderSubtle).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).Children(func() {
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 						ui.Text(c, w.Branch).FontSize(12.5).Bold().TextColor(pal.Text)
 						if w.ArchivedAt != nil {
@@ -2224,7 +2268,7 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 					})
 					ui.Text(c, w.Path).FontSize(11).Font("monospace").TextColor(pal.TextMuted)
 				})
-				ui.Row(c).Gap(6).Children(func() {
+				ui.Row(c).Gap(6).Shrink(0).Children(func() {
 					wid := w.ID
 					if w.ArchivedAt != nil {
 						subtleActionButton(c, "wt-rest-"+wid, "arrow.clockwise", "Restore", false, func() {
@@ -2275,21 +2319,36 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 						})
 					}
 					subtleActionButton(c, "wt-del-"+wid, "trash", "Delete", true, func() {
-						runRPC(st, func(ctx context.Context) error {
-							return st.Backend.Call(ctx, protocol.MethodWorktreeDelete, protocol.WorktreeDeleteParams{ID: wid}, nil)
-						}, func(err error) {
-							if err != nil {
-								st.PushToast(state.ToastError, "Delete worktree failed", err.Error())
-								return
-							}
-							ss.Worktrees = slices.DeleteFunc(ss.Worktrees, func(x protocol.Worktree) bool { return x.ID == wid })
-							st.PushToast(state.ToastInfo, "Worktree deleted", w.Branch)
-						})
+						confirmDeleteWorktree(st, ss, w)
 					})
 				})
 			})
 		}
 	})
+}
+
+// confirmDeleteWorktree asks before removing a worktree folder from disk.
+func confirmDeleteWorktree(st *state.AppState, ss *settingsPageState, w protocol.Worktree) {
+	st.Modal = &state.ModalState{
+		Kind:         "confirm",
+		Title:        fmt.Sprintf("Delete worktree %q?", w.Branch),
+		Body:         "This removes the worktree folder from disk. The branch " + w.Branch + " is kept.",
+		ConfirmLabel: "Delete",
+		Danger:       true,
+		TargetID:     w.ID,
+		OnConfirm: func() {
+			runRPC(st, func(ctx context.Context) error {
+				return st.Backend.Call(ctx, protocol.MethodWorktreeDelete, protocol.WorktreeDeleteParams{ID: w.ID}, nil)
+			}, func(err error) {
+				if err != nil {
+					st.PushToast(state.ToastError, "Delete worktree failed", err.Error())
+					return
+				}
+				ss.Worktrees = slices.DeleteFunc(ss.Worktrees, func(x protocol.Worktree) bool { return x.ID == w.ID })
+				st.PushToast(state.ToastInfo, "Worktree deleted", w.Branch)
+			})
+		},
+	}
 }
 
 // --- 8. Moved sections redirect (Skills & MCP Servers now live in Drive) ---

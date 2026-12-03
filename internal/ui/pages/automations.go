@@ -121,6 +121,10 @@ func fetchAutomationRuns(st *state.AppState, as *automationsPageState, autoID st
 func (p *Pages) RenderAutomations(c *ui.Context, st *state.AppState, route state.Route) ui.Element {
 	as := &p.Automations
 	ensureAutomationMaps(as)
+	// Clear a project filter whose project was removed.
+	if as.ProjectFilter != "" && !slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == as.ProjectFilter }) {
+		as.ProjectFilter = ""
+	}
 	if route.Kind == state.RouteAutomationDetail && route.ID != "" && as.EditingID != route.ID {
 		for _, a := range st.Automations {
 			if a.ID == route.ID {

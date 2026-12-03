@@ -52,6 +52,10 @@ func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
 	if ts.Selected == nil {
 		ts.Selected = make(map[string]bool)
 	}
+	// Clear a project filter whose project was removed.
+	if ts.ProjectFilter != "" && !slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == ts.ProjectFilter }) {
+		ts.ProjectFilter = ""
+	}
 
 	root := pageShell(c, "page-threads")
 	root.Children(func() {
@@ -552,7 +556,14 @@ func renderThreadsDirByProject(c *ui.Context, st *state.AppState, ts *threadsPag
 		})
 		delete(byProj, pr.ID)
 	}
-	if scratch := byProj[""]; len(scratch) > 0 {
+	// Threads of removed projects fall back to Scratch, in incoming order.
+	var scratch []protocol.Thread
+	for _, th := range threads {
+		if !slices.ContainsFunc(st.Projects, func(p protocol.Project) bool { return p.ID == th.ProjectID }) {
+			scratch = append(scratch, th)
+		}
+	}
+	if len(scratch) > 0 {
 		ui.Column(c.Key("th-proj-grp-scratch")).FillWidth().Gap(4).Children(func() {
 			sectionGroupBar(c, "th-proj-hdr-scratch", "Scratch", len(scratch), ui.Color{}, nil)
 			ui.Column(c.Key("th-proj-rows-scratch")).FillWidth().Dividers(0.5, tk.Border1).Children(func() {
@@ -673,7 +684,7 @@ func renderThreadDirectoryRow(c *ui.Context, st *state.AppState, ts *threadsPage
 						}
 					})
 					if th.Branch != "" || th.WorktreeMode != "" {
-						meta := projectName(st, th.ProjectID)
+						meta := threadProjectLabel(st, th.ProjectID)
 						if th.Branch != "" {
 							meta += " · " + th.Branch
 						}
@@ -722,6 +733,16 @@ func renderCheckToggle(c *ui.Context, key string, checked bool, onToggle func())
 			theme.Icon(c, "checkmark", 11, pal.AccentText)
 		}
 	})
+}
+
+// threadProjectLabel names a thread's project, falling back to "Scratch" when
+// the project was removed so rows match the Scratch grouping instead of
+// showing a raw project ID.
+func threadProjectLabel(st *state.AppState, projectID string) string {
+	if !slices.ContainsFunc(st.Projects, func(p protocol.Project) bool { return p.ID == projectID }) {
+		return "Scratch"
+	}
+	return projectName(st, projectID)
 }
 
 func projectNameOrAll(st *state.AppState, id string) string {
