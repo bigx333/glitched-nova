@@ -218,6 +218,23 @@ type activeSession struct {
 	openItems    map[string]*protocol.TurnItem
 	openRequests map[string]protocol.RuntimeRequest
 	itemOrdinal  int
+	// splitSteers records steer IDs that already moved the turn's output into
+	// a new assistant message, so a provider confirming a steer twice
+	// doesn't split again.
+	splitSteers map[string]bool
+	// pendingSteerSplit is a steer written to the provider whose reply has
+	// not been split out yet. Not every provider confirms steers (Claude
+	// doesn't), so the first text or reasoning from a provider message other
+	// than pendingSteerBaseMsg also marks the reply's start.
+	pendingSteerSplit   string
+	pendingSteerBaseMsg string
+	lastProviderMsgID   string
+	// A provider can answer a steer as a follow-up turn after reporting the
+	// turn done (Claude does). lastSettledRunID is the last run that
+	// completed; followUpRunID is set when a steer is still unanswered at
+	// that point, and the follow-up's first output reopens the run.
+	lastSettledRunID string
+	followUpRunID    string
 
 	// pumpDone closes once the session event pump goroutine exits.
 	pumpDone chan struct{}
@@ -2212,6 +2229,11 @@ func (e *Engine) dispatchTurnToSession(
 	as.openItems = make(map[string]*protocol.TurnItem)
 	as.openRequests = make(map[string]protocol.RuntimeRequest)
 	as.itemOrdinal = 0
+	as.splitSteers = nil
+	as.pendingSteerSplit = ""
+	as.pendingSteerBaseMsg = ""
+	as.lastProviderMsgID = ""
+	as.followUpRunID = ""
 	if as.resumedFrom != "" && !as.resumeConfirmed && !alreadyRetried {
 		as.resumeRetry = &resumeRetryState{
 			payload:        p,
@@ -2875,6 +2897,8 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.TextDelta == nil {
 			return
 		}
+		e.openFollowUpTurn(ctx, as)
+		e.splitAtProviderMessageBoundary(ctx, as, ev.TextDelta.MessageID, redactVals)
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
@@ -2924,6 +2948,8 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.ReasoningDelta == nil {
 			return
 		}
+		e.openFollowUpTurn(ctx, as)
+		e.splitAtProviderMessageBoundary(ctx, as, ev.ReasoningDelta.MessageID, redactVals)
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
@@ -2973,6 +2999,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.ToolCallUpdate == nil {
 			return
 		}
+		e.openFollowUpTurn(ctx, as)
 		tc := ev.ToolCallUpdate
 		as.mu.Lock()
 		as.resumeConfirmed = true
@@ -3186,6 +3213,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.Steered != nil && as.ctrl != nil {
 			as.ctrl.AckSteer(ev.Steered.SteerID)
 		}
+		if ev.Steered != nil {
+			e.splitAssistantMessageAtSteer(ctx, as, ev.Steered.SteerID, redactVals)
+		}
 
 	case provider.EventUsageUpdate:
 		if ev.UsageUpdate == nil {
@@ -3255,6 +3285,8 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 	as.mu.Lock()
 	runID := as.activeRunID
 	if runID == "" {
+		// A follow-up turn that ended without output has nothing to reopen.
+		as.followUpRunID = ""
 		as.mu.Unlock()
 		return
 	}
@@ -3298,8 +3330,14 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 	as.activeTurnID = ""
 	as.settling = true
 	as.resumeRetry = nil
+	as.lastSettledRunID = ""
 	if outcome == "settled" || outcome == "completed" || outcome == "" {
 		as.resumeConfirmed = true
+		as.lastSettledRunID = runID
+	}
+	if as.pendingSteerSplit != "" {
+		as.followUpRunID = as.lastSettledRunID
+		as.pendingSteerSplit = ""
 	}
 	as.openItems = make(map[string]*protocol.TurnItem)
 	as.openRequests = make(map[string]protocol.RuntimeRequest)
@@ -3672,7 +3710,9 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 	if ctrl != nil {
 		ctrl.RecordSteer(p.SteerID, p.Text, turnAtts)
 	}
+	as.armSteerSplit(p.SteerID)
 	if err := sess.Steer(ctx, p.SteerID, p.Text, turnAtts); err != nil {
+		as.disarmSteerSplit(p.SteerID)
 		// If adapter doesn't support in-flight steering, leave it in steer ledger
 		// or queue it for the next turn.
 		if errors.Is(err, provider.ErrUnsupported) {
@@ -4057,6 +4097,202 @@ func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msg
 		Usage:     usage,
 		UpdatedAt: e.nowFn(),
 	})
+}
+
+// splitAssistantMessageAtSteer completes the assistant message that was
+// streaming when the provider consumed a steer, and streams the rest of the
+// run into a new assistant message. Messages sort by created_at, so without
+// the split the reply lands in the message above the steered user message.
+// Turn items keep the message ID they were opened with.
+func (e *Engine) splitAssistantMessageAtSteer(ctx context.Context, as *activeSession, steerID string, redactVals map[string]string) {
+	as.mu.Lock()
+	runID := as.activeRunID
+	oldMsgID := as.activeMessageID
+	if runID == "" || oldMsgID == "" || as.splitSteers[steerID] {
+		as.mu.Unlock()
+		return
+	}
+	as.mu.Unlock()
+
+	now := e.nowFn()
+	newMsg, err := e.store.CreateMessage(ctx, protocol.Message{
+		ID:        uuid.NewString(),
+		ThreadID:  as.threadID,
+		RunID:     runID,
+		Role:      protocol.RoleAssistant,
+		Status:    "streaming",
+		ModelID:   as.modelID,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	if err != nil {
+		return
+	}
+
+	as.mu.Lock()
+	if as.splitSteers == nil {
+		as.splitSteers = make(map[string]bool)
+	}
+	as.splitSteers[steerID] = true
+	if as.pendingSteerSplit == steerID {
+		as.pendingSteerSplit = ""
+	}
+	var trailingText, trailingReason string
+	if as.textRedactHeld != "" {
+		trailingText = secrets.Redact(as.textRedactHeld, redactVals)
+		as.assistantText.WriteString(trailingText)
+		as.textRedactHeld = ""
+	}
+	if as.reasonRedactHeld != "" {
+		trailingReason = secrets.Redact(as.reasonRedactHeld, redactVals)
+		as.assistantReason.WriteString(trailingReason)
+		as.reasonRedactHeld = ""
+	}
+	textSnap := as.assistantText.String()
+	reasonSnap := as.assistantReason.String()
+	as.activeMessageID = newMsg.ID
+	as.assistantText.Reset()
+	as.assistantReason.Reset()
+	as.lastFlush = now
+	as.mu.Unlock()
+
+	if len(redactVals) > 0 {
+		textSnap = secrets.Redact(textSnap, redactVals)
+		reasonSnap = secrets.Redact(reasonSnap, redactVals)
+	}
+	e.flushAssistantMessage(ctx, as.threadID, runID, oldMsgID, "complete", textSnap, reasonSnap, as.modelID, nil)
+	if trailingReason != "" {
+		e.hub.PublishDelta(protocol.DeltaEvent{
+			Kind:      protocol.DeltaReasoningDelta,
+			ThreadID:  as.threadID,
+			RunID:     runID,
+			Timestamp: now,
+			Reasoning: &protocol.ReasoningDelta{MessageID: oldMsgID, Delta: trailingReason, Done: true},
+		})
+	}
+	e.hub.PublishDelta(protocol.DeltaEvent{
+		Kind:      protocol.DeltaTextDelta,
+		ThreadID:  as.threadID,
+		RunID:     runID,
+		Timestamp: now,
+		Text:      &protocol.TextDelta{MessageID: oldMsgID, Delta: trailingText, Done: true},
+	})
+	scopes := protocol.HintScopes{ThreadID: as.threadID, RunID: runID}
+	e.EmitHint(ctx, protocol.TableMessages, protocol.HintUpdate, oldMsgID, scopes)
+	e.EmitHint(ctx, protocol.TableMessages, protocol.HintInsert, newMsg.ID, scopes)
+}
+
+// armSteerSplit records a steer about to be written to the provider, with the
+// provider message streaming at that moment as the baseline.
+func (as *activeSession) armSteerSplit(steerID string) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if as.splitSteers[steerID] {
+		return
+	}
+	if as.activeRunID == "" {
+		// The turn ended before the steer was written; the provider answers
+		// it as a follow-up turn.
+		as.followUpRunID = as.lastSettledRunID
+		return
+	}
+	as.pendingSteerSplit = steerID
+	as.pendingSteerBaseMsg = as.lastProviderMsgID
+}
+
+func (as *activeSession) disarmSteerSplit(steerID string) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if as.pendingSteerSplit == steerID {
+		as.pendingSteerSplit = ""
+	}
+}
+
+// openFollowUpTurn reopens the run a steer was sent into when the provider
+// streams its answer as a follow-up turn after that run settled. The output
+// goes into a new assistant message created after the steered user message,
+// and the follow-up's own turn end settles the run again.
+func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
+	as.mu.Lock()
+	runID := as.followUpRunID
+	if runID == "" || as.activeRunID != "" || as.closed {
+		as.mu.Unlock()
+		return
+	}
+	as.followUpRunID = ""
+	providerSessionID := as.providerSessionID
+	as.mu.Unlock()
+
+	now := e.nowFn()
+	msg, err := e.store.CreateMessage(ctx, protocol.Message{
+		ID:        uuid.NewString(),
+		ThreadID:  as.threadID,
+		RunID:     runID,
+		Role:      protocol.RoleAssistant,
+		Status:    "streaming",
+		ModelID:   as.modelID,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	if err != nil {
+		return
+	}
+	turnID := uuid.NewString()
+
+	as.mu.Lock()
+	as.activeRunID = runID
+	as.activeMessageID = msg.ID
+	as.activeTurnID = turnID
+	as.assistantText.Reset()
+	as.assistantReason.Reset()
+	as.textRedactHeld = ""
+	as.reasonRedactHeld = ""
+	as.lastFlush = now
+	as.latestUsage = nil
+	as.lastProviderMsgID = ""
+	as.openItems = make(map[string]*protocol.TurnItem)
+	as.openRequests = make(map[string]protocol.RuntimeRequest)
+	if as.ctrl != nil {
+		as.ctrl.BeginTurn(turnID)
+		as.ctrl.MarkTurnStarted(turnID)
+	}
+	as.mu.Unlock()
+
+	e.syncKeepAwake()
+	e.ClearPromptSuggestion(as.threadID)
+	_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusRunning, providerSessionID, "", nil, nil)
+	_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, protocol.ThreadStatusWorking, runID, false)
+
+	scopes := protocol.HintScopes{ThreadID: as.threadID, RunID: runID}
+	e.EmitHint(ctx, protocol.TableMessages, protocol.HintInsert, msg.ID, scopes)
+	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, as.threadID, scopes)
+	e.hub.PublishDelta(protocol.DeltaEvent{
+		Kind:      protocol.DeltaTurnStart,
+		ThreadID:  as.threadID,
+		RunID:     runID,
+		Timestamp: now,
+		TurnStart: &protocol.TurnStartDelta{TurnID: turnID, MessageID: msg.ID},
+	})
+}
+
+// splitAtProviderMessageBoundary splits out a pending steer's reply once
+// output arrives from a provider message that started after the steer was
+// written.
+func (e *Engine) splitAtProviderMessageBoundary(ctx context.Context, as *activeSession, providerMsgID string, redactVals map[string]string) {
+	if providerMsgID == "" {
+		return
+	}
+	as.mu.Lock()
+	as.lastProviderMsgID = providerMsgID
+	steerID := as.pendingSteerSplit
+	if steerID != "" && as.pendingSteerBaseMsg == "" {
+		as.pendingSteerBaseMsg = providerMsgID
+	}
+	baseMsg := as.pendingSteerBaseMsg
+	as.mu.Unlock()
+	if steerID != "" && providerMsgID != baseMsg {
+		e.splitAssistantMessageAtSteer(ctx, as, steerID, redactVals)
+	}
 }
 
 // HasActiveRun reports whether threadID currently has an active in-flight run.

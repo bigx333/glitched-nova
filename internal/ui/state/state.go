@@ -3374,10 +3374,18 @@ func (s *AppState) ActivePromptSuggestion(tid string) (text string, runID string
 // at is the daemon event timestamp, so live messages sort on the same clock
 // as messages from message.list; it falls back to the local clock when unset.
 func (s *AppState) ensureAssistantMessage(threadID, runID, messageID string, at time.Time) *protocol.Message {
+	msgs := s.ActiveMessages[threadID]
 	if messageID == "" {
+		// A delta without a message ID continues the run's streaming reply;
+		// minting a message per chunk would split the reply into fragments.
+		for i := len(msgs) - 1; i >= 0; i-- {
+			m := &msgs[i]
+			if m.Role == protocol.RoleAssistant && m.Status == "streaming" && m.RunID == runID {
+				return m
+			}
+		}
 		messageID = s.nextID("msg")
 	}
-	msgs := s.ActiveMessages[threadID]
 	for i := range msgs {
 		if msgs[i].ID == messageID {
 			return &msgs[i]

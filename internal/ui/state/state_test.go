@@ -2309,6 +2309,27 @@ func TestApplyMessageListKeepsSteeredMessageAfterStreamingTurn(t *testing.T) {
 	assertOrder("after second turn", "u1", "a1", "u2", "a2")
 }
 
+// Regression for #54: text deltas without a message ID belong to the run's
+// streaming reply. Minting a message per chunk broke the reply into fragments.
+func TestTextDeltasWithoutMessageIDJoinStreamingReply(t *testing.T) {
+	st := state.NewAppState(nil)
+	start := time.Now()
+	user := protocol.Message{ID: "u1", ThreadID: "th-1", RunID: "run-1", Role: protocol.RoleUser, Status: "complete", Text: "go", CreatedAt: start, UpdatedAt: start}
+	st.ApplyMessageList("th-1", protocol.MessageListResult{Messages: []protocol.Message{user}})
+
+	for i, chunk := range []string{"never", " confirms steers", ", so the", " hub could"} {
+		d := protocol.DeltaEvent{Seq: int64(i + 1), Kind: protocol.DeltaTextDelta, ThreadID: "th-1", RunID: "run-1", Timestamp: start.Add(time.Duration(i+1) * time.Second), Text: &protocol.TextDelta{Delta: chunk}}
+		st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &d})
+	}
+	msgs := st.ActiveMessages["th-1"]
+	if len(msgs) != 2 {
+		t.Fatalf("got %d messages, want the prompt and one reply: %+v", len(msgs), msgs)
+	}
+	if msgs[1].Role != protocol.RoleAssistant || msgs[1].Text != "never confirms steers, so the hub could" {
+		t.Fatalf("reply = %+v", msgs[1])
+	}
+}
+
 // Live assistant messages take the daemon's event timestamp, so a desktop clock
 // behind a remote daemon can't sort the reply above the prompt that started it.
 // Messages with equal timestamps keep their incoming (server) order.
