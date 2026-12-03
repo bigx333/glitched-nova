@@ -453,8 +453,13 @@ func (s *MockSession) SendTurn(ctx context.Context, input TurnInput) error {
 }
 
 func (s *MockSession) runTurn(runID, turnID, msgID string, script MockTurnScript, stopCh <-chan struct{}, turnDone chan struct{}) {
-	defer close(turnDone)
-	defer s.ctrl.EndTurn()
+	// The turn is over before EventTurnCompleted is visible, so a consumer that
+	// sends the next turn as soon as it sees completion is not rejected.
+	finish := sync.OnceFunc(func() {
+		s.ctrl.EndTurn()
+		close(turnDone)
+	})
+	defer finish()
 
 	s.emit(AgentEvent{
 		Kind: EventTurnStarted,
@@ -464,14 +469,7 @@ func (s *MockSession) runTurn(runID, turnID, msgID string, script MockTurnScript
 		},
 	})
 	if s.ctrl.MarkTurnStarted(turnID) {
-		s.emit(AgentEvent{
-			Kind: EventTurnCompleted,
-			TurnCompleted: &TurnCompletedEvent{
-				TurnID:    turnID,
-				MessageID: msgID,
-				Outcome:   "interrupted",
-			},
-		})
+		s.emitTurnEnd(finish, turnID, msgID, "interrupted", nil, "")
 		return
 	}
 
@@ -551,7 +549,7 @@ func (s *MockSession) runTurn(runID, turnID, msgID string, script MockTurnScript
 
 	for i, chunk := range script.ReasoningChunks {
 		if outcome := waitStep(); outcome != "" {
-			s.emitTurnEnd(turnID, msgID, outcome, script.Usage, "")
+			s.emitTurnEnd(finish, turnID, msgID, outcome, script.Usage, "")
 			return
 		}
 		s.emit(AgentEvent{
@@ -566,7 +564,7 @@ func (s *MockSession) runTurn(runID, turnID, msgID string, script MockTurnScript
 
 	for _, tool := range script.Tools {
 		if outcome := waitStep(); outcome != "" {
-			s.emitTurnEnd(turnID, msgID, outcome, script.Usage, "")
+			s.emitTurnEnd(finish, turnID, msgID, outcome, script.Usage, "")
 			return
 		}
 		itemID := tool.ItemID
@@ -666,17 +664,17 @@ func (s *MockSession) runTurn(runID, turnID, msgID string, script MockTurnScript
 		select {
 		case <-resCh:
 		case <-stopCh:
-			s.emitTurnEnd(turnID, msgID, "interrupted", script.Usage, "")
+			s.emitTurnEnd(finish, turnID, msgID, "interrupted", script.Usage, "")
 			return
 		case <-s.done:
-			s.emitTurnEnd(turnID, msgID, "aborted", script.Usage, "")
+			s.emitTurnEnd(finish, turnID, msgID, "aborted", script.Usage, "")
 			return
 		}
 	}
 
 	for i, chunk := range script.TextChunks {
 		if outcome := waitStep(); outcome != "" {
-			s.emitTurnEnd(turnID, msgID, outcome, script.Usage, "")
+			s.emitTurnEnd(finish, turnID, msgID, outcome, script.Usage, "")
 			return
 		}
 		s.emit(AgentEvent{
@@ -709,10 +707,10 @@ func (s *MockSession) runTurn(runID, turnID, msgID string, script MockTurnScript
 					})
 				}
 			case <-stopCh:
-				s.emitTurnEnd(turnID, msgID, "interrupted", script.Usage, "")
+				s.emitTurnEnd(finish, turnID, msgID, "interrupted", script.Usage, "")
 				return
 			case <-s.done:
-				s.emitTurnEnd(turnID, msgID, "aborted", script.Usage, "")
+				s.emitTurnEnd(finish, turnID, msgID, "aborted", script.Usage, "")
 				return
 			}
 		}
@@ -736,7 +734,7 @@ func (s *MockSession) runTurn(runID, turnID, msgID string, script MockTurnScript
 	if script.Error != "" && outcome == "settled" {
 		outcome = "error"
 	}
-	s.emitTurnEnd(turnID, msgID, outcome, script.Usage, script.Error)
+	s.emitTurnEnd(finish, turnID, msgID, outcome, script.Usage, script.Error)
 	if outcome == "settled" && script.PromptSuggestion != "" && s.promptSuggestionsEnabled.Load() {
 		s.emit(AgentEvent{
 			Kind:  EventPromptSuggestion,
@@ -749,7 +747,8 @@ func (s *MockSession) runTurn(runID, turnID, msgID string, script MockTurnScript
 	}
 }
 
-func (s *MockSession) emitTurnEnd(turnID, msgID, outcome string, usage *protocol.TokenUsage, errText string) {
+func (s *MockSession) emitTurnEnd(finish func(), turnID, msgID, outcome string, usage *protocol.TokenUsage, errText string) {
+	finish()
 	s.emit(AgentEvent{
 		Kind: EventTurnCompleted,
 		TurnCompleted: &TurnCompletedEvent{
