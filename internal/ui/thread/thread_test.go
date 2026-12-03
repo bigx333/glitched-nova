@@ -4351,6 +4351,11 @@ func TestTimelineOrphanNotificationRendersInTimeOrder(t *testing.T) {
 	st.ActiveTurnItems[tid] = []protocol.TurnItem{{
 		ID: "ntf-1", ThreadID: tid, Kind: protocol.TurnItemKindNotification, Phase: protocol.TurnPhaseDone,
 		ToolName: "agent_notification", Title: "Crew completed: Fix flaky tests", CreatedAt: at(3), UpdatedAt: at(3),
+	}, {
+		// Belongs to run r0, whose messages are outside the loaded page: it must
+		// not be pulled above the loaded chat by its old timestamp.
+		ID: "old-1", ThreadID: tid, RunID: "r0", Kind: protocol.TurnItemKindNotification, Phase: protocol.TurnPhaseDone,
+		ToolName: "agent_notification", Title: "Paginated-out run item", CreatedAt: at(-30), UpdatedAt: at(-30),
 	}}
 
 	tt := ui.NewTester(func(c *ui.Context) {
@@ -4372,5 +4377,8 @@ func TestTimelineOrphanNotificationRendersInTimeOrder(t *testing.T) {
 	first, notif, later := idx("first answer"), idx("Crew completed: Fix flaky tests"), idx("later question")
 	if !(first < notif && notif < later) {
 		t.Fatalf("notification must sit between the turns it arrived between: first=%d notif=%d later=%d", first, notif, later)
+	}
+	if old, last := idx("Paginated-out run item"), idx("later answer"); old < last {
+		t.Fatalf("item for an unloaded run must stay after the loaded chat: old=%d last=%d", old, last)
 	}
 }
