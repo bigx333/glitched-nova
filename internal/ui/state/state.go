@@ -904,8 +904,8 @@ func (s *AppState) IsSandboxHost(hostID string) bool {
 	return false
 }
 
-// HasLocalAntigravityProvider reports whether the macOS-only Antigravity
-// (Gemini) provider is present locally with models or availability.
+// HasLocalAntigravityProvider reports whether the Antigravity (Gemini)
+// provider is present locally with models or availability.
 func (s *AppState) HasLocalAntigravityProvider() bool {
 	if s == nil {
 		return false
@@ -1031,11 +1031,11 @@ func (s *AppState) SetHostProviders(hostID string, providers []protocol.Provider
 }
 
 // IsSandboxCompatibleProvider reports whether providerID is supported inside
-// Linux cloud/Docker sandboxes (where macOS-only CLIs such as antigravity/agy
-// are unavailable).
+// Linux cloud/Docker sandboxes (which pre-install claude, codex, and
+// antigravity/agy natively).
 func IsSandboxCompatibleProvider(providerID string) bool {
 	switch strings.ToLower(strings.TrimSpace(providerID)) {
-	case "claude", "codex":
+	case "claude", "codex", "antigravity":
 		return true
 	default:
 		return false
@@ -1045,8 +1045,7 @@ func IsSandboxCompatibleProvider(providerID string) bool {
 // ProvidersForHost returns providers scoped to hostID, falling back cleanly to
 // local providers when hostID is local, empty, or an on-demand cloud provider.
 // For on-demand cloud providers, Linux-sandbox-compatible providers (claude,
-// codex) are preferred over local-only providers such as antigravity when
-// available.
+// codex, antigravity) are preferred when available.
 func (s *AppState) ProvidersForHost(hostID string) []protocol.ProviderInfo {
 	if s == nil {
 		return nil
@@ -1092,8 +1091,7 @@ func (s *AppState) ProvidersForHost(hostID string) []protocol.ProviderInfo {
 // ModelsForHost returns deduplicated models available on hostID, falling back
 // cleanly to local models when hostID is local, empty, or an on-demand cloud provider.
 // For on-demand cloud providers, Linux-sandbox-compatible providers (claude,
-// codex) are preferred over local-only providers such as antigravity when
-// available.
+// codex, antigravity) are preferred when available.
 func (s *AppState) ModelsForHost(hostID string) []protocol.ModelInfo {
 	if s == nil {
 		return nil

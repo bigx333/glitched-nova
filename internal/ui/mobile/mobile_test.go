@@ -1687,7 +1687,7 @@ func TestMobileProviderCacheHydratesWithoutLoadingAndPersistsFresh(t *testing.T)
 	}
 }
 
-func TestMobileCloudPickerPrefersClaudeCodexOverAntigravity(t *testing.T) {
+func TestMobileCloudPickerSupportsGeminiClaudeAndCodex(t *testing.T) {
 	be := &mockMobileBackend{}
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
@@ -1712,7 +1712,7 @@ func TestMobileCloudPickerPrefersClaudeCodexOverAntigravity(t *testing.T) {
 	})
 
 	// 1. Mobile New Captain sheet: Docker pill labeled "Docker" (never "Cloud"),
-	// tapping Docker switches to claude/codex and shows local-only Gemini note.
+	// tapping Docker keeps Gemini, Claude, and Codex all selectable with no local-only note.
 	shCap := NewShell()
 	shCap.ActiveTab = TabAgents
 	ttCap := newPhoneTester(st, shCap)
@@ -1726,18 +1726,20 @@ func TestMobileCloudPickerPrefersClaudeCodexOverAntigravity(t *testing.T) {
 	}
 	tapByLabel(t, ttCap, "Host Docker")
 	ttCap.Frame()
-	if shCap.NewCaptainProviderID != "claude" || shCap.NewCaptainModelID != "claude-opus-4-6" {
-		t.Fatalf("expected Docker mobile New Captain to switch to claude/claude-opus-4-6, got %q/%q", shCap.NewCaptainProviderID, shCap.NewCaptainModelID)
+	if shCap.NewCaptainProviderID != "antigravity" || shCap.NewCaptainModelID != "gemini-2.5-pro" {
+		t.Fatalf("expected Docker mobile New Captain to keep antigravity/gemini-2.5-pro, got %q/%q", shCap.NewCaptainProviderID, shCap.NewCaptainModelID)
 	}
-	if ttCap.HasText("Gemini 2.5 Pro") {
-		t.Fatalf("expected Gemini 2.5 Pro omitted from Docker mobile New Captain models; texts=%q", ttCap.Texts())
+	for _, wantModel := range []string{"Gemini 2.5 Pro", "Claude Opus 4.6", "GPT-5.4"} {
+		if !ttCap.HasText(wantModel) {
+			t.Fatalf("expected %q selectable in Docker mobile New Captain models; texts=%q", wantModel, ttCap.Texts())
+		}
 	}
-	if !ttCap.HasText("Gemini (Antigravity) is available on Local Mac only.") {
-		t.Fatalf("expected local-only Gemini note in mobile New Captain sheet; texts=%q", ttCap.Texts())
+	if ttCap.HasText("Gemini (Antigravity) is available on Local Mac only.") {
+		t.Fatalf("expected no local-only Gemini note in mobile New Captain sheet; texts=%q", ttCap.Texts())
 	}
 
-	// 2. Mobile Chat Project & Host sheet: tapping Docker switches DraftProviderID away from antigravity,
-	// and opening the Model sheet shows the local-only Gemini note.
+	// 2. Mobile Chat Project & Host sheet: tapping Docker preserves antigravity,
+	// and opening the Model sheet shows Google, Anthropic, and OpenAI with no local-only note.
 	shChat := NewShell()
 	shChat.ActiveTab = TabChat
 	shChat.ComposingNew = true
@@ -1752,14 +1754,19 @@ func TestMobileCloudPickerPrefersClaudeCodexOverAntigravity(t *testing.T) {
 	if shChat.DraftHostID != "cloud:docker" {
 		t.Fatalf("expected DraftHostID=cloud:docker, got %q", shChat.DraftHostID)
 	}
-	if shChat.DraftProviderID != "claude" || shChat.DraftModelID != "claude-opus-4-6" {
-		t.Fatalf("expected Docker mobile chat draft to switch to claude/claude-opus-4-6, got %q/%q", shChat.DraftProviderID, shChat.DraftModelID)
+	if shChat.DraftProviderID != "antigravity" || shChat.DraftModelID != "gemini-2.5-pro" {
+		t.Fatalf("expected Docker mobile chat draft to preserve antigravity/gemini-2.5-pro, got %q/%q", shChat.DraftProviderID, shChat.DraftModelID)
 	}
 	shChat.ProjectSheetOpen = false
 	shChat.ModelSheetOpen = true
 	advanceFrames(ttChat, 600*time.Millisecond)
-	if !ttChat.HasText("Gemini (Antigravity) is available on Local Mac only.") {
-		t.Fatalf("expected local-only Gemini note in mobile Model sheet; texts=%q", ttChat.Texts())
+	for _, wantText := range []string{"Google", "Anthropic", "OpenAI", "Gemini 2.5 Pro", "Claude Opus 4.6", "GPT-5.4"} {
+		if !ttChat.HasText(wantText) {
+			t.Fatalf("expected %q in Docker mobile Model sheet; texts=%q", wantText, ttChat.Texts())
+		}
+	}
+	if ttChat.HasText("Gemini (Antigravity) is available on Local Mac only.") {
+		t.Fatalf("expected no local-only Gemini note in mobile Model sheet; texts=%q", ttChat.Texts())
 	}
 }
 

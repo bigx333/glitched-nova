@@ -59,9 +59,6 @@ func resolveActiveProviderID(cs *composerState, groups []providerModelGroup) str
 }
 
 func familySubtitle(g providerModelGroup) string {
-	if g.LocalOnly {
-		return "Local Mac only"
-	}
 	if !g.Available {
 		return "Unavailable"
 	}
@@ -78,37 +75,14 @@ func familySubtitle(g providerModelGroup) string {
 	}
 }
 
-func appendLocalOnlySandboxFamilies(st *state.AppState, hostID string, groups []providerModelGroup) []providerModelGroup {
-	if st == nil || !st.IsSandboxHost(hostID) {
-		return groups
+func unauthenticatedProviderHint(st *state.AppState, hostID, providerID string) string {
+	if !strings.EqualFold(strings.TrimSpace(providerID), "antigravity") {
+		return ""
 	}
-	out := slices.Clone(groups)
-	for _, pr := range st.Providers {
-		if st.IsRemoteHost(pr.HostID) {
-			continue
-		}
-		if state.IsSandboxCompatibleProvider(pr.ID) {
-			continue
-		}
-		if !pr.Available && len(pr.Models) == 0 {
-			continue
-		}
-		if slices.ContainsFunc(out, func(g providerModelGroup) bool { return g.ProviderID == pr.ID }) {
-			continue
-		}
-		labName := theme.LabName(pr.ID)
-		if labName == "" {
-			labName = strings.TrimSpace(pr.Name)
-		}
-		out = append(out, providerModelGroup{
-			ProviderID:    pr.ID,
-			ProviderName:  labName,
-			Available:     pr.Available,
-			Authenticated: pr.Authenticated,
-			LocalOnly:     true,
-		})
+	if st != nil && st.IsSandboxHost(hostID) {
+		return "Set GEMINI_API_KEY or run agy acp --login in the sandbox terminal to enable Gemini models."
 	}
-	return out
+	return "Set GEMINI_API_KEY or run agy acp --login to enable Gemini models."
 }
 
 func filterValidSpeeds(raw []protocol.ModelSpeed) []protocol.ModelSpeed {
@@ -363,32 +337,30 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 	}
 
 	ui.PopoverBase(c.Key(keyPrefix+"-model-pop"), btn, &cs.ShowModelPop, func(panel ui.Element) {
-		pickerGroups := appendLocalOnlySandboxFamilies(st, hostID, groups)
-
 		// Resolve active family for the right pane.
 		activeIdx := -1
-		for i, g := range pickerGroups {
+		for i, g := range groups {
 			if g.ProviderID == cs.ActiveModelFamily {
 				activeIdx = i
 				break
 			}
 		}
 		if activeIdx < 0 {
-			for i, g := range pickerGroups {
+			for i, g := range groups {
 				if g.ProviderID == activeProv {
 					activeIdx = i
 					break
 				}
 			}
 		}
-		if activeIdx < 0 && len(pickerGroups) > 0 {
+		if activeIdx < 0 && len(groups) > 0 {
 			activeIdx = 0
 		}
 		if activeIdx >= 0 {
-			cs.ActiveModelFamily = pickerGroups[activeIdx].ProviderID
+			cs.ActiveModelFamily = groups[activeIdx].ProviderID
 		}
 
-		paneH := twoPaneModelsHeight(pickerGroups)
+		paneH := twoPaneModelsHeight(groups)
 
 		panel.AttachTo(btn, ui.AnchorTopStart, ui.AnchorBottomStart).
 			Margin(0, 0, 10, -4).
@@ -410,7 +382,7 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 							Gap(2).
 							Shrink(0).
 							Children(func() {
-								if len(pickerGroups) == 0 {
+								if len(groups) == 0 {
 									msg := "No providers"
 									if st != nil && st.ProvidersLoading {
 										msg = "Loading…"
@@ -421,13 +393,13 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 										Padding(8, 8)
 									return
 								}
-								for _, grp := range pickerGroups {
+								for _, grp := range groups {
 									g := grp
 									labName := theme.LabName(g.ProviderID)
 									if labName == "" {
 										labName = g.ProviderName
 									}
-									isFamActive := activeIdx >= 0 && pickerGroups[activeIdx].ProviderID == g.ProviderID
+									isFamActive := activeIdx >= 0 && groups[activeIdx].ProviderID == g.ProviderID
 									famRow := ui.ButtonBase(c.Key(keyPrefix+"-fam-"+g.ProviderID)).
 										FillWidth().
 										Padding(6, 8).
@@ -454,27 +426,16 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 										cs.ActiveModelFamily = g.ProviderID
 									})
 									famRow.Children(func() {
-										tileWrap := ui.Box(c).Shrink(0).Children(func() {
-											theme.ProviderTile(c, g.ProviderID, 22)
-										})
-										if g.LocalOnly {
-											tileWrap.Opacity(0.55)
-										}
-										nameCol := p.Text
-										subCol := p.TextMuted
-										if g.LocalOnly {
-											nameCol = p.TextMuted
-											subCol = p.TextFaint
-										}
+										theme.ProviderTile(c, g.ProviderID, 22)
 										ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(1).Children(func() {
 											ui.Text(c, labName).
 												FontSize(12.5).
 												FontWeight(500).
-												TextColor(nameCol).
+												TextColor(p.Text).
 												SingleLine()
 											ui.Text(c, familySubtitle(g)).
 												FontSize(11).
-												TextColor(subCol).
+												TextColor(p.TextMuted).
 												SingleLine()
 										})
 										theme.Icon(c, "chevron.right", 10, p.TextFaint)
@@ -505,39 +466,10 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 											Padding(8, 10)
 										return
 									}
-									g := pickerGroups[activeIdx]
+									g := groups[activeIdx]
 									labName := theme.LabName(g.ProviderID)
 									if labName == "" {
 										labName = g.ProviderName
-									}
-									if g.LocalOnly {
-										title := labName + " runs on Local Mac"
-										body := labName + " is only available on Local Mac and cannot run inside Linux Docker or cloud sandboxes. Switch Host to Local Mac to use these models."
-										if strings.EqualFold(g.ProviderID, "antigravity") {
-											title = "Gemini runs on Local Mac"
-											body = "Antigravity (agy) is a macOS-only CLI and cannot run inside Linux Docker or cloud sandboxes. Switch Host to Local Mac to use Gemini models."
-										}
-										ui.Column(c.Key(keyPrefix+"-mod-local-only-"+g.ProviderID)).
-											FillWidth().
-											Padding(12, 12).
-											Gap(8).
-											Radius(theme.CardRadius).
-											Background(p.Surface).
-											Border(theme.HairlineWidth, p.Border).
-											Children(func() {
-												ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-													theme.Icon(c, "laptopcomputer", 14, p.TextMuted).Shrink(0)
-													ui.Text(c, title).
-														FontSize(13).
-														FontWeight(600).
-														TextColor(p.Text)
-												})
-												ui.Text(c, body).
-													FontSize(12).
-													LineHeight(1.45).
-													TextColor(p.TextMuted)
-											})
-										return
 									}
 									if len(g.Models) == 0 {
 										if g.Available && g.Authenticated {
@@ -580,6 +512,31 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 													theme.Icon(c, "checkmark", 13, p.Accent)
 												}
 											})
+										} else if g.Available && !g.Authenticated {
+											if hint := unauthenticatedProviderHint(st, hostID, g.ProviderID); hint != "" {
+												ui.Column(c.Key(keyPrefix+"-mod-auth-hint-"+g.ProviderID)).
+													FillWidth().
+													Padding(12, 12).
+													Gap(6).
+													Radius(theme.CardRadius).
+													Background(p.Surface).
+													Border(theme.HairlineWidth, p.Border).
+													Children(func() {
+														ui.Text(c, "Sign in to enable Gemini").
+															FontSize(13).
+															FontWeight(600).
+															TextColor(p.Text)
+														ui.Text(c, hint).
+															FontSize(12).
+															LineHeight(1.45).
+															TextColor(p.TextMuted)
+													})
+											} else {
+												ui.Text(c, "No models available").
+													FontSize(12).
+													TextColor(p.TextMuted).
+													Padding(8, 10)
+											}
 										} else {
 											ui.Text(c, "No models available").
 												FontSize(12).

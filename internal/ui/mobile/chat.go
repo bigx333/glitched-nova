@@ -2548,12 +2548,6 @@ func renderModelSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palet
 					}
 				})
 			})
-			if st.IsSandboxHost(hostID) && st.HasLocalAntigravityProvider() {
-				ui.Text(c, "Gemini (Antigravity) is available on Local Mac only.").
-					FontSize(12).
-					TextColor(p.TextMuted).
-					Shrink(0)
-			}
 		})
 	})
 }
@@ -4488,12 +4482,6 @@ func availableProviders(st *state.AppState, hostID string) []protocol.ProviderIn
 			return provs
 		}
 	}
-	if st != nil && st.IsCloudProviderHost(hostID) {
-		return []protocol.ProviderInfo{
-			{ID: "claude", Name: theme.LabName("claude")},
-			{ID: "codex", Name: theme.LabName("codex")},
-		}
-	}
 	return []protocol.ProviderInfo{
 		{ID: "claude", Name: theme.LabName("claude")},
 		{ID: "codex", Name: theme.LabName("codex")},
@@ -4511,9 +4499,7 @@ func availableModels(st *state.AppState, hostID, providerFilter string) []protoc
 			{ID: "claude-sonnet-4-5", ProviderID: "claude", Name: "Claude Sonnet 4.5", Enabled: true},
 			{ID: "claude-opus-4-5", ProviderID: "claude", Name: "Claude Opus 4.5", Enabled: true},
 			{ID: "gpt-5-codex", ProviderID: "codex", Name: "GPT-5 Codex", Enabled: true},
-		}
-		if st == nil || !st.IsCloudProviderHost(hostID) {
-			list = append(list, protocol.ModelInfo{ID: "gemini-2.5-pro", ProviderID: "antigravity", Name: "Gemini 2.5 Pro", Enabled: true})
+			{ID: "gemini-2.5-pro", ProviderID: "antigravity", Name: "Gemini 2.5 Pro", Enabled: true},
 		}
 	}
 	if providerFilter == "" {

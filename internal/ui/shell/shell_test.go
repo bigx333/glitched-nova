@@ -1631,7 +1631,7 @@ func TestNewCaptainModalCloudFailureCleansUpOrphanSandbox(t *testing.T) {
 	}
 }
 
-func TestNewCaptainModalCloudPrefersSandboxCompatibleProviders(t *testing.T) {
+func TestNewCaptainModalCloudSupportsGeminiClaudeAndCodex(t *testing.T) {
 	mb := &captainCreateMockBackend{}
 	st := state.NewAppState(mb)
 	st.Sound.SetMuted(true)
@@ -1678,11 +1678,8 @@ func TestNewCaptainModalCloudPrefersSandboxCompatibleProviders(t *testing.T) {
 	if _, ok := tt.Find("Host: Docker"); !ok {
 		t.Fatalf("expected Host: Docker pill in New Captain modal; texts=%q", tt.Texts())
 	}
-	if !tt.HasText("Claude Opus 4.6") {
-		t.Fatalf("expected Docker New Captain modal to switch to Claude Opus 4.6; texts=%q", tt.Texts())
-	}
-	if tt.HasText("Gemini 3 Pro") {
-		t.Fatalf("expected Gemini 3 Pro not selected for Docker New Captain; texts=%q", tt.Texts())
+	if !tt.HasText("Gemini 3 Pro") {
+		t.Fatalf("expected Docker New Captain modal to keep Gemini 3 Pro selectable; texts=%q", tt.Texts())
 	}
 
 	if err := tt.Click("Launch Captain"); err != nil {
@@ -1703,8 +1700,8 @@ func TestNewCaptainModalCloudPrefersSandboxCompatibleProviders(t *testing.T) {
 	if !foundCap {
 		t.Fatalf("expected captain.create call, got %+v", mb.calls)
 	}
-	if capParams.ProviderID != "claude" || capParams.ModelID != "claude-opus-4-6" {
-		t.Fatalf("expected Cloud CaptainCreate with claude/claude-opus-4-6, got %+v", capParams)
+	if capParams.ProviderID != "antigravity" || capParams.ModelID != "gemini-3-pro" {
+		t.Fatalf("expected Docker CaptainCreate with antigravity/gemini-3-pro, got %+v", capParams)
 	}
 }
 

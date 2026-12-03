@@ -3329,7 +3329,7 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 	})
 }
 
-func TestHomeCloudPickerPrefersClaudeCodexOverAntigravity(t *testing.T) {
+func TestHomeCloudPickerSupportsGeminiClaudeAndCodex(t *testing.T) {
 	mb := &cloudLaunchMockBackend{}
 	st := state.NewAppState(mb)
 	st.Sound.SetMuted(true)
@@ -3367,7 +3367,7 @@ func TestHomeCloudPickerPrefersClaudeCodexOverAntigravity(t *testing.T) {
 	}
 
 	// Switch Host to Docker -> labeled "Docker" / "New local Docker sandbox" (never "Cloud" / "New cloud sandbox")
-	// and switches automatically from antigravity to claude!
+	// and keeps Gemini 3 Pro active and selectable!
 	if err := tt.Click("Host: This machine"); err != nil {
 		t.Fatalf("open Host menu: %v", err)
 	}
@@ -3385,31 +3385,21 @@ func TestHomeCloudPickerPrefersClaudeCodexOverAntigravity(t *testing.T) {
 	if _, ok := tt.Find("Host: Docker"); !ok {
 		t.Fatalf("expected 'Host: Docker' pill selected; texts=%q", tt.Texts())
 	}
-	if !tt.HasText("Claude Opus 4.6") {
-		t.Fatalf("expected Docker HomeView to switch to Claude Opus 4.6; texts=%q", tt.Texts())
-	}
-	if tt.HasText("Gemini 3 Pro") {
-		t.Fatalf("expected macOS-only Gemini 3 Pro not selected on Docker; texts=%q", tt.Texts())
+	if !tt.HasText("Gemini 3 Pro") {
+		t.Fatalf("expected Docker HomeView to keep Gemini 3 Pro selectable; texts=%q", tt.Texts())
 	}
 
-	// Open Model Picker on Docker sandbox -> Google shows as muted "Local Mac only" with explanation card,
-	// while Claude & Codex remain selectable.
-	if err := tt.Click("Model: Claude Opus 4.6"); err != nil {
+	// Open Model Picker on Docker sandbox -> Anthropic, OpenAI, AND Google (Gemini) are all selectable,
+	// with no "Local Mac only" blocking wall.
+	if err := tt.Click("Model: Gemini 3 Pro"); err != nil {
 		t.Fatalf("open Model picker: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Google") || !tt.HasText("Local Mac only") {
-		t.Fatalf("expected muted 'Google' / 'Local Mac only' family entry on Docker sandbox; texts=%q", tt.Texts())
+	if !tt.HasText("Google") || !tt.HasText("Anthropic") || !tt.HasText("OpenAI") {
+		t.Fatalf("expected Google, Anthropic, and OpenAI in Docker sandbox model picker; texts=%q", tt.Texts())
 	}
-	if err := tt.Click("Google"); err != nil {
-		t.Fatalf("click Google family: %v", err)
-	}
-	tt.Frame()
-	if !tt.HasText("Gemini runs on Local Mac") || !tt.HasText("Antigravity (agy) is a macOS-only CLI and cannot run inside Linux Docker or cloud sandboxes. Switch Host to Local Mac to use Gemini models.") {
-		t.Fatalf("expected local-only Gemini explanation card; texts=%q", tt.Texts())
-	}
-	if tt.HasText("Gemini 3 Pro") {
-		t.Fatalf("expected Gemini 3 Pro not selectable inside Docker sandbox model picker; texts=%q", tt.Texts())
+	if tt.HasText("Local Mac only") || tt.HasText("Gemini runs on Local Mac") {
+		t.Fatalf("expected no Local Mac only blocking wall on Docker sandbox; texts=%q", tt.Texts())
 	}
 	if err := tt.Click("OpenAI"); err != nil {
 		t.Fatalf("click OpenAI family: %v", err)
@@ -3422,26 +3412,94 @@ func TestHomeCloudPickerPrefersClaudeCodexOverAntigravity(t *testing.T) {
 		t.Fatalf("click Anthropic family: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("Claude Opus 4.6"); err != nil {
-		t.Fatalf("select Claude Opus 4.6: %v", err)
+	if !tt.HasText("Claude Opus 4.6") {
+		t.Fatalf("expected Claude Opus 4.6 selectable under Anthropic on Docker; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Google"); err != nil {
+		t.Fatalf("click Google family: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Gemini 3 Pro"); err != nil {
+		t.Fatalf("select Gemini 3 Pro on Docker: %v", err)
 	}
 	// Close model picker popover before typing & submitting.
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 
-	// Submitting a Docker sandbox thread sends ProviderID="claude", never "antigravity".
+	// Submitting a Docker sandbox thread sends ProviderID="antigravity" and ModelID="gemini-3-pro".
 	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
 		t.Fatalf("focus composer: %v", err)
 	}
-	tt.Type("Build inside Docker sandbox")
+	tt.Type("Build inside Docker sandbox with Gemini")
 	tt.Frame()
 	if err := tt.Click("Start"); err != nil {
 		t.Fatalf("click Start: %v", err)
 	}
 	tt.Frame()
 
-	if len(mb.threadParams) != 1 || mb.threadParams[0].ProviderID != "claude" || mb.threadParams[0].ModelID != "claude-opus-4-6" {
-		t.Fatalf("expected Cloud thread launch with claude/claude-opus-4-6, got %+v", mb.threadParams)
+	if len(mb.threadParams) != 1 || mb.threadParams[0].ProviderID != "antigravity" || mb.threadParams[0].ModelID != "gemini-3-pro" {
+		t.Fatalf("expected Docker thread launch with antigravity/gemini-3-pro, got %+v", mb.threadParams)
+	}
+}
+
+func TestModelPickerSandboxAntigravityUnauthenticatedHint(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	now := time.Now()
+	const sandboxHostID = "host-sb-docker-1"
+	const threadID = "th-sb-agy-unauth"
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
+		{
+			ID: sandboxHostID, Name: "Docker Sandbox", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusOnline,
+			Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxID: "sb-1"},
+		},
+	}
+	st.SetHostProviders(sandboxHostID, []protocol.ProviderInfo{
+		{
+			ID: "claude", Name: "Claude Code CLI", HostID: sandboxHostID, Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", HostID: sandboxHostID, Name: "Claude Opus 4.6", Enabled: true}},
+		},
+		{
+			ID: "codex", Name: "Codex", HostID: sandboxHostID, Available: true, Authenticated: true, DefaultModel: "gpt-5.4",
+			Models: []protocol.ModelInfo{{ID: "gpt-5.4", ProviderID: "codex", HostID: sandboxHostID, Name: "GPT-5.4", Enabled: true}},
+		},
+		{
+			ID: "antigravity", Name: "Antigravity", HostID: sandboxHostID, Available: true, Authenticated: false,
+		},
+	})
+	st.Threads = []protocol.Thread{
+		{
+			ID: threadID, Title: "Docker Thread", HostID: sandboxHostID,
+			ProviderID: "claude", ModelID: "claude-opus-4-6",
+			Status: protocol.ThreadStatusIdle, UpdatedAt: now,
+		},
+	}
+	st.Navigate(state.Route{Kind: state.RouteThread, ID: threadID})
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, threadID)
+	}, 1280, 840)
+	tt.Frame()
+
+	if err := tt.Click("Model: Claude Opus 4.6"); err != nil {
+		t.Fatalf("open Model picker: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Google") || !tt.HasText("Sign in required") {
+		t.Fatalf("expected Google with 'Sign in required' subtitle on unauthenticated sandbox host; texts=%q", tt.Texts())
+	}
+	if tt.HasText("Local Mac only") || tt.HasText("Gemini runs on Local Mac") {
+		t.Fatalf("expected no Local Mac only wall for unauthenticated sandbox antigravity; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Google"); err != nil {
+		t.Fatalf("click Google family: %v", err)
+	}
+	tt.Frame()
+	const wantHint = "Set GEMINI_API_KEY or run agy acp --login in the sandbox terminal to enable Gemini models."
+	if !tt.HasText(wantHint) {
+		t.Fatalf("expected actionable sign-in hint %q; texts=%q", wantHint, tt.Texts())
 	}
 }
 

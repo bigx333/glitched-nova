@@ -517,12 +517,6 @@ func renderNewCaptainSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.
 								}
 							}
 						})
-						if st.IsSandboxHost(s.NewCaptainHostID) && st.HasLocalAntigravityProvider() {
-							ui.Text(c, "Gemini (Antigravity) is available on Local Mac only.").
-								FontSize(12).
-								TextColor(p.TextMuted).
-								Padding(4, 2, 0, 2)
-						}
 					})
 
 					// 4. Local sandbox recommendation note (Captains always run with Full access)

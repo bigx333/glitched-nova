@@ -1105,7 +1105,16 @@ func TestNormalizeLaunchHostIDAndCleanupCloudSandbox(t *testing.T) {
 	}
 }
 
-func TestCloudProvidersPreferSandboxCompatibleOverAntigravity(t *testing.T) {
+func TestCloudProvidersIncludeGeminiClaudeAndCodex(t *testing.T) {
+	for _, id := range []string{"claude", "codex", "antigravity"} {
+		if !state.IsSandboxCompatibleProvider(id) {
+			t.Fatalf("IsSandboxCompatibleProvider(%q) = false, want true", id)
+		}
+	}
+	if state.IsSandboxCompatibleProvider("custom-local") {
+		t.Fatal("IsSandboxCompatibleProvider(custom-local) = true, want false")
+	}
+
 	st := state.NewAppState(nil)
 	st.SandboxProviders = []protocol.SandboxProviderInfo{
 		{ID: protocol.SandboxProviderDocker, Name: "Docker", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
@@ -1127,6 +1136,10 @@ func TestCloudProvidersPreferSandboxCompatibleOverAntigravity(t *testing.T) {
 			ID: "codex", Name: "Codex", Available: true, Authenticated: true, DefaultModel: "gpt-5.4",
 			Models: []protocol.ModelInfo{{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true}},
 		},
+		{
+			ID: "custom-local", Name: "Custom Local", Available: true, Authenticated: true, DefaultModel: "local-only-1",
+			Models: []protocol.ModelInfo{{ID: "local-only-1", ProviderID: "custom-local", Name: "Local Only 1", Enabled: true}},
+		},
 	})
 	st.SetHostProviders("host-mac-remote", []protocol.ProviderInfo{
 		{
@@ -1135,21 +1148,22 @@ func TestCloudProvidersPreferSandboxCompatibleOverAntigravity(t *testing.T) {
 		},
 	})
 
-	// 1. Cloud provider host filters out macOS-only antigravity when claude/codex are available.
+	// 1. Cloud/Docker sandbox host includes antigravity (Google Gemini), claude (Anthropic), and codex (OpenAI),
+	// while filtering out non-sandbox providers when compatible providers are available.
 	dockerCloud := state.CloudProviderHostID(protocol.SandboxProviderDocker)
 	cloudProvs := st.ProvidersForHost(dockerCloud)
-	if len(cloudProvs) != 2 || cloudProvs[0].ID != "claude" || cloudProvs[1].ID != "codex" {
-		t.Fatalf("ProvidersForHost(cloud:docker) = %+v, want [claude, codex]", cloudProvs)
+	if len(cloudProvs) != 3 || cloudProvs[0].ID != "antigravity" || cloudProvs[1].ID != "claude" || cloudProvs[2].ID != "codex" {
+		t.Fatalf("ProvidersForHost(cloud:docker) = %+v, want [antigravity, claude, codex]", cloudProvs)
 	}
 	cloudModels := st.ModelsForHost(dockerCloud)
-	if len(cloudModels) != 2 || cloudModels[0].ProviderID != "claude" || cloudModels[1].ProviderID != "codex" {
-		t.Fatalf("ModelsForHost(cloud:docker) = %+v, want claude+codex only", cloudModels)
+	if len(cloudModels) != 3 || cloudModels[0].ProviderID != "antigravity" || cloudModels[1].ProviderID != "claude" || cloudModels[2].ProviderID != "codex" {
+		t.Fatalf("ModelsForHost(cloud:docker) = %+v, want antigravity+claude+codex", cloudModels)
 	}
 
-	// 2. Local host keeps antigravity available.
+	// 2. Local host keeps all providers including antigravity and custom-local.
 	localProvs := st.ProvidersForHost("")
-	if len(localProvs) != 3 || localProvs[0].ID != "antigravity" {
-		t.Fatalf("ProvidersForHost(\"\") = %+v, want all 3 including antigravity", localProvs)
+	if len(localProvs) != 4 || localProvs[0].ID != "antigravity" {
+		t.Fatalf("ProvidersForHost(\"\") = %+v, want all 4 including antigravity", localProvs)
 	}
 
 	// 3. Paired remote machine whose live HostProviders reports antigravity keeps antigravity.
@@ -1162,15 +1176,15 @@ func TestCloudProvidersPreferSandboxCompatibleOverAntigravity(t *testing.T) {
 	stOnlyMock := state.NewAppState(nil)
 	stOnlyMock.SetProviders([]protocol.ProviderInfo{
 		{
-			ID: "antigravity", Name: "Antigravity", Available: true, Authenticated: true,
-			Models: []protocol.ModelInfo{{ID: "gemini-3-pro", ProviderID: "antigravity", Name: "Gemini 3 Pro", Enabled: true}},
+			ID: "custom-local", Name: "Custom Local", Available: true, Authenticated: true,
+			Models: []protocol.ModelInfo{{ID: "local-only-1", ProviderID: "custom-local", Name: "Local Only 1", Enabled: true}},
 		},
 	})
-	if fb := stOnlyMock.ProvidersForHost(dockerCloud); len(fb) != 1 || fb[0].ID != "antigravity" {
-		t.Fatalf("expected graceful fallback when only antigravity exists, got %+v", fb)
+	if fb := stOnlyMock.ProvidersForHost(dockerCloud); len(fb) != 1 || fb[0].ID != "custom-local" {
+		t.Fatalf("expected graceful fallback when only custom-local exists, got %+v", fb)
 	}
-	if fbM := stOnlyMock.ModelsForHost(dockerCloud); len(fbM) != 1 || fbM[0].ID != "gemini-3-pro" {
-		t.Fatalf("expected graceful model fallback when only antigravity exists, got %+v", fbM)
+	if fbM := stOnlyMock.ModelsForHost(dockerCloud); len(fbM) != 1 || fbM[0].ID != "local-only-1" {
+		t.Fatalf("expected graceful model fallback when only custom-local exists, got %+v", fbM)
 	}
 }
 
