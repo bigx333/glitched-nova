@@ -719,11 +719,38 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 		}
 	}
 
+	// Items tied to no message or run (e.g. a crew notification queued while
+	// the thread was busy) go where they happened in time, not after every
+	// message, so they don't pin themselves to the bottom of the chat. Items
+	// without a timestamp keep the old place at the end.
+	slices.SortStableFunc(orphanItems, func(a, b protocol.TurnItem) int {
+		switch {
+		case a.CreatedAt.IsZero() && b.CreatedAt.IsZero():
+			return 0
+		case a.CreatedAt.IsZero():
+			return 1
+		case b.CreatedAt.IsZero():
+			return -1
+		}
+		return a.CreatedAt.Compare(b.CreatedAt)
+	})
+	nextOrphan := 0
+	placeOrphansBefore := func(m protocol.Message) {
+		start := nextOrphan
+		for nextOrphan < len(orphanItems) && !orphanItems[nextOrphan].CreatedAt.IsZero() && orphanItems[nextOrphan].CreatedAt.Before(m.CreatedAt) {
+			nextOrphan++
+		}
+		if nextOrphan > start {
+			appendItemsEntries("orphan-"+m.ID, orphanItems[start:nextOrphan])
+		}
+	}
+
 	hasStreamingAssistant := false
 	for i, m := range msgs {
 		if m.Role == protocol.RoleAssistant && m.Status == "streaming" {
 			hasStreamingAssistant = true
 		}
+		placeOrphansBefore(m)
 
 		// Attach tool items belonging to this assistant turn right before the response text.
 		attached := append(slices.Clone(byMsg[m.ID]), byRun[m.ID]...)
@@ -783,8 +810,8 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 		}
 	}
 
-	if len(orphanItems) > 0 {
-		appendItemsEntries("orphan", orphanItems)
+	if nextOrphan < len(orphanItems) {
+		appendItemsEntries("orphan", orphanItems[nextOrphan:])
 	}
 
 	// Render the live Setup Progress Card right below the initial prompt while

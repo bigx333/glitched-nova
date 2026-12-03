@@ -4329,3 +4329,48 @@ func firstLabelInkX(img *image.RGBA, r ui.Rect, scale float32) int {
 	}
 	return -1
 }
+
+// A crew notification queued while the Captain was busy is saved with no run
+// or message. It must render where it happened in time, not stay pinned below
+// every later message.
+func TestTimelineOrphanNotificationRendersInTimeOrder(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	base := time.Now().Add(-time.Hour)
+	at := func(m int) time.Time { return base.Add(time.Duration(m) * time.Minute) }
+
+	const tid = "cap-1"
+	st.UpsertThread(protocol.Thread{ID: tid, Kind: protocol.ThreadKindCaptain, Title: "Captain", Status: protocol.ThreadStatusIdle, CreatedAt: base, UpdatedAt: base})
+	st.OpenOrFocusThread(tid)
+	st.ActiveMessages[tid] = []protocol.Message{
+		{ID: "u1", ThreadID: tid, RunID: "r1", Role: protocol.RoleUser, Status: "complete", Text: "first question", CreatedAt: at(0), UpdatedAt: at(0)},
+		{ID: "a1", ThreadID: tid, RunID: "r1", Role: protocol.RoleAssistant, Status: "complete", Text: "first answer", CreatedAt: at(1), UpdatedAt: at(1)},
+		{ID: "u2", ThreadID: tid, RunID: "r2", Role: protocol.RoleUser, Status: "complete", Text: "later question", CreatedAt: at(5), UpdatedAt: at(5)},
+		{ID: "a2", ThreadID: tid, RunID: "r2", Role: protocol.RoleAssistant, Status: "complete", Text: "later answer", CreatedAt: at(6), UpdatedAt: at(6)},
+	}
+	st.ActiveTurnItems[tid] = []protocol.TurnItem{{
+		ID: "ntf-1", ThreadID: tid, Kind: protocol.TurnItemKindNotification, Phase: protocol.TurnPhaseDone,
+		ToolName: "agent_notification", Title: "Crew completed: Fix flaky tests", CreatedAt: at(3), UpdatedAt: at(3),
+	}}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}, 980, 1400)
+	tt.Frame()
+
+	texts := tt.Texts()
+	idx := func(sub string) int {
+		for i, s := range texts {
+			if strings.Contains(s, sub) {
+				return i
+			}
+		}
+		t.Fatalf("%q not rendered; texts=%q", sub, texts)
+		return -1
+	}
+	first, notif, later := idx("first answer"), idx("Crew completed: Fix flaky tests"), idx("later question")
+	if !(first < notif && notif < later) {
+		t.Fatalf("notification must sit between the turns it arrived between: first=%d notif=%d later=%d", first, notif, later)
+	}
+}
