@@ -1716,6 +1716,30 @@ func (s *Server) sleepSandboxHost(ctx context.Context, host protocol.Host, cache
 		return nil
 	}
 
+	s.sandboxSleepMu.Lock()
+	if inFlight, exists := s.sandboxSleeps[sandboxID]; exists {
+		s.sandboxSleepMu.Unlock()
+		select {
+		case <-inFlight.done:
+			return inFlight.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	inFlight := &sandboxSleepInFlight{done: make(chan struct{})}
+	s.sandboxSleeps[sandboxID] = inFlight
+	s.sandboxSleepMu.Unlock()
+	var sleepErr error
+	defer func() {
+		inFlight.err = sleepErr
+		s.sandboxSleepMu.Lock()
+		if s.sandboxSleeps[sandboxID] == inFlight {
+			delete(s.sandboxSleeps, sandboxID)
+		}
+		s.sandboxSleepMu.Unlock()
+		close(inFlight.done)
+	}()
+
 	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 
@@ -1724,6 +1748,7 @@ func (s *Server) sleepSandboxHost(ctx context.Context, host protocol.Host, cache
 	}
 	inst, err := s.sandboxes.Stop(stopCtx, providerID, sandboxID)
 	if err != nil {
+		sleepErr = err
 		return err
 	}
 	existing, _ := s.store.GetSandbox(stopCtx, sandboxID)
@@ -1740,6 +1765,7 @@ func (s *Server) sleepSandboxHost(ctx context.Context, host protocol.Host, cache
 
 	savedSB, uerr := s.store.UpsertSandbox(stopCtx, inst)
 	if uerr != nil {
+		sleepErr = uerr
 		return uerr
 	}
 
