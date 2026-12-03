@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,10 @@ type clientBackend struct {
 	cliUpdateInitialDelay time.Duration
 	providerCachePath     string
 	activeHubKey          string
+	// prefsClient is the client whose preferences have been applied to the
+	// UI state. UpdateSettings sends the whole AppPreferences, so it must not
+	// run until the state holds this hub's prefs, or it would overwrite them.
+	prefsClient *client.Client
 }
 
 var _ state.Backend = (*clientBackend)(nil)
@@ -45,7 +50,24 @@ func newClientBackend(cli *client.Client) *clientBackend {
 func (b *clientBackend) SetClient(cli *client.Client) {
 	b.mu.Lock()
 	b.client = cli
+	b.prefsClient = nil
 	b.mu.Unlock()
+}
+
+// markPrefsLoaded records that prefs fetched through cli were applied to the
+// UI state. It is ignored if the active client changed since the fetch.
+func (b *clientBackend) markPrefsLoaded(cli *client.Client) {
+	b.mu.Lock()
+	if b.client == cli {
+		b.prefsClient = cli
+	}
+	b.mu.Unlock()
+}
+
+func (b *clientBackend) prefsLoaded(cli *client.Client) bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return cli != nil && b.prefsClient == cli
 }
 
 // Client returns the currently attached RPC client (may be nil).
@@ -573,6 +595,10 @@ func (b *clientBackend) UpdateSettings(ctx context.Context, prefs protocol.AppPr
 	if err != nil {
 		return protocol.AppPreferences{}, err
 	}
+	if !b.prefsLoaded(cli) {
+		log.Printf("nova: skipping settings update: hub preferences not loaded yet")
+		return prefs, nil
+	}
 	raw, err := json.Marshal(prefs)
 	if err != nil {
 		return protocol.AppPreferences{}, fmt.Errorf("marshal preferences: %w", err)
@@ -1088,6 +1114,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		}
 		if snap.prefs != nil {
 			st.ApplyPreferences(*snap.prefs)
+			b.markPrefsLoaded(cli)
 		}
 		if snap.daemonInfo != nil {
 			info := *snap.daemonInfo
@@ -1638,6 +1665,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 					r.state.CustomThemes = themesRes.Themes
 				}
 				r.state.ApplyPreferences(*res)
+				r.backend.markPrefsLoaded(cli)
 			})
 		} else if themesErr == nil && themesRes != nil {
 			r.backend.dispatchUI(r.state, func() {
