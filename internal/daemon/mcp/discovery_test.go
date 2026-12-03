@@ -91,8 +91,8 @@ func TestMCP_DeferredDiscovery_EagerSetsEnvAndAutoDetect(t *testing.T) {
 		t.Setenv("NOVA_MCP_EXPOSE_ALL", "true")
 		h := newServerHarness(t, mcp.Config{ThreadID: "thr_env_all", ProjectID: "proj_1"})
 		got := listNames(t, h)
-		if len(got) != 57 {
-			t.Fatalf("NOVA_MCP_EXPOSE_ALL=true tools/list count = %d, want 57", len(got))
+		if len(got) != 58 {
+			t.Fatalf("NOVA_MCP_EXPOSE_ALL=true tools/list count = %d, want 58", len(got))
 		}
 		for _, name := range got {
 			if strings.HasPrefix(name, "nova_") {
@@ -248,7 +248,7 @@ func TestMCP_ToolSearch_CategoriesRankingPaginationAndBudget(t *testing.T) {
 		t.Fatalf("multi-word query 'memory save' returned %+v, want memory_save first", mwGot.Tools)
 	}
 
-	// 5. deferred_only differs between normal thread (50 deferred) and Captain thread (46 deferred).
+	// 5. deferred_only differs between normal thread (51 deferred) and Captain thread (47 deferred).
 	normDefRes, _ := h.callTool("tool_search", map[string]any{
 		"deferred_only":  true,
 		"include_schema": false,
@@ -256,8 +256,8 @@ func TestMCP_ToolSearch_CategoriesRankingPaginationAndBudget(t *testing.T) {
 		"max_chars":      24000,
 	})
 	normDef := decodeToolJSON[searchResp](t, normDefRes)
-	if normDef.TotalMatches != 50 {
-		t.Fatalf("normal thread deferred count = %d, want 50", normDef.TotalMatches)
+	if normDef.TotalMatches != 51 {
+		t.Fatalf("normal thread deferred count = %d, want 51", normDef.TotalMatches)
 	}
 
 	capH := newServerHarness(t, mcp.Config{
@@ -272,8 +272,8 @@ func TestMCP_ToolSearch_CategoriesRankingPaginationAndBudget(t *testing.T) {
 		"max_chars":      24000,
 	})
 	capDef := decodeToolJSON[searchResp](t, capDefRes)
-	if capDef.TotalMatches != 46 {
-		t.Fatalf("captain thread deferred count = %d, want 46", capDef.TotalMatches)
+	if capDef.TotalMatches != 47 {
+		t.Fatalf("captain thread deferred count = %d, want 47", capDef.TotalMatches)
 	}
 
 	// 6. Pagination with tight max_chars budget traverses full catalog cleanly with no duplicates.
@@ -315,8 +315,8 @@ func TestMCP_ToolSearch_CategoriesRankingPaginationAndBudget(t *testing.T) {
 		}
 		offset = page.NextOffset
 	}
-	if len(seen) != 57 {
-		t.Fatalf("paginated search visited %d unique tools, want 57", len(seen))
+	if len(seen) != 58 {
+		t.Fatalf("paginated search visited %d unique tools, want 58", len(seen))
 	}
 
 	// 7. Tiny max_chars=512 on a large schema tool still makes forward progress with schemaOmittedForBudget.

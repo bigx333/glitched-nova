@@ -402,6 +402,7 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		"pr_comment",
 		"automation_list",
 		"automation_create",
+		"automation_update",
 		"automation_trigger",
 		"memory_supersede",
 		"host_list",
@@ -414,8 +415,8 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		"thread_read_item",
 		"html_render",
 	}
-	if len(expectedTools) != 57 {
-		t.Fatalf("expectedTools count = %d, want 57", len(expectedTools))
+	if len(expectedTools) != 58 {
+		t.Fatalf("expectedTools count = %d, want 58", len(expectedTools))
 	}
 	gotNames := make([]string, 0, len(allListResult.Tools))
 	for _, tool := range allListResult.Tools {
@@ -497,6 +498,9 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		{"wait", map[string]any{}},
 		{"pr_overview", map[string]any{"number": 0}},
 		{"automation_create", map[string]any{"name": "only name"}},
+		{"automation_update", map[string]any{"name": "no id"}},
+		{"automation_update", map[string]any{"id": "auto_1"}},
+		{"automation_update", map[string]any{"id": "auto_1", "prompt": "  "}},
 		{"memory_supersede", map[string]any{"id": "mem_1"}},
 		{"host_list", map[string]any{"kind": "bogus"}},
 		{"sandbox_list", map[string]any{"provider_id": "bogus"}},
@@ -1155,6 +1159,23 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 	autoList := decodeToolJSON[protocol.AutomationListResult](t, autoListRes)
 	if len(autoList.Automations) != 1 || autoList.Automations[0].ID != createdAuto.ID {
 		t.Fatalf("unexpected automation_list result: %+v", autoList)
+	}
+	autoUpdRes, _ := h.callTool("automation_update", map[string]any{
+		"id":       createdAuto.ID,
+		"name":     "  Weekly Health Check ",
+		"cronExpr": "0 9 * * 1",
+		"enabled":  true,
+	})
+	updatedAuto := decodeToolJSON[protocol.Automation](t, autoUpdRes)
+	if updatedAuto.ID != createdAuto.ID || updatedAuto.Name != "Weekly Health Check" || updatedAuto.CronExpr != "0 9 * * 1" || !updatedAuto.Enabled {
+		t.Fatalf("unexpected automation_update result: %+v", updatedAuto)
+	}
+	if updatedAuto.Prompt != createdAuto.Prompt {
+		t.Fatalf("automation_update changed an omitted field: prompt %q -> %q", createdAuto.Prompt, updatedAuto.Prompt)
+	}
+	autoPauseRes, _ := h.callTool("automation_update", map[string]any{"id": createdAuto.ID, "enabled": false})
+	if paused := decodeToolJSON[protocol.Automation](t, autoPauseRes); paused.Enabled || paused.Name != "Weekly Health Check" {
+		t.Fatalf("expected automation paused with name kept, got %+v", paused)
 	}
 	autoTrigRes, _ := h.callTool("automation_trigger", map[string]any{"id": createdAuto.ID})
 	autoRun := decodeToolJSON[protocol.AutomationRun](t, autoTrigRes)
