@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -2915,5 +2916,92 @@ func TestDockerAutoSleep_DisabledWhenZeroAndDefaultFromPrefs(t *testing.T) {
 	hub.ReapIdleSandboxesOnceForTest(ctx, time.Now().UTC().Add(20*time.Minute))
 	if adapter.stopCalls.Load() != 2 {
 		t.Fatalf("expected both idle Docker sandboxes to sleep once re-enabled, got stopCalls=%d", adapter.stopCalls.Load())
+	}
+}
+
+func TestServer_PairingModeHealthzAndRevoke(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	dataDir := t.TempDir()
+	srv, err := server.New(server.Config{
+		DataDir:                 dataDir,
+		ListenAddr:              "127.0.0.1:0",
+		Version:                 "0.3.0-pair",
+		SkipLock:                true,
+		SkipWriteFiles:          true,
+		DisableCLIUpdateChecker: true,
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("server.Start: %v", err)
+	}
+	defer func() { _ = srv.Shutdown(context.Background()) }()
+
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+
+	// 1. Initially PairingMode is false.
+	h0, err := cli.DaemonHealth(ctx)
+	if err != nil || h0.PairingMode || h0.PairingExpiresAt != nil {
+		t.Fatalf("initial DaemonHealth = (%+v, %v), want PairingMode=false", h0, err)
+	}
+
+	// 2. HostPairCreate activates PairingMode on /healthz and daemon.health without exposing code.
+	pc, err := cli.HostPairCreate(ctx, protocol.HostPairCreateParams{Label: "Desk", TTLSeconds: 300})
+	if err != nil {
+		t.Fatalf("HostPairCreate: %v", err)
+	}
+	h1, err := cli.DaemonHealth(ctx)
+	if err != nil || !h1.PairingMode || h1.PairingExpiresAt == nil {
+		t.Fatalf("DaemonHealth after HostPairCreate = (%+v, %v), want PairingMode=true", h1, err)
+	}
+	resp, err := http.Get(srv.URL() + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz: %v", err)
+	}
+	rawBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if strings.Contains(string(rawBody), pc.Code) {
+		t.Fatalf("/healthz leaked pairing code %q in %s", pc.Code, string(rawBody))
+	}
+
+	// 3. HostPairRevoke clears PairingMode immediately.
+	rev, err := cli.HostPairRevoke(ctx)
+	if err != nil || !rev.OK || rev.Revoked != 1 {
+		t.Fatalf("HostPairRevoke = (%+v, %v), want OK=true Revoked=1", rev, err)
+	}
+	h2, err := cli.DaemonHealth(ctx)
+	if err != nil || h2.PairingMode || h2.PairingExpiresAt != nil {
+		t.Fatalf("DaemonHealth after HostPairRevoke = (%+v, %v), want PairingMode=false", h2, err)
+	}
+
+	// 4. Persisted active pairing code is rehydrated on Server.Start across restarts.
+	if _, err := cli.HostPairCreate(ctx, protocol.HostPairCreateParams{Label: "Restart", TTLSeconds: 300}); err != nil {
+		t.Fatalf("HostPairCreate before restart: %v", err)
+	}
+	if err := srv.Shutdown(context.Background()); err != nil {
+		t.Fatalf("srv.Shutdown: %v", err)
+	}
+	srv2, err := server.New(server.Config{
+		DataDir:                 dataDir,
+		ListenAddr:              "127.0.0.1:0",
+		Version:                 "0.3.0-pair",
+		SkipLock:                true,
+		SkipWriteFiles:          true,
+		DisableCLIUpdateChecker: true,
+	})
+	if err != nil {
+		t.Fatalf("server.New restart: %v", err)
+	}
+	if err := srv2.Start(ctx); err != nil {
+		t.Fatalf("server.Start restart: %v", err)
+	}
+	defer func() { _ = srv2.Shutdown(context.Background()) }()
+	cli2 := newConnectedClient(t, srv2, srv2.Tokens().Full, protocol.ScopeFull)
+	h3, err := cli2.DaemonHealth(ctx)
+	if err != nil || !h3.PairingMode || h3.PairingExpiresAt == nil {
+		t.Fatalf("DaemonHealth after restart = (%+v, %v), want PairingMode=true rehydrated from store", h3, err)
 	}
 }

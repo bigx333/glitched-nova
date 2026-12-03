@@ -283,7 +283,16 @@ func (m *Manager) AddHost(ctx context.Context, params protocol.HostAddParams) (p
 			return protocol.Host{}, errors.New("hosts: address or httpUrl is required when redeeming a pairCode")
 		}
 		h, _, err := m.PairRedeem(ctx, addr, params.PairCode, params.Name)
-		return h, err
+		if err != nil {
+			return protocol.Host{}, err
+		}
+		if params.Transport != "" && h.Transport != params.Transport {
+			h.Transport = params.Transport
+			if saved, serr := m.saveHost(ctx, h); serr == nil {
+				h = m.enrichHost(saved)
+			}
+		}
+		return h, nil
 	}
 
 	name := strings.TrimSpace(params.Name)
@@ -1306,9 +1315,11 @@ func (m *Manager) PairRedeem(ctx context.Context, address, code, name string) (p
 // DiscoverTailscale runs local Tailscale peer discovery and optional novad probing.
 func (m *Manager) DiscoverTailscale(ctx context.Context, params protocol.HostDiscoverTailscaleParams) (protocol.HostDiscoverTailscaleResult, error) {
 	return DiscoverTailscaleDetailed(ctx, TailscaleDiscoverOptions{
-		ProbeNova:  params.ProbeNova,
-		Port:       params.Port,
-		HTTPClient: m.httpClient,
+		ProbeNova:   params.ProbeNova,
+		PairingOnly: params.PairingOnly,
+		NovaOnly:    params.NovaOnly,
+		Port:        params.Port,
+		HTTPClient:  m.httpClient,
 	})
 }
 

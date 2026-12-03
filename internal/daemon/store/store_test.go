@@ -1560,6 +1560,48 @@ func TestHostsRemoteTokensPairingAndSandboxes(t *testing.T) {
 		t.Fatalf("expired RedeemPairingCode err = %v, want ErrPairingCodeExpired", err)
 	}
 
+	// ActivePairingStatus & RevokeActivePairingCodes
+	baseNow := time.Now().UTC()
+	if active, exp, err := s.ActivePairingStatus(ctx, baseNow); err != nil || active || exp != nil {
+		t.Fatalf("ActivePairingStatus(none active) = (%v, %v, %v), want (false, nil, nil)", active, exp, err)
+	}
+	expSoon := baseNow.Add(5 * time.Minute).Truncate(time.Nanosecond)
+	expLater := baseNow.Add(10 * time.Minute).Truncate(time.Nanosecond)
+	if _, err := s.CreatePairingCode(ctx, protocol.HostPairCode{
+		Code:      "NOVA-ACT1-ACT1",
+		ExpiresAt: expSoon,
+	}); err != nil {
+		t.Fatalf("CreatePairingCode active 1: %v", err)
+	}
+	if _, err := s.CreatePairingCode(ctx, protocol.HostPairCode{
+		Code:      "NOVA-ACT2-ACT2",
+		ExpiresAt: expLater,
+	}); err != nil {
+		t.Fatalf("CreatePairingCode active 2: %v", err)
+	}
+	active, maxExp, err := s.ActivePairingStatus(ctx, baseNow)
+	if err != nil || !active || maxExp == nil || !maxExp.Equal(expLater) {
+		t.Fatalf("ActivePairingStatus(two active) = (%v, %v, %v), want (true, %v, nil)", active, maxExp, err, expLater)
+	}
+	// After max expiry, ActivePairingStatus returns inactive.
+	if activeAfter, expAfter, err := s.ActivePairingStatus(ctx, expLater.Add(time.Second)); err != nil || activeAfter || expAfter != nil {
+		t.Fatalf("ActivePairingStatus(after expiry) = (%v, %v, %v), want (false, nil, nil)", activeAfter, expAfter, err)
+	}
+	// RevokeActivePairingCodes marks both active codes redeemed and leaves expired untouched.
+	revokedCount, err := s.RevokeActivePairingCodes(ctx, baseNow)
+	if err != nil || revokedCount != 2 {
+		t.Fatalf("RevokeActivePairingCodes = (%d, %v), want (2, nil)", revokedCount, err)
+	}
+	if active, exp, err := s.ActivePairingStatus(ctx, baseNow); err != nil || active || exp != nil {
+		t.Fatalf("ActivePairingStatus(after revoke) = (%v, %v, %v), want (false, nil, nil)", active, exp, err)
+	}
+	if _, err := s.RedeemPairingCode(ctx, "NOVA-ACT1-ACT1"); !errors.Is(err, ErrPairingCodeRedeemed) {
+		t.Fatalf("RedeemPairingCode after revoke err = %v, want ErrPairingCodeRedeemed", err)
+	}
+	if revokedAgain, err := s.RevokeActivePairingCodes(ctx, baseNow); err != nil || revokedAgain != 0 {
+		t.Fatalf("second RevokeActivePairingCodes = (%d, %v), want (0, nil)", revokedAgain, err)
+	}
+
 	// --- Sandbox Instances CRUD ---
 	sb1, err := s.UpsertSandbox(ctx, protocol.SandboxInstance{
 		ID:         "bx_101",

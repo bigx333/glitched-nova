@@ -72,6 +72,7 @@ const (
 	MethodHostDisconnect        = "host.disconnect"
 	MethodHostPairCreate        = "host.pairCreate"
 	MethodHostPairRedeem        = "host.pairRedeem"
+	MethodHostPairRevoke        = "host.pairRevoke"
 	MethodHostDiscoverTailscale = "host.discoverTailscale"
 
 	// sandbox.*
@@ -1793,15 +1794,25 @@ type HostPairRedeemResult struct {
 	Capabilities    []string `json:"capabilities,omitempty"`
 }
 
+type HostPairRevokeResult struct {
+	OK      bool  `json:"ok"`
+	Revoked int64 `json:"revoked,omitempty"`
+}
+
 type HostDiscoverTailscaleParams struct {
-	ProbeNova bool `json:"probeNova,omitempty"`
-	Port      int  `json:"port,omitempty"`
+	ProbeNova   bool `json:"probeNova,omitempty"`
+	PairingOnly bool `json:"pairingOnly,omitempty"`
+	NovaOnly    bool `json:"novaOnly,omitempty"`
+	Port        int  `json:"port,omitempty"`
 }
 
 type HostDiscoverTailscaleResult struct {
-	Peers       []TailscalePeer `json:"peers"`
-	SelfDNSName string          `json:"selfDnsName,omitempty"`
-	Warning     string          `json:"warning,omitempty"`
+	Peers             []TailscalePeer `json:"peers"`
+	SelfDNSName       string          `json:"selfDnsName,omitempty"`
+	Warning           string          `json:"warning,omitempty"`
+	TotalOnlinePeers  int             `json:"totalOnlinePeers,omitempty"`
+	NovaPeersCount    int             `json:"novaPeersCount,omitempty"`
+	PairingPeersCount int             `json:"pairingPeersCount,omitempty"`
 }
 
 // --- sandbox.* ---

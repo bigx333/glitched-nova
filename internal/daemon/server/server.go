@@ -223,6 +223,9 @@ type Server struct {
 	sandboxActivityMu   sync.Mutex
 	sandboxLastActivity map[string]time.Time
 
+	pairingMu        sync.Mutex
+	pairingExpiresAt *time.Time
+
 	cleanupMu     sync.Mutex
 	cleanupClosed bool
 	cleanupWG     sync.WaitGroup
@@ -588,6 +591,7 @@ func (s *Server) Start(ctx context.Context) error {
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	s.bgCancel = bgCancel
 	s.started = true
+	s.refreshPairingStatus(ctx)
 	s.ready.Store(true)
 	s.mu.Unlock()
 
@@ -928,30 +932,85 @@ func (s *Server) daemonInfoLocked() protocol.DaemonInfo {
 	}
 }
 
+func (s *Server) refreshPairingStatus(ctx context.Context) {
+	if s.store == nil {
+		return
+	}
+	active, exp, err := s.store.ActivePairingStatus(ctx, time.Now().UTC())
+	if err != nil {
+		return
+	}
+	s.pairingMu.Lock()
+	if active && exp != nil && !exp.IsZero() {
+		t := exp.UTC()
+		s.pairingExpiresAt = &t
+	} else {
+		s.pairingExpiresAt = nil
+	}
+	s.pairingMu.Unlock()
+}
+
+func (s *Server) setPairingExpiry(exp time.Time) {
+	if exp.IsZero() {
+		return
+	}
+	u := exp.UTC()
+	s.pairingMu.Lock()
+	if s.pairingExpiresAt == nil || u.After(*s.pairingExpiresAt) {
+		t := u
+		s.pairingExpiresAt = &t
+	}
+	s.pairingMu.Unlock()
+}
+
+func (s *Server) clearPairingExpiry() {
+	s.pairingMu.Lock()
+	s.pairingExpiresAt = nil
+	s.pairingMu.Unlock()
+}
+
+func (s *Server) activePairingStatus(now time.Time) (bool, *time.Time) {
+	s.pairingMu.Lock()
+	defer s.pairingMu.Unlock()
+	if s.pairingExpiresAt == nil {
+		return false, nil
+	}
+	if !now.Before(*s.pairingExpiresAt) {
+		s.pairingExpiresAt = nil
+		return false, nil
+	}
+	t := *s.pairingExpiresAt
+	return true, &t
+}
+
 func (s *Server) healthStatus() protocol.HealthStatus {
 	s.mu.RLock()
 	startedAt := s.startedAt
 	s.mu.RUnlock()
 
+	now := time.Now().UTC()
 	uptime := int64(0)
 	if !startedAt.IsZero() {
 		uptime = int64(time.Since(startedAt).Seconds())
 	}
 	activeRuns, activeTerms, caps := s.localHostStatus()
+	pairingMode, pairingExpiresAt := s.activePairingStatus(now)
 	return protocol.HealthStatus{
-		Ready:           s.ready.Load(),
-		HostID:          s.hostID,
-		Platform:        runtime.GOOS,
-		Arch:            runtime.GOARCH,
-		Capabilities:    caps,
-		Version:         s.cfg.Version,
-		BuildID:         s.cfg.BuildID,
-		ProtocolVersion: protocol.ProtocolVersion,
-		PID:             os.Getpid(),
-		UptimeSeconds:   uptime,
-		ActiveRuns:      activeRuns,
-		ActiveTerminals: activeTerms,
-		CheckedAt:       time.Now().UTC(),
+		Ready:            s.ready.Load(),
+		HostID:           s.hostID,
+		Platform:         runtime.GOOS,
+		Arch:             runtime.GOARCH,
+		Capabilities:     caps,
+		Version:          s.cfg.Version,
+		BuildID:          s.cfg.BuildID,
+		ProtocolVersion:  protocol.ProtocolVersion,
+		PID:              os.Getpid(),
+		UptimeSeconds:    uptime,
+		ActiveRuns:       activeRuns,
+		ActiveTerminals:  activeTerms,
+		PairingMode:      pairingMode,
+		PairingExpiresAt: pairingExpiresAt,
+		CheckedAt:        now,
 	}
 }
 

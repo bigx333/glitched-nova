@@ -1708,6 +1708,14 @@ func (c *Client) HostPairRedeem(ctx context.Context, p protocol.HostPairRedeemPa
 	return &out, nil
 }
 
+func (c *Client) HostPairRevoke(ctx context.Context) (*protocol.HostPairRevokeResult, error) {
+	var out protocol.HostPairRevokeResult
+	if err := c.Call(ctx, protocol.MethodHostPairRevoke, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *Client) HostDiscoverTailscale(ctx context.Context, p protocol.HostDiscoverTailscaleParams) (*protocol.HostDiscoverTailscaleResult, error) {
 	var out protocol.HostDiscoverTailscaleResult
 	if err := c.Call(ctx, protocol.MethodHostDiscoverTailscale, p, &out); err != nil {

@@ -516,6 +516,51 @@ func (s *Store) RedeemPairingCode(ctx context.Context, code string) (protocol.Ho
 	return out, nil
 }
 
+// ActivePairingStatus reports whether any unredeemed, unexpired pairing code is
+// currently active at now, along with the latest active expiry timestamp.
+func (s *Store) ActivePairingStatus(ctx context.Context, now time.Time) (bool, *time.Time, error) {
+	if now.IsZero() {
+		now = nowUTC()
+	}
+	rows, err := s.readQuery(ctx,
+		`SELECT MAX(expires_at) FROM pairing_codes WHERE redeemed_at IS NULL AND expires_at > ?`,
+		timeToInt64(now.UTC()),
+	)
+	if err != nil {
+		return false, nil, err
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
+		return false, nil, nil
+	}
+	exp := asTimePtr(rows.Values[0][0])
+	if exp == nil || exp.IsZero() {
+		return false, nil, nil
+	}
+	return true, exp, nil
+}
+
+// RevokeActivePairingCodes marks all unredeemed, unexpired pairing codes as
+// redeemed/revoked at now so a daemon can exit pairing mode early.
+func (s *Store) RevokeActivePairingCodes(ctx context.Context, now time.Time) (int64, error) {
+	if now.IsZero() {
+		now = nowUTC()
+	}
+	nowNS := timeToInt64(now.UTC())
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{
+			SQL:  `UPDATE pairing_codes SET redeemed_at = ? WHERE redeemed_at IS NULL AND expires_at > ?`,
+			Args: []any{nowNS, nowNS},
+		},
+	})
+	if err != nil {
+		return 0, err
+	}
+	if len(results) == 0 {
+		return 0, nil
+	}
+	return int64(results[0].Changes), nil
+}
+
 // --- Sandbox Instances ---
 
 const sandboxSelectCols = `

@@ -43,6 +43,10 @@ type TailscaleDiscoverOptions struct {
 	Timeout time.Duration
 	// ProbeNova probes each online peer's /healthz endpoint on Port.
 	ProbeNova bool
+	// PairingOnly returns only Tailscale peers running novad with PairingMode == true (implies ProbeNova).
+	PairingOnly bool
+	// NovaOnly returns only Tailscale peers where NovaDetected == true (implies ProbeNova).
+	NovaOnly bool
 	// Port is the novad HTTP port to probe when ProbeNova is true (defaults to 28480).
 	Port int
 	// HTTPClient is used for /healthz probes when ProbeNova is true.
@@ -216,7 +220,9 @@ func DiscoverTailscaleDetailed(ctx context.Context, opts TailscaleDiscoverOption
 		}, fmt.Errorf("parse tailscale status: %w", err)
 	}
 
-	if opts.ProbeNova && len(peers) > 0 {
+	totalOnline := len(peers)
+	probeNova := opts.ProbeNova || opts.PairingOnly || opts.NovaOnly
+	if probeNova && len(peers) > 0 {
 		port := opts.Port
 		if port <= 0 {
 			port = DefaultRemoteNovadPort
@@ -224,10 +230,44 @@ func DiscoverTailscaleDetailed(ctx context.Context, opts TailscaleDiscoverOption
 		probeTailscalePeers(ctx, peers, port, opts.HTTPClient)
 	}
 
+	novaCount := 0
+	pairingCount := 0
+	for _, p := range peers {
+		if p.NovaDetected {
+			novaCount++
+			if p.PairingMode {
+				pairingCount++
+			}
+		}
+	}
+
+	sortTailscalePeers(peers)
+
+	if opts.PairingOnly {
+		filtered := make([]protocol.TailscalePeer, 0, pairingCount)
+		for _, p := range peers {
+			if p.NovaDetected && p.PairingMode {
+				filtered = append(filtered, p)
+			}
+		}
+		peers = filtered
+	} else if opts.NovaOnly {
+		filtered := make([]protocol.TailscalePeer, 0, novaCount)
+		for _, p := range peers {
+			if p.NovaDetected {
+				filtered = append(filtered, p)
+			}
+		}
+		peers = filtered
+	}
+
 	return protocol.HostDiscoverTailscaleResult{
-		Peers:       peers,
-		SelfDNSName: selfDNS,
-		Warning:     warning,
+		Peers:             peers,
+		SelfDNSName:       selfDNS,
+		Warning:           warning,
+		TotalOnlinePeers:  totalOnline,
+		NovaPeersCount:    novaCount,
+		PairingPeersCount: pairingCount,
 	}, nil
 }
 
@@ -360,9 +400,38 @@ func probeTailscalePeers(ctx context.Context, peers []protocol.TailscalePeer, po
 			peers[idx].HTTPURL = baseURL
 			peers[idx].WSURL = fmt.Sprintf("ws://%s:%d/ws", formatHostForURL(host), port)
 			peers[idx].Version = health.Version
+			peers[idx].PairingMode = health.PairingMode
+			peers[idx].PairingExpiresAt = health.PairingExpiresAt
 		}(i, addr)
 	}
 	wg.Wait()
+}
+
+func sortTailscalePeers(peers []protocol.TailscalePeer) {
+	tier := func(p protocol.TailscalePeer) int {
+		if p.NovaDetected && p.PairingMode {
+			return 0
+		}
+		if p.NovaDetected {
+			return 1
+		}
+		return 2
+	}
+	sort.Slice(peers, func(i, j int) bool {
+		ti, tj := tier(peers[i]), tier(peers[j])
+		if ti != tj {
+			return ti < tj
+		}
+		hi, hj := strings.ToLower(peers[i].HostName), strings.ToLower(peers[j].HostName)
+		if hi != hj {
+			return hi < hj
+		}
+		di, dj := strings.ToLower(peers[i].DNSName), strings.ToLower(peers[j].DNSName)
+		if di != dj {
+			return di < dj
+		}
+		return peers[i].ID < peers[j].ID
+	})
 }
 
 func formatHostForURL(host string) string {

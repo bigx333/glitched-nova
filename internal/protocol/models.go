@@ -27,19 +27,21 @@ type DaemonInfo struct {
 
 // HealthStatus is returned by GET /healthz and daemon.health for readiness checks.
 type HealthStatus struct {
-	Ready           bool      `json:"ready"`
-	Version         string    `json:"version"`
-	BuildID         string    `json:"buildId,omitempty"`
-	ProtocolVersion int       `json:"protocolVersion"`
-	PID             int       `json:"pid"`
-	HostID          string    `json:"hostId,omitempty"`
-	Platform        string    `json:"platform,omitempty"`
-	Arch            string    `json:"arch,omitempty"`
-	Capabilities    []string  `json:"capabilities,omitempty"`
-	UptimeSeconds   int64     `json:"uptimeSeconds"`
-	ActiveRuns      int       `json:"activeRuns"`
-	ActiveTerminals int       `json:"activeTerminals"`
-	CheckedAt       time.Time `json:"checkedAt"`
+	Ready            bool       `json:"ready"`
+	Version          string     `json:"version"`
+	BuildID          string     `json:"buildId,omitempty"`
+	ProtocolVersion  int        `json:"protocolVersion"`
+	PID              int        `json:"pid"`
+	HostID           string     `json:"hostId,omitempty"`
+	Platform         string     `json:"platform,omitempty"`
+	Arch             string     `json:"arch,omitempty"`
+	Capabilities     []string   `json:"capabilities,omitempty"`
+	UptimeSeconds    int64      `json:"uptimeSeconds"`
+	ActiveRuns       int        `json:"activeRuns"`
+	ActiveTerminals  int        `json:"activeTerminals"`
+	PairingMode      bool       `json:"pairingMode,omitempty"`
+	PairingExpiresAt *time.Time `json:"pairingExpiresAt,omitempty"`
+	CheckedAt        time.Time  `json:"checkedAt"`
 }
 
 // BootstrapConfig is passed from the desktop host to the UI or CLI to connect
@@ -1604,17 +1606,19 @@ type HostPairCode struct {
 
 // TailscalePeer describes a peer machine discovered via `tailscale status --json`.
 type TailscalePeer struct {
-	ID           string   `json:"id"`
-	HostName     string   `json:"hostName"`
-	DNSName      string   `json:"dnsName,omitempty"`
-	TailscaleIPs []string `json:"tailscaleIps,omitempty"`
-	OS           string   `json:"os,omitempty"`
-	Online       bool     `json:"online"`
-	NovaDetected bool     `json:"novaDetected,omitempty"`
-	NovaHostID   string   `json:"novaHostId,omitempty"`
-	HTTPURL      string   `json:"httpUrl,omitempty"`
-	WSURL        string   `json:"wsUrl,omitempty"`
-	Version      string   `json:"version,omitempty"`
+	ID               string     `json:"id"`
+	HostName         string     `json:"hostName"`
+	DNSName          string     `json:"dnsName,omitempty"`
+	TailscaleIPs     []string   `json:"tailscaleIps,omitempty"`
+	OS               string     `json:"os,omitempty"`
+	Online           bool       `json:"online"`
+	NovaDetected     bool       `json:"novaDetected,omitempty"`
+	NovaHostID       string     `json:"novaHostId,omitempty"`
+	HTTPURL          string     `json:"httpUrl,omitempty"`
+	WSURL            string     `json:"wsUrl,omitempty"`
+	Version          string     `json:"version,omitempty"`
+	PairingMode      bool       `json:"pairingMode,omitempty"`
+	PairingExpiresAt *time.Time `json:"pairingExpiresAt,omitempty"`
 }
 
 // SandboxProviderID identifies a BYOA/K sandbox backend adapter.

@@ -61,6 +61,7 @@ type recordingBackend struct {
 	skillRegistry     []protocol.SkillRegistryItem
 	skillUpdateInfos  []protocol.SkillUpdateInfo
 	cliUpdates        []protocol.CLIUpdateStatus
+	tailscaleNoPair   bool
 	nextSeq           int
 }
 
@@ -481,19 +482,58 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 			ExpiresAt: now.Add(10 * time.Minute),
 			CreatedAt: now,
 		}, result)
+	case protocol.MethodHostPairRevoke:
+		return decodeInto(protocol.HostPairRevokeResult{
+			OK:      true,
+			Revoked: 1,
+		}, result)
 	case protocol.MethodHostDiscoverTailscale:
+		p, _ := params.(protocol.HostDiscoverTailscaleParams)
+		if b.tailscaleNoPair {
+			return decodeInto(protocol.HostDiscoverTailscaleResult{
+				SelfDNSName:       "macbook.tailnet.ts.net",
+				Peers:             []protocol.TailscalePeer{},
+				TotalOnlinePeers:  3,
+				NovaPeersCount:    1,
+				PairingPeersCount: 0,
+			}, result)
+		}
+		exp := now.Add(8 * time.Minute)
+		pairingPeer := protocol.TailscalePeer{
+			ID:               "ts-peer-1",
+			HostName:         "linux-box",
+			DNSName:          "linux-box.tailnet.ts.net",
+			TailscaleIPs:     []string{"100.64.0.12"},
+			OS:               "linux",
+			Online:           true,
+			NovaDetected:     true,
+			NovaHostID:       "host-linux-box",
+			HTTPURL:          "http://linux-box.tailnet.ts.net:28480",
+			WSURL:            "ws://linux-box.tailnet.ts.net:28480/ws",
+			Version:          "0.3.0",
+			PairingMode:      true,
+			PairingExpiresAt: &exp,
+		}
+		plainPeer := protocol.TailscalePeer{
+			ID:           "ts-peer-2",
+			HostName:     "media-nas",
+			DNSName:      "media-nas.tailnet.ts.net",
+			TailscaleIPs: []string{"100.64.0.20"},
+			OS:           "linux",
+			Online:       true,
+			NovaDetected: false,
+			PairingMode:  false,
+		}
+		peers := []protocol.TailscalePeer{pairingPeer}
+		if !p.PairingOnly {
+			peers = append(peers, plainPeer)
+		}
 		return decodeInto(protocol.HostDiscoverTailscaleResult{
-			SelfDNSName: "macbook.tailnet.ts.net",
-			Peers: []protocol.TailscalePeer{{
-				ID:           "ts-peer-1",
-				HostName:     "linux-box",
-				DNSName:      "linux-box.tailnet.ts.net",
-				TailscaleIPs: []string{"100.64.0.12"},
-				OS:           "linux",
-				Online:       true,
-				NovaDetected: true,
-				HTTPURL:      "http://linux-box.tailnet.ts.net:47831",
-			}},
+			SelfDNSName:       "macbook.tailnet.ts.net",
+			Peers:             peers,
+			TotalOnlinePeers:  2,
+			NovaPeersCount:    1,
+			PairingPeersCount: 1,
 		}, result)
 	case protocol.MethodHostAdd:
 		p, _ := params.(protocol.HostAddParams)
@@ -1765,16 +1805,18 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	st.DarkMode = false
 	tt.Frame()
 
-	// 2. Pairing code creation + clipboard copy.
-	if err := tt.Click("Share this machine"); err != nil {
-		t.Fatalf("click Share this machine: %v", err)
+	// 2. Pairing mode activation, clipboard copy, and early revocation.
+	if err := tt.Click("Enable pairing mode"); err != nil {
+		t.Fatalf("click Enable pairing mode: %v", err)
 	}
 	tt.Frame()
 	if !bk.hasCall(protocol.MethodHostPairCreate) {
 		t.Fatalf("expected host.pairCreate RPC call")
 	}
-	if !tt.HasText("NOVA-8F3K-9Q2M") {
-		t.Fatalf("expected pairing code displayed; texts=%q", tt.Texts())
+	for _, want := range []string{"Pairing mode active", "New pairing code", "Stop pairing", "NOVA-8F3K-9Q2M"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q when pairing mode active; texts=%q", want, tt.Texts())
+		}
 	}
 	if err := tt.Click("Copy code"); err != nil {
 		t.Fatalf("click Copy code: %v", err)
@@ -1782,26 +1824,83 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	if tt.Clipboard() != "NOVA-8F3K-9Q2M" {
 		t.Fatalf("expected clipboard NOVA-8F3K-9Q2M, got %q", tt.Clipboard())
 	}
+	if err := tt.Click("Stop pairing"); err != nil {
+		t.Fatalf("click Stop pairing: %v", err)
+	}
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodHostPairRevoke) {
+		t.Fatalf("expected host.pairRevoke RPC call")
+	}
+	if tt.HasText("Pairing mode active") || tt.HasText("Stop pairing") || !tt.HasText("Enable pairing mode") {
+		t.Fatalf("expected pairing mode inactive after Stop pairing; texts=%q", tt.Texts())
+	}
 
-	// 3. Tailscale discovery + one-click Add.
+	// 3. Tailscale discovery defaults to PairingOnly=true, inline Pair flow, and Show all peers toggle.
 	if err := tt.Click("Discover Tailscale"); err != nil {
 		t.Fatalf("click Discover Tailscale: %v", err)
 	}
 	tt.Frame()
-	if !bk.hasCall(protocol.MethodHostDiscoverTailscale) {
-		t.Fatalf("expected host.discoverTailscale RPC call")
+	tsCalls := bk.callsFor(protocol.MethodHostDiscoverTailscale)
+	if len(tsCalls) != 1 {
+		t.Fatalf("expected 1 host.discoverTailscale RPC call, got %d", len(tsCalls))
 	}
-	if !tt.HasText("linux-box") {
-		t.Fatalf("expected discovered Tailscale peer linux-box; texts=%q", tt.Texts())
+	firstTSParams := tsCalls[0].Params.(protocol.HostDiscoverTailscaleParams)
+	if !firstTSParams.ProbeNova || !firstTSParams.PairingOnly {
+		t.Fatalf("expected default Discover Tailscale to send ProbeNova=true, PairingOnly=true; got %+v", firstTSParams)
 	}
-	if err := tt.Click("Add linux-box"); err != nil {
-		t.Fatalf("click Add linux-box: %v", err)
+	for _, want := range []string{"linux-box", "Pairing mode", "novad", "0.3.0", "Show all peers"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in pairing-mode Tailscale discovery; texts=%q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("media-nas") {
+		t.Fatalf("non-pairing peer media-nas must be hidden in default PairingOnly view")
+	}
+
+	// Pair linux-box via inline pairing code input.
+	if err := tt.Click("Pair linux-box"); err != nil {
+		t.Fatalf("click Pair linux-box: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Pairing code for linux-box"); err != nil {
+		t.Fatalf("focus Pairing code for linux-box: %v", err)
+	}
+	tt.Type("NOVA-PAIR-4242")
+	tt.Frame()
+	if err := tt.Click("Connect linux-box"); err != nil {
+		t.Fatalf("click Connect linux-box: %v", err)
 	}
 	tt.Frame()
 	addCalls := bk.callsFor(protocol.MethodHostAdd)
 	if len(addCalls) == 0 {
-		t.Fatalf("expected host.add RPC call from Tailscale one-click Add")
+		t.Fatalf("expected host.add RPC call from Tailscale inline Pair")
 	}
+	addParams := addCalls[0].Params.(protocol.HostAddParams)
+	if addParams.Transport != protocol.HostTransportTailscale ||
+		addParams.Address != "http://linux-box.tailnet.ts.net:28480" ||
+		addParams.HTTPURL != "http://linux-box.tailnet.ts.net:28480" ||
+		addParams.WSURL != "ws://linux-box.tailnet.ts.net:28480/ws" ||
+		addParams.PairCode != "NOVA-PAIR-4242" {
+		t.Fatalf("unexpected Tailscale inline Pair host.add params: %+v", addParams)
+	}
+
+	// Toggle "Show all peers" to reveal non-pairing Tailscale peers with Add action.
+	if err := tt.Click("Show all peers"); err != nil {
+		t.Fatalf("click Show all peers: %v", err)
+	}
+	tt.Frame()
+	tsCalls = bk.callsFor(protocol.MethodHostDiscoverTailscale)
+	if len(tsCalls) != 2 {
+		t.Fatalf("expected second host.discoverTailscale call on toggle, got %d", len(tsCalls))
+	}
+	secondTSParams := tsCalls[1].Params.(protocol.HostDiscoverTailscaleParams)
+	if !secondTSParams.ProbeNova || secondTSParams.PairingOnly {
+		t.Fatalf("expected Show all peers to send ProbeNova=true, PairingOnly=false; got %+v", secondTSParams)
+	}
+	if !tt.HasText("media-nas") || !tt.HasText("Pairing mode only") {
+		t.Fatalf("expected media-nas and Pairing mode only toggle; texts=%q", tt.Texts())
+	}
+
 	if err := tt.Click("Test linux-box"); err != nil {
 		t.Fatalf("click Test linux-box: %v", err)
 	}
@@ -3198,5 +3297,33 @@ func TestUnifiedDriveTabsLegacyRoutesAndSettingsThemes(t *testing.T) {
 	}
 	if pg.Drive.ActiveTab != "mcp" || !tt.HasText("Add Local MCP Server") {
 		t.Fatalf("expected Drive MCP Servers tab active after redirect, got tab=%q", pg.Drive.ActiveTab)
+	}
+}
+
+func TestSettingsTailscalePairingModeEmptyState(t *testing.T) {
+	bk := newRecordingBackend()
+	bk.tailscaleNoPair = true
+	st := state.NewAppState(bk)
+	st.Sound.SetMuted(true)
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "Local Mac", Kind: protocol.HostKindLocal, IsLocal: true, Status: protocol.HostStatusOnline, Enabled: true},
+	}
+
+	pg := pages.NewPages()
+	pg.Settings.DevicesFetched = true
+
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, pg.RouteRenderer())
+	}, 1360, 1600)
+	tt.Frame()
+
+	if err := tt.Click("Discover Tailscale"); err != nil {
+		t.Fatalf("click Discover Tailscale: %v", err)
+	}
+	tt.Frame()
+	wantMsg := "No Tailscale machines in pairing mode (checked 3 online peer(s), 1 running novad). Enable pairing mode on the remote machine in Settings → Machines & sandboxes."
+	if !tt.HasText(wantMsg) {
+		t.Fatalf("expected helpful pairing empty state %q; texts=%q", wantMsg, tt.Texts())
 	}
 }

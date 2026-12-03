@@ -1,12 +1,20 @@
 package hosts
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
+
+	"glitched-nova/internal/protocol"
 )
 
 func stubTailscaleHooks(
@@ -266,5 +274,134 @@ func TestDiscoverTailscaleDetailedNotInstalledWarning(t *testing.T) {
 func TestDefaultRemoteNovadPort(t *testing.T) {
 	if DefaultRemoteNovadPort != 28480 {
 		t.Fatalf("DefaultRemoteNovadPort = %d, want 28480", DefaultRemoteNovadPort)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestDiscoverTailscalePairingModeFilteringAndSorting(t *testing.T) {
+	tmp := t.TempDir()
+	mockBin := filepath.Join(tmp, "tailscale")
+	script := `#!/bin/sh
+if [ "$1" = "status" ] && [ "$2" = "--json" ]; then
+  cat <<'JSON'
+{
+  "BackendState": "Running",
+  "Self": {"ID":"self-mac","HostName":"macbook","DNSName":"macbook.tail1234.ts.net.","TailscaleIPs":["100.64.0.1"],"OS":"macos","Online":true},
+  "Peer": {
+    "p-plain-z": {"ID":"p-plain-z","HostName":"zeta-nas","DNSName":"zeta-nas.tail1234.ts.net.","TailscaleIPs":["100.64.0.10"],"OS":"linux","Online":true},
+    "p-nova-b": {"ID":"p-nova-b","HostName":"beta-nova","DNSName":"beta-nova.tail1234.ts.net.","TailscaleIPs":["100.64.0.11"],"OS":"linux","Online":true},
+    "p-pair-z": {"ID":"p-pair-z","HostName":"zulu-pair","DNSName":"zulu-pair.tail1234.ts.net.","TailscaleIPs":["100.64.0.12"],"OS":"linux","Online":true},
+    "p-pair-a": {"ID":"p-pair-a","HostName":"alpha-pair","DNSName":"alpha-pair.tail1234.ts.net.","TailscaleIPs":["100.64.0.13"],"OS":"macos","Online":true},
+    "p-nova-a": {"ID":"p-nova-a","HostName":"alpha-nova","DNSName":"alpha-nova.tail1234.ts.net.","TailscaleIPs":["100.64.0.14"],"OS":"linux","Online":true},
+    "p-offline": {"ID":"p-offline","HostName":"sleeping-box","DNSName":"sleeping-box.tail1234.ts.net.","TailscaleIPs":["100.64.0.15"],"OS":"linux","Online":false}
+  }
+}
+JSON
+  exit 0
+fi
+exit 2
+`
+	if err := os.WriteFile(mockBin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write mock tailscale binary: %v", err)
+	}
+
+	expA := time.Now().UTC().Add(8 * time.Minute).Truncate(time.Second)
+	expZ := time.Now().UTC().Add(5 * time.Minute).Truncate(time.Second)
+
+	httpCli := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path != "/healthz" {
+				return nil, errors.New("unexpected path: " + req.URL.Path)
+			}
+			var status protocol.HealthStatus
+			switch req.URL.Host {
+			case "100.64.0.11:28480":
+				status = protocol.HealthStatus{Ready: true, HostID: "host-beta-nova", Version: "0.3.0", PairingMode: false}
+			case "100.64.0.14:28480":
+				status = protocol.HealthStatus{Ready: true, HostID: "host-alpha-nova", Version: "0.3.0", PairingMode: false}
+			case "100.64.0.12:28480":
+				status = protocol.HealthStatus{Ready: true, HostID: "host-zulu-pair", Version: "0.3.1", PairingMode: true, PairingExpiresAt: &expZ}
+			case "100.64.0.13:28480":
+				status = protocol.HealthStatus{Ready: true, HostID: "host-alpha-pair", Version: "0.3.2", PairingMode: true, PairingExpiresAt: &expA}
+			default:
+				return nil, errors.New("connection refused")
+			}
+			body, _ := json.Marshal(status)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(bytes.NewReader(body)),
+			}, nil
+		}),
+	}
+
+	// 1. PairingOnly: true (implies ProbeNova: true) filters out non-pairing & non-Nova peers.
+	pairRes, err := DiscoverTailscaleDetailed(context.Background(), TailscaleDiscoverOptions{
+		Binary:      mockBin,
+		PairingOnly: true,
+		HTTPClient:  httpCli,
+	})
+	if err != nil {
+		t.Fatalf("DiscoverTailscaleDetailed(PairingOnly): %v", err)
+	}
+	if pairRes.TotalOnlinePeers != 5 || pairRes.NovaPeersCount != 4 || pairRes.PairingPeersCount != 2 {
+		t.Fatalf("counts = (total=%d, nova=%d, pairing=%d), want (5, 4, 2)",
+			pairRes.TotalOnlinePeers, pairRes.NovaPeersCount, pairRes.PairingPeersCount)
+	}
+	if len(pairRes.Peers) != 2 {
+		t.Fatalf("PairingOnly peers = %+v, want 2", pairRes.Peers)
+	}
+	if pairRes.Peers[0].HostName != "alpha-pair" || !pairRes.Peers[0].PairingMode || pairRes.Peers[0].PairingExpiresAt == nil || !pairRes.Peers[0].PairingExpiresAt.Equal(expA) {
+		t.Fatalf("peers[0] mismatch: %+v", pairRes.Peers[0])
+	}
+	if pairRes.Peers[1].HostName != "zulu-pair" || !pairRes.Peers[1].PairingMode || pairRes.Peers[1].PairingExpiresAt == nil || !pairRes.Peers[1].PairingExpiresAt.Equal(expZ) {
+		t.Fatalf("peers[1] mismatch: %+v", pairRes.Peers[1])
+	}
+
+	// 2. NovaOnly: true returns only NovaDetected peers, pairing peers first, then other novad peers alphabetically.
+	novaRes, err := DiscoverTailscaleDetailed(context.Background(), TailscaleDiscoverOptions{
+		Binary:     mockBin,
+		NovaOnly:   true,
+		HTTPClient: httpCli,
+	})
+	if err != nil {
+		t.Fatalf("DiscoverTailscaleDetailed(NovaOnly): %v", err)
+	}
+	if novaRes.TotalOnlinePeers != 5 || novaRes.NovaPeersCount != 4 || novaRes.PairingPeersCount != 2 {
+		t.Fatalf("NovaOnly counts mismatch: %+v", novaRes)
+	}
+	wantNovaOrder := []string{"alpha-pair", "zulu-pair", "alpha-nova", "beta-nova"}
+	gotNovaOrder := make([]string, len(novaRes.Peers))
+	for i, p := range novaRes.Peers {
+		gotNovaOrder[i] = p.HostName
+	}
+	if !reflect.DeepEqual(gotNovaOrder, wantNovaOrder) {
+		t.Fatalf("NovaOnly order = %v, want %v", gotNovaOrder, wantNovaOrder)
+	}
+
+	// 3. ProbeNova: true (all online peers) sorts pairing peers first, then novad peers, then plain peers.
+	allRes, err := DiscoverTailscaleDetailed(context.Background(), TailscaleDiscoverOptions{
+		Binary:     mockBin,
+		ProbeNova:  true,
+		HTTPClient: httpCli,
+	})
+	if err != nil {
+		t.Fatalf("DiscoverTailscaleDetailed(ProbeNova): %v", err)
+	}
+	wantAllOrder := []string{"alpha-pair", "zulu-pair", "alpha-nova", "beta-nova", "zeta-nas"}
+	gotAllOrder := make([]string, len(allRes.Peers))
+	for i, p := range allRes.Peers {
+		gotAllOrder[i] = p.HostName
+	}
+	if !reflect.DeepEqual(gotAllOrder, wantAllOrder) {
+		t.Fatalf("ProbeNova all order = %v, want %v", gotAllOrder, wantAllOrder)
+	}
+	if allRes.Peers[4].NovaDetected || allRes.Peers[4].PairingMode {
+		t.Fatalf("expected non-nova peer to have NovaDetected=false, PairingMode=false: %+v", allRes.Peers[4])
 	}
 }

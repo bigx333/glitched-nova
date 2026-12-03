@@ -312,8 +312,18 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		if err != nil {
 			return nil, err
 		}
+		s.setPairingExpiry(pc.ExpiresAt)
 		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, "local", protocol.HintScopes{HostID: "local"})
 		return pc, nil
+
+	case protocol.MethodHostPairRevoke:
+		revoked, err := s.store.RevokeActivePairingCodes(ctx, time.Now().UTC())
+		if err != nil {
+			return nil, err
+		}
+		s.clearPairingExpiry()
+		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, "local", protocol.HintScopes{HostID: "local"})
+		return protocol.HostPairRevokeResult{OK: true, Revoked: revoked}, nil
 
 	case protocol.MethodHostPairRedeem:
 		// Support both local redemption ({code, label}) and hub-side remote redemption
@@ -367,6 +377,8 @@ func (s *Server) redeemPairingCode(ctx context.Context, p protocol.HostPairRedee
 	if err != nil {
 		return protocol.HostPairRedeemResult{}, err
 	}
+	s.refreshPairingStatus(ctx)
+	s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, "local", protocol.HintScopes{HostID: "local"})
 	rawTok, err := lifecycle.GenerateToken()
 	if err != nil {
 		return protocol.HostPairRedeemResult{}, fmt.Errorf("generate remote token: %w", err)

@@ -125,12 +125,22 @@ type settingsPageState struct {
 	DevicesLoading            bool
 	PairCode                  *protocol.HostPairCode
 	PairCodeCreating          bool
+	PairCodeRevoking          bool
 	PairCodeCopied            bool
+	PairingModeActive         bool
+	PairingExpiresAt          *time.Time
 	TailscalePeers            []protocol.TailscalePeer
 	TailscaleSelfDNS          string
 	TailscaleWarning          string
 	TailscaleScanning         bool
 	TailscaleScanned          bool
+	TailscaleShowAll          bool
+	TailscaleTotalOnline      int
+	TailscaleNovaCount        int
+	TailscalePairingCount     int
+	TailscalePairTargetID     string
+	TailscalePairCodeDraft    string
+	TailscalePairingBusyID    string
 	ShowAddMachine            bool
 	AddMachineMode            int // 0=SSH, 1=Direct / Tailscale
 	MachineDraftName          string

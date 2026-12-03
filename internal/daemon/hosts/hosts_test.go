@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/provider"
@@ -1138,4 +1139,145 @@ func initSharedClonedRepos(t *testing.T) (string, string) {
 
 	runGit(base, "clone", bare, repoB)
 	return repoA, repoB
+}
+
+func TestPairingModeHealthzLifecycleAndTailscaleDiscovery(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	peer := startTestDaemon(t, "pair-peer")
+	cli, err := client.New(client.Options{
+		StaticConfig: &protocol.BootstrapConfig{
+			HTTPURL:         peer.URL(),
+			WSURL:           peer.WSURL(),
+			Token:           peer.Tokens().Full,
+			Scope:           protocol.ScopeFull,
+			ProtocolVersion: protocol.ProtocolVersion,
+		},
+	})
+	if err != nil {
+		t.Fatalf("client.New: %v", err)
+	}
+	if err := cli.Connect(ctx); err != nil {
+		t.Fatalf("cli.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = cli.Close() })
+
+	fetchHealth := func() (protocol.HealthStatus, string) {
+		t.Helper()
+		resp, err := http.Get(peer.URL() + "/healthz")
+		if err != nil {
+			t.Fatalf("GET /healthz: %v", err)
+		}
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("read /healthz: %v", err)
+		}
+		var hs protocol.HealthStatus
+		if err := json.Unmarshal(raw, &hs); err != nil {
+			t.Fatalf("unmarshal /healthz: %v", err)
+		}
+		return hs, string(raw)
+	}
+
+	// Initially not in pairing mode.
+	hs, _ := fetchHealth()
+	if hs.PairingMode || hs.PairingExpiresAt != nil {
+		t.Fatalf("expected PairingMode=false initially, got %+v", hs)
+	}
+
+	// 1. Create pairing code -> /healthz reports pairingMode=true and never leaks the code.
+	pc1, err := cli.HostPairCreate(ctx, protocol.HostPairCreateParams{Label: "TS Pair", TTLSeconds: 300})
+	if err != nil {
+		t.Fatalf("HostPairCreate #1: %v", err)
+	}
+	hs, rawBody := fetchHealth()
+	if !hs.PairingMode || hs.PairingExpiresAt == nil {
+		t.Fatalf("expected PairingMode=true after HostPairCreate, got %+v", hs)
+	}
+	if strings.Contains(rawBody, pc1.Code) {
+		t.Fatalf("/healthz must never expose the pairing code itself: %s", rawBody)
+	}
+
+	// DiscoverTailscaleDetailed with PairingOnly=true discovers this real novad server!
+	_, portStr, err := net.SplitHostPort(peer.Addr())
+	if err != nil {
+		t.Fatalf("SplitHostPort(%q): %v", peer.Addr(), err)
+	}
+	var peerPort int
+	if _, err := fmt.Sscanf(portStr, "%d", &peerPort); err != nil {
+		t.Fatalf("parse port %q: %v", portStr, err)
+	}
+	mockTS := filepath.Join(t.TempDir(), "tailscale")
+	tsScript := `#!/bin/sh
+printf '%s\n' '{"BackendState":"Running","Self":{"ID":"self","HostName":"hub","DNSName":"hub.ts.net.","TailscaleIPs":["100.64.0.1"],"OS":"macos","Online":true},"Peer":{"peer1":{"ID":"peer1","HostName":"linux-pair","DNSName":"linux-pair.ts.net.","TailscaleIPs":["127.0.0.1"],"OS":"linux","Online":true}}}'
+`
+	if err := os.WriteFile(mockTS, []byte(tsScript), 0o755); err != nil {
+		t.Fatalf("write mock tailscale: %v", err)
+	}
+	disc, err := hosts.DiscoverTailscaleDetailed(ctx, hosts.TailscaleDiscoverOptions{
+		Binary:      mockTS,
+		PairingOnly: true,
+		Port:        peerPort,
+	})
+	if err != nil {
+		t.Fatalf("DiscoverTailscaleDetailed(PairingOnly): %v", err)
+	}
+	if len(disc.Peers) != 1 || !disc.Peers[0].PairingMode || disc.Peers[0].NovaHostID != peer.HostID() {
+		t.Fatalf("expected 1 pairing peer matching real novad, got %+v", disc)
+	}
+
+	// 2. HostPairRevoke exits pairing mode -> /healthz reports pairingMode=false.
+	revRes, err := cli.HostPairRevoke(ctx)
+	if err != nil || !revRes.OK || revRes.Revoked != 1 {
+		t.Fatalf("HostPairRevoke = (%+v, %v), want OK=true Revoked=1", revRes, err)
+	}
+	hs, _ = fetchHealth()
+	if hs.PairingMode || hs.PairingExpiresAt != nil {
+		t.Fatalf("expected PairingMode=false after HostPairRevoke, got %+v", hs)
+	}
+	discAfterRevoke, err := hosts.DiscoverTailscaleDetailed(ctx, hosts.TailscaleDiscoverOptions{
+		Binary:      mockTS,
+		PairingOnly: true,
+		Port:        peerPort,
+	})
+	if err != nil {
+		t.Fatalf("DiscoverTailscaleDetailed after revoke: %v", err)
+	}
+	if len(discAfterRevoke.Peers) != 0 || discAfterRevoke.TotalOnlinePeers != 1 || discAfterRevoke.NovaPeersCount != 1 || discAfterRevoke.PairingPeersCount != 0 {
+		t.Fatalf("expected 0 pairing peers after revoke (total=1, nova=1, pairing=0), got %+v", discAfterRevoke)
+	}
+
+	// 3. Create pairing code #2 -> redeem via PairRedeem -> /healthz returns to pairingMode=false.
+	pc2, err := cli.HostPairCreate(ctx, protocol.HostPairCreateParams{Label: "TS Pair 2", TTLSeconds: 300})
+	if err != nil {
+		t.Fatalf("HostPairCreate #2: %v", err)
+	}
+	hs, _ = fetchHealth()
+	if !hs.PairingMode {
+		t.Fatalf("expected PairingMode=true after HostPairCreate #2")
+	}
+	mgr, err := hosts.NewManager(hosts.Config{LocalHostID: "hub-test"})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer mgr.Close()
+	added, err := mgr.AddHost(ctx, protocol.HostAddParams{
+		Name:      "linux-pair",
+		Transport: protocol.HostTransportTailscale,
+		Address:   peer.URL(),
+		HTTPURL:   peer.URL(),
+		PairCode:  pc2.Code,
+	})
+	if err != nil {
+		t.Fatalf("AddHost(PairCode): %v", err)
+	}
+	if added.Transport != protocol.HostTransportTailscale || !added.HasToken {
+		t.Fatalf("expected Tailscale transport and HasToken=true, got %+v", added)
+	}
+	hs, _ = fetchHealth()
+	if hs.PairingMode || hs.PairingExpiresAt != nil {
+		t.Fatalf("expected PairingMode=false after redemption, got %+v", hs)
+	}
 }

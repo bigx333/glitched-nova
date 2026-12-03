@@ -181,12 +181,14 @@ func fetchMachinesAndSandboxes(st *state.AppState, ss *settingsPageState, force 
 	}
 	ss.DevicesLoading = true
 	var (
-		hostRes protocol.HostListResult
-		provRes protocol.SandboxProvidersResult
-		sbRes   protocol.SandboxListResult
-		hasHost bool
-		hasProv bool
-		hasSB   bool
+		hostRes   protocol.HostListResult
+		provRes   protocol.SandboxProvidersResult
+		sbRes     protocol.SandboxListResult
+		healthRes protocol.HealthStatus
+		hasHost   bool
+		hasProv   bool
+		hasSB     bool
+		hasHealth bool
 	)
 	runRPC(st, func(ctx context.Context) error {
 		if err := st.Backend.Call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, &hostRes); err == nil {
@@ -197,6 +199,9 @@ func fetchMachinesAndSandboxes(st *state.AppState, ss *settingsPageState, force 
 		}
 		if err := st.Backend.Call(ctx, protocol.MethodSandboxList, protocol.SandboxListParams{Refresh: force}, &sbRes); err == nil {
 			hasSB = true
+		}
+		if err := st.Backend.Call(ctx, protocol.MethodDaemonHealth, nil, &healthRes); err == nil {
+			hasHealth = true
 		}
 		return nil
 	}, func(_ error) {
@@ -210,6 +215,10 @@ func fetchMachinesAndSandboxes(st *state.AppState, ss *settingsPageState, force 
 		}
 		if hasSB && (len(sbRes.Sandboxes) > 0 || force) {
 			st.Sandboxes = sbRes.Sandboxes
+		}
+		if hasHealth {
+			ss.PairingModeActive = healthRes.PairingMode
+			ss.PairingExpiresAt = healthRes.PairingExpiresAt
 		}
 	})
 }
@@ -708,13 +717,20 @@ func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q stri
 				st.PushToast(state.ToastSuccess, "Saved", savedToast)
 			})
 		})
-		settingRowItem(c, "dev-share", "Machine pairing", "Generate a one-time pairing code so another Nova desktop can connect to this daemon.", "share pair pairing code remote host", q, func() {
-			label := "Share this machine"
+		pairingActive := isPairingModeActive(ss)
+		settingRowItem(c, "dev-share", "Pairing mode", "Enable pairing mode to make this novad discoverable on Tailscale and generate a one-time pairing code.", "share pair pairing mode code tailscale remote host", q, func() {
+			if pairingActive {
+				theme.Badge(c, "Pairing mode active", tk.Success, pal.SuccessSoft)
+			}
+			label := "Enable pairing mode"
+			if pairingActive {
+				label = "New pairing code"
+			}
 			if ss.PairCodeCreating {
 				label = "Generating…"
 			}
 			subtleActionButton(c, "dev-pair-create", "link", label, false, func() {
-				if ss.PairCodeCreating {
+				if ss.PairCodeCreating || ss.PairCodeRevoking {
 					return
 				}
 				ss.PairCodeCreating = true
@@ -732,11 +748,42 @@ func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q stri
 					pairCopy := pair
 					ss.PairCode = &pairCopy
 					ss.PairCodeCopied = false
+					ss.PairingModeActive = true
+					if !pairCopy.ExpiresAt.IsZero() {
+						exp := pairCopy.ExpiresAt
+						ss.PairingExpiresAt = &exp
+					}
 					st.PushToast(state.ToastSuccess, "Pairing code ready", pair.Code)
 				})
 			})
+			if pairingActive {
+				stopLbl := "Stop pairing"
+				if ss.PairCodeRevoking {
+					stopLbl = "Stopping…"
+				}
+				subtleActionButton(c, "dev-pair-revoke", "xmark", stopLbl, true, func() {
+					if ss.PairCodeRevoking || ss.PairCodeCreating {
+						return
+					}
+					ss.PairCodeRevoking = true
+					runRPC(st, func(ctx context.Context) error {
+						return st.Backend.Call(ctx, protocol.MethodHostPairRevoke, nil, nil)
+					}, func(err error) {
+						ss.PairCodeRevoking = false
+						if err != nil {
+							st.PushToast(state.ToastError, "Stop pairing failed", err.Error())
+							return
+						}
+						ss.PairCode = nil
+						ss.PairCodeCopied = false
+						ss.PairingModeActive = false
+						ss.PairingExpiresAt = nil
+						st.PushToast(state.ToastInfo, "Pairing mode stopped", "Active pairing codes revoked")
+					})
+				})
+			}
 		})
-		if ss.PairCode != nil && ss.PairCode.Code != "" {
+		if pairingActive && ss.PairCode != nil && ss.PairCode.Code != "" {
 			pc := *ss.PairCode
 			ui.Row(c.Key("dev-pair-code-banner")).
 				FillWidth().
@@ -778,6 +825,24 @@ func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q stri
 	})
 }
 
+func isPairingModeActive(ss *settingsPageState) bool {
+	if ss == nil {
+		return false
+	}
+	now := time.Now()
+	if ss.PairCode != nil && ss.PairCode.Code != "" {
+		if ss.PairCode.ExpiresAt.IsZero() || now.Before(ss.PairCode.ExpiresAt) {
+			return true
+		}
+	}
+	if ss.PairingModeActive {
+		if ss.PairingExpiresAt == nil || now.Before(*ss.PairingExpiresAt) {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q string) {
 	pal := theme.Current(c)
 	tk := novaStyle(pal)
@@ -791,6 +856,43 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 		if h.Kind == protocol.HostKindMachine || h.Kind == "" {
 			machines = append(machines, h)
 		}
+	}
+
+	runTailscaleDiscovery := func() {
+		if ss.TailscaleScanning {
+			return
+		}
+		pairingOnly := !ss.TailscaleShowAll
+		ss.TailscaleScanning = true
+		var res protocol.HostDiscoverTailscaleResult
+		runRPC(st, func(ctx context.Context) error {
+			return st.Backend.Call(ctx, protocol.MethodHostDiscoverTailscale, protocol.HostDiscoverTailscaleParams{
+				ProbeNova:   true,
+				PairingOnly: pairingOnly,
+			}, &res)
+		}, func(err error) {
+			ss.TailscaleScanning = false
+			ss.TailscaleScanned = true
+			if err != nil {
+				st.PushToast(state.ToastError, "Tailscale discovery failed", err.Error())
+				return
+			}
+			ss.TailscalePeers = res.Peers
+			ss.TailscaleSelfDNS = res.SelfDNSName
+			ss.TailscaleWarning = res.Warning
+			ss.TailscaleTotalOnline = res.TotalOnlinePeers
+			ss.TailscaleNovaCount = res.NovaPeersCount
+			ss.TailscalePairingCount = res.PairingPeersCount
+			if len(res.Peers) > 0 {
+				if pairingOnly {
+					st.PushToast(state.ToastInfo, "Tailscale discovery", fmt.Sprintf("Found %d peer(s) in pairing mode", len(res.Peers)))
+				} else {
+					st.PushToast(state.ToastInfo, "Tailscale discovery", fmt.Sprintf("Found %d peer(s)", len(res.Peers)))
+				}
+			} else if res.Warning != "" {
+				st.PushToast(state.ToastWarning, "Tailscale", res.Warning)
+			}
+		})
 	}
 
 	novaSectionHeading(c, "Remote computers", func() {
@@ -830,31 +932,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 			discoverLbl = "Scanning…"
 		}
 		subtleActionButton(c, "mach-discover-ts", "globe", discoverLbl, false, func() {
-			if ss.TailscaleScanning {
-				return
-			}
-			ss.TailscaleScanning = true
-			var res protocol.HostDiscoverTailscaleResult
-			runRPC(st, func(ctx context.Context) error {
-				return st.Backend.Call(ctx, protocol.MethodHostDiscoverTailscale, protocol.HostDiscoverTailscaleParams{
-					ProbeNova: true,
-				}, &res)
-			}, func(err error) {
-				ss.TailscaleScanning = false
-				ss.TailscaleScanned = true
-				if err != nil {
-					st.PushToast(state.ToastError, "Tailscale discovery failed", err.Error())
-					return
-				}
-				ss.TailscalePeers = res.Peers
-				ss.TailscaleSelfDNS = res.SelfDNSName
-				ss.TailscaleWarning = res.Warning
-				if len(res.Peers) > 0 {
-					st.PushToast(state.ToastInfo, "Tailscale discovery", fmt.Sprintf("Found %d peer(s)", len(res.Peers)))
-				} else if res.Warning != "" {
-					st.PushToast(state.ToastWarning, "Tailscale", res.Warning)
-				}
-			})
+			runTailscaleDiscovery()
 		})
 		addLbl := "Add machine"
 		addIcon := "plus"
@@ -876,21 +954,43 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 		// Discovered Tailscale peers section
 		if ss.TailscaleScanned {
 			ui.Column(c.Key("mach-ts-results")).FillWidth().Padding(14, 16).Background(tk.Section).Gap(8).Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 					title := "Tailscale peers"
 					if ss.TailscaleSelfDNS != "" {
 						title += " · " + ss.TailscaleSelfDNS
 					}
 					ui.Text(c, title).FontSize(12.5).FontWeight(500).TextColor(pal.Text)
-					subtleActionButton(c, "mach-ts-dismiss", "xmark", "Hide", false, func() {
-						ss.TailscaleScanned = false
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+						toggleLbl := "Show all peers"
+						if ss.TailscaleShowAll {
+							toggleLbl = "Pairing mode only"
+						}
+						subtleActionButton(c, "mach-ts-filter-toggle", "line.3.horizontal.decrease.circle", toggleLbl, false, func() {
+							ss.TailscaleShowAll = !ss.TailscaleShowAll
+							ss.TailscalePairTargetID = ""
+							ss.TailscalePairCodeDraft = ""
+							runTailscaleDiscovery()
+						})
+						subtleActionButton(c, "mach-ts-dismiss", "xmark", "Hide", false, func() {
+							ss.TailscaleScanned = false
+							ss.TailscalePairTargetID = ""
+							ss.TailscalePairCodeDraft = ""
+						})
 					})
 				})
 				if ss.TailscaleWarning != "" {
 					ui.Text(c, ss.TailscaleWarning).FontSize(12).TextColor(tk.WarningFg)
 				}
 				if len(ss.TailscalePeers) == 0 {
-					ui.Text(c, "No online Tailscale peers detected.").FontSize(12).TextColor(tk.Muted1)
+					emptyMsg := "No online Tailscale peers detected."
+					if !ss.TailscaleShowAll {
+						if ss.TailscaleTotalOnline > 0 && ss.TailscaleNovaCount > 0 {
+							emptyMsg = fmt.Sprintf("No Tailscale machines in pairing mode (checked %d online peer(s), %d running novad). Enable pairing mode on the remote machine in Settings → Machines & sandboxes.", ss.TailscaleTotalOnline, ss.TailscaleNovaCount)
+						} else {
+							emptyMsg = fmt.Sprintf("No Tailscale machines in pairing mode (checked %d online peer(s)). Enable pairing mode on the remote machine in Settings → Machines & sandboxes.", ss.TailscaleTotalOnline)
+						}
+					}
+					ui.Text(c, emptyMsg).FontSize(12).TextColor(tk.Muted1)
 				}
 				for _, peer := range ss.TailscalePeers {
 					pr := peer
@@ -900,63 +1000,151 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 					} else if addr == "" && len(pr.TailscaleIPs) > 0 {
 						addr = pr.TailscaleIPs[0]
 					}
-					ui.Row(c.Key("ts-peer-"+nonEmpty(pr.ID, pr.HostName))).
+					peerKey := nonEmpty(pr.ID, nonEmpty(pr.HostName, pr.DNSName))
+					peerName := nonEmpty(pr.HostName, pr.DNSName)
+					isPairingOpen := pr.PairingMode && ss.TailscalePairTargetID == peerKey
+					ui.Column(c.Key("ts-peer-"+peerKey)).
 						FillWidth().
 						Padding(8, 10).
 						Radius(novaRadiusControl).
 						Background(tk.Card).
 						Border(0.5, tk.Border1).
-						AlignItems(ui.Center).
-						Justify(ui.SpaceBetween).
 						Gap(8).
 						Children(func() {
-							ui.Column(c).Grow(1).Gap(2).Children(func() {
-								ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-									dotColor := tk.Muted3
-									if pr.Online {
-										dotColor = tk.Success
-									}
-									ui.Box(c).Size(7, 7).Radius(3.5).Background(dotColor).Shrink(0)
-									ui.Text(c, nonEmpty(pr.HostName, pr.DNSName)).FontSize(12.5).FontWeight(500).TextColor(pal.Text)
-									if pr.NovaDetected {
-										theme.Badge(c, "novad", tk.Success, pal.SuccessSoft)
-									}
-									if pr.OS != "" {
-										theme.Badge(c, pr.OS, tk.Muted1, tk.Secondary)
+							ui.Row(c).
+								FillWidth().
+								AlignItems(ui.Center).
+								Justify(ui.SpaceBetween).
+								Gap(8).
+								Children(func() {
+									ui.Column(c).Grow(1).Gap(2).Children(func() {
+										ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
+											dotColor := tk.Muted3
+											if pr.Online {
+												dotColor = tk.Success
+											}
+											ui.Box(c).Size(7, 7).Radius(3.5).Background(dotColor).Shrink(0)
+											ui.Text(c, peerName).FontSize(12.5).FontWeight(500).TextColor(pal.Text)
+											if pr.PairingMode {
+												theme.Badge(c, "Pairing mode", tk.Success, pal.SuccessSoft)
+											}
+											if pr.NovaDetected {
+												theme.Badge(c, "novad", tk.PrimaryInk, pal.AccentSoft)
+											}
+											if pr.OS != "" {
+												theme.Badge(c, pr.OS, tk.Muted1, tk.Secondary)
+											}
+											if pr.Version != "" {
+												theme.Badge(c, pr.Version, tk.Muted2, tk.Secondary)
+											}
+										})
+										if addr != "" {
+											ui.Text(c, addr).Font("monospace").FontSize(11).TextColor(tk.Muted2).SingleLine()
+										}
+									})
+									if pr.PairingMode {
+										pairBtnLbl := "Pair"
+										if isPairingOpen {
+											pairBtnLbl = "Close"
+										}
+										primaryActionButton(c, "ts-pair-"+peerKey, "link", pairBtnLbl, func() {
+											if ss.TailscalePairTargetID == peerKey {
+												ss.TailscalePairTargetID = ""
+												ss.TailscalePairCodeDraft = ""
+											} else {
+												ss.TailscalePairTargetID = peerKey
+												ss.TailscalePairCodeDraft = ""
+											}
+										}).Label("Pair " + peerName)
+									} else {
+										subtleActionButton(c, "ts-add-"+peerKey, "plus", "Add", false, func() {
+											var added protocol.Host
+											runRPC(st, func(ctx context.Context) error {
+												return st.Backend.Call(ctx, protocol.MethodHostAdd, protocol.HostAddParams{
+													Name:      peerName,
+													Kind:      protocol.HostKindMachine,
+													Transport: protocol.HostTransportTailscale,
+													Address:   addr,
+													HTTPURL:   pr.HTTPURL,
+													WSURL:     pr.WSURL,
+												}, &added)
+											}, func(err error) {
+												if err != nil {
+													st.PushToast(state.ToastError, "Failed to add peer", err.Error())
+													return
+												}
+												if added.ID == "" {
+													added.ID = "host-" + nonEmpty(pr.ID, peerName)
+													added.Name = peerName
+													added.Kind = protocol.HostKindMachine
+													added.Transport = protocol.HostTransportTailscale
+													added.Status = protocol.HostStatusOnline
+												}
+												st.UpsertHost(added)
+												st.PushToast(state.ToastSuccess, "Machine added", added.Name)
+											})
+										}).Label("Add " + peerName)
 									}
 								})
-								if addr != "" {
-									ui.Text(c, addr).Font("monospace").FontSize(11).TextColor(tk.Muted2).SingleLine()
-								}
-							})
-							peerName := nonEmpty(pr.HostName, pr.DNSName)
-							subtleActionButton(c, "ts-add-"+nonEmpty(pr.ID, peerName), "plus", "Add", false, func() {
-								var added protocol.Host
-								runRPC(st, func(ctx context.Context) error {
-									return st.Backend.Call(ctx, protocol.MethodHostAdd, protocol.HostAddParams{
-										Name:      peerName,
-										Kind:      protocol.HostKindMachine,
-										Transport: protocol.HostTransportTailscale,
-										Address:   addr,
-										HTTPURL:   pr.HTTPURL,
-										WSURL:     pr.WSURL,
-									}, &added)
-								}, func(err error) {
-									if err != nil {
-										st.PushToast(state.ToastError, "Failed to add peer", err.Error())
-										return
+							if isPairingOpen {
+								ui.Row(c.Key("ts-pair-inline-"+peerKey)).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+									ui.TextInput(c.Key("ts-pair-code-"+peerKey), &ss.TailscalePairCodeDraft).
+										Grow(1).
+										Height(28).
+										Padding(0, 8).
+										Placeholder("NOVA-XXXX-XXXX").
+										Label("Pairing code for " + peerName)
+									connLbl := "Connect"
+									busy := ss.TailscalePairingBusyID == peerKey
+									if busy {
+										connLbl = "Connecting…"
 									}
-									if added.ID == "" {
-										added.ID = "host-" + nonEmpty(pr.ID, peerName)
-										added.Name = peerName
-										added.Kind = protocol.HostKindMachine
-										added.Transport = protocol.HostTransportTailscale
-										added.Status = protocol.HostStatusOnline
+									connBtn := primaryActionButton(c, "ts-pair-connect-"+peerKey, "bolt", connLbl, func() {
+										if ss.TailscalePairingBusyID == peerKey {
+											return
+										}
+										code := strings.TrimSpace(ss.TailscalePairCodeDraft)
+										if code == "" {
+											st.PushToast(state.ToastWarning, "Pairing code required", "Enter the one-time pairing code displayed on "+peerName+".")
+											return
+										}
+										ss.TailscalePairingBusyID = peerKey
+										var added protocol.Host
+										runRPC(st, func(ctx context.Context) error {
+											return st.Backend.Call(ctx, protocol.MethodHostAdd, protocol.HostAddParams{
+												Name:      peerName,
+												Kind:      protocol.HostKindMachine,
+												Transport: protocol.HostTransportTailscale,
+												Address:   nonEmpty(pr.HTTPURL, addr),
+												HTTPURL:   pr.HTTPURL,
+												WSURL:     pr.WSURL,
+												PairCode:  code,
+											}, &added)
+										}, func(err error) {
+											ss.TailscalePairingBusyID = ""
+											if err != nil {
+												st.PushToast(state.ToastError, "Pairing failed", err.Error())
+												return
+											}
+											if added.ID == "" {
+												added.ID = "host-" + nonEmpty(pr.ID, peerName)
+												added.Name = peerName
+												added.Kind = protocol.HostKindMachine
+												added.Transport = protocol.HostTransportTailscale
+												added.Status = protocol.HostStatusOnline
+												added.HasToken = true
+											}
+											ss.TailscalePairTargetID = ""
+											ss.TailscalePairCodeDraft = ""
+											st.UpsertHost(added)
+											st.PushToast(state.ToastSuccess, "Machine paired", added.Name)
+										})
+									}).Label("Connect " + peerName)
+									if busy {
+										connBtn.Disabled(true).Opacity(0.45)
 									}
-									st.UpsertHost(added)
-									st.PushToast(state.ToastSuccess, "Machine added", added.Name)
 								})
-							}).Label("Add " + peerName)
+							}
 						})
 				}
 			})

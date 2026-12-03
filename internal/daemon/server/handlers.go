@@ -389,6 +389,7 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodHostDisconnect,
 		protocol.MethodHostPairCreate,
 		protocol.MethodHostPairRedeem,
+		protocol.MethodHostPairRevoke,
 		protocol.MethodHostDiscoverTailscale:
 		return s.handleHostRPC(ctx, req)
 

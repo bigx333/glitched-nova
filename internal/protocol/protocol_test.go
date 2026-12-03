@@ -374,6 +374,7 @@ func TestMultiHostAndSandboxMethodScopes(t *testing.T) {
 		MethodHostDisconnect,
 		MethodHostPairCreate,
 		MethodHostPairRedeem,
+		MethodHostPairRevoke,
 		MethodHostDiscoverTailscale,
 		MethodSandboxSetCredentials,
 		MethodSandboxDeleteCredentials,
