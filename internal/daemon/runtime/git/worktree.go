@@ -1,7 +1,6 @@
 package git
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -306,16 +305,8 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 
 	_ = os.Remove(m.archiveMetadataPath(canonWT))
 
-	removeForce := force
-	if !removeForce && m.legacyMarkerOnlyObstruction(ctx, canonWT) {
-		// Older Nova versions kept archive metadata inside the checkout. Do not
-		// let that Nova-owned artifact make a legacy worktree impossible to
-		// delete, while still letting git protect every real user change.
-		removeForce = true
-	}
-
 	args := []string{"worktree", "remove"}
-	if removeForce {
+	if force {
 		args = append(args, "--force")
 	}
 	args = append(args, canonWT)
@@ -489,15 +480,6 @@ func (m *WorktreeManager) isKnownToGit(ctx context.Context, worktreePath, relPat
 	}
 	_, _, err := m.runner.Run(ctx, worktreePath, PriorityBackground, nil, "cat-file", "-e", "HEAD:"+relPath)
 	return err == nil
-}
-
-func (m *WorktreeManager) legacyMarkerOnlyObstruction(ctx context.Context, worktreePath string) bool {
-	meta, ok := readLegacyArchiveMetadata(worktreePath)
-	if !ok || meta.ArchivedAt.IsZero() || m.isKnownToGit(ctx, worktreePath, archiveMarkerFile) {
-		return false
-	}
-	porcelain, _, err := m.runner.Run(ctx, worktreePath, PriorityBackground, nil, "status", "--porcelain=v1", "-z")
-	return err == nil && bytes.Equal(porcelain, []byte("?? "+archiveMarkerFile+"\x00"))
 }
 
 func (m *WorktreeManager) readArchiveTime(ctx context.Context, worktreePath string) *time.Time {
