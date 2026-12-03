@@ -581,13 +581,17 @@ type RuntimeRequest struct {
 	ResolvedAt  *time.Time                `json:"resolvedAt,omitempty"`
 }
 
+// QueuedMessageModeNotification identifies internal Captain wake/completion
+// notifications queued behind an active run rather than user follow-ups.
+const QueuedMessageModeNotification = "notification"
+
 // QueuedMessage is a follow-up message queued while an agent run is active.
 type QueuedMessage struct {
 	ID          string       `json:"id"`
 	ThreadID    string       `json:"threadId"`
 	Text        string       `json:"text"`
 	Attachments []Attachment `json:"attachments,omitempty"`
-	Mode        string       `json:"mode,omitempty"` // "queue" | "steer"
+	Mode        string       `json:"mode,omitempty"` // "queue" | "steer" | "notification"
 	Position    int          `json:"position"`
 	CreatedAt   time.Time    `json:"createdAt"`
 }

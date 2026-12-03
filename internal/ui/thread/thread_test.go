@@ -666,7 +666,8 @@ func TestTakeoversClarifyHotkeyPermissionEnvAndMessageQueue(t *testing.T) {
 
 	st.QueuedMessages[tid] = []protocol.QueuedMessage{
 		{ID: "qm-1", ThreadID: tid, Text: "Follow-up: add dark mode test", Position: 0, CreatedAt: now},
-		{ID: "qm-2", ThreadID: tid, Text: "Follow-up: update changelog", Position: 1, CreatedAt: now},
+		{ID: "qm-notif", ThreadID: tid, Text: "[Crew completion notification]\nCrew finished.", Mode: protocol.QueuedMessageModeNotification, Position: 1, CreatedAt: now},
+		{ID: "qm-2", ThreadID: tid, Text: "Follow-up: update changelog", Position: 2, CreatedAt: now},
 	}
 
 	view := func(c *ui.Context) {
@@ -718,21 +719,30 @@ func TestTakeoversClarifyHotkeyPermissionEnvAndMessageQueue(t *testing.T) {
 		t.Fatalf("expected default env value preserved, got %+v", mb.resolvedRequests[2].Resolution.EnvValues)
 	}
 
-	// 4. MessageQueue: steer first item with "Send now" and cancel second item.
+	// 4. MessageQueue: hides internal notifications, steers first user item with "Send now", and cancels second user item.
 	if !tt.HasText("Queued follow-ups (2)") {
-		t.Fatalf("expected MessageQueue with 2 items; texts=%q", tt.Texts())
+		t.Fatalf("expected MessageQueue with 2 user items; texts=%q", tt.Texts())
+	}
+	if tt.HasText("[Crew completion notification]") {
+		t.Fatalf("did not expect internal notification shown in Queued follow-ups; texts=%q", tt.Texts())
 	}
 	if err := tt.Click("Send now"); err != nil {
 		t.Fatalf("click Send now failed: %v", err)
 	}
-	if len(st.QueuedMessages[tid]) != 1 {
-		t.Fatalf("expected 1 queued message after Send now, got %d", len(st.QueuedMessages[tid]))
+	if len(st.QueuedMessages[tid]) != 2 {
+		t.Fatalf("expected 2 remaining queued records (1 user + 1 notification) after Send now, got %d", len(st.QueuedMessages[tid]))
+	}
+	if !tt.HasText("Queued follow-ups (1)") {
+		t.Fatalf("expected MessageQueue with 1 remaining user item; texts=%q", tt.Texts())
 	}
 	if err := tt.Click("Cancel queued message"); err != nil {
 		t.Fatalf("click Cancel queued message failed: %v", err)
 	}
-	if len(st.QueuedMessages[tid]) != 0 {
-		t.Fatalf("expected 0 queued messages after Cancel, got %d", len(st.QueuedMessages[tid]))
+	if len(st.QueuedMessages[tid]) != 1 || st.QueuedMessages[tid][0].Mode != protocol.QueuedMessageModeNotification {
+		t.Fatalf("expected only internal notification left after Cancel, got %+v", st.QueuedMessages[tid])
+	}
+	if tt.HasText("Queued follow-ups") {
+		t.Fatalf("expected Queued follow-ups hidden when only internal notification remains; texts=%q", tt.Texts())
 	}
 
 	// 5. Stop running thread via Cmd+. shortcut.

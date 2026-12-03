@@ -27,7 +27,7 @@ const (
 
 	defaultCaptainReactorMaxNotifiedRuns = 4096
 	maxCrewSummaryChars                  = 600
-	queuedMessageModeNotification        = "notification"
+	queuedMessageModeNotification        = protocol.QueuedMessageModeNotification
 )
 
 // CrewCompletionSummary captures the outcome of one completed or failed crew run
