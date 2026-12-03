@@ -300,13 +300,18 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 	case protocol.MethodAutomationCreate:
 		p, _ := params.(protocol.AutomationCreateParams)
 		return decodeInto(protocol.Automation{
-			ID:        b.nextID("auto"),
-			Name:      p.Name,
-			Prompt:    p.Prompt,
-			CronExpr:  p.CronExpr,
-			Enabled:   p.Enabled,
-			CreatedAt: now,
-			UpdatedAt: now,
+			ID:             b.nextID("auto"),
+			Name:           p.Name,
+			Description:    p.Description,
+			ProjectID:      p.ProjectID,
+			Prompt:         p.Prompt,
+			CronExpr:       p.CronExpr,
+			Enabled:        p.Enabled,
+			ProviderID:     p.ProviderID,
+			ModelID:        p.ModelID,
+			PermissionMode: p.PermissionMode,
+			CreatedAt:      now,
+			UpdatedAt:      now,
 		}, result)
 
 	case protocol.MethodIssueComments:
@@ -1486,6 +1491,164 @@ func TestAutomationsRealRPCWiring(t *testing.T) {
 	if !bk.hasCall(protocol.MethodAutomationCancelRun) {
 		t.Fatalf("expected automation.cancelRun RPC call")
 	}
+}
+
+func TestAutomationsAccessPicker(t *testing.T) {
+	t.Run("existing_automation_update_and_reset_to_default", func(t *testing.T) {
+		bk := newRecordingBackend()
+		st := seedPagesTestStateWithBackend(bk)
+		st.Automations[0].PermissionMode = protocol.PermissionFullAccess
+
+		pg := newTestPages()
+		routes := pg.RouteRenderer()
+		tt := ui.NewTester(func(c *ui.Context) {
+			shell.RootView(c, st, routes)
+		}, 1440, 1280)
+
+		st.Navigate(state.Route{Kind: state.RouteAutomations})
+		tt.Frame()
+		if err := tt.Click("Daily PR Digest"); err != nil {
+			t.Fatalf("click Daily PR Digest: %v", err)
+		}
+		tt.Frame()
+		if !tt.HasText("Access: Full access") {
+			t.Fatalf("expected Access: Full access in editor; texts=%q", tt.Texts())
+		}
+
+		// Open Access menu, verify all options, choose "Approve for me", and save.
+		if err := tt.Click("Access: Full access"); err != nil {
+			t.Fatalf("open Access menu: %v", err)
+		}
+		tt.Frame()
+		for _, wantOpt := range []string{"Default (inherit)", "Ask for approval", "Approve for me", "Full access", "Plan"} {
+			if !tt.HasText(wantOpt) {
+				t.Fatalf("expected Access menu option %q; menu=%v texts=%q", wantOpt, tt.Menu(), tt.Texts())
+			}
+		}
+		if err := tt.Click("Approve for me"); err != nil {
+			t.Fatalf("choose Approve for me: %v", err)
+		}
+		tt.Frame()
+		if !tt.HasText("Access: Approve for me") {
+			t.Fatalf("expected trigger updated to Access: Approve for me; texts=%q", tt.Texts())
+		}
+		if err := tt.Click("Save Automation"); err != nil {
+			t.Fatalf("click Save Automation: %v", err)
+		}
+		tt.Frame()
+
+		updateCalls := bk.callsFor(protocol.MethodAutomationUpdate)
+		if len(updateCalls) != 1 {
+			t.Fatalf("expected 1 automation.update call, got %d", len(updateCalls))
+		}
+		upd, ok := updateCalls[0].Params.(protocol.AutomationUpdateParams)
+		if !ok {
+			t.Fatalf("expected AutomationUpdateParams, got %T", updateCalls[0].Params)
+		}
+		if upd.ID != "auto-1" || upd.PermissionMode == nil || *upd.PermissionMode != protocol.PermissionAutoEdit {
+			t.Fatalf("expected update PermissionMode=%q for auto-1, got id=%q ptr=%v", protocol.PermissionAutoEdit, upd.ID, upd.PermissionMode)
+		}
+		if st.Automations[0].PermissionMode != protocol.PermissionAutoEdit {
+			t.Fatalf("expected local st.Automations[0].PermissionMode=%q, got %q", protocol.PermissionAutoEdit, st.Automations[0].PermissionMode)
+		}
+
+		// Switch back to "Default (inherit)" and save -> sends non-nil pointer to "".
+		if err := tt.Click("Access: Approve for me"); err != nil {
+			t.Fatalf("reopen Access menu: %v", err)
+		}
+		tt.Frame()
+		if err := tt.Click("Default (inherit)"); err != nil {
+			t.Fatalf("choose Default (inherit): %v", err)
+		}
+		tt.Frame()
+		if !tt.HasText("Access: Default (inherit)") {
+			t.Fatalf("expected trigger updated to Access: Default (inherit); texts=%q", tt.Texts())
+		}
+		if err := tt.Click("Save Automation"); err != nil {
+			t.Fatalf("click Save Automation for default mode: %v", err)
+		}
+		tt.Frame()
+
+		updateCalls = bk.callsFor(protocol.MethodAutomationUpdate)
+		if len(updateCalls) != 2 {
+			t.Fatalf("expected 2 automation.update calls, got %d", len(updateCalls))
+		}
+		upd2, ok := updateCalls[1].Params.(protocol.AutomationUpdateParams)
+		if !ok {
+			t.Fatalf("expected AutomationUpdateParams, got %T", updateCalls[1].Params)
+		}
+		if upd2.ID != "auto-1" || upd2.PermissionMode == nil || *upd2.PermissionMode != "" {
+			var gotVal protocol.PermissionMode
+			if upd2.PermissionMode != nil {
+				gotVal = *upd2.PermissionMode
+			}
+			t.Fatalf("expected non-nil empty PermissionMode pointer for auto-1, got id=%q ptr=%v val=%q", upd2.ID, upd2.PermissionMode, gotVal)
+		}
+		if st.Automations[0].PermissionMode != "" {
+			t.Fatalf("expected local st.Automations[0].PermissionMode=\"\", got %q", st.Automations[0].PermissionMode)
+		}
+	})
+
+	t.Run("new_automation_defaults_and_create", func(t *testing.T) {
+		bk := newRecordingBackend()
+		st := seedPagesTestStateWithBackend(bk)
+
+		pg := newTestPages()
+		routes := pg.RouteRenderer()
+		tt := ui.NewTester(func(c *ui.Context) {
+			shell.RootView(c, st, routes)
+		}, 1440, 1280)
+
+		st.Navigate(state.Route{Kind: state.RouteAutomations})
+		tt.Frame()
+		if err := tt.Click("New Automation"); err != nil {
+			t.Fatalf("click New Automation: %v", err)
+		}
+		tt.Frame()
+		if !tt.HasText("Access: Default (inherit)") {
+			t.Fatalf("expected new automation to default to Access: Default (inherit); texts=%q", tt.Texts())
+		}
+
+		nameRect, ok := tt.Find("Name")
+		if !ok {
+			t.Fatalf("expected Name label in new automation editor; texts=%q", tt.Texts())
+		}
+		tt.ClickAt(nameRect.X+40, nameRect.Y+nameRect.H+16)
+		tt.Type("Nightly Security Audit")
+		tt.Frame()
+
+		if err := tt.Click("Access: Default (inherit)"); err != nil {
+			t.Fatalf("open Access menu on new automation: %v", err)
+		}
+		tt.Frame()
+		if err := tt.Click("Ask for approval"); err != nil {
+			t.Fatalf("choose Ask for approval: %v", err)
+		}
+		tt.Frame()
+		if !tt.HasText("Access: Ask for approval") {
+			t.Fatalf("expected trigger updated to Access: Ask for approval; texts=%q", tt.Texts())
+		}
+		if err := tt.Click("Save Automation"); err != nil {
+			t.Fatalf("click Save Automation on new automation: %v", err)
+		}
+		tt.Frame()
+
+		createCalls := bk.callsFor(protocol.MethodAutomationCreate)
+		if len(createCalls) != 1 {
+			t.Fatalf("expected 1 automation.create call, got %d", len(createCalls))
+		}
+		cp, ok := createCalls[0].Params.(protocol.AutomationCreateParams)
+		if !ok {
+			t.Fatalf("expected AutomationCreateParams, got %T", createCalls[0].Params)
+		}
+		if cp.Name != "Nightly Security Audit" || cp.PermissionMode != protocol.PermissionSupervised {
+			t.Fatalf("expected create Name=%q PermissionMode=%q, got Name=%q PermissionMode=%q",
+				"Nightly Security Audit", protocol.PermissionSupervised, cp.Name, cp.PermissionMode)
+		}
+		if len(st.Automations) != 2 || st.Automations[0].Name != "Nightly Security Audit" || st.Automations[0].PermissionMode != protocol.PermissionSupervised {
+			t.Fatalf("expected created local automation with PermissionMode=%q, got %+v", protocol.PermissionSupervised, st.Automations)
+		}
+	})
 }
 
 func TestIssuesRealRPCWiring(t *testing.T) {
