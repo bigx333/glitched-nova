@@ -1549,6 +1549,16 @@ func TestEphemeralSandbox_ThreadArchiveStopsAndWakeReBootstraps(t *testing.T) {
 	if stoppedHost.Status != protocol.HostStatusStopped {
 		t.Fatalf("expected ephemeral host status stopped, got %s", stoppedHost.Status)
 	}
+	if stoppedHost.Sandbox == nil || len(stoppedHost.Sandbox.CachedThreads) == 0 {
+		t.Fatalf("expected stopped ephemeral host to retain cached thread history, got %+v", stoppedHost.Sandbox)
+	}
+	cachedIDs := make(map[string]bool, len(stoppedHost.Sandbox.CachedThreads))
+	for _, cached := range stoppedHost.Sandbox.CachedThreads {
+		cachedIDs[cached.ID] = true
+	}
+	if !cachedIDs[t1.ID] || !cachedIDs[t2.ID] {
+		t.Fatalf("expected archived threads cached on stopped host, got %+v", stoppedHost.Sandbox.CachedThreads)
+	}
 	sbList, err := cli.SandboxList(ctx, protocol.SandboxListParams{ProviderID: protocol.SandboxProviderBoat})
 	if err != nil || len(sbList.Sandboxes) != 1 || sbList.Sandboxes[0].State != sandbox.StateStopped {
 		t.Fatalf("expected sandbox state stopped, got %+v err=%v", sbList, err)

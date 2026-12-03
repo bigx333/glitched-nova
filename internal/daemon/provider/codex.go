@@ -953,9 +953,9 @@ type codexOpenItem struct {
 type codexSession struct {
 	adapter *CodexAdapter
 	cmd     *exec.Cmd
-	stdin io.WriteCloser
-	ctrl  *TurnControl
-	req   SessionRequest
+	stdin   io.WriteCloser
+	ctrl    *TurnControl
+	req     SessionRequest
 
 	nextID  atomic.Int64
 	writeMu sync.Mutex
@@ -1415,13 +1415,22 @@ func (s *codexSession) SendTurn(ctx context.Context, input TurnInput) error {
 
 	shouldEmit := false
 	s.stateMu.Lock()
-	s.activeTurnID = turnID
-	if s.turnStartedEmit != turnID {
-		s.turnStartedEmit = turnID
-		shouldEmit = true
+	// A fast provider can emit turn/completed before the turn/start response is
+	// processed. handleTurnCompleted clears activeTurnID in that case; never
+	// resurrect it here, or the completion-time prompt sample is discarded as stale.
+	turnAlreadyCompleted := s.activeTurnID == ""
+	if !turnAlreadyCompleted {
+		s.activeTurnID = turnID
+		if s.turnStartedEmit != turnID {
+			s.turnStartedEmit = turnID
+			shouldEmit = true
+		}
 	}
 	s.stateMu.Unlock()
 
+	if turnAlreadyCompleted {
+		return nil
+	}
 	if shouldEmit {
 		s.emit(AgentEvent{
 			Kind: EventTurnStarted,
@@ -1889,19 +1898,19 @@ func (s *codexSession) handleMessage(line []byte) {
 func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string, params json.RawMessage, rawLine []byte) {
 	reqID := "codex_req_" + strings.Trim(string(bytes.TrimSpace(rawID)), `"`)
 	var p struct {
-		ItemID      string `json:"itemId"`
-		CallID      string `json:"callId"`
-		TurnID      string `json:"turnId"`
-		Command     any    `json:"command"`
-		Cwd         string `json:"cwd"`
-		Reason      string `json:"reason"`
-		Description string `json:"description"`
-		Message     string `json:"message"`
-		ServerName  string `json:"serverName"`
-		Mode        string `json:"mode"`
-		URL         string `json:"url"`
-		FilePath    string `json:"filePath"`
-		GrantRoot   string `json:"grantRoot"`
+		ItemID      string   `json:"itemId"`
+		CallID      string   `json:"callId"`
+		TurnID      string   `json:"turnId"`
+		Command     any      `json:"command"`
+		Cwd         string   `json:"cwd"`
+		Reason      string   `json:"reason"`
+		Description string   `json:"description"`
+		Message     string   `json:"message"`
+		ServerName  string   `json:"serverName"`
+		Mode        string   `json:"mode"`
+		URL         string   `json:"url"`
+		FilePath    string   `json:"filePath"`
+		GrantRoot   string   `json:"grantRoot"`
 		Paths       []string `json:"paths"`
 		Changes     []struct {
 			Path string `json:"path"`

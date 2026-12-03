@@ -1,6 +1,7 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -299,6 +300,22 @@ func TestRiftWorktreeEnsureListDeleteAndWorkingTreePreservation(t *testing.T) {
 		t.Fatalf("expected `rift remove %s` in log:\n%s", wt1.Path, fixture.readLog(t))
 	}
 
+	// Recreating the same Rift slot must not inherit the deleted workspace's archive state.
+	recreated, err := wm.Ensure(ctx, EnsureWorktreeParams{
+		RepoPath:   repoDir,
+		ProjectID:  "proj-1",
+		ThreadID:   "thread-1",
+		Name:       "rift-slot-1",
+		Branch:     "feat/rift-new",
+		BaseBranch: "main",
+	})
+	if err != nil {
+		t.Fatalf("Ensure recreated rift workspace: %v", err)
+	}
+	if recreated.ArchivedAt != nil {
+		t.Fatalf("recreated rift workspace inherited archive state: %+v", recreated.ArchivedAt)
+	}
+
 	// Standard git worktree still deletes via git worktree remove (not rift remove).
 	if err := wm.Delete(ctx, repoDir, stdWT.Path, true, true); err != nil {
 		t.Fatalf("Delete standard worktree: %v", err)
@@ -348,8 +365,15 @@ func TestRiftWorktreeMissingBinaryError(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(orphan, riftMarkerFile), []byte("ws-orphan\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	legacyMetadata := []byte(`{"archivedAt":"2026-01-02T03:04:05Z"}`)
+	if err := os.WriteFile(filepath.Join(orphan, archiveMarkerFile), legacyMetadata, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := wm.Delete(ctx, repoDir, orphan, false, false); !errors.Is(err, ErrRiftNotFound) {
 		t.Fatalf("expected ErrRiftNotFound on non-forced Delete without rift, got %v", err)
+	}
+	if got, readErr := os.ReadFile(filepath.Join(orphan, archiveMarkerFile)); readErr != nil || !bytes.Equal(got, legacyMetadata) {
+		t.Fatalf("failed rift delete must preserve marker content, got %q err=%v", string(got), readErr)
 	}
 	if err := wm.Delete(ctx, repoDir, orphan, true, false); err != nil {
 		t.Fatalf("expected forced Delete fallback to succeed without rift, got %v", err)

@@ -69,16 +69,16 @@ type Config struct {
 	SocketPath string
 
 	// Optional pre-constructed dependencies (created automatically when nil).
-	Store     *store.Store
-	Registry  *provider.Registry
-	PTY       *pty.Manager
-	Git       *git.Runner
-	Snapshots *git.SnapshotManager
-	Worktrees *git.WorktreeManager
-	Pulls     *git.PullsClient
-	FS        *workspace.FS
-	WatchHub  *workspace.FsWatchHub
-	Search    *workspace.SearchService
+	Store         *store.Store
+	Registry      *provider.Registry
+	PTY           *pty.Manager
+	Git           *git.Runner
+	Snapshots     *git.SnapshotManager
+	Worktrees     *git.WorktreeManager
+	Pulls         *git.PullsClient
+	FS            *workspace.FS
+	WatchHub      *workspace.FsWatchHub
+	Search        *workspace.SearchService
 	Ports         *workspace.PortScanner
 	Skills        *workspace.SkillStore
 	SkillRegistry *skills.Registry
@@ -133,30 +133,35 @@ type wsTicket struct {
 	expiresAt time.Time
 }
 
+type sandboxSleepInFlight struct {
+	done chan struct{}
+	err  error
+}
+
 // Server is the standalone-and-embeddable Nova local daemon server.
 type Server struct {
 	cfg Config
 
-	ownsStore bool
-	store     *store.Store
-	registry  *provider.Registry
-	pty       *pty.Manager
-	git       *git.Runner
-	snapshots *git.SnapshotManager
-	worktrees *git.WorktreeManager
-	pulls     *git.PullsClient
-	fs        *workspace.FS
-	watchHub  *workspace.FsWatchHub
-	search    *workspace.SearchService
+	ownsStore     bool
+	store         *store.Store
+	registry      *provider.Registry
+	pty           *pty.Manager
+	git           *git.Runner
+	snapshots     *git.SnapshotManager
+	worktrees     *git.WorktreeManager
+	pulls         *git.PullsClient
+	fs            *workspace.FS
+	watchHub      *workspace.FsWatchHub
+	search        *workspace.SearchService
 	ports         *workspace.PortScanner
 	skills        *workspace.SkillStore
 	skillRegistry *skills.Registry
 	drive         *workspace.DriveStore
-	memory    *workspace.MemoryStore
-	mcp       *workspace.MCPHost
-	importer  *provider.Importer
-	hosts     *hosts.Manager
-	sandboxes *sandbox.Registry
+	memory        *workspace.MemoryStore
+	mcp           *workspace.MCPHost
+	importer      *provider.Importer
+	hosts         *hosts.Manager
+	sandboxes     *sandbox.Registry
 
 	hostID      string
 	hostSecrets *hostSecretStore
@@ -219,6 +224,9 @@ type Server struct {
 
 	ephemeralTeardownMu sync.Mutex
 	ephemeralTeardowns  map[string]chan struct{}
+
+	sandboxSleepMu sync.Mutex
+	sandboxSleeps  map[string]*sandboxSleepInFlight
 
 	sandboxActivityMu   sync.Mutex
 	sandboxLastActivity map[string]time.Time
@@ -390,47 +398,48 @@ func New(cfg Config) (*Server, error) {
 	}
 
 	s := &Server{
-		cfg:              cfg,
-		ownsStore:        ownsStore,
-		store:            st,
-		registry:         reg,
-		pty:              ptyMgr,
-		git:              gitRunner,
-		snapshots:        snapMgr,
-		worktrees:        wtMgr,
-		pulls:            pullsClient,
-		fs:               fsSvc,
-		watchHub:         watchHub,
-		search:           searchSvc,
-		ports:            portScanner,
-		skills:           skillStore,
-		skillRegistry:    skillReg,
-		drive:            driveStore,
-		memory:           memStore,
-		mcp:              mcpHost,
-		importer:         importer,
-		sandboxes:        sbReg,
-		hostID:           hostID,
-		hostSecrets:      hostSec,
-		engine:           engine,
-		scheduler:        sched,
-		remoteThreads:      make(map[string]string),
-		remoteThreadMeta:   make(map[string]remoteThreadMeta),
-		remoteProjects:     make(map[string]string),
-		remoteTerms:        make(map[string]string),
-		remoteReqs:         make(map[string]string),
-		remoteDriveVolumes: make(map[string]string),
-		tickets:          make(map[string]wsTicket),
-		conns:            make(map[*wsConn]struct{}),
-		termLanes:        make(map[string]*terminalLane),
-		prViewed:         make(map[string]map[string]bool),
-		importCandidates: make(map[string]protocol.ImportCandidate),
+		cfg:                      cfg,
+		ownsStore:                ownsStore,
+		store:                    st,
+		registry:                 reg,
+		pty:                      ptyMgr,
+		git:                      gitRunner,
+		snapshots:                snapMgr,
+		worktrees:                wtMgr,
+		pulls:                    pullsClient,
+		fs:                       fsSvc,
+		watchHub:                 watchHub,
+		search:                   searchSvc,
+		ports:                    portScanner,
+		skills:                   skillStore,
+		skillRegistry:            skillReg,
+		drive:                    driveStore,
+		memory:                   memStore,
+		mcp:                      mcpHost,
+		importer:                 importer,
+		sandboxes:                sbReg,
+		hostID:                   hostID,
+		hostSecrets:              hostSec,
+		engine:                   engine,
+		scheduler:                sched,
+		remoteThreads:            make(map[string]string),
+		remoteThreadMeta:         make(map[string]remoteThreadMeta),
+		remoteProjects:           make(map[string]string),
+		remoteTerms:              make(map[string]string),
+		remoteReqs:               make(map[string]string),
+		remoteDriveVolumes:       make(map[string]string),
+		tickets:                  make(map[string]wsTicket),
+		conns:                    make(map[*wsConn]struct{}),
+		termLanes:                make(map[string]*terminalLane),
+		prViewed:                 make(map[string]map[string]bool),
+		importCandidates:         make(map[string]protocol.ImportCandidate),
 		cliChecker:               cliChecker,
 		cliUpdating:              make(map[string]chan struct{}),
 		cliRunUpdate:             cfg.CLIRunUpdate,
 		providersLoadedFromCache: providersLoadedFromCache,
 		newbornCaptains:          make(map[string]newbornCaptainWatch),
 		ephemeralTeardowns:       make(map[string]chan struct{}),
+		sandboxSleeps:            make(map[string]*sandboxSleepInFlight),
 		sandboxLastActivity:      make(map[string]time.Time),
 	}
 
