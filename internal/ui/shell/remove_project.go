@@ -13,9 +13,7 @@ import (
 // removes the project from Glitched Nova. Removal is a soft archive on the
 // owning hub: files on disk, worktrees, and threads are left untouched, and
 // the success toast offers an Undo that restores the project.
-// onFailed, when set, runs if the hub rejects the removal (after the project
-// is back in the list), so callers can restore UI state such as a selection.
-func ConfirmRemoveProject(st *state.AppState, projectID string, onFailed func()) {
+func ConfirmRemoveProject(st *state.AppState, projectID string) {
 	if st == nil || projectID == "" {
 		return
 	}
@@ -41,12 +39,12 @@ func ConfirmRemoveProject(st *state.AppState, projectID string, onFailed func())
 		Danger:       true,
 		TargetID:     projectID,
 		OnConfirm: func() {
-			removeProject(st, projectID, name, onFailed)
+			removeProject(st, projectID, name)
 		},
 	}
 }
 
-func removeProject(st *state.AppState, projectID, name string, onFailed func()) {
+func removeProject(st *state.AppState, projectID, name string) {
 	removed, idx, ok := st.RemoveProject(projectID)
 	runShellBackendResult(st, func(ctx context.Context) error {
 		return st.Backend.Call(ctx, protocol.MethodProjectDelete, protocol.IDParams{ID: projectID}, nil)
@@ -54,9 +52,6 @@ func removeProject(st *state.AppState, projectID, name string, onFailed func()) 
 		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
 			if ok {
 				st.RestoreProjectAt(removed, idx)
-			}
-			if onFailed != nil {
-				onFailed()
 			}
 			st.PushToast(state.ToastError, "Failed to remove project", err.Error())
 			return

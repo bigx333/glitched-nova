@@ -3531,3 +3531,39 @@ func TestSidebarProjectSettingsSelectsThatProject(t *testing.T) {
 		t.Fatalf("expected Beta selected and request cleared, got selected=%q pending=%q", pg.Settings.SelectedProjectID, st.Sidebar.SettingsProjectID)
 	}
 }
+
+func TestSettingsReselectsProjectWhenRemovalIsRolledBack(t *testing.T) {
+	st := state.NewAppState(newRecordingBackend())
+	st.Projects = []protocol.Project{{ID: "p1", Name: "Alpha"}, {ID: "p2", Name: "Beta"}, {ID: "p3", Name: "Gamma"}}
+	pg := newTestPages()
+	pg.Settings.SelectedProjectID = "p2"
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 1280)
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
+	tt.Frame()
+
+	// Removed from anywhere (e.g. the sidebar): Settings falls back to the first project.
+	removed, idx, _ := st.RemoveProject("p2")
+	tt.Frame()
+	if pg.Settings.SelectedProjectID != "p1" {
+		t.Fatalf("expected fallback to Alpha after removal, got %q", pg.Settings.SelectedProjectID)
+	}
+	// The hub rejects the removal (or the user hits Undo): Beta comes back selected.
+	st.RestoreProjectAt(removed, idx)
+	tt.Frame()
+	if pg.Settings.SelectedProjectID != "p2" {
+		t.Fatalf("expected Beta re-selected when it comes back, got %q", pg.Settings.SelectedProjectID)
+	}
+
+	// If the user picked another project meanwhile, keep their choice.
+	removed, idx, _ = st.RemoveProject("p2")
+	tt.Frame()
+	pg.Settings.SelectedProjectID = "p3"
+	st.RestoreProjectAt(removed, idx)
+	tt.Frame()
+	if pg.Settings.SelectedProjectID != "p3" {
+		t.Fatalf("expected the user's pick Gamma kept, got %q", pg.Settings.SelectedProjectID)
+	}
+}

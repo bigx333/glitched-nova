@@ -53,20 +53,18 @@ func TestRestoreProjectOffersRetryUntilItSucceeds(t *testing.T) {
 	}
 }
 
-func TestRemoveProjectCallsOnFailedOnlyWhenHubRejects(t *testing.T) {
+func TestRemoveProjectRestoresProjectOnlyWhenHubRejects(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		bk := &restoreBackend{failDelete: fail}
 		st := state.NewAppState(bk)
 		st.Projects = []protocol.Project{{ID: "p1", Name: "Alpha"}, {ID: "p2", Name: "Beta"}}
-		failed := false
-		removeProject(st, "p2", "Beta", func() {
-			failed = true
-			if len(st.Projects) != 2 {
-				t.Fatalf("onFailed must run after the project is restored, got %+v", st.Projects)
-			}
-		})
-		if failed != fail {
-			t.Fatalf("failDelete=%v: onFailed called=%v", fail, failed)
+		removeProject(st, "p2", "Beta")
+		want := 1
+		if fail {
+			want = 2
+		}
+		if len(st.Projects) != want {
+			t.Fatalf("failDelete=%v: expected %d projects, got %+v", fail, want, st.Projects)
 		}
 	}
 }

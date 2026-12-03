@@ -64,6 +64,12 @@ type settingsPageState struct {
 
 	// Projects & Worktrees
 	SelectedProjectID string
+	// RemovedProjectID remembers a selection dropped because its project left
+	// the list, and FallbackProjectID the project auto-selected in its place.
+	// If the removed project comes back (failed removal or Undo) while the
+	// fallback is still selected, Settings selects it again.
+	RemovedProjectID  string
+	FallbackProjectID string
 	NewProjectMode    int // 0=Enter path, 1=Clone Git URL
 	NewProjectPath    string
 	NewProjectName    string
@@ -1880,14 +1886,31 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 			ss.WorktreesFetched = false
 		}
 	}
+	hasProject := func(id string) bool {
+		return slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == id })
+	}
+	// Re-select a removed project that came back, unless the user has since
+	// picked another one.
+	if ss.RemovedProjectID != "" && hasProject(ss.RemovedProjectID) {
+		if ss.SelectedProjectID == ss.FallbackProjectID {
+			ss.SelectedProjectID = ss.RemovedProjectID
+			ss.SetupLoadedProjID = ""
+			ss.WorktreesFetched = false
+		}
+		ss.RemovedProjectID, ss.FallbackProjectID = "", ""
+	}
 	// Drop a selection whose project was removed (from here, the sidebar, or another client).
-	if ss.SelectedProjectID != "" && !slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == ss.SelectedProjectID }) {
+	if ss.SelectedProjectID != "" && !hasProject(ss.SelectedProjectID) {
+		ss.RemovedProjectID = ss.SelectedProjectID
 		ss.SelectedProjectID = ""
 		ss.SetupLoadedProjID = ""
 		ss.WorktreesFetched = false
 	}
 	if ss.SelectedProjectID == "" && len(st.Projects) > 0 {
 		ss.SelectedProjectID = st.Projects[0].ID
+		if ss.RemovedProjectID != "" {
+			ss.FallbackProjectID = ss.SelectedProjectID
+		}
 	}
 
 	if (!ss.WorktreesFetched || ss.WorktreesProject != ss.SelectedProjectID) && !ss.WorktreesLoading {
@@ -2094,16 +2117,7 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 					theme.Badge(c, nonEmpty(proj.DefaultBranch, "main"), pal.TextMuted, pal.Surface)
 					theme.IconButton(c.Key("set-proj-rm-"+proj.ID), "trash", "Remove project "+proj.Name, false).OnClick(func() {
-						wasSelected := ss.SelectedProjectID == proj.ID
-						// The render below drops the selection once the project leaves the
-						// list; if the hub rejects the removal, select it again.
-						shell.ConfirmRemoveProject(st, proj.ID, func() {
-							if wasSelected {
-								ss.SelectedProjectID = proj.ID
-								ss.SetupLoadedProjID = ""
-								ss.WorktreesFetched = false
-							}
-						})
+						shell.ConfirmRemoveProject(st, proj.ID)
 					})
 				})
 			})

@@ -1461,7 +1461,7 @@ func buildProjectGroupMenu(m *ui.Menu, st *state.AppState, projectID string) {
 	}
 	m.Separator()
 	if m.Item("Remove project…").Chosen() {
-		ConfirmRemoveProject(st, projectID, nil)
+		ConfirmRemoveProject(st, projectID)
 	}
 }
 
