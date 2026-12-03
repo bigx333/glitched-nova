@@ -243,14 +243,15 @@ func (s *Scheduler) executeAutomation(ctx context.Context, automationID, trigger
 
 	// Spawn a dedicated automation thread.
 	thread, err := s.store.CreateThread(ctx, protocol.ThreadCreateParams{
-		Kind:         protocol.ThreadKindAutomation,
-		ProjectID:    auto.ProjectID,
-		Title:        fmt.Sprintf("%s (%s)", auto.Name, now.Format("Jan 2 15:04")),
-		ProviderID:   auto.ProviderID,
-		ModelID:      auto.ModelID,
-		Effort:       auto.Effort,
-		WorktreePath: worktreePath,
-		WorktreeMode: worktreeMode,
+		Kind:           protocol.ThreadKindAutomation,
+		ProjectID:      auto.ProjectID,
+		Title:          fmt.Sprintf("%s (%s)", auto.Name, now.Format("Jan 2 15:04")),
+		ProviderID:     auto.ProviderID,
+		ModelID:        auto.ModelID,
+		Effort:         auto.Effort,
+		PermissionMode: auto.PermissionMode,
+		WorktreePath:   worktreePath,
+		WorktreeMode:   worktreeMode,
 	})
 	if err != nil {
 		finished := time.Now().UTC()
@@ -291,11 +292,12 @@ func (s *Scheduler) executeAutomation(ctx context.Context, automationID, trigger
 			AutomationID: auto.ID,
 		})
 		if _, serr := s.engine.SendMessage(ctx, "", protocol.MessageSendParams{
-			ThreadID:   thread.ID,
-			Text:       auto.Prompt,
-			ProviderID: auto.ProviderID,
-			ModelID:    auto.ModelID,
-			Effort:     auto.Effort,
+			ThreadID:       thread.ID,
+			Text:           auto.Prompt,
+			ProviderID:     auto.ProviderID,
+			ModelID:        auto.ModelID,
+			Effort:         auto.Effort,
+			PermissionMode: auto.PermissionMode,
 		}); serr != nil {
 			finished := time.Now().UTC()
 			_ = s.store.UpdateAutomationRun(ctx, run.ID, protocol.AutomationRunFailed, thread.ID, serr.Error(), &finished)

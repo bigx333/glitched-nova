@@ -15,7 +15,7 @@ import (
 // ListAutomations returns automations optionally filtered by projectId.
 func (s *Store) ListAutomations(ctx context.Context, p protocol.AutomationListParams) ([]protocol.Automation, error) {
 	query := `SELECT id, name, description, project_id, prompt, cron_expr, timezone, enabled,
-		provider_id, model_id, effort, volume_id, next_run_at, last_run_at, last_run_status, created_at, updated_at
+		provider_id, model_id, effort, volume_id, next_run_at, last_run_at, last_run_status, created_at, updated_at, permission_mode
 		FROM automations`
 	var args []any
 	if p.ProjectID != "" {
@@ -38,7 +38,7 @@ func (s *Store) ListAutomations(ctx context.Context, p protocol.AutomationListPa
 // GetAutomation fetches an automation by ID.
 func (s *Store) GetAutomation(ctx context.Context, id string) (protocol.Automation, error) {
 	rows, err := s.readQuery(ctx, `SELECT id, name, description, project_id, prompt, cron_expr, timezone, enabled,
-		provider_id, model_id, effort, volume_id, next_run_at, last_run_at, last_run_status, created_at, updated_at
+		provider_id, model_id, effort, volume_id, next_run_at, last_run_at, last_run_status, created_at, updated_at, permission_mode
 		FROM automations WHERE id = ?`, id)
 	if err != nil {
 		return protocol.Automation{}, err
@@ -55,33 +55,39 @@ func (s *Store) CreateAutomation(ctx context.Context, p protocol.AutomationCreat
 	if name == "" || strings.TrimSpace(p.Prompt) == "" {
 		return protocol.Automation{}, fmt.Errorf("%w: automation name and prompt are required", ErrInvalidInput)
 	}
+	if !p.PermissionMode.Valid() {
+		return protocol.Automation{}, fmt.Errorf("%w: invalid permission mode %q", ErrInvalidInput, p.PermissionMode)
+	}
 	now := nowUTC()
 	nowNS := timeToInt64(now)
 	a := protocol.Automation{
-		ID:          "auto_" + uuid.NewString(),
-		Name:        name,
-		Description: p.Description,
-		ProjectID:   p.ProjectID,
-		Prompt:      p.Prompt,
-		CronExpr:    strings.TrimSpace(p.CronExpr),
-		Timezone:    strings.TrimSpace(p.Timezone),
-		Enabled:     p.Enabled,
-		ProviderID:  p.ProviderID,
-		ModelID:     p.ModelID,
-		Effort:      p.Effort,
-		CreatedAt:   now,
-		UpdatedAt:   now,
+		ID:             "auto_" + uuid.NewString(),
+		Name:           name,
+		Description:    p.Description,
+		ProjectID:      p.ProjectID,
+		Prompt:         p.Prompt,
+		CronExpr:       strings.TrimSpace(p.CronExpr),
+		Timezone:       strings.TrimSpace(p.Timezone),
+		Enabled:        p.Enabled,
+		ProviderID:     p.ProviderID,
+		ModelID:        p.ModelID,
+		Effort:         p.Effort,
+		PermissionMode: p.PermissionMode,
+		CreatedAt:      now,
+		UpdatedAt:      now,
 	}
 
 	_, err := s.WriteTx(ctx, []sqlite.Statement{
 		{
 			SQL: `INSERT INTO automations (
 				id, name, description, project_id, prompt, cron_expr, timezone, enabled,
-				provider_id, model_id, effort, volume_id, next_run_at, last_run_at, last_run_status, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', NULL, NULL, '', ?, ?)`,
+				provider_id, model_id, effort, volume_id, next_run_at, last_run_at, last_run_status, created_at, updated_at,
+				permission_mode
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', NULL, NULL, '', ?, ?, ?)`,
 			Args: []any{
 				a.ID, a.Name, a.Description, nullString(a.ProjectID), a.Prompt, a.CronExpr, a.Timezone,
 				boolToInt(a.Enabled), a.ProviderID, a.ModelID, string(a.Effort), nowNS, nowNS,
+				string(a.PermissionMode),
 			},
 		},
 	})
@@ -96,12 +102,15 @@ func (s *Store) UpdateAutomation(ctx context.Context, p protocol.AutomationUpdat
 	if p.ID == "" {
 		return protocol.Automation{}, fmt.Errorf("%w: automation id is required", ErrInvalidInput)
 	}
+	if p.PermissionMode != nil && !p.PermissionMode.Valid() {
+		return protocol.Automation{}, fmt.Errorf("%w: invalid permission mode %q", ErrInvalidInput, *p.PermissionMode)
+	}
 	now := nowUTC()
 	nowNS := timeToInt64(now)
 
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
 		rows, err := writer.Query(ctx, `SELECT id, name, description, project_id, prompt, cron_expr, timezone, enabled,
-			provider_id, model_id, effort, volume_id, next_run_at, last_run_at, last_run_status, created_at, updated_at
+			provider_id, model_id, effort, volume_id, next_run_at, last_run_at, last_run_status, created_at, updated_at, permission_mode
 			FROM automations WHERE id = ?`, p.ID)
 		if err != nil {
 			return err
@@ -140,16 +149,19 @@ func (s *Store) UpdateAutomation(ctx context.Context, p protocol.AutomationUpdat
 		if p.Effort != nil {
 			a.Effort = *p.Effort
 		}
+		if p.PermissionMode != nil {
+			a.PermissionMode = *p.PermissionMode
+		}
 
 		_, err = writer.Transaction(ctx, []sqlite.Statement{
 			{
 				SQL: `UPDATE automations
 				      SET name = ?, description = ?, project_id = ?, prompt = ?, cron_expr = ?, timezone = ?,
-				          enabled = ?, provider_id = ?, model_id = ?, effort = ?, updated_at = ?
+				          enabled = ?, provider_id = ?, model_id = ?, effort = ?, permission_mode = ?, updated_at = ?
 				      WHERE id = ?`,
 				Args: []any{
 					a.Name, a.Description, nullString(a.ProjectID), a.Prompt, a.CronExpr, a.Timezone,
-					boolToInt(a.Enabled), a.ProviderID, a.ModelID, string(a.Effort), nowNS, a.ID,
+					boolToInt(a.Enabled), a.ProviderID, a.ModelID, string(a.Effort), string(a.PermissionMode), nowNS, a.ID,
 				},
 			},
 		})
@@ -217,7 +229,7 @@ func (s *Store) ListDueAutomations(ctx context.Context, now time.Time) ([]protoc
 		now = nowUTC()
 	}
 	rows, err := s.readQuery(ctx, `SELECT id, name, description, project_id, prompt, cron_expr, timezone, enabled,
-		provider_id, model_id, effort, volume_id, next_run_at, last_run_at, last_run_status, created_at, updated_at
+		provider_id, model_id, effort, volume_id, next_run_at, last_run_at, last_run_status, created_at, updated_at, permission_mode
 		FROM automations
 		WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?
 		ORDER BY next_run_at ASC`, timeToInt64(now))
@@ -328,23 +340,24 @@ func (s *Store) ListAutomationRuns(ctx context.Context, p protocol.AutomationRun
 
 func scanAutomation(r []any) protocol.Automation {
 	return protocol.Automation{
-		ID:            asString(r[0]),
-		Name:          asString(r[1]),
-		Description:   asString(r[2]),
-		ProjectID:     asString(r[3]),
-		Prompt:        asString(r[4]),
-		CronExpr:      asString(r[5]),
-		Timezone:      asString(r[6]),
-		Enabled:       asBool(r[7]),
-		ProviderID:    asString(r[8]),
-		ModelID:       asString(r[9]),
-		Effort:        protocol.ReasoningEffort(asString(r[10])),
-		VolumeID:      asString(r[11]),
-		NextRunAt:     asTimePtr(r[12]),
-		LastRunAt:     asTimePtr(r[13]),
-		LastRunStatus: asString(r[14]),
-		CreatedAt:     asTime(r[15]),
-		UpdatedAt:     asTime(r[16]),
+		ID:             asString(r[0]),
+		Name:           asString(r[1]),
+		Description:    asString(r[2]),
+		ProjectID:      asString(r[3]),
+		Prompt:         asString(r[4]),
+		CronExpr:       asString(r[5]),
+		Timezone:       asString(r[6]),
+		Enabled:        asBool(r[7]),
+		ProviderID:     asString(r[8]),
+		ModelID:        asString(r[9]),
+		Effort:         protocol.ReasoningEffort(asString(r[10])),
+		VolumeID:       asString(r[11]),
+		NextRunAt:      asTimePtr(r[12]),
+		LastRunAt:      asTimePtr(r[13]),
+		LastRunStatus:  asString(r[14]),
+		CreatedAt:      asTime(r[15]),
+		UpdatedAt:      asTime(r[16]),
+		PermissionMode: protocol.PermissionMode(asString(r[17])),
 	}
 }
 

@@ -275,6 +275,15 @@ const (
 	PermissionPlan       PermissionMode = "plan"
 )
 
+// Valid reports whether m is empty (inherit the default) or a known mode.
+func (m PermissionMode) Valid() bool {
+	switch m {
+	case "", PermissionSupervised, PermissionAutoEdit, PermissionFullAccess, PermissionPlan:
+		return true
+	}
+	return false
+}
+
 // CaptainMeta holds persona metadata when Thread.Kind == ThreadKindCaptain.
 type CaptainMeta struct {
 	Alias       string   `json:"alias,omitempty"`
@@ -1056,23 +1065,25 @@ const (
 
 // Automation defines a scheduled (cron) or manual agent workflow.
 type Automation struct {
-	ID            string          `json:"id"`
-	Name          string          `json:"name"`
-	Description   string          `json:"description,omitempty"`
-	ProjectID     string          `json:"projectId,omitempty"`
-	Prompt        string          `json:"prompt"`
-	CronExpr      string          `json:"cronExpr,omitempty"` // Standard 5-field cron expression
-	Timezone      string          `json:"timezone,omitempty"`
-	Enabled       bool            `json:"enabled"`
-	ProviderID    string          `json:"providerId,omitempty"`
-	ModelID       string          `json:"modelId,omitempty"`
-	Effort        ReasoningEffort `json:"effort,omitempty"`
-	VolumeID      string          `json:"volumeId,omitempty"`
-	NextRunAt     *time.Time      `json:"nextRunAt,omitempty"`
-	LastRunAt     *time.Time      `json:"lastRunAt,omitempty"`
-	LastRunStatus string          `json:"lastRunStatus,omitempty"`
-	CreatedAt     time.Time       `json:"createdAt"`
-	UpdatedAt     time.Time       `json:"updatedAt"`
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	ProjectID   string          `json:"projectId,omitempty"`
+	Prompt      string          `json:"prompt"`
+	CronExpr    string          `json:"cronExpr,omitempty"` // Standard 5-field cron expression
+	Timezone    string          `json:"timezone,omitempty"`
+	Enabled     bool            `json:"enabled"`
+	ProviderID  string          `json:"providerId,omitempty"`
+	ModelID     string          `json:"modelId,omitempty"`
+	Effort      ReasoningEffort `json:"effort,omitempty"`
+	// PermissionMode for each run's thread; empty inherits the global default.
+	PermissionMode PermissionMode `json:"permissionMode,omitempty"`
+	VolumeID       string         `json:"volumeId,omitempty"`
+	NextRunAt      *time.Time     `json:"nextRunAt,omitempty"`
+	LastRunAt      *time.Time     `json:"lastRunAt,omitempty"`
+	LastRunStatus  string         `json:"lastRunStatus,omitempty"`
+	CreatedAt      time.Time      `json:"createdAt"`
+	UpdatedAt      time.Time      `json:"updatedAt"`
 }
 
 // AutomationRun records a single execution of an Automation and its spawned Thread.
