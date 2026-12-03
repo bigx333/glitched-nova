@@ -2227,8 +2227,8 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 		}
 		for _, wt := range ss.Worktrees {
 			w := wt
-			ui.Row(c.Key("wt-row-"+w.ID)).FillWidth().Padding(8, 10).Radius(7).Background(pal.Panel).Border(1, pal.BorderSubtle).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				ui.Column(c).Gap(2).Children(func() {
+			ui.Row(c.Key("wt-row-"+w.ID)).FillWidth().Padding(8, 10).Radius(7).Background(pal.Panel).Border(1, pal.BorderSubtle).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).Children(func() {
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 						ui.Text(c, w.Branch).FontSize(12.5).Bold().TextColor(pal.Text)
 						if w.ArchivedAt != nil {
@@ -2241,7 +2241,7 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 					})
 					ui.Text(c, w.Path).FontSize(11).Font("monospace").TextColor(pal.TextMuted)
 				})
-				ui.Row(c).Gap(6).Children(func() {
+				ui.Row(c).Gap(6).Shrink(0).Children(func() {
 					wid := w.ID
 					if w.ArchivedAt != nil {
 						subtleActionButton(c, "wt-rest-"+wid, "arrow.clockwise", "Restore", false, func() {
