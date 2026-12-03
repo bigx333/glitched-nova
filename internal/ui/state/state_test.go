@@ -2260,3 +2260,76 @@ func TestDefaultNavPagesAndDriveSectionRoutes(t *testing.T) {
 		t.Fatalf("expected Back() to restore Drive/files, got %+v", st.ActiveRoute())
 	}
 }
+
+// Regression for #19: a message steered into a running turn arrives through a
+// message.list refresh before the daemon has flushed the turn's streaming
+// assistant message. The live slice must stay in created_at order (as after a
+// restart) so the user message renders below the turn, not above it.
+func TestApplyMessageListKeepsSteeredMessageAfterStreamingTurn(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Threads = []protocol.Thread{{ID: "th-1", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1"}}
+	start := time.Now().Add(-time.Minute)
+	user1 := protocol.Message{ID: "u1", ThreadID: "th-1", RunID: "run-1", Role: protocol.RoleUser, Status: "complete", Text: "go", CreatedAt: start, UpdatedAt: start}
+	st.ApplyMessageList("th-1", protocol.MessageListResult{Messages: []protocol.Message{user1}})
+
+	delta := func(seq int64, d protocol.DeltaEvent) {
+		d.Seq, d.ThreadID, d.RunID = seq, "th-1", "run-1"
+		st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &d})
+	}
+	delta(1, protocol.DeltaEvent{Kind: protocol.DeltaTurnStart, TurnStart: &protocol.TurnStartDelta{TurnID: "t1", MessageID: "a1"}})
+	delta(2, protocol.DeltaEvent{Kind: protocol.DeltaTextDelta, Text: &protocol.TextDelta{MessageID: "a1", Delta: "working"}})
+
+	// Steered user message saved by the daemon at steer time; a1 not flushed yet.
+	steerAt := time.Now()
+	steered := protocol.Message{ID: "u2", ThreadID: "th-1", RunID: "run-1", Role: protocol.RoleUser, Status: "complete", Text: "also this", CreatedAt: steerAt, UpdatedAt: steerAt}
+	st.ApplyMessageList("th-1", protocol.MessageListResult{Messages: []protocol.Message{user1, steered}})
+
+	delta(3, protocol.DeltaEvent{Kind: protocol.DeltaTextDelta, Text: &protocol.TextDelta{MessageID: "a1", Delta: " still"}})
+
+	assertOrder := func(stage string, want ...string) {
+		t.Helper()
+		var got []string
+		for _, m := range st.ActiveMessages["th-1"] {
+			got = append(got, m.ID)
+		}
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("%s: message order = %v, want %v", stage, got, want)
+		}
+	}
+	assertOrder("after steer refresh", "u1", "a1", "u2")
+	if a1 := st.ActiveMessages["th-1"][1]; a1.Text != "working still" || a1.Status != "streaming" {
+		t.Fatalf("streaming text lost across refresh: %+v", a1)
+	}
+
+	// The turn's reply to the steer starts a new assistant message after u2.
+	delta(4, protocol.DeltaEvent{Kind: protocol.DeltaTurnStart, TurnStart: &protocol.TurnStartDelta{TurnID: "t2", MessageID: "a2"}})
+	delta(5, protocol.DeltaEvent{Kind: protocol.DeltaTextDelta, Text: &protocol.TextDelta{MessageID: "a2", Delta: "ok"}})
+	st.ApplyMessageList("th-1", protocol.MessageListResult{Messages: []protocol.Message{user1, steered}})
+	assertOrder("after second turn", "u1", "a1", "u2", "a2")
+}
+
+// Live assistant messages take the daemon's event timestamp, so a desktop clock
+// behind a remote daemon can't sort the reply above the prompt that started it.
+// Messages with equal timestamps keep their incoming (server) order.
+func TestLiveMessagesUseDaemonClockAndKeepOrderOnTies(t *testing.T) {
+	st := state.NewAppState(nil)
+	daemonNow := time.Now().Add(10 * time.Minute) // remote daemon clock ahead of the desktop
+	prompt := protocol.Message{ID: "z-user", ThreadID: "th-1", RunID: "run-1", Role: protocol.RoleUser, Status: "complete", CreatedAt: daemonNow, UpdatedAt: daemonNow}
+	st.ApplyMessageList("th-1", protocol.MessageListResult{Messages: []protocol.Message{prompt}})
+
+	d := protocol.DeltaEvent{Seq: 1, Kind: protocol.DeltaTextDelta, ThreadID: "th-1", RunID: "run-1", Timestamp: daemonNow.Add(time.Second), Text: &protocol.TextDelta{MessageID: "a-reply", Delta: "hi"}}
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &d})
+	if got := st.ActiveMessages["th-1"]; len(got) != 2 || got[0].ID != "z-user" || got[1].ID != "a-reply" {
+		t.Fatalf("reply must sort after its prompt on the daemon clock, got %+v", got)
+	}
+
+	same := time.Now()
+	tied := []protocol.Message{
+		{ID: "b", ThreadID: "th-2", Role: protocol.RoleUser, CreatedAt: same},
+		{ID: "a", ThreadID: "th-2", Role: protocol.RoleAssistant, CreatedAt: same},
+	}
+	st.ApplyMessageList("th-2", protocol.MessageListResult{Messages: tied})
+	if got := st.ActiveMessages["th-2"]; got[0].ID != "b" || got[1].ID != "a" {
+		t.Fatalf("equal timestamps must keep incoming order, got %s,%s", got[0].ID, got[1].ID)
+	}
+}
