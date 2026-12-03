@@ -538,7 +538,7 @@ func (f *FS) WriteFile(ctx context.Context, rootPath, relPath, content, expected
 			}
 		}
 		if needsChown {
-			if err := os.Chown(tmp.Name(), existingUID, existingGID); err != nil {
+			if err := tmp.Chown(existingUID, existingGID); err != nil {
 				_ = tmp.Close()
 				_ = os.Remove(tmp.Name())
 				return protocol.FSWriteResult{}, fmt.Errorf("workspace fs: preserve ownership of %q: %w", relPath, err)
