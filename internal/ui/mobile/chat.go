@@ -90,6 +90,7 @@ func ensurePromptSuggestion(st *state.AppState, s *Shell, threadID string, th *p
 }
 
 func renderChatView(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, threadID string, bottomBarVisible bool) {
+	s.ensureMarkdownLinks(c, st)
 	if threadID != "" {
 		ensureThreadMessages(st, s, threadID, false)
 	}

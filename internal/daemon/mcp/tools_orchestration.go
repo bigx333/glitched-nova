@@ -119,7 +119,7 @@ func (s *Server) registerOrchestrationTools() {
 
 	s.registerTool(
 		"nova_captain_status",
-		"Inspect fleet health, crew counts by status, crew roster, and token usage for a Captain (defaults to 'this').",
+		"Inspect fleet health, crew counts by status, crew roster (with clickable `link` URLs for Markdown `[Title](nova://thread/<thread_id>)` references), and token usage for a Captain (defaults to 'this').",
 		objSchema(map[string]any{
 			"captain": strSchema("Captain thread ID, code, alias, name, or 'this'. Defaults to 'this'."),
 		}),
@@ -190,7 +190,7 @@ func (s *Server) registerOrchestrationTools() {
 	// --- Thread Management ---
 	s.registerTool(
 		"nova_thread_list",
-		"List Nova threads with optional host, project, captain, kind, status, or search filters.",
+		"List Nova threads with optional host, project, captain, kind, status, or search filters. Each thread includes a clickable `link` (`nova://thread/<thread_id>`) for Markdown `[Title](nova://thread/<thread_id>)` references.",
 		objSchema(map[string]any{
 			"host_id":           strSchema("Optional host ID filter (e.g. 'local', a machine host ID, or a sandbox host ID)."),
 			"hostId":            strSchema("Alias for host_id."),
@@ -1228,6 +1228,16 @@ func (s *Server) handleSubagentStop(ctx context.Context, raw json.RawMessage) (a
 
 // --- Thread Management ---
 
+type threadWithLink struct {
+	protocol.Thread
+	Link string `json:"link,omitempty"`
+}
+
+type threadListResponse struct {
+	Threads []threadWithLink `json:"threads"`
+	Total   int              `json:"total"`
+}
+
 func (s *Server) handleThreadList(ctx context.Context, raw json.RawMessage) (any, error) {
 	args, err := decodeToolArgs[struct {
 		HostSnake  string `json:"host_id"`
@@ -1259,7 +1269,7 @@ func (s *Server) handleThreadList(ctx context.Context, raw json.RawMessage) (any
 	if err := s.requireClient(); err != nil {
 		return nil, err
 	}
-	return s.client.ThreadList(ctx, protocol.ThreadListParams{
+	res, err := s.client.ThreadList(ctx, protocol.ThreadListParams{
 		HostID:          firstNonEmptyStr(args.HostSnake, args.HostCamel),
 		ProjectID:       firstNonEmptyStr(args.ProjSnake, args.ProjCamel),
 		CaptainID:       firstNonEmptyStr(args.CapSnake, args.CapCamel),
@@ -1271,10 +1281,28 @@ func (s *Server) handleThreadList(ctx context.Context, raw json.RawMessage) (any
 		Limit:           args.Limit,
 		Offset:          args.Offset,
 	})
+	if err != nil {
+		return nil, err
+	}
+	if res == nil {
+		return threadListResponse{Threads: []threadWithLink{}}, nil
+	}
+	items := make([]threadWithLink, 0, len(res.Threads))
+	for _, th := range res.Threads {
+		items = append(items, threadWithLink{
+			Thread: th,
+			Link:   threadDeepLink(th.ID),
+		})
+	}
+	return threadListResponse{
+		Threads: items,
+		Total:   res.Total,
+	}, nil
 }
 
 type threadGetResponse struct {
 	Thread   *protocol.Thread   `json:"thread"`
+	Link     string             `json:"link,omitempty"`
 	Messages []protocol.Message `json:"messages,omitempty"`
 }
 
@@ -1297,7 +1325,10 @@ func (s *Server) handleThreadGet(ctx context.Context, raw json.RawMessage) (any,
 	if err != nil {
 		return nil, err
 	}
-	resp := threadGetResponse{Thread: th}
+	resp := threadGetResponse{
+		Thread: th,
+		Link:   threadDeepLink(th.ID),
+	}
 	if args.IncMsgSnake || args.IncMsgCamel {
 		limit := args.LimitSnake
 		if limit == 0 {

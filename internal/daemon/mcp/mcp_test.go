@@ -3143,3 +3143,106 @@ func TestMCP_CaptainDriveResilienceAndCreateVolume(t *testing.T) {
 		t.Fatalf("expected recovered Captain Drive write, got %+v", recovered)
 	}
 }
+
+func TestMCPThreadLinksAndRolePrompts(t *testing.T) {
+	if !strings.Contains(protocol.DefaultCaptainRolePrompt, "nova://thread/<thread_id>") {
+		t.Fatalf("expected DefaultCaptainRolePrompt to document nova://thread/<thread_id> links")
+	}
+	if !strings.Contains(protocol.DefaultCrewRolePrompt, "nova://thread/<thread_id>") {
+		t.Fatalf("expected DefaultCrewRolePrompt to document nova://thread/<thread_id> links")
+	}
+
+	srv, dataDir := startTestDaemon(t)
+	ctx := context.Background()
+	fullClient := connectDaemonClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	projDir := t.TempDir()
+	proj, err := fullClient.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Thread Links Proj",
+		RootPath: projDir,
+	})
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	capThread, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		Title:     "Link Captain",
+		ProjectID: proj.ID,
+	})
+	if err != nil {
+		t.Fatalf("create captain: %v", err)
+	}
+
+	h := newServerHarness(t, mcp.Config{
+		DataDir:    dataDir,
+		ThreadID:   capThread.ID,
+		ProjectID:  proj.ID,
+		ThreadKind: protocol.ThreadKindCaptain,
+		Client:     fullClient,
+	})
+
+	spawnRes, _ := h.callTool("nova_crew_spawn", map[string]any{
+		"title": "Linked Crew Worker",
+	})
+	spawned := decodeToolJSON[struct {
+		Thread struct {
+			ID   string `json:"id"`
+			Link string `json:"link"`
+		} `json:"thread"`
+	}](t, spawnRes)
+	wantCrewLink := "nova://thread/" + spawned.Thread.ID
+	if spawned.Thread.ID == "" || spawned.Thread.Link != wantCrewLink {
+		t.Fatalf("expected nova_crew_spawn thread.link=%q, got %+v", wantCrewLink, spawned.Thread)
+	}
+
+	crewListRes, _ := h.callTool("nova_crew_list", map[string]any{})
+	crewList := decodeToolJSON[struct {
+		Crew []struct {
+			ID   string `json:"id"`
+			Link string `json:"link"`
+		} `json:"crew"`
+	}](t, crewListRes)
+	if len(crewList.Crew) != 1 || crewList.Crew[0].Link != wantCrewLink {
+		t.Fatalf("expected nova_crew_list link=%q, got %+v", wantCrewLink, crewList.Crew)
+	}
+
+	capStatusRes, _ := h.callTool("nova_captain_status", map[string]any{"captain": "this"})
+	capStatus := decodeToolJSON[struct {
+		Captain struct {
+			ID   string `json:"id"`
+			Link string `json:"link"`
+		} `json:"captain"`
+		Crew struct {
+			Threads []struct {
+				ID   string `json:"id"`
+				Link string `json:"link"`
+			} `json:"threads"`
+		} `json:"crew"`
+	}](t, capStatusRes)
+	wantCapLink := "nova://thread/" + capThread.ID
+	if capStatus.Captain.Link != wantCapLink || len(capStatus.Crew.Threads) != 1 || capStatus.Crew.Threads[0].Link != wantCrewLink {
+		t.Fatalf("unexpected nova_captain_status links: %+v", capStatus)
+	}
+
+	thListRes, _ := h.callTool("nova_thread_list", map[string]any{"project_id": proj.ID, "include_subagents": true})
+	thList := decodeToolJSON[struct {
+		Threads []struct {
+			ID   string `json:"id"`
+			Link string `json:"link"`
+		} `json:"threads"`
+	}](t, thListRes)
+	if len(thList.Threads) == 0 {
+		t.Fatalf("expected threads from nova_thread_list")
+	}
+	for _, th := range thList.Threads {
+		if want := "nova://thread/" + th.ID; th.Link != want {
+			t.Fatalf("expected nova_thread_list thread %q link=%q, got %q", th.ID, want, th.Link)
+		}
+	}
+
+	thGetRes, _ := h.callTool("nova_thread_get", map[string]any{"thread_id": spawned.Thread.ID})
+	thGet := decodeToolJSON[struct {
+		Link string `json:"link"`
+	}](t, thGetRes)
+	if thGet.Link != wantCrewLink {
+		t.Fatalf("expected nova_thread_get link=%q, got %q", wantCrewLink, thGet.Link)
+	}
+}

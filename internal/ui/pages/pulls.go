@@ -281,6 +281,7 @@ func fetchPullDiff(st *state.AppState, ps *pullsPageState, pr protocol.PullReque
 // RenderPulls renders Nova's local `gh`-backed Pull Request dashboard and
 // 3-tab PR Detail view (Overview, Guide, Diff) with ChatWithNova panel.
 func (p *Pages) RenderPulls(c *ui.Context, st *state.AppState, route state.Route) ui.Element {
+	p.ensureMarkdownLinks(c, st)
 	ps := &p.Pulls
 	ensurePullsMaps(ps)
 	if route.Kind == state.RoutePullDetail && route.ID != "" {

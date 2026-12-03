@@ -505,6 +505,12 @@ func buildMarkdownOptions(
 	return &markdown.Options{
 		Theme: def,
 		CodeLink: func(code string) (string, bool) {
+			if ref, ok := state.ParseThreadLink(code); ok {
+				return "thread:" + ref, true
+			}
+			if id, ok := st.ResolveKnownThreadRef(code); ok {
+				return "thread:" + id, true
+			}
 			if looksLikeFilePath(code) {
 				return "file:" + code, true
 			}
@@ -523,16 +529,28 @@ func buildMarkdownOptions(
 			return "", false
 		},
 		OnLink: func(dest string) {
-			switch {
-			case strings.HasPrefix(dest, "file:"):
-				raw := strings.TrimPrefix(dest, "file:")
-				cleanPath := strings.SplitN(raw, ":", 2)[0]
+			if ref, ok := state.ParseThreadLink(dest); ok {
+				targetID := ref
+				if resolved, found := st.ResolveThreadRef(ref); found {
+					targetID = resolved
+				}
+				st.OpenOrFocusThread(targetID)
+				return
+			}
+			if route, ok := state.ParseNovaEntityRoute(dest); ok {
+				st.Navigate(route)
+				return
+			}
+			if cleanPath, ok := state.ParseFileLink(dest); ok {
 				st.OpenPaneTab(threadID, "", state.PaneTab{
 					Kind:     state.PaneFile,
 					Title:    filepath.Base(cleanPath),
 					Path:     cleanPath,
 					Closable: true,
 				})
+				return
+			}
+			switch {
 			case strings.HasPrefix(dest, "pr:"):
 				ref := strings.TrimPrefix(dest, "pr:")
 				st.OpenPaneTab(threadID, "", state.PaneTab{

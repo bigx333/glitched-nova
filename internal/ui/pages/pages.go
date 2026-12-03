@@ -46,7 +46,8 @@ type Pages struct {
 	OpenPermSetting func(p permissionflow.Permission) error
 
 	// Shared Markdown rendering options (reused across pages).
-	MarkdownOpts markdown.Options
+	MarkdownOpts       markdown.Options
+	markdownBoundState *state.AppState
 
 	// Per-page persistent states.
 	Threads     threadsPageState
@@ -95,6 +96,46 @@ func (p *Pages) RouteRenderer() shell.RouteRenderer {
 	var r shell.RouteRenderer
 	p.BindRoutes(&r)
 	return r
+}
+
+// ensureMarkdownLinks lazily binds Markdown CodeLink and OnLink handlers to st
+// so clickable thread links, inline code thread IDs/codes, Nova entity links,
+// and external URLs work across Drive, Memory, Issues, PRs, Skills, and Settings.
+func (p *Pages) ensureMarkdownLinks(c *ui.Context, st *state.AppState) {
+	if p == nil || st == nil {
+		return
+	}
+	if p.markdownBoundState == st && p.MarkdownOpts.CodeLink != nil && p.MarkdownOpts.OnLink != nil {
+		return
+	}
+	p.markdownBoundState = st
+	services := c.Services()
+	p.MarkdownOpts.CodeLink = func(code string) (string, bool) {
+		if ref, ok := state.ParseThreadLink(code); ok {
+			return "thread:" + ref, true
+		}
+		if id, ok := st.ResolveKnownThreadRef(code); ok {
+			return "thread:" + id, true
+		}
+		return "", false
+	}
+	p.MarkdownOpts.OnLink = func(dest string) {
+		if ref, ok := state.ParseThreadLink(dest); ok {
+			targetID := ref
+			if resolved, found := st.ResolveThreadRef(ref); found {
+				targetID = resolved
+			}
+			st.OpenOrFocusThread(targetID)
+			return
+		}
+		if route, ok := state.ParseNovaEntityRoute(dest); ok {
+			st.Navigate(route)
+			return
+		}
+		if strings.HasPrefix(dest, "http://") || strings.HasPrefix(dest, "https://") || strings.HasPrefix(dest, "mailto:") {
+			services.OpenURL(dest)
+		}
+	}
 }
 
 // --- Shared async RPC helper ---

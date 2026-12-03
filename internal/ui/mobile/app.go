@@ -73,8 +73,9 @@ type Shell struct {
 	MessagesLoading     map[string]bool
 	PromptSuggestionLoaded  map[string]bool
 	PromptSuggestionLoading map[string]bool
-	ChatScroll          ui.ScrollState
-	MarkdownOpts        markdown.Options
+	ChatScroll         ui.ScrollState
+	MarkdownOpts       markdown.Options
+	markdownBoundState *state.AppState
 
 	// Project & host bottom sheet inputs and cached discovery state.
 	ProjectSheetMode    int // 0=Projects, 1=GitHub, 2=Browse / Path, 3=Clone URL
@@ -338,6 +339,7 @@ func RootView(c *ui.Context, st *state.AppState, s *Shell) ui.Element {
 		s = NewShell()
 	}
 	s.ensureMaps()
+	s.ensureMarkdownLinks(c, st)
 	if s.DataDir != "" && !st.ProvidersLoaded {
 		if hk := mobileHubCacheKey(st); hk != s.cachedHubKey {
 			s.cachedHubKey = hk
@@ -1206,6 +1208,41 @@ func (s *Shell) anySheetOpen() bool {
 	return s.ModelSheetOpen || s.AccessSheetOpen || s.ProjectSheetOpen ||
 		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.CLIUpdateSheetOpen
+}
+
+func (s *Shell) ensureMarkdownLinks(c *ui.Context, st *state.AppState) {
+	if s == nil || st == nil {
+		return
+	}
+	if s.markdownBoundState == st && s.MarkdownOpts.CodeLink != nil && s.MarkdownOpts.OnLink != nil {
+		return
+	}
+	s.markdownBoundState = st
+	services := c.Services()
+	s.MarkdownOpts.WrapCode = true
+	s.MarkdownOpts.CodeLink = func(code string) (string, bool) {
+		if ref, ok := state.ParseThreadLink(code); ok {
+			return "thread:" + ref, true
+		}
+		if id, ok := st.ResolveKnownThreadRef(code); ok {
+			return "thread:" + id, true
+		}
+		return "", false
+	}
+	s.MarkdownOpts.OnLink = func(dest string) {
+		if ref, ok := state.ParseThreadLink(dest); ok {
+			targetID := ref
+			if resolved, found := st.ResolveThreadRef(ref); found {
+				targetID = resolved
+			}
+			mygo.Haptics.Selection()
+			s.openThread(st, targetID)
+			return
+		}
+		if strings.HasPrefix(dest, "http://") || strings.HasPrefix(dest, "https://") || strings.HasPrefix(dest, "mailto:") {
+			services.OpenURL(dest)
+		}
+	}
 }
 
 func (s *Shell) openThread(st *state.AppState, threadID string) {

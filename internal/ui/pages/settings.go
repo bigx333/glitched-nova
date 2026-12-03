@@ -201,6 +201,7 @@ func newSettingsPageState() settingsPageState {
 // RenderSettings renders the active local Settings section selected in
 // SettingsSidebar, honoring st.Sidebar.SettingsSearch highlight/filter.
 func (p *Pages) RenderSettings(c *ui.Context, st *state.AppState, section string) ui.Element {
+	p.ensureMarkdownLinks(c, st)
 	pal := theme.Current(c)
 	ss := &p.Settings
 	if section == "" {

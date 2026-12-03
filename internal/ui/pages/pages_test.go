@@ -3408,3 +3408,78 @@ func TestSettingsUseRiftWorktreesToggleAndSearch(t *testing.T) {
 		t.Fatalf("expected navigation to general/gen-use-rift-worktrees, got %+v", route)
 	}
 }
+
+func TestPagesMarkdownThreadLinksInDriveAndMemory(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	now := time.Now()
+
+	const targetID = "th-crew-9"
+	st.UpsertThread(protocol.Thread{
+		ID:        targetID,
+		Code:      "THR-9",
+		Title:     "Crew Worker Nine",
+		Status:    protocol.ThreadStatusIdle,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+
+	pg := newTestPages()
+	pg.Drive.SelectedVolID = "vol-user-1"
+	pg.Drive.SelectedPath = "NOTES.md"
+	pg.Drive.PreviewMode = true
+	pg.Drive.Entries["vol-user-1"] = []protocol.DriveEntry{
+		{VolumeID: "vol-user-1", Path: "NOTES.md", IsDir: false},
+	}
+	pg.Drive.Contents["vol-user-1"] = map[string]string{
+		"NOTES.md": "# Captain Notes\n\nTrack [Crew Worker](nova://thread/th-crew-9) or inline `THR-9`.",
+	}
+	pg.Drive.TreeFetched["vol-user-1"] = true
+	pg.Drive.ReadFetched["vol-user-1\x00NOTES.md"] = true
+
+	st.MemoryTopics = []protocol.MemoryTopic{
+		{
+			ID:        "mem-link-1",
+			Title:     "Crew Handoff",
+			Scope:     protocol.MemoryScopeProject,
+			Body:      "Inspect [Handoff Worker](glitched-nova://thread/th-crew-9) for details.",
+			UpdatedAt: now,
+		},
+	}
+
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 1000)
+
+	// 1. Clicking [Crew Worker](nova://thread/th-crew-9) in Drive Markdown preview opens target thread.
+	st.Navigate(state.Route{Kind: state.RouteDrive, ID: "vol-user-1", SubPath: "NOTES.md"})
+	tt.Frame()
+	if err := tt.Click("Crew Worker"); err != nil {
+		t.Fatalf("click Crew Worker in Drive preview: %v in %q", err, tt.Texts())
+	}
+	if got := st.ActiveRoute(); got.Kind != state.RouteThread || got.ID != targetID {
+		t.Fatalf("expected RouteThread %q after clicking Drive thread link, got %+v", targetID, got)
+	}
+
+	// 2. Clicking inline code `THR-9` in Drive Markdown preview resolves Code -> canonical thread ID.
+	st.Navigate(state.Route{Kind: state.RouteDrive, ID: "vol-user-1", SubPath: "NOTES.md"})
+	tt.Frame()
+	if err := tt.Click("THR-9"); err != nil {
+		t.Fatalf("click inline THR-9 in Drive preview: %v in %q", err, tt.Texts())
+	}
+	if got := st.ActiveRoute(); got.Kind != state.RouteThread || got.ID != targetID {
+		t.Fatalf("expected RouteThread %q after clicking inline THR-9, got %+v", targetID, got)
+	}
+
+	// 3. Clicking a thread link inside Memory Live Preview opens target thread.
+	pg.Memory.SelectedID = "mem-link-1"
+	st.Navigate(state.Route{Kind: state.RouteDrive, Section: "memory"})
+	tt.Frame()
+	if err := tt.Click("Handoff Worker"); err != nil {
+		t.Fatalf("click Handoff Worker in Memory preview: %v in %q", err, tt.Texts())
+	}
+	if got := st.ActiveRoute(); got.Kind != state.RouteThread || got.ID != targetID {
+		t.Fatalf("expected RouteThread %q after clicking Memory thread link, got %+v", targetID, got)
+	}
+}

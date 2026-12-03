@@ -135,6 +135,7 @@ func activeIssueStates(st *state.AppState) []protocol.IssueState {
 // RenderIssues renders Nova's Linear-style local Issue tracker with List View,
 // drag-and-drop Kanban Board View, New Issue modal, and slide-in Detail panel.
 func (p *Pages) RenderIssues(c *ui.Context, st *state.AppState, route state.Route) ui.Element {
+	p.ensureMarkdownLinks(c, st)
 	pal := theme.Current(c)
 	is := &p.Issues
 	ensureIssuesMaps(is)

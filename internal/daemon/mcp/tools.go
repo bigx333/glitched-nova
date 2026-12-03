@@ -279,14 +279,14 @@ func (s *Server) registerDefaultTools() {
 	// --- Captains / Crew & Subagents ---
 	s.registerTool(
 		"nova_crew_list",
-		"List all crew and child threads under the current Captain/thread with status, provider/model, branch/worktree, and attention metadata.",
+		"List all crew and child threads under the current Captain/thread with status, provider/model, branch/worktree, attention metadata, and clickable `link` (`nova://thread/<thread_id>`) for Markdown `[Title](nova://thread/<thread_id>)` references.",
 		objSchema(map[string]any{}),
 		s.handleCrewList,
 	)
 
 	s.registerTool(
 		"nova_crew_spawn",
-		"Create a crew/child thread under the current Captain/thread, attach it via captain.crewAdd, and immediately start it via message.send when prompt is provided.",
+		"Create a crew/child thread under the current Captain/thread, attach it via captain.crewAdd, and immediately start it via message.send when prompt is provided. Returns `thread.link` (`nova://thread/<thread_id>`) for clickable Markdown `[Title](nova://thread/<thread_id>)` references.",
 		objSchema(map[string]any{
 			"title":           strSchema("Title for the spawned crew/child thread."),
 			"prompt":          strSchema("Optional initial prompt to immediately send to the spawned thread via message.send."),
@@ -1111,6 +1111,7 @@ func (s *Server) handleTodosSet(ctx context.Context, raw json.RawMessage) (any, 
 
 type crewThreadSummary struct {
 	ID             string                `json:"id"`
+	Link           string                `json:"link,omitempty"`
 	HostID         string                `json:"hostId,omitempty"`
 	Code           string                `json:"code,omitempty"`
 	Kind           protocol.ThreadKind   `json:"kind"`
@@ -1131,9 +1132,18 @@ type crewThreadSummary struct {
 	UpdatedAt      time.Time             `json:"updatedAt"`
 }
 
+func threadDeepLink(threadID string) string {
+	id := strings.TrimSpace(threadID)
+	if id == "" {
+		return ""
+	}
+	return "nova://thread/" + id
+}
+
 func summarizeCrewThread(th protocol.Thread) crewThreadSummary {
 	return crewThreadSummary{
 		ID:             th.ID,
+		Link:           threadDeepLink(th.ID),
 		HostID:         th.HostID,
 		Code:           th.Code,
 		Kind:           th.Kind,

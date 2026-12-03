@@ -3114,3 +3114,83 @@ func TestMobileSandboxesLinkedCaptainRow(t *testing.T) {
 		t.Fatalf("expected Captain chat view rendered after tapping linked sandbox; texts=%q", tt.Texts())
 	}
 }
+
+func TestMobileChatMarkdownThreadLinks(t *testing.T) {
+	be := &mockMobileBackend{}
+	hubs := &mockMobileHubs{}
+	st := seededAppState(be, hubs)
+	now := time.Now()
+
+	st.Threads = append(st.Threads, protocol.Thread{
+		ID:        "th-2",
+		Code:      "THR-2",
+		Title:     "Crew Worker Two",
+		Status:    protocol.ThreadStatusIdle,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	st.Captains[0].Code = "CAP-1"
+	capID := st.Captains[0].ID
+
+	st.ActiveMessages["th-1"] = []protocol.Message{
+		{
+			ID:       "m-link-1",
+			ThreadID: "th-1",
+			Role:     protocol.RoleAssistant,
+			Status:   "complete",
+			Text:     "Check [Crew Worker](nova://thread/th-2), inline `th-2`, captain `CAP-1`, and `notAThread`.",
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+	}
+
+	sh := NewShell()
+	sh.MessagesLoaded["th-1"] = true
+	sh.MessagesLoaded["th-2"] = true
+	sh.MessagesLoaded[capID] = true
+	sh.openThread(st, "th-1")
+
+	tt := newPhoneTester(st, sh)
+	tt.Frame()
+
+	// 1. Tapping [Crew Worker](nova://thread/th-2) opens th-2 in mobile chat.
+	if err := tt.Click("Crew Worker"); err != nil {
+		t.Fatalf("tap Crew Worker link in mobile chat: %v in %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if sh.ActiveThreadID != "th-2" || sh.LastThreadID != "th-2" {
+		t.Fatalf("expected mobile shell on th-2 after tapping Markdown thread link, got active=%q last=%q", sh.ActiveThreadID, sh.LastThreadID)
+	}
+
+	// 2. Tapping inline code `th-2` opens th-2.
+	sh.openThread(st, "th-1")
+	tt.Frame()
+	if err := tt.Click("th-2"); err != nil {
+		t.Fatalf("tap inline code th-2 in mobile chat: %v in %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if sh.ActiveThreadID != "th-2" {
+		t.Fatalf("expected mobile shell on th-2 after tapping inline code, got %q", sh.ActiveThreadID)
+	}
+
+	// 3. Tapping inline Captain code `CAP-1` opens canonical Captain ID.
+	sh.openThread(st, "th-1")
+	tt.Frame()
+	if err := tt.Click("CAP-1"); err != nil {
+		t.Fatalf("tap inline CAP-1 in mobile chat: %v in %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if sh.ActiveThreadID != capID {
+		t.Fatalf("expected mobile shell on %q after tapping CAP-1, got %q", capID, sh.ActiveThreadID)
+	}
+
+	// 4. Unknown inline code `notAThread` is not linkified.
+	sh.openThread(st, "th-1")
+	tt.Frame()
+	if err := tt.Click("notAThread"); err == nil {
+		t.Fatalf("expected notAThread not to be clickable")
+	}
+	if sh.ActiveThreadID != "th-1" {
+		t.Fatalf("expected mobile shell to remain on th-1, got %q", sh.ActiveThreadID)
+	}
+}

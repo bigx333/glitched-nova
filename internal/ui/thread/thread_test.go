@@ -4186,3 +4186,94 @@ func TestHomeHostMenuSplitsDockerFromRemoteCloudProviders(t *testing.T) {
 		t.Fatalf("expected 'Local Docker sandbox' workspace label (not 'Cloud sandbox'); texts=%q", tt.Texts())
 	}
 }
+
+func TestTimelineMarkdownThreadLinksAndEntityLinks(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	now := time.Now()
+
+	const activeID = "th-1"
+	const workerID = "th-2"
+	const captainID = "cap-1"
+
+	st.UpsertThread(protocol.Thread{ID: activeID, Code: "THR-1", Title: "Main Thread", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now})
+	st.UpsertThread(protocol.Thread{ID: workerID, Code: "THR-2", Title: "Auth Worker", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now})
+	st.UpsertThread(protocol.Thread{ID: captainID, Code: "CAP-12", Kind: protocol.ThreadKindCaptain, Title: "Release Captain", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now})
+	st.OpenOrFocusThread(activeID)
+
+	st.ActiveMessages[activeID] = []protocol.Message{
+		{
+			ID:       "msg-links-1",
+			ThreadID: activeID,
+			Role:     protocol.RoleAssistant,
+			Status:   "complete",
+			Text: "Delegated to [Worker Link](nova://thread/th-2), inline `th-2`, captain `CAP-12`, and plain `plainIdentifier`.\n\n" +
+				"Also check [Issue Seven](nova://issues/CAP-7) and [Demo File](file:///tmp/demo/main.go#L10-L20).",
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, activeID)
+	}, 980, 900)
+
+	// 1. Clicking explicit [Worker Link](nova://thread/th-2) opens RouteThread for th-2.
+	if err := tt.Click("Worker Link"); err != nil {
+		t.Fatalf("click Worker Link failed: %v in %q", err, tt.Texts())
+	}
+	if got := st.ActiveRoute(); got.Kind != state.RouteThread || got.ID != workerID {
+		t.Fatalf("expected RouteThread %q after clicking Worker Link, got %+v", workerID, got)
+	}
+
+	// 2. Clicking inline code `th-2` opens RouteThread for th-2.
+	st.OpenOrFocusThread(activeID)
+	tt.Frame()
+	if err := tt.Click("th-2"); err != nil {
+		t.Fatalf("click inline code th-2 failed: %v in %q", err, tt.Texts())
+	}
+	if got := st.ActiveRoute(); got.Kind != state.RouteThread || got.ID != workerID {
+		t.Fatalf("expected RouteThread %q after clicking inline code th-2, got %+v", workerID, got)
+	}
+
+	// 3. Clicking inline code Captain code `CAP-12` resolves to canonical captain ID.
+	st.OpenOrFocusThread(activeID)
+	tt.Frame()
+	if err := tt.Click("CAP-12"); err != nil {
+		t.Fatalf("click inline code CAP-12 failed: %v in %q", err, tt.Texts())
+	}
+	if got := st.ActiveRoute(); got.Kind != state.RouteThread || got.ID != captainID {
+		t.Fatalf("expected RouteThread %q after clicking CAP-12, got %+v", captainID, got)
+	}
+
+	// 4. Ordinary inline code `plainIdentifier` is NOT linkified.
+	st.OpenOrFocusThread(activeID)
+	tt.Frame()
+	if err := tt.Click("plainIdentifier"); err == nil {
+		t.Fatalf("expected plainIdentifier not to be clickable as a thread link")
+	}
+	if got := st.ActiveRoute(); got.Kind != state.RouteThread || got.ID != activeID {
+		t.Fatalf("expected route to remain on %q, got %+v", activeID, got)
+	}
+
+	// 5. Nova entity link [Issue Seven](nova://issues/CAP-7) navigates to RouteIssueDetail.
+	if err := tt.Click("Issue Seven"); err != nil {
+		t.Fatalf("click Issue Seven failed: %v in %q", err, tt.Texts())
+	}
+	if got := st.ActiveRoute(); got.Kind != state.RouteIssueDetail || got.ID != "CAP-7" {
+		t.Fatalf("expected RouteIssueDetail CAP-7, got %+v", got)
+	}
+
+	// 6. file:/// link strips #L10-L20 and opens PaneFile cleanly.
+	st.OpenOrFocusThread(activeID)
+	tt.Frame()
+	if err := tt.Click("Demo File"); err != nil {
+		t.Fatalf("click Demo File failed: %v in %q", err, tt.Texts())
+	}
+	layout := st.LayoutForThread(activeID)
+	leaf := layout.Root.FindNode(layout.ActivePaneID)
+	if leaf == nil || leaf.ActiveTab() == nil || leaf.ActiveTab().Kind != state.PaneFile || leaf.ActiveTab().Path != "/tmp/demo/main.go" {
+		t.Fatalf("expected PaneFile /tmp/demo/main.go after clicking file:/// link, got leaf=%+v", leaf)
+	}
+}
