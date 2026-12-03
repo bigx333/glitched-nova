@@ -757,6 +757,13 @@ var schemaMigrations = []Migration{
 			`CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_root_path_nonempty ON projects(root_path) WHERE root_path != ''`,
 		},
 	},
+	{
+		Version: 7,
+		Name:    "automation_permission_mode",
+		Statements: []string{
+			`ALTER TABLE automations ADD COLUMN permission_mode TEXT NOT NULL DEFAULT ''`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

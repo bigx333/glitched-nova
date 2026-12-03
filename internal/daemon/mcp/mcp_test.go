@@ -501,6 +501,8 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		{"automation_update", map[string]any{"name": "no id"}},
 		{"automation_update", map[string]any{"id": "auto_1"}},
 		{"automation_update", map[string]any{"id": "auto_1", "prompt": "  "}},
+		{"automation_create", map[string]any{"name": "n", "prompt": "p", "permission_mode": "root"}},
+		{"automation_update", map[string]any{"id": "auto_1", "permission_mode": "root"}},
 		{"memory_supersede", map[string]any{"id": "mem_1"}},
 		{"host_list", map[string]any{"kind": "bogus"}},
 		{"sandbox_list", map[string]any{"provider_id": "bogus"}},
@@ -1179,6 +1181,14 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 	}
 	// A timezone-only edit is validated against the stored cron schedule, so it
 	// can't leave an enabled automation the scheduler silently won't register.
+	autoPermRes, _ := h.callTool("automation_update", map[string]any{"id": createdAuto.ID, "permission_mode": "full_access"})
+	if perm := decodeToolJSON[protocol.Automation](t, autoPermRes); perm.PermissionMode != protocol.PermissionFullAccess || perm.Name != "Weekly Health Check" {
+		t.Fatalf("expected permission_mode full_access with name kept, got %+v", perm)
+	}
+	autoPermResetRes, _ := h.callTool("automation_update", map[string]any{"id": createdAuto.ID, "permissionMode": ""})
+	if perm := decodeToolJSON[protocol.Automation](t, autoPermResetRes); perm.PermissionMode != "" {
+		t.Fatalf("expected empty permission_mode to revert to inherit, got %q", perm.PermissionMode)
+	}
 	badTZRes, badTZResp := h.callTool("automation_update", map[string]any{"id": createdAuto.ID, "timezone": "Not/AZone"})
 	if badTZResp.Error == nil && !badTZRes.IsError {
 		t.Fatalf("expected invalid timezone to be rejected, got %+v", badTZRes)

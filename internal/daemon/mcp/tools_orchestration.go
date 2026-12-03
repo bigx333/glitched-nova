@@ -367,6 +367,9 @@ func (s *Server) registerOrchestrationTools() {
 			"model_id":    strSchema("Optional model ID override."),
 			"modelId":     strSchema("Alias for model_id."),
 			"effort":      strSchema("Optional reasoning effort override."),
+			"permission_mode": enumSchema("string", "Optional permission mode for each run's thread. Omit to inherit the global default access setting.",
+				string(protocol.PermissionSupervised), string(protocol.PermissionAutoEdit), string(protocol.PermissionFullAccess), string(protocol.PermissionPlan)),
+			"permissionMode": strSchema("Alias for permission_mode."),
 		}, "name", "prompt"),
 		s.handleAutomationCreate,
 	)
@@ -388,6 +391,9 @@ func (s *Server) registerOrchestrationTools() {
 			"model_id":    strSchema("New model ID override."),
 			"modelId":     strSchema("Alias for model_id."),
 			"effort":      strSchema("New reasoning effort override."),
+			"permission_mode": enumSchema("string", "New permission mode for each run's thread. Empty string reverts to the global default.",
+				"", string(protocol.PermissionSupervised), string(protocol.PermissionAutoEdit), string(protocol.PermissionFullAccess), string(protocol.PermissionPlan)),
+			"permissionMode": strSchema("Alias for permission_mode."),
 		}, "id"),
 		s.handleAutomationUpdate,
 	)
@@ -1845,6 +1851,8 @@ func (s *Server) handleAutomationCreate(ctx context.Context, raw json.RawMessage
 		ModelSnake  string `json:"model_id"`
 		ModelCamel  string `json:"modelId"`
 		Effort      string `json:"effort"`
+		PermSnake   string `json:"permission_mode"`
+		PermCamel   string `json:"permissionMode"`
 	}](raw)
 	if err != nil {
 		return nil, err
@@ -1857,6 +1865,10 @@ func (s *Server) handleAutomationCreate(ctx context.Context, raw json.RawMessage
 	if prompt == "" {
 		return nil, errInvalidArgs("prompt is required")
 	}
+	permMode := protocol.PermissionMode(firstNonEmptyStr(args.PermSnake, args.PermCamel))
+	if !permMode.Valid() {
+		return nil, errInvalidArgs("invalid permission_mode %q", permMode)
+	}
 	if err := s.requireClient(); err != nil {
 		return nil, err
 	}
@@ -1867,16 +1879,17 @@ func (s *Server) handleAutomationCreate(ctx context.Context, raw json.RawMessage
 		enabled = *args.Enabled
 	}
 	return s.client.AutomationCreate(ctx, protocol.AutomationCreateParams{
-		Name:        name,
-		Description: strings.TrimSpace(args.Description),
-		ProjectID:   s.effectiveProjectID(firstNonEmptyStr(args.ProjSnake, args.ProjCamel)),
-		Prompt:      prompt,
-		CronExpr:    firstNonEmptyStr(args.CronSnake, args.CronCamel),
-		Timezone:    strings.TrimSpace(args.Timezone),
-		Enabled:     enabled,
-		ProviderID:  firstNonEmptyStr(args.ProvSnake, args.ProvCamel),
-		ModelID:     firstNonEmptyStr(args.ModelSnake, args.ModelCamel),
-		Effort:      protocol.ReasoningEffort(strings.TrimSpace(args.Effort)),
+		Name:           name,
+		Description:    strings.TrimSpace(args.Description),
+		ProjectID:      s.effectiveProjectID(firstNonEmptyStr(args.ProjSnake, args.ProjCamel)),
+		Prompt:         prompt,
+		CronExpr:       firstNonEmptyStr(args.CronSnake, args.CronCamel),
+		Timezone:       strings.TrimSpace(args.Timezone),
+		Enabled:        enabled,
+		ProviderID:     firstNonEmptyStr(args.ProvSnake, args.ProvCamel),
+		ModelID:        firstNonEmptyStr(args.ModelSnake, args.ModelCamel),
+		Effort:         protocol.ReasoningEffort(strings.TrimSpace(args.Effort)),
+		PermissionMode: permMode,
 	})
 }
 
@@ -1895,6 +1908,8 @@ func (s *Server) handleAutomationUpdate(ctx context.Context, raw json.RawMessage
 		ModelSnake  *string `json:"model_id"`
 		ModelCamel  *string `json:"modelId"`
 		Effort      *string `json:"effort"`
+		PermSnake   *string `json:"permission_mode"`
+		PermCamel   *string `json:"permissionMode"`
 	}](raw)
 	if err != nil {
 		return nil, err
@@ -1923,6 +1938,13 @@ func (s *Server) handleAutomationUpdate(ctx context.Context, raw json.RawMessage
 	if args.Effort != nil {
 		e := protocol.ReasoningEffort(strings.TrimSpace(*args.Effort))
 		p.Effort = &e
+	}
+	if pm := trimmedPtr(cmp.Or(args.PermSnake, args.PermCamel)); pm != nil {
+		mode := protocol.PermissionMode(*pm)
+		if !mode.Valid() {
+			return nil, errInvalidArgs("invalid permission_mode %q", mode)
+		}
+		p.PermissionMode = &mode
 	}
 	if p == (protocol.AutomationUpdateParams{ID: id}) {
 		return nil, errInvalidArgs("pass at least one field to update")

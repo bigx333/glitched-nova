@@ -96,8 +96,8 @@ func TestOpenPragmasMigrationsHealthAndVacuum(t *testing.T) {
 		t.Fatalf("HealthCheck: %v", err)
 	}
 	ver, err := s.SchemaVersion(ctx)
-	if err != nil || ver != 6 {
-		t.Fatalf("SchemaVersion = (%d, %v), want (6, nil)", ver, err)
+	if err != nil || ver != 7 {
+		t.Fatalf("SchemaVersion = (%d, %v), want (7, nil)", ver, err)
 	}
 
 	// Verify seeded default issue states (6 states).
@@ -1185,6 +1185,23 @@ func TestAutomationsDriveMemorySettingsMCPUsageNotificationsAndSearch(t *testing
 	})
 	if err != nil {
 		t.Fatalf("CreateAutomation: %v", err)
+	}
+	if auto.PermissionMode != "" {
+		t.Fatalf("new automation PermissionMode = %q, want inherit", auto.PermissionMode)
+	}
+	if _, err := s.CreateAutomation(ctx, protocol.AutomationCreateParams{Name: "Bad", Prompt: "x", PermissionMode: "root"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("CreateAutomation with invalid permission mode err = %v, want ErrInvalidInput", err)
+	}
+	full := protocol.PermissionFullAccess
+	if upd, err := s.UpdateAutomation(ctx, protocol.AutomationUpdateParams{ID: auto.ID, PermissionMode: &full}); err != nil || upd.PermissionMode != full {
+		t.Fatalf("UpdateAutomation permission = (%+v, %v)", upd, err)
+	}
+	if got, err := s.GetAutomation(ctx, auto.ID); err != nil || got.PermissionMode != full {
+		t.Fatalf("GetAutomation permission = (%q, %v), want %q", got.PermissionMode, err, full)
+	}
+	bad := protocol.PermissionMode("root")
+	if _, err := s.UpdateAutomation(ctx, protocol.AutomationUpdateParams{ID: auto.ID, PermissionMode: &bad}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("UpdateAutomation with invalid permission mode err = %v, want ErrInvalidInput", err)
 	}
 	past := nowUTC().Add(-time.Minute)
 	if err := s.UpdateAutomationSchedule(ctx, auto.ID, &past, nil, ""); err != nil {
