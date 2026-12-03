@@ -509,10 +509,25 @@ func (f *FS) WriteFile(ctx context.Context, rootPath, relPath, content, expected
 		return protocol.FSWriteResult{}, err
 	}
 
-	// Atomic temp file write in same directory + rename.
+	// Atomic temp file write in same directory + rename. CreateTemp starts
+	// 0600; preserve the existing file's permission bits across replacement so
+	// editing an executable or shared file does not silently change its mode.
+	var existingMode os.FileMode
+	hasExistingMode := false
+	if info, statErr := os.Stat(abs); statErr == nil && info.Mode().IsRegular() {
+		existingMode = info.Mode().Perm()
+		hasExistingMode = true
+	}
 	tmp, err := os.CreateTemp(parentDir, ".nova-write-*")
 	if err != nil {
 		return protocol.FSWriteResult{}, err
+	}
+	if hasExistingMode {
+		if err := tmp.Chmod(existingMode); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+			return protocol.FSWriteResult{}, err
+		}
 	}
 	tmpPath := tmp.Name()
 	cleanupTmp := true
@@ -599,6 +614,12 @@ func (f *FS) Rename(ctx context.Context, rootPath, fromPath, toPath string) erro
 
 func detectMimeType(path string, data []byte) string {
 	ext := strings.ToLower(filepath.Ext(path))
+	// Cursor rule files use .mdc, which several system MIME databases map to
+	// KDE raw camera images. Nova treats the format as text regardless of the
+	// host's MIME database.
+	if ext == ".mdc" {
+		return "text/plain"
+	}
 	if ext != "" {
 		if m := mime.TypeByExtension(ext); m != "" {
 			if semi := strings.IndexByte(m, ';'); semi >= 0 {

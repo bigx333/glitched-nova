@@ -2,6 +2,8 @@ package git
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,7 +114,7 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 				BaseBranch: baseBranch,
 				HeadSHA:    existingIdent.HeadSHA,
 				Dirty:      existingIdent.Dirty,
-				ArchivedAt: readArchiveTime(existingIdent.Path),
+				ArchivedAt: m.readArchiveTime(existingIdent.Path),
 				CreatedAt:  now,
 				UpdatedAt:  now,
 			}, nil
@@ -240,9 +242,9 @@ func (m *WorktreeManager) List(ctx context.Context, repoPath string) ([]protocol
 			RepoPath:   ident.Path,
 			Branch:     wt.branch,
 			HeadSHA:    wt.head,
-			Dirty:      len(porcelain) > 0,
+			Dirty:      porcelainV1HasChanges(porcelain),
 			DiskBytes:  dirDiskBytes(wt.path),
-			ArchivedAt: readArchiveTime(wt.path),
+			ArchivedAt: m.readArchiveTime(wt.path),
 			CreatedAt:  modTime,
 			UpdatedAt:  modTime,
 		})
@@ -251,11 +253,15 @@ func (m *WorktreeManager) List(ctx context.Context, repoPath string) ([]protocol
 }
 
 // Archive marks a managed worktree as archived without discarding files on disk.
+// Archive metadata lives in Nova's data directory rather than inside the user's
+// checkout, where it would otherwise appear as an untracked file and could be
+// committed accidentally.
 func (m *WorktreeManager) Archive(ctx context.Context, worktreePath string) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	info, err := os.Stat(worktreePath)
+	canonWT := canonicalPath(worktreePath)
+	info, err := os.Stat(canonWT)
 	if err != nil || !info.IsDir() {
 		return fmt.Errorf("git worktree: path not found: %s", worktreePath)
 	}
@@ -264,7 +270,16 @@ func (m *WorktreeManager) Archive(ctx context.Context, worktreePath string) erro
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(worktreePath, archiveMarkerFile), raw, 0o600)
+	metaPath := m.archiveMetadataPath(canonWT)
+	if err := os.MkdirAll(filepath.Dir(metaPath), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(metaPath, raw, 0o600); err != nil {
+		return err
+	}
+	// Remove metadata written by older Nova versions inside the worktree.
+	_ = os.Remove(filepath.Join(canonWT, archiveMarkerFile))
+	return nil
 }
 
 // Restore clears the archived marker on a managed worktree.
@@ -272,7 +287,12 @@ func (m *WorktreeManager) Restore(ctx context.Context, worktreePath string) erro
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	err := os.Remove(filepath.Join(worktreePath, archiveMarkerFile))
+	canonWT := canonicalPath(worktreePath)
+	err := os.Remove(m.archiveMetadataPath(canonWT))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	err = os.Remove(filepath.Join(canonWT, archiveMarkerFile))
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -298,7 +318,8 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 		}
 	}
 
-	// Remove archive marker so clean worktrees don't appear untracked-dirty.
+	_ = os.Remove(m.archiveMetadataPath(canonWT))
+	// Also remove metadata written inside the worktree by older Nova versions.
 	_ = os.Remove(filepath.Join(canonWT, archiveMarkerFile))
 
 	args := []string{"worktree", "remove"}
@@ -403,10 +424,21 @@ func (m *WorktreeManager) FindCheckouts(ctx context.Context, searchRoots []strin
 	return found, ctx.Err()
 }
 
-func readArchiveTime(worktreePath string) *time.Time {
-	raw, err := os.ReadFile(filepath.Join(worktreePath, archiveMarkerFile))
+func (m *WorktreeManager) archiveMetadataPath(worktreePath string) string {
+	sum := sha256.Sum256([]byte(canonicalPath(worktreePath)))
+	return filepath.Join(m.dataDir, "worktree-archives", hex.EncodeToString(sum[:])+".json")
+}
+
+func (m *WorktreeManager) readArchiveTime(worktreePath string) *time.Time {
+	canonWT := canonicalPath(worktreePath)
+	raw, err := os.ReadFile(m.archiveMetadataPath(canonWT))
 	if err != nil {
-		return nil
+		// Nova used to keep this metadata as an untracked file inside the
+		// worktree. Read it for compatibility, but new archives are external.
+		raw, err = os.ReadFile(filepath.Join(canonWT, archiveMarkerFile))
+		if err != nil {
+			return nil
+		}
 	}
 	var meta archiveMetadata
 	if err := json.Unmarshal(raw, &meta); err != nil || meta.ArchivedAt.IsZero() {

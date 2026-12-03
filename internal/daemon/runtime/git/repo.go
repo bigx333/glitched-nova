@@ -44,7 +44,7 @@ func (r *Runner) CheckoutIdentity(ctx context.Context, dir string) (protocol.Che
 	defaultBranch := r.detectDefaultBranch(ctx, topLevel)
 
 	porcelain, _, _ := r.Run(ctx, topLevel, PriorityInteractive, nil, "status", "--porcelain=v1", "-z")
-	dirty := len(porcelain) > 0
+	dirty := porcelainV1HasChanges(porcelain)
 
 	repoFullName := parseRepoFullName(remoteURL)
 	repoIdentity := r.computeRepoIdentity(ctx, topLevel, commonGitDir, remoteURL)
@@ -124,6 +124,21 @@ func parseRepoFullName(remoteURL string) string {
 		}
 	}
 	return ""
+}
+
+func porcelainV1HasChanges(out []byte) bool {
+	// archiveMarkerFile is internal metadata written by older Nova versions,
+	// not user content that should make the checkout dirty.
+	for _, rec := range bytes.Split(out, []byte{0}) {
+		if len(rec) < 4 {
+			continue
+		}
+		if rec[0] == '?' && rec[1] == '?' && rec[2] == ' ' && string(rec[3:]) == archiveMarkerFile {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // Status returns branch, upstream, ahead/behind, staged/modified/untracked/conflicted
@@ -209,7 +224,10 @@ func (r *Runner) Status(ctx context.Context, dir string) (protocol.GitStatus, er
 				st.Conflicted = append(st.Conflicted, fields[10])
 			}
 		case strings.HasPrefix(rec, "? "):
-			st.Untracked = append(st.Untracked, strings.TrimPrefix(rec, "? "))
+			p := strings.TrimPrefix(rec, "? ")
+			if p != archiveMarkerFile {
+				st.Untracked = append(st.Untracked, p)
+			}
 		}
 	}
 
@@ -410,7 +428,7 @@ func (r *Runner) DiffUncommitted(ctx context.Context, dir, pathFilter string) (p
 	if untrackedOut, _, lsErr := r.Run(ctx, topLevel, PriorityInteractive, nil, lsArgs...); lsErr == nil && len(untrackedOut) > 0 {
 		for _, rec := range bytes.Split(untrackedOut, []byte{0}) {
 			relPath := string(rec)
-			if relPath == "" {
+			if relPath == "" || relPath == archiveMarkerFile {
 				continue
 			}
 			if _, exists := seen[relPath]; exists {

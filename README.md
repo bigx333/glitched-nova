@@ -104,7 +104,7 @@ nova hub list
 go tool mygo vet .
 
 # Full race-enabled unit and integration test suite
-CGO_ENABLED=0 go test -race -count=1 ./...
+CGO_ENABLED=1 go test -race -count=1 ./...
 
 # Cross-compile slim headless Linux novad binary
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w" -o dist/novad-linux-amd64 ./cmd/novad

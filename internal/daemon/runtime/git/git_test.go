@@ -432,6 +432,9 @@ func TestWorktreeLifecycleAndFindCheckouts(t *testing.T) {
 	if err := wm.Archive(ctx, wt.Path); err != nil {
 		t.Fatalf("Archive: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(wt.Path, archiveMarkerFile)); !os.IsNotExist(err) {
+		t.Fatalf("archive metadata must not be written inside the worktree: %v", err)
+	}
 	list, err := wm.List(ctx, repoDir)
 	if err != nil {
 		t.Fatalf("List: %v", err)
@@ -440,13 +443,75 @@ func TestWorktreeLifecycleAndFindCheckouts(t *testing.T) {
 	for _, item := range list {
 		if item.Path == wt.Path && item.ArchivedAt != nil {
 			foundArchived = true
+			if item.Dirty {
+				t.Fatalf("archive marker must not make an otherwise clean worktree dirty: %+v", item)
+			}
 		}
 	}
 	if !foundArchived {
 		t.Fatalf("expected archived worktree in List, got %+v", list)
 	}
+	archivedStatus, err := r.Status(ctx, wt.Path)
+	if err != nil {
+		t.Fatalf("Status archived worktree: %v", err)
+	}
+	if !archivedStatus.Clean || len(archivedStatus.Untracked) != 0 {
+		t.Fatalf("archiving must not affect git status: %+v", archivedStatus)
+	}
+	archivedDiff, err := r.DiffUncommitted(ctx, wt.Path, "")
+	if err != nil {
+		t.Fatalf("DiffUncommitted archived worktree: %v", err)
+	}
+	if len(archivedDiff.Files) != 0 {
+		t.Fatalf("archive marker must not appear in uncommitted diff: %+v", archivedDiff.Files)
+	}
 	if err := wm.Restore(ctx, wt.Path); err != nil {
 		t.Fatalf("Restore: %v", err)
+	}
+
+	// Older Nova versions stored archive metadata as an untracked file inside
+	// the worktree. It remains readable, but is hidden from dirty/status/diff
+	// state and removed by Restore.
+	legacyRaw := []byte(`{"archivedAt":"` + time.Now().UTC().Format(time.RFC3339Nano) + `"}`)
+	if err := os.WriteFile(filepath.Join(wt.Path, archiveMarkerFile), legacyRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacyList, err := wm.List(ctx, repoDir)
+	if err != nil {
+		t.Fatalf("List legacy archive: %v", err)
+	}
+	legacyArchived := false
+	for _, item := range legacyList {
+		if item.Path == wt.Path && item.ArchivedAt != nil && !item.Dirty {
+			legacyArchived = true
+		}
+	}
+	if !legacyArchived {
+		t.Fatalf("expected clean archived worktree from legacy marker, got %+v", legacyList)
+	}
+	legacyStatus, err := r.Status(ctx, wt.Path)
+	if err != nil || !legacyStatus.Clean {
+		t.Fatalf("expected legacy archive marker to stay out of status: %+v err=%v", legacyStatus, err)
+	}
+	legacyDiff, err := r.DiffUncommitted(ctx, wt.Path, "")
+	if err != nil || len(legacyDiff.Files) != 0 {
+		t.Fatalf("expected legacy archive marker to stay out of diff: %+v err=%v", legacyDiff.Files, err)
+	}
+	if err := os.WriteFile(filepath.Join(wt.Path, "user-change.txt"), []byte("dirty\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dirtyStatus, err := r.Status(ctx, wt.Path)
+	if err != nil || dirtyStatus.Clean || len(dirtyStatus.Untracked) != 1 || dirtyStatus.Untracked[0] != "user-change.txt" {
+		t.Fatalf("expected real user change to remain dirty, got %+v err=%v", dirtyStatus, err)
+	}
+	if err := os.Remove(filepath.Join(wt.Path, "user-change.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := wm.Restore(ctx, wt.Path); err != nil {
+		t.Fatalf("Restore legacy archive: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wt.Path, archiveMarkerFile)); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy archive marker removed: %v", err)
 	}
 
 	// FindCheckouts discovers repoDir and worktrees under parent dirs.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,9 @@ import (
 )
 
 func TestDockerLiveBootstrapNovadWithSqlitecore(t *testing.T) {
+	if os.Getenv("NOVA_LIVE_DOCKER_TEST") != "1" {
+		t.Skip("set NOVA_LIVE_DOCKER_TEST=1 to run live Docker integration test")
+	}
 	adapter := NewDockerAdapter()
 
 	probeCtx, probeCancel := context.WithTimeout(context.Background(), 2*time.Second)
