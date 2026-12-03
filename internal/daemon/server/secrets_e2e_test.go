@@ -263,7 +263,7 @@ func TestSecrets_ZeroExposureEndToEnd(t *testing.T) {
 		t.Fatalf("dismiss non-ignored request: %v", err)
 	}
 
-	// 2. Full nova_request_credentials -> RequestKindEnvRequest -> RequestResolve flow
+	// 2. Full request_credentials -> RequestKindEnvRequest -> RequestResolve flow
 	//    with git-ignored .env.local.
 	resolveErrCh := make(chan error, 1)
 	var resolvedReq protocol.RuntimeRequest
@@ -312,7 +312,7 @@ func TestSecrets_ZeroExposureEndToEnd(t *testing.T) {
 		ThreadID:  parent.ID,
 		ProjectID: proj.ID,
 		Client:    agentClient,
-	}, "nova_request_credentials", map[string]any{
+	}, "request_credentials", map[string]any{
 		"reason": "Need OpenAI key and database URL for verification.",
 		"fields": []map[string]any{
 			{"name": "OPENAI_API_KEY", "label": "OpenAI API key", "url": "https://platform.openai.com/api-keys"},
@@ -325,7 +325,7 @@ func TestSecrets_ZeroExposureEndToEnd(t *testing.T) {
 		t.Fatalf("RequestResolve failed: %v", err)
 	}
 	if mcpErr {
-		t.Fatalf("nova_request_credentials returned tool error: %s", mcpText)
+		t.Fatalf("request_credentials returned tool error: %s", mcpText)
 	}
 
 	// Verify MCP response & resolved RPC response contain ZERO raw secret values.
@@ -471,13 +471,13 @@ func TestSecrets_ZeroExposureEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 4. Child thread calling nova_request_credentials must be refused.
+	// 4. Child thread calling request_credentials must be refused.
 	_, childText, childIsErr := callStdioMCPTool(t, ctx, mcp.Config{
 		DataDir:   dataDir,
 		ThreadID:  child.ID,
 		ProjectID: proj.ID,
 		Client:    agentClient,
-	}, "nova_request_credentials", map[string]any{
+	}, "request_credentials", map[string]any{
 		"reason": "Child requesting credentials",
 		"fields": []map[string]any{{"name": "OPENAI_API_KEY"}},
 	})

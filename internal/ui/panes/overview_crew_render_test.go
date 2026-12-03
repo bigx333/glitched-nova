@@ -1,0 +1,229 @@
+package panes_test
+
+import (
+	"context"
+	"errors"
+	"image"
+	"image/png"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+// crewBackend serves captain.crew.list with crew that the desktop thread cache
+// never holds (kind=subagent), mirroring the real hub behaviour.
+type crewBackend struct {
+	state.BaseBackend
+	mu      sync.Mutex
+	crew    []protocol.Thread
+	crewErr error
+	block   chan struct{}
+	calls   int
+}
+
+func (b *crewBackend) Call(_ context.Context, method string, _ any, result any) error {
+	b.mu.Lock()
+	block := b.block
+	b.mu.Unlock()
+	if block != nil {
+		<-block
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch method {
+	case protocol.MethodThreadChildren:
+		return nil
+	case protocol.MethodCaptainCrewList:
+		b.calls++
+		if b.crewErr != nil {
+			return b.crewErr
+		}
+		if res, ok := result.(*protocol.ThreadListResult); ok {
+			res.Threads = append([]protocol.Thread(nil), b.crew...)
+			res.Total = len(b.crew)
+		}
+		return nil
+	default:
+		return state.ErrBackendUnavailable
+	}
+}
+
+func crewCaptainState(be state.Backend) (*state.AppState, string) {
+	st := state.NewAppState(be)
+	tid := "thr_cap"
+	st.Projects = []protocol.Project{{ID: "proj-1", Name: "Client Portal", RootPath: "/tmp/client-portal"}}
+	st.Threads = []protocol.Thread{{
+		ID:          tid,
+		Kind:        protocol.ThreadKindCaptain,
+		ProjectID:   "proj-1",
+		Title:       "Client Portal",
+		Branch:      "glitched-nova/Client-Portal",
+		ModelID:     "claude-opus-5-5",
+		Status:      protocol.ThreadStatusIdle,
+		CaptainMeta: &protocol.CaptainMeta{Alias: "Client Portal", CrewIDs: []string{"thr_7d8674b9"}},
+	}}
+	return st, tid
+}
+
+func pump(tt *ui.Tester, until func() bool) {
+	for i := 0; i < 100; i++ {
+		tt.Frame()
+		if until() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func saveProof(t *testing.T, name string, img *image.RGBA) {
+	t.Helper()
+	dir := os.Getenv("NOVA_PROOF_DIR")
+	if dir == "" {
+		return
+	}
+	f, err := os.Create(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatalf("create %s: %v", name, err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, img); err != nil {
+		t.Fatalf("encode %s: %v", name, err)
+	}
+}
+
+func crewView(mgr *panes.Manager, st *state.AppState, tid string) func(c *ui.Context) {
+	tab := state.PaneTab{ID: "tab-ov", Kind: state.PaneOverview, Title: "Overview", Closable: true}
+	return func(c *ui.Context) {
+		theme.ApplyTheme(c, true, ui.Color{})
+		mgr.RenderPane(c, st, tid, tab, "side", true)
+	}
+}
+
+func TestOverviewShowsSubagentCrewLive(t *testing.T) {
+	be := &crewBackend{
+		block: make(chan struct{}),
+		crew: []protocol.Thread{{
+			ID: "thr_7d8674b9", Kind: protocol.ThreadKindSubagent, CaptainID: "thr_cap", ParentThreadID: "thr_cap",
+			Title: "OK-215: fix deferred minors (no push)", Status: protocol.ThreadStatusWorking,
+		}},
+	}
+	st, tid := crewCaptainState(be)
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	tt := ui.NewTester(crewView(mgr, st, tid), 720, 640)
+	tt.SetDark(true)
+	tt.Frame()
+
+	// 1. Loading: the Captain reports crew but the roster isn't back yet → no "0"/empty copy.
+	if !tt.HasText("Loading crew…") || tt.HasText("No crew threads assigned to this Captain yet.") {
+		t.Fatalf("expected loading state; texts=%q", tt.Texts())
+	}
+	saveProof(t, "01-loading.png", tt.Image())
+
+	// 2. Roster arrives: subagent crew (absent from st.Threads) is listed as working.
+	close(be.block)
+	be.mu.Lock()
+	be.block = nil
+	be.mu.Unlock()
+	pump(tt, func() bool { return tt.HasText("OK-215: fix deferred minors (no push)") })
+	for _, want := range []string{"OK-215: fix deferred minors (no push)", "1 working", "working"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q; texts=%q", want, tt.Texts())
+		}
+	}
+	saveProof(t, "02-crew-working.png", tt.Image())
+
+	// 3. Live update: hub reports a thread change (ThreadsSeq bump) → status refreshes.
+	be.mu.Lock()
+	be.crew[0].Status = protocol.ThreadStatusIdle
+	be.mu.Unlock()
+	st.ThreadsSeq++
+	pump(tt, func() bool { return !tt.HasText("1 working") })
+	// The "working" status badge only exists on the crew row (Captain is idle).
+	if tt.HasText("1 working") || tt.HasText("working") {
+		t.Fatalf("expected crew to refresh to idle; texts=%q", tt.Texts())
+	}
+	saveProof(t, "03-crew-idle-after-refresh.png", tt.Image())
+
+	// 4. A later failed refresh is surfaced alongside the stale row, with Retry.
+	be.mu.Lock()
+	be.crewErr = errors.New("hub unreachable")
+	be.mu.Unlock()
+	st.ThreadsSeq++
+	pump(tt, func() bool { return tt.HasText("Couldn't load crew: hub unreachable") })
+	if !tt.HasText("Couldn't load crew: hub unreachable") || !tt.HasText("OK-215: fix deferred minors (no push)") {
+		t.Fatalf("expected error shown with stale row; texts=%q", tt.Texts())
+	}
+	saveProof(t, "05-error-after-success.png", tt.Image())
+	be.mu.Lock()
+	be.crewErr = nil
+	be.mu.Unlock()
+	if err := tt.Click("Retry"); err != nil {
+		t.Fatalf("click retry: %v", err)
+	}
+	pump(tt, func() bool { return !tt.HasText("Couldn't load crew: hub unreachable") })
+	if tt.HasText("Couldn't load crew: hub unreachable") {
+		t.Fatalf("expected retry to clear error; texts=%q", tt.Texts())
+	}
+
+	// Clicking the crew row opens it as a task pane.
+	if err := tt.Click("OK-215: fix deferred minors (no push)"); err != nil {
+		t.Fatalf("click crew: %v", err)
+	}
+	leaf := st.LayoutForThread(tid).Root.FindNode("side")
+	if leaf == nil || leaf.ActiveTab() == nil || leaf.ActiveTab().ResourceID != "thr_7d8674b9" {
+		t.Fatalf("expected crew pane opened, got %+v", leaf)
+	}
+}
+
+func TestOverviewCrewErrorState(t *testing.T) {
+	be := &crewBackend{crewErr: errors.New("hub unreachable")}
+	st, tid := crewCaptainState(be)
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	tt := ui.NewTester(crewView(mgr, st, tid), 720, 640)
+	tt.SetDark(true)
+	pump(tt, func() bool { return tt.HasText("Couldn't load crew: hub unreachable") })
+	if !tt.HasText("Couldn't load crew: hub unreachable") || tt.HasText("No crew threads assigned to this Captain yet.") {
+		t.Fatalf("expected error state; texts=%q", tt.Texts())
+	}
+	saveProof(t, "04-error.png", tt.Image())
+}
+
+func TestOverviewMixedCrewShowsLoadingUntilRosterArrives(t *testing.T) {
+	be := &crewBackend{
+		block: make(chan struct{}),
+		crew: []protocol.Thread{
+			{ID: "thr_plain", CaptainID: "thr_cap", Title: "Docs polish", Status: protocol.ThreadStatusIdle},
+			{ID: "thr_7d8674b9", Kind: protocol.ThreadKindSubagent, CaptainID: "thr_cap", Title: "OK-215 crew", Status: protocol.ThreadStatusWorking},
+		},
+	}
+	st, tid := crewCaptainState(be)
+	st.Threads[0].CaptainMeta.CrewIDs = []string{"thr_plain", "thr_7d8674b9"}
+	st.Threads = append(st.Threads, protocol.Thread{ID: "thr_plain", CaptainID: tid, Title: "Docs polish", Status: protocol.ThreadStatusIdle})
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	tt := ui.NewTester(crewView(mgr, st, tid), 720, 640)
+	tt.SetDark(true)
+	tt.Frame()
+	if !tt.HasText("Docs polish") || !tt.HasText("Loading crew…") || tt.HasText("1") {
+		t.Fatalf("expected cached row + loading, no partial count; texts=%q", tt.Texts())
+	}
+	close(be.block)
+	be.mu.Lock()
+	be.block = nil
+	be.mu.Unlock()
+	pump(tt, func() bool { return tt.HasText("OK-215 crew") })
+	if !tt.HasText("2") || tt.HasText("Loading crew…") {
+		t.Fatalf("expected full roster of 2; texts=%q", tt.Texts())
+	}
+}

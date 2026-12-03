@@ -609,7 +609,11 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 	// Index turn items by MessageID and RunID so tool clusters attach next to their turn.
 	byMsg := make(map[string][]protocol.TurnItem)
 	byRun := make(map[string][]protocol.TurnItem)
-	var orphanItems []protocol.TurnItem
+	// unlinkedItems carry no MessageID or RunID (e.g. a crew notification
+	// queued while the thread was busy). danglingItems point at a message or
+	// run that isn't loaded: history beyond the loaded page, or a live run
+	// whose assistant message hasn't arrived yet.
+	var unlinkedItems, danglingItems []protocol.TurnItem
 
 	msgIDSet := make(map[string]bool, len(msgs))
 	runLastMsg := make(map[string]string)
@@ -626,8 +630,10 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 			byMsg[it.MessageID] = append(byMsg[it.MessageID], it)
 		case it.RunID != "" && runLastMsg[it.RunID] != "":
 			byRun[runLastMsg[it.RunID]] = append(byRun[runLastMsg[it.RunID]], it)
+		case it.MessageID == "" && it.RunID == "":
+			unlinkedItems = append(unlinkedItems, it)
 		default:
-			orphanItems = append(orphanItems, it)
+			danglingItems = append(danglingItems, it)
 		}
 	}
 
@@ -738,11 +744,38 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 		}
 	}
 
+	// Unlinked items go where they happened in time, not after every message,
+	// so they don't pin themselves to the bottom of the chat. Items without a
+	// timestamp keep the old place at the end, as do dangling items: placing
+	// those by time would surface paginated-out history above the loaded chat.
+	slices.SortStableFunc(unlinkedItems, func(a, b protocol.TurnItem) int {
+		switch {
+		case a.CreatedAt.IsZero() && b.CreatedAt.IsZero():
+			return 0
+		case a.CreatedAt.IsZero():
+			return 1
+		case b.CreatedAt.IsZero():
+			return -1
+		}
+		return a.CreatedAt.Compare(b.CreatedAt)
+	})
+	nextOrphan := 0
+	placeOrphansBefore := func(m protocol.Message) {
+		start := nextOrphan
+		for nextOrphan < len(unlinkedItems) && !unlinkedItems[nextOrphan].CreatedAt.IsZero() && unlinkedItems[nextOrphan].CreatedAt.Before(m.CreatedAt) {
+			nextOrphan++
+		}
+		if nextOrphan > start {
+			appendItemsEntries("orphan-"+m.ID, unlinkedItems[start:nextOrphan])
+		}
+	}
+
 	hasStreamingAssistant := false
 	for i, m := range msgs {
 		if m.Role == protocol.RoleAssistant && m.Status == "streaming" {
 			hasStreamingAssistant = true
 		}
+		placeOrphansBefore(m)
 
 		// Attach tool items belonging to this assistant turn right before the response text.
 		attached := append(slices.Clone(byMsg[m.ID]), byRun[m.ID]...)
@@ -802,8 +835,8 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 		}
 	}
 
-	if len(orphanItems) > 0 {
-		appendItemsEntries("orphan", orphanItems)
+	if tail := slices.Concat(unlinkedItems[nextOrphan:], danglingItems); len(tail) > 0 {
+		appendItemsEntries("orphan", tail)
 	}
 
 	// Render the live Setup Progress Card right below the initial prompt while
@@ -2397,7 +2430,7 @@ func renderNotificationCard(
 }
 
 // renderHTMLVisualCard renders an inline Interactive HTML Visual Card for
-// nova_html_render tool items whose "Open Visual" button opens the artifact
+// html_render tool items whose "Open Visual" button opens the artifact
 // inside the thread's PanePreview (sysweb WebView) rather than embedding a
 // WebView inside the virtualized ui.List.
 func renderHTMLVisualCard(

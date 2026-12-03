@@ -649,7 +649,14 @@ func renderMessageQueue(c *ui.Context, st *state.AppState, threadID string) ui.E
 	if st == nil || threadID == "" {
 		return ui.Element{}
 	}
-	queued := st.QueuedMessages[threadID]
+	rawQueued := st.QueuedMessages[threadID]
+	queued := make([]protocol.QueuedMessage, 0, len(rawQueued))
+	for _, qm := range rawQueued {
+		if strings.EqualFold(strings.TrimSpace(qm.Mode), protocol.QueuedMessageModeNotification) {
+			continue
+		}
+		queued = append(queued, qm)
+	}
 	if len(queued) == 0 {
 		return ui.Element{}
 	}

@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,7 +31,7 @@ func (s *Server) registerOrchestrationTools() {
 	}, "label")
 
 	s.registerTool(
-		"nova_clarify_questions",
+		"clarify_questions",
 		"Post a persistent Devin-style 'Needs you' decision card for the user. Defaults to non-blocking (blocking: false): returns immediately so you can end your turn and auto-wake when the user confirms. Set blocking: true only to poll synchronously mid-turn.",
 		objSchema(map[string]any{
 			"title":       strSchema("Short card title stating what you need from the user (e.g. 'Approve migration plan'). Defaults to 'Clarification needed'."),
@@ -71,7 +72,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_message_agent",
+		"message_agent",
 		"Send a message to another agent thread, or omit 'to' to report status upward to this thread's parent/Captain.",
 		objSchema(map[string]any{
 			"to":       strSchema("Target thread ID or code. Omit to report upward to this thread's parent or Captain."),
@@ -85,7 +86,7 @@ func (s *Server) registerOrchestrationTools() {
 
 	// --- Captain Management ---
 	s.registerTool(
-		"nova_captain_create",
+		"captain_create",
 		"Create a new persistent Captain thread attached to a project to coordinate a Crew of worker threads.",
 		objSchema(map[string]any{
 			"name":         strSchema("Captain display name / title."),
@@ -108,7 +109,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_captain_list",
+		"captain_list",
 		"List all Captains in Nova, optionally filtered by a search query.",
 		objSchema(map[string]any{
 			"search": strSchema("Optional substring filter over Captain name, alias, description, or code."),
@@ -118,7 +119,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_captain_status",
+		"captain_status",
 		"Inspect fleet health, crew counts by status, crew roster (with clickable `link` URLs for Markdown `[Title](nova://thread/<thread_id>)` references), and token usage for a Captain (defaults to 'this').",
 		objSchema(map[string]any{
 			"captain": strSchema("Captain thread ID, code, alias, name, or 'this'. Defaults to 'this'."),
@@ -127,7 +128,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_crew_remove",
+		"crew_remove",
 		"Detach one or more crew threads from the current Captain's crew.",
 		objSchema(map[string]any{
 			"thread_id":  strSchema("Single crew thread ID to detach."),
@@ -141,14 +142,14 @@ func (s *Server) registerOrchestrationTools() {
 
 	// --- Subagent Lifecycle ---
 	s.registerTool(
-		"nova_subagent_list",
+		"subagent_list",
 		"List direct child subagent threads spawned under the current thread.",
 		objSchema(map[string]any{}),
 		s.handleSubagentList,
 	)
 
 	s.registerTool(
-		"nova_subagent_create",
+		"subagent_create",
 		"Spawn a child subagent thread under the current thread and optionally start it immediately with a prompt.",
 		objSchema(map[string]any{
 			"title":           strSchema("Title for the subagent thread."),
@@ -174,7 +175,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_subagent_stop",
+		"subagent_stop",
 		"Stop one, selected, or all direct child subagent threads of the current thread.",
 		objSchema(map[string]any{
 			"thread_id":  strSchema("Single child subagent thread ID to stop."),
@@ -189,7 +190,7 @@ func (s *Server) registerOrchestrationTools() {
 
 	// --- Thread Management ---
 	s.registerTool(
-		"nova_thread_list",
+		"thread_list",
 		"List Nova threads with optional host, project, captain, kind, status, or search filters. Each thread includes a clickable `link` (`nova://thread/<thread_id>`) for Markdown `[Title](nova://thread/<thread_id>)` references.",
 		objSchema(map[string]any{
 			"host_id":           strSchema("Optional host ID filter (e.g. 'local', a machine host ID, or a sandbox host ID)."),
@@ -213,7 +214,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_thread_get",
+		"thread_get",
 		"Read metadata (and optionally recent messages) for a thread. Defaults to the current thread ('this').",
 		objSchema(map[string]any{
 			"thread_id":        strSchema("Thread ID or 'this'. Defaults to the current thread."),
@@ -227,7 +228,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_thread_rename",
+		"thread_rename",
 		"Rename a thread (defaults to the current thread 'this') and mark its title as custom.",
 		objSchema(map[string]any{
 			"thread_id": strSchema("Thread ID or 'this'. Defaults to the current thread."),
@@ -238,7 +239,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_thread_archive",
+		"thread_archive",
 		"Archive (or unarchive) a thread. Defaults to archiving the current thread ('this').",
 		objSchema(map[string]any{
 			"thread_id": strSchema("Thread ID or 'this'. Defaults to the current thread."),
@@ -250,7 +251,7 @@ func (s *Server) registerOrchestrationTools() {
 
 	// --- Async Wait ---
 	s.registerTool(
-		"nova_wait",
+		"wait",
 		"Wait for specified thread(s) to settle or need attention (return_when: 'any' | 'all'), or sleep for duration_seconds.",
 		objSchema(map[string]any{
 			"thread_ids":       strArraySchema("Thread IDs to wait on. Omit with duration_seconds for a timed wait."),
@@ -266,7 +267,7 @@ func (s *Server) registerOrchestrationTools() {
 
 	// --- Pull Requests ---
 	s.registerTool(
-		"nova_pr_list",
+		"pr_list",
 		"List GitHub pull requests for the current project or repository.",
 		objSchema(map[string]any{
 			"project_id": strSchema("Project ID filter. Defaults to the current project."),
@@ -281,7 +282,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_pr_overview",
+		"pr_overview",
 		"Read pull request overview, metadata, review decision, and diff stats by PR number.",
 		objSchema(map[string]any{
 			"number":         intMinSchema("Pull request number.", 1),
@@ -295,7 +296,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_pr_checks",
+		"pr_checks",
 		"List CI checks for a pull request along with an aggregate verdict (green, failed, running, none, no_pass).",
 		objSchema(map[string]any{
 			"number":         intMinSchema("Pull request number.", 1),
@@ -309,7 +310,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_pr_comments",
+		"pr_comments",
 		"List issue and inline review comments on a pull request.",
 		objSchema(map[string]any{
 			"number":         intMinSchema("Pull request number.", 1),
@@ -323,7 +324,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_pr_comment",
+		"pr_comment",
 		"Post a top-level or inline review comment on a pull request.",
 		objSchema(map[string]any{
 			"number":    intMinSchema("Pull request number.", 1),
@@ -339,7 +340,7 @@ func (s *Server) registerOrchestrationTools() {
 
 	// --- Automations ---
 	s.registerTool(
-		"nova_automation_list",
+		"automation_list",
 		"List configured Nova automations for the current project or globally.",
 		objSchema(map[string]any{
 			"project_id": strSchema("Project ID filter. Defaults to the current project."),
@@ -349,7 +350,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_automation_create",
+		"automation_create",
 		"Propose/create a scheduled or manual Nova automation. Defaults to enabled=false so a human can review and enable it.",
 		objSchema(map[string]any{
 			"name":        strSchema("Automation display name."),
@@ -371,7 +372,28 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_automation_trigger",
+		"automation_update",
+		"Edit an existing Nova automation by ID. Only the fields you pass change; omitted fields keep their current values. Set enabled=false to pause it.",
+		objSchema(map[string]any{
+			"id":          strSchema("Automation ID to update."),
+			"name":        strSchema("New display name."),
+			"description": strSchema("New short description."),
+			"prompt":      strSchema("New task prompt executed when the automation runs."),
+			"cron_expr":   strSchema("New 5-field cron schedule (e.g. '0 9 * * 1'). Empty string clears the schedule (manual only)."),
+			"cronExpr":    strSchema("Alias for cron_expr."),
+			"timezone":    strSchema("New IANA timezone (e.g. 'UTC', 'America/Los_Angeles')."),
+			"enabled":     boolSchema("Enable or pause the automation."),
+			"provider_id": strSchema("New provider ID override."),
+			"providerId":  strSchema("Alias for provider_id."),
+			"model_id":    strSchema("New model ID override."),
+			"modelId":     strSchema("Alias for model_id."),
+			"effort":      strSchema("New reasoning effort override."),
+		}, "id"),
+		s.handleAutomationUpdate,
+	)
+
+	s.registerTool(
+		"automation_trigger",
 		"Manually trigger an existing Nova automation by ID.",
 		objSchema(map[string]any{
 			"id": strSchema("Automation ID to trigger."),
@@ -381,7 +403,7 @@ func (s *Server) registerOrchestrationTools() {
 
 	// --- Memory Supersede ---
 	s.registerTool(
-		"nova_memory_supersede",
+		"memory_supersede",
 		"Mark an existing memory topic as superseded by a permanent rules/docs file and optionally retire (soft-forget) it.",
 		objSchema(map[string]any{
 			"id":            strSchema("Memory topic ID to supersede."),
@@ -589,7 +611,7 @@ func (s *Server) handleClarifyQuestions(ctx context.Context, raw json.RawMessage
 		Kind:        protocol.RequestKindClarify,
 		Title:       title,
 		Description: description,
-		ToolName:    "nova_clarify_questions",
+		ToolName:    "clarify_questions",
 		Questions:   questions,
 	})
 	if err != nil {
@@ -1856,6 +1878,68 @@ func (s *Server) handleAutomationCreate(ctx context.Context, raw json.RawMessage
 		ModelID:     firstNonEmptyStr(args.ModelSnake, args.ModelCamel),
 		Effort:      protocol.ReasoningEffort(strings.TrimSpace(args.Effort)),
 	})
+}
+
+func (s *Server) handleAutomationUpdate(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		ID          string  `json:"id"`
+		Name        *string `json:"name"`
+		Description *string `json:"description"`
+		Prompt      *string `json:"prompt"`
+		CronSnake   *string `json:"cron_expr"`
+		CronCamel   *string `json:"cronExpr"`
+		Timezone    *string `json:"timezone"`
+		Enabled     *bool   `json:"enabled"`
+		ProvSnake   *string `json:"provider_id"`
+		ProvCamel   *string `json:"providerId"`
+		ModelSnake  *string `json:"model_id"`
+		ModelCamel  *string `json:"modelId"`
+		Effort      *string `json:"effort"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(args.ID)
+	if id == "" {
+		return nil, errInvalidArgs("id is required")
+	}
+	if args.Name != nil && strings.TrimSpace(*args.Name) == "" {
+		return nil, errInvalidArgs("name cannot be empty")
+	}
+	if args.Prompt != nil && strings.TrimSpace(*args.Prompt) == "" {
+		return nil, errInvalidArgs("prompt cannot be empty")
+	}
+	p := protocol.AutomationUpdateParams{
+		ID:          id,
+		Name:        trimmedPtr(args.Name),
+		Description: trimmedPtr(args.Description),
+		Prompt:      trimmedPtr(args.Prompt),
+		CronExpr:    trimmedPtr(cmp.Or(args.CronSnake, args.CronCamel)),
+		Timezone:    trimmedPtr(args.Timezone),
+		Enabled:     args.Enabled,
+		ProviderID:  trimmedPtr(cmp.Or(args.ProvSnake, args.ProvCamel)),
+		ModelID:     trimmedPtr(cmp.Or(args.ModelSnake, args.ModelCamel)),
+	}
+	if args.Effort != nil {
+		e := protocol.ReasoningEffort(strings.TrimSpace(*args.Effort))
+		p.Effort = &e
+	}
+	if p == (protocol.AutomationUpdateParams{ID: id}) {
+		return nil, errInvalidArgs("pass at least one field to update")
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	return s.client.AutomationUpdate(ctx, p)
+}
+
+// trimmedPtr returns a pointer to the trimmed value, or nil when v is nil.
+func trimmedPtr(v *string) *string {
+	if v == nil {
+		return nil
+	}
+	t := strings.TrimSpace(*v)
+	return &t
 }
 
 func (s *Server) handleAutomationTrigger(ctx context.Context, raw json.RawMessage) (any, error) {

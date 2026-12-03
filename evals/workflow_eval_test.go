@@ -260,7 +260,7 @@ func selectClarifyOptionValue(req protocol.RuntimeRequest, targetLabel string) m
 }
 
 // TestEval_ClarifyNeedsYouAndConfirmWake verifies that a live provider can call
-// non-blocking nova_clarify_questions, leave a persistent pending RequestKindClarify
+// non-blocking clarify_questions, leave a persistent pending RequestKindClarify
 // card after the turn settles, and wake automatically when resolved with confirm.
 func TestEval_ClarifyNeedsYouAndConfirmWake(t *testing.T) {
 	env := startEvalEnv(t)
@@ -296,7 +296,7 @@ func TestEval_ClarifyNeedsYouAndConfirmWake(t *testing.T) {
 		_, _ = env.Client.ThreadStop(stopCtx, protocol.ThreadStopParams{ThreadID: thread.ID, Teardown: true})
 	})
 
-	turn1Prompt := `You MUST call the nova_clarify_questions MCP tool right now (using default non-blocking mode; do NOT set blocking=true) to ask the user to choose between option "Alpha" and option "Beta" before proceeding. Do not modify any files. Immediately finish your turn after calling nova_clarify_questions and wait for the user's choice.`
+	turn1Prompt := `You MUST call the clarify_questions MCP tool right now (using default non-blocking mode; do NOT set blocking=true) to ask the user to choose between option "Alpha" and option "Beta" before proceeding. Do not modify any files. Immediately finish your turn after calling clarify_questions and wait for the user's choice.`
 	sendCtx, sendCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	sendRes, err := env.Client.MessageSend(sendCtx, protocol.MessageSendParams{
 		ThreadID:       thread.ID,

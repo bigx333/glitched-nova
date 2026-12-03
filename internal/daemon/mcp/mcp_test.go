@@ -312,13 +312,13 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 	}
 
 	expectedEagerTools := []string{
-		"nova_tool_search",
-		"nova_tool_call",
-		"nova_todos_set",
-		"nova_clarify_questions",
-		"nova_request_credentials",
-		"nova_thread_read_item",
-		"nova_html_render",
+		"tool_search",
+		"tool_call",
+		"todos_set",
+		"clarify_questions",
+		"request_credentials",
+		"thread_read_item",
+		"html_render",
 	}
 	gotEagerNames := make([]string, 0, len(listResult.Tools))
 	for _, tool := range listResult.Tools {
@@ -356,66 +356,67 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 	}
 
 	expectedTools := []string{
-		"nova_tool_search",
-		"nova_tool_call",
-		"nova_memory_list",
-		"nova_memory_get",
-		"nova_memory_save",
-		"nova_memory_forget",
-		"nova_issue_list",
-		"nova_issue_create",
-		"nova_issue_update",
-		"nova_issue_comment",
-		"nova_drive_volumes",
-		"nova_drive_create_volume",
-		"nova_drive_tree",
-		"nova_drive_read",
-		"nova_drive_write",
-		"nova_todos_get",
-		"nova_todos_set",
-		"nova_crew_list",
-		"nova_crew_spawn",
-		"nova_crew_message",
-		"nova_crew_read",
-		"nova_crew_wait",
-		"nova_crew_stop",
-		"nova_ports_list",
-		"nova_skills_list",
-		"nova_clarify_questions",
-		"nova_message_agent",
-		"nova_captain_create",
-		"nova_captain_list",
-		"nova_captain_status",
-		"nova_crew_remove",
-		"nova_subagent_list",
-		"nova_subagent_create",
-		"nova_subagent_stop",
-		"nova_thread_list",
-		"nova_thread_get",
-		"nova_thread_rename",
-		"nova_thread_archive",
-		"nova_wait",
-		"nova_pr_list",
-		"nova_pr_overview",
-		"nova_pr_checks",
-		"nova_pr_comments",
-		"nova_pr_comment",
-		"nova_automation_list",
-		"nova_automation_create",
-		"nova_automation_trigger",
-		"nova_memory_supersede",
-		"nova_host_list",
-		"nova_sandbox_providers",
-		"nova_sandbox_list",
-		"nova_sandbox_create",
-		"nova_sandbox_start",
-		"nova_sandbox_stop",
-		"nova_request_credentials",
-		"nova_thread_read_item",
-		"nova_html_render",
+		"tool_search",
+		"tool_call",
+		"memory_list",
+		"memory_get",
+		"memory_save",
+		"memory_forget",
+		"issue_list",
+		"issue_create",
+		"issue_update",
+		"issue_comment",
+		"drive_volumes",
+		"drive_create_volume",
+		"drive_tree",
+		"drive_read",
+		"drive_write",
+		"todos_get",
+		"todos_set",
+		"crew_list",
+		"crew_spawn",
+		"crew_message",
+		"crew_read",
+		"crew_wait",
+		"crew_stop",
+		"ports_list",
+		"skills_list",
+		"clarify_questions",
+		"message_agent",
+		"captain_create",
+		"captain_list",
+		"captain_status",
+		"crew_remove",
+		"subagent_list",
+		"subagent_create",
+		"subagent_stop",
+		"thread_list",
+		"thread_get",
+		"thread_rename",
+		"thread_archive",
+		"wait",
+		"pr_list",
+		"pr_overview",
+		"pr_checks",
+		"pr_comments",
+		"pr_comment",
+		"automation_list",
+		"automation_create",
+		"automation_update",
+		"automation_trigger",
+		"memory_supersede",
+		"host_list",
+		"sandbox_providers",
+		"sandbox_list",
+		"sandbox_create",
+		"sandbox_start",
+		"sandbox_stop",
+		"request_credentials",
+		"thread_read_item",
+		"html_render",
 	}
-	if len(expectedTools) != 57 {
-		t.Fatalf("expectedTools count = %d, want 57", len(expectedTools))
+	if len(expectedTools) != 58 {
+		t.Fatalf("expectedTools count = %d, want 58", len(expectedTools))
 	}
 	gotNames := make([]string, 0, len(allListResult.Tools))
 	for _, tool := range allListResult.Tools {
@@ -459,7 +460,7 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 	}
 
 	nonObjArgsResp := h.call("tools/call", map[string]any{
-		"name":      "nova_memory_list",
+		"name":      "memory_list",
 		"arguments": []string{"not", "an", "object"},
 	})
 	if nonObjArgsResp.Error == nil || nonObjArgsResp.Error.Code != mcp.JSONRPCInvalidParams {
@@ -470,54 +471,57 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		name string
 		args map[string]any
 	}{
-		{"nova_memory_get", map[string]any{}},
-		{"nova_memory_save", map[string]any{"title": "only title"}},
-		{"nova_memory_list", map[string]any{"scope": "bogus"}},
-		{"nova_issue_create", map[string]any{"description": "no title"}},
-		{"nova_issue_create", map[string]any{"title": "bad prio", "priority": 9}},
-		{"nova_issue_comment", map[string]any{"issueId": "iss_1"}},
-		{"nova_drive_write", map[string]any{"volumeId": "vol_1", "path": "a.txt"}},
-		{"nova_todos_set", map[string]any{}},
-		{"nova_todos_set", map[string]any{"todos": []map[string]any{{"title": "x", "status": "bogus"}}}},
-		{"nova_crew_spawn", map[string]any{}},
-		{"nova_crew_spawn", map[string]any{"title": "x", "kind": "captain"}},
-		{"nova_crew_message", map[string]any{}},
-		{"nova_crew_message", map[string]any{"thread_id": "thr_1"}},
-		{"nova_crew_message", map[string]any{"thread_id": "thr_1", "text": "hi", "delivery": "invalid"}},
-		{"nova_crew_read", map[string]any{}},
-		{"nova_crew_read", map[string]any{"thread_id": "thr_1", "limit": 999}},
-		{"nova_crew_wait", map[string]any{"timeout_seconds": 9999}},
-		{"nova_crew_stop", map[string]any{}},
-		{"nova_clarify_questions", map[string]any{"questions": []any{}}},
-		{"nova_message_agent", map[string]any{"state": "invalid", "message": "hi"}},
-		{"nova_captain_create", map[string]any{}},
-		{"nova_crew_remove", map[string]any{}},
-		{"nova_subagent_stop", map[string]any{}},
-		{"nova_thread_rename", map[string]any{}},
-		{"nova_wait", map[string]any{}},
-		{"nova_pr_overview", map[string]any{"number": 0}},
-		{"nova_automation_create", map[string]any{"name": "only name"}},
-		{"nova_memory_supersede", map[string]any{"id": "mem_1"}},
-		{"nova_host_list", map[string]any{"kind": "bogus"}},
-		{"nova_sandbox_list", map[string]any{"provider_id": "bogus"}},
-		{"nova_sandbox_create", map[string]any{}},
-		{"nova_sandbox_create", map[string]any{"provider_id": "bogus"}},
-		{"nova_sandbox_start", map[string]any{}},
-		{"nova_sandbox_start", map[string]any{"sandbox_id": "sbx_1", "provider_id": "bogus"}},
-		{"nova_sandbox_stop", map[string]any{}},
-		{"nova_sandbox_stop", map[string]any{"sandbox_id": "sbx_1", "provider_id": "bogus"}},
-		{"nova_request_credentials", map[string]any{}},
-		{"nova_request_credentials", map[string]any{"reason": "Need key", "fields": []any{}}},
-		{"nova_request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "1BAD"}}}},
-		{"nova_request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "BAD-NAME"}}}},
-		{"nova_request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "ENV"}}}},
-		{"nova_request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "env"}}}},
-		{"nova_request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "claude.env"}}}},
-		{"nova_request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "API_KEY"}, {"name": "api_key"}}}},
-		{"nova_request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "API_KEY", "url": "http://insecure.example.com"}}}},
-		{"nova_request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "API_KEY"}}, "scope": "workspace"}},
-		{"nova_request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "API_KEY"}}, "env_file": "../escape.env"}},
-		{"nova_request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "API_KEY"}}, "timeout_seconds": 9999}},
+		{"memory_get", map[string]any{}},
+		{"memory_save", map[string]any{"title": "only title"}},
+		{"memory_list", map[string]any{"scope": "bogus"}},
+		{"issue_create", map[string]any{"description": "no title"}},
+		{"issue_create", map[string]any{"title": "bad prio", "priority": 9}},
+		{"issue_comment", map[string]any{"issueId": "iss_1"}},
+		{"drive_write", map[string]any{"volumeId": "vol_1", "path": "a.txt"}},
+		{"todos_set", map[string]any{}},
+		{"todos_set", map[string]any{"todos": []map[string]any{{"title": "x", "status": "bogus"}}}},
+		{"crew_spawn", map[string]any{}},
+		{"crew_spawn", map[string]any{"title": "x", "kind": "captain"}},
+		{"crew_message", map[string]any{}},
+		{"crew_message", map[string]any{"thread_id": "thr_1"}},
+		{"crew_message", map[string]any{"thread_id": "thr_1", "text": "hi", "delivery": "invalid"}},
+		{"crew_read", map[string]any{}},
+		{"crew_read", map[string]any{"thread_id": "thr_1", "limit": 999}},
+		{"crew_wait", map[string]any{"timeout_seconds": 9999}},
+		{"crew_stop", map[string]any{}},
+		{"clarify_questions", map[string]any{"questions": []any{}}},
+		{"message_agent", map[string]any{"state": "invalid", "message": "hi"}},
+		{"captain_create", map[string]any{}},
+		{"crew_remove", map[string]any{}},
+		{"subagent_stop", map[string]any{}},
+		{"thread_rename", map[string]any{}},
+		{"wait", map[string]any{}},
+		{"pr_overview", map[string]any{"number": 0}},
+		{"automation_create", map[string]any{"name": "only name"}},
+		{"automation_update", map[string]any{"name": "no id"}},
+		{"automation_update", map[string]any{"id": "auto_1"}},
+		{"automation_update", map[string]any{"id": "auto_1", "prompt": "  "}},
+		{"memory_supersede", map[string]any{"id": "mem_1"}},
+		{"host_list", map[string]any{"kind": "bogus"}},
+		{"sandbox_list", map[string]any{"provider_id": "bogus"}},
+		{"sandbox_create", map[string]any{}},
+		{"sandbox_create", map[string]any{"provider_id": "bogus"}},
+		{"sandbox_start", map[string]any{}},
+		{"sandbox_start", map[string]any{"sandbox_id": "sbx_1", "provider_id": "bogus"}},
+		{"sandbox_stop", map[string]any{}},
+		{"sandbox_stop", map[string]any{"sandbox_id": "sbx_1", "provider_id": "bogus"}},
+		{"request_credentials", map[string]any{}},
+		{"request_credentials", map[string]any{"reason": "Need key", "fields": []any{}}},
+		{"request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "1BAD"}}}},
+		{"request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "BAD-NAME"}}}},
+		{"request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "ENV"}}}},
+		{"request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "env"}}}},
+		{"request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "claude.env"}}}},
+		{"request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "API_KEY"}, {"name": "api_key"}}}},
+		{"request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "API_KEY", "url": "http://insecure.example.com"}}}},
+		{"request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "API_KEY"}}, "scope": "workspace"}},
+		{"request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "API_KEY"}}, "env_file": "../escape.env"}},
+		{"request_credentials", map[string]any{"reason": "Need key", "fields": []map[string]any{{"name": "API_KEY"}}, "timeout_seconds": 9999}},
 	}
 	for _, tc := range invalidCases {
 		_, resp := h.callTool(tc.name, tc.args)
@@ -728,7 +732,7 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 	h.sendRaw(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 
 	// 1. Memory roundtrip: save -> list -> get -> forget -> list.
-	saveRes, _ := h.callTool("nova_memory_save", map[string]any{
+	saveRes, _ := h.callTool("memory_save", map[string]any{
 		"title":       "MCP Architecture",
 		"description": "Stdio MCP server notes",
 		"body":        "Line-delimited JSON-RPC 2.0 over stdio.",
@@ -738,32 +742,32 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		t.Fatalf("unexpected saved memory: %+v", savedMem)
 	}
 
-	listMemRes, _ := h.callTool("nova_memory_list", map[string]any{"query": "Architecture"})
+	listMemRes, _ := h.callTool("memory_list", map[string]any{"query": "Architecture"})
 	memList := decodeToolJSON[protocol.MemoryListResult](t, listMemRes)
 	if len(memList.Topics) != 1 || memList.Topics[0].ID != savedMem.ID {
 		t.Fatalf("unexpected memory list: %+v", memList.Topics)
 	}
 
-	getMemRes, _ := h.callTool("nova_memory_get", map[string]any{"id": savedMem.ID})
+	getMemRes, _ := h.callTool("memory_get", map[string]any{"id": savedMem.ID})
 	gotMem := decodeToolJSON[protocol.MemoryTopic](t, getMemRes)
 	if gotMem.Body != "Line-delimited JSON-RPC 2.0 over stdio." {
 		t.Fatalf("unexpected memory body: %q", gotMem.Body)
 	}
 
-	forgetRes, _ := h.callTool("nova_memory_forget", map[string]any{"id": savedMem.ID})
+	forgetRes, _ := h.callTool("memory_forget", map[string]any{"id": savedMem.ID})
 	forgottenMem := decodeToolJSON[protocol.MemoryTopic](t, forgetRes)
 	if !forgottenMem.Forgotten {
 		t.Fatalf("expected forgotten=true, got %+v", forgottenMem)
 	}
 
-	afterForgetRes, _ := h.callTool("nova_memory_list", map[string]any{"query": "Architecture"})
+	afterForgetRes, _ := h.callTool("memory_list", map[string]any{"query": "Architecture"})
 	afterForget := decodeToolJSON[protocol.MemoryListResult](t, afterForgetRes)
 	if len(afterForget.Topics) != 0 {
 		t.Fatalf("expected forgotten topic hidden by default, got %+v", afterForget.Topics)
 	}
 
 	// Nonexistent memory ID surfaces as MCP tool execution error (isError=true), not JSON-RPC protocol error.
-	missingMemRes, missingRPC := h.callTool("nova_memory_get", map[string]any{"id": "mem_missing"})
+	missingMemRes, missingRPC := h.callTool("memory_get", map[string]any{"id": "mem_missing"})
 	if missingRPC.Error != nil {
 		t.Fatalf("expected MCP tool execution error, got JSON-RPC error %+v", missingRPC.Error)
 	}
@@ -772,7 +776,7 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 	}
 
 	// 2. Issues roundtrip: create -> list -> update -> comment.
-	createIssRes, _ := h.callTool("nova_issue_create", map[string]any{
+	createIssRes, _ := h.callTool("issue_create", map[string]any{
 		"title":       "Wire nova mcp into CLI",
 		"description": "Expose Nova tools over stdio.",
 		"priority":    2,
@@ -782,13 +786,13 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		t.Fatalf("unexpected created issue: %+v", createdIss)
 	}
 
-	listIssRes, _ := h.callTool("nova_issue_list", map[string]any{"query": "nova mcp"})
+	listIssRes, _ := h.callTool("issue_list", map[string]any{"query": "nova mcp"})
 	issList := decodeToolJSON[protocol.IssueListResult](t, listIssRes)
 	if len(issList.Issues) != 1 || issList.Issues[0].ID != createdIss.ID {
 		t.Fatalf("unexpected issue list: %+v", issList.Issues)
 	}
 
-	updIssRes, _ := h.callTool("nova_issue_update", map[string]any{
+	updIssRes, _ := h.callTool("issue_update", map[string]any{
 		"id":       createdIss.ID,
 		"title":    "Wire nova mcp into CLI & Codex",
 		"priority": 1,
@@ -798,7 +802,7 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		t.Fatalf("unexpected updated issue: %+v", updatedIss)
 	}
 
-	commentRes, _ := h.callTool("nova_issue_comment", map[string]any{
+	commentRes, _ := h.callTool("issue_comment", map[string]any{
 		"issueId": createdIss.ID,
 		"body":    "Verified over MCP roundtrip.",
 	})
@@ -808,13 +812,13 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 	}
 
 	// 3. Drive roundtrip: volumes -> write -> tree -> read.
-	volsRes, _ := h.callTool("nova_drive_volumes", map[string]any{"scope": "project", "scopeId": proj.ID})
+	volsRes, _ := h.callTool("drive_volumes", map[string]any{"scope": "project", "scopeId": proj.ID})
 	volsList := decodeToolJSON[protocol.DriveVolumeListResult](t, volsRes)
 	if len(volsList.Volumes) != 1 || volsList.Volumes[0].ID != vol.ID {
 		t.Fatalf("unexpected drive volumes: %+v", volsList.Volumes)
 	}
 
-	writeRes, _ := h.callTool("nova_drive_write", map[string]any{
+	writeRes, _ := h.callTool("drive_write", map[string]any{
 		"volumeId": vol.ID,
 		"path":     "notes/spec.md",
 		"content":  "# Nova MCP Spec\nReady.\n",
@@ -825,20 +829,20 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		t.Fatalf("unexpected drive entry: %+v", entry)
 	}
 
-	treeRes, _ := h.callTool("nova_drive_tree", map[string]any{"volumeId": vol.ID, "prefix": "notes/"})
+	treeRes, _ := h.callTool("drive_tree", map[string]any{"volumeId": vol.ID, "prefix": "notes/"})
 	tree := decodeToolJSON[protocol.DriveTreeResult](t, treeRes)
 	if len(tree.Entries) != 1 || tree.Entries[0].Path != "notes/spec.md" {
 		t.Fatalf("unexpected drive tree: %+v", tree.Entries)
 	}
 
-	readRes, _ := h.callTool("nova_drive_read", map[string]any{"volumeId": vol.ID, "path": "notes/spec.md"})
+	readRes, _ := h.callTool("drive_read", map[string]any{"volumeId": vol.ID, "path": "notes/spec.md"})
 	fileContent := decodeToolJSON[protocol.FileContent](t, readRes)
 	if fileContent.Content != "# Nova MCP Spec\nReady.\n" {
 		t.Fatalf("unexpected drive read content: %q", fileContent.Content)
 	}
 
 	// 4. Todos roundtrip: get (empty) -> set -> get.
-	todosEmptyRes, _ := h.callTool("nova_todos_get", map[string]any{})
+	todosEmptyRes, _ := h.callTool("todos_get", map[string]any{})
 	todosEmpty := decodeToolJSON[struct {
 		ThreadID string              `json:"threadId"`
 		Todos    []protocol.TodoItem `json:"todos"`
@@ -847,7 +851,7 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		t.Fatalf("expected empty todos for captain, got %+v", todosEmpty)
 	}
 
-	todosSetRes, _ := h.callTool("nova_todos_set", map[string]any{
+	todosSetRes, _ := h.callTool("todos_set", map[string]any{
 		"todos": []map[string]any{
 			{"title": "Implement server", "status": "completed"},
 			{"id": "t-tests", "title": "Run race tests", "status": "in_progress"},
@@ -861,7 +865,7 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		t.Fatalf("unexpected todos after set: %+v", todosAfterSet.Todos)
 	}
 
-	todosGetRes, _ := h.callTool("nova_todos_get", map[string]any{})
+	todosGetRes, _ := h.callTool("todos_get", map[string]any{})
 	todosReloaded := decodeToolJSON[struct {
 		ThreadID string              `json:"threadId"`
 		Todos    []protocol.TodoItem `json:"todos"`
@@ -871,7 +875,7 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 	}
 
 	// 5. Full Crew orchestration roundtrip: spawn (+prompt) -> wait -> read -> message -> wait -> list -> stop + ownership guard.
-	spawnRes, _ := h.callTool("nova_crew_spawn", map[string]any{
+	spawnRes, _ := h.callTool("crew_spawn", map[string]any{
 		"title":  "Subagent Worker",
 		"kind":   "subagent",
 		"prompt": "Say hello from crew worker",
@@ -897,7 +901,7 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		t.Fatalf("expected spawned crew thread with prompt to be started immediately: %+v", spawned)
 	}
 
-	waitRes, _ := h.callTool("nova_crew_wait", map[string]any{
+	waitRes, _ := h.callTool("crew_wait", map[string]any{
 		"thread_ids":      []string{spawned.Thread.ID},
 		"timeout_seconds": 15,
 	})
@@ -914,10 +918,10 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		} `json:"threads"`
 	}](t, waitRes)
 	if waited.TimedOut || len(waited.Threads) != 1 || !waited.Threads[0].Settled || waited.Threads[0].LatestAssistantMessage == "" {
-		t.Fatalf("unexpected nova_crew_wait result: %+v", waited)
+		t.Fatalf("unexpected crew_wait result: %+v", waited)
 	}
 
-	readCrewRes, _ := h.callTool("nova_crew_read", map[string]any{
+	readCrewRes, _ := h.callTool("crew_read", map[string]any{
 		"thread_id": spawned.Thread.ID,
 		"limit":     10,
 	})
@@ -929,17 +933,17 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		Messages []protocol.Message `json:"messages"`
 	}](t, readCrewRes)
 	if crewRead.Thread.ID != spawned.Thread.ID || len(crewRead.Messages) < 2 {
-		t.Fatalf("unexpected nova_crew_read result: %+v", crewRead)
+		t.Fatalf("unexpected crew_read result: %+v", crewRead)
 	}
 
-	msgCrewRes, _ := h.callTool("nova_crew_message", map[string]any{
+	msgCrewRes, _ := h.callTool("crew_message", map[string]any{
 		"thread_id": spawned.Thread.ID,
 		"text":      "Follow-up crew instruction",
 		"delivery":  "auto",
 	})
 	_ = decodeToolJSON[protocol.MessageSendResult](t, msgCrewRes)
 
-	waitRes2, _ := h.callTool("nova_crew_wait", map[string]any{
+	waitRes2, _ := h.callTool("crew_wait", map[string]any{
 		"thread_id":       spawned.Thread.ID,
 		"timeout_seconds": 15,
 	})
@@ -951,10 +955,10 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		} `json:"threads"`
 	}](t, waitRes2)
 	if waited2.TimedOut || len(waited2.Threads) != 1 || !waited2.Threads[0].Settled {
-		t.Fatalf("unexpected second nova_crew_wait result: %+v", waited2)
+		t.Fatalf("unexpected second crew_wait result: %+v", waited2)
 	}
 
-	crewRes, _ := h.callTool("nova_crew_list", map[string]any{})
+	crewRes, _ := h.callTool("crew_list", map[string]any{})
 	crewList := decodeToolJSON[struct {
 		ThreadID  string `json:"threadId"`
 		CaptainID string `json:"captainId"`
@@ -970,7 +974,7 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		t.Fatalf("unexpected crew list: %+v", crewList)
 	}
 
-	stopCrewRes, _ := h.callTool("nova_crew_stop", map[string]any{
+	stopCrewRes, _ := h.callTool("crew_stop", map[string]any{
 		"thread_id": spawned.Thread.ID,
 		"teardown":  true,
 	})
@@ -981,7 +985,7 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		} `json:"thread"`
 	}](t, stopCrewRes)
 	if !stopped.OK || stopped.Thread.ID != spawned.Thread.ID {
-		t.Fatalf("unexpected nova_crew_stop result: %+v", stopped)
+		t.Fatalf("unexpected crew_stop result: %+v", stopped)
 	}
 
 	// Ownership guard: unrelated thread cannot be messaged, read, or stopped.
@@ -996,9 +1000,9 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		tool string
 		args map[string]any
 	}{
-		{"nova_crew_read", map[string]any{"thread_id": unrelated.ID}},
-		{"nova_crew_message", map[string]any{"thread_id": unrelated.ID, "text": "nope"}},
-		{"nova_crew_stop", map[string]any{"thread_id": unrelated.ID}},
+		{"crew_read", map[string]any{"thread_id": unrelated.ID}},
+		{"crew_message", map[string]any{"thread_id": unrelated.ID, "text": "nope"}},
+		{"crew_stop", map[string]any{"thread_id": unrelated.ID}},
 	} {
 		res, rpcRes := h.callTool(tc.tool, tc.args)
 		if rpcRes.Error != nil {
@@ -1010,17 +1014,17 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 	}
 
 	// 6. Extended Nova orchestration tools: captain_*, subagent_*, thread_*, wait, automation_*, memory_supersede, clarify_questions, message_agent.
-	capCreateRes, _ := h.callTool("nova_captain_create", map[string]any{
+	capCreateRes, _ := h.callTool("captain_create", map[string]any{
 		"name":        "Reliability Captain",
 		"alias":       "rel",
 		"description": "Owns reliability",
 	})
 	newCap := decodeToolJSON[protocol.Thread](t, capCreateRes)
 	if newCap.ID == "" || newCap.Kind != protocol.ThreadKindCaptain || newCap.ProjectID != proj.ID {
-		t.Fatalf("unexpected nova_captain_create result: %+v", newCap)
+		t.Fatalf("unexpected captain_create result: %+v", newCap)
 	}
 
-	// nova_captain_create without project_id on a session with no ProjectID must fail cleanly.
+	// captain_create without project_id on a session with no ProjectID must fail cleanly.
 	noProjH := newServerHarness(t, mcp.Config{
 		DataDir:    t.TempDir(),
 		ThreadID:   captain.ID,
@@ -1028,20 +1032,20 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		ThreadKind: protocol.ThreadKindCaptain,
 		Client:     fullClient,
 	})
-	_, noProjRPC := noProjH.callTool("nova_captain_create", map[string]any{
+	_, noProjRPC := noProjH.callTool("captain_create", map[string]any{
 		"name": "Scratchless Captain",
 	})
 	if noProjRPC.Error == nil || noProjRPC.Error.Code != -32602 || !strings.Contains(noProjRPC.Error.Message, "project_id is required to create a Captain") {
-		t.Fatalf("expected -32602 invalid params error from nova_captain_create without project_id, got %+v", noProjRPC.Error)
+		t.Fatalf("expected -32602 invalid params error from captain_create without project_id, got %+v", noProjRPC.Error)
 	}
 
-	capListRes, _ := h.callTool("nova_captain_list", map[string]any{"search": "Reliability"})
+	capListRes, _ := h.callTool("captain_list", map[string]any{"search": "Reliability"})
 	capList := decodeToolJSON[protocol.CaptainListResult](t, capListRes)
 	if len(capList.Captains) != 1 || capList.Captains[0].ID != newCap.ID {
-		t.Fatalf("unexpected nova_captain_list result: %+v", capList)
+		t.Fatalf("unexpected captain_list result: %+v", capList)
 	}
 
-	capStatusRes, _ := h.callTool("nova_captain_status", map[string]any{"captain": "this"})
+	capStatusRes, _ := h.callTool("captain_status", map[string]any{"captain": "this"})
 	capStatus := decodeToolJSON[struct {
 		Captain struct {
 			ID string `json:"id"`
@@ -1051,10 +1055,10 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		} `json:"crew"`
 	}](t, capStatusRes)
 	if capStatus.Captain.ID != captain.ID || capStatus.Crew.Total != 1 {
-		t.Fatalf("unexpected nova_captain_status result: %+v", capStatus)
+		t.Fatalf("unexpected captain_status result: %+v", capStatus)
 	}
 
-	subCreateRes, _ := h.callTool("nova_subagent_create", map[string]any{
+	subCreateRes, _ := h.callTool("subagent_create", map[string]any{
 		"title": "Research Subagent",
 	})
 	subCreated := decodeToolJSON[struct {
@@ -1066,7 +1070,7 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		t.Fatalf("expected subagent thread ID, got %+v", subCreated)
 	}
 
-	subListRes, _ := h.callTool("nova_subagent_list", map[string]any{})
+	subListRes, _ := h.callTool("subagent_list", map[string]any{})
 	subList := decodeToolJSON[struct {
 		Subagents []struct {
 			ID string `json:"id"`
@@ -1076,15 +1080,15 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		t.Fatalf("expected at least 2 subagents, got %+v", subList.Subagents)
 	}
 
-	subStopRes, _ := h.callTool("nova_subagent_stop", map[string]any{"thread_id": subCreated.Thread.ID})
+	subStopRes, _ := h.callTool("subagent_stop", map[string]any{"thread_id": subCreated.Thread.ID})
 	subStopped := decodeToolJSON[struct {
 		Count int `json:"count"`
 	}](t, subStopRes)
 	if subStopped.Count != 1 {
-		t.Fatalf("unexpected nova_subagent_stop result: %+v", subStopped)
+		t.Fatalf("unexpected subagent_stop result: %+v", subStopped)
 	}
 
-	crewRemRes, _ := h.callTool("nova_crew_remove", map[string]any{
+	crewRemRes, _ := h.callTool("crew_remove", map[string]any{
 		"thread_id": subCreated.Thread.ID,
 		"reason":    "completed research",
 	})
@@ -1092,40 +1096,40 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		Removed []string `json:"removed"`
 	}](t, crewRemRes)
 	if len(crewRemoved.Removed) != 1 || crewRemoved.Removed[0] != subCreated.Thread.ID {
-		t.Fatalf("unexpected nova_crew_remove result: %+v", crewRemoved)
+		t.Fatalf("unexpected crew_remove result: %+v", crewRemoved)
 	}
 
-	// Thread list, get, rename, archive, and nova_wait.
-	thListRes, _ := h.callTool("nova_thread_list", map[string]any{"project_id": proj.ID, "include_subagents": true})
+	// Thread list, get, rename, archive, and wait.
+	thListRes, _ := h.callTool("thread_list", map[string]any{"project_id": proj.ID, "include_subagents": true})
 	thList := decodeToolJSON[protocol.ThreadListResult](t, thListRes)
 	if len(thList.Threads) == 0 {
-		t.Fatalf("expected threads in nova_thread_list")
+		t.Fatalf("expected threads in thread_list")
 	}
 
-	thRenRes, _ := h.callTool("nova_thread_rename", map[string]any{
+	thRenRes, _ := h.callTool("thread_rename", map[string]any{
 		"thread_id": subCreated.Thread.ID,
 		"title":     "Renamed Subagent",
 	})
 	renamedTh := decodeToolJSON[protocol.Thread](t, thRenRes)
 	if renamedTh.Title != "Renamed Subagent" || !renamedTh.TitleCustom {
-		t.Fatalf("unexpected nova_thread_rename result: %+v", renamedTh)
+		t.Fatalf("unexpected thread_rename result: %+v", renamedTh)
 	}
 
-	thGetRes, _ := h.callTool("nova_thread_get", map[string]any{"thread_id": subCreated.Thread.ID})
+	thGetRes, _ := h.callTool("thread_get", map[string]any{"thread_id": subCreated.Thread.ID})
 	gotTh := decodeToolJSON[struct {
 		Thread protocol.Thread `json:"thread"`
 	}](t, thGetRes)
 	if gotTh.Thread.Title != "Renamed Subagent" {
-		t.Fatalf("unexpected nova_thread_get result: %+v", gotTh)
+		t.Fatalf("unexpected thread_get result: %+v", gotTh)
 	}
 
-	thArchRes, _ := h.callTool("nova_thread_archive", map[string]any{"thread_id": subCreated.Thread.ID, "archived": true})
+	thArchRes, _ := h.callTool("thread_archive", map[string]any{"thread_id": subCreated.Thread.ID, "archived": true})
 	archTh := decodeToolJSON[protocol.Thread](t, thArchRes)
 	if !archTh.Archived {
 		t.Fatalf("expected archived=true, got %+v", archTh)
 	}
 
-	genWaitRes, _ := h.callTool("nova_wait", map[string]any{
+	genWaitRes, _ := h.callTool("wait", map[string]any{
 		"thread_ids":       []string{spawned.Thread.ID},
 		"duration_seconds": 5,
 		"return_when":      "any",
@@ -1138,11 +1142,11 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		} `json:"threads"`
 	}](t, genWaitRes)
 	if !genWait.Waited || genWait.TimedOut || len(genWait.Threads) != 1 || !genWait.Threads[0].Settled {
-		t.Fatalf("unexpected nova_wait result: %+v", genWait)
+		t.Fatalf("unexpected wait result: %+v", genWait)
 	}
 
 	// Automations: create defaults enabled=false, list, trigger.
-	autoCreateRes, _ := h.callTool("nova_automation_create", map[string]any{
+	autoCreateRes, _ := h.callTool("automation_create", map[string]any{
 		"name":      "Nightly Health Check",
 		"prompt":    "Summarize test health",
 		"cron_expr": "0 9 * * *",
@@ -1151,24 +1155,60 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 	if createdAuto.ID == "" || createdAuto.Enabled {
 		t.Fatalf("expected automation created with enabled=false by default, got %+v", createdAuto)
 	}
-	autoListRes, _ := h.callTool("nova_automation_list", map[string]any{})
+	autoListRes, _ := h.callTool("automation_list", map[string]any{})
 	autoList := decodeToolJSON[protocol.AutomationListResult](t, autoListRes)
 	if len(autoList.Automations) != 1 || autoList.Automations[0].ID != createdAuto.ID {
-		t.Fatalf("unexpected nova_automation_list result: %+v", autoList)
+		t.Fatalf("unexpected automation_list result: %+v", autoList)
 	}
-	autoTrigRes, _ := h.callTool("nova_automation_trigger", map[string]any{"id": createdAuto.ID})
+	autoUpdRes, _ := h.callTool("automation_update", map[string]any{
+		"id":       createdAuto.ID,
+		"name":     "  Weekly Health Check ",
+		"cronExpr": "0 9 * * 1",
+		"enabled":  true,
+	})
+	updatedAuto := decodeToolJSON[protocol.Automation](t, autoUpdRes)
+	if updatedAuto.ID != createdAuto.ID || updatedAuto.Name != "Weekly Health Check" || updatedAuto.CronExpr != "0 9 * * 1" || !updatedAuto.Enabled {
+		t.Fatalf("unexpected automation_update result: %+v", updatedAuto)
+	}
+	if updatedAuto.Prompt != createdAuto.Prompt {
+		t.Fatalf("automation_update changed an omitted field: prompt %q -> %q", createdAuto.Prompt, updatedAuto.Prompt)
+	}
+	autoPauseRes, _ := h.callTool("automation_update", map[string]any{"id": createdAuto.ID, "enabled": false})
+	if paused := decodeToolJSON[protocol.Automation](t, autoPauseRes); paused.Enabled || paused.Name != "Weekly Health Check" {
+		t.Fatalf("expected automation paused with name kept, got %+v", paused)
+	}
+	// A timezone-only edit is validated against the stored cron schedule, so it
+	// can't leave an enabled automation the scheduler silently won't register.
+	badTZRes, badTZResp := h.callTool("automation_update", map[string]any{"id": createdAuto.ID, "timezone": "Not/AZone"})
+	if badTZResp.Error == nil && !badTZRes.IsError {
+		t.Fatalf("expected invalid timezone to be rejected, got %+v", badTZRes)
+	}
+	// A cronless automation still rejects a bad timezone up front.
+	manualRes, _ := h.callTool("automation_create", map[string]any{"name": "Manual only", "prompt": "Run on demand"})
+	manualAuto := decodeToolJSON[protocol.Automation](t, manualRes)
+	manualTZRes, manualTZResp := h.callTool("automation_update", map[string]any{"id": manualAuto.ID, "timezone": "Not/AZone"})
+	if manualTZResp.Error == nil && !manualTZRes.IsError {
+		t.Fatalf("expected invalid timezone on a cronless automation to be rejected, got %+v", manualTZRes)
+	}
+	autoGetRes, _ := h.callTool("automation_list", map[string]any{})
+	for _, got := range decodeToolJSON[protocol.AutomationListResult](t, autoGetRes).Automations {
+		if got.Timezone == "Not/AZone" {
+			t.Fatalf("invalid timezone was saved: %+v", got)
+		}
+	}
+	autoTrigRes, _ := h.callTool("automation_trigger", map[string]any{"id": createdAuto.ID})
 	autoRun := decodeToolJSON[protocol.AutomationRun](t, autoTrigRes)
 	if autoRun.AutomationID != createdAuto.ID {
-		t.Fatalf("unexpected nova_automation_trigger result: %+v", autoRun)
+		t.Fatalf("unexpected automation_trigger result: %+v", autoRun)
 	}
 
 	// Memory supersede.
-	mem2Res, _ := h.callTool("nova_memory_save", map[string]any{
+	mem2Res, _ := h.callTool("memory_save", map[string]any{
 		"title": "Temp Auth Rule",
 		"body":  "Always check bearer tokens.",
 	})
 	mem2 := decodeToolJSON[protocol.MemoryTopic](t, mem2Res)
-	supRes, _ := h.callTool("nova_memory_supersede", map[string]any{
+	supRes, _ := h.callTool("memory_supersede", map[string]any{
 		"id":            mem2.ID,
 		"superseded_by": ".nova/rules/auth.md",
 	})
@@ -1178,7 +1218,7 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		Retired      bool                 `json:"retired"`
 	}](t, supRes)
 	if !sup.Retired || !sup.Topic.Forgotten || sup.SupersededBy != ".nova/rules/auth.md" || !strings.Contains(sup.Topic.Body, "superseded-by: .nova/rules/auth.md") {
-		t.Fatalf("unexpected nova_memory_supersede result: %+v", sup)
+		t.Fatalf("unexpected memory_supersede result: %+v", sup)
 	}
 
 	// Clarify questions: creates live RuntimeRequest and unblocks when user resolves it via daemon RPC.
@@ -1207,7 +1247,7 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		resolveDone <- context.DeadlineExceeded
 	}()
 
-	clarifyRes, _ := h.callTool("nova_clarify_questions", map[string]any{
+	clarifyRes, _ := h.callTool("clarify_questions", map[string]any{
 		"title": "Database Choice",
 		"questions": []map[string]any{
 			{
@@ -1228,16 +1268,16 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		Note     string                        `json:"note"`
 	}](t, clarifyRes)
 	if clarified.Status != protocol.RequestStatusResolved || clarified.Decision != "submit" || len(clarified.Answers["q-1"]) != 1 || clarified.Answers["q-1"][0] != "opt-2" {
-		t.Fatalf("unexpected nova_clarify_questions result: %+v", clarified)
+		t.Fatalf("unexpected clarify_questions result: %+v", clarified)
 	}
 
-	// Upward nova_message_agent from crew thread -> parent Captain (omitted 'to').
+	// Upward message_agent from crew thread -> parent Captain (omitted 'to').
 	crewHarness := newServerHarness(t, mcp.Config{
 		ThreadID:  spawned.Thread.ID,
 		ProjectID: proj.ID,
 		Client:    fullClient,
 	})
-	upwardRes, _ := crewHarness.callTool("nova_message_agent", map[string]any{
+	upwardRes, _ := crewHarness.callTool("message_agent", map[string]any{
 		"message": "Finished task and verified all tests.",
 		"state":   "final",
 	})
@@ -1249,11 +1289,11 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		NotificationItemID string `json:"notificationItemId"`
 	}](t, upwardRes)
 	if !upward.Upward || upward.FromThreadID != spawned.Thread.ID || upward.ToThreadID != captain.ID || upward.State != "final" || upward.NotificationItemID == "" {
-		t.Fatalf("unexpected upward nova_message_agent result: %+v", upward)
+		t.Fatalf("unexpected upward message_agent result: %+v", upward)
 	}
 
 	// 7. Workspace tools: skills_list & ports_list.
-	skillsRes, _ := h.callTool("nova_skills_list", map[string]any{"scope": "project"})
+	skillsRes, _ := h.callTool("skills_list", map[string]any{"scope": "project"})
 	skills := decodeToolJSON[protocol.SkillListResult](t, skillsRes)
 	foundSkill := false
 	for _, sk := range skills.Skills {
@@ -1263,10 +1303,10 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		}
 	}
 	if !foundSkill {
-		t.Fatalf("expected e2e-skill in nova_skills_list, got %+v", skills.Skills)
+		t.Fatalf("expected e2e-skill in skills_list, got %+v", skills.Skills)
 	}
 
-	portsRes, _ := h.callTool("nova_ports_list", map[string]any{})
+	portsRes, _ := h.callTool("ports_list", map[string]any{})
 	_ = decodeToolJSON[protocol.PortsListResult](t, portsRes)
 }
 
@@ -1308,7 +1348,7 @@ func TestMCP_RunStdioWithIO_AgentScopedToken(t *testing.T) {
 	}
 
 	// Verify agent-scoped tools work end-to-end via daemon.json + ipc-token-agent.
-	memSaveRes, _ := h.callTool("nova_memory_save", map[string]any{
+	memSaveRes, _ := h.callTool("memory_save", map[string]any{
 		"title": "Agent Scoped Fact",
 		"body":  "Saved using ipc-token-agent.",
 	})
@@ -1317,7 +1357,7 @@ func TestMCP_RunStdioWithIO_AgentScopedToken(t *testing.T) {
 		t.Fatalf("unexpected agent-saved memory: %+v", saved)
 	}
 
-	issRes, _ := h.callTool("nova_issue_create", map[string]any{
+	issRes, _ := h.callTool("issue_create", map[string]any{
 		"title": "Agent Issue",
 	})
 	iss := decodeToolJSON[protocol.Issue](t, issRes)
@@ -1325,14 +1365,14 @@ func TestMCP_RunStdioWithIO_AgentScopedToken(t *testing.T) {
 		t.Fatalf("unexpected agent-created issue: %+v", iss)
 	}
 
-	dwRes, _ := h.callTool("nova_drive_write", map[string]any{
+	dwRes, _ := h.callTool("drive_write", map[string]any{
 		"volumeId": vol.ID,
 		"path":     "hello.txt",
 		"content":  "agent-write",
 	})
 	_ = decodeToolJSON[protocol.DriveEntry](t, dwRes)
 
-	drRes, _ := h.callTool("nova_drive_read", map[string]any{
+	drRes, _ := h.callTool("drive_read", map[string]any{
 		"volumeId": vol.ID,
 		"path":     "hello.txt",
 	})
@@ -1341,7 +1381,7 @@ func TestMCP_RunStdioWithIO_AgentScopedToken(t *testing.T) {
 		t.Fatalf("unexpected drive content: %q", fc.Content)
 	}
 
-	todosRes, _ := h.callTool("nova_todos_get", map[string]any{})
+	todosRes, _ := h.callTool("todos_get", map[string]any{})
 	todosOut := decodeToolJSON[struct {
 		ThreadID string              `json:"threadId"`
 		Todos    []protocol.TodoItem `json:"todos"`
@@ -1351,18 +1391,18 @@ func TestMCP_RunStdioWithIO_AgentScopedToken(t *testing.T) {
 	}
 
 	// Verify newly added ScopeAgent RPCs also succeed via ipc-token-agent!
-	todosSetRes, _ := h.callTool("nova_todos_set", map[string]any{
+	todosSetRes, _ := h.callTool("todos_set", map[string]any{
 		"todos": []map[string]any{{"title": "Verify agent scope", "status": "completed"}},
 	})
 	_ = decodeToolJSON[map[string]any](t, todosSetRes)
 
-	volsRes, _ := h.callTool("nova_drive_volumes", map[string]any{"scope": "project", "scopeId": proj.ID})
+	volsRes, _ := h.callTool("drive_volumes", map[string]any{"scope": "project", "scopeId": proj.ID})
 	vols := decodeToolJSON[protocol.DriveVolumeListResult](t, volsRes)
 	if len(vols.Volumes) != 1 || vols.Volumes[0].ID != vol.ID {
 		t.Fatalf("expected agent-scoped drive volumes, got %+v", vols)
 	}
 
-	autoRes, _ := h.callTool("nova_automation_create", map[string]any{
+	autoRes, _ := h.callTool("automation_create", map[string]any{
 		"name":   "Agent Proposed Automation",
 		"prompt": "Check CI",
 	})
@@ -1370,8 +1410,16 @@ func TestMCP_RunStdioWithIO_AgentScopedToken(t *testing.T) {
 	if auto.Enabled {
 		t.Fatalf("expected enabled=false by default for agent automation, got %+v", auto)
 	}
+	// automation.update must be callable with the agent-scoped token nova mcp uses.
+	updRes, updResp := h.callTool("automation_update", map[string]any{"id": auto.ID, "prompt": "Check CI and lint"})
+	if updResp.Error != nil || updRes.IsError {
+		t.Fatalf("automation_update via agent token failed: rpc=%+v result=%+v", updResp.Error, updRes)
+	}
+	if upd := decodeToolJSON[protocol.Automation](t, updRes); upd.Prompt != "Check CI and lint" || upd.Enabled {
+		t.Fatalf("unexpected agent automation_update result: %+v", upd)
+	}
 
-	forgetRes, _ := h.callTool("nova_memory_forget", map[string]any{"id": saved.ID})
+	forgetRes, _ := h.callTool("memory_forget", map[string]any{"id": saved.ID})
 	forgotten := decodeToolJSON[protocol.MemoryTopic](t, forgetRes)
 	if !forgotten.Forgotten {
 		t.Fatalf("expected forgotten=true via agent token, got %+v", forgotten)
@@ -1825,8 +1873,8 @@ func TestMCP_MultiHostAndSandboxTools_RedactionAndLifecycle(t *testing.T) {
 		Client:    c,
 	})
 
-	// 1. nova_host_list: returns redacted hosts, extracts providers/models, excludes disabled & secrets.
-	hostListRes, _ := h.callTool("nova_host_list", map[string]any{})
+	// 1. host_list: returns redacted hosts, extracts providers/models, excludes disabled & secrets.
+	hostListRes, _ := h.callTool("host_list", map[string]any{})
 	rawHostJSON := hostListRes.Content[0].Text
 	for _, forbidden := range []string{
 		"super-secret-token",
@@ -1842,7 +1890,7 @@ func TestMCP_MultiHostAndSandboxTools_RedactionAndLifecycle(t *testing.T) {
 		"host_disabled",
 	} {
 		if strings.Contains(rawHostJSON, forbidden) {
-			t.Fatalf("nova_host_list leaked forbidden content %q in response:\n%s", forbidden, rawHostJSON)
+			t.Fatalf("host_list leaked forbidden content %q in response:\n%s", forbidden, rawHostJSON)
 		}
 	}
 	hostList := decodeToolJSON[struct {
@@ -1867,8 +1915,8 @@ func TestMCP_MultiHostAndSandboxTools_RedactionAndLifecycle(t *testing.T) {
 		t.Fatalf("unexpected extracted providers/models: %+v", hostList.Hosts[1])
 	}
 
-	// Kind filter on nova_host_list.
-	machineOnlyRes, _ := h.callTool("nova_host_list", map[string]any{"kind": "machine"})
+	// Kind filter on host_list.
+	machineOnlyRes, _ := h.callTool("host_list", map[string]any{"kind": "machine"})
 	machineOnly := decodeToolJSON[struct {
 		Hosts []struct {
 			ID string `json:"id"`
@@ -1878,12 +1926,12 @@ func TestMCP_MultiHostAndSandboxTools_RedactionAndLifecycle(t *testing.T) {
 		t.Fatalf("expected only host_gpu with kind=machine, got %+v", machineOnly.Hosts)
 	}
 
-	// 2. nova_sandbox_providers: zero credentials exposed, configured bool + capabilities + sizes present.
-	provRes, _ := h.callTool("nova_sandbox_providers", map[string]any{})
+	// 2. sandbox_providers: zero credentials exposed, configured bool + capabilities + sizes present.
+	provRes, _ := h.callTool("sandbox_providers", map[string]any{})
 	rawProvJSON := provRes.Content[0].Text
 	for _, forbidden := range []string{"boat_****9999", "keychain", "private.boat.internal", "credentialFields", "maskedHint", "BOAT_API_KEY"} {
 		if strings.Contains(rawProvJSON, forbidden) {
-			t.Fatalf("nova_sandbox_providers leaked forbidden content %q in response:\n%s", forbidden, rawProvJSON)
+			t.Fatalf("sandbox_providers leaked forbidden content %q in response:\n%s", forbidden, rawProvJSON)
 		}
 	}
 	provs := decodeToolJSON[struct {
@@ -1896,14 +1944,14 @@ func TestMCP_MultiHostAndSandboxTools_RedactionAndLifecycle(t *testing.T) {
 		} `json:"providers"`
 	}](t, provRes)
 	if len(provs.Providers) != 2 || provs.Providers[0].ID != protocol.SandboxProviderBoat || !provs.Providers[0].Configured || len(provs.Providers[0].Sizes) != 2 {
-		t.Fatalf("unexpected nova_sandbox_providers result: %+v", provs.Providers)
+		t.Fatalf("unexpected sandbox_providers result: %+v", provs.Providers)
 	}
 	if provs.Providers[1].ID != protocol.SandboxProviderDocker || provs.Providers[1].Configured {
 		t.Fatalf("unexpected second provider: %+v", provs.Providers[1])
 	}
 
-	// 3. nova_sandbox_create -> nova_sandbox_list -> nova_sandbox_stop -> nova_sandbox_start.
-	createSbxRes, _ := h.callTool("nova_sandbox_create", map[string]any{
+	// 3. sandbox_create -> sandbox_list -> sandbox_stop -> sandbox_start.
+	createSbxRes, _ := h.callTool("sandbox_create", map[string]any{
 		"provider_id": "boat",
 		"name":        "ci-sandbox",
 		"size":        "default",
@@ -1913,7 +1961,7 @@ func TestMCP_MultiHostAndSandboxTools_RedactionAndLifecycle(t *testing.T) {
 	rawCreateJSON := createSbxRes.Content[0].Text
 	for _, forbidden := range []string{"never-leak-desktop", "never-leak-meta", "never-leak-header", "10.99.0.42", "internal-proxy.boat.dev", "internal-secret-err", "desktopUrl", "httpUrl", "wsUrl"} {
 		if strings.Contains(rawCreateJSON, forbidden) {
-			t.Fatalf("nova_sandbox_create leaked forbidden content %q in response:\n%s", forbidden, rawCreateJSON)
+			t.Fatalf("sandbox_create leaked forbidden content %q in response:\n%s", forbidden, rawCreateJSON)
 		}
 	}
 	createdSbx := decodeToolJSON[struct {
@@ -1932,10 +1980,10 @@ func TestMCP_MultiHostAndSandboxTools_RedactionAndLifecycle(t *testing.T) {
 		} `json:"host"`
 	}](t, createSbxRes)
 	if createdSbx.Sandbox.ID != "sbx_1" || createdSbx.Sandbox.ProviderID != protocol.SandboxProviderBoat || createdSbx.Sandbox.HostID != "host_sbx_1" || createdSbx.Sandbox.Status != "running" {
-		t.Fatalf("unexpected nova_sandbox_create result: %+v", createdSbx)
+		t.Fatalf("unexpected sandbox_create result: %+v", createdSbx)
 	}
 	if createdSbx.Host == nil || createdSbx.Host.ID != "host_sbx_1" || createdSbx.Host.Kind != protocol.HostKindSandbox {
-		t.Fatalf("unexpected host in nova_sandbox_create: %+v", createdSbx.Host)
+		t.Fatalf("unexpected host in sandbox_create: %+v", createdSbx.Host)
 	}
 	mock.mu.Lock()
 	if len(mock.sandboxCreateCalls) != 1 || mock.sandboxCreateCalls[0].RepoURL != "https://github.com/nova/repo" || mock.sandboxCreateCalls[0].Size != "default" || mock.sandboxCreateCalls[0].Image != "ubuntu-24.04" {
@@ -1943,10 +1991,10 @@ func TestMCP_MultiHostAndSandboxTools_RedactionAndLifecycle(t *testing.T) {
 	}
 	mock.mu.Unlock()
 
-	listSbxRes, _ := h.callTool("nova_sandbox_list", map[string]any{"provider_id": "boat"})
+	listSbxRes, _ := h.callTool("sandbox_list", map[string]any{"provider_id": "boat"})
 	rawListSbxJSON := listSbxRes.Content[0].Text
 	if strings.Contains(rawListSbxJSON, "never-leak-desktop") || strings.Contains(rawListSbxJSON, "never-leak-meta") {
-		t.Fatalf("nova_sandbox_list leaked sensitive fields:\n%s", rawListSbxJSON)
+		t.Fatalf("sandbox_list leaked sensitive fields:\n%s", rawListSbxJSON)
 	}
 	listSbx := decodeToolJSON[struct {
 		Sandboxes []struct {
@@ -1958,26 +2006,26 @@ func TestMCP_MultiHostAndSandboxTools_RedactionAndLifecycle(t *testing.T) {
 		} `json:"sandboxes"`
 	}](t, listSbxRes)
 	if len(listSbx.Sandboxes) != 1 || listSbx.Sandboxes[0].ID != "sbx_1" || listSbx.Sandboxes[0].HostID != "host_sbx_1" || listSbx.Sandboxes[0].Status != "running" {
-		t.Fatalf("unexpected nova_sandbox_list result: %+v", listSbx.Sandboxes)
+		t.Fatalf("unexpected sandbox_list result: %+v", listSbx.Sandboxes)
 	}
 
-	stopSbxRes, _ := h.callTool("nova_sandbox_stop", map[string]any{"sandbox_id": "sbx_1"})
+	stopSbxRes, _ := h.callTool("sandbox_stop", map[string]any{"sandbox_id": "sbx_1"})
 	stoppedSbx := decodeToolJSON[struct {
 		OK        bool   `json:"ok"`
 		SandboxID string `json:"sandboxId"`
 	}](t, stopSbxRes)
 	if !stoppedSbx.OK || stoppedSbx.SandboxID != "sbx_1" {
-		t.Fatalf("unexpected nova_sandbox_stop result: %+v", stoppedSbx)
+		t.Fatalf("unexpected sandbox_stop result: %+v", stoppedSbx)
 	}
 
-	startSbxRes, _ := h.callTool("nova_sandbox_start", map[string]any{"sandbox_id": "sbx_1"})
+	startSbxRes, _ := h.callTool("sandbox_start", map[string]any{"sandbox_id": "sbx_1"})
 	startedSbx := decodeToolJSON[struct {
 		ID     string `json:"id"`
 		Status string `json:"status"`
 		HostID string `json:"hostId"`
 	}](t, startSbxRes)
 	if startedSbx.ID != "sbx_1" || startedSbx.Status != "running" || startedSbx.HostID != "host_sbx_1" {
-		t.Fatalf("unexpected nova_sandbox_start result: %+v", startedSbx)
+		t.Fatalf("unexpected sandbox_start result: %+v", startedSbx)
 	}
 }
 
@@ -2057,8 +2105,8 @@ func TestMCP_CrossHostSubagentAndCrew_HostValidationAndPermissionCeiling(t *test
 		Client:    c,
 	})
 
-	// 1. nova_subagent_create targeting online remote host by ID.
-	subRes, _ := h.callTool("nova_subagent_create", map[string]any{
+	// 1. subagent_create targeting online remote host by ID.
+	subRes, _ := h.callTool("subagent_create", map[string]any{
 		"title":           "Remote Linux Subagent",
 		"host_id":         "host_linux",
 		"permission_mode": "plan",
@@ -2084,8 +2132,8 @@ func TestMCP_CrossHostSubagentAndCrew_HostValidationAndPermissionCeiling(t *test
 	}
 	mock.mu.Unlock()
 
-	// 2. nova_crew_spawn targeting online remote host by unique case-insensitive display name alias.
-	crewRes, _ := h.callTool("nova_crew_spawn", map[string]any{
+	// 2. crew_spawn targeting online remote host by unique case-insensitive display name alias.
+	crewRes, _ := h.callTool("crew_spawn", map[string]any{
 		"title":   "Named Alias Worker",
 		"host_id": "linux build box",
 	})
@@ -2099,8 +2147,8 @@ func TestMCP_CrossHostSubagentAndCrew_HostValidationAndPermissionCeiling(t *test
 		t.Fatalf("expected host alias resolution to host_linux, got %+v", crewCreated)
 	}
 
-	// 3. nova_subagent_create targeting a stopped managed sandbox (auto-resume allowed).
-	sbxSubRes, _ := h.callTool("nova_subagent_create", map[string]any{
+	// 3. subagent_create targeting a stopped managed sandbox (auto-resume allowed).
+	sbxSubRes, _ := h.callTool("subagent_create", map[string]any{
 		"title":   "Sandbox Wake Worker",
 		"host_id": "host_sbx_stopped",
 	})
@@ -2118,7 +2166,7 @@ func TestMCP_CrossHostSubagentAndCrew_HostValidationAndPermissionCeiling(t *test
 	createsBefore := len(mock.createdParams)
 	mock.mu.Unlock()
 
-	offlineRes, offlineRPC := h.callTool("nova_subagent_create", map[string]any{
+	offlineRes, offlineRPC := h.callTool("subagent_create", map[string]any{
 		"title":   "Should Fail Offline",
 		"host_id": "host_offline",
 	})
@@ -2126,7 +2174,7 @@ func TestMCP_CrossHostSubagentAndCrew_HostValidationAndPermissionCeiling(t *test
 		t.Fatalf("expected unreachable error for offline host, got rpc=%+v res=%+v", offlineRPC.Error, offlineRes)
 	}
 
-	unknownRes, unknownRPC := h.callTool("nova_crew_spawn", map[string]any{
+	unknownRes, unknownRPC := h.callTool("crew_spawn", map[string]any{
 		"title":   "Should Fail Unknown",
 		"host_id": "host_does_not_exist",
 	})
@@ -2140,8 +2188,8 @@ func TestMCP_CrossHostSubagentAndCrew_HostValidationAndPermissionCeiling(t *test
 	}
 	mock.mu.Unlock()
 
-	// 5. nova_thread_list forwards optional host_id filter.
-	thListRes, _ := h.callTool("nova_thread_list", map[string]any{
+	// 5. thread_list forwards optional host_id filter.
+	thListRes, _ := h.callTool("thread_list", map[string]any{
 		"host_id": "host_linux",
 	})
 	thList := decodeToolJSON[protocol.ThreadListResult](t, thListRes)
@@ -2159,7 +2207,7 @@ func TestMCP_CrossHostSubagentAndCrew_HostValidationAndPermissionCeiling(t *test
 	}
 	mock.mu.Unlock()
 
-	// 6. Complete downward-only permission ceiling matrix across nova_subagent_create & nova_crew_spawn.
+	// 6. Complete downward-only permission ceiling matrix across subagent_create & crew_spawn.
 	type permCase struct {
 		parent  protocol.PermissionMode
 		child   protocol.PermissionMode
@@ -2194,7 +2242,7 @@ func TestMCP_CrossHostSubagentAndCrew_HostValidationAndPermissionCeiling(t *test
 		{protocol.PermissionFullAccess, protocol.PermissionFullAccess, true},
 	}
 
-	for _, toolName := range []string{"nova_subagent_create", "nova_crew_spawn"} {
+	for _, toolName := range []string{"subagent_create", "crew_spawn"} {
 		for _, tc := range matrix {
 			mock.mu.Lock()
 			capTh := mock.threads["thr_captain"]
@@ -2228,29 +2276,29 @@ func TestMCP_CrossHostSubagentAndCrew_HostValidationAndPermissionCeiling(t *test
 		}
 	}
 
-	// 7. Downward-only permission ceiling also enforced on nova_crew_message!
+	// 7. Downward-only permission ceiling also enforced on crew_message!
 	mock.mu.Lock()
 	capTh := mock.threads["thr_captain"]
 	capTh.PermissionMode = protocol.PermissionSupervised
 	mock.threads["thr_captain"] = capTh
 	mock.mu.Unlock()
 
-	escMsgRes, escMsgRPC := h.callTool("nova_crew_message", map[string]any{
+	escMsgRes, escMsgRPC := h.callTool("crew_message", map[string]any{
 		"thread_id":       subCreated.Thread.ID,
 		"text":            "Escalate permissions",
 		"permission_mode": "full_access",
 	})
 	if escMsgRPC.Error != nil || !escMsgRes.IsError || !strings.Contains(escMsgRes.Content[0].Text, "permission escalation denied") {
-		t.Fatalf("expected permission escalation denied on nova_crew_message, got rpc=%+v res=%+v", escMsgRPC.Error, escMsgRes)
+		t.Fatalf("expected permission escalation denied on crew_message, got rpc=%+v res=%+v", escMsgRPC.Error, escMsgRes)
 	}
 
-	okMsgRes, _ := h.callTool("nova_crew_message", map[string]any{
+	okMsgRes, _ := h.callTool("crew_message", map[string]any{
 		"thread_id":       subCreated.Thread.ID,
 		"text":            "Downgrade to plan mode",
 		"permission_mode": "plan",
 	})
 	if okMsgRes.IsError {
-		t.Fatalf("expected downward nova_crew_message to succeed, got %+v", okMsgRes)
+		t.Fatalf("expected downward crew_message to succeed, got %+v", okMsgRes)
 	}
 }
 
@@ -2338,7 +2386,7 @@ func TestMCP_RequestCredentials(t *testing.T) {
 		resolveErrCh <- context.DeadlineExceeded
 	}()
 
-	credRes, credRPC := parentHarness.callTool("nova_request_credentials", map[string]any{
+	credRes, credRPC := parentHarness.callTool("request_credentials", map[string]any{
 		"reason": "Need OpenAI and Stripe API keys to run integration tests.",
 		"fields": []map[string]any{
 			{
@@ -2384,7 +2432,7 @@ func TestMCP_RequestCredentials(t *testing.T) {
 	rawText := credRes.Content[0].Text
 	if strings.Contains(rawText, secretOpenAI) || strings.Contains(rawText, secretStripe) ||
 		strings.Contains(string(credRPC.Result), secretOpenAI) || strings.Contains(string(credRPC.Result), secretStripe) {
-		t.Fatalf("SECURITY FAILURE: raw secret value leaked into nova_request_credentials response: %s", rawText)
+		t.Fatalf("SECURITY FAILURE: raw secret value leaked into request_credentials response: %s", rawText)
 	}
 
 	got := decodeToolJSON[struct {
@@ -2444,7 +2492,7 @@ func TestMCP_RequestCredentials(t *testing.T) {
 		dismissErrCh <- context.DeadlineExceeded
 	}()
 
-	dismissRes, dismissRPC := parentHarness.callTool("nova_request_credentials", map[string]any{
+	dismissRes, dismissRPC := parentHarness.callTool("request_credentials", map[string]any{
 		"reason":          "Optional analytics token.",
 		"fields":          []map[string]any{{"name": "ANALYTICS_TOKEN"}},
 		"env_file":        ".env.local",
@@ -2477,7 +2525,7 @@ func TestMCP_RequestCredentials(t *testing.T) {
 		ProjectID: proj.ID,
 		Client:    fullClient,
 	})
-	childRes, childRPC := childHarness.callTool("nova_request_credentials", map[string]any{
+	childRes, childRPC := childHarness.callTool("request_credentials", map[string]any{
 		"reason": "Child trying to ask user directly.",
 		"fields": []map[string]any{{"name": "OPENAI_API_KEY"}},
 	})
@@ -2642,13 +2690,13 @@ func TestMCP_AllToolSchemasGeminiCompliant(t *testing.T) {
 	}
 	eagerSchemas := validateList("eager", eagerList.Tools, 7)
 	for _, mustExist := range []string{
-		"nova_tool_search",
-		"nova_tool_call",
-		"nova_todos_set",
-		"nova_clarify_questions",
-		"nova_request_credentials",
-		"nova_thread_read_item",
-		"nova_html_render",
+		"tool_search",
+		"tool_call",
+		"todos_set",
+		"clarify_questions",
+		"request_credentials",
+		"thread_read_item",
+		"html_render",
 	} {
 		if _, ok := eagerSchemas[mustExist]; !ok {
 			t.Fatalf("eager tools/list missing %s", mustExist)
@@ -2699,41 +2747,41 @@ func TestMCP_AllToolSchemasGeminiCompliant(t *testing.T) {
 		t.Fatalf("srv.AllTools() count = %d, ExposeAllTools tools/list count = %d", len(srv.AllTools()), len(fullList.Tools))
 	}
 	validateList("allTools", srv.AllTools(), 57)
-	if _, ok := fullSchemas["nova_drive_create_volume"]; !ok {
-		t.Fatalf("full tool catalog missing nova_drive_create_volume")
+	if _, ok := fullSchemas["drive_create_volume"]; !ok {
+		t.Fatalf("full tool catalog missing drive_create_volume")
 	}
 
-	// Verify nova_tool_call declares Gemini-safe arguments + arguments_json without additionalProperties on arguments.
-	toolCallRoot := fullSchemas["nova_tool_call"]
+	// Verify tool_call declares Gemini-safe arguments + arguments_json without additionalProperties on arguments.
+	toolCallRoot := fullSchemas["tool_call"]
 	toolCallProps := toolCallRoot["properties"].(map[string]any)
 	argSchema, ok := toolCallProps["arguments"].(map[string]any)
 	if !ok || argSchema["type"] != "object" {
-		t.Fatalf("nova_tool_call.arguments schema = %#v, want object schema", toolCallProps["arguments"])
+		t.Fatalf("tool_call.arguments schema = %#v, want object schema", toolCallProps["arguments"])
 	}
 	if _, hasAddl := argSchema["additionalProperties"]; hasAddl {
-		t.Fatalf("nova_tool_call.arguments must not set additionalProperties for Gemini compatibility")
+		t.Fatalf("tool_call.arguments must not set additionalProperties for Gemini compatibility")
 	}
 	argJSONSchema, ok := toolCallProps["arguments_json"].(map[string]any)
 	if !ok || argJSONSchema["type"] != "string" {
-		t.Fatalf("nova_tool_call.arguments_json schema = %#v, want string schema", toolCallProps["arguments_json"])
+		t.Fatalf("tool_call.arguments_json schema = %#v, want string schema", toolCallProps["arguments_json"])
 	}
 
-	// Explicitly assert the previously failing nested path on nova_clarify_questions:
+	// Explicitly assert the previously failing nested path on clarify_questions:
 	// parameters.properties[questions].items.properties[options].items
-	clarifyRoot, ok := fullSchemas["nova_clarify_questions"]
+	clarifyRoot, ok := fullSchemas["clarify_questions"]
 	if !ok {
-		t.Fatal("nova_clarify_questions not found in full tool catalog")
+		t.Fatal("clarify_questions not found in full tool catalog")
 	}
 	qItems := clarifyRoot["properties"].(map[string]any)["questions"].(map[string]any)["items"].(map[string]any)
 	opts := qItems["properties"].(map[string]any)["options"].(map[string]any)
 	optItems, ok := opts["items"].(map[string]any)
 	if !ok || optItems["type"] != "object" {
-		t.Fatalf("nova_clarify_questions options.items = %#v, want object schema", opts["items"])
+		t.Fatalf("clarify_questions options.items = %#v, want object schema", opts["items"])
 	}
 	optProps, _ := optItems["properties"].(map[string]any)
 	for _, field := range []string{"id", "label", "description", "recommended"} {
 		if _, exists := optProps[field]; !exists {
-			t.Errorf("nova_clarify_questions options.items.properties missing %q", field)
+			t.Errorf("clarify_questions options.items.properties missing %q", field)
 		}
 	}
 
@@ -2741,10 +2789,10 @@ func TestMCP_AllToolSchemasGeminiCompliant(t *testing.T) {
 	clarifyProps := clarifyRoot["properties"].(map[string]any)
 	topOpts, ok := clarifyProps["options"].(map[string]any)
 	if !ok || topOpts["type"] != "array" {
-		t.Fatalf("nova_clarify_questions top-level options = %#v, want array schema", clarifyProps["options"])
+		t.Fatalf("clarify_questions top-level options = %#v, want array schema", clarifyProps["options"])
 	}
 	if _, ok := clarifyProps["blocking"].(map[string]any); !ok {
-		t.Fatalf("nova_clarify_questions missing blocking boolean property")
+		t.Fatalf("clarify_questions missing blocking boolean property")
 	}
 }
 
@@ -2782,7 +2830,7 @@ func TestMCP_ClarifyQuestions_NonBlockingDefaultShorthandAndBlocking(t *testing.
 
 	// 1. Default blocking: false with top-level single-ask shorthand returns immediately.
 	start := time.Now()
-	asyncRes, rpc := h.callTool("nova_clarify_questions", map[string]any{
+	asyncRes, rpc := h.callTool("clarify_questions", map[string]any{
 		"title":       "Approve database migration",
 		"description": "Zero-downtime expand/contract migration is recommended.",
 		"options": []map[string]any{
@@ -2793,10 +2841,10 @@ func TestMCP_ClarifyQuestions_NonBlockingDefaultShorthandAndBlocking(t *testing.
 		"multi_select": false,
 	})
 	if rpc.Error != nil {
-		t.Fatalf("nova_clarify_questions async RPC error: %+v", rpc.Error)
+		t.Fatalf("clarify_questions async RPC error: %+v", rpc.Error)
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("default nova_clarify_questions should return immediately, took %v", elapsed)
+		t.Fatalf("default clarify_questions should return immediately, took %v", elapsed)
 	}
 	asyncOut := decodeToolJSON[struct {
 		Status    string `json:"status"`
@@ -2863,14 +2911,14 @@ func TestMCP_ClarifyQuestions_NonBlockingDefaultShorthandAndBlocking(t *testing.
 		resolveErr <- context.DeadlineExceeded
 	}()
 
-	syncRes, rpc := h.callTool("nova_clarify_questions", map[string]any{
+	syncRes, rpc := h.callTool("clarify_questions", map[string]any{
 		"title":           "Sync Pick",
 		"options":         []string{"Option A", "Option B"},
 		"wait":            true,
 		"timeout_seconds": 10,
 	})
 	if rpc.Error != nil {
-		t.Fatalf("nova_clarify_questions blocking RPC error: %+v", rpc.Error)
+		t.Fatalf("clarify_questions blocking RPC error: %+v", rpc.Error)
 	}
 	if err := <-resolveErr; err != nil {
 		t.Fatalf("background RequestResolve failed: %v", err)
@@ -2926,12 +2974,12 @@ func TestMCP_MessageAgent_DeliversStructuredNotification(t *testing.T) {
 		Client:    agentClient,
 	})
 
-	res, rpc := crewHarness.callTool("nova_message_agent", map[string]any{
+	res, rpc := crewHarness.callTool("message_agent", map[string]any{
 		"message": "Migration verified green with 0 regressions.",
 		"state":   "final",
 	})
 	if rpc.Error != nil {
-		t.Fatalf("nova_message_agent RPC error: %+v", rpc.Error)
+		t.Fatalf("message_agent RPC error: %+v", rpc.Error)
 	}
 	out := decodeToolJSON[struct {
 		FromThreadID       string `json:"fromThreadId"`
@@ -2941,7 +2989,7 @@ func TestMCP_MessageAgent_DeliversStructuredNotification(t *testing.T) {
 		NotificationItemID string `json:"notificationItemId"`
 	}](t, res)
 	if !out.Upward || out.FromThreadID != crew.ID || out.ToThreadID != captain.ID || out.State != "final" || out.NotificationItemID == "" {
-		t.Fatalf("unexpected nova_message_agent output: %+v", out)
+		t.Fatalf("unexpected message_agent output: %+v", out)
 	}
 
 	// Verify the Captain received a structured notification TurnItem and NOT a raw `[agent report from ...]` user bubble.
@@ -3004,7 +3052,7 @@ func TestMCP_CaptainDriveResilienceAndCreateVolume(t *testing.T) {
 		}
 	}
 
-	// 1. nova_drive_create_volume works with agent-scoped token and is discoverable under "drive".
+	// 1. drive_create_volume works with agent-scoped token and is discoverable under "drive".
 	cap1, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
 		Title:     "Legacy Captain One",
 		ProjectID: proj.ID,
@@ -3021,7 +3069,7 @@ func TestMCP_CaptainDriveResilienceAndCreateVolume(t *testing.T) {
 		Client:    agentClient,
 	})
 
-	searchRes, _ := h1.callTool("nova_tool_search", map[string]any{"category": "drive"})
+	searchRes, _ := h1.callTool("tool_search", map[string]any{"category": "drive"})
 	searchOut := decodeToolJSON[struct {
 		Tools []struct {
 			Name string `json:"name"`
@@ -3029,34 +3077,34 @@ func TestMCP_CaptainDriveResilienceAndCreateVolume(t *testing.T) {
 	}](t, searchRes)
 	foundCreate := false
 	for _, tool := range searchOut.Tools {
-		if tool.Name == "nova_drive_create_volume" {
+		if tool.Name == "drive_create_volume" {
 			foundCreate = true
 			break
 		}
 	}
 	if !foundCreate {
-		t.Fatalf("expected nova_drive_create_volume in drive category search, got %+v", searchOut.Tools)
+		t.Fatalf("expected drive_create_volume in drive category search, got %+v", searchOut.Tools)
 	}
 
-	// Simulate older Captain with no volume: nova_drive_volumes auto-creates it.
-	volsRes, _ := h1.callTool("nova_drive_volumes", map[string]any{"scope": "captain"})
+	// Simulate older Captain with no volume: drive_volumes auto-creates it.
+	volsRes, _ := h1.callTool("drive_volumes", map[string]any{"scope": "captain"})
 	volsOut := decodeToolJSON[protocol.DriveVolumeListResult](t, volsRes)
 	if len(volsOut.Volumes) != 1 || volsOut.Volumes[0].Scope != protocol.DriveScopeCaptain || volsOut.Volumes[0].ScopeID != cap1.ID {
-		t.Fatalf("expected auto-created captain volume from nova_drive_volumes, got %+v", volsOut.Volumes)
+		t.Fatalf("expected auto-created captain volume from drive_volumes, got %+v", volsOut.Volumes)
 	}
 
-	// Explicit nova_drive_create_volume call with snake_case scope_id succeeds under agent token.
-	createdRes, _ := h1.callTool("nova_drive_create_volume", map[string]any{
+	// Explicit drive_create_volume call with snake_case scope_id succeeds under agent token.
+	createdRes, _ := h1.callTool("drive_create_volume", map[string]any{
 		"scope":    "project",
 		"scope_id": proj.ID,
 		"name":     "Shared Docs",
 	})
 	createdVol := decodeToolJSON[protocol.DriveVolume](t, createdRes)
 	if createdVol.ID == "" || createdVol.Scope != protocol.DriveScopeProject || createdVol.ScopeID != proj.ID || createdVol.Name != "Shared Docs" {
-		t.Fatalf("unexpected nova_drive_create_volume result: %+v", createdVol)
+		t.Fatalf("unexpected drive_create_volume result: %+v", createdVol)
 	}
 
-	// 2. Older Captain with NO volume calling nova_drive_write with placeholder "captain", "", and threadID.
+	// 2. Older Captain with NO volume calling drive_write with placeholder "captain", "", and threadID.
 	cap2, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
 		Title:     "Legacy Captain Two",
 		ProjectID: proj.ID,
@@ -3073,18 +3121,18 @@ func TestMCP_CaptainDriveResilienceAndCreateVolume(t *testing.T) {
 		Client:    agentClient,
 	})
 
-	writeCapRes, _ := h2.callTool("nova_drive_write", map[string]any{
+	writeCapRes, _ := h2.callTool("drive_write", map[string]any{
 		"volumeId": "captain",
 		"path":     "NOTES.md",
 		"content":  "# Captain Notes\nAll green.\n",
 	})
 	wroteEntry := decodeToolJSON[protocol.DriveEntry](t, writeCapRes)
 	if wroteEntry.VolumeID == "" || wroteEntry.Path != "NOTES.md" {
-		t.Fatalf("unexpected nova_drive_write(captain) entry: %+v", wroteEntry)
+		t.Fatalf("unexpected drive_write(captain) entry: %+v", wroteEntry)
 	}
 
 	// Empty volumeId and threadID also resolve to the Captain Drive volume on write/read/tree.
-	writeEmptyRes, _ := h2.callTool("nova_drive_write", map[string]any{
+	writeEmptyRes, _ := h2.callTool("drive_write", map[string]any{
 		"volumeId": "",
 		"path":     "AGENTS.md",
 		"content":  "# Agents\n",
@@ -3094,7 +3142,7 @@ func TestMCP_CaptainDriveResilienceAndCreateVolume(t *testing.T) {
 		t.Fatalf("expected empty volumeId to reuse captain volume %q, got %+v", wroteEntry.VolumeID, wroteEmpty)
 	}
 
-	writeThreadRes, _ := h2.callTool("nova_drive_write", map[string]any{
+	writeThreadRes, _ := h2.callTool("drive_write", map[string]any{
 		"volume_id": cap2.ID,
 		"path":      "CREW.md",
 		"content":   "# Crew\n",
@@ -3104,16 +3152,16 @@ func TestMCP_CaptainDriveResilienceAndCreateVolume(t *testing.T) {
 		t.Fatalf("expected threadID volume_id to reuse captain volume %q, got %+v", wroteEntry.VolumeID, wroteThread)
 	}
 
-	treeRes, _ := h2.callTool("nova_drive_tree", map[string]any{"volume_id": "default"})
+	treeRes, _ := h2.callTool("drive_tree", map[string]any{"volume_id": "default"})
 	treeOut := decodeToolJSON[protocol.DriveTreeResult](t, treeRes)
 	if len(treeOut.Entries) != 3 {
 		t.Fatalf("expected 3 entries in Captain Drive tree, got %+v", treeOut.Entries)
 	}
 
-	readRes, _ := h2.callTool("nova_drive_read", map[string]any{"volumeId": "this", "path": "NOTES.md"})
+	readRes, _ := h2.callTool("drive_read", map[string]any{"volumeId": "this", "path": "NOTES.md"})
 	readOut := decodeToolJSON[protocol.FileContent](t, readRes)
 	if !strings.Contains(readOut.Content, "All green.") {
-		t.Fatalf("unexpected nova_drive_read(this) content: %q", readOut.Content)
+		t.Fatalf("unexpected drive_read(this) content: %q", readOut.Content)
 	}
 
 	// 3. Captain with NO volume passing a stale/missing volumeId triggers volume-not-found recovery and retry once.
@@ -3133,7 +3181,7 @@ func TestMCP_CaptainDriveResilienceAndCreateVolume(t *testing.T) {
 		Client:    agentClient,
 	})
 
-	retryWriteRes, _ := h3.callTool("nova_drive_write", map[string]any{
+	retryWriteRes, _ := h3.callTool("drive_write", map[string]any{
 		"volumeId": "vol_missing_legacy_id",
 		"path":     "NOTES.md",
 		"content":  "# Recovered Notes\n",
@@ -3179,7 +3227,7 @@ func TestMCPThreadLinksAndRolePrompts(t *testing.T) {
 		Client:     fullClient,
 	})
 
-	spawnRes, _ := h.callTool("nova_crew_spawn", map[string]any{
+	spawnRes, _ := h.callTool("crew_spawn", map[string]any{
 		"title": "Linked Crew Worker",
 	})
 	spawned := decodeToolJSON[struct {
@@ -3190,10 +3238,10 @@ func TestMCPThreadLinksAndRolePrompts(t *testing.T) {
 	}](t, spawnRes)
 	wantCrewLink := "nova://thread/" + spawned.Thread.ID
 	if spawned.Thread.ID == "" || spawned.Thread.Link != wantCrewLink {
-		t.Fatalf("expected nova_crew_spawn thread.link=%q, got %+v", wantCrewLink, spawned.Thread)
+		t.Fatalf("expected crew_spawn thread.link=%q, got %+v", wantCrewLink, spawned.Thread)
 	}
 
-	crewListRes, _ := h.callTool("nova_crew_list", map[string]any{})
+	crewListRes, _ := h.callTool("crew_list", map[string]any{})
 	crewList := decodeToolJSON[struct {
 		Crew []struct {
 			ID   string `json:"id"`
@@ -3201,10 +3249,10 @@ func TestMCPThreadLinksAndRolePrompts(t *testing.T) {
 		} `json:"crew"`
 	}](t, crewListRes)
 	if len(crewList.Crew) != 1 || crewList.Crew[0].Link != wantCrewLink {
-		t.Fatalf("expected nova_crew_list link=%q, got %+v", wantCrewLink, crewList.Crew)
+		t.Fatalf("expected crew_list link=%q, got %+v", wantCrewLink, crewList.Crew)
 	}
 
-	capStatusRes, _ := h.callTool("nova_captain_status", map[string]any{"captain": "this"})
+	capStatusRes, _ := h.callTool("captain_status", map[string]any{"captain": "this"})
 	capStatus := decodeToolJSON[struct {
 		Captain struct {
 			ID   string `json:"id"`
@@ -3219,10 +3267,10 @@ func TestMCPThreadLinksAndRolePrompts(t *testing.T) {
 	}](t, capStatusRes)
 	wantCapLink := "nova://thread/" + capThread.ID
 	if capStatus.Captain.Link != wantCapLink || len(capStatus.Crew.Threads) != 1 || capStatus.Crew.Threads[0].Link != wantCrewLink {
-		t.Fatalf("unexpected nova_captain_status links: %+v", capStatus)
+		t.Fatalf("unexpected captain_status links: %+v", capStatus)
 	}
 
-	thListRes, _ := h.callTool("nova_thread_list", map[string]any{"project_id": proj.ID, "include_subagents": true})
+	thListRes, _ := h.callTool("thread_list", map[string]any{"project_id": proj.ID, "include_subagents": true})
 	thList := decodeToolJSON[struct {
 		Threads []struct {
 			ID   string `json:"id"`
@@ -3230,19 +3278,19 @@ func TestMCPThreadLinksAndRolePrompts(t *testing.T) {
 		} `json:"threads"`
 	}](t, thListRes)
 	if len(thList.Threads) == 0 {
-		t.Fatalf("expected threads from nova_thread_list")
+		t.Fatalf("expected threads from thread_list")
 	}
 	for _, th := range thList.Threads {
 		if want := "nova://thread/" + th.ID; th.Link != want {
-			t.Fatalf("expected nova_thread_list thread %q link=%q, got %q", th.ID, want, th.Link)
+			t.Fatalf("expected thread_list thread %q link=%q, got %q", th.ID, want, th.Link)
 		}
 	}
 
-	thGetRes, _ := h.callTool("nova_thread_get", map[string]any{"thread_id": spawned.Thread.ID})
+	thGetRes, _ := h.callTool("thread_get", map[string]any{"thread_id": spawned.Thread.ID})
 	thGet := decodeToolJSON[struct {
 		Link string `json:"link"`
 	}](t, thGetRes)
 	if thGet.Link != wantCrewLink {
-		t.Fatalf("expected nova_thread_get link=%q, got %q", wantCrewLink, thGet.Link)
+		t.Fatalf("expected thread_get link=%q, got %q", wantCrewLink, thGet.Link)
 	}
 }

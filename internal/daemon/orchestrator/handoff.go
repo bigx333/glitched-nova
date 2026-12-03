@@ -59,7 +59,7 @@ type HandoffInput struct {
 }
 
 // OmittedItemRef describes a message or turn item shortened or omitted from the
-// handoff preamble so the new provider can inspect it via nova_thread_read_item.
+// handoff preamble so the new provider can inspect it via thread_read_item.
 type OmittedItemRef struct {
 	ItemID    string
 	Kind      string
@@ -894,7 +894,7 @@ func renderOmittedItemsSection(items []OmittedItemRef, budget int) string {
 	if len(items) == 0 || budget <= 0 {
 		return ""
 	}
-	header := "## Omitted or truncated items\nSome earlier messages or large outputs were shortened to fit the handoff budget. Inspect any omitted item on demand via `nova_thread_read_item(itemId, textOffset)`."
+	header := "## Omitted or truncated items\nSome earlier messages or large outputs were shortened to fit the handoff budget. Inspect any omitted item on demand via `thread_read_item(itemId, textOffset)`."
 	headerLen := utf8.RuneCountInString(header)
 	if headerLen > budget {
 		return truncateRunes(header, budget)

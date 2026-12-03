@@ -1024,6 +1024,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		}
 		if snap.hasThreads {
 			st.Threads = snap.threads
+			st.ThreadsSeq++
 			syncOpenTabTitles(st)
 		}
 		if snap.hasFolders {
@@ -1483,6 +1484,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 		if err == nil && res != nil {
 			r.backend.dispatchUI(r.state, func() {
 				r.state.Threads = res.Threads
+				r.state.ThreadsSeq++
 				r.state.SyncPendingThreadFlags()
 				syncOpenTabTitles(r.state)
 				r.backend.syncTray()

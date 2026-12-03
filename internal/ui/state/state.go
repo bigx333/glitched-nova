@@ -87,7 +87,10 @@ type SidebarState struct {
 	ThreadFilter          string
 	SettingsSearch        string
 	ActiveSettingsSection string
-	CollapsedGroups       map[string]bool
+	// SettingsProjectID asks Settings → Projects to select this project on its
+	// next render (e.g. from the sidebar's "Project settings…"); Settings clears it.
+	SettingsProjectID string
+	CollapsedGroups   map[string]bool
 
 	// Persistent MyGo widget states (non-transient).
 	ScrollState        ui.ScrollState
@@ -267,6 +270,10 @@ type AppState struct {
 	Projects        []protocol.Project
 	Worktrees       []protocol.Worktree
 	Threads         []protocol.Thread
+	// ThreadsSeq increments every time Threads is refreshed from the hub, so
+	// panes holding side-fetched thread data (e.g. Captain crew, which may be
+	// kind=subagent and absent from Threads) know when to refetch.
+	ThreadsSeq      uint64
 	PendingLaunches map[string]*PendingLaunch
 	ThreadErrors    map[string]string
 	ActiveMessages  map[string][]protocol.Message
@@ -1154,6 +1161,32 @@ func (s *AppState) UpsertProject(p protocol.Project) {
 	s.Projects = append(s.Projects, p)
 }
 
+// RemoveProject drops a project from s.Projects by ID, returning the removed
+// project and its former index so callers can roll back an optimistic removal.
+func (s *AppState) RemoveProject(id string) (protocol.Project, int, bool) {
+	if s == nil || id == "" {
+		return protocol.Project{}, -1, false
+	}
+	idx := slices.IndexFunc(s.Projects, func(c protocol.Project) bool { return c.ID == id })
+	if idx < 0 {
+		return protocol.Project{}, -1, false
+	}
+	removed := s.Projects[idx]
+	s.Projects = slices.Delete(s.Projects, idx, idx+1)
+	return removed, idx, true
+}
+
+// RestoreProjectAt reinserts a project at idx (clamped), replacing any existing
+// entry with the same ID.
+func (s *AppState) RestoreProjectAt(p protocol.Project, idx int) {
+	if s == nil || p.ID == "" {
+		return
+	}
+	s.Projects = slices.DeleteFunc(s.Projects, func(c protocol.Project) bool { return c.ID == p.ID })
+	idx = max(0, min(idx, len(s.Projects)))
+	s.Projects = slices.Insert(s.Projects, idx, p)
+}
+
 // NormalizeRepoRef normalizes a GitHub repository reference, Git URL, or
 // RepoIdentity into a canonical lowercased "owner/repo" (or host-stripped repo
 // path) for duplicate detection. Returns "" for local-only identities such as
@@ -1412,23 +1445,53 @@ func (s *AppState) CloseAddProjectModal() {
 	s.AddProjectModal = AddProjectModalState{OpenSeq: seq}
 }
 
+// maxToasts caps how many toasts the bottom-right stack keeps.
+const maxToasts = 5
+
 // PushToast adds a toast to the bottom-right stack (keeping up to 5 visible).
 func (s *AppState) PushToast(kind ToastKind, title, body string) string {
+	return s.pushToast(kind, title, body, "", nil, 4500*time.Millisecond)
+}
+
+// PushToastAction pushes a toast with an inline action button (e.g. "Undo")
+// that stays visible longer than a plain toast.
+func (s *AppState) PushToastAction(kind ToastKind, title, body, actionLabel string, onAction func()) string {
+	return s.pushToast(kind, title, body, actionLabel, onAction, 8*time.Second)
+}
+
+// PushStickyToastAction pushes an action toast that stays until the user acts
+// on it or dismisses it, for recovery paths that must not expire. Sticky
+// toasts are never evicted by the stack cap.
+func (s *AppState) PushStickyToastAction(kind ToastKind, title, body, actionLabel string, onAction func()) string {
+	return s.pushToast(kind, title, body, actionLabel, onAction, 0)
+}
+
+// pushToast appends a toast; ttl 0 makes it sticky (no expiry). When the stack
+// exceeds maxToasts, the oldest non-sticky toasts are evicted first.
+func (s *AppState) pushToast(kind ToastKind, title, body, actionLabel string, onAction func(), ttl time.Duration) string {
 	if kind == "" {
 		kind = ToastInfo
 	}
 	now := time.Now()
 	t := Toast{
-		ID:        s.nextID("toast"),
-		Kind:      kind,
-		Title:     title,
-		Body:      body,
-		CreatedAt: now,
-		ExpiresAt: now.Add(4500 * time.Millisecond),
+		ID:          s.nextID("toast"),
+		Kind:        kind,
+		Title:       title,
+		Body:        body,
+		ActionLabel: actionLabel,
+		OnAction:    onAction,
+		CreatedAt:   now,
+	}
+	if ttl > 0 {
+		t.ExpiresAt = now.Add(ttl)
 	}
 	s.Toasts = append(s.Toasts, t)
-	if len(s.Toasts) > 5 {
-		s.Toasts = s.Toasts[len(s.Toasts)-5:]
+	for len(s.Toasts) > maxToasts {
+		i := slices.IndexFunc(s.Toasts, func(t Toast) bool { return !t.ExpiresAt.IsZero() })
+		if i < 0 {
+			break
+		}
+		s.Toasts = slices.Delete(s.Toasts, i, i+1)
 	}
 	return t.ID
 }
@@ -2321,6 +2384,7 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 			merged = append(merged, cur)
 		}
 	}
+	sortMessagesByCreatedAt(merged)
 	s.ActiveMessages[threadID] = merged
 
 	items := make([]protocol.TurnItem, len(res.TurnItems))
@@ -2868,6 +2932,11 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 			s.RemoveThread(delID)
 		}
 	}
+	if h.Table == protocol.TableProjects && h.Op == protocol.HintDelete {
+		if delID := strings.TrimSpace(h.EntityID); delID != "" {
+			s.RemoveProject(delID)
+		}
+	}
 	if h.Table == protocol.TableSandboxes && h.Op == protocol.HintDelete {
 		if delID := strings.TrimSpace(h.EntityID); delID != "" {
 			s.RemoveSandbox(delID)
@@ -2986,12 +3055,12 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			th.Status = protocol.ThreadStatusWorking
 		}
 		if d.TurnStart != nil && d.TurnStart.MessageID != "" {
-			s.ensureAssistantMessage(tid, d.RunID, d.TurnStart.MessageID)
+			s.ensureAssistantMessage(tid, d.RunID, d.TurnStart.MessageID, d.Timestamp)
 		}
 
 	case protocol.DeltaTurnEnd:
 		if d.TurnEnd != nil && d.TurnEnd.MessageID != "" {
-			msg := s.ensureAssistantMessage(tid, d.RunID, d.TurnEnd.MessageID)
+			msg := s.ensureAssistantMessage(tid, d.RunID, d.TurnEnd.MessageID, d.Timestamp)
 			switch d.TurnEnd.Outcome {
 			case "aborted":
 				msg.Status = "aborted"
@@ -3013,7 +3082,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		if d.Text == nil {
 			return
 		}
-		msg := s.ensureAssistantMessage(tid, d.RunID, d.Text.MessageID)
+		msg := s.ensureAssistantMessage(tid, d.RunID, d.Text.MessageID, d.Timestamp)
 		msg.Text += d.Text.Delta
 		if d.Text.Done {
 			msg.Status = "complete"
@@ -3026,7 +3095,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		if d.Reasoning == nil {
 			return
 		}
-		msg := s.ensureAssistantMessage(tid, d.RunID, d.Reasoning.MessageID)
+		msg := s.ensureAssistantMessage(tid, d.RunID, d.Reasoning.MessageID, d.Timestamp)
 		msg.Reasoning += d.Reasoning.Delta
 		msg.UpdatedAt = time.Now()
 
@@ -3302,7 +3371,9 @@ func (s *AppState) ActivePromptSuggestion(tid string) (text string, runID string
 	return sug.Text, sug.RunID, true
 }
 
-func (s *AppState) ensureAssistantMessage(threadID, runID, messageID string) *protocol.Message {
+// at is the daemon event timestamp, so live messages sort on the same clock
+// as messages from message.list; it falls back to the local clock when unset.
+func (s *AppState) ensureAssistantMessage(threadID, runID, messageID string, at time.Time) *protocol.Message {
 	if messageID == "" {
 		messageID = s.nextID("msg")
 	}
@@ -3312,7 +3383,10 @@ func (s *AppState) ensureAssistantMessage(threadID, runID, messageID string) *pr
 			return &msgs[i]
 		}
 	}
-	now := time.Now()
+	now := at
+	if now.IsZero() {
+		now = time.Now()
+	}
 	msgs = append(msgs, protocol.Message{
 		ID:        messageID,
 		ThreadID:  threadID,
@@ -3322,6 +3396,16 @@ func (s *AppState) ensureAssistantMessage(threadID, runID, messageID string) *pr
 		CreatedAt: now,
 		UpdatedAt: now,
 	})
+	sortMessagesByCreatedAt(msgs)
 	s.ActiveMessages[threadID] = msgs
-	return &msgs[len(msgs)-1]
+	return &msgs[slices.IndexFunc(msgs, func(m protocol.Message) bool { return m.ID == messageID })]
+}
+
+// sortMessagesByCreatedAt keeps a thread's live messages in the same order
+// message.list returns them, so mid-turn messages land where a reload puts them.
+// The sort is stable, so messages with equal timestamps keep their incoming order.
+func sortMessagesByCreatedAt(msgs []protocol.Message) {
+	slices.SortStableFunc(msgs, func(a, b protocol.Message) int {
+		return a.CreatedAt.Compare(b.CreatedAt)
+	})
 }

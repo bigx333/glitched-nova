@@ -16,7 +16,7 @@ import (
 // network addresses, and internal URLs from responses.
 func (s *Server) registerMultiHostTools() {
 	s.registerTool(
-		"nova_host_list",
+		"host_list",
 		"List available Nova hosts (local machine, paired remote machines, and managed sandboxes) with redacted status, platform, and capability summaries.",
 		objSchema(map[string]any{
 			"kind": enumSchema("string", "Optional host kind filter.", "local", "machine", "sandbox"),
@@ -25,14 +25,14 @@ func (s *Server) registerMultiHostTools() {
 	)
 
 	s.registerTool(
-		"nova_sandbox_providers",
+		"sandbox_providers",
 		"List available BYOA/K sandbox providers with configuration status, capabilities, and compute sizes (credentials are never exposed).",
 		objSchema(map[string]any{}),
 		s.handleSandboxProviders,
 	)
 
 	s.registerTool(
-		"nova_sandbox_list",
+		"sandbox_list",
 		"List existing managed sandboxes with provider, status, and linked host ID.",
 		objSchema(map[string]any{
 			"provider_id": enumSchema("string", "Optional sandbox provider ID filter.", "boat", "docker", "daytona", "sprites", "e2b"),
@@ -43,7 +43,7 @@ func (s *Server) registerMultiHostTools() {
 	)
 
 	s.registerTool(
-		"nova_sandbox_create",
+		"sandbox_create",
 		"Provision a new managed sandbox host on demand using a configured BYOA/K sandbox provider.",
 		objSchema(map[string]any{
 			"provider_id": enumSchema("string", "Sandbox provider ID.", "boat", "docker", "daytona", "sprites", "e2b"),
@@ -61,7 +61,7 @@ func (s *Server) registerMultiHostTools() {
 	)
 
 	s.registerTool(
-		"nova_sandbox_start",
+		"sandbox_start",
 		"Start or resume a stopped managed sandbox by sandbox ID or host ID.",
 		objSchema(map[string]any{
 			"sandbox_id":  strSchema("Target sandbox ID to start."),
@@ -76,7 +76,7 @@ func (s *Server) registerMultiHostTools() {
 	)
 
 	s.registerTool(
-		"nova_sandbox_stop",
+		"sandbox_stop",
 		"Stop (pause) a running managed sandbox by sandbox ID or host ID.",
 		objSchema(map[string]any{
 			"sandbox_id":  strSchema("Target sandbox ID to stop."),

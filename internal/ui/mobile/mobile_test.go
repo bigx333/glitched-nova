@@ -2184,7 +2184,7 @@ func TestMobileNeedsYouNotificationVisualAndCaptainAskTitle(t *testing.T) {
 			ThreadID:      capThread.ID,
 			Kind:          protocol.TurnItemMCPTool,
 			Phase:         protocol.TurnPhaseDone,
-			ToolName:      "nova_html_render",
+			ToolName:      "html_render",
 			OutputPreview: `{"kind":"html_visual","title":"Canary Metrics","description":"Latency and error rate chart","fileUrl":"file:///tmp/canary.html"}`,
 			CreatedAt:     now,
 		},

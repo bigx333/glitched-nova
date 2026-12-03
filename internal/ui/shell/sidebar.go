@@ -1277,10 +1277,21 @@ func renderThreadsByProject(c *ui.Context, st *state.AppState, act *sidebarActiv
 		if len(list) == 0 {
 			continue
 		}
-		renderThreadGroup(c, st, act, "proj-"+proj.ID, proj.Name, list)
+		renderThreadGroupWithMenu(c, st, act, "proj-"+proj.ID, proj.Name, list, func(m *ui.Menu) {
+			buildProjectGroupMenu(m, st, proj.ID)
+		})
 		delete(byProj, proj.ID)
 	}
-	if scratch := byProj[""]; len(scratch) > 0 {
+	// Threads whose project was removed (or isn't loaded) fall back to Scratch
+	// so they never silently disappear from the grouped view. A single pass
+	// over threads keeps the incoming sort order.
+	var scratch []protocol.Thread
+	for _, th := range threads {
+		if !slices.ContainsFunc(st.Projects, func(p protocol.Project) bool { return p.ID == th.ProjectID }) {
+			scratch = append(scratch, th)
+		}
+	}
+	if len(scratch) > 0 {
 		renderThreadGroup(c, st, act, "proj-none", "Scratch", scratch)
 	}
 	renderSidebarAddProjectButton(c, st)
@@ -1443,7 +1454,22 @@ func renderFolderDropSection(c *ui.Context, st *state.AppState, act *sidebarActi
 	})
 }
 
+func buildProjectGroupMenu(m *ui.Menu, st *state.AppState, projectID string) {
+	if m.Item("Project settings…").Chosen() {
+		st.Sidebar.SettingsProjectID = projectID
+		st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
+	}
+	m.Separator()
+	if m.Item("Remove project…").Chosen() {
+		ConfirmRemoveProject(st, projectID)
+	}
+}
+
 func renderThreadGroup(c *ui.Context, st *state.AppState, act *sidebarActivityState, groupKey, title string, items []protocol.Thread) {
+	renderThreadGroupWithMenu(c, st, act, groupKey, title, items, nil)
+}
+
+func renderThreadGroupWithMenu(c *ui.Context, st *state.AppState, act *sidebarActivityState, groupKey, title string, items []protocol.Thread, menu func(m *ui.Menu)) {
 	if len(items) == 0 {
 		return
 	}
@@ -1471,6 +1497,9 @@ func renderThreadGroup(c *ui.Context, st *state.AppState, act *sidebarActivitySt
 		}
 		st.Sidebar.CollapsedGroups[groupKey] = !collapsed
 	})
+	if menu != nil {
+		hdr.PopoverMenu(menu)
+	}
 	hdr.Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
 			chev := "chevron.down"

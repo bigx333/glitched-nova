@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -891,6 +892,25 @@ func TestThreadsMessagesVersionsFoldersTagsCaptains(t *testing.T) {
 	crew1, err := s.ListCaptainCrew(ctx, cap1.ID)
 	if err != nil || len(crew1) != 1 || crew1[0].ID != t1.ID {
 		t.Fatalf("ListCaptainCrew = (%+v, %v)", crew1, err)
+	}
+	subCrew, err := s.CreateThread(ctx, protocol.ThreadCreateParams{
+		Title:          "Subagent crew",
+		Kind:           protocol.ThreadKindSubagent,
+		ParentThreadID: cap1.ID,
+		CaptainID:      cap1.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateThread subagent crew: %v", err)
+	}
+	crewWithSub, err := s.ListCaptainCrew(ctx, cap1.ID)
+	if err != nil || len(crewWithSub) != 2 {
+		t.Fatalf("ListCaptainCrew with subagent crew = (%+v, %v), want 2 threads", crewWithSub, err)
+	}
+	if !slices.ContainsFunc(crewWithSub, func(th protocol.Thread) bool { return th.ID == subCrew.ID }) {
+		t.Fatalf("ListCaptainCrew missing subagent crew %s: %+v", subCrew.ID, crewWithSub)
+	}
+	if err := s.RemoveCaptainCrew(ctx, cap1.ID, subCrew.ID); err != nil {
+		t.Fatalf("RemoveCaptainCrew subagent crew: %v", err)
 	}
 	if err := s.MoveCaptainCrew(ctx, protocol.CaptainCrewMoveParams{FromCaptainID: cap1.ID, ToCaptainID: cap2.ID, ThreadID: t1.ID}); err != nil {
 		t.Fatalf("MoveCaptainCrew: %v", err)

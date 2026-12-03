@@ -27,7 +27,7 @@ const (
 
 	defaultCaptainReactorMaxNotifiedRuns = 4096
 	maxCrewSummaryChars                  = 600
-	queuedMessageModeNotification        = "notification"
+	queuedMessageModeNotification        = protocol.QueuedMessageModeNotification
 )
 
 // CrewCompletionSummary captures the outcome of one completed or failed crew run
@@ -195,9 +195,7 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 	}
 
 	providerID, modelID, effort, speed, permMode, target := e.resolveThreadExecutionConfigLocked(ctx, target)
-	isWorking := target.Status == protocol.ThreadStatusWorking || target.Status == protocol.ThreadStatusWaiting || e.hasActiveRun(target.ID)
-
-	if isWorking {
+	if e.threadBusy(target) {
 		switch delivery {
 		case "queue":
 			saved, serr := e.persistNotificationTurnItem(ctx, target, item)
@@ -291,8 +289,7 @@ func (e *Engine) sendNotificationWake(ctx context.Context, threadID, wakePrompt,
 	}
 
 	providerID, modelID, effort, speed, permMode, target := e.resolveThreadExecutionConfigLocked(ctx, target)
-	isWorking := target.Status == protocol.ThreadStatusWorking || target.Status == protocol.ThreadStatusWaiting || e.hasActiveRun(target.ID)
-	if isWorking {
+	if e.threadBusy(target) {
 		switch delivery {
 		case "queue":
 			return e.enqueueNotificationLocked(ctx, target, wakePrompt)

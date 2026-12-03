@@ -348,7 +348,11 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	}
 
 	if hasRiftMarker(canonWT) {
-		return m.deleteRiftWorkspace(ctx, ident.Path, canonWT, force)
+		if err := m.deleteRiftWorkspace(ctx, ident.Path, canonWT, force); err != nil {
+			return err
+		}
+		_ = os.Remove(m.archiveMetadataPath(canonWT))
+		return nil
 	}
 
 	var branchToDelete string

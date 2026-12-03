@@ -676,7 +676,8 @@ func TestTakeoversClarifyHotkeyPermissionEnvAndMessageQueue(t *testing.T) {
 
 	st.QueuedMessages[tid] = []protocol.QueuedMessage{
 		{ID: "qm-1", ThreadID: tid, Text: "Follow-up: add dark mode test", Position: 0, CreatedAt: now},
-		{ID: "qm-2", ThreadID: tid, Text: "Follow-up: update changelog", Position: 1, CreatedAt: now},
+		{ID: "qm-notif", ThreadID: tid, Text: "[Crew completion notification]\nCrew finished.", Mode: protocol.QueuedMessageModeNotification, Position: 1, CreatedAt: now},
+		{ID: "qm-2", ThreadID: tid, Text: "Follow-up: update changelog", Position: 2, CreatedAt: now},
 	}
 
 	view := func(c *ui.Context) {
@@ -728,21 +729,30 @@ func TestTakeoversClarifyHotkeyPermissionEnvAndMessageQueue(t *testing.T) {
 		t.Fatalf("expected default env value preserved, got %+v", mb.resolvedRequests[2].Resolution.EnvValues)
 	}
 
-	// 4. MessageQueue: steer first item with "Send now" and cancel second item.
+	// 4. MessageQueue: hides internal notifications, steers first user item with "Send now", and cancels second user item.
 	if !tt.HasText("Queued follow-ups (2)") {
-		t.Fatalf("expected MessageQueue with 2 items; texts=%q", tt.Texts())
+		t.Fatalf("expected MessageQueue with 2 user items; texts=%q", tt.Texts())
+	}
+	if tt.HasText("[Crew completion notification]") {
+		t.Fatalf("did not expect internal notification shown in Queued follow-ups; texts=%q", tt.Texts())
 	}
 	if err := tt.Click("Send now"); err != nil {
 		t.Fatalf("click Send now failed: %v", err)
 	}
-	if len(st.QueuedMessages[tid]) != 1 {
-		t.Fatalf("expected 1 queued message after Send now, got %d", len(st.QueuedMessages[tid]))
+	if len(st.QueuedMessages[tid]) != 2 {
+		t.Fatalf("expected 2 remaining queued records (1 user + 1 notification) after Send now, got %d", len(st.QueuedMessages[tid]))
+	}
+	if !tt.HasText("Queued follow-ups (1)") {
+		t.Fatalf("expected MessageQueue with 1 remaining user item; texts=%q", tt.Texts())
 	}
 	if err := tt.Click("Cancel queued message"); err != nil {
 		t.Fatalf("click Cancel queued message failed: %v", err)
 	}
-	if len(st.QueuedMessages[tid]) != 0 {
-		t.Fatalf("expected 0 queued messages after Cancel, got %d", len(st.QueuedMessages[tid]))
+	if len(st.QueuedMessages[tid]) != 1 || st.QueuedMessages[tid][0].Mode != protocol.QueuedMessageModeNotification {
+		t.Fatalf("expected only internal notification left after Cancel, got %+v", st.QueuedMessages[tid])
+	}
+	if tt.HasText("Queued follow-ups") {
+		t.Fatalf("expected Queued follow-ups hidden when only internal notification remains; texts=%q", tt.Texts())
 	}
 
 	// 5. Stop running thread via Cmd+. shortcut.
@@ -3931,6 +3941,22 @@ func TestDevinNeedsYouClarifyCardOptionsOtherDismissAndConfirm(t *testing.T) {
 		},
 	})
 	tt.Frame()
+	// The Other label must line up with the option labels, not sit centered.
+	alphaRect, okAlpha := tt.Find("Alpha")
+	otherRect, okOther := tt.Find("Other")
+	if !okAlpha || !okOther {
+		t.Fatalf("expected Alpha and Other labels; texts=%q", tt.Texts())
+	}
+	img := tt.Image()
+	scale := float32(img.Bounds().Dx()) / 980
+	alphaInk := firstLabelInkX(img, alphaRect, scale)
+	otherInk := firstLabelInkX(img, otherRect, scale)
+	if alphaInk < 0 || otherInk < 0 {
+		t.Fatalf("could not find label ink: alpha=%d other=%d", alphaInk, otherInk)
+	}
+	if d := otherInk - alphaInk; d < -2 || d > 2 {
+		t.Fatalf("Other label starts at x=%d, option label at x=%d; want aligned", otherInk, alphaInk)
+	}
 	if err := tt.Click("Other"); err != nil {
 		t.Fatalf("click Other failed: %v", err)
 	}
@@ -4038,8 +4064,8 @@ func TestHTMLVisualCardOpensPreviewPane(t *testing.T) {
 			ThreadID:      tid,
 			Kind:          protocol.TurnItemMCPTool,
 			Phase:         protocol.TurnPhaseDone,
-			ToolName:      "nova_html_render",
-			Title:         "nova_html_render",
+			ToolName:      "html_render",
+			Title:         "html_render",
 			OutputPreview: `{"kind":"html_visual","id":"html_pipe_1","title":"Request Pipeline","description":"Interactive trace of RPC dispatch stages","fileUrl":"file:///tmp/nova-artifacts/pipeline-diagram.html","artifactPath":"/tmp/nova-artifacts/pipeline-diagram.html"}`,
 			CreatedAt:     now,
 		},
@@ -4058,7 +4084,7 @@ func TestHTMLVisualCardOpensPreviewPane(t *testing.T) {
 		}
 	}
 	if tt.HasText("1 tool action") {
-		t.Fatalf("expected nova_html_render NOT buried in ActivityCluster; texts=%q", tt.Texts())
+		t.Fatalf("expected html_render NOT buried in ActivityCluster; texts=%q", tt.Texts())
 	}
 
 	// Clicking "Open Visual" opens PanePreview with the artifact URL.
@@ -4732,5 +4758,84 @@ func TestTimelineAllCollapsiblesDefaultCollapsedAndTogglePersistently(t *testing
 	tt.Frame()
 	if tt.HasText(compactDetail) {
 		t.Fatalf("expected Compaction summary detail hidden after second click; texts=%q", tt.Texts())
+	}
+}
+
+// firstLabelInkX returns the first pixel column, right of the 22px letter
+// keycap, where a clarify option row paints anything other than its
+// background, or -1.
+func firstLabelInkX(img *image.RGBA, r ui.Rect, scale float32) int {
+	x0 := int((r.X + 10 + 22 + 4) * scale)
+	x1 := int((r.X + r.W - 4) * scale)
+	y0 := int((r.Y + 6) * scale)
+	y1 := int((r.Y + r.H - 6) * scale)
+	bg := img.RGBAAt(x1, (y0+y1)/2)
+	diff := func(a, b uint8) int {
+		if a > b {
+			return int(a - b)
+		}
+		return int(b - a)
+	}
+	for x := x0; x < x1; x++ {
+		for y := y0; y < y1; y++ {
+			px := img.RGBAAt(x, y)
+			if diff(px.R, bg.R)+diff(px.G, bg.G)+diff(px.B, bg.B) > 60 {
+				return x
+			}
+		}
+	}
+	return -1
+}
+
+// A crew notification queued while the Captain was busy is saved with no run
+// or message. It must render where it happened in time, not stay pinned below
+// every later message.
+func TestTimelineOrphanNotificationRendersInTimeOrder(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	base := time.Now().Add(-time.Hour)
+	at := func(m int) time.Time { return base.Add(time.Duration(m) * time.Minute) }
+
+	const tid = "cap-1"
+	st.UpsertThread(protocol.Thread{ID: tid, Kind: protocol.ThreadKindCaptain, Title: "Captain", Status: protocol.ThreadStatusIdle, CreatedAt: base, UpdatedAt: base})
+	st.OpenOrFocusThread(tid)
+	st.ActiveMessages[tid] = []protocol.Message{
+		{ID: "u1", ThreadID: tid, RunID: "r1", Role: protocol.RoleUser, Status: "complete", Text: "first question", CreatedAt: at(0), UpdatedAt: at(0)},
+		{ID: "a1", ThreadID: tid, RunID: "r1", Role: protocol.RoleAssistant, Status: "complete", Text: "first answer", CreatedAt: at(1), UpdatedAt: at(1)},
+		{ID: "u2", ThreadID: tid, RunID: "r2", Role: protocol.RoleUser, Status: "complete", Text: "later question", CreatedAt: at(5), UpdatedAt: at(5)},
+		{ID: "a2", ThreadID: tid, RunID: "r2", Role: protocol.RoleAssistant, Status: "complete", Text: "later answer", CreatedAt: at(6), UpdatedAt: at(6)},
+	}
+	st.ActiveTurnItems[tid] = []protocol.TurnItem{{
+		ID: "ntf-1", ThreadID: tid, Kind: protocol.TurnItemKindNotification, Phase: protocol.TurnPhaseDone,
+		ToolName: "agent_notification", Title: "Crew completed: Fix flaky tests", CreatedAt: at(3), UpdatedAt: at(3),
+	}, {
+		// Belongs to run r0, whose messages are outside the loaded page: it must
+		// not be pulled above the loaded chat by its old timestamp.
+		ID: "old-1", ThreadID: tid, RunID: "r0", Kind: protocol.TurnItemKindNotification, Phase: protocol.TurnPhaseDone,
+		ToolName: "agent_notification", Title: "Paginated-out run item", CreatedAt: at(-30), UpdatedAt: at(-30),
+	}}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}, 980, 1400)
+	tt.Frame()
+
+	texts := tt.Texts()
+	idx := func(sub string) int {
+		for i, s := range texts {
+			if strings.Contains(s, sub) {
+				return i
+			}
+		}
+		t.Fatalf("%q not rendered; texts=%q", sub, texts)
+		return -1
+	}
+	first, notif, later := idx("first answer"), idx("Crew completed: Fix flaky tests"), idx("later question")
+	if !(first < notif && notif < later) {
+		t.Fatalf("notification must sit between the turns it arrived between: first=%d notif=%d later=%d", first, notif, later)
+	}
+	if old, last := idx("Paginated-out run item"), idx("later answer"); old < last {
+		t.Fatalf("item for an unloaded run must stay after the loaded chat: old=%d last=%d", old, last)
 	}
 }
