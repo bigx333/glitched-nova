@@ -425,8 +425,16 @@ func TestEngine_CaptainCrewAndScheduler(t *testing.T) {
 	}()
 
 	// 1. Captain + Crew delegation.
+	capProj, err := st.CreateProject(ctx, protocol.ProjectCreateParams{
+		Name:     "Build Project",
+		RootPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
 	capThread, err := st.CreateCaptain(ctx, protocol.CaptainCreateParams{
 		Title:      "Build Captain",
+		ProjectID:  capProj.ID,
 		ProviderID: provider.MockDriverID,
 		ModelID:    "mock-fast",
 		Meta:       protocol.CaptainMeta{Alias: "builder", SystemNote: "Coordinate crew cleanly"},

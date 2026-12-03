@@ -117,10 +117,24 @@ func TestEval_DockerSandboxCaptainE2E(t *testing.T) {
 		t.Logf("launching AutoStart Captain on Docker sandbox host using authenticated provider=%s model=%q", selectedProvider, selectedModel)
 	}
 
+	projCtx, projCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	remoteProj, err := env.Client.ProjectCreate(projCtx, protocol.ProjectCreateParams{
+		HostID:   hostID,
+		Name:     "Eval Docker Project",
+		RootPath: "/workspace/eval-project",
+		InitGit:  true,
+	})
+	projCancel()
+	if err != nil {
+		t.Fatalf("project.create on Docker host %s: %v", hostID, err)
+	}
+
 	capCtx, capCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	captain, err := env.Client.CaptainCreate(capCtx, protocol.CaptainCreateParams{
 		Title:          "Eval Docker Captain",
 		HostID:         hostID,
+		ProjectID:      remoteProj.ID,
+		WorktreeMode:   "checkout",
 		ProviderID:     selectedProvider,
 		ModelID:        selectedModel,
 		PermissionMode: protocol.PermissionFullAccess,

@@ -224,7 +224,11 @@ func selectHomeHost(st *state.AppState, cs *composerState, hostID string) {
 		}
 	} else {
 		cs.ProjectID = ""
-		cs.RunOn = "scratch"
+		if cs.RequireProject {
+			cs.RunOn = ""
+		} else {
+			cs.RunOn = "scratch"
+		}
 	}
 
 	// Re-evaluate selected model against the newly selected host's providers.
@@ -300,6 +304,9 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 	hasProject := activeProject != nil
 
 	projLabel := "No project (Scratch)"
+	if cs.RequireProject {
+		projLabel = "Select project…"
+	}
 	if hasProject {
 		projLabel = activeProject.Name
 	}
@@ -439,15 +446,17 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 				// 1. ProjectSelect (bare Nova selector, scoped to selected HostID)
 				projBtn := controlChipButton(c.Key(keyPrefix+"-project-select"), "folder", projLabel, "Project: "+projLabel)
 				projBtn.PopoverMenuButton(func(m *ui.Menu) {
-					if m.Item("No project (Scratch)").Radio(cs.ProjectID == "").Chosen() {
-						cs.ProjectID = ""
-						cs.RunOn = "scratch"
-						cs.WorktreePath = ""
-						cs.ShowCustomWorktreeInput = false
-						cs.SkipProjectSetup = true
-					}
-					if len(hostProjects) > 0 {
-						m.Separator()
+					if !cs.RequireProject {
+						if m.Item("No project (Scratch)").Radio(cs.ProjectID == "").Chosen() {
+							cs.ProjectID = ""
+							cs.RunOn = "scratch"
+							cs.WorktreePath = ""
+							cs.ShowCustomWorktreeInput = false
+							cs.SkipProjectSetup = true
+						}
+						if len(hostProjects) > 0 {
+							m.Separator()
+						}
 					}
 					for _, pr := range hostProjects {
 						proj := pr
@@ -466,7 +475,9 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 							}
 						}
 					}
-					m.Separator()
+					if !cs.RequireProject || len(hostProjects) > 0 {
+						m.Separator()
+					}
 					addProjLabel := "+ Add project…"
 					if !st.IsLocalMacHost(cs.HostID) && !st.IsCloudProviderHost(cs.HostID) {
 						addProjLabel = "+ Add project on " + st.HostDisplayName(cs.HostID) + "…"
@@ -499,10 +510,12 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 				})
 
 				if !hasProject {
-					ui.Text(c, "Scratch workspace").
-						FontSize(12).
-						TextColor(tk.Muted2).
-						SingleLine()
+					if !cs.RequireProject {
+						ui.Text(c, "Scratch workspace").
+							FontSize(12).
+							TextColor(tk.Muted2).
+							SingleLine()
+					}
 				} else if pid, ok := state.ParseCloudProviderHostID(cs.HostID); ok {
 					sbLabel := "Cloud sandbox"
 					if state.SandboxProviderIsLocal(pid) {

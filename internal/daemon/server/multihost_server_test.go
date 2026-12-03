@@ -918,9 +918,17 @@ func TestMultiHost_PromptsAndPublishRealtime(t *testing.T) {
 		}
 	}
 
+	capProj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Fleet Repo",
+		RootPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate: %v", err)
+	}
 	capTh, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
-		Title: "Fleet Captain",
-		Meta:  protocol.CaptainMeta{Alias: "fleet"},
+		Title:     "Fleet Captain",
+		ProjectID: capProj.ID,
+		Meta:      protocol.CaptainMeta{Alias: "fleet"},
 	})
 	if err != nil {
 		t.Fatalf("CaptainCreate: %v", err)
@@ -1669,10 +1677,19 @@ func TestMultiHost_SandboxCreateEagerConnectAndCaptainFullProxy(t *testing.T) {
 	}
 
 	// 2. Remote CaptainCreate -> immediately visible in CaptainList AND emits fanned-in realtime hint.
+	remoteProj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		HostID:   sbHostID,
+		Name:     "Sandbox Repo",
+		RootPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate remote: %v", err)
+	}
 	cap1, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
 		HostID:       sbHostID,
+		ProjectID:    remoteProj.ID,
 		Title:        "Sandbox Captain Alpha",
-		WorktreeMode: "scratch",
+		WorktreeMode: "checkout",
 		ProviderID:   "mock",
 		ModelID:      "mock-fast",
 		Meta:         protocol.CaptainMeta{Alias: "alpha"},
@@ -1767,8 +1784,9 @@ func TestMultiHost_SandboxCreateEagerConnectAndCaptainFullProxy(t *testing.T) {
 	// Promote another remote thread to a second Captain and move crew1 to it.
 	cap2Thread, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
 		HostID:       sbHostID,
+		ProjectID:    remoteProj.ID,
 		Title:        "Promoted Remote Captain",
-		WorktreeMode: "scratch",
+		WorktreeMode: "checkout",
 	})
 	if err != nil {
 		t.Fatalf("ThreadCreate cap2Thread: %v", err)
@@ -1930,8 +1948,17 @@ func TestEphemeralSandbox_NewbornCaptainAutoStartFailureTeardown(t *testing.T) {
 		t.Fatalf("SandboxCreate ephemeral: %+v err=%v", ephSB, err)
 	}
 
+	ephProj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		HostID:   ephSB.Host.ID,
+		Name:     "Ephemeral Repo",
+		RootPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate ephemeral: %v", err)
+	}
 	capEph, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
 		HostID:     ephSB.Host.ID,
+		ProjectID:  ephProj.ID,
 		Title:      "Sandbox Newborn",
 		ProviderID: "nonexistent-sandbox-provider",
 		ModelID:    "nonexistent-model",
@@ -2017,8 +2044,17 @@ func TestEphemeralSandbox_NewbornCaptainAutoStartFailureTeardown(t *testing.T) {
 	if err != nil || manualSB.Host == nil {
 		t.Fatalf("SandboxCreate manual: %+v err=%v", manualSB, err)
 	}
+	manualProj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		HostID:   manualSB.Host.ID,
+		Name:     "Manual Repo",
+		RootPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate manual: %v", err)
+	}
 	capManual, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
 		HostID:     manualSB.Host.ID,
+		ProjectID:  manualProj.ID,
 		Title:      "Manual Sandbox Newborn",
 		ProviderID: "nonexistent-manual-provider",
 		ModelID:    "nonexistent-model",
@@ -2281,10 +2317,19 @@ func TestCaptainSandboxLinkedLifecycle(t *testing.T) {
 	sbID := createdSB.Sandbox.ID
 	sbHostID := createdSB.Host.ID
 
+	sbProj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		HostID:   sbHostID,
+		Name:     "Atlas Repo",
+		RootPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate sbProj: %v", err)
+	}
 	cap1, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
-		HostID: sbHostID,
-		Title:  "Atlas Captain",
-		Meta:   protocol.CaptainMeta{Alias: "atlas"},
+		HostID:    sbHostID,
+		ProjectID: sbProj.ID,
+		Title:     "Atlas Captain",
+		Meta:      protocol.CaptainMeta{Alias: "atlas"},
 	})
 	if err != nil {
 		t.Fatalf("CaptainCreate cap1: %v", err)
@@ -2361,9 +2406,10 @@ func TestCaptainSandboxLinkedLifecycle(t *testing.T) {
 		t.Fatalf("SandboxStart: %v", err)
 	}
 	cap2, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
-		HostID: sbHostID,
-		Title:  "Orion Captain",
-		Meta:   protocol.CaptainMeta{Alias: "orion"},
+		HostID:    sbHostID,
+		ProjectID: sbProj.ID,
+		Title:     "Orion Captain",
+		Meta:      protocol.CaptainMeta{Alias: "orion"},
 	})
 	if err != nil {
 		t.Fatalf("CaptainCreate cap2: %v", err)

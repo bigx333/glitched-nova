@@ -841,22 +841,42 @@ func TestThreadsMessagesVersionsFoldersTagsCaptains(t *testing.T) {
 		t.Fatalf("CreateCaptain did not persist full fields: %+v", cap1)
 	}
 
-	// Default title derivation when Title is omitted: "<ProjectName> Captain" or "Captain".
+	// Default title derivation when Title is omitted: "<ProjectName> Captain",
+	// and empty WorktreeMode normalizes to "worktree".
 	capProjDefault, err := s.CreateCaptain(ctx, protocol.CaptainCreateParams{
 		ProjectID: proj.ID,
 	})
 	if err != nil {
 		t.Fatalf("CreateCaptain project default title: %v", err)
 	}
-	if capProjDefault.Title != proj.Name+" Captain" || capProjDefault.PermissionMode != protocol.PermissionFullAccess {
-		t.Fatalf("expected default project captain title %q and full_access permission, got title=%q perm=%q", proj.Name+" Captain", capProjDefault.Title, capProjDefault.PermissionMode)
+	if capProjDefault.Title != proj.Name+" Captain" || capProjDefault.PermissionMode != protocol.PermissionFullAccess || capProjDefault.WorktreeMode != "worktree" {
+		t.Fatalf("expected default project captain title %q, worktreeMode=worktree, full_access permission; got title=%q mode=%q perm=%q",
+			proj.Name+" Captain", capProjDefault.Title, capProjDefault.WorktreeMode, capProjDefault.PermissionMode)
 	}
-	capScratchDefault, err := s.CreateCaptain(ctx, protocol.CaptainCreateParams{})
+	// Captains must always be attached to a project and cannot use scratch mode.
+	if _, err := s.CreateCaptain(ctx, protocol.CaptainCreateParams{}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput creating Captain without projectId, got %v", err)
+	}
+	if _, err := s.CreateCaptain(ctx, protocol.CaptainCreateParams{ProjectID: proj.ID, WorktreeMode: "scratch"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput creating Captain with worktreeMode=scratch, got %v", err)
+	}
+	scratchThread, err := s.CreateThread(ctx, protocol.ThreadCreateParams{
+		Title:        "Scratch Thread",
+		WorktreeMode: "scratch",
+	})
 	if err != nil {
-		t.Fatalf("CreateCaptain scratch default title: %v", err)
+		t.Fatalf("CreateThread scratch: %v", err)
 	}
-	if capScratchDefault.Title != "Captain" || capScratchDefault.PermissionMode != protocol.PermissionFullAccess {
-		t.Fatalf("expected default scratch captain title 'Captain' and full_access permission, got title=%q perm=%q", capScratchDefault.Title, capScratchDefault.PermissionMode)
+	if _, err := s.PromoteThreadToCaptain(ctx, protocol.CaptainPromoteThreadParams{ThreadID: scratchThread.ID}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput promoting scratch thread to Captain, got %v", err)
+	}
+	emptyProj := ""
+	scratchMode := "scratch"
+	if _, err := s.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: cap1.ID, ProjectID: &emptyProj}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput clearing ProjectID on Captain, got %v", err)
+	}
+	if _, err := s.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: cap1.ID, WorktreeMode: &scratchMode}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput switching Captain WorktreeMode to scratch, got %v", err)
 	}
 	cap2, err := s.PromoteThreadToCaptain(ctx, protocol.CaptainPromoteThreadParams{
 		ThreadID: t2.ID,
@@ -1697,8 +1717,16 @@ func TestThreadLastErrorHydration(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)
 
+	proj, err := s.CreateProject(ctx, protocol.ProjectCreateParams{
+		Name:     "Hydration Project",
+		RootPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
 	capTh, err := s.CreateCaptain(ctx, protocol.CaptainCreateParams{
 		Title:      "Hydration Captain",
+		ProjectID:  proj.ID,
 		ProviderID: "claude",
 		ModelID:    "claude-sonnet-4-6",
 	})

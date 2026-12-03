@@ -1350,6 +1350,12 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				modeChanged = targetMode != existing.WorktreeMode
 			}
 
+			if existing.Kind == protocol.ThreadKindCaptain {
+				if (p.ProjectID != nil && targetProjectID == "") || (p.WorktreeMode != nil && targetMode == "scratch") {
+					return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "Captains must remain attached to a project", false)
+				}
+			}
+
 			explicitPath := ""
 			hasExplicitPath := false
 			if p.WorktreePath != nil {
@@ -2376,10 +2382,21 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		p.ProjectID = strings.TrimSpace(p.ProjectID)
+		p.WorktreeMode = strings.TrimSpace(p.WorktreeMode)
+		p.WorktreePath = strings.TrimSpace(p.WorktreePath)
+		p.Branch = strings.TrimSpace(p.Branch)
+		if p.ProjectID == "" {
+			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "a project is required to create a Captain", false)
+		}
+		if p.WorktreeMode == "scratch" {
+			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "scratch workspace is not allowed for a Captain", false)
+		}
+
 		targetHost := ""
 		if s.isRemoteHost(p.HostID) {
 			targetHost = p.HostID
-		} else if strings.TrimSpace(p.HostID) == "" && strings.TrimSpace(p.ProjectID) != "" {
+		} else if strings.TrimSpace(p.HostID) == "" && p.ProjectID != "" {
 			targetHost = s.resolveProjectHost(ctx, p.ProjectID)
 		}
 		if targetHost != "" {
@@ -2397,11 +2414,6 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			return remote, nil
 		}
 
-		p.ProjectID = strings.TrimSpace(p.ProjectID)
-		p.WorktreeMode = strings.TrimSpace(p.WorktreeMode)
-		p.WorktreePath = strings.TrimSpace(p.WorktreePath)
-		p.Branch = strings.TrimSpace(p.Branch)
-
 		var (
 			createdWT   *protocol.Worktree
 			projectName string
@@ -2413,30 +2425,26 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				return nil, verr
 			}
 			p.WorktreePath = wtPath
-			if p.ProjectID != "" {
-				proj, perr := s.store.GetProject(ctx, p.ProjectID)
-				if perr != nil {
-					return nil, perr
-				}
-				projectName = proj.Name
+			proj, perr := s.store.GetProject(ctx, p.ProjectID)
+			if perr != nil {
+				return nil, perr
 			}
+			projectName = proj.Name
 			if p.Branch == "" {
 				p.Branch = s.detectBranch(ctx, wtPath)
 			}
 
 		case p.WorktreePath != "":
-			if p.ProjectID != "" {
-				proj, perr := s.store.GetProject(ctx, p.ProjectID)
-				if perr != nil {
-					return nil, perr
-				}
-				projectName = proj.Name
+			proj, perr := s.store.GetProject(ctx, p.ProjectID)
+			if perr != nil {
+				return nil, perr
 			}
+			projectName = proj.Name
 			if p.Branch == "" {
 				p.Branch = s.detectBranch(ctx, p.WorktreePath)
 			}
 
-		case p.ProjectID != "":
+		default:
 			proj, perr := s.store.GetProject(ctx, p.ProjectID)
 			if perr != nil {
 				return nil, perr
@@ -2471,15 +2479,6 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				p.WorktreePath = wt.Path
 				p.Branch = wt.Branch
 				createdWT = &wt
-			case "scratch":
-				if s.worktrees == nil {
-					return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "worktree manager unavailable", false)
-				}
-				scratchDir, serr := s.worktrees.EnsureScratch("")
-				if serr != nil {
-					return nil, protocol.NewRPCError(protocol.ErrCodeFSError, fmt.Sprintf("failed to create scratch directory: %v", serr), false)
-				}
-				p.WorktreePath = scratchDir
 			default:
 				p.WorktreePath = proj.RootPath
 				if p.WorktreeMode == "" {
@@ -2488,21 +2487,6 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				if p.Branch == "" {
 					p.Branch = firstString(s.detectBranch(ctx, proj.RootPath), proj.DefaultBranch)
 				}
-			}
-
-		default:
-			if p.WorktreeMode == "worktree" {
-				return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "projectId or worktreePath is required for worktree mode", false)
-			}
-			if p.WorktreeMode == "" {
-				p.WorktreeMode = "scratch"
-			}
-			if p.WorktreeMode == "scratch" && s.worktrees != nil {
-				scratchDir, serr := s.worktrees.EnsureScratch("")
-				if serr != nil {
-					return nil, protocol.NewRPCError(protocol.ErrCodeFSError, fmt.Sprintf("failed to create scratch directory: %v", serr), false)
-				}
-				p.WorktreePath = scratchDir
 			}
 		}
 
@@ -2603,6 +2587,9 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			}
 			s.rememberRemoteThreadInfo(remote, hostID)
 			return remote, nil
+		}
+		if existing, gerr := s.store.GetThread(ctx, p.ThreadID); gerr == nil && strings.TrimSpace(existing.ProjectID) == "" {
+			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "a project is required to promote a thread to a Captain", false)
 		}
 		c, err := s.store.PromoteThreadToCaptain(ctx, p)
 		if err != nil {

@@ -1424,6 +1424,7 @@ func TestServer_CaptainCreateFullFieldsAndAutoStart(t *testing.T) {
 
 	// 2. AutoStart with an unregistered provider must still succeed immediately without failing captain.create.
 	unregCap, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		ProjectID:  proj.ID,
 		ProviderID: "nonexistent-provider",
 		ModelID:    "nonexistent-model",
 		AutoStart:  true,
@@ -1431,8 +1432,107 @@ func TestServer_CaptainCreateFullFieldsAndAutoStart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CaptainCreate with unregistered provider should not fail: %v", err)
 	}
-	if unregCap.Title != "Captain" || unregCap.WorktreeMode != "scratch" {
-		t.Fatalf("unexpected scratch default captain: %+v", unregCap)
+	if unregCap.Title != "Alpha Core Captain" || unregCap.ProjectID != proj.ID || unregCap.WorktreeMode != "checkout" {
+		t.Fatalf("unexpected default project captain: %+v", unregCap)
+	}
+}
+
+func TestServer_CaptainRequiresProject(t *testing.T) {
+	ctx := context.Background()
+	srv := startTestServer(t)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+
+	projA, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Project A",
+		RootPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate A: %v", err)
+	}
+	projB, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Project B",
+		RootPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate B: %v", err)
+	}
+
+	assertInvalidReq := func(label string, err error, wantSubstr string) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("%s: expected error, got nil", label)
+		}
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) {
+			t.Fatalf("%s: expected *protocol.RPCError, got %T (%v)", label, err, err)
+		}
+		if rpcErr.Code != protocol.ErrCodeInvalidRequest {
+			t.Fatalf("%s: expected code=%q, got %q (%s)", label, protocol.ErrCodeInvalidRequest, rpcErr.Code, rpcErr.Message)
+		}
+		if wantSubstr != "" && !strings.Contains(rpcErr.Message, wantSubstr) {
+			t.Fatalf("%s: expected message %q to contain %q", label, rpcErr.Message, wantSubstr)
+		}
+	}
+
+	// 1. captain.create without ProjectID fails with INVALID_REQUEST.
+	_, err = cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		Title: "Scratch Captain",
+	})
+	assertInvalidReq("CaptainCreate empty ProjectID", err, "project is required")
+
+	// 2. captain.create with WorktreeMode="scratch" fails with INVALID_REQUEST.
+	_, err = cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		Title:        "Scratch Mode Captain",
+		ProjectID:    projA.ID,
+		WorktreeMode: "scratch",
+	})
+	assertInvalidReq("CaptainCreate scratch mode", err, "scratch")
+
+	// 3. captain.promoteThread on a scratch thread fails with INVALID_REQUEST.
+	scratchTh, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		Title:        "Unattached Scratch Thread",
+		WorktreeMode: "scratch",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate scratch: %v", err)
+	}
+	_, err = cli.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{
+		ThreadID: scratchTh.ID,
+	})
+	assertInvalidReq("CaptainPromoteThread scratch thread", err, "project is required")
+
+	// 4. thread.update cannot detach a Captain from its project or switch it to scratch,
+	//    but can move it to another project.
+	capTh, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		Title:     "Attached Captain",
+		ProjectID: projA.ID,
+	})
+	if err != nil {
+		t.Fatalf("CaptainCreate attached: %v", err)
+	}
+	emptyProj := ""
+	_, err = cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{
+		ID:        capTh.ID,
+		ProjectID: &emptyProj,
+	})
+	assertInvalidReq("ThreadUpdate clear Captain ProjectID", err, "Captains must remain attached to a project")
+
+	scratchMode := "scratch"
+	_, err = cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{
+		ID:           capTh.ID,
+		WorktreeMode: &scratchMode,
+	})
+	assertInvalidReq("ThreadUpdate Captain scratch mode", err, "Captains must remain attached to a project")
+
+	moved, err := cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{
+		ID:        capTh.ID,
+		ProjectID: &projB.ID,
+	})
+	if err != nil {
+		t.Fatalf("ThreadUpdate move Captain to Project B: %v", err)
+	}
+	if moved.ProjectID != projB.ID {
+		t.Fatalf("expected Captain moved to %s, got %q", projB.ID, moved.ProjectID)
 	}
 }
 
@@ -1588,8 +1688,16 @@ func TestServer_NewbornCaptainAutoStartFailureAutoCleansUp(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
+	proj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Newborn Proj",
+		RootPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate: %v", err)
+	}
 	capTh, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
 		Title:      "Broken Newborn",
+		ProjectID:  proj.ID,
 		ProviderID: "nonexistent-provider",
 		ModelID:    "nonexistent-model",
 		AutoStart:  true,
@@ -1687,9 +1795,18 @@ func TestServer_EstablishedCaptainFailurePreservedWithLastError(t *testing.T) {
 	srv := startTestServer(t)
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
 
+	proj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Established Proj",
+		RootPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate: %v", err)
+	}
+
 	// 1. Established Captain (completes its AutoStart run) later hits a provider error -> MUST stay with Status=error and LastError populated.
 	estCap, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
 		Title:      "Established Captain",
+		ProjectID:  proj.ID,
 		ProviderID: provider.MockDriverID,
 		ModelID:    "mock-fast",
 		AutoStart:  true,
@@ -1762,6 +1879,7 @@ func TestServer_EstablishedCaptainFailurePreservedWithLastError(t *testing.T) {
 	// 2. Manual Captain (AutoStart: false) that fails on its first turn MUST also be preserved with LastError.
 	manualCap, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
 		Title:      "Manual Captain",
+		ProjectID:  proj.ID,
 		ProviderID: "manual-missing-provider",
 		ModelID:    "manual-missing-model",
 		AutoStart:  false,
@@ -2834,9 +2952,18 @@ func TestServer_CaptainCreateAndPromoteAutoCreateDriveVolume(t *testing.T) {
 	fullCli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
 	agentCli := newConnectedClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
 
+	proj, err := fullCli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Drive Proj",
+		RootPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate: %v", err)
+	}
+
 	// 1. Creating a Captain automatically creates a DriveScopeCaptain volume and references it in the bootstrap prompt.
 	capTh, err := fullCli.CaptainCreate(ctx, protocol.CaptainCreateParams{
 		Title:      "Release Captain",
+		ProjectID:  proj.ID,
 		ProviderID: provider.MockDriverID,
 		ModelID:    "mock-fast",
 		AutoStart:  true,
@@ -2883,7 +3010,8 @@ func TestServer_CaptainCreateAndPromoteAutoCreateDriveVolume(t *testing.T) {
 
 	// 2. Promoting an existing thread to Captain also ensures a DriveScopeCaptain volume exists.
 	normalTh, err := fullCli.ThreadCreate(ctx, protocol.ThreadCreateParams{
-		Title: "Infra Lead",
+		Title:     "Infra Lead",
+		ProjectID: proj.ID,
 	})
 	if err != nil {
 		t.Fatalf("ThreadCreate: %v", err)

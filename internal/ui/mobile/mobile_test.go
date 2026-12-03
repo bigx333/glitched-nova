@@ -433,7 +433,12 @@ func seededAppState(be *mockMobileBackend, hubs *mockMobileHubs) *state.AppState
 		Active:   true,
 	}
 	st.Projects = []protocol.Project{
-		{ID: "proj-1", Name: "capy-swarm", RootPath: "/srv/repos/capy-swarm"},
+		{
+			ID:           "proj-1",
+			Name:         "capy-swarm",
+			RootPath:     "/srv/repos/capy-swarm",
+			RepoIdentity: "https://github.com/acme/capy-swarm.git",
+		},
 	}
 	st.Hosts = []protocol.Host{
 		{ID: "local", Name: "Prod VPS", Kind: protocol.HostKindLocal, Status: protocol.HostStatusOnline, IsLocal: true, Platform: "linux", Arch: "amd64"},
@@ -1390,7 +1395,13 @@ func TestMobileNewCaptainCloudAutoSandboxOptionsAndLaunch(t *testing.T) {
 	st := state.NewAppState(be)
 	st.Sound.SetMuted(true)
 	st.Projects = []protocol.Project{
-		{ID: "proj-1", Name: "glitched-nova", RootPath: "/tmp/glitched-nova", DefaultBranch: "main"},
+		{
+			ID:            "proj-1",
+			Name:          "glitched-nova",
+			RootPath:      "/tmp/glitched-nova",
+			RepoIdentity:  "https://github.com/acme/glitched-nova.git",
+			DefaultBranch: "main",
+		},
 	}
 	st.SandboxProviders = []protocol.SandboxProviderInfo{
 		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
@@ -1456,11 +1467,11 @@ func TestMobileNewCaptainCloudAutoSandboxOptionsAndLaunch(t *testing.T) {
 	if len(sbCalls) != 1 || sbCalls[0].ProviderID != protocol.SandboxProviderBoat || !sbCalls[0].Ephemeral {
 		t.Fatalf("expected 1 ephemeral boat sandbox.create call, got %+v", sbCalls)
 	}
-	if len(capCalls) != 1 || capCalls[0].HostID != "host-mobile-sb-boat" || capCalls[0].ProjectID != "" || capCalls[0].WorktreeMode != "scratch" {
+	if len(capCalls) != 1 || capCalls[0].HostID != "host-mobile-sb-boat" || capCalls[0].ProjectID != "proj-remote-1" || capCalls[0].WorktreeMode != "checkout" {
 		t.Fatalf("unexpected mobile cloud CaptainCreateParams: %+v", capCalls)
 	}
-	if len(methodOrder) < 2 || methodOrder[0] != protocol.MethodSandboxCreate || methodOrder[1] != protocol.MethodCaptainCreate {
-		t.Fatalf("expected sandbox.create before captain.create, got %+v", methodOrder)
+	if len(methodOrder) < 3 || methodOrder[0] != protocol.MethodSandboxCreate || methodOrder[1] != protocol.MethodProjectClone || methodOrder[2] != protocol.MethodCaptainCreate {
+		t.Fatalf("expected sandbox.create -> project.clone -> captain.create, got %+v", methodOrder)
 	}
 	if _, ok := st.HostByID("host-mobile-sb-boat"); !ok || len(st.Sandboxes) != 1 {
 		t.Fatalf("expected mobile cloud sandbox & host upserted; hosts=%+v sandboxes=%+v", st.Hosts, st.Sandboxes)
@@ -1480,6 +1491,88 @@ func TestMobileNewCaptainCloudAutoSandboxOptionsAndLaunch(t *testing.T) {
 	}
 	if _, ok := tt.Find("Host Cloud · Daytona"); !ok {
 		t.Fatalf("expected 'Host Cloud · Daytona' pill; texts=%q", tt.Texts())
+	}
+}
+
+func TestMobileNewCaptainRequiresProject(t *testing.T) {
+	// 1. With 0 projects: hides "No project (Scratch)", shows inline helper message,
+	//    disables Launch Captain, and tapping Launch does not call captain.create.
+	be := &mockMobileBackend{}
+	st := state.NewAppState(be)
+	st.Sound.SetMuted(true)
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
+	}
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+	}
+	st.SetProviders([]protocol.ProviderInfo{
+		{
+			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+		},
+	})
+
+	sh := NewShell()
+	sh.ActiveTab = TabAgents
+	tt := newPhoneTester(st, sh)
+	tapByLabel(t, tt, "New Captain")
+	advanceFrames(tt, 600*time.Millisecond)
+
+	if tt.HasText("No project (Scratch)") {
+		t.Fatalf("expected 'No project (Scratch)' absent from mobile New Captain sheet; texts=%q", tt.Texts())
+	}
+	if _, found := tt.Find("Project Scratch"); found {
+		t.Fatalf("expected cap-proj-scratch pill absent from mobile New Captain sheet")
+	}
+	if !tt.HasText("Add a project first to launch a Captain.") {
+		t.Fatalf("expected inline message when 0 projects exist; texts=%q", tt.Texts())
+	}
+	launchInfo, ok := tt.AccessByRole(ui.RoleButton, "Launch Captain")
+	if !ok {
+		t.Fatalf("expected Launch Captain button in mobile New Captain sheet; texts=%q", tt.Texts())
+	}
+	if !launchInfo.Disabled {
+		t.Fatalf("expected Launch Captain disabled when 0 projects exist, got %+v", launchInfo)
+	}
+	_ = tt.Click("Launch Captain")
+	advanceFrames(tt, 300*time.Millisecond)
+	be.mu.Lock()
+	callCount := len(be.rpcCalls)
+	be.mu.Unlock()
+	if callCount != 0 {
+		t.Fatalf("expected 0 RPC calls when launching mobile Captain with 0 projects, got %d", callCount)
+	}
+
+	// 2. Adding a project auto-selects it, enables Launch, and hides "No project (Scratch)".
+	st.Projects = []protocol.Project{
+		{ID: "proj-local-1", Name: "local-only-repo", RootPath: "/tmp/local-only-repo", DefaultBranch: "main"},
+	}
+	tt.Frame()
+	if sh.NewCaptainProjectID != "proj-local-1" {
+		t.Fatalf("expected mobile New Captain sheet to auto-select first project proj-local-1, got %q", sh.NewCaptainProjectID)
+	}
+	if tt.HasText("No project (Scratch)") {
+		t.Fatalf("expected 'No project (Scratch)' absent even when projects exist; texts=%q", tt.Texts())
+	}
+	launchInfo, ok = tt.AccessByRole(ui.RoleButton, "Launch Captain")
+	if !ok || launchInfo.Disabled {
+		t.Fatalf("expected Launch Captain enabled after project exists, got ok=%v info=%+v", ok, launchInfo)
+	}
+
+	// 3. Selecting Cloud host for a project without a Git remote URL blocks launch with an inline error.
+	tapByLabel(t, tt, "Host Cloud")
+	tt.Frame()
+	tapByLabel(t, tt, "Launch Captain")
+	advanceFrames(tt, 300*time.Millisecond)
+	if !strings.Contains(sh.NewCaptainError, "no Git remote URL") {
+		t.Fatalf("expected NewCaptainError about missing Git remote URL, got %q", sh.NewCaptainError)
+	}
+	be.mu.Lock()
+	callCount = len(be.rpcCalls)
+	be.mu.Unlock()
+	if callCount != 0 {
+		t.Fatalf("expected 0 RPC calls when launching mobile cloud Captain without Git remote URL, got %d", callCount)
 	}
 }
 
@@ -1901,7 +1994,13 @@ func TestMobileSetupProgressCardAndImmediatePendingLaunch(t *testing.T) {
 	st := state.NewAppState(be)
 	st.Sound.SetMuted(true)
 	st.Projects = []protocol.Project{
-		{ID: "proj-1", Name: "glitched-nova", RootPath: "/tmp/glitched-nova", DefaultBranch: "main"},
+		{
+			ID:            "proj-1",
+			Name:          "glitched-nova",
+			RootPath:      "/tmp/glitched-nova",
+			RepoIdentity:  "https://github.com/acme/glitched-nova.git",
+			DefaultBranch: "main",
+		},
 	}
 	st.SetProviders([]protocol.ProviderInfo{
 		{

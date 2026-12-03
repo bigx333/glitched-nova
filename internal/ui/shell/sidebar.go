@@ -2018,11 +2018,15 @@ func buildThreadContextMenu(c *ui.Context, m *ui.Menu, st *state.AppState, act *
 				}
 			})
 		}
-		if len(st.Projects) > 0 {
-			m.Separator()
-		}
-		if m.Item("Scratch (no project)").Radio(th.ProjectID == "").Chosen() {
-			moveThreadToProject(st, threadID, "", "scratch", "")
+		if th.Kind != protocol.ThreadKindCaptain {
+			if len(st.Projects) > 0 {
+				m.Separator()
+			}
+			if m.Item("Scratch (no project)").Radio(th.ProjectID == "").Chosen() {
+				moveThreadToProject(st, threadID, "", "scratch", "")
+			}
+		} else if len(st.Projects) == 0 {
+			m.Item("No projects").Disabled(true)
 		}
 	})
 	if targets := sidebarMoveTargetHosts(st, th.HostID); len(targets) > 0 {

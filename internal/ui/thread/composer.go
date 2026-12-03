@@ -92,6 +92,7 @@ type composerState struct {
 	WorktreePath            string
 	Branch                  string
 	SkipProjectSetup        bool
+	RequireProject          bool
 	ShowCustomWorktreeInput bool
 
 	// Inline drawers / popovers
@@ -2846,10 +2847,12 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 							}
 						})
 					}
-					m.Separator()
-					isScratch := th == nil || (th.ProjectID == "" && (th.WorktreeMode == "" || th.WorktreeMode == "scratch"))
-					if m.Item("Move to Scratch").Radio(isScratch).Chosen() {
-						updateThreadWorkspace(st, cs, threadID, "", "scratch", "", "")
+					if th == nil || th.Kind != protocol.ThreadKindCaptain {
+						m.Separator()
+						isScratch := th == nil || (th.ProjectID == "" && (th.WorktreeMode == "" || th.WorktreeMode == "scratch"))
+						if m.Item("Move to Scratch").Radio(isScratch).Chosen() {
+							updateThreadWorkspace(st, cs, threadID, "", "scratch", "", "")
+						}
 					}
 				}, ui.PopoverMenuButtonOptions{
 					At:   ui.AnchorTopStart,

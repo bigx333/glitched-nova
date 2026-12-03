@@ -1684,6 +1684,47 @@ func TestComposerFooterProjectWorktreeMenuAndUpdateThread(t *testing.T) {
 	}
 }
 
+func TestCaptainComposerFooterHidesMoveToScratch(t *testing.T) {
+	mb := &mockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.Projects = []protocol.Project{
+		{ID: "proj-1", Name: "glitched-nova", RootPath: "/tmp/nova", DefaultBranch: "main"},
+	}
+	capID := "cap-footer-1"
+	st.Threads = []protocol.Thread{
+		{
+			ID:           capID,
+			Kind:         protocol.ThreadKindCaptain,
+			Title:        "Atlas Captain",
+			ProjectID:    "proj-1",
+			WorktreeMode: "checkout",
+			WorktreePath: "/tmp/nova",
+			Branch:       "main",
+			Status:       protocol.ThreadStatusIdle,
+			ProviderID:   "claude",
+			ModelID:      "claude-sonnet-4-6",
+		},
+	}
+
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, capID)
+	}
+	tt := ui.NewTester(view, 1280, 840)
+
+	if err := tt.Click("Workspace Checkout · nova"); err != nil {
+		t.Fatalf("click Captain composer footer workspace chip failed: %v", err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("Move to Scratch"); err == nil {
+		t.Fatalf("expected 'Move to Scratch' hidden in Captain composer footer workspace menu")
+	}
+	if len(mb.updatedThreads) != 0 {
+		t.Fatalf("expected 0 UpdateThread calls, got %+v", mb.updatedThreads)
+	}
+}
+
 func TestComposerPermissionModePickerAndTakeoverResolution(t *testing.T) {
 	mb := &mockBackend{}
 	st := state.NewAppState(mb)

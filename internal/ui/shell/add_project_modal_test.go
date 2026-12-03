@@ -753,10 +753,10 @@ func TestAddProjectModalURLTabCommandPaletteSidebarAndCaptainLayering(t *testing
 
 	// 5. New Captain modal layering: opening "+ Add project…" inside New Captain floats AddProjectDialog on top,
 	// and adding a project selects it in New Captain while keeping New Captain open.
-	st.Projects = nil // start from scratch so Project picker shows "No project (Scratch)"
+	st.Projects = nil // start with 0 projects so Project picker shows "Select project…"
 	st.OpenNewCaptainModal()
 	tt.Frame()
-	if err := tt.Click("Project: No project (Scratch)"); err != nil {
+	if err := tt.Click("Project: Select project…"); err != nil {
 		t.Fatalf("click Project picker inside New Captain modal: %v", err)
 	}
 	if err := tt.ChooseMenuItem("+ Add project…"); err != nil {

@@ -86,7 +86,7 @@ func (s *Server) registerOrchestrationTools() {
 	// --- Captain Management ---
 	s.registerTool(
 		"nova_captain_create",
-		"Create a new persistent Captain thread to coordinate a Crew of worker threads.",
+		"Create a new persistent Captain thread attached to a project to coordinate a Crew of worker threads.",
 		objSchema(map[string]any{
 			"name":         strSchema("Captain display name / title."),
 			"title":        strSchema("Alias for name."),
@@ -97,7 +97,7 @@ func (s *Server) registerOrchestrationTools() {
 			"color":        strSchema("Optional accent color hex."),
 			"system_note":  strSchema("Optional Captain system note / persona instructions."),
 			"systemNote":   strSchema("Alias for system_note."),
-			"project_id":   strSchema("Project ID. Defaults to the current project."),
+			"project_id":   strSchema("Project ID (required when not running inside a project). Defaults to the current project."),
 			"projectId":    strSchema("Alias for project_id."),
 			"provider_id":  strSchema("Optional provider ID (e.g. 'claude', 'codex')."),
 			"providerId":   strSchema("Alias for provider_id."),
@@ -826,12 +826,16 @@ func (s *Server) handleCaptainCreate(ctx context.Context, raw json.RawMessage) (
 	if title == "" {
 		return nil, errInvalidArgs("name is required")
 	}
+	projectID := strings.TrimSpace(s.effectiveProjectID(firstNonEmptyStr(args.ProjSnake, args.ProjCamel)))
+	if projectID == "" {
+		return nil, errInvalidArgs("project_id is required to create a Captain")
+	}
 	if err := s.requireClient(); err != nil {
 		return nil, err
 	}
 	return s.client.CaptainCreate(ctx, protocol.CaptainCreateParams{
 		Title:      title,
-		ProjectID:  s.effectiveProjectID(firstNonEmptyStr(args.ProjSnake, args.ProjCamel)),
+		ProjectID:  projectID,
 		ProviderID: firstNonEmptyStr(args.ProvSnake, args.ProvCamel),
 		ModelID:    firstNonEmptyStr(args.ModelSnake, args.ModelCamel),
 		Meta: protocol.CaptainMeta{

@@ -348,6 +348,9 @@ func ensureMobileNewCaptainDefaults(st *state.AppState, s *Shell) {
 	if s.NewCaptainProjectID != "" && !slices.ContainsFunc(projs, func(pr protocol.Project) bool { return pr.ID == s.NewCaptainProjectID }) {
 		s.NewCaptainProjectID = ""
 	}
+	if s.NewCaptainProjectID == "" && len(projs) > 0 {
+		s.NewCaptainProjectID = projs[0].ID
+	}
 
 	models := availableModels(st, s.NewCaptainHostID, "")
 	if len(models) > 0 {
@@ -469,22 +472,26 @@ func renderNewCaptainSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.
 						})
 					})
 
-					// 2. Project (scoped to selected Host)
+					// 2. Project (scoped to selected Host; required for Captains)
 					ui.Column(c.Key("mobile-cap-proj-sec")).FillWidth().Gap(6).Children(func() {
 						ui.Text(c, "Project").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
 						projects := st.ProjectsForHost(s.NewCaptainHostID)
-						ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
-							renderMobileCaptainPill(c, p, "cap-proj-scratch", "Project Scratch", "No project (Scratch)", s.NewCaptainProjectID == "", func() {
-								s.NewCaptainProjectID = ""
+						if len(projects) == 0 {
+							ui.Text(c, "Add a project first to launch a Captain.").
+								FontSize(13).
+								TextColor(p.TextSecondary)
+						} else {
+							ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
+								for _, pr := range projects {
+									proj := pr
+									lbl := nonEmpty(proj.Name, proj.RootPath)
+									renderMobileCaptainPill(c, p, "cap-proj-"+proj.ID, "Project "+lbl, lbl, s.NewCaptainProjectID == proj.ID, func() {
+										s.NewCaptainProjectID = proj.ID
+										s.NewCaptainError = ""
+									})
+								}
 							})
-							for _, pr := range projects {
-								proj := pr
-								lbl := nonEmpty(proj.Name, proj.RootPath)
-								renderMobileCaptainPill(c, p, "cap-proj-"+proj.ID, "Project "+lbl, lbl, s.NewCaptainProjectID == proj.ID, func() {
-									s.NewCaptainProjectID = proj.ID
-								})
-							}
-						})
+						}
 					})
 
 					// 3. Model (with real SVG ProviderTile + LabName)
@@ -559,6 +566,8 @@ func renderNewCaptainSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.
 				})
 			})
 
+			missingProject := strings.TrimSpace(s.NewCaptainProjectID) == ""
+			launchDisabled := s.NewCaptainBusy || missingProject
 			launchLbl := "Launch Captain"
 			if s.NewCaptainBusy {
 				launchLbl = "Launching…"
@@ -572,14 +581,14 @@ func renderNewCaptainSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.
 				Background(p.Accent).
 				Role(ui.RoleButton).
 				Label("Launch Captain").
-				Disabled(s.NewCaptainBusy).
+				Disabled(launchDisabled).
 				OnClick(func() {
-					if !s.NewCaptainBusy {
+					if !launchDisabled {
 						mygo.Haptics.Light()
 						launchMobileCaptain(st, s)
 					}
 				})
-			if s.NewCaptainBusy {
+			if launchDisabled {
 				launchBtn.Opacity(0.55)
 			}
 			launchBtn.Children(func() {
@@ -653,15 +662,16 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 	title := strings.TrimSpace(s.NewCaptainTitle)
 	hostID := strings.TrimSpace(s.NewCaptainHostID)
 	projID := strings.TrimSpace(s.NewCaptainProjectID)
-	wtMode := "scratch"
+	if projID == "" {
+		s.NewCaptainError = "Add a project first to launch a Captain."
+		return
+	}
+	wtMode := "worktree"
 	branch := ""
-	if projID != "" {
-		wtMode = "worktree"
-		for _, pr := range st.ProjectsForHost(hostID) {
-			if pr.ID == projID {
-				branch = pr.DefaultBranch
-				break
-			}
+	for _, pr := range st.ProjectsForHost(hostID) {
+		if pr.ID == projID {
+			branch = pr.DefaultBranch
+			break
 		}
 	}
 
@@ -686,18 +696,20 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 		cloudRepoURL    string
 		projName        string
 	)
-	if projID != "" {
-		for _, pr := range st.Projects {
-			if pr.ID == projID {
-				selectedProj = pr
-				hasSelectedProj = true
-				projName = strings.TrimSpace(pr.Name)
-				if isCloud {
-					cloudRepoURL = state.ProjectCloneURL(pr)
-				}
-				break
+	for _, pr := range st.Projects {
+		if pr.ID == projID {
+			selectedProj = pr
+			hasSelectedProj = true
+			projName = strings.TrimSpace(pr.Name)
+			if isCloud {
+				cloudRepoURL = state.ProjectCloneURL(pr)
 			}
+			break
 		}
+	}
+	if isCloud && strings.TrimSpace(cloudRepoURL) == "" {
+		s.NewCaptainError = "Selected project has no Git remote URL to clone into the sandbox."
+		return
 	}
 
 	displayTitle := title
@@ -840,27 +852,27 @@ func runMobileCaptainLaunch(st *state.AppState, s *Shell, pendingID string, snap
 			hasCreatedSB = true
 			params.HostID = targetHostID
 			reportStep("sandbox", "", "Sandbox ready", "done", "")
-			if snap.HasSelectedProj && snap.CloudRepoURL != "" {
-				reportStep("clone_repo", "", snap.CloudRepoURL, "running", "")
-				if rp, ok := state.PrepareCloudSandboxProjectWithLaunchID(ctx, st.Backend, targetHostID, snap.SelectedProj, snap.CloudRepoURL, params.Branch, pendingID); ok {
-					remoteProj = rp
-					hasRemoteProj = true
-					params.ProjectID = rp.ID
-					params.WorktreeMode = "checkout"
-					if rp.DefaultBranch != "" && params.Branch == "" {
-						params.Branch = rp.DefaultBranch
-					}
-					reportStep("clone_repo", "", rp.RootPath, "done", "")
-				} else {
-					params.ProjectID = ""
-					params.WorktreeMode = "scratch"
-					params.Branch = ""
-					reportStep("clone_repo", "", "Continuing in scratch workspace", "done", "")
+			if !snap.HasSelectedProj || strings.TrimSpace(snap.CloudRepoURL) == "" {
+				state.CleanupCloudSandbox(ctx, st.Backend, snap.CloudProviderID, createdSB, createdHostID)
+				hasCreatedSB = false
+				return errors.New("selected project has no Git remote URL to clone into the sandbox")
+			}
+			reportStep("clone_repo", "", snap.CloudRepoURL, "running", "")
+			if rp, ok := state.PrepareCloudSandboxProjectWithLaunchID(ctx, st.Backend, targetHostID, snap.SelectedProj, snap.CloudRepoURL, params.Branch, pendingID); ok {
+				remoteProj = rp
+				hasRemoteProj = true
+				params.ProjectID = rp.ID
+				params.WorktreeMode = "checkout"
+				if rp.DefaultBranch != "" && params.Branch == "" {
+					params.Branch = rp.DefaultBranch
 				}
+				reportStep("clone_repo", "", rp.RootPath, "done", "")
 			} else {
-				params.ProjectID = ""
-				params.WorktreeMode = "scratch"
-				params.Branch = ""
+				errMsg := "failed to clone project repository into sandbox"
+				reportStep("clone_repo", "", "", "error", errMsg)
+				state.CleanupCloudSandbox(ctx, st.Backend, snap.CloudProviderID, createdSB, createdHostID)
+				hasCreatedSB = false
+				return errors.New(errMsg)
 			}
 			reportStep("create_thread", "", "", "running", "")
 		} else if params.WorktreeMode == "worktree" {

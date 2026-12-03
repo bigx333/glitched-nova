@@ -296,6 +296,11 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 		if p.WorktreeMode != nil {
 			thr.WorktreeMode = strings.TrimSpace(*p.WorktreeMode)
 		}
+		if thr.Kind == protocol.ThreadKindCaptain {
+			if (p.ProjectID != nil && thr.ProjectID == "") || (p.WorktreeMode != nil && thr.WorktreeMode == "scratch") {
+				return fmt.Errorf("%w: Captains must remain attached to a project", ErrInvalidInput)
+			}
+		}
 		if p.Branch != nil {
 			thr.Branch = strings.TrimSpace(*p.Branch)
 		}
@@ -880,12 +885,22 @@ func (s *Store) ListCaptains(ctx context.Context) ([]protocol.Thread, error) {
 // execution settings (host, project, workspace, provider, model, effort, speed,
 // permission mode) and deriving a clean default title when omitted.
 func (s *Store) CreateCaptain(ctx context.Context, p protocol.CaptainCreateParams) (protocol.Thread, error) {
+	projectID := strings.TrimSpace(p.ProjectID)
+	if projectID == "" {
+		return protocol.Thread{}, fmt.Errorf("%w: projectId is required for a Captain", ErrInvalidInput)
+	}
+	worktreeMode := strings.TrimSpace(p.WorktreeMode)
+	if worktreeMode == "scratch" {
+		return protocol.Thread{}, fmt.Errorf("%w: scratch mode is not allowed for a Captain", ErrInvalidInput)
+	}
+	if worktreeMode == "" {
+		worktreeMode = "worktree"
+	}
+
 	title := strings.TrimSpace(p.Title)
 	if title == "" {
-		if pid := strings.TrimSpace(p.ProjectID); pid != "" {
-			if proj, err := s.GetProject(ctx, pid); err == nil && strings.TrimSpace(proj.Name) != "" {
-				title = strings.TrimSpace(proj.Name) + " Captain"
-			}
+		if proj, err := s.GetProject(ctx, projectID); err == nil && strings.TrimSpace(proj.Name) != "" {
+			title = strings.TrimSpace(proj.Name) + " Captain"
 		}
 		if title == "" {
 			title = "Captain"
@@ -900,8 +915,8 @@ func (s *Store) CreateCaptain(ctx context.Context, p protocol.CaptainCreateParam
 		HostID:         p.HostID,
 		Kind:           protocol.ThreadKindCaptain,
 		Title:          title,
-		ProjectID:      p.ProjectID,
-		WorktreeMode:   p.WorktreeMode,
+		ProjectID:      projectID,
+		WorktreeMode:   worktreeMode,
 		WorktreePath:   p.WorktreePath,
 		BaseBranch:     p.Branch,
 		ProviderID:     p.ProviderID,
@@ -960,17 +975,27 @@ func (s *Store) PromoteThreadToCaptain(ctx context.Context, p protocol.CaptainPr
 		return protocol.Thread{}, err
 	}
 	nowNS := timeToInt64(nowUTC())
-	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{
-			SQL:  `UPDATE threads SET kind = ?, captain_id = NULL, captain_meta_json = ?, updated_at = ? WHERE id = ?`,
-			Args: []any{string(protocol.ThreadKindCaptain), metaJSON, nowNS, p.ThreadID},
-		},
+	err = s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT project_id FROM threads WHERE id = ?`, p.ThreadID)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) == 0 {
+			return ErrNotFound
+		}
+		if strings.TrimSpace(asString(rows.Values[0][0])) == "" {
+			return fmt.Errorf("%w: a project is required to promote a thread to a Captain", ErrInvalidInput)
+		}
+		_, err = writer.Transaction(ctx, []sqlite.Statement{
+			{
+				SQL:  `UPDATE threads SET kind = ?, captain_id = NULL, captain_meta_json = ?, updated_at = ? WHERE id = ?`,
+				Args: []any{string(protocol.ThreadKindCaptain), metaJSON, nowNS, p.ThreadID},
+			},
+		})
+		return err
 	})
 	if err != nil {
 		return protocol.Thread{}, err
-	}
-	if len(results) == 0 || results[0].Changes == 0 {
-		return protocol.Thread{}, ErrNotFound
 	}
 	return s.GetThread(ctx, p.ThreadID)
 }

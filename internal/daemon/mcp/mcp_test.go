@@ -1016,8 +1016,23 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		"description": "Owns reliability",
 	})
 	newCap := decodeToolJSON[protocol.Thread](t, capCreateRes)
-	if newCap.ID == "" || newCap.Kind != protocol.ThreadKindCaptain {
+	if newCap.ID == "" || newCap.Kind != protocol.ThreadKindCaptain || newCap.ProjectID != proj.ID {
 		t.Fatalf("unexpected nova_captain_create result: %+v", newCap)
+	}
+
+	// nova_captain_create without project_id on a session with no ProjectID must fail cleanly.
+	noProjH := newServerHarness(t, mcp.Config{
+		DataDir:    t.TempDir(),
+		ThreadID:   captain.ID,
+		ProjectID:  "",
+		ThreadKind: protocol.ThreadKindCaptain,
+		Client:     fullClient,
+	})
+	_, noProjRPC := noProjH.callTool("nova_captain_create", map[string]any{
+		"name": "Scratchless Captain",
+	})
+	if noProjRPC.Error == nil || noProjRPC.Error.Code != -32602 || !strings.Contains(noProjRPC.Error.Message, "project_id is required to create a Captain") {
+		t.Fatalf("expected -32602 invalid params error from nova_captain_create without project_id, got %+v", noProjRPC.Error)
 	}
 
 	capListRes, _ := h.callTool("nova_captain_list", map[string]any{"search": "Reliability"})

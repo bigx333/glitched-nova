@@ -1229,6 +1229,34 @@ func (b *captainCreateMockBackend) Call(ctx context.Context, method string, para
 		}
 		return nil
 	}
+	if method == protocol.MethodProjectClone {
+		if out, ok := result.(*protocol.ProjectCloneResult); ok {
+			p, _ := params.(protocol.ProjectCloneParams)
+			*out = protocol.ProjectCloneResult{
+				Path: "/workspace/glitched-nova",
+				Checkout: protocol.CheckoutInfo{
+					Path:          "/workspace/glitched-nova",
+					RemoteURL:     p.RemoteURL,
+					Branch:        "main",
+					DefaultBranch: "main",
+				},
+			}
+		}
+		return nil
+	}
+	if method == protocol.MethodProjectCreate {
+		if out, ok := result.(*protocol.Project); ok {
+			p, _ := params.(protocol.ProjectCreateParams)
+			*out = protocol.Project{
+				ID:            "proj-remote-1",
+				HostID:        p.HostID,
+				Name:          p.Name,
+				RootPath:      p.RootPath,
+				DefaultBranch: p.DefaultBranch,
+			}
+		}
+		return nil
+	}
 	if method == protocol.MethodCaptainCreate {
 		if b.captainCreateErr != nil {
 			return b.captainCreateErr
@@ -1502,7 +1530,13 @@ func TestNewCaptainModalCloudAutoSandboxLaunch(t *testing.T) {
 		{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
 	}
 	st.Projects = []protocol.Project{
-		{ID: "proj-1", Name: "glitched-nova", RootPath: "/tmp/glitched-nova", DefaultBranch: "main"},
+		{
+			ID:            "proj-1",
+			Name:          "glitched-nova",
+			RootPath:      "/tmp/glitched-nova",
+			RepoIdentity:  "https://github.com/acme/glitched-nova.git",
+			DefaultBranch: "main",
+		},
 	}
 	st.SandboxProviders = []protocol.SandboxProviderInfo{
 		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
@@ -1563,7 +1597,7 @@ func TestNewCaptainModalCloudAutoSandboxLaunch(t *testing.T) {
 		t.Fatalf("unexpected SandboxCreateParams: %+v", launchCalls[0].Params)
 	}
 	capParams, ok := launchCalls[1].Params.(protocol.CaptainCreateParams)
-	if !ok || capParams.HostID != "host-cap-sb-boat-1" || capParams.ProjectID != "" || capParams.WorktreeMode != "scratch" {
+	if !ok || capParams.HostID != "host-cap-sb-boat-1" || capParams.ProjectID != "proj-remote-1" || capParams.WorktreeMode != "checkout" {
 		t.Fatalf("unexpected CaptainCreateParams for cloud launch: %+v", launchCalls[1].Params)
 	}
 	if _, ok := st.HostByID("host-cap-sb-boat-1"); !ok || len(st.Sandboxes) != 1 {
@@ -1577,6 +1611,15 @@ func TestNewCaptainModalCloudFailureCleansUpOrphanSandbox(t *testing.T) {
 	st.Sound.SetMuted(true)
 	st.Hosts = []protocol.Host{
 		{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
+	}
+	st.Projects = []protocol.Project{
+		{
+			ID:            "proj-1",
+			Name:          "glitched-nova",
+			RootPath:      "/tmp/glitched-nova",
+			RepoIdentity:  "https://github.com/acme/glitched-nova.git",
+			DefaultBranch: "main",
+		},
 	}
 	st.SandboxProviders = []protocol.SandboxProviderInfo{
 		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
@@ -1640,6 +1683,15 @@ func TestNewCaptainModalCloudSupportsGeminiClaudeAndCodex(t *testing.T) {
 	st.Hosts = []protocol.Host{
 		{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
 	}
+	st.Projects = []protocol.Project{
+		{
+			ID:            "proj-1",
+			Name:          "glitched-nova",
+			RootPath:      "/tmp/glitched-nova",
+			RepoIdentity:  "https://github.com/acme/glitched-nova.git",
+			DefaultBranch: "main",
+		},
+	}
 	st.SandboxProviders = []protocol.SandboxProviderInfo{
 		{ID: protocol.SandboxProviderDocker, Name: "Docker", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
 	}
@@ -1702,6 +1754,142 @@ func TestNewCaptainModalCloudSupportsGeminiClaudeAndCodex(t *testing.T) {
 	}
 	if capParams.ProviderID != "antigravity" || capParams.ModelID != "gemini-3-pro" {
 		t.Fatalf("expected Docker CaptainCreate with antigravity/gemini-3-pro, got %+v", capParams)
+	}
+}
+
+func TestNewCaptainModalRequiresProjectAndHidesScratch(t *testing.T) {
+	// 1. With 0 projects: hides "No project (Scratch)" and "Scratch workspace", shows
+	//    inline helper banner + "+ Add project…", disables Launch Captain, and selecting
+	//    a newly added project enables launch.
+	mb := &captainCreateMockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
+	}
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderDocker, Name: "Docker", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+	}
+	st.SetProviders([]protocol.ProviderInfo{
+		{
+			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+		},
+	})
+	st.OpenNewCaptainModal()
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}, 1280, 820)
+
+	if !tt.HasText("A project is required to launch a Captain.") {
+		t.Fatalf("expected inline helper banner when 0 projects exist; texts=%q", tt.Texts())
+	}
+	if tt.HasText("No project (Scratch)") || tt.HasText("Scratch workspace") {
+		t.Fatalf("expected no scratch copy in New Captain modal; texts=%q", tt.Texts())
+	}
+	if _, ok := tt.Find("Project: Select project…"); !ok {
+		t.Fatalf("expected Project: Select project… pill when 0 projects exist; texts=%q", tt.Texts())
+	}
+
+	// Opening Project menu must NOT contain "No project (Scratch)".
+	if err := tt.Click("Project: Select project…"); err != nil {
+		t.Fatalf("open Project menu: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("No project (Scratch)") {
+		t.Fatalf("expected 'No project (Scratch)' omitted from New Captain Project menu; texts=%q", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	// Launch Captain is disabled when 0 projects exist and clicking it does not invoke captain.create.
+	launchInfo, ok := tt.AccessByRole(ui.RoleButton, "Launch Captain")
+	if !ok {
+		t.Fatalf("expected Launch Captain button in New Captain modal; texts=%q", tt.Texts())
+	}
+	if !launchInfo.Disabled {
+		t.Fatalf("expected Launch Captain button disabled when 0 projects exist, got %+v", launchInfo)
+	}
+	_ = tt.Click("Launch Captain")
+	tt.Frame()
+	if len(mb.calls) != 0 {
+		t.Fatalf("expected 0 RPC calls when clicking disabled Launch Captain, got %+v", mb.calls)
+	}
+
+	// Clicking inline "+ Add project…" opens AddProjectModal and OnCreated selects the new project.
+	if err := tt.Click("+ Add project…"); err != nil {
+		t.Fatalf("click inline + Add project…: %v", err)
+	}
+	tt.Frame()
+	if !st.AddProjectModal.Open || st.AddProjectModal.OnCreated == nil {
+		t.Fatalf("expected AddProjectModal opened with OnCreated callback, got %+v", st.AddProjectModal)
+	}
+	newProj := protocol.Project{
+		ID:            "proj-local-only",
+		Name:          "local-only",
+		RootPath:      "/tmp/local-only",
+		DefaultBranch: "main",
+	}
+	st.UpsertProject(newProj)
+	onCreated := st.AddProjectModal.OnCreated
+	st.CloseAddProjectModal()
+	onCreated(newProj)
+	tt.Frame()
+
+	if tt.HasText("A project is required to launch a Captain.") {
+		t.Fatalf("expected project-required banner cleared after adding project; texts=%q", tt.Texts())
+	}
+	launchInfo, ok = tt.AccessByRole(ui.RoleButton, "Launch Captain")
+	if !ok || launchInfo.Disabled {
+		t.Fatalf("expected Launch Captain enabled after adding project, got ok=%v info=%+v", ok, launchInfo)
+	}
+
+	// 2. Switching to Docker sandbox with a project lacking a Git remote URL shows a clear warning toast and blocks launch.
+	if err := tt.Click("Host: This machine"); err != nil {
+		t.Fatalf("open Host menu: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Docker"); err != nil {
+		t.Fatalf("choose Docker host: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Launch Captain"); err != nil {
+		t.Fatalf("click Launch Captain on Docker without git remote: %v", err)
+	}
+	tt.Frame()
+	for _, call := range mb.calls {
+		if call.Method == protocol.MethodSandboxCreate || call.Method == protocol.MethodCaptainCreate {
+			t.Fatalf("expected no sandbox.create or captain.create call when launching cloud Captain without Git remote URL, got %+v", mb.calls)
+		}
+	}
+	foundWarn := false
+	for _, toast := range st.Toasts {
+		if toast.Kind == state.ToastWarning && strings.Contains(toast.Body, "Selected project has no Git remote URL to clone into the sandbox") {
+			foundWarn = true
+			break
+		}
+	}
+	if !foundWarn {
+		t.Fatalf("expected warning toast about missing Git remote URL, got %+v", st.Toasts)
+	}
+
+	// 3. Sidebar context menu for a Captain hides "Scratch (no project)" under Move to Project.
+	st.CloseNewCaptainModal()
+	st.UpsertThread(protocol.Thread{
+		ID:           "cap-ctx-1",
+		Kind:         protocol.ThreadKindCaptain,
+		Title:        "Atlas Captain",
+		ProjectID:    newProj.ID,
+		WorktreeMode: "worktree",
+		UpdatedAt:    time.Now(),
+	})
+	tt.Frame()
+	if err := tt.RightClick("Atlas Captain"); err != nil {
+		t.Fatalf("right-click Captain in sidebar: %v", err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("Move to Project", "Scratch (no project)"); err == nil {
+		t.Fatalf("expected 'Scratch (no project)' hidden in Captain sidebar Move to Project submenu")
 	}
 }
 
@@ -1851,7 +2039,13 @@ func TestNewCaptainImmediatePendingChatAndSidebarStepLabel(t *testing.T) {
 	st = state.NewAppState(mb)
 	st.Sound.SetMuted(true)
 	st.Projects = []protocol.Project{
-		{ID: "proj-1", Name: "glitched-nova", RootPath: "/tmp/glitched-nova", DefaultBranch: "main"},
+		{
+			ID:            "proj-1",
+			Name:          "glitched-nova",
+			RootPath:      "/tmp/glitched-nova",
+			RepoIdentity:  "https://github.com/acme/glitched-nova.git",
+			DefaultBranch: "main",
+		},
 	}
 	st.SetProviders([]protocol.ProviderInfo{
 		{

@@ -24,6 +24,7 @@ type LaunchConfig struct {
 	Speed                protocol.ModelSpeed
 	PermissionMode       protocol.PermissionMode
 	HidePermissionPicker bool
+	RequireProject       bool
 }
 
 // RenderLaunchPickers renders the exact reusable New Thread launch pickers:
@@ -54,6 +55,11 @@ func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cf
 		return composerState{}
 	})
 	cs.SkipPersistDefaultPerm = true
+	requireProject := cfg != nil && cfg.RequireProject
+	cs.RequireProject = requireProject
+	if requireProject {
+		cs.SkipProjectSetup = false
+	}
 
 	firstInit := !cs.Initialized
 	resolveComposerDefaults(cs, st, "")
@@ -70,7 +76,7 @@ func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cf
 				cs.ProjectID = pid
 				cs.SkipProjectSetup = false
 			}
-			if ro := strings.TrimSpace(cfg.RunOn); ro != "" {
+			if ro := strings.TrimSpace(cfg.RunOn); ro != "" && (!requireProject || ro != "scratch") {
 				cs.RunOn = ro
 			}
 			if wt := strings.TrimSpace(cfg.WorktreePath); wt != "" {
@@ -99,6 +105,17 @@ func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cf
 				cs.UserPickedPerm = true
 			}
 		}
+	} else if cfg != nil && cs.ProjectID == "" {
+		if pid := strings.TrimSpace(cfg.ProjectID); pid != "" {
+			cs.ProjectID = pid
+			cs.SkipProjectSetup = false
+			if br := strings.TrimSpace(cfg.Branch); br != "" {
+				cs.Branch = br
+			}
+			if ro := strings.TrimSpace(cfg.RunOn); ro != "" && (!requireProject || ro != "scratch") {
+				cs.RunOn = ro
+			}
+		}
 	}
 
 	if cs.HostID != "" && st.NormalizeLaunchHostID(cs.HostID) != cs.HostID {
@@ -111,14 +128,19 @@ func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cf
 		cs.ProjectID = ""
 		cs.WorktreePath = ""
 	}
-	if cs.ProjectID == "" && len(hostProjects) > 0 && !cs.SkipProjectSetup {
+	if cs.ProjectID == "" && len(hostProjects) > 0 && (requireProject || !cs.SkipProjectSetup) {
 		cs.ProjectID = hostProjects[0].ID
+		cs.SkipProjectSetup = false
 		if hostProjects[0].DefaultBranch != "" {
 			cs.Branch = hostProjects[0].DefaultBranch
 		}
 	}
 	if cs.ProjectID == "" {
-		cs.RunOn = "scratch"
+		if requireProject {
+			cs.RunOn = ""
+		} else {
+			cs.RunOn = "scratch"
+		}
 		cs.WorktreePath = ""
 	} else if cs.RunOn == "" || cs.RunOn == "scratch" {
 		cs.RunOn = "worktree"
@@ -169,7 +191,11 @@ func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cf
 		cfg.WorktreePath = cs.WorktreePath
 		cfg.Branch = cs.Branch
 		if cfg.ProjectID == "" {
-			cfg.RunOn = "scratch"
+			if requireProject {
+				cfg.RunOn = ""
+			} else {
+				cfg.RunOn = "scratch"
+			}
 			cfg.WorktreePath = ""
 			cfg.Branch = ""
 		} else if cfg.RunOn == "" || cfg.RunOn == "scratch" {
