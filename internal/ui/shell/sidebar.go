@@ -275,6 +275,7 @@ func SettingsCatalog() []SettingsSectionDef {
 				{Group: "Personal", Section: "general", RowID: "pages-position", Title: "Pages at top or bottom bar", Keywords: "nav pages top bottom"},
 				{Group: "Personal", Section: "general", RowID: "external-editor", Title: "Open files in external editor", Keywords: "vscode cursor zed editor"},
 				{Group: "Personal", Section: "general", RowID: "submit-behavior", Title: "Enter vs Cmd+Enter submit", Keywords: "enter submit composer"},
+				{Group: "Personal", Section: "general", RowID: "gen-prompt-suggestions", Title: "Suggest next prompt", Keywords: "prompt suggestion predict tab ghost autocomplete captain"},
 			},
 		},
 		{

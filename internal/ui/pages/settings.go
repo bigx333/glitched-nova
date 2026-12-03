@@ -524,6 +524,21 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 
 		settingRowItem(
 			c,
+			"gen-prompt-suggestions",
+			"Suggest next prompt",
+			"Predict a follow-up message in the empty composer after a thread or Captain finishes a turn. Press Tab to fill, Esc to dismiss.",
+			"prompt suggestion predict tab ghost autocomplete captain",
+			q,
+			func() {
+				sugPtr := ensureBoolPref(&st.Preferences.PromptSuggestions, true)
+				if ui.Switch(c.Key("set-prompt-suggestions"), sugPtr).Label("Toggle Suggest next prompt").Changed() {
+					persistPrefs(st)
+				}
+			},
+		)
+
+		settingRowItem(
+			c,
 			"gen-cli-updates",
 			"Check for CLI updates",
 			"Check connected servers periodically for newer Anthropic, OpenAI, and Google CLI releases.",

@@ -2760,3 +2760,73 @@ func TestSettingsProjectsAddProjectModalAndCloneTargetBrowse(t *testing.T) {
 		t.Fatalf("expected CloneTargetDir updated via Browse…, got %q", pg.Settings.CloneTargetDir)
 	}
 }
+
+func TestSettingsPromptSuggestionsToggleAndSearch(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 1400)
+
+	// 1. General section shows "Suggest next prompt" row, defaults to enabled (true),
+	//    and toggling persists PromptSuggestions via UpdateSettings.
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"})
+	tt.Frame()
+
+	if !tt.HasText("Suggest next prompt") {
+		t.Fatalf("expected 'Suggest next prompt' setting row in General; texts=%q", tt.Texts())
+	}
+	if !st.Preferences.PromptSuggestionsEnabled() {
+		t.Fatalf("expected PromptSuggestionsEnabled default true")
+	}
+
+	beforeCalls := len(bk.updateSettings)
+	if err := tt.Click("Toggle Suggest next prompt"); err != nil {
+		t.Fatalf("click Toggle Suggest next prompt (disable): %v", err)
+	}
+	tt.Frame()
+
+	if st.Preferences.PromptSuggestionsEnabled() {
+		t.Fatalf("expected PromptSuggestions toggled to false")
+	}
+	if len(bk.updateSettings) <= beforeCalls {
+		t.Fatalf("expected UpdateSettings called on toggle, before=%d after=%d", beforeCalls, len(bk.updateSettings))
+	}
+	last := bk.updateSettings[len(bk.updateSettings)-1]
+	if last.PromptSuggestions == nil || *last.PromptSuggestions {
+		t.Fatalf("expected persisted PromptSuggestions=false, got %+v", last.PromptSuggestions)
+	}
+
+	// Toggle back on.
+	if err := tt.Click("Toggle Suggest next prompt"); err != nil {
+		t.Fatalf("click Toggle Suggest next prompt (re-enable): %v", err)
+	}
+	tt.Frame()
+	if !st.Preferences.PromptSuggestionsEnabled() {
+		t.Fatalf("expected PromptSuggestions toggled back to true")
+	}
+	last = bk.updateSettings[len(bk.updateSettings)-1]
+	if last.PromptSuggestions == nil || !*last.PromptSuggestions {
+		t.Fatalf("expected persisted PromptSuggestions=true, got %+v", last.PromptSuggestions)
+	}
+
+	// 2. Settings sidebar search for "predict" surfaces "Suggest next prompt" and jumps to gen-prompt-suggestions.
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
+	st.Sidebar.SettingsSearch = "predict"
+	tt.Frame()
+
+	if !tt.HasText("Suggest next prompt") {
+		t.Fatalf("expected 'Suggest next prompt' in Settings search results for 'predict'; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Suggest next prompt"); err != nil {
+		t.Fatalf("click 'Suggest next prompt' search result: %v", err)
+	}
+	tt.Frame()
+
+	route := st.ActiveRoute()
+	if route.Kind != state.RouteSettings || route.Section != "general" || route.SubPath != "gen-prompt-suggestions" {
+		t.Fatalf("expected navigation to general/gen-prompt-suggestions, got %+v", route)
+	}
+}

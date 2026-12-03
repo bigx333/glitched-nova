@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 
@@ -120,6 +121,11 @@ type composerState struct {
 	BranchCache       map[string]protocol.GitBranchesResult
 	BranchInFlightKey string
 	BranchFailedKeys  map[string]bool
+
+	// Lazy prompt suggestion hydration & caret placement state
+	PromptSugHydrated    map[string]bool
+	PromptSugInFlightKey string
+	PendingCaretEnd      bool
 
 	// Non-transient MyGo handles
 	InputHandle   ui.Handle
@@ -796,6 +802,10 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 		}
 	}
 
+	// Best-effort lazy hydration of prompt prediction when opening an idle thread.
+	ensurePromptSuggestionLoaded(st, cs, opts)
+	offeredSuggestion := activeComposerPromptSuggestion(st, cs, opts)
+
 	// Cmd+. stops an active run in a thread.
 	if opts.IsRunning && opts.OnStop != nil {
 		c.OnWindowShortcut(ui.Cmd, ui.KeyPeriod, opts.OnStop)
@@ -950,6 +960,11 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 						placeholder = "Ask anything, / for commands, @ for context"
 					}
 				}
+				placeholderColor := p.TextFaint
+				if offeredSuggestion != "" {
+					placeholder = offeredSuggestion
+					placeholderColor = p.TextMuted
+				}
 
 				ta := ui.TextArea(c.Key(opts.KeyPrefix+"-textarea"), &cs.Draft).
 					Bind(&cs.InputHandle).
@@ -957,7 +972,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 					MinHeight(64).
 					Lines(2, 10).
 					Placeholder(placeholder).
-					PlaceholderColor(p.TextFaint).
+					PlaceholderColor(placeholderColor).
 					Background(ui.Transparent).
 					Border(0, ui.Transparent).
 					FocusRing(false).
@@ -968,19 +983,36 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 				if opts.IsHome {
 					ta.Grow(1)
 				}
+				if cs.PendingCaretEnd {
+					cs.PendingCaretEnd = false
+					n := utf8.RuneCountInString(cs.Draft)
+					ta.SetTextSelection(n, n)
+				}
 				if ta.Changed() && st != nil {
 					st.WakeWind()
 				}
 
 				cmdEnterMode := st != nil && st.Preferences.SubmitBehavior == "cmd_enter"
 				ta.OnTextKey(func(k ui.TextKey) bool {
+					if k.Key == ui.KeyTab && k.Mods == 0 && offeredSuggestion != "" && k.Text() == "" {
+						k.SetText(offeredSuggestion)
+						cs.Draft = offeredSuggestion
+						cs.PendingCaretEnd = true
+						return true
+					}
 					if k.Key == ui.KeyEscape {
-						if cs.ShowAttachBar || cs.ShowEnvPanel || cs.ShowContextPop || cs.ShowModelPop || cs.ShowAccessPop {
+						if composerPopupOpen(cs) {
 							cs.ShowAttachBar = false
 							cs.ShowEnvPanel = false
 							cs.ShowContextPop = false
 							cs.ShowModelPop = false
 							cs.ShowAccessPop = false
+							return true
+						}
+						if !opts.IsRunning && offeredSuggestion != "" && k.Text() == "" {
+							if st != nil {
+								st.DismissPromptSuggestion(opts.ThreadID)
+							}
 							return true
 						}
 						if opts.IsRunning && opts.OnStop != nil && strings.TrimSpace(k.Text()) == "" {
@@ -1020,6 +1052,11 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 					}
 					return false
 				})
+
+				// Inline prompt prediction hint bar right below the TextArea.
+				if offeredSuggestion != "" {
+					renderPromptSuggestionBar(c, st, cs, opts.KeyPrefix, opts.ThreadID, offeredSuggestion, p, tk)
+				}
 
 				// Bottom controls row INSIDE the floating card.
 				ui.Row(c.Key(opts.KeyPrefix+"-toolbar")).
@@ -1170,6 +1207,186 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 	})
 
 	return outer
+}
+
+func composerPopupOpen(cs *composerState) bool {
+	if cs == nil {
+		return false
+	}
+	return cs.ShowAttachBar || cs.ShowEnvPanel || cs.ShowContextPop || cs.ShowModelPop || cs.ShowAccessPop
+}
+
+func promptSuggestionHydrationKey(st *state.AppState, th *protocol.Thread, threadID string) string {
+	msgCount := 0
+	lastRunID := ""
+	if st != nil {
+		msgs := st.ActiveMessages[threadID]
+		msgCount = len(msgs)
+		if msgCount > 0 {
+			lastRunID = msgs[msgCount-1].RunID
+		}
+	}
+	var turnEnded int64
+	if th != nil && th.LastTurnEndedAt != nil {
+		turnEnded = th.LastTurnEndedAt.UnixNano()
+	}
+	conn := state.ConnDisconnected
+	if st != nil {
+		conn = st.Connection
+	}
+	return fmt.Sprintf("%s:%d:%s:%d:%s", threadID, msgCount, lastRunID, turnEnded, conn)
+}
+
+func ensurePromptSuggestionLoaded(st *state.AppState, cs *composerState, opts composerOptions) {
+	if st == nil || st.Backend == nil || cs == nil {
+		return
+	}
+	if opts.IsHome || opts.ThreadID == "" || opts.IsRunning || opts.Disabled || state.IsPendingLaunchID(opts.ThreadID) {
+		return
+	}
+	if !st.Preferences.PromptSuggestionsEnabled() {
+		return
+	}
+	th, ok := st.FindThread(opts.ThreadID)
+	if !ok || th == nil || th.Archived || th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking {
+		return
+	}
+	if len(st.PendingRequestsFor(opts.ThreadID)) > 0 {
+		return
+	}
+
+	key := promptSuggestionHydrationKey(st, th, opts.ThreadID)
+	if cs.PromptSugHydrated != nil && cs.PromptSugHydrated[key] {
+		return
+	}
+	if _, already := st.PromptSuggestions[opts.ThreadID]; already {
+		if cs.PromptSugHydrated == nil {
+			cs.PromptSugHydrated = make(map[string]bool)
+		}
+		cs.PromptSugHydrated[key] = true
+		return
+	}
+	if cs.PromptSugInFlightKey == key {
+		return
+	}
+
+	cs.PromptSugInFlightKey = key
+	tid := opts.ThreadID
+	var res protocol.ThreadPromptSuggestionResult
+	runBackend(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodThreadPromptSuggestion, protocol.IDParams{ID: tid}, &res)
+	}, func(err error) {
+		if cs.PromptSugInFlightKey == key {
+			cs.PromptSugInFlightKey = ""
+		}
+		if cs.PromptSugHydrated == nil {
+			cs.PromptSugHydrated = make(map[string]bool)
+		}
+		if len(cs.PromptSugHydrated) > 32 {
+			clear(cs.PromptSugHydrated)
+		}
+		cs.PromptSugHydrated[key] = true
+		if err != nil {
+			// Best-effort hydration: ignore ErrBackendUnavailable and transient errors quietly.
+			return
+		}
+		if res.Suggestion == nil {
+			return
+		}
+		cur, found := st.FindThread(tid)
+		if !found || cur == nil || cur.Archived || cur.ActiveRunID != "" || cur.Status == protocol.ThreadStatusWorking {
+			return
+		}
+		if _, already := st.PromptSuggestions[tid]; !already {
+			st.SetPromptSuggestion(tid, res.Suggestion)
+		}
+	})
+}
+
+func activeComposerPromptSuggestion(st *state.AppState, cs *composerState, opts composerOptions) string {
+	if st == nil || cs == nil {
+		return ""
+	}
+	if opts.IsHome || opts.ThreadID == "" || opts.IsRunning || opts.Disabled {
+		return ""
+	}
+	if cs.Draft != "" || len(cs.Attachments) > 0 || composerPopupOpen(cs) {
+		return ""
+	}
+	text, _, ok := st.ActivePromptSuggestion(opts.ThreadID)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(text)
+}
+
+func renderPromptSuggestionBar(
+	c *ui.Context,
+	st *state.AppState,
+	cs *composerState,
+	keyPrefix string,
+	threadID string,
+	suggestion string,
+	p theme.Palette,
+	tk novaTokens,
+) {
+	ui.Row(c.Key(keyPrefix+"-prompt-sug-bar")).
+		FillWidth().
+		Padding(0, 14, 2, 14).
+		AlignItems(ui.Center).
+		Gap(6).
+		Shrink(0).
+		Children(func() {
+			acceptBtn := ui.ButtonBase(c.Key(keyPrefix+"-prompt-sug-accept")).
+				Height(22).
+				Padding(0, 8).
+				Radius(theme.PillRadius).
+				Background(p.AccentSoft).
+				Border(0.5, p.Accent.Alpha(0.28)).
+				AlignItems(ui.Center).
+				Gap(5).
+				Shrink(0).
+				Cursor(ui.CursorPointer).
+				Transition(theme.HoverFade).
+				Tooltip("Press Tab or click to insert suggested prompt").
+				Label("Accept suggested prompt")
+			if acceptBtn.Hovered() {
+				acceptBtn.Background(p.Accent.Alpha(0.20))
+			}
+			acceptBtn.OnClick(func() {
+				cs.Draft = suggestion
+				cs.PendingCaretEnd = true
+				cs.InputHandle.Focus(c)
+			})
+			acceptBtn.Children(func() {
+				theme.Icon(c, "sparkles", 11, tk.PrimaryInk)
+				ui.Text(c, "⇥ Tab").FontSize(11).FontWeight(550).TextColor(tk.PrimaryInk).SingleLine()
+			})
+
+			dismissBtn := ui.ButtonBase(c.Key(keyPrefix+"-prompt-sug-dismiss")).
+				Size(22, 22).
+				Center().
+				Radius(theme.PillRadius).
+				Shrink(0).
+				Cursor(ui.CursorPointer).
+				Transition(theme.HoverFade).
+				Tooltip("Dismiss suggestion (Esc)").
+				Label("Dismiss suggested prompt")
+			dismissCol := p.TextMuted
+			if dismissBtn.Hovered() {
+				dismissBtn.Background(p.SurfaceHover)
+				dismissCol = p.Text
+			}
+			dismissBtn.OnClick(func() {
+				if st != nil {
+					st.DismissPromptSuggestion(threadID)
+				}
+				cs.InputHandle.Focus(c)
+			})
+			dismissBtn.Children(func() {
+				theme.Icon(c, "xmark", 10, dismissCol)
+			})
+		})
 }
 
 // renderContextMeter renders the token-usage pill and breakdown popover with Compact button.
