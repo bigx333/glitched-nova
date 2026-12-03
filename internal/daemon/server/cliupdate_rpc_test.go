@@ -86,9 +86,10 @@ func (a *fakeCLIAdapter) StartSession(ctx context.Context, req provider.SessionR
 		id:         "sess-" + a.id,
 		providerID: a.id,
 		events:     make(chan provider.AgentEvent, 16),
+		done:       make(chan struct{}),
 		holdCh:     hold,
 	}
-	sess.events <- provider.AgentEvent{
+	sess.emit(provider.AgentEvent{
 		Kind:      provider.EventSessionStarted,
 		Timestamp: time.Now().UTC(),
 		SessionStarted: &provider.SessionStartedEvent{
@@ -96,7 +97,7 @@ func (a *fakeCLIAdapter) StartSession(ctx context.Context, req provider.SessionR
 			ProviderSessionID: sess.id,
 			Model:             req.Model,
 		},
-	}
+	})
 	return sess, nil
 }
 
@@ -104,8 +105,26 @@ type fakeCLISession struct {
 	id         string
 	providerID string
 	events     chan provider.AgentEvent
+	done       chan struct{}
 	holdCh     chan struct{}
 	closeOnce  sync.Once
+
+	// emitMu orders sends on events before Close closes it: the engine may
+	// close a session while its turn goroutine is still emitting.
+	emitMu sync.Mutex
+	closed bool
+}
+
+func (s *fakeCLISession) emit(ev provider.AgentEvent) {
+	s.emitMu.Lock()
+	defer s.emitMu.Unlock()
+	if s.closed {
+		return
+	}
+	select {
+	case s.events <- ev:
+	case <-s.done:
+	}
 }
 
 func (s *fakeCLISession) Events() <-chan provider.AgentEvent { return s.events }
@@ -118,18 +137,24 @@ func (s *fakeCLISession) RespondRequest(context.Context, string, map[string]any)
 	return nil
 }
 func (s *fakeCLISession) Close() error {
-	s.closeOnce.Do(func() { close(s.events) })
+	s.closeOnce.Do(func() {
+		close(s.done)
+		s.emitMu.Lock()
+		s.closed = true
+		close(s.events)
+		s.emitMu.Unlock()
+	})
 	return nil
 }
 func (s *fakeCLISession) SendTurn(ctx context.Context, in provider.TurnInput) error {
-	s.events <- provider.AgentEvent{
+	s.emit(provider.AgentEvent{
 		Kind:      provider.EventTurnStarted,
 		Timestamp: time.Now().UTC(),
 		TurnStarted: &provider.TurnStartedEvent{
 			TurnID:    in.TurnID,
 			MessageID: in.MessageID,
 		},
-	}
+	})
 	go func() {
 		if s.holdCh != nil {
 			select {
@@ -137,7 +162,7 @@ func (s *fakeCLISession) SendTurn(ctx context.Context, in provider.TurnInput) er
 			case <-ctx.Done():
 			}
 		}
-		s.events <- provider.AgentEvent{
+		s.emit(provider.AgentEvent{
 			Kind:      provider.EventTextDelta,
 			Timestamp: time.Now().UTC(),
 			TextDelta: &provider.TextDeltaEvent{
@@ -145,8 +170,8 @@ func (s *fakeCLISession) SendTurn(ctx context.Context, in provider.TurnInput) er
 				Delta:     "done",
 				Done:      true,
 			},
-		}
-		s.events <- provider.AgentEvent{
+		})
+		s.emit(provider.AgentEvent{
 			Kind:      provider.EventTurnCompleted,
 			Timestamp: time.Now().UTC(),
 			TurnCompleted: &provider.TurnCompletedEvent{
@@ -154,7 +179,7 @@ func (s *fakeCLISession) SendTurn(ctx context.Context, in provider.TurnInput) er
 				MessageID: in.MessageID,
 				Outcome:   "settled",
 			},
-		}
+		})
 	}()
 	return nil
 }

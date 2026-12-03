@@ -1744,52 +1744,67 @@ func (s *Server) sleepSandboxHost(ctx context.Context, host protocol.Host, cache
 	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 
-	if hostID != "" && s.hosts != nil {
-		_, _ = s.hosts.Disconnect(stopCtx, hostID)
+	var cachePtr *[]protocol.Thread
+	var savedSB protocol.SandboxInstance
+	var savedHost *protocol.Host
+	stopAndPersist := func() error {
+		inst, err := s.sandboxes.Stop(stopCtx, providerID, sandboxID)
+		if err != nil {
+			return err
+		}
+		existing, _ := s.store.GetSandbox(stopCtx, sandboxID)
+		if inst.ProviderID == "" {
+			inst.ProviderID = providerID
+		}
+		if inst.HostID == "" {
+			inst.HostID = firstString(existing.HostID, hostID, sandboxHostID(providerID, sandboxID))
+		}
+		if inst.Name == "" {
+			inst.Name = firstString(existing.Name, host.Name)
+		}
+		inst.State = sandbox.StateStopped
+
+		savedSB, err = s.store.UpsertSandbox(stopCtx, inst)
+		if err != nil {
+			return err
+		}
+
+		if cachedThreads != nil {
+			normalized := make([]protocol.Thread, len(cachedThreads))
+			for i, th := range cachedThreads {
+				if th.HostID == "" {
+					th.HostID = savedSB.HostID
+				}
+				normalized[i] = th
+			}
+			cachePtr = &normalized
+		}
+		savedHost = s.syncSandboxHostRecordWithCache(
+			stopCtx,
+			savedSB,
+			nil,
+			host.Sandbox.Ephemeral,
+			host.Sandbox.AutoStopIdleMs,
+			false,
+			cachePtr,
+		)
+		return nil
 	}
-	inst, err := s.sandboxes.Stop(stopCtx, providerID, sandboxID)
+
+	// Disconnect, stop, and persist the stopped state under the host's connect
+	// lock. Otherwise a request routed to the host mid-sleep reconnects to the
+	// still-running container and persists it as online, and the next reaper pass
+	// stops it a second time.
+	var err error
+	if hostID != "" && s.hosts != nil {
+		err = s.hosts.DisconnectAndRun(stopCtx, hostID, stopAndPersist)
+	} else {
+		err = stopAndPersist()
+	}
 	if err != nil {
 		sleepErr = err
 		return err
 	}
-	existing, _ := s.store.GetSandbox(stopCtx, sandboxID)
-	if inst.ProviderID == "" {
-		inst.ProviderID = providerID
-	}
-	if inst.HostID == "" {
-		inst.HostID = firstString(existing.HostID, hostID, sandboxHostID(providerID, sandboxID))
-	}
-	if inst.Name == "" {
-		inst.Name = firstString(existing.Name, host.Name)
-	}
-	inst.State = sandbox.StateStopped
-
-	savedSB, uerr := s.store.UpsertSandbox(stopCtx, inst)
-	if uerr != nil {
-		sleepErr = uerr
-		return uerr
-	}
-
-	var cachePtr *[]protocol.Thread
-	if cachedThreads != nil {
-		normalized := make([]protocol.Thread, len(cachedThreads))
-		for i, th := range cachedThreads {
-			if th.HostID == "" {
-				th.HostID = savedSB.HostID
-			}
-			normalized[i] = th
-		}
-		cachePtr = &normalized
-	}
-	savedHost := s.syncSandboxHostRecordWithCache(
-		stopCtx,
-		savedSB,
-		nil,
-		host.Sandbox.Ephemeral,
-		host.Sandbox.AutoStopIdleMs,
-		false,
-		cachePtr,
-	)
 	if cachePtr != nil && savedSB.HostID != "" {
 		for _, th := range *cachePtr {
 			if th.ID != "" {

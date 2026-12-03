@@ -2847,7 +2847,8 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 	}
 
 	delivery := "auto"
-	if isRunning {
+	steer := isRunning && busyDeliveryFor(st, cs, threadID) == "steer"
+	if isRunning && !steer {
 		delivery = "queue"
 		qm := protocol.QueuedMessage{
 			ID:          fmt.Sprintf("qm-%d", now.UnixNano()),
@@ -2873,8 +2874,10 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 			UpdatedAt:     now,
 		}
 		st.ActiveMessages[threadID] = append(st.ActiveMessages[threadID], msg)
-		delete(st.ThreadErrors, threadID)
-		st.SetThreadStatus(threadID, protocol.ThreadStatusWorking)
+		if !steer {
+			delete(st.ThreadErrors, threadID)
+			st.SetThreadStatus(threadID, protocol.ThreadStatusWorking)
+		}
 	}
 
 	perm := cs.PermissionMode

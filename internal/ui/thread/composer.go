@@ -753,6 +753,65 @@ func renderMessageQueue(c *ui.Context, st *state.AppState, threadID string) ui.E
 	return box
 }
 
+// composerCanSteer reports whether the thread's provider can take a message
+// into its running turn (ProviderCapabilities.SteerInFlight).
+func composerCanSteer(st *state.AppState, cs *composerState, threadID string) bool {
+	if st == nil {
+		return false
+	}
+	provID := ""
+	if cs != nil {
+		provID = cs.ProviderID
+	}
+	if th, ok := st.FindThread(threadID); ok && th != nil && provID == "" {
+		provID = th.ProviderID
+	}
+	if provID == "" {
+		return false
+	}
+	hostID := activeHostForComposer(st, cs, threadID)
+	provs := st.ProvidersForHost(hostID)
+	if len(provs) == 0 && st.IsRemoteHost(hostID) {
+		provs = st.ProvidersForHost("")
+	}
+	for _, pr := range provs {
+		if pr.ID == provID {
+			return pr.Capabilities.SteerInFlight
+		}
+	}
+	return false
+}
+
+// busyDeliveryFor picks how a message sent while the agent is busy is
+// delivered: "steer" by default when the provider supports it, otherwise
+// "queue" (or when the user chose Queue).
+func busyDeliveryFor(st *state.AppState, cs *composerState, threadID string) string {
+	if !composerCanSteer(st, cs, threadID) || st.Preferences.BusyDelivery == "queue" {
+		return "queue"
+	}
+	return "steer"
+}
+
+// setBusyDelivery remembers the user's Steer/Queue choice.
+func setBusyDelivery(st *state.AppState, mode string) {
+	if st == nil {
+		return
+	}
+	pref := ""
+	if mode == "queue" {
+		pref = "queue"
+	}
+	if st.Preferences.BusyDelivery == pref {
+		return
+	}
+	st.Preferences.BusyDelivery = pref
+	prefsCopy := st.Preferences
+	runBackend(st, func(ctx context.Context) error {
+		_, err := st.Backend.UpdateSettings(ctx, prefsCopy)
+		return err
+	}, nil)
+}
+
 func steerQueuedMessage(st *state.AppState, threadID string, qm protocol.QueuedMessage) {
 	if st == nil {
 		return
@@ -963,7 +1022,9 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 				// Multiline TextArea inside the frosted card.
 				placeholder := opts.Placeholder
 				if placeholder == "" {
-					if opts.IsRunning {
+					if opts.IsRunning && busyDeliveryFor(st, cs, opts.ThreadID) == "steer" {
+						placeholder = "Steer the agent... (Enter sends into this turn, / for commands, @ for context)"
+					} else if opts.IsRunning {
 						placeholder = "Queue a follow-up message... (/ for commands, @ for context)"
 					} else {
 						placeholder = "Ask anything, / for commands, @ for context"
@@ -1111,6 +1172,36 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 
 							hasContent := !opts.Disabled && (strings.TrimSpace(cs.Draft) != "" || len(cs.Attachments) > 0)
 							if opts.IsRunning && !opts.Disabled {
+								if hasContent && composerCanSteer(st, cs, opts.ThreadID) {
+									steerDefault := busyDeliveryFor(st, cs, opts.ThreadID) == "steer"
+									sBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-steer-btn")).
+										Height(30).
+										Padding(0, 12).
+										Radius(15).
+										Border(1, p.Border).
+										Background(ui.Transparent).
+										AlignItems(ui.Center).
+										Gap(6).
+										Shrink(0).
+										Cursor(ui.CursorPointer).
+										Transition(theme.HoverFade).
+										Tooltip("Send into the running turn").
+										Label("Steer")
+									if steerDefault {
+										sBtn.Background(p.AccentSoft).Border(1, p.Accent.Alpha(0.5))
+									}
+									if sBtn.Hovered() {
+										sBtn.Background(p.SurfaceHover)
+									}
+									sBtn.OnClick(func() {
+										setBusyDelivery(st, "steer")
+										submitNow(cs.Draft)
+									})
+									sBtn.Children(func() {
+										theme.Icon(c, "bolt", 12, p.TextMuted)
+										ui.Text(c, "Steer").FontSize(12).FontWeight(500).TextColor(p.Text).SingleLine()
+									})
+								}
 								if hasContent {
 									qBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-queue-btn")).
 										Height(30).
@@ -1128,7 +1219,13 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 									if qBtn.Hovered() {
 										qBtn.Background(p.SurfaceHover)
 									}
+									if composerCanSteer(st, cs, opts.ThreadID) && busyDeliveryFor(st, cs, opts.ThreadID) == "queue" {
+										qBtn.Background(p.AccentSoft).Border(1, p.Accent.Alpha(0.5))
+									}
 									qBtn.OnClick(func() {
+										if composerCanSteer(st, cs, opts.ThreadID) {
+											setBusyDelivery(st, "queue")
+										}
 										submitNow(cs.Draft)
 									})
 									qBtn.Children(func() {

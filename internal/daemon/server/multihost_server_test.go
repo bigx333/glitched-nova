@@ -2502,7 +2502,7 @@ func TestDockerAutoSleep_CaptainCachedVisibilityAndTransparentWake(t *testing.T)
 		Registry:                 provider.NewRegistry(provider.NewMockAdapter()),
 		Sandboxes:                sandbox.NewRegistry(sbSecrets, adapter),
 		SkipSandboxBootstrap:     true,
-		SandboxIdleCheckInterval: 20 * time.Millisecond,
+		SandboxIdleCheckInterval: time.Hour, // driven deterministically via ReapIdleSandboxesOnceForTest
 	})
 	if err != nil {
 		t.Fatalf("hub server.New: %v", err)
@@ -2551,16 +2551,17 @@ func TestDockerAutoSleep_CaptainCachedVisibilityAndTransparentWake(t *testing.T)
 	}
 
 	// Repeated passive polls (captain.list / thread.list) MUST NOT reset the idle timer.
-	sleepDeadline := time.Now().Add(4 * time.Second)
-	for time.Now().Before(sleepDeadline) {
-		_, _ = cli.CaptainList(ctx)
-		_, _ = cli.ThreadList(ctx, protocol.ThreadListParams{})
-		if adapter.stopCalls.Load() >= 1 {
-			if h, herr := cli.HostGet(ctx, protocol.HostGetParams{ID: sbHostID}); herr == nil && h.Status == protocol.HostStatusStopped {
-				break
-			}
+	// Each reap runs exactly 80ms after idleSince; had any poll (all issued >=10ms
+	// later) touched activity, the sandbox would stay under its idle threshold on
+	// every attempt. Retrying only absorbs async peer events from setup.
+	for deadline := time.Now().Add(5 * time.Second); adapter.stopCalls.Load() == 0 && time.Now().Before(deadline); {
+		idleSince := time.Now().UTC()
+		time.Sleep(10 * time.Millisecond)
+		for i := 0; i < 5; i++ {
+			_, _ = cli.CaptainList(ctx)
+			_, _ = cli.ThreadList(ctx, protocol.ThreadListParams{})
 		}
-		time.Sleep(25 * time.Millisecond)
+		hub.ReapIdleSandboxesOnceForTest(ctx, idleSince.Add(80*time.Millisecond))
 	}
 	if adapter.stopCalls.Load() != 1 {
 		t.Fatalf("expected Docker sandbox to auto-sleep once (stopCalls=1), got %d", adapter.stopCalls.Load())
@@ -2663,18 +2664,13 @@ func TestDockerAutoSleep_CaptainCachedVisibilityAndTransparentWake(t *testing.T)
 		t.Fatalf("expected stale CachedThreads cleared after wake, got %+v", wokenHost.Sandbox.CachedThreads)
 	}
 
-	// 4. Wait for a second auto-sleep, then wake transparently via message.send (turn start)!
-	sleepDeadline2 := time.Now().Add(4 * time.Second)
-	for time.Now().Before(sleepDeadline2) {
-		if adapter.stopCalls.Load() >= 2 {
-			if h, herr := cli.HostGet(ctx, protocol.HostGetParams{ID: sbHostID}); herr == nil && h.Status == protocol.HostStatusStopped {
-				break
-			}
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	if adapter.stopCalls.Load() < 2 {
+	// 4. Auto-sleep a second time, then wake transparently via message.send (turn start)!
+	hub.ReapIdleSandboxesOnceForTest(ctx, time.Now().UTC().Add(time.Hour))
+	if adapter.stopCalls.Load() != 2 {
 		t.Fatalf("expected second auto-sleep before message.send wake test, got stopCalls=%d", adapter.stopCalls.Load())
+	}
+	if h, herr := cli.HostGet(ctx, protocol.HostGetParams{ID: sbHostID}); herr != nil || h.Status != protocol.HostStatusStopped {
+		t.Fatalf("expected host stopped after second auto-sleep, got %+v err=%v", h, herr)
 	}
 	if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{
 		ThreadID:   capThread.ID,
@@ -2729,7 +2725,7 @@ func TestDockerAutoSleep_ActiveRunAndActiveTerminalPreventSleep(t *testing.T) {
 		Registry:                 provider.NewRegistry(provider.NewMockAdapter()),
 		Sandboxes:                sandbox.NewRegistry(sbSecrets, adapter),
 		SkipSandboxBootstrap:     true,
-		SandboxIdleCheckInterval: 20 * time.Millisecond,
+		SandboxIdleCheckInterval: time.Hour, // driven deterministically via ReapIdleSandboxesOnceForTest
 	})
 	if err != nil {
 		t.Fatalf("hub server.New: %v", err)
@@ -2784,24 +2780,37 @@ func TestDockerAutoSleep_ActiveRunAndActiveTerminalPreventSleep(t *testing.T) {
 		t.Fatalf("MessageSend: %v", err)
 	}
 
-	// Wait for the run to actually be active on peer, then wait >250ms while it runs.
+	// Each reap runs an hour past the previous one (and past any real activity),
+	// so only the active-run/terminal guards can keep the sandbox awake.
+	reapAt := time.Now().UTC()
+	reapIdle := func() {
+		reapAt = reapAt.Add(time.Hour)
+		hub.ReapIdleSandboxesOnceForTest(ctx, reapAt)
+	}
+	reapUntilStopCalls := func(want int32) {
+		deadline := time.Now().Add(5 * time.Second)
+		for adapter.stopCalls.Load() < want && time.Now().Before(deadline) {
+			reapIdle()
+			if adapter.stopCalls.Load() < want {
+				time.Sleep(25 * time.Millisecond)
+			}
+		}
+	}
+
 	runStartDeadline := time.Now().Add(2 * time.Second)
 	for peer.Engine().ActiveRunCount() == 0 && time.Now().Before(runStartDeadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	time.Sleep(250 * time.Millisecond)
+	if peer.Engine().ActiveRunCount() == 0 {
+		t.Fatalf("expected slow run to be active on peer")
+	}
+	reapIdle()
 	if adapter.stopCalls.Load() != 0 {
 		t.Fatalf("expected active run to prevent auto-sleep, got stopCalls=%d", adapter.stopCalls.Load())
 	}
 
 	// Once the run finishes and goes idle, it SHOULD auto-sleep.
-	sleepDeadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(sleepDeadline) {
-		if adapter.stopCalls.Load() >= 1 {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
+	reapUntilStopCalls(1)
 	if adapter.stopCalls.Load() != 1 {
 		t.Fatalf("expected sandbox to auto-sleep after run completes and idles, got stopCalls=%d", adapter.stopCalls.Load())
 	}
@@ -2820,8 +2829,8 @@ func TestDockerAutoSleep_ActiveRunAndActiveTerminalPreventSleep(t *testing.T) {
 		t.Fatalf("expected terminal session ID")
 	}
 
-	// Wait >250ms (well past 80ms threshold) — active terminal MUST keep sandbox awake!
-	time.Sleep(250 * time.Millisecond)
+	// Well past the 80ms threshold, the active terminal MUST keep the sandbox awake!
+	reapIdle()
 	if adapter.stopCalls.Load() != 1 {
 		t.Fatalf("expected active terminal to prevent auto-sleep, got stopCalls=%d", adapter.stopCalls.Load())
 	}
@@ -2830,13 +2839,7 @@ func TestDockerAutoSleep_ActiveRunAndActiveTerminalPreventSleep(t *testing.T) {
 	if _, err := cli.TerminalClose(ctx, termSess.ID); err != nil {
 		t.Fatalf("TerminalClose: %v", err)
 	}
-	sleepDeadline2 := time.Now().Add(4 * time.Second)
-	for time.Now().Before(sleepDeadline2) {
-		if adapter.stopCalls.Load() >= 2 {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
+	reapUntilStopCalls(2)
 	if adapter.stopCalls.Load() != 2 {
 		t.Fatalf("expected sandbox to auto-sleep after terminal closes, got stopCalls=%d", adapter.stopCalls.Load())
 	}

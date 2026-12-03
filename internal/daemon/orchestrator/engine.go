@@ -1684,11 +1684,19 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 	for _, a := range target.Attachments {
 		attIDs = append(attIDs, a.ID)
 	}
+	// Steer the item into the running turn when the provider supports it;
+	// interrupting is only the fallback, since it tears the turn down.
+	delivery := "interrupt"
+	if th, err := e.store.GetThread(ctx, threadID); err == nil {
+		if adapter, err := e.registry.Get(th.ProviderID); err == nil && adapter.Capabilities().SteerInFlight && e.hasLiveSession(threadID) {
+			delivery = "steer"
+		}
+	}
 	return e.SendMessage(ctx, commandID, protocol.MessageSendParams{
 		ThreadID:      threadID,
 		Text:          target.Text,
 		AttachmentIDs: attIDs,
-		Delivery:      "interrupt",
+		Delivery:      delivery,
 	})
 }
 
@@ -3420,7 +3428,8 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 			threadStatus = protocol.ThreadStatusWaiting
 		}
 	}
-	_ = e.store.UpdateRunStatus(ctx, runID, runStatus, providerSessionID, errMsg, usage, &now)
+	// Reopen a snoozed thread before UpdateRunStatus publishes it idle, so
+	// observers never see an idle thread that is still snoozed.
 	thread, _ := e.store.GetThread(ctx, as.threadID)
 	if thread.Disposition == protocol.DispositionSnoozed || thread.SnoozedUntil != nil {
 		open := protocol.DispositionOpen
@@ -3432,6 +3441,7 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 			thread = updated
 		}
 	}
+	_ = e.store.UpdateRunStatus(ctx, runID, runStatus, providerSessionID, errMsg, usage, &now)
 	_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, threadStatus, "", needsAttention)
 	_ = e.store.UpdateThreadLastTurnEndedAt(ctx, as.threadID, now)
 	if runStatus == protocol.RunStatusCompleted && !cacheExpires.IsZero() {
