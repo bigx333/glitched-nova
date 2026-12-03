@@ -183,7 +183,7 @@ func (m *WorktreeManager) ensureRift(
 		BaseBranch: baseBranch,
 		HeadSHA:    wtIdent.HeadSHA,
 		Dirty:      wtIdent.Dirty,
-		ArchivedAt: readArchiveTime(wtIdent.Path),
+		ArchivedAt: m.readArchiveTime(ctx, wtIdent.Path),
 		CreatedAt:  now,
 		UpdatedAt:  now,
 	}, nil
@@ -238,7 +238,7 @@ func (m *WorktreeManager) listRiftWorktrees(ctx context.Context, ident protocol.
 			HeadSHA:    wtIdent.HeadSHA,
 			Dirty:      len(porcelain) > 0,
 			DiskBytes:  dirDiskBytes(wtIdent.Path),
-			ArchivedAt: readArchiveTime(wtIdent.Path),
+			ArchivedAt: m.readArchiveTime(ctx, wtIdent.Path),
 			CreatedAt:  modTime,
 			UpdatedAt:  modTime,
 		})
@@ -247,15 +247,20 @@ func (m *WorktreeManager) listRiftWorktrees(ctx context.Context, ident protocol.
 }
 
 func (m *WorktreeManager) deleteRiftWorkspace(ctx context.Context, repoPath, canonWT string, force bool) error {
-	_ = os.Remove(filepath.Join(canonWT, archiveMarkerFile))
-
 	bin, ok := m.resolveRift()
 	if !ok {
 		if force {
-			return os.RemoveAll(canonWT)
+			if err := os.RemoveAll(canonWT); err != nil {
+				return err
+			}
+			_ = os.Remove(m.archiveMetadataPath(canonWT))
+			return nil
 		}
 		return ErrRiftNotFound
 	}
-	_, _, err := runRift(ctx, bin, repoPath, "remove", canonWT)
-	return err
+	if _, _, err := runRift(ctx, bin, repoPath, "remove", canonWT); err != nil {
+		return err
+	}
+	_ = os.Remove(m.archiveMetadataPath(canonWT))
+	return nil
 }
