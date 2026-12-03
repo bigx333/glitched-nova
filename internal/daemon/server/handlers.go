@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 
 	"glitched-nova/internal/daemon/hosts"
@@ -35,6 +36,7 @@ func mapRPCError(err error) *protocol.RPCError {
 		return protocol.NewRPCError(protocol.ErrCodeTimeout, err.Error(), true)
 	}
 	if errors.Is(err, store.ErrNotFound) ||
+		errors.Is(err, fs.ErrNotExist) ||
 		errors.Is(err, pty.ErrSessionNotFound) ||
 		errors.Is(err, workspace.ErrVolumeNotFound) ||
 		errors.Is(err, workspace.ErrMemoryNotFound) ||

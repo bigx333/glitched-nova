@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -535,8 +536,14 @@ const (
 )
 
 type filePaneState struct {
-	path        string
-	rootPath    string
+	path     string
+	rootPath string // root the file was actually read from (and is saved to)
+	// threadRoot is the thread's own workspace root the tab was loaded for;
+	// reloads key off it, since rootPath may point at a crew worktree.
+	threadRoot string
+	// fromCrew names the crew thread whose worktree the file came from when it
+	// wasn't found in the thread's own workspace.
+	fromCrew    string
 	hostID      string
 	volumeID    string
 	kind        state.PaneKind
@@ -729,7 +736,7 @@ func compareCSVCells(a, b string) int {
 	return strings.Compare(a, b)
 }
 
-func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, tab state.PaneTab, hostID, rootPath string) {
+func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, threadID string, tab state.PaneTab, hostID, rootPath string) {
 	if fs.loading {
 		return
 	}
@@ -737,11 +744,34 @@ func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, tab sta
 	fs.errMsg = ""
 	fs.path = tab.Path
 	fs.rootPath = rootPath
+	fs.threadRoot = rootPath
+	fs.fromCrew = ""
 	fs.hostID = hostID
 	fs.volumeID = tab.ResourceID
 	fs.kind = tab.Kind
 	backend := st.Backend
 	isRemote := st != nil && (st.IsRemoteHost(hostID) || st.IsRemoteHub())
+	// Files a crew member created live only in its own worktree until merged,
+	// so a relative path missing here may still open from a crew worktree.
+	var crewRoots []crewWorktree
+	var isCaptain bool
+	var projectHostIDs map[string]string
+	checkCrewFallback := tab.Kind == state.PaneFile && tab.Path != "" && !filepath.IsAbs(tab.Path)
+	if checkCrewFallback {
+		crewRoots = crewWorktreesFor(st, threadID, hostID, rootPath)
+		if st != nil && threadID != "" {
+			if th, ok := st.FindThread(threadID); ok && th != nil {
+				isCaptain = th.Kind == protocol.ThreadKindCaptain || th.CaptainMeta != nil
+			}
+			if len(st.Projects) > 0 {
+				projectHostIDs = make(map[string]string, len(st.Projects))
+				for _, p := range st.Projects {
+					projectHostIDs[p.ID] = strings.TrimSpace(p.HostID)
+				}
+			}
+		}
+	}
+	readRoot, fromCrew := rootPath, ""
 
 	go func() {
 		var fc protocol.FileContent
@@ -763,6 +793,68 @@ func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, tab sta
 			}, &fc)
 			if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
 				loadErr = err
+				// Only a missing file falls back; other failures (permission,
+				// symlink rejection) must surface rather than open a different file.
+				if checkCrewFallback && isNotFoundErr(err) {
+					triedRoots := map[string]bool{rootPath: true}
+					tryCrewRoots := func(candidates []crewWorktree) bool {
+						for _, cw := range candidates {
+							if triedRoots[cw.root] {
+								continue
+							}
+							triedRoots[cw.root] = true
+							readCtx, readCancel := context.WithTimeout(context.Background(), 10*time.Second)
+							var crewFC protocol.FileContent
+							crewErr := backend.Call(readCtx, protocol.MethodFSRead, protocol.FSReadParams{
+								HostID:   hostID,
+								RootPath: cw.root,
+								RelPath:  tab.Path,
+							}, &crewFC)
+							readCancel()
+							if crewErr == nil {
+								fc, loadErr, readRoot, fromCrew = crewFC, nil, cw.root, cw.title
+								return true
+							}
+							// Only skip to an older worktree when this one lacks the file
+							// too; any other failure surfaces instead of opening a stale copy.
+							if !isNotFoundErr(crewErr) {
+								loadErr = crewErr
+								return true
+							}
+						}
+						return false
+					}
+					if !tryCrewRoots(crewRoots) && threadID != "" {
+						// Subagent crew/child threads are absent from desktop st.Threads;
+						// query the live crew roster and child threads as a fallback.
+						var fetched []protocol.Thread
+						if isCaptain {
+							crewCtx, crewCancel := context.WithTimeout(context.Background(), 5*time.Second)
+							var crewRes protocol.ThreadListResult
+							if cerr := backend.Call(crewCtx, protocol.MethodCaptainCrewList, protocol.IDParams{ID: threadID}, &crewRes); cerr == nil {
+								fetched = append(fetched, crewRes.Threads...)
+							}
+							crewCancel()
+						}
+						childCtx, childCancel := context.WithTimeout(context.Background(), 5*time.Second)
+						var childRes protocol.ThreadChildrenResult
+						if cerr := backend.Call(childCtx, protocol.MethodThreadChildren, protocol.IDParams{ID: threadID}, &childRes); cerr == nil {
+							fetched = append(fetched, childRes.Children...)
+						}
+						childCancel()
+						resolveFetchedHost := func(th protocol.Thread) string {
+							if hid := strings.TrimSpace(th.HostID); hid != "" {
+								return hid
+							}
+							if th.ProjectID != "" {
+								return projectHostIDs[th.ProjectID]
+							}
+							return ""
+						}
+						liveRoots := collectCrewWorktrees(fetched, threadID, hostID, rootPath, resolveFetchedHost, triedRoots)
+						tryCrewRoots(liveRoots)
+					}
+				}
 			}
 		}
 
@@ -795,6 +887,7 @@ func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, tab sta
 				fs.errMsg = loadErr.Error()
 				return
 			}
+			fs.rootPath, fs.fromCrew = readRoot, fromCrew
 			fs.mimeType = fc.MimeType
 			fs.size = fc.Size
 			if fc.Kind == "binary" || (fc.Base64 != "" && fc.Content == "") {
@@ -883,13 +976,16 @@ func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string,
 	if fs.rootPath == "" && rootPath != "" {
 		fs.rootPath = rootPath
 	}
+	if fs.threadRoot == "" {
+		fs.threadRoot = fs.rootPath
+	}
 	if fs.hostID == "" && hostID != "" {
 		fs.hostID = hostID
 	}
 
 	// Reload if tab path, root, or host changed or not loaded yet.
 	pathChanged := tab.Path != "" && fs.path != "" && fs.path != tab.Path
-	rootChanged := rootPath != "" && fs.rootPath != "" && fs.rootPath != rootPath
+	rootChanged := rootPath != "" && fs.threadRoot != "" && fs.threadRoot != rootPath
 	hostChanged := hostID != "" && fs.hostID != "" && fs.hostID != hostID
 	if (!fs.loaded || pathChanged || rootChanged || hostChanged) && !fs.loading {
 		if strings.HasPrefix(tab.Path, "http://") || strings.HasPrefix(tab.Path, "https://") {
@@ -898,7 +994,7 @@ func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string,
 			fs.fileKind = "binary"
 			fs.loaded = true
 		} else {
-			m.loadFileContent(st, fs, tab, hostID, rootPath)
+			m.loadFileContent(st, fs, threadID, tab, hostID, rootPath)
 		}
 	}
 
@@ -978,7 +1074,7 @@ func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string,
 			theme.IconButton(c.Key("file-reload-"+key), "arrow.clockwise", "Reload file", false).
 				OnClick(func() {
 					fs.loaded = false
-					m.loadFileContent(st, fs, tab, hostID, rootPath)
+					m.loadFileContent(st, fs, threadID, tab, hostID, rootPath)
 				})
 		})
 		hairlineH(c, novaStyle(p))
@@ -986,6 +1082,10 @@ func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string,
 		if fs.errMsg != "" {
 			ui.Row(c).FillWidth().Padding(6, 12).Background(p.DangerSoft).Children(func() {
 				ui.Text(c, fs.errMsg).FontSize(12).TextColor(p.Danger)
+			})
+		} else if fs.fromCrew != "" {
+			ui.Row(c).FillWidth().Padding(6, 12).Children(func() {
+				ui.Text(c, "From crew worktree: "+fs.fromCrew).FontSize(12).TextColor(p.TextMuted)
 			})
 		}
 
@@ -997,7 +1097,7 @@ func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string,
 			})
 
 		case fs.fileKind == "binary":
-			renderBinaryOrMediaFile(c, p, fs, displayPath, rootPath, key, isRemote)
+			renderBinaryOrMediaFile(c, p, fs, displayPath, fs.rootPath, key, isRemote)
 
 		case isMD && fs.viewMode == fileViewPreview:
 			src := ""
@@ -1147,4 +1247,63 @@ func isLikelyBinary(data []byte) bool {
 		}
 	}
 	return false
+}
+
+// isNotFoundErr reports whether err is the hub's not_found error.
+func isNotFoundErr(err error) bool {
+	var rpcErr *protocol.RPCError
+	return errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound
+}
+
+// crewWorktree is a candidate root for files a crew member created.
+type crewWorktree struct {
+	root  string
+	title string
+}
+
+// crewWorktreesFor lists the worktrees of threadID's crew and child threads on
+// the same host (excluding ownRoot), most recently updated first.
+func crewWorktreesFor(st *state.AppState, threadID, hostID, ownRoot string) []crewWorktree {
+	if st == nil || threadID == "" {
+		return nil
+	}
+	return collectCrewWorktrees(st.Threads, threadID, hostID, ownRoot, func(th protocol.Thread) string {
+		return resolveThreadHostID(st, th.ID)
+	}, nil)
+}
+
+func collectCrewWorktrees(threads []protocol.Thread, threadID, hostID, ownRoot string, resolveHost func(protocol.Thread) string, exclude map[string]bool) []crewWorktree {
+	if threadID == "" {
+		return nil
+	}
+	var crew []protocol.Thread
+	for _, th := range threads {
+		if th.ID == threadID || th.Archived || (th.ParentThreadID != threadID && th.CaptainID != threadID) {
+			continue
+		}
+		root := strings.TrimSpace(th.WorktreePath)
+		if root == "" || root == ownRoot || exclude[root] {
+			continue
+		}
+		if resolveHost(th) != hostID {
+			continue
+		}
+		crew = append(crew, th)
+	}
+	slices.SortStableFunc(crew, func(a, b protocol.Thread) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
+	out := make([]crewWorktree, 0, len(crew))
+	seen := make(map[string]bool, len(crew))
+	for _, th := range crew {
+		root := strings.TrimSpace(th.WorktreePath)
+		if seen[root] {
+			continue
+		}
+		seen[root] = true
+		title := th.Title
+		if title == "" {
+			title = th.ID
+		}
+		out = append(out, crewWorktree{root: root, title: title})
+	}
+	return out
 }
