@@ -4803,8 +4803,8 @@ func TestTimelineOrphanNotificationRendersInTimeOrder(t *testing.T) {
 		ID: "ntf-1", ThreadID: tid, Kind: protocol.TurnItemKindNotification, Phase: protocol.TurnPhaseDone,
 		ToolName: "agent_notification", Title: "Crew completed: Fix flaky tests", CreatedAt: at(3), UpdatedAt: at(3),
 	}, {
-		// Belongs to run r0, whose messages are outside the loaded page: it must
-		// not be pulled above the loaded chat by its old timestamp.
+		// Belongs to run r0, whose messages are outside the loaded page: it is
+		// paginated-out history and must not be pinned below the loaded chat.
 		ID: "old-1", ThreadID: tid, RunID: "r0", Kind: protocol.TurnItemKindNotification, Phase: protocol.TurnPhaseDone,
 		ToolName: "agent_notification", Title: "Paginated-out run item", CreatedAt: at(-30), UpdatedAt: at(-30),
 	}}
@@ -4829,8 +4829,77 @@ func TestTimelineOrphanNotificationRendersInTimeOrder(t *testing.T) {
 	if !(first < notif && notif < later) {
 		t.Fatalf("notification must sit between the turns it arrived between: first=%d notif=%d later=%d", first, notif, later)
 	}
-	if old, last := idx("Paginated-out run item"), idx("later answer"); old < last {
-		t.Fatalf("item for an unloaded run must stay after the loaded chat: old=%d last=%d", old, last)
+	if tt.HasText("Paginated-out run item") {
+		t.Fatalf("item for an unloaded run older than the loaded page must not render; texts=%q", texts)
+	}
+}
+
+func TestTimelineOldDanglingFileEditNotPinnedAtTail(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	base := time.Now().Add(-time.Hour)
+	at := func(m int) time.Time { return base.Add(time.Duration(m) * time.Minute) }
+
+	const tid = "cap-1"
+	st.UpsertThread(protocol.Thread{ID: tid, Kind: protocol.ThreadKindCaptain, Title: "Captain", Status: protocol.ThreadStatusIdle, CreatedAt: base, UpdatedAt: base})
+	st.OpenOrFocusThread(tid)
+	st.ActiveMessages[tid] = []protocol.Message{
+		{ID: "u2", ThreadID: tid, RunID: "r2", Role: protocol.RoleUser, Status: "complete", Text: "later question", CreatedAt: at(5), UpdatedAt: at(5)},
+		{ID: "a2", ThreadID: tid, RunID: "r2", Role: protocol.RoleAssistant, Status: "complete", Text: "later answer", CreatedAt: at(6), UpdatedAt: at(6)},
+	}
+	st.ActiveTurnItems[tid] = []protocol.TurnItem{{
+		ID: "old-edit", ThreadID: tid, RunID: "r0", MessageID: "a0", Kind: protocol.TurnItemFileEdit, Phase: protocol.TurnPhaseDone,
+		ToolName: "edit_file", Title: "Update memory.md", TouchedPaths: []string{"memory.md"}, CreatedAt: at(-90), UpdatedAt: at(-90),
+	}}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}, 980, 1400)
+	tt.Frame()
+
+	if !tt.HasText("later answer") {
+		t.Fatalf("expected loaded chat; texts=%q", tt.Texts())
+	}
+	if tt.HasText("View diff") || tt.HasText("Edited memory.md") {
+		t.Fatalf("file edit from a message older than the loaded page must not render at the tail; texts=%q", tt.Texts())
+	}
+}
+
+func TestTimelineDanglingLiveRunItemsStillRender(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	base := time.Now().Add(-time.Hour)
+	at := func(m int) time.Time { return base.Add(time.Duration(m) * time.Minute) }
+
+	const tid = "cap-1"
+	st.UpsertThread(protocol.Thread{ID: tid, Kind: protocol.ThreadKindCaptain, Title: "Captain", Status: protocol.ThreadStatusWorking, ActiveRunID: "r3", CreatedAt: base, UpdatedAt: base})
+	st.OpenOrFocusThread(tid)
+	st.ActiveMessages[tid] = []protocol.Message{
+		{ID: "u2", ThreadID: tid, RunID: "r2", Role: protocol.RoleUser, Status: "complete", Text: "later question", CreatedAt: at(5), UpdatedAt: at(5)},
+		{ID: "a2", ThreadID: tid, RunID: "r2", Role: protocol.RoleAssistant, Status: "complete", Text: "later answer", CreatedAt: at(6), UpdatedAt: at(6)},
+	}
+	st.ActiveTurnItems[tid] = []protocol.TurnItem{{
+		// Active run whose assistant message hasn't arrived; the old timestamp
+		// isolates the active-run rule from the time cutoff.
+		ID: "live-edit", ThreadID: tid, RunID: "r3", Kind: protocol.TurnItemFileEdit, Phase: protocol.TurnPhaseDone,
+		ToolName: "edit_file", Title: "Update live.go", TouchedPaths: []string{"live.go"}, CreatedAt: at(-90), UpdatedAt: at(-90),
+	}, {
+		ID: "running-1", ThreadID: tid, RunID: "r9", Kind: protocol.TurnItemKindNotification, Phase: protocol.TurnPhaseRunning,
+		ToolName: "agent_notification", Title: "Still running item", CreatedAt: at(-90), UpdatedAt: at(-90),
+	}}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}, 980, 1400)
+	tt.Frame()
+
+	if !tt.HasText("View diff") {
+		t.Fatalf("file edit from the active run must render at the tail; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Still running item") {
+		t.Fatalf("running dangling item must render at the tail; texts=%q", tt.Texts())
 	}
 }
 

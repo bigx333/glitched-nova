@@ -582,6 +582,19 @@ func buildMarkdownOptions(
 	}
 }
 
+// belongsToLiveWork reports whether an item pointing at an unloaded message or
+// run plausibly belongs to current work rather than paginated-out history.
+func belongsToLiveWork(it protocol.TurnItem, th *protocol.Thread, oldestMsg time.Time) bool {
+	switch {
+	case it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning:
+		return true
+	case th != nil && th.ActiveRunID != "" && it.RunID == th.ActiveRunID:
+		return true
+	default:
+		return !it.CreatedAt.Before(oldestMsg)
+	}
+}
+
 func looksLikeFilePath(s string) bool {
 	s = strings.TrimSpace(s)
 	if len(s) < 3 || len(s) > 160 || strings.ContainsAny(s, " \t\n") {
@@ -617,8 +630,12 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 
 	msgIDSet := make(map[string]bool, len(msgs))
 	runLastMsg := make(map[string]string)
+	var oldestMsg time.Time
 	for _, m := range msgs {
 		msgIDSet[m.ID] = true
+		if oldestMsg.IsZero() || m.CreatedAt.Before(oldestMsg) {
+			oldestMsg = m.CreatedAt
+		}
 		if m.Role == protocol.RoleAssistant && m.RunID != "" {
 			runLastMsg[m.RunID] = m.ID
 		}
@@ -632,9 +649,11 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 			byRun[runLastMsg[it.RunID]] = append(byRun[runLastMsg[it.RunID]], it)
 		case it.MessageID == "" && it.RunID == "":
 			unlinkedItems = append(unlinkedItems, it)
-		default:
+		case belongsToLiveWork(it, th, oldestMsg):
 			danglingItems = append(danglingItems, it)
 		}
+		// Other dangling items belong to history older than the loaded page;
+		// rendering them at the tail would pin stale cards below the latest message.
 	}
 
 	entries := make([]timelineEntry, 0, len(msgs)+len(items)+2)
