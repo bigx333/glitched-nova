@@ -2361,3 +2361,24 @@ func TestRemoveAndRestoreProject(t *testing.T) {
 		t.Fatalf("project delete hint should prune project, got %v", st.Projects)
 	}
 }
+
+func TestStickyToastSurvivesStackCapAndExpiry(t *testing.T) {
+	st := state.NewAppState(nil)
+	sticky := st.PushStickyToastAction(state.ToastError, "Failed to restore project", "offline", "Retry", func() {})
+	for i := range 7 {
+		st.PushToast(state.ToastInfo, fmt.Sprintf("toast %d", i), "")
+	}
+	if len(st.Toasts) != 5 {
+		t.Fatalf("expected stack capped at 5, got %d", len(st.Toasts))
+	}
+	if !slices.ContainsFunc(st.Toasts, func(t state.Toast) bool { return t.ID == sticky }) {
+		t.Fatalf("sticky toast was evicted by the stack cap: %+v", st.Toasts)
+	}
+	if last := st.Toasts[len(st.Toasts)-1]; last.Title != "toast 6" {
+		t.Fatalf("expected newest toast kept last, got %q", last.Title)
+	}
+	st.PruneExpiredToasts(time.Now().Add(time.Hour))
+	if len(st.Toasts) != 1 || st.Toasts[0].ID != sticky {
+		t.Fatalf("expected only the sticky toast after expiry, got %+v", st.Toasts)
+	}
+}

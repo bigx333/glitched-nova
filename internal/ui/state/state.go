@@ -90,7 +90,7 @@ type SidebarState struct {
 	// SettingsProjectID asks Settings → Projects to select this project on its
 	// next render (e.g. from the sidebar's "Project settings…"); Settings clears it.
 	SettingsProjectID string
-	CollapsedGroups       map[string]bool
+	CollapsedGroups   map[string]bool
 
 	// Persistent MyGo widget states (non-transient).
 	ScrollState        ui.ScrollState
@@ -1445,51 +1445,55 @@ func (s *AppState) CloseAddProjectModal() {
 	s.AddProjectModal = AddProjectModalState{OpenSeq: seq}
 }
 
+// maxToasts caps how many toasts the bottom-right stack keeps.
+const maxToasts = 5
+
 // PushToast adds a toast to the bottom-right stack (keeping up to 5 visible).
 func (s *AppState) PushToast(kind ToastKind, title, body string) string {
-	if kind == "" {
-		kind = ToastInfo
-	}
-	now := time.Now()
-	t := Toast{
-		ID:        s.nextID("toast"),
-		Kind:      kind,
-		Title:     title,
-		Body:      body,
-		CreatedAt: now,
-		ExpiresAt: now.Add(4500 * time.Millisecond),
-	}
-	s.Toasts = append(s.Toasts, t)
-	if len(s.Toasts) > 5 {
-		s.Toasts = s.Toasts[len(s.Toasts)-5:]
-	}
-	return t.ID
+	return s.pushToast(kind, title, body, "", nil, 4500*time.Millisecond)
 }
 
 // PushToastAction pushes a toast with an inline action button (e.g. "Undo")
 // that stays visible longer than a plain toast.
 func (s *AppState) PushToastAction(kind ToastKind, title, body, actionLabel string, onAction func()) string {
-	id := s.PushToast(kind, title, body)
-	for i := range s.Toasts {
-		if s.Toasts[i].ID == id {
-			s.Toasts[i].ActionLabel = actionLabel
-			s.Toasts[i].OnAction = onAction
-			s.Toasts[i].ExpiresAt = s.Toasts[i].CreatedAt.Add(8 * time.Second)
-		}
-	}
-	return id
+	return s.pushToast(kind, title, body, actionLabel, onAction, 8*time.Second)
 }
 
 // PushStickyToastAction pushes an action toast that stays until the user acts
-// on it or dismisses it, for recovery paths that must not expire.
+// on it or dismisses it, for recovery paths that must not expire. Sticky
+// toasts are never evicted by the stack cap.
 func (s *AppState) PushStickyToastAction(kind ToastKind, title, body, actionLabel string, onAction func()) string {
-	id := s.PushToastAction(kind, title, body, actionLabel, onAction)
-	for i := range s.Toasts {
-		if s.Toasts[i].ID == id {
-			s.Toasts[i].ExpiresAt = time.Time{}
-		}
+	return s.pushToast(kind, title, body, actionLabel, onAction, 0)
+}
+
+// pushToast appends a toast; ttl 0 makes it sticky (no expiry). When the stack
+// exceeds maxToasts, the oldest non-sticky toasts are evicted first.
+func (s *AppState) pushToast(kind ToastKind, title, body, actionLabel string, onAction func(), ttl time.Duration) string {
+	if kind == "" {
+		kind = ToastInfo
 	}
-	return id
+	now := time.Now()
+	t := Toast{
+		ID:          s.nextID("toast"),
+		Kind:        kind,
+		Title:       title,
+		Body:        body,
+		ActionLabel: actionLabel,
+		OnAction:    onAction,
+		CreatedAt:   now,
+	}
+	if ttl > 0 {
+		t.ExpiresAt = now.Add(ttl)
+	}
+	s.Toasts = append(s.Toasts, t)
+	for len(s.Toasts) > maxToasts {
+		i := slices.IndexFunc(s.Toasts, func(t Toast) bool { return !t.ExpiresAt.IsZero() })
+		if i < 0 {
+			break
+		}
+		s.Toasts = slices.Delete(s.Toasts, i, i+1)
+	}
+	return t.ID
 }
 
 // DismissToast removes a toast by ID.
