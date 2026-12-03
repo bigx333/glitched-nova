@@ -83,47 +83,6 @@ func NewCaptainDialog(c *ui.Context, st *state.AppState) ui.Element {
 		thread.RenderLaunchPickers(c, st, "captain-new", &ms.Launch, protocol.PermissionFullAccess)
 
 		missingProject := strings.TrimSpace(ms.Launch.ProjectID) == ""
-		if missingProject {
-			ui.Row(c.Key("cap-project-required-banner")).
-				FillWidth().
-				Padding(8, 10).
-				Radius(8).
-				Background(pal.Amber.Alpha(0.10)).
-				Border(theme.HairlineWidth, pal.Amber.Alpha(0.32)).
-				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Gap(8).
-				Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Children(func() {
-						theme.Icon(c, "folder.badge.plus", 13, pal.Amber).Shrink(0)
-						ui.Text(c, "A project is required to launch a Captain.").
-							FontSize(12).
-							TextColor(pal.TextSecondary).
-							Grow(1)
-					})
-					ui.Button(c.Key("cap-mod-add-project"), "+ Add project…").
-						OnClick(func() {
-							targetHostID := ms.Launch.HostID
-							st.OpenAddProjectModal(targetHostID, "", func(p protocol.Project) {
-								if strings.TrimSpace(p.ID) == "" {
-									return
-								}
-								ms.Launch.ProjectID = p.ID
-								ms.Launch.WorktreePath = ""
-								if p.DefaultBranch != "" {
-									ms.Launch.Branch = p.DefaultBranch
-								} else if ms.Launch.Branch == "" {
-									ms.Launch.Branch = "main"
-								}
-								if st.IsCloudProviderHost(ms.Launch.HostID) {
-									ms.Launch.RunOn = "checkout"
-								} else if ms.Launch.RunOn == "" || ms.Launch.RunOn == "scratch" {
-									ms.Launch.RunOn = "worktree"
-								}
-							})
-						})
-				})
-		}
 
 		if isLocalCaptainHost(st, ms.Launch.HostID) {
 			ui.Row(c.Key("cap-local-sandbox-note")).

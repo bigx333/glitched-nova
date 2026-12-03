@@ -1782,8 +1782,8 @@ func TestNewCaptainModalRequiresProjectAndHidesScratch(t *testing.T) {
 		shell.RootView(c, st, shell.RouteRenderer{})
 	}, 1280, 820)
 
-	if !tt.HasText("A project is required to launch a Captain.") {
-		t.Fatalf("expected inline helper banner when 0 projects exist; texts=%q", tt.Texts())
+	if tt.HasText("A project is required to launch a Captain.") {
+		t.Fatalf("did not expect redundant project-required banner in New Captain modal; texts=%q", tt.Texts())
 	}
 	if tt.HasText("No project (Scratch)") || tt.HasText("Scratch workspace") {
 		t.Fatalf("expected no scratch copy in New Captain modal; texts=%q", tt.Texts())
@@ -1791,17 +1791,6 @@ func TestNewCaptainModalRequiresProjectAndHidesScratch(t *testing.T) {
 	if _, ok := tt.Find("Project: Select project…"); !ok {
 		t.Fatalf("expected Project: Select project… pill when 0 projects exist; texts=%q", tt.Texts())
 	}
-
-	// Opening Project menu must NOT contain "No project (Scratch)".
-	if err := tt.Click("Project: Select project…"); err != nil {
-		t.Fatalf("open Project menu: %v", err)
-	}
-	tt.Frame()
-	if tt.HasText("No project (Scratch)") {
-		t.Fatalf("expected 'No project (Scratch)' omitted from New Captain Project menu; texts=%q", tt.Texts())
-	}
-	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
 
 	// Launch Captain is disabled when 0 projects exist and clicking it does not invoke captain.create.
 	launchInfo, ok := tt.AccessByRole(ui.RoleButton, "Launch Captain")
@@ -1817,9 +1806,17 @@ func TestNewCaptainModalRequiresProjectAndHidesScratch(t *testing.T) {
 		t.Fatalf("expected 0 RPC calls when clicking disabled Launch Captain, got %+v", mb.calls)
 	}
 
-	// Clicking inline "+ Add project…" opens AddProjectModal and OnCreated selects the new project.
-	if err := tt.Click("+ Add project…"); err != nil {
-		t.Fatalf("click inline + Add project…: %v", err)
+	// Opening Project menu must NOT contain "No project (Scratch)", and choosing "+ Add project…"
+	// opens AddProjectModal with OnCreated selecting the new project.
+	if err := tt.Click("Project: Select project…"); err != nil {
+		t.Fatalf("open Project menu: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("No project (Scratch)") {
+		t.Fatalf("expected 'No project (Scratch)' omitted from New Captain Project menu; texts=%q", tt.Texts())
+	}
+	if err := tt.ChooseMenuItem("+ Add project…"); err != nil {
+		t.Fatalf("choose + Add project… from Project menu: %v", err)
 	}
 	tt.Frame()
 	if !st.AddProjectModal.Open || st.AddProjectModal.OnCreated == nil {
@@ -1837,9 +1834,6 @@ func TestNewCaptainModalRequiresProjectAndHidesScratch(t *testing.T) {
 	onCreated(newProj)
 	tt.Frame()
 
-	if tt.HasText("A project is required to launch a Captain.") {
-		t.Fatalf("expected project-required banner cleared after adding project; texts=%q", tt.Texts())
-	}
 	launchInfo, ok = tt.AccessByRole(ui.RoleButton, "Launch Captain")
 	if !ok || launchInfo.Disabled {
 		t.Fatalf("expected Launch Captain enabled after adding project, got ok=%v info=%+v", ok, launchInfo)

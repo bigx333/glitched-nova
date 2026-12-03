@@ -857,7 +857,6 @@ func renderCreateCaptainRow(c *ui.Context, st *state.AppState) {
 			theme.Icon(c, "sparkles", 13, p.AccentInk)
 			ui.Text(c, "Create a Captain…").FontSize(12.5).FontWeight(450).TextColor(fg).SingleLine().Grow(1)
 		})
-		theme.Icon(c, "plus", 11, p.TextFaint)
 	})
 }
 
