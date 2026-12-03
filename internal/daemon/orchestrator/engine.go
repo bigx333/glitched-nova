@@ -130,6 +130,9 @@ type Engine struct {
 	vault     *secrets.Vault
 	nowFn     func() time.Time
 
+	// enqueueMessage is store.EnqueueMessage; tests swap it to inject failures.
+	enqueueMessage func(context.Context, protocol.QueuedMessage) (protocol.QueuedMessage, error)
+
 	threadLocks *KeyedLock
 
 	sessionsMu sync.Mutex
@@ -283,6 +286,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		keepAwake:          cfg.KeepAwake,
 		vault:              vault,
 		nowFn:              cfg.Now,
+		enqueueMessage:     cfg.Store.EnqueueMessage,
 		threadLocks:        NewKeyedLock(),
 		sessions:           make(map[string]*activeSession),
 		staleSessions:      make(map[string]map[string]bool),
@@ -3685,13 +3689,8 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 			if ctrl != nil {
 				ctrl.AckSteer(p.SteerID)
 			}
-			_, qerr := e.store.EnqueueMessage(ctx, protocol.QueuedMessage{
-				ThreadID:    p.ThreadID,
-				Text:        p.Text,
-				Attachments: e.resolveAttachments(ctx, p.AttachmentIDs),
-				Mode:        "queue",
-			})
-			if qerr != nil {
+			// The steer was acked, so the queue is its only remaining home.
+			if qerr := e.enqueueUnsupportedSteer(ctx, p); qerr != nil {
 				log.Printf("orchestrator: queue unsupported steer %s for thread %s: %v", p.SteerID, p.ThreadID, qerr)
 				return qerr
 			}
@@ -3700,6 +3699,48 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 		return err
 	}
 	return nil
+}
+
+// enqueueUnsupportedSteer queues a steer the provider rejected with
+// ErrUnsupported. Only the enqueue is retried, never the steer itself, so the
+// provider can't receive it twice. The deterministic ID makes a retry after a
+// commit-but-error a no-op.
+func (e *Engine) enqueueUnsupportedSteer(ctx context.Context, p turnSteerEffectPayload) error {
+	qm := protocol.QueuedMessage{
+		ID:          "qm_" + p.SteerID,
+		ThreadID:    p.ThreadID,
+		Text:        p.Text,
+		Attachments: e.resolveAttachments(ctx, p.AttachmentIDs),
+		Mode:        "queue",
+	}
+	const attempts = 3
+	var err error
+	for i := 0; i < attempts; i++ {
+		if i > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(i) * 50 * time.Millisecond):
+			}
+		}
+		if _, err = e.enqueueMessage(ctx, qm); err == nil || !isTransientStoreError(err) {
+			return err
+		}
+	}
+	return err
+}
+
+// isTransientStoreError reports whether a store error may succeed on retry.
+func isTransientStoreError(err error) bool {
+	for _, permanent := range []error{
+		store.ErrInvalidInput, store.ErrNotFound, store.ErrAlreadyExists,
+		store.ErrConflict, store.ErrClosed, context.Canceled, context.DeadlineExceeded,
+	} {
+		if errors.Is(err, permanent) {
+			return false
+		}
+	}
+	return true
 }
 
 func (e *Engine) stopActiveSessionLocked(ctx context.Context, threadID string, teardown bool) {

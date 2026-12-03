@@ -1101,6 +1101,24 @@ func TestEnqueueMessageRequiresTextOrAttachment(t *testing.T) {
 	}
 }
 
+func TestEnqueueMessageIsIdempotentByID(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	thr, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Queue"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := s.EnqueueMessage(ctx, protocol.QueuedMessage{ID: "qm_steer_1", ThreadID: thr.ID, Text: "retry me"}); err != nil {
+			t.Fatalf("EnqueueMessage #%d: %v", i+1, err)
+		}
+	}
+	queued, err := s.ListQueuedMessages(ctx, thr.ID)
+	if err != nil || len(queued) != 1 || queued[0].ID != "qm_steer_1" {
+		t.Fatalf("ListQueuedMessages = (%+v, %v), want one qm_steer_1", queued, err)
+	}
+}
+
 func TestIssuesBoardListRelationsCommentsAndLinks(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)

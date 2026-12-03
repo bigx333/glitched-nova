@@ -753,16 +753,23 @@ func renderMessageQueue(c *ui.Context, st *state.AppState, threadID string) ui.E
 }
 
 // composerCanSteer reports whether the thread's provider can take a message
-// into its running turn (ProviderCapabilities.SteerInFlight).
+// into its running turn (ProviderCapabilities.SteerInFlight). While a turn is
+// running the hub steers into that turn's provider, so the composer's provider
+// pick only applies when the thread is idle.
 func composerCanSteer(st *state.AppState, cs *composerState, threadID string) bool {
 	if st == nil {
 		return false
 	}
 	provID := ""
-	if cs != nil {
+	th, ok := st.FindThread(threadID)
+	running := ok && th != nil && (th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking)
+	if running {
+		provID = th.ProviderID
+	}
+	if provID == "" && cs != nil {
 		provID = cs.ProviderID
 	}
-	if th, ok := st.FindThread(threadID); ok && th != nil && provID == "" {
+	if provID == "" && ok && th != nil {
 		provID = th.ProviderID
 	}
 	if provID == "" {

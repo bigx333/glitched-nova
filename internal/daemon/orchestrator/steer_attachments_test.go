@@ -2,9 +2,11 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -186,33 +188,49 @@ func TestEngine_SteerLedgerDrainKeepsAttachments(t *testing.T) {
 
 // unsupportedSteerAdapter advertises attachment steering but its sessions
 // reject Steer with ErrUnsupported, exercising the queue fallback.
-type unsupportedSteerAdapter struct{ *provider.MockAdapter }
+type unsupportedSteerAdapter struct {
+	*provider.MockAdapter
+	steerCalls  atomic.Int32
+	lastSteerID atomic.Value
+}
 
-func (a unsupportedSteerAdapter) StartSession(ctx context.Context, req provider.SessionRequest, ctrl *provider.TurnControl) (provider.Session, error) {
+func (a *unsupportedSteerAdapter) StartSession(ctx context.Context, req provider.SessionRequest, ctrl *provider.TurnControl) (provider.Session, error) {
 	sess, err := a.MockAdapter.StartSession(ctx, req, ctrl)
 	if err != nil {
 		return nil, err
 	}
-	return unsupportedSteerSession{sess}, nil
+	return unsupportedSteerSession{Session: sess, adapter: a}, nil
 }
 
-type unsupportedSteerSession struct{ provider.Session }
+type unsupportedSteerSession struct {
+	provider.Session
+	adapter *unsupportedSteerAdapter
+}
 
-func (unsupportedSteerSession) Steer(context.Context, string, string, []provider.TurnAttachment) error {
+func (s unsupportedSteerSession) Steer(_ context.Context, steerID, _ string, _ []provider.TurnAttachment) error {
+	s.adapter.steerCalls.Add(1)
+	s.adapter.lastSteerID.Store(steerID)
 	return provider.ErrUnsupported
 }
 
-func TestUnsupportedSteerFallbackQueuesImageOnlyMessage(t *testing.T) {
+// sendImageOnlyUnsupportedSteer starts a long turn on an unsupportedSteerAdapter
+// and steers an image-only message into it. A non-nil wrapEnqueue replaces the
+// engine's enqueue before the effect workers start.
+func sendImageOnlyUnsupportedSteer(t *testing.T, wrapEnqueue func(*Engine)) (*Engine, *store.Store, *unsupportedSteerAdapter, protocol.Thread, protocol.Attachment) {
+	t.Helper()
 	ctx := context.Background()
 	st := openTestStore(t)
-	mock := provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"working..."}, WaitUntilStopped: true})
+	adapter := &unsupportedSteerAdapter{MockAdapter: provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"working..."}, WaitUntilStopped: true})}
 	eng, err := NewEngine(Config{
 		Store:              st,
-		Registry:           provider.NewRegistry(unsupportedSteerAdapter{mock}),
+		Registry:           provider.NewRegistry(adapter),
 		EffectPollInterval: 20 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
+	}
+	if wrapEnqueue != nil {
+		wrapEnqueue(eng)
 	}
 	eng.StartEffectWorkers(ctx)
 	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
@@ -234,15 +252,75 @@ func TestUnsupportedSteerFallbackQueuesImageOnlyMessage(t *testing.T) {
 	if res.Message == nil {
 		t.Fatalf("expected image-only message to be steered, got %+v", res)
 	}
+	return eng, st, adapter, th, att
+}
 
+func waitSingleImageOnlyQueued(t *testing.T, st *store.Store, threadID string, att protocol.Attachment) protocol.QueuedMessage {
+	t.Helper()
 	var queued []protocol.QueuedMessage
-	waitUntil(t, 2*time.Second, func() bool {
-		queued, _ = st.ListQueuedMessages(ctx, th.ID)
+	waitUntil(t, 3*time.Second, func() bool {
+		queued, _ = st.ListQueuedMessages(context.Background(), threadID)
 		return len(queued) == 1
 	}, "unsupported image-only steer was not queued")
 	if queued[0].Text != "" || len(queued[0].Attachments) != 1 || queued[0].Attachments[0].ID != att.ID {
 		t.Fatalf("queued = %+v, want image-only item with %s", queued[0], att.ID)
 	}
+	return queued[0]
+}
+
+func TestUnsupportedSteerFallbackQueuesImageOnlyMessage(t *testing.T) {
+	_, st, _, th, att := sendImageOnlyUnsupportedSteer(t, nil)
+	waitSingleImageOnlyQueued(t, st, th.ID, att)
+}
+
+// The fallback retries only the enqueue, never the steer, and a retry after
+// an enqueue that committed but reported an error doesn't queue it twice.
+func TestUnsupportedSteerFallbackRetriesWithoutDoubleQueueing(t *testing.T) {
+	var enqueueCalls atomic.Int32
+	_, st, adapter, th, att := sendImageOnlyUnsupportedSteer(t, func(eng *Engine) {
+		real := eng.enqueueMessage
+		eng.enqueueMessage = func(ctx context.Context, qm protocol.QueuedMessage) (protocol.QueuedMessage, error) {
+			switch enqueueCalls.Add(1) {
+			case 1: // commits, then reports an error
+				if _, err := real(ctx, qm); err != nil {
+					return protocol.QueuedMessage{}, err
+				}
+				return protocol.QueuedMessage{}, errors.New("database is locked")
+			case 2: // fails outright
+				return protocol.QueuedMessage{}, errors.New("database is locked")
+			}
+			return real(ctx, qm)
+		}
+	})
+	qm := waitSingleImageOnlyQueued(t, st, th.ID, att)
+	waitUntil(t, 2*time.Second, func() bool { return enqueueCalls.Load() == 3 }, "enqueue was not retried")
+
+	if got := adapter.steerCalls.Load(); got != 1 {
+		t.Fatalf("Steer calls = %d, want 1 (only the enqueue is retried)", got)
+	}
+	steerID, _ := adapter.lastSteerID.Load().(string)
+	if qm.ID != "qm_"+steerID {
+		t.Fatalf("queued ID = %q, want deterministic %q", qm.ID, "qm_"+steerID)
+	}
+	time.Sleep(200 * time.Millisecond) // let any stray retry land
+	if queued, err := st.ListQueuedMessages(context.Background(), th.ID); err != nil || len(queued) != 1 {
+		t.Fatalf("ListQueuedMessages = (%+v, %v), want the single queued item", queued, err)
+	}
+	if got := enqueueCalls.Load(); got != 3 {
+		t.Fatalf("enqueue calls = %d, want 3", got)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		effects, err := st.EventSink().ListOutboxEffects(context.Background(), th.ID, store.OutboxStatusCompleted)
+		if err != nil {
+			return false
+		}
+		for _, ef := range effects {
+			if ef.Kind == EffectProviderTurnSteer {
+				return true
+			}
+		}
+		return false
+	}, "steer effect did not complete cleanly")
 }
 
 func TestSteerGatingUsesLiveSessionProvider(t *testing.T) {
@@ -337,5 +415,51 @@ func TestQueueSendNowSteersAttachments(t *testing.T) {
 	}
 	if len(got.Attachments) != 1 || got.Attachments[0].ID != att.ID || got.Attachments[0].Path != att.LocalPath {
 		t.Fatalf("steer attachments = %+v, want %s at %s", got.Attachments, att.ID, att.LocalPath)
+	}
+}
+
+func TestNotificationWakeGatesOnLiveSessionProvider(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	live := provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"working..."}, WaitUntilStopped: true})
+	caps := live.Capabilities()
+	caps.SteerInFlight = false
+	live.SetCapabilities(caps)
+	other := provider.NewMockAdapter()
+	other.SetDriverID("mock-steers")
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           provider.NewRegistry(live, other),
+		EffectPollInterval: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	eng.StartEffectWorkers(ctx)
+	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
+
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Notification gating", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	if _, err := eng.SendMessage(ctx, "cmd-start", protocol.MessageSendParams{ThreadID: th.ID, Text: "Start long task"}); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool { return eng.hasActiveRun(th.ID) && eng.hasLiveSession(th.ID) }, "run did not become active")
+
+	// The thread's configured provider changes mid-turn; the live session doesn't.
+	steers := "mock-steers"
+	if _, err := st.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: th.ID, ProviderID: &steers}); err != nil {
+		t.Fatalf("UpdateThread: %v", err)
+	}
+
+	if _, err := eng.sendNotificationWake(ctx, th.ID, "crew update", "auto"); err != nil {
+		t.Fatalf("sendNotificationWake: %v", err)
+	}
+	if queued, err := st.ListQueuedMessages(ctx, th.ID); err != nil || len(queued) != 1 {
+		t.Fatalf("ListQueuedMessages = (%+v, %v), want the wake queued", queued, err)
+	}
+	if got := live.Sessions()[0].RecordedSteers(); len(got) != 0 {
+		t.Fatalf("live session got steers %+v, want none", got)
 	}
 }

@@ -2446,7 +2446,8 @@ func scanRuntimeRequest(r []any) protocol.RuntimeRequest {
 
 // --- Queued Messages ---
 
-// EnqueueMessage appends a follow-up message to a thread's queue.
+// EnqueueMessage appends a follow-up message to a thread's queue. Enqueueing
+// an ID that is already queued is a no-op.
 func (s *Store) EnqueueMessage(ctx context.Context, qm protocol.QueuedMessage) (protocol.QueuedMessage, error) {
 	if qm.ThreadID == "" {
 		return protocol.QueuedMessage{}, fmt.Errorf("%w: threadId is required", ErrInvalidInput)
@@ -2478,7 +2479,8 @@ func (s *Store) EnqueueMessage(ctx context.Context, qm protocol.QueuedMessage) (
 		}
 		_, err = writer.Transaction(ctx, []sqlite.Statement{
 			{
-				SQL:  `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				// OR IGNORE: callers with a deterministic ID can retry without double-queueing.
+				SQL:  `INSERT OR IGNORE INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 				Args: []any{qm.ID, qm.ThreadID, qm.Text, attJSON, qm.Mode, qm.Position, timeToInt64(qm.CreatedAt)},
 			},
 		})
