@@ -4874,3 +4874,111 @@ func TestChatMinimapMarksUserAndAgentMessages(t *testing.T) {
 		}
 	}
 }
+
+func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
+	newSetup := func(steer bool) (*mockBackend, *state.AppState, *ui.Tester, string) {
+		mb := &mockBackend{}
+		st := state.NewAppState(mb)
+		st.Sound.SetMuted(true)
+		st.SetProviders([]protocol.ProviderInfo{{
+			ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
+			Capabilities: protocol.ProviderCapabilities{SteerInFlight: steer},
+			Models:       []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+		}})
+		const tid = "th-busy"
+		st.UpsertThread(protocol.Thread{ID: tid, Title: "Busy", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1", ProviderID: "claude", ModelID: "claude-opus-4-6"})
+		st.ActiveMessages[tid] = []protocol.Message{{ID: "m1", ThreadID: tid, Role: protocol.RoleUser, Status: "complete", Text: "Refactor composer"}}
+		tt := ui.NewTester(func(c *ui.Context) {
+			theme.ApplyTheme(c, c.Theme().Dark, st.ResolvedAccentColor())
+			thread.ChatView(c, st, tid)
+		}, 1080, 820)
+		return mb, st, tt, tid
+	}
+	lastSend := func(t *testing.T, mb *mockBackend, tt *ui.Tester, n int) protocol.MessageSendParams {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			mb.mu.Lock()
+			got := len(mb.sentMessages)
+			var p protocol.MessageSendParams
+			if got >= n {
+				p = mb.sentMessages[n-1]
+			}
+			mb.mu.Unlock()
+			if got >= n {
+				return p
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("expected %d message.send calls, got %d", n, got)
+			}
+			tt.Frame()
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	t.Run("steer_is_default_and_queue_is_remembered", func(t *testing.T) {
+		mb, st, tt, tid := newSetup(true)
+		const steerPlaceholder = "Steer the agent... (Enter sends into this turn, / for commands, @ for context)"
+		if err := tt.Click(steerPlaceholder); err != nil {
+			t.Fatalf("expected steer placeholder by default: %v; texts=%q", err, tt.Texts())
+		}
+		tt.Type("Use the new API instead")
+		tt.Frame()
+		if _, ok := tt.Find("Steer"); !ok {
+			t.Fatalf("expected Steer button while busy; texts=%q", tt.Texts())
+		}
+		if _, ok := tt.Find("Queue"); !ok {
+			t.Fatalf("expected Queue button while busy; texts=%q", tt.Texts())
+		}
+		tt.Key(0, ui.KeyEnter)
+		tt.Frame()
+		if p := lastSend(t, mb, tt, 1); p.Delivery != "auto" || p.Text != "Use the new API instead" {
+			t.Fatalf("Enter while busy should steer (delivery auto), got %+v", p)
+		}
+		if len(st.QueuedMessages[tid]) != 0 {
+			t.Fatalf("steered message must not be queued, got %+v", st.QueuedMessages[tid])
+		}
+		msgs := st.ActiveMessages[tid]
+		if last := msgs[len(msgs)-1]; last.Role != protocol.RoleUser || last.Text != "Use the new API instead" {
+			t.Fatalf("expected steered message in the timeline, got %+v", last)
+		}
+
+		// Clicking Queue sends this one as a queued follow-up and remembers Queue.
+		tt.Type("Then run the tests")
+		tt.Frame()
+		if err := tt.Click("Queue"); err != nil {
+			t.Fatalf("click Queue: %v", err)
+		}
+		tt.Frame()
+		if p := lastSend(t, mb, tt, 2); p.Delivery != "queue" {
+			t.Fatalf("Queue click should send delivery queue, got %+v", p)
+		}
+		if st.Preferences.BusyDelivery != "queue" || len(st.QueuedMessages[tid]) != 1 {
+			t.Fatalf("expected Queue remembered and 1 queued item, got pref=%q queued=%d", st.Preferences.BusyDelivery, len(st.QueuedMessages[tid]))
+		}
+		if !tt.HasText("Queue a follow-up message... (/ for commands, @ for context)") {
+			t.Fatalf("expected queue placeholder after choosing Queue; texts=%q", tt.Texts())
+		}
+	})
+
+	t.Run("provider_without_steering_only_queues", func(t *testing.T) {
+		mb, st, tt, tid := newSetup(false)
+		if err := tt.Click("Queue a follow-up message... (/ for commands, @ for context)"); err != nil {
+			t.Fatalf("expected queue placeholder: %v; texts=%q", err, tt.Texts())
+		}
+		tt.Type("Follow-up")
+		tt.Frame()
+		if _, ok := tt.Find("Steer"); ok {
+			t.Fatalf("Steer must be hidden when the provider can't steer")
+		}
+		if err := tt.Click("Queue"); err != nil {
+			t.Fatalf("click Queue: %v", err)
+		}
+		if p := lastSend(t, mb, tt, 1); p.Delivery != "queue" {
+			t.Fatalf("expected delivery queue, got %+v", p)
+		}
+		if st.Preferences.BusyDelivery != "" || len(st.QueuedMessages[tid]) != 1 {
+			t.Fatalf("expected no remembered pref change and 1 queued item, got pref=%q queued=%d", st.Preferences.BusyDelivery, len(st.QueuedMessages[tid]))
+		}
+	})
+}

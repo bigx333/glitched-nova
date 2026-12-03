@@ -1359,6 +1359,7 @@ type AppPreferences struct {
 	DefaultModelID      string           `json:"defaultModelId,omitempty"`
 	DefaultEffort       ReasoningEffort  `json:"defaultEffort,omitempty"`
 	DefaultPermissions  PermissionMode   `json:"defaultPermissions,omitempty"`
+	BusyDelivery        string           `json:"busyDelivery,omitempty"` // "" (steer when supported) | "queue"
 	GlobalInstructions  string           `json:"globalInstructions,omitempty"`
 	CaptainPrompt       string           `json:"captainPrompt,omitempty"`
 	CrewPrompt          string           `json:"crewPrompt,omitempty"`
