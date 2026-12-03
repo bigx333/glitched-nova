@@ -86,7 +86,7 @@ func (s *Server) registerDefaultTools() {
 
 	// --- Memory ---
 	s.registerTool(
-		"nova_memory_list",
+		"memory_list",
 		"List Nova memory topics, optionally filtered by scope, project, or search query.",
 		objSchema(map[string]any{
 			"scope":            enumSchema("string", "Memory scope filter.", "user", "project", "project_user"),
@@ -98,7 +98,7 @@ func (s *Server) registerDefaultTools() {
 	)
 
 	s.registerTool(
-		"nova_memory_get",
+		"memory_get",
 		"Read a single Nova memory topic by ID.",
 		objSchema(map[string]any{
 			"id": strSchema("Memory topic ID."),
@@ -107,7 +107,7 @@ func (s *Server) registerDefaultTools() {
 	)
 
 	s.registerTool(
-		"nova_memory_save",
+		"memory_save",
 		"Create or update a persistent Nova Markdown memory topic attributed to the current thread.",
 		objSchema(map[string]any{
 			"id":          strSchema("Existing memory topic ID to update. Omit to create a new topic."),
@@ -122,7 +122,7 @@ func (s *Server) registerDefaultTools() {
 	)
 
 	s.registerTool(
-		"nova_memory_forget",
+		"memory_forget",
 		"Soft-forget (archive) a Nova memory topic by ID.",
 		objSchema(map[string]any{
 			"id": strSchema("Memory topic ID to forget."),
@@ -132,7 +132,7 @@ func (s *Server) registerDefaultTools() {
 
 	// --- Issues ---
 	s.registerTool(
-		"nova_issue_list",
+		"issue_list",
 		"List local Nova issues along with configured workflow states and labels.",
 		objSchema(map[string]any{
 			"projectId":       strSchema("Project ID filter. Defaults to the current project."),
@@ -147,7 +147,7 @@ func (s *Server) registerDefaultTools() {
 	)
 
 	s.registerTool(
-		"nova_issue_create",
+		"issue_create",
 		"Create a new local Nova issue in the current project.",
 		objSchema(map[string]any{
 			"title":       strSchema("Issue title."),
@@ -163,7 +163,7 @@ func (s *Server) registerDefaultTools() {
 	)
 
 	s.registerTool(
-		"nova_issue_update",
+		"issue_update",
 		"Update fields on an existing local Nova issue.",
 		objSchema(map[string]any{
 			"id":              strSchema("Issue ID to update."),
@@ -181,7 +181,7 @@ func (s *Server) registerDefaultTools() {
 	)
 
 	s.registerTool(
-		"nova_issue_comment",
+		"issue_comment",
 		"Add a Markdown comment to a local Nova issue.",
 		objSchema(map[string]any{
 			"issueId": strSchema("Target issue ID."),
@@ -193,7 +193,7 @@ func (s *Server) registerDefaultTools() {
 
 	// --- Drive ---
 	s.registerTool(
-		"nova_drive_volumes",
+		"drive_volumes",
 		"List versioned Nova Drive volumes, optionally filtered by scope and scopeId.",
 		objSchema(map[string]any{
 			"scope":    enumSchema("string", "Drive volume scope filter.", "user", "project", "captain", "automation", "thread"),
@@ -204,7 +204,7 @@ func (s *Server) registerDefaultTools() {
 	)
 
 	s.registerTool(
-		"nova_drive_create_volume",
+		"drive_create_volume",
 		"Create a versioned Nova Drive volume for a user, project, captain, automation, or thread scope.",
 		objSchema(map[string]any{
 			"scope":    enumSchema("string", "Drive volume scope. Defaults to 'captain' for Captain threads, 'project' when a projectId is set, or 'user'.", "user", "project", "captain", "automation", "thread"),
@@ -216,7 +216,7 @@ func (s *Server) registerDefaultTools() {
 	)
 
 	s.registerTool(
-		"nova_drive_tree",
+		"drive_tree",
 		"List files and directories inside a Nova Drive volume.",
 		objSchema(map[string]any{
 			"volumeId":  strSchema("Drive volume ID. Optional for Captain threads (defaults to the Captain's own Drive volume)."),
@@ -227,7 +227,7 @@ func (s *Server) registerDefaultTools() {
 	)
 
 	s.registerTool(
-		"nova_drive_read",
+		"drive_read",
 		"Read a file from a versioned Nova Drive volume.",
 		objSchema(map[string]any{
 			"volumeId":  strSchema("Drive volume ID. Optional for Captain threads (defaults to the Captain's own Drive volume)."),
@@ -239,7 +239,7 @@ func (s *Server) registerDefaultTools() {
 	)
 
 	s.registerTool(
-		"nova_drive_write",
+		"drive_write",
 		"Write or update a file inside a versioned Nova Drive volume.",
 		objSchema(map[string]any{
 			"volumeId":  strSchema("Drive volume ID. Optional for Captain threads (defaults to the Captain's own Drive volume, auto-creating it if missing)."),
@@ -253,14 +253,14 @@ func (s *Server) registerDefaultTools() {
 
 	// --- Todos & Thread ---
 	s.registerTool(
-		"nova_todos_get",
+		"todos_get",
 		"Get the current thread's agent todo list.",
 		objSchema(map[string]any{}),
 		s.handleTodosGet,
 	)
 
 	s.registerTool(
-		"nova_todos_set",
+		"todos_set",
 		"Replace the current thread's agent todo list.",
 		objSchema(map[string]any{
 			"todos": map[string]any{
@@ -278,14 +278,14 @@ func (s *Server) registerDefaultTools() {
 
 	// --- Captains / Crew & Subagents ---
 	s.registerTool(
-		"nova_crew_list",
+		"crew_list",
 		"List all crew and child threads under the current Captain/thread with status, provider/model, branch/worktree, attention metadata, and clickable `link` (`nova://thread/<thread_id>`) for Markdown `[Title](nova://thread/<thread_id>)` references.",
 		objSchema(map[string]any{}),
 		s.handleCrewList,
 	)
 
 	s.registerTool(
-		"nova_crew_spawn",
+		"crew_spawn",
 		"Create a crew/child thread under the current Captain/thread, attach it via captain.crewAdd, and immediately start it via message.send when prompt is provided. Returns `thread.link` (`nova://thread/<thread_id>`) for clickable Markdown `[Title](nova://thread/<thread_id>)` references.",
 		objSchema(map[string]any{
 			"title":           strSchema("Title for the spawned crew/child thread."),
@@ -312,7 +312,7 @@ func (s *Server) registerDefaultTools() {
 	)
 
 	s.registerTool(
-		"nova_crew_message",
+		"crew_message",
 		"Send a message or in-flight steer to an existing crew/child thread owned by the current Captain/thread.",
 		objSchema(map[string]any{
 			"thread_id":       strSchema("Target crew thread ID."),
@@ -331,7 +331,7 @@ func (s *Server) registerDefaultTools() {
 	)
 
 	s.registerTool(
-		"nova_crew_read",
+		"crew_read",
 		"Read recent messages and current live status of a crew/child thread owned by the current Captain/thread.",
 		objSchema(map[string]any{
 			"thread_id": strSchema("Target crew thread ID."),
@@ -344,7 +344,7 @@ func (s *Server) registerDefaultTools() {
 	)
 
 	s.registerTool(
-		"nova_crew_wait",
+		"crew_wait",
 		"Wait until specified crew thread(s) (or all crew threads if omitted) settle or need attention, returning final status and latest assistant message.",
 		objSchema(map[string]any{
 			"thread_ids":      strArraySchema("Crew thread IDs to wait on. Omit to wait on all crew/child threads under the current Captain/thread."),
@@ -360,7 +360,7 @@ func (s *Server) registerDefaultTools() {
 	)
 
 	s.registerTool(
-		"nova_crew_stop",
+		"crew_stop",
 		"Stop an active run on a crew/child thread owned by the current Captain/thread.",
 		objSchema(map[string]any{
 			"thread_id": strSchema("Target crew thread ID to stop."),
@@ -372,7 +372,7 @@ func (s *Server) registerDefaultTools() {
 
 	// --- Workspace ---
 	s.registerTool(
-		"nova_ports_list",
+		"ports_list",
 		"List locally listening TCP ports associated with the current thread's workspace and terminals.",
 		objSchema(map[string]any{
 			"worktreePath": strSchema("Optional explicit worktree path. Defaults to the current thread's worktree."),
@@ -381,7 +381,7 @@ func (s *Server) registerDefaultTools() {
 	)
 
 	s.registerTool(
-		"nova_skills_list",
+		"skills_list",
 		"List available Nova agent skills (SKILL.md) for the current project and global scope.",
 		objSchema(map[string]any{
 			"projectId": strSchema("Project ID filter. Defaults to the current project."),

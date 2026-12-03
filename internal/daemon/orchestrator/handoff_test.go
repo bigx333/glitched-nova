@@ -410,7 +410,7 @@ func TestHandoff_LargeTranscriptRespectsCharBudgetAndListsOmittedItemIDs(t *test
 		"## Earlier turns summary",
 		"## Recent turns (intact)",
 		"## Omitted or truncated items",
-		"nova_thread_read_item(itemId, textOffset)",
+		"thread_read_item(itemId, textOffset)",
 		"item_big_tool_output",
 		"item_earlier_cmd",
 		hugeAssistID,

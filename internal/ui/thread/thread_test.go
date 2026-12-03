@@ -4028,8 +4028,8 @@ func TestHTMLVisualCardOpensPreviewPane(t *testing.T) {
 			ThreadID:      tid,
 			Kind:          protocol.TurnItemMCPTool,
 			Phase:         protocol.TurnPhaseDone,
-			ToolName:      "nova_html_render",
-			Title:         "nova_html_render",
+			ToolName:      "html_render",
+			Title:         "html_render",
 			OutputPreview: `{"kind":"html_visual","id":"html_pipe_1","title":"Request Pipeline","description":"Interactive trace of RPC dispatch stages","fileUrl":"file:///tmp/nova-artifacts/pipeline-diagram.html","artifactPath":"/tmp/nova-artifacts/pipeline-diagram.html"}`,
 			CreatedAt:     now,
 		},
@@ -4048,7 +4048,7 @@ func TestHTMLVisualCardOpensPreviewPane(t *testing.T) {
 		}
 	}
 	if tt.HasText("1 tool action") {
-		t.Fatalf("expected nova_html_render NOT buried in ActivityCluster; texts=%q", tt.Texts())
+		t.Fatalf("expected html_render NOT buried in ActivityCluster; texts=%q", tt.Texts())
 	}
 
 	// Clicking "Open Visual" opens PanePreview with the artifact URL.

@@ -1069,12 +1069,12 @@ func TestEngine_CaptainCrewPromptsRulesAndDriveInstructions(t *testing.T) {
 	for _, want := range []string{
 		"Glitched Nova Workspace & Built-in MCP Tools",
 		"Captain Orchestration Role",
-		"nova_crew_spawn",
-		"nova_clarify_questions",
-		"nova_tool_search",
-		"nova_tool_call",
-		"nova_thread_read_item",
-		"nova_html_render",
+		"crew_spawn",
+		"clarify_questions",
+		"tool_search",
+		"tool_call",
+		"thread_read_item",
+		"html_render",
 		"Needs you",
 		"Use pure Go without CGO.",
 		"Never force push main.",
@@ -1087,7 +1087,7 @@ func TestEngine_CaptainCrewPromptsRulesAndDriveInstructions(t *testing.T) {
 		}
 	}
 
-	// Crew preview: base Nova prompt + Crew role prompt (naming Platform + nova_message_agent) + Captain Drive docs.
+	// Crew preview: base Nova prompt + Crew role prompt (naming Platform + message_agent) + Captain Drive docs.
 	crewPreview, err := eng.BuildContextPreview(ctx, crewThread.ID)
 	if err != nil {
 		t.Fatalf("BuildContextPreview crew: %v", err)
@@ -1096,7 +1096,7 @@ func TestEngine_CaptainCrewPromptsRulesAndDriveInstructions(t *testing.T) {
 		"Glitched Nova Workspace & Built-in MCP Tools",
 		"Crew Worker Role",
 		"Platform",
-		"nova_message_agent",
+		"message_agent",
 		"End with a concise handoff summary.",
 		"Ship MCP injection.",
 	} {

@@ -31,7 +31,7 @@ const (
 
 func (s *Server) registerItemAndVisualTools() {
 	s.registerTool(
-		"nova_thread_read_item",
+		"thread_read_item",
 		"Read full text or output of a specific thread message or turn item with rune-safe pagination (for mid-thread provider handoff or truncated items).",
 		objSchema(map[string]any{
 			"item_id":     strSchema("Message ID or TurnItem ID (or toolCallId) to read."),
@@ -47,7 +47,7 @@ func (s *Server) registerItemAndVisualTools() {
 	)
 
 	s.registerTool(
-		"nova_html_render",
+		"html_render",
 		"Render a self-contained interactive HTML visual (chart, diagram, diff, or mockup) from inline HTML or a workspace .html file without needing a dev server.",
 		objSchema(map[string]any{
 			"title":       strSchema("Human-readable title for the HTML visual."),

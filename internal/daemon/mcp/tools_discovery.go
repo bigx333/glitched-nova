@@ -27,22 +27,22 @@ const (
 
 // eagerCoreTools are always returned by tools/list in deferred discovery mode.
 var eagerCoreTools = map[string]bool{
-	"nova_tool_search":         true,
-	"nova_tool_call":           true,
-	"nova_todos_set":           true,
-	"nova_clarify_questions":   true,
-	"nova_request_credentials": true,
-	"nova_thread_read_item":    true,
-	"nova_html_render":         true,
+	"tool_search":         true,
+	"tool_call":           true,
+	"todos_set":           true,
+	"clarify_questions":   true,
+	"request_credentials": true,
+	"thread_read_item":    true,
+	"html_render":         true,
 }
 
 // eagerCaptainTools are additionally returned by tools/list when the calling
 // thread is a Captain.
 var eagerCaptainTools = map[string]bool{
-	"nova_crew_list":      true,
-	"nova_crew_spawn":     true,
-	"nova_message_agent":  true,
-	"nova_captain_status": true,
+	"crew_list":      true,
+	"crew_spawn":     true,
+	"message_agent":  true,
+	"captain_status": true,
 }
 
 var allToolCategories = []string{
@@ -66,81 +66,81 @@ var allToolCategories = []string{
 
 var toolCategories = map[string][]string{
 	// MCP discovery
-	"nova_tool_search": {"mcp"},
-	"nova_tool_call":   {"mcp"},
+	"tool_search": {"mcp"},
+	"tool_call":   {"mcp"},
 
 	// Memory
-	"nova_memory_list":      {"memory"},
-	"nova_memory_get":       {"memory"},
-	"nova_memory_save":      {"memory"},
-	"nova_memory_forget":    {"memory"},
-	"nova_memory_supersede": {"memory"},
+	"memory_list":      {"memory"},
+	"memory_get":       {"memory"},
+	"memory_save":      {"memory"},
+	"memory_forget":    {"memory"},
+	"memory_supersede": {"memory"},
 
 	// Issues
-	"nova_issue_list":    {"issues"},
-	"nova_issue_create":  {"issues"},
-	"nova_issue_update":  {"issues"},
-	"nova_issue_comment": {"issues"},
+	"issue_list":    {"issues"},
+	"issue_create":  {"issues"},
+	"issue_update":  {"issues"},
+	"issue_comment": {"issues"},
 
 	// Drive
-	"nova_drive_volumes":       {"drive"},
-	"nova_drive_create_volume": {"drive"},
-	"nova_drive_tree":          {"drive"},
-	"nova_drive_read":          {"drive"},
-	"nova_drive_write":         {"drive"},
+	"drive_volumes":       {"drive"},
+	"drive_create_volume": {"drive"},
+	"drive_tree":          {"drive"},
+	"drive_read":          {"drive"},
+	"drive_write":         {"drive"},
 
 	// Todos & Threads
-	"nova_todos_get":        {"threads"},
-	"nova_todos_set":        {"threads"},
-	"nova_thread_list":      {"threads"},
-	"nova_thread_get":       {"threads"},
-	"nova_thread_read_item": {"threads"},
-	"nova_thread_rename":    {"threads"},
-	"nova_thread_archive":   {"threads"},
-	"nova_clarify_questions": {"threads"},
-	"nova_wait":             {"threads", "crew", "subagent"},
+	"todos_get":        {"threads"},
+	"todos_set":        {"threads"},
+	"thread_list":      {"threads"},
+	"thread_get":       {"threads"},
+	"thread_read_item": {"threads"},
+	"thread_rename":    {"threads"},
+	"thread_archive":   {"threads"},
+	"clarify_questions": {"threads"},
+	"wait":             {"threads", "crew", "subagent"},
 
 	// Captain / Crew / Subagents
-	"nova_captain_create":  {"captain"},
-	"nova_captain_list":    {"captain"},
-	"nova_captain_status":  {"captain", "crew"},
-	"nova_crew_list":       {"crew", "captain", "threads"},
-	"nova_crew_spawn":      {"crew", "captain", "subagent", "git"},
-	"nova_crew_message":    {"crew", "captain"},
-	"nova_crew_read":       {"crew", "captain", "threads"},
-	"nova_crew_wait":       {"crew", "captain"},
-	"nova_crew_stop":       {"crew", "captain"},
-	"nova_crew_remove":     {"crew", "captain"},
-	"nova_message_agent":   {"crew", "captain", "subagent", "threads"},
-	"nova_subagent_list":   {"subagent", "threads"},
-	"nova_subagent_create": {"subagent", "git"},
-	"nova_subagent_stop":   {"subagent"},
+	"captain_create":  {"captain"},
+	"captain_list":    {"captain"},
+	"captain_status":  {"captain", "crew"},
+	"crew_list":       {"crew", "captain", "threads"},
+	"crew_spawn":      {"crew", "captain", "subagent", "git"},
+	"crew_message":    {"crew", "captain"},
+	"crew_read":       {"crew", "captain", "threads"},
+	"crew_wait":       {"crew", "captain"},
+	"crew_stop":       {"crew", "captain"},
+	"crew_remove":     {"crew", "captain"},
+	"message_agent":   {"crew", "captain", "subagent", "threads"},
+	"subagent_list":   {"subagent", "threads"},
+	"subagent_create": {"subagent", "git"},
+	"subagent_stop":   {"subagent"},
 
 	// Pull requests & Git
-	"nova_pr_list":     {"pulls", "git"},
-	"nova_pr_overview": {"pulls", "git"},
-	"nova_pr_checks":   {"pulls", "git"},
-	"nova_pr_comments": {"pulls", "git"},
-	"nova_pr_comment":  {"pulls", "git"},
+	"pr_list":     {"pulls", "git"},
+	"pr_overview": {"pulls", "git"},
+	"pr_checks":   {"pulls", "git"},
+	"pr_comments": {"pulls", "git"},
+	"pr_comment":  {"pulls", "git"},
 
 	// Automations
-	"nova_automation_list":    {"automations"},
-	"nova_automation_create":  {"automations"},
-	"nova_automation_trigger": {"automations"},
+	"automation_list":    {"automations"},
+	"automation_create":  {"automations"},
+	"automation_trigger": {"automations"},
 
 	// Hosts, Sandboxes, Workspace & Skills
-	"nova_ports_list":        {"hosts", "threads"},
-	"nova_skills_list":       {"skills"},
-	"nova_host_list":         {"hosts", "sandbox"},
-	"nova_sandbox_providers": {"sandbox", "hosts"},
-	"nova_sandbox_list":      {"sandbox", "hosts"},
-	"nova_sandbox_create":    {"sandbox", "hosts", "git"},
-	"nova_sandbox_start":     {"sandbox", "hosts"},
-	"nova_sandbox_stop":      {"sandbox", "hosts"},
+	"ports_list":        {"hosts", "threads"},
+	"skills_list":       {"skills"},
+	"host_list":         {"hosts", "sandbox"},
+	"sandbox_providers": {"sandbox", "hosts"},
+	"sandbox_list":      {"sandbox", "hosts"},
+	"sandbox_create":    {"sandbox", "hosts", "git"},
+	"sandbox_start":     {"sandbox", "hosts"},
+	"sandbox_stop":      {"sandbox", "hosts"},
 
 	// Secrets & Visuals
-	"nova_request_credentials": {"secrets"},
-	"nova_html_render":         {"visuals"},
+	"request_credentials": {"secrets"},
+	"html_render":         {"visuals"},
 }
 
 var toolCategoryAliases = map[string]string{
@@ -214,12 +214,12 @@ func (s *Server) exposedToolsForKind(tk protocol.ThreadKind) []ToolDefinition {
 	return defs
 }
 
-// registerDiscoveryTools wires nova_tool_search and nova_tool_call so agents
+// registerDiscoveryTools wires tool_search and tool_call so agents
 // can discover and invoke deferred Nova MCP tools without loading all schemas
 // into every turn.
 func (s *Server) registerDiscoveryTools() {
 	s.registerTool(
-		"nova_tool_search",
+		"tool_search",
 		"Search available Nova MCP tools (including deferred tools not listed in tools/list) by keyword or category, returning matching descriptions and inputSchemas within a character budget.",
 		objSchema(map[string]any{
 			"query":          strSchema("Optional keyword search across tool names, descriptions, categories, and parameter names."),
@@ -237,10 +237,10 @@ func (s *Server) registerDiscoveryTools() {
 	)
 
 	s.registerTool(
-		"nova_tool_call",
+		"tool_call",
 		"Invoke any registered Nova MCP tool (deferred or eager) by exact name and JSON arguments, enforcing a bounded response output budget.",
 		objSchema(map[string]any{
-			"name": strSchema("Exact Nova tool name to invoke (for example 'nova_issue_list'). Use nova_tool_search to discover tool names and schemas."),
+			"name": strSchema("Exact Nova tool name to invoke (for example 'issue_list'). Use tool_search to discover tool names and schemas."),
 			"arguments": map[string]any{
 				"type":        "object",
 				"description": "JSON object of arguments for the target tool. Alternatively pass a JSON-encoded object string in arguments_json.",
@@ -588,13 +588,13 @@ func (s *Server) handleToolCall(ctx context.Context, raw json.RawMessage) (any, 
 	if targetName == "" {
 		return nil, errInvalidArgs("name is required")
 	}
-	if targetName == "nova_tool_call" {
-		return nil, errInvalidArgs("nova_tool_call cannot invoke itself recursively")
+	if targetName == "tool_call" {
+		return nil, errInvalidArgs("tool_call cannot invoke itself recursively")
 	}
 
 	target, ok := s.tools[targetName]
 	if !ok {
-		return nil, errInvalidArgs("unknown tool %q; use nova_tool_search to discover available tools", targetName)
+		return nil, errInvalidArgs("unknown tool %q; use tool_search to discover available tools", targetName)
 	}
 
 	maxOutputChars := defaultToolCallOutputChars
@@ -633,7 +633,7 @@ func (s *Server) handleToolCall(ctx context.Context, raw json.RawMessage) (any, 
 	}
 
 	hint := fmt.Sprintf(
-		"Output truncated (%d chars exceeded max_output_chars=%d). Re-run with tighter filters, pagination, a higher max_output_chars (up to %d), or use nova_thread_read_item for thread items.",
+		"Output truncated (%d chars exceeded max_output_chars=%d). Re-run with tighter filters, pagination, a higher max_output_chars (up to %d), or use thread_read_item for thread items.",
 		totalChars, maxOutputChars, maxToolCallOutputChars,
 	)
 

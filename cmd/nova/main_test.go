@@ -213,13 +213,13 @@ func TestCLIMCPSubcommand(t *testing.T) {
 	}
 	foundSearch := false
 	for _, rawTool := range toolsSlice {
-		if toolMap, ok := rawTool.(map[string]any); ok && toolMap["name"] == "nova_tool_search" {
+		if toolMap, ok := rawTool.(map[string]any); ok && toolMap["name"] == "tool_search" {
 			foundSearch = true
 			break
 		}
 	}
 	if !foundSearch {
-		t.Fatalf("expected nova_tool_search in eager MCP tools list, got %+v", toolsSlice)
+		t.Fatalf("expected tool_search in eager MCP tools list, got %+v", toolsSlice)
 	}
 
 	_ = inW.Close()

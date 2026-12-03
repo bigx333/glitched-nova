@@ -17,26 +17,26 @@ import (
 
 func TestMCP_DeferredDiscovery_EagerSetsEnvAndAutoDetect(t *testing.T) {
 	wantCore := []string{
-		"nova_tool_search",
-		"nova_tool_call",
-		"nova_todos_set",
-		"nova_clarify_questions",
-		"nova_request_credentials",
-		"nova_thread_read_item",
-		"nova_html_render",
+		"tool_search",
+		"tool_call",
+		"todos_set",
+		"clarify_questions",
+		"request_credentials",
+		"thread_read_item",
+		"html_render",
 	}
 	wantCaptain := []string{
-		"nova_tool_search",
-		"nova_tool_call",
-		"nova_todos_set",
-		"nova_crew_list",
-		"nova_crew_spawn",
-		"nova_clarify_questions",
-		"nova_message_agent",
-		"nova_captain_status",
-		"nova_request_credentials",
-		"nova_thread_read_item",
-		"nova_html_render",
+		"tool_search",
+		"tool_call",
+		"todos_set",
+		"crew_list",
+		"crew_spawn",
+		"clarify_questions",
+		"message_agent",
+		"captain_status",
+		"request_credentials",
+		"thread_read_item",
+		"html_render",
 	}
 
 	listNames := func(t *testing.T, h *mcpHarness) []string {
@@ -94,6 +94,14 @@ func TestMCP_DeferredDiscovery_EagerSetsEnvAndAutoDetect(t *testing.T) {
 		if len(got) != 57 {
 			t.Fatalf("NOVA_MCP_EXPOSE_ALL=true tools/list count = %d, want 57", len(got))
 		}
+		for _, name := range got {
+			if strings.HasPrefix(name, "nova_") {
+				t.Fatalf("unexpected redundant nova_ prefix on tool %q", name)
+			}
+		}
+		if _, rpc := h.callTool("nova_memory_save", map[string]any{}); rpc.Error == nil {
+			t.Fatalf("expected legacy nova_memory_save tool call to fail with unknown tool error")
+		}
 	})
 
 	t.Run("live_daemon_autodetects_captain_and_direct_deferred_call_works", func(t *testing.T) {
@@ -148,10 +156,10 @@ func TestMCP_DeferredDiscovery_EagerSetsEnvAndAutoDetect(t *testing.T) {
 			t.Fatalf("live normal thread tools/list = %v, want %v", got, wantCore)
 		}
 
-		// Direct tools/call on deferred tool nova_memory_list works in deferred mode.
-		res, rpc := normH.callTool("nova_memory_list", map[string]any{})
+		// Direct tools/call on deferred tool memory_list works in deferred mode.
+		res, rpc := normH.callTool("memory_list", map[string]any{})
 		if rpc.Error != nil {
-			t.Fatalf("direct tools/call(nova_memory_list) RPC error: %+v", rpc.Error)
+			t.Fatalf("direct tools/call(memory_list) RPC error: %+v", rpc.Error)
 		}
 		memList := decodeToolJSON[protocol.MemoryListResult](t, res)
 		if len(memList.Topics) != 0 {
@@ -192,13 +200,13 @@ func TestMCP_ToolSearch_CategoriesRankingPaginationAndBudget(t *testing.T) {
 		"git", "threads", "secrets", "visuals",
 	}
 	for _, cat := range requiredCategories {
-		res, rpc := h.callTool("nova_tool_search", map[string]any{
+		res, rpc := h.callTool("tool_search", map[string]any{
 			"category":       cat,
 			"include_schema": false,
 			"limit":          50,
 		})
 		if rpc.Error != nil {
-			t.Fatalf("nova_tool_search(category=%s) RPC error: %+v", cat, rpc.Error)
+			t.Fatalf("tool_search(category=%s) RPC error: %+v", cat, rpc.Error)
 		}
 		got := decodeToolJSON[searchResp](t, res)
 		if got.TotalMatches == 0 || len(got.Tools) == 0 {
@@ -212,36 +220,36 @@ func TestMCP_ToolSearch_CategoriesRankingPaginationAndBudget(t *testing.T) {
 	}
 
 	// 2. Category alias normalization ("pr" -> "pulls", "credentials" -> "secrets", "html" -> "visuals").
-	prRes, _ := h.callTool("nova_tool_search", map[string]any{"category": "pr", "include_schema": false})
+	prRes, _ := h.callTool("tool_search", map[string]any{"category": "pr", "include_schema": false})
 	prGot := decodeToolJSON[searchResp](t, prRes)
 	if prGot.Category != "pulls" || prGot.TotalMatches < 5 {
 		t.Fatalf("category alias 'pr' -> %+v, want category=pulls and >=5 matches", prGot)
 	}
 
 	// 3. Keyword search ranks exact name match first and returns valid Gemini-compliant inputSchema.
-	exactRes, _ := h.callTool("nova_tool_search", map[string]any{"query": "nova_issue_create"})
+	exactRes, _ := h.callTool("tool_search", map[string]any{"query": "issue_create"})
 	exactGot := decodeToolJSON[searchResp](t, exactRes)
-	if exactGot.TotalMatches == 0 || exactGot.Tools[0].Name != "nova_issue_create" {
-		t.Fatalf("exact query returned %+v, want nova_issue_create first", exactGot.Tools)
+	if exactGot.TotalMatches == 0 || exactGot.Tools[0].Name != "issue_create" {
+		t.Fatalf("exact query returned %+v, want issue_create first", exactGot.Tools)
 	}
 	if !exactGot.Tools[0].Deferred {
-		t.Fatalf("expected nova_issue_create to be marked deferred=true")
+		t.Fatalf("expected issue_create to be marked deferred=true")
 	}
 	var parsedSchema any
 	if err := json.Unmarshal(exactGot.Tools[0].InputSchema, &parsedSchema); err != nil {
 		t.Fatalf("unmarshal searched inputSchema: %v", err)
 	}
-	validateGeminiSchema(t, "searched.nova_issue_create.parameters", parsedSchema, true)
+	validateGeminiSchema(t, "searched.issue_create.parameters", parsedSchema, true)
 
 	// 4. Multi-word query matches description + name tokens.
-	mwRes, _ := h.callTool("nova_tool_search", map[string]any{"query": "memory save"})
+	mwRes, _ := h.callTool("tool_search", map[string]any{"query": "memory save"})
 	mwGot := decodeToolJSON[searchResp](t, mwRes)
-	if mwGot.TotalMatches == 0 || mwGot.Tools[0].Name != "nova_memory_save" {
-		t.Fatalf("multi-word query 'memory save' returned %+v, want nova_memory_save first", mwGot.Tools)
+	if mwGot.TotalMatches == 0 || mwGot.Tools[0].Name != "memory_save" {
+		t.Fatalf("multi-word query 'memory save' returned %+v, want memory_save first", mwGot.Tools)
 	}
 
 	// 5. deferred_only differs between normal thread (50 deferred) and Captain thread (46 deferred).
-	normDefRes, _ := h.callTool("nova_tool_search", map[string]any{
+	normDefRes, _ := h.callTool("tool_search", map[string]any{
 		"deferred_only":  true,
 		"include_schema": false,
 		"limit":          50,
@@ -257,7 +265,7 @@ func TestMCP_ToolSearch_CategoriesRankingPaginationAndBudget(t *testing.T) {
 		ProjectID:  "proj_search",
 		ThreadKind: protocol.ThreadKindCaptain,
 	})
-	capDefRes, _ := capH.callTool("nova_tool_search", map[string]any{
+	capDefRes, _ := capH.callTool("tool_search", map[string]any{
 		"deferred_only":  true,
 		"include_schema": false,
 		"limit":          50,
@@ -277,7 +285,7 @@ func TestMCP_ToolSearch_CategoriesRankingPaginationAndBudget(t *testing.T) {
 		if pages > 60 {
 			t.Fatalf("pagination did not terminate after 60 pages (seen=%d)", len(seen))
 		}
-		res, rpc := h.callTool("nova_tool_search", map[string]any{
+		res, rpc := h.callTool("tool_search", map[string]any{
 			"offset":    offset,
 			"limit":     10,
 			"max_chars": 2000,
@@ -312,8 +320,8 @@ func TestMCP_ToolSearch_CategoriesRankingPaginationAndBudget(t *testing.T) {
 	}
 
 	// 7. Tiny max_chars=512 on a large schema tool still makes forward progress with schemaOmittedForBudget.
-	tinyRes, _ := h.callTool("nova_tool_search", map[string]any{
-		"query":     "nova_clarify_questions",
+	tinyRes, _ := h.callTool("tool_search", map[string]any{
+		"query":     "clarify_questions",
 		"max_chars": 512,
 	})
 	tiny := decodeToolJSON[searchResp](t, tinyRes)
@@ -329,7 +337,7 @@ func TestMCP_ToolSearch_CategoriesRankingPaginationAndBudget(t *testing.T) {
 		{"max_chars": 100},
 		{"max_chars": 99999},
 	} {
-		_, rpc := h.callTool("nova_tool_search", badArgs)
+		_, rpc := h.callTool("tool_search", badArgs)
 		if rpc.Error == nil || rpc.Error.Code != mcp.JSONRPCInvalidParams {
 			t.Fatalf("expected invalid params for %+v, got %+v", badArgs, rpc.Error)
 		}
@@ -377,20 +385,20 @@ func TestMCP_ToolCall_DispatchArgumentsModesAndTruncation(t *testing.T) {
 		Hint            string          `json:"hint"`
 	}
 
-	// 1. Invoke deferred nova_memory_save via `arguments` JSON object.
+	// 1. Invoke deferred memory_save via `arguments` JSON object.
 	largeBody := strings.Repeat("日本語テスト🚀-alpha-beta-gamma-", 180)
-	saveRes, rpc := h.callTool("nova_tool_call", map[string]any{
-		"name": "nova_memory_save",
+	saveRes, rpc := h.callTool("tool_call", map[string]any{
+		"name": "memory_save",
 		"arguments": map[string]any{
 			"title": "Large Memory Note",
 			"body":  largeBody,
 		},
 	})
 	if rpc.Error != nil {
-		t.Fatalf("nova_tool_call(nova_memory_save) RPC error: %+v", rpc.Error)
+		t.Fatalf("tool_call(memory_save) RPC error: %+v", rpc.Error)
 	}
 	saveOut := decodeToolJSON[callResp](t, saveRes)
-	if saveOut.Tool != "nova_memory_save" || saveOut.Truncated {
+	if saveOut.Tool != "memory_save" || saveOut.Truncated {
 		t.Fatalf("unexpected saveOut: %+v", saveOut)
 	}
 	var savedMem protocol.MemoryTopic
@@ -401,13 +409,13 @@ func TestMCP_ToolCall_DispatchArgumentsModesAndTruncation(t *testing.T) {
 		t.Fatalf("expected non-empty memory ID, got %+v", savedMem)
 	}
 
-	// 2. Invoke deferred nova_memory_list via `arguments_json` string (Gemini-safe mode).
-	listRes, rpc := h.callTool("nova_tool_call", map[string]any{
-		"name":           "nova_memory_list",
+	// 2. Invoke deferred memory_list via `arguments_json` string (Gemini-safe mode).
+	listRes, rpc := h.callTool("tool_call", map[string]any{
+		"name":           "memory_list",
 		"arguments_json": `{"query":"Large Memory"}`,
 	})
 	if rpc.Error != nil {
-		t.Fatalf("nova_tool_call(nova_memory_list via arguments_json) RPC error: %+v", rpc.Error)
+		t.Fatalf("tool_call(memory_list via arguments_json) RPC error: %+v", rpc.Error)
 	}
 	listOut := decodeToolJSON[callResp](t, listRes)
 	var memList protocol.MemoryListResult
@@ -415,29 +423,29 @@ func TestMCP_ToolCall_DispatchArgumentsModesAndTruncation(t *testing.T) {
 		t.Fatalf("unmarshal memList: %v", err)
 	}
 	if len(memList.Topics) != 1 || memList.Topics[0].ID != savedMem.ID {
-		t.Fatalf("expected saved memory in nova_memory_list, got %+v", memList.Topics)
+		t.Fatalf("expected saved memory in memory_list, got %+v", memList.Topics)
 	}
 
-	// 3. Invoke deferred nova_todos_get with omitted arguments.
-	todosRes, rpc := h.callTool("nova_tool_call", map[string]any{
-		"name": "nova_todos_get",
+	// 3. Invoke deferred todos_get with omitted arguments.
+	todosRes, rpc := h.callTool("tool_call", map[string]any{
+		"name": "todos_get",
 	})
 	if rpc.Error != nil {
-		t.Fatalf("nova_tool_call(nova_todos_get) RPC error: %+v", rpc.Error)
+		t.Fatalf("tool_call(todos_get) RPC error: %+v", rpc.Error)
 	}
 	todosOut := decodeToolJSON[callResp](t, todosRes)
-	if todosOut.Tool != "nova_todos_get" || todosOut.Truncated {
+	if todosOut.Tool != "todos_get" || todosOut.Truncated {
 		t.Fatalf("unexpected todosOut: %+v", todosOut)
 	}
 
 	// 4. Oversized output truncation preserves valid UTF-8, sets truncated=true, and returns an actionable hint.
-	getRes, rpc := h.callTool("nova_tool_call", map[string]any{
-		"name":             "nova_memory_get",
+	getRes, rpc := h.callTool("tool_call", map[string]any{
+		"name":             "memory_get",
 		"arguments":        map[string]any{"id": savedMem.ID},
 		"max_output_chars": 600,
 	})
 	if rpc.Error != nil {
-		t.Fatalf("nova_tool_call(nova_memory_get truncated) RPC error: %+v", rpc.Error)
+		t.Fatalf("tool_call(memory_get truncated) RPC error: %+v", rpc.Error)
 	}
 	getOut := decodeToolJSON[callResp](t, getRes)
 	if !getOut.Truncated {
@@ -456,13 +464,13 @@ func TestMCP_ToolCall_DispatchArgumentsModesAndTruncation(t *testing.T) {
 	// 5. Validation & safety errors.
 	for _, bad := range []map[string]any{
 		{},
-		{"name": "nova_tool_call"},
+		{"name": "tool_call"},
 		{"name": "nova_does_not_exist"},
-		{"name": "nova_memory_list", "arguments": map[string]any{"query": "a"}, "arguments_json": `{"query":"b"}`},
-		{"name": "nova_memory_list", "arguments_json": `["not","an","object"]`},
-		{"name": "nova_memory_list", "max_output_chars": 100},
+		{"name": "memory_list", "arguments": map[string]any{"query": "a"}, "arguments_json": `{"query":"b"}`},
+		{"name": "memory_list", "arguments_json": `["not","an","object"]`},
+		{"name": "memory_list", "max_output_chars": 100},
 	} {
-		_, errRPC := h.callTool("nova_tool_call", bad)
+		_, errRPC := h.callTool("tool_call", bad)
 		if errRPC.Error == nil || errRPC.Error.Code != mcp.JSONRPCInvalidParams {
 			t.Fatalf("expected JSONRPCInvalidParams for %+v, got %+v", bad, errRPC.Error)
 		}
@@ -553,7 +561,7 @@ func TestMCP_ThreadReadItem_MessagesTurnItemsAndRunePagination(t *testing.T) {
 		if pageCount > 20 {
 			t.Fatalf("too many pages reading message")
 		}
-		res, rpc := h.callTool("nova_thread_read_item", map[string]any{
+		res, rpc := h.callTool("thread_read_item", map[string]any{
 			"item_id":     msg.ID,
 			"text_offset": offset,
 			"max_chars":   256,
@@ -597,7 +605,7 @@ func TestMCP_ThreadReadItem_MessagesTurnItemsAndRunePagination(t *testing.T) {
 	}
 
 	// 2. Offset past EOF returns empty text cleanly with hasMore=false.
-	eofRes, _ := h.callTool("nova_thread_read_item", map[string]any{
+	eofRes, _ := h.callTool("thread_read_item", map[string]any{
 		"itemId":     msg.ID,
 		"textOffset": wantTotalRunes + 50,
 		"maxChars":   256,
@@ -609,7 +617,7 @@ func TestMCP_ThreadReadItem_MessagesTurnItemsAndRunePagination(t *testing.T) {
 
 	// 3. Read TurnItem by itemId AND by toolCallId.
 	for _, lookupID := range []string{turnItem.ID, turnItem.ToolCallID} {
-		tiRes, rpc := h.callTool("nova_thread_read_item", map[string]any{
+		tiRes, rpc := h.callTool("thread_read_item", map[string]any{
 			"item_id": lookupID,
 		})
 		if rpc.Error != nil {
@@ -625,7 +633,7 @@ func TestMCP_ThreadReadItem_MessagesTurnItemsAndRunePagination(t *testing.T) {
 	}
 
 	// 4. Not-found item returns isError=true; invalid params return JSONRPCInvalidParams.
-	notFoundRes, notFoundRPC := h.callTool("nova_thread_read_item", map[string]any{"item_id": "msg_missing"})
+	notFoundRes, notFoundRPC := h.callTool("thread_read_item", map[string]any{"item_id": "msg_missing"})
 	if notFoundRPC.Error != nil {
 		t.Fatalf("expected tool-level error for missing item, got RPC error: %+v", notFoundRPC.Error)
 	}
@@ -639,7 +647,7 @@ func TestMCP_ThreadReadItem_MessagesTurnItemsAndRunePagination(t *testing.T) {
 		{"item_id": "msg_1", "max_chars": 100},
 		{"item_id": "msg_1", "max_chars": 99999},
 	} {
-		_, errRPC := h.callTool("nova_thread_read_item", bad)
+		_, errRPC := h.callTool("thread_read_item", bad)
 		if errRPC.Error == nil || errRPC.Error.Code != mcp.JSONRPCInvalidParams {
 			t.Fatalf("expected JSONRPCInvalidParams for %+v, got %+v", bad, errRPC.Error)
 		}
@@ -696,14 +704,14 @@ func TestMCP_HTMLRender_InlineFileAndSecurity(t *testing.T) {
 
 	// 1. Inline HTML render.
 	inlineDoc := "<!doctype html><html><body><svg width='100' height='100'></svg></body></html>"
-	res, rpc := h.callTool("nova_html_render", map[string]any{
+	res, rpc := h.callTool("html_render", map[string]any{
 		"title":       "Architecture Flow",
 		"description": "Component dependency graph",
 		"height":      480,
 		"html":        inlineDoc,
 	})
 	if rpc.Error != nil {
-		t.Fatalf("inline nova_html_render RPC error: %+v", rpc.Error)
+		t.Fatalf("inline html_render RPC error: %+v", rpc.Error)
 	}
 	out := decodeToolJSON[htmlResp](t, res)
 	if out.Kind != "html_visual" || out.ID == "" || out.Title != "Architecture Flow" || out.Description != "Component dependency graph" || out.Height != 480 {
@@ -729,12 +737,12 @@ func TestMCP_HTMLRender_InlineFileAndSecurity(t *testing.T) {
 	}
 
 	// 2. Relative workspace .html file render.
-	relRes, rpc := h.callTool("nova_html_render", map[string]any{
+	relRes, rpc := h.callTool("html_render", map[string]any{
 		"title": "Workspace Chart",
 		"path":  "charts/metrics.html",
 	})
 	if rpc.Error != nil {
-		t.Fatalf("relative path nova_html_render RPC error: %+v", rpc.Error)
+		t.Fatalf("relative path html_render RPC error: %+v", rpc.Error)
 	}
 	relOut := decodeToolJSON[htmlResp](t, relRes)
 	if relOut.Kind != "html_visual" || relOut.Bytes != len(fileHTMLBody) {
@@ -764,7 +772,7 @@ func TestMCP_HTMLRender_InlineFileAndSecurity(t *testing.T) {
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, errRPC := h.callTool("nova_html_render", tc.args)
+			_, errRPC := h.callTool("html_render", tc.args)
 			if errRPC.Error == nil || errRPC.Error.Code != mcp.JSONRPCInvalidParams {
 				t.Fatalf("%s: expected JSONRPCInvalidParams, got %+v", tc.name, errRPC.Error)
 			}

@@ -30,7 +30,7 @@ func (s *Server) registerOrchestrationTools() {
 	}, "label")
 
 	s.registerTool(
-		"nova_clarify_questions",
+		"clarify_questions",
 		"Post a persistent Devin-style 'Needs you' decision card for the user. Defaults to non-blocking (blocking: false): returns immediately so you can end your turn and auto-wake when the user confirms. Set blocking: true only to poll synchronously mid-turn.",
 		objSchema(map[string]any{
 			"title":       strSchema("Short card title stating what you need from the user (e.g. 'Approve migration plan'). Defaults to 'Clarification needed'."),
@@ -71,7 +71,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_message_agent",
+		"message_agent",
 		"Send a message to another agent thread, or omit 'to' to report status upward to this thread's parent/Captain.",
 		objSchema(map[string]any{
 			"to":       strSchema("Target thread ID or code. Omit to report upward to this thread's parent or Captain."),
@@ -85,7 +85,7 @@ func (s *Server) registerOrchestrationTools() {
 
 	// --- Captain Management ---
 	s.registerTool(
-		"nova_captain_create",
+		"captain_create",
 		"Create a new persistent Captain thread attached to a project to coordinate a Crew of worker threads.",
 		objSchema(map[string]any{
 			"name":         strSchema("Captain display name / title."),
@@ -108,7 +108,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_captain_list",
+		"captain_list",
 		"List all Captains in Nova, optionally filtered by a search query.",
 		objSchema(map[string]any{
 			"search": strSchema("Optional substring filter over Captain name, alias, description, or code."),
@@ -118,7 +118,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_captain_status",
+		"captain_status",
 		"Inspect fleet health, crew counts by status, crew roster (with clickable `link` URLs for Markdown `[Title](nova://thread/<thread_id>)` references), and token usage for a Captain (defaults to 'this').",
 		objSchema(map[string]any{
 			"captain": strSchema("Captain thread ID, code, alias, name, or 'this'. Defaults to 'this'."),
@@ -127,7 +127,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_crew_remove",
+		"crew_remove",
 		"Detach one or more crew threads from the current Captain's crew.",
 		objSchema(map[string]any{
 			"thread_id":  strSchema("Single crew thread ID to detach."),
@@ -141,14 +141,14 @@ func (s *Server) registerOrchestrationTools() {
 
 	// --- Subagent Lifecycle ---
 	s.registerTool(
-		"nova_subagent_list",
+		"subagent_list",
 		"List direct child subagent threads spawned under the current thread.",
 		objSchema(map[string]any{}),
 		s.handleSubagentList,
 	)
 
 	s.registerTool(
-		"nova_subagent_create",
+		"subagent_create",
 		"Spawn a child subagent thread under the current thread and optionally start it immediately with a prompt.",
 		objSchema(map[string]any{
 			"title":           strSchema("Title for the subagent thread."),
@@ -174,7 +174,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_subagent_stop",
+		"subagent_stop",
 		"Stop one, selected, or all direct child subagent threads of the current thread.",
 		objSchema(map[string]any{
 			"thread_id":  strSchema("Single child subagent thread ID to stop."),
@@ -189,7 +189,7 @@ func (s *Server) registerOrchestrationTools() {
 
 	// --- Thread Management ---
 	s.registerTool(
-		"nova_thread_list",
+		"thread_list",
 		"List Nova threads with optional host, project, captain, kind, status, or search filters. Each thread includes a clickable `link` (`nova://thread/<thread_id>`) for Markdown `[Title](nova://thread/<thread_id>)` references.",
 		objSchema(map[string]any{
 			"host_id":           strSchema("Optional host ID filter (e.g. 'local', a machine host ID, or a sandbox host ID)."),
@@ -213,7 +213,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_thread_get",
+		"thread_get",
 		"Read metadata (and optionally recent messages) for a thread. Defaults to the current thread ('this').",
 		objSchema(map[string]any{
 			"thread_id":        strSchema("Thread ID or 'this'. Defaults to the current thread."),
@@ -227,7 +227,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_thread_rename",
+		"thread_rename",
 		"Rename a thread (defaults to the current thread 'this') and mark its title as custom.",
 		objSchema(map[string]any{
 			"thread_id": strSchema("Thread ID or 'this'. Defaults to the current thread."),
@@ -238,7 +238,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_thread_archive",
+		"thread_archive",
 		"Archive (or unarchive) a thread. Defaults to archiving the current thread ('this').",
 		objSchema(map[string]any{
 			"thread_id": strSchema("Thread ID or 'this'. Defaults to the current thread."),
@@ -250,7 +250,7 @@ func (s *Server) registerOrchestrationTools() {
 
 	// --- Async Wait ---
 	s.registerTool(
-		"nova_wait",
+		"wait",
 		"Wait for specified thread(s) to settle or need attention (return_when: 'any' | 'all'), or sleep for duration_seconds.",
 		objSchema(map[string]any{
 			"thread_ids":       strArraySchema("Thread IDs to wait on. Omit with duration_seconds for a timed wait."),
@@ -266,7 +266,7 @@ func (s *Server) registerOrchestrationTools() {
 
 	// --- Pull Requests ---
 	s.registerTool(
-		"nova_pr_list",
+		"pr_list",
 		"List GitHub pull requests for the current project or repository.",
 		objSchema(map[string]any{
 			"project_id": strSchema("Project ID filter. Defaults to the current project."),
@@ -281,7 +281,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_pr_overview",
+		"pr_overview",
 		"Read pull request overview, metadata, review decision, and diff stats by PR number.",
 		objSchema(map[string]any{
 			"number":         intMinSchema("Pull request number.", 1),
@@ -295,7 +295,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_pr_checks",
+		"pr_checks",
 		"List CI checks for a pull request along with an aggregate verdict (green, failed, running, none, no_pass).",
 		objSchema(map[string]any{
 			"number":         intMinSchema("Pull request number.", 1),
@@ -309,7 +309,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_pr_comments",
+		"pr_comments",
 		"List issue and inline review comments on a pull request.",
 		objSchema(map[string]any{
 			"number":         intMinSchema("Pull request number.", 1),
@@ -323,7 +323,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_pr_comment",
+		"pr_comment",
 		"Post a top-level or inline review comment on a pull request.",
 		objSchema(map[string]any{
 			"number":    intMinSchema("Pull request number.", 1),
@@ -339,7 +339,7 @@ func (s *Server) registerOrchestrationTools() {
 
 	// --- Automations ---
 	s.registerTool(
-		"nova_automation_list",
+		"automation_list",
 		"List configured Nova automations for the current project or globally.",
 		objSchema(map[string]any{
 			"project_id": strSchema("Project ID filter. Defaults to the current project."),
@@ -349,7 +349,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_automation_create",
+		"automation_create",
 		"Propose/create a scheduled or manual Nova automation. Defaults to enabled=false so a human can review and enable it.",
 		objSchema(map[string]any{
 			"name":        strSchema("Automation display name."),
@@ -371,7 +371,7 @@ func (s *Server) registerOrchestrationTools() {
 	)
 
 	s.registerTool(
-		"nova_automation_trigger",
+		"automation_trigger",
 		"Manually trigger an existing Nova automation by ID.",
 		objSchema(map[string]any{
 			"id": strSchema("Automation ID to trigger."),
@@ -381,7 +381,7 @@ func (s *Server) registerOrchestrationTools() {
 
 	// --- Memory Supersede ---
 	s.registerTool(
-		"nova_memory_supersede",
+		"memory_supersede",
 		"Mark an existing memory topic as superseded by a permanent rules/docs file and optionally retire (soft-forget) it.",
 		objSchema(map[string]any{
 			"id":            strSchema("Memory topic ID to supersede."),
@@ -589,7 +589,7 @@ func (s *Server) handleClarifyQuestions(ctx context.Context, raw json.RawMessage
 		Kind:        protocol.RequestKindClarify,
 		Title:       title,
 		Description: description,
-		ToolName:    "nova_clarify_questions",
+		ToolName:    "clarify_questions",
 		Questions:   questions,
 	})
 	if err != nil {

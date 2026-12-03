@@ -1219,7 +1219,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 }
 
 // CreateRuntimeRequest creates a pending clarify/permission/env_request takeover
-// card on a thread (for example from the built-in nova_clarify_questions MCP tool),
+// card on a thread (for example from the built-in clarify_questions MCP tool),
 // marks the thread as waiting/needs-attention, and notifies subscribed UI clients.
 func (e *Engine) CreateRuntimeRequest(ctx context.Context, p protocol.RequestCreateParams) (protocol.RuntimeRequest, error) {
 	threadID := strings.TrimSpace(p.ThreadID)
@@ -3411,7 +3411,7 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 
 	// 4. Update Run + Thread projections in SQLite.
 	// Preserve waiting / needs_attention when persistent runtime requests
-	// (such as non-blocking nova_clarify_questions cards) remain pending.
+	// (such as non-blocking clarify_questions cards) remain pending.
 	needsAttention := false
 	if pendingReqs, perr := e.store.ListRuntimeRequests(ctx, protocol.RequestListParams{
 		ThreadID: as.threadID,
@@ -4424,13 +4424,13 @@ func formatNovaBasePrompt(thread protocol.Thread) string {
 	}
 	b.WriteString(" with the built-in `nova` MCP server connected.\n")
 	b.WriteString("Use Nova's native MCP tools whenever appropriate:\n")
-	b.WriteString("- **User Decisions (`Needs you` cards):** Whenever you need a user decision, approval, clarification, or next-step pick to continue, **ALWAYS call `nova_clarify_questions`** with a concise `title` (what you need), brief `description` (context + your recommendation), and 2–4 concrete `options` (marking one `recommended: true`, with `allow_other: true`), then finish your turn and wait — NEVER bury questions inside prose at the end of a turn.\n")
-	b.WriteString("- **Todos, Secrets, Tool Discovery, History & Visuals:** `nova_todos_get`, `nova_todos_set`, `nova_request_credentials` (ask the user for API keys/tokens/passwords via a private masked takeover card — never ask for secrets in chat or print/echo secret files; Claude Code exports them automatically via `CLAUDE_ENV_FILE`, other shells source `NOVA_SECRETS_ENV`), `nova_tool_search` / `nova_tool_call` (discover and invoke specialized deferred Nova tools on demand), `nova_thread_read_item` (read full text/output of omitted or truncated items after a provider switch), `nova_html_render` (render interactive visual reports, charts, and diagrams).\n")
+	b.WriteString("- **User Decisions (`Needs you` cards):** Whenever you need a user decision, approval, clarification, or next-step pick to continue, **ALWAYS call `clarify_questions`** with a concise `title` (what you need), brief `description` (context + your recommendation), and 2–4 concrete `options` (marking one `recommended: true`, with `allow_other: true`), then finish your turn and wait — NEVER bury questions inside prose at the end of a turn.\n")
+	b.WriteString("- **Todos, Secrets, Tool Discovery, History & Visuals:** `todos_get`, `todos_set`, `request_credentials` (ask the user for API keys/tokens/passwords via a private masked takeover card — never ask for secrets in chat or print/echo secret files; Claude Code exports them automatically via `CLAUDE_ENV_FILE`, other shells source `NOVA_SECRETS_ENV`), `tool_search` / `tool_call` (discover and invoke specialized deferred Nova tools on demand), `thread_read_item` (read full text/output of omitted or truncated items after a provider switch), `html_render` (render interactive visual reports, charts, and diagrams).\n")
 	b.WriteString("- **In-App Browser (`nova-browser`):** `browser_tabs`, `browser_navigate`, `browser_snapshot`, `browser_screenshot`, `browser_click`, `browser_type`, `browser_select`, `browser_scroll`, `browser_wait_for` (drive tabs in Nova's desktop browser pane with per-thread tab leasing; take a snapshot first to get element refs like `s1e3`).\n")
-	b.WriteString("- **Memory & Drive:** `nova_memory_list`, `nova_memory_get`, `nova_memory_save`, `nova_memory_forget`, `nova_memory_supersede`, `nova_drive_volumes`, `nova_drive_tree`, `nova_drive_read`, `nova_drive_write`.\n")
-	b.WriteString("- **Issues, PRs, & Automations:** `nova_issue_list`, `nova_issue_create`, `nova_issue_update`, `nova_issue_comment`, `nova_pr_list`, `nova_pr_overview`, `nova_pr_checks`, `nova_pr_comments`, `nova_pr_comment`, `nova_automation_list`, `nova_automation_create` (defaults `enabled: false` for human approval), `nova_automation_trigger`.\n")
-	b.WriteString("- **Threads, Subagents, & Wait:** `nova_subagent_list`, `nova_subagent_create` (optional `host_id` to run on a remote machine or sandbox), `nova_subagent_stop`, `nova_thread_list`, `nova_thread_get`, `nova_thread_rename`, `nova_thread_archive`, `nova_wait`, `nova_ports_list`, `nova_skills_list`.\n")
-	b.WriteString("- **Multi-Host & Sandboxes:** `nova_host_list`, `nova_sandbox_providers`, `nova_sandbox_list`, `nova_sandbox_create`, `nova_sandbox_start`, `nova_sandbox_stop` (pass optional `host_id` on `nova_subagent_create` or `nova_crew_spawn` to delegate work across machines or cloud/Docker sandboxes).")
+	b.WriteString("- **Memory & Drive:** `memory_list`, `memory_get`, `memory_save`, `memory_forget`, `memory_supersede`, `drive_volumes`, `drive_tree`, `drive_read`, `drive_write`.\n")
+	b.WriteString("- **Issues, PRs, & Automations:** `issue_list`, `issue_create`, `issue_update`, `issue_comment`, `pr_list`, `pr_overview`, `pr_checks`, `pr_comments`, `pr_comment`, `automation_list`, `automation_create` (defaults `enabled: false` for human approval), `automation_trigger`.\n")
+	b.WriteString("- **Threads, Subagents, & Wait:** `subagent_list`, `subagent_create` (optional `host_id` to run on a remote machine or sandbox), `subagent_stop`, `thread_list`, `thread_get`, `thread_rename`, `thread_archive`, `wait`, `ports_list`, `skills_list`.\n")
+	b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop` (pass optional `host_id` on `subagent_create` or `crew_spawn` to delegate work across machines or cloud/Docker sandboxes).")
 	return b.String()
 }
 

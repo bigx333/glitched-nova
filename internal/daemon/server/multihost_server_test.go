@@ -913,7 +913,7 @@ func TestMultiHost_PromptsAndPublishRealtime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ThreadContextPreview regular: %v", err)
 	}
-	for _, want := range []string{"nova_host_list", "nova_sandbox_providers", "nova_sandbox_list", "nova_sandbox_create", "nova_sandbox_start", "nova_sandbox_stop", "host_id"} {
+	for _, want := range []string{"host_list", "sandbox_providers", "sandbox_list", "sandbox_create", "sandbox_start", "sandbox_stop", "host_id"} {
 		if !strings.Contains(preview.SystemPrompt, want) {
 			t.Fatalf("base system prompt missing %q:\n%s", want, preview.SystemPrompt)
 		}
@@ -938,7 +938,7 @@ func TestMultiHost_PromptsAndPublishRealtime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ThreadContextPreview captain: %v", err)
 	}
-	for _, want := range []string{"nova_crew_spawn", "host_id", "nova_sandbox_create", "nova_host_list"} {
+	for _, want := range []string{"crew_spawn", "host_id", "sandbox_create", "host_list"} {
 		if !strings.Contains(capPreview.SystemPrompt, want) {
 			t.Fatalf("captain system prompt missing %q:\n%s", want, capPreview.SystemPrompt)
 		}

@@ -167,7 +167,7 @@ func ParseNotificationTurnItem(item protocol.TurnItem) NotificationCardData {
 	}
 }
 
-// HTMLVisualData is the parsed presentation model for a nova_html_render
+// HTMLVisualData is the parsed presentation model for an html_render
 // TurnItem rendered as an inline HTML Visual Card.
 type HTMLVisualData struct {
 	ID           string
@@ -197,7 +197,7 @@ func decodeHTMLVisualJSONObject(raw []byte) (htmlVisualJSONPayload, bool) {
 			return out, true
 		}
 	}
-	// Also unwrap nova_tool_call envelopes: {"tool":"nova_html_render","result":{...}}.
+	// Also unwrap tool_call envelopes: {"tool":"html_render","result":{...}}.
 	var wrapped struct {
 		Tool   string          `json:"tool"`
 		Result json.RawMessage `json:"result"`
@@ -230,15 +230,16 @@ func decodeHTMLVisualJSON(raw string) (htmlVisualJSONPayload, bool) {
 	return htmlVisualJSONPayload{}, false
 }
 
-// ParseHTMLVisualTurnItem detects a nova_html_render TurnItem (either by tool
-// name or by an "html_visual" JSON payload in OutputPreview / liveOutput / Meta).
+// ParseHTMLVisualTurnItem detects an html_render TurnItem (either by tool
+// name or by an "html_render" / "html_visual" JSON payload in OutputPreview / liveOutput / Meta).
 func ParseHTMLVisualTurnItem(item protocol.TurnItem, liveOutput string) (HTMLVisualData, bool) {
 	toolLower := strings.ToLower(strings.TrimSpace(item.ToolName))
-	isHTMLTool := toolLower == "nova_html_render" ||
-		strings.HasSuffix(toolLower, "__nova_html_render") ||
-		strings.HasSuffix(toolLower, ".nova_html_render") ||
-		strings.HasSuffix(toolLower, ":nova_html_render") ||
-		strings.HasSuffix(toolLower, "/nova_html_render")
+	isHTMLTool := toolLower == "html_render" ||
+		strings.HasSuffix(toolLower, "__html_render") ||
+		strings.HasSuffix(toolLower, "_html_render") ||
+		strings.HasSuffix(toolLower, ".html_render") ||
+		strings.HasSuffix(toolLower, ":html_render") ||
+		strings.HasSuffix(toolLower, "/html_render")
 
 	var payload htmlVisualJSONPayload
 	hasPayload := false
@@ -258,7 +259,7 @@ func ParseHTMLVisualTurnItem(item protocol.TurnItem, liveOutput string) (HTMLVis
 	if title == "" {
 		title = strings.TrimSpace(item.Title)
 	}
-	if title == "" || strings.EqualFold(title, "nova_html_render") {
+	if title == "" || strings.EqualFold(title, "html_render") {
 		title = "Interactive Visual"
 	}
 

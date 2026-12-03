@@ -1751,7 +1751,7 @@ func TestFormatRelativeAgoAttentionAndVisualArtifactHelpers(t *testing.T) {
 	visItem := protocol.TurnItem{
 		ID:            "vis-1",
 		Kind:          protocol.TurnItemMCPTool,
-		ToolName:      "nova_html_render",
+		ToolName:      "html_render",
 		OutputPreview: `{"kind":"html_visual","id":"html_arch_1","title":"Architecture Flow","description":"Component dependency graph","fileUrl":"file:///tmp/arch.html","artifactPath":"/tmp/arch.html"}`,
 	}
 	vis, ok := state.ParseHTMLVisualTurnItem(visItem, "")
@@ -1759,16 +1759,30 @@ func TestFormatRelativeAgoAttentionAndVisualArtifactHelpers(t *testing.T) {
 		t.Fatalf("unexpected ParseHTMLVisualTurnItem: ok=%v vis=%+v", ok, vis)
 	}
 
-	// Also unwrap nova_tool_call envelopes around nova_html_render.
+	// Also unwrap tool_call envelopes around html_render.
 	wrappedVisItem := protocol.TurnItem{
 		ID:            "vis-wrapped",
 		Kind:          protocol.TurnItemMCPTool,
-		ToolName:      "mcp__nova__nova_tool_call",
-		OutputPreview: `{"tool":"nova_html_render","result":{"kind":"html_visual","id":"html_wrapped_1","title":"Latency Chart","description":"p95 over time","fileUrl":"file:///tmp/latency.html","artifactPath":"/tmp/latency.html"}}`,
+		ToolName:      "mcp__nova__tool_call",
+		OutputPreview: `{"tool":"html_render","result":{"kind":"html_visual","id":"html_wrapped_1","title":"Latency Chart","description":"p95 over time","fileUrl":"file:///tmp/latency.html","artifactPath":"/tmp/latency.html"}}`,
 	}
 	wrappedVis, ok := state.ParseHTMLVisualTurnItem(wrappedVisItem, "")
 	if !ok || wrappedVis.Title != "Latency Chart" || wrappedVis.FileURL != "file:///tmp/latency.html" {
 		t.Fatalf("unexpected wrapped ParseHTMLVisualTurnItem: ok=%v vis=%+v", ok, wrappedVis)
+	}
+
+	// Match client-prefixed html_render tool names (Claude mcp__nova__html_render, Codex mcp_nova_html_render).
+	for _, toolName := range []string{"mcp__nova__html_render", "mcp_nova_html_render"} {
+		prefixed := protocol.TurnItem{
+			ID:            "vis-" + toolName,
+			Kind:          protocol.TurnItemMCPTool,
+			ToolName:      toolName,
+			OutputPreview: `{"kind":"html_visual","id":"html_prefixed","title":"Prefixed Chart","fileUrl":"file:///tmp/prefixed.html"}`,
+		}
+		got, ok := state.ParseHTMLVisualTurnItem(prefixed, "")
+		if !ok || got.Title != "Prefixed Chart" || got.FileURL != "file:///tmp/prefixed.html" {
+			t.Fatalf("ParseHTMLVisualTurnItem(%q): ok=%v got=%+v", toolName, ok, got)
+		}
 	}
 
 	tabID := st.OpenVisualArtifact("cap-1", vis.FileURL, vis.Title)

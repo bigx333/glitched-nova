@@ -2364,7 +2364,7 @@ func renderNotificationCard(
 }
 
 // renderHTMLVisualCard renders an inline Interactive HTML Visual Card for
-// nova_html_render tool items whose "Open Visual" button opens the artifact
+// html_render tool items whose "Open Visual" button opens the artifact
 // inside the thread's PanePreview (sysweb WebView) rather than embedding a
 // WebView inside the virtualized ui.List.
 func renderHTMLVisualCard(

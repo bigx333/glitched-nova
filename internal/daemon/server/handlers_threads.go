@@ -3048,7 +3048,7 @@ func captainBootstrapPrompt(c protocol.Thread, projectName string, driveVolumeID
 	b.WriteString("Follow your built-in Captain orchestration instructions:\n")
 	b.WriteString("1. Briefly inspect the workspace and project layout (or note if running in a scratch workspace).\n")
 	if volID := strings.TrimSpace(driveVolumeID); volID != "" {
-		b.WriteString("2. Check your Captain Drive documents (`NOTES.md`, `AGENTS.md`, `CREW.md`) in Drive volume `" + volID + "` via `nova_drive_*` and initialize them if needed.\n")
+		b.WriteString("2. Check your Captain Drive documents (`NOTES.md`, `AGENTS.md`, `CREW.md`) in Drive volume `" + volID + "` via `drive_*` and initialize them if needed.\n")
 	} else {
 		b.WriteString("2. Check your Captain Drive documents (`NOTES.md`, `AGENTS.md`, `CREW.md`) and initialize them if needed.\n")
 	}
