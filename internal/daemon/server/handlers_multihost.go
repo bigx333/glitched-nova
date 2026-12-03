@@ -1698,7 +1698,8 @@ func (s *Server) stopEphemeralSandboxHost(ctx context.Context, host protocol.Hos
 	if !isEphemeralSandboxHost(host) || s.sandboxes == nil {
 		return
 	}
-	_ = s.sleepSandboxHost(ctx, host, nil)
+	cachedThreads, _ := s.snapshotRemoteThreadsForHost(ctx, host.ID)
+	_ = s.sleepSandboxHost(ctx, host, cachedThreads)
 }
 
 // sleepSandboxHost disconnects a sandbox host, stops its underlying container/VM,
