@@ -2468,13 +2468,14 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				ThreadID:  c.ID,
 			})
 		}
+		driveVol, _ := s.ensureCaptainDriveVolume(ctx, c)
 		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintInsert, c.ID, protocol.HintScopes{ProjectID: c.ProjectID, ThreadID: c.ID})
 		s.emitSetupProgress(p.LaunchID, "create_thread", "Starting Captain", "Captain ready", "done", "")
 
 		if p.AutoStart && s.engine != nil && !s.shutting.Load() {
 			captain := c
 			s.trackNewbornCaptain(captain)
-			bootstrapPrompt := captainBootstrapPrompt(captain, projectName)
+			bootstrapPrompt := captainBootstrapPrompt(captain, projectName, driveVol.ID)
 			s.serveWG.Add(1)
 			go func() {
 				defer s.serveWG.Done()
@@ -2541,6 +2542,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		_, _ = s.ensureCaptainDriveVolume(ctx, c)
 		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, c.ID, protocol.HintScopes{ProjectID: c.ProjectID, ThreadID: c.ID})
 		return c, nil
 
@@ -2833,7 +2835,29 @@ func formatClarifyDecisionMessage(req protocol.RuntimeRequest, res protocol.Runt
 	return strings.Join(lines, "\n")
 }
 
-func captainBootstrapPrompt(c protocol.Thread, projectName string) string {
+func (s *Server) ensureCaptainDriveVolume(ctx context.Context, captain protocol.Thread) (protocol.DriveVolume, error) {
+	if s.drive == nil || strings.TrimSpace(captain.ID) == "" {
+		return protocol.DriveVolume{}, nil
+	}
+	vols, err := s.drive.ListVolumes(protocol.DriveScopeCaptain, captain.ID)
+	if err != nil {
+		return protocol.DriveVolume{}, err
+	}
+	if len(vols) > 0 {
+		return vols[0], nil
+	}
+	name := firstString(strings.TrimSpace(captain.Title), "Captain") + " Drive"
+	vol, err := s.drive.CreateVolume(protocol.DriveScopeCaptain, captain.ID, name)
+	if err != nil {
+		return protocol.DriveVolume{}, err
+	}
+	if s.engine != nil {
+		s.engine.EmitHint(ctx, protocol.TableDriveVolumes, protocol.HintInsert, vol.ID, protocol.HintScopes{VolumeID: vol.ID})
+	}
+	return vol, nil
+}
+
+func captainBootstrapPrompt(c protocol.Thread, projectName string, driveVolumeID string) string {
 	var b strings.Builder
 	b.WriteString("You have been launched as a Nova Captain")
 	if strings.TrimSpace(projectName) != "" {
@@ -2845,7 +2869,11 @@ func captainBootstrapPrompt(c protocol.Thread, projectName string) string {
 	b.WriteString(".\n\n")
 	b.WriteString("Follow your built-in Captain orchestration instructions:\n")
 	b.WriteString("1. Briefly inspect the workspace and project layout (or note if running in a scratch workspace).\n")
-	b.WriteString("2. Check your Captain Drive documents (`NOTES.md`, `AGENTS.md`, `CREW.md`) and initialize them if needed.\n")
+	if volID := strings.TrimSpace(driveVolumeID); volID != "" {
+		b.WriteString("2. Check your Captain Drive documents (`NOTES.md`, `AGENTS.md`, `CREW.md`) in Drive volume `" + volID + "` via `nova_drive_*` and initialize them if needed.\n")
+	} else {
+		b.WriteString("2. Check your Captain Drive documents (`NOTES.md`, `AGENTS.md`, `CREW.md`) and initialize them if needed.\n")
+	}
 	b.WriteString("3. Introduce yourself concisely and confirm you are ready to coordinate crew threads, issues, and tasks.")
 	return b.String()
 }

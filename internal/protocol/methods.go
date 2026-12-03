@@ -315,6 +315,7 @@ var agentAllowedMethods = map[string]bool{
 	MethodMemorySave:        true,
 	MethodMemoryForget:      true,
 	MethodDriveVolumeList:   true,
+	MethodDriveVolumeCreate: true,
 	MethodDriveTree:         true,
 	MethodDriveRead:         true,
 	MethodDriveWrite:        true,

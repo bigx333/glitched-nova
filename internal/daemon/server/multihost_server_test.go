@@ -1842,8 +1842,18 @@ func TestMultiHost_SandboxCreateEagerConnectAndCaptainFullProxy(t *testing.T) {
 		Scope:   protocol.DriveScopeCaptain,
 		ScopeID: cap1.ID,
 	})
-	if err != nil || len(volsRes.Volumes) != 1 || volsRes.Volumes[0].ID != vol.ID {
-		t.Fatalf("DriveVolumeList remote captain: %+v err=%v", volsRes, err)
+	if err != nil || len(volsRes.Volumes) != 2 {
+		t.Fatalf("DriveVolumeList remote captain (expected auto-created + explicit volume): %+v err=%v", volsRes, err)
+	}
+	foundExplicitVol := false
+	for _, v := range volsRes.Volumes {
+		if v.ID == vol.ID {
+			foundExplicitVol = true
+			break
+		}
+	}
+	if !foundExplicitVol {
+		t.Fatalf("DriveVolumeList remote captain missing explicit volume %q: %+v", vol.ID, volsRes)
 	}
 	treeRes, err := cli.DriveTree(ctx, protocol.DriveTreeParams{VolumeID: vol.ID})
 	if err != nil || len(treeRes.Entries) != 1 || treeRes.Entries[0].Path != "NOTES.md" {

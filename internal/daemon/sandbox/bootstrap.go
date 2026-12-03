@@ -60,7 +60,7 @@ const (
 		`(cp "/run/nova-host-auth/claude/$f" "$HOME/.claude/$f" && chmod 600 "$HOME/.claude/$f") || true; ` +
 		`fi; done; fi; ` +
 		`if [ -f /run/nova-host-auth/claude.json ] && [ ! -e "$HOME/.claude.json" ]; then ` +
-		`(cp /run/nova-host-auth/claude.json "$HOME/.claude.json" && chmod 600 "$HOME/.claude.json") || true; ` +
+		`( { command -v node >/dev/null 2>&1 && node -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const c=m=>{if(m&&typeof m==="object"&&!Array.isArray(m)){for(const k of Object.keys(m)){const v=m[k];if(v&&typeof v==="object"&&typeof v.command==="string"&&v.command.trim().startsWith("/Users/"))delete m[k];}}};if(d&&typeof d==="object"&&!Array.isArray(d)){c(d.mcpServers);if(d.projects&&typeof d.projects==="object"&&!Array.isArray(d.projects)){for(const p of Object.keys(d.projects)){const pr=d.projects[p];if(pr&&typeof pr==="object")c(pr.mcpServers);}}}fs.writeFileSync(process.argv[2],JSON.stringify(d),{mode:0o600});' -- /run/nova-host-auth/claude.json "$HOME/.claude.json" 2>/dev/null; } || cp /run/nova-host-auth/claude.json "$HOME/.claude.json" ) && chmod 600 "$HOME/.claude.json" || true; ` +
 		`fi; ` +
 		`if [ -d /run/nova-host-auth/gemini ]; then ` +
 		`mkdir -p "$HOME/.gemini" && chmod 700 "$HOME/.gemini"; ` +

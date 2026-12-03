@@ -2827,3 +2827,97 @@ func TestServer_PromptSuggestionRPCAndSettingsToggle(t *testing.T) {
 		t.Fatalf("expected at least one clearing DeltaPromptSuggestion event, got %+v", deltas)
 	}
 }
+
+func TestServer_CaptainCreateAndPromoteAutoCreateDriveVolume(t *testing.T) {
+	ctx := context.Background()
+	srv := startTestServer(t)
+	fullCli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	agentCli := newConnectedClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
+
+	// 1. Creating a Captain automatically creates a DriveScopeCaptain volume and references it in the bootstrap prompt.
+	capTh, err := fullCli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		Title:      "Release Captain",
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-fast",
+		AutoStart:  true,
+	})
+	if err != nil {
+		t.Fatalf("CaptainCreate: %v", err)
+	}
+
+	volsRes, err := fullCli.DriveVolumeList(ctx, protocol.DriveVolumeListParams{
+		Scope:   protocol.DriveScopeCaptain,
+		ScopeID: capTh.ID,
+	})
+	if err != nil {
+		t.Fatalf("DriveVolumeList: %v", err)
+	}
+	if len(volsRes.Volumes) != 1 {
+		t.Fatalf("expected 1 auto-created Captain Drive volume, got %+v", volsRes.Volumes)
+	}
+	capVol := volsRes.Volumes[0]
+	if capVol.Scope != protocol.DriveScopeCaptain || capVol.ScopeID != capTh.ID || capVol.Name != "Release Captain Drive" {
+		t.Fatalf("unexpected auto-created Captain Drive volume: %+v", capVol)
+	}
+
+	// Verify AutoStart bootstrap prompt retains the Nova Captain prefix and includes the exact Drive volume ID.
+	deadline := time.Now().Add(5 * time.Second)
+	var msgs protocol.MessageListResult
+	for time.Now().Before(deadline) {
+		res, merr := fullCli.MessageList(ctx, protocol.MessageListParams{ThreadID: capTh.ID})
+		if merr == nil && res != nil && len(res.Messages) > 0 {
+			msgs = *res
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if len(msgs.Messages) == 0 {
+		t.Fatalf("expected AutoStart onboarding message for captain %s", capTh.ID)
+	}
+	if !strings.HasPrefix(msgs.Messages[0].Text, "You have been launched as a Nova Captain") {
+		t.Fatalf("expected bootstrap prompt prefix, got %q", msgs.Messages[0].Text)
+	}
+	if !strings.Contains(msgs.Messages[0].Text, capVol.ID) {
+		t.Fatalf("expected bootstrap prompt to include Drive volume ID %q, got %q", capVol.ID, msgs.Messages[0].Text)
+	}
+
+	// 2. Promoting an existing thread to Captain also ensures a DriveScopeCaptain volume exists.
+	normalTh, err := fullCli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		Title: "Infra Lead",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate: %v", err)
+	}
+	promoted, err := fullCli.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{
+		ThreadID: normalTh.ID,
+	})
+	if err != nil {
+		t.Fatalf("CaptainPromoteThread: %v", err)
+	}
+	promotedVols, err := fullCli.DriveVolumeList(ctx, protocol.DriveVolumeListParams{
+		Scope:   protocol.DriveScopeCaptain,
+		ScopeID: promoted.ID,
+	})
+	if err != nil {
+		t.Fatalf("DriveVolumeList promoted: %v", err)
+	}
+	if len(promotedVols.Volumes) != 1 {
+		t.Fatalf("expected 1 auto-created Drive volume for promoted captain, got %+v", promotedVols.Volumes)
+	}
+	if promotedVols.Volumes[0].Name != "Infra Lead Drive" {
+		t.Fatalf("unexpected promoted Captain Drive name: %q", promotedVols.Volumes[0].Name)
+	}
+
+	// 3. Agent-scoped token is allowed to invoke drive.volumeCreate.
+	agentVol, err := agentCli.DriveVolumeCreate(ctx, protocol.DriveVolumeCreateParams{
+		Scope:   protocol.DriveScopeThread,
+		ScopeID: normalTh.ID,
+		Name:    "Agent Created Drive",
+	})
+	if err != nil {
+		t.Fatalf("agent DriveVolumeCreate should be allowed: %v", err)
+	}
+	if agentVol.ID == "" || agentVol.Name != "Agent Created Drive" {
+		t.Fatalf("unexpected agent-created Drive volume: %+v", agentVol)
+	}
+}

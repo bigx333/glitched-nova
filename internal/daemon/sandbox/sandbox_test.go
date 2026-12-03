@@ -2579,6 +2579,148 @@ func TestHostAuthSyncShellSnippetCopiesAuthOnlyWith0600(t *testing.T) {
 	}
 }
 
+func TestHostAuthSyncStripsMacOSMCPServersFromClaudeJSON(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skipf("node not found in PATH: %v", err)
+	}
+	nodeDir := filepath.Dir(nodeBin)
+
+	// 1. With node on PATH: preserves oauthAccount/hasCompletedOnboarding and Linux/npx MCP servers,
+	// while stripping macOS /Users/... entries from top-level mcpServers and projects[*].mcpServers.
+	root := t.TempDir()
+	fakeMount := filepath.Join(root, "mount")
+	fakeHome := filepath.Join(root, "home")
+	if err := os.MkdirAll(fakeMount, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(fakeHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hostClaudeJSON := `{
+  "oauthAccount": {"emailAddress": "alice@example.com", "accountUuid": "acc-123"},
+  "hasCompletedOnboarding": true,
+  "mcpServers": {
+    "agent-phone": {"command": "/Users/ncamargo/.local/bin/agent-phone", "args": ["--stdio"]},
+    "github-npx": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"]},
+    "linux-tool": {"command": "/usr/local/bin/my-mcp", "args": []}
+  },
+  "projects": {
+    "/workspace/app": {
+      "allowedTools": ["Bash"],
+      "mcpServers": {
+        "mac-local": {"command": "/Users/ncamargo/bin/local-mcp"},
+        "container-tool": {"command": "/usr/bin/env", "args": ["node", "server.js"]}
+      }
+    }
+  }
+}`
+	if err := os.WriteFile(filepath.Join(fakeMount, "claude.json"), []byte(hostClaudeJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rewritten := strings.ReplaceAll(hostAuthSyncShellSnippet, "/run/nova-host-auth", fakeMount)
+	cmd := exec.Command("/bin/sh", "-c", "umask 077 && "+rewritten)
+	cmd.Env = []string{"HOME=" + fakeHome, "PATH=" + nodeDir + ":/usr/bin:/bin"}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("hostAuthSyncShellSnippet with node failed: %v: %s", err, string(out))
+	}
+	if strings.TrimSpace(string(out)) != "" {
+		t.Fatalf("expected zero stdout/stderr from hostAuthSyncShellSnippet, got: %q", string(out))
+	}
+
+	dstPath := filepath.Join(fakeHome, ".claude.json")
+	st, err := os.Stat(dstPath)
+	if err != nil {
+		t.Fatalf("stat .claude.json: %v", err)
+	}
+	if perm := st.Mode().Perm(); perm != 0o600 {
+		t.Fatalf(".claude.json perm=%o want=0600", perm)
+	}
+
+	raw, err := os.ReadFile(dstPath)
+	if err != nil {
+		t.Fatalf("read .claude.json: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("unmarshal filtered .claude.json: %v (raw=%s)", err, string(raw))
+	}
+	if parsed["hasCompletedOnboarding"] != true {
+		t.Fatalf("expected hasCompletedOnboarding=true preserved, got %#v", parsed["hasCompletedOnboarding"])
+	}
+	oauth, ok := parsed["oauthAccount"].(map[string]any)
+	if !ok || oauth["emailAddress"] != "alice@example.com" || oauth["accountUuid"] != "acc-123" {
+		t.Fatalf("expected oauthAccount preserved, got %#v", parsed["oauthAccount"])
+	}
+	mcpServers, ok := parsed["mcpServers"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected mcpServers map, got %#v", parsed["mcpServers"])
+	}
+	if _, exists := mcpServers["agent-phone"]; exists {
+		t.Fatalf("expected macOS /Users/... mcpServer 'agent-phone' to be stripped, got %#v", mcpServers)
+	}
+	if _, exists := mcpServers["github-npx"]; !exists {
+		t.Fatalf("expected npx mcpServer 'github-npx' to be kept, got %#v", mcpServers)
+	}
+	if _, exists := mcpServers["linux-tool"]; !exists {
+		t.Fatalf("expected linux mcpServer 'linux-tool' to be kept, got %#v", mcpServers)
+	}
+
+	projects, ok := parsed["projects"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected projects map, got %#v", parsed["projects"])
+	}
+	appProj, ok := projects["/workspace/app"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected /workspace/app project preserved, got %#v", projects)
+	}
+	projMCP, ok := appProj["mcpServers"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected project mcpServers map, got %#v", appProj["mcpServers"])
+	}
+	if _, exists := projMCP["mac-local"]; exists {
+		t.Fatalf("expected macOS /Users/... project mcpServer 'mac-local' to be stripped, got %#v", projMCP)
+	}
+	if _, exists := projMCP["container-tool"]; !exists {
+		t.Fatalf("expected linux project mcpServer 'container-tool' to be kept, got %#v", projMCP)
+	}
+
+	// 2. Malformed JSON falls back cleanly to raw cp with 0600 perms and zero output.
+	badRoot := t.TempDir()
+	badMount := filepath.Join(badRoot, "mount")
+	badHome := filepath.Join(badRoot, "home")
+	if err := os.MkdirAll(badMount, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(badHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const malformed = `{not-valid-json`
+	if err := os.WriteFile(filepath.Join(badMount, "claude.json"), []byte(malformed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	badRewritten := strings.ReplaceAll(hostAuthSyncShellSnippet, "/run/nova-host-auth", badMount)
+	badCmd := exec.Command("/bin/sh", "-c", "umask 077 && "+badRewritten)
+	badCmd.Env = []string{"HOME=" + badHome, "PATH=" + nodeDir + ":/usr/bin:/bin"}
+	badOut, err := badCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("hostAuthSyncShellSnippet malformed JSON fallback failed: %v: %s", err, string(badOut))
+	}
+	if strings.TrimSpace(string(badOut)) != "" {
+		t.Fatalf("expected zero stdout/stderr on malformed JSON fallback, got: %q", string(badOut))
+	}
+	badDst := filepath.Join(badHome, ".claude.json")
+	badRaw, err := os.ReadFile(badDst)
+	if err != nil || string(badRaw) != malformed {
+		t.Fatalf("expected raw cp fallback content %q, got %q err=%v", malformed, string(badRaw), err)
+	}
+	if st, err := os.Stat(badDst); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 perm on fallback .claude.json, got err=%v", err)
+	}
+}
+
 func TestSetupProgressReportingDockerBoatAndBootstrap(t *testing.T) {
 	type progressRec struct {
 		step, label, detail, phase string

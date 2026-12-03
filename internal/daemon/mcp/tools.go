@@ -76,7 +76,7 @@ func (s *Server) effectiveProjectID(explicit string) string {
 // Daemon RPC methods invoked by these tools:
 //   - Memory:    memory.list, memory.get, memory.save, memory.forget
 //   - Issues:    issue.list, issue.create, issue.update, issue.addComment
-//   - Drive:     drive.volumeList, drive.tree, drive.read, drive.write
+//   - Drive:     drive.volumeList, drive.volumeCreate, drive.tree, drive.read, drive.write
 //   - Todos:     thread.get, thread.update
 //   - Crew:      thread.get, thread.children, thread.create, thread.stop, captain.crewList, captain.crewAdd, message.send, message.list
 //   - Workspace: ports.list, skill.list
@@ -196,19 +196,33 @@ func (s *Server) registerDefaultTools() {
 		"nova_drive_volumes",
 		"List versioned Nova Drive volumes, optionally filtered by scope and scopeId.",
 		objSchema(map[string]any{
-			"scope":   enumSchema("string", "Drive volume scope filter.", "user", "project", "captain", "automation", "thread"),
-			"scopeId": strSchema("Owning entity ID for the selected scope."),
+			"scope":    enumSchema("string", "Drive volume scope filter.", "user", "project", "captain", "automation", "thread"),
+			"scopeId":  strSchema("Owning entity ID for the selected scope."),
+			"scope_id": strSchema("Alias for scopeId."),
 		}),
 		s.handleDriveVolumes,
+	)
+
+	s.registerTool(
+		"nova_drive_create_volume",
+		"Create a versioned Nova Drive volume for a user, project, captain, automation, or thread scope.",
+		objSchema(map[string]any{
+			"scope":    enumSchema("string", "Drive volume scope. Defaults to 'captain' for Captain threads, 'project' when a projectId is set, or 'user'.", "user", "project", "captain", "automation", "thread"),
+			"scopeId":  strSchema("Owning entity ID for the selected scope. Defaults to the current captain, thread, or project ID when omitted."),
+			"scope_id": strSchema("Alias for scopeId."),
+			"name":     strSchema("Human-readable Drive volume name. Auto-generated when omitted."),
+		}),
+		s.handleDriveCreateVolume,
 	)
 
 	s.registerTool(
 		"nova_drive_tree",
 		"List files and directories inside a Nova Drive volume.",
 		objSchema(map[string]any{
-			"volumeId": strSchema("Drive volume ID."),
-			"prefix":   strSchema("Optional relative path prefix filter."),
-		}, "volumeId"),
+			"volumeId":  strSchema("Drive volume ID. Optional for Captain threads (defaults to the Captain's own Drive volume)."),
+			"volume_id": strSchema("Alias for volumeId."),
+			"prefix":    strSchema("Optional relative path prefix filter."),
+		}),
 		s.handleDriveTree,
 	)
 
@@ -216,10 +230,11 @@ func (s *Server) registerDefaultTools() {
 		"nova_drive_read",
 		"Read a file from a versioned Nova Drive volume.",
 		objSchema(map[string]any{
-			"volumeId": strSchema("Drive volume ID."),
-			"path":     strSchema("Volume-relative file path."),
-			"version":  intMinSchema("Optional historical version number (0 or omitted reads latest).", 0),
-		}, "volumeId", "path"),
+			"volumeId":  strSchema("Drive volume ID. Optional for Captain threads (defaults to the Captain's own Drive volume)."),
+			"volume_id": strSchema("Alias for volumeId."),
+			"path":      strSchema("Volume-relative file path."),
+			"version":   intMinSchema("Optional historical version number (0 or omitted reads latest).", 0),
+		}, "path"),
 		s.handleDriveRead,
 	)
 
@@ -227,11 +242,12 @@ func (s *Server) registerDefaultTools() {
 		"nova_drive_write",
 		"Write or update a file inside a versioned Nova Drive volume.",
 		objSchema(map[string]any{
-			"volumeId": strSchema("Drive volume ID."),
-			"path":     strSchema("Volume-relative file path."),
-			"content":  strSchema("UTF-8 file content to write."),
-			"message":  strSchema("Optional version commit message."),
-		}, "volumeId", "path", "content"),
+			"volumeId":  strSchema("Drive volume ID. Optional for Captain threads (defaults to the Captain's own Drive volume, auto-creating it if missing)."),
+			"volume_id": strSchema("Alias for volumeId."),
+			"path":      strSchema("Volume-relative file path."),
+			"content":   strSchema("UTF-8 file content to write."),
+			"message":   strSchema("Optional version commit message."),
+		}, "path", "content"),
 		s.handleDriveWrite,
 	)
 
@@ -653,10 +669,141 @@ func (s *Server) handleIssueComment(ctx context.Context, raw json.RawMessage) (a
 
 // --- Drive handlers ---
 
+func (s *Server) currentCaptainInfo(ctx context.Context) (title string, isCaptain bool, err error) {
+	if err := s.requireClient(); err != nil {
+		return "", false, err
+	}
+	if s.threadID == "" {
+		return "", false, nil
+	}
+	th, getErr := s.client.ThreadGet(ctx, s.threadID)
+	if getErr == nil && th != nil {
+		if strings.EqualFold(strings.TrimSpace(string(th.Kind)), string(protocol.ThreadKindCaptain)) {
+			return strings.TrimSpace(th.Title), true, nil
+		}
+		return strings.TrimSpace(th.Title), false, nil
+	}
+	s.threadKindMu.Lock()
+	tk := s.threadKind
+	s.threadKindMu.Unlock()
+	if tk == protocol.ThreadKindCaptain {
+		return "", true, nil
+	}
+	return "", false, getErr
+}
+
+func (s *Server) ensureCurrentCaptainDriveVolume(ctx context.Context) (protocol.DriveVolume, error) {
+	if err := s.requireClient(); err != nil {
+		return protocol.DriveVolume{}, err
+	}
+	threadID, err := s.requireThreadID()
+	if err != nil {
+		return protocol.DriveVolume{}, err
+	}
+
+	title := ""
+	isCaptain := false
+	th, getErr := s.client.ThreadGet(ctx, threadID)
+	if getErr == nil && th != nil {
+		if !strings.EqualFold(strings.TrimSpace(string(th.Kind)), string(protocol.ThreadKindCaptain)) {
+			return protocol.DriveVolume{}, errors.New("current thread is not a Captain")
+		}
+		isCaptain = true
+		title = strings.TrimSpace(th.Title)
+	} else {
+		// Fallback when ThreadGet fails: check configured thread kind and existing captain volumes.
+		s.threadKindMu.Lock()
+		isCaptain = s.threadKind == protocol.ThreadKindCaptain
+		s.threadKindMu.Unlock()
+	}
+
+	vols, listErr := s.client.DriveVolumeList(ctx, protocol.DriveVolumeListParams{
+		Scope:   protocol.DriveScopeCaptain,
+		ScopeID: threadID,
+	})
+	if listErr == nil && vols != nil && len(vols.Volumes) > 0 {
+		return vols.Volumes[0], nil
+	}
+	if !isCaptain {
+		if getErr != nil {
+			return protocol.DriveVolume{}, getErr
+		}
+		return protocol.DriveVolume{}, errors.New("current thread is not a Captain")
+	}
+
+	name := firstNonEmptyStr(title, "Captain") + " Drive"
+	created, err := s.client.DriveVolumeCreate(ctx, protocol.DriveVolumeCreateParams{
+		Scope:   protocol.DriveScopeCaptain,
+		ScopeID: threadID,
+		Name:    name,
+	})
+	if err != nil {
+		return protocol.DriveVolume{}, err
+	}
+	return *created, nil
+}
+
+func (s *Server) isCaptainVolumePlaceholder(raw string) bool {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return true
+	}
+	if s.threadID != "" && v == s.threadID {
+		return true
+	}
+	switch strings.ToLower(v) {
+	case "captain", "default", "this":
+		return true
+	default:
+		return false
+	}
+}
+
+func isDriveVolumeNotFoundError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr *protocol.RPCError
+	if errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "volume not found") || strings.Contains(msg, "not found")
+}
+
+func (s *Server) resolveDriveVolumeID(ctx context.Context, rawVolumeID string, autoCreate bool) (volumeID string, wasPlaceholder bool, err error) {
+	raw := strings.TrimSpace(rawVolumeID)
+	if !s.isCaptainVolumePlaceholder(raw) {
+		return raw, false, nil
+	}
+	if s.threadID != "" {
+		if autoCreate {
+			if vol, cerr := s.ensureCurrentCaptainDriveVolume(ctx); cerr == nil && vol.ID != "" {
+				return vol.ID, true, nil
+			}
+		} else {
+			if vols, lerr := s.client.DriveVolumeList(ctx, protocol.DriveVolumeListParams{
+				Scope:   protocol.DriveScopeCaptain,
+				ScopeID: s.threadID,
+			}); lerr == nil && vols != nil && len(vols.Volumes) > 0 {
+				return vols.Volumes[0].ID, true, nil
+			}
+			if vol, cerr := s.ensureCurrentCaptainDriveVolume(ctx); cerr == nil && vol.ID != "" {
+				return vol.ID, true, nil
+			}
+		}
+	}
+	if raw == "" {
+		return "", true, errInvalidArgs("volumeId is required")
+	}
+	return raw, true, nil
+}
+
 func (s *Server) handleDriveVolumes(ctx context.Context, raw json.RawMessage) (any, error) {
 	args, err := decodeToolArgs[struct {
-		Scope   string `json:"scope"`
-		ScopeID string `json:"scopeId"`
+		Scope        string `json:"scope"`
+		ScopeID      string `json:"scopeId"`
+		ScopeIDSnake string `json:"scope_id"`
 	}](raw)
 	if err != nil {
 		return nil, err
@@ -668,25 +815,109 @@ func (s *Server) handleDriveVolumes(ctx context.Context, raw json.RawMessage) (a
 	if err := s.requireClient(); err != nil {
 		return nil, err
 	}
-	return s.client.DriveVolumeList(ctx, protocol.DriveVolumeListParams{
+	scopeID := firstNonEmptyStr(args.ScopeID, args.ScopeIDSnake)
+	res, err := s.client.DriveVolumeList(ctx, protocol.DriveVolumeListParams{
 		Scope:   scope,
-		ScopeID: strings.TrimSpace(args.ScopeID),
+		ScopeID: scopeID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if (scope == "" || scope == protocol.DriveScopeCaptain) && (scopeID == "" || scopeID == s.threadID) && s.threadID != "" {
+		hasCaptainVol := false
+		for _, v := range res.Volumes {
+			if v.Scope == protocol.DriveScopeCaptain && v.ScopeID == s.threadID {
+				hasCaptainVol = true
+				break
+			}
+		}
+		if !hasCaptainVol {
+			if vol, cerr := s.ensureCurrentCaptainDriveVolume(ctx); cerr == nil && vol.ID != "" {
+				res.Volumes = append(res.Volumes, vol)
+			}
+		}
+	}
+	return res, nil
+}
+
+func (s *Server) handleDriveCreateVolume(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		Scope        string `json:"scope"`
+		ScopeID      string `json:"scopeId"`
+		ScopeIDSnake string `json:"scope_id"`
+		Name         string `json:"name"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	scope, err := parseDriveScope(args.Scope)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	if scope == "" {
+		if _, isCap, _ := s.currentCaptainInfo(ctx); isCap {
+			scope = protocol.DriveScopeCaptain
+		} else if s.projectID != "" {
+			scope = protocol.DriveScopeProject
+		} else {
+			scope = protocol.DriveScopeUser
+		}
+	}
+	scopeID := firstNonEmptyStr(args.ScopeID, args.ScopeIDSnake)
+	if scopeID == "" {
+		switch scope {
+		case protocol.DriveScopeCaptain, protocol.DriveScopeThread:
+			scopeID = s.threadID
+		case protocol.DriveScopeProject:
+			scopeID = s.projectID
+		}
+	}
+	name := strings.TrimSpace(args.Name)
+	if name == "" {
+		switch scope {
+		case protocol.DriveScopeCaptain:
+			title := ""
+			if scopeID != "" {
+				if th, gerr := s.client.ThreadGet(ctx, scopeID); gerr == nil && th != nil {
+					title = strings.TrimSpace(th.Title)
+				}
+			}
+			name = firstNonEmptyStr(title, "Captain") + " Drive"
+		case protocol.DriveScopeProject:
+			name = "Project Drive"
+		case protocol.DriveScopeAutomation:
+			name = "Automation Drive"
+		case protocol.DriveScopeThread:
+			name = "Thread Drive"
+		default:
+			name = "User Drive"
+		}
+	}
+	return s.client.DriveVolumeCreate(ctx, protocol.DriveVolumeCreateParams{
+		Scope:   scope,
+		ScopeID: scopeID,
+		Name:    name,
 	})
 }
 
 func (s *Server) handleDriveTree(ctx context.Context, raw json.RawMessage) (any, error) {
 	args, err := decodeToolArgs[struct {
-		VolumeID string `json:"volumeId"`
-		Prefix   string `json:"prefix"`
+		VolumeID      string `json:"volumeId"`
+		VolumeIDSnake string `json:"volume_id"`
+		Prefix        string `json:"prefix"`
 	}](raw)
 	if err != nil {
 		return nil, err
 	}
-	volumeID := strings.TrimSpace(args.VolumeID)
-	if volumeID == "" {
-		return nil, errInvalidArgs("volumeId is required")
-	}
 	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	rawVolID := firstNonEmptyStr(args.VolumeID, args.VolumeIDSnake)
+	volumeID, _, err := s.resolveDriveVolumeID(ctx, rawVolID, false)
+	if err != nil {
 		return nil, err
 	}
 	return s.client.DriveTree(ctx, protocol.DriveTreeParams{
@@ -697,16 +928,13 @@ func (s *Server) handleDriveTree(ctx context.Context, raw json.RawMessage) (any,
 
 func (s *Server) handleDriveRead(ctx context.Context, raw json.RawMessage) (any, error) {
 	args, err := decodeToolArgs[struct {
-		VolumeID string `json:"volumeId"`
-		Path     string `json:"path"`
-		Version  int    `json:"version"`
+		VolumeID      string `json:"volumeId"`
+		VolumeIDSnake string `json:"volume_id"`
+		Path          string `json:"path"`
+		Version       int    `json:"version"`
 	}](raw)
 	if err != nil {
 		return nil, err
-	}
-	volumeID := strings.TrimSpace(args.VolumeID)
-	if volumeID == "" {
-		return nil, errInvalidArgs("volumeId is required")
 	}
 	path := strings.TrimSpace(args.Path)
 	if path == "" {
@@ -718,6 +946,11 @@ func (s *Server) handleDriveRead(ctx context.Context, raw json.RawMessage) (any,
 	if err := s.requireClient(); err != nil {
 		return nil, err
 	}
+	rawVolID := firstNonEmptyStr(args.VolumeID, args.VolumeIDSnake)
+	volumeID, _, err := s.resolveDriveVolumeID(ctx, rawVolID, false)
+	if err != nil {
+		return nil, err
+	}
 	return s.client.DriveRead(ctx, protocol.DriveReadParams{
 		VolumeID: volumeID,
 		Path:     path,
@@ -727,17 +960,14 @@ func (s *Server) handleDriveRead(ctx context.Context, raw json.RawMessage) (any,
 
 func (s *Server) handleDriveWrite(ctx context.Context, raw json.RawMessage) (any, error) {
 	args, err := decodeToolArgs[struct {
-		VolumeID string  `json:"volumeId"`
-		Path     string  `json:"path"`
-		Content  *string `json:"content"`
-		Message  string  `json:"message"`
+		VolumeID      string  `json:"volumeId"`
+		VolumeIDSnake string  `json:"volume_id"`
+		Path          string  `json:"path"`
+		Content       *string `json:"content"`
+		Message       string  `json:"message"`
 	}](raw)
 	if err != nil {
 		return nil, err
-	}
-	volumeID := strings.TrimSpace(args.VolumeID)
-	if volumeID == "" {
-		return nil, errInvalidArgs("volumeId is required")
 	}
 	path := strings.TrimSpace(args.Path)
 	if path == "" {
@@ -749,12 +979,42 @@ func (s *Server) handleDriveWrite(ctx context.Context, raw json.RawMessage) (any
 	if err := s.requireClient(); err != nil {
 		return nil, err
 	}
-	return s.client.DriveWrite(ctx, protocol.DriveWriteParams{
+	rawVolID := firstNonEmptyStr(args.VolumeID, args.VolumeIDSnake)
+	volumeID, wasPlaceholder, err := s.resolveDriveVolumeID(ctx, rawVolID, true)
+	if err != nil {
+		return nil, err
+	}
+	msg := strings.TrimSpace(args.Message)
+	res, err := s.client.DriveWrite(ctx, protocol.DriveWriteParams{
 		VolumeID: volumeID,
 		Path:     path,
 		Content:  *args.Content,
-		Message:  strings.TrimSpace(args.Message),
+		Message:  msg,
 	})
+	if err != nil && isDriveVolumeNotFoundError(err) && s.threadID != "" {
+		shouldRetry := wasPlaceholder || strings.Contains(strings.ToLower(rawVolID), "captain")
+		if !shouldRetry {
+			if _, isCap, _ := s.currentCaptainInfo(ctx); isCap {
+				if vols, lerr := s.client.DriveVolumeList(ctx, protocol.DriveVolumeListParams{
+					Scope:   protocol.DriveScopeCaptain,
+					ScopeID: s.threadID,
+				}); lerr == nil && vols != nil && len(vols.Volumes) == 0 {
+					shouldRetry = true
+				}
+			}
+		}
+		if shouldRetry {
+			if vol, cerr := s.ensureCurrentCaptainDriveVolume(ctx); cerr == nil && vol.ID != "" && vol.ID != volumeID {
+				return s.client.DriveWrite(ctx, protocol.DriveWriteParams{
+					VolumeID: vol.ID,
+					Path:     path,
+					Content:  *args.Content,
+					Message:  msg,
+				})
+			}
+		}
+	}
+	return res, err
 }
 
 // --- Todos & Thread handlers ---

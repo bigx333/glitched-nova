@@ -338,7 +338,7 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		t.Fatalf("deferred tools/list names = %v, want %v", gotEagerNames, expectedEagerTools)
 	}
 
-	// 3b. tools/list with ExposeAllTools=true returns all 56 built-in tools with valid JSON Schema.
+	// 3b. tools/list with ExposeAllTools=true returns all 57 built-in tools with valid JSON Schema.
 	allH := newServerHarness(t, mcp.Config{
 		ThreadID:       "thr_unit",
 		ProjectID:      "proj_unit",
@@ -367,6 +367,7 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		"nova_issue_update",
 		"nova_issue_comment",
 		"nova_drive_volumes",
+		"nova_drive_create_volume",
 		"nova_drive_tree",
 		"nova_drive_read",
 		"nova_drive_write",
@@ -413,8 +414,8 @@ func TestMCP_ProtocolHandshakePingToolsListAndErrors(t *testing.T) {
 		"nova_thread_read_item",
 		"nova_html_render",
 	}
-	if len(expectedTools) != 56 {
-		t.Fatalf("expectedTools count = %d, want 56", len(expectedTools))
+	if len(expectedTools) != 57 {
+		t.Fatalf("expectedTools count = %d, want 57", len(expectedTools))
 	}
 	gotNames := make([]string, 0, len(allListResult.Tools))
 	for _, tool := range allListResult.Tools {
@@ -2673,7 +2674,7 @@ func TestMCP_AllToolSchemasGeminiCompliant(t *testing.T) {
 	if err := json.Unmarshal(fullResp.Result, &fullList); err != nil {
 		t.Fatalf("decode ExposeAllTools tools/list: %v", err)
 	}
-	fullSchemas := validateList("full", fullList.Tools, 56)
+	fullSchemas := validateList("full", fullList.Tools, 57)
 
 	srv, err := mcp.NewServer(mcp.Config{ThreadID: "thr_all", ProjectID: "proj_all"})
 	if err != nil {
@@ -2682,7 +2683,10 @@ func TestMCP_AllToolSchemasGeminiCompliant(t *testing.T) {
 	if len(srv.AllTools()) != len(fullList.Tools) {
 		t.Fatalf("srv.AllTools() count = %d, ExposeAllTools tools/list count = %d", len(srv.AllTools()), len(fullList.Tools))
 	}
-	validateList("allTools", srv.AllTools(), 56)
+	validateList("allTools", srv.AllTools(), 57)
+	if _, ok := fullSchemas["nova_drive_create_volume"]; !ok {
+		t.Fatalf("full tool catalog missing nova_drive_create_volume")
+	}
 
 	// Verify nova_tool_call declares Gemini-safe arguments + arguments_json without additionalProperties on arguments.
 	toolCallRoot := fullSchemas["nova_tool_call"]
@@ -2949,5 +2953,178 @@ func TestMCP_MessageAgent_DeliversStructuredNotification(t *testing.T) {
 		if msg.Role == protocol.RoleUser && strings.Contains(msg.Text, "[agent report from") {
 			t.Fatalf("unexpected raw user bubble on Captain timeline: %q", msg.Text)
 		}
+	}
+}
+
+func TestMCP_CaptainDriveResilienceAndCreateVolume(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	srv, dataDir := startTestDaemon(t)
+	fullClient := connectDaemonClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	agentClient := connectDaemonClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
+
+	proj, err := fullClient.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Drive Resilience Project",
+		Code:     "DRP",
+		RootPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate: %v", err)
+	}
+
+	removeCaptainVolumesOnDisk := func(captainID string) {
+		t.Helper()
+		vols, err := fullClient.DriveVolumeList(ctx, protocol.DriveVolumeListParams{
+			Scope:   protocol.DriveScopeCaptain,
+			ScopeID: captainID,
+		})
+		if err != nil {
+			t.Fatalf("DriveVolumeList: %v", err)
+		}
+		for _, v := range vols.Volumes {
+			if err := os.RemoveAll(filepath.Join(dataDir, "drive", v.ID)); err != nil {
+				t.Fatalf("remove volume dir %s: %v", v.ID, err)
+			}
+		}
+	}
+
+	// 1. nova_drive_create_volume works with agent-scoped token and is discoverable under "drive".
+	cap1, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		Title:     "Legacy Captain One",
+		ProjectID: proj.ID,
+	})
+	if err != nil {
+		t.Fatalf("CaptainCreate cap1: %v", err)
+	}
+	removeCaptainVolumesOnDisk(cap1.ID)
+
+	h1 := newServerHarness(t, mcp.Config{
+		DataDir:   dataDir,
+		ThreadID:  cap1.ID,
+		ProjectID: proj.ID,
+		Client:    agentClient,
+	})
+
+	searchRes, _ := h1.callTool("nova_tool_search", map[string]any{"category": "drive"})
+	searchOut := decodeToolJSON[struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}](t, searchRes)
+	foundCreate := false
+	for _, tool := range searchOut.Tools {
+		if tool.Name == "nova_drive_create_volume" {
+			foundCreate = true
+			break
+		}
+	}
+	if !foundCreate {
+		t.Fatalf("expected nova_drive_create_volume in drive category search, got %+v", searchOut.Tools)
+	}
+
+	// Simulate older Captain with no volume: nova_drive_volumes auto-creates it.
+	volsRes, _ := h1.callTool("nova_drive_volumes", map[string]any{"scope": "captain"})
+	volsOut := decodeToolJSON[protocol.DriveVolumeListResult](t, volsRes)
+	if len(volsOut.Volumes) != 1 || volsOut.Volumes[0].Scope != protocol.DriveScopeCaptain || volsOut.Volumes[0].ScopeID != cap1.ID {
+		t.Fatalf("expected auto-created captain volume from nova_drive_volumes, got %+v", volsOut.Volumes)
+	}
+
+	// Explicit nova_drive_create_volume call with snake_case scope_id succeeds under agent token.
+	createdRes, _ := h1.callTool("nova_drive_create_volume", map[string]any{
+		"scope":    "project",
+		"scope_id": proj.ID,
+		"name":     "Shared Docs",
+	})
+	createdVol := decodeToolJSON[protocol.DriveVolume](t, createdRes)
+	if createdVol.ID == "" || createdVol.Scope != protocol.DriveScopeProject || createdVol.ScopeID != proj.ID || createdVol.Name != "Shared Docs" {
+		t.Fatalf("unexpected nova_drive_create_volume result: %+v", createdVol)
+	}
+
+	// 2. Older Captain with NO volume calling nova_drive_write with placeholder "captain", "", and threadID.
+	cap2, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		Title:     "Legacy Captain Two",
+		ProjectID: proj.ID,
+	})
+	if err != nil {
+		t.Fatalf("CaptainCreate cap2: %v", err)
+	}
+	removeCaptainVolumesOnDisk(cap2.ID)
+
+	h2 := newServerHarness(t, mcp.Config{
+		DataDir:   dataDir,
+		ThreadID:  cap2.ID,
+		ProjectID: proj.ID,
+		Client:    agentClient,
+	})
+
+	writeCapRes, _ := h2.callTool("nova_drive_write", map[string]any{
+		"volumeId": "captain",
+		"path":     "NOTES.md",
+		"content":  "# Captain Notes\nAll green.\n",
+	})
+	wroteEntry := decodeToolJSON[protocol.DriveEntry](t, writeCapRes)
+	if wroteEntry.VolumeID == "" || wroteEntry.Path != "NOTES.md" {
+		t.Fatalf("unexpected nova_drive_write(captain) entry: %+v", wroteEntry)
+	}
+
+	// Empty volumeId and threadID also resolve to the Captain Drive volume on write/read/tree.
+	writeEmptyRes, _ := h2.callTool("nova_drive_write", map[string]any{
+		"volumeId": "",
+		"path":     "AGENTS.md",
+		"content":  "# Agents\n",
+	})
+	wroteEmpty := decodeToolJSON[protocol.DriveEntry](t, writeEmptyRes)
+	if wroteEmpty.VolumeID != wroteEntry.VolumeID || wroteEmpty.Path != "AGENTS.md" {
+		t.Fatalf("expected empty volumeId to reuse captain volume %q, got %+v", wroteEntry.VolumeID, wroteEmpty)
+	}
+
+	writeThreadRes, _ := h2.callTool("nova_drive_write", map[string]any{
+		"volume_id": cap2.ID,
+		"path":      "CREW.md",
+		"content":   "# Crew\n",
+	})
+	wroteThread := decodeToolJSON[protocol.DriveEntry](t, writeThreadRes)
+	if wroteThread.VolumeID != wroteEntry.VolumeID || wroteThread.Path != "CREW.md" {
+		t.Fatalf("expected threadID volume_id to reuse captain volume %q, got %+v", wroteEntry.VolumeID, wroteThread)
+	}
+
+	treeRes, _ := h2.callTool("nova_drive_tree", map[string]any{"volume_id": "default"})
+	treeOut := decodeToolJSON[protocol.DriveTreeResult](t, treeRes)
+	if len(treeOut.Entries) != 3 {
+		t.Fatalf("expected 3 entries in Captain Drive tree, got %+v", treeOut.Entries)
+	}
+
+	readRes, _ := h2.callTool("nova_drive_read", map[string]any{"volumeId": "this", "path": "NOTES.md"})
+	readOut := decodeToolJSON[protocol.FileContent](t, readRes)
+	if !strings.Contains(readOut.Content, "All green.") {
+		t.Fatalf("unexpected nova_drive_read(this) content: %q", readOut.Content)
+	}
+
+	// 3. Captain with NO volume passing a stale/missing volumeId triggers volume-not-found recovery and retry once.
+	cap3, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		Title:     "Legacy Captain Three",
+		ProjectID: proj.ID,
+	})
+	if err != nil {
+		t.Fatalf("CaptainCreate cap3: %v", err)
+	}
+	removeCaptainVolumesOnDisk(cap3.ID)
+
+	h3 := newServerHarness(t, mcp.Config{
+		DataDir:   dataDir,
+		ThreadID:  cap3.ID,
+		ProjectID: proj.ID,
+		Client:    agentClient,
+	})
+
+	retryWriteRes, _ := h3.callTool("nova_drive_write", map[string]any{
+		"volumeId": "vol_missing_legacy_id",
+		"path":     "NOTES.md",
+		"content":  "# Recovered Notes\n",
+	})
+	recovered := decodeToolJSON[protocol.DriveEntry](t, retryWriteRes)
+	if recovered.VolumeID == "" || recovered.VolumeID == "vol_missing_legacy_id" || recovered.Path != "NOTES.md" {
+		t.Fatalf("expected recovered Captain Drive write, got %+v", recovered)
 	}
 }

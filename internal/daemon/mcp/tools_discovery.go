@@ -83,10 +83,11 @@ var toolCategories = map[string][]string{
 	"nova_issue_comment": {"issues"},
 
 	// Drive
-	"nova_drive_volumes": {"drive"},
-	"nova_drive_tree":    {"drive"},
-	"nova_drive_read":    {"drive"},
-	"nova_drive_write":   {"drive"},
+	"nova_drive_volumes":       {"drive"},
+	"nova_drive_create_volume": {"drive"},
+	"nova_drive_tree":          {"drive"},
+	"nova_drive_read":          {"drive"},
+	"nova_drive_write":         {"drive"},
 
 	// Todos & Threads
 	"nova_todos_get":        {"threads"},
@@ -452,6 +453,11 @@ func (s *Server) handleToolSearch(ctx context.Context, raw json.RawMessage) (any
 		resp.BudgetTruncated = true
 		resp.HasMore = true
 		resp.NextOffset = offset + len(resp.Tools)
+		for len(resp.Tools) > 1 && marshaledRuneLen(resp) > maxChars {
+			resp.Tools = resp.Tools[:len(resp.Tools)-1]
+			resp.Returned = len(resp.Tools)
+			resp.NextOffset = offset + len(resp.Tools)
+		}
 		break
 	}
 
