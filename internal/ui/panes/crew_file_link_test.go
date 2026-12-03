@@ -2,7 +2,6 @@ package panes_test
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +19,7 @@ type rootedFSBackend struct {
 	state.BaseBackend
 	mu     sync.Mutex
 	files  map[string]string // root + "|" + relPath -> content
+	denied map[string]bool   // roots whose reads fail with a non-not-found error
 	reads  []protocol.FSReadParams
 	writes []protocol.FSWriteParams
 }
@@ -31,9 +31,12 @@ func (b *rootedFSBackend) Call(_ context.Context, method string, params any, res
 	case protocol.MethodFSRead:
 		p := params.(protocol.FSReadParams)
 		b.reads = append(b.reads, p)
+		if b.denied[p.RootPath] {
+			return protocol.NewRPCError(protocol.ErrCodeInternal, "open "+p.RootPath+"/"+p.RelPath+": permission denied", false)
+		}
 		content, ok := b.files[p.RootPath+"|"+p.RelPath]
 		if !ok {
-			return errors.New("internal: lstat " + p.RootPath + "/" + p.RelPath + ": no such file or directory")
+			return protocol.NewRPCError(protocol.ErrCodeNotFound, "lstat "+p.RootPath+"/"+p.RelPath+": no such file or directory", false)
 		}
 		*result.(*protocol.FileContent) = protocol.FileContent{Content: content, Kind: "text", SHA256: "sha-1"}
 		return nil
@@ -132,9 +135,39 @@ func TestFileTabKeepsErrorWhenNoCrewHasTheFile(t *testing.T) {
 		mgr.RenderPane(c, st, "thr-cap", tab, "side", true)
 	}, 1000, 700)
 	waitUntil(t, tt, "error shown", func() bool {
-		return tt.HasText("internal: lstat /wt/cap/docs/missing.md: no such file or directory")
+		return tt.HasText("not_found: lstat /wt/cap/docs/missing.md: no such file or directory")
 	})
 	if tt.HasText("From crew worktree") {
 		t.Fatalf("must not claim a crew source when no crew has the file; texts=%q", tt.Texts())
+	}
+}
+
+func TestFileTabDoesNotFallBackOnNonNotFoundErrors(t *testing.T) {
+	backend := &rootedFSBackend{
+		files:  map[string]string{"/wt/crew|docs/plan.md": "crew copy"},
+		denied: map[string]bool{"/wt/cap": true},
+	}
+	st := state.NewAppState(backend)
+	st.Threads = []protocol.Thread{
+		{ID: "thr-cap", Kind: protocol.ThreadKindCaptain, WorktreePath: "/wt/cap"},
+		{ID: "thr-crew", ParentThreadID: "thr-cap", Title: "Crew", WorktreePath: "/wt/crew"},
+	}
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	tab := state.PaneTab{ID: "tab-denied", Kind: state.PaneFile, Title: "plan.md", Path: "docs/plan.md", Closable: true}
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, "thr-cap", tab, "side", true)
+	}, 1000, 700)
+	waitUntil(t, tt, "permission error shown", func() bool {
+		return tt.HasText("internal: open /wt/cap/docs/plan.md: permission denied")
+	})
+	if tt.HasText("From crew worktree") || tt.HasText("crew copy") {
+		t.Fatalf("a non-not-found error must not open the crew's copy; texts=%q", tt.Texts())
+	}
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	if len(backend.reads) != 1 {
+		t.Fatalf("expected only the Captain read, got %+v", backend.reads)
 	}
 }

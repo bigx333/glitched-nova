@@ -778,6 +778,11 @@ func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, threadI
 			}, &fc)
 			if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
 				loadErr = err
+				// Only a missing file falls back; other failures (permission,
+				// symlink rejection) must surface rather than open a different file.
+				if !isNotFoundErr(err) {
+					crewRoots = nil
+				}
 				for _, cw := range crewRoots {
 					var crewFC protocol.FileContent
 					if backend.Call(context.Background(), protocol.MethodFSRead, protocol.FSReadParams{
@@ -1031,7 +1036,7 @@ func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string,
 			})
 
 		case fs.fileKind == "binary":
-			renderBinaryOrMediaFile(c, p, fs, displayPath, rootPath, key, isRemote)
+			renderBinaryOrMediaFile(c, p, fs, displayPath, fs.rootPath, key, isRemote)
 
 		case isMD && fs.viewMode == fileViewPreview:
 			src := ""
@@ -1181,6 +1186,12 @@ func isLikelyBinary(data []byte) bool {
 		}
 	}
 	return false
+}
+
+// isNotFoundErr reports whether err is the hub's not_found error.
+func isNotFoundErr(err error) bool {
+	var rpcErr *protocol.RPCError
+	return errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound
 }
 
 // crewWorktree is a candidate root for files a crew member created.
