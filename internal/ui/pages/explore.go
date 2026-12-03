@@ -3,6 +3,7 @@ package pages
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -30,7 +31,7 @@ var starterMCPTemplates = []starterMCPTemplate{
 }
 
 type explorePageState struct {
-	ActiveTab       int // 0=Skills, 1=MCP Servers, 2=Themes
+	ActiveTab       int // Legacy compat: 0=Skills, 1=MCP Servers (delegates to Drive)
 	SkillsSubTab    int // 0=Installed, 1=skills.sh Directory
 	Search          string
 	SelectedSkillID string
@@ -39,6 +40,13 @@ type explorePageState struct {
 	RegistryQuery      string
 	RegistryScope      string // "global" | "project" | "drive"
 	RegistryAutoLoaded bool
+
+	// Custom MCP server editor state (rendered inside Drive -> MCP Servers)
+	MCPDraftName      string
+	MCPDraftTransport int // 0=stdio, 1=http, 2=sse
+	MCPDraftCommand   string
+	MCPDraftArgs      string
+	MCPDraftURL       string
 
 	ListScroll     ui.ScrollState
 	DetailScroll   ui.ScrollState
@@ -70,45 +78,15 @@ func formatScopeLabel(scope string) string {
 	}
 }
 
-// RenderExplore renders Nova's local Explore hub with 3 tabs: Skills,
-// MCP Servers, and Themes gallery with live palette previews & Apply buttons.
+// RenderExplore delegates legacy RouteExplore navigation to the unified Drive
+// page (Skills tab, or MCP Servers when Explore.ActiveTab == 1 for backward
+// compatibility). Themes live exclusively in Settings -> Appearance.
 func (p *Pages) RenderExplore(c *ui.Context, st *state.AppState) ui.Element {
-	es := &p.Explore
-
-	root := pageShell(c, "page-explore")
-	root.Children(func() {
-		pageToolbar(c, "explore-toolbar", func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-				tabButton(c, "exp-tab-skills", "sparkles", fmt.Sprintf("Skills (%d)", len(st.Skills)), es.ActiveTab == 0, func() {
-					es.ActiveTab = 0
-				})
-				tabButton(c, "exp-tab-mcp", "bolt", fmt.Sprintf("MCP Servers (%d)", len(st.MCPServers)), es.ActiveTab == 1, func() {
-					es.ActiveTab = 1
-				})
-				tabButton(c, "exp-tab-themes", "paintbrush", "Themes", es.ActiveTab == 2, func() {
-					es.ActiveTab = 2
-				})
-			})
-
-			ui.TextInput(c.Key("exp-search"), &es.Search).
-				Bind(&es.SearchHandle).
-				Placeholder("Search skills, MCP servers, themes...").
-				Width(240).
-				Height(30).
-				Padding(0, 10)
-		})
-
-		switch es.ActiveTab {
-		case 1:
-			renderExploreMCPTab(c, st, es)
-		case 2:
-			p.renderExploreThemesTab(c, st, es)
-		default:
-			p.renderExploreSkillsTab(c, st, es)
-		}
-	})
-
-	return root
+	sec := "skills"
+	if p.Explore.ActiveTab == 1 {
+		sec = "mcp"
+	}
+	return p.RenderDrive(c, st, state.Route{Kind: state.RouteDrive, Section: sec})
 }
 
 func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *explorePageState) {
@@ -853,63 +831,147 @@ func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState
 	pal := theme.Current(c)
 	tk := novaStyle(pal)
 	ui.Scroll(c.Key("exp-mcp-scroll")).TrackScroll(&es.ListScroll).Grow(1).FillWidth().Padding(16).Gap(16).Children(func() {
-		sectionGroupBar(c, "exp-mcp-configured-hdr", "Configured local MCP servers", len(st.MCPServers), pal.Accent, func() {
-			subtleActionButton(c, "exp-mcp-settings", "gearshape", "Manage in Settings", false, func() {
-				st.Navigate(state.Route{Kind: state.RouteSettings, Section: "mcp"})
+		// 1. Custom "Add Local MCP Server" card
+		cardBox(c, "mcp-add-card").Children(func() {
+			ui.Text(c, "Add Local MCP Server").FontSize(13.5).Bold().TextColor(pal.Text)
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+				ui.TextInput(c.Key("mcp-d-name"), &es.MCPDraftName).Width(200).Height(30).Padding(0, 10).Placeholder("Server name").Label("MCP Server name")
+				ui.Segmented(c.Key("mcp-d-trans"), &es.MCPDraftTransport, "stdio", "HTTP", "SSE").Label("MCP Transport")
+			})
+			if es.MCPDraftTransport == 0 {
+				ui.Row(c).FillWidth().Gap(8).Children(func() {
+					ui.TextInput(c.Key("mcp-d-cmd"), &es.MCPDraftCommand).Width(160).Height(30).Padding(0, 10).Placeholder("npx").Label("MCP Command")
+					ui.TextInput(c.Key("mcp-d-args"), &es.MCPDraftArgs).Grow(1).Height(30).Padding(0, 10).Placeholder("-y @modelcontextprotocol/server-filesystem .").Label("MCP Arguments")
+				})
+			} else {
+				ui.TextInput(c.Key("mcp-d-url"), &es.MCPDraftURL).FillWidth().Height(30).Padding(0, 10).Placeholder("http://127.0.0.1:8080/mcp").Label("MCP Server URL")
+			}
+			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+				primaryActionButton(c, "mcp-add-btn", "plus", "Add MCP Server", func() {
+					name := strings.TrimSpace(es.MCPDraftName)
+					if name == "" {
+						return
+					}
+					transports := []protocol.MCPTransport{protocol.MCPTransportStdio, protocol.MCPTransportHTTP, protocol.MCPTransportSSE}
+					tIdx := es.MCPDraftTransport
+					if tIdx < 0 || tIdx >= len(transports) {
+						tIdx = 0
+					}
+					req := protocol.MCPServer{
+						Name:      name,
+						Scope:     "global",
+						Transport: transports[tIdx],
+						Command:   strings.TrimSpace(es.MCPDraftCommand),
+						Args:      strings.Fields(es.MCPDraftArgs),
+						URL:       strings.TrimSpace(es.MCPDraftURL),
+						Enabled:   true,
+						Status:    "disconnected",
+					}
+					var saved protocol.MCPServer
+					runRPC(st, func(ctx context.Context) error {
+						return st.Backend.Call(ctx, protocol.MethodMCPUpsert, req, &saved)
+					}, func(err error) {
+						if err != nil {
+							st.PushToast(state.ToastError, "Save MCP server failed", err.Error())
+							return
+						}
+						if saved.ID == "" {
+							st.PushToast(state.ToastError, "Save MCP server failed", "daemon returned empty MCP server ID")
+							return
+						}
+						upsertMCPServerCache(st, saved)
+						es.MCPDraftName = ""
+						es.MCPDraftCommand = ""
+						es.MCPDraftArgs = ""
+						es.MCPDraftURL = ""
+						st.PushToast(state.ToastSuccess, "MCP server saved", saved.Name)
+					})
+				})
 			})
 		})
 
+		// 2. Configured local MCP servers list
+		sectionGroupBar(c, "exp-mcp-configured-hdr", "Configured local MCP servers", len(st.MCPServers), pal.Accent, nil)
+
 		if len(st.MCPServers) == 0 {
 			cardBox(c, "exp-mcp-empty").Children(func() {
-				ui.Text(c, "No MCP servers configured yet. Add one from the local starter templates below.").FontSize(12.5).TextColor(tk.Muted1)
+				ui.Text(c, "No MCP servers configured yet. Add a custom server above or pick from the local starter templates below.").FontSize(12.5).TextColor(tk.Muted1)
 			})
 		} else {
+			matched := 0
 			for i := range st.MCPServers {
 				srv := &st.MCPServers[i]
-				if !matchesQuery(es.Search, srv.Name, srv.Command, srv.URL, string(srv.Transport)) {
+				toolNames := make([]string, 0, len(srv.Tools))
+				for _, t := range srv.Tools {
+					toolNames = append(toolNames, t.Name)
+				}
+				if !matchesQuery(es.Search, srv.Name, srv.Command, strings.Join(srv.Args, " "), srv.URL, string(srv.Transport), strings.Join(toolNames, " ")) {
 					continue
 				}
+				matched++
 				sid := srv.ID
 				applyCardChrome(
-					ui.Row(c.Key("exp-mcp-row-"+sid)).
+					ui.Column(c.Key("exp-mcp-row-"+sid)).
 						FillWidth().
 						Padding(12, 14).
-						AlignItems(ui.Center).
-						Justify(ui.SpaceBetween).
-						Gap(10),
+						Gap(8),
 					tk,
 				).Children(func() {
-					ui.Column(c).Grow(1).Gap(3).Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-							ui.Text(c, srv.Name).FontSize(13.5).FontWeight(500).TextColor(pal.Text)
-							theme.Badge(c, string(srv.Transport), tk.Info, pal.InfoSoft)
-							stFg, stBg := mcpStatusColors(pal, srv.Status)
-							theme.Badge(c, nonEmpty(srv.Status, "disconnected"), stFg, stBg)
-							theme.Badge(c, fmt.Sprintf("%d tools", len(srv.Tools)), tk.Muted1, tk.Secondary)
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).Children(func() {
+						ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
+							ui.Row(c).AlignItems(ui.Center).Wrap().Gap(6).Children(func() {
+								ui.Text(c, srv.Name).FontSize(13.5).FontWeight(500).TextColor(pal.Text)
+								theme.Badge(c, string(srv.Transport), tk.Info, pal.InfoSoft)
+								stFg, stBg := mcpStatusColors(pal, srv.Status)
+								theme.Badge(c, nonEmpty(srv.Status, "disconnected"), stFg, stBg)
+								theme.Badge(c, fmt.Sprintf("%d tools", len(srv.Tools)), tk.Muted1, tk.Secondary)
+							})
+							cmdLine := srv.URL
+							if srv.Command != "" {
+								cmdLine = strings.TrimSpace(srv.Command + " " + strings.Join(srv.Args, " "))
+							}
+							if cmdLine != "" {
+								ui.Text(c, cmdLine).FontSize(11.5).Font("monospace").TextColor(tk.Muted1).SingleLine()
+							}
 						})
-						cmdLine := srv.URL
-						if srv.Command != "" {
-							cmdLine = srv.Command + " " + strings.Join(srv.Args, " ")
-						}
-						ui.Text(c, cmdLine).FontSize(11.5).Font("monospace").TextColor(tk.Muted1).SingleLine()
-						if srv.LastError != "" {
-							ui.Text(c, srv.LastError).FontSize(11).TextColor(tk.Destructive).SingleLine()
-						}
+
+						ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+							subtleActionButton(c, "exp-mcp-probe-"+sid, "bolt", "Probe", false, func() {
+								probeMCPServer(st, sid)
+							})
+							subtleActionButton(c, "exp-mcp-del-"+sid, "trash", "Delete", true, func() {
+								st.MCPServers = slices.DeleteFunc(st.MCPServers, func(x protocol.MCPServer) bool { return x.ID == sid })
+								runRPC(st, func(ctx context.Context) error {
+									return st.Backend.Call(ctx, protocol.MethodMCPDelete, protocol.IDParams{ID: sid}, nil)
+								}, nil)
+							})
+						})
 					})
 
-					ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-						subtleActionButton(c, "exp-mcp-probe-"+sid, "bolt", "Probe", false, func() {
-							probeMCPServer(st, sid)
+					if srv.LastError != "" {
+						ui.Text(c, srv.LastError).FontSize(11.5).TextColor(tk.Destructive)
+					}
+					if len(srv.Tools) > 0 {
+						ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
+							for _, tool := range srv.Tools {
+								theme.Badge(c, tool.Name, pal.TextSecondary, pal.Panel)
+							}
 						})
-					})
+					}
+				})
+			}
+			if matched == 0 {
+				cardBox(c, "exp-mcp-no-match").Children(func() {
+					ui.Text(c, "No configured MCP servers match your search.").FontSize(12.5).TextColor(tk.Muted1)
 				})
 			}
 		}
 
+		// 3. Starter local MCP templates
 		novaSectionHeading(c, "Starter local MCP templates", nil)
 		ui.Row(c.Key("exp-mcp-templates")).FillWidth().Wrap().Gap(10).Children(func() {
 			for i, tmpl := range starterMCPTemplates {
-				if !matchesQuery(es.Search, tmpl.Name, tmpl.Description, tmpl.Command) {
+				if !matchesQuery(es.Search, tmpl.Name, tmpl.Description, tmpl.Command, strings.Join(tmpl.Args, " ")) {
 					continue
 				}
 				t := tmpl
@@ -972,104 +1034,6 @@ func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState
 							} else {
 								st.PushToast(state.ToastSuccess, "MCP server ready", fmt.Sprintf("%s (%d tools)", result.Name, len(result.Tools)))
 							}
-						})
-					})
-				})
-			}
-		})
-	})
-}
-
-func (p *Pages) renderExploreThemesTab(c *ui.Context, st *state.AppState, es *explorePageState) {
-	pal := theme.Current(c)
-	tk := novaStyle(pal)
-	activePresetID := st.ActiveThemePresetID()
-	ui.Scroll(c.Key("exp-themes-scroll")).TrackScroll(&es.ListScroll).Grow(1).FillWidth().Padding(16).Gap(14).Children(func() {
-		novaSectionHeading(c, "Color theme gallery", nil)
-		ui.Row(c.Key("exp-themes-grid")).FillWidth().Wrap().Gap(12).Children(func() {
-			for _, tp := range theme.BuiltInPresets {
-				if !matchesQuery(es.Search, tp.Name, tp.Appearance, tp.Tagline) {
-					continue
-				}
-				preset := tp
-				isActive := strings.EqualFold(activePresetID, preset.ID)
-				accentCol := parseColorOr(preset.AccentHex, pal.Accent)
-				surfCol := parseColorOr(preset.SurfaceHex, pal.Surface)
-				bgCol := parseColorOr(preset.BgHex, pal.Panel)
-
-				card := applyCardChrome(
-					ui.Column(c.Key("exp-theme-"+preset.ID)).
-						Width(260).
-						Padding(14).
-						Gap(10),
-					tk,
-				)
-				if isActive {
-					card.Border(1.5, pal.Accent)
-				}
-				card.Children(func() {
-					// Live miniature swatch preview
-					ui.Row(c).FillWidth().Height(54).Padding(8).Radius(novaRadiusCard).Background(bgCol).Border(0.5, tk.Border2).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Box(c).Size(24, 24).Radius(novaRadiusControl).Background(accentCol)
-							ui.Box(c).Size(24, 24).Radius(novaRadiusControl).Background(surfCol).Border(0.5, tk.Border2)
-							ui.Box(c).Size(24, 24).Radius(novaRadiusControl).Background(bgCol).Border(0.5, tk.Border2)
-						})
-						theme.Badge(c, preset.Appearance, accentCol, accentCol.Alpha(0.16))
-					})
-
-					ui.Column(c).Gap(2).Children(func() {
-						ui.Text(c, preset.Name).FontSize(13.5).FontWeight(500).TextColor(pal.Text)
-						ui.Text(c, preset.Tagline).FontSize(11.5).TextColor(tk.Muted1)
-					})
-
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-						ui.Text(c, preset.BgHex+" · "+preset.AccentHex).FontSize(11).Font("monospace").TextColor(tk.Muted2)
-						if isActive {
-							theme.Badge(c, "Active", tk.Success, pal.SuccessSoft)
-						} else {
-							primaryActionButton(c, "exp-theme-apply-"+preset.ID, "checkmark", "Apply", func() {
-								applyThemePreset(st, preset)
-							}).Label("Apply " + preset.Name)
-						}
-					})
-				})
-			}
-
-			// Folded Custom theme option card inside Explore -> Themes
-			if matchesQuery(es.Search, "Custom", "custom theme colors picker") {
-				isCustomActive := strings.HasPrefix(strings.ToLower(activePresetID), "custom-")
-				accentCol := parseColorOr(p.Settings.CustomThemeAccent, pal.Accent)
-				surfCol := parseColorOr(p.Settings.CustomThemeSurface, pal.Surface)
-				bgCol := parseColorOr(p.Settings.CustomThemeBackground, pal.Panel)
-				card := applyCardChrome(
-					ui.Column(c.Key("exp-theme-custom")).
-						Width(260).
-						Padding(14).
-						Gap(10),
-					tk,
-				)
-				if isCustomActive {
-					card.Border(1.5, pal.Accent)
-				}
-				card.Children(func() {
-					ui.Row(c).FillWidth().Height(54).Padding(8).Radius(novaRadiusCard).Background(bgCol).Border(0.5, tk.Border2).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Box(c).Size(24, 24).Radius(novaRadiusControl).Background(accentCol)
-							ui.Box(c).Size(24, 24).Radius(novaRadiusControl).Background(surfCol).Border(0.5, tk.Border2)
-							ui.Box(c).Size(24, 24).Radius(novaRadiusControl).Background(bgCol).Border(0.5, tk.Border2)
-						})
-						theme.Badge(c, "custom", accentCol, accentCol.Alpha(0.16))
-					})
-					ui.Column(c).Gap(2).Children(func() {
-						ui.Text(c, "Custom").FontSize(13.5).FontWeight(500).TextColor(pal.Text)
-						ui.Text(c, "Pick your own accent, background, and surface colors in Settings.").FontSize(11.5).TextColor(tk.Muted1)
-					})
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-						ui.Text(c, "Color pickers").FontSize(11).Font("monospace").TextColor(tk.Muted2)
-						subtleActionButton(c, "exp-theme-customize", "paintbrush", "Customize", false, func() {
-							p.Settings.CustomThemeOpen = true
-							st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
 						})
 					})
 				})

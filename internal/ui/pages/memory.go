@@ -34,144 +34,145 @@ func newMemoryPageState() memoryPageState {
 	return memoryPageState{}
 }
 
-// RenderMemory renders Nova's inspectable/editable local agent Memory page
-// with scope filters, searchable topic list, inline Markdown editor + live
-// preview, Save, Forget, Undo/Restore, and source thread links.
+// RenderMemory delegates legacy RouteMemory navigation to the unified Drive
+// page with the Memory tab selected.
 func (p *Pages) RenderMemory(c *ui.Context, st *state.AppState) ui.Element {
+	return p.RenderDrive(c, st, state.Route{Kind: state.RouteDrive, Section: "memory"})
+}
+
+// renderDriveMemoryTab renders Nova's inspectable/editable local agent Memory
+// tab inside Drive with scope filters, searchable topic list, inline Markdown
+// editor + live preview, Save, Forget, Undo/Restore, and source thread links.
+func (p *Pages) renderDriveMemoryTab(c *ui.Context, st *state.AppState) {
 	pal := theme.Current(c)
 	ms := &p.Memory
 
-	root := pageShell(c, "page-memory")
-	root.Children(func() {
-		pageToolbar(c, "memory-toolbar", func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-				filterChip(c, "mem-scope-all", "All", countMemory(st.MemoryTopics, "", ms.ShowForgotten), ms.ScopeFilter == "", func() {
-					ms.ScopeFilter = ""
-				})
-				filterChip(c, "mem-scope-user", "User", countMemory(st.MemoryTopics, string(protocol.MemoryScopeUser), ms.ShowForgotten), ms.ScopeFilter == string(protocol.MemoryScopeUser), func() {
-					ms.ScopeFilter = string(protocol.MemoryScopeUser)
-				})
-				filterChip(c, "mem-scope-pu", "Project · User", countMemory(st.MemoryTopics, string(protocol.MemoryScopeProjectUser), ms.ShowForgotten), ms.ScopeFilter == string(protocol.MemoryScopeProjectUser), func() {
-					ms.ScopeFilter = string(protocol.MemoryScopeProjectUser)
-				})
-				filterChip(c, "mem-scope-proj", "Project", countMemory(st.MemoryTopics, string(protocol.MemoryScopeProject), ms.ShowForgotten), ms.ScopeFilter == string(protocol.MemoryScopeProject), func() {
-					ms.ScopeFilter = string(protocol.MemoryScopeProject)
-				})
+	pageToolbar(c, "memory-toolbar", func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+			filterChip(c, "mem-scope-all", "All", countMemory(st.MemoryTopics, "", ms.ShowForgotten), ms.ScopeFilter == "", func() {
+				ms.ScopeFilter = ""
 			})
-
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.TextInput(c.Key("mem-search"), &ms.Search).
-					Bind(&ms.SearchHandle).
-					Placeholder("Search memory topics...").
-					Width(210).
-					Height(30).
-					Padding(0, 10)
-				renderCheckToggle(c, "mem-show-forgotten", ms.ShowForgotten, func() {
-					ms.ShowForgotten = !ms.ShowForgotten
-				})
-				ui.Text(c, "Show forgotten").FontSize(12).TextColor(pal.TextMuted)
-				primaryActionButton(c, "mem-new-btn", "plus", "New Topic", func() {
-					now := time.Now()
-					scope := protocol.MemoryScopeUser
-					if ms.ScopeFilter != "" {
-						scope = protocol.MemoryScope(ms.ScopeFilter)
-					}
-					topic := protocol.MemoryTopic{
-						ID:          nextLocalID("mem"),
-						Scope:       scope,
-						File:        fmt.Sprintf("topic-%d.md", len(st.MemoryTopics)+1),
-						Title:       "Untitled Memory Topic",
-						Description: "Local agent preference or note",
-						Body:        "## Key Context\n\n- Add persistent guidance here.\n",
-						CreatedAt:   now,
-						UpdatedAt:   now,
-					}
-					st.MemoryTopics = append([]protocol.MemoryTopic{topic}, st.MemoryTopics...)
-					ms.SelectedID = topic.ID
-					ms.DraftLoadedID = ""
-				})
+			filterChip(c, "mem-scope-user", "User", countMemory(st.MemoryTopics, string(protocol.MemoryScopeUser), ms.ShowForgotten), ms.ScopeFilter == string(protocol.MemoryScopeUser), func() {
+				ms.ScopeFilter = string(protocol.MemoryScopeUser)
+			})
+			filterChip(c, "mem-scope-pu", "Project · User", countMemory(st.MemoryTopics, string(protocol.MemoryScopeProjectUser), ms.ShowForgotten), ms.ScopeFilter == string(protocol.MemoryScopeProjectUser), func() {
+				ms.ScopeFilter = string(protocol.MemoryScopeProjectUser)
+			})
+			filterChip(c, "mem-scope-proj", "Project", countMemory(st.MemoryTopics, string(protocol.MemoryScopeProject), ms.ShowForgotten), ms.ScopeFilter == string(protocol.MemoryScopeProject), func() {
+				ms.ScopeFilter = string(protocol.MemoryScopeProject)
 			})
 		})
 
-		filtered := filterMemoryTopics(st.MemoryTopics, ms)
-		if ms.SelectedID == "" && len(filtered) > 0 {
-			ms.SelectedID = filtered[0].ID
-		}
-
-		tk := novaStyle(pal)
-		ui.Row(c.Key("memory-body")).Grow(1).FillWidth().Clip().Children(func() {
-			// Left list of memory topics on Nova section wash
-			ui.Column(c.Key("memory-list-col")).
-				Width(330).
-				FillHeight().
-				Background(tk.Section).
-				Padding(10).
-				Gap(6).
-				Shrink(0).
-				Children(func() {
-					if len(filtered) == 0 {
-						theme.EmptyState(c, "brain", "No memory topics", "Create a topic or let Nova remember preferences from threads.", nil)
-						return
-					}
-					ui.Scroll(c.Key("mem-list-scroll")).TrackScroll(&ms.ListScroll).Grow(1).FillWidth().Gap(6).Children(func() {
-						for _, t := range filtered {
-							topic := t
-							isSel := ms.SelectedID == topic.ID
-							row := applyCardChrome(
-								ui.ButtonBase(c.Key("mem-row-"+topic.ID)).
-									FillWidth().
-									Padding(10, 12).
-									Label(topic.Title),
-								tk,
-							)
-							if isSel {
-								row.Border(1, pal.Accent.Alpha(0.55))
-							} else if row.Hovered() {
-								row.Background(tk.CardHover)
-							}
-							row.OnClick(func() {
-								ms.SelectedID = topic.ID
-								ms.DraftLoadedID = ""
-							})
-							row.Children(func() {
-								ui.Column(c).FillWidth().Gap(4).Children(func() {
-									ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
-										ui.Text(c, nonEmpty(topic.Title, topic.File)).FontSize(12.5).FontWeight(500).TextColor(pal.Text).SingleLine().Grow(1)
-										if topic.Forgotten {
-											theme.Badge(c, "Forgotten", tk.WarningFg, pal.WarningSoft)
-										} else {
-											theme.Badge(c, memoryScopeLabel(topic.Scope), tk.Info, pal.InfoSoft)
-										}
-									})
-									if topic.Description != "" {
-										ui.Text(c, topic.Description).FontSize(11.5).TextColor(tk.Muted1).SingleLine()
-									}
-									ui.Text(c, topic.File+" · "+formatRelTime(topic.UpdatedAt)).FontSize(10.5).Font("monospace").TextColor(tk.Muted2)
-								})
-							})
-						}
-					})
-				})
-
-			hairlineV(c, tk)
-
-			// Right side detail panel with inline Markdown editor + live preview
-			var active *protocol.MemoryTopic
-			for i := range st.MemoryTopics {
-				if st.MemoryTopics[i].ID == ms.SelectedID {
-					active = &st.MemoryTopics[i]
-					break
+		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.TextInput(c.Key("mem-search"), &ms.Search).
+				Bind(&ms.SearchHandle).
+				Placeholder("Search memory topics...").
+				Width(210).
+				Height(30).
+				Padding(0, 10)
+			renderCheckToggle(c, "mem-show-forgotten", ms.ShowForgotten, func() {
+				ms.ShowForgotten = !ms.ShowForgotten
+			})
+			ui.Text(c, "Show forgotten").FontSize(12).TextColor(pal.TextMuted)
+			primaryActionButton(c, "mem-new-btn", "plus", "New Topic", func() {
+				now := time.Now()
+				scope := protocol.MemoryScopeUser
+				if ms.ScopeFilter != "" {
+					scope = protocol.MemoryScope(ms.ScopeFilter)
 				}
-			}
-			if active == nil {
-				theme.EmptyState(c, "brain", "Select a memory topic", "Inspect, edit, forget, or restore local agent memory files.", nil)
-				return
-			}
-			p.renderMemoryDetail(c, st, ms, active)
+				topic := protocol.MemoryTopic{
+					ID:          nextLocalID("mem"),
+					Scope:       scope,
+					File:        fmt.Sprintf("topic-%d.md", len(st.MemoryTopics)+1),
+					Title:       "Untitled Memory Topic",
+					Description: "Local agent preference or note",
+					Body:        "## Key Context\n\n- Add persistent guidance here.\n",
+					CreatedAt:   now,
+					UpdatedAt:   now,
+				}
+				st.MemoryTopics = append([]protocol.MemoryTopic{topic}, st.MemoryTopics...)
+				ms.SelectedID = topic.ID
+				ms.DraftLoadedID = ""
+			})
 		})
 	})
 
-	return root
+	filtered := filterMemoryTopics(st.MemoryTopics, ms)
+	if ms.SelectedID == "" && len(filtered) > 0 {
+		ms.SelectedID = filtered[0].ID
+	}
+
+	tk := novaStyle(pal)
+	ui.Row(c.Key("memory-body")).Grow(1).FillWidth().Clip().Children(func() {
+		// Left list of memory topics on Nova section wash
+		ui.Column(c.Key("memory-list-col")).
+			Width(330).
+			FillHeight().
+			Background(tk.Section).
+			Padding(10).
+			Gap(6).
+			Shrink(0).
+			Children(func() {
+				if len(filtered) == 0 {
+					theme.EmptyState(c, "brain", "No memory topics", "Create a topic or let Nova remember preferences from threads.", nil)
+					return
+				}
+				ui.Scroll(c.Key("mem-list-scroll")).TrackScroll(&ms.ListScroll).Grow(1).FillWidth().Gap(6).Children(func() {
+					for _, t := range filtered {
+						topic := t
+						isSel := ms.SelectedID == topic.ID
+						row := applyCardChrome(
+							ui.ButtonBase(c.Key("mem-row-"+topic.ID)).
+								FillWidth().
+								Padding(10, 12).
+								Label(topic.Title),
+							tk,
+						)
+						if isSel {
+							row.Border(1, pal.Accent.Alpha(0.55))
+						} else if row.Hovered() {
+							row.Background(tk.CardHover)
+						}
+						row.OnClick(func() {
+							ms.SelectedID = topic.ID
+							ms.DraftLoadedID = ""
+						})
+						row.Children(func() {
+							ui.Column(c).FillWidth().Gap(4).Children(func() {
+								ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
+									ui.Text(c, nonEmpty(topic.Title, topic.File)).FontSize(12.5).FontWeight(500).TextColor(pal.Text).SingleLine().Grow(1)
+									if topic.Forgotten {
+										theme.Badge(c, "Forgotten", tk.WarningFg, pal.WarningSoft)
+									} else {
+										theme.Badge(c, memoryScopeLabel(topic.Scope), tk.Info, pal.InfoSoft)
+									}
+								})
+								if topic.Description != "" {
+									ui.Text(c, topic.Description).FontSize(11.5).TextColor(tk.Muted1).SingleLine()
+								}
+								ui.Text(c, topic.File+" · "+formatRelTime(topic.UpdatedAt)).FontSize(10.5).Font("monospace").TextColor(tk.Muted2)
+							})
+						})
+					}
+				})
+			})
+
+		hairlineV(c, tk)
+
+		// Right side detail panel with inline Markdown editor + live preview
+		var active *protocol.MemoryTopic
+		for i := range st.MemoryTopics {
+			if st.MemoryTopics[i].ID == ms.SelectedID {
+				active = &st.MemoryTopics[i]
+				break
+			}
+		}
+		if active == nil {
+			theme.EmptyState(c, "brain", "Select a memory topic", "Inspect, edit, forget, or restore local agent memory files.", nil)
+			return
+		}
+		p.renderMemoryDetail(c, st, ms, active)
+	})
 }
 
 func (p *Pages) renderMemoryDetail(c *ui.Context, st *state.AppState, ms *memoryPageState, topic *protocol.MemoryTopic) {

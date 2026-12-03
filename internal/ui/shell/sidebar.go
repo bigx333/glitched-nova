@@ -281,7 +281,8 @@ func SettingsCatalog() []SettingsSectionDef {
 		{
 			Group: "Personal", Slug: "appearance", Title: "Appearance", Icon: "paintbrush",
 			Rows: []SettingsRowEntry{
-				{Group: "Personal", Section: "appearance", RowID: "theme-mode", Title: "Light / Dark / System mode", Keywords: "dark light system theme"},
+				{Group: "Personal", Section: "appearance", RowID: "themes", Title: "Themes & custom colors", Keywords: "themes presets custom colors palette accent dark light"},
+				{Group: "Personal", Section: "appearance", RowID: "theme-mode", Title: "Light / Dark / System mode", Keywords: "dark light system theme themes presets custom colors palette"},
 				{Group: "Personal", Section: "appearance", RowID: "code-font", Title: "Code font size", Keywords: "font monospace size"},
 				{Group: "Personal", Section: "appearance", RowID: "diff-layout", Title: "Diff view (Split / Unified)", Keywords: "diff split unified"},
 			},
@@ -323,12 +324,6 @@ func SettingsCatalog() []SettingsSectionDef {
 			},
 		},
 		{
-			Group: "Personal", Slug: "mcp", Title: "MCP & plugins", Icon: "puzzlepiece.extension",
-			Rows: []SettingsRowEntry{
-				{Group: "Personal", Section: "mcp", RowID: "mcp-servers", Title: "MCP servers (stdio / HTTP / SSE)", Keywords: "mcp tools server stdio"},
-			},
-		},
-		{
 			Group: "Personal", Slug: "devices", Title: "Machines & sandboxes", Icon: "laptopcomputer",
 			Rows: []SettingsRowEntry{
 				{Group: "Personal", Section: "devices", RowID: "active-hub", Title: "Active Hub (Control Server)", Keywords: "hub vps remote server control pair switch local daemon"},
@@ -349,12 +344,6 @@ func SettingsCatalog() []SettingsSectionDef {
 			Group: "Agent", Slug: "instructions", Title: "Instructions", Icon: "doc.text",
 			Rows: []SettingsRowEntry{
 				{Group: "Agent", Section: "instructions", RowID: "agents-md", Title: "Global & AGENTS.md instructions", Keywords: "system prompt rules agents.md"},
-			},
-		},
-		{
-			Group: "Agent", Slug: "skills", Title: "Skills", Icon: "wand.and.stars",
-			Rows: []SettingsRowEntry{
-				{Group: "Agent", Section: "skills", RowID: "skill-list", Title: "Installed agent skills", Keywords: "skill.md prompt"},
 			},
 		},
 		{
@@ -631,6 +620,13 @@ func renderMiniSegment(c *ui.Context, key, label string, active bool, onClick fu
 	})
 }
 
+func navPageMatchesRoute(pageRoute, activeKind state.RouteKind) bool {
+	if activeKind == pageRoute {
+		return true
+	}
+	return pageRoute == state.RouteDrive && (activeKind == state.RouteMemory || activeKind == state.RouteExplore)
+}
+
 func renderTopNavPages(c *ui.Context, st *state.AppState) {
 	p := theme.Current(c)
 	activeRoute := st.ActiveRoute()
@@ -642,7 +638,7 @@ func renderTopNavPages(c *ui.Context, st *state.AppState) {
 				continue
 			}
 			pg := page
-			isCurrent := activeRoute.Kind == pg.Route
+			isCurrent := navPageMatchesRoute(pg.Route, activeRoute.Kind)
 			row := ui.ButtonBase(c.Key("topnav-"+pg.ID)).
 				FillWidth().
 				Height(30).
@@ -2737,7 +2733,7 @@ func renderSidebarFooter(c *ui.Context, st *state.AppState) {
 				}
 				overflowActive := false
 				for _, pg := range overflow {
-					if activeRoute.Kind == pg.Route {
+					if navPageMatchesRoute(pg.Route, activeRoute.Kind) {
 						overflowActive = true
 						break
 					}
@@ -2750,7 +2746,7 @@ func renderSidebarFooter(c *ui.Context, st *state.AppState) {
 					Children(func() {
 						for _, page := range primary {
 							pg := page
-							renderSidebarFooterIconButton(c, "bnav-"+pg.ID, pg.Icon, pg.Label, activeRoute.Kind == pg.Route, 24, func() {
+							renderSidebarFooterIconButton(c, "bnav-"+pg.ID, pg.Icon, pg.Label, navPageMatchesRoute(pg.Route, activeRoute.Kind), 24, func() {
 								st.Navigate(state.Route{Kind: pg.Route})
 							})
 						}
@@ -2759,7 +2755,7 @@ func renderSidebarFooter(c *ui.Context, st *state.AppState) {
 							moreBtn.PopoverMenuButton(func(m *ui.Menu) {
 								for _, page := range overflow {
 									pg := page
-									if m.Item(pg.Label).Checked(activeRoute.Kind == pg.Route).Chosen() {
+									if m.Item(pg.Label).Checked(navPageMatchesRoute(pg.Route, activeRoute.Kind)).Chosen() {
 										st.Navigate(state.Route{Kind: pg.Route})
 									}
 								}

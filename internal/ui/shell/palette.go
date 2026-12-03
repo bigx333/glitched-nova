@@ -437,6 +437,64 @@ func buildPaletteItems(st *state.AppState) []paletteItem {
 				Run:      func() { st.Navigate(state.Route{Kind: p.Route}) },
 			})
 		}
+		quickNav := []struct {
+			id       string
+			title    string
+			subtitle string
+			icon     string
+			search   string
+			run      func()
+		}{
+			{
+				id:       "nav-drive-memory",
+				title:    "Drive · Memory",
+				subtitle: "Agent memory topics & Markdown notes",
+				icon:     "brain",
+				search:   "drive memory topics notes",
+				run:      func() { st.Navigate(state.Route{Kind: state.RouteDrive, Section: "memory"}) },
+			},
+			{
+				id:       "nav-drive-skills",
+				title:    "Drive · Skills",
+				subtitle: "Installed SKILL.md modules & skills.sh directory",
+				icon:     "sparkles",
+				search:   "drive skills skill.md skills.sh explore",
+				run:      func() { st.Navigate(state.Route{Kind: state.RouteDrive, Section: "skills"}) },
+			},
+			{
+				id:       "nav-drive-mcp",
+				title:    "Drive · MCP Servers",
+				subtitle: "Local stdio / HTTP / SSE MCP servers & starter templates",
+				icon:     "bolt",
+				search:   "drive mcp servers tools plugins explore",
+				run:      func() { st.Navigate(state.Route{Kind: state.RouteDrive, Section: "mcp"}) },
+			},
+			{
+				id:       "nav-themes",
+				title:    "Themes (Settings → Appearance)",
+				subtitle: "Color presets & custom palette",
+				icon:     "paintbrush",
+				search:   "themes presets custom colors palette appearance settings",
+				run: func() {
+					st.Sidebar.ActiveSettingsSection = "appearance"
+					st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
+				},
+			},
+		}
+		for _, qn := range quickNav {
+			q := qn
+			if !fuzzyMatch(q.title+" "+q.subtitle+" "+q.search, pq.terms) {
+				continue
+			}
+			items = append(items, paletteItem{
+				ID:       q.id,
+				Category: "Navigation",
+				Title:    q.title,
+				Subtitle: q.subtitle,
+				Icon:     q.icon,
+				Run:      q.run,
+			})
+		}
 	}
 
 	// Threads

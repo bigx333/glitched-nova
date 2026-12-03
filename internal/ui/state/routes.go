@@ -81,7 +81,16 @@ func (r Route) DefaultTitle() string {
 		}
 		return "Automation"
 	case RouteDrive:
-		return "Drive"
+		switch r.Section {
+		case "memory":
+			return "Drive · Memory"
+		case "skills":
+			return "Drive · Skills"
+		case "mcp":
+			return "Drive · MCP Servers"
+		default:
+			return "Drive"
+		}
 	case RouteMemory:
 		return "Memory"
 	case RouteExplore:

@@ -81,13 +81,6 @@ type settingsPageState struct {
 	WorktreesLoading  bool
 	WorktreesProject  string
 
-	// MCP Editor
-	MCPDraftName      string
-	MCPDraftTransport int // 0=stdio, 1=http, 2=sse
-	MCPDraftCommand   string
-	MCPDraftArgs      string
-	MCPDraftURL       string
-
 	// Session Import
 	ImportCandidates []protocol.ImportCandidate
 	ImportSelected   map[string]bool
@@ -252,16 +245,14 @@ func (p *Pages) RenderSettings(c *ui.Context, st *state.AppState, section string
 									p.renderSettingsProvidersModels(c, st, searchQuery)
 								case "projects":
 									p.renderSettingsProjectsWorktrees(c, st, searchQuery)
-								case "mcp":
-									p.renderSettingsMCP(c, st, searchQuery)
+								case "mcp", "skills":
+									renderSettingsMovedToDriveCard(c, st, section)
 								case "devices":
 									p.renderSettingsMachinesAndSandboxes(c, st, searchQuery)
 								case "import":
 									p.renderSettingsImport(c, st, searchQuery)
 								case "instructions":
 									p.renderSettingsInstructions(c, st, searchQuery)
-								case "skills":
-									p.renderSettingsSkills(c, st, searchQuery)
 								case "threads":
 									p.renderSettingsThreads(c, st, searchQuery)
 								case "git":
@@ -297,16 +288,14 @@ func settingsSectionSubtitle(section string) string {
 		return "Local Anthropic, OpenAI, and Google CLI provider status, defaults, favorites, and auto-compaction."
 	case "projects":
 		return "Linked local repositories, setup hooks, environment variables, and git worktrees."
-	case "mcp":
-		return "Configure local stdio and HTTP/SSE MCP servers, probe connections, and inspect tools."
+	case "mcp", "skills":
+		return "Skills and MCP Servers moved to Drive alongside your synced volumes and Memory."
 	case "devices":
 		return "Local host preferences, remote machines over SSH or Tailscale, and BYOA/K cloud sandboxes."
 	case "import":
 		return "Scan and import local session history from Claude Code (~/.claude) and Codex (~/.codex)."
 	case "instructions":
 		return "Global AGENTS.md / CLAUDE.md instructions prepended before the first turn."
-	case "skills":
-		return "Manage discovered local SKILL.md modules across workspace and global scopes."
 	case "threads":
 		return "Automatic title generation, idle archival policy, and subagent concurrency."
 	case "git":
@@ -615,7 +604,7 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 	// Coordinated Themes preset gallery with implicit Glitched default and folded Custom card
 	novaSectionHeading(c, "Themes", resetAction)
 	cardBox(c, "set-themes-card").Children(func() {
-		ui.Text(c, "Choose a coordinated canvas, surface, and accent palette. Syncs with Explore → Themes.").
+		ui.Text(c, "Choose a coordinated canvas, surface, and accent palette, or create a custom theme.").
 			FontSize(12.5).
 			TextColor(tk.Muted1)
 
@@ -626,7 +615,8 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 				bgCol := parseColorOr(preset.BgHex, pal.Panel)
 				surfCol := parseColorOr(preset.SurfaceHex, pal.Surface)
 				accCol := parseColorOr(preset.AccentHex, pal.Accent)
-				renderSettingsThemeCard(c, preset.ID, preset.Name, preset.Appearance, bgCol, surfCol, accCol, isActive, pal, tk, func() {
+				hexPreview := preset.BgHex + " · " + preset.AccentHex
+				renderSettingsThemeCard(c, preset.ID, preset.Name, preset.Tagline, hexPreview, preset.Appearance, bgCol, surfCol, accCol, isActive, pal, tk, func() {
 					ss.CustomThemeOpen = false
 					applyThemePreset(st, preset)
 				})
@@ -638,10 +628,13 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 			if ss.CustomThemeMode == 0 {
 				customModeBadge = "light"
 			}
+			customHexPreview := nonEmpty(strings.TrimSpace(ss.CustomThemeBackground), "#111917") + " · " + nonEmpty(strings.TrimSpace(ss.CustomThemeAccent), "#8b7cf6")
 			renderSettingsThemeCard(
 				c,
 				"custom",
 				"Custom",
+				"Pick your own accent, background, and surface colors.",
+				customHexPreview,
 				customModeBadge,
 				parseColorOr(ss.CustomThemeBackground, pal.Canvas),
 				parseColorOr(ss.CustomThemeSurface, pal.Surface),
@@ -945,7 +938,7 @@ func (p *Pages) renderSettingsAppearance(c *ui.Context, st *state.AppState, q st
 
 func renderSettingsThemeCard(
 	c *ui.Context,
-	id, name, appearance string,
+	id, name, tagline, hexPreview, appearance string,
 	bgCol, surfCol, accCol ui.Color,
 	isActive bool,
 	pal theme.Palette,
@@ -954,8 +947,8 @@ func renderSettingsThemeCard(
 ) {
 	card := ui.ButtonBase(c.Key("set-theme-"+id)).
 		Column().
-		Width(168).
-		Padding(10).
+		Width(236).
+		Padding(12).
 		Gap(8).
 		Radius(novaRadiusCard).
 		Background(pal.Panel).
@@ -974,7 +967,7 @@ func renderSettingsThemeCard(
 		// Miniature coordinated canvas + surface + accent preview
 		ui.Row(c).
 			FillWidth().
-			Height(42).
+			Height(48).
 			Padding(7).
 			Radius(novaRadiusControl).
 			Background(bgCol).
@@ -982,23 +975,39 @@ func renderSettingsThemeCard(
 			AlignItems(ui.Center).
 			Justify(ui.SpaceBetween).
 			Children(func() {
-				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Size(18, 18).Radius(4).Background(accCol)
-					ui.Box(c).Size(18, 18).Radius(4).Background(surfCol).Border(0.5, tk.Border2)
-					ui.Box(c).Size(18, 18).Radius(4).Background(bgCol).Border(0.5, tk.Border2)
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Size(20, 20).Radius(4).Background(accCol)
+					ui.Box(c).Size(20, 20).Radius(4).Background(surfCol).Border(0.5, tk.Border2)
+					ui.Box(c).Size(20, 20).Radius(4).Background(bgCol).Border(0.5, tk.Border2)
 				})
 				theme.Badge(c, appearance, accCol, accCol.Alpha(0.18))
 			})
 
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(4).Children(func() {
-			lblColor := pal.Text
+		ui.Column(c).FillWidth().Gap(2).Children(func() {
 			lblWeight := 500
 			if isActive {
 				lblWeight = 600
 			}
-			ui.Text(c, name).FontSize(12).FontWeight(lblWeight).TextColor(lblColor).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			ui.Text(c, name).FontSize(13).FontWeight(lblWeight).TextColor(pal.Text).SingleLine()
+			if tagline != "" {
+				ui.Text(c, tagline).FontSize(11).TextColor(tk.Muted1).MaxLines(2)
+			}
+		})
+
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
+			ui.Text(c, hexPreview).FontSize(10.5).Font("monospace").TextColor(tk.Muted2).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 			if isActive {
-				theme.Icon(c, "checkmark", 12, pal.Accent)
+				ui.Row(c).
+					AlignItems(ui.Center).
+					Gap(4).
+					Padding(2, 6).
+					Radius(novaRadiusControl).
+					Background(pal.SuccessSoft).
+					Shrink(0).
+					Children(func() {
+						theme.Icon(c, "checkmark", 10, tk.Success)
+						ui.Text(c, "Active").FontSize(10.5).FontWeight(500).TextColor(tk.Success).SingleLine()
+					})
 			}
 		})
 	})
@@ -2247,101 +2256,31 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 	})
 }
 
-// --- 8. MCP Servers ---
+// --- 8. Moved sections redirect (Skills & MCP Servers now live in Drive) ---
 
-func (p *Pages) renderSettingsMCP(c *ui.Context, st *state.AppState, q string) {
+func renderSettingsMovedToDriveCard(c *ui.Context, st *state.AppState, section string) {
 	pal := theme.Current(c)
-	ss := &p.Settings
-
-	cardBox(c, "mcp-add-card").Children(func() {
-		ui.Text(c, "Add Local MCP Server").FontSize(13.5).Bold().TextColor(pal.Text)
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key("mcp-d-name"), &ss.MCPDraftName).Width(180).Placeholder("Server name")
-			ui.Segmented(c.Key("mcp-d-trans"), &ss.MCPDraftTransport, "stdio", "HTTP", "SSE").Label("MCP Transport")
+	tk := novaStyle(pal)
+	targetSection := "skills"
+	ctaLabel := "Open Skills in Drive"
+	if section == "mcp" {
+		targetSection = "mcp"
+		ctaLabel = "Open MCP Servers in Drive"
+	}
+	cardBox(c, "set-moved-drive-"+targetSection).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			theme.Icon(c, "externaldrive", 16, tk.PrimaryInk)
+			ui.Text(c, "Skills & MCP Servers moved to Drive").FontSize(14).FontWeight(600).TextColor(pal.Text)
 		})
-		if ss.MCPDraftTransport == 0 {
-			ui.Row(c).FillWidth().Gap(8).Children(func() {
-				ui.TextInput(c.Key("mcp-d-cmd"), &ss.MCPDraftCommand).Width(160).Placeholder("npx")
-				ui.TextInput(c.Key("mcp-d-args"), &ss.MCPDraftArgs).Grow(1).Placeholder("-y @modelcontextprotocol/server-filesystem .")
-			})
-		} else {
-			ui.TextInput(c.Key("mcp-d-url"), &ss.MCPDraftURL).FillWidth().Placeholder("http://127.0.0.1:8080/mcp")
-		}
-		ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-			primaryActionButton(c, "mcp-add-btn", "plus", "Add MCP Server", func() {
-				name := strings.TrimSpace(ss.MCPDraftName)
-				if name == "" {
-					return
-				}
-				transports := []protocol.MCPTransport{protocol.MCPTransportStdio, protocol.MCPTransportHTTP, protocol.MCPTransportSSE}
-				req := protocol.MCPServer{
-					Name:      name,
-					Scope:     "global",
-					Transport: transports[ss.MCPDraftTransport],
-					Command:   strings.TrimSpace(ss.MCPDraftCommand),
-					Args:      strings.Fields(ss.MCPDraftArgs),
-					URL:       strings.TrimSpace(ss.MCPDraftURL),
-					Enabled:   true,
-					Status:    "disconnected",
-				}
-				var saved protocol.MCPServer
-				runRPC(st, func(ctx context.Context) error {
-					return st.Backend.Call(ctx, protocol.MethodMCPUpsert, req, &saved)
-				}, func(err error) {
-					if err != nil {
-						st.PushToast(state.ToastError, "Save MCP server failed", err.Error())
-						return
-					}
-					if saved.ID == "" {
-						st.PushToast(state.ToastError, "Save MCP server failed", "daemon returned empty MCP server ID")
-						return
-					}
-					upsertMCPServerCache(st, saved)
-					ss.MCPDraftName = ""
-					ss.MCPDraftCommand = ""
-					ss.MCPDraftArgs = ""
-					ss.MCPDraftURL = ""
-					st.PushToast(state.ToastSuccess, "MCP server saved", saved.Name)
-				})
+		ui.Text(c, "Memory, Skills, and MCP Servers now live alongside your Drive volumes so everything that syncs stays in one place.").
+			FontSize(12.5).
+			TextColor(tk.Muted1)
+		ui.Row(c).FillWidth().Justify(ui.Start).Children(func() {
+			primaryActionButton(c, "set-moved-drive-btn-"+targetSection, "externaldrive", ctaLabel, func() {
+				st.Navigate(state.Route{Kind: state.RouteDrive, Section: targetSection})
 			})
 		})
 	})
-
-	for i := range st.MCPServers {
-		srv := &st.MCPServers[i]
-		sid := srv.ID
-		cardBox(c, "set-mcp-"+sid).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.Text(c, srv.Name).FontSize(13).Bold().TextColor(pal.Text)
-					theme.Badge(c, string(srv.Transport), pal.Info, pal.InfoSoft)
-					fg, bg := mcpStatusColors(pal, srv.Status)
-					theme.Badge(c, nonEmpty(srv.Status, "disconnected"), fg, bg)
-				})
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					subtleActionButton(c, "set-mcp-probe-"+sid, "bolt", "Test / Probe", false, func() {
-						probeMCPServer(st, sid)
-					})
-					subtleActionButton(c, "set-mcp-del-"+sid, "trash", "Delete", true, func() {
-						st.MCPServers = slices.DeleteFunc(st.MCPServers, func(x protocol.MCPServer) bool { return x.ID == sid })
-						runRPC(st, func(ctx context.Context) error {
-							return st.Backend.Call(ctx, protocol.MethodMCPDelete, protocol.IDParams{ID: sid}, nil)
-						}, nil)
-					})
-				})
-			})
-			if srv.LastError != "" {
-				ui.Text(c, srv.LastError).FontSize(11.5).TextColor(pal.Danger)
-			}
-			if len(srv.Tools) > 0 {
-				ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
-					for _, tool := range srv.Tools {
-						theme.Badge(c, tool.Name, pal.TextSecondary, pal.Panel)
-					}
-				})
-			}
-		})
-	}
 }
 
 // --- 9. Machines & Sandboxes (implemented in settings_machines.go) ---
@@ -2632,38 +2571,6 @@ func (p *Pages) renderSettingsInstructions(c *ui.Context, st *state.AppState, q 
 			Height(120).
 			Placeholder("Crew worker prompt...").
 			Label("Crew prompt")
-	})
-}
-
-func (p *Pages) renderSettingsSkills(c *ui.Context, st *state.AppState, q string) {
-	pal := theme.Current(c)
-	cardBox(c, "set-skills-card").Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			ui.Textf(c, "Discovered Local Skills (%d)", len(st.Skills)).FontSize(13).Bold().TextColor(pal.Text)
-			subtleActionButton(c, "set-skills-explore", "compass", "Open Explore Hub", false, func() {
-				st.Navigate(state.Route{Kind: state.RouteExplore})
-			})
-		})
-		for i := range st.Skills {
-			sk := &st.Skills[i]
-			sid := sk.ID
-			ui.Row(c.Key("set-sk-"+sid)).FillWidth().Padding(8, 10).Radius(7).Background(pal.Panel).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				ui.Column(c).Gap(2).Children(func() {
-					ui.Text(c, sk.Name).FontSize(12.5).Bold().TextColor(pal.Text)
-					ui.Text(c, nonEmpty(sk.Description, sk.SourcePath)).FontSize(11.5).TextColor(pal.TextMuted)
-				})
-				renderCheckToggle(c, "set-sk-en-"+sid, sk.Enabled, func() {
-					sk.Enabled = !sk.Enabled
-					en := sk.Enabled
-					runRPC(st, func(ctx context.Context) error {
-						return st.Backend.Call(ctx, protocol.MethodSkillToggle, protocol.SkillToggleParams{
-							ID:      sid,
-							Enabled: en,
-						}, nil)
-					}, nil)
-				})
-			})
-		}
 	})
 }
 

@@ -2296,3 +2296,59 @@ func TestSidebarDeleteCaptainPrunesLinkedSandbox(t *testing.T) {
 		t.Fatalf("expected 'Captain and linked sandbox deleted' toast, got %+v", st.Toasts)
 	}
 }
+
+func TestSettingsCatalogAndCommandPaletteDriveConsolidation(t *testing.T) {
+	// 1. SettingsCatalog excludes skills and mcp and keeps appearance with rich theme keywords.
+	foundAppearance := false
+	for _, sec := range shell.SettingsCatalog() {
+		if sec.Slug == "skills" || sec.Slug == "mcp" {
+			t.Fatalf("SettingsCatalog must exclude %q section", sec.Slug)
+		}
+		if sec.Slug == "appearance" {
+			foundAppearance = true
+			allKeywords := ""
+			for _, r := range sec.Rows {
+				allKeywords += " " + strings.ToLower(r.Title+" "+r.Keywords)
+			}
+			for _, kw := range []string{"themes", "presets", "custom", "colors", "palette"} {
+				if !strings.Contains(allKeywords, kw) {
+					t.Fatalf("expected keyword %q in appearance SettingsCatalog rows, got %q", kw, allKeywords)
+				}
+			}
+		}
+	}
+	if !foundAppearance {
+		t.Fatal("expected appearance section in SettingsCatalog")
+	}
+
+	// 2. Command Palette fast navigation jumps directly to Drive Memory/Skills/MCP and Settings Themes.
+	st := seedTestState()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}, 1280, 820)
+
+	cases := []struct {
+		query   string
+		click   string
+		wantKnd state.RouteKind
+		wantSec string
+	}{
+		{"drive memory", "Drive · Memory", state.RouteDrive, "memory"},
+		{"drive skills", "Drive · Skills", state.RouteDrive, "skills"},
+		{"drive mcp", "Drive · MCP Servers", state.RouteDrive, "mcp"},
+		{"themes", "Themes (Settings → Appearance)", state.RouteSettings, "appearance"},
+	}
+	for _, tc := range cases {
+		st.CommandPalette.Open = true
+		st.CommandPalette.Query = tc.query
+		tt.Frame()
+		if err := tt.Click(tc.click); err != nil {
+			t.Fatalf("click Command Palette entry %q (query %q): %v; texts=%q", tc.click, tc.query, err, tt.Texts())
+		}
+		tt.Frame()
+		got := st.ActiveRoute()
+		if got.Kind != tc.wantKnd || got.Section != tc.wantSec {
+			t.Fatalf("Command Palette %q navigated to %+v, want kind=%q section=%q", tc.click, got, tc.wantKnd, tc.wantSec)
+		}
+	}
+}

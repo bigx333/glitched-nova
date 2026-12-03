@@ -346,8 +346,14 @@ func parseNovaURL(rawURL string) (state.Route, bool) {
 			return state.Route{Kind: state.RouteThread, ID: id}, true
 		}
 		return state.Route{}, false
-	case "explore", "skills", "mcp", "themes":
+	case "explore":
 		return state.Route{Kind: state.RouteExplore}, true
+	case "skills":
+		return state.Route{Kind: state.RouteDrive, Section: "skills"}, true
+	case "mcp":
+		return state.Route{Kind: state.RouteDrive, Section: "mcp"}, true
+	case "themes":
+		return state.Route{Kind: state.RouteSettings, Section: "appearance"}, true
 	case "settings":
 		section := id
 		if section == "" {

@@ -63,7 +63,7 @@ type NavPage struct {
 	Visible bool      `json:"visible"`
 }
 
-// DefaultNavPages returns Nova's 8 configurable sidebar navigation pages.
+// DefaultNavPages returns Nova's 6 configurable sidebar navigation pages.
 func DefaultNavPages() []NavPage {
 	return []NavPage{
 		{ID: "new", Route: RouteNew, Label: "New thread", Icon: "square.and.pencil", Visible: true},
@@ -71,9 +71,7 @@ func DefaultNavPages() []NavPage {
 		{ID: "issues", Route: RouteIssues, Label: "Issues", Icon: "circle.inset.filled", Visible: true},
 		{ID: "pulls", Route: RoutePulls, Label: "Pull requests", Icon: "arrow.triangle.pull", Visible: true},
 		{ID: "automations", Route: RouteAutomations, Label: "Automations", Icon: "bolt", Visible: true},
-		{ID: "explore", Route: RouteExplore, Label: "Explore", Icon: "compass", Visible: true},
 		{ID: "drive", Route: RouteDrive, Label: "Drive", Icon: "externaldrive", Visible: true},
-		{ID: "memory", Route: RouteMemory, Label: "Memory", Icon: "brain", Visible: true},
 	}
 }
 

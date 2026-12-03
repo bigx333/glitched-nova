@@ -19,6 +19,11 @@ import (
 )
 
 type drivePageState struct {
+	ActiveTab        string // "files" | "memory" | "skills" | "mcp"
+	LastRouteSection string
+	LastRouteID      string
+	LastRouteSubPath string
+
 	ScopeFilter   protocol.DriveVolumeScope
 	SelectedVolID string
 	SelectedPath  string
@@ -49,6 +54,7 @@ type drivePageState struct {
 
 func newDrivePageState() drivePageState {
 	return drivePageState{
+		ActiveTab:   "files",
 		ScopeFilter: protocol.DriveScopeUser,
 		HistoryOpen: true,
 		Entries:     make(map[string][]protocol.DriveEntry),
@@ -58,6 +64,21 @@ func newDrivePageState() drivePageState {
 		TreeLoading: make(map[string]bool),
 		ReadFetched: make(map[string]bool),
 		ReadLoading: make(map[string]bool),
+	}
+}
+
+func normalizeDriveSection(sec string) string {
+	switch strings.ToLower(strings.TrimSpace(sec)) {
+	case "files":
+		return "files"
+	case "memory":
+		return "memory"
+	case "skills":
+		return "skills"
+	case "mcp":
+		return "mcp"
+	default:
+		return ""
 	}
 }
 
@@ -198,20 +219,99 @@ func writeDriveFile(st *state.AppState, ds *drivePageState, volID, cleanPath, co
 	})
 }
 
-// RenderDrive renders Nova's local versioned Drive volumes with scope switcher,
-// ui.Outline directory tree, inline ui/editor.View & ui/markdown.View, New File,
-// Upload, Delete, and VolumeHistory panel with one-click version restore.
+// RenderDrive renders Nova's unified Drive workspace combining Files (versioned
+// local volumes), Memory (agent memory topics), Skills (installed SKILL.md +
+// skills.sh directory), and MCP Servers (custom local servers + starter templates).
 func (p *Pages) RenderDrive(c *ui.Context, st *state.AppState, route state.Route) ui.Element {
-	pal := theme.Current(c)
 	ds := &p.Drive
 	ensureDriveMaps(ds)
 
-	if route.ID != "" {
-		ds.SelectedVolID = route.ID
+	normSection := normalizeDriveSection(route.Section)
+	if route.ID != "" || route.SubPath != "" {
+		if route.ID != ds.LastRouteID || route.SubPath != ds.LastRouteSubPath {
+			ds.ActiveTab = "files"
+			if route.ID != "" {
+				ds.SelectedVolID = route.ID
+			}
+			if route.SubPath != "" {
+				ds.SelectedPath = route.SubPath
+			}
+			ds.LastRouteID = route.ID
+			ds.LastRouteSubPath = route.SubPath
+			ds.LastRouteSection = normSection
+		}
+	} else {
+		ds.LastRouteID = ""
+		ds.LastRouteSubPath = ""
+		if normSection != ds.LastRouteSection {
+			if normSection == "" {
+				ds.ActiveTab = "files"
+			} else {
+				ds.ActiveTab = normSection
+			}
+			ds.LastRouteSection = normSection
+		}
 	}
-	if route.SubPath != "" {
-		ds.SelectedPath = route.SubPath
+	if ds.ActiveTab == "" {
+		ds.ActiveTab = "files"
 	}
+
+	memCount := countMemory(st.MemoryTopics, "", p.Memory.ShowForgotten)
+
+	root := pageShell(c, "page-drive")
+	root.Children(func() {
+		// Unified top-level 4-tab bar: Files | Memory (N) | Skills (N) | MCP Servers (N)
+		pageToolbar(c, "drive-tabs-bar", func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+				tabButton(c, "drv-tab-files", "externaldrive", "Files", ds.ActiveTab == "files", func() {
+					ds.ActiveTab = "files"
+				})
+				tabButton(c, "drv-tab-memory", "brain", fmt.Sprintf("Memory (%d)", memCount), ds.ActiveTab == "memory", func() {
+					ds.ActiveTab = "memory"
+				})
+				tabButton(c, "drv-tab-skills", "sparkles", fmt.Sprintf("Skills (%d)", len(st.Skills)), ds.ActiveTab == "skills", func() {
+					ds.ActiveTab = "skills"
+				})
+				tabButton(c, "drv-tab-mcp", "bolt", fmt.Sprintf("MCP Servers (%d)", len(st.MCPServers)), ds.ActiveTab == "mcp", func() {
+					ds.ActiveTab = "mcp"
+				})
+			})
+
+			switch ds.ActiveTab {
+			case "skills":
+				ui.TextInput(c.Key("exp-search"), &p.Explore.Search).
+					Bind(&p.Explore.SearchHandle).
+					Placeholder("Search skills...").
+					Width(220).
+					Height(30).
+					Padding(0, 10)
+			case "mcp":
+				ui.TextInput(c.Key("exp-search"), &p.Explore.Search).
+					Bind(&p.Explore.SearchHandle).
+					Placeholder("Search MCP servers & templates...").
+					Width(240).
+					Height(30).
+					Padding(0, 10)
+			}
+		})
+
+		switch ds.ActiveTab {
+		case "memory":
+			p.renderDriveMemoryTab(c, st)
+		case "skills":
+			p.renderExploreSkillsTab(c, st, &p.Explore)
+		case "mcp":
+			renderExploreMCPTab(c, st, &p.Explore)
+		default:
+			p.renderDriveFilesTab(c, st, ds)
+		}
+	})
+
+	return root
+}
+
+func (p *Pages) renderDriveFilesTab(c *ui.Context, st *state.AppState, ds *drivePageState) {
+	pal := theme.Current(c)
 
 	// Filter volumes by active scope (or show all matching)
 	volumes := volumesForScope(st.DriveVolumes, ds.ScopeFilter)
@@ -235,137 +335,132 @@ func (p *Pages) RenderDrive(c *ui.Context, st *state.AppState, route state.Route
 		}
 	}
 
-	root := pageShell(c, "page-drive")
-	root.Children(func() {
-		// Scope switcher toolbar
-		pageToolbar(c, "drive-toolbar", func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-				scopes := []struct {
-					scope protocol.DriveVolumeScope
-					label string
-				}{
-					{protocol.DriveScopeUser, "User"},
-					{protocol.DriveScopeProject, "Project"},
-					{protocol.DriveScopeCaptain, "Captain"},
-					{protocol.DriveScopeAutomation, "Automation"},
-					{protocol.DriveScopeThread, "Thread"},
-				}
-				for _, sc := range scopes {
-					s := sc.scope
-					cnt := len(volumesForScope(st.DriveVolumes, s))
-					filterChip(c, "drv-scope-"+string(s), sc.label, cnt, ds.ScopeFilter == s, func() {
-						ds.ScopeFilter = s
-						ds.SelectedVolID = ""
-						ds.SelectedPath = ""
-					})
-				}
-			})
+	// Scope switcher toolbar
+	pageToolbar(c, "drive-toolbar", func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+			scopes := []struct {
+				scope protocol.DriveVolumeScope
+				label string
+			}{
+				{protocol.DriveScopeUser, "User"},
+				{protocol.DriveScopeProject, "Project"},
+				{protocol.DriveScopeCaptain, "Captain"},
+				{protocol.DriveScopeAutomation, "Automation"},
+				{protocol.DriveScopeThread, "Thread"},
+			}
+			for _, sc := range scopes {
+				s := sc.scope
+				cnt := len(volumesForScope(st.DriveVolumes, s))
+				filterChip(c, "drv-scope-"+string(s), sc.label, cnt, ds.ScopeFilter == s, func() {
+					ds.ScopeFilter = s
+					ds.SelectedVolID = ""
+					ds.SelectedPath = ""
+				})
+			}
+		})
 
-			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-				if activeVol != nil {
-					vid := activeVol.ID
-					subtleActionButton(c, "drv-refresh-btn", "arrow.clockwise", "Refresh", false, func() {
-						fetchDriveVolume(st, ds, vid, true)
-					})
-					subtleActionButton(c, "drv-toggle-hist", "clock", "History", false, func() {
-						ds.HistoryOpen = !ds.HistoryOpen
-					})
-					subtleActionButton(c, "drv-upload-btn", "square.and.arrow.down", "Upload", false, func() {
-						if p.OnBrowseFile != nil {
-							p.OnBrowseFile(func(picked string) {
-								picked = strings.TrimSpace(picked)
-								if picked == "" {
-									return
-								}
-								raw, err := os.ReadFile(picked)
-								if err != nil {
-									st.PushToast(state.ToastError, "Upload failed", err.Error())
-									return
-								}
-								base := path.Base(filepath.ToSlash(picked))
-								if base == "" || base == "." || base == "/" {
-									base = "uploaded.txt"
-								}
-								relPath := "uploads/" + base
-								writeDriveFile(st, ds, vid, relPath, string(raw), "Uploaded "+base, func() {
-									ds.SelectedPath = relPath
-									ds.LoadedPath = ""
-									st.PushToast(state.ToastSuccess, "File uploaded", relPath)
-								})
+		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+			if activeVol != nil {
+				vid := activeVol.ID
+				subtleActionButton(c, "drv-refresh-btn", "arrow.clockwise", "Refresh", false, func() {
+					fetchDriveVolume(st, ds, vid, true)
+				})
+				subtleActionButton(c, "drv-toggle-hist", "clock", "History", false, func() {
+					ds.HistoryOpen = !ds.HistoryOpen
+				})
+				subtleActionButton(c, "drv-upload-btn", "square.and.arrow.down", "Upload", false, func() {
+					if p.OnBrowseFile != nil {
+						p.OnBrowseFile(func(picked string) {
+							picked = strings.TrimSpace(picked)
+							if picked == "" {
+								return
+							}
+							raw, err := os.ReadFile(picked)
+							if err != nil {
+								st.PushToast(state.ToastError, "Upload failed", err.Error())
+								return
+							}
+							base := path.Base(filepath.ToSlash(picked))
+							if base == "" || base == "." || base == "/" {
+								base = "uploaded.txt"
+							}
+							relPath := "uploads/" + base
+							writeDriveFile(st, ds, vid, relPath, string(raw), "Uploaded "+base, func() {
+								ds.SelectedPath = relPath
+								ds.LoadedPath = ""
+								st.PushToast(state.ToastSuccess, "File uploaded", relPath)
 							})
-							return
-						}
-						ds.NewFilePath = "uploads/attachment.txt"
-						ds.NewFileBody = ""
-						ds.NewFileModal = true
-					})
-					primaryActionButton(c, "drv-new-file-btn", "plus", "New File", func() {
-						ds.NewFilePath = "notes/untitled.md"
-						ds.NewFileBody = "# New Drive File\n\n"
-						ds.NewFileModal = true
-					})
-				}
-				subtleActionButton(c, "drv-new-vol-btn", "plus", "New Volume", false, func() {
-					ds.NewVolName = capitalizeWord(string(ds.ScopeFilter)) + " Drive"
-					ds.NewVolModal = true
+						})
+						return
+					}
+					ds.NewFilePath = "uploads/attachment.txt"
+					ds.NewFileBody = ""
+					ds.NewFileModal = true
 				})
+				primaryActionButton(c, "drv-new-file-btn", "plus", "New File", func() {
+					ds.NewFilePath = "notes/untitled.md"
+					ds.NewFileBody = "# New Drive File\n\n"
+					ds.NewFileModal = true
+				})
+			}
+			subtleActionButton(c, "drv-new-vol-btn", "plus", "New Volume", false, func() {
+				ds.NewVolName = capitalizeWord(string(ds.ScopeFilter)) + " Drive"
+				ds.NewVolModal = true
 			})
 		})
+	})
 
-		if activeVol == nil {
-			theme.EmptyState(c, "externaldrive", "No Drive volumes in this scope", "Create a local versioned Drive volume to store shared files, instructions, and snapshots.", func() {
-				primaryActionButton(c, "drv-empty-create", "plus", "Create Volume", func() {
-					ds.NewVolName = capitalizeWord(string(ds.ScopeFilter)) + " Drive"
-					ds.NewVolModal = true
-				})
+	if activeVol == nil {
+		theme.EmptyState(c, "externaldrive", "No Drive volumes in this scope", "Create a local versioned Drive volume to store shared files, instructions, and snapshots.", func() {
+			primaryActionButton(c, "drv-empty-create", "plus", "Create Volume", func() {
+				ds.NewVolName = capitalizeWord(string(ds.ScopeFilter)) + " Drive"
+				ds.NewVolModal = true
 			})
-			if ds.NewVolModal {
-				renderNewDriveVolumeModal(c, st, ds)
-			}
-			return
-		}
-
-		// Lazily fetch real drive.tree & drive.versions for the active volume
-		if !ds.TreeFetched[activeVol.ID] && !ds.TreeLoading[activeVol.ID] {
-			fetchDriveVolume(st, ds, activeVol.ID, false)
-		}
-
-		// Volume selector strip if multiple volumes exist in scope
-		tk := novaStyle(pal)
-		if len(volumes) > 1 {
-			ui.Row(c.Key("drv-vol-strip")).FillWidth().Padding(6, 16).Gap(6).Background(pal.Panel).Shrink(0).Children(func() {
-				for _, v := range volumes {
-					vid := v.ID
-					filterChip(c, "drv-vol-"+vid, v.Name, v.FileCount, ds.SelectedVolID == vid, func() {
-						ds.SelectedVolID = vid
-						ds.SelectedPath = ""
-						fetchDriveVolume(st, ds, vid, false)
-					})
-				}
-			})
-			hairlineH(c, tk)
-		}
-
-		// 3-column layout: Outline Directory Tree | Inline Editor/Viewer | VolumeHistory
-		ui.Row(c.Key("drv-body")).Grow(1).FillWidth().Clip().Children(func() {
-			renderDriveTreeSidebar(c, st, ds, activeVol)
-			hairlineV(c, tk)
-			p.renderDriveEditorPane(c, st, ds, activeVol)
-			if ds.HistoryOpen {
-				hairlineV(c, tk)
-				renderDriveHistoryPanel(c, st, ds, activeVol)
-			}
 		})
-
-		if ds.NewFileModal {
-			renderNewDriveFileModal(c, st, ds, activeVol)
-		}
 		if ds.NewVolModal {
 			renderNewDriveVolumeModal(c, st, ds)
 		}
+		return
+	}
+
+	// Lazily fetch real drive.tree & drive.versions for the active volume
+	if !ds.TreeFetched[activeVol.ID] && !ds.TreeLoading[activeVol.ID] {
+		fetchDriveVolume(st, ds, activeVol.ID, false)
+	}
+
+	// Volume selector strip if multiple volumes exist in scope
+	tk := novaStyle(pal)
+	if len(volumes) > 1 {
+		ui.Row(c.Key("drv-vol-strip")).FillWidth().Padding(6, 16).Gap(6).Background(pal.Panel).Shrink(0).Children(func() {
+			for _, v := range volumes {
+				vid := v.ID
+				filterChip(c, "drv-vol-"+vid, v.Name, v.FileCount, ds.SelectedVolID == vid, func() {
+					ds.SelectedVolID = vid
+					ds.SelectedPath = ""
+					fetchDriveVolume(st, ds, vid, false)
+				})
+			}
+		})
+		hairlineH(c, tk)
+	}
+
+	// 3-column layout: Outline Directory Tree | Inline Editor/Viewer | VolumeHistory
+	ui.Row(c.Key("drv-body")).Grow(1).FillWidth().Clip().Children(func() {
+		renderDriveTreeSidebar(c, st, ds, activeVol)
+		hairlineV(c, tk)
+		p.renderDriveEditorPane(c, st, ds, activeVol)
+		if ds.HistoryOpen {
+			hairlineV(c, tk)
+			renderDriveHistoryPanel(c, st, ds, activeVol)
+		}
 	})
 
-	return root
+	if ds.NewFileModal {
+		renderNewDriveFileModal(c, st, ds, activeVol)
+	}
+	if ds.NewVolModal {
+		renderNewDriveVolumeModal(c, st, ds)
+	}
 }
 
 func renderDriveTreeSidebar(c *ui.Context, st *state.AppState, ds *drivePageState, vol *protocol.DriveVolume) {

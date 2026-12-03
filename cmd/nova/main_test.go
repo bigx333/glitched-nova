@@ -110,6 +110,9 @@ func TestParseNovaURL(t *testing.T) {
 		{"nova://memory", state.RouteMemory, "", "", ""},
 		{"nova://captain/cap-7", state.RouteThread, "cap-7", "", ""},
 		{"nova://explore", state.RouteExplore, "", "", ""},
+		{"nova://skills", state.RouteDrive, "", "skills", ""},
+		{"nova://mcp", state.RouteDrive, "", "mcp", ""},
+		{"nova://themes", state.RouteSettings, "", "appearance", ""},
 		{"nova://settings/usage", state.RouteSettings, "", "usage", ""},
 	}
 	for _, tc := range cases {

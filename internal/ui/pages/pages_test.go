@@ -1108,42 +1108,38 @@ func TestAllPagesLightAndDark(t *testing.T) {
 	st.Navigate(state.Route{Kind: state.RouteAutomationDetail, ID: "auto-1"})
 	renderBothModes(t, tt, st, "Automation Editor+Runs", "Run History")
 
-	// 5. Drive: Scope switcher + ui.Outline tree + Editor/Markdown + VolumeHistory
+	// 5. Unified Drive: Files, Memory, Skills, MCP Servers + legacy RouteMemory & RouteExplore delegation
 	st.Navigate(state.Route{Kind: state.RouteDrive})
 	renderBothModes(t, tt, st, "Drive Editor+History", "Volume History")
 	pg.Drive.PreviewMode = true
 	tt.Frame()
 
-	// 6. Memory: Topic list + Markdown editor + Live preview
 	st.Navigate(state.Route{Kind: state.RouteMemory})
-	renderBothModes(t, tt, st, "Memory Page", "Go & MyGo Coding Style")
+	renderBothModes(t, tt, st, "Legacy RouteMemory -> Drive Memory", "Go & MyGo Coding Style")
 
-	// 7. Explore: Skills, MCP Servers, Themes gallery
 	st.Navigate(state.Route{Kind: state.RouteExplore})
 	pg.Explore.ActiveTab = 0
-	renderBothModes(t, tt, st, "Explore Skills", "mygo-maintenance")
+	renderBothModes(t, tt, st, "Legacy RouteExplore -> Drive Skills", "mygo-maintenance")
 	pg.Explore.ActiveTab = 1
-	renderBothModes(t, tt, st, "Explore MCP", "Starter local MCP templates")
-	pg.Explore.ActiveTab = 2
-	renderBothModes(t, tt, st, "Explore Themes", "Glitched Dark")
+	renderBothModes(t, tt, st, "Legacy RouteExplore -> Drive MCP", "Starter local MCP templates")
 
-	// 9. Settings sections
+	// 9. Settings sections (mcp & skills redirect cleanly to Drive; Themes live in Appearance)
 	settingsCases := []struct {
 		section string
 		want    string
 	}{
 		{"general", "External editor"},
-		{"appearance", "Background"},
+		{"appearance", "Glitched Dark"},
 		{"profile", "Display / Git Name"},
 		{"notifications", "macOS System Permissions"},
 		{"shortcuts", "Toggle Command Palette"},
 		{"models", "Anthropic"},
 		{"projects", "Linked Local Repositories"},
-		{"mcp", "Add Local MCP Server"},
+		{"mcp", "Skills & MCP Servers moved to Drive"},
 		{"devices", "Keep awake while running"},
 		{"import", "Import Local CLI Sessions"},
 		{"instructions", "Global Instructions"},
-		{"skills", "Discovered Local Skills"},
+		{"skills", "Skills & MCP Servers moved to Drive"},
 		{"threads", "Title generation instructions"},
 		{"git", "Branch prefix"},
 		{"issue-states", "Kanban Workflow States"},
@@ -1660,11 +1656,21 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 		t.Fatalf("expected import.run RPC call")
 	}
 
-	// 5. Settings Skills toggle persists via skill.toggle
+	// 5. Stale Settings Skills route redirects to Drive -> Skills, where Disable persists via skill.toggle
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "skills"})
 	tt.Frame()
-	if err := tt.Click("Toggle selection"); err != nil {
-		t.Fatalf("click skill toggle: %v", err)
+	if !tt.HasText("Skills & MCP Servers moved to Drive") {
+		t.Fatalf("expected moved-to-Drive redirect card on Settings/skills; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Open Skills in Drive"); err != nil {
+		t.Fatalf("click Open Skills in Drive: %v", err)
+	}
+	tt.Frame()
+	if got := st.ActiveRoute(); got.Kind != state.RouteDrive || got.Section != "skills" {
+		t.Fatalf("expected navigation to Drive/skills, got %+v", got)
+	}
+	if err := tt.Click("Disable"); err != nil {
+		t.Fatalf("click skill Disable in Drive: %v", err)
 	}
 	if !bk.hasCall(protocol.MethodSkillToggle) {
 		t.Fatalf("expected skill.toggle RPC call")
@@ -2168,22 +2174,27 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 		capturedPal = theme.Current(c)
 	}, 1440, 1000)
 
-	// 1. Navigate to Explore -> Themes and apply Forest Pine (#111917 bg / #18221F surface / #10B981 accent).
-	st.Navigate(state.Route{Kind: state.RouteExplore})
-	pg.Explore.ActiveTab = 2
+	// 1. Navigate to Settings -> Appearance and apply Forest Pine (#111917 bg / #18221F surface / #10B981 accent).
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
 	tt.Frame()
 
 	forest, ok := theme.FindBuiltInPreset("emerald-pine")
 	if !ok {
 		t.Fatal("missing emerald-pine preset")
 	}
-	if !tt.HasText(forest.Name) {
-		t.Fatalf("expected %q in Explore Themes gallery; texts=%q", forest.Name, tt.Texts())
+	if !tt.HasText(forest.Name) || !tt.HasText(forest.Tagline) || !tt.HasText(forest.BgHex+" · "+forest.AccentHex) {
+		t.Fatalf("expected %q with tagline & hex preview in Settings -> Appearance; texts=%q", forest.Name, tt.Texts())
 	}
-	if err := tt.Click("Apply Forest Pine"); err != nil {
-		t.Fatalf("click Apply on Forest Pine: %v", err)
+	if tt.HasText("Explore → Themes") {
+		t.Fatalf("expected no stale 'Explore → Themes' reference in Settings -> Appearance; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Forest Pine"); err != nil {
+		t.Fatalf("click Forest Pine theme card: %v", err)
 	}
 	tt.Frame()
+	if !tt.HasText("Active") {
+		t.Fatalf("expected Active badge on selected Forest Pine theme card; texts=%q", tt.Texts())
+	}
 
 	wantBg := ui.Hex("#111917")
 	wantSurf := ui.Hex("#18221F")
@@ -2937,5 +2948,160 @@ func TestManagedSandboxesLinkedCaptainLifecycleUI(t *testing.T) {
 	}
 	if len(st.Sandboxes) != 1 || st.Sandboxes[0].ID != "sb-linked-1" {
 		t.Fatalf("expected only linked sandbox to remain after deleting standalone-box, got %+v", st.Sandboxes)
+	}
+}
+
+func TestUnifiedDriveTabsLegacyRoutesAndSettingsThemes(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	st.MCPServers[0].Tools = []protocol.MCPTool{
+		{Name: "read_file", Description: "Read a file from disk"},
+	}
+	pg := newTestPages()
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 1280)
+
+	// 1. Drive opens on Files tab and switches cleanly via tab clicks without being overwritten on subsequent frames.
+	st.Navigate(state.Route{Kind: state.RouteDrive})
+	tt.Frame()
+	if !tt.HasText("Files") || !tt.HasText("Memory (1)") || !tt.HasText("Skills (1)") || !tt.HasText("MCP Servers (1)") {
+		t.Fatalf("expected 4 Drive top-level tabs; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Volume History") {
+		t.Fatalf("expected Drive Files UI on initial Files tab; texts=%q", tt.Texts())
+	}
+
+	// Switch to Memory tab via manual click -> stays on Memory across extra frames.
+	if err := tt.Click("Memory (1)"); err != nil {
+		t.Fatalf("click Drive Memory tab: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("Go & MyGo Coding Style") || !tt.HasText("New Topic") {
+		t.Fatalf("expected Memory UI inside Drive Memory tab; texts=%q", tt.Texts())
+	}
+
+	// Memory create, edit, save, forget, show forgotten, restore inside Drive.
+	if err := tt.Click("New Topic"); err != nil {
+		t.Fatalf("click Memory New Topic: %v", err)
+	}
+	tt.Frame()
+	pg.Memory.DraftTitle = "Drive Memory Topic"
+	pg.Memory.DraftBody = "## Synced Notes\n\n- Stored in Drive"
+	tt.Frame()
+	if err := tt.Click("Save"); err != nil {
+		t.Fatalf("click Memory Save: %v", err)
+	}
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodMemorySave) {
+		t.Fatalf("expected memory.save RPC from Drive -> Memory")
+	}
+	if err := tt.Click("Forget"); err != nil {
+		t.Fatalf("click Memory Forget: %v", err)
+	}
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodMemoryForget) {
+		t.Fatalf("expected memory.forget RPC from Drive -> Memory")
+	}
+	if err := tt.Click("Undo / Restore"); err != nil {
+		t.Fatalf("click Memory Undo / Restore: %v", err)
+	}
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodMemoryRestore) {
+		t.Fatalf("expected memory.restore RPC from Drive -> Memory")
+	}
+
+	// Switch to Skills tab via manual click -> shows Skills features.
+	if err := tt.Click("Skills (1)"); err != nil {
+		t.Fatalf("click Drive Skills tab: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("mygo-maintenance") || !tt.HasText("skills.sh Directory") || !tt.HasText("Auto-update skills") {
+		t.Fatalf("expected full Skills UI inside Drive Skills tab; texts=%q", tt.Texts())
+	}
+
+	// Switch to MCP Servers tab via manual click -> unified Add Local MCP Server + configured servers + starter templates, no Manage in Settings.
+	if err := tt.Click("MCP Servers (1)"); err != nil {
+		t.Fatalf("click Drive MCP Servers tab: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	for _, want := range []string{"Add Local MCP Server", "Configured local MCP servers", "read_file", "Probe", "Delete", "Starter local MCP templates", "Filesystem", "GitHub", "Playwright", "PostgreSQL", "Add & Probe"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in unified Drive -> MCP Servers tab; texts=%q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("Manage in Settings") {
+		t.Fatalf("expected 'Manage in Settings' button removed from Drive -> MCP Servers; texts=%q", tt.Texts())
+	}
+
+	// Custom Add Local MCP Server calls mcp.upsert and updates server list.
+	pg.Explore.MCPDraftName = "local-docs"
+	pg.Explore.MCPDraftTransport = 0
+	pg.Explore.MCPDraftCommand = "npx"
+	pg.Explore.MCPDraftArgs = "-y @example/docs-mcp"
+	tt.Frame()
+	if err := tt.Click("Add MCP Server"); err != nil {
+		t.Fatalf("click Add MCP Server: %v", err)
+	}
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodMCPUpsert) {
+		t.Fatalf("expected mcp.upsert call from Drive -> MCP Servers custom card")
+	}
+	if !tt.HasText("local-docs") {
+		t.Fatalf("expected newly added MCP server 'local-docs' listed; texts=%q", tt.Texts())
+	}
+
+	// Delete button removes server and calls mcp.delete.
+	if err := tt.Click("Delete"); err != nil {
+		t.Fatalf("click Delete on MCP server: %v", err)
+	}
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodMCPDelete) {
+		t.Fatalf("expected mcp.delete call from Drive -> MCP Servers")
+	}
+
+	// Deep link with RouteDrive ID/SubPath switches back to Files tab.
+	st.Navigate(state.Route{Kind: state.RouteDrive, ID: "vol-1", SubPath: "README.md"})
+	tt.Frame()
+	if pg.Drive.ActiveTab != "files" || !tt.HasText("Volume History") {
+		t.Fatalf("expected RouteDrive with ID/SubPath to open Files tab, got tab=%q", pg.Drive.ActiveTab)
+	}
+
+	// 2. Legacy routes: RouteMemory -> Drive Memory, RouteExplore -> Drive Skills (never Themes).
+	st.Navigate(state.Route{Kind: state.RouteMemory})
+	tt.Frame()
+	if pg.Drive.ActiveTab != "memory" || !tt.HasText("New Topic") {
+		t.Fatalf("expected legacy RouteMemory to delegate to Drive -> Memory, got tab=%q", pg.Drive.ActiveTab)
+	}
+
+	pg.Explore.ActiveTab = 2 // Old Themes index must NOT render a Themes tab.
+	st.Navigate(state.Route{Kind: state.RouteExplore})
+	tt.Frame()
+	if pg.Drive.ActiveTab != "skills" || !tt.HasText("mygo-maintenance") {
+		t.Fatalf("expected legacy RouteExplore (even ActiveTab=2) to delegate to Drive -> Skills, got tab=%q", pg.Drive.ActiveTab)
+	}
+	if tt.HasText("Color theme gallery") {
+		t.Fatalf("expected Explore Themes gallery completely removed; texts=%q", tt.Texts())
+	}
+
+	// 3. Stale Settings -> mcp redirects cleanly to Drive -> MCP Servers.
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "mcp"})
+	tt.Frame()
+	if !tt.HasText("Skills & MCP Servers moved to Drive") {
+		t.Fatalf("expected redirect card for stale Settings/mcp; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Open MCP Servers in Drive"); err != nil {
+		t.Fatalf("click Open MCP Servers in Drive: %v", err)
+	}
+	tt.Frame()
+	if got := st.ActiveRoute(); got.Kind != state.RouteDrive || got.Section != "mcp" {
+		t.Fatalf("expected redirect to Drive/mcp, got %+v", got)
+	}
+	if pg.Drive.ActiveTab != "mcp" || !tt.HasText("Add Local MCP Server") {
+		t.Fatalf("expected Drive MCP Servers tab active after redirect, got tab=%q", pg.Drive.ActiveTab)
 	}
 }

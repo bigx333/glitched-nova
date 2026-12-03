@@ -2193,3 +2193,56 @@ func TestDockerLocalSandboxHelpersAndCaptainBootstrapDetection(t *testing.T) {
 		t.Fatal("expected IsCaptainBootstrapMessage == false for regular user message")
 	}
 }
+
+func TestDefaultNavPagesAndDriveSectionRoutes(t *testing.T) {
+	pages := state.DefaultNavPages()
+	if len(pages) != 6 {
+		t.Fatalf("expected 6 DefaultNavPages, got %d (%+v)", len(pages), pages)
+	}
+	foundDrive := false
+	for _, pg := range pages {
+		if pg.ID == "explore" || pg.Route == state.RouteExplore {
+			t.Fatalf("DefaultNavPages must exclude explore, got %+v", pages)
+		}
+		if pg.ID == "memory" || pg.Route == state.RouteMemory {
+			t.Fatalf("DefaultNavPages must exclude memory, got %+v", pages)
+		}
+		if pg.ID == "drive" && pg.Route == state.RouteDrive {
+			foundDrive = true
+		}
+	}
+	if !foundDrive {
+		t.Fatalf("expected drive in DefaultNavPages, got %+v", pages)
+	}
+
+	titleCases := []struct {
+		section string
+		want    string
+	}{
+		{"", "Drive"},
+		{"files", "Drive"},
+		{"memory", "Drive · Memory"},
+		{"skills", "Drive · Skills"},
+		{"mcp", "Drive · MCP Servers"},
+	}
+	for _, tc := range titleCases {
+		r := state.Route{Kind: state.RouteDrive, Section: tc.section}
+		if got := r.DefaultTitle(); got != tc.want {
+			t.Fatalf("RouteDrive{Section:%q}.DefaultTitle() = %q, want %q", tc.section, got, tc.want)
+		}
+	}
+
+	st := state.NewAppState(nil)
+	st.Navigate(state.Route{Kind: state.RouteDrive, Section: "files"})
+	st.Navigate(state.Route{Kind: state.RouteDrive, Section: "memory"})
+	st.Navigate(state.Route{Kind: state.RouteDrive, Section: "skills"})
+	if got := st.ActiveTab().Title; got != "Drive · Skills" {
+		t.Fatalf("expected active tab title 'Drive · Skills', got %q", got)
+	}
+	if !st.Back() || st.ActiveRoute().Section != "memory" {
+		t.Fatalf("expected Back() to restore Drive/memory, got %+v", st.ActiveRoute())
+	}
+	if !st.Back() || st.ActiveRoute().Section != "files" {
+		t.Fatalf("expected Back() to restore Drive/files, got %+v", st.ActiveRoute())
+	}
+}

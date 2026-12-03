@@ -518,7 +518,7 @@ func renderRouteContent(c *ui.Context, st *state.AppState, route state.Route, ro
 		if routes.RenderExplore != nil {
 			return routes.RenderExplore(c, st)
 		}
-		return defaultRoutePlaceholder(c, st, "compass", "Explore", "Install local skills, MCP servers, and color themes.")
+		return defaultRoutePlaceholder(c, st, "externaldrive", "Drive · Skills", "Manage local skills and MCP servers in Drive.")
 
 	case state.RouteSettings:
 		section := route.Section
