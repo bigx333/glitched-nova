@@ -23,6 +23,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -42,11 +43,6 @@ type readerAttachmentUploader interface {
 	UploadAttachment(ctx context.Context, threadID, filename, mimeType string, body io.Reader) (*protocol.Attachment, error)
 }
 
-// OnPickAttachmentFile is an optional native file-picker hook wired by the
-// desktop host or tests. When set, clicking "Browse..." in the attachment bar
-// invokes it and attaches the chosen file path.
-var OnPickAttachmentFile func(cb func(path string))
-
 // composerAttachment is a file or media item staged in the composer before sending.
 type composerAttachment struct {
 	ID       string
@@ -54,6 +50,7 @@ type composerAttachment struct {
 	Path     string
 	MimeType string
 	Size     int64
+	Thumb    *ui.Bitmap // preview of an image attachment; nil shows a chip
 }
 
 // composerEnvDraft holds a pending environment variable added via the composer + menu.
@@ -940,6 +937,14 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 		if card.FocusWithin() || cs.InputHandle.Focused(c) {
 			card.Shadow(0, 0, 0, 3, p.Accent.Alpha(0.22))
 		}
+		if !opts.Disabled {
+			if dropped := card.DroppedFiles(); len(dropped) > 0 {
+				attachLocalFiles(st, cs, opts.ThreadID, dropped)
+			}
+			if card.FileDragOver() {
+				card.Shadow(0, 0, 0, 3, p.Accent.Alpha(0.5))
+			}
+		}
 
 		if !isCaptain {
 			fxMode := cs.AccessChangedMode
@@ -955,8 +960,11 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 			Children(func() {
 				theme.WorkingGlow(c, card, opts.IsRunning, composerRadius, p.Accent)
 
+				renderAttachmentThumbs(c, cs, opts.KeyPrefix, tk)
+
 				// Staged attachments / metadata chip strip
-				if len(cs.Attachments) > 0 || len(cs.EnvVars) > 0 || cs.FolderID != "" || len(cs.TagIDs) > 0 {
+				hasChipAttachments := slices.ContainsFunc(cs.Attachments, func(a composerAttachment) bool { return a.Thumb == nil })
+				if hasChipAttachments || len(cs.EnvVars) > 0 || cs.FolderID != "" || len(cs.TagIDs) > 0 {
 					ui.Row(c.Key(opts.KeyPrefix+"-chips")).
 						FillWidth().
 						Padding(12, 14, 0, 14).
@@ -964,9 +972,11 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 						Gap(6).
 						AlignItems(ui.Center).
 						Children(func() {
-							for i, att := range cs.Attachments {
+							for _, att := range cs.Attachments {
+								if att.Thumb != nil {
+									continue
+								}
 								a := att
-								idx := i
 								ui.Row(c.Key(opts.KeyPrefix+"-att-"+a.ID)).
 									AlignItems(ui.Center).
 									Gap(5).
@@ -986,9 +996,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 											rm.Background(tk.SecondaryHover)
 										}
 										rm.OnClick(func() {
-											if idx >= 0 && idx < len(cs.Attachments) {
-												cs.Attachments = slices.Delete(cs.Attachments, idx, idx+1)
-											}
+											cs.Attachments = slices.DeleteFunc(cs.Attachments, func(x composerAttachment) bool { return x.ID == a.ID })
 										})
 										rm.Children(func() {
 											theme.Icon(c, "xmark", 9, tk.Muted2)
@@ -1061,6 +1069,11 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 				if ta.Changed() && st != nil {
 					st.WakeWind()
 				}
+				svc := c.Services()
+				ta.OnPaste(func(text string) bool {
+					clip := svc.ReadClipboardData(transfer.FileList, transfer.PNG)
+					return pasteComposerImages(st, cs, opts.ThreadID, clip, text)
+				})
 
 				cmdEnterMode := st != nil && st.Preferences.SubmitBehavior == "cmd_enter"
 				ta.OnTextKey(func(k ui.TextKey) bool {
@@ -1151,20 +1164,28 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 								renderContextMeter(c, st, cs, opts.ThreadID, opts.OnCompact)
 							}
 
+							attachTip := "Attach files"
+							if reason := composerImagesUnsupported(st, cs, opts.ThreadID); reason != "" {
+								attachTip = "Attach files (images disabled: " + reason + ")"
+							}
 							attachBtn := theme.GhostButton(c, opts.KeyPrefix+"-attach-btn", p, cs.ShowAttachBar).
 								Size(28, 28).
 								Padding(0).
 								Center().
 								Shrink(0).
-								Tooltip("Attach files").
+								Tooltip(attachTip).
 								Label("Attach files")
 							attachColor := p.TextMuted
 							if cs.ShowAttachBar || attachBtn.Hovered() {
 								attachColor = p.Text
 							}
 							attachBtn.OnClick(func() {
-								cs.ShowAttachBar = !cs.ShowAttachBar
 								cs.ShowEnvPanel = false
+								if OnPickAttachmentFiles != nil {
+									pickComposerAttachments(st, cs, opts.ThreadID)
+									return
+								}
+								cs.ShowAttachBar = !cs.ShowAttachBar
 							})
 							attachBtn.Children(func() {
 								paperclipIcon(c, 14, attachColor)
@@ -1722,6 +1743,15 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 		}
 		return
 	}
+	if isImageMIME(mimeType) {
+		if reason := composerImagesUnsupported(st, cs, threadID); reason != "" {
+			if st != nil {
+				st.PushToast(state.ToastWarning, "Image not attached", reason)
+			}
+			return
+		}
+	}
+	thumb := attachmentThumbnail(mimeType, data)
 
 	var backend state.Backend
 	if st != nil {
@@ -1770,6 +1800,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 				Path:     fullPath,
 				MimeType: mt,
 				Size:     sz,
+				Thumb:    thumb,
 			})
 			cs.AttachPathText = ""
 			cs.ShowAttachBar = false
@@ -1817,6 +1848,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 				Path:     fullPath,
 				MimeType: mt,
 				Size:     sz,
+				Thumb:    thumb,
 			})
 			cs.AttachPathText = ""
 			cs.ShowAttachBar = false
@@ -1831,6 +1863,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 		Path:     fullPath,
 		MimeType: mimeType,
 		Size:     int64(len(data)),
+		Thumb:    thumb,
 	})
 	cs.AttachPathText = ""
 	cs.ShowAttachBar = false
@@ -1861,32 +1894,6 @@ func renderAttachBar(c *ui.Context, st *state.AppState, cs *composerState, opts 
 				Placeholder("Enter file path to attach (e.g. internal/app/main.go)").
 				FontSize(12)
 			inp.OnSubmit(submitAttach)
-
-			if OnPickAttachmentFile != nil {
-				browseBtn := ui.Button(c.Key(keyPrefix+"-attach-browse"), "Browse...").
-					Height(28).
-					Radius(novaRadiusControl).
-					FontSize(12).
-					Disabled(cs.UploadingAttachment)
-				browseBtn.OnClick(func() {
-					picker := OnPickAttachmentFile
-					if picker == nil {
-						return
-					}
-					picker(func(chosen string) {
-						if strings.TrimSpace(chosen) == "" {
-							return
-						}
-						if st != nil {
-							st.Dispatch(func() {
-								attachLocalFile(st, cs, opts.ThreadID, chosen)
-							})
-						} else {
-							attachLocalFile(nil, cs, opts.ThreadID, chosen)
-						}
-					})
-				})
-			}
 
 			addLbl := "Attach"
 			if cs.UploadingAttachment {

@@ -1,0 +1,196 @@
+package thread
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/egoist/mygo/transfer"
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+// OnPickAttachmentFiles is an optional native file-picker hook wired by the
+// desktop host or tests. When set, the composer paperclip invokes it instead
+// of showing the path field; cb runs on the UI thread with the chosen paths.
+var OnPickAttachmentFiles func(cb func(paths []string))
+
+const (
+	attachmentThumbSize    = 56  // DIPs
+	attachmentThumbMaxSide = 256 // decoded pixels
+)
+
+func isImageMIME(mimeType string) bool {
+	return strings.HasPrefix(mimeType, "image/")
+}
+
+// attachmentThumbnail decodes a small preview of image data, or nil for
+// non-images and formats MyGo cannot decode (those keep the file chip).
+func attachmentThumbnail(mimeType string, data []byte) *ui.Bitmap {
+	if !isImageMIME(mimeType) {
+		return nil
+	}
+	b, err := ui.DecodeBitmapScaled(data, attachmentThumbMaxSide)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// composerImagesUnsupported returns why the composer's provider cannot take
+// images, or "" when it can or is not known yet.
+func composerImagesUnsupported(st *state.AppState, cs *composerState, threadID string) string {
+	if st == nil || cs == nil {
+		return ""
+	}
+	providerID := cs.ProviderID
+	if providerID == "" && threadID != "" {
+		if th, ok := st.FindThread(threadID); ok && th != nil {
+			providerID = th.ProviderID
+		}
+	}
+	if providerID == "" {
+		return ""
+	}
+	hostID := activeHostForComposer(st, cs, threadID)
+	provs := st.ProvidersForHost(hostID)
+	if len(provs) == 0 && st.IsRemoteHost(hostID) {
+		provs = st.ProvidersForHost("")
+	}
+	for _, pr := range provs {
+		if pr.ID != providerID {
+			continue
+		}
+		if pr.Capabilities.Images {
+			return ""
+		}
+		name := pr.Name
+		if name == "" {
+			name = pr.ID
+		}
+		return fmt.Sprintf("%s doesn't support image attachments", name)
+	}
+	return ""
+}
+
+func attachLocalFiles(st *state.AppState, cs *composerState, threadID string, paths []string) {
+	for _, p := range paths {
+		attachLocalFile(st, cs, threadID, p)
+	}
+}
+
+func pickComposerAttachments(st *state.AppState, cs *composerState, threadID string) {
+	if picker := OnPickAttachmentFiles; picker != nil {
+		picker(func(paths []string) {
+			attachLocalFiles(st, cs, threadID, paths)
+		})
+	}
+}
+
+// pasteComposerImages attaches the images on the clipboard: image files
+// copied in Finder, or image data when no text is pasted alongside it (so
+// spreadsheet cells, which carry both, still paste as text). It reports
+// whether it took the paste.
+func pasteComposerImages(st *state.AppState, cs *composerState, threadID string, clip transfer.Data, text string) bool {
+	if files, err := clip.Files(); err == nil {
+		var images []string
+		for _, f := range files {
+			if isImageMIME(detectAttachmentMIME(f, nil)) {
+				images = append(images, f)
+			}
+		}
+		if len(images) > 0 {
+			attachLocalFiles(st, cs, threadID, images)
+			return true
+		}
+	}
+	if strings.TrimSpace(text) != "" {
+		return false
+	}
+	png, err := clip.Read(transfer.PNG)
+	if err != nil || len(png) == 0 {
+		return false
+	}
+	path, err := savePastedImage(png)
+	if err != nil {
+		if st != nil {
+			st.PushToast(state.ToastError, "Paste failed", err.Error())
+		}
+		return true
+	}
+	attachLocalFile(st, cs, threadID, path)
+	return true
+}
+
+func savePastedImage(png []byte) (string, error) {
+	dir := filepath.Join(os.TempDir(), "glitched-nova-pastes")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(dir, "pasted-image-*.png")
+	if err != nil {
+		return "", err
+	}
+	if _, err := f.Write(png); err != nil {
+		f.Close()
+		return "", err
+	}
+	return f.Name(), f.Close()
+}
+
+// renderAttachmentThumbs shows image attachments as previews, each with a
+// remove button; other attachments stay chips.
+func renderAttachmentThumbs(c *ui.Context, cs *composerState, keyPrefix string, tk novaTokens) {
+	if !slices.ContainsFunc(cs.Attachments, func(a composerAttachment) bool { return a.Thumb != nil }) {
+		return
+	}
+	ui.Row(c.Key(keyPrefix+"-thumbs")).
+		FillWidth().
+		Padding(12, 14, 0, 14).
+		Wrap().
+		Gap(8).
+		Children(func() {
+			for _, att := range cs.Attachments {
+				if att.Thumb == nil {
+					continue
+				}
+				a := att
+				ui.Box(c.Key(keyPrefix+"-thumb-"+a.ID)).
+					Size(attachmentThumbSize, attachmentThumbSize).
+					Shrink(0).
+					Radius(8).
+					Clip().
+					Background(tk.Secondary).
+					Border(0.5, tk.Border1).
+					Tooltip(a.Filename).
+					Children(func() {
+						ui.Image(c, a.Thumb).
+							Fit(ui.Cover).
+							Size(attachmentThumbSize, attachmentThumbSize).
+							Label("Preview of " + a.Filename)
+						rm := ui.ButtonBase(c.Key(keyPrefix+"-rmatt-"+a.ID)).
+							Absolute().
+							Top(3).
+							Right(3).
+							Size(18, 18).
+							Center().
+							Radius(9).
+							Background(ui.RGBA(0, 0, 0, 0.6)).
+							Label("Remove " + a.Filename)
+						if rm.Hovered() {
+							rm.Background(ui.RGBA(0, 0, 0, 0.8))
+						}
+						rm.OnClick(func() {
+							cs.Attachments = slices.DeleteFunc(cs.Attachments, func(x composerAttachment) bool { return x.ID == a.ID })
+						})
+						rm.Children(func() {
+							theme.Icon(c, "xmark", 9, ui.RGB(255, 255, 255))
+						})
+					})
+			}
+		})
+}
