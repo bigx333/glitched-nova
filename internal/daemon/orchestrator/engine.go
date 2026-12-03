@@ -828,7 +828,7 @@ func (e *Engine) SendMessage(ctx context.Context, commandID string, p protocol.M
 		case "steer":
 			return e.steerLocked(ctx, commandID, thread, p)
 		case "interrupt":
-			e.stopActiveSessionLocked(ctx, thread.ID, false)
+			e.interruptAndAwaitSettleLocked(ctx, thread.ID)
 			// Fall through to start a fresh turn.
 		default: // "auto"
 			// Steer if the active adapter declares SteerInFlight; else queue cleanly.
@@ -3679,6 +3679,50 @@ func (e *Engine) stopActiveSessionLocked(ctx context.Context, threadID string, t
 	}
 	if as.session != nil {
 		_ = as.session.StopTurn(ctx)
+	}
+}
+
+// interruptSettleTimeout bounds how long an interrupt-and-resend waits for the
+// provider to end the interrupted turn before tearing the session down.
+const interruptSettleTimeout = 15 * time.Second
+
+// interruptAndAwaitSettleLocked stops the in-flight turn and waits until it has
+// settled before returning. Starting the next turn earlier lets the provider's
+// late terminal event for the old turn (e.g. Claude's error_during_execution
+// result) settle the new run instead, leaving the old run stuck "running" and
+// the new one failed. If the provider never ends the turn, the session is torn
+// down so the next turn starts on a fresh one.
+func (e *Engine) interruptAndAwaitSettleLocked(ctx context.Context, threadID string) {
+	e.sessionsMu.Lock()
+	as := e.sessions[threadID]
+	e.sessionsMu.Unlock()
+
+	e.stopActiveSessionLocked(ctx, threadID, false)
+	if as == nil {
+		return
+	}
+
+	turnSettled := func() bool {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		return as.activeRunID == "" || as.closed
+	}
+	deadline := time.NewTimer(interruptSettleTimeout)
+	defer deadline.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for !turnSettled() {
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			return
+		case <-as.pumpDone:
+			return
+		case <-deadline.C:
+			e.stopActiveSessionLocked(ctx, threadID, true)
+			<-as.pumpDone
+			return
+		}
 	}
 }
 
