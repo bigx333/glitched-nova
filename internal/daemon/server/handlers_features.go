@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/runtime/workspace"
 	"glitched-nova/internal/daemon/skills"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -266,13 +268,31 @@ func (s *Server) handleAutomationRPC(ctx context.Context, req protocol.Request) 
 		if err != nil {
 			return nil, err
 		}
-		if p.CronExpr != nil && strings.TrimSpace(*p.CronExpr) != "" {
-			tz := ""
+		// Validate the cron/timezone pair the automation will end up with, so a
+		// timezone-only (or cron-only) edit can't save a schedule the scheduler
+		// silently refuses to register.
+		if p.CronExpr != nil || p.Timezone != nil {
+			cur, err := s.store.GetAutomation(ctx, p.ID)
+			if err != nil {
+				return nil, err
+			}
+			cronExpr, tz := cur.CronExpr, cur.Timezone
+			if p.CronExpr != nil {
+				cronExpr = *p.CronExpr
+			}
 			if p.Timezone != nil {
 				tz = *p.Timezone
 			}
-			if _, err := orchestrator.ValidateCronExpr(*p.CronExpr, tz); err != nil {
-				return nil, err
+			if strings.TrimSpace(cronExpr) != "" {
+				if _, err := orchestrator.ValidateCronExpr(cronExpr, tz); err != nil {
+					return nil, err
+				}
+			} else if tz = strings.TrimSpace(tz); tz != "" {
+				// No schedule yet: still reject a bad timezone now rather than
+				// when a cron expression is added later.
+				if _, err := time.LoadLocation(tz); err != nil {
+					return nil, fmt.Errorf("%w: invalid timezone %q: %v", store.ErrInvalidInput, tz, err)
+				}
 			}
 		}
 		auto, err := s.store.UpdateAutomation(ctx, p)

@@ -332,6 +332,7 @@ var agentAllowedMethods = map[string]bool{
 	MethodPRComment:         true,
 	MethodAutomationList:    true,
 	MethodAutomationCreate:  true,
+	MethodAutomationUpdate:  true,
 	MethodAutomationTrigger: true,
 	MethodSearchFiles:       true,
 	MethodSearchContent:     true,

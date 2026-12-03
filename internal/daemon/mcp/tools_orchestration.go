@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -368,6 +369,27 @@ func (s *Server) registerOrchestrationTools() {
 			"effort":      strSchema("Optional reasoning effort override."),
 		}, "name", "prompt"),
 		s.handleAutomationCreate,
+	)
+
+	s.registerTool(
+		"automation_update",
+		"Edit an existing Nova automation by ID. Only the fields you pass change; omitted fields keep their current values. Set enabled=false to pause it.",
+		objSchema(map[string]any{
+			"id":          strSchema("Automation ID to update."),
+			"name":        strSchema("New display name."),
+			"description": strSchema("New short description."),
+			"prompt":      strSchema("New task prompt executed when the automation runs."),
+			"cron_expr":   strSchema("New 5-field cron schedule (e.g. '0 9 * * 1'). Empty string clears the schedule (manual only)."),
+			"cronExpr":    strSchema("Alias for cron_expr."),
+			"timezone":    strSchema("New IANA timezone (e.g. 'UTC', 'America/Los_Angeles')."),
+			"enabled":     boolSchema("Enable or pause the automation."),
+			"provider_id": strSchema("New provider ID override."),
+			"providerId":  strSchema("Alias for provider_id."),
+			"model_id":    strSchema("New model ID override."),
+			"modelId":     strSchema("Alias for model_id."),
+			"effort":      strSchema("New reasoning effort override."),
+		}, "id"),
+		s.handleAutomationUpdate,
 	)
 
 	s.registerTool(
@@ -1856,6 +1878,68 @@ func (s *Server) handleAutomationCreate(ctx context.Context, raw json.RawMessage
 		ModelID:     firstNonEmptyStr(args.ModelSnake, args.ModelCamel),
 		Effort:      protocol.ReasoningEffort(strings.TrimSpace(args.Effort)),
 	})
+}
+
+func (s *Server) handleAutomationUpdate(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeToolArgs[struct {
+		ID          string  `json:"id"`
+		Name        *string `json:"name"`
+		Description *string `json:"description"`
+		Prompt      *string `json:"prompt"`
+		CronSnake   *string `json:"cron_expr"`
+		CronCamel   *string `json:"cronExpr"`
+		Timezone    *string `json:"timezone"`
+		Enabled     *bool   `json:"enabled"`
+		ProvSnake   *string `json:"provider_id"`
+		ProvCamel   *string `json:"providerId"`
+		ModelSnake  *string `json:"model_id"`
+		ModelCamel  *string `json:"modelId"`
+		Effort      *string `json:"effort"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(args.ID)
+	if id == "" {
+		return nil, errInvalidArgs("id is required")
+	}
+	if args.Name != nil && strings.TrimSpace(*args.Name) == "" {
+		return nil, errInvalidArgs("name cannot be empty")
+	}
+	if args.Prompt != nil && strings.TrimSpace(*args.Prompt) == "" {
+		return nil, errInvalidArgs("prompt cannot be empty")
+	}
+	p := protocol.AutomationUpdateParams{
+		ID:          id,
+		Name:        trimmedPtr(args.Name),
+		Description: trimmedPtr(args.Description),
+		Prompt:      trimmedPtr(args.Prompt),
+		CronExpr:    trimmedPtr(cmp.Or(args.CronSnake, args.CronCamel)),
+		Timezone:    trimmedPtr(args.Timezone),
+		Enabled:     args.Enabled,
+		ProviderID:  trimmedPtr(cmp.Or(args.ProvSnake, args.ProvCamel)),
+		ModelID:     trimmedPtr(cmp.Or(args.ModelSnake, args.ModelCamel)),
+	}
+	if args.Effort != nil {
+		e := protocol.ReasoningEffort(strings.TrimSpace(*args.Effort))
+		p.Effort = &e
+	}
+	if p == (protocol.AutomationUpdateParams{ID: id}) {
+		return nil, errInvalidArgs("pass at least one field to update")
+	}
+	if err := s.requireClient(); err != nil {
+		return nil, err
+	}
+	return s.client.AutomationUpdate(ctx, p)
+}
+
+// trimmedPtr returns a pointer to the trimmed value, or nil when v is nil.
+func trimmedPtr(v *string) *string {
+	if v == nil {
+		return nil
+	}
+	t := strings.TrimSpace(*v)
+	return &t
 }
 
 func (s *Server) handleAutomationTrigger(ctx context.Context, raw json.RawMessage) (any, error) {

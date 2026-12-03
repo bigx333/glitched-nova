@@ -126,6 +126,7 @@ var toolCategories = map[string][]string{
 	// Automations
 	"automation_list":    {"automations"},
 	"automation_create":  {"automations"},
+	"automation_update":  {"automations"},
 	"automation_trigger": {"automations"},
 
 	// Hosts, Sandboxes, Workspace & Skills
