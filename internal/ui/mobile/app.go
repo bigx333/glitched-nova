@@ -111,12 +111,14 @@ type Shell struct {
 	ProjectBrowseError         string
 	ProjectBrowseRequestSeq    int
 	ProjectBrowseScroll        ui.ScrollState
+	ProjectBrowseShowAll       bool
 	ProjectCheckoutsHostID     string
 	ProjectCheckoutsLoaded     bool
 	ProjectCheckoutsLoading    bool
 	ProjectCheckouts           []protocol.CheckoutInfo
 	ProjectCheckoutsError      string
 	ProjectCheckoutsRequestSeq int
+	ProjectCheckoutsShowAll    bool
 	ProjectInspectHostID       string
 	ProjectInspectPath         string
 	ProjectInspectLoading      bool

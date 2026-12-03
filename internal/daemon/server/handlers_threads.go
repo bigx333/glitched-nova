@@ -121,9 +121,32 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 			return nil, err
 		}
 		if proj.RootPath != "" && s.git != nil {
-			if info, cerr := s.git.CheckoutIdentity(ctx, proj.RootPath); cerr == nil && info.RepoIdentity != "" {
-				_ = s.store.TouchProject(ctx, proj.ID, info.RepoIdentity)
-				proj.RepoIdentity = info.RepoIdentity
+			if info, cerr := s.git.CheckoutIdentity(ctx, proj.RootPath); cerr == nil {
+				if info.RepoIdentity != "" {
+					_ = s.store.TouchProject(ctx, proj.ID, info.RepoIdentity)
+					proj.RepoIdentity = info.RepoIdentity
+				}
+				if info.RemoteURL != "" || info.RepoFullName != "" || strings.TrimSpace(p.RepoURL) != "" {
+					remoteURL := firstNonEmpty(info.RemoteURL, strings.TrimSpace(p.RepoURL))
+					repoFullName := info.RepoFullName
+					if repoFullName == "" && remoteURL != "" {
+						if full, ok := git.NormalizeGitHubShorthand(remoteURL); ok {
+							repoFullName = full
+						}
+					}
+					saved, rerr := s.store.UpsertProjectRepo(ctx, protocol.ProjectRepo{
+						ProjectID:    proj.ID,
+						Name:         proj.Name,
+						RepoFullName: repoFullName,
+						LocalPath:    proj.RootPath,
+						RemoteURL:    remoteURL,
+						BaseBranch:   firstNonEmpty(info.DefaultBranch, info.Branch, proj.DefaultBranch),
+						Mode:         "worktree",
+					})
+					if rerr == nil {
+						proj.Repos = append(proj.Repos, saved)
+					}
+				}
 			}
 		}
 		if repoURL := strings.TrimSpace(p.RepoURL); repoURL != "" && proj.RepoIdentity == "" {

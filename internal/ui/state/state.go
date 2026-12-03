@@ -599,6 +599,9 @@ func ProjectCloneURL(proj protocol.Project) string {
 		if u := normalizeProjectCloneURL(r.RemoteURL); u != "" {
 			return u
 		}
+		if u := normalizeProjectCloneURL(r.RepoFullName); u != "" {
+			return u
+		}
 	}
 	return normalizeProjectCloneURL(proj.RepoIdentity)
 }

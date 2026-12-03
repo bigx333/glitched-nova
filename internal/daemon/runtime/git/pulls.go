@@ -55,6 +55,8 @@ type PullsClient struct {
 
 	recentMu    sync.Mutex
 	recentCache map[int]recentReposCacheEntry
+	account     string
+	accountAt   time.Time
 }
 
 // PullsOption configures a PullsClient.

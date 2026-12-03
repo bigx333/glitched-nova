@@ -2554,6 +2554,7 @@ func (s *Shell) resetProjectSheetCache() {
 	s.ProjectBrowseQuickRoots = nil
 	s.ProjectBrowseEntries = nil
 	s.ProjectBrowseError = ""
+	s.ProjectBrowseShowAll = false
 
 	s.ProjectCheckoutsRequestSeq++
 	s.ProjectCheckoutsHostID = ""
@@ -2561,6 +2562,7 @@ func (s *Shell) resetProjectSheetCache() {
 	s.ProjectCheckoutsLoading = false
 	s.ProjectCheckouts = nil
 	s.ProjectCheckoutsError = ""
+	s.ProjectCheckoutsShowAll = false
 
 	s.ProjectInspectRequestSeq++
 	s.ProjectInspectHostID = ""
@@ -2733,6 +2735,10 @@ func renderProjectGitHubTab(c *ui.Context, st *state.AppState, s *Shell, p theme
 				})
 		})
 
+		if s.ProjectGHLoaded && s.ProjectGHAuthenticated && s.ProjectGHAccount != "" {
+			ui.Text(c, "Signed in as @"+s.ProjectGHAccount).FontSize(12).TextColor(p.TextMuted)
+		}
+
 		if !isCloud {
 			ui.TextInput(c.Key("mobile-gh-basedir-in"), &s.ProjectGHCloneBaseDir).
 				FillWidth().
@@ -2820,9 +2826,6 @@ func renderProjectGitHubTab(c *ui.Context, st *state.AppState, s *Shell, p theme
 				if len(s.ProjectGHRepos) == 0 {
 					ui.Text(c, "No matching GitHub repositories.").FontSize(13).TextColor(p.TextMuted)
 					return
-				}
-				if s.ProjectGHAccount != "" {
-					ui.Text(c, "Signed in as @"+s.ProjectGHAccount).FontSize(12).TextColor(p.TextMuted)
 				}
 				for _, r := range s.ProjectGHRepos {
 					repo := r
@@ -2984,68 +2987,14 @@ func renderProjectBrowseTab(c *ui.Context, st *state.AppState, s *Shell, p theme
 	unlinked := unlinkedCheckouts(st, curHostID, s.ProjectCheckouts)
 	dupProj, hasDup := findDuplicateProjectByPath(st, curHostID, s.RemotePathInput)
 
+	const (
+		mobileBrowseDefaultLimit     = 6
+		mobileDiscoveredDefaultLimit = 5
+	)
+
 	ui.Scroll(c.Key("mobile-browse-scroll")).TrackScroll(&s.ProjectBrowseScroll).Grow(1).Basis(0).FillWidth().Children(func() {
 		ui.Column(c).FillWidth().Gap(12).Padding(0, 0, 12, 0).Children(func() {
-			// 1. Discovered unlinked git repositories on host
-			if s.ProjectCheckoutsLoading || len(unlinked) > 0 {
-				ui.Column(c.Key("mobile-discovered-sec")).FillWidth().Gap(8).Children(func() {
-					ui.Text(c, "Discovered repositories").FontSize(13).FontWeight(600).TextColor(p.TextMuted)
-					if s.ProjectCheckoutsLoading {
-						ui.Text(c, "Scanning host for Git repos…").FontSize(13).TextColor(p.TextMuted)
-					}
-					for _, co := range unlinked {
-						checkout := co
-						displayName := firstNonEmptyStr(checkout.RepoFullName, path.Base(strings.TrimRight(checkout.Path, "/")), checkout.Path)
-						ui.Row(c.Key("disc-co-"+checkout.Path)).
-							FillWidth().
-							MinHeight(56).
-							Padding(10, 12).
-							Gap(10).
-							AlignItems(ui.Center).
-							Radius(12).
-							Background(p.Canvas).
-							Border(1, p.Border).
-							Role(ui.RoleButton).
-							Label("Attach " + displayName).
-							Disabled(s.ProjectActionBusy).
-							OnClick(func() {
-								mygo.Haptics.Selection()
-								attachDiscoveredCheckout(st, s, th, curHostID, checkout)
-							}).
-							Children(func() {
-								ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
-									ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-										ui.Text(c, displayName).FontSize(14).FontWeight(600).TextColor(p.Text).MaxLines(1).SingleLine()
-										if checkout.Branch != "" {
-											ui.Row(c).
-												Padding(1, 6).
-												Radius(999).
-												Background(p.Surface).
-												Border(1, p.Border).
-												Shrink(0).
-												Children(func() {
-													ui.Text(c, checkout.Branch).FontSize(11).TextColor(p.TextMuted).SingleLine()
-												})
-										}
-									})
-									ui.Text(c, checkout.Path).FontSize(12).TextColor(p.TextMuted).MaxLines(1).SingleLine()
-								})
-								ui.Row(c).
-									MinHeight(34).
-									Padding(0, 12).
-									Center().
-									Radius(999).
-									Background(p.AccentSoft).
-									Shrink(0).
-									Children(func() {
-										ui.Text(c, "Attach").FontSize(12).FontWeight(600).TextColor(p.AccentInk).SingleLine()
-									})
-							})
-					}
-				})
-			}
-
-			// 2. Interactive Folder Browser
+			// 1. Interactive Folder Browser (capped to 6 entries with Show all / Show less toggle)
 			if s.ProjectBrowseLoading || s.ProjectBrowsePath != "" || len(s.ProjectBrowseQuickRoots) > 0 || s.ProjectBrowseError != "" {
 				ui.Column(c.Key("mobile-browse-sec")).FillWidth().Gap(8).Children(func() {
 					ui.Text(c, "Browse folders").FontSize(13).FontWeight(600).TextColor(p.TextMuted)
@@ -3139,6 +3088,11 @@ func renderProjectBrowseTab(c *ui.Context, st *state.AppState, s *Shell, p theme
 					} else if s.ProjectBrowseError != "" {
 						ui.Text(c, s.ProjectBrowseError).FontSize(13).TextColor(p.Red)
 					} else if len(s.ProjectBrowseEntries) > 0 {
+						visibleEntries := s.ProjectBrowseEntries
+						hasMoreEntries := len(visibleEntries) > mobileBrowseDefaultLimit
+						if hasMoreEntries && !s.ProjectBrowseShowAll {
+							visibleEntries = visibleEntries[:mobileBrowseDefaultLimit]
+						}
 						ui.Column(c.Key("mobile-browse-entries")).
 							FillWidth().
 							Radius(12).
@@ -3146,7 +3100,7 @@ func renderProjectBrowseTab(c *ui.Context, st *state.AppState, s *Shell, p theme
 							Border(1, p.Border).
 							Dividers(0.5, p.Border).
 							Children(func() {
-								for _, de := range s.ProjectBrowseEntries {
+								for _, de := range visibleEntries {
 									entry := de
 									ui.Row(c.Key("browse-dir-"+entry.Path)).
 										FillWidth().
@@ -3182,12 +3136,31 @@ func renderProjectBrowseTab(c *ui.Context, st *state.AppState, s *Shell, p theme
 											theme.Icon(c, "chevron.right", 14, p.TextMuted)
 										})
 								}
+								if hasMoreEntries {
+									toggleLbl := fmt.Sprintf("Show all (%d)", len(s.ProjectBrowseEntries))
+									if s.ProjectBrowseShowAll {
+										toggleLbl = "Show less"
+									}
+									ui.Row(c.Key("mobile-browse-toggle-all")).
+										FillWidth().
+										MinHeight(44).
+										Center().
+										Role(ui.RoleButton).
+										Label(toggleLbl).
+										OnClick(func() {
+											mygo.Haptics.Selection()
+											s.ProjectBrowseShowAll = !s.ProjectBrowseShowAll
+										}).
+										Children(func() {
+											ui.Text(c, toggleLbl).FontSize(13).FontWeight(600).TextColor(p.AccentInk).SingleLine()
+										})
+								}
 							})
 					}
 				})
 			}
 
-			// 3. Manual path, inspection preview, git init toggle, and attach button
+			// 2. Manual path, inspection preview, git init toggle, and attach button
 			ui.Column(c.Key("mobile-remote-path-form")).FillWidth().Gap(10).Children(func() {
 				ui.Text(c, "Path & options").FontSize(13).FontWeight(600).TextColor(p.TextMuted)
 
@@ -3296,6 +3269,92 @@ func renderProjectBrowseTab(c *ui.Context, st *state.AppState, s *Shell, p theme
 						ui.Text(c, btnLbl).FontSize(15).FontWeight(600).TextColor(p.AccentText)
 					})
 			})
+
+			// 3. Discovered unlinked git repositories on host (capped to 5 items with Show all / Show less toggle)
+			if s.ProjectCheckoutsLoading || len(unlinked) > 0 {
+				visibleUnlinked := unlinked
+				hasMoreCheckouts := len(visibleUnlinked) > mobileDiscoveredDefaultLimit
+				if hasMoreCheckouts && !s.ProjectCheckoutsShowAll {
+					visibleUnlinked = visibleUnlinked[:mobileDiscoveredDefaultLimit]
+				}
+				ui.Column(c.Key("mobile-discovered-sec")).FillWidth().Gap(8).Children(func() {
+					ui.Text(c, "Discovered repositories").FontSize(13).FontWeight(600).TextColor(p.TextMuted)
+					if s.ProjectCheckoutsLoading {
+						ui.Text(c, "Scanning host for Git repos…").FontSize(13).TextColor(p.TextMuted)
+					}
+					for _, co := range visibleUnlinked {
+						checkout := co
+						displayName := firstNonEmptyStr(checkout.RepoFullName, path.Base(strings.TrimRight(checkout.Path, "/")), checkout.Path)
+						ui.Row(c.Key("disc-co-"+checkout.Path)).
+							FillWidth().
+							MinHeight(56).
+							Padding(10, 12).
+							Gap(10).
+							AlignItems(ui.Center).
+							Radius(12).
+							Background(p.Canvas).
+							Border(1, p.Border).
+							Role(ui.RoleButton).
+							Label("Attach " + displayName).
+							Disabled(s.ProjectActionBusy).
+							OnClick(func() {
+								mygo.Haptics.Selection()
+								attachDiscoveredCheckout(st, s, th, curHostID, checkout)
+							}).
+							Children(func() {
+								ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+									ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+										ui.Text(c, displayName).FontSize(14).FontWeight(600).TextColor(p.Text).MaxLines(1).SingleLine()
+										if checkout.Branch != "" {
+											ui.Row(c).
+												Padding(1, 6).
+												Radius(999).
+												Background(p.Surface).
+												Border(1, p.Border).
+												Shrink(0).
+												Children(func() {
+													ui.Text(c, checkout.Branch).FontSize(11).TextColor(p.TextMuted).SingleLine()
+												})
+										}
+									})
+									ui.Text(c, checkout.Path).FontSize(12).TextColor(p.TextMuted).MaxLines(1).SingleLine()
+								})
+								ui.Row(c).
+									MinHeight(34).
+									Padding(0, 12).
+									Center().
+									Radius(999).
+									Background(p.AccentSoft).
+									Shrink(0).
+									Children(func() {
+										ui.Text(c, "Attach").FontSize(12).FontWeight(600).TextColor(p.AccentInk).SingleLine()
+									})
+							})
+					}
+					if hasMoreCheckouts {
+						toggleLbl := fmt.Sprintf("Show all (%d)", len(unlinked))
+						if s.ProjectCheckoutsShowAll {
+							toggleLbl = "Show less"
+						}
+						ui.Row(c.Key("mobile-discovered-toggle-all")).
+							FillWidth().
+							MinHeight(44).
+							Center().
+							Radius(12).
+							Background(p.Canvas).
+							Border(1, p.Border).
+							Role(ui.RoleButton).
+							Label(toggleLbl).
+							OnClick(func() {
+								mygo.Haptics.Selection()
+								s.ProjectCheckoutsShowAll = !s.ProjectCheckoutsShowAll
+							}).
+							Children(func() {
+								ui.Text(c, toggleLbl).FontSize(13).FontWeight(600).TextColor(p.AccentInk).SingleLine()
+							})
+					}
+				})
+			}
 		})
 	})
 }
@@ -3778,6 +3837,7 @@ func browseProjectDirs(st *state.AppState, s *Shell, rpcHostID, dirPath string) 
 	s.ProjectBrowseHostID = rpcHostID
 	s.ProjectBrowseLoading = true
 	s.ProjectBrowseError = ""
+	s.ProjectBrowseShowAll = false
 
 	var res protocol.ProjectBrowseDirsResult
 	runBackend(st, func(ctx context.Context) error {

@@ -1874,4 +1874,51 @@ func TestAddProjectModalStateAndFindExistingProject(t *testing.T) {
 	if got, ok := st.FindExistingProject("cloud:boat", "", "acme/cloud-api"); !ok || got.ID != "p-cloud" {
 		t.Fatalf("expected cloud repoRef match p-cloud, got ok=%v proj=%+v", ok, got)
 	}
+
+	// Committed local git repo has RepoIdentity="root:<sha>" and linked Repos[0] carrying RemoteURL/RepoFullName.
+	st.UpsertProject(protocol.Project{
+		ID:           "p-committed",
+		Name:         "glitched-nova",
+		RootPath:     "/Users/dev/glitched-nova",
+		RepoIdentity: "root:0123456789abcdef0123456789abcdef01234567",
+		Repos: []protocol.ProjectRepo{
+			{
+				ProjectID:    "p-committed",
+				Name:         "glitched-nova",
+				RepoFullName: "bigx333/glitched-nova",
+				LocalPath:    "/Users/dev/glitched-nova",
+				RemoteURL:    "git@github.com:bigx333/glitched-nova.git",
+			},
+		},
+	})
+	if got, ok := st.FindExistingProject("", "", "bigx333/glitched-nova"); !ok || got.ID != "p-committed" {
+		t.Fatalf("expected committed local repo to match FindExistingProject by owner/repo, got ok=%v proj=%+v", ok, got)
+	}
+	if got, ok := st.FindExistingProject("local", "", "https://github.com/bigx333/glitched-nova.git"); !ok || got.ID != "p-committed" {
+		t.Fatalf("expected committed local repo to match FindExistingProject by HTTPS URL, got ok=%v proj=%+v", ok, got)
+	}
+	if gotURL := state.ProjectCloneURL(st.Projects[len(st.Projects)-1]); gotURL != "git@github.com:bigx333/glitched-nova.git" {
+		t.Fatalf("expected ProjectCloneURL to return git@github.com:bigx333/glitched-nova.git, got %q", gotURL)
+	}
+	// RepoFullName-only entry (without RemoteURL) also matches FindExistingProject and ProjectCloneURL.
+	st.UpsertProject(protocol.Project{
+		ID:           "p-fullname-only",
+		Name:         "fullname-only",
+		RootPath:     "/Users/dev/fullname-only",
+		RepoIdentity: "root:fedcba9876543210fedcba9876543210fedcba98",
+		Repos: []protocol.ProjectRepo{
+			{
+				ProjectID:    "p-fullname-only",
+				Name:         "fullname-only",
+				RepoFullName: "owner/repo",
+				LocalPath:    "/Users/dev/fullname-only",
+			},
+		},
+	})
+	if got, ok := st.FindExistingProject("", "", "owner/repo"); !ok || got.ID != "p-fullname-only" {
+		t.Fatalf("expected RepoFullName-only repo to match FindExistingProject, got ok=%v proj=%+v", ok, got)
+	}
+	if gotURL := state.ProjectCloneURL(st.Projects[len(st.Projects)-1]); gotURL != "https://github.com/owner/repo.git" {
+		t.Fatalf("expected ProjectCloneURL to normalize RepoFullName, got %q", gotURL)
+	}
 }

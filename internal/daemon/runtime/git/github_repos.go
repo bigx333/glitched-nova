@@ -17,6 +17,7 @@ const (
 	defaultGitHubRepoLimit = 25
 	maxGitHubRepoLimit     = 50
 	recentReposCacheTTL    = 30 * time.Second
+	ghAccountCacheTTL      = 5 * time.Minute
 
 	ghRepoViewFields    = "nameWithOwner,name,owner,description,url,sshUrl,defaultBranchRef,primaryLanguage,isPrivate,isArchived,isFork,stargazerCount,pushedAt,updatedAt"
 	ghSearchReposFields = "fullName,name,owner,description,url,defaultBranch,language,isPrivate,isArchived,isFork,stargazersCount,updatedAt"
@@ -383,6 +384,31 @@ func (c *PullsClient) SearchGitHubRepos(ctx context.Context, query string, limit
 	return c.searchGitHubReposByQuery(ctx, query, limit)
 }
 
+func (c *PullsClient) authenticatedAccount(ctx context.Context) string {
+	now := time.Now()
+	c.recentMu.Lock()
+	if c.account != "" && now.Sub(c.accountAt) < ghAccountCacheTTL {
+		acct := c.account
+		c.recentMu.Unlock()
+		return acct
+	}
+	c.recentMu.Unlock()
+
+	out, err := c.runGH(ctx, "", "api", "user", "--jq", ".login")
+	if err != nil {
+		return ""
+	}
+	login := strings.TrimSpace(string(out))
+	if !isValidGitHubOwner(login) {
+		return ""
+	}
+	c.recentMu.Lock()
+	c.account = login
+	c.accountAt = time.Now()
+	c.recentMu.Unlock()
+	return login
+}
+
 func (c *PullsClient) listRecentGitHubRepos(ctx context.Context, limit int) (protocol.ProjectSearchGitHubResult, error) {
 	now := time.Now()
 	c.recentMu.Lock()
@@ -406,6 +432,7 @@ func (c *PullsClient) listRecentGitHubRepos(ctx context.Context, limit int) (pro
 				Repos:           dedupeGitHubRepos(repos, limit),
 				GHAvailable:     true,
 				GHAuthenticated: true,
+				Account:         c.authenticatedAccount(ctx),
 			}
 			c.storeRecentCache(limit, res)
 			return cloneSearchResult(res), nil
@@ -444,6 +471,7 @@ func (c *PullsClient) listRecentGitHubRepos(ctx context.Context, limit int) (pro
 		Repos:           dedupeGitHubRepos(repos, limit),
 		GHAvailable:     true,
 		GHAuthenticated: true,
+		Account:         c.authenticatedAccount(ctx),
 	}
 	c.storeRecentCache(limit, res)
 	return cloneSearchResult(res), nil
@@ -497,6 +525,7 @@ func (c *PullsClient) searchGitHubReposByQuery(ctx context.Context, query string
 				Repos:           dedupeGitHubRepos(combined, limit),
 				GHAvailable:     true,
 				GHAuthenticated: true,
+				Account:         c.authenticatedAccount(ctx),
 			}, nil
 		}
 		return protocol.ProjectSearchGitHubResult{
@@ -514,6 +543,7 @@ func (c *PullsClient) searchGitHubReposByQuery(ctx context.Context, query string
 				Repos:           dedupeGitHubRepos(combined, limit),
 				GHAvailable:     true,
 				GHAuthenticated: true,
+				Account:         c.authenticatedAccount(ctx),
 			}, nil
 		}
 		return protocol.ProjectSearchGitHubResult{
@@ -532,5 +562,6 @@ func (c *PullsClient) searchGitHubReposByQuery(ctx context.Context, query string
 		Repos:           dedupeGitHubRepos(combined, limit),
 		GHAvailable:     true,
 		GHAuthenticated: true,
+		Account:         c.authenticatedAccount(ctx),
 	}, nil
 }

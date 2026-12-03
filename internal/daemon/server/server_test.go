@@ -2204,6 +2204,10 @@ func TestServer_AddProjectRPCs(t *testing.T) {
 	// Fake `gh` CLI for project.searchGitHub.
 	fakeGH := filepath.Join(t.TempDir(), "gh-fake")
 	ghScript := `#!/bin/sh
+if [ "$1" = "api" ] && [ "$2" = "user" ]; then
+  echo "acme-dev"
+  exit 0
+fi
 if [ "$1" = "api" ]; then
   echo '[{"full_name":"acme/alpha-repo","name":"alpha-repo","owner":{"login":"acme"},"description":"Alpha","html_url":"https://github.com/acme/alpha-repo","clone_url":"https://github.com/acme/alpha-repo.git","ssh_url":"git@github.com:acme/alpha-repo.git","default_branch":"main","language":"Go","private":true,"stargazers_count":12,"pushed_at":"2026-12-02T00:00:00Z"}]'
   exit 0
@@ -2282,14 +2286,14 @@ exec "` + realGit + `" "$@"
 	if err != nil {
 		t.Fatalf("ProjectSearchGitHub empty: %v", err)
 	}
-	if !recentRes.GHAvailable || !recentRes.GHAuthenticated || len(recentRes.Repos) != 1 || recentRes.Repos[0].FullName != "acme/alpha-repo" {
+	if !recentRes.GHAvailable || !recentRes.GHAuthenticated || recentRes.Account != "acme-dev" || len(recentRes.Repos) != 1 || recentRes.Repos[0].FullName != "acme/alpha-repo" {
 		t.Fatalf("unexpected recent search result: %+v", recentRes)
 	}
 	queryRes, err := cli.ProjectSearchGitHub(ctx, protocol.ProjectSearchGitHubParams{Query: "acme/demo", Limit: 10})
 	if err != nil {
 		t.Fatalf("ProjectSearchGitHub query: %v", err)
 	}
-	if len(queryRes.Repos) != 1 || queryRes.Repos[0].FullName != "acme/demo" || queryRes.Repos[0].Description != "Demo repo" {
+	if len(queryRes.Repos) != 1 || queryRes.Account != "acme-dev" || queryRes.Repos[0].FullName != "acme/demo" || queryRes.Repos[0].Description != "Demo repo" {
 		t.Fatalf("unexpected query search result: %+v", queryRes)
 	}
 
@@ -2421,5 +2425,31 @@ exec "` + realGit + `" "$@"
 	var rpcErr *protocol.RPCError
 	if !errors.As(err, &rpcErr) || !strings.Contains(rpcErr.Message, "already exists — choose another folder or link it directly") {
 		t.Fatalf("expected clear collision RPCError, got %v", err)
+	}
+
+	// 7. Regression (BUG-1): creating a project from a committed local git repo with an origin
+	// remote preserves RepoIdentity ("root:<sha>") AND persists Repos[0] with RemoteURL + RepoFullName.
+	alphaProj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "alpha-repo",
+		RootPath: alphaDir,
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate committed local git repo: %v", err)
+	}
+	if !strings.HasPrefix(alphaProj.RepoIdentity, "root:") {
+		t.Fatalf("expected RepoIdentity root:<sha>, got %q", alphaProj.RepoIdentity)
+	}
+	if len(alphaProj.Repos) != 1 {
+		t.Fatalf("expected 1 persisted ProjectRepo on create, got %+v", alphaProj.Repos)
+	}
+	if alphaProj.Repos[0].RemoteURL != "git@github.com:acme/alpha-repo.git" || alphaProj.Repos[0].RepoFullName != "acme/alpha-repo" {
+		t.Fatalf("unexpected ProjectRepo metadata: %+v", alphaProj.Repos[0])
+	}
+	fetchedAlpha, err := cli.ProjectGet(ctx, alphaProj.ID)
+	if err != nil {
+		t.Fatalf("ProjectGet committed local git repo: %v", err)
+	}
+	if len(fetchedAlpha.Repos) != 1 || fetchedAlpha.Repos[0].RemoteURL != "git@github.com:acme/alpha-repo.git" || fetchedAlpha.Repos[0].RepoFullName != "acme/alpha-repo" {
+		t.Fatalf("expected persisted ProjectRepo on ProjectGet, got %+v", fetchedAlpha.Repos)
 	}
 }

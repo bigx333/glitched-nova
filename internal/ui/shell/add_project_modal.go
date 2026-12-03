@@ -174,20 +174,25 @@ func AddProjectDialog(c *ui.Context, st *state.AppState) ui.Element {
 
 		tab := activeAddProjectTab(isCloud, ms.TabIdx)
 
-		// Scrollable body
+		// Scrollable body with right gutter so vertical scrollbar never overlaps buttons
 		ui.Scroll(c.Key("add-proj-body-"+tab)).
 			Grow(1).
 			FillWidth().
-			Gap(10).
 			Children(func() {
-				switch tab {
-				case "github":
-					renderAddProjectGitHubTab(c, st, ms, hostID, isCloud, isLocalMac)
-				case "folder":
-					renderAddProjectFolderTab(c, st, ms, hostID, isLocalMac)
-				case "url":
-					renderAddProjectURLTab(c, st, ms, hostID, isCloud, isLocalMac)
-				}
+				ui.Column(c.Key("add-proj-body-inner-"+tab)).
+					FillWidth().
+					Padding(0, 14, 0, 0).
+					Gap(10).
+					Children(func() {
+						switch tab {
+						case "github":
+							renderAddProjectGitHubTab(c, st, ms, hostID, isCloud, isLocalMac)
+						case "folder":
+							renderAddProjectFolderTab(c, st, ms, hostID, isLocalMac)
+						case "url":
+							renderAddProjectURLTab(c, st, ms, hostID, isCloud, isLocalMac)
+						}
+					})
 			})
 
 		if ms.ActionError != "" {
@@ -790,32 +795,45 @@ func renderCompactRemoteDirPicker(c *ui.Context, st *state.AppState, ms *addProj
 				})
 			})
 
-			for _, entry := range ms.BrowseEntries {
-				e := entry
-				row := ui.ButtonBase(c.Key("add-proj-rcb-ent-"+scope+"-"+e.Path)).
+			if len(ms.BrowseEntries) > 0 {
+				ui.Scroll(c.Key("add-proj-rcb-scroll-"+scope)).
 					FillWidth().
-					Height(26).
-					Padding(0, 8).
-					Radius(theme.ControlRadius).
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					Gap(6).
-					Label(e.Name)
-				if row.Hovered() {
-					row.Background(pal.SurfaceHover)
-				}
-				row.OnClick(func() {
-					fetchRemoteDirsForModal(st, ms, hostID, e.Path)
-				})
-				row.Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-						theme.Icon(c, "folder", 12, pal.TextMuted)
-						ui.Text(c, e.Name).FontSize(12).TextColor(pal.Text).SingleLine()
+					MaxHeight(160).
+					Children(func() {
+						ui.Column(c.Key("add-proj-rcb-list-"+scope)).
+							FillWidth().
+							Padding(0, 12, 0, 0).
+							Gap(2).
+							Children(func() {
+								for _, entry := range ms.BrowseEntries {
+									e := entry
+									row := ui.ButtonBase(c.Key("add-proj-rcb-ent-"+scope+"-"+e.Path)).
+										FillWidth().
+										Height(26).
+										Padding(0, 8).
+										Radius(theme.ControlRadius).
+										AlignItems(ui.Center).
+										Justify(ui.SpaceBetween).
+										Gap(6).
+										Label(e.Name)
+									if row.Hovered() {
+										row.Background(pal.SurfaceHover)
+									}
+									row.OnClick(func() {
+										fetchRemoteDirsForModal(st, ms, hostID, e.Path)
+									})
+									row.Children(func() {
+										ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+											theme.Icon(c, "folder", 12, pal.TextMuted)
+											ui.Text(c, e.Name).FontSize(12).TextColor(pal.Text).SingleLine()
+										})
+										if e.IsGitRepo {
+											theme.Badge(c, ".git", pal.Success, pal.SuccessSoft)
+										}
+									})
+								}
+							})
 					})
-					if e.IsGitRepo {
-						theme.Badge(c, ".git", pal.Success, pal.SuccessSoft)
-					}
-				})
 			}
 		})
 }
@@ -1030,39 +1048,50 @@ func renderRemoteFolderBrowserSection(c *ui.Context, st *state.AppState, ms *add
 			} else if len(ms.BrowseEntries) == 0 {
 				ui.Text(c, "No subdirectories in this folder.").FontSize(12).TextColor(pal.TextMuted).Padding(4, 0)
 			} else {
-				for _, entry := range ms.BrowseEntries {
-					e := entry
-					row := ui.ButtonBase(c.Key("add-proj-browse-ent-"+e.Path)).
-						FillWidth().
-						Height(28).
-						Padding(0, 8).
-						Radius(theme.ControlRadius).
-						AlignItems(ui.Center).
-						Justify(ui.SpaceBetween).
-						Gap(8).
-						Label(e.Name)
-					if row.Hovered() {
-						row.Background(pal.SurfaceHover)
-					}
-					row.OnClick(func() {
-						ms.FolderPath = e.Path
-						fetchRemoteDirsForModal(st, ms, hostID, e.Path)
-						inspectFolderForModal(st, ms, hostID, e.Path)
+				ui.Scroll(c.Key("add-proj-remote-browser-scroll")).
+					FillWidth().
+					MaxHeight(220).
+					Children(func() {
+						ui.Column(c.Key("add-proj-remote-browser-list")).
+							FillWidth().
+							Padding(0, 12, 0, 0).
+							Gap(2).
+							Children(func() {
+								for _, entry := range ms.BrowseEntries {
+									e := entry
+									row := ui.ButtonBase(c.Key("add-proj-browse-ent-"+e.Path)).
+										FillWidth().
+										Height(28).
+										Padding(0, 8).
+										Radius(theme.ControlRadius).
+										AlignItems(ui.Center).
+										Justify(ui.SpaceBetween).
+										Gap(8).
+										Label(e.Name)
+									if row.Hovered() {
+										row.Background(pal.SurfaceHover)
+									}
+									row.OnClick(func() {
+										ms.FolderPath = e.Path
+										fetchRemoteDirsForModal(st, ms, hostID, e.Path)
+										inspectFolderForModal(st, ms, hostID, e.Path)
+									})
+									row.Children(func() {
+										ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+											ic := pal.TextMuted
+											if e.IsGitRepo {
+												ic = pal.Success
+											}
+											theme.Icon(c, "folder", 12.5, ic)
+											ui.Text(c, e.Name).FontSize(12.5).TextColor(pal.Text).SingleLine()
+										})
+										if e.IsGitRepo {
+											theme.Badge(c, ".git", pal.Success, pal.SuccessSoft)
+										}
+									})
+								}
+							})
 					})
-					row.Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-							ic := pal.TextMuted
-							if e.IsGitRepo {
-								ic = pal.Success
-							}
-							theme.Icon(c, "folder", 12.5, ic)
-							ui.Text(c, e.Name).FontSize(12.5).TextColor(pal.Text).SingleLine()
-						})
-						if e.IsGitRepo {
-							theme.Badge(c, ".git", pal.Success, pal.SuccessSoft)
-						}
-					})
-				}
 			}
 		})
 }

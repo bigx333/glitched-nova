@@ -657,10 +657,14 @@ func TestSearchGitHubRepos(t *testing.T) {
 		t.Fatalf("unexpected unauth gh result: %+v", unauthRes)
 	}
 
-	// 3. Empty query hits `gh api user/repos` and caches for 30s (subsequent call does not re-run script).
+	// 3. Empty query hits `gh api user/repos` + `gh api user` and caches for 30s (subsequent call does not re-run script).
 	counterFile := filepath.Join(t.TempDir(), "api-count")
 	apiScript := filepath.Join(t.TempDir(), "gh-api")
 	apiBody := `#!/bin/sh
+if [ "$1" = "api" ] && [ "$2" = "user" ]; then
+  echo "octocat"
+  exit 0
+fi
 echo "x" >> "` + counterFile + `"
 if [ "$1" = "api" ]; then
   echo "$2" | grep -q "per_page=50" || { echo "expected clamped per_page=50, got $2" >&2; exit 2; }
@@ -678,7 +682,7 @@ exit 2
 	if err != nil {
 		t.Fatalf("SearchGitHubRepos empty query: %v", err)
 	}
-	if !res1.GHAvailable || !res1.GHAuthenticated || len(res1.Repos) != 1 {
+	if !res1.GHAvailable || !res1.GHAuthenticated || res1.Account != "octocat" || len(res1.Repos) != 1 {
 		t.Fatalf("unexpected api result: %+v", res1)
 	}
 	repo := res1.Repos[0]
@@ -687,7 +691,7 @@ exit 2
 	}
 	// Second call hits 30s cache without invoking script again.
 	res2, err := apiClient.SearchGitHubRepos(ctx, "", 200)
-	if err != nil || len(res2.Repos) != 1 {
+	if err != nil || len(res2.Repos) != 1 || res2.Account != "octocat" {
 		t.Fatalf("cached SearchGitHubRepos failed: res=%+v err=%v", res2, err)
 	}
 	countRaw, err := os.ReadFile(counterFile)
