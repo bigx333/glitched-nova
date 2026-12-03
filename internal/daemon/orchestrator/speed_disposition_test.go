@@ -79,7 +79,7 @@ type recordingSpeedSession struct {
 
 func (s *recordingSpeedSession) Events() <-chan provider.AgentEvent { return s.events }
 func (s *recordingSpeedSession) ProviderSessionID() string          { return s.sid }
-func (s *recordingSpeedSession) Steer(context.Context, string, string) error {
+func (s *recordingSpeedSession) Steer(context.Context, string, string, []provider.TurnAttachment) error {
 	return provider.ErrUnsupported
 }
 func (s *recordingSpeedSession) StopTurn(context.Context) error { return nil }

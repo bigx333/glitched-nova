@@ -219,7 +219,7 @@ type idleCompactMockSession struct {
 
 func (s *idleCompactMockSession) Events() <-chan provider.AgentEvent { return s.events }
 func (s *idleCompactMockSession) ProviderSessionID() string          { return s.sid }
-func (s *idleCompactMockSession) Steer(context.Context, string, string) error {
+func (s *idleCompactMockSession) Steer(context.Context, string, string, []provider.TurnAttachment) error {
 	return provider.ErrUnsupported
 }
 func (s *idleCompactMockSession) StopTurn(context.Context) error { return nil }

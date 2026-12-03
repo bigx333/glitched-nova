@@ -778,7 +778,7 @@ func TestACPAdapter_SessionMCPStreamingAndConfig(t *testing.T) {
 	}
 
 	// Verify Steer returns ErrUnsupported.
-	if err := sess.Steer(ctx, "st_1", "nope"); !errors.Is(err, ErrUnsupported) {
+	if err := sess.Steer(ctx, "st_1", "nope", nil); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("expected ErrUnsupported from Steer, got %v", err)
 	}
 
