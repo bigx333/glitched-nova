@@ -984,6 +984,34 @@ func (m *Manager) Disconnect(ctx context.Context, hostID string) (protocol.Host,
 	unlock := m.lockHost(hostID)
 	defer unlock()
 
+	m.disconnectLocked(ctx, hostID)
+
+	h, err := m.loadHost(ctx, hostID)
+	if err != nil {
+		return protocol.Host{}, err
+	}
+	return m.enrichHost(h), nil
+}
+
+// DisconnectAndRun disconnects hostID and then runs fn while still holding the
+// host's connect lock. A concurrent Connect/PeerClient waits until fn returns,
+// so it cannot reattach to the host (and persist it as online) halfway through
+// a sandbox stop; it instead observes the state fn persisted.
+func (m *Manager) DisconnectAndRun(ctx context.Context, hostID string, fn func() error) error {
+	hostID = strings.TrimSpace(hostID)
+	if m.IsLocalHost(hostID) {
+		return fn()
+	}
+
+	unlock := m.lockHost(hostID)
+	defer unlock()
+
+	m.disconnectLocked(ctx, hostID)
+	return fn()
+}
+
+// disconnectLocked requires the caller to hold lockHost(hostID).
+func (m *Manager) disconnectLocked(ctx context.Context, hostID string) {
 	m.mu.Lock()
 	pc := m.peers[hostID]
 	delete(m.peers, hostID)
@@ -996,12 +1024,6 @@ func (m *Manager) Disconnect(ctx context.Context, hostID string) (protocol.Host,
 
 	m.updatePersistedStatus(ctx, hostID, protocol.HostStatusOffline, "", 0, nil)
 	m.emitHostHint(protocol.HintUpdate, hostID)
-
-	h, err := m.loadHost(ctx, hostID)
-	if err != nil {
-		return protocol.Host{}, err
-	}
-	return m.enrichHost(h), nil
 }
 
 // Close shuts down all active peer connections, event fan-in goroutines, and SSH tunnels.
