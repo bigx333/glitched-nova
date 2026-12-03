@@ -510,17 +510,32 @@ func (f *FS) WriteFile(ctx context.Context, rootPath, relPath, content, expected
 	}
 
 	// Atomic temp file write in same directory + rename. CreateTemp starts
-	// 0600; preserve the existing file's permission bits across replacement so
-	// editing an executable or shared file does not silently change its mode.
+	// 0600; preserve the existing file's ownership and permission bits across
+	// replacement so editing an executable or shared file neither silently
+	// changes its mode nor reassigns those permissions to a different group.
 	var existingMode os.FileMode
+	var existingUID, existingGID int
 	hasExistingMode := false
+	hasExistingOwnership := false
 	if info, statErr := os.Stat(abs); statErr == nil && info.Mode().IsRegular() {
 		existingMode = info.Mode().Perm()
 		hasExistingMode = true
+		if uid, gid, ok := ownershipOf(info); ok {
+			existingUID = uid
+			existingGID = gid
+			hasExistingOwnership = true
+		}
 	}
 	tmp, err := os.CreateTemp(parentDir, ".nova-write-*")
 	if err != nil {
 		return protocol.FSWriteResult{}, err
+	}
+	if hasExistingOwnership {
+		if err := os.Chown(tmp.Name(), existingUID, existingGID); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+			return protocol.FSWriteResult{}, fmt.Errorf("workspace fs: preserve ownership of %q: %w", relPath, err)
+		}
 	}
 	if hasExistingMode {
 		if err := tmp.Chmod(existingMode); err != nil {
