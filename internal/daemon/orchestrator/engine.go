@@ -821,9 +821,7 @@ func (e *Engine) SendMessage(ctx context.Context, commandID string, p protocol.M
 		delivery = "auto"
 	}
 
-	isWorking := thread.Status == protocol.ThreadStatusWorking || thread.Status == protocol.ThreadStatusWaiting || e.hasActiveRun(thread.ID)
-
-	if isWorking {
+	if e.threadBusy(thread) {
 		switch delivery {
 		case "queue":
 			return e.enqueueMessageLocked(ctx, commandID, thread, p)
@@ -3979,6 +3977,15 @@ func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msg
 // HasActiveRun reports whether threadID currently has an active in-flight run.
 func (e *Engine) HasActiveRun(threadID string) bool {
 	return e.hasActiveRun(threadID)
+}
+
+// threadBusy reports whether thread has a turn in flight that new input should
+// steer into or queue behind. A thread that is only "waiting" on a pending
+// non-blocking request (e.g. a Needs-you card left open after its turn ended)
+// is not busy: steering there would run the provider outside any Nova run, so
+// its reply would never be persisted.
+func (e *Engine) threadBusy(thread protocol.Thread) bool {
+	return thread.Status == protocol.ThreadStatusWorking || e.hasActiveRun(thread.ID)
 }
 
 func (e *Engine) hasActiveRun(threadID string) bool {
