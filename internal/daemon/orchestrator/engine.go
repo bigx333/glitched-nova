@@ -1684,11 +1684,19 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 	for _, a := range target.Attachments {
 		attIDs = append(attIDs, a.ID)
 	}
+	// Steer the item into the running turn when the provider supports it;
+	// interrupting is only the fallback, since it tears the turn down.
+	delivery := "interrupt"
+	if th, err := e.store.GetThread(ctx, threadID); err == nil {
+		if adapter, err := e.registry.Get(th.ProviderID); err == nil && adapter.Capabilities().SteerInFlight && e.hasLiveSession(threadID) {
+			delivery = "steer"
+		}
+	}
 	return e.SendMessage(ctx, commandID, protocol.MessageSendParams{
 		ThreadID:      threadID,
 		Text:          target.Text,
 		AttachmentIDs: attIDs,
-		Delivery:      "interrupt",
+		Delivery:      delivery,
 	})
 }
 
