@@ -4910,7 +4910,7 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 		}
 	}
 
-	t.Run("steer_is_default_and_queue_is_remembered", func(t *testing.T) {
+	t.Run("steer_is_default_with_a_single_send_pill", func(t *testing.T) {
 		mb, st, tt, tid := newSetup(true)
 		const steerPlaceholder = "Steer the agent... (Enter sends into this turn, / for commands, @ for context)"
 		if err := tt.Click(steerPlaceholder); err != nil {
@@ -4919,10 +4919,10 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 		tt.Type("Use the new API instead")
 		tt.Frame()
 		if _, ok := tt.Find("Steer"); !ok {
-			t.Fatalf("expected Steer button while busy; texts=%q", tt.Texts())
+			t.Fatalf("expected a Steer send pill while busy; texts=%q", tt.Texts())
 		}
-		if _, ok := tt.Find("Queue"); !ok {
-			t.Fatalf("expected Queue button while busy; texts=%q", tt.Texts())
+		if _, ok := tt.Find("Queue"); ok {
+			t.Fatalf("composer must not offer a separate Queue button; the choice lives in Settings")
 		}
 		tt.Key(0, ui.KeyEnter)
 		tt.Frame()
@@ -4937,21 +4937,41 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 			t.Fatalf("expected steered message in the timeline, got %+v", last)
 		}
 
-		// Clicking Queue sends this one as a queued follow-up and remembers Queue.
+		// Clicking the pill also follows the setting and never changes it.
+		tt.Type("Also update the docs")
+		tt.Frame()
+		if err := tt.Click("Steer"); err != nil {
+			t.Fatalf("click Steer pill: %v", err)
+		}
+		tt.Frame()
+		if p := lastSend(t, mb, tt, 2); p.Delivery != "auto" {
+			t.Fatalf("Steer pill should steer, got %+v", p)
+		}
+		if st.Preferences.BusyDelivery != "" {
+			t.Fatalf("composer must not change the busy-delivery setting, got %q", st.Preferences.BusyDelivery)
+		}
+	})
+
+	t.Run("queue_setting_queues", func(t *testing.T) {
+		mb, st, tt, tid := newSetup(true)
+		st.Preferences.BusyDelivery = "queue"
+		tt.Frame()
+		if err := tt.Click("Queue a follow-up message... (/ for commands, @ for context)"); err != nil {
+			t.Fatalf("expected queue placeholder with Queue setting: %v; texts=%q", err, tt.Texts())
+		}
 		tt.Type("Then run the tests")
 		tt.Frame()
+		if _, ok := tt.Find("Steer"); ok {
+			t.Fatalf("Steer pill must be hidden when the setting is Queue")
+		}
 		if err := tt.Click("Queue"); err != nil {
-			t.Fatalf("click Queue: %v", err)
+			t.Fatalf("click Queue pill: %v", err)
 		}
-		tt.Frame()
-		if p := lastSend(t, mb, tt, 2); p.Delivery != "queue" {
-			t.Fatalf("Queue click should send delivery queue, got %+v", p)
+		if p := lastSend(t, mb, tt, 1); p.Delivery != "queue" {
+			t.Fatalf("Queue setting should send delivery queue, got %+v", p)
 		}
-		if st.Preferences.BusyDelivery != "queue" || len(st.QueuedMessages[tid]) != 1 {
-			t.Fatalf("expected Queue remembered and 1 queued item, got pref=%q queued=%d", st.Preferences.BusyDelivery, len(st.QueuedMessages[tid]))
-		}
-		if !tt.HasText("Queue a follow-up message... (/ for commands, @ for context)") {
-			t.Fatalf("expected queue placeholder after choosing Queue; texts=%q", tt.Texts())
+		if len(st.QueuedMessages[tid]) != 1 {
+			t.Fatalf("expected 1 queued item, got %d", len(st.QueuedMessages[tid]))
 		}
 	})
 

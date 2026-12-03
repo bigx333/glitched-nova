@@ -314,6 +314,7 @@ func SettingsCatalog() []SettingsSectionDef {
 				{Group: "Personal", Section: "models", RowID: "providers", Title: "Claude & Codex CLI providers", Keywords: "claude codex anthropic openai"},
 				{Group: "Personal", Section: "models", RowID: "default-model", Title: "Default model & effort", Keywords: "model effort reasoning"},
 				{Group: "Personal", Section: "models", RowID: "compact-at", Title: "Auto-compaction thresholds", Keywords: "context tokens compact"},
+				{Group: "Personal", Section: "models", RowID: "busy-delivery", Title: "Messages sent while the agent is working (Steer / Queue)", Keywords: "steer queue busy running follow-up message interrupt send"},
 			},
 		},
 		{

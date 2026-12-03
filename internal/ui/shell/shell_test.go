@@ -2315,6 +2315,20 @@ func TestSettingsCatalogAndCommandPaletteDriveConsolidation(t *testing.T) {
 		t.Fatal("expected appearance section in SettingsCatalog")
 	}
 
+	// The Steer/Queue busy-delivery setting is discoverable via global Settings search.
+	foundBusy := false
+	for _, sec := range shell.SettingsCatalog() {
+		for _, r := range sec.Rows {
+			text := strings.ToLower(r.Title + " " + r.Keywords)
+			if sec.Slug == "models" && strings.Contains(text, "steer") && strings.Contains(text, "queue") && strings.Contains(text, "busy") {
+				foundBusy = true
+			}
+		}
+	}
+	if !foundBusy {
+		t.Fatal("expected a models SettingsCatalog row for the Steer/Queue busy-delivery setting")
+	}
+
 	// 2. Command Palette fast navigation jumps directly to Drive Memory/Skills/MCP and Settings Themes.
 	st := seedTestState()
 	tt := ui.NewTester(func(c *ui.Context) {
