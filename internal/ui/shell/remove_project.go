@@ -71,7 +71,11 @@ func restoreProject(st *state.AppState, projectID string, prev protocol.Project,
 		return st.Backend.Call(ctx, protocol.MethodProjectRestore, protocol.IDParams{ID: projectID}, &restored)
 	}, func(err error) {
 		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
-			st.PushToast(state.ToastError, "Failed to restore project", err.Error())
+			// The Undo toast is gone and archived projects aren't listed, so
+			// keep a way back: offer Retry until the restore succeeds.
+			st.PushToastAction(state.ToastError, "Failed to restore project", err.Error(), "Retry", func() {
+				restoreProject(st, projectID, prev, idx, havePrev)
+			})
 			return
 		}
 		if restored.ID == "" {

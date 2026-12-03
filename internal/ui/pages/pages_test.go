@@ -3488,3 +3488,23 @@ func TestPagesMarkdownThreadLinksInDriveAndMemory(t *testing.T) {
 		t.Fatalf("expected RouteThread %q after clicking Memory thread link, got %+v", targetID, got)
 	}
 }
+
+func TestAutomationsClearsFilterForRemovedProject(t *testing.T) {
+	st := state.NewAppState(newRecordingBackend())
+	st.Projects = []protocol.Project{{ID: "p1", Name: "Alpha"}}
+	st.Automations = []protocol.Automation{{ID: "a1", Name: "Nightly sweep", ProjectID: "p2"}}
+	pg := newTestPages()
+	pg.Automations.ProjectFilter = "p2" // filter left on a project that has since been removed
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 1280)
+	st.Navigate(state.Route{Kind: state.RouteAutomations})
+	tt.Frame()
+	if pg.Automations.ProjectFilter != "" {
+		t.Fatalf("expected stale project filter cleared, got %q", pg.Automations.ProjectFilter)
+	}
+	if !tt.HasText("Nightly sweep") {
+		t.Fatalf("expected automation listed after clearing the filter; texts=%q", tt.Texts())
+	}
+}
