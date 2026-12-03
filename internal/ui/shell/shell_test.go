@@ -2021,3 +2021,84 @@ func TestAddProjectModalLabelsDockerNotCloud(t *testing.T) {
 		t.Fatalf("expected Add Project modal for Docker not to show 'Add for Cloud'; texts=%q", tt.Texts())
 	}
 }
+
+func TestSidebarDeleteCaptainPrunesLinkedSandbox(t *testing.T) {
+	mb := &captainCreateMockBackend{}
+	st := seedTestState()
+	st.Backend = mb
+
+	const sbHostID = "sbx_docker_cap-del-1"
+	st.Hosts = append(st.Hosts, protocol.Host{
+		ID:     sbHostID,
+		Name:   "atlas-box",
+		Kind:   protocol.HostKindSandbox,
+		Status: protocol.HostStatusOnline,
+		Sandbox: &protocol.HostSandboxMeta{
+			ProviderID:   protocol.SandboxProviderDocker,
+			SandboxID:    "sb-cap-del-1",
+			SandboxState: "running",
+		},
+	})
+	st.Sandboxes = append(st.Sandboxes, protocol.SandboxInstance{
+		ID:         "sb-cap-del-1",
+		ProviderID: protocol.SandboxProviderDocker,
+		HostID:     sbHostID,
+		Name:       "atlas-box",
+		State:      "running",
+	})
+	capTh := protocol.Thread{
+		ID:        "cap-sb-del-1",
+		Kind:      protocol.ThreadKindCaptain,
+		HostID:    sbHostID,
+		Title:     "Atlas Sandbox Captain",
+		Status:    protocol.ThreadStatusIdle,
+		UpdatedAt: time.Now(),
+	}
+	crewTh := protocol.Thread{
+		ID:        "crew-sb-del-1",
+		Kind:      protocol.ThreadKindThread,
+		HostID:    sbHostID,
+		CaptainID: capTh.ID,
+		Title:     "Atlas Crew",
+		Status:    protocol.ThreadStatusIdle,
+		UpdatedAt: time.Now(),
+	}
+	st.UpsertThread(capTh)
+	st.UpsertThread(crewTh)
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}, 1280, 820)
+	tt.Frame()
+
+	if err := tt.RightClick("Atlas Sandbox Captain"); err != nil {
+		t.Fatalf("right-click Captain row: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Delete"); err != nil {
+		t.Fatalf("choose Delete in Captain context menu: %v", err)
+	}
+	tt.Frame()
+
+	if _, ok := st.FindThread(capTh.ID); ok {
+		t.Fatalf("expected Captain %s removed from AppState", capTh.ID)
+	}
+	if _, ok := st.FindThread(crewTh.ID); ok {
+		t.Fatalf("expected child crew %s removed from AppState", crewTh.ID)
+	}
+	if len(st.Sandboxes) != 0 {
+		t.Fatalf("expected linked sandbox pruned from AppState, got %+v", st.Sandboxes)
+	}
+	if _, ok := st.HostByID(sbHostID); ok {
+		t.Fatalf("expected linked sandbox host %s pruned from AppState", sbHostID)
+	}
+	foundToast := false
+	for _, toast := range st.Toasts {
+		if toast.Title == "Captain and linked sandbox deleted" && toast.Body == "Atlas Sandbox Captain" {
+			foundToast = true
+			break
+		}
+	}
+	if !foundToast {
+		t.Fatalf("expected 'Captain and linked sandbox deleted' toast, got %+v", st.Toasts)
+	}
+}

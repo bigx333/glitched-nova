@@ -206,6 +206,24 @@ func renderRemoteMachinesSection(c *ui.Context, st *state.AppState, p theme.Pale
 	})
 }
 
+func mobileLinkedCaptainForSandbox(st *state.AppState, sb protocol.SandboxInstance) (protocol.Thread, bool) {
+	hostID := strings.TrimSpace(sb.HostID)
+	if st == nil || hostID == "" {
+		return protocol.Thread{}, false
+	}
+	for _, th := range st.Captains {
+		if !th.Archived && th.ID != "" && th.HostID == hostID {
+			return th, true
+		}
+	}
+	for _, th := range st.Threads {
+		if !th.Archived && th.ID != "" && th.Kind == protocol.ThreadKindCaptain && th.HostID == hostID {
+			return th, true
+		}
+	}
+	return protocol.Thread{}, false
+}
+
 func renderSandboxesSection(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
 	umobile.Section(c.Key("mach-sec-sandboxes"), "Sandboxes (BYOA/K)", func() {
 		for _, sandbox := range st.Sandboxes {
@@ -228,6 +246,28 @@ func renderSandboxesSection(c *ui.Context, st *state.AppState, s *Shell, p theme
 			}
 			if sb.State != "" {
 				parts = append(parts, sb.State)
+			}
+
+			linkedCap, isLinked := mobileLinkedCaptainForSandbox(st, sb)
+			if isLinked {
+				capTitle := nonEmpty(strings.TrimSpace(linkedCap.Title), linkedCap.ID)
+				parts = append(parts, "Linked to Captain "+capTitle)
+				capID := linkedCap.ID
+				if umobile.ListRow(c.Key("mach-sb-"+sb.ID), umobile.RowOptions{
+					Title:      nonEmpty(sb.Name, sb.ID),
+					Subtitle:   strings.Join(parts, " · "),
+					Disclosure: true,
+					Leading: func() {
+						ui.Box(c).Size(10, 10).Radius(5).Background(dotCol).Shrink(0)
+					},
+					Trailing: func() {
+						ui.Text(c, "Open Captain").FontSize(13).FontWeight(500).TextColor(p.Accent).SingleLine()
+					},
+				}).Clicked() {
+					mygo.Haptics.Selection()
+					s.openThread(st, capID)
+				}
+				continue
 			}
 
 			actionLabel := "Start"

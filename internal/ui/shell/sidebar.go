@@ -872,8 +872,70 @@ func deleteCaptainThread(st *state.AppState, captainID, title string) {
 		st.DismissPendingLaunch(captainID)
 		return
 	}
+	hostID := ""
+	if th, ok := st.FindThread(captainID); ok {
+		hostID = strings.TrimSpace(th.HostID)
+	}
+	isSandboxHost := false
+	if hostID != "" {
+		if h, ok := st.HostByID(hostID); ok && h.Kind == protocol.HostKindSandbox {
+			isSandboxHost = true
+		} else {
+			for _, sb := range st.Sandboxes {
+				if sb.HostID == hostID {
+					isSandboxHost = true
+					break
+				}
+			}
+		}
+	}
+
+	if isSandboxHost {
+		var childIDs []string
+		for _, th := range st.Threads {
+			if th.ID != "" && th.ID != captainID && th.HostID == hostID && (th.CaptainID == captainID || th.ParentThreadID == captainID) {
+				childIDs = append(childIDs, th.ID)
+			}
+		}
+		for _, cid := range childIDs {
+			st.RemoveThread(cid)
+		}
+	}
 	st.RemoveThread(captainID)
-	st.PushToast(state.ToastInfo, "Captain deleted", title)
+
+	prunedSandbox := false
+	if isSandboxHost && hostID != "" {
+		hasRemaining := false
+		for _, th := range st.Threads {
+			if !th.Archived && th.HostID == hostID {
+				hasRemaining = true
+				break
+			}
+		}
+		if !hasRemaining {
+			for _, cp := range st.Captains {
+				if !cp.Archived && cp.HostID == hostID {
+					hasRemaining = true
+					break
+				}
+			}
+		}
+		if !hasRemaining {
+			for _, sb := range slices.Clone(st.Sandboxes) {
+				if sb.HostID == hostID {
+					st.RemoveSandbox(sb.ID)
+				}
+			}
+			st.RemoveHost(hostID)
+			prunedSandbox = true
+		}
+	}
+
+	toastTitle := "Captain deleted"
+	if prunedSandbox {
+		toastTitle = "Captain and linked sandbox deleted"
+	}
+	st.PushToast(state.ToastInfo, toastTitle, title)
 	runShellBackendResult(st, func(ctx context.Context) error {
 		err := st.Backend.DeleteThread(ctx, captainID)
 		if errors.Is(err, state.ErrBackendUnavailable) {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -216,8 +217,13 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 			return nil, err
 		}
 		var sbMeta *protocol.HostSandboxMeta
-		if p.DeleteSandbox {
-			if existing, gerr := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: p.ID}); gerr == nil && existing.Sandbox != nil {
+		if existing, gerr := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: p.ID}); gerr == nil {
+			if existing.Kind == protocol.HostKindSandbox {
+				if caps := s.activeCaptainsOnHost(ctx, existing.ID); len(caps) > 0 {
+					return nil, sandboxLinkedCaptainsConflictError(caps)
+				}
+			}
+			if p.DeleteSandbox && existing.Sandbox != nil {
 				cp := *existing.Sandbox
 				sbMeta = &cp
 			}
@@ -225,6 +231,7 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		if err := s.hosts.RemoveHost(ctx, p.ID); err != nil {
 			return nil, err
 		}
+		s.forgetRemoteHost(p.ID)
 		if sbMeta != nil && s.sandboxes != nil && sbMeta.SandboxID != "" {
 			_ = s.sandboxes.Delete(ctx, sbMeta.ProviderID, sbMeta.SandboxID)
 			_ = s.store.DeleteSandbox(ctx, sbMeta.SandboxID)
@@ -787,13 +794,27 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			return nil, err
 		}
 		hostID := firstString(existing.HostID, p.HostID)
+		if hostID == "" && providerID != "" && sandboxID != "" {
+			hostID = sandboxHostID(providerID, sandboxID)
+		}
+		if hostID != "" {
+			if caps := s.activeCaptainsOnHost(ctx, hostID); len(caps) > 0 {
+				return nil, sandboxLinkedCaptainsConflictError(caps)
+			}
+		}
 		if err := s.sandboxes.Delete(ctx, providerID, sandboxID); err != nil && !errors.Is(err, sandbox.ErrSandboxNotFound) {
 			return nil, err
 		}
 		_ = s.store.DeleteSandbox(ctx, sandboxID)
-		if hostID != "" && s.hosts != nil {
-			_ = s.hosts.RemoveHost(ctx, hostID)
-			s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintDelete, hostID, protocol.HintScopes{HostID: hostID})
+		if hostID != "" {
+			if s.hosts != nil {
+				_ = s.hosts.RemoveHost(ctx, hostID)
+				s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintDelete, hostID, protocol.HintScopes{HostID: hostID})
+			}
+			if s.hostSecrets != nil {
+				_ = s.hostSecrets.Delete(hostID)
+			}
+			s.forgetRemoteHost(hostID)
 		}
 		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, sandboxID, protocol.HintScopes{HostID: hostID})
 		return protocol.OKResult{OK: true}, nil
@@ -1333,6 +1354,113 @@ func isEphemeralSandboxHost(h protocol.Host) bool {
 	return h.Kind == protocol.HostKindSandbox && h.Sandbox != nil && h.Sandbox.Ephemeral
 }
 
+func sandboxLinkedCaptainsConflictError(caps []protocol.Thread) error {
+	if len(caps) == 1 {
+		capTitle := strings.TrimSpace(caps[0].Title)
+		if capTitle == "" {
+			capTitle = caps[0].ID
+		}
+		msg := fmt.Sprintf("sandbox is linked to active Captain %q — delete the Captain to remove this sandbox", capTitle)
+		return protocol.NewRPCError(protocol.ErrCodeConflict, msg, false)
+	}
+	names := make([]string, 0, len(caps))
+	for _, c := range caps {
+		name := strings.TrimSpace(c.Title)
+		if name == "" {
+			name = c.ID
+		}
+		names = append(names, name)
+	}
+	msg := fmt.Sprintf("sandbox is linked to %d active Captains (%s) — delete them to remove this sandbox", len(caps), strings.Join(names, ", "))
+	return protocol.NewRPCError(protocol.ErrCodeConflict, msg, false)
+}
+
+// activeCaptainsOnHost returns non-archived Captains running on a remote host.
+// When the host is stopped or unreachable, it falls back to cached remote
+// Captain metadata so stopping a sandbox cannot bypass the deletion lock.
+func (s *Server) activeCaptainsOnHost(ctx context.Context, hostID string) []protocol.Thread {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" || !s.isRemoteHost(hostID) {
+		return nil
+	}
+	if s.hosts != nil {
+		if h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID}); err == nil {
+			if h.Status == protocol.HostStatusStopped || (h.Sandbox != nil && strings.EqualFold(strings.TrimSpace(h.Sandbox.SandboxState), sandbox.StateStopped)) {
+				return s.cachedActiveCaptainsOnHost(hostID)
+			}
+		}
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var capRes protocol.CaptainListResult
+	if err := s.proxyTypedRPC(checkCtx, hostID, protocol.MethodCaptainList, nil, &capRes); err == nil {
+		active := make([]protocol.Thread, 0, len(capRes.Captains))
+		for _, th := range capRes.Captains {
+			if th.Archived {
+				continue
+			}
+			if th.Kind == "" {
+				th.Kind = protocol.ThreadKindCaptain
+			}
+			th.HostID = hostID
+			s.rememberRemoteThreadInfo(th, hostID)
+			active = append(active, th)
+		}
+		s.reconcileCachedCaptainsForHost(hostID, active)
+		return active
+	}
+	return s.cachedActiveCaptainsOnHost(hostID)
+}
+
+func (s *Server) cachedActiveCaptainsOnHost(hostID string) []protocol.Thread {
+	if hostID == "" {
+		return nil
+	}
+	s.remoteIndexMu.RLock()
+	var out []protocol.Thread
+	for id, meta := range s.remoteThreadMeta {
+		if meta.HostID != hostID || meta.Kind != protocol.ThreadKindCaptain || meta.Archived {
+			continue
+		}
+		out = append(out, protocol.Thread{
+			ID:     id,
+			HostID: hostID,
+			Kind:   protocol.ThreadKindCaptain,
+			Title:  meta.Title,
+		})
+	}
+	s.remoteIndexMu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Title != out[j].Title {
+			return out[i].Title < out[j].Title
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+func (s *Server) reconcileCachedCaptainsForHost(hostID string, active []protocol.Thread) {
+	if hostID == "" {
+		return
+	}
+	activeIDs := make(map[string]struct{}, len(active))
+	for _, th := range active {
+		if th.ID != "" {
+			activeIDs[th.ID] = struct{}{}
+		}
+	}
+	s.remoteIndexMu.Lock()
+	for id, meta := range s.remoteThreadMeta {
+		if meta.HostID == hostID && meta.Kind == protocol.ThreadKindCaptain {
+			if _, ok := activeIDs[id]; !ok {
+				delete(s.remoteThreadMeta, id)
+				delete(s.remoteThreads, id)
+			}
+		}
+	}
+	s.remoteIndexMu.Unlock()
+}
+
 func (s *Server) remainingThreadsOnHost(ctx context.Context, hostID, deletedThreadID string) int {
 	var list protocol.ThreadListResult
 	err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadList, protocol.ThreadListParams{
@@ -1351,8 +1479,37 @@ func (s *Server) remainingThreadsOnHost(ctx context.Context, hostID, deletedThre
 	return s.countRemoteThreadsForHost(hostID)
 }
 
+func (s *Server) remainingIndependentThreadsOnHost(ctx context.Context, hostID, deletedThreadID string) int {
+	var list protocol.ThreadListResult
+	err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadList, protocol.ThreadListParams{
+		HostID:          hosts.LocalHostIDAlias,
+		IncludeArchived: false,
+	}, &list)
+	if err == nil {
+		count := 0
+		for _, th := range list.Threads {
+			if th.ID == "" || th.ID == deletedThreadID || th.Archived {
+				continue
+			}
+			if th.CaptainID == deletedThreadID || th.ParentThreadID == deletedThreadID {
+				continue
+			}
+			count++
+		}
+		return count
+	}
+	return s.countCachedIndependentThreadsForHost(hostID, deletedThreadID)
+}
+
 func (s *Server) teardownEphemeralSandboxHost(ctx context.Context, host protocol.Host) {
 	if !isEphemeralSandboxHost(host) {
+		return
+	}
+	s.teardownSandboxHost(ctx, host)
+}
+
+func (s *Server) teardownSandboxHost(ctx context.Context, host protocol.Host) {
+	if host.Kind != protocol.HostKindSandbox || host.Sandbox == nil {
 		return
 	}
 	hostID := host.ID
@@ -1512,7 +1669,42 @@ func (s *Server) rememberRemoteThread(threadID, hostID string) {
 	}
 	s.remoteIndexMu.Lock()
 	s.remoteThreads[threadID] = hostID
+	if meta, ok := s.remoteThreadMeta[threadID]; ok {
+		meta.HostID = hostID
+		s.remoteThreadMeta[threadID] = meta
+	}
 	s.remoteIndexMu.Unlock()
+}
+
+func (s *Server) rememberRemoteThreadInfo(th protocol.Thread, hostID string) {
+	if th.ID == "" || !s.isRemoteHost(hostID) {
+		return
+	}
+	s.remoteIndexMu.Lock()
+	s.remoteThreads[th.ID] = hostID
+	meta := s.remoteThreadMeta[th.ID]
+	meta.HostID = hostID
+	if th.Kind != "" {
+		meta.Kind = th.Kind
+	}
+	if title := strings.TrimSpace(th.Title); title != "" {
+		meta.Title = title
+	}
+	meta.Archived = th.Archived
+	meta.CaptainID = th.CaptainID
+	meta.ParentThreadID = th.ParentThreadID
+	s.remoteThreadMeta[th.ID] = meta
+	s.remoteIndexMu.Unlock()
+}
+
+func (s *Server) isRemoteCaptainCached(threadID string) bool {
+	if threadID == "" {
+		return false
+	}
+	s.remoteIndexMu.RLock()
+	meta, ok := s.remoteThreadMeta[threadID]
+	s.remoteIndexMu.RUnlock()
+	return ok && meta.Kind == protocol.ThreadKindCaptain
 }
 
 func (s *Server) forgetRemoteThread(threadID string) {
@@ -1521,7 +1713,40 @@ func (s *Server) forgetRemoteThread(threadID string) {
 	}
 	s.remoteIndexMu.Lock()
 	delete(s.remoteThreads, threadID)
+	delete(s.remoteThreadMeta, threadID)
 	s.remoteIndexMu.Unlock()
+}
+
+func (s *Server) forgetRemoteCaptainChildren(hostID, captainID string) []string {
+	if captainID == "" {
+		return nil
+	}
+	s.remoteIndexMu.Lock()
+	defer s.remoteIndexMu.Unlock()
+	removedSet := map[string]struct{}{captainID: {}}
+	var removed []string
+	changed := true
+	for changed {
+		changed = false
+		for id, meta := range s.remoteThreadMeta {
+			if hostID != "" && meta.HostID != hostID {
+				continue
+			}
+			if _, already := removedSet[id]; already {
+				continue
+			}
+			_, capMatch := removedSet[meta.CaptainID]
+			_, parentMatch := removedSet[meta.ParentThreadID]
+			if capMatch || parentMatch {
+				removedSet[id] = struct{}{}
+				removed = append(removed, id)
+				delete(s.remoteThreadMeta, id)
+				delete(s.remoteThreads, id)
+				changed = true
+			}
+		}
+	}
+	return removed
 }
 
 func (s *Server) countRemoteThreadsForHost(hostID string) int {
@@ -1539,6 +1764,27 @@ func (s *Server) countRemoteThreadsForHost(hostID string) int {
 	return count
 }
 
+func (s *Server) countCachedIndependentThreadsForHost(hostID, excludedThreadID string) int {
+	if hostID == "" {
+		return 0
+	}
+	s.remoteIndexMu.RLock()
+	defer s.remoteIndexMu.RUnlock()
+	count := 0
+	for id, hid := range s.remoteThreads {
+		if hid != hostID || id == excludedThreadID {
+			continue
+		}
+		if meta, ok := s.remoteThreadMeta[id]; ok {
+			if meta.Archived || meta.CaptainID == excludedThreadID || meta.ParentThreadID == excludedThreadID {
+				continue
+			}
+		}
+		count++
+	}
+	return count
+}
+
 func (s *Server) forgetRemoteHost(hostID string) {
 	if hostID == "" {
 		return
@@ -1547,6 +1793,11 @@ func (s *Server) forgetRemoteHost(hostID string) {
 	for id, hid := range s.remoteThreads {
 		if hid == hostID {
 			delete(s.remoteThreads, id)
+		}
+	}
+	for id, meta := range s.remoteThreadMeta {
+		if meta.HostID == hostID {
+			delete(s.remoteThreadMeta, id)
 		}
 	}
 	for id, hid := range s.remoteProjects {
@@ -1687,8 +1938,12 @@ func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string 
 		if err != nil || cli == nil {
 			continue
 		}
-		if _, err := cli.ThreadGet(ctx, threadID); err == nil {
-			s.rememberRemoteThread(threadID, h.ID)
+		if th, err := cli.ThreadGet(ctx, threadID); err == nil {
+			if th != nil {
+				s.rememberRemoteThreadInfo(*th, h.ID)
+			} else {
+				s.rememberRemoteThread(threadID, h.ID)
+			}
 			return h.ID
 		}
 	}

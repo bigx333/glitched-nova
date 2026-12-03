@@ -2830,3 +2830,112 @@ func TestSettingsPromptSuggestionsToggleAndSearch(t *testing.T) {
 		t.Fatalf("expected navigation to general/gen-prompt-suggestions, got %+v", route)
 	}
 }
+
+func TestManagedSandboxesLinkedCaptainLifecycleUI(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	pg := newTestPages()
+	pg.Settings.DevicesFetched = true
+
+	const linkedHostID = "sbx_docker_linked-1"
+	const freeHostID = "sbx_docker_free-2"
+	const capID = "cap-linked-ui-1"
+
+	st.Hosts = append(st.Hosts,
+		protocol.Host{
+			ID:     linkedHostID,
+			Name:   "captain-box",
+			Kind:   protocol.HostKindSandbox,
+			Status: protocol.HostStatusOnline,
+			Sandbox: &protocol.HostSandboxMeta{
+				ProviderID:   protocol.SandboxProviderDocker,
+				SandboxID:    "sb-linked-1",
+				SandboxState: "running",
+			},
+		},
+		protocol.Host{
+			ID:     freeHostID,
+			Name:   "standalone-box",
+			Kind:   protocol.HostKindSandbox,
+			Status: protocol.HostStatusOnline,
+			Sandbox: &protocol.HostSandboxMeta{
+				ProviderID:   protocol.SandboxProviderDocker,
+				SandboxID:    "sb-free-2",
+				SandboxState: "running",
+			},
+		},
+	)
+	st.Sandboxes = []protocol.SandboxInstance{
+		{
+			ID:         "sb-linked-1",
+			ProviderID: protocol.SandboxProviderDocker,
+			HostID:     linkedHostID,
+			Name:       "captain-box",
+			State:      "running",
+		},
+		{
+			ID:         "sb-free-2",
+			ProviderID: protocol.SandboxProviderDocker,
+			HostID:     freeHostID,
+			Name:       "standalone-box",
+			State:      "running",
+		},
+	}
+	st.UpsertThread(protocol.Thread{
+		ID:     capID,
+		Kind:   protocol.ThreadKindCaptain,
+		HostID: linkedHostID,
+		Title:  "Atlas Captain",
+		Status: protocol.ThreadStatusIdle,
+	})
+
+	routes := pg.RouteRenderer()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, routes)
+	}, 1440, 2200)
+
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+	tt.Frame()
+
+	// Linked sandbox shows the clickable Captain badge and Open Captain button.
+	if !tt.HasText("✦ Captain: Atlas Captain") {
+		t.Fatalf("expected linked Captain badge on sandbox card; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Open Captain") {
+		t.Fatalf("expected Open Captain button on linked sandbox card; texts=%q", tt.Texts())
+	}
+
+	// Clicking disabled Delete on linked sandbox MUST NOT invoke sandbox.delete or remove it.
+	_ = tt.Click("Delete captain-box")
+	tt.Frame()
+	if len(bk.callsFor(protocol.MethodSandboxDelete)) != 0 {
+		t.Fatalf("expected disabled Delete button on linked sandbox not to call sandbox.delete, got %+v", bk.callsFor(protocol.MethodSandboxDelete))
+	}
+	if len(st.Sandboxes) != 2 {
+		t.Fatalf("expected linked sandbox to remain in state, got %+v", st.Sandboxes)
+	}
+
+	// Clicking Open Captain opens the Captain thread.
+	if err := tt.Click("Open Captain Atlas Captain"); err != nil {
+		t.Fatalf("click Open Captain Atlas Captain: %v", err)
+	}
+	tt.Frame()
+	if got := st.ActiveRoute(); got.Kind != state.RouteThread || got.ID != capID {
+		t.Fatalf("expected Open Captain to navigate to thread %s, got %+v", capID, got)
+	}
+
+	// Unlinked sandbox still allows Delete.
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+	tt.Frame()
+	if err := tt.Click("Delete standalone-box"); err != nil {
+		t.Fatalf("click Delete standalone-box: %v", err)
+	}
+	tt.Frame()
+	delCalls := bk.callsFor(protocol.MethodSandboxDelete)
+	if len(delCalls) != 1 {
+		t.Fatalf("expected 1 sandbox.delete call for unlinked sandbox, got %d", len(delCalls))
+	}
+	if len(st.Sandboxes) != 1 || st.Sandboxes[0].ID != "sb-linked-1" {
+		t.Fatalf("expected only linked sandbox to remain after deleting standalone-box, got %+v", st.Sandboxes)
+	}
+}

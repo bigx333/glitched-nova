@@ -1068,7 +1068,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			for i := range remote.Threads {
 				remote.Threads[i].HostID = targetHost
-				s.rememberRemoteThread(remote.Threads[i].ID, targetHost)
+				s.rememberRemoteThreadInfo(remote.Threads[i], targetHost)
 			}
 			return remote, nil
 		}
@@ -1090,7 +1090,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				if perr := s.proxyTypedRPC(ctx, h.ID, protocol.MethodThreadList, rp, &remote); perr == nil {
 					for i := range remote.Threads {
 						remote.Threads[i].HostID = h.ID
-						s.rememberRemoteThread(remote.Threads[i].ID, h.ID)
+						s.rememberRemoteThreadInfo(remote.Threads[i], h.ID)
 					}
 					res.Threads = append(res.Threads, remote.Threads...)
 					res.Total += remote.Total
@@ -1116,7 +1116,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, err
 			}
 			remote.HostID = hostID
-			s.rememberRemoteThread(remote.ID, hostID)
+			s.rememberRemoteThreadInfo(remote, hostID)
 			return remote, nil
 		}
 		th, err := s.store.GetThread(ctx, p.ID)
@@ -1148,7 +1148,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, err
 			}
 			remote.HostID = targetHost
-			s.rememberRemoteThread(remote.ID, targetHost)
+			s.rememberRemoteThreadInfo(remote, targetHost)
 			return remote, nil
 		}
 		p.ProjectID = strings.TrimSpace(p.ProjectID)
@@ -1497,23 +1497,69 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
 			var (
 				host               protocol.Host
+				isSandboxHost      bool
 				isEphemeralSandbox bool
 			)
 			if s.hosts != nil {
 				if h, herr := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID}); herr == nil {
 					host = h
+					isSandboxHost = h.Kind == protocol.HostKindSandbox
 					isEphemeralSandbox = isEphemeralSandboxHost(h)
+				}
+			}
+
+			isCaptain := s.isRemoteCaptainCached(p.ID)
+			var childCrewIDs []string
+			if isSandboxHost {
+				var remoteList protocol.ThreadListResult
+				listCtx, listCancel := context.WithTimeout(ctx, 5*time.Second)
+				lerr := s.proxyTypedRPC(listCtx, hostID, protocol.MethodThreadList, protocol.ThreadListParams{
+					HostID:          hosts.LocalHostIDAlias,
+					IncludeArchived: true,
+				}, &remoteList)
+				listCancel()
+				if lerr == nil {
+					for _, th := range remoteList.Threads {
+						if th.ID == p.ID && th.Kind == protocol.ThreadKindCaptain {
+							isCaptain = true
+						}
+						if th.CaptainID == p.ID {
+							isCaptain = true
+						}
+					}
+					if isCaptain {
+						childCrewIDs = collectDescendantThreadIDs(remoteList.Threads, p.ID)
+					}
+				}
+			}
+
+			if isSandboxHost && isCaptain {
+				for _, childID := range childCrewIDs {
+					_, _ = s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, protocol.IDParams{ID: childID})
+					s.forgetRemoteThread(childID)
+					s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, childID, protocol.HintScopes{
+						HostID:   hostID,
+						ThreadID: childID,
+					})
 				}
 			}
 
 			res, perr := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, p)
 			if perr != nil {
-				if !isEphemeralSandbox {
+				if !isEphemeralSandbox && !(isSandboxHost && isCaptain) {
 					return nil, perr
 				}
+				if isCaptain {
+					for _, childID := range s.forgetRemoteCaptainChildren(hostID, p.ID) {
+						s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, childID, protocol.HintScopes{
+							HostID:   hostID,
+							ThreadID: childID,
+						})
+					}
+				}
 				s.forgetRemoteThread(p.ID)
-				if s.countRemoteThreadsForHost(hostID) == 0 {
-					s.teardownEphemeralSandboxHost(ctx, host)
+				if s.countCachedIndependentThreadsForHost(hostID, p.ID) == 0 {
+					s.teardownSandboxHost(ctx, host)
 				}
 				s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, p.ID, protocol.HintScopes{
 					HostID:   hostID,
@@ -1522,9 +1568,16 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return protocol.OKResult{OK: true}, nil
 			}
 
+			if isCaptain {
+				s.forgetRemoteCaptainChildren(hostID, p.ID)
+			}
 			s.forgetRemoteThread(p.ID)
-			if isEphemeralSandbox && s.remainingThreadsOnHost(ctx, hostID, p.ID) == 0 {
-				s.teardownEphemeralSandboxHost(ctx, host)
+			if (isEphemeralSandbox || (isSandboxHost && isCaptain)) && s.remainingIndependentThreadsOnHost(ctx, hostID, p.ID) == 0 {
+				s.teardownSandboxHost(ctx, host)
+				s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, p.ID, protocol.HintScopes{
+					HostID:   hostID,
+					ThreadID: p.ID,
+				})
 			}
 			return res, nil
 		}
@@ -1555,6 +1608,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, err
 			}
 			remote.HostID = hostID
+			s.rememberRemoteThreadInfo(remote, hostID)
 			if p.Value {
 				s.maybeStopIdleEphemeralSandbox(ctx, hostID)
 			}
@@ -1643,7 +1697,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, err
 			}
 			remote.HostID = hostID
-			s.rememberRemoteThread(remote.ID, hostID)
+			s.rememberRemoteThreadInfo(remote, hostID)
 			return remote, nil
 		}
 		return s.engine.ForkThread(ctx, req.CommandID, p)
@@ -1659,7 +1713,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, err
 			}
 			remote.HostID = hostID
-			s.rememberRemoteThread(remote.ID, hostID)
+			s.rememberRemoteThreadInfo(remote, hostID)
 			return remote, nil
 		}
 		parent, err := s.store.GetThread(ctx, p.ParentThreadID)
@@ -1707,7 +1761,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			for i := range remote.Children {
 				remote.Children[i].HostID = hostID
-				s.rememberRemoteThread(remote.Children[i].ID, hostID)
+				s.rememberRemoteThreadInfo(remote.Children[i], hostID)
 			}
 			return remote, nil
 		}
@@ -1812,7 +1866,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		if s.isRemoteHost(res.TargetHostID) && res.TargetThread.ID != "" {
 			res.TargetThread.HostID = res.TargetHostID
-			s.rememberRemoteThread(res.TargetThread.ID, res.TargetHostID)
+			s.rememberRemoteThreadInfo(res.TargetThread, res.TargetHostID)
 		}
 		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintInsert, res.TargetThread.ID, protocol.HintScopes{
 			HostID:    res.TargetHostID,
@@ -2307,7 +2361,10 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			}, &remote); perr == nil {
 				for i := range remote.Threads {
 					remote.Threads[i].HostID = h.ID
-					s.rememberRemoteThread(remote.Threads[i].ID, h.ID)
+					if remote.Threads[i].Kind == "" {
+						remote.Threads[i].Kind = protocol.ThreadKindCaptain
+					}
+					s.rememberRemoteThreadInfo(remote.Threads[i], h.ID)
 				}
 				captains = append(captains, remote.Threads...)
 			}
@@ -2333,7 +2390,10 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				return nil, err
 			}
 			remote.HostID = targetHost
-			s.rememberRemoteThread(remote.ID, targetHost)
+			if remote.Kind == "" {
+				remote.Kind = protocol.ThreadKindCaptain
+			}
+			s.rememberRemoteThreadInfo(remote, targetHost)
 			return remote, nil
 		}
 
@@ -2514,7 +2574,10 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				return nil, err
 			}
 			remote.HostID = hostID
-			s.rememberRemoteThread(remote.ID, hostID)
+			if remote.Kind == "" {
+				remote.Kind = protocol.ThreadKindCaptain
+			}
+			s.rememberRemoteThreadInfo(remote, hostID)
 			return remote, nil
 		}
 		c, err := s.store.UpdateCaptain(ctx, p)
@@ -2535,7 +2598,10 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				return nil, err
 			}
 			remote.HostID = hostID
-			s.rememberRemoteThread(remote.ID, hostID)
+			if remote.Kind == "" {
+				remote.Kind = protocol.ThreadKindCaptain
+			}
+			s.rememberRemoteThreadInfo(remote, hostID)
 			return remote, nil
 		}
 		c, err := s.store.PromoteThreadToCaptain(ctx, p)
@@ -2557,7 +2623,10 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				return nil, err
 			}
 			remote.HostID = hostID
-			s.rememberRemoteThread(remote.ID, hostID)
+			if remote.Kind == "" {
+				remote.Kind = protocol.ThreadKindThread
+			}
+			s.rememberRemoteThreadInfo(remote, hostID)
 			return remote, nil
 		}
 		c, err := s.store.DemoteCaptain(ctx, p.ID)
@@ -2579,7 +2648,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			}
 			for i := range remote.Threads {
 				remote.Threads[i].HostID = hostID
-				s.rememberRemoteThread(remote.Threads[i].ID, hostID)
+				s.rememberRemoteThreadInfo(remote.Threads[i], hostID)
 			}
 			return remote, nil
 		}
@@ -2648,6 +2717,34 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		return protocol.OKResult{OK: true}, nil
 	}
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+func collectDescendantThreadIDs(threads []protocol.Thread, rootID string) []string {
+	if rootID == "" || len(threads) == 0 {
+		return nil
+	}
+	seen := map[string]struct{}{rootID: {}}
+	var out []string
+	changed := true
+	for changed {
+		changed = false
+		for _, th := range threads {
+			if th.ID == "" {
+				continue
+			}
+			if _, ok := seen[th.ID]; ok {
+				continue
+			}
+			_, capMatch := seen[th.CaptainID]
+			_, parentMatch := seen[th.ParentThreadID]
+			if capMatch || parentMatch {
+				seen[th.ID] = struct{}{}
+				out = append(out, th.ID)
+				changed = true
+			}
+		}
+	}
+	return out
 }
 
 func (s *Server) detectBranch(ctx context.Context, dir string) string {

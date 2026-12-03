@@ -2948,3 +2948,70 @@ func TestMobileCaptainTimelineCollapsesBootstrapPrompt(t *testing.T) {
 		t.Fatalf("expected mobile Captain bootstrap collapsed again; texts=%q", tt.Texts())
 	}
 }
+
+func TestMobileSandboxesLinkedCaptainRow(t *testing.T) {
+	be := &mockMobileBackend{}
+	hubs := &mockMobileHubs{}
+	st := seededAppState(be, hubs)
+
+	const linkedHostID = "sbx_boat_cap-1"
+	const capID = "cap-mob-sbx-1"
+	st.Threads = append(st.Threads, protocol.Thread{
+		ID:        capID,
+		Kind:      protocol.ThreadKindCaptain,
+		HostID:    linkedHostID,
+		Title:     "Atlas Captain",
+		Status:    protocol.ThreadStatusIdle,
+		UpdatedAt: time.Now(),
+	})
+	st.Sandboxes = []protocol.SandboxInstance{
+		{
+			ID:         "sb-cap-1",
+			ProviderID: protocol.SandboxProviderBoat,
+			HostID:     linkedHostID,
+			Name:       "atlas-sandbox",
+			Size:       "small",
+			State:      "running",
+		},
+		{
+			ID:         "sb-free-1",
+			ProviderID: protocol.SandboxProviderBoat,
+			HostID:     "sbx_boat_free-1",
+			Name:       "free-sandbox",
+			Size:       "small",
+			State:      "running",
+		},
+	}
+
+	sh := NewShell()
+	sh.ActiveTab = TabMachines
+	sh.MachinesFetched = true
+	sh.HubsFetched = true
+	tt := newPhoneTester(st, sh)
+	tt.Frame()
+
+	if !tt.HasText("Linked to Captain Atlas Captain") {
+		t.Fatalf("expected Linked to Captain subtitle on mobile sandbox row; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Open Captain") {
+		t.Fatalf("expected Open Captain trailing action on linked mobile sandbox row; texts=%q", tt.Texts())
+	}
+	if tt.HasText("Delete") {
+		t.Fatalf("expected no standalone Delete action exposed for linked mobile sandbox; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Stop atlas-sandbox"); err == nil {
+		t.Fatalf("expected no Stop toggle button on linked sandbox row")
+	}
+
+	// Tapping the linked sandbox row opens the Captain thread.
+	if err := tt.Click("atlas-sandbox"); err != nil {
+		t.Fatalf("tap linked mobile sandbox row: %v", err)
+	}
+	tt.Frame()
+	if sh.ActiveThreadID != capID {
+		t.Fatalf("expected tapping linked mobile sandbox to open Captain %s, got thread=%q", capID, sh.ActiveThreadID)
+	}
+	if !tt.HasText("Atlas Captain") {
+		t.Fatalf("expected Captain chat view rendered after tapping linked sandbox; texts=%q", tt.Texts())
+	}
+}

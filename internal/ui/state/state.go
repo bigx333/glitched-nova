@@ -2869,6 +2869,20 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 			s.RemoveThread(delID)
 		}
 	}
+	if h.Table == protocol.TableSandboxes && h.Op == protocol.HintDelete {
+		if delID := strings.TrimSpace(h.EntityID); delID != "" {
+			s.RemoveSandbox(delID)
+		}
+	}
+	if h.Table == protocol.TableHosts && h.Op == protocol.HintDelete {
+		delID := strings.TrimSpace(h.EntityID)
+		if delID == "" {
+			delID = strings.TrimSpace(h.Scopes.HostID)
+		}
+		if delID != "" {
+			s.RemoveHost(delID)
+		}
+	}
 	if s.OnHint != nil {
 		s.OnHint(h)
 	}

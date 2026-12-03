@@ -1061,7 +1061,14 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 						}).Label("Connect " + hname)
 					}
 
-					subtleActionButton(c, "mach-rem-"+hid, "trash", "Remove", true, func() {
+					var linkedHostCaps []protocol.Thread
+					if host.Kind == protocol.HostKindSandbox || host.Sandbox != nil {
+						linkedHostCaps = linkedCaptainsForHost(st, hid)
+					}
+					remBtn := subtleActionButton(c, "mach-rem-"+hid, "trash", "Remove", true, func() {
+						if len(linkedHostCaps) > 0 {
+							return
+						}
 						runRPC(st, func(ctx context.Context) error {
 							return st.Backend.Call(ctx, protocol.MethodHostRemove, protocol.HostRemoveParams{ID: hid}, nil)
 						}, func(err error) {
@@ -1073,6 +1080,10 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 							st.PushToast(state.ToastInfo, "Machine removed", hname)
 						})
 					}).Label("Remove " + hname)
+					if len(linkedHostCaps) > 0 {
+						capTitle := nonEmpty(strings.TrimSpace(linkedHostCaps[0].Title), linkedHostCaps[0].ID)
+						remBtn.Disabled(true).Opacity(0.45).Tooltip("Linked to Captain " + capTitle + " — delete the Captain to remove this sandbox")
+					}
 				})
 			})
 		}
@@ -1464,6 +1475,37 @@ func updateSandboxProviderCredStatus(st *state.AppState, id protocol.SandboxProv
 	st.SandboxProviders = append(st.SandboxProviders, def)
 }
 
+func linkedCaptainsForHost(st *state.AppState, hostID string) []protocol.Thread {
+	hostID = strings.TrimSpace(hostID)
+	if st == nil || hostID == "" {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var out []protocol.Thread
+	collect := func(list []protocol.Thread, requireCaptainKind bool) {
+		for _, th := range list {
+			if th.ID == "" || th.Archived || th.HostID != hostID {
+				continue
+			}
+			if requireCaptainKind && th.Kind != protocol.ThreadKindCaptain {
+				continue
+			}
+			if _, ok := seen[th.ID]; ok {
+				continue
+			}
+			seen[th.ID] = struct{}{}
+			out = append(out, th)
+		}
+	}
+	collect(st.Captains, false)
+	collect(st.Threads, true)
+	return out
+}
+
+func linkedCaptainsForSandbox(st *state.AppState, sb protocol.SandboxInstance) []protocol.Thread {
+	return linkedCaptainsForHost(st, sb.HostID)
+}
+
 func isSandboxRunning(st *state.AppState, sb protocol.SandboxInstance) bool {
 	switch strings.ToLower(strings.TrimSpace(sb.State)) {
 	case "running", "starting", "connecting", "provisioning", "online":
@@ -1551,7 +1593,14 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 			sb := item
 			sbName := nonEmpty(sb.Name, sb.ID)
 			provLabel := state.SandboxProviderShortName(sb.ProviderID)
-			matched := q != "" && matchesQuery(q, sbName, sb.ID, provLabel, sb.State, sb.Size, sb.Image, "sandbox")
+			linkedCaps := linkedCaptainsForSandbox(st, sb)
+			linkedCapTitle := ""
+			linkedCapID := ""
+			if len(linkedCaps) > 0 {
+				linkedCapID = linkedCaps[0].ID
+				linkedCapTitle = nonEmpty(strings.TrimSpace(linkedCaps[0].Title), linkedCaps[0].ID)
+			}
+			matched := q != "" && matchesQuery(q, sbName, sb.ID, provLabel, sb.State, sb.Size, sb.Image, linkedCapTitle, "sandbox")
 
 			row := ui.Row(c.Key("sb-row-"+sb.ID)).
 				FillWidth().
@@ -1572,6 +1621,31 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 						theme.Badge(c, nonEmpty(sb.State, "unknown"), stFG, stBG)
 						if sb.Size != "" {
 							theme.Badge(c, sb.Size, tk.Muted1, tk.Secondary)
+						}
+						if len(linkedCaps) > 0 {
+							pillText := "✦ Captain: " + linkedCapTitle
+							if len(linkedCaps) > 1 {
+								pillText = fmt.Sprintf("✦ Captain: %s (+%d)", linkedCapTitle, len(linkedCaps)-1)
+							}
+							capID := linkedCapID
+							capPill := ui.ButtonBase(c.Key("sb-cap-pill-"+sb.ID)).
+								Padding(2, 8).
+								Radius(theme.PillRadius).
+								Background(pal.AccentSoft).
+								Border(theme.HairlineWidth, pal.Accent.Alpha(0.35)).
+								AlignItems(ui.Center).
+								Cursor(ui.CursorPointer).
+								Tooltip("Open Captain " + linkedCapTitle).
+								Label(pillText)
+							if capPill.Hovered() {
+								capPill.Background(pal.Accent.Alpha(0.22))
+							}
+							capPill.OnClick(func() {
+								st.OpenOrFocusThread(capID)
+							})
+							capPill.Children(func() {
+								ui.Text(c, pillText).FontSize(11).FontWeight(550).TextColor(tk.PrimaryInk).SingleLine()
+							})
 						}
 					})
 					metaParts := make([]string, 0, 3)
@@ -1686,12 +1760,22 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 						})
 					}).Label("Snapshot " + sbName)
 
-					subtleActionButton(c, "sb-thread-"+sbID, "square.and.pencil", "Open Thread", false, func() {
-						targetHost := nonEmpty(sbHostID, sbID)
-						st.Navigate(state.Route{Kind: state.RouteNew, ID: targetHost})
-					}).Label("Open Thread " + sbName)
+					if len(linkedCaps) > 0 {
+						capID := linkedCapID
+						subtleActionButton(c, "sb-open-cap-"+sbID, "sparkles", "Open Captain", false, func() {
+							st.OpenOrFocusThread(capID)
+						}).Label("Open Captain " + linkedCapTitle)
+					} else {
+						subtleActionButton(c, "sb-thread-"+sbID, "square.and.pencil", "Open Thread", false, func() {
+							targetHost := nonEmpty(sbHostID, sbID)
+							st.Navigate(state.Route{Kind: state.RouteNew, ID: targetHost})
+						}).Label("Open Thread " + sbName)
+					}
 
-					subtleActionButton(c, "sb-del-"+sbID, "trash", "Delete", true, func() {
+					delBtn := subtleActionButton(c, "sb-del-"+sbID, "trash", "Delete", true, func() {
+						if len(linkedCaps) > 0 {
+							return
+						}
 						runRPC(st, func(ctx context.Context) error {
 							return st.Backend.Call(ctx, protocol.MethodSandboxDelete, actionParams, nil)
 						}, func(err error) {
@@ -1706,6 +1790,9 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 							st.PushToast(state.ToastInfo, "Sandbox deleted", sbName)
 						})
 					}).Label("Delete " + sbName)
+					if len(linkedCaps) > 0 {
+						delBtn.Disabled(true).Opacity(0.45).Tooltip("Linked to Captain " + linkedCapTitle + " — delete the Captain to remove this sandbox")
+					}
 				})
 			})
 		}

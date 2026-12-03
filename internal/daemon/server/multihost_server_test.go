@@ -2194,3 +2194,233 @@ func TestSandboxCreateStreamsSetupProgress(t *testing.T) {
 		t.Fatalf("expected ordered setup progress %+v, matched %d/%d; got: %+v", expectedOrder, cursor, len(expectedOrder), got)
 	}
 }
+
+func TestCaptainSandboxLinkedLifecycle(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	peer := startTestServer(t)
+	adapter := newMockSandboxAdapter(protocol.SandboxProviderBoat, peer)
+
+	hubDir := t.TempDir()
+	sbSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
+		DataDir:         hubDir,
+		DisableKeychain: true,
+		DisableEnv:      true,
+	})
+	hub, err := server.New(server.Config{
+		DataDir:              hubDir,
+		ListenAddr:           "127.0.0.1:0",
+		Version:              "0.2.0-hub",
+		Registry:             provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes:            sandbox.NewRegistry(sbSecrets, adapter),
+		SkipSandboxBootstrap: true,
+	})
+	if err != nil {
+		t.Fatalf("hub server.New: %v", err)
+	}
+	if err := hub.Start(ctx); err != nil {
+		t.Fatalf("hub server.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+
+	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	if _, err := cli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		APIKey:     "boat_live_linked_captain_1234",
+	}); err != nil {
+		t.Fatalf("SandboxSetCredentials: %v", err)
+	}
+
+	evStream, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{})
+	if err != nil {
+		t.Fatalf("SubscribeEvents: %v", err)
+	}
+	defer func() { _ = evStream.Cancel() }()
+
+	subDeadline := time.Now().Add(2 * time.Second)
+	for hub.Engine().Hub().SubscriberCount() == 0 && time.Now().Before(subDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	var (
+		hintMu        sync.Mutex
+		deletedHints  []protocol.HintEvent
+		hintCtx, stop = context.WithCancel(ctx)
+		hintDone      = make(chan struct{})
+	)
+	go func() {
+		defer close(hintDone)
+		for {
+			var ev protocol.RealtimeEvent
+			ok, _ := evStream.NextContext(hintCtx, &ev)
+			if !ok {
+				return
+			}
+			if ev.Hint != nil && ev.Hint.Op == protocol.HintDelete {
+				hintMu.Lock()
+				deletedHints = append(deletedHints, *ev.Hint)
+				hintMu.Unlock()
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-hintDone
+	})
+
+	// 1. Create a non-ephemeral sandbox and launch a Captain + child crew threads on it.
+	createdSB, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
+		ProviderID: protocol.SandboxProviderBoat,
+		Name:       "atlas-box",
+		Ephemeral:  false,
+	})
+	if err != nil || createdSB.Host == nil {
+		t.Fatalf("SandboxCreate: %+v err=%v", createdSB, err)
+	}
+	sbID := createdSB.Sandbox.ID
+	sbHostID := createdSB.Host.ID
+
+	cap1, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		HostID: sbHostID,
+		Title:  "Atlas Captain",
+		Meta:   protocol.CaptainMeta{Alias: "atlas"},
+	})
+	if err != nil {
+		t.Fatalf("CaptainCreate cap1: %v", err)
+	}
+	crew1, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		CaptainID:    cap1.ID,
+		Title:        "Atlas Crew Worker",
+		WorktreeMode: "scratch",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate crew1: %v", err)
+	}
+	crew2, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		HostID:         sbHostID,
+		ParentThreadID: cap1.ID,
+		Title:          "Atlas Side Subagent",
+		WorktreeMode:   "scratch",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate crew2: %v", err)
+	}
+
+	assertConflict := func(label string, err error, wantSubstrs ...string) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("%s: expected conflict error, got nil", label)
+		}
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) {
+			t.Fatalf("%s: expected *protocol.RPCError, got %T (%v)", label, err, err)
+		}
+		if rpcErr.Code != protocol.ErrCodeConflict {
+			t.Fatalf("%s: expected code=%q, got %q (%s)", label, protocol.ErrCodeConflict, rpcErr.Code, rpcErr.Message)
+		}
+		for _, sub := range wantSubstrs {
+			if !strings.Contains(rpcErr.Message, sub) {
+				t.Fatalf("%s: expected error %q to contain %q", label, rpcErr.Message, sub)
+			}
+		}
+	}
+
+	// 2. While online, both sandbox.delete and host.remove MUST be rejected with ErrCodeConflict.
+	_, err = cli.SandboxDelete(ctx, protocol.SandboxActionParams{SandboxID: sbID})
+	assertConflict("SandboxDelete online", err, "Atlas Captain", "delete the Captain")
+
+	_, err = cli.HostRemove(ctx, protocol.HostRemoveParams{ID: sbHostID, DeleteSandbox: false})
+	assertConflict("HostRemove(DeleteSandbox=false) online", err, "Atlas Captain")
+
+	_, err = cli.HostRemove(ctx, protocol.HostRemoveParams{ID: sbHostID, DeleteSandbox: true})
+	assertConflict("HostRemove(DeleteSandbox=true) online", err, "Atlas Captain")
+
+	if adapter.deleteCalls.Load() != 0 {
+		t.Fatalf("expected 0 sandbox delete calls while Captain active, got %d", adapter.deleteCalls.Load())
+	}
+
+	// 3. Stopping the sandbox MUST NOT bypass the Captain deletion lock (and MUST NOT auto-wake the container).
+	if _, err := cli.SandboxStop(ctx, protocol.SandboxActionParams{SandboxID: sbID}); err != nil {
+		t.Fatalf("SandboxStop: %v", err)
+	}
+	startsBeforeStoppedDelete := adapter.startCalls.Load()
+
+	_, err = cli.SandboxDelete(ctx, protocol.SandboxActionParams{SandboxID: sbID})
+	assertConflict("SandboxDelete stopped/cached", err, "Atlas Captain")
+
+	_, err = cli.HostRemove(ctx, protocol.HostRemoveParams{ID: sbHostID, DeleteSandbox: true})
+	assertConflict("HostRemove stopped/cached", err, "Atlas Captain")
+
+	if adapter.startCalls.Load() != startsBeforeStoppedDelete {
+		t.Fatalf("expected stopped sandbox conflict check not to wake container: starts before=%d after=%d", startsBeforeStoppedDelete, adapter.startCalls.Load())
+	}
+
+	// 4. Resume sandbox, add a second Captain -> conflict error lists both Captains.
+	if _, err := cli.SandboxStart(ctx, protocol.SandboxActionParams{SandboxID: sbID}); err != nil {
+		t.Fatalf("SandboxStart: %v", err)
+	}
+	cap2, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		HostID: sbHostID,
+		Title:  "Orion Captain",
+		Meta:   protocol.CaptainMeta{Alias: "orion"},
+	})
+	if err != nil {
+		t.Fatalf("CaptainCreate cap2: %v", err)
+	}
+	_, err = cli.SandboxDelete(ctx, protocol.SandboxActionParams{SandboxID: sbID})
+	assertConflict("SandboxDelete two captains", err, "2 active Captains", "Atlas Captain", "Orion Captain")
+
+	// Deleting only cap2 keeps the sandbox alive because cap1 is still active.
+	if _, err := cli.ThreadDelete(ctx, cap2.ID); err != nil {
+		t.Fatalf("ThreadDelete cap2: %v", err)
+	}
+	if adapter.deleteCalls.Load() != 0 {
+		t.Fatalf("expected sandbox kept alive while cap1 remains, got deleteCalls=%d", adapter.deleteCalls.Load())
+	}
+
+	// 5. Deleting cap1 (with active child crew1 & crew2!) deletes child crew AND tears down the linked non-ephemeral sandbox + host!
+	if _, err := cli.ThreadDelete(ctx, cap1.ID); err != nil {
+		t.Fatalf("ThreadDelete cap1: %v", err)
+	}
+	if adapter.deleteCalls.Load() != 1 {
+		t.Fatalf("expected linked sandbox deleted when last Captain deleted, got deleteCalls=%d", adapter.deleteCalls.Load())
+	}
+	if _, err := cli.HostGet(ctx, protocol.HostGetParams{ID: sbHostID}); err == nil {
+		t.Fatalf("expected linked sandbox host %s removed after Captain delete", sbHostID)
+	}
+	if sbList, err := cli.SandboxList(ctx, protocol.SandboxListParams{}); err != nil || len(sbList.Sandboxes) != 0 {
+		t.Fatalf("expected 0 sandboxes after Captain delete, got %+v err=%v", sbList, err)
+	}
+
+	// Verify peer daemon had both child crew threads deleted before teardown.
+	peerCli := newConnectedClient(t, peer, peer.Tokens().Full, protocol.ScopeFull)
+	for _, id := range []string{cap1.ID, crew1.ID, crew2.ID} {
+		if _, gerr := peerCli.ThreadGet(ctx, id); gerr == nil {
+			t.Fatalf("expected thread %s deleted on sandbox daemon during Captain deletion", id)
+		}
+	}
+
+	// Verify HintDelete emitted for TableSandboxes and TableHosts.
+	deadline := time.Now().Add(3 * time.Second)
+	var gotSBHint, gotHostHint bool
+	for time.Now().Before(deadline) {
+		hintMu.Lock()
+		for _, h := range deletedHints {
+			if h.Table == protocol.TableSandboxes && h.EntityID == sbID {
+				gotSBHint = true
+			}
+			if h.Table == protocol.TableHosts && h.EntityID == sbHostID {
+				gotHostHint = true
+			}
+		}
+		hintMu.Unlock()
+		if gotSBHint && gotHostHint {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !gotSBHint || !gotHostHint {
+		t.Fatalf("expected TableSandboxes (%v) and TableHosts (%v) HintDelete events", gotSBHint, gotHostHint)
+	}
+}
