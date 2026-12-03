@@ -1670,16 +1670,19 @@ func TestNewCaptainModalCloudPrefersSandboxCompatibleProviders(t *testing.T) {
 	if err := tt.Click("Host: This machine"); err != nil {
 		t.Fatalf("open Host menu: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Cloud"); err != nil {
-		t.Fatalf("choose Cloud: %v", err)
+	if err := tt.ChooseMenuItem("Docker"); err != nil {
+		t.Fatalf("choose Docker: %v", err)
 	}
 	tt.Frame()
 
+	if _, ok := tt.Find("Host: Docker"); !ok {
+		t.Fatalf("expected Host: Docker pill in New Captain modal; texts=%q", tt.Texts())
+	}
 	if !tt.HasText("Claude Opus 4.6") {
-		t.Fatalf("expected Cloud New Captain modal to switch to Claude Opus 4.6; texts=%q", tt.Texts())
+		t.Fatalf("expected Docker New Captain modal to switch to Claude Opus 4.6; texts=%q", tt.Texts())
 	}
 	if tt.HasText("Gemini 3 Pro") {
-		t.Fatalf("expected Gemini 3 Pro not selected for Cloud New Captain; texts=%q", tt.Texts())
+		t.Fatalf("expected Gemini 3 Pro not selected for Docker New Captain; texts=%q", tt.Texts())
 	}
 
 	if err := tt.Click("Launch Captain"); err != nil {
@@ -1998,5 +2001,26 @@ func TestSidebarCaptainAndThreadPendingRequestTitle(t *testing.T) {
 	}
 	if !tt.HasText("Database Migration") || !tt.HasText("Select SQLite or Postgres") {
 		t.Fatalf("expected Thread sidebar row to display pending request title 'Select SQLite or Postgres'; texts=%q", tt.Texts())
+	}
+}
+
+func TestAddProjectModalLabelsDockerNotCloud(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderDocker, Name: "Docker", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+	}
+	st.OpenAddProjectModal(state.CloudProviderHostID(protocol.SandboxProviderDocker), "url", nil)
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}, 1280, 820)
+	tt.Frame()
+
+	if !tt.HasText("Docker") || !tt.HasText("Add for Docker") {
+		t.Fatalf("expected Add Project modal for Docker to show 'Docker' and 'Add for Docker'; texts=%q", tt.Texts())
+	}
+	if tt.HasText("Add for Cloud") {
+		t.Fatalf("expected Add Project modal for Docker not to show 'Add for Cloud'; texts=%q", tt.Texts())
 	}
 }

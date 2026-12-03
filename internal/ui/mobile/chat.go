@@ -453,6 +453,10 @@ func renderMessageItem(c *ui.Context, s *Shell, p theme.Palette, idx int, msg pr
 	}
 	switch msg.Role {
 	case protocol.RoleUser:
+		if state.IsCaptainBootstrapMessage(msg) {
+			renderMobileCaptainBootstrap(c, s, p, key, msg)
+			return
+		}
 		ui.Row(c.Key("u-"+key)).
 			FillWidth().
 			Justify(ui.End).
@@ -507,6 +511,75 @@ func renderMessageItem(c *ui.Context, s *Shell, p theme.Palette, idx int, msg pr
 				}
 			})
 	}
+}
+
+func renderMobileCaptainBootstrap(c *ui.Context, s *Shell, p theme.Palette, key string, msg protocol.Message) {
+	if s != nil {
+		s.ensureMaps()
+	}
+	stateKey := "captain-bootstrap-" + key
+	open := s != nil && s.ExpandedItems[stateKey]
+
+	toggleText := "✦ Captain initialized · Show instructions ▸"
+	if open {
+		toggleText = "✦ Captain initialized · Hide instructions ▾"
+	}
+
+	ui.Column(c.Key("mob-cap-boot-"+key)).
+		FillWidth().
+		AlignItems(ui.Center).
+		Gap(8).
+		Children(func() {
+			pill := ui.Row(c.Key("mob-cap-boot-toggle-"+key)).
+				MinHeight(30).
+				Padding(5, 12).
+				Radius(15).
+				Background(p.Surface).
+				Border(1, p.Border).
+				AlignItems(ui.Center).
+				Role(ui.RoleButton).
+				Label(toggleText).
+				OnClick(func() {
+					mygo.Haptics.Selection()
+					if s != nil {
+						s.ensureMaps()
+						s.ExpandedItems[stateKey] = !open
+					}
+				})
+			pill.Children(func() {
+				ui.Text(c, toggleText).
+					FontSize(12).
+					FontWeight(500).
+					TextColor(p.TextMuted).
+					SingleLine()
+			})
+
+			if open {
+				body := strings.TrimSpace(msg.Text)
+				if body == "" {
+					for _, pt := range msg.Parts {
+						if t := strings.TrimSpace(pt.Text); t != "" {
+							body = t
+							break
+						}
+					}
+				}
+				if body != "" {
+					ui.Column(c.Key("mob-cap-boot-body-"+key)).
+						FillWidth().
+						Padding(10, 12).
+						Radius(12).
+						Background(p.Surface).
+						Border(1, p.Border).
+						Children(func() {
+							ui.Text(c, body).
+								FontSize(12.5).
+								LineHeight(1.45).
+								TextColor(p.TextMuted)
+						})
+				}
+			}
+		})
 }
 
 func isMobileErrorMessage(msg protocol.Message) bool {
@@ -2475,6 +2548,12 @@ func renderModelSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palet
 					}
 				})
 			})
+			if st.IsSandboxHost(hostID) && st.HasLocalAntigravityProvider() {
+				ui.Text(c, "Gemini (Antigravity) is available on Local Mac only.").
+					FontSize(12).
+					TextColor(p.TextMuted).
+					Shrink(0)
+			}
 		})
 	})
 }
@@ -2714,17 +2793,10 @@ func renderProjectHostSheet(c *ui.Context, st *state.AppState, s *Shell, p theme
 				ui.Row(c.Key("mobile-host-pills")).FillWidth().Wrap().Gap(8).Children(func() {
 					renderHostChoicePill(c, st, p, s, "", st.ActiveHubLabel(), curHostID == "" || curHostID == "local")
 					if th == nil {
-						configuredProviders := st.ConfiguredSandboxProviders()
-						if len(configuredProviders) == 1 {
-							sp := configuredProviders[0]
+						for _, sp := range st.ConfiguredSandboxProviders() {
 							cloudID := state.CloudProviderHostID(sp.ID)
-							renderHostChoicePill(c, st, p, s, cloudID, "Cloud", curHostID == cloudID)
-						} else if len(configuredProviders) > 1 {
-							for _, sp := range configuredProviders {
-								cloudID := state.CloudProviderHostID(sp.ID)
-								lbl := "Cloud · " + state.SandboxProviderShortName(sp.ID)
-								renderHostChoicePill(c, st, p, s, cloudID, lbl, curHostID == cloudID)
-							}
+							lbl := st.HostDisplayName(cloudID)
+							renderHostChoicePill(c, st, p, s, cloudID, lbl, curHostID == cloudID)
 						}
 					}
 					for _, h := range st.Hosts {
@@ -3038,7 +3110,13 @@ func renderProjectGitHubTab(c *ui.Context, st *state.AppState, s *Shell, p theme
 }
 
 func renderProjectBrowseTab(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, th *protocol.Thread, curHostID string) {
-	if st.IsCloudProviderHost(curHostID) {
+	if pid, ok := state.ParseCloudProviderHostID(curHostID); ok {
+		hintTitle := "Cloud sandboxes clone repositories on launch"
+		hintBody := "Select a repository from GitHub or paste a Git URL to attach it to Cloud."
+		if state.SandboxProviderIsLocal(pid) {
+			hintTitle = "Docker sandboxes clone repositories on launch"
+			hintBody = "Select a repository from GitHub or paste a Git URL to attach it to Docker."
+		}
 		ui.Column(c.Key("mobile-browse-cloud-hint")).
 			FillWidth().
 			Padding(14).
@@ -3047,8 +3125,8 @@ func renderProjectBrowseTab(c *ui.Context, st *state.AppState, s *Shell, p theme
 			Background(p.Canvas).
 			Border(1, p.Border).
 			Children(func() {
-				ui.Text(c, "Cloud sandboxes clone repositories on launch").FontSize(15).FontWeight(600).TextColor(p.Text)
-				ui.Text(c, "Select a repository from GitHub or paste a Git URL to attach it to Cloud.").FontSize(13).TextColor(p.TextMuted)
+				ui.Text(c, hintTitle).FontSize(15).FontWeight(600).TextColor(p.Text)
+				ui.Text(c, hintBody).FontSize(13).TextColor(p.TextMuted)
 				ui.Row(c).FillWidth().Gap(8).Children(func() {
 					ui.Row(c.Key("mobile-cloud-to-gh")).
 						Grow(1).
@@ -3523,8 +3601,12 @@ func renderProjectCloneURLTab(c *ui.Context, st *state.AppState, s *Shell, p the
 				}
 			} else if hasDup {
 				btnLbl = "Select existing project"
-			} else if isCloud {
-				btnLbl = "Add to Cloud"
+			} else if pid, ok := state.ParseCloudProviderHostID(curHostID); ok {
+				if state.SandboxProviderIsLocal(pid) {
+					btnLbl = "Add to Docker"
+				} else {
+					btnLbl = "Add to Cloud"
+				}
 			}
 			ui.Row(c.Key("mobile-clone-url-btn")).
 				FillWidth().

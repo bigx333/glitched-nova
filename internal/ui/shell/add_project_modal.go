@@ -138,8 +138,14 @@ func AddProjectDialog(c *ui.Context, st *state.AppState) ui.Element {
 					ui.Text(c, "Add Project").FontSize(15).FontWeight(600).TextColor(pal.Text).SingleLine()
 
 					hostIcon := "laptopcomputer"
-					if isCloud {
-						hostIcon = "cloud"
+					if pid, ok := state.ParseCloudProviderHostID(hostID); ok {
+						hostIcon = state.SandboxProviderIcon(pid)
+					} else if h, ok := st.HostByID(hostID); ok && h.Kind == protocol.HostKindSandbox {
+						if h.Sandbox != nil {
+							hostIcon = state.SandboxProviderIcon(h.Sandbox.ProviderID)
+						} else {
+							hostIcon = "cloud"
+						}
 					} else if isRemoteVPS {
 						hostIcon = "server.rack"
 					}
@@ -477,8 +483,12 @@ func renderSmartPasteRepoRow(c *ui.Context, st *state.AppState, ms *addProjectMo
 			ui.Column(c).Grow(1).Gap(2).Children(func() {
 				ui.Text(c, query).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine()
 				sub := "Direct repository reference"
-				if isCloud {
-					sub = "Add directly for Cloud sandboxes"
+				if pid, ok := state.ParseCloudProviderHostID(hostID); ok {
+					if state.SandboxProviderIsLocal(pid) {
+						sub = "Add directly for Docker sandboxes"
+					} else {
+						sub = "Add directly for Cloud sandboxes"
+					}
 				} else if ms.CloneBaseDir != "" {
 					sub = "Clone into " + ms.CloneBaseDir
 				}
@@ -1432,8 +1442,12 @@ func renderAddProjectURLTab(c *ui.Context, st *state.AppState, ms *addProjectMod
 
 	ui.Row(c.Key("add-proj-url-actions")).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(8).Children(func() {
 		submitLbl := "Clone & Add"
-		if isCloud {
-			submitLbl = "Add for Cloud"
+		if pid, ok := state.ParseCloudProviderHostID(hostID); ok {
+			if state.SandboxProviderIsLocal(pid) {
+				submitLbl = "Add for Docker"
+			} else {
+				submitLbl = "Add for Cloud"
+			}
 		}
 		if ms.URLBusy {
 			if isCloud {

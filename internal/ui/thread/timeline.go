@@ -25,6 +25,7 @@ type timelineEntryKind uint8
 
 const (
 	entryUserMessage timelineEntryKind = iota
+	entryCaptainBootstrap
 	entryAgentMessage
 	entryActivityCluster
 	entryNotificationCard
@@ -49,21 +50,22 @@ type timelineEntry struct {
 // chatViewState stores persistent per-thread timeline state in ui.Local.
 // Strictly plain Go values, ui.ListState, and *markdown.Options (zero transient ui.* types).
 type chatViewState struct {
-	ListState       ui.ListState
-	ExpandedCluster map[string]bool
-	ExpandedToolOut map[string]bool
-	ExpandedReason  map[string]bool
-	ExpandedSummary map[string]bool
-	LoadedFullOut   map[string]bool
-	LoadingFullOut  map[string]bool
-	EditingMsgID    string
-	EditDraft       string
-	CopiedMsgID     string
-	MarkdownOpts    *markdown.Options
-	MarkdownDark    bool
-	HistoryLoaded   bool
-	HistoryLoading  bool
-	LastConn        state.ConnectionStatus
+	ListState         ui.ListState
+	ExpandedCluster   map[string]bool
+	ExpandedToolOut   map[string]bool
+	ExpandedReason    map[string]bool
+	ExpandedSummary   map[string]bool
+	ExpandedBootstrap map[string]bool
+	LoadedFullOut     map[string]bool
+	LoadingFullOut    map[string]bool
+	EditingMsgID      string
+	EditDraft         string
+	CopiedMsgID       string
+	MarkdownOpts      *markdown.Options
+	MarkdownDark      bool
+	HistoryLoaded     bool
+	HistoryLoading    bool
+	LastConn          state.ConnectionStatus
 }
 
 type chatViewStateKey struct{}
@@ -73,12 +75,13 @@ func newChatViewState() chatViewState {
 		ListState: ui.ListState{
 			FollowEnd: true,
 		},
-		ExpandedCluster: make(map[string]bool),
-		ExpandedToolOut: make(map[string]bool),
-		ExpandedReason:  make(map[string]bool),
-		ExpandedSummary: make(map[string]bool),
-		LoadedFullOut:   make(map[string]bool),
-		LoadingFullOut:  make(map[string]bool),
+		ExpandedCluster:   make(map[string]bool),
+		ExpandedToolOut:   make(map[string]bool),
+		ExpandedReason:    make(map[string]bool),
+		ExpandedSummary:   make(map[string]bool),
+		ExpandedBootstrap: make(map[string]bool),
+		LoadedFullOut:     make(map[string]bool),
+		LoadingFullOut:    make(map[string]bool),
 	}
 }
 
@@ -726,6 +729,12 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 				Title:      "Context compacted",
 				Detail:     m.Text,
 			})
+		case state.IsCaptainBootstrapMessage(m):
+			entries = append(entries, timelineEntry{
+				Key:        "bootstrap-" + m.ID,
+				Kind:       entryCaptainBootstrap,
+				MessageIdx: i,
+			})
 		case m.Role == protocol.RoleUser:
 			entries = append(entries, timelineEntry{
 				Key:        "user-" + m.ID,
@@ -841,6 +850,10 @@ func renderTimelineRow(
 	case entryUserMessage:
 		if entry.MessageIdx >= 0 && entry.MessageIdx < len(msgs) {
 			renderUserMessage(c, st, ts, threadID, entry.MessageIdx, msgs[entry.MessageIdx])
+		}
+	case entryCaptainBootstrap:
+		if entry.MessageIdx >= 0 && entry.MessageIdx < len(msgs) {
+			renderCaptainBootstrapMessage(c, ts, msgs[entry.MessageIdx])
 		}
 	case entryAgentMessage:
 		if entry.MessageIdx >= 0 && entry.MessageIdx < len(msgs) {
@@ -1122,6 +1135,86 @@ func renderSetupProgressCard(c *ui.Context, st *state.AppState, threadID string)
 			})
 		}
 	})
+}
+
+func renderCaptainBootstrapMessage(c *ui.Context, ts *chatViewState, msg protocol.Message) {
+	p := theme.Current(c)
+	tk := novaStyle(p)
+	key := msg.ID
+	if key == "" {
+		key = "bootstrap"
+	}
+	open := ts != nil && ts.ExpandedBootstrap[key]
+
+	toggleText := "✦ Captain initialized · Show instructions ▸"
+	if open {
+		toggleText = "✦ Captain initialized · Hide instructions ▾"
+	}
+
+	ui.Column(c.Key("cap-boot-"+key)).
+		FillWidth().
+		Gap(6).
+		Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+				pill := ui.ButtonBase(c.Key("cap-boot-toggle-"+key)).
+					Height(26).
+					Padding(0, 10).
+					Radius(theme.PillRadius).
+					Background(tk.Section).
+					Border(0.5, tk.Border1).
+					AlignItems(ui.Center).
+					Gap(6).
+					Cursor(ui.CursorPointer).
+					Transition(theme.HoverFade).
+					Label(toggleText)
+				fg := tk.Muted2
+				if pill.Hovered() {
+					pill.Background(tk.Secondary)
+					fg = p.Text
+				}
+				pill.OnClick(func() {
+					if ts != nil {
+						if ts.ExpandedBootstrap == nil {
+							ts.ExpandedBootstrap = make(map[string]bool)
+						}
+						ts.ExpandedBootstrap[key] = !open
+					}
+				})
+				pill.Children(func() {
+					ui.Text(c, toggleText).
+						FontSize(11.5).
+						FontWeight(500).
+						TextColor(fg).
+						SingleLine()
+				})
+			})
+
+			if open {
+				body := strings.TrimSpace(msg.Text)
+				if body == "" {
+					for _, pt := range msg.Parts {
+						if t := strings.TrimSpace(pt.Text); t != "" {
+							body = t
+							break
+						}
+					}
+				}
+				if body != "" {
+					ui.Column(c.Key("cap-boot-body-"+key)).
+						FillWidth().
+						Padding(10, 12).
+						Radius(novaRadiusCard).
+						Background(tk.Section).
+						Border(0.5, tk.Border1).
+						Children(func() {
+							ui.Text(c, body).
+								FontSize(12).
+								LineHeight(1.45).
+								TextColor(tk.Muted1)
+						})
+				}
+			}
+		})
 }
 
 func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, threadID string, msgIdx int, msg protocol.Message) {

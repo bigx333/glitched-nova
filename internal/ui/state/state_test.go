@@ -2094,3 +2094,88 @@ func TestAppState_PromptSuggestionsProjectionAndGuards(t *testing.T) {
 		t.Fatalf("expected ResetForHubSwitch to clear prompt suggestion maps")
 	}
 }
+
+func TestDockerLocalSandboxHelpersAndCaptainBootstrapDetection(t *testing.T) {
+	if !state.SandboxProviderIsLocal(protocol.SandboxProviderDocker) {
+		t.Fatal("expected SandboxProviderIsLocal(docker) == true")
+	}
+	if state.SandboxProviderIsLocal(protocol.SandboxProviderBoat) {
+		t.Fatal("expected SandboxProviderIsLocal(boat) == false")
+	}
+	if got := state.SandboxProviderSubtitle(protocol.SandboxProviderDocker); got != "New local Docker sandbox" {
+		t.Fatalf("SandboxProviderSubtitle(docker) = %q, want New local Docker sandbox", got)
+	}
+	if got := state.SandboxProviderSubtitle(protocol.SandboxProviderBoat); got != "New cloud sandbox" {
+		t.Fatalf("SandboxProviderSubtitle(boat) = %q, want New cloud sandbox", got)
+	}
+	if got := state.SandboxProviderIcon(protocol.SandboxProviderDocker); got != "shippingbox" {
+		t.Fatalf("SandboxProviderIcon(docker) = %q, want shippingbox", got)
+	}
+	if got := state.SandboxProviderIcon(protocol.SandboxProviderBoat); got != "cloud" {
+		t.Fatalf("SandboxProviderIcon(boat) = %q, want cloud", got)
+	}
+
+	st := state.NewAppState(nil)
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderDocker, Name: "Docker", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+	}
+	dockerID := state.CloudProviderHostID(protocol.SandboxProviderDocker)
+	if got := st.HostDisplayName(dockerID); got != "Docker" {
+		t.Fatalf("HostDisplayName(cloud:docker) alone = %q, want Docker", got)
+	}
+
+	// Adding 1 remote cloud provider alongside Docker keeps remote labeled "Cloud" and Docker labeled "Docker".
+	st.SandboxProviders = append(st.SandboxProviders, protocol.SandboxProviderInfo{
+		ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true},
+	})
+	boatID := state.CloudProviderHostID(protocol.SandboxProviderBoat)
+	if got := st.HostDisplayName(dockerID); got != "Docker" {
+		t.Fatalf("HostDisplayName(cloud:docker) with boat = %q, want Docker", got)
+	}
+	if got := st.HostDisplayName(boatID); got != "Cloud" {
+		t.Fatalf("HostDisplayName(cloud:boat) with only 1 remote provider = %q, want Cloud", got)
+	}
+
+	// Adding a 2nd remote cloud provider qualifies remote cloud names while Docker stays "Docker".
+	st.SandboxProviders = append(st.SandboxProviders, protocol.SandboxProviderInfo{
+		ID: protocol.SandboxProviderDaytona, Name: "Daytona", Credentials: protocol.SandboxCredentialStatus{Configured: true},
+	})
+	if got := st.HostDisplayName(dockerID); got != "Docker" {
+		t.Fatalf("HostDisplayName(cloud:docker) with 2 remote providers = %q, want Docker", got)
+	}
+	if got := st.HostDisplayName(boatID); got != "Cloud · boat.dev" {
+		t.Fatalf("HostDisplayName(cloud:boat) with 2 remote providers = %q, want Cloud · boat.dev", got)
+	}
+
+	// IsSandboxHost recognizes both virtual cloud:* hosts and running sandbox hosts.
+	st.Hosts = append(st.Hosts, protocol.Host{
+		ID:      "host-docker-1",
+		Name:    "nova-docker",
+		Kind:    protocol.HostKindSandbox,
+		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxID: "sb-d1"},
+	})
+	if !st.IsSandboxHost(dockerID) || !st.IsSandboxHost("host-docker-1") || st.IsSandboxHost("") {
+		t.Fatalf("unexpected IsSandboxHost results: docker=%v host=%v local=%v",
+			st.IsSandboxHost(dockerID), st.IsSandboxHost("host-docker-1"), st.IsSandboxHost(""))
+	}
+
+	// IsCaptainBootstrapMessage detects auto-sent Captain instructions without false positives.
+	if !state.IsCaptainBootstrapMessage(protocol.Message{
+		Role: protocol.RoleUser,
+		Text: "  You have been launched as a Nova Captain to orchestrate work.",
+	}) {
+		t.Fatal("expected IsCaptainBootstrapMessage == true for Captain bootstrap user message")
+	}
+	if state.IsCaptainBootstrapMessage(protocol.Message{
+		Role: protocol.RoleAssistant,
+		Text: "You have been launched as a Nova Captain",
+	}) {
+		t.Fatal("expected IsCaptainBootstrapMessage == false for assistant message")
+	}
+	if state.IsCaptainBootstrapMessage(protocol.Message{
+		Role: protocol.RoleUser,
+		Text: "Please fix the Docker tests",
+	}) {
+		t.Fatal("expected IsCaptainBootstrapMessage == false for regular user message")
+	}
+}

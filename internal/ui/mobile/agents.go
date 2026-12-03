@@ -448,22 +448,13 @@ func renderNewCaptainSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.
 							renderMobileCaptainPill(c, p, "cap-host-local", "Host "+localLabel, localLabel, !st.IsRemoteHost(s.NewCaptainHostID), func() {
 								selectMobileCaptainHost(st, s, "")
 							})
-							configuredProviders := st.ConfiguredSandboxProviders()
-							if len(configuredProviders) == 1 {
-								sp := configuredProviders[0]
-								cloudID := state.CloudProviderHostID(sp.ID)
-								renderMobileCaptainPill(c, p, "cap-host-cloud-"+string(sp.ID), "Host Cloud", "Cloud", s.NewCaptainHostID == cloudID, func() {
+							for _, sp := range st.ConfiguredSandboxProviders() {
+								prov := sp
+								cloudID := state.CloudProviderHostID(prov.ID)
+								lbl := st.HostDisplayName(cloudID)
+								renderMobileCaptainPill(c, p, "cap-host-cloud-"+string(prov.ID), "Host "+lbl, lbl, s.NewCaptainHostID == cloudID, func() {
 									selectMobileCaptainHost(st, s, cloudID)
 								})
-							} else if len(configuredProviders) > 1 {
-								for _, sp := range configuredProviders {
-									prov := sp
-									cloudID := state.CloudProviderHostID(prov.ID)
-									lbl := "Cloud · " + state.SandboxProviderShortName(prov.ID)
-									renderMobileCaptainPill(c, p, "cap-host-cloud-"+string(prov.ID), "Host "+lbl, lbl, s.NewCaptainHostID == cloudID, func() {
-										selectMobileCaptainHost(st, s, cloudID)
-									})
-								}
 							}
 							for _, h := range st.Hosts {
 								if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
@@ -526,6 +517,12 @@ func renderNewCaptainSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.
 								}
 							}
 						})
+						if st.IsSandboxHost(s.NewCaptainHostID) && st.HasLocalAntigravityProvider() {
+							ui.Text(c, "Gemini (Antigravity) is available on Local Mac only.").
+								FontSize(12).
+								TextColor(p.TextMuted).
+								Padding(4, 2, 0, 2)
+						}
 					})
 
 					// 4. Local sandbox recommendation note (Captains always run with Full access)

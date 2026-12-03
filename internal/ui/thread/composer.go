@@ -158,6 +158,7 @@ type providerModelGroup struct {
 	DefaultModel  string
 	Available     bool
 	Authenticated bool
+	LocalOnly     bool
 	EffortLevels  []string
 	Models        []protocol.ModelInfo
 }
@@ -2720,8 +2721,14 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 			ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(6).Children(func() {
 				if th != nil && st != nil && st.IsRemoteHost(th.HostID) {
 					hostIcon := "laptopcomputer"
-					if h, ok := st.HostByID(th.HostID); ok && h.Kind == protocol.HostKindSandbox {
-						hostIcon = "cloud"
+					if pid, ok := state.ParseCloudProviderHostID(th.HostID); ok {
+						hostIcon = state.SandboxProviderIcon(pid)
+					} else if h, ok := st.HostByID(th.HostID); ok && h.Kind == protocol.HostKindSandbox {
+						if h.Sandbox != nil {
+							hostIcon = state.SandboxProviderIcon(h.Sandbox.ProviderID)
+						} else {
+							hostIcon = "cloud"
+						}
 					}
 					hostName := st.HostDisplayName(th.HostID)
 					ui.Row(c.Key("footer-host-badge-"+threadID)).

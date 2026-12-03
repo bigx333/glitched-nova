@@ -3366,23 +3366,70 @@ func TestHomeCloudPickerPrefersClaudeCodexOverAntigravity(t *testing.T) {
 		t.Fatalf("expected Local HomeView to default to Gemini 3 Pro; texts=%q", tt.Texts())
 	}
 
-	// Switch Host to Cloud (Docker) -> switches automatically from antigravity to claude!
+	// Switch Host to Docker -> labeled "Docker" / "New local Docker sandbox" (never "Cloud" / "New cloud sandbox")
+	// and switches automatically from antigravity to claude!
 	if err := tt.Click("Host: This machine"); err != nil {
 		t.Fatalf("open Host menu: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Cloud"); err != nil {
-		t.Fatalf("choose Cloud: %v", err)
+	if !tt.HasText("Docker") || !tt.HasText("New local Docker sandbox") {
+		t.Fatalf("expected Docker menu item with 'New local Docker sandbox'; texts=%q", tt.Texts())
+	}
+	if tt.HasText("New cloud sandbox") {
+		t.Fatalf("expected Docker-only menu never to show 'New cloud sandbox'; texts=%q", tt.Texts())
+	}
+	if err := tt.ChooseMenuItem("Docker"); err != nil {
+		t.Fatalf("choose Docker: %v", err)
 	}
 	tt.Frame()
 
+	if _, ok := tt.Find("Host: Docker"); !ok {
+		t.Fatalf("expected 'Host: Docker' pill selected; texts=%q", tt.Texts())
+	}
 	if !tt.HasText("Claude Opus 4.6") {
-		t.Fatalf("expected Cloud HomeView to switch to Claude Opus 4.6; texts=%q", tt.Texts())
+		t.Fatalf("expected Docker HomeView to switch to Claude Opus 4.6; texts=%q", tt.Texts())
 	}
 	if tt.HasText("Gemini 3 Pro") {
-		t.Fatalf("expected macOS-only Gemini 3 Pro not selected on Cloud; texts=%q", tt.Texts())
+		t.Fatalf("expected macOS-only Gemini 3 Pro not selected on Docker; texts=%q", tt.Texts())
 	}
 
-	// Submitting a Cloud thread sends ProviderID="claude", never "antigravity".
+	// Open Model Picker on Docker sandbox -> Google shows as muted "Local Mac only" with explanation card,
+	// while Claude & Codex remain selectable.
+	if err := tt.Click("Model: Claude Opus 4.6"); err != nil {
+		t.Fatalf("open Model picker: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Google") || !tt.HasText("Local Mac only") {
+		t.Fatalf("expected muted 'Google' / 'Local Mac only' family entry on Docker sandbox; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Google"); err != nil {
+		t.Fatalf("click Google family: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Gemini runs on Local Mac") || !tt.HasText("Antigravity (agy) is a macOS-only CLI and cannot run inside Linux Docker or cloud sandboxes. Switch Host to Local Mac to use Gemini models.") {
+		t.Fatalf("expected local-only Gemini explanation card; texts=%q", tt.Texts())
+	}
+	if tt.HasText("Gemini 3 Pro") {
+		t.Fatalf("expected Gemini 3 Pro not selectable inside Docker sandbox model picker; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("OpenAI"); err != nil {
+		t.Fatalf("click OpenAI family: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("GPT-5.4") {
+		t.Fatalf("expected GPT-5.4 selectable under OpenAI on Docker; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Anthropic"); err != nil {
+		t.Fatalf("click Anthropic family: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Claude Opus 4.6"); err != nil {
+		t.Fatalf("select Claude Opus 4.6: %v", err)
+	}
+	// Close model picker popover before typing & submitting.
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	// Submitting a Docker sandbox thread sends ProviderID="claude", never "antigravity".
 	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
 		t.Fatalf("focus composer: %v", err)
 	}
@@ -3920,5 +3967,123 @@ func TestHTMLVisualCardOpensPreviewPane(t *testing.T) {
 	tab := activeLeaf.ActiveTab()
 	if tab.Kind != state.PanePreview || tab.Path != fileURL || tab.Title != "Request Pipeline" {
 		t.Fatalf("expected PanePreview tab with artifact URL, got %+v", tab)
+	}
+}
+
+func TestTimelineCollapsesCaptainBootstrapPrompt(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	now := time.Now()
+
+	const capID = "cap-boot-collapse"
+	const bootText = "You have been launched as a Nova Captain. Coordinate crew agents, inspect status, and summarize progress."
+	st.UpsertThread(protocol.Thread{
+		ID:        capID,
+		Kind:      protocol.ThreadKindCaptain,
+		Title:     "Release Captain",
+		Status:    protocol.ThreadStatusIdle,
+		UpdatedAt: now,
+	})
+	st.ActiveMessages[capID] = []protocol.Message{
+		{
+			ID:        "msg-cap-boot-1",
+			ThreadID:  capID,
+			Role:      protocol.RoleUser,
+			Status:    "complete",
+			Text:      bootText,
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+		{
+			ID:        "msg-cap-reply-1",
+			ThreadID:  capID,
+			Role:      protocol.RoleAssistant,
+			Status:    "complete",
+			Text:      "Captain ready and standing by.",
+			CreatedAt: now.Add(time.Second),
+			UpdatedAt: now.Add(time.Second),
+		},
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, capID)
+	}, 1024, 720)
+	tt.Frame()
+
+	// Collapsed by default: quiet pill shown, full instruction text hidden, no user bubble actions.
+	if !tt.HasText("Captain initialized") || !tt.HasText("Show instructions") {
+		t.Fatalf("expected collapsed Captain bootstrap pill; texts=%q", tt.Texts())
+	}
+	if tt.HasText("You have been launched as a Nova Captain") {
+		t.Fatalf("expected Captain bootstrap instructions hidden while collapsed; texts=%q", tt.Texts())
+	}
+	for _, forbidden := range []string{"Edit", "Retry", "Fork here"} {
+		if tt.HasText(forbidden) {
+			t.Fatalf("expected no user-bubble action %q for Captain bootstrap message; texts=%q", forbidden, tt.Texts())
+		}
+	}
+
+	// Clicking the pill expands the read-only note box without user-bubble actions.
+	if err := tt.Click("✦ Captain initialized · Show instructions ▸"); err != nil {
+		t.Fatalf("click bootstrap disclosure pill: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Hide instructions") || !tt.HasText(bootText) {
+		t.Fatalf("expected expanded Captain bootstrap instructions; texts=%q", tt.Texts())
+	}
+	for _, forbidden := range []string{"Edit", "Retry", "Fork here"} {
+		if tt.HasText(forbidden) {
+			t.Fatalf("expected no user-bubble action %q when bootstrap is expanded; texts=%q", forbidden, tt.Texts())
+		}
+	}
+
+	// Clicking again collapses back.
+	if err := tt.Click("✦ Captain initialized · Hide instructions ▾"); err != nil {
+		t.Fatalf("collapse bootstrap disclosure pill: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText(bootText) || !tt.HasText("Show instructions") {
+		t.Fatalf("expected Captain bootstrap collapsed again; texts=%q", tt.Texts())
+	}
+}
+
+func TestHomeHostMenuSplitsDockerFromRemoteCloudProviders(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	st.Hosts = []protocol.Host{
+		{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
+	}
+	st.Projects = []protocol.Project{
+		{ID: "p-1", Name: "nova", RootPath: "/tmp/nova", DefaultBranch: "main"},
+	}
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderDocker, Name: "Docker", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+		{ID: protocol.SandboxProviderDaytona, Name: "Daytona", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.HomeView(c, st)
+	}, 1280, 840)
+
+	if err := tt.Click("Host: This machine"); err != nil {
+		t.Fatalf("open Host menu: %v", err)
+	}
+	for _, want := range []string{"Docker", "New local Docker sandbox", "Cloud", "boat.dev", "Daytona", "New cloud sandbox"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected %q in split Docker+Cloud Host menu; texts=%q", want, tt.Texts())
+		}
+	}
+	if err := tt.ChooseMenuItem("Docker"); err != nil {
+		t.Fatalf("choose Docker: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Host: Docker"); !ok {
+		t.Fatalf("expected 'Host: Docker' pill; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Local Docker sandbox") || tt.HasText("Cloud sandbox") {
+		t.Fatalf("expected 'Local Docker sandbox' workspace label (not 'Cloud sandbox'); texts=%q", tt.Texts())
 	}
 }

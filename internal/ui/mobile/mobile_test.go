@@ -1711,7 +1711,8 @@ func TestMobileCloudPickerPrefersClaudeCodexOverAntigravity(t *testing.T) {
 		},
 	})
 
-	// 1. Mobile New Captain sheet: tapping Cloud hides antigravity and selects claude/codex.
+	// 1. Mobile New Captain sheet: Docker pill labeled "Docker" (never "Cloud"),
+	// tapping Docker switches to claude/codex and shows local-only Gemini note.
 	shCap := NewShell()
 	shCap.ActiveTab = TabAgents
 	ttCap := newPhoneTester(st, shCap)
@@ -1720,16 +1721,23 @@ func TestMobileCloudPickerPrefersClaudeCodexOverAntigravity(t *testing.T) {
 	if shCap.NewCaptainProviderID != "antigravity" {
 		t.Fatalf("expected Local mobile New Captain to start on antigravity default, got %q", shCap.NewCaptainProviderID)
 	}
-	tapByLabel(t, ttCap, "Host Cloud")
+	if _, ok := ttCap.Find("Host Cloud"); ok {
+		t.Fatalf("expected Docker-only mobile New Captain not to label Docker as 'Host Cloud'; texts=%q", ttCap.Texts())
+	}
+	tapByLabel(t, ttCap, "Host Docker")
 	ttCap.Frame()
 	if shCap.NewCaptainProviderID != "claude" || shCap.NewCaptainModelID != "claude-opus-4-6" {
-		t.Fatalf("expected Cloud mobile New Captain to switch to claude/claude-opus-4-6, got %q/%q", shCap.NewCaptainProviderID, shCap.NewCaptainModelID)
+		t.Fatalf("expected Docker mobile New Captain to switch to claude/claude-opus-4-6, got %q/%q", shCap.NewCaptainProviderID, shCap.NewCaptainModelID)
 	}
 	if ttCap.HasText("Gemini 2.5 Pro") {
-		t.Fatalf("expected Gemini 2.5 Pro omitted from Cloud mobile New Captain models; texts=%q", ttCap.Texts())
+		t.Fatalf("expected Gemini 2.5 Pro omitted from Docker mobile New Captain models; texts=%q", ttCap.Texts())
+	}
+	if !ttCap.HasText("Gemini (Antigravity) is available on Local Mac only.") {
+		t.Fatalf("expected local-only Gemini note in mobile New Captain sheet; texts=%q", ttCap.Texts())
 	}
 
-	// 2. Mobile Chat Project & Host sheet: tapping Cloud switches DraftProviderID away from antigravity.
+	// 2. Mobile Chat Project & Host sheet: tapping Docker switches DraftProviderID away from antigravity,
+	// and opening the Model sheet shows the local-only Gemini note.
 	shChat := NewShell()
 	shChat.ActiveTab = TabChat
 	shChat.ComposingNew = true
@@ -1739,13 +1747,19 @@ func TestMobileCloudPickerPrefersClaudeCodexOverAntigravity(t *testing.T) {
 	ttChat := newPhoneTester(st, shChat)
 	advanceFrames(ttChat, 600*time.Millisecond)
 
-	tapByLabel(t, ttChat, "Host Cloud")
+	tapByLabel(t, ttChat, "Host Docker")
 	ttChat.Frame()
 	if shChat.DraftHostID != "cloud:docker" {
 		t.Fatalf("expected DraftHostID=cloud:docker, got %q", shChat.DraftHostID)
 	}
 	if shChat.DraftProviderID != "claude" || shChat.DraftModelID != "claude-opus-4-6" {
-		t.Fatalf("expected Cloud mobile chat draft to switch to claude/claude-opus-4-6, got %q/%q", shChat.DraftProviderID, shChat.DraftModelID)
+		t.Fatalf("expected Docker mobile chat draft to switch to claude/claude-opus-4-6, got %q/%q", shChat.DraftProviderID, shChat.DraftModelID)
+	}
+	shChat.ProjectSheetOpen = false
+	shChat.ModelSheetOpen = true
+	advanceFrames(ttChat, 600*time.Millisecond)
+	if !ttChat.HasText("Gemini (Antigravity) is available on Local Mac only.") {
+		t.Fatalf("expected local-only Gemini note in mobile Model sheet; texts=%q", ttChat.Texts())
 	}
 }
 
@@ -2859,5 +2873,71 @@ func TestMobilePromptSuggestionLazyHydrationOnOpen(t *testing.T) {
 	}
 	if len(st.Toasts) != 0 {
 		t.Fatalf("expected no error toast on ErrBackendUnavailable, got %+v", st.Toasts)
+	}
+}
+
+func TestMobileCaptainTimelineCollapsesBootstrapPrompt(t *testing.T) {
+	be := &mockMobileBackend{}
+	hubs := &mockMobileHubs{}
+	st := seededAppState(be, hubs)
+	now := time.Now()
+
+	const capID = "cap-mob-boot-1"
+	const bootText = "You have been launched as a Nova Captain. Monitor your crew and report status."
+	st.UpsertThread(protocol.Thread{
+		ID:        capID,
+		Kind:      protocol.ThreadKindCaptain,
+		Title:     "Ops Captain",
+		Status:    protocol.ThreadStatusIdle,
+		UpdatedAt: now,
+	})
+	st.ActiveMessages[capID] = []protocol.Message{
+		{
+			ID:        "msg-mob-boot-1",
+			ThreadID:  capID,
+			Role:      protocol.RoleUser,
+			Status:    "complete",
+			Text:      bootText,
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+		{
+			ID:        "msg-mob-reply-1",
+			ThreadID:  capID,
+			Role:      protocol.RoleAssistant,
+			Status:    "complete",
+			Text:      "Standing by for orders.",
+			CreatedAt: now.Add(time.Second),
+			UpdatedAt: now.Add(time.Second),
+		},
+	}
+
+	sh := NewShell()
+	sh.ActiveTab = TabChat
+	sh.ActiveThreadID = capID
+	sh.MessagesLoaded[capID] = true
+	tt := newPhoneTester(st, sh)
+	tt.Frame()
+
+	// Collapsed by default.
+	if !tt.HasText("Captain initialized") || !tt.HasText("Show instructions") {
+		t.Fatalf("expected collapsed mobile Captain bootstrap pill; texts=%q", tt.Texts())
+	}
+	if tt.HasText("You have been launched as a Nova Captain") {
+		t.Fatalf("expected mobile Captain bootstrap text hidden while collapsed; texts=%q", tt.Texts())
+	}
+
+	// Expands on tap.
+	tapByLabel(t, tt, "✦ Captain initialized · Show instructions ▸")
+	tt.Frame()
+	if !tt.HasText("Hide instructions") || !tt.HasText(bootText) {
+		t.Fatalf("expected expanded mobile Captain bootstrap instructions; texts=%q", tt.Texts())
+	}
+
+	// Collapses on second tap.
+	tapByLabel(t, tt, "✦ Captain initialized · Hide instructions ▾")
+	tt.Frame()
+	if tt.HasText(bootText) || !tt.HasText("Show instructions") {
+		t.Fatalf("expected mobile Captain bootstrap collapsed again; texts=%q", tt.Texts())
 	}
 }

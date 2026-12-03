@@ -815,7 +815,18 @@ func CleanupCloudSandbox(ctx context.Context, backend Backend, providerID protoc
 func (s *AppState) HostDisplayName(hostID string) string {
 	trimmed := strings.TrimSpace(hostID)
 	if pid, ok := ParseCloudProviderHostID(trimmed); ok {
-		if s == nil || len(s.ConfiguredSandboxProviders()) <= 1 {
+		if SandboxProviderIsLocal(pid) {
+			return SandboxProviderShortName(pid)
+		}
+		remoteCount := 0
+		if s != nil {
+			for _, sp := range s.ConfiguredSandboxProviders() {
+				if !SandboxProviderIsLocal(sp.ID) {
+					remoteCount++
+				}
+			}
+		}
+		if remoteCount <= 1 {
 			return "Cloud"
 		}
 		return "Cloud · " + SandboxProviderShortName(pid)
@@ -853,6 +864,83 @@ func (s *AppState) HostDisplayName(hostID string) string {
 		}
 	}
 	return trimmed
+}
+
+// SandboxProviderIsLocal reports whether a sandbox provider runs locally on the
+// host machine (such as Docker Desktop/OrbStack) rather than in a remote cloud.
+func SandboxProviderIsLocal(id protocol.SandboxProviderID) bool {
+	return id == protocol.SandboxProviderDocker
+}
+
+// SandboxProviderSubtitle returns the menu subtitle describing a fresh sandbox
+// launch for provider id.
+func SandboxProviderSubtitle(id protocol.SandboxProviderID) string {
+	if SandboxProviderIsLocal(id) {
+		return "New local Docker sandbox"
+	}
+	return "New cloud sandbox"
+}
+
+// SandboxProviderIcon returns the SF Symbol name for a sandbox provider.
+func SandboxProviderIcon(id protocol.SandboxProviderID) string {
+	if SandboxProviderIsLocal(id) {
+		return "shippingbox"
+	}
+	return "cloud"
+}
+
+// IsSandboxHost reports whether hostID targets an on-demand sandbox provider
+// ("cloud:<provider>") or a concrete running sandbox host.
+func (s *AppState) IsSandboxHost(hostID string) bool {
+	if s == nil {
+		return false
+	}
+	if s.IsCloudProviderHost(hostID) {
+		return true
+	}
+	if h, ok := s.HostByID(hostID); ok && h != nil && h.Kind == protocol.HostKindSandbox {
+		return true
+	}
+	return false
+}
+
+// HasLocalAntigravityProvider reports whether the macOS-only Antigravity
+// (Gemini) provider is present locally with models or availability.
+func (s *AppState) HasLocalAntigravityProvider() bool {
+	if s == nil {
+		return false
+	}
+	for _, pr := range s.Providers {
+		if s.IsRemoteHost(pr.HostID) {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(pr.ID), "antigravity") && (pr.Available || len(pr.Models) > 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// CaptainBootstrapPrefix is the leading text of the daemon's auto-sent initial
+// Captain bootstrap instructions message.
+const CaptainBootstrapPrefix = "You have been launched as a Nova Captain"
+
+// IsCaptainBootstrapMessage reports whether msg is a Captain's auto-sent
+// bootstrap instructions prompt rather than a normal user chat message.
+func IsCaptainBootstrapMessage(msg protocol.Message) bool {
+	if msg.Role != protocol.RoleUser {
+		return false
+	}
+	text := strings.TrimSpace(msg.Text)
+	if text == "" {
+		for _, pt := range msg.Parts {
+			if t := strings.TrimSpace(pt.Text); t != "" {
+				text = t
+				break
+			}
+		}
+	}
+	return strings.HasPrefix(text, CaptainBootstrapPrefix)
 }
 
 // SandboxProviderShortName returns a compact label for a sandbox provider ID.

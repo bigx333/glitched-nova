@@ -348,10 +348,14 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 				if showHostSelector {
 					hostLabel := st.HostDisplayName(cs.HostID)
 					hostIcon := "laptopcomputer"
-					if st.IsCloudProviderHost(cs.HostID) {
-						hostIcon = "cloud"
+					if pid, ok := state.ParseCloudProviderHostID(cs.HostID); ok {
+						hostIcon = state.SandboxProviderIcon(pid)
 					} else if h, ok := st.HostByID(cs.HostID); ok && h.Kind == protocol.HostKindSandbox {
-						hostIcon = "cloud"
+						if h.Sandbox != nil {
+							hostIcon = state.SandboxProviderIcon(h.Sandbox.ProviderID)
+						} else {
+							hostIcon = "cloud"
+						}
 					} else if st.IsRemoteHub() && !st.IsRemoteHost(cs.HostID) {
 						hostIcon = "server.rack"
 					}
@@ -367,18 +371,32 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 						}
 
 						configured := st.ConfiguredSandboxProviders()
-						if len(configured) == 1 {
-							sp := configured[0]
+						var localSandboxes, cloudSandboxes []protocol.SandboxProviderInfo
+						for _, sp := range configured {
+							if state.SandboxProviderIsLocal(sp.ID) {
+								localSandboxes = append(localSandboxes, sp)
+							} else {
+								cloudSandboxes = append(cloudSandboxes, sp)
+							}
+						}
+						for _, sp := range localSandboxes {
+							cloudID := state.CloudProviderHostID(sp.ID)
+							if m.Item(state.SandboxProviderShortName(sp.ID)).Subtitle(state.SandboxProviderSubtitle(sp.ID)).Radio(cs.HostID == cloudID).Chosen() {
+								selectHomeHost(st, cs, cloudID)
+							}
+						}
+						if len(cloudSandboxes) == 1 {
+							sp := cloudSandboxes[0]
 							cloudID := state.CloudProviderHostID(sp.ID)
 							if m.Item("Cloud").Subtitle("New " + state.SandboxProviderShortName(sp.ID) + " sandbox").Radio(cs.HostID == cloudID).Chosen() {
 								selectHomeHost(st, cs, cloudID)
 							}
-						} else if len(configured) > 1 {
+						} else if len(cloudSandboxes) > 1 {
 							m.Separator()
 							m.Item("Cloud").Disabled(true)
-							for _, sp := range configured {
+							for _, sp := range cloudSandboxes {
 								cloudID := state.CloudProviderHostID(sp.ID)
-								if m.Item(state.SandboxProviderShortName(sp.ID)).Subtitle("New cloud sandbox").Radio(cs.HostID == cloudID).Chosen() {
+								if m.Item(state.SandboxProviderShortName(sp.ID)).Subtitle(state.SandboxProviderSubtitle(sp.ID)).Radio(cs.HostID == cloudID).Chosen() {
 									selectHomeHost(st, cs, cloudID)
 								}
 							}
@@ -485,8 +503,12 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 						FontSize(12).
 						TextColor(tk.Muted2).
 						SingleLine()
-				} else if st.IsCloudProviderHost(cs.HostID) {
-					ui.Text(c, "Cloud sandbox").
+				} else if pid, ok := state.ParseCloudProviderHostID(cs.HostID); ok {
+					sbLabel := "Cloud sandbox"
+					if state.SandboxProviderIsLocal(pid) {
+						sbLabel = "Local Docker sandbox"
+					}
+					ui.Text(c, sbLabel).
 						FontSize(12).
 						TextColor(tk.Muted2).
 						SingleLine()
