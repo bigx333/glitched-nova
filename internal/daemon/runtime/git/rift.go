@@ -183,7 +183,7 @@ func (m *WorktreeManager) ensureRift(
 		BaseBranch: baseBranch,
 		HeadSHA:    wtIdent.HeadSHA,
 		Dirty:      wtIdent.Dirty,
-		ArchivedAt: readArchiveTime(wtIdent.Path),
+		ArchivedAt: m.readArchiveTime(ctx, wtIdent.Path),
 		CreatedAt:  now,
 		UpdatedAt:  now,
 	}, nil
@@ -238,7 +238,7 @@ func (m *WorktreeManager) listRiftWorktrees(ctx context.Context, ident protocol.
 			HeadSHA:    wtIdent.HeadSHA,
 			Dirty:      len(porcelain) > 0,
 			DiskBytes:  dirDiskBytes(wtIdent.Path),
-			ArchivedAt: readArchiveTime(wtIdent.Path),
+			ArchivedAt: m.readArchiveTime(ctx, wtIdent.Path),
 			CreatedAt:  modTime,
 			UpdatedAt:  modTime,
 		})
