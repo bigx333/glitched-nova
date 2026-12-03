@@ -5,6 +5,8 @@ import (
 	"errors"
 	"image"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -21,15 +23,49 @@ import (
 type mockPaneBackend struct {
 	state.BaseBackend
 	mu          sync.Mutex
+	listParams  []protocol.FSListParams
+	readParams  []protocol.FSReadParams
 	writeParams []protocol.FSWriteParams
 	todoUpdates []panes.ThreadTodosUpdateParams
 	setupRuns   int
+
+	listEntries []protocol.FileEntry
+	listErr     error
+	readFiles   map[string]protocol.FileContent
+	readErr     error
 }
 
 func (b *mockPaneBackend) Call(_ context.Context, method string, params any, result any) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch method {
+	case protocol.MethodFSList:
+		if p, ok := params.(protocol.FSListParams); ok {
+			b.listParams = append(b.listParams, p)
+		}
+		if b.listErr != nil {
+			return b.listErr
+		}
+		if res, ok := result.(*protocol.FSListResult); ok {
+			res.Entries = append([]protocol.FileEntry(nil), b.listEntries...)
+		}
+		return nil
+	case protocol.MethodFSRead:
+		var relPath string
+		if p, ok := params.(protocol.FSReadParams); ok {
+			b.readParams = append(b.readParams, p)
+			relPath = p.RelPath
+		}
+		if b.readErr != nil {
+			return b.readErr
+		}
+		if res, ok := result.(*protocol.FileContent); ok {
+			if fc, found := b.readFiles[relPath]; found {
+				*res = fc
+				return nil
+			}
+		}
+		return state.ErrBackendUnavailable
 	case protocol.MethodFSWrite:
 		if p, ok := params.(protocol.FSWriteParams); ok {
 			b.writeParams = append(b.writeParams, p)
@@ -737,5 +773,234 @@ func TestPanePreviewAcceptsFileURLVisualArtifact(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText(fileURL) {
 		t.Fatalf("expected file:// URL preserved after SetServicePorts; texts=%q", tt.Texts())
+	}
+}
+
+func TestPaneFilesDockerSandboxForwardsHostIDAndNoLocalFallback(t *testing.T) {
+	const (
+		dockerHostID = "host-docker-1"
+		dockerRoot   = "/root/.glitched-nova/scratch/scratch-abc"
+		tid          = "thread-docker-files"
+	)
+
+	backend := &mockPaneBackend{
+		listEntries: []protocol.FileEntry{
+			{Name: "src", Path: "src", IsDir: true},
+			{Name: "main.go", Path: "src/main.go", IsDir: false, GitStatus: "M"},
+			{Name: "notes.md", Path: "notes.md", IsDir: false},
+		},
+		readFiles: map[string]protocol.FileContent{
+			"src/main.go": {
+				Path:    "src/main.go",
+				Kind:    "text",
+				Content: "package main\n\nfunc main() { println(\"docker\") }\n",
+				SHA256:  "sha-docker-1",
+				Size:    47,
+			},
+		},
+	}
+	st := state.NewAppState(backend)
+	st.Hosts = []protocol.Host{
+		{
+			ID:      dockerHostID,
+			Name:    "Docker Sandbox",
+			Kind:    protocol.HostKindSandbox,
+			Status:  protocol.HostStatusOnline,
+			Enabled: true,
+			Sandbox: &protocol.HostSandboxMeta{
+				ProviderID: protocol.SandboxProviderDocker,
+				SandboxID:  "sb-docker-1",
+			},
+		},
+	}
+	st.Threads = []protocol.Thread{
+		{
+			ID:           tid,
+			HostID:       dockerHostID,
+			WorktreePath: dockerRoot,
+			Title:        "Docker Scratch Thread",
+			Status:       protocol.ThreadStatusIdle,
+		},
+	}
+
+	mgr := panes.NewManager()
+	defer mgr.Close()
+
+	externalEditorCalled := false
+	mgr.OnOpenExternalEditor = func(string) {
+		externalEditorCalled = true
+	}
+
+	// 1. PaneFiles forwards HostID on fs.list and renders remote entries cleanly.
+	filesTab := state.PaneTab{ID: "tab-docker-files", Kind: state.PaneFiles, Title: "Files", Closable: true}
+	ttFiles := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, filesTab, "side", true)
+	}, 1000, 700)
+
+	waitUntil(t, ttFiles, "remote docker files tree to load", func() bool {
+		return ttFiles.HasText("main.go") && ttFiles.HasText("notes.md")
+	})
+
+	backend.mu.Lock()
+	listCalls := append([]protocol.FSListParams(nil), backend.listParams...)
+	backend.mu.Unlock()
+	if len(listCalls) == 0 {
+		t.Fatal("expected fs.list call for Docker sandbox thread")
+	}
+	if listCalls[0].HostID != dockerHostID || listCalls[0].RootPath != dockerRoot {
+		t.Fatalf("fs.list params = %+v, want HostID=%q RootPath=%q", listCalls[0], dockerHostID, dockerRoot)
+	}
+
+	// External editor & Reveal in Finder must be hidden on remote/Docker hosts.
+	if err := ttFiles.Click("Open in External Editor"); err == nil {
+		t.Fatal("expected Open in External Editor button to be hidden on Docker sandbox host")
+	}
+	if err := ttFiles.Click("Reveal in Finder"); err == nil {
+		t.Fatal("expected Reveal in Finder button to be hidden on Docker sandbox host")
+	}
+	if externalEditorCalled {
+		t.Fatal("OnOpenExternalEditor must never be called on Docker sandbox host")
+	}
+
+	// 2. Creating a new file in PaneFiles forwards HostID on fs.write.
+	if err := ttFiles.Click("New"); err != nil {
+		t.Fatalf("click New button failed: %v", err)
+	}
+	if err := ttFiles.Click("New file path"); err != nil {
+		t.Fatalf("focus new file input failed: %v", err)
+	}
+	ttFiles.Type("created.go")
+	if err := ttFiles.Click("Create"); err != nil {
+		t.Fatalf("click Create button failed: %v", err)
+	}
+	waitUntil(t, ttFiles, "fs.write for new file", func() bool {
+		backend.mu.Lock()
+		n := len(backend.writeParams)
+		backend.mu.Unlock()
+		return n >= 1
+	})
+
+	backend.mu.Lock()
+	createWrite := backend.writeParams[0]
+	backend.mu.Unlock()
+	if createWrite.HostID != dockerHostID || createWrite.RootPath != dockerRoot || createWrite.RelPath != "created.go" {
+		t.Fatalf("create fs.write params = %+v, want HostID=%q RootPath=%q RelPath=%q", createWrite, dockerHostID, dockerRoot, "created.go")
+	}
+
+	// 3. Opening PaneFile forwards HostID on fs.read and on Save (fs.write).
+	fileTab := state.PaneTab{ID: "tab-docker-main", Kind: state.PaneFile, Title: "main.go", Path: "src/main.go", Closable: true}
+	ttFile := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, fileTab, "side", true)
+	}, 1000, 700)
+
+	waitUntil(t, ttFile, "fs.read for remote docker file", func() bool {
+		backend.mu.Lock()
+		n := len(backend.readParams)
+		backend.mu.Unlock()
+		return n >= 1 && !ttFile.HasText("Loading main.go...") && ttFile.HasText("Save")
+	})
+
+	backend.mu.Lock()
+	readCall := backend.readParams[0]
+	backend.mu.Unlock()
+	if readCall.HostID != dockerHostID || readCall.RootPath != dockerRoot || readCall.RelPath != "src/main.go" {
+		t.Fatalf("fs.read params = %+v, want HostID=%q RootPath=%q RelPath=%q", readCall, dockerHostID, dockerRoot, "src/main.go")
+	}
+
+	if err := ttFile.Click("Save"); err != nil {
+		t.Fatalf("click Save failed: %v", err)
+	}
+	waitUntil(t, ttFile, "fs.write for saved remote file", func() bool {
+		backend.mu.Lock()
+		n := len(backend.writeParams)
+		backend.mu.Unlock()
+		return n >= 2
+	})
+
+	backend.mu.Lock()
+	saveWrite := backend.writeParams[1]
+	backend.mu.Unlock()
+	if saveWrite.HostID != dockerHostID || saveWrite.RootPath != dockerRoot || saveWrite.RelPath != "src/main.go" || saveWrite.ExpectedSHA != "sha-docker-1" {
+		t.Fatalf("save fs.write params = %+v, want HostID=%q RootPath=%q RelPath=%q ExpectedSHA=%q", saveWrite, dockerHostID, dockerRoot, "src/main.go", "sha-docker-1")
+	}
+
+	// 4. Switching hosts/roots reloads PaneFiles cleanly with the new HostID.
+	const dockerHostID2 = "host-docker-2"
+	const dockerRoot2 = "/root/.glitched-nova/scratch/scratch-xyz"
+	st.Threads[0].HostID = dockerHostID2
+	st.Threads[0].WorktreePath = dockerRoot2
+	waitUntil(t, ttFiles, "fs.list reload after switching host/root", func() bool {
+		backend.mu.Lock()
+		defer backend.mu.Unlock()
+		for _, p := range backend.listParams {
+			if p.HostID == dockerHostID2 && p.RootPath == dockerRoot2 {
+				return true
+			}
+		}
+		return false
+	})
+
+	// 5. Never fall back to local macOS disk when IsRemoteHost(hostID) is true,
+	// even if a directory with the exact same path exists locally.
+	decoyDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(decoyDir, "local-secret.txt"), []byte("LOCAL_DISK_MUST_NOT_LOAD"), 0o600); err != nil {
+		t.Fatalf("write decoy file: %v", err)
+	}
+	unavailBackend := &mockPaneBackend{
+		listErr: state.ErrBackendUnavailable,
+		readErr: state.ErrBackendUnavailable,
+	}
+	stRemote := state.NewAppState(unavailBackend)
+	stRemote.Threads = []protocol.Thread{
+		{
+			ID:           "th-remote-decoy",
+			HostID:       dockerHostID,
+			WorktreePath: decoyDir,
+			Title:        "Remote Decoy Path",
+		},
+	}
+	decoyFilesTab := state.PaneTab{ID: "tab-decoy-files", Kind: state.PaneFiles, Title: "Files", Closable: true}
+	ttDecoyFiles := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, false, ui.Color{})
+		mgr.RenderPane(c, stRemote, "th-remote-decoy", decoyFilesTab, "side", true)
+	}, 900, 600)
+	waitUntil(t, ttDecoyFiles, "decoy fs.list attempt", func() bool {
+		unavailBackend.mu.Lock()
+		n := len(unavailBackend.listParams)
+		unavailBackend.mu.Unlock()
+		return n >= 1
+	})
+	ttDecoyFiles.Frame()
+	if ttDecoyFiles.HasText("local-secret.txt") {
+		t.Fatalf("remote PaneFiles must NEVER fall back to local disk; texts=%q", ttDecoyFiles.Texts())
+	}
+
+	decoyFileTab := state.PaneTab{ID: "tab-decoy-file", Kind: state.PaneFile, Title: "local-secret.txt", Path: "local-secret.txt", Closable: true}
+	ttDecoyFile := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, false, ui.Color{})
+		mgr.RenderPane(c, stRemote, "th-remote-decoy", decoyFileTab, "side", true)
+	}, 900, 600)
+	waitUntil(t, ttDecoyFile, "decoy fs.read attempt", func() bool {
+		unavailBackend.mu.Lock()
+		n := len(unavailBackend.readParams)
+		unavailBackend.mu.Unlock()
+		return n >= 1
+	})
+	ttDecoyFile.Frame()
+	if ttDecoyFile.HasText("LOCAL_DISK_MUST_NOT_LOAD") {
+		t.Fatalf("remote PaneFile must NEVER fall back to local os.ReadFile; texts=%q", ttDecoyFile.Texts())
+	}
+
+	// 6. Overview renders Docker sandbox host pill cleanly in Light & Dark modes.
+	ovTab := state.PaneTab{ID: "tab-docker-ov", Kind: state.PaneOverview, Title: "Overview", Closable: true}
+	st.Threads[0].HostID = dockerHostID
+	ttOv, _, _ := renderInBothModes(t, func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, tid, ovTab, "side", true)
+	})
+	if !ttOv.HasText("Docker Sandbox") {
+		t.Fatalf("expected Docker sandbox host pill in Overview; texts=%q", ttOv.Texts())
 	}
 }

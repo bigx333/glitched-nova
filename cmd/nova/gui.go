@@ -117,14 +117,21 @@ func parseGUILaunchArgs(args []string) guiLaunchConfig {
 // terminalHostTracker keeps a thread-safe mapping from workspace root to remote
 // HostID updated on the UI thread when rendering threads, so TerminalOpener can
 // target remote peer/sandbox hosts without touching AppState off the UI thread.
+type terminalHostEntry struct {
+	hostID   string
+	threadID string
+}
+
 type terminalHostTracker struct {
-	mu     sync.RWMutex
-	byRoot map[string]string
+	mu         sync.RWMutex
+	byRoot     map[string]terminalHostEntry
+	activeHost string
+	activeTID  string
 }
 
 func newTerminalHostTracker() *terminalHostTracker {
 	return &terminalHostTracker{
-		byRoot: make(map[string]string),
+		byRoot: make(map[string]terminalHostEntry),
 	}
 }
 
@@ -134,6 +141,10 @@ func (t *terminalHostTracker) recordThread(st *state.AppState, threadID string) 
 	}
 	th, ok := st.FindThread(threadID)
 	if !ok || th == nil {
+		t.mu.Lock()
+		t.activeHost = ""
+		t.activeTID = threadID
+		t.mu.Unlock()
 		return
 	}
 	hostID := strings.TrimSpace(th.HostID)
@@ -151,32 +162,43 @@ func (t *terminalHostTracker) recordThread(st *state.AppState, threadID string) 
 			}
 		}
 	}
-	if root == "" {
-		return
-	}
-	if hostID == "local" {
+	if !st.IsRemoteHost(hostID) {
 		hostID = ""
 	}
 	t.mu.Lock()
-	if hostID == "" {
-		delete(t.byRoot, root)
-	} else {
-		t.byRoot[root] = hostID
+	t.activeHost = hostID
+	t.activeTID = threadID
+	if root != "" {
+		t.byRoot[root] = terminalHostEntry{
+			hostID:   hostID,
+			threadID: threadID,
+		}
 	}
 	t.mu.Unlock()
 }
 
-func (t *terminalHostTracker) hostForRoot(workspaceRoot string) string {
+func (t *terminalHostTracker) resolve(workspaceRoot string) (hostID, threadID string) {
 	if t == nil {
-		return ""
+		return "", ""
 	}
+	root := strings.TrimSpace(workspaceRoot)
 	t.mu.RLock()
-	hid := t.byRoot[strings.TrimSpace(workspaceRoot)]
+	if root != "" {
+		if entry, ok := t.byRoot[root]; ok {
+			t.mu.RUnlock()
+			if entry.hostID == "local" {
+				entry.hostID = ""
+			}
+			return entry.hostID, entry.threadID
+		}
+	}
+	hid := t.activeHost
+	tid := t.activeTID
 	t.mu.RUnlock()
 	if hid == "local" {
-		return ""
+		hid = ""
 	}
-	return hid
+	return hid, tid
 }
 
 // activeThreadHostID resolves the target HostID for the currently active thread tab.
@@ -244,13 +266,14 @@ func newTerminalOpenerWithTracker(backend *clientBackend, tracker *terminalHostT
 		}
 		// When connected to a VPS hub and targeting the hub itself, HostID is ""
 		// so TerminalCreate opens a PTY directly on the VPS. For remote peer/sandbox
-		// threads, tracker supplies the peer HostID so the hub proxies the PTY.
-		hostID := tracker.hostForRoot(workspaceRoot)
+		// threads, tracker supplies the peer HostID (and ThreadID) so the hub proxies the PTY.
+		hostID, threadID := tracker.resolve(workspaceRoot)
 		sess, err := cli.TerminalCreate(ctx, protocol.TerminalCreateParams{
-			HostID: hostID,
-			Cwd:    workspaceRoot,
-			Cols:   120,
-			Rows:   32,
+			HostID:   hostID,
+			ThreadID: threadID,
+			Cwd:      workspaceRoot,
+			Cols:     120,
+			Rows:     32,
 		})
 		if err != nil {
 			return nil, "", fmt.Errorf("create terminal session: %w", err)

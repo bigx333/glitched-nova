@@ -373,6 +373,25 @@ func (m *Manager) RenderPane(c *ui.Context, st *state.AppState, threadID string,
 	}
 }
 
+// resolveThreadHostID resolves the target HostID for threadID by checking the
+// thread's HostID first, then its associated project's HostID, else "".
+func resolveThreadHostID(st *state.AppState, threadID string) string {
+	if st == nil || threadID == "" {
+		return ""
+	}
+	if th, ok := st.FindThread(threadID); ok && th != nil {
+		if hid := strings.TrimSpace(th.HostID); hid != "" {
+			return hid
+		}
+		if proj := projectForThread(st, threadID); proj != nil {
+			if hid := strings.TrimSpace(proj.HostID); hid != "" {
+				return hid
+			}
+		}
+	}
+	return ""
+}
+
 // workspaceRootForThread resolves the active worktree or project root path for threadID.
 func workspaceRootForThread(st *state.AppState, threadID string) string {
 	if th, ok := st.FindThread(threadID); ok && th != nil {
@@ -385,6 +404,9 @@ func workspaceRootForThread(st *state.AppState, threadID string) string {
 					return pr.RootPath
 				}
 			}
+		}
+		if st.IsRemoteHost(resolveThreadHostID(st, threadID)) {
+			return ""
 		}
 	}
 	if len(st.Projects) > 0 && st.Projects[0].RootPath != "" {

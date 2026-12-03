@@ -21,6 +21,7 @@ type shellPaneState struct {
 	term       *terminal.Terminal
 	sessionID  string
 	cwd        string
+	hostID     string
 	connecting bool
 	attempted  bool
 	exited     bool
@@ -80,6 +81,9 @@ func (m *Manager) ShellFindOpen(threadID, tabID string) bool {
 }
 
 func (m *Manager) attachShell(st *state.AppState, sh *shellPaneState, threadID, leafID, workspaceRoot, existingSessionID string) {
+	hostID := resolveThreadHostID(st, threadID)
+	isRemote := st != nil && (st.IsRemoteHost(hostID) || st.IsRemoteHub())
+
 	sh.mu.Lock()
 	if sh.connecting {
 		sh.mu.Unlock()
@@ -90,6 +94,7 @@ func (m *Manager) attachShell(st *state.AppState, sh *shellPaneState, threadID, 
 	sh.exited = false
 	sh.attachErr = ""
 	sh.cwd = workspaceRoot
+	sh.hostID = hostID
 	sh.mu.Unlock()
 
 	opener := m.TerminalOpener
@@ -107,6 +112,11 @@ func (m *Manager) attachShell(st *state.AppState, sh *shellPaneState, threadID, 
 		return
 	}
 
+	termDir := workspaceRoot
+	if isRemote {
+		termDir = ""
+	}
+
 	go func() {
 		conn, sessionID, err := opener(context.Background(), workspaceRoot, existingSessionID)
 		if err != nil {
@@ -121,7 +131,7 @@ func (m *Manager) attachShell(st *state.AppState, sh *shellPaneState, threadID, 
 
 		term, err := terminal.New(terminal.Options{
 			Conn:             conn,
-			Dir:              workspaceRoot,
+			Dir:              termDir,
 			ShellIntegration: true,
 			OptionAsAlt:      optionAsMeta,
 			Font:             terminal.Font{Size: fontSize},
@@ -178,11 +188,14 @@ func (m *Manager) renderShell(c *ui.Context, st *state.AppState, threadID string
 	key := paneKey(threadID, tab.ID)
 	sh := m.shellStateFor(key)
 	workspaceRoot := workspaceRootForThread(st, threadID)
+	hostID := resolveThreadHostID(st, threadID)
 
 	sh.mu.Lock()
 	term := sh.term
 	connecting := sh.connecting
 	attempted := sh.attempted
+	prevCwd := sh.cwd
+	prevHostID := sh.hostID
 	exited := sh.exited
 	exitCode := sh.exitCode
 	attachErr := sh.attachErr
@@ -192,7 +205,8 @@ func (m *Manager) renderShell(c *ui.Context, st *state.AppState, threadID string
 	}
 	sh.mu.Unlock()
 
-	if term == nil && !connecting && !attempted && m.TerminalOpener != nil {
+	targetChanged := (workspaceRoot != "" && workspaceRoot != prevCwd) || (hostID != "" && hostID != prevHostID)
+	if term == nil && !connecting && (!attempted || targetChanged) && m.TerminalOpener != nil {
 		m.attachShell(st, sh, threadID, leafID, workspaceRoot, sessionID)
 	}
 

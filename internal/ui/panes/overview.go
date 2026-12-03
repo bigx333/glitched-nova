@@ -145,12 +145,17 @@ func renderOverviewSummaryCard(c *ui.Context, st *state.AppState, th *protocol.T
 				theme.Pill(c, "", string(th.Status), statusFG, statusBG)
 			})
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-				if st.IsRemoteHost(th.HostID) {
+				hostID := resolveThreadHostID(st, th.ID)
+				if st.IsRemoteHost(hostID) {
 					hostIcon := "laptopcomputer"
-					if h, ok := st.HostByID(th.HostID); ok && h.Kind == protocol.HostKindSandbox {
-						hostIcon = "cloud"
+					if h, ok := st.HostByID(hostID); ok && h.Kind == protocol.HostKindSandbox {
+						if h.Sandbox != nil && h.Sandbox.ProviderID == protocol.SandboxProviderDocker {
+							hostIcon = "shippingbox"
+						} else {
+							hostIcon = "cloud"
+						}
 					}
-					theme.Pill(c, hostIcon, st.HostDisplayName(th.HostID), tk.Muted1, tk.Secondary)
+					theme.Pill(c, hostIcon, st.HostDisplayName(hostID), tk.Muted1, tk.Secondary)
 				}
 				if th.Branch != "" {
 					theme.Pill(c, "arrow.triangle.branch", th.Branch, tk.Muted1, tk.Secondary)

@@ -35,6 +35,7 @@ type filesPaneState struct {
 	newFileHandle ui.Handle
 
 	rootPath string
+	hostID   string
 	loading  bool
 	loaded   bool
 	errMsg   string
@@ -140,14 +141,16 @@ func (fs *filesPaneState) rebuildTree(entries []protocol.FileEntry) {
 	fs.outline.Generation++
 }
 
-func (m *Manager) loadFilesTree(st *state.AppState, fs *filesPaneState, rootPath string) {
+func (m *Manager) loadFilesTree(st *state.AppState, fs *filesPaneState, hostID, rootPath string) {
 	if fs.loading {
 		return
 	}
 	fs.loading = true
 	fs.errMsg = ""
 	fs.rootPath = rootPath
+	fs.hostID = hostID
 	backend := st.Backend
+	isRemote := st != nil && (st.IsRemoteHost(hostID) || st.IsRemoteHub())
 
 	go func() {
 		var entries []protocol.FileEntry
@@ -156,6 +159,7 @@ func (m *Manager) loadFilesTree(st *state.AppState, fs *filesPaneState, rootPath
 		if backend != nil && rootPath != "" {
 			var res protocol.FSListResult
 			err := backend.Call(context.Background(), protocol.MethodFSList, protocol.FSListParams{
+				HostID:   hostID,
 				RootPath: rootPath,
 				Depth:    4,
 			}, &res)
@@ -166,8 +170,8 @@ func (m *Manager) loadFilesTree(st *state.AppState, fs *filesPaneState, rootPath
 			}
 		}
 
-		// Local disk fallback when running without a live daemon RPC.
-		if len(entries) == 0 && loadErr == nil && rootPath != "" {
+		// Local disk fallback when running without a live daemon RPC (never for remote/sandbox hosts).
+		if !isRemote && len(entries) == 0 && loadErr == nil && rootPath != "" {
 			if local, err := scanLocalEntries(rootPath, 3, 250); err == nil {
 				entries = local
 			}
@@ -237,12 +241,16 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 	key := paneKey(threadID, tab.ID)
 	fs := m.filesStateFor(key)
 	rootPath := workspaceRootForThread(st, threadID)
+	hostID := resolveThreadHostID(st, threadID)
+	isRemote := st != nil && (st.IsRemoteHost(hostID) || st.IsRemoteHub())
 	if fs.rootPath == "" && rootPath != "" {
 		fs.rootPath = rootPath
 	}
 
-	if !fs.loaded && !fs.loading {
-		m.loadFilesTree(st, fs, rootPath)
+	rootChanged := rootPath != "" && fs.rootPath != rootPath
+	hostChanged := hostID != fs.hostID && (hostID != "" || fs.hostID != "")
+	if (!fs.loaded || rootChanged || hostChanged) && !fs.loading {
+		m.loadFilesTree(st, fs, hostID, rootPath)
 	}
 
 	root := ui.Column(c.Key("pane-files-" + key)).
@@ -251,7 +259,7 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 		Background(p.Panel)
 
 	root.Children(func() {
-		// Top toolbar: live filter + New File + Refresh + Finder + External Editor
+		// Top toolbar: live filter + New File + Refresh + (local only) Finder + External Editor
 		paneToolbar(c, "files-bar-"+key, func() {
 			theme.Icon(c, "magnifyingglass", 12, p.TextMuted)
 			ui.TextInput(c.Key("files-filter-"+key), &fs.filter).
@@ -261,32 +269,37 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 
 			compactButton(c, "files-new-"+key, "plus", "New", fs.showNewFile).OnClick(func() {
 				fs.showNewFile = !fs.showNewFile
+				if fs.showNewFile {
+					fs.newFileHandle.Focus(c)
+				}
 			})
 			theme.IconButton(c.Key("files-refresh-"+key), "arrow.clockwise", "Refresh file tree", false).
 				OnClick(func() {
-					m.loadFilesTree(st, fs, rootPath)
+					m.loadFilesTree(st, fs, hostID, rootPath)
 				})
-			theme.IconButton(c.Key("files-finder-"+key), "folder", "Reveal in Finder", false).
-				OnClick(func() {
-					target := selectedAbsPath(fs, rootPath)
-					if target != "" {
-						mygo.Shell.ShowItemInFolder(target)
-					} else {
-						st.PushToast(state.ToastInfo, "Reveal in Finder", "No local workspace path available.")
-					}
-				})
-			theme.IconButton(c.Key("files-ext-"+key), "arrow.up.forward.square", "Open in External Editor", false).
-				OnClick(func() {
-					target := selectedAbsPath(fs, rootPath)
-					if target == "" {
-						return
-					}
-					if m.OnOpenExternalEditor != nil {
-						m.OnOpenExternalEditor(target)
-					} else {
-						_ = mygo.Shell.OpenPath(target)
-					}
-				})
+			if !isRemote {
+				theme.IconButton(c.Key("files-finder-"+key), "folder", "Reveal in Finder", false).
+					OnClick(func() {
+						target := selectedAbsPath(fs, rootPath)
+						if target != "" {
+							mygo.Shell.ShowItemInFolder(target)
+						} else {
+							st.PushToast(state.ToastInfo, "Reveal in Finder", "No local workspace path available.")
+						}
+					})
+				theme.IconButton(c.Key("files-ext-"+key), "arrow.up.forward.square", "Open in External Editor", false).
+					OnClick(func() {
+						target := selectedAbsPath(fs, rootPath)
+						if target == "" {
+							return
+						}
+						if m.OnOpenExternalEditor != nil {
+							m.OnOpenExternalEditor(target)
+						} else {
+							_ = mygo.Shell.OpenPath(target)
+						}
+					})
+			}
 		})
 		hairlineH(c, novaStyle(p))
 
@@ -303,6 +316,7 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 					inp := ui.TextInput(c.Key("files-new-in-"+key), &fs.newFilePath).
 						Bind(&fs.newFileHandle).
 						Placeholder("path/to/file.go").
+						Label("New file path").
 						Grow(1)
 					createFn := func() {
 						rel := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(fs.newFilePath)), "/")
@@ -316,12 +330,13 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 							go func() {
 								var res protocol.FSWriteResult
 								err := backend.Call(context.Background(), protocol.MethodFSWrite, protocol.FSWriteParams{
+									HostID:   hostID,
 									RootPath: rootPath,
 									RelPath:  rel,
 									Content:  "",
 								}, &res)
 								m.postUI(st, func() {
-									if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+									if err != nil && (isRemote || !errors.Is(err, state.ErrBackendUnavailable)) {
 										st.PushToast(state.ToastError, "Create file failed", err.Error())
 										return
 									}
@@ -334,7 +349,7 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 									m.openFileTab(st, threadID, leafID, rel, 0)
 								})
 							}()
-						} else {
+						} else if !isRemote {
 							fs.entries[rel] = protocol.FileEntry{Name: filepath.Base(rel), Path: rel}
 							all := make([]protocol.FileEntry, 0, len(fs.entries))
 							for _, e := range fs.entries {
@@ -342,6 +357,8 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 							}
 							fs.rebuildTree(all)
 							m.openFileTab(st, threadID, leafID, rel, 0)
+						} else {
+							st.PushToast(state.ToastError, "Create file failed", "Remote workspace backend unavailable.")
 						}
 					}
 					inp.OnSubmit(createFn)
@@ -398,7 +415,7 @@ func (m *Manager) renderFiles(c *ui.Context, st *state.AppState, threadID string
 		} else if len(fs.roots) == 0 && !fs.loading {
 			theme.EmptyState(c, "folder", "Workspace files", "No files loaded for this workspace yet.", func() {
 				compactButton(c, "files-empty-ref-"+key, "arrow.clockwise", "Refresh", false).OnClick(func() {
-					m.loadFilesTree(st, fs, rootPath)
+					m.loadFilesTree(st, fs, hostID, rootPath)
 				})
 			})
 		} else {
@@ -520,6 +537,7 @@ const (
 type filePaneState struct {
 	path        string
 	rootPath    string
+	hostID      string
 	volumeID    string
 	kind        state.PaneKind
 	loading     bool
@@ -711,7 +729,7 @@ func compareCSVCells(a, b string) int {
 	return strings.Compare(a, b)
 }
 
-func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, tab state.PaneTab, rootPath string) {
+func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, tab state.PaneTab, hostID, rootPath string) {
 	if fs.loading {
 		return
 	}
@@ -719,9 +737,11 @@ func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, tab sta
 	fs.errMsg = ""
 	fs.path = tab.Path
 	fs.rootPath = rootPath
+	fs.hostID = hostID
 	fs.volumeID = tab.ResourceID
 	fs.kind = tab.Kind
 	backend := st.Backend
+	isRemote := st != nil && (st.IsRemoteHost(hostID) || st.IsRemoteHub())
 
 	go func() {
 		var fc protocol.FileContent
@@ -737,6 +757,7 @@ func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, tab sta
 			}
 		} else if backend != nil && rootPath != "" && tab.Path != "" {
 			err := backend.Call(context.Background(), protocol.MethodFSRead, protocol.FSReadParams{
+				HostID:   hostID,
 				RootPath: rootPath,
 				RelPath:  tab.Path,
 			}, &fc)
@@ -745,8 +766,8 @@ func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, tab sta
 			}
 		}
 
-		// Local disk fallback if backend is stubbed and local path exists.
-		if fc.Content == "" && fc.Base64 == "" && loadErr == nil && rootPath != "" && tab.Path != "" {
+		// Local disk fallback if backend is stubbed and local path exists (never for remote/sandbox hosts).
+		if !isRemote && tab.Kind != state.PaneDriveFile && fc.Content == "" && fc.Base64 == "" && loadErr == nil && rootPath != "" && tab.Path != "" {
 			abs := filepath.Join(rootPath, filepath.FromSlash(tab.Path))
 			if raw, err := os.ReadFile(abs); err == nil {
 				if isImagePath(tab.Path) || isLikelyBinary(raw) {
@@ -798,6 +819,10 @@ func (m *Manager) saveFileContent(st *state.AppState, threadID, leafID, tabID st
 	fs.errMsg = ""
 	backend := st.Backend
 	rootPath := fs.rootPath
+	hostID := fs.hostID
+	if hostID == "" {
+		hostID = resolveThreadHostID(st, threadID)
+	}
 	relPath := fs.path
 	expectedSHA := fs.sha256
 	kind := fs.kind
@@ -817,6 +842,7 @@ func (m *Manager) saveFileContent(st *state.AppState, threadID, leafID, tabID st
 		} else if backend != nil && rootPath != "" && relPath != "" {
 			var res protocol.FSWriteResult
 			saveErr = backend.Call(context.Background(), protocol.MethodFSWrite, protocol.FSWriteParams{
+				HostID:      hostID,
 				RootPath:    rootPath,
 				RelPath:     relPath,
 				Content:     content,
@@ -852,19 +878,27 @@ func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string,
 	fs := m.fileStateFor(key)
 	scroll := m.scrollFor(key)
 	rootPath := workspaceRootForThread(st, threadID)
+	hostID := resolveThreadHostID(st, threadID)
+	isRemote := st != nil && (st.IsRemoteHost(hostID) || st.IsRemoteHub())
 	if fs.rootPath == "" && rootPath != "" {
 		fs.rootPath = rootPath
 	}
+	if fs.hostID == "" && hostID != "" {
+		fs.hostID = hostID
+	}
 
-	// Reload if tab path changed or not loaded yet.
-	if (!fs.loaded && !fs.loading) || (tab.Path != "" && fs.path != "" && fs.path != tab.Path && !fs.loading) {
+	// Reload if tab path, root, or host changed or not loaded yet.
+	pathChanged := tab.Path != "" && fs.path != "" && fs.path != tab.Path
+	rootChanged := rootPath != "" && fs.rootPath != "" && fs.rootPath != rootPath
+	hostChanged := hostID != "" && fs.hostID != "" && fs.hostID != hostID
+	if (!fs.loaded || pathChanged || rootChanged || hostChanged) && !fs.loading {
 		if strings.HasPrefix(tab.Path, "http://") || strings.HasPrefix(tab.Path, "https://") {
 			fs.path = tab.Path
 			fs.remoteURL = tab.Path
 			fs.fileKind = "binary"
 			fs.loaded = true
 		} else {
-			m.loadFileContent(st, fs, tab, rootPath)
+			m.loadFileContent(st, fs, tab, hostID, rootPath)
 		}
 	}
 
@@ -944,7 +978,7 @@ func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string,
 			theme.IconButton(c.Key("file-reload-"+key), "arrow.clockwise", "Reload file", false).
 				OnClick(func() {
 					fs.loaded = false
-					m.loadFileContent(st, fs, tab, rootPath)
+					m.loadFileContent(st, fs, tab, hostID, rootPath)
 				})
 		})
 		hairlineH(c, novaStyle(p))
@@ -963,7 +997,7 @@ func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string,
 			})
 
 		case fs.fileKind == "binary":
-			renderBinaryOrMediaFile(c, p, fs, displayPath, rootPath, key)
+			renderBinaryOrMediaFile(c, p, fs, displayPath, rootPath, key, isRemote)
 
 		case isMD && fs.viewMode == fileViewPreview:
 			src := ""
@@ -1012,7 +1046,7 @@ func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string,
 	return root
 }
 
-func renderBinaryOrMediaFile(c *ui.Context, p theme.Palette, fs *filePaneState, displayPath, rootPath, key string) {
+func renderBinaryOrMediaFile(c *ui.Context, p theme.Palette, fs *filePaneState, displayPath, rootPath, key string, isRemote bool) {
 	if fs.remoteURL != "" && isImagePath(displayPath) {
 		ui.Column(c.Key("file-netimg-" + key)).Grow(1).Fill().Center().Padding(16).Children(func() {
 			netimage.Image(c, fs.remoteURL, netimage.Options{Fit: ui.Contain}).Grow(1).Fill()
@@ -1042,7 +1076,7 @@ func renderBinaryOrMediaFile(c *ui.Context, p theme.Palette, fs *filePaneState, 
 		meta = fs.mimeType + " · " + meta
 	}
 	theme.EmptyState(c, "doc", "Binary or media file", meta, func() {
-		if rootPath != "" && fs.path != "" {
+		if !isRemote && rootPath != "" && fs.path != "" {
 			compactButton(c, "bin-reveal-"+key, "folder", "Reveal in Finder", false).OnClick(func() {
 				mygo.Shell.ShowItemInFolder(filepath.Join(rootPath, filepath.FromSlash(fs.path)))
 			})
