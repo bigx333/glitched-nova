@@ -3,6 +3,7 @@ package thread
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -69,5 +70,59 @@ func TestPrunePastedImagesRemovesOnlyOldPastes(t *testing.T) {
 		if _, err := os.Stat(p); err != nil {
 			t.Fatalf("expected %s kept: %v", filepath.Base(p), err)
 		}
+	}
+}
+
+func TestComposerUploadQueueKeepsOrderAndRunsOneAtATime(t *testing.T) {
+	dir := t.TempDir()
+	var paths []string
+	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, p)
+	}
+	cs := &composerState{}
+
+	// While an upload is in flight, new files wait in the queue unread.
+	cs.uploadRunning = true
+	attachLocalFiles(nil, cs, "", paths)
+	if len(cs.Attachments) != 0 || len(cs.uploadQueue) != 3 || cs.PendingUploads != 3 {
+		t.Fatalf("files must queue behind the running upload: attachments=%d queue=%d pending=%d",
+			len(cs.Attachments), len(cs.uploadQueue), cs.PendingUploads)
+	}
+	if !composerUploadsPending(cs) {
+		t.Fatal("queued uploads must block sending")
+	}
+
+	// The running upload finishes: the queue drains in input order.
+	cs.uploadRunning = false
+	startNextUpload(nil, cs)
+	var got []string
+	for _, a := range cs.Attachments {
+		got = append(got, a.Filename)
+	}
+	if want := []string{"a.txt", "b.txt", "c.txt"}; !slices.Equal(got, want) {
+		t.Fatalf("attachments out of order: got %v, want %v", got, want)
+	}
+	if cs.PendingUploads != 0 || cs.uploadRunning || len(cs.uploadQueue) != 0 {
+		t.Fatalf("queue must be drained: pending=%d running=%v queue=%d", cs.PendingUploads, cs.uploadRunning, len(cs.uploadQueue))
+	}
+}
+
+func TestComposerUploadQueueSkipsUnreadableFile(t *testing.T) {
+	dir := t.TempDir()
+	ok := filepath.Join(dir, "ok.txt")
+	if err := os.WriteFile(ok, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cs := &composerState{}
+	attachLocalFiles(nil, cs, "", []string{filepath.Join(dir, "missing.txt"), ok})
+	if len(cs.Attachments) != 1 || cs.Attachments[0].Filename != "ok.txt" {
+		t.Fatalf("a failed read must not stall the queue: %+v", cs.Attachments)
+	}
+	if cs.PendingUploads != 0 || cs.uploadRunning {
+		t.Fatalf("pending=%d running=%v after queue drained", cs.PendingUploads, cs.uploadRunning)
 	}
 }

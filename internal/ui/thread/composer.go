@@ -95,7 +95,9 @@ type composerState struct {
 	// Inline drawers / popovers
 	ShowAttachBar     bool
 	AttachPathText    string
-	PendingUploads    int // attachment uploads still in flight; sending waits for them
+	PendingUploads    int // attachment uploads queued or in flight; sending waits for them
+	uploadQueue       []queuedUpload
+	uploadRunning     bool
 	ShowEnvPanel      bool
 	NewEnvKey         string
 	NewEnvVal         string
@@ -1738,10 +1740,15 @@ func readAttachmentFile(st *state.AppState, cs *composerState, threadID, rawPath
 	return fullPath, filename, mimeType, data, nil
 }
 
-func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath string) {
-	if cs == nil {
-		return
-	}
+// uploadLocalFile reads one file and uploads it, calling done exactly once
+// when it has finished, failed or been rejected.
+func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath string, done func()) {
+	async := false
+	defer func() {
+		if !async {
+			done()
+		}
+	}()
 	fullPath, filename, mimeType, data, err := readAttachmentFile(st, cs, threadID, rawPath)
 	if err != nil {
 		if st != nil {
@@ -1765,7 +1772,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 	}
 
 	if uploader, ok := backend.(attachmentUploader); ok {
-		cs.PendingUploads++
+		async = true
 		var uploaded protocol.Attachment
 		runBackend(st, func(ctx context.Context) error {
 			att, uerr := uploader.UploadAttachment(ctx, threadID, filename, mimeType, data)
@@ -1775,7 +1782,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 			uploaded = att
 			return nil
 		}, func(uerr error) {
-			cs.PendingUploads--
+			defer done()
 			if uerr != nil {
 				if st != nil {
 					st.PushToast(state.ToastError, "Attachment upload failed", uerr.Error())
@@ -1815,7 +1822,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 	}
 
 	if uploader, ok := backend.(readerAttachmentUploader); ok {
-		cs.PendingUploads++
+		async = true
 		var uploaded *protocol.Attachment
 		runBackend(st, func(ctx context.Context) error {
 			att, uerr := uploader.UploadAttachment(ctx, threadID, filename, mimeType, bytes.NewReader(data))
@@ -1825,7 +1832,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 			uploaded = att
 			return nil
 		}, func(uerr error) {
-			cs.PendingUploads--
+			defer done()
 			if uerr != nil || uploaded == nil || strings.TrimSpace(uploaded.ID) == "" {
 				msg := "backend returned empty attachment ID"
 				if uerr != nil {

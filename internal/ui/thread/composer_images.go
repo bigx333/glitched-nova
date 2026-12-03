@@ -85,6 +85,39 @@ func composerImagesUnsupported(st *state.AppState, cs *composerState, threadID s
 	return ""
 }
 
+// attachLocalFile queues a file for upload. Uploads run one at a time in the
+// order files were added, so attachments keep their batch order and only one
+// file's bytes are held in memory at once.
+func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath string) {
+	if cs == nil {
+		return
+	}
+	cs.uploadQueue = append(cs.uploadQueue, queuedUpload{threadID: threadID, path: rawPath})
+	cs.PendingUploads++
+	if !cs.uploadRunning {
+		startNextUpload(st, cs)
+	}
+}
+
+func startNextUpload(st *state.AppState, cs *composerState) {
+	if len(cs.uploadQueue) == 0 {
+		cs.uploadRunning = false
+		return
+	}
+	next := cs.uploadQueue[0]
+	cs.uploadQueue = cs.uploadQueue[1:]
+	cs.uploadRunning = true
+	uploadLocalFile(st, cs, next.threadID, next.path, func() {
+		cs.PendingUploads--
+		startNextUpload(st, cs)
+	})
+}
+
+type queuedUpload struct {
+	threadID string
+	path     string
+}
+
 func attachLocalFiles(st *state.AppState, cs *composerState, threadID string, paths []string) {
 	for _, p := range paths {
 		attachLocalFile(st, cs, threadID, p)
