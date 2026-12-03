@@ -267,6 +267,10 @@ type AppState struct {
 	Projects        []protocol.Project
 	Worktrees       []protocol.Worktree
 	Threads         []protocol.Thread
+	// ThreadsSeq increments every time Threads is refreshed from the hub, so
+	// panes holding side-fetched thread data (e.g. Captain crew, which may be
+	// kind=subagent and absent from Threads) know when to refetch.
+	ThreadsSeq      uint64
 	PendingLaunches map[string]*PendingLaunch
 	ThreadErrors    map[string]string
 	ActiveMessages  map[string][]protocol.Message

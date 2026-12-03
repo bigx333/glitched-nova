@@ -1024,8 +1024,11 @@ func (s *Store) DemoteCaptain(ctx context.Context, id string) (protocol.Thread, 
 
 // ListCaptainCrew lists all crew threads assigned to captainID.
 func (s *Store) ListCaptainCrew(ctx context.Context, captainID string) ([]protocol.Thread, error) {
+	// Crew spawned via the subagent path keep kind='subagent'; include them so
+	// captain.crew.list agrees with CaptainMeta.CrewIDs (which has no kind filter).
 	res, err := s.ListThreads(ctx, protocol.ThreadListParams{
-		CaptainID: captainID,
+		CaptainID:       captainID,
+		IncludeSubagent: true,
 	})
 	if err != nil {
 		return nil, err

@@ -25,6 +25,14 @@ type overviewPaneState struct {
 	loadedChildren bool
 	loading        bool
 	remoteChildren []protocol.Thread
+	// syncedSeq is the st.ThreadsSeq the side fetches below were taken at;
+	// a newer seq means some thread changed and children/crew are refetched.
+	syncedSeq uint64
+	// crew is the Captain roster from captain.crew.list. It includes
+	// kind=subagent crew, which the desktop thread list never carries.
+	crew        []protocol.Thread
+	crewLoaded  bool
+	crewErr     string
 	newTodoText    string
 	showNewTodo    bool
 	todoInput      ui.Handle
@@ -48,18 +56,41 @@ func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID str
 	scroll := m.scrollFor(key)
 	th, _ := st.FindThread(threadID)
 
-	// Trigger one-shot background fetch of subagent children if not yet loaded.
-	if !os.loadedChildren && !os.loading && st.Backend != nil {
+	// Fetch subagent children (and Captain crew) on open, then again whenever
+	// the hub reports a thread change, so crew status stays live.
+	isCaptain := th != nil && (th.Kind == protocol.ThreadKindCaptain || th.CaptainMeta != nil)
+	if !os.loading && st.Backend != nil && (!os.loadedChildren || os.syncedSeq != st.ThreadsSeq || (isCaptain && !os.crewLoaded && os.crewErr == "")) {
 		os.loading = true
 		backend := st.Backend
+		seq := st.ThreadsSeq
 		go func() {
+			// Separate deadlines so a slow children call can't starve the crew call.
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			var res protocol.ThreadChildrenResult
-			err := backend.Call(context.Background(), protocol.MethodThreadChildren, protocol.IDParams{ID: threadID}, &res)
+			err := backend.Call(ctx, protocol.MethodThreadChildren, protocol.IDParams{ID: threadID}, &res)
+			cancel()
+			var crewRes protocol.ThreadListResult
+			var crewErr error
+			if isCaptain {
+				crewCtx, crewCancel := context.WithTimeout(context.Background(), 15*time.Second)
+				crewErr = backend.Call(crewCtx, protocol.MethodCaptainCrewList, protocol.IDParams{ID: threadID}, &crewRes)
+				crewCancel()
+			}
 			m.postUI(st, func() {
 				os.loading = false
 				os.loadedChildren = true
-				if err == nil && len(res.Children) > 0 {
+				os.syncedSeq = seq
+				if err == nil {
 					os.remoteChildren = res.Children
+				}
+				if isCaptain {
+					if crewErr != nil {
+						os.crewErr = crewErr.Error()
+					} else {
+						os.crew = crewRes.Threads
+						os.crewErr = ""
+						os.crewLoaded = true
+					}
 				}
 			})
 		}()
@@ -114,7 +145,7 @@ func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID str
 
 				// 3. Captain Crew (when Captain thread)
 				if th != nil && (th.Kind == protocol.ThreadKindCaptain || th.CaptainMeta != nil) {
-					renderOverviewCaptainCrew(c, st, threadID, leafID, th, key)
+					renderOverviewCaptainCrew(c, st, threadID, leafID, th, os, key)
 				}
 
 				// 4. Linked Pull Requests
@@ -436,27 +467,97 @@ func renderOverviewSubagents(c *ui.Context, st *state.AppState, threadID, leafID
 		})
 }
 
-func renderOverviewCaptainCrew(c *ui.Context, st *state.AppState, threadID, leafID string, th *protocol.Thread, key string) {
-	p := theme.Current(c)
-	crewSet := make(map[string]bool)
-	if th.CaptainMeta != nil {
-		for _, cid := range th.CaptainMeta.CrewIDs {
-			crewSet[cid] = true
+// mergeCaptainCrew combines the fetched crew roster with any crew present in
+// the synced thread cache. Cache entries win (they refresh on every hint);
+// fetched-only entries (kind=subagent) keep their fetched data. Order follows
+// the fetched roster, then cache-only crew.
+func mergeCaptainCrew(captainID string, crewIDs []string, fetched, cached []protocol.Thread) []protocol.Thread {
+	crewSet := make(map[string]bool, len(crewIDs))
+	for _, cid := range crewIDs {
+		crewSet[cid] = true
+	}
+	cacheByID := make(map[string]protocol.Thread)
+	var cacheOrder []string
+	for _, t := range cached {
+		if t.ID == captainID || t.Archived || !(t.CaptainID == captainID || crewSet[t.ID]) {
+			continue
+		}
+		if _, dup := cacheByID[t.ID]; !dup {
+			cacheOrder = append(cacheOrder, t.ID)
+		}
+		cacheByID[t.ID] = t
+	}
+	seen := make(map[string]bool)
+	var out []protocol.Thread
+	for _, t := range fetched {
+		if t.ID == "" || t.ID == captainID || seen[t.ID] {
+			continue
+		}
+		seen[t.ID] = true
+		if ct, ok := cacheByID[t.ID]; ok {
+			t = ct
+		}
+		out = append(out, t)
+	}
+	for _, id := range cacheOrder {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, cacheByID[id])
 		}
 	}
-	var crew []protocol.Thread
-	for _, t := range st.Threads {
-		if t.ID != threadID && (t.CaptainID == threadID || crewSet[t.ID]) {
-			crew = append(crew, t)
+	return out
+}
+
+func isCrewActive(t protocol.Thread) bool {
+	return t.Status == protocol.ThreadStatusWorking || t.Status == protocol.ThreadStatusWaiting
+}
+
+func renderOverviewCaptainCrew(c *ui.Context, st *state.AppState, threadID, leafID string, th *protocol.Thread, os *overviewPaneState, key string) {
+	p := theme.Current(c)
+	var crewIDs []string
+	if th.CaptainMeta != nil {
+		crewIDs = th.CaptainMeta.CrewIDs
+	}
+	crew := mergeCaptainCrew(threadID, crewIDs, os.crew, st.Threads)
+	tk := novaStyle(p)
+	active := 0
+	for _, t := range crew {
+		if isCrewActive(t) {
+			active++
 		}
+	}
+	// Still waiting on the first roster fetch while the Captain reports more
+	// crew than we can resolve (subagent crew only arrive via the roster).
+	pending := !os.crewLoaded && os.crewErr == "" && len(crewIDs) > len(crew)
+	retry := func() {
+		os.crewErr = ""
+		os.loadedChildren = false
+	}
+	renderCrewErr := func() {
+		ui.Row(c).FillWidth().Padding(4, 12).AlignItems(ui.Center).Gap(8).Children(func() {
+			theme.Icon(c, "exclamationmark.triangle", 12, tk.Destructive)
+			ui.Text(c, "Couldn't load crew: "+os.crewErr).FontSize(12).TextColor(tk.Destructive).Grow(1).SingleLine()
+			compactButton(c, "ov-crew-retry-"+key, "arrow.clockwise", "Retry", false).OnClick(retry)
+		})
+	}
+	renderCrewLoading := func() {
+		ui.Row(c).Padding(4, 12).AlignItems(ui.Center).Gap(8).Children(func() {
+			theme.Spinner(c, 12, p.TextMuted)
+			ui.Text(c, "Loading crew…").FontSize(12).TextColor(p.TextMuted)
+		})
 	}
 
-	tk := novaStyle(p)
 	novaCard(c, "ov-crew-"+key, tk).
 		Padding(4, 0, 8, 0).
 		Children(func() {
 			novaSectionHeader(c, "Captain crew", tk, func() {
-				theme.Badge(c, fmt.Sprintf("%d", len(crew)), tk.Muted2, tk.Secondary)
+				if active > 0 {
+					fg, bg := threadStatusColors(p, protocol.ThreadStatusWorking)
+					theme.Badge(c, fmt.Sprintf("%d working", active), fg, bg)
+				}
+				if !pending {
+					theme.Badge(c, fmt.Sprintf("%d", len(crew)), tk.Muted2, tk.Secondary)
+				}
 				compactButton(c, "ov-cap-issues-"+key, "circle.inset.filled", "Issues", false).OnClick(func() {
 					st.OpenPaneTab(threadID, leafID, state.PaneTab{
 						Kind:       state.PaneCaptainIssues,
@@ -466,14 +567,30 @@ func renderOverviewCaptainCrew(c *ui.Context, st *state.AppState, threadID, leaf
 					})
 				})
 			})
+			// Errors are surfaced even when (possibly stale) rows exist.
+			if os.crewErr != "" {
+				renderCrewErr()
+			}
 			if len(crew) == 0 {
-				ui.Row(c).Padding(4, 12).Children(func() {
-					ui.Text(c, "No crew threads assigned to this Captain yet.").FontSize(12).TextColor(p.TextMuted)
-				})
+				switch {
+				case pending:
+					renderCrewLoading()
+				case os.crewErr == "":
+					ui.Row(c).Padding(4, 12).Children(func() {
+						ui.Text(c, "No crew threads assigned to this Captain yet.").FontSize(12).TextColor(p.TextMuted)
+					})
+				}
 				return
+			}
+			if pending {
+				defer renderCrewLoading()
 			}
 			for _, member := range crew {
 				mb := member
+				title := mb.Title
+				if title == "" {
+					title = mb.ID
+				}
 				row := ui.Row(c.Key("ov-crew-row-" + key + "-" + mb.ID)).
 					FillWidth().
 					Padding(5, 10).
@@ -483,16 +600,24 @@ func renderOverviewCaptainCrew(c *ui.Context, st *state.AppState, threadID, leaf
 					row.Background(p.SurfaceHover)
 				}
 				row.OnClick(func() {
+					kind := state.PaneTask
+					if mb.Kind == protocol.ThreadKindSideThread {
+						kind = state.PaneSideThread
+					}
 					st.OpenPaneTab(threadID, leafID, state.PaneTab{
-						Kind:       state.PaneTask,
-						Title:      mb.Title,
+						Kind:       kind,
+						Title:      title,
 						ResourceID: mb.ID,
 						Closable:   true,
 					})
 				})
 				row.Children(func() {
-					theme.Icon(c, "person.crop.circle", 13, p.Info)
-					ui.Text(c, mb.Title).FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
+					if isCrewActive(mb) {
+						theme.Spinner(c, 13, p.Accent)
+					} else {
+						theme.Icon(c, "person.crop.circle", 13, p.Info)
+					}
+					ui.Text(c, title).FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
 					if st.IsRemoteHost(mb.HostID) {
 						theme.Badge(c, st.HostDisplayName(mb.HostID), tk.Muted1, tk.Secondary)
 					}
