@@ -1078,6 +1078,29 @@ func TestThreadsMessagesVersionsFoldersTagsCaptains(t *testing.T) {
 	}
 }
 
+func TestEnqueueMessageRequiresTextOrAttachment(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	thr, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Queue"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	if _, err := s.EnqueueMessage(ctx, protocol.QueuedMessage{ThreadID: thr.ID, Text: "  "}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("blank message err = %v, want ErrInvalidInput", err)
+	}
+
+	att := protocol.Attachment{ID: "att_1", Filename: "shot.png", MimeType: "image/png", LocalPath: "/tmp/shot.png"}
+	qm, err := s.EnqueueMessage(ctx, protocol.QueuedMessage{ThreadID: thr.ID, Attachments: []protocol.Attachment{att}})
+	if err != nil {
+		t.Fatalf("image-only EnqueueMessage: %v", err)
+	}
+	queued, err := s.ListQueuedMessages(ctx, thr.ID)
+	if err != nil || len(queued) != 1 || queued[0].ID != qm.ID || queued[0].Text != "" || len(queued[0].Attachments) != 1 || queued[0].Attachments[0].ID != att.ID {
+		t.Fatalf("ListQueuedMessages = (%+v, %v), want image-only item %s", queued, err, qm.ID)
+	}
+}
+
 func TestIssuesBoardListRelationsCommentsAndLinks(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"os"
@@ -827,17 +828,12 @@ func (e *Engine) SendMessage(ctx context.Context, commandID string, p protocol.M
 		switch delivery {
 		case "queue":
 			return e.enqueueMessageLocked(ctx, commandID, thread, p)
-		case "steer":
-			if len(p.AttachmentIDs) > 0 && !e.providerSteersAttachments(providerID) {
-				return e.enqueueMessageLocked(ctx, commandID, thread, p)
-			}
-			return e.steerLocked(ctx, commandID, thread, p)
 		case "interrupt":
 			e.interruptAndAwaitSettleLocked(ctx, thread.ID)
 			// Fall through to start a fresh turn.
-		default: // "auto"
-			// Steer if the active adapter declares SteerInFlight; else queue cleanly.
-			if e.canSteer(providerID, thread.ID, p.AttachmentIDs) {
+		default: // "steer" or "auto"
+			// Steer if the live session's adapter can take this message; else queue cleanly.
+			if e.canSteer(thread.ID, p.AttachmentIDs) {
 				return e.steerLocked(ctx, commandID, thread, p)
 			}
 			return e.enqueueMessageLocked(ctx, commandID, thread, p)
@@ -847,20 +843,30 @@ func (e *Engine) SendMessage(ctx context.Context, commandID string, p protocol.M
 	return e.startTurnLocked(ctx, commandID, thread, p, providerID, modelID, effort, speed, permMode)
 }
 
-// canSteer reports whether a message can be steered into the thread's running
-// turn. Messages with attachments need SteerAttachments so they are queued for
-// the next turn rather than steered without their images.
-func (e *Engine) canSteer(providerID, threadID string, attachmentIDs []string) bool {
+// canSteer reports whether a message can be steered into the thread's live
+// session. Capabilities come from the session's provider, which may differ from
+// a per-message provider override. Messages with attachments need
+// SteerAttachments so they are queued for the next turn rather than steered
+// without their images.
+func (e *Engine) canSteer(threadID string, attachmentIDs []string) bool {
+	e.sessionsMu.Lock()
+	as := e.sessions[threadID]
+	e.sessionsMu.Unlock()
+	if as == nil {
+		return false
+	}
+	as.mu.Lock()
+	live := !as.closed && as.session != nil
+	providerID := as.providerID
+	as.mu.Unlock()
+	if !live {
+		return false
+	}
 	adapter, err := e.registry.Get(providerID)
-	if err != nil || !adapter.Capabilities().SteerInFlight || !e.hasLiveSession(threadID) {
+	if err != nil || !adapter.Capabilities().SteerInFlight {
 		return false
 	}
 	return len(attachmentIDs) == 0 || adapter.Capabilities().SteerAttachments
-}
-
-func (e *Engine) providerSteersAttachments(providerID string) bool {
-	adapter, err := e.registry.Get(providerID)
-	return err == nil && adapter.Capabilities().SteerAttachments
 }
 
 func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thread protocol.Thread, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
@@ -1713,7 +1719,7 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 	// Steer the item into the running turn when the provider supports it;
 	// interrupting is only the fallback, since it tears the turn down.
 	delivery := "interrupt"
-	if th, err := e.store.GetThread(ctx, threadID); err == nil && e.canSteer(th.ProviderID, threadID, attIDs) {
+	if e.canSteer(threadID, attIDs) {
 		delivery = "steer"
 	}
 	return e.SendMessage(ctx, commandID, protocol.MessageSendParams{
@@ -3679,12 +3685,16 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 			if ctrl != nil {
 				ctrl.AckSteer(p.SteerID)
 			}
-			_, _ = e.store.EnqueueMessage(ctx, protocol.QueuedMessage{
+			_, qerr := e.store.EnqueueMessage(ctx, protocol.QueuedMessage{
 				ThreadID:    p.ThreadID,
 				Text:        p.Text,
 				Attachments: e.resolveAttachments(ctx, p.AttachmentIDs),
 				Mode:        "queue",
 			})
+			if qerr != nil {
+				log.Printf("orchestrator: queue unsupported steer %s for thread %s: %v", p.SteerID, p.ThreadID, qerr)
+				return qerr
+			}
 			return nil
 		}
 		return err

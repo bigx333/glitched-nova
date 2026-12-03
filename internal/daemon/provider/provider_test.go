@@ -3170,76 +3170,93 @@ func waitTextDeltaContaining(t *testing.T, ch <-chan AgentEvent, marker string) 
 }
 
 func TestClaudeAdapterSteerCarriesImages(t *testing.T) {
-	imgPath := writeSteerTestPNG(t)
-	ctrl := NewTurnControl(context.Background())
-	sess, err := helperClaudeAdapter(t).StartSession(context.Background(), SessionRequest{ThreadID: "thr_steer_img", RunID: "run_steer_img"}, ctrl)
-	if err != nil {
-		t.Fatalf("StartSession: %v", err)
-	}
-	defer sess.Close()
-	_ = waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
+	for _, tc := range []struct{ name, text string }{{"text", "see screenshot"}, {"image only", ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			imgPath := writeSteerTestPNG(t)
+			ctrl := NewTurnControl(context.Background())
+			sess, err := helperClaudeAdapter(t).StartSession(context.Background(), SessionRequest{ThreadID: "thr_steer_img", RunID: "run_steer_img"}, ctrl)
+			if err != nil {
+				t.Fatalf("StartSession: %v", err)
+			}
+			defer sess.Close()
+			_ = waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
 
-	if err := sess.SendTurn(context.Background(), TurnInput{Text: "steerable_turn"}); err != nil {
-		t.Fatalf("SendTurn: %v", err)
-	}
-	_ = waitEvent(t, sess.Events(), EventTextDelta, 3*time.Second)
-	if err := sess.Steer(context.Background(), "steer_img", "see screenshot", []TurnAttachment{
-		{ID: "a1", Filename: "steer.png", MimeType: "image/png", Path: imgPath},
-	}); err != nil {
-		t.Fatalf("Steer: %v", err)
-	}
+			if err := sess.SendTurn(context.Background(), TurnInput{Text: "steerable_turn"}); err != nil {
+				t.Fatalf("SendTurn: %v", err)
+			}
+			_ = waitEvent(t, sess.Events(), EventTextDelta, 3*time.Second)
+			if err := sess.Steer(context.Background(), "steer_img", tc.text, []TurnAttachment{
+				{ID: "a1", Filename: "steer.png", MimeType: "image/png", Path: imgPath},
+			}); err != nil {
+				t.Fatalf("Steer: %v", err)
+			}
 
-	delta := waitTextDeltaContaining(t, sess.Events(), "steer_content:")
-	var blocks []struct {
-		Type   string `json:"type"`
-		Text   string `json:"text"`
-		Source struct {
-			Type      string `json:"type"`
-			MediaType string `json:"media_type"`
-			Data      string `json:"data"`
-		} `json:"source"`
+			delta := waitTextDeltaContaining(t, sess.Events(), "steer_content:")
+			var blocks []struct {
+				Type   string `json:"type"`
+				Text   string `json:"text"`
+				Source struct {
+					Type      string `json:"type"`
+					MediaType string `json:"media_type"`
+					Data      string `json:"data"`
+				} `json:"source"`
+			}
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(delta, "steer_content:")), &blocks); err != nil {
+				t.Fatalf("unmarshal steer content: %v (raw=%q)", err, delta)
+			}
+			if tc.text != "" {
+				if len(blocks) != 2 || blocks[0].Type != "text" || blocks[0].Text != tc.text {
+					t.Fatalf("unexpected steer content blocks: %+v", blocks)
+				}
+				blocks = blocks[1:]
+			}
+			if len(blocks) != 1 {
+				t.Fatalf("expected exactly one image block, got %+v", blocks)
+			}
+			if blocks[0].Type != "image" || blocks[0].Source.Type != "base64" || blocks[0].Source.MediaType != "image/png" || blocks[0].Source.Data == "" {
+				t.Fatalf("expected inline base64 image block, got %+v", blocks[0])
+			}
+			_ = waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+		})
 	}
-	if err := json.Unmarshal([]byte(strings.TrimPrefix(delta, "steer_content:")), &blocks); err != nil {
-		t.Fatalf("unmarshal steer content: %v (raw=%q)", err, delta)
-	}
-	if len(blocks) != 2 || blocks[0].Type != "text" || blocks[0].Text != "see screenshot" {
-		t.Fatalf("unexpected steer content blocks: %+v", blocks)
-	}
-	if blocks[1].Type != "image" || blocks[1].Source.Type != "base64" || blocks[1].Source.MediaType != "image/png" || blocks[1].Source.Data == "" {
-		t.Fatalf("expected inline base64 image block, got %+v", blocks[1])
-	}
-	_ = waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
 }
 
 func TestCodexAdapterSteerCarriesImages(t *testing.T) {
-	imgPath := writeSteerTestPNG(t)
-	ctrl := NewTurnControl(context.Background())
-	sess, err := helperCodexAdapter(t, "").StartSession(context.Background(), SessionRequest{ThreadID: "thr_codex_steer_img", RunID: "run_codex_steer_img"}, ctrl)
-	if err != nil {
-		t.Fatalf("StartSession: %v", err)
-	}
-	defer sess.Close()
-	_ = waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
+	for _, tc := range []struct{ name, text string }{{"text", "see screenshot"}, {"image only", ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			imgPath := writeSteerTestPNG(t)
+			ctrl := NewTurnControl(context.Background())
+			sess, err := helperCodexAdapter(t, "").StartSession(context.Background(), SessionRequest{ThreadID: "thr_codex_steer_img", RunID: "run_codex_steer_img"}, ctrl)
+			if err != nil {
+				t.Fatalf("StartSession: %v", err)
+			}
+			defer sess.Close()
+			_ = waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
 
-	if err := sess.SendTurn(context.Background(), TurnInput{Text: "steerable_turn"}); err != nil {
-		t.Fatalf("SendTurn: %v", err)
-	}
-	_ = waitEvent(t, sess.Events(), EventTextDelta, 3*time.Second)
-	if err := sess.Steer(context.Background(), "st_codex_img", "see screenshot", []TurnAttachment{
-		{ID: "a1", Filename: "steer.png", MimeType: "image/png", Path: imgPath},
-	}); err != nil {
-		t.Fatalf("Steer: %v", err)
-	}
+			if err := sess.SendTurn(context.Background(), TurnInput{Text: "steerable_turn"}); err != nil {
+				t.Fatalf("SendTurn: %v", err)
+			}
+			_ = waitEvent(t, sess.Events(), EventTextDelta, 3*time.Second)
+			if err := sess.Steer(context.Background(), "st_codex_img", tc.text, []TurnAttachment{
+				{ID: "a1", Filename: "steer.png", MimeType: "image/png", Path: imgPath},
+			}); err != nil {
+				t.Fatalf("Steer: %v", err)
+			}
 
-	delta := waitTextDeltaContaining(t, sess.Events(), "|steer_input:")
-	var inputs []map[string]any
-	if err := json.Unmarshal([]byte(delta[strings.Index(delta, "|steer_input:")+len("|steer_input:"):]), &inputs); err != nil {
-		t.Fatalf("unmarshal steer input: %v (raw=%q)", err, delta)
-	}
-	if len(inputs) != 2 || inputs[0]["type"] != "text" || inputs[0]["text"] != "see screenshot" {
-		t.Fatalf("unexpected steer inputs: %+v", inputs)
-	}
-	if inputs[1]["type"] != "localImage" || inputs[1]["path"] != imgPath {
-		t.Fatalf("expected localImage steer input for %s, got %+v", imgPath, inputs[1])
+			delta := waitTextDeltaContaining(t, sess.Events(), "|steer_input:")
+			var inputs []map[string]any
+			if err := json.Unmarshal([]byte(delta[strings.Index(delta, "|steer_input:")+len("|steer_input:"):]), &inputs); err != nil {
+				t.Fatalf("unmarshal steer input: %v (raw=%q)", err, delta)
+			}
+			if tc.text != "" {
+				if len(inputs) != 2 || inputs[0]["type"] != "text" || inputs[0]["text"] != tc.text {
+					t.Fatalf("unexpected steer inputs: %+v", inputs)
+				}
+				inputs = inputs[1:]
+			}
+			if len(inputs) != 1 || inputs[0]["type"] != "localImage" || inputs[0]["path"] != imgPath {
+				t.Fatalf("expected a single localImage steer input for %s, got %+v", imgPath, inputs)
+			}
+		})
 	}
 }
