@@ -616,6 +616,24 @@ func TestWorktreeLifecycleAndFindCheckouts(t *testing.T) {
 		t.Fatalf("expected FindCheckouts to find acme/widget, got %+v", checkouts)
 	}
 
+	// A failed non-forced delete must not discard archive metadata for the
+	// worktree that remains on disk.
+	if err := wm.Archive(ctx, wt.Path); err != nil {
+		t.Fatalf("Archive before failed delete: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wt.Path, "user-work.txt"), []byte("keep me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := wm.Delete(ctx, repoDir, wt.Path, false, true); err == nil {
+		t.Fatal("expected non-forced delete of dirty worktree to fail")
+	}
+	if archivedAt := wm.readArchiveTime(ctx, wt.Path); archivedAt == nil {
+		t.Fatal("failed delete must preserve archive metadata")
+	}
+	if err := os.Remove(filepath.Join(wt.Path, "user-work.txt")); err != nil {
+		t.Fatal(err)
+	}
+
 	// Delete worktree + branch
 	if err := wm.Delete(ctx, repoDir, wt.Path, true, true); err != nil {
 		t.Fatalf("Delete: %v", err)

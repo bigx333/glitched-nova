@@ -303,8 +303,6 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 		}
 	}
 
-	_ = os.Remove(m.archiveMetadataPath(canonWT))
-
 	args := []string{"worktree", "remove"}
 	if force {
 		args = append(args, "--force")
@@ -314,6 +312,7 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	if _, _, err := m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, args...); err != nil {
 		return err
 	}
+	_ = os.Remove(m.archiveMetadataPath(canonWT))
 	_, _, _ = m.runner.Run(ctx, ident.Path, PriorityBackground, nil, "worktree", "prune")
 
 	if deleteBranch && branchToDelete != "" {
