@@ -2639,7 +2639,7 @@ func TestSettingsInstructionsCaptainAndCrewPromptEditing(t *testing.T) {
 	routes := pg.RouteRenderer()
 	tt := ui.NewTester(func(c *ui.Context) {
 		shell.RootView(c, st, routes)
-	}, 1440, 1200)
+	}, 1440, 2400)
 
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "instructions"})
 	tt.Frame()
@@ -2656,10 +2656,71 @@ func TestSettingsInstructionsCaptainAndCrewPromptEditing(t *testing.T) {
 		t.Fatalf("expected default CrewPromptDraft loaded, got %q", pg.Settings.CrewPromptDraft)
 	}
 
-	// Save custom Captain & Crew prompts.
-	pg.Settings.CaptainPromptDraft = "Custom Captain policy: delegate aggressively."
-	pg.Settings.CrewPromptDraft = "Custom Crew policy: verify every build."
+	// Default mode is rendered Markdown Preview (no raw "## " heading syntax, no TextArea yet).
+	if pg.Settings.CaptainPromptMode != 0 || pg.Settings.CrewPromptMode != 0 {
+		t.Fatalf("expected Preview mode (0) by default, got cap=%d crew=%d", pg.Settings.CaptainPromptMode, pg.Settings.CrewPromptMode)
+	}
+	capToggle, ok := tt.Access("Captain prompt view mode")
+	if !ok {
+		t.Fatalf("expected Captain prompt view mode segmented control")
+	}
+	crewToggle, ok := tt.Access("Crew prompt view mode")
+	if !ok {
+		t.Fatalf("expected Crew prompt view mode segmented control")
+	}
+	for _, want := range []string{"Captain Orchestration Role", "Crew Worker Role"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected rendered Markdown heading %q in default Preview mode; texts=%q", want, tt.Texts())
+		}
+	}
+	for _, raw := range []string{"## Captain Orchestration Role", "## Crew Worker Role"} {
+		if tt.HasText(raw) {
+			t.Fatalf("expected raw Markdown syntax %q not rendered in default Preview mode; texts=%q", raw, tt.Texts())
+		}
+	}
+	if _, ok := tt.AccessByRole(ui.RoleTextField, "Captain prompt"); ok {
+		t.Fatalf("expected Captain prompt TextArea hidden in Preview mode")
+	}
+	if _, ok := tt.AccessByRole(ui.RoleTextField, "Crew prompt"); ok {
+		t.Fatalf("expected Crew prompt TextArea hidden in Preview mode")
+	}
+
+	// Switch both Captain and Crew cards to Edit mode via their segmented toggles.
+	tt.ClickAt(capToggle.Bounds.X+capToggle.Bounds.W*0.75, capToggle.Bounds.Y+capToggle.Bounds.H*0.5)
 	tt.Frame()
+	if pg.Settings.CaptainPromptMode != 1 {
+		t.Fatalf("expected CaptainPromptMode=1 (Edit) after clicking Edit segment, got %d", pg.Settings.CaptainPromptMode)
+	}
+	crewToggle, ok = tt.Access("Crew prompt view mode")
+	if !ok {
+		t.Fatalf("expected Crew prompt view mode segmented control after Captain switch")
+	}
+	tt.ClickAt(crewToggle.Bounds.X+crewToggle.Bounds.W*0.75, crewToggle.Bounds.Y+crewToggle.Bounds.H*0.5)
+	tt.Frame()
+	if pg.Settings.CrewPromptMode != 1 {
+		t.Fatalf("expected CrewPromptMode=1 (Edit) after clicking Edit segment, got %d", pg.Settings.CrewPromptMode)
+	}
+
+	// Edit mode exposes both TextAreas AND live Markdown previews below them.
+	if _, ok := tt.AccessByRole(ui.RoleTextField, "Captain prompt"); !ok {
+		t.Fatalf("expected Captain prompt TextArea exposed in Edit mode")
+	}
+	if _, ok := tt.AccessByRole(ui.RoleTextField, "Crew prompt"); !ok {
+		t.Fatalf("expected Crew prompt TextArea exposed in Edit mode")
+	}
+	if !tt.HasText("Live Preview") {
+		t.Fatalf("expected Live Preview heading in Edit mode; texts=%q", tt.Texts())
+	}
+
+	// Save custom Markdown Captain & Crew prompts and verify live preview + UpdateSettings persistence.
+	pg.Settings.CaptainPromptDraft = "## Custom Captain Policy\nDelegate **aggressively**."
+	pg.Settings.CrewPromptDraft = "## Custom Crew Policy\nVerify **every build**."
+	tt.Frame()
+	for _, want := range []string{"Custom Captain Policy", "Custom Crew Policy"} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected live Markdown preview heading %q in Edit mode; texts=%q", want, tt.Texts())
+		}
+	}
 	if err := tt.Click("Save Captain prompt"); err != nil {
 		t.Fatalf("click Save Captain prompt: %v", err)
 	}
@@ -2667,17 +2728,41 @@ func TestSettingsInstructionsCaptainAndCrewPromptEditing(t *testing.T) {
 		t.Fatalf("click Save Crew prompt: %v", err)
 	}
 	tt.Frame()
-	if st.Preferences.CaptainPrompt != "Custom Captain policy: delegate aggressively." {
+	if st.Preferences.CaptainPrompt != "## Custom Captain Policy\nDelegate **aggressively**." {
 		t.Fatalf("expected CaptainPrompt saved, got %q", st.Preferences.CaptainPrompt)
 	}
-	if st.Preferences.CrewPrompt != "Custom Crew policy: verify every build." {
+	if st.Preferences.CrewPrompt != "## Custom Crew Policy\nVerify **every build**." {
 		t.Fatalf("expected CrewPrompt saved, got %q", st.Preferences.CrewPrompt)
 	}
 	if !tt.HasText("Custom") {
 		t.Fatalf("expected Custom badge after saving prompt overrides; texts=%q", tt.Texts())
 	}
+	bk.mu.Lock()
+	savedCount := len(bk.updateSettings)
+	var lastSaved protocol.AppPreferences
+	if savedCount > 0 {
+		lastSaved = bk.updateSettings[savedCount-1]
+	}
+	bk.mu.Unlock()
+	if savedCount < 2 || lastSaved.CaptainPrompt != st.Preferences.CaptainPrompt || lastSaved.CrewPrompt != st.Preferences.CrewPrompt {
+		t.Fatalf("expected UpdateSettings called with saved prompts, count=%d last=%+v", savedCount, lastSaved)
+	}
 
-	// Reset both back to defaults.
+	// Switch back to Preview mode and verify rendered Markdown without TextArea.
+	capToggle, _ = tt.Access("Captain prompt view mode")
+	tt.ClickAt(capToggle.Bounds.X+capToggle.Bounds.W*0.25, capToggle.Bounds.Y+capToggle.Bounds.H*0.5)
+	tt.Frame()
+	if pg.Settings.CaptainPromptMode != 0 {
+		t.Fatalf("expected CaptainPromptMode=0 (Preview) after clicking Preview segment, got %d", pg.Settings.CaptainPromptMode)
+	}
+	if _, ok := tt.AccessByRole(ui.RoleTextField, "Captain prompt"); ok {
+		t.Fatalf("expected Captain prompt TextArea hidden after switching back to Preview")
+	}
+	if !tt.HasText("Custom Captain Policy") {
+		t.Fatalf("expected rendered custom Captain Markdown in Preview mode; texts=%q", tt.Texts())
+	}
+
+	// Reset both back to defaults (works in both Preview and Edit modes).
 	if err := tt.Click("Reset Captain prompt to default"); err != nil {
 		t.Fatalf("click Reset Captain prompt to default: %v", err)
 	}
@@ -2690,6 +2775,16 @@ func TestSettingsInstructionsCaptainAndCrewPromptEditing(t *testing.T) {
 	}
 	if pg.Settings.CaptainPromptDraft != protocol.DefaultCaptainRolePrompt || pg.Settings.CrewPromptDraft != protocol.DefaultCrewRolePrompt {
 		t.Fatalf("expected drafts restored to defaults after reset")
+	}
+	bk.mu.Lock()
+	resetCount := len(bk.updateSettings)
+	var lastReset protocol.AppPreferences
+	if resetCount > 0 {
+		lastReset = bk.updateSettings[resetCount-1]
+	}
+	bk.mu.Unlock()
+	if resetCount <= savedCount || lastReset.CaptainPrompt != "" || lastReset.CrewPrompt != "" {
+		t.Fatalf("expected UpdateSettings called with cleared prompts on reset, count=%d last=%+v", resetCount, lastReset)
 	}
 }
 

@@ -45,6 +45,8 @@ type settingsPageState struct {
 	CrewPromptDraft     string
 	CaptainPromptLoaded bool
 	CrewPromptLoaded    bool
+	CaptainPromptMode   int // 0=Preview (default), 1=Edit
+	CrewPromptMode      int // 0=Preview (default), 1=Edit
 
 	// Permissions cache (populated lazily or via Refresh to avoid OS calls per frame)
 	PermChecked  bool
@@ -2491,6 +2493,22 @@ func (p *Pages) renderSettingsInstructions(c *ui.Context, st *state.AppState, q 
 
 	novaSectionHeading(c, "Captain & Crew prompts", nil)
 
+	renderPromptPreviewBox := func(boxKey, mdKey, text, emptyNote string) {
+		preview := text
+		if strings.TrimSpace(preview) == "" {
+			preview = emptyNote
+		}
+		ui.Column(c.Key(boxKey)).
+			FillWidth().
+			Background(tk.Section).
+			Border(1, pal.BorderSubtle).
+			Radius(novaRadiusControl).
+			Padding(14).
+			Children(func() {
+				markdown.View(c.Key(mdKey), preview, &p.MarkdownOpts).FillWidth()
+			})
+	}
+
 	// Captain prompt editor
 	cardBox(c, "inst-captain-prompt-card").Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
@@ -2506,6 +2524,8 @@ func (p *Pages) renderSettingsInstructions(c *ui.Context, st *state.AppState, q 
 				ui.Text(c, "System prompt injected for persistent Captain orchestration threads.").FontSize(12).TextColor(tk.Muted1)
 			})
 			ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+				ui.Segmented(c.Key("inst-captain-mode"), &ss.CaptainPromptMode, "Preview", "Edit").
+					Label("Captain prompt view mode")
 				subtleActionButton(c, "inst-captain-reset", "arrow.counterclockwise", "Reset to default", false, func() {
 					st.Preferences.CaptainPrompt = ""
 					ss.CaptainPromptDraft = protocol.DefaultCaptainRolePrompt
@@ -2525,11 +2545,19 @@ func (p *Pages) renderSettingsInstructions(c *ui.Context, st *state.AppState, q 
 				}).Label("Save Captain prompt")
 			})
 		})
-		ui.TextArea(c.Key("inst-captain-body"), &ss.CaptainPromptDraft).
-			FillWidth().
-			Height(140).
-			Placeholder("Captain orchestration prompt...").
-			Label("Captain prompt")
+		const captainEmptyNote = "_No custom Captain prompt set. Leave blank to restore the built-in Captain orchestration prompt._"
+		if ss.CaptainPromptMode == 0 {
+			renderPromptPreviewBox("inst-captain-preview-box", "inst-captain-preview-md", ss.CaptainPromptDraft, captainEmptyNote)
+		} else {
+			ui.TextArea(c.Key("inst-captain-body"), &ss.CaptainPromptDraft).
+				FillWidth().
+				Height(180).
+				Placeholder("Captain orchestration prompt...").
+				Label("Captain prompt")
+			theme.Divider(c)
+			ui.Text(c, "Live Preview").FontSize(11.5).Bold().TextColor(pal.TextMuted)
+			renderPromptPreviewBox("inst-captain-live-preview-box", "inst-captain-live-preview-md", ss.CaptainPromptDraft, captainEmptyNote)
+		}
 	})
 
 	// Crew prompt editor
@@ -2547,6 +2575,8 @@ func (p *Pages) renderSettingsInstructions(c *ui.Context, st *state.AppState, q 
 				ui.Text(c, "System prompt injected for Crew worker threads spawned by a Captain.").FontSize(12).TextColor(tk.Muted1)
 			})
 			ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+				ui.Segmented(c.Key("inst-crew-mode"), &ss.CrewPromptMode, "Preview", "Edit").
+					Label("Crew prompt view mode")
 				subtleActionButton(c, "inst-crew-reset", "arrow.counterclockwise", "Reset to default", false, func() {
 					st.Preferences.CrewPrompt = ""
 					ss.CrewPromptDraft = protocol.DefaultCrewRolePrompt
@@ -2566,11 +2596,19 @@ func (p *Pages) renderSettingsInstructions(c *ui.Context, st *state.AppState, q 
 				}).Label("Save Crew prompt")
 			})
 		})
-		ui.TextArea(c.Key("inst-crew-body"), &ss.CrewPromptDraft).
-			FillWidth().
-			Height(120).
-			Placeholder("Crew worker prompt...").
-			Label("Crew prompt")
+		const crewEmptyNote = "_No custom Crew prompt set. Leave blank to restore the built-in Crew worker prompt._"
+		if ss.CrewPromptMode == 0 {
+			renderPromptPreviewBox("inst-crew-preview-box", "inst-crew-preview-md", ss.CrewPromptDraft, crewEmptyNote)
+		} else {
+			ui.TextArea(c.Key("inst-crew-body"), &ss.CrewPromptDraft).
+				FillWidth().
+				Height(140).
+				Placeholder("Crew worker prompt...").
+				Label("Crew prompt")
+			theme.Divider(c)
+			ui.Text(c, "Live Preview").FontSize(11.5).Bold().TextColor(pal.TextMuted)
+			renderPromptPreviewBox("inst-crew-live-preview-box", "inst-crew-live-preview-md", ss.CrewPromptDraft, crewEmptyNote)
+		}
 	})
 }
 
