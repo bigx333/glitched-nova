@@ -852,7 +852,9 @@ func (s *Server) handleWorktreeRPC(ctx context.Context, req protocol.Request) (a
 			return nil, err
 		}
 		if wt.RepoPath != "" && wt.Path != "" {
-			_ = s.worktrees.Delete(ctx, wt.RepoPath, wt.Path, p.Force, p.DeleteBranch)
+			if err := s.worktrees.Delete(ctx, wt.RepoPath, wt.Path, p.Force, p.DeleteBranch); err != nil {
+				return nil, err
+			}
 		}
 		if err := s.store.DeleteWorktree(ctx, p.ID); err != nil {
 			return nil, err

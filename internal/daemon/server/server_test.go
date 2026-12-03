@@ -303,12 +303,12 @@ func TestServer_EndToEndAgentTurnStreamingAndShadowCheckpoint(t *testing.T) {
 
 	// Consume thread events until run_end, approving the runtime_request mid-turn!
 	var (
-		gotReasoning  strings.Builder
-		gotText       strings.Builder
-		gotToolDone   bool
-		gotCmdDelta   bool
-		gotReqRaised  bool
-		gotRunEnd     bool
+		gotReasoning strings.Builder
+		gotText      strings.Builder
+		gotToolDone  bool
+		gotCmdDelta  bool
+		gotReqRaised bool
+		gotRunEnd    bool
 	)
 	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -1077,6 +1077,60 @@ func TestServer_ThreadCreateWorktreePersistenceErrorsAndExisting(t *testing.T) {
 	}
 }
 
+func TestServer_WorktreeDeleteReportsFilesystemFailure(t *testing.T) {
+	ctx := context.Background()
+	repoDir := initTempGitRepo(t)
+	srv := startTestServer(t)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+
+	proj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Delete Failure Repo",
+		Code:     "DEL",
+		RootPath: repoDir,
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate: %v", err)
+	}
+	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID:    proj.ID,
+		Title:        "Delete Failure Worktree",
+		WorktreeMode: "worktree",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate: %v", err)
+	}
+	wtList, err := cli.WorktreeList(ctx, protocol.WorktreeListParams{ProjectID: proj.ID})
+	if err != nil || len(wtList.Worktrees) != 1 {
+		t.Fatalf("expected one worktree record, got %+v err=%v", wtList, err)
+	}
+	wt := wtList.Worktrees[0]
+
+	if err := os.WriteFile(filepath.Join(th.WorktreePath, "user-work.txt"), []byte("keep me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.WorktreeDelete(ctx, protocol.WorktreeDeleteParams{ID: wt.ID}); err == nil {
+		t.Fatal("expected non-forced delete of dirty worktree to fail")
+	}
+	afterFailure, err := cli.WorktreeList(ctx, protocol.WorktreeListParams{ProjectID: proj.ID})
+	if err != nil || len(afterFailure.Worktrees) != 1 {
+		t.Fatalf("failed delete must retain worktree record, got %+v err=%v", afterFailure, err)
+	}
+	if _, err := os.Stat(th.WorktreePath); err != nil {
+		t.Fatalf("failed delete must retain worktree files: %v", err)
+	}
+
+	if _, err := cli.WorktreeDelete(ctx, protocol.WorktreeDeleteParams{ID: wt.ID, Force: true}); err != nil {
+		t.Fatalf("forced delete: %v", err)
+	}
+	afterForce, err := cli.WorktreeList(ctx, protocol.WorktreeListParams{ProjectID: proj.ID})
+	if err != nil || len(afterForce.Worktrees) != 0 {
+		t.Fatalf("forced delete must remove worktree record, got %+v err=%v", afterForce, err)
+	}
+	if _, err := os.Stat(th.WorktreePath); !os.IsNotExist(err) {
+		t.Fatalf("forced delete must remove worktree files: %v", err)
+	}
+}
+
 func TestServer_ThreadUpdateMoveProjectWorktreeAndEvictSession(t *testing.T) {
 	ctx := context.Background()
 	repoDir := initTempGitRepo(t)
@@ -1599,10 +1653,10 @@ func TestServer_NewbornCaptainAutoStartFailureAutoCleansUp(t *testing.T) {
 	}
 
 	var (
-		gotNotifDelta  *protocol.NotificationItem
-		gotNotifHint   bool
-		gotThreadDel   bool
-		collectErr     error
+		gotNotifDelta   *protocol.NotificationItem
+		gotNotifHint    bool
+		gotThreadDel    bool
+		collectErr      error
 		eventsCollected = make(chan struct{})
 	)
 	go func() {
