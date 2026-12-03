@@ -777,7 +777,9 @@ func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, threadI
 		var fc protocol.FileContent
 		var loadErr error
 
-		if tab.Kind == state.PaneDriveFile && backend != nil && tab.ResourceID != "" {
+		if tab.Kind == state.PaneAttachment && tab.ResourceID != "" {
+			fc, loadErr = loadAttachmentContent(backend, tab, !isRemote)
+		} else if tab.Kind == state.PaneDriveFile && backend != nil && tab.ResourceID != "" {
 			err := backend.Call(context.Background(), protocol.MethodDriveRead, protocol.DriveReadParams{
 				VolumeID: tab.ResourceID,
 				Path:     tab.Path,
@@ -859,24 +861,10 @@ func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, threadI
 		}
 
 		// Local disk fallback if backend is stubbed and local path exists (never for remote/sandbox hosts).
-		if !isRemote && tab.Kind != state.PaneDriveFile && fc.Content == "" && fc.Base64 == "" && loadErr == nil && rootPath != "" && tab.Path != "" {
+		if !isRemote && tab.Kind != state.PaneDriveFile && tab.Kind != state.PaneAttachment && fc.Content == "" && fc.Base64 == "" && loadErr == nil && rootPath != "" && tab.Path != "" {
 			abs := filepath.Join(rootPath, filepath.FromSlash(tab.Path))
 			if raw, err := os.ReadFile(abs); err == nil {
-				if isImagePath(tab.Path) || isLikelyBinary(raw) {
-					fc = protocol.FileContent{
-						Path:   tab.Path,
-						Kind:   "binary",
-						Base64: base64.StdEncoding.EncodeToString(raw),
-						Size:   int64(len(raw)),
-					}
-				} else {
-					fc = protocol.FileContent{
-						Path:    tab.Path,
-						Kind:    "text",
-						Content: string(raw),
-						Size:    int64(len(raw)),
-					}
-				}
+				fc = fileContentFromBytes(tab.Path, raw)
 			}
 		}
 
@@ -1165,7 +1153,7 @@ func renderBinaryOrMediaFile(c *ui.Context, p theme.Palette, fs *filePaneState, 
 		}
 		if fs.imageSrc != nil {
 			ui.Column(c.Key("file-img-" + key)).Grow(1).Fill().Center().Padding(16).Children(func() {
-				ui.Image(c, fs.imageSrc).Fit(ui.Contain).Grow(1).Fill()
+				ui.Image(c, fs.imageSrc).Fit(ui.Contain).Grow(1).Fill().Label("Image " + filepath.Base(displayPath))
 			})
 			return
 		}

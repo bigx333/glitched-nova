@@ -8,8 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/thread"
 )
 
 type downloadBackend struct {
@@ -113,6 +117,49 @@ func TestSentUserMessageThumbnailClickOpensAttachment(t *testing.T) {
 	if tab.ResourceID != "att-sent-click" || tab.Path != shot || tab.Title != "diagram.png" {
 		t.Fatalf("unexpected attachment tab: %+v", *tab)
 	}
+	waitForPaneImage(t, st, "th-img-1", *tab, "Image diagram.png")
+}
+
+func TestSentUserMessageRemoteThumbnailClickDownloadsAttachment(t *testing.T) {
+	st, _, tt, _ := imageComposerFixture(t, true)
+	db := &downloadBackend{blobs: map[string][]byte{"att-remote-click": testPNG(t)}}
+	st.Backend = db
+	st.ActiveHub.Kind = "remote"
+	setSentUserMessage(st, "th-img-1", protocol.Attachment{
+		ID: "att-remote-click", Filename: "far.png", MimeType: "image/png", LocalPath: "/hub/only/far.png",
+	})
+	tt.Frame()
+
+	if err := tt.Click("Open far.png"); err != nil {
+		t.Fatalf("click thumbnail: %v; texts=%q", err, tt.Texts())
+	}
+	tab := findPaneTab(st.LayoutForThread("th-img-1").Root, state.PaneAttachment)
+	if tab == nil {
+		t.Fatalf("expected an attachment pane tab after clicking the thumbnail")
+	}
+	waitForPaneImage(t, st, "th-img-1", *tab, "Image far.png")
+	if n := len(db.downloads); n != 2 {
+		t.Fatalf("downloads = %v, want thumbnail + pane", db.downloads)
+	}
+}
+
+// waitForPaneImage renders the attachment pane tab until it shows the image.
+func waitForPaneImage(t *testing.T, st *state.AppState, threadID string, tab state.PaneTab, label string) {
+	t.Helper()
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	pt := ui.NewTester(func(c *ui.Context) {
+		mgr.RenderPane(c, st, threadID, tab, "side", true)
+	}, 900, 700)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		pt.Frame()
+		if _, ok := pt.Find(label); ok {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("attachment pane never showed %q; texts=%q", label, pt.Texts())
 }
 
 func TestSentUserMessageRemoteHubDownloadsImage(t *testing.T) {
@@ -131,5 +178,38 @@ func TestSentUserMessageRemoteHubDownloadsImage(t *testing.T) {
 	}
 	if !slices.Contains(tt.Texts(), "gone.png") {
 		t.Fatalf("unloadable remote image should fall back to a chip; texts=%q", tt.Texts())
+	}
+}
+
+func TestSentUserMessageThumbnailRetriesFailedDownload(t *testing.T) {
+	st, _, tt, _ := imageComposerFixture(t, true)
+	db := &downloadBackend{blobs: map[string][]byte{}}
+	st.Backend = db
+	st.ActiveHub.Kind = "remote"
+	setSentUserMessage(st, "th-img-1",
+		protocol.Attachment{ID: "att-retry-png", Filename: "retry.png", MimeType: "image/png"})
+	tt.Frame()
+	if _, ok := tt.Find("Image retry.png"); ok {
+		t.Fatalf("thumbnail must not show while the download fails")
+	}
+	if !slices.Contains(tt.Texts(), "retry.png") {
+		t.Fatalf("failed download should show the chip; texts=%q", tt.Texts())
+	}
+
+	// Within the backoff a render does not download again.
+	db.blobs["att-retry-png"] = testPNG(t)
+	tt.Frame()
+	if len(db.downloads) != 1 {
+		t.Fatalf("downloads within backoff = %v, want one", db.downloads)
+	}
+
+	defer thread.SetSentThumbRetryAfter(0)()
+	tt.Frame()
+	tt.Frame()
+	if _, ok := tt.Find("Image retry.png"); !ok {
+		t.Fatalf("expected thumbnail after retry; downloads=%v texts=%q", db.downloads, tt.Texts())
+	}
+	if len(db.downloads) != 2 {
+		t.Fatalf("downloads = %v, want a single retry", db.downloads)
 	}
 }

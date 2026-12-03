@@ -644,11 +644,20 @@ func (b *clientBackend) DownloadAttachment(ctx context.Context, attachmentID str
 		return nil, err
 	}
 	defer body.Close()
-	return io.ReadAll(io.LimitReader(body, maxAttachmentDownloadBytes))
+	return readAttachmentBody(body, protocol.MaxAttachmentBytes)
 }
 
-// maxAttachmentDownloadBytes caps attachment downloads; uploads are capped at 16 MiB.
-const maxAttachmentDownloadBytes = 32 << 20
+// readAttachmentBody reads r whole, failing rather than truncating past max bytes.
+func readAttachmentBody(r io.Reader, max int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > max {
+		return nil, fmt.Errorf("attachment is larger than %d bytes", max)
+	}
+	return data, nil
+}
 
 // --- Hydration ---
 

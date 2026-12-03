@@ -318,12 +318,23 @@ func sentAttachmentMIME(a protocol.Attachment) string {
 	return detectAttachmentMIME(a.Filename, nil)
 }
 
+// sentThumbRetryAfter is how long a failed preview load waits before a later
+// render tries again.
+var sentThumbRetryAfter = 30 * time.Second
+
+// sentThumb is the preview state of one sent image attachment.
+type sentThumb struct {
+	bitmap   *ui.Bitmap
+	loading  bool
+	failedAt time.Time
+}
+
 // sentThumbs caches previews of image attachments on sent messages by
-// attachment ID. A nil entry means loading or unloadable (the chip shows).
+// attachment ID.
 var sentThumbs = struct {
 	sync.Mutex
-	m map[string]*ui.Bitmap
-}{m: map[string]*ui.Bitmap{}}
+	m map[string]sentThumb
+}{m: map[string]sentThumb{}}
 
 // cacheSentThumb records a preview the composer already decoded, so the sent
 // message shows it without reloading the image.
@@ -332,29 +343,20 @@ func cacheSentThumb(attachmentID string, thumb *ui.Bitmap) {
 		return
 	}
 	sentThumbs.Lock()
-	sentThumbs.m[attachmentID] = thumb
+	sentThumbs.m[attachmentID] = sentThumb{bitmap: thumb}
 	sentThumbs.Unlock()
 }
 
 // sentAttachmentThumb returns the preview of an image attachment on a sent
 // message, starting a load on first use. It reads LocalPath when the hub is
 // local and otherwise downloads the blob from the hub. nil means not an
-// image, still loading, or unloadable.
+// image, still loading, or unloadable; a failed load retries after
+// sentThumbRetryAfter.
 func sentAttachmentThumb(st *state.AppState, a protocol.Attachment) *ui.Bitmap {
 	mimeType := sentAttachmentMIME(a)
 	if st == nil || a.ID == "" || !isImageMIME(mimeType) {
 		return nil
 	}
-	sentThumbs.Lock()
-	thumb, seen := sentThumbs.m[a.ID]
-	if !seen {
-		sentThumbs.m[a.ID] = nil
-	}
-	sentThumbs.Unlock()
-	if seen {
-		return thumb
-	}
-
 	localPath := ""
 	if !st.IsRemoteHub() {
 		localPath = a.LocalPath
@@ -363,27 +365,47 @@ func sentAttachmentThumb(st *state.AppState, a protocol.Attachment) *ui.Bitmap {
 	if localPath == "" && !canDownload {
 		return nil
 	}
-	var data []byte
+
+	sentThumbs.Lock()
+	entry := sentThumbs.m[a.ID]
+	if entry.bitmap != nil || entry.loading ||
+		(!entry.failedAt.IsZero() && time.Since(entry.failedAt) < sentThumbRetryAfter) {
+		sentThumbs.Unlock()
+		return entry.bitmap
+	}
+	sentThumbs.m[a.ID] = sentThumb{loading: true}
+	sentThumbs.Unlock()
+
+	var thumb *ui.Bitmap
 	runBackend(st, func(ctx context.Context) error {
+		var data []byte
+		var err error
 		if localPath != "" {
-			raw, err := readLimitedFile(localPath)
-			if err == nil || !canDownload {
-				data = raw
-				return err
-			}
+			data, err = readLimitedFile(localPath)
 		}
-		raw, err := downloader.DownloadAttachment(ctx, a.ID)
-		data = raw
-		return err
-	}, func(err error) {
+		if localPath == "" || (err != nil && canDownload) {
+			data, err = downloader.DownloadAttachment(ctx, a.ID)
+		}
 		if err != nil {
+			return err
+		}
+		// Decode here, off the UI thread: MyGo bitmaps are plain pixels until drawn.
+		if thumb = attachmentThumbnail(mimeType, data); thumb == nil {
+			return fmt.Errorf("cannot preview %s", a.Filename)
+		}
+		return nil
+	}, func(err error) {
+		sentThumbs.Lock()
+		defer sentThumbs.Unlock()
+		if err != nil {
+			sentThumbs.m[a.ID] = sentThumb{failedAt: time.Now()}
 			return
 		}
-		cacheSentThumb(a.ID, attachmentThumbnail(mimeType, data))
+		sentThumbs.m[a.ID] = sentThumb{bitmap: thumb}
 	})
 	sentThumbs.Lock()
 	defer sentThumbs.Unlock()
-	return sentThumbs.m[a.ID]
+	return sentThumbs.m[a.ID].bitmap
 }
 
 func readLimitedFile(path string) ([]byte, error) {

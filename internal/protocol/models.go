@@ -1146,6 +1146,10 @@ type DriveVersion struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
+// MaxAttachmentBytes caps a file the desktop app attaches to a message, and
+// so the attachment it downloads back.
+const MaxAttachmentBytes = 16 << 20 // 16 MiB
+
 // Attachment represents an uploaded file/image attached to a message or issue.
 type Attachment struct {
 	ID        string    `json:"id"`
