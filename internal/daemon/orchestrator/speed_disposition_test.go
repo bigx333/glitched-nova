@@ -24,8 +24,9 @@ func (a *recordingSpeedAdapter) DriverID() string { return a.driverID }
 
 func (a *recordingSpeedAdapter) Capabilities() protocol.ProviderCapabilities {
 	return protocol.ProviderCapabilities{
-		Streaming:     true,
-		ResumeSession: true,
+		Streaming:         true,
+		ResumeSession:     true,
+		PromptSuggestions: true,
 	}
 }
 

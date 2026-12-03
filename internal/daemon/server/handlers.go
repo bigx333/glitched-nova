@@ -164,7 +164,8 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodThreadReadToolOutput,
 		protocol.MethodThreadContextPreview,
 		protocol.MethodThreadMoveHost,
-		protocol.MethodThreadNotify:
+		protocol.MethodThreadNotify,
+		protocol.MethodThreadPromptSuggestion:
 		return s.handleThreadRPC(ctx, req)
 
 	// --- 5. message.* ---
@@ -710,6 +711,7 @@ func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (a
 		}
 		s.engine.SetKeepAwakeEnabled(prefs.KeepAwake)
 		s.engine.SetIdleCompaction(prefs.CompactBeforeExpireEnabled())
+		s.engine.SetPromptSuggestionsEnabled(prefs.PromptSuggestionsEnabled())
 		s.engine.EmitHint(ctx, protocol.TablePreferences, protocol.HintUpdate, "preferences", protocol.HintScopes{})
 		return prefs, nil
 

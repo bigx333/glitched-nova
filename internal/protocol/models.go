@@ -793,6 +793,7 @@ type ProviderCapabilities struct {
 	PermissionModes   []string `json:"permissionModes,omitempty"`
 	EffortLevels      []string `json:"effortLevels,omitempty"`
 	NativePlanMode    bool     `json:"nativePlanMode"`
+	PromptSuggestions bool     `json:"promptSuggestions,omitempty"`
 }
 
 // ModelInfo describes one model exposed by a provider adapter.
@@ -1318,6 +1319,7 @@ type AppPreferences struct {
 	AutoUpdateSkills       bool    `json:"autoUpdateSkills,omitempty"`
 	CompactBeforeExpire    *bool   `json:"compactBeforeExpire,omitempty"`
 	CheckCLIUpdates        *bool   `json:"checkCliUpdates,omitempty"`
+	PromptSuggestions      *bool   `json:"promptSuggestions,omitempty"`
 
 	// Composer & Terminal
 	SubmitBehavior    string `json:"submitBehavior"` // "enter" | "cmd_enter"
@@ -1416,6 +1418,12 @@ func (p AppPreferences) CompactBeforeExpireEnabled() bool {
 // are enabled (defaults to true when unset).
 func (p AppPreferences) CheckCLIUpdatesEnabled() bool {
 	return p.CheckCLIUpdates == nil || *p.CheckCLIUpdates
+}
+
+// PromptSuggestionsEnabled reports whether ghost prompt prediction suggestions
+// in the composer are enabled (defaults to true when unset).
+func (p AppPreferences) PromptSuggestionsEnabled() bool {
+	return p.PromptSuggestions == nil || *p.PromptSuggestions
 }
 
 // UsageBucket aggregates token/cost usage for a day, model, or project.

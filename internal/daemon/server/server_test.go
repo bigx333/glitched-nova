@@ -2651,3 +2651,179 @@ func TestServer_ProjectInspectDirSetupAutoDetection(t *testing.T) {
 		})
 	}
 }
+
+func TestServer_PromptSuggestionRPCAndSettingsToggle(t *testing.T) {
+	ctx := context.Background()
+	mock := provider.NewMockAdapter(
+		provider.MockTurnScript{
+			TextChunks:       []string{"Implemented endpoint."},
+			PromptSuggestion: "Run go test ./internal/daemon/server/...",
+		},
+		provider.MockTurnScript{
+			TextChunks:       []string{"Added edge case."},
+			PromptSuggestion: "Open a PR for review",
+		},
+	)
+
+	srv, err := server.New(server.Config{
+		DataDir:    t.TempDir(),
+		ListenAddr: "127.0.0.1:0",
+		Version:    "0.1.0-test",
+		Registry:   provider.NewRegistry(mock),
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("server.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	})
+
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+
+	stream, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{})
+	if err != nil {
+		t.Fatalf("SubscribeEvents: %v", err)
+	}
+	defer func() { _ = stream.Cancel() }()
+
+	var (
+		evMu   sync.Mutex
+		deltas []protocol.PromptSuggestionDelta
+	)
+	streamCtx, streamCancel := context.WithCancel(ctx)
+	streamDone := make(chan struct{})
+	t.Cleanup(func() {
+		streamCancel()
+		<-streamDone
+	})
+	go func() {
+		defer close(streamDone)
+		for {
+			var ev protocol.RealtimeEvent
+			ok, _ := stream.NextContext(streamCtx, &ev)
+			if !ok {
+				return
+			}
+			if ev.Delta != nil && ev.Delta.Kind == protocol.DeltaPromptSuggestion && ev.Delta.PromptSuggestion != nil {
+				evMu.Lock()
+				deltas = append(deltas, *ev.Delta.PromptSuggestion)
+				evMu.Unlock()
+			}
+		}
+	}()
+
+	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		Title:      "Prompt Suggestion RPC Test",
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-sonnet",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate: %v", err)
+	}
+
+	// Initially empty.
+	emptyRes, err := cli.ThreadPromptSuggestion(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("ThreadPromptSuggestion initial: %v", err)
+	}
+	if emptyRes.Suggestion != nil {
+		t.Fatalf("expected nil initial suggestion, got %+v", emptyRes.Suggestion)
+	}
+
+	// Turn 1 produces a suggestion via DeltaPromptSuggestion and thread.promptSuggestion RPC.
+	sendRes, err := cli.MessageSend(ctx, protocol.MessageSendParams{
+		ThreadID: th.ID,
+		Text:     "Build the endpoint",
+	})
+	if err != nil {
+		t.Fatalf("MessageSend 1: %v", err)
+	}
+
+	deadline := time.Now().Add(4 * time.Second)
+	var gotRes *protocol.ThreadPromptSuggestionResult
+	for time.Now().Before(deadline) {
+		r, rerr := cli.ThreadPromptSuggestion(ctx, th.ID)
+		if rerr == nil && r.Suggestion != nil && r.Suggestion.Text == "Run go test ./internal/daemon/server/..." {
+			gotRes = r
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if gotRes == nil || gotRes.Suggestion == nil {
+		t.Fatalf("timed out waiting for thread.promptSuggestion RPC result")
+	}
+	if gotRes.Suggestion.ThreadID != th.ID || gotRes.Suggestion.RunID != sendRes.Run.ID {
+		t.Fatalf("unexpected suggestion metadata: %+v (want thread=%s run=%s)", gotRes.Suggestion, th.ID, sendRes.Run.ID)
+	}
+
+	// Live settings toggle off clears cache, emits empty delta, and pauses live session.
+	prefsOff, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{
+		Patch: json.RawMessage(`{"promptSuggestions":false}`),
+	})
+	if err != nil {
+		t.Fatalf("SettingsUpdate off: %v", err)
+	}
+	if prefsOff.PromptSuggestionsEnabled() {
+		t.Fatalf("expected PromptSuggestionsEnabled() == false after settings.update")
+	}
+	afterOff, err := cli.ThreadPromptSuggestion(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("ThreadPromptSuggestion after off: %v", err)
+	}
+	if afterOff.Suggestion != nil {
+		t.Fatalf("expected nil suggestion after disabling promptSuggestions, got %+v", afterOff.Suggestion)
+	}
+	for _, s := range mock.Sessions() {
+		if s.Request().ThreadID == th.ID && s.PromptSuggestionsEnabled() {
+			t.Fatalf("expected live mock session paused after settings.update(false)")
+		}
+	}
+
+	// Re-enable live and verify Turn 2 produces a new suggestion.
+	prefsOn, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{
+		Patch: json.RawMessage(`{"promptSuggestions":true}`),
+	})
+	if err != nil {
+		t.Fatalf("SettingsUpdate on: %v", err)
+	}
+	if !prefsOn.PromptSuggestionsEnabled() {
+		t.Fatalf("expected PromptSuggestionsEnabled() == true after re-enable")
+	}
+	if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{
+		ThreadID: th.ID,
+		Text:     "Handle edge case",
+	}); err != nil {
+		t.Fatalf("MessageSend 2: %v", err)
+	}
+	deadline = time.Now().Add(4 * time.Second)
+	gotTurn2 := false
+	for time.Now().Before(deadline) {
+		r, rerr := cli.ThreadPromptSuggestion(ctx, th.ID)
+		if rerr == nil && r.Suggestion != nil && r.Suggestion.Text == "Open a PR for review" {
+			gotTurn2 = true
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !gotTurn2 {
+		t.Fatalf("expected Turn 2 prompt suggestion after re-enabling setting")
+	}
+
+	evMu.Lock()
+	seenClear := false
+	for _, d := range deltas {
+		if d.ThreadID == th.ID && d.Text == "" {
+			seenClear = true
+			break
+		}
+	}
+	evMu.Unlock()
+	if !seenClear {
+		t.Fatalf("expected at least one clearing DeltaPromptSuggestion event, got %+v", deltas)
+	}
+}

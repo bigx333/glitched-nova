@@ -273,9 +273,11 @@ type AppState struct {
 	ThreadErrors    map[string]string
 	ActiveMessages  map[string][]protocol.Message
 	ActiveTurnItems map[string][]protocol.TurnItem
-	ActiveRequests  map[string][]protocol.RuntimeRequest
-	QueuedMessages  map[string][]protocol.QueuedMessage
-	CommandOutputs  map[string]string
+	ActiveRequests             map[string][]protocol.RuntimeRequest
+	QueuedMessages             map[string][]protocol.QueuedMessage
+	PromptSuggestions          map[string]protocol.PromptSuggestionDelta
+	DismissedPromptSuggestions map[string]string // threadID -> dismissed runID (or "__any__" when runID empty)
+	CommandOutputs             map[string]string
 	PreviewURLs     map[string]string
 	Folders         []protocol.Folder
 	Tags            []protocol.Tag
@@ -361,9 +363,11 @@ func NewAppState(backend Backend) *AppState {
 		ThreadErrors:       make(map[string]string),
 		ActiveMessages:     make(map[string][]protocol.Message),
 		ActiveTurnItems:    make(map[string][]protocol.TurnItem),
-		ActiveRequests:     make(map[string][]protocol.RuntimeRequest),
-		QueuedMessages:     make(map[string][]protocol.QueuedMessage),
-		CommandOutputs:     make(map[string]string),
+		ActiveRequests:             make(map[string][]protocol.RuntimeRequest),
+		QueuedMessages:             make(map[string][]protocol.QueuedMessage),
+		PromptSuggestions:          make(map[string]protocol.PromptSuggestionDelta),
+		DismissedPromptSuggestions: make(map[string]string),
+		CommandOutputs:             make(map[string]string),
 		PreviewURLs:        make(map[string]string),
 		AutomationRuns:     make(map[string][]protocol.AutomationRun),
 		HostProviders:      make(map[string][]protocol.ProviderInfo),
@@ -1435,6 +1439,8 @@ func (s *AppState) RemoveThread(id string) {
 	delete(s.ActiveTurnItems, id)
 	delete(s.ActiveRequests, id)
 	delete(s.QueuedMessages, id)
+	delete(s.PromptSuggestions, id)
+	delete(s.DismissedPromptSuggestions, id)
 	delete(s.Layouts, id)
 
 	s.ClosedTabs = slices.DeleteFunc(s.ClosedTabs, func(tab Tab) bool {
@@ -2809,6 +2815,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 	switch d.Kind {
 	case protocol.DeltaRunStart:
 		delete(s.ThreadErrors, tid)
+		delete(s.PromptSuggestions, tid)
 		applyRunStart := func(th *protocol.Thread) {
 			th.Status = protocol.ThreadStatusWorking
 			th.LastError = ""
@@ -3006,6 +3013,9 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			reqs = append(reqs, req)
 		}
 		s.ActiveRequests[reqThreadID] = reqs
+		if req.Status == protocol.RequestStatusPending {
+			delete(s.PromptSuggestions, reqThreadID)
+		}
 		s.syncThreadAttention(reqThreadID)
 
 	case protocol.DeltaTerminalData:
@@ -3099,7 +3109,98 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				s.ApplySetupProgress(sp.LaunchID, sp.Step, sp.Label, sp.Detail, sp.Phase, sp.Error)
 			}
 		}
+
+	case protocol.DeltaPromptSuggestion:
+		var sug *protocol.PromptSuggestionDelta
+		if d.PromptSuggestion != nil {
+			cp := *d.PromptSuggestion
+			sug = &cp
+		} else if len(d.Payload) > 0 {
+			var decoded protocol.PromptSuggestionDelta
+			if err := json.Unmarshal(d.Payload, &decoded); err == nil {
+				sug = &decoded
+			}
+		}
+		if sug != nil {
+			targetTID := strings.TrimSpace(sug.ThreadID)
+			if targetTID == "" {
+				targetTID = strings.TrimSpace(tid)
+			}
+			if targetTID != "" {
+				sug.ThreadID = targetTID
+				s.SetPromptSuggestion(targetTID, sug)
+			}
+		}
 	}
+}
+
+// SetPromptSuggestion updates or clears the cached ephemeral prompt suggestion
+// for tid. A nil suggestion or empty text deletes any cached entry.
+func (s *AppState) SetPromptSuggestion(tid string, sug *protocol.PromptSuggestionDelta) {
+	if s == nil || strings.TrimSpace(tid) == "" {
+		return
+	}
+	if sug == nil || strings.TrimSpace(sug.Text) == "" {
+		delete(s.PromptSuggestions, tid)
+		return
+	}
+	if s.PromptSuggestions == nil {
+		s.PromptSuggestions = make(map[string]protocol.PromptSuggestionDelta)
+	}
+	cp := *sug
+	cp.ThreadID = tid
+	s.PromptSuggestions[tid] = cp
+}
+
+// DismissPromptSuggestion marks the current prompt suggestion for tid as
+// dismissed so it is no longer returned by ActivePromptSuggestion.
+func (s *AppState) DismissPromptSuggestion(tid string) {
+	if s == nil || strings.TrimSpace(tid) == "" {
+		return
+	}
+	sug, ok := s.PromptSuggestions[tid]
+	if !ok {
+		return
+	}
+	if s.DismissedPromptSuggestions == nil {
+		s.DismissedPromptSuggestions = make(map[string]string)
+	}
+	if sug.RunID != "" {
+		s.DismissedPromptSuggestions[tid] = sug.RunID
+	} else {
+		s.DismissedPromptSuggestions[tid] = "__any__"
+	}
+}
+
+// ActivePromptSuggestion returns the active predicted prompt for tid when
+// prompt suggestions are enabled, the thread is idle and unarchived, no runtime
+// requests are pending, and the suggestion has not been dismissed.
+func (s *AppState) ActivePromptSuggestion(tid string) (text string, runID string, ok bool) {
+	if s == nil || strings.TrimSpace(tid) == "" {
+		return "", "", false
+	}
+	if !s.Preferences.PromptSuggestionsEnabled() {
+		return "", "", false
+	}
+	sug, exists := s.PromptSuggestions[tid]
+	if !exists || strings.TrimSpace(sug.Text) == "" {
+		return "", "", false
+	}
+	th, found := s.FindThread(tid)
+	if !found || th.Archived || th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking {
+		return "", "", false
+	}
+	if len(s.PendingRequestsFor(tid)) > 0 {
+		return "", "", false
+	}
+	if sug.RunID != "" {
+		if s.DismissedPromptSuggestions[tid] == sug.RunID {
+			return "", "", false
+		}
+	} else if s.DismissedPromptSuggestions[tid] == "__any__" {
+		return "", "", false
+	}
+	return sug.Text, sug.RunID, true
 }
 
 func (s *AppState) ensureAssistantMessage(threadID, runID, messageID string) *protocol.Message {

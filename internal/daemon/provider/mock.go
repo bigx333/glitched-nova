@@ -3,7 +3,9 @@ package provider
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"glitched-nova/internal/protocol"
@@ -51,6 +53,7 @@ type MockTurnScript struct {
 	Usage            *protocol.TokenUsage
 	Outcome          string // defaults to "settled"
 	Error            string
+	PromptSuggestion string // optional suggestion emitted after a settled turn
 	StepDelay        time.Duration
 	WaitUntilStopped bool // blocks until StopTurn or Close
 	AckSteers        *bool
@@ -105,7 +108,8 @@ func NewMockAdapter(scripts ...MockTurnScript) *MockAdapter {
 				string(protocol.EffortMedium),
 				string(protocol.EffortHigh),
 			},
-			NativePlanMode: true,
+			NativePlanMode:    true,
+			PromptSuggestions: true,
 		},
 		models: []protocol.ModelInfo{
 			{
@@ -146,6 +150,18 @@ func (m *MockAdapter) SetScripts(scripts ...MockTurnScript) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.scripts = append([]MockTurnScript(nil), scripts...)
+}
+
+func (m *MockAdapter) SetCapabilities(caps protocol.ProviderCapabilities) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.capabilities = caps
+}
+
+func (m *MockAdapter) SetModels(models []protocol.ModelInfo) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.models = append([]protocol.ModelInfo(nil), models...)
 }
 
 func (m *MockAdapter) Sessions() []*MockSession {
@@ -237,6 +253,7 @@ func (m *MockAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl
 		pendingReqs:       make(map[string]chan map[string]any),
 		steerCh:           make(chan RoutedSteer, 16),
 	}
+	s.promptSuggestionsEnabled.Store(req.PromptSuggestions)
 	ctrl.SetStopHook(s.StopTurn)
 
 	m.mu.Lock()
@@ -272,6 +289,8 @@ type MockSession struct {
 	ctrl              *TurnControl
 	providerSessionID string
 
+	promptSuggestionsEnabled atomic.Bool
+
 	mu          sync.Mutex
 	scripts     []MockTurnScript
 	turnIndex   int
@@ -297,6 +316,28 @@ func (s *MockSession) Events() <-chan AgentEvent {
 
 func (s *MockSession) ProviderSessionID() string {
 	return s.providerSessionID
+}
+
+// SetPromptSuggestionsEnabled toggles prompt suggestions on the mock session.
+func (s *MockSession) SetPromptSuggestionsEnabled(enabled bool) {
+	s.promptSuggestionsEnabled.Store(enabled)
+}
+
+// PromptSuggestionsEnabled reports whether prompt suggestions are currently enabled on this mock session.
+func (s *MockSession) PromptSuggestionsEnabled() bool {
+	return s.promptSuggestionsEnabled.Load()
+}
+
+// EmitPromptSuggestion emits an explicit EventPromptSuggestion for testing.
+func (s *MockSession) EmitPromptSuggestion(runID, text string) {
+	s.emit(AgentEvent{
+		Kind:  EventPromptSuggestion,
+		RunID: runID,
+		PromptSuggestion: &PromptSuggestionEvent{
+			RunID: runID,
+			Text:  text,
+		},
+	})
 }
 
 // Request returns the SessionRequest used to launch this mock session.
@@ -394,6 +435,11 @@ func (s *MockSession) SendTurn(ctx context.Context, input TurnInput) error {
 		msgID = fmt.Sprintf("mock_msg_%d", s.turnIndex)
 	}
 
+	runID := strings.TrimSpace(input.RunID)
+	if runID == "" {
+		runID = s.req.RunID
+	}
+
 	stopCh := make(chan struct{})
 	turnDone := make(chan struct{})
 	s.activeStop = stopCh
@@ -402,11 +448,11 @@ func (s *MockSession) SendTurn(ctx context.Context, input TurnInput) error {
 
 	s.ctrl.BeginTurn(turnID)
 
-	go s.runTurn(turnID, msgID, script, stopCh, turnDone)
+	go s.runTurn(runID, turnID, msgID, script, stopCh, turnDone)
 	return nil
 }
 
-func (s *MockSession) runTurn(turnID, msgID string, script MockTurnScript, stopCh <-chan struct{}, turnDone chan struct{}) {
+func (s *MockSession) runTurn(runID, turnID, msgID string, script MockTurnScript, stopCh <-chan struct{}, turnDone chan struct{}) {
 	defer close(turnDone)
 	defer s.ctrl.EndTurn()
 
@@ -691,6 +737,16 @@ func (s *MockSession) runTurn(turnID, msgID string, script MockTurnScript, stopC
 		outcome = "error"
 	}
 	s.emitTurnEnd(turnID, msgID, outcome, script.Usage, script.Error)
+	if outcome == "settled" && script.PromptSuggestion != "" && s.promptSuggestionsEnabled.Load() {
+		s.emit(AgentEvent{
+			Kind:  EventPromptSuggestion,
+			RunID: runID,
+			PromptSuggestion: &PromptSuggestionEvent{
+				RunID: runID,
+				Text:  script.PromptSuggestion,
+			},
+		})
+	}
 }
 
 func (s *MockSession) emitTurnEnd(turnID, msgID, outcome string, usage *protocol.TokenUsage, errText string) {

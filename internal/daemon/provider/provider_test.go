@@ -32,8 +32,12 @@ func TestHelperProcess(t *testing.T) {
 	switch mode {
 	case "claude":
 		runHelperClaude(args)
+	case "claude-prompt-pred":
+		runHelperClaudePromptPred(args)
 	case "codex":
 		runHelperCodex(args)
+	case "codex-prompt-pred":
+		runHelperCodexPromptPred(args)
 	case "codex-unauth":
 		runHelperCodexUnauth(args)
 	case "pgid-sleeper":
@@ -2647,4 +2651,476 @@ func TestRegistryDiskCachePersistenceAndRefresh(t *testing.T) {
 	if regCorrupt.LoadCache() {
 		t.Fatal("expected LoadCache() == false for corrupt JSON file")
 	}
+}
+
+func runHelperClaudePromptPred(_ []string) {
+	logPath := os.Getenv("HELPER_CONTROL_LOG")
+	appendLog := func(line string) {
+		if logPath == "" {
+			return
+		}
+		f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return
+		}
+		_, _ = f.WriteString(line + "\n")
+		_ = f.Close()
+	}
+	writeLine := func(v any) {
+		b, _ := json.Marshal(v)
+		fmt.Println(string(b))
+	}
+
+	writeLine(map[string]any{
+		"type":       "system",
+		"subtype":    "init",
+		"session_id": "claude_ps_sess",
+		"model":      "claude-sonnet-4-6",
+		"cwd":        ".",
+	})
+
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var in map[string]any
+		if err := json.Unmarshal([]byte(line), &in); err != nil {
+			continue
+		}
+		switch in["type"] {
+		case "control_request":
+			appendLog(line)
+			reqID, _ := in["request_id"].(string)
+			writeLine(map[string]any{
+				"type": "control_response",
+				"response": map[string]any{
+					"subtype":    "success",
+					"request_id": reqID,
+					"response":   map[string]any{},
+				},
+			})
+		case "user":
+			prompt := extractHelperUserText(in)
+			switch prompt {
+			case "ok_turn":
+				writeLine(map[string]any{
+					"type": "stream_event",
+					"event": map[string]any{
+						"type":  "content_block_delta",
+						"index": 0,
+						"delta": map[string]any{"type": "text_delta", "text": "Done."},
+					},
+				})
+				writeLine(map[string]any{
+					"type":    "result",
+					"subtype": "success",
+					"is_error": false,
+				})
+				writeLine(map[string]any{
+					"type":       "prompt_suggestion",
+					"suggestion": "  \"Run the unit tests\"\n",
+				})
+			case "paused_turn":
+				writeLine(map[string]any{
+					"type":    "result",
+					"subtype": "success",
+					"is_error": false,
+				})
+				writeLine(map[string]any{
+					"type":       "prompt_suggestion",
+					"suggestion": "Should be ignored while paused",
+				})
+			case "error_turn":
+				writeLine(map[string]any{
+					"type":     "result",
+					"subtype":  "error_during_execution",
+					"is_error": true,
+					"error":    "boom",
+				})
+				writeLine(map[string]any{
+					"type":       "prompt_suggestion",
+					"suggestion": "Should be dropped after error",
+				})
+			}
+		}
+	}
+}
+
+func runHelperCodexPromptPred(_ []string) {
+	logPath := os.Getenv("HELPER_SAMPLE_LOG")
+	sampleMode := os.Getenv("HELPER_SAMPLE_MODE")
+	appendLog := func(line string) {
+		if logPath == "" {
+			return
+		}
+		f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return
+		}
+		_, _ = f.WriteString(line + "\n")
+		_ = f.Close()
+	}
+
+	var writeMu sync.Mutex
+	writeLine := func(v any) {
+		b, _ := json.Marshal(v)
+		writeMu.Lock()
+		fmt.Println(string(b))
+		writeMu.Unlock()
+	}
+
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	turnCounter := 0
+
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params map[string]any  `json:"params"`
+		}
+		if err := json.Unmarshal([]byte(line), &req); err != nil {
+			continue
+		}
+		switch req.Method {
+		case "initialize":
+			writeLine(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"serverInfo": map[string]any{"name": "codex"}}})
+		case "thread/start":
+			writeLine(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"thread": map[string]any{"id": "codex_thr_ps", "model": "gpt-5.4", "cwd": "."}}})
+		case "turn/start":
+			turnCounter++
+			tid := fmt.Sprintf("codex_turn_%d", turnCounter)
+			writeLine(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"turn": map[string]any{"id": tid}}})
+			writeLine(map[string]any{"jsonrpc": "2.0", "method": "turn/started", "params": map[string]any{"turn": map[string]any{"id": tid}}})
+			writeLine(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"itemId": "msg_1", "delta": "All set."}})
+			writeLine(map[string]any{"jsonrpc": "2.0", "method": "turn/completed", "params": map[string]any{"turn": map[string]any{"id": tid, "status": "completed"}}})
+		case "thread/sample":
+			appendLog(line)
+			idCopy := append(json.RawMessage(nil), req.ID...)
+			switch sampleMode {
+			case "unsupported":
+				writeLine(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      idCopy,
+					"error":   map[string]any{"code": -32601, "message": "Method not found"},
+				})
+			case "slow":
+				go func() {
+					time.Sleep(300 * time.Millisecond)
+					writeLine(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      idCopy,
+						"result":  map[string]any{"text": "Stale slow prediction"},
+					})
+				}()
+			default:
+				writeLine(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      idCopy,
+					"result":  map[string]any{"text": "Suggested prompt: “Open a draft PR”"},
+				})
+			}
+		}
+	}
+}
+
+func TestSanitizePromptSuggestion(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "trim and collapse whitespace", in: "  Run\tgo test\n./...  ", want: "Run go test ./..."},
+		{name: "straight double quotes", in: `"Run the tests"`, want: "Run the tests"},
+		{name: "straight single quotes", in: `'Check git diff'`, want: "Check git diff"},
+		{name: "curly double quotes", in: "\u201cOpen a PR\u201d", want: "Open a PR"},
+		{name: "curly single quotes", in: "\u2018Deploy to staging\u2019", want: "Deploy to staging"},
+		{name: "backticks", in: "`go test ./...`", want: "go test ./..."},
+		{name: "triple backticks", in: "```git status```", want: "git status"},
+		{name: "preserves internal quotes", in: `Compare "alpha" and "beta"`, want: `Compare "alpha" and "beta"`},
+		{name: "strip User prefix", in: "User: Fix the flaky test", want: "Fix the flaky test"},
+		{name: "strip Next prompt prefix and quotes", in: `Next prompt: "Add a regression test"`, want: "Add a regression test"},
+		{name: "strip Suggested prompt prefix", in: "Suggested prompt: Refactor handler", want: "Refactor handler"},
+		{name: "strip dash bullet", in: "- Commit these changes", want: "Commit these changes"},
+		{name: "strip star bullet", in: "* Push the branch", want: "Push the branch"},
+		{name: "drop empty", in: "   \n\t ", want: ""},
+		{name: "drop empty quotes", in: `""`, want: ""},
+		{name: "drop over 180 runes", in: strings.Repeat("a", 181), want: ""},
+		{name: "allow exactly 180 runes", in: strings.Repeat("a", 180), want: strings.Repeat("a", 180)},
+		{name: "drop delegated task", in: "Delegated task: run tests", want: ""},
+		{name: "drop agent report", in: "[Agent report from worker-1] done", want: ""},
+		{name: "drop crew notification", in: "[Crew notification] build failed", want: ""},
+		{name: "drop captain prefix", in: "[Captain] status update", want: ""},
+		{name: "drop captainreactor", in: "CaptainReactor waking thread", want: ""},
+		{name: "drop none", in: "None.", want: ""},
+		{name: "drop n/a", in: "N/A", want: ""},
+		{name: "drop no suggestion", in: "No suggestion available", want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SanitizePromptSuggestion(tc.in); got != tc.want {
+				t.Fatalf("SanitizePromptSuggestion(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestClaudePromptSuggestionsProtocol(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "claude-ctrl.jsonl")
+	adapter := NewClaudeAdapter(ClaudeConfig{
+		BinaryPath:        os.Args[0],
+		ExtraArgs:         []string{"-test.run=TestHelperProcess", "--"},
+		ProbeTimeout:      3 * time.Second,
+		HeartbeatInterval: time.Hour,
+		Env: map[string]string{
+			"GO_WANT_HELPER_PROCESS": "1",
+			"HELPER_MODE":            "claude-prompt-pred",
+			"HELPER_CONTROL_LOG":     logPath,
+			"CLAUDE_CONFIG_DIR":      t.TempDir(),
+		},
+	})
+	if !adapter.Capabilities().PromptSuggestions {
+		t.Fatalf("expected ClaudeAdapter.Capabilities().PromptSuggestions == true")
+	}
+
+	ctrl := NewTurnControl(context.Background())
+	sess, err := adapter.StartSession(context.Background(), SessionRequest{
+		ThreadID:          "thr_claude_ps",
+		PromptSuggestions: true,
+	}, ctrl)
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer sess.Close()
+	_ = waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
+
+	// 1. Settled turn emits sanitized EventPromptSuggestion with the turn's RunID.
+	if err := sess.SendTurn(context.Background(), TurnInput{RunID: "run_ps_1", Text: "ok_turn"}); err != nil {
+		t.Fatalf("SendTurn ok_turn: %v", err)
+	}
+	_ = waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+	sugEv := waitEvent(t, sess.Events(), EventPromptSuggestion, 3*time.Second)
+	if sugEv.PromptSuggestion == nil || sugEv.PromptSuggestion.Text != "Run the unit tests" || sugEv.PromptSuggestion.RunID != "run_ps_1" {
+		t.Fatalf("unexpected Claude prompt suggestion event: %+v", sugEv.PromptSuggestion)
+	}
+
+	// 2. Live pause sends set_prompt_suggestions_paused(paused=true) and suppresses incoming suggestions.
+	psCtrl, ok := sess.(PromptSuggestionController)
+	if !ok {
+		t.Fatalf("expected claudeSession to implement PromptSuggestionController")
+	}
+	psCtrl.SetPromptSuggestionsEnabled(false)
+	if err := sess.SendTurn(context.Background(), TurnInput{RunID: "run_ps_2", Text: "paused_turn"}); err != nil {
+		t.Fatalf("SendTurn paused_turn: %v", err)
+	}
+	_ = waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+	select {
+	case ev := <-sess.Events():
+		if ev.Kind == EventPromptSuggestion {
+			t.Fatalf("expected no EventPromptSuggestion while paused, got %+v", ev.PromptSuggestion)
+		}
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// 3. Re-enable sends set_prompt_suggestions_paused(paused=false); errored turns still drop suggestions.
+	psCtrl.SetPromptSuggestionsEnabled(true)
+	if err := sess.SendTurn(context.Background(), TurnInput{RunID: "run_ps_3", Text: "error_turn"}); err != nil {
+		t.Fatalf("SendTurn error_turn: %v", err)
+	}
+	errDone := waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+	if errDone.TurnCompleted.Outcome != "error" {
+		t.Fatalf("expected error outcome, got %+v", errDone.TurnCompleted)
+	}
+	select {
+	case ev := <-sess.Events():
+		if ev.Kind == EventPromptSuggestion {
+			t.Fatalf("expected no EventPromptSuggestion after errored turn, got %+v", ev.PromptSuggestion)
+		}
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// Verify control_request wire frames written to Claude stdin.
+	rawLog, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read control log: %v", err)
+	}
+	logStr := string(rawLog)
+	if !strings.Contains(logStr, `"subtype":"initialize"`) || !strings.Contains(logStr, `"promptSuggestions":true`) {
+		t.Fatalf("expected initialize control_request with promptSuggestions:true, got:\n%s", logStr)
+	}
+	if !strings.Contains(logStr, `"subtype":"set_prompt_suggestions_paused"`) || !strings.Contains(logStr, `"paused":true`) || !strings.Contains(logStr, `"paused":false`) {
+		t.Fatalf("expected set_prompt_suggestions_paused true & false control_requests, got:\n%s", logStr)
+	}
+}
+
+func TestCodexPromptSuggestionsThreadSample(t *testing.T) {
+	makeAdapter := func(t *testing.T, logPath, sampleMode string) *CodexAdapter {
+		t.Helper()
+		return NewCodexAdapter(CodexConfig{
+			BinaryPath:        os.Args[0],
+			ExtraArgs:         []string{"-test.run=TestHelperProcess", "--"},
+			ProbeTimeout:      3 * time.Second,
+			HeartbeatInterval: time.Hour,
+			Env: map[string]string{
+				"GO_WANT_HELPER_PROCESS": "1",
+				"HELPER_MODE":            "codex-prompt-pred",
+				"HELPER_SAMPLE_LOG":      logPath,
+				"HELPER_SAMPLE_MODE":     sampleMode,
+				"CODEX_HOME":             t.TempDir(),
+			},
+		})
+	}
+
+	t.Run("standard thread", func(t *testing.T) {
+		logPath := filepath.Join(t.TempDir(), "codex-sample.jsonl")
+		adapter := makeAdapter(t, logPath, "")
+		if !adapter.Capabilities().PromptSuggestions {
+			t.Fatalf("expected CodexAdapter.Capabilities().PromptSuggestions == true")
+		}
+		sess, err := adapter.StartSession(context.Background(), SessionRequest{
+			ThreadID:          "thr_codex_ps",
+			PromptSuggestions: true,
+			IsCaptain:         false,
+		}, NewTurnControl(context.Background()))
+		if err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		defer sess.Close()
+		_ = waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
+
+		if err := sess.SendTurn(context.Background(), TurnInput{RunID: "run_cx_1", Text: "implement feature"}); err != nil {
+			t.Fatalf("SendTurn: %v", err)
+		}
+		_ = waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+		sugEv := waitEvent(t, sess.Events(), EventPromptSuggestion, 3*time.Second)
+		if sugEv.PromptSuggestion == nil || sugEv.PromptSuggestion.Text != "Open a draft PR" || sugEv.PromptSuggestion.RunID != "run_cx_1" {
+			t.Fatalf("unexpected Codex prompt suggestion: %+v", sugEv.PromptSuggestion)
+		}
+
+		raw, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("read sample log: %v", err)
+		}
+		var frame struct {
+			Method string         `json:"method"`
+			Params map[string]any `json:"params"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(string(raw))), &frame); err != nil {
+			t.Fatalf("unmarshal sample frame: %v", err)
+		}
+		if frame.Method != "thread/sample" ||
+			frame.Params["threadId"] != "codex_thr_ps" ||
+			frame.Params["expectedTurnId"] != "codex_turn_1" ||
+			frame.Params["effort"] != "low" ||
+			frame.Params["prompt"] != PromptSuggestionUserPrompt {
+			t.Fatalf("unexpected thread/sample params: %+v", frame)
+		}
+	})
+
+	t.Run("captain uses captain prompt", func(t *testing.T) {
+		logPath := filepath.Join(t.TempDir(), "codex-captain-sample.jsonl")
+		adapter := makeAdapter(t, logPath, "")
+		sess, err := adapter.StartSession(context.Background(), SessionRequest{
+			ThreadID:          "cap_codex_ps",
+			PromptSuggestions: true,
+			IsCaptain:         true,
+		}, NewTurnControl(context.Background()))
+		if err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		defer sess.Close()
+		_ = waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
+
+		if err := sess.SendTurn(context.Background(), TurnInput{RunID: "run_cap_1", Text: "status"}); err != nil {
+			t.Fatalf("SendTurn: %v", err)
+		}
+		_ = waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+		_ = waitEvent(t, sess.Events(), EventPromptSuggestion, 3*time.Second)
+
+		raw, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("read sample log: %v", err)
+		}
+		var frame struct {
+			Params map[string]any `json:"params"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(string(raw))), &frame); err != nil {
+			t.Fatalf("unmarshal sample frame: %v", err)
+		}
+		if frame.Params["prompt"] != PromptSuggestionCaptainPrompt {
+			t.Fatalf("expected PromptSuggestionCaptainPrompt, got %q", frame.Params["prompt"])
+		}
+	})
+
+	t.Run("cancel in-flight sample on next turn", func(t *testing.T) {
+		logPath := filepath.Join(t.TempDir(), "codex-slow-sample.jsonl")
+		adapter := makeAdapter(t, logPath, "slow")
+		sess, err := adapter.StartSession(context.Background(), SessionRequest{
+			ThreadID:          "thr_codex_cancel",
+			PromptSuggestions: true,
+		}, NewTurnControl(context.Background()))
+		if err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		defer sess.Close()
+		_ = waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
+
+		if err := sess.SendTurn(context.Background(), TurnInput{RunID: "run_1", Text: "turn 1"}); err != nil {
+			t.Fatalf("SendTurn 1: %v", err)
+		}
+		_ = waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+
+		// Immediately disable and start turn 2 while turn 1's slow sample is in flight.
+		sess.(PromptSuggestionController).SetPromptSuggestionsEnabled(false)
+		if err := sess.SendTurn(context.Background(), TurnInput{RunID: "run_2", Text: "turn 2"}); err != nil {
+			t.Fatalf("SendTurn 2: %v", err)
+		}
+		_ = waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+
+		deadline := time.After(450 * time.Millisecond)
+		for {
+			select {
+			case ev := <-sess.Events():
+				if ev.Kind == EventPromptSuggestion {
+					t.Fatalf("expected stale sample to be canceled, got %+v", ev.PromptSuggestion)
+				}
+			case <-deadline:
+				return
+			}
+		}
+	})
+
+	t.Run("unsupported thread/sample fails silently", func(t *testing.T) {
+		logPath := filepath.Join(t.TempDir(), "codex-unsupported.jsonl")
+		adapter := makeAdapter(t, logPath, "unsupported")
+		sess, err := adapter.StartSession(context.Background(), SessionRequest{
+			ThreadID:          "thr_codex_old",
+			PromptSuggestions: true,
+		}, NewTurnControl(context.Background()))
+		if err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		defer sess.Close()
+		_ = waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
+
+		if err := sess.SendTurn(context.Background(), TurnInput{RunID: "run_old_1", Text: "hello"}); err != nil {
+			t.Fatalf("SendTurn: %v", err)
+		}
+		_ = waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+
+		select {
+		case ev := <-sess.Events():
+			if ev.Kind == EventError || ev.Kind == EventPromptSuggestion {
+				t.Fatalf("expected silent drop on unsupported thread/sample, got %+v", ev)
+			}
+		case <-time.After(150 * time.Millisecond):
+		}
+	})
 }

@@ -374,6 +374,14 @@ func (c *Client) ThreadNotify(ctx context.Context, p protocol.ThreadNotifyParams
 	return &out, nil
 }
 
+func (c *Client) ThreadPromptSuggestion(ctx context.Context, threadID string) (*protocol.ThreadPromptSuggestionResult, error) {
+	var out protocol.ThreadPromptSuggestionResult
+	if err := c.Call(ctx, protocol.MethodThreadPromptSuggestion, protocol.IDParams{ID: threadID}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // --- 5. message.* ---
 
 func (c *Client) MessageList(ctx context.Context, p protocol.MessageListParams) (*protocol.MessageListResult, error) {

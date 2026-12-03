@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -168,6 +169,14 @@ type Engine struct {
 	// Optional override for mid-thread provider-switch context handoff synthesis.
 	handoffCfgMu sync.RWMutex
 	handoffCfg   HandoffConfig
+
+	// Ephemeral in-memory prompt prediction state (never persisted to SQLite).
+	promptSuggestionsEnabled atomic.Bool
+	promptSugFallbackSeq     atomic.Uint64
+	promptSugMu              sync.Mutex
+	promptSugOrder           *list.List
+	promptSugByThread        map[string]*list.Element
+	promptSugFallbacks       map[string]*promptSugFallback
 }
 
 // activeSession tracks a live provider subprocess session attached to one thread.
@@ -245,9 +254,11 @@ func NewEngine(cfg Config) (*Engine, error) {
 	}
 
 	idleCompact := true
+	promptSuggestions := true
 	if prefs, err := cfg.Store.GetPreferences(context.Background()); err == nil {
 		cfg.KeepAwake.SetEnabled(prefs.KeepAwake)
 		idleCompact = prefs.CompactBeforeExpireEnabled()
+		promptSuggestions = prefs.PromptSuggestionsEnabled()
 	}
 
 	var vault *secrets.Vault
@@ -281,8 +292,12 @@ func NewEngine(cfg Config) (*Engine, error) {
 		compactDone:        make(chan string, 64),
 		activeCompactions:  make(map[string]*activeIdleCompaction),
 		silentCompactedRun: make(map[string]string),
+		promptSugOrder:     list.New(),
+		promptSugByThread:  make(map[string]*list.Element),
+		promptSugFallbacks: make(map[string]*promptSugFallback),
 	}
 	eng.idleCompactEnabled.Store(idleCompact)
+	eng.promptSuggestionsEnabled.Store(promptSuggestions)
 	return eng, nil
 }
 
@@ -509,7 +524,8 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 		reactor.Stop()
 	}
 
-	// Cancel background effect workers.
+	// Cancel background effect workers and any in-flight fallback prompt predictors.
+	e.cancelAllPromptSuggestionFallbacks()
 	e.lanesMu.Lock()
 	cancel := e.workersCan
 	e.lanesMu.Unlock()
@@ -722,6 +738,7 @@ func (e *Engine) SendMessage(ctx context.Context, commandID string, p protocol.M
 
 	// Preempt any in-flight silent idle compaction before handling a user message.
 	e.preemptIdleCompaction(p.ThreadID)
+	e.ClearPromptSuggestion(p.ThreadID)
 	e.NotifyThreadChanged(p.ThreadID)
 
 	// Fast-path idempotence check.
@@ -1163,6 +1180,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 
 	// Preempt any in-flight silent idle compaction before handling a user message.
 	e.preemptIdleCompaction(p.ThreadID)
+	e.ClearPromptSuggestion(p.ThreadID)
 	e.NotifyThreadChanged(p.ThreadID)
 
 	if _, err := e.store.GetThread(ctx, p.ThreadID); err != nil {
@@ -1268,6 +1286,7 @@ func (e *Engine) CreateRuntimeRequest(ctx context.Context, p protocol.RequestCre
 	if err != nil {
 		return protocol.RuntimeRequest{}, err
 	}
+	e.ClearPromptSuggestion(threadID)
 
 	e.EmitHint(ctx, protocol.TableRuntimeRequests, protocol.HintInsert, created.ID, protocol.HintScopes{
 		ProjectID: thread.ProjectID,
@@ -1558,6 +1577,7 @@ func (e *Engine) CompactThread(ctx context.Context, commandID string, p protocol
 
 	// Preempt any in-flight silent idle compaction before handling a user message.
 	e.preemptIdleCompaction(p.ThreadID)
+	e.ClearPromptSuggestion(p.ThreadID)
 	e.NotifyThreadChanged(p.ThreadID)
 
 	thread, err := e.store.GetThread(ctx, p.ThreadID)
@@ -1788,6 +1808,7 @@ func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protoco
 
 	// Preempt any in-flight silent idle compaction before handling a user message.
 	e.preemptIdleCompaction(p.ThreadID)
+	e.ClearPromptSuggestion(p.ThreadID)
 	e.NotifyThreadChanged(p.ThreadID)
 
 	thread, err := e.store.GetThread(ctx, p.ThreadID)
@@ -2184,6 +2205,7 @@ func (e *Engine) dispatchTurnToSession(
 	as.mu.Unlock()
 
 	e.syncKeepAwake()
+	e.ClearPromptSuggestion(thread.ID)
 	_ = e.store.UpdateRunStatus(ctx, p.RunID, protocol.RunStatusRunning, provSessionID, "", nil, nil)
 
 	var turnAtts []provider.TurnAttachment
@@ -2208,6 +2230,7 @@ func (e *Engine) dispatchTurnToSession(
 	}
 
 	if err := sess.SendTurn(ctx, provider.TurnInput{
+		RunID:       p.RunID,
 		TurnID:      turnID,
 		MessageID:   assistantMsgID,
 		Text:        turnText,
@@ -2605,6 +2628,8 @@ func (e *Engine) ensureSession(
 		MCPConfigPath:     mcpPath,
 		CodexMCPArgs:      codexMCPArgs,
 		Env:               envVars,
+		PromptSuggestions: e.promptSuggestionsEnabled.Load() && isPromptSuggestionEligible(thread),
+		IsCaptain:         thread.Kind == protocol.ThreadKindCaptain,
 	}
 
 	sess, err := adapter.StartSession(ctx, req, ctrl)
@@ -2745,6 +2770,11 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 		cp := *ev.TurnCompleted
 		cp.Error = secrets.Redact(cp.Error, vals)
 		ev.TurnCompleted = &cp
+	}
+	if ev.PromptSuggestion != nil {
+		cp := *ev.PromptSuggestion
+		cp.Text = secrets.Redact(cp.Text, vals)
+		ev.PromptSuggestion = &cp
 	}
 	return ev
 }
@@ -3111,6 +3141,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if err == nil {
 			req = created
 		}
+		e.ClearPromptSuggestion(as.threadID)
 		_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, protocol.ThreadStatusWaiting, runID, true)
 
 		e.EmitHint(ctx, protocol.TableRuntimeRequests, protocol.HintInsert, req.ID, protocol.HintScopes{
@@ -3170,6 +3201,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			return
 		}
 		e.settleTurnTerminal(ctx, as, ev.TurnCompleted.Outcome, ev.TurnCompleted.Error, ev.TurnCompleted.Usage)
+
+	case provider.EventPromptSuggestion:
+		e.handleProviderPromptSuggestion(ctx, as, ev)
 
 	case provider.EventHeartbeat:
 		// Liveness signal only — never triggers a stall timeout.
@@ -3527,7 +3561,8 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 	// Re-evaluate automatic idle compaction window after turn completion.
 	e.NotifyThreadChanged(as.threadID)
 
-	// 8. Auto-drain next queued message when the turn settled cleanly.
+	// 8. Auto-drain next queued message when the turn settled cleanly, or launch
+	// fallback prompt prediction for non-native providers (e.g. Antigravity ACP).
 	if runStatus == protocol.RunStatusCompleted && !e.closed.Load() {
 		if next, err := e.store.DequeueNextMessage(ctx, as.threadID); err == nil && next != nil {
 			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
@@ -3550,6 +3585,10 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 					Delivery:      "auto",
 				})
 			}(as.threadID, next.Text, next.Mode, attIDs)
+		} else if !needsAttention && e.promptSuggestionsEnabled.Load() && isPromptSuggestionEligible(thread) {
+			if adapter, aerr := e.registry.Get(as.providerID); aerr == nil && adapter != nil && !adapter.Capabilities().PromptSuggestions {
+				e.predictPromptSuggestionFallback(thread, runID, as.providerID, as.modelID, as.cwd)
+			}
 		}
 	}
 }

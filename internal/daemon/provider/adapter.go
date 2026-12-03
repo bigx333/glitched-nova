@@ -14,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"glitched-nova/internal/protocol"
 
@@ -71,6 +72,22 @@ type Session interface {
 	ProviderSessionID() string
 }
 
+// PromptSuggestionController is an optional interface implemented by live
+// provider sessions that support runtime toggling of prompt prediction.
+type PromptSuggestionController interface {
+	SetPromptSuggestionsEnabled(enabled bool)
+}
+
+const (
+	// PromptSuggestionUserPrompt instructs a provider to predict the next user
+	// message for a standard thread.
+	PromptSuggestionUserPrompt = "Predict the next message the user will send in this conversation. Reply with only that message, written as the user would type it, in under 20 words. Do not use tools. If there is no clear next step, reply with nothing."
+
+	// PromptSuggestionCaptainPrompt instructs a provider to predict the next
+	// human operator message for a Captain thread without imitating crew reports.
+	PromptSuggestionCaptainPrompt = "Predict the next message the human operator will send to this Captain. Reply with only that short operator message, in under 20 words. Never imitate a crew report or system notification. Do not use tools. If there is no clear next step, reply with nothing."
+)
+
 // SessionRequest carries launch configuration for StartSession.
 type SessionRequest struct {
 	ThreadID          string                   `json:"threadId,omitempty"`
@@ -87,6 +104,8 @@ type SessionRequest struct {
 	Env               map[string]string        `json:"env,omitempty"`
 	ExtraArgs         []string                 `json:"extraArgs,omitempty"`
 	ResumeOnly        bool                     `json:"resumeOnly,omitempty"`
+	PromptSuggestions bool                     `json:"promptSuggestions,omitempty"`
+	IsCaptain         bool                     `json:"isCaptain,omitempty"`
 	CacheExpires      time.Time                `json:"cacheExpires,omitempty"`
 	HeartbeatInterval time.Duration            `json:"-"`
 }
@@ -102,6 +121,7 @@ type TurnAttachment struct {
 
 // TurnInput describes a user turn submitted to a running Session.
 type TurnInput struct {
+	RunID       string                   `json:"runId,omitempty"`
 	TurnID      string                   `json:"turnId,omitempty"`
 	MessageID   string                   `json:"messageId,omitempty"`
 	Text        string                   `json:"text"`
@@ -127,6 +147,7 @@ const (
 	EventUsageUpdate        AgentEventKind = "usage_update"
 	EventError              AgentEventKind = "error"
 	EventHeartbeat          AgentEventKind = "heartbeat"
+	EventPromptSuggestion   AgentEventKind = "prompt_suggestion"
 )
 
 // AgentEvent is the normalized event union emitted by all provider sessions.
@@ -149,6 +170,7 @@ type AgentEvent struct {
 	UsageUpdate        *UsageUpdateEvent        `json:"usageUpdate,omitempty"`
 	Error              *ErrorEvent              `json:"error,omitempty"`
 	Heartbeat          *HeartbeatEvent          `json:"heartbeat,omitempty"`
+	PromptSuggestion   *PromptSuggestionEvent   `json:"promptSuggestion,omitempty"`
 }
 
 // SessionStartedEvent reports that a provider subprocess initialized a session.
@@ -256,6 +278,104 @@ type HeartbeatEvent struct {
 	Alive        bool   `json:"alive"`
 	ActiveTurnID string `json:"activeTurnId,omitempty"`
 	UptimeMs     int64  `json:"uptimeMs"`
+}
+
+// PromptSuggestionEvent carries an ephemeral predicted next user prompt
+// emitted by a provider after a turn settles cleanly.
+type PromptSuggestionEvent struct {
+	RunID string `json:"runId,omitempty"`
+	Text  string `json:"text"`
+}
+
+const maxPromptSuggestionRunes = 180
+
+var promptSuggestionAccidentalPrefixes = []string{
+	"suggested prompt:",
+	"next prompt:",
+	"user:",
+}
+
+var promptSuggestionBlockedPrefixes = []string{
+	"delegated task",
+	"[agent report",
+	"[crew notification",
+	"[captain",
+	"captainreactor",
+	"none",
+	"n/a",
+	"no suggestion",
+}
+
+// SanitizePromptSuggestion normalizes and validates a raw predicted prompt.
+// Returns "" when the input is empty, overly long, or looks like an internal
+// system/captain notification or a model refusal.
+func SanitizePromptSuggestion(raw string) string {
+	s := strings.Join(strings.Fields(raw), " ")
+	if s == "" {
+		return ""
+	}
+
+	for {
+		before := s
+		s = strings.TrimSpace(s)
+
+		for _, pair := range [][2]string{
+			{"```", "```"},
+			{"`", "`"},
+			{"\"", "\""},
+			{"'", "'"},
+			{"\u201c", "\u201d"}, // “...”
+			{"\u2018", "\u2019"}, // ‘...’
+		} {
+			if stripped, ok := stripWrappedPair(s, pair[0], pair[1]); ok {
+				s = stripped
+			}
+		}
+
+		for _, bullet := range []string{"- ", "* "} {
+			if strings.HasPrefix(s, bullet) {
+				s = strings.TrimSpace(s[len(bullet):])
+			}
+		}
+
+		lower := strings.ToLower(s)
+		for _, pref := range promptSuggestionAccidentalPrefixes {
+			if strings.HasPrefix(lower, pref) {
+				s = strings.TrimSpace(s[len(pref):])
+				lower = strings.ToLower(s)
+			}
+		}
+
+		s = strings.Join(strings.Fields(s), " ")
+		if s == before || s == "" {
+			break
+		}
+	}
+
+	if s == "" || utf8.RuneCountInString(s) > maxPromptSuggestionRunes {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	for _, blocked := range promptSuggestionBlockedPrefixes {
+		if strings.HasPrefix(lower, blocked) {
+			return ""
+		}
+	}
+	return s
+}
+
+func stripWrappedPair(s, open, close string) (string, bool) {
+	if len(s) < len(open)+len(close) {
+		return s, false
+	}
+	if !strings.HasPrefix(s, open) || !strings.HasSuffix(s, close) {
+		return s, false
+	}
+	inner := s[len(open) : len(s)-len(close)]
+	if strings.Contains(inner, close) {
+		return s, false
+	}
+	return strings.TrimSpace(inner), true
 }
 
 // RoutedSteer tracks a steer message submitted to a live runtime until the

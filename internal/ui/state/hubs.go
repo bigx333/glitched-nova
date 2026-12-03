@@ -127,6 +127,8 @@ func (s *AppState) ResetForHubSwitch() {
 	s.ActiveTurnItems = make(map[string][]protocol.TurnItem)
 	s.ActiveRequests = make(map[string][]protocol.RuntimeRequest)
 	s.QueuedMessages = make(map[string][]protocol.QueuedMessage)
+	s.PromptSuggestions = make(map[string]protocol.PromptSuggestionDelta)
+	s.DismissedPromptSuggestions = make(map[string]string)
 	s.CommandOutputs = make(map[string]string)
 	s.Folders = nil
 	s.Tags = nil

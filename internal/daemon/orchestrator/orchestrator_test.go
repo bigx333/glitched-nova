@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -629,7 +630,7 @@ type resumeTestAdapter struct {
 
 func (a *resumeTestAdapter) DriverID() string { return provider.MockDriverID }
 func (a *resumeTestAdapter) Capabilities() protocol.ProviderCapabilities {
-	return protocol.ProviderCapabilities{Streaming: true, ResumeSession: true, StopTurnInPlace: true}
+	return protocol.ProviderCapabilities{Streaming: true, ResumeSession: true, StopTurnInPlace: true, PromptSuggestions: true}
 }
 func (a *resumeTestAdapter) Probe(context.Context) (protocol.ProviderInfo, error) {
 	return protocol.ProviderInfo{ID: provider.MockDriverID, Available: true, Authenticated: true, Capabilities: a.Capabilities()}, nil
@@ -1680,5 +1681,389 @@ func TestEngine_PersistentClarifySurvivesRestart(t *testing.T) {
 	if !gotThread.NeedsAttention || gotThread.Status != protocol.ThreadStatusWaiting {
 		t.Fatalf("expected thread to retain NeedsAttention=true and Status=waiting after restart, got NeedsAttention=%v Status=%s",
 			gotThread.NeedsAttention, gotThread.Status)
+	}
+}
+
+func TestEngine_PromptSuggestionsLRUAndLifecycle(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	mock := provider.NewMockAdapter(
+		provider.MockTurnScript{
+			TextChunks:       []string{"Implemented auth handler."},
+			PromptSuggestion: "Run go test ./internal/auth/...",
+		},
+		provider.MockTurnScript{
+			TextChunks:       []string{"Tests pass."},
+			PromptSuggestion: "Commit the changes",
+		},
+	)
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           provider.NewRegistry(mock),
+		EffectPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	eng.StartEffectWorkers(ctx)
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	// 1. Thread eligibility rules.
+	if !isPromptSuggestionEligible(protocol.Thread{Kind: protocol.ThreadKindThread}) {
+		t.Fatal("expected ThreadKindThread eligible")
+	}
+	if !isPromptSuggestionEligible(protocol.Thread{Kind: protocol.ThreadKindCaptain}) {
+		t.Fatal("expected ThreadKindCaptain eligible")
+	}
+	if !isPromptSuggestionEligible(protocol.Thread{Kind: protocol.ThreadKindSideThread}) {
+		t.Fatal("expected ThreadKindSideThread eligible")
+	}
+	if !isPromptSuggestionEligible(protocol.Thread{}) {
+		t.Fatal("expected empty ThreadKind eligible")
+	}
+	if isPromptSuggestionEligible(protocol.Thread{Kind: protocol.ThreadKindSubagent}) {
+		t.Fatal("expected ThreadKindSubagent ineligible")
+	}
+	if isPromptSuggestionEligible(protocol.Thread{Kind: protocol.ThreadKindAutomation}) {
+		t.Fatal("expected ThreadKindAutomation ineligible")
+	}
+	if isPromptSuggestionEligible(protocol.Thread{Kind: protocol.ThreadKindThread, Archived: true}) {
+		t.Fatal("expected archived thread ineligible")
+	}
+
+	// 2. Bounded LRU cap of 256 (oldest entries evicted).
+	for i := 0; i < 300; i++ {
+		eng.SetPromptSuggestion(fmt.Sprintf("lru_thr_%03d", i), "run_x", fmt.Sprintf("Next step %d", i))
+	}
+	if got := eng.GetPromptSuggestion("lru_thr_000"); got != nil {
+		t.Fatalf("expected oldest LRU entry lru_thr_000 to be evicted, got %+v", got)
+	}
+	if got := eng.GetPromptSuggestion("lru_thr_043"); got != nil {
+		t.Fatalf("expected lru_thr_043 to be evicted, got %+v", got)
+	}
+	if got := eng.GetPromptSuggestion("lru_thr_044"); got == nil || got.Text != "Next step 44" {
+		t.Fatalf("expected lru_thr_044 retained at LRU boundary, got %+v", got)
+	}
+	if got := eng.GetPromptSuggestion("lru_thr_299"); got == nil || got.Text != "Next step 299" {
+		t.Fatalf("expected newest entry lru_thr_299 retained, got %+v", got)
+	}
+	// Clear LRU entries before live turn assertions.
+	eng.SetPromptSuggestionsEnabled(false)
+	eng.SetPromptSuggestionsEnabled(true)
+
+	// 3. Live turn on a standard thread emits DeltaPromptSuggestion and caches it.
+	sub := eng.Hub().Subscribe(EventFilter{
+		DeltasOnly: true,
+		Kinds:      map[protocol.DeltaKind]bool{protocol.DeltaPromptSuggestion: true},
+	})
+	defer sub.Close()
+
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:       protocol.ThreadKindThread,
+		Title:      "Auth Feature",
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-sonnet",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	res1, err := eng.SendMessage(ctx, "ps-1", protocol.MessageSendParams{
+		ThreadID: th.ID,
+		Text:     "Add auth middleware",
+	})
+	if err != nil {
+		t.Fatalf("SendMessage 1: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		sug := eng.GetPromptSuggestion(th.ID)
+		return sug != nil && sug.Text == "Run go test ./internal/auth/..."
+	}, "expected prompt suggestion after turn 1")
+
+	sug1 := eng.GetPromptSuggestion(th.ID)
+	if sug1.RunID != res1.Run.ID {
+		t.Fatalf("suggestion RunID = %q, want %q", sug1.RunID, res1.Run.ID)
+	}
+
+	// Verify DeltaPromptSuggestion arrived on EventPubSub.
+	select {
+	case ev := <-sub.Events():
+		if ev.Delta == nil || ev.Delta.Kind != protocol.DeltaPromptSuggestion || ev.Delta.PromptSuggestion == nil || ev.Delta.PromptSuggestion.Text != "Run go test ./internal/auth/..." {
+			t.Fatalf("unexpected prompt suggestion delta: %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for DeltaPromptSuggestion")
+	}
+
+	// Verify Subagent threads launch with PromptSuggestions=false and never store suggestions.
+	subTh, err := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:       protocol.ThreadKindSubagent,
+		Title:      "Subagent Worker",
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-sonnet",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread subagent: %v", err)
+	}
+	if _, err := eng.SendMessage(ctx, "ps-sub", protocol.MessageSendParams{ThreadID: subTh.ID, Text: "scan files"}); err != nil {
+		t.Fatalf("SendMessage subagent: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		cur, _ := st.GetThread(ctx, subTh.ID)
+		return cur.Status == protocol.ThreadStatusIdle
+	}, "subagent turn did not settle")
+	if got := eng.GetPromptSuggestion(subTh.ID); got != nil {
+		t.Fatalf("expected no prompt suggestion for subagent thread, got %+v", got)
+	}
+	for _, s := range mock.Sessions() {
+		if s.Request().ThreadID == subTh.ID && s.Request().PromptSuggestions {
+			t.Fatalf("expected SessionRequest.PromptSuggestions == false for subagent")
+		}
+	}
+
+	// 4. CompactThread clears cached prompt suggestion.
+	if err := eng.CompactThread(ctx, "compact-1", protocol.ThreadCompactParams{ThreadID: th.ID}); err != nil {
+		t.Fatalf("CompactThread: %v", err)
+	}
+	if got := eng.GetPromptSuggestion(th.ID); got != nil {
+		t.Fatalf("expected CompactThread to clear prompt suggestion, got %+v", got)
+	}
+
+	// 5. Disabling globally clears cached suggestions, emits empty delta, and notifies live sessions.
+	eng.SetPromptSuggestion(th.ID, res1.Run.ID, "Will be cleared on disable")
+	eng.SetPromptSuggestionsEnabled(false)
+	if got := eng.GetPromptSuggestion(th.ID); got != nil {
+		t.Fatalf("expected nil suggestion after disabling globally, got %+v", got)
+	}
+	for _, s := range mock.Sessions() {
+		if s.Request().ThreadID == th.ID && s.PromptSuggestionsEnabled() {
+			t.Fatalf("expected live session PromptSuggestionsEnabled() == false after disable")
+		}
+	}
+	// Drain until we see an empty clearing delta for th.ID.
+	sawClear := false
+	clearDeadline := time.After(2 * time.Second)
+	for !sawClear {
+		select {
+		case ev := <-sub.Events():
+			if ev.Delta != nil && ev.Delta.PromptSuggestion != nil && ev.Delta.PromptSuggestion.ThreadID == th.ID && ev.Delta.PromptSuggestion.Text == "" {
+				sawClear = true
+			}
+		case <-clearDeadline:
+			t.Fatal("timed out waiting for empty clearing DeltaPromptSuggestion")
+		}
+	}
+	eng.SetPromptSuggestionsEnabled(true)
+
+	// 6. RollbackThread clears cached prompt suggestion.
+	cp, err := st.CreateCheckpoint(ctx, protocol.Checkpoint{
+		ThreadID:  th.ID,
+		RunID:     res1.Run.ID,
+		TurnIndex: 1,
+		TreeSHA:   "abc",
+		BaseSHA:   "def",
+	})
+	if err != nil {
+		t.Fatalf("CreateCheckpoint: %v", err)
+	}
+	eng.SetPromptSuggestion(th.ID, res1.Run.ID, "After checkpoint")
+	if err := eng.RollbackThread(ctx, "rb-1", protocol.ThreadRollbackParams{ThreadID: th.ID, CheckpointID: cp.ID}); err != nil {
+		t.Fatalf("RollbackThread: %v", err)
+	}
+	if got := eng.GetPromptSuggestion(th.ID); got != nil {
+		t.Fatalf("expected RollbackThread to clear prompt suggestion, got %+v", got)
+	}
+}
+
+type nonNativeFallbackAdapter struct {
+	mu       sync.Mutex
+	models   []protocol.ModelInfo
+	requests []provider.SessionRequest
+	turns    []provider.TurnInput
+	replies  []string
+	nextIdx  int
+}
+
+func (a *nonNativeFallbackAdapter) DriverID() string { return provider.AntigravityDriverID }
+func (a *nonNativeFallbackAdapter) Capabilities() protocol.ProviderCapabilities {
+	return protocol.ProviderCapabilities{
+		Streaming:         true,
+		ResumeSession:     true,
+		PromptSuggestions: false, // Triggers orchestrator fallback predictor
+	}
+}
+func (a *nonNativeFallbackAdapter) Probe(context.Context) (protocol.ProviderInfo, error) {
+	return protocol.ProviderInfo{
+		ID:            provider.AntigravityDriverID,
+		Name:          "Antigravity",
+		Available:     true,
+		Authenticated: true,
+		Capabilities:  a.Capabilities(),
+	}, nil
+}
+func (a *nonNativeFallbackAdapter) Models(context.Context) ([]protocol.ModelInfo, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]protocol.ModelInfo, len(a.models))
+	copy(out, a.models)
+	return out, nil
+}
+func (a *nonNativeFallbackAdapter) StartSession(_ context.Context, req provider.SessionRequest, _ *provider.TurnControl) (provider.Session, error) {
+	a.mu.Lock()
+	a.requests = append(a.requests, req)
+	a.mu.Unlock()
+	s := &nonNativeFallbackSession{
+		adapter: a,
+		req:     req,
+		events:  make(chan provider.AgentEvent, 16),
+	}
+	s.events <- provider.AgentEvent{
+		Kind: provider.EventSessionStarted,
+		SessionStarted: &provider.SessionStartedEvent{
+			ProviderID:        provider.AntigravityDriverID,
+			ProviderSessionID: "acp_sess",
+		},
+	}
+	return s, nil
+}
+
+type nonNativeFallbackSession struct {
+	adapter   *nonNativeFallbackAdapter
+	req       provider.SessionRequest
+	events    chan provider.AgentEvent
+	closeOnce sync.Once
+}
+
+func (s *nonNativeFallbackSession) Events() <-chan provider.AgentEvent { return s.events }
+func (s *nonNativeFallbackSession) ProviderSessionID() string          { return "acp_sess" }
+func (s *nonNativeFallbackSession) Close() error {
+	s.closeOnce.Do(func() { close(s.events) })
+	return nil
+}
+func (s *nonNativeFallbackSession) StopTurn(context.Context) error                              { return nil }
+func (s *nonNativeFallbackSession) Steer(context.Context, string, string) error                 { return provider.ErrUnsupported }
+func (s *nonNativeFallbackSession) RespondRequest(context.Context, string, map[string]any) error { return nil }
+func (s *nonNativeFallbackSession) SendTurn(_ context.Context, input provider.TurnInput) error {
+	s.adapter.mu.Lock()
+	s.adapter.turns = append(s.adapter.turns, input)
+	reply := "ok"
+	if s.adapter.nextIdx < len(s.adapter.replies) {
+		reply = s.adapter.replies[s.adapter.nextIdx]
+	}
+	s.adapter.nextIdx++
+	s.adapter.mu.Unlock()
+
+	go func() {
+		s.events <- provider.AgentEvent{
+			Kind:      provider.EventTextDelta,
+			TextDelta: &provider.TextDeltaEvent{MessageID: input.MessageID, Delta: reply},
+		}
+		s.events <- provider.AgentEvent{
+			Kind:          provider.EventTurnCompleted,
+			TurnCompleted: &provider.TurnCompletedEvent{TurnID: input.TurnID, MessageID: input.MessageID, Outcome: "settled"},
+		}
+	}()
+	return nil
+}
+
+func TestEngine_PromptSuggestionsFallbackPredictorForNonNativeProvider(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	acpMock := &nonNativeFallbackAdapter{
+		models: []protocol.ModelInfo{
+			{ID: "gemini-2.5-pro", ProviderID: provider.AntigravityDriverID, Name: "Gemini 2.5 Pro", Enabled: true},
+			{ID: "gemini-2.5-flash", ProviderID: provider.AntigravityDriverID, Name: "Gemini 2.5 Flash", Enabled: true},
+		},
+		replies: []string{
+			"Finished refactoring the API client.", // Turn 1 main thread reply
+			`"Run the integration tests"`,          // Turn 1 fallback prediction
+			"All 3 crew workers finished.",         // Captain turn 1 reply
+			"Merge the verified branches",          // Captain fallback prediction
+		},
+	}
+
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           provider.NewRegistry(acpMock),
+		EffectPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	eng.StartEffectWorkers(ctx)
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	// 1. Standard thread triggers ephemeral zero-MCP flash fallback session.
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:       protocol.ThreadKindThread,
+		Title:      "ACP Thread",
+		ProviderID: provider.AntigravityDriverID,
+		ModelID:    "gemini-2.5-pro",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	if _, err := eng.SendMessage(ctx, "acp-1", protocol.MessageSendParams{
+		ThreadID: th.ID,
+		Text:     "Refactor API client",
+	}); err != nil {
+		t.Fatalf("SendMessage thread: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		sug := eng.GetPromptSuggestion(th.ID)
+		return sug != nil && sug.Text == "Run the integration tests"
+	}, "expected fallback prompt suggestion for ACP thread")
+
+	acpMock.mu.Lock()
+	if len(acpMock.requests) < 2 || len(acpMock.turns) < 2 {
+		acpMock.mu.Unlock()
+		t.Fatalf("expected main + ephemeral fallback session, got reqs=%d turns=%d", len(acpMock.requests), len(acpMock.turns))
+	}
+	fbReq := acpMock.requests[1]
+	fbTurn := acpMock.turns[1]
+	acpMock.mu.Unlock()
+
+	if fbReq.Model != "gemini-2.5-flash" {
+		t.Fatalf("expected fallback predictor to prefer flash model, got %q", fbReq.Model)
+	}
+	if fbReq.MCPConfigPath != "" || len(fbReq.CodexMCPArgs) != 0 || fbReq.ProviderSessionID != "" || fbReq.PermissionMode != protocol.PermissionPlan {
+		t.Fatalf("expected ephemeral zero-MCP no-resume plan session, got %+v", fbReq)
+	}
+	if !strings.Contains(fbTurn.Text, provider.PromptSuggestionUserPrompt) || !strings.Contains(fbTurn.Text, "Refactor API client") {
+		t.Fatalf("expected user fallback prompt + history, got %q", fbTurn.Text)
+	}
+
+	// 2. Captain thread triggers fallback predictor with PromptSuggestionCaptainPrompt.
+	capTh, err := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:       protocol.ThreadKindCaptain,
+		Title:      "ACP Captain",
+		ProviderID: provider.AntigravityDriverID,
+		ModelID:    "gemini-2.5-pro",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread captain: %v", err)
+	}
+	if _, err := eng.SendMessage(ctx, "acp-cap-1", protocol.MessageSendParams{
+		ThreadID: capTh.ID,
+		Text:     "Check crew progress",
+	}); err != nil {
+		t.Fatalf("SendMessage captain: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		sug := eng.GetPromptSuggestion(capTh.ID)
+		return sug != nil && sug.Text == "Merge the verified branches"
+	}, "expected fallback prompt suggestion for ACP Captain")
+
+	acpMock.mu.Lock()
+	capFBTurn := acpMock.turns[len(acpMock.turns)-1]
+	capFBReq := acpMock.requests[len(acpMock.requests)-1]
+	acpMock.mu.Unlock()
+
+	if !capFBReq.IsCaptain {
+		t.Fatalf("expected IsCaptain=true on Captain fallback session")
+	}
+	if !strings.Contains(capFBTurn.Text, provider.PromptSuggestionCaptainPrompt) {
+		t.Fatalf("expected PromptSuggestionCaptainPrompt in Captain fallback turn, got %q", capFBTurn.Text)
 	}
 }

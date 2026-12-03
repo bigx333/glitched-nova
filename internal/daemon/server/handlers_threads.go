@@ -1531,6 +1531,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		s.untrackNewbornCaptain(p.ID)
 		th, _ := s.store.GetThread(ctx, p.ID)
 		_ = s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: p.ID, Teardown: true})
+		s.engine.ClearPromptSuggestion(p.ID)
 		s.engine.CleanupThreadMCPConfig(p.ID)
 		s.engine.DeleteThreadSecrets(p.ID)
 		if err := s.store.DeleteThread(ctx, p.ID); err != nil {
@@ -1562,6 +1563,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		th, err := s.store.SetThreadArchived(ctx, p.ID, p.Value)
 		if err != nil {
 			return nil, err
+		}
+		if p.Value {
+			s.engine.ClearPromptSuggestion(th.ID)
 		}
 		s.engine.NotifyThreadChanged(th.ID)
 		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, th.ID, protocol.HintScopes{ProjectID: th.ProjectID, ThreadID: th.ID})
@@ -1849,6 +1853,25 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		return protocol.ThreadNotifyResult{
 			Item:   res.Item,
 			Result: res.Result,
+		}, nil
+
+	case protocol.MethodThreadPromptSuggestion:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(p.ID) == "" {
+			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "id is required", false)
+		}
+		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
+			var remote protocol.ThreadPromptSuggestionResult
+			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadPromptSuggestion, p, &remote); err != nil {
+				return nil, err
+			}
+			return remote, nil
+		}
+		return protocol.ThreadPromptSuggestionResult{
+			Suggestion: s.engine.GetPromptSuggestion(p.ID),
 		}, nil
 	}
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)

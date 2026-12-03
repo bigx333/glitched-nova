@@ -78,7 +78,8 @@ func (a *CodexAdapter) Capabilities() protocol.ProviderCapabilities {
 			string(protocol.EffortXHigh),
 			string(protocol.EffortMax),
 		},
-		NativePlanMode: false,
+		NativePlanMode:    false,
+		PromptSuggestions: true,
 	}
 }
 
@@ -882,6 +883,7 @@ func (a *CodexAdapter) StartSession(ctx context.Context, req SessionRequest, ctr
 		streamedTextItems: make(map[string]bool),
 		cmdOffsets:        make(map[string]int64),
 	}
+	s.promptSuggestionsEnabled.Store(req.PromptSuggestions)
 
 	ctrl.SetStopHook(s.StopTurn)
 
@@ -961,11 +963,16 @@ type codexSession struct {
 	rpcMu      sync.Mutex
 	pendingRPC map[int64]chan codexRPCResponse
 
+	promptSuggestionsEnabled atomic.Bool
+
 	stateMu           sync.Mutex
 	providerSessionID string
+	activeRunID       string
 	activeTurnID      string
 	activeMessageID   string
 	turnStartedEmit   string
+	turnSeq           uint64
+	sampleCancel      context.CancelFunc
 	closed            bool
 	serverRequests    map[string]*codexPendingRequest
 	openItems         map[string]*codexOpenItem
@@ -989,6 +996,25 @@ func (s *codexSession) ProviderSessionID() string {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	return s.providerSessionID
+}
+
+// SetPromptSuggestionsEnabled toggles Codex prompt prediction at runtime and
+// cancels any in-flight thread/sample call when disabled.
+func (s *codexSession) SetPromptSuggestionsEnabled(enabled bool) {
+	s.promptSuggestionsEnabled.Store(enabled)
+	if !enabled {
+		s.cancelInFlightSample()
+	}
+}
+
+func (s *codexSession) cancelInFlightSample() {
+	s.stateMu.Lock()
+	cancel := s.sampleCancel
+	s.sampleCancel = nil
+	s.stateMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 func (s *codexSession) emit(ev AgentEvent) {
@@ -1296,6 +1322,8 @@ func (s *codexSession) SendTurn(ctx context.Context, input TurnInput) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	s.cancelInFlightSample()
+
 	turnID := input.TurnID
 	if turnID == "" {
 		turnID = "turn_" + uuid.NewString()
@@ -1310,7 +1338,13 @@ func (s *codexSession) SendTurn(ctx context.Context, input TurnInput) error {
 		s.stateMu.Unlock()
 		return ErrSessionClosed
 	}
+	runID := strings.TrimSpace(input.RunID)
+	if runID == "" {
+		runID = s.req.RunID
+	}
 	threadID := s.providerSessionID
+	s.turnSeq++
+	s.activeRunID = runID
 	s.activeTurnID = turnID
 	s.activeMessageID = msgID
 	s.turnStartedEmit = ""
@@ -1635,7 +1669,13 @@ func (s *codexSession) closeInternal(killGroup bool) error {
 	s.stateMu.Lock()
 	alreadyClosed := s.closed
 	s.closed = true
+	sampleCancel := s.sampleCancel
+	s.sampleCancel = nil
 	s.stateMu.Unlock()
+
+	if sampleCancel != nil {
+		sampleCancel()
+	}
 
 	if !alreadyClosed {
 		s.writeMu.Lock()
@@ -2507,6 +2547,10 @@ func (s *codexSession) handleTurnCompleted(params json.RawMessage, rawLine []byt
 		turnID = s.activeTurnID
 	}
 	msgID := s.activeMessageID
+	nativeThreadID := s.providerSessionID
+	runID := s.activeRunID
+	turnSeq := s.turnSeq
+	s.activeRunID = ""
 	s.activeTurnID = ""
 	openItems := s.openItems
 	s.openItems = make(map[string]*codexOpenItem)
@@ -2564,6 +2608,81 @@ func (s *codexSession) handleTurnCompleted(params json.RawMessage, rawLine []byt
 		},
 	})
 	s.ctrl.EndTurn()
+
+	if outcome == "settled" && s.promptSuggestionsEnabled.Load() && nativeThreadID != "" && turnID != "" {
+		s.launchPromptSuggestionSample(nativeThreadID, turnID, runID, turnSeq)
+	}
+}
+
+func (s *codexSession) launchPromptSuggestionSample(nativeThreadID, turnID, runID string, expectedSeq uint64) {
+	sampleCtx, cancel := context.WithTimeout(s.ctrl.Context(), 8*time.Second)
+
+	s.stateMu.Lock()
+	if s.closed || s.activeTurnID != "" || s.turnSeq != expectedSeq {
+		s.stateMu.Unlock()
+		cancel()
+		return
+	}
+	prevCancel := s.sampleCancel
+	s.sampleCancel = cancel
+	s.stateMu.Unlock()
+
+	if prevCancel != nil {
+		prevCancel()
+	}
+
+	prompt := PromptSuggestionUserPrompt
+	if s.req.IsCaptain {
+		prompt = PromptSuggestionCaptainPrompt
+	}
+
+	go func() {
+		defer cancel()
+		defer func() {
+			s.stateMu.Lock()
+			if s.turnSeq == expectedSeq {
+				s.sampleCancel = nil
+			}
+			s.stateMu.Unlock()
+		}()
+
+		res, err := s.call(sampleCtx, "thread/sample", map[string]any{
+			"threadId":       nativeThreadID,
+			"expectedTurnId": turnID,
+			"prompt":         prompt,
+			"effort":         "low",
+		})
+		if err != nil {
+			return
+		}
+		var out struct {
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(res, &out); err != nil {
+			return
+		}
+		cleaned := SanitizePromptSuggestion(out.Text)
+		if cleaned == "" {
+			return
+		}
+		if !s.promptSuggestionsEnabled.Load() || sampleCtx.Err() != nil {
+			return
+		}
+		s.stateMu.Lock()
+		stale := s.closed || s.activeTurnID != "" || s.turnSeq != expectedSeq
+		s.stateMu.Unlock()
+		if stale {
+			return
+		}
+		s.emit(AgentEvent{
+			Kind:  EventPromptSuggestion,
+			RunID: runID,
+			PromptSuggestion: &PromptSuggestionEvent{
+				RunID: runID,
+				Text:  cleaned,
+			},
+		})
+	}()
 }
 
 func describeCodexItem(it codexItemPayload) (protocol.TurnItemKind, string, string, string, []string) {

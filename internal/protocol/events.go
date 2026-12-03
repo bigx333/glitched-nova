@@ -111,6 +111,7 @@ const (
 	DeltaNotification        DeltaKind = "notification"
 	EventCLIUpdatesAvailable DeltaKind = "cli.updates"
 	DeltaSetupProgress       DeltaKind = "setup_progress"
+	DeltaPromptSuggestion    DeltaKind = "prompt_suggestion"
 )
 
 // DeltaEvent carries a live streaming update over a subscription stream.
@@ -141,8 +142,9 @@ type DeltaEvent struct {
 	FSChange       *FSChangeDelta       `json:"fsChange,omitempty"`
 	AutomationRun  *AutomationRunDelta         `json:"automationRun,omitempty"`
 	Notification   *NotificationDelta          `json:"notification,omitempty"`
-	CLIUpdates     *ProviderCheckUpdatesResult `json:"cliUpdates,omitempty"`
-	SetupProgress  *SetupProgressDelta         `json:"setupProgress,omitempty"`
+	CLIUpdates       *ProviderCheckUpdatesResult `json:"cliUpdates,omitempty"`
+	SetupProgress    *SetupProgressDelta         `json:"setupProgress,omitempty"`
+	PromptSuggestion *PromptSuggestionDelta      `json:"promptSuggestion,omitempty"`
 }
 
 // RealtimeEventKind discriminates top-level messages pushed on subscription streams.
@@ -295,4 +297,12 @@ type SetupProgressDelta struct {
 	Detail   string `json:"detail,omitempty"`
 	Phase    string `json:"phase"` // "running" | "done" | "error"
 	Error    string `json:"error,omitempty"`
+}
+
+// PromptSuggestionDelta carries an ephemeral predicted next user prompt for a
+// thread composer. An empty Text clears any cached suggestion for ThreadID.
+type PromptSuggestionDelta struct {
+	ThreadID string `json:"threadId"`
+	RunID    string `json:"runId,omitempty"`
+	Text     string `json:"text"`
 }

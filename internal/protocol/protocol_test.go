@@ -338,6 +338,7 @@ func TestDeltaEventsRoundTrip(t *testing.T) {
 		{Seq: 14, Kind: DeltaAutomationRun, Timestamp: now, AutomationRun: &AutomationRunDelta{Run: AutomationRun{ID: "ar_1", AutomationID: "auto_1", Status: AutomationRunRunning, StartedAt: now}}},
 		{Seq: 15, Kind: DeltaNotification, Timestamp: now, Notification: &NotificationDelta{Notification: NotificationItem{ID: "n1", Kind: "info", Title: "Ready", CreatedAt: now}}},
 		{Seq: 16, Kind: DeltaSetupProgress, Timestamp: now, SetupProgress: &SetupProgressDelta{LaunchID: "pending-1", Step: "base_image", Label: "Preparing Docker environment", Detail: "Pulling ubuntu:24.04…", Phase: "running"}},
+		{Seq: 17, Kind: DeltaPromptSuggestion, ThreadID: "thr_1", RunID: "run_1", Timestamp: now, PromptSuggestion: &PromptSuggestionDelta{ThreadID: "thr_1", RunID: "run_1", Text: "Run the unit tests"}},
 	}
 
 	for _, ev := range events {
@@ -722,5 +723,46 @@ func TestAddProjectProtocolRoundTrip(t *testing.T) {
 	}
 	if got := roundTrip(t, inspectRes); !reflect.DeepEqual(got, inspectRes) {
 		t.Fatalf("ProjectInspectDirResult mismatch:\ngot:  %+v\nwant: %+v", got, inspectRes)
+	}
+}
+
+func TestPromptPredictionProtocolRoundTrip(t *testing.T) {
+	if got := RequiredScope(MethodThreadPromptSuggestion); got != ScopeFull {
+		t.Fatalf("MethodThreadPromptSuggestion scope = %q, want %q", got, ScopeFull)
+	}
+
+	var defaultPrefs AppPreferences
+	if !defaultPrefs.PromptSuggestionsEnabled() {
+		t.Fatalf("expected AppPreferences.PromptSuggestionsEnabled() default true when nil")
+	}
+	f := false
+	tr := true
+	offPrefs := roundTrip(t, AppPreferences{PromptSuggestions: &f})
+	if offPrefs.PromptSuggestionsEnabled() {
+		t.Fatalf("expected PromptSuggestionsEnabled() == false when explicitly false")
+	}
+	onPrefs := roundTrip(t, AppPreferences{PromptSuggestions: &tr})
+	if !onPrefs.PromptSuggestionsEnabled() {
+		t.Fatalf("expected PromptSuggestionsEnabled() == true when explicitly true")
+	}
+
+	caps := roundTrip(t, ProviderCapabilities{Streaming: true, PromptSuggestions: true})
+	if !caps.PromptSuggestions {
+		t.Fatalf("expected ProviderCapabilities.PromptSuggestions true after round-trip")
+	}
+
+	res := ThreadPromptSuggestionResult{
+		Suggestion: &PromptSuggestionDelta{
+			ThreadID: "thr_1",
+			RunID:    "run_7",
+			Text:     "Commit the changes",
+		},
+	}
+	if got := roundTrip(t, res); !reflect.DeepEqual(got, res) {
+		t.Fatalf("ThreadPromptSuggestionResult mismatch:\ngot:  %+v\nwant: %+v", got, res)
+	}
+	emptyRes := roundTrip(t, ThreadPromptSuggestionResult{})
+	if emptyRes.Suggestion != nil {
+		t.Fatalf("expected nil Suggestion on empty ThreadPromptSuggestionResult, got %+v", emptyRes.Suggestion)
 	}
 }

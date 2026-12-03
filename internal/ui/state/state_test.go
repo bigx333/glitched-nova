@@ -1922,3 +1922,175 @@ func TestAddProjectModalStateAndFindExistingProject(t *testing.T) {
 		t.Fatalf("expected ProjectCloneURL to normalize RepoFullName, got %q", gotURL)
 	}
 }
+
+func TestAppState_PromptSuggestionsProjectionAndGuards(t *testing.T) {
+	st := state.NewAppState(nil)
+	th := protocol.Thread{
+		ID:     "thr_ps_1",
+		Kind:   protocol.ThreadKindThread,
+		Title:  "Feature",
+		Status: protocol.ThreadStatusIdle,
+	}
+	capTh := protocol.Thread{
+		ID:     "cap_ps_1",
+		Kind:   protocol.ThreadKindCaptain,
+		Title:  "Release Captain",
+		Status: protocol.ThreadStatusIdle,
+	}
+	st.Threads = []protocol.Thread{th}
+	st.Captains = []protocol.Thread{capTh}
+
+	// 1. DeltaPromptSuggestion sets suggestion for thread and Captain.
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeDelta,
+		Delta: &protocol.DeltaEvent{
+			Kind:     protocol.DeltaPromptSuggestion,
+			ThreadID: th.ID,
+			RunID:    "run_1",
+			PromptSuggestion: &protocol.PromptSuggestionDelta{
+				ThreadID: th.ID,
+				RunID:    "run_1",
+				Text:     "Run the test suite",
+			},
+		},
+	})
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeDelta,
+		Delta: &protocol.DeltaEvent{
+			Kind:     protocol.DeltaPromptSuggestion,
+			ThreadID: capTh.ID,
+			RunID:    "cap_run_1",
+			PromptSuggestion: &protocol.PromptSuggestionDelta{
+				ThreadID: capTh.ID,
+				RunID:    "cap_run_1",
+				Text:     "Check crew status",
+			},
+		},
+	})
+
+	txt, runID, ok := st.ActivePromptSuggestion(th.ID)
+	if !ok || txt != "Run the test suite" || runID != "run_1" {
+		t.Fatalf("ActivePromptSuggestion(thread) = (%q, %q, %v), want (Run the test suite, run_1, true)", txt, runID, ok)
+	}
+	capTxt, capRunID, capOK := st.ActivePromptSuggestion(capTh.ID)
+	if !capOK || capTxt != "Check crew status" || capRunID != "cap_run_1" {
+		t.Fatalf("ActivePromptSuggestion(captain) = (%q, %q, %v), want (Check crew status, cap_run_1, true)", capTxt, capRunID, capOK)
+	}
+
+	// 2. Preference disabled hides suggestion.
+	off := false
+	st.Preferences.PromptSuggestions = &off
+	if _, _, ok := st.ActivePromptSuggestion(th.ID); ok {
+		t.Fatalf("expected ActivePromptSuggestion == false when preference disabled")
+	}
+	on := true
+	st.Preferences.PromptSuggestions = &on
+	if _, _, ok := st.ActivePromptSuggestion(th.ID); !ok {
+		t.Fatalf("expected ActivePromptSuggestion == true when preference re-enabled")
+	}
+
+	// 3. DismissPromptSuggestion hides current runID, but a newer runID appears.
+	st.DismissPromptSuggestion(th.ID)
+	if _, _, ok := st.ActivePromptSuggestion(th.ID); ok {
+		t.Fatalf("expected dismissed run_1 suggestion to be hidden")
+	}
+	st.SetPromptSuggestion(th.ID, &protocol.PromptSuggestionDelta{
+		ThreadID: th.ID,
+		RunID:    "run_2",
+		Text:     "Open a PR",
+	})
+	if txt, runID, ok := st.ActivePromptSuggestion(th.ID); !ok || txt != "Open a PR" || runID != "run_2" {
+		t.Fatalf("expected new run_2 suggestion active after dismissing run_1, got (%q, %q, %v)", txt, runID, ok)
+	}
+
+	// 4. Empty-runID dismiss uses "__any__" sentinel.
+	st.SetPromptSuggestion(th.ID, &protocol.PromptSuggestionDelta{
+		ThreadID: th.ID,
+		Text:     "Push branch",
+	})
+	st.DismissPromptSuggestion(th.ID)
+	if _, _, ok := st.ActivePromptSuggestion(th.ID); ok {
+		t.Fatalf("expected empty-runID dismissed suggestion to be hidden")
+	}
+
+	// 5. Working / archived guards.
+	st.SetPromptSuggestion(th.ID, &protocol.PromptSuggestionDelta{
+		ThreadID: th.ID,
+		RunID:    "run_3",
+		Text:     "Review diff",
+	})
+	st.Threads[0].Archived = true
+	if _, _, ok := st.ActivePromptSuggestion(th.ID); ok {
+		t.Fatalf("expected archived thread to hide prompt suggestion")
+	}
+	st.Threads[0].Archived = false
+	st.Threads[0].Status = protocol.ThreadStatusWorking
+	if _, _, ok := st.ActivePromptSuggestion(th.ID); ok {
+		t.Fatalf("expected working thread to hide prompt suggestion")
+	}
+	st.Threads[0].Status = protocol.ThreadStatusIdle
+
+	// 6. DeltaRuntimeRequest (pending) clears suggestion.
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeDelta,
+		Delta: &protocol.DeltaEvent{
+			Kind:     protocol.DeltaRuntimeRequest,
+			ThreadID: th.ID,
+			RuntimeRequest: &protocol.RuntimeRequestDelta{
+				Request: protocol.RuntimeRequest{
+					ID:       "req_1",
+					ThreadID: th.ID,
+					Kind:     protocol.RequestKindClarify,
+					Status:   protocol.RequestStatusPending,
+					Title:    "Pick option",
+				},
+			},
+		},
+	})
+	if _, exists := st.PromptSuggestions[th.ID]; exists {
+		t.Fatalf("expected pending DeltaRuntimeRequest to clear PromptSuggestions[%s]", th.ID)
+	}
+	// Even if re-inserted while request is still pending, ActivePromptSuggestion returns false.
+	st.SetPromptSuggestion(th.ID, &protocol.PromptSuggestionDelta{ThreadID: th.ID, RunID: "run_3", Text: "Blocked"})
+	if _, _, ok := st.ActivePromptSuggestion(th.ID); ok {
+		t.Fatalf("expected ActivePromptSuggestion == false while pending runtime request exists")
+	}
+	st.ActiveRequests[th.ID] = nil
+
+	// 7. DeltaRunStart clears suggestion.
+	st.SetPromptSuggestion(th.ID, &protocol.PromptSuggestionDelta{ThreadID: th.ID, RunID: "run_3", Text: "Should clear"})
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeDelta,
+		Delta: &protocol.DeltaEvent{
+			Kind:     protocol.DeltaRunStart,
+			ThreadID: th.ID,
+			RunStart: &protocol.RunStartDelta{RunID: "run_4"},
+		},
+	})
+	if _, exists := st.PromptSuggestions[th.ID]; exists {
+		t.Fatalf("expected DeltaRunStart to clear PromptSuggestions[%s]", th.ID)
+	}
+
+	// 8. Empty DeltaPromptSuggestion clears Captain suggestion; ResetForHubSwitch resets maps.
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeDelta,
+		Delta: &protocol.DeltaEvent{
+			Kind:     protocol.DeltaPromptSuggestion,
+			ThreadID: capTh.ID,
+			PromptSuggestion: &protocol.PromptSuggestionDelta{
+				ThreadID: capTh.ID,
+				Text:     "",
+			},
+		},
+	})
+	if _, exists := st.PromptSuggestions[capTh.ID]; exists {
+		t.Fatalf("expected empty DeltaPromptSuggestion to clear PromptSuggestions[%s]", capTh.ID)
+	}
+
+	st.SetPromptSuggestion(capTh.ID, &protocol.PromptSuggestionDelta{ThreadID: capTh.ID, RunID: "cap_run_2", Text: "Check CI"})
+	st.DismissPromptSuggestion(capTh.ID)
+	st.ResetForHubSwitch()
+	if len(st.PromptSuggestions) != 0 || len(st.DismissedPromptSuggestions) != 0 {
+		t.Fatalf("expected ResetForHubSwitch to clear prompt suggestion maps")
+	}
+}

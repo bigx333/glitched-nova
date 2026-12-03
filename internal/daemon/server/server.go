@@ -610,6 +610,11 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// Activate outbox workers (resuming replay_safe effects), Captain crew
 	// completion reactor, and cron scheduler AFTER /healthz is ready.
+	if prefs, perr := s.store.GetPreferences(ctx); perr == nil {
+		s.engine.SetKeepAwakeEnabled(prefs.KeepAwake)
+		s.engine.SetIdleCompaction(prefs.CompactBeforeExpireEnabled())
+		s.engine.SetPromptSuggestionsEnabled(prefs.PromptSuggestionsEnabled())
+	}
 	s.engine.StartEffectWorkers(context.Background())
 	s.engine.EnableCaptainReactor()
 	_ = s.scheduler.Start(ctx)

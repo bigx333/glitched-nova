@@ -90,7 +90,8 @@ func (a *ClaudeAdapter) Capabilities() protocol.ProviderCapabilities {
 			string(protocol.EffortXHigh),
 			string(protocol.EffortMax),
 		},
-		NativePlanMode: true,
+		NativePlanMode:    true,
+		PromptSuggestions: true,
 	}
 }
 
@@ -895,6 +896,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 		streamedThinkMsgs: make(map[string]bool),
 		cache:             &cacheSt,
 	}
+	s.promptSuggestionsEnabled.Store(req.PromptSuggestions)
 
 	ctrl.SetStopHook(s.StopTurn)
 
@@ -923,12 +925,16 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 	go s.readLoop(stdout, stderrDone)
 	// Send non-blocking `initialize` control_request to activate the bidirectional
 	// stdio control channel (used for `can_use_tool`, interrupts, and live model info).
+	initReq := map[string]any{
+		"subtype": "initialize",
+	}
+	if req.PromptSuggestions {
+		initReq["promptSuggestions"] = true
+	}
 	_ = s.writeJSON(map[string]any{
 		"type":       "control_request",
 		"request_id": "init_" + uuid.NewString(),
-		"request": map[string]any{
-			"subtype": "initialize",
-		},
+		"request":    initReq,
 	})
 	return s, nil
 }
@@ -968,11 +974,17 @@ type claudeSession struct {
 
 	writeMu sync.Mutex
 
-	stateMu           sync.Mutex
-	providerSessionID string
-	activeTurnID      string
-	activeMessageID   string
-	closed            bool
+	promptSuggestionsEnabled atomic.Bool
+
+	stateMu            sync.Mutex
+	providerSessionID  string
+	activeRunID        string
+	activeTurnID       string
+	activeMessageID    string
+	turnActive         bool
+	lastSettledRunID   string
+	lastSettledOutcome string
+	closed             bool
 	openTools         map[string]*claudeOpenTool
 	pendingRequests   map[string]*claudePendingRequest
 	allowedTools      map[string]bool
@@ -1001,6 +1013,20 @@ func (s *claudeSession) ProviderSessionID() string {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	return s.providerSessionID
+}
+
+// SetPromptSuggestionsEnabled toggles Claude Code's live prompt prediction
+// channel without restarting the subprocess.
+func (s *claudeSession) SetPromptSuggestionsEnabled(enabled bool) {
+	s.promptSuggestionsEnabled.Store(enabled)
+	_ = s.writeJSON(map[string]any{
+		"type":       "control_request",
+		"request_id": "ps_" + uuid.NewString(),
+		"request": map[string]any{
+			"subtype": "set_prompt_suggestions_paused",
+			"paused":  !enabled,
+		},
+	})
 }
 
 func (s *claudeSession) emit(ev AgentEvent) {
@@ -1072,8 +1098,14 @@ func (s *claudeSession) SendTurn(ctx context.Context, input TurnInput) error {
 		s.stateMu.Unlock()
 		return ErrSessionClosed
 	}
+	runID := strings.TrimSpace(input.RunID)
+	if runID == "" {
+		runID = s.req.RunID
+	}
+	s.activeRunID = runID
 	s.activeTurnID = turnID
 	s.activeMessageID = msgID
+	s.turnActive = true
 	s.blocks = make(map[int]*claudeBlockState)
 	s.lastPromptTokens = 0
 	s.cacheExpires = time.Time{}
@@ -1092,7 +1124,9 @@ func (s *claudeSession) SendTurn(ctx context.Context, input TurnInput) error {
 	}
 	if err := s.writeJSON(payload); err != nil {
 		s.stateMu.Lock()
+		s.activeRunID = ""
 		s.activeTurnID = ""
+		s.turnActive = false
 		s.stateMu.Unlock()
 		s.ctrl.EndTurn()
 		return fmt.Errorf("claude send turn: %w", err)
@@ -1569,7 +1603,10 @@ func (s *claudeSession) settleOnExit(waitErr error) {
 	s.pendingRequests = make(map[string]*claudePendingRequest)
 	activeTurn := s.activeTurnID
 	activeMsg := s.activeMessageID
+	s.activeRunID = ""
 	s.activeTurnID = ""
+	s.turnActive = false
+	s.lastSettledOutcome = ""
 	s.closed = true
 	s.stateMu.Unlock()
 
@@ -1706,9 +1743,46 @@ func (s *claudeSession) handleLine(line []byte) {
 		s.handleControlResponse(line)
 	case "rate_limit_event":
 		s.handleRateLimitEvent(line)
+	case "prompt_suggestion":
+		s.handlePromptSuggestion(line)
 	case "result":
 		s.handleResult(env.Subtype, env.IsError, env.Result, env.Error, env.CostUSD, env.Usage, line)
 	}
+}
+
+func (s *claudeSession) handlePromptSuggestion(line []byte) {
+	if !s.promptSuggestionsEnabled.Load() {
+		return
+	}
+	var frame struct {
+		Suggestion string `json:"suggestion"`
+	}
+	if err := json.Unmarshal(line, &frame); err != nil {
+		return
+	}
+	cleaned := SanitizePromptSuggestion(frame.Suggestion)
+	if cleaned == "" {
+		return
+	}
+
+	s.stateMu.Lock()
+	active := s.turnActive
+	outcome := s.lastSettledOutcome
+	settledRunID := s.lastSettledRunID
+	s.stateMu.Unlock()
+	if active || outcome != "settled" {
+		return
+	}
+
+	s.emit(AgentEvent{
+		Kind:  EventPromptSuggestion,
+		RunID: settledRunID,
+		Raw:   append(json.RawMessage(nil), line...),
+		PromptSuggestion: &PromptSuggestionEvent{
+			RunID: settledRunID,
+			Text:  cleaned,
+		},
+	})
 }
 
 func (s *claudeSession) handleRateLimitEvent(line []byte) {
@@ -2477,10 +2551,35 @@ func (s *claudeSession) handleResult(subtype string, isError bool, resultText, e
 		})
 	}
 
+	outcome := "settled"
+	errMsg := ""
+	switch {
+	case subtype == "interrupted" || s.ctrl.StopRequested():
+		outcome = "interrupted"
+	case isError || strings.HasPrefix(subtype, "error"):
+		outcome = "error"
+		errMsg = errField
+		if errMsg == "" {
+			errMsg = resultText
+		}
+		if errMsg == "" {
+			errMsg = subtype
+		}
+	}
+
 	s.stateMu.Lock()
+	runID := s.activeRunID
 	turnID := s.activeTurnID
 	msgID := s.activeMessageID
+	s.activeRunID = ""
 	s.activeTurnID = ""
+	s.turnActive = false
+	s.lastSettledOutcome = outcome
+	if outcome == "settled" {
+		s.lastSettledRunID = runID
+	} else {
+		s.lastSettledRunID = ""
+	}
 	openTools := s.openTools
 	s.openTools = make(map[string]*claudeOpenTool)
 	s.stateMu.Unlock()
@@ -2503,22 +2602,6 @@ func (s *claudeSession) handleResult(subtype string, isError bool, resultText, e
 				DurationMs: time.Since(t.StartedAt).Milliseconds(),
 			},
 		})
-	}
-
-	outcome := "settled"
-	errMsg := ""
-	switch {
-	case subtype == "interrupted" || s.ctrl.StopRequested():
-		outcome = "interrupted"
-	case isError || strings.HasPrefix(subtype, "error"):
-		outcome = "error"
-		errMsg = errField
-		if errMsg == "" {
-			errMsg = resultText
-		}
-		if errMsg == "" {
-			errMsg = subtype
-		}
 	}
 
 	s.emit(AgentEvent{

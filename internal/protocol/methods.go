@@ -56,9 +56,10 @@ const (
 	MethodThreadRegenerateTitle = "thread.regenerateTitle"
 	MethodThreadRollback        = "thread.rollback"
 	MethodThreadReadToolOutput  = "thread.readToolOutput"
-	MethodThreadContextPreview  = "thread.contextPreview"
-	MethodThreadMoveHost        = "thread.moveHost"
-	MethodThreadNotify          = "thread.notify"
+	MethodThreadContextPreview   = "thread.contextPreview"
+	MethodThreadMoveHost         = "thread.moveHost"
+	MethodThreadNotify           = "thread.notify"
+	MethodThreadPromptSuggestion = "thread.promptSuggestion"
 
 	// host.*
 	MethodHostList              = "host.list"
@@ -713,6 +714,10 @@ type ThreadNotifyParams struct {
 type ThreadNotifyResult struct {
 	Item   TurnItem          `json:"item"`
 	Result MessageSendResult `json:"result"`
+}
+
+type ThreadPromptSuggestionResult struct {
+	Suggestion *PromptSuggestionDelta `json:"suggestion,omitempty"`
 }
 
 // --- message.* ---
