@@ -171,3 +171,35 @@ func TestFileTabDoesNotFallBackOnNonNotFoundErrors(t *testing.T) {
 		t.Fatalf("expected only the Captain read, got %+v", backend.reads)
 	}
 }
+
+func TestFileTabStopsOnNonNotFoundCrewError(t *testing.T) {
+	now := time.Now()
+	backend := &rootedFSBackend{
+		files:  map[string]string{"/wt/old|docs/plan.md": "stale copy"},
+		denied: map[string]bool{"/wt/new": true},
+	}
+	st := state.NewAppState(backend)
+	st.Threads = []protocol.Thread{
+		{ID: "thr-cap", Kind: protocol.ThreadKindCaptain, WorktreePath: "/wt/cap"},
+		{ID: "thr-old", ParentThreadID: "thr-cap", Title: "Old crew", WorktreePath: "/wt/old", UpdatedAt: now.Add(-time.Hour)},
+		{ID: "thr-new", ParentThreadID: "thr-cap", Title: "New crew", WorktreePath: "/wt/new", UpdatedAt: now},
+	}
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	tab := state.PaneTab{ID: "tab-crew-denied", Kind: state.PaneFile, Title: "plan.md", Path: "docs/plan.md", Closable: true}
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		mgr.RenderPane(c, st, "thr-cap", tab, "side", true)
+	}, 1000, 700)
+	waitUntil(t, tt, "crew permission error shown", func() bool {
+		return tt.HasText("internal: open /wt/new/docs/plan.md: permission denied")
+	})
+	if tt.HasText("From crew worktree") || tt.HasText("stale copy") {
+		t.Fatalf("a crew read error must not fall through to an older worktree; texts=%q", tt.Texts())
+	}
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	if len(backend.reads) != 2 || backend.reads[1].RootPath != "/wt/new" {
+		t.Fatalf("expected Captain read then the newest crew read only, got %+v", backend.reads)
+	}
+}

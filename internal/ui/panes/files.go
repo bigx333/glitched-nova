@@ -785,12 +785,19 @@ func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, threadI
 				}
 				for _, cw := range crewRoots {
 					var crewFC protocol.FileContent
-					if backend.Call(context.Background(), protocol.MethodFSRead, protocol.FSReadParams{
+					crewErr := backend.Call(context.Background(), protocol.MethodFSRead, protocol.FSReadParams{
 						HostID:   hostID,
 						RootPath: cw.root,
 						RelPath:  tab.Path,
-					}, &crewFC) == nil {
+					}, &crewFC)
+					if crewErr == nil {
 						fc, loadErr, readRoot, fromCrew = crewFC, nil, cw.root, cw.title
+						break
+					}
+					// Only skip to an older worktree when this one lacks the file
+					// too; any other failure surfaces instead of opening a stale copy.
+					if !isNotFoundErr(crewErr) {
+						loadErr = crewErr
 						break
 					}
 				}
