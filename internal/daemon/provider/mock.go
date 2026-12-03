@@ -55,7 +55,8 @@ type MockTurnScript struct {
 	Error            string
 	PromptSuggestion string // optional suggestion emitted after a settled turn
 	StepDelay        time.Duration
-	WaitUntilStopped bool // blocks until StopTurn or Close
+	WaitUntilStopped bool          // blocks until StopTurn or Close
+	StopDelay        time.Duration // with WaitUntilStopped: delay before the interrupted turn ends, like a real CLI winding down
 	AckSteers        *bool
 	CrashAfterSteer  bool // exits session immediately on steer without acking
 }
@@ -707,6 +708,10 @@ func (s *MockSession) runTurn(runID, turnID, msgID string, script MockTurnScript
 					})
 				}
 			case <-stopCh:
+				select {
+				case <-time.After(script.StopDelay):
+				case <-s.done:
+				}
 				s.emitTurnEnd(finish, turnID, msgID, "interrupted", script.Usage, "")
 				return
 			case <-s.done:
