@@ -247,8 +247,6 @@ func (m *WorktreeManager) listRiftWorktrees(ctx context.Context, ident protocol.
 }
 
 func (m *WorktreeManager) deleteRiftWorkspace(ctx context.Context, repoPath, canonWT string, force bool) error {
-	_ = os.Remove(filepath.Join(canonWT, archiveMarkerFile))
-
 	bin, ok := m.resolveRift()
 	if !ok {
 		if force {

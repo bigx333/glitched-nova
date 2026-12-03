@@ -1,6 +1,7 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -348,8 +349,15 @@ func TestRiftWorktreeMissingBinaryError(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(orphan, riftMarkerFile), []byte("ws-orphan\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	legacyMetadata := []byte(`{"archivedAt":"2026-01-02T03:04:05Z"}`)
+	if err := os.WriteFile(filepath.Join(orphan, archiveMarkerFile), legacyMetadata, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := wm.Delete(ctx, repoDir, orphan, false, false); !errors.Is(err, ErrRiftNotFound) {
 		t.Fatalf("expected ErrRiftNotFound on non-forced Delete without rift, got %v", err)
+	}
+	if got, readErr := os.ReadFile(filepath.Join(orphan, archiveMarkerFile)); readErr != nil || !bytes.Equal(got, legacyMetadata) {
+		t.Fatalf("failed rift delete must preserve marker content, got %q err=%v", string(got), readErr)
 	}
 	if err := wm.Delete(ctx, repoDir, orphan, true, false); err != nil {
 		t.Fatalf("expected forced Delete fallback to succeed without rift, got %v", err)
