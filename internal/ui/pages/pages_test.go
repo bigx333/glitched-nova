@@ -1666,10 +1666,15 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 	if err := tt.Click("Delete"); err != nil {
 		t.Fatalf("click Worktree Delete: %v", err)
 	}
+	if bk.hasCall(protocol.MethodWorktreeDelete) || st.Modal == nil || st.Modal.Kind != "confirm" || !st.Modal.Danger {
+		t.Fatalf("expected Delete to ask for confirmation before worktree.delete, modal=%+v", st.Modal)
+	}
+	st.Modal.OnConfirm()
+	st.Modal = nil
 	st.Toasts = nil
 	tt.Frame()
 	if !bk.hasCall(protocol.MethodWorktreeDelete) {
-		t.Fatalf("expected worktree.delete RPC call")
+		t.Fatalf("expected worktree.delete RPC call after confirm")
 	}
 	if err := tt.Click("Delete env var"); err != nil {
 		t.Fatalf("click Delete env var: %v", err)

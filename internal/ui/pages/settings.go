@@ -2292,21 +2292,36 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 						})
 					}
 					subtleActionButton(c, "wt-del-"+wid, "trash", "Delete", true, func() {
-						runRPC(st, func(ctx context.Context) error {
-							return st.Backend.Call(ctx, protocol.MethodWorktreeDelete, protocol.WorktreeDeleteParams{ID: wid}, nil)
-						}, func(err error) {
-							if err != nil {
-								st.PushToast(state.ToastError, "Delete worktree failed", err.Error())
-								return
-							}
-							ss.Worktrees = slices.DeleteFunc(ss.Worktrees, func(x protocol.Worktree) bool { return x.ID == wid })
-							st.PushToast(state.ToastInfo, "Worktree deleted", w.Branch)
-						})
+						confirmDeleteWorktree(st, ss, w)
 					})
 				})
 			})
 		}
 	})
+}
+
+// confirmDeleteWorktree asks before removing a worktree folder from disk.
+func confirmDeleteWorktree(st *state.AppState, ss *settingsPageState, w protocol.Worktree) {
+	st.Modal = &state.ModalState{
+		Kind:         "confirm",
+		Title:        fmt.Sprintf("Delete worktree %q?", w.Branch),
+		Body:         "This removes the worktree folder from disk. The branch " + w.Branch + " is kept.",
+		ConfirmLabel: "Delete",
+		Danger:       true,
+		TargetID:     w.ID,
+		OnConfirm: func() {
+			runRPC(st, func(ctx context.Context) error {
+				return st.Backend.Call(ctx, protocol.MethodWorktreeDelete, protocol.WorktreeDeleteParams{ID: w.ID}, nil)
+			}, func(err error) {
+				if err != nil {
+					st.PushToast(state.ToastError, "Delete worktree failed", err.Error())
+					return
+				}
+				ss.Worktrees = slices.DeleteFunc(ss.Worktrees, func(x protocol.Worktree) bool { return x.ID == w.ID })
+				st.PushToast(state.ToastInfo, "Worktree deleted", w.Branch)
+			})
+		},
+	}
 }
 
 // --- 8. Moved sections redirect (Skills & MCP Servers now live in Drive) ---
