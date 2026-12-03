@@ -616,8 +616,12 @@ func TestWorktreeLifecycleAndFindCheckouts(t *testing.T) {
 		t.Fatalf("expected FindCheckouts to find acme/widget, got %+v", checkouts)
 	}
 
-	// Delete worktree + branch
-	if err := wm.Delete(ctx, repoDir, wt.Path, true, true); err != nil {
+	// Delete worktree + branch. A valid legacy archive marker is Nova-owned
+	// metadata and must not by itself make deletion impossible.
+	if err := os.WriteFile(filepath.Join(wt.Path, archiveMarkerFile), legacyRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := wm.Delete(ctx, repoDir, wt.Path, false, true); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	if _, err := os.Stat(wt.Path); !os.IsNotExist(err) {
