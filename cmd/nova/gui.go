@@ -569,13 +569,14 @@ func runGUI(args []string) error {
 			if comment == "" {
 				return
 			}
+			delivery := st.Preferences.MessageDelivery()
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
 				_, err := backend.SendMessage(ctx, protocol.MessageSendParams{
 					ThreadID: threadID,
 					Text:     comment,
-					Delivery: "auto",
+					Delivery: delivery,
 				})
 				st.Dispatch(func() {
 					if err != nil {

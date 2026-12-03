@@ -466,11 +466,12 @@ func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string
 	}
 	if st.Backend != nil {
 		backend := st.Backend
+		delivery := st.Preferences.MessageDelivery()
 		go func() {
 			_, err := backend.SendMessage(context.Background(), protocol.MessageSendParams{
 				ThreadID: threadID,
 				Text:     comment,
-				Delivery: "auto",
+				Delivery: delivery,
 			})
 			m.postUI(st, func() {
 				if err != nil {

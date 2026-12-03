@@ -1450,6 +1450,22 @@ func (p AppPreferences) PromptSuggestionsEnabled() bool {
 	return p.PromptSuggestions == nil || *p.PromptSuggestions
 }
 
+// QueueWhileBusy reports whether messages sent while the agent is working
+// should wait for the turn to end instead of steering into it.
+func (p AppPreferences) QueueWhileBusy() bool {
+	return p.BusyDelivery == "queue"
+}
+
+// MessageDelivery returns the MessageSendParams.Delivery for messages sent
+// outside the composer (e.g. review comments): "queue" when the user chose
+// Queue, otherwise "auto".
+func (p AppPreferences) MessageDelivery() string {
+	if p.QueueWhileBusy() {
+		return "queue"
+	}
+	return "auto"
+}
+
 // DefaultDockerAutoSleepMinutes is the default idle timeout (in minutes) before
 // managed Docker sandboxes automatically sleep.
 const DefaultDockerAutoSleepMinutes = 15
