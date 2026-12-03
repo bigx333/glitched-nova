@@ -27,11 +27,13 @@ import (
 )
 
 const (
-	dockerAPIVersion           = "v1.47"
-	defaultDockerImage         = "ubuntu:24.04"
-	dockerBaseImageRepo        = "glitched-nova-sandbox"
-	dockerBaseEnvRecipeVersion = "v2"
-	dockerHostAuthMountRoot    = "/run/nova-host-auth"
+	dockerAPIVersion                  = "v1.47"
+	defaultDockerImage                = "ubuntu:24.04"
+	dockerBaseImageRepo               = "glitched-nova-sandbox"
+	dockerBaseEnvRecipeVersion        = "v3"
+	dockerHostAuthMountRoot           = "/run/nova-host-auth"
+	dockerAntigravityLinuxAuthRelPath = ".glitched-nova/sandbox-auth/antigravity-linux"
+	dockerAntigravityContainerAuthDir = "/root/.gemini/antigravity-cli"
 )
 
 var dockerForwardedHostEnvVars = []string{
@@ -39,6 +41,9 @@ var dockerForwardedHostEnvVars = []string{
 	"OPENAI_API_KEY",
 	"GEMINI_API_KEY",
 	"GOOGLE_API_KEY",
+	"GOOGLE_GENAI_USE_VERTEXAI",
+	"GOOGLE_CLOUD_PROJECT",
+	"GOOGLE_CLOUD_LOCATION",
 	"CLAUDE_CODE_OAUTH_TOKEN",
 }
 
@@ -55,18 +60,15 @@ var dockerHostAuthBindSpecs = []hostAuthBindSpec{
 	{relHostPath: ".gemini", containerPath: dockerHostAuthMountRoot + "/gemini", expectDir: true},
 }
 
-// dockerBaseToolchainPrepScript installs the base Linux development toolchain,
-// Node.js (>=20, preferring Node 22 LTS via NodeSource with distro fallback),
-// and the Claude Code (@anthropic-ai/claude-code) and Codex (@openai/codex)
+// dockerBaseToolchainPrepScript installs the base Linux development toolchain
+// (git, curl, ssh, ripgrep, jq, python3), Node.js (>=20, preferring Node 22 LTS
+// via NodeSource with distro fallback), and the Claude Code
+// (@anthropic-ai/claude-code), Codex (@openai/codex), and Antigravity (agy)
 // CLIs inside the temporary EnsureBaseImage builder container before commit.
 //
-// Antigravity CLI (agy) has no public Linux package repository (it is
-// distributed via a host/desktop auto-updater rather than npm/apt), so Linux
-// Docker sandbox base images pre-install claude and codex.
-//
-// Individual agent CLI npm installs and --version probes emit non-fatal warnings
+// Individual agent CLI installs and --version probes emit non-fatal warnings
 // on offline or restricted networks so base toolchain prep still completes,
-// while standard online builds install and verify git, claude, and codex.
+// while standard online builds install and verify git, claude, codex, and agy.
 const dockerBaseToolchainPrepScript = `set -e
 export DEBIAN_FRONTEND=noninteractive
 export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
@@ -105,6 +107,17 @@ if command -v codex >/dev/null 2>&1; then
 else
   echo "WARN: codex binary not found after install" >&2
 fi
+if ! command -v agy >/dev/null 2>&1; then
+  curl -fsSL https://antigravity.google/cli/install.sh | bash || echo "WARN: failed to install agy CLI" >&2
+fi
+if [ -x "$HOME/.local/bin/agy" ] && [ ! -e /usr/local/bin/agy ]; then
+  ln -sf "$HOME/.local/bin/agy" /usr/local/bin/agy || true
+fi
+if command -v agy >/dev/null 2>&1; then
+  agy --version || echo "WARN: agy --version failed" >&2
+else
+  echo "WARN: agy binary not found after install" >&2
+fi
 `
 
 // DockerAdapter implements Adapter and FileUploader against Docker Engine API v1.47
@@ -115,7 +128,9 @@ type DockerAdapter struct {
 	HTTPClient *http.Client
 
 	// AllowHostAuthMountsInTests opts in to mounting local host CLI auth files
-	// read-only under /run/nova-host-auth during `go test` runs.
+	// under /run/nova-host-auth (read-only) and persistent Linux agy auth
+	// under /root/.gemini/antigravity-cli (read-write) during `go test` runs
+	// (requires HostHomeDir to be set).
 	AllowHostAuthMountsInTests bool
 	// HostHomeDir overrides os.UserHomeDir when resolving host CLI auth mounts (used in tests).
 	HostHomeDir string
@@ -277,7 +292,7 @@ func (a *DockerAdapter) Create(ctx context.Context, creds map[string]string, par
 			portKey: {{HostIP: "127.0.0.1", HostPort: "0"}},
 		},
 	}
-	if !testing.Testing() || a.AllowHostAuthMountsInTests {
+	if !testing.Testing() || (a.AllowHostAuthMountsInTests && strings.TrimSpace(a.HostHomeDir) != "") {
 		if binds := a.resolveHostAuthBinds(); len(binds) > 0 {
 			hostCfg.Binds = binds
 		}
@@ -705,7 +720,7 @@ func (a *DockerAdapter) UploadFile(ctx context.Context, creds map[string]string,
 
 // EnsureBaseImage guarantees that a clean, credential-free Docker image tagged
 // `glitched-nova-sandbox:<sanitizedBase>-<recipeVersion>-<arch>-<fingerprint>`
-// exists locally with the base Linux toolchain (git, curl, Node, claude, codex)
+// exists locally with the base Linux toolchain (git, curl, Node 22, claude, codex, agy)
 // and the novad + libSqlitecore.so + .novad-version bundle pre-installed.
 func (a *DockerAdapter) EnsureBaseImage(
 	ctx context.Context,
@@ -799,7 +814,7 @@ func (a *DockerAdapter) EnsureBaseImage(
 		ProviderID: a.ID(),
 		Arch:       arch,
 	}
-	ReportProgress(ctx, "base_image", "Preparing Docker environment", "Installing git, Node.js, Claude Code, and Codex…", "running")
+	ReportProgress(ctx, "base_image", "Preparing Docker environment", "Installing git, Node.js, Claude Code, Codex, and Antigravity…", "running")
 	if err := a.prepareDockerBaseToolchain(ctx, creds, builderID); err != nil {
 		return "", fmt.Errorf("prepare toolchain in base image builder: %w", err)
 	}
@@ -1019,6 +1034,9 @@ func extractToolchainWarnings(stderr string) string {
 func (a *DockerAdapter) resolveHostAuthBinds() []string {
 	home := strings.TrimSpace(a.HostHomeDir)
 	if home == "" {
+		if testing.Testing() {
+			return nil
+		}
 		var err error
 		home, err = os.UserHomeDir()
 		if err != nil || strings.TrimSpace(home) == "" {
@@ -1036,6 +1054,15 @@ func (a *DockerAdapter) resolveHostAuthBinds() []string {
 			continue
 		}
 		binds = append(binds, fmt.Sprintf("%s:%s:ro", hostPath, spec.containerPath))
+	}
+	// Mount a dedicated persistent Linux auth directory for Antigravity CLI (agy)
+	// read-write to /root/.gemini/antigravity-cli so one-time `agy acp --login`
+	// persists across Docker sandboxes without touching macOS ~/.gemini/antigravity-cli.
+	agyAuthDir := filepath.Join(home, filepath.FromSlash(dockerAntigravityLinuxAuthRelPath))
+	if err := os.MkdirAll(agyAuthDir, 0o700); err == nil {
+		if st, statErr := os.Stat(agyAuthDir); statErr == nil && st.IsDir() {
+			binds = append(binds, fmt.Sprintf("%s:%s:rw", agyAuthDir, dockerAntigravityContainerAuthDir))
+		}
 	}
 	return binds
 }

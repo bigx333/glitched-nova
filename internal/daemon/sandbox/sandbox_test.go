@@ -1871,6 +1871,9 @@ func TestDockerEnsureBaseImageBuildAndReuse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if dockerBaseEnvRecipeVersion != "v3" {
+		t.Fatalf("expected dockerBaseEnvRecipeVersion=v3, got %q", dockerBaseEnvRecipeVersion)
+	}
 	expectedTag := fmt.Sprintf("glitched-nova-sandbox:ubuntu-24.04-%s-arm64-%s", dockerBaseEnvRecipeVersion, fp)
 
 	// Populate host secrets and host auth directories to prove EnsureBaseImage NEVER leaks them.
@@ -1964,9 +1967,12 @@ func TestDockerEnsureBaseImageBuildAndReuse(t *testing.T) {
 			if strings.Contains(joined, "apt-get") &&
 				strings.Contains(joined, "@anthropic-ai/claude-code") &&
 				strings.Contains(joined, "@openai/codex") &&
+				strings.Contains(joined, "https://antigravity.google/cli/install.sh") &&
+				strings.Contains(joined, `ln -sf "$HOME/.local/bin/agy" /usr/local/bin/agy`) &&
 				strings.Contains(joined, "git --version") &&
 				strings.Contains(joined, "claude --version") &&
-				strings.Contains(joined, "codex --version") {
+				strings.Contains(joined, "codex --version") &&
+				strings.Contains(joined, "agy --version") {
 				sawToolchainPrep = true
 			}
 			if strings.Contains(joined, "tar -xzf") {
@@ -2380,6 +2386,9 @@ func TestDockerCreateForwardsEnvAndHostAuthBinds(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "sk-openai-host")
 	t.Setenv("GEMINI_API_KEY", "gem-host")
 	t.Setenv("GOOGLE_API_KEY", "")
+	t.Setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "my-gcp-project")
+	t.Setenv("GOOGLE_CLOUD_LOCATION", "us-central1")
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-host")
 
 	var (
@@ -2428,8 +2437,22 @@ func TestDockerCreateForwardsEnvAndHostAuthBinds(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Create (isolated test default): %v", err)
 	}
+	agyPersistDir := filepath.Join(hostHome, ".glitched-nova", "sandbox-auth", "antigravity-linux")
+	if _, err := os.Stat(agyPersistDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected isolated test mode not to create %s (err=%v)", agyPersistDir, err)
+	}
 
-	// 2. Opted in: read-only host auth binds are mounted for existing matching paths only.
+	// 1b. Opted in without HostHomeDir during `go test`: still skipped so real user home is never touched.
+	noHomeAdapter := &DockerAdapter{
+		SocketPath:                 srv.URL,
+		HTTPClient:                 srv.Client(),
+		AllowHostAuthMountsInTests: true,
+	}
+	if _, err := noHomeAdapter.Create(ctx, nil, protocol.SandboxCreateParams{Name: "auth-1b"}); err != nil {
+		t.Fatalf("Create (AllowHostAuthMountsInTests without HostHomeDir): %v", err)
+	}
+
+	// 2. Opted in with HostHomeDir: read-only host auth binds + read-write persistent antigravity-linux bind.
 	mountedAdapter := &DockerAdapter{
 		SocketPath:                 srv.URL,
 		HTTPClient:                 srv.Client(),
@@ -2442,8 +2465,8 @@ func TestDockerCreateForwardsEnvAndHostAuthBinds(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(requests) != 2 {
-		t.Fatalf("expected 2 create requests, got %d", len(requests))
+	if len(requests) != 3 {
+		t.Fatalf("expected 3 create requests, got %d", len(requests))
 	}
 
 	// Check request 1: no binds, env forwarding preserves caller override and omits empty GOOGLE_API_KEY.
@@ -2459,6 +2482,9 @@ func TestDockerCreateForwardsEnvAndHostAuthBinds(t *testing.T) {
 	if env1["ANTHROPIC_API_KEY"] != "sk-ant-host" ||
 		env1["OPENAI_API_KEY"] != "sk-openai-override" ||
 		env1["GEMINI_API_KEY"] != "gem-host" ||
+		env1["GOOGLE_GENAI_USE_VERTEXAI"] != "true" ||
+		env1["GOOGLE_CLOUD_PROJECT"] != "my-gcp-project" ||
+		env1["GOOGLE_CLOUD_LOCATION"] != "us-central1" ||
 		env1["CLAUDE_CODE_OAUTH_TOKEN"] != "oauth-host" ||
 		env1["CUSTOM_VAR"] != "yes" {
 		t.Fatalf("unexpected forwarded env: %#v", env1)
@@ -2467,12 +2493,24 @@ func TestDockerCreateForwardsEnvAndHostAuthBinds(t *testing.T) {
 		t.Fatalf("expected empty GOOGLE_API_KEY not to be forwarded: %#v", env1)
 	}
 
-	// Check request 2: exact read-only mounts for .codex, .claude, .claude.json (not wrong-type .gemini).
-	req2 := requests[1]
+	// Check request 1b: no binds when HostHomeDir is empty in tests.
+	if len(requests[1].HostConfig.Binds) != 0 {
+		t.Fatalf("expected 0 host auth binds when HostHomeDir is unset in tests, got %v", requests[1].HostConfig.Binds)
+	}
+
+	// Check request 2: exact read-only mounts for .codex, .claude, .claude.json (not wrong-type .gemini)
+	// plus read-write mount for persistent Linux agy auth dir created with 0700 perms.
+	if st, err := os.Stat(agyPersistDir); err != nil || !st.IsDir() {
+		t.Fatalf("expected persistent agy auth dir %s to be created: err=%v", agyPersistDir, err)
+	} else if perm := st.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("expected persistent agy auth dir perm=0700, got %o", perm)
+	}
+	req2 := requests[2]
 	wantBinds := map[string]bool{
 		filepath.Join(hostHome, ".codex") + ":/run/nova-host-auth/codex:ro":             true,
 		filepath.Join(hostHome, ".claude") + ":/run/nova-host-auth/claude:ro":           true,
 		filepath.Join(hostHome, ".claude.json") + ":/run/nova-host-auth/claude.json:ro": true,
+		agyPersistDir + ":/root/.gemini/antigravity-cli:rw":                             true,
 	}
 	if len(req2.HostConfig.Binds) != len(wantBinds) {
 		t.Fatalf("unexpected host auth binds (%d): %v", len(req2.HostConfig.Binds), req2.HostConfig.Binds)
@@ -2721,6 +2759,110 @@ func TestHostAuthSyncStripsMacOSMCPServersFromClaudeJSON(t *testing.T) {
 	}
 }
 
+func TestHostAuthSyncShellSnippetConfiguresGeminiAPIKey(t *testing.T) {
+	const secretKey = "AIzaSy-test-secret-must-never-be-printed"
+
+	runSnippet := func(t *testing.T, fakeHome, fakeMount, pathEnv, apiKey string) {
+		t.Helper()
+		rewritten := strings.ReplaceAll(hostAuthSyncShellSnippet, "/run/nova-host-auth", fakeMount)
+		cmd := exec.Command("/bin/sh", "-c", "umask 077 && "+rewritten)
+		env := []string{"HOME=" + fakeHome, "PATH=" + pathEnv}
+		if apiKey != "" {
+			env = append(env, "GEMINI_API_KEY="+apiKey)
+		}
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("hostAuthSyncShellSnippet failed: %v: %s", err, string(out))
+		}
+		if strings.TrimSpace(string(out)) != "" {
+			t.Fatalf("hostAuthSyncShellSnippet must produce zero output (never print secret), got: %q", string(out))
+		}
+		if strings.Contains(string(out), secretKey) {
+			t.Fatalf("hostAuthSyncShellSnippet leaked GEMINI_API_KEY in output")
+		}
+	}
+
+	// 1. Unset GEMINI_API_KEY must not create antigravity-cli/settings.json.
+	home1 := t.TempDir()
+	runSnippet(t, home1, filepath.Join(home1, "nonexistent-mount"), "/usr/bin:/bin", "")
+	if _, err := os.Stat(filepath.Join(home1, ".gemini", "antigravity-cli", "settings.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no antigravity-cli/settings.json when GEMINI_API_KEY is unset (err=%v)", err)
+	}
+
+	// 2. GEMINI_API_KEY set without node on PATH and without /run/nova-host-auth:
+	// writes {"modelProvider":"gemini"} with 0600 permissions and zero output.
+	home2 := t.TempDir()
+	runSnippet(t, home2, filepath.Join(home2, "nonexistent-mount"), "/usr/bin:/bin", secretKey)
+	settings2Path := filepath.Join(home2, ".gemini", "antigravity-cli", "settings.json")
+	raw2, err := os.ReadFile(settings2Path)
+	if err != nil {
+		t.Fatalf("read settings.json (no-node fallback): %v", err)
+	}
+	var parsed2 map[string]any
+	if err := json.Unmarshal(raw2, &parsed2); err != nil || parsed2["modelProvider"] != "gemini" {
+		t.Fatalf("unexpected settings.json (no-node fallback): raw=%q err=%v", string(raw2), err)
+	}
+	if st, err := os.Stat(settings2Path); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 perm on settings.json, got err=%v", err)
+	}
+	if st, err := os.Stat(filepath.Dir(settings2Path)); err != nil || st.Mode().Perm() != 0o700 {
+		t.Fatalf("expected 0700 perm on antigravity-cli dir, got err=%v", err)
+	}
+
+	// 3. With node on PATH: safely merges into existing settings.json while preserving existing keys.
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skipf("node not found in PATH: %v", err)
+	}
+	nodePath := filepath.Dir(nodeBin) + ":/usr/bin:/bin"
+
+	home3 := t.TempDir()
+	agyDir3 := filepath.Join(home3, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(agyDir3, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settings3Path := filepath.Join(agyDir3, "settings.json")
+	if err := os.WriteFile(settings3Path, []byte(`{"theme":"dark","customFlag":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runSnippet(t, home3, filepath.Join(home3, "nonexistent-mount"), nodePath, secretKey)
+	raw3, err := os.ReadFile(settings3Path)
+	if err != nil {
+		t.Fatalf("read merged settings.json: %v", err)
+	}
+	var parsed3 map[string]any
+	if err := json.Unmarshal(raw3, &parsed3); err != nil {
+		t.Fatalf("unmarshal merged settings.json: %v (raw=%q)", err, string(raw3))
+	}
+	if parsed3["modelProvider"] != "gemini" || parsed3["theme"] != "dark" || parsed3["customFlag"] != true {
+		t.Fatalf("expected merged settings.json to preserve keys and set modelProvider=gemini, got %#v", parsed3)
+	}
+	if st, err := os.Stat(settings3Path); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 perm on merged settings.json, got err=%v", err)
+	}
+
+	// 4. With node on PATH and malformed existing settings.json: fails safely without clobbering or printing.
+	home4 := t.TempDir()
+	agyDir4 := filepath.Join(home4, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(agyDir4, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settings4Path := filepath.Join(agyDir4, "settings.json")
+	const malformed = `{bad-json`
+	if err := os.WriteFile(settings4Path, []byte(malformed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runSnippet(t, home4, filepath.Join(home4, "nonexistent-mount"), nodePath, secretKey)
+	raw4, err := os.ReadFile(settings4Path)
+	if err != nil || string(raw4) != malformed {
+		t.Fatalf("expected malformed settings.json to remain unclobbered, got %q err=%v", string(raw4), err)
+	}
+	if st, err := os.Stat(settings4Path); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 perm on malformed settings.json, got err=%v", err)
+	}
+}
+
 func TestSetupProgressReportingDockerBoatAndBootstrap(t *testing.T) {
 	type progressRec struct {
 		step, label, detail, phase string
@@ -2854,7 +2996,7 @@ func TestSetupProgressReportingDockerBoatAndBootstrap(t *testing.T) {
 	wantDockerMiss := []progressRec{
 		{step: "base_image", label: "Preparing Docker environment", detail: "Checking cached base image…", phase: "running"},
 		{step: "base_image", label: "Preparing Docker environment", detail: "Pulling ubuntu:24.04…", phase: "running"},
-		{step: "base_image", label: "Preparing Docker environment", detail: "Installing git, Node.js, Claude Code, and Codex…", phase: "running"},
+		{step: "base_image", label: "Preparing Docker environment", detail: "Installing git, Node.js, Claude Code, Codex, and Antigravity…", phase: "running"},
 		{step: "base_image", label: "Preparing Docker environment", detail: "Installing novad daemon…", phase: "running"},
 		{step: "base_image", label: "Preparing Docker environment", detail: "Saving reusable base image…", phase: "running"},
 		{step: "base_image", label: "Preparing Docker environment", detail: "Base image ready", phase: "done"},

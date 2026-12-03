@@ -44,8 +44,9 @@ const (
 	// authentication (omitting codex config.toml which often references host-OS
 	// absolute paths like model_catalog_json that fail on Linux, and omitting
 	// transcripts/caches) from a read-only /run/nova-host-auth mount into $HOME
-	// with 0600 permissions when not already present, without modifying the mount
-	// or logging any secret values.
+	// with 0600 permissions when not already present, and ensures headless agy
+	// uses GEMINI_API_KEY ("modelProvider":"gemini") when set, without modifying
+	// the mount or logging any secret values.
 	hostAuthSyncShellSnippet = `if [ -d /run/nova-host-auth ]; then ` +
 		`if [ -d /run/nova-host-auth/codex ]; then ` +
 		`mkdir -p "$HOME/.codex" && chmod 700 "$HOME/.codex"; ` +
@@ -68,6 +69,10 @@ const (
 		`if [ -f "/run/nova-host-auth/gemini/$f" ] && [ ! -e "$HOME/.gemini/$f" ]; then ` +
 		`(cp "/run/nova-host-auth/gemini/$f" "$HOME/.gemini/$f" && chmod 600 "$HOME/.gemini/$f") || true; ` +
 		`fi; done; fi; ` +
+		`fi; ` +
+		`if [ -n "${GEMINI_API_KEY:-}" ]; then ` +
+		`mkdir -p "$HOME/.gemini/antigravity-cli" && chmod 700 "$HOME/.gemini/antigravity-cli"; ` +
+		`( { command -v node >/dev/null 2>&1 && node -e 'const fs=require("fs");const p=process.argv[1];let d={};if(fs.existsSync(p)){const raw=fs.readFileSync(p,"utf8").trim();if(raw){const parsed=JSON.parse(raw);if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))process.exit(1);d=parsed;}}d.modelProvider="gemini";fs.writeFileSync(p,JSON.stringify(d)+"\n",{mode:0o600});' -- "$HOME/.gemini/antigravity-cli/settings.json" 2>/dev/null; } || { [ -e "$HOME/.gemini/antigravity-cli/settings.json" ] || printf '%s\n' '{"modelProvider":"gemini"}' > "$HOME/.gemini/antigravity-cli/settings.json"; } ) && [ -f "$HOME/.gemini/antigravity-cli/settings.json" ] && chmod 600 "$HOME/.gemini/antigravity-cli/settings.json" || true; ` +
 		`fi`
 )
 
