@@ -1,16 +1,19 @@
 package thread
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -245,19 +248,9 @@ func renderAttachmentThumbs(c *ui.Context, cs *composerState, keyPrefix string, 
 					continue
 				}
 				a := att
-				ui.Box(c.Key(keyPrefix+"-thumb-"+a.ID)).
-					Size(attachmentThumbSize, attachmentThumbSize).
-					Shrink(0).
-					Radius(8).
-					Clip().
-					Background(tk.Secondary).
-					Border(0.5, tk.Border1).
-					Tooltip(a.Filename).
+				attachmentThumbFrame(ui.Box(c.Key(keyPrefix+"-thumb-"+a.ID)), a.Filename, tk).
 					Children(func() {
-						ui.Image(c, a.Thumb).
-							Fit(ui.Cover).
-							Size(attachmentThumbSize, attachmentThumbSize).
-							Label("Preview of " + a.Filename)
+						attachmentThumbImage(c, a.Thumb, "Preview of "+a.Filename)
 						rm := ui.ButtonBase(c.Key(keyPrefix+"-rmatt-"+a.ID)).
 							Absolute().
 							Top(3).
@@ -279,4 +272,141 @@ func renderAttachmentThumbs(c *ui.Context, cs *composerState, keyPrefix string, 
 					})
 			}
 		})
+}
+
+// attachmentThumbFrame styles el as an attachment thumbnail tile, shared by
+// the composer and sent user messages.
+func attachmentThumbFrame(el ui.Element, filename string, tk novaTokens) ui.Element {
+	return el.
+		Size(attachmentThumbSize, attachmentThumbSize).
+		Shrink(0).
+		Radius(8).
+		Clip().
+		Background(tk.Secondary).
+		Border(0.5, tk.Border1).
+		Tooltip(filename)
+}
+
+func attachmentThumbImage(c *ui.Context, thumb *ui.Bitmap, label string) {
+	ui.Image(c, thumb).
+		Fit(ui.Cover).
+		Size(attachmentThumbSize, attachmentThumbSize).
+		Label(label)
+}
+
+// attachmentDownloader is optionally implemented by state.Backend adapters
+// that fetch attachment bytes from novad's GET /api/attachments/{id}.
+type attachmentDownloader interface {
+	DownloadAttachment(ctx context.Context, attachmentID string) ([]byte, error)
+}
+
+// sentAttachmentMIME returns a's MIME type, falling back to its extension.
+func sentAttachmentMIME(a protocol.Attachment) string {
+	if isImageMIME(a.MimeType) {
+		return a.MimeType
+	}
+	return detectAttachmentMIME(a.Filename, nil)
+}
+
+// sentThumbs caches previews of image attachments on sent messages by
+// attachment ID. A nil entry means loading or unloadable (the chip shows).
+var sentThumbs = struct {
+	sync.Mutex
+	m map[string]*ui.Bitmap
+}{m: map[string]*ui.Bitmap{}}
+
+// cacheSentThumb records a preview the composer already decoded, so the sent
+// message shows it without reloading the image.
+func cacheSentThumb(attachmentID string, thumb *ui.Bitmap) {
+	if attachmentID == "" || thumb == nil {
+		return
+	}
+	sentThumbs.Lock()
+	sentThumbs.m[attachmentID] = thumb
+	sentThumbs.Unlock()
+}
+
+// sentAttachmentThumb returns the preview of an image attachment on a sent
+// message, starting a load on first use. It reads LocalPath when the hub is
+// local and otherwise downloads the blob from the hub. nil means not an
+// image, still loading, or unloadable.
+func sentAttachmentThumb(st *state.AppState, a protocol.Attachment) *ui.Bitmap {
+	mimeType := sentAttachmentMIME(a)
+	if st == nil || a.ID == "" || !isImageMIME(mimeType) {
+		return nil
+	}
+	sentThumbs.Lock()
+	thumb, seen := sentThumbs.m[a.ID]
+	if !seen {
+		sentThumbs.m[a.ID] = nil
+	}
+	sentThumbs.Unlock()
+	if seen {
+		return thumb
+	}
+
+	localPath := ""
+	if !st.IsRemoteHub() {
+		localPath = a.LocalPath
+	}
+	downloader, canDownload := st.Backend.(attachmentDownloader)
+	if localPath == "" && !canDownload {
+		return nil
+	}
+	var data []byte
+	runBackend(st, func(ctx context.Context) error {
+		if localPath != "" {
+			raw, err := readLimitedFile(localPath)
+			if err == nil || !canDownload {
+				data = raw
+				return err
+			}
+		}
+		raw, err := downloader.DownloadAttachment(ctx, a.ID)
+		data = raw
+		return err
+	}, func(err error) {
+		if err != nil {
+			return
+		}
+		cacheSentThumb(a.ID, attachmentThumbnail(mimeType, data))
+	})
+	sentThumbs.Lock()
+	defer sentThumbs.Unlock()
+	return sentThumbs.m[a.ID]
+}
+
+func readLimitedFile(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > maxAttachmentBytes {
+		return nil, fmt.Errorf("%s is larger than %d bytes", filepath.Base(path), maxAttachmentBytes)
+	}
+	return os.ReadFile(path)
+}
+
+// renderSentAttachmentThumb shows an image attachment on a sent message as a
+// thumbnail that opens the full image in an attachment pane.
+func renderSentAttachmentThumb(c *ui.Context, st *state.AppState, threadID, key string, a protocol.Attachment, thumb *ui.Bitmap, tk novaTokens) {
+	btn := attachmentThumbFrame(ui.ButtonBase(c.Key(key)), a.Filename, tk).
+		Label("Open " + a.Filename)
+	if btn.Hovered() {
+		btn.Border(1, tk.Border2)
+	}
+	btn.OnClick(func() { openAttachmentPane(st, threadID, a) })
+	btn.Children(func() {
+		attachmentThumbImage(c, thumb, "Image "+a.Filename)
+	})
+}
+
+func openAttachmentPane(st *state.AppState, threadID string, a protocol.Attachment) {
+	st.OpenPaneTab(threadID, "", state.PaneTab{
+		Kind:       state.PaneAttachment,
+		Title:      a.Filename,
+		ResourceID: a.ID,
+		Path:       a.LocalPath,
+		Closable:   true,
+	})
 }

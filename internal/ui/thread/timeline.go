@@ -1360,10 +1360,28 @@ func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 						LineHeight(1.5).
 						TextColor(p.Text)
 
-					// Attachment chips inside bubble
-					if len(msg.Attachments) > 0 {
+					// Image thumbnails, then chips for the other attachments
+					var chips []protocol.Attachment
+					thumbs := map[string]*ui.Bitmap{}
+					for _, att := range msg.Attachments {
+						if thumb := sentAttachmentThumb(st, att); thumb != nil {
+							thumbs[att.ID] = thumb
+						} else {
+							chips = append(chips, att)
+						}
+					}
+					if len(thumbs) > 0 {
 						ui.Row(c).Wrap().Gap(6).Children(func() {
 							for _, att := range msg.Attachments {
+								if thumb := thumbs[att.ID]; thumb != nil {
+									renderSentAttachmentThumb(c, st, threadID, "umsg-thumb-"+msg.ID+"-"+att.ID, att, thumb, tk)
+								}
+							}
+						})
+					}
+					if len(chips) > 0 {
+						ui.Row(c).Wrap().Gap(6).Children(func() {
+							for _, att := range chips {
 								a := att
 								chip := ui.ButtonBase(c.Key("umsg-att-"+msg.ID+"-"+a.ID)).
 									Padding(2, 7).
@@ -1376,15 +1394,7 @@ func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 								if chip.Hovered() {
 									chip.Background(tk.CardHover)
 								}
-								chip.OnClick(func() {
-									st.OpenPaneTab(threadID, "", state.PaneTab{
-										Kind:       state.PaneAttachment,
-										Title:      a.Filename,
-										ResourceID: a.ID,
-										Path:       a.LocalPath,
-										Closable:   true,
-									})
-								})
+								chip.OnClick(func() { openAttachmentPane(st, threadID, a) })
 								chip.Children(func() {
 									theme.Icon(c, "doc.text", 11, tk.Muted1)
 									ui.Text(c, a.Filename).FontSize(11.5).TextColor(p.Text).SingleLine()
@@ -2835,6 +2845,7 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 	var atts []protocol.Attachment
 	for _, a := range cs.Attachments {
 		attIDs = append(attIDs, a.ID)
+		cacheSentThumb(a.ID, a.Thumb)
 		atts = append(atts, protocol.Attachment{
 			ID:        a.ID,
 			ThreadID:  threadID,

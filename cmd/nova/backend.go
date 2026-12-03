@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"time"
@@ -631,6 +632,23 @@ func (b *clientBackend) UploadAttachment(ctx context.Context, threadID, filename
 	}
 	return *res, nil
 }
+
+// DownloadAttachment fetches attachment bytes from novad's GET /api/attachments/{id}.
+func (b *clientBackend) DownloadAttachment(ctx context.Context, attachmentID string) ([]byte, error) {
+	cli, err := b.ready()
+	if err != nil {
+		return nil, err
+	}
+	body, _, err := cli.DownloadAttachment(ctx, attachmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	return io.ReadAll(io.LimitReader(body, maxAttachmentDownloadBytes))
+}
+
+// maxAttachmentDownloadBytes caps attachment downloads; uploads are capped at 16 MiB.
+const maxAttachmentDownloadBytes = 32 << 20
 
 // --- Hydration ---
 
