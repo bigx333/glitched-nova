@@ -300,6 +300,22 @@ func TestRiftWorktreeEnsureListDeleteAndWorkingTreePreservation(t *testing.T) {
 		t.Fatalf("expected `rift remove %s` in log:\n%s", wt1.Path, fixture.readLog(t))
 	}
 
+	// Recreating the same Rift slot must not inherit the deleted workspace's archive state.
+	recreated, err := wm.Ensure(ctx, EnsureWorktreeParams{
+		RepoPath:   repoDir,
+		ProjectID:  "proj-1",
+		ThreadID:   "thread-1",
+		Name:       "rift-slot-1",
+		Branch:     "feat/rift-new",
+		BaseBranch: "main",
+	})
+	if err != nil {
+		t.Fatalf("Ensure recreated rift workspace: %v", err)
+	}
+	if recreated.ArchivedAt != nil {
+		t.Fatalf("recreated rift workspace inherited archive state: %+v", recreated.ArchivedAt)
+	}
+
 	// Standard git worktree still deletes via git worktree remove (not rift remove).
 	if err := wm.Delete(ctx, repoDir, stdWT.Path, true, true); err != nil {
 		t.Fatalf("Delete standard worktree: %v", err)
