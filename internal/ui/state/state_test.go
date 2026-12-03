@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -2331,5 +2332,32 @@ func TestLiveMessagesUseDaemonClockAndKeepOrderOnTies(t *testing.T) {
 	st.ApplyMessageList("th-2", protocol.MessageListResult{Messages: tied})
 	if got := st.ActiveMessages["th-2"]; got[0].ID != "b" || got[1].ID != "a" {
 		t.Fatalf("equal timestamps must keep incoming order, got %s,%s", got[0].ID, got[1].ID)
+	}
+}
+
+func TestRemoveAndRestoreProject(t *testing.T) {
+	st := &state.AppState{Projects: []protocol.Project{{ID: "a", Name: "A"}, {ID: "b", Name: "B"}, {ID: "c", Name: "C"}}}
+
+	removed, idx, ok := st.RemoveProject("b")
+	if !ok || removed.Name != "B" || idx != 1 || len(st.Projects) != 2 {
+		t.Fatalf("RemoveProject: got %+v idx=%d ok=%v projects=%v", removed, idx, ok, st.Projects)
+	}
+	if _, _, ok := st.RemoveProject("missing"); ok {
+		t.Fatal("RemoveProject on missing id should report !ok")
+	}
+
+	st.RestoreProjectAt(removed, idx)
+	if len(st.Projects) != 3 || st.Projects[1].ID != "b" {
+		t.Fatalf("RestoreProjectAt: projects=%v", st.Projects)
+	}
+	// Restoring again must not duplicate, and out-of-range idx is clamped.
+	st.RestoreProjectAt(removed, 99)
+	if len(st.Projects) != 3 || st.Projects[2].ID != "b" {
+		t.Fatalf("RestoreProjectAt clamp/dedupe: projects=%v", st.Projects)
+	}
+
+	st.ApplyHint(protocol.HintEvent{Table: protocol.TableProjects, Op: protocol.HintDelete, EntityID: "a"})
+	if slices.ContainsFunc(st.Projects, func(p protocol.Project) bool { return p.ID == "a" }) {
+		t.Fatalf("project delete hint should prune project, got %v", st.Projects)
 	}
 }

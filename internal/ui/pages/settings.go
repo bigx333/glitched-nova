@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -1870,6 +1871,11 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 	if ss.EnvVarsLoading == nil {
 		ss.EnvVarsLoading = make(map[string]bool)
 	}
+	// Drop a selection whose project was removed (from here, the sidebar, or another client).
+	if ss.SelectedProjectID != "" && !slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == ss.SelectedProjectID }) {
+		ss.SelectedProjectID = ""
+		ss.SetupLoadedProjID = ""
+	}
 	if ss.SelectedProjectID == "" && len(st.Projects) > 0 {
 		ss.SelectedProjectID = st.Projects[0].ID
 	}
@@ -2075,7 +2081,18 @@ func (p *Pages) renderSettingsProjectsWorktrees(c *ui.Context, st *state.AppStat
 					ui.Text(c, proj.Name).FontSize(12.5).Bold().TextColor(pal.Text)
 					ui.Text(c, proj.RootPath).FontSize(11.5).Font("monospace").TextColor(pal.TextMuted).SingleLine()
 				})
-				theme.Badge(c, nonEmpty(proj.DefaultBranch, "main"), pal.TextMuted, pal.Surface)
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+					theme.Badge(c, nonEmpty(proj.DefaultBranch, "main"), pal.TextMuted, pal.Surface)
+					theme.IconButton(c.Key("set-proj-rm-"+proj.ID), "trash", "Remove project "+proj.Name, false).OnClick(func() {
+						shell.ConfirmRemoveProject(st, proj.ID, func() {
+							if ss.SelectedProjectID == proj.ID {
+								ss.SelectedProjectID = ""
+								ss.SetupLoadedProjID = ""
+								ss.WorktreesFetched = false
+							}
+						})
+					})
+				})
 			})
 		}
 	})

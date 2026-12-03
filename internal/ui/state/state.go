@@ -1158,6 +1158,32 @@ func (s *AppState) UpsertProject(p protocol.Project) {
 	s.Projects = append(s.Projects, p)
 }
 
+// RemoveProject drops a project from s.Projects by ID, returning the removed
+// project and its former index so callers can roll back an optimistic removal.
+func (s *AppState) RemoveProject(id string) (protocol.Project, int, bool) {
+	if s == nil || id == "" {
+		return protocol.Project{}, -1, false
+	}
+	idx := slices.IndexFunc(s.Projects, func(c protocol.Project) bool { return c.ID == id })
+	if idx < 0 {
+		return protocol.Project{}, -1, false
+	}
+	removed := s.Projects[idx]
+	s.Projects = slices.Delete(s.Projects, idx, idx+1)
+	return removed, idx, true
+}
+
+// RestoreProjectAt reinserts a project at idx (clamped), replacing any existing
+// entry with the same ID.
+func (s *AppState) RestoreProjectAt(p protocol.Project, idx int) {
+	if s == nil || p.ID == "" {
+		return
+	}
+	s.Projects = slices.DeleteFunc(s.Projects, func(c protocol.Project) bool { return c.ID == p.ID })
+	idx = max(0, min(idx, len(s.Projects)))
+	s.Projects = slices.Insert(s.Projects, idx, p)
+}
+
 // NormalizeRepoRef normalizes a GitHub repository reference, Git URL, or
 // RepoIdentity into a canonical lowercased "owner/repo" (or host-stripped repo
 // path) for duplicate detection. Returns "" for local-only identities such as
@@ -1435,6 +1461,20 @@ func (s *AppState) PushToast(kind ToastKind, title, body string) string {
 		s.Toasts = s.Toasts[len(s.Toasts)-5:]
 	}
 	return t.ID
+}
+
+// PushToastAction pushes a toast with an inline action button (e.g. "Undo")
+// that stays visible longer than a plain toast.
+func (s *AppState) PushToastAction(kind ToastKind, title, body, actionLabel string, onAction func()) string {
+	id := s.PushToast(kind, title, body)
+	for i := range s.Toasts {
+		if s.Toasts[i].ID == id {
+			s.Toasts[i].ActionLabel = actionLabel
+			s.Toasts[i].OnAction = onAction
+			s.Toasts[i].ExpiresAt = s.Toasts[i].CreatedAt.Add(8 * time.Second)
+		}
+	}
+	return id
 }
 
 // DismissToast removes a toast by ID.
@@ -2871,6 +2911,11 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 		}
 		if delID != "" {
 			s.RemoveThread(delID)
+		}
+	}
+	if h.Table == protocol.TableProjects && h.Op == protocol.HintDelete {
+		if delID := strings.TrimSpace(h.EntityID); delID != "" {
+			s.RemoveProject(delID)
 		}
 	}
 	if h.Table == protocol.TableSandboxes && h.Op == protocol.HintDelete {
