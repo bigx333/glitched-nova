@@ -987,7 +987,9 @@ func (s *Server) handleWorktreeRPC(ctx context.Context, req protocol.Request) (a
 		if err != nil {
 			return nil, err
 		}
-		_ = s.worktrees.Archive(ctx, wt.Path)
+		if err := s.worktrees.Archive(ctx, wt.Path); err != nil {
+			return nil, err
+		}
 		archived, err := s.store.ArchiveWorktree(ctx, p.ID)
 		if err != nil {
 			return nil, err
@@ -1012,7 +1014,9 @@ func (s *Server) handleWorktreeRPC(ctx context.Context, req protocol.Request) (a
 		if err != nil {
 			return nil, err
 		}
-		_ = s.worktrees.Restore(ctx, wt.Path)
+		if err := s.worktrees.Restore(ctx, wt.Path); err != nil {
+			return nil, err
+		}
 		restored, err := s.store.RestoreWorktree(ctx, p.ID)
 		if err != nil {
 			return nil, err
@@ -1033,7 +1037,9 @@ func (s *Server) handleWorktreeRPC(ctx context.Context, req protocol.Request) (a
 			return nil, err
 		}
 		if wt.RepoPath != "" && wt.Path != "" {
-			_ = s.worktrees.Delete(ctx, wt.RepoPath, wt.Path, p.Force, p.DeleteBranch)
+			if err := s.worktrees.Delete(ctx, wt.RepoPath, wt.Path, p.Force, p.DeleteBranch); err != nil {
+				return nil, err
+			}
 		}
 		if err := s.store.DeleteWorktree(ctx, p.ID); err != nil {
 			return nil, err

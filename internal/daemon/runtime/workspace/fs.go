@@ -509,10 +509,48 @@ func (f *FS) WriteFile(ctx context.Context, rootPath, relPath, content, expected
 		return protocol.FSWriteResult{}, err
 	}
 
-	// Atomic temp file write in same directory + rename.
+	// Atomic temp file write in same directory + rename. CreateTemp starts
+	// 0600; preserve the existing file's ownership and permission bits across
+	// replacement so editing an executable or shared file neither silently
+	// changes its mode nor reassigns those permissions to a different group.
+	var existingMode os.FileMode
+	var existingUID, existingGID int
+	hasExistingMode := false
+	hasExistingOwnership := false
+	if info, statErr := os.Stat(abs); statErr == nil && info.Mode().IsRegular() {
+		existingMode = info.Mode().Perm()
+		hasExistingMode = true
+		if uid, gid, ok := ownershipOf(info); ok {
+			existingUID = uid
+			existingGID = gid
+			hasExistingOwnership = true
+		}
+	}
 	tmp, err := os.CreateTemp(parentDir, ".nova-write-*")
 	if err != nil {
 		return protocol.FSWriteResult{}, err
+	}
+	if hasExistingOwnership {
+		needsChown := true
+		if tmpInfo, statErr := tmp.Stat(); statErr == nil {
+			if uid, gid, ok := ownershipOf(tmpInfo); ok {
+				needsChown = uid != existingUID || gid != existingGID
+			}
+		}
+		if needsChown {
+			if err := tmp.Chown(existingUID, existingGID); err != nil {
+				_ = tmp.Close()
+				_ = os.Remove(tmp.Name())
+				return protocol.FSWriteResult{}, fmt.Errorf("workspace fs: preserve ownership of %q: %w", relPath, err)
+			}
+		}
+	}
+	if hasExistingMode {
+		if err := tmp.Chmod(existingMode); err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+			return protocol.FSWriteResult{}, err
+		}
 	}
 	tmpPath := tmp.Name()
 	cleanupTmp := true
@@ -599,6 +637,12 @@ func (f *FS) Rename(ctx context.Context, rootPath, fromPath, toPath string) erro
 
 func detectMimeType(path string, data []byte) string {
 	ext := strings.ToLower(filepath.Ext(path))
+	// Cursor rule files use .mdc, which several system MIME databases map to
+	// KDE raw camera images. Nova treats the format as text regardless of the
+	// host's MIME database.
+	if ext == ".mdc" {
+		return "text/plain"
+	}
 	if ext != "" {
 		if m := mime.TypeByExtension(ext); m != "" {
 			if semi := strings.IndexByte(m, ';'); semi >= 0 {

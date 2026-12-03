@@ -160,6 +160,39 @@ func TestFSPathJailTraversalOptimisticSHAAndFIFO(t *testing.T) {
 		t.Fatalf("expected binary read, got %+v err=%v", binRes, err)
 	}
 
+	// Cursor .mdc rule files are text even on hosts whose MIME database maps
+	// .mdc to KDE raw camera images.
+	if err := os.MkdirAll(filepath.Join(root, ".cursor", "rules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".cursor", "rules", "safety.mdc"), []byte("Never force push main."), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mdcRes, err := wfs.ReadFile(ctx, root, ".cursor/rules/safety.mdc", 0)
+	if err != nil || mdcRes.Kind != "text" || mdcRes.Content != "Never force push main." {
+		t.Fatalf("expected .mdc text read, got %+v err=%v", mdcRes, err)
+	}
+
+	// Rewriting an existing executable preserves its permission bits.
+	if runtime.GOOS != "windows" {
+		if err := os.WriteFile(filepath.Join(root, "tool.sh"), []byte("#!/bin/sh\nexit 0\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(root, "tool.sh"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := wfs.WriteFile(ctx, root, "tool.sh", "#!/bin/sh\nexit 1\n", ""); err != nil {
+			t.Fatalf("WriteFile executable: %v", err)
+		}
+		info, err := os.Stat(filepath.Join(root, "tool.sh"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != 0o755 {
+			t.Fatalf("expected mode 0755 after atomic rewrite, got %#o", got)
+		}
+	}
+
 	// Path traversal, symlink escape, .git, GIT~1, UNC, and dataDir must all be rejected.
 	badPaths := []struct {
 		rel     string
