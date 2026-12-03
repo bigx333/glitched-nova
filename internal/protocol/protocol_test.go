@@ -766,3 +766,67 @@ func TestPromptPredictionProtocolRoundTrip(t *testing.T) {
 		t.Fatalf("expected nil Suggestion on empty ThreadPromptSuggestionResult, got %+v", emptyRes.Suggestion)
 	}
 }
+
+func TestDockerAutoSleepProtocolRoundTrip(t *testing.T) {
+	var defaultPrefs AppPreferences
+	if got := defaultPrefs.EffectiveDockerAutoSleepMinutes(); got != DefaultDockerAutoSleepMinutes {
+		t.Fatalf("default EffectiveDockerAutoSleepMinutes() = %d, want %d", got, DefaultDockerAutoSleepMinutes)
+	}
+	if got := defaultPrefs.EffectiveDockerAutoSleepIdleMs(); got != int64(DefaultDockerAutoSleepMinutes)*60*1000 {
+		t.Fatalf("default EffectiveDockerAutoSleepIdleMs() = %d, want %d", got, int64(DefaultDockerAutoSleepMinutes)*60*1000)
+	}
+
+	zero := 0
+	neg := -5
+	thirty := 30
+
+	offPrefs := roundTrip(t, AppPreferences{DockerAutoSleepMinutes: &zero})
+	if offPrefs.DockerAutoSleepMinutes == nil || *offPrefs.DockerAutoSleepMinutes != 0 {
+		t.Fatalf("expected DockerAutoSleepMinutes == 0 after round-trip, got %+v", offPrefs.DockerAutoSleepMinutes)
+	}
+	if offPrefs.EffectiveDockerAutoSleepMinutes() != 0 || offPrefs.EffectiveDockerAutoSleepIdleMs() != 0 {
+		t.Fatalf("expected 0 effective auto-sleep when set to 0, got %d min / %d ms",
+			offPrefs.EffectiveDockerAutoSleepMinutes(), offPrefs.EffectiveDockerAutoSleepIdleMs())
+	}
+
+	negPrefs := roundTrip(t, AppPreferences{DockerAutoSleepMinutes: &neg})
+	if negPrefs.EffectiveDockerAutoSleepMinutes() != 0 || negPrefs.EffectiveDockerAutoSleepIdleMs() != 0 {
+		t.Fatalf("expected 0 effective auto-sleep when set to negative, got %d min / %d ms",
+			negPrefs.EffectiveDockerAutoSleepMinutes(), negPrefs.EffectiveDockerAutoSleepIdleMs())
+	}
+
+	customPrefs := roundTrip(t, AppPreferences{DockerAutoSleepMinutes: &thirty})
+	if customPrefs.EffectiveDockerAutoSleepMinutes() != 30 {
+		t.Fatalf("expected 30 min, got %d", customPrefs.EffectiveDockerAutoSleepMinutes())
+	}
+	if customPrefs.EffectiveDockerAutoSleepIdleMs() != 30*60*1000 {
+		t.Fatalf("expected 1800000 ms, got %d", customPrefs.EffectiveDockerAutoSleepIdleMs())
+	}
+
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	meta := HostSandboxMeta{
+		ProviderID:     SandboxProviderDocker,
+		SandboxID:      "sbx-docker-1",
+		SandboxState:   "stopped",
+		AutoStopIdleMs: 900000,
+		CachedThreads: []Thread{
+			{
+				ID:        "thr_cap_1",
+				HostID:    "sbx_docker_sbx-docker-1",
+				Kind:      ThreadKindCaptain,
+				ProjectID: "proj_1",
+				Title:     "Sleeping Captain",
+				Status:    ThreadStatusIdle,
+				CaptainMeta: &CaptainMeta{
+					Alias: "sleeper",
+				},
+				CreatedAt: now,
+				UpdatedAt: now,
+			},
+		},
+	}
+	gotMeta := roundTrip(t, meta)
+	if !reflect.DeepEqual(gotMeta, meta) {
+		t.Fatalf("HostSandboxMeta mismatch:\ngot:  %+v\nwant: %+v", gotMeta, meta)
+	}
+}

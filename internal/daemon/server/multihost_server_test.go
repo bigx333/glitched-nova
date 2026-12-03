@@ -2470,3 +2470,450 @@ func TestCaptainSandboxLinkedLifecycle(t *testing.T) {
 		t.Fatalf("expected TableSandboxes (%v) and TableHosts (%v) HintDelete events", gotSBHint, gotHostHint)
 	}
 }
+
+func TestDockerAutoSleep_CaptainCachedVisibilityAndTransparentWake(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	peer := startTestServer(t)
+	adapter := newMockSandboxAdapter(protocol.SandboxProviderDocker, peer)
+
+	hubDir := t.TempDir()
+	sbSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
+		DataDir:         hubDir,
+		DisableKeychain: true,
+		DisableEnv:      true,
+	})
+	hub, err := server.New(server.Config{
+		DataDir:                  hubDir,
+		ListenAddr:               "127.0.0.1:0",
+		Version:                  "0.2.0-hub",
+		Registry:                 provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes:                sandbox.NewRegistry(sbSecrets, adapter),
+		SkipSandboxBootstrap:     true,
+		SandboxIdleCheckInterval: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("hub server.New: %v", err)
+	}
+	if err := hub.Start(ctx); err != nil {
+		t.Fatalf("hub server.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+
+	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	if _, err := cli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
+		ProviderID: protocol.SandboxProviderDocker,
+		APIKey:     "docker_mock_key_1234",
+	}); err != nil {
+		t.Fatalf("SandboxSetCredentials: %v", err)
+	}
+
+	// 1. Create an idle-sleeping Docker sandbox and a Captain on it.
+	createdSB, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
+		ProviderID:     protocol.SandboxProviderDocker,
+		Name:           "docker-cap-box",
+		AutoStopIdleMs: 80,
+	})
+	if err != nil || createdSB.Host == nil {
+		t.Fatalf("SandboxCreate: %+v err=%v", createdSB, err)
+	}
+	sbID := createdSB.Sandbox.ID
+	sbHostID := createdSB.Host.ID
+
+	sbProj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		HostID:   sbHostID,
+		Name:     "Docker Captain Repo",
+		RootPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate: %v", err)
+	}
+	capThread, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		HostID:    sbHostID,
+		ProjectID: sbProj.ID,
+		Title:     "Sleepy Captain",
+		Meta:      protocol.CaptainMeta{Alias: "sleepy"},
+	})
+	if err != nil {
+		t.Fatalf("CaptainCreate: %v", err)
+	}
+
+	// Repeated passive polls (captain.list / thread.list) MUST NOT reset the idle timer.
+	sleepDeadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(sleepDeadline) {
+		_, _ = cli.CaptainList(ctx)
+		_, _ = cli.ThreadList(ctx, protocol.ThreadListParams{})
+		if adapter.stopCalls.Load() >= 1 {
+			if h, herr := cli.HostGet(ctx, protocol.HostGetParams{ID: sbHostID}); herr == nil && h.Status == protocol.HostStatusStopped {
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if adapter.stopCalls.Load() != 1 {
+		t.Fatalf("expected Docker sandbox to auto-sleep once (stopCalls=1), got %d", adapter.stopCalls.Load())
+	}
+
+	stoppedHost, err := cli.HostGet(ctx, protocol.HostGetParams{ID: sbHostID})
+	if err != nil {
+		t.Fatalf("HostGet stopped: %v", err)
+	}
+	if stoppedHost.Status != protocol.HostStatusStopped {
+		t.Fatalf("expected host status stopped, got %q", stoppedHost.Status)
+	}
+	if stoppedHost.Sandbox == nil || len(stoppedHost.Sandbox.CachedThreads) == 0 {
+		t.Fatalf("expected CachedThreads snapshot on sleeping host, got %+v", stoppedHost.Sandbox)
+	}
+	foundCached := false
+	for _, ct := range stoppedHost.Sandbox.CachedThreads {
+		if ct.ID == capThread.ID && ct.Kind == protocol.ThreadKindCaptain && ct.HostID == sbHostID {
+			foundCached = true
+		}
+	}
+	if !foundCached {
+		t.Fatalf("expected Captain %s in Host.Sandbox.CachedThreads, got %+v", capThread.ID, stoppedHost.Sandbox.CachedThreads)
+	}
+
+	// 2. While sleeping, captain.list and thread.list STILL return the Captain WITHOUT waking!
+	if adapter.startCalls.Load() != 0 {
+		t.Fatalf("expected startCalls == 0 before listing, got %d", adapter.startCalls.Load())
+	}
+	capList, err := cli.CaptainList(ctx)
+	if err != nil {
+		t.Fatalf("CaptainList while sleeping: %v", err)
+	}
+	foundInCapList := false
+	for _, c := range capList.Captains {
+		if c.ID == capThread.ID && c.HostID == sbHostID && c.Title == "Sleepy Captain" {
+			foundInCapList = true
+		}
+	}
+	if !foundInCapList {
+		t.Fatalf("expected sleeping Captain %s in captain.list, got %+v", capThread.ID, capList.Captains)
+	}
+
+	thList, err := cli.ThreadList(ctx, protocol.ThreadListParams{})
+	if err != nil {
+		t.Fatalf("ThreadList while sleeping: %v", err)
+	}
+	foundInThList := false
+	for _, th := range thList.Threads {
+		if th.ID == capThread.ID && th.HostID == sbHostID {
+			foundInThList = true
+		}
+	}
+	if !foundInThList {
+		t.Fatalf("expected sleeping Captain %s in thread.list, got %+v", capThread.ID, thList.Threads)
+	}
+
+	projThList, err := cli.ThreadList(ctx, protocol.ThreadListParams{ProjectID: sbProj.ID})
+	if err != nil {
+		t.Fatalf("ThreadList(ProjectID) while sleeping: %v", err)
+	}
+	foundInProjList := false
+	for _, th := range projThList.Threads {
+		if th.ID == capThread.ID {
+			foundInProjList = true
+		}
+	}
+	if !foundInProjList {
+		t.Fatalf("expected sleeping Captain %s in thread.list(ProjectID), got %+v", capThread.ID, projThList.Threads)
+	}
+
+	// Standalone delete while sleeping MUST still be rejected without waking.
+	if _, delErr := cli.SandboxDelete(ctx, protocol.SandboxActionParams{SandboxID: sbID}); delErr == nil {
+		t.Fatalf("expected SandboxDelete while sleeping with cached Captain to fail with conflict")
+	}
+
+	if adapter.startCalls.Load() != 0 {
+		t.Fatalf("expected listing and conflict check NOT to wake sleeping Docker container, got startCalls=%d", adapter.startCalls.Load())
+	}
+
+	// 3. Targeting the sleeping Captain via thread.get transparently wakes the container!
+	gotCap, err := cli.ThreadGet(ctx, capThread.ID)
+	if err != nil {
+		t.Fatalf("ThreadGet sleeping Captain: %v", err)
+	}
+	if gotCap.ID != capThread.ID || gotCap.HostID != sbHostID {
+		t.Fatalf("unexpected woken Captain: %+v", gotCap)
+	}
+	if adapter.startCalls.Load() != 1 {
+		t.Fatalf("expected transparent wake (startCalls=1) on thread.get, got %d", adapter.startCalls.Load())
+	}
+	wokenHost, err := cli.HostGet(ctx, protocol.HostGetParams{ID: sbHostID})
+	if err != nil {
+		t.Fatalf("HostGet woken: %v", err)
+	}
+	if wokenHost.Status != protocol.HostStatusOnline {
+		t.Fatalf("expected woken host online, got %q", wokenHost.Status)
+	}
+	if wokenHost.Sandbox != nil && len(wokenHost.Sandbox.CachedThreads) != 0 {
+		t.Fatalf("expected stale CachedThreads cleared after wake, got %+v", wokenHost.Sandbox.CachedThreads)
+	}
+
+	// 4. Wait for a second auto-sleep, then wake transparently via message.send (turn start)!
+	sleepDeadline2 := time.Now().Add(4 * time.Second)
+	for time.Now().Before(sleepDeadline2) {
+		if adapter.stopCalls.Load() >= 2 {
+			if h, herr := cli.HostGet(ctx, protocol.HostGetParams{ID: sbHostID}); herr == nil && h.Status == protocol.HostStatusStopped {
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if adapter.stopCalls.Load() < 2 {
+		t.Fatalf("expected second auto-sleep before message.send wake test, got stopCalls=%d", adapter.stopCalls.Load())
+	}
+	if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{
+		ThreadID:   capThread.ID,
+		Text:       "Wake up and report status",
+		ProviderID: "mock",
+		ModelID:    "mock-model",
+	}); err != nil {
+		t.Fatalf("MessageSend to sleeping Captain: %v", err)
+	}
+	if adapter.startCalls.Load() != 2 {
+		t.Fatalf("expected transparent wake (startCalls=2) on message.send, got %d", adapter.startCalls.Load())
+	}
+}
+
+func TestDockerAutoSleep_ActiveRunAndActiveTerminalPreventSleep(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// Configure peer daemon with a slow mock run so ActiveRuns > 0 persists past the idle threshold.
+	slowMock := provider.NewMockAdapter(provider.MockTurnScript{
+		StepDelay:  350 * time.Millisecond,
+		TextChunks: []string{"working ", "still working ", "done"},
+	})
+	peer, err := server.New(server.Config{
+		DataDir:                 t.TempDir(),
+		ListenAddr:              "127.0.0.1:0",
+		Version:                 "0.2.0-peer",
+		Registry:                provider.NewRegistry(slowMock),
+		SkipLock:                true,
+		SkipWriteFiles:          true,
+		DisableCLIUpdateChecker: true,
+	})
+	if err != nil {
+		t.Fatalf("peer server.New: %v", err)
+	}
+	if err := peer.Start(ctx); err != nil {
+		t.Fatalf("peer server.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = peer.Shutdown(context.Background()) })
+
+	adapter := newMockSandboxAdapter(protocol.SandboxProviderDocker, peer)
+	hubDir := t.TempDir()
+	sbSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
+		DataDir:         hubDir,
+		DisableKeychain: true,
+		DisableEnv:      true,
+	})
+	hub, err := server.New(server.Config{
+		DataDir:                  hubDir,
+		ListenAddr:               "127.0.0.1:0",
+		Version:                  "0.2.0-hub",
+		Registry:                 provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes:                sandbox.NewRegistry(sbSecrets, adapter),
+		SkipSandboxBootstrap:     true,
+		SandboxIdleCheckInterval: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("hub server.New: %v", err)
+	}
+	if err := hub.Start(ctx); err != nil {
+		t.Fatalf("hub server.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+
+	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	if _, err := cli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
+		ProviderID: protocol.SandboxProviderDocker,
+		APIKey:     "docker_mock_busy_1234",
+	}); err != nil {
+		t.Fatalf("SandboxSetCredentials: %v", err)
+	}
+
+	createdSB, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
+		ProviderID:     protocol.SandboxProviderDocker,
+		Name:           "busy-docker-box",
+		AutoStopIdleMs: 80,
+	})
+	if err != nil || createdSB.Host == nil {
+		t.Fatalf("SandboxCreate: %+v err=%v", createdSB, err)
+	}
+	sbHostID := createdSB.Host.ID
+
+	sbProj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		HostID:   sbHostID,
+		Name:     "Busy Repo",
+		RootPath: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate: %v", err)
+	}
+	capThread, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		HostID:    sbHostID,
+		ProjectID: sbProj.ID,
+		Title:     "Busy Captain",
+	})
+	if err != nil {
+		t.Fatalf("CaptainCreate: %v", err)
+	}
+
+	// Part A: Active run MUST prevent auto-sleep even well past the 80ms idle threshold.
+	if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{
+		ThreadID:   capThread.ID,
+		Text:       "Run a slow task",
+		ProviderID: "mock",
+		ModelID:    "mock-model",
+	}); err != nil {
+		t.Fatalf("MessageSend: %v", err)
+	}
+
+	// Wait for the run to actually be active on peer, then wait >250ms while it runs.
+	runStartDeadline := time.Now().Add(2 * time.Second)
+	for peer.Engine().ActiveRunCount() == 0 && time.Now().Before(runStartDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(250 * time.Millisecond)
+	if adapter.stopCalls.Load() != 0 {
+		t.Fatalf("expected active run to prevent auto-sleep, got stopCalls=%d", adapter.stopCalls.Load())
+	}
+
+	// Once the run finishes and goes idle, it SHOULD auto-sleep.
+	sleepDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(sleepDeadline) {
+		if adapter.stopCalls.Load() >= 1 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if adapter.stopCalls.Load() != 1 {
+		t.Fatalf("expected sandbox to auto-sleep after run completes and idles, got stopCalls=%d", adapter.stopCalls.Load())
+	}
+
+	// Part B: Active terminal MUST prevent auto-sleep until closed.
+	termDir := t.TempDir()
+	termSess, err := cli.TerminalCreate(ctx, protocol.TerminalCreateParams{
+		HostID: sbHostID,
+		Cwd:    termDir,
+		Shell:  "/bin/sh",
+	})
+	if err != nil {
+		t.Fatalf("TerminalCreate: %v", err)
+	}
+	if termSess.ID == "" {
+		t.Fatalf("expected terminal session ID")
+	}
+
+	// Wait >250ms (well past 80ms threshold) — active terminal MUST keep sandbox awake!
+	time.Sleep(250 * time.Millisecond)
+	if adapter.stopCalls.Load() != 1 {
+		t.Fatalf("expected active terminal to prevent auto-sleep, got stopCalls=%d", adapter.stopCalls.Load())
+	}
+
+	// Close the terminal — now the sandbox should auto-sleep.
+	if _, err := cli.TerminalClose(ctx, termSess.ID); err != nil {
+		t.Fatalf("TerminalClose: %v", err)
+	}
+	sleepDeadline2 := time.Now().Add(4 * time.Second)
+	for time.Now().Before(sleepDeadline2) {
+		if adapter.stopCalls.Load() >= 2 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if adapter.stopCalls.Load() != 2 {
+		t.Fatalf("expected sandbox to auto-sleep after terminal closes, got stopCalls=%d", adapter.stopCalls.Load())
+	}
+}
+
+func TestDockerAutoSleep_DisabledWhenZeroAndDefaultFromPrefs(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	peer := startTestServer(t)
+	adapter := newMockSandboxAdapter(protocol.SandboxProviderDocker, peer)
+
+	hubDir := t.TempDir()
+	sbSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
+		DataDir:         hubDir,
+		DisableKeychain: true,
+		DisableEnv:      true,
+	})
+	hub, err := server.New(server.Config{
+		DataDir:                  hubDir,
+		ListenAddr:               "127.0.0.1:0",
+		Version:                  "0.2.0-hub",
+		Registry:                 provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes:                sandbox.NewRegistry(sbSecrets, adapter),
+		SkipSandboxBootstrap:     true,
+		SandboxIdleCheckInterval: time.Hour, // driven deterministically via ReapIdleSandboxesOnceForTest
+	})
+	if err != nil {
+		t.Fatalf("hub server.New: %v", err)
+	}
+	if err := hub.Start(ctx); err != nil {
+		t.Fatalf("hub server.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+
+	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	if _, err := cli.SandboxSetCredentials(ctx, protocol.SandboxSetCredentialsParams{
+		ProviderID: protocol.SandboxProviderDocker,
+		APIKey:     "docker_mock_prefs_1234",
+	}); err != nil {
+		t.Fatalf("SandboxSetCredentials: %v", err)
+	}
+
+	// 1. Default DockerAutoSleepMinutes (nil -> 15 min) populates HostSandboxMeta.AutoStopIdleMs.
+	createdDefault, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
+		ProviderID: protocol.SandboxProviderDocker,
+		Name:       "docker-default-sleep",
+	})
+	if err != nil || createdDefault.Host == nil || createdDefault.Host.Sandbox == nil {
+		t.Fatalf("SandboxCreate default: %+v err=%v", createdDefault, err)
+	}
+	wantDefaultMs := int64(protocol.DefaultDockerAutoSleepMinutes) * 60 * 1000
+	if createdDefault.Host.Sandbox.AutoStopIdleMs != wantDefaultMs {
+		t.Fatalf("expected default AutoStopIdleMs=%d, got %d", wantDefaultMs, createdDefault.Host.Sandbox.AutoStopIdleMs)
+	}
+
+	// 2. Setting DockerAutoSleepMinutes = 0 disables Docker auto-sleep even after 20 minutes idle!
+	if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{
+		Patch: json.RawMessage(`{"dockerAutoSleepMinutes":0}`),
+	}); err != nil {
+		t.Fatalf("SettingsUpdate(dockerAutoSleepMinutes=0): %v", err)
+	}
+
+	// Also create a second Docker sandbox while setting is 0 -> AutoStopIdleMs should stay 0.
+	createdOff, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{
+		ProviderID: protocol.SandboxProviderDocker,
+		Name:       "docker-off-sleep",
+	})
+	if err != nil || createdOff.Host == nil || createdOff.Host.Sandbox == nil {
+		t.Fatalf("SandboxCreate off: %+v err=%v", createdOff, err)
+	}
+	if createdOff.Host.Sandbox.AutoStopIdleMs != 0 {
+		t.Fatalf("expected AutoStopIdleMs=0 when DockerAutoSleepMinutes=0, got %d", createdOff.Host.Sandbox.AutoStopIdleMs)
+	}
+
+	hub.ReapIdleSandboxesOnceForTest(ctx, time.Now().UTC().Add(30*time.Minute))
+	if adapter.stopCalls.Load() != 0 {
+		t.Fatalf("expected 0 stopCalls when DockerAutoSleepMinutes=0, got %d", adapter.stopCalls.Load())
+	}
+
+	// 3. Re-enabling DockerAutoSleepMinutes = 10 causes both idle Docker sandboxes to sleep after 20 minutes!
+	if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{
+		Patch: json.RawMessage(`{"dockerAutoSleepMinutes":10}`),
+	}); err != nil {
+		t.Fatalf("SettingsUpdate(dockerAutoSleepMinutes=10): %v", err)
+	}
+	hub.ReapIdleSandboxesOnceForTest(ctx, time.Now().UTC().Add(20*time.Minute))
+	if adapter.stopCalls.Load() != 2 {
+		t.Fatalf("expected both idle Docker sandboxes to sleep once re-enabled, got stopCalls=%d", adapter.stopCalls.Load())
+	}
+}

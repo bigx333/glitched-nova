@@ -109,6 +109,8 @@ type Config struct {
 	NovadBinaryPath string
 	// SkipSandboxBootstrap skips bootstrapping novad inside sandboxes on create/start (useful for tests).
 	SkipSandboxBootstrap bool
+	// SandboxIdleCheckInterval overrides how often the daemon checks idle sandboxes for auto-sleep (default 30s).
+	SandboxIdleCheckInterval time.Duration
 
 	// Optional explicit token pair (rotated on Start into DataDir if nil).
 	Tokens *lifecycle.TokenPair
@@ -217,6 +219,9 @@ type Server struct {
 
 	ephemeralTeardownMu sync.Mutex
 	ephemeralTeardowns  map[string]chan struct{}
+
+	sandboxActivityMu   sync.Mutex
+	sandboxLastActivity map[string]time.Time
 
 	cleanupMu     sync.Mutex
 	cleanupClosed bool
@@ -423,6 +428,7 @@ func New(cfg Config) (*Server, error) {
 		providersLoadedFromCache: providersLoadedFromCache,
 		newbornCaptains:          make(map[string]newbornCaptainWatch),
 		ephemeralTeardowns:       make(map[string]chan struct{}),
+		sandboxLastActivity:      make(map[string]time.Time),
 	}
 
 	engine.AddOnThreadRunEnd(s.handleEngineThreadRunEnd)
@@ -430,18 +436,19 @@ func New(cfg Config) (*Server, error) {
 	hostMgr := cfg.Hosts
 	if hostMgr == nil {
 		hostMgr, err = hosts.NewManager(hosts.Config{
-			LocalHostID:    hostID,
-			Version:        cfg.Version,
-			BuildID:        cfg.BuildID,
-			Store:          st,
-			LocalGit:       gitRunner,
-			LocalWorktrees: wtMgr,
-			EventSink:      s.publishRemoteRealtime,
-			SecretLookup:   hostSec.Lookup,
-			SecretSave:     hostSec.Save,
-			SecretDelete:   hostSec.Delete,
-			SandboxWaker:   s.wakeSandboxHost,
-			LocalStatus:    s.localHostStatus,
+			LocalHostID:     hostID,
+			Version:         cfg.Version,
+			BuildID:         cfg.BuildID,
+			Store:           st,
+			LocalGit:        gitRunner,
+			LocalWorktrees:  wtMgr,
+			EventSink:       s.publishRemoteRealtime,
+			SecretLookup:    hostSec.Lookup,
+			SecretSave:      hostSec.Save,
+			SecretDelete:    hostSec.Delete,
+			SandboxWaker:    s.wakeSandboxHost,
+			OnProxyActivity: s.onRemoteProxyActivity,
+			LocalStatus:     s.localHostStatus,
 		})
 		if err != nil {
 			if ownsStore {
@@ -639,6 +646,14 @@ func (s *Server) Start(ctx context.Context) error {
 		s.serveWG.Add(1)
 		go s.runCLIUpdateChecker(bgCtx)
 	}
+
+	// Rehydrate cached thread routing metadata from sleeping/stopped sandboxes so
+	// Captains and threads stay routable across daemon restarts without waking containers.
+	s.rehydrateCachedSandboxThreads(ctx)
+
+	// Background idle sandbox auto-sleep reaper (default 30s tick).
+	s.serveWG.Add(1)
+	go s.sandboxIdleReaperLoop(bgCtx)
 
 	return nil
 }

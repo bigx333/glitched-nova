@@ -62,8 +62,9 @@ type Config struct {
 	SecretLookup   func(hostID string) (string, map[string]string, string, error)
 	SecretSave     func(hostID string, token string, extraHeaders map[string]string, tokenHeader string) error
 	SecretDelete   func(hostID string) error
-	SandboxWaker   func(ctx context.Context, host protocol.Host) (protocol.Host, error)
-	HTTPClient     *http.Client
+	SandboxWaker    func(ctx context.Context, host protocol.Host) (protocol.Host, error)
+	OnProxyActivity func(hostID, method string)
+	HTTPClient      *http.Client
 	SSHTunnels     *SSHTunnelManager
 	ProbeTimeout   time.Duration
 	LocalStatus    func() (activeRuns int, activeTerminals int, capabilities []string)
@@ -1052,6 +1053,99 @@ func (m *Manager) PeerClient(ctx context.Context, hostID string) (*client.Client
 	return pc.client, nil
 }
 
+// ConnectedPeerClient returns the currently connected *client.Client for hostID
+// without auto-connecting or waking a stopped sandbox. Returns nil if not connected.
+func (m *Manager) ConnectedPeerClient(hostID string) *client.Client {
+	if m.IsLocalHost(hostID) {
+		return nil
+	}
+	id := strings.TrimSpace(hostID)
+	m.mu.RLock()
+	closed := m.closed
+	pc := m.peers[id]
+	m.mu.RUnlock()
+	if closed || pc == nil || pc.client == nil || pc.client.State() != client.StateConnected {
+		return nil
+	}
+	return pc.client
+}
+
+// ProbeHostHealth probes GET /healthz on hostID without opening a WebSocket
+// connection or waking a stopped sandbox.
+func (m *Manager) ProbeHostHealth(ctx context.Context, hostID string) (protocol.HealthStatus, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	hostID = strings.TrimSpace(hostID)
+	if m.IsLocalHost(hostID) {
+		local := m.LocalHost()
+		return protocol.HealthStatus{
+			Ready:           true,
+			HostID:          m.localHostID,
+			Platform:        local.Platform,
+			Arch:            local.Arch,
+			Version:         local.Version,
+			BuildID:         local.BuildID,
+			ProtocolVersion: local.ProtocolVersion,
+			Capabilities:    local.Capabilities,
+			ActiveRuns:      local.ActiveRuns,
+			ActiveTerminals: local.ActiveTerminals,
+			CheckedAt:       time.Now().UTC(),
+		}, nil
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, m.probeTimeout)
+	defer cancel()
+
+	host, err := m.loadHost(probeCtx, hostID)
+	if err != nil {
+		return protocol.HealthStatus{}, err
+	}
+	if isStoppedSandbox(host) {
+		return protocol.HealthStatus{}, errors.New("hosts: sandbox host is stopped")
+	}
+
+	var httpURL string
+	m.mu.RLock()
+	pc := m.peers[host.ID]
+	m.mu.RUnlock()
+	if pc != nil && strings.TrimSpace(pc.httpURL) != "" {
+		httpURL = pc.httpURL
+	} else if host.Transport == protocol.HostTransportSSH {
+		if existing, ok := m.sshTunnels.Get(host.ID); ok && strings.TrimSpace(existing.HTTPURL) != "" {
+			httpURL = existing.HTTPURL
+		} else {
+			return protocol.HealthStatus{}, errors.New("hosts: ssh tunnel not connected")
+		}
+	} else {
+		var rerr error
+		httpURL, _, rerr = resolveEndpoints(host)
+		if rerr != nil {
+			return protocol.HealthStatus{}, rerr
+		}
+	}
+
+	_, extraHeaders, _, _ := m.lookupSecret(host.ID, host)
+	var proxyHeaders map[string]string
+	if host.Kind == protocol.HostKindSandbox && len(extraHeaders) > 0 {
+		proxyHeaders = extraHeaders
+	}
+	health, latencyMs, err := probeHealthzWithHeaders(probeCtx, m.httpClient, httpURL, host.TLSRequired, proxyHeaders)
+	if err != nil {
+		return protocol.HealthStatus{}, err
+	}
+	if pc != nil {
+		now := time.Now().UTC()
+		pc.mu.Lock()
+		pc.latencyMs = latencyMs
+		pc.lastSeenAt = &now
+		pc.activeRuns = health.ActiveRuns
+		pc.activeTerminals = health.ActiveTerminals
+		pc.mu.Unlock()
+	}
+	return health, nil
+}
+
 // ProxyRPC forwards an arbitrary unary NDJSON RPC to the peer daemon identified by hostID.
 func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params any) (json.RawMessage, error) {
 	cli, err := m.PeerClient(ctx, hostID)
@@ -1061,9 +1155,15 @@ func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params an
 	if cli == nil {
 		return nil, ErrLocalHost
 	}
+	if m.cfg.OnProxyActivity != nil {
+		m.cfg.OnProxyActivity(hostID, method)
+	}
 	var raw json.RawMessage
 	if err := cli.Call(ctx, method, params, &raw); err != nil {
 		return nil, err
+	}
+	if m.cfg.OnProxyActivity != nil {
+		m.cfg.OnProxyActivity(hostID, method)
 	}
 	return raw, nil
 }
@@ -1077,6 +1177,9 @@ func (m *Manager) ProxyStream(ctx context.Context, hostID, method string, params
 	}
 	if cli == nil {
 		return nil, ErrLocalHost
+	}
+	if m.cfg.OnProxyActivity != nil {
+		m.cfg.OnProxyActivity(hostID, method)
 	}
 	return cli.Subscribe(ctx, method, params)
 }
@@ -1820,6 +1923,9 @@ func cloneSandboxMeta(in *protocol.HostSandboxMeta) *protocol.HostSandboxMeta {
 		return nil
 	}
 	cp := *in
+	if len(in.CachedThreads) > 0 {
+		cp.CachedThreads = append([]protocol.Thread(nil), in.CachedThreads...)
+	}
 	return &cp
 }
 

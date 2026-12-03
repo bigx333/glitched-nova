@@ -672,6 +672,32 @@ func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q stri
 				persistPrefs(st)
 			}
 		})
+		dockerSleepPresets := []int{0, 5, 15, 30, 60}
+		effSleepMins := st.Preferences.EffectiveDockerAutoSleepMinutes()
+		dockerSleepIdx := 2 // 15 min default
+		for i, preset := range dockerSleepPresets {
+			if preset == effSleepMins {
+				dockerSleepIdx = i
+				break
+			}
+		}
+		settingRowItem(
+			c,
+			"dev-docker-auto-sleep",
+			"Docker auto-sleep",
+			"Sleep idle Docker sandboxes (including Captains) when no runs or terminals are active. They wake automatically when messaged.",
+			"docker auto sleep idle sandbox container captain wake",
+			q,
+			func() {
+				if ui.Segmented(c.Key("set-docker-auto-sleep"), &dockerSleepIdx, "Off", "5 min", "15 min", "30 min", "60 min").Label("Docker auto-sleep").Changed() {
+					if dockerSleepIdx >= 0 && dockerSleepIdx < len(dockerSleepPresets) {
+						mins := dockerSleepPresets[dockerSleepIdx]
+						st.Preferences.DockerAutoSleepMinutes = &mins
+						persistPrefs(st)
+					}
+				}
+			},
+		)
 		settingRowItem(c, "dev-clone", "Clone folder", "Default folder for cloned repositories.", "clone folder directory", q, func() {
 			ui.TextInput(c.Key("set-clone-dir"), &st.Preferences.CloneFolder).Width(240).Height(30).Padding(0, 10).Placeholder(clonePlaceholder)
 		})
@@ -1612,13 +1638,21 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 				row.Background(pal.AccentSoft)
 			}
 			row.Children(func() {
+				isSleepingDocker := sb.ProviderID == protocol.SandboxProviderDocker && strings.EqualFold(strings.TrimSpace(sb.State), "stopped")
 				ui.Column(c).Grow(1).Gap(3).Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(7).Wrap().Children(func() {
 						stFG, stBG := sandboxStateColors(pal, tk, sb.State)
 						ui.Box(c).Size(8, 8).Radius(4).Background(stFG).Shrink(0)
 						ui.Text(c, sbName).FontSize(13).FontWeight(500).TextColor(pal.Text)
 						theme.Badge(c, provLabel, tk.PrimaryInk, pal.AccentSoft)
-						theme.Badge(c, nonEmpty(sb.State, "unknown"), stFG, stBG)
+						stateLabel := nonEmpty(sb.State, "unknown")
+						if isSleepingDocker {
+							stateLabel = "Sleeping"
+						}
+						stateBadge := theme.Badge(c, stateLabel, stFG, stBG)
+						if isSleepingDocker {
+							stateBadge.Tooltip("Wakes automatically on message")
+						}
 						if sb.Size != "" {
 							theme.Badge(c, sb.Size, tk.Muted1, tk.Secondary)
 						}
@@ -1648,7 +1682,10 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 							})
 						}
 					})
-					metaParts := make([]string, 0, 3)
+					metaParts := make([]string, 0, 4)
+					if isSleepingDocker {
+						metaParts = append(metaParts, "Sleeping · auto-wakes on use")
+					}
 					if sb.Image != "" {
 						metaParts = append(metaParts, sb.Image)
 					}
@@ -1677,7 +1714,11 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 					}
 
 					if sb.State == "stopped" || sb.State == "error" {
-						subtleActionButton(c, "sb-start-"+sbID, "play.fill", "Start / Resume", false, func() {
+						startBtnLbl := "Start / Resume"
+						if isSleepingDocker {
+							startBtnLbl = "Wake"
+						}
+						subtleActionButton(c, "sb-start-"+sbID, "play.fill", startBtnLbl, false, func() {
 							var updated protocol.SandboxInstance
 							runRPCWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
 								return st.Backend.Call(ctx, protocol.MethodSandboxStart, actionParams, &updated)

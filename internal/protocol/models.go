@@ -1330,9 +1330,10 @@ type AppPreferences struct {
 	SwitchExistingTab bool   `json:"switchExistingTab"`
 
 	// Local Machine
-	KeepAwake      bool   `json:"keepAwake"`
-	CloneFolder    string `json:"cloneFolder,omitempty"`
-	WorktreeFolder string `json:"worktreeFolder,omitempty"`
+	KeepAwake              bool   `json:"keepAwake"`
+	DockerAutoSleepMinutes *int   `json:"dockerAutoSleepMinutes,omitempty"`
+	CloneFolder            string `json:"cloneFolder,omitempty"`
+	WorktreeFolder         string `json:"worktreeFolder,omitempty"`
 
 	// Models & Agent Defaults
 	DefaultProviderID   string           `json:"defaultProviderId,omitempty"`
@@ -1424,6 +1425,33 @@ func (p AppPreferences) CheckCLIUpdatesEnabled() bool {
 // in the composer are enabled (defaults to true when unset).
 func (p AppPreferences) PromptSuggestionsEnabled() bool {
 	return p.PromptSuggestions == nil || *p.PromptSuggestions
+}
+
+// DefaultDockerAutoSleepMinutes is the default idle timeout (in minutes) before
+// managed Docker sandboxes automatically sleep.
+const DefaultDockerAutoSleepMinutes = 15
+
+// EffectiveDockerAutoSleepMinutes returns the configured idle sleep timeout in
+// minutes for managed Docker sandboxes, defaulting to DefaultDockerAutoSleepMinutes
+// when unset, or 0 when disabled (<= 0).
+func (p AppPreferences) EffectiveDockerAutoSleepMinutes() int {
+	if p.DockerAutoSleepMinutes == nil {
+		return DefaultDockerAutoSleepMinutes
+	}
+	if *p.DockerAutoSleepMinutes <= 0 {
+		return 0
+	}
+	return *p.DockerAutoSleepMinutes
+}
+
+// EffectiveDockerAutoSleepIdleMs returns the effective Docker auto-sleep idle
+// threshold in milliseconds (0 when disabled).
+func (p AppPreferences) EffectiveDockerAutoSleepIdleMs() int64 {
+	mins := p.EffectiveDockerAutoSleepMinutes()
+	if mins <= 0 {
+		return 0
+	}
+	return int64(mins) * 60 * 1000
 }
 
 // UsageBucket aggregates token/cost usage for a day, model, or project.
@@ -1524,6 +1552,7 @@ type HostSandboxMeta struct {
 	DesktopURL     string            `json:"desktopUrl,omitempty"`
 	AutoStopIdleMs int64             `json:"autoStopIdleMs,omitempty"`
 	Ephemeral      bool              `json:"ephemeral,omitempty"`
+	CachedThreads  []Thread          `json:"cachedThreads,omitempty"`
 }
 
 // Host describes a local, remote machine, or sandbox novad daemon managed by the Hub.

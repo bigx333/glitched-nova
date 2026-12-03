@@ -1057,7 +1057,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if s.isRemoteHost(p.HostID) {
 			targetHost = p.HostID
 		} else if strings.TrimSpace(p.HostID) == "" && p.ProjectID != "" {
-			targetHost = s.resolveProjectHost(ctx, p.ProjectID)
+			if candidate := s.resolveProjectHost(ctx, p.ProjectID); candidate != "" && !s.isHostStoppedSandbox(ctx, candidate) {
+				targetHost = candidate
+			}
 		}
 		if targetHost != "" {
 			rp := p
@@ -1083,6 +1085,12 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		s.hydrateThreadsAttention(ctx, res.Threads)
 		if strings.TrimSpace(p.HostID) == "" {
+			seen := make(map[string]struct{}, len(res.Threads))
+			for _, th := range res.Threads {
+				if th.ID != "" {
+					seen[th.ID] = struct{}{}
+				}
+			}
 			for _, h := range s.onlineRemoteHosts(ctx) {
 				rp := p
 				rp.HostID = hosts.LocalHostIDAlias
@@ -1091,10 +1099,27 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					for i := range remote.Threads {
 						remote.Threads[i].HostID = h.ID
 						s.rememberRemoteThreadInfo(remote.Threads[i], h.ID)
+						if remote.Threads[i].ID != "" {
+							seen[remote.Threads[i].ID] = struct{}{}
+						}
 					}
 					res.Threads = append(res.Threads, remote.Threads...)
 					res.Total += remote.Total
 				}
+			}
+			for _, th := range s.cachedThreadsForStoppedSandboxes(ctx) {
+				if th.ID == "" {
+					continue
+				}
+				if _, exists := seen[th.ID]; exists {
+					continue
+				}
+				if !matchesThreadListParams(th, p) {
+					continue
+				}
+				seen[th.ID] = struct{}{}
+				res.Threads = append(res.Threads, th)
+				res.Total++
 			}
 			sort.SliceStable(res.Threads, func(i, j int) bool {
 				return res.Threads[i].UpdatedAt.After(res.Threads[j].UpdatedAt)
@@ -2346,6 +2371,49 @@ func (s *Server) handleTagRPC(ctx context.Context, req protocol.Request) (any, e
 
 // --- 9. captain.* ---
 
+func matchesThreadListParams(th protocol.Thread, p protocol.ThreadListParams) bool {
+	if !p.IncludeArchived && th.Archived {
+		return false
+	}
+	if !p.IncludeSubagent && p.Kind == "" && th.Kind == protocol.ThreadKindSubagent {
+		return false
+	}
+	if p.ProjectID != "" && th.ProjectID != p.ProjectID {
+		return false
+	}
+	if p.FolderID != "" && th.FolderID != p.FolderID {
+		return false
+	}
+	if p.CaptainID != "" && th.CaptainID != p.CaptainID {
+		return false
+	}
+	if p.Kind != "" && th.Kind != p.Kind {
+		return false
+	}
+	if p.Status != "" && th.Status != p.Status {
+		return false
+	}
+	if p.TagID != "" {
+		foundTag := false
+		for _, t := range th.Tags {
+			if t == p.TagID {
+				foundTag = true
+				break
+			}
+		}
+		if !foundTag {
+			return false
+		}
+	}
+	if q := strings.ToLower(strings.TrimSpace(p.Query)); q != "" {
+		if !strings.Contains(strings.ToLower(th.Title), q) &&
+			!strings.Contains(strings.ToLower(th.Code), q) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (any, error) {
 	switch req.Method {
 	case protocol.MethodCaptainList:
@@ -2353,9 +2421,13 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		seen := make(map[string]struct{}, len(captains))
 		for i := range captains {
 			if captains[i].HostID == "" {
 				captains[i].HostID = hosts.LocalHostIDAlias
+			}
+			if captains[i].ID != "" {
+				seen[captains[i].ID] = struct{}{}
 			}
 		}
 		s.hydrateThreadsAttention(ctx, captains)
@@ -2371,9 +2443,25 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 						remote.Threads[i].Kind = protocol.ThreadKindCaptain
 					}
 					s.rememberRemoteThreadInfo(remote.Threads[i], h.ID)
+					if remote.Threads[i].ID != "" {
+						if _, exists := seen[remote.Threads[i].ID]; exists {
+							continue
+						}
+						seen[remote.Threads[i].ID] = struct{}{}
+					}
+					captains = append(captains, remote.Threads[i])
 				}
-				captains = append(captains, remote.Threads...)
 			}
+		}
+		for _, th := range s.cachedThreadsForStoppedSandboxes(ctx) {
+			if th.ID == "" || th.Archived || th.Kind != protocol.ThreadKindCaptain {
+				continue
+			}
+			if _, exists := seen[th.ID]; exists {
+				continue
+			}
+			seen[th.ID] = struct{}{}
+			captains = append(captains, th)
 		}
 		return protocol.CaptainListResult{Captains: captains}, nil
 

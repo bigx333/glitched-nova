@@ -524,6 +524,13 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			inst.Name = firstString(p.Name, fmt.Sprintf("%s-%s", inst.ProviderID, inst.ID))
 		}
 
+		autoStopIdleMs := p.AutoStopIdleMs
+		if p.ProviderID == protocol.SandboxProviderDocker && autoStopIdleMs == 0 && s.store != nil {
+			if prefs, perr := s.store.GetPreferences(ctx); perr == nil {
+				autoStopIdleMs = prefs.EffectiveDockerAutoSleepIdleMs()
+			}
+		}
+
 		persistCreateAndHint := func(persistCtx context.Context, sb protocol.SandboxInstance, ep *sandbox.EndpointInfo, hasToken bool) (protocol.SandboxInstance, *protocol.Host, error) {
 			if ep != nil {
 				if ep.HTTPURL != "" {
@@ -537,7 +544,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			if uerr != nil {
 				return sb, nil, uerr
 			}
-			savedHost := s.syncSandboxHostRecord(persistCtx, savedSB, ep, p.Ephemeral, p.AutoStopIdleMs, hasToken)
+			savedHost := s.syncSandboxHostRecord(persistCtx, savedSB, ep, p.Ephemeral, autoStopIdleMs, hasToken)
 			s.engine.EmitHint(persistCtx, protocol.TableSandboxes, protocol.HintInsert, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
 			if savedHost != nil {
 				s.engine.EmitHint(persistCtx, protocol.TableHosts, protocol.HintInsert, savedHost.ID, protocol.HintScopes{HostID: savedHost.ID})
@@ -641,6 +648,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			}
 			cancel()
 		}
+		if savedHost != nil {
+			s.touchSandboxActivity(savedHost.ID, time.Now().UTC())
+		}
 		return protocol.SandboxCreateResult{
 			Sandbox: savedSB,
 			Host:    savedHost,
@@ -685,7 +695,8 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			if uerr != nil {
 				return sb, uerr
 			}
-			savedHost := s.syncSandboxHostRecord(persistCtx, savedSB, ep, false, 0, hasToken)
+			emptyCache := []protocol.Thread{}
+			savedHost := s.syncSandboxHostRecordWithCache(persistCtx, savedSB, ep, false, 0, hasToken, &emptyCache)
 			s.engine.EmitHint(persistCtx, protocol.TableSandboxes, protocol.HintUpdate, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
 			if savedHost != nil {
 				s.engine.EmitHint(persistCtx, protocol.TableHosts, protocol.HintUpdate, savedHost.ID, protocol.HintScopes{HostID: savedHost.ID})
@@ -741,6 +752,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			_, _ = s.hosts.Connect(connectCtx, savedSB.HostID)
 			cancel()
 		}
+		if savedSB.HostID != "" {
+			s.touchSandboxActivity(savedSB.HostID, time.Now().UTC())
+		}
 		return savedSB, nil
 
 	case protocol.MethodSandboxStop:
@@ -752,7 +766,13 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		hostID := firstString(existing.HostID, p.HostID)
+		hostID := firstString(existing.HostID, p.HostID, sandboxHostID(providerID, sandboxID))
+		var cachedPtr *[]protocol.Thread
+		if hostID != "" {
+			if snapped, ok := s.snapshotRemoteThreadsForHost(ctx, hostID); ok {
+				cachedPtr = &snapped
+			}
+		}
 		if hostID != "" && s.hosts != nil {
 			_, _ = s.hosts.Disconnect(ctx, hostID)
 		}
@@ -777,7 +797,15 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		savedHost := s.syncSandboxHostRecord(ctx, savedSB, nil, false, 0, false)
+		savedHost := s.syncSandboxHostRecordWithCache(ctx, savedSB, nil, false, 0, false, cachedPtr)
+		if cachedPtr != nil && savedSB.HostID != "" {
+			for _, th := range *cachedPtr {
+				if th.ID != "" {
+					th.HostID = savedSB.HostID
+					s.rememberRemoteThreadInfo(th, savedSB.HostID)
+				}
+			}
+		}
 		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
 		if savedHost != nil {
 			s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, savedHost.ID, protocol.HintScopes{HostID: savedHost.ID})
@@ -875,6 +903,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintInsert, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
 		if savedHost != nil {
 			s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintInsert, savedHost.ID, protocol.HintScopes{HostID: savedHost.ID})
+		}
+		if savedHost != nil {
+			s.touchSandboxActivity(savedHost.ID, time.Now().UTC())
 		}
 		return protocol.SandboxCreateResult{
 			Sandbox: savedSB,
@@ -1126,6 +1157,18 @@ func (s *Server) syncSandboxHostRecord(
 	autoStopIdleMs int64,
 	hasToken bool,
 ) *protocol.Host {
+	return s.syncSandboxHostRecordWithCache(ctx, sb, ep, ephemeral, autoStopIdleMs, hasToken, nil)
+}
+
+func (s *Server) syncSandboxHostRecordWithCache(
+	ctx context.Context,
+	sb protocol.SandboxInstance,
+	ep *sandbox.EndpointInfo,
+	ephemeral bool,
+	autoStopIdleMs int64,
+	hasToken bool,
+	cachedThreads *[]protocol.Thread,
+) *protocol.Host {
 	hostID := firstString(sb.HostID, sandboxHostID(sb.ProviderID, sb.ID))
 	existing, err := s.store.GetHost(ctx, hostID)
 	isNew := err != nil
@@ -1189,8 +1232,15 @@ func (s *Server) syncSandboxHostRecord(
 	if ephemeral {
 		meta.Ephemeral = true
 	}
-	if autoStopIdleMs > 0 {
+	if autoStopIdleMs != 0 {
 		meta.AutoStopIdleMs = autoStopIdleMs
+	}
+	if cachedThreads != nil {
+		if len(*cachedThreads) == 0 {
+			meta.CachedThreads = nil
+		} else {
+			meta.CachedThreads = append([]protocol.Thread(nil), (*cachedThreads)...)
+		}
 	}
 	h.Sandbox = meta
 
@@ -1344,7 +1394,9 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 
 	applySandboxEndpointToHost(&host, ep)
 	host.Sandbox.SandboxState = inst.State
+	host.Sandbox.CachedThreads = nil
 	host.Status = protocol.HostStatusConnecting
+	s.touchSandboxActivity(host.ID, time.Now().UTC())
 
 	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, inst.ID, protocol.HintScopes{HostID: host.ID})
 	return host, nil
@@ -1377,16 +1429,20 @@ func sandboxLinkedCaptainsConflictError(caps []protocol.Thread) error {
 
 // activeCaptainsOnHost returns non-archived Captains running on a remote host.
 // When the host is stopped or unreachable, it falls back to cached remote
-// Captain metadata so stopping a sandbox cannot bypass the deletion lock.
+// Captain metadata (both in-memory and persisted Host.Sandbox.CachedThreads)
+// so stopping a sandbox or restarting the daemon cannot bypass the deletion lock.
 func (s *Server) activeCaptainsOnHost(ctx context.Context, hostID string) []protocol.Thread {
 	hostID = strings.TrimSpace(hostID)
 	if hostID == "" || !s.isRemoteHost(hostID) {
 		return nil
 	}
+	var hostRecord *protocol.Host
 	if s.hosts != nil {
 		if h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID}); err == nil {
+			hostCopy := h
+			hostRecord = &hostCopy
 			if h.Status == protocol.HostStatusStopped || (h.Sandbox != nil && strings.EqualFold(strings.TrimSpace(h.Sandbox.SandboxState), sandbox.StateStopped)) {
-				return s.cachedActiveCaptainsOnHost(hostID)
+				return s.cachedActiveCaptainsForHostRecord(hostID, hostRecord)
 			}
 		}
 	}
@@ -1409,7 +1465,38 @@ func (s *Server) activeCaptainsOnHost(ctx context.Context, hostID string) []prot
 		s.reconcileCachedCaptainsForHost(hostID, active)
 		return active
 	}
-	return s.cachedActiveCaptainsOnHost(hostID)
+	return s.cachedActiveCaptainsForHostRecord(hostID, hostRecord)
+}
+
+func (s *Server) cachedActiveCaptainsForHostRecord(hostID string, hostRecord *protocol.Host) []protocol.Thread {
+	mem := s.cachedActiveCaptainsOnHost(hostID)
+	if hostRecord == nil || hostRecord.Sandbox == nil || len(hostRecord.Sandbox.CachedThreads) == 0 {
+		return mem
+	}
+	byID := make(map[string]protocol.Thread, len(mem)+len(hostRecord.Sandbox.CachedThreads))
+	for _, th := range mem {
+		if th.ID != "" {
+			byID[th.ID] = th
+		}
+	}
+	for _, th := range hostRecord.Sandbox.CachedThreads {
+		if th.ID == "" || th.Archived || th.Kind != protocol.ThreadKindCaptain {
+			continue
+		}
+		th.HostID = hostID
+		byID[th.ID] = th
+	}
+	out := make([]protocol.Thread, 0, len(byID))
+	for _, th := range byID {
+		out = append(out, th)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Title != out[j].Title {
+			return out[i].Title < out[j].Title
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
 }
 
 func (s *Server) cachedActiveCaptainsOnHost(hostID string) []protocol.Thread {
@@ -1599,11 +1686,22 @@ func (s *Server) stopEphemeralSandboxHost(ctx context.Context, host protocol.Hos
 	if !isEphemeralSandboxHost(host) || s.sandboxes == nil {
 		return
 	}
+	_ = s.sleepSandboxHost(ctx, host, nil)
+}
+
+// sleepSandboxHost disconnects a sandbox host, stops its underlying container/VM,
+// persists its stopped status while preserving Ephemeral and AutoStopIdleMs,
+// optionally saves a snapshot of CachedThreads, re-registers cached thread routing,
+// and emits TableSandboxes and TableHosts hints.
+func (s *Server) sleepSandboxHost(ctx context.Context, host protocol.Host, cachedThreads []protocol.Thread) error {
+	if host.Kind != protocol.HostKindSandbox || host.Sandbox == nil || s.sandboxes == nil {
+		return nil
+	}
 	providerID := host.Sandbox.ProviderID
 	sandboxID := host.Sandbox.SandboxID
 	hostID := host.ID
 	if providerID == "" || sandboxID == "" {
-		return
+		return nil
 	}
 
 	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -1614,7 +1712,7 @@ func (s *Server) stopEphemeralSandboxHost(ctx context.Context, host protocol.Hos
 	}
 	inst, err := s.sandboxes.Stop(stopCtx, providerID, sandboxID)
 	if err != nil {
-		return
+		return err
 	}
 	existing, _ := s.store.GetSandbox(stopCtx, sandboxID)
 	if inst.ProviderID == "" {
@@ -1630,13 +1728,365 @@ func (s *Server) stopEphemeralSandboxHost(ctx context.Context, host protocol.Hos
 
 	savedSB, uerr := s.store.UpsertSandbox(stopCtx, inst)
 	if uerr != nil {
-		return
+		return uerr
 	}
-	savedHost := s.syncSandboxHostRecord(stopCtx, savedSB, nil, true, 0, false)
+
+	var cachePtr *[]protocol.Thread
+	if cachedThreads != nil {
+		normalized := make([]protocol.Thread, len(cachedThreads))
+		for i, th := range cachedThreads {
+			if th.HostID == "" {
+				th.HostID = savedSB.HostID
+			}
+			normalized[i] = th
+		}
+		cachePtr = &normalized
+	}
+	savedHost := s.syncSandboxHostRecordWithCache(
+		stopCtx,
+		savedSB,
+		nil,
+		host.Sandbox.Ephemeral,
+		host.Sandbox.AutoStopIdleMs,
+		false,
+		cachePtr,
+	)
+	if cachePtr != nil && savedSB.HostID != "" {
+		for _, th := range *cachePtr {
+			if th.ID != "" {
+				s.rememberRemoteThreadInfo(th, savedSB.HostID)
+			}
+		}
+	}
 	s.engine.EmitHint(stopCtx, protocol.TableSandboxes, protocol.HintUpdate, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
 	if savedHost != nil {
 		s.engine.EmitHint(stopCtx, protocol.TableHosts, protocol.HintUpdate, savedHost.ID, protocol.HintScopes{HostID: savedHost.ID})
 	}
+	return nil
+}
+
+// --- Sandbox Activity Tracking, Idle Auto-Sleep Reaper & Sleeping Thread Cache ---
+
+const defaultSandboxIdleCheckInterval = 30 * time.Second
+
+func isPassiveRemoteMethod(method string) bool {
+	method = strings.TrimSpace(method)
+	if method == "" {
+		return true
+	}
+	if strings.HasPrefix(method, "host.") || strings.HasPrefix(method, "sandbox.") {
+		return true
+	}
+	switch method {
+	case protocol.MethodThreadList,
+		protocol.MethodCaptainList,
+		protocol.MethodDaemonInfo,
+		protocol.MethodDaemonHealth,
+		protocol.MethodProjectList,
+		protocol.MethodWorktreeList,
+		protocol.MethodDriveVolumeList,
+		protocol.MethodTerminalList,
+		protocol.MethodRequestList,
+		protocol.MethodProviderList,
+		protocol.MethodProviderModels,
+		protocol.MethodProviderCheckUpdates,
+		protocol.MethodPortsList,
+		protocol.MethodSubscribeEvents,
+		string(protocol.EventCLIUpdatesAvailable):
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) touchSandboxActivity(hostID string, at time.Time) {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" || !s.isRemoteHost(hostID) {
+		return
+	}
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	s.sandboxActivityMu.Lock()
+	if s.sandboxLastActivity == nil {
+		s.sandboxLastActivity = make(map[string]time.Time)
+	}
+	if prev, ok := s.sandboxLastActivity[hostID]; !ok || at.After(prev) {
+		s.sandboxLastActivity[hostID] = at
+	}
+	s.sandboxActivityMu.Unlock()
+}
+
+func (s *Server) touchSandboxActivityForMethod(hostID, method string) {
+	if isPassiveRemoteMethod(method) {
+		return
+	}
+	s.touchSandboxActivity(hostID, time.Now().UTC())
+}
+
+func (s *Server) onRemoteProxyActivity(hostID, method string) {
+	s.touchSandboxActivityForMethod(hostID, method)
+}
+
+func (s *Server) forgetSandboxActivity(hostID string) {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" {
+		return
+	}
+	s.sandboxActivityMu.Lock()
+	delete(s.sandboxLastActivity, hostID)
+	s.sandboxActivityMu.Unlock()
+}
+
+func (s *Server) sandboxActivityTime(hostID string, lastSeenAt *time.Time, updatedAt, createdAt time.Time) time.Time {
+	hostID = strings.TrimSpace(hostID)
+	if hostID != "" {
+		s.sandboxActivityMu.Lock()
+		ts := s.sandboxLastActivity[hostID]
+		s.sandboxActivityMu.Unlock()
+		if !ts.IsZero() {
+			return ts
+		}
+	}
+	if lastSeenAt != nil && !lastSeenAt.IsZero() {
+		return *lastSeenAt
+	}
+	if !updatedAt.IsZero() {
+		return updatedAt
+	}
+	if !createdAt.IsZero() {
+		return createdAt
+	}
+	return time.Time{}
+}
+
+func (s *Server) sandboxIdleReaperLoop(ctx context.Context) {
+	defer s.serveWG.Done()
+
+	interval := s.cfg.SandboxIdleCheckInterval
+	if interval <= 0 {
+		interval = defaultSandboxIdleCheckInterval
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			s.reapIdleSandboxesOnce(ctx, now.UTC())
+		}
+	}
+}
+
+func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
+	if s.hosts == nil || s.sandboxes == nil || s.store == nil || s.shutting.Load() {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+
+	allHosts, err := s.hosts.ListHosts(ctx, protocol.HostListParams{})
+	if err != nil || len(allHosts) == 0 {
+		return
+	}
+	prefs, prefsErr := s.store.GetPreferences(ctx)
+
+	for _, h := range allHosts {
+		if ctx.Err() != nil || s.shutting.Load() {
+			return
+		}
+		if h.IsLocal || !h.Enabled || h.Kind != protocol.HostKindSandbox || h.Sandbox == nil {
+			continue
+		}
+		if h.Status == protocol.HostStatusStopped || h.Status == protocol.HostStatusProvisioning {
+			continue
+		}
+		sbState := strings.ToLower(strings.TrimSpace(h.Sandbox.SandboxState))
+		if sbState == sandbox.StateStopped || sbState == sandbox.StateStopping || sbState == sandbox.StateDeleted {
+			continue
+		}
+
+		var threshold time.Duration
+		if h.Sandbox.AutoStopIdleMs < 0 {
+			continue
+		}
+		if h.Sandbox.ProviderID == protocol.SandboxProviderDocker && prefsErr == nil && prefs.EffectiveDockerAutoSleepIdleMs() <= 0 {
+			continue
+		}
+		if h.Sandbox.AutoStopIdleMs > 0 {
+			threshold = time.Duration(h.Sandbox.AutoStopIdleMs) * time.Millisecond
+		} else if h.Sandbox.ProviderID == protocol.SandboxProviderDocker {
+			if prefsErr != nil {
+				continue
+			}
+			ms := prefs.EffectiveDockerAutoSleepIdleMs()
+			if ms <= 0 {
+				continue
+			}
+			threshold = time.Duration(ms) * time.Millisecond
+		} else {
+			continue
+		}
+
+		lastActive := s.sandboxActivityTime(h.ID, h.LastSeenAt, h.UpdatedAt, h.CreatedAt)
+		if lastActive.IsZero() {
+			s.touchSandboxActivity(h.ID, now)
+			continue
+		}
+		if now.Sub(lastActive) < threshold {
+			continue
+		}
+
+		// Safety check: NEVER sleep a sandbox while runs or terminals are active.
+		// Always probe live /healthz first so cached peer ActiveRuns/ActiveTerminals
+		// counts refresh once a run or terminal exits.
+		probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
+		health, herr := s.hosts.ProbeHostHealth(probeCtx, h.ID)
+		if herr == nil {
+			if health.ActiveRuns > 0 || health.ActiveTerminals > 0 {
+				probeCancel()
+				s.touchSandboxActivity(h.ID, now)
+				continue
+			}
+		} else if h.ActiveRuns > 0 || h.ActiveTerminals > 0 {
+			probeCancel()
+			s.touchSandboxActivity(h.ID, now)
+			continue
+		}
+
+		// Fetch remote threads without waking and without touching sandbox activity.
+		var cachedThreads []protocol.Thread
+		cli := s.hosts.ConnectedPeerClient(h.ID)
+		if cli == nil && herr == nil {
+			// Container is live (healthz responded) and not stopped; safe to inspect threads.
+			if c, cerr := s.hosts.PeerClient(probeCtx, h.ID); cerr == nil {
+				cli = c
+			}
+		}
+		busy := false
+		if cli != nil {
+			if res, lerr := cli.ThreadList(probeCtx, protocol.ThreadListParams{
+				HostID:          hosts.LocalHostIDAlias,
+				IncludeArchived: true,
+			}); lerr == nil && res != nil {
+				cachedThreads = make([]protocol.Thread, 0, len(res.Threads))
+				for _, th := range res.Threads {
+					if th.Status == protocol.ThreadStatusWorking ||
+						th.Status == protocol.ThreadStatusWaiting ||
+						strings.TrimSpace(th.ActiveRunID) != "" {
+						busy = true
+						break
+					}
+					th.HostID = h.ID
+					cachedThreads = append(cachedThreads, th)
+				}
+			}
+		}
+		probeCancel()
+
+		if busy {
+			s.touchSandboxActivity(h.ID, now)
+			continue
+		}
+
+		_ = s.sleepSandboxHost(ctx, h, cachedThreads)
+	}
+}
+
+func (s *Server) snapshotRemoteThreadsForHost(ctx context.Context, hostID string) ([]protocol.Thread, bool) {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" || s.hosts == nil || !s.isRemoteHost(hostID) {
+		return nil, false
+	}
+	cli := s.hosts.ConnectedPeerClient(hostID)
+	if cli == nil {
+		return nil, false
+	}
+	snapCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	res, err := cli.ThreadList(snapCtx, protocol.ThreadListParams{
+		HostID:          hosts.LocalHostIDAlias,
+		IncludeArchived: true,
+	})
+	if err != nil || res == nil {
+		return nil, false
+	}
+	out := make([]protocol.Thread, 0, len(res.Threads))
+	for _, th := range res.Threads {
+		th.HostID = hostID
+		out = append(out, th)
+	}
+	return out, true
+}
+
+func (s *Server) rehydrateCachedSandboxThreads(ctx context.Context) {
+	if s.store == nil {
+		return
+	}
+	all, err := s.store.ListHosts(ctx, true)
+	if err != nil {
+		return
+	}
+	for _, h := range all {
+		if h.IsLocal || h.Kind != protocol.HostKindSandbox || h.Sandbox == nil {
+			continue
+		}
+		for _, th := range h.Sandbox.CachedThreads {
+			if th.ID == "" {
+				continue
+			}
+			th.HostID = h.ID
+			s.rememberRemoteThreadInfo(th, h.ID)
+		}
+	}
+}
+
+func (s *Server) cachedThreadsForStoppedSandboxes(ctx context.Context) []protocol.Thread {
+	if s.hosts == nil {
+		return nil
+	}
+	all, err := s.hosts.ListHosts(ctx, protocol.HostListParams{})
+	if err != nil {
+		return nil
+	}
+	var out []protocol.Thread
+	for _, h := range all {
+		if h.IsLocal || !h.Enabled || h.Kind != protocol.HostKindSandbox || h.Sandbox == nil {
+			continue
+		}
+		isStopped := h.Status == protocol.HostStatusStopped ||
+			strings.EqualFold(strings.TrimSpace(h.Sandbox.SandboxState), sandbox.StateStopped)
+		if !isStopped || len(h.Sandbox.CachedThreads) == 0 {
+			continue
+		}
+		for _, th := range h.Sandbox.CachedThreads {
+			if th.ID == "" {
+				continue
+			}
+			th.HostID = h.ID
+			s.rememberRemoteThreadInfo(th, h.ID)
+			out = append(out, th)
+		}
+	}
+	return out
+}
+
+func (s *Server) isHostStoppedSandbox(ctx context.Context, hostID string) bool {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" || s.hosts == nil || !s.isRemoteHost(hostID) {
+		return false
+	}
+	h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
+	if err != nil || h.Kind != protocol.HostKindSandbox {
+		return false
+	}
+	if h.Status == protocol.HostStatusStopped {
+		return true
+	}
+	return h.Sandbox != nil && strings.EqualFold(strings.TrimSpace(h.Sandbox.SandboxState), sandbox.StateStopped)
 }
 
 // --- Transparent Multi-Host Routing & Aggregation Helpers ---
@@ -1821,6 +2271,7 @@ func (s *Server) forgetRemoteHost(hostID string) {
 		}
 	}
 	s.remoteIndexMu.Unlock()
+	s.forgetSandboxActivity(hostID)
 }
 
 func (s *Server) rememberRemoteProject(projectID, hostID string) {
@@ -1945,6 +2396,11 @@ func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string 
 				s.rememberRemoteThread(threadID, h.ID)
 			}
 			return h.ID
+		}
+	}
+	for _, th := range s.cachedThreadsForStoppedSandboxes(ctx) {
+		if th.ID == threadID && th.HostID != "" {
+			return th.HostID
 		}
 	}
 	return ""
@@ -2085,7 +2541,11 @@ func stripHostIDFromRaw(raw json.RawMessage) json.RawMessage {
 }
 
 func (s *Server) proxyRawRPC(ctx context.Context, hostID, method string, rawParams json.RawMessage) (json.RawMessage, error) {
-	return s.hosts.ProxyRPC(ctx, hostID, method, stripHostIDFromRaw(rawParams))
+	raw, err := s.hosts.ProxyRPC(ctx, hostID, method, stripHostIDFromRaw(rawParams))
+	if err == nil {
+		s.touchSandboxActivityForMethod(hostID, method)
+	}
+	return raw, err
 }
 
 func (s *Server) proxyTypedRPC(ctx context.Context, hostID, method string, params any, out any) error {
@@ -2093,12 +2553,50 @@ func (s *Server) proxyTypedRPC(ctx context.Context, hostID, method string, param
 	if err != nil {
 		return err
 	}
+	s.touchSandboxActivityForMethod(hostID, method)
 	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
 			return fmt.Errorf("decode proxied %s response from %s: %w", method, hostID, err)
 		}
 	}
 	return nil
+}
+
+func isActiveRemoteRealtimeDelta(kind protocol.DeltaKind) bool {
+	switch kind {
+	case protocol.DeltaRunStart,
+		protocol.DeltaRunEnd,
+		protocol.DeltaTurnStart,
+		protocol.DeltaTurnEnd,
+		protocol.DeltaTextDelta,
+		protocol.DeltaReasoningDelta,
+		protocol.DeltaToolActivity,
+		protocol.DeltaCommandOutput,
+		protocol.DeltaRuntimeRequest,
+		protocol.DeltaTerminalData,
+		protocol.DeltaTerminalExit,
+		protocol.DeltaAutomationRun:
+		return true
+	default:
+		return false
+	}
+}
+
+func isActiveRemoteRealtimeHint(hint *protocol.HintEvent) bool {
+	if hint == nil || hint.Op == protocol.HintDelete {
+		return false
+	}
+	switch hint.Table {
+	case protocol.TableThreads,
+		protocol.TableRuns,
+		protocol.TableMessages,
+		protocol.TableTurnItems,
+		protocol.TableRuntimeRequests,
+		protocol.TableQueuedMessages:
+		return true
+	default:
+		return false
+	}
 }
 
 // publishRemoteRealtime forwards peer host hints and deltas into the local Hub's
@@ -2120,12 +2618,17 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 			if deletedThreadID != "" {
 				s.forgetRemoteThread(deletedThreadID)
 			}
+		} else if isActiveRemoteRealtimeHint(&cp) && s.isRemoteHost(cp.Scopes.HostID) {
+			s.touchSandboxActivity(cp.Scopes.HostID, time.Now().UTC())
 		}
 	}
 	if ev.Delta != nil {
 		cp := *ev.Delta
 		cp.Seq = 0
 		ev.Delta = &cp
+		if isActiveRemoteRealtimeDelta(cp.Kind) && s.isRemoteHost(cp.HostID) {
+			s.touchSandboxActivity(cp.HostID, time.Now().UTC())
+		}
 		if cp.Kind == protocol.DeltaNotification && cp.Notification != nil && s.store != nil && s.isRemoteHost(cp.HostID) {
 			persistCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_, _ = s.store.CreateNotification(persistCtx, cp.Notification.Notification)
@@ -2146,6 +2649,7 @@ func (s *Server) proxyRemoteStream(ctx context.Context, hostID, method string, p
 		return err
 	}
 	defer func() { _ = stream.Cancel() }()
+	s.touchSandboxActivityForMethod(hostID, method)
 
 	for {
 		if stampRealtime {
@@ -2160,6 +2664,11 @@ func (s *Server) proxyRemoteStream(ctx context.Context, hostID, method string, p
 			if ev.Delta != nil && ev.Delta.HostID == "" {
 				ev.Delta.HostID = hostID
 			}
+			if !isPassiveRemoteMethod(method) {
+				if (ev.Delta != nil && isActiveRemoteRealtimeDelta(ev.Delta.Kind)) || isActiveRemoteRealtimeHint(ev.Hint) {
+					s.touchSandboxActivity(hostID, time.Now().UTC())
+				}
+			}
 			if err := emit(ev); err != nil {
 				return err
 			}
@@ -2171,6 +2680,7 @@ func (s *Server) proxyRemoteStream(ctx context.Context, hostID, method string, p
 		if !ok {
 			return err
 		}
+		s.touchSandboxActivityForMethod(hostID, method)
 		if err := emit(raw); err != nil {
 			return err
 		}
