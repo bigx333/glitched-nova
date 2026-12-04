@@ -109,7 +109,10 @@ func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID str
 		backend := st.Backend
 		params := protocol.PRListParams{ProjectID: th.ProjectID}
 		go func() {
-			res, err := backend.ListPulls(context.Background(), params)
+			// Bounded so a hung gh still reaches the retry path below.
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			res, err := backend.ListPulls(ctx, params)
+			cancel()
 			m.postUI(st, func() {
 				if err != nil {
 					os.pullsFailures++

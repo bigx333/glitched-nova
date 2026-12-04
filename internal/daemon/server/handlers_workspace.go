@@ -1217,8 +1217,9 @@ func (s *Server) linkPullsToThreads(ctx context.Context, p protocol.PRListParams
 	}
 	cands := make([]git.PullLinkCandidate, 0, len(res.Threads))
 	for _, th := range res.Threads {
-		c := git.PullLinkCandidate{ThreadID: th.ID, Branch: th.Branch}
-		// A shared checkout's HEAD can't be attributed to one thread.
+		c := git.PullLinkCandidate{ThreadID: th.ID, ParentThreadID: th.ParentThreadID, Branch: th.Branch}
+		// A shared checkout's HEAD can't be attributed to one thread. Threads
+		// inheriting a parent's worktree are resolved by the linker.
 		if th.WorktreeMode == "worktree" {
 			c.WorktreePath = th.WorktreePath
 		}
