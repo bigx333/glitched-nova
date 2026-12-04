@@ -2406,6 +2406,28 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 	s.QueuedMessages[threadID] = queue
 }
 
+// MergeOlderMessages adds an older message.list page (fetched with BeforeID)
+// to a thread's loaded messages, skipping ones it already has.
+func (s *AppState) MergeOlderMessages(threadID string, older []protocol.Message) {
+	if threadID == "" || len(older) == 0 {
+		return
+	}
+	existing := s.ActiveMessages[threadID]
+	have := make(map[string]bool, len(existing))
+	for _, m := range existing {
+		have[m.ID] = true
+	}
+	merged := make([]protocol.Message, 0, len(older)+len(existing))
+	for _, m := range older {
+		if !have[m.ID] {
+			merged = append(merged, m)
+		}
+	}
+	merged = append(merged, existing...)
+	sortMessagesByCreatedAt(merged)
+	s.ActiveMessages[threadID] = merged
+}
+
 // ReconcileRuntimeRequests merges daemon runtime requests into ActiveRequests[threadID]
 // without dropping newly arrived DeltaRuntimeRequest items or resurrecting recently
 // resolved optimistic entries during racing CDC refreshes.

@@ -4903,53 +4903,207 @@ func TestTimelineDanglingLiveRunItemsStillRender(t *testing.T) {
 	}
 }
 
-func TestChatMinimapMarksUserAndAgentMessages(t *testing.T) {
-	st := state.NewAppState(nil)
-	st.Sound.SetMuted(true)
-	now := time.Now()
-	const tid = "th-minimap"
-	st.Threads = []protocol.Thread{{ID: tid, Title: "Minimap", Status: protocol.ThreadStatusIdle, UpdatedAt: now}}
-	st.ActiveMessages[tid] = []protocol.Message{
-		{ID: "m-u", ThreadID: tid, Role: protocol.RoleUser, Status: "complete", Text: "Please add a\ndark mode toggle", CreatedAt: now, UpdatedAt: now},
-		{ID: "m-a", ThreadID: tid, Role: protocol.RoleAssistant, Status: "complete", Text: strings.Repeat("Added the toggle to settings. ", 5), CreatedAt: now.Add(time.Second), UpdatedAt: now.Add(time.Second)},
-		{ID: "m-p", ThreadID: tid, Role: protocol.RoleAssistant, Status: "complete", Parts: []protocol.ContentPart{{Type: "text", Text: "Reply held in parts"}}, CreatedAt: now.Add(2 * time.Second), UpdatedAt: now.Add(2 * time.Second)},
-	}
-	st.Navigate(state.Route{Kind: state.RouteThread, ID: tid})
+type tocHistoryBackend struct {
+	state.BaseBackend
+	newest, older []protocol.Message
+	beforeIDs     []string
+}
 
+func (b *tocHistoryBackend) ListMessages(_ context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+	if p.BeforeID == "" {
+		return protocol.MessageListResult{Messages: b.newest, HasMore: true}, nil
+	}
+	b.beforeIDs = append(b.beforeIDs, p.BeforeID)
+	return protocol.MessageListResult{Messages: b.older}, nil
+}
+
+func tocTestMessages(tid string, start time.Time, from, n int) []protocol.Message {
+	var msgs []protocol.Message
+	for i := from; i < from+n; i++ {
+		at := start.Add(time.Duration(i) * time.Second)
+		role, text := protocol.RoleUser, fmt.Sprintf("Question %d about   the\nrail", i)
+		if i%2 == 1 {
+			role, text = protocol.RoleAssistant, fmt.Sprintf("Answer %d", i)
+		}
+		msgs = append(msgs, protocol.Message{ID: fmt.Sprintf("m%02d", i), ThreadID: tid, Role: role, Status: "complete", Text: text, CreatedAt: at, UpdatedAt: at})
+	}
+	return msgs
+}
+
+func TestChatTOCRailAndPopover(t *testing.T) {
+	now := time.Now()
+	const tid = "th-toc"
+	newTester := func(st *state.AppState, w int) *ui.Tester {
+		st.Sound.SetMuted(true)
+		st.Threads = []protocol.Thread{{ID: tid, Title: "TOC", Status: protocol.ThreadStatusIdle, UpdatedAt: now}}
+		st.Navigate(state.Route{Kind: state.RouteThread, ID: tid})
+		tt := ui.NewTester(func(c *ui.Context) {
+			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+			thread.ChatView(c, st, tid)
+		}, w, 720)
+		tt.Frame()
+		tt.Frame()
+		return tt
+	}
+
+	// Two user messages: no rail.
+	st := state.NewAppState(nil)
+	st.ActiveMessages[tid] = tocTestMessages(tid, now, 0, 4)
+	tt := newTester(st, 1024)
+	if _, ok := tt.Access("Thread table of contents"); ok {
+		t.Fatal("rail must hide below 3 user messages")
+	}
+
+	// Four user + three agent messages plus a tool cluster.
+	st = state.NewAppState(nil)
+	st.ActiveMessages[tid] = tocTestMessages(tid, now, 0, 7)
+	st.ActiveTurnItems[tid] = []protocol.TurnItem{{ID: "ti-1", ThreadID: tid, MessageID: "m01", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone, Title: "ls", CreatedAt: now.Add(1500 * time.Millisecond)}}
+	tt = newTester(st, 1024)
+	rail, ok := tt.Access("Thread table of contents")
+	if !ok {
+		t.Fatal("rail must show with 4 user messages")
+	}
+	var ticks []ui.AccessInfo
+	for _, a := range tt.AccessAll() {
+		if strings.HasPrefix(a.Name, "You: ") || strings.HasPrefix(a.Name, "Agent: ") {
+			ticks = append(ticks, a)
+		}
+	}
+	if len(ticks) != 7 {
+		t.Fatalf("want one tick per user/agent message (7), got %d", len(ticks))
+	}
+	if _, ok := tt.Access("You: Question 0 about the rail"); !ok {
+		t.Fatal("tick names must preview the message with whitespace collapsed")
+	}
+	if rail.Bounds.W > 32 {
+		t.Fatalf("rail should be compact, got width %.1f", rail.Bounds.W)
+	}
+	if tt.HasText("Your messages") {
+		t.Fatal("popover must stay closed until hovered")
+	}
+
+	// Hover opens the popover; the active item (newest, at the end) is the
+	// user's last message, so "Your messages" is the default tab.
+	tt.Move(rail.Bounds.X+rail.Bounds.W/2, rail.Bounds.Y+rail.Bounds.H/2)
+	tt.Frame()
+	if !tt.HasText("Agent messages") || !tt.HasText("Your messages") {
+		t.Fatalf("hover must open the popover with both tabs; texts=%q", tt.Texts())
+	}
+	userTab, _ := tt.AccessByRole(ui.RoleTab, "Your messages")
+	if !userTab.Selected {
+		t.Fatal("Your messages should be the default tab")
+	}
+	last, ok := tt.AccessByRole(ui.RoleOption, "Question 6 about the rail")
+	if !ok || !last.Selected {
+		t.Fatalf("active user message must be highlighted in the list: %+v", last)
+	}
+	if _, ok := tt.AccessByRole(ui.RoleOption, "Answer 5"); ok {
+		t.Fatal("agent previews must not show on the Your messages tab")
+	}
+
+	// Switch tabs, then jump to an agent message.
+	if err := tt.Click("Agent messages"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleOption, "Answer 1"); !ok {
+		t.Fatalf("agent tab must list agent previews; texts=%q", tt.Texts())
+	}
+
+	// Moving off both the rail and the popover closes it.
+	tt.Move(200, 300)
+	tt.Frame()
+	if tt.HasText("Agent messages") {
+		t.Fatal("popover must close when the pointer leaves")
+	}
+
+	// Long thread: ticks cap at 20, and picking an old message jumps to it.
+	st = state.NewAppState(nil)
+	st.ActiveMessages[tid] = tocTestMessages(tid, now, 0, 60)
+	tt = newTester(st, 1024)
+	n := 0
+	for _, a := range tt.AccessAll() {
+		if strings.HasPrefix(a.Name, "You: ") || strings.HasPrefix(a.Name, "Agent: ") {
+			n++
+		}
+	}
+	if n != 20 {
+		t.Fatalf("want 20 sampled ticks for 60 messages, got %d", n)
+	}
+	if _, ok := tt.Find("Answer 1"); ok {
+		t.Fatal("the first answer should be scrolled out of view at the end of a long thread")
+	}
+	rail, _ = tt.Access("Thread table of contents")
+	tt.Move(rail.Bounds.X+rail.Bounds.W/2, rail.Bounds.Y+rail.Bounds.H/2)
+	tt.Frame()
+	activeRow, ok := tt.AccessByRole(ui.RoleOption, "Answer 59")
+	if !ok || !activeRow.Selected {
+		t.Fatalf("the active (newest, agent) preview must be scrolled into view and highlighted: %+v", activeRow)
+	}
+	tt.Scroll(activeRow.Bounds.X+10, activeRow.Bounds.Y+5, 0, -100000)
+	tt.Frame()
+	first, ok := tt.AccessByRole(ui.RoleOption, "Answer 1")
+	if !ok {
+		t.Fatal("popover list must scroll to the first agent message")
+	}
+	tt.ClickAt(first.Bounds.X+first.Bounds.W/2, first.Bounds.Y+first.Bounds.H/2)
+	tt.Frame()
+	tt.Frame()
+	if _, ok := tt.Find("Answer 1"); !ok {
+		t.Fatal("clicking a preview must jump the timeline to that message")
+	}
+
+	// Narrow pane: no rail.
+	st = state.NewAppState(nil)
+	st.ActiveMessages[tid] = tocTestMessages(tid, now, 0, 7)
+	tt = newTester(st, 480)
+	if _, ok := tt.Access("Thread table of contents"); ok {
+		t.Fatal("rail must hide in a narrow chat pane")
+	}
+}
+
+func TestChatTOCLoadsEarlierHistory(t *testing.T) {
+	now := time.Now()
+	const tid = "th-toc-more"
+	mb := &tocHistoryBackend{
+		older:  tocTestMessages(tid, now, 0, 4),
+		newest: tocTestMessages(tid, now, 4, 7),
+	}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	st.Connection = state.ConnConnected
+	st.Threads = []protocol.Thread{{ID: tid, Title: "TOC", Status: protocol.ThreadStatusIdle, UpdatedAt: now}}
+	st.Navigate(state.Route{Kind: state.RouteThread, ID: tid})
 	tt := ui.NewTester(func(c *ui.Context) {
 		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
 		thread.ChatView(c, st, tid)
 	}, 1024, 720)
 	tt.Frame()
+	tt.Frame()
 
-	want := []string{
-		"You: Please add a dark mode toggle",
-		"Agent: " + strings.Repeat("Added the toggle to settings. ", 2)[:60] + "…",
-		"Agent: Reply held in parts",
+	rail, ok := tt.Access("Thread table of contents")
+	if !ok {
+		t.Fatalf("rail must show for the loaded page; names=%d", len(tt.AccessAll()))
 	}
-	var ticks []ui.AccessInfo
-	for _, name := range want {
-		info, ok := tt.Access(name)
-		if !ok {
-			var names []string
-			for _, a := range tt.AccessAll() {
-				names = append(names, a.Name)
-			}
-			t.Fatalf("expected a jump-rail tick named %q; access names=%q", name, names)
-		}
-		ticks = append(ticks, info)
+	tt.Move(rail.Bounds.X+rail.Bounds.W/2, rail.Bounds.Y+rail.Bounds.H/2)
+	tt.Frame()
+	more, ok := tt.Access("Load earlier messages")
+	if !ok {
+		t.Fatalf("expected a Load earlier messages row; texts=%q", tt.Texts())
 	}
-	// Compact, left-aligned rail: thin ticks sharing one left edge, with user
-	// ticks longer than agent ticks.
-	user, agent := ticks[0].Bounds, ticks[1].Bounds
-	if user.H > 3 || agent.H > 3 {
-		t.Fatalf("expected thin rail ticks (<=3pt), got user=%+v agent=%+v", user, agent)
+	tt.ClickAt(more.Bounds.X+more.Bounds.W/2, more.Bounds.Y+more.Bounds.H/2)
+	tt.Frame()
+	if len(mb.beforeIDs) != 1 || mb.beforeIDs[0] != "m04" {
+		t.Fatalf("want one older-page request before m04, got %v", mb.beforeIDs)
 	}
-	if user.X != agent.X || ticks[2].Bounds.X != user.X {
-		t.Fatalf("expected left-aligned rail ticks, got x=%.1f/%.1f/%.1f", user.X, agent.X, ticks[2].Bounds.X)
+	if got := len(st.ActiveMessages[tid]); got != 11 {
+		t.Fatalf("want older page merged (11 messages), got %d", got)
 	}
-	if user.W <= agent.W || user.W > 10 {
-		t.Fatalf("expected short user tick longer than agent tick, got user.W=%.1f agent.W=%.1f", user.W, agent.W)
+	if _, ok := tt.Access("You: Question 0 about the rail"); !ok {
+		t.Fatal("older messages must join the rail")
+	}
+	if tt.HasText("Load earlier messages") {
+		t.Fatal("the load row must go once history is exhausted")
 	}
 }
 
