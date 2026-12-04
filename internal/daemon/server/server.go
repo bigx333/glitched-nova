@@ -242,6 +242,9 @@ type Server struct {
 
 	bgCancel context.CancelFunc
 	serveWG  sync.WaitGroup
+
+	limitResumeMu     sync.Mutex
+	limitResumeTimers map[string]*time.Timer // threadID -> pending auto-resume
 }
 
 type newbornCaptainWatch struct {
@@ -446,6 +449,7 @@ func New(cfg Config) (*Server, error) {
 	}
 
 	engine.AddOnThreadRunEnd(s.handleEngineThreadRunEnd)
+	engine.AddOnThreadRunEnd(s.scheduleLimitResume)
 	s.wireRateLimits(cfg.DataDir)
 
 	hostMgr := cfg.Hosts
@@ -788,6 +792,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if bgCancel != nil {
 		bgCancel()
 	}
+	s.stopLimitResumes()
 	if srv != nil {
 		_ = srv.Shutdown(ctx)
 	}

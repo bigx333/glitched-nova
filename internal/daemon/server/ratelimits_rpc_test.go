@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 )
 
@@ -96,5 +97,82 @@ func TestServer_ProviderRateLimitsRPCAndDelta(t *testing.T) {
 	res, err = cli.ProviderRateLimits(ctx, protocol.ProviderRateLimitsParams{ProviderID: "codex"})
 	if err != nil || len(res.Providers) != 0 {
 		t.Fatalf("filtered by provider: %+v err=%v", res, err)
+	}
+}
+
+func limitResumeFixture(t *testing.T, enable bool) (*provider.MockAdapter, func() []string, func(string)) {
+	t.Helper()
+	t.Cleanup(server.SetLimitResumeTimingForTest(10*time.Millisecond, 50*time.Millisecond))
+	ctx := context.Background()
+	mock := provider.NewMockAdapter(
+		provider.MockTurnScript{Error: "You've hit your session limit"},
+		provider.MockTurnScript{TextChunks: []string{"resumed"}},
+	)
+	srv := startTestServer(t, mock)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	if enable {
+		if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: []byte(`{"autoResumeAfterLimit":true}`)}); err != nil {
+			t.Fatalf("SettingsUpdate: %v", err)
+		}
+	}
+	// The provider reports the session window as exhausted, resetting soon.
+	reset := time.Now().Add(300 * time.Millisecond)
+	used := 100.0
+	srv.Engine().Registry().RateLimits().Apply(provider.RateLimitUpdate{
+		ProviderID: provider.MockDriverID,
+		Windows: []protocol.RateLimitWindow{{
+			ID: "five_hour", Kind: protocol.RateLimitSession, UsedPercent: &used, ResetsAt: &reset,
+			Status: protocol.RateLimitStatusRejected,
+		}},
+	})
+	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Limited", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatalf("ThreadCreate: %v", err)
+	}
+	if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "Do the work"}); err != nil {
+		t.Fatalf("MessageSend: %v", err)
+	}
+	sent := func() []string {
+		var texts []string
+		for _, s := range mock.Sessions() {
+			for _, turn := range s.SentTurns() {
+				texts = append(texts, turn.Text)
+			}
+		}
+		return texts
+	}
+	send := func(text string) {
+		if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: text}); err != nil {
+			t.Fatalf("MessageSend: %v", err)
+		}
+	}
+	return mock, sent, send
+}
+
+func TestServer_AutoResumeAfterLimitResets(t *testing.T) {
+	_, sent, _ := limitResumeFixture(t, true)
+	waitFor(t, func() bool {
+		texts := sent()
+		return len(texts) == 2 && texts[1] == server.LimitResumePrompt
+	}, "thread was not resumed after the limit reset")
+}
+
+func TestServer_AutoResumeOffByDefault(t *testing.T) {
+	_, sent, _ := limitResumeFixture(t, false)
+	time.Sleep(800 * time.Millisecond)
+	if texts := sent(); len(texts) != 1 {
+		t.Fatalf("auto-resume must be opt-in; turns=%q", texts)
+	}
+}
+
+func TestServer_AutoResumeSkippedAfterUserMessage(t *testing.T) {
+	_, sent, send := limitResumeFixture(t, true)
+	waitFor(t, func() bool { return len(sent()) == 1 }, "first turn did not run")
+	time.Sleep(60 * time.Millisecond) // let the failed run settle
+	send("I'll take it from here")
+	time.Sleep(800 * time.Millisecond)
+	texts := sent()
+	if len(texts) != 2 || texts[1] != "I'll take it from here" {
+		t.Fatalf("auto-resume must not fire after the user moved on; turns=%q", texts)
 	}
 }

@@ -19,3 +19,14 @@ func SetSandboxWaitPollIntervalForTest(d time.Duration) func() {
 func (s *Server) ReapIdleSandboxesOnceForTest(ctx context.Context, now time.Time) {
 	s.reapIdleSandboxesOnce(ctx, now)
 }
+
+// SetLimitResumeTimingForTest shortens the auto-resume settle and grace
+// delays and returns a restore function.
+func SetLimitResumeTimingForTest(settle, grace time.Duration) func() {
+	origSettle, origGrace := limitResumeSettle, limitResumeGrace
+	limitResumeSettle, limitResumeGrace = settle, grace
+	return func() { limitResumeSettle, limitResumeGrace = origSettle, origGrace }
+}
+
+// LimitResumePrompt is the message auto-resume sends.
+const LimitResumePrompt = limitResumePrompt
