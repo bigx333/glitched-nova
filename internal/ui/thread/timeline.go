@@ -166,6 +166,9 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 		return composerState{}
 	})
 	resolveComposerDefaults(cs, st, threadID)
+	if applyChatQuotes(st, cs, threadID) {
+		cs.InputHandle.Focus(c)
+	}
 
 	// Maintain theme-synced markdown.Options for streaming & settled messages.
 	if ts.MarkdownOpts == nil || ts.MarkdownDark != p.Dark {
@@ -1990,6 +1993,26 @@ func renderAgentMessage(
 						}
 						theme.Icon(c, icon, 11.5, fg)
 						ui.Text(c, copyLbl).FontSize(11.5).TextColor(fg).SingleLine()
+					})
+
+					quoteBtn := ui.ButtonBase(c.Key("amsg-quote-"+msg.ID)).
+						Height(24).
+						Padding(0, 7).
+						Radius(novaRadiusControl).
+						AlignItems(ui.Center).
+						Gap(4).
+						Label("Add message to chat")
+					quoteFg := tk.Muted2
+					if quoteBtn.Hovered() {
+						quoteBtn.Background(tk.Secondary)
+						quoteFg = p.Text
+					}
+					quoteBtn.OnClick(func() {
+						st.AddToChat(threadID, msg.Text)
+					})
+					quoteBtn.Children(func() {
+						theme.Icon(c, "text.quote", 11.5, quoteFg)
+						ui.Text(c, "Add to chat").FontSize(11.5).TextColor(quoteFg).SingleLine()
 					})
 				}
 

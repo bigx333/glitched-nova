@@ -64,6 +64,9 @@ func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 		cs.Draft = hydrated
 		cs.InputHandle.Focus(c)
 	}
+	if applyChatQuotes(st, cs, "") {
+		cs.InputHandle.Focus(c)
+	}
 
 	// Keep selected project synced to the active host's projects.
 	hostProjects := st.ProjectsForHost(cs.HostID)

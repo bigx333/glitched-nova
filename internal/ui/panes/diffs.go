@@ -48,6 +48,36 @@ func (cm diffCommentItem) lineRef() string {
 	return fmt.Sprintf("%s:%d", cm.Path, start+1)
 }
 
+// diffSelectionQuote is the "Add to chat" text for lines start..end (0-based,
+// inclusive) of one side of a diff: "path:Lstart-Lend" and the lines in a
+// code fence. It is "" when the side has none of those lines.
+func diffSelectionQuote(path string, buf *editor.Buffer, start, end int) string {
+	if buf == nil {
+		return ""
+	}
+	start, end = normalizeDiffRange(start, end)
+	// A text's final newline leaves an empty last line the diff does not show.
+	last := buf.LineCount() - 1
+	if last >= 0 && buf.Line(last) == "" {
+		last--
+	}
+	end = min(end, last)
+	if start > end {
+		return ""
+	}
+	ref := fmt.Sprintf("%s:L%d", path, start+1)
+	if end > start {
+		ref += fmt.Sprintf("-L%d", end+1)
+	}
+	var b strings.Builder
+	b.WriteString(ref + "\n```\n")
+	for i := start; i <= end; i++ {
+		b.WriteString(strings.TrimRight(buf.Line(i), "\r\n") + "\n")
+	}
+	b.WriteString("```")
+	return b.String()
+}
+
 func normalizeDiffRange(start, end int) (int, int) {
 	if start < 0 {
 		start = 0
@@ -1465,6 +1495,14 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 						inp.OnSubmit(sendFn)
 						compactButton(ac, "ann-queue-"+key, "plus", "Queue", false).OnClick(queueFn)
 						compactButton(ac, "ann-send-"+key, "paperplane", "Send", true).OnClick(sendFn)
+						compactButton(ac, "ann-quote-"+key, "text.quote", "Add to chat", false).OnClick(func() {
+							buf := diffSt.New
+							if ds.commentRange.Side == editor.DiffOld {
+								buf = diffSt.Old
+							}
+							st.AddToChat(threadID, diffSelectionQuote(filePath, buf, startLine, endLine))
+							ds.commenting = false
+						})
 						compactButton(ac, "ann-cancel-"+key, "xmark", "Cancel", false).OnClick(func() {
 							ds.commenting = false
 							ds.commentDraft = ""
