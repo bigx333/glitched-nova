@@ -172,6 +172,7 @@ func (e *Engine) armProviderTurnLocked(as *activeSession, now time.Time) {
 		}
 		takeFollowUpLocked(as)
 		as.mu.Unlock()
+		e.drainAfterProviderTurn(as)
 	})
 }
 

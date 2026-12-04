@@ -277,3 +277,61 @@ func TestProviderTurnStartWithoutOutputExpires(t *testing.T) {
 		t.Fatalf("runs = %d, want 1", n)
 	}
 }
+
+// A session start before the session has ended any turn is the provider's
+// handshake (Codex and ACP send one when the session opens; so does the mock)
+// or the start of the turn being dispatched: it never arms a provider turn,
+// so nothing can be left armed if that dispatch then fails.
+func TestHandshakeSessionStartDoesNotArmProviderTurn(t *testing.T) {
+	ctx, _, eng, th := startSteerSplitThread(t, provider.MockTurnScript{WaitUntilStopped: true})
+	waitUntil(t, 3*time.Second, func() bool { return eng.hasActiveRun(th.ID) && eng.hasLiveSession(th.ID) }, "run did not start")
+	if eng.followUpPending(th.ID) {
+		t.Fatal("the mock's handshake session start left a follow-up armed next to the run")
+	}
+
+	// A fresh session's handshake, with no turn dispatched after it (as when
+	// the dispatch's message write fails), arms nothing.
+	fresh := &activeSession{threadID: "th-handshake"}
+	eng.handleProviderEvent(ctx, fresh, providerTurnStart())
+	fresh.mu.Lock()
+	armed := fresh.followUp != nil
+	fresh.mu.Unlock()
+	if armed {
+		t.Fatal("a handshake session start armed a provider turn")
+	}
+}
+
+// Input queued while a provider turn holds the thread is dispatched when that
+// turn ends without output, or when its start expires.
+func TestQueuedDuringProviderTurnStartDrainsWithoutOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		end  func(ctx context.Context, eng *Engine, as *activeSession)
+	}{
+		{"result", func(ctx context.Context, eng *Engine, as *activeSession) {
+			eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+		}},
+		{"watchdog", func(context.Context, *Engine, *activeSession) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, st, eng, as, th, _ := settledFirstRun(t)
+			if tc.name == "watchdog" {
+				eng.turnStartWatch = 50 * time.Millisecond
+			}
+			eng.handleProviderEvent(ctx, as, providerTurnStart())
+			const text = "Queued during the provider turn"
+			if _, err := eng.SendMessage(ctx, "cmd-queue", protocol.MessageSendParams{ThreadID: th.ID, Text: text, Delivery: "queue"}); err != nil {
+				t.Fatalf("SendMessage: %v", err)
+			}
+			if q, _ := st.ListQueuedMessages(ctx, th.ID); len(q) != 1 {
+				t.Fatalf("queued = %d, want 1", len(q))
+			}
+
+			tc.end(ctx, eng, as)
+			waitUntil(t, 3*time.Second, func() bool {
+				q, _ := st.ListQueuedMessages(ctx, th.ID)
+				return len(q) == 0 && countUserMessages(t, eng, th.ID, text) == 1 && runCount(t, ctx, st, th.ID) == 2
+			}, "queued message was not dispatched after the provider turn ended")
+		})
+	}
+}
