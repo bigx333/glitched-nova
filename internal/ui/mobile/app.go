@@ -1802,29 +1802,11 @@ func renderCLIUpdateSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.P
 					}
 				})
 			})
-
-			ui.Row(c.Key("cli-upd-dismiss")).
-				FillWidth().
-				MinHeight(46).
-				Center().
-				Radius(12).
-				Background(p.SurfaceHover).
-				Border(1, p.Border).
-				Role(ui.RoleButton).
-				Label("Dismiss").
-				OnClick(func() {
-					mygo.Haptics.Selection()
-					s.CLIUpdateSheetOpen = false
-					st.DismissCLIUpdatePopup()
-				}).
-				Children(func() {
-					ui.Text(c, "Dismiss").FontSize(14).FontWeight(600).TextColor(p.TextMuted).SingleLine()
-				})
 		})
 	})
 
-	// Closing the sheet by swiping down or tapping the scrim keeps the quiet
-	// header update icon visible; only tapping "Dismiss" suppresses the icon.
+	// Closing the sheet by swiping down or tapping the scrim hides the sheet
+	// while keeping the quiet header update icon visible.
 	if wantOpen && !s.CLIUpdateSheetOpen {
 		st.ShowCLIUpdatePopup = false
 	}

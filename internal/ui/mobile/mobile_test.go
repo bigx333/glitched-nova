@@ -1224,10 +1224,13 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 	if !st.ShowCLIUpdatePopup || !sh.CLIUpdateSheetOpen {
 		t.Fatalf("expected mobile CLI update sheet open after tapping header icon, popup=%v sheet=%v", st.ShowCLIUpdatePopup, sh.CLIUpdateSheetOpen)
 	}
-	for _, want := range []string{"CLI updates available", "Anthropic", "Prod VPS", "v1.4.0 → v1.5.0", "OpenAI", "GPU Node", "v0.40.0 → v0.42.0", "Google", "Mac Studio", "Copy command", "Dismiss"} {
+	for _, want := range []string{"CLI updates available", "Anthropic", "Prod VPS", "v1.4.0 → v1.5.0", "OpenAI", "GPU Node", "v0.40.0 → v0.42.0", "Google", "Mac Studio", "Copy command"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected %q in mobile CLI update sheet; texts=%q", want, tt.Texts())
 		}
+	}
+	if tt.HasText("Dismiss") {
+		t.Fatalf("mobile CLI update sheet should not render Dismiss; texts=%q", tt.Texts())
 	}
 
 	// Tap Copy command on manual entry.
@@ -1254,17 +1257,22 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 		t.Fatalf("expected UpdateProviderCLI(WhenIdle: true) for codex, got %+v", reqs)
 	}
 
-	// Tap Dismiss to dismiss remaining manual CLI update sheet and hide header icon.
-	tapByLabel(t, tt, "Dismiss")
+	// Dismiss button is removed; closing the sheet clears ShowCLIUpdatePopup while keeping the update state.
+	st.Toasts = nil
+	tt.Frame()
+	if tt.HasText("Dismiss") {
+		t.Fatalf("expected no Dismiss button in mobile CLI update sheet; texts=%q", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
 	advanceFrames(tt, 1*time.Second)
 	if st.ShowCLIUpdatePopup || sh.CLIUpdateSheetOpen {
-		t.Fatalf("expected CLI update sheet dismissed after Dismiss, popup=%v sheet=%v", st.ShowCLIUpdatePopup, sh.CLIUpdateSheetOpen)
+		t.Fatalf("expected CLI update popup closed when sheet closes, popup=%v sheet=%v", st.ShowCLIUpdatePopup, sh.CLIUpdateSheetOpen)
 	}
-	if st.HasUndismissedCLIUpdates() {
-		t.Fatalf("expected HasUndismissedCLIUpdates()=false after Dismiss")
+	if !st.HasUndismissedCLIUpdates() {
+		t.Fatalf("expected HasUndismissedCLIUpdates()=true when sheet is closed")
 	}
-	if _, ok := tt.Find("CLI updates icon"); ok {
-		t.Fatalf("expected header update icon hidden after Dismiss")
+	if _, ok := tt.Find("CLI updates icon"); !ok {
+		t.Fatalf("expected header update icon to remain visible after closing sheet")
 	}
 }
 

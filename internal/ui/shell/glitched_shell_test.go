@@ -510,11 +510,13 @@ func TestCLIUpdateIndicatorHoverPopoverBusyWhenIdleCopyAndDismiss(t *testing.T) 
 		"brew upgrade gemini-cli",
 		"Copy command",
 		"Update all",
-		"Dismiss",
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("CLI update popover missing expected text %q; texts=%q", want, tt.Texts())
 		}
+	}
+	if tt.HasText("Dismiss") {
+		t.Fatalf("CLI update popover should not render Dismiss; texts=%q", tt.Texts())
 	}
 
 	// Pressing Escape closes the popover WITHOUT dismissing the top-bar icon.
@@ -591,18 +593,18 @@ func TestCLIUpdateIndicatorHoverPopoverBusyWhenIdleCopyAndDismiss(t *testing.T) 
 		t.Fatalf("expected success toast for Anthropic update, got %+v", st.Toasts)
 	}
 
-	// 7. Clicking "Dismiss" calls st.DismissCLIUpdatePopup(), hiding both popover and quiet icon.
-	if err := tt.Click("Dismiss"); err != nil {
-		t.Fatalf("click Dismiss failed: %v", err)
+	// 7. Dismiss button is removed; pressing Escape closes the popover while keeping the top-bar icon.
+	st.Toasts = nil
+	tt.Frame()
+	if _, ok := tt.Find("Dismiss"); ok {
+		t.Fatalf("expected no Dismiss button in CLI update popover; texts=%q", tt.Texts())
 	}
+	tt.Key(0, ui.KeyEscape)
 	if st.ShowCLIUpdatePopup {
-		t.Fatal("expected ShowCLIUpdatePopup=false after clicking Dismiss")
+		t.Fatal("expected Escape to close anchored popover")
 	}
-	if st.HasUndismissedCLIUpdates() {
-		t.Fatal("expected HasUndismissedCLIUpdates()=false after clicking Dismiss")
-	}
-	if _, ok := tt.Find("CLI updates available"); ok {
-		t.Fatal("expected top-bar update icon hidden after clicking Dismiss")
+	if _, ok := tt.Find("CLI updates available"); !ok {
+		t.Fatal("expected top-bar update icon to remain visible after Escape")
 	}
 }
 

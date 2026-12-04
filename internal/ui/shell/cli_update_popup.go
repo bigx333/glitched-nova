@@ -194,25 +194,17 @@ func renderCLIUpdateIndicator(c *ui.Context, st *state.AppState) {
 				}
 			})
 
-		theme.Divider(c)
+		if len(autoUpdatable) >= 2 {
+			theme.Divider(c)
 
-		// Footer
-		ui.Row(c.Key("cli-upd-footer")).
-			FillWidth().
-			AlignItems(ui.Center).
-			Justify(ui.End).
-			Gap(8).
-			Shrink(0).
-			Children(func() {
-				ui.Button(c.Key("cli-upd-dismiss"), "Dismiss").
-					Height(28).
-					Padding(0, 10).
-					OnClick(func() {
-						st.DismissCLIUpdatePopup()
-					})
-
-				if len(autoUpdatable) >= 2 {
-					batch := autoUpdatable
+			batch := autoUpdatable
+			ui.Row(c.Key("cli-upd-footer")).
+				FillWidth().
+				AlignItems(ui.Center).
+				Justify(ui.End).
+				Gap(8).
+				Shrink(0).
+				Children(func() {
 					ui.PrimaryButton(c.Key("cli-upd-all"), "Update all").
 						Height(28).
 						Padding(0, 12).
@@ -222,12 +214,12 @@ func renderCLIUpdateIndicator(c *ui.Context, st *state.AppState) {
 								runCLIUpdate(st, item, st.CLIUpdateNeedsIdle[k])
 							}
 						})
-				}
-			})
+				})
+		}
 	})
 
-	// Closing via outside click or Escape hides the popover without dismissing
-	// the quiet top-bar icon; only clicking "Dismiss" suppresses the icon.
+	// Closing via outside click or Escape hides the popover while keeping
+	// the quiet top-bar icon visible.
 	if !open {
 		st.ShowCLIUpdatePopup = false
 	}
