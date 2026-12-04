@@ -76,6 +76,10 @@ type chatViewState struct {
 
 type chatViewStateKey struct{}
 
+// liveRevealKey keys whether an assistant message row has been mounted while
+// its message was streaming (see renderAgentMessage).
+type liveRevealKey struct{}
+
 func newChatViewState() chatViewState {
 	return chatViewState{
 		ListState: ui.ListState{
@@ -1823,7 +1827,12 @@ func renderAgentMessage(
 
 	// Nova 0.10.0 Assistant Message: LEFT-ALIGNED, flat unboxed markdown with
 	// quiet copy/metadata actions below (no card wrapper or border).
-	ui.Column(c.Key("amsg-"+msg.ID)).
+	row := ui.Column(c.Key("amsg-" + msg.ID))
+	// A row mounted fresh (thread opened, switched back to, or scrolled into
+	// view) shows the text a streaming message already has at once; only text
+	// arriving while the row stays mounted is revealed.
+	live := ui.Local(row, liveRevealKey{}, func() bool { return false })
+	row.
 		FillWidth().
 		Padding(6, 0).
 		Gap(8).
@@ -1847,13 +1856,19 @@ func renderAgentMessage(
 				})
 			}
 
-			// Flat unboxed Markdown body: Stream while live streaming, View when settled
+			// Flat unboxed Markdown body. Stream and View share one key so a
+			// settling message finishes its reveal in place, and a fresh row
+			// starts with View so existing text is not replayed.
 			if msg.Text != "" {
-				if streaming {
-					markdown.Stream(c.Key("md-stream-"+msg.ID), msg.Text, ts.MarkdownOpts).FillWidth()
+				mdKey := c.Key("md-" + msg.ID)
+				if streaming && *live {
+					markdown.Stream(mdKey, msg.Text, ts.MarkdownOpts).FillWidth()
 				} else {
-					markdown.View(c.Key("md-view-"+msg.ID), msg.Text, ts.MarkdownOpts).FillWidth()
+					markdown.View(mdKey, msg.Text, ts.MarkdownOpts).FillWidth()
 				}
+			}
+			if streaming {
+				*live = true
 			}
 
 			// Clickable file & PR chips extracted from message Parts

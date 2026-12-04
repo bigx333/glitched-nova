@@ -994,8 +994,10 @@ type claudeSession struct {
 	streamedThinkMsgs map[string]bool
 	steerCommands     map[string]string // CLI command uuid -> steer ID
 	// queuedCommands are command uuids the CLI reported "queued" and not yet
-	// started or dropped. Only these count as queued at a result: a CLI that
-	// emits no command_lifecycle frames never makes a steer look queued.
+	// started, dropped or reported by a result. Only these count as queued at
+	// a result: a CLI that emits no command_lifecycle frames never makes a
+	// steer look queued, and one that never ends a queued command holds only
+	// the next result.
 	queuedCommands map[string]bool
 	lastUsage         protocol.TokenUsage
 	cache             *claudeCacheState

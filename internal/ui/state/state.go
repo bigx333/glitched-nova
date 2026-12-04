@@ -2366,6 +2366,10 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 		return
 	}
 	existing := s.ActiveMessages[threadID]
+	turnEnded := true
+	if th, ok := s.FindThread(threadID); ok && th.Status == protocol.ThreadStatusWorking {
+		turnEnded = false
+	}
 	merged := make([]protocol.Message, len(res.Messages))
 	copy(merged, res.Messages)
 	have := make(map[string]bool, len(merged))
@@ -2391,6 +2395,18 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 				have[cur.ID] = true
 			}
 			continue
+		}
+		// A list snapshot taken mid-stream but applied after the turn ended
+		// must not send a settled message back to streaming. Mid-turn, a text
+		// block marked done locally is still streaming on the daemon while
+		// tools run, so equal text defers to the daemon.
+		if cur.Role == protocol.RoleAssistant && cur.Status != "" {
+			idx := slices.IndexFunc(merged, func(m protocol.Message) bool { return m.ID == cur.ID })
+			if idx >= 0 && merged[idx].Status == "streaming" && strings.HasPrefix(cur.Text, merged[idx].Text) &&
+				(turnEnded || len(cur.Text) > len(merged[idx].Text)) {
+				merged[idx] = cur
+				continue
+			}
 		}
 		// Keep previously paged-in older messages when the latest page is partial.
 		if res.HasMore && len(res.Messages) > 0 && cur.CreatedAt.Before(oldestIncoming) && !have[cur.ID] {
