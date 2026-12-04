@@ -219,6 +219,10 @@ func (e *Engine) splitAtProviderMessageBoundary(ctx context.Context, as *activeS
 		return
 	}
 	steerID, split := as.pendingSteerID, as.pendingSteerSplit
+	// Without a confirmation this is only a guess: the new message may have
+	// been in flight before the steer arrived. Let run-less output after the
+	// run settles reopen it.
+	as.inferredSteerRunID = as.activeRunID
 	if !split {
 		markSteersAnsweredLocked(as, steerID)
 		clearPendingSteerLocked(as)
@@ -335,11 +339,22 @@ func (e *Engine) splitAssistantMessageAtSteer(ctx context.Context, as *activeSes
 func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	now := e.nowFn()
 	as.mu.Lock()
-	fu := as.followUp
-	if fu == nil || fu.opening || as.activeRunID != "" || as.closed {
+	if as.activeRunID != "" || as.closed {
 		as.mu.Unlock()
 		return
 	}
+	fu := as.followUp
+	if fu == nil && as.inferredSteerRunID != "" && as.inferredSteerRunID == as.lastSettledRunID {
+		// A steer answered by inference alone was in fact answered by this
+		// follow-up turn. The run had already finished, so there is no finish.
+		fu = &followUpTurn{runID: as.lastSettledRunID}
+		as.followUp = fu
+	}
+	if fu == nil || fu.opening {
+		as.mu.Unlock()
+		return
+	}
+	as.inferredSteerRunID = ""
 	// Keep the follow-up armed while the message is written, so the thread
 	// stays busy and new input can't start a turn that would take this output.
 	fu.opening = true

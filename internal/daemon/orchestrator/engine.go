@@ -133,6 +133,9 @@ type Engine struct {
 	// beforeFollowUpReopen, when set (tests only), runs between writing a
 	// reopened follow-up's message and claiming the run.
 	beforeFollowUpReopen func()
+	// beforeFollowUpFinishSet, when set (tests only), runs after a settle
+	// armed a follow-up and before it attaches the run's finish.
+	beforeFollowUpFinishSet func()
 
 	threadLocks *KeyedLock
 
@@ -239,6 +242,9 @@ type activeSession struct {
 	lastSettledRunID    string
 	followUp            *followUpTurn
 	reopenBaseUsage     *protocol.TokenUsage
+	// inferredSteerRunID is the run in which a steer was taken as answered
+	// only because output came from a later provider message.
+	inferredSteerRunID string
 
 	// pumpDone closes once the session event pump goroutine exits.
 	pumpDone chan struct{}
@@ -2257,6 +2263,7 @@ func (e *Engine) dispatchTurnToSession(
 	as.lastProviderMsgID = ""
 	as.activeMsgItems = 0
 	as.reopenBaseUsage = nil
+	as.inferredSteerRunID = ""
 	if as.resumedFrom != "" && !as.resumeConfirmed && !alreadyRetried {
 		as.resumeRetry = &resumeRetryState{
 			payload:        p,
@@ -3711,6 +3718,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 			}
 			e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain)
 		}
+		if e.beforeFollowUpFinishSet != nil {
+			e.beforeFollowUpFinishSet()
+		}
 		as.mu.Lock()
 		armed := as.followUp == fu
 		if armed {
@@ -3719,7 +3729,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		}
 		as.mu.Unlock()
 		if !armed {
-			finish(drain)
+			// A dispatch, stop or exit took the follow-up before it could
+			// finish; none of them wants the queue drained.
+			finish(false)
 		}
 		return
 	}

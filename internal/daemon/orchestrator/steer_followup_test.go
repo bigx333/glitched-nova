@@ -78,9 +78,9 @@ func startUnackedSteerThread(t *testing.T) (context.Context, *Engine, *activeSes
 func TestArmedFollowUpSteersNewInputAndHoldsQueue(t *testing.T) {
 	ctx, eng, as, th, runID := startUnackedSteerThread(t)
 	st := eng.store
-	// The follow-up answers both steers, so the run waits out the window for
-	// a turn answering the second.
-	eng.followUpWindow = 200 * time.Millisecond
+	// The follow-up answers both steers, so the run then waits for a turn
+	// answering the second; the test expires that wait itself.
+	eng.followUpWindow = time.Minute
 	if _, err := eng.SendMessage(ctx, "cmd-q", protocol.MessageSendParams{ThreadID: th.ID, Text: "Queued for later", Delivery: "queue"}); err != nil {
 		t.Fatalf("queue SendMessage: %v", err)
 	}
@@ -116,10 +116,20 @@ func TestArmedFollowUpSteersNewInputAndHoldsQueue(t *testing.T) {
 
 	eng.handleProviderEvent(ctx, as, textEvent("api-msg-2", "Reply to both."))
 	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	as.mu.Lock()
+	fu := as.followUp
+	as.mu.Unlock()
+	if fu == nil {
+		t.Fatal("follow-up for the second steer was not armed")
+	}
+	if q, _ := st.ListQueuedMessages(ctx, th.ID); len(q) != 1 {
+		t.Fatalf("queue drained while the second steer was awaited: %+v", q)
+	}
+	eng.expireFollowUp(as, fu)
 	waitUntil(t, 3*time.Second, func() bool {
 		q, _ := st.ListQueuedMessages(ctx, th.ID)
 		return len(q) == 0
-	}, "queue was not drained after the follow-up settled")
+	}, "queue was not drained after the follow-up expired")
 
 	msgs, err := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 50})
 	if err != nil {
@@ -754,5 +764,76 @@ func TestStopDuringFollowUpReopenDeletesUnusedMessage(t *testing.T) {
 		if m.ID == deleted {
 			t.Fatalf("deleted message %q still stored:%s", deleted, describeMessages(msgs.Messages))
 		}
+	}
+}
+
+// A steer written between two provider messages: the second was already in
+// flight, so it doesn't answer the steer even though it follows it. Claude
+// answers in a turn after the run settled, and that reply must be kept.
+func TestSteerBetweenProviderMessagesAnsweredAfterTurnEnd(t *testing.T) {
+	noAck := false
+	ctx, st, eng, th := startSteerSplitThread(t, provider.MockTurnScript{WaitUntilStopped: true, AckSteers: &noAck})
+	waitUntil(t, 3*time.Second, func() bool { return eng.hasActiveRun(th.ID) && eng.hasLiveSession(th.ID) }, "run did not start")
+	as := sessionFor(t, eng, th.ID)
+	running, err := st.GetThread(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("GetThread: %v", err)
+	}
+	runID := running.ActiveRunID
+
+	eng.handleProviderEvent(ctx, as, textEvent("api-msg-1", "Looking."))
+	steerAndAwaitWrite(t, ctx, eng, as, th.ID, "Change of plan")
+	eng.handleProviderEvent(ctx, as, textEvent("api-msg-2", "Done."))
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	eng.handleProviderEvent(ctx, as, textEvent("api-msg-3", "Answer to steer."))
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+
+	msgs := settledMessages(t, ctx, st, eng, th.ID)
+	last := msgs[len(msgs)-1]
+	if last.Text != "Answer to steer." || last.RunID != runID || last.Status != "complete" {
+		t.Fatalf("late answer = %q run %q [%s], want complete in run %q:%s", last.Text, last.RunID, last.Status, runID, describeMessages(msgs))
+	}
+	steerIdx := -1
+	for i, m := range msgs {
+		if m.Text == "Change of plan" {
+			steerIdx = i
+		}
+	}
+	if steerIdx < 0 || steerIdx > len(msgs)-2 {
+		t.Fatalf("late answer not after the steered message:%s", describeMessages(msgs))
+	}
+	if run, err := st.GetRun(ctx, runID); err != nil || run.Status != protocol.RunStatusCompleted {
+		t.Fatalf("run = (%+v, %v), want completed", run, err)
+	}
+	// Only one late reopen: output after that turn is not taken as an answer.
+	eng.handleProviderEvent(ctx, as, textEvent("api-msg-4", "stray"))
+	if eng.hasActiveRun(th.ID) {
+		t.Fatal("stray output reopened the run a second time")
+	}
+}
+
+// A follow-up taken (here by a stop) while the settle that armed it is still
+// finishing ends the run without draining the queue.
+func TestFollowUpTakenDuringSettleDoesNotDrain(t *testing.T) {
+	ctx, eng, as, th, runID := startUnackedSteerThread(t)
+	ends := countRunEnds(eng, &runID)
+	if _, err := eng.SendMessage(ctx, "cmd-q", protocol.MessageSendParams{ThreadID: th.ID, Text: "Queued for later", Delivery: "queue"}); err != nil {
+		t.Fatalf("queue SendMessage: %v", err)
+	}
+	queued, _ := eng.store.ListQueuedMessages(ctx, th.ID)
+	if len(queued) != 1 {
+		t.Fatalf("queue = %+v, want 1 item", queued)
+	}
+	eng.beforeFollowUpFinishSet = func() {
+		eng.beforeFollowUpFinishSet = nil
+		eng.finishThreadFollowUp(th.ID)
+	}
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	if eng.followUpPending(th.ID) || ends.get() != 1 {
+		t.Fatalf("after the follow-up was taken mid-settle: pending=%v ends=%d, want ended once", eng.followUpPending(th.ID), ends.get())
+	}
+	time.Sleep(100 * time.Millisecond)
+	if q, _ := eng.store.ListQueuedMessages(ctx, th.ID); len(q) != 1 || q[0].ID != queued[0].ID {
+		t.Fatalf("follow-up taken mid-settle drained the queue: %+v", q)
 	}
 }
