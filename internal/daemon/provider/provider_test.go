@@ -1423,10 +1423,11 @@ func TestClaudeAdapterSteerAckedOnCommandLifecycle(t *testing.T) {
 	}
 }
 
-// A result reports a steer as queued only when the CLI said "queued" for it.
-// A CLI that emits no command_lifecycle frames never acks a steer, and its
-// turn ends must not report it queued: each would hold the run for a
-// follow-up turn that never comes.
+// A result reports a steer as queued only when the CLI said "queued" for it,
+// and only once. A CLI that emits no command_lifecycle frames never acks a
+// steer, and one may never end a queued command; later turn ends must not
+// report it queued: each would hold the run for a follow-up turn that never
+// comes.
 func TestClaudeAdapterQueuedSteersNeedLifecycleFrames(t *testing.T) {
 	for _, tc := range []struct {
 		prompt string
@@ -1456,10 +1457,8 @@ func TestClaudeAdapterQueuedSteersNeedLifecycleFrames(t *testing.T) {
 			if got := done.TurnCompleted.QueuedSteerIDs; tc.queued != (len(got) == 1 && got[0] == "steer_1") || (!tc.queued && len(got) != 0) {
 				t.Fatalf("QueuedSteerIDs = %v, want queued=%v", got, tc.queued)
 			}
-			if tc.queued {
-				return
-			}
-			// Later turn ends don't report the never-acked steer either.
+			// Later turn ends don't report the steer again: never acked (no
+			// frames), or reported once and never started or dropped.
 			if err := sess.SendTurn(context.Background(), TurnInput{Text: "next"}); err != nil {
 				t.Fatalf("SendTurn next: %v", err)
 			}

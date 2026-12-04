@@ -32,7 +32,9 @@ func TestFakeClaudeCLI(t *testing.T) {
 // between the queued steer and the first result. Scenario "stop" never starts
 // the steer: an interrupt with cancel_queued cancels it after the result.
 // Scenario "extra" holds the steer until a second one arrives. Scenario
-// "error" ends the first turn with an error result.
+// "error" ends the first turn with an error result. Scenario "interrupted"
+// starts the steer's turn without output; an interrupt ends that turn with
+// an "interrupted" result only after a delay.
 func runFakeClaudeCLI(scenario string) {
 	out := json.NewEncoder(os.Stdout)
 	write := func(v any) { _ = out.Encode(v) }
@@ -56,7 +58,8 @@ func runFakeClaudeCLI(scenario string) {
 	}
 
 	write(map[string]any{"type": "system", "subtype": "init", "session_id": "fake_sess", "model": "claude-sonnet-4-6", "cwd": "."})
-	queuedCmd := ""
+	queuedCmd, startedCmd := "", ""
+	prompts := 0
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for in.Scan() {
@@ -74,10 +77,17 @@ func runFakeClaudeCLI(scenario string) {
 			write(map[string]any{"type": "control_response", "response": map[string]any{
 				"subtype": "success", "request_id": msg["request_id"], "response": map[string]any{},
 			}})
+			if req["subtype"] == "interrupt" && startedCmd != "" {
+				time.Sleep(300 * time.Millisecond)
+				write(map[string]any{"type": "result", "subtype": "interrupted", "session_id": "fake_sess", "is_error": false})
+				lifecycle(startedCmd, "cancelled")
+				startedCmd = ""
+			}
 		case "user":
 			cmdID, _ := msg["uuid"].(string)
 			if cmdID == "" { // the turn's prompt
-				text("msg_1", "Working on it.")
+				prompts++
+				text(fmt.Sprintf("msg_p%d", prompts), "Working on it.")
 				continue
 			}
 			lifecycle(cmdID, "queued")
@@ -102,6 +112,11 @@ func runFakeClaudeCLI(scenario string) {
 			}
 			if scenario == "stop" || scenario == "extra" {
 				queuedCmd = cmdID
+				continue
+			}
+			if scenario == "interrupted" {
+				lifecycle(cmdID, "started")
+				startedCmd = cmdID
 				continue
 			}
 			lifecycle(cmdID, "started")
@@ -560,5 +575,74 @@ func TestStartedFollowUpOutlastsWindow(t *testing.T) {
 				t.Fatalf("run ended %d times, want once", n)
 			}
 		})
+	}
+}
+
+// An interrupt (or "send now") while a held follow-up's turn has started but
+// shown no output waits for that turn's interrupted result. Starting the new
+// turn first would let that late result end the new run.
+func TestInterruptAwaitsStartedFollowUpTurn(t *testing.T) {
+	ctx := context.Background()
+	eng, err := NewEngine(Config{
+		Store:              openTestStore(t),
+		Registry:           provider.NewRegistry(fakeClaudeAdapter(t, "interrupted")),
+		EffectPollInterval: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	eng.StartEffectWorkers(ctx)
+	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
+	th, err := eng.store.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Claude interrupt", ProviderID: provider.ClaudeDriverID, ModelID: "claude-sonnet-4-6"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	var mu sync.Mutex
+	runEnds := map[string]int{}
+	eng.AddOnThreadRunEnd(func(threadID, runID string, _ protocol.RunStatus, _ string) {
+		if threadID == th.ID {
+			mu.Lock()
+			runEnds[runID]++
+			mu.Unlock()
+		}
+	})
+	ends := func(runID string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return runEnds[runID]
+	}
+
+	first, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "Start long task"})
+	if err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool { return eng.hasLiveSession(th.ID) && eng.hasActiveRun(th.ID) }, "run did not start")
+	if _, err := eng.SteerMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: redispatchSteerText}); err != nil {
+		t.Fatalf("SteerMessage: %v", err)
+	}
+	as := sessionFor(t, eng, th.ID)
+	waitUntil(t, 3*time.Second, func() bool {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		return as.followUp != nil && as.followUp.started
+	}, "follow-up turn did not start")
+
+	next, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "New direction", Delivery: "interrupt"})
+	if err != nil || next.Run == nil {
+		t.Fatalf("interrupt SendMessage = (%+v, %v)", next, err)
+	}
+	if ends(first.Run.ID) != 1 {
+		t.Fatalf("held run ended %d times before the new turn started, want once", ends(first.Run.ID))
+	}
+	// Past the fake CLI's delayed interrupted result: the new run keeps going.
+	time.Sleep(600 * time.Millisecond)
+	if n := ends(next.Run.ID); n != 0 {
+		t.Fatalf("the follow-up turn's late result ended the new run (%d ends)", n)
+	}
+	if got, err := eng.store.GetThread(ctx, th.ID); err != nil || got.ActiveRunID != next.Run.ID {
+		t.Fatalf("active run = (%q, %v), want %q", got.ActiveRunID, err, next.Run.ID)
+	}
+	if n := ends(first.Run.ID); n != 1 {
+		t.Fatalf("held run ended %d times, want once", n)
 	}
 }

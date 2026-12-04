@@ -4137,10 +4137,15 @@ func (e *Engine) interruptAndAwaitSettleLocked(ctx context.Context, threadID str
 		return
 	}
 
+	// A held follow-up whose turn the provider already started has no active
+	// run until its first output, but that turn still ends with its own
+	// (here interrupted) result. Starting the next turn before it would let
+	// that late result settle the new run.
 	turnSettled := func() bool {
 		as.mu.Lock()
 		defer as.mu.Unlock()
-		return (as.activeRunID == "" && !as.settling) || as.closed
+		followUpRunning := as.followUp != nil && as.followUp.started
+		return (as.activeRunID == "" && !as.settling && !followUpRunning) || as.closed
 	}
 	deadline := time.NewTimer(interruptSettleTimeout)
 	defer deadline.Stop()
