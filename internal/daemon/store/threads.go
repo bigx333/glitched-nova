@@ -2448,8 +2448,11 @@ func scanRuntimeRequest(r []any) protocol.RuntimeRequest {
 
 // EnqueueMessage appends a follow-up message to a thread's queue.
 func (s *Store) EnqueueMessage(ctx context.Context, qm protocol.QueuedMessage) (protocol.QueuedMessage, error) {
-	if qm.ThreadID == "" || strings.TrimSpace(qm.Text) == "" {
-		return protocol.QueuedMessage{}, fmt.Errorf("%w: threadId and text are required", ErrInvalidInput)
+	if qm.ThreadID == "" {
+		return protocol.QueuedMessage{}, fmt.Errorf("%w: threadId is required", ErrInvalidInput)
+	}
+	if strings.TrimSpace(qm.Text) == "" && len(qm.Attachments) == 0 {
+		return protocol.QueuedMessage{}, fmt.Errorf("%w: text or attachment is required", ErrInvalidInput)
 	}
 	if qm.ID == "" {
 		qm.ID = "qm_" + uuid.NewString()

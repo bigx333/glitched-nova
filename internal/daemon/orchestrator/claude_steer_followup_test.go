@@ -31,7 +31,8 @@ func TestFakeClaudeCLI(t *testing.T) {
 // Scenario "boundary" adds a second provider message (as after a tool result)
 // between the queued steer and the first result. Scenario "stop" never starts
 // the steer: an interrupt with cancel_queued cancels it after the result.
-// Scenario "extra" holds the steer until a second one arrives.
+// Scenario "extra" holds the steer until a second one arrives. Scenario
+// "error" ends the first turn with an error result.
 func runFakeClaudeCLI(scenario string) {
 	out := json.NewEncoder(os.Stdout)
 	write := func(v any) { _ = out.Encode(v) }
@@ -46,6 +47,9 @@ func runFakeClaudeCLI(scenario string) {
 	}
 	result := func() {
 		write(map[string]any{"type": "result", "subtype": "success", "session_id": "fake_sess", "is_error": false})
+	}
+	errorResult := func() {
+		write(map[string]any{"type": "result", "subtype": "error_max_turns", "session_id": "fake_sess", "is_error": true})
 	}
 	lifecycle := func(cmdID, state string) {
 		write(map[string]any{"type": "command_lifecycle", "command_uuid": cmdID, "state": state})
@@ -91,7 +95,11 @@ func runFakeClaudeCLI(scenario string) {
 			if scenario == "boundary" || scenario == "stop" {
 				text("msg_2", "Still on the first task.")
 			}
-			result()
+			if scenario == "error" {
+				errorResult()
+			} else {
+				result()
+			}
 			if scenario == "stop" || scenario == "extra" {
 				queuedCmd = cmdID
 				continue
@@ -122,7 +130,7 @@ func fakeClaudeAdapter(t *testing.T, scenario string) *provider.ClaudeAdapter {
 // follow-up turn ("started" after the result). Its reply must be persisted in
 // the reopened run, below the steered message, and the run must end once.
 func TestClaudeSteerStartedAfterResultIsPersisted(t *testing.T) {
-	for _, scenario := range []string{"plain", "boundary"} {
+	for _, scenario := range []string{"plain", "boundary", "error"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := context.Background()
 			eng, err := NewEngine(Config{

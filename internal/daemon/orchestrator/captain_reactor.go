@@ -306,7 +306,7 @@ func (e *Engine) sendWithoutUserMessage(ctx context.Context, threadID, wakePromp
 		case "steer":
 			return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode == queuedMessageModeNotification)
 		case "interrupt":
-			e.stopActiveSessionLocked(ctx, target.ID, false)
+			e.interruptAndAwaitSettleLocked(ctx, target.ID)
 		default:
 			if e.canSteer(providerID, target.ID, attachmentIDs) {
 				return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode == queuedMessageModeNotification)

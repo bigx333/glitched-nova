@@ -271,3 +271,148 @@ func TestEngine_UnsupportedSteerQueuedWithoutDuplicateMessage(t *testing.T) {
 		t.Fatalf("expected 1 steered user message, got %d", got)
 	}
 }
+
+func steerAttachmentCaps(mock *provider.MockAdapter) {
+	caps := mock.Capabilities()
+	caps.SteerAttachments = true
+	mock.SetCapabilities(caps)
+}
+
+// An image-only steer the runtime drops is queued with its attachment.
+func TestEngine_DroppedImageOnlySteerQueued(t *testing.T) {
+	mock := provider.NewMockAdapter(longScript(func(s *provider.MockTurnScript) { s.DropSteers = true }))
+	steerAttachmentCaps(mock)
+	eng, th, _ := startSteerTurn(t, mock, mock)
+	att := createTestImageAttachment(t, eng.store, th.ID)
+	if _, err := eng.SteerMessage(context.Background(), "", protocol.MessageSendParams{ThreadID: th.ID, AttachmentIDs: []string{att.ID}}); err != nil {
+		t.Fatalf("SteerMessage: %v", err)
+	}
+	var queued []protocol.QueuedMessage
+	waitUntil(t, 2*time.Second, func() bool {
+		queued = queuedSteerRedispatches(t, eng, th.ID)
+		return len(queued) == 1
+	}, "dropped image-only steer was not queued")
+	if queued[0].Text != "" || len(queued[0].Attachments) != 1 || queued[0].Attachments[0].ID != att.ID {
+		t.Fatalf("queued steer = %+v, want only the attachment", queued[0])
+	}
+}
+
+// A dropped steer that cannot be queued stays in the ledger for the
+// session-end drain instead of vanishing.
+func TestEngine_DroppedSteerKeptWhenQueueFails(t *testing.T) {
+	mock := provider.NewMockAdapter(longScript(nil))
+	eng, _, as := startSteerTurn(t, mock, mock)
+	// An unknown attachment resolves to nothing, so the empty item is rejected.
+	dropped := provider.RoutedSteer{ID: "steer_unqueueable", Attachments: []provider.TurnAttachment{{ID: "att_missing"}}}
+	eng.handleProviderEvent(context.Background(), as, provider.AgentEvent{
+		Kind:         provider.EventSteerDropped,
+		SteerDropped: &provider.SteerDroppedEvent{Steer: dropped, State: "cancelled"},
+	})
+	pending := as.ctrl.PendingSteers()
+	if len(pending) != 1 || pending[0].ID != dropped.ID {
+		t.Fatalf("ledger = %+v, want the unqueueable steer kept", pending)
+	}
+}
+
+// An image-only steer the session rejects with ErrUnsupported is queued with
+// its attachment and only then leaves the ledger.
+func TestEngine_UnsupportedImageOnlySteerQueued(t *testing.T) {
+	mock := provider.NewMockAdapter(longScript(nil))
+	steerAttachmentCaps(mock)
+	eng, th, as := startSteerTurn(t, mock, unsupportedSteerAdapter{mock})
+	att := createTestImageAttachment(t, eng.store, th.ID)
+	if _, err := eng.SteerMessage(context.Background(), "", protocol.MessageSendParams{ThreadID: th.ID, AttachmentIDs: []string{att.ID}}); err != nil {
+		t.Fatalf("SteerMessage: %v", err)
+	}
+	var queued []protocol.QueuedMessage
+	waitUntil(t, 2*time.Second, func() bool {
+		queued = queuedSteerRedispatches(t, eng, th.ID)
+		return len(queued) == 1
+	}, "unsupported image-only steer was not queued")
+	if len(queued[0].Attachments) != 1 || queued[0].Attachments[0].ID != att.ID {
+		t.Fatalf("queued steer = %+v, want its attachment", queued[0])
+	}
+	if pending := as.ctrl.PendingSteers(); len(pending) != 0 {
+		t.Fatalf("queued steer still in the ledger: %+v", pending)
+	}
+}
+
+// A dropped Captain notification steer is re-queued as an internal
+// notification, not as a user-visible steer.
+func TestEngine_DroppedNotificationSteerStaysNotification(t *testing.T) {
+	mock := provider.NewMockAdapter(longScript(func(s *provider.MockTurnScript) { s.DropSteers = true }))
+	eng, th, _ := startSteerTurn(t, mock, mock)
+	if _, err := eng.sendNotificationWake(context.Background(), th.ID, "[Agent notification] crew done", "steer"); err != nil {
+		t.Fatalf("sendNotificationWake: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		items, err := eng.store.ListQueuedMessages(context.Background(), th.ID)
+		return err == nil && len(items) == 1
+	}, "dropped notification steer was not queued")
+	items, _ := eng.store.ListQueuedMessages(context.Background(), th.ID)
+	if items[0].Mode != protocol.QueuedMessageModeNotification {
+		t.Fatalf("queued mode = %q, want %q", items[0].Mode, protocol.QueuedMessageModeNotification)
+	}
+}
+
+// A steer dropped inside the running turn is no longer pending: the turn's
+// end must not wait for a follow-up turn that will never answer it.
+func TestEngine_InTurnDroppedSteerDoesNotHoldRun(t *testing.T) {
+	mock := provider.NewMockAdapter(provider.MockTurnScript{
+		TextChunks: []string{"a", "b", "c", "d"},
+		StepDelay:  100 * time.Millisecond,
+		DropSteers: true,
+	})
+	eng, th, _ := startSteerTurn(t, mock, mock)
+	eng.followUpWindow = 10 * time.Second
+	ended := make(chan struct{}, 1)
+	eng.AddOnThreadRunEnd(func(threadID, _ string, _ protocol.RunStatus, _ string) {
+		if threadID == th.ID {
+			ended <- struct{}{}
+		}
+	})
+	steerAndWait(t, eng, mock, th.ID, 1)
+	waitUntil(t, 2*time.Second, func() bool { return len(queuedSteerRedispatches(t, eng, th.ID)) == 1 }, "dropped steer was not queued")
+	select {
+	case <-ended:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("run end held for a dropped steer (follow-up armed: %v)", eng.followUpPending(th.ID))
+	}
+}
+
+// "Send now" on a queued steer the provider cannot steer interrupts the
+// running turn and waits for it to settle before starting the steer's turn.
+func TestEngine_SendNowSteerRedispatchAwaitsInterrupt(t *testing.T) {
+	mock := provider.NewMockAdapter(longScript(func(s *provider.MockTurnScript) { s.StopDelay = 300 * time.Millisecond }))
+	caps := mock.Capabilities()
+	caps.SteerInFlight = false
+	mock.SetCapabilities(caps)
+	eng, th, _ := startSteerTurn(t, mock, mock)
+	ctx := context.Background()
+	if err := eng.enqueueSteerRedispatch(ctx, th.ID, "steer_send_now", redispatchSteerText, nil, queuedMessageModeSteerRedispatch); err != nil {
+		t.Fatalf("enqueueSteerRedispatch: %v", err)
+	}
+	firstRun, err := eng.store.GetThread(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("GetThread: %v", err)
+	}
+
+	if _, err := eng.QueueSendNow(ctx, "", th.ID, "qm_steer_send_now"); err != nil {
+		t.Fatalf("QueueSendNow: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		turns := mock.Sessions()[len(mock.Sessions())-1].SentTurns()
+		return len(turns) > 0 && turns[len(turns)-1].Text == redispatchSteerText
+	}, "steer turn was not started")
+	old, err := eng.store.GetRun(ctx, firstRun.ActiveRunID)
+	if err != nil || old.Status != protocol.RunStatusInterrupted {
+		t.Fatalf("interrupted run = (%+v, %v), want interrupted", old, err)
+	}
+	runs, _ := eng.store.ListRuns(ctx, th.ID)
+	if len(runs) != 2 || runs[len(runs)-1].Status == protocol.RunStatusFailed {
+		t.Fatalf("runs = %+v, want the steer's turn running after the interrupted one", runs)
+	}
+	if got := countUserMessages(t, eng, th.ID, redispatchSteerText); got != 0 {
+		t.Fatalf("send now inserted %d user messages", got)
+	}
+}
