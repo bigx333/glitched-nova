@@ -28,6 +28,8 @@ const defaultFollowUpWindow = 15 * time.Second
 // While one is armed the thread counts as busy: new input steers or queues
 // instead of starting a turn that would take the follow-up's output.
 type followUpTurn struct {
+	// runID is the run to reopen; empty starts a new run (no user message)
+	// because the run the steer was queued behind ended in an error.
 	runID   string
 	steerID string
 	// extraSteers were written while the follow-up was awaited. The provider
@@ -372,10 +374,22 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	markSteersAnsweredLocked(as, fu.steerID)
 	as.mu.Unlock()
 
+	// A follow-up after an errored run streams into a new run; it is deleted
+	// again if another path takes the follow-up before the reopen.
+	runID, newRunOrdinal := fu.runID, 0
+	if runID == "" {
+		run, err := e.createFollowUpRun(ctx, as)
+		if err != nil {
+			e.finishFollowUpIfArmed(as, fu, true)
+			return
+		}
+		runID, newRunOrdinal = run.ID, run.Ordinal
+	}
+
 	msg, err := e.store.CreateMessage(ctx, protocol.Message{
 		ID:        uuid.NewString(),
 		ThreadID:  as.threadID,
-		RunID:     fu.runID,
+		RunID:     runID,
 		Role:      protocol.RoleAssistant,
 		Status:    "streaming",
 		ModelID:   as.modelID,
@@ -383,11 +397,14 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 		UpdatedAt: now,
 	})
 	if err != nil {
+		if newRunOrdinal > 0 {
+			e.deleteUnusedRun(ctx, runID)
+		}
 		e.finishFollowUpIfArmed(as, fu, true)
 		return
 	}
 	var baseUsage *protocol.TokenUsage
-	if run, rerr := e.store.GetRun(ctx, fu.runID); rerr == nil && run.Usage != nil {
+	if run, rerr := e.store.GetRun(ctx, runID); rerr == nil && run.Usage != nil {
 		u := *run.Usage
 		baseUsage = &u
 	}
@@ -401,12 +418,18 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 		// A new turn, a stop or the session's exit took the follow-up (and
 		// finished its run) meanwhile.
 		as.mu.Unlock()
-		e.deleteUnusedMessage(ctx, as.threadID, fu.runID, msg.ID)
+		e.deleteUnusedMessage(ctx, as.threadID, runID, msg.ID)
+		if newRunOrdinal > 0 {
+			e.deleteUnusedRun(ctx, runID)
+		}
 		e.finishFollowUpIfArmed(as, fu, false)
 		return
 	}
 	takeFollowUpLocked(as)
-	as.activeRunID = fu.runID
+	if newRunOrdinal > 0 {
+		as.turnOrdinal = newRunOrdinal
+	}
+	as.activeRunID = runID
 	as.activeMessageID = msg.ID
 	as.activeTurnID = turnID
 	as.activeMsgItems = 0
@@ -440,23 +463,23 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 
 	e.syncKeepAwake()
 	e.ClearPromptSuggestion(as.threadID)
-	_ = e.store.UpdateRunStatus(ctx, fu.runID, protocol.RunStatusRunning, providerSessionID, "", nil, nil)
-	_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, protocol.ThreadStatusWorking, fu.runID, false)
+	_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusRunning, providerSessionID, "", nil, nil)
+	_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, protocol.ThreadStatusWorking, runID, false)
 
-	scopes := protocol.HintScopes{ThreadID: as.threadID, RunID: fu.runID}
+	scopes := protocol.HintScopes{ThreadID: as.threadID, RunID: runID}
 	e.EmitHint(ctx, protocol.TableMessages, protocol.HintInsert, msg.ID, scopes)
 	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, as.threadID, scopes)
 	e.hub.PublishDelta(protocol.DeltaEvent{
 		Kind:      protocol.DeltaRunStart,
 		ThreadID:  as.threadID,
-		RunID:     fu.runID,
+		RunID:     runID,
 		Timestamp: now,
-		RunStart:  &protocol.RunStartDelta{RunID: fu.runID, Ordinal: ordinal, ProviderID: as.providerID, ModelID: as.modelID},
+		RunStart:  &protocol.RunStartDelta{RunID: runID, Ordinal: ordinal, ProviderID: as.providerID, ModelID: as.modelID},
 	})
 	e.hub.PublishDelta(protocol.DeltaEvent{
 		Kind:      protocol.DeltaTurnStart,
 		ThreadID:  as.threadID,
-		RunID:     fu.runID,
+		RunID:     runID,
 		Timestamp: now,
 		TurnStart: &protocol.TurnStartDelta{TurnID: turnID, MessageID: msg.ID},
 	})

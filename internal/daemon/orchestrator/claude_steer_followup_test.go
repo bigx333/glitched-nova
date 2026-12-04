@@ -178,30 +178,49 @@ func TestClaudeSteerStartedAfterResultIsPersisted(t *testing.T) {
 				t.Fatalf("SteerMessage = (%+v, %v)", steer, err)
 			}
 
-			// Wait for the run's (single) end.
-			runEnds := 0
+			// An error result ends the run as failed; the queued steer's reply
+			// then lands in a new run. Otherwise the run is reopened for it.
+			errored := scenario == "error"
+			wantEnds := 1
+			if errored {
+				wantEnds = 2
+			}
+			runEnds := map[string]int{}
+			var endStatus []protocol.RunStatus
+			total := func() int {
+				n := 0
+				for _, c := range runEnds {
+					n += c
+				}
+				return n
+			}
 			deadline := time.After(5 * time.Second)
-			for runEnds == 0 {
+			for total() < wantEnds {
 				select {
 				case ev := <-sub.Events():
-					if ev.Delta != nil && ev.Delta.RunID == runID && ev.Delta.Kind == protocol.DeltaRunEnd {
-						runEnds++
+					if ev.Delta != nil && ev.Delta.Kind == protocol.DeltaRunEnd {
+						runEnds[ev.Delta.RunID]++
+						if ev.Delta.RunEnd != nil {
+							endStatus = append(endStatus, ev.Delta.RunEnd.Status)
+						}
 					}
 				case <-deadline:
-					t.Fatalf("run never ended; messages: %+v", listThreadMessages(t, eng, th.ID))
+					t.Fatalf("runs did not end (%v); messages: %+v", runEnds, listThreadMessages(t, eng, th.ID))
 				}
 			}
 
 			msgs := listThreadMessages(t, eng, th.ID)
 			var steerIdx, replyIdx = -1, -1
+			replyRunID := ""
 			for i, m := range msgs {
 				switch {
 				case m.Role == protocol.RoleUser && m.Text == redispatchSteerText:
 					steerIdx = i
 				case m.Role == protocol.RoleAssistant && m.Text == "Steer reply.":
 					replyIdx = i
-					if m.RunID != runID || m.Status != "complete" {
-						t.Fatalf("steer reply = %+v, want complete in run %s", m, runID)
+					replyRunID = m.RunID
+					if m.Status != "complete" {
+						t.Fatalf("steer reply = %+v, want complete", m)
 					}
 				}
 			}
@@ -215,17 +234,43 @@ func TestClaudeSteerStartedAfterResultIsPersisted(t *testing.T) {
 			if got := countUserMessages(t, eng, th.ID, redispatchSteerText); got != 1 {
 				t.Fatalf("expected 1 steered user message, got %d", got)
 			}
+			userMsgs := 0
+			for _, m := range msgs {
+				if m.Role == protocol.RoleUser {
+					userMsgs++
+				}
+			}
+			if userMsgs != 2 {
+				t.Fatalf("expected 2 user messages, got %d", userMsgs)
+			}
 			run, err := eng.store.GetRun(ctx, runID)
-			if err != nil || run.Status != protocol.RunStatusCompleted {
-				t.Fatalf("run = (%+v, %v), want completed", run, err)
+			if err != nil {
+				t.Fatalf("GetRun: %v", err)
+			}
+			if errored {
+				if run.Status != protocol.RunStatusFailed || run.Error == "" {
+					t.Fatalf("errored run = %+v, want failed with its error kept", run)
+				}
+				if replyRunID == runID {
+					t.Fatalf("reply landed in the errored run %s", runID)
+				}
+				replyRun, err := eng.store.GetRun(ctx, replyRunID)
+				if err != nil || replyRun.Status != protocol.RunStatusCompleted {
+					t.Fatalf("reply run = (%+v, %v), want completed", replyRun, err)
+				}
+				if len(endStatus) == 0 || endStatus[0] != protocol.RunStatusFailed {
+					t.Fatalf("first RunEnd statuses = %v, want failed first", endStatus)
+				}
+			} else if run.Status != protocol.RunStatusCompleted || replyRunID != runID {
+				t.Fatalf("run = %+v (reply in %s), want completed with the reply in it", run, replyRunID)
 			}
 
-			// No second end: drain what is already published, then check hooks.
+			// No extra end: drain what is already published, then check hooks.
 			for drained := false; !drained; {
 				select {
 				case ev := <-sub.Events():
-					if ev.Delta != nil && ev.Delta.RunID == runID && ev.Delta.Kind == protocol.DeltaRunEnd {
-						runEnds++
+					if ev.Delta != nil && ev.Delta.Kind == protocol.DeltaRunEnd {
+						runEnds[ev.Delta.RunID]++
 					}
 				default:
 					drained = true
@@ -234,8 +279,8 @@ func TestClaudeSteerStartedAfterResultIsPersisted(t *testing.T) {
 			mu.Lock()
 			gotEnds := ends
 			mu.Unlock()
-			if runEnds != 1 || gotEnds != 1 {
-				t.Fatalf("run ended %d times (%d run-end hooks), want once", runEnds, gotEnds)
+			if runEnds[runID] != 1 || total() != wantEnds || gotEnds != wantEnds {
+				t.Fatalf("run ends %v (%d run-end hooks), want each run to end once", runEnds, gotEnds)
 			}
 		})
 	}
@@ -378,6 +423,85 @@ func TestClaudeExtraSteerStartedInFollowUpEndsRun(t *testing.T) {
 	for _, text := range []string{"First steer", "Second steer"} {
 		if got := countUserMessages(t, eng, th.ID, text); got != 1 {
 			t.Fatalf("%q persisted %d times, want once", text, got)
+		}
+	}
+}
+
+// A follow-up after an errored turn that loses the reopen race (a stop takes
+// it while its message is being written) leaves nothing behind: the new run
+// and its message are deleted, nothing is published for that run, and the
+// errored run stays failed and ends once.
+func TestErrorFollowUpLosingReopenRaceDeletesNewRun(t *testing.T) {
+	ctx, eng, as, th, runID := startUnackedSteerThread(t)
+	var endsMu sync.Mutex
+	endCount := 0
+	eng.AddOnThreadRunEnd(func(threadID, _ string, _ protocol.RunStatus, _ string) {
+		if threadID == th.ID {
+			endsMu.Lock()
+			endCount++
+			endsMu.Unlock()
+		}
+	})
+	ends := func() int {
+		endsMu.Lock()
+		defer endsMu.Unlock()
+		return endCount
+	}
+	pending := as.ctrl.PendingSteers()
+	if len(pending) != 1 {
+		t.Fatalf("ledger = %+v, want the unacked steer", pending)
+	}
+	eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventTurnCompleted, TurnCompleted: &provider.TurnCompletedEvent{
+		Outcome: "error", Error: "error_max_turns", QueuedSteerIDs: []string{pending[0].ID},
+	}})
+	if !eng.followUpPending(th.ID) || ends() != 1 {
+		t.Fatalf("after the error: followUp=%v ends=%d, want armed and the errored run ended", eng.followUpPending(th.ID), ends())
+	}
+
+	sub := eng.Hub().Subscribe(EventFilter{ThreadID: th.ID})
+	defer sub.Close()
+	eng.beforeFollowUpReopen = func() {
+		eng.beforeFollowUpReopen = nil
+		if err := eng.StopThread(ctx, "cmd-stop", protocol.ThreadStopParams{ThreadID: th.ID}); err != nil {
+			t.Errorf("StopThread: %v", err)
+		}
+	}
+	eng.handleProviderEvent(ctx, as, textEvent("api-msg-2", "Reply."))
+
+	if eng.hasActiveRun(th.ID) || eng.followUpPending(th.ID) {
+		t.Fatalf("after stop in the reopen gap: active=%v followUp=%v", eng.hasActiveRun(th.ID), eng.followUpPending(th.ID))
+	}
+	runs, err := eng.store.ListRuns(ctx, th.ID)
+	if err != nil || len(runs) != 1 || runs[0].ID != runID {
+		t.Fatalf("runs = (%+v, %v), want only the errored run", runs, err)
+	}
+	if runs[0].Status != protocol.RunStatusFailed || runs[0].Error == "" {
+		t.Fatalf("errored run = %+v, want failed with its error", runs[0])
+	}
+	if ends() != 1 {
+		t.Fatalf("run-end hooks = %d, want the errored run's only", ends())
+	}
+
+	deletedMsg := false
+	for drained := false; !drained; {
+		select {
+		case ev := <-sub.Events():
+			if ev.Delta != nil && ev.Delta.RunID != "" && ev.Delta.RunID != runID {
+				t.Fatalf("published %s for the unused run %s", ev.Delta.Kind, ev.Delta.RunID)
+			}
+			if ev.Hint != nil && ev.Hint.Table == protocol.TableMessages && ev.Hint.Op == protocol.HintDelete {
+				deletedMsg = true
+			}
+		case <-time.After(200 * time.Millisecond):
+			drained = true
+		}
+	}
+	if !deletedMsg {
+		t.Fatal("no delete hint for the unused follow-up message")
+	}
+	for _, m := range listThreadMessages(t, eng, th.ID) {
+		if m.Role == protocol.RoleAssistant && m.RunID != runID {
+			t.Fatalf("unused follow-up message kept: %+v", m)
 		}
 	}
 }

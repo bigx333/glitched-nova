@@ -416,3 +416,65 @@ func TestEngine_SendNowSteerRedispatchAwaitsInterrupt(t *testing.T) {
 		t.Fatalf("send now inserted %d user messages", got)
 	}
 }
+
+// A notification steer still unacked when a later turn starts (which resets
+// the per-turn steer state) is re-queued as a notification when dropped.
+func TestEngine_NotificationSteerDroppedInLaterTurnStaysNotification(t *testing.T) {
+	noAck := false
+	mock := provider.NewMockAdapter(longScript(func(s *provider.MockTurnScript) { s.AckSteers = &noAck }))
+	eng, th, as := startSteerTurn(t, mock, mock)
+	if _, err := eng.sendNotificationWake(context.Background(), th.ID, "[Agent notification] crew done", "steer"); err != nil {
+		t.Fatalf("sendNotificationWake: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool { return len(mock.Sessions()[0].RecordedSteers()) == 1 }, "notification steer was not sent")
+	steer := mock.Sessions()[0].RecordedSteers()[0]
+	as.mu.Lock()
+	as.notificationSteers = nil // a later turn start resets the per-turn steer state
+	as.mu.Unlock()
+
+	eng.handleProviderEvent(context.Background(), as, provider.AgentEvent{
+		Kind:         provider.EventSteerDropped,
+		SteerDropped: &provider.SteerDroppedEvent{Steer: steer, State: "cancelled"},
+	})
+	items, err := eng.store.ListQueuedMessages(context.Background(), th.ID)
+	if err != nil || len(items) != 1 || items[0].Mode != protocol.QueuedMessageModeNotification {
+		t.Fatalf("queued = (%+v, %v), want one notification item", items, err)
+	}
+}
+
+// The session-end drain re-dispatches user steers and notification steers
+// separately: the notification never merges into a visible user turn.
+func TestEngine_DrainSeparatesNotificationSteers(t *testing.T) {
+	noAck := false
+	mock := provider.NewMockAdapter(longScript(func(s *provider.MockTurnScript) { s.AckSteers = &noAck }))
+	eng, th, as := startSteerTurn(t, mock, mock)
+	const wake = "[Agent notification] crew done"
+	steerAndWait(t, eng, mock, th.ID, 1)
+	if _, err := eng.sendNotificationWake(context.Background(), th.ID, wake, "steer"); err != nil {
+		t.Fatalf("sendNotificationWake: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool { return len(mock.Sessions()[0].RecordedSteers()) == 2 }, "notification steer was not sent")
+
+	_ = mock.Sessions()[0].Close()
+	waitPumpDone(t, as)
+	waitUntil(t, 3*time.Second, func() bool {
+		sessions := mock.Sessions()
+		if len(sessions) != 2 || len(sessions[1].SentTurns()) != 1 {
+			return false
+		}
+		if len(sessions[1].RecordedSteers()) == 1 {
+			return true // the notification was steered into the new turn
+		}
+		items, _ := eng.store.ListQueuedMessages(context.Background(), th.ID)
+		return len(items) == 1
+	}, "drained steers were not re-dispatched")
+	if got := mock.Sessions()[1].SentTurns()[0].Text; got != redispatchSteerText {
+		t.Fatalf("re-dispatched user turn text = %q, want only the user steer", got)
+	}
+	if steers := mock.Sessions()[1].RecordedSteers(); len(steers) == 1 && steers[0].Text != wake {
+		t.Fatalf("steered %q, want the notification", steers[0].Text)
+	}
+	if items, _ := eng.store.ListQueuedMessages(context.Background(), th.ID); len(items) == 1 && items[0].Mode != protocol.QueuedMessageModeNotification {
+		t.Fatalf("notification queued as %q", items[0].Mode)
+	}
+}

@@ -252,9 +252,9 @@ type activeSession struct {
 	inferredSteerIDs   []string
 	lastSettledAt      time.Time
 
-	// providerQueuedSteers: the turn end reported steers the provider still
-	// runs after it, so even an errored run waits for that follow-up turn.
-	providerQueuedSteers bool
+	// ledgerNotifications marks Captain notification steers while they are
+	// in the steer ledger (across turns), so a re-dispatch keeps them internal.
+	ledgerNotifications map[string]bool
 
 	// pumpDone closes once the session event pump goroutine exits.
 	pumpDone chan struct{}
@@ -2802,29 +2802,49 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 	if as.ctrl != nil && !e.closed.Load() {
 		unacked := as.ctrl.DrainSteers()
 		if len(unacked) > 0 {
-			var combined, attIDs []string
-			allNotifications := true
-			as.mu.Lock()
+			// User steers and Captain notifications go out separately, so a
+			// notification never shows up in the user's queue.
+			groups := map[bool][]provider.RoutedSteer{}
 			for _, st := range unacked {
-				allNotifications = allNotifications && as.notificationSteers[st.ID]
+				notification := as.takeLedgerNotification(st.ID)
+				groups[notification] = append(groups[notification], st)
 			}
-			as.mu.Unlock()
-			for _, st := range unacked {
-				if strings.TrimSpace(st.Text) != "" {
-					combined = append(combined, st.Text)
+			go func(threadID string) {
+				for _, notification := range []bool{false, true} {
+					text, attIDs := combineSteers(groups[notification])
+					if text == "" && len(attIDs) == 0 {
+						continue
+					}
+					_ = e.redispatchSteer(context.Background(), threadID, text, attIDs, steerQueueMode(notification))
 				}
-				for _, a := range st.Attachments {
-					attIDs = append(attIDs, a.ID)
-				}
-			}
-			if len(combined) > 0 || len(attIDs) > 0 {
-				mode := steerQueueMode(allNotifications)
-				go func(threadID, text string, attIDs []string) {
-					_ = e.redispatchSteer(context.Background(), threadID, text, attIDs, mode)
-				}(as.threadID, strings.Join(combined, "\n\n"), attIDs)
-			}
+			}(as.threadID)
 		}
 	}
+}
+
+// combineSteers merges steers re-dispatched together into one text and one
+// attachment list.
+func combineSteers(steers []provider.RoutedSteer) (string, []string) {
+	var texts, attIDs []string
+	for _, st := range steers {
+		if strings.TrimSpace(st.Text) != "" {
+			texts = append(texts, st.Text)
+		}
+		for _, a := range st.Attachments {
+			attIDs = append(attIDs, a.ID)
+		}
+	}
+	return strings.Join(texts, "\n\n"), attIDs
+}
+
+// takeLedgerNotification reports whether steerID is a Captain notification
+// steer and forgets it: the steer is leaving the ledger.
+func (as *activeSession) takeLedgerNotification(steerID string) bool {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	notification := as.ledgerNotifications[steerID]
+	delete(as.ledgerNotifications, steerID)
+	return notification
 }
 
 func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.AgentEvent {
@@ -3265,6 +3285,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			as.ctrl.AckSteer(ev.Steered.SteerID)
 		}
 		if ev.Steered != nil {
+			as.takeLedgerNotification(ev.Steered.SteerID)
 			e.noteSteerConfirmed(as, ev.Steered.SteerID)
 			e.consumeFollowUpSteer(as, ev.Steered.SteerID)
 			e.splitAssistantMessageAtSteer(ctx, as, ev.Steered.SteerID, redactVals)
@@ -3283,9 +3304,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		// refusal; none of these should restart work, so it always waits in
 		// the queue. A run held for its follow-up turn ends first, so its
 		// queue drain cannot send the steer right away.
-		as.mu.Lock()
-		mode := steerQueueMode(as.notificationSteers[st.ID])
-		as.mu.Unlock()
+		mode := steerQueueMode(as.takeLedgerNotification(st.ID))
 		e.disarmSteer(as, st.ID)
 		if err := e.enqueueSteerRedispatch(ctx, as.threadID, st.ID, st.Text, attIDs, mode); err != nil && as.ctrl != nil {
 			// Keep it in the ledger: the session-end drain re-dispatches it.
@@ -3331,23 +3350,29 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.TurnCompleted.Outcome == "error" && e.tryResumeFallback(as) {
 			return
 		}
-		if ids := ev.TurnCompleted.QueuedSteerIDs; len(ids) > 0 {
-			// The provider answers these after the turn: keep them pending so
-			// the settle holds the run open for that follow-up turn, even if
-			// output from a later provider message already cleared them. The held
-			// run replaces the guess made at that boundary: no late reopen.
+		// The provider answers queued steers in a turn of its own after this
+		// one. After a clean end, keep them pending so the settle holds the run
+		// open for that follow-up turn, even if output from a later provider
+		// message already cleared them; the held run replaces the guess made
+		// at that boundary, so it leaves no late reopen. An errored run ends as
+		// failed; the reply then lands in a new run.
+		queued := ev.TurnCompleted.QueuedSteerIDs
+		errored := ev.TurnCompleted.Outcome == "error"
+		if len(queued) > 0 && !errored {
 			as.mu.Lock()
-			for _, id := range ids {
+			for _, id := range queued {
 				if !slices.Contains(as.pendingSteerIDs, id) {
 					as.pendingSteerIDs = append(as.pendingSteerIDs, id)
 				}
 			}
 			as.inferredSteerRunID, as.inferredSteerIDs = "", nil
 			as.pendingSteerID = as.pendingSteerIDs[len(as.pendingSteerIDs)-1]
-			as.providerQueuedSteers = true
 			as.mu.Unlock()
 		}
 		e.settleTurnTerminal(ctx, as, ev.TurnCompleted.Outcome, ev.TurnCompleted.Error, ev.TurnCompleted.Usage)
+		if len(queued) > 0 && errored {
+			e.awaitFollowUpRun(as, queued)
+		}
 
 	case provider.EventPromptSuggestion:
 		e.handleProviderPromptSuggestion(ctx, as, ev)
@@ -3440,9 +3465,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	// A steer still unanswered may be answered as a follow-up turn: hold the
 	// run's end until it comes.
 	var fu *followUpTurn
-	awaitQueued := as.providerQueuedSteers && outcome == "error"
-	as.providerQueuedSteers = false
-	if as.pendingSteerID != "" && (as.lastSettledRunID != "" || awaitQueued) && !as.closed {
+	if as.pendingSteerID != "" && as.lastSettledRunID != "" && !as.closed {
 		ids := as.pendingSteerIDs
 		fu = &followUpTurn{runID: runID, steerID: ids[0], extraSteers: append([]string(nil), ids[1:]...)}
 		as.followUp = fu
@@ -3863,6 +3886,14 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 	if ctrl != nil {
 		ctrl.RecordSteer(p.SteerID, p.Text, turnAtts)
 	}
+	if p.Notification {
+		as.mu.Lock()
+		if as.ledgerNotifications == nil {
+			as.ledgerNotifications = make(map[string]bool)
+		}
+		as.ledgerNotifications[p.SteerID] = true
+		as.mu.Unlock()
+	}
 	e.armSteer(as, p.SteerID, p.Notification)
 	if err := sess.Steer(ctx, p.SteerID, p.Text, turnAtts); err != nil {
 		e.disarmSteer(as, p.SteerID)
@@ -3877,11 +3908,53 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 			if ctrl != nil {
 				ctrl.AckSteer(p.SteerID)
 			}
+			as.takeLedgerNotification(p.SteerID)
 			return nil
 		}
 		return err
 	}
 	return nil
+}
+
+// awaitFollowUpRun waits for the follow-up turn that answers steers queued
+// behind an errored turn. That run already ended as failed, so the reply
+// streams into a new run (see openFollowUpTurn).
+func (e *Engine) awaitFollowUpRun(as *activeSession, steerIDs []string) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if as.followUp != nil || as.activeRunID != "" || as.closed {
+		return
+	}
+	e.armFollowUpLocked(as, &followUpTurn{steerID: steerIDs[0], extraSteers: append([]string(nil), steerIDs[1:]...)})
+}
+
+// createFollowUpRun inserts the run a follow-up turn after an errored run
+// streams into. openFollowUpTurn sets the thread's runtime state.
+func (e *Engine) createFollowUpRun(ctx context.Context, as *activeSession) (protocol.Run, error) {
+	now := e.nowFn()
+	existing, _ := e.store.ListRuns(ctx, as.threadID)
+	run := protocol.Run{
+		ID:         uuid.NewString(),
+		ThreadID:   as.threadID,
+		Ordinal:    len(existing) + 1,
+		ProviderID: as.providerID,
+		ModelID:    as.modelID,
+		Status:     protocol.RunStatusStarting,
+		StartedAt:  now,
+	}
+	_, err := e.store.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `INSERT INTO runs (
+			id, thread_id, ordinal, provider_id, provider_session_id, model_id,
+			status, error, usage_json, started_at, completed_at
+		) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL)`,
+		Args: []any{run.ID, run.ThreadID, run.Ordinal, run.ProviderID, run.ModelID, string(run.Status), now.UnixNano()},
+	}})
+	return run, err
+}
+
+// deleteUnusedRun removes a follow-up run that was superseded before it began.
+func (e *Engine) deleteUnusedRun(ctx context.Context, runID string) {
+	_, _ = e.store.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM runs WHERE id = ?`, Args: []any{runID}}})
 }
 
 // consumeFollowUpSteer handles a steer confirmed while a settled run awaits its
