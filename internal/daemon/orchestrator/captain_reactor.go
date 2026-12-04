@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -794,18 +795,26 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 		return
 	}
 
-	// Atomically deduplicate by runID before scheduling a wake.
+	// Atomically deduplicate by run end before scheduling a wake. A run a
+	// steer's follow-up turn reopened ends again with a later completion
+	// time, and that answer must still reach the Captain.
+	dedupKey := runID
+	if runID != "" {
+		if run, rerr := r.store.GetRun(ctx, runID); rerr == nil && run.CompletedAt != nil {
+			dedupKey = runID + "@" + strconv.FormatInt(run.CompletedAt.UnixNano(), 10)
+		}
+	}
 	r.mu.Lock()
 	if !r.active || r.stopped {
 		r.mu.Unlock()
 		return
 	}
-	if runID != "" {
-		if _, exists := r.notifiedRuns[runID]; exists {
+	if dedupKey != "" {
+		if _, exists := r.notifiedRuns[dedupKey]; exists {
 			r.mu.Unlock()
 			return
 		}
-		r.recordNotifiedRunLocked(runID)
+		r.recordNotifiedRunLocked(dedupKey)
 	}
 	r.mu.Unlock()
 

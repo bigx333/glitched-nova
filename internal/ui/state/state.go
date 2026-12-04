@@ -2984,6 +2984,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 	case protocol.DeltaRunStart:
 		delete(s.ThreadErrors, tid)
 		delete(s.PromptSuggestions, tid)
+		s.completeStreamingAssistantMessages(tid, d.RunID)
 		applyRunStart := func(th *protocol.Thread) {
 			th.Status = protocol.ThreadStatusWorking
 			th.LastError = ""
@@ -3055,6 +3056,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			th.Status = protocol.ThreadStatusWorking
 		}
 		if d.TurnStart != nil && d.TurnStart.MessageID != "" {
+			s.completeStreamingAssistantMessages(tid, d.RunID)
 			s.ensureAssistantMessage(tid, d.RunID, d.TurnStart.MessageID, d.Timestamp)
 		}
 
@@ -3407,6 +3409,18 @@ func (s *AppState) ensureAssistantMessage(threadID, runID, messageID string, at 
 	sortMessagesByCreatedAt(msgs)
 	s.ActiveMessages[threadID] = msgs
 	return &msgs[slices.IndexFunc(msgs, func(m protocol.Message) bool { return m.ID == messageID })]
+}
+
+// completeStreamingAssistantMessages marks a thread's streaming assistant
+// messages from other runs complete when runID starts a run or turn, so a
+// reply minted from ID-less (and run-less) deltas never streams forever.
+func (s *AppState) completeStreamingAssistantMessages(threadID, runID string) {
+	msgs := s.ActiveMessages[threadID]
+	for i := range msgs {
+		if msgs[i].Role == protocol.RoleAssistant && msgs[i].Status == "streaming" && msgs[i].RunID != runID {
+			msgs[i].Status = "complete"
+		}
+	}
 }
 
 // sortMessagesByCreatedAt keeps a thread's live messages in the same order

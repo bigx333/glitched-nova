@@ -211,6 +211,8 @@ type ReasoningDeltaEvent struct {
 // ToolCallUpdateEvent reports lifecycle transitions for a tool call, command,
 // file edit, or subagent item.
 type ToolCallUpdateEvent struct {
+	// MessageID is the provider message that opened the tool call, when known.
+	MessageID     string                 `json:"messageId,omitempty"`
 	ItemID        string                 `json:"itemId"`
 	ToolCallID    string                 `json:"toolCallId,omitempty"`
 	Kind          protocol.TurnItemKind  `json:"kind"`

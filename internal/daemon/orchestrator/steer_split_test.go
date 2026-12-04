@@ -182,7 +182,7 @@ func TestUnackedSteerSplitsAtNextProviderMessage(t *testing.T) {
 	waitUntil(t, 3*time.Second, func() bool {
 		as.mu.Lock()
 		defer as.mu.Unlock()
-		return as.pendingSteerSplit != ""
+		return as.pendingSteerID != ""
 	}, "steer was not written to the provider")
 
 	text := func(providerMsgID, delta string) provider.AgentEvent {
@@ -258,7 +258,7 @@ func TestSteerAnsweredAfterTurnEndOpensOneFollowUpMessage(t *testing.T) {
 				waitUntil(t, 3*time.Second, func() bool {
 					as.mu.Lock()
 					defer as.mu.Unlock()
-					return as.pendingSteerSplit != ""
+					return as.pendingSteerID != ""
 				}, "steer was not written to the provider")
 				eng.handleProviderEvent(ctx, as, turnEnd)
 			}

@@ -1958,6 +1958,7 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, rawLine []by
 			s.emit(AgentEvent{
 				Kind: EventToolCallUpdate,
 				ToolCallUpdate: &ToolCallUpdateEvent{
+					MessageID:  msgID,
 					ItemID:     itemID,
 					ToolCallID: itemID,
 					Kind:       kind,
@@ -2162,6 +2163,7 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, rawLine []byte) 
 				Kind: EventToolCallUpdate,
 				Raw:  append(json.RawMessage(nil), rawLine...),
 				ToolCallUpdate: &ToolCallUpdateEvent{
+					MessageID:    msgID,
 					ItemID:       blk.ID,
 					ToolCallID:   blk.ID,
 					Kind:         kind,
