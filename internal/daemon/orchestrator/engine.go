@@ -143,6 +143,9 @@ type Engine struct {
 	enqueueMessage       func(context.Context, protocol.QueuedMessage) (protocol.QueuedMessage, error)
 	enqueueMessageForRun func(context.Context, protocol.QueuedMessage, string) (protocol.QueuedMessage, error)
 	steerEnqueueBackoff  time.Duration
+	// interruptSteerSend delivers a taken-back steer for InterruptSteer;
+	// tests swap it to inject failures. Nil means sendWithoutUserMessage.
+	interruptSteerSend func(ctx context.Context, threadID, text string, attachmentIDs []string) (protocol.MessageSendResult, error)
 
 	threadLocks *KeyedLock
 
@@ -1025,7 +1028,7 @@ func (e *Engine) steerLocked(ctx context.Context, commandID string, thread proto
 		text:          p.Text,
 		attachmentIDs: attIDs,
 	})
-	_, err := e.commitAndPublish(ctx, store.CommitRequest{
+	commit, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:   commandID,
 		CommandType: "message.steer",
 		ThreadID:    thread.ID,
@@ -1071,8 +1074,11 @@ func (e *Engine) steerLocked(ctx context.Context, commandID string, thread proto
 		}
 		e.hub.PublishHint(hint)
 	})
-	if err != nil {
+	if err != nil || commit.Duplicate {
+		// A duplicate commandID schedules no steer, so nothing would clear it.
 		e.untrackSteerMessage(steerID)
+	}
+	if err != nil {
 		return protocol.MessageSendResult{}, err
 	}
 	return protocol.MessageSendResult{Message: &userMsg}, nil

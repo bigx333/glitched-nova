@@ -458,8 +458,8 @@ func (c *Client) MessageQueueSendNow(ctx context.Context, p protocol.MessageQueu
 
 // MessageInterruptSteer interrupts the running turn to deliver a steered
 // message the provider has not taken yet.
-func (c *Client) MessageInterruptSteer(ctx context.Context, p protocol.MessageInterruptSteerParams) (*protocol.MessageSendResult, error) {
-	var out protocol.MessageSendResult
+func (c *Client) MessageInterruptSteer(ctx context.Context, p protocol.MessageInterruptSteerParams) (*protocol.MessageInterruptSteerResult, error) {
+	var out protocol.MessageInterruptSteerResult
 	if err := c.Call(ctx, protocol.MethodMessageInterruptSteer, p, &out); err != nil {
 		return nil, err
 	}

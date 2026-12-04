@@ -796,6 +796,14 @@ type MessageInterruptSteerParams struct {
 	MessageID string `json:"messageId"`
 }
 
+// MessageInterruptSteerResult reports how message.interruptSteer went. With
+// StillPending the turn was not interrupted and the steer still waits for the
+// agent (e.g. the hub had not handed it to the provider yet).
+type MessageInterruptSteerResult struct {
+	MessageSendResult
+	StillPending bool `json:"stillPending,omitempty"`
+}
+
 // --- request.* ---
 
 type RequestListParams struct {

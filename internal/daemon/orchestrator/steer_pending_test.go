@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -147,5 +148,148 @@ func TestEngine_InterruptSteerAfterAckIsNoop(t *testing.T) {
 	}
 	if got := len(mock.Sessions()[0].SentTurns()); got != 1 {
 		t.Fatalf("expected no new turn, got %d turns", got)
+	}
+}
+
+func steerInLedgerOf(as *activeSession, steerID string) bool {
+	for _, st := range as.ctrl.PendingSteers() {
+		if st.ID == steerID {
+			return true
+		}
+	}
+	return false
+}
+
+func steerIDFor(t *testing.T, eng *Engine, threadID, msgID string) string {
+	t.Helper()
+	id, _, ok := eng.findSteerMessage(threadID, msgID)
+	if !ok {
+		t.Fatalf("no pending steer for message %s", msgID)
+	}
+	return id
+}
+
+// A send that fails before interrupting hands the steer back to the running
+// turn: it stays in the ledger and stays pending.
+func TestEngine_InterruptSteerSendFailureKeepsSteer(t *testing.T) {
+	noAck := false
+	mock := provider.NewMockAdapter(longScript(func(s *provider.MockTurnScript) { s.AckSteers = &noAck }))
+	eng, th, as := startSteerTurn(t, mock, mock)
+	msgID := steerPendingMessage(t, eng, mock, th.ID)
+	steerID := steerIDFor(t, eng, th.ID, msgID)
+	runID := activeRunOf(as)
+	sendErr := errors.New("commit failed")
+	eng.interruptSteerSend = func(context.Context, string, string, []string) (protocol.MessageSendResult, error) {
+		return protocol.MessageSendResult{}, sendErr
+	}
+
+	res, err := eng.InterruptSteer(context.Background(), th.ID, msgID)
+	if !errors.Is(err, sendErr) || !res.StillPending {
+		t.Fatalf("InterruptSteer = (%+v, %v), want StillPending and the send error", res, err)
+	}
+	if !steerInLedgerOf(as, steerID) || !steerPending(eng, th.ID, msgID) {
+		t.Fatal("steer lost after a failed send")
+	}
+	if activeRunOf(as) != runID || len(mock.Sessions()[0].SentTurns()) != 1 {
+		t.Fatal("failed send changed the running turn")
+	}
+	if q := queuedSteerRedispatches(t, eng, th.ID); len(q) != 0 {
+		t.Fatalf("steer queued as well as kept in the ledger: %+v", q)
+	}
+}
+
+// Interrupting into an archived thread is a no-op send; the steer is kept.
+func TestEngine_InterruptSteerArchivedThreadKeepsSteer(t *testing.T) {
+	noAck := false
+	mock := provider.NewMockAdapter(longScript(func(s *provider.MockTurnScript) { s.AckSteers = &noAck }))
+	eng, th, as := startSteerTurn(t, mock, mock)
+	msgID := steerPendingMessage(t, eng, mock, th.ID)
+	steerID := steerIDFor(t, eng, th.ID, msgID)
+	if _, err := eng.store.BulkArchiveThreads(context.Background(), []string{th.ID}, true); err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+
+	res, err := eng.InterruptSteer(context.Background(), th.ID, msgID)
+	if err != nil || !res.StillPending {
+		t.Fatalf("InterruptSteer = (%+v, %v), want StillPending", res, err)
+	}
+	if !steerInLedgerOf(as, steerID) || !steerPending(eng, th.ID, msgID) {
+		t.Fatal("steer lost after a no-op send")
+	}
+}
+
+// A send that fails after the turn was interrupted queues the steer, since the
+// turn it was steered into is gone.
+func TestEngine_InterruptSteerFailureAfterInterruptQueuesSteer(t *testing.T) {
+	noAck := false
+	mock := provider.NewMockAdapter(longScript(func(s *provider.MockTurnScript) { s.AckSteers = &noAck }))
+	eng, th, _ := startSteerTurn(t, mock, mock)
+	msgID := steerPendingMessage(t, eng, mock, th.ID)
+	steerID := steerIDFor(t, eng, th.ID, msgID)
+	eng.interruptSteerSend = func(ctx context.Context, threadID, _ string, _ []string) (protocol.MessageSendResult, error) {
+		if err := eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: threadID}); err != nil {
+			return protocol.MessageSendResult{}, err
+		}
+		waitUntil(t, 2*time.Second, func() bool { return !eng.hasActiveRun(threadID) }, "turn was not interrupted")
+		return protocol.MessageSendResult{}, errors.New("start turn failed")
+	}
+
+	res, err := eng.InterruptSteer(context.Background(), th.ID, msgID)
+	if err == nil || res.StillPending {
+		t.Fatalf("InterruptSteer = (%+v, %v), want an error and not pending", res, err)
+	}
+	q := queuedSteerRedispatches(t, eng, th.ID)
+	if len(q) != 1 || q[0].ID != "qm_"+steerID || q[0].Text != redispatchSteerText {
+		t.Fatalf("steer not queued after failed delivery: %+v", q)
+	}
+	if steerPending(eng, th.ID, msgID) {
+		t.Fatal("queued steer still shown as pending")
+	}
+}
+
+// A click before the steer effect records the steer interrupts nothing and
+// keeps the message pending.
+func TestEngine_InterruptSteerBeforeRecordedStaysPending(t *testing.T) {
+	mock := provider.NewMockAdapter(longScript(nil))
+	eng, th, as := startSteerTurn(t, mock, mock)
+	runID := activeRunOf(as)
+	eng.trackSteerMessage("steer-unrecorded", steerMessage{threadID: th.ID, messageID: "msg-unrecorded", text: "later"})
+
+	res, err := eng.InterruptSteer(context.Background(), th.ID, "msg-unrecorded")
+	if err != nil || !res.StillPending {
+		t.Fatalf("InterruptSteer = (%+v, %v), want StillPending", res, err)
+	}
+	if !steerPending(eng, th.ID, "msg-unrecorded") {
+		t.Fatal("pending entry dropped before the steer was taken back")
+	}
+	if activeRunOf(as) != runID || len(mock.Sessions()[0].SentTurns()) != 1 {
+		t.Fatal("unrecorded steer interrupted the turn")
+	}
+}
+
+// A duplicate steer commit schedules no steer, so it must not leave an entry.
+func TestEngine_DuplicateSteerCommitNotTracked(t *testing.T) {
+	noAck := false
+	mock := provider.NewMockAdapter(longScript(func(s *provider.MockTurnScript) { s.AckSteers = &noAck }))
+	eng, th, _ := startSteerTurn(t, mock, mock)
+	ctx := context.Background()
+	running, err := eng.store.GetThread(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("GetThread: %v", err)
+	}
+	p := protocol.MessageSendParams{ThreadID: th.ID, Text: redispatchSteerText}
+	for range 2 {
+		unlock := eng.threadLocks.Lock(th.ID)
+		_, err := eng.steerLocked(ctx, "cmd-dup", running, p)
+		unlock()
+		if err != nil {
+			t.Fatalf("steerLocked: %v", err)
+		}
+	}
+	eng.steerMsgMu.Lock()
+	n := len(eng.steerMsgs)
+	eng.steerMsgMu.Unlock()
+	if n != 1 {
+		t.Fatalf("tracked steers = %d, want 1", n)
 	}
 }

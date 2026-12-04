@@ -2885,21 +2885,29 @@ func interruptPendingSteer(st *state.AppState, threadID, msgID string) {
 	if st == nil || threadID == "" || msgID == "" {
 		return
 	}
-	msgs := st.ActiveMessages[threadID]
-	if i := slices.IndexFunc(msgs, func(m protocol.Message) bool { return m.ID == msgID }); i >= 0 {
-		msgs[i].SteerPending = false
-	}
+	setSteerPending(st, threadID, msgID, false)
+	var res protocol.MessageInterruptSteerResult
 	runBackend(st, func(ctx context.Context) error {
-		var res protocol.MessageSendResult
 		return st.Backend.Call(ctx, protocol.MethodMessageInterruptSteer, protocol.MessageInterruptSteerParams{
 			ThreadID:  threadID,
 			MessageID: msgID,
 		}, &res)
 	}, func(err error) {
+		if res.StillPending {
+			// The hub could not take the steer back yet; it still waits.
+			setSteerPending(st, threadID, msgID, true)
+		}
 		if err != nil {
 			st.PushToast(state.ToastError, "Interrupt failed", err.Error())
 		}
 	})
+}
+
+func setSteerPending(st *state.AppState, threadID, msgID string, pending bool) {
+	msgs := st.ActiveMessages[threadID]
+	if i := slices.IndexFunc(msgs, func(m protocol.Message) bool { return m.ID == msgID }); i >= 0 {
+		msgs[i].SteerPending = pending
+	}
 }
 
 func formatDurationMs(ms int64) string {

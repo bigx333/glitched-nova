@@ -83,3 +83,28 @@ func TestTakenSteerShowsNoPendingState(t *testing.T) {
 		t.Fatalf("taken steer shown as pending; texts=%q", tt.Texts())
 	}
 }
+
+// When the hub could not take the steer back yet, the note comes back.
+func TestPendingSteerNoteRestoredWhenStillPending(t *testing.T) {
+	mb := &mockBackend{interruptResult: protocol.MessageInterruptSteerResult{StillPending: true}}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	tid := "th-steer-still"
+	now := time.Now()
+	st.UpsertThread(protocol.Thread{ID: tid, Title: "Busy", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1", CreatedAt: now, UpdatedAt: now})
+	st.ApplyMessageList(tid, protocol.MessageListResult{Messages: []protocol.Message{
+		{ID: "msg-steer", ThreadID: tid, RunID: "run-1", Role: protocol.RoleUser, Status: "complete", Text: "Check the logs", SteerPending: true, CreatedAt: now},
+	}})
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}, 980, 900)
+	if err := tt.Click("Interrupt now"); err != nil {
+		t.Fatalf("click Interrupt now: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText(pendingSteerNote) || !tt.HasText("Interrupt now") {
+		t.Fatalf("pending note not restored for a still-pending steer; texts=%q", tt.Texts())
+	}
+}
