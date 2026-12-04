@@ -148,7 +148,14 @@ func (s *RateLimitStore) Apply(u RateLimitUpdate) bool {
 	prev, had := s.byID[u.ProviderID]
 	next := mergeRateLimits(prev, u, now)
 	changed := !had || !rateLimitsEquivalent(prev, next)
-	// Timestamps alone don't warrant a push, except to clear "stale".
+	if !changed {
+		// Keep the values last pushed so sub-threshold drift accumulates
+		// against them instead of creeping by unseen; only the timestamps
+		// advance.
+		kept := cloneRateLimits(prev)
+		kept.UpdatedAt, kept.ProbedAt = next.UpdatedAt, next.ProbedAt
+		next = kept
+	}
 	s.byID[u.ProviderID] = next
 	listeners := append([]func(protocol.ProviderRateLimits){}, s.listeners...)
 	path := s.path

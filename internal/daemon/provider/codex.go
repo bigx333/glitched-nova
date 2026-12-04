@@ -265,7 +265,7 @@ func (a *CodexAdapter) discoverModels(ctx context.Context, bin string) ([]protoc
 	discCtx, cancel := context.WithTimeout(ctx, a.discoveryTimeout())
 	defer cancel()
 
-	liveModels, liveDefault, err := a.discoverModelsLive(discCtx, bin)
+	liveModels, liveDefault, err := a.discoverModelsLive(discCtx, bin, false)
 	if err == nil && len(liveModels) > 0 {
 		for i := range liveModels {
 			if liveModels[i].ContextWindow == 0 {
@@ -313,7 +313,11 @@ func (a *CodexAdapter) discoverModels(ctx context.Context, bin string) ([]protoc
 	return models, cfgDefault
 }
 
-func (a *CodexAdapter) discoverModelsLive(ctx context.Context, bin string) ([]protocol.ModelInfo, string, error) {
+// discoverModelsLive runs the short-lived discovery app-server. When a
+// rate-limit store is attached it also reads usage after model/list;
+// waitUsage holds the return until that answer (bounded by
+// codexUsageProbeGrace), otherwise it finishes in the background.
+func (a *CodexAdapter) discoverModelsLive(ctx context.Context, bin string, waitUsage bool) ([]protocol.ModelInfo, string, error) {
 	args := make([]string, 0, len(a.cfg.ExtraArgs)+1)
 	args = append(args, a.cfg.ExtraArgs...)
 	args = append(args, "app-server")
@@ -507,13 +511,23 @@ func (a *CodexAdapter) discoverModelsLive(ctx context.Context, bin string) ([]pr
 		return nil, "", ctx.Err()
 	case res := <-resCh:
 		if res.err == nil && usageDone != nil {
-			timer := time.NewTimer(codexUsageProbeGrace)
-			select {
-			case <-usageDone:
-			case <-ctx.Done():
-			case <-timer.C:
+			wait := func(cancel <-chan struct{}) {
+				timer := time.NewTimer(codexUsageProbeGrace)
+				defer timer.Stop()
+				select {
+				case <-usageDone:
+				case <-timer.C:
+				case <-cancel:
+				}
+				cleanup()
 			}
-			timer.Stop()
+			if !waitUsage {
+				// Usage is best-effort: never hold the model catalog for it.
+				go wait(nil)
+				return res.models, res.defModel, res.err
+			}
+			wait(ctx.Done())
+			return res.models, res.defModel, res.err
 		}
 		cleanup()
 		return res.models, res.defModel, res.err
@@ -2882,7 +2896,7 @@ func (a *CodexAdapter) ProbeRateLimits(ctx context.Context, spawn bool) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, a.discoveryTimeout())
 	defer cancel()
-	_, _, err = a.discoverModelsLive(ctx, bin)
+	_, _, err = a.discoverModelsLive(ctx, bin, true)
 	return err
 }
 

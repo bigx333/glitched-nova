@@ -258,6 +258,12 @@ func TestRateLimitStoreMergeNotifyAndPersist(t *testing.T) {
 	if len(pushes) != 2 {
 		t.Fatalf("pushes after no-op=%d", len(pushes))
 	}
+	// Sub-threshold steps accumulate against the last pushed value.
+	st.Apply(RateLimitUpdate{ProviderID: ClaudeDriverID, Windows: []protocol.RateLimitWindow{{ID: "five_hour", UsedPercent: f64(42.04)}}})
+	if !st.Apply(RateLimitUpdate{ProviderID: ClaudeDriverID, Windows: []protocol.RateLimitWindow{{ID: "five_hour", UsedPercent: f64(42.08)}}}) {
+		t.Fatal("drift past the threshold from the pushed value must push")
+	}
+	pushes = pushes[:2]
 
 	// A failed probe keeps the last good windows and records the reason.
 	st.Apply(RateLimitUpdate{ProviderID: ClaudeDriverID, Probe: true, Unavailable: "nope"})
@@ -316,6 +322,8 @@ func TestClaudeDiscoveryProbeReadsUsage(t *testing.T) {
 	if _, err := reg.Refresh(context.Background()); err != nil {
 		t.Fatalf("Refresh: %v", err)
 	}
+	// Discovery returns the models first; usage lands in the background.
+	waitRateLimits(t, reg.RateLimits(), ClaudeDriverID, func(rl protocol.ProviderRateLimits) bool { return len(rl.Windows) == 2 })
 	rl := reg.RateLimitSnapshot(ClaudeDriverID)
 	if len(rl) != 1 || rl[0].PlanLabel != "Claude Max" || len(rl[0].Windows) != 2 {
 		t.Fatalf("snapshot=%+v", rl)
@@ -333,6 +341,7 @@ func TestClaudeDiscoveryProbeUsageErrorIsBestEffort(t *testing.T) {
 	if err != nil || len(providers) != 1 || len(providers[0].Models) == 0 {
 		t.Fatalf("models must survive a failed get_usage: %+v err=%v", providers, err)
 	}
+	waitRateLimits(t, reg.RateLimits(), ClaudeDriverID, func(rl protocol.ProviderRateLimits) bool { return rl.Unavailable != "" })
 	rl := reg.RateLimitSnapshot(ClaudeDriverID)
 	if len(rl) != 1 || rl[0].Unavailable == "" || len(rl[0].Windows) != 0 {
 		t.Fatalf("snapshot=%+v", rl)
@@ -411,6 +420,7 @@ func TestCodexDiscoveryAndLiveProbe(t *testing.T) {
 	if _, err := reg.Refresh(context.Background()); err != nil {
 		t.Fatalf("Refresh: %v", err)
 	}
+	waitRateLimits(t, reg.RateLimits(), CodexDriverID, func(rl protocol.ProviderRateLimits) bool { return len(rl.Windows) == 2 })
 	rl := reg.RateLimitSnapshot(CodexDriverID)
 	if len(rl) != 1 || rl[0].PlanLabel != "ChatGPT Plus" || len(rl[0].Windows) != 2 || pct(t, rl[0].Windows[0]) != 64 {
 		t.Fatalf("snapshot=%+v", rl)
@@ -444,6 +454,7 @@ func TestRegistryRefreshRateLimitsThrottlesSpawn(t *testing.T) {
 	if _, err := reg.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	waitRateLimits(t, reg.RateLimits(), ClaudeDriverID, func(rl protocol.ProviderRateLimits) bool { return len(rl.Windows) == 2 })
 	// The discovery probe just read usage; a refresh right after must not
 	// spawn again. Detect a spawn through a fresh store.
 	st := NewRateLimitStore()
