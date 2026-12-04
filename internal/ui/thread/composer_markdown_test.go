@@ -1,0 +1,194 @@
+package thread
+
+import (
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+var testMDPal = composerMarkdownPalette{
+	Marker:   ui.Hex("#000001"),
+	Emphasis: ui.Hex("#000002"),
+	Code:     ui.Hex("#000003"),
+	Link:     ui.Hex("#000004"),
+	LinkURL:  ui.Hex("#000005"),
+	List:     ui.Hex("#000006"),
+}
+
+// styleCodes resolves the ranges per rune, last range winning as in
+// TextRanges. It returns one letter per rune for the color (m marker,
+// i emphasis, c code, l link, u url, L list, . none) and a parallel string
+// with B for bold runes.
+func styleCodes(t *testing.T, text string, ranges []ui.TextRange) (string, string) {
+	t.Helper()
+	n := utf8.RuneCountInString(text)
+	colors := make([]ui.Color, n)
+	weights := make([]int, n)
+	for _, r := range ranges {
+		if r.Start < 0 || r.End > n || r.Start >= r.End {
+			t.Fatalf("range %+v out of bounds for %d runes in %q", r, n, text)
+		}
+		for i := r.Start; i < r.End; i++ {
+			if r.Color.A != 0 {
+				colors[i] = r.Color
+			}
+			if r.Weight != 0 {
+				weights[i] = r.Weight
+			}
+		}
+	}
+	letter := map[ui.Color]byte{
+		testMDPal.Marker: 'm', testMDPal.Emphasis: 'i', testMDPal.Code: 'c',
+		testMDPal.Link: 'l', testMDPal.LinkURL: 'u', testMDPal.List: 'L',
+	}
+	var cs, ws strings.Builder
+	for i := 0; i < n; i++ {
+		if l, ok := letter[colors[i]]; ok {
+			cs.WriteByte(l)
+		} else {
+			cs.WriteByte('.')
+		}
+		if weights[i] == composerMarkdownBold {
+			ws.WriteByte('B')
+		} else {
+			ws.WriteByte('.')
+		}
+	}
+	return cs.String(), ws.String()
+}
+
+func TestComposerMarkdownRanges(t *testing.T) {
+	cases := []struct {
+		name, text, colors, weights string
+	}{
+		{"plain", "hello", ".....", "....."},
+		{"heading", "## Hi", "mm...", "BBBBB"},
+		{"heading closing hashes", "# A #", "m...m", "BBBBB"},
+		{"not heading without space", "#tag", "....", "...."},
+		{"seven hashes", "####### x", ".........", "........."},
+		{"bold stars", "a **b** c", "..mm.mm..", "....B...."},
+		{"bold underscores", "__b__", "mm.mm", "..B.."},
+		{"italic", "*a* _b_", "mim.mim", "......."},
+		{"bold italic", "***x***", "mmmimmm", "...B..."},
+		{"snake case stays plain", "snake_case_name", "...............", "..............."},
+		{"code in bold", "**a `b` c**", "mm..mcm..mm", "..BBBBBBB.."},
+		{"code wins over emphasis markers", "`*a*`", "mcccm", "....."},
+		{"double backtick code", "``a`b``", "mmcccmm", "......."},
+		{"unclosed bold", "**open", "......", "......"},
+		{"unclosed code", "`open", ".....", "....."},
+		{"unclosed italic stays on its line", "*a\nb*", ".....", "....."},
+		{"escaped star", `\*a*`, "....", "...."},
+		{"link", "[t](u)", "mlmmum", "......"},
+		{"image", "![a](s)", "mmlmmum", "......."},
+		{"link color wins over italic", "[*a*](u)", "mmlmmmum", "........"},
+		{"unclosed link", "[t](u", ".....", "....."},
+		{"bare url", "see https://x.io/a.", "....llllllllllllll.", "..................."},
+		{"bare url balanced paren", "(https://x.io/a_(b))", ".llllllllllllllllll.", "...................."},
+		{"autolink", "<http://a.b>", "mllllllllllm", "............"},
+		{"bullet list", "- a\n* b\n+ c", "L...L...L..", "..........."},
+		{"ordered list", "12. a\n3) b", "LLL...LL..", ".........."},
+		{"task box", "- [ ] a\n- [x] b", "L.LLL...L.LLL..", "..............."},
+		{"blockquote", "> > q", "L.L..", "....."},
+		{"thematic break", "a\n---", "..mmm", "....."},
+		{"fenced block", "```go\n*a* `b`\n```\nx", "mmmmm.ccccccc.mmm..", "..................."},
+		{"tilde fence", "~~~\nx\n~~~", "mmm.c.mmm", "........."},
+		{"unclosed fence runs to end", "```\na\nb", "mmm.c.c", "......."},
+		{"heading with bold inside", "# **a**", "m.mm.mm", "BBBBBBB"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			colors, weights := styleCodes(t, tc.text, composerMarkdownRanges(tc.text, testMDPal))
+			if colors != tc.colors {
+				t.Errorf("colors for %q:\n got  %s\n want %s", tc.text, colors, tc.colors)
+			}
+			if weights != tc.weights {
+				t.Errorf("weights for %q:\n got  %s\n want %s", tc.text, weights, tc.weights)
+			}
+		})
+	}
+}
+
+func TestComposerMarkdownRangesRuneOffsets(t *testing.T) {
+	text := "héllo 👋🏽 **wörld** `日本` [ü](🔗)\n- 🎉 *ä*"
+	colors, weights := styleCodes(t, text, composerMarkdownRanges(text, testMDPal))
+	runes := []rune(text)
+	check := func(sub string, wantColor byte, wantBold bool) {
+		t.Helper()
+		idx := strings.Index(text, sub)
+		if idx < 0 {
+			t.Fatalf("missing %q", sub)
+		}
+		start := utf8.RuneCountInString(text[:idx])
+		for i := start; i < start+utf8.RuneCountInString(sub); i++ {
+			if colors[i] != wantColor || (weights[i] == 'B') != wantBold {
+				t.Fatalf("rune %d %q in %q: color %c bold %v, want %c bold %v",
+					i, runes[i], sub, colors[i], weights[i] == 'B', wantColor, wantBold)
+			}
+		}
+	}
+	check("wörld", '.', true)
+	check("日本", 'c', false)
+	check("ü", 'l', false)
+	check("🔗", 'u', false)
+	check("ä", 'i', false)
+	check("👋🏽", '.', false)
+	check("🎉", '.', false)
+	if m := utf8.RuneCountInString(text[:strings.Index(text, "\n- ")]) + 1; colors[m] != 'L' {
+		t.Fatalf("list marker after the emoji line not styled: %s", colors)
+	}
+}
+
+func TestComposerMarkdownCache(t *testing.T) {
+	var m composerMarkdownCache
+	a := m.rangesFor("**a**", testMDPal)
+	b := m.rangesFor("**a**", testMDPal)
+	if len(a) == 0 || &a[0] != &b[0] {
+		t.Fatalf("expected cached ranges for unchanged text")
+	}
+	if c := m.rangesFor("plain", testMDPal); len(c) != 0 {
+		t.Fatalf("expected no ranges for plain text, got %+v", c)
+	}
+}
+
+func BenchmarkComposerMarkdownRanges(b *testing.B) {
+	text := strings.Repeat("## Title\nSome **bold** and *italic* with `code` and [a link](https://x.io).\n- item 👋\n```go\nfunc main() {}\n```\n", 40)
+	b.SetBytes(int64(len(text)))
+	for i := 0; i < b.N; i++ {
+		composerMarkdownRanges(text, testMDPal)
+	}
+}
+
+func TestComposerAttachesMarkdownRanges(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	cs := &composerState{}
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		renderComposer(c, st, cs, composerOptions{KeyPrefix: "md-test", IsHome: true})
+	}
+	tt := ui.NewTester(view, 900, 500)
+	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
+		t.Fatalf("focus composer: %v", err)
+	}
+	tt.Type("**hi** `x` 👋")
+	tt.Frame()
+
+	if cs.Draft != "**hi** `x` 👋" {
+		t.Fatalf("draft = %q", cs.Draft)
+	}
+	// The tester can't read an editor's ranges back, so check what the
+	// frame fed TextRanges: the cache rangesFor fills for the current draft.
+	m := cs.markdown
+	if !m.valid || m.text != cs.Draft || m.pal.Code.A == 0 {
+		t.Fatalf("composer did not style the draft: cache %+v", m)
+	}
+	_, weights := styleCodes(t, cs.Draft, m.ranges)
+	if weights != "..BB........" {
+		t.Fatalf("bold weights = %s", weights)
+	}
+}

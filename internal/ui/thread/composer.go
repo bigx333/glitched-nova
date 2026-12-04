@@ -92,6 +92,9 @@ type composerState struct {
 	RequireProject          bool
 	ShowCustomWorktreeInput bool
 
+	// Live Markdown styling of Draft, cached by text.
+	markdown composerMarkdownCache
+
 	// Inline drawers / popovers
 	ShowAttachBar     bool
 	AttachPathText    string
@@ -1048,6 +1051,9 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 					Label(placeholder)
 				if opts.IsHome {
 					ta.Grow(1)
+				}
+				if !ta.Composing() {
+					ta.TextRanges(cs.markdown.rangesFor(cs.Draft, composerMarkdownPaletteFor(p))...)
 				}
 				if cs.PendingCaretEnd {
 					cs.PendingCaretEnd = false
