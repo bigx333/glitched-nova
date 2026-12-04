@@ -1908,38 +1908,40 @@ func renderAgentMessage(
 
 			// Quiet footer strip below assistant response: Copy / streaming / model & tokens
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-				copied := ts.CopiedMsgID == msg.ID
-				copyLbl := "Copy"
-				if copied {
-					copyLbl = "Copied"
-				}
-				copyBtn := ui.ButtonBase(c.Key("amsg-copy-"+msg.ID)).
-					Height(24).
-					Padding(0, 7).
-					Radius(novaRadiusControl).
-					AlignItems(ui.Center).
-					Gap(4).
-					Label("Copy message")
-				fg := tk.Muted2
-				if copied {
-					fg = tk.Success
-				} else if copyBtn.Hovered() {
-					copyBtn.Background(tk.Secondary)
-					fg = p.Text
-				}
-				copyBtn.OnClick(func() {
-					services.WriteClipboard(msg.Text)
-					ts.CopiedMsgID = msg.ID
-					st.PushToast(state.ToastSuccess, "Copied", "Message copied to clipboard.")
-				})
-				copyBtn.Children(func() {
-					icon := "doc.on.doc"
+				if strings.TrimSpace(msg.Text) != "" {
+					copied := ts.CopiedMsgID == msg.ID
+					copyLbl := "Copy"
 					if copied {
-						icon = "checkmark"
+						copyLbl = "Copied"
 					}
-					theme.Icon(c, icon, 11.5, fg)
-					ui.Text(c, copyLbl).FontSize(11.5).TextColor(fg).SingleLine()
-				})
+					copyBtn := ui.ButtonBase(c.Key("amsg-copy-"+msg.ID)).
+						Height(24).
+						Padding(0, 7).
+						Radius(novaRadiusControl).
+						AlignItems(ui.Center).
+						Gap(4).
+						Label("Copy message")
+					fg := tk.Muted2
+					if copied {
+						fg = tk.Success
+					} else if copyBtn.Hovered() {
+						copyBtn.Background(tk.Secondary)
+						fg = p.Text
+					}
+					copyBtn.OnClick(func() {
+						services.WriteClipboard(msg.Text)
+						ts.CopiedMsgID = msg.ID
+						st.PushToast(state.ToastSuccess, "Copied", "Message copied to clipboard.")
+					})
+					copyBtn.Children(func() {
+						icon := "doc.on.doc"
+						if copied {
+							icon = "checkmark"
+						}
+						theme.Icon(c, icon, 11.5, fg)
+						ui.Text(c, copyLbl).FontSize(11.5).TextColor(fg).SingleLine()
+					})
+				}
 
 				if streaming {
 					theme.ThinkingDots(c, 8, tk.PrimaryInk)

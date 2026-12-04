@@ -5349,3 +5349,57 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 		}
 	})
 }
+
+func TestAssistantCopyButtonHiddenWhileEmptyStreaming(t *testing.T) {
+	st := state.NewAppState(&mockBackend{})
+	st.Sound.SetMuted(true)
+	tid := "th-copy-loading"
+	now := time.Now()
+	st.UpsertThread(protocol.Thread{
+		ID:         tid,
+		Title:      "Loading Copy check",
+		Status:     protocol.ThreadStatusWorking,
+		ProviderID: "gemini",
+		ModelID:    "gemini-4-neon",
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	})
+	st.ActiveMessages[tid] = []protocol.Message{
+		{
+			ID:        "m-user",
+			ThreadID:  tid,
+			Role:      protocol.RoleUser,
+			Status:    "complete",
+			Text:      "Explain",
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+		{
+			ID:        "m-asst",
+			ThreadID:  tid,
+			RunID:     "run-1",
+			Role:      protocol.RoleAssistant,
+			Status:    "streaming",
+			ModelID:   "gemini-4-neon",
+			Text:      "   ",
+			CreatedAt: now.Add(time.Millisecond),
+			UpdatedAt: now.Add(time.Millisecond),
+		},
+	}
+
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}
+	tt := ui.NewTester(view, 920, 860)
+
+	if _, ok := tt.Find("Copy message"); ok {
+		t.Fatalf("expected Copy button hidden on empty streaming message; texts=%q", tt.Texts())
+	}
+
+	st.ActiveMessages[tid][1].Text = "Answer started"
+	tt.Frame()
+	if _, ok := tt.Find("Copy message"); !ok {
+		t.Fatalf("expected Copy button visible once text streams; texts=%q", tt.Texts())
+	}
+}
