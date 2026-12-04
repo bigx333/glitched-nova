@@ -49,7 +49,7 @@ const (
 	// WSTicketTTL is the lifetime of a single-use short-lived WebSocket ticket.
 	WSTicketTTL = 60 * time.Second
 	// MaxAttachmentUploadBytes caps HTTP attachment uploads at 64 MiB.
-	MaxAttachmentUploadBytes = 64 << 20
+	MaxAttachmentUploadBytes = protocol.MaxAttachmentBytes
 
 	// Credit-windowed PTY streaming limits (T3 Code withOutputWindow).
 	PTYWindowMaxChunks = 8

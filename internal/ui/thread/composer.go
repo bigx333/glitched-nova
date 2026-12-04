@@ -31,7 +31,7 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-const maxAttachmentBytes = protocol.MaxAttachmentBytes
+const maxAttachmentBytes = 16 << 20 // 16 MiB
 
 // attachmentUploader is optionally implemented by state.Backend adapters that
 // upload raw attachment bytes to novad's /api/attachments endpoint.

@@ -555,7 +555,6 @@ type filePaneState struct {
 	mimeType    string
 	fileKind    string // "text" | "binary"
 	size        int64
-	rawBase64   string
 	remoteURL   string
 	viewMode    fileViewMode
 	pendingLine int
@@ -569,7 +568,6 @@ type filePaneState struct {
 	csvAppliedSort ui.SortOrder
 	csvSortDirty   bool
 	imageSrc       ui.ImageSource
-	imageTried     bool
 }
 
 func (m *Manager) fileStateFor(key string) *filePaneState {
@@ -775,10 +773,15 @@ func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, threadI
 
 	go func() {
 		var fc protocol.FileContent
+		var raw []byte // binary bytes, when read directly rather than as fc.Base64
 		var loadErr error
+		name := tab.Path
+		if tab.Kind == state.PaneAttachment {
+			name = attachmentName(tab)
+		}
 
 		if tab.Kind == state.PaneAttachment && tab.ResourceID != "" {
-			fc, loadErr = loadAttachmentContent(backend, tab, !isRemote)
+			fc, raw, loadErr = loadAttachmentContent(backend, tab, !isRemote)
 		} else if tab.Kind == state.PaneDriveFile && backend != nil && tab.ResourceID != "" {
 			err := backend.Call(context.Background(), protocol.MethodDriveRead, protocol.DriveReadParams{
 				VolumeID: tab.ResourceID,
@@ -863,9 +866,19 @@ func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, threadI
 		// Local disk fallback if backend is stubbed and local path exists (never for remote/sandbox hosts).
 		if !isRemote && tab.Kind != state.PaneDriveFile && tab.Kind != state.PaneAttachment && fc.Content == "" && fc.Base64 == "" && loadErr == nil && rootPath != "" && tab.Path != "" {
 			abs := filepath.Join(rootPath, filepath.FromSlash(tab.Path))
-			if raw, err := os.ReadFile(abs); err == nil {
-				fc = fileContentFromBytes(tab.Path, raw)
+			if data, err := os.ReadFile(abs); err == nil {
+				fc, raw = fileContentFromBytes(tab.Path, data), data
 			}
+		}
+
+		// Decode images here, off the UI thread, rather than while rendering.
+		binary := fc.Kind == "binary" || (fc.Base64 != "" && fc.Content == "")
+		var img ui.ImageSource
+		if binary && loadErr == nil && isPreviewImage(name, fc.MimeType) {
+			if raw == nil && fc.Base64 != "" {
+				raw, _ = base64.StdEncoding.DecodeString(fc.Base64)
+			}
+			img = decodePreviewImage(raw)
 		}
 
 		m.postUI(st, func() {
@@ -878,15 +891,17 @@ func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, threadI
 			fs.rootPath, fs.fromCrew = readRoot, fromCrew
 			fs.mimeType = fc.MimeType
 			fs.size = fc.Size
-			if fc.Kind == "binary" || (fc.Base64 != "" && fc.Content == "") {
+			if binary {
 				fs.fileKind = "binary"
-				fs.rawBase64 = fc.Base64
 				fs.sha256 = fc.SHA256
-				fs.imageTried = false
-				fs.imageSrc = nil
+				fs.imageSrc = img
 				return
 			}
-			fs.applyLoadedText(tab.Path, fc.Content, "", fc.SHA256)
+			fs.imageSrc = nil
+			// Detect the language (and Markdown/CSV) by name, but keep fs.path
+			// on tab.Path so the pane doesn't see a path change and reload.
+			fs.applyLoadedText(name, fc.Content, "", fc.SHA256)
+			fs.path = tab.Path
 		})
 	}()
 }
@@ -1012,6 +1027,9 @@ func (m *Manager) renderFile(c *ui.Context, st *state.AppState, threadID string,
 	}
 
 	displayPath := tab.Path
+	if tab.Kind == state.PaneAttachment {
+		displayPath = attachmentName(tab)
+	}
 	if displayPath == "" {
 		displayPath = fs.path
 	}
@@ -1142,21 +1160,11 @@ func renderBinaryOrMediaFile(c *ui.Context, p theme.Palette, fs *filePaneState, 
 		return
 	}
 
-	if isImagePath(displayPath) && fs.rawBase64 != "" {
-		if !fs.imageTried {
-			fs.imageTried = true
-			if raw, err := base64.StdEncoding.DecodeString(fs.rawBase64); err == nil {
-				if img, err := ui.DecodeImage(raw); err == nil {
-					fs.imageSrc = img
-				}
-			}
-		}
-		if fs.imageSrc != nil {
-			ui.Column(c.Key("file-img-" + key)).Grow(1).Fill().Center().Padding(16).Children(func() {
-				ui.Image(c, fs.imageSrc).Fit(ui.Contain).Grow(1).Fill().Label("Image " + filepath.Base(displayPath))
-			})
-			return
-		}
+	if fs.imageSrc != nil {
+		ui.Column(c.Key("file-img-" + key)).Grow(1).Fill().Center().Padding(16).Children(func() {
+			ui.Image(c, fs.imageSrc).Fit(ui.Contain).Grow(1).Fill().Label("Image " + filepath.Base(displayPath))
+		})
+		return
 	}
 
 	meta := fmt.Sprintf("%s · %d bytes", displayPath, fs.size)

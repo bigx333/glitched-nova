@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -641,7 +642,7 @@ func (b *clientBackend) DownloadAttachment(ctx context.Context, attachmentID str
 	}
 	body, _, err := cli.DownloadAttachment(ctx, attachmentID)
 	if err != nil {
-		return nil, err
+		return nil, classifyAttachmentDownloadErr(err)
 	}
 	defer body.Close()
 	return readAttachmentBody(body, protocol.MaxAttachmentBytes)
@@ -654,9 +655,25 @@ func readAttachmentBody(r io.Reader, max int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(data)) > max {
-		return nil, fmt.Errorf("attachment is larger than %d bytes", max)
+		return nil, fmt.Errorf("%w: over %d bytes", protocol.ErrAttachmentTooLarge, max)
 	}
 	return data, nil
+}
+
+// classifyAttachmentDownloadErr marks hub refusals that retrying won't fix
+// (4xx other than a timeout or rate limit) as protocol.ErrAttachmentUnavailable.
+func classifyAttachmentDownloadErr(err error) error {
+	var httpErr *client.HubHTTPError
+	if !errors.As(err, &httpErr) {
+		return err
+	}
+	switch code := httpErr.StatusCode; {
+	case code == http.StatusRequestEntityTooLarge:
+		return fmt.Errorf("%w: %w", protocol.ErrAttachmentTooLarge, err)
+	case code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests:
+		return fmt.Errorf("%w: %w", protocol.ErrAttachmentUnavailable, err)
+	}
+	return err
 }
 
 // --- Hydration ---
