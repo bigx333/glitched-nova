@@ -595,6 +595,10 @@ type RuntimeRequest struct {
 // notifications queued behind an active run rather than user follow-ups.
 const QueuedMessageModeNotification = "notification"
 
+// QueuedMessageModeSteerRedispatch identifies an undelivered steer queued for
+// the next turn. Its user message already exists, so sending it persists none.
+const QueuedMessageModeSteerRedispatch = "steer-redispatch"
+
 // QueuedMessage is a follow-up message queued while an agent run is active.
 type QueuedMessage struct {
 	ID          string       `json:"id"`

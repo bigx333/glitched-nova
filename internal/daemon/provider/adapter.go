@@ -146,6 +146,7 @@ const (
 	EventCommandOutputChunk AgentEventKind = "command_output_chunk"
 	EventRuntimeRequest     AgentEventKind = "runtime_request"
 	EventSteered            AgentEventKind = "steered"
+	EventSteerDropped       AgentEventKind = "steer_dropped"
 	EventTurnCompleted      AgentEventKind = "turn_completed"
 	EventUsageUpdate        AgentEventKind = "usage_update"
 	EventError              AgentEventKind = "error"
@@ -169,6 +170,7 @@ type AgentEvent struct {
 	CommandOutputChunk *CommandOutputChunkEvent `json:"commandOutputChunk,omitempty"`
 	RuntimeRequest     *RuntimeRequestEvent     `json:"runtimeRequest,omitempty"`
 	Steered            *SteeredEvent            `json:"steered,omitempty"`
+	SteerDropped       *SteerDroppedEvent       `json:"steerDropped,omitempty"`
 	TurnCompleted      *TurnCompletedEvent      `json:"turnCompleted,omitempty"`
 	UsageUpdate        *UsageUpdateEvent        `json:"usageUpdate,omitempty"`
 	Error              *ErrorEvent              `json:"error,omitempty"`
@@ -211,6 +213,8 @@ type ReasoningDeltaEvent struct {
 // ToolCallUpdateEvent reports lifecycle transitions for a tool call, command,
 // file edit, or subagent item.
 type ToolCallUpdateEvent struct {
+	// MessageID is the provider message that opened the tool call, when known.
+	MessageID     string                 `json:"messageId,omitempty"`
 	ItemID        string                 `json:"itemId"`
 	ToolCallID    string                 `json:"toolCallId,omitempty"`
 	Kind          protocol.TurnItemKind  `json:"kind"`
@@ -249,6 +253,14 @@ type SteeredEvent struct {
 	TurnID  string `json:"turnId,omitempty"`
 }
 
+// SteerDroppedEvent reports a steer the runtime discarded before delivering it
+// (e.g. cancelled by a Stop). The session already removed it from the steer
+// ledger; the orchestrator re-dispatches it.
+type SteerDroppedEvent struct {
+	Steer RoutedSteer `json:"steer"`
+	State string      `json:"state,omitempty"`
+}
+
 // TurnCompletedEvent signals that the active turn reached a terminal state.
 type TurnCompletedEvent struct {
 	TurnID     string               `json:"turnId,omitempty"`
@@ -257,6 +269,9 @@ type TurnCompletedEvent struct {
 	StopReason string               `json:"stopReason,omitempty"`
 	Usage      *protocol.TokenUsage `json:"usage,omitempty"`
 	Error      string               `json:"error,omitempty"`
+	// QueuedSteerIDs are steers the runtime still holds queued at the turn's
+	// end; it answers them in a follow-up turn of its own.
+	QueuedSteerIDs []string `json:"queuedSteerIds,omitempty"`
 }
 
 // UsageUpdateEvent reports updated token consumption and optional context usage.

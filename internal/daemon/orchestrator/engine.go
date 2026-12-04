@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -129,6 +130,14 @@ type Engine struct {
 	keepAwake *KeepAwakeController
 	vault     *secrets.Vault
 	nowFn     func() time.Time
+	// followUpWindow bounds the wait for a provider's follow-up turn.
+	followUpWindow time.Duration
+	// beforeFollowUpReopen, when set (tests only), runs between writing a
+	// reopened follow-up's message and claiming the run.
+	beforeFollowUpReopen func()
+	// beforeFollowUpFinishSet, when set (tests only), runs after a settle
+	// armed a follow-up and before it attaches the run's finish.
+	beforeFollowUpFinishSet func()
 
 	// Unsupported-steer fallback seams; tests swap them to inject failures.
 	enqueueMessage       func(context.Context, protocol.QueuedMessage) (protocol.QueuedMessage, error)
@@ -224,6 +233,33 @@ type activeSession struct {
 	openItems    map[string]*protocol.TurnItem
 	openRequests map[string]protocol.RuntimeRequest
 	itemOrdinal  int
+	// Steered-reply tracking; see steer_followup.go. splitSteers dedupes
+	// steer confirmations. pendingSteerID is the latest steer written into
+	// the running turn and not yet answered; pendingSteerSplit is set when
+	// any of those is a user steer. activeMsgItems counts tool items opened
+	// under activeMessageID.
+	splitSteers         map[string]bool
+	notificationSteers  map[string]bool
+	pendingSteerID      string
+	pendingSteerIDs     []string
+	pendingSteerSplit   bool
+	pendingSteerBaseMsg string
+	lastProviderMsgID   string
+	activeMsgItems      int
+	lastSettledRunID    string
+	followUp            *followUpTurn
+	reopenBaseUsage     *protocol.TokenUsage
+	// inferredSteerRunID is the run in which steers (inferredSteerIDs) were
+	// taken as answered only because output came from a later provider
+	// message. Run-less output within followUpWindow of lastSettledAt may
+	// reopen it.
+	inferredSteerRunID string
+	inferredSteerIDs   []string
+	lastSettledAt      time.Time
+
+	// ledgerNotifications marks Captain notification steers while they are
+	// in the steer ledger (across turns), so a re-dispatch keeps them internal.
+	ledgerNotifications map[string]bool
 
 	// pumpDone closes once the session event pump goroutine exits.
 	pumpDone chan struct{}
@@ -288,6 +324,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		keepAwake:          cfg.KeepAwake,
 		vault:              vault,
 		nowFn:              cfg.Now,
+		followUpWindow:     defaultFollowUpWindow,
 		threadLocks:        NewKeyedLock(),
 		sessions:           make(map[string]*activeSession),
 		staleSessions:      make(map[string]map[string]bool),
@@ -553,6 +590,7 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 	e.sessionsMu.Unlock()
 
 	for _, s := range active {
+		e.finishFollowUp(s, false)
 		if j := e.store.Journal(); j != nil {
 			_ = j.WriteShutdownMarker(s.threadID)
 		}
@@ -1224,6 +1262,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	if _, err := e.store.GetThread(ctx, p.ThreadID); err != nil {
 		return err
 	}
+	e.finishThreadFollowUp(p.ThreadID)
 
 	now := e.nowFn()
 	payload, _ := json.Marshal(turnInterruptEffectPayload{
@@ -1730,6 +1769,9 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 	if e.canSteer(threadID, attIDs) {
 		delivery = "steer"
 	}
+	if target.Mode == queuedMessageModeSteerRedispatch {
+		return e.sendWithoutUserMessage(ctx, threadID, target.Text, attIDs, delivery, target.Mode)
+	}
 	return e.SendMessage(ctx, commandID, protocol.MessageSendParams{
 		ThreadID:      threadID,
 		Text:          target.Text,
@@ -2208,6 +2250,21 @@ func (e *Engine) dispatchTurnToSession(
 	assistantMsgID, turnID string,
 	alreadyRetried bool,
 ) {
+	// A follow-up turn this dispatch raced with is superseded: settle it, or
+	// publish the end of the run that was still waiting for one. Neither
+	// drains the queue, which would race this turn.
+	as.mu.Lock()
+	superseded := as.activeRunID != "" && as.activeRunID != p.RunID
+	fu := takeFollowUpLocked(as)
+	as.mu.Unlock()
+	if fu != nil && fu.finish != nil {
+		fu.finish(false)
+	}
+	if superseded {
+		e.settleTurn(ctx, as, "settled", "", nil, false)
+		e.finishFollowUp(as, false)
+	}
+
 	now := e.nowFn()
 	as.mu.Lock()
 	provSessionID := as.providerSessionID
@@ -2226,6 +2283,14 @@ func (e *Engine) dispatchTurnToSession(
 	as.openItems = make(map[string]*protocol.TurnItem)
 	as.openRequests = make(map[string]protocol.RuntimeRequest)
 	as.itemOrdinal = 0
+	as.splitSteers = nil
+	as.notificationSteers = nil
+	clearPendingSteerLocked(as)
+	as.lastProviderMsgID = ""
+	as.activeMsgItems = 0
+	as.reopenBaseUsage = nil
+	as.inferredSteerRunID = ""
+	as.inferredSteerIDs = nil
 	if as.resumedFrom != "" && !as.resumeConfirmed && !alreadyRetried {
 		as.resumeRetry = &resumeRetryState{
 			payload:        p,
@@ -2740,6 +2805,9 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 	} else {
 		e.syncKeepAwake()
 	}
+	// A session that exits between turns emits no turn end, so a run still
+	// waiting for a follow-up ends here. Unanswered steers are re-sent below.
+	e.finishFollowUp(as, false)
 
 	// At-least-once steer ledger drain (Zeron pattern): if steers were queued
 	// into the dying session and never confirmed via EventSteered, re-dispatch
@@ -2747,27 +2815,49 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 	if as.ctrl != nil && !e.closed.Load() {
 		unacked := as.ctrl.DrainSteers()
 		if len(unacked) > 0 {
-			var combined, attIDs []string
+			// User steers and Captain notifications go out separately, so a
+			// notification never shows up in the user's queue.
+			groups := map[bool][]provider.RoutedSteer{}
 			for _, st := range unacked {
-				if strings.TrimSpace(st.Text) != "" {
-					combined = append(combined, st.Text)
-				}
-				for _, a := range st.Attachments {
-					attIDs = append(attIDs, a.ID)
-				}
+				notification := as.takeLedgerNotification(st.ID)
+				groups[notification] = append(groups[notification], st)
 			}
-			if len(combined) > 0 || len(attIDs) > 0 {
-				go func(threadID, text string, attIDs []string) {
-					_, _ = e.SendMessage(context.Background(), "", protocol.MessageSendParams{
-						ThreadID:      threadID,
-						Text:          text,
-						AttachmentIDs: attIDs,
-						Delivery:      "auto",
-					})
-				}(as.threadID, strings.Join(combined, "\n\n"), attIDs)
-			}
+			go func(threadID string) {
+				for _, notification := range []bool{false, true} {
+					text, attIDs := combineSteers(groups[notification])
+					if text == "" && len(attIDs) == 0 {
+						continue
+					}
+					_ = e.redispatchSteer(context.Background(), threadID, text, attIDs, steerQueueMode(notification))
+				}
+			}(as.threadID)
 		}
 	}
+}
+
+// combineSteers merges steers re-dispatched together into one text and one
+// attachment list.
+func combineSteers(steers []provider.RoutedSteer) (string, []string) {
+	var texts, attIDs []string
+	for _, st := range steers {
+		if strings.TrimSpace(st.Text) != "" {
+			texts = append(texts, st.Text)
+		}
+		for _, a := range st.Attachments {
+			attIDs = append(attIDs, a.ID)
+		}
+	}
+	return strings.Join(texts, "\n\n"), attIDs
+}
+
+// takeLedgerNotification reports whether steerID is a Captain notification
+// steer and forgets it: the steer is leaving the ledger.
+func (as *activeSession) takeLedgerNotification(steerID string) bool {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	notification := as.ledgerNotifications[steerID]
+	delete(as.ledgerNotifications, steerID)
+	return notification
 }
 
 func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.AgentEvent {
@@ -2889,6 +2979,8 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.TextDelta == nil {
 			return
 		}
+		e.openFollowUpTurn(ctx, as)
+		e.splitAtProviderMessageBoundary(ctx, as, ev.TextDelta.MessageID, redactVals)
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
@@ -2938,6 +3030,8 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.ReasoningDelta == nil {
 			return
 		}
+		e.openFollowUpTurn(ctx, as)
+		e.splitAtProviderMessageBoundary(ctx, as, ev.ReasoningDelta.MessageID, redactVals)
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
@@ -2987,6 +3081,8 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.ToolCallUpdate == nil {
 			return
 		}
+		e.openFollowUpTurn(ctx, as)
+		e.splitAtProviderMessageBoundary(ctx, as, ev.ToolCallUpdate.MessageID, redactVals)
 		tc := ev.ToolCallUpdate
 		as.mu.Lock()
 		as.resumeConfirmed = true
@@ -3007,6 +3103,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 				CreatedAt:  now,
 			}
 			as.openItems[tc.ItemID] = item
+			as.activeMsgItems++
 		}
 		if tc.Kind != "" {
 			item.Kind = tc.Kind
@@ -3200,6 +3297,32 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.Steered != nil && as.ctrl != nil {
 			as.ctrl.AckSteer(ev.Steered.SteerID)
 		}
+		if ev.Steered != nil {
+			as.takeLedgerNotification(ev.Steered.SteerID)
+			e.noteSteerConfirmed(as, ev.Steered.SteerID)
+			e.consumeFollowUpSteer(as, ev.Steered.SteerID)
+			e.splitAssistantMessageAtSteer(ctx, as, ev.Steered.SteerID, redactVals)
+		}
+
+	case provider.EventSteerDropped:
+		if ev.SteerDropped == nil || e.closed.Load() {
+			return
+		}
+		st := ev.SteerDropped.Steer
+		var attIDs []string
+		for _, a := range st.Attachments {
+			attIDs = append(attIDs, a.ID)
+		}
+		// The runtime drops a steer on Stop (cancel_queued), session end or
+		// refusal; none of these should restart work, so it always waits in
+		// the queue. A run held for its follow-up turn ends first, so its
+		// queue drain cannot send the steer right away.
+		mode := steerQueueMode(as.takeLedgerNotification(st.ID))
+		e.disarmSteer(as, st.ID)
+		if err := e.enqueueSteerRedispatch(ctx, as.threadID, st.ID, st.Text, attIDs, mode); err != nil && as.ctrl != nil {
+			// Keep it in the ledger: the session-end drain re-dispatches it.
+			as.ctrl.RecordSteer(st.ID, st.Text, st.Attachments)
+		}
 
 	case provider.EventUsageUpdate:
 		if ev.UsageUpdate == nil {
@@ -3240,7 +3363,29 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.TurnCompleted.Outcome == "error" && e.tryResumeFallback(as) {
 			return
 		}
+		// The provider answers queued steers in a turn of its own after this
+		// one. After a clean end, keep them pending so the settle holds the run
+		// open for that follow-up turn, even if output from a later provider
+		// message already cleared them; the held run replaces the guess made
+		// at that boundary, so it leaves no late reopen. An errored run ends as
+		// failed; the reply then lands in a new run.
+		queued := ev.TurnCompleted.QueuedSteerIDs
+		errored := ev.TurnCompleted.Outcome == "error"
+		if len(queued) > 0 && !errored {
+			as.mu.Lock()
+			for _, id := range queued {
+				if !slices.Contains(as.pendingSteerIDs, id) {
+					as.pendingSteerIDs = append(as.pendingSteerIDs, id)
+				}
+			}
+			as.inferredSteerRunID, as.inferredSteerIDs = "", nil
+			as.pendingSteerID = as.pendingSteerIDs[len(as.pendingSteerIDs)-1]
+			as.mu.Unlock()
+		}
 		e.settleTurnTerminal(ctx, as, ev.TurnCompleted.Outcome, ev.TurnCompleted.Error, ev.TurnCompleted.Usage)
+		if len(queued) > 0 && errored {
+			e.awaitFollowUpRun(as, queued)
+		}
 
 	case provider.EventPromptSuggestion:
 		e.handleProviderPromptSuggestion(ctx, as, ev)
@@ -3256,6 +3401,12 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 // UsageLedger, enqueues decoupled async checkpoint.capture, and drains the
 // next queued message.
 func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outcome, errMsg string, finalUsage *protocol.TokenUsage) {
+	e.settleTurn(ctx, as, outcome, errMsg, finalUsage, true)
+}
+
+// settleTurn is settleTurnTerminal; drain is false when the caller is about
+// to start a turn itself, so the queue must not race it.
+func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, errMsg string, finalUsage *protocol.TokenUsage, drain bool) {
 	now := e.nowFn()
 
 	var redactVals map[string]string
@@ -3269,7 +3420,13 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 	as.mu.Lock()
 	runID := as.activeRunID
 	if runID == "" {
+		// A follow-up turn that ended without output finishes the run still
+		// waiting for one.
+		fu := takeFollowUpLocked(as)
 		as.mu.Unlock()
+		if fu != nil && fu.finish != nil {
+			fu.finish(drain)
+		}
 		return
 	}
 	msgID := as.activeMessageID
@@ -3312,9 +3469,23 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 	as.activeTurnID = ""
 	as.settling = true
 	as.resumeRetry = nil
+	as.lastSettledRunID = ""
 	if outcome == "settled" || outcome == "completed" || outcome == "" {
 		as.resumeConfirmed = true
+		as.lastSettledRunID = runID
+		as.lastSettledAt = now
 	}
+	// A steer still unanswered may be answered as a follow-up turn: hold the
+	// run's end until it comes.
+	var fu *followUpTurn
+	if drain && as.pendingSteerID != "" && as.lastSettledRunID != "" && !as.closed {
+		ids := as.pendingSteerIDs
+		fu = &followUpTurn{runID: runID, steerID: ids[0], extraSteers: append([]string(nil), ids[1:]...)}
+		as.followUp = fu
+	}
+	clearPendingSteerLocked(as)
+	runUsage := addTokenUsage(as.reopenBaseUsage, usage)
+	as.reopenBaseUsage = nil
 	as.openItems = make(map[string]*protocol.TurnItem)
 	as.openRequests = make(map[string]protocol.RuntimeRequest)
 	if as.ctrl != nil {
@@ -3482,7 +3653,7 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 			thread = updated
 		}
 	}
-	_ = e.store.UpdateRunStatus(ctx, runID, runStatus, providerSessionID, errMsg, usage, &now)
+	_ = e.store.UpdateRunStatus(ctx, runID, runStatus, providerSessionID, errMsg, runUsage, &now)
 	_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, threadStatus, "", needsAttention)
 	_ = e.store.UpdateThreadLastTurnEndedAt(ctx, as.threadID, now)
 	if runStatus == protocol.RunStatusCompleted && !cacheExpires.IsZero() {
@@ -3543,7 +3714,7 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 			RunID:  runID,
 			Status: runStatus,
 			Error:  errMsg,
-			Usage:  usage,
+			Usage:  runUsage,
 		},
 	}
 	threadHint := protocol.HintEvent{
@@ -3576,24 +3747,43 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 		})
 	}
 
-	_, _ = e.commitAndPublish(ctx, store.CommitRequest{
-		ThreadID: as.threadID,
-		Events: []store.EventInput{
-			{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeDelta), Payload: turnEndRaw, OccurredAt: now},
-			{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeDelta), Payload: runEndRaw, OccurredAt: now},
-			{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
-		},
-		Effects: effects,
-	}, func(events []store.StoredEvent) {
-		if len(events) >= 3 {
-			turnEndDelta.Seq = events[0].Seq
-			runEndDelta.Seq = events[1].Seq
-			threadHint.Seq = events[2].Seq
-		}
-		e.hub.PublishDelta(turnEndDelta)
-		e.hub.PublishDelta(runEndDelta)
-		e.hub.PublishHint(threadHint)
-	})
+	if fu != nil {
+		// The run's end waits for the follow-up turn; see finish below.
+		_, _ = e.commitAndPublish(ctx, store.CommitRequest{
+			ThreadID: as.threadID,
+			Events: []store.EventInput{
+				{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeDelta), Payload: turnEndRaw, OccurredAt: now},
+				{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
+			},
+			Effects: effects,
+		}, func(events []store.StoredEvent) {
+			if len(events) >= 2 {
+				turnEndDelta.Seq = events[0].Seq
+				threadHint.Seq = events[1].Seq
+			}
+			e.hub.PublishDelta(turnEndDelta)
+			e.hub.PublishHint(threadHint)
+		})
+	} else {
+		_, _ = e.commitAndPublish(ctx, store.CommitRequest{
+			ThreadID: as.threadID,
+			Events: []store.EventInput{
+				{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeDelta), Payload: turnEndRaw, OccurredAt: now},
+				{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeDelta), Payload: runEndRaw, OccurredAt: now},
+				{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
+			},
+			Effects: effects,
+		}, func(events []store.StoredEvent) {
+			if len(events) >= 3 {
+				turnEndDelta.Seq = events[0].Seq
+				runEndDelta.Seq = events[1].Seq
+				threadHint.Seq = events[2].Seq
+			}
+			e.hub.PublishDelta(turnEndDelta)
+			e.hub.PublishDelta(runEndDelta)
+			e.hub.PublishHint(threadHint)
+		})
+	}
 
 	if errorMsgHintOp != "" && msgID != "" {
 		e.EmitHint(ctx, protocol.TableMessages, errorMsgHintOp, msgID, protocol.HintScopes{
@@ -3604,6 +3794,49 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 	}
 	clearSettling()
 
+	if fu != nil {
+		finish := func(drain bool) {
+			ctx := context.Background()
+			_, _ = e.commitAndPublish(ctx, store.CommitRequest{
+				ThreadID: as.threadID,
+				Events: []store.EventInput{
+					{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeDelta), Payload: runEndRaw, OccurredAt: now},
+				},
+			}, func(events []store.StoredEvent) {
+				if len(events) >= 1 {
+					runEndDelta.Seq = events[0].Seq
+				}
+				e.hub.PublishDelta(runEndDelta)
+			})
+			if th, err := e.store.GetThread(ctx, as.threadID); err == nil {
+				thread = th
+			}
+			e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain)
+		}
+		if e.beforeFollowUpFinishSet != nil {
+			e.beforeFollowUpFinishSet()
+		}
+		as.mu.Lock()
+		armed := as.followUp == fu
+		if armed {
+			fu.finish = finish
+			e.armFollowUpLocked(as, fu)
+		}
+		as.mu.Unlock()
+		if !armed {
+			// A taker (dispatch, stop, exit, or a rejected steer) took the
+			// follow-up before it could finish. Only a rejected steer asks for
+			// the queue drain.
+			finish(fu.drainOnFinish)
+		}
+		return
+	}
+	e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain)
+}
+
+// finishSettledRun runs the work that follows a run's end: run-end hooks, the
+// idle-compaction check, and, with drain, draining the next queued message.
+func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread protocol.Thread, runID string, runStatus protocol.RunStatus, errMsg string, needsAttention, drain bool) {
 	// Notify automation scheduler and registered run-end hooks.
 	e.notifyThreadRunEnd(as.threadID, runID, runStatus, errMsg)
 
@@ -3612,7 +3845,7 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 
 	// 8. Auto-drain next queued message when the turn settled cleanly, or launch
 	// fallback prompt prediction for non-native providers (e.g. Antigravity ACP).
-	if runStatus == protocol.RunStatusCompleted && !e.closed.Load() {
+	if drain && runStatus == protocol.RunStatusCompleted && !e.closed.Load() {
 		if next, err := e.store.DequeueNextMessage(ctx, as.threadID); err == nil && next != nil {
 			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
 				ProjectID: thread.ProjectID,
@@ -3623,8 +3856,8 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 				attIDs = append(attIDs, a.ID)
 			}
 			go func(tid, text, mode string, atts []string) {
-				if mode == queuedMessageModeNotification {
-					_, _ = e.sendNotificationWake(context.Background(), tid, text, "auto")
+				if mode == queuedMessageModeNotification || mode == queuedMessageModeSteerRedispatch {
+					_, _ = e.sendWithoutUserMessage(context.Background(), tid, text, atts, "auto", mode)
 					return
 				}
 				_, _ = e.SendMessage(context.Background(), "", protocol.MessageSendParams{
@@ -3649,17 +3882,7 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 
 	if as == nil {
 		// Session already exited before steer ran; dispatch as a fresh turn.
-		if p.Notification {
-			_, err := e.sendNotificationWake(ctx, p.ThreadID, p.Text, "auto")
-			return err
-		}
-		_, err := e.SendMessage(ctx, "", protocol.MessageSendParams{
-			ThreadID:      p.ThreadID,
-			Text:          p.Text,
-			AttachmentIDs: p.AttachmentIDs,
-			Delivery:      "auto",
-		})
-		return err
+		return e.redispatchSteer(ctx, p.ThreadID, p.Text, p.AttachmentIDs, steerQueueMode(p.Notification))
 	}
 
 	as.mu.Lock()
@@ -3670,39 +3893,139 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 	as.mu.Unlock()
 
 	if closed || sess == nil {
-		if p.Notification {
-			_, err := e.sendNotificationWake(ctx, p.ThreadID, p.Text, "auto")
-			return err
-		}
-		_, err := e.SendMessage(ctx, "", protocol.MessageSendParams{
-			ThreadID:      p.ThreadID,
-			Text:          p.Text,
-			AttachmentIDs: p.AttachmentIDs,
-			Delivery:      "auto",
-		})
-		return err
+		return e.redispatchSteer(ctx, p.ThreadID, p.Text, p.AttachmentIDs, steerQueueMode(p.Notification))
 	}
 
 	turnAtts := e.resolveTurnAttachments(ctx, p.AttachmentIDs)
 	if ctrl != nil {
 		ctrl.RecordSteer(p.SteerID, p.Text, turnAtts)
 	}
+	if p.Notification {
+		as.mu.Lock()
+		if as.ledgerNotifications == nil {
+			as.ledgerNotifications = make(map[string]bool)
+		}
+		as.ledgerNotifications[p.SteerID] = true
+		as.mu.Unlock()
+	}
+	e.armSteer(as, p.SteerID, p.Notification)
 	if err := sess.Steer(ctx, p.SteerID, p.Text, turnAtts); err != nil {
+		e.disarmSteer(as, p.SteerID)
 		// If adapter doesn't support in-flight steering, leave it in steer ledger
 		// or queue it for the next turn.
 		if errors.Is(err, provider.ErrUnsupported) {
-			if ctrl != nil {
-				ctrl.AckSteer(p.SteerID)
-			}
-			// The steer was acked, so the queue is its only remaining home.
+			// Ack only once queued; on failure the ledger keeps it for the
+			// session-end drain.
 			if qerr := e.enqueueUnsupportedSteer(ctx, p, runID); qerr != nil {
 				log.Printf("orchestrator: queue unsupported steer %s for thread %s: %v", p.SteerID, p.ThreadID, qerr)
 				return qerr
 			}
+			if ctrl != nil {
+				ctrl.AckSteer(p.SteerID)
+			}
+			as.takeLedgerNotification(p.SteerID)
 			return nil
 		}
 		return err
 	}
+	return nil
+}
+
+// awaitFollowUpRun waits for the follow-up turn that answers steers queued
+// behind an errored turn. That run already ended as failed, so the reply
+// streams into a new run (see openFollowUpTurn).
+func (e *Engine) awaitFollowUpRun(as *activeSession, steerIDs []string) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if as.followUp != nil || as.activeRunID != "" || as.closed {
+		return
+	}
+	e.armFollowUpLocked(as, &followUpTurn{steerID: steerIDs[0], extraSteers: append([]string(nil), steerIDs[1:]...)})
+}
+
+// createFollowUpRun inserts the run a follow-up turn after an errored run
+// streams into. openFollowUpTurn sets the thread's runtime state.
+func (e *Engine) createFollowUpRun(ctx context.Context, as *activeSession) (protocol.Run, error) {
+	now := e.nowFn()
+	existing, _ := e.store.ListRuns(ctx, as.threadID)
+	run := protocol.Run{
+		ID:         uuid.NewString(),
+		ThreadID:   as.threadID,
+		Ordinal:    len(existing) + 1,
+		ProviderID: as.providerID,
+		ModelID:    as.modelID,
+		Status:     protocol.RunStatusStarting,
+		StartedAt:  now,
+	}
+	_, err := e.store.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `INSERT INTO runs (
+			id, thread_id, ordinal, provider_id, provider_session_id, model_id,
+			status, error, usage_json, started_at, completed_at
+		) VALUES (?, ?, ?, ?, '', ?, ?, '', NULL, ?, NULL)`,
+		Args: []any{run.ID, run.ThreadID, run.Ordinal, run.ProviderID, run.ModelID, string(run.Status), now.UnixNano()},
+	}})
+	return run, err
+}
+
+// deleteUnusedRun removes a follow-up run that was superseded before it began.
+func (e *Engine) deleteUnusedRun(ctx context.Context, runID string) {
+	_, _ = e.store.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM runs WHERE id = ?`, Args: []any{runID}}})
+}
+
+// consumeFollowUpSteer handles a steer confirmed while a settled run awaits its
+// follow-up turn: the runtime is starting that turn with it (Claude's
+// "started" after the result), so the reopened turn must not carry it as
+// still pending and wait for it again. The follow-up stops expiring: that
+// turn's result finishes it, even if its first output takes longer than
+// followUpWindow.
+func (e *Engine) consumeFollowUpSteer(as *activeSession, steerID string) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	fu := as.followUp
+	if fu == nil || as.activeRunID != "" {
+		return
+	}
+	fu.extraSteers = slices.DeleteFunc(fu.extraSteers, func(id string) bool { return id == steerID })
+	markSteersAnsweredLocked(as, steerID)
+	fu.started = true
+	if fu.timer != nil {
+		fu.timer.Stop()
+	}
+}
+
+// redispatchSteer re-delivers a steer the provider never confirmed. Its user
+// message (if any) was already persisted by steerLocked, so it goes through the
+// notification path, which starts, steers or queues a turn without inserting
+// another user message.
+func (e *Engine) redispatchSteer(ctx context.Context, threadID, text string, attachmentIDs []string, mode string) error {
+	_, err := e.sendWithoutUserMessage(ctx, threadID, text, attachmentIDs, "auto", mode)
+	return err
+}
+
+// steerQueueMode is the queue mode for re-dispatching a steer: Captain
+// notification steers stay internal notifications.
+func steerQueueMode(notification bool) string {
+	if notification {
+		return queuedMessageModeNotification
+	}
+	return queuedMessageModeSteerRedispatch
+}
+
+// enqueueSteerRedispatch queues an undelivered steer for the next turn without
+// taking the thread lock. The queued item reuses the steer's user message.
+func (e *Engine) enqueueSteerRedispatch(ctx context.Context, threadID, steerID, text string, attachmentIDs []string, mode string) error {
+	qm, err := e.store.EnqueueMessage(ctx, protocol.QueuedMessage{
+		ID:          "qm_" + steerID,
+		ThreadID:    threadID,
+		Text:        text,
+		Attachments: e.resolveAttachments(ctx, attachmentIDs),
+		Mode:        mode,
+	})
+	if err != nil {
+		log.Printf("orchestrator: queue undelivered steer %s for thread %s: %v", steerID, threadID, err)
+		return err
+	}
+	e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintInsert, qm.ID, protocol.HintScopes{ThreadID: threadID})
 	return nil
 }
 
@@ -3721,9 +4044,16 @@ func (e *Engine) enqueueUnsupportedSteer(ctx context.Context, p turnSteerEffectP
 		ThreadID:    p.ThreadID,
 		Text:        p.Text,
 		Attachments: e.resolveAttachments(ctx, p.AttachmentIDs),
-		Mode:        "queue",
+		Mode:        steerQueueMode(p.Notification),
 	}
-	_, err := e.enqueueMessage(ctx, qm)
+	enqueueAndHint := func(fn func() (protocol.QueuedMessage, error)) error {
+		saved, err := fn()
+		if err == nil {
+			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintInsert, saved.ID, protocol.HintScopes{ThreadID: p.ThreadID})
+		}
+		return err
+	}
+	err := enqueueAndHint(func() (protocol.QueuedMessage, error) { return e.enqueueMessage(ctx, qm) })
 	if err == nil || !isTransientStoreError(err) || runID == "" {
 		return err
 	}
@@ -3734,7 +4064,7 @@ func (e *Engine) enqueueUnsupportedSteer(ctx context.Context, p turnSteerEffectP
 			return ctx.Err()
 		case <-time.After(time.Duration(i) * e.steerEnqueueBackoff):
 		}
-		_, err = e.enqueueMessageForRun(ctx, qm, runID)
+		err = enqueueAndHint(func() (protocol.QueuedMessage, error) { return e.enqueueMessageForRun(ctx, qm, runID) })
 		if err == nil || !isTransientStoreError(err) {
 			return err
 		}
@@ -4133,7 +4463,7 @@ func (e *Engine) HasActiveRun(threadID string) bool {
 // is not busy: steering there would run the provider outside any Nova run, so
 // its reply would never be persisted.
 func (e *Engine) threadBusy(thread protocol.Thread) bool {
-	return thread.Status == protocol.ThreadStatusWorking || e.hasActiveRun(thread.ID)
+	return thread.Status == protocol.ThreadStatusWorking || e.hasActiveRun(thread.ID) || e.followUpPending(thread.ID)
 }
 
 func (e *Engine) hasActiveRun(threadID string) bool {

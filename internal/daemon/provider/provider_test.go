@@ -433,6 +433,110 @@ func runHelperClaude(args []string) {
 				}
 			}
 
+		case "lifecycle_steer":
+			// Like CLI 2.1.335: no steer_ack; a stdin user message's uuid comes
+			// back as command_lifecycle. The first steer is dequeued ("started"),
+			// the second only "queued" before the process dies.
+			writeLine(map[string]any{
+				"type": "stream_event",
+				"event": map[string]any{
+					"type":  "content_block_delta",
+					"index": 0,
+					"delta": map[string]any{"type": "text_delta", "text": "working..."},
+				},
+			})
+			steers := 0
+			for scanner.Scan() {
+				var steerIn map[string]any
+				if json.Unmarshal(scanner.Bytes(), &steerIn) != nil || steerIn["type"] != "user" {
+					continue
+				}
+				cmdID, _ := steerIn["uuid"].(string)
+				writeLine(map[string]any{"type": "command_lifecycle", "command_uuid": cmdID, "state": "queued"})
+				steers++
+				if steers == 2 {
+					fmt.Fprintln(os.Stderr, "simulated crash with a queued steer")
+					os.Exit(1)
+				}
+				writeLine(map[string]any{"type": "command_lifecycle", "command_uuid": cmdID, "state": "started"})
+			}
+
+		case "steer_no_lifecycle", "steer_queued_at_result":
+			// An older CLI emits no command_lifecycle frames, so a steer is
+			// never acked; a newer one reports it "queued" before the result.
+			writeLine(map[string]any{
+				"type": "stream_event",
+				"event": map[string]any{
+					"type":  "content_block_delta",
+					"index": 0,
+					"delta": map[string]any{"type": "text_delta", "text": "working..."},
+				},
+			})
+			for scanner.Scan() {
+				var steerIn map[string]any
+				if json.Unmarshal(scanner.Bytes(), &steerIn) != nil || steerIn["type"] != "user" {
+					continue
+				}
+				if prompt == "steer_queued_at_result" {
+					cmdID, _ := steerIn["uuid"].(string)
+					writeLine(map[string]any{"type": "command_lifecycle", "command_uuid": cmdID, "state": "queued"})
+				}
+				writeLine(map[string]any{"type": "result", "subtype": "success", "session_id": sid})
+				break
+			}
+
+		case "lifecycle_stop":
+			// Like CLI 2.1.335 on Stop: the first steer is folded into the turn
+			// ("started"), the second stays "queued". An interrupt with
+			// cancel_queued cancels the queued one before the result; the
+			// folded one is cancelled with the aborted turn after it.
+			writeLine(map[string]any{
+				"type": "stream_event",
+				"event": map[string]any{
+					"type":  "content_block_delta",
+					"index": 0,
+					"delta": map[string]any{"type": "text_delta", "text": "working..."},
+				},
+			})
+			var cmdIDs []string
+			for scanner.Scan() {
+				var in map[string]any
+				if json.Unmarshal(scanner.Bytes(), &in) != nil {
+					continue
+				}
+				if in["type"] == "user" {
+					cmdID, _ := in["uuid"].(string)
+					cmdIDs = append(cmdIDs, cmdID)
+					writeLine(map[string]any{"type": "command_lifecycle", "command_uuid": cmdID, "state": "queued"})
+					if len(cmdIDs) == 1 {
+						writeLine(map[string]any{"type": "command_lifecycle", "command_uuid": cmdID, "state": "started"})
+					}
+					continue
+				}
+				reqMap, _ := in["request"].(map[string]any)
+				if in["type"] != "control_request" || reqMap["subtype"] != "interrupt" {
+					continue
+				}
+				cancelled := []string{}
+				if reqMap["cancel_queued"] == true && len(cmdIDs) == 2 {
+					cancelled = append(cancelled, cmdIDs[1])
+					writeLine(map[string]any{"type": "command_lifecycle", "command_uuid": cmdIDs[1], "state": "cancelled"})
+				}
+				writeLine(map[string]any{
+					"type": "control_response",
+					"response": map[string]any{
+						"subtype":    "success",
+						"request_id": in["request_id"],
+						"response":   map[string]any{"still_queued": []string{}, "cancelled": cancelled},
+					},
+				})
+				writeLine(map[string]any{"type": "result", "subtype": "interrupted", "session_id": sid})
+				if len(cmdIDs) > 0 {
+					writeLine(map[string]any{"type": "command_lifecycle", "command_uuid": cmdIDs[0], "state": "cancelled"})
+				}
+				break
+			}
+
 		case "crash_on_steer":
 			// Emit open tool call, wait for steer, then crash BEFORE acking steer.
 			writeLine(map[string]any{
@@ -1272,6 +1376,162 @@ func TestClaudeAdapterSteerDrainOnCrash(t *testing.T) {
 	drained := ctrl.DrainSteers()
 	if len(drained) != 1 || drained[0].ID != "steer_lost" || drained[0].Text != "do not lose me" {
 		t.Fatalf("expected unacked steer drained for re-dispatch, got %+v", drained)
+	}
+}
+
+// The CLI never sends steer_ack; a steer is acked when command_lifecycle
+// reports it "started", and one that was only "queued" stays in the ledger.
+func TestClaudeAdapterSteerAckedOnCommandLifecycle(t *testing.T) {
+	adapter := helperClaudeAdapter(t)
+	ctrl := NewTurnControl(context.Background())
+
+	sess, err := adapter.StartSession(context.Background(), SessionRequest{
+		ThreadID: "thr_lifecycle",
+		RunID:    "run_lifecycle",
+	}, ctrl)
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer sess.Close()
+	_ = waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
+
+	if err := sess.SendTurn(context.Background(), TurnInput{Text: "lifecycle_steer"}); err != nil {
+		t.Fatalf("SendTurn: %v", err)
+	}
+	_ = waitEvent(t, sess.Events(), EventTextDelta, 3*time.Second)
+
+	// A non-UUID steer ID still round-trips through the CLI command uuid.
+	if err := sess.Steer(context.Background(), "steer_started", "first", nil); err != nil {
+		t.Fatalf("Steer 1: %v", err)
+	}
+	steered := waitEvent(t, sess.Events(), EventSteered, 3*time.Second)
+	if steered.Steered.SteerID != "steer_started" || steered.Steered.Text != "first" {
+		t.Fatalf("unexpected Steered event: %+v", steered.Steered)
+	}
+
+	if err := sess.Steer(context.Background(), "steer_queued", "second", nil); err != nil {
+		t.Fatalf("Steer 2: %v", err)
+	}
+	for ev := range sess.Events() {
+		if ev.Kind == EventSteered {
+			t.Fatalf("queued-only steer must not be acked: %+v", ev.Steered)
+		}
+	}
+	pending := ctrl.PendingSteers()
+	if len(pending) != 1 || pending[0].ID != "steer_queued" {
+		t.Fatalf("expected only the queued steer left in the ledger, got %+v", pending)
+	}
+}
+
+// A result reports a steer as queued only when the CLI said "queued" for it.
+// A CLI that emits no command_lifecycle frames never acks a steer, and its
+// turn ends must not report it queued: each would hold the run for a
+// follow-up turn that never comes.
+func TestClaudeAdapterQueuedSteersNeedLifecycleFrames(t *testing.T) {
+	for _, tc := range []struct {
+		prompt string
+		queued bool
+	}{
+		{"steer_no_lifecycle", false},
+		{"steer_queued_at_result", true},
+	} {
+		t.Run(tc.prompt, func(t *testing.T) {
+			adapter := helperClaudeAdapter(t)
+			ctrl := NewTurnControl(context.Background())
+			sess, err := adapter.StartSession(context.Background(), SessionRequest{ThreadID: "thr_q", RunID: "run_q"}, ctrl)
+			if err != nil {
+				t.Fatalf("StartSession: %v", err)
+			}
+			defer sess.Close()
+			_ = waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
+
+			if err := sess.SendTurn(context.Background(), TurnInput{Text: tc.prompt}); err != nil {
+				t.Fatalf("SendTurn: %v", err)
+			}
+			_ = waitEvent(t, sess.Events(), EventTextDelta, 3*time.Second)
+			if err := sess.Steer(context.Background(), "steer_1", "change of plan", nil); err != nil {
+				t.Fatalf("Steer: %v", err)
+			}
+			done := waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+			if got := done.TurnCompleted.QueuedSteerIDs; tc.queued != (len(got) == 1 && got[0] == "steer_1") || (!tc.queued && len(got) != 0) {
+				t.Fatalf("QueuedSteerIDs = %v, want queued=%v", got, tc.queued)
+			}
+			if tc.queued {
+				return
+			}
+			// Later turn ends don't report the never-acked steer either.
+			if err := sess.SendTurn(context.Background(), TurnInput{Text: "next"}); err != nil {
+				t.Fatalf("SendTurn next: %v", err)
+			}
+			done = waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+			if got := done.TurnCompleted.QueuedSteerIDs; len(got) != 0 {
+				t.Fatalf("later turn QueuedSteerIDs = %v, want none", got)
+			}
+		})
+	}
+}
+
+// Stop sends cancel_queued; a steer cancelled before "started" leaves the
+// ledger as EventSteerDropped (with its attachments) ahead of the stopped
+// turn's completion, while a steer already folded into the turn is not dropped.
+func TestClaudeAdapterStopDropsQueuedSteer(t *testing.T) {
+	adapter := helperClaudeAdapter(t)
+	ctrl := NewTurnControl(context.Background())
+	sess, err := adapter.StartSession(context.Background(), SessionRequest{ThreadID: "thr_stop", RunID: "run_stop"}, ctrl)
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer sess.Close()
+	_ = waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
+
+	if err := sess.SendTurn(context.Background(), TurnInput{Text: "lifecycle_stop"}); err != nil {
+		t.Fatalf("SendTurn: %v", err)
+	}
+	_ = waitEvent(t, sess.Events(), EventTextDelta, 3*time.Second)
+	if err := sess.Steer(context.Background(), "steer_folded", "first", nil); err != nil {
+		t.Fatalf("Steer 1: %v", err)
+	}
+	_ = waitEvent(t, sess.Events(), EventSteered, 3*time.Second)
+	att := TurnAttachment{ID: "att_1", Filename: "a.txt", MimeType: "text/plain"}
+	if err := sess.Steer(context.Background(), "steer_queued", "second", []TurnAttachment{att}); err != nil {
+		t.Fatalf("Steer 2: %v", err)
+	}
+	if err := sess.StopTurn(context.Background()); err != nil {
+		t.Fatalf("StopTurn: %v", err)
+	}
+
+	var dropped []SteerDroppedEvent
+	deadline := time.After(3 * time.Second)
+	for done := false; !done; {
+		select {
+		case ev := <-sess.Events():
+			switch ev.Kind {
+			case EventSteerDropped:
+				dropped = append(dropped, *ev.SteerDropped)
+			case EventTurnCompleted:
+				if len(dropped) != 1 {
+					t.Fatalf("expected the queued steer dropped before the turn ended, got %+v", dropped)
+				}
+				done = true
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for the stopped turn; dropped=%+v", dropped)
+		}
+	}
+	got := dropped[0]
+	if got.State != "cancelled" || got.Steer.ID != "steer_queued" || got.Steer.Text != "second" ||
+		len(got.Steer.Attachments) != 1 || got.Steer.Attachments[0].ID != "att_1" {
+		t.Fatalf("unexpected dropped steer: %+v", got)
+	}
+	if pending := ctrl.PendingSteers(); len(pending) != 0 {
+		t.Fatalf("dropped steer must leave the ledger, got %+v", pending)
+	}
+	// The folded steer's post-result "cancelled" must not be reported as dropped.
+	_ = sess.Close()
+	for ev := range sess.Events() {
+		if ev.Kind == EventSteerDropped {
+			t.Fatalf("folded steer reported dropped: %+v", ev.SteerDropped)
+		}
 	}
 }
 
