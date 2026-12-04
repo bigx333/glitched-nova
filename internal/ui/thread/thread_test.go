@@ -5403,3 +5403,60 @@ func TestAssistantCopyButtonHiddenWhileEmptyStreaming(t *testing.T) {
 		t.Fatalf("expected Copy button visible once text streams; texts=%q", tt.Texts())
 	}
 }
+
+func TestUserMessageRendersMarkdownAndCopiesRawText(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	tid := "thr-user-md"
+	now := time.Now()
+	raw := "> quoted line\n\n- item one\n- item two\n\nRun `go vet` or see [the docs](https://example.com/docs).\n\n```\nfmt.Println(42)\n```"
+
+	st.UpsertThread(protocol.Thread{ID: tid, Title: "Markdown user", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now})
+	st.OpenOrFocusThread(tid)
+	st.ActiveMessages[tid] = []protocol.Message{
+		{ID: "u1", ThreadID: tid, Role: protocol.RoleUser, Text: raw, CreatedAt: now, UpdatedAt: now,
+			Attachments: []protocol.Attachment{{ID: "att-1", Filename: "notes.txt"}}},
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}, 980, 900)
+
+	joined := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{"quoted line", "item one", "item two", "go vet", "the docs", "fmt.Println(42)", "notes.txt"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in rendered user message; texts=%q", want, tt.Texts())
+		}
+	}
+	for _, txt := range tt.Texts() {
+		if strings.HasPrefix(txt, ">") || strings.HasPrefix(txt, "- item") || strings.Contains(txt, "`") || strings.Contains(txt, "](") {
+			t.Fatalf("user message shows raw Markdown marker in %q; texts=%q", txt, tt.Texts())
+		}
+	}
+
+	if err := tt.Click("the docs"); err != nil {
+		t.Fatalf("click link: %v", err)
+	}
+	if got := tt.OpenedURLs(); len(got) != 1 || got[0] != "https://example.com/docs" {
+		t.Fatalf("expected link to open https://example.com/docs, got %q", got)
+	}
+
+	if err := tt.Click("Copy your message"); err != nil {
+		t.Fatalf("click Copy: %v", err)
+	}
+	if got := tt.Clipboard(); got != raw {
+		t.Fatalf("expected Copy to write raw Markdown %q, got %q", raw, got)
+	}
+
+	if err := tt.Click("Edit"); err != nil {
+		t.Fatalf("click Edit: %v", err)
+	}
+	if err := tt.Click("Save & Branch"); err != nil {
+		t.Fatalf("click Save & Branch: %v", err)
+	}
+	msg := st.ActiveMessages[tid][0]
+	if msg.VersionCount != 2 || msg.Text != raw {
+		t.Fatalf("expected unchanged Edit draft to save the raw Markdown as version 2, got count=%d text=%q", msg.VersionCount, msg.Text)
+	}
+}

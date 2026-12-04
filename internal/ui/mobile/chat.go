@@ -476,9 +476,7 @@ func renderMessageItem(c *ui.Context, s *Shell, p theme.Palette, idx int, msg pr
 					Background(p.AccentSoft).
 					Border(1, p.Accent.Alpha(0.22)).
 					Children(func() {
-						ui.Text(c, msg.Text).
-							FontSize(15).
-							TextColor(p.Text)
+						markdown.View(c.Key("u-md-"+key), msg.Text, &s.MarkdownOpts)
 					})
 			})
 
