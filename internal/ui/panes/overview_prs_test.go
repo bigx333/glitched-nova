@@ -297,3 +297,13 @@ func TestOverviewLinkedPRsOnlyMergedShowsToggleOnly(t *testing.T) {
 		t.Errorf("no badge expected with zero open PRs; next text = %q", got)
 	}
 }
+
+func TestOverviewLinkedPRsRespectsExplicitLinkOverBranchName(t *testing.T) {
+	st := overviewFixture()
+	// Stranger PR happens to share Listed crew's branch name, but is explicitly linked to stranger.
+	st.Pulls[3].HeadBranch = "glitched-nova/60-listed"
+	tt, _ := renderOverviewFor(t, st, "cap")
+	if tt.HasText("#70 Stranger change") {
+		t.Fatalf("Captain overview must not show PR explicitly linked to another thread even if HeadBranch matches; texts=%q", tt.Texts())
+	}
+}

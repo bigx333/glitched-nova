@@ -232,3 +232,27 @@ func TestLinkPullsToThreadsUsesWorktreeHead(t *testing.T) {
 		}
 	}
 }
+
+func TestLinkPullsToThreadsSkipsDefaultAndAmbiguousBranches(t *testing.T) {
+	l := newLinkRepo(t)
+	pulls := []protocol.PullRequest{
+		{ID: "rel", HeadBranch: "main", BaseBranch: "release"},
+		{ID: "shared", HeadBranch: "shared-topic", BaseBranch: "main"},
+		{ID: "unique", HeadBranch: "unique-topic", BaseBranch: "main"},
+	}
+	l.r.LinkPullsToThreads(context.Background(), l.dir, "main", pulls, []PullLinkCandidate{
+		{ThreadID: "thr_main", Branch: "main"},
+		{ThreadID: "thr_s1", Branch: "shared-topic"},
+		{ThreadID: "thr_s2", Branch: "shared-topic"},
+		{ThreadID: "thr_u", Branch: "unique-topic"},
+	})
+	if pulls[0].LinkedThreadID != "" {
+		t.Errorf("default branch PR must not link, got %q", pulls[0].LinkedThreadID)
+	}
+	if pulls[1].LinkedThreadID != "" {
+		t.Errorf("ambiguous branch PR must not link, got %q", pulls[1].LinkedThreadID)
+	}
+	if pulls[2].LinkedThreadID != "thr_u" {
+		t.Errorf("unique branch PR got %q, want thr_u", pulls[2].LinkedThreadID)
+	}
+}

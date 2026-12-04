@@ -29,11 +29,30 @@ const maxLinkCommits = 200
 // some PR's head. Stacked PR bases are therefore not subtracted, and the
 // closest thread (fewest commits from its tip) wins; ties stay unlinked.
 func (r *Runner) LinkPullsToThreads(ctx context.Context, repoPath, defaultBranch string, pulls []protocol.PullRequest, cands []PullLinkCandidate) {
-	if !slices.ContainsFunc(pulls, func(pr protocol.PullRequest) bool { return pr.LinkedThreadID == "" }) {
+	if len(cands) == 0 || !slices.ContainsFunc(pulls, func(pr protocol.PullRequest) bool { return pr.LinkedThreadID == "" }) {
 		return
 	}
 	cands = slices.Clone(cands)
 	slices.SortFunc(cands, func(a, b PullLinkCandidate) int { return strings.Compare(a.ThreadID, b.ThreadID) })
+
+	heads := map[string]bool{}
+	for _, pr := range pulls {
+		if pr.HeadBranch != "" {
+			heads[pr.HeadBranch] = true
+		}
+	}
+	longLived := map[string]bool{
+		"main":   true,
+		"master": true,
+	}
+	if defaultBranch != "" {
+		longLived[defaultBranch] = true
+	}
+	for _, pr := range pulls {
+		if pr.LinkedThreadID == "" && pr.BaseBranch != "" && !heads[pr.BaseBranch] {
+			longLived[pr.BaseBranch] = true
+		}
+	}
 
 	worktrees := map[string]worktreeHead{}
 	if repoPath != "" {
@@ -46,6 +65,7 @@ func (r *Runner) LinkPullsToThreads(ctx context.Context, repoPath, defaultBranch
 	}
 	revs := make([][]rev, len(cands))
 	byBranch := map[string]string{}
+	ambiguousBranch := map[string]bool{}
 	for i, c := range cands {
 		names := []string{c.Branch}
 		if c.WorktreePath != "" {
@@ -57,23 +77,27 @@ func (r *Runner) LinkPullsToThreads(ctx context.Context, repoPath, defaultBranch
 				}
 			}
 		}
+		candSeen := map[string]bool{}
 		for _, n := range names {
-			if n == "" || byBranch[n] != "" {
-				continue // first thread (by ID) to claim a branch owns it
+			if n == "" || candSeen[n] {
+				continue
 			}
-			byBranch[n] = c.ThreadID
+			candSeen[n] = true
+			if longLived[n] {
+				continue
+			}
 			revs[i] = append(revs[i], rev{branch: n})
+			if prev, dup := byBranch[n]; dup && prev != c.ThreadID {
+				ambiguousBranch[n] = true
+			} else {
+				byBranch[n] = c.ThreadID
+			}
 		}
 	}
+	for n := range ambiguousBranch {
+		delete(byBranch, n)
+	}
 
-	heads := map[string]bool{}
-	for _, pr := range pulls {
-		heads[pr.HeadBranch] = true
-	}
-	longLived := map[string]bool{}
-	if defaultBranch != "" {
-		longLived[defaultBranch] = true
-	}
 	var pending []int
 	for i := range pulls {
 		pr := &pulls[i]
@@ -88,11 +112,40 @@ func (r *Runner) LinkPullsToThreads(ctx context.Context, repoPath, defaultBranch
 			continue
 		}
 		pending = append(pending, i)
-		if pr.BaseBranch != "" && !heads[pr.BaseBranch] {
-			longLived[pr.BaseBranch] = true
-		}
 	}
 	if len(pending) == 0 || repoPath == "" {
+		return
+	}
+
+	// Pre-filter candidate SHAs in one batch so merged/foreign PRs whose commits
+	// do not exist locally do not trigger per-candidate rev-list subprocesses.
+	var batchIn strings.Builder
+	seenSHA := map[string]bool{}
+	for _, i := range pending {
+		sha := pulls[i].HeadSHA
+		if sha != "" && !seenSHA[sha] {
+			seenSHA[sha] = true
+			batchIn.WriteString(sha)
+			batchIn.WriteByte('\n')
+		}
+	}
+	if batchOut, _, batchErr := r.RunWithStdin(ctx, repoPath, PriorityBackground, nil, strings.NewReader(batchIn.String()), "cat-file", "--batch-check"); batchErr == nil {
+		presentSHA := map[string]bool{}
+		for _, line := range strings.Split(strings.TrimSpace(string(batchOut)), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 && fields[1] == "commit" {
+				presentSHA[fields[0]] = true
+			}
+		}
+		filtered := pending[:0]
+		for _, i := range pending {
+			if presentSHA[pulls[i].HeadSHA] {
+				filtered = append(filtered, i)
+			}
+		}
+		pending = filtered
+	}
+	if len(pending) == 0 {
 		return
 	}
 

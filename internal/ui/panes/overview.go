@@ -99,8 +99,8 @@ func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID str
 		}()
 	}
 
-	// Load the project's PRs once; the hub links each to its owning thread.
-	if !os.pullsRequested && th != nil && th.ProjectID != "" && st.Backend != nil {
+	// Load the project's PRs once for local threads; the hub links each to its owning thread.
+	if !os.pullsRequested && th != nil && th.ProjectID != "" && st.Backend != nil && !st.IsRemoteHost(resolveThreadHostID(st, threadID)) {
 		os.pullsRequested = true
 		backend := st.Backend
 		params := protocol.PRListParams{ProjectID: th.ProjectID}
@@ -734,8 +734,8 @@ func overviewLinkedPulls(pulls []protocol.PullRequest, threadID string, th *prot
 		if o.thread != nil {
 			id = o.thread.ID
 		}
-		if pr.LinkedThreadID != "" && pr.LinkedThreadID == id {
-			return true
+		if pr.LinkedThreadID != "" {
+			return pr.LinkedThreadID == id
 		}
 		t := o.thread
 		if t == nil || t.Branch == "" || pr.HeadBranch != t.Branch {

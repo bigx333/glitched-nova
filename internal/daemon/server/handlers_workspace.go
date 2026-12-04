@@ -1204,6 +1204,9 @@ func (s *Server) linkPullsToThreads(ctx context.Context, p protocol.PRListParams
 	if err != nil {
 		return
 	}
+	if strings.TrimSpace(proj.HostID) != "" && s.isRemoteHost(proj.HostID) {
+		return
+	}
 	res, err := s.store.ListThreads(ctx, protocol.ThreadListParams{
 		HostID:          string(protocol.HostKindLocal),
 		ProjectID:       proj.ID,
