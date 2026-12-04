@@ -446,6 +446,7 @@ func New(cfg Config) (*Server, error) {
 	}
 
 	engine.AddOnThreadRunEnd(s.handleEngineThreadRunEnd)
+	s.wireRateLimits(cfg.DataDir)
 
 	hostMgr := cfg.Hosts
 	if hostMgr == nil {

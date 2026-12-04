@@ -700,6 +700,16 @@ func (c *Client) ProviderList(ctx context.Context) (*protocol.ProviderListResult
 	return &out, nil
 }
 
+// ProviderRateLimits returns the latest subscription usage per provider;
+// p.Refresh asks the hub to probe first (best-effort, throttled).
+func (c *Client) ProviderRateLimits(ctx context.Context, p protocol.ProviderRateLimitsParams) (*protocol.ProviderRateLimitsResult, error) {
+	var out protocol.ProviderRateLimitsResult
+	if err := c.Call(ctx, protocol.MethodProviderRateLimits, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *Client) ProviderProbe(ctx context.Context, p protocol.ProviderProbeParams) (*protocol.ProviderListResult, error) {
 	var out protocol.ProviderListResult
 	if err := c.Call(ctx, protocol.MethodProviderProbe, p, &out); err != nil {

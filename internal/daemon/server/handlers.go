@@ -230,7 +230,8 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodProviderSetModelFlags,
 		protocol.MethodProviderPrewarm,
 		protocol.MethodProviderCheckUpdates,
-		protocol.MethodProviderUpdateCLI:
+		protocol.MethodProviderUpdateCLI,
+		protocol.MethodProviderRateLimits:
 		return s.handleProviderRPC(ctx, req)
 
 	// --- 11. import.* ---
@@ -448,6 +449,9 @@ func stampModelHostID(models []protocol.ModelInfo, hostID string) []protocol.Mod
 
 func (s *Server) handleProviderRPC(ctx context.Context, req protocol.Request) (any, error) {
 	switch req.Method {
+	case protocol.MethodProviderRateLimits:
+		return s.handleProviderRateLimits(ctx, req)
+
 	case protocol.MethodProviderList:
 		var p protocol.ProviderListParams
 		if len(req.Params) > 0 {
