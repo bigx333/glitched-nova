@@ -12,6 +12,7 @@ import (
 
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/orchestrator"
+	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/runtime/pty"
 	"glitched-nova/internal/protocol"
 )
@@ -693,6 +694,7 @@ func (s *Server) handlePRRPC(ctx context.Context, req protocol.Request) (any, er
 		if err != nil {
 			return nil, err
 		}
+		s.linkPullsToThreads(ctx, p, pulls)
 		return protocol.PRListResult{Pulls: pulls}, nil
 
 	case protocol.MethodPRGet:
@@ -1184,4 +1186,35 @@ func (s *Server) streamSubscribeGit(ctx context.Context, req protocol.Request, e
 			}
 		}
 	}
+}
+
+// linkPullsToThreads sets LinkedThreadID on pulls owned by one of the
+// project's local threads, so clients don't have to guess from branch names.
+func (s *Server) linkPullsToThreads(ctx context.Context, p protocol.PRListParams, pulls []protocol.PullRequest) {
+	if len(pulls) == 0 || p.RepoPath == "" {
+		return
+	}
+	projectID := p.ProjectID
+	if projectID == "" {
+		proj, err := s.store.GetProjectByRootPath(ctx, p.RepoPath)
+		if err != nil {
+			return
+		}
+		projectID = proj.ID
+	}
+	res, err := s.store.ListThreads(ctx, protocol.ThreadListParams{
+		HostID:          string(protocol.HostKindLocal),
+		ProjectID:       projectID,
+		IncludeSubagent: true,
+	})
+	if err != nil {
+		return
+	}
+	cands := make([]git.PullLinkCandidate, 0, len(res.Threads))
+	for _, th := range res.Threads {
+		if th.Branch != "" {
+			cands = append(cands, git.PullLinkCandidate{ThreadID: th.ID, Branch: th.Branch})
+		}
+	}
+	s.git.LinkPullsToThreads(ctx, p.RepoPath, pulls, cands)
 }

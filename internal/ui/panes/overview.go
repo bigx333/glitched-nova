@@ -24,6 +24,7 @@ type ThreadTodosUpdateParams struct {
 type overviewPaneState struct {
 	loadedChildren bool
 	loading        bool
+	pullsRequested bool
 	remoteChildren []protocol.Thread
 	// syncedSeq is the st.ThreadsSeq the side fetches below were taken at;
 	// a newer seq means some thread changed and children/crew are refetched.
@@ -93,6 +94,20 @@ func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID str
 					}
 				}
 			})
+		}()
+	}
+
+	// Load the project's PRs once; the hub links each to its owning thread.
+	if !os.pullsRequested && th != nil && th.ProjectID != "" && st.Backend != nil {
+		os.pullsRequested = true
+		backend := st.Backend
+		params := protocol.PRListParams{ProjectID: th.ProjectID}
+		go func() {
+			res, err := backend.ListPulls(context.Background(), params)
+			if err != nil {
+				return
+			}
+			m.postUI(st, func() { st.MergePulls(res.Pulls) })
 		}()
 	}
 
@@ -628,14 +643,108 @@ func renderOverviewCaptainCrew(c *ui.Context, st *state.AppState, threadID, leaf
 		})
 }
 
-func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID string, th *protocol.Thread, key string) {
-	p := theme.Current(c)
-	var linked []protocol.PullRequest
-	for _, pr := range st.Pulls {
-		if pr.LinkedThreadID == threadID || (th != nil && th.Branch != "" && pr.HeadBranch == th.Branch) {
-			linked = append(linked, pr)
+func isCaptainThread(th *protocol.Thread) bool {
+	return th != nil && (th.Kind == protocol.ThreadKindCaptain || th.CaptainMeta != nil)
+}
+
+// captainPullOwners returns the Captain's direct children and crew from every
+// source the Overview has. Subagent-kind crew never reach the thread cache, so
+// thread.children and the crew roster are needed too. The cache copy of a
+// thread wins over a fetched one.
+func captainPullOwners(captain *protocol.Thread, cached, children, roster []protocol.Thread) []protocol.Thread {
+	member := make(map[string]bool)
+	if captain.CaptainMeta != nil {
+		for _, id := range captain.CaptainMeta.CrewIDs {
+			member[id] = true
 		}
 	}
+	for _, t := range children {
+		member[t.ID] = true
+	}
+	for _, t := range roster {
+		member[t.ID] = true
+	}
+	seen := map[string]bool{captain.ID: true}
+	var out []protocol.Thread
+	for _, src := range [][]protocol.Thread{cached, children, roster} {
+		for _, t := range src {
+			if t.ID == "" || seen[t.ID] {
+				continue
+			}
+			if member[t.ID] || t.ParentThreadID == captain.ID || t.CaptainID == captain.ID {
+				seen[t.ID] = true
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
+// linkedPull is a PR shown on a thread's Overview. Source is the crew thread
+// that owns it, or nil when it belongs to the viewed thread itself.
+type linkedPull struct {
+	PR     protocol.PullRequest
+	Source *protocol.Thread
+}
+
+// overviewLinkedPulls collects PRs owned by the thread and, for a Captain, by
+// the given crew and children (see captainPullOwners). A PR is owned by a thread when the hub linked
+// it there or its head branch is the thread's branch. Open PRs sort first.
+func overviewLinkedPulls(pulls []protocol.PullRequest, threadID string, th *protocol.Thread, crew []protocol.Thread) []linkedPull {
+	type owner struct {
+		thread *protocol.Thread
+		source *protocol.Thread
+	}
+	owners := []owner{{thread: th}}
+	for i := range crew {
+		owners = append(owners, owner{thread: &crew[i], source: &crew[i]})
+	}
+	owns := func(o owner, pr protocol.PullRequest) bool {
+		id := threadID
+		if o.thread != nil {
+			id = o.thread.ID
+		}
+		if pr.LinkedThreadID != "" && pr.LinkedThreadID == id {
+			return true
+		}
+		t := o.thread
+		if t == nil || t.Branch == "" || pr.HeadBranch != t.Branch {
+			return false
+		}
+		return pr.ProjectID == "" || t.ProjectID == "" || pr.ProjectID == t.ProjectID
+	}
+
+	var out []linkedPull
+	for _, pr := range pulls {
+		for _, o := range owners {
+			if owns(o, pr) {
+				out = append(out, linkedPull{PR: pr, Source: o.source})
+				break
+			}
+		}
+	}
+	isOpen := func(s protocol.PullState) bool {
+		return s == protocol.PullStateOpen || s == protocol.PullStateDraft
+	}
+	slices.SortStableFunc(out, func(a, b linkedPull) int {
+		if oa, ob := isOpen(a.PR.State), isOpen(b.PR.State); oa != ob {
+			if oa {
+				return -1
+			}
+			return 1
+		}
+		return b.PR.UpdatedAt.Compare(a.PR.UpdatedAt)
+	})
+	return out
+}
+
+func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID string, th *protocol.Thread, key string) {
+	p := theme.Current(c)
+	var crew []protocol.Thread
+	if isCaptainThread(th) {
+		crew = captainPullOwners(th, st.Threads, nil, nil)
+	}
+	linked := overviewLinkedPulls(st.Pulls, threadID, th, crew)
 
 	tk := novaStyle(p)
 	novaCard(c, "ov-prs-"+key, tk).
@@ -652,8 +761,9 @@ func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID
 				})
 				return
 			}
-			for _, pr := range linked {
-				item := pr
+			for _, lp := range linked {
+				item := lp.PR
+				source := lp.Source
 				row := ui.Row(c.Key("ov-pr-" + key + "-" + item.ID)).
 					FillWidth().
 					Padding(5, 12).
@@ -674,6 +784,9 @@ func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID
 					theme.Icon(c, "arrow.triangle.pull", 13, pullStateColor(p, item.State))
 					ui.Text(c, fmt.Sprintf("#%d %s", item.Number, item.Title)).
 						FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
+					if source != nil {
+						ui.Text(c, crewLabel(source)).FontSize(11.5).TextColor(tk.Muted2).SingleLine().MaxWidth(160)
+					}
 					ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
 						ui.Text(c, fmt.Sprintf("+%d", item.Additions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffAdd).SingleLine()
 						ui.Text(c, fmt.Sprintf("-%d", item.Deletions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffDel).SingleLine()
@@ -775,4 +888,11 @@ func pullStateBg(p theme.Palette, s protocol.PullState) ui.Color {
 	default:
 		return tk.Secondary
 	}
+}
+
+func crewLabel(t *protocol.Thread) string {
+	if t.Title != "" {
+		return t.Title
+	}
+	return t.ID
 }
