@@ -312,6 +312,8 @@ func (e *Engine) splitAssistantMessageAtSteer(ctx context.Context, as *activeSes
 	reasonSnap := as.assistantReason.String()
 	as.activeMessageID = newMsg.ID
 	as.activeMsgItems = 0
+	as.splitBeforeOutput = false
+	as.interleavedAt = time.Time{}
 	as.assistantText.Reset()
 	as.assistantReason.Reset()
 	as.lastFlush = now
@@ -437,6 +439,8 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	as.activeMessageID = msg.ID
 	as.activeTurnID = turnID
 	as.activeMsgItems = 0
+	as.splitBeforeOutput = false
+	as.interleavedAt = time.Time{}
 	as.reopenBaseUsage = baseUsage
 	as.assistantText.Reset()
 	as.assistantReason.Reset()

@@ -233,11 +233,13 @@ type activeSession struct {
 	openItems    map[string]*protocol.TurnItem
 	openRequests map[string]protocol.RuntimeRequest
 	itemOrdinal  int
-	// Steered-reply tracking; see steer_followup.go. splitSteers dedupes
-	// steer confirmations. pendingSteerID is the latest steer written into
-	// the running turn and not yet answered; pendingSteerSplit is set when
-	// any of those is a user steer. activeMsgItems counts tool items opened
-	// under activeMessageID.
+	// Steered-reply and interleaved-card tracking; see steer_followup.go and
+	// interleave_split.go. splitSteers dedupes steer confirmations.
+	// pendingSteerID is the latest steer written into the running turn and not
+	// yet answered; pendingSteerSplit is set when any of those is a user steer.
+	// activeMsgItems counts turn items opened under activeMessageID.
+	splitBeforeOutput   bool
+	interleavedAt       time.Time
 	splitSteers         map[string]bool
 	notificationSteers  map[string]bool
 	pendingSteerID      string
@@ -2283,6 +2285,8 @@ func (e *Engine) dispatchTurnToSession(
 	as.openItems = make(map[string]*protocol.TurnItem)
 	as.openRequests = make(map[string]protocol.RuntimeRequest)
 	as.itemOrdinal = 0
+	as.splitBeforeOutput = false
+	as.interleavedAt = time.Time{}
 	as.splitSteers = nil
 	as.notificationSteers = nil
 	clearPendingSteerLocked(as)
@@ -2981,6 +2985,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 		e.openFollowUpTurn(ctx, as)
 		e.splitAtProviderMessageBoundary(ctx, as, ev.TextDelta.MessageID, redactVals)
+		if ev.TextDelta.Delta != "" {
+			e.splitAfterInterleavedItem(ctx, as, redactVals)
+		}
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
@@ -3032,6 +3039,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 		e.openFollowUpTurn(ctx, as)
 		e.splitAtProviderMessageBoundary(ctx, as, ev.ReasoningDelta.MessageID, redactVals)
+		if ev.ReasoningDelta.Delta != "" {
+			e.splitAfterInterleavedItem(ctx, as, redactVals)
+		}
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
@@ -3085,12 +3095,19 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		e.splitAtProviderMessageBoundary(ctx, as, ev.ToolCallUpdate.MessageID, redactVals)
 		tc := ev.ToolCallUpdate
 		as.mu.Lock()
+		_, known := as.openItems[tc.ItemID]
+		as.mu.Unlock()
+		if !known {
+			e.splitAfterInterleavedItem(ctx, as, redactVals)
+		}
+		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
 		runID := as.activeRunID
 		msgID := as.activeMessageID
 		item, exists := as.openItems[tc.ItemID]
 		if !exists {
+			as.activeMsgItems++
 			as.itemOrdinal++
 			item = &protocol.TurnItem{
 				ID:         tc.ItemID,
@@ -3103,7 +3120,6 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 				CreatedAt:  now,
 			}
 			as.openItems[tc.ItemID] = item
-			as.activeMsgItems++
 		}
 		if tc.Kind != "" {
 			item.Kind = tc.Kind

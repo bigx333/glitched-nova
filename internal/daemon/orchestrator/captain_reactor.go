@@ -324,6 +324,7 @@ func (e *Engine) persistNotificationTurnItem(ctx context.Context, target protoco
 	if err != nil {
 		return protocol.TurnItem{}, err
 	}
+	e.markItemInterleaved(target.ID, saved.RunID, saved.CreatedAt)
 	now := e.nowFn()
 	e.hub.PublishDelta(protocol.DeltaEvent{
 		Kind:      protocol.DeltaToolActivity,
