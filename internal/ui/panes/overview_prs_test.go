@@ -16,9 +16,29 @@ import (
 
 type pullsBackend struct {
 	state.BaseBackend
-	mu     sync.Mutex
-	params []protocol.PRListParams
-	pulls  []protocol.PullRequest
+	mu       sync.Mutex
+	params   []protocol.PRListParams
+	pulls    []protocol.PullRequest
+	children []protocol.Thread // thread.children
+	roster   []protocol.Thread // captain.crew.list
+}
+
+func (b *pullsBackend) Call(_ context.Context, method string, _ any, result any) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch method {
+	case protocol.MethodThreadChildren:
+		if res, ok := result.(*protocol.ThreadChildrenResult); ok {
+			res.Children = append([]protocol.Thread(nil), b.children...)
+		}
+		return nil
+	case protocol.MethodCaptainCrewList:
+		if res, ok := result.(*protocol.ThreadListResult); ok {
+			res.Threads = append([]protocol.Thread(nil), b.roster...)
+		}
+		return nil
+	}
+	return state.ErrBackendUnavailable
 }
 
 func (b *pullsBackend) ListPulls(_ context.Context, p protocol.PRListParams) (protocol.PRListResult, error) {
@@ -78,6 +98,10 @@ func renderOverviewFor(t *testing.T, st *state.AppState, threadID string) (*ui.T
 func TestOverviewLinkedPRsCaptainSeesCrewPRs(t *testing.T) {
 	st := overviewFixture()
 	tt, _ := renderOverviewFor(t, st, "cap")
+	if err := tt.Click("Show 1 merged/closed"); err != nil {
+		t.Fatalf("expand merged/closed: %v", err)
+	}
+	tt.Frame()
 
 	for _, want := range []string{
 		"#51 Steer reply lands in new message", "Steer crew",
@@ -124,6 +148,55 @@ func TestOverviewLinkedPRsCaptainSeesCrewPRs(t *testing.T) {
 	}
 }
 
+// Crews spawned via crew_spawn are kind=subagent and never reach st.Threads;
+// they only arrive through the crew roster and thread.children.
+func TestOverviewLinkedPRsCaptainSeesRosterAndChildrenCrew(t *testing.T) {
+	st := overviewFixture()
+	var keep []protocol.Thread
+	for _, th := range st.Threads {
+		if th.ID == "cap" || th.ID == "stranger" {
+			keep = append(keep, th)
+		}
+	}
+	st.Threads = keep
+	st.Backend = &pullsBackend{
+		children: []protocol.Thread{
+			{ID: "child", ParentThreadID: "cap", Kind: protocol.ThreadKindSubagent, ProjectID: "proj", Title: "Child task", Branch: "glitched-nova/61-child"},
+		},
+		roster: []protocol.Thread{
+			{ID: "crew-steer", Kind: protocol.ThreadKindSubagent, ProjectID: "proj", Title: "Steer crew", Branch: "glitched-nova/51-steered-reply"},
+			{ID: "crew-listed", Kind: protocol.ThreadKindSubagent, ProjectID: "proj", Title: "Listed crew", Branch: "glitched-nova/60-listed"},
+		},
+	}
+	// ListPulls returns nothing, so st.Pulls stays as the fixture set it.
+	tt, _ := renderOverviewFor(t, st, "cap")
+
+	// #60 is merged, so it only shows up as the collapsed toggle's count.
+	want := []string{"#51 Steer reply lands in new message", "#61 Child task change", "Show 1 merged/closed"}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		missing := ""
+		for _, w := range want {
+			if !tt.HasText(w) {
+				missing = w
+			}
+		}
+		if missing == "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Captain overview missing roster/children crew PR %q; texts=%q", missing, tt.Texts())
+		}
+		time.Sleep(10 * time.Millisecond)
+		tt.Frame()
+	}
+	for _, unwanted := range []string{"#70 Stranger change", "#9 Other repo same branch"} {
+		if tt.HasText(unwanted) {
+			t.Errorf("Captain overview shows unrelated PR %q", unwanted)
+		}
+	}
+}
+
 func TestOverviewLinkedPRsCrewSeesOnlyOwnPRs(t *testing.T) {
 	st := overviewFixture()
 	tt, _ := renderOverviewFor(t, st, "crew-steer")
@@ -164,5 +237,63 @@ func TestOverviewLoadsProjectPullsOnce(t *testing.T) {
 	calls := backend.calls()
 	if len(calls) != 1 || calls[0].ProjectID != "proj" {
 		t.Fatalf("want one pr.list for proj, got %+v", calls)
+	}
+}
+
+// textAfter returns the text right after the first occurrence of anchor.
+func textAfter(texts []string, anchor string) string {
+	for i, x := range texts {
+		if x == anchor && i+1 < len(texts) {
+			return texts[i+1]
+		}
+	}
+	return ""
+}
+
+func TestOverviewLinkedPRsClosedCollapsedByDefault(t *testing.T) {
+	st := overviewFixture()
+	tt, _ := renderOverviewFor(t, st, "cap")
+
+	if tt.HasText("#60 Listed crew change") || !tt.HasText("Show 1 merged/closed") {
+		t.Fatalf("merged PR should be collapsed behind the toggle; texts=%q", tt.Texts())
+	}
+	// Badge counts open+draft only (#51, #61), not the merged #60.
+	if got := textAfter(tt.Texts(), "Linked pull requests"); got != "2" {
+		t.Errorf("badge = %q, want \"2\"", got)
+	}
+
+	if err := tt.Click("Show 1 merged/closed"); err != nil {
+		t.Fatalf("expand: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("#60 Listed crew change") || !tt.HasText("Hide merged/closed") {
+		t.Fatalf("expand should reveal merged PR; texts=%q", tt.Texts())
+	}
+	if got := textAfter(tt.Texts(), "Linked pull requests"); got != "2" {
+		t.Errorf("badge after expand = %q, want \"2\"", got)
+	}
+
+	if err := tt.Click("Hide merged/closed"); err != nil {
+		t.Fatalf("collapse: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("#60 Listed crew change") || !tt.HasText("Show 1 merged/closed") {
+		t.Fatalf("collapse should hide merged PR again; texts=%q", tt.Texts())
+	}
+}
+
+func TestOverviewLinkedPRsOnlyMergedShowsToggleOnly(t *testing.T) {
+	st := overviewFixture()
+	tt, _ := renderOverviewFor(t, st, "crew-listed")
+
+	texts := tt.Texts()
+	if tt.HasText("#60 Listed crew change") || tt.HasText("No pull requests linked to this branch.") {
+		t.Fatalf("only-merged card should show just the collapsed toggle; texts=%q", texts)
+	}
+	if !tt.HasText("Show 1 merged/closed") {
+		t.Fatalf("missing collapsed toggle; texts=%q", texts)
+	}
+	if got := textAfter(texts, "Linked pull requests"); got != "chevron.right" {
+		t.Errorf("no badge expected with zero open PRs; next text = %q", got)
 	}
 }

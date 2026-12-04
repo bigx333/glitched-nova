@@ -1194,17 +1194,19 @@ func (s *Server) linkPullsToThreads(ctx context.Context, p protocol.PRListParams
 	if len(pulls) == 0 || p.RepoPath == "" {
 		return
 	}
-	projectID := p.ProjectID
-	if projectID == "" {
-		proj, err := s.store.GetProjectByRootPath(ctx, p.RepoPath)
-		if err != nil {
-			return
-		}
-		projectID = proj.ID
+	var proj protocol.Project
+	var err error
+	if p.ProjectID != "" {
+		proj, err = s.store.GetProject(ctx, p.ProjectID)
+	} else {
+		proj, err = s.store.GetProjectByRootPath(ctx, p.RepoPath)
+	}
+	if err != nil {
+		return
 	}
 	res, err := s.store.ListThreads(ctx, protocol.ThreadListParams{
 		HostID:          string(protocol.HostKindLocal),
-		ProjectID:       projectID,
+		ProjectID:       proj.ID,
 		IncludeSubagent: true,
 	})
 	if err != nil {
@@ -1212,9 +1214,14 @@ func (s *Server) linkPullsToThreads(ctx context.Context, p protocol.PRListParams
 	}
 	cands := make([]git.PullLinkCandidate, 0, len(res.Threads))
 	for _, th := range res.Threads {
-		if th.Branch != "" {
-			cands = append(cands, git.PullLinkCandidate{ThreadID: th.ID, Branch: th.Branch})
+		c := git.PullLinkCandidate{ThreadID: th.ID, Branch: th.Branch}
+		// A shared checkout's HEAD can't be attributed to one thread.
+		if th.WorktreeMode == "worktree" {
+			c.WorktreePath = th.WorktreePath
+		}
+		if c.Branch != "" || c.WorktreePath != "" {
+			cands = append(cands, c)
 		}
 	}
-	s.git.LinkPullsToThreads(ctx, p.RepoPath, pulls, cands)
+	s.git.LinkPullsToThreads(ctx, p.RepoPath, proj.DefaultBranch, pulls, cands)
 }

@@ -25,6 +25,8 @@ type overviewPaneState struct {
 	loadedChildren bool
 	loading        bool
 	pullsRequested bool
+	// showClosedPRs expands merged/closed rows in the Linked pull requests card.
+	showClosedPRs  bool
 	remoteChildren []protocol.Thread
 	// syncedSeq is the st.ThreadsSeq the side fetches below were taken at;
 	// a newer seq means some thread changed and children/crew are refetched.
@@ -164,7 +166,7 @@ func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID str
 				}
 
 				// 4. Linked Pull Requests
-				renderOverviewLinkedPRs(c, st, threadID, leafID, th, key)
+				renderOverviewLinkedPRs(c, st, threadID, leafID, th, os, key)
 
 				// 5. Recent Drive Files & Volumes
 				renderOverviewDriveSection(c, st, threadID, leafID, th, key)
@@ -723,11 +725,8 @@ func overviewLinkedPulls(pulls []protocol.PullRequest, threadID string, th *prot
 			}
 		}
 	}
-	isOpen := func(s protocol.PullState) bool {
-		return s == protocol.PullStateOpen || s == protocol.PullStateDraft
-	}
 	slices.SortStableFunc(out, func(a, b linkedPull) int {
-		if oa, ob := isOpen(a.PR.State), isOpen(b.PR.State); oa != ob {
+		if oa, ob := isPullOpen(a.PR.State), isPullOpen(b.PR.State); oa != ob {
 			if oa {
 				return -1
 			}
@@ -738,21 +737,62 @@ func overviewLinkedPulls(pulls []protocol.PullRequest, threadID string, th *prot
 	return out
 }
 
-func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID string, th *protocol.Thread, key string) {
+func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID string, th *protocol.Thread, os *overviewPaneState, key string) {
 	p := theme.Current(c)
 	var crew []protocol.Thread
 	if isCaptainThread(th) {
-		crew = captainPullOwners(th, st.Threads, nil, nil)
+		crew = captainPullOwners(th, st.Threads, os.remoteChildren, os.crew)
 	}
 	linked := overviewLinkedPulls(st.Pulls, threadID, th, crew)
+	// overviewLinkedPulls sorts open/draft first, so this splits the list.
+	nOpen := slices.IndexFunc(linked, func(lp linkedPull) bool { return !isPullOpen(lp.PR.State) })
+	if nOpen < 0 {
+		nOpen = len(linked)
+	}
+	open, closed := linked[:nOpen], linked[nOpen:]
 
 	tk := novaStyle(p)
+	renderRow := func(lp linkedPull) {
+		item := lp.PR
+		source := lp.Source
+		row := ui.Row(c.Key("ov-pr-" + key + "-" + item.ID)).
+			FillWidth().
+			Padding(5, 12).
+			AlignItems(ui.Center).
+			Gap(8)
+		if row.Hovered() {
+			row.Background(tk.CardHover)
+		}
+		row.OnClick(func() {
+			st.OpenPaneTab(threadID, leafID, state.PaneTab{
+				Kind:       state.PanePR,
+				Title:      fmt.Sprintf("PR #%d", item.Number),
+				ResourceID: item.ID,
+				Closable:   true,
+			})
+		})
+		row.Children(func() {
+			theme.Icon(c, "arrow.triangle.pull", 13, pullStateColor(p, item.State))
+			ui.Text(c, fmt.Sprintf("#%d %s", item.Number, item.Title)).
+				FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
+			if source != nil {
+				ui.Text(c, crewLabel(source)).FontSize(11.5).TextColor(tk.Muted2).SingleLine().MaxWidth(160)
+			}
+			ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+				ui.Text(c, fmt.Sprintf("+%d", item.Additions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffAdd).SingleLine()
+				ui.Text(c, fmt.Sprintf("-%d", item.Deletions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffDel).SingleLine()
+			})
+			theme.Badge(c, string(item.State), pullStateColor(p, item.State), pullStateBg(p, item.State))
+		})
+	}
+
 	novaCard(c, "ov-prs-"+key, tk).
 		Padding(4, 0, 8, 0).
 		Children(func() {
+			// The badge counts open/draft PRs only; merged/closed are counted on the toggle row.
 			novaSectionHeader(c, "Linked pull requests", tk, func() {
-				if len(linked) > 0 {
-					theme.Badge(c, fmt.Sprintf("%d", len(linked)), tk.Muted2, tk.Secondary)
+				if len(open) > 0 {
+					theme.Badge(c, fmt.Sprintf("%d", len(open)), tk.Muted2, tk.Secondary)
 				}
 			})
 			if len(linked) == 0 {
@@ -761,38 +801,33 @@ func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID
 				})
 				return
 			}
-			for _, lp := range linked {
-				item := lp.PR
-				source := lp.Source
-				row := ui.Row(c.Key("ov-pr-" + key + "-" + item.ID)).
-					FillWidth().
-					Padding(5, 12).
-					AlignItems(ui.Center).
-					Gap(8)
-				if row.Hovered() {
-					row.Background(tk.CardHover)
+			for _, lp := range open {
+				renderRow(lp)
+			}
+			if len(closed) == 0 {
+				return
+			}
+			label, icon := fmt.Sprintf("Show %d merged/closed", len(closed)), "chevron.right"
+			if os.showClosedPRs {
+				label, icon = "Hide merged/closed", "chevron.down"
+			}
+			toggle := ui.Row(c.Key("ov-pr-toggle-"+key)).
+				FillWidth().
+				Padding(5, 12).
+				AlignItems(ui.Center).
+				Gap(6)
+			if toggle.Hovered() {
+				toggle.Background(tk.CardHover)
+			}
+			toggle.OnClick(func() { os.showClosedPRs = !os.showClosedPRs })
+			toggle.Children(func() {
+				theme.Icon(c, icon, 11, tk.Muted2)
+				ui.Text(c, label).FontSize(12).TextColor(tk.Muted2).SingleLine()
+			})
+			if os.showClosedPRs {
+				for _, lp := range closed {
+					renderRow(lp)
 				}
-				row.OnClick(func() {
-					st.OpenPaneTab(threadID, leafID, state.PaneTab{
-						Kind:       state.PanePR,
-						Title:      fmt.Sprintf("PR #%d", item.Number),
-						ResourceID: item.ID,
-						Closable:   true,
-					})
-				})
-				row.Children(func() {
-					theme.Icon(c, "arrow.triangle.pull", 13, pullStateColor(p, item.State))
-					ui.Text(c, fmt.Sprintf("#%d %s", item.Number, item.Title)).
-						FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
-					if source != nil {
-						ui.Text(c, crewLabel(source)).FontSize(11.5).TextColor(tk.Muted2).SingleLine().MaxWidth(160)
-					}
-					ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-						ui.Text(c, fmt.Sprintf("+%d", item.Additions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffAdd).SingleLine()
-						ui.Text(c, fmt.Sprintf("-%d", item.Deletions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffDel).SingleLine()
-					})
-					theme.Badge(c, string(item.State), pullStateColor(p, item.State), pullStateBg(p, item.State))
-				})
 			}
 		})
 }
@@ -888,6 +923,10 @@ func pullStateBg(p theme.Palette, s protocol.PullState) ui.Color {
 	default:
 		return tk.Secondary
 	}
+}
+
+func isPullOpen(s protocol.PullState) bool {
+	return s == protocol.PullStateOpen || s == protocol.PullStateDraft
 }
 
 func crewLabel(t *protocol.Thread) string {

@@ -73,7 +73,7 @@ func TestLinkPullsToThreads(t *testing.T) {
 		{ThreadID: "thr_twin_a", Branch: "twin-a"},
 		{ThreadID: "thr_twin_b", Branch: "twin-b"},
 	}
-	r.LinkPullsToThreads(ctx, dir, pulls, cands)
+	r.LinkPullsToThreads(ctx, dir, "main", pulls, cands)
 
 	want := map[string]string{
 		"steer":   "thr_a",    // head SHA reachable from crew A's branch despite different name
@@ -115,11 +115,120 @@ func TestLinkPullsToThreadsWithoutBaseRefMatchesTipOnly(t *testing.T) {
 		{ID: "tip", HeadBranch: "pushed-name", BaseBranch: "release", HeadSHA: tip},
 		{ID: "root", HeadBranch: "elsewhere", BaseBranch: "release", HeadSHA: root},
 	}
-	r.LinkPullsToThreads(ctx, dir, pulls, []PullLinkCandidate{{ThreadID: "thr_f", Branch: "feature"}})
+	r.LinkPullsToThreads(ctx, dir, "", pulls, []PullLinkCandidate{{ThreadID: "thr_f", Branch: "feature"}})
 	if pulls[0].LinkedThreadID != "thr_f" {
 		t.Errorf("tip pull: got %q, want thr_f", pulls[0].LinkedThreadID)
 	}
 	if pulls[1].LinkedThreadID != "" {
 		t.Errorf("root pull: got %q, want unlinked", pulls[1].LinkedThreadID)
+	}
+}
+
+// linkRepo is a test repo with helpers for building branch topologies.
+type linkRepo struct {
+	t   *testing.T
+	r   *Runner
+	dir string
+}
+
+func newLinkRepo(t *testing.T) *linkRepo {
+	r := NewRunner()
+	return &linkRepo{t: t, r: r, dir: initTestRepo(t, r)}
+}
+
+func (l *linkRepo) runIn(dir string, args ...string) string {
+	l.t.Helper()
+	out, _, err := l.r.Run(context.Background(), dir, PriorityInteractive, nil, args...)
+	if err != nil {
+		l.t.Fatalf("git %v: %v", args, err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (l *linkRepo) run(args ...string) string { l.t.Helper(); return l.runIn(l.dir, args...) }
+
+func (l *linkRepo) commitIn(dir, file string) string {
+	l.t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, file), []byte(file+"\n"), 0o644); err != nil {
+		l.t.Fatal(err)
+	}
+	l.runIn(dir, "add", file)
+	l.runIn(dir, "commit", "-m", file)
+	return l.runIn(dir, "rev-parse", "HEAD")
+}
+
+// Stacked PRs: the lower PR's head branch is the upper PR's base. The lower
+// PR must still link to its own thread, not be subtracted as a base.
+func TestLinkPullsToThreadsStackedPRs(t *testing.T) {
+	l := newLinkRepo(t)
+	l.run("update-ref", "refs/remotes/origin/main", "main")
+
+	l.run("checkout", "-b", "glitched-nova/51-steer")
+	lowerHead := l.commitIn(l.dir, "lower.txt")
+	l.run("update-ref", "refs/remotes/origin/fix/steer-reply-new-message", lowerHead)
+
+	l.run("checkout", "-b", "glitched-nova/53-acks")
+	upperHead := l.commitIn(l.dir, "upper.txt")
+	l.run("update-ref", "refs/remotes/origin/fix/claude-steer-acks", upperHead)
+	l.run("checkout", "main")
+
+	pulls := []protocol.PullRequest{
+		{ID: "lower", HeadBranch: "fix/steer-reply-new-message", BaseBranch: "main", HeadSHA: lowerHead},
+		{ID: "upper", HeadBranch: "fix/claude-steer-acks", BaseBranch: "fix/steer-reply-new-message", HeadSHA: upperHead},
+	}
+	l.r.LinkPullsToThreads(context.Background(), l.dir, "main", pulls, []PullLinkCandidate{
+		{ThreadID: "thr_51", Branch: "glitched-nova/51-steer"},
+		{ThreadID: "thr_53", Branch: "glitched-nova/53-acks"},
+	})
+	if pulls[0].LinkedThreadID != "thr_51" {
+		t.Errorf("lower stacked PR: got %q, want thr_51 (closest tip, not the upper thread)", pulls[0].LinkedThreadID)
+	}
+	if pulls[1].LinkedThreadID != "thr_53" {
+		t.Errorf("upper stacked PR: got %q, want thr_53", pulls[1].LinkedThreadID)
+	}
+}
+
+// A crew's worktree moved off the thread's recorded branch: one onto a new
+// branch (PR head named after it), one detached (PR head named differently).
+func TestLinkPullsToThreadsUsesWorktreeHead(t *testing.T) {
+	l := newLinkRepo(t)
+	l.run("update-ref", "refs/remotes/origin/main", "main")
+	root := t.TempDir()
+
+	// Thread A: recorded branch feat/sent-thumbnails; worktree now on fix/sent-thumbnail-review.
+	wtA := filepath.Join(root, "wt-a")
+	l.run("worktree", "add", "-b", "feat/sent-thumbnails", wtA)
+	l.commitIn(wtA, "a1.txt")
+	l.runIn(wtA, "checkout", "-b", "fix/sent-thumbnail-review")
+	aHead := l.commitIn(wtA, "a2.txt")
+
+	// Thread B: recorded branch glitched-nova/PR-42; worktree moved to another
+	// branch with an extra commit, and the PR was pushed under a third name.
+	wtB := filepath.Join(root, "wt-b")
+	l.run("worktree", "add", "-b", "glitched-nova/PR-42", wtB, "main")
+	l.commitIn(wtB, "b1.txt")
+	l.runIn(wtB, "checkout", "-b", "local/busy-delivery")
+	bHead := l.commitIn(wtB, "b2.txt")
+
+	// Thread C: detached worktree HEAD.
+	wtC := filepath.Join(root, "wt-c")
+	l.run("worktree", "add", "-b", "glitched-nova/c", wtC, "main")
+	l.runIn(wtC, "checkout", "--detach")
+	cHead := l.commitIn(wtC, "c1.txt")
+
+	pulls := []protocol.PullRequest{
+		{ID: "a", HeadBranch: "fix/sent-thumbnail-review", BaseBranch: "main", HeadSHA: aHead},
+		{ID: "b", HeadBranch: "fix/review-comment-busy-delivery", BaseBranch: "main", HeadSHA: bHead},
+		{ID: "c", HeadBranch: "fix/detached-push", BaseBranch: "main", HeadSHA: cHead},
+	}
+	l.r.LinkPullsToThreads(context.Background(), l.dir, "main", pulls, []PullLinkCandidate{
+		{ThreadID: "thr_a", Branch: "feat/sent-thumbnails", WorktreePath: wtA},
+		{ThreadID: "thr_b", Branch: "glitched-nova/PR-42", WorktreePath: wtB},
+		{ThreadID: "thr_c", Branch: "glitched-nova/c", WorktreePath: wtC},
+	})
+	for i, want := range []string{"thr_a", "thr_b", "thr_c"} {
+		if pulls[i].LinkedThreadID != want {
+			t.Errorf("pull %s: got %q, want %q", pulls[i].ID, pulls[i].LinkedThreadID, want)
+		}
 	}
 }
