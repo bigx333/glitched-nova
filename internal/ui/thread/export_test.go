@@ -8,3 +8,10 @@ func SetSentThumbRetryAfter(d time.Duration) (restore func()) {
 	sentThumbRetryAfter = d
 	return func() { sentThumbRetryAfter = prev }
 }
+
+// SetNowForTest pins the clock the limits chip and banner read.
+func SetNowForTest(now time.Time) (restore func()) {
+	prev := nowFn
+	nowFn = func() time.Time { return now }
+	return func() { nowFn = prev }
+}

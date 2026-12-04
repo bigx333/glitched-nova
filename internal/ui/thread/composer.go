@@ -106,6 +106,7 @@ type composerState struct {
 	NewEnvVal         string
 	NewEnvSecret      bool
 	ShowContextPop    bool
+	ShowLimitsPop     bool
 	ShowBranchMenu    bool
 	ShowModelPop      bool
 	ActiveModelFamily string
@@ -134,6 +135,7 @@ type composerState struct {
 	InputHandle   ui.Handle
 	AttachHandle  ui.Handle
 	ContextHandle ui.Handle
+	LimitsHandle  ui.Handle
 }
 
 type composerStateKey struct{}
@@ -1127,6 +1129,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 							cs.ShowAttachBar = false
 							cs.ShowEnvPanel = false
 							cs.ShowContextPop = false
+							cs.ShowLimitsPop = false
 							cs.ShowModelPop = false
 							cs.ShowAccessPop = false
 							return true
@@ -1189,6 +1192,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 						// Right controls: ContextMeter (thread only) + Paperclip attach + Queue pill + Circular 30x30 Send/Stop
 						ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
 							if !opts.IsHome && opts.ThreadID != "" {
+								renderRateLimitsChip(c, st, cs, opts.ThreadID)
 								renderContextMeter(c, st, cs, opts.ThreadID, opts.OnCompact)
 							}
 
@@ -1343,7 +1347,7 @@ func composerPopupOpen(cs *composerState) bool {
 	if cs == nil {
 		return false
 	}
-	return cs.ShowAttachBar || cs.ShowEnvPanel || cs.ShowContextPop || cs.ShowModelPop || cs.ShowAccessPop
+	return cs.ShowAttachBar || cs.ShowEnvPanel || cs.ShowContextPop || cs.ShowLimitsPop || cs.ShowModelPop || cs.ShowAccessPop
 }
 
 func promptSuggestionHydrationKey(st *state.AppState, th *protocol.Thread, threadID string) string {
@@ -1621,6 +1625,8 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 					FontSize(11).
 					TextColor(p.TextMuted)
 			}
+
+			renderThreadUsageSection(c, st, threadID)
 
 			theme.Divider(c)
 			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {

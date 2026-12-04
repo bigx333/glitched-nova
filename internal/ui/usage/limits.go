@@ -1,0 +1,126 @@
+// Package usage renders subscription usage (rate-limit windows) shared by
+// the composer limits popover and Settings → Usage & cost.
+package usage
+
+import (
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+// ProviderName is the display name of a provider driver.
+func ProviderName(id string) string {
+	switch id {
+	case "claude":
+		return "Claude Code"
+	case "codex":
+		return "Codex"
+	case "":
+		return "Provider"
+	}
+	return strings.ToUpper(id[:1]) + id[1:]
+}
+
+// SupportsLimits reports whether the provider reports subscription limits.
+func SupportsLimits(providerID string) bool {
+	return providerID == "claude" || providerID == "codex"
+}
+
+// LevelColor maps a state.RateLimitLevel to a colour.
+func LevelColor(p theme.Palette, level int, normal ui.Color) ui.Color {
+	switch level {
+	case 2:
+		return p.Red
+	case 1:
+		return p.Amber
+	}
+	return normal
+}
+
+// StatusLine describes how current rl is: "Updated 2 min ago", "Last seen
+// 3 hr ago", "No usage seen yet", or the unavailable reason.
+func StatusLine(rl protocol.ProviderRateLimits, ok bool, now time.Time) string {
+	switch {
+	case !ok || rl.UpdatedAt == nil:
+		if ok && rl.Unavailable != "" {
+			return "Unavailable: " + rl.Unavailable
+		}
+		return "No usage seen yet. It appears after the next turn."
+	case rl.Stale:
+		return "Last seen " + state.FormatLastSeen(rl.UpdatedAt, now) + " — waiting for a turn or refresh"
+	case rl.Unavailable != "":
+		return "Refresh failed (" + rl.Unavailable + "). Last seen " + state.FormatLastSeen(rl.UpdatedAt, now)
+	}
+	return "Updated " + state.FormatLastSeen(rl.UpdatedAt, now)
+}
+
+// WindowRows renders each window as a label, a usage bar and its reset time.
+// Unknown or stale percentages render as "—" with an empty bar, never 0%.
+func WindowRows(c *ui.Context, key string, p theme.Palette, rl protocol.ProviderRateLimits, now time.Time) {
+	for _, w := range rl.Windows {
+		pct, known := state.RateLimitWindowPercent(rl, w, now)
+		level := 0
+		if known {
+			level = state.RateLimitLevel(pct)
+		}
+		fg := LevelColor(p, level, p.Accent)
+		valueText := "—"
+		if known {
+			valueText = state.FormatRateLimitPercent(pct)
+		}
+		rejected := !rl.Stale && w.Rejected() && (w.ResetsAt == nil || w.ResetsAt.After(now))
+		if rejected {
+			valueText = "Limit reached"
+			fg = p.Red
+		}
+		ui.Column(c.Key(key + "-w-" + w.ID)).FillWidth().Gap(4).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				ui.Text(c, w.Label).FontSize(11.5).TextColor(p.TextSecondary).SingleLine()
+				valCol := p.TextMuted
+				if known || rejected {
+					valCol = LevelColor(p, level, p.Text)
+					if rejected {
+						valCol = p.Red
+					}
+				}
+				ui.Text(c, valueText).FontSize(11.5).FontWeight(550).TextColor(valCol).FontFeatures("tnum").SingleLine()
+			})
+			bar := float32(0)
+			if known {
+				bar = float32(pct)
+				if bar > 0 && bar < 2 {
+					bar = 2
+				}
+			}
+			if rejected {
+				bar = 100
+			}
+			ui.Row(c).FillWidth().Height(6).Radius(3).Background(p.Text.Alpha(0.08)).Clip().Children(func() {
+				if bar > 0 {
+					ui.Box(c).WidthPercent(bar).FillHeight().Background(fg)
+				}
+			})
+			if reset := state.FormatResetsIn(w.ResetsAt, now); reset != "" {
+				ui.Text(c, reset+resetClock(w.ResetsAt, now)).FontSize(10.5).TextColor(p.TextMuted).SingleLine()
+			}
+		})
+	}
+}
+
+// resetClock appends the local reset time (" · 3:40 PM", or " · Mon 9:00 AM"
+// beyond a day) to a "Resets in" line.
+func resetClock(at *time.Time, now time.Time) string {
+	if at == nil || !at.After(now) {
+		return ""
+	}
+	local := at.Local()
+	if at.Sub(now) < 24*time.Hour {
+		return " · " + local.Format("3:04 PM")
+	}
+	return " · " + local.Format("Mon 3:04 PM")
+}
