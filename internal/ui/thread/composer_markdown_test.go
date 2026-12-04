@@ -84,6 +84,8 @@ func TestComposerMarkdownRanges(t *testing.T) {
 		{"unclosed code", "`open", ".....", "....."},
 		{"unclosed italic stays on its line", "*a\nb*", ".....", "....."},
 		{"escaped star", `\*a*`, "....", "...."},
+		{"escaped backtick leaves a shorter run", "\\```a``", "..mmcmm", "......."},
+		{"escaped backtick without closer", "\\``a``", "......", "......"},
 		{"link", "[t](u)", "mlmmum", "......"},
 		{"image", "![a](s)", "mmlmmum", "......."},
 		{"link color wins over italic", "[*a*](u)", "mmlmmmum", "........"},
@@ -224,6 +226,23 @@ func TestComposerMarkdownRangesPathologicalLines(t *testing.T) {
 				t.Logf("%d-byte line: %v", len(line), d)
 			}
 		})
+	}
+}
+
+// An escape that consumes a backtick lands mid-run; that used to jump back
+// to index 0 and loop forever.
+func TestComposerMarkdownRangesEscapedBacktickTerminates(t *testing.T) {
+	for _, text := range []string{"\\``", "\\```", "abc\n\\`` x", "a \\``` b ``", "\\\\``a``", strings.Repeat("\\``", 5000)} {
+		done := make(chan struct{})
+		go func() {
+			composerMarkdownRanges(text, testMDPal)
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("composerMarkdownRanges(%q) did not return", text)
+		}
 	}
 }
 

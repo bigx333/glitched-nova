@@ -80,6 +80,9 @@ func composerMarkdownRanges(text string, pal composerMarkdownPalette) []ui.TextR
 	}
 	s := &mdScanner{rs: []rune(text), pal: pal}
 	s.match = make([]int, len(s.rs))
+	for i := range s.match {
+		s.match[i] = -1
+	}
 	var fenceCh rune
 	var fenceLen int
 	for start := 0; start < len(s.rs); {
@@ -282,7 +285,7 @@ func (s *mdScanner) inline(start, end int) {
 				j++
 			}
 			n := j - i
-			if c := s.match[i]; c >= 0 && c+n <= end {
+			if c := s.match[i]; c > i && c+n <= end {
 				s.marker(i, j)
 				s.add(mdLayerTop, j, c, s.pal.Code, 0)
 				s.marker(c, c+n)
@@ -414,7 +417,7 @@ func (s *mdScanner) emphasis(stack []delim, bottoms *openersBottom, d delim) []d
 
 // matchBrackets fills s.match for the [ and ( of rs[start:end], skipping
 // backslash-escaped characters, and for each backtick run with the next run
-// of the same length, which closes it as a code span.
+// of the same length, which closes it as a code span. Entries default to -1.
 func (s *mdScanner) matchBrackets(start, end int) {
 	next := map[int]int{} // run length -> start of the nearest run to the right
 	for j := end - 1; j >= start; {
@@ -429,8 +432,13 @@ func (s *mdScanner) matchBrackets(start, end int) {
 		n := j - i + 1
 		if c, ok := next[n]; ok {
 			s.match[i] = c
-		} else {
-			s.match[i] = -1
+		}
+		// After a backslash, inline may escape the first backtick and open
+		// a code span with the rest of the run.
+		if n > 1 && i > start && s.rs[i-1] == '\\' {
+			if c, ok := next[n-1]; ok {
+				s.match[i+1] = c
+			}
 		}
 		next[n] = i
 		j = i - 1
