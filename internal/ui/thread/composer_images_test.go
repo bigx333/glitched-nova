@@ -286,3 +286,34 @@ func TestComposerMixedFileAndTextPasteKeepsText(t *testing.T) {
 		t.Fatalf("mixed paste must keep its text, draft=%q", info.Value)
 	}
 }
+
+// A Finder copy of an image plus another file attaches both, as dropping the
+// same files does.
+func TestComposerFinderPasteImageAndOtherFileAttachesBoth(t *testing.T) {
+	_, ub, tt, dir := imageComposerFixture(t, true)
+	shot, _ := writeTestPNG(t, dir, "a.png")
+	spec := filepath.Join(dir, "spec.pdf")
+	if err := os.WriteFile(spec, []byte("%PDF-1.4"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	clip, err := transfer.FileData(shot, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
+		t.Fatalf("focus composer: %v", err)
+	}
+	tt.SetClipboardData(clip)
+	tt.Key(ui.Cmd, ui.KeyV)
+
+	var got []string
+	for _, up := range ub.uploads {
+		got = append(got, up.Filename)
+	}
+	if want := []string{"a.png", "spec.pdf"}; !slices.Equal(got, want) {
+		t.Fatalf("expected both copied files attached, got %v", got)
+	}
+	if !tt.HasText("spec.pdf") {
+		t.Fatalf("expected file chip for spec.pdf; texts=%q", tt.Texts())
+	}
+}

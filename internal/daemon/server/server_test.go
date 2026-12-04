@@ -759,6 +759,38 @@ func TestServer_FeaturesDomainsAttachmentsMCPAndCDC(t *testing.T) {
 	if !bytes.Equal(downloaded, attBytes) || !strings.HasPrefix(ct, "image/png") {
 		t.Fatalf("DownloadAttachment mismatch: ct=%q bytes=%q", ct, string(downloaded))
 	}
+	// A missing blob is a 404; a blob that can't be read is a 500.
+	if uploaded.LocalPath == "" {
+		t.Fatalf("uploaded attachment has no blob path: %+v", uploaded)
+	}
+	downloadStatus := func() int {
+		t.Helper()
+		rc, _, err := cli.DownloadAttachment(ctx, uploaded.ID)
+		if err == nil {
+			_ = rc.Close()
+			return http.StatusOK
+		}
+		var httpErr *client.HubHTTPError
+		if !errors.As(err, &httpErr) {
+			t.Fatalf("DownloadAttachment error is not an HTTP error: %v", err)
+		}
+		return httpErr.StatusCode
+	}
+	if err := os.Remove(uploaded.LocalPath); err != nil {
+		t.Fatal(err)
+	}
+	if got := downloadStatus(); got != http.StatusNotFound {
+		t.Fatalf("missing blob: HTTP %d, want 404", got)
+	}
+	if err := os.Mkdir(uploaded.LocalPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := downloadStatus(); got != http.StatusInternalServerError {
+		t.Fatalf("unreadable blob: HTTP %d, want 500", got)
+	}
+	if err := os.Remove(uploaded.LocalPath); err != nil {
+		t.Fatal(err)
+	}
 
 	// 9. Workspace FS + Search + SubscribeFS watch roundtrip.
 	wsDir := t.TempDir()

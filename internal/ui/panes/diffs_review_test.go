@@ -41,6 +41,9 @@ func (b *diffReviewMockBackend) SendMessage(_ context.Context, params protocol.M
 	b.mu.Lock()
 	b.sentMessages = append(b.sentMessages, params)
 	b.mu.Unlock()
+	if params.Delivery == "queue" {
+		return protocol.MessageSendResult{Queued: &protocol.QueuedMessage{ThreadID: params.ThreadID, Text: params.Text}}, nil
+	}
 	return protocol.MessageSendResult{
 		Message: &protocol.Message{
 			ID:       "msg-1",
@@ -441,6 +444,55 @@ func TestDiffImmediateSendReviewCommentStillWorks(t *testing.T) {
 	}
 	if !tt.HasText("Please add a doc comment here.") {
 		t.Fatalf("expected posted annotation rendered; texts=%q", tt.Texts())
+	}
+}
+
+// Review comments follow the "Messages sent while the agent is working"
+// setting: "auto" by default, "queue" when the user chose Queue.
+func TestReviewCommentDeliveryFollowsBusySetting(t *testing.T) {
+	for _, tc := range []struct {
+		pref, want, toast string
+	}{{"", "auto", "Review comment sent"}, {"queue", "queue", "Review comment queued"}} {
+		bk := &diffReviewMockBackend{}
+		st := state.NewAppState(bk)
+		st.Preferences.BusyDelivery = tc.pref
+		tid := "thread-delivery"
+		mgr := panes.NewManager()
+
+		diffTab := state.PaneTab{ID: "tab-diffs", Kind: state.PaneDiffs, Title: "Diffs", Closable: true}
+		if err := mgr.SetDiffPatch(tid, diffTab.ID, sampleTwoFilePatch()); err != nil {
+			t.Fatalf("SetDiffPatch failed: %v", err)
+		}
+		tt := ui.NewTester(func(c *ui.Context) {
+			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+			mgr.RenderPane(c, st, tid, diffTab, "side", true)
+		}, 1200, 760)
+
+		if err := tt.Click("Comment"); err != nil {
+			t.Fatalf("click Comment failed: %v", err)
+		}
+		if err := tt.Click("Review comment"); err != nil {
+			t.Fatalf("click review input failed: %v", err)
+		}
+		tt.Type("Rename this.")
+		if err := tt.Click("Send"); err != nil {
+			t.Fatalf("click Send failed: %v", err)
+		}
+		waitUntil(t, tt, "review comment SendMessage", func() bool {
+			return len(bk.snapshotSent()) == 1
+		})
+		if got := bk.snapshotSent()[0].Delivery; got != tc.want {
+			t.Fatalf("BusyDelivery=%q: review comment delivery = %q, want %q", tc.pref, got, tc.want)
+		}
+		waitUntil(t, tt, "review comment toast", func() bool {
+			for _, toast := range st.Toasts {
+				if toast.Kind == state.ToastSuccess && toast.Title == tc.toast {
+					return true
+				}
+			}
+			return false
+		})
+		mgr.Close()
 	}
 }
 

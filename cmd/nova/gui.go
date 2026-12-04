@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +25,7 @@ import (
 	"glitched-nova/internal/browse/sysweb"
 	"glitched-nova/internal/browsermcp"
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/exteditor"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/pages"
 	"glitched-nova/internal/ui/panes"
@@ -380,50 +380,45 @@ func isNewCaptainURL(rawURL string) bool {
 	return trimmed == "" || strings.EqualFold(trimmed, "new")
 }
 
-func openInExternalEditor(editorPref, targetPath string) {
+// editorEnv detects installed editors; tests replace it.
+var editorEnv = exteditor.SystemEnv
+
+// runEditorCommand runs an editor launch command to completion; tests replace it.
+var runEditorCommand = func(prog string, args []string) error {
+	out, err := exec.Command(prog, args...).CombinedOutput()
+	if err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return fmt.Errorf("%w: %s", err, msg)
+		}
+	}
+	return err
+}
+
+// openInExternalEditor opens targetPath in the resolved external editor and
+// reports a missing editor or a failed launch with a toast. It never falls
+// back to a plain "open", which would show folders in Finder.
+func openInExternalEditor(st *state.AppState, editorPref, targetPath string) {
 	targetPath = strings.TrimSpace(targetPath)
 	if targetPath == "" {
 		return
 	}
-	editorPref = strings.TrimSpace(editorPref)
-	go func() {
-		var cmd *exec.Cmd
-		switch strings.ToLower(editorPref) {
-		case "":
-			if runtime.GOOS == "darwin" {
-				cmd = exec.Command("open", targetPath)
-			} else {
-				cmd = exec.Command("xdg-open", targetPath)
-			}
-		case "vscode", "code", "visual studio code":
-			if _, err := exec.LookPath("code"); err == nil {
-				cmd = exec.Command("code", targetPath)
-			} else if runtime.GOOS == "darwin" {
-				cmd = exec.Command("open", "-a", "Visual Studio Code", targetPath)
-			}
-		case "cursor":
-			if _, err := exec.LookPath("cursor"); err == nil {
-				cmd = exec.Command("cursor", targetPath)
-			} else if runtime.GOOS == "darwin" {
-				cmd = exec.Command("open", "-a", "Cursor", targetPath)
-			}
-		case "zed":
-			if _, err := exec.LookPath("zed"); err == nil {
-				cmd = exec.Command("zed", targetPath)
-			} else if runtime.GOOS == "darwin" {
-				cmd = exec.Command("open", "-a", "Zed", targetPath)
-			}
-		default:
-			if _, err := exec.LookPath(editorPref); err == nil {
-				cmd = exec.Command(editorPref, targetPath)
-			} else if runtime.GOOS == "darwin" {
-				cmd = exec.Command("open", "-a", editorPref, targetPath)
-			}
-		}
-		if cmd != nil {
-			_ = cmd.Start()
-		}
-	}()
+	r, err := editorEnv().Resolve(editorPref)
+	if err != nil {
+		st.PushToast(state.ToastError, "No external editor found.", "Choose one in Settings > General")
+		return
+	}
+	prog, args := r.Command(targetPath)
+	go launchEditor(st, r.Editor.Name, prog, args)
+}
+
+// launchEditor waits for the launch command's exit status, so a failed
+// "open -a" is reported on the UI thread instead of being dropped.
+func launchEditor(st *state.AppState, name, prog string, args []string) {
+	if err := runEditorCommand(prog, args); err != nil {
+		st.Dispatch(func() {
+			st.PushToast(state.ToastError, "Couldn't open "+name, err.Error())
+		})
+	}
 }
 
 // runGUI boots the native macOS MyGo v0.10.0 desktop application.
@@ -564,28 +559,6 @@ func runGUI(args []string) error {
 		termHosts := newTerminalHostTracker()
 		paneMgr := panes.NewManager()
 		paneMgr.TerminalOpener = newTerminalOpenerWithTracker(backend, termHosts)
-		paneMgr.OnSendReviewComment = func(threadID, comment string) {
-			comment = strings.TrimSpace(comment)
-			if comment == "" {
-				return
-			}
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				defer cancel()
-				_, err := backend.SendMessage(ctx, protocol.MessageSendParams{
-					ThreadID: threadID,
-					Text:     comment,
-					Delivery: "auto",
-				})
-				st.Dispatch(func() {
-					if err != nil {
-						st.PushToast(state.ToastError, "Comment failed", err.Error())
-					} else {
-						st.PushToast(state.ToastSuccess, "Review comment sent", "Posted to thread.")
-					}
-				})
-			}()
-		}
 		paneMgr.OnOpenExternalEditor = func(path string) {
 			targetHostID := activeThreadHostID(st)
 			if !st.IsLocalMacHost(targetHostID) {
@@ -599,7 +572,7 @@ func runGUI(args []string) error {
 				st.PushToast(state.ToastInfo, "Remote path copied", fmt.Sprintf("Remote path on %s: %s", hostLabel, path))
 				return
 			}
-			openInExternalEditor(st.Preferences.ExternalEditor, path)
+			openInExternalEditor(st, st.Preferences.ExternalEditor, path)
 		}
 
 		pg := pages.NewPages()
