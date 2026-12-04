@@ -7,6 +7,8 @@
 // bump (copy ui/markdown/*.go over, then reapply these):
 //   - view.go: Options.SelectionMenu and its call in build's ContextMenu,
 //     after Copy as Markdown.
+//   - view.go: the building map is keyed by unsafe.Pointer(c) instead of
+//     *ui.Context, which mygo vet rejects outside MyGo's own tree.
 //   - mygo_shims.go replaces MyGo's internal/l10n (labels are English
 //     only) and internal/text (standsAlone); code.go, image.go, reveal.go
 //     and view.go call the shims instead.

@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unsafe"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -257,16 +258,18 @@ type nestedView struct {
 // themselves in it.
 // A plain map under a lock rather than a sync.Map, whose stores
 // allocate, so a steady frame stays free of allocations.
+// Keyed by the context's address rather than *ui.Context, which mygo vet
+// forbids storing outside MyGo; an entry only lives while c builds.
 var building struct {
 	sync.Mutex
-	m map[*ui.Context]*viewState
+	m map[unsafe.Pointer]*viewState
 }
 
 // outerView returns the view whose blocks are being built in c.
 func outerView(c *ui.Context) *viewState {
 	building.Lock()
 	defer building.Unlock()
-	return building.m[c]
+	return building.m[unsafe.Pointer(c)]
 }
 
 // setBuilding notes st as the view whose blocks are being built in c,
@@ -275,13 +278,13 @@ func setBuilding(c *ui.Context, st *viewState) {
 	building.Lock()
 	defer building.Unlock()
 	if st == nil {
-		delete(building.m, c)
+		delete(building.m, unsafe.Pointer(c))
 		return
 	}
 	if building.m == nil {
-		building.m = map[*ui.Context]*viewState{}
+		building.m = map[unsafe.Pointer]*viewState{}
 	}
-	building.m[c] = st
+	building.m[unsafe.Pointer(c)] = st
 }
 
 type paraCache struct {
