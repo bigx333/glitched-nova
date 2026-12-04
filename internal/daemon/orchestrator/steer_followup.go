@@ -346,9 +346,9 @@ func (e *Engine) splitAssistantMessageAtSteer(ctx context.Context, as *activeSes
 }
 
 // openFollowUpTurn reopens the run a steer was sent into when the provider
-// answers it as a follow-up turn after that run settled. The output streams
-// into a new assistant message, and the follow-up's own turn end settles the
-// run again.
+// answers it as a follow-up turn after that run settled, or opens a new run
+// for a turn the provider started on its own. The output streams into a new
+// assistant message, and the turn's own end settles the run.
 func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	now := e.nowFn()
 	as.mu.Lock()
@@ -363,10 +363,18 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 		fu = &followUpTurn{runID: as.lastSettledRunID}
 		as.followUp = fu
 	}
+	if fu == nil && as.providerTurnStarted {
+		// The provider started a turn of its own (Claude waking on a
+		// background task notification). Without a run its output would never
+		// be persisted or settled, so it streams into a new run.
+		fu = &followUpTurn{}
+		as.followUp = fu
+	}
 	if fu == nil || fu.opening {
 		as.mu.Unlock()
 		return
 	}
+	as.providerTurnStarted = false
 	as.inferredSteerRunID = ""
 	as.inferredSteerIDs = nil
 	// Keep the follow-up armed while the message is written, so the thread

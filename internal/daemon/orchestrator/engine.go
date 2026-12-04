@@ -266,6 +266,11 @@ type activeSession struct {
 	inferredSteerRunID string
 	inferredSteerIDs   []string
 	lastSettledAt      time.Time
+	// providerTurnStarted is set when the provider starts a session turn while
+	// no run is active (Claude's system init after waking on a background task
+	// notification). Its output opens a run of its own; other run-less output,
+	// such as a background subagent's, does not.
+	providerTurnStarted bool
 
 	// ledgerNotifications marks Captain notification steers while they are
 	// in the steer ledger (across turns), so a re-dispatch keeps them internal.
@@ -2294,6 +2299,7 @@ func (e *Engine) dispatchTurnToSession(
 	as.activeMessageID = assistantMsgID
 	as.activeTurnID = turnID
 	as.turnOrdinal = p.RunOrdinal
+	as.providerTurnStarted = false
 	as.assistantText.Reset()
 	as.assistantReason.Reset()
 	as.textRedactHeld = ""
@@ -2970,6 +2976,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.mu.Lock()
 		as.providerSessionID = ev.SessionStarted.ProviderSessionID
 		runID := as.activeRunID
+		as.providerTurnStarted = runID == "" && !as.closed
 		as.mu.Unlock()
 		if runID != "" {
 			_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusRunning, ev.SessionStarted.ProviderSessionID, "", nil, nil)
@@ -3457,6 +3464,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	}
 
 	as.mu.Lock()
+	as.providerTurnStarted = false
 	runID := as.activeRunID
 	if runID == "" {
 		// A follow-up turn that ended without output finishes the run still
