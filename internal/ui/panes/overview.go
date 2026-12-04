@@ -25,6 +25,9 @@ type overviewPaneState struct {
 	loadedChildren bool
 	loading        bool
 	pullsRequested bool
+	// pullsFailures and pullsRetryAt back off PR fetch retries after errors.
+	pullsFailures int
+	pullsRetryAt  time.Time
 	// showClosedPRs expands merged/closed rows in the Linked pull requests card.
 	showClosedPRs  bool
 	remoteChildren []protocol.Thread
@@ -100,16 +103,23 @@ func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID str
 	}
 
 	// Load the project's PRs once for local threads; the hub links each to its owning thread.
-	if !os.pullsRequested && th != nil && th.ProjectID != "" && st.Backend != nil && !st.IsRemoteHost(resolveThreadHostID(st, threadID)) {
+	// A failed fetch is retried on a later render, with backoff.
+	if !os.pullsRequested && th != nil && th.ProjectID != "" && st.Backend != nil && !st.IsRemoteHost(resolveThreadHostID(st, threadID)) && !time.Now().Before(os.pullsRetryAt) {
 		os.pullsRequested = true
 		backend := st.Backend
 		params := protocol.PRListParams{ProjectID: th.ProjectID}
 		go func() {
 			res, err := backend.ListPulls(context.Background(), params)
-			if err != nil {
-				return
-			}
-			m.postUI(st, func() { st.MergePulls(res.Pulls) })
+			m.postUI(st, func() {
+				if err != nil {
+					os.pullsFailures++
+					os.pullsRetryAt = time.Now().Add(pullsRetryDelay(os.pullsFailures))
+					os.pullsRequested = false
+					return
+				}
+				os.pullsFailures = 0
+				st.MergePulls(res.Pulls)
+			})
 		}()
 	}
 
@@ -951,6 +961,15 @@ func pullStateBg(p theme.Palette, s protocol.PullState) ui.Color {
 	default:
 		return tk.Secondary
 	}
+}
+
+// pullsRetryDelay is 5s doubling per consecutive failure, capped at 2m.
+func pullsRetryDelay(failures int) time.Duration {
+	d := 5 * time.Second
+	for i := 1; i < failures && d < 2*time.Minute; i++ {
+		d *= 2
+	}
+	return min(d, 2*time.Minute)
 }
 
 func isPullOpen(s protocol.PullState) bool {

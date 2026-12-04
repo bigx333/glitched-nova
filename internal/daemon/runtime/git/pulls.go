@@ -205,6 +205,9 @@ type ghPR struct {
 	UpdatedAt         time.Time         `json:"updatedAt"`
 }
 
+// prListLimit caps `gh pr list`; high enough for every open PR plus recent history.
+const prListLimit = 200
+
 const ghPRFields = "number,title,body,state,isDraft,url,author,headRefName,baseRefName,headRefOid,mergeable,reviewDecision,labels,reviewRequests,additions,deletions,changedFiles,statusCheckRollup,reviews,createdAt,updatedAt"
 
 func (c *PullsClient) resolveRepoFullName(ctx context.Context, repoPath string) string {
@@ -331,7 +334,9 @@ func convertGHCheck(ch ghCheckRollup) protocol.PullCheck {
 
 // List returns pull requests for the repository via `gh pr list`.
 func (c *PullsClient) List(ctx context.Context, params protocol.PRListParams) ([]protocol.PullRequest, error) {
-	args := []string{"pr", "list", "--json", ghPRFields}
+	// gh defaults to 30 PRs, which hides older open PRs once --state all
+	// fills up with merged ones.
+	args := []string{"pr", "list", "--json", ghPRFields, "--limit", strconv.Itoa(prListLimit)}
 	switch params.State {
 	case protocol.PullStateOpen:
 		args = append(args, "--state", "open")

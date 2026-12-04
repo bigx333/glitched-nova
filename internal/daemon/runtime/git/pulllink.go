@@ -25,9 +25,13 @@ const maxLinkCommits = 200
 // worktree has checked out now (crews often switch or create branches in
 // place). A pull matches when its head branch is one of those branch names,
 // or when its head commit is among the commits those revisions have on top of
-// the long-lived branches: defaultBranch and any PR base that is not itself
-// some PR's head. Stacked PR bases are therefore not subtracted, and the
-// closest thread (fewest commits from its tip) wins; ties stay unlinked.
+// the long-lived branches: defaultBranch, any PR base that is not itself some
+// PR's head, and any base a merged PR landed in (an integration branch such
+// as develop). Open stacked PR bases are therefore not subtracted, and the
+// closest thread (fewest commits from its tip) wins; ties stay unlinked. A SHA
+// match is dropped when the PR's head is already in its own base branch (a PR
+// merged into an integration branch that is itself some PR's head, such as
+// develop in a develop->main release PR).
 func (r *Runner) LinkPullsToThreads(ctx context.Context, repoPath, defaultBranch string, pulls []protocol.PullRequest, cands []PullLinkCandidate) {
 	if len(cands) == 0 || !slices.ContainsFunc(pulls, func(pr protocol.PullRequest) bool { return pr.LinkedThreadID == "" }) {
 		return
@@ -49,7 +53,7 @@ func (r *Runner) LinkPullsToThreads(ctx context.Context, repoPath, defaultBranch
 		longLived[defaultBranch] = true
 	}
 	for _, pr := range pulls {
-		if pr.LinkedThreadID == "" && pr.BaseBranch != "" && !heads[pr.BaseBranch] {
+		if (pr.LinkedThreadID == "" || pr.State == protocol.PullStateMerged) && pr.BaseBranch != "" && (!heads[pr.BaseBranch] || pr.State == protocol.PullStateMerged) {
 			longLived[pr.BaseBranch] = true
 		}
 	}
@@ -212,10 +216,30 @@ func (r *Runner) LinkPullsToThreads(ctx context.Context, repoPath, defaultBranch
 		}
 	}
 	for _, i := range pending {
-		if h := best[pulls[i].HeadSHA]; h != nil && !h.ambiguous {
-			pulls[i].LinkedThreadID = h.threadID
+		pr := &pulls[i]
+		if h := best[pr.HeadSHA]; h != nil && !h.ambiguous && !r.inBranch(ctx, repoPath, pr.HeadSHA, pr.BaseBranch, refs) {
+			pr.LinkedThreadID = h.threadID
 		}
 	}
+}
+
+// inBranch reports whether sha is reachable from any local or remote-tracking
+// ref named branch.
+func (r *Runner) inBranch(ctx context.Context, repoPath, sha, branch string, refs map[string]bool) bool {
+	if branch == "" {
+		return false
+	}
+	names := map[string]bool{branch: true}
+	for ref := range refs {
+		if !isBranchRef(ref, names) {
+			continue
+		}
+		out, _, err := r.Run(ctx, repoPath, PriorityBackground, nil, "merge-base", sha, ref)
+		if err == nil && strings.TrimSpace(string(out)) == sha {
+			return true
+		}
+	}
+	return false
 }
 
 type worktreeHead struct {
