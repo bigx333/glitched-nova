@@ -143,6 +143,9 @@ type Engine struct {
 	enqueueMessage       func(context.Context, protocol.QueuedMessage) (protocol.QueuedMessage, error)
 	enqueueMessageForRun func(context.Context, protocol.QueuedMessage, string) (protocol.QueuedMessage, error)
 	steerEnqueueBackoff  time.Duration
+	// interruptSteerSend delivers a taken-back steer for InterruptSteer;
+	// tests swap it to inject failures. Nil means sendWithoutUserMessage.
+	interruptSteerSend func(ctx context.Context, threadID, text string, attachmentIDs []string) (protocol.MessageSendResult, error)
 
 	threadLocks *KeyedLock
 
@@ -192,6 +195,11 @@ type Engine struct {
 	promptSugOrder           *list.List
 	promptSugByThread        map[string]*list.Element
 	promptSugFallbacks       map[string]*promptSugFallback
+
+	// steerMsgs maps a user steer still waiting for the provider to its user
+	// message; see steer_pending.go.
+	steerMsgMu sync.Mutex
+	steerMsgs  map[string]steerMessage
 }
 
 // activeSession tracks a live provider subprocess session attached to one thread.
@@ -1012,7 +1020,15 @@ func (e *Engine) steerLocked(ctx context.Context, commandID string, thread proto
 	}
 	hintPayload, _ := json.Marshal(hint)
 
-	_, err := e.commitAndPublish(ctx, store.CommitRequest{
+	// Track before commit: the commit schedules the steer, which the provider
+	// may confirm before commitAndPublish returns.
+	e.trackSteerMessage(steerID, steerMessage{
+		threadID:      thread.ID,
+		messageID:     userMsg.ID,
+		text:          p.Text,
+		attachmentIDs: attIDs,
+	})
+	commit, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:   commandID,
 		CommandType: "message.steer",
 		ThreadID:    thread.ID,
@@ -1058,6 +1074,10 @@ func (e *Engine) steerLocked(ctx context.Context, commandID string, thread proto
 		}
 		e.hub.PublishHint(hint)
 	})
+	if err != nil || commit.Duplicate {
+		// A duplicate commandID schedules no steer, so nothing would clear it.
+		e.untrackSteerMessage(steerID)
+	}
 	if err != nil {
 		return protocol.MessageSendResult{}, err
 	}
@@ -2823,6 +2843,7 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 			// notification never shows up in the user's queue.
 			groups := map[bool][]provider.RoutedSteer{}
 			for _, st := range unacked {
+				e.clearSteerMessage(ctx, st.ID)
 				notification := as.takeLedgerNotification(st.ID)
 				groups[notification] = append(groups[notification], st)
 			}
@@ -3318,6 +3339,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			e.noteSteerConfirmed(as, ev.Steered.SteerID)
 			e.consumeFollowUpSteer(as, ev.Steered.SteerID)
 			e.splitAssistantMessageAtSteer(ctx, as, ev.Steered.SteerID, redactVals)
+			e.clearSteerMessage(ctx, ev.Steered.SteerID)
 		}
 
 	case provider.EventSteerDropped:
@@ -3335,6 +3357,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		// queue drain cannot send the steer right away.
 		mode := steerQueueMode(as.takeLedgerNotification(st.ID))
 		e.disarmSteer(as, st.ID)
+		e.clearSteerMessage(ctx, st.ID)
 		if err := e.enqueueSteerRedispatch(ctx, as.threadID, st.ID, st.Text, attIDs, mode); err != nil && as.ctrl != nil {
 			// Keep it in the ledger: the session-end drain re-dispatches it.
 			as.ctrl.RecordSteer(st.ID, st.Text, st.Attachments)
@@ -3439,10 +3462,20 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		// A follow-up turn that ended without output finishes the run still
 		// waiting for one.
 		fu := takeFollowUpLocked(as)
-		as.mu.Unlock()
-		if fu != nil && fu.finish != nil {
-			fu.finish(drain)
+		if fu == nil || fu.finish == nil {
+			as.mu.Unlock()
+			return
 		}
+		// Settling until the run's end is published, so an interrupt waiting
+		// on this turn doesn't start the next one before it.
+		as.settling = true
+		as.mu.Unlock()
+		// An interrupted follow-up turn was stopped for input that starts a
+		// turn of its own: draining the queue would steer into that turn.
+		fu.finish(drain && outcome != "interrupted")
+		as.mu.Lock()
+		as.settling = false
+		as.mu.Unlock()
 		return
 	}
 	msgID := as.activeMessageID
@@ -3892,6 +3925,9 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 }
 
 func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayload) error {
+	// Past here a pending steer is in the session's ledger; otherwise it was
+	// re-sent or queued.
+	defer e.clearSteerMessageUnlessLedgered(ctx, p.ThreadID, p.SteerID)
 	e.sessionsMu.Lock()
 	as := e.sessions[p.ThreadID]
 	e.sessionsMu.Unlock()
@@ -4153,10 +4189,15 @@ func (e *Engine) interruptAndAwaitSettleLocked(ctx context.Context, threadID str
 		return
 	}
 
+	// A held follow-up whose turn the provider already started has no active
+	// run until its first output, but that turn still ends with its own
+	// (here interrupted) result. Starting the next turn before it would let
+	// that late result settle the new run.
 	turnSettled := func() bool {
 		as.mu.Lock()
 		defer as.mu.Unlock()
-		return (as.activeRunID == "" && !as.settling) || as.closed
+		followUpRunning := as.followUp != nil && as.followUp.started
+		return (as.activeRunID == "" && !as.settling && !followUpRunning) || as.closed
 	}
 	deadline := time.NewTimer(interruptSettleTimeout)
 	defer deadline.Stop()

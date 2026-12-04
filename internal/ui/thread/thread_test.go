@@ -38,6 +38,9 @@ type mockBackend struct {
 	rollbackCalls    []protocol.ThreadRollbackParams
 	moveHostCalls    []protocol.ThreadMoveHostParams
 	moveHostResult   protocol.ThreadMoveHostResult
+	interruptSteers  []protocol.MessageInterruptSteerParams
+	interruptResult  protocol.MessageInterruptSteerResult
+	interruptErr     error
 
 	fullToolOutput  string
 	searchFiles     []string
@@ -123,6 +126,16 @@ func (m *mockBackend) Call(_ context.Context, method string, params any, result 
 	case protocol.MethodWorktreeList:
 		if out, ok := result.(*protocol.WorktreeListResult); ok {
 			out.Worktrees = slices.Clone(m.worktrees)
+		}
+	case protocol.MethodMessageInterruptSteer:
+		if p, ok := params.(protocol.MessageInterruptSteerParams); ok {
+			m.interruptSteers = append(m.interruptSteers, p)
+		}
+		if m.interruptErr != nil {
+			return m.interruptErr
+		}
+		if out, ok := result.(*protocol.MessageInterruptSteerResult); ok {
+			*out = m.interruptResult
 		}
 	case protocol.MethodThreadMoveHost:
 		if p, ok := params.(protocol.ThreadMoveHostParams); ok {
@@ -530,7 +543,7 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 		thread.ChatView(c, st, tid)
 	}
 
-	tt := ui.NewTester(view, 920, 860)
+	tt := ui.NewTester(view, 920, 1100)
 
 	// 1. Verify streaming markdown, tool cluster, diff card, version switcher, footer diffstat.
 	if !tt.HasText("Implement version one prompt") || !tt.HasText("1/2") {
@@ -5498,5 +5511,98 @@ func TestUserMessageKeepsLineBreaksAndIndentation(t *testing.T) {
 	}
 	if got := tt.Clipboard(); got != raw {
 		t.Fatalf("expected Copy to write raw text %q, got %q", raw, got)
+	}
+}
+
+func TestUserMessageCopyButtonHiddenWhenTextEmpty(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	tid := "thr-user-empty-copy"
+	now := time.Now()
+	st.UpsertThread(protocol.Thread{ID: tid, Title: "Attachment only", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now})
+	st.OpenOrFocusThread(tid)
+	st.ActiveMessages[tid] = []protocol.Message{
+		{
+			ID: "u-empty", ThreadID: tid, Role: protocol.RoleUser, Text: "   ",
+			Attachments: []protocol.Attachment{{ID: "att-1", Filename: "image.png"}},
+			CreatedAt:   now, UpdatedAt: now,
+		},
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}, 980, 900)
+	if _, ok := tt.Find("Copy your message"); ok {
+		t.Fatalf("expected Copy button hidden on empty user message; texts=%q", tt.Texts())
+	}
+}
+
+// Regression for #85: opening or switching back to a thread must show the
+// last assistant message in full at once, not replay it as if streaming.
+func TestChatViewSwitchBackShowsLastMessageWithoutReveal(t *testing.T) {
+	const reply = "The migration finished and every table was verified against the snapshot before the turn ended"
+	const liveReply = "Still running tools but this paragraph was written several minutes ago already"
+	const tail = " plus a fresh live delta"
+	for _, tc := range []struct {
+		name, status, text string
+	}{
+		{"complete", "complete", reply},
+		{"streaming", "streaming", liveReply},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := state.NewAppState(nil)
+			st.Sound.SetMuted(true)
+			a, b := "th-85-a", "th-85-b"
+			for _, id := range []string{a, b} {
+				status := protocol.ThreadStatusIdle
+				if id == a && tc.status == "streaming" {
+					status = protocol.ThreadStatusWorking
+				}
+				st.UpsertThread(protocol.Thread{ID: id, Title: id, Status: status})
+			}
+			st.ActiveMessages[a] = []protocol.Message{
+				{ID: "u1", ThreadID: a, Role: protocol.RoleUser, Status: "complete", Text: "Run the migration"},
+				{ID: "a1", ThreadID: a, Role: protocol.RoleAssistant, Status: tc.status, Text: tc.text},
+			}
+			st.ActiveMessages[b] = []protocol.Message{
+				{ID: "u2", ThreadID: b, Role: protocol.RoleUser, Status: "complete", Text: "Other thread prompt"},
+			}
+
+			current := a
+			view := func(c *ui.Context) {
+				theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+				thread.ChatView(c, st, current)
+			}
+			tt := ui.NewTester(view, 920, 760)
+			if !tt.HasText(tc.text) {
+				t.Fatalf("open: expected full last message at once; texts=%q", tt.Texts())
+			}
+
+			current = b
+			tt.Frame()
+			if !tt.HasText("Other thread prompt") || tt.HasText(tc.text) {
+				t.Fatalf("expected thread B shown; texts=%q", tt.Texts())
+			}
+
+			current = a
+			tt.Frame()
+			if !tt.HasText(tc.text) {
+				t.Fatalf("switch back: last message replayed as a reveal (partial text); texts=%q", tt.Texts())
+			}
+
+			if tc.status == "streaming" {
+				// A genuinely live delta still reveals over time.
+				st.ActiveMessages[a][1].Text += tail
+				tt.Frame()
+				if tt.HasText(tc.text + tail) {
+					t.Fatalf("live delta showed at once; expected it to reveal")
+				}
+				tt.Advance(2 * time.Second)
+				if !tt.HasText(tc.text + tail) {
+					t.Fatalf("live delta never finished revealing; texts=%q", tt.Texts())
+				}
+			}
+		})
 	}
 }

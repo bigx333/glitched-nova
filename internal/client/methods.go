@@ -456,6 +456,16 @@ func (c *Client) MessageQueueSendNow(ctx context.Context, p protocol.MessageQueu
 	return &out, nil
 }
 
+// MessageInterruptSteer interrupts the running turn to deliver a steered
+// message the provider has not taken yet.
+func (c *Client) MessageInterruptSteer(ctx context.Context, p protocol.MessageInterruptSteerParams) (*protocol.MessageInterruptSteerResult, error) {
+	var out protocol.MessageInterruptSteerResult
+	if err := c.Call(ctx, protocol.MethodMessageInterruptSteer, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // --- 6. request.* ---
 
 func (c *Client) RequestList(ctx context.Context, p protocol.RequestListParams) (*protocol.RequestListResult, error) {
