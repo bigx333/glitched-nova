@@ -248,3 +248,37 @@ func TestNotificationSplitSkipsEmptyDeltas(t *testing.T) {
 		t.Fatal("real output after the card did not split the message")
 	}
 }
+
+// Even if e.nowFn() returns the exact same timestamp for the card and the
+// subsequent split, the split message must strictly sort after the card.
+func TestNotificationSplitClampsEqualClockAfterCard(t *testing.T) {
+	fixed := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	ctx, st, eng, th := startInterleaveThread(t, provider.MockTurnScript{
+		TextChunks:       []string{"Before."},
+		WaitUntilStopped: true,
+	}, func(eng *Engine, _ protocol.Thread) {
+		eng.nowFn = func() time.Time { return fixed }
+	})
+	waitUntil(t, 3*time.Second, func() bool {
+		_, text := activeSessionState(eng, th.ID)
+		return text == "Before."
+	}, "pre-card text did not stream")
+
+	card := deliverCrewCard(t, ctx, eng, th.ID)
+	eng.sessionsMu.Lock()
+	as := eng.sessions[th.ID]
+	eng.sessionsMu.Unlock()
+	eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventTextDelta, TextDelta: &provider.TextDeltaEvent{Delta: "After."}})
+
+	list, err := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 50})
+	if err != nil {
+		t.Fatalf("ListMessages: %v", err)
+	}
+	if len(list.Messages) != 3 {
+		t.Fatalf("got %d messages, want 3:%s", len(list.Messages), dumpMessages(list.Messages))
+	}
+	after := list.Messages[2]
+	if !after.CreatedAt.After(card.CreatedAt) {
+		t.Fatalf("post-card message CreatedAt %v must be strictly after card CreatedAt %v", after.CreatedAt, card.CreatedAt)
+	}
+}

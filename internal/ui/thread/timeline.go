@@ -388,7 +388,7 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 							if pl != nil {
 								return
 							}
-							sendThreadMessage(st, cs, threadID, text, isRunning)
+							sendThreadMessage(st, cs, threadID, text, cs.Attachments, isRunning)
 							ts.ListState.FollowEnd = true
 							ts.ListState.ScrollToEnd()
 						},
@@ -1652,7 +1652,9 @@ func retryFailedThread(st *state.AppState, cs *composerState, th *protocol.Threa
 	if th != nil && th.Kind == protocol.ThreadKindCaptain {
 		prompt = "Retry starting this Captain session and report your status."
 	}
-	sendThreadMessage(st, cs, threadID, prompt, false)
+	// The retry prompt is not the user's draft: the composer's attachments
+	// stay for the user's own message.
+	sendThreadMessage(st, cs, threadID, prompt, nil, false)
 }
 
 func deleteFailedThread(st *state.AppState, th *protocol.Thread, threadID string) {
@@ -2861,14 +2863,16 @@ func minimapTickLabel(e timelineEntry, msgs []protocol.Message) string {
 	return who + ": " + text
 }
 
-func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text string, isRunning bool) {
+// sendThreadMessage sends text with attachments, using cs for the model,
+// permission and delivery settings.
+func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text string, attachments []composerAttachment, isRunning bool) {
 	if st == nil || threadID == "" {
 		return
 	}
 	now := time.Now()
-	attIDs := make([]string, 0, len(cs.Attachments))
+	attIDs := make([]string, 0, len(attachments))
 	var atts []protocol.Attachment
-	for _, a := range cs.Attachments {
+	for _, a := range attachments {
 		attIDs = append(attIDs, a.ID)
 		cacheSentThumb(a.ID, a.Thumb)
 		atts = append(atts, protocol.Attachment{

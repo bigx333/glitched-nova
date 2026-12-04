@@ -5104,6 +5104,21 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 		if len(st.QueuedMessages[tid]) != 1 {
 			t.Fatalf("expected 1 queued item, got %d", len(st.QueuedMessages[tid]))
 		}
+
+		// Enter follows the setting too.
+		if err := tt.Click("Queue a follow-up message... (/ for commands, @ for context)"); err != nil {
+			t.Fatalf("refocus composer: %v; texts=%q", err, tt.Texts())
+		}
+		tt.Type("And update the changelog")
+		tt.Frame()
+		tt.Key(0, ui.KeyEnter)
+		tt.Frame()
+		if p := lastSend(t, mb, tt, 2); p.Delivery != "queue" || p.Text != "And update the changelog" {
+			t.Fatalf("Enter with Queue setting should send delivery queue, got %+v", p)
+		}
+		if len(st.QueuedMessages[tid]) != 2 {
+			t.Fatalf("expected 2 queued items, got %d", len(st.QueuedMessages[tid]))
+		}
 	})
 
 	t.Run("provider_without_steering_only_queues", func(t *testing.T) {

@@ -92,6 +92,9 @@ type composerState struct {
 	RequireProject          bool
 	ShowCustomWorktreeInput bool
 
+	// Live Markdown styling of Draft, cached by text.
+	markdown composerMarkdownCache
+
 	// Inline drawers / popovers
 	ShowAttachBar     bool
 	AttachPathText    string
@@ -753,16 +756,23 @@ func renderMessageQueue(c *ui.Context, st *state.AppState, threadID string) ui.E
 }
 
 // composerCanSteer reports whether the thread's provider can take a message
-// into its running turn (ProviderCapabilities.SteerInFlight).
+// into its running turn (ProviderCapabilities.SteerInFlight). While a turn is
+// running the hub steers into that turn's provider, so the composer's provider
+// pick only applies when the thread is idle.
 func composerCanSteer(st *state.AppState, cs *composerState, threadID string) bool {
 	if st == nil {
 		return false
 	}
 	provID := ""
-	if cs != nil {
+	th, ok := st.FindThread(threadID)
+	running := ok && th != nil && (th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking)
+	if running {
+		provID = th.ProviderID
+	}
+	if provID == "" && cs != nil {
 		provID = cs.ProviderID
 	}
-	if th, ok := st.FindThread(threadID); ok && th != nil && provID == "" {
+	if provID == "" && ok && th != nil {
 		provID = th.ProviderID
 	}
 	if provID == "" {
@@ -785,7 +795,7 @@ func composerCanSteer(st *state.AppState, cs *composerState, threadID string) bo
 // delivered: "steer" by default when the provider supports it, otherwise
 // "queue" (or when the user chose Queue).
 func busyDeliveryFor(st *state.AppState, cs *composerState, threadID string) string {
-	if !composerCanSteer(st, cs, threadID) || st.Preferences.BusyDelivery == "queue" {
+	if !composerCanSteer(st, cs, threadID) || st.Preferences.QueueWhileBusy() {
 		return "queue"
 	}
 	return "steer"
@@ -858,14 +868,33 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 		c.OnWindowShortcut(ui.Cmd, ui.KeyPeriod, opts.OnStop)
 	}
 
-	submitNow := func(raw string) {
+	// submitBlocked reports (and toasts) why the composer cannot send right
+	// now. Callers check it before clearing the text field so a blocked send
+	// keeps the draft and attachments.
+	submitBlocked := func() bool {
 		if opts.Disabled {
-			return
+			return true
 		}
 		if composerUploadsPending(cs) {
 			if st != nil {
 				st.PushToast(state.ToastInfo, "Attachments still uploading", "Your message will be ready to send when they finish.")
 			}
+			return true
+		}
+		if slices.ContainsFunc(cs.Attachments, func(a composerAttachment) bool { return isImageMIME(a.MimeType) }) {
+			if reason := composerImagesUnsupported(st, cs, opts.ThreadID); reason != "" {
+				if st != nil {
+					st.PushToast(state.ToastWarning, "Remove images to send", reason)
+				}
+				return true
+			}
+		}
+		return false
+	}
+	// submit sends raw. clearInput empties the live text field; it runs only
+	// once the send is going ahead, so a blocked send keeps the draft.
+	submit := func(raw string, clearInput func()) {
+		if opts.Disabled {
 			return
 		}
 		trimmed := strings.TrimSpace(raw)
@@ -875,8 +904,26 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 		if isCaptain {
 			cs.PermissionMode = protocol.PermissionFullAccess
 		}
-		if handled := tryExecuteSlashCommand(trimmed, st, cs, opts); handled {
+		// Built-in commands send nothing, so attachments cannot block them.
+		if runBuiltinSlashCommand(trimmed, st, cs, opts) {
+			if !opts.KeepDraftOnSubmit {
+				clearInput()
+			}
 			cs.Draft = ""
+			return
+		}
+		if submitBlocked() {
+			return
+		}
+		if !opts.KeepDraftOnSubmit {
+			clearInput()
+		}
+		if runSkillSlashCommand(trimmed, st, cs, opts) {
+			// The skill prompt went out with the attachments.
+			cs.Draft = ""
+			if !opts.KeepDraftOnSubmit {
+				cs.Attachments = nil
+			}
 			return
 		}
 		if opts.OnSubmit != nil {
@@ -887,6 +934,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 			cs.Attachments = nil
 		}
 	}
+	submitNow := func(raw string) { submit(raw, func() {}) }
 
 	outer := ui.Column(c.Key(opts.KeyPrefix+"-composer-outer")).
 		FillWidth().
@@ -1049,6 +1097,9 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 				if opts.IsHome {
 					ta.Grow(1)
 				}
+				if !ta.Composing() {
+					ta.TextRanges(cs.markdown.rangesFor(cs.Draft, composerMarkdownPaletteFor(p))...)
+				}
 				if cs.PendingCaretEnd {
 					cs.PendingCaretEnd = false
 					n := utf8.RuneCountInString(cs.Draft)
@@ -1100,25 +1151,14 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 					}
 					if cmdEnterMode {
 						if k.Mods&ui.Cmd != 0 {
-							text := k.Text()
-							if !opts.KeepDraftOnSubmit {
-								k.SetText("")
-							}
-							submitNow(text)
+							submit(k.Text(), func() { k.SetText("") })
 							return true
 						}
 						return false
 					}
 					// Default: Enter submits, Shift+Enter inserts a newline.
 					if k.Mods == 0 {
-						text := k.Text()
-						if strings.TrimSpace(text) == "" && len(cs.Attachments) == 0 {
-							return true
-						}
-						if !opts.KeepDraftOnSubmit {
-							k.SetText("")
-						}
-						submitNow(text)
+						submit(k.Text(), func() { k.SetText("") })
 						return true
 					}
 					return false
@@ -2241,7 +2281,7 @@ func renderSlashPopup(c *ui.Context, st *state.AppState, cs *composerState, opts
 						cs.InputHandle.Focus(c)
 						return
 					}
-					if tryExecuteSlashCommand(sc.Command, st, cs, opts) {
+					if runBuiltinSlashCommand(sc.Command, st, cs, opts) {
 						cs.Draft = ""
 					}
 				})
@@ -2259,16 +2299,26 @@ func renderSlashPopup(c *ui.Context, st *state.AppState, cs *composerState, opts
 		})
 }
 
-func tryExecuteSlashCommand(trimmed string, st *state.AppState, cs *composerState, opts composerOptions) bool {
+// slashCommandFields splits a "/cmd args" draft into its lower-cased command
+// and the rest, or reports ok=false when it is not a slash command.
+func slashCommandFields(trimmed string) (cmd string, fields []string, rest string, ok bool) {
 	if !strings.HasPrefix(trimmed, "/") {
-		return false
+		return "", nil, "", false
 	}
-	fields := strings.Fields(trimmed)
+	fields = strings.Fields(trimmed)
 	if len(fields) == 0 {
+		return "", nil, "", false
+	}
+	return strings.ToLower(fields[0]), fields, strings.TrimSpace(strings.TrimPrefix(trimmed, fields[0])), true
+}
+
+// runBuiltinSlashCommand runs a built-in command such as /clear or /fork. These
+// act locally and send no message. It reports whether it handled trimmed.
+func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerState, opts composerOptions) bool {
+	cmd, fields, _, ok := slashCommandFields(trimmed)
+	if !ok {
 		return false
 	}
-	cmd := strings.ToLower(fields[0])
-	rest := strings.TrimSpace(strings.TrimPrefix(trimmed, fields[0]))
 
 	switch cmd {
 	case "/clear":
@@ -2357,21 +2407,29 @@ func tryExecuteSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 			return true
 		}
 		return false
-	default:
-		// Check discovered enabled skills matching /<skill.Name>.
-		for _, sc := range availableSlashCommands(st, opts) {
-			if sc.IsSkill && sc.Command == cmd {
-				expanded := formatSkillPrompt(sc.SkillName, sc.Description, sc.SkillContent, rest)
-				if opts.OnSubmit != nil {
-					opts.OnSubmit(expanded)
-					return true
-				}
-				cs.Draft = expanded
-				return false
-			}
-		}
+	}
+	return false
+}
+
+// runSkillSlashCommand expands a typed /<skill> command and submits it as a
+// prompt. It reports whether it submitted.
+func runSkillSlashCommand(trimmed string, st *state.AppState, cs *composerState, opts composerOptions) bool {
+	cmd, _, rest, ok := slashCommandFields(trimmed)
+	if !ok {
 		return false
 	}
+	for _, sc := range availableSlashCommands(st, opts) {
+		if sc.IsSkill && sc.Command == cmd {
+			expanded := formatSkillPrompt(sc.SkillName, sc.Description, sc.SkillContent, rest)
+			if opts.OnSubmit != nil {
+				opts.OnSubmit(expanded)
+				return true
+			}
+			cs.Draft = expanded
+			return false
+		}
+	}
+	return false
 }
 
 func forkThread(st *state.AppState, threadID, fromMessageID string) {

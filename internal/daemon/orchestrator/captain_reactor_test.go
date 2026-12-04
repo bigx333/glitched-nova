@@ -434,6 +434,18 @@ func TestCaptainReactor_CoalescesMultipleCrewRunsAndDeduplicatesRunID(t *testing
 	if len(capRuns) != 1 {
 		t.Fatalf("duplicate runID triggered extra wake: got %d runs", len(capRuns))
 	}
+
+	// A run a steer's follow-up turn reopened ends again later; that answer
+	// must still reach the Captain.
+	reopenedAt := time.Now().Add(time.Second)
+	if err := st.UpdateRunStatus(ctx, crew0Runs[0].ID, protocol.RunStatusCompleted, "", "", nil, &reopenedAt); err != nil {
+		t.Fatalf("UpdateRunStatus: %v", err)
+	}
+	reactor.handleThreadRunEnd(crews[0].ID, crew0Runs[0].ID, protocol.RunStatusCompleted, "")
+	waitUntil(t, 3*time.Second, func() bool {
+		runs, _ := st.ListRuns(ctx, captain.ID)
+		return len(runs) == 2
+	}, "reopened run's second end did not wake the Captain")
 }
 
 func TestCaptainReactor_BusyCaptainQueuesWakeWithoutInterrupting(t *testing.T) {

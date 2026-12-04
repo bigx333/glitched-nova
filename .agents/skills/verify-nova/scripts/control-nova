@@ -1,0 +1,670 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../../../.." && pwd -P)"
+
+repo_hash() {
+  printf '%s' "${REPO_ROOT}" | shasum -a 256 | awk '{print substr($1, 1, 10)}'
+}
+
+BIN_DIR="${NOVA_VERIFY_BIN_DIR:-/tmp/nova-verify-bin/$(repo_hash)}"
+NOVA_BIN="${BIN_DIR}/nova"
+AUTO_BIN="${BIN_DIR}/mygo-automation"
+META_FILE="${BIN_DIR}/build-meta.json"
+
+die() {
+  printf 'control-nova: error: %s\n' "$*" >&2
+  exit 1
+}
+
+info() {
+  printf 'control-nova: %s\n' "$*" >&2
+}
+
+require_cmd() {
+  command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
+}
+
+git_head() {
+  git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || printf 'unknown'
+}
+
+default_run_id() {
+  printf 'nv-%s-%s' "$(date +%H%M%S)" "$$"
+}
+
+sanitize_run_id() {
+  local raw="$1"
+  [[ -n "${raw}" ]] || die "run ID cannot be empty"
+  if [[ ! "${raw}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    die "invalid run ID '${raw}' (allowed: letters, digits, '.', '_', '-')"
+  fi
+  if [[ ${#raw} -gt 28 ]]; then
+    die "run ID '${raw}' is too long (${#raw} chars; keep <= 28 so XDG_RUNTIME_DIR socket stays < 100 bytes)"
+  fi
+  printf '%s' "${raw}"
+}
+
+resolve_run_id() {
+  local explicit="${1:-}"
+  if [[ -n "${explicit}" ]]; then
+    sanitize_run_id "${explicit}"
+    return 0
+  fi
+  if [[ -n "${NOVA_VERIFY_RUN_ID:-}" ]]; then
+    sanitize_run_id "${NOVA_VERIFY_RUN_ID}"
+    return 0
+  fi
+  die "missing run ID: pass --run-id <id> or set NOVA_VERIFY_RUN_ID"
+}
+
+load_state() {
+  local run_id="$1"
+  local state_file="/tmp/${run_id}/state.env"
+  [[ -f "${state_file}" ]] || die "no active verification run '${run_id}' (missing ${state_file})"
+  # shellcheck disable=SC1090
+  source "${state_file}"
+}
+
+pid_matches_nova() {
+  local pid="$1"
+  local expected_bin="$2"
+  [[ -n "${pid}" ]] || return 1
+  kill -0 "${pid}" 2>/dev/null || return 1
+  local cmdline=""
+  cmdline="$(ps -p "${pid}" -o command= 2>/dev/null || true)"
+  [[ "${cmdline}" == *"${expected_bin}"* ]]
+}
+
+stop_recorded_pid() {
+  local pid="$1"
+  local expected_bin="$2"
+  local label="$3"
+  if ! pid_matches_nova "${pid}" "${expected_bin}"; then
+    return 0
+  fi
+  kill "${pid}" 2>/dev/null || true
+  local i=0
+  while [[ $i -lt 25 ]]; do
+    if ! kill -0 "${pid}" 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.2
+    i=$((i + 1))
+  done
+  info "${label} pid=${pid} did not exit on SIGTERM; sending SIGKILL"
+  kill -9 "${pid}" 2>/dev/null || true
+}
+
+cmd_build() {
+  require_cmd go
+  mkdir -p "${BIN_DIR}"
+  info "building e2e nova binary into ${NOVA_BIN}..."
+  (cd "${REPO_ROOT}" && go build -tags e2e -o "${NOVA_BIN}" ./cmd/nova)
+  if [[ ! -x "${AUTO_BIN}" ]]; then
+    info "building module-matched mygo-automation into ${AUTO_BIN}..."
+    (cd "${REPO_ROOT}" && go build -o "${AUTO_BIN}" github.com/egoist/mygo/plugins/automation/cmd/mygo-automation)
+  fi
+  local head
+  head="$(git_head)"
+  python3 - "${META_FILE}" "${REPO_ROOT}" "${head}" "${NOVA_BIN}" "${AUTO_BIN}" <<'PY'
+import json, sys, time
+meta_path, repo_root, head, nova_bin, auto_bin = sys.argv[1:6]
+with open(meta_path, "w", encoding="utf-8") as f:
+    json.dump({
+        "repoRoot": repo_root,
+        "gitHead": head,
+        "novaBin": nova_bin,
+        "autoBin": auto_bin,
+        "builtAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }, f, indent=2)
+    f.write("\n")
+PY
+  printf 'built nova=%s auto=%s head=%s\n' "${NOVA_BIN}" "${AUTO_BIN}" "${head}"
+}
+
+cmd_launch() {
+  local run_id=""
+  local evidence_dir=""
+  local headless=0
+  local skip_build=0
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id)
+        [[ $# -ge 2 ]] || die "--run-id requires a value"
+        run_id="$2"
+        shift 2
+        ;;
+      --evidence-dir)
+        [[ $# -ge 2 ]] || die "--evidence-dir requires a value"
+        evidence_dir="$2"
+        shift 2
+        ;;
+      --headless)
+        headless=1
+        shift
+        ;;
+      --skip-build)
+        skip_build=1
+        shift
+        ;;
+      *)
+        die "unknown launch option: $1"
+        ;;
+    esac
+  done
+
+  if [[ -z "${run_id}" ]]; then
+    if [[ -n "${NOVA_VERIFY_RUN_ID:-}" ]]; then
+      run_id="${NOVA_VERIFY_RUN_ID}"
+    else
+      run_id="$(default_run_id)"
+    fi
+  fi
+  run_id="$(sanitize_run_id "${run_id}")"
+
+  local run_dir="/tmp/${run_id}"
+  if [[ -e "${run_dir}" ]]; then
+    die "run directory already exists: ${run_dir} (pick a new --run-id or run cleanup first)"
+  fi
+  if [[ -z "${evidence_dir}" ]]; then
+    evidence_dir="/tmp/nova-evidence/${run_id}"
+  fi
+
+  if [[ "${skip_build}" -eq 0 || ! -x "${NOVA_BIN}" || ! -x "${AUTO_BIN}" ]]; then
+    cmd_build >/dev/null
+  fi
+
+  local data_dir="${run_dir}/data"
+  local rt_dir="${run_dir}/rt"
+  local gui_home="${run_dir}/gui-home"
+  local ui_sock="${run_dir}/ui.sock"
+
+  mkdir -p "${data_dir}" "${rt_dir}" "${gui_home}/Library/Application Support" "${evidence_dir}"
+  chmod 700 "${data_dir}" "${rt_dir}"
+
+  local daemon_log="${run_dir}/daemon.log"
+  local gui_log="${run_dir}/gui.log"
+
+  "${NOVA_BIN}" daemon --data-dir "${data_dir}" >"${daemon_log}" 2>&1 </dev/null &
+  local daemon_pid=$!
+
+  local status_json=""
+  local ready=0
+  local i=0
+  while [[ $i -lt 40 ]]; do
+    if status_json="$("${NOVA_BIN}" status --data-dir "${data_dir}" --json 2>/dev/null)"; then
+      if printf '%s' "${status_json}" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("running") and d.get("ready") else 1)'; then
+        ready=1
+        break
+      fi
+    fi
+    if ! kill -0 "${daemon_pid}" 2>/dev/null; then
+      tail -n 40 "${daemon_log}" >&2 || true
+      rm -rf "${run_dir}"
+      die "daemon exited before becoming ready"
+    fi
+    sleep 0.25
+    i=$((i + 1))
+  done
+  if [[ "${ready}" -ne 1 ]]; then
+    stop_recorded_pid "${daemon_pid}" "${NOVA_BIN}" "daemon"
+    tail -n 40 "${daemon_log}" >&2 || true
+    rm -rf "${run_dir}"
+    die "daemon did not report ready within 10s"
+  fi
+
+  local http_url port
+  http_url="$(printf '%s' "${status_json}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["httpUrl"])')"
+  port="$(printf '%s' "${status_json}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["port"])')"
+
+  local gui_pid=""
+  if [[ "${headless}" -eq 0 ]]; then
+    XDG_RUNTIME_DIR="${rt_dir}" \
+    HOME="${gui_home}" \
+    MYGO_AUTOMATION="${ui_sock}" \
+    NOVA_DISABLE_KEYCHAIN=1 \
+    "${NOVA_BIN}" --data-dir "${data_dir}" >"${gui_log}" 2>&1 </dev/null &
+    gui_pid=$!
+
+    local sock_ok=0
+    i=0
+    while [[ $i -lt 40 ]]; do
+      if [[ -S "${ui_sock}" ]]; then
+        sock_ok=1
+        break
+      fi
+      if ! kill -0 "${gui_pid}" 2>/dev/null; then
+        tail -n 40 "${gui_log}" >&2 || true
+        "${NOVA_BIN}" stop --data-dir "${data_dir}" >/dev/null 2>&1 || true
+        stop_recorded_pid "${daemon_pid}" "${NOVA_BIN}" "daemon"
+        rm -rf "${run_dir}"
+        die "GUI exited before opening MYGO_AUTOMATION socket ${ui_sock}"
+      fi
+      sleep 0.25
+      i=$((i + 1))
+    done
+    if [[ "${sock_ok}" -ne 1 ]]; then
+      stop_recorded_pid "${gui_pid}" "${NOVA_BIN}" "gui"
+      "${NOVA_BIN}" stop --data-dir "${data_dir}" >/dev/null 2>&1 || true
+      stop_recorded_pid "${daemon_pid}" "${NOVA_BIN}" "daemon"
+      rm -rf "${run_dir}"
+      die "GUI did not create MYGO_AUTOMATION socket within 10s"
+    fi
+
+    if ! MYGO_AUTOMATION_SESSION="${run_id}" "${AUTO_BIN}" open --socket "${ui_sock}" >/dev/null; then
+      stop_recorded_pid "${gui_pid}" "${NOVA_BIN}" "gui"
+      "${NOVA_BIN}" stop --data-dir "${data_dir}" >/dev/null 2>&1 || true
+      stop_recorded_pid "${daemon_pid}" "${NOVA_BIN}" "daemon"
+      rm -rf "${run_dir}"
+      die "mygo-automation failed to open ${ui_sock}"
+    fi
+    if ! MYGO_AUTOMATION_SESSION="${run_id}" "${AUTO_BIN}" wait --text "What should we build?" --timeout 10000 >/dev/null; then
+      MYGO_AUTOMATION_SESSION="${run_id}" "${AUTO_BIN}" close >/dev/null 2>&1 || true
+      stop_recorded_pid "${gui_pid}" "${NOVA_BIN}" "gui"
+      "${NOVA_BIN}" stop --data-dir "${data_dir}" >/dev/null 2>&1 || true
+      stop_recorded_pid "${daemon_pid}" "${NOVA_BIN}" "daemon"
+      tail -n 40 "${gui_log}" >&2 || true
+      rm -rf "${run_dir}"
+      die "GUI did not reach Home screen ('What should we build?') within 10s"
+    fi
+    # Wait for initial daemon WebSocket hydration to finish (Projects, IssueStates,
+    # MemoryTopics, Providers all land in the same hydration dispatch that clears
+    # "Loading models…").
+    if ! MYGO_AUTOMATION_SESSION="${run_id}" "${AUTO_BIN}" wait --text "Loading models…" --gone --timeout 15000 >/dev/null; then
+      info "warning: GUI hydration ('Loading models…') did not clear within 15s; continuing"
+    fi
+  fi
+
+  cat >"${run_dir}/state.env" <<EOF
+RUN_ID='${run_id}'
+RUN_DIR='${run_dir}'
+DATA_DIR='${data_dir}'
+RT_DIR='${rt_dir}'
+GUI_HOME='${gui_home}'
+UI_SOCK='${ui_sock}'
+EVIDENCE_DIR='${evidence_dir}'
+NOVA_BIN='${NOVA_BIN}'
+AUTO_BIN='${AUTO_BIN}'
+DAEMON_PID='${daemon_pid}'
+GUI_PID='${gui_pid}'
+HEADLESS='${headless}'
+HTTP_URL='${http_url}'
+PORT='${port}'
+REPO_ROOT='${REPO_ROOT}'
+GIT_HEAD='$(git_head)'
+EOF
+
+  printf 'RUN_ID=%s\n' "${run_id}"
+  printf 'DATA_DIR=%s\n' "${data_dir}"
+  printf 'HTTP_URL=%s\n' "${http_url}"
+  printf 'EVIDENCE_DIR=%s\n' "${evidence_dir}"
+  printf 'DAEMON_PID=%s\n' "${daemon_pid}"
+  if [[ "${headless}" -eq 0 ]]; then
+    printf 'GUI_PID=%s\n' "${gui_pid}"
+    printf 'UI_SOCK=%s\n' "${ui_sock}"
+  else
+    printf 'HEADLESS=1\n'
+  fi
+}
+
+cmd_doctor() {
+  local run_id_arg=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id)
+        [[ $# -ge 2 ]] || die "--run-id requires a value"
+        run_id_arg="$2"
+        shift 2
+        ;;
+      *)
+        die "unknown doctor option: $1"
+        ;;
+    esac
+  done
+  local run_id
+  run_id="$(resolve_run_id "${run_id_arg}")"
+  load_state "${run_id}"
+
+  local failed=0
+  local prod_dir="${HOME}/.glitched-nova"
+  local dev_dir="${HOME}/.glitched-nova-dev"
+  if [[ "${DATA_DIR}" == "${prod_dir}" || "${DATA_DIR}" == "${dev_dir}" ]]; then
+    printf 'FAIL: dataDir %s is not isolated from user prod/dev dirs\n' "${DATA_DIR}" >&2
+    failed=1
+  fi
+  if [[ "${PORT}" == "28480" || "${PORT}" == "28481" ]]; then
+    printf 'FAIL: daemon port %s collides with default prod/dev port\n' "${PORT}" >&2
+    failed=1
+  fi
+
+  local current_head
+  current_head="$(git_head)"
+  if [[ "${GIT_HEAD}" != "${current_head}" ]]; then
+    printf 'FAIL: instance built from git HEAD %s, checkout is now %s\n' "${GIT_HEAD}" "${current_head}" >&2
+    failed=1
+  fi
+
+  if ! pid_matches_nova "${DAEMON_PID}" "${NOVA_BIN}"; then
+    printf 'FAIL: recorded daemon pid=%s is not running %s\n' "${DAEMON_PID}" "${NOVA_BIN}" >&2
+    failed=1
+  fi
+
+  local status_json=""
+  if ! status_json="$("${NOVA_BIN}" status --data-dir "${DATA_DIR}" --json 2>/dev/null)"; then
+    printf 'FAIL: nova status probe failed for %s\n' "${DATA_DIR}" >&2
+    failed=1
+  else
+    if ! printf '%s' "${status_json}" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("running") and d.get("ready") else 1)'; then
+      printf 'FAIL: daemon not ready: %s\n' "${status_json}" >&2
+      failed=1
+    fi
+  fi
+
+  local healthz_code=""
+  healthz_code="$(curl -sS -o /dev/null -w '%{http_code}' "${HTTP_URL}/healthz" 2>/dev/null || printf '000')"
+  if [[ "${healthz_code}" != "200" ]]; then
+    printf 'FAIL: GET %s/healthz returned HTTP %s\n' "${HTTP_URL}" "${healthz_code}" >&2
+    failed=1
+  fi
+
+  local win_out=""
+  if [[ "${HEADLESS}" -eq 0 ]]; then
+    if ! pid_matches_nova "${GUI_PID}" "${NOVA_BIN}"; then
+      printf 'FAIL: recorded GUI pid=%s is not running %s\n' "${GUI_PID}" "${NOVA_BIN}" >&2
+      failed=1
+    fi
+    if [[ ! -S "${UI_SOCK}" ]]; then
+      printf 'FAIL: automation socket missing: %s\n' "${UI_SOCK}" >&2
+      failed=1
+    else
+      if ! win_out="$(MYGO_AUTOMATION_SESSION="${RUN_ID}" "${AUTO_BIN}" windows 2>&1)"; then
+        printf 'FAIL: mygo-automation windows failed: %s\n' "${win_out}" >&2
+        failed=1
+      elif [[ "${win_out}" != *"Glitched Nova"* ]]; then
+        printf 'FAIL: Glitched Nova window not listed: %s\n' "${win_out}" >&2
+        failed=1
+      fi
+    fi
+  fi
+
+  if [[ "${failed}" -ne 0 ]]; then
+    exit 1
+  fi
+
+  python3 - "${RUN_ID}" "${DATA_DIR}" "${HTTP_URL}" "${PORT}" "${DAEMON_PID}" "${GUI_PID}" "${HEADLESS}" "${GIT_HEAD}" "${EVIDENCE_DIR}" "${win_out}" <<'PY'
+import json, sys
+run_id, data_dir, http_url, port, dpid, gpid, headless, head, ev_dir, win_out = sys.argv[1:11]
+out = {
+    "ok": True,
+    "runId": run_id,
+    "dataDir": data_dir,
+    "httpUrl": http_url,
+    "port": int(port),
+    "daemonPid": int(dpid),
+    "headless": headless == "1",
+    "gitHead": head,
+    "evidenceDir": ev_dir,
+}
+if gpid:
+    out["guiPid"] = int(gpid)
+    out["windows"] = [line for line in win_out.splitlines() if line.strip()]
+print(json.dumps(out, indent=2))
+PY
+}
+
+cmd_ui() {
+  local run_id_arg=""
+  if [[ $# -ge 2 && "$1" == "--run-id" ]]; then
+    run_id_arg="$2"
+    shift 2
+  fi
+  local run_id
+  run_id="$(resolve_run_id "${run_id_arg}")"
+  load_state "${run_id}"
+  [[ "${HEADLESS}" -eq 0 ]] || die "run '${run_id}' was launched with --headless; no GUI session available"
+  [[ $# -ge 1 ]] || die "usage: control-nova ui [--run-id ID] <mygo-automation subcommand...>"
+  MYGO_AUTOMATION_SESSION="${RUN_ID}" exec "${AUTO_BIN}" "$@"
+}
+
+cmd_cli() {
+  local run_id_arg=""
+  if [[ $# -ge 2 && "$1" == "--run-id" ]]; then
+    run_id_arg="$2"
+    shift 2
+  fi
+  local run_id
+  run_id="$(resolve_run_id "${run_id_arg}")"
+  load_state "${run_id}"
+  [[ $# -ge 1 ]] || die "usage: control-nova cli [--run-id ID] <nova subcommand...>"
+  local sub="$1"
+  shift
+  case "${sub}" in
+    status|stop|pair|mcp)
+      exec "${NOVA_BIN}" "${sub}" --data-dir "${DATA_DIR}" "$@"
+      ;;
+    hub)
+      [[ $# -ge 1 ]] || die "usage: control-nova cli hub <list|add|use|remove> [args...]"
+      local hub_sub="$1"
+      shift
+      exec "${NOVA_BIN}" hub "${hub_sub}" --data-dir "${DATA_DIR}" "$@"
+      ;;
+    version|help)
+      exec "${NOVA_BIN}" "${sub}" "$@"
+      ;;
+    *)
+      exec "${NOVA_BIN}" "${sub}" "$@"
+      ;;
+  esac
+}
+
+cmd_mcp() {
+  local run_id_arg=""
+  if [[ $# -ge 2 && "$1" == "--run-id" ]]; then
+    run_id_arg="$2"
+    shift 2
+  fi
+  local run_id
+  run_id="$(resolve_run_id "${run_id_arg}")"
+  load_state "${run_id}"
+  [[ $# -ge 1 ]] || die "usage: control-nova mcp [--run-id ID] <list|tool-name> [json-args]"
+  local target="$1"
+  local raw_args="{}"
+  if [[ $# -ge 2 && -n "$2" ]]; then
+    raw_args="$2"
+  fi
+
+  python3 - "${NOVA_BIN}" "${DATA_DIR}" "${target}" "${raw_args}" <<'PY'
+import json, subprocess, sys
+
+nova_bin, data_dir, target, raw_args = sys.argv[1:5]
+args_obj = json.loads(raw_args)
+
+init_req = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2024-11-05",
+        "capabilities": {},
+        "clientInfo": {"name": "control-nova", "version": "1.0"},
+    },
+}
+
+if target == "list":
+    second_req = {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
+elif target in ("tool_search", "tool_call", "todos_set", "clarify_questions", "request_credentials", "thread_read_item", "html_render"):
+    second_req = {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {"name": target, "arguments": args_obj},
+    }
+else:
+    second_req = {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "tool_call",
+            "arguments": {"name": target, "arguments": args_obj},
+        },
+    }
+
+payload = json.dumps(init_req) + "\n" + json.dumps(second_req) + "\n"
+proc = subprocess.run(
+    [nova_bin, "mcp", "--data-dir", data_dir],
+    input=payload,
+    text=True,
+    capture_output=True,
+    check=False,
+)
+if proc.returncode != 0:
+    sys.stderr.write(proc.stderr)
+    sys.exit(proc.returncode)
+
+lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+if len(lines) < 2:
+    sys.stderr.write(f"unexpected mcp output: {proc.stdout}\n{proc.stderr}\n")
+    sys.exit(1)
+
+resp = json.loads(lines[-1])
+print(json.dumps(resp, indent=2))
+if "error" in resp:
+    sys.exit(1)
+if isinstance(resp.get("result"), dict) and resp["result"].get("isError"):
+    sys.exit(1)
+PY
+}
+
+cmd_sql() {
+  local run_id_arg=""
+  if [[ $# -ge 2 && "$1" == "--run-id" ]]; then
+    run_id_arg="$2"
+    shift 2
+  fi
+  local run_id
+  run_id="$(resolve_run_id "${run_id_arg}")"
+  load_state "${run_id}"
+  [[ $# -ge 1 ]] || die "usage: control-nova sql [--run-id ID] <SELECT query>"
+  local query="$1"
+
+  python3 - "${DATA_DIR}/nova.sqlite" "${query}" <<'PY'
+import json, sqlite3, sys
+
+db_path, query = sys.argv[1:3]
+conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+conn.row_factory = sqlite3.Row
+try:
+    cur = conn.execute(query)
+    rows = [dict(r) for r in cur.fetchall()]
+    print(json.dumps(rows, indent=2))
+finally:
+    conn.close()
+PY
+}
+
+cmd_seed_repo() {
+  local run_id_arg=""
+  if [[ $# -ge 2 && "$1" == "--run-id" ]]; then
+    run_id_arg="$2"
+    shift 2
+  fi
+  local run_id
+  run_id="$(resolve_run_id "${run_id_arg}")"
+  load_state "${run_id}"
+  local name="${1:-sample-repo}"
+  local repo_dir="${RUN_DIR}/fixtures/${name}"
+  mkdir -p "${repo_dir}"
+  git -C "${repo_dir}" init -q -b main
+  git -C "${repo_dir}" config user.name "Nova Verify"
+  git -C "${repo_dir}" config user.email "verify@example.com"
+  printf '# %s\n\nDisposable verification fixture repository.\n' "${name}" >"${repo_dir}/README.md"
+  git -C "${repo_dir}" add README.md
+  git -C "${repo_dir}" commit -q -m "chore: initial commit"
+  printf '%s\n' "${repo_dir}"
+}
+
+cmd_cleanup() {
+  local run_id_arg=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id)
+        [[ $# -ge 2 ]] || die "--run-id requires a value"
+        run_id_arg="$2"
+        shift 2
+        ;;
+      *)
+        die "unknown cleanup option: $1"
+        ;;
+    esac
+  done
+  local run_id
+  run_id="$(resolve_run_id "${run_id_arg}")"
+  load_state "${run_id}"
+
+  if [[ "${HEADLESS}" -eq 0 ]]; then
+    if pid_matches_nova "${GUI_PID}" "${NOVA_BIN}" && [[ -S "${UI_SOCK}" ]]; then
+      MYGO_AUTOMATION_SESSION="${RUN_ID}" "${AUTO_BIN}" menu "Glitched Nova" "Quit Glitched Nova" >/dev/null 2>&1 || true
+      local q=0
+      while [[ $q -lt 15 ]]; do
+        if ! kill -0 "${GUI_PID}" 2>/dev/null; then
+          break
+        fi
+        sleep 0.15
+        q=$((q + 1))
+      done
+    fi
+    MYGO_AUTOMATION_SESSION="${RUN_ID}" "${AUTO_BIN}" close >/dev/null 2>&1 || true
+    stop_recorded_pid "${GUI_PID}" "${NOVA_BIN}" "gui"
+  fi
+
+  if [[ -x "${NOVA_BIN}" && -d "${DATA_DIR}" ]]; then
+    "${NOVA_BIN}" stop --data-dir "${DATA_DIR}" >/dev/null 2>&1 || true
+  fi
+  stop_recorded_pid "${DAEMON_PID}" "${NOVA_BIN}" "daemon"
+
+  rm -rf "${RUN_DIR}"
+  printf 'cleaned run=%s (evidence preserved at %s)\n' "${RUN_ID}" "${EVIDENCE_DIR}"
+}
+
+usage() {
+  cat <<'EOF'
+Usage: control-nova <command> [args]
+
+Commands:
+  build                                              Build -tags e2e nova + module-matched mygo-automation
+  launch [--run-id ID] [--evidence-dir DIR]          Start isolated novad + e2e GUI and open automation session
+         [--headless] [--skip-build]
+  doctor [--run-id ID]                               Read-only health, isolation, and build check
+  ui [--run-id ID] <mygo-automation args...>         Drive the native macOS UI via mygo-automation
+  cli [--run-id ID] <nova subcommand args...>        Run nova CLI against the isolated --data-dir
+  mcp [--run-id ID] <list|tool-name> [json-args]     Call nova mcp over stdio JSON-RPC 2.0
+  sql [--run-id ID] <SELECT query>                   Read-only query against <data-dir>/nova.sqlite
+  seed-repo [--run-id ID] [name]                     Create a disposable local Git repo fixture in scratch space
+  cleanup [--run-id ID]                              Stop recorded GUI + daemon and remove scratch dir (preserves evidence)
+EOF
+}
+
+if [[ $# -lt 1 ]]; then
+  usage >&2
+  exit 2
+fi
+
+SUBCMD="$1"
+shift
+case "${SUBCMD}" in
+  build) cmd_build "$@" ;;
+  launch) cmd_launch "$@" ;;
+  doctor) cmd_doctor "$@" ;;
+  ui) cmd_ui "$@" ;;
+  cli) cmd_cli "$@" ;;
+  mcp) cmd_mcp "$@" ;;
+  sql) cmd_sql "$@" ;;
+  seed-repo) cmd_seed_repo "$@" ;;
+  cleanup) cmd_cleanup "$@" ;;
+  -h|--help|help) usage ;;
+  *) die "unknown command '${SUBCMD}' (run control-nova --help)" ;;
+esac

@@ -58,6 +58,7 @@ type MockTurnScript struct {
 	WaitUntilStopped bool          // blocks until StopTurn or Close
 	StopDelay        time.Duration // with WaitUntilStopped: delay before the interrupted turn ends, like a real CLI winding down
 	AckSteers        *bool
+	DropSteers       bool // runtime discards each steer undelivered (EventSteerDropped)
 	CrashAfterSteer  bool // exits session immediately on steer without acking
 }
 
@@ -488,17 +489,7 @@ func (s *MockSession) runTurn(runID, turnID, msgID string, script MockTurnScript
 					_ = s.Close()
 					return true
 				}
-				if ackSteers {
-					s.ctrl.AckSteer(st.ID)
-					s.emit(AgentEvent{
-						Kind: EventSteered,
-						Steered: &SteeredEvent{
-							SteerID: st.ID,
-							Text:    st.Text,
-							TurnID:  turnID,
-						},
-					})
-				}
+				s.settleSteer(st, script, ackSteers, turnID)
 			default:
 				return false
 			}
@@ -528,17 +519,7 @@ func (s *MockSession) runTurn(runID, turnID, msgID string, script MockTurnScript
 					_ = s.Close()
 					return "aborted"
 				}
-				if ackSteers {
-					s.ctrl.AckSteer(st.ID)
-					s.emit(AgentEvent{
-						Kind: EventSteered,
-						Steered: &SteeredEvent{
-							SteerID: st.ID,
-							Text:    st.Text,
-							TurnID:  turnID,
-						},
-					})
-				}
+				s.settleSteer(st, script, ackSteers, turnID)
 			case <-s.done:
 				return "aborted"
 			case <-stopCh:
@@ -697,17 +678,7 @@ func (s *MockSession) runTurn(runID, turnID, msgID string, script MockTurnScript
 					_ = s.Close()
 					return
 				}
-				if ackSteers {
-					s.ctrl.AckSteer(st.ID)
-					s.emit(AgentEvent{
-						Kind: EventSteered,
-						Steered: &SteeredEvent{
-							SteerID: st.ID,
-							Text:    st.Text,
-							TurnID:  turnID,
-						},
-					})
-				}
+				s.settleSteer(st, script, ackSteers, turnID)
 			case <-stopCh:
 				select {
 				case <-time.After(script.StopDelay):
@@ -748,6 +719,27 @@ func (s *MockSession) runTurn(runID, turnID, msgID string, script MockTurnScript
 			PromptSuggestion: &PromptSuggestionEvent{
 				RunID: runID,
 				Text:  script.PromptSuggestion,
+			},
+		})
+	}
+}
+
+// settleSteer acks a steer the turn received, drops it, or (AckSteers=false)
+// leaves it unacked in the ledger.
+func (s *MockSession) settleSteer(st RoutedSteer, script MockTurnScript, ackSteers bool, turnID string) {
+	switch {
+	case script.DropSteers:
+		if dropped, ok := s.ctrl.AckSteer(st.ID); ok {
+			s.emit(AgentEvent{Kind: EventSteerDropped, SteerDropped: &SteerDroppedEvent{Steer: dropped, State: "cancelled"}})
+		}
+	case ackSteers:
+		s.ctrl.AckSteer(st.ID)
+		s.emit(AgentEvent{
+			Kind: EventSteered,
+			Steered: &SteeredEvent{
+				SteerID: st.ID,
+				Text:    st.Text,
+				TurnID:  turnID,
 			},
 		})
 	}

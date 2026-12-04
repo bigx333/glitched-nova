@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
 	"github.com/google/uuid"
@@ -14,7 +15,7 @@ import (
 // notification card) landed on threadID while runID's turn was streaming, so
 // the next agent output starts a new assistant message below it. runID is the
 // item's run; an item stamped with a run other than the active one is ignored.
-func (e *Engine) markItemInterleaved(threadID, runID string) {
+func (e *Engine) markItemInterleaved(threadID, runID string, itemAt time.Time) {
 	e.sessionsMu.Lock()
 	as := e.sessions[threadID]
 	e.sessionsMu.Unlock()
@@ -27,6 +28,9 @@ func (e *Engine) markItemInterleaved(threadID, runID string) {
 		return
 	}
 	as.splitBeforeOutput = true
+	if itemAt.After(as.interleavedAt) {
+		as.interleavedAt = itemAt
+	}
 }
 
 // splitAfterInterleavedItem runs before agent output is recorded. When an item
@@ -42,6 +46,8 @@ func (e *Engine) splitAfterInterleavedItem(ctx context.Context, as *activeSessio
 		return
 	}
 	as.splitBeforeOutput = false
+	interleavedAt := as.interleavedAt
+	as.interleavedAt = time.Time{}
 	runID, oldMsgID := as.activeRunID, as.activeMessageID
 	if runID == "" || oldMsgID == "" {
 		as.mu.Unlock()
@@ -53,6 +59,9 @@ func (e *Engine) splitAfterInterleavedItem(ctx context.Context, as *activeSessio
 	as.mu.Unlock()
 
 	now := e.nowFn()
+	if !interleavedAt.IsZero() && !now.After(interleavedAt) {
+		now = interleavedAt.Add(time.Nanosecond)
+	}
 	scopes := protocol.HintScopes{ThreadID: as.threadID, RunID: runID}
 	if empty {
 		if _, err := e.store.WriteTx(ctx, []sqlite.Statement{{
