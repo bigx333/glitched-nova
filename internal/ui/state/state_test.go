@@ -2389,6 +2389,39 @@ func TestLiveMessagesUseDaemonClockAndKeepOrderOnTies(t *testing.T) {
 	}
 }
 
+func TestApplyMessageListPreservesLoadedOlderMessagesWhenHasMore(t *testing.T) {
+	st := state.NewAppState(nil)
+	base := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	older1 := protocol.Message{ID: "m-1", ThreadID: "th-1", Role: protocol.RoleUser, Status: "complete", CreatedAt: base}
+	older2 := protocol.Message{ID: "m-2", ThreadID: "th-1", Role: protocol.RoleAssistant, Status: "complete", CreatedAt: base.Add(time.Minute)}
+	newer1 := protocol.Message{ID: "m-3", ThreadID: "th-1", Role: protocol.RoleUser, Status: "complete", CreatedAt: base.Add(2 * time.Minute)}
+	newer2 := protocol.Message{ID: "m-4", ThreadID: "th-1", Role: protocol.RoleAssistant, Status: "complete", CreatedAt: base.Add(3 * time.Minute)}
+
+	st.ApplyMessageList("th-1", protocol.MessageListResult{Messages: []protocol.Message{newer1, newer2}, HasMore: true})
+	st.MergeOlderMessages("th-1", []protocol.Message{older1, older2})
+
+	// A follow-up refresh with only the newest page must keep older1 and older2.
+	newer2Updated := newer2
+	newer2Updated.Text = "updated"
+	st.ApplyMessageList("th-1", protocol.MessageListResult{
+		Messages: []protocol.Message{newer1, newer2Updated},
+		HasMore:  true,
+	})
+	got := st.ActiveMessages["th-1"]
+	if len(got) != 4 || got[0].ID != "m-1" || got[1].ID != "m-2" || got[2].ID != "m-3" || got[3].ID != "m-4" || got[3].Text != "updated" {
+		t.Fatalf("ApplyMessageList(HasMore=true) clobbered older messages: %+v", got)
+	}
+
+	// Once HasMore=false, incoming is authoritative.
+	st.ApplyMessageList("th-1", protocol.MessageListResult{
+		Messages: []protocol.Message{newer1, newer2Updated},
+		HasMore:  false,
+	})
+	if got := st.ActiveMessages["th-1"]; len(got) != 2 {
+		t.Fatalf("ApplyMessageList(HasMore=false) should replace list, got %+v", got)
+	}
+}
+
 func TestRemoveAndRestoreProject(t *testing.T) {
 	st := &state.AppState{Projects: []protocol.Project{{ID: "a", Name: "A"}, {ID: "b", Name: "B"}, {ID: "c", Name: "C"}}}
 

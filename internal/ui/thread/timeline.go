@@ -65,6 +65,11 @@ type chatViewState struct {
 	MarkdownDark      bool
 	HistoryLoaded     bool
 	HistoryLoading    bool
+	HistoryHasMore    bool
+	OlderLoading      bool
+	TocOpen           bool
+	TocTab            string
+	TocScrolledTo     string
 	LastConn          state.ConnectionStatus
 }
 
@@ -128,7 +133,7 @@ func ThreadWorkspaceView(c *ui.Context, st *state.AppState, threadID string, ren
 //   - Inline DiffCard (click jumps to Diffs pane)
 //   - WaitingMarker (subagent/operation status + cancel)
 //   - SummaryCard / CompactionMarker and ErrorRow
-//   - Right-edge ChatMinimap jump rail
+//   - Right-edge message table of contents rail (chat_toc.go)
 //   - Inline Takeover cards (Clarify, Permission, EnvRequest)
 //   - MessageQueue + Rich Composer + ComposerFooter
 func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
@@ -188,6 +193,7 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 			ts.HistoryLoading = false
 			if err == nil {
 				ts.HistoryLoaded = true
+				ts.HistoryHasMore = loaded.HasMore
 				st.ApplyMessageList(tid, loaded)
 			} else if errors.Is(err, state.ErrBackendUnavailable) {
 				ts.HistoryLoaded = true
@@ -249,7 +255,7 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 			rollbackCurrentThread("")
 		})
 
-		// 1. Timeline area (virtualized List + scroll-edge fade + right-edge ChatMinimap + floating Jump to latest pill)
+		// 1. Timeline area (virtualized List + scroll-edge fade + right-edge message TOC rail + floating Jump to latest pill)
 		timelineWrap := ui.Row(c.Key("chat-tl-wrap-"+threadID)).
 			Grow(1).
 			FillWidth().
@@ -342,10 +348,8 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 				}
 			})
 
-			// Right-edge ChatMinimap jump rail
-			if len(entries) > 0 {
-				renderChatMinimap(c, st, ts, threadID, entries)
-			}
+			// Right-edge message table of contents rail
+			renderChatTOC(c, st, ts, threadID, entries, timelineWrap.Bounds().W)
 		})
 
 		// 2. Bottom dock: centered max-w-[768px] Takeovers + MessageQueue + Floating Composer + env-row
@@ -2741,126 +2745,6 @@ func renderErrorRow(c *ui.Context, st *state.AppState, threadID, key, msgID, det
 					})
 			}
 		})
-}
-
-// renderChatMinimap renders Nova's right-edge jump rail for quick navigation
-// across turns, tool clusters, diffs, and errors.
-func renderChatMinimap(c *ui.Context, st *state.AppState, ts *chatViewState, threadID string, entries []timelineEntry) {
-	p := theme.Current(c)
-	visFirst, visLast := ts.ListState.Visible()
-	msgs := st.ActiveMessages[threadID]
-
-	// Compact, left-aligned ticks (like T3 Code's history rail): tick length
-	// tells you and the agent apart at a glance.
-	ui.Column(c.Key("chat-minimap-"+threadID)).
-		Width(minimapRailWidth).
-		FillHeight().
-		Padding(10, 2).
-		Gap(2).
-		AlignItems(ui.Start).
-		Background(ui.Transparent).
-		Shrink(0).
-		Children(func() {
-			for i, e := range entries {
-				idx := i
-				inView := idx >= visFirst && idx <= visLast
-				var col ui.Color
-				var w float32 = 4
-				switch e.Kind {
-				case entryUserMessage:
-					col = p.Accent
-					w = 8
-				case entryAgentMessage:
-					col = p.Text
-					w = 6
-				case entryActivityCluster:
-					col = p.Warning
-				case entryNotificationCard:
-					col = p.Info
-				case entryHTMLVisualCard:
-					col = p.Complete
-				case entryDiffCard:
-					col = p.Success
-				case entryErrorRow:
-					col = p.Danger
-					w = 6
-				default:
-					col = p.TextFaint
-				}
-				if !inView {
-					col = col.Alpha(0.42)
-				}
-				tip := minimapTickLabel(e, msgs)
-				tick := ui.ButtonBase(c.Key(fmt.Sprintf("mm-%s-%d", threadID, idx))).
-					Size(w, minimapTickHeight).
-					Radius(1).
-					Background(col).
-					Label(tip).
-					Tooltip(tip)
-				if tick.Hovered() {
-					tick.Background(p.Accent)
-				}
-				tick.OnClick(func() {
-					ts.ListState.FollowEnd = false
-					ts.ListState.ScrollTo(idx, ui.Start)
-				})
-			}
-		})
-}
-
-const (
-	minimapRailWidth  float32 = 12
-	minimapTickHeight float32 = 2
-)
-
-// minimapTickLabel names a jump-rail tick, previewing message text so hovering
-// the rail tells turns apart.
-func minimapTickLabel(e timelineEntry, msgs []protocol.Message) string {
-	var who string
-	switch e.Kind {
-	case entryUserMessage:
-		who = "You"
-	case entryAgentMessage:
-		who = "Agent"
-	case entryActivityCluster:
-		return "Tool activity"
-	case entryDiffCard:
-		return "File changes"
-	case entryErrorRow:
-		return "Error"
-	case entryNotificationCard:
-		return "Notification"
-	case entryHTMLVisualCard:
-		return "Visual"
-	case entryCaptainBootstrap:
-		return "Captain instructions"
-	default:
-		if e.Title != "" {
-			return e.Title
-		}
-		return "Timeline item"
-	}
-	var text string
-	if e.MessageIdx >= 0 && e.MessageIdx < len(msgs) {
-		m := msgs[e.MessageIdx]
-		text = m.Text
-		for _, part := range m.Parts {
-			if text != "" {
-				break
-			}
-			if part.Type == "text" {
-				text = part.Text
-			}
-		}
-		text = strings.Join(strings.Fields(text), " ")
-	}
-	if text == "" {
-		return who
-	}
-	if r := []rune(text); len(r) > 60 {
-		text = string(r[:60]) + "…"
-	}
-	return who + ": " + text
 }
 
 // sendThreadMessage sends text with attachments, using cs for the model,

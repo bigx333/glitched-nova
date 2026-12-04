@@ -2368,20 +2368,34 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 	existing := s.ActiveMessages[threadID]
 	merged := make([]protocol.Message, len(res.Messages))
 	copy(merged, res.Messages)
+	have := make(map[string]bool, len(merged))
+	var oldestIncoming time.Time
+	for i, m := range merged {
+		have[m.ID] = true
+		if i == 0 || m.CreatedAt.Before(oldestIncoming) {
+			oldestIncoming = m.CreatedAt
+		}
+	}
 	for _, cur := range existing {
-		if cur.Status != "streaming" {
+		if cur.Status == "streaming" {
+			idx := slices.IndexFunc(merged, func(m protocol.Message) bool { return m.ID == cur.ID })
+			if idx >= 0 {
+				if merged[idx].Status == "streaming" && len(cur.Text) > len(merged[idx].Text) {
+					merged[idx].Text = cur.Text
+				}
+				if merged[idx].Status == "streaming" && len(cur.Reasoning) > len(merged[idx].Reasoning) {
+					merged[idx].Reasoning = cur.Reasoning
+				}
+			} else if !have[cur.ID] {
+				merged = append(merged, cur)
+				have[cur.ID] = true
+			}
 			continue
 		}
-		idx := slices.IndexFunc(merged, func(m protocol.Message) bool { return m.ID == cur.ID })
-		if idx >= 0 {
-			if merged[idx].Status == "streaming" && len(cur.Text) > len(merged[idx].Text) {
-				merged[idx].Text = cur.Text
-			}
-			if merged[idx].Status == "streaming" && len(cur.Reasoning) > len(merged[idx].Reasoning) {
-				merged[idx].Reasoning = cur.Reasoning
-			}
-		} else {
+		// Keep previously paged-in older messages when the latest page is partial.
+		if res.HasMore && len(res.Messages) > 0 && cur.CreatedAt.Before(oldestIncoming) && !have[cur.ID] {
 			merged = append(merged, cur)
+			have[cur.ID] = true
 		}
 	}
 	sortMessagesByCreatedAt(merged)
@@ -2404,6 +2418,28 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 	queue := make([]protocol.QueuedMessage, len(res.Queue))
 	copy(queue, res.Queue)
 	s.QueuedMessages[threadID] = queue
+}
+
+// MergeOlderMessages adds an older message.list page (fetched with BeforeID)
+// to a thread's loaded messages, skipping ones it already has.
+func (s *AppState) MergeOlderMessages(threadID string, older []protocol.Message) {
+	if threadID == "" || len(older) == 0 {
+		return
+	}
+	existing := s.ActiveMessages[threadID]
+	have := make(map[string]bool, len(existing))
+	for _, m := range existing {
+		have[m.ID] = true
+	}
+	merged := make([]protocol.Message, 0, len(older)+len(existing))
+	for _, m := range older {
+		if !have[m.ID] {
+			merged = append(merged, m)
+		}
+	}
+	merged = append(merged, existing...)
+	sortMessagesByCreatedAt(merged)
+	s.ActiveMessages[threadID] = merged
 }
 
 // ReconcileRuntimeRequests merges daemon runtime requests into ActiveRequests[threadID]
