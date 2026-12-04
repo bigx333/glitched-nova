@@ -2469,3 +2469,28 @@ func TestStickyToastSurvivesStackCapAndExpiry(t *testing.T) {
 		t.Fatalf("expected only the sticky toast after expiry, got %+v", st.Toasts)
 	}
 }
+
+// A message.list snapshot fetched mid-stream but applied after TurnEnd must not
+// send the settled message back to "streaming" (#85).
+func TestApplyMessageListKeepsSettledStatusOverStaleSnapshot(t *testing.T) {
+	s := state.NewAppState(nil)
+	tid := "th-stale"
+	s.ActiveMessages[tid] = []protocol.Message{
+		{ID: "a1", ThreadID: tid, Role: protocol.RoleAssistant, Status: "complete", Text: "Hello world, done."},
+	}
+	s.ApplyMessageList(tid, protocol.MessageListResult{Messages: []protocol.Message{
+		{ID: "a1", ThreadID: tid, Role: protocol.RoleAssistant, Status: "streaming", Text: "Hello wor"},
+	}})
+	got := s.ActiveMessages[tid][0]
+	if got.Status != "complete" || got.Text != "Hello world, done." {
+		t.Fatalf("stale snapshot regressed message: status=%q text=%q", got.Status, got.Text)
+	}
+
+	// A newer snapshot with more text is the daemon's newer truth.
+	s.ApplyMessageList(tid, protocol.MessageListResult{Messages: []protocol.Message{
+		{ID: "a1", ThreadID: tid, Role: protocol.RoleAssistant, Status: "streaming", Text: "Hello world, done. And more"},
+	}})
+	if got := s.ActiveMessages[tid][0]; got.Status != "streaming" {
+		t.Fatalf("newer snapshot should apply; status=%q", got.Status)
+	}
+}
