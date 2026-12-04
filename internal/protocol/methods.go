@@ -101,6 +101,10 @@ const (
 	MethodMessageQueueCancel = "message.queueCancel"
 	MethodMessageQueueNow    = "message.queueSendNow"
 
+	// MethodMessageInterruptSteer interrupts the running turn to deliver a
+	// steered message the provider has not taken yet (Message.SteerPending).
+	MethodMessageInterruptSteer = "message.interruptSteer"
+
 	// request.* (interactive takeovers: clarify, permission, env_request)
 	MethodRequestList    = "request.list"
 	MethodRequestGet     = "request.get"
@@ -783,6 +787,13 @@ type MessageQueueListResult struct {
 type MessageQueueItemParams struct {
 	ThreadID string `json:"threadId"`
 	ItemID   string `json:"itemId"`
+}
+
+// MessageInterruptSteerParams names the pending steered user message to
+// deliver now.
+type MessageInterruptSteerParams struct {
+	ThreadID  string `json:"threadId"`
+	MessageID string `json:"messageId"`
 }
 
 // --- request.* ---

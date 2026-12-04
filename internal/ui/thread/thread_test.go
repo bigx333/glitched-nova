@@ -38,6 +38,7 @@ type mockBackend struct {
 	rollbackCalls    []protocol.ThreadRollbackParams
 	moveHostCalls    []protocol.ThreadMoveHostParams
 	moveHostResult   protocol.ThreadMoveHostResult
+	interruptSteers  []protocol.MessageInterruptSteerParams
 
 	fullToolOutput  string
 	searchFiles     []string
@@ -123,6 +124,10 @@ func (m *mockBackend) Call(_ context.Context, method string, params any, result 
 	case protocol.MethodWorktreeList:
 		if out, ok := result.(*protocol.WorktreeListResult); ok {
 			out.Worktrees = slices.Clone(m.worktrees)
+		}
+	case protocol.MethodMessageInterruptSteer:
+		if p, ok := params.(protocol.MessageInterruptSteerParams); ok {
+			m.interruptSteers = append(m.interruptSteers, p)
 		}
 	case protocol.MethodThreadMoveHost:
 		if p, ok := params.(protocol.ThreadMoveHostParams); ok {

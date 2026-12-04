@@ -192,6 +192,11 @@ type Engine struct {
 	promptSugOrder           *list.List
 	promptSugByThread        map[string]*list.Element
 	promptSugFallbacks       map[string]*promptSugFallback
+
+	// steerMsgs maps a user steer still waiting for the provider to its user
+	// message; see steer_pending.go.
+	steerMsgMu sync.Mutex
+	steerMsgs  map[string]steerMessage
 }
 
 // activeSession tracks a live provider subprocess session attached to one thread.
@@ -1012,6 +1017,14 @@ func (e *Engine) steerLocked(ctx context.Context, commandID string, thread proto
 	}
 	hintPayload, _ := json.Marshal(hint)
 
+	// Track before commit: the commit schedules the steer, which the provider
+	// may confirm before commitAndPublish returns.
+	e.trackSteerMessage(steerID, steerMessage{
+		threadID:      thread.ID,
+		messageID:     userMsg.ID,
+		text:          p.Text,
+		attachmentIDs: attIDs,
+	})
 	_, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:   commandID,
 		CommandType: "message.steer",
@@ -1059,6 +1072,7 @@ func (e *Engine) steerLocked(ctx context.Context, commandID string, thread proto
 		e.hub.PublishHint(hint)
 	})
 	if err != nil {
+		e.untrackSteerMessage(steerID)
 		return protocol.MessageSendResult{}, err
 	}
 	return protocol.MessageSendResult{Message: &userMsg}, nil
@@ -2823,6 +2837,7 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 			// notification never shows up in the user's queue.
 			groups := map[bool][]provider.RoutedSteer{}
 			for _, st := range unacked {
+				e.clearSteerMessage(ctx, st.ID)
 				notification := as.takeLedgerNotification(st.ID)
 				groups[notification] = append(groups[notification], st)
 			}
@@ -3318,6 +3333,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			e.noteSteerConfirmed(as, ev.Steered.SteerID)
 			e.consumeFollowUpSteer(as, ev.Steered.SteerID)
 			e.splitAssistantMessageAtSteer(ctx, as, ev.Steered.SteerID, redactVals)
+			e.clearSteerMessage(ctx, ev.Steered.SteerID)
 		}
 
 	case provider.EventSteerDropped:
@@ -3335,6 +3351,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		// queue drain cannot send the steer right away.
 		mode := steerQueueMode(as.takeLedgerNotification(st.ID))
 		e.disarmSteer(as, st.ID)
+		e.clearSteerMessage(ctx, st.ID)
 		if err := e.enqueueSteerRedispatch(ctx, as.threadID, st.ID, st.Text, attIDs, mode); err != nil && as.ctrl != nil {
 			// Keep it in the ledger: the session-end drain re-dispatches it.
 			as.ctrl.RecordSteer(st.ID, st.Text, st.Attachments)
@@ -3892,6 +3909,9 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 }
 
 func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayload) error {
+	// Past here a pending steer is in the session's ledger; otherwise it was
+	// re-sent or queued.
+	defer e.clearSteerMessageUnlessLedgered(ctx, p.ThreadID, p.SteerID)
 	e.sessionsMu.Lock()
 	as := e.sessions[p.ThreadID]
 	e.sessionsMu.Unlock()
