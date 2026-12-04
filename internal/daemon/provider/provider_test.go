@@ -725,6 +725,10 @@ func runHelperCodex(args []string) {
 			turnSeq++
 			turnID := fmt.Sprintf("turn_codex_%d", turnSeq)
 			prompt := extractCodexPrompt(req.Params)
+			usageScript := ""
+			if rest, ok := strings.CutPrefix(prompt, "usage_script:"); ok {
+				prompt, usageScript = "usage_script", rest
+			}
 			writeFrame(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
@@ -815,8 +819,15 @@ func runHelperCodex(args []string) {
 					"jsonrpc": "2.0",
 					"method":  "thread/tokenUsage/updated",
 					"params": map[string]any{
+						"turnId": turnID,
 						"tokenUsage": map[string]any{
 							"total": map[string]any{
+								"inputTokens":           200,
+								"outputTokens":          50,
+								"reasoningOutputTokens": 20,
+								"totalTokens":           250,
+							},
+							"last": map[string]any{
 								"inputTokens":           200,
 								"outputTokens":          50,
 								"reasoningOutputTokens": 20,
@@ -897,6 +908,33 @@ func runHelperCodex(args []string) {
 						})
 						break
 					}
+				}
+
+			case "usage_script":
+				// Replays scripted tokenUsage payloads (see codexUsageScript)
+				// during the turn and after turn/completed.
+				var script struct {
+					During []map[string]any `json:"during"`
+					After  []map[string]any `json:"after"`
+				}
+				_ = json.Unmarshal([]byte(usageScript), &script)
+				sendUsage := func(tu map[string]any) {
+					writeFrame(map[string]any{
+						"jsonrpc": "2.0",
+						"method":  "thread/tokenUsage/updated",
+						"params":  map[string]any{"threadId": "thr_codex_99", "turnId": turnID, "tokenUsage": tu},
+					})
+				}
+				for _, tu := range script.During {
+					sendUsage(tu)
+				}
+				writeFrame(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "turn/completed",
+					"params":  map[string]any{"turn": map[string]any{"id": turnID, "status": "completed"}},
+				})
+				for _, tu := range script.After {
+					sendUsage(tu)
 				}
 
 			case "two_responses":

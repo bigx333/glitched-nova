@@ -101,8 +101,8 @@ func TestCodexUsageDelta(t *testing.T) {
 
 func TestCodexLastOnlyUsageDoesNotClobberTotalBaseline(t *testing.T) {
 	sess := &codexSession{
-		activeRunID: "run-1",
-		events:      make(chan AgentEvent, 8),
+		activeTurnID: "turn-1",
+		events:       make(chan AgentEvent, 8),
 	}
 	send := func(raw string) UsageUpdateEvent {
 		sess.handleUsageNotification(json.RawMessage(raw), []byte(raw))
@@ -122,5 +122,158 @@ func TestCodexLastOnlyUsageDoesNotClobberTotalBaseline(t *testing.T) {
 	u3 := send(`{"tokenUsage":{"total":{"inputTokens":1500,"outputTokens":150,"totalTokens":1650},"last":{"inputTokens":500,"outputTokens":50,"totalTokens":550}}}`)
 	if u3.Usage.TotalTokens != 1860 {
 		t.Fatalf("next total update = %+v, want 1860 (preserved 1100 baseline)", u3.Usage)
+	}
+}
+
+// codexUsageBreakdown builds a TokenUsageBreakdown payload (total = in + out).
+func codexUsageBreakdown(in, out int64) map[string]any {
+	return map[string]any{
+		"inputTokens":           in,
+		"cachedInputTokens":     0,
+		"outputTokens":          out,
+		"reasoningOutputTokens": 0,
+		"totalTokens":           in + out,
+	}
+}
+
+func codexTokenUsagePayload(total, last map[string]any) map[string]any {
+	tu := map[string]any{"total": total, "modelContextWindow": 10000}
+	if last != nil {
+		tu["last"] = last
+	}
+	return tu
+}
+
+// codexUsageScript is a prompt the fake app-server answers by sending the
+// during payloads, turn/completed, then the after payloads.
+func codexUsageScript(t *testing.T, during, after []map[string]any) string {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{"during": during, "after": after})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "usage_script:" + string(b)
+}
+
+func startCodexUsageSession(t *testing.T) Session {
+	t.Helper()
+	sess, err := helperCodexAdapter(t, "codex").StartSession(context.Background(), SessionRequest{
+		ThreadID: "thr_codex_usage",
+		RunID:    "run_codex_usage",
+	}, NewTurnControl(context.Background()))
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	t.Cleanup(func() { _ = sess.Close() })
+	_ = waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
+	return sess
+}
+
+// runCodexTurnUsages runs one turn and returns every UsageUpdate emitted
+// before turn/completed.
+func runCodexTurnUsages(t *testing.T, sess Session, prompt string) []UsageUpdateEvent {
+	t.Helper()
+	if err := sess.SendTurn(context.Background(), TurnInput{Text: prompt}); err != nil {
+		t.Fatalf("SendTurn: %v", err)
+	}
+	var out []UsageUpdateEvent
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case e, ok := <-sess.Events():
+			if !ok {
+				t.Fatalf("codex events closed early")
+			}
+			switch e.Kind {
+			case EventUsageUpdate:
+				out = append(out, *e.UsageUpdate)
+			case EventTurnCompleted:
+				return out
+			}
+		case <-deadline:
+			t.Fatalf("timeout waiting for codex turn")
+		}
+	}
+}
+
+func TestCodexUsageDuplicateNotificationNotDoubleCounted(t *testing.T) {
+	sess := startCodexUsageSession(t)
+	n := codexTokenUsagePayload(codexUsageBreakdown(1000, 100), codexUsageBreakdown(1000, 100))
+	ups := runCodexTurnUsages(t, sess, codexUsageScript(t, []map[string]any{n, n}, nil))
+	if len(ups) != 2 {
+		t.Fatalf("got %d usage updates, want 2", len(ups))
+	}
+	want := protocol.TokenUsage{InputTokens: 1000, OutputTokens: 100, TotalTokens: 1100}
+	if got := ups[1].Usage; got != want {
+		t.Fatalf("usage after duplicate = %+v, want %+v", got, want)
+	}
+}
+
+func TestCodexUsageWithNoActiveTurnIsNotEmitted(t *testing.T) {
+	sess := startCodexUsageSession(t)
+	// Run 1 reports 1100; a late update after turn/completed moves the
+	// thread total to 1500 but belongs to no turn.
+	run1 := codexUsageScript(t,
+		[]map[string]any{codexTokenUsagePayload(codexUsageBreakdown(1000, 100), codexUsageBreakdown(1000, 100))},
+		[]map[string]any{codexTokenUsagePayload(codexUsageBreakdown(1350, 150), codexUsageBreakdown(350, 50))},
+	)
+	if ups := runCodexTurnUsages(t, sess, run1); len(ups) != 1 || ups[0].Usage.TotalTokens != 1100 {
+		t.Fatalf("run 1 usage updates = %+v, want one with 1100", ups)
+	}
+
+	run2 := codexUsageScript(t,
+		[]map[string]any{codexTokenUsagePayload(codexUsageBreakdown(2350, 250), codexUsageBreakdown(1000, 100))},
+		nil,
+	)
+	// The late update must not surface as a stale UsageUpdate before run 2's,
+	// and must not count toward run 2.
+	ups := runCodexTurnUsages(t, sess, run2)
+	if len(ups) != 1 {
+		t.Fatalf("run 2 got %d usage updates (%+v), want 1", len(ups), ups)
+	}
+	want := protocol.TokenUsage{InputTokens: 1000, OutputTokens: 100, TotalTokens: 1100}
+	if got := ups[0].Usage; got != want {
+		t.Fatalf("run 2 usage = %+v, want %+v", got, want)
+	}
+}
+
+func TestCodexUsageResumeWithoutBaselineUsesLast(t *testing.T) {
+	sess := startCodexUsageSession(t)
+	// First update in this process on a long resumed thread.
+	ups := runCodexTurnUsages(t, sess, codexUsageScript(t, []map[string]any{
+		codexTokenUsagePayload(codexUsageBreakdown(90000, 4000), codexUsageBreakdown(1000, 100)),
+	}, nil))
+	if len(ups) != 1 {
+		t.Fatalf("got %d usage updates, want 1", len(ups))
+	}
+	want := protocol.TokenUsage{InputTokens: 1000, OutputTokens: 100, TotalTokens: 1100}
+	if got := ups[0].Usage; got != want {
+		t.Fatalf("resumed usage = %+v, want last %+v", got, want)
+	}
+	if cu := ups[0].ContextUsage; cu == nil || cu.UsedTokens != 1100 {
+		t.Fatalf("resumed context = %+v, want 1100 from last", cu)
+	}
+}
+
+func TestCodexUsageWithoutLast(t *testing.T) {
+	sess := startCodexUsageSession(t)
+	ups := runCodexTurnUsages(t, sess, codexUsageScript(t, []map[string]any{
+		codexTokenUsagePayload(codexUsageBreakdown(1000, 100), nil),
+		codexTokenUsagePayload(codexUsageBreakdown(2300, 150), nil),
+	}, nil))
+	if len(ups) != 2 {
+		t.Fatalf("got %d usage updates, want 2", len(ups))
+	}
+	// No baseline and no last: the total is all there is, but it may be the
+	// whole thread, so no context reading.
+	if ups[0].Usage.TotalTokens != 1100 || ups[0].ContextUsage != nil {
+		t.Fatalf("first update = %+v, want usage 1100 and no context", ups[0])
+	}
+	// With a baseline, the delta stands in for last.
+	if ups[1].Usage.TotalTokens != 2450 {
+		t.Fatalf("second update usage = %+v, want 2450", ups[1].Usage)
+	}
+	if cu := ups[1].ContextUsage; cu == nil || cu.UsedTokens != 1350 {
+		t.Fatalf("second update context = %+v, want 1350 (delta)", cu)
 	}
 }
