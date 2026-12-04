@@ -1750,6 +1750,9 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 	if th, err := e.store.GetThread(ctx, threadID); err == nil && e.canSteer(th.ProviderID, threadID, attIDs) {
 		delivery = "steer"
 	}
+	if target.Mode == queuedMessageModeSteerRedispatch {
+		return e.sendWithoutUserMessage(ctx, threadID, target.Text, attIDs, delivery, target.Mode)
+	}
 	return e.SendMessage(ctx, commandID, protocol.MessageSendParams{
 		ThreadID:      threadID,
 		Text:          target.Text,
@@ -3253,6 +3256,29 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			e.splitAssistantMessageAtSteer(ctx, as, ev.Steered.SteerID, redactVals)
 		}
 
+	case provider.EventSteerDropped:
+		if ev.SteerDropped == nil || e.closed.Load() {
+			return
+		}
+		st := ev.SteerDropped.Steer
+		var attIDs []string
+		for _, a := range st.Attachments {
+			attIDs = append(attIDs, a.ID)
+		}
+		// Decide here, in event order: a Stop cancels queued steers before the
+		// stopped turn's result, so the run is still active and the steer waits
+		// in the queue instead of restarting work the user just stopped.
+		as.mu.Lock()
+		running := as.activeRunID != ""
+		as.mu.Unlock()
+		if running {
+			e.enqueueSteerRedispatch(ctx, as.threadID, st.ID, st.Text, attIDs)
+			return
+		}
+		go func(threadID string) {
+			_ = e.redispatchSteer(context.Background(), threadID, st.Text, attIDs)
+		}(as.threadID)
+
 	case provider.EventUsageUpdate:
 		if ev.UsageUpdate == nil {
 			return
@@ -3763,8 +3789,8 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 				attIDs = append(attIDs, a.ID)
 			}
 			go func(tid, text, mode string, atts []string) {
-				if mode == queuedMessageModeNotification {
-					_, _ = e.sendWithoutUserMessage(context.Background(), tid, text, atts, "auto")
+				if mode == queuedMessageModeNotification || mode == queuedMessageModeSteerRedispatch {
+					_, _ = e.sendWithoutUserMessage(context.Background(), tid, text, atts, "auto", mode)
 					return
 				}
 				_, _ = e.SendMessage(context.Background(), "", protocol.MessageSendParams{
@@ -3810,18 +3836,12 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 	if err := sess.Steer(ctx, p.SteerID, p.Text, turnAtts); err != nil {
 		e.disarmSteer(as, p.SteerID)
 		// If adapter doesn't support in-flight steering, leave it in steer ledger
-		// or queue it for the next turn. Notification mode re-sends the text
-		// without inserting a second user message.
+		// or queue it for the next turn.
 		if errors.Is(err, provider.ErrUnsupported) {
 			if ctrl != nil {
 				ctrl.AckSteer(p.SteerID)
 			}
-			_, _ = e.store.EnqueueMessage(ctx, protocol.QueuedMessage{
-				ThreadID:    p.ThreadID,
-				Text:        p.Text,
-				Attachments: e.resolveAttachments(ctx, p.AttachmentIDs),
-				Mode:        queuedMessageModeNotification,
-			})
+			e.enqueueSteerRedispatch(ctx, p.ThreadID, p.SteerID, p.Text, p.AttachmentIDs)
 			return nil
 		}
 		return err
@@ -3834,8 +3854,24 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 // notification path, which starts, steers or queues a turn without inserting
 // another user message.
 func (e *Engine) redispatchSteer(ctx context.Context, threadID, text string, attachmentIDs []string) error {
-	_, err := e.sendWithoutUserMessage(ctx, threadID, text, attachmentIDs, "auto")
+	_, err := e.sendWithoutUserMessage(ctx, threadID, text, attachmentIDs, "auto", queuedMessageModeSteerRedispatch)
 	return err
+}
+
+// enqueueSteerRedispatch queues an undelivered steer for the next turn without
+// taking the thread lock. The queued item reuses the steer's user message.
+func (e *Engine) enqueueSteerRedispatch(ctx context.Context, threadID, steerID, text string, attachmentIDs []string) {
+	qm, err := e.store.EnqueueMessage(ctx, protocol.QueuedMessage{
+		ID:          "qm_" + steerID,
+		ThreadID:    threadID,
+		Text:        text,
+		Attachments: e.resolveAttachments(ctx, attachmentIDs),
+		Mode:        queuedMessageModeSteerRedispatch,
+	})
+	if err != nil {
+		return
+	}
+	e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintInsert, qm.ID, protocol.HintScopes{ThreadID: threadID})
 }
 
 func (e *Engine) stopActiveSessionLocked(ctx context.Context, threadID string, teardown bool) {

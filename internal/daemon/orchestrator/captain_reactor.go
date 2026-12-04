@@ -29,6 +29,7 @@ const (
 	defaultCaptainReactorMaxNotifiedRuns = 4096
 	maxCrewSummaryChars                  = 600
 	queuedMessageModeNotification        = protocol.QueuedMessageModeNotification
+	queuedMessageModeSteerRedispatch     = protocol.QueuedMessageModeSteerRedispatch
 )
 
 // CrewCompletionSummary captures the outcome of one completed or failed crew run
@@ -203,7 +204,7 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 			if serr != nil {
 				return AgentNotificationResult{}, serr
 			}
-			sendRes, qerr := e.enqueueNotificationLocked(ctx, target, wakePrompt, nil)
+			sendRes, qerr := e.enqueueNotificationLocked(ctx, target, wakePrompt, nil, queuedMessageModeNotification)
 			if qerr != nil {
 				return AgentNotificationResult{Item: saved}, qerr
 			}
@@ -215,7 +216,7 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 			if serr != nil {
 				return AgentNotificationResult{}, serr
 			}
-			if serr := e.steerNotificationLocked(ctx, target, wakePrompt, nil); serr != nil {
+			if serr := e.steerNotificationLocked(ctx, target, wakePrompt, nil, true); serr != nil {
 				return AgentNotificationResult{Item: saved}, serr
 			}
 			return AgentNotificationResult{Item: saved}, nil
@@ -231,7 +232,7 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 				if serr != nil {
 					return AgentNotificationResult{}, serr
 				}
-				if serr := e.steerNotificationLocked(ctx, target, wakePrompt, nil); serr != nil {
+				if serr := e.steerNotificationLocked(ctx, target, wakePrompt, nil, true); serr != nil {
 					return AgentNotificationResult{Item: saved}, serr
 				}
 				return AgentNotificationResult{Item: saved}, nil
@@ -240,7 +241,7 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 			if serr != nil {
 				return AgentNotificationResult{}, serr
 			}
-			sendRes, qerr := e.enqueueNotificationLocked(ctx, target, wakePrompt, nil)
+			sendRes, qerr := e.enqueueNotificationLocked(ctx, target, wakePrompt, nil, queuedMessageModeNotification)
 			if qerr != nil {
 				return AgentNotificationResult{Item: saved}, qerr
 			}
@@ -265,13 +266,14 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 // sendNotificationWake dispatches a previously queued or fallback notification
 // wake without creating a duplicate notification TurnItem or a user bubble.
 func (e *Engine) sendNotificationWake(ctx context.Context, threadID, wakePrompt, delivery string) (protocol.MessageSendResult, error) {
-	return e.sendWithoutUserMessage(ctx, threadID, wakePrompt, nil, delivery)
+	return e.sendWithoutUserMessage(ctx, threadID, wakePrompt, nil, delivery, queuedMessageModeNotification)
 }
 
 // sendWithoutUserMessage delivers text (and attachments) to the agent like
 // SendMessage, but persists no user message: used for notification wakes and
-// for re-dispatching steers whose user message already exists.
-func (e *Engine) sendWithoutUserMessage(ctx context.Context, threadID, wakePrompt string, attachmentIDs []string, delivery string) (protocol.MessageSendResult, error) {
+// for re-dispatching steers whose user message already exists. queueMode tags
+// the queued item when the thread is busy.
+func (e *Engine) sendWithoutUserMessage(ctx context.Context, threadID, wakePrompt string, attachmentIDs []string, delivery, queueMode string) (protocol.MessageSendResult, error) {
 	threadID = strings.TrimSpace(threadID)
 	wakePrompt = strings.TrimSpace(wakePrompt)
 	if threadID == "" || (wakePrompt == "" && len(attachmentIDs) == 0) {
@@ -300,19 +302,16 @@ func (e *Engine) sendWithoutUserMessage(ctx context.Context, threadID, wakePromp
 	if e.threadBusy(target) {
 		switch delivery {
 		case "queue":
-			return e.enqueueNotificationLocked(ctx, target, wakePrompt, attachmentIDs)
+			return e.enqueueNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode)
 		case "steer":
-			if len(attachmentIDs) > 0 && !e.providerSteersAttachments(providerID) {
-				return e.enqueueNotificationLocked(ctx, target, wakePrompt, attachmentIDs)
-			}
-			return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs)
+			return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode == queuedMessageModeNotification)
 		case "interrupt":
 			e.stopActiveSessionLocked(ctx, target.ID, false)
 		default:
 			if e.canSteer(providerID, target.ID, attachmentIDs) {
-				return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs)
+				return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode == queuedMessageModeNotification)
 			}
-			return e.enqueueNotificationLocked(ctx, target, wakePrompt, attachmentIDs)
+			return e.enqueueNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode)
 		}
 	}
 
@@ -402,7 +401,7 @@ func (e *Engine) resolveThreadExecutionConfigLocked(
 	return providerID, modelID, effort, speed, permMode, thread
 }
 
-func (e *Engine) enqueueNotificationLocked(ctx context.Context, thread protocol.Thread, wakePrompt string, attachmentIDs []string) (protocol.MessageSendResult, error) {
+func (e *Engine) enqueueNotificationLocked(ctx context.Context, thread protocol.Thread, wakePrompt string, attachmentIDs []string, mode string) (protocol.MessageSendResult, error) {
 	now := e.nowFn()
 	existingQueue, _ := e.store.ListQueuedMessages(ctx, thread.ID)
 	attachments := e.resolveAttachments(ctx, attachmentIDs)
@@ -412,7 +411,7 @@ func (e *Engine) enqueueNotificationLocked(ctx context.Context, thread protocol.
 		ThreadID:    thread.ID,
 		Text:        wakePrompt,
 		Attachments: attachments,
-		Mode:        queuedMessageModeNotification,
+		Mode:        mode,
 		Position:    len(existingQueue),
 		CreatedAt:   now,
 	}
@@ -456,14 +455,17 @@ func (e *Engine) enqueueNotificationLocked(ctx context.Context, thread protocol.
 	return protocol.MessageSendResult{Queued: &qm}, nil
 }
 
-func (e *Engine) steerNotificationLocked(ctx context.Context, thread protocol.Thread, wakePrompt string, attachmentIDs []string) error {
+// steerNotificationLocked steers text without a user message: a Captain
+// notification, or a re-dispatched user steer (notification=false, so its
+// reply still splits below the steered message).
+func (e *Engine) steerNotificationLocked(ctx context.Context, thread protocol.Thread, wakePrompt string, attachmentIDs []string, notification bool) error {
 	now := e.nowFn()
 	effectPayload, _ := json.Marshal(turnSteerEffectPayload{
 		ThreadID:      thread.ID,
 		SteerID:       uuid.NewString(),
 		Text:          wakePrompt,
 		AttachmentIDs: attachmentIDs,
-		Notification:  true,
+		Notification:  notification,
 	})
 	_, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandType: "notification.steer",

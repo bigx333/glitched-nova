@@ -146,6 +146,7 @@ const (
 	EventCommandOutputChunk AgentEventKind = "command_output_chunk"
 	EventRuntimeRequest     AgentEventKind = "runtime_request"
 	EventSteered            AgentEventKind = "steered"
+	EventSteerDropped       AgentEventKind = "steer_dropped"
 	EventTurnCompleted      AgentEventKind = "turn_completed"
 	EventUsageUpdate        AgentEventKind = "usage_update"
 	EventError              AgentEventKind = "error"
@@ -169,6 +170,7 @@ type AgentEvent struct {
 	CommandOutputChunk *CommandOutputChunkEvent `json:"commandOutputChunk,omitempty"`
 	RuntimeRequest     *RuntimeRequestEvent     `json:"runtimeRequest,omitempty"`
 	Steered            *SteeredEvent            `json:"steered,omitempty"`
+	SteerDropped       *SteerDroppedEvent       `json:"steerDropped,omitempty"`
 	TurnCompleted      *TurnCompletedEvent      `json:"turnCompleted,omitempty"`
 	UsageUpdate        *UsageUpdateEvent        `json:"usageUpdate,omitempty"`
 	Error              *ErrorEvent              `json:"error,omitempty"`
@@ -249,6 +251,14 @@ type SteeredEvent struct {
 	SteerID string `json:"steerId"`
 	Text    string `json:"text,omitempty"`
 	TurnID  string `json:"turnId,omitempty"`
+}
+
+// SteerDroppedEvent reports a steer the runtime discarded before delivering it
+// (e.g. cancelled by a Stop). The session already removed it from the steer
+// ledger; the orchestrator re-dispatches it.
+type SteerDroppedEvent struct {
+	Steer RoutedSteer `json:"steer"`
+	State string      `json:"state,omitempty"`
 }
 
 // TurnCompletedEvent signals that the active turn reached a terminal state.

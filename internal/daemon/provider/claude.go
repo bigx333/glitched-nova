@@ -1309,12 +1309,16 @@ func (s *claudeSession) StopTurn(ctx context.Context) error {
 	return s.sendInterrupt()
 }
 
+// sendInterrupt also cancels queued steers (cancel_queued) so they do not run
+// as an orphan turn after the stopped turn's result; each gets a "cancelled"
+// command_lifecycle frame and is re-dispatched by the orchestrator.
 func (s *claudeSession) sendInterrupt() error {
 	payload := map[string]any{
 		"type":       "control_request",
 		"request_id": "int_" + uuid.NewString(),
 		"request": map[string]any{
-			"subtype": "interrupt",
+			"subtype":       "interrupt",
+			"cancel_queued": true,
 		},
 	}
 	if err := s.writeJSON(payload); err != nil {
@@ -1766,9 +1770,12 @@ func (s *claudeSession) handleLine(line []byte) {
 	}
 }
 
-// handleCommandLifecycle acks a steer once the CLI dequeues it into the
-// conversation ("started"). "queued" only means the CLI read stdin: a session
-// closed before "started" never delivered the steer, so it stays in the ledger.
+// handleCommandLifecycle follows a steer's CLI command. "started" (dequeued
+// into the conversation) acks it; "queued" only means the CLI read stdin. A
+// "cancelled", "discarded" or "refused" while the steer is still unacked means
+// it was never delivered, so it leaves the ledger as EventSteerDropped for
+// re-dispatch. A cancel after "started" finds it already acked: it belongs to
+// the aborted turn that consumed it and is not re-sent.
 func (s *claudeSession) handleCommandLifecycle(rawLine []byte) {
 	var frame struct {
 		CommandID string `json:"command_uuid"`
@@ -1777,7 +1784,12 @@ func (s *claudeSession) handleCommandLifecycle(rawLine []byte) {
 	if err := json.Unmarshal(rawLine, &frame); err != nil {
 		return
 	}
-	if frame.State != "started" && frame.State != "completed" {
+	delivered := false
+	switch frame.State {
+	case "started", "completed":
+		delivered = true
+	case "cancelled", "discarded", "refused":
+	default:
 		return
 	}
 	s.stateMu.Lock()
@@ -1787,18 +1799,26 @@ func (s *claudeSession) handleCommandLifecycle(rawLine []byte) {
 	if !ok {
 		return
 	}
-	acked, ok := s.ctrl.AckSteer(steerID)
+	steer, ok := s.ctrl.AckSteer(steerID)
 	if !ok {
 		return
 	}
+	if delivered {
+		s.emit(AgentEvent{
+			Kind: EventSteered,
+			Raw:  append(json.RawMessage(nil), rawLine...),
+			Steered: &SteeredEvent{
+				SteerID: steer.ID,
+				Text:    steer.Text,
+				TurnID:  s.ctrl.ActiveTurnID(),
+			},
+		})
+		return
+	}
 	s.emit(AgentEvent{
-		Kind: EventSteered,
-		Raw:  append(json.RawMessage(nil), rawLine...),
-		Steered: &SteeredEvent{
-			SteerID: acked.ID,
-			Text:    acked.Text,
-			TurnID:  s.ctrl.ActiveTurnID(),
-		},
+		Kind:         EventSteerDropped,
+		Raw:          append(json.RawMessage(nil), rawLine...),
+		SteerDropped: &SteerDroppedEvent{Steer: steer, State: frame.State},
 	})
 }
 
