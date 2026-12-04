@@ -26,15 +26,16 @@ const maxLinkCommits = 200
 // worktree has checked out now (crews often switch or create branches in
 // place). A pull matches when its head branch is one of those branch names,
 // or when its head commit is among the commits those revisions have on top of
-// the long-lived branches: defaultBranch, any PR base that is not itself some
-// PR's head, and any base a merged PR landed in unless an open PR still has it
-// as head. Open stacked PR bases are therefore not subtracted, and the closest
-// thread (fewest commits from its tip) wins; ties stay unlinked.
+// the long-lived branches: defaultBranch, main/master, any PR base that is
+// not itself some PR's head, and any base a merged PR landed in (an
+// integration branch such as develop). Open stacked PR bases are therefore not
+// subtracted, and the closest thread (fewest commits from its tip) wins; ties
+// stay unlinked. A SHA match is dropped when the PR's head is already in its
+// own base branch.
 //
-// Two guards keep integration branches (such as develop) from being credited
-// to crews cut from them: a SHA match is dropped when the PR's head is already
-// in its own base, and a PR whose head branch has merged PRs landed in it
-// (develop in a develop->main release PR) only matches a thread's exact tip.
+// Known limit: once a PR has merged into an open stack base (feat-b into
+// feat-a while feat-a->main is open), feat-a is long-lived, so A can only link
+// by branch name, not by SHA from a differently named local branch.
 //
 // Threads sharing a worktree or branch (side threads and crews inherit their
 // parent's) defer to the one whose parent is not in the sharing group; with no
@@ -47,13 +48,9 @@ func (r *Runner) LinkPullsToThreads(ctx context.Context, repoPath, defaultBranch
 	slices.SortFunc(cands, func(a, b PullLinkCandidate) int { return strings.Compare(a.ThreadID, b.ThreadID) })
 
 	heads := map[string]bool{}
-	openHeads := map[string]bool{}
 	for _, pr := range pulls {
 		if pr.HeadBranch != "" {
 			heads[pr.HeadBranch] = true
-			if pr.State == protocol.PullStateOpen || pr.State == protocol.PullStateDraft {
-				openHeads[pr.HeadBranch] = true
-			}
 		}
 	}
 	longLived := map[string]bool{
@@ -63,21 +60,8 @@ func (r *Runner) LinkPullsToThreads(ctx context.Context, repoPath, defaultBranch
 	if defaultBranch != "" {
 		longLived[defaultBranch] = true
 	}
-	// integration marks branches merged PRs landed in. They are long-lived
-	// unless an open PR still has them as head (an open stack base).
-	integration := map[string]bool{}
 	for _, pr := range pulls {
-		if pr.BaseBranch == "" {
-			continue
-		}
-		if pr.State == protocol.PullStateMerged {
-			integration[pr.BaseBranch] = true
-			if !openHeads[pr.BaseBranch] {
-				longLived[pr.BaseBranch] = true
-			}
-			continue
-		}
-		if pr.LinkedThreadID == "" && !heads[pr.BaseBranch] {
+		if (pr.LinkedThreadID == "" || pr.State == protocol.PullStateMerged) && pr.BaseBranch != "" && (!heads[pr.BaseBranch] || pr.State == protocol.PullStateMerged) {
 			longLived[pr.BaseBranch] = true
 		}
 	}
@@ -257,11 +241,7 @@ func (r *Runner) LinkPullsToThreads(ctx context.Context, repoPath, defaultBranch
 	}
 	for _, i := range pending {
 		pr := &pulls[i]
-		h := best[pr.HeadSHA]
-		if h == nil || h.ambiguous || (integration[pr.HeadBranch] && h.dist > 0) {
-			continue
-		}
-		if !r.inBranch(ctx, repoPath, pr.HeadSHA, pr.BaseBranch, refs) {
+		if h := best[pr.HeadSHA]; h != nil && !h.ambiguous && !r.inBranch(ctx, repoPath, pr.HeadSHA, pr.BaseBranch, refs) {
 			pr.LinkedThreadID = h.threadID
 		}
 	}

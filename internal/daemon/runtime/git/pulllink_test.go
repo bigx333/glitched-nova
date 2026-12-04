@@ -366,35 +366,3 @@ func TestLinkPullsToThreadsSharedWorktreeOwnedByRoot(t *testing.T) {
 		}
 	}
 }
-
-// Stack where B merged into feat-a while A (feat-a->main) is still open:
-// feat-a must not be subtracted as long-lived, so A still links to the crew whose local
-// branch (different name) sits at feat-a's tip.
-func TestLinkPullsToThreadsMergedIntoOpenStackBase(t *testing.T) {
-	l := newLinkRepo(t)
-	l.run("update-ref", "refs/remotes/origin/main", "main")
-
-	l.run("checkout", "-b", "crew/a")
-	l.commitIn(l.dir, "a1.txt")
-	l.run("checkout", "-b", "crew/b")
-	bHead := l.commitIn(l.dir, "b1.txt")
-	l.run("checkout", "crew/a")
-	l.run("merge", "--no-ff", "-m", "merge b into feat-a", "crew/b")
-	aHead := l.run("rev-parse", "HEAD")
-	l.run("update-ref", "refs/remotes/origin/feat-a", aHead)
-	l.run("checkout", "main")
-
-	pulls := []protocol.PullRequest{
-		{ID: "A", HeadBranch: "feat-a", BaseBranch: "main", HeadSHA: aHead, State: protocol.PullStateOpen},
-		{ID: "B", HeadBranch: "feat-b", BaseBranch: "feat-a", HeadSHA: bHead, State: protocol.PullStateMerged},
-	}
-	l.r.LinkPullsToThreads(context.Background(), l.dir, "main", pulls, []PullLinkCandidate{
-		{ThreadID: "thr_a", Branch: "crew/a"},
-	})
-	if pulls[0].LinkedThreadID != "thr_a" {
-		t.Errorf("open stack base PR A: got %q, want thr_a", pulls[0].LinkedThreadID)
-	}
-	if pulls[1].LinkedThreadID != "" {
-		t.Errorf("merged PR B (already in feat-a): got %q, want unlinked", pulls[1].LinkedThreadID)
-	}
-}

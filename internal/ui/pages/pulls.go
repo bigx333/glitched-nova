@@ -147,6 +147,19 @@ func repoPathForPull(st *state.AppState, pr *protocol.PullRequest) string {
 	return defaultRepoPath(st)
 }
 
+// projectIDForRepoPath returns the project rooted at repoPath, or "".
+func projectIDForRepoPath(st *state.AppState, repoPath string) string {
+	if st == nil || repoPath == "" {
+		return ""
+	}
+	for _, proj := range st.Projects {
+		if proj.RootPath == repoPath {
+			return proj.ID
+		}
+	}
+	return ""
+}
+
 func defaultRepoPath(st *state.AppState) string {
 	if st == nil {
 		return ""
@@ -354,8 +367,8 @@ func (p *Pages) renderPullListView(c *ui.Context, st *state.AppState) {
 						st.PushToast(state.ToastInfo, "Pull requests refreshed", "Showing local cached pull requests")
 						return
 					}
-					// Merge, not replace: Overview panes merged other projects' PRs here.
-					st.MergePulls(res.Pulls)
+					// Only this repo's entries: Overview panes keep other projects' PRs here.
+					st.ReplaceRepoPulls(projectIDForRepoPath(st, repoPath), res.Pulls)
 					st.PushToast(state.ToastSuccess, "Pull requests synced", "Updated from gh CLI")
 				})
 			})
@@ -1233,7 +1246,7 @@ func renderNewPRModal(c *ui.Context, st *state.AppState, ps *pullsPageState) {
 						return
 					}
 					if refreshedOK && len(refreshed.Pulls) > 0 {
-						st.MergePulls(refreshed.Pulls)
+						st.ReplaceRepoPulls(projectIDForRepoPath(st, repoPath), refreshed.Pulls)
 					}
 					if created.ID != "" {
 						if !slices.ContainsFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == created.ID }) {

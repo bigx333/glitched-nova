@@ -11,17 +11,25 @@ import (
 	"glitched-nova/internal/ui/state"
 )
 
-// Overview panes merge other projects' PRs into st.Pulls and never refetch;
-// the Pulls page Refresh must merge, not replace, or those cards go empty.
-func TestPullsRefreshKeepsOtherProjectsPulls(t *testing.T) {
+// Refresh replaces only the refreshed repo's PRs: other projects' PRs (loaded
+// by Overview panes) survive, a PR that dropped out of the refreshed repo's
+// list is removed, and the hub's LinkedThreadID is taken as-is.
+func TestPullsRefreshReplacesOnlyRefreshedRepo(t *testing.T) {
 	bk := newRecordingBackend()
 	bk.pullsResult = []protocol.PullRequest{
-		{ID: "org/nova#7", Number: 7, Title: "feat: native full-parity pages (refreshed)", State: protocol.PullStateOpen},
-		{ID: "org/nova#100", Number: 100, Title: "fix: brand new", State: protocol.PullStateOpen},
+		{ID: "org/nova#7", RepoFullName: "org/nova", Number: 7, Title: "feat: native full-parity pages (refreshed)", State: protocol.PullStateOpen},
+		{ID: "org/nova#100", RepoFullName: "org/nova", Number: 100, Title: "fix: brand new", State: protocol.PullStateOpen, LinkedThreadID: "th-new"},
 	}
 	st := seedPagesTestStateWithBackend(bk)
-	other := protocol.PullRequest{ID: "org/docs#3", Number: 3, Title: "docs: overview-loaded", State: protocol.PullStateOpen, ProjectID: "proj-2", LinkedThreadID: "th-docs"}
-	st.Pulls = append(st.Pulls, other)
+	if i := slices.IndexFunc(st.Pulls, func(p protocol.PullRequest) bool { return p.ID == "org/nova#7" }); i >= 0 {
+		st.Pulls[i].LinkedThreadID = "th-stale" // the hub no longer reports this link
+	} else {
+		t.Fatal("seed state is missing org/nova#7")
+	}
+	st.Pulls = append(st.Pulls,
+		protocol.PullRequest{ID: "org/nova#5", RepoFullName: "org/nova", Number: 5, Title: "gone: dropped from gh", State: protocol.PullStateOpen},
+		protocol.PullRequest{ID: "org/docs#3", RepoFullName: "org/docs", Number: 3, Title: "docs: overview-loaded", State: protocol.PullStateOpen, ProjectID: "proj-2", LinkedThreadID: "th-docs"},
+	)
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
 	tt := ui.NewTester(func(c *ui.Context) { shell.RootView(c, st, routes) }, 1440, 1280)
@@ -44,12 +52,19 @@ func TestPullsRefreshKeepsOtherProjectsPulls(t *testing.T) {
 		return st.Pulls[i], true
 	}
 	if got, ok := byID("org/docs#3"); !ok || got.LinkedThreadID != "th-docs" {
-		t.Fatalf("Refresh dropped the other project's PR: %+v ok=%v", got, ok)
+		t.Errorf("Refresh dropped the other project's PR: %+v ok=%v", got, ok)
 	}
-	if got, ok := byID("org/nova#7"); !ok || got.Title != "feat: native full-parity pages (refreshed)" {
-		t.Fatalf("Refresh did not update existing PR: %+v ok=%v", got, ok)
+	if _, ok := byID("org/nova#5"); ok {
+		t.Errorf("PR dropped from the refreshed repo's list is still present")
 	}
-	if _, ok := byID("org/nova#100"); !ok {
-		t.Fatalf("Refresh did not add new PR")
+	got, ok := byID("org/nova#7")
+	if !ok || got.Title != "feat: native full-parity pages (refreshed)" {
+		t.Errorf("Refresh did not update existing PR: %+v ok=%v", got, ok)
+	}
+	if got.LinkedThreadID != "" {
+		t.Errorf("stale link survived refresh: LinkedThreadID=%q", got.LinkedThreadID)
+	}
+	if got, ok := byID("org/nova#100"); !ok || got.LinkedThreadID != "th-new" || got.ProjectID != "proj-1" {
+		t.Errorf("new PR not added with hub link and project tag: %+v ok=%v", got, ok)
 	}
 }
