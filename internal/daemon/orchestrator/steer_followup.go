@@ -29,7 +29,8 @@ const defaultFollowUpWindow = 15 * time.Second
 // instead of starting a turn that would take the follow-up's output.
 type followUpTurn struct {
 	// runID is the run to reopen; empty starts a new run (no user message)
-	// because the run the steer was queued behind ended in an error.
+	// because the run the steer was queued behind ended in an error, or
+	// because the provider started the turn on its own.
 	runID   string
 	steerID string
 	// extraSteers were written while the follow-up was awaited. The provider
@@ -363,18 +364,10 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 		fu = &followUpTurn{runID: as.lastSettledRunID}
 		as.followUp = fu
 	}
-	if fu == nil && as.providerTurnStarted {
-		// The provider started a turn of its own (Claude waking on a
-		// background task notification). Without a run its output would never
-		// be persisted or settled, so it streams into a new run.
-		fu = &followUpTurn{}
-		as.followUp = fu
-	}
 	if fu == nil || fu.opening {
 		as.mu.Unlock()
 		return
 	}
-	as.providerTurnStarted = false
 	as.inferredSteerRunID = ""
 	as.inferredSteerIDs = nil
 	// Keep the follow-up armed while the message is written, so the thread
