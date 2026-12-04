@@ -12,9 +12,10 @@ import (
 // PullLinkCandidate is a thread whose local branch or worktree may own pull
 // requests.
 type PullLinkCandidate struct {
-	ThreadID     string
-	Branch       string
-	WorktreePath string
+	ThreadID       string
+	ParentThreadID string
+	Branch         string
+	WorktreePath   string
 }
 
 // maxLinkCommits caps how many branch-only commits are scanned per candidate.
@@ -26,12 +27,18 @@ const maxLinkCommits = 200
 // place). A pull matches when its head branch is one of those branch names,
 // or when its head commit is among the commits those revisions have on top of
 // the long-lived branches: defaultBranch, any PR base that is not itself some
-// PR's head, and any base a merged PR landed in (an integration branch such
-// as develop). Open stacked PR bases are therefore not subtracted, and the
-// closest thread (fewest commits from its tip) wins; ties stay unlinked. A SHA
-// match is dropped when the PR's head is already in its own base branch (a PR
-// merged into an integration branch that is itself some PR's head, such as
-// develop in a develop->main release PR).
+// PR's head, and any base a merged PR landed in unless an open PR still has it
+// as head. Open stacked PR bases are therefore not subtracted, and the closest
+// thread (fewest commits from its tip) wins; ties stay unlinked.
+//
+// Two guards keep integration branches (such as develop) from being credited
+// to crews cut from them: a SHA match is dropped when the PR's head is already
+// in its own base, and a PR whose head branch has merged PRs landed in it
+// (develop in a develop->main release PR) only matches a thread's exact tip.
+//
+// Threads sharing a worktree or branch (side threads and crews inherit their
+// parent's) defer to the one whose parent is not in the sharing group; with no
+// single such root, a shared branch name is ambiguous and links nothing.
 func (r *Runner) LinkPullsToThreads(ctx context.Context, repoPath, defaultBranch string, pulls []protocol.PullRequest, cands []PullLinkCandidate) {
 	if len(cands) == 0 || !slices.ContainsFunc(pulls, func(pr protocol.PullRequest) bool { return pr.LinkedThreadID == "" }) {
 		return
@@ -40,9 +47,13 @@ func (r *Runner) LinkPullsToThreads(ctx context.Context, repoPath, defaultBranch
 	slices.SortFunc(cands, func(a, b PullLinkCandidate) int { return strings.Compare(a.ThreadID, b.ThreadID) })
 
 	heads := map[string]bool{}
+	openHeads := map[string]bool{}
 	for _, pr := range pulls {
 		if pr.HeadBranch != "" {
 			heads[pr.HeadBranch] = true
+			if pr.State == protocol.PullStateOpen || pr.State == protocol.PullStateDraft {
+				openHeads[pr.HeadBranch] = true
+			}
 		}
 	}
 	longLived := map[string]bool{
@@ -52,8 +63,21 @@ func (r *Runner) LinkPullsToThreads(ctx context.Context, repoPath, defaultBranch
 	if defaultBranch != "" {
 		longLived[defaultBranch] = true
 	}
+	// integration marks branches merged PRs landed in. They are long-lived
+	// unless an open PR still has them as head (an open stack base).
+	integration := map[string]bool{}
 	for _, pr := range pulls {
-		if (pr.LinkedThreadID == "" || pr.State == protocol.PullStateMerged) && pr.BaseBranch != "" && (!heads[pr.BaseBranch] || pr.State == protocol.PullStateMerged) {
+		if pr.BaseBranch == "" {
+			continue
+		}
+		if pr.State == protocol.PullStateMerged {
+			integration[pr.BaseBranch] = true
+			if !openHeads[pr.BaseBranch] {
+				longLived[pr.BaseBranch] = true
+			}
+			continue
+		}
+		if pr.LinkedThreadID == "" && !heads[pr.BaseBranch] {
 			longLived[pr.BaseBranch] = true
 		}
 	}
@@ -68,38 +92,54 @@ func (r *Runner) LinkPullsToThreads(ctx context.Context, repoPath, defaultBranch
 		sha    string
 	}
 	revs := make([][]rev, len(cands))
-	byBranch := map[string]string{}
-	ambiguousBranch := map[string]bool{}
+
+	// A worktree's live HEAD belongs only to the root of the threads sharing it.
+	sharing := map[string][]int{}
 	for i, c := range cands {
-		names := []string{c.Branch}
 		if c.WorktreePath != "" {
-			if wt, ok := worktrees[canonicalPath(c.WorktreePath)]; ok {
-				if wt.branch != "" {
-					names = append(names, wt.branch)
-				} else if wt.head != "" {
-					revs[i] = append(revs[i], rev{sha: wt.head})
-				}
-			}
-		}
-		candSeen := map[string]bool{}
-		for _, n := range names {
-			if n == "" || candSeen[n] {
-				continue
-			}
-			candSeen[n] = true
-			if longLived[n] {
-				continue
-			}
-			revs[i] = append(revs[i], rev{branch: n})
-			if prev, dup := byBranch[n]; dup && prev != c.ThreadID {
-				ambiguousBranch[n] = true
-			} else {
-				byBranch[n] = c.ThreadID
-			}
+			path := canonicalPath(c.WorktreePath)
+			sharing[path] = append(sharing[path], i)
 		}
 	}
-	for n := range ambiguousBranch {
-		delete(byBranch, n)
+	var claimOrder []string
+	claims := map[string][]int{}
+	claim := func(name string, i int) {
+		if name == "" || longLived[name] || slices.Contains(claims[name], i) {
+			return
+		}
+		if claims[name] == nil {
+			claimOrder = append(claimOrder, name)
+		}
+		claims[name] = append(claims[name], i)
+	}
+	for i, c := range cands {
+		claim(c.Branch, i)
+		if c.WorktreePath == "" {
+			continue
+		}
+		path := canonicalPath(c.WorktreePath)
+		wt, ok := worktrees[path]
+		if !ok || rootCandidate(cands, sharing[path]) != i {
+			continue
+		}
+		if wt.branch != "" {
+			claim(wt.branch, i)
+		} else if wt.head != "" {
+			revs[i] = append(revs[i], rev{sha: wt.head})
+		}
+	}
+	// A branch name belongs to the root of its claimants. Without a single
+	// root it is ambiguous: no name match, and its SHA matches tie.
+	byBranch := map[string]string{}
+	for _, name := range claimOrder {
+		if owner := rootCandidate(cands, claims[name]); owner >= 0 {
+			byBranch[name] = cands[owner].ThreadID
+			revs[owner] = append(revs[owner], rev{branch: name})
+			continue
+		}
+		for _, i := range claims[name] {
+			revs[i] = append(revs[i], rev{branch: name})
+		}
 	}
 
 	var pending []int
@@ -217,10 +257,37 @@ func (r *Runner) LinkPullsToThreads(ctx context.Context, repoPath, defaultBranch
 	}
 	for _, i := range pending {
 		pr := &pulls[i]
-		if h := best[pr.HeadSHA]; h != nil && !h.ambiguous && !r.inBranch(ctx, repoPath, pr.HeadSHA, pr.BaseBranch, refs) {
+		h := best[pr.HeadSHA]
+		if h == nil || h.ambiguous || (integration[pr.HeadBranch] && h.dist > 0) {
+			continue
+		}
+		if !r.inBranch(ctx, repoPath, pr.HeadSHA, pr.BaseBranch, refs) {
 			pr.LinkedThreadID = h.threadID
 		}
 	}
+}
+
+// rootCandidate returns the one index in group whose parent thread is not in
+// the group, or -1 when there is no single such root.
+func rootCandidate(cands []PullLinkCandidate, group []int) int {
+	if len(group) == 1 {
+		return group[0]
+	}
+	ids := map[string]bool{}
+	for _, i := range group {
+		ids[cands[i].ThreadID] = true
+	}
+	root := -1
+	for _, i := range group {
+		if p := cands[i].ParentThreadID; p != "" && ids[p] {
+			continue
+		}
+		if root >= 0 {
+			return -1
+		}
+		root = i
+	}
+	return root
 }
 
 // inBranch reports whether sha is reachable from any local or remote-tracking
