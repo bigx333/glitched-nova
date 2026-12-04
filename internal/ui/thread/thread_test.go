@@ -40,6 +40,7 @@ type mockBackend struct {
 	moveHostResult   protocol.ThreadMoveHostResult
 	interruptSteers  []protocol.MessageInterruptSteerParams
 	interruptResult  protocol.MessageInterruptSteerResult
+	interruptErr     error
 
 	fullToolOutput  string
 	searchFiles     []string
@@ -129,6 +130,9 @@ func (m *mockBackend) Call(_ context.Context, method string, params any, result 
 	case protocol.MethodMessageInterruptSteer:
 		if p, ok := params.(protocol.MessageInterruptSteerParams); ok {
 			m.interruptSteers = append(m.interruptSteers, p)
+		}
+		if m.interruptErr != nil {
+			return m.interruptErr
 		}
 		if out, ok := result.(*protocol.MessageInterruptSteerResult); ok {
 			*out = m.interruptResult

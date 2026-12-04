@@ -197,6 +197,7 @@ func (e *Engine) restoreSteer(ctx context.Context, threadID, steerID, runID stri
 	if err := e.enqueueSteerRedispatch(ctx, threadID, steerID, sm.text, sm.attachmentIDs, queuedMessageModeSteerRedispatch); err != nil {
 		log.Printf("orchestrator: restore interrupted steer %s for thread %s: %v", steerID, threadID, err)
 	}
+	e.emitSteerMessageHint(ctx, sm)
 	return false
 }
 

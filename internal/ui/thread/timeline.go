@@ -2908,8 +2908,8 @@ func interruptPendingSteer(st *state.AppState, threadID, msgID string) {
 			MessageID: msgID,
 		}, &res)
 	}, func(err error) {
-		if res.StillPending {
-			// The hub could not take the steer back yet; it still waits.
+		if res.StillPending || err != nil {
+			// The hub could not take the steer back or the RPC failed; keep it pending.
 			setSteerPending(st, threadID, msgID, true)
 		}
 		if err != nil {
