@@ -3070,7 +3070,11 @@ func (p *Pages) renderSettingsUsage(c *ui.Context, st *state.AppState, q string)
 	ui.Row(c.Key("usage-kpis")).FillWidth().Gap(10).Children(func() {
 		renderUsageKPI(c, "kpi-runs", "Total Runs", fmt.Sprintf("%d", usage.TotalRuns), "Local CLI turns", pal.Accent)
 		renderUsageKPI(c, "kpi-tokens", "Total Tokens", formatCompactNumber(usage.TotalTokens), fmt.Sprintf("In %s · Out %s", formatCompactNumber(usage.InputTokens), formatCompactNumber(usage.OutputTokens)), pal.Info)
-		renderUsageKPI(c, "kpi-cost", "Estimated Cost", fmt.Sprintf("$%.2f", usage.EstimatedCostUSD), "Local BYOK / CLI estimate", pal.Success)
+		costSub := "Local BYOK / CLI estimate"
+		if usage.UnpricedRuns > 0 {
+			costSub = fmt.Sprintf("Excludes %d unpriced runs (e.g. Codex)", usage.UnpricedRuns)
+		}
+		renderUsageKPI(c, "kpi-cost", "Estimated Cost", formatUsageCost(usage.EstimatedCostUSD, usage.TotalRuns, usage.UnpricedRuns), costSub, pal.Success)
 	})
 
 	days := usage.ByDay
@@ -3097,7 +3101,7 @@ func (p *Pages) renderSettingsUsage(c *ui.Context, st *state.AppState, q string)
 				ui.Text(c, "Daily Token Consumption").FontSize(13.5).Bold().TextColor(pal.Text)
 				if ss.SelectedDayIdx >= 0 && ss.SelectedDayIdx < len(days) {
 					sel := days[ss.SelectedDayIdx]
-					theme.Badge(c, fmt.Sprintf("%s: %s tokens ($%.2f)", nonEmpty(sel.Label, sel.Key), formatCompactNumber(sel.TotalTokens), sel.EstimatedCostUSD), pal.Accent, pal.AccentSoft)
+					theme.Badge(c, fmt.Sprintf("%s: %s tokens (%s)", nonEmpty(sel.Label, sel.Key), formatCompactNumber(sel.TotalTokens), formatUsageCost(sel.EstimatedCostUSD, sel.Runs, sel.UnpricedRuns)), pal.Accent, pal.AccentSoft)
 				}
 			})
 
@@ -3188,11 +3192,24 @@ func (p *Pages) renderSettingsUsage(c *ui.Context, st *state.AppState, q string)
 					ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 						theme.Badge(c, fmt.Sprintf("%d runs", bm.Runs), pal.TextMuted, pal.Surface)
 						theme.Badge(c, formatCompactNumber(bm.TotalTokens)+" tok", pal.Info, pal.InfoSoft)
-						ui.Textf(c, "$%.2f", bm.EstimatedCostUSD).FontSize(12).Font("monospace").Bold().TextColor(pal.Success)
+						ui.Text(c, formatUsageCost(bm.EstimatedCostUSD, bm.Runs, bm.UnpricedRuns)).FontSize(12).Font("monospace").Bold().TextColor(pal.Success)
 					})
 				})
 			}
 		})
+	}
+}
+
+// formatUsageCost shows "n/a" when no run reported a cost, and marks a
+// partial sum with "+" when some runs are unpriced.
+func formatUsageCost(cost float64, runs, unpricedRuns int) string {
+	switch {
+	case unpricedRuns > 0 && unpricedRuns >= runs:
+		return "n/a"
+	case unpricedRuns > 0:
+		return fmt.Sprintf("$%.2f+", cost)
+	default:
+		return fmt.Sprintf("$%.2f", cost)
 	}
 }
 
