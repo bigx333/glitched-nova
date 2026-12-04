@@ -269,6 +269,9 @@ type TurnCompletedEvent struct {
 	StopReason string               `json:"stopReason,omitempty"`
 	Usage      *protocol.TokenUsage `json:"usage,omitempty"`
 	Error      string               `json:"error,omitempty"`
+	// QueuedSteerIDs are steers the runtime still holds queued at the turn's
+	// end; it answers them in a follow-up turn of its own.
+	QueuedSteerIDs []string `json:"queuedSteerIds,omitempty"`
 }
 
 // UsageUpdateEvent reports updated token consumption and optional context usage.

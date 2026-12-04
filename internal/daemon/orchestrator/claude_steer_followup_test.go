@@ -1,0 +1,375 @@
+package orchestrator
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"sync"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/protocol"
+)
+
+// TestFakeClaudeCLI is not a test: the Claude adapter re-executes the test
+// binary as its CLI (see fakeClaudeAdapter).
+func TestFakeClaudeCLI(t *testing.T) {
+	if os.Getenv("NOVA_FAKE_CLAUDE") != "1" {
+		return
+	}
+	runFakeClaudeCLI(os.Getenv("NOVA_FAKE_CLAUDE_SCENARIO"))
+	os.Exit(0)
+}
+
+// runFakeClaudeCLI mimics CLI 2.1.335 for a steer that is still queued when
+// the turn ends: the CLI reports "queued", ends the turn, then runs the steer
+// as a turn of its own ("started" after the first result).
+//
+// Scenario "boundary" adds a second provider message (as after a tool result)
+// between the queued steer and the first result. Scenario "stop" never starts
+// the steer: an interrupt with cancel_queued cancels it after the result.
+// Scenario "extra" holds the steer until a second one arrives.
+func runFakeClaudeCLI(scenario string) {
+	out := json.NewEncoder(os.Stdout)
+	write := func(v any) { _ = out.Encode(v) }
+	text := func(msgID, delta string) {
+		write(map[string]any{"type": "stream_event", "event": map[string]any{
+			"type": "message_start", "message": map[string]any{"id": msgID},
+		}})
+		write(map[string]any{"type": "stream_event", "event": map[string]any{
+			"type": "content_block_delta", "index": 0,
+			"delta": map[string]any{"type": "text_delta", "text": delta},
+		}})
+	}
+	result := func() {
+		write(map[string]any{"type": "result", "subtype": "success", "session_id": "fake_sess", "is_error": false})
+	}
+	lifecycle := func(cmdID, state string) {
+		write(map[string]any{"type": "command_lifecycle", "command_uuid": cmdID, "state": state})
+	}
+
+	write(map[string]any{"type": "system", "subtype": "init", "session_id": "fake_sess", "model": "claude-sonnet-4-6", "cwd": "."})
+	queuedCmd := ""
+	in := bufio.NewScanner(os.Stdin)
+	in.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for in.Scan() {
+		var msg map[string]any
+		if json.Unmarshal(in.Bytes(), &msg) != nil {
+			continue
+		}
+		switch msg["type"] {
+		case "control_request":
+			req, _ := msg["request"].(map[string]any)
+			if req["subtype"] == "interrupt" && req["cancel_queued"] == true && queuedCmd != "" {
+				lifecycle(queuedCmd, "cancelled")
+				queuedCmd = ""
+			}
+			write(map[string]any{"type": "control_response", "response": map[string]any{
+				"subtype": "success", "request_id": msg["request_id"], "response": map[string]any{},
+			}})
+		case "user":
+			cmdID, _ := msg["uuid"].(string)
+			if cmdID == "" { // the turn's prompt
+				text("msg_1", "Working on it.")
+				continue
+			}
+			lifecycle(cmdID, "queued")
+			if scenario == "extra" && queuedCmd != "" {
+				// A second steer while the first waits past the result: the
+				// CLI runs both in one follow-up turn.
+				lifecycle(queuedCmd, "started")
+				lifecycle(cmdID, "started")
+				text("msg_3", "Steer reply.")
+				lifecycle(queuedCmd, "completed")
+				lifecycle(cmdID, "completed")
+				result()
+				continue
+			}
+			if scenario == "boundary" || scenario == "stop" {
+				text("msg_2", "Still on the first task.")
+			}
+			result()
+			if scenario == "stop" || scenario == "extra" {
+				queuedCmd = cmdID
+				continue
+			}
+			lifecycle(cmdID, "started")
+			text("msg_3", "Steer reply.")
+			lifecycle(cmdID, "completed")
+			result()
+		}
+	}
+}
+
+func fakeClaudeAdapter(t *testing.T, scenario string) *provider.ClaudeAdapter {
+	t.Helper()
+	return provider.NewClaudeAdapter(provider.ClaudeConfig{
+		BinaryPath:   os.Args[0],
+		ExtraArgs:    []string{"-test.run=^TestFakeClaudeCLI$", "--"},
+		ProbeTimeout: 3 * time.Second,
+		Env: map[string]string{
+			"NOVA_FAKE_CLAUDE":          "1",
+			"NOVA_FAKE_CLAUDE_SCENARIO": scenario,
+			"CLAUDE_CONFIG_DIR":         t.TempDir(),
+		},
+	})
+}
+
+// A Claude steer still queued when the turn's result arrives runs as a
+// follow-up turn ("started" after the result). Its reply must be persisted in
+// the reopened run, below the steered message, and the run must end once.
+func TestClaudeSteerStartedAfterResultIsPersisted(t *testing.T) {
+	for _, scenario := range []string{"plain", "boundary"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := context.Background()
+			eng, err := NewEngine(Config{
+				Store:              openTestStore(t),
+				Registry:           provider.NewRegistry(fakeClaudeAdapter(t, scenario)),
+				EffectPollInterval: 20 * time.Millisecond,
+			})
+			if err != nil {
+				t.Fatalf("NewEngine: %v", err)
+			}
+			eng.StartEffectWorkers(ctx)
+			t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
+
+			th, err := eng.store.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Claude follow-up", ProviderID: provider.ClaudeDriverID, ModelID: "claude-sonnet-4-6"})
+			if err != nil {
+				t.Fatalf("CreateThread: %v", err)
+			}
+			var mu sync.Mutex
+			ends := 0
+			eng.AddOnThreadRunEnd(func(threadID, _ string, _ protocol.RunStatus, _ string) {
+				if threadID == th.ID {
+					mu.Lock()
+					ends++
+					mu.Unlock()
+				}
+			})
+			sub := eng.Hub().Subscribe(EventFilter{ThreadID: th.ID})
+			defer sub.Close()
+
+			res, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "Start long task"})
+			if err != nil {
+				t.Fatalf("SendMessage: %v", err)
+			}
+			runID := res.Run.ID
+			for streamed := false; !streamed; {
+				select {
+				case ev := <-sub.Events():
+					streamed = ev.Delta != nil && ev.Delta.Kind == protocol.DeltaTextDelta && ev.Delta.Text != nil && ev.Delta.Text.Delta == "Working on it."
+				case <-time.After(3 * time.Second):
+					t.Fatalf("first turn did not stream; status %+v", listThreadMessages(t, eng, th.ID))
+				}
+			}
+			steer, err := eng.SteerMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: redispatchSteerText})
+			if err != nil || steer.Message == nil {
+				t.Fatalf("SteerMessage = (%+v, %v)", steer, err)
+			}
+
+			// Wait for the run's (single) end.
+			runEnds := 0
+			deadline := time.After(5 * time.Second)
+			for runEnds == 0 {
+				select {
+				case ev := <-sub.Events():
+					if ev.Delta != nil && ev.Delta.RunID == runID && ev.Delta.Kind == protocol.DeltaRunEnd {
+						runEnds++
+					}
+				case <-deadline:
+					t.Fatalf("run never ended; messages: %+v", listThreadMessages(t, eng, th.ID))
+				}
+			}
+
+			msgs := listThreadMessages(t, eng, th.ID)
+			var steerIdx, replyIdx = -1, -1
+			for i, m := range msgs {
+				switch {
+				case m.Role == protocol.RoleUser && m.Text == redispatchSteerText:
+					steerIdx = i
+				case m.Role == protocol.RoleAssistant && m.Text == "Steer reply.":
+					replyIdx = i
+					if m.RunID != runID || m.Status != "complete" {
+						t.Fatalf("steer reply = %+v, want complete in run %s", m, runID)
+					}
+				}
+			}
+			if replyIdx < 0 || replyIdx < steerIdx {
+				var dump []string
+				for _, m := range msgs {
+					dump = append(dump, fmt.Sprintf("%s/%s/%q/run=%s", m.Role, m.Status, m.Text, m.RunID[:8]))
+				}
+				t.Fatalf("steer reply not persisted after the steered message (steer %d, reply %d): %v", steerIdx, replyIdx, dump)
+			}
+			if got := countUserMessages(t, eng, th.ID, redispatchSteerText); got != 1 {
+				t.Fatalf("expected 1 steered user message, got %d", got)
+			}
+			run, err := eng.store.GetRun(ctx, runID)
+			if err != nil || run.Status != protocol.RunStatusCompleted {
+				t.Fatalf("run = (%+v, %v), want completed", run, err)
+			}
+
+			// No second end: drain what is already published, then check hooks.
+			for drained := false; !drained; {
+				select {
+				case ev := <-sub.Events():
+					if ev.Delta != nil && ev.Delta.RunID == runID && ev.Delta.Kind == protocol.DeltaRunEnd {
+						runEnds++
+					}
+				default:
+					drained = true
+				}
+			}
+			mu.Lock()
+			gotEnds := ends
+			mu.Unlock()
+			if runEnds != 1 || gotEnds != 1 {
+				t.Fatalf("run ended %d times (%d run-end hooks), want once", runEnds, gotEnds)
+			}
+		})
+	}
+}
+
+func listThreadMessages(t *testing.T, eng *Engine, threadID string) []protocol.Message {
+	t.Helper()
+	list, err := eng.store.ListMessages(context.Background(), protocol.MessageListParams{ThreadID: threadID, Limit: 50})
+	if err != nil {
+		t.Fatalf("ListMessages: %v", err)
+	}
+	return list.Messages
+}
+
+// Stop while a settled run waits for a queued steer's follow-up turn: the CLI
+// cancels the steer, the held run ends once (not at the follow-up expiry), and
+// the steer waits in the queue instead of starting a turn.
+func TestClaudeStopCancelsQueuedSteerDuringFollowUp(t *testing.T) {
+	ctx := context.Background()
+	eng, err := NewEngine(Config{
+		Store:              openTestStore(t),
+		Registry:           provider.NewRegistry(fakeClaudeAdapter(t, "stop")),
+		EffectPollInterval: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	eng.StartEffectWorkers(ctx)
+	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
+	th, err := eng.store.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Claude stop", ProviderID: provider.ClaudeDriverID, ModelID: "claude-sonnet-4-6"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	var mu sync.Mutex
+	ends := 0
+	eng.AddOnThreadRunEnd(func(threadID, _ string, _ protocol.RunStatus, _ string) {
+		if threadID == th.ID {
+			mu.Lock()
+			ends++
+			mu.Unlock()
+		}
+	})
+
+	if _, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "Start long task"}); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool { return eng.hasLiveSession(th.ID) && eng.hasActiveRun(th.ID) }, "run did not start")
+	if _, err := eng.SteerMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: redispatchSteerText}); err != nil {
+		t.Fatalf("SteerMessage: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool { return eng.followUpPending(th.ID) }, "settled run did not wait for the queued steer")
+
+	if err := eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: th.ID}); err != nil {
+		t.Fatalf("StopThread: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return ends == 1 && len(queuedSteerRedispatches(t, eng, th.ID)) == 1
+	}, "stop did not end the held run and queue the cancelled steer")
+	if eng.followUpPending(th.ID) || eng.hasActiveRun(th.ID) {
+		t.Fatalf("thread still busy after stop: followUp=%v active=%v", eng.followUpPending(th.ID), eng.hasActiveRun(th.ID))
+	}
+	if got := countUserMessages(t, eng, th.ID, redispatchSteerText); got != 1 {
+		t.Fatalf("expected 1 steered user message, got %d", got)
+	}
+	runs, err := eng.store.ListRuns(ctx, th.ID)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("ListRuns = (%d runs, %v), want 1: the cancelled steer must not start a turn", len(runs), err)
+	}
+	// The provider message boundary guessed the steer answered, but the
+	// result listed it as queued: the held run replaced that guess, so
+	// run-less output after Stop does not reopen the run.
+	eng.handleProviderEvent(ctx, sessionFor(t, eng, th.ID), textEvent("msg_4", "stray"))
+	if eng.hasActiveRun(th.ID) {
+		t.Fatal("output after Stop reopened the run through the boundary guess")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if ends != 1 {
+		t.Fatalf("run ended %d times, want once", ends)
+	}
+}
+
+// A second steer written while a settled run awaits the first one's follow-up
+// is started in that follow-up turn. Its confirmation must count as answered,
+// so the run ends with that turn instead of waiting out the follow-up window.
+func TestClaudeExtraSteerStartedInFollowUpEndsRun(t *testing.T) {
+	ctx := context.Background()
+	eng, err := NewEngine(Config{
+		Store:              openTestStore(t),
+		Registry:           provider.NewRegistry(fakeClaudeAdapter(t, "extra")),
+		EffectPollInterval: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	eng.followUpWindow = 10 * time.Second
+	eng.StartEffectWorkers(ctx)
+	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
+	th, err := eng.store.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Claude extra steer", ProviderID: provider.ClaudeDriverID, ModelID: "claude-sonnet-4-6"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	var mu sync.Mutex
+	ends := 0
+	eng.AddOnThreadRunEnd(func(threadID, _ string, _ protocol.RunStatus, _ string) {
+		if threadID == th.ID {
+			mu.Lock()
+			ends++
+			mu.Unlock()
+		}
+	})
+
+	if _, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "Start long task"}); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool { return eng.hasLiveSession(th.ID) && eng.hasActiveRun(th.ID) }, "run did not start")
+	if _, err := eng.SteerMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "First steer"}); err != nil {
+		t.Fatalf("SteerMessage 1: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool { return eng.followUpPending(th.ID) }, "settled run did not wait for the queued steer")
+	if _, err := eng.SteerMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "Second steer"}); err != nil {
+		t.Fatalf("SteerMessage 2: %v", err)
+	}
+
+	waitUntil(t, 3*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return ends == 1
+	}, "run did not end with the follow-up turn (waiting out the follow-up window?)")
+	if eng.followUpPending(th.ID) || eng.hasActiveRun(th.ID) {
+		t.Fatalf("thread still busy: followUp=%v active=%v", eng.followUpPending(th.ID), eng.hasActiveRun(th.ID))
+	}
+	msgs := listThreadMessages(t, eng, th.ID)
+	last := msgs[len(msgs)-1]
+	if last.Role != protocol.RoleAssistant || last.Text != "Steer reply." || last.Status != "complete" {
+		t.Fatalf("last message = %s/%s/%q, want the complete steer reply", last.Role, last.Status, last.Text)
+	}
+	for _, text := range []string{"First steer", "Second steer"} {
+		if got := countUserMessages(t, eng, th.ID, text); got != 1 {
+			t.Fatalf("%q persisted %d times, want once", text, got)
+		}
+	}
+}

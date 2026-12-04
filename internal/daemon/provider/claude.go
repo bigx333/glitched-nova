@@ -2656,7 +2656,22 @@ func (s *claudeSession) handleResult(subtype string, isError bool, resultText, e
 	}
 	openTools := s.openTools
 	s.openTools = make(map[string]*claudeOpenTool)
+	commands := make(map[string]bool, len(s.steerCommands))
+	for _, steerID := range s.steerCommands {
+		commands[steerID] = true
+	}
 	s.stateMu.Unlock()
+
+	// Steers not yet "started" (and still unacked) run after this result as
+	// the CLI's next turn.
+	var queuedSteers []string
+	if len(commands) > 0 {
+		for _, st := range s.ctrl.PendingSteers() {
+			if commands[st.ID] {
+				queuedSteers = append(queuedSteers, st.ID)
+			}
+		}
+	}
 
 	// Settle any remaining open tool calls at turn boundary.
 	for _, t := range openTools {
@@ -2688,6 +2703,8 @@ func (s *claudeSession) handleResult(subtype string, isError bool, resultText, e
 			StopReason: subtype,
 			Usage:      finalUsage,
 			Error:      errMsg,
+
+			QueuedSteerIDs: queuedSteers,
 		},
 	})
 	s.ctrl.EndTurn()

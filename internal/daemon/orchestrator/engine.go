@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -3253,6 +3254,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 		if ev.Steered != nil {
 			e.noteSteerConfirmed(as, ev.Steered.SteerID)
+			e.consumeFollowUpSteer(as, ev.Steered.SteerID)
 			e.splitAssistantMessageAtSteer(ctx, as, ev.Steered.SteerID, redactVals)
 		}
 
@@ -3265,19 +3267,12 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		for _, a := range st.Attachments {
 			attIDs = append(attIDs, a.ID)
 		}
-		// Decide here, in event order: a Stop cancels queued steers before the
-		// stopped turn's result, so the run is still active and the steer waits
-		// in the queue instead of restarting work the user just stopped.
-		as.mu.Lock()
-		running := as.activeRunID != ""
-		as.mu.Unlock()
-		if running {
-			e.enqueueSteerRedispatch(ctx, as.threadID, st.ID, st.Text, attIDs)
-			return
-		}
-		go func(threadID string) {
-			_ = e.redispatchSteer(context.Background(), threadID, st.Text, attIDs)
-		}(as.threadID)
+		// The runtime drops a steer on Stop (cancel_queued), session end or
+		// refusal; none of these should restart work, so it always waits in
+		// the queue. A run held for its follow-up turn ends first, so its
+		// queue drain cannot send the steer right away.
+		e.disarmSteer(as, st.ID)
+		e.enqueueSteerRedispatch(ctx, as.threadID, st.ID, st.Text, attIDs)
 
 	case provider.EventUsageUpdate:
 		if ev.UsageUpdate == nil {
@@ -3317,6 +3312,21 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 		if ev.TurnCompleted.Outcome == "error" && e.tryResumeFallback(as) {
 			return
+		}
+		if ids := ev.TurnCompleted.QueuedSteerIDs; len(ids) > 0 {
+			// The provider answers these after the turn: keep them pending so
+			// the settle holds the run open for that follow-up turn, even if
+			// output from a later provider message already cleared them. The held
+			// run replaces the guess made at that boundary: no late reopen.
+			as.mu.Lock()
+			for _, id := range ids {
+				if !slices.Contains(as.pendingSteerIDs, id) {
+					as.pendingSteerIDs = append(as.pendingSteerIDs, id)
+				}
+			}
+			as.inferredSteerRunID, as.inferredSteerIDs = "", nil
+			as.pendingSteerID = as.pendingSteerIDs[len(as.pendingSteerIDs)-1]
+			as.mu.Unlock()
 		}
 		e.settleTurnTerminal(ctx, as, ev.TurnCompleted.Outcome, ev.TurnCompleted.Error, ev.TurnCompleted.Usage)
 
@@ -3847,6 +3857,21 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 		return err
 	}
 	return nil
+}
+
+// consumeFollowUpSteer handles a steer confirmed while a settled run awaits its
+// follow-up turn: the runtime is starting that turn with it (Claude's
+// "started" after the result), so the reopened turn must not carry it as
+// still pending and wait for it again.
+func (e *Engine) consumeFollowUpSteer(as *activeSession, steerID string) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	fu := as.followUp
+	if fu == nil || as.activeRunID != "" {
+		return
+	}
+	fu.extraSteers = slices.DeleteFunc(fu.extraSteers, func(id string) bool { return id == steerID })
+	markSteersAnsweredLocked(as, steerID)
 }
 
 // redispatchSteer re-delivers a steer the provider never confirmed. Its user
