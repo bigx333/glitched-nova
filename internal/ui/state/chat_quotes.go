@@ -37,8 +37,10 @@ func AppendQuoteToDraft(draft, text string) string {
 }
 
 // AddToChat queues text to be quoted into threadID's composer the next time
-// its chat view renders. An empty threadID targets the Home composer and
-// navigates there when another route is showing.
+// its chat view renders, and brings that composer into view: the thread's
+// Chat tab is activated and any maximised pane restored. An empty threadID
+// targets the Home composer and navigates there when another route is
+// showing.
 func (s *AppState) AddToChat(threadID, text string) {
 	if s == nil || QuoteMarkdown(text) == "" {
 		return
@@ -47,9 +49,13 @@ func (s *AppState) AddToChat(threadID, text string) {
 		s.pendingChatQuotes = make(map[string][]string)
 	}
 	s.pendingChatQuotes[threadID] = append(s.pendingChatQuotes[threadID], text)
-	if threadID == "" && s.ActiveRoute().Kind != RouteNew {
-		s.Navigate(Route{Kind: RouteNew})
+	if threadID == "" {
+		if s.ActiveRoute().Kind != RouteNew {
+			s.Navigate(Route{Kind: RouteNew})
+		}
+		return
 	}
+	s.OpenPaneTab(threadID, "", PaneTab{Kind: PaneChat})
 }
 
 // TakeChatQuotes removes and returns the quotes queued for threadID ("" for

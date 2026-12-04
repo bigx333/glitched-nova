@@ -1,31 +1,151 @@
 package panes
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/egoist/mygo/ui/editor"
 )
 
-func TestDiffSelectionQuote(t *testing.T) {
+// Two hunks far from the top of the file; the first ends in a blank line.
+const quotePatch = `diff --git a/a.go b/a.go
+--- a/a.go
++++ b/a.go
+@@ -100,3 +100,4 @@ func f() {
+ ctx
+-old
++new1
++new2
+
+@@ -200,2 +201,2 @@ func g() {
+ keep
+-gone
++here
+`
+
+func parseQuotePatch(t *testing.T) *editor.FilePatch {
+	t.Helper()
+	fps, err := editor.ParsePatch(quotePatch)
+	if err != nil || len(fps) != 1 {
+		t.Fatalf("ParsePatch: %v (%d files)", err, len(fps))
+	}
+	return &fps[0]
+}
+
+func TestDiffSelectionSpansPatchMode(t *testing.T) {
+	fp := parseQuotePatch(t)
+	// View lines, new side: 0 ctx(100) 1 new1(101) 2 new2(102) 3 ""(103) 4 keep(201) 5 here(202)
+	// View lines, old side: 0 ctx(100) 1 old(101) 2 ""(102) 3 keep(200) 4 gone(201)
+	cases := []struct {
+		name       string
+		old        bool
+		start, end int
+		want       []diffLineSpan
+	}{
+		{"new first line", false, 0, 0, []diffLineSpan{{99, 99, []string{"ctx"}}}},
+		{"new range", false, 1, 2, []diffLineSpan{{100, 101, []string{"new1", "new2"}}}},
+		{"blank last hunk line", false, 3, 3, []diffLineSpan{{102, 102, []string{""}}}},
+		{"across hunks", false, 2, 5, []diffLineSpan{
+			{101, 102, []string{"new2", ""}},
+			{200, 201, []string{"keep", "here"}},
+		}},
+		{"old side", true, 1, 4, []diffLineSpan{
+			{100, 101, []string{"old", ""}},
+			{199, 200, []string{"keep", "gone"}},
+		}},
+		{"reversed", false, 5, 4, []diffLineSpan{{200, 201, []string{"keep", "here"}}}},
+		{"past end", false, 9, 12, nil},
+	}
+	for _, tc := range cases {
+		got := diffSelectionSpans(fp, nil, tc.old, tc.start, tc.end)
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: got %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestDiffSelectionSpansWholeFile(t *testing.T) {
 	buf := editor.NewBuffer("one\ntwo\nthree\n")
 	cases := []struct {
 		name       string
 		buf        *editor.Buffer
 		start, end int
-		want       string
+		want       []diffLineSpan
 	}{
-		{"single", buf, 1, 1, "a.go:L2\n```\ntwo\n```"},
-		{"range", buf, 0, 2, "a.go:L1-L3\n```\none\ntwo\nthree\n```"},
-		{"reversed", buf, 2, 1, "a.go:L2-L3\n```\ntwo\nthree\n```"},
-		{"clamped", buf, 2, 9, "a.go:L3\n```\nthree\n```"},
-		{"past end", buf, 7, 9, ""},
-		{"nil buffer", nil, 0, 0, ""},
-		{"empty buffer", editor.NewBuffer(""), 0, 0, ""},
-		{"contains triple backticks", editor.NewBuffer("```go\nx()\n```\n"), 0, 2, "a.go:L1-L3\n````\n```go\nx()\n```\n````"},
+		{"range", buf, 0, 1, []diffLineSpan{{0, 1, []string{"one", "two"}}}},
+		{"clamped past final newline", buf, 2, 9, []diffLineSpan{{2, 2, []string{"three"}}}},
+		{"past end", buf, 7, 9, nil},
+		{"empty", editor.NewBuffer(""), 0, 0, nil},
+		{"nil", nil, 0, 0, nil},
 	}
 	for _, tc := range cases {
-		if got := diffSelectionQuote("a.go", tc.buf, tc.start, tc.end); got != tc.want {
-			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		got := diffSelectionSpans(nil, tc.buf, false, tc.start, tc.end)
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: got %+v, want %+v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestDiffSelectionQuote(t *testing.T) {
+	if got := diffSelectionQuote("a.go", nil); got != "" {
+		t.Fatalf("no spans: got %q", got)
+	}
+	got := diffSelectionQuote("a.go", []diffLineSpan{
+		{101, 102, []string{"new2", ""}},
+		{200, 200, []string{"keep"}},
+	})
+	want := "a.go:L102-L103\n```\nnew2\n\n```\n\na.go:L201\n```\nkeep\n```"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestDiffSelectionQuoteLongerFenceForBackticks(t *testing.T) {
+	got := diffSelectionQuote("a.md", []diffLineSpan{{0, 2, []string{"```go", "x()", "```"}}})
+	want := "a.md:L1-L3\n````\n```go\nx()\n```\n````"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestDiffsPaneFileRangeUsesPatchLines(t *testing.T) {
+	fp := parseQuotePatch(t)
+	diffSt := &editor.DiffState{}
+	diffSt.SetPatch(*fp)
+	ds := &diffsPaneState{
+		fileDiffs:   map[string]*editor.DiffState{"a.go": diffSt},
+		filePatches: map[string]*editor.FilePatch{"a.go": fp},
+	}
+
+	// The spans index the same view lines as the buffers SetPatch builds.
+	for _, side := range []struct {
+		old bool
+		buf *editor.Buffer
+	}{{false, diffSt.New}, {true, diffSt.Old}} {
+		var viewText []string
+		for _, sp := range diffSelectionSpans(fp, nil, side.old, 0, 1<<20) {
+			viewText = append(viewText, sp.lines...)
+		}
+		var bufText []string
+		for i := range side.buf.LineCount() {
+			bufText = append(bufText, side.buf.Line(i))
+		}
+		if !reflect.DeepEqual(viewText, bufText) {
+			t.Fatalf("old=%v: span lines %q != view buffer lines %q", side.old, viewText, bufText)
+		}
+	}
+
+	start, end := ds.fileRange("a.go", editor.DiffLineRange{Side: editor.DiffNew, Start: 0, End: 2})
+	item := diffCommentItem{Path: "a.go", FileStart: start, FileEnd: end}
+	if got := item.lineRef(); got != "a.go:100-102" {
+		t.Fatalf("lineRef = %q, want a.go:100-102", got)
+	}
+	if got := item.lineBadge(); got != "L100-102" {
+		t.Fatalf("lineBadge = %q, want L100-102", got)
+	}
+
+	quote := diffSelectionQuote("a.go", ds.selectionSpans("a.go", editor.DiffLineRange{Side: editor.DiffOld, Start: 4, End: 4}))
+	if quote != "a.go:L201\n```\ngone\n```" {
+		t.Fatalf("old-side quote = %q", quote)
 	}
 }

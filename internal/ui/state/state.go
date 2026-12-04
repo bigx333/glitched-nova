@@ -1592,6 +1592,7 @@ func (s *AppState) RemoveThread(id string) {
 	delete(s.PromptSuggestions, id)
 	delete(s.DismissedPromptSuggestions, id)
 	delete(s.Layouts, id)
+	delete(s.pendingChatQuotes, id)
 
 	s.ClosedTabs = slices.DeleteFunc(s.ClosedTabs, func(tab Tab) bool {
 		return tab.Route.Kind == RouteThread && tab.Route.ID == id
