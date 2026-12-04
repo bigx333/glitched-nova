@@ -461,6 +461,30 @@ func runHelperClaude(args []string) {
 				writeLine(map[string]any{"type": "command_lifecycle", "command_uuid": cmdID, "state": "started"})
 			}
 
+		case "steer_no_lifecycle", "steer_queued_at_result":
+			// An older CLI emits no command_lifecycle frames, so a steer is
+			// never acked; a newer one reports it "queued" before the result.
+			writeLine(map[string]any{
+				"type": "stream_event",
+				"event": map[string]any{
+					"type":  "content_block_delta",
+					"index": 0,
+					"delta": map[string]any{"type": "text_delta", "text": "working..."},
+				},
+			})
+			for scanner.Scan() {
+				var steerIn map[string]any
+				if json.Unmarshal(scanner.Bytes(), &steerIn) != nil || steerIn["type"] != "user" {
+					continue
+				}
+				if prompt == "steer_queued_at_result" {
+					cmdID, _ := steerIn["uuid"].(string)
+					writeLine(map[string]any{"type": "command_lifecycle", "command_uuid": cmdID, "state": "queued"})
+				}
+				writeLine(map[string]any{"type": "result", "subtype": "success", "session_id": sid})
+				break
+			}
+
 		case "lifecycle_stop":
 			// Like CLI 2.1.335 on Stop: the first steer is folded into the turn
 			// ("started"), the second stays "queued". An interrupt with
@@ -1396,6 +1420,54 @@ func TestClaudeAdapterSteerAckedOnCommandLifecycle(t *testing.T) {
 	pending := ctrl.PendingSteers()
 	if len(pending) != 1 || pending[0].ID != "steer_queued" {
 		t.Fatalf("expected only the queued steer left in the ledger, got %+v", pending)
+	}
+}
+
+// A result reports a steer as queued only when the CLI said "queued" for it.
+// A CLI that emits no command_lifecycle frames never acks a steer, and its
+// turn ends must not report it queued: each would hold the run for a
+// follow-up turn that never comes.
+func TestClaudeAdapterQueuedSteersNeedLifecycleFrames(t *testing.T) {
+	for _, tc := range []struct {
+		prompt string
+		queued bool
+	}{
+		{"steer_no_lifecycle", false},
+		{"steer_queued_at_result", true},
+	} {
+		t.Run(tc.prompt, func(t *testing.T) {
+			adapter := helperClaudeAdapter(t)
+			ctrl := NewTurnControl(context.Background())
+			sess, err := adapter.StartSession(context.Background(), SessionRequest{ThreadID: "thr_q", RunID: "run_q"}, ctrl)
+			if err != nil {
+				t.Fatalf("StartSession: %v", err)
+			}
+			defer sess.Close()
+			_ = waitEvent(t, sess.Events(), EventSessionStarted, 3*time.Second)
+
+			if err := sess.SendTurn(context.Background(), TurnInput{Text: tc.prompt}); err != nil {
+				t.Fatalf("SendTurn: %v", err)
+			}
+			_ = waitEvent(t, sess.Events(), EventTextDelta, 3*time.Second)
+			if err := sess.Steer(context.Background(), "steer_1", "change of plan", nil); err != nil {
+				t.Fatalf("Steer: %v", err)
+			}
+			done := waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+			if got := done.TurnCompleted.QueuedSteerIDs; tc.queued != (len(got) == 1 && got[0] == "steer_1") || (!tc.queued && len(got) != 0) {
+				t.Fatalf("QueuedSteerIDs = %v, want queued=%v", got, tc.queued)
+			}
+			if tc.queued {
+				return
+			}
+			// Later turn ends don't report the never-acked steer either.
+			if err := sess.SendTurn(context.Background(), TurnInput{Text: "next"}); err != nil {
+				t.Fatalf("SendTurn next: %v", err)
+			}
+			done = waitEvent(t, sess.Events(), EventTurnCompleted, 3*time.Second)
+			if got := done.TurnCompleted.QueuedSteerIDs; len(got) != 0 {
+				t.Fatalf("later turn QueuedSteerIDs = %v, want none", got)
+			}
+		})
 	}
 }
 

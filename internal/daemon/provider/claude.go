@@ -993,6 +993,10 @@ type claudeSession struct {
 	streamedTextMsgs  map[string]bool
 	streamedThinkMsgs map[string]bool
 	steerCommands     map[string]string // CLI command uuid -> steer ID
+	// queuedCommands are command uuids the CLI reported "queued" and not yet
+	// started or dropped. Only these count as queued at a result: a CLI that
+	// emits no command_lifecycle frames never makes a steer look queued.
+	queuedCommands map[string]bool
 	lastUsage         protocol.TokenUsage
 	cache             *claudeCacheState
 	lastPromptTokens  int64
@@ -1771,7 +1775,8 @@ func (s *claudeSession) handleLine(line []byte) {
 }
 
 // handleCommandLifecycle follows a steer's CLI command. "started" (dequeued
-// into the conversation) acks it; "queued" only means the CLI read stdin. A
+// into the conversation) acks it; "queued" only means the CLI read stdin and
+// holds it, which a result then reports in QueuedSteerIDs. A
 // "cancelled", "discarded" or "refused" while the steer is still unacked means
 // it was never delivered, so it leaves the ledger as EventSteerDropped for
 // re-dispatch. A cancel after "started" finds it already acked: it belongs to
@@ -1786,6 +1791,16 @@ func (s *claudeSession) handleCommandLifecycle(rawLine []byte) {
 	}
 	delivered := false
 	switch frame.State {
+	case "queued":
+		s.stateMu.Lock()
+		if _, ok := s.steerCommands[frame.CommandID]; ok {
+			if s.queuedCommands == nil {
+				s.queuedCommands = make(map[string]bool)
+			}
+			s.queuedCommands[frame.CommandID] = true
+		}
+		s.stateMu.Unlock()
+		return
 	case "started", "completed":
 		delivered = true
 	case "cancelled", "discarded", "refused":
@@ -1795,6 +1810,7 @@ func (s *claudeSession) handleCommandLifecycle(rawLine []byte) {
 	s.stateMu.Lock()
 	steerID, ok := s.steerCommands[frame.CommandID]
 	delete(s.steerCommands, frame.CommandID)
+	delete(s.queuedCommands, frame.CommandID)
 	s.stateMu.Unlock()
 	if !ok {
 		return
@@ -2656,14 +2672,14 @@ func (s *claudeSession) handleResult(subtype string, isError bool, resultText, e
 	}
 	openTools := s.openTools
 	s.openTools = make(map[string]*claudeOpenTool)
-	commands := make(map[string]bool, len(s.steerCommands))
-	for _, steerID := range s.steerCommands {
-		commands[steerID] = true
+	commands := make(map[string]bool, len(s.queuedCommands))
+	for cmdID := range s.queuedCommands {
+		commands[s.steerCommands[cmdID]] = true
 	}
 	s.stateMu.Unlock()
 
-	// Steers not yet "started" (and still unacked) run after this result as
-	// the CLI's next turn.
+	// Steers the CLI reported "queued" but not yet "started" (and still
+	// unacked) run after this result as the CLI's next turn.
 	var queuedSteers []string
 	if len(commands) > 0 {
 		for _, st := range s.ctrl.PendingSteers() {
