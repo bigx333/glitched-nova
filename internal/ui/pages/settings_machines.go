@@ -181,14 +181,12 @@ func fetchMachinesAndSandboxes(st *state.AppState, ss *settingsPageState, force 
 	}
 	ss.DevicesLoading = true
 	var (
-		hostRes   protocol.HostListResult
-		provRes   protocol.SandboxProvidersResult
-		sbRes     protocol.SandboxListResult
-		healthRes protocol.HealthStatus
-		hasHost   bool
-		hasProv   bool
-		hasSB     bool
-		hasHealth bool
+		hostRes protocol.HostListResult
+		provRes protocol.SandboxProvidersResult
+		sbRes   protocol.SandboxListResult
+		hasHost bool
+		hasProv bool
+		hasSB   bool
 	)
 	runRPC(st, func(ctx context.Context) error {
 		if err := st.Backend.Call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, &hostRes); err == nil {
@@ -199,9 +197,6 @@ func fetchMachinesAndSandboxes(st *state.AppState, ss *settingsPageState, force 
 		}
 		if err := st.Backend.Call(ctx, protocol.MethodSandboxList, protocol.SandboxListParams{Refresh: force}, &sbRes); err == nil {
 			hasSB = true
-		}
-		if err := st.Backend.Call(ctx, protocol.MethodDaemonHealth, nil, &healthRes); err == nil {
-			hasHealth = true
 		}
 		return nil
 	}, func(_ error) {
@@ -215,10 +210,6 @@ func fetchMachinesAndSandboxes(st *state.AppState, ss *settingsPageState, force 
 		}
 		if hasSB && (len(sbRes.Sandboxes) > 0 || force) {
 			st.Sandboxes = sbRes.Sandboxes
-		}
-		if hasHealth {
-			ss.PairingModeActive = healthRes.PairingMode
-			ss.PairingExpiresAt = healthRes.PairingExpiresAt
 		}
 	})
 }
@@ -641,8 +632,6 @@ func (p *Pages) renderConnectHubForm(c *ui.Context, st *state.AppState) {
 func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q string) {
 	pal := theme.Current(c)
 	tk := novaStyle(pal)
-	ss := &p.Settings
-	services := c.Services()
 	isRemoteHub := st.IsRemoteHub()
 
 	sectionTitle := "Local machine"
@@ -717,130 +706,7 @@ func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q stri
 				st.PushToast(state.ToastSuccess, "Saved", savedToast)
 			})
 		})
-		pairingActive := isPairingModeActive(ss)
-		settingRowItem(c, "dev-share", "Pairing mode", "Enable pairing mode to make this novad discoverable on Tailscale and generate a one-time pairing code.", "share pair pairing mode code tailscale remote host", q, func() {
-			if pairingActive {
-				theme.Badge(c, "Pairing mode active", tk.Success, pal.SuccessSoft)
-			}
-			label := "Enable pairing mode"
-			if pairingActive {
-				label = "New pairing code"
-			}
-			if ss.PairCodeCreating {
-				label = "Generating…"
-			}
-			subtleActionButton(c, "dev-pair-create", "link", label, false, func() {
-				if ss.PairCodeCreating || ss.PairCodeRevoking {
-					return
-				}
-				ss.PairCodeCreating = true
-				var pair protocol.HostPairCode
-				runRPC(st, func(ctx context.Context) error {
-					return st.Backend.Call(ctx, protocol.MethodHostPairCreate, protocol.HostPairCreateParams{
-						Label: "Glitched Nova Desktop",
-					}, &pair)
-				}, func(err error) {
-					ss.PairCodeCreating = false
-					if err != nil {
-						st.PushToast(state.ToastError, "Pairing failed", err.Error())
-						return
-					}
-					pairCopy := pair
-					ss.PairCode = &pairCopy
-					ss.PairCodeCopied = false
-					ss.PairingModeActive = true
-					if !pairCopy.ExpiresAt.IsZero() {
-						exp := pairCopy.ExpiresAt
-						ss.PairingExpiresAt = &exp
-					}
-					st.PushToast(state.ToastSuccess, "Pairing code ready", pair.Code)
-				})
-			})
-			if pairingActive {
-				stopLbl := "Stop pairing"
-				if ss.PairCodeRevoking {
-					stopLbl = "Stopping…"
-				}
-				subtleActionButton(c, "dev-pair-revoke", "xmark", stopLbl, true, func() {
-					if ss.PairCodeRevoking || ss.PairCodeCreating {
-						return
-					}
-					ss.PairCodeRevoking = true
-					runRPC(st, func(ctx context.Context) error {
-						return st.Backend.Call(ctx, protocol.MethodHostPairRevoke, nil, nil)
-					}, func(err error) {
-						ss.PairCodeRevoking = false
-						if err != nil {
-							st.PushToast(state.ToastError, "Stop pairing failed", err.Error())
-							return
-						}
-						ss.PairCode = nil
-						ss.PairCodeCopied = false
-						ss.PairingModeActive = false
-						ss.PairingExpiresAt = nil
-						st.PushToast(state.ToastInfo, "Pairing mode stopped", "Active pairing codes revoked")
-					})
-				})
-			}
-		})
-		if pairingActive && ss.PairCode != nil && ss.PairCode.Code != "" {
-			pc := *ss.PairCode
-			ui.Row(c.Key("dev-pair-code-banner")).
-				FillWidth().
-				Padding(12, 16).
-				Background(tk.Section).
-				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Gap(12).
-				Children(func() {
-					ui.Column(c).Grow(1).Gap(2).Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-							ui.Text(c, pc.Code).
-								Font("monospace").
-								FontSize(14).
-								FontWeight(600).
-								TextColor(pal.Text)
-							theme.Badge(c, "One-time", tk.PrimaryInk, pal.AccentSoft)
-						})
-						expText := "Expires soon"
-						if !pc.ExpiresAt.IsZero() {
-							expText = "Expires " + formatRelTime(pc.ExpiresAt)
-						}
-						if pc.HTTPURL != "" {
-							expText += " · " + pc.HTTPURL
-						}
-						ui.Text(c, expText).FontSize(11.5).TextColor(tk.Muted1)
-					})
-					copyLabel := "Copy code"
-					if ss.PairCodeCopied {
-						copyLabel = "Copied"
-					}
-					subtleActionButton(c, "dev-pair-copy", "doc.on.doc", copyLabel, false, func() {
-						services.WriteClipboard(pc.Code)
-						ss.PairCodeCopied = true
-						st.PushToast(state.ToastSuccess, "Copied", "Pairing code copied to clipboard")
-					})
-				})
-		}
 	})
-}
-
-func isPairingModeActive(ss *settingsPageState) bool {
-	if ss == nil {
-		return false
-	}
-	now := time.Now()
-	if ss.PairCode != nil && ss.PairCode.Code != "" {
-		if ss.PairCode.ExpiresAt.IsZero() || now.Before(ss.PairCode.ExpiresAt) {
-			return true
-		}
-	}
-	if ss.PairingModeActive {
-		if ss.PairingExpiresAt == nil || now.Before(*ss.PairingExpiresAt) {
-			return true
-		}
-	}
-	return false
 }
 
 func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q string) {
@@ -985,9 +851,9 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 					emptyMsg := "No online Tailscale peers detected."
 					if !ss.TailscaleShowAll {
 						if ss.TailscaleTotalOnline > 0 && ss.TailscaleNovaCount > 0 {
-							emptyMsg = fmt.Sprintf("No Tailscale machines in pairing mode (checked %d online peer(s), %d running novad). Enable pairing mode on the remote machine in Settings → Machines & sandboxes.", ss.TailscaleTotalOnline, ss.TailscaleNovaCount)
+							emptyMsg = fmt.Sprintf("No Tailscale machines in pairing mode (checked %d online peer(s), %d running novad). Run novad pair on the remote machine to enable pairing mode.", ss.TailscaleTotalOnline, ss.TailscaleNovaCount)
 						} else {
-							emptyMsg = fmt.Sprintf("No Tailscale machines in pairing mode (checked %d online peer(s)). Enable pairing mode on the remote machine in Settings → Machines & sandboxes.", ss.TailscaleTotalOnline)
+							emptyMsg = fmt.Sprintf("No Tailscale machines in pairing mode (checked %d online peer(s)). Run novad pair on the remote machine to enable pairing mode.", ss.TailscaleTotalOnline)
 						}
 					}
 					ui.Text(c, emptyMsg).FontSize(12).TextColor(tk.Muted1)
