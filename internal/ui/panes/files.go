@@ -1180,9 +1180,13 @@ func renderBinaryOrMediaFile(c *ui.Context, p theme.Palette, fs *filePaneState, 
 		title = "Too large to preview"
 	}
 	theme.EmptyState(c, "doc", title, meta, func() {
-		if !isRemote && rootPath != "" && fs.path != "" {
+		if !isRemote && fs.path != "" && (rootPath != "" || filepath.IsAbs(fs.path)) {
 			compactButton(c, "bin-reveal-"+key, "folder", "Reveal in Finder", false).OnClick(func() {
-				mygo.Shell.ShowItemInFolder(filepath.Join(rootPath, filepath.FromSlash(fs.path)))
+				fullPath := fs.path
+				if !filepath.IsAbs(fullPath) {
+					fullPath = filepath.Join(rootPath, filepath.FromSlash(fs.path))
+				}
+				mygo.Shell.ShowItemInFolder(fullPath)
 			})
 		}
 	})
