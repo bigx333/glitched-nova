@@ -559,28 +559,6 @@ func runGUI(args []string) error {
 		termHosts := newTerminalHostTracker()
 		paneMgr := panes.NewManager()
 		paneMgr.TerminalOpener = newTerminalOpenerWithTracker(backend, termHosts)
-		paneMgr.OnSendReviewComment = func(threadID, comment string) {
-			comment = strings.TrimSpace(comment)
-			if comment == "" {
-				return
-			}
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				defer cancel()
-				_, err := backend.SendMessage(ctx, protocol.MessageSendParams{
-					ThreadID: threadID,
-					Text:     comment,
-					Delivery: "auto",
-				})
-				st.Dispatch(func() {
-					if err != nil {
-						st.PushToast(state.ToastError, "Comment failed", err.Error())
-					} else {
-						st.PushToast(state.ToastSuccess, "Review comment sent", "Posted to thread.")
-					}
-				})
-			}()
-		}
 		paneMgr.OnOpenExternalEditor = func(path string) {
 			targetHostID := activeThreadHostID(st)
 			if !st.IsLocalMacHost(targetHostID) {

@@ -1312,10 +1312,10 @@ type CustomTheme struct {
 // AppPreferences holds all local user preferences persisted in SQLite/preferences.
 type AppPreferences struct {
 	// Profile / Git identity
-	UserName   string `json:"userName,omitempty"`
-	UserEmail  string `json:"userEmail,omitempty"`
-	GitSign    bool   `json:"gitSign,omitempty"`
-	BranchPref string `json:"branchPrefix,omitempty"`
+	UserName   string `json:"userName"`
+	UserEmail  string `json:"userEmail"`
+	GitSign    bool   `json:"gitSign"`
+	BranchPref string `json:"branchPrefix"`
 
 	// Shell & Sidebar
 	SidebarOpen     bool             `json:"sidebarOpen"`
@@ -1327,15 +1327,15 @@ type AppPreferences struct {
 
 	// Appearance
 	ThemeMode              string  `json:"themeMode"` // "system" | "light" | "dark"
-	ActiveThemeID          string  `json:"activeThemeId,omitempty"`
+	ActiveThemeID          string  `json:"activeThemeId"`
 	CodeFontSize           float32 `json:"codeFontSize"`
 	DiffLayout             string  `json:"diffLayout"` // "split" | "unified"
 	Wallpaper              string  `json:"wallpaper,omitempty"`
-	WindBackground         bool    `json:"windBackground,omitempty"`
+	WindBackground         bool    `json:"windBackground"`
 	BackgroundMode         string  `json:"backgroundMode,omitempty"` // "wind" (default) | "color" | "aurora" | "dots" | "stars" | "image"
-	BackgroundImage        string  `json:"backgroundImage,omitempty"`
+	BackgroundImage        string  `json:"backgroundImage"`
 	BackgroundImageOpacity float32 `json:"backgroundImageOpacity,omitempty"`
-	AutoUpdateSkills       bool    `json:"autoUpdateSkills,omitempty"`
+	AutoUpdateSkills       bool    `json:"autoUpdateSkills"`
 	CompactBeforeExpire    *bool   `json:"compactBeforeExpire,omitempty"`
 	CheckCLIUpdates        *bool   `json:"checkCliUpdates,omitempty"`
 	PromptSuggestions      *bool   `json:"promptSuggestions,omitempty"`
@@ -1351,8 +1351,8 @@ type AppPreferences struct {
 	// Local Machine
 	KeepAwake              bool   `json:"keepAwake"`
 	DockerAutoSleepMinutes *int   `json:"dockerAutoSleepMinutes,omitempty"`
-	CloneFolder            string `json:"cloneFolder,omitempty"`
-	WorktreeFolder         string `json:"worktreeFolder,omitempty"`
+	CloneFolder            string `json:"cloneFolder"`
+	WorktreeFolder         string `json:"worktreeFolder"`
 	UseRiftWorktrees       bool   `json:"useRiftWorktrees"`
 
 	// Models & Agent Defaults
@@ -1361,10 +1361,10 @@ type AppPreferences struct {
 	DefaultEffort       ReasoningEffort  `json:"defaultEffort,omitempty"`
 	DefaultPermissions  PermissionMode   `json:"defaultPermissions,omitempty"`
 	BusyDelivery        string           `json:"busyDelivery"` // "" (steer when supported) | "queue"; no omitempty: settings are merge patches, so "" must be sent to switch back
-	GlobalInstructions  string           `json:"globalInstructions,omitempty"`
-	CaptainPrompt       string           `json:"captainPrompt,omitempty"`
-	CrewPrompt          string           `json:"crewPrompt,omitempty"`
-	TitlePrompt         string           `json:"titlePrompt,omitempty"`
+	GlobalInstructions  string           `json:"globalInstructions"`
+	CaptainPrompt       string           `json:"captainPrompt"`
+	CrewPrompt          string           `json:"crewPrompt"`
+	TitlePrompt         string           `json:"titlePrompt"`
 	MaxConcurrentAgents int              `json:"maxConcurrentAgents,omitempty"`
 	MaxSubagentDepth    int              `json:"maxSubagentDepth,omitempty"`
 	FavoriteModelIDs    []string         `json:"favoriteModelIds,omitempty"`
@@ -1372,14 +1372,14 @@ type AppPreferences struct {
 
 	// Notifications & Sounds
 	SystemNotifications bool   `json:"systemNotifications"`
-	CompletionSound     string `json:"completionSound,omitempty"` // "" | "chime" | "bloom" | ...
+	CompletionSound     string `json:"completionSound"` // "" | "chime" | "bloom" | ...
 	ShowInMenuBar       bool   `json:"showInMenuBar"`
 
 	// Shortcuts
 	Shortcuts []ShortcutBinding `json:"shortcuts,omitempty"`
 
 	// Issue tracker prefix
-	IssuePrefix string `json:"issuePrefix,omitempty"`
+	IssuePrefix string `json:"issuePrefix"`
 }
 
 // DefaultCaptainRolePrompt is the default system prompt appended for persistent
@@ -1448,6 +1448,22 @@ func (p AppPreferences) CheckCLIUpdatesEnabled() bool {
 // in the composer are enabled (defaults to true when unset).
 func (p AppPreferences) PromptSuggestionsEnabled() bool {
 	return p.PromptSuggestions == nil || *p.PromptSuggestions
+}
+
+// QueueWhileBusy reports whether messages sent while the agent is working
+// should wait for the turn to end instead of steering into it.
+func (p AppPreferences) QueueWhileBusy() bool {
+	return p.BusyDelivery == "queue"
+}
+
+// MessageDelivery returns the MessageSendParams.Delivery for messages sent
+// outside the composer (e.g. review comments): "queue" when the user chose
+// Queue, otherwise "auto".
+func (p AppPreferences) MessageDelivery() string {
+	if p.QueueWhileBusy() {
+		return "queue"
+	}
+	return "auto"
 }
 
 // DefaultDockerAutoSleepMinutes is the default idle timeout (in minutes) before
