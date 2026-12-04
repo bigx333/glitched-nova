@@ -232,3 +232,67 @@ func TestLinkPullsToThreadsUsesWorktreeHead(t *testing.T) {
 		}
 	}
 }
+
+// An integration branch (develop) that is itself a PR head: a human PR merged
+// into develop, and the develop->main release PR, must not link to a crew
+// branch cut from develop. The crew's own PR still links.
+func TestLinkPullsToThreadsIntegrationBranchNotAttributed(t *testing.T) {
+	l := newLinkRepo(t)
+	l.run("update-ref", "refs/remotes/origin/main", "main")
+
+	l.run("checkout", "-b", "develop")
+	l.commitIn(l.dir, "develop.txt")
+	l.run("checkout", "-b", "human-feat")
+	humanHead := l.commitIn(l.dir, "human.txt")
+	l.run("checkout", "develop")
+	l.run("merge", "--no-ff", "-m", "merge human-feat", "human-feat")
+	developHead := l.run("rev-parse", "HEAD")
+	l.run("update-ref", "refs/remotes/origin/develop", developHead)
+
+	l.run("checkout", "-b", "crew/2")
+	crewHead := l.commitIn(l.dir, "crew.txt")
+	l.run("checkout", "main")
+
+	pulls := []protocol.PullRequest{
+		{ID: "rel", HeadBranch: "develop", BaseBranch: "main", HeadSHA: developHead, State: protocol.PullStateOpen},
+		{ID: "human", HeadBranch: "human-feat", BaseBranch: "develop", HeadSHA: humanHead, State: protocol.PullStateMerged},
+		{ID: "crew", HeadBranch: "fix/crew-pushed-name", BaseBranch: "develop", HeadSHA: crewHead, State: protocol.PullStateOpen},
+	}
+	l.r.LinkPullsToThreads(context.Background(), l.dir, "main", pulls, []PullLinkCandidate{
+		{ThreadID: "thr_2", Branch: "crew/2"},
+	})
+	for i, want := range []string{"", "", "thr_2"} {
+		if pulls[i].LinkedThreadID != want {
+			t.Errorf("pull %s: got %q, want %q", pulls[i].ID, pulls[i].LinkedThreadID, want)
+		}
+	}
+}
+
+// Safety net when no merged PR marks develop as integration (e.g. the merged
+// PR fell outside the listed page): a PR whose head is already in its own
+// base is never attributed by SHA.
+func TestLinkPullsToThreadsHeadInOwnBaseNotAttributed(t *testing.T) {
+	l := newLinkRepo(t)
+	l.run("update-ref", "refs/remotes/origin/main", "main")
+	l.run("checkout", "-b", "develop")
+	l.run("checkout", "-b", "human-feat")
+	humanHead := l.commitIn(l.dir, "human.txt")
+	l.run("checkout", "develop")
+	l.run("merge", "--no-ff", "-m", "merge human-feat", "human-feat")
+	l.run("update-ref", "refs/remotes/origin/develop", "develop")
+	l.run("checkout", "-b", "crew/2")
+	l.commitIn(l.dir, "crew.txt")
+	l.run("checkout", "main")
+
+	pulls := []protocol.PullRequest{
+		{ID: "rel", HeadBranch: "develop", BaseBranch: "main", HeadSHA: l.run("rev-parse", "develop"), State: protocol.PullStateOpen},
+		// Closed without merge, so develop isn't marked as integration by state.
+		{ID: "human", HeadBranch: "human-feat", BaseBranch: "develop", HeadSHA: humanHead, State: protocol.PullStateClosed},
+	}
+	l.r.LinkPullsToThreads(context.Background(), l.dir, "main", pulls, []PullLinkCandidate{
+		{ThreadID: "thr_2", Branch: "crew/2"},
+	})
+	if pulls[1].LinkedThreadID != "" {
+		t.Errorf("human PR already in develop linked to %q", pulls[1].LinkedThreadID)
+	}
+}
