@@ -158,6 +158,9 @@ func renderChatView(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette
 			}
 
 			// Interactive takeover card docked directly above the composer.
+			if len(pendingReqs) == 0 {
+				delete(s.TakeoverMinimized, threadID)
+			}
 			if len(pendingReqs) > 0 {
 				activeIdx := s.ClarifyActiveIdx[threadID]
 				if activeIdx < 0 || activeIdx >= len(pendingReqs) {
@@ -170,6 +173,10 @@ func renderChatView(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette
 					Gap(10).
 					Shrink(0).
 					Children(func() {
+						if s.TakeoverMinimized[threadID] {
+							renderMobileTakeoverBar(c, s, p, threadID, pendingReqs[activeIdx], activeIdx, len(pendingReqs))
+							return
+						}
 						renderTakeoverCard(c, st, s, p, threadID, pendingReqs[activeIdx], activeIdx, len(pendingReqs))
 					})
 			}
@@ -820,6 +827,8 @@ func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threa
 
 var (
 	mobileNotifBellSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6a4 4 0 0 0-8 0c0 3.5-1.5 5-1.5 5h11S12 9.5 12 6z"/><path d="M6.7 13a1.5 1.5 0 0 0 2.6 0"/></svg>`))
+	mobileMinimizeSVG  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="8" x2="12" y2="8"/></svg>`))
+	mobileExpandSVG    = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="9.5 3 13 3 13 6.5"/><line x1="8.5" y1="7.5" x2="13" y2="3"/><polyline points="6.5 13 3 13 3 9.5"/><line x1="7.5" y1="8.5" x2="3" y2="13"/></svg>`))
 	mobileChevronUpSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3.5 10 8 5.5 12.5 10"/></svg>`))
 	mobileChevronDnSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3.5 6 8 10.5 12.5 6"/></svg>`))
 )
@@ -1082,7 +1091,7 @@ func renderThinkingRow(c *ui.Context, p theme.Palette) {
 func renderTakeoverCard(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest, pendingIdx, pendingCount int) {
 	switch req.Kind {
 	case protocol.RequestKindPermission:
-		renderPermissionTakeover(c, st, p, threadID, req)
+		renderPermissionTakeover(c, st, s, p, threadID, req)
 	case protocol.RequestKindClarify:
 		renderClarifyTakeover(c, st, s, p, threadID, req, pendingIdx, pendingCount)
 	case protocol.RequestKindEnvRequest:
@@ -1090,7 +1099,99 @@ func renderTakeoverCard(c *ui.Context, st *state.AppState, s *Shell, p theme.Pal
 	}
 }
 
-func renderPermissionTakeover(c *ui.Context, st *state.AppState, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
+// renderMobileTakeoverBar is the minimized takeover: "● Needs you i/N · <title>".
+// Tapping it or Expand restores the card with its drafts intact.
+func renderMobileTakeoverBar(c *ui.Context, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest, idx, total int) {
+	expand := func() {
+		mygo.Haptics.Selection()
+		delete(s.TakeoverMinimized, threadID)
+	}
+	title := mobileTakeoverTitle(req)
+	ui.Row(c.Key("m-takeover-bar-"+threadID)).
+		FillWidth().
+		MinHeight(44).
+		Padding(0, 4, 0, 12).
+		AlignItems(ui.Center).
+		Gap(6).
+		Radius(12).
+		Background(p.Surface).
+		Border(1, p.Border).
+		Children(func() {
+			ui.Row(c.Key("m-takeover-bar-open-"+threadID)).
+				Grow(1).
+				Shrink(1).
+				MinWidth(0).
+				MinHeight(44).
+				AlignItems(ui.Center).
+				Gap(6).
+				Role(ui.RoleButton).
+				Label("Needs you: " + title).
+				OnClick(expand).
+				Children(func() {
+					ui.Box(c).Size(6, 6).Radius(3).Background(p.Accent).Shrink(0)
+					ui.Text(c, "Needs you").FontSize(12).FontWeight(500).TextColor(p.TextMuted).SingleLine().Shrink(0)
+					ui.Text(c, fmt.Sprintf("%d/%d", idx+1, total)).
+						FontSize(12).
+						FontWeight(500).
+						TextColor(p.TextFaint).
+						FontFeatures("tnum").
+						SingleLine().
+						Shrink(0)
+					ui.Text(c, "·").FontSize(12).TextColor(p.TextFaint).SingleLine().Shrink(0)
+					ui.Text(c, title).
+						FontSize(13).
+						FontWeight(500).
+						TextColor(p.Text).
+						SingleLine().
+						Grow(1).
+						Shrink(1).
+						MinWidth(0)
+				})
+			mobileTakeoverIconButton(c, p, "m-takeover-bar-expand-"+threadID, "Expand", mobileExpandSVG, expand)
+		})
+}
+
+func mobileTakeoverTitle(req protocol.RuntimeRequest) string {
+	if t := strings.TrimSpace(req.Title); t != "" {
+		return t
+	}
+	switch req.Kind {
+	case protocol.RequestKindClarify:
+		if len(req.Questions) > 0 {
+			if q := strings.TrimSpace(req.Questions[0].Prompt); q != "" {
+				return q
+			}
+		}
+		return "Clarification needed"
+	case protocol.RequestKindEnvRequest:
+		return "Credentials needed"
+	default:
+		return "Permission required"
+	}
+}
+
+func mobileTakeoverIconButton(c *ui.Context, p theme.Palette, key, label string, icon *ui.SVG, onClick func()) {
+	ui.Row(c.Key(key)).
+		Size(28, 28).
+		Center().
+		Radius(6).
+		Shrink(0).
+		Role(ui.RoleButton).
+		Label(label).
+		OnClick(onClick).
+		Children(func() {
+			ui.Icon(c, icon).Size(12, 12).TextColor(p.TextMuted)
+		})
+}
+
+func mobileTakeoverMinimizeButton(c *ui.Context, s *Shell, p theme.Palette, threadID, reqID string) {
+	mobileTakeoverIconButton(c, p, "m-takeover-min-"+reqID, "Minimize", mobileMinimizeSVG, func() {
+		mygo.Haptics.Selection()
+		s.TakeoverMinimized[threadID] = true
+	})
+}
+
+func renderPermissionTakeover(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
 	title := nonEmpty(req.Title, "Permission required")
 	summary := nonEmpty(req.Command, nonEmpty(req.Description, req.TargetPath))
 
@@ -1104,9 +1205,12 @@ func renderPermissionTakeover(c *ui.Context, st *state.AppState, p theme.Palette
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 				ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(p.Text)
-				if req.ToolName != "" {
-					ui.Text(c, req.ToolName).FontSize(12).FontWeight(500).TextColor(p.Amber)
-				}
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+					if req.ToolName != "" {
+						ui.Text(c, req.ToolName).FontSize(12).FontWeight(500).TextColor(p.Amber)
+					}
+					mobileTakeoverMinimizeButton(c, s, p, threadID, req.ID)
+				})
 			})
 
 			if summary != "" {
@@ -1377,6 +1481,8 @@ func renderClarifyTakeover(c *ui.Context, st *state.AppState, s *Shell, p theme.
 								})
 						}
 
+						mobileTakeoverMinimizeButton(c, s, p, threadID, req.ID)
+
 						ui.Row(c.Key("m-clarify-close-"+req.ID)).
 							Size(28, 28).
 							Center().
@@ -1609,7 +1715,10 @@ func renderEnvTakeover(c *ui.Context, st *state.AppState, s *Shell, p theme.Pale
 		Border(1, p.Accent.Alpha(0.5)).
 		Children(func() {
 			ui.Column(c).FillWidth().Gap(3).Children(func() {
-				ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(p.Text)
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+					ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(p.Text)
+					mobileTakeoverMinimizeButton(c, s, p, threadID, req.ID)
+				})
 				if req.Description != "" {
 					ui.Text(c, req.Description).FontSize(13).TextColor(p.TextMuted)
 				}
