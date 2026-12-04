@@ -657,6 +657,7 @@ func runHelperCodex(args []string) {
 
 	threadID := "thr_codex_99"
 	turnSeq := 0
+	var usageIn, usageCached, usageOut int64 // thread-cumulative, like Codex's tokenUsage.total
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -897,6 +898,45 @@ func runHelperCodex(args []string) {
 						break
 					}
 				}
+
+			case "two_responses":
+				// One turn with two model responses (e.g. a tool call and the
+				// reply). Each response re-reads the whole history as input.
+				for _, resp := range [][3]int64{{1000, 800, 100}, {1300, 1100, 50}} {
+					usageIn += resp[0]
+					usageCached += resp[1]
+					usageOut += resp[2]
+					writeFrame(map[string]any{
+						"jsonrpc": "2.0",
+						"method":  "thread/tokenUsage/updated",
+						"params": map[string]any{
+							"threadId": "thr_codex_99",
+							"turnId":   turnID,
+							"tokenUsage": map[string]any{
+								"total": map[string]any{
+									"inputTokens":           usageIn,
+									"cachedInputTokens":     usageCached,
+									"outputTokens":          usageOut,
+									"reasoningOutputTokens": 0,
+									"totalTokens":           usageIn + usageOut,
+								},
+								"last": map[string]any{
+									"inputTokens":           resp[0],
+									"cachedInputTokens":     resp[1],
+									"outputTokens":          resp[2],
+									"reasoningOutputTokens": 0,
+									"totalTokens":           resp[0] + resp[2],
+								},
+								"modelContextWindow": 10000,
+							},
+						},
+					})
+				}
+				writeFrame(map[string]any{
+					"jsonrpc": "2.0",
+					"method":  "turn/completed",
+					"params":  map[string]any{"turn": map[string]any{"id": turnID, "status": "completed"}},
+				})
 
 			default:
 				writeFrame(map[string]any{

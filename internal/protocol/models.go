@@ -1530,6 +1530,9 @@ type UsageBucket struct {
 	ReasoningTokens  int64   `json:"reasoningTokens,omitempty"`
 	TotalTokens      int64   `json:"totalTokens"`
 	EstimatedCostUSD float64 `json:"estimatedCostUsd"`
+	// UnpricedRuns counts runs with tokens but no cost (e.g. Codex, which
+	// reports none): their cost is unknown, not $0.
+	UnpricedRuns int `json:"unpricedRuns,omitempty"`
 }
 
 // UsageSummary summarizes local token and estimated cost consumption for charts.
@@ -1541,6 +1544,7 @@ type UsageSummary struct {
 	InputTokens      int64         `json:"inputTokens"`
 	OutputTokens     int64         `json:"outputTokens"`
 	EstimatedCostUSD float64       `json:"estimatedCostUsd"`
+	UnpricedRuns     int           `json:"unpricedRuns,omitempty"`
 	ByDay            []UsageBucket `json:"byDay,omitempty"`
 	ByModel          []UsageBucket `json:"byModel,omitempty"`
 	ByProject        []UsageBucket `json:"byProject,omitempty"`

@@ -973,6 +973,10 @@ type codexSession struct {
 	activeMessageID   string
 	turnStartedEmit   string
 	turnSeq           uint64
+	// usageTotal is the last thread-cumulative tokenUsage.total seen;
+	// runUsage sums the per-response deltas since the active run started.
+	usageTotal        *protocol.TokenUsage
+	runUsage          protocol.TokenUsage
 	sampleCancel      context.CancelFunc
 	closed            bool
 	serverRequests    map[string]*codexPendingRequest
@@ -1348,6 +1352,7 @@ func (s *codexSession) SendTurn(ctx context.Context, input TurnInput) error {
 	s.activeRunID = runID
 	s.activeTurnID = turnID
 	s.activeMessageID = msgID
+	s.runUsage = protocol.TokenUsage{}
 	s.turnStartedEmit = ""
 	s.stateMu.Unlock()
 
@@ -2477,53 +2482,120 @@ func (s *codexSession) handleItemCompleted(params json.RawMessage, rawLine []byt
 	})
 }
 
+type codexTokenUsageBreakdown struct {
+	InputTokens           int64 `json:"inputTokens"`
+	CachedInputTokens     int64 `json:"cachedInputTokens"`
+	CacheWriteInputTokens int64 `json:"cacheWriteInputTokens"`
+	OutputTokens          int64 `json:"outputTokens"`
+	ReasoningOutputTokens int64 `json:"reasoningOutputTokens"`
+	TotalTokens           int64 `json:"totalTokens"`
+}
+
+func (b codexTokenUsageBreakdown) usage() protocol.TokenUsage {
+	u := protocol.TokenUsage{
+		InputTokens:      b.InputTokens,
+		OutputTokens:     b.OutputTokens,
+		CacheReadTokens:  b.CachedInputTokens,
+		CacheWriteTokens: b.CacheWriteInputTokens,
+		ReasoningTokens:  b.ReasoningOutputTokens,
+		TotalTokens:      b.TotalTokens,
+	}
+	if u.TotalTokens == 0 {
+		u.TotalTokens = u.InputTokens + u.OutputTokens
+	}
+	return u
+}
+
+func addTokenUsage(a, b protocol.TokenUsage) protocol.TokenUsage {
+	return protocol.TokenUsage{
+		InputTokens:      a.InputTokens + b.InputTokens,
+		OutputTokens:     a.OutputTokens + b.OutputTokens,
+		CacheReadTokens:  a.CacheReadTokens + b.CacheReadTokens,
+		CacheWriteTokens: a.CacheWriteTokens + b.CacheWriteTokens,
+		ReasoningTokens:  a.ReasoningTokens + b.ReasoningTokens,
+		TotalTokens:      a.TotalTokens + b.TotalTokens,
+	}
+}
+
+// codexUsageDelta returns what one tokenUsage notification adds. total is
+// thread-cumulative, so the delta against the previous total is exact; with
+// no usable previous total (first update after a resume, or a reset) fall back
+// to last, which covers only the newest model response.
+func codexUsageDelta(prev *protocol.TokenUsage, total, last protocol.TokenUsage) protocol.TokenUsage {
+	if prev == nil ||
+		total.InputTokens < prev.InputTokens ||
+		total.OutputTokens < prev.OutputTokens ||
+		total.CacheReadTokens < prev.CacheReadTokens ||
+		total.CacheWriteTokens < prev.CacheWriteTokens ||
+		total.ReasoningTokens < prev.ReasoningTokens ||
+		total.TotalTokens < prev.TotalTokens {
+		if last.TotalTokens == 0 && total.TotalTokens > 0 && prev == nil {
+			return total
+		}
+		return last
+	}
+	return protocol.TokenUsage{
+		InputTokens:      total.InputTokens - prev.InputTokens,
+		OutputTokens:     total.OutputTokens - prev.OutputTokens,
+		CacheReadTokens:  total.CacheReadTokens - prev.CacheReadTokens,
+		CacheWriteTokens: total.CacheWriteTokens - prev.CacheWriteTokens,
+		ReasoningTokens:  total.ReasoningTokens - prev.ReasoningTokens,
+		TotalTokens:      total.TotalTokens - prev.TotalTokens,
+	}
+}
+
+// handleUsageNotification turns thread/tokenUsage/updated into run-scoped
+// usage. Codex sends tokenUsage.total (thread-cumulative) and tokenUsage.last
+// (newest model response); the engine stores the latest UsageUpdate as the
+// run's usage, so we emit the sum of deltas since the run started. Context use
+// is last.totalTokens: what the newest request actually put in the window.
 func (s *codexSession) handleUsageNotification(params json.RawMessage, rawLine []byte) {
 	var p struct {
 		TokenUsage struct {
-			Total struct {
-				InputTokens           int64 `json:"inputTokens"`
-				CachedInputTokens     int64 `json:"cachedInputTokens"`
-				OutputTokens          int64 `json:"outputTokens"`
-				ReasoningOutputTokens int64 `json:"reasoningOutputTokens"`
-				TotalTokens           int64 `json:"totalTokens"`
-			} `json:"total"`
-			ModelContextWindow int64 `json:"modelContextWindow"`
+			Total              *codexTokenUsageBreakdown `json:"total"`
+			Last               *codexTokenUsageBreakdown `json:"last"`
+			ModelContextWindow int64                     `json:"modelContextWindow"`
 		} `json:"tokenUsage"`
-		InputTokens     int64 `json:"inputTokens"`
-		OutputTokens    int64 `json:"outputTokens"`
-		CachedTokens    int64 `json:"cachedInputTokens"`
-		ReasoningTokens int64 `json:"reasoningOutputTokens"`
-		TotalTokens     int64 `json:"totalTokens"`
+		codexTokenUsageBreakdown
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return
 	}
 
-	u := protocol.TokenUsage{
-		InputTokens:     p.TokenUsage.Total.InputTokens,
-		OutputTokens:    p.TokenUsage.Total.OutputTokens,
-		CacheReadTokens: p.TokenUsage.Total.CachedInputTokens,
-		ReasoningTokens: p.TokenUsage.Total.ReasoningOutputTokens,
-		TotalTokens:     p.TokenUsage.Total.TotalTokens,
-	}
-	if u.TotalTokens == 0 && (p.InputTokens > 0 || p.OutputTokens > 0 || p.TotalTokens > 0) {
-		u.InputTokens = p.InputTokens
-		u.OutputTokens = p.OutputTokens
-		u.CacheReadTokens = p.CachedTokens
-		u.ReasoningTokens = p.ReasoningTokens
-		u.TotalTokens = p.TotalTokens
-	}
-	if u.TotalTokens == 0 {
-		u.TotalTokens = u.InputTokens + u.OutputTokens
+	var runUsage, ctxTokens protocol.TokenUsage
+	if p.TokenUsage.Total == nil && p.TokenUsage.Last == nil {
+		// Legacy flat turn/usage payload: already scoped to one turn.
+		runUsage = p.codexTokenUsageBreakdown.usage()
+		ctxTokens = runUsage
+	} else {
+		var last protocol.TokenUsage
+		if p.TokenUsage.Last != nil {
+			last = p.TokenUsage.Last.usage()
+		}
+		s.stateMu.Lock()
+		delta := last
+		if p.TokenUsage.Total != nil {
+			total := p.TokenUsage.Total.usage()
+			delta = codexUsageDelta(s.usageTotal, total, last)
+			s.usageTotal = &total
+		}
+		if s.activeRunID != "" {
+			s.runUsage = addTokenUsage(s.runUsage, delta)
+		}
+		runUsage = s.runUsage
+		s.stateMu.Unlock()
+		ctxTokens = last
+		if p.TokenUsage.Last == nil {
+			ctxTokens = delta
+		}
 	}
 
 	var ctxUsage *protocol.ContextUsage
-	if p.TokenUsage.ModelContextWindow > 0 {
-		pct := float64(u.TotalTokens) / float64(p.TokenUsage.ModelContextWindow) * 100
+	if p.TokenUsage.ModelContextWindow > 0 && ctxTokens.TotalTokens > 0 {
 		ctxUsage = &protocol.ContextUsage{
-			UsedTokens:  u.TotalTokens,
+			UsedTokens:  ctxTokens.TotalTokens,
 			LimitTokens: p.TokenUsage.ModelContextWindow,
-			PercentUsed: pct,
+			PercentUsed: float64(ctxTokens.TotalTokens) / float64(p.TokenUsage.ModelContextWindow) * 100,
 		}
 	}
 
@@ -2531,7 +2603,7 @@ func (s *codexSession) handleUsageNotification(params json.RawMessage, rawLine [
 		Kind: EventUsageUpdate,
 		Raw:  append(json.RawMessage(nil), rawLine...),
 		UsageUpdate: &UsageUpdateEvent{
-			Usage:        u,
+			Usage:        runUsage,
 			ContextUsage: ctxUsage,
 		},
 	})

@@ -679,6 +679,9 @@ func (s *Store) GetUsageSummary(ctx context.Context, p protocol.UsageSummaryPara
 		b.ReasoningTokens += reasTok
 		b.TotalTokens += totTok
 		b.EstimatedCostUSD += cost
+		if unpriced(totTok, cost) {
+			b.UnpricedRuns++
+		}
 	}
 
 	for _, r := range rows.Values {
@@ -697,6 +700,9 @@ func (s *Store) GetUsageSummary(ctx context.Context, p protocol.UsageSummaryPara
 		summary.OutputTokens += outTok
 		summary.TotalTokens += totTok
 		summary.EstimatedCostUSD += cost
+		if unpriced(totTok, cost) {
+			summary.UnpricedRuns++
+		}
 
 		dayKey := recAt.UTC().Format("2006-01-02")
 		addBucket(byDay, dayKey, inTok, outTok, cacheTok, reasTok, totTok, cost)
@@ -708,6 +714,12 @@ func (s *Store) GetUsageSummary(ctx context.Context, p protocol.UsageSummaryPara
 	summary.ByModel = sortedBuckets(byModel)
 	summary.ByProject = sortedBuckets(byProject)
 	return summary, nil
+}
+
+// unpriced reports a ledger row whose provider gave no cost. The column is
+// NOT NULL DEFAULT 0, so 0 with tokens means unknown rather than free.
+func unpriced(totalTokens int64, cost float64) bool {
+	return totalTokens > 0 && cost == 0
 }
 
 func sortedBuckets(m map[string]*protocol.UsageBucket) []protocol.UsageBucket {
