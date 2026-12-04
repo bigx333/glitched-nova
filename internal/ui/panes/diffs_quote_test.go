@@ -21,6 +21,7 @@ func TestDiffSelectionQuote(t *testing.T) {
 		{"past end", buf, 7, 9, ""},
 		{"nil buffer", nil, 0, 0, ""},
 		{"empty buffer", editor.NewBuffer(""), 0, 0, ""},
+		{"contains triple backticks", editor.NewBuffer("```go\nx()\n```\n"), 0, 2, "a.go:L1-L3\n````\n```go\nx()\n```\n````"},
 	}
 	for _, tc := range cases {
 		if got := diffSelectionQuote("a.go", tc.buf, tc.start, tc.end); got != tc.want {

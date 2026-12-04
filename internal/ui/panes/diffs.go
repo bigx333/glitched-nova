@@ -69,12 +69,27 @@ func diffSelectionQuote(path string, buf *editor.Buffer, start, end int) string 
 	if end > start {
 		ref += fmt.Sprintf("-L%d", end+1)
 	}
+	maxTicks, curTicks := 0, 0
+	for i := start; i <= end; i++ {
+		curTicks = 0
+		for _, r := range buf.Line(i) {
+			if r == '`' {
+				curTicks++
+				if curTicks > maxTicks {
+					maxTicks = curTicks
+				}
+			} else {
+				curTicks = 0
+			}
+		}
+	}
+	fence := strings.Repeat("`", max(3, maxTicks+1))
 	var b strings.Builder
-	b.WriteString(ref + "\n```\n")
+	b.WriteString(ref + "\n" + fence + "\n")
 	for i := start; i <= end; i++ {
 		b.WriteString(strings.TrimRight(buf.Line(i), "\r\n") + "\n")
 	}
-	b.WriteString("```")
+	b.WriteString(fence)
 	return b.String()
 }
 
