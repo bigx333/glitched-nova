@@ -785,7 +785,7 @@ func composerCanSteer(st *state.AppState, cs *composerState, threadID string) bo
 // delivered: "steer" by default when the provider supports it, otherwise
 // "queue" (or when the user chose Queue).
 func busyDeliveryFor(st *state.AppState, cs *composerState, threadID string) string {
-	if !composerCanSteer(st, cs, threadID) || st.Preferences.BusyDelivery == "queue" {
+	if !composerCanSteer(st, cs, threadID) || st.Preferences.QueueWhileBusy() {
 		return "queue"
 	}
 	return "steer"

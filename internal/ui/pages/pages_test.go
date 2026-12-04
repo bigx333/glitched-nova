@@ -3747,6 +3747,12 @@ func TestSettingsBusyDeliverySetting(t *testing.T) {
 	if st.Preferences.BusyDelivery != "" {
 		t.Fatalf("expected BusyDelivery reset to steer (\"\"), got %q", st.Preferences.BusyDelivery)
 	}
+	bk.mu.Lock()
+	calls := append([]protocol.AppPreferences(nil), bk.updateSettings...)
+	bk.mu.Unlock()
+	if len(calls) != n+1 || calls[n].BusyDelivery != "" {
+		t.Fatalf("expected a second UpdateSettings with BusyDelivery=\"\", got %d calls (was %d), last=%+v", len(calls), n, calls[len(calls)-1].BusyDelivery)
+	}
 }
 
 // chooseSelectOption picks an option from an open ui.Select: a native menu
