@@ -1,0 +1,109 @@
+// Rune-inspired GPU aurora curtains: three drifting atmospheric curtains
+// (emerald-teal, electric blue, and violet) with bright lower hems, fine
+// vertical gradient-noise rays, subtle deep-violet wash depth, and IGN dither.
+
+var Time float
+var Scale float
+var Intensity float
+var Ink float
+var Parallax vec2
+var Col0 vec3
+var Col1 vec3
+var Col2 vec3
+var Wash vec3
+var CurtainY [64]vec4
+var CurtainW [64]vec4
+
+func pcg(v uint) uint {
+	s := v*747796405 + 2891336453
+	w := ((s >> ((s >> 28) + 4)) ^ s) * 277803737
+	return (w >> 22) ^ w
+}
+
+func grad2(ix, iy int, seed uint) vec2 {
+	h := pcg(uint(ix)*73856093 ^ uint(iy)*19349663 ^ seed)
+	a := (float(h&4095) / 4096.0) * 6.2831853
+	return vec2(cos(a), sin(a))
+}
+
+func gnoise(p vec2, seed uint) float {
+	fl := floor(p)
+	f := p - fl
+	u := f * f * f * (f*(f*6-15) + 10)
+	ix := int(fl.x)
+	iy := int(fl.y)
+	a := dot(grad2(ix, iy, seed), f)
+	b := dot(grad2(ix+1, iy, seed), f-vec2(1, 0))
+	c := dot(grad2(ix, iy+1, seed), f-vec2(0, 1))
+	d := dot(grad2(ix+1, iy+1, seed), f-vec2(1, 1))
+	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 1.41421
+}
+
+func gauss(x, w float) float {
+	return exp(-(x * x) / max(w*w, 1e-6))
+}
+
+func ign(p vec2) float {
+	return fract(52.9829189*fract(dot(floor(p), vec2(0.06711056, 0.00583715)))) - 0.5
+}
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	size := rectSize()
+	if size.x <= 0 || size.y <= 0 {
+		return vec4(0)
+	}
+
+	sc := max(Scale, 1.0)
+	q := pos / sc
+	uy := clamp(pos.y/size.y, 0.0, 1.0)
+	fx := clamp(pos.x/size.x, 0.0, 1.0) * 63.0
+	x0 := min(int(floor(fx)), 62)
+	x1 := x0 + 1
+	fr := fx - float(x0)
+
+	yv := mix(CurtainY[x0], CurtainY[x1], fr)
+	wv := mix(CurtainW[x0], CurtainW[x1], fr)
+
+	col := vec3(0)
+
+	// Curtain 0 (emerald-teal)
+	y0 := yv.x
+	band0 := gauss(uy-y0, 0.13)
+	rays0 := 0.65 + 0.35*gnoise(vec2(q.x*5.0+wv.x*3.0+Parallax.x*1.4, Time*0.5), 9)
+	hem0 := (1.0-smoothstep(y0-0.02, y0+0.16, uy))*0.5 + 0.5
+	col += Col0 * band0 * rays0 * hem0
+
+	// Curtain 1 (electric blue)
+	y1 := yv.y
+	band1 := gauss(uy-y1, 0.18)
+	rays1 := 0.65 + 0.35*gnoise(vec2(q.x*5.0+wv.y*3.0+Parallax.x*1.1, Time*0.5+1.0), 10)
+	hem1 := (1.0-smoothstep(y1-0.02, y1+0.16, uy))*0.5 + 0.5
+	col += Col1 * band1 * rays1 * hem1
+
+	// Curtain 2 (violet)
+	y2 := yv.z
+	band2 := gauss(uy-y2, 0.23)
+	rays2 := 0.65 + 0.35*gnoise(vec2(q.x*5.0+wv.z*3.0+Parallax.x*0.8, Time*0.5+2.0), 11)
+	hem2 := (1.0-smoothstep(y2-0.02, y2+0.16, uy))*0.5 + 0.5
+	col += Col2 * band2 * rays2 * hem2
+
+	// Subtle atmospheric depth wash toward lower/center canvas.
+	washBand := gauss(uy-0.66, 0.44)
+	col += Wash * (0.28 * washBand)
+
+	// Subtle IGN dither where signal is present to prevent 8-bit gradient banding.
+	sig := max(col.r, max(col.g, col.b))
+	col = max(col+vec3(ign(pos)*(1.0/255.0)*smoothstep(0.0, 0.04, sig)), vec3(0))
+
+	lum := dot(col, vec3(0.2126, 0.7152, 0.0722))
+	darkRGB := min(col*Intensity, vec3(1))
+	darkA := min((lum*0.48+sig*0.26)*Intensity, 1.0)
+
+	m := max(col.r, max(col.g, col.b))
+	lightA := min(m*Intensity, 0.45)
+	lightRGB := (col / max(m, 1.0)) * lightA
+
+	rgb := mix(darkRGB, lightRGB, Ink)
+	a := mix(darkA, lightA, Ink)
+	return vec4(rgb, clamp(a, 0.0, 1.0))
+}

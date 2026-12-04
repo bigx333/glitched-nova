@@ -50,7 +50,7 @@ var backgroundEffectCatalog = []BackgroundEffectSpec{
 	{
 		ID:          BgEffectAurora,
 		Label:       "Aurora",
-		Description: "Slow-drifting atmospheric glow ribbons tinted by your accent",
+		Description: "Northern-lights GPU aurora curtains with emerald, blue, and violet rays",
 	},
 	{
 		ID:          BgEffectDots,
@@ -205,112 +205,10 @@ func isValidPointer(px, py float32, r ui.Rect) bool {
 	return px >= 0 && py >= 0 && px <= r.W && py <= r.H
 }
 
-// drawAuroraEffect paints slow-drifting Zeron-inspired atmospheric aurora glow
-// ribbons derived from the active accent plus complementary hues at restrained
-// opacity so foreground text stays highly legible in both dark and light modes.
+// drawAuroraEffect paints Rune-inspired GPU aurora curtains (with a software
+// fallback on non-accelerated painters).
 func drawAuroraEffect(p *ui.Painter, r ui.Rect, pal Palette, t float32, still bool, pointerX, pointerY float32) {
-	primary := pal.Accent
-	cool := shiftColorHue(primary, -48)
-	warm := shiftColorHue(primary, 38)
-
-	baseR := min(max(max(r.W, r.H)*0.34, 130), 420)
-
-	var parX, parY float32
-	if !still && isValidPointer(pointerX, pointerY, r) {
-		parX = (pointerX/r.W - 0.5) * r.W * 0.025
-		parY = (pointerY/r.H - 0.5) * r.H * 0.025
-	}
-
-	type auroraRibbon struct {
-		col        ui.Color
-		x0, x1     float32
-		yBase      float32
-		ySlope     float32
-		waveAmp    float32
-		speedX     float32
-		speedY     float32
-		phase      float32
-		radiusMul  float32
-		alphaDark  float32
-		alphaLight float32
-		lobes      int
-	}
-
-	ribbons := [...]auroraRibbon{
-		{
-			col:        primary,
-			x0:         0.12,
-			x1:         0.74,
-			yBase:      0.20,
-			ySlope:     0.08,
-			waveAmp:    0.055,
-			speedX:     0.16,
-			speedY:     0.12,
-			phase:      0.4,
-			radiusMul:  1.05,
-			alphaDark:  0.105,
-			alphaLight: 0.075,
-			lobes:      4,
-		},
-		{
-			col:        cool,
-			x0:         0.34,
-			x1:         0.92,
-			yBase:      0.34,
-			ySlope:     -0.10,
-			waveAmp:    0.06,
-			speedX:     -0.13,
-			speedY:     0.10,
-			phase:      2.1,
-			radiusMul:  0.96,
-			alphaDark:  0.09,
-			alphaLight: 0.065,
-			lobes:      4,
-		},
-		{
-			col:        warm,
-			x0:         0.10,
-			x1:         0.68,
-			yBase:      0.74,
-			ySlope:     0.06,
-			waveAmp:    0.05,
-			speedX:     0.11,
-			speedY:     -0.09,
-			phase:      4.2,
-			radiusMul:  0.88,
-			alphaDark:  0.075,
-			alphaLight: 0.055,
-			lobes:      3,
-		},
-	}
-
-	for ri, rb := range ribbons {
-		baseAlpha := rb.alphaLight
-		if pal.Dark {
-			baseAlpha = rb.alphaDark
-		}
-		breath := 0.88 + 0.12*float32(math.Sin(float64(t)*0.22+float64(rb.phase)))
-		driftX := float32(math.Sin(float64(t*rb.speedX)+float64(rb.phase))) * r.W * 0.07
-		driftY := float32(math.Cos(float64(t*rb.speedY)+float64(rb.phase)*0.7)) * r.H * 0.045
-		pScale := float32(1.0) - 0.25*float32(ri)
-
-		for i := range rb.lobes {
-			u := float32(0.5)
-			if rb.lobes > 1 {
-				u = float32(i) / float32(rb.lobes-1)
-			}
-			fx := rb.x0 + (rb.x1-rb.x0)*u
-			fy := rb.yBase + rb.ySlope*u + rb.waveAmp*float32(math.Sin(float64(u)*math.Pi*1.6+float64(t)*0.19+float64(rb.phase)))
-			cx := r.X + fx*r.W + driftX + parX*pScale
-			cy := r.Y + fy*r.H + driftY + parY*pScale
-
-			// Taper outer lobes gently so each ribbon reads as a soft continuous arc.
-			edge := 1.0 - 0.22*float32(math.Abs(float64(u-0.5))*2)
-			rad := baseR * rb.radiusMul * (0.85 + 0.25*edge)
-			alpha := baseAlpha * breath * edge
-			DrawGlowDot(p, cx, cy, rad, rb.col, alpha)
-		}
-	}
+	drawRuneAuroraEffect(p, r, pal, t, still, pointerX, pointerY)
 }
 
 // drawDotsEffect paints a subtle architectural dot matrix with gentle radial
@@ -494,90 +392,6 @@ func wrapFloat32(v, span float32) float32 {
 		m += span
 	}
 	return m
-}
-
-// shiftColorHue rotates col's HSL hue by deg degrees while preserving
-// lightness and saturation (lifting near-achromatic inputs modestly so aurora
-// ribbons remain atmospheric).
-func shiftColorHue(col ui.Color, deg float64) ui.Color {
-	rf := float64(col.R) / 255.0
-	gf := float64(col.G) / 255.0
-	bf := float64(col.B) / 255.0
-
-	maxC := math.Max(rf, math.Max(gf, bf))
-	minC := math.Min(rf, math.Min(gf, bf))
-	delta := maxC - minC
-	l := (maxC + minC) / 2
-
-	var h, s float64
-	if delta > 1e-6 {
-		if l < 0.5 {
-			s = delta / (maxC + minC)
-		} else {
-			s = delta / (2 - maxC - minC)
-		}
-		switch maxC {
-		case rf:
-			h = (gf - bf) / delta
-			if gf < bf {
-				h += 6
-			}
-		case gf:
-			h = (bf-rf)/delta + 2
-		default:
-			h = (rf-gf)/delta + 4
-		}
-		h /= 6
-	}
-
-	if s < 0.12 {
-		s = 0.42
-		h = 0.68
-		l = math.Min(math.Max(l, 0.45), 0.65)
-	}
-	h = math.Mod(h+deg/360.0, 1.0)
-	if h < 0 {
-		h += 1.0
-	}
-
-	rOut, gOut, bOut := hslToRGB(h, s, l)
-	return ui.RGB(
-		uint8(math.Round(rOut*255)),
-		uint8(math.Round(gOut*255)),
-		uint8(math.Round(bOut*255)),
-	)
-}
-
-func hslToRGB(h, s, l float64) (float64, float64, float64) {
-	if s <= 0 {
-		return l, l, l
-	}
-	var q float64
-	if l < 0.5 {
-		q = l * (1 + s)
-	} else {
-		q = l + s - l*s
-	}
-	p := 2*l - q
-	hue2rgb := func(t float64) float64 {
-		if t < 0 {
-			t += 1
-		}
-		if t > 1 {
-			t -= 1
-		}
-		switch {
-		case t < 1.0/6.0:
-			return p + (q-p)*6*t
-		case t < 0.5:
-			return q
-		case t < 2.0/3.0:
-			return p + (q-p)*(2.0/3.0-t)*6
-		default:
-			return p
-		}
-	}
-	return hue2rgb(h + 1.0/3.0), hue2rgb(h), hue2rgb(h - 1.0/3.0)
 }
 
 const (

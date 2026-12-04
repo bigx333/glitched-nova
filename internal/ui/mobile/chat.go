@@ -111,9 +111,22 @@ func renderChatView(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette
 	items := st.TurnItemsFor(threadID)
 	pendingReqs := st.PendingRequestsFor(threadID)
 
+	bgMode := st.ActiveBackgroundMode()
+	reduceMotion := c.Preferences().ReduceMotion
 	ui.Box(c.Key("mobile-chat-root-"+threadID)).Fill().Children(func() {
-		// Glitched ambient accent wash pinned to the top of the chat canvas.
-		theme.AmbientGlow(c, p.Accent)
+		if bgMode == theme.BgEffectAurora {
+			pal := p
+			ui.Box(c.Key("mobile-chat-aurora-bg")).
+				Absolute().
+				Fill().
+				PassThrough().
+				Draw(func(painter *ui.Painter, r ui.Rect) {
+					theme.DrawBackgroundEffect(painter, r, theme.BgEffectAurora, pal, reduceMotion, -1, -1)
+				})
+		} else {
+			// Glitched ambient accent wash pinned to the top of the chat canvas.
+			theme.AmbientGlow(c, p.Accent)
+		}
 
 		ui.Column(c).Fill().Children(func() {
 			// Scrollable conversation timeline
