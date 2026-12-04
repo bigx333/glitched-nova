@@ -2786,9 +2786,6 @@ func (p *Pages) renderSettingsGit(c *ui.Context, st *state.AppState, q string) {
 func (p *Pages) renderSettingsIssueStates(c *ui.Context, st *state.AppState, q string) {
 	pal := theme.Current(c)
 	ss := &p.Settings
-	if len(st.IssueStates) == 0 {
-		st.IssueStates = defaultIssueStates()
-	}
 
 	settingRowCard(c, "iss-prefix", "Issue code prefix", "Short uppercase code prefix for local issues (e.g. CAP -> CAP-12).", "issue prefix code kanban", q, func() {
 		ui.TextInput(c.Key("set-iss-prefix"), &st.Preferences.IssuePrefix).Width(110).Placeholder("CAP")
@@ -2801,6 +2798,10 @@ func (p *Pages) renderSettingsIssueStates(c *ui.Context, st *state.AppState, q s
 
 	cardBox(c, "iss-states-crud").Children(func() {
 		ui.Text(c, "Kanban Workflow States").FontSize(13).Bold().TextColor(pal.Text)
+		if len(st.IssueStates) == 0 {
+			renderIssueStatesLoading(c)
+			return
+		}
 
 		for i := range st.IssueStates {
 			idx := i
