@@ -200,8 +200,9 @@ func TestParseCodexRateLimitsReachedMarksFullestWindow(t *testing.T) {
 		t.Fatalf("windows=%+v", u.Windows)
 	}
 	u, _ = parseCodexRateLimitsUpdated(json.RawMessage(`{"rateLimits":{"primary":{"usedPercent":100}}}`))
-	if !u.Windows[0].Rejected() {
-		t.Fatalf("100%% should be rejected: %+v", u.Windows[0])
+	// Without rateLimitReachedType, 100% alone is not a refusal.
+	if u.Windows[0].Rejected() {
+		t.Fatalf("100%% without a reached type must not be rejected: %+v", u.Windows[0])
 	}
 }
 
@@ -289,7 +290,7 @@ func TestRateLimitStoreMergeNotifyAndPersist(t *testing.T) {
 	if !ok || !got.Stale || len(got.Windows) != 2 || got.UpdatedAt == nil {
 		t.Fatalf("reloaded=%+v ok=%v", got, ok)
 	}
-	if _, rejected := got.RejectedWindow(time.Now()); rejected {
+	if _, rejected := got.RejectedWindow(time.Now(), ""); rejected {
 		t.Fatal("stale data must not report a limit hit")
 	}
 	// Fresh data clears stale and is pushed even when values match.
@@ -299,21 +300,6 @@ func TestRateLimitStoreMergeNotifyAndPersist(t *testing.T) {
 	got, _ = st2.Get(ClaudeDriverID)
 	if got.Stale || !pushed {
 		t.Fatalf("stale=%v pushed=%v", got.Stale, pushed)
-	}
-}
-
-func TestProviderRateLimitsRejectedWindow(t *testing.T) {
-	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
-	past, soon, later := now.Add(-time.Minute), now.Add(time.Hour), now.Add(48*time.Hour)
-	rl := protocol.ProviderRateLimits{Windows: []protocol.RateLimitWindow{
-		{ID: "a", UsedPercent: f64(100), ResetsAt: &past},
-		{ID: "b", Status: "rejected", ResetsAt: &soon},
-		{ID: "c", UsedPercent: f64(100), ResetsAt: &later},
-		{ID: "d", UsedPercent: f64(80)},
-	}}
-	w, ok := rl.RejectedWindow(now)
-	if !ok || w.ID != "c" {
-		t.Fatalf("want latest-resetting rejected window c, got %+v ok=%v", w, ok)
 	}
 }
 

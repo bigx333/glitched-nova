@@ -73,7 +73,7 @@ func WindowRows(c *ui.Context, key string, p theme.Palette, rl protocol.Provider
 		if known {
 			valueText = state.FormatRateLimitPercent(pct)
 		}
-		rejected := !rl.Stale && w.Rejected() && (w.ResetsAt == nil || w.ResetsAt.After(now))
+		rejected := rl.WindowRejected(w, now)
 		if rejected {
 			valueText = "Limit reached"
 			fg = p.Red
@@ -112,15 +112,24 @@ func WindowRows(c *ui.Context, key string, p theme.Palette, rl protocol.Provider
 	}
 }
 
-// resetClock appends the local reset time (" · 3:40 PM", or " · Mon 9:00 AM"
-// beyond a day) to a "Resets in" line.
+// resetClock appends the local reset time to a "Resets in" line.
 func resetClock(at *time.Time, now time.Time) string {
 	if at == nil || !at.After(now) {
 		return ""
 	}
+	return " · " + ResetTime(*at, now)
+}
+
+// ResetTime renders a reset moment for its distance from now: "3:40 PM"
+// within a day, "Mon 9:00 AM" within six days, and "Mon, Dec 14 9:00 AM"
+// further out, where a weekday alone would be ambiguous.
+func ResetTime(at, now time.Time) string {
 	local := at.Local()
-	if at.Sub(now) < 24*time.Hour {
-		return " · " + local.Format("3:04 PM")
+	switch d := at.Sub(now); {
+	case d < 24*time.Hour:
+		return local.Format("3:04 PM")
+	case d <= 6*24*time.Hour:
+		return local.Format("Mon 3:04 PM")
 	}
-	return " · " + local.Format("Mon 3:04 PM")
+	return local.Format("Mon, Jan 2 3:04 PM")
 }

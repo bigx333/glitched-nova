@@ -704,10 +704,9 @@ func codexSnapshotUpdate(snap codexRateLimitSnapshotWire) (RateLimitUpdate, bool
 		}
 		if p.w.UsedPercent != nil {
 			w.UsedPercent = percentPtr(*p.w.UsedPercent)
+			// 100% alone is not a refusal (credits may cover it): only
+			// rateLimitReachedType below marks a window rejected.
 			w.Status = protocol.RateLimitStatusAllowed
-			if *w.UsedPercent >= 100 {
-				w.Status = protocol.RateLimitStatusRejected
-			}
 		}
 		u.Windows = append(u.Windows, w)
 	}

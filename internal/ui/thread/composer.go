@@ -1173,7 +1173,10 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 				}
 
 				// Bottom controls row INSIDE the floating card.
-				ui.Row(c.Key(opts.KeyPrefix+"-toolbar")).
+				toolbar := ui.Row(c.Key(opts.KeyPrefix + "-toolbar"))
+				// Last frame's width: narrow composers get the compact limits chip.
+				toolbarW := toolbar.Bounds().W
+				toolbar.
 					FillWidth().
 					Padding(6, 10, 8, 10).
 					AlignItems(ui.Center).
@@ -1181,7 +1184,9 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 					Gap(8).
 					Children(func() {
 						// Left controls: Two-Pane Model Picker | optional 1x16 divider | optional Access Picker (hidden on Captains)
-						ui.Row(c).AlignItems(ui.Center).Gap(2).Children(func() {
+						// Shrinks before the right controls: on a narrow composer the
+						// pickers' labels ellipsize instead of running under them.
+						ui.Row(c).AlignItems(ui.Center).Gap(2).Shrink(1).MinWidth(0).ClipX().Children(func() {
 							renderModelPickerButton(c, st, cs, opts.KeyPrefix, opts.ThreadID)
 							if !isCaptain {
 								ui.Box(c).Size(1, 16).Background(p.Border).Margin(0, 4).Shrink(0)
@@ -1192,7 +1197,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 						// Right controls: ContextMeter (thread only) + Paperclip attach + Queue pill + Circular 30x30 Send/Stop
 						ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
 							if !opts.IsHome && opts.ThreadID != "" {
-								renderRateLimitsChip(c, st, cs, opts.ThreadID)
+								renderRateLimitsChip(c, st, cs, opts.ThreadID, toolbarW > 0 && toolbarW < limitsChipCompactWidth)
 								renderContextMeter(c, st, cs, opts.ThreadID, opts.OnCompact)
 							}
 

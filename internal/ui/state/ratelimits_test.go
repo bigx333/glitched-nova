@@ -145,3 +145,104 @@ func TestRateLimitDeltaAndPolling(t *testing.T) {
 		t.Fatalf("local delta: %+v", rl)
 	}
 }
+
+// switchingBackend switches hubs while a call is in flight (runAsync runs
+// headless calls synchronously, so the switch lands between call and apply).
+type switchingBackend struct {
+	rateLimitBackend
+	usage  protocol.UsageThreadResult
+	during func()
+}
+
+func (b *switchingBackend) Call(ctx context.Context, method string, params any, result any) error {
+	if method == protocol.MethodUsageThread {
+		*result.(*protocol.UsageThreadResult) = b.usage
+	} else {
+		_ = b.rateLimitBackend.Call(ctx, method, params, result)
+	}
+	if b.during != nil {
+		during := b.during
+		b.during = nil
+		during()
+	}
+	return nil
+}
+
+func TestRateLimitsHubSwitchDropsInFlightAnswers(t *testing.T) {
+	b := &switchingBackend{rateLimitBackend: rateLimitBackend{result: []protocol.ProviderRateLimits{{ProviderID: "claude", HostID: "local"}}}}
+	s := NewAppState(b)
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+
+	b.during = s.resetRateLimits
+	s.PollRateLimits(now, true, false)
+	if _, ok := s.RateLimitsFor("", "claude"); ok {
+		t.Fatal("the old hub's limits must not land after a switch")
+	}
+	if !s.RateLimitsFetchedAt().IsZero() {
+		t.Fatal("the old hub's answer must not stamp the fetch time")
+	}
+	// The new hub's initial load still happens, from its store.
+	s.PollRateLimits(now, false, false)
+	if n := len(b.calls); n != 2 || b.calls[1].Refresh {
+		t.Fatalf("want an initial (non-refresh) load after the switch, calls=%+v", b.calls)
+	}
+	if _, ok := s.RateLimitsFor("", "claude"); !ok {
+		t.Fatal("new hub's limits missing")
+	}
+
+	// usage.thread answering after a switch must neither panic nor land.
+	b.usage = protocol.UsageThreadResult{ThreadID: "th-1"}
+	b.during = s.resetRateLimits
+	s.FetchThreadUsage("th-1", now)
+	if _, ok := s.ThreadUsage("th-1"); ok || s.ThreadUsageLoading("th-1") {
+		t.Fatal("old hub's thread usage must be dropped")
+	}
+	s.FetchThreadUsage("th-1", now)
+	if _, ok := s.ThreadUsage("th-1"); !ok {
+		t.Fatal("thread usage should load after the switch")
+	}
+}
+
+func TestRemoveThreadForgetsThreadUsage(t *testing.T) {
+	b := &switchingBackend{usage: protocol.UsageThreadResult{ThreadID: "th-1"}}
+	s := NewAppState(b)
+	s.UpsertThread(protocol.Thread{ID: "th-1"})
+	s.FetchThreadUsage("th-1", time.Now())
+	if _, ok := s.ThreadUsage("th-1"); !ok {
+		t.Fatal("setup: usage not loaded")
+	}
+	s.RemoveThread("th-1")
+	if _, ok := s.ThreadUsage("th-1"); ok {
+		t.Fatal("RemoveThread must clear cached thread usage")
+	}
+	if _, ok := s.threadUsageAt["th-1"]; ok {
+		t.Fatal("RemoveThread must clear the usage fetch time")
+	}
+}
+
+func TestRateLimitRefreshIn(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	s := NewAppState(&rateLimitBackend{})
+	if d := s.RateLimitRefreshIn(now); d != time.Minute {
+		t.Fatalf("nothing pending: want a minute, got %v", d)
+	}
+	reset := now.Add(20 * time.Second)
+	rl := protocol.ProviderRateLimits{Windows: []protocol.RateLimitWindow{{ID: "a", ResetsAt: &reset}}}
+	if d := s.RateLimitRefreshIn(now, rl); d != 20*time.Second {
+		t.Fatalf("nearest reset: got %v", d)
+	}
+	seen := now.Add(-protocol.RateLimitRejectedNoResetTTL + 5*time.Second)
+	rej := protocol.ProviderRateLimits{UpdatedAt: &seen, Windows: []protocol.RateLimitWindow{{ID: "b", Status: protocol.RateLimitStatusRejected}}}
+	if d := s.RateLimitRefreshIn(now, rej); d != 5*time.Second {
+		t.Fatalf("no-reset rejection expiry: got %v", d)
+	}
+	s.rateLimitsFetchedAt = now.Add(-RateLimitPollInterval + 10*time.Second)
+	if d := s.RateLimitRefreshIn(now); d != 10*time.Second {
+		t.Fatalf("next poll: got %v", d)
+	}
+	// Overdue (inactive window) falls back to a minute, never a busy loop.
+	s.rateLimitsFetchedAt = now.Add(-time.Hour)
+	if d := s.RateLimitRefreshIn(now); d != time.Minute {
+		t.Fatalf("overdue poll: got %v", d)
+	}
+}

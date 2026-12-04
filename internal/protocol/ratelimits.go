@@ -41,12 +41,42 @@ type RateLimitWindow struct {
 	Status             string     `json:"status,omitempty"`
 }
 
-// Rejected reports whether the provider refuses requests against this window.
+// Rejected reports whether the provider refuses requests against this
+// window. Only the reported status decides: a window at 100% can still be
+// allowed (for example while extra usage is in use).
 func (w RateLimitWindow) Rejected() bool {
-	if strings.EqualFold(w.Status, RateLimitStatusRejected) {
+	return strings.EqualFold(w.Status, RateLimitStatusRejected)
+}
+
+// AppliesToModel reports whether the window limits requests to modelID.
+// Account-wide windows apply to every model. A model-scoped window ("Opus")
+// applies when every word of its scope, other than "Claude" and version
+// numbers, appears in the model ID; an unknown model matches no scoped window.
+func (w RateLimitWindow) AppliesToModel(modelID string) bool {
+	scope := strings.ToLower(strings.TrimSpace(w.Scope))
+	if scope == "" {
 		return true
 	}
-	return w.UsedPercent != nil && *w.UsedPercent >= 100
+	model := strings.ToLower(strings.TrimSpace(modelID))
+	if model == "" {
+		return false
+	}
+	matched := false
+	for _, word := range strings.FieldsFunc(scope, func(r rune) bool {
+		return r == ' ' || r == '_' || r == '-' || r == '.'
+	}) {
+		if word == "claude" {
+			continue
+		}
+		if _, err := strconv.Atoi(word); err == nil {
+			continue
+		}
+		if !strings.Contains(model, word) {
+			return false
+		}
+		matched = true
+	}
+	return matched
 }
 
 // ShortLabel is the compact chip label for the window ("5h", "7d").
@@ -97,23 +127,35 @@ func (r ProviderRateLimits) Window(id string) (RateLimitWindow, bool) {
 	return RateLimitWindow{}, false
 }
 
-// RejectedWindow returns the account-wide or scoped window that currently
-// refuses requests and whose reset (if known) is after now.
-func (r ProviderRateLimits) RejectedWindow(now time.Time) (RateLimitWindow, bool) {
-	if r.Stale {
-		return RateLimitWindow{}, false
+// RateLimitRejectedNoResetTTL is how long a rejected window without a reset
+// time counts as current after the update that reported it. Past it the
+// window is treated as expired until a newer update confirms it.
+const RateLimitRejectedNoResetTTL = 2 * time.Minute
+
+// WindowRejected reports whether w currently refuses requests: it is
+// rejected, the values are not stale, and its reset (or, without one, the
+// update that reported it) has not passed.
+func (r ProviderRateLimits) WindowRejected(w RateLimitWindow, now time.Time) bool {
+	if r.Stale || !w.Rejected() {
+		return false
 	}
+	if w.ResetsAt != nil {
+		return w.ResetsAt.After(now)
+	}
+	return r.UpdatedAt != nil && now.Sub(*r.UpdatedAt) < RateLimitRejectedNoResetTTL
+}
+
+// RejectedWindow returns the window that currently refuses requests to
+// modelID (see WindowRejected and RateLimitWindow.AppliesToModel). When
+// several do, it returns the one that resets last.
+func (r ProviderRateLimits) RejectedWindow(now time.Time, modelID string) (RateLimitWindow, bool) {
 	var best RateLimitWindow
 	found := false
 	for _, w := range r.Windows {
-		if !w.Rejected() {
+		if !r.WindowRejected(w, now) || !w.AppliesToModel(modelID) {
 			continue
 		}
-		if w.ResetsAt != nil && !w.ResetsAt.After(now) {
-			continue
-		}
-		// Prefer the window that resets last: every exhausted window must
-		// reset before requests go through.
+		// Every exhausted window must reset before requests go through.
 		if !found || (w.ResetsAt != nil && (best.ResetsAt == nil || w.ResetsAt.After(*best.ResetsAt))) {
 			best = w
 			found = true

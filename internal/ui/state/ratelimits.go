@@ -111,9 +111,14 @@ func (s *AppState) PollRateLimits(now time.Time, active, force bool) {
 	// hub to refresh first.
 	params := protocol.ProviderRateLimitsParams{Refresh: !never || force}
 	var res protocol.ProviderRateLimitsResult
+	gen := s.rateLimitGen
 	s.runAsync(20*time.Second, func(ctx context.Context) error {
 		return s.Backend.Call(ctx, protocol.MethodProviderRateLimits, params, &res)
 	}, func(err error) {
+		// A hub switch since the call: the answer belongs to the old hub.
+		if gen != s.rateLimitGen {
+			return
+		}
 		s.rateLimitsLoading = false
 		s.rateLimitsFetchedAt = now
 		if err == nil {
@@ -147,15 +152,17 @@ func (s *AppState) FetchThreadUsage(threadID string, now time.Time) {
 		return
 	}
 	if s.threadUsageLoading == nil {
-		s.threadUsageLoading = make(map[string]bool)
-		s.threadUsageAt = make(map[string]time.Time)
-		s.threadUsage = make(map[string]protocol.UsageThreadResult)
+		s.resetThreadUsage()
 	}
 	s.threadUsageLoading[tid] = true
 	var res protocol.UsageThreadResult
+	gen := s.rateLimitGen
 	s.runAsync(20*time.Second, func(ctx context.Context) error {
 		return s.Backend.Call(ctx, protocol.MethodUsageThread, protocol.IDParams{ID: tid}, &res)
 	}, func(err error) {
+		if gen != s.rateLimitGen {
+			return
+		}
 		delete(s.threadUsageLoading, tid)
 		s.threadUsageAt[tid] = now
 		if err == nil {
@@ -164,13 +171,55 @@ func (s *AppState) FetchThreadUsage(threadID string, now time.Time) {
 	})
 }
 
+// resetRateLimits forgets the previous hub's usage on a hub switch. Bumping
+// rateLimitGen drops the answers of calls still in flight to the old hub, and
+// the cleared fetch time makes the next render load the new hub's values.
 func (s *AppState) resetRateLimits() {
+	s.rateLimitGen++
 	s.RateLimits = make(map[string]protocol.ProviderRateLimits)
 	s.rateLimitsFetchedAt = time.Time{}
 	s.rateLimitsLoading = false
-	s.threadUsage = nil
-	s.threadUsageLoading = nil
-	s.threadUsageAt = nil
+	s.resetThreadUsage()
+}
+
+func (s *AppState) resetThreadUsage() {
+	s.threadUsage = make(map[string]protocol.UsageThreadResult)
+	s.threadUsageLoading = make(map[string]bool)
+	s.threadUsageAt = make(map[string]time.Time)
+}
+
+// forgetThreadUsage drops the cached usage of a removed thread.
+func (s *AppState) forgetThreadUsage(threadID string) {
+	delete(s.threadUsage, threadID)
+	delete(s.threadUsageLoading, threadID)
+	delete(s.threadUsageAt, threadID)
+}
+
+// RateLimitRefreshIn is how long until usage shown now changes on its own:
+// the next minute of a "Resets in" countdown, the nearest reset or
+// no-reset rejection expiry among the shown limits, or the next poll.
+// Views showing usage pass it to Context.After so they redraw then rather
+// than every frame.
+func (s *AppState) RateLimitRefreshIn(now time.Time, shown ...protocol.ProviderRateLimits) time.Duration {
+	d := time.Minute
+	consider := func(at time.Time) {
+		if wait := at.Sub(now); wait > 0 && wait < d {
+			d = wait
+		}
+	}
+	if s != nil && !s.rateLimitsFetchedAt.IsZero() {
+		consider(s.rateLimitsFetchedAt.Add(RateLimitPollInterval))
+	}
+	for _, rl := range shown {
+		for _, w := range rl.Windows {
+			if w.ResetsAt != nil {
+				consider(*w.ResetsAt)
+			} else if w.Rejected() && rl.UpdatedAt != nil {
+				consider(rl.UpdatedAt.Add(protocol.RateLimitRejectedNoResetTTL))
+			}
+		}
+	}
+	return max(d, time.Second)
 }
 
 // runAsync runs work off the UI thread when a window is attached and applies
@@ -256,6 +305,17 @@ func RateLimitMaxLevel(rl protocol.ProviderRateLimits, windows []protocol.RateLi
 		}
 	}
 	return level
+}
+
+// RateLimitMaxPercent is the highest known usage among windows.
+func RateLimitMaxPercent(rl protocol.ProviderRateLimits, windows []protocol.RateLimitWindow, now time.Time) (float64, bool) {
+	best, known := 0.0, false
+	for _, w := range windows {
+		if pct, ok := RateLimitWindowPercent(rl, w, now); ok && (!known || pct > best) {
+			best, known = pct, true
+		}
+	}
+	return best, known
 }
 
 func formatPercent(pct float64) string {

@@ -338,6 +338,7 @@ type AppState struct {
 	threadUsage         map[string]protocol.UsageThreadResult
 	threadUsageLoading  map[string]bool
 	threadUsageAt       map[string]time.Time
+	rateLimitGen        int
 	Notifications   []protocol.NotificationItem
 	toastedNotifIDs map[string]bool
 
@@ -1606,6 +1607,7 @@ func (s *AppState) RemoveThread(id string) {
 	delete(s.DismissedPromptSuggestions, id)
 	delete(s.Layouts, id)
 	delete(s.pendingChatQuotes, id)
+	s.forgetThreadUsage(id)
 
 	s.ClosedTabs = slices.DeleteFunc(s.ClosedTabs, func(tab Tab) bool {
 		return tab.Route.Kind == RouteThread && tab.Route.ID == id

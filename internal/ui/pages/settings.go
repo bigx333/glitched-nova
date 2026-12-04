@@ -3080,6 +3080,15 @@ func (p *Pages) renderSettingsUsage(c *ui.Context, st *state.AppState, q string)
 	if c.WindowActive() && ss.UsageFetched && !ss.UsageLoading && now.Sub(ss.UsageFetchedAt) >= state.RateLimitPollInterval {
 		fetchUsageSummary(st, ss, true)
 	}
+	// Come back when the charts are next due; the poll above runs then.
+	// Overdue only while the window is inactive; activating it redraws anyway.
+	if ss.UsageFetched {
+		wait := ss.UsageFetchedAt.Add(state.RateLimitPollInterval).Sub(now)
+		if wait <= 0 {
+			wait = state.RateLimitPollInterval
+		}
+		c.After(wait)
+	}
 	st.PollRateLimits(now, c.WindowActive(), false)
 	renderSubscriptionLimits(c, st, now)
 

@@ -73,6 +73,14 @@ func renderSubscriptionLimits(c *ui.Context, st *state.AppState, now time.Time) 
 	if len(cards) == 0 {
 		return
 	}
+	shown := make([]protocol.ProviderRateLimits, 0, len(cards))
+	for _, card := range cards {
+		if rl, ok := st.RateLimitsFor(card.hostID, card.providerID); ok {
+			shown = append(shown, rl)
+		}
+	}
+	// Redraw for countdowns, resets and the next poll, never every frame.
+	c.After(st.RateLimitRefreshIn(now, shown...))
 	pal := theme.Current(c)
 	cardBox(c, "usage-limits-card").Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {

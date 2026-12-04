@@ -184,8 +184,12 @@ func (s *Server) limitResumeTarget(ctx context.Context, threadID, runID string) 
 	if !ok {
 		return time.Time{}, false
 	}
+	modelID := strings.TrimSpace(last.ModelID)
+	if modelID == "" {
+		modelID = strings.TrimSpace(th.ModelID)
+	}
 	now := limitResumeNow()
-	w, rejected := rl.RejectedWindow(now)
+	w, rejected := rl.RejectedWindow(now, modelID)
 	if !rejected || w.ResetsAt == nil || w.ResetsAt.Sub(now) > limitResumeMaxWait {
 		return time.Time{}, false
 	}

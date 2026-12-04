@@ -16,17 +16,33 @@ import (
 // nowFn is the clock the limits chip and banner read; tests pin it.
 var nowFn = time.Now
 
-// threadProviderHost returns the provider and host a thread runs on.
-func threadProviderHost(st *state.AppState, threadID string) (providerID, hostID string) {
+// limitsTarget is the provider account and model a thread's usage limits
+// apply to.
+type limitsTarget struct {
+	thread                      protocol.Thread
+	providerID, hostID, modelID string
+}
+
+func threadLimitsTarget(st *state.AppState, threadID string) (limitsTarget, bool) {
 	if st == nil || threadID == "" {
-		return "", ""
+		return limitsTarget{}, false
 	}
 	th, ok := st.FindThread(threadID)
 	if !ok || th == nil {
-		return "", ""
+		return limitsTarget{}, false
 	}
-	return strings.TrimSpace(th.ProviderID), strings.TrimSpace(th.HostID)
+	t := limitsTarget{
+		thread:     *th,
+		providerID: strings.TrimSpace(th.ProviderID),
+		hostID:     strings.TrimSpace(th.HostID),
+		modelID:    strings.TrimSpace(th.ModelID),
+	}
+	return t, usage.SupportsLimits(t.providerID)
 }
+
+// limitsChipCompactWidth is the composer toolbar width below which the chip
+// shows only the highest usage (or just its icon).
+const limitsChipCompactWidth = 640
 
 // providerPlanLabel prefers the plan the rate-limit stream reported and
 // falls back to the CLI auth probe's PlanLabel.
@@ -50,31 +66,43 @@ func providerPlanLabel(st *state.AppState, rl protocol.ProviderRateLimits, hostI
 }
 
 // renderRateLimitsChip renders the subscription-usage pill beside the
-// context meter ("5h 42% · 7d 18%") and its popover listing every window.
-func renderRateLimitsChip(c *ui.Context, st *state.AppState, cs *composerState, threadID string) {
-	providerID, hostID := threadProviderHost(st, threadID)
-	if st == nil || !usage.SupportsLimits(providerID) {
+// context meter ("5h 42% · 7d 18%", or "42%" when compact) and its popover
+// listing every window.
+func renderRateLimitsChip(c *ui.Context, st *state.AppState, cs *composerState, threadID string, compact bool) {
+	target, ok := threadLimitsTarget(st, threadID)
+	if !ok {
 		return
 	}
+	providerID, hostID := target.providerID, target.hostID
 	now := nowFn()
 	st.PollRateLimits(now, c.WindowActive(), false)
 
 	p := threadPalette(c, st)
 	tk := novaStyle(p)
 	rl, ok := st.RateLimitsFor(hostID, providerID)
+	// Countdowns, resets and the poll change what this shows without any
+	// event: redraw then, never every frame.
+	c.After(st.RateLimitRefreshIn(now, rl))
 	text := "Limits —"
 	level := 0
 	rejectedWin, rejected := protocol.RateLimitWindow{}, false
 	if ok {
 		text = state.RateLimitChipText(rl, now)
 		level = state.RateLimitMaxLevel(rl, state.RateLimitChipWindows(rl), now)
-		rejectedWin, rejected = rl.RejectedWindow(now)
+		rejectedWin, rejected = rl.RejectedWindow(now, target.modelID)
 	}
 	if rejected {
 		text = "Limit reached"
 		level = 2
 	}
 	fg := usage.LevelColor(p, level, tk.Muted2)
+	shown := text
+	if compact {
+		shown = ""
+		if pct, known := state.RateLimitMaxPercent(rl, state.RateLimitChipWindows(rl), now); ok && known && !rejected {
+			shown = state.FormatRateLimitPercent(pct)
+		}
+	}
 
 	tip := usage.ProviderName(providerID) + " usage limits"
 	if ok && rl.Stale {
@@ -89,6 +117,9 @@ func renderRateLimitsChip(c *ui.Context, st *state.AppState, cs *composerState, 
 		Gap(5).
 		Tooltip(tip).
 		Label("Usage limits " + text)
+	if shown == "" {
+		anchor.Padding(0, 8)
+	}
 	if anchor.Hovered() {
 		anchor.Background(tk.Secondary)
 	}
@@ -97,7 +128,10 @@ func renderRateLimitsChip(c *ui.Context, st *state.AppState, cs *composerState, 
 	})
 	anchor.Children(func() {
 		theme.Icon(c, "gauge.with.dots.needle.33percent", 11, fg)
-		ui.Text(c, text).
+		if shown == "" {
+			return
+		}
+		ui.Text(c, shown).
 			FontSize(12).
 			FontWeight(500).
 			TextColor(fg).
@@ -155,30 +189,32 @@ func limitHitText(w protocol.RateLimitWindow, now time.Time) string {
 	}
 	msg := label + " limit reached"
 	if w.ResetsAt != nil && w.ResetsAt.After(now) {
-		msg += fmt.Sprintf(" · resets in %s (%s)", state.FormatDurationShort(w.ResetsAt.Sub(now)), w.ResetsAt.Local().Format("Mon 3:04 PM"))
+		msg += fmt.Sprintf(" · resets in %s (%s)", state.FormatDurationShort(w.ResetsAt.Sub(now)), usage.ResetTime(*w.ResetsAt, now))
 	}
 	return msg
 }
 
 // renderRateLimitBanner renders an inline banner above the composer while the
-// thread's provider refuses requests for a usage limit.
+// thread's provider refuses requests to its model for a usage limit.
 func renderRateLimitBanner(c *ui.Context, st *state.AppState, threadID string) {
-	providerID, hostID := threadProviderHost(st, threadID)
-	if st == nil || !usage.SupportsLimits(providerID) {
+	target, ok := threadLimitsTarget(st, threadID)
+	if !ok {
 		return
 	}
-	rl, ok := st.RateLimitsFor(hostID, providerID)
+	rl, ok := st.RateLimitsFor(target.hostID, target.providerID)
 	if !ok {
 		return
 	}
 	now := nowFn()
-	w, rejected := rl.RejectedWindow(now)
+	w, rejected := rl.RejectedWindow(now, target.modelID)
 	if !rejected {
 		return
 	}
+	// Drop the banner when the window resets or the rejection expires.
+	c.After(st.RateLimitRefreshIn(now, rl))
 	p := threadPalette(c, st)
-	text := usage.ProviderName(providerID) + ": " + limitHitText(w, now)
-	if st.Preferences.AutoResumeAfterLimitEnabled() && w.ResetsAt != nil {
+	text := usage.ProviderName(target.providerID) + ": " + limitHitText(w, now)
+	if willAutoResume(st, target.thread, w) {
 		text += " · will resume automatically"
 	}
 	ui.Row(c.Key("limit-banner-"+threadID)).
@@ -194,6 +230,14 @@ func renderRateLimitBanner(c *ui.Context, st *state.AppState, threadID string) {
 			theme.Icon(c, "exclamationmark.octagon", 13, p.Red)
 			ui.Text(c, text).FontSize(12).TextColor(p.Text).Grow(1)
 		})
+}
+
+// willAutoResume reports whether the hub will send "continue" to th when w
+// resets: auto-resume is on, w has a known reset, and th is stopped on a
+// failed run that nothing has followed (see the server's limitResumeTarget).
+func willAutoResume(st *state.AppState, th protocol.Thread, w protocol.RateLimitWindow) bool {
+	return st.Preferences.AutoResumeAfterLimitEnabled() && w.ResetsAt != nil &&
+		!th.Archived && th.ActiveRunID == "" && th.Status == protocol.ThreadStatusError
 }
 
 // renderThreadUsageSection renders this thread's cumulative usage (tokens by
