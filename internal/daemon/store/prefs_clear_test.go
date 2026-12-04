@@ -33,6 +33,7 @@ func TestUpdatePreferencesClearsZeroValues(t *testing.T) {
 		{"titlePrompt", protocol.AppPreferences{TitlePrompt: "custom title"}, func(p protocol.AppPreferences) any { return p.TitlePrompt }},
 		{"completionSound", protocol.AppPreferences{CompletionSound: "chime"}, func(p protocol.AppPreferences) any { return p.CompletionSound }},
 		{"issuePrefix", protocol.AppPreferences{IssuePrefix: "CAP"}, func(p protocol.AppPreferences) any { return p.IssuePrefix }},
+		{"externalEditor", protocol.AppPreferences{ExternalEditor: "Zed"}, func(p protocol.AppPreferences) any { return p.ExternalEditor }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

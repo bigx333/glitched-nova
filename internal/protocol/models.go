@@ -1343,7 +1343,7 @@ type AppPreferences struct {
 	// Composer & Terminal
 	SubmitBehavior    string `json:"submitBehavior"` // "enter" | "cmd_enter"
 	OptionAsMeta      bool   `json:"optionAsMeta"`
-	ExternalEditor    string `json:"externalEditor,omitempty"`
+	ExternalEditor    string `json:"externalEditor"`
 	OpenLinksInApp    bool   `json:"openLinksInApp"`
 	ScrollNewToTop    bool   `json:"scrollNewToTop"`
 	SwitchExistingTab bool   `json:"switchExistingTab"`
