@@ -74,3 +74,46 @@ func TestAddToChatWithoutThreadTargetsHome(t *testing.T) {
 		t.Fatalf("TakeChatQuotes(home) = %q", got)
 	}
 }
+
+func TestAddToChatRevealsThreadChat(t *testing.T) {
+	st := NewAppState(nil)
+	st.Navigate(Route{Kind: RouteThread, ID: "t1"})
+	l := st.LayoutForThread("t1")
+	main, side := l.Root.FirstLeaf(), l.Root.LastLeaf()
+	// Hide Chat behind another tab in its leaf, then maximise the Diffs leaf.
+	st.OpenPaneTab("t1", main.ID, PaneTab{Kind: PaneShell})
+	st.FocusPaneTab("t1", side.ID, "tab-diffs")
+	l.ExpandedPaneID = side.ID
+	if main.ActiveTabID == "tab-chat" || l.ActivePaneID != side.ID {
+		t.Fatalf("setup: main active=%q, active pane=%q", main.ActiveTabID, l.ActivePaneID)
+	}
+
+	st.AddToChat("t1", "quoted")
+
+	if l.ExpandedPaneID != "" {
+		t.Fatalf("ExpandedPaneID = %q, want cleared", l.ExpandedPaneID)
+	}
+	if main.ActiveTabID != "tab-chat" || l.ActivePaneID != main.ID {
+		t.Fatalf("chat not revealed: main active=%q, active pane=%q", main.ActiveTabID, l.ActivePaneID)
+	}
+}
+
+func TestRemoveThreadDropsQueuedQuotes(t *testing.T) {
+	st := NewAppState(nil)
+	st.AddToChat("t1", "quoted")
+	st.RemoveThread("t1")
+	if got := st.TakeChatQuotes("t1"); len(got) != 0 {
+		t.Fatalf("quotes left after RemoveThread: %q", got)
+	}
+}
+
+func TestAddToChatDoesNotCreateLayout(t *testing.T) {
+	st := NewAppState(nil)
+	st.AddToChat("nested", "quoted")
+	if _, ok := st.Layouts["nested"]; ok {
+		t.Fatal("AddToChat created a layout for a thread without one")
+	}
+	if got := st.TakeChatQuotes("nested"); len(got) != 1 {
+		t.Fatalf("quote not queued: %q", got)
+	}
+}
