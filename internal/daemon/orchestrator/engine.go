@@ -218,6 +218,11 @@ type activeSession struct {
 	openItems    map[string]*protocol.TurnItem
 	openRequests map[string]protocol.RuntimeRequest
 	itemOrdinal  int
+	// activeMsgItems counts turn items opened under activeMessageID, and
+	// splitBeforeOutput is set when a notification card landed mid-turn; see
+	// interleave_split.go.
+	activeMsgItems    int
+	splitBeforeOutput bool
 
 	// pumpDone closes once the session event pump goroutine exits.
 	pumpDone chan struct{}
@@ -2212,6 +2217,8 @@ func (e *Engine) dispatchTurnToSession(
 	as.openItems = make(map[string]*protocol.TurnItem)
 	as.openRequests = make(map[string]protocol.RuntimeRequest)
 	as.itemOrdinal = 0
+	as.activeMsgItems = 0
+	as.splitBeforeOutput = false
 	if as.resumedFrom != "" && !as.resumeConfirmed && !alreadyRetried {
 		as.resumeRetry = &resumeRetryState{
 			payload:        p,
@@ -2875,6 +2882,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.TextDelta == nil {
 			return
 		}
+		e.splitAfterInterleavedItem(ctx, as, redactVals)
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
@@ -2924,6 +2932,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.ReasoningDelta == nil {
 			return
 		}
+		e.splitAfterInterleavedItem(ctx, as, redactVals)
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
@@ -2975,12 +2984,19 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 		tc := ev.ToolCallUpdate
 		as.mu.Lock()
+		_, known := as.openItems[tc.ItemID]
+		as.mu.Unlock()
+		if !known {
+			e.splitAfterInterleavedItem(ctx, as, redactVals)
+		}
+		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
 		runID := as.activeRunID
 		msgID := as.activeMessageID
 		item, exists := as.openItems[tc.ItemID]
 		if !exists {
+			as.activeMsgItems++
 			as.itemOrdinal++
 			item = &protocol.TurnItem{
 				ID:         tc.ItemID,

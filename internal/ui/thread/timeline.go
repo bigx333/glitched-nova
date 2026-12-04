@@ -645,6 +645,10 @@ func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thre
 		switch {
 		case it.MessageID != "" && msgIDSet[it.MessageID]:
 			byMsg[it.MessageID] = append(byMsg[it.MessageID], it)
+		case it.Kind == protocol.TurnItemKindNotification && it.MessageID == "" && it.RunID != "" && runLastMsg[it.RunID] != "":
+			// A card steered into a run sits where it arrived; the hub starts
+			// a new assistant message for any output after it.
+			unlinkedItems = append(unlinkedItems, it)
 		case it.RunID != "" && runLastMsg[it.RunID] != "":
 			byRun[runLastMsg[it.RunID]] = append(byRun[runLastMsg[it.RunID]], it)
 		case it.MessageID == "" && it.RunID == "":
