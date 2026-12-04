@@ -2560,3 +2560,30 @@ func TestApplyMessageListMidTurnEqualTextDefersToDaemon(t *testing.T) {
 		t.Fatalf("equal text mid-turn should take the daemon's streaming status; status=%q", got.Status)
 	}
 }
+
+// A turn's last message settled by TurnEnd must not go back to streaming when
+// a message.list snapshot taken before the final flush lands after a stale
+// thread.list put the thread back to working (#99).
+func TestApplyMessageListKeepsTurnEndStatusDespiteStaleThreadStatus(t *testing.T) {
+	s := state.NewAppState(nil)
+	tid := "th-99"
+	const text = "All done."
+	working := protocol.Thread{ID: tid, Status: protocol.ThreadStatusWorking, ActiveRunID: "r1"}
+	s.UpsertThread(working)
+	apply := func(d protocol.DeltaEvent) {
+		d.ThreadID, d.RunID = tid, "r1"
+		s.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &d})
+	}
+	apply(protocol.DeltaEvent{Kind: protocol.DeltaTextDelta, Text: &protocol.TextDelta{MessageID: "a1", Delta: text, Done: true}})
+	usage := &protocol.TokenUsage{InputTokens: 10, OutputTokens: 5}
+	apply(protocol.DeltaEvent{Kind: protocol.DeltaTurnEnd, TurnEnd: &protocol.TurnEndDelta{MessageID: "a1", Outcome: "settled", Usage: usage}})
+
+	s.Threads = []protocol.Thread{working}
+	s.ApplyMessageList(tid, protocol.MessageListResult{Messages: []protocol.Message{
+		{ID: "a1", ThreadID: tid, RunID: "r1", Role: protocol.RoleAssistant, Status: "streaming", Text: text},
+	}})
+	got := s.ActiveMessages[tid][0]
+	if got.Status != "complete" || got.Usage == nil {
+		t.Fatalf("stale snapshot sent a turn-ended message back to streaming: status=%q usage=%v", got.Status, got.Usage)
+	}
+}
