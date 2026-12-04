@@ -135,6 +135,7 @@ type Shell struct {
 	ClarifyStep      map[string]int
 	ClarifyActiveIdx map[string]int
 	ExpandedItems    map[string]bool
+	NotifPreviews    state.PlainPreviewCache
 	EnvDrafts        map[string]*string
 	EnvRevealed      map[string]bool
 	EnvScopes        map[string]protocol.EnvVarScope

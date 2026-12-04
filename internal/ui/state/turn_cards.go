@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/ui/markdown/parser"
+
 	"glitched-nova/internal/protocol"
 )
 
@@ -53,9 +55,11 @@ func NormalizeVisualURL(raw string) string {
 // NotificationCardData is the parsed presentation model for a
 // protocol.TurnItemKindNotification turn item.
 type NotificationCardData struct {
-	Title        string
-	StatusLabel  string // "Completed" | "Failed" | "Needs you" | "Working"
-	StatusKind   string // "completed" | "failed" | "needs_you" | "working"
+	Title       string
+	StatusLabel string // "Completed" | "Failed" | "Needs you" | "Working"
+	StatusKind  string // "completed" | "failed" | "needs_you" | "working"
+	// Preview is the collapsed preview as Markdown source; show it through
+	// PlainPreviewCache.Text, which strips markup and joins it onto one line.
 	Preview      string
 	FullBody     string
 	FromThreadID string
@@ -136,9 +140,6 @@ func ParseNotificationTurnItem(item protocol.TurnItem) NotificationCardData {
 			preview = errText
 		}
 	}
-	// Keep collapsed preview crisp on one line.
-	singleLinePreview := strings.Join(strings.Fields(preview), " ")
-
 	fullBody := summary
 	if fullBody == "" {
 		fullBody = preview
@@ -158,13 +159,66 @@ func ParseNotificationTurnItem(item protocol.TurnItem) NotificationCardData {
 		Title:        title,
 		StatusLabel:  statusLabel,
 		StatusKind:   statusKind,
-		Preview:      singleLinePreview,
+		Preview:      preview,
 		FullBody:     fullBody,
 		FromThreadID: fromThreadID,
 		FromTitle:    fromTitle,
 		Branch:       strings.TrimSpace(meta.Branch),
 		Error:        errText,
 	}
+}
+
+// MarkdownPlainText returns the text of Markdown src without its markup,
+// whitespace collapsed onto one line: code spans and blocks as their
+// code, emphasis and links as their text, headings and list items
+// without their markers.
+func MarkdownPlainText(src string) string {
+	d := parser.Parse(src)
+	var b strings.Builder
+	for i := 1; i < d.Len(); i++ {
+		switch d.Block(i).Kind {
+		case parser.Paragraph, parser.Heading, parser.TableCell:
+			b.WriteString(parser.PlainText(d.Inlines(i)))
+		case parser.CodeBlock, parser.MathBlock:
+			b.WriteString(d.Lines(i))
+		default:
+			continue
+		}
+		b.WriteByte(' ')
+	}
+	text := strings.Join(strings.Fields(b.String()), " ")
+	if text == "" {
+		return strings.Join(strings.Fields(src), " ")
+	}
+	return text
+}
+
+// PlainPreviewCache memoizes MarkdownPlainText per turn item so collapsed
+// previews parse their Markdown once per text, not once per frame. The
+// zero value is ready to use; a nil cache computes without memoizing.
+type PlainPreviewCache struct {
+	entries map[string]plainPreview
+}
+
+type plainPreview struct {
+	src, text string
+}
+
+// Text returns MarkdownPlainText(src), reusing the result last computed
+// for id while src is unchanged.
+func (c *PlainPreviewCache) Text(id, src string) string {
+	if c == nil || id == "" {
+		return MarkdownPlainText(src)
+	}
+	if e, ok := c.entries[id]; ok && e.src == src {
+		return e.text
+	}
+	if c.entries == nil {
+		c.entries = make(map[string]plainPreview)
+	}
+	text := MarkdownPlainText(src)
+	c.entries[id] = plainPreview{src: src, text: text}
+	return text
 }
 
 // HTMLVisualData is the parsed presentation model for an html_render
