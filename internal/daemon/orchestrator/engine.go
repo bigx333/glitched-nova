@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"os"
@@ -128,6 +129,11 @@ type Engine struct {
 	keepAwake *KeepAwakeController
 	vault     *secrets.Vault
 	nowFn     func() time.Time
+
+	// Unsupported-steer fallback seams; tests swap them to inject failures.
+	enqueueMessage       func(context.Context, protocol.QueuedMessage) (protocol.QueuedMessage, error)
+	enqueueMessageForRun func(context.Context, protocol.QueuedMessage, string) (protocol.QueuedMessage, error)
+	steerEnqueueBackoff  time.Duration
 
 	threadLocks *KeyedLock
 
@@ -297,6 +303,9 @@ func NewEngine(cfg Config) (*Engine, error) {
 		promptSugByThread:  make(map[string]*list.Element),
 		promptSugFallbacks: make(map[string]*promptSugFallback),
 	}
+	eng.enqueueMessage = cfg.Store.EnqueueMessage
+	eng.enqueueMessageForRun = cfg.Store.EnqueueMessageForRun
+	eng.steerEnqueueBackoff = 50 * time.Millisecond
 	eng.idleCompactEnabled.Store(idleCompact)
 	eng.promptSuggestionsEnabled.Store(promptSuggestions)
 	return eng, nil
@@ -827,17 +836,12 @@ func (e *Engine) SendMessage(ctx context.Context, commandID string, p protocol.M
 		switch delivery {
 		case "queue":
 			return e.enqueueMessageLocked(ctx, commandID, thread, p)
-		case "steer":
-			if len(p.AttachmentIDs) > 0 && !e.providerSteersAttachments(providerID) {
-				return e.enqueueMessageLocked(ctx, commandID, thread, p)
-			}
-			return e.steerLocked(ctx, commandID, thread, p)
 		case "interrupt":
 			e.interruptAndAwaitSettleLocked(ctx, thread.ID)
 			// Fall through to start a fresh turn.
-		default: // "auto"
-			// Steer if the active adapter declares SteerInFlight; else queue cleanly.
-			if e.canSteer(providerID, thread.ID, p.AttachmentIDs) {
+		default: // "steer" or "auto"
+			// Steer if the live session's adapter can take this message; else queue cleanly.
+			if e.canSteer(thread.ID, p.AttachmentIDs) {
 				return e.steerLocked(ctx, commandID, thread, p)
 			}
 			return e.enqueueMessageLocked(ctx, commandID, thread, p)
@@ -847,20 +851,30 @@ func (e *Engine) SendMessage(ctx context.Context, commandID string, p protocol.M
 	return e.startTurnLocked(ctx, commandID, thread, p, providerID, modelID, effort, speed, permMode)
 }
 
-// canSteer reports whether a message can be steered into the thread's running
-// turn. Messages with attachments need SteerAttachments so they are queued for
-// the next turn rather than steered without their images.
-func (e *Engine) canSteer(providerID, threadID string, attachmentIDs []string) bool {
+// canSteer reports whether a message can be steered into the thread's live
+// session. Capabilities come from the session's provider, which may differ from
+// a per-message provider override. Messages with attachments need
+// SteerAttachments so they are queued for the next turn rather than steered
+// without their images.
+func (e *Engine) canSteer(threadID string, attachmentIDs []string) bool {
+	e.sessionsMu.Lock()
+	as := e.sessions[threadID]
+	e.sessionsMu.Unlock()
+	if as == nil {
+		return false
+	}
+	as.mu.Lock()
+	live := !as.closed && as.session != nil
+	providerID := as.providerID
+	as.mu.Unlock()
+	if !live {
+		return false
+	}
 	adapter, err := e.registry.Get(providerID)
-	if err != nil || !adapter.Capabilities().SteerInFlight || !e.hasLiveSession(threadID) {
+	if err != nil || !adapter.Capabilities().SteerInFlight {
 		return false
 	}
 	return len(attachmentIDs) == 0 || adapter.Capabilities().SteerAttachments
-}
-
-func (e *Engine) providerSteersAttachments(providerID string) bool {
-	adapter, err := e.registry.Get(providerID)
-	return err == nil && adapter.Capabilities().SteerAttachments
 }
 
 func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thread protocol.Thread, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
@@ -1713,7 +1727,7 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 	// Steer the item into the running turn when the provider supports it;
 	// interrupting is only the fallback, since it tears the turn down.
 	delivery := "interrupt"
-	if th, err := e.store.GetThread(ctx, threadID); err == nil && e.canSteer(th.ProviderID, threadID, attIDs) {
+	if e.canSteer(threadID, attIDs) {
 		delivery = "steer"
 	}
 	return e.SendMessage(ctx, commandID, protocol.MessageSendParams{
@@ -3652,6 +3666,7 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 	sess := as.session
 	ctrl := as.ctrl
 	closed := as.closed
+	runID := as.activeRunID
 	as.mu.Unlock()
 
 	if closed || sess == nil {
@@ -3679,17 +3694,65 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 			if ctrl != nil {
 				ctrl.AckSteer(p.SteerID)
 			}
-			_, _ = e.store.EnqueueMessage(ctx, protocol.QueuedMessage{
-				ThreadID:    p.ThreadID,
-				Text:        p.Text,
-				Attachments: e.resolveAttachments(ctx, p.AttachmentIDs),
-				Mode:        "queue",
-			})
+			// The steer was acked, so the queue is its only remaining home.
+			if qerr := e.enqueueUnsupportedSteer(ctx, p, runID); qerr != nil {
+				log.Printf("orchestrator: queue unsupported steer %s for thread %s: %v", p.SteerID, p.ThreadID, qerr)
+				return qerr
+			}
 			return nil
 		}
 		return err
 	}
 	return nil
+}
+
+// enqueueUnsupportedSteer queues a steer the provider rejected with
+// ErrUnsupported. Only the enqueue is retried, never the steer itself, so the
+// provider can't receive it twice.
+//
+// A failed attempt may still have committed, and the turn may settle and
+// dequeue that row before the retry. Retries therefore use a deterministic ID
+// (a no-op while the row is still queued) and only insert while runID is the
+// thread's active run. Settlement clears the active run before it dequeues, so
+// a retry can't re-add a row that was already sent.
+func (e *Engine) enqueueUnsupportedSteer(ctx context.Context, p turnSteerEffectPayload, runID string) error {
+	qm := protocol.QueuedMessage{
+		ID:          "qm_" + p.SteerID,
+		ThreadID:    p.ThreadID,
+		Text:        p.Text,
+		Attachments: e.resolveAttachments(ctx, p.AttachmentIDs),
+		Mode:        "queue",
+	}
+	_, err := e.enqueueMessage(ctx, qm)
+	if err == nil || !isTransientStoreError(err) || runID == "" {
+		return err
+	}
+	const retries = 2
+	for i := 1; i <= retries; i++ {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(i) * e.steerEnqueueBackoff):
+		}
+		_, err = e.enqueueMessageForRun(ctx, qm, runID)
+		if err == nil || !isTransientStoreError(err) {
+			return err
+		}
+	}
+	return err
+}
+
+// isTransientStoreError reports whether a store error may succeed on retry.
+func isTransientStoreError(err error) bool {
+	for _, permanent := range []error{
+		store.ErrInvalidInput, store.ErrNotFound, store.ErrAlreadyExists,
+		store.ErrConflict, store.ErrClosed, context.Canceled, context.DeadlineExceeded,
+	} {
+		if errors.Is(err, permanent) {
+			return false
+		}
+	}
+	return true
 }
 
 func (e *Engine) stopActiveSessionLocked(ctx context.Context, threadID string, teardown bool) {
