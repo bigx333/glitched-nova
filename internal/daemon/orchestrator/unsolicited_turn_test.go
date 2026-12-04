@@ -382,6 +382,34 @@ func TestProviderTurnWatchdogDrainWaitsForInFlightSend(t *testing.T) {
 	}, "message queued while the watchdog fired was stranded in the queue")
 }
 
+// A send that saw a run holding the thread queues behind it even when the run
+// ends before the queued row is written: the run's drain waits for the send,
+// so the message is not stranded in the queue.
+func TestRunEndDrainWaitsForInFlightSend(t *testing.T) {
+	ctx, st, eng, as, th, _ := settledFirstRun(t)
+	eng.turnStartWatch = time.Hour
+	eng.handleProviderEvent(ctx, as, providerTurnStart())
+	eng.handleProviderEvent(ctx, as, textEvent("api-msg-2", "A background task finished."))
+	if !eng.hasActiveRun(th.ID) {
+		t.Fatal("provider turn output did not open a run")
+	}
+
+	// The send holds the thread lock between its busy check and the enqueue.
+	unlock := eng.threadLocks.Lock(th.ID)
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	const text = "Queued while the run ended"
+	_, err := eng.enqueueMessageLocked(ctx, "cmd-queue", th, protocol.MessageSendParams{ThreadID: th.ID, Text: text, Delivery: "queue"})
+	unlock()
+	if err != nil {
+		t.Fatalf("enqueueMessageLocked: %v", err)
+	}
+
+	waitUntil(t, 3*time.Second, func() bool {
+		q, _ := st.ListQueuedMessages(ctx, th.ID)
+		return len(q) == 0 && countUserMessages(t, eng, th.ID, text) == 1 && runCount(t, ctx, st, th.ID) == 3
+	}, "message queued while the run ended was stranded in the queue")
+}
+
 // A provider turn that ends with no output but not cleanly (an interrupt's
 // teardown aborts it, or it fails) leaves queued input queued, as a run that
 // did not complete does.

@@ -3926,70 +3926,84 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 	// 8. Auto-drain next queued message when the turn settled cleanly, or launch
 	// fallback prompt prediction for non-native providers (e.g. Antigravity ACP).
 	if drain && runStatus == protocol.RunStatusCompleted && !e.closed.Load() {
-		if !e.drainNextQueued(ctx, as.threadID, thread.ProjectID) && !needsAttention && e.promptSuggestionsEnabled.Load() && isPromptSuggestionEligible(thread) {
-			if adapter, aerr := e.registry.Get(as.providerID); aerr == nil && adapter != nil && !adapter.Capabilities().PromptSuggestions {
-				e.predictPromptSuggestionFallback(thread, runID, as.providerID, as.modelID, as.cwd)
+		e.drainNextQueued(as.threadID, thread.ProjectID, func(drained bool) {
+			if !drained && !needsAttention && e.promptSuggestionsEnabled.Load() && isPromptSuggestionEligible(thread) {
+				if adapter, aerr := e.registry.Get(as.providerID); aerr == nil && adapter != nil && !adapter.Capabilities().PromptSuggestions {
+					e.predictPromptSuggestionFallback(thread, runID, as.providerID, as.modelID, as.cwd)
+				}
 			}
-		}
+			e.runFinished()
+		})
+		return
 	}
+	e.runFinished()
+}
+
+func (e *Engine) runFinished() {
 	if e.afterRunFinish != nil {
 		e.afterRunFinish()
 	}
 }
 
-// drainNextQueued dispatches the thread's next queued message, reporting
-// whether there was one.
-func (e *Engine) drainNextQueued(ctx context.Context, threadID, projectID string) bool {
-	next, err := e.store.DequeueNextMessage(ctx, threadID)
-	if err != nil || next == nil {
-		return false
-	}
-	e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
-		ProjectID: projectID,
-		ThreadID:  threadID,
-	})
-	var attIDs []string
-	for _, a := range next.Attachments {
-		attIDs = append(attIDs, a.ID)
-	}
-	go func(tid, text, mode string, atts []string) {
-		if mode == queuedMessageModeNotification || mode == queuedMessageModeSteerRedispatch {
-			_, _ = e.sendWithoutUserMessage(context.Background(), tid, text, atts, "auto", mode)
+// drainNextQueued dispatches the thread's next queued message, then calls
+// done, if set, reporting whether there was one. It dequeues under the thread
+// lock, so a send that saw the thread busy has written its queued row first
+// rather than landing after the drain with nothing left to drain it. It runs
+// on its own goroutine: callers include the session's event pump and holders
+// of the thread lock.
+func (e *Engine) drainNextQueued(threadID, projectID string, done func(drained bool)) {
+	go func() {
+		ctx := context.Background()
+		unlock := e.threadLocks.Lock(threadID)
+		var next *protocol.QueuedMessage
+		if !e.closed.Load() {
+			next, _ = e.store.DequeueNextMessage(ctx, threadID)
+		}
+		unlock()
+		if next != nil {
+			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
+				ProjectID: projectID,
+				ThreadID:  threadID,
+			})
+		}
+		if done != nil {
+			done(next != nil)
+		}
+		if next == nil {
 			return
 		}
-		_, _ = e.SendMessage(context.Background(), "", protocol.MessageSendParams{
-			ThreadID:      tid,
-			Text:          text,
-			AttachmentIDs: atts,
+		var attIDs []string
+		for _, a := range next.Attachments {
+			attIDs = append(attIDs, a.ID)
+		}
+		if next.Mode == queuedMessageModeNotification || next.Mode == queuedMessageModeSteerRedispatch {
+			_, _ = e.sendWithoutUserMessage(ctx, threadID, next.Text, attIDs, "auto", next.Mode)
+			return
+		}
+		_, _ = e.SendMessage(ctx, "", protocol.MessageSendParams{
+			ThreadID:      threadID,
+			Text:          next.Text,
+			AttachmentIDs: attIDs,
 			Delivery:      "auto",
 		})
-	}(threadID, next.Text, next.Mode, attIDs)
-	return true
+	}()
 }
 
 // drainAfterProviderTurn drains the queue after a provider-started turn ended
 // without opening a run: input queued while it held the thread would
-// otherwise wait for an unrelated turn. It drains under the thread lock, so a
-// send that saw the turn holding the thread has written its queued row first;
-// it does so on its own goroutine because callers include the session's event
-// pump, which must not wait on a lock holder that may be waiting on it.
+// otherwise wait for an unrelated turn.
 func (e *Engine) drainAfterProviderTurn(as *activeSession) {
-	go func() {
-		unlock := e.threadLocks.Lock(as.threadID)
-		defer unlock()
-		as.mu.Lock()
-		closed := as.closed
-		as.mu.Unlock()
-		if closed || e.closed.Load() {
-			return
-		}
-		ctx := context.Background()
-		thread, err := e.store.GetThread(ctx, as.threadID)
-		if err != nil {
-			return
-		}
-		e.drainNextQueued(ctx, as.threadID, thread.ProjectID)
-	}()
+	as.mu.Lock()
+	closed := as.closed
+	as.mu.Unlock()
+	if closed || e.closed.Load() {
+		return
+	}
+	thread, err := e.store.GetThread(context.Background(), as.threadID)
+	if err != nil {
+		return
+	}
+	e.drainNextQueued(as.threadID, thread.ProjectID, nil)
 }
 
 func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayload) error {
