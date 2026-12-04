@@ -417,6 +417,9 @@ func TestEngine_SteerLedgerDrainOnUnexpectedCrash(t *testing.T) {
 		}
 		return false
 	}, "un-acked steer was not drained and re-dispatched after crash")
+	if got := countUserMessages(t, eng, th.ID, "Actually do task B instead"); got != 1 {
+		t.Fatalf("re-dispatched steer duplicated its user message: %d copies", got)
+	}
 }
 
 func TestEngine_CaptainCrewAndScheduler(t *testing.T) {

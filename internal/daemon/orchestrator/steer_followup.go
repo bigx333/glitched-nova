@@ -1,0 +1,546 @@
+package orchestrator
+
+import (
+	"context"
+	"slices"
+	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/google/uuid"
+
+	"glitched-nova/internal/daemon/secrets"
+	"glitched-nova/internal/protocol"
+)
+
+// A steered user message is saved when it is sent, so the reply to it must
+// stream into an assistant message created after it: messages sort by
+// created_at. The reply starts either inside the running turn (the provider
+// confirms the steer, or output arrives from a provider message that began
+// after the steer was written) or, for Claude, as a follow-up turn after the
+// provider already reported the turn done.
+
+// defaultFollowUpWindow bounds how long a settled run waits for the provider
+// to answer a steer it left unanswered. Claude starts the follow-up turn right
+// after reporting the turn done.
+const defaultFollowUpWindow = 15 * time.Second
+
+// followUpTurn is a settled run waiting for the provider's follow-up turn.
+// While one is armed the thread counts as busy: new input steers or queues
+// instead of starting a turn that would take the follow-up's output.
+type followUpTurn struct {
+	// runID is the run to reopen; empty starts a new run (no user message)
+	// because the run the steer was queued behind ended in an error.
+	runID   string
+	steerID string
+	// extraSteers were written while the follow-up was awaited. The provider
+	// may answer them inside the follow-up or as turns of their own.
+	extraSteers []string
+	// finish publishes the run's end (RunEnd, run-end hooks and, with drain,
+	// the queue drain) if the follow-up never comes. Nil when the run had
+	// already finished before the steer was written.
+	finish func(drain bool)
+	timer  *time.Timer
+	// opening is set while openFollowUpTurn writes the reopened message: the
+	// follow-up stays armed (the thread stays busy) but can no longer expire.
+	opening bool
+	// started is set once the provider confirms it started the follow-up
+	// turn. That turn's own result (or Stop, exit, session death) finishes
+	// the follow-up, so it no longer expires, however slow its first output.
+	started bool
+	// drainOnFinish is set by a taker that wants the queue drained but found
+	// no finish yet; the settle still attaching it then drains.
+	drainOnFinish bool
+}
+
+// armSteer records a steer about to be written to the provider. A steer
+// written into a running turn waits for the reply's first output; one written
+// after the turn settled waits for the provider's follow-up turn.
+// Notifications get no message split, but their follow-up turn is still
+// tracked.
+func (e *Engine) armSteer(as *activeSession, steerID string, notification bool) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if as.splitSteers[steerID] {
+		return
+	}
+	if notification {
+		if as.notificationSteers == nil {
+			as.notificationSteers = make(map[string]bool)
+		}
+		as.notificationSteers[steerID] = true
+	}
+	if as.activeRunID == "" {
+		switch {
+		case as.followUp != nil:
+			as.followUp.extraSteers = append(as.followUp.extraSteers, steerID)
+		case as.lastSettledRunID != "" && !as.closed:
+			e.armFollowUpLocked(as, &followUpTurn{runID: as.lastSettledRunID, steerID: steerID})
+		}
+		return
+	}
+	if as.pendingSteerID == "" {
+		as.pendingSteerBaseMsg = as.lastProviderMsgID
+	}
+	as.pendingSteerID = steerID
+	as.pendingSteerIDs = append(as.pendingSteerIDs, steerID)
+	if !notification {
+		as.pendingSteerSplit = true
+	}
+}
+
+// disarmSteer forgets a steer the provider rejected. Other pending steers
+// stay pending.
+func (e *Engine) disarmSteer(as *activeSession, steerID string) {
+	as.mu.Lock()
+	removePendingSteerLocked(as, steerID)
+	var fu *followUpTurn
+	if cur := as.followUp; cur != nil {
+		cur.extraSteers = slices.DeleteFunc(cur.extraSteers, func(id string) bool { return id == steerID })
+		if cur.steerID == steerID {
+			if len(cur.extraSteers) > 0 {
+				cur.steerID, cur.extraSteers = cur.extraSteers[0], cur.extraSteers[1:]
+			} else {
+				fu = takeFollowUpLocked(as)
+				fu.drainOnFinish = true
+			}
+		}
+	}
+	as.mu.Unlock()
+	if fu != nil && fu.finish != nil {
+		fu.finish(true)
+	}
+}
+
+func removePendingSteerLocked(as *activeSession, steerID string) {
+	as.pendingSteerIDs = slices.DeleteFunc(as.pendingSteerIDs, func(id string) bool { return id == steerID })
+	if len(as.pendingSteerIDs) == 0 {
+		clearPendingSteerLocked(as)
+		return
+	}
+	as.pendingSteerID = as.pendingSteerIDs[len(as.pendingSteerIDs)-1]
+	as.pendingSteerSplit = slices.ContainsFunc(as.pendingSteerIDs, func(id string) bool { return !as.notificationSteers[id] })
+}
+
+// markSteersAnsweredLocked records steerID and every pending steer as
+// answered, so their confirmations don't split the reply again.
+func markSteersAnsweredLocked(as *activeSession, steerID string) {
+	if as.splitSteers == nil {
+		as.splitSteers = make(map[string]bool)
+	}
+	as.splitSteers[steerID] = true
+	for _, id := range as.pendingSteerIDs {
+		as.splitSteers[id] = true
+	}
+}
+
+func clearPendingSteerLocked(as *activeSession) {
+	as.pendingSteerID = ""
+	as.pendingSteerIDs = nil
+	as.pendingSteerSplit = false
+	as.pendingSteerBaseMsg = ""
+}
+
+// armFollowUpLocked arms fu, starting its expiry timer once it can finish.
+func (e *Engine) armFollowUpLocked(as *activeSession, fu *followUpTurn) {
+	as.followUp = fu
+	fu.timer = time.AfterFunc(e.followUpWindow, func() { e.expireFollowUp(as, fu) })
+}
+
+// takeFollowUpLocked disarms the session's follow-up. The caller runs its
+// finish, if any, once as.mu is released.
+func takeFollowUpLocked(as *activeSession) *followUpTurn {
+	fu := as.followUp
+	if fu == nil {
+		return nil
+	}
+	as.followUp = nil
+	if fu.timer != nil {
+		fu.timer.Stop()
+	}
+	return fu
+}
+
+// finishFollowUp disarms the session's follow-up and finishes its run,
+// draining the queue only when drain is set.
+func (e *Engine) finishFollowUp(as *activeSession, drain bool) {
+	as.mu.Lock()
+	fu := takeFollowUpLocked(as)
+	as.mu.Unlock()
+	if fu != nil && fu.finish != nil {
+		fu.finish(drain)
+	}
+}
+
+// finishThreadFollowUp finishes the follow-up a thread's live session waits
+// for, without draining the queue.
+func (e *Engine) finishThreadFollowUp(threadID string) {
+	e.sessionsMu.Lock()
+	as := e.sessions[threadID]
+	e.sessionsMu.Unlock()
+	if as != nil {
+		e.finishFollowUp(as, false)
+	}
+}
+
+func (e *Engine) expireFollowUp(as *activeSession, fu *followUpTurn) {
+	as.mu.Lock()
+	if as.followUp != fu || fu.opening || fu.started {
+		as.mu.Unlock()
+		return
+	}
+	takeFollowUpLocked(as)
+	drain := !as.closed && !e.closed.Load()
+	as.mu.Unlock()
+	if fu.finish != nil {
+		fu.finish(drain)
+	}
+}
+
+func (e *Engine) followUpPending(threadID string) bool {
+	e.sessionsMu.Lock()
+	as := e.sessions[threadID]
+	e.sessionsMu.Unlock()
+	if as == nil {
+		return false
+	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	return as.followUp != nil
+}
+
+// splitAtProviderMessageBoundary marks a pending steer answered once output
+// arrives from a provider message other than the one streaming when the steer
+// was written, and splits the reply out for a user steer.
+func (e *Engine) splitAtProviderMessageBoundary(ctx context.Context, as *activeSession, providerMsgID string, redactVals map[string]string) {
+	if providerMsgID == "" {
+		return
+	}
+	as.mu.Lock()
+	as.lastProviderMsgID = providerMsgID
+	if as.pendingSteerID == "" || as.activeRunID == "" {
+		as.mu.Unlock()
+		return
+	}
+	if as.pendingSteerBaseMsg == "" {
+		as.pendingSteerBaseMsg = providerMsgID
+	}
+	if providerMsgID == as.pendingSteerBaseMsg {
+		as.mu.Unlock()
+		return
+	}
+	steerID, split := as.pendingSteerID, as.pendingSteerSplit
+	// Without a confirmation this is only a guess: the new message may have
+	// been in flight before the steer arrived. Let run-less output after the
+	// run settles reopen it.
+	as.inferredSteerRunID = as.activeRunID
+	as.inferredSteerIDs = append(as.inferredSteerIDs, as.pendingSteerIDs...)
+	if !split {
+		markSteersAnsweredLocked(as, steerID)
+		clearPendingSteerLocked(as)
+	}
+	as.mu.Unlock()
+	if split {
+		e.splitAssistantMessageAtSteer(ctx, as, steerID, redactVals)
+	}
+}
+
+// splitAssistantMessageAtSteer completes the assistant message that was
+// streaming when the provider consumed a steer and streams the rest of the run
+// into a new message. A message nothing has streamed into yet is moved below
+// the steer instead. Turn items keep the message ID they were opened with.
+func (e *Engine) splitAssistantMessageAtSteer(ctx context.Context, as *activeSession, steerID string, redactVals map[string]string) {
+	now := e.nowFn()
+	as.mu.Lock()
+	runID, oldMsgID := as.activeRunID, as.activeMessageID
+	notificationOnly := as.notificationSteers[steerID] && !as.pendingSteerSplit
+	if notificationOnly || runID == "" || oldMsgID == "" || as.splitSteers[steerID] {
+		if as.pendingSteerID == steerID && !as.pendingSteerSplit {
+			clearPendingSteerLocked(as)
+		}
+		as.mu.Unlock()
+		return
+	}
+	// Steers still pending are answered by the same reply.
+	markSteersAnsweredLocked(as, steerID)
+	clearPendingSteerLocked(as)
+	empty := as.assistantText.Len() == 0 && as.assistantReason.Len() == 0 && as.textRedactHeld == "" && as.reasonRedactHeld == "" && as.activeMsgItems == 0
+	as.mu.Unlock()
+
+	if empty {
+		_, err := e.store.WriteTx(ctx, []sqlite.Statement{{
+			SQL:  `UPDATE messages SET created_at = ?, updated_at = ? WHERE id = ?`,
+			Args: []any{now.UnixNano(), now.UnixNano(), oldMsgID},
+		}})
+		if err == nil {
+			e.EmitHint(ctx, protocol.TableMessages, protocol.HintUpdate, oldMsgID, protocol.HintScopes{ThreadID: as.threadID, RunID: runID})
+		}
+		return
+	}
+
+	newMsg, err := e.store.CreateMessage(ctx, protocol.Message{
+		ID:        uuid.NewString(),
+		ThreadID:  as.threadID,
+		RunID:     runID,
+		Role:      protocol.RoleAssistant,
+		Status:    "streaming",
+		ModelID:   as.modelID,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	if err != nil {
+		return
+	}
+	as.mu.Lock()
+	if as.activeRunID != runID || as.activeMessageID != oldMsgID {
+		// The turn settled meanwhile; the reply has nowhere to go.
+		as.mu.Unlock()
+		e.deleteUnusedMessage(ctx, as.threadID, runID, newMsg.ID)
+		return
+	}
+	var trailingText, trailingReason string
+	if as.textRedactHeld != "" {
+		trailingText = secrets.Redact(as.textRedactHeld, redactVals)
+		as.assistantText.WriteString(trailingText)
+		as.textRedactHeld = ""
+	}
+	if as.reasonRedactHeld != "" {
+		trailingReason = secrets.Redact(as.reasonRedactHeld, redactVals)
+		as.assistantReason.WriteString(trailingReason)
+		as.reasonRedactHeld = ""
+	}
+	textSnap := as.assistantText.String()
+	reasonSnap := as.assistantReason.String()
+	as.activeMessageID = newMsg.ID
+	as.activeMsgItems = 0
+	as.splitBeforeOutput = false
+	as.interleavedAt = time.Time{}
+	as.assistantText.Reset()
+	as.assistantReason.Reset()
+	as.lastFlush = now
+	as.mu.Unlock()
+
+	if len(redactVals) > 0 {
+		textSnap = secrets.Redact(textSnap, redactVals)
+		reasonSnap = secrets.Redact(reasonSnap, redactVals)
+	}
+	e.flushAssistantMessage(ctx, as.threadID, runID, oldMsgID, "complete", textSnap, reasonSnap, as.modelID, nil)
+	if trailingReason != "" {
+		e.hub.PublishDelta(protocol.DeltaEvent{
+			Kind:      protocol.DeltaReasoningDelta,
+			ThreadID:  as.threadID,
+			RunID:     runID,
+			Timestamp: now,
+			Reasoning: &protocol.ReasoningDelta{MessageID: oldMsgID, Delta: trailingReason, Done: true},
+		})
+	}
+	e.hub.PublishDelta(protocol.DeltaEvent{
+		Kind:      protocol.DeltaTextDelta,
+		ThreadID:  as.threadID,
+		RunID:     runID,
+		Timestamp: now,
+		Text:      &protocol.TextDelta{MessageID: oldMsgID, Delta: trailingText, Done: true},
+	})
+	scopes := protocol.HintScopes{ThreadID: as.threadID, RunID: runID}
+	e.EmitHint(ctx, protocol.TableMessages, protocol.HintUpdate, oldMsgID, scopes)
+	e.EmitHint(ctx, protocol.TableMessages, protocol.HintInsert, newMsg.ID, scopes)
+}
+
+// openFollowUpTurn reopens the run a steer was sent into when the provider
+// answers it as a follow-up turn after that run settled. The output streams
+// into a new assistant message, and the follow-up's own turn end settles the
+// run again.
+func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
+	now := e.nowFn()
+	as.mu.Lock()
+	if as.activeRunID != "" || as.closed {
+		as.mu.Unlock()
+		return
+	}
+	fu := as.followUp
+	if fu == nil && as.inferredSteerRunID != "" && as.inferredSteerRunID == as.lastSettledRunID && now.Sub(as.lastSettledAt) <= e.followUpWindow {
+		// A steer answered by inference alone was in fact answered by this
+		// follow-up turn. The run had already finished, so there is no finish.
+		fu = &followUpTurn{runID: as.lastSettledRunID}
+		as.followUp = fu
+	}
+	if fu == nil || fu.opening {
+		as.mu.Unlock()
+		return
+	}
+	as.inferredSteerRunID = ""
+	as.inferredSteerIDs = nil
+	// Keep the follow-up armed while the message is written, so the thread
+	// stays busy and new input can't start a turn that would take this output.
+	fu.opening = true
+	if fu.timer != nil {
+		fu.timer.Stop()
+	}
+	// The follow-up answers the steer; a confirmation arriving later must not
+	// split the follow-up's reply.
+	markSteersAnsweredLocked(as, fu.steerID)
+	as.mu.Unlock()
+
+	// A follow-up after an errored run streams into a new run; it is deleted
+	// again if another path takes the follow-up before the reopen.
+	runID, newRunOrdinal := fu.runID, 0
+	if runID == "" {
+		run, err := e.createFollowUpRun(ctx, as)
+		if err != nil {
+			e.finishFollowUpIfArmed(as, fu, true)
+			return
+		}
+		runID, newRunOrdinal = run.ID, run.Ordinal
+	}
+
+	msg, err := e.store.CreateMessage(ctx, protocol.Message{
+		ID:        uuid.NewString(),
+		ThreadID:  as.threadID,
+		RunID:     runID,
+		Role:      protocol.RoleAssistant,
+		Status:    "streaming",
+		ModelID:   as.modelID,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	if err != nil {
+		if newRunOrdinal > 0 {
+			e.deleteUnusedRun(ctx, runID)
+		}
+		e.finishFollowUpIfArmed(as, fu, true)
+		return
+	}
+	var baseUsage *protocol.TokenUsage
+	if run, rerr := e.store.GetRun(ctx, runID); rerr == nil && run.Usage != nil {
+		u := *run.Usage
+		baseUsage = &u
+	}
+	turnID := uuid.NewString()
+	if e.beforeFollowUpReopen != nil {
+		e.beforeFollowUpReopen()
+	}
+
+	as.mu.Lock()
+	if as.followUp != fu || as.activeRunID != "" || as.closed {
+		// A new turn, a stop or the session's exit took the follow-up (and
+		// finished its run) meanwhile.
+		as.mu.Unlock()
+		e.deleteUnusedMessage(ctx, as.threadID, runID, msg.ID)
+		if newRunOrdinal > 0 {
+			e.deleteUnusedRun(ctx, runID)
+		}
+		e.finishFollowUpIfArmed(as, fu, false)
+		return
+	}
+	takeFollowUpLocked(as)
+	if newRunOrdinal > 0 {
+		as.turnOrdinal = newRunOrdinal
+	}
+	as.activeRunID = runID
+	as.activeMessageID = msg.ID
+	as.activeTurnID = turnID
+	as.activeMsgItems = 0
+	as.splitBeforeOutput = false
+	as.interleavedAt = time.Time{}
+	as.reopenBaseUsage = baseUsage
+	as.assistantText.Reset()
+	as.assistantReason.Reset()
+	as.textRedactHeld = ""
+	as.reasonRedactHeld = ""
+	as.lastFlush = now
+	as.latestUsage = nil
+	as.lastProviderMsgID = ""
+	clearPendingSteerLocked(as)
+	// Steers written while the follow-up was awaited may be answered later in
+	// it, or by turns of their own.
+	for _, id := range fu.extraSteers {
+		as.pendingSteerID = id
+		as.pendingSteerIDs = append(as.pendingSteerIDs, id)
+		if !as.notificationSteers[id] {
+			as.pendingSteerSplit = true
+		}
+	}
+	as.openItems = make(map[string]*protocol.TurnItem)
+	as.openRequests = make(map[string]protocol.RuntimeRequest)
+	if as.ctrl != nil {
+		as.ctrl.BeginTurn(turnID)
+		as.ctrl.MarkTurnStarted(turnID)
+	}
+	providerSessionID := as.providerSessionID
+	ordinal := as.turnOrdinal
+	as.mu.Unlock()
+
+	e.syncKeepAwake()
+	e.ClearPromptSuggestion(as.threadID)
+	_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusRunning, providerSessionID, "", nil, nil)
+	_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, protocol.ThreadStatusWorking, runID, false)
+
+	scopes := protocol.HintScopes{ThreadID: as.threadID, RunID: runID}
+	e.EmitHint(ctx, protocol.TableMessages, protocol.HintInsert, msg.ID, scopes)
+	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, as.threadID, scopes)
+	e.hub.PublishDelta(protocol.DeltaEvent{
+		Kind:      protocol.DeltaRunStart,
+		ThreadID:  as.threadID,
+		RunID:     runID,
+		Timestamp: now,
+		RunStart:  &protocol.RunStartDelta{RunID: runID, Ordinal: ordinal, ProviderID: as.providerID, ModelID: as.modelID},
+	})
+	e.hub.PublishDelta(protocol.DeltaEvent{
+		Kind:      protocol.DeltaTurnStart,
+		ThreadID:  as.threadID,
+		RunID:     runID,
+		Timestamp: now,
+		TurnStart: &protocol.TurnStartDelta{TurnID: turnID, MessageID: msg.ID},
+	})
+}
+
+// finishFollowUpIfArmed finishes fu if it is still the session's follow-up.
+func (e *Engine) finishFollowUpIfArmed(as *activeSession, fu *followUpTurn, drain bool) {
+	as.mu.Lock()
+	armed := as.followUp == fu
+	if armed {
+		takeFollowUpLocked(as)
+	}
+	as.mu.Unlock()
+	if armed && fu.finish != nil {
+		fu.finish(drain)
+	}
+}
+
+// noteSteerConfirmed drops the late-reopen allowance when the provider
+// confirms, inside the run, a steer whose answer was only inferred: it was
+// answered in that run after all.
+func (e *Engine) noteSteerConfirmed(as *activeSession, steerID string) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if as.inferredSteerRunID != "" && as.activeRunID == as.inferredSteerRunID && slices.Contains(as.inferredSteerIDs, steerID) {
+		as.inferredSteerRunID = ""
+		as.inferredSteerIDs = nil
+	}
+}
+
+// deleteUnusedMessage removes an assistant message created for output that
+// went elsewhere before anything streamed into it, and tells clients.
+func (e *Engine) deleteUnusedMessage(ctx context.Context, threadID, runID, msgID string) {
+	if _, err := e.store.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM messages WHERE id = ?`, Args: []any{msgID}}}); err != nil {
+		return
+	}
+	e.EmitHint(ctx, protocol.TableMessages, protocol.HintDelete, msgID, protocol.HintScopes{ThreadID: threadID, RunID: runID})
+}
+
+func addTokenUsage(a, b *protocol.TokenUsage) *protocol.TokenUsage {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	return &protocol.TokenUsage{
+		InputTokens:      a.InputTokens + b.InputTokens,
+		OutputTokens:     a.OutputTokens + b.OutputTokens,
+		CacheReadTokens:  a.CacheReadTokens + b.CacheReadTokens,
+		CacheWriteTokens: a.CacheWriteTokens + b.CacheWriteTokens,
+		ReasoningTokens:  a.ReasoningTokens + b.ReasoningTokens,
+		TotalTokens:      a.TotalTokens + b.TotalTokens,
+		EstimatedCostUSD: a.EstimatedCostUSD + b.EstimatedCostUSD,
+	}
+}

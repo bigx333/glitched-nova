@@ -2309,6 +2309,60 @@ func TestApplyMessageListKeepsSteeredMessageAfterStreamingTurn(t *testing.T) {
 	assertOrder("after second turn", "u1", "a1", "u2", "a2")
 }
 
+// Regression for #54: text deltas without a message ID belong to the
+// streaming reply. Minting a message per chunk broke the reply into
+// fragments. The daemon sends such deltas with no run ID either, so the reply
+// is completed when the next run or turn starts.
+func TestTextDeltasWithoutMessageIDJoinStreamingReply(t *testing.T) {
+	st := state.NewAppState(nil)
+	start := time.Now()
+	user := protocol.Message{ID: "u1", ThreadID: "th-1", RunID: "run-1", Role: protocol.RoleUser, Status: "complete", Text: "go", CreatedAt: start, UpdatedAt: start}
+	st.ApplyMessageList("th-1", protocol.MessageListResult{Messages: []protocol.Message{user}})
+
+	seq := int64(0)
+	apply := func(d protocol.DeltaEvent) {
+		seq++
+		d.Seq, d.ThreadID = seq, "th-1"
+		d.Timestamp = start.Add(time.Duration(seq) * time.Second)
+		st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &d})
+	}
+	for _, chunk := range []string{"never", " confirms steers", ", so the", " hub could"} {
+		apply(protocol.DeltaEvent{Kind: protocol.DeltaTextDelta, Text: &protocol.TextDelta{Delta: chunk}})
+	}
+	msgs := st.ActiveMessages["th-1"]
+	if len(msgs) != 2 {
+		t.Fatalf("got %d messages, want the prompt and one reply: %+v", len(msgs), msgs)
+	}
+	if msgs[1].Role != protocol.RoleAssistant || msgs[1].Text != "never confirms steers, so the hub could" || msgs[1].Status != "streaming" {
+		t.Fatalf("reply = %+v", msgs[1])
+	}
+
+	apply(protocol.DeltaEvent{Kind: protocol.DeltaRunStart, RunID: "run-2", RunStart: &protocol.RunStartDelta{RunID: "run-2"}})
+	apply(protocol.DeltaEvent{Kind: protocol.DeltaTurnStart, RunID: "run-2", TurnStart: &protocol.TurnStartDelta{TurnID: "t2", MessageID: "a2"}})
+	msgs = st.ActiveMessages["th-1"]
+	if len(msgs) != 3 || msgs[1].Status != "complete" || msgs[2].ID != "a2" || msgs[2].Status != "streaming" {
+		t.Fatalf("after next run start: %+v", msgs)
+	}
+}
+
+// A late RunEnd for an earlier run must not end the run now active: no idle
+// status, no completion sound.
+func TestLateRunEndForEarlierRunIsIgnored(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Threads = []protocol.Thread{{ID: "th-1", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-2"}}
+	d := protocol.DeltaEvent{Seq: 1, Kind: protocol.DeltaRunEnd, ThreadID: "th-1", RunID: "run-1", RunEnd: &protocol.RunEndDelta{RunID: "run-1", Status: protocol.RunStatusCompleted}}
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &d})
+	if th := st.Threads[0]; th.Status != protocol.ThreadStatusWorking || th.ActiveRunID != "run-2" {
+		t.Fatalf("late RunEnd ended the active run: %+v", th)
+	}
+
+	d = protocol.DeltaEvent{Seq: 2, Kind: protocol.DeltaRunEnd, ThreadID: "th-1", RunID: "run-2", RunEnd: &protocol.RunEndDelta{RunID: "run-2", Status: protocol.RunStatusCompleted}}
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &d})
+	if th := st.Threads[0]; th.Status != protocol.ThreadStatusIdle || th.ActiveRunID != "" {
+		t.Fatalf("RunEnd for the active run did not end it: %+v", th)
+	}
+}
+
 // Live assistant messages take the daemon's event timestamp, so a desktop clock
 // behind a remote daemon can't sort the reply above the prompt that started it.
 // Messages with equal timestamps keep their incoming (server) order.
@@ -2332,6 +2386,39 @@ func TestLiveMessagesUseDaemonClockAndKeepOrderOnTies(t *testing.T) {
 	st.ApplyMessageList("th-2", protocol.MessageListResult{Messages: tied})
 	if got := st.ActiveMessages["th-2"]; got[0].ID != "b" || got[1].ID != "a" {
 		t.Fatalf("equal timestamps must keep incoming order, got %s,%s", got[0].ID, got[1].ID)
+	}
+}
+
+func TestApplyMessageListPreservesLoadedOlderMessagesWhenHasMore(t *testing.T) {
+	st := state.NewAppState(nil)
+	base := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	older1 := protocol.Message{ID: "m-1", ThreadID: "th-1", Role: protocol.RoleUser, Status: "complete", CreatedAt: base}
+	older2 := protocol.Message{ID: "m-2", ThreadID: "th-1", Role: protocol.RoleAssistant, Status: "complete", CreatedAt: base.Add(time.Minute)}
+	newer1 := protocol.Message{ID: "m-3", ThreadID: "th-1", Role: protocol.RoleUser, Status: "complete", CreatedAt: base.Add(2 * time.Minute)}
+	newer2 := protocol.Message{ID: "m-4", ThreadID: "th-1", Role: protocol.RoleAssistant, Status: "complete", CreatedAt: base.Add(3 * time.Minute)}
+
+	st.ApplyMessageList("th-1", protocol.MessageListResult{Messages: []protocol.Message{newer1, newer2}, HasMore: true})
+	st.MergeOlderMessages("th-1", []protocol.Message{older1, older2})
+
+	// A follow-up refresh with only the newest page must keep older1 and older2.
+	newer2Updated := newer2
+	newer2Updated.Text = "updated"
+	st.ApplyMessageList("th-1", protocol.MessageListResult{
+		Messages: []protocol.Message{newer1, newer2Updated},
+		HasMore:  true,
+	})
+	got := st.ActiveMessages["th-1"]
+	if len(got) != 4 || got[0].ID != "m-1" || got[1].ID != "m-2" || got[2].ID != "m-3" || got[3].ID != "m-4" || got[3].Text != "updated" {
+		t.Fatalf("ApplyMessageList(HasMore=true) clobbered older messages: %+v", got)
+	}
+
+	// Once HasMore=false, incoming is authoritative.
+	st.ApplyMessageList("th-1", protocol.MessageListResult{
+		Messages: []protocol.Message{newer1, newer2Updated},
+		HasMore:  false,
+	})
+	if got := st.ActiveMessages["th-1"]; len(got) != 2 {
+		t.Fatalf("ApplyMessageList(HasMore=false) should replace list, got %+v", got)
 	}
 }
 
