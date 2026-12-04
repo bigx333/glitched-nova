@@ -479,19 +479,6 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 	case protocol.MethodFolderUnassign, protocol.MethodFolderAssign:
 		return decodeInto(protocol.OKResult{OK: true}, result)
 
-	case protocol.MethodHostPairCreate:
-		return decodeInto(protocol.HostPairCode{
-			Code:      "NOVA-8F3K-9Q2M",
-			HostID:    "local",
-			HTTPURL:   "http://127.0.0.1:47831",
-			ExpiresAt: now.Add(10 * time.Minute),
-			CreatedAt: now,
-		}, result)
-	case protocol.MethodHostPairRevoke:
-		return decodeInto(protocol.HostPairRevokeResult{
-			OK:      true,
-			Revoked: 1,
-		}, result)
 	case protocol.MethodHostDiscoverTailscale:
 		p, _ := params.(protocol.HostDiscoverTailscaleParams)
 		if b.tailscaleNoPair {
@@ -1973,34 +1960,13 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	st.DarkMode = false
 	tt.Frame()
 
-	// 2. Pairing mode activation, clipboard copy, and early revocation.
-	if err := tt.Click("Enable pairing mode"); err != nil {
-		t.Fatalf("click Enable pairing mode: %v", err)
-	}
-	tt.Frame()
-	if !bk.hasCall(protocol.MethodHostPairCreate) {
-		t.Fatalf("expected host.pairCreate RPC call")
-	}
-	for _, want := range []string{"Pairing mode active", "New pairing code", "Stop pairing", "NOVA-8F3K-9Q2M"} {
-		if !tt.HasText(want) {
-			t.Fatalf("expected %q when pairing mode active; texts=%q", want, tt.Texts())
+	for _, absent := range []string{"Enable pairing mode", "Pairing mode"} {
+		if tt.HasText(absent) {
+			t.Fatalf("expected %q to be absent from Local machine card; texts=%q", absent, tt.Texts())
 		}
 	}
-	if err := tt.Click("Copy code"); err != nil {
-		t.Fatalf("click Copy code: %v", err)
-	}
-	if tt.Clipboard() != "NOVA-8F3K-9Q2M" {
-		t.Fatalf("expected clipboard NOVA-8F3K-9Q2M, got %q", tt.Clipboard())
-	}
-	if err := tt.Click("Stop pairing"); err != nil {
-		t.Fatalf("click Stop pairing: %v", err)
-	}
-	tt.Frame()
-	if !bk.hasCall(protocol.MethodHostPairRevoke) {
-		t.Fatalf("expected host.pairRevoke RPC call")
-	}
-	if tt.HasText("Pairing mode active") || tt.HasText("Stop pairing") || !tt.HasText("Enable pairing mode") {
-		t.Fatalf("expected pairing mode inactive after Stop pairing; texts=%q", tt.Texts())
+	if bk.hasCall(protocol.MethodHostPairCreate) || bk.hasCall(protocol.MethodHostPairRevoke) {
+		t.Fatalf("unexpected pairing RPC call on Machines & sandboxes page")
 	}
 
 	// 3. Tailscale discovery defaults to PairingOnly=true, inline Pair flow, and Show all peers toggle.
@@ -2365,6 +2331,9 @@ func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
 	}
 	if !tt.HasText("Hub server (vps-01)") || !tt.HasText("Threads created on this host run directly on your connected VPS hub.") {
 		t.Fatalf("expected Hub server heading & subtitle on remote hub; texts=%q", tt.Texts())
+	}
+	if tt.HasText("Enable pairing mode") || tt.HasText("Pairing mode") {
+		t.Fatalf("expected pairing mode option absent when connected to remote hub; texts=%q", tt.Texts())
 	}
 
 	// 3. Pair this MacBook as a peer button appears when connected to VPS hub.
@@ -3490,7 +3459,7 @@ func TestSettingsTailscalePairingModeEmptyState(t *testing.T) {
 		t.Fatalf("click Discover Tailscale: %v", err)
 	}
 	tt.Frame()
-	wantMsg := "No Tailscale machines in pairing mode (checked 3 online peer(s), 1 running novad). Enable pairing mode on the remote machine in Settings → Machines & sandboxes."
+	wantMsg := "No Tailscale machines in pairing mode (checked 3 online peer(s), 1 running novad). Run novad pair on the remote machine to enable pairing mode."
 	if !tt.HasText(wantMsg) {
 		t.Fatalf("expected helpful pairing empty state %q; texts=%q", wantMsg, tt.Texts())
 	}

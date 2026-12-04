@@ -130,12 +130,6 @@ type settingsPageState struct {
 	PeerJoinBusy              bool
 	DevicesFetched            bool
 	DevicesLoading            bool
-	PairCode                  *protocol.HostPairCode
-	PairCodeCreating          bool
-	PairCodeRevoking          bool
-	PairCodeCopied            bool
-	PairingModeActive         bool
-	PairingExpiresAt          *time.Time
 	TailscalePeers            []protocol.TailscalePeer
 	TailscaleSelfDNS          string
 	TailscaleWarning          string
