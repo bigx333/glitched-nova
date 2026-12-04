@@ -141,6 +141,9 @@ type Engine struct {
 	// beforeFollowUpFinishSet, when set (tests only), runs after a settle
 	// armed a follow-up and before it attaches the run's finish.
 	beforeFollowUpFinishSet func()
+	// afterRunFinish, when set (tests only), runs once a settled run's end
+	// work, including its queue drain, is done.
+	afterRunFinish func()
 
 	// Unsupported-steer fallback seams; tests swap them to inject failures.
 	enqueueMessage       func(context.Context, protocol.QueuedMessage) (protocol.QueuedMessage, error)
@@ -3929,6 +3932,9 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 			}
 		}
 	}
+	if e.afterRunFinish != nil {
+		e.afterRunFinish()
+	}
 }
 
 // drainNextQueued dispatches the thread's next queued message, reporting
@@ -3963,20 +3969,27 @@ func (e *Engine) drainNextQueued(ctx context.Context, threadID, projectID string
 
 // drainAfterProviderTurn drains the queue after a provider-started turn ended
 // without opening a run: input queued while it held the thread would
-// otherwise wait for an unrelated turn.
+// otherwise wait for an unrelated turn. It drains under the thread lock, so a
+// send that saw the turn holding the thread has written its queued row first;
+// it does so on its own goroutine because callers include the session's event
+// pump, which must not wait on a lock holder that may be waiting on it.
 func (e *Engine) drainAfterProviderTurn(as *activeSession) {
-	as.mu.Lock()
-	closed := as.closed
-	as.mu.Unlock()
-	if closed || e.closed.Load() {
-		return
-	}
-	ctx := context.Background()
-	thread, err := e.store.GetThread(ctx, as.threadID)
-	if err != nil {
-		return
-	}
-	e.drainNextQueued(ctx, as.threadID, thread.ProjectID)
+	go func() {
+		unlock := e.threadLocks.Lock(as.threadID)
+		defer unlock()
+		as.mu.Lock()
+		closed := as.closed
+		as.mu.Unlock()
+		if closed || e.closed.Load() {
+			return
+		}
+		ctx := context.Background()
+		thread, err := e.store.GetThread(ctx, as.threadID)
+		if err != nil {
+			return
+		}
+		e.drainNextQueued(ctx, as.threadID, thread.ProjectID)
+	}()
 }
 
 func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayload) error {

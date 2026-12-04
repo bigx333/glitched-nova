@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -10,13 +11,24 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// settledFirstRun runs one turn to its end, returning its run's ID. The mock
-// provider then idles with its session live and, like Claude, does not
-// confirm steers.
+// settledFirstRun runs one turn to its end, including its queue drain, so
+// that drain cannot take input the test queues later. It returns the run's
+// ID. The mock provider then idles with its session live and, like Claude,
+// does not confirm steers.
 func settledFirstRun(t *testing.T) (context.Context, *store.Store, *Engine, *activeSession, protocol.Thread, string) {
 	t.Helper()
 	noAck := false
-	ctx, st, eng, th := startSteerSplitThread(t, provider.MockTurnScript{TextChunks: []string{"First."}, AckSteers: &noAck})
+	ctx, st, eng, th := newSteerSplitThread(t, provider.MockTurnScript{TextChunks: []string{"First."}, AckSteers: &noAck})
+	finished := make(chan struct{})
+	eng.afterRunFinish = sync.OnceFunc(func() { close(finished) })
+	if _, err := eng.SendMessage(ctx, "cmd-1", protocol.MessageSendParams{ThreadID: th.ID, Text: "Start"}); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	select {
+	case <-finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first run did not finish")
+	}
 	var runs []protocol.Run
 	waitUntil(t, 3*time.Second, func() bool {
 		var err error
@@ -311,13 +323,15 @@ func TestQueuedDuringProviderTurnStartDrainsWithoutOutput(t *testing.T) {
 		{"result", func(ctx context.Context, eng *Engine, as *activeSession) {
 			eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
 		}},
-		{"watchdog", func(context.Context, *Engine, *activeSession) {}},
+		{"watchdog", func(_ context.Context, _ *Engine, as *activeSession) {
+			fireProviderTurnWatchdog(as)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, st, eng, as, th, _ := settledFirstRun(t)
-			if tc.name == "watchdog" {
-				eng.turnStartWatch = 50 * time.Millisecond
-			}
+			// The watchdog fires only when the test fires it, after the send
+			// has queued.
+			eng.turnStartWatch = time.Hour
 			eng.handleProviderEvent(ctx, as, providerTurnStart())
 			const text = "Queued during the provider turn"
 			if _, err := eng.SendMessage(ctx, "cmd-queue", protocol.MessageSendParams{ThreadID: th.ID, Text: text, Delivery: "queue"}); err != nil {
@@ -334,6 +348,38 @@ func TestQueuedDuringProviderTurnStartDrainsWithoutOutput(t *testing.T) {
 			}, "queued message was not dispatched after the provider turn ended")
 		})
 	}
+}
+
+// fireProviderTurnWatchdog expires the armed provider turn start now.
+func fireProviderTurnWatchdog(as *activeSession) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	as.followUp.timer.Reset(0)
+}
+
+// A send that saw the provider turn holding the thread queues behind it even
+// when the turn's watchdog fires before the queued row is written: the drain
+// waits for the send, so the message is not stranded in the queue.
+func TestProviderTurnWatchdogDrainWaitsForInFlightSend(t *testing.T) {
+	ctx, st, eng, as, th, _ := settledFirstRun(t)
+	eng.turnStartWatch = time.Hour
+	eng.handleProviderEvent(ctx, as, providerTurnStart())
+
+	// The send holds the thread lock between its busy check and the enqueue.
+	unlock := eng.threadLocks.Lock(th.ID)
+	fireProviderTurnWatchdog(as)
+	waitUntil(t, 3*time.Second, func() bool { return !eng.followUpPending(th.ID) }, "watchdog did not disarm the provider turn")
+	const text = "Queued while the watchdog fired"
+	_, err := eng.enqueueMessageLocked(ctx, "cmd-queue", th, protocol.MessageSendParams{ThreadID: th.ID, Text: text, Delivery: "queue"})
+	unlock()
+	if err != nil {
+		t.Fatalf("enqueueMessageLocked: %v", err)
+	}
+
+	waitUntil(t, 3*time.Second, func() bool {
+		q, _ := st.ListQueuedMessages(ctx, th.ID)
+		return len(q) == 0 && countUserMessages(t, eng, th.ID, text) == 1 && runCount(t, ctx, st, th.ID) == 2
+	}, "message queued while the watchdog fired was stranded in the queue")
 }
 
 // A provider turn that ends with no output but not cleanly (an interrupt's
