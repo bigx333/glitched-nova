@@ -24,6 +24,12 @@ type ThreadTodosUpdateParams struct {
 type overviewPaneState struct {
 	loadedChildren bool
 	loading        bool
+	pullsRequested bool
+	// pullsFailures and pullsRetryAt back off PR fetch retries after errors.
+	pullsFailures int
+	pullsRetryAt  time.Time
+	// showClosedPRs expands merged/closed rows in the Linked pull requests card.
+	showClosedPRs  bool
 	remoteChildren []protocol.Thread
 	// syncedSeq is the st.ThreadsSeq the side fetches below were taken at;
 	// a newer seq means some thread changed and children/crew are refetched.
@@ -96,6 +102,27 @@ func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID str
 		}()
 	}
 
+	// Load the project's PRs once for local threads; the hub links each to its owning thread.
+	// A failed fetch is retried on a later render, with backoff.
+	if !os.pullsRequested && th != nil && th.ProjectID != "" && st.Backend != nil && !st.IsRemoteHost(resolveThreadHostID(st, threadID)) && !time.Now().Before(os.pullsRetryAt) {
+		os.pullsRequested = true
+		backend := st.Backend
+		params := protocol.PRListParams{ProjectID: th.ProjectID}
+		go func() {
+			res, err := backend.ListPulls(context.Background(), params)
+			m.postUI(st, func() {
+				if err != nil {
+					os.pullsFailures++
+					os.pullsRetryAt = time.Now().Add(pullsRetryDelay(os.pullsFailures))
+					os.pullsRequested = false
+					return
+				}
+				os.pullsFailures = 0
+				st.MergePulls(res.Pulls)
+			})
+		}()
+	}
+
 	root := ui.Column(c.Key("pane-overview-" + key)).
 		Grow(1).
 		Fill().
@@ -149,7 +176,7 @@ func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID str
 				}
 
 				// 4. Linked Pull Requests
-				renderOverviewLinkedPRs(c, st, threadID, leafID, th, key)
+				renderOverviewLinkedPRs(c, st, threadID, leafID, th, os, key)
 
 				// 5. Recent Drive Files & Volumes
 				renderOverviewDriveSection(c, st, threadID, leafID, th, key)
@@ -656,22 +683,154 @@ func renderOverviewCaptainCrew(c *ui.Context, st *state.AppState, threadID, leaf
 		})
 }
 
-func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID string, th *protocol.Thread, key string) {
-	p := theme.Current(c)
-	var linked []protocol.PullRequest
-	for _, pr := range st.Pulls {
-		if pr.LinkedThreadID == threadID || (th != nil && th.Branch != "" && pr.HeadBranch == th.Branch) {
-			linked = append(linked, pr)
+func isCaptainThread(th *protocol.Thread) bool {
+	return th != nil && (th.Kind == protocol.ThreadKindCaptain || th.CaptainMeta != nil)
+}
+
+// captainPullOwners returns the Captain's direct children and crew from every
+// source the Overview has. Subagent-kind crew never reach the thread cache, so
+// thread.children and the crew roster are needed too. The cache copy of a
+// thread wins over a fetched one.
+func captainPullOwners(captain *protocol.Thread, cached, children, roster []protocol.Thread) []protocol.Thread {
+	member := make(map[string]bool)
+	if captain.CaptainMeta != nil {
+		for _, id := range captain.CaptainMeta.CrewIDs {
+			member[id] = true
 		}
 	}
+	for _, t := range children {
+		member[t.ID] = true
+	}
+	for _, t := range roster {
+		member[t.ID] = true
+	}
+	seen := map[string]bool{captain.ID: true}
+	var out []protocol.Thread
+	for _, src := range [][]protocol.Thread{cached, children, roster} {
+		for _, t := range src {
+			if t.ID == "" || seen[t.ID] {
+				continue
+			}
+			if member[t.ID] || t.ParentThreadID == captain.ID || t.CaptainID == captain.ID {
+				seen[t.ID] = true
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
+// linkedPull is a PR shown on a thread's Overview. Source is the crew thread
+// that owns it, or nil when it belongs to the viewed thread itself.
+type linkedPull struct {
+	PR     protocol.PullRequest
+	Source *protocol.Thread
+}
+
+// overviewLinkedPulls collects PRs owned by the thread and, for a Captain, by
+// the given crew and children (see captainPullOwners). A PR is owned by a thread when the hub linked
+// it there or its head branch is the thread's branch. Open PRs sort first.
+func overviewLinkedPulls(pulls []protocol.PullRequest, threadID string, th *protocol.Thread, crew []protocol.Thread) []linkedPull {
+	type owner struct {
+		thread *protocol.Thread
+		source *protocol.Thread
+	}
+	owners := []owner{{thread: th}}
+	for i := range crew {
+		owners = append(owners, owner{thread: &crew[i], source: &crew[i]})
+	}
+	owns := func(o owner, pr protocol.PullRequest) bool {
+		id := threadID
+		if o.thread != nil {
+			id = o.thread.ID
+		}
+		if pr.LinkedThreadID != "" {
+			return pr.LinkedThreadID == id
+		}
+		t := o.thread
+		if t == nil || t.Branch == "" || pr.HeadBranch != t.Branch {
+			return false
+		}
+		return pr.ProjectID == "" || t.ProjectID == "" || pr.ProjectID == t.ProjectID
+	}
+
+	var out []linkedPull
+	for _, pr := range pulls {
+		for _, o := range owners {
+			if owns(o, pr) {
+				out = append(out, linkedPull{PR: pr, Source: o.source})
+				break
+			}
+		}
+	}
+	slices.SortStableFunc(out, func(a, b linkedPull) int {
+		if oa, ob := isPullOpen(a.PR.State), isPullOpen(b.PR.State); oa != ob {
+			if oa {
+				return -1
+			}
+			return 1
+		}
+		return b.PR.UpdatedAt.Compare(a.PR.UpdatedAt)
+	})
+	return out
+}
+
+func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID string, th *protocol.Thread, os *overviewPaneState, key string) {
+	p := theme.Current(c)
+	var crew []protocol.Thread
+	if isCaptainThread(th) {
+		crew = captainPullOwners(th, st.Threads, os.remoteChildren, os.crew)
+	}
+	linked := overviewLinkedPulls(st.Pulls, threadID, th, crew)
+	// overviewLinkedPulls sorts open/draft first, so this splits the list.
+	nOpen := slices.IndexFunc(linked, func(lp linkedPull) bool { return !isPullOpen(lp.PR.State) })
+	if nOpen < 0 {
+		nOpen = len(linked)
+	}
+	open, closed := linked[:nOpen], linked[nOpen:]
 
 	tk := novaStyle(p)
+	renderRow := func(lp linkedPull) {
+		item := lp.PR
+		source := lp.Source
+		row := ui.Row(c.Key("ov-pr-" + key + "-" + item.ID)).
+			FillWidth().
+			Padding(5, 12).
+			AlignItems(ui.Center).
+			Gap(8)
+		if row.Hovered() {
+			row.Background(tk.CardHover)
+		}
+		row.OnClick(func() {
+			st.OpenPaneTab(threadID, leafID, state.PaneTab{
+				Kind:       state.PanePR,
+				Title:      fmt.Sprintf("PR #%d", item.Number),
+				ResourceID: item.ID,
+				Closable:   true,
+			})
+		})
+		row.Children(func() {
+			theme.Icon(c, "arrow.triangle.pull", 13, pullStateColor(p, item.State))
+			ui.Text(c, fmt.Sprintf("#%d %s", item.Number, item.Title)).
+				FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
+			if source != nil {
+				ui.Text(c, crewLabel(source)).FontSize(11.5).TextColor(tk.Muted2).SingleLine().MaxWidth(160)
+			}
+			ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+				ui.Text(c, fmt.Sprintf("+%d", item.Additions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffAdd).SingleLine()
+				ui.Text(c, fmt.Sprintf("-%d", item.Deletions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffDel).SingleLine()
+			})
+			theme.Badge(c, string(item.State), pullStateColor(p, item.State), pullStateBg(p, item.State))
+		})
+	}
+
 	novaCard(c, "ov-prs-"+key, tk).
 		Padding(4, 0, 8, 0).
 		Children(func() {
+			// The badge counts open/draft PRs only; merged/closed are counted on the toggle row.
 			novaSectionHeader(c, "Linked pull requests", tk, func() {
-				if len(linked) > 0 {
-					theme.Badge(c, fmt.Sprintf("%d", len(linked)), tk.Muted2, tk.Secondary)
+				if len(open) > 0 {
+					theme.Badge(c, fmt.Sprintf("%d", len(open)), tk.Muted2, tk.Secondary)
 				}
 			})
 			if len(linked) == 0 {
@@ -680,34 +839,33 @@ func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID
 				})
 				return
 			}
-			for _, pr := range linked {
-				item := pr
-				row := ui.Row(c.Key("ov-pr-" + key + "-" + item.ID)).
-					FillWidth().
-					Padding(5, 12).
-					AlignItems(ui.Center).
-					Gap(8)
-				if row.Hovered() {
-					row.Background(tk.CardHover)
+			for _, lp := range open {
+				renderRow(lp)
+			}
+			if len(closed) == 0 {
+				return
+			}
+			label, icon := fmt.Sprintf("Show %d merged/closed", len(closed)), "chevron.right"
+			if os.showClosedPRs {
+				label, icon = "Hide merged/closed", "chevron.down"
+			}
+			toggle := ui.Row(c.Key("ov-pr-toggle-"+key)).
+				FillWidth().
+				Padding(5, 12).
+				AlignItems(ui.Center).
+				Gap(6)
+			if toggle.Hovered() {
+				toggle.Background(tk.CardHover)
+			}
+			toggle.OnClick(func() { os.showClosedPRs = !os.showClosedPRs })
+			toggle.Children(func() {
+				theme.Icon(c, icon, 11, tk.Muted2)
+				ui.Text(c, label).FontSize(12).TextColor(tk.Muted2).SingleLine()
+			})
+			if os.showClosedPRs {
+				for _, lp := range closed {
+					renderRow(lp)
 				}
-				row.OnClick(func() {
-					st.OpenPaneTab(threadID, leafID, state.PaneTab{
-						Kind:       state.PanePR,
-						Title:      fmt.Sprintf("PR #%d", item.Number),
-						ResourceID: item.ID,
-						Closable:   true,
-					})
-				})
-				row.Children(func() {
-					theme.Icon(c, "arrow.triangle.pull", 13, pullStateColor(p, item.State))
-					ui.Text(c, fmt.Sprintf("#%d %s", item.Number, item.Title)).
-						FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
-					ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-						ui.Text(c, fmt.Sprintf("+%d", item.Additions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffAdd).SingleLine()
-						ui.Text(c, fmt.Sprintf("-%d", item.Deletions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffDel).SingleLine()
-					})
-					theme.Badge(c, string(item.State), pullStateColor(p, item.State), pullStateBg(p, item.State))
-				})
 			}
 		})
 }
@@ -803,4 +961,24 @@ func pullStateBg(p theme.Palette, s protocol.PullState) ui.Color {
 	default:
 		return tk.Secondary
 	}
+}
+
+// pullsRetryDelay is 5s doubling per consecutive failure, capped at 2m.
+func pullsRetryDelay(failures int) time.Duration {
+	d := 5 * time.Second
+	for i := 1; i < failures && d < 2*time.Minute; i++ {
+		d *= 2
+	}
+	return min(d, 2*time.Minute)
+}
+
+func isPullOpen(s protocol.PullState) bool {
+	return s == protocol.PullStateOpen || s == protocol.PullStateDraft
+}
+
+func crewLabel(t *protocol.Thread) string {
+	if t.Title != "" {
+		return t.Title
+	}
+	return t.ID
 }
