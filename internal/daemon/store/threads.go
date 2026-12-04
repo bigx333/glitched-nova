@@ -2517,8 +2517,9 @@ func (s *Store) enqueueMessage(ctx context.Context, qm protocol.QueuedMessage, r
 		}
 		_, err = writer.Transaction(ctx, []sqlite.Statement{
 			{
-				// OR IGNORE: callers with a deterministic ID can retry without double-queueing.
-				SQL:  `INSERT OR IGNORE INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				// ON CONFLICT(id) DO NOTHING: callers with a deterministic ID can retry
+				// without double-queueing while still surfacing FK/constraint errors.
+				SQL:  `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
 				Args: []any{qm.ID, qm.ThreadID, qm.Text, attJSON, qm.Mode, qm.Position, timeToInt64(qm.CreatedAt)},
 			},
 		})
