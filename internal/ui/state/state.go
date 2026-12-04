@@ -2368,20 +2368,34 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 	existing := s.ActiveMessages[threadID]
 	merged := make([]protocol.Message, len(res.Messages))
 	copy(merged, res.Messages)
+	have := make(map[string]bool, len(merged))
+	var oldestIncoming time.Time
+	for i, m := range merged {
+		have[m.ID] = true
+		if i == 0 || m.CreatedAt.Before(oldestIncoming) {
+			oldestIncoming = m.CreatedAt
+		}
+	}
 	for _, cur := range existing {
-		if cur.Status != "streaming" {
+		if cur.Status == "streaming" {
+			idx := slices.IndexFunc(merged, func(m protocol.Message) bool { return m.ID == cur.ID })
+			if idx >= 0 {
+				if merged[idx].Status == "streaming" && len(cur.Text) > len(merged[idx].Text) {
+					merged[idx].Text = cur.Text
+				}
+				if merged[idx].Status == "streaming" && len(cur.Reasoning) > len(merged[idx].Reasoning) {
+					merged[idx].Reasoning = cur.Reasoning
+				}
+			} else if !have[cur.ID] {
+				merged = append(merged, cur)
+				have[cur.ID] = true
+			}
 			continue
 		}
-		idx := slices.IndexFunc(merged, func(m protocol.Message) bool { return m.ID == cur.ID })
-		if idx >= 0 {
-			if merged[idx].Status == "streaming" && len(cur.Text) > len(merged[idx].Text) {
-				merged[idx].Text = cur.Text
-			}
-			if merged[idx].Status == "streaming" && len(cur.Reasoning) > len(merged[idx].Reasoning) {
-				merged[idx].Reasoning = cur.Reasoning
-			}
-		} else {
+		// Keep previously paged-in older messages when the latest page is partial.
+		if res.HasMore && len(res.Messages) > 0 && cur.CreatedAt.Before(oldestIncoming) && !have[cur.ID] {
 			merged = append(merged, cur)
+			have[cur.ID] = true
 		}
 	}
 	sortMessagesByCreatedAt(merged)
@@ -3006,6 +3020,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 	case protocol.DeltaRunStart:
 		delete(s.ThreadErrors, tid)
 		delete(s.PromptSuggestions, tid)
+		s.completeStreamingAssistantMessages(tid, d.RunID)
 		applyRunStart := func(th *protocol.Thread) {
 			th.Status = protocol.ThreadStatusWorking
 			th.LastError = ""
@@ -3031,6 +3046,14 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		}
 
 	case protocol.DeltaRunEnd:
+		endedRunID := d.RunID
+		if d.RunEnd != nil && d.RunEnd.RunID != "" {
+			endedRunID = d.RunEnd.RunID
+		}
+		// A late end for an earlier run must not end the run now active.
+		if th, ok := s.FindThread(tid); ok && endedRunID != "" && th.ActiveRunID != "" && th.ActiveRunID != endedRunID {
+			return
+		}
 		now := time.Now()
 		nextStatus := protocol.ThreadStatusIdle
 		var runErr string
@@ -3077,6 +3100,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			th.Status = protocol.ThreadStatusWorking
 		}
 		if d.TurnStart != nil && d.TurnStart.MessageID != "" {
+			s.completeStreamingAssistantMessages(tid, d.RunID)
 			s.ensureAssistantMessage(tid, d.RunID, d.TurnStart.MessageID, d.Timestamp)
 		}
 
@@ -3396,10 +3420,18 @@ func (s *AppState) ActivePromptSuggestion(tid string) (text string, runID string
 // at is the daemon event timestamp, so live messages sort on the same clock
 // as messages from message.list; it falls back to the local clock when unset.
 func (s *AppState) ensureAssistantMessage(threadID, runID, messageID string, at time.Time) *protocol.Message {
+	msgs := s.ActiveMessages[threadID]
 	if messageID == "" {
+		// A delta without a message ID continues the run's streaming reply;
+		// minting a message per chunk would split the reply into fragments.
+		for i := len(msgs) - 1; i >= 0; i-- {
+			m := &msgs[i]
+			if m.Role == protocol.RoleAssistant && m.Status == "streaming" && m.RunID == runID {
+				return m
+			}
+		}
 		messageID = s.nextID("msg")
 	}
-	msgs := s.ActiveMessages[threadID]
 	for i := range msgs {
 		if msgs[i].ID == messageID {
 			return &msgs[i]
@@ -3421,6 +3453,18 @@ func (s *AppState) ensureAssistantMessage(threadID, runID, messageID string, at 
 	sortMessagesByCreatedAt(msgs)
 	s.ActiveMessages[threadID] = msgs
 	return &msgs[slices.IndexFunc(msgs, func(m protocol.Message) bool { return m.ID == messageID })]
+}
+
+// completeStreamingAssistantMessages marks a thread's streaming assistant
+// messages from other runs complete when runID starts a run or turn, so a
+// reply minted from ID-less (and run-less) deltas never streams forever.
+func (s *AppState) completeStreamingAssistantMessages(threadID, runID string) {
+	msgs := s.ActiveMessages[threadID]
+	for i := range msgs {
+		if msgs[i].Role == protocol.RoleAssistant && msgs[i].Status == "streaming" && msgs[i].RunID != runID {
+			msgs[i].Status = "complete"
+		}
+	}
 }
 
 // sortMessagesByCreatedAt keeps a thread's live messages in the same order

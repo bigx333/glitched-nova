@@ -1556,16 +1556,30 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.
 	})
 }
 
-// AbortActiveRuns marks any starting/running/waiting runs as aborted on startup crash recovery.
+// AbortActiveRuns marks any starting/running/waiting runs as aborted on startup
+// crash recovery. It also finalises what the dead process would have settled:
+// streaming messages and open tool items of every run that is no longer active.
+// Sweeping all terminal runs, not just the ones aborted here, also heals rows
+// left behind by earlier restarts.
 func (s *Store) AbortActiveRuns(ctx context.Context, reason string) (int64, error) {
 	if reason == "" {
 		reason = "daemon restarted while run was active"
 	}
 	nowNS := timeToInt64(nowUTC())
+	const inactiveRuns = `SELECT id FROM runs WHERE status NOT IN ('starting', 'running', 'waiting')`
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
 		{
 			SQL:  `UPDATE runs SET status = ?, error = ?, completed_at = ? WHERE status IN ('starting', 'running', 'waiting')`,
 			Args: []any{string(protocol.RunStatusAborted), reason, nowNS},
+		},
+		{
+			SQL:  `UPDATE messages SET status = 'aborted', updated_at = ? WHERE status = 'streaming' AND run_id IN (` + inactiveRuns + `)`,
+			Args: []any{nowNS},
+		},
+		{
+			SQL: `UPDATE turn_items SET phase = ?, error = CASE WHEN error = '' THEN ? ELSE error END, updated_at = ?
+				WHERE phase IN (?, ?) AND run_id IN (` + inactiveRuns + `)`,
+			Args: []any{string(protocol.TurnPhaseFailed), reason, nowNS, string(protocol.TurnPhaseForming), string(protocol.TurnPhaseRunning)},
 		},
 		{
 			SQL:  `UPDATE threads SET status = ?, active_run_id = '', updated_at = ? WHERE status IN ('working', 'waiting')`,
@@ -2446,10 +2460,29 @@ func scanRuntimeRequest(r []any) protocol.RuntimeRequest {
 
 // --- Queued Messages ---
 
-// EnqueueMessage appends a follow-up message to a thread's queue.
+// EnqueueMessage appends a follow-up message to a thread's queue. Enqueueing
+// an ID that is already queued is a no-op.
 func (s *Store) EnqueueMessage(ctx context.Context, qm protocol.QueuedMessage) (protocol.QueuedMessage, error) {
-	if qm.ThreadID == "" || strings.TrimSpace(qm.Text) == "" {
-		return protocol.QueuedMessage{}, fmt.Errorf("%w: threadId and text are required", ErrInvalidInput)
+	return s.enqueueMessage(ctx, qm, "")
+}
+
+// EnqueueMessageForRun is EnqueueMessage, but only while runID is still the
+// thread's active run; otherwise it returns ErrConflict. Turn settlement
+// clears the active run before it dequeues, so a retry gated this way can't
+// re-add an item that settlement already consumed.
+func (s *Store) EnqueueMessageForRun(ctx context.Context, qm protocol.QueuedMessage, runID string) (protocol.QueuedMessage, error) {
+	if runID == "" {
+		return protocol.QueuedMessage{}, fmt.Errorf("%w: runId is required", ErrInvalidInput)
+	}
+	return s.enqueueMessage(ctx, qm, runID)
+}
+
+func (s *Store) enqueueMessage(ctx context.Context, qm protocol.QueuedMessage, requireActiveRunID string) (protocol.QueuedMessage, error) {
+	if qm.ThreadID == "" {
+		return protocol.QueuedMessage{}, fmt.Errorf("%w: threadId is required", ErrInvalidInput)
+	}
+	if strings.TrimSpace(qm.Text) == "" && len(qm.Attachments) == 0 {
+		return protocol.QueuedMessage{}, fmt.Errorf("%w: text or attachment is required", ErrInvalidInput)
 	}
 	if qm.ID == "" {
 		qm.ID = "qm_" + uuid.NewString()
@@ -2466,6 +2499,15 @@ func (s *Store) EnqueueMessage(ctx context.Context, qm protocol.QueuedMessage) (
 	}
 
 	err = s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		if requireActiveRunID != "" {
+			rows, err := writer.Query(ctx, `SELECT active_run_id FROM threads WHERE id = ?`, qm.ThreadID)
+			if err != nil {
+				return err
+			}
+			if len(rows.Values) == 0 || asString(rows.Values[0][0]) != requireActiveRunID {
+				return fmt.Errorf("%w: run %s is no longer active", ErrConflict, requireActiveRunID)
+			}
+		}
 		rows, err := writer.Query(ctx, `SELECT COALESCE(MAX(position), -1) + 1 FROM queued_messages WHERE thread_id = ?`, qm.ThreadID)
 		if err != nil {
 			return err
@@ -2475,7 +2517,9 @@ func (s *Store) EnqueueMessage(ctx context.Context, qm protocol.QueuedMessage) (
 		}
 		_, err = writer.Transaction(ctx, []sqlite.Statement{
 			{
-				SQL:  `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				// ON CONFLICT(id) DO NOTHING: callers with a deterministic ID can retry
+				// without double-queueing while still surfacing FK/constraint errors.
+				SQL:  `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
 				Args: []any{qm.ID, qm.ThreadID, qm.Text, attJSON, qm.Mode, qm.Position, timeToInt64(qm.CreatedAt)},
 			},
 		})

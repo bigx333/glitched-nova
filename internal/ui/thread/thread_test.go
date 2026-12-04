@@ -4834,6 +4834,53 @@ func TestTimelineOrphanNotificationRendersInTimeOrder(t *testing.T) {
 	}
 }
 
+// Cards steered into a running Captain turn (#71) sit where they arrived: the
+// hub streams later output into a new assistant message, so a card goes
+// between the run's messages, and one with no output after it goes at the end.
+func TestTimelineRunNotificationsSitBetweenSplitAssistantMessages(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	base := time.Now().Add(-time.Hour)
+	at := func(m int) time.Time { return base.Add(time.Duration(m) * time.Minute) }
+
+	const tid = "cap-1"
+	st.UpsertThread(protocol.Thread{ID: tid, Kind: protocol.ThreadKindCaptain, Title: "Captain", Status: protocol.ThreadStatusWorking, ActiveRunID: "r1", CreatedAt: base, UpdatedAt: base})
+	st.OpenOrFocusThread(tid)
+	st.ActiveMessages[tid] = []protocol.Message{
+		{ID: "u1", ThreadID: tid, RunID: "r1", Role: protocol.RoleUser, Status: "complete", Text: "spawn the crews", CreatedAt: at(0), UpdatedAt: at(0)},
+		{ID: "a1", ThreadID: tid, RunID: "r1", Role: protocol.RoleAssistant, Status: "complete", Text: "waiting on crews", CreatedAt: at(1), UpdatedAt: at(1)},
+		{ID: "a2", ThreadID: tid, RunID: "r1", Role: protocol.RoleAssistant, Status: "complete", Text: "first crew is done", CreatedAt: at(4), UpdatedAt: at(4)},
+	}
+	st.ActiveTurnItems[tid] = []protocol.TurnItem{{
+		ID: "ntf-1", ThreadID: tid, RunID: "r1", Kind: protocol.TurnItemKindNotification, Phase: protocol.TurnPhaseDone,
+		ToolName: "agent_notification", Title: "Crew completed: Alpha", CreatedAt: at(3), UpdatedAt: at(3),
+	}, {
+		ID: "ntf-2", ThreadID: tid, RunID: "r1", Kind: protocol.TurnItemKindNotification, Phase: protocol.TurnPhaseDone,
+		ToolName: "agent_notification", Title: "Crew completed: Beta", CreatedAt: at(6), UpdatedAt: at(6),
+	}}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}, 980, 1400)
+	tt.Frame()
+
+	texts := tt.Texts()
+	idx := func(sub string) int {
+		for i, s := range texts {
+			if strings.Contains(s, sub) {
+				return i
+			}
+		}
+		t.Fatalf("%q not rendered; texts=%q", sub, texts)
+		return -1
+	}
+	a1, alpha, a2, beta := idx("waiting on crews"), idx("Crew completed: Alpha"), idx("first crew is done"), idx("Crew completed: Beta")
+	if !(a1 < alpha && alpha < a2 && a2 < beta) {
+		t.Fatalf("want a1 < Alpha card < a2 < Beta card, got a1=%d alpha=%d a2=%d beta=%d; texts=%q", a1, alpha, a2, beta, texts)
+	}
+}
+
 func TestTimelineOldDanglingFileEditNotPinnedAtTail(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.Sound.SetMuted(true)
@@ -5210,6 +5257,21 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 		}
 		if len(st.QueuedMessages[tid]) != 1 {
 			t.Fatalf("expected 1 queued item, got %d", len(st.QueuedMessages[tid]))
+		}
+
+		// Enter follows the setting too.
+		if err := tt.Click("Queue a follow-up message... (/ for commands, @ for context)"); err != nil {
+			t.Fatalf("refocus composer: %v; texts=%q", err, tt.Texts())
+		}
+		tt.Type("And update the changelog")
+		tt.Frame()
+		tt.Key(0, ui.KeyEnter)
+		tt.Frame()
+		if p := lastSend(t, mb, tt, 2); p.Delivery != "queue" || p.Text != "And update the changelog" {
+			t.Fatalf("Enter with Queue setting should send delivery queue, got %+v", p)
+		}
+		if len(st.QueuedMessages[tid]) != 2 {
+			t.Fatalf("expected 2 queued items, got %d", len(st.QueuedMessages[tid]))
 		}
 	})
 
