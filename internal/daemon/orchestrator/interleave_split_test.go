@@ -11,7 +11,7 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-func startInterleaveThread(t *testing.T, script provider.MockTurnScript) (context.Context, *store.Store, *Engine, protocol.Thread) {
+func startInterleaveThread(t *testing.T, script provider.MockTurnScript, setup ...func(*Engine, protocol.Thread)) (context.Context, *store.Store, *Engine, protocol.Thread) {
 	t.Helper()
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -29,6 +29,9 @@ func startInterleaveThread(t *testing.T, script provider.MockTurnScript) (contex
 	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Captain", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
 	if err != nil {
 		t.Fatalf("CreateThread: %v", err)
+	}
+	for _, f := range setup {
+		f(eng, th)
 	}
 	if _, err := eng.SendMessage(ctx, "cmd-1", protocol.MessageSendParams{ThreadID: th.ID, Text: "Start"}); err != nil {
 		t.Fatalf("SendMessage: %v", err)
@@ -159,5 +162,89 @@ func TestNotificationBeforeFirstOutputMovesEmptyMessageBelowCard(t *testing.T) {
 	}
 	if msgs[1].Text != "Reply. More." || !msgs[1].CreatedAt.After(card.CreatedAt) {
 		t.Fatalf("reply must be one message after the card at %v:%s", card.CreatedAt.Format(time.RFC3339Nano), dumpMessages(msgs))
+	}
+}
+
+// A secret split across deltas around the card must still be redacted whole:
+// the held tail carries into the new message instead of being flushed raw.
+func TestNotificationSplitKeepsSecretStraddlingSplitRedacted(t *testing.T) {
+	const secret = "supersecretvalue123"
+	ctx, st, eng, th := startInterleaveThread(t, provider.MockTurnScript{
+		TextChunks: []string{"Key is supersec", "retvalue123 done."},
+		StepDelay:  300 * time.Millisecond,
+	}, func(eng *Engine, th protocol.Thread) {
+		if eng.Vault() == nil {
+			t.Fatal("engine has no vault")
+		}
+		if err := eng.Vault().Put(th.ID, map[string]string{"TOKEN": secret}); err != nil {
+			t.Fatalf("Vault.Put: %v", err)
+		}
+	})
+	waitUntil(t, 3*time.Second, func() bool {
+		eng.sessionsMu.Lock()
+		as := eng.sessions[th.ID]
+		eng.sessionsMu.Unlock()
+		if as == nil {
+			return false
+		}
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		return as.textRedactHeld != ""
+	}, "first chunk was not held for redaction")
+
+	deliverCrewCard(t, ctx, eng, th.ID)
+
+	msgs := settledThreadMessages(t, ctx, st, eng, th.ID)
+	for _, m := range msgs {
+		for _, frag := range []string{"supersec", "retvalue123", secret} {
+			if strings.Contains(m.Text, frag) {
+				t.Fatalf("message leaks secret fragment %q:%s", frag, dumpMessages(msgs))
+			}
+		}
+	}
+	if len(msgs) != 3 || msgs[1].Text != "Key is " || !strings.HasSuffix(msgs[2].Text, "done.") || !strings.Contains(msgs[2].Text, "TOKEN") {
+		t.Fatalf("want the redacted secret whole in the post-card message:%s", dumpMessages(msgs))
+	}
+}
+
+// An empty delta after a card must not split: it would leave an empty
+// completed message. The next real output still splits.
+func TestNotificationSplitSkipsEmptyDeltas(t *testing.T) {
+	ctx, st, eng, th := startInterleaveThread(t, provider.MockTurnScript{
+		TextChunks:       []string{"Before."},
+		WaitUntilStopped: true,
+	})
+	waitUntil(t, 3*time.Second, func() bool {
+		_, text := activeSessionState(eng, th.ID)
+		return text == "Before."
+	}, "pre-card text did not stream")
+
+	eng.sessionsMu.Lock()
+	as := eng.sessions[th.ID]
+	eng.sessionsMu.Unlock()
+	activeMsg := func() string {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		return as.activeMessageID
+	}
+	before := activeMsg()
+
+	deliverCrewCard(t, ctx, eng, th.ID)
+	eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventTextDelta, TextDelta: &provider.TextDeltaEvent{Done: true}})
+	eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventReasoningDelta, ReasoningDelta: &provider.ReasoningDeltaEvent{Done: true}})
+	if got := activeMsg(); got != before {
+		t.Fatalf("empty delta split the message: active %q, want %q", got, before)
+	}
+	list, err := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 50})
+	if err != nil {
+		t.Fatalf("ListMessages: %v", err)
+	}
+	if len(list.Messages) != 2 {
+		t.Fatalf("got %d messages after empty deltas, want 2:%s", len(list.Messages), dumpMessages(list.Messages))
+	}
+
+	eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventTextDelta, TextDelta: &provider.TextDeltaEvent{Delta: "After."}})
+	if got := activeMsg(); got == before {
+		t.Fatal("real output after the card did not split the message")
 	}
 }

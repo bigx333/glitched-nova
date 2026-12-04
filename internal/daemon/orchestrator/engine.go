@@ -2882,7 +2882,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.TextDelta == nil {
 			return
 		}
-		e.splitAfterInterleavedItem(ctx, as, redactVals)
+		if ev.TextDelta.Delta != "" {
+			e.splitAfterInterleavedItem(ctx, as, redactVals)
+		}
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
@@ -2932,7 +2934,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.ReasoningDelta == nil {
 			return
 		}
-		e.splitAfterInterleavedItem(ctx, as, redactVals)
+		if ev.ReasoningDelta.Delta != "" {
+			e.splitAfterInterleavedItem(ctx, as, redactVals)
+		}
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
