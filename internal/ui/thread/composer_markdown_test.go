@@ -3,6 +3,7 @@ package thread
 import (
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
@@ -191,4 +192,47 @@ func TestComposerAttachesMarkdownRanges(t *testing.T) {
 	if weights != "..BB........" {
 		t.Fatalf("bold weights = %s", weights)
 	}
+}
+
+// Pathological single lines must stay linear-ish: the scan runs on the UI
+// thread at each draft change.
+func TestComposerMarkdownRangesPathologicalLines(t *testing.T) {
+	const size = 50_000
+	fill := func(unit string) string { return strings.Repeat(unit, size/len(unit)) }
+	half := func(a, b string) string {
+		return strings.Repeat(a, size/2/len(a)) + strings.Repeat(b, size/2/len(b))
+	}
+	shapes := map[string]string{
+		"open brackets":                        fill("["),
+		"open bracket text":                    fill("[a"),
+		"unclosed link parens":                 fill("[a]("),
+		"underscore openers then star closers": half(" _a", " a*"),
+		"star openers then underscore closers": half(" *a", " a_"),
+		"nested brackets":                      strings.Repeat("[", size/2) + strings.Repeat("]", size/2),
+		"nested links":                         strings.Repeat("[", size/4) + strings.Repeat("](u)", size/8),
+		"url with trailing parens":             "https://x.io/" + fill(")"),
+		"growing backtick runs":                backtickRuns(size),
+		"rule of three closers":                half(" **a", " a*"),
+	}
+	for name, line := range shapes {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now()
+			composerMarkdownRanges(line, testMDPal)
+			if d := time.Since(start); d > 200*time.Millisecond {
+				t.Fatalf("%d-byte line took %v", len(line), d)
+			} else {
+				t.Logf("%d-byte line: %v", len(line), d)
+			}
+		})
+	}
+}
+
+// backtickRuns returns runs of 1, 2, 3... backticks, none closing another.
+func backtickRuns(size int) string {
+	var b strings.Builder
+	for n := 1; b.Len() < size; n++ {
+		b.WriteString(strings.Repeat("`", n))
+		b.WriteString("a")
+	}
+	return b.String()
 }

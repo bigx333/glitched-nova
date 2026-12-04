@@ -50,7 +50,16 @@ type mdScanner struct {
 	rs     []rune
 	pal    composerMarkdownPalette
 	layers [mdLayers][]ui.TextRange
+	// match holds, for each [, ( and backtick run of the line being
+	// scanned, where its matching ], ) or backtick run starts, or -1, so an
+	// unclosed opener costs O(1).
+	match []int
+	// linkDepth counts the link texts being scanned; past
+	// mdMaxLinkDepth a link's text is colored but not scanned.
+	linkDepth int
 }
+
+const mdMaxLinkDepth = 8
 
 func (s *mdScanner) add(layer, start, end int, color ui.Color, weight int) {
 	if end <= start {
@@ -70,6 +79,7 @@ func composerMarkdownRanges(text string, pal composerMarkdownPalette) []ui.TextR
 		return nil
 	}
 	s := &mdScanner{rs: []rune(text), pal: pal}
+	s.match = make([]int, len(s.rs))
 	var fenceCh rune
 	var fenceLen int
 	for start := 0; start < len(s.rs); {
@@ -88,6 +98,7 @@ func composerMarkdownRanges(text string, pal composerMarkdownPalette) []ui.TextR
 			s.marker(start, end)
 			fenceCh, fenceLen = ch, n
 		} else {
+			s.matchBrackets(start, end)
 			s.line(start, end)
 		}
 		start = end + 1
@@ -252,6 +263,7 @@ func isMDPunct(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) }
 // inline styles code spans, links, URLs and emphasis in rs[start:end].
 func (s *mdScanner) inline(start, end int) {
 	var stack []delim
+	var bottoms openersBottom
 	at := func(i int) rune {
 		if i < start || i >= end {
 			return ' '
@@ -270,7 +282,7 @@ func (s *mdScanner) inline(start, end int) {
 				j++
 			}
 			n := j - i
-			if c := s.closingTicks(j, end, n); c >= 0 {
+			if c := s.match[i]; c >= 0 && c+n <= end {
 				s.marker(i, j)
 				s.add(mdLayerTop, j, c, s.pal.Code, 0)
 				s.marker(c, c+n)
@@ -311,7 +323,7 @@ func (s *mdScanner) inline(start, end int) {
 				d.open = left && (!right || isMDPunct(before))
 				d.close = right && (!left || isMDPunct(after))
 			}
-			stack = s.emphasis(stack, d)
+			stack = s.emphasis(stack, &bottoms, d)
 			i = j
 			continue
 		}
@@ -319,14 +331,43 @@ func (s *mdScanner) inline(start, end int) {
 	}
 }
 
+// openersBottom records, per kind of closer, the stack depth below which a
+// search for its opener already failed, as CommonMark's openers_bottom does,
+// so runs of unmatchable closers don't rescan the stack each time.
+type openersBottom [2][2][3]int
+
+func (b *openersBottom) at(d delim) *int {
+	ch, open := 0, 0
+	if d.ch == '_' {
+		ch = 1
+	}
+	if d.open {
+		open = 1
+	}
+	return &b[ch][open][d.orig%3]
+}
+
+// truncate keeps the bottoms within a stack cut to n entries, so openers
+// pushed after the cut are searched again.
+func (b *openersBottom) truncate(n int) {
+	for i := range b {
+		for j := range b[i] {
+			for k := range b[i][j] {
+				b[i][j][k] = min(b[i][j][k], n)
+			}
+		}
+	}
+}
+
 // emphasis matches closer d against the openers on the stack, CommonMark's
 // way, styling each match, and returns the stack with d pushed if it can
 // still open.
-func (s *mdScanner) emphasis(stack []delim, d delim) []delim {
+func (s *mdScanner) emphasis(stack []delim, bottoms *openersBottom, d delim) []delim {
 	if d.close {
+		bottom := bottoms.at(d)
 		for d.n > 0 {
 			k := len(stack) - 1
-			for ; k >= 0; k-- {
+			for ; k >= *bottom; k-- {
 				o := stack[k]
 				if o.ch != d.ch || !o.open {
 					continue
@@ -338,7 +379,8 @@ func (s *mdScanner) emphasis(stack []delim, d delim) []delim {
 				}
 				break
 			}
-			if k < 0 {
+			if k < *bottom {
+				*bottom = len(stack)
 				break
 			}
 			o := &stack[k]
@@ -361,6 +403,7 @@ func (s *mdScanner) emphasis(stack []delim, d delim) []delim {
 			if o.n == 0 {
 				stack = stack[:k]
 			}
+			bottoms.truncate(len(stack))
 		}
 	}
 	if d.n > 0 && d.open {
@@ -369,23 +412,53 @@ func (s *mdScanner) emphasis(stack []delim, d delim) []delim {
 	return stack
 }
 
-// closingTicks finds a run of exactly n backticks in rs[from:end].
-func (s *mdScanner) closingTicks(from, end, n int) int {
-	for i := from; i < end; {
-		if s.rs[i] != '`' {
-			i++
+// matchBrackets fills s.match for the [ and ( of rs[start:end], skipping
+// backslash-escaped characters, and for each backtick run with the next run
+// of the same length, which closes it as a code span.
+func (s *mdScanner) matchBrackets(start, end int) {
+	next := map[int]int{} // run length -> start of the nearest run to the right
+	for j := end - 1; j >= start; {
+		if s.rs[j] != '`' {
+			j--
 			continue
 		}
-		j := i
-		for j < end && s.rs[j] == '`' {
-			j++
+		i := j
+		for i > start && s.rs[i-1] == '`' {
+			i--
 		}
-		if j-i == n {
-			return i
+		n := j - i + 1
+		if c, ok := next[n]; ok {
+			s.match[i] = c
+		} else {
+			s.match[i] = -1
 		}
-		i = j
+		next[n] = i
+		j = i - 1
 	}
-	return -1
+
+	var brackets, parens []int
+	for j := start; j < end; j++ {
+		switch s.rs[j] {
+		case '\\':
+			j++
+		case '[':
+			s.match[j] = -1
+			brackets = append(brackets, j)
+		case ']':
+			if n := len(brackets); n > 0 {
+				s.match[brackets[n-1]] = j
+				brackets = brackets[:n-1]
+			}
+		case '(':
+			s.match[j] = -1
+			parens = append(parens, j)
+		case ')':
+			if n := len(parens); n > 0 {
+				s.match[parens[n-1]] = j
+				parens = parens[:n-1]
+			}
+		}
+	}
 }
 
 // link styles [text](url) or ![alt](src) at i and returns where it ends.
@@ -394,43 +467,21 @@ func (s *mdScanner) link(i, end int) (int, bool) {
 	if s.rs[i] == '!' {
 		open++
 	}
-	depth, closeBracket := 0, -1
-	for j := open; j < end && closeBracket < 0; j++ {
-		switch s.rs[j] {
-		case '\\':
-			j++
-		case '[':
-			depth++
-		case ']':
-			depth--
-			if depth == 0 {
-				closeBracket = j
-			}
-		}
-	}
+	closeBracket := s.match[open]
 	if closeBracket < 0 || closeBracket+1 >= end || s.rs[closeBracket+1] != '(' {
 		return 0, false
 	}
-	depth, closeParen := 0, -1
-	for j := closeBracket + 1; j < end && closeParen < 0; j++ {
-		switch s.rs[j] {
-		case '\\':
-			j++
-		case '(':
-			depth++
-		case ')':
-			depth--
-			if depth == 0 {
-				closeParen = j
-			}
-		}
-	}
-	if closeParen < 0 {
+	closeParen := s.match[closeBracket+1]
+	if closeParen < 0 || closeParen >= end {
 		return 0, false
 	}
 	s.marker(i, open+1)
 	s.add(mdLayerLink, open+1, closeBracket, s.pal.Link, 0)
-	s.inline(open+1, closeBracket)
+	if s.linkDepth < mdMaxLinkDepth {
+		s.linkDepth++
+		s.inline(open+1, closeBracket)
+		s.linkDepth--
+	}
 	s.marker(closeBracket, closeBracket+2)
 	s.add(mdLayerTop, closeBracket+2, closeParen, s.pal.LinkURL, 0)
 	s.marker(closeParen, closeParen+1)
@@ -453,13 +504,15 @@ func (s *mdScanner) urlEnd(i, end int) int {
 	for j < end && !unicode.IsSpace(s.rs[j]) && s.rs[j] != '<' && s.rs[j] != '>' && s.rs[j] != '`' {
 		j++
 	}
+	opens, closes := s.count(host, j, '('), s.count(host, j, ')')
 	for j > host {
 		r := s.rs[j-1]
 		if strings.ContainsRune(".,:;!?'\"*_", r) {
 			j--
 			continue
 		}
-		if r == ')' && s.count(host, j, '(') < s.count(host, j, ')') {
+		if r == ')' && opens < closes {
+			closes--
 			j--
 			continue
 		}
