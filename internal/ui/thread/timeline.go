@@ -62,6 +62,8 @@ type chatViewState struct {
 	EditDraft         string
 	CopiedMsgID       string
 	MarkdownOpts      *markdown.Options
+	UserMarkdownOpts  *markdown.Options
+	UserMarkdown      state.UserMarkdownCache
 	MarkdownDark      bool
 	NotifPreviews     state.PlainPreviewCache
 	HistoryLoaded     bool
@@ -169,6 +171,10 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 	if ts.MarkdownOpts == nil || ts.MarkdownDark != p.Dark {
 		ts.MarkdownDark = p.Dark
 		ts.MarkdownOpts = buildMarkdownOptions(c, st, threadID, p, services)
+		// User bubbles are filled with tk.Secondary, the color inline code uses,
+		// so their inline code takes the card color to stay visible.
+		ts.UserMarkdownOpts = buildMarkdownOptions(c, st, threadID, p, services)
+		ts.UserMarkdownOpts.Theme.CodeBackground = novaStyle(p).Card
 	}
 
 	// Lazily load persisted thread history (messages, turn items, pending requests,
@@ -1386,11 +1392,9 @@ func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 				Radius(novaRadiusCard).
 				Background(tk.Secondary).
 				Children(func() {
-					ui.Text(c, msg.Text).
-						FontSize(13.5).
-						FontWeight(450).
-						LineHeight(1.5).
-						TextColor(p.Text)
+					if strings.TrimSpace(msg.Text) != "" {
+						markdown.View(c.Key("umsg-md-"+msg.ID), ts.UserMarkdown.Text(msg.ID, msg.Text), ts.UserMarkdownOpts)
+					}
 
 					// Image thumbnails, then chips for the other attachments
 					var chips []protocol.Attachment
@@ -1493,6 +1497,33 @@ func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 						})
 						nextBtn.Children(func() {
 							theme.Icon(c, "chevron.right", 10, tk.Muted2)
+						})
+					}
+
+					if strings.TrimSpace(msg.Text) != "" {
+						copied := ts.CopiedMsgID == msg.ID
+						copyBtn := ui.ButtonBase(c.Key("umsg-copy-"+msg.ID)).
+							Height(20).
+							Padding(0, 6).
+							Radius(4).
+							AlignItems(ui.Center).
+							Label("Copy your message")
+						copyFg := tk.Muted2
+						copyLbl := "Copy"
+						if copied {
+							copyFg = tk.Success
+							copyLbl = "Copied"
+						} else if copyBtn.Hovered() {
+							copyBtn.Background(tk.Secondary)
+							copyFg = p.Text
+						}
+						copyBtn.OnClick(func() {
+							c.Services().WriteClipboard(msg.Text)
+							ts.CopiedMsgID = msg.ID
+							st.PushToast(state.ToastSuccess, "Copied", "Message copied to clipboard.")
+						})
+						copyBtn.Children(func() {
+							ui.Text(c, copyLbl).FontSize(11).TextColor(copyFg).SingleLine()
 						})
 					}
 

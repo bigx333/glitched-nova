@@ -5417,6 +5417,127 @@ func TestAssistantCopyButtonHiddenWhileEmptyStreaming(t *testing.T) {
 	}
 }
 
+func TestUserMessageRendersMarkdownAndCopiesRawText(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	tid := "thr-user-md"
+	now := time.Now()
+	raw := "> quoted line\n\n- item one\n- item two\n\nRun `go vet` or see [the docs](https://example.com/docs).\n\n```\nfmt.Println(42)\n```"
+
+	st.UpsertThread(protocol.Thread{ID: tid, Title: "Markdown user", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now})
+	st.OpenOrFocusThread(tid)
+	st.ActiveMessages[tid] = []protocol.Message{
+		{ID: "u1", ThreadID: tid, Role: protocol.RoleUser, Text: raw, CreatedAt: now, UpdatedAt: now,
+			Attachments: []protocol.Attachment{{ID: "att-1", Filename: "notes.txt"}}},
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}, 980, 900)
+
+	joined := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{"quoted line", "item one", "item two", "go vet", "the docs", "fmt.Println(42)", "notes.txt"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in rendered user message; texts=%q", want, tt.Texts())
+		}
+	}
+	for _, txt := range tt.Texts() {
+		if strings.HasPrefix(txt, ">") || strings.HasPrefix(txt, "- item") || strings.Contains(txt, "`") || strings.Contains(txt, "](") {
+			t.Fatalf("user message shows raw Markdown marker in %q; texts=%q", txt, tt.Texts())
+		}
+	}
+
+	if err := tt.Click("the docs"); err != nil {
+		t.Fatalf("click link: %v", err)
+	}
+	if got := tt.OpenedURLs(); len(got) != 1 || got[0] != "https://example.com/docs" {
+		t.Fatalf("expected link to open https://example.com/docs, got %q", got)
+	}
+
+	if err := tt.Click("Copy your message"); err != nil {
+		t.Fatalf("click Copy: %v", err)
+	}
+	if got := tt.Clipboard(); got != raw {
+		t.Fatalf("expected Copy to write raw Markdown %q, got %q", raw, got)
+	}
+
+	if err := tt.Click("Edit"); err != nil {
+		t.Fatalf("click Edit: %v", err)
+	}
+	if err := tt.Click("Save & Branch"); err != nil {
+		t.Fatalf("click Save & Branch: %v", err)
+	}
+	msg := st.ActiveMessages[tid][0]
+	if msg.VersionCount != 2 || msg.Text != raw {
+		t.Fatalf("expected unchanged Edit draft to save the raw Markdown as version 2, got count=%d text=%q", msg.VersionCount, msg.Text)
+	}
+}
+
+func TestUserMessageKeepsLineBreaksAndIndentation(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	tid := "thr-user-breaks"
+	now := time.Now()
+	raw := "first line\nsecond line\n\nerror: boom\n    at foo (bar.js:1)\n\n```\nkeep\n    fenced\n```"
+
+	st.UpsertThread(protocol.Thread{ID: tid, Title: "Line breaks", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now})
+	st.OpenOrFocusThread(tid)
+	st.ActiveMessages[tid] = []protocol.Message{
+		{ID: "u1", ThreadID: tid, Role: protocol.RoleUser, Text: raw, CreatedAt: now, UpdatedAt: now},
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}, 980, 900)
+
+	if !tt.HasText("first line\nsecond line") {
+		t.Fatalf("expected a single newline to render as a line break; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("error: boom\n\u00a0\u00a0\u00a0\u00a0at foo (bar.js:1)") {
+		t.Fatalf("expected trace line on its own line with its 4-space indentation; texts=%q", tt.Texts())
+	}
+	joined := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(joined, "keep\n    fenced") {
+		t.Fatalf("expected fenced code untouched; texts=%q", tt.Texts())
+	}
+	if strings.Contains(joined, "\u00a0fenced") {
+		t.Fatalf("fenced code must not get non-breaking spaces; texts=%q", tt.Texts())
+	}
+
+	if err := tt.Click("Copy your message"); err != nil {
+		t.Fatalf("click Copy: %v", err)
+	}
+	if got := tt.Clipboard(); got != raw {
+		t.Fatalf("expected Copy to write raw text %q, got %q", raw, got)
+	}
+}
+
+func TestUserMessageCopyButtonHiddenWhenTextEmpty(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	tid := "thr-user-empty-copy"
+	now := time.Now()
+	st.UpsertThread(protocol.Thread{ID: tid, Title: "Attachment only", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now})
+	st.OpenOrFocusThread(tid)
+	st.ActiveMessages[tid] = []protocol.Message{
+		{
+			ID: "u-empty", ThreadID: tid, Role: protocol.RoleUser, Text: "   ",
+			Attachments: []protocol.Attachment{{ID: "att-1", Filename: "image.png"}},
+			CreatedAt:   now, UpdatedAt: now,
+		},
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}, 980, 900)
+	if _, ok := tt.Find("Copy your message"); ok {
+		t.Fatalf("expected Copy button hidden on empty user message; texts=%q", tt.Texts())
+	}
+}
+
 // Regression for #85: opening or switching back to a thread must show the
 // last assistant message in full at once, not replay it as if streaming.
 func TestChatViewSwitchBackShowsLastMessageWithoutReveal(t *testing.T) {

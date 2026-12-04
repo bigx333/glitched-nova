@@ -139,6 +139,7 @@ type Shell struct {
 	TakeoverMinimized map[string]bool
 	ExpandedItems    map[string]bool
 	NotifPreviews    state.PlainPreviewCache
+	UserMarkdown     state.UserMarkdownCache
 	EnvDrafts        map[string]*string
 	EnvRevealed      map[string]bool
 	EnvScopes        map[string]protocol.EnvVarScope
