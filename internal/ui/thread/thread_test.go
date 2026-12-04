@@ -5460,3 +5460,43 @@ func TestUserMessageRendersMarkdownAndCopiesRawText(t *testing.T) {
 		t.Fatalf("expected unchanged Edit draft to save the raw Markdown as version 2, got count=%d text=%q", msg.VersionCount, msg.Text)
 	}
 }
+
+func TestUserMessageKeepsLineBreaksAndIndentation(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	tid := "thr-user-breaks"
+	now := time.Now()
+	raw := "first line\nsecond line\n\nerror: boom\n    at foo (bar.js:1)\n\n```\nkeep\n    fenced\n```"
+
+	st.UpsertThread(protocol.Thread{ID: tid, Title: "Line breaks", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now})
+	st.OpenOrFocusThread(tid)
+	st.ActiveMessages[tid] = []protocol.Message{
+		{ID: "u1", ThreadID: tid, Role: protocol.RoleUser, Text: raw, CreatedAt: now, UpdatedAt: now},
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}, 980, 900)
+
+	if !tt.HasText("first line\nsecond line") {
+		t.Fatalf("expected a single newline to render as a line break; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("error: boom\n\u00a0\u00a0\u00a0\u00a0at foo (bar.js:1)") {
+		t.Fatalf("expected trace line on its own line with its 4-space indentation; texts=%q", tt.Texts())
+	}
+	joined := strings.Join(tt.Texts(), "\n")
+	if !strings.Contains(joined, "keep\n    fenced") {
+		t.Fatalf("expected fenced code untouched; texts=%q", tt.Texts())
+	}
+	if strings.Contains(joined, "\u00a0fenced") {
+		t.Fatalf("fenced code must not get non-breaking spaces; texts=%q", tt.Texts())
+	}
+
+	if err := tt.Click("Copy your message"); err != nil {
+		t.Fatalf("click Copy: %v", err)
+	}
+	if got := tt.Clipboard(); got != raw {
+		t.Fatalf("expected Copy to write raw text %q, got %q", raw, got)
+	}
+}

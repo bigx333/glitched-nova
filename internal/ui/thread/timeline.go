@@ -63,6 +63,7 @@ type chatViewState struct {
 	CopiedMsgID       string
 	MarkdownOpts      *markdown.Options
 	UserMarkdownOpts  *markdown.Options
+	UserMarkdown      state.UserMarkdownCache
 	MarkdownDark      bool
 	NotifPreviews     state.PlainPreviewCache
 	HistoryLoaded     bool
@@ -1388,7 +1389,7 @@ func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 				Background(tk.Secondary).
 				Children(func() {
 					if strings.TrimSpace(msg.Text) != "" {
-						markdown.View(c.Key("umsg-md-"+msg.ID), msg.Text, ts.UserMarkdownOpts)
+						markdown.View(c.Key("umsg-md-"+msg.ID), ts.UserMarkdown.Text(msg.ID, msg.Text), ts.UserMarkdownOpts)
 					}
 
 					// Image thumbnails, then chips for the other attachments

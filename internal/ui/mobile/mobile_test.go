@@ -3278,4 +3278,10 @@ func TestMobileUserMessageRendersMarkdown(t *testing.T) {
 	if st.ActiveMessages[th.ID][0].Text != raw {
 		t.Fatalf("rendering must not alter the stored raw text")
 	}
+
+	st.ActiveMessages[th.ID][0].Text = "first line\nsecond line"
+	tt.Frame()
+	if !tt.HasText("first line\nsecond line") {
+		t.Fatalf("expected a single newline to render as a line break in the mobile bubble; texts=%q", tt.Texts())
+	}
 }
