@@ -40,4 +40,9 @@ func TestRoundedRectPathInsetsAndClampsRadius(t *testing.T) {
 	if b.X != 12 || b.Y != 22 || b.W != 96 || b.H != 36 {
 		t.Fatalf("bounds = %+v, want inset by 2 on every side", b)
 	}
+	for _, r := range []ui.Rect{{}, {X: 5, Y: 5, W: 2, H: 20}, {X: 5, Y: 5, W: 20, H: 4}} {
+		if db := roundedRectPath(r, 10, 2).Bounds(); db != (ui.Rect{}) {
+			t.Fatalf("degenerate rect %+v bounds = %+v, want zero rect", r, db)
+		}
+	}
 }

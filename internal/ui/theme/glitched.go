@@ -149,6 +149,9 @@ func WorkingGlow(c *ui.Context, card ui.Element, working bool, radius float32, a
 			// without rebuilding the view, where Context.AnimationFrame would
 			// rebuild the whole window every display frame (#87).
 			Draw(func(p *ui.Painter, r ui.Rect) {
+				if r.W <= width || r.H <= width {
+					return
+				}
 				angle := float32(0)
 				if !p.Preferences().ReduceMotion {
 					angle = glowAngle(p.Now())
@@ -169,7 +172,10 @@ func glowAngle(now time.Time) float32 {
 // so a stroke in+in wide covers the band a border that wide would.
 func roundedRectPath(r ui.Rect, radius, in float32) *ui.Path {
 	x0, y0, x1, y1 := r.X+in, r.Y+in, r.X+r.W-in, r.Y+r.H-in
-	rad := min(max(radius-in, 0), (x1-x0)/2, (y1-y0)/2)
+	if x1 <= x0 || y1 <= y0 {
+		return new(ui.Path)
+	}
+	rad := max(min(max(radius-in, 0), (x1-x0)/2, (y1-y0)/2), 0)
 	const kappa = 0.5523 // cubic Bézier control distance for a quarter circle
 	d := rad * (1 - kappa)
 	path := new(ui.Path)
