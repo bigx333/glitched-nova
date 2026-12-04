@@ -4041,6 +4041,59 @@ func TestNotificationTurnItemCardAndOpenCrewThread(t *testing.T) {
 	}
 }
 
+func TestNotificationCardRendersMarkdownSummary(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	tid := "cap-notif-md"
+	now := time.Now()
+
+	st.UpsertThread(protocol.Thread{ID: tid, Kind: protocol.ThreadKindCaptain, Title: "Main Captain", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now})
+	st.OpenOrFocusThread(tid)
+	st.ActiveMessages[tid] = []protocol.Message{
+		{ID: "m1", ThreadID: tid, Role: protocol.RoleUser, Text: "Coordinate", CreatedAt: now, UpdatedAt: now},
+	}
+	st.ActiveTurnItems[tid] = []protocol.TurnItem{{
+		ID:           "ntf-md-1",
+		ThreadID:     tid,
+		Kind:         protocol.TurnItemKindNotification,
+		Phase:        protocol.TurnPhaseDone,
+		ToolName:     "agent_notification",
+		Title:        "Crew completed: Stash Worker",
+		InputSummary: `{"fromThreadId":"thr-crew-stash","status":"completed","summary":"Replaced ` + "`git stash`" + ` with **WIP commits**:\n\n- first change\n- second change","branch":"fix/stash"}`,
+		CreatedAt:    now,
+	}}
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}, 980, 900)
+
+	noMarkers := func(phase string) {
+		t.Helper()
+		for _, txt := range tt.Texts() {
+			if strings.ContainsAny(txt, "`*") {
+				t.Fatalf("%s notification card shows raw Markdown marker in %q; texts=%q", phase, txt, tt.Texts())
+			}
+		}
+	}
+
+	if !tt.HasText("Replaced git stash with WIP commits: first change second change") {
+		t.Fatalf("expected plain-text collapsed preview; texts=%q", tt.Texts())
+	}
+	noMarkers("collapsed")
+
+	if err := tt.Click("Crew completed: Stash Worker"); err != nil {
+		t.Fatalf("expand notification card: %v", err)
+	}
+	joined := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{"git stash", "WIP commits", "first change", "second change", "Branch: fix/stash", "Open crew thread"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in expanded notification card; texts=%q", want, tt.Texts())
+		}
+	}
+	noMarkers("expanded")
+}
+
 func TestHTMLVisualCardOpensPreviewPane(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.Sound.SetMuted(true)

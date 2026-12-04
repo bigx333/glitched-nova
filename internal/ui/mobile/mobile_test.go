@@ -2252,6 +2252,56 @@ func TestMobileNeedsYouNotificationVisualAndCaptainAskTitle(t *testing.T) {
 	}
 }
 
+func TestMobileNotificationCardRendersMarkdownSummary(t *testing.T) {
+	be := &mockMobileBackend{}
+	hubs := &mockMobileHubs{}
+	st := seededAppState(be, hubs)
+	now := time.Now()
+
+	capThread := protocol.Thread{ID: "cap-mob-md", Kind: protocol.ThreadKindCaptain, Title: "Docs Captain", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now}
+	st.Captains = append(st.Captains, capThread)
+	st.Threads = append(st.Threads, capThread)
+	st.ActiveTurnItems[capThread.ID] = []protocol.TurnItem{{
+		ID:           "ntf-mob-md",
+		ThreadID:     capThread.ID,
+		Kind:         protocol.TurnItemKindNotification,
+		Phase:        protocol.TurnPhaseDone,
+		Title:        "Crew completed: Docs Worker",
+		InputSummary: `{"fromThreadId":"thr-mob-docs","status":"completed","summary":"Moved ` + "`docs/`" + ` to **site**:\n\n- first page\n- second page"}`,
+		CreatedAt:    now,
+	}}
+
+	sh := NewShell()
+	sh.ActiveTab = TabAgents
+	sh.MessagesLoaded[capThread.ID] = true
+	tt := newPhoneTester(st, sh)
+	sh.openThread(st, capThread.ID)
+	tt.Frame()
+
+	noMarkers := func(phase string) {
+		t.Helper()
+		for _, txt := range tt.Texts() {
+			if strings.ContainsAny(txt, "`*") {
+				t.Fatalf("%s mobile notification card shows raw Markdown marker in %q; texts=%q", phase, txt, tt.Texts())
+			}
+		}
+	}
+
+	if !tt.HasText("Moved docs/ to site: first page second page") {
+		t.Fatalf("expected plain-text collapsed mobile preview; texts=%q", tt.Texts())
+	}
+	noMarkers("collapsed")
+
+	tapByLabel(t, tt, "Crew completed: Docs Worker")
+	joined := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{"docs/", "site", "first page", "second page", "Open crew thread"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in expanded mobile notification card; texts=%q", want, tt.Texts())
+		}
+	}
+	noMarkers("expanded")
+}
+
 func TestMobileProjectSheetGitHubSearchDuplicateAndCloneWithBaseDir(t *testing.T) {
 	be := &mockMobileBackend{
 		searchGHFunc: func(p protocol.ProjectSearchGitHubParams) (protocol.ProjectSearchGitHubResult, error) {

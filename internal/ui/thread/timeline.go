@@ -63,6 +63,7 @@ type chatViewState struct {
 	CopiedMsgID       string
 	MarkdownOpts      *markdown.Options
 	MarkdownDark      bool
+	NotifPreviews     state.PlainPreviewCache
 	HistoryLoaded     bool
 	HistoryLoading    bool
 	HistoryHasMore    bool
@@ -2410,20 +2411,26 @@ func renderNotificationCard(
 
 			if !expanded {
 				if data.Preview != "" {
-					ui.Text(c, data.Preview).
+					var previews *state.PlainPreviewCache
+					if ts != nil {
+						previews = &ts.NotifPreviews
+					}
+					ui.Text(c, previews.Text(expandKey, data.Preview)).
 						FontSize(12).
 						TextColor(tk.Muted1).
 						SingleLine()
 				}
 			} else {
+				var mdOpts *markdown.Options
+				if ts != nil {
+					mdOpts = ts.MarkdownOpts
+				}
 				ui.Column(c.Key(key+"-body")).
 					FillWidth().
 					Padding(4, 2, 2, 30).
 					Gap(8).
 					Children(func() {
-						ui.Text(c, data.FullBody).
-							FontSize(12.5).
-							TextColor(p.Text)
+						markdown.View(c.Key(key+"-md"), data.FullBody, mdOpts).FillWidth()
 
 						if data.Branch != "" || data.FromThreadID != "" {
 							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Wrap().Gap(8).Children(func() {
