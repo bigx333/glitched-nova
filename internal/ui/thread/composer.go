@@ -3129,3 +3129,18 @@ func formatCompactTokens(n int64) string {
 		return fmt.Sprintf("%d", n)
 	}
 }
+
+// applyChatQuotes drains the "Add to chat" quotes queued for threadID ("" for
+// Home) into the composer draft and asks for the caret at the end. It reports
+// whether anything was added.
+func applyChatQuotes(st *state.AppState, cs *composerState, threadID string) bool {
+	quotes := st.TakeChatQuotes(threadID)
+	if len(quotes) == 0 {
+		return false
+	}
+	for _, q := range quotes {
+		cs.Draft = state.AppendQuoteToDraft(cs.Draft, q)
+	}
+	cs.PendingCaretEnd = true
+	return true
+}

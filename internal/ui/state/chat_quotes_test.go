@@ -1,0 +1,76 @@
+package state
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestQuoteMarkdown(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		{"empty", "", ""},
+		{"blank", " \n\t\r\n ", ""},
+		{"single", "hello", "> hello"},
+		{"trimmed", "\n  hello  \n\n", "> hello"},
+		{"multi", "a\nb", "> a\n> b"},
+		{"empty line", "a\n\nb", "> a\n>\n> b"},
+		{"whitespace line", "a\n   \nb", "> a\n>\n> b"},
+		{"crlf", "a\r\nb\rc", "> a\n> b\n> c"},
+		{"keeps indent", "a\n  b", "> a\n>   b"},
+	}
+	for _, tc := range cases {
+		if got := QuoteMarkdown(tc.in); got != tc.want {
+			t.Errorf("%s: QuoteMarkdown(%q) = %q, want %q", tc.name, tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestAppendQuoteToDraft(t *testing.T) {
+	cases := []struct{ name, draft, text, want string }{
+		{"empty draft", "", "hi\nthere", "> hi\n> there\n"},
+		{"existing draft", "look:", "hi", "look:\n> hi\n"},
+		{"empty text", "keep", "  \n", "keep"},
+		{"stacked", "> a\n", "b", "> a\n\n> b\n"},
+	}
+	for _, tc := range cases {
+		if got := AppendQuoteToDraft(tc.draft, tc.text); got != tc.want {
+			t.Errorf("%s: AppendQuoteToDraft(%q, %q) = %q, want %q", tc.name, tc.draft, tc.text, got, tc.want)
+		}
+	}
+}
+
+func TestAddToChatQueuesPerThread(t *testing.T) {
+	st := NewAppState(nil)
+	st.Navigate(Route{Kind: RouteThread, ID: "t1"})
+
+	st.AddToChat("t1", "one")
+	st.AddToChat("t2", "other")
+	st.AddToChat("t1", "two")
+	st.AddToChat("t1", "   ")
+
+	if got := st.TakeChatQuotes("t1"); !slices.Equal(got, []string{"one", "two"}) {
+		t.Fatalf("TakeChatQuotes(t1) = %q", got)
+	}
+	if got := st.TakeChatQuotes("t1"); len(got) != 0 {
+		t.Fatalf("second TakeChatQuotes(t1) = %q, want empty", got)
+	}
+	if got := st.TakeChatQuotes("t2"); !slices.Equal(got, []string{"other"}) {
+		t.Fatalf("TakeChatQuotes(t2) = %q", got)
+	}
+	if r := st.ActiveRoute(); r.Kind != RouteThread || r.ID != "t1" {
+		t.Fatalf("route changed to %+v for a thread quote", r)
+	}
+}
+
+func TestAddToChatWithoutThreadTargetsHome(t *testing.T) {
+	st := NewAppState(nil)
+	st.Navigate(Route{Kind: RouteThread, ID: "t1"})
+
+	st.AddToChat("", "quoted")
+
+	if r := st.ActiveRoute(); r.Kind != RouteNew {
+		t.Fatalf("route = %+v, want Home", r)
+	}
+	if got := st.TakeChatQuotes(""); !slices.Equal(got, []string{"quoted"}) {
+		t.Fatalf("TakeChatQuotes(home) = %q", got)
+	}
+}

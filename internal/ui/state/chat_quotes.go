@@ -1,0 +1,64 @@
+package state
+
+import "strings"
+
+// QuoteMarkdown turns text into a Markdown block quote: line endings are
+// normalised, the text is trimmed, each line gets a "> " prefix and an empty
+// line becomes ">". Empty text yields "".
+func QuoteMarkdown(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			lines[i] = ">"
+		} else {
+			lines[i] = "> " + line
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// AppendQuoteToDraft quotes text and appends it to draft, leaving a fresh
+// line after the block for the reply. Empty text leaves draft unchanged.
+func AppendQuoteToDraft(draft, text string) string {
+	block := QuoteMarkdown(text)
+	if block == "" {
+		return draft
+	}
+	if draft == "" {
+		return block + "\n"
+	}
+	return draft + "\n" + block + "\n"
+}
+
+// AddToChat queues text to be quoted into threadID's composer the next time
+// its chat view renders. An empty threadID targets the Home composer and
+// navigates there when another route is showing.
+func (s *AppState) AddToChat(threadID, text string) {
+	if s == nil || QuoteMarkdown(text) == "" {
+		return
+	}
+	if s.pendingChatQuotes == nil {
+		s.pendingChatQuotes = make(map[string][]string)
+	}
+	s.pendingChatQuotes[threadID] = append(s.pendingChatQuotes[threadID], text)
+	if threadID == "" && s.ActiveRoute().Kind != RouteNew {
+		s.Navigate(Route{Kind: RouteNew})
+	}
+}
+
+// TakeChatQuotes removes and returns the quotes queued for threadID ("" for
+// the Home composer), oldest first.
+func (s *AppState) TakeChatQuotes(threadID string) []string {
+	if s == nil {
+		return nil
+	}
+	quotes := s.pendingChatQuotes[threadID]
+	delete(s.pendingChatQuotes, threadID)
+	return quotes
+}
