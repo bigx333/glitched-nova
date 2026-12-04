@@ -320,3 +320,49 @@ func TestLinkPullsToThreadsHeadInOwnBaseNotAttributed(t *testing.T) {
 		t.Errorf("human PR already in develop linked to %q", pulls[1].LinkedThreadID)
 	}
 }
+
+// Side threads and crews without their own worktree inherit the parent's
+// WorktreePath. The worktree's HEAD belongs to the parent, not to whichever
+// sharer has the lowest ID, and a shared detached HEAD must not tie.
+func TestLinkPullsToThreadsSharedWorktreeOwnedByRoot(t *testing.T) {
+	l := newLinkRepo(t)
+	l.run("update-ref", "refs/remotes/origin/main", "main")
+	root := t.TempDir()
+
+	wt := filepath.Join(root, "wt-parent")
+	l.run("worktree", "add", "-b", "glitched-nova/parent", wt, "main")
+	l.runIn(wt, "checkout", "-b", "fix/parent-pushed")
+	branchHead := l.commitIn(wt, "p1.txt")
+
+	wtDet := filepath.Join(root, "wt-detached")
+	l.run("worktree", "add", "-b", "glitched-nova/det", wtDet, "main")
+	l.runIn(wtDet, "checkout", "--detach")
+	detHead := l.commitIn(wtDet, "d1.txt")
+
+	wtOrphan := filepath.Join(root, "wt-orphan")
+	l.run("worktree", "add", "-b", "glitched-nova/orphan", wtOrphan, "main")
+	l.runIn(wtOrphan, "checkout", "-b", "fix/orphan-live")
+	orphanHead := l.commitIn(wtOrphan, "o1.txt")
+
+	pulls := []protocol.PullRequest{
+		{ID: "named", HeadBranch: "fix/parent-pushed", BaseBranch: "main", HeadSHA: branchHead},
+		{ID: "det", HeadBranch: "fix/det-pushed", BaseBranch: "main", HeadSHA: detHead},
+		{ID: "orphan", HeadBranch: "fix/orphan-pushed", BaseBranch: "main", HeadSHA: orphanHead},
+	}
+	// Side threads sort before their parents by ID, so lowest-ID-wins would pick them.
+	l.r.LinkPullsToThreads(context.Background(), l.dir, "main", pulls, []PullLinkCandidate{
+		{ThreadID: "z_parent", Branch: "glitched-nova/parent", WorktreePath: wt},
+		{ThreadID: "a_side", ParentThreadID: "z_parent", Branch: "glitched-nova/parent", WorktreePath: wt},
+		{ThreadID: "b_grandchild", ParentThreadID: "a_side", Branch: "glitched-nova/parent", WorktreePath: wt},
+		{ThreadID: "z_det", Branch: "glitched-nova/det", WorktreePath: wtDet},
+		{ThreadID: "a_det_side", ParentThreadID: "z_det", Branch: "glitched-nova/det", WorktreePath: wtDet},
+		// Two unrelated threads on one worktree: no single owner for its HEAD.
+		{ThreadID: "u1", WorktreePath: wtOrphan},
+		{ThreadID: "u2", WorktreePath: wtOrphan},
+	})
+	for i, want := range []string{"z_parent", "z_det", ""} {
+		if pulls[i].LinkedThreadID != want {
+			t.Errorf("pull %s: got %q, want %q", pulls[i].ID, pulls[i].LinkedThreadID, want)
+		}
+	}
+}

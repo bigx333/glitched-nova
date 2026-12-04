@@ -36,6 +36,7 @@ type recordingBackend struct {
 	updateThreads  []protocol.ThreadUpdateParams
 	updateSettings []protocol.AppPreferences
 	listPulls      []protocol.PRListParams
+	pullsResult    []protocol.PullRequest
 	createProjects []protocol.ProjectCreateParams
 	skillSearches  []protocol.SkillSearchParams
 	skillInstalls  []protocol.SkillInstallParams
@@ -705,7 +706,7 @@ func (b *recordingBackend) ListPulls(_ context.Context, p protocol.PRListParams)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.listPulls = append(b.listPulls, p)
-	return protocol.PRListResult{}, nil
+	return protocol.PRListResult{Pulls: append([]protocol.PullRequest(nil), b.pullsResult...)}, nil
 }
 
 func (b *recordingBackend) ListSkills(_ context.Context, _ protocol.SkillListParams) (protocol.SkillListResult, error) {
