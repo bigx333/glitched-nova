@@ -119,12 +119,49 @@ func (ds *diffsPaneState) selectionSpans(path string, r editor.DiffLineRange) []
 	return diffSelectionSpans(ds.filePatches[path], buf, old, r.Start, r.End)
 }
 
-// fileRange is the first and last file line (0-based) a selection in path's
-// diff view covers, or the view lines when they map to none.
-func (ds *diffsPaneState) fileRange(path string, r editor.DiffLineRange) (int, int) {
-	spans := ds.selectionSpans(path, r)
+// fileLineRange is a run of file lines, 0-based and inclusive.
+type fileLineRange struct{ start, end int }
+
+// fileRanges is the file lines a selection in path's diff view covers, one
+// range per hunk it touches, or the view lines when they map to none.
+func (ds *diffsPaneState) fileRanges(path string, r editor.DiffLineRange) []fileLineRange {
+	return spanRanges(ds.selectionSpans(path, r), r)
+}
+
+func spanRanges(spans []diffLineSpan, r editor.DiffLineRange) []fileLineRange {
 	if len(spans) == 0 {
-		return normalizeDiffRange(r.Start, r.End)
+		start, end := normalizeDiffRange(r.Start, r.End)
+		return []fileLineRange{{start, end}}
 	}
-	return spans[0].start, spans[len(spans)-1].end
+	out := make([]fileLineRange, len(spans))
+	for i, s := range spans {
+		out[i] = fileLineRange{s.start, s.end}
+	}
+	return out
+}
+
+// formatLineRanges writes ranges 1-based, as "10-12, 200-201".
+func formatLineRanges(ranges []fileLineRange) string {
+	parts := make([]string, len(ranges))
+	for i, r := range ranges {
+		start, end := normalizeDiffRange(r.start, r.end)
+		parts[i] = fmt.Sprint(start + 1)
+		if end > start {
+			parts[i] += fmt.Sprintf("-%d", end+1)
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+// headerCommentRange is where the file header's Comment button starts a
+// comment: the first line of the new side, or of the old side when the new
+// side has none (a deleted file).
+func (ds *diffsPaneState) headerCommentRange(path string) editor.DiffLineRange {
+	r := editor.DiffLineRange{Side: editor.DiffNew}
+	if len(ds.selectionSpans(path, r)) == 0 {
+		if old := (editor.DiffLineRange{Side: editor.DiffOld}); len(ds.selectionSpans(path, old)) > 0 {
+			return old
+		}
+	}
+	return r
 }

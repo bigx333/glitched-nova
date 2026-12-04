@@ -2,6 +2,7 @@ package panes
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/ui/editor"
@@ -135,8 +136,7 @@ func TestDiffsPaneFileRangeUsesPatchLines(t *testing.T) {
 		}
 	}
 
-	start, end := ds.fileRange("a.go", editor.DiffLineRange{Side: editor.DiffNew, Start: 0, End: 2})
-	item := diffCommentItem{Path: "a.go", FileStart: start, FileEnd: end}
+	item := diffCommentItem{Path: "a.go", FileLines: ds.fileRanges("a.go", editor.DiffLineRange{Side: editor.DiffNew, Start: 0, End: 2})}
 	if got := item.lineRef(); got != "a.go:100-102" {
 		t.Fatalf("lineRef = %q, want a.go:100-102", got)
 	}
@@ -144,8 +144,70 @@ func TestDiffsPaneFileRangeUsesPatchLines(t *testing.T) {
 		t.Fatalf("lineBadge = %q, want L100-102", got)
 	}
 
+	// A selection across hunks lists each hunk's lines, not one range.
+	item = diffCommentItem{Path: "a.go", FileLines: ds.fileRanges("a.go", editor.DiffLineRange{Side: editor.DiffNew, Start: 2, End: 5})}
+	if got := item.lineRef(); got != "a.go:102-103, 201-202" {
+		t.Fatalf("cross-hunk lineRef = %q, want a.go:102-103, 201-202", got)
+	}
+	if got := item.lineBadge(); got != "L102-103, 201-202" {
+		t.Fatalf("cross-hunk lineBadge = %q", got)
+	}
+	// Past the view's lines, the view lines stand in.
+	item = diffCommentItem{Path: "a.go", FileLines: ds.fileRanges("a.go", editor.DiffLineRange{Side: editor.DiffNew, Start: 40, End: 41})}
+	if got := item.lineRef(); got != "a.go:41-42" {
+		t.Fatalf("fallback lineRef = %q", got)
+	}
+
 	quote := diffSelectionQuote("a.go", ds.selectionSpans("a.go", editor.DiffLineRange{Side: editor.DiffOld, Start: 4, End: 4}))
 	if quote != "a.go:L201\n```\ngone\n```" {
 		t.Fatalf("old-side quote = %q", quote)
+	}
+}
+
+func TestCompareDiffCommentsSortsByFileLine(t *testing.T) {
+	// View order (StartLine) disagrees with file order, as across hunks.
+	items := []diffCommentItem{
+		{ID: "late", Side: editor.DiffNew, StartLine: 1, FileLines: []fileLineRange{{200, 201}}},
+		{ID: "new-early", Side: editor.DiffNew, StartLine: 9, FileLines: []fileLineRange{{10, 10}}},
+		{ID: "old-early", Side: editor.DiffOld, StartLine: 8, FileLines: []fileLineRange{{10, 10}}},
+		{ID: "span", Side: editor.DiffNew, StartLine: 0, FileLines: []fileLineRange{{10, 12}, {200, 200}}},
+		{ID: "new-early-2", Side: editor.DiffNew, StartLine: 3, FileLines: []fileLineRange{{10, 10}}},
+	}
+	slices.SortStableFunc(items, compareDiffComments)
+	var got []string
+	for _, it := range items {
+		got = append(got, it.ID)
+	}
+	want := []string{"old-early", "new-early", "new-early-2", "span", "late"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("order = %q, want %q", got, want)
+	}
+}
+
+const deletedFilePatch = `diff --git a/gone.go b/gone.go
+deleted file mode 100644
+--- a/gone.go
++++ /dev/null
+@@ -1,2 +0,0 @@
+-package gone
+-var x = 1
+`
+
+func TestHeaderCommentRangeUsesOldSideForDeletedFile(t *testing.T) {
+	m := NewManager()
+	defer m.Close()
+	if err := m.SetDiffPatch("t1", "tab-diffs", quotePatch+deletedFilePatch); err != nil {
+		t.Fatalf("SetDiffPatch: %v", err)
+	}
+	ds := m.diffsStateFor(paneKey("t1", "tab-diffs"))
+	if r := ds.headerCommentRange("gone.go"); r.Side != editor.DiffOld {
+		t.Fatalf("deleted file: side = %v, want old", r.Side)
+	}
+	if r := ds.headerCommentRange("a.go"); r.Side != editor.DiffNew {
+		t.Fatalf("modified file: side = %v, want new", r.Side)
+	}
+	quote := diffSelectionQuote("gone.go", ds.selectionSpans("gone.go", ds.headerCommentRange("gone.go")))
+	if quote != "gone.go:L1\n```\npackage gone\n```" {
+		t.Fatalf("deleted file quote = %q", quote)
 	}
 }

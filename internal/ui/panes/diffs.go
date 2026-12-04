@@ -1,6 +1,7 @@
 package panes
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,10 +23,18 @@ type diffCommentItem struct {
 	Side      editor.DiffSide
 	StartLine int // 0-based inclusive start line in the diff view
 	EndLine   int // 0-based inclusive end line in the diff view
-	// FileStart and FileEnd are the 0-based file lines the view lines show.
-	FileStart int
-	FileEnd   int
+	// FileLines are the file lines the view lines show, one range per hunk.
+	FileLines []fileLineRange
 	Body      string
+}
+
+// fileLines is FileLines, or the view lines for an item made without them.
+func (cm diffCommentItem) fileLines() []fileLineRange {
+	if len(cm.FileLines) > 0 {
+		return cm.FileLines
+	}
+	start, end := normalizeDiffRange(cm.StartLine, cm.EndLine)
+	return []fileLineRange{{start, end}}
 }
 
 func (cm diffCommentItem) anchorLine() int {
@@ -36,19 +45,33 @@ func (cm diffCommentItem) anchorLine() int {
 }
 
 func (cm diffCommentItem) lineBadge() string {
-	start, end := normalizeDiffRange(cm.FileStart, cm.FileEnd)
-	if end > start {
-		return fmt.Sprintf("L%d-%d", start+1, end+1)
-	}
-	return fmt.Sprintf("L%d", start+1)
+	return "L" + formatLineRanges(cm.fileLines())
 }
 
 func (cm diffCommentItem) lineRef() string {
-	start, end := normalizeDiffRange(cm.FileStart, cm.FileEnd)
-	if end > start {
-		return fmt.Sprintf("%s:%d-%d", cm.Path, start+1, end+1)
+	return cm.Path + ":" + formatLineRanges(cm.fileLines())
+}
+
+// compareDiffComments orders comments of one file by the file lines they
+// cover, then old side before new.
+func compareDiffComments(a, b diffCommentItem) int {
+	al, bl := a.fileLines(), b.fileLines()
+	aStart, aEnd := normalizeDiffRange(al[0].start, al[len(al)-1].end)
+	bStart, bEnd := normalizeDiffRange(bl[0].start, bl[len(bl)-1].end)
+	if c := cmp.Compare(aStart, bStart); c != 0 {
+		return c
 	}
-	return fmt.Sprintf("%s:%d", cm.Path, start+1)
+	if c := cmp.Compare(aEnd, bEnd); c != 0 {
+		return c
+	}
+	return cmp.Compare(diffSideOrder(a.Side), diffSideOrder(b.Side))
+}
+
+func diffSideOrder(side editor.DiffSide) int {
+	if side == editor.DiffOld {
+		return 0
+	}
+	return 1
 }
 
 func normalizeDiffRange(start, end int) (int, int) {
@@ -386,23 +409,7 @@ func formatBatchReviewComments(comments []diffCommentItem) string {
 
 	for _, path := range fileOrder {
 		items := slices.Clone(byFile[path])
-		slices.SortStableFunc(items, func(a, b diffCommentItem) int {
-			aStart, aEnd := normalizeDiffRange(a.StartLine, a.EndLine)
-			bStart, bEnd := normalizeDiffRange(b.StartLine, b.EndLine)
-			if aStart != bStart {
-				if aStart < bStart {
-					return -1
-				}
-				return 1
-			}
-			if aEnd != bEnd {
-				if aEnd < bEnd {
-					return -1
-				}
-				return 1
-			}
-			return 0
-		})
+		slices.SortStableFunc(items, compareDiffComments)
 
 		lastRef := ""
 		for _, item := range items {
@@ -1415,7 +1422,8 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 		if strings.HasPrefix(k, "draft:") {
 			atk := novaStyle(ap)
 			startLine, endLine := normalizeDiffRange(ds.commentRange.Start, ds.commentRange.End)
-			fileStart, fileEnd := ds.fileRange(filePath, ds.commentRange)
+			spans := ds.selectionSpans(filePath, ds.commentRange)
+			fileLines := spanRanges(spans, ds.commentRange)
 			ui.Column(ac.Key("ann-draft-"+key)).
 				FillWidth().
 				Padding(8, 10).
@@ -1426,10 +1434,7 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 				Children(func() {
 					ui.Row(ac).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 						theme.Icon(ac, "text.bubble", 12, ap.Accent)
-						rangeText := fmt.Sprintf("Comment on %s:%d", filePath, fileStart+1)
-						if fileEnd > fileStart {
-							rangeText = fmt.Sprintf("Comment on %s:%d-%d", filePath, fileStart+1, fileEnd+1)
-						}
+						rangeText := "Comment on " + filePath + ":" + formatLineRanges(fileLines)
 						ui.Text(ac, rangeText).FontSize(11.5).Bold().TextColor(ap.Text).Grow(1).SingleLine()
 					})
 					ui.Row(ac).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
@@ -1449,8 +1454,7 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 								Side:      ds.commentRange.Side,
 								StartLine: startLine,
 								EndLine:   endLine,
-								FileStart: fileStart,
-								FileEnd:   fileEnd,
+								FileLines: fileLines,
 								Body:      body,
 							})
 							ds.commentDraft = ""
@@ -1467,8 +1471,7 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 								Side:      ds.commentRange.Side,
 								StartLine: startLine,
 								EndLine:   endLine,
-								FileStart: fileStart,
-								FileEnd:   fileEnd,
+								FileLines: fileLines,
 								Body:      body,
 							}
 							formatted := fmt.Sprintf("Review comment on `%s`:\n%s", item.lineRef(), body)
@@ -1480,16 +1483,15 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 						inp.OnSubmit(sendFn)
 						compactButton(ac, "ann-queue-"+key, "plus", "Queue", false).OnClick(queueFn)
 						compactButton(ac, "ann-send-"+key, "paperplane", "Send", true).OnClick(sendFn)
-						compactButton(ac, "ann-quote-"+key, "text.quote", "Add to chat", false).OnClick(func() {
-							quote := diffSelectionQuote(filePath, ds.selectionSpans(filePath, ds.commentRange))
-							if quote == "" {
-								return
-							}
-							st.AddToChat(threadID, quote)
-							if strings.TrimSpace(ds.commentDraft) == "" {
-								ds.commenting = false
-							}
-						})
+						// Only offered when the selection has lines to quote.
+						if quote := diffSelectionQuote(filePath, spans); quote != "" {
+							compactButton(ac, "ann-quote-"+key, "text.quote", "Add to chat", false).OnClick(func() {
+								st.AddToChat(threadID, quote)
+								if strings.TrimSpace(ds.commentDraft) == "" {
+									ds.commenting = false
+								}
+							})
+						}
 						compactButton(ac, "ann-cancel-"+key, "xmark", "Cancel", false).OnClick(func() {
 							ds.commenting = false
 							ds.commentDraft = ""
@@ -1525,7 +1527,7 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 					compactButton(c, "diff-comment-btn-"+key, "plus", "Comment", ds.commenting && ds.commentPath == filePath).OnClick(func() {
 						ds.commenting = !ds.commenting
 						ds.commentPath = filePath
-						ds.commentRange = editor.DiffLineRange{Side: editor.DiffNew, Start: 0, End: 0}
+						ds.commentRange = ds.headerCommentRange(filePath)
 					})
 				})
 			hairlineH(c, tk)

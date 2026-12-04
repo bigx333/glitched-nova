@@ -106,3 +106,14 @@ func TestRemoveThreadDropsQueuedQuotes(t *testing.T) {
 		t.Fatalf("quotes left after RemoveThread: %q", got)
 	}
 }
+
+func TestAddToChatDoesNotCreateLayout(t *testing.T) {
+	st := NewAppState(nil)
+	st.AddToChat("nested", "quoted")
+	if _, ok := st.Layouts["nested"]; ok {
+		t.Fatal("AddToChat created a layout for a thread without one")
+	}
+	if got := st.TakeChatQuotes("nested"); len(got) != 1 {
+		t.Fatalf("quote not queued: %q", got)
+	}
+}
