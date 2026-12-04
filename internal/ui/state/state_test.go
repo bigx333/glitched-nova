@@ -2494,3 +2494,30 @@ func TestApplyMessageListKeepsSettledStatusOverStaleSnapshot(t *testing.T) {
 		t.Fatalf("newer snapshot should apply; status=%q", got.Status)
 	}
 }
+
+// Mid-turn, a text block the provider marked done locally is still flushed as
+// "streaming" by the daemon while tools run: equal text defers to the daemon,
+// while a shorter stale snapshot still keeps the settled status.
+func TestApplyMessageListMidTurnEqualTextDefersToDaemon(t *testing.T) {
+	s := state.NewAppState(nil)
+	tid := "th-midturn"
+	s.UpsertThread(protocol.Thread{ID: tid, Status: protocol.ThreadStatusWorking})
+	const text = "Running the tests now."
+	s.ActiveMessages[tid] = []protocol.Message{
+		{ID: "a1", ThreadID: tid, Role: protocol.RoleAssistant, Status: "complete", Text: text},
+	}
+
+	s.ApplyMessageList(tid, protocol.MessageListResult{Messages: []protocol.Message{
+		{ID: "a1", ThreadID: tid, Role: protocol.RoleAssistant, Status: "streaming", Text: "Running"},
+	}})
+	if got := s.ActiveMessages[tid][0]; got.Status != "complete" || got.Text != text {
+		t.Fatalf("shorter stale snapshot mid-turn regressed message: status=%q text=%q", got.Status, got.Text)
+	}
+
+	s.ApplyMessageList(tid, protocol.MessageListResult{Messages: []protocol.Message{
+		{ID: "a1", ThreadID: tid, Role: protocol.RoleAssistant, Status: "streaming", Text: text},
+	}})
+	if got := s.ActiveMessages[tid][0]; got.Status != "streaming" {
+		t.Fatalf("equal text mid-turn should take the daemon's streaming status; status=%q", got.Status)
+	}
+}
