@@ -38,6 +38,9 @@ type followUpTurn struct {
 	// already finished before the steer was written.
 	finish func(drain bool)
 	timer  *time.Timer
+	// opening is set while openFollowUpTurn writes the reopened message: the
+	// follow-up stays armed (the thread stays busy) but can no longer expire.
+	opening bool
 }
 
 // armSteer records a steer about to be written to the provider. A steer
@@ -171,7 +174,7 @@ func (e *Engine) finishThreadFollowUp(threadID string) {
 
 func (e *Engine) expireFollowUp(as *activeSession, fu *followUpTurn) {
 	as.mu.Lock()
-	if as.followUp != fu {
+	if as.followUp != fu || fu.opening {
 		as.mu.Unlock()
 		return
 	}
@@ -276,7 +279,7 @@ func (e *Engine) splitAssistantMessageAtSteer(ctx context.Context, as *activeSes
 	if as.activeRunID != runID || as.activeMessageID != oldMsgID {
 		// The turn settled meanwhile; the reply has nowhere to go.
 		as.mu.Unlock()
-		e.deleteUnusedMessage(ctx, newMsg.ID)
+		e.deleteUnusedMessage(ctx, as.threadID, runID, newMsg.ID)
 		return
 	}
 	var trailingText, trailingReason string
@@ -333,11 +336,16 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	now := e.nowFn()
 	as.mu.Lock()
 	fu := as.followUp
-	if fu == nil || as.activeRunID != "" || as.closed {
+	if fu == nil || fu.opening || as.activeRunID != "" || as.closed {
 		as.mu.Unlock()
 		return
 	}
-	takeFollowUpLocked(as)
+	// Keep the follow-up armed while the message is written, so the thread
+	// stays busy and new input can't start a turn that would take this output.
+	fu.opening = true
+	if fu.timer != nil {
+		fu.timer.Stop()
+	}
 	// The follow-up answers the steer; a confirmation arriving later must not
 	// split the follow-up's reply.
 	markSteersAnsweredLocked(as, fu.steerID)
@@ -354,9 +362,7 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 		UpdatedAt: now,
 	})
 	if err != nil {
-		if fu.finish != nil {
-			fu.finish(true)
-		}
+		e.finishFollowUpIfArmed(as, fu, true)
 		return
 	}
 	var baseUsage *protocol.TokenUsage
@@ -365,17 +371,20 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 		baseUsage = &u
 	}
 	turnID := uuid.NewString()
+	if e.beforeFollowUpReopen != nil {
+		e.beforeFollowUpReopen()
+	}
 
 	as.mu.Lock()
-	if as.activeRunID != "" || as.closed {
-		// A new turn or the session's exit superseded the follow-up.
+	if as.followUp != fu || as.activeRunID != "" || as.closed {
+		// A new turn, a stop or the session's exit took the follow-up (and
+		// finished its run) meanwhile.
 		as.mu.Unlock()
-		e.deleteUnusedMessage(ctx, msg.ID)
-		if fu.finish != nil {
-			fu.finish(false)
-		}
+		e.deleteUnusedMessage(ctx, as.threadID, fu.runID, msg.ID)
+		e.finishFollowUpIfArmed(as, fu, false)
 		return
 	}
+	takeFollowUpLocked(as)
 	as.activeRunID = fu.runID
 	as.activeMessageID = msg.ID
 	as.activeTurnID = turnID
@@ -432,10 +441,26 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	})
 }
 
+// finishFollowUpIfArmed finishes fu if it is still the session's follow-up.
+func (e *Engine) finishFollowUpIfArmed(as *activeSession, fu *followUpTurn, drain bool) {
+	as.mu.Lock()
+	armed := as.followUp == fu
+	if armed {
+		takeFollowUpLocked(as)
+	}
+	as.mu.Unlock()
+	if armed && fu.finish != nil {
+		fu.finish(drain)
+	}
+}
+
 // deleteUnusedMessage removes an assistant message created for output that
-// went elsewhere before anything streamed into it.
-func (e *Engine) deleteUnusedMessage(ctx context.Context, msgID string) {
-	_, _ = e.store.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM messages WHERE id = ?`, Args: []any{msgID}}})
+// went elsewhere before anything streamed into it, and tells clients.
+func (e *Engine) deleteUnusedMessage(ctx context.Context, threadID, runID, msgID string) {
+	if _, err := e.store.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM messages WHERE id = ?`, Args: []any{msgID}}}); err != nil {
+		return
+	}
+	e.EmitHint(ctx, protocol.TableMessages, protocol.HintDelete, msgID, protocol.HintScopes{ThreadID: threadID, RunID: runID})
 }
 
 func addTokenUsage(a, b *protocol.TokenUsage) *protocol.TokenUsage {

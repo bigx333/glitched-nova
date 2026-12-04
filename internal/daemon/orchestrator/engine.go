@@ -130,6 +130,9 @@ type Engine struct {
 	nowFn     func() time.Time
 	// followUpWindow bounds the wait for a provider's follow-up turn.
 	followUpWindow time.Duration
+	// beforeFollowUpReopen, when set (tests only), runs between writing a
+	// reopened follow-up's message and claiming the run.
+	beforeFollowUpReopen func()
 
 	threadLocks *KeyedLock
 

@@ -682,3 +682,77 @@ func TestFollowUpExpiryOnClosedSessionDoesNotDrain(t *testing.T) {
 		t.Fatalf("expiry on a closed session drained the queue: %+v", q)
 	}
 }
+
+// Input sent while a follow-up's message is being written must still steer:
+// the thread stays busy until the reopened run is claimed.
+func TestSendWhileFollowUpReopensSteers(t *testing.T) {
+	ctx, eng, as, th, runID := startUnackedSteerThread(t)
+	eng.followUpWindow = 200 * time.Millisecond
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	var res protocol.MessageSendResult
+	var sendErr error
+	var busy bool
+	eng.beforeFollowUpReopen = func() {
+		eng.beforeFollowUpReopen = nil
+		busy = eng.followUpPending(th.ID)
+		res, sendErr = eng.SendMessage(ctx, "cmd-gap", protocol.MessageSendParams{ThreadID: th.ID, Text: "Sent mid-reopen"})
+	}
+	eng.handleProviderEvent(ctx, as, textEvent("api-msg-2", "Reply."))
+	if sendErr != nil || !busy {
+		t.Fatalf("send in the reopen gap: busy=%v err=%v", busy, sendErr)
+	}
+	if res.Message == nil || res.Queued != nil {
+		t.Fatalf("send in the reopen gap = %+v, want it steered", res)
+	}
+	if runs, _ := eng.store.ListRuns(ctx, th.ID); len(runs) != 1 {
+		t.Fatalf("send in the reopen gap started a run: %d runs", len(runs))
+	}
+	as.mu.Lock()
+	active := as.activeRunID
+	as.mu.Unlock()
+	if active != runID {
+		t.Fatalf("follow-up output claimed by run %q, want %q", active, runID)
+	}
+}
+
+// A stop landing while a follow-up's message is being written ends the run;
+// the message nothing streamed into is deleted and clients are told.
+func TestStopDuringFollowUpReopenDeletesUnusedMessage(t *testing.T) {
+	ctx, eng, as, th, runID := startUnackedSteerThread(t)
+	ends := countRunEnds(eng, &runID)
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	sub := eng.Hub().Subscribe(EventFilter{ThreadID: th.ID})
+	defer sub.Close()
+	eng.beforeFollowUpReopen = func() {
+		eng.beforeFollowUpReopen = nil
+		if err := eng.StopThread(ctx, "cmd-stop", protocol.ThreadStopParams{ThreadID: th.ID}); err != nil {
+			t.Errorf("StopThread: %v", err)
+		}
+	}
+	eng.handleProviderEvent(ctx, as, textEvent("api-msg-2", "Reply."))
+	if eng.hasActiveRun(th.ID) || ends.get() != 1 {
+		t.Fatalf("after stop in the reopen gap: active=%v ends=%d, want ended once and not reopened", eng.hasActiveRun(th.ID), ends.get())
+	}
+
+	var deleted string
+	deadline := time.After(time.Second)
+	for deleted == "" {
+		select {
+		case ev := <-sub.Events():
+			if ev.Hint != nil && ev.Hint.Table == protocol.TableMessages && ev.Hint.Op == protocol.HintDelete {
+				deleted = ev.Hint.EntityID
+			}
+		case <-deadline:
+			t.Fatal("no message delete hint for the unused follow-up message")
+		}
+	}
+	msgs, err := eng.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 50})
+	if err != nil {
+		t.Fatalf("ListMessages: %v", err)
+	}
+	for _, m := range msgs.Messages {
+		if m.ID == deleted {
+			t.Fatalf("deleted message %q still stored:%s", deleted, describeMessages(msgs.Messages))
+		}
+	}
+}
