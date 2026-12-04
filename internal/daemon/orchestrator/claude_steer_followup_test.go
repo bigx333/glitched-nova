@@ -505,3 +505,60 @@ func TestErrorFollowUpLosingReopenRaceDeletesNewRun(t *testing.T) {
 		}
 	}
 }
+
+// Once the provider confirms it started the follow-up turn (Claude's
+// "started" after the result), the follow-up no longer expires: a first
+// output slower than followUpWindow still lands in the held run, and Stop
+// or an output-less result still end it exactly once.
+func TestStartedFollowUpOutlastsWindow(t *testing.T) {
+	for _, end := range []string{"reply", "stop", "empty"} {
+		t.Run(end, func(t *testing.T) {
+			ctx, eng, as, th, runID := startUnackedSteerThread(t)
+			eng.followUpWindow = time.Minute
+			ends := countRunEnds(eng, &runID)
+			as.mu.Lock()
+			steerID := as.pendingSteerID
+			as.mu.Unlock()
+			eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+			as.mu.Lock()
+			fu := as.followUp
+			as.mu.Unlock()
+			if fu == nil {
+				t.Fatal("unanswered steer did not arm a follow-up")
+			}
+			eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventSteered, Steered: &provider.SteeredEvent{SteerID: steerID}})
+			// The window passes before the follow-up turn's first output.
+			eng.expireFollowUp(as, fu)
+			if !eng.followUpPending(th.ID) || ends.get() != 0 {
+				t.Fatalf("started follow-up expired: pending=%v ends=%d", eng.followUpPending(th.ID), ends.get())
+			}
+
+			switch end {
+			case "reply":
+				eng.handleProviderEvent(ctx, as, textEvent("api-msg-2", "Slow reply."))
+				eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+				msgs := settledMessages(t, ctx, eng.store, eng, th.ID)
+				last := msgs[len(msgs)-1]
+				if last.Text != "Slow reply." || last.RunID != runID || last.Status != "complete" {
+					t.Fatalf("slow reply = %q run %q [%s], want complete in run %q:%s", last.Text, last.RunID, last.Status, runID, describeMessages(msgs))
+				}
+			case "stop":
+				eng.finishThreadFollowUp(th.ID)
+				eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+			case "empty":
+				eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+			}
+			waitUntil(t, 3*time.Second, func() bool { return ends.get() == 1 }, "held run did not end")
+			if eng.followUpPending(th.ID) || eng.hasActiveRun(th.ID) {
+				t.Fatalf("thread still busy: followUp=%v active=%v", eng.followUpPending(th.ID), eng.hasActiveRun(th.ID))
+			}
+			if run, err := eng.store.GetRun(ctx, runID); err != nil || run.Status != protocol.RunStatusCompleted {
+				t.Fatalf("run = (%+v, %v), want completed", run, err)
+			}
+			time.Sleep(50 * time.Millisecond)
+			if n := ends.get(); n != 1 {
+				t.Fatalf("run ended %d times, want once", n)
+			}
+		})
+	}
+}

@@ -3960,7 +3960,9 @@ func (e *Engine) deleteUnusedRun(ctx context.Context, runID string) {
 // consumeFollowUpSteer handles a steer confirmed while a settled run awaits its
 // follow-up turn: the runtime is starting that turn with it (Claude's
 // "started" after the result), so the reopened turn must not carry it as
-// still pending and wait for it again.
+// still pending and wait for it again. The follow-up stops expiring: that
+// turn's result finishes it, even if its first output takes longer than
+// followUpWindow.
 func (e *Engine) consumeFollowUpSteer(as *activeSession, steerID string) {
 	as.mu.Lock()
 	defer as.mu.Unlock()
@@ -3970,6 +3972,10 @@ func (e *Engine) consumeFollowUpSteer(as *activeSession, steerID string) {
 	}
 	fu.extraSteers = slices.DeleteFunc(fu.extraSteers, func(id string) bool { return id == steerID })
 	markSteersAnsweredLocked(as, steerID)
+	fu.started = true
+	if fu.timer != nil {
+		fu.timer.Stop()
+	}
 }
 
 // redispatchSteer re-delivers a steer the provider never confirmed. Its user

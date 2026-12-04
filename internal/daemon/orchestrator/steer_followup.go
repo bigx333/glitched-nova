@@ -43,6 +43,10 @@ type followUpTurn struct {
 	// opening is set while openFollowUpTurn writes the reopened message: the
 	// follow-up stays armed (the thread stays busy) but can no longer expire.
 	opening bool
+	// started is set once the provider confirms it started the follow-up
+	// turn. That turn's own result (or Stop, exit, session death) finishes
+	// the follow-up, so it no longer expires, however slow its first output.
+	started bool
 	// drainOnFinish is set by a taker that wants the queue drained but found
 	// no finish yet; the settle still attaching it then drains.
 	drainOnFinish bool
@@ -180,7 +184,7 @@ func (e *Engine) finishThreadFollowUp(threadID string) {
 
 func (e *Engine) expireFollowUp(as *activeSession, fu *followUpTurn) {
 	as.mu.Lock()
-	if as.followUp != fu || fu.opening {
+	if as.followUp != fu || fu.opening || fu.started {
 		as.mu.Unlock()
 		return
 	}
