@@ -149,3 +149,81 @@ func TestTileDividerDragAndDoubleClickReset(t *testing.T) {
 		t.Fatalf("expected double-clicking TileDivider to reset RatioPct to 50, got %.1f", layout.Root.RatioPct)
 	}
 }
+
+func TestTileMiddleClickClosesPaneTab(t *testing.T) {
+	st := state.NewAppState(nil)
+	tid := "thread-middle-click"
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, false, ui.Color{})
+		tile.Surface(c, st, tid, nil)
+	}
+	tt := ui.NewTester(view, 1200, 600)
+	// Second frame commits the tab bounds the middle-click handler reads.
+	tt.Frame()
+
+	middleClick := func(x, y float32) {
+		tt.PressButton(2, x, y)
+		tt.ReleaseButton(2, x, y)
+		tt.Frame()
+	}
+	sideTabs := func() []string {
+		var ids []string
+		for _, tab := range st.LayoutForThread(tid).Root.FindNode("side").Tabs {
+			ids = append(ids, tab.ID)
+		}
+		return ids
+	}
+
+	// Middle-clicking the active Overview tab closes it like its ×: the tab
+	// that took its place (Diffs) becomes active.
+	r, ok := tt.Find("Overview")
+	if !ok {
+		t.Fatal("expected Overview tab")
+	}
+	middleClick(r.X+r.W/2, r.Y+r.H/2)
+	side := st.LayoutForThread(tid).Root.FindNode("side")
+	if got := sideTabs(); len(got) != 2 || got[0] != "tab-diffs" || got[1] != "tab-files" {
+		t.Fatalf("expected Overview closed, side tabs = %v", got)
+	}
+	if side.ActiveTabID != "tab-diffs" {
+		t.Fatalf("expected Diffs active after closing Overview, got %q", side.ActiveTabID)
+	}
+
+	// A middle press released outside the tab closes nothing.
+	r, ok = tt.Find("Files")
+	if !ok {
+		t.Fatal("expected Files tab")
+	}
+	tt.PressButton(2, r.X+r.W/2, r.Y+r.H/2)
+	tt.Move(r.X+r.W/2, r.Y+300)
+	tt.ReleaseButton(2, r.X+r.W/2, r.Y+300)
+	tt.Frame()
+	if got := sideTabs(); len(got) != 2 {
+		t.Fatalf("expected release outside the tab to close nothing, side tabs = %v", got)
+	}
+
+	// The pinned, non-closable Chat tab ignores a middle-click.
+	r, ok = tt.Find("Chat")
+	if !ok {
+		t.Fatal("expected Chat tab")
+	}
+	middleClick(r.X+r.W/2, r.Y+r.H/2)
+	if main := st.LayoutForThread(tid).Root.FindNode("main"); main == nil || len(main.Tabs) != 1 {
+		t.Fatal("expected non-closable Chat tab to stay open")
+	}
+
+	// Empty tab-bar space to the right of the side leaf's tabs does nothing.
+	r, _ = tt.Find("Files")
+	middleClick(r.X+r.W+120, r.Y+r.H/2)
+	if got := sideTabs(); len(got) != 2 {
+		t.Fatalf("expected middle-click on empty tab bar to close nothing, side tabs = %v", got)
+	}
+
+	// A primary click still only selects the tab.
+	if err := tt.Click("Files"); err != nil {
+		t.Fatal(err)
+	}
+	if got := sideTabs(); len(got) != 2 || st.LayoutForThread(tid).Root.FindNode("side").ActiveTabID != "tab-files" {
+		t.Fatalf("expected primary click to select Files without closing; tabs = %v", got)
+	}
+}
