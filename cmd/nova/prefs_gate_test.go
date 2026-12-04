@@ -1,0 +1,126 @@
+//go:build !android && !ios
+
+package main
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+)
+
+// UpdateSettings sends the whole AppPreferences, so a send before the hub's
+// prefs are loaded into state would overwrite them with the UI defaults.
+func TestUpdateSettingsSkippedUntilPreferencesLoaded(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	srv, err := server.New(server.Config{
+		DataDir:    t.TempDir(),
+		ListenAddr: "127.0.0.1:0",
+		Version:    "0.1.0-test",
+		Registry:   provider.NewRegistry(),
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("server.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shutCancel()
+		_ = srv.Shutdown(shutCtx)
+	})
+	connect := func() *client.Client {
+		cfg := protocol.BootstrapConfig{
+			HTTPURL:         srv.URL(),
+			WSURL:           srv.WSURL(),
+			Token:           srv.Tokens().Full,
+			Scope:           protocol.ScopeFull,
+			ProtocolVersion: protocol.ProtocolVersion,
+		}
+		cli, err := client.New(client.Options{StaticConfig: &cfg})
+		if err != nil {
+			t.Fatalf("client.New: %v", err)
+		}
+		if err := cli.Connect(ctx); err != nil {
+			t.Fatalf("client.Connect: %v", err)
+		}
+		t.Cleanup(func() { _ = cli.Close() })
+		return cli
+	}
+
+	cli := connect()
+	if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{
+		Patch: []byte(`{"captainPrompt":"hub captain","userName":"Ada"}`),
+	}); err != nil {
+		t.Fatalf("seed prefs: %v", err)
+	}
+	hubPrefs := func() protocol.AppPreferences {
+		t.Helper()
+		got, err := cli.SettingsGet(ctx)
+		if err != nil {
+			t.Fatalf("SettingsGet: %v", err)
+		}
+		return *got
+	}
+
+	backend := newClientBackend(nil)
+	backend.SetDispatcher(func(fn func()) { fn() })
+	backend.SetClient(cli)
+	st := state.NewAppState(backend)
+	st.Sound.SetMuted(true)
+
+	// Before hydrate, state holds UI defaults; sending them must not wipe the hub.
+	if _, err := backend.UpdateSettings(ctx, st.Preferences); err != nil {
+		t.Fatalf("UpdateSettings before load: %v", err)
+	}
+	if got := hubPrefs(); got.CaptainPrompt != "hub captain" || got.UserName != "Ada" {
+		t.Fatalf("send before load overwrote hub prefs: captainPrompt=%q userName=%q", got.CaptainPrompt, got.UserName)
+	}
+
+	if err := backend.Hydrate(ctx, st); err != nil {
+		t.Fatalf("Hydrate: %v", err)
+	}
+	if st.Preferences.CaptainPrompt != "hub captain" {
+		t.Fatalf("hydrate did not apply hub prefs: captainPrompt=%q", st.Preferences.CaptainPrompt)
+	}
+	prefs := st.Preferences
+	prefs.CaptainPrompt = ""
+	if _, err := backend.UpdateSettings(ctx, prefs); err != nil {
+		t.Fatalf("UpdateSettings after load: %v", err)
+	}
+	if got := hubPrefs(); got.CaptainPrompt != "" || got.UserName != "Ada" {
+		t.Fatalf("send after load: captainPrompt=%q userName=%q, want \"\" and Ada", got.CaptainPrompt, got.UserName)
+	}
+
+	// Switching hubs leaves the old hub's prefs in state until the new hydrate.
+	backend.SetClient(connect())
+	stale := st.Preferences
+	stale.UserName = ""
+	if _, err := backend.UpdateSettings(ctx, stale); err != nil {
+		t.Fatalf("UpdateSettings after hub switch: %v", err)
+	}
+	if got := hubPrefs(); got.UserName != "Ada" {
+		t.Fatalf("send after hub switch before hydrate overwrote prefs: userName=%q", got.UserName)
+	}
+
+	// Explicit GetSettings also marks prefs loaded if Hydrate missed them.
+	loaded, err := backend.GetSettings(ctx)
+	if err != nil {
+		t.Fatalf("GetSettings: %v", err)
+	}
+	loaded.UserName = ""
+	if _, err := backend.UpdateSettings(ctx, loaded); err != nil {
+		t.Fatalf("UpdateSettings after GetSettings: %v", err)
+	}
+	if got := hubPrefs(); got.UserName != "" {
+		t.Fatalf("send after GetSettings: userName=%q, want \"\"", got.UserName)
+	}
+}
