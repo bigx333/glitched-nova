@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 )
@@ -1145,6 +1146,23 @@ type DriveVersion struct {
 	FileCount int       `json:"fileCount"`
 	CreatedAt time.Time `json:"createdAt"`
 }
+
+// MaxAttachmentBytes is the largest attachment novad accepts on upload, and
+// so the largest a client downloads back.
+const MaxAttachmentBytes = 64 << 20 // 64 MiB
+
+// MaxPreviewImagePixels caps the dimensions of an image the desktop app
+// decodes for display: the decoder holds every pixel, so a small but highly
+// compressible file with huge dimensions would allocate gigabytes.
+const MaxPreviewImagePixels = 50_000_000
+
+var (
+	// ErrAttachmentTooLarge reports an attachment over MaxAttachmentBytes.
+	ErrAttachmentTooLarge = errors.New("attachment is too large")
+	// ErrAttachmentUnavailable reports an attachment the hub refused or no
+	// longer has (a 4xx other than a timeout or rate limit); retrying won't help.
+	ErrAttachmentUnavailable = errors.New("attachment is unavailable")
+)
 
 // Attachment represents an uploaded file/image attached to a message or issue.
 type Attachment struct {

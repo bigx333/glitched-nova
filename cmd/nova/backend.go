@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -694,14 +695,44 @@ func (b *clientBackend) DownloadAttachment(ctx context.Context, attachmentID str
 	}
 	body, _, err := cli.DownloadAttachment(ctx, attachmentID)
 	if err != nil {
-		return nil, err
+		return nil, classifyAttachmentDownloadErr(err)
 	}
 	defer body.Close()
-	return io.ReadAll(io.LimitReader(body, maxAttachmentDownloadBytes))
+	return readAttachmentBody(body, protocol.MaxAttachmentBytes)
 }
 
-// maxAttachmentDownloadBytes caps attachment downloads; uploads are capped at 16 MiB.
-const maxAttachmentDownloadBytes = 32 << 20
+// readAttachmentBody reads r whole, failing rather than truncating past max bytes.
+func readAttachmentBody(r io.Reader, max int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > max {
+		return nil, fmt.Errorf("%w: over %d bytes", protocol.ErrAttachmentTooLarge, max)
+	}
+	return data, nil
+}
+
+// classifyAttachmentDownloadErr marks hub refusals that retrying won't fix
+// as protocol.ErrAttachmentUnavailable: a 4xx other than a timeout, a rate
+// limit, or an auth failure (401/403), which a re-login or token refresh can
+// clear.
+func classifyAttachmentDownloadErr(err error) error {
+	var httpErr *client.HubHTTPError
+	if !errors.As(err, &httpErr) {
+		return err
+	}
+	switch code := httpErr.StatusCode; {
+	case code == http.StatusRequestEntityTooLarge:
+		return fmt.Errorf("%w: %w", protocol.ErrAttachmentTooLarge, err)
+	case code == http.StatusRequestTimeout, code == http.StatusTooManyRequests,
+		code == http.StatusUnauthorized, code == http.StatusForbidden:
+		return err
+	case code >= 400 && code < 500:
+		return fmt.Errorf("%w: %w", protocol.ErrAttachmentUnavailable, err)
+	}
+	return err
+}
 
 // --- Hydration ---
 
