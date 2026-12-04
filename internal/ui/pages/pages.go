@@ -20,6 +20,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 
+	"glitched-nova/internal/exteditor"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
@@ -44,6 +45,8 @@ type Pages struct {
 	OnBrowseFile    func(cb func(path string))
 	CheckPermission func(p permissionflow.Permission) (permissionflow.Status, error)
 	OpenPermSetting func(p permissionflow.Permission) error
+	// EditorEnv detects installed external editors for Settings.
+	EditorEnv func() exteditor.Env
 
 	// Shared Markdown rendering options (reused across pages).
 	MarkdownOpts       markdown.Options
@@ -64,6 +67,7 @@ type Pages struct {
 func NewPages() *Pages {
 	p := &Pages{
 		CheckPermission: permissionflow.Check,
+		EditorEnv:       exteditor.SystemEnv,
 	}
 	p.Threads = newThreadsPageState()
 	p.Issues = newIssuesPageState()

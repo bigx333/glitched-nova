@@ -1078,6 +1078,75 @@ func TestThreadsMessagesVersionsFoldersTagsCaptains(t *testing.T) {
 	}
 }
 
+func TestEnqueueMessageRequiresTextOrAttachment(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	thr, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Queue"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	if _, err := s.EnqueueMessage(ctx, protocol.QueuedMessage{ThreadID: thr.ID, Text: "  "}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("blank message err = %v, want ErrInvalidInput", err)
+	}
+
+	att := protocol.Attachment{ID: "att_1", Filename: "shot.png", MimeType: "image/png", LocalPath: "/tmp/shot.png"}
+	qm, err := s.EnqueueMessage(ctx, protocol.QueuedMessage{ThreadID: thr.ID, Attachments: []protocol.Attachment{att}})
+	if err != nil {
+		t.Fatalf("image-only EnqueueMessage: %v", err)
+	}
+	queued, err := s.ListQueuedMessages(ctx, thr.ID)
+	if err != nil || len(queued) != 1 || queued[0].ID != qm.ID || queued[0].Text != "" || len(queued[0].Attachments) != 1 || queued[0].Attachments[0].ID != att.ID {
+		t.Fatalf("ListQueuedMessages = (%+v, %v), want image-only item %s", queued, err, qm.ID)
+	}
+}
+
+func TestEnqueueMessageIsIdempotentByID(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	thr, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Queue"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := s.EnqueueMessage(ctx, protocol.QueuedMessage{ID: "qm_steer_1", ThreadID: thr.ID, Text: "retry me"}); err != nil {
+			t.Fatalf("EnqueueMessage #%d: %v", i+1, err)
+		}
+	}
+	queued, err := s.ListQueuedMessages(ctx, thr.ID)
+	if err != nil || len(queued) != 1 || queued[0].ID != "qm_steer_1" {
+		t.Fatalf("ListQueuedMessages = (%+v, %v), want one qm_steer_1", queued, err)
+	}
+}
+
+func TestEnqueueMessageForRunRequiresActiveRun(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	thr, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Queue"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	if err := s.UpdateThreadRuntimeState(ctx, thr.ID, protocol.ThreadStatusWorking, "run_1", false); err != nil {
+		t.Fatalf("UpdateThreadRuntimeState: %v", err)
+	}
+	if _, err := s.EnqueueMessageForRun(ctx, protocol.QueuedMessage{ThreadID: thr.ID, Text: "stale"}, "run_0"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("other run err = %v, want ErrConflict", err)
+	}
+	if _, err := s.EnqueueMessageForRun(ctx, protocol.QueuedMessage{ID: "qm_1", ThreadID: thr.ID, Text: "live"}, "run_1"); err != nil {
+		t.Fatalf("active run: %v", err)
+	}
+	if err := s.UpdateThreadRuntimeState(ctx, thr.ID, protocol.ThreadStatusIdle, "", false); err != nil {
+		t.Fatalf("UpdateThreadRuntimeState: %v", err)
+	}
+	if _, err := s.EnqueueMessageForRun(ctx, protocol.QueuedMessage{ThreadID: thr.ID, Text: "late"}, "run_1"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("ended run err = %v, want ErrConflict", err)
+	}
+	queued, err := s.ListQueuedMessages(ctx, thr.ID)
+	if err != nil || len(queued) != 1 || queued[0].ID != "qm_1" {
+		t.Fatalf("ListQueuedMessages = (%+v, %v), want only qm_1", queued, err)
+	}
+}
+
 func TestIssuesBoardListRelationsCommentsAndLinks(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)

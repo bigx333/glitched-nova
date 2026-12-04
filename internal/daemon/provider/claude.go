@@ -992,6 +992,11 @@ type claudeSession struct {
 	blocks            map[int]*claudeBlockState
 	streamedTextMsgs  map[string]bool
 	streamedThinkMsgs map[string]bool
+	steerCommands     map[string]string // CLI command uuid -> steer ID
+	// queuedCommands are command uuids the CLI reported "queued" and not yet
+	// started or dropped. Only these count as queued at a result: a CLI that
+	// emits no command_lifecycle frames never makes a steer look queued.
+	queuedCommands map[string]bool
 	lastUsage         protocol.TokenUsage
 	cache             *claudeCacheState
 	lastPromptTokens  int64
@@ -1273,8 +1278,22 @@ func (s *claudeSession) Steer(ctx context.Context, steerID, text string, attachm
 	// Record in at-least-once steer ledger BEFORE writing to subprocess stdin.
 	entry := s.ctrl.RecordSteer(steerID, text, attachments)
 
+	// The CLI ignores steer_id but echoes a client-supplied uuid back as
+	// command_lifecycle.command_uuid; it must be a UUID, so map it to the steer.
+	commandID := entry.ID
+	if uuid.Validate(commandID) != nil {
+		commandID = uuid.NewString()
+	}
+	s.stateMu.Lock()
+	if s.steerCommands == nil {
+		s.steerCommands = make(map[string]string)
+	}
+	s.steerCommands[commandID] = entry.ID
+	s.stateMu.Unlock()
+
 	payload := map[string]any{
 		"type":     "user",
+		"uuid":     commandID,
 		"steer_id": entry.ID,
 		"message": map[string]any{
 			"role":    "user",
@@ -1294,12 +1313,16 @@ func (s *claudeSession) StopTurn(ctx context.Context) error {
 	return s.sendInterrupt()
 }
 
+// sendInterrupt also cancels queued steers (cancel_queued) so they do not run
+// as an orphan turn after the stopped turn's result; each gets a "cancelled"
+// command_lifecycle frame and is re-dispatched by the orchestrator.
 func (s *claudeSession) sendInterrupt() error {
 	payload := map[string]any{
 		"type":       "control_request",
 		"request_id": "int_" + uuid.NewString(),
 		"request": map[string]any{
-			"subtype": "interrupt",
+			"subtype":       "interrupt",
+			"cancel_queued": true,
 		},
 	}
 	if err := s.writeJSON(payload); err != nil {
@@ -1744,9 +1767,75 @@ func (s *claudeSession) handleLine(line []byte) {
 		s.handleRateLimitEvent(line)
 	case "prompt_suggestion":
 		s.handlePromptSuggestion(line)
+	case "command_lifecycle":
+		s.handleCommandLifecycle(line)
 	case "result":
 		s.handleResult(env.Subtype, env.IsError, env.Result, env.Error, env.CostUSD, env.Usage, line)
 	}
+}
+
+// handleCommandLifecycle follows a steer's CLI command. "started" (dequeued
+// into the conversation) acks it; "queued" only means the CLI read stdin and
+// holds it, which a result then reports in QueuedSteerIDs. A
+// "cancelled", "discarded" or "refused" while the steer is still unacked means
+// it was never delivered, so it leaves the ledger as EventSteerDropped for
+// re-dispatch. A cancel after "started" finds it already acked: it belongs to
+// the aborted turn that consumed it and is not re-sent.
+func (s *claudeSession) handleCommandLifecycle(rawLine []byte) {
+	var frame struct {
+		CommandID string `json:"command_uuid"`
+		State     string `json:"state"`
+	}
+	if err := json.Unmarshal(rawLine, &frame); err != nil {
+		return
+	}
+	delivered := false
+	switch frame.State {
+	case "queued":
+		s.stateMu.Lock()
+		if _, ok := s.steerCommands[frame.CommandID]; ok {
+			if s.queuedCommands == nil {
+				s.queuedCommands = make(map[string]bool)
+			}
+			s.queuedCommands[frame.CommandID] = true
+		}
+		s.stateMu.Unlock()
+		return
+	case "started", "completed":
+		delivered = true
+	case "cancelled", "discarded", "refused":
+	default:
+		return
+	}
+	s.stateMu.Lock()
+	steerID, ok := s.steerCommands[frame.CommandID]
+	delete(s.steerCommands, frame.CommandID)
+	delete(s.queuedCommands, frame.CommandID)
+	s.stateMu.Unlock()
+	if !ok {
+		return
+	}
+	steer, ok := s.ctrl.AckSteer(steerID)
+	if !ok {
+		return
+	}
+	if delivered {
+		s.emit(AgentEvent{
+			Kind: EventSteered,
+			Raw:  append(json.RawMessage(nil), rawLine...),
+			Steered: &SteeredEvent{
+				SteerID: steer.ID,
+				Text:    steer.Text,
+				TurnID:  s.ctrl.ActiveTurnID(),
+			},
+		})
+		return
+	}
+	s.emit(AgentEvent{
+		Kind:         EventSteerDropped,
+		Raw:          append(json.RawMessage(nil), rawLine...),
+		SteerDropped: &SteerDroppedEvent{Steer: steer, State: frame.State},
+	})
 }
 
 func (s *claudeSession) handlePromptSuggestion(line []byte) {
@@ -1958,6 +2047,7 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, rawLine []by
 			s.emit(AgentEvent{
 				Kind: EventToolCallUpdate,
 				ToolCallUpdate: &ToolCallUpdateEvent{
+					MessageID:  msgID,
 					ItemID:     itemID,
 					ToolCallID: itemID,
 					Kind:       kind,
@@ -2162,6 +2252,7 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, rawLine []byte) 
 				Kind: EventToolCallUpdate,
 				Raw:  append(json.RawMessage(nil), rawLine...),
 				ToolCallUpdate: &ToolCallUpdateEvent{
+					MessageID:    msgID,
 					ItemID:       blk.ID,
 					ToolCallID:   blk.ID,
 					Kind:         kind,
@@ -2581,7 +2672,23 @@ func (s *claudeSession) handleResult(subtype string, isError bool, resultText, e
 	}
 	openTools := s.openTools
 	s.openTools = make(map[string]*claudeOpenTool)
+	commands := make(map[string]bool, len(s.queuedCommands))
+	for cmdID := range s.queuedCommands {
+		commands[s.steerCommands[cmdID]] = true
+		delete(s.queuedCommands, cmdID)
+	}
 	s.stateMu.Unlock()
+
+	// Steers the CLI reported "queued" but not yet "started" (and still
+	// unacked) run after this result as the CLI's next turn.
+	var queuedSteers []string
+	if len(commands) > 0 {
+		for _, st := range s.ctrl.PendingSteers() {
+			if commands[st.ID] {
+				queuedSteers = append(queuedSteers, st.ID)
+			}
+		}
+	}
 
 	// Settle any remaining open tool calls at turn boundary.
 	for _, t := range openTools {
@@ -2613,6 +2720,8 @@ func (s *claudeSession) handleResult(subtype string, isError bool, resultText, e
 			StopReason: subtype,
 			Usage:      finalUsage,
 			Error:      errMsg,
+
+			QueuedSteerIDs: queuedSteers,
 		},
 	})
 	s.ctrl.EndTurn()

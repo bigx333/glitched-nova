@@ -1,8 +1,14 @@
 package thread
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"  // DecodeConfig for thumbnail size checks
+	_ "image/jpeg" // DecodeConfig for thumbnail size checks
+	_ "image/png"  // DecodeConfig for thumbnail size checks
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +34,11 @@ const (
 	attachmentThumbMaxSide = 256 // decoded pixels
 )
 
+// attachmentThumbMaxPixels caps the source size we decode for a preview: the
+// decoder holds the full image before scaling, so a small but highly
+// compressible file with huge dimensions would allocate gigabytes.
+var attachmentThumbMaxPixels int64 = protocol.MaxPreviewImagePixels
+
 // composerUploadsPending reports whether attachment uploads (for example the
 // rest of a multi-file drop or picker batch) are still in flight. Sending
 // waits for them so a message never goes out with part of a batch.
@@ -40,9 +51,14 @@ func isImageMIME(mimeType string) bool {
 }
 
 // attachmentThumbnail decodes a small preview of image data, or nil for
-// non-images and formats MyGo cannot decode (those keep the file chip).
+// non-images, formats whose size cannot be checked, and images too large to
+// decode safely (those keep the file chip).
 func attachmentThumbnail(mimeType string, data []byte) *ui.Bitmap {
 	if !isImageMIME(mimeType) {
+		return nil
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || int64(cfg.Width)*int64(cfg.Height) > attachmentThumbMaxPixels {
 		return nil
 	}
 	b, err := ui.DecodeBitmapScaled(data, attachmentThumbMaxSide)
@@ -135,20 +151,15 @@ func pickComposerAttachments(st *state.AppState, cs *composerState, threadID str
 	}
 }
 
-// pasteComposerImages attaches the images on the clipboard: image files
-// copied in Finder, or image data when no text is pasted alongside it (so
+// pasteComposerImages attaches the images on the clipboard: files copied in
+// Finder when at least one is an image, or image data when no text is pasted alongside it (so
 // spreadsheet cells, which carry both, still paste as text). It reports
 // whether it took the paste.
 func pasteComposerImages(st *state.AppState, cs *composerState, threadID string, clip transfer.Data, text string) bool {
 	if files, err := clip.Files(); err == nil {
-		var images []string
-		for _, f := range files {
-			if isImageMIME(detectAttachmentMIME(f, nil)) {
-				images = append(images, f)
-			}
-		}
-		if len(images) > 0 {
-			attachLocalFiles(st, cs, threadID, images)
+		if slices.ContainsFunc(files, func(f string) bool { return isImageMIME(detectAttachmentMIME(f, nil)) }) {
+			// Attach every copied file, as a drop of the same files would.
+			attachLocalFiles(st, cs, threadID, files)
 			// Finder copies carry the file names as text; any other text that
 			// came along (a mixed paste) still pastes into the draft.
 			return clipboardTextIsFileNames(text, files)
@@ -308,12 +319,78 @@ func sentAttachmentMIME(a protocol.Attachment) string {
 	return detectAttachmentMIME(a.Filename, nil)
 }
 
+// sentThumbRetryAfter is how long a failed preview load waits before a later
+// render tries again; each further failure doubles it, up to
+// sentThumbMaxAttempts loads in all.
+var sentThumbRetryAfter = 30 * time.Second
+
+const (
+	sentThumbMaxAttempts = 5
+	// sentThumbLoadTimeout bounds one load once it holds its slots: a
+	// download of up to protocol.MaxAttachmentBytes from a remote hub can
+	// take a while.
+	sentThumbLoadTimeout = 2 * time.Minute
+	// sentThumbQueueTimeout bounds the whole load, waiting for slots included.
+	sentThumbQueueTimeout = 15 * time.Minute
+)
+
+// Slots bound how many full-size images are in memory at once while a thread
+// full of photos loads its previews: a load holds a decode slot from reading
+// the file through decoding it, and a download slot from starting a download
+// through decoding it.
+var (
+	sentThumbDecodeSlots   = make(chan struct{}, 2)
+	sentThumbDownloadSlots = make(chan struct{}, 2)
+)
+
+// takeSlot waits for a free slot in slots and returns its release.
+func takeSlot(ctx context.Context, slots chan struct{}) (release func(), err error) {
+	select {
+	case slots <- struct{}{}:
+		return func() { <-slots }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// errNoPreview reports image data that loaded but cannot be previewed.
+var errNoPreview = errors.New("cannot preview image")
+
+// sentThumb is the preview state of one sent image attachment.
+type sentThumb struct {
+	bitmap    *ui.Bitmap
+	loading   bool
+	failures  int
+	failedAt  time.Time
+	failedHub string // hub the failures came from; another hub starts afresh
+	permanent bool   // retrying won't help: undecodable, too large, or gone
+}
+
+// retryDue reports whether a load should start now.
+func (e sentThumb) retryDue(now time.Time) bool {
+	if e.failures == 0 {
+		return true
+	}
+	if e.permanent || e.failures >= sentThumbMaxAttempts {
+		return false
+	}
+	return now.Sub(e.failedAt) >= sentThumbRetryAfter<<(e.failures-1)
+}
+
+// sentThumbLoadPermanent reports whether a failed load would fail again.
+func sentThumbLoadPermanent(err error) bool {
+	return errors.Is(err, errNoPreview) ||
+		errors.Is(err, protocol.ErrAttachmentTooLarge) ||
+		errors.Is(err, protocol.ErrAttachmentUnavailable) ||
+		errors.Is(err, os.ErrNotExist)
+}
+
 // sentThumbs caches previews of image attachments on sent messages by
-// attachment ID. A nil entry means loading or unloadable (the chip shows).
+// attachment ID.
 var sentThumbs = struct {
 	sync.Mutex
-	m map[string]*ui.Bitmap
-}{m: map[string]*ui.Bitmap{}}
+	m map[string]sentThumb
+}{m: map[string]sentThumb{}}
 
 // cacheSentThumb records a preview the composer already decoded, so the sent
 // message shows it without reloading the image.
@@ -322,29 +399,20 @@ func cacheSentThumb(attachmentID string, thumb *ui.Bitmap) {
 		return
 	}
 	sentThumbs.Lock()
-	sentThumbs.m[attachmentID] = thumb
+	sentThumbs.m[attachmentID] = sentThumb{bitmap: thumb}
 	sentThumbs.Unlock()
 }
 
 // sentAttachmentThumb returns the preview of an image attachment on a sent
 // message, starting a load on first use. It reads LocalPath when the hub is
 // local and otherwise downloads the blob from the hub. nil means not an
-// image, still loading, or unloadable.
+// image, still loading, or unloadable; a failed load retries with backoff
+// unless it failed permanently.
 func sentAttachmentThumb(st *state.AppState, a protocol.Attachment) *ui.Bitmap {
 	mimeType := sentAttachmentMIME(a)
-	if st == nil || a.ID == "" || !isImageMIME(mimeType) {
+	if st == nil || a.ID == "" || !isImageMIME(mimeType) || a.Size > protocol.MaxAttachmentBytes {
 		return nil
 	}
-	sentThumbs.Lock()
-	thumb, seen := sentThumbs.m[a.ID]
-	if !seen {
-		sentThumbs.m[a.ID] = nil
-	}
-	sentThumbs.Unlock()
-	if seen {
-		return thumb
-	}
-
 	localPath := ""
 	if !st.IsRemoteHub() {
 		localPath = a.LocalPath
@@ -353,27 +421,81 @@ func sentAttachmentThumb(st *state.AppState, a protocol.Attachment) *ui.Bitmap {
 	if localPath == "" && !canDownload {
 		return nil
 	}
-	var data []byte
-	runBackend(st, func(ctx context.Context) error {
+
+	hubID := st.ActiveHub.ID
+	sentThumbs.Lock()
+	entry := sentThumbs.m[a.ID]
+	if entry.bitmap == nil && entry.failures > 0 && entry.failedHub != hubID {
+		entry = sentThumb{}
+	}
+	if entry.bitmap != nil || entry.loading || !entry.retryDue(time.Now()) {
+		sentThumbs.Unlock()
+		return entry.bitmap
+	}
+	sentThumbs.m[a.ID] = sentThumb{loading: true, failures: entry.failures, failedAt: entry.failedAt}
+	sentThumbs.Unlock()
+
+	var thumb *ui.Bitmap
+	// decode runs here, off the UI thread: MyGo bitmaps are plain pixels until drawn.
+	decode := func(data []byte) error {
+		if thumb = attachmentThumbnail(mimeType, data); thumb == nil {
+			return fmt.Errorf("%w: %s", errNoPreview, a.Filename)
+		}
+		return nil
+	}
+	runBackendWithTimeout(st, sentThumbQueueTimeout, func(queueCtx context.Context) error {
 		if localPath != "" {
-			raw, err := readLimitedFile(localPath)
-			if err == nil || !canDownload {
-				data = raw
+			release, err := takeSlot(queueCtx, sentThumbDecodeSlots)
+			if err != nil {
+				return err
+			}
+			data, err := readLimitedFile(localPath)
+			if err == nil {
+				err = decode(data)
+				release()
+				return err
+			}
+			release()
+			if !canDownload {
 				return err
 			}
 		}
-		raw, err := downloader.DownloadAttachment(ctx, a.ID)
-		data = raw
-		return err
-	}, func(err error) {
+		releaseDownload, err := takeSlot(queueCtx, sentThumbDownloadSlots)
 		if err != nil {
+			return err
+		}
+		defer releaseDownload()
+		// The load timeout starts once a slot is held, so queueing behind
+		// other previews doesn't eat into it.
+		ctx, cancel := context.WithTimeout(queueCtx, sentThumbLoadTimeout)
+		data, err := downloader.DownloadAttachment(ctx, a.ID)
+		cancel()
+		if err != nil {
+			return err
+		}
+		releaseDecode, err := takeSlot(queueCtx, sentThumbDecodeSlots)
+		if err != nil {
+			return err
+		}
+		defer releaseDecode()
+		return decode(data)
+	}, func(err error) {
+		sentThumbs.Lock()
+		defer sentThumbs.Unlock()
+		if err != nil {
+			sentThumbs.m[a.ID] = sentThumb{
+				failures:  entry.failures + 1,
+				failedAt:  time.Now(),
+				failedHub: hubID,
+				permanent: sentThumbLoadPermanent(err),
+			}
 			return
 		}
-		cacheSentThumb(a.ID, attachmentThumbnail(mimeType, data))
+		sentThumbs.m[a.ID] = sentThumb{bitmap: thumb}
 	})
 	sentThumbs.Lock()
 	defer sentThumbs.Unlock()
-	return sentThumbs.m[a.ID]
+	return sentThumbs.m[a.ID].bitmap
 }
 
 func readLimitedFile(path string) ([]byte, error) {
@@ -381,8 +503,8 @@ func readLimitedFile(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if info.Size() > maxAttachmentBytes {
-		return nil, fmt.Errorf("%s is larger than %d bytes", filepath.Base(path), maxAttachmentBytes)
+	if info.Size() > protocol.MaxAttachmentBytes {
+		return nil, fmt.Errorf("%w: %s is larger than %d bytes", protocol.ErrAttachmentTooLarge, filepath.Base(path), protocol.MaxAttachmentBytes)
 	}
 	return os.ReadFile(path)
 }
