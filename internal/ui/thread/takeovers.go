@@ -19,6 +19,10 @@ import (
 type takeoverUIState struct {
 	ActiveIndex int
 
+	// Minimized collapses the stack to a one-line bar. It lives as long as
+	// the stack element does, so it resets once no request is pending.
+	Minimized bool
+
 	// ClarifyTakeover per-request state (keyed by requestID)
 	ClarifyStep     map[string]int
 	ClarifySelected map[string]map[string][]string // reqID -> questionID -> optionIDs
@@ -67,6 +71,8 @@ func (ts *takeoverUIState) otherPtr(reqID, qID string) *string {
 var (
 	takeoverChevronUpSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3.5 10 8 5.5 12.5 10"/></svg>`))
 	takeoverChevronDnSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="3.5 6 8 10.5 12.5 6"/></svg>`))
+	takeoverMinimizeSVG  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="8" x2="12" y2="8"/></svg>`))
+	takeoverExpandSVG    = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="9.5 3 13 3 13 6.5"/><line x1="8.5" y1="7.5" x2="13" y2="3"/><polyline points="6.5 13 3 13 3 9.5"/><line x1="7.5" y1="8.5" x2="3" y2="13"/></svg>`))
 )
 
 var clarifyLetterKeys = [26]ui.Key{
@@ -108,6 +114,11 @@ func renderTakeoverStack(c *ui.Context, st *state.AppState, threadID string) ui.
 
 	container.Children(func() {
 		activeReq := pending[ts.ActiveIndex]
+
+		if ts.Minimized {
+			renderTakeoverBar(c, ts, threadID, activeReq, ts.ActiveIndex, len(pending))
+			return
+		}
 
 		// Multi-request switcher pills for non-Clarify cards when >1 pending request is queued.
 		// Clarify cards carry their own built-in Devin-style "Needs you 1/N" header with ^ / v cyclers.
@@ -155,15 +166,110 @@ func renderTakeoverStack(c *ui.Context, st *state.AppState, threadID string) ui.
 		case protocol.RequestKindClarify:
 			renderClarifyTakeover(c, st, ts, threadID, activeReq, ts.ActiveIndex, len(pending))
 		case protocol.RequestKindPermission:
-			renderPermissionTakeover(c, st, threadID, activeReq)
+			renderPermissionTakeover(c, st, ts, threadID, activeReq)
 		case protocol.RequestKindEnvRequest:
 			renderEnvRequestTakeover(c, st, ts, threadID, activeReq)
 		default:
-			renderPermissionTakeover(c, st, threadID, activeReq)
+			renderPermissionTakeover(c, st, ts, threadID, activeReq)
 		}
 	})
 
 	return container
+}
+
+// renderTakeoverBar renders the minimized stack: one line reading
+// "● Needs you i/N · <title>". Clicking it or Expand restores the card.
+func renderTakeoverBar(c *ui.Context, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest, idx, total int) {
+	p := theme.Current(c)
+	tk := novaStyle(p)
+	expand := func() { ts.Minimized = false }
+
+	bar := applyCardChrome(
+		ui.Row(c.Key("takeover-bar-"+threadID)).
+			FillWidth().
+			Height(36).
+			Padding(0, 6, 0, 12).
+			AlignItems(ui.Center).
+			Gap(6),
+		tk,
+	).Radius(novaRadiusPanel).Border(0.5, tk.Border2)
+
+	bar.Children(func() {
+		title := takeoverBarTitle(req, idx)
+		body := ui.ButtonBase(c.Key("takeover-bar-open-"+threadID)).
+			Grow(1).
+			Shrink(1).
+			MinWidth(0).
+			Height(28).
+			AlignItems(ui.Center).
+			Gap(6).
+			Cursor(ui.CursorPointer).
+			Label("Needs you: " + title)
+		body.OnClick(expand)
+		body.Children(func() {
+			ui.Box(c).Size(6, 6).Radius(3).Background(p.Accent).Shrink(0)
+			ui.Text(c, "Needs you").FontSize(12).FontWeight(500).TextColor(p.TextMuted).SingleLine().Shrink(0)
+			ui.Text(c, fmt.Sprintf("%d/%d", idx+1, total)).
+				FontSize(12).
+				FontWeight(500).
+				TextColor(p.TextFaint).
+				FontFeatures("tnum").
+				SingleLine().
+				Shrink(0)
+			ui.Text(c, "·").FontSize(12).TextColor(p.TextFaint).SingleLine().Shrink(0)
+			ui.Text(c, title).
+				FontSize(12.5).
+				FontWeight(500).
+				TextColor(p.Text).
+				SingleLine().
+				Grow(1).
+				Shrink(1).
+				MinWidth(0)
+		})
+		takeoverHeaderButton(c, "takeover-bar-expand-"+threadID, "Expand", "Expand", func(fg ui.Color) {
+			ui.Icon(c, takeoverExpandSVG).Size(12, 12).TextColor(fg)
+		}, expand)
+	})
+}
+
+// takeoverBarTitle is the minimized bar's title: the request title, else the
+// first clarify question, else the kind's short label.
+func takeoverBarTitle(req protocol.RuntimeRequest, idx int) string {
+	if t := strings.TrimSpace(req.Title); t != "" {
+		return t
+	}
+	if req.Kind == protocol.RequestKindClarify && len(req.Questions) > 0 {
+		if q := strings.TrimSpace(req.Questions[0].Prompt); q != "" {
+			return q
+		}
+	}
+	return takeoverShortLabel(req, idx)
+}
+
+// takeoverHeaderButton is the 24x24 icon button used in takeover headers.
+func takeoverHeaderButton(c *ui.Context, key, label, tooltip string, icon func(fg ui.Color), onClick func()) {
+	p := theme.Current(c)
+	btn := ui.ButtonBase(c.Key(key)).
+		Size(24, 24).
+		Center().
+		Radius(5).
+		Shrink(0).
+		Cursor(ui.CursorPointer).
+		Tooltip(tooltip).
+		Label(label)
+	fg := p.TextMuted
+	if btn.Hovered() {
+		btn.Background(p.SurfaceHover)
+		fg = p.Text
+	}
+	btn.OnClick(onClick)
+	btn.Children(func() { icon(fg) })
+}
+
+func takeoverMinimizeButton(c *ui.Context, ts *takeoverUIState, reqID string) {
+	takeoverHeaderButton(c, "takeover-min-"+reqID, "Minimize", "Minimize", func(fg ui.Color) {
+		ui.Icon(c, takeoverMinimizeSVG).Size(12, 12).TextColor(fg)
+	}, func() { ts.Minimized = true })
 }
 
 func takeoverShortLabel(req protocol.RuntimeRequest, idx int) string {
@@ -439,6 +545,8 @@ func renderClarifyTakeover(
 							ui.Icon(c, takeoverChevronDnSVG).Size(12, 12).TextColor(nextFg)
 						})
 					}
+
+					takeoverMinimizeButton(c, ts, req.ID)
 
 					closeBtn := ui.ButtonBase(c.Key("clarify-close-"+req.ID)).
 						Size(24, 24).
@@ -745,7 +853,7 @@ func renderClarifyTakeover(
 
 // renderPermissionTakeover renders tool/command permission approval with Allow
 // (Cmd+Enter shortcut), Always allow, Deny, and Later actions.
-func renderPermissionTakeover(c *ui.Context, st *state.AppState, threadID string, req protocol.RuntimeRequest) {
+func renderPermissionTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest) {
 	p := theme.Current(c)
 
 	allowNow := func() {
@@ -796,9 +904,12 @@ func renderPermissionTakeover(c *ui.Context, st *state.AppState, threadID string
 				}
 				ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
 			})
-			if req.ToolName != "" {
-				theme.Badge(c, req.ToolName, tk.WarningFg, p.WarningSoft)
-			}
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+				if req.ToolName != "" {
+					theme.Badge(c, req.ToolName, tk.WarningFg, p.WarningSoft)
+				}
+				takeoverMinimizeButton(c, ts, req.ID)
+			})
 		})
 
 		if req.Description != "" {
@@ -931,7 +1042,10 @@ func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 				}
 				ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
 			})
-			theme.Badge(c, fmt.Sprintf("%d vars", len(req.EnvFields)), tk.Info, p.InfoSoft)
+			ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+				theme.Badge(c, fmt.Sprintf("%d vars", len(req.EnvFields)), tk.Info, p.InfoSoft)
+				takeoverMinimizeButton(c, ts, req.ID)
+			})
 		})
 
 		if req.Description != "" {

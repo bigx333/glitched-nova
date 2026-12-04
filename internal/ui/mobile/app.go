@@ -134,6 +134,9 @@ type Shell struct {
 	ClarifyUseOther  map[string]bool
 	ClarifyStep      map[string]int
 	ClarifyActiveIdx map[string]int
+	// TakeoverMinimized collapses a thread's takeover card to a one-line
+	// bar (threadID -> minimized). Cleared once the thread has no pending request.
+	TakeoverMinimized map[string]bool
 	ExpandedItems    map[string]bool
 	NotifPreviews    state.PlainPreviewCache
 	EnvDrafts        map[string]*string
@@ -205,6 +208,7 @@ func NewShell() *Shell {
 		ClarifyUseOther:  make(map[string]bool),
 		ClarifyStep:      make(map[string]int),
 		ClarifyActiveIdx: make(map[string]int),
+		TakeoverMinimized: make(map[string]bool),
 		ExpandedItems:    make(map[string]bool),
 		EnvDrafts:        make(map[string]*string),
 		EnvRevealed:        make(map[string]bool),
@@ -250,6 +254,9 @@ func (s *Shell) ensureMaps() {
 	}
 	if s.ClarifyActiveIdx == nil {
 		s.ClarifyActiveIdx = make(map[string]int)
+	}
+	if s.TakeoverMinimized == nil {
+		s.TakeoverMinimized = make(map[string]bool)
 	}
 	if s.ExpandedItems == nil {
 		s.ExpandedItems = make(map[string]bool)
@@ -340,6 +347,11 @@ func RootView(c *ui.Context, st *state.AppState, s *Shell) ui.Element {
 		s = NewShell()
 	}
 	s.ensureMaps()
+	for tid := range s.TakeoverMinimized {
+		if len(st.PendingRequestsFor(tid)) == 0 {
+			delete(s.TakeoverMinimized, tid)
+		}
+	}
 	s.ensureMarkdownLinks(c, st)
 	if s.DataDir != "" && !st.ProvidersLoaded {
 		if hk := mobileHubCacheKey(st); hk != s.cachedHubKey {
