@@ -170,10 +170,42 @@ func (s *AppState) ActiveRoute() Route {
 	return Route{Kind: RouteNew}
 }
 
+// HasNewThreadTab reports whether any open tab currently shows the New thread page.
+func (s *AppState) HasNewThreadTab() bool {
+	for i := range s.Tabs {
+		if s.Tabs[i].Route.Kind == RouteNew {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *AppState) focusNewThreadTab(query string) *Tab {
+	for i := range s.Tabs {
+		if s.Tabs[i].Route.Kind == RouteNew {
+			if query != "" {
+				s.Tabs[i].Route.Query = query
+				if idx := s.Tabs[i].HistoryIdx; idx >= 0 && idx < len(s.Tabs[i].History) {
+					s.Tabs[i].History[idx] = s.Tabs[i].Route
+				}
+			}
+			s.ActiveTabID = s.Tabs[i].ID
+			s.syncSidebarSettingsSection(s.Tabs[i].Route)
+			return s.ActiveTab()
+		}
+	}
+	return nil
+}
+
 // NewTab opens and selects a new window tab positioned after pinned tabs or at the end.
 func (s *AppState) NewTab(route Route) *Tab {
 	if route.Kind == "" {
 		route.Kind = RouteNew
+	}
+	if route.Kind == RouteNew {
+		if existing := s.focusNewThreadTab(route.Query); existing != nil {
+			return existing
+		}
 	}
 	if route.Kind == RouteSettings && route.Section == "" {
 		route.Section = s.Sidebar.ActiveSettingsSection
@@ -254,6 +286,11 @@ func (s *AppState) ReopenClosedTab() bool {
 	}
 	last := s.ClosedTabs[len(s.ClosedTabs)-1]
 	s.ClosedTabs = s.ClosedTabs[:len(s.ClosedTabs)-1]
+	if last.Route.Kind == RouteNew {
+		if existing := s.focusNewThreadTab(last.Route.Query); existing != nil {
+			return true
+		}
+	}
 	if last.ID == "" || s.tabIndex(last.ID) >= 0 {
 		last.ID = s.nextID("tab")
 	}
@@ -354,6 +391,11 @@ func (s *AppState) MoveTab(fromID, toID string) bool {
 func (s *AppState) Navigate(route Route) {
 	if route.Kind == "" {
 		route.Kind = RouteNew
+	}
+	if route.Kind == RouteNew {
+		if existing := s.focusNewThreadTab(route.Query); existing != nil {
+			return
+		}
 	}
 	if route.Kind == RouteSettings && route.Section == "" {
 		route.Section = s.Sidebar.ActiveSettingsSection

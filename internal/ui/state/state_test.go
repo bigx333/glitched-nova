@@ -85,6 +85,45 @@ func TestTabHistoryReopenAndPin(t *testing.T) {
 	}
 }
 
+func TestSingleNewThreadTabDeduplication(t *testing.T) {
+	st := state.NewAppState(nil)
+	if !st.HasNewThreadTab() || len(st.Tabs) != 1 {
+		t.Fatalf("expected initial New thread tab, got %+v", st.Tabs)
+	}
+	firstNewID := st.Tabs[0].ID
+
+	// Calling NewTab(RouteNew) again focuses existing New thread tab instead of adding one.
+	if got := st.NewTab(state.Route{Kind: state.RouteNew}); got == nil || got.ID != firstNewID || len(st.Tabs) != 1 {
+		t.Fatalf("expected NewTab(RouteNew) to reuse %s, got %+v (len=%d)", firstNewID, got, len(st.Tabs))
+	}
+
+	// Open a second tab on another route; Navigate(RouteNew) jumps back to the existing New thread tab.
+	second := st.NewTab(state.Route{Kind: state.RouteSettings})
+	if len(st.Tabs) != 2 || st.ActiveTabID != second.ID {
+		t.Fatalf("expected active settings tab, got len=%d active=%s", len(st.Tabs), st.ActiveTabID)
+	}
+	st.Navigate(state.Route{Kind: state.RouteNew, Query: "draft"})
+	if len(st.Tabs) != 2 || st.ActiveTabID != firstNewID || st.ActiveRoute().Query != "draft" {
+		t.Fatalf("expected Navigate(RouteNew) to focus %s with query, got len=%d active=%s route=%+v", firstNewID, len(st.Tabs), st.ActiveTabID, st.ActiveRoute())
+	}
+
+	// Closing another New thread after closing when a RouteNew exists: reopen focuses existing rather than adding.
+	st.CloseTab(firstNewID)
+	if len(st.Tabs) != 1 || st.HasNewThreadTab() {
+		t.Fatalf("expected only settings tab left, got %+v", st.Tabs)
+	}
+	// Reopen restores New thread tab, and opening again after navigated away doesn't duplicate.
+	if !st.ReopenClosedTab() || len(st.Tabs) != 2 || !st.HasNewThreadTab() {
+		t.Fatalf("expected ReopenClosedTab to restore New thread tab, got %+v", st.Tabs)
+	}
+	// Push another RouteNew onto ClosedTabs manually by navigating a new tab? No, test NewTab once one exists:
+	reopenedID := st.ActiveTabID
+	st.SelectTab(second.ID)
+	if got := st.NewTab(state.Route{Kind: state.RouteNew}); got.ID != reopenedID || len(st.Tabs) != 2 {
+		t.Fatalf("expected NewTab to focus reopened %s, got %+v", reopenedID, st.Tabs)
+	}
+}
+
 func TestSidebarWidthSnapAndClamp(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.SetSidebarWidth(280)

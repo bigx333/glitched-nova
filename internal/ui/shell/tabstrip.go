@@ -98,10 +98,14 @@ func DesktopTabStrip(c *ui.Context, st *state.AppState) ui.Element {
 			}
 
 			// "+" New Tab button directly after last tab
-			theme.IconButton(c.Key("btn-new-tab"), "plus", "New Tab (⌘T)", false).
-				OnClick(func() {
+			newTabBtn := theme.IconButton(c.Key("btn-new-tab"), "plus", "New Tab (⌘T)", false)
+			if st.HasNewThreadTab() {
+				newTabBtn.Disabled(true).Opacity(0.35)
+			} else {
+				newTabBtn.OnClick(func() {
 					st.NewTab(state.Route{Kind: state.RouteNew})
 				})
+			}
 		})
 
 		// Right side: global Needs you queue pill + quiet CLI update icon + daemon connection indicator
@@ -178,7 +182,7 @@ func renderWindowTab(c *ui.Context, st *state.AppState, tab state.Tab) {
 		if m.Item(pinLabel).Chosen() {
 			st.TogglePinTab(tab.ID)
 		}
-		if m.Item("Duplicate Tab").Chosen() {
+		if m.Item("Duplicate Tab").Disabled(tab.Route.Kind == state.RouteNew).Chosen() {
 			st.NewTab(tab.Route)
 		}
 		m.Separator()

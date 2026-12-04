@@ -882,7 +882,7 @@ func TestNovaChromeSurfaceLadderAndFooterFitAt240(t *testing.T) {
 	st.Sidebar.Width = theme.SidebarDefaultWidth
 	// Add a pinned tab and normal tab to exercise both tab treatments.
 	st.Tabs[0].Pinned = true
-	st.NewTab(state.Route{Kind: state.RouteNew})
+	st.NewTab(state.Route{Kind: state.RouteThreads})
 
 	view := func(c *ui.Context) {
 		shell.RootView(c, st, shell.RouteRenderer{})
@@ -2358,5 +2358,43 @@ func TestSettingsCatalogAndCommandPaletteDriveConsolidation(t *testing.T) {
 		if got.Kind != tc.wantKnd || got.Section != tc.wantSec {
 			t.Fatalf("Command Palette %q navigated to %+v, want kind=%q section=%q", tc.click, got, tc.wantKnd, tc.wantSec)
 		}
+	}
+}
+
+func TestTabStripDisablesNewTabButtonWhenNewThreadOpen(t *testing.T) {
+	st := seedTestState()
+	tt := ui.NewTester(func(c *ui.Context) {
+		shell.RootView(c, st, shell.RouteRenderer{})
+	}, 1280, 800)
+
+	// Starts with a single New thread tab: clicking "+" does nothing.
+	if len(st.Tabs) != 1 || !st.HasNewThreadTab() {
+		t.Fatalf("expected 1 New thread tab initially, got %+v", st.Tabs)
+	}
+	_ = tt.Click("New Tab (⌘T)")
+	if len(st.Tabs) != 1 {
+		t.Fatalf("expected New Tab button disabled while New thread tab open, got %d tabs", len(st.Tabs))
+	}
+
+	// Replace the New thread tab with a thread route -> "+" becomes enabled and opens one New thread tab.
+	st.Navigate(state.Route{Kind: state.RouteThread, ID: "th-cap-1"})
+	threadTabID := st.ActiveTabID
+	tt.Frame()
+	if st.HasNewThreadTab() {
+		t.Fatal("expected HasNewThreadTab=false when only thread tab is open")
+	}
+	if err := tt.Click("New Tab (⌘T)"); err != nil {
+		t.Fatalf("click enabled New Tab failed: %v", err)
+	}
+	if len(st.Tabs) != 2 || !st.HasNewThreadTab() || st.ActiveRoute().Kind != state.RouteNew {
+		t.Fatalf("expected 2 tabs with active New thread tab, got len=%d route=%+v", len(st.Tabs), st.ActiveRoute())
+	}
+
+	// Switching focus back to the thread tab keeps "+" disabled because New thread is still open.
+	st.SelectTab(threadTabID)
+	tt.Frame()
+	_ = tt.Click("New Tab (⌘T)")
+	if len(st.Tabs) != 2 {
+		t.Fatalf("expected New Tab button to stay disabled while New thread tab exists, got %d tabs", len(st.Tabs))
 	}
 }
