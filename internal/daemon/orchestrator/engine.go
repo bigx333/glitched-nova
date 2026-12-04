@@ -242,9 +242,13 @@ type activeSession struct {
 	lastSettledRunID    string
 	followUp            *followUpTurn
 	reopenBaseUsage     *protocol.TokenUsage
-	// inferredSteerRunID is the run in which a steer was taken as answered
-	// only because output came from a later provider message.
+	// inferredSteerRunID is the run in which steers (inferredSteerIDs) were
+	// taken as answered only because output came from a later provider
+	// message. Run-less output within followUpWindow of lastSettledAt may
+	// reopen it.
 	inferredSteerRunID string
+	inferredSteerIDs   []string
+	lastSettledAt      time.Time
 
 	// pumpDone closes once the session event pump goroutine exits.
 	pumpDone chan struct{}
@@ -2264,6 +2268,7 @@ func (e *Engine) dispatchTurnToSession(
 	as.activeMsgItems = 0
 	as.reopenBaseUsage = nil
 	as.inferredSteerRunID = ""
+	as.inferredSteerIDs = nil
 	if as.resumedFrom != "" && !as.resumeConfirmed && !alreadyRetried {
 		as.resumeRetry = &resumeRetryState{
 			payload:        p,
@@ -3249,6 +3254,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			as.ctrl.AckSteer(ev.Steered.SteerID)
 		}
 		if ev.Steered != nil {
+			e.noteSteerConfirmed(as, ev.Steered.SteerID)
 			e.splitAssistantMessageAtSteer(ctx, as, ev.Steered.SteerID, redactVals)
 		}
 
@@ -3379,6 +3385,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	if outcome == "settled" || outcome == "completed" || outcome == "" {
 		as.resumeConfirmed = true
 		as.lastSettledRunID = runID
+		as.lastSettledAt = now
 	}
 	// A steer still unanswered may be answered as a follow-up turn: hold the
 	// run's end until it comes.
@@ -3729,9 +3736,10 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		}
 		as.mu.Unlock()
 		if !armed {
-			// A dispatch, stop or exit took the follow-up before it could
-			// finish; none of them wants the queue drained.
-			finish(false)
+			// A taker (dispatch, stop, exit, or a rejected steer) took the
+			// follow-up before it could finish. Only a rejected steer asks for
+			// the queue drain.
+			finish(fu.drainOnFinish)
 		}
 		return
 	}

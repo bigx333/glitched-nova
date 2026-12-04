@@ -837,3 +837,78 @@ func TestFollowUpTakenDuringSettleDoesNotDrain(t *testing.T) {
 		t.Fatalf("follow-up taken mid-settle drained the queue: %+v", q)
 	}
 }
+
+// A steer rejected while the settle that armed its follow-up is still
+// finishing ends the run and, like any rejected steer, drains the queue.
+func TestSteerRejectedDuringSettleDrains(t *testing.T) {
+	ctx, eng, as, th, runID := startUnackedSteerThread(t)
+	ends := countRunEnds(eng, &runID)
+	if _, err := eng.SendMessage(ctx, "cmd-q", protocol.MessageSendParams{ThreadID: th.ID, Text: "Queued for later", Delivery: "queue"}); err != nil {
+		t.Fatalf("queue SendMessage: %v", err)
+	}
+	queued, _ := eng.store.ListQueuedMessages(ctx, th.ID)
+	if len(queued) != 1 {
+		t.Fatalf("queue = %+v, want 1 item", queued)
+	}
+	as.mu.Lock()
+	steerID := as.pendingSteerID
+	as.mu.Unlock()
+	eng.beforeFollowUpFinishSet = func() {
+		eng.beforeFollowUpFinishSet = nil
+		eng.disarmSteer(as, steerID)
+	}
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	if eng.followUpPending(th.ID) || ends.get() != 1 {
+		t.Fatalf("after the steer was rejected mid-settle: pending=%v ends=%d, want ended once", eng.followUpPending(th.ID), ends.get())
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		q, _ := eng.store.ListQueuedMessages(ctx, th.ID)
+		return len(q) == 0 || q[0].ID != queued[0].ID
+	}, "steer rejected mid-settle did not drain the queue")
+}
+
+// steerBetweenProviderMessages runs a turn in which a steer's answer is only
+// inferred (output from a later provider message), then settles it.
+func steerBetweenProviderMessages(t *testing.T) (context.Context, *Engine, *activeSession, protocol.Thread) {
+	t.Helper()
+	noAck := false
+	ctx, _, eng, th := startSteerSplitThread(t, provider.MockTurnScript{WaitUntilStopped: true, AckSteers: &noAck})
+	waitUntil(t, 3*time.Second, func() bool { return eng.hasActiveRun(th.ID) && eng.hasLiveSession(th.ID) }, "run did not start")
+	as := sessionFor(t, eng, th.ID)
+	eng.handleProviderEvent(ctx, as, textEvent("api-msg-1", "Looking."))
+	steerAndAwaitWrite(t, ctx, eng, as, th.ID, "Change of plan")
+	eng.handleProviderEvent(ctx, as, textEvent("api-msg-2", "Done."))
+	return ctx, eng, as, th
+}
+
+// Run-less output long after the settle is not a late answer to an inferred
+// steer: the reopen allowance lasts followUpWindow.
+func TestInferredSteerReopenExpires(t *testing.T) {
+	ctx, eng, as, th := steerBetweenProviderMessages(t)
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	as.mu.Lock()
+	as.lastSettledAt = as.lastSettledAt.Add(-2 * eng.followUpWindow)
+	as.mu.Unlock()
+	eng.handleProviderEvent(ctx, as, textEvent("api-msg-3", "Much later."))
+	if eng.hasActiveRun(th.ID) {
+		t.Fatal("output after followUpWindow reopened the settled run")
+	}
+}
+
+// A provider confirming the steer inside the run means it was answered there,
+// so later run-less output does not reopen the run.
+func TestConfirmedSteerDropsInferredReopen(t *testing.T) {
+	ctx, eng, as, th := steerBetweenProviderMessages(t)
+	as.mu.Lock()
+	steerIDs := append([]string(nil), as.inferredSteerIDs...)
+	as.mu.Unlock()
+	if len(steerIDs) != 1 {
+		t.Fatalf("inferred steers = %v, want 1", steerIDs)
+	}
+	eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventSteered, Steered: &provider.SteeredEvent{SteerID: steerIDs[0]}})
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	eng.handleProviderEvent(ctx, as, textEvent("api-msg-3", "Unrelated."))
+	if eng.hasActiveRun(th.ID) {
+		t.Fatal("output after a confirmed steer reopened the settled run")
+	}
+}

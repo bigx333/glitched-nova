@@ -41,6 +41,9 @@ type followUpTurn struct {
 	// opening is set while openFollowUpTurn writes the reopened message: the
 	// follow-up stays armed (the thread stays busy) but can no longer expire.
 	opening bool
+	// drainOnFinish is set by a taker that wants the queue drained but found
+	// no finish yet; the settle still attaching it then drains.
+	drainOnFinish bool
 }
 
 // armSteer records a steer about to be written to the provider. A steer
@@ -92,6 +95,7 @@ func (e *Engine) disarmSteer(as *activeSession, steerID string) {
 				cur.steerID, cur.extraSteers = cur.extraSteers[0], cur.extraSteers[1:]
 			} else {
 				fu = takeFollowUpLocked(as)
+				fu.drainOnFinish = true
 			}
 		}
 	}
@@ -223,6 +227,7 @@ func (e *Engine) splitAtProviderMessageBoundary(ctx context.Context, as *activeS
 	// been in flight before the steer arrived. Let run-less output after the
 	// run settles reopen it.
 	as.inferredSteerRunID = as.activeRunID
+	as.inferredSteerIDs = append(as.inferredSteerIDs, as.pendingSteerIDs...)
 	if !split {
 		markSteersAnsweredLocked(as, steerID)
 		clearPendingSteerLocked(as)
@@ -344,7 +349,7 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 		return
 	}
 	fu := as.followUp
-	if fu == nil && as.inferredSteerRunID != "" && as.inferredSteerRunID == as.lastSettledRunID {
+	if fu == nil && as.inferredSteerRunID != "" && as.inferredSteerRunID == as.lastSettledRunID && now.Sub(as.lastSettledAt) <= e.followUpWindow {
 		// A steer answered by inference alone was in fact answered by this
 		// follow-up turn. The run had already finished, so there is no finish.
 		fu = &followUpTurn{runID: as.lastSettledRunID}
@@ -355,6 +360,7 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 		return
 	}
 	as.inferredSteerRunID = ""
+	as.inferredSteerIDs = nil
 	// Keep the follow-up armed while the message is written, so the thread
 	// stays busy and new input can't start a turn that would take this output.
 	fu.opening = true
@@ -466,6 +472,18 @@ func (e *Engine) finishFollowUpIfArmed(as *activeSession, fu *followUpTurn, drai
 	as.mu.Unlock()
 	if armed && fu.finish != nil {
 		fu.finish(drain)
+	}
+}
+
+// noteSteerConfirmed drops the late-reopen allowance when the provider
+// confirms, inside the run, a steer whose answer was only inferred: it was
+// answered in that run after all.
+func (e *Engine) noteSteerConfirmed(as *activeSession, steerID string) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if as.inferredSteerRunID != "" && as.activeRunID == as.inferredSteerRunID && slices.Contains(as.inferredSteerIDs, steerID) {
+		as.inferredSteerRunID = ""
+		as.inferredSteerIDs = nil
 	}
 }
 
