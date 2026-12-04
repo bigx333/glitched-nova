@@ -444,7 +444,7 @@ func (e *Engine) runSilentIdleCompaction(parentCtx context.Context, thread proto
 	}()
 
 	// Re-verify eligibility right before launching the CLI.
-	if !e.idleCompactEnabled.Load() || e.hasActiveRun(thread.ID) {
+	if !e.idleCompactEnabled.Load() || e.hasActiveRun(thread.ID) || e.followUpPending(thread.ID) {
 		return
 	}
 	fresh, err := e.store.GetThread(compactCtx, thread.ID)
@@ -474,7 +474,7 @@ func (e *Engine) runSilentIdleCompaction(parentCtx context.Context, thread proto
 	existing := e.sessions[fresh.ID]
 	if existing != nil {
 		existing.mu.Lock()
-		busy := existing.activeRunID != ""
+		busy := existing.activeRunID != "" || existing.followUp != nil
 		existing.mu.Unlock()
 		if busy {
 			e.sessionsMu.Unlock()
@@ -529,7 +529,7 @@ func (e *Engine) runSilentIdleCompaction(parentCtx context.Context, thread proto
 	}()
 
 	// Final gate right before sending /compact (in case user sent a message or disabled setting).
-	if !e.idleCompactEnabled.Load() || compactCtx.Err() != nil || e.hasActiveRun(fresh.ID) {
+	if !e.idleCompactEnabled.Load() || compactCtx.Err() != nil || e.hasActiveRun(fresh.ID) || e.followUpPending(fresh.ID) {
 		return
 	}
 

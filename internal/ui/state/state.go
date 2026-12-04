@@ -277,7 +277,11 @@ type AppState struct {
 	PendingLaunches map[string]*PendingLaunch
 	ThreadErrors    map[string]string
 	ActiveMessages  map[string][]protocol.Message
-	ActiveTurnItems map[string][]protocol.TurnItem
+	// turnEndedMessages holds, per thread, the IDs of messages a TurnEnd delta
+	// settled. The daemon persists their final status before that delta, so a
+	// streaming message.list snapshot of one is always stale.
+	turnEndedMessages          map[string]map[string]bool
+	ActiveTurnItems            map[string][]protocol.TurnItem
 	ActiveRequests             map[string][]protocol.RuntimeRequest
 	QueuedMessages             map[string][]protocol.QueuedMessage
 	PromptSuggestions          map[string]protocol.PromptSuggestionDelta
@@ -1586,6 +1590,7 @@ func (s *AppState) RemoveThread(id string) {
 	s.Captains = slices.DeleteFunc(s.Captains, func(th protocol.Thread) bool { return th.ID == id })
 	delete(s.ThreadErrors, id)
 	delete(s.ActiveMessages, id)
+	delete(s.turnEndedMessages, id)
 	delete(s.ActiveTurnItems, id)
 	delete(s.ActiveRequests, id)
 	delete(s.QueuedMessages, id)
@@ -2406,7 +2411,10 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 		if cur.Role == protocol.RoleAssistant && cur.Status != "" {
 			idx := slices.IndexFunc(merged, func(m protocol.Message) bool { return m.ID == cur.ID })
 			if idx >= 0 && merged[idx].Status == "streaming" && strings.HasPrefix(cur.Text, merged[idx].Text) &&
-				(turnEnded || len(cur.Text) > len(merged[idx].Text)) {
+				(turnEnded || s.turnEndedMessages[threadID][cur.ID] || len(cur.Text) > len(merged[idx].Text)) {
+				if cur.ModelID == "" {
+					cur.ModelID = merged[idx].ModelID
+				}
 				merged[idx] = cur
 				continue
 			}
@@ -3138,6 +3146,13 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				msg.Usage = d.TurnEnd.Usage
 			}
 			msg.UpdatedAt = time.Now()
+			if s.turnEndedMessages == nil {
+				s.turnEndedMessages = make(map[string]map[string]bool)
+			}
+			if s.turnEndedMessages[tid] == nil {
+				s.turnEndedMessages[tid] = make(map[string]bool)
+			}
+			s.turnEndedMessages[tid][msg.ID] = true
 		}
 		if th, ok := s.FindThread(tid); ok && th.Status == protocol.ThreadStatusWorking {
 			th.Status = protocol.ThreadStatusIdle

@@ -29,7 +29,8 @@ const defaultFollowUpWindow = 15 * time.Second
 // instead of starting a turn that would take the follow-up's output.
 type followUpTurn struct {
 	// runID is the run to reopen; empty starts a new run (no user message)
-	// because the run the steer was queued behind ended in an error.
+	// because the run the steer was queued behind ended in an error, or
+	// because the provider started the turn on its own.
 	runID   string
 	steerID string
 	// extraSteers were written while the follow-up was awaited. The provider
@@ -144,6 +145,35 @@ func clearPendingSteerLocked(as *activeSession) {
 func (e *Engine) armFollowUpLocked(as *activeSession, fu *followUpTurn) {
 	as.followUp = fu
 	fu.timer = time.AfterFunc(e.followUpWindow, func() { e.expireFollowUp(as, fu) })
+}
+
+// defaultProviderTurnWatchdog is long enough for any real turn's first
+// output (retries, large contexts); it only catches a start no turn follows.
+const defaultProviderTurnWatchdog = 10 * time.Minute
+
+// armProviderTurnLocked awaits a turn the provider started while no run was
+// active (Claude's system init after waking on a background task
+// notification) as a follow-up that has started: the thread stays busy, so
+// input steers into it and an interrupt waits for its result, and its first
+// output opens the run. Only its result, a stop or the session's exit end it,
+// so a turn with no output leaves no run behind. When that turn answers a
+// steer only inferred as answered, it reopens the steer's run instead.
+func (e *Engine) armProviderTurnLocked(as *activeSession, now time.Time) {
+	fu := &followUpTurn{started: true}
+	if as.inferredSteerRunID != "" && as.inferredSteerRunID == as.lastSettledRunID && now.Sub(as.lastSettledAt) <= e.followUpWindow {
+		fu.runID = as.lastSettledRunID
+	}
+	as.followUp = fu
+	fu.timer = time.AfterFunc(e.turnStartWatch, func() {
+		as.mu.Lock()
+		if as.followUp != fu || fu.opening {
+			as.mu.Unlock()
+			return
+		}
+		takeFollowUpLocked(as)
+		as.mu.Unlock()
+		e.drainAfterProviderTurn(as)
+	})
 }
 
 // takeFollowUpLocked disarms the session's follow-up. The caller runs its
@@ -346,9 +376,9 @@ func (e *Engine) splitAssistantMessageAtSteer(ctx context.Context, as *activeSes
 }
 
 // openFollowUpTurn reopens the run a steer was sent into when the provider
-// answers it as a follow-up turn after that run settled. The output streams
-// into a new assistant message, and the follow-up's own turn end settles the
-// run again.
+// answers it as a follow-up turn after that run settled, or opens a new run
+// for a turn the provider started on its own. The output streams into a new
+// assistant message, and the turn's own end settles the run.
 func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	now := e.nowFn()
 	as.mu.Lock()

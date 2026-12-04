@@ -132,6 +132,9 @@ type Engine struct {
 	nowFn     func() time.Time
 	// followUpWindow bounds the wait for a provider's follow-up turn.
 	followUpWindow time.Duration
+	// turnStartWatch bounds how long a provider turn start may wait for
+	// its first output, see armProviderTurnLocked.
+	turnStartWatch time.Duration
 	// beforeFollowUpReopen, when set (tests only), runs between writing a
 	// reopened follow-up's message and claiming the run.
 	beforeFollowUpReopen func()
@@ -266,6 +269,9 @@ type activeSession struct {
 	inferredSteerRunID string
 	inferredSteerIDs   []string
 	lastSettledAt      time.Time
+	// turnEnded is set once a run of this session has ended, see
+	// armProviderTurnLocked.
+	turnEnded bool
 
 	// ledgerNotifications marks Captain notification steers while they are
 	// in the steer ledger (across turns), so a re-dispatch keeps them internal.
@@ -335,6 +341,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		vault:              vault,
 		nowFn:              cfg.Now,
 		followUpWindow:     defaultFollowUpWindow,
+		turnStartWatch:     defaultProviderTurnWatchdog,
 		threadLocks:        NewKeyedLock(),
 		sessions:           make(map[string]*activeSession),
 		staleSessions:      make(map[string]map[string]bool),
@@ -2289,6 +2296,8 @@ func (e *Engine) dispatchTurnToSession(
 
 	now := e.nowFn()
 	as.mu.Lock()
+	// A provider turn start handled since the take above belongs to this turn.
+	lateFU := takeFollowUpLocked(as)
 	provSessionID := as.providerSessionID
 	as.activeRunID = p.RunID
 	as.activeMessageID = assistantMsgID
@@ -2336,6 +2345,9 @@ func (e *Engine) dispatchTurnToSession(
 		as.handoffNeeded = false
 	}
 	as.mu.Unlock()
+	if lateFU != nil && lateFU.finish != nil {
+		lateFU.finish(false)
+	}
 
 	e.syncKeepAwake()
 	e.ClearPromptSuggestion(thread.ID)
@@ -2970,6 +2982,12 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.mu.Lock()
 		as.providerSessionID = ev.SessionStarted.ProviderSessionID
 		runID := as.activeRunID
+		// Only a session that has ended a turn can start one of its own:
+		// a start before that is the provider's handshake (Codex, ACP) or
+		// the turn about to be dispatched.
+		if runID == "" && as.followUp == nil && as.turnEnded && !as.closed {
+			e.armProviderTurnLocked(as, now)
+		}
 		as.mu.Unlock()
 		if runID != "" {
 			_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusRunning, ev.SessionStarted.ProviderSessionID, "", nil, nil)
@@ -3464,6 +3482,15 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		fu := takeFollowUpLocked(as)
 		if fu == nil || fu.finish == nil {
 			as.mu.Unlock()
+			// A follow-up turn with no run to finish (a provider-started turn,
+			// or a steer's follow-up after its run had already finished) ended
+			// without output. Like a run, it drains the queue only when it
+			// ended cleanly: an interrupted or aborted one was stopped for
+			// input that starts its own turn, and a failed one must not
+			// dispatch more input on its own.
+			if fu != nil && drain && (outcome == "settled" || outcome == "completed" || outcome == "") {
+				e.drainAfterProviderTurn(as)
+			}
 			return
 		}
 		// Settling until the run's end is published, so an interrupt waiting
@@ -3516,6 +3543,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	as.activeRunID = ""
 	as.activeMessageID = ""
 	as.activeTurnID = ""
+	as.turnEnded = true
 	as.settling = true
 	as.resumeRetry = nil
 	as.lastSettledRunID = ""
@@ -3895,33 +3923,60 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 	// 8. Auto-drain next queued message when the turn settled cleanly, or launch
 	// fallback prompt prediction for non-native providers (e.g. Antigravity ACP).
 	if drain && runStatus == protocol.RunStatusCompleted && !e.closed.Load() {
-		if next, err := e.store.DequeueNextMessage(ctx, as.threadID); err == nil && next != nil {
-			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
-				ProjectID: thread.ProjectID,
-				ThreadID:  as.threadID,
-			})
-			var attIDs []string
-			for _, a := range next.Attachments {
-				attIDs = append(attIDs, a.ID)
-			}
-			go func(tid, text, mode string, atts []string) {
-				if mode == queuedMessageModeNotification || mode == queuedMessageModeSteerRedispatch {
-					_, _ = e.sendWithoutUserMessage(context.Background(), tid, text, atts, "auto", mode)
-					return
-				}
-				_, _ = e.SendMessage(context.Background(), "", protocol.MessageSendParams{
-					ThreadID:      tid,
-					Text:          text,
-					AttachmentIDs: atts,
-					Delivery:      "auto",
-				})
-			}(as.threadID, next.Text, next.Mode, attIDs)
-		} else if !needsAttention && e.promptSuggestionsEnabled.Load() && isPromptSuggestionEligible(thread) {
+		if !e.drainNextQueued(ctx, as.threadID, thread.ProjectID) && !needsAttention && e.promptSuggestionsEnabled.Load() && isPromptSuggestionEligible(thread) {
 			if adapter, aerr := e.registry.Get(as.providerID); aerr == nil && adapter != nil && !adapter.Capabilities().PromptSuggestions {
 				e.predictPromptSuggestionFallback(thread, runID, as.providerID, as.modelID, as.cwd)
 			}
 		}
 	}
+}
+
+// drainNextQueued dispatches the thread's next queued message, reporting
+// whether there was one.
+func (e *Engine) drainNextQueued(ctx context.Context, threadID, projectID string) bool {
+	next, err := e.store.DequeueNextMessage(ctx, threadID)
+	if err != nil || next == nil {
+		return false
+	}
+	e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
+		ProjectID: projectID,
+		ThreadID:  threadID,
+	})
+	var attIDs []string
+	for _, a := range next.Attachments {
+		attIDs = append(attIDs, a.ID)
+	}
+	go func(tid, text, mode string, atts []string) {
+		if mode == queuedMessageModeNotification || mode == queuedMessageModeSteerRedispatch {
+			_, _ = e.sendWithoutUserMessage(context.Background(), tid, text, atts, "auto", mode)
+			return
+		}
+		_, _ = e.SendMessage(context.Background(), "", protocol.MessageSendParams{
+			ThreadID:      tid,
+			Text:          text,
+			AttachmentIDs: atts,
+			Delivery:      "auto",
+		})
+	}(threadID, next.Text, next.Mode, attIDs)
+	return true
+}
+
+// drainAfterProviderTurn drains the queue after a provider-started turn ended
+// without opening a run: input queued while it held the thread would
+// otherwise wait for an unrelated turn.
+func (e *Engine) drainAfterProviderTurn(as *activeSession) {
+	as.mu.Lock()
+	closed := as.closed
+	as.mu.Unlock()
+	if closed || e.closed.Load() {
+		return
+	}
+	ctx := context.Background()
+	thread, err := e.store.GetThread(ctx, as.threadID)
+	if err != nil {
+		return
+	}
+	e.drainNextQueued(ctx, as.threadID, thread.ProjectID)
 }
 
 func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayload) error {

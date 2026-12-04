@@ -466,3 +466,60 @@ func TestCompactLoopSilentExecutionToggleAndPreemption(t *testing.T) {
 	}
 	close(ad.compactBlock)
 }
+
+// A thread whose provider started a turn of its own (armed follow-up, no run
+// yet) is busy: idle compaction must neither run nor evict its session.
+func TestIdleCompactionWaitsForProviderTurnStart(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, store.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+	if _, err := st.UpdatePreferences(ctx, []byte(`{"compactBeforeExpire":false}`)); err != nil {
+		t.Fatalf("UpdatePreferences: %v", err)
+	}
+	now := time.Date(2026, 11, 30, 12, 54, 10, 0, time.UTC)
+	ad := &idleCompactMockAdapter{driverID: provider.ClaudeDriverID}
+	reg := provider.NewRegistry()
+	reg.Register(ad)
+	eng, err := NewEngine(Config{Store: st, Registry: reg, EffectPollInterval: 15 * time.Millisecond, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	th := seedCompletedClaudeThread(t, st, time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC), time.Date(2026, 11, 30, 13, 0, 0, 0, time.UTC))
+
+	as := &activeSession{threadID: th.ID, providerID: provider.ClaudeDriverID}
+	as.mu.Lock()
+	eng.armProviderTurnLocked(as, now)
+	as.mu.Unlock()
+	eng.sessionsMu.Lock()
+	eng.sessions[th.ID] = as
+	eng.sessionsMu.Unlock()
+
+	eng.StartEffectWorkers(ctx)
+	defer eng.Shutdown(context.Background())
+	compactCalls := func() int {
+		ad.mu.Lock()
+		defer ad.mu.Unlock()
+		return len(ad.compactCalls)
+	}
+
+	eng.SetIdleCompaction(true)
+	time.Sleep(200 * time.Millisecond)
+	if n := compactCalls(); n != 0 {
+		t.Fatalf("compaction ran %d times while the provider turn was starting", n)
+	}
+	eng.sessionsMu.Lock()
+	kept := eng.sessions[th.ID] == as
+	eng.sessionsMu.Unlock()
+	if !kept {
+		t.Fatal("compaction evicted the session of a starting provider turn")
+	}
+
+	// Once the provider turn is over, the same thread compacts.
+	eng.finishFollowUp(as, false)
+	eng.SetIdleCompaction(false)
+	eng.SetIdleCompaction(true)
+	waitUntil(t, 3*time.Second, func() bool { return compactCalls() == 1 }, "thread did not compact after the provider turn ended")
+}

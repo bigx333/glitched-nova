@@ -2560,3 +2560,53 @@ func TestApplyMessageListMidTurnEqualTextDefersToDaemon(t *testing.T) {
 		t.Fatalf("equal text mid-turn should take the daemon's streaming status; status=%q", got.Status)
 	}
 }
+
+// A turn's last message settled by TurnEnd must not go back to streaming when
+// a message.list snapshot taken before the final flush lands after a stale
+// thread.list put the thread back to working (#99).
+func TestApplyMessageListKeepsTurnEndStatusDespiteStaleThreadStatus(t *testing.T) {
+	for _, tc := range []struct{ outcome, status string }{
+		{"settled", "complete"},
+		{"aborted", "aborted"},
+		{"error", "error"},
+	} {
+		t.Run(tc.outcome, func(t *testing.T) {
+			s := state.NewAppState(nil)
+			tid := "th-99"
+			const text = "All done."
+			working := protocol.Thread{ID: tid, Status: protocol.ThreadStatusWorking, ActiveRunID: "r1"}
+			s.UpsertThread(working)
+			apply := func(d protocol.DeltaEvent) {
+				d.ThreadID, d.RunID = tid, "r1"
+				s.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &d})
+			}
+			apply(protocol.DeltaEvent{Kind: protocol.DeltaTextDelta, Text: &protocol.TextDelta{MessageID: "a1", Delta: text, Done: true}})
+			usage := &protocol.TokenUsage{InputTokens: 10, OutputTokens: 5}
+			apply(protocol.DeltaEvent{Kind: protocol.DeltaTurnEnd, TurnEnd: &protocol.TurnEndDelta{MessageID: "a1", Outcome: tc.outcome, Usage: usage}})
+
+			stale := protocol.MessageListResult{Messages: []protocol.Message{
+				{ID: "a1", ThreadID: tid, RunID: "r1", Role: protocol.RoleAssistant, Status: "streaming", Text: text, ModelID: "m1"},
+			}}
+			s.Threads = []protocol.Thread{working}
+			s.ApplyMessageList(tid, stale)
+			got := s.ActiveMessages[tid][0]
+			if got.Status != tc.status || got.Usage == nil {
+				t.Fatalf("stale snapshot changed a turn-ended message: status=%q (want %q) usage=%v", got.Status, tc.status, got.Usage)
+			}
+			if got.ModelID != "m1" {
+				t.Fatalf("kept settled copy should take the hub's model; got %q", got.ModelID)
+			}
+
+			// Removing the thread forgets which of its messages TurnEnd settled.
+			s.RemoveThread(tid)
+			s.UpsertThread(working)
+			s.ActiveMessages[tid] = []protocol.Message{
+				{ID: "a1", ThreadID: tid, Role: protocol.RoleAssistant, Status: "complete", Text: text},
+			}
+			s.ApplyMessageList(tid, stale)
+			if got := s.ActiveMessages[tid][0]; got.Status != "streaming" {
+				t.Fatalf("RemoveThread should clear turn-ended messages; status=%q", got.Status)
+			}
+		})
+	}
+}
