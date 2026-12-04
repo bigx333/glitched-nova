@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui/chart"
 	"github.com/egoist/mygo/ui/markdown"
 
+	"glitched-nova/internal/exteditor"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
@@ -52,6 +53,9 @@ type settingsPageState struct {
 	// Permissions cache (populated lazily or via Refresh to avoid OS calls per frame)
 	PermChecked  bool
 	PermStatuses map[permissionflow.Permission]permissionflow.Status
+
+	// External editor detection cache, refreshed every editorRecheck.
+	editorSnap editorSnapshot
 
 	// Shortcuts
 	ShortcutSearch   string
@@ -448,6 +452,76 @@ func formatVersionTag(v string) string {
 
 // --- 1. General ---
 
+// editorRecheck is how long Settings reuses an editor detection result, so
+// a newly installed editor shows up without stat calls on every frame.
+const editorRecheck = 5 * time.Second
+
+type editorSnapshot struct {
+	pref      string
+	at        time.Time
+	installed []exteditor.Resolved
+	effective exteditor.Resolved
+	err       error
+}
+
+func (p *Pages) editorSnapshot(pref string) editorSnapshot {
+	snap := &p.Settings.editorSnap
+	if !snap.at.IsZero() && snap.pref == pref && time.Since(snap.at) < editorRecheck {
+		return *snap
+	}
+	env := exteditor.SystemEnv()
+	if p.EditorEnv != nil {
+		env = p.EditorEnv()
+	}
+	*snap = editorSnapshot{pref: pref, at: time.Now(), installed: env.Installed()}
+	snap.effective, snap.err = env.Resolve(pref)
+	return *snap
+}
+
+// renderExternalEditorSetting shows the editor "Open in External Editor"
+// will actually use and lists only installed editors. The first option,
+// "<Editor> (auto)", clears the preference so Nova picks the first
+// installed editor.
+func (p *Pages) renderExternalEditorSetting(c *ui.Context, st *state.AppState, q string) {
+	pref := strings.TrimSpace(st.Preferences.ExternalEditor)
+	snap := p.editorSnapshot(pref)
+
+	autoLabel := "None found"
+	if len(snap.installed) > 0 {
+		autoLabel = snap.installed[0].Editor.Name + " (auto)"
+	}
+	options := []string{autoLabel}
+	for _, r := range snap.installed {
+		options = append(options, r.Editor.Name)
+	}
+	cur := autoLabel
+	if snap.err == nil && !snap.effective.Auto {
+		cur = snap.effective.Editor.Name
+		if !slices.Contains(options, cur) {
+			options = append(options, cur)
+		}
+	}
+
+	desc := "Editor used when opening local files or folders from Nova."
+	switch {
+	case snap.err != nil:
+		desc = "No supported editor found. Install VS Code, Zed, Cursor or Windsurf."
+	case pref != "" && snap.effective.Auto:
+		desc = fmt.Sprintf("%s is not installed; using %s.", pref, snap.effective.Editor.Name)
+	}
+
+	settingRowItem(c, "gen-ext-editor", "External editor", desc, "vscode code cursor zed windsurf editor", q, func() {
+		if ui.Select(c.Key("set-ext-editor"), &cur, options).Width(150).Height(28).Changed() {
+			if cur == autoLabel {
+				st.Preferences.ExternalEditor = ""
+			} else {
+				st.Preferences.ExternalEditor = cur
+			}
+			persistPrefs(st)
+		}
+	})
+}
+
 func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q string) {
 	novaSectionHeading(c, "Workspace & navigation", nil)
 	dividedSettingsCard(c, "set-gen-nav-card", func() {
@@ -477,14 +551,7 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 			}
 		})
 
-		editors := []string{"VS Code", "Cursor", "Zed", "Windsurf", "Neovim"}
-		curEd := nonEmpty(st.Preferences.ExternalEditor, "Cursor")
-		settingRowItem(c, "gen-ext-editor", "External editor", "Preferred editor used when opening local files or folders from Nova.", "vscode cursor zed windsurf neovim editor", q, func() {
-			if ui.Select(c.Key("set-ext-editor"), &curEd, editors).Width(150).Height(28).Changed() {
-				st.Preferences.ExternalEditor = curEd
-				persistPrefs(st)
-			}
-		})
+		p.renderExternalEditorSetting(c, st, q)
 	})
 
 	novaSectionHeading(c, "Composer & runtime", nil)
