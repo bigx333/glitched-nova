@@ -227,3 +227,46 @@ func TestOverviewMixedCrewShowsLoadingUntilRosterArrives(t *testing.T) {
 		t.Fatalf("expected full roster of 2; texts=%q", tt.Texts())
 	}
 }
+
+// childrenBackend serves thread.children for a plain (non-Captain) thread.
+type childrenBackend struct {
+	state.BaseBackend
+	children []protocol.Thread
+}
+
+func (b *childrenBackend) Call(_ context.Context, method string, _ any, result any) error {
+	if method != protocol.MethodThreadChildren {
+		return state.ErrBackendUnavailable
+	}
+	if res, ok := result.(*protocol.ThreadChildrenResult); ok {
+		res.Children = append([]protocol.Thread(nil), b.children...)
+	}
+	return nil
+}
+
+func TestOverviewSubagentsHidesArchivedChildren(t *testing.T) {
+	const tid = "thr_main"
+	be := &childrenBackend{children: []protocol.Thread{
+		{ID: "thr_c1", ParentThreadID: tid, Kind: protocol.ThreadKindSubagent, Title: "Live fetched task", Status: protocol.ThreadStatusIdle},
+		{ID: "thr_c2", ParentThreadID: tid, Kind: protocol.ThreadKindSubagent, Title: "Archived fetched task", Status: protocol.ThreadStatusIdle, Archived: true},
+	}}
+	st := state.NewAppState(be)
+	st.Projects = []protocol.Project{{ID: "proj-1", Name: "P", RootPath: "/tmp/p"}}
+	st.Threads = []protocol.Thread{
+		{ID: tid, ProjectID: "proj-1", Title: "Main", Status: protocol.ThreadStatusIdle},
+		{ID: "thr_c3", ParentThreadID: tid, Kind: protocol.ThreadKindSideThread, Title: "Archived cached side", Status: protocol.ThreadStatusIdle, Archived: true},
+	}
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	tt := ui.NewTester(crewView(mgr, st, tid), 720, 640)
+	tt.SetDark(true)
+	pump(tt, func() bool { return tt.HasText("Live fetched task") })
+	if !tt.HasText("Live fetched task") {
+		t.Fatalf("expected unarchived child listed; texts=%q", tt.Texts())
+	}
+	for _, gone := range []string{"Archived fetched task", "Archived cached side"} {
+		if tt.HasText(gone) {
+			t.Fatalf("archived child %q still listed; texts=%q", gone, tt.Texts())
+		}
+	}
+}

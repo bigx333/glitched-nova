@@ -226,7 +226,7 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 			// Fall through to start a fresh notification turn.
 
 		default: // "auto"
-			if adapter, err := e.registry.Get(providerID); err == nil && adapter.Capabilities().SteerInFlight && e.hasLiveSession(target.ID) {
+			if e.canSteer(target.ID, nil) {
 				item.RunID = target.ActiveRunID
 				saved, serr := e.persistNotificationTurnItem(ctx, target, item)
 				if serr != nil {
@@ -308,7 +308,7 @@ func (e *Engine) sendWithoutUserMessage(ctx context.Context, threadID, wakePromp
 		case "interrupt":
 			e.interruptAndAwaitSettleLocked(ctx, target.ID)
 		default:
-			if e.canSteer(providerID, target.ID, attachmentIDs) {
+			if e.canSteer(target.ID, attachmentIDs) {
 				return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode == queuedMessageModeNotification)
 			}
 			return e.enqueueNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode)

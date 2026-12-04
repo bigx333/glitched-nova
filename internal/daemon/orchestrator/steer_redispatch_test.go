@@ -228,21 +228,21 @@ func TestEngine_SteerEffectOnClosedSessionQueues(t *testing.T) {
 	}
 }
 
-// unsupportedSteerAdapter wraps the mock so in-flight steers fail with
+// rejectingSteerAdapter wraps the mock so in-flight steers fail with
 // ErrUnsupported even though the provider advertises SteerInFlight.
-type unsupportedSteerAdapter struct{ *provider.MockAdapter }
+type rejectingSteerAdapter struct{ *provider.MockAdapter }
 
-func (a unsupportedSteerAdapter) StartSession(ctx context.Context, req provider.SessionRequest, ctrl *provider.TurnControl) (provider.Session, error) {
+func (a rejectingSteerAdapter) StartSession(ctx context.Context, req provider.SessionRequest, ctrl *provider.TurnControl) (provider.Session, error) {
 	s, err := a.MockAdapter.StartSession(ctx, req, ctrl)
 	if err != nil {
 		return nil, err
 	}
-	return unsupportedSteerSession{s}, nil
+	return rejectingSteerSession{s}, nil
 }
 
-type unsupportedSteerSession struct{ provider.Session }
+type rejectingSteerSession struct{ provider.Session }
 
-func (unsupportedSteerSession) Steer(context.Context, string, string, []provider.TurnAttachment) error {
+func (rejectingSteerSession) Steer(context.Context, string, string, []provider.TurnAttachment) error {
 	return provider.ErrUnsupported
 }
 
@@ -250,7 +250,7 @@ func (unsupportedSteerSession) Steer(context.Context, string, string, []provider
 // run completes, reusing the existing user message.
 func TestEngine_UnsupportedSteerQueuedWithoutDuplicateMessage(t *testing.T) {
 	mock := provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"a", "b", "c"}, StepDelay: 150 * time.Millisecond})
-	eng, th, _ := startSteerTurn(t, mock, unsupportedSteerAdapter{mock})
+	eng, th, _ := startSteerTurn(t, mock, rejectingSteerAdapter{mock})
 	if _, err := eng.SteerMessage(context.Background(), "", protocol.MessageSendParams{ThreadID: th.ID, Text: redispatchSteerText}); err != nil {
 		t.Fatalf("SteerMessage: %v", err)
 	}
@@ -319,7 +319,7 @@ func TestEngine_DroppedSteerKeptWhenQueueFails(t *testing.T) {
 func TestEngine_UnsupportedImageOnlySteerQueued(t *testing.T) {
 	mock := provider.NewMockAdapter(longScript(nil))
 	steerAttachmentCaps(mock)
-	eng, th, as := startSteerTurn(t, mock, unsupportedSteerAdapter{mock})
+	eng, th, as := startSteerTurn(t, mock, rejectingSteerAdapter{mock})
 	att := createTestImageAttachment(t, eng.store, th.ID)
 	if _, err := eng.SteerMessage(context.Background(), "", protocol.MessageSendParams{ThreadID: th.ID, AttachmentIDs: []string{att.ID}}); err != nil {
 		t.Fatalf("SteerMessage: %v", err)

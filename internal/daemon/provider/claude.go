@@ -2675,6 +2675,7 @@ func (s *claudeSession) handleResult(subtype string, isError bool, resultText, e
 	commands := make(map[string]bool, len(s.queuedCommands))
 	for cmdID := range s.queuedCommands {
 		commands[s.steerCommands[cmdID]] = true
+		delete(s.queuedCommands, cmdID)
 	}
 	s.stateMu.Unlock()
 
