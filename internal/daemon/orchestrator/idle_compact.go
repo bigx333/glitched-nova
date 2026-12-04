@@ -474,7 +474,7 @@ func (e *Engine) runSilentIdleCompaction(parentCtx context.Context, thread proto
 	existing := e.sessions[fresh.ID]
 	if existing != nil {
 		existing.mu.Lock()
-		busy := existing.activeRunID != ""
+		busy := existing.activeRunID != "" || existing.followUp != nil
 		existing.mu.Unlock()
 		if busy {
 			e.sessionsMu.Unlock()

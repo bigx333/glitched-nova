@@ -132,6 +132,9 @@ type Engine struct {
 	nowFn     func() time.Time
 	// followUpWindow bounds the wait for a provider's follow-up turn.
 	followUpWindow time.Duration
+	// turnStartWatch bounds how long a provider turn start may wait for
+	// its first output, see armProviderTurnLocked.
+	turnStartWatch time.Duration
 	// beforeFollowUpReopen, when set (tests only), runs between writing a
 	// reopened follow-up's message and claiming the run.
 	beforeFollowUpReopen func()
@@ -335,6 +338,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		vault:              vault,
 		nowFn:              cfg.Now,
 		followUpWindow:     defaultFollowUpWindow,
+		turnStartWatch:     defaultProviderTurnWatchdog,
 		threadLocks:        NewKeyedLock(),
 		sessions:           make(map[string]*activeSession),
 		staleSessions:      make(map[string]map[string]bool),
@@ -2971,13 +2975,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.providerSessionID = ev.SessionStarted.ProviderSessionID
 		runID := as.activeRunID
 		if runID == "" && as.followUp == nil && !as.closed {
-			// The provider started a turn of its own (Claude's system init
-			// after waking on a background task notification). Await it as a
-			// follow-up: the thread stays busy, so input steers into it, and
-			// its first output opens a new run. A turn with no output leaves
-			// no run behind: its result, or followUpWindow without output,
-			// disarms the follow-up.
-			e.armFollowUpLocked(as, &followUpTurn{})
+			e.armProviderTurnLocked(as, now)
 		}
 		as.mu.Unlock()
 		if runID != "" {

@@ -147,6 +147,34 @@ func (e *Engine) armFollowUpLocked(as *activeSession, fu *followUpTurn) {
 	fu.timer = time.AfterFunc(e.followUpWindow, func() { e.expireFollowUp(as, fu) })
 }
 
+// defaultProviderTurnWatchdog is long enough for any real turn's first
+// output (retries, large contexts); it only catches a start no turn follows.
+const defaultProviderTurnWatchdog = 10 * time.Minute
+
+// armProviderTurnLocked awaits a turn the provider started while no run was
+// active (Claude's system init after waking on a background task
+// notification) as a follow-up that has started: the thread stays busy, so
+// input steers into it and an interrupt waits for its result, and its first
+// output opens the run. Only its result, a stop or the session's exit end it,
+// so a turn with no output leaves no run behind. When that turn answers a
+// steer only inferred as answered, it reopens the steer's run instead.
+func (e *Engine) armProviderTurnLocked(as *activeSession, now time.Time) {
+	fu := &followUpTurn{started: true}
+	if as.inferredSteerRunID != "" && as.inferredSteerRunID == as.lastSettledRunID && now.Sub(as.lastSettledAt) <= e.followUpWindow {
+		fu.runID = as.lastSettledRunID
+	}
+	as.followUp = fu
+	fu.timer = time.AfterFunc(e.turnStartWatch, func() {
+		as.mu.Lock()
+		if as.followUp != fu || fu.opening {
+			as.mu.Unlock()
+			return
+		}
+		takeFollowUpLocked(as)
+		as.mu.Unlock()
+	})
+}
+
 // takeFollowUpLocked disarms the session's follow-up. The caller runs its
 // finish, if any, once as.mu is released.
 func takeFollowUpLocked(as *activeSession) *followUpTurn {

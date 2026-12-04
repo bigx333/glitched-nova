@@ -10,21 +10,21 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// settledFirstRun runs and settles one turn, returning the run's ID.
+// settledFirstRun runs one turn to its end, returning its run's ID. The mock
+// provider then idles with its session live and, like Claude, does not
+// confirm steers.
 func settledFirstRun(t *testing.T) (context.Context, *store.Store, *Engine, *activeSession, protocol.Thread, string) {
 	t.Helper()
-	ctx, st, eng, th := startSteerSplitThread(t, provider.MockTurnScript{WaitUntilStopped: true})
-	waitUntil(t, 3*time.Second, func() bool { return eng.hasActiveRun(th.ID) && eng.hasLiveSession(th.ID) }, "run did not start")
-	as := sessionFor(t, eng, th.ID)
-	as.mu.Lock()
-	firstRunID := as.activeRunID
-	as.mu.Unlock()
-	eng.handleProviderEvent(ctx, as, textEvent("api-msg-1", "First."))
-	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
-	if eng.hasActiveRun(th.ID) {
-		t.Fatal("first run did not settle")
-	}
-	return ctx, st, eng, as, th, firstRunID
+	noAck := false
+	ctx, st, eng, th := startSteerSplitThread(t, provider.MockTurnScript{TextChunks: []string{"First."}, AckSteers: &noAck})
+	var runs []protocol.Run
+	waitUntil(t, 3*time.Second, func() bool {
+		var err error
+		runs, err = st.ListRuns(ctx, th.ID)
+		return err == nil && len(runs) == 1 && runs[0].Status == protocol.RunStatusCompleted &&
+			!eng.hasActiveRun(th.ID) && eng.hasLiveSession(th.ID)
+	}, "first run did not settle")
+	return ctx, st, eng, sessionFor(t, eng, th.ID), th, runs[0].ID
 }
 
 func providerTurnStart() provider.AgentEvent {
@@ -95,6 +95,7 @@ func TestUnsolicitedProviderTurnOpensAndSettlesRun(t *testing.T) {
 
 // Input sent between the provider's turn start and its first output steers
 // into that turn rather than starting a run the provider turn would take over.
+// The steer's reply lands after it, in the provider turn's run.
 func TestSendDuringProviderTurnStartSteers(t *testing.T) {
 	ctx, st, eng, as, th, _ := settledFirstRun(t)
 	eng.handleProviderEvent(ctx, as, providerTurnStart())
@@ -112,13 +113,124 @@ func TestSendDuringProviderTurnStartSteers(t *testing.T) {
 	if n := runCount(t, ctx, st, th.ID); n != 1 {
 		t.Fatalf("runs = %d, want only the first run before the provider turn's output", n)
 	}
+	waitUntil(t, 3*time.Second, func() bool {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		return as.followUp != nil && len(as.followUp.extraSteers) == 1
+	}, "steer was not written into the provider turn")
 
 	eng.handleProviderEvent(ctx, as, textEvent("api-msg-2", "Handling the notification."))
-	if !eng.hasActiveRun(th.ID) {
+	as.mu.Lock()
+	providerRunID := as.activeRunID
+	as.mu.Unlock()
+	if providerRunID == "" {
 		t.Fatal("provider turn output did not open a run")
+	}
+	eng.handleProviderEvent(ctx, as, textEvent("api-msg-3", "Answer to the user."))
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+
+	msgs := settledMessages(t, ctx, st, eng, th.ID)
+	userIdx, answerIdx := -1, -1
+	for i, m := range msgs {
+		switch m.Text {
+		case userText:
+			userIdx = i
+		case "Answer to the user.":
+			answerIdx = i
+		}
+	}
+	if userIdx < 0 || answerIdx != len(msgs)-1 || answerIdx < userIdx {
+		t.Fatalf("steer reply not last and after the steer:%s", describeMessages(msgs))
+	}
+	if a := msgs[answerIdx]; a.RunID != providerRunID || a.Status != "complete" {
+		t.Fatalf("steer reply in run %q [%s], want complete in %q:%s", a.RunID, a.Status, providerRunID, describeMessages(msgs))
+	}
+	if run, err := st.GetRun(ctx, providerRunID); err != nil || run.Status != protocol.RunStatusCompleted {
+		t.Fatalf("provider turn run = (%q, %v), want completed", run.Status, err)
 	}
 	if n := runCount(t, ctx, st, th.ID); n != 2 {
 		t.Fatalf("runs = %d, want 2", n)
+	}
+}
+
+// An interrupting send between the provider's turn start and its first output
+// waits for that turn's result, so the late result can't settle the new run.
+func TestInterruptDuringProviderTurnStartWaitsForResult(t *testing.T) {
+	ctx, st, eng, as, th, _ := settledFirstRun(t)
+	eng.handleProviderEvent(ctx, as, providerTurnStart())
+
+	sent := make(chan error, 1)
+	go func() {
+		_, err := eng.SendMessage(ctx, "cmd-interrupt", protocol.MessageSendParams{ThreadID: th.ID, Text: "Stop that", Delivery: "interrupt"})
+		sent <- err
+	}()
+	select {
+	case err := <-sent:
+		t.Fatalf("interrupt send returned before the provider turn ended (err=%v)", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if n := runCount(t, ctx, st, th.ID); n != 1 {
+		t.Fatalf("runs = %d before the provider turn's result, want 1", n)
+	}
+
+	eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventTurnCompleted, TurnCompleted: &provider.TurnCompletedEvent{Outcome: "interrupted"}})
+	select {
+	case err := <-sent:
+		if err != nil {
+			t.Fatalf("interrupt SendMessage: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("interrupt send did not start its turn after the provider turn's result")
+	}
+	waitUntil(t, 3*time.Second, func() bool { return runCount(t, ctx, st, th.ID) == 2 }, "interrupt did not start a run")
+	runs, err := st.ListRuns(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("ListRuns: %v", err)
+	}
+	if last := runs[len(runs)-1]; last.Status == protocol.RunStatusInterrupted || last.Status == protocol.RunStatusCompleted {
+		t.Fatalf("the provider turn's result settled the user's new run: status %q", last.Status)
+	}
+}
+
+// A provider turn whose first output takes longer than followUpWindow (a
+// retry, a large context) still gets its run.
+func TestProviderTurnFirstOutputAfterFollowUpWindow(t *testing.T) {
+	ctx, _, eng, as, th, firstRunID := settledFirstRun(t)
+	eng.followUpWindow = 20 * time.Millisecond
+	eng.handleProviderEvent(ctx, as, providerTurnStart())
+	time.Sleep(100 * time.Millisecond)
+	if !eng.followUpPending(th.ID) {
+		t.Fatal("provider turn start expired after followUpWindow")
+	}
+	eng.handleProviderEvent(ctx, as, textEvent("api-msg-2", "Slow first token."))
+	as.mu.Lock()
+	runID := as.activeRunID
+	as.mu.Unlock()
+	if runID == "" || runID == firstRunID {
+		t.Fatalf("late first output ran in run %q, want a new run", runID)
+	}
+}
+
+// A steer only inferred as answered is answered by the provider's next turn:
+// that turn's init must reopen the steer's run, not open a new one.
+func TestProviderTurnStartReopensInferredSteerRun(t *testing.T) {
+	ctx, eng, as, th := steerBetweenProviderMessages(t)
+	as.mu.Lock()
+	runID := as.activeRunID
+	as.mu.Unlock()
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	eng.handleProviderEvent(ctx, as, providerTurnStart())
+	eng.handleProviderEvent(ctx, as, textEvent("api-msg-3", "Answer to steer."))
+	as.mu.Lock()
+	reopened := as.activeRunID
+	as.mu.Unlock()
+	if reopened != runID {
+		t.Fatalf("steer's reply ran in run %q, want the steer's run %q reopened", reopened, runID)
+	}
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	runs, err := eng.store.ListRuns(ctx, th.ID)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("runs = (%d, %v), want 1", len(runs), err)
 	}
 }
 
@@ -149,10 +261,10 @@ func TestProviderTurnWithoutOutputLeavesNoRun(t *testing.T) {
 }
 
 // A provider turn start never followed by output or a result does not keep
-// the thread busy past followUpWindow.
+// the thread busy past the watchdog.
 func TestProviderTurnStartWithoutOutputExpires(t *testing.T) {
 	ctx, st, eng, as, th, _ := settledFirstRun(t)
-	eng.followUpWindow = 50 * time.Millisecond
+	eng.turnStartWatch = 50 * time.Millisecond
 	eng.handleProviderEvent(ctx, as, providerTurnStart())
 	if !eng.followUpPending(th.ID) {
 		t.Fatal("provider turn start did not keep the thread busy")
