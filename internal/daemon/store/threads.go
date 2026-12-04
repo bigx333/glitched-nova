@@ -1556,16 +1556,30 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.
 	})
 }
 
-// AbortActiveRuns marks any starting/running/waiting runs as aborted on startup crash recovery.
+// AbortActiveRuns marks any starting/running/waiting runs as aborted on startup
+// crash recovery. It also finalises what the dead process would have settled:
+// streaming messages and open tool items of every run that is no longer active.
+// Sweeping all terminal runs, not just the ones aborted here, also heals rows
+// left behind by earlier restarts.
 func (s *Store) AbortActiveRuns(ctx context.Context, reason string) (int64, error) {
 	if reason == "" {
 		reason = "daemon restarted while run was active"
 	}
 	nowNS := timeToInt64(nowUTC())
+	const inactiveRuns = `SELECT id FROM runs WHERE status NOT IN ('starting', 'running', 'waiting')`
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
 		{
 			SQL:  `UPDATE runs SET status = ?, error = ?, completed_at = ? WHERE status IN ('starting', 'running', 'waiting')`,
 			Args: []any{string(protocol.RunStatusAborted), reason, nowNS},
+		},
+		{
+			SQL:  `UPDATE messages SET status = 'aborted', updated_at = ? WHERE status = 'streaming' AND run_id IN (` + inactiveRuns + `)`,
+			Args: []any{nowNS},
+		},
+		{
+			SQL: `UPDATE turn_items SET phase = ?, error = CASE WHEN error = '' THEN ? ELSE error END, updated_at = ?
+				WHERE phase IN (?, ?) AND run_id IN (` + inactiveRuns + `)`,
+			Args: []any{string(protocol.TurnPhaseFailed), reason, nowNS, string(protocol.TurnPhaseForming), string(protocol.TurnPhaseRunning)},
 		},
 		{
 			SQL:  `UPDATE threads SET status = ?, active_run_id = '', updated_at = ? WHERE status IN ('working', 'waiting')`,

@@ -384,29 +384,11 @@ func (m *Manager) renderOverviewTodos(c *ui.Context, st *state.AppState, threadI
 func renderOverviewSubagents(c *ui.Context, st *state.AppState, threadID, leafID string, os *overviewPaneState, key string) {
 	p := theme.Current(c)
 
-	// Merge cached st.Threads with any remotely fetched thread.children.
-	byID := make(map[string]protocol.Thread, len(st.Threads)+len(os.remoteChildren))
-	for _, t := range st.Threads {
-		byID[t.ID] = t
+	var crewIDs []string
+	if th, ok := st.FindThread(threadID); ok && th.CaptainMeta != nil {
+		crewIDs = th.CaptainMeta.CrewIDs
 	}
-	for _, t := range os.remoteChildren {
-		byID[t.ID] = t
-	}
-
-	childrenOf := func(parentID string) []protocol.Thread {
-		var out []protocol.Thread
-		for _, t := range byID {
-			if t.ParentThreadID == parentID && t.ID != parentID {
-				out = append(out, t)
-			}
-		}
-		slices.SortFunc(out, func(a, b protocol.Thread) int {
-			return strings.Compare(a.ID, b.ID)
-		})
-		return out
-	}
-
-	roots := childrenOf(threadID)
+	roots, childrenOf := overviewSubagents(threadID, crewIDs, os.crew, st.Threads, os.remoteChildren)
 
 	tk := novaStyle(p)
 	novaCard(c, "ov-subagents-"+key, tk).
@@ -484,6 +466,46 @@ func renderOverviewSubagents(c *ui.Context, st *state.AppState, threadID, leafID
 		})
 }
 
+// overviewSubagents returns the direct children listed in a thread's
+// "Subagents & tasks" card plus a lookup for their descendants. It merges the
+// synced cache with fetched thread.children (fetched wins), drops archived
+// threads, and leaves out Captain crew, which the "Captain crew" card shows.
+func overviewSubagents(threadID string, crewIDs []string, crew, cached, fetched []protocol.Thread) ([]protocol.Thread, func(string) []protocol.Thread) {
+	byID := make(map[string]protocol.Thread, len(cached)+len(fetched))
+	for _, t := range cached {
+		byID[t.ID] = t
+	}
+	for _, t := range fetched {
+		byID[t.ID] = t
+	}
+	byParent := make(map[string][]protocol.Thread)
+	for _, t := range byID {
+		if t.Archived || t.ParentThreadID == "" || t.ParentThreadID == t.ID {
+			continue
+		}
+		byParent[t.ParentThreadID] = append(byParent[t.ParentThreadID], t)
+	}
+	for _, kids := range byParent {
+		slices.SortFunc(kids, func(a, b protocol.Thread) int {
+			return strings.Compare(a.ID, b.ID)
+		})
+	}
+	isCrew := make(map[string]bool, len(crewIDs)+len(crew))
+	for _, id := range crewIDs {
+		isCrew[id] = true
+	}
+	for _, t := range crew {
+		isCrew[t.ID] = true
+	}
+	var roots []protocol.Thread
+	for _, t := range byParent[threadID] {
+		if !isCrew[t.ID] && t.CaptainID != threadID {
+			roots = append(roots, t)
+		}
+	}
+	return roots, func(parentID string) []protocol.Thread { return byParent[parentID] }
+}
+
 // mergeCaptainCrew combines the fetched crew roster with any crew present in
 // the synced thread cache. Cache entries win (they refresh on every hint);
 // fetched-only entries (kind=subagent) keep their fetched data. Order follows
@@ -506,8 +528,14 @@ func mergeCaptainCrew(captainID string, crewIDs []string, fetched, cached []prot
 	}
 	seen := make(map[string]bool)
 	var out []protocol.Thread
+	archived := make(map[string]bool)
+	for _, t := range cached {
+		if t.Archived {
+			archived[t.ID] = true
+		}
+	}
 	for _, t := range fetched {
-		if t.ID == "" || t.ID == captainID || seen[t.ID] {
+		if t.ID == "" || t.ID == captainID || seen[t.ID] || t.Archived || archived[t.ID] {
 			continue
 		}
 		seen[t.ID] = true

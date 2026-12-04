@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +33,10 @@ type clientBackend struct {
 	cliUpdateInitialDelay time.Duration
 	providerCachePath     string
 	activeHubKey          string
+	// prefsClient is the client whose preferences have been applied to the
+	// UI state. UpdateSettings sends the whole AppPreferences, so it must not
+	// run until the state holds this hub's prefs, or it would overwrite them.
+	prefsClient *client.Client
 }
 
 var _ state.Backend = (*clientBackend)(nil)
@@ -45,7 +51,50 @@ func newClientBackend(cli *client.Client) *clientBackend {
 func (b *clientBackend) SetClient(cli *client.Client) {
 	b.mu.Lock()
 	b.client = cli
+	b.prefsClient = nil
 	b.mu.Unlock()
+}
+
+// markPrefsLoaded records that prefs fetched through cli were applied to the
+// UI state. It is ignored if the active client changed since the fetch.
+func (b *clientBackend) markPrefsLoaded(cli *client.Client) {
+	b.mu.Lock()
+	if b.client == cli {
+		b.prefsClient = cli
+	}
+	b.mu.Unlock()
+}
+
+func (b *clientBackend) prefsLoaded(cli *client.Client) bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return cli != nil && b.prefsClient == cli
+}
+
+// retryHydratePrefs retries SettingsGet in the background if initial Hydrate
+// missed it so UpdateSettings does not remain gated for the rest of the session.
+func (b *clientBackend) retryHydratePrefs(st *state.AppState, cli *client.Client) {
+	backoff := time.Second
+	for range 5 {
+		time.Sleep(backoff)
+		if b.Client() != cli || b.prefsLoaded(cli) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		res, err := cli.SettingsGet(ctx)
+		cancel()
+		if err == nil && res != nil {
+			b.dispatchUI(st, func() {
+				if b.Client() != cli {
+					return
+				}
+				st.ApplyPreferences(*res)
+				b.markPrefsLoaded(cli)
+			})
+			return
+		}
+		backoff = min(backoff*2, 16*time.Second)
+	}
 }
 
 // Client returns the currently attached RPC client (may be nil).
@@ -565,6 +614,7 @@ func (b *clientBackend) GetSettings(ctx context.Context) (protocol.AppPreference
 	if err != nil || res == nil {
 		return protocol.AppPreferences{}, err
 	}
+	b.markPrefsLoaded(cli)
 	return *res, nil
 }
 
@@ -572,6 +622,10 @@ func (b *clientBackend) UpdateSettings(ctx context.Context, prefs protocol.AppPr
 	cli, err := b.ready()
 	if err != nil {
 		return protocol.AppPreferences{}, err
+	}
+	if !b.prefsLoaded(cli) {
+		log.Printf("nova: skipping settings update: hub preferences not loaded yet")
+		return prefs, nil
 	}
 	raw, err := json.Marshal(prefs)
 	if err != nil {
@@ -641,14 +695,44 @@ func (b *clientBackend) DownloadAttachment(ctx context.Context, attachmentID str
 	}
 	body, _, err := cli.DownloadAttachment(ctx, attachmentID)
 	if err != nil {
-		return nil, err
+		return nil, classifyAttachmentDownloadErr(err)
 	}
 	defer body.Close()
-	return io.ReadAll(io.LimitReader(body, maxAttachmentDownloadBytes))
+	return readAttachmentBody(body, protocol.MaxAttachmentBytes)
 }
 
-// maxAttachmentDownloadBytes caps attachment downloads; uploads are capped at 16 MiB.
-const maxAttachmentDownloadBytes = 32 << 20
+// readAttachmentBody reads r whole, failing rather than truncating past max bytes.
+func readAttachmentBody(r io.Reader, max int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > max {
+		return nil, fmt.Errorf("%w: over %d bytes", protocol.ErrAttachmentTooLarge, max)
+	}
+	return data, nil
+}
+
+// classifyAttachmentDownloadErr marks hub refusals that retrying won't fix
+// as protocol.ErrAttachmentUnavailable: a 4xx other than a timeout, a rate
+// limit, or an auth failure (401/403), which a re-login or token refresh can
+// clear.
+func classifyAttachmentDownloadErr(err error) error {
+	var httpErr *client.HubHTTPError
+	if !errors.As(err, &httpErr) {
+		return err
+	}
+	switch code := httpErr.StatusCode; {
+	case code == http.StatusRequestEntityTooLarge:
+		return fmt.Errorf("%w: %w", protocol.ErrAttachmentTooLarge, err)
+	case code == http.StatusRequestTimeout, code == http.StatusTooManyRequests,
+		code == http.StatusUnauthorized, code == http.StatusForbidden:
+		return err
+	case code >= 400 && code < 500:
+		return fmt.Errorf("%w: %w", protocol.ErrAttachmentUnavailable, err)
+	}
+	return err
+}
 
 // --- Hydration ---
 
@@ -1088,6 +1172,9 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		}
 		if snap.prefs != nil {
 			st.ApplyPreferences(*snap.prefs)
+			b.markPrefsLoaded(cli)
+		} else {
+			go b.retryHydratePrefs(st, cli)
 		}
 		if snap.daemonInfo != nil {
 			info := *snap.daemonInfo
@@ -1638,6 +1725,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 					r.state.CustomThemes = themesRes.Themes
 				}
 				r.state.ApplyPreferences(*res)
+				r.backend.markPrefsLoaded(cli)
 			})
 		} else if themesErr == nil && themesRes != nil {
 			r.backend.dispatchUI(r.state, func() {
