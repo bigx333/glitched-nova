@@ -62,6 +62,8 @@ type chatViewState struct {
 	EditDraft         string
 	CopiedMsgID       string
 	MarkdownOpts      *markdown.Options
+	UserMarkdownOpts  *markdown.Options
+	UserMarkdown      state.UserMarkdownCache
 	MarkdownDark      bool
 	NotifPreviews     state.PlainPreviewCache
 	HistoryLoaded     bool
@@ -169,6 +171,10 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 	if ts.MarkdownOpts == nil || ts.MarkdownDark != p.Dark {
 		ts.MarkdownDark = p.Dark
 		ts.MarkdownOpts = buildMarkdownOptions(c, st, threadID, p, services)
+		// User bubbles are filled with tk.Secondary, the color inline code uses,
+		// so their inline code takes the card color to stay visible.
+		ts.UserMarkdownOpts = buildMarkdownOptions(c, st, threadID, p, services)
+		ts.UserMarkdownOpts.Theme.CodeBackground = novaStyle(p).Card
 	}
 
 	// Lazily load persisted thread history (messages, turn items, pending requests,
@@ -1386,11 +1392,9 @@ func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 				Radius(novaRadiusCard).
 				Background(tk.Secondary).
 				Children(func() {
-					ui.Text(c, msg.Text).
-						FontSize(13.5).
-						FontWeight(450).
-						LineHeight(1.5).
-						TextColor(p.Text)
+					if strings.TrimSpace(msg.Text) != "" {
+						markdown.View(c.Key("umsg-md-"+msg.ID), ts.UserMarkdown.Text(msg.ID, msg.Text), ts.UserMarkdownOpts)
+					}
 
 					// Image thumbnails, then chips for the other attachments
 					var chips []protocol.Attachment
@@ -1435,6 +1439,10 @@ func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 						})
 					}
 				})
+
+			if msg.SteerPending {
+				renderPendingSteer(c, st, threadID, msg.ID)
+			}
 
 			// Subtle right-aligned action strip below the bubble
 			ui.Row(c.Key("umsg-actions-"+msg.ID)).
@@ -1489,6 +1497,33 @@ func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 						})
 						nextBtn.Children(func() {
 							theme.Icon(c, "chevron.right", 10, tk.Muted2)
+						})
+					}
+
+					if strings.TrimSpace(msg.Text) != "" {
+						copied := ts.CopiedMsgID == msg.ID
+						copyBtn := ui.ButtonBase(c.Key("umsg-copy-"+msg.ID)).
+							Height(20).
+							Padding(0, 6).
+							Radius(4).
+							AlignItems(ui.Center).
+							Label("Copy your message")
+						copyFg := tk.Muted2
+						copyLbl := "Copy"
+						if copied {
+							copyFg = tk.Success
+							copyLbl = "Copied"
+						} else if copyBtn.Hovered() {
+							copyBtn.Background(tk.Secondary)
+							copyFg = p.Text
+						}
+						copyBtn.OnClick(func() {
+							c.Services().WriteClipboard(msg.Text)
+							ts.CopiedMsgID = msg.ID
+							st.PushToast(state.ToastSuccess, "Copied", "Message copied to clipboard.")
+						})
+						copyBtn.Children(func() {
+							ui.Text(c, copyLbl).FontSize(11).TextColor(copyFg).SingleLine()
 						})
 					}
 
@@ -2848,6 +2883,77 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 		_, err := st.Backend.SendMessage(ctx, params)
 		return err
 	}, nil)
+}
+
+// pendingSteerNote is shown under a steered message the agent has not taken
+// yet: providers such as Claude hold a steer until the current tool call ends.
+const pendingSteerNote = "Waiting for the agent's current step to finish"
+
+// renderPendingSteer marks a steered message the provider has not taken yet
+// and offers to interrupt the running turn to deliver it now.
+func renderPendingSteer(c *ui.Context, st *state.AppState, threadID, msgID string) {
+	p := theme.Current(c)
+	tk := novaStyle(p)
+	ui.Row(c.Key("umsg-steer-pending-"+msgID)).
+		AlignItems(ui.Center).
+		Gap(6).
+		Padding(0, 2).
+		Children(func() {
+			theme.Icon(c, "clock", 11, tk.Muted2)
+			ui.Text(c, pendingSteerNote).
+				FontSize(11.5).
+				TextColor(tk.Muted2).
+				SingleLine()
+			btn := ui.ButtonBase(c.Key("umsg-steer-interrupt-"+msgID)).
+				Height(22).
+				Padding(0, 8).
+				Radius(novaRadiusControl).
+				Background(p.AccentSoft).
+				AlignItems(ui.Center).
+				Gap(4).
+				Label("Interrupt now")
+			if btn.Hovered() {
+				btn.Background(p.Accent.Alpha(0.22))
+			}
+			btn.OnClick(func() {
+				interruptPendingSteer(st, threadID, msgID)
+			})
+			btn.Children(func() {
+				theme.Icon(c, "bolt", 10, tk.PrimaryInk)
+				ui.Text(c, "Interrupt now").FontSize(11.5).FontWeight(500).TextColor(tk.PrimaryInk).SingleLine()
+			})
+		})
+}
+
+// interruptPendingSteer interrupts the running turn and delivers the pending
+// steered message msgID as the next turn.
+func interruptPendingSteer(st *state.AppState, threadID, msgID string) {
+	if st == nil || threadID == "" || msgID == "" {
+		return
+	}
+	setSteerPending(st, threadID, msgID, false)
+	var res protocol.MessageInterruptSteerResult
+	runBackend(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodMessageInterruptSteer, protocol.MessageInterruptSteerParams{
+			ThreadID:  threadID,
+			MessageID: msgID,
+		}, &res)
+	}, func(err error) {
+		if res.StillPending || err != nil {
+			// The hub could not take the steer back or the RPC failed; keep it pending.
+			setSteerPending(st, threadID, msgID, true)
+		}
+		if err != nil {
+			st.PushToast(state.ToastError, "Interrupt failed", err.Error())
+		}
+	})
+}
+
+func setSteerPending(st *state.AppState, threadID, msgID string, pending bool) {
+	msgs := st.ActiveMessages[threadID]
+	if i := slices.IndexFunc(msgs, func(m protocol.Message) bool { return m.ID == msgID }); i >= 0 {
+		msgs[i].SteerPending = pending
+	}
 }
 
 func formatDurationMs(ms int64) string {

@@ -3244,3 +3244,44 @@ func TestMobileChatMarkdownThreadLinks(t *testing.T) {
 		t.Fatalf("expected mobile shell to remain on th-1, got %q", sh.ActiveThreadID)
 	}
 }
+
+func TestMobileUserMessageRendersMarkdown(t *testing.T) {
+	be := &mockMobileBackend{}
+	st := seededAppState(be, &mockMobileHubs{})
+	now := time.Now()
+
+	th := protocol.Thread{ID: "thr-mob-user-md", Title: "Markdown user", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now}
+	st.UpsertThread(th)
+	raw := "> quoted line\n\n- item one\n- item two\n\nRun `go vet` or see [the docs](https://example.com/docs).\n\n```\nfmt.Println(42)\n```"
+	st.ActiveMessages[th.ID] = []protocol.Message{
+		{ID: "mob-u-md", ThreadID: th.ID, Role: protocol.RoleUser, Status: "complete", Text: raw, CreatedAt: now, UpdatedAt: now},
+	}
+
+	sh := NewShell()
+	sh.ActiveTab = TabAgents
+	sh.MessagesLoaded[th.ID] = true
+	tt := newPhoneTester(st, sh)
+	sh.openThread(st, th.ID)
+	tt.Frame()
+
+	joined := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{"quoted line", "item one", "item two", "go vet", "the docs", "fmt.Println(42)"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected %q in rendered mobile user message; texts=%q", want, tt.Texts())
+		}
+	}
+	for _, txt := range tt.Texts() {
+		if strings.HasPrefix(txt, ">") || strings.HasPrefix(txt, "- item") || strings.Contains(txt, "`") || strings.Contains(txt, "](") {
+			t.Fatalf("mobile user message shows raw Markdown marker in %q; texts=%q", txt, tt.Texts())
+		}
+	}
+	if st.ActiveMessages[th.ID][0].Text != raw {
+		t.Fatalf("rendering must not alter the stored raw text")
+	}
+
+	st.ActiveMessages[th.ID][0].Text = "first line\nsecond line"
+	tt.Frame()
+	if !tt.HasText("first line\nsecond line") {
+		t.Fatalf("expected a single newline to render as a line break in the mobile bubble; texts=%q", tt.Texts())
+	}
+}
