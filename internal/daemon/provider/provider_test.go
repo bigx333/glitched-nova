@@ -171,6 +171,32 @@ func runHelperClaude(args []string) {
 		}
 		if in["type"] == "control_request" {
 			reqMap, _ := in["request"].(map[string]any)
+			if reqMap["subtype"] == "get_usage" {
+				reqID, _ := in["request_id"].(string)
+				if os.Getenv("HELPER_USAGE") == "error" {
+					writeLine(map[string]any{
+						"type":     "control_response",
+						"response": map[string]any{"subtype": "error", "request_id": reqID, "error": "Unknown subtype"},
+					})
+					continue
+				}
+				writeLine(map[string]any{
+					"type": "control_response",
+					"response": map[string]any{
+						"subtype":    "success",
+						"request_id": reqID,
+						"response": map[string]any{
+							"subscription_type":     "max",
+							"rate_limits_available": true,
+							"rate_limits": map[string]any{
+								"five_hour": map[string]any{"utilization": 42, "resets_at": "2026-12-05T15:00:00Z"},
+								"seven_day": map[string]any{"utilization": 18, "resets_at": "2026-12-09T09:00:00Z"},
+							},
+						},
+					},
+				})
+				continue
+			}
 			if reqMap["subtype"] == "initialize" {
 				reqID, _ := in["request_id"].(string)
 				writeLine(map[string]any{
@@ -684,6 +710,19 @@ func runHelperCodex(args []string) {
 			})
 		case "initialized":
 			// Notification; no response.
+		case "account/rateLimits/read":
+			writeFrame(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"rateLimits": map[string]any{
+						"limitId":   "codex",
+						"planType":  "plus",
+						"primary":   map[string]any{"usedPercent": 64, "windowDurationMins": 300, "resetsAt": 1796482800},
+						"secondary": map[string]any{"usedPercent": 12, "windowDurationMins": 10080, "resetsAt": 1796983200},
+					},
+				},
+			})
 		case "thread/start":
 			writeFrame(map[string]any{
 				"jsonrpc": "2.0",

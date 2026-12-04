@@ -50,6 +50,8 @@ type ClaudeAdapter struct {
 
 	rateLimited atomic.Bool
 
+	rateLimits rateLimitTracker[*claudeSession]
+
 	mu           sync.RWMutex
 	cachedModels []protocol.ModelInfo
 	defaultModel string
@@ -422,9 +424,22 @@ func (a *ClaudeAdapter) discoverModelsLive(ctx context.Context, bin string) ([]p
 		err      error
 	}
 	resCh := make(chan probeRes, 1)
+	// usageDone closes once the get_usage asked after initialize is answered
+	// (or the CLI exits); nil when no rate-limit store is attached.
+	const usageID = "nova-usage-probe"
+	var usageDone chan struct{}
+	if a.rateLimits.store() != nil {
+		usageDone = make(chan struct{})
+	}
+	usageAsked := false
 
 	go func() {
 		defer close(resCh)
+		defer func() {
+			if usageDone != nil {
+				close(usageDone)
+			}
+		}()
 		reqBytes, _ := json.Marshal(map[string]any{
 			"type":       "control_request",
 			"request_id": probeID,
@@ -452,7 +467,22 @@ func (a *ClaudeAdapter) discoverModelsLive(ctx context.Context, bin string) ([]p
 							} `json:"response"`
 						} `json:"response"`
 					}
-					if json.Unmarshal(trimmed, &frame) == nil &&
+					if usageAsked && json.Unmarshal(trimmed, &frame) == nil &&
+						frame.Type == "control_response" &&
+						frame.Response.RequestID == usageID {
+						var body struct {
+							Response struct {
+								Response json.RawMessage `json:"response"`
+							} `json:"response"`
+						}
+						u := claudeUsageFailed()
+						if frame.Response.Subtype != "error" && json.Unmarshal(trimmed, &body) == nil {
+							u = parseClaudeUsageResponse(body.Response.Response)
+						}
+						a.rateLimits.apply(u)
+						return
+					}
+					if !usageAsked && json.Unmarshal(trimmed, &frame) == nil &&
 						frame.Type == "control_response" &&
 						frame.Response.RequestID == probeID {
 						if frame.Response.Subtype == "error" {
@@ -465,12 +495,23 @@ func (a *ClaudeAdapter) discoverModelsLive(ctx context.Context, bin string) ([]p
 						}
 						models, defModel, aliases := parseClaudeInitializeModels(frame.Response.Response.Models)
 						resCh <- probeRes{models: models, defModel: defModel, aliases: aliases}
-						return
+						if usageDone == nil {
+							return
+						}
+						// Same process, no extra spawn: ask for subscription usage.
+						usageAsked = true
+						usageBytes, _ := json.Marshal(claudeUsageRequest(usageID))
+						if _, werr := stdin.Write(append(usageBytes, '\n')); werr != nil {
+							return
+						}
+						continue
 					}
 				}
 			}
 			if err != nil {
-				resCh <- probeRes{err: err}
+				if !usageAsked {
+					resCh <- probeRes{err: err}
+				}
 				return
 			}
 		}
@@ -481,10 +522,24 @@ func (a *ClaudeAdapter) discoverModelsLive(ctx context.Context, bin string) ([]p
 		cleanup()
 		return nil, "", nil, ctx.Err()
 	case res := <-resCh:
+		if res.err == nil && usageDone != nil {
+			// Usage is best-effort: never hold the model catalog for long.
+			timer := time.NewTimer(claudeUsageProbeGrace)
+			select {
+			case <-usageDone:
+			case <-ctx.Done():
+			case <-timer.C:
+			}
+			timer.Stop()
+		}
 		cleanup()
 		return res.models, res.defModel, res.aliases, res.err
 	}
 }
+
+// claudeUsageProbeGrace bounds how long discovery waits for get_usage after
+// the model catalog arrived.
+const claudeUsageProbeGrace = 8 * time.Second
 
 func parseClaudeInitializeModels(entries []claudeWireModel) ([]protocol.ModelInfo, string, map[string]string) {
 	aliases := make(map[string]string)
@@ -937,6 +992,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 		"request_id": "init_" + uuid.NewString(),
 		"request":    initReq,
 	})
+	a.rateLimits.addSession(s, s.done)
 	return s, nil
 }
 
@@ -999,6 +1055,9 @@ type claudeSession struct {
 	// steer look queued, and one that never ends a queued command holds only
 	// the next result.
 	queuedCommands map[string]bool
+	// controlWaiters receive the body of the control_response answering a
+	// control_request this session sent (get_usage); nil on error.
+	controlWaiters    map[string]chan json.RawMessage
 	lastUsage         protocol.TokenUsage
 	cache             *claudeCacheState
 	lastPromptTokens  int64
@@ -1589,6 +1648,10 @@ func (s *claudeSession) readLoop(stdout io.Reader, stderrDone <-chan struct{}) {
 		waitErr := s.cmd.Wait()
 		<-stderrDone
 		s.ctrl.MarkProcessExited()
+		if s.adapter != nil {
+			s.adapter.rateLimits.removeSession(s)
+		}
+		s.failControlWaiters()
 		s.settleOnExit(waitErr)
 		close(s.done)
 		s.closeEvents()
@@ -1898,9 +1961,33 @@ func (s *claudeSession) handleRateLimitEvent(line []byte) {
 	case "allowed_warning", "rejected", "rate_limited", "limited":
 		s.adapter.rateLimited.Store(true)
 	}
+	if u, _, ok := parseClaudeRateLimitEvent(line); ok {
+		s.adapter.rateLimits.apply(u)
+	}
 }
 
 func (s *claudeSession) handleControlResponse(line []byte) {
+	var envelope struct {
+		Response struct {
+			Subtype   string          `json:"subtype"`
+			RequestID string          `json:"request_id"`
+			Response  json.RawMessage `json:"response"`
+		} `json:"response"`
+	}
+	if json.Unmarshal(line, &envelope) == nil && envelope.Response.RequestID != "" {
+		s.stateMu.Lock()
+		ch, ok := s.controlWaiters[envelope.Response.RequestID]
+		delete(s.controlWaiters, envelope.Response.RequestID)
+		s.stateMu.Unlock()
+		if ok {
+			var body json.RawMessage
+			if envelope.Response.Subtype != "error" {
+				body = append(json.RawMessage(nil), envelope.Response.Response...)
+			}
+			ch <- body
+			return
+		}
+	}
 	if s.adapter == nil {
 		return
 	}
@@ -2727,6 +2814,9 @@ func (s *claudeSession) handleResult(subtype string, isError bool, resultText, e
 		},
 	})
 	s.ctrl.EndTurn()
+	if s.adapter != nil {
+		s.adapter.rateLimits.probeAfterTurn(s)
+	}
 }
 
 func (s *claudeSession) clock() time.Time {
@@ -2854,4 +2944,102 @@ func extractClaudeContentText(raw json.RawMessage) string {
 		return sb.String()
 	}
 	return string(raw)
+}
+
+// SetRateLimitStore implements RateLimitReporter.
+func (a *ClaudeAdapter) SetRateLimitStore(store *RateLimitStore) {
+	a.rateLimits.setStore(store)
+}
+
+// ProbeRateLimits implements RateLimitProber. It sends `get_usage` over a
+// live session's control channel; with none open and spawn set, it runs the
+// short-lived discovery CLI, which asks for usage after `initialize`.
+func (a *ClaudeAdapter) ProbeRateLimits(ctx context.Context, spawn bool) error {
+	if ok, err := a.rateLimits.probeLive(ctx); ok {
+		return err
+	}
+	if !spawn || a.rateLimits.store() == nil {
+		return nil
+	}
+	bin, err := resolveBinary(a.cfg.BinaryPath, "claude")
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, a.discoveryTimeout())
+	defer cancel()
+	_, _, _, err = a.discoverModelsLive(ctx, bin)
+	return err
+}
+
+func claudeUsageRequest(requestID string) map[string]any {
+	return map[string]any{
+		"type":       "control_request",
+		"request_id": requestID,
+		"request": map[string]any{
+			"subtype":        "get_usage",
+			"skip_behaviors": true,
+		},
+	}
+}
+
+func claudeUsageFailed() RateLimitUpdate {
+	return RateLimitUpdate{ProviderID: ClaudeDriverID, Probe: true, Unavailable: "Claude did not report usage."}
+}
+
+func (s *claudeSession) idleForProbe() bool {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return !s.turnActive
+}
+
+// probeRateLimits sends `get_usage` on this session's control channel and
+// waits for the matching control_response.
+func (s *claudeSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, error) {
+	id := "usage_" + uuid.NewString()
+	ch := make(chan json.RawMessage, 1)
+	s.stateMu.Lock()
+	if s.closed {
+		s.stateMu.Unlock()
+		return RateLimitUpdate{}, ErrSessionClosed
+	}
+	if s.controlWaiters == nil {
+		s.controlWaiters = make(map[string]chan json.RawMessage)
+	}
+	s.controlWaiters[id] = ch
+	s.stateMu.Unlock()
+	drop := func() {
+		s.stateMu.Lock()
+		delete(s.controlWaiters, id)
+		s.stateMu.Unlock()
+	}
+	if err := s.writeJSON(claudeUsageRequest(id)); err != nil {
+		drop()
+		return RateLimitUpdate{}, err
+	}
+	select {
+	case body, ok := <-ch:
+		if !ok {
+			return RateLimitUpdate{}, ErrSessionClosed
+		}
+		if body == nil {
+			return claudeUsageFailed(), nil
+		}
+		return parseClaudeUsageResponse(body), nil
+	case <-ctx.Done():
+		drop()
+		return RateLimitUpdate{}, ctx.Err()
+	case <-s.done:
+		drop()
+		return RateLimitUpdate{}, ErrSessionClosed
+	}
+}
+
+func (s *claudeSession) failControlWaiters() {
+	s.stateMu.Lock()
+	waiters := s.controlWaiters
+	s.controlWaiters = nil
+	s.stateMu.Unlock()
+	for _, ch := range waiters {
+		close(ch)
+	}
 }
