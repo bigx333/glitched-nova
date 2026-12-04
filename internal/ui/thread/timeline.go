@@ -12,10 +12,10 @@ import (
 
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/tile"
@@ -538,6 +538,13 @@ func buildMarkdownOptions(
 
 	return &markdown.Options{
 		Theme: def,
+		SelectionMenu: func(m *ui.Menu, selection func() (string, string)) {
+			m.Separator()
+			if m.Item("Add to chat").Chosen() {
+				md, _ := selection()
+				st.AddToChat(threadID, md)
+			}
+		},
 		CodeLink: func(code string) (string, bool) {
 			if ref, ok := state.ParseThreadLink(code); ok {
 				return "thread:" + ref, true
