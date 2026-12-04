@@ -48,7 +48,9 @@ const (
 	WSFragmentBytes = 1 << 20
 	// WSTicketTTL is the lifetime of a single-use short-lived WebSocket ticket.
 	WSTicketTTL = 60 * time.Second
-	// MaxAttachmentUploadBytes caps HTTP attachment uploads at 64 MiB.
+	// MaxAttachmentUploadBytes caps HTTP attachment uploads at 64 MiB. It is
+	// protocol.MaxAttachmentBytes, which clients also use to cap downloads,
+	// so change it there.
 	MaxAttachmentUploadBytes = protocol.MaxAttachmentBytes
 
 	// Credit-windowed PTY streaming limits (T3 Code withOutputWindow).
@@ -1197,7 +1199,11 @@ func (s *Server) handleAttachmentDownload(w http.ResponseWriter, r *http.Request
 			data, err = os.ReadFile(att.LocalPath)
 		}
 		if err != nil {
-			http.Error(w, "attachment blob not found", http.StatusNotFound)
+			if errors.Is(err, os.ErrNotExist) {
+				http.Error(w, "attachment blob not found", http.StatusNotFound)
+				return
+			}
+			http.Error(w, "read attachment blob: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
 	}

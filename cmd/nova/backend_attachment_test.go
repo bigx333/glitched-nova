@@ -27,7 +27,9 @@ func TestClassifyAttachmentDownloadErr(t *testing.T) {
 		permanent error
 	}{
 		{404, protocol.ErrAttachmentUnavailable},
-		{401, protocol.ErrAttachmentUnavailable},
+		{410, protocol.ErrAttachmentUnavailable},
+		{401, nil},
+		{403, nil},
 		{413, protocol.ErrAttachmentTooLarge},
 		{408, nil},
 		{429, nil},

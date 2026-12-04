@@ -326,14 +326,32 @@ var sentThumbRetryAfter = 30 * time.Second
 
 const (
 	sentThumbMaxAttempts = 5
-	// sentThumbLoadTimeout bounds one load: a download of up to
-	// protocol.MaxAttachmentBytes from a remote hub can take a while.
+	// sentThumbLoadTimeout bounds one load once it holds its slots: a
+	// download of up to protocol.MaxAttachmentBytes from a remote hub can
+	// take a while.
 	sentThumbLoadTimeout = 2 * time.Minute
+	// sentThumbQueueTimeout bounds the whole load, waiting for slots included.
+	sentThumbQueueTimeout = 15 * time.Minute
 )
 
-// sentThumbDecodeSlots limits how many previews decode at once, so a thread
-// full of photos doesn't hold every full-size image in memory together.
-var sentThumbDecodeSlots = make(chan struct{}, 2)
+// Slots bound how many full-size images are in memory at once while a thread
+// full of photos loads its previews: a load holds a decode slot from reading
+// the file through decoding it, and a download slot from starting a download
+// through decoding it.
+var (
+	sentThumbDecodeSlots   = make(chan struct{}, 2)
+	sentThumbDownloadSlots = make(chan struct{}, 2)
+)
+
+// takeSlot waits for a free slot in slots and returns its release.
+func takeSlot(ctx context.Context, slots chan struct{}) (release func(), err error) {
+	select {
+	case slots <- struct{}{}:
+		return func() { <-slots }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 
 // errNoPreview reports image data that loaded but cannot be previewed.
 var errNoPreview = errors.New("cannot preview image")
@@ -344,7 +362,8 @@ type sentThumb struct {
 	loading   bool
 	failures  int
 	failedAt  time.Time
-	permanent bool // retrying won't help: undecodable, too large, or gone
+	failedHub string // hub the failures came from; another hub starts afresh
+	permanent bool   // retrying won't help: undecodable, too large, or gone
 }
 
 // retryDue reports whether a load should start now.
@@ -403,8 +422,12 @@ func sentAttachmentThumb(st *state.AppState, a protocol.Attachment) *ui.Bitmap {
 		return nil
 	}
 
+	hubID := st.ActiveHub.ID
 	sentThumbs.Lock()
 	entry := sentThumbs.m[a.ID]
+	if entry.bitmap == nil && entry.failures > 0 && entry.failedHub != hubID {
+		entry = sentThumb{}
+	}
 	if entry.bitmap != nil || entry.loading || !entry.retryDue(time.Now()) {
 		sentThumbs.Unlock()
 		return entry.bitmap
@@ -413,29 +436,49 @@ func sentAttachmentThumb(st *state.AppState, a protocol.Attachment) *ui.Bitmap {
 	sentThumbs.Unlock()
 
 	var thumb *ui.Bitmap
-	runBackendWithTimeout(st, sentThumbLoadTimeout, func(ctx context.Context) error {
-		var data []byte
-		var err error
-		if localPath != "" {
-			data, err = readLimitedFile(localPath)
-		}
-		if localPath == "" || (err != nil && canDownload) {
-			data, err = downloader.DownloadAttachment(ctx, a.ID)
-		}
-		if err != nil {
-			return err
-		}
-		select {
-		case sentThumbDecodeSlots <- struct{}{}:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		defer func() { <-sentThumbDecodeSlots }()
-		// Decode here, off the UI thread: MyGo bitmaps are plain pixels until drawn.
+	// decode runs here, off the UI thread: MyGo bitmaps are plain pixels until drawn.
+	decode := func(data []byte) error {
 		if thumb = attachmentThumbnail(mimeType, data); thumb == nil {
 			return fmt.Errorf("%w: %s", errNoPreview, a.Filename)
 		}
 		return nil
+	}
+	runBackendWithTimeout(st, sentThumbQueueTimeout, func(queueCtx context.Context) error {
+		if localPath != "" {
+			release, err := takeSlot(queueCtx, sentThumbDecodeSlots)
+			if err != nil {
+				return err
+			}
+			data, err := readLimitedFile(localPath)
+			if err == nil {
+				err = decode(data)
+				release()
+				return err
+			}
+			release()
+			if !canDownload {
+				return err
+			}
+		}
+		releaseDownload, err := takeSlot(queueCtx, sentThumbDownloadSlots)
+		if err != nil {
+			return err
+		}
+		defer releaseDownload()
+		// The load timeout starts once a slot is held, so queueing behind
+		// other previews doesn't eat into it.
+		ctx, cancel := context.WithTimeout(queueCtx, sentThumbLoadTimeout)
+		data, err := downloader.DownloadAttachment(ctx, a.ID)
+		cancel()
+		if err != nil {
+			return err
+		}
+		releaseDecode, err := takeSlot(queueCtx, sentThumbDecodeSlots)
+		if err != nil {
+			return err
+		}
+		defer releaseDecode()
+		return decode(data)
 	}, func(err error) {
 		sentThumbs.Lock()
 		defer sentThumbs.Unlock()
@@ -443,6 +486,7 @@ func sentAttachmentThumb(st *state.AppState, a protocol.Attachment) *ui.Bitmap {
 			sentThumbs.m[a.ID] = sentThumb{
 				failures:  entry.failures + 1,
 				failedAt:  time.Now(),
+				failedHub: hubID,
 				permanent: sentThumbLoadPermanent(err),
 			}
 			return

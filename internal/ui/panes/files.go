@@ -568,6 +568,9 @@ type filePaneState struct {
 	csvAppliedSort ui.SortOrder
 	csvSortDirty   bool
 	imageSrc       ui.ImageSource
+	// tooLargeToPreview marks a binary-kind load that is really content too
+	// large to show (a text attachment over attachmentTextPreviewMax).
+	tooLargeToPreview bool
 }
 
 func (m *Manager) fileStateFor(key string) *filePaneState {
@@ -895,6 +898,7 @@ func (m *Manager) loadFileContent(st *state.AppState, fs *filePaneState, threadI
 				fs.fileKind = "binary"
 				fs.sha256 = fc.SHA256
 				fs.imageSrc = img
+				fs.tooLargeToPreview = fc.Truncated
 				return
 			}
 			fs.imageSrc = nil
@@ -1171,7 +1175,11 @@ func renderBinaryOrMediaFile(c *ui.Context, p theme.Palette, fs *filePaneState, 
 	if fs.mimeType != "" {
 		meta = fs.mimeType + " · " + meta
 	}
-	theme.EmptyState(c, "doc", "Binary or media file", meta, func() {
+	title := "Binary or media file"
+	if fs.tooLargeToPreview {
+		title = "Too large to preview"
+	}
+	theme.EmptyState(c, "doc", title, meta, func() {
 		if !isRemote && rootPath != "" && fs.path != "" {
 			compactButton(c, "bin-reveal-"+key, "folder", "Reveal in Finder", false).OnClick(func() {
 				mygo.Shell.ShowItemInFolder(filepath.Join(rootPath, filepath.FromSlash(fs.path)))

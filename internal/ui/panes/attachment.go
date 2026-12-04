@@ -25,9 +25,14 @@ type attachmentDownloader interface {
 	DownloadAttachment(ctx context.Context, attachmentID string) ([]byte, error)
 }
 
-// attachmentDownloadTimeout bounds an attachment pane download of up to
-// protocol.MaxAttachmentBytes.
-const attachmentDownloadTimeout = 2 * time.Minute
+const (
+	// attachmentDownloadTimeout bounds an attachment pane download of up to
+	// protocol.MaxAttachmentBytes.
+	attachmentDownloadTimeout = 2 * time.Minute
+	// attachmentTextPreviewMax caps a text attachment loaded into the editor;
+	// larger ones show a "too large to preview" note instead.
+	attachmentTextPreviewMax = 4 << 20
+)
 
 // attachmentName is the attachment's own filename. novad stores the blob
 // under its hash with no extension, so tab.Path says nothing about its type.
@@ -66,7 +71,11 @@ func loadAttachmentContent(backend state.Backend, tab state.PaneTab, readLocal b
 	if err != nil {
 		return protocol.FileContent{}, nil, err
 	}
-	return fileContentFromBytes(attachmentName(tab), raw), raw, nil
+	fc := fileContentFromBytes(attachmentName(tab), raw)
+	if fc.Kind == "text" && len(raw) > attachmentTextPreviewMax {
+		fc = protocol.FileContent{Path: fc.Path, Kind: "binary", MimeType: "text/plain", Size: fc.Size, Truncated: true}
+	}
+	return fc, raw, nil
 }
 
 func readAttachmentFile(path string) ([]byte, error) {
@@ -82,10 +91,15 @@ func readAttachmentFile(path string) ([]byte, error) {
 
 // fileContentFromBytes shapes raw file bytes as an FSRead result would, by
 // name and sniffed content: images and binaries as binary (the caller keeps
-// raw; Base64 stays empty), everything else as text.
+// raw; Base64 stays empty), everything else as text. A sniffed image counts
+// only if its header decodes and it isn't plain text, since text can start
+// with an image signature: "BM25 notes" sniffs as a BMP, and "GIF89a is…"
+// even has a GIF header Go accepts.
 func fileContentFromBytes(name string, raw []byte) protocol.FileContent {
 	sniffed, _, _ := mime.ParseMediaType(http.DetectContentType(raw))
-	if isImagePath(name) || strings.HasPrefix(sniffed, "image/") || isLikelyBinary(raw) {
+	if isImagePath(name) || isLikelyBinary(raw) ||
+		strings.HasPrefix(sniffed, "application/") ||
+		(strings.HasPrefix(sniffed, "image/") && hasControlBytes(raw) && isDecodableImage(raw)) {
 		return protocol.FileContent{
 			Path:     name,
 			Kind:     "binary",
@@ -99,6 +113,23 @@ func fileContentFromBytes(name string, raw []byte) protocol.FileContent {
 		Content: string(raw),
 		Size:    int64(len(raw)),
 	}
+}
+
+// isDecodableImage reports whether raw has the header of an image Go can decode.
+func isDecodableImage(raw []byte) bool {
+	_, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	return err == nil
+}
+
+// hasControlBytes reports whether raw's first 512 bytes hold a control byte
+// other than whitespace, as every binary image header does and text doesn't.
+func hasControlBytes(raw []byte) bool {
+	for _, b := range raw[:min(len(raw), 512)] {
+		if (b < 0x20 && b != '\t' && b != '\n' && b != '\r' && b != '\f') || b == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 // isPreviewImage reports whether a binary file named name, of type mimeType,

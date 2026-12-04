@@ -151,3 +151,58 @@ func TestAttachmentPaneReportsDownloadAndLocalErrors(t *testing.T) {
 		t.Fatalf("expected both the download and local-read errors; texts=%q", tt.Texts())
 	}
 }
+
+// tinyBMP is a valid 1×1 24-bit BMP.
+func tinyBMP() []byte {
+	var buf bytes.Buffer
+	le := binary.LittleEndian
+	buf.WriteString("BM")
+	_ = binary.Write(&buf, le, uint32(14+40+4)) // file size
+	_ = binary.Write(&buf, le, uint32(0))       // reserved
+	_ = binary.Write(&buf, le, uint32(14+40))   // pixel offset
+	for _, v := range []any{uint32(40), int32(1), int32(1), uint16(1), uint16(24), uint32(0), uint32(4), int32(2835), int32(2835), uint32(0), uint32(0)} {
+		_ = binary.Write(&buf, le, v)
+	}
+	buf.Write([]byte{0x20, 0x40, 0xff, 0}) // BGR + row padding
+	return buf.Bytes()
+}
+
+func TestAttachmentPaneTextWithImageSignatureStaysText(t *testing.T) {
+	st := state.NewAppState(nil)
+	for _, tc := range []struct{ title, body, marker string }{
+		{"bm25.md", "BM25 notes\n\nRanking by term frequency.\n", "Preview"},
+		{"stats.csv", "BMI,age\n22.1,30\n", "Table"},
+		{"anim.md", "GIF89a is the animated GIF version.\n", "Preview"},
+	} {
+		blob := writeBlob(t, []byte(tc.body))
+		tt := renderAttachmentPane(t, st, attachmentTab(tc.title, blob), func(tt *ui.Tester) bool {
+			return slices.Contains(tt.Texts(), tc.marker)
+		})
+		if !slices.Contains(tt.Texts(), tc.marker) || slices.Contains(tt.Texts(), "Binary or media file") {
+			t.Fatalf("%s: text starting with an image signature should render as text; texts=%q", tc.title, tt.Texts())
+		}
+	}
+}
+
+func TestAttachmentPaneShowsSniffedBMP(t *testing.T) {
+	st := state.NewAppState(nil)
+	blob := writeBlob(t, tinyBMP())
+	tt := renderAttachmentPane(t, st, attachmentTab("picture", blob), func(tt *ui.Tester) bool {
+		_, ok := tt.Find("Image picture")
+		return ok
+	})
+	if _, ok := tt.Find("Image picture"); !ok {
+		t.Fatalf("expected a real BMP to show as an image; texts=%q", tt.Texts())
+	}
+}
+
+func TestAttachmentPaneCapsTextPreview(t *testing.T) {
+	st := state.NewAppState(nil)
+	blob := writeBlob(t, bytes.Repeat([]byte("log line\n"), (5<<20)/9))
+	tt := renderAttachmentPane(t, st, attachmentTab("big.log", blob), func(tt *ui.Tester) bool {
+		return slices.Contains(tt.Texts(), "Too large to preview")
+	})
+	if !slices.Contains(tt.Texts(), "Too large to preview") {
+		t.Fatalf("expected the too-large note for a 5 MiB text attachment; texts=%q", tt.Texts())
+	}
+}

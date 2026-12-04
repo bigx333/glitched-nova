@@ -661,7 +661,9 @@ func readAttachmentBody(r io.Reader, max int64) ([]byte, error) {
 }
 
 // classifyAttachmentDownloadErr marks hub refusals that retrying won't fix
-// (4xx other than a timeout or rate limit) as protocol.ErrAttachmentUnavailable.
+// as protocol.ErrAttachmentUnavailable: a 4xx other than a timeout, a rate
+// limit, or an auth failure (401/403), which a re-login or token refresh can
+// clear.
 func classifyAttachmentDownloadErr(err error) error {
 	var httpErr *client.HubHTTPError
 	if !errors.As(err, &httpErr) {
@@ -670,7 +672,10 @@ func classifyAttachmentDownloadErr(err error) error {
 	switch code := httpErr.StatusCode; {
 	case code == http.StatusRequestEntityTooLarge:
 		return fmt.Errorf("%w: %w", protocol.ErrAttachmentTooLarge, err)
-	case code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests:
+	case code == http.StatusRequestTimeout, code == http.StatusTooManyRequests,
+		code == http.StatusUnauthorized, code == http.StatusForbidden:
+		return err
+	case code >= 400 && code < 500:
 		return fmt.Errorf("%w: %w", protocol.ErrAttachmentUnavailable, err)
 	}
 	return err
