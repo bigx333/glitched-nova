@@ -563,6 +563,7 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 	e.sessionsMu.Unlock()
 
 	for _, s := range active {
+		e.finishFollowUp(s, false)
 		if j := e.store.Journal(); j != nil {
 			_ = j.WriteShutdownMarker(s.threadID)
 		}
@@ -1229,6 +1230,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	if _, err := e.store.GetThread(ctx, p.ThreadID); err != nil {
 		return err
 	}
+	e.finishThreadFollowUp(p.ThreadID)
 
 	now := e.nowFn()
 	payload, _ := json.Marshal(turnInterruptEffectPayload{
@@ -2214,14 +2216,19 @@ func (e *Engine) dispatchTurnToSession(
 	alreadyRetried bool,
 ) {
 	// A follow-up turn this dispatch raced with is superseded: settle it, or
-	// publish the end of the run that was still waiting for one.
+	// publish the end of the run that was still waiting for one. Neither
+	// drains the queue, which would race this turn.
 	as.mu.Lock()
 	superseded := as.activeRunID != "" && as.activeRunID != p.RunID
+	fu := takeFollowUpLocked(as)
 	as.mu.Unlock()
-	if superseded {
-		e.settleTurnTerminal(ctx, as, "settled", "", nil)
+	if fu != nil && fu.finish != nil {
+		fu.finish(false)
 	}
-	e.finishFollowUp(as)
+	if superseded {
+		e.settleTurn(ctx, as, "settled", "", nil, false)
+		e.finishFollowUp(as, false)
+	}
 
 	now := e.nowFn()
 	as.mu.Lock()
@@ -2761,6 +2768,9 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 	} else {
 		e.syncKeepAwake()
 	}
+	// A session that exits between turns emits no turn end, so a run still
+	// waiting for a follow-up ends here. Unanswered steers are re-sent below.
+	e.finishFollowUp(as, false)
 
 	// At-least-once steer ledger drain (Zeron pattern): if steers were queued
 	// into the dying session and never confirmed via EventSteered, re-dispatch
@@ -3287,6 +3297,12 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 // UsageLedger, enqueues decoupled async checkpoint.capture, and drains the
 // next queued message.
 func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outcome, errMsg string, finalUsage *protocol.TokenUsage) {
+	e.settleTurn(ctx, as, outcome, errMsg, finalUsage, true)
+}
+
+// settleTurn is settleTurnTerminal; drain is false when the caller is about
+// to start a turn itself, so the queue must not race it.
+func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, errMsg string, finalUsage *protocol.TokenUsage, drain bool) {
 	now := e.nowFn()
 
 	var redactVals map[string]string
@@ -3300,12 +3316,12 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 	as.mu.Lock()
 	runID := as.activeRunID
 	if runID == "" {
-		// A follow-up turn that ended without output, or a session exit,
-		// finishes the run still waiting for one.
+		// A follow-up turn that ended without output finishes the run still
+		// waiting for one.
 		fu := takeFollowUpLocked(as)
 		as.mu.Unlock()
 		if fu != nil && fu.finish != nil {
-			fu.finish()
+			fu.finish(drain)
 		}
 		return
 	}
@@ -3358,7 +3374,8 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 	// run's end until it comes.
 	var fu *followUpTurn
 	if as.pendingSteerID != "" && as.lastSettledRunID != "" && !as.closed {
-		fu = &followUpTurn{runID: runID, steerID: as.pendingSteerID}
+		ids := as.pendingSteerIDs
+		fu = &followUpTurn{runID: runID, steerID: ids[0], extraSteers: append([]string(nil), ids[1:]...)}
 		as.followUp = fu
 	}
 	clearPendingSteerLocked(as)
@@ -3633,6 +3650,7 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 				{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeDelta), Payload: turnEndRaw, OccurredAt: now},
 				{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
 			},
+			Effects: effects,
 		}, func(events []store.StoredEvent) {
 			if len(events) >= 2 {
 				turnEndDelta.Seq = events[0].Seq
@@ -3672,14 +3690,13 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 	clearSettling()
 
 	if fu != nil {
-		finish := func() {
+		finish := func(drain bool) {
 			ctx := context.Background()
 			_, _ = e.commitAndPublish(ctx, store.CommitRequest{
 				ThreadID: as.threadID,
 				Events: []store.EventInput{
 					{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeDelta), Payload: runEndRaw, OccurredAt: now},
 				},
-				Effects: effects,
 			}, func(events []store.StoredEvent) {
 				if len(events) >= 1 {
 					runEndDelta.Seq = events[0].Seq
@@ -3689,7 +3706,7 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 			if th, err := e.store.GetThread(ctx, as.threadID); err == nil {
 				thread = th
 			}
-			e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention)
+			e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain)
 		}
 		as.mu.Lock()
 		armed := as.followUp == fu
@@ -3699,16 +3716,16 @@ func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outc
 		}
 		as.mu.Unlock()
 		if !armed {
-			finish()
+			finish(drain)
 		}
 		return
 	}
-	e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention)
+	e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain)
 }
 
 // finishSettledRun runs the work that follows a run's end: run-end hooks, the
-// idle-compaction check, and draining the next queued message.
-func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread protocol.Thread, runID string, runStatus protocol.RunStatus, errMsg string, needsAttention bool) {
+// idle-compaction check, and, with drain, draining the next queued message.
+func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread protocol.Thread, runID string, runStatus protocol.RunStatus, errMsg string, needsAttention, drain bool) {
 	// Notify automation scheduler and registered run-end hooks.
 	e.notifyThreadRunEnd(as.threadID, runID, runStatus, errMsg)
 
@@ -3717,7 +3734,7 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 
 	// 8. Auto-drain next queued message when the turn settled cleanly, or launch
 	// fallback prompt prediction for non-native providers (e.g. Antigravity ACP).
-	if runStatus == protocol.RunStatusCompleted && !e.closed.Load() {
+	if drain && runStatus == protocol.RunStatusCompleted && !e.closed.Load() {
 		if next, err := e.store.DequeueNextMessage(ctx, as.threadID); err == nil && next != nil {
 			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
 				ProjectID: thread.ProjectID,

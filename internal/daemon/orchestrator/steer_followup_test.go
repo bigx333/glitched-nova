@@ -78,6 +78,9 @@ func startUnackedSteerThread(t *testing.T) (context.Context, *Engine, *activeSes
 func TestArmedFollowUpSteersNewInputAndHoldsQueue(t *testing.T) {
 	ctx, eng, as, th, runID := startUnackedSteerThread(t)
 	st := eng.store
+	// The follow-up answers both steers, so the run waits out the window for
+	// a turn answering the second.
+	eng.followUpWindow = 200 * time.Millisecond
 	if _, err := eng.SendMessage(ctx, "cmd-q", protocol.MessageSendParams{ThreadID: th.ID, Text: "Queued for later", Delivery: "queue"}); err != nil {
 		t.Fatalf("queue SendMessage: %v", err)
 	}
@@ -446,5 +449,236 @@ func TestLateSteerAckDuringFollowUpDoesNotSplit(t *testing.T) {
 	msgs := settledMessages(t, ctx, eng.store, eng, th.ID)
 	if last := msgs[len(msgs)-1]; len(msgs) != 4 || last.Text != "Reply continues." {
 		t.Fatalf("follow-up reply split by a late ack:%s", describeMessages(msgs))
+	}
+}
+
+// runEndCounter counts run-end hook calls for one run.
+type runEndCounter struct {
+	mu    sync.Mutex
+	count int
+}
+
+func countRunEnds(eng *Engine, runID *string) *runEndCounter {
+	c := &runEndCounter{}
+	eng.AddOnThreadRunEnd(func(_, endedRun string, _ protocol.RunStatus, _ string) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if endedRun == *runID {
+			c.count++
+		}
+	})
+	return c
+}
+
+func (c *runEndCounter) get() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.count
+}
+
+// startSelfEndingSteerThread steers into a turn the provider then ends on its
+// own with the steer unanswered, leaving a follow-up armed.
+func startSelfEndingSteerThread(t *testing.T, window time.Duration, more ...provider.MockTurnScript) (context.Context, *Engine, *activeSession, protocol.Thread, string) {
+	t.Helper()
+	noAck := false
+	ctx, st, eng, th := startSteerSplitThread(t, provider.MockTurnScript{
+		TextChunks: []string{"Before steer.", " Done."},
+		StepDelay:  200 * time.Millisecond,
+		AckSteers:  &noAck,
+	}, more...)
+	eng.followUpWindow = window
+	waitUntil(t, 3*time.Second, func() bool { return streamedText(eng, th.ID) == "Before steer." }, "pre-steer text did not stream")
+	as := sessionFor(t, eng, th.ID)
+	running, err := st.GetThread(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("GetThread: %v", err)
+	}
+	steerAndAwaitWrite(t, ctx, eng, as, th.ID, "Change of plan")
+	waitUntil(t, 3*time.Second, func() bool { return eng.followUpPending(th.ID) }, "follow-up was not armed at the provider turn end")
+	return ctx, eng, as, th, running.ActiveRunID
+}
+
+// A session that exits between turns emits no turn end. The run waiting for a
+// follow-up must end then, once, and its expiry must not fire later in the
+// middle of the run that re-sends the unanswered steer.
+func TestSessionExitWhileFollowUpArmedEndsRunOnce(t *testing.T) {
+	ctx, eng, as, th, runID := startSelfEndingSteerThread(t, 200*time.Millisecond, provider.MockTurnScript{WaitUntilStopped: true})
+	ends := countRunEnds(eng, &runID)
+	sub := eng.Hub().Subscribe(EventFilter{ThreadID: th.ID})
+	defer sub.Close()
+
+	if err := mockAdapter(t, eng).Sessions()[0].Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	<-as.pumpDone
+	if eng.followUpPending(th.ID) || ends.get() != 1 {
+		t.Fatalf("after session exit: follow-up pending=%v, run ends=%d; want ended once", eng.followUpPending(th.ID), ends.get())
+	}
+	// The unanswered steer is re-sent as a new run.
+	waitUntil(t, 3*time.Second, func() bool {
+		runs, _ := eng.store.ListRuns(ctx, th.ID)
+		return len(runs) == 2
+	}, "unanswered steer was not re-sent")
+	time.Sleep(400 * time.Millisecond) // past the follow-up window
+
+	if got := ends.get(); got != 1 {
+		t.Fatalf("run end announced %d times, want once", got)
+	}
+	runEnds := 0
+	for drained := false; !drained; {
+		select {
+		case ev := <-sub.Events():
+			if ev.Delta != nil && ev.Delta.Kind == protocol.DeltaRunEnd && ev.Delta.RunID == runID {
+				runEnds++
+			}
+		default:
+			drained = true
+		}
+	}
+	if runEnds != 1 {
+		t.Fatalf("published %d RunEnd for the old run, want 1", runEnds)
+	}
+}
+
+// A steer written while a follow-up is awaited is answered by a turn of its
+// own: the run waits for it too and keeps its reply.
+func TestSteerWhileFollowUpArmedIsAnsweredInItsOwnTurn(t *testing.T) {
+	ctx, eng, as, th, runID := startUnackedSteerThread(t)
+	ends := countRunEnds(eng, &runID)
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	if _, err := eng.SendMessage(ctx, "cmd-second", protocol.MessageSendParams{ThreadID: th.ID, Text: "Second steer"}); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		return as.followUp != nil && len(as.followUp.extraSteers) == 1
+	}, "second steer was not tracked on the follow-up")
+
+	eng.handleProviderEvent(ctx, as, textEvent("api-msg-2", "Answer one."))
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	if !eng.followUpPending(th.ID) || ends.get() != 0 {
+		t.Fatalf("after the first follow-up: pending=%v ends=%d, want still waiting", eng.followUpPending(th.ID), ends.get())
+	}
+	eng.handleProviderEvent(ctx, as, textEvent("api-msg-3", "Answer two."))
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+
+	msgs := settledMessages(t, ctx, eng.store, eng, th.ID)
+	want := []string{"Start", "Before steer.", "Change of plan", "Second steer", "Answer one.", "Answer two."}
+	if len(msgs) != len(want) {
+		t.Fatalf("got %d messages, want %d:%s", len(msgs), len(want), describeMessages(msgs))
+	}
+	for i, w := range want {
+		if msgs[i].Text != w {
+			t.Fatalf("message %d = %q, want %q:%s", i, msgs[i].Text, w, describeMessages(msgs))
+		}
+	}
+	if msgs[5].RunID != runID || ends.get() != 1 {
+		t.Fatalf("second answer run %q (want %q), run ends %d (want 1)", msgs[5].RunID, runID, ends.get())
+	}
+}
+
+// Stopping the thread ends a run waiting for a follow-up right away, without
+// draining the queue.
+func TestStopThreadFinishesArmedFollowUp(t *testing.T) {
+	ctx, eng, as, th, runID := startUnackedSteerThread(t)
+	ends := countRunEnds(eng, &runID)
+	if _, err := eng.SendMessage(ctx, "cmd-q", protocol.MessageSendParams{ThreadID: th.ID, Text: "Queued for later", Delivery: "queue"}); err != nil {
+		t.Fatalf("queue SendMessage: %v", err)
+	}
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	if err := eng.StopThread(ctx, "cmd-stop", protocol.ThreadStopParams{ThreadID: th.ID}); err != nil {
+		t.Fatalf("StopThread: %v", err)
+	}
+	if eng.followUpPending(th.ID) || ends.get() != 1 {
+		t.Fatalf("after stop: pending=%v ends=%d, want ended once", eng.followUpPending(th.ID), ends.get())
+	}
+	time.Sleep(100 * time.Millisecond)
+	if q, _ := eng.store.ListQueuedMessages(ctx, th.ID); len(q) != 1 {
+		t.Fatalf("stop drained the queue: %+v", q)
+	}
+}
+
+// Shutdown ends runs waiting for a follow-up before it returns.
+func TestShutdownFinishesArmedFollowUp(t *testing.T) {
+	ctx, eng, as, _, runID := startUnackedSteerThread(t)
+	ends := countRunEnds(eng, &runID)
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	if err := eng.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if got := ends.get(); got != 1 {
+		t.Fatalf("run end announced %d times by shutdown, want once", got)
+	}
+}
+
+// A turn dispatched while a follow-up is armed ends the waiting run without
+// draining the queue into a send that would race the new turn.
+func TestDispatchOverArmedFollowUpDoesNotDrainQueue(t *testing.T) {
+	ctx, eng, _, th, runID := startSelfEndingSteerThread(t, time.Minute, provider.MockTurnScript{WaitUntilStopped: true})
+	st := eng.store
+	ends := countRunEnds(eng, &runID)
+	if _, err := st.EnqueueMessage(ctx, protocol.QueuedMessage{ThreadID: th.ID, Text: "Queued for later", Mode: "queue"}); err != nil {
+		t.Fatalf("EnqueueMessage: %v", err)
+	}
+	thread, err := st.GetThread(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("GetThread: %v", err)
+	}
+	res, err := eng.startTurnLocked(ctx, "cmd-new", thread, protocol.MessageSendParams{ThreadID: th.ID, Text: "New turn"}, thread.ProviderID, thread.ModelID, thread.Effort, thread.Speed, thread.PermissionMode)
+	if err != nil {
+		t.Fatalf("startTurnLocked: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		run, err := st.GetRun(ctx, res.Message.RunID)
+		return err == nil && run.Status == protocol.RunStatusRunning
+	}, "new turn was not dispatched")
+	time.Sleep(100 * time.Millisecond)
+	if eng.followUpPending(th.ID) || ends.get() != 1 {
+		t.Fatalf("after dispatch: pending=%v ends=%d, want the waiting run ended once", eng.followUpPending(th.ID), ends.get())
+	}
+	if q, _ := st.ListQueuedMessages(ctx, th.ID); len(q) != 1 {
+		t.Fatalf("dispatch drained the queue: %+v", q)
+	}
+}
+
+// A rejected steer leaves other pending steers pending.
+func TestRejectedSteerKeepsOtherPendingSteers(t *testing.T) {
+	ctx, eng, as, _, _ := startUnackedSteerThread(t)
+	_ = ctx
+	as.mu.Lock()
+	first := as.pendingSteerID
+	as.mu.Unlock()
+	eng.armSteer(as, "rejected", false)
+	eng.disarmSteer(as, "rejected")
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if as.pendingSteerID != first || len(as.pendingSteerIDs) != 1 || !as.pendingSteerSplit {
+		t.Fatalf("pending after rejecting one steer = %q %v split=%v, want %q", as.pendingSteerID, as.pendingSteerIDs, as.pendingSteerSplit, first)
+	}
+}
+
+// A follow-up expiring on a session that has closed ends the run without
+// draining the queue into whatever runs next.
+func TestFollowUpExpiryOnClosedSessionDoesNotDrain(t *testing.T) {
+	ctx, eng, as, th, runID := startUnackedSteerThread(t)
+	eng.followUpWindow = 100 * time.Millisecond
+	ends := countRunEnds(eng, &runID)
+	if _, err := eng.SendMessage(ctx, "cmd-q", protocol.MessageSendParams{ThreadID: th.ID, Text: "Queued for later", Delivery: "queue"}); err != nil {
+		t.Fatalf("queue SendMessage: %v", err)
+	}
+	queued, _ := eng.store.ListQueuedMessages(ctx, th.ID)
+	if len(queued) != 1 {
+		t.Fatalf("queue = %+v, want 1 item", queued)
+	}
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	as.mu.Lock()
+	as.closed = true
+	as.mu.Unlock()
+	waitUntil(t, 3*time.Second, func() bool { return ends.get() == 1 }, "run did not end at expiry")
+	time.Sleep(100 * time.Millisecond)
+	// A drain would dequeue the item (and possibly queue its text again).
+	if q, _ := eng.store.ListQueuedMessages(ctx, th.ID); len(q) != 1 || q[0].ID != queued[0].ID {
+		t.Fatalf("expiry on a closed session drained the queue: %+v", q)
 	}
 }

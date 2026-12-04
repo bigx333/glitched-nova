@@ -11,13 +11,13 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-func startSteerSplitThread(t *testing.T, script provider.MockTurnScript) (context.Context, *store.Store, *Engine, protocol.Thread) {
+func startSteerSplitThread(t *testing.T, script provider.MockTurnScript, more ...provider.MockTurnScript) (context.Context, *store.Store, *Engine, protocol.Thread) {
 	t.Helper()
 	ctx := context.Background()
 	st := openTestStore(t)
 	eng, err := NewEngine(Config{
 		Store:              st,
-		Registry:           provider.NewRegistry(provider.NewMockAdapter(script)),
+		Registry:           provider.NewRegistry(provider.NewMockAdapter(append([]provider.MockTurnScript{script}, more...)...)),
 		EffectPollInterval: 10 * time.Millisecond,
 	})
 	if err != nil {

@@ -3010,6 +3010,14 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		}
 
 	case protocol.DeltaRunEnd:
+		endedRunID := d.RunID
+		if d.RunEnd != nil && d.RunEnd.RunID != "" {
+			endedRunID = d.RunEnd.RunID
+		}
+		// A late end for an earlier run must not end the run now active.
+		if th, ok := s.FindThread(tid); ok && endedRunID != "" && th.ActiveRunID != "" && th.ActiveRunID != endedRunID {
+			return
+		}
 		now := time.Now()
 		nextStatus := protocol.ThreadStatusIdle
 		var runErr string

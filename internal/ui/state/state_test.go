@@ -2345,6 +2345,24 @@ func TestTextDeltasWithoutMessageIDJoinStreamingReply(t *testing.T) {
 	}
 }
 
+// A late RunEnd for an earlier run must not end the run now active: no idle
+// status, no completion sound.
+func TestLateRunEndForEarlierRunIsIgnored(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Threads = []protocol.Thread{{ID: "th-1", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-2"}}
+	d := protocol.DeltaEvent{Seq: 1, Kind: protocol.DeltaRunEnd, ThreadID: "th-1", RunID: "run-1", RunEnd: &protocol.RunEndDelta{RunID: "run-1", Status: protocol.RunStatusCompleted}}
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &d})
+	if th := st.Threads[0]; th.Status != protocol.ThreadStatusWorking || th.ActiveRunID != "run-2" {
+		t.Fatalf("late RunEnd ended the active run: %+v", th)
+	}
+
+	d = protocol.DeltaEvent{Seq: 2, Kind: protocol.DeltaRunEnd, ThreadID: "th-1", RunID: "run-2", RunEnd: &protocol.RunEndDelta{RunID: "run-2", Status: protocol.RunStatusCompleted}}
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &d})
+	if th := st.Threads[0]; th.Status != protocol.ThreadStatusIdle || th.ActiveRunID != "" {
+		t.Fatalf("RunEnd for the active run did not end it: %+v", th)
+	}
+}
+
 // Live assistant messages take the daemon's event timestamp, so a desktop clock
 // behind a remote daemon can't sort the reply above the prompt that started it.
 // Messages with equal timestamps keep their incoming (server) order.

@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
@@ -19,8 +20,9 @@ import (
 // provider already reported the turn done.
 
 // defaultFollowUpWindow bounds how long a settled run waits for the provider
-// to answer a steer it left unanswered.
-const defaultFollowUpWindow = 90 * time.Second
+// to answer a steer it left unanswered. Claude starts the follow-up turn right
+// after reporting the turn done.
+const defaultFollowUpWindow = 15 * time.Second
 
 // followUpTurn is a settled run waiting for the provider's follow-up turn.
 // While one is armed the thread counts as busy: new input steers or queues
@@ -28,10 +30,13 @@ const defaultFollowUpWindow = 90 * time.Second
 type followUpTurn struct {
 	runID   string
 	steerID string
-	// finish publishes the run's end (RunEnd, checkpoint, run-end hooks,
-	// queue drain) if the follow-up never comes. Nil when the run had already
-	// finished before the steer was written.
-	finish func()
+	// extraSteers were written while the follow-up was awaited. The provider
+	// may answer them inside the follow-up or as turns of their own.
+	extraSteers []string
+	// finish publishes the run's end (RunEnd, run-end hooks and, with drain,
+	// the queue drain) if the follow-up never comes. Nil when the run had
+	// already finished before the steer was written.
+	finish func(drain bool)
 	timer  *time.Timer
 }
 
@@ -53,7 +58,10 @@ func (e *Engine) armSteer(as *activeSession, steerID string, notification bool) 
 		as.notificationSteers[steerID] = true
 	}
 	if as.activeRunID == "" {
-		if as.followUp == nil && as.lastSettledRunID != "" && !as.closed {
+		switch {
+		case as.followUp != nil:
+			as.followUp.extraSteers = append(as.followUp.extraSteers, steerID)
+		case as.lastSettledRunID != "" && !as.closed:
 			e.armFollowUpLocked(as, &followUpTurn{runID: as.lastSettledRunID, steerID: steerID})
 		}
 		return
@@ -68,20 +76,36 @@ func (e *Engine) armSteer(as *activeSession, steerID string, notification bool) 
 	}
 }
 
-// disarmSteer forgets a steer the provider rejected.
+// disarmSteer forgets a steer the provider rejected. Other pending steers
+// stay pending.
 func (e *Engine) disarmSteer(as *activeSession, steerID string) {
 	as.mu.Lock()
-	if as.pendingSteerID == steerID {
-		clearPendingSteerLocked(as)
-	}
+	removePendingSteerLocked(as, steerID)
 	var fu *followUpTurn
-	if as.followUp != nil && as.followUp.steerID == steerID {
-		fu = takeFollowUpLocked(as)
+	if cur := as.followUp; cur != nil {
+		cur.extraSteers = slices.DeleteFunc(cur.extraSteers, func(id string) bool { return id == steerID })
+		if cur.steerID == steerID {
+			if len(cur.extraSteers) > 0 {
+				cur.steerID, cur.extraSteers = cur.extraSteers[0], cur.extraSteers[1:]
+			} else {
+				fu = takeFollowUpLocked(as)
+			}
+		}
 	}
 	as.mu.Unlock()
 	if fu != nil && fu.finish != nil {
-		fu.finish()
+		fu.finish(true)
 	}
+}
+
+func removePendingSteerLocked(as *activeSession, steerID string) {
+	as.pendingSteerIDs = slices.DeleteFunc(as.pendingSteerIDs, func(id string) bool { return id == steerID })
+	if len(as.pendingSteerIDs) == 0 {
+		clearPendingSteerLocked(as)
+		return
+	}
+	as.pendingSteerID = as.pendingSteerIDs[len(as.pendingSteerIDs)-1]
+	as.pendingSteerSplit = slices.ContainsFunc(as.pendingSteerIDs, func(id string) bool { return !as.notificationSteers[id] })
 }
 
 // markSteersAnsweredLocked records steerID and every pending steer as
@@ -123,13 +147,25 @@ func takeFollowUpLocked(as *activeSession) *followUpTurn {
 	return fu
 }
 
-// finishFollowUp disarms the session's follow-up and finishes its run.
-func (e *Engine) finishFollowUp(as *activeSession) {
+// finishFollowUp disarms the session's follow-up and finishes its run,
+// draining the queue only when drain is set.
+func (e *Engine) finishFollowUp(as *activeSession, drain bool) {
 	as.mu.Lock()
 	fu := takeFollowUpLocked(as)
 	as.mu.Unlock()
 	if fu != nil && fu.finish != nil {
-		fu.finish()
+		fu.finish(drain)
+	}
+}
+
+// finishThreadFollowUp finishes the follow-up a thread's live session waits
+// for, without draining the queue.
+func (e *Engine) finishThreadFollowUp(threadID string) {
+	e.sessionsMu.Lock()
+	as := e.sessions[threadID]
+	e.sessionsMu.Unlock()
+	if as != nil {
+		e.finishFollowUp(as, false)
 	}
 }
 
@@ -140,9 +176,10 @@ func (e *Engine) expireFollowUp(as *activeSession, fu *followUpTurn) {
 		return
 	}
 	takeFollowUpLocked(as)
+	drain := !as.closed && !e.closed.Load()
 	as.mu.Unlock()
 	if fu.finish != nil {
-		fu.finish()
+		fu.finish(drain)
 	}
 }
 
@@ -208,13 +245,14 @@ func (e *Engine) splitAssistantMessageAtSteer(ctx context.Context, as *activeSes
 	// Steers still pending are answered by the same reply.
 	markSteersAnsweredLocked(as, steerID)
 	clearPendingSteerLocked(as)
+	empty := as.assistantText.Len() == 0 && as.assistantReason.Len() == 0 && as.textRedactHeld == "" && as.reasonRedactHeld == "" && as.activeMsgItems == 0
+	as.mu.Unlock()
 
-	if as.assistantText.Len() == 0 && as.assistantReason.Len() == 0 && as.textRedactHeld == "" && as.reasonRedactHeld == "" && as.activeMsgItems == 0 {
+	if empty {
 		_, err := e.store.WriteTx(ctx, []sqlite.Statement{{
 			SQL:  `UPDATE messages SET created_at = ?, updated_at = ? WHERE id = ?`,
 			Args: []any{now.UnixNano(), now.UnixNano(), oldMsgID},
 		}})
-		as.mu.Unlock()
 		if err == nil {
 			e.EmitHint(ctx, protocol.TableMessages, protocol.HintUpdate, oldMsgID, protocol.HintScopes{ThreadID: as.threadID, RunID: runID})
 		}
@@ -232,7 +270,13 @@ func (e *Engine) splitAssistantMessageAtSteer(ctx context.Context, as *activeSes
 		UpdatedAt: now,
 	})
 	if err != nil {
+		return
+	}
+	as.mu.Lock()
+	if as.activeRunID != runID || as.activeMessageID != oldMsgID {
+		// The turn settled meanwhile; the reply has nowhere to go.
 		as.mu.Unlock()
+		e.deleteUnusedMessage(ctx, newMsg.ID)
 		return
 	}
 	var trailingText, trailingReason string
@@ -297,6 +341,8 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	// The follow-up answers the steer; a confirmation arriving later must not
 	// split the follow-up's reply.
 	markSteersAnsweredLocked(as, fu.steerID)
+	as.mu.Unlock()
+
 	msg, err := e.store.CreateMessage(ctx, protocol.Message{
 		ID:        uuid.NewString(),
 		ThreadID:  as.threadID,
@@ -308,9 +354,8 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 		UpdatedAt: now,
 	})
 	if err != nil {
-		as.mu.Unlock()
 		if fu.finish != nil {
-			fu.finish()
+			fu.finish(true)
 		}
 		return
 	}
@@ -320,6 +365,17 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 		baseUsage = &u
 	}
 	turnID := uuid.NewString()
+
+	as.mu.Lock()
+	if as.activeRunID != "" || as.closed {
+		// A new turn or the session's exit superseded the follow-up.
+		as.mu.Unlock()
+		e.deleteUnusedMessage(ctx, msg.ID)
+		if fu.finish != nil {
+			fu.finish(false)
+		}
+		return
+	}
 	as.activeRunID = fu.runID
 	as.activeMessageID = msg.ID
 	as.activeTurnID = turnID
@@ -333,6 +389,15 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	as.latestUsage = nil
 	as.lastProviderMsgID = ""
 	clearPendingSteerLocked(as)
+	// Steers written while the follow-up was awaited may be answered later in
+	// it, or by turns of their own.
+	for _, id := range fu.extraSteers {
+		as.pendingSteerID = id
+		as.pendingSteerIDs = append(as.pendingSteerIDs, id)
+		if !as.notificationSteers[id] {
+			as.pendingSteerSplit = true
+		}
+	}
 	as.openItems = make(map[string]*protocol.TurnItem)
 	as.openRequests = make(map[string]protocol.RuntimeRequest)
 	if as.ctrl != nil {
@@ -365,6 +430,12 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 		Timestamp: now,
 		TurnStart: &protocol.TurnStartDelta{TurnID: turnID, MessageID: msg.ID},
 	})
+}
+
+// deleteUnusedMessage removes an assistant message created for output that
+// went elsewhere before anything streamed into it.
+func (e *Engine) deleteUnusedMessage(ctx context.Context, msgID string) {
+	_, _ = e.store.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM messages WHERE id = ?`, Args: []any{msgID}}})
 }
 
 func addTokenUsage(a, b *protocol.TokenUsage) *protocol.TokenUsage {
