@@ -335,3 +335,29 @@ func TestQueuedDuringProviderTurnStartDrainsWithoutOutput(t *testing.T) {
 		})
 	}
 }
+
+// A provider turn that ends with no output but not cleanly (an interrupt's
+// teardown aborts it, or it fails) leaves queued input queued, as a run that
+// did not complete does.
+func TestQueuedDuringProviderTurnStartStaysQueuedAfterUncleanEnd(t *testing.T) {
+	for _, outcome := range []string{"interrupted", "aborted", "error"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx, st, eng, as, th, _ := settledFirstRun(t)
+			eng.handleProviderEvent(ctx, as, providerTurnStart())
+			if _, err := eng.SendMessage(ctx, "cmd-queue", protocol.MessageSendParams{ThreadID: th.ID, Text: "Queued", Delivery: "queue"}); err != nil {
+				t.Fatalf("SendMessage: %v", err)
+			}
+			eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventTurnCompleted, TurnCompleted: &provider.TurnCompletedEvent{Outcome: outcome, Error: "boom"}})
+			if eng.followUpPending(th.ID) {
+				t.Fatal("the provider turn's end did not disarm it")
+			}
+			time.Sleep(150 * time.Millisecond)
+			if q, _ := st.ListQueuedMessages(ctx, th.ID); len(q) != 1 {
+				t.Fatalf("queued = %d after a %s end, want the message still queued", len(q), outcome)
+			}
+			if n := runCount(t, ctx, st, th.ID); n != 1 {
+				t.Fatalf("runs = %d after a %s end, want 1", n, outcome)
+			}
+		})
+	}
+}

@@ -3482,9 +3482,13 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		fu := takeFollowUpLocked(as)
 		if fu == nil || fu.finish == nil {
 			as.mu.Unlock()
-			// A provider-started turn that ended without output: an
-			// interrupted one was stopped for input that starts its own turn.
-			if fu != nil && drain && outcome != "interrupted" {
+			// A follow-up turn with no run to finish (a provider-started turn,
+			// or a steer's follow-up after its run had already finished) ended
+			// without output. Like a run, it drains the queue only when it
+			// ended cleanly: an interrupted or aborted one was stopped for
+			// input that starts its own turn, and a failed one must not
+			// dispatch more input on its own.
+			if fu != nil && drain && (outcome == "settled" || outcome == "completed" || outcome == "") {
 				e.drainAfterProviderTurn(as)
 			}
 			return
