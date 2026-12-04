@@ -110,4 +110,17 @@ func TestUpdateSettingsSkippedUntilPreferencesLoaded(t *testing.T) {
 	if got := hubPrefs(); got.UserName != "Ada" {
 		t.Fatalf("send after hub switch before hydrate overwrote prefs: userName=%q", got.UserName)
 	}
+
+	// Explicit GetSettings also marks prefs loaded if Hydrate missed them.
+	loaded, err := backend.GetSettings(ctx)
+	if err != nil {
+		t.Fatalf("GetSettings: %v", err)
+	}
+	loaded.UserName = ""
+	if _, err := backend.UpdateSettings(ctx, loaded); err != nil {
+		t.Fatalf("UpdateSettings after GetSettings: %v", err)
+	}
+	if got := hubPrefs(); got.UserName != "" {
+		t.Fatalf("send after GetSettings: userName=%q, want \"\"", got.UserName)
+	}
 }

@@ -70,6 +70,32 @@ func (b *clientBackend) prefsLoaded(cli *client.Client) bool {
 	return cli != nil && b.prefsClient == cli
 }
 
+// retryHydratePrefs retries SettingsGet in the background if initial Hydrate
+// missed it so UpdateSettings does not remain gated for the rest of the session.
+func (b *clientBackend) retryHydratePrefs(st *state.AppState, cli *client.Client) {
+	backoff := time.Second
+	for range 5 {
+		time.Sleep(backoff)
+		if b.Client() != cli || b.prefsLoaded(cli) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		res, err := cli.SettingsGet(ctx)
+		cancel()
+		if err == nil && res != nil {
+			b.dispatchUI(st, func() {
+				if b.Client() != cli {
+					return
+				}
+				st.ApplyPreferences(*res)
+				b.markPrefsLoaded(cli)
+			})
+			return
+		}
+		backoff = min(backoff*2, 16*time.Second)
+	}
+}
+
 // Client returns the currently attached RPC client (may be nil).
 func (b *clientBackend) Client() *client.Client {
 	b.mu.RLock()
@@ -587,6 +613,7 @@ func (b *clientBackend) GetSettings(ctx context.Context) (protocol.AppPreference
 	if err != nil || res == nil {
 		return protocol.AppPreferences{}, err
 	}
+	b.markPrefsLoaded(cli)
 	return *res, nil
 }
 
@@ -1115,6 +1142,8 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		if snap.prefs != nil {
 			st.ApplyPreferences(*snap.prefs)
 			b.markPrefsLoaded(cli)
+		} else {
+			go b.retryHydratePrefs(st, cli)
 		}
 		if snap.daemonInfo != nil {
 			info := *snap.daemonInfo
