@@ -307,6 +307,13 @@ func renderLeaf(
 						st.FocusPaneTab(threadID, leaf.ID, t.ID)
 					})
 
+					closeTab := func() {
+						st.ClosePaneTab(threadID, leaf.ID, t.ID)
+					}
+					if t.Closable {
+						tabEl.HandleInput(middleClickHandler(tabEl.LayoutBounds(), closeTab))
+					}
+
 					tabEl.PopoverMenu(func(m *ui.Menu) {
 						if m.Item("Split Right").Chosen() {
 							st.MovePaneTab(threadID, leaf.ID, t.ID, leaf.ID, state.DropRight)
@@ -361,9 +368,7 @@ func renderLeaf(
 							} else if !isSelected && !hovered {
 								closeBtn.Opacity(0.55)
 							}
-							closeBtn.OnClick(func() {
-								st.ClosePaneTab(threadID, leaf.ID, t.ID)
-							})
+							closeBtn.OnClick(closeTab)
 							closeBtn.Children(func() {
 								theme.Icon(c, "xmark", 10.5, closeFg)
 							})
@@ -527,4 +532,26 @@ func renderDefaultPanePlaceholder(c *ui.Context, tab state.PaneTab) ui.Element {
 		sub = sub + " · " + tab.ResourceID
 	}
 	return theme.EmptyState(c, icon, title, sub, nil)
+}
+
+// middleClickHandler takes middle-button presses on an element whose box was
+// bounds and calls fn when the press is released inside it, as a browser's
+// auxclick. Every other input is left to the element's usual handling.
+func middleClickHandler(bounds ui.Rect, fn func()) func(ui.InputEvent) bool {
+	const middle = 2
+	return func(ev ui.InputEvent) bool {
+		if ev.Button != middle {
+			return false
+		}
+		switch ev.Kind {
+		case ui.InputPointerDown:
+			return true
+		case ui.InputPointerUp:
+			if !ev.Canceled && (ui.Rect{W: bounds.W, H: bounds.H}).Contains(ev.X, ev.Y) {
+				fn()
+			}
+			return true
+		}
+		return false
+	}
 }
