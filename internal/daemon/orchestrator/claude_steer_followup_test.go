@@ -580,7 +580,8 @@ func TestStartedFollowUpOutlastsWindow(t *testing.T) {
 
 // An interrupt (or "send now") while a held follow-up's turn has started but
 // shown no output waits for that turn's interrupted result. Starting the new
-// turn first would let that late result end the new run.
+// turn first would let that late result end the new run. The interrupted
+// follow-up ends its run without draining the queue into the new turn.
 func TestInterruptAwaitsStartedFollowUpTurn(t *testing.T) {
 	ctx := context.Background()
 	eng, err := NewEngine(Config{
@@ -627,6 +628,14 @@ func TestInterruptAwaitsStartedFollowUpTurn(t *testing.T) {
 		return as.followUp != nil && as.followUp.started
 	}, "follow-up turn did not start")
 
+	if _, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "Queued for later", Delivery: "queue"}); err != nil {
+		t.Fatalf("queue SendMessage: %v", err)
+	}
+	queued, _ := eng.store.ListQueuedMessages(ctx, th.ID)
+	if len(queued) != 1 {
+		t.Fatalf("queue = %+v, want 1 item", queued)
+	}
+
 	next, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "New direction", Delivery: "interrupt"})
 	if err != nil || next.Run == nil {
 		t.Fatalf("interrupt SendMessage = (%+v, %v)", next, err)
@@ -644,5 +653,9 @@ func TestInterruptAwaitsStartedFollowUpTurn(t *testing.T) {
 	}
 	if n := ends(first.Run.ID); n != 1 {
 		t.Fatalf("held run ended %d times, want once", n)
+	}
+	// The interrupted follow-up doesn't drain the queue into the new turn.
+	if q, _ := eng.store.ListQueuedMessages(ctx, th.ID); len(q) != 1 || q[0].ID != queued[0].ID {
+		t.Fatalf("interrupted follow-up drained the queue: %+v", q)
 	}
 }

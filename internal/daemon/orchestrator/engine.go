@@ -3423,10 +3423,20 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		// A follow-up turn that ended without output finishes the run still
 		// waiting for one.
 		fu := takeFollowUpLocked(as)
-		as.mu.Unlock()
-		if fu != nil && fu.finish != nil {
-			fu.finish(drain)
+		if fu == nil || fu.finish == nil {
+			as.mu.Unlock()
+			return
 		}
+		// Settling until the run's end is published, so an interrupt waiting
+		// on this turn doesn't start the next one before it.
+		as.settling = true
+		as.mu.Unlock()
+		// An interrupted follow-up turn was stopped for input that starts a
+		// turn of its own: draining the queue would steer into that turn.
+		fu.finish(drain && outcome != "interrupted")
+		as.mu.Lock()
+		as.settling = false
+		as.mu.Unlock()
 		return
 	}
 	msgID := as.activeMessageID
