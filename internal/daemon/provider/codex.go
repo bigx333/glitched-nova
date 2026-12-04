@@ -2568,16 +2568,17 @@ func (s *codexSession) handleUsageNotification(params json.RawMessage, rawLine [
 		runUsage = p.codexTokenUsageBreakdown.usage()
 		ctxTokens = runUsage
 	} else {
-		var total, last protocol.TokenUsage
-		if p.TokenUsage.Total != nil {
-			total = p.TokenUsage.Total.usage()
-		}
+		var last protocol.TokenUsage
 		if p.TokenUsage.Last != nil {
 			last = p.TokenUsage.Last.usage()
 		}
 		s.stateMu.Lock()
-		delta := codexUsageDelta(s.usageTotal, total, last)
-		s.usageTotal = &total
+		delta := last
+		if p.TokenUsage.Total != nil {
+			total := p.TokenUsage.Total.usage()
+			delta = codexUsageDelta(s.usageTotal, total, last)
+			s.usageTotal = &total
+		}
 		if s.activeRunID != "" {
 			s.runUsage = addTokenUsage(s.runUsage, delta)
 		}

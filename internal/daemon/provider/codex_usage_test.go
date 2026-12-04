@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"testing"
 	"time"
@@ -95,5 +96,31 @@ func TestCodexUsageDelta(t *testing.T) {
 	// A total that went backwards (thread reset/compaction) falls back to last.
 	if got := codexUsageDelta(&total, prev, last); got != last {
 		t.Fatalf("regressed total delta = %+v, want last %+v", got, last)
+	}
+}
+
+func TestCodexLastOnlyUsageDoesNotClobberTotalBaseline(t *testing.T) {
+	sess := &codexSession{
+		activeRunID: "run-1",
+		events:      make(chan AgentEvent, 8),
+	}
+	send := func(raw string) UsageUpdateEvent {
+		sess.handleUsageNotification(json.RawMessage(raw), []byte(raw))
+		ev := <-sess.events
+		return *ev.UsageUpdate
+	}
+
+	u1 := send(`{"tokenUsage":{"total":{"inputTokens":1000,"outputTokens":100,"totalTokens":1100},"last":{"inputTokens":1000,"outputTokens":100,"totalTokens":1100}}}`)
+	if u1.Usage.TotalTokens != 1100 {
+		t.Fatalf("first update = %+v, want 1100", u1.Usage)
+	}
+	// A Last-only frame must not reset usageTotal to zero.
+	u2 := send(`{"tokenUsage":{"last":{"inputTokens":200,"outputTokens":10,"totalTokens":210}}}`)
+	if u2.Usage.TotalTokens != 1310 {
+		t.Fatalf("last-only update = %+v, want 1310", u2.Usage)
+	}
+	u3 := send(`{"tokenUsage":{"total":{"inputTokens":1500,"outputTokens":150,"totalTokens":1650},"last":{"inputTokens":500,"outputTokens":50,"totalTokens":550}}}`)
+	if u3.Usage.TotalTokens != 1860 {
+		t.Fatalf("next total update = %+v, want 1860 (preserved 1100 baseline)", u3.Usage)
 	}
 }
