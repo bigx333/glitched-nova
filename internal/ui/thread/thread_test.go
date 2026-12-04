@@ -5606,3 +5606,58 @@ func TestChatViewSwitchBackShowsLastMessageWithoutReveal(t *testing.T) {
 		})
 	}
 }
+
+func TestAssistantSelectionMenuAddsSelectionToChat(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	tid := "thr-select-quote"
+	now := time.Now()
+	raw := "Intro line.\n\nRun `go vet` on **this** package.\n\nOutro line."
+
+	st.UpsertThread(protocol.Thread{ID: tid, Title: "Select quote", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now})
+	st.OpenOrFocusThread(tid)
+	st.ActiveMessages[tid] = []protocol.Message{
+		{ID: "a1", ThreadID: tid, Role: protocol.RoleAssistant, Text: raw, CreatedAt: now, UpdatedAt: now},
+	}
+
+	// Take what the frame queued before the composer drains it in the next.
+	var quoted []string
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+		quoted = append(quoted, st.TakeChatQuotes(tid)...)
+	}, 980, 900)
+
+	// Nothing selected: the menu has no Add to chat.
+	if err := tt.RightClick("Outro line."); err != nil {
+		t.Fatalf("right-click: %v", err)
+	}
+	if slices.Contains(tt.Menu(), "Add to chat") {
+		t.Fatalf("menu without a selection has Add to chat: %q", tt.Menu())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	r, ok := tt.Find("Run go vet on this package.")
+	if !ok {
+		t.Fatalf("no paragraph; texts=%q", tt.Texts())
+	}
+	tt.Press(r.X+1, r.Y+r.H/2)
+	tt.Move(r.X+r.W-1, r.Y+r.H/2)
+	tt.Release(r.X+r.W-1, r.Y+r.H/2)
+
+	if err := tt.RightClick("Run go vet on this package."); err != nil {
+		t.Fatalf("right-click selection: %v", err)
+	}
+	if want := []string{"Copy", "-", "Select All", "Copy as Markdown", "-", "Add to chat"}; !slices.Equal(tt.Menu(), want) {
+		t.Fatalf("menu with a selection %q, want %q", tt.Menu(), want)
+	}
+	if err := tt.ChooseMenuItem("Add to chat"); err != nil {
+		t.Fatalf("choose Add to chat: %v", err)
+	}
+
+	want := []string{"Run `go vet` on **this** package."}
+	if !slices.Equal(quoted, want) {
+		t.Fatalf("queued quotes %q, want the selection's Markdown %q", quoted, want)
+	}
+}
