@@ -972,11 +972,19 @@ func renderMobileNotificationCard(c *ui.Context, st *state.AppState, s *Shell, p
 
 			if !expanded {
 				if data.Preview != "" {
-					ui.Text(c, data.Preview).FontSize(12.5).TextColor(p.TextMuted).MaxLines(1)
+					var previews *state.PlainPreviewCache
+					if s != nil {
+						previews = &s.NotifPreviews
+					}
+					ui.Text(c, previews.Text(key, data.Preview)).FontSize(12.5).TextColor(p.TextMuted).MaxLines(1)
 				}
 			} else {
+				var mdOpts *markdown.Options
+				if s != nil {
+					mdOpts = &s.MarkdownOpts
+				}
 				ui.Column(c.Key("m-ntf-body-"+key)).FillWidth().Gap(8).Padding(2, 0, 0, 0).Children(func() {
-					ui.Text(c, data.FullBody).FontSize(13).TextColor(p.Text)
+					markdown.View(c.Key("m-ntf-md-"+key), data.FullBody, mdOpts).FillWidth()
 					if data.FromThreadID != "" {
 						targetID := data.FromThreadID
 						ui.Row(c.Key("m-ntf-open-"+key)).

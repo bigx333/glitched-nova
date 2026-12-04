@@ -111,25 +111,41 @@ func fetchIssueComments(st *state.AppState, is *issuesPageState, issueID string,
 	})
 }
 
-func defaultIssueStates() []protocol.IssueState {
-	return []protocol.IssueState{
-		{ID: "backlog", Name: "Backlog", Category: protocol.IssueCategoryBacklog, Color: "#6B7280", Position: 0},
-		{ID: "todo", Name: "Todo", Category: protocol.IssueCategoryUnstarted, Color: "#3B82F6", Position: 1, IsDefault: true},
-		{ID: "in_progress", Name: "In Progress", Category: protocol.IssueCategoryStarted, Color: "#F59E0B", Position: 2},
-		{ID: "done", Name: "Done", Category: protocol.IssueCategoryCompleted, Color: "#10B981", Position: 3},
-		{ID: "canceled", Name: "Canceled", Category: protocol.IssueCategoryCanceled, Color: "#EF4444", Position: 4},
-	}
-}
+const issueStatesLoadingText = "Loading workflow states…"
 
 func activeIssueStates(st *state.AppState) []protocol.IssueState {
-	if len(st.IssueStates) > 0 {
-		out := slices.Clone(st.IssueStates)
-		slices.SortFunc(out, func(a, b protocol.IssueState) int {
-			return a.Position - b.Position
-		})
-		return out
+	if len(st.IssueStates) == 0 {
+		return nil
 	}
-	return defaultIssueStates()
+	out := slices.Clone(st.IssueStates)
+	slices.SortFunc(out, func(a, b protocol.IssueState) int {
+		return a.Position - b.Position
+	})
+	return out
+}
+
+func renderIssueStatesLoading(c *ui.Context) {
+	ui.Row(c.Key("iss-states-loading")).FillWidth().Padding(14, 16).Children(func() {
+		ui.Text(c, issueStatesLoadingText).FontSize(12).TextColor(novaStyle(theme.Current(c)).Muted2)
+	})
+}
+
+func hasIssueState(states []protocol.IssueState, id string) bool {
+	return slices.ContainsFunc(states, func(s protocol.IssueState) bool { return s.ID == id })
+}
+
+// defaultIssueStateID returns the daemon's default state, or "" before the
+// states hydrate so issue.create lets the daemon choose.
+func defaultIssueStateID(states []protocol.IssueState) string {
+	if len(states) == 0 {
+		return ""
+	}
+	for _, s := range states {
+		if s.IsDefault {
+			return s.ID
+		}
+	}
+	return states[0].ID
 }
 
 // RenderIssues renders Nova's Linear-style local Issue tracker with List View,
@@ -156,14 +172,11 @@ func (p *Pages) RenderIssues(c *ui.Context, st *state.AppState, route state.Rout
 	}
 
 	states := activeIssueStates(st)
-	if is.NewStateID == "" && len(states) > 0 {
-		is.NewStateID = states[0].ID
-		for _, s := range states {
-			if s.IsDefault {
-				is.NewStateID = s.ID
-				break
-			}
-		}
+	if !hasIssueState(states, is.NewStateID) {
+		is.NewStateID = defaultIssueStateID(states)
+	}
+	if is.StateFilter != "" && !hasIssueState(states, is.StateFilter) {
+		is.StateFilter = ""
 	}
 
 	root := pageShell(c, "page-issues")
@@ -438,6 +451,10 @@ func renderIssuesList(c *ui.Context, st *state.AppState, is *issuesPageState, st
 		})
 		return
 	}
+	if len(states) == 0 {
+		renderIssueStatesLoading(c)
+		return
+	}
 
 	selectedIDs := selectedIssueIDs(issues, is.Selected)
 	if len(selectedIDs) > 0 {
@@ -575,6 +592,10 @@ func renderIssueListRow(c *ui.Context, st *state.AppState, is *issuesPageState, 
 // renderIssuesBoard builds Nova's Kanban board: 272px bg-section 8px-radius
 // columns with Card 8px-radius p-2.5 cards, 0.5px borders, and ui.Drag/ui.Drop.
 func renderIssuesBoard(c *ui.Context, st *state.AppState, is *issuesPageState, states []protocol.IssueState, issues []protocol.Issue) {
+	if len(states) == 0 {
+		renderIssueStatesLoading(c)
+		return
+	}
 	pal := theme.Current(c)
 	tk := novaStyle(pal)
 	byState := make(map[string][]protocol.Issue)
@@ -1120,7 +1141,7 @@ func renderNewIssueModal(c *ui.Context, st *state.AppState, is *issuesPageState,
 						is.NewStateID = sid
 					}
 				}
-			}, stateNameByID(states, is.NewStateID))
+			}, nonEmpty(stateNameByID(states, is.NewStateID), "Default"))
 
 			renderThreadFilterMenu(c, "new-iss-prio", "Priority", fmt.Sprintf("%d", is.NewPriority), func(m *ui.Menu) {
 				for _, pr := range []protocol.IssuePriority{

@@ -633,7 +633,7 @@ func (c *Client) DownloadAttachment(ctx context.Context, attachmentID string) (i
 	if resp.StatusCode != http.StatusOK {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		_ = resp.Body.Close()
-		return nil, "", fmt.Errorf("download attachment %s failed (HTTP %d): %s", attachmentID, resp.StatusCode, strings.TrimSpace(string(errBody)))
+		return nil, "", &HubHTTPError{Op: "download attachment " + attachmentID, StatusCode: resp.StatusCode, Message: strings.TrimSpace(string(errBody))}
 	}
 	return resp.Body, resp.Header.Get("Content-Type"), nil
 }

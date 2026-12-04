@@ -73,3 +73,55 @@ func TestMobileNeedsYouMinimizeRestoreAndReset(t *testing.T) {
 		t.Fatalf("expected next request expanded after reset; texts=%q", tt.Texts())
 	}
 }
+
+func TestMobileNeedsYouMinimizeResetsWhileViewingAnotherThread(t *testing.T) {
+	be := &mockMobileBackend{}
+	st := seededAppState(be, &mockMobileHubs{})
+	now := time.Now()
+	th1 := protocol.Thread{
+		ID: "thr-mob-1", Kind: protocol.ThreadKindThread, Title: "Thread one",
+		Status: protocol.ThreadStatusWaiting, CreatedAt: now, UpdatedAt: now,
+	}
+	th2 := protocol.Thread{
+		ID: "thr-mob-2", Kind: protocol.ThreadKindThread, Title: "Thread two",
+		Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now,
+	}
+	st.Threads = append(st.Threads, th1, th2)
+	clarify := func(id, title string) protocol.RuntimeRequest {
+		return protocol.RuntimeRequest{
+			ID: id, ThreadID: th1.ID, Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending,
+			Title: title, CreatedAt: now,
+			Questions: []protocol.ClarifyQuestion{{
+				ID: "q", Options: []protocol.ClarifyOption{{ID: "opt1", Label: "Option A"}},
+			}},
+		}
+	}
+	st.ActiveRequests[th1.ID] = []protocol.RuntimeRequest{clarify("req-1", "First ask")}
+
+	sh := NewShell()
+	sh.MessagesLoaded[th1.ID] = true
+	sh.MessagesLoaded[th2.ID] = true
+	tt := newPhoneTester(st, sh)
+	sh.openThread(st, th1.ID)
+	tt.Frame()
+	tapByLabel(t, tt, "Minimize")
+	tt.Frame()
+	if !sh.TakeoverMinimized[th1.ID] {
+		t.Fatal("expected th1 takeover to be minimized")
+	}
+
+	// Switch to another thread, resolve th1's request off-screen, then add a new request.
+	sh.openThread(st, th2.ID)
+	st.ActiveRequests[th1.ID][0].Status = protocol.RequestStatusResolved
+	tt.Frame()
+	if sh.TakeoverMinimized[th1.ID] {
+		t.Fatal("expected stale minimized state for th1 to be pruned when no pending requests remain")
+	}
+
+	st.ActiveRequests[th1.ID] = append(st.ActiveRequests[th1.ID], clarify("req-2", "Second ask"))
+	sh.openThread(st, th1.ID)
+	tt.Frame()
+	if !tt.HasText("Option A") || !tt.HasText("Second ask") {
+		t.Fatalf("expected subsequent request on th1 to open expanded; texts=%q", tt.Texts())
+	}
+}

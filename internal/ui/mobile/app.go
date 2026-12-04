@@ -138,6 +138,7 @@ type Shell struct {
 	// bar (threadID -> minimized). Cleared once the thread has no pending request.
 	TakeoverMinimized map[string]bool
 	ExpandedItems    map[string]bool
+	NotifPreviews    state.PlainPreviewCache
 	EnvDrafts        map[string]*string
 	EnvRevealed      map[string]bool
 	EnvScopes        map[string]protocol.EnvVarScope
@@ -346,6 +347,11 @@ func RootView(c *ui.Context, st *state.AppState, s *Shell) ui.Element {
 		s = NewShell()
 	}
 	s.ensureMaps()
+	for tid := range s.TakeoverMinimized {
+		if len(st.PendingRequestsFor(tid)) == 0 {
+			delete(s.TakeoverMinimized, tid)
+		}
+	}
 	s.ensureMarkdownLinks(c, st)
 	if s.DataDir != "" && !st.ProvidersLoaded {
 		if hk := mobileHubCacheKey(st); hk != s.cachedHubKey {
