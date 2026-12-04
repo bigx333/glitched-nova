@@ -1987,7 +1987,12 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			}
 			return remote, nil
 		}
-		return s.store.ListMessages(ctx, p)
+		res, err := s.store.ListMessages(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		s.engine.MarkSteerPending(p.ThreadID, res.Messages)
+		return res, nil
 
 	case protocol.MethodMessageSend:
 		p, err := decodeParams[protocol.MessageSendParams](req.Params)
@@ -2080,6 +2085,16 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageQueueNow, p)
 		}
 		return s.engine.QueueSendNow(ctx, req.CommandID, p.ThreadID, p.ItemID)
+
+	case protocol.MethodMessageInterruptSteer:
+		p, err := decodeParams[protocol.MessageInterruptSteerParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageInterruptSteer, p)
+		}
+		return s.engine.InterruptSteer(ctx, p.ThreadID, p.MessageID)
 	}
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
 }

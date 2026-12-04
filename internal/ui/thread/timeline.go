@@ -1436,6 +1436,10 @@ func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 					}
 				})
 
+			if msg.SteerPending {
+				renderPendingSteer(c, st, threadID, msg.ID)
+			}
+
 			// Subtle right-aligned action strip below the bubble
 			ui.Row(c.Key("umsg-actions-"+msg.ID)).
 				AlignItems(ui.Center).
@@ -2848,6 +2852,77 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 		_, err := st.Backend.SendMessage(ctx, params)
 		return err
 	}, nil)
+}
+
+// pendingSteerNote is shown under a steered message the agent has not taken
+// yet: providers such as Claude hold a steer until the current tool call ends.
+const pendingSteerNote = "Waiting for the agent's current step to finish"
+
+// renderPendingSteer marks a steered message the provider has not taken yet
+// and offers to interrupt the running turn to deliver it now.
+func renderPendingSteer(c *ui.Context, st *state.AppState, threadID, msgID string) {
+	p := theme.Current(c)
+	tk := novaStyle(p)
+	ui.Row(c.Key("umsg-steer-pending-"+msgID)).
+		AlignItems(ui.Center).
+		Gap(6).
+		Padding(0, 2).
+		Children(func() {
+			theme.Icon(c, "clock", 11, tk.Muted2)
+			ui.Text(c, pendingSteerNote).
+				FontSize(11.5).
+				TextColor(tk.Muted2).
+				SingleLine()
+			btn := ui.ButtonBase(c.Key("umsg-steer-interrupt-"+msgID)).
+				Height(22).
+				Padding(0, 8).
+				Radius(novaRadiusControl).
+				Background(p.AccentSoft).
+				AlignItems(ui.Center).
+				Gap(4).
+				Label("Interrupt now")
+			if btn.Hovered() {
+				btn.Background(p.Accent.Alpha(0.22))
+			}
+			btn.OnClick(func() {
+				interruptPendingSteer(st, threadID, msgID)
+			})
+			btn.Children(func() {
+				theme.Icon(c, "bolt", 10, tk.PrimaryInk)
+				ui.Text(c, "Interrupt now").FontSize(11.5).FontWeight(500).TextColor(tk.PrimaryInk).SingleLine()
+			})
+		})
+}
+
+// interruptPendingSteer interrupts the running turn and delivers the pending
+// steered message msgID as the next turn.
+func interruptPendingSteer(st *state.AppState, threadID, msgID string) {
+	if st == nil || threadID == "" || msgID == "" {
+		return
+	}
+	setSteerPending(st, threadID, msgID, false)
+	var res protocol.MessageInterruptSteerResult
+	runBackend(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodMessageInterruptSteer, protocol.MessageInterruptSteerParams{
+			ThreadID:  threadID,
+			MessageID: msgID,
+		}, &res)
+	}, func(err error) {
+		if res.StillPending || err != nil {
+			// The hub could not take the steer back or the RPC failed; keep it pending.
+			setSteerPending(st, threadID, msgID, true)
+		}
+		if err != nil {
+			st.PushToast(state.ToastError, "Interrupt failed", err.Error())
+		}
+	})
+}
+
+func setSteerPending(st *state.AppState, threadID, msgID string, pending bool) {
+	msgs := st.ActiveMessages[threadID]
+	if i := slices.IndexFunc(msgs, func(m protocol.Message) bool { return m.ID == msgID }); i >= 0 {
+		msgs[i].SteerPending = pending
+	}
 }
 
 func formatDurationMs(ms int64) string {

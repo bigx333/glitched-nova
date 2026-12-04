@@ -454,6 +454,10 @@ type Message struct {
 	Usage           *TokenUsage      `json:"usage,omitempty"`
 	CreatedAt       time.Time        `json:"createdAt"`
 	UpdatedAt       time.Time        `json:"updatedAt"`
+	// SteerPending marks a user message steered into a running turn that the
+	// provider has not taken yet (it waits for the current step to finish).
+	// Set by message.list from live hub state; never persisted.
+	SteerPending bool `json:"steerPending,omitempty"`
 }
 
 // TurnItemKind classifies structured tool activity rows in a turn.

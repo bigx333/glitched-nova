@@ -180,7 +180,8 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodMessageSwitchVer,
 		protocol.MethodMessageQueueList,
 		protocol.MethodMessageQueueCancel,
-		protocol.MethodMessageQueueNow:
+		protocol.MethodMessageQueueNow,
+		protocol.MethodMessageInterruptSteer:
 		return s.handleMessageRPC(ctx, req)
 
 	// --- 6. request.* ---
