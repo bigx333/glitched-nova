@@ -2449,6 +2449,21 @@ func scanRuntimeRequest(r []any) protocol.RuntimeRequest {
 // EnqueueMessage appends a follow-up message to a thread's queue. Enqueueing
 // an ID that is already queued is a no-op.
 func (s *Store) EnqueueMessage(ctx context.Context, qm protocol.QueuedMessage) (protocol.QueuedMessage, error) {
+	return s.enqueueMessage(ctx, qm, "")
+}
+
+// EnqueueMessageForRun is EnqueueMessage, but only while runID is still the
+// thread's active run; otherwise it returns ErrConflict. Turn settlement
+// clears the active run before it dequeues, so a retry gated this way can't
+// re-add an item that settlement already consumed.
+func (s *Store) EnqueueMessageForRun(ctx context.Context, qm protocol.QueuedMessage, runID string) (protocol.QueuedMessage, error) {
+	if runID == "" {
+		return protocol.QueuedMessage{}, fmt.Errorf("%w: runId is required", ErrInvalidInput)
+	}
+	return s.enqueueMessage(ctx, qm, runID)
+}
+
+func (s *Store) enqueueMessage(ctx context.Context, qm protocol.QueuedMessage, requireActiveRunID string) (protocol.QueuedMessage, error) {
 	if qm.ThreadID == "" {
 		return protocol.QueuedMessage{}, fmt.Errorf("%w: threadId is required", ErrInvalidInput)
 	}
@@ -2470,6 +2485,15 @@ func (s *Store) EnqueueMessage(ctx context.Context, qm protocol.QueuedMessage) (
 	}
 
 	err = s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		if requireActiveRunID != "" {
+			rows, err := writer.Query(ctx, `SELECT active_run_id FROM threads WHERE id = ?`, qm.ThreadID)
+			if err != nil {
+				return err
+			}
+			if len(rows.Values) == 0 || asString(rows.Values[0][0]) != requireActiveRunID {
+				return fmt.Errorf("%w: run %s is no longer active", ErrConflict, requireActiveRunID)
+			}
+		}
 		rows, err := writer.Query(ctx, `SELECT COALESCE(MAX(position), -1) + 1 FROM queued_messages WHERE thread_id = ?`, qm.ThreadID)
 		if err != nil {
 			return err

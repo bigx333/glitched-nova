@@ -214,9 +214,8 @@ func (s unsupportedSteerSession) Steer(_ context.Context, steerID, _ string, _ [
 }
 
 // sendImageOnlyUnsupportedSteer starts a long turn on an unsupportedSteerAdapter
-// and steers an image-only message into it. A non-nil wrapEnqueue replaces the
-// engine's enqueue before the effect workers start.
-func sendImageOnlyUnsupportedSteer(t *testing.T, wrapEnqueue func(*Engine)) (*Engine, *store.Store, *unsupportedSteerAdapter, protocol.Thread, protocol.Attachment) {
+// and steers an image-only message into it.
+func sendImageOnlyUnsupportedSteer(t *testing.T) (*Engine, *store.Store, *unsupportedSteerAdapter, protocol.Thread, protocol.Attachment) {
 	t.Helper()
 	ctx := context.Background()
 	st := openTestStore(t)
@@ -228,9 +227,6 @@ func sendImageOnlyUnsupportedSteer(t *testing.T, wrapEnqueue func(*Engine)) (*En
 	})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
-	}
-	if wrapEnqueue != nil {
-		wrapEnqueue(eng)
 	}
 	eng.StartEffectWorkers(ctx)
 	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
@@ -269,58 +265,115 @@ func waitSingleImageOnlyQueued(t *testing.T, st *store.Store, threadID string, a
 }
 
 func TestUnsupportedSteerFallbackQueuesImageOnlyMessage(t *testing.T) {
-	_, st, _, th, att := sendImageOnlyUnsupportedSteer(t, nil)
-	waitSingleImageOnlyQueued(t, st, th.ID, att)
-}
-
-// The fallback retries only the enqueue, never the steer, and a retry after
-// an enqueue that committed but reported an error doesn't queue it twice.
-func TestUnsupportedSteerFallbackRetriesWithoutDoubleQueueing(t *testing.T) {
-	var enqueueCalls atomic.Int32
-	_, st, adapter, th, att := sendImageOnlyUnsupportedSteer(t, func(eng *Engine) {
-		real := eng.enqueueMessage
-		eng.enqueueMessage = func(ctx context.Context, qm protocol.QueuedMessage) (protocol.QueuedMessage, error) {
-			switch enqueueCalls.Add(1) {
-			case 1: // commits, then reports an error
-				if _, err := real(ctx, qm); err != nil {
-					return protocol.QueuedMessage{}, err
-				}
-				return protocol.QueuedMessage{}, errors.New("database is locked")
-			case 2: // fails outright
-				return protocol.QueuedMessage{}, errors.New("database is locked")
-			}
-			return real(ctx, qm)
-		}
-	})
+	_, st, adapter, th, att := sendImageOnlyUnsupportedSteer(t)
 	qm := waitSingleImageOnlyQueued(t, st, th.ID, att)
-	waitUntil(t, 2*time.Second, func() bool { return enqueueCalls.Load() == 3 }, "enqueue was not retried")
-
-	if got := adapter.steerCalls.Load(); got != 1 {
-		t.Fatalf("Steer calls = %d, want 1 (only the enqueue is retried)", got)
-	}
 	steerID, _ := adapter.lastSteerID.Load().(string)
 	if qm.ID != "qm_"+steerID {
 		t.Fatalf("queued ID = %q, want deterministic %q", qm.ID, "qm_"+steerID)
 	}
-	time.Sleep(200 * time.Millisecond) // let any stray retry land
-	if queued, err := st.ListQueuedMessages(context.Background(), th.ID); err != nil || len(queued) != 1 {
-		t.Fatalf("ListQueuedMessages = (%+v, %v), want the single queued item", queued, err)
+	if got := adapter.steerCalls.Load(); got != 1 {
+		t.Fatalf("Steer calls = %d, want 1", got)
 	}
-	if got := enqueueCalls.Load(); got != 3 {
-		t.Fatalf("enqueue calls = %d, want 3", got)
+}
+
+var errTransientEnqueue = errors.New("database is locked")
+
+// newSteerEnqueueEngine returns an engine without effect workers and a thread
+// whose active run is run_1, for driving enqueueUnsupportedSteer directly.
+func newSteerEnqueueEngine(t *testing.T) (*Engine, *store.Store, protocol.Thread) {
+	t.Helper()
+	ctx := context.Background()
+	st := openTestStore(t)
+	eng, err := NewEngine(Config{Store: st, Registry: provider.NewRegistry(provider.NewMockAdapter())})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
 	}
-	waitUntil(t, 2*time.Second, func() bool {
-		effects, err := st.EventSink().ListOutboxEffects(context.Background(), th.ID, store.OutboxStatusCompleted)
-		if err != nil {
-			return false
+	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
+	eng.steerEnqueueBackoff = 0
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Steer enqueue", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	if err := st.UpdateThreadRuntimeState(ctx, th.ID, protocol.ThreadStatusWorking, "run_1", false); err != nil {
+		t.Fatalf("UpdateThreadRuntimeState: %v", err)
+	}
+	return eng, st, th
+}
+
+// The first enqueue commits but reports an error, and the turn settles and
+// dequeues (sends) the row before the retry. The retry must not re-add it.
+func TestUnsupportedSteerRetryAfterDequeueDoesNotRequeue(t *testing.T) {
+	ctx := context.Background()
+	eng, st, th := newSteerEnqueueEngine(t)
+
+	var delivered []protocol.QueuedMessage
+	eng.enqueueMessage = func(ctx context.Context, qm protocol.QueuedMessage) (protocol.QueuedMessage, error) {
+		if _, err := st.EnqueueMessage(ctx, qm); err != nil {
+			t.Fatalf("EnqueueMessage: %v", err)
 		}
-		for _, ef := range effects {
-			if ef.Kind == EffectProviderTurnSteer {
-				return true
-			}
+		// Settlement: clear the active run, then auto-drain the queue.
+		if err := st.UpdateThreadRuntimeState(ctx, th.ID, protocol.ThreadStatusIdle, "", false); err != nil {
+			t.Fatalf("UpdateThreadRuntimeState: %v", err)
 		}
-		return false
-	}, "steer effect did not complete cleanly")
+		next, err := st.DequeueNextMessage(ctx, th.ID)
+		if err != nil || next == nil {
+			t.Fatalf("DequeueNextMessage = (%v, %v)", next, err)
+		}
+		delivered = append(delivered, *next)
+		return protocol.QueuedMessage{}, errTransientEnqueue
+	}
+	var retries int
+	eng.enqueueMessageForRun = func(ctx context.Context, qm protocol.QueuedMessage, runID string) (protocol.QueuedMessage, error) {
+		retries++
+		return st.EnqueueMessageForRun(ctx, qm, runID)
+	}
+
+	err := eng.enqueueUnsupportedSteer(ctx, turnSteerEffectPayload{ThreadID: th.ID, SteerID: "steer_1", Text: "look"}, "run_1")
+	if !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("enqueueUnsupportedSteer err = %v, want ErrConflict (run ended)", err)
+	}
+	if retries != 1 {
+		t.Fatalf("retries = %d, want 1 (stop once the run has ended)", retries)
+	}
+	if len(delivered) != 1 || delivered[0].ID != "qm_steer_1" {
+		t.Fatalf("delivered = %+v, want qm_steer_1 once", delivered)
+	}
+	if queued, err := st.ListQueuedMessages(ctx, th.ID); err != nil || len(queued) != 0 {
+		t.Fatalf("ListQueuedMessages = (%+v, %v), want empty so it is never sent again", queued, err)
+	}
+}
+
+// While the run is still active, retries recover from transient failures, and
+// a retry after a commit-but-error doesn't queue the steer twice.
+func TestUnsupportedSteerRetriesWhileRunActive(t *testing.T) {
+	ctx := context.Background()
+	eng, st, th := newSteerEnqueueEngine(t)
+
+	eng.enqueueMessage = func(ctx context.Context, qm protocol.QueuedMessage) (protocol.QueuedMessage, error) {
+		if _, err := st.EnqueueMessage(ctx, qm); err != nil {
+			t.Fatalf("EnqueueMessage: %v", err)
+		}
+		return protocol.QueuedMessage{}, errTransientEnqueue // committed anyway
+	}
+	var retries int
+	eng.enqueueMessageForRun = func(ctx context.Context, qm protocol.QueuedMessage, runID string) (protocol.QueuedMessage, error) {
+		retries++
+		if retries == 1 {
+			return protocol.QueuedMessage{}, errTransientEnqueue
+		}
+		return st.EnqueueMessageForRun(ctx, qm, runID)
+	}
+
+	if err := eng.enqueueUnsupportedSteer(ctx, turnSteerEffectPayload{ThreadID: th.ID, SteerID: "steer_1", Text: "look"}, "run_1"); err != nil {
+		t.Fatalf("enqueueUnsupportedSteer: %v", err)
+	}
+	if retries != 2 {
+		t.Fatalf("retries = %d, want 2", retries)
+	}
+	queued, err := st.ListQueuedMessages(ctx, th.ID)
+	if err != nil || len(queued) != 1 || queued[0].ID != "qm_steer_1" {
+		t.Fatalf("ListQueuedMessages = (%+v, %v), want qm_steer_1 once", queued, err)
+	}
 }
 
 func TestSteerGatingUsesLiveSessionProvider(t *testing.T) {

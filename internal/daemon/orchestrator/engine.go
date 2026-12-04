@@ -130,8 +130,10 @@ type Engine struct {
 	vault     *secrets.Vault
 	nowFn     func() time.Time
 
-	// enqueueMessage is store.EnqueueMessage; tests swap it to inject failures.
-	enqueueMessage func(context.Context, protocol.QueuedMessage) (protocol.QueuedMessage, error)
+	// Unsupported-steer fallback seams; tests swap them to inject failures.
+	enqueueMessage       func(context.Context, protocol.QueuedMessage) (protocol.QueuedMessage, error)
+	enqueueMessageForRun func(context.Context, protocol.QueuedMessage, string) (protocol.QueuedMessage, error)
+	steerEnqueueBackoff  time.Duration
 
 	threadLocks *KeyedLock
 
@@ -286,7 +288,6 @@ func NewEngine(cfg Config) (*Engine, error) {
 		keepAwake:          cfg.KeepAwake,
 		vault:              vault,
 		nowFn:              cfg.Now,
-		enqueueMessage:     cfg.Store.EnqueueMessage,
 		threadLocks:        NewKeyedLock(),
 		sessions:           make(map[string]*activeSession),
 		staleSessions:      make(map[string]map[string]bool),
@@ -302,6 +303,9 @@ func NewEngine(cfg Config) (*Engine, error) {
 		promptSugByThread:  make(map[string]*list.Element),
 		promptSugFallbacks: make(map[string]*promptSugFallback),
 	}
+	eng.enqueueMessage = cfg.Store.EnqueueMessage
+	eng.enqueueMessageForRun = cfg.Store.EnqueueMessageForRun
+	eng.steerEnqueueBackoff = 50 * time.Millisecond
 	eng.idleCompactEnabled.Store(idleCompact)
 	eng.promptSuggestionsEnabled.Store(promptSuggestions)
 	return eng, nil
@@ -3662,6 +3666,7 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 	sess := as.session
 	ctrl := as.ctrl
 	closed := as.closed
+	runID := as.activeRunID
 	as.mu.Unlock()
 
 	if closed || sess == nil {
@@ -3690,7 +3695,7 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 				ctrl.AckSteer(p.SteerID)
 			}
 			// The steer was acked, so the queue is its only remaining home.
-			if qerr := e.enqueueUnsupportedSteer(ctx, p); qerr != nil {
+			if qerr := e.enqueueUnsupportedSteer(ctx, p, runID); qerr != nil {
 				log.Printf("orchestrator: queue unsupported steer %s for thread %s: %v", p.SteerID, p.ThreadID, qerr)
 				return qerr
 			}
@@ -3703,9 +3708,14 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 
 // enqueueUnsupportedSteer queues a steer the provider rejected with
 // ErrUnsupported. Only the enqueue is retried, never the steer itself, so the
-// provider can't receive it twice. The deterministic ID makes a retry after a
-// commit-but-error a no-op.
-func (e *Engine) enqueueUnsupportedSteer(ctx context.Context, p turnSteerEffectPayload) error {
+// provider can't receive it twice.
+//
+// A failed attempt may still have committed, and the turn may settle and
+// dequeue that row before the retry. Retries therefore use a deterministic ID
+// (a no-op while the row is still queued) and only insert while runID is the
+// thread's active run. Settlement clears the active run before it dequeues, so
+// a retry can't re-add a row that was already sent.
+func (e *Engine) enqueueUnsupportedSteer(ctx context.Context, p turnSteerEffectPayload, runID string) error {
 	qm := protocol.QueuedMessage{
 		ID:          "qm_" + p.SteerID,
 		ThreadID:    p.ThreadID,
@@ -3713,17 +3723,19 @@ func (e *Engine) enqueueUnsupportedSteer(ctx context.Context, p turnSteerEffectP
 		Attachments: e.resolveAttachments(ctx, p.AttachmentIDs),
 		Mode:        "queue",
 	}
-	const attempts = 3
-	var err error
-	for i := 0; i < attempts; i++ {
-		if i > 0 {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(time.Duration(i) * 50 * time.Millisecond):
-			}
+	_, err := e.enqueueMessage(ctx, qm)
+	if err == nil || !isTransientStoreError(err) || runID == "" {
+		return err
+	}
+	const retries = 2
+	for i := 1; i <= retries; i++ {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(i) * e.steerEnqueueBackoff):
 		}
-		if _, err = e.enqueueMessage(ctx, qm); err == nil || !isTransientStoreError(err) {
+		_, err = e.enqueueMessageForRun(ctx, qm, runID)
+		if err == nil || !isTransientStoreError(err) {
 			return err
 		}
 	}

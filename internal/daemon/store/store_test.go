@@ -1119,6 +1119,34 @@ func TestEnqueueMessageIsIdempotentByID(t *testing.T) {
 	}
 }
 
+func TestEnqueueMessageForRunRequiresActiveRun(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	thr, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Queue"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	if err := s.UpdateThreadRuntimeState(ctx, thr.ID, protocol.ThreadStatusWorking, "run_1", false); err != nil {
+		t.Fatalf("UpdateThreadRuntimeState: %v", err)
+	}
+	if _, err := s.EnqueueMessageForRun(ctx, protocol.QueuedMessage{ThreadID: thr.ID, Text: "stale"}, "run_0"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("other run err = %v, want ErrConflict", err)
+	}
+	if _, err := s.EnqueueMessageForRun(ctx, protocol.QueuedMessage{ID: "qm_1", ThreadID: thr.ID, Text: "live"}, "run_1"); err != nil {
+		t.Fatalf("active run: %v", err)
+	}
+	if err := s.UpdateThreadRuntimeState(ctx, thr.ID, protocol.ThreadStatusIdle, "", false); err != nil {
+		t.Fatalf("UpdateThreadRuntimeState: %v", err)
+	}
+	if _, err := s.EnqueueMessageForRun(ctx, protocol.QueuedMessage{ThreadID: thr.ID, Text: "late"}, "run_1"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("ended run err = %v, want ErrConflict", err)
+	}
+	queued, err := s.ListQueuedMessages(ctx, thr.ID)
+	if err != nil || len(queued) != 1 || queued[0].ID != "qm_1" {
+		t.Fatalf("ListQueuedMessages = (%+v, %v), want only qm_1", queued, err)
+	}
+}
+
 func TestIssuesBoardListRelationsCommentsAndLinks(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)
