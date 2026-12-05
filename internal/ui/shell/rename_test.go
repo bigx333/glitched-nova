@@ -3,8 +3,10 @@ package shell_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 
@@ -40,7 +42,7 @@ func renameSidebarTester(t *testing.T, be *renameBackend) (*ui.Tester, *state.Ap
 	t.Helper()
 	st := state.NewAppState(be)
 	st.Sound.SetMuted(true)
-	st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Old Captain", Status: protocol.ThreadStatusIdle})
+	st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Old Captain", Status: protocol.ThreadStatusIdle, CaptainMeta: &protocol.CaptainMeta{Alias: "nova"}})
 	st.UpsertThread(protocol.Thread{ID: "thr-1", Title: "Plain thread", Status: protocol.ThreadStatusIdle})
 	tt := ui.NewTester(func(c *ui.Context) { shell.RootView(c, st, shell.RouteRenderer{}) }, 1280, 800)
 	tt.SetDark(true)
@@ -157,5 +159,47 @@ func TestSidebarRenameOnlyOfferedForCaptains(t *testing.T) {
 		if item == "Rename…" {
 			t.Fatalf("regular thread menu must not offer Rename…; menu=%q", tt.Menu())
 		}
+	}
+}
+
+func TestSidebarCaptainRenameFieldCapsLength(t *testing.T) {
+	be := &renameBackend{}
+	tt, st := renameSidebarTester(t, be)
+	openSidebarRename(t, tt)
+	tt.Type(strings.Repeat("x", state.MaxThreadTitleLen+15))
+	tt.Frame()
+	if n := utf8.RuneCountInString(st.Rename.Draft); n != state.MaxThreadTitleLen {
+		t.Fatalf("expected the field to stop at %d chars, draft has %d", state.MaxThreadTitleLen, n)
+	}
+}
+
+func TestSidebarCaptainRenameRowDoesNotOpenThreadWhileEditing(t *testing.T) {
+	tt, st := renameSidebarTester(t, &renameBackend{})
+	before := st.ActiveRoute()
+	openSidebarRename(t, tt)
+	if err := tt.Click("@nova"); err != nil {
+		t.Fatalf("click subtitle: %v", err)
+	}
+	tt.Frame()
+	if r := st.ActiveRoute(); r.Kind == state.RouteThread && r.ID == "cap-1" {
+		t.Fatalf("clicking the editing row must not open the Captain, route=%+v (was %+v)", r, before)
+	}
+}
+
+func TestSidebarCaptainRenameCancelsWhenSidebarCollapses(t *testing.T) {
+	be := &renameBackend{}
+	tt, st := renameSidebarTester(t, be)
+	openSidebarRename(t, tt)
+	tt.Type("Half typed")
+	st.Sidebar.Open = false
+	tt.Frame()
+	tt.Frame()
+	if len(be.Calls()) != 0 || st.Rename.ThreadID != "" {
+		t.Fatalf("collapsing the sidebar must cancel, calls=%+v rename=%+v", be.Calls(), st.Rename)
+	}
+	st.Sidebar.Open = true
+	tt.Frame()
+	if tt.Focused("Captain name") || !tt.HasText("Old Captain") {
+		t.Fatalf("field must not come back with a stale draft; texts=%q", tt.Texts())
 	}
 }

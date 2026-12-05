@@ -14,7 +14,8 @@ type InlineEditOptions struct {
 	FontWeight int
 	// OnCommit runs on Enter and when the focus leaves the field.
 	OnCommit func()
-	// OnCancel runs on Escape.
+	// OnCancel runs on Escape and when the field leaves the view unsaved, as
+	// its host stops rendering it.
 	OnCancel func()
 }
 
@@ -22,7 +23,7 @@ type inlineEditSelectedKey struct{}
 
 // InlineEdit renders a focused single-line field editing *draft in place of a
 // label, with its text selected as it opens. Enter or clicking away commits;
-// Escape cancels.
+// Escape, or the field leaving the view, cancels.
 func InlineEdit(c *ui.Context, draft *string, o InlineEditOptions) ui.Element {
 	p := Current(c)
 	if o.FontSize == 0 {
@@ -51,6 +52,12 @@ func InlineEdit(c *ui.Context, draft *string, o InlineEditOptions) ui.Element {
 		*selected = true
 		in.SetTextSelection(0, utf8.RuneCountInString(*draft))
 	}
+	cancel := func() {
+		if o.OnCancel != nil {
+			o.OnCancel()
+		}
+	}
+	in.OnUnmount(cancel)
 	commit := func() {
 		if o.OnCommit != nil {
 			o.OnCommit()
@@ -61,9 +68,7 @@ func InlineEdit(c *ui.Context, draft *string, o InlineEditOptions) ui.Element {
 		if k.Key != ui.KeyEscape {
 			return false
 		}
-		if o.OnCancel != nil {
-			o.OnCancel()
-		}
+		cancel()
 		return true
 	})
 	if in.FocusLeft() {

@@ -528,7 +528,7 @@ func renderThreadHeaderTitle(c *ui.Context, st *state.AppState, th *protocol.Thr
 			Label:     "Captain name",
 			MaxLength: state.MaxThreadTitleLen,
 			OnCommit:  st.CommitThreadRename,
-			OnCancel:  st.CancelThreadRename,
+			OnCancel:  func() { st.CancelThreadRenameFor(threadID, state.RenameSurfaceHeader) },
 		}).MaxWidth(420)
 		return
 	}

@@ -159,3 +159,155 @@ func TestThreadRenameSessionBeginCancelCommit(t *testing.T) {
 		t.Fatalf("pending or unknown thread must not open rename, got %+v", st.Rename)
 	}
 }
+
+func TestNormalizeThreadTitleNeverSplitsGraphemes(t *testing.T) {
+	thumbs := "👍🏽" // 4 UTF-16 units: base + skin-tone modifier
+	acute := "é"
+	family := "👨‍👩‍👧" // 8 UTF-16 units joined by ZWJ
+	for _, tc := range []struct{ in, want string }{
+		{"a" + strings.Repeat(thumbs, 20), "a" + strings.Repeat(thumbs, 19)},
+		{"x" + strings.Repeat(acute, 40), "x" + strings.Repeat(acute, 39)},
+		{"ab" + strings.Repeat(family, 10), "ab" + strings.Repeat(family, 9)},
+		{strings.Repeat(family, 10), strings.Repeat(family, 10)},
+	} {
+		if got := state.NormalizeThreadTitle(tc.in); got != tc.want {
+			t.Errorf("NormalizeThreadTitle(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestCommitUntouchedDraftCancels(t *testing.T) {
+	// Repro A: another client renames while the field is open; an untouched
+	// commit must not revert it.
+	be := &renameBackend{}
+	st := renameState(be)
+	st.BeginThreadRename("cap-1", state.RenameSurfaceSidebar)
+	st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Renamed Elsewhere", TitleCustom: true})
+	st.CommitThreadRename()
+	if len(be.calls) != 0 || st.Rename.ThreadID != "" {
+		t.Fatalf("untouched commit must cancel, calls=%+v rename=%+v", be.calls, st.Rename)
+	}
+	if th, _ := st.FindThread("cap-1"); th.Title != "Renamed Elsewhere" {
+		t.Fatalf("other client's rename reverted to %q", th.Title)
+	}
+
+	// Repro B: a title longer than the cap must not be truncated by Enter.
+	long := strings.Repeat("L", 112)
+	st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: long})
+	st.BeginThreadRename("cap-1", state.RenameSurfaceHeader)
+	st.CommitThreadRename()
+	if th, _ := st.FindThread("cap-1"); len(be.calls) != 0 || th.Title != long {
+		t.Fatalf("untouched long title must stay, calls=%+v title=%q", be.calls, th.Title)
+	}
+}
+
+func TestCancelThreadRenameForOnlyCancelsThatField(t *testing.T) {
+	st := renameState(&renameBackend{})
+	st.BeginThreadRename("cap-1", state.RenameSurfaceHeader)
+	st.CancelThreadRenameFor("cap-1", state.RenameSurfaceSidebar)
+	st.CancelThreadRenameFor("other", state.RenameSurfaceHeader)
+	if !st.Rename.Editing("cap-1", state.RenameSurfaceHeader) {
+		t.Fatalf("a different field's cancel must not close this one, got %+v", st.Rename)
+	}
+	st.CancelThreadRenameFor("cap-1", state.RenameSurfaceHeader)
+	if st.Rename.ThreadID != "" {
+		t.Fatalf("expected rename closed, got %+v", st.Rename)
+	}
+}
+
+// blockingRenameBackend holds each UpdateThread until its result is sent.
+type blockingRenameBackend struct {
+	state.BaseBackend
+	started chan protocol.ThreadUpdateParams
+	results chan error
+}
+
+func (b *blockingRenameBackend) UpdateThread(_ context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+	b.started <- p
+	if err := <-b.results; err != nil {
+		return protocol.Thread{}, err
+	}
+	return protocol.Thread{ID: p.ID, Title: *p.Title, TitleCustom: true}, nil
+}
+
+func asyncRenameState(t *testing.T) (*state.AppState, *blockingRenameBackend, chan func()) {
+	t.Helper()
+	be := &blockingRenameBackend{started: make(chan protocol.ThreadUpdateParams, 4), results: make(chan error)}
+	st := renameState(be)
+	ui := make(chan func(), 4)
+	st.SetAsyncDispatchForTest(func(fn func()) { ui <- fn })
+	return st, be, ui
+}
+
+func title(st *state.AppState) string {
+	th, _ := st.FindThread("cap-1")
+	return th.Title
+}
+
+func TestRenameThreadAsyncRollbackSkipsNewerTitle(t *testing.T) {
+	st, be, ui := asyncRenameState(t)
+	st.RenameThread("cap-1", "Release Captain")
+	<-be.started
+	if title(st) != "Release Captain" {
+		t.Fatalf("expected optimistic title while in flight, got %q", title(st))
+	}
+	// The hub reports a newer rename before the failure lands.
+	st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Newer Name", TitleCustom: true})
+	be.results <- errors.New("hub offline")
+	(<-ui)()
+	if title(st) != "Newer Name" {
+		t.Fatalf("rollback must not clobber a newer title, got %q", title(st))
+	}
+	if len(st.Toasts) != 1 || st.Toasts[0].Kind != state.ToastError {
+		t.Fatalf("expected error toast, got %+v", st.Toasts)
+	}
+}
+
+func TestRenameThreadAsyncSuccessKeepsTitle(t *testing.T) {
+	st, be, ui := asyncRenameState(t)
+	st.RenameThread("cap-1", "Release Captain")
+	if p := <-be.started; *p.Title != "Release Captain" || !*p.TitleCustom {
+		t.Fatalf("unexpected params %+v", p)
+	}
+	be.results <- nil
+	(<-ui)()
+	if title(st) != "Release Captain" || len(st.Toasts) != 0 {
+		t.Fatalf("expected kept title and no toast, title=%q toasts=%+v", title(st), st.Toasts)
+	}
+}
+
+func TestRenameThreadTwoFailuresRestoreConfirmedTitle(t *testing.T) {
+	st, be, ui := asyncRenameState(t)
+	st.RenameThread("cap-1", "First Try")
+	<-be.started
+	st.RenameThread("cap-1", "Second Try")
+	<-be.started
+	be.results <- errors.New("offline")
+	(<-ui)()
+	if title(st) != "Second Try" {
+		t.Fatalf("first failure must not clobber the second rename, got %q", title(st))
+	}
+	be.results <- errors.New("offline")
+	(<-ui)()
+	if title(st) != "Old Captain" {
+		t.Fatalf("expected last confirmed title restored, got %q", title(st))
+	}
+	if th, _ := st.FindThread("cap-1"); th.TitleCustom {
+		t.Fatal("expected TitleCustom restored to confirmed value")
+	}
+}
+
+func TestRenameThreadSuccessThenFailureRestoresConfirmed(t *testing.T) {
+	st, be, ui := asyncRenameState(t)
+	st.RenameThread("cap-1", "First Try")
+	<-be.started
+	st.RenameThread("cap-1", "Second Try")
+	<-be.started
+	be.results <- nil
+	(<-ui)()
+	be.results <- errors.New("offline")
+	(<-ui)()
+	if title(st) != "First Try" {
+		t.Fatalf("expected confirmed First Try restored, got %q", title(st))
+	}
+}

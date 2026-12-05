@@ -1142,7 +1142,7 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thre
 							FontSize:   13.5,
 							FontWeight: weight,
 							OnCommit:   st.CommitThreadRename,
-							OnCancel:   st.CancelThreadRename,
+							OnCancel:   func() { st.CancelThreadRenameFor(captainID, state.RenameSurfaceSidebar) },
 						})
 					} else {
 						ui.Text(c, title).FontSize(13.5).FontWeight(weight).TextColor(fg).SingleLine().Grow(1)

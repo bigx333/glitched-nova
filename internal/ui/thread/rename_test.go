@@ -99,3 +99,29 @@ func TestRegularThreadHeaderHasNoRename(t *testing.T) {
 		t.Fatalf("regular thread header must not open rename, rename=%+v", st.Rename)
 	}
 }
+
+func TestCaptainHeaderRenameCancelsOnThreadSwitch(t *testing.T) {
+	be := &headerRenameBackend{}
+	st := state.NewAppState(be)
+	st.Sound.SetMuted(true)
+	st.UpsertThread(protocol.Thread{ID: "cap-a", Kind: protocol.ThreadKindCaptain, Title: "Captain A", Status: protocol.ThreadStatusIdle})
+	st.UpsertThread(protocol.Thread{ID: "cap-b", Kind: protocol.ThreadKindCaptain, Title: "Captain B", Status: protocol.ThreadStatusIdle})
+	shown := "cap-a"
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, true, ui.Color{})
+		thread.ChatView(c, st, shown)
+	}, 980, 760)
+	tt.Frame()
+	st.BeginThreadRename("cap-a", state.RenameSurfaceHeader)
+	tt.Frame()
+	tt.Type("Half typed")
+	shown = "cap-b"
+	tt.Frame()
+	tt.Frame()
+	if len(be.calls) != 0 || st.Rename.ThreadID != "" {
+		t.Fatalf("switching threads must cancel, calls=%+v rename=%+v", be.calls, st.Rename)
+	}
+	if th, _ := st.FindThread("cap-a"); th.Title != "Captain A" {
+		t.Fatalf("title changed to %q", th.Title)
+	}
+}

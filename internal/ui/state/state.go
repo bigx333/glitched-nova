@@ -248,6 +248,11 @@ type AppState struct {
 
 	// Inline thread rename in progress (sidebar row or thread header)
 	Rename ThreadRenameState
+	// renames tracks in-flight renames per thread (see RenameThread).
+	renames map[string]*renameFlight
+	// asyncDispatch, set by tests, runs RenameThread's backend call on a
+	// goroutine and hands the result back through it.
+	asyncDispatch func(func())
 
 	// Per-Thread Tiling Tree Layouts
 	Layouts map[string]*ThreadLayout
