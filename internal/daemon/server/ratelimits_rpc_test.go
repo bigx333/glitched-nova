@@ -100,12 +100,12 @@ func TestServer_ProviderRateLimitsRPCAndDelta(t *testing.T) {
 	}
 }
 
-func limitResumeFixture(t *testing.T, enable bool) (*provider.MockAdapter, func() []string, func(string)) {
+func limitResumeFixture(t *testing.T, enable bool, runErr string) (*provider.MockAdapter, func() []string, func(string)) {
 	t.Helper()
 	t.Cleanup(server.SetLimitResumeTimingForTest(10*time.Millisecond, 50*time.Millisecond))
 	ctx := context.Background()
 	mock := provider.NewMockAdapter(
-		provider.MockTurnScript{Error: "You've hit your session limit"},
+		provider.MockTurnScript{Error: runErr},
 		provider.MockTurnScript{TextChunks: []string{"resumed"}},
 	)
 	srv := startTestServer(t, mock)
@@ -150,7 +150,7 @@ func limitResumeFixture(t *testing.T, enable bool) (*provider.MockAdapter, func(
 }
 
 func TestServer_AutoResumeAfterLimitResets(t *testing.T) {
-	_, sent, _ := limitResumeFixture(t, true)
+	_, sent, _ := limitResumeFixture(t, true, limitHitError)
 	waitFor(t, func() bool {
 		texts := sent()
 		return len(texts) == 2 && texts[1] == server.LimitResumePrompt
@@ -158,7 +158,7 @@ func TestServer_AutoResumeAfterLimitResets(t *testing.T) {
 }
 
 func TestServer_AutoResumeOffByDefault(t *testing.T) {
-	_, sent, _ := limitResumeFixture(t, false)
+	_, sent, _ := limitResumeFixture(t, false, limitHitError)
 	time.Sleep(800 * time.Millisecond)
 	if texts := sent(); len(texts) != 1 {
 		t.Fatalf("auto-resume must be opt-in; turns=%q", texts)
@@ -166,7 +166,7 @@ func TestServer_AutoResumeOffByDefault(t *testing.T) {
 }
 
 func TestServer_AutoResumeSkippedAfterUserMessage(t *testing.T) {
-	_, sent, send := limitResumeFixture(t, true)
+	_, sent, send := limitResumeFixture(t, true, limitHitError)
 	waitFor(t, func() bool { return len(sent()) == 1 }, "first turn did not run")
 	time.Sleep(60 * time.Millisecond) // let the failed run settle
 	send("I'll take it from here")
@@ -174,5 +174,34 @@ func TestServer_AutoResumeSkippedAfterUserMessage(t *testing.T) {
 	texts := sent()
 	if len(texts) != 2 || texts[1] != "I'll take it from here" {
 		t.Fatalf("auto-resume must not fire after the user moved on; turns=%q", texts)
+	}
+}
+
+const limitHitError = "You've hit your session limit"
+
+func TestServer_AutoResumeIgnoresUnrelatedFailure(t *testing.T) {
+	// The window is exhausted, but the run failed for another reason.
+	_, sent, _ := limitResumeFixture(t, true, "tool crashed: exit status 2")
+	waitFor(t, func() bool { return len(sent()) == 1 }, "first turn did not run")
+	time.Sleep(800 * time.Millisecond)
+	if texts := sent(); len(texts) != 1 {
+		t.Fatalf("auto-resume must only follow a usage-limit failure; turns=%q", texts)
+	}
+}
+
+func TestUsageLimitError(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"Claude AI usage limit reached|1765000000": true,
+		"You've hit your limit · resets 3pm":       true,
+		"You've hit your session limit":            true,
+		"codex: usageLimitExceeded":                true,
+		"429 rate limit exceeded":                  true,
+		"tool crashed: exit status 2":              false,
+		"context limit: prompt too long":           false,
+		"":                                         false,
+	} {
+		if got := server.UsageLimitError(msg); got != want {
+			t.Errorf("UsageLimitError(%q)=%v want %v", msg, got, want)
+		}
 	}
 }

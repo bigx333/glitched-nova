@@ -612,7 +612,7 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 			c,
 			"gen-auto-resume-limit",
 			"Resume after usage limit resets",
-			"When a run stops because a Claude or Codex subscription limit was reached, send \"continue\" to that thread once the limit resets. Skipped if you have sent anything since. Off by default.",
+			"When a run stops because a Claude or Codex subscription limit was reached, send \"continue\" to that thread once the limit resets. Skipped if you have sent anything since. Only while the hub keeps running: a restart drops pending resumes. Off by default.",
 			"usage limit rate limit resume continue retry reset subscription",
 			q,
 			func() {

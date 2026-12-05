@@ -63,13 +63,23 @@ type RateLimitStore struct {
 	listeners []func(protocol.ProviderRateLimits)
 	path      string
 	now       func() time.Time
+	// rejectedAt is when each provider last reported a rejected window.
+	rejectedAt map[string]time.Time
+	// seq orders snapshots; outMu serializes persisting and publishing them
+	// so an older snapshot never lands after a newer one.
+	seq          uint64
+	outMu        sync.Mutex
+	persistedSeq uint64
+	publishedSeq map[string]uint64
 }
 
 // NewRateLimitStore returns an empty store.
 func NewRateLimitStore() *RateLimitStore {
 	return &RateLimitStore{
-		byID: make(map[string]protocol.ProviderRateLimits),
-		now:  time.Now,
+		byID:         make(map[string]protocol.ProviderRateLimits),
+		now:          time.Now,
+		rejectedAt:   make(map[string]time.Time),
+		publishedSeq: make(map[string]uint64),
 	}
 }
 
@@ -123,7 +133,28 @@ func (s *RateLimitStore) Get(providerID string) (protocol.ProviderRateLimits, bo
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rl, ok := s.byID[providerID]
-	return cloneRateLimits(rl), ok
+	return expireWindows(cloneRateLimits(rl), s.now()), ok
+}
+
+// LastRejectedAt is when providerID last reported a rejected window (zero if
+// never since the hub started).
+func (s *RateLimitStore) LastRejectedAt(providerID string) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rejectedAt[providerID]
+}
+
+// expireWindows clears the usage and status of windows whose reset has
+// passed: they describe a period that is over, so no old percentage or
+// rejection is served as current until a newer update arrives.
+func expireWindows(rl protocol.ProviderRateLimits, now time.Time) protocol.ProviderRateLimits {
+	for i, w := range rl.Windows {
+		if w.ResetsAt != nil && !w.ResetsAt.After(now) {
+			rl.Windows[i].UsedPercent = nil
+			rl.Windows[i].Status = ""
+		}
+	}
+	return rl
 }
 
 // Snapshot returns all known providers sorted by ID.
@@ -131,8 +162,9 @@ func (s *RateLimitStore) Snapshot() []protocol.ProviderRateLimits {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]protocol.ProviderRateLimits, 0, len(s.byID))
+	now := s.now()
 	for _, rl := range s.byID {
-		out = append(out, cloneRateLimits(rl))
+		out = append(out, expireWindows(cloneRateLimits(rl), now))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ProviderID < out[j].ProviderID })
 	return out
@@ -156,7 +188,15 @@ func (s *RateLimitStore) Apply(u RateLimitUpdate) bool {
 		kept.UpdatedAt, kept.ProbedAt = next.UpdatedAt, next.ProbedAt
 		next = kept
 	}
+	for _, w := range u.Windows {
+		if w.Rejected() {
+			s.rejectedAt[u.ProviderID] = now
+			break
+		}
+	}
 	s.byID[u.ProviderID] = next
+	s.seq++
+	seq := s.seq
 	listeners := append([]func(protocol.ProviderRateLimits){}, s.listeners...)
 	path := s.path
 	var persist []protocol.ProviderRateLimits
@@ -171,10 +211,19 @@ func (s *RateLimitStore) Apply(u RateLimitUpdate) bool {
 	if !changed {
 		return false
 	}
-	if persist != nil {
+	s.outMu.Lock()
+	defer s.outMu.Unlock()
+	// A concurrent Apply with a newer snapshot already went out: its file
+	// holds everything this one would write, and its push supersedes this.
+	if persist != nil && seq > s.persistedSeq {
+		s.persistedSeq = seq
 		sort.Slice(persist, func(i, j int) bool { return persist[i].ProviderID < persist[j].ProviderID })
 		_ = writeRateLimitsAtomic(path, persist)
 	}
+	if seq <= s.publishedSeq[u.ProviderID] {
+		return true
+	}
+	s.publishedSeq[u.ProviderID] = seq
 	for _, fn := range listeners {
 		fn(cloneRateLimits(next))
 	}
@@ -191,6 +240,9 @@ func mergeRateLimits(prev protocol.ProviderRateLimits, u RateLimitUpdate, now ti
 		t := now
 		next.ProbedAt = &t
 		next.Unavailable = strings.TrimSpace(u.Unavailable)
+	} else if len(u.Windows) > 0 {
+		// Live usage proves the account reports limits after all.
+		next.Unavailable = ""
 	}
 	if u.Probe && u.Unavailable != "" && len(u.Windows) == 0 {
 		// Keep last good windows after a failed probe; the UI shows them with
@@ -215,7 +267,7 @@ func mergeRateLimits(prev protocol.ProviderRateLimits, u RateLimitUpdate, now ti
 		}
 		if i, ok := byID[w.ID]; ok {
 			old := next.Windows[i]
-			w = mergeWindow(old, w)
+			w = mergeWindow(old, w, u.Replace, now)
 			if !u.Replace {
 				merged[i] = w
 				continue
@@ -231,7 +283,12 @@ func mergeRateLimits(prev protocol.ProviderRateLimits, u RateLimitUpdate, now ti
 	return next
 }
 
-func mergeWindow(old, w protocol.RateLimitWindow) protocol.RateLimitWindow {
+// mergeWindow fills fields w lacks from old. A missing status inherits a
+// rejection only while it can still hold: the reset has not passed and the
+// usage is at 100% (or, for a partial stream update, unknown). A full probe
+// (replace) never inherits one on unknown usage, so a probe showing 3%
+// clears a rejection left over from before the reset.
+func mergeWindow(old, w protocol.RateLimitWindow, replace bool, now time.Time) protocol.RateLimitWindow {
 	if w.Kind == "" {
 		w.Kind = old.Kind
 	}
@@ -250,10 +307,20 @@ func mergeWindow(old, w protocol.RateLimitWindow) protocol.RateLimitWindow {
 	if w.WindowDurationMins == 0 {
 		w.WindowDurationMins = old.WindowDurationMins
 	}
-	if w.Status == "" {
+	if w.Status == "" && old.Status != "" && (!old.Rejected() || rejectionHolds(w, replace, now)) {
 		w.Status = old.Status
 	}
 	return w
+}
+
+func rejectionHolds(w protocol.RateLimitWindow, replace bool, now time.Time) bool {
+	if w.ResetsAt != nil && !w.ResetsAt.After(now) {
+		return false
+	}
+	if w.UsedPercent == nil {
+		return !replace
+	}
+	return *w.UsedPercent >= 100
 }
 
 func windowRank(w protocol.RateLimitWindow) int {
@@ -492,12 +559,31 @@ func parseClaudeRateLimitEvent(line []byte) (u RateLimitUpdate, status string, o
 		// Stream utilization is a 0–1 fraction.
 		used = percentPtr(*info.Utilization * 100)
 	}
-	w, wok := claudeWindow(info.RateLimitType, used, epochSecondsPtr(info.ResetsAt), status)
+	windowStatus := status
+	if windowStatus == protocol.RateLimitStatusRejected && claudeOverageCovers(info.OverageStatus, info.IsUsingOverage) {
+		// The window is exhausted but extra usage pays for requests, so
+		// they still go through: a warning, not a refusal.
+		windowStatus = protocol.RateLimitStatusWarning
+	}
+	w, wok := claudeWindow(info.RateLimitType, used, epochSecondsPtr(info.ResetsAt), windowStatus)
 	if !wok {
 		return u, status, false
 	}
 	u.Windows = []protocol.RateLimitWindow{w}
 	return u, status, true
+}
+
+// claudeOverageCovers reports whether extra usage (overage) is serving
+// requests past an exhausted window.
+func claudeOverageCovers(overageStatus string, isUsingOverage *bool) bool {
+	if isUsingOverage != nil && *isUsingOverage {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(overageStatus)) {
+	case protocol.RateLimitStatusAllowed, protocol.RateLimitStatusWarning:
+		return true
+	}
+	return false
 }
 
 type claudeUsageBucket struct {

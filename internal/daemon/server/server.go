@@ -244,7 +244,7 @@ type Server struct {
 	serveWG  sync.WaitGroup
 
 	limitResumeMu     sync.Mutex
-	limitResumeTimers map[string]*time.Timer // threadID -> pending auto-resume
+	limitResumeTimers map[string]*limitResumeTimer // threadID -> pending auto-resume
 }
 
 type newbornCaptainWatch struct {

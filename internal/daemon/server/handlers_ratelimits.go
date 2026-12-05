@@ -122,38 +122,62 @@ var (
 // limitResumeNow is the clock auto-resume reads; tests pin it.
 var limitResumeNow = time.Now
 
+// limitResumeTimer is one pending auto-resume step. Its identity tells a
+// firing timer whether it is still the thread's current one.
+type limitResumeTimer struct{ timer *time.Timer }
+
 // scheduleLimitResume runs on every run end. When auto-resume is on and the
-// run failed while its provider reports a rejected window, it schedules a
-// "continue" message for just after the window resets.
+// run failed because of a usage limit, it schedules a "continue" message for
+// just after the limit resets. Timers live in memory only: a hub restart
+// drops them (the setting's description says so).
 func (s *Server) scheduleLimitResume(threadID, runID string, status protocol.RunStatus, _ string) {
 	if status != protocol.RunStatusFailed || s.shutting.Load() || s.store == nil || s.registry == nil {
 		return
 	}
-	s.armLimitResume(threadID, limitResumeSettle, func() { s.evaluateLimitResume(threadID, runID) })
+	s.armLimitResume(threadID, limitResumeSettle, func(*limitResumeTimer) { s.evaluateLimitResume(threadID, runID) })
 }
 
-func (s *Server) armLimitResume(threadID string, after time.Duration, fn func()) {
+func (s *Server) armLimitResume(threadID string, after time.Duration, fn func(t *limitResumeTimer)) {
 	s.limitResumeMu.Lock()
 	defer s.limitResumeMu.Unlock()
 	if s.shutting.Load() {
 		return
 	}
 	if s.limitResumeTimers == nil {
-		s.limitResumeTimers = make(map[string]*time.Timer)
+		s.limitResumeTimers = make(map[string]*limitResumeTimer)
 	}
 	if old := s.limitResumeTimers[threadID]; old != nil {
-		old.Stop()
+		old.timer.Stop()
 	}
-	s.limitResumeTimers[threadID] = time.AfterFunc(after, fn)
+	t := &limitResumeTimer{}
+	// The callback reads only t itself, set before the map holds it.
+	t.timer = time.AfterFunc(after, func() { fn(t) })
+	s.limitResumeTimers[threadID] = t
 }
 
 func (s *Server) stopLimitResumes() {
 	s.limitResumeMu.Lock()
 	defer s.limitResumeMu.Unlock()
 	for id, t := range s.limitResumeTimers {
-		t.Stop()
+		t.timer.Stop()
 		delete(s.limitResumeTimers, id)
 	}
+}
+
+// usageLimitError reports whether a run error reads as a subscription usage
+// limit: "Claude AI usage limit reached", "You've hit your session limit",
+// Codex's usageLimitExceeded, "rate limit exceeded".
+func usageLimitError(msg string) bool {
+	m := strings.ToLower(msg)
+	if !strings.Contains(m, "limit") {
+		return false
+	}
+	for _, q := range []string{"usage", "hit your", "reached", "rate", "exceeded"} {
+		if strings.Contains(m, q) {
+			return true
+		}
+	}
+	return false
 }
 
 // limitResumeTarget reports when threadID's provider limit resets, if the
@@ -179,6 +203,14 @@ func (s *Server) limitResumeTarget(ctx context.Context, threadID, runID string) 
 	providerID := strings.TrimSpace(last.ProviderID)
 	if providerID == "" {
 		providerID = strings.TrimSpace(th.ProviderID)
+	}
+	// Only a run the limit stopped: the provider reported a rejection while
+	// it ran, or its error says so. Any other failure while some window
+	// happens to be exhausted is not ours to retry.
+	rejectedAt := s.registry.RateLimits().LastRejectedAt(providerID)
+	duringRun := !rejectedAt.IsZero() && !rejectedAt.Before(last.StartedAt)
+	if !duringRun && !usageLimitError(last.Error) {
+		return time.Time{}, false
 	}
 	rl, ok := s.registry.RateLimits().Get(providerID)
 	if !ok {
@@ -207,16 +239,23 @@ func (s *Server) evaluateLimitResume(threadID, runID string) {
 		return
 	}
 	wait := resetAt.Sub(limitResumeNow()) + limitResumeGrace
-	s.armLimitResume(threadID, wait, func() { s.fireLimitResume(threadID, runID) })
+	s.armLimitResume(threadID, wait, func(t *limitResumeTimer) { s.fireLimitResume(threadID, runID, t) })
 }
 
-func (s *Server) fireLimitResume(threadID, runID string) {
+func (s *Server) fireLimitResume(threadID, runID string, self *limitResumeTimer) {
 	if s.shutting.Load() {
 		return
 	}
 	s.limitResumeMu.Lock()
-	delete(s.limitResumeTimers, threadID)
+	current := s.limitResumeTimers[threadID] == self
+	if current {
+		delete(s.limitResumeTimers, threadID)
+	}
 	s.limitResumeMu.Unlock()
+	// A newer arm replaced this timer after it fired: that one decides.
+	if !current {
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

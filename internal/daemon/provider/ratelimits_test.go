@@ -3,7 +3,9 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -233,7 +235,8 @@ func TestRateLimitStoreMergeNotifyAndPersist(t *testing.T) {
 	if _, ok := st.Get(ClaudeDriverID); ok {
 		t.Fatal("empty store should have no claude entry")
 	}
-	reset := time.Date(2026, 12, 5, 15, 0, 0, 0, time.UTC)
+	// Future relative to the real clock: Get expires windows past their reset.
+	reset := time.Now().Add(3 * time.Hour).UTC().Truncate(time.Second)
 	st.Apply(RateLimitUpdate{ProviderID: ClaudeDriverID, Windows: []protocol.RateLimitWindow{
 		{ID: "five_hour", Kind: protocol.RateLimitSession, Label: "Session (5h)", UsedPercent: f64(42), ResetsAt: &reset, WindowDurationMins: 300},
 	}})
@@ -253,15 +256,15 @@ func TestRateLimitStoreMergeNotifyAndPersist(t *testing.T) {
 		t.Fatalf("pushes=%d", len(pushes))
 	}
 	// An identical update is not pushed.
-	if st.Apply(RateLimitUpdate{ProviderID: ClaudeDriverID, Windows: []protocol.RateLimitWindow{{ID: "five_hour", UsedPercent: f64(42.01)}}}) {
+	if st.Apply(RateLimitUpdate{ProviderID: ClaudeDriverID, Windows: []protocol.RateLimitWindow{{ID: "five_hour", UsedPercent: f64(42.01), Status: protocol.RateLimitStatusRejected}}}) {
 		t.Fatal("unchanged update reported a change")
 	}
 	if len(pushes) != 2 {
 		t.Fatalf("pushes after no-op=%d", len(pushes))
 	}
 	// Sub-threshold steps accumulate against the last pushed value.
-	st.Apply(RateLimitUpdate{ProviderID: ClaudeDriverID, Windows: []protocol.RateLimitWindow{{ID: "five_hour", UsedPercent: f64(42.04)}}})
-	if !st.Apply(RateLimitUpdate{ProviderID: ClaudeDriverID, Windows: []protocol.RateLimitWindow{{ID: "five_hour", UsedPercent: f64(42.08)}}}) {
+	st.Apply(RateLimitUpdate{ProviderID: ClaudeDriverID, Windows: []protocol.RateLimitWindow{{ID: "five_hour", UsedPercent: f64(42.04), Status: protocol.RateLimitStatusRejected}}})
+	if !st.Apply(RateLimitUpdate{ProviderID: ClaudeDriverID, Windows: []protocol.RateLimitWindow{{ID: "five_hour", UsedPercent: f64(42.08), Status: protocol.RateLimitStatusRejected}}}) {
 		t.Fatal("drift past the threshold from the pushed value must push")
 	}
 	pushes = pushes[:2]
@@ -445,6 +448,12 @@ func TestRegistryRefreshRateLimitsThrottlesSpawn(t *testing.T) {
 	// spawn again. Detect a spawn through a fresh store.
 	st := NewRateLimitStore()
 	a.SetRateLimitStore(st)
+	allowRefresh := func() {
+		reg.rlMu.Lock()
+		delete(reg.rlRefresh, ClaudeDriverID)
+		reg.rlMu.Unlock()
+	}
+	allowRefresh()
 	reg.RefreshRateLimits(context.Background(), ClaudeDriverID, true)
 	if _, ok := st.Get(ClaudeDriverID); ok {
 		t.Fatal("refresh within the spawn interval must not spawn")
@@ -452,8 +461,159 @@ func TestRegistryRefreshRateLimitsThrottlesSpawn(t *testing.T) {
 	reg.rlMu.Lock()
 	reg.rlSpawned[ClaudeDriverID] = time.Now().Add(-rateLimitSpawnMinInterval - time.Second)
 	reg.rlMu.Unlock()
+	// Within the refresh interval nothing probes, not even a spawn that is due.
+	reg.RefreshRateLimits(context.Background(), ClaudeDriverID, true)
+	if _, ok := st.Get(ClaudeDriverID); ok {
+		t.Fatal("refresh within the refresh interval must not probe")
+	}
+	allowRefresh()
 	reg.RefreshRateLimits(context.Background(), ClaudeDriverID, true)
 	if _, ok := st.Get(ClaudeDriverID); !ok {
 		t.Fatal("refresh after the interval should spawn a probe")
+	}
+}
+
+func TestProbeClearsStaleRejection(t *testing.T) {
+	st := NewRateLimitStore()
+	reset := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second)
+	ev := fmt.Sprintf(`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","utilization":1.0,"resetsAt":%d}}`, reset.Unix())
+	u, _, ok := parseClaudeRateLimitEvent([]byte(ev))
+	if !ok {
+		t.Fatal("parse rejected event")
+	}
+	st.Apply(u)
+	if rl, _ := st.Get(ClaudeDriverID); !rl.Windows[0].Rejected() {
+		t.Fatalf("setup: want rejected, got %+v", rl.Windows[0])
+	}
+	if st.LastRejectedAt(ClaudeDriverID).IsZero() {
+		t.Fatal("a rejected update must record when it happened")
+	}
+
+	// A probe still at 100% before the reset keeps the rejection.
+	full := parseClaudeUsageResponse(json.RawMessage(fmt.Sprintf(`{"rate_limits":{"five_hour":{"utilization":100,"resets_at":%q}}}`, reset.Format(time.RFC3339))))
+	st.Apply(full)
+	if rl, _ := st.Get(ClaudeDriverID); !rl.Windows[0].Rejected() {
+		t.Fatalf("probe at 100%% before the reset should keep the rejection: %+v", rl.Windows[0])
+	}
+
+	// After the window resets, a probe at 3% (no status) clears it.
+	next := time.Now().Add(5 * time.Hour).UTC().Truncate(time.Second)
+	probe := parseClaudeUsageResponse(json.RawMessage(fmt.Sprintf(`{"rate_limits":{"five_hour":{"utilization":3,"resets_at":%q}}}`, next.Format(time.RFC3339))))
+	st.Apply(probe)
+	rl, _ := st.Get(ClaudeDriverID)
+	w, _ := rl.Window("five_hour")
+	if w.Rejected() || pct(t, w) != 3 {
+		t.Fatalf("probe at 3%% must clear the old rejection: %+v", w)
+	}
+	if _, rejected := rl.RejectedWindow(time.Now(), "claude-sonnet-5-5"); rejected {
+		t.Fatal("no limit hit after the probe")
+	}
+}
+
+func TestPartialUpdateAfterResetClearsRejection(t *testing.T) {
+	st := NewRateLimitStore()
+	clock := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	st.now = func() time.Time { return clock }
+	reset := clock.Add(time.Hour)
+	st.Apply(RateLimitUpdate{ProviderID: ClaudeDriverID, Windows: []protocol.RateLimitWindow{
+		{ID: "five_hour", UsedPercent: f64(100), ResetsAt: &reset, Status: protocol.RateLimitStatusRejected},
+	}})
+	clock = reset.Add(time.Minute)
+	st.Apply(RateLimitUpdate{ProviderID: ClaudeDriverID, Windows: []protocol.RateLimitWindow{{ID: "five_hour"}}})
+	st.now = func() time.Time { return reset.Add(-time.Minute) } // read the raw merged status
+	rl, _ := st.Get(ClaudeDriverID)
+	if rl.Windows[0].Rejected() {
+		t.Fatalf("a rejection past its reset must not be inherited: %+v", rl.Windows[0])
+	}
+}
+
+func TestStoreExpiresWindowsPastReset(t *testing.T) {
+	st := NewRateLimitStore()
+	clock := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	st.now = func() time.Time { return clock }
+	reset := clock.Add(time.Hour)
+	st.Apply(RateLimitUpdate{ProviderID: ClaudeDriverID, Windows: []protocol.RateLimitWindow{
+		{ID: "five_hour", UsedPercent: f64(100), ResetsAt: &reset, Status: protocol.RateLimitStatusRejected},
+	}})
+	clock = reset
+	for _, rl := range append(st.Snapshot(), func() protocol.ProviderRateLimits { rl, _ := st.Get(ClaudeDriverID); return rl }()) {
+		w := rl.Windows[0]
+		if w.UsedPercent != nil || w.Rejected() {
+			t.Fatalf("a window past its reset must not serve its old usage: %+v", w)
+		}
+	}
+}
+
+func TestClaudeOverageIsNotARefusal(t *testing.T) {
+	for _, line := range []string{
+		`{"rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","utilization":1.0,"isUsingOverage":true}}`,
+		`{"rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","utilization":1.0,"overageStatus":"allowed"}}`,
+	} {
+		u, status, ok := parseClaudeRateLimitEvent([]byte(line))
+		if !ok || status != "rejected" {
+			t.Fatalf("parse %s: ok=%v status=%q", line, ok, status)
+		}
+		if w := u.Windows[0]; w.Rejected() || w.Status != protocol.RateLimitStatusWarning {
+			t.Fatalf("overage in use must be a warning, not a refusal: %+v", w)
+		}
+	}
+	u, _, _ := parseClaudeRateLimitEvent([]byte(`{"rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","utilization":1.0,"overageStatus":"rejected"}}`))
+	if !u.Windows[0].Rejected() {
+		t.Fatalf("exhausted overage is a refusal: %+v", u.Windows[0])
+	}
+}
+
+func TestExhaustedMonthlySpendIsNotARefusal(t *testing.T) {
+	u := parseClaudeUsageResponse(json.RawMessage(`{"rate_limits":{"five_hour":{"utilization":10},"extra_usage":{"is_enabled":true,"monthly_limit":5000,"used_credits":5000}}}`))
+	w, ok := u.Windows[len(u.Windows)-1], false
+	for _, x := range u.Windows {
+		if x.ID == "monthly_spend" {
+			w, ok = x, true
+		}
+	}
+	if !ok || pct(t, w) != 100 || w.Rejected() {
+		t.Fatalf("monthly_spend at 100%% must not be a rejection: %+v ok=%v", w, ok)
+	}
+}
+
+func TestLiveEventClearsUnavailable(t *testing.T) {
+	st := NewRateLimitStore()
+	st.Apply(RateLimitUpdate{ProviderID: ClaudeDriverID, Probe: true, Unavailable: "probe failed"})
+	st.Apply(RateLimitUpdate{ProviderID: ClaudeDriverID, Windows: []protocol.RateLimitWindow{{ID: "five_hour", UsedPercent: f64(12)}}})
+	if rl, _ := st.Get(ClaudeDriverID); rl.Unavailable != "" {
+		t.Fatalf("a good live event must clear Unavailable: %+v", rl)
+	}
+}
+
+func TestStorePublishesLatestLast(t *testing.T) {
+	st := NewRateLimitStore()
+	st.SetPath(filepath.Join(t.TempDir(), "rl.json"))
+	var mu sync.Mutex
+	var last protocol.ProviderRateLimits
+	st.OnChange(func(rl protocol.ProviderRateLimits) {
+		mu.Lock()
+		last = rl
+		mu.Unlock()
+	})
+	var wg sync.WaitGroup
+	for i := 1; i <= 64; i++ {
+		wg.Add(1)
+		go func(v float64) {
+			defer wg.Done()
+			st.Apply(RateLimitUpdate{ProviderID: ClaudeDriverID, Windows: []protocol.RateLimitWindow{{ID: "five_hour", UsedPercent: f64(v)}}})
+		}(float64(i))
+	}
+	wg.Wait()
+	got, _ := st.Get(ClaudeDriverID)
+	mu.Lock()
+	defer mu.Unlock()
+	if pct(t, last.Windows[0]) != pct(t, got.Windows[0]) {
+		t.Fatalf("last push %v%% != stored %v%%", pct(t, last.Windows[0]), pct(t, got.Windows[0]))
+	}
+	reloaded := NewRateLimitStore()
+	reloaded.SetPath(st.path)
+	reloaded.Load()
+	if rl, _ := reloaded.Get(ClaudeDriverID); pct(t, rl.Windows[0]) != pct(t, got.Windows[0]) {
+		t.Fatalf("persisted %v%% != stored %v%%", pct(t, rl.Windows[0]), pct(t, got.Windows[0]))
 	}
 }

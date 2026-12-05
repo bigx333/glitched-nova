@@ -50,6 +50,7 @@ type Registry struct {
 	rlMu       sync.Mutex
 	rlSpawned  map[string]time.Time // providerID -> last spawned usage probe
 	rlInFlight map[string]bool
+	rlRefresh  map[string]time.Time // providerID -> last refresh probe
 }
 
 // NewRegistry creates a Registry initialized with the given adapters.
@@ -62,6 +63,7 @@ func NewRegistry(adapters ...ProviderAdapter) *Registry {
 		rateLimits: NewRateLimitStore(),
 		rlSpawned:  make(map[string]time.Time),
 		rlInFlight: make(map[string]bool),
+		rlRefresh:  make(map[string]time.Time),
 	}
 	for _, a := range adapters {
 		if a != nil {
@@ -584,6 +586,11 @@ func (r *Registry) applyFlagsToModelLocked(m protocol.ModelInfo) protocol.ModelI
 // an open pipe and are not throttled here.
 const rateLimitSpawnMinInterval = 10 * time.Minute
 
+// rateLimitRefreshMinInterval bounds refresh probes per provider across all
+// clients: every open window polls, but the values move slowly and streamed
+// events and turn-end probes cover the gaps.
+const rateLimitRefreshMinInterval = 30 * time.Second
+
 // RateLimits returns the store holding the latest subscription usage.
 func (r *Registry) RateLimits() *RateLimitStore {
 	return r.rateLimits
@@ -637,10 +644,11 @@ func (r *Registry) RefreshRateLimits(ctx context.Context, providerID string, all
 	var wg sync.WaitGroup
 	for _, t := range targets {
 		r.rlMu.Lock()
-		if r.rlInFlight[t.id] {
+		if r.rlInFlight[t.id] || time.Since(r.rlRefresh[t.id]) < rateLimitRefreshMinInterval {
 			r.rlMu.Unlock()
 			continue
 		}
+		r.rlRefresh[t.id] = time.Now()
 		spawn := allowSpawn && t.ready && time.Since(r.rlSpawned[t.id]) >= rateLimitSpawnMinInterval
 		if spawn {
 			// Claimed up front: a spawn that fails is not retried until the
