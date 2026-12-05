@@ -188,6 +188,7 @@ func runHelperClaude(args []string) {
 						"response": map[string]any{
 							"subscription_type":     "max",
 							"rate_limits_available": true,
+							// Future relative to the real clock: the RateLimitStore expires windows past their reset.
 							"rate_limits": map[string]any{
 								"five_hour": map[string]any{"utilization": 42, "resets_at": time.Now().Add(3 * time.Hour).UTC().Format(time.RFC3339)},
 								"seven_day": map[string]any{"utilization": 18, "resets_at": time.Now().Add(4 * 24 * time.Hour).UTC().Format(time.RFC3339)},
@@ -718,6 +719,7 @@ func runHelperCodex(args []string) {
 					"rateLimits": map[string]any{
 						"limitId":   "codex",
 						"planType":  "plus",
+						// Future relative to the real clock: the RateLimitStore expires windows past their reset.
 						"primary":   map[string]any{"usedPercent": 64, "windowDurationMins": 300, "resetsAt": time.Now().Add(3 * time.Hour).Unix()},
 						"secondary": map[string]any{"usedPercent": 12, "windowDurationMins": 10080, "resetsAt": time.Now().Add(4 * 24 * time.Hour).Unix()},
 					},
