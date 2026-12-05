@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -119,14 +120,25 @@ func (a *ClaudeAdapter) CachedModels() ([]protocol.ModelInfo, string) {
 // modelsWithWindowsLocked copies cachedModels with each learned context
 // window filled in. Callers hold a.mu.
 func (a *ClaudeAdapter) modelsWithWindowsLocked() []protocol.ModelInfo {
-	out := make([]protocol.ModelInfo, len(a.cachedModels))
-	copy(out, a.cachedModels)
+	return a.applyContextWindowsLocked(a.cachedModels)
+}
+
+func (a *ClaudeAdapter) applyContextWindowsLocked(models []protocol.ModelInfo) []protocol.ModelInfo {
+	out := make([]protocol.ModelInfo, len(models))
+	copy(out, models)
 	for i := range out {
 		if w := a.contextWindows[claudeWindowKey(out[i].ID)]; w > 0 {
 			out[i].ContextWindow = w
 		}
 	}
 	return out
+}
+
+// ApplyContextWindows returns a copy of models with learned windows set.
+func (a *ClaudeAdapter) ApplyContextWindows(models []protocol.ModelInfo) []protocol.ModelInfo {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.applyContextWindowsLocked(models)
 }
 
 func (a *ClaudeAdapter) setCachedModels(models []protocol.ModelInfo, defaultModel string) {
@@ -2763,7 +2775,9 @@ func (s *claudeSession) handleResult(subtype string, isError bool, resultText, e
 	s.observeModelUsage(rawLine)
 	var finalUsage *protocol.TokenUsage
 	if meta, ok := parseClaudeUsageMeta(rawUsage, costUSD); ok {
-		meta.PromptTokens = s.resultPromptTokens(rawUsage)
+		if meta.PromptTokens > 0 {
+			meta.PromptTokens = s.resultPromptTokens(rawUsage)
+		}
 		merged := s.mergeAndEmitUsageMeta(meta)
 		finalUsage = &merged
 	} else if costUSD > 0 {
@@ -2874,10 +2888,6 @@ func (s *claudeSession) clock() time.Time {
 	return time.Now()
 }
 
-// claudeDefaultContextWindow is the window assumed for a model the CLI has
-// not yet reported and the adapter does not know.
-const claudeDefaultContextWindow = 200_000
-
 // canonicalClaudeModel folds a model ID for comparison, dropping the [1m]
 // context suffix the CLI accepts on --model but omits from modelUsage keys.
 func canonicalClaudeModel(id string) string {
@@ -2906,10 +2916,19 @@ func (s *claudeSession) observeModelUsage(rawLine []byte) {
 	want := canonicalClaudeModel(model)
 	mainKey := ""
 	if want != "" && !isClaudeAlias(want) {
-		for id := range frame.ModelUsage {
-			if canonicalClaudeModel(id) == want {
-				mainKey = id
-				break
+		if _, ok := frame.ModelUsage[model]; ok {
+			mainKey = model
+		} else {
+			ids := make([]string, 0, len(frame.ModelUsage))
+			for id := range frame.ModelUsage {
+				ids = append(ids, id)
+			}
+			sort.Strings(ids)
+			for _, id := range ids {
+				if canonicalClaudeModel(id) == want {
+					mainKey = id
+					break
+				}
 			}
 		}
 	} else if len(frame.ModelUsage) == 1 {
@@ -3043,7 +3062,7 @@ func (a *ClaudeAdapter) knownContextWindow(modelID string) int64 {
 
 // contextLimit returns the main model's context window: the one the CLI
 // reported this session, else 1M for a [1m] model, else the adapter's known
-// window, else claudeDefaultContextWindow. Never 0.
+// window. It returns 0 when the window is unknown rather than guess one.
 func (s *claudeSession) contextLimit() int64 {
 	s.stateMu.Lock()
 	window := s.contextWindow
@@ -3061,11 +3080,9 @@ func (s *claudeSession) contextLimit() int64 {
 		model = s.req.Model
 	}
 	if s.adapter != nil {
-		if w := s.adapter.knownContextWindow(model); w > 0 {
-			return w
-		}
+		return s.adapter.knownContextWindow(model)
 	}
-	return claudeDefaultContextWindow
+	return 0
 }
 
 func (s *claudeSession) mergeAndEmitUsageMeta(meta claudeUsageMeta) protocol.TokenUsage {
@@ -3114,10 +3131,10 @@ func (s *claudeSession) mergeAndEmitUsageMeta(meta claudeUsageMeta) protocol.Tok
 		if s.cache != nil {
 			compactExpires = s.cache.compactable(s.lastPromptTokens, s.cacheExpires)
 		}
-		ctxUsage = &protocol.ContextUsage{
-			UsedTokens:  s.lastPromptTokens,
-			LimitTokens: limit,
-			PercentUsed: float64(s.lastPromptTokens) / float64(limit) * 100,
+		ctxUsage = &protocol.ContextUsage{UsedTokens: s.lastPromptTokens}
+		if limit > 0 {
+			ctxUsage.LimitTokens = limit
+			ctxUsage.PercentUsed = min(float64(s.lastPromptTokens)/float64(limit)*100, 100)
 		}
 	}
 	s.stateMu.Unlock()

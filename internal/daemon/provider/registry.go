@@ -79,7 +79,9 @@ func (r *Registry) attachAdapterHooks(a ProviderAdapter) {
 		rep.SetRateLimitStore(r.rateLimits)
 	}
 	if cw, ok := a.(contextWindowLearner); ok {
-		cw.SetContextWindowHook(func() { go func() { _ = r.saveCache() }() })
+		// Synchronous: a window is learned once per model, the write is
+		// small, and nothing is left running at shutdown.
+		cw.SetContextWindowHook(func() { _ = r.saveCache() })
 	}
 }
 
@@ -88,6 +90,8 @@ func (r *Registry) attachAdapterHooks(a ProviderAdapter) {
 type contextWindowLearner interface {
 	SetContextWindowHook(fn func())
 	SeedContextWindows(models []protocol.ModelInfo)
+	// ApplyContextWindows returns a copy of models with learned windows set.
+	ApplyContextWindows(models []protocol.ModelInfo) []protocol.ModelInfo
 }
 
 // NewDefaultRegistry registers the built-in native CLI adapters (Claude Code, Codex, and Antigravity ACP).
@@ -494,13 +498,21 @@ func (r *Registry) rawProbesSnapshotLocked() []protocol.ProviderInfo {
 	out := make([]protocol.ProviderInfo, 0, len(ids))
 	for _, id := range ids {
 		if info, ok := r.probes[id]; ok {
+			cw, learner := r.adapters[id].(contextWindowLearner)
 			if cmp, ok := r.adapters[id].(cachedModelProvider); ok {
-				if models, defModel := cmp.CachedModels(); len(models) > 0 {
+				models, defModel := cmp.CachedModels()
+				// A learner's list can be partial after a cache load (only
+				// the models sessions have reported since); keep the fuller
+				// cached list then, so a window save cannot shrink it.
+				if len(models) > 0 && !(learner && len(models) < len(info.Models)) {
 					info.Models = models
 					if defModel != "" {
 						info.DefaultModel = defModel
 					}
 				}
+			}
+			if learner {
+				info.Models = cw.ApplyContextWindows(info.Models)
 			}
 			out = append(out, cloneProviderInfo(info))
 		}

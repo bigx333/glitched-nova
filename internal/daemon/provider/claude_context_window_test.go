@@ -2,9 +2,9 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -28,29 +28,40 @@ func newContextTestClaudeSession(req SessionRequest) *claudeSession {
 	}
 }
 
-func lastContextUsage(t *testing.T, sess *claudeSession) *protocol.ContextUsage {
-	t.Helper()
-	var last *protocol.ContextUsage
+// drainContextUsage returns every ContextUsage emitted since the last drain.
+func drainContextUsage(sess *claudeSession) []*protocol.ContextUsage {
+	var out []*protocol.ContextUsage
 	for len(sess.events) > 0 {
 		ev := <-sess.events
 		if ev.UsageUpdate != nil && ev.UsageUpdate.ContextUsage != nil {
-			last = ev.UsageUpdate.ContextUsage
+			out = append(out, ev.UsageUpdate.ContextUsage)
 		}
 	}
-	if last == nil {
+	return out
+}
+
+func lastContextUsage(t *testing.T, sess *claudeSession) *protocol.ContextUsage {
+	t.Helper()
+	all := drainContextUsage(sess)
+	if len(all) == 0 {
 		t.Fatal("no ContextUsage emitted")
 	}
-	return last
+	return all[len(all)-1]
+}
+
+func claudeInit(sess *claudeSession, model string) {
+	sess.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s","model":"` + model + `"}`))
 }
 
 // A result's modelUsage lists subagent models too; the window must come from
 // the session's own model.
 func TestClaudeResultModelUsagePicksMainModelWindow(t *testing.T) {
 	sess := newContextTestClaudeSession(SessionRequest{Model: "claude-opus-5-5"})
-	sess.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s","model":"claude-opus-5-5"}`))
+	claudeInit(sess, "claude-opus-5-5")
+	// Realistic shape: the CLI sends one iterations entry.
 	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s",
 		"usage":{"input_tokens":1000,"cache_read_input_tokens":49000,"output_tokens":10,
-			"iterations":[{"input_tokens":1000,"cache_read_input_tokens":49000,"output_tokens":10}]},
+			"iterations":[{"input_tokens":1000,"cache_read_input_tokens":49000,"output_tokens":10,"type":"message"}]},
 		"modelUsage":{
 			"claude-haiku-5-5":{"contextWindow":200000,"maxOutputTokens":32000},
 			"claude-opus-5-5":{"contextWindow":500000,"maxOutputTokens":64000}
@@ -69,29 +80,66 @@ func TestClaudeResultModelUsagePicksMainModelWindow(t *testing.T) {
 	// A new session on the same model starts with the remembered window.
 	next := newContextTestClaudeSession(SessionRequest{})
 	next.adapter = sess.adapter
-	next.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s2","model":"claude-opus-5-5"}`))
+	claudeInit(next, "claude-opus-5-5")
 	next.mergeAndEmitUsageMeta(claudeUsageMeta{PromptTokens: 50000})
 	if cu := lastContextUsage(t, next); cu.LimitTokens != 500000 {
 		t.Fatalf("new session ContextUsage = %+v, want remembered limit 500000", cu)
 	}
 }
 
+// When modelUsage only lists other models, none of them is the main model.
+func TestClaudeResultModelUsageIgnoresOnlySubagentEntries(t *testing.T) {
+	sess := newContextTestClaudeSession(SessionRequest{})
+	claudeInit(sess, "claude-opus-5-5")
+	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s",
+		"usage":{"input_tokens":10,"cache_read_input_tokens":40000,"output_tokens":5,
+			"iterations":[{"input_tokens":10,"cache_read_input_tokens":40000,"output_tokens":5}]},
+		"modelUsage":{"claude-haiku-5-5":{"contextWindow":200000}}}`))
+	if cu := lastContextUsage(t, sess); cu.LimitTokens != 0 || cu.PercentUsed != 0 {
+		t.Fatalf("ContextUsage = %+v, want no limit from a subagent model", cu)
+	}
+}
+
+// With both X and X[1m] in modelUsage, the exact key wins.
+func TestClaudeResultModelUsagePrefersExactKey(t *testing.T) {
+	for _, tc := range []struct {
+		model string
+		want  int64
+	}{
+		{"claude-opus-5-5", 500_000},
+		{"claude-opus-5-5[1m]", 1_000_000},
+	} {
+		sess := newContextTestClaudeSession(SessionRequest{})
+		claudeInit(sess, tc.model)
+		sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s",
+			"modelUsage":{"claude-opus-5-5":{"contextWindow":500000},"claude-opus-5-5[1m]":{"contextWindow":1000000}}}`))
+		if got := sess.contextLimit(); got != tc.want {
+			t.Fatalf("model %s: limit = %d, want %d", tc.model, got, tc.want)
+		}
+	}
+}
+
 // A result's top-level usage sums every API call in the turn; the context is
 // the last iteration's prompt.
 func TestClaudeResultContextFromLastIteration(t *testing.T) {
-	sess := newContextTestClaudeSession(SessionRequest{})
-	sess.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s","model":"claude-opus-5-5"}`))
-	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s",
-		"usage":{"input_tokens":30,"cache_read_input_tokens":360000,"cache_creation_input_tokens":6000,"output_tokens":900,
-			"iterations":[
-				{"input_tokens":10,"cache_read_input_tokens":110000,"cache_creation_input_tokens":2000,"output_tokens":300},
-				{"input_tokens":10,"cache_read_input_tokens":120000,"cache_creation_input_tokens":2000,"output_tokens":300},
-				{"input_tokens":10,"cache_read_input_tokens":130000,"cache_creation_input_tokens":2000,"output_tokens":300}
-			]},
-		"modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}}`))
-	cu := lastContextUsage(t, sess)
-	if cu.UsedTokens != 132010 || cu.LimitTokens != 1_000_000 {
-		t.Fatalf("ContextUsage = %+v, want used 132010 limit 1000000", cu)
+	for name, iterations := range map[string]string{
+		"one": `[{"input_tokens":10,"cache_read_input_tokens":130000,"cache_creation_input_tokens":2000,"output_tokens":300}]`,
+		"many": `[
+			{"input_tokens":10,"cache_read_input_tokens":110000,"cache_creation_input_tokens":2000,"output_tokens":300},
+			{"input_tokens":10,"cache_read_input_tokens":130000,"cache_creation_input_tokens":2000,"output_tokens":300}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			sess := newContextTestClaudeSession(SessionRequest{})
+			claudeInit(sess, "claude-opus-5-5")
+			sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s",
+				"usage":{"input_tokens":30,"cache_read_input_tokens":360000,"cache_creation_input_tokens":6000,"output_tokens":900,
+					"iterations":` + iterations + `},
+				"modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}}`))
+			cu := lastContextUsage(t, sess)
+			if cu.UsedTokens != 132010 || cu.LimitTokens != 1_000_000 {
+				t.Fatalf("ContextUsage = %+v, want used 132010 limit 1000000", cu)
+			}
+		})
 	}
 }
 
@@ -99,7 +147,7 @@ func TestClaudeResultContextFromLastIteration(t *testing.T) {
 // assistant message's context size.
 func TestClaudeResultWithoutIterationsKeepsAssistantContext(t *testing.T) {
 	sess := newContextTestClaudeSession(SessionRequest{})
-	sess.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s","model":"claude-opus-5-5"}`))
+	claudeInit(sess, "claude-opus-5-5")
 	sess.handleLine([]byte(`{"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":10,"cache_read_input_tokens":80000,"output_tokens":5}}}`))
 	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s",
 		"usage":{"input_tokens":30,"cache_read_input_tokens":240000,"output_tokens":15},
@@ -110,50 +158,70 @@ func TestClaudeResultWithoutIterationsKeepsAssistantContext(t *testing.T) {
 	}
 }
 
+// A result with no token usage (e.g. after a task notification) leaves the
+// context and cache TTL alone.
+func TestClaudeZeroUsageResultLeavesContextAndTTL(t *testing.T) {
+	sess := newContextTestClaudeSession(SessionRequest{})
+	claudeInit(sess, "claude-opus-5-5")
+	sess.handleLine([]byte(`{"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":10,"cache_read_input_tokens":80000,"cache_creation_input_tokens":100,"output_tokens":5,"cache_creation":{"ephemeral_1h_input_tokens":100}}}}`))
+	_ = lastContextUsage(t, sess)
+	if sess.cache.ttl != time.Hour {
+		t.Fatalf("setup: cache ttl = %v, want 1h", sess.cache.ttl)
+	}
+	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s","total_cost_usd":0.01,
+		"usage":{"input_tokens":0,"output_tokens":0,"iterations":[]}}`))
+	if got := drainContextUsage(sess); len(got) != 0 {
+		t.Fatalf("zero-usage result emitted ContextUsage %+v", got[0])
+	}
+	if sess.cache.ttl != time.Hour {
+		t.Fatalf("cache ttl = %v after zero-usage result, want 1h", sess.cache.ttl)
+	}
+}
+
 // Usage on frames from a subagent (parent_tool_use_id set) is the subagent's
 // own prompt and must not move the session's context size.
 func TestClaudeSubagentUsageDoesNotMoveContext(t *testing.T) {
-	sess := newContextTestClaudeSession(SessionRequest{})
-	sess.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s","model":"claude-opus-5-5"}`))
-	sess.handleLine([]byte(`{"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":10,"cache_read_input_tokens":90000,"output_tokens":5}}}`))
-	_ = lastContextUsage(t, sess)
-	sess.handleLine([]byte(`{"type":"stream_event","parent_tool_use_id":"toolu_1","event":{"type":"message_start","message":{"id":"sub1","usage":{"input_tokens":4000,"output_tokens":1}}}}`))
-	sess.handleLine([]byte(`{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"id":"sub1","content":[],"usage":{"input_tokens":4000,"output_tokens":20}}}`))
-	for len(sess.events) > 0 {
-		ev := <-sess.events
-		if ev.UsageUpdate != nil && ev.UsageUpdate.ContextUsage != nil {
-			t.Fatalf("subagent usage emitted ContextUsage %+v", ev.UsageUpdate.ContextUsage)
-		}
-	}
-	sess.mergeAndEmitUsageMeta(claudeUsageMeta{PromptTokens: 90010})
-	if cu := lastContextUsage(t, sess); cu.UsedTokens != 90010 {
-		t.Fatalf("ContextUsage = %+v, want used 90010", cu)
+	for name, line := range map[string]string{
+		"message_start": `{"type":"stream_event","parent_tool_use_id":"toolu_1","event":{"type":"message_start","message":{"id":"sub1","usage":{"input_tokens":4000,"output_tokens":1}}}}`,
+		"message_delta": `{"type":"stream_event","parent_tool_use_id":"toolu_1","event":{"type":"message_delta","usage":{"input_tokens":4000,"output_tokens":20}}}`,
+		"assistant":     `{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"id":"sub1","content":[],"usage":{"input_tokens":4000,"output_tokens":20}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			sess := newContextTestClaudeSession(SessionRequest{})
+			claudeInit(sess, "claude-opus-5-5")
+			sess.handleLine([]byte(`{"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":10,"cache_read_input_tokens":90000,"output_tokens":5}}}`))
+			_ = lastContextUsage(t, sess)
+			sess.handleLine([]byte(line))
+			if got := drainContextUsage(sess); len(got) != 0 {
+				t.Fatalf("subagent usage emitted ContextUsage %+v", got[0])
+			}
+		})
 	}
 }
 
 // A different model on a later init drops the previous model's window.
 func TestClaudeInitModelChangeClearsWindow(t *testing.T) {
 	sess := newContextTestClaudeSession(SessionRequest{})
-	sess.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s","model":"claude-opus-5-5"}`))
+	claudeInit(sess, "claude-opus-5-5")
 	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s","modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}}`))
-	sess.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s","model":"claude-sonnet-5-5"}`))
-	sess.mergeAndEmitUsageMeta(claudeUsageMeta{PromptTokens: 20000})
-	if cu := lastContextUsage(t, sess); cu.LimitTokens != claudeDefaultContextWindow {
-		t.Fatalf("ContextUsage = %+v, want default limit after model change", cu)
+	claudeInit(sess, "claude-sonnet-5-5")
+	if got := sess.contextLimit(); got != 0 {
+		t.Fatalf("limit after model change = %d, want unknown", got)
 	}
 }
 
 func TestClaudeContextLimitFallbacks(t *testing.T) {
 	cases := []struct {
-		name  string
-		model string
-		known []protocol.ModelInfo
-		want  int64
+		name      string
+		model     string
+		known     []protocol.ModelInfo
+		wantLimit int64
+		wantPct   float64
 	}{
-		{name: "1m suffix", model: "claude-sonnet-5-5[1m]", want: 1_000_000},
-		{name: "adapter window", model: "claude-sonnet-5-5", known: []protocol.ModelInfo{{ID: "claude-sonnet-5-5", ContextWindow: 400_000}}, want: 400_000},
-		{name: "default", model: "claude-sonnet-5-5", want: claudeDefaultContextWindow},
-		{name: "no model", want: claudeDefaultContextWindow},
+		{name: "1m suffix", model: "claude-sonnet-5-5[1m]", wantLimit: 1_000_000, wantPct: 2},
+		{name: "adapter window", model: "claude-sonnet-5-5", known: []protocol.ModelInfo{{ID: "claude-sonnet-5-5", ContextWindow: 400_000}}, wantLimit: 400_000, wantPct: 5},
+		{name: "unknown model", model: "claude-sonnet-5-5"},
+		{name: "no model"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -163,46 +231,75 @@ func TestClaudeContextLimitFallbacks(t *testing.T) {
 			}
 			sess.mergeAndEmitUsageMeta(claudeUsageMeta{PromptTokens: 20000})
 			cu := lastContextUsage(t, sess)
-			if cu.LimitTokens != tc.want || cu.PercentUsed != float64(20000)/float64(tc.want)*100 {
-				t.Fatalf("ContextUsage = %+v, want limit %d", cu, tc.want)
+			if cu.UsedTokens != 20000 || cu.LimitTokens != tc.wantLimit || cu.PercentUsed != tc.wantPct {
+				t.Fatalf("ContextUsage = %+v, want used 20000 limit %d pct %v", cu, tc.wantLimit, tc.wantPct)
 			}
 		})
 	}
 }
 
-// A learned window reaches the provider cache and survives a restart.
+func TestClaudeContextPercentClampedAt100(t *testing.T) {
+	sess := newContextTestClaudeSession(SessionRequest{Model: "claude-sonnet-5-5"})
+	sess.adapter.setCachedModels([]protocol.ModelInfo{{ID: "claude-sonnet-5-5", ContextWindow: 200_000}}, "")
+	sess.mergeAndEmitUsageMeta(claudeUsageMeta{PromptTokens: 250_000})
+	if cu := lastContextUsage(t, sess); cu.PercentUsed != 100 || cu.UsedTokens != 250_000 {
+		t.Fatalf("ContextUsage = %+v, want pct clamped to 100", cu)
+	}
+}
+
+// A learned window reaches the provider cache, survives a restart, and the
+// save keeps the full cached model list even though the adapter only knows
+// the session's model after a cache load.
 func TestClaudeContextWindowPersistsThroughProviderCache(t *testing.T) {
 	cachePath := filepath.Join(t.TempDir(), "provider-models-cache.json")
+	cached := []protocol.ModelInfo{
+		{ID: "claude-fable-5-2", ProviderID: ClaudeDriverID, Name: "Fable 5.2"},
+		{ID: "claude-opus-5-5", ProviderID: ClaudeDriverID, Name: "Opus 5.5"},
+		{ID: "claude-sonnet-5-5", ProviderID: ClaudeDriverID, Name: "Sonnet 5.5"},
+		{ID: "claude-haiku-5-5", ProviderID: ClaudeDriverID, Name: "Haiku 5.5"},
+	}
+	if err := writeProviderCacheAtomic(cachePath, []protocol.ProviderInfo{{ID: ClaudeDriverID, Available: true, Models: cached}}); err != nil {
+		t.Fatalf("seed cache: %v", err)
+	}
 
 	sess := newContextTestClaudeSession(SessionRequest{})
 	// The registry's rate-limit store makes the session probe after a turn.
 	sess.stdin = discardWriteCloser{}
 	reg1 := NewRegistry(sess.adapter)
 	reg1.SetCachePath(cachePath)
-	reg1.mu.Lock()
-	reg1.probes[ClaudeDriverID] = protocol.ProviderInfo{ID: ClaudeDriverID, Available: true}
-	reg1.mu.Unlock()
-
-	sess.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s","model":"claude-opus-5-5"}`))
+	if !reg1.LoadCache() {
+		t.Fatal("reg1.LoadCache() = false")
+	}
+	claudeInit(sess, "claude-opus-5-5")
 	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s","modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}}`))
 
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		raw, _ := os.ReadFile(cachePath)
-		if strings.Contains(string(raw), `"contextWindow": 1000000`) {
-			break
+	raw, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatalf("read cache: %v", err)
+	}
+	var cf providerCacheFile
+	if err := json.Unmarshal(raw, &cf); err != nil || len(cf.Providers) != 1 {
+		t.Fatalf("cache = %s (err %v)", raw, err)
+	}
+	got := cf.Providers[0].Models
+	if len(got) != len(cached) {
+		t.Fatalf("cache has %d models, want all %d: %+v", len(got), len(cached), got)
+	}
+	for i, m := range got {
+		want := int64(0)
+		if m.ID == "claude-opus-5-5" {
+			want = 1_000_000
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("cache never recorded the window: %s", raw)
+		if m.ID != cached[i].ID || m.Name != cached[i].Name || m.ContextWindow != want {
+			t.Fatalf("cached model %d = %+v, want %s (%s) window %d", i, m, cached[i].ID, cached[i].Name, want)
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 
 	restarted := NewClaudeAdapter(ClaudeConfig{})
 	reg2 := NewRegistry(restarted)
 	reg2.SetCachePath(cachePath)
 	if !reg2.LoadCache() {
-		t.Fatal("LoadCache() = false")
+		t.Fatal("reg2.LoadCache() = false")
 	}
 	if w := restarted.knownContextWindow("claude-opus-5-5"); w != 1_000_000 {
 		t.Fatalf("window after restart = %d, want 1000000", w)
@@ -212,7 +309,7 @@ func TestClaudeContextWindowPersistsThroughProviderCache(t *testing.T) {
 // The [1m] variant and the plain model keep separate windows.
 func TestClaudeContextWindowKeepsOneMVariantApart(t *testing.T) {
 	sess := newContextTestClaudeSession(SessionRequest{Model: "claude-sonnet-5-5[1m]"})
-	sess.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s","model":"claude-sonnet-5-5[1m]"}`))
+	claudeInit(sess, "claude-sonnet-5-5[1m]")
 	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s","modelUsage":{"claude-sonnet-5-5":{"contextWindow":1000000}}}`))
 	if w := sess.adapter.knownContextWindow("claude-sonnet-5-5[1m]"); w != 1_000_000 {
 		t.Fatalf("[1m] window = %d, want 1000000", w)
