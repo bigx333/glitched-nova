@@ -20,9 +20,14 @@ func TestCaptainRenamePersistsAcrossReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
 	}
-	capTh, err := s.CreateCaptain(ctx, protocol.CaptainCreateParams{Title: "Old Captain", ProjectID: proj.ID, ProviderID: "claude", ModelID: "claude-opus-5-5"})
+	// An untitled Captain row starts with titleCustom=false (CreateCaptain
+	// always titles it), so the rename itself must be what sets the flag.
+	capTh, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, ProjectID: proj.ID, ProviderID: "claude", ModelID: "claude-opus-5-5"})
 	if err != nil {
-		t.Fatalf("CreateCaptain: %v", err)
+		t.Fatalf("CreateThread: %v", err)
+	}
+	if capTh.TitleCustom {
+		t.Fatalf("untitled Captain must start with titleCustom=false, got %+v", capTh)
 	}
 	title, custom := "Release Captain", true
 	if _, err := s.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: capTh.ID, Title: &title, TitleCustom: &custom}); err != nil {

@@ -311,3 +311,34 @@ func TestRenameThreadSuccessThenFailureRestoresConfirmed(t *testing.T) {
 		t.Fatalf("expected confirmed First Try restored, got %q", title(st))
 	}
 }
+
+func TestNormalizeThreadTitleTrimsAfterCut(t *testing.T) {
+	in := strings.Repeat("a", state.MaxThreadTitleLen-1) + " bbb"
+	if got, want := state.NormalizeThreadTitle(in), strings.Repeat("a", state.MaxThreadTitleLen-1); got != want {
+		t.Fatalf("cut after a space must be trimmed, got %q (len %d)", got, len(got))
+	}
+}
+
+func TestNormalizeThreadTitleStripsFormatOnly(t *testing.T) {
+	for in, want := range map[string]string{
+		"\u200b":                    "",
+		"\u200b\u200d\ufeff \u2060": "",
+		"\u200bRelease\u200b":       "Release",
+		"👨\u200d👩\u200d👧":           "👨\u200d👩\u200d👧", // interior ZWJ kept
+	} {
+		if got := state.NormalizeThreadTitle(in); got != want {
+			t.Errorf("NormalizeThreadTitle(%q) = %q, want %q", in, got, want)
+		}
+	}
+	be := &renameBackend{}
+	st := renameState(be)
+	st.BeginThreadRename("cap-1", state.RenameSurfaceSidebar)
+	st.Rename.Draft = "\u200b\u200b"
+	st.CommitThreadRename()
+	if len(be.calls) != 0 {
+		t.Fatalf("a zero-width-only name must cancel, got %+v", be.calls)
+	}
+	if th, _ := st.FindThread("cap-1"); th.Title != "Old Captain" {
+		t.Fatalf("title changed to %q", th.Title)
+	}
+}

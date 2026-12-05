@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf16"
 
 	"github.com/go-text/typesetting/segmenter"
@@ -44,10 +45,17 @@ type renameFlight struct {
 	custom  bool
 }
 
+// trimTitle trims spaces and invisible format characters (zero-width space,
+// joiners, BOM) from both ends of a title.
+func trimTitle(s string) string {
+	return strings.TrimFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) })
+}
+
 // NormalizeThreadTitle trims s, folds line breaks to spaces and caps it at
-// MaxThreadTitleLen UTF-16 units without splitting a grapheme cluster.
+// MaxThreadTitleLen UTF-16 units without splitting a grapheme cluster. A
+// title of only spaces and format characters normalizes to "".
 func NormalizeThreadTitle(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = trimTitle(strings.Join(strings.Fields(s), " "))
 	runes := []rune(s)
 	if len(utf16.Encode(runes)) <= MaxThreadTitleLen {
 		return s
@@ -72,7 +80,7 @@ func NormalizeThreadTitle(s string) string {
 		}
 		end = e
 	}
-	return strings.TrimSpace(string(runes[:end]))
+	return trimTitle(string(runes[:end]))
 }
 
 // BeginThreadRename opens the inline rename field for threadID on surface,
