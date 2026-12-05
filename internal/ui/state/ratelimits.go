@@ -286,12 +286,10 @@ func RateLimitAccountWindows(rl protocol.ProviderRateLimits) []protocol.RateLimi
 	return out
 }
 
-func formatPercent(pct float64) string {
+// FormatRateLimitPercent renders a known percentage as "42%".
+func FormatRateLimitPercent(pct float64) string {
 	return strconv.Itoa(int(pct+0.5)) + "%"
 }
-
-// FormatRateLimitPercent renders a known percentage as "42%".
-func FormatRateLimitPercent(pct float64) string { return formatPercent(pct) }
 
 // FormatDurationShort renders d as "2 hr 13 min", "3 days 4 hr" or "45 min".
 func FormatDurationShort(d time.Duration) string {

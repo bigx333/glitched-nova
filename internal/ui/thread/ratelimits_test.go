@@ -248,7 +248,9 @@ func TestNoLimitsRedrawWhenNothingShown(t *testing.T) {
 // the right toolbar is context meter, then attach.
 func TestComposerHasNoUsageChip(t *testing.T) {
 	for _, width := range []int{1100, 560} {
-		_, tt, _, _ := limitsFixture(t, "claude", claudeLimits(42, 18, nil))
+		// Session 57% differs from the 42% context meter, so even a bare
+		// compact chip would show up.
+		_, tt, _, _ := limitsFixture(t, "claude", claudeLimits(57, 18, nil))
 		tt.SetSize(width, 800)
 		tt.Frame()
 		tt.Frame()
@@ -257,7 +259,7 @@ func TestComposerHasNoUsageChip(t *testing.T) {
 				t.Fatalf("width %d: composer must not show a usage chip: %+v", width, a)
 			}
 		}
-		if hasExactText(tt, "5h 42% · 7d 18%") || hasExactText(tt, "Limits —") {
+		if hasExactText(tt, "5h 57% · 7d 18%") || hasExactText(tt, "57%") || hasExactText(tt, "Limits —") {
 			t.Fatalf("width %d: usage chip text in the composer; texts=%q", width, tt.Texts())
 		}
 		var meter ui.Rect
@@ -290,6 +292,12 @@ func TestLimitBannerRedrawsAtReset(t *testing.T) {
 	if _, ok := hasTextPrefix(tt, "Claude Code: Session (5h) limit reached"); !ok {
 		t.Fatalf("expected banner; texts=%q", tt.Texts())
 	}
+	// Countdown redraws only: a few a minute, never per frame.
+	before := *frames
+	tt.Advance(time.Minute)
+	if n := *frames - before; n == 0 || n > 3 {
+		t.Fatalf("banner redrew %d times in a minute, want 1-3", n)
+	}
 	t.Cleanup(thread.SetNowForTest(limitsNow.Add(3 * time.Hour)))
 	tt.Advance(61 * time.Second)
 	if txt, ok := hasTextPrefix(tt, "Claude Code: "); ok {
@@ -297,7 +305,7 @@ func TestLimitBannerRedrawsAtReset(t *testing.T) {
 	}
 
 	tt, frames = countingLimitsView(t, "claude", claudeLimits(42, 18, nil))
-	before := *frames
+	before = *frames
 	tt.Advance(10 * time.Minute)
 	if *frames != before {
 		t.Fatalf("thread under its limits redrew %d times", *frames-before)

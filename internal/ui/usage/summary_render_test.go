@@ -100,3 +100,17 @@ func TestProviderSummaryLimitHitIsAccountWide(t *testing.T) {
 		t.Fatalf("model-scoped row shows its limit; texts=%q", tt.Texts())
 	}
 }
+
+func TestProviderSummaryRemoteAccount(t *testing.T) {
+	st := newState([]protocol.Host{vps})
+	// The local and remote CLIs report different plans: the remote one shows.
+	st.SetProviders([]protocol.ProviderInfo{{ID: "claude", Available: true, PlanLabel: "Claude Max"}})
+	st.HostProviders["vps-1"] = []protocol.ProviderInfo{{ID: "claude", Available: true, PlanLabel: "Claude Team"}}
+	tt := renderSummary(t, st, limits("vps-1", "claude", 42, 18))
+	if !tt.HasText("Claude Code usage · VPS") {
+		t.Fatalf("remote account must name its host; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Claude Team") || tt.HasText("Claude Max") {
+		t.Fatalf("remote account must show the remote CLI's plan; texts=%q", tt.Texts())
+	}
+}

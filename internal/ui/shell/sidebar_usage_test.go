@@ -45,6 +45,11 @@ func usageFooterSized(t *testing.T, height int, hosts []protocol.Host, nav state
 	st.Sidebar.Open = true
 	st.Sidebar.Width = theme.SidebarDefaultWidth
 	st.Sidebar.NavPosition = nav
+	// No working thread: its spinner repaints at 60 Hz, and Tester.Advance
+	// steps through every repaint, so a timer test would cost minutes.
+	for i := range st.Threads {
+		st.Threads[i].Status = protocol.ThreadStatusIdle
+	}
 	st.Hosts = hosts
 	st.SetRateLimits(limits)
 	pal := new(theme.Palette)
@@ -57,6 +62,23 @@ func usageFooterSized(t *testing.T, height int, hosts []protocol.Host, nav state
 	tt.SetDark(true)
 	tt.Frame()
 	return st, tt, pal, frames
+}
+
+// advanceBounded advances the tester's clock by d and fails if that does not
+// return within a wall-clock deadline: something repainting continuously
+// would make Advance step through d at 60 Hz instead of hanging the package.
+func advanceBounded(t *testing.T, tt *ui.Tester, d time.Duration) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tt.Advance(d)
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("Advance(%v) still running after 30s: something repaints or redraws continuously", d)
+	}
 }
 
 // usageButton finds the footer usage button and returns its tooltip.
@@ -107,7 +129,7 @@ func TestSidebarUsageHiddenWithoutLimits(t *testing.T) {
 		t.Fatalf("usage button must be hidden without limits; got %+v", a)
 	}
 	before := *frames
-	tt.Advance(10 * time.Minute)
+	advanceBounded(t, tt, 10*time.Minute)
 	if *frames != before {
 		t.Fatalf("hidden usage button redrew %d times", *frames-before)
 	}
@@ -210,7 +232,7 @@ func TestSidebarUsageRedrawsWhenWindowResets(t *testing.T) {
 	// The session window resets: the next scheduled redraw drops it.
 	t.Cleanup(shell.SetUsageNowForTest(usageNow.Add(3 * time.Hour)))
 	before := *frames
-	tt.Advance(61 * time.Second)
+	advanceBounded(t, tt, 61*time.Second)
 	if *frames == before {
 		t.Fatal("usage button must schedule a redraw")
 	}
@@ -218,7 +240,7 @@ func TestSidebarUsageRedrawsWhenWindowResets(t *testing.T) {
 		t.Fatalf("after reset: %q", label)
 	}
 	before = *frames
-	tt.Advance(60 * time.Second)
+	advanceBounded(t, tt, 60*time.Second)
 	if n := *frames - before; n > 5 {
 		t.Fatalf("usage button redrew %d times in a minute", n)
 	}
