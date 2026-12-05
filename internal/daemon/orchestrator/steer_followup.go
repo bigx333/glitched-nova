@@ -51,6 +51,9 @@ type followUpTurn struct {
 	// drainOnFinish is set by a taker that wants the queue drained but found
 	// no finish yet; the settle still attaching it then drains.
 	drainOnFinish bool
+	// dequeued, when set, closes once finish's queue drain has taken the
+	// next queued message, or right away when finish does not drain.
+	dequeued chan struct{}
 }
 
 // armSteer records a steer about to be written to the provider. A steer
@@ -90,8 +93,12 @@ func (e *Engine) armSteer(as *activeSession, steerID string, notification bool) 
 }
 
 // disarmSteer forgets a steer the provider rejected. Other pending steers
-// stay pending.
-func (e *Engine) disarmSteer(as *activeSession, steerID string) {
+// stay pending. When the steer held a settled run for its follow-up, that run
+// finishes and drains the queue; the returned channel closes once the drain
+// has taken the next queued message, so the caller queues the steer only
+// behind it and the drain cannot send it. It is already closed otherwise.
+func (e *Engine) disarmSteer(as *activeSession, steerID string) <-chan struct{} {
+	dequeued := make(chan struct{})
 	as.mu.Lock()
 	removePendingSteerLocked(as, steerID)
 	var fu *followUpTurn
@@ -106,10 +113,15 @@ func (e *Engine) disarmSteer(as *activeSession, steerID string) {
 			}
 		}
 	}
-	as.mu.Unlock()
-	if fu != nil && fu.finish != nil {
-		fu.finish(true)
+	if fu == nil || fu.finish == nil {
+		as.mu.Unlock()
+		close(dequeued)
+		return dequeued
 	}
+	fu.dequeued = dequeued
+	as.mu.Unlock()
+	fu.finish(true)
+	return dequeued
 }
 
 func removePendingSteerLocked(as *activeSession, steerID string) {
