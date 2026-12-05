@@ -23,6 +23,9 @@ const (
 	// sidebarUsagePopMaxHeight caps the popover before the button was laid
 	// out once.
 	sidebarUsagePopMaxHeight = 520
+	// sidebarUsagePopMinHeight keeps the popover usable in a very short
+	// window, where the space above the button is smaller.
+	sidebarUsagePopMinHeight = 120
 )
 
 // renderSidebarUsageButton renders the footer's usage limits button, coloured
@@ -34,8 +37,6 @@ func renderSidebarUsageButton(c *ui.Context, st *state.AppState) {
 		return
 	}
 	now := usageNow()
-	// Resets and countdowns change what this shows without any event.
-	c.After(st.RateLimitRefreshIn(now, accounts...))
 
 	p := theme.Current(c)
 	level, tip := usage.Highest(st, accounts, now)
@@ -47,8 +48,13 @@ func renderSidebarUsageButton(c *ui.Context, st *state.AppState) {
 		btn.Background(p.SurfaceActive)
 		fg = p.Text
 		// Hydration loads usage and streamed deltas keep it current; the
-		// open popover also polls, as Settings → Usage does.
+		// open popover also polls, as Settings → Usage does, and redraws for
+		// its countdowns.
 		st.PollRateLimits(now, c.WindowActive(), false)
+		c.After(st.RateLimitRefreshIn(now, accounts...))
+	} else if wait, ok := state.RateLimitNextChange(now, accounts...); ok {
+		// The icon changes by itself only when a window resets.
+		c.After(max(wait, time.Second))
 	}
 	btn.Label("Usage limits").Tooltip(tip).Expanded(*open)
 	btn.OnClick(func() { *open = !*open })
@@ -58,7 +64,7 @@ func renderSidebarUsageButton(c *ui.Context, st *state.AppState) {
 
 	maxH := float32(sidebarUsagePopMaxHeight)
 	if b := btn.Bounds(); b.H > 0 {
-		maxH = b.Y - sidebarUsagePopGap - sidebarUsagePopTop
+		maxH = max(b.Y-sidebarUsagePopGap-sidebarUsagePopTop, sidebarUsagePopMinHeight)
 	}
 	ui.PopoverBase(c.Key("sb-usage-pop"), btn, open, func(panel ui.Element) {
 		panel.

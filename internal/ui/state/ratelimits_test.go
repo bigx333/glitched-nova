@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -282,5 +283,72 @@ func TestPollRateLimitsSkipsStartupAndUnavailableSuppression(t *testing.T) {
 	}
 	if _, ok := s.RateLimitsFor("", "claude"); !ok {
 		t.Fatal("expected claude limits once backend became available")
+	}
+}
+
+// failingRateLimitBackend fails provider.rateLimits while fail is set.
+type failingRateLimitBackend struct {
+	rateLimitBackend
+	fail bool
+}
+
+func (b *failingRateLimitBackend) Call(ctx context.Context, method string, params any, result any) error {
+	if method == protocol.MethodProviderRateLimits && b.fail {
+		b.calls = append(b.calls, params.(protocol.ProviderRateLimitsParams))
+		return errors.New("provider.rateLimits: boom")
+	}
+	return b.rateLimitBackend.Call(ctx, method, params, result)
+}
+
+// A failed fetch is retried (after a back-off for polls, at once for a
+// reload) instead of counting as fetched until a delta arrives.
+func TestRateLimitsRetryAfterFailedFetch(t *testing.T) {
+	b := &failingRateLimitBackend{rateLimitBackend: rateLimitBackend{result: []protocol.ProviderRateLimits{{ProviderID: "claude", HostID: "local"}}}, fail: true}
+	s := NewAppState(b)
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+
+	s.PollRateLimits(now, false, false)
+	if len(b.calls) != 1 || !s.RateLimitsFetchedAt().IsZero() {
+		t.Fatalf("a failed fetch must not count as fetched: calls=%d fetchedAt=%v", len(b.calls), s.RateLimitsFetchedAt())
+	}
+	// Renders keep polling; the failure backs them off.
+	s.PollRateLimits(now.Add(time.Second), true, false)
+	if len(b.calls) != 1 {
+		t.Fatalf("polls must back off after a failure, calls=%d", len(b.calls))
+	}
+	b.fail = false
+	s.PollRateLimits(now.Add(RateLimitRetryInterval), false, false)
+	if len(b.calls) != 2 || b.calls[1].Refresh {
+		t.Fatalf("want a store load retry after the back-off, calls=%+v", b.calls)
+	}
+	if _, ok := s.RateLimitsFor("", "claude"); !ok || s.RateLimitsFetchedAt().IsZero() {
+		t.Fatal("retry must load the limits")
+	}
+
+	// A reload (Hydrate) retries a failure at once.
+	s2 := NewAppState(&failingRateLimitBackend{rateLimitBackend: b.rateLimitBackend, fail: true})
+	b2 := s2.Backend.(*failingRateLimitBackend)
+	s2.ReloadRateLimits(now)
+	b2.fail = false
+	s2.ReloadRateLimits(now.Add(time.Second))
+	if _, ok := s2.RateLimitsFor("", "claude"); !ok {
+		t.Fatal("a reload must retry a failed fetch at once")
+	}
+}
+
+// ReloadRateLimits refetches from the hub's store even when usage was
+// fetched before, so a reconnect picks up deltas missed while offline.
+func TestReloadRateLimitsRefetchesFromStore(t *testing.T) {
+	b := &rateLimitBackend{result: []protocol.ProviderRateLimits{{ProviderID: "claude", HostID: "local", PlanLabel: "Pro"}}}
+	s := NewAppState(b)
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	s.ReloadRateLimits(now)
+	b.result = []protocol.ProviderRateLimits{{ProviderID: "claude", HostID: "local", PlanLabel: "Max"}}
+	s.ReloadRateLimits(now.Add(time.Second))
+	if len(b.calls) != 2 || b.calls[0].Refresh || b.calls[1].Refresh {
+		t.Fatalf("want two store loads, calls=%+v", b.calls)
+	}
+	if rl, _ := s.RateLimitsFor("", "claude"); rl.PlanLabel != "Max" {
+		t.Fatalf("reload must take the store's latest: %+v", rl)
 	}
 }

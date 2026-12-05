@@ -14,8 +14,8 @@ import (
 	"glitched-nova/internal/ui/state"
 )
 
-// Hydration loads subscription usage once, so the sidebar's usage button can
-// show before any thread opens the composer limits chip.
+// Every hydration (first connect and each reconnect) reloads subscription
+// usage from the hub's store, so deltas missed while offline are picked up.
 func TestHydrateLoadsRateLimits(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -63,7 +63,16 @@ func TestHydrateLoadsRateLimits(t *testing.T) {
 	if err := backend.Hydrate(ctx, st); err != nil {
 		t.Fatalf("Hydrate: %v", err)
 	}
-	if st.RateLimitsFetchedAt().IsZero() {
+	first := st.RateLimitsFetchedAt()
+	if first.IsZero() {
 		t.Fatal("hydrate must load provider.rateLimits")
+	}
+	// A reconnect to the same hub hydrates again: usage is fetched again.
+	time.Sleep(2 * time.Millisecond)
+	if err := backend.Hydrate(ctx, st); err != nil {
+		t.Fatalf("second Hydrate: %v", err)
+	}
+	if !st.RateLimitsFetchedAt().After(first) {
+		t.Fatal("a reconnect hydrate must refetch provider.rateLimits")
 	}
 }

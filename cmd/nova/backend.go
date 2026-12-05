@@ -1167,9 +1167,9 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		} else {
 			st.ProvidersLoading = false
 		}
-		// Load subscription usage once so the sidebar's usage button can show;
-		// streamed deltas keep it current.
-		st.PollRateLimits(time.Now(), false, false)
+		// Reload subscription usage on every connect: deltas keep it current
+		// while connected, and this catches the ones missed while offline.
+		st.ReloadRateLimits(time.Now())
 		if snap.hasThemes {
 			st.CustomThemes = snap.customThemes
 		}

@@ -240,7 +240,7 @@ func TestNoLimitsRedrawWhenNothingShown(t *testing.T) {
 	before := *frames
 	tt.Advance(10 * time.Minute)
 	if *frames != before {
-		t.Fatalf("idle thread without a limits chip redrew %d times", *frames-before)
+		t.Fatalf("idle thread without usage limits redrew %d times", *frames-before)
 	}
 }
 

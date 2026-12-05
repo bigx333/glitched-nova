@@ -1,7 +1,9 @@
 package shell_test
 
 import (
+	"fmt"
 	"image/color"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +69,8 @@ func usageFooterSized(t *testing.T, height int, hosts []protocol.Host, nav state
 // advanceBounded advances the tester's clock by d and fails if that does not
 // return within a wall-clock deadline: something repainting continuously
 // would make Advance step through d at 60 Hz instead of hanging the package.
+// On a timeout it reports at once, then waits for Advance to finish so it
+// never runs into the test's cleanup.
 func advanceBounded(t *testing.T, tt *ui.Tester, d time.Duration) {
 	t.Helper()
 	done := make(chan struct{})
@@ -77,7 +81,10 @@ func advanceBounded(t *testing.T, tt *ui.Tester, d time.Duration) {
 	select {
 	case <-done:
 	case <-time.After(30 * time.Second):
-		t.Fatalf("Advance(%v) still running after 30s: something repaints or redraws continuously", d)
+		msg := fmt.Sprintf("%s: Advance(%v) still running after 30s: something repaints or redraws continuously", t.Name(), d)
+		fmt.Fprintln(os.Stderr, msg)
+		<-done
+		t.Fatal(msg)
 	}
 }
 
@@ -224,25 +231,43 @@ func TestSidebarUsageTopNavSitsBeforeSettings(t *testing.T) {
 	}
 }
 
-func TestSidebarUsageRedrawsWhenWindowResets(t *testing.T) {
-	_, tt, _, frames := usageFooter(t, state.NavBottom, usageLimits("claude", 96, 54))
+// The closed icon rebuilds only when what it shows can change on its own: at
+// a window reset (or a rejection's expiry), not on a countdown or poll tick.
+func TestSidebarUsageClosedIconWakesOnlyAtReset(t *testing.T) {
+	soon := usageLimits("claude", 96, 54)
+	resetAt := usageNow.Add(30 * time.Second)
+	soon.Windows[0].ResetsAt = &resetAt
+	_, tt, _, frames := usageFooter(t, state.NavBottom, soon)
 	if label, _ := usageButtonLabel(t, tt); label != "Usage: Claude Code 5h 96%" {
 		t.Fatalf("before reset: %q", label)
 	}
-	// The session window resets: the next scheduled redraw drops it.
-	t.Cleanup(shell.SetUsageNowForTest(usageNow.Add(3 * time.Hour)))
+	t.Cleanup(shell.SetUsageNowForTest(usageNow.Add(31 * time.Second)))
 	before := *frames
-	advanceBounded(t, tt, 61*time.Second)
-	if *frames == before {
-		t.Fatal("usage button must schedule a redraw")
+	advanceBounded(t, tt, 31*time.Second)
+	if n := *frames - before; n != 1 {
+		t.Fatalf("want one rebuild at the reset 30s out, got %d", n)
 	}
 	if label, _ := usageButtonLabel(t, tt); label != "Usage: Claude Code 7d 54%" {
 		t.Fatalf("after reset: %q", label)
 	}
+	// The next reset is days away: nothing to wake for.
 	before = *frames
-	advanceBounded(t, tt, 60*time.Second)
-	if n := *frames - before; n > 5 {
-		t.Fatalf("usage button redrew %d times in a minute", n)
+	advanceBounded(t, tt, 10*time.Minute)
+	if n := *frames - before; n != 0 {
+		t.Fatalf("closed icon rebuilt %d times with no reset due", n)
+	}
+}
+
+// The open popover shows countdowns, so it keeps the minute cadence.
+func TestSidebarUsagePopoverRedrawsEachMinute(t *testing.T) {
+	_, tt, _, frames := usageFooter(t, state.NavBottom, usageLimits("claude", 42, 54))
+	if err := tt.Click("Usage limits"); err != nil {
+		t.Fatal(err)
+	}
+	before := *frames
+	advanceBounded(t, tt, 61*time.Second)
+	if n := *frames - before; n == 0 || n > 5 {
+		t.Fatalf("open popover rebuilt %d times in a minute, want 1-5", n)
 	}
 }
 

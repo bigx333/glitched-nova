@@ -334,6 +334,7 @@ type AppState struct {
 	// keyed by RateLimitKey(hostID, providerID).
 	RateLimits          map[string]protocol.ProviderRateLimits
 	rateLimitsFetchedAt time.Time
+	rateLimitsFailedAt  time.Time
 	rateLimitsLoading   bool
 	threadUsage         map[string]protocol.UsageThreadResult
 	threadUsageLoading  map[string]bool
