@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -35,7 +36,7 @@ func TestRateLimitLevelThresholds(t *testing.T) {
 	}
 }
 
-func TestRateLimitChipText(t *testing.T) {
+func TestRateLimitAccountWindowsAndPercent(t *testing.T) {
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	later := now.Add(2 * time.Hour)
 	past := now.Add(-time.Minute)
@@ -44,35 +45,26 @@ func TestRateLimitChipText(t *testing.T) {
 		{ID: "seven_day", Kind: protocol.RateLimitWeekly, WindowDurationMins: 10080, UsedPercent: fp(18)},
 		{ID: "seven_day_opus", Kind: protocol.RateLimitWeekly, Scope: "Opus", UsedPercent: fp(99)},
 	}}
-	if got := RateLimitChipText(rl, now); got != "5h 42% · 7d 18%" {
-		t.Fatalf("chip=%q", got)
+	ws := RateLimitAccountWindows(rl)
+	if len(ws) != 2 || ws[0].ID != "five_hour" || ws[1].ID != "seven_day" {
+		t.Fatalf("a scoped window is not account-wide: %+v", ws)
 	}
-	if lvl := RateLimitMaxLevel(rl, RateLimitChipWindows(rl), now); lvl != 0 {
-		t.Fatalf("scoped window must not colour the chip, level=%d", lvl)
+	if pct, ok := RateLimitWindowPercent(rl, ws[0], now); !ok || FormatRateLimitPercent(pct) != "42%" {
+		t.Fatalf("session=%v %v", pct, ok)
 	}
 
-	// Unknown percent and a window past its reset render "—", never 0%.
+	// Unknown percent and a window past its reset are unknown, never 0%.
 	rl.Windows[0].ResetsAt = &past
 	rl.Windows[1].UsedPercent = nil
-	if got := RateLimitChipText(rl, now); got != "5h — · 7d —" {
-		t.Fatalf("chip=%q", got)
+	for _, w := range rl.Windows[:2] {
+		if _, ok := RateLimitWindowPercent(rl, w, now); ok {
+			t.Fatalf("%s must be unknown", w.ID)
+		}
 	}
 	// Stale (restored after a hub restart) hides values.
 	stale := protocol.ProviderRateLimits{Stale: true, Windows: []protocol.RateLimitWindow{{ID: "primary", Kind: protocol.RateLimitSession, WindowDurationMins: 300, UsedPercent: fp(50)}}}
-	if got := RateLimitChipText(stale, now); got != "5h —" {
-		t.Fatalf("stale chip=%q", got)
-	}
-	if got := RateLimitChipText(protocol.ProviderRateLimits{}, now); got != "Limits —" {
-		t.Fatalf("empty chip=%q", got)
-	}
-
-	warn := protocol.ProviderRateLimits{Windows: []protocol.RateLimitWindow{{ID: "a", Kind: protocol.RateLimitSession, UsedPercent: fp(81)}}}
-	if lvl := RateLimitMaxLevel(warn, warn.Windows, now); lvl != 1 {
-		t.Fatalf("81%% level=%d", lvl)
-	}
-	warn.Windows[0].UsedPercent = fp(96)
-	if lvl := RateLimitMaxLevel(warn, warn.Windows, now); lvl != 2 {
-		t.Fatalf("96%% level=%d", lvl)
+	if _, ok := RateLimitWindowPercent(stale, stale.Windows[0], now); ok {
+		t.Fatal("stale value must be unknown")
 	}
 }
 
@@ -101,6 +93,7 @@ func TestRateLimitDeltaAndPolling(t *testing.T) {
 	b := &rateLimitBackend{result: []protocol.ProviderRateLimits{{ProviderID: "claude", HostID: "local", Windows: []protocol.RateLimitWindow{{ID: "five_hour", UsedPercent: fp(10)}}}}}
 	s := NewAppState(b)
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	s.rateLimitClock = func() time.Time { return now } // calls take no time
 
 	// First poll loads from the store without asking for a refresh.
 	s.PollRateLimits(now, false, false)
@@ -291,5 +284,161 @@ func TestPollRateLimitsSkipsStartupAndUnavailableSuppression(t *testing.T) {
 	}
 	if _, ok := s.RateLimitsFor("", "claude"); !ok {
 		t.Fatal("expected claude limits once backend became available")
+	}
+}
+
+// failingRateLimitBackend fails provider.rateLimits while fail is set.
+type failingRateLimitBackend struct {
+	rateLimitBackend
+	fail bool
+}
+
+func (b *failingRateLimitBackend) Call(ctx context.Context, method string, params any, result any) error {
+	if method == protocol.MethodProviderRateLimits && b.fail {
+		b.calls = append(b.calls, params.(protocol.ProviderRateLimitsParams))
+		return errors.New("provider.rateLimits: boom")
+	}
+	return b.rateLimitBackend.Call(ctx, method, params, result)
+}
+
+// A failed fetch is retried (after a back-off for polls, at once for a
+// reload) instead of counting as fetched until a delta arrives.
+func TestRateLimitsRetryAfterFailedFetch(t *testing.T) {
+	b := &failingRateLimitBackend{rateLimitBackend: rateLimitBackend{result: []protocol.ProviderRateLimits{{ProviderID: "claude", HostID: "local"}}}, fail: true}
+	s := NewAppState(b)
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	s.rateLimitClock = func() time.Time { return now } // calls take no time
+
+	s.PollRateLimits(now, false, false)
+	if len(b.calls) != 1 || !s.RateLimitsFetchedAt().IsZero() {
+		t.Fatalf("a failed fetch must not count as fetched: calls=%d fetchedAt=%v", len(b.calls), s.RateLimitsFetchedAt())
+	}
+	// Renders keep polling; the failure backs them off.
+	s.PollRateLimits(now.Add(time.Second), true, false)
+	if len(b.calls) != 1 {
+		t.Fatalf("polls must back off after a failure, calls=%d", len(b.calls))
+	}
+	b.fail = false
+	s.PollRateLimits(now.Add(RateLimitRetryInterval), false, false)
+	if len(b.calls) != 2 || b.calls[1].Refresh {
+		t.Fatalf("want a store load retry after the back-off, calls=%+v", b.calls)
+	}
+	if _, ok := s.RateLimitsFor("", "claude"); !ok || s.RateLimitsFetchedAt().IsZero() {
+		t.Fatal("retry must load the limits")
+	}
+
+	// A reload (Hydrate) retries a failure at once.
+	s2 := NewAppState(&failingRateLimitBackend{rateLimitBackend: b.rateLimitBackend, fail: true})
+	b2 := s2.Backend.(*failingRateLimitBackend)
+	s2.ReloadRateLimits(now)
+	b2.fail = false
+	s2.ReloadRateLimits(now.Add(time.Second))
+	if _, ok := s2.RateLimitsFor("", "claude"); !ok {
+		t.Fatal("a reload must retry a failed fetch at once")
+	}
+}
+
+// ReloadRateLimits refetches from the hub's store even when usage was
+// fetched before, so a reconnect picks up deltas missed while offline.
+func TestReloadRateLimitsRefetchesFromStore(t *testing.T) {
+	b := &rateLimitBackend{result: []protocol.ProviderRateLimits{{ProviderID: "claude", HostID: "local", PlanLabel: "Pro"}}}
+	s := NewAppState(b)
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	s.ReloadRateLimits(now)
+	b.result = []protocol.ProviderRateLimits{{ProviderID: "claude", HostID: "local", PlanLabel: "Max"}}
+	s.ReloadRateLimits(now.Add(time.Second))
+	if len(b.calls) != 2 || b.calls[0].Refresh || b.calls[1].Refresh {
+		t.Fatalf("want two store loads, calls=%+v", b.calls)
+	}
+	if rl, _ := s.RateLimitsFor("", "claude"); rl.PlanLabel != "Max" {
+		t.Fatalf("reload must take the store's latest: %+v", rl)
+	}
+}
+
+// slowFailingBackend fails provider.rateLimits after advancing the fake
+// clock by delay, like a call that times out.
+type slowFailingBackend struct {
+	rateLimitBackend
+	clock *time.Time
+	delay time.Duration
+}
+
+func (b *slowFailingBackend) Call(_ context.Context, method string, params any, _ any) error {
+	if method == protocol.MethodProviderRateLimits {
+		b.calls = append(b.calls, params.(protocol.ProviderRateLimitsParams))
+		*b.clock = b.clock.Add(b.delay)
+		return errors.New("provider.rateLimits: timeout")
+	}
+	return nil
+}
+
+// The retry back-off runs from when the call failed, not when it started:
+// a call that timed out after 20s must not be retried at once.
+func TestRateLimitsBackOffFromFailure(t *testing.T) {
+	start := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	clock := start
+	b := &slowFailingBackend{clock: &clock, delay: 20 * time.Second}
+	s := NewAppState(b)
+	s.rateLimitClock = func() time.Time { return clock }
+
+	s.PollRateLimits(start, false, false)
+	s.PollRateLimits(clock.Add(time.Second), false, false)
+	if len(b.calls) != 1 {
+		t.Fatalf("re-polled 1s after a 20s failure, calls=%d", len(b.calls))
+	}
+	s.PollRateLimits(clock.Add(RateLimitRetryInterval), false, false)
+	if len(b.calls) != 2 {
+		t.Fatalf("want a retry %v after the failure, calls=%d", RateLimitRetryInterval, len(b.calls))
+	}
+}
+
+// slowBackend answers provider.rateLimits after advancing the fake clock.
+type slowBackend struct {
+	rateLimitBackend
+	clock *time.Time
+	delay time.Duration
+	err   error
+}
+
+func (b *slowBackend) Call(ctx context.Context, method string, params any, result any) error {
+	*b.clock = b.clock.Add(b.delay)
+	if b.err != nil {
+		return b.err
+	}
+	return b.rateLimitBackend.Call(ctx, method, params, result)
+}
+
+// Success is timed like failure: when the answer was applied.
+func TestRateLimitsFetchedAtIsAppliedTime(t *testing.T) {
+	start := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	clock := start
+	s := NewAppState(&slowBackend{clock: &clock, delay: 5 * time.Second})
+	s.rateLimitClock = func() time.Time { return clock }
+	s.PollRateLimits(start, false, false)
+	if got := s.RateLimitsFetchedAt(); !got.Equal(start.Add(5 * time.Second)) {
+		t.Fatalf("fetchedAt=%v, want the applied time %v", got, start.Add(5*time.Second))
+	}
+}
+
+// A retry is due only while it could run: not while disconnected, and not
+// after the backend became unavailable (nothing to retry against).
+func TestRateLimitRetryInOnlyWhenFetchable(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	b := &slowBackend{clock: &now, err: errors.New("boom")}
+	s := NewAppState(b)
+	s.rateLimitClock = func() time.Time { return now }
+	s.ReloadRateLimits(now)
+	if _, due := s.RateLimitRetryIn(now); !due {
+		t.Fatal("a failed load is due a retry while connected")
+	}
+	s.Connection = ConnDisconnected
+	if _, due := s.RateLimitRetryIn(now); due {
+		t.Fatal("no retry is due while disconnected")
+	}
+	s.Connection = ConnConnected
+	b.err = ErrBackendUnavailable
+	s.ReloadRateLimits(now)
+	if _, due := s.RateLimitRetryIn(now); due {
+		t.Fatal("no retry is due once the backend is unavailable")
 	}
 }

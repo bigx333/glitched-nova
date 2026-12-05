@@ -107,7 +107,6 @@ type composerState struct {
 	NewEnvVal         string
 	NewEnvSecret      bool
 	ShowContextPop    bool
-	ShowLimitsPop     bool
 	ShowBranchMenu    bool
 	ShowModelPop      bool
 	ActiveModelFamily string
@@ -136,7 +135,6 @@ type composerState struct {
 	InputHandle   ui.Handle
 	AttachHandle  ui.Handle
 	ContextHandle ui.Handle
-	LimitsHandle  ui.Handle
 }
 
 type composerStateKey struct{}
@@ -1130,7 +1128,6 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 							cs.ShowAttachBar = false
 							cs.ShowEnvPanel = false
 							cs.ShowContextPop = false
-							cs.ShowLimitsPop = false
 							cs.ShowModelPop = false
 							cs.ShowAccessPop = false
 							return true
@@ -1174,10 +1171,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 				}
 
 				// Bottom controls row INSIDE the floating card.
-				toolbar := ui.Row(c.Key(opts.KeyPrefix + "-toolbar"))
-				// Last frame's width: narrow composers get the compact limits chip.
-				toolbarW := toolbar.Bounds().W
-				toolbar.
+				ui.Row(c.Key(opts.KeyPrefix + "-toolbar")).
 					FillWidth().
 					Padding(6, 10, 8, 10).
 					AlignItems(ui.Center).
@@ -1198,7 +1192,6 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 						// Right controls: ContextMeter (thread only) + Paperclip attach + Queue pill + Circular 30x30 Send/Stop
 						ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
 							if !opts.IsHome && opts.ThreadID != "" {
-								renderRateLimitsChip(c, st, cs, opts.ThreadID, toolbarW > 0 && toolbarW < limitsChipCompactWidth)
 								renderContextMeter(c, st, cs, opts.ThreadID, opts.OnCompact)
 							}
 
@@ -1353,7 +1346,7 @@ func composerPopupOpen(cs *composerState) bool {
 	if cs == nil {
 		return false
 	}
-	return cs.ShowAttachBar || cs.ShowEnvPanel || cs.ShowContextPop || cs.ShowLimitsPop || cs.ShowModelPop || cs.ShowAccessPop
+	return cs.ShowAttachBar || cs.ShowEnvPanel || cs.ShowContextPop || cs.ShowModelPop || cs.ShowAccessPop
 }
 
 func promptSuggestionHydrationKey(st *state.AppState, th *protocol.Thread, threadID string) string {
