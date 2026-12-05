@@ -35,13 +35,15 @@ func startSteerTurn(t *testing.T, mock *provider.MockAdapter, adapter provider.P
 	if _, err := eng.SendMessage(ctx, "cmd-1", protocol.MessageSendParams{ThreadID: th.ID, Text: "Start long task"}); err != nil {
 		t.Fatalf("SendMessage: %v", err)
 	}
-	waitUntil(t, 2*time.Second, func() bool { return eng.hasActiveRun(th.ID) && eng.hasLiveSession(th.ID) }, "run did not become active")
+	// The run goes active before its turn is sent to the provider; wait for
+	// both, so callers see the turn running.
+	waitUntil(t, 5*time.Second, func() bool {
+		sessions := mock.Sessions()
+		return eng.hasActiveRun(th.ID) && eng.hasLiveSession(th.ID) && len(sessions) == 1 && len(sessions[0].SentTurns()) == 1
+	}, "run did not become active with its turn sent")
 	eng.sessionsMu.Lock()
 	as := eng.sessions[th.ID]
 	eng.sessionsMu.Unlock()
-	if len(mock.Sessions()) != 1 {
-		t.Fatalf("expected 1 provider session, got %d", len(mock.Sessions()))
-	}
 	return eng, th, as
 }
 
