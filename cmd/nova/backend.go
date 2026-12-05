@@ -1167,6 +1167,9 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		} else {
 			st.ProvidersLoading = false
 		}
+		// Load subscription usage once so the sidebar's usage button shows
+		// before any thread opens the composer limits chip.
+		st.PollRateLimits(time.Now(), false, false)
 		if snap.hasThemes {
 			st.CustomThemes = snap.customThemes
 		}

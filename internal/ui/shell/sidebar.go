@@ -2794,12 +2794,16 @@ func renderSidebarFooter(c *ui.Context, st *state.AppState) {
 								Self: ui.AnchorBottomStart,
 							})
 						}
+						renderSidebarUsageButton(c, st)
 					})
 			} else {
 				ui.Text(c, "Local Workspace").FontSize(12).TextColor(p.TextMuted).Padding(0, 6)
 			}
 
 			ui.Row(c).AlignItems(ui.Center).Gap(2).Shrink(0).Children(func() {
+				if st.Sidebar.NavPosition != state.NavBottom {
+					renderSidebarUsageButton(c, st)
+				}
 				renderSidebarFooterIconButton(c, "sb-settings-btn", "gearshape", "Settings (⌘,)", activeRoute.IsSettings(), 26, func() {
 					st.Navigate(state.Route{Kind: state.RouteSettings, Section: st.Sidebar.ActiveSettingsSection})
 				})

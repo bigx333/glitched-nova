@@ -44,27 +44,6 @@ func threadLimitsTarget(st *state.AppState, threadID string) (limitsTarget, bool
 // shows only the highest usage (or just its icon).
 const limitsChipCompactWidth = 640
 
-// providerPlanLabel prefers the plan the rate-limit stream reported and
-// falls back to the CLI auth probe's PlanLabel.
-func providerPlanLabel(st *state.AppState, rl protocol.ProviderRateLimits, hostID, providerID string) string {
-	if plan := strings.TrimSpace(rl.PlanLabel); plan != "" {
-		return plan
-	}
-	if st == nil {
-		return ""
-	}
-	providers := st.Providers
-	if st.IsRemoteHost(hostID) {
-		providers = st.HostProviders[hostID]
-	}
-	for _, pr := range providers {
-		if pr.ID == providerID {
-			return strings.TrimSpace(pr.PlanLabel)
-		}
-	}
-	return ""
-}
-
 // renderRateLimitsChip renders the subscription-usage pill beside the
 // context meter ("5h 42% · 7d 18%", or "42%" when compact) and its popover
 // listing every window.
@@ -85,11 +64,11 @@ func renderRateLimitsChip(c *ui.Context, st *state.AppState, cs *composerState, 
 	c.After(st.RateLimitRefreshIn(now, rl))
 	text := "Limits —"
 	level := 0
-	rejectedWin, rejected := protocol.RateLimitWindow{}, false
+	rejected := false
 	if ok {
 		text = state.RateLimitChipText(rl, now)
 		level = state.RateLimitMaxLevel(rl, state.RateLimitChipWindows(rl), now)
-		rejectedWin, rejected = rl.RejectedWindow(now, target.modelID)
+		_, rejected = rl.RejectedWindow(now, target.modelID)
 	}
 	if rejected {
 		text = "Limit reached"
@@ -142,19 +121,7 @@ func renderRateLimitsChip(c *ui.Context, st *state.AppState, cs *composerState, 
 	ui.Popover(c.Key("limits-pop-"+threadID), anchor, &cs.ShowLimitsPop, func() {
 		const width = 280
 		ui.Column(c).Width(width).Padding(12).Gap(10).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-				ui.Text(c, usage.ProviderName(providerID)+" usage").FontSize(12.5).Bold().TextColor(p.Text).SingleLine()
-				if plan := providerPlanLabel(st, rl, hostID, providerID); plan != "" {
-					ui.Text(c, plan).FontSize(11).TextColor(p.TextMuted).SingleLine()
-				}
-			})
-			if rejected {
-				ui.Text(c, limitHitText(rejectedWin, now)).FontSize(11.5).TextColor(p.Red)
-			}
-			if ok && len(rl.Windows) > 0 {
-				usage.WindowRows(c, "limits-pop-"+threadID, p, rl, now)
-			}
-			ui.Text(c, usage.StatusLine(rl, ok, now)).FontSize(10.5).TextColor(p.TextMuted)
+			usage.ProviderSummary(c, "limits-pop-"+threadID, st, p, hostID, providerID, target.modelID, rl, ok, now)
 			theme.Divider(c)
 			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
 				btn := ui.ButtonBase(c.Key("limits-refresh-"+threadID)).
@@ -180,20 +147,6 @@ func renderRateLimitsChip(c *ui.Context, st *state.AppState, cs *composerState, 
 	})
 }
 
-// limitHitText describes a rejected window: "Session (5h) limit reached ·
-// resets in 2 hr 13 min (3:40 PM)".
-func limitHitText(w protocol.RateLimitWindow, now time.Time) string {
-	label := w.Label
-	if label == "" {
-		label = w.ShortLabel()
-	}
-	msg := label + " limit reached"
-	if w.ResetsAt != nil && w.ResetsAt.After(now) {
-		msg += fmt.Sprintf(" · resets in %s (%s)", state.FormatDurationShort(w.ResetsAt.Sub(now)), usage.ResetTime(*w.ResetsAt, now))
-	}
-	return msg
-}
-
 // renderRateLimitBanner renders an inline banner above the composer while the
 // thread's provider refuses requests to its model for a usage limit.
 func renderRateLimitBanner(c *ui.Context, st *state.AppState, threadID string) {
@@ -213,7 +166,7 @@ func renderRateLimitBanner(c *ui.Context, st *state.AppState, threadID string) {
 	// Drop the banner when the window resets or the rejection expires.
 	c.After(st.RateLimitRefreshIn(now, rl))
 	p := threadPalette(c, st)
-	text := usage.ProviderName(target.providerID) + ": " + limitHitText(w, now)
+	text := usage.ProviderName(target.providerID) + ": " + usage.LimitHitText(w, now)
 	if willAutoResume(st, target.thread, w) {
 		text += " · will resume automatically"
 	}

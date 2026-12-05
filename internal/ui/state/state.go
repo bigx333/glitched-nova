@@ -96,6 +96,8 @@ type SidebarState struct {
 	ScrollState        ui.ScrollState
 	FilterInputHandle  ui.Handle
 	SettingsSearchHand ui.Handle
+	// ShowUsagePop opens the footer's usage limits popover.
+	ShowUsagePop bool
 }
 
 // CommandPaletteMode selects the active mode of the Cmd+K modal.
