@@ -13,81 +13,83 @@ import (
 // usageNow is the clock the footer usage button reads; tests pin it.
 var usageNow = time.Now
 
+type sidebarUsagePopKey struct{}
+
+const (
+	// sidebarUsagePopGap is the space between the popover and the button,
+	// and sidebarUsagePopTop the space the popover leaves above it.
+	sidebarUsagePopGap = 6
+	sidebarUsagePopTop = 8
+	// sidebarUsagePopMaxHeight caps the popover before the button was laid
+	// out once.
+	sidebarUsagePopMaxHeight = 520
+)
+
 // renderSidebarUsageButton renders the footer's usage limits button, coloured
 // by the highest usage across providers, and its popover listing every
 // provider. It renders nothing while no provider reports limits.
 func renderSidebarUsageButton(c *ui.Context, st *state.AppState) {
-	now := usageNow()
-	// Hydration loads usage and streamed deltas keep it current; the open
-	// popover also polls, like the composer chip.
-	if st.Sidebar.ShowUsagePop {
-		st.PollRateLimits(now, c.WindowActive(), false)
-	}
 	accounts := usage.Reporting(st)
 	if len(accounts) == 0 {
-		st.Sidebar.ShowUsagePop = false
 		return
 	}
+	now := usageNow()
 	// Resets and countdowns change what this shows without any event.
 	c.After(st.RateLimitRefreshIn(now, accounts...))
 
 	p := theme.Current(c)
-	level, tip := usage.Highest(accounts, now)
-	btn := ui.ButtonBase(c.Key("sb-usage-btn")).
-		Size(24, 28).
-		Radius(theme.ControlRadius).
-		AlignItems(ui.Center).
-		Justify(ui.Center).
-		Cursor(ui.CursorPointer).
-		Shrink(0).
-		Tooltip(tip).
-		Label(tip)
-	switch {
-	case st.Sidebar.ShowUsagePop:
+	level, tip := usage.Highest(st, accounts, now)
+	// The open flag lives on the button, so the popover closes whenever the
+	// footer stops rendering it.
+	btn, fg := sidebarFooterButtonBase(c, "sb-usage-btn", false, 24)
+	open := ui.Local(btn, sidebarUsagePopKey{}, func() bool { return false })
+	if *open {
 		btn.Background(p.SurfaceActive)
-	case btn.Pressed():
-		btn.Background(p.SurfacePressed)
-	case btn.Hovered():
-		btn.Background(p.SurfaceHover).Transition(theme.HoverFade)
-	default:
-		btn.Background(ui.Transparent).Transition(theme.HoverFade)
+		fg = p.Text
+		// Hydration loads usage and streamed deltas keep it current; the
+		// open popover also polls, like the composer chip.
+		st.PollRateLimits(now, c.WindowActive(), false)
 	}
-	normal := p.TextMuted
-	if st.Sidebar.ShowUsagePop || btn.Hovered() {
-		normal = p.Text
-	}
-	btn.OnClick(func() { st.Sidebar.ShowUsagePop = !st.Sidebar.ShowUsagePop })
+	btn.Label("Usage limits").Tooltip(tip).Expanded(*open)
+	btn.OnClick(func() { *open = !*open })
 	btn.Children(func() {
-		theme.Icon(c, "gauge.with.dots.needle.33percent", 14, usage.LevelColor(p, level, normal))
+		theme.Icon(c, "gauge.with.dots.needle.33percent", 14, usage.LevelColor(p, level, fg))
 	})
 
-	ui.PopoverBase(c.Key("sb-usage-pop"), btn, &st.Sidebar.ShowUsagePop, func(panel ui.Element) {
+	maxH := float32(sidebarUsagePopMaxHeight)
+	if b := btn.Bounds(); b.H > 0 {
+		maxH = b.Y - sidebarUsagePopGap - sidebarUsagePopTop
+	}
+	ui.PopoverBase(c.Key("sb-usage-pop"), btn, open, func(panel ui.Element) {
 		panel.
 			AttachTo(btn, ui.AnchorTopStart, ui.AnchorBottomStart).
-			Margin(0, 0, 6, 0).
+			Margin(0, 0, sidebarUsagePopGap, 0).
 			Width(280).
+			MaxHeight(maxH).
 			Radius(theme.PanelRadius).
 			Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.24)).
 			Padding(12).
 			Gap(10)
 		theme.Frosted(c, panel, p)
 		panel.Children(func() {
-			for i, rl := range accounts {
-				if i > 0 {
-					theme.Divider(c)
+			ui.Scroll(c.Key("sb-usage-list")).FillWidth().Shrink(1).MinHeight(0).Gap(10).Children(func() {
+				for i, rl := range accounts {
+					if i > 0 {
+						theme.Divider(c)
+					}
+					key := "sb-usage-" + state.RateLimitKey(rl.HostID, rl.ProviderID)
+					ui.Column(c.Key(key)).FillWidth().Gap(10).Shrink(0).Children(func() {
+						usage.ProviderSummary(c, key, st, p, rl.HostID, rl.ProviderID, "", rl, true, now)
+					})
 				}
-				key := "sb-usage-" + state.RateLimitKey(rl.HostID, rl.ProviderID)
-				ui.Column(c.Key(key)).FillWidth().Gap(10).Children(func() {
-					usage.ProviderSummary(c, key, st, p, rl.HostID, rl.ProviderID, "", rl, true, now)
-				})
-			}
+			})
 			theme.Divider(c)
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				sidebarUsagePopButton(c, p, "sb-usage-settings", "gearshape", "Usage settings", func() {
-					st.Sidebar.ShowUsagePop = false
+			ui.Row(c).FillWidth().Shrink(0).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				sidebarUsagePopButton(c, p, "sb-usage-settings", "gearshape", "Usage settings", "Usage settings", func() {
+					*open = false
 					st.Navigate(state.Route{Kind: state.RouteSettings, Section: "usage"})
 				})
-				sidebarUsagePopButton(c, p, "sb-usage-refresh", "arrow.clockwise", "Refresh", func() {
+				sidebarUsagePopButton(c, p, "sb-usage-refresh", "arrow.clockwise", "Refresh", "Refresh usage limits", func() {
 					st.PollRateLimits(usageNow(), true, true)
 				})
 			})
@@ -95,7 +97,7 @@ func renderSidebarUsageButton(c *ui.Context, st *state.AppState) {
 	})
 }
 
-func sidebarUsagePopButton(c *ui.Context, p theme.Palette, key, icon, label string, onClick func()) {
+func sidebarUsagePopButton(c *ui.Context, p theme.Palette, key, icon, text, label string, onClick func()) {
 	btn := ui.ButtonBase(c.Key(key)).
 		Height(24).
 		Padding(0, 8).
@@ -110,6 +112,6 @@ func sidebarUsagePopButton(c *ui.Context, p theme.Palette, key, icon, label stri
 	btn.OnClick(onClick)
 	btn.Children(func() {
 		theme.Icon(c, icon, 10, p.TextSecondary)
-		ui.Text(c, label).FontSize(12).TextColor(p.TextSecondary).SingleLine()
+		ui.Text(c, text).FontSize(12).TextColor(p.TextSecondary).SingleLine()
 	})
 }

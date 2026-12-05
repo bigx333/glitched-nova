@@ -388,3 +388,24 @@ func TestLimitsChipCompactWhenNarrow(t *testing.T) {
 		t.Fatal("compact limit-hit chip keeps its label")
 	}
 }
+
+func TestLimitsPopoverLimitHitRespectsModelScope(t *testing.T) {
+	_, tt, _, _ := limitsFixture(t, "claude", claudeLimits(20, 30, opusRejected), withModel("claude-opus-5-5"))
+	if err := tt.Click("Usage limits Limit reached"); err != nil {
+		t.Fatalf("open popover: %v", err)
+	}
+	if _, ok := hasTextPrefix(tt, "Weekly (Opus) limit reached · resets in 3 days ("); !ok {
+		t.Fatalf("popover must name the Opus limit on an Opus thread; texts=%q", tt.Texts())
+	}
+
+	_, tt, _, _ = limitsFixture(t, "claude", claudeLimits(20, 30, opusRejected), withModel("claude-sonnet-5-5"))
+	if err := tt.Click("Usage limits 5h 20% · 7d 30%"); err != nil {
+		t.Fatalf("open popover: %v", err)
+	}
+	if txt, ok := hasTextPrefix(tt, "Weekly (Opus) limit reached"); ok {
+		t.Fatalf("an Opus-only limit must not be the Sonnet thread's limit hit: %q", txt)
+	}
+	if !tt.HasText("Weekly (Opus)") {
+		t.Fatalf("the Opus window still lists; texts=%q", tt.Texts())
+	}
+}

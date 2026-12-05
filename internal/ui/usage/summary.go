@@ -75,16 +75,23 @@ func ProviderSummary(c *ui.Context, key string, st *state.AppState, p theme.Pale
 }
 
 // Reporting returns every provider account with at least one usage window,
-// local accounts first, then by host and provider.
+// local accounts first, then by host and provider. As in Settings → Usage,
+// a remote account shows only while its host is still listed.
 func Reporting(st *state.AppState) []protocol.ProviderRateLimits {
 	if st == nil {
 		return nil
 	}
 	var out []protocol.ProviderRateLimits
 	for _, rl := range st.RateLimits {
-		if SupportsLimits(rl.ProviderID) && len(rl.Windows) > 0 {
-			out = append(out, rl)
+		if !SupportsLimits(rl.ProviderID) || len(rl.Windows) == 0 {
+			continue
 		}
+		if rl.HostID != "local" {
+			if _, listed := st.HostByID(rl.HostID); !listed || !st.IsRemoteHost(rl.HostID) {
+				continue
+			}
+		}
+		out = append(out, rl)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
@@ -102,14 +109,27 @@ func Reporting(st *state.AppState) []protocol.ProviderRateLimits {
 // Highest grades the accounts' account-wide session and weekly windows (the
 // composer chip's): the highest state.RateLimitLevel, 2 when one refuses
 // requests, and a tooltip naming the highest usage ("Usage: Claude Code 7d
-// 54%").
-func Highest(accounts []protocol.ProviderRateLimits, now time.Time) (level int, tip string) {
+// 54%"), with the host of a remote account.
+func Highest(st *state.AppState, accounts []protocol.ProviderRateLimits, now time.Time) (level int, tip string) {
 	tip = "Usage limits"
 	best, reached := -1.0, false
+	describe := func(rl protocol.ProviderRateLimits, parts ...string) string {
+		name := ProviderName(rl.ProviderID)
+		if st.IsRemoteHost(rl.HostID) {
+			name += " · " + st.HostDisplayName(rl.HostID)
+		}
+		words := []string{"Usage:", name}
+		for _, part := range parts {
+			if part != "" {
+				words = append(words, part)
+			}
+		}
+		return strings.Join(words, " ")
+	}
 	for _, rl := range accounts {
 		if w, rejected := rl.RejectedWindow(now, ""); rejected {
 			if !reached {
-				tip = "Usage: " + ProviderName(rl.ProviderID) + " " + w.ShortLabel() + " limit reached"
+				tip = describe(rl, w.ShortLabel(), "limit reached")
 			}
 			level, reached = 2, true
 			continue
@@ -122,7 +142,7 @@ func Highest(accounts []protocol.ProviderRateLimits, now time.Time) (level int, 
 			level = max(level, state.RateLimitLevel(pct))
 			if pct > best && !reached {
 				best = pct
-				tip = "Usage: " + ProviderName(rl.ProviderID) + " " + w.ShortLabel() + " " + state.FormatRateLimitPercent(pct)
+				tip = describe(rl, w.ShortLabel(), state.FormatRateLimitPercent(pct))
 			}
 		}
 	}

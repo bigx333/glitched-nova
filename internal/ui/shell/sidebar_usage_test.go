@@ -2,7 +2,6 @@ package shell_test
 
 import (
 	"image/color"
-	"strings"
 	"testing"
 	"time"
 
@@ -35,11 +34,17 @@ func usageLimits(providerID string, session, weekly float64) protocol.ProviderRa
 // tester, the palette in use and a frame counter.
 func usageFooter(t *testing.T, nav state.NavPosition, limits ...protocol.ProviderRateLimits) (*state.AppState, *ui.Tester, *theme.Palette, *int) {
 	t.Helper()
+	return usageFooterSized(t, 800, nil, nav, limits...)
+}
+
+func usageFooterSized(t *testing.T, height int, hosts []protocol.Host, nav state.NavPosition, limits ...protocol.ProviderRateLimits) (*state.AppState, *ui.Tester, *theme.Palette, *int) {
+	t.Helper()
 	t.Cleanup(shell.SetUsageNowForTest(usageNow))
 	st := seedTestState()
 	st.Sidebar.Open = true
 	st.Sidebar.Width = theme.SidebarDefaultWidth
 	st.Sidebar.NavPosition = nav
+	st.Hosts = hosts
 	st.SetRateLimits(limits)
 	pal := new(theme.Palette)
 	frames := new(int)
@@ -47,30 +52,25 @@ func usageFooter(t *testing.T, nav state.NavPosition, limits ...protocol.Provide
 		*frames++
 		shell.RootView(c, st, shell.RouteRenderer{})
 		*pal = theme.Current(c)
-	}, 1280, 800)
+	}, 1280, height)
 	tt.SetDark(true)
 	tt.Frame()
 	return st, tt, pal, frames
 }
 
-// usageButton finds the footer usage button by its label.
-func usageButton(tt *ui.Tester) (string, bool) {
-	for _, a := range tt.AccessAll() {
-		if a.Name == "Usage limits" || strings.HasPrefix(a.Name, "Usage: ") {
-			return a.Name, true
-		}
-	}
-	return "", false
+// usageButton finds the footer usage button and returns its tooltip.
+func usageButton(tt *ui.Tester) (ui.AccessInfo, bool) {
+	return tt.AccessByRole(ui.RoleButton, "Usage limits")
 }
 
 func usageButtonLabel(t *testing.T, tt *ui.Tester) (string, ui.Rect) {
 	t.Helper()
-	name, ok := usageButton(tt)
+	a, ok := usageButton(tt)
 	if !ok {
 		t.Fatal("usage button missing")
 	}
-	r, _ := tt.Find(name)
-	return name, r
+	r, _ := tt.Find("Usage limits")
+	return a.Description, r
 }
 
 // iconHas reports whether the button paints a pixel close to want.
@@ -102,8 +102,8 @@ func near(px color.RGBA, r, g, b uint8) bool {
 func TestSidebarUsageHiddenWithoutLimits(t *testing.T) {
 	// Codex reports no windows yet: still nothing to show.
 	_, tt, _, frames := usageFooter(t, state.NavBottom, protocol.ProviderRateLimits{ProviderID: "codex", HostID: "local"})
-	if name, ok := usageButton(tt); ok {
-		t.Fatalf("usage button must be hidden without limits; got %q", name)
+	if a, ok := usageButton(tt); ok {
+		t.Fatalf("usage button must be hidden without limits; got %+v", a)
 	}
 	before := *frames
 	tt.Advance(10 * time.Minute)
@@ -149,9 +149,18 @@ func TestSidebarUsageWarningAndReachedColours(t *testing.T) {
 
 func TestSidebarUsagePopoverListsProviders(t *testing.T) {
 	st, tt, _, _ := usageFooter(t, state.NavBottom, usageLimits("claude", 42, 54), usageLimits("codex", 12, 3))
-	label, r := usageButtonLabel(t, tt)
-	if err := tt.Click(label); err != nil {
+	_, r := usageButtonLabel(t, tt)
+	if a, _ := usageButton(tt); a.Expanded || a.Name == a.Description {
+		t.Fatalf("closed button: %+v", a)
+	}
+	if err := tt.Click("Usage limits"); err != nil {
 		t.Fatal(err)
+	}
+	if a, _ := usageButton(tt); !a.Expanded {
+		t.Fatalf("open button must report Expanded: %+v", a)
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Refresh usage limits"); !ok {
+		t.Fatal("Refresh button label")
 	}
 	for _, want := range []string{"Claude Code usage", "Codex usage", "Max", "Session (5h)", "Weekly", "42%", "54%", "12%", "Updated 1 min ago", "Usage settings", "Refresh"} {
 		if !tt.HasText(want) {
@@ -168,7 +177,7 @@ func TestSidebarUsagePopoverListsProviders(t *testing.T) {
 	if rt := st.ActiveRoute(); rt.Kind != state.RouteSettings || rt.Section != "usage" {
 		t.Fatalf("Usage settings opened %+v", rt)
 	}
-	if st.Sidebar.ShowUsagePop {
+	if tt.HasText("Claude Code usage") {
 		t.Fatal("popover closes on navigation")
 	}
 }
@@ -204,5 +213,93 @@ func TestSidebarUsageRedrawsWhenWindowResets(t *testing.T) {
 	tt.Advance(60 * time.Second)
 	if n := *frames - before; n > 5 {
 		t.Fatalf("usage button redrew %d times in a minute", n)
+	}
+}
+
+func TestSidebarUsagePopoverDoesNotReopen(t *testing.T) {
+	st, tt, _, _ := usageFooter(t, state.NavBottom, usageLimits("claude", 42, 54))
+	open := func() {
+		t.Helper()
+		if err := tt.Click("Usage limits"); err != nil {
+			t.Fatal(err)
+		}
+		if !tt.HasText("Claude Code usage") {
+			t.Fatal("popover did not open")
+		}
+	}
+	open()
+	st.Sidebar.Open = false
+	tt.Frame()
+	st.Sidebar.Open = true
+	tt.Frame()
+	if tt.HasText("Claude Code usage") {
+		t.Fatal("popover reopened after toggling the sidebar")
+	}
+	open()
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"})
+	tt.Frame()
+	st.Navigate(state.Route{Kind: state.RouteThreads})
+	tt.Frame()
+	if tt.HasText("Claude Code usage") {
+		t.Fatal("popover reopened after a trip to Settings")
+	}
+}
+
+func TestSidebarUsagePopoverFitsShortWindow(t *testing.T) {
+	claude := usageLimits("claude", 42, 54)
+	r3 := usageNow.Add(3 * 24 * time.Hour)
+	claude.Windows = append(claude.Windows, protocol.RateLimitWindow{ID: "seven_day_opus", Kind: protocol.RateLimitWeekly, Label: "Weekly (Opus)", Scope: "Opus", WindowDurationMins: 10080, UsedPercent: usagePct(20), ResetsAt: &r3})
+	remote := usageLimits("claude", 5, 6)
+	remote.HostID = "vps-1"
+	remoteCodex := usageLimits("codex", 7, 8)
+	remoteCodex.HostID = "vps-1"
+	hosts := []protocol.Host{{ID: "vps-1", Name: "VPS", Kind: protocol.HostKindMachine}}
+	st, tt, _, _ := usageFooterSized(t, 600, hosts, state.NavBottom, claude, usageLimits("codex", 12, 3), remote, remoteCodex)
+	_, btn := usageButtonLabel(t, tt)
+	if err := tt.Click("Usage limits"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	for _, want := range []string{"Claude Code usage", "Codex usage"} {
+		if !tt.HasText(want) {
+			t.Fatalf("popover missing %q; texts=%q", want, tt.Texts())
+		}
+	}
+	top, _ := tt.Find("Claude Code usage")
+	settings, ok := tt.Find("Usage settings")
+	if !ok || top.Y < 0 || settings.Y < top.Y || settings.Y+settings.H > btn.Y {
+		t.Fatalf("popover must fit above the button %+v: first header %+v, Usage settings %+v", btn, top, settings)
+	}
+	if err := tt.Click("Usage settings"); err != nil {
+		t.Fatal(err)
+	}
+	if rt := st.ActiveRoute(); rt.Kind != state.RouteSettings || rt.Section != "usage" {
+		t.Fatalf("Usage settings unreachable at 600px: route %+v", rt)
+	}
+}
+
+func TestSidebarUsageDoesNotShiftFooterIcons(t *testing.T) {
+	labels := []string{"Threads", "Issues", "Pull requests", "Automations", "Drive", "Settings (⌘,)"}
+	rects := func(tt *ui.Tester) []ui.Rect {
+		out := make([]ui.Rect, len(labels))
+		for i, l := range labels {
+			r, ok := tt.Find(l)
+			if !ok {
+				t.Fatalf("%q missing", l)
+			}
+			out[i] = r
+		}
+		return out
+	}
+	_, hidden, _, _ := usageFooter(t, state.NavBottom)
+	_, shown, _, _ := usageFooter(t, state.NavBottom, usageLimits("claude", 42, 54))
+	if _, ok := usageButton(shown); !ok {
+		t.Fatal("usage button missing")
+	}
+	a, b := rects(hidden), rects(shown)
+	for i := range labels {
+		if a[i] != b[i] {
+			t.Fatalf("%q moved when the usage button appeared: %+v -> %+v", labels[i], a[i], b[i])
+		}
 	}
 }

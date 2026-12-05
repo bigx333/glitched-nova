@@ -2702,6 +2702,22 @@ func renderSnoozePopover(c *ui.Context, st *state.AppState, act *sidebarActivity
 }
 
 func renderSidebarFooterIconButton(c *ui.Context, key, icon, label string, active bool, width float32, onClick func()) ui.Element {
+	btn, fg := sidebarFooterButtonBase(c, key, active, width)
+	if label != "" {
+		btn.Tooltip(label).Label(label)
+	}
+	if onClick != nil {
+		btn.OnClick(onClick)
+	}
+	btn.Children(func() {
+		theme.Icon(c, icon, 14, fg)
+	})
+	return btn
+}
+
+// sidebarFooterButtonBase styles a footer icon button for its state and
+// returns the icon colour that goes with it.
+func sidebarFooterButtonBase(c *ui.Context, key string, active bool, width float32) (ui.Element, ui.Color) {
 	p := theme.Current(c)
 	btn := ui.ButtonBase(c.Key(key)).
 		Size(width, 28).
@@ -2710,9 +2726,6 @@ func renderSidebarFooterIconButton(c *ui.Context, key, icon, label string, activ
 		Justify(ui.Center).
 		Cursor(ui.CursorPointer).
 		Shrink(0)
-	if label != "" {
-		btn.Tooltip(label).Label(label)
-	}
 	fg := p.TextMuted
 	switch {
 	case active:
@@ -2727,13 +2740,7 @@ func renderSidebarFooterIconButton(c *ui.Context, key, icon, label string, activ
 	default:
 		btn.Background(ui.Transparent).Transition(theme.HoverFade)
 	}
-	if onClick != nil {
-		btn.OnClick(onClick)
-	}
-	btn.Children(func() {
-		theme.Icon(c, icon, 14, fg)
-	})
-	return btn
+	return btn, fg
 }
 
 func renderSidebarFooter(c *ui.Context, st *state.AppState) {
