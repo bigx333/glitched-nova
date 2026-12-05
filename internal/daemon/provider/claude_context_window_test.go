@@ -45,7 +45,8 @@ func TestClaudeResultModelUsagePicksMainModelWindow(t *testing.T) {
 	sess := newContextTestClaudeSession(SessionRequest{Model: "claude-opus-5-5[1m]"})
 	sess.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s","model":"claude-opus-5-5[1m]"}`))
 	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s",
-		"usage":{"input_tokens":1000,"cache_read_input_tokens":49000,"output_tokens":10},
+		"usage":{"input_tokens":1000,"cache_read_input_tokens":49000,"output_tokens":10,
+			"iterations":[{"input_tokens":1000,"cache_read_input_tokens":49000,"output_tokens":10}]},
 		"modelUsage":{
 			"claude-haiku-5-5":{"contextWindow":200000,"maxOutputTokens":32000},
 			"claude-opus-5-5":{"contextWindow":500000,"maxOutputTokens":64000}
@@ -59,6 +60,82 @@ func TestClaudeResultModelUsagePicksMainModelWindow(t *testing.T) {
 	sess.mergeAndEmitUsageMeta(claudeUsageMeta{PromptTokens: 100000})
 	if cu := lastContextUsage(t, sess); cu.LimitTokens != 500000 || cu.PercentUsed != 20 {
 		t.Fatalf("follow-up ContextUsage = %+v, want limit 500000 pct 20", cu)
+	}
+
+	// A new session on the same model starts with the remembered window.
+	next := newContextTestClaudeSession(SessionRequest{})
+	next.adapter = sess.adapter
+	next.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s2","model":"claude-opus-5-5"}`))
+	next.mergeAndEmitUsageMeta(claudeUsageMeta{PromptTokens: 50000})
+	if cu := lastContextUsage(t, next); cu.LimitTokens != 500000 {
+		t.Fatalf("new session ContextUsage = %+v, want remembered limit 500000", cu)
+	}
+}
+
+// A result's top-level usage sums every API call in the turn; the context is
+// the last iteration's prompt.
+func TestClaudeResultContextFromLastIteration(t *testing.T) {
+	sess := newContextTestClaudeSession(SessionRequest{})
+	sess.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s","model":"claude-opus-5-5"}`))
+	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s",
+		"usage":{"input_tokens":30,"cache_read_input_tokens":360000,"cache_creation_input_tokens":6000,"output_tokens":900,
+			"iterations":[
+				{"input_tokens":10,"cache_read_input_tokens":110000,"cache_creation_input_tokens":2000,"output_tokens":300},
+				{"input_tokens":10,"cache_read_input_tokens":120000,"cache_creation_input_tokens":2000,"output_tokens":300},
+				{"input_tokens":10,"cache_read_input_tokens":130000,"cache_creation_input_tokens":2000,"output_tokens":300}
+			]},
+		"modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}}`))
+	cu := lastContextUsage(t, sess)
+	if cu.UsedTokens != 132010 || cu.LimitTokens != 1_000_000 {
+		t.Fatalf("ContextUsage = %+v, want used 132010 limit 1000000", cu)
+	}
+}
+
+// Without iterations, the result's summed usage must not replace the last
+// assistant message's context size.
+func TestClaudeResultWithoutIterationsKeepsAssistantContext(t *testing.T) {
+	sess := newContextTestClaudeSession(SessionRequest{})
+	sess.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s","model":"claude-opus-5-5"}`))
+	sess.handleLine([]byte(`{"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":10,"cache_read_input_tokens":80000,"output_tokens":5}}}`))
+	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s",
+		"usage":{"input_tokens":30,"cache_read_input_tokens":240000,"output_tokens":15},
+		"modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}}`))
+	cu := lastContextUsage(t, sess)
+	if cu.UsedTokens != 80010 || cu.LimitTokens != 1_000_000 {
+		t.Fatalf("ContextUsage = %+v, want used 80010 limit 1000000", cu)
+	}
+}
+
+// Usage on frames from a subagent (parent_tool_use_id set) is the subagent's
+// own prompt and must not move the session's context size.
+func TestClaudeSubagentUsageDoesNotMoveContext(t *testing.T) {
+	sess := newContextTestClaudeSession(SessionRequest{})
+	sess.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s","model":"claude-opus-5-5"}`))
+	sess.handleLine([]byte(`{"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":10,"cache_read_input_tokens":90000,"output_tokens":5}}}`))
+	_ = lastContextUsage(t, sess)
+	sess.handleLine([]byte(`{"type":"stream_event","parent_tool_use_id":"toolu_1","event":{"type":"message_start","message":{"id":"sub1","usage":{"input_tokens":4000,"output_tokens":1}}}}`))
+	sess.handleLine([]byte(`{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"id":"sub1","content":[],"usage":{"input_tokens":4000,"output_tokens":20}}}`))
+	for len(sess.events) > 0 {
+		ev := <-sess.events
+		if ev.UsageUpdate != nil && ev.UsageUpdate.ContextUsage != nil {
+			t.Fatalf("subagent usage emitted ContextUsage %+v", ev.UsageUpdate.ContextUsage)
+		}
+	}
+	sess.mergeAndEmitUsageMeta(claudeUsageMeta{PromptTokens: 90010})
+	if cu := lastContextUsage(t, sess); cu.UsedTokens != 90010 {
+		t.Fatalf("ContextUsage = %+v, want used 90010", cu)
+	}
+}
+
+// A different model on a later init drops the previous model's window.
+func TestClaudeInitModelChangeClearsWindow(t *testing.T) {
+	sess := newContextTestClaudeSession(SessionRequest{})
+	sess.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s","model":"claude-opus-5-5"}`))
+	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s","modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}}`))
+	sess.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s","model":"claude-sonnet-5-5"}`))
+	sess.mergeAndEmitUsageMeta(claudeUsageMeta{PromptTokens: 20000})
+	if cu := lastContextUsage(t, sess); cu.LimitTokens != claudeDefaultContextWindow {
+		t.Fatalf("ContextUsage = %+v, want default limit after model change", cu)
 	}
 }
 
