@@ -164,22 +164,6 @@ func (s *Server) stopLimitResumes() {
 	}
 }
 
-// usageLimitError reports whether a run error reads as a subscription usage
-// limit: "Claude AI usage limit reached", "You've hit your session limit",
-// Codex's usageLimitExceeded, "rate limit exceeded".
-func usageLimitError(msg string) bool {
-	m := strings.ToLower(msg)
-	if !strings.Contains(m, "limit") {
-		return false
-	}
-	for _, q := range []string{"usage", "hit your", "reached", "rate", "exceeded"} {
-		if strings.Contains(m, q) {
-			return true
-		}
-	}
-	return false
-}
-
 // limitResumeTarget reports when threadID's provider limit resets, if the
 // thread is still waiting on the run that hit it.
 func (s *Server) limitResumeTarget(ctx context.Context, threadID, runID string) (time.Time, bool) {
@@ -209,7 +193,7 @@ func (s *Server) limitResumeTarget(ctx context.Context, threadID, runID string) 
 	// happens to be exhausted is not ours to retry.
 	rejectedAt := s.registry.RateLimits().LastRejectedAt(providerID)
 	duringRun := !rejectedAt.IsZero() && !rejectedAt.Before(last.StartedAt)
-	if !duringRun && !usageLimitError(last.Error) {
+	if !duringRun && !protocol.IsUsageLimitError(last.Error) {
 		return time.Time{}, false
 	}
 	rl, ok := s.registry.RateLimits().Get(providerID)

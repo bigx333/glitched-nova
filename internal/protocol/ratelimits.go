@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -175,4 +176,17 @@ type ProviderRateLimitsParams struct {
 // ProviderRateLimitsResult lists the latest rate limits per provider.
 type ProviderRateLimitsResult struct {
 	Providers []ProviderRateLimits `json:"providers"`
+}
+
+// usageLimitErrorRE matches provider errors for a subscription usage limit:
+// "Claude AI usage limit reached", "You've hit your (session) limit",
+// Codex's usageLimitExceeded / usage_limit_exceeded, "rate limit exceeded".
+// Other limits (context, output tokens) do not match.
+var usageLimitErrorRE = regexp.MustCompile(`(?i)\b(usage[ _-]?limit|rate[ _-]?limit|hit your (?:[a-z]+ )?limit)`)
+
+// IsUsageLimitError reports whether a run error reads as a subscription
+// usage or rate limit. The hub's auto-resume and the UI's "will resume"
+// hint share it.
+func IsUsageLimitError(msg string) bool {
+	return usageLimitErrorRE.MatchString(msg)
 }

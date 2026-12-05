@@ -222,7 +222,9 @@ func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerS
 		AlignItems(ui.Center).
 		TextColor(modeColor).
 		Tooltip("How freely the agent acts: " + label).
-		Label("Permissions: " + label)
+		Label("Permissions: " + label).
+		Shrink(1).
+		MinWidth(0)
 
 	if isFull {
 		pulse := float32(0.4)
@@ -247,7 +249,9 @@ func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerS
 			FontSize(12).
 			FontWeight(500).
 			TextColor(modeColor).
-			SingleLine()
+			SingleLine().
+			Shrink(1).
+			MinWidth(0)
 		theme.Icon(c, "chevron.down", 10, modeColor.Alpha(0.75))
 	})
 

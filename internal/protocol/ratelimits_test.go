@@ -86,3 +86,26 @@ func TestRejectedWindowWithoutResetExpires(t *testing.T) {
 		t.Fatal("a rejection with no update time must not persist")
 	}
 }
+
+func TestIsUsageLimitError(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"Claude AI usage limit reached|1765000000": true,
+		"You've hit your limit · resets 3pm":       true,
+		"You've hit your session limit":            true,
+		"codex: usageLimitExceeded":                true,
+		"usage_limit_exceeded":                     true,
+		"429 rate limit exceeded":                  true,
+		"rate_limit_error":                         true,
+		"tool crashed: exit status 2":              false,
+		"context limit exceeded":                   false,
+		"output token limit reached":               false,
+		"failed to generate: limit exceeded":       false,
+		"operation limit reached":                  false,
+		"prompt is too long: context limit":        false,
+		"":                                         false,
+	} {
+		if got := IsUsageLimitError(msg); got != want {
+			t.Errorf("IsUsageLimitError(%q)=%v want %v", msg, got, want)
+		}
+	}
+}

@@ -188,20 +188,3 @@ func TestServer_AutoResumeIgnoresUnrelatedFailure(t *testing.T) {
 		t.Fatalf("auto-resume must only follow a usage-limit failure; turns=%q", texts)
 	}
 }
-
-func TestUsageLimitError(t *testing.T) {
-	for msg, want := range map[string]bool{
-		"Claude AI usage limit reached|1765000000": true,
-		"You've hit your limit · resets 3pm":       true,
-		"You've hit your session limit":            true,
-		"codex: usageLimitExceeded":                true,
-		"429 rate limit exceeded":                  true,
-		"tool crashed: exit status 2":              false,
-		"context limit: prompt too long":           false,
-		"":                                         false,
-	} {
-		if got := server.UsageLimitError(msg); got != want {
-			t.Errorf("UsageLimitError(%q)=%v want %v", msg, got, want)
-		}
-	}
-}

@@ -30,6 +30,3 @@ func SetLimitResumeTimingForTest(settle, grace time.Duration) func() {
 
 // LimitResumePrompt is the message auto-resume sends.
 const LimitResumePrompt = limitResumePrompt
-
-// UsageLimitError exposes the run-error check auto-resume uses.
-func UsageLimitError(msg string) bool { return usageLimitError(msg) }

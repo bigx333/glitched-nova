@@ -234,10 +234,14 @@ func renderRateLimitBanner(c *ui.Context, st *state.AppState, threadID string) {
 
 // willAutoResume reports whether the hub will send "continue" to th when w
 // resets: auto-resume is on, w has a known reset, and th is stopped on a
-// failed run that nothing has followed (see the server's limitResumeTarget).
+// failed run whose error reads as a usage limit. The hub also accepts a
+// rejection reported during the run, which the UI cannot see, so this may
+// stay silent on a resume that does happen but never promises one that
+// won't (see the server's limitResumeTarget).
 func willAutoResume(st *state.AppState, th protocol.Thread, w protocol.RateLimitWindow) bool {
 	return st.Preferences.AutoResumeAfterLimitEnabled() && w.ResetsAt != nil &&
-		!th.Archived && th.ActiveRunID == "" && th.Status == protocol.ThreadStatusError
+		!th.Archived && th.ActiveRunID == "" && th.Status == protocol.ThreadStatusError &&
+		protocol.IsUsageLimitError(st.ThreadErrors[th.ID])
 }
 
 // renderThreadUsageSection renders this thread's cumulative usage (tokens by

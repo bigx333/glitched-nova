@@ -1185,7 +1185,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 					Children(func() {
 						// Left controls: Two-Pane Model Picker | optional 1x16 divider | optional Access Picker (hidden on Captains)
 						// Shrinks before the right controls: on a narrow composer the
-						// pickers' labels ellipsize instead of running under them.
+						// access picker's label ellipsizes instead of running under them.
 						ui.Row(c).AlignItems(ui.Center).Gap(2).Shrink(1).MinWidth(0).ClipX().Children(func() {
 							renderModelPickerButton(c, st, cs, opts.KeyPrefix, opts.ThreadID)
 							if !isCaptain {

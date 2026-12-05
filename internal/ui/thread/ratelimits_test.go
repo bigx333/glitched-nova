@@ -281,13 +281,22 @@ func TestLimitBannerAutoResumeOnlyForPausedRun(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		status protocol.ThreadStatus
+		runErr string
 		want   bool
 	}{
-		{"idle thread", protocol.ThreadStatusIdle, false},
-		{"failed run", protocol.ThreadStatusError, true},
+		{"idle thread", protocol.ThreadStatusIdle, "", false},
+		{"run failed on the limit", protocol.ThreadStatusError, "Claude AI usage limit reached", true},
+		{"run failed otherwise", protocol.ThreadStatusError, "tool crashed: exit status 2", false},
+		{"run failed, no error text", protocol.ThreadStatusError, "", false},
 	} {
-		st, tt, _, _ := limitsFixture(t, "claude", claudeLimits(100, 30, rejected), func(th *protocol.Thread) { th.Status = tc.status })
+		st, tt, _, tid := limitsFixture(t, "claude", claudeLimits(100, 30, rejected), func(th *protocol.Thread) { th.Status = tc.status })
 		st.Preferences.AutoResumeAfterLimit = &on
+		if tc.runErr != "" {
+			if st.ThreadErrors == nil {
+				st.ThreadErrors = map[string]string{}
+			}
+			st.ThreadErrors[tid] = tc.runErr
+		}
 		tt.Frame()
 		txt, ok := hasTextPrefix(tt, "Claude Code: Session (5h) limit reached")
 		if !ok {
