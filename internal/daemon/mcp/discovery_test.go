@@ -25,6 +25,16 @@ func TestMCP_DeferredDiscovery_EagerSetsEnvAndAutoDetect(t *testing.T) {
 		"thread_read_item",
 		"html_render",
 	}
+	wantCrew := []string{
+		"tool_search",
+		"tool_call",
+		"todos_set",
+		"clarify_questions",
+		"message_agent",
+		"request_credentials",
+		"thread_read_item",
+		"html_render",
+	}
 	wantCaptain := []string{
 		"tool_search",
 		"tool_call",
@@ -75,6 +85,18 @@ func TestMCP_DeferredDiscovery_EagerSetsEnvAndAutoDetect(t *testing.T) {
 		got := listNames(t, h)
 		if !reflect.DeepEqual(got, wantCaptain) {
 			t.Fatalf("captain tools/list = %v, want %v", got, wantCaptain)
+		}
+	})
+
+	t.Run("subagent_config_eager_set", func(t *testing.T) {
+		h := newServerHarness(t, mcp.Config{
+			ThreadID:   "thr_sub",
+			ProjectID:  "proj_1",
+			ThreadKind: protocol.ThreadKindSubagent,
+		})
+		got := listNames(t, h)
+		if !reflect.DeepEqual(got, wantCrew) {
+			t.Fatalf("subagent tools/list = %v, want %v", got, wantCrew)
 		}
 	})
 
@@ -133,6 +155,15 @@ func TestMCP_DeferredDiscovery_EagerSetsEnvAndAutoDetect(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ThreadCreate: %v", err)
 		}
+		crewThread, err := fullClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
+			Title:     "Crew Worker Thread",
+			ProjectID: proj.ID,
+			Kind:      protocol.ThreadKindThread,
+			CaptainID: capThread.ID,
+		})
+		if err != nil {
+			t.Fatalf("ThreadCreate crew: %v", err)
+		}
 
 		// Captain thread with empty Config.ThreadKind auto-detects Captain via ThreadGet.
 		capH := newServerHarness(t, mcp.Config{
@@ -143,6 +174,17 @@ func TestMCP_DeferredDiscovery_EagerSetsEnvAndAutoDetect(t *testing.T) {
 		})
 		if got := listNames(t, capH); !reflect.DeepEqual(got, wantCaptain) {
 			t.Fatalf("live captain auto-detected tools/list = %v, want %v", got, wantCaptain)
+		}
+
+		// Crew thread auto-detects CaptainID via ThreadGet and exposes message_agent eagerly.
+		crewH := newServerHarness(t, mcp.Config{
+			DataDir:   dataDir,
+			ThreadID:  crewThread.ID,
+			ProjectID: proj.ID,
+			Client:    agentClient,
+		})
+		if got := listNames(t, crewH); !reflect.DeepEqual(got, wantCrew) {
+			t.Fatalf("live crew auto-detected tools/list = %v, want %v", got, wantCrew)
 		}
 
 		// Normal thread exposes only the 7 core tools, yet direct tools/call on a deferred tool still works!

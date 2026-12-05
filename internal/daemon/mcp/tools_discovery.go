@@ -45,6 +45,17 @@ var eagerCaptainTools = map[string]bool{
 	"captain_status": true,
 }
 
+// eagerCrewTools are additionally returned by tools/list when the calling
+// thread is a Crew worker or Subagent that reports upward.
+var eagerCrewTools = map[string]bool{
+	"message_agent": true,
+}
+
+type threadRole struct {
+	kind   protocol.ThreadKind
+	isCrew bool
+}
+
 var allToolCategories = []string{
 	"automations",
 	"captain",
@@ -192,23 +203,26 @@ func categoriesForTool(name string) []string {
 	return []string{"mcp"}
 }
 
-func (s *Server) isToolEagerForKind(name string, tk protocol.ThreadKind) bool {
+func (s *Server) isToolEagerForRole(name string, role threadRole) bool {
 	if s.exposeAllTools {
 		return true
 	}
 	if eagerCoreTools[name] {
 		return true
 	}
-	if tk == protocol.ThreadKindCaptain && eagerCaptainTools[name] {
+	if role.kind == protocol.ThreadKindCaptain && eagerCaptainTools[name] {
+		return true
+	}
+	if (role.isCrew || role.kind == protocol.ThreadKindSubagent) && eagerCrewTools[name] {
 		return true
 	}
 	return false
 }
 
-func (s *Server) exposedToolsForKind(tk protocol.ThreadKind) []ToolDefinition {
+func (s *Server) exposedToolsForRole(role threadRole) []ToolDefinition {
 	defs := make([]ToolDefinition, 0, len(s.toolOrder))
 	for _, name := range s.toolOrder {
-		if s.isToolEagerForKind(name, tk) {
+		if s.isToolEagerForRole(name, role) {
 			defs = append(defs, s.tools[name].def)
 		}
 	}
@@ -345,12 +359,12 @@ func (s *Server) handleToolSearch(ctx context.Context, raw json.RawMessage) (any
 	query := strings.TrimSpace(args.Query)
 	category := normalizeToolCategory(args.Category)
 	tokens := tokenizeSearchQuery(query)
-	tk := s.resolveThreadKind(ctx)
+	role := s.resolveThreadRole(ctx)
 
 	matches := make([]rankedToolMatch, 0, len(s.toolOrder))
 	for idx, name := range s.toolOrder {
 		reg := s.tools[name]
-		deferred := !s.isToolEagerForKind(name, tk)
+		deferred := !s.isToolEagerForRole(name, role)
 		if deferredOnly && !deferred {
 			continue
 		}
