@@ -2,7 +2,11 @@ package provider
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/protocol"
 )
@@ -42,8 +46,8 @@ func lastContextUsage(t *testing.T, sess *claudeSession) *protocol.ContextUsage 
 // A result's modelUsage lists subagent models too; the window must come from
 // the session's own model.
 func TestClaudeResultModelUsagePicksMainModelWindow(t *testing.T) {
-	sess := newContextTestClaudeSession(SessionRequest{Model: "claude-opus-5-5[1m]"})
-	sess.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s","model":"claude-opus-5-5[1m]"}`))
+	sess := newContextTestClaudeSession(SessionRequest{Model: "claude-opus-5-5"})
+	sess.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s","model":"claude-opus-5-5"}`))
 	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s",
 		"usage":{"input_tokens":1000,"cache_read_input_tokens":49000,"output_tokens":10,
 			"iterations":[{"input_tokens":1000,"cache_read_input_tokens":49000,"output_tokens":10}]},
@@ -165,3 +169,60 @@ func TestClaudeContextLimitFallbacks(t *testing.T) {
 		})
 	}
 }
+
+// A learned window reaches the provider cache and survives a restart.
+func TestClaudeContextWindowPersistsThroughProviderCache(t *testing.T) {
+	cachePath := filepath.Join(t.TempDir(), "provider-models-cache.json")
+
+	sess := newContextTestClaudeSession(SessionRequest{})
+	// The registry's rate-limit store makes the session probe after a turn.
+	sess.stdin = discardWriteCloser{}
+	reg1 := NewRegistry(sess.adapter)
+	reg1.SetCachePath(cachePath)
+	reg1.mu.Lock()
+	reg1.probes[ClaudeDriverID] = protocol.ProviderInfo{ID: ClaudeDriverID, Available: true}
+	reg1.mu.Unlock()
+
+	sess.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s","model":"claude-opus-5-5"}`))
+	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s","modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}}`))
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		raw, _ := os.ReadFile(cachePath)
+		if strings.Contains(string(raw), `"contextWindow": 1000000`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("cache never recorded the window: %s", raw)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	restarted := NewClaudeAdapter(ClaudeConfig{})
+	reg2 := NewRegistry(restarted)
+	reg2.SetCachePath(cachePath)
+	if !reg2.LoadCache() {
+		t.Fatal("LoadCache() = false")
+	}
+	if w := restarted.knownContextWindow("claude-opus-5-5"); w != 1_000_000 {
+		t.Fatalf("window after restart = %d, want 1000000", w)
+	}
+}
+
+// The [1m] variant and the plain model keep separate windows.
+func TestClaudeContextWindowKeepsOneMVariantApart(t *testing.T) {
+	sess := newContextTestClaudeSession(SessionRequest{Model: "claude-sonnet-5-5[1m]"})
+	sess.handleLine([]byte(`{"type":"system","subtype":"init","session_id":"s","model":"claude-sonnet-5-5[1m]"}`))
+	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s","modelUsage":{"claude-sonnet-5-5":{"contextWindow":1000000}}}`))
+	if w := sess.adapter.knownContextWindow("claude-sonnet-5-5[1m]"); w != 1_000_000 {
+		t.Fatalf("[1m] window = %d, want 1000000", w)
+	}
+	if w := sess.adapter.knownContextWindow("claude-sonnet-5-5"); w != 0 {
+		t.Fatalf("plain window = %d, want unknown", w)
+	}
+}
+
+type discardWriteCloser struct{}
+
+func (discardWriteCloser) Write(p []byte) (int, error) { return len(p), nil }
+func (discardWriteCloser) Close() error                { return nil }

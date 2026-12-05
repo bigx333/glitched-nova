@@ -56,9 +56,14 @@ type ClaudeAdapter struct {
 	cachedModels []protocol.ModelInfo
 	defaultModel string
 	cachedLoaded bool
-	// contextWindows holds each model's window (canonical ID) as last
-	// reported by a result's modelUsage, so new sessions start with it.
+	// contextWindows holds each model's window, keyed by claudeWindowKey, as
+	// last reported by a result's modelUsage. CachedModels publishes them as
+	// ModelInfo.ContextWindow so the registry's provider cache persists them
+	// across restarts; SeedContextWindows reads them back.
 	contextWindows map[string]int64
+	// onContextWindow is called when a newly learned window changes
+	// contextWindows, so the registry can rewrite its cache.
+	onContextWindow func()
 }
 
 // NewClaudeAdapter creates a ClaudeAdapter with the given config.
@@ -108,9 +113,20 @@ func (a *ClaudeAdapter) CachedModels() ([]protocol.ModelInfo, string) {
 	if len(a.cachedModels) == 0 {
 		return nil, a.defaultModel
 	}
+	return a.modelsWithWindowsLocked(), a.defaultModel
+}
+
+// modelsWithWindowsLocked copies cachedModels with each learned context
+// window filled in. Callers hold a.mu.
+func (a *ClaudeAdapter) modelsWithWindowsLocked() []protocol.ModelInfo {
 	out := make([]protocol.ModelInfo, len(a.cachedModels))
 	copy(out, a.cachedModels)
-	return out, a.defaultModel
+	for i := range out {
+		if w := a.contextWindows[claudeWindowKey(out[i].ID)]; w > 0 {
+			out[i].ContextWindow = w
+		}
+	}
+	return out
 }
 
 func (a *ClaudeAdapter) setCachedModels(models []protocol.ModelInfo, defaultModel string) {
@@ -180,8 +196,7 @@ func (a *ClaudeAdapter) observeSessionModel(modelID string) {
 func (a *ClaudeAdapter) Models(ctx context.Context) ([]protocol.ModelInfo, error) {
 	a.mu.RLock()
 	if a.cachedLoaded {
-		out := make([]protocol.ModelInfo, len(a.cachedModels))
-		copy(out, a.cachedModels)
+		out := a.modelsWithWindowsLocked()
 		a.mu.RUnlock()
 		return out, nil
 	}
@@ -2882,34 +2897,47 @@ func (s *claudeSession) observeModelUsage(rawLine []byte) {
 	if json.Unmarshal(rawLine, &frame) != nil || len(frame.ModelUsage) == 0 {
 		return
 	}
-	if s.adapter != nil {
-		for id, mu := range frame.ModelUsage {
-			s.adapter.recordContextWindow(id, mu.ContextWindow)
-		}
-	}
 	s.stateMu.Lock()
-	defer s.stateMu.Unlock()
 	model := s.model
 	if model == "" {
 		model = s.req.Model
 	}
-	want := canonicalClaudeModel(normalizeWireModel(model))
-	var window int64
+	model = normalizeWireModel(model)
+	want := canonicalClaudeModel(model)
+	mainKey := ""
 	if want != "" && !isClaudeAlias(want) {
-		for id, mu := range frame.ModelUsage {
+		for id := range frame.ModelUsage {
 			if canonicalClaudeModel(id) == want {
-				window = mu.ContextWindow
+				mainKey = id
 				break
 			}
 		}
 	} else if len(frame.ModelUsage) == 1 {
-		for _, mu := range frame.ModelUsage {
-			window = mu.ContextWindow
+		for id := range frame.ModelUsage {
+			mainKey = id
 		}
 	}
-	if window > 0 {
+	window := frame.ModelUsage[mainKey].ContextWindow
+	if mainKey != "" && window > 0 {
 		s.contextWindow = window
 	}
+	s.stateMu.Unlock()
+
+	if s.adapter == nil {
+		return
+	}
+	windows := make(map[string]int64, len(frame.ModelUsage))
+	for id, mu := range frame.ModelUsage {
+		if id == mainKey {
+			// modelUsage keys drop [1m]; file the main model's window
+			// under the session's own ID so the variants stay apart.
+			if model != "" && !isClaudeAlias(model) {
+				id = model
+			}
+		}
+		windows[id] = mu.ContextWindow
+	}
+	s.adapter.recordContextWindows(windows)
 }
 
 // resultPromptTokens returns the context size at the end of a turn. A
@@ -2940,33 +2968,73 @@ func subagentUsage(meta claudeUsageMeta, subagent bool) claudeUsageMeta {
 	return meta
 }
 
-func (a *ClaudeAdapter) recordContextWindow(modelID string, window int64) {
-	id := canonicalClaudeModel(modelID)
-	if id == "" || window <= 0 {
-		return
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.contextWindows == nil {
-		a.contextWindows = make(map[string]int64)
-	}
-	a.contextWindows[id] = window
+// claudeWindowKey keys a model's context window. Unlike canonicalClaudeModel
+// it keeps the [1m] suffix: a 1M variant and the plain model differ.
+func claudeWindowKey(id string) string {
+	return strings.ToLower(strings.TrimSpace(id))
 }
 
-// knownContextWindow returns the window a result last reported for modelID,
-// else the discovered ModelInfo window, else 0.
+// recordContextWindows stores learned windows and reports a change through
+// onContextWindow.
+func (a *ClaudeAdapter) recordContextWindows(windows map[string]int64) {
+	a.mu.Lock()
+	changed := a.storeContextWindowsLocked(windows)
+	hook := a.onContextWindow
+	a.mu.Unlock()
+	if changed && hook != nil {
+		hook()
+	}
+}
+
+func (a *ClaudeAdapter) storeContextWindowsLocked(windows map[string]int64) bool {
+	changed := false
+	for id, w := range windows {
+		key := claudeWindowKey(id)
+		if key == "" || w <= 0 || a.contextWindows[key] == w {
+			continue
+		}
+		if a.contextWindows == nil {
+			a.contextWindows = make(map[string]int64)
+		}
+		a.contextWindows[key] = w
+		changed = true
+	}
+	return changed
+}
+
+// SeedContextWindows restores windows persisted as ModelInfo.ContextWindow in
+// the provider cache.
+func (a *ClaudeAdapter) SeedContextWindows(models []protocol.ModelInfo) {
+	windows := make(map[string]int64, len(models))
+	for _, m := range models {
+		windows[m.ID] = m.ContextWindow
+	}
+	a.mu.Lock()
+	a.storeContextWindowsLocked(windows)
+	a.mu.Unlock()
+}
+
+// SetContextWindowHook registers fn to run when a learned window changes.
+func (a *ClaudeAdapter) SetContextWindowHook(fn func()) {
+	a.mu.Lock()
+	a.onContextWindow = fn
+	a.mu.Unlock()
+}
+
+// knownContextWindow returns the window learned for modelID, else the
+// discovered ModelInfo window, else 0.
 func (a *ClaudeAdapter) knownContextWindow(modelID string) int64 {
-	id := canonicalClaudeModel(modelID)
-	if id == "" {
+	key := claudeWindowKey(modelID)
+	if key == "" {
 		return 0
 	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	if w := a.contextWindows[id]; w > 0 {
+	if w := a.contextWindows[key]; w > 0 {
 		return w
 	}
 	for _, m := range a.cachedModels {
-		if canonicalClaudeModel(m.ID) == id && m.ContextWindow > 0 {
+		if claudeWindowKey(m.ID) == key && m.ContextWindow > 0 {
 			return m.ContextWindow
 		}
 	}

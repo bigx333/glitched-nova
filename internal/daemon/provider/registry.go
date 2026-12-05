@@ -68,16 +68,26 @@ func NewRegistry(adapters ...ProviderAdapter) *Registry {
 	for _, a := range adapters {
 		if a != nil {
 			r.adapters[a.DriverID()] = a
-			r.attachRateLimits(a)
+			r.attachAdapterHooks(a)
 		}
 	}
 	return r
 }
 
-func (r *Registry) attachRateLimits(a ProviderAdapter) {
+func (r *Registry) attachAdapterHooks(a ProviderAdapter) {
 	if rep, ok := a.(RateLimitReporter); ok {
 		rep.SetRateLimitStore(r.rateLimits)
 	}
+	if cw, ok := a.(contextWindowLearner); ok {
+		cw.SetContextWindowHook(func() { go func() { _ = r.saveCache() }() })
+	}
+}
+
+// contextWindowLearner is an adapter that learns model context windows at run
+// time and keeps them in the provider cache across restarts.
+type contextWindowLearner interface {
+	SetContextWindowHook(fn func())
+	SeedContextWindows(models []protocol.ModelInfo)
 }
 
 // NewDefaultRegistry registers the built-in native CLI adapters (Claude Code, Codex, and Antigravity ACP).
@@ -137,6 +147,9 @@ func (r *Registry) LoadCache() bool {
 		}
 		p.ID = id
 		r.probes[id] = cloneProviderInfo(p)
+		if cw, ok := r.adapters[id].(contextWindowLearner); ok {
+			cw.SeedContextWindows(p.Models)
+		}
 		loaded++
 	}
 	if loaded > 0 {
@@ -173,7 +186,7 @@ func (r *Registry) Register(adapter ProviderAdapter) {
 		return
 	}
 	id := adapter.DriverID()
-	r.attachRateLimits(adapter)
+	r.attachAdapterHooks(adapter)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.adapters[id] = adapter
