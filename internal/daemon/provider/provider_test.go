@@ -189,8 +189,8 @@ func runHelperClaude(args []string) {
 							"subscription_type":     "max",
 							"rate_limits_available": true,
 							"rate_limits": map[string]any{
-								"five_hour": map[string]any{"utilization": 42, "resets_at": "2026-12-05T15:00:00Z"},
-								"seven_day": map[string]any{"utilization": 18, "resets_at": "2026-12-09T09:00:00Z"},
+								"five_hour": map[string]any{"utilization": 42, "resets_at": time.Now().Add(3 * time.Hour).UTC().Format(time.RFC3339)},
+								"seven_day": map[string]any{"utilization": 18, "resets_at": time.Now().Add(4 * 24 * time.Hour).UTC().Format(time.RFC3339)},
 							},
 						},
 					},
@@ -718,8 +718,8 @@ func runHelperCodex(args []string) {
 					"rateLimits": map[string]any{
 						"limitId":   "codex",
 						"planType":  "plus",
-						"primary":   map[string]any{"usedPercent": 64, "windowDurationMins": 300, "resetsAt": 1796482800},
-						"secondary": map[string]any{"usedPercent": 12, "windowDurationMins": 10080, "resetsAt": 1796983200},
+						"primary":   map[string]any{"usedPercent": 64, "windowDurationMins": 300, "resetsAt": time.Now().Add(3 * time.Hour).Unix()},
+						"secondary": map[string]any{"usedPercent": 12, "windowDurationMins": 10080, "resetsAt": time.Now().Add(4 * 24 * time.Hour).Unix()},
 					},
 				},
 			})
