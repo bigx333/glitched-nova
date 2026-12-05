@@ -1,6 +1,8 @@
 package shell_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"image/color"
 	"os"
@@ -356,5 +358,57 @@ func TestSidebarUsageDoesNotShiftFooterIcons(t *testing.T) {
 		if a[i] != b[i] {
 			t.Fatalf("%q moved when the usage button appeared: %+v -> %+v", labels[i], a[i], b[i])
 		}
+	}
+}
+
+// usageBackend answers provider.rateLimits, failing while fail is set.
+type usageBackend struct {
+	state.BaseBackend
+	fail   bool
+	limits []protocol.ProviderRateLimits
+	calls  int
+}
+
+func (b *usageBackend) Call(_ context.Context, method string, _ any, result any) error {
+	if method != protocol.MethodProviderRateLimits {
+		return state.ErrBackendUnavailable
+	}
+	b.calls++
+	if b.fail {
+		return errors.New("provider.rateLimits: boom")
+	}
+	result.(*protocol.ProviderRateLimitsResult).Providers = b.limits
+	return nil
+}
+
+// When hydration's load failed, the hidden icon retries after the back-off
+// and appears; once a load succeeded, the hidden icon does nothing.
+func TestSidebarUsageRetriesFailedLoad(t *testing.T) {
+	st, tt, _, frames := usageFooter(t, state.NavBottom)
+	b := &usageBackend{fail: true}
+	st.Backend = b
+	st.ReloadRateLimits(usageNow) // hydration's load fails
+	tt.Frame()
+	if _, ok := usageButton(tt); ok || b.calls != 1 {
+		t.Fatalf("failed load: button shown=%v calls=%d", ok, b.calls)
+	}
+	b.fail = false
+	b.limits = []protocol.ProviderRateLimits{usageLimits("claude", 42, 54)}
+	t.Cleanup(shell.SetUsageNowForTest(usageNow.Add(state.RateLimitRetryInterval + time.Second)))
+	advanceBounded(t, tt, state.RateLimitRetryInterval+time.Second)
+	if _, ok := usageButton(tt); !ok || b.calls != 2 {
+		t.Fatalf("hidden icon must retry after the back-off and appear: calls=%d", b.calls)
+	}
+
+	// A successful but empty load: nothing to retry, nothing to wake for.
+	st, tt, _, frames = usageFooter(t, state.NavBottom)
+	b = &usageBackend{}
+	st.Backend = b
+	st.ReloadRateLimits(usageNow)
+	tt.Frame()
+	calls, before := b.calls, *frames
+	advanceBounded(t, tt, 10*time.Minute)
+	if b.calls != calls || *frames != before {
+		t.Fatalf("after an empty load the hidden icon polled %d and rebuilt %d times", b.calls-calls, *frames-before)
 	}
 }

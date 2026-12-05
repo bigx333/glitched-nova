@@ -306,6 +306,7 @@ func TestRateLimitsRetryAfterFailedFetch(t *testing.T) {
 	b := &failingRateLimitBackend{rateLimitBackend: rateLimitBackend{result: []protocol.ProviderRateLimits{{ProviderID: "claude", HostID: "local"}}}, fail: true}
 	s := NewAppState(b)
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	s.rateLimitClock = func() time.Time { return now } // calls take no time
 
 	s.PollRateLimits(now, false, false)
 	if len(b.calls) != 1 || !s.RateLimitsFetchedAt().IsZero() {
@@ -350,5 +351,42 @@ func TestReloadRateLimitsRefetchesFromStore(t *testing.T) {
 	}
 	if rl, _ := s.RateLimitsFor("", "claude"); rl.PlanLabel != "Max" {
 		t.Fatalf("reload must take the store's latest: %+v", rl)
+	}
+}
+
+// slowFailingBackend fails provider.rateLimits after advancing the fake
+// clock by delay, like a call that times out.
+type slowFailingBackend struct {
+	rateLimitBackend
+	clock *time.Time
+	delay time.Duration
+}
+
+func (b *slowFailingBackend) Call(_ context.Context, method string, params any, _ any) error {
+	if method == protocol.MethodProviderRateLimits {
+		b.calls = append(b.calls, params.(protocol.ProviderRateLimitsParams))
+		*b.clock = b.clock.Add(b.delay)
+		return errors.New("provider.rateLimits: timeout")
+	}
+	return nil
+}
+
+// The retry back-off runs from when the call failed, not when it started:
+// a call that timed out after 20s must not be retried at once.
+func TestRateLimitsBackOffFromFailure(t *testing.T) {
+	start := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	clock := start
+	b := &slowFailingBackend{clock: &clock, delay: 20 * time.Second}
+	s := NewAppState(b)
+	s.rateLimitClock = func() time.Time { return clock }
+
+	s.PollRateLimits(start, false, false)
+	s.PollRateLimits(clock.Add(time.Second), false, false)
+	if len(b.calls) != 1 {
+		t.Fatalf("re-polled 1s after a 20s failure, calls=%d", len(b.calls))
+	}
+	s.PollRateLimits(clock.Add(RateLimitRetryInterval), false, false)
+	if len(b.calls) != 2 {
+		t.Fatalf("want a retry %v after the failure, calls=%d", RateLimitRetryInterval, len(b.calls))
 	}
 }

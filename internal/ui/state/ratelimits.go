@@ -117,6 +117,15 @@ func (s *AppState) PollRateLimits(now time.Time, active, force bool) {
 	s.fetchRateLimits(now, !never || force)
 }
 
+// RateLimitRetryIn reports, while no load has succeeded and the last one
+// failed (and none is in flight), how long until a poll may retry.
+func (s *AppState) RateLimitRetryIn(now time.Time) (time.Duration, bool) {
+	if s == nil || s.rateLimitsLoading || !s.rateLimitsFetchedAt.IsZero() || s.rateLimitsFailedAt.IsZero() {
+		return 0, false
+	}
+	return max(s.rateLimitsFailedAt.Add(RateLimitRetryInterval).Sub(now), time.Second), true
+}
+
 // ReloadRateLimits fetches usage from the hub's store, whenever it was last
 // fetched: hydration calls it on every connect, so a reconnect picks up the
 // deltas missed while offline and a failed load is retried.
@@ -138,6 +147,11 @@ func (s *AppState) fetchRateLimits(now time.Time, refresh bool) {
 	params := protocol.ProviderRateLimitsParams{Refresh: refresh}
 	var res protocol.ProviderRateLimitsResult
 	gen := s.rateLimitGen
+	clock := s.rateLimitClock
+	if clock == nil {
+		clock = time.Now
+	}
+	started := clock()
 	s.runAsync(20*time.Second, func(ctx context.Context) error {
 		return s.Backend.Call(ctx, protocol.MethodProviderRateLimits, params, &res)
 	}, func(err error) {
@@ -149,8 +163,9 @@ func (s *AppState) fetchRateLimits(now time.Time, refresh bool) {
 		switch {
 		case errors.Is(err, ErrBackendUnavailable):
 		case err != nil:
-			// Not fetched: the next reload retries, polls after a back-off.
-			s.rateLimitsFailedAt = now
+			// Not fetched: the next reload retries, polls after a back-off
+			// that runs from the failure, however long the call took.
+			s.rateLimitsFailedAt = now.Add(clock().Sub(started))
 		default:
 			s.rateLimitsFetchedAt = now
 			s.rateLimitsFailedAt = time.Time{}

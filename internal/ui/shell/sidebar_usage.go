@@ -32,11 +32,20 @@ const (
 // by the highest usage across providers, and its popover listing every
 // provider. It renders nothing while no provider reports limits.
 func renderSidebarUsageButton(c *ui.Context, st *state.AppState) {
+	now := usageNow()
+	// Hydration loads usage. If that load failed and none has succeeded,
+	// nothing else may fetch until a reconnect: retry here (polls back off
+	// failures) and wake for the next attempt.
+	if _, failed := st.RateLimitRetryIn(now); failed {
+		st.PollRateLimits(now, false, false)
+		if wait, failed := st.RateLimitRetryIn(now); failed {
+			c.After(wait)
+		}
+	}
 	accounts := usage.Reporting(st)
 	if len(accounts) == 0 {
 		return
 	}
-	now := usageNow()
 
 	p := theme.Current(c)
 	level, tip := usage.Highest(st, accounts, now)

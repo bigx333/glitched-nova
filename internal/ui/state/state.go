@@ -335,6 +335,8 @@ type AppState struct {
 	RateLimits          map[string]protocol.ProviderRateLimits
 	rateLimitsFetchedAt time.Time
 	rateLimitsFailedAt  time.Time
+	// rateLimitClock times provider.rateLimits calls; nil is time.Now.
+	rateLimitClock func() time.Time
 	rateLimitsLoading   bool
 	threadUsage         map[string]protocol.UsageThreadResult
 	threadUsageLoading  map[string]bool
