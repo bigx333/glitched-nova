@@ -93,6 +93,7 @@ func TestRateLimitDeltaAndPolling(t *testing.T) {
 	b := &rateLimitBackend{result: []protocol.ProviderRateLimits{{ProviderID: "claude", HostID: "local", Windows: []protocol.RateLimitWindow{{ID: "five_hour", UsedPercent: fp(10)}}}}}
 	s := NewAppState(b)
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	s.rateLimitClock = func() time.Time { return now } // calls take no time
 
 	// First poll loads from the store without asking for a refresh.
 	s.PollRateLimits(now, false, false)
@@ -388,5 +389,56 @@ func TestRateLimitsBackOffFromFailure(t *testing.T) {
 	s.PollRateLimits(clock.Add(RateLimitRetryInterval), false, false)
 	if len(b.calls) != 2 {
 		t.Fatalf("want a retry %v after the failure, calls=%d", RateLimitRetryInterval, len(b.calls))
+	}
+}
+
+// slowBackend answers provider.rateLimits after advancing the fake clock.
+type slowBackend struct {
+	rateLimitBackend
+	clock *time.Time
+	delay time.Duration
+	err   error
+}
+
+func (b *slowBackend) Call(ctx context.Context, method string, params any, result any) error {
+	*b.clock = b.clock.Add(b.delay)
+	if b.err != nil {
+		return b.err
+	}
+	return b.rateLimitBackend.Call(ctx, method, params, result)
+}
+
+// Success is timed like failure: when the answer was applied.
+func TestRateLimitsFetchedAtIsAppliedTime(t *testing.T) {
+	start := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	clock := start
+	s := NewAppState(&slowBackend{clock: &clock, delay: 5 * time.Second})
+	s.rateLimitClock = func() time.Time { return clock }
+	s.PollRateLimits(start, false, false)
+	if got := s.RateLimitsFetchedAt(); !got.Equal(start.Add(5 * time.Second)) {
+		t.Fatalf("fetchedAt=%v, want the applied time %v", got, start.Add(5*time.Second))
+	}
+}
+
+// A retry is due only while it could run: not while disconnected, and not
+// after the backend became unavailable (nothing to retry against).
+func TestRateLimitRetryInOnlyWhenFetchable(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	b := &slowBackend{clock: &now, err: errors.New("boom")}
+	s := NewAppState(b)
+	s.rateLimitClock = func() time.Time { return now }
+	s.ReloadRateLimits(now)
+	if _, due := s.RateLimitRetryIn(now); !due {
+		t.Fatal("a failed load is due a retry while connected")
+	}
+	s.Connection = ConnDisconnected
+	if _, due := s.RateLimitRetryIn(now); due {
+		t.Fatal("no retry is due while disconnected")
+	}
+	s.Connection = ConnConnected
+	b.err = ErrBackendUnavailable
+	s.ReloadRateLimits(now)
+	if _, due := s.RateLimitRetryIn(now); due {
+		t.Fatal("no retry is due once the backend is unavailable")
 	}
 }

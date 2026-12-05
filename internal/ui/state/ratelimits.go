@@ -118,9 +118,10 @@ func (s *AppState) PollRateLimits(now time.Time, active, force bool) {
 }
 
 // RateLimitRetryIn reports, while no load has succeeded and the last one
-// failed (and none is in flight), how long until a poll may retry.
+// failed, how long until a poll may retry. It is false while a poll could not
+// run (a call in flight, disconnected): the reconnect's hydration reloads.
 func (s *AppState) RateLimitRetryIn(now time.Time) (time.Duration, bool) {
-	if s == nil || s.rateLimitsLoading || !s.rateLimitsFetchedAt.IsZero() || s.rateLimitsFailedAt.IsZero() {
+	if !s.canFetchRateLimits() || !s.rateLimitsFetchedAt.IsZero() || s.rateLimitsFailedAt.IsZero() {
 		return 0, false
 	}
 	return max(s.rateLimitsFailedAt.Add(RateLimitRetryInterval).Sub(now), time.Second), true
@@ -160,14 +161,17 @@ func (s *AppState) fetchRateLimits(now time.Time, refresh bool) {
 			return
 		}
 		s.rateLimitsLoading = false
+		// Timed when applied, however long the call took.
+		applied := now.Add(clock().Sub(started))
 		switch {
 		case errors.Is(err, ErrBackendUnavailable):
+			// No client: nothing to retry against until hydration.
+			s.rateLimitsFailedAt = time.Time{}
 		case err != nil:
-			// Not fetched: the next reload retries, polls after a back-off
-			// that runs from the failure, however long the call took.
-			s.rateLimitsFailedAt = now.Add(clock().Sub(started))
+			// Not fetched: the next reload retries, polls after a back-off.
+			s.rateLimitsFailedAt = applied
 		default:
-			s.rateLimitsFetchedAt = now
+			s.rateLimitsFetchedAt = applied
 			s.rateLimitsFailedAt = time.Time{}
 			s.SetRateLimits(res.Providers)
 		}

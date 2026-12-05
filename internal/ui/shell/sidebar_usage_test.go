@@ -412,3 +412,28 @@ func TestSidebarUsageRetriesFailedLoad(t *testing.T) {
 		t.Fatalf("after an empty load the hidden icon polled %d and rebuilt %d times", b.calls-calls, *frames-before)
 	}
 }
+
+// While disconnected, a failed load is not retried by the sidebar (polls are
+// refused anyway): no rebuilds, no calls. The reconnect's hydration loads.
+func TestSidebarUsageNoRetryWhileDisconnected(t *testing.T) {
+	st, tt, _, frames := usageFooter(t, state.NavBottom)
+	b := &usageBackend{fail: true}
+	st.Backend = b
+	st.ReloadRateLimits(usageNow)
+	st.Connection = state.ConnDisconnected
+	tt.Frame()
+	calls, before := b.calls, *frames
+	advanceBounded(t, tt, 10*time.Minute)
+	if b.calls != calls || *frames != before {
+		t.Fatalf("disconnected: %d calls and %d rebuilds in 10 min, want 0 and 0", b.calls-calls, *frames-before)
+	}
+
+	b.fail = false
+	b.limits = []protocol.ProviderRateLimits{usageLimits("claude", 42, 54)}
+	st.Connection = state.ConnConnected
+	st.ReloadRateLimits(usageNow) // the reconnect's hydration
+	tt.Frame()
+	if _, ok := usageButton(tt); !ok {
+		t.Fatal("the reconnect's load must show the icon")
+	}
+}
