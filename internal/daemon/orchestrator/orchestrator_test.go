@@ -1058,7 +1058,7 @@ func TestEngine_CaptainCrewPromptsRulesAndDriveInstructions(t *testing.T) {
 		Title:      "Platform",
 		ProjectID:  proj.ID,
 		ProviderID: provider.MockDriverID,
-		Meta:       protocol.CaptainMeta{Alias: "plat"},
+		Meta:       protocol.CaptainMeta{Alias: "plat", SystemNote: "Captain-only note: batch merges on Fridays."},
 	})
 	if err != nil {
 		t.Fatalf("CreateCaptain: %v", err)
@@ -1109,13 +1109,14 @@ func TestEngine_CaptainCrewPromptsRulesAndDriveInstructions(t *testing.T) {
 		"Report PRs and blockers only.",
 		"End with a concise handoff summary.",
 		"Ship MCP injection.",
+		"Captain-only note: batch merges on Fridays.",
 	} {
 		if !strings.Contains(capPreview.SystemPrompt, want) {
 			t.Fatalf("captain SystemPrompt missing %q:\n%s", want, capPreview.SystemPrompt)
 		}
 	}
 
-	// Crew preview: base Nova prompt + Crew role prompt (naming Platform + message_agent) + Captain Drive docs.
+	// Crew preview: base Nova prompt + Crew role prompt (naming Platform + message_agent) + Drive CREW.md only.
 	crewPreview, err := eng.BuildContextPreview(ctx, crewThread.ID)
 	if err != nil {
 		t.Fatalf("BuildContextPreview crew: %v", err)
@@ -1126,10 +1127,18 @@ func TestEngine_CaptainCrewPromptsRulesAndDriveInstructions(t *testing.T) {
 		"Platform",
 		"message_agent",
 		"End with a concise handoff summary.",
-		"Ship MCP injection.",
 	} {
 		if !strings.Contains(crewPreview.SystemPrompt, want) {
 			t.Fatalf("crew SystemPrompt missing %q:\n%s", want, crewPreview.SystemPrompt)
+		}
+	}
+	for _, unwanted := range []string{
+		"Report PRs and blockers only.",
+		"Ship MCP injection.",
+		"Captain-only note: batch merges on Fridays.",
+	} {
+		if strings.Contains(crewPreview.SystemPrompt, unwanted) {
+			t.Fatalf("crew SystemPrompt leaked Captain-only %q:\n%s", unwanted, crewPreview.SystemPrompt)
 		}
 	}
 

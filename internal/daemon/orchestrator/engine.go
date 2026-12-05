@@ -141,6 +141,9 @@ type Engine struct {
 	// beforeFollowUpFinishSet, when set (tests only), runs after a settle
 	// armed a follow-up and before it attaches the run's finish.
 	beforeFollowUpFinishSet func()
+	// afterRunFinish, when set (tests only), runs once a settled run's end
+	// work, including its queue drain, is done.
+	afterRunFinish func()
 
 	// Unsupported-steer fallback seams; tests swap them to inject failures.
 	enqueueMessage       func(context.Context, protocol.QueuedMessage) (protocol.QueuedMessage, error)
@@ -3371,14 +3374,28 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 		// The runtime drops a steer on Stop (cancel_queued), session end or
 		// refusal; none of these should restart work, so it always waits in
-		// the queue. A run held for its follow-up turn ends first, so its
-		// queue drain cannot send the steer right away.
+		// the queue. A run held for its follow-up turn ends first, and the
+		// steer is queued only once that run's drain has dequeued, so the
+		// drain cannot send it right away.
 		mode := steerQueueMode(as.takeLedgerNotification(st.ID))
-		e.disarmSteer(as, st.ID)
+		dequeued := e.disarmSteer(as, st.ID)
 		e.clearSteerMessage(ctx, st.ID)
-		if err := e.enqueueSteerRedispatch(ctx, as.threadID, st.ID, st.Text, attIDs, mode); err != nil && as.ctrl != nil {
-			// Keep it in the ledger: the session-end drain re-dispatches it.
-			as.ctrl.RecordSteer(st.ID, st.Text, st.Attachments)
+		ctrl := as.ctrl
+		requeue := func() {
+			if err := e.enqueueSteerRedispatch(context.Background(), as.threadID, st.ID, st.Text, attIDs, mode); err != nil && ctrl != nil {
+				// Keep it in the ledger: the session-end drain re-dispatches it.
+				ctrl.RecordSteer(st.ID, st.Text, st.Attachments)
+			}
+		}
+		select {
+		case <-dequeued:
+			requeue()
+		default:
+			// The drain waits on the thread lock; the pump must not.
+			go func() {
+				<-dequeued
+				requeue()
+			}()
 		}
 
 	case provider.EventUsageUpdate:
@@ -3888,7 +3905,14 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 			if th, err := e.store.GetThread(ctx, as.threadID); err == nil {
 				thread = th
 			}
-			e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain)
+			e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain, func() {
+				as.mu.Lock()
+				dequeued := fu.dequeued
+				as.mu.Unlock()
+				if dequeued != nil {
+					close(dequeued)
+				}
+			})
 		}
 		if e.beforeFollowUpFinishSet != nil {
 			e.beforeFollowUpFinishSet()
@@ -3908,12 +3932,14 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		}
 		return
 	}
-	e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain)
+	e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain, nil)
 }
 
 // finishSettledRun runs the work that follows a run's end: run-end hooks, the
 // idle-compaction check, and, with drain, draining the next queued message.
-func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread protocol.Thread, runID string, runStatus protocol.RunStatus, errMsg string, needsAttention, drain bool) {
+// dequeued, if set, runs once that drain has taken the message, or right away
+// when there is no drain.
+func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread protocol.Thread, runID string, runStatus protocol.RunStatus, errMsg string, needsAttention, drain bool, dequeued func()) {
 	// Notify automation scheduler and registered run-end hooks.
 	e.notifyThreadRunEnd(as.threadID, runID, runStatus, errMsg)
 
@@ -3923,42 +3949,73 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 	// 8. Auto-drain next queued message when the turn settled cleanly, or launch
 	// fallback prompt prediction for non-native providers (e.g. Antigravity ACP).
 	if drain && runStatus == protocol.RunStatusCompleted && !e.closed.Load() {
-		if !e.drainNextQueued(ctx, as.threadID, thread.ProjectID) && !needsAttention && e.promptSuggestionsEnabled.Load() && isPromptSuggestionEligible(thread) {
-			if adapter, aerr := e.registry.Get(as.providerID); aerr == nil && adapter != nil && !adapter.Capabilities().PromptSuggestions {
-				e.predictPromptSuggestionFallback(thread, runID, as.providerID, as.modelID, as.cwd)
+		e.drainNextQueued(as.threadID, thread.ProjectID, func(drained bool) {
+			if dequeued != nil {
+				dequeued()
 			}
-		}
+			if !drained && !needsAttention && e.promptSuggestionsEnabled.Load() && isPromptSuggestionEligible(thread) {
+				if adapter, aerr := e.registry.Get(as.providerID); aerr == nil && adapter != nil && !adapter.Capabilities().PromptSuggestions {
+					e.predictPromptSuggestionFallback(thread, runID, as.providerID, as.modelID, as.cwd)
+				}
+			}
+			e.runFinished()
+		})
+		return
+	}
+	if dequeued != nil {
+		dequeued()
+	}
+	e.runFinished()
+}
+
+func (e *Engine) runFinished() {
+	if e.afterRunFinish != nil {
+		e.afterRunFinish()
 	}
 }
 
-// drainNextQueued dispatches the thread's next queued message, reporting
-// whether there was one.
-func (e *Engine) drainNextQueued(ctx context.Context, threadID, projectID string) bool {
-	next, err := e.store.DequeueNextMessage(ctx, threadID)
-	if err != nil || next == nil {
-		return false
-	}
-	e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
-		ProjectID: projectID,
-		ThreadID:  threadID,
-	})
-	var attIDs []string
-	for _, a := range next.Attachments {
-		attIDs = append(attIDs, a.ID)
-	}
-	go func(tid, text, mode string, atts []string) {
-		if mode == queuedMessageModeNotification || mode == queuedMessageModeSteerRedispatch {
-			_, _ = e.sendWithoutUserMessage(context.Background(), tid, text, atts, "auto", mode)
+// drainNextQueued dispatches the thread's next queued message, then calls
+// done, if set, reporting whether there was one. It dequeues under the thread
+// lock, so a send that saw the thread busy has written its queued row first
+// rather than landing after the drain with nothing left to drain it. It runs
+// on its own goroutine: callers include the session's event pump and holders
+// of the thread lock.
+func (e *Engine) drainNextQueued(threadID, projectID string, done func(drained bool)) {
+	go func() {
+		ctx := context.Background()
+		unlock := e.threadLocks.Lock(threadID)
+		var next *protocol.QueuedMessage
+		if !e.closed.Load() {
+			next, _ = e.store.DequeueNextMessage(ctx, threadID)
+		}
+		unlock()
+		if next != nil {
+			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
+				ProjectID: projectID,
+				ThreadID:  threadID,
+			})
+		}
+		if done != nil {
+			done(next != nil)
+		}
+		if next == nil {
 			return
 		}
-		_, _ = e.SendMessage(context.Background(), "", protocol.MessageSendParams{
-			ThreadID:      tid,
-			Text:          text,
-			AttachmentIDs: atts,
+		var attIDs []string
+		for _, a := range next.Attachments {
+			attIDs = append(attIDs, a.ID)
+		}
+		if next.Mode == queuedMessageModeNotification || next.Mode == queuedMessageModeSteerRedispatch {
+			_, _ = e.sendWithoutUserMessage(ctx, threadID, next.Text, attIDs, "auto", next.Mode)
+			return
+		}
+		_, _ = e.SendMessage(ctx, "", protocol.MessageSendParams{
+			ThreadID:      threadID,
+			Text:          next.Text,
+			AttachmentIDs: attIDs,
 			Delivery:      "auto",
 		})
-	}(threadID, next.Text, next.Mode, attIDs)
-	return true
+	}()
 }
 
 // drainAfterProviderTurn drains the queue after a provider-started turn ended
@@ -3971,12 +4028,11 @@ func (e *Engine) drainAfterProviderTurn(as *activeSession) {
 	if closed || e.closed.Load() {
 		return
 	}
-	ctx := context.Background()
-	thread, err := e.store.GetThread(ctx, as.threadID)
+	thread, err := e.store.GetThread(context.Background(), as.threadID)
 	if err != nil {
 		return
 	}
-	e.drainNextQueued(ctx, as.threadID, thread.ProjectID)
+	e.drainNextQueued(as.threadID, thread.ProjectID, nil)
 }
 
 func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayload) error {
@@ -4017,7 +4073,9 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 	}
 	e.armSteer(as, p.SteerID, p.Notification)
 	if err := sess.Steer(ctx, p.SteerID, p.Text, turnAtts); err != nil {
-		e.disarmSteer(as, p.SteerID)
+		// Queue the steer only behind what a held run's drain takes, so the
+		// drain cannot send it.
+		<-e.disarmSteer(as, p.SteerID)
 		// If adapter doesn't support in-flight steering, leave it in steer ledger
 		// or queue it for the next turn.
 		if errors.Is(err, provider.ErrUnsupported) {
@@ -4843,12 +4901,24 @@ func (e *Engine) loadRulesDirectory(ctx context.Context, rootDir, relDir string)
 	return sections, previewFiles
 }
 
+// Captains get every Captain Drive doc; crew threads get only docs marked forCrew.
+var captainDriveDocs = []struct {
+	path    string
+	label   string
+	forCrew bool
+}{
+	{path: "AGENTS.md", label: "Captain Instructions (Drive AGENTS.md)"},
+	{path: "CREW.md", label: "Captain Crew Rules (Drive CREW.md)", forCrew: true},
+	{path: "NOTES.md", label: "Captain Working Notes (Drive NOTES.md)"},
+}
+
 func (e *Engine) loadCaptainDriveInstructions(ctx context.Context, thread protocol.Thread) (sections []string, previewFiles []string) {
 	if e.drive == nil {
 		return nil, nil
 	}
 	captainID := ""
 	var volumeID string
+	isCrew := false
 	if thread.Kind == protocol.ThreadKindCaptain {
 		captainID = thread.ID
 		if thread.CaptainMeta != nil {
@@ -4856,6 +4926,7 @@ func (e *Engine) loadCaptainDriveInstructions(ctx context.Context, thread protoc
 		}
 	} else if thread.CaptainID != "" && thread.CaptainID != thread.ID {
 		captainID = thread.CaptainID
+		isCrew = true
 		if capThread, err := e.store.GetThread(ctx, captainID); err == nil && capThread.CaptainMeta != nil {
 			volumeID = strings.TrimSpace(capThread.CaptainMeta.VolumeID)
 		}
@@ -4882,20 +4953,10 @@ func (e *Engine) loadCaptainDriveInstructions(ctx context.Context, thread protoc
 		return nil, nil
 	}
 
-	type driveDoc struct {
-		path  string
-		label string
-	}
-	docs := []driveDoc{
-		{path: "AGENTS.md", label: "Captain Instructions (Drive AGENTS.md)"},
-		{path: "CREW.md", label: "Captain Crew Rules (Drive CREW.md)"},
-		{path: "NOTES.md", label: "Captain Working Notes (Drive NOTES.md)"},
-	}
-
 	loaded := make(map[string]bool)
 	for _, vid := range volumeIDs {
-		for _, doc := range docs {
-			if loaded[doc.path] {
+		for _, doc := range captainDriveDocs {
+			if loaded[doc.path] || (isCrew && !doc.forCrew) {
 				continue
 			}
 			fc, err := e.drive.Read(vid, doc.path, 0)
@@ -5035,7 +5096,7 @@ func formatNovaBasePrompt(thread protocol.Thread) string {
 	}
 	b.WriteString(" with the built-in `nova` MCP server connected.\n")
 	b.WriteString("Use Nova's native MCP tools whenever appropriate:\n")
-	b.WriteString("- **User Decisions (`Needs you` cards):** Whenever you need a user decision, approval, clarification, or next-step pick to continue, **ALWAYS call `clarify_questions`** with a concise `title` (what you need), brief `description` (context + your recommendation), and 2–4 concrete `options` (marking one `recommended: true`, with `allow_other: true`), then finish your turn and wait — NEVER bury questions inside prose at the end of a turn.\n")
+	b.WriteString("- **User Decisions (`Needs you` cards):** Whenever you need a user decision, approval, clarification, or next-step pick to continue, **ALWAYS call `clarify_questions`** with a concise `title` (what you need), brief `description` (context + your recommendation), and 2–4 concrete `options` (marking one `recommended: true`, with `allow_other: true`), then finish your turn and wait — NEVER bury questions inside prose at the end of a turn. When the card is all you need to say, write one short line pointing at it without repeating its title, options, or recommendation.\n")
 	b.WriteString("- **Todos, Secrets, Tool Discovery, History & Visuals:** `todos_get`, `todos_set`, `request_credentials` (ask the user for API keys/tokens/passwords via a private masked takeover card — never ask for secrets in chat or print/echo secret files; Claude Code exports them automatically via `CLAUDE_ENV_FILE`, other shells source `NOVA_SECRETS_ENV`), `tool_search` / `tool_call` (discover and invoke specialized deferred Nova tools on demand), `thread_read_item` (read full text/output of omitted or truncated items after a provider switch), `html_render` (render interactive visual reports, charts, and diagrams).\n")
 	b.WriteString("- **In-App Browser (`nova-browser`):** `browser_tabs`, `browser_navigate`, `browser_snapshot`, `browser_screenshot`, `browser_click`, `browser_type`, `browser_select`, `browser_scroll`, `browser_wait_for` (drive tabs in Nova's desktop browser pane with per-thread tab leasing; take a snapshot first to get element refs like `s1e3`).\n")
 	b.WriteString("- **Memory & Drive:** `memory_list`, `memory_get`, `memory_save`, `memory_forget`, `memory_supersede`, `drive_volumes`, `drive_tree`, `drive_read`, `drive_write`.\n")
@@ -5094,13 +5155,11 @@ func (e *Engine) formatSystemPrompt(
 	var parts []string
 	parts = append(parts, formatNovaBasePrompt(thread))
 
-	var parentCaptain *protocol.Thread
 	if thread.Kind == protocol.ThreadKindCaptain {
 		parts = append(parts, formatCaptainRolePrompt(thread, prefs))
 	} else if thread.CaptainID != "" && thread.CaptainID != thread.ID {
 		if capThread, err := e.store.GetThread(ctx, thread.CaptainID); err == nil {
-			parentCaptain = &capThread
-			parts = append(parts, formatCrewRolePrompt(parentCaptain, prefs))
+			parts = append(parts, formatCrewRolePrompt(&capThread, prefs))
 		}
 	}
 
@@ -5111,9 +5170,6 @@ func (e *Engine) formatSystemPrompt(
 	if thread.CaptainMeta != nil && strings.TrimSpace(thread.CaptainMeta.SystemNote) != "" {
 		parts = append(parts, strings.TrimSpace(thread.CaptainMeta.SystemNote))
 	}
-	if parentCaptain != nil && parentCaptain.CaptainMeta != nil && strings.TrimSpace(parentCaptain.CaptainMeta.SystemNote) != "" {
-		parts = append(parts, strings.TrimSpace(parentCaptain.CaptainMeta.SystemNote))
-	}
 	if memBlock := formatMemoryAppendix(memories); memBlock != "" {
 		parts = append(parts, memBlock)
 	}
@@ -5122,9 +5178,10 @@ func (e *Engine) formatSystemPrompt(
 
 // BuildContextPreview assembles the effective system prompt (including Nova base
 // and Captain/Crew orchestration prompts, global instructions, global/workspace
-// AGENTS.md, CLAUDE.md, .nova/rules/*, .cursor/rules/*, Captain Drive docs,
-// captain notes, and active memory topics), workspace files, active skills, and
-// memory topic count for thread.contextPreview and session launch injection.
+// AGENTS.md, CLAUDE.md, .nova/rules/*, .cursor/rules/*, role-scoped Captain
+// Drive docs, the Captain's own system note, and active memory topics),
+// workspace files, active skills, and memory topic count for
+// thread.contextPreview and session launch injection.
 func (e *Engine) BuildContextPreview(ctx context.Context, threadID string) (protocol.ThreadContextPreviewResult, error) {
 	thread, err := e.store.GetThread(ctx, threadID)
 	if err != nil {

@@ -13,6 +13,16 @@ import (
 
 func startSteerSplitThread(t *testing.T, script provider.MockTurnScript, more ...provider.MockTurnScript) (context.Context, *store.Store, *Engine, protocol.Thread) {
 	t.Helper()
+	ctx, st, eng, th := newSteerSplitThread(t, script, more...)
+	if _, err := eng.SendMessage(ctx, "cmd-1", protocol.MessageSendParams{ThreadID: th.ID, Text: "Start"}); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	return ctx, st, eng, th
+}
+
+// newSteerSplitThread is startSteerSplitThread before its first message.
+func newSteerSplitThread(t *testing.T, script provider.MockTurnScript, more ...provider.MockTurnScript) (context.Context, *store.Store, *Engine, protocol.Thread) {
+	t.Helper()
 	ctx := context.Background()
 	st := openTestStore(t)
 	eng, err := NewEngine(Config{
@@ -29,9 +39,6 @@ func startSteerSplitThread(t *testing.T, script provider.MockTurnScript, more ..
 	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Steer split", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
 	if err != nil {
 		t.Fatalf("CreateThread: %v", err)
-	}
-	if _, err := eng.SendMessage(ctx, "cmd-1", protocol.MessageSendParams{ThreadID: th.ID, Text: "Start"}); err != nil {
-		t.Fatalf("SendMessage: %v", err)
 	}
 	return ctx, st, eng, th
 }

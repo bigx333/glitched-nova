@@ -1022,8 +1022,9 @@ type codexSession struct {
 	turnStartedEmit   string
 	turnSeq           uint64
 	// usageTotal is the last thread-cumulative tokenUsage.total seen;
-	// runUsage sums the per-response deltas since the active run started.
+	// runUsage sums the per-response deltas of Codex turn usageTurnID.
 	usageTotal        *protocol.TokenUsage
+	usageTurnID       string
 	runUsage          protocol.TokenUsage
 	sampleCancel      context.CancelFunc
 	closed            bool
@@ -1400,6 +1401,7 @@ func (s *codexSession) SendTurn(ctx context.Context, input TurnInput) error {
 	s.activeRunID = runID
 	s.activeTurnID = turnID
 	s.activeMessageID = msgID
+	s.usageTurnID = ""
 	s.runUsage = protocol.TokenUsage{}
 	s.turnStartedEmit = ""
 	s.stateMu.Unlock()
@@ -2600,13 +2602,16 @@ func codexUsageDelta(prev *protocol.TokenUsage, total, last protocol.TokenUsage)
 	}
 }
 
-// handleUsageNotification turns thread/tokenUsage/updated into run-scoped
+// handleUsageNotification turns thread/tokenUsage/updated into turn-scoped
 // usage. Codex sends tokenUsage.total (thread-cumulative) and tokenUsage.last
 // (newest model response); the engine stores the latest UsageUpdate as the
-// run's usage, so we emit the sum of deltas since the run started. Context use
-// is last.totalTokens: what the newest request actually put in the window.
+// run's usage, so we emit the sum of deltas since the Codex turn started.
+// Context use is last.totalTokens: what the newest request put in the window.
+// An update outside the turn in progress only moves the baseline: emitting it
+// would hand the engine the previous turn's usage again.
 func (s *codexSession) handleUsageNotification(params json.RawMessage, rawLine []byte) {
 	var p struct {
+		TurnID     string `json:"turnId"`
 		TokenUsage struct {
 			Total              *codexTokenUsageBreakdown `json:"total"`
 			Last               *codexTokenUsageBreakdown `json:"last"`
@@ -2621,6 +2626,12 @@ func (s *codexSession) handleUsageNotification(params json.RawMessage, rawLine [
 	var runUsage, ctxTokens protocol.TokenUsage
 	if p.TokenUsage.Total == nil && p.TokenUsage.Last == nil {
 		// Legacy flat turn/usage payload: already scoped to one turn.
+		s.stateMu.Lock()
+		active := s.activeTurnID != ""
+		s.stateMu.Unlock()
+		if !active {
+			return
+		}
 		runUsage = p.codexTokenUsageBreakdown.usage()
 		ctxTokens = runUsage
 	} else {
@@ -2629,19 +2640,37 @@ func (s *codexSession) handleUsageNotification(params json.RawMessage, rawLine [
 			last = p.TokenUsage.Last.usage()
 		}
 		s.stateMu.Lock()
+		hadBaseline := s.usageTotal != nil
 		delta := last
 		if p.TokenUsage.Total != nil {
 			total := p.TokenUsage.Total.usage()
 			delta = codexUsageDelta(s.usageTotal, total, last)
 			s.usageTotal = &total
 		}
-		if s.activeRunID != "" {
+		// Count only the turn in progress; a late update for a finished
+		// turn names that turn's id.
+		turnID := s.activeTurnID
+		if p.TurnID != "" && p.TurnID != turnID {
+			turnID = ""
+		}
+		if turnID != "" {
+			if turnID != s.usageTurnID {
+				s.usageTurnID = turnID
+				s.runUsage = protocol.TokenUsage{}
+			}
 			s.runUsage = addTokenUsage(s.runUsage, delta)
 		}
 		runUsage = s.runUsage
 		s.stateMu.Unlock()
-		ctxTokens = last
-		if p.TokenUsage.Last == nil {
+		if turnID == "" {
+			return
+		}
+		switch {
+		case p.TokenUsage.Last != nil:
+			ctxTokens = last
+		case hadBaseline:
+			// No last: one response's delta is the best stand-in; the
+			// total would be the whole thread.
 			ctxTokens = delta
 		}
 	}

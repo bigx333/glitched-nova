@@ -684,7 +684,7 @@ func (s *Server) currentCaptainInfo(ctx context.Context) (title string, isCaptai
 		return strings.TrimSpace(th.Title), false, nil
 	}
 	s.threadKindMu.Lock()
-	tk := s.threadKind
+	tk := s.threadRole.kind
 	s.threadKindMu.Unlock()
 	if tk == protocol.ThreadKindCaptain {
 		return "", true, nil
@@ -713,7 +713,7 @@ func (s *Server) ensureCurrentCaptainDriveVolume(ctx context.Context) (protocol.
 	} else {
 		// Fallback when ThreadGet fails: check configured thread kind and existing captain volumes.
 		s.threadKindMu.Lock()
-		isCaptain = s.threadKind == protocol.ThreadKindCaptain
+		isCaptain = s.threadRole.kind == protocol.ThreadKindCaptain
 		s.threadKindMu.Unlock()
 	}
 
