@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strconv"
 	"strings"
@@ -101,6 +102,9 @@ func (s *AppState) PollRateLimits(now time.Time, active, force bool) {
 	if s == nil || s.Backend == nil || s.rateLimitsLoading {
 		return
 	}
+	if s.Connection != "" && s.Connection != ConnConnected {
+		return
+	}
 	never := s.rateLimitsFetchedAt.IsZero()
 	due := active && now.Sub(s.rateLimitsFetchedAt) >= RateLimitPollInterval
 	if !force && !never && !due {
@@ -120,6 +124,9 @@ func (s *AppState) PollRateLimits(now time.Time, active, force bool) {
 			return
 		}
 		s.rateLimitsLoading = false
+		if errors.Is(err, ErrBackendUnavailable) {
+			return
+		}
 		s.rateLimitsFetchedAt = now
 		if err == nil {
 			s.SetRateLimits(res.Providers)

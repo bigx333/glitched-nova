@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"glitched-nova/internal/daemon/hosts"
@@ -43,26 +44,45 @@ func (s *Server) handleProviderRateLimits(ctx context.Context, req protocol.Requ
 		return remote, nil
 	}
 	providerID := strings.TrimSpace(p.ProviderID)
-	if p.Refresh && s.registry != nil {
-		refreshCtx, cancel := context.WithTimeout(ctx, rateLimitRefreshTimeout)
-		s.registry.RefreshRateLimits(refreshCtx, providerID, true)
-		cancel()
-	}
-	var all []protocol.ProviderRateLimits
-	if s.registry != nil {
-		all = stampRateLimitsHostID(s.registry.RateLimitSnapshot(providerID), hosts.LocalHostIDAlias)
-	}
+	var remotes []protocol.Host
 	if strings.TrimSpace(p.HostID) == "" {
-		for _, h := range s.onlineRemoteHosts(ctx) {
+		remotes = s.onlineRemoteHosts(ctx)
+	}
+	fanCtx, cancel := context.WithTimeout(ctx, rateLimitRefreshTimeout)
+	defer cancel()
+
+	var (
+		localLimits  []protocol.ProviderRateLimits
+		remoteSlices = make([][]protocol.ProviderRateLimits, len(remotes))
+		wg           sync.WaitGroup
+	)
+	if s.registry != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if p.Refresh {
+				s.registry.RefreshRateLimits(fanCtx, providerID, true)
+			}
+			localLimits = stampRateLimitsHostID(s.registry.RateLimitSnapshot(providerID), hosts.LocalHostIDAlias)
+		}()
+	}
+	for i, h := range remotes {
+		wg.Add(1)
+		go func(idx int, hostID string) {
+			defer wg.Done()
 			var remote protocol.ProviderRateLimitsResult
 			rp := protocol.ProviderRateLimitsParams{HostID: hosts.LocalHostIDAlias, ProviderID: providerID, Refresh: p.Refresh}
-			if err := s.proxyTypedRPC(ctx, h.ID, protocol.MethodProviderRateLimits, rp, &remote); err == nil {
-				all = append(all, stampRateLimitsHostID(remote.Providers, h.ID)...)
+			if err := s.proxyTypedRPC(fanCtx, hostID, protocol.MethodProviderRateLimits, rp, &remote); err == nil {
+				remoteSlices[idx] = stampRateLimitsHostID(remote.Providers, hostID)
 			}
-		}
+		}(i, h.ID)
 	}
-	if all == nil {
-		all = []protocol.ProviderRateLimits{}
+	wg.Wait()
+
+	all := make([]protocol.ProviderRateLimits, 0, len(localLimits))
+	all = append(all, localLimits...)
+	for _, rs := range remoteSlices {
+		all = append(all, rs...)
 	}
 	return protocol.ProviderRateLimitsResult{Providers: all}, nil
 }
@@ -134,10 +154,10 @@ func (s *Server) scheduleLimitResume(threadID, runID string, status protocol.Run
 	if status != protocol.RunStatusFailed || s.shutting.Load() || s.store == nil || s.registry == nil {
 		return
 	}
-	s.armLimitResume(threadID, limitResumeSettle, func(*limitResumeTimer) { s.evaluateLimitResume(threadID, runID) })
+	s.armLimitResume(threadID, limitResumeSettle, func(baseCtx context.Context) { s.evaluateLimitResume(baseCtx, threadID, runID) })
 }
 
-func (s *Server) armLimitResume(threadID string, after time.Duration, fn func(t *limitResumeTimer)) {
+func (s *Server) armLimitResume(threadID string, after time.Duration, fn func(ctx context.Context)) {
 	s.limitResumeMu.Lock()
 	defer s.limitResumeMu.Unlock()
 	if s.shutting.Load() {
@@ -146,22 +166,46 @@ func (s *Server) armLimitResume(threadID string, after time.Duration, fn func(t 
 	if s.limitResumeTimers == nil {
 		s.limitResumeTimers = make(map[string]*limitResumeTimer)
 	}
+	if s.limitResumeCtx == nil {
+		s.limitResumeCtx, s.limitResumeCancel = context.WithCancel(context.Background())
+	}
 	if old := s.limitResumeTimers[threadID]; old != nil {
 		old.timer.Stop()
 	}
+	baseCtx := s.limitResumeCtx
 	t := &limitResumeTimer{}
-	// The callback reads only t itself, set before the map holds it.
-	t.timer = time.AfterFunc(after, func() { fn(t) })
+	// Claim the map slot and register on limitResumeWG under limitResumeMu so
+	// stopLimitResumes cannot miss an in-flight callback, and superseded
+	// timers drop cleanly.
+	t.timer = time.AfterFunc(after, func() {
+		s.limitResumeMu.Lock()
+		if s.shutting.Load() || s.limitResumeTimers[threadID] != t {
+			s.limitResumeMu.Unlock()
+			return
+		}
+		delete(s.limitResumeTimers, threadID)
+		s.limitResumeWG.Add(1)
+		s.limitResumeMu.Unlock()
+		defer s.limitResumeWG.Done()
+		fn(baseCtx)
+	})
 	s.limitResumeTimers[threadID] = t
 }
 
 func (s *Server) stopLimitResumes() {
 	s.limitResumeMu.Lock()
-	defer s.limitResumeMu.Unlock()
 	for id, t := range s.limitResumeTimers {
 		t.timer.Stop()
 		delete(s.limitResumeTimers, id)
 	}
+	cancel := s.limitResumeCancel
+	s.limitResumeCancel = nil
+	s.limitResumeCtx = nil
+	s.limitResumeMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	s.limitResumeWG.Wait()
 }
 
 // limitResumeTarget reports when threadID's provider limit resets, if the
@@ -212,42 +256,31 @@ func (s *Server) limitResumeTarget(ctx context.Context, threadID, runID string) 
 	return *w.ResetsAt, true
 }
 
-func (s *Server) evaluateLimitResume(threadID, runID string) {
-	if s.shutting.Load() {
+func (s *Server) evaluateLimitResume(baseCtx context.Context, threadID, runID string) {
+	if s.shutting.Load() || baseCtx.Err() != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(baseCtx, 10*time.Second)
 	defer cancel()
 	resetAt, ok := s.limitResumeTarget(ctx, threadID, runID)
 	if !ok {
 		return
 	}
 	wait := resetAt.Sub(limitResumeNow()) + limitResumeGrace
-	s.armLimitResume(threadID, wait, func(t *limitResumeTimer) { s.fireLimitResume(threadID, runID, t) })
+	s.armLimitResume(threadID, wait, func(nextCtx context.Context) { s.fireLimitResume(nextCtx, threadID, runID) })
 }
 
-func (s *Server) fireLimitResume(threadID, runID string, self *limitResumeTimer) {
-	if s.shutting.Load() {
+func (s *Server) fireLimitResume(baseCtx context.Context, threadID, runID string) {
+	if s.shutting.Load() || baseCtx.Err() != nil {
 		return
 	}
-	s.limitResumeMu.Lock()
-	current := s.limitResumeTimers[threadID] == self
-	if current {
-		delete(s.limitResumeTimers, threadID)
-	}
-	s.limitResumeMu.Unlock()
-	// A newer arm replaced this timer after it fired: that one decides.
-	if !current {
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(baseCtx, 30*time.Second)
 	defer cancel()
 	// Re-check everything: the user may have sent a message, archived the
 	// thread or turned the setting off while we waited. A still-rejected
 	// window (a later reset) re-arms instead of sending.
 	if _, stillLimited := s.limitResumeTarget(ctx, threadID, runID); stillLimited {
-		s.evaluateLimitResume(threadID, runID)
+		s.evaluateLimitResume(baseCtx, threadID, runID)
 		return
 	}
 	prefs, err := s.store.GetPreferences(ctx)
@@ -260,6 +293,9 @@ func (s *Server) fireLimitResume(threadID, runID string, self *limitResumeTimer)
 	}
 	runs, err := s.store.ListRuns(ctx, threadID)
 	if err != nil || len(runs) == 0 || runs[len(runs)-1].ID != runID {
+		return
+	}
+	if s.shutting.Load() || ctx.Err() != nil {
 		return
 	}
 	_, _ = s.engine.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: threadID, Text: limitResumePrompt})

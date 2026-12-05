@@ -246,3 +246,50 @@ func TestRateLimitRefreshIn(t *testing.T) {
 		t.Fatalf("overdue poll: got %v", d)
 	}
 }
+
+type unavailableOnceRateLimitBackend struct {
+	rateLimitBackend
+	fail bool
+}
+
+func (b *unavailableOnceRateLimitBackend) Call(ctx context.Context, method string, params any, result any) error {
+	if method == protocol.MethodProviderRateLimits && b.fail {
+		return ErrBackendUnavailable
+	}
+	return b.rateLimitBackend.Call(ctx, method, params, result)
+}
+
+func TestPollRateLimitsSkipsStartupAndUnavailableSuppression(t *testing.T) {
+	b := &unavailableOnceRateLimitBackend{
+		rateLimitBackend: rateLimitBackend{
+			result: []protocol.ProviderRateLimits{{ProviderID: "claude", HostID: "local"}},
+		},
+	}
+	s := NewAppState(b)
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+
+	// Disconnected/reconnecting window skips polling until connected.
+	s.Connection = ConnReconnecting
+	s.PollRateLimits(now, true, false)
+	if len(b.calls) != 0 || !s.RateLimitsFetchedAt().IsZero() {
+		t.Fatalf("expected no poll while reconnecting, calls=%d fetchedAt=%v", len(b.calls), s.RateLimitsFetchedAt())
+	}
+
+	// Backend unavailable while connected does not suppress the next poll.
+	s.Connection = ConnConnected
+	b.fail = true
+	s.PollRateLimits(now, true, false)
+	if !s.RateLimitsFetchedAt().IsZero() {
+		t.Fatalf("ErrBackendUnavailable must not stamp rateLimitsFetchedAt, got %v", s.RateLimitsFetchedAt())
+	}
+
+	// Next poll once backend is ready succeeds immediately within the interval.
+	b.fail = false
+	s.PollRateLimits(now.Add(time.Second), true, false)
+	if len(b.calls) != 1 || b.calls[0].Refresh {
+		t.Fatalf("expected immediate initial store load once available, calls=%+v", b.calls)
+	}
+	if _, ok := s.RateLimitsFor("", "claude"); !ok {
+		t.Fatal("expected claude limits once backend became available")
+	}
+}

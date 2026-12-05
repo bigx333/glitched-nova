@@ -245,6 +245,9 @@ type Server struct {
 
 	limitResumeMu     sync.Mutex
 	limitResumeTimers map[string]*limitResumeTimer // threadID -> pending auto-resume
+	limitResumeCtx    context.Context
+	limitResumeCancel context.CancelFunc
+	limitResumeWG     sync.WaitGroup
 }
 
 type newbornCaptainWatch struct {
