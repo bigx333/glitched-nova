@@ -1075,6 +1075,11 @@ type claudeSession struct {
 	cache             *claudeCacheState
 	lastPromptTokens  int64
 	cacheExpires      time.Time
+	// model is the session's main model as reported by system/init.
+	model string
+	// contextWindow is the main model's window from a result's modelUsage;
+	// 0 until the first result reports it.
+	contextWindow int64
 
 	emitMu       sync.RWMutex
 	eventsClosed bool
@@ -2037,6 +2042,11 @@ func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tool
 				s.adapter.observeSessionModel(model)
 			}
 		}
+		if model != "" {
+			s.stateMu.Lock()
+			s.model = model
+			s.stateMu.Unlock()
+		}
 		if sessionID == "" {
 			s.stateMu.Lock()
 			sessionID = s.providerSessionID
@@ -2727,6 +2737,7 @@ func parseClarifyQuestions(rawQuestions []json.RawMessage) []protocol.ClarifyQue
 }
 
 func (s *claudeSession) handleResult(subtype string, isError bool, resultText, errField string, costUSD float64, rawUsage json.RawMessage, rawLine []byte) {
+	s.observeModelUsage(rawLine)
 	var finalUsage *protocol.TokenUsage
 	if meta, ok := parseClaudeUsageMeta(rawUsage, costUSD); ok {
 		merged := s.mergeAndEmitUsageMeta(meta)
@@ -2839,8 +2850,89 @@ func (s *claudeSession) clock() time.Time {
 	return time.Now()
 }
 
+// claudeDefaultContextWindow is the window assumed for a model the CLI has
+// not yet reported and the adapter does not know.
+const claudeDefaultContextWindow = 200_000
+
+// canonicalClaudeModel folds a model ID for comparison, dropping the [1m]
+// context suffix the CLI accepts on --model but omits from modelUsage keys.
+func canonicalClaudeModel(id string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(id)), "[1m]")
+}
+
+// observeModelUsage records the main model's context window from a result's
+// modelUsage map. The map also lists subagent models, so only the entry
+// matching the session's model counts; a lone entry is the main model when
+// the session's model is unknown or an alias.
+func (s *claudeSession) observeModelUsage(rawLine []byte) {
+	var frame struct {
+		ModelUsage map[string]struct {
+			ContextWindow int64 `json:"contextWindow"`
+		} `json:"modelUsage"`
+	}
+	if json.Unmarshal(rawLine, &frame) != nil || len(frame.ModelUsage) == 0 {
+		return
+	}
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	model := s.model
+	if model == "" {
+		model = s.req.Model
+	}
+	want := canonicalClaudeModel(normalizeWireModel(model))
+	var window int64
+	if want != "" && !isClaudeAlias(want) {
+		for id, mu := range frame.ModelUsage {
+			if canonicalClaudeModel(id) == want {
+				window = mu.ContextWindow
+				break
+			}
+		}
+	} else if len(frame.ModelUsage) == 1 {
+		for _, mu := range frame.ModelUsage {
+			window = mu.ContextWindow
+		}
+	}
+	if window > 0 {
+		s.contextWindow = window
+	}
+}
+
+// contextLimit returns the main model's context window: the one the CLI
+// reported, else 1M for a [1m] model, else the adapter's known window, else
+// claudeDefaultContextWindow. Never 0.
+func (s *claudeSession) contextLimit() int64 {
+	s.stateMu.Lock()
+	window := s.contextWindow
+	model := s.model
+	s.stateMu.Unlock()
+	if window > 0 {
+		return window
+	}
+	for _, id := range []string{model, s.req.Model} {
+		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(id)), "[1m]") {
+			return 1_000_000
+		}
+	}
+	if model == "" {
+		model = s.req.Model
+	}
+	if s.adapter != nil {
+		if want := canonicalClaudeModel(model); want != "" {
+			models, _ := s.adapter.CachedModels()
+			for _, m := range models {
+				if canonicalClaudeModel(m.ID) == want && m.ContextWindow > 0 {
+					return m.ContextWindow
+				}
+			}
+		}
+	}
+	return claudeDefaultContextWindow
+}
+
 func (s *claudeSession) mergeAndEmitUsageMeta(meta claudeUsageMeta) protocol.TokenUsage {
 	u := meta.Usage
+	limit := s.contextLimit()
 	s.stateMu.Lock()
 	if u.InputTokens > 0 {
 		s.lastUsage.InputTokens = u.InputTokens
@@ -2885,7 +2977,9 @@ func (s *claudeSession) mergeAndEmitUsageMeta(meta claudeUsageMeta) protocol.Tok
 			compactExpires = s.cache.compactable(s.lastPromptTokens, s.cacheExpires)
 		}
 		ctxUsage = &protocol.ContextUsage{
-			UsedTokens: s.lastPromptTokens,
+			UsedTokens:  s.lastPromptTokens,
+			LimitTokens: limit,
+			PercentUsed: float64(s.lastPromptTokens) / float64(limit) * 100,
 		}
 	}
 	s.stateMu.Unlock()

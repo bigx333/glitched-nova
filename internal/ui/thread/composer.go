@@ -1559,18 +1559,13 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 	}
 
 	tk := novaStyle(p)
-	pct := usage.PercentUsed
-	if pct <= 0 && usage.LimitTokens > 0 {
-		pct = float64(usage.UsedTokens) / float64(usage.LimitTokens) * 100
-	}
+	label, pct, limitKnown := contextMeterLabel(usage)
 	fg := tk.Muted2
 	if pct >= 85 {
 		fg = tk.Destructive
 	} else if pct >= 65 {
 		fg = tk.WarningFg
 	}
-
-	label := fmt.Sprintf("%s / %s (%.0f%%)", formatCompactTokens(usage.UsedTokens), formatCompactTokens(usage.LimitTokens), pct)
 
 	anchor := ui.ButtonBase(c.Key("ctx-meter-"+threadID)).
 		Bind(&cs.ContextHandle).
@@ -1589,7 +1584,11 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 	})
 	anchor.Children(func() {
 		ui.Box(c).Size(6, 6).Radius(3).Background(fg)
-		ui.Text(c, fmt.Sprintf("%.0f%%", pct)).
+		short := formatCompactTokens(usage.UsedTokens)
+		if limitKnown {
+			short = fmt.Sprintf("%.0f%%", pct)
+		}
+		ui.Text(c, short).
 			FontSize(12).
 			FontWeight(500).
 			TextColor(fg).
@@ -1604,17 +1603,18 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 				ui.Text(c, label).FontSize(11).TextColor(fg).FontFeatures("tnum")
 			})
 
-			// Progress track
-			barPct := float32(pct)
-			if barPct > 100 {
-				barPct = 100
+			if limitKnown {
+				barPct := float32(pct)
+				if barPct > 100 {
+					barPct = 100
+				}
+				if barPct < 2 && usage.UsedTokens > 0 {
+					barPct = 2
+				}
+				ui.Row(c).FillWidth().Height(6).Radius(3).Background(p.Surface).Clip().Children(func() {
+					ui.Box(c).Width(236 * barPct / 100).FillHeight().Background(fg)
+				})
 			}
-			if barPct < 2 && usage.UsedTokens > 0 {
-				barPct = 2
-			}
-			ui.Row(c).FillWidth().Height(6).Radius(3).Background(p.Surface).Clip().Children(func() {
-				ui.Box(c).Width(236 * barPct / 100).FillHeight().Background(fg)
-			})
 
 			// Segment breakdown
 			if len(usage.Segments) > 0 {
@@ -1649,6 +1649,20 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 			})
 		})
 	})
+}
+
+// contextMeterLabel formats usage for the context meter. With no known limit
+// it shows the token count alone rather than "/ 0 (0%)".
+func contextMeterLabel(usage *protocol.ContextUsage) (label string, pct float64, limitKnown bool) {
+	used := formatCompactTokens(usage.UsedTokens)
+	if usage.LimitTokens <= 0 {
+		return used, 0, false
+	}
+	pct = usage.PercentUsed
+	if pct <= 0 {
+		pct = float64(usage.UsedTokens) / float64(usage.LimitTokens) * 100
+	}
+	return fmt.Sprintf("%s / %s (%.0f%%)", used, formatCompactTokens(usage.LimitTokens), pct), pct, true
 }
 
 func composerWorkspaceRoot(st *state.AppState, cs *composerState, threadID string) string {
