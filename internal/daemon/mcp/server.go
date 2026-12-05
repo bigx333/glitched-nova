@@ -145,8 +145,8 @@ type Server struct {
 	out            io.Writer
 
 	threadKindMu       sync.Mutex
-	threadKind         protocol.ThreadKind
-	threadKindResolved bool
+	threadRole         threadRole
+	threadRoleResolved bool
 
 	writeMu   sync.Mutex
 	toolOrder []string
@@ -179,8 +179,8 @@ func NewServer(cfg Config) (*Server, error) {
 		tk = protocol.ThreadKind(strings.ToLower(strings.TrimSpace(os.Getenv("NOVA_THREAD_KIND"))))
 	}
 	if tk != "" {
-		s.threadKind = tk
-		s.threadKindResolved = true
+		s.threadRole = threadRole{kind: tk}
+		s.threadRoleResolved = true
 	}
 	s.registerDefaultTools()
 	return s, nil
@@ -200,37 +200,42 @@ func (s *Server) AllTools() []ToolDefinition {
 // for the server's currently known thread context and discovery mode.
 func (s *Server) Tools() []ToolDefinition {
 	s.threadKindMu.Lock()
-	tk := s.threadKind
+	role := s.threadRole
 	s.threadKindMu.Unlock()
-	return s.exposedToolsForKind(tk)
+	return s.exposedToolsForRole(role)
 }
 
 func (s *Server) toolsForContext(ctx context.Context) []ToolDefinition {
-	return s.exposedToolsForKind(s.resolveThreadKind(ctx))
+	return s.exposedToolsForRole(s.resolveThreadRole(ctx))
 }
 
-func (s *Server) resolveThreadKind(ctx context.Context) protocol.ThreadKind {
+func (s *Server) resolveThreadRole(ctx context.Context) threadRole {
 	s.threadKindMu.Lock()
-	if s.threadKindResolved {
-		tk := s.threadKind
+	if s.threadRoleResolved {
+		role := s.threadRole
 		s.threadKindMu.Unlock()
-		return tk
+		return role
 	}
 	s.threadKindMu.Unlock()
 
 	if s.client == nil || s.threadID == "" {
-		return ""
+		return threadRole{}
 	}
 	th, err := s.client.ThreadGet(ctx, s.threadID)
 	s.threadKindMu.Lock()
 	defer s.threadKindMu.Unlock()
-	if !s.threadKindResolved {
+	if !s.threadRoleResolved {
 		if err == nil && th != nil {
-			s.threadKind = protocol.ThreadKind(strings.ToLower(strings.TrimSpace(string(th.Kind))))
+			kind := protocol.ThreadKind(strings.ToLower(strings.TrimSpace(string(th.Kind))))
+			capID := strings.TrimSpace(th.CaptainID)
+			s.threadRole = threadRole{
+				kind:   kind,
+				isCrew: capID != "" && capID != strings.TrimSpace(th.ID),
+			}
 		}
-		s.threadKindResolved = true
+		s.threadRoleResolved = true
 	}
-	return s.threadKind
+	return s.threadRole
 }
 
 func parseEnvBool(raw string) bool {

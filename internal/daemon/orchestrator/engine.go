@@ -4901,12 +4901,24 @@ func (e *Engine) loadRulesDirectory(ctx context.Context, rootDir, relDir string)
 	return sections, previewFiles
 }
 
+// Captains get every Captain Drive doc; crew threads get only docs marked forCrew.
+var captainDriveDocs = []struct {
+	path    string
+	label   string
+	forCrew bool
+}{
+	{path: "AGENTS.md", label: "Captain Instructions (Drive AGENTS.md)"},
+	{path: "CREW.md", label: "Captain Crew Rules (Drive CREW.md)", forCrew: true},
+	{path: "NOTES.md", label: "Captain Working Notes (Drive NOTES.md)"},
+}
+
 func (e *Engine) loadCaptainDriveInstructions(ctx context.Context, thread protocol.Thread) (sections []string, previewFiles []string) {
 	if e.drive == nil {
 		return nil, nil
 	}
 	captainID := ""
 	var volumeID string
+	isCrew := false
 	if thread.Kind == protocol.ThreadKindCaptain {
 		captainID = thread.ID
 		if thread.CaptainMeta != nil {
@@ -4914,6 +4926,7 @@ func (e *Engine) loadCaptainDriveInstructions(ctx context.Context, thread protoc
 		}
 	} else if thread.CaptainID != "" && thread.CaptainID != thread.ID {
 		captainID = thread.CaptainID
+		isCrew = true
 		if capThread, err := e.store.GetThread(ctx, captainID); err == nil && capThread.CaptainMeta != nil {
 			volumeID = strings.TrimSpace(capThread.CaptainMeta.VolumeID)
 		}
@@ -4940,20 +4953,10 @@ func (e *Engine) loadCaptainDriveInstructions(ctx context.Context, thread protoc
 		return nil, nil
 	}
 
-	type driveDoc struct {
-		path  string
-		label string
-	}
-	docs := []driveDoc{
-		{path: "AGENTS.md", label: "Captain Instructions (Drive AGENTS.md)"},
-		{path: "CREW.md", label: "Captain Crew Rules (Drive CREW.md)"},
-		{path: "NOTES.md", label: "Captain Working Notes (Drive NOTES.md)"},
-	}
-
 	loaded := make(map[string]bool)
 	for _, vid := range volumeIDs {
-		for _, doc := range docs {
-			if loaded[doc.path] {
+		for _, doc := range captainDriveDocs {
+			if loaded[doc.path] || (isCrew && !doc.forCrew) {
 				continue
 			}
 			fc, err := e.drive.Read(vid, doc.path, 0)
@@ -5093,7 +5096,7 @@ func formatNovaBasePrompt(thread protocol.Thread) string {
 	}
 	b.WriteString(" with the built-in `nova` MCP server connected.\n")
 	b.WriteString("Use Nova's native MCP tools whenever appropriate:\n")
-	b.WriteString("- **User Decisions (`Needs you` cards):** Whenever you need a user decision, approval, clarification, or next-step pick to continue, **ALWAYS call `clarify_questions`** with a concise `title` (what you need), brief `description` (context + your recommendation), and 2–4 concrete `options` (marking one `recommended: true`, with `allow_other: true`), then finish your turn and wait — NEVER bury questions inside prose at the end of a turn.\n")
+	b.WriteString("- **User Decisions (`Needs you` cards):** Whenever you need a user decision, approval, clarification, or next-step pick to continue, **ALWAYS call `clarify_questions`** with a concise `title` (what you need), brief `description` (context + your recommendation), and 2–4 concrete `options` (marking one `recommended: true`, with `allow_other: true`), then finish your turn and wait — NEVER bury questions inside prose at the end of a turn. When the card is all you need to say, write one short line pointing at it without repeating its title, options, or recommendation.\n")
 	b.WriteString("- **Todos, Secrets, Tool Discovery, History & Visuals:** `todos_get`, `todos_set`, `request_credentials` (ask the user for API keys/tokens/passwords via a private masked takeover card — never ask for secrets in chat or print/echo secret files; Claude Code exports them automatically via `CLAUDE_ENV_FILE`, other shells source `NOVA_SECRETS_ENV`), `tool_search` / `tool_call` (discover and invoke specialized deferred Nova tools on demand), `thread_read_item` (read full text/output of omitted or truncated items after a provider switch), `html_render` (render interactive visual reports, charts, and diagrams).\n")
 	b.WriteString("- **In-App Browser (`nova-browser`):** `browser_tabs`, `browser_navigate`, `browser_snapshot`, `browser_screenshot`, `browser_click`, `browser_type`, `browser_select`, `browser_scroll`, `browser_wait_for` (drive tabs in Nova's desktop browser pane with per-thread tab leasing; take a snapshot first to get element refs like `s1e3`).\n")
 	b.WriteString("- **Memory & Drive:** `memory_list`, `memory_get`, `memory_save`, `memory_forget`, `memory_supersede`, `drive_volumes`, `drive_tree`, `drive_read`, `drive_write`.\n")
@@ -5152,13 +5155,11 @@ func (e *Engine) formatSystemPrompt(
 	var parts []string
 	parts = append(parts, formatNovaBasePrompt(thread))
 
-	var parentCaptain *protocol.Thread
 	if thread.Kind == protocol.ThreadKindCaptain {
 		parts = append(parts, formatCaptainRolePrompt(thread, prefs))
 	} else if thread.CaptainID != "" && thread.CaptainID != thread.ID {
 		if capThread, err := e.store.GetThread(ctx, thread.CaptainID); err == nil {
-			parentCaptain = &capThread
-			parts = append(parts, formatCrewRolePrompt(parentCaptain, prefs))
+			parts = append(parts, formatCrewRolePrompt(&capThread, prefs))
 		}
 	}
 
@@ -5169,9 +5170,6 @@ func (e *Engine) formatSystemPrompt(
 	if thread.CaptainMeta != nil && strings.TrimSpace(thread.CaptainMeta.SystemNote) != "" {
 		parts = append(parts, strings.TrimSpace(thread.CaptainMeta.SystemNote))
 	}
-	if parentCaptain != nil && parentCaptain.CaptainMeta != nil && strings.TrimSpace(parentCaptain.CaptainMeta.SystemNote) != "" {
-		parts = append(parts, strings.TrimSpace(parentCaptain.CaptainMeta.SystemNote))
-	}
 	if memBlock := formatMemoryAppendix(memories); memBlock != "" {
 		parts = append(parts, memBlock)
 	}
@@ -5180,9 +5178,10 @@ func (e *Engine) formatSystemPrompt(
 
 // BuildContextPreview assembles the effective system prompt (including Nova base
 // and Captain/Crew orchestration prompts, global instructions, global/workspace
-// AGENTS.md, CLAUDE.md, .nova/rules/*, .cursor/rules/*, Captain Drive docs,
-// captain notes, and active memory topics), workspace files, active skills, and
-// memory topic count for thread.contextPreview and session launch injection.
+// AGENTS.md, CLAUDE.md, .nova/rules/*, .cursor/rules/*, role-scoped Captain
+// Drive docs, the Captain's own system note, and active memory topics),
+// workspace files, active skills, and memory topic count for
+// thread.contextPreview and session launch injection.
 func (e *Engine) BuildContextPreview(ctx context.Context, threadID string) (protocol.ThreadContextPreviewResult, error) {
 	thread, err := e.store.GetThread(ctx, threadID)
 	if err != nil {

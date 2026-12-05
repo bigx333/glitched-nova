@@ -1110,7 +1110,7 @@ func formatCrewWakePrompt(items []CrewCompletionSummary) string {
 			fmt.Fprintf(&b, "  Summary: %s\n", it.Summary)
 		}
 	}
-	b.WriteString("\nReview the crew outcome(s) and decide next steps.")
+	b.WriteString("\nVerify claims against PR checks, overview/comments, or crew_read before reporting; update affected issues and NOTES.md, then decide next steps.")
 	return b.String()
 }
 
