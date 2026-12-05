@@ -1,6 +1,7 @@
 package thread
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"path/filepath"
@@ -73,12 +74,11 @@ func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 	if cs.ProjectID != "" && !slices.ContainsFunc(hostProjects, func(pr protocol.Project) bool { return pr.ID == cs.ProjectID }) {
 		cs.ProjectID = ""
 		cs.WorktreePath = ""
+		cs.UserPickedBranch = false
 	}
 	if cs.ProjectID == "" && len(hostProjects) > 0 && !cs.SkipProjectSetup {
 		cs.ProjectID = hostProjects[0].ID
-		if hostProjects[0].DefaultBranch != "" {
-			cs.Branch = hostProjects[0].DefaultBranch
-		}
+		cs.UserPickedBranch = false
 	}
 
 	root.Children(func() {
@@ -214,15 +214,13 @@ func selectHomeHost(st *state.AppState, cs *composerState, hostID string) {
 	cs.HostID = st.NormalizeLaunchHostID(hostID)
 	cs.WorktreePath = ""
 	cs.ShowCustomWorktreeInput = false
+	cs.UserPickedBranch = false
 
 	hostProjects := st.ProjectsForHost(cs.HostID)
 	if len(hostProjects) > 0 {
 		cs.ProjectID = hostProjects[0].ID
 		cs.SkipProjectSetup = false
-		if hostProjects[0].DefaultBranch != "" {
-			cs.Branch = hostProjects[0].DefaultBranch
-		}
-		if cs.RunOn == "" || cs.RunOn == "scratch" {
+		if cs.RunOn == "" || cs.RunOn == "scratch" || cs.RunOn == "existing_worktree" {
 			cs.RunOn = "worktree"
 		}
 	} else {
@@ -289,6 +287,149 @@ func hostMenuSubtitle(h protocol.Host) string {
 	return strings.Join(parts, " · ")
 }
 
+// worktreeBranchPrefix is the prefix the daemon gives branches of new Nova
+// worktrees (internal/daemon/runtime/git/worktree.go).
+const worktreeBranchPrefix = "glitched-nova/"
+
+// homeBranchState is the branch the launch bar shows and submits for the
+// selected workspace mode.
+type homeBranchState struct {
+	// Base is set when Branch is the ref a new worktree or sandbox branches
+	// from, which the user can pick. Otherwise Branch is the branch already
+	// checked out in the target directory and is read-only; "" hides it.
+	Base   bool
+	Branch string
+}
+
+// resolveHomeBranchState is the one place that decides which branch a launch
+// uses. A new worktree or sandbox branches from the user's pick or the
+// project's default branch, never from whatever happens to be checked out.
+// Checkout and existing-worktree launches run on the branch already on disk.
+func resolveHomeBranchState(st *state.AppState, cs *composerState, proj *protocol.Project, selectedWT *protocol.Worktree, fetched protocol.GitBranchesResult, hasFetched bool) homeBranchState {
+	if proj == nil {
+		return homeBranchState{}
+	}
+	defaultBranch := strings.TrimSpace(proj.DefaultBranch)
+	current := strings.TrimSpace(fetched.Current)
+	if !st.IsCloudProviderHost(cs.HostID) {
+		switch cs.RunOn {
+		case "checkout":
+			return homeBranchState{Branch: cmp.Or(current, defaultBranch, "main")}
+		case "existing_worktree":
+			if hasFetched && current != "" {
+				return homeBranchState{Branch: current}
+			}
+			if selectedWT != nil && strings.TrimSpace(selectedWT.Branch) != "" {
+				return homeBranchState{Branch: strings.TrimSpace(selectedWT.Branch)}
+			}
+			return homeBranchState{}
+		}
+	}
+
+	known := func(b string) bool {
+		return b != "" && (!hasFetched || len(fetched.Branches) == 0 || b == current || slices.Contains(fetched.Branches, b))
+	}
+	picked := strings.TrimSpace(cs.Branch)
+	firstPrimary := ""
+	for _, b := range fetched.Branches {
+		if b = strings.TrimSpace(b); b != "" && !strings.HasPrefix(b, worktreeBranchPrefix) {
+			firstPrimary = b
+			break
+		}
+	}
+	base := cmp.Or(current, defaultBranch, "main")
+	if strings.HasPrefix(current, worktreeBranchPrefix) && firstPrimary != "" {
+		base = firstPrimary
+	}
+	switch {
+	case cs.UserPickedBranch && known(picked):
+		base = picked
+	case known(defaultBranch):
+		base = defaultBranch
+	case slices.Contains(fetched.Branches, "main"):
+		base = "main"
+	case slices.Contains(fetched.Branches, "master"):
+		base = "master"
+	}
+	return homeBranchState{Base: true, Branch: base}
+}
+
+// homeBranchLookupHostID returns the host that owns the checkout inspected by
+// git.branches. Cloud sandboxes are synthetic until launch, so a local project
+// launched in Cloud still reads its branch list from its source host.
+func homeBranchLookupHostID(st *state.AppState, cs *composerState, proj *protocol.Project) string {
+	if st != nil && st.IsCloudProviderHost(cs.HostID) && proj != nil && strings.TrimSpace(proj.RootPath) != "" && !st.IsCloudProviderHost(proj.HostID) {
+		return proj.HostID
+	}
+	return cs.HostID
+}
+
+// currentHomeBranchState resolves the launch branch from cached git.branches
+// results without starting a request.
+func currentHomeBranchState(st *state.AppState, cs *composerState) homeBranchState {
+	proj := homeActiveProject(st, cs)
+	fetched, ok := cs.BranchCache[branchCacheKey(homeBranchLookupHostID(st, cs, proj), composerWorkspaceRoot(st, cs, ""), "")]
+	return resolveHomeBranchState(st, cs, proj, selectedHomeWorktree(st, cs), fetched, ok)
+}
+
+func homeActiveProject(st *state.AppState, cs *composerState) *protocol.Project {
+	hostProjects := st.ProjectsForHost(cs.HostID)
+	for i := range hostProjects {
+		if hostProjects[i].ID == cs.ProjectID {
+			return &hostProjects[i]
+		}
+	}
+	return nil
+}
+
+func selectedHomeWorktree(st *state.AppState, cs *composerState) *protocol.Worktree {
+	if cs.RunOn != "existing_worktree" || strings.TrimSpace(cs.WorktreePath) == "" {
+		return nil
+	}
+	wts := st.WorktreesForProject(cs.ProjectID)
+	for i := range wts {
+		if wts[i].Path == cs.WorktreePath {
+			return &wts[i]
+		}
+	}
+	return nil
+}
+
+// selectHomeRunOn switches the workspace mode. It keeps cs.Branch, the user's
+// base branch, so a detour through another mode never changes it.
+func selectHomeRunOn(cs *composerState, mode, worktreePath string) {
+	cs.RunOn = mode
+	cs.WorktreePath = worktreePath
+	cs.ShowCustomWorktreeInput = false
+}
+
+// baseBranchMenuGroups orders base-branch choices: the default branch, the
+// checked-out branch, then the rest. Nova worktree branches go in their own
+// group so they never crowd out normal branches.
+func baseBranchMenuGroups(proj *protocol.Project, fetched protocol.GitBranchesResult, selected string) (primary, worktree []string) {
+	add := func(b string) {
+		b = strings.TrimSpace(b)
+		if b == "" || slices.Contains(primary, b) || slices.Contains(worktree, b) {
+			return
+		}
+		if strings.HasPrefix(b, worktreeBranchPrefix) {
+			worktree = append(worktree, b)
+		} else {
+			primary = append(primary, b)
+		}
+	}
+	add(proj.DefaultBranch)
+	add(fetched.Current)
+	for _, b := range fetched.Branches {
+		add(b)
+	}
+	add(selected)
+	for _, r := range proj.Repos {
+		add(r.BaseBranch)
+	}
+	return primary, worktree
+}
+
 func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix string) {
 	if strings.TrimSpace(keyPrefix) == "" {
 		keyPrefix = "home"
@@ -297,14 +438,9 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 	tk := novaStyle(p)
 
 	hostProjects := st.ProjectsForHost(cs.HostID)
-	var activeProject *protocol.Project
-	for i := range hostProjects {
-		if hostProjects[i].ID == cs.ProjectID {
-			activeProject = &hostProjects[i]
-			break
-		}
-	}
+	activeProject := homeActiveProject(st, cs)
 	hasProject := activeProject != nil
+	isCloud := st.IsCloudProviderHost(cs.HostID)
 
 	projLabel := "No project (Scratch)"
 	if cs.RequireProject {
@@ -316,32 +452,21 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 
 	var fetchedBranches protocol.GitBranchesResult
 	hasFetchedBranches := false
-	branchLabel := cs.Branch
 	if hasProject {
-		if strings.TrimSpace(activeProject.RootPath) != "" {
-			root := composerWorkspaceRoot(st, cs, "")
-			fetchedBranches, hasFetchedBranches = ensureBranchesLoaded(st, cs, root, "")
-			if hasFetchedBranches && fetchedBranches.Current != "" {
-				// If current branch wasn't explicitly chosen or doesn't exist in repo branches,
-				// prefer the repository's live current branch.
-				if branchLabel == "" || (len(fetchedBranches.Branches) > 0 && !slices.Contains(fetchedBranches.Branches, branchLabel) && branchLabel != fetchedBranches.Current) {
-					branchLabel = fetchedBranches.Current
-					cs.Branch = fetchedBranches.Current
-				}
-			}
-		}
-		if branchLabel == "" {
-			if activeProject.DefaultBranch != "" {
-				branchLabel = activeProject.DefaultBranch
-			} else {
-				branchLabel = "main"
-			}
+		if root := composerWorkspaceRoot(st, cs, ""); root != "" {
+			fetchedBranches, hasFetchedBranches = ensureBranchesLoaded(st, cs, homeBranchLookupHostID(st, cs, activeProject), root, "")
 		}
 	}
+	selectedWT := selectedHomeWorktree(st, cs)
+	branchState := resolveHomeBranchState(st, cs, activeProject, selectedWT, fetchedBranches, hasFetchedBranches)
+	if branchState.Base {
+		cs.Branch = branchState.Branch
+	}
 
-	runOnLabel := runOnDisplayLabel(cs.RunOn)
 	showHostSelector := len(st.Hosts) > 1 || st.HasConfiguredSandboxProvider() || st.IsRemoteHost(cs.HostID) || st.IsRemoteHub()
 
+	// Wrap is only a fallback for narrow windows. Truncated labels keep the
+	// 712px Home column on one row.
 	bar := ui.Row(c.Key(keyPrefix+"-control-bar")).
 		FillWidth().
 		MinHeight(28).
@@ -369,7 +494,7 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 					} else if st.IsRemoteHub() && !st.IsRemoteHost(cs.HostID) {
 						hostIcon = "server.rack"
 					}
-					hostBtn := controlChipButton(c.Key(keyPrefix+"-host-select"), hostIcon, hostLabel, "Host: "+hostLabel)
+					hostBtn := controlChipButton(c.Key(keyPrefix+"-host-select"), hostIcon, truncateLabel(hostLabel, 18), "Host: "+hostLabel, "Host: "+hostLabel)
 					hostBtn.PopoverMenuButton(func(m *ui.Menu) {
 						localName := st.HostDisplayName("")
 						localSub := "This computer"
@@ -447,7 +572,7 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 				}
 
 				// 1. ProjectSelect (bare Nova selector, scoped to selected HostID)
-				projBtn := controlChipButton(c.Key(keyPrefix+"-project-select"), "folder", projLabel, "Project: "+projLabel)
+				projBtn := controlChipButton(c.Key(keyPrefix+"-project-select"), "folder", truncateLabel(projLabel, 22), "Project: "+projLabel, "Project: "+projLabel)
 				projBtn.PopoverMenuButton(func(m *ui.Menu) {
 					if !cs.RequireProject {
 						if m.Item("No project (Scratch)").Radio(cs.ProjectID == "").Chosen() {
@@ -456,6 +581,7 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 							cs.WorktreePath = ""
 							cs.ShowCustomWorktreeInput = false
 							cs.SkipProjectSetup = true
+							cs.UserPickedBranch = false
 						}
 						if len(hostProjects) > 0 {
 							m.Separator()
@@ -470,10 +596,10 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 						if m.Item(proj.Name).Subtitle(projSub).Radio(cs.ProjectID == proj.ID).Chosen() {
 							cs.ProjectID = proj.ID
 							cs.SkipProjectSetup = false
-							cs.Branch = proj.DefaultBranch
+							cs.UserPickedBranch = false
 							cs.WorktreePath = ""
 							cs.ShowCustomWorktreeInput = false
-							if cs.RunOn == "scratch" || cs.RunOn == "" {
+							if cs.RunOn == "scratch" || cs.RunOn == "" || cs.RunOn == "existing_worktree" {
 								cs.RunOn = "worktree"
 							}
 						}
@@ -493,16 +619,12 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 							}
 							cs.ProjectID = proj.ID
 							cs.SkipProjectSetup = false
+							cs.UserPickedBranch = false
 							cs.WorktreePath = ""
 							cs.ShowCustomWorktreeInput = false
-							if proj.DefaultBranch != "" {
-								cs.Branch = proj.DefaultBranch
-							} else if cs.Branch == "" {
-								cs.Branch = "main"
-							}
 							if st.IsCloudProviderHost(cs.HostID) {
 								cs.RunOn = "checkout"
-							} else if cs.RunOn == "" || cs.RunOn == "scratch" {
+							} else if cs.RunOn == "" || cs.RunOn == "scratch" || cs.RunOn == "existing_worktree" {
 								cs.RunOn = "worktree"
 							}
 						})
@@ -529,197 +651,167 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 						TextColor(tk.Muted2).
 						SingleLine()
 				} else {
-					// 2. RunOnSelect (Local Worktree vs Current Checkout vs Existing Worktree)
-					runOnBtn := controlChipButton(c.Key(keyPrefix+"-runon-select"), "rectangle.split.2x1", runOnLabel, "Run on: "+runOnLabel)
-					runOnBtn.PopoverMenuButton(func(m *ui.Menu) {
-						modes := []struct {
-							id   string
-							name string
-							sub  string
-						}{
-							{"worktree", "Local Worktree", "Isolated git worktree on a new branch"},
-							{"checkout", "Current Checkout", "Edit directly in the project's active working tree"},
-							{"existing_worktree", "Existing Worktree", "Attach to an existing Nova worktree on disk"},
-						}
-						for _, mode := range modes {
-							md := mode
-							if m.Item(md.name).Subtitle(md.sub).Radio(cs.RunOn == md.id).Chosen() {
-								cs.RunOn = md.id
-								if md.id != "existing_worktree" {
-									cs.WorktreePath = ""
-									cs.ShowCustomWorktreeInput = false
-								} else if cs.WorktreePath == "" {
-									if wts := st.WorktreesForProject(cs.ProjectID); len(wts) > 0 {
-										cs.WorktreePath = wts[0].Path
-										if wts[0].Branch != "" {
-											cs.Branch = wts[0].Branch
-										}
-									}
-								}
-							}
-						}
-					}, ui.PopoverMenuButtonOptions{
-						At:   ui.AnchorBottomStart,
-						Self: ui.AnchorTopStart,
-					})
+					renderHomeWorkspaceSelect(c, st, cs, keyPrefix, activeProject, selectedWT)
 				}
 			})
 
-			// 3. BranchSelect right-aligned (shown only when a real project is selected)
+			// 3. Branch, right-aligned: a base-branch picker for new worktrees
+			// and sandboxes, or the branch already checked out, read-only.
 			if hasProject {
-				branchBtn := controlChipButton(c.Key(keyPrefix+"-branch-select"), "arrow.triangle.pull", branchLabel, "Base branch: "+branchLabel)
-				branches := collectBranchCandidates(activeProject, branchLabel, fetchedBranches, hasFetchedBranches)
-				branchBtn.PopoverMenuButton(func(m *ui.Menu) {
-					for _, br := range branches {
-						b := br
-						if m.Item(b).Radio(branchLabel == b).Chosen() {
-							cs.Branch = b
-						}
-					}
-				}, ui.PopoverMenuButtonOptions{
-					At:   ui.AnchorBottomEnd,
-					Self: ui.AnchorTopEnd,
-				})
+				renderHomeBranchControl(c, cs, keyPrefix, activeProject, fetchedBranches, branchState, isCloud)
 			}
 		})
 
-	if hasProject && !st.IsCloudProviderHost(cs.HostID) && cs.RunOn == "existing_worktree" {
-		renderExistingWorktreePicker(c, st, cs, keyPrefix)
+	if hasProject && !isCloud && cs.RunOn == "existing_worktree" && cs.ShowCustomWorktreeInput {
+		ui.Row(c.Key(keyPrefix+"-wt-custom-row")).FillWidth().AlignItems(ui.Center).Gap(8).Padding(6, 6, 0, 6).Children(func() {
+			ui.Text(c, "Path:").FontSize(11.5).TextColor(tk.Muted2).SingleLine()
+			ui.TextInput(c.Key(keyPrefix+"-wt-path-input"), &cs.WorktreePath).
+				Grow(1).
+				Height(28).
+				Padding(0, 10).
+				Placeholder("/path/to/existing/worktree").
+				FontSize(12)
+			if OnAddProjectFolder != nil && st.IsLocalMacHost(cs.HostID) {
+				ui.Button(c.Key(keyPrefix+"-wt-browse"), "Browse…").
+					Height(24).
+					Padding(0, 8).
+					Radius(novaRadiusControl).
+					FontSize(11.5).
+					OnClick(func() {
+						OnAddProjectFolder(func(picked string) {
+							if picked = strings.TrimSpace(picked); picked != "" {
+								selectHomeRunOn(cs, "existing_worktree", picked)
+							}
+						})
+					})
+			}
+		})
 	}
 }
 
-func renderExistingWorktreePicker(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix string) {
-	if strings.TrimSpace(keyPrefix) == "" {
-		keyPrefix = "home"
-	}
+// renderHomeWorkspaceSelect renders the one Worktree menu: a new worktree,
+// the current checkout, or any existing worktree of the project.
+func renderHomeWorkspaceSelect(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix string, proj *protocol.Project, selectedWT *protocol.Worktree) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
-	worktrees := st.WorktreesForProject(cs.ProjectID)
-
-	var selectedWT *protocol.Worktree
-	for i := range worktrees {
-		if worktrees[i].Path == cs.WorktreePath {
-			selectedWT = &worktrees[i]
-			break
+	icon, text, name, tooltip := "arrow.triangle.branch", "New Worktree", "New Worktree", "New Worktree: isolated git worktree on a new branch"
+	switch cs.RunOn {
+	case "checkout":
+		icon, text, name, tooltip = "folder", "Current Checkout", "Current Checkout", "Current Checkout: "+proj.RootPath
+	case "existing_worktree":
+		path := strings.TrimSpace(cs.WorktreePath)
+		switch {
+		case selectedWT != nil:
+			name = worktreeShortName(*selectedWT)
+			tooltip = "Worktree: " + name + " — " + selectedWT.Path
+		case path != "":
+			name = filepath.Base(path)
+			tooltip = "Worktree: " + path
+		default:
+			name = "Custom Worktree"
+			tooltip = "Enter an existing worktree path below"
 		}
+		text = truncateLabel(name, 22)
 	}
 
-	ui.Column(c.Key(keyPrefix+"-existing-wt-row")).
-		FillWidth().
-		Padding(6, 10).
-		Margin(8, 0, 0, 0).
-		Radius(novaRadiusCard).
-		Background(tk.Card).
-		Border(0.5, tk.Border2).
-		Gap(6).
-		Children(func() {
-			if len(worktrees) == 0 {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-					ui.Row(c).Grow(1).AlignItems(ui.Center).Gap(6).Children(func() {
-						theme.Icon(c, "folder", 12, tk.Muted2)
-						ui.Text(c, "No worktrees for this project yet — choose Local Worktree to create one").
-							FontSize(12).
-							TextColor(tk.Muted1)
-					})
-					ui.Row(c).AlignItems(ui.Center).Gap(4).Shrink(0).Children(func() {
-						if OnAddProjectFolder != nil && st.IsLocalMacHost(cs.HostID) {
-							browseBtn := ui.Button(c.Key(keyPrefix+"-wt-browse-empty"), "Browse…").
-								Height(24).
-								Padding(0, 8).
-								Radius(novaRadiusControl).
-								FontSize(11.5)
-							browseBtn.OnClick(func() {
-								OnAddProjectFolder(func(picked string) {
-									if strings.TrimSpace(picked) != "" {
-										cs.WorktreePath = strings.TrimSpace(picked)
-										cs.ShowCustomWorktreeInput = true
-									}
-								})
-							})
-						}
-						customBtn := ui.Button(c.Key(keyPrefix+"-wt-custom-toggle"), "Custom path").
-							Height(24).
-							Padding(0, 8).
-							Radius(novaRadiusControl).
-							FontSize(11.5)
-						customBtn.OnClick(func() {
-							cs.ShowCustomWorktreeInput = !cs.ShowCustomWorktreeInput
-						})
-					})
-				})
-			} else {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-						pickerLabel := "Select worktree…"
-						if selectedWT != nil {
-							pickerLabel = worktreeShortName(*selectedWT)
-							if selectedWT.Branch != "" && selectedWT.Branch != pickerLabel {
-								pickerLabel += " · " + selectedWT.Branch
-							}
-						} else if strings.TrimSpace(cs.WorktreePath) != "" {
-							pickerLabel = filepath.Base(strings.TrimSpace(cs.WorktreePath))
-						}
-						wtBtn := controlChipButton(c.Key(keyPrefix+"-existing-wt-select"), "arrow.triangle.branch", pickerLabel, "Existing worktree: "+pickerLabel)
-						wtBtn.PopoverMenuButton(func(m *ui.Menu) {
-							for _, wt := range worktrees {
-								item := wt
-								if m.Item(worktreeMenuLabel(item)).Subtitle(item.Path).Radio(cs.WorktreePath == item.Path).Chosen() {
-									cs.WorktreePath = item.Path
-									if item.Branch != "" {
-										cs.Branch = item.Branch
-									}
-									cs.ShowCustomWorktreeInput = false
-								}
-							}
-							m.Separator()
-							if OnAddProjectFolder != nil && st.IsLocalMacHost(cs.HostID) {
-								if m.Item("Browse worktree folder…").Chosen() {
-									OnAddProjectFolder(func(picked string) {
-										if strings.TrimSpace(picked) != "" {
-											cs.WorktreePath = strings.TrimSpace(picked)
-											cs.ShowCustomWorktreeInput = false
-										}
-									})
-								}
-							}
-							if m.Item("Enter custom path…").Checked(cs.ShowCustomWorktreeInput).Chosen() {
-								cs.ShowCustomWorktreeInput = !cs.ShowCustomWorktreeInput
-							}
-						}, ui.PopoverMenuButtonOptions{
-							At:   ui.AnchorBottomStart,
-							Self: ui.AnchorTopStart,
-						})
+	btn := controlChipButton(c.Key(keyPrefix+"-runon-select"), icon, text, "Run on: "+name, tooltip)
+	btn.PopoverMenuButton(func(m *ui.Menu) {
+		if m.Item("New Worktree").Subtitle("Isolated git worktree on a new branch").Radio(cs.RunOn == "worktree").Chosen() {
+			selectHomeRunOn(cs, "worktree", "")
+		}
+		if m.Item("Current Checkout").Subtitle("Edit directly in the project's active working tree").Radio(cs.RunOn == "checkout").Chosen() {
+			selectHomeRunOn(cs, "checkout", "")
+		}
 
-						if selectedWT != nil && selectedWT.Dirty {
-							theme.Badge(c, "dirty", p.Warning, p.WarningSoft)
-						}
-					})
+		m.Separator()
+		if wts := st.WorktreesForProject(cs.ProjectID); len(wts) > 0 {
+			m.Item("Existing worktrees").Disabled(true)
+			for _, wt := range wts {
+				if m.Item(worktreeMenuLabel(wt)).Subtitle(wt.Path).Radio(cs.RunOn == "existing_worktree" && cs.WorktreePath == wt.Path).Chosen() {
+					selectHomeRunOn(cs, "existing_worktree", wt.Path)
+				}
+			}
+		} else {
+			m.Item("No existing worktrees yet").Disabled(true)
+		}
 
-					if selectedWT != nil {
-						ui.Text(c, selectedWT.Path).
-							Font("monospace").
-							FontSize(11).
-							TextColor(tk.Muted2).
-							SingleLine()
+		m.Separator()
+		if OnAddProjectFolder != nil && st.IsLocalMacHost(cs.HostID) {
+			if m.Item("Browse worktree folder…").Chosen() {
+				OnAddProjectFolder(func(picked string) {
+					if picked = strings.TrimSpace(picked); picked != "" {
+						selectHomeRunOn(cs, "existing_worktree", picked)
 					}
 				})
 			}
-
+		}
+		if m.Item("Enter custom path…").Checked(cs.ShowCustomWorktreeInput).Chosen() {
+			cs.ShowCustomWorktreeInput = !cs.ShowCustomWorktreeInput
 			if cs.ShowCustomWorktreeInput {
-				ui.Row(c.Key(keyPrefix+"-wt-custom-row")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.Text(c, "Path:").FontSize(11.5).TextColor(tk.Muted2).SingleLine()
-					ui.TextInput(c.Key(keyPrefix+"-wt-path-input"), &cs.WorktreePath).
-						Grow(1).
-						Height(28).
-						Padding(0, 10).
-						Placeholder("/path/to/existing/worktree").
-						FontSize(12)
-				})
+				cs.RunOn = "existing_worktree"
 			}
-		})
+		}
+	}, ui.PopoverMenuButtonOptions{
+		At:   ui.AnchorBottomStart,
+		Self: ui.AnchorTopStart,
+	})
+
+	if selectedWT != nil && selectedWT.Dirty {
+		theme.Badge(c, "dirty", p.Warning, p.WarningSoft)
+	}
 }
 
-func controlChipButton(c *ui.Context, iconName, text, label string) ui.Element {
+func renderHomeBranchControl(c *ui.Context, cs *composerState, keyPrefix string, proj *protocol.Project, fetched protocol.GitBranchesResult, bs homeBranchState, isCloud bool) {
+	if !bs.Base {
+		if bs.Branch == "" {
+			return
+		}
+		tooltip := "Current checkout branch: " + bs.Branch
+		if cs.RunOn == "existing_worktree" {
+			tooltip = "Worktree branch: " + bs.Branch
+		}
+		controlChipDisplay(c.Key(keyPrefix+"-branch-display"), "arrow.triangle.pull", truncateLabel(bs.Branch, 22), "Branch: "+bs.Branch, tooltip)
+		return
+	}
+
+	label := "Base branch: " + bs.Branch
+	tooltip := label + " (new worktree branches from this ref)"
+	if isCloud {
+		tooltip = label + " (sandbox clones this ref)"
+	}
+	btn := controlChipButton(c.Key(keyPrefix+"-branch-select"), "arrow.triangle.pull", "from "+truncateLabel(bs.Branch, 20), label, tooltip)
+	primary, worktree := baseBranchMenuGroups(proj, fetched, bs.Branch)
+	btn.PopoverMenuButton(func(m *ui.Menu) {
+		item := func(b string) {
+			sub := ""
+			switch b {
+			case proj.DefaultBranch:
+				sub = "default"
+			case fetched.Current:
+				sub = "checked out"
+			}
+			if m.Item(b).Subtitle(sub).Radio(b == bs.Branch).Chosen() {
+				cs.Branch = b
+				cs.UserPickedBranch = true
+			}
+		}
+		m.Item("Base branch").Disabled(true)
+		for _, b := range primary {
+			item(b)
+		}
+		if len(worktree) > 0 {
+			m.Separator()
+			m.Item("Worktree branches").Disabled(true)
+			for _, b := range worktree {
+				item(b)
+			}
+		}
+	}, ui.PopoverMenuButtonOptions{
+		At:   ui.AnchorBottomEnd,
+		Self: ui.AnchorTopEnd,
+	})
+}
+
+func controlChipButton(c *ui.Context, iconName, text, label, tooltip string) ui.Element {
 	p := theme.Current(c)
 	btn := ui.ButtonBase(c).
 		Height(26).
@@ -727,9 +819,13 @@ func controlChipButton(c *ui.Context, iconName, text, label string) ui.Element {
 		Radius(novaRadiusControl).
 		AlignItems(ui.Center).
 		Gap(5).
+		Shrink(0).
 		Cursor(ui.CursorPointer).
 		Transition(theme.HoverFade).
 		Label(label)
+	if tooltip != "" {
+		btn.Tooltip(tooltip)
+	}
 	fg := p.TextMuted
 	if btn.Hovered() {
 		btn.Background(p.SurfaceHover)
@@ -745,47 +841,26 @@ func controlChipButton(c *ui.Context, iconName, text, label string) ui.Element {
 	return btn
 }
 
-func runOnDisplayLabel(mode string) string {
-	switch mode {
-	case "checkout":
-		return "Current Checkout"
-	case "existing_worktree":
-		return "Existing Worktree"
-	case "scratch":
-		return "Scratch Workspace"
-	default:
-		return "Local Worktree"
+// controlChipDisplay is a read-only controlChipButton: same metrics, no
+// chevron, no menu.
+func controlChipDisplay(c *ui.Context, iconName, text, label, tooltip string) ui.Element {
+	p := theme.Current(c)
+	chip := ui.Row(c).
+		Height(26).
+		Padding(0, 7).
+		AlignItems(ui.Center).
+		Gap(5).
+		Shrink(0).
+		Role(ui.RoleGroup).
+		Label(label)
+	if tooltip != "" {
+		chip.Tooltip(tooltip)
 	}
-}
-
-func collectBranchCandidates(proj *protocol.Project, current string, fetched protocol.GitBranchesResult, hasFetched bool) []string {
-	out := make([]string, 0, len(fetched.Branches)+2)
-	add := func(b string) {
-		b = strings.TrimSpace(b)
-		if b != "" && !slices.Contains(out, b) {
-			out = append(out, b)
-		}
-	}
-	if hasFetched && (len(fetched.Branches) > 0 || fetched.Current != "") {
-		add(current)
-		add(fetched.Current)
-		for _, b := range fetched.Branches {
-			add(b)
-		}
-		return out
-	}
-	// Offline / empty fallback only.
-	add(current)
-	if proj != nil {
-		add(proj.DefaultBranch)
-		for _, r := range proj.Repos {
-			add(r.BaseBranch)
-		}
-	}
-	if len(out) == 0 {
-		add("main")
-	}
-	return out
+	chip.Children(func() {
+		theme.Icon(c, iconName, 12.5, p.TextMuted)
+		ui.Text(c, text).FontSize(12).FontWeight(500).TextColor(p.TextMuted).SingleLine()
+	})
+	return chip
 }
 
 type homeLaunchSnapshot struct {
@@ -806,7 +881,7 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 	}
 	wtMode := cs.RunOn
 	wtPath := strings.TrimSpace(cs.WorktreePath)
-	baseBranch := cs.Branch
+	baseBranch := currentHomeBranchState(st, cs).Branch
 	if cs.ProjectID == "" {
 		wtMode = "scratch"
 		wtPath = ""

@@ -2610,3 +2610,72 @@ func TestApplyMessageListKeepsTurnEndStatusDespiteStaleThreadStatus(t *testing.T
 		})
 	}
 }
+
+type cloudCloneFallbackBackend struct {
+	state.BaseBackend
+	cloneCalls   []protocol.ProjectCloneParams
+	failBranches map[string]bool
+	defaultHead  string
+	createdProj  protocol.ProjectCreateParams
+}
+
+func (b *cloudCloneFallbackBackend) Call(_ context.Context, method string, params any, result any) error {
+	if method != protocol.MethodProjectClone {
+		return nil
+	}
+	p, _ := params.(protocol.ProjectCloneParams)
+	b.cloneCalls = append(b.cloneCalls, p)
+	if p.Branch != "" && b.failBranches[p.Branch] {
+		return errors.New("remote branch not found: " + p.Branch)
+	}
+	br := p.Branch
+	if br == "" {
+		br = b.defaultHead
+	}
+	if out, ok := result.(*protocol.ProjectCloneResult); ok {
+		*out = protocol.ProjectCloneResult{
+			Path: "/workspace/repo",
+			Checkout: protocol.CheckoutInfo{
+				Path:   "/workspace/repo",
+				Branch: br,
+			},
+		}
+	}
+	return nil
+}
+
+func (b *cloudCloneFallbackBackend) CreateProject(_ context.Context, p protocol.ProjectCreateParams) (protocol.Project, error) {
+	b.createdProj = p
+	return protocol.Project{
+		ID:            "proj-sb-1",
+		HostID:        p.HostID,
+		Name:          p.Name,
+		RootPath:      p.RootPath,
+		DefaultBranch: p.DefaultBranch,
+	}, nil
+}
+
+func TestPrepareCloudSandboxProjectCloneBranchAndFallback(t *testing.T) {
+	// 1. Existing remote branch clones directly with --branch.
+	bk1 := &cloudCloneFallbackBackend{defaultHead: "main"}
+	proj1, ok := state.PrepareCloudSandboxProject(context.Background(), bk1, "host-sb-1", protocol.Project{Name: "repo"}, "https://github.com/org/repo.git", "release")
+	if !ok || len(bk1.cloneCalls) != 1 || bk1.cloneCalls[0].Branch != "release" || proj1.DefaultBranch != "release" {
+		t.Fatalf("direct branch clone failed: ok=%v calls=%+v proj=%+v", ok, bk1.cloneCalls, proj1)
+	}
+
+	// 2. Missing/unpushed branch falls back to remote default branch instead of dropping to scratch.
+	bk2 := &cloudCloneFallbackBackend{
+		failBranches: map[string]bool{"main": true},
+		defaultHead:  "master",
+	}
+	proj2, ok := state.PrepareCloudSandboxProject(context.Background(), bk2, "host-sb-1", protocol.Project{Name: "repo"}, "https://github.com/org/repo.git", "main")
+	if !ok {
+		t.Fatalf("expected fallback clone to succeed, calls=%+v", bk2.cloneCalls)
+	}
+	if len(bk2.cloneCalls) != 2 || bk2.cloneCalls[0].Branch != "main" || bk2.cloneCalls[1].Branch != "" {
+		t.Fatalf("expected [main, \"\"] clone attempts, got %+v", bk2.cloneCalls)
+	}
+	if proj2.DefaultBranch != "master" || bk2.createdProj.DefaultBranch != "master" {
+		t.Fatalf("expected cloned default branch master, got proj=%+v created=%+v", proj2, bk2.createdProj)
+	}
+}

@@ -1201,8 +1201,8 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					return nil, perr
 				}
 			}
-			if p.BaseBranch == "" {
-				p.BaseBranch = s.detectBranch(ctx, wtPath)
+			if detected := s.detectBranch(ctx, wtPath); detected != "" {
+				p.BaseBranch = detected
 			}
 
 		case p.WorktreePath != "":
@@ -1263,9 +1263,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				if p.WorktreeMode == "" {
 					p.WorktreeMode = "checkout"
 				}
-				if p.BaseBranch == "" {
-					p.BaseBranch = firstString(s.detectBranch(ctx, proj.RootPath), proj.DefaultBranch)
-				}
+				p.BaseBranch = firstString(s.detectBranch(ctx, proj.RootPath), p.BaseBranch, proj.DefaultBranch)
 			}
 
 		default:
@@ -2539,8 +2537,8 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				return nil, perr
 			}
 			projectName = proj.Name
-			if p.Branch == "" {
-				p.Branch = s.detectBranch(ctx, wtPath)
+			if detected := s.detectBranch(ctx, wtPath); detected != "" {
+				p.Branch = detected
 			}
 
 		case p.WorktreePath != "":
@@ -2593,9 +2591,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				if p.WorktreeMode == "" {
 					p.WorktreeMode = "checkout"
 				}
-				if p.Branch == "" {
-					p.Branch = firstString(s.detectBranch(ctx, proj.RootPath), proj.DefaultBranch)
-				}
+				p.Branch = firstString(s.detectBranch(ctx, proj.RootPath), p.Branch, proj.DefaultBranch)
 			}
 		}
 

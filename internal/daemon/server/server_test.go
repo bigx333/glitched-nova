@@ -985,6 +985,63 @@ func TestServer_KeepAwakeSettingsAndRuntimeWiring(t *testing.T) {
 	}
 }
 
+func TestServer_CreateRecordsOnDiskBranchOverStaleClientBranch(t *testing.T) {
+	ctx := context.Background()
+	repoDir := initTempGitRepo(t)
+	wtDir := filepath.Join(t.TempDir(), "attached-wt")
+	for _, args := range [][]string{
+		{"checkout", "-b", "feat/on-disk"},
+		{"worktree", "add", "-b", "feat/in-worktree", wtDir},
+	} {
+		if out, err := exec.Command("git", append([]string{"-C", repoDir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	srv := startTestServer(t)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	proj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Repo", Code: "REP", RootPath: repoDir})
+	if err != nil {
+		t.Fatalf("ProjectCreate: %v", err)
+	}
+
+	cases := []struct {
+		mode, path, want string
+	}{
+		{"checkout", "", "feat/on-disk"},
+		{"existing_worktree", wtDir, "feat/in-worktree"},
+	}
+	for _, tc := range cases {
+		th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+			ProjectID:    proj.ID,
+			Title:        "thread " + tc.mode,
+			WorktreeMode: tc.mode,
+			WorktreePath: tc.path,
+			BaseBranch:   "stale-client-branch",
+		})
+		if err != nil {
+			t.Fatalf("ThreadCreate(%s): %v", tc.mode, err)
+		}
+		if th.Branch != tc.want {
+			t.Fatalf("thread.create %s recorded branch %q, want on-disk %q", tc.mode, th.Branch, tc.want)
+		}
+
+		cp, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+			ProjectID:    proj.ID,
+			Title:        "captain " + tc.mode,
+			WorktreeMode: tc.mode,
+			WorktreePath: tc.path,
+			Branch:       "stale-client-branch",
+		})
+		if err != nil {
+			t.Fatalf("CaptainCreate(%s): %v", tc.mode, err)
+		}
+		if cp.Branch != tc.want {
+			t.Fatalf("captain.create %s recorded branch %q, want on-disk %q", tc.mode, cp.Branch, tc.want)
+		}
+	}
+}
+
 func TestServer_ThreadCreateWorktreePersistenceErrorsAndExisting(t *testing.T) {
 	ctx := context.Background()
 	repoDir := initTempGitRepo(t)

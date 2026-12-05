@@ -1346,8 +1346,8 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 		"Starts automatically with your Captain prompt.",
 		"Claude Opus 4.6",
 		"glitched-nova",
-		"Local Worktree",
-		"main",
+		"New Worktree",
+		"from main",
 		localSandboxNote,
 		"Launch Captain",
 	} {
@@ -1451,7 +1451,7 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 	}
 
 	// 4. Switch Run on to Current Checkout and submit Launch Captain -> always submits PermissionFullAccess without mutating global prefs.
-	if err := tt.Click("Run on: Local Worktree"); err != nil {
+	if err := tt.Click("Run on: New Worktree"); err != nil {
 		t.Fatalf("click Run on pill: %v", err)
 	}
 	tt.Frame()
@@ -1459,6 +1459,12 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 		t.Fatalf("click Current Checkout: %v", err)
 	}
 	tt.Frame()
+	if _, ok := tt.Access("Branch: main"); !ok {
+		t.Fatalf("expected read-only checkout branch chip; texts=%q", tt.Texts())
+	}
+	if _, ok := tt.Find("Base branch: main"); ok {
+		t.Fatal("expected no base-branch picker in Current Checkout mode")
+	}
 
 	if err := tt.Click("Launch Captain"); err != nil {
 		t.Fatalf("click Launch Captain: %v", err)

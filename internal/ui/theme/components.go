@@ -46,6 +46,7 @@ func initFallbacks() {
 			"compass":                     parse(`<circle cx="8" cy="8" r="5.5"/><polygon points="6.5 6.5 10.5 5.5 9.5 9.5 5.5 10.5"/>`),
 			"circle.inset.filled":         parse(`<circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2"/>`),
 			"arrow.triangle.pull":         parse(`<circle cx="4.5" cy="4" r="1.5"/><circle cx="4.5" cy="12" r="1.5"/><circle cx="11.5" cy="12" r="1.5"/><line x1="4.5" y1="5.5" x2="4.5" y2="10.5"/><path d="M11.5 10.5V6.5a2 2 0 0 0-2-2H8"/>`),
+			"arrow.triangle.branch":       parse(`<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><line x1="4.5" y1="5" x2="4.5" y2="11"/><path d="M11.5 7c0 2.5-2 3.5-7 4"/>`),
 			"ellipsis":                    parse(`<circle cx="4" cy="8" r="1"/><circle cx="8" cy="8" r="1"/><circle cx="12" cy="8" r="1"/>`),
 			"checkmark":                   parse(`<polyline points="3.5 8.5 6.5 11.5 12.5 4.5"/>`),
 			"exclamationmark.triangle":    parse(`<polygon points="8 2.5 14 13 2 13"/><line x1="8" y1="6.5" x2="8" y2="9.5"/>`),

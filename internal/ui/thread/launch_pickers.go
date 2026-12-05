@@ -31,7 +31,7 @@ type LaunchConfig struct {
 //   - Row 1: Two-pane Model Picker (with Glitched Effort Slider & conditional Fast/Superfast)
 //     and 3-level tactile Access Picker.
 //   - Row 2: Host, Project (with folded "+ Add project…"), Run on, and Branch pills
-//     (plus inline Existing Worktree / Add Project strips when opened).
+//     (plus an inline custom worktree path row when chosen).
 //
 // Updated values are written back into *cfg on every frame. Changing the Access
 // picker here never mutates global AppPreferences.DefaultPermissions.
@@ -84,6 +84,7 @@ func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cf
 			}
 			if br := strings.TrimSpace(cfg.Branch); br != "" {
 				cs.Branch = br
+				cs.UserPickedBranch = true
 			}
 			if prov := strings.TrimSpace(cfg.ProviderID); prov != "" {
 				cs.ProviderID = prov
@@ -109,9 +110,8 @@ func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cf
 		if pid := strings.TrimSpace(cfg.ProjectID); pid != "" {
 			cs.ProjectID = pid
 			cs.SkipProjectSetup = false
-			if br := strings.TrimSpace(cfg.Branch); br != "" {
-				cs.Branch = br
-			}
+			cs.Branch = strings.TrimSpace(cfg.Branch)
+			cs.UserPickedBranch = cs.Branch != ""
 			if ro := strings.TrimSpace(cfg.RunOn); ro != "" && (!requireProject || ro != "scratch") {
 				cs.RunOn = ro
 			}
@@ -127,13 +127,12 @@ func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cf
 	if cs.ProjectID != "" && !slices.ContainsFunc(hostProjects, func(pr protocol.Project) bool { return pr.ID == cs.ProjectID }) {
 		cs.ProjectID = ""
 		cs.WorktreePath = ""
+		cs.UserPickedBranch = false
 	}
 	if cs.ProjectID == "" && len(hostProjects) > 0 && (requireProject || !cs.SkipProjectSetup) {
 		cs.ProjectID = hostProjects[0].ID
 		cs.SkipProjectSetup = false
-		if hostProjects[0].DefaultBranch != "" {
-			cs.Branch = hostProjects[0].DefaultBranch
-		}
+		cs.UserPickedBranch = false
 	}
 	if cs.ProjectID == "" {
 		if requireProject {
@@ -189,7 +188,7 @@ func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cf
 		cfg.ProjectID = cs.ProjectID
 		cfg.RunOn = cs.RunOn
 		cfg.WorktreePath = cs.WorktreePath
-		cfg.Branch = cs.Branch
+		cfg.Branch = currentHomeBranchState(st, cs).Branch
 		if cfg.ProjectID == "" {
 			if requireProject {
 				cfg.RunOn = ""

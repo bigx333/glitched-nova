@@ -88,6 +88,7 @@ type composerState struct {
 	RunOn                   string // "worktree" | "checkout" | "existing_worktree" | "scratch"
 	WorktreePath            string
 	Branch                  string
+	UserPickedBranch        bool // Branch is an explicit base-branch pick, not a resolved default
 	SkipProjectSetup        bool
 	RequireProject          bool
 	ShowCustomWorktreeInput bool
@@ -1665,6 +1666,9 @@ func composerWorkspaceRoot(st *state.AppState, cs *composerState, threadID strin
 			}
 		}
 	}
+	if threadID == "" && cs != nil && cs.RunOn == "existing_worktree" && strings.TrimSpace(cs.WorktreePath) != "" {
+		return strings.TrimSpace(cs.WorktreePath)
+	}
 	if st != nil && cs != nil && cs.ProjectID != "" {
 		for _, pr := range st.Projects {
 			if pr.ID == cs.ProjectID {
@@ -2516,14 +2520,24 @@ func rollbackThread(st *state.AppState, threadID, checkpointID string, onRolledB
 	})
 }
 
-func ensureBranchesLoaded(st *state.AppState, cs *composerState, root, threadID string) (protocol.GitBranchesResult, bool) {
-	if cs == nil {
-		return protocol.GitBranchesResult{}, false
-	}
+// branchCacheKey keys git.branches results by host and directory, so a
+// remote path never reuses a local path's branches.
+func branchCacheKey(hostID, root, threadID string) string {
 	key := strings.TrimSpace(root)
 	if key == "" && threadID != "" {
 		key = "thread:" + threadID
 	}
+	if key == "" {
+		return ""
+	}
+	return strings.TrimSpace(hostID) + "\x00" + key
+}
+
+func ensureBranchesLoaded(st *state.AppState, cs *composerState, hostID, root, threadID string) (protocol.GitBranchesResult, bool) {
+	if cs == nil || (st != nil && st.IsCloudProviderHost(hostID)) {
+		return protocol.GitBranchesResult{}, false
+	}
+	key := branchCacheKey(hostID, root, threadID)
 	if key == "" {
 		return protocol.GitBranchesResult{}, false
 	}
@@ -2546,6 +2560,7 @@ func ensureBranchesLoaded(st *state.AppState, cs *composerState, root, threadID 
 	var res protocol.GitBranchesResult
 	runBackend(st, func(ctx context.Context) error {
 		return st.Backend.Call(ctx, protocol.MethodGitBranches, protocol.GitStatusParams{
+			HostID:       strings.TrimSpace(hostID),
 			WorktreePath: strings.TrimSpace(root),
 			ThreadID:     threadID,
 		}, &res)
@@ -2824,7 +2839,11 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 	}
 
 	root := composerWorkspaceRoot(st, cs, threadID)
-	fetched, hasFetched := ensureBranchesLoaded(st, cs, root, threadID)
+	hostID := ""
+	if th != nil {
+		hostID = th.HostID
+	}
+	fetched, hasFetched := ensureBranchesLoaded(st, cs, hostID, root, threadID)
 	if branch == "" && hasFetched && fetched.Current != "" {
 		branch = fetched.Current
 	}

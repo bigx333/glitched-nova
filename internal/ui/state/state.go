@@ -716,12 +716,21 @@ func PrepareCloudSandboxProjectWithLaunchID(ctx context.Context, backend Backend
 		return protocol.Project{}, false
 	}
 	var cloneRes protocol.ProjectCloneResult
-	if err := backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
+	cloneBranch := strings.TrimSpace(branch)
+	cloneParams := protocol.ProjectCloneParams{
 		HostID:    targetHostID,
 		RemoteURL: repoURL,
+		Branch:    cloneBranch,
 		LaunchID:  strings.TrimSpace(launchID),
-	}, &cloneRes); err != nil {
-		return protocol.Project{}, false
+	}
+	if err := backend.Call(ctx, protocol.MethodProjectClone, cloneParams, &cloneRes); err != nil {
+		if cloneBranch == "" {
+			return protocol.Project{}, false
+		}
+		cloneParams.Branch = ""
+		if err := backend.Call(ctx, protocol.MethodProjectClone, cloneParams, &cloneRes); err != nil {
+			return protocol.Project{}, false
+		}
 	}
 	clonedPath := strings.TrimSpace(cloneRes.Path)
 	if clonedPath == "" {
@@ -731,9 +740,9 @@ func PrepareCloudSandboxProjectWithLaunchID(ctx context.Context, backend Backend
 	if name == "" {
 		name = "project"
 	}
-	defBranch := strings.TrimSpace(branch)
+	defBranch := strings.TrimSpace(cloneRes.Checkout.Branch)
 	if defBranch == "" {
-		defBranch = strings.TrimSpace(cloneRes.Checkout.Branch)
+		defBranch = cloneBranch
 	}
 	if defBranch == "" {
 		defBranch = strings.TrimSpace(proj.DefaultBranch)
