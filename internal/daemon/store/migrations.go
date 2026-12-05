@@ -766,15 +766,19 @@ var schemaMigrations = []Migration{
 	},
 	{
 		// Claude context usage stored before #110 has no limit and a used
-		// count summed across each turn's API calls. Clear it; the next turn
-		// writes a real value and the UI estimates until then.
+		// count summed across each turn's API calls. Clear it, and any
+		// unparseable value with it (json_extract would fail the migration
+		// and so every Open); the next turn writes a real value and the UI
+		// estimates until then.
 		Version: 8,
 		Name:    "clear_claude_context_usage_without_limit",
 		Statements: []string{
 			`UPDATE threads SET context_usage_json = NULL
 			WHERE provider_id = 'claude'
 			  AND context_usage_json IS NOT NULL
-			  AND COALESCE(json_extract(context_usage_json, '$.limitTokens'), 0) = 0`,
+			  AND CASE WHEN json_valid(context_usage_json)
+			      THEN COALESCE(json_extract(context_usage_json, '$.limitTokens'), 0) = 0
+			      ELSE 1 END`,
 		},
 	},
 }

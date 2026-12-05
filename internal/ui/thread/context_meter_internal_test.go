@@ -27,8 +27,9 @@ func TestContextMeterLabelKnownLimit(t *testing.T) {
 }
 
 // renderMeterTexts renders the context meter and returns the painted pill
-// texts, then the texts with its popover open.
-func renderMeterTexts(t *testing.T, usage *protocol.ContextUsage) (pill, popover []string) {
+// texts, then the texts with its popover open, and whether the popover's
+// progress bar is in the tree.
+func renderMeterTexts(t *testing.T, usage *protocol.ContextUsage) (pill, popover []string, bar bool) {
 	t.Helper()
 	st := state.NewAppState(nil)
 	st.UpsertThread(protocol.Thread{ID: "thr_meter", ProviderID: "claude", ContextUsage: usage})
@@ -40,12 +41,16 @@ func renderMeterTexts(t *testing.T, usage *protocol.ContextUsage) (pill, popover
 	pill = tt.Texts()
 	cs.ShowContextPop = true
 	tt.Frame()
-	return pill, tt.Texts()
+	_, bar = tt.AccessByRole(ui.RoleMeter, "Context used")
+	return pill, tt.Texts(), bar
 }
 
 // With no known limit the pill and popover read the token count alone.
 func TestContextMeterRendersTokensOnlyWhenLimitUnknown(t *testing.T) {
-	pill, popover := renderMeterTexts(t, &protocol.ContextUsage{UsedTokens: 32500})
+	pill, popover, bar := renderMeterTexts(t, &protocol.ContextUsage{UsedTokens: 32500})
+	if bar {
+		t.Fatal("progress bar rendered with no known limit")
+	}
 	if !slices.Contains(pill, "32.5k") {
 		t.Fatalf("pill texts = %q, want %q", pill, "32.5k")
 	}
@@ -60,7 +65,10 @@ func TestContextMeterRendersTokensOnlyWhenLimitUnknown(t *testing.T) {
 }
 
 func TestContextMeterRendersPercentWhenLimitKnown(t *testing.T) {
-	pill, popover := renderMeterTexts(t, &protocol.ContextUsage{UsedTokens: 50000, LimitTokens: 200000, PercentUsed: 25})
+	pill, popover, bar := renderMeterTexts(t, &protocol.ContextUsage{UsedTokens: 50000, LimitTokens: 200000, PercentUsed: 25})
+	if !bar {
+		t.Fatal("progress bar missing with a known limit")
+	}
 	if !slices.Contains(pill, "25%") {
 		t.Fatalf("pill texts = %q, want %q", pill, "25%")
 	}

@@ -2076,7 +2076,8 @@ func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tool
 		}
 		if model != "" {
 			s.stateMu.Lock()
-			if canonicalClaudeModel(model) != canonicalClaudeModel(s.model) {
+			// Raw IDs: X and X[1m] have different windows.
+			if model != s.model {
 				s.contextWindow = 0
 			}
 			s.model = model
@@ -2937,26 +2938,24 @@ func (s *claudeSession) observeModelUsage(rawLine []byte) {
 		}
 	}
 	window := frame.ModelUsage[mainKey].ContextWindow
-	if mainKey != "" && window > 0 {
-		s.contextWindow = window
+	if mainKey == "" || window <= 0 {
+		s.stateMu.Unlock()
+		return
 	}
+	s.contextWindow = window
 	s.stateMu.Unlock()
 
 	if s.adapter == nil {
 		return
 	}
-	windows := make(map[string]int64, len(frame.ModelUsage))
-	for id, mu := range frame.ModelUsage {
-		if id == mainKey {
-			// modelUsage keys drop [1m]; file the main model's window
-			// under the session's own ID so the variants stay apart.
-			if model != "" && !isClaudeAlias(model) {
-				id = model
-			}
-		}
-		windows[id] = mu.ContextWindow
+	// Only the main model's window is kept: a subagent's modelUsage key
+	// drops [1m] and may not match the ID it was launched with. Key drops
+	// [1m] too, so file it under the session's own ID.
+	key := mainKey
+	if model != "" && !isClaudeAlias(model) {
+		key = model
 	}
-	s.adapter.recordContextWindows(windows)
+	s.adapter.recordContextWindows(map[string]int64{key: window})
 }
 
 // resultPromptTokens returns the context size at the end of a turn. A

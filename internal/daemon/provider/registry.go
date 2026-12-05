@@ -501,10 +501,17 @@ func (r *Registry) rawProbesSnapshotLocked() []protocol.ProviderInfo {
 			cw, learner := r.adapters[id].(contextWindowLearner)
 			if cmp, ok := r.adapters[id].(cachedModelProvider); ok {
 				models, defModel := cmp.CachedModels()
-				// A learner's list can be partial after a cache load (only
-				// the models sessions have reported since); keep the fuller
-				// cached list then, so a window save cannot shrink it.
-				if len(models) > 0 && !(learner && len(models) < len(info.Models)) {
+				switch {
+				case len(models) == 0:
+				case learner:
+					// After a cache load a learner only holds stub entries
+					// for the models sessions have reported since, so merge
+					// them in rather than replace the probed list.
+					info.Models = mergeModelsByID(info.Models, models)
+					if info.DefaultModel == "" {
+						info.DefaultModel = defModel
+					}
+				default:
 					info.Models = models
 					if defModel != "" {
 						info.DefaultModel = defModel
@@ -515,6 +522,24 @@ func (r *Registry) rawProbesSnapshotLocked() []protocol.ProviderInfo {
 				info.Models = cw.ApplyContextWindows(info.Models)
 			}
 			out = append(out, cloneProviderInfo(info))
+		}
+	}
+	return out
+}
+
+// mergeModelsByID returns base followed by the extra models whose IDs base
+// lacks. Entries in base keep their metadata.
+func mergeModelsByID(base, extra []protocol.ModelInfo) []protocol.ModelInfo {
+	out := make([]protocol.ModelInfo, 0, len(base)+len(extra))
+	seen := make(map[string]bool, len(base))
+	for _, m := range base {
+		seen[m.ID] = true
+		out = append(out, m)
+	}
+	for _, m := range extra {
+		if !seen[m.ID] {
+			seen[m.ID] = true
+			out = append(out, m)
 		}
 	}
 	return out

@@ -9,9 +9,9 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// Migration 8 clears Claude context usage stored without a limit and leaves
-// rows with a limit, other providers and empty rows alone. Running it again
-// changes nothing.
+// Migration 8 clears Claude context usage stored without a limit or not
+// parseable, and leaves rows with a limit, other providers and empty rows
+// alone. Running it again changes nothing.
 func TestMigrationClearsClaudeContextUsageWithoutLimit(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)
@@ -33,6 +33,16 @@ func TestMigrationClearsClaudeContextUsageWithoutLimit(t *testing.T) {
 	limited := mk("claude", &protocol.ContextUsage{UsedTokens: 120_000, LimitTokens: 1_000_000, PercentUsed: 12})
 	codex := mk("codex", &protocol.ContextUsage{UsedTokens: 5000})
 	empty := mk("claude", nil)
+	// Malformed values must not fail the migration (and so Open); they are
+	// cleared.
+	var malformed []string
+	for _, raw := range []string{``, `not json`, `{"usedTokens":5`} {
+		id := mk("claude", nil)
+		if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE threads SET context_usage_json = ? WHERE id = ?`, Args: []any{raw, id}}}); err != nil {
+			t.Fatalf("store malformed usage %q: %v", raw, err)
+		}
+		malformed = append(malformed, id)
+	}
 
 	rerun := func() {
 		t.Helper()
@@ -64,6 +74,12 @@ func TestMigrationClearsClaudeContextUsageWithoutLimit(t *testing.T) {
 		}
 		if cu := usage(empty); cu != nil {
 			t.Fatalf("run %d: empty usage = %+v, want nil", run, cu)
+		}
+		for _, id := range malformed {
+			rows, err := s.ReadQuery(ctx, `SELECT context_usage_json IS NULL FROM threads WHERE id = ?`, id)
+			if err != nil || len(rows.Values) != 1 || asInt64(rows.Values[0][0]) != 1 {
+				t.Fatalf("run %d: malformed usage on %s not cleared (rows %+v, err %v)", run, id, rows, err)
+			}
 		}
 	}
 }

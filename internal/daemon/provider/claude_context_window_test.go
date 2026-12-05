@@ -119,6 +119,59 @@ func TestClaudeResultModelUsagePrefersExactKey(t *testing.T) {
 	}
 }
 
+// With no usable session model, a lone modelUsage entry is the main model.
+func TestClaudeResultModelUsageLoneEntryForUnknownOrAliasModel(t *testing.T) {
+	for name, initLine := range map[string]string{
+		"unknown": `{"type":"system","subtype":"init","session_id":"s"}`,
+		"alias":   `{"type":"system","subtype":"init","session_id":"s","model":"opus"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			sess := newContextTestClaudeSession(SessionRequest{})
+			sess.handleLine([]byte(initLine))
+			sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s","modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}}`))
+			if got := sess.contextLimit(); got != 1_000_000 {
+				t.Fatalf("limit = %d, want 1000000", got)
+			}
+		})
+	}
+}
+
+// Session X matches modelUsage key X[1m] when no exact key exists.
+func TestClaudeResultModelUsageCanonicalMatch(t *testing.T) {
+	sess := newContextTestClaudeSession(SessionRequest{})
+	claudeInit(sess, "claude-opus-5-5")
+	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s",
+		"modelUsage":{"claude-haiku-5-5":{"contextWindow":200000},"claude-opus-5-5[1m]":{"contextWindow":1000000}}}`))
+	if got := sess.contextLimit(); got != 1_000_000 {
+		t.Fatalf("limit = %d, want 1000000", got)
+	}
+}
+
+// Subagent entries in modelUsage are not recorded on the adapter.
+func TestClaudeResultModelUsageRecordsOnlyMainWindow(t *testing.T) {
+	sess := newContextTestClaudeSession(SessionRequest{})
+	claudeInit(sess, "claude-opus-5-5")
+	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s",
+		"modelUsage":{"claude-haiku-5-5":{"contextWindow":200000},"claude-opus-5-5":{"contextWindow":1000000}}}`))
+	if w := sess.adapter.knownContextWindow("claude-opus-5-5"); w != 1_000_000 {
+		t.Fatalf("main window = %d, want 1000000", w)
+	}
+	if w := sess.adapter.knownContextWindow("claude-haiku-5-5"); w != 0 {
+		t.Fatalf("subagent window = %d, want not recorded", w)
+	}
+}
+
+// The window this session reported wins over the adapter's copy.
+func TestClaudeContextLimitPrefersSessionWindow(t *testing.T) {
+	sess := newContextTestClaudeSession(SessionRequest{})
+	claudeInit(sess, "claude-opus-5-5")
+	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s","modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}}`))
+	sess.adapter.recordContextWindows(map[string]int64{"claude-opus-5-5": 400_000})
+	if got := sess.contextLimit(); got != 1_000_000 {
+		t.Fatalf("limit = %d, want the session's 1000000", got)
+	}
+}
+
 // A result's top-level usage sums every API call in the turn; the context is
 // the last iteration's prompt.
 func TestClaudeResultContextFromLastIteration(t *testing.T) {
@@ -199,14 +252,29 @@ func TestClaudeSubagentUsageDoesNotMoveContext(t *testing.T) {
 	}
 }
 
-// A different model on a later init drops the previous model's window.
+// A different model on a later init, including a switch between X[1m] and
+// X, drops the previous model's window; the same model keeps it.
 func TestClaudeInitModelChangeClearsWindow(t *testing.T) {
-	sess := newContextTestClaudeSession(SessionRequest{})
-	claudeInit(sess, "claude-opus-5-5")
-	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s","modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}}`))
-	claudeInit(sess, "claude-sonnet-5-5")
-	if got := sess.contextLimit(); got != 0 {
-		t.Fatalf("limit after model change = %d, want unknown", got)
+	for _, tc := range []struct {
+		name, from, to string
+		want           int64
+	}{
+		{"other model", "claude-opus-5-5", "claude-sonnet-5-5", 0},
+		{"1m to plain", "claude-opus-5-5[1m]", "claude-opus-5-5", 0},
+		{"same model", "claude-opus-5-5", "claude-opus-5-5", 1_000_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := newContextTestClaudeSession(SessionRequest{})
+			claudeInit(sess, tc.from)
+			sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s","modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}}`))
+			claudeInit(sess, tc.to)
+			sess.stateMu.Lock()
+			got := sess.contextWindow
+			sess.stateMu.Unlock()
+			if got != tc.want {
+				t.Fatalf("session window after %s -> %s = %d, want %d", tc.from, tc.to, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -303,6 +371,62 @@ func TestClaudeContextWindowPersistsThroughProviderCache(t *testing.T) {
 	}
 	if w := restarted.knownContextWindow("claude-opus-5-5"); w != 1_000_000 {
 		t.Fatalf("window after restart = %d, want 1000000", w)
+	}
+}
+
+// A window save merges the adapter's stub entries into the cached list by
+// ID: cached names and models survive and new session models are added.
+func TestClaudeContextWindowSaveMergesCachedModels(t *testing.T) {
+	cachePath := filepath.Join(t.TempDir(), "provider-models-cache.json")
+	cached := []protocol.ModelInfo{
+		{ID: "claude-opus-5-5", ProviderID: ClaudeDriverID, Name: "Opus 5.5"},
+		{ID: "claude-sonnet-5-5", ProviderID: ClaudeDriverID, Name: "Sonnet 5.5"},
+	}
+	if err := writeProviderCacheAtomic(cachePath, []protocol.ProviderInfo{{ID: ClaudeDriverID, Available: true, DefaultModel: "claude-sonnet-5-5", Models: cached}}); err != nil {
+		t.Fatalf("seed cache: %v", err)
+	}
+	adapter := NewClaudeAdapter(ClaudeConfig{})
+	reg := NewRegistry(adapter)
+	reg.SetCachePath(cachePath)
+	if !reg.LoadCache() {
+		t.Fatal("LoadCache() = false")
+	}
+	for model, window := range map[string]string{"claude-opus-5-5": "1000000", "claude-haiku-5-5": "200000"} {
+		sess := newContextTestClaudeSession(SessionRequest{})
+		sess.adapter = adapter
+		sess.stdin = discardWriteCloser{}
+		claudeInit(sess, model)
+		sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s","modelUsage":{"` + model + `":{"contextWindow":` + window + `}}}`))
+	}
+
+	raw, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatalf("read cache: %v", err)
+	}
+	var cf providerCacheFile
+	if err := json.Unmarshal(raw, &cf); err != nil || len(cf.Providers) != 1 {
+		t.Fatalf("cache = %s (err %v)", raw, err)
+	}
+	p := cf.Providers[0]
+	if p.DefaultModel != "claude-sonnet-5-5" {
+		t.Fatalf("default model = %q, want the cached claude-sonnet-5-5", p.DefaultModel)
+	}
+	want := []struct {
+		id, name string
+		window   int64
+	}{
+		{"claude-opus-5-5", "Opus 5.5", 1_000_000},
+		{"claude-sonnet-5-5", "Sonnet 5.5", 0},
+		{"claude-haiku-5-5", "claude-haiku-5-5", 200_000},
+	}
+	if len(p.Models) != len(want) {
+		t.Fatalf("cached models = %+v, want %d", p.Models, len(want))
+	}
+	for i, w := range want {
+		m := p.Models[i]
+		if m.ID != w.id || m.Name != w.name || m.ContextWindow != w.window {
+			t.Fatalf("cached model %d = %+v, want %s (%s) window %d", i, m, w.id, w.name, w.window)
+		}
 	}
 }
 

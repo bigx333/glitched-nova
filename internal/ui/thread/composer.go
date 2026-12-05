@@ -1611,7 +1611,8 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 				if barPct < 2 && usage.UsedTokens > 0 {
 					barPct = 2
 				}
-				ui.Row(c).FillWidth().Height(6).Radius(3).Background(p.Surface).Clip().Children(func() {
+				ui.Row(c).FillWidth().Height(6).Radius(3).Background(p.Surface).Clip().
+					Role(ui.RoleMeter).Label("Context used").Value(fmt.Sprintf("%.0f%%", pct)).Children(func() {
 					ui.Box(c).Width(236 * barPct / 100).FillHeight().Background(fg)
 				})
 			}
