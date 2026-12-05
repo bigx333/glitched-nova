@@ -13,9 +13,9 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-// PlanLabel prefers the plan the rate-limit stream reported and falls back
+// planLabel prefers the plan the rate-limit stream reported and falls back
 // to the CLI auth probe's PlanLabel.
-func PlanLabel(st *state.AppState, rl protocol.ProviderRateLimits, hostID, providerID string) string {
+func planLabel(st *state.AppState, rl protocol.ProviderRateLimits) string {
 	if plan := strings.TrimSpace(rl.PlanLabel); plan != "" {
 		return plan
 	}
@@ -23,11 +23,11 @@ func PlanLabel(st *state.AppState, rl protocol.ProviderRateLimits, hostID, provi
 		return ""
 	}
 	providers := st.Providers
-	if st.IsRemoteHost(hostID) {
-		providers = st.HostProviders[hostID]
+	if st.IsRemoteHost(rl.HostID) {
+		providers = st.HostProviders[rl.HostID]
 	}
 	for _, pr := range providers {
-		if pr.ID == providerID {
+		if pr.ID == rl.ProviderID {
 			return strings.TrimSpace(pr.PlanLabel)
 		}
 	}
@@ -49,29 +49,24 @@ func LimitHitText(w protocol.RateLimitWindow, now time.Time) string {
 }
 
 // ProviderSummary renders one provider account's usage: its name and plan,
-// the window limiting modelID if one is reached, a bar per window and how
-// current the values are. ok reports whether rl was ever received. A remote
-// host's account names the host.
-func ProviderSummary(c *ui.Context, key string, st *state.AppState, p theme.Palette, hostID, providerID, modelID string, rl protocol.ProviderRateLimits, ok bool, now time.Time) {
-	title := ProviderName(providerID) + " usage"
-	if st != nil && st.IsRemoteHost(hostID) {
-		title += " · " + st.HostDisplayName(hostID)
+// the account-wide window refusing requests if any, a bar per window and how
+// current the values are. A remote host's account names the host.
+func ProviderSummary(c *ui.Context, key string, st *state.AppState, p theme.Palette, rl protocol.ProviderRateLimits, now time.Time) {
+	title := ProviderName(rl.ProviderID) + " usage"
+	if st != nil && st.IsRemoteHost(rl.HostID) {
+		title += " · " + st.HostDisplayName(rl.HostID)
 	}
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 		ui.Text(c, title).FontSize(12.5).Bold().TextColor(p.Text).SingleLine()
-		if plan := PlanLabel(st, rl, hostID, providerID); plan != "" {
+		if plan := planLabel(st, rl); plan != "" {
 			ui.Text(c, plan).FontSize(11).TextColor(p.TextMuted).SingleLine()
 		}
 	})
-	if ok {
-		if w, rejected := rl.RejectedWindow(now, modelID); rejected {
-			ui.Text(c, LimitHitText(w, now)).FontSize(11.5).TextColor(p.Red)
-		}
-		if len(rl.Windows) > 0 {
-			WindowRows(c, key, p, rl, now)
-		}
+	if w, rejected := rl.RejectedWindow(now, ""); rejected {
+		ui.Text(c, LimitHitText(w, now)).FontSize(11.5).TextColor(p.Red)
 	}
-	ui.Text(c, StatusLine(rl, ok, now)).FontSize(10.5).TextColor(p.TextMuted)
+	WindowRows(c, key, p, rl, now)
+	ui.Text(c, StatusLine(rl, true, now)).FontSize(10.5).TextColor(p.TextMuted)
 }
 
 // Reporting returns every provider account with at least one usage window,
@@ -106,8 +101,8 @@ func Reporting(st *state.AppState) []protocol.ProviderRateLimits {
 	return out
 }
 
-// Highest grades the accounts' account-wide session and weekly windows (the
-// composer chip's): the highest state.RateLimitLevel, 2 when one refuses
+// Highest grades the accounts' account-wide session and weekly windows
+// (state.RateLimitAccountWindows): the highest state.RateLimitLevel, 2 when one refuses
 // requests, and a tooltip naming the highest usage ("Usage: Claude Code 7d
 // 54%"), with the host of a remote account.
 func Highest(st *state.AppState, accounts []protocol.ProviderRateLimits, now time.Time) (level int, tip string) {
@@ -134,7 +129,7 @@ func Highest(st *state.AppState, accounts []protocol.ProviderRateLimits, now tim
 			level, reached = 2, true
 			continue
 		}
-		for _, w := range state.RateLimitChipWindows(rl) {
+		for _, w := range state.RateLimitAccountWindows(rl) {
 			pct, known := state.RateLimitWindowPercent(rl, w, now)
 			if !known {
 				continue

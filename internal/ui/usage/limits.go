@@ -1,6 +1,5 @@
 // Package usage renders subscription usage (rate-limit windows) shared by
-// the composer limits popover, the sidebar footer usage popover and
-// Settings → Usage & cost.
+// the sidebar footer usage popover and Settings → Usage & cost.
 package usage
 
 import (

@@ -2,6 +2,7 @@ package shell_test
 
 import (
 	"image/color"
+	"strings"
 	"testing"
 	"time"
 
@@ -166,6 +167,13 @@ func TestSidebarUsagePopoverListsProviders(t *testing.T) {
 		if !tt.HasText(want) {
 			t.Fatalf("popover missing %q; texts=%q", want, tt.Texts())
 		}
+	}
+	resets := false
+	for _, txt := range tt.Texts() {
+		resets = resets || strings.HasPrefix(txt, "Resets in 2 hr 13 min · ")
+	}
+	if !resets {
+		t.Fatalf("expected 'Resets in 2 hr 13 min · <clock>'; texts=%q", tt.Texts())
 	}
 	claude, _ := tt.Find("Claude Code usage")
 	if claude.Y >= r.Y {

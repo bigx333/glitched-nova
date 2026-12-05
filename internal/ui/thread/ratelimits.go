@@ -13,7 +13,7 @@ import (
 	"glitched-nova/internal/ui/usage"
 )
 
-// nowFn is the clock the limits chip and banner read; tests pin it.
+// nowFn is the clock the limit banner and thread usage read; tests pin it.
 var nowFn = time.Now
 
 // limitsTarget is the provider account and model a thread's usage limits
@@ -38,113 +38,6 @@ func threadLimitsTarget(st *state.AppState, threadID string) (limitsTarget, bool
 		modelID:    strings.TrimSpace(th.ModelID),
 	}
 	return t, usage.SupportsLimits(t.providerID)
-}
-
-// limitsChipCompactWidth is the composer toolbar width below which the chip
-// shows only the highest usage (or just its icon).
-const limitsChipCompactWidth = 640
-
-// renderRateLimitsChip renders the subscription-usage pill beside the
-// context meter ("5h 42% · 7d 18%", or "42%" when compact) and its popover
-// listing every window.
-func renderRateLimitsChip(c *ui.Context, st *state.AppState, cs *composerState, threadID string, compact bool) {
-	target, ok := threadLimitsTarget(st, threadID)
-	if !ok {
-		return
-	}
-	providerID, hostID := target.providerID, target.hostID
-	now := nowFn()
-	st.PollRateLimits(now, c.WindowActive(), false)
-
-	p := threadPalette(c, st)
-	tk := novaStyle(p)
-	rl, ok := st.RateLimitsFor(hostID, providerID)
-	// Countdowns, resets and the poll change what this shows without any
-	// event: redraw then, never every frame.
-	c.After(st.RateLimitRefreshIn(now, rl))
-	text := "Limits —"
-	level := 0
-	rejected := false
-	if ok {
-		text = state.RateLimitChipText(rl, now)
-		level = state.RateLimitMaxLevel(rl, state.RateLimitChipWindows(rl), now)
-		_, rejected = rl.RejectedWindow(now, target.modelID)
-	}
-	if rejected {
-		text = "Limit reached"
-		level = 2
-	}
-	fg := usage.LevelColor(p, level, tk.Muted2)
-	shown := text
-	if compact {
-		shown = ""
-		if pct, known := state.RateLimitMaxPercent(rl, state.RateLimitChipWindows(rl), now); ok && known && !rejected {
-			shown = state.FormatRateLimitPercent(pct)
-		}
-	}
-
-	tip := usage.ProviderName(providerID) + " usage limits"
-	if ok && rl.Stale {
-		tip += " · last seen " + state.FormatLastSeen(rl.UpdatedAt, now)
-	}
-	anchor := ui.ButtonBase(c.Key("limits-chip-"+threadID)).
-		Bind(&cs.LimitsHandle).
-		Height(28).
-		Padding(0, 7).
-		Radius(novaRadiusControl).
-		AlignItems(ui.Center).
-		Gap(5).
-		Tooltip(tip).
-		Label("Usage limits " + text)
-	if shown == "" {
-		anchor.Padding(0, 8)
-	}
-	if anchor.Hovered() {
-		anchor.Background(tk.Secondary)
-	}
-	anchor.OnClick(func() {
-		cs.ShowLimitsPop = !cs.ShowLimitsPop
-	})
-	anchor.Children(func() {
-		theme.Icon(c, "gauge.with.dots.needle.33percent", 11, fg)
-		if shown == "" {
-			return
-		}
-		ui.Text(c, shown).
-			FontSize(12).
-			FontWeight(500).
-			TextColor(fg).
-			FontFeatures("tnum").
-			SingleLine()
-	})
-
-	ui.Popover(c.Key("limits-pop-"+threadID), anchor, &cs.ShowLimitsPop, func() {
-		const width = 280
-		ui.Column(c).Width(width).Padding(12).Gap(10).Children(func() {
-			usage.ProviderSummary(c, "limits-pop-"+threadID, st, p, hostID, providerID, target.modelID, rl, ok, now)
-			theme.Divider(c)
-			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-				btn := ui.ButtonBase(c.Key("limits-refresh-"+threadID)).
-					Height(24).
-					Padding(0, 10).
-					Radius(novaRadiusControl).
-					AlignItems(ui.Center).
-					Gap(5).
-					Cursor(ui.CursorPointer).
-					Label("Refresh usage limits")
-				if btn.Hovered() {
-					btn.Background(tk.Secondary)
-				}
-				btn.OnClick(func() {
-					st.PollRateLimits(nowFn(), true, true)
-				})
-				btn.Children(func() {
-					theme.Icon(c, "arrow.clockwise", 10, p.TextSecondary)
-					ui.Text(c, "Refresh").FontSize(12).TextColor(p.TextSecondary).SingleLine()
-				})
-			})
-		})
-	})
 }
 
 // renderRateLimitBanner renders an inline banner above the composer while the

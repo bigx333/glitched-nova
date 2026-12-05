@@ -47,7 +47,7 @@ func renderSidebarUsageButton(c *ui.Context, st *state.AppState) {
 		btn.Background(p.SurfaceActive)
 		fg = p.Text
 		// Hydration loads usage and streamed deltas keep it current; the
-		// open popover also polls, like the composer chip.
+		// open popover also polls, as Settings → Usage does.
 		st.PollRateLimits(now, c.WindowActive(), false)
 	}
 	btn.Label("Usage limits").Tooltip(tip).Expanded(*open)
@@ -79,7 +79,7 @@ func renderSidebarUsageButton(c *ui.Context, st *state.AppState) {
 					}
 					key := "sb-usage-" + state.RateLimitKey(rl.HostID, rl.ProviderID)
 					ui.Column(c.Key(key)).FillWidth().Gap(10).Shrink(0).Children(func() {
-						usage.ProviderSummary(c, key, st, p, rl.HostID, rl.ProviderID, "", rl, true, now)
+						usage.ProviderSummary(c, key, st, p, rl, now)
 					})
 				}
 			})

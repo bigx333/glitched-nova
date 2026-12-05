@@ -271,9 +271,9 @@ func RateLimitWindowPercent(rl protocol.ProviderRateLimits, w protocol.RateLimit
 	return *w.UsedPercent, true
 }
 
-// RateLimitChipWindows returns the account-wide session and weekly windows
-// shown in the composer chip.
-func RateLimitChipWindows(rl protocol.ProviderRateLimits) []protocol.RateLimitWindow {
+// RateLimitAccountWindows returns the account-wide session and weekly
+// windows, which grade an account's overall usage.
+func RateLimitAccountWindows(rl protocol.ProviderRateLimits) []protocol.RateLimitWindow {
 	var out []protocol.RateLimitWindow
 	for _, w := range rl.Windows {
 		if w.Scope != "" {
@@ -284,45 +284,6 @@ func RateLimitChipWindows(rl protocol.ProviderRateLimits) []protocol.RateLimitWi
 		}
 	}
 	return out
-}
-
-// RateLimitChipText renders "5h 42% · 7d 18%". Unknown values show "—".
-func RateLimitChipText(rl protocol.ProviderRateLimits, now time.Time) string {
-	ws := RateLimitChipWindows(rl)
-	if len(ws) == 0 {
-		return "Limits —"
-	}
-	parts := make([]string, 0, len(ws))
-	for _, w := range ws {
-		if pct, ok := RateLimitWindowPercent(rl, w, now); ok {
-			parts = append(parts, w.ShortLabel()+" "+formatPercent(pct))
-		} else {
-			parts = append(parts, w.ShortLabel()+" —")
-		}
-	}
-	return strings.Join(parts, " · ")
-}
-
-// RateLimitMaxLevel is the highest RateLimitLevel among the known windows.
-func RateLimitMaxLevel(rl protocol.ProviderRateLimits, windows []protocol.RateLimitWindow, now time.Time) int {
-	level := 0
-	for _, w := range windows {
-		if pct, ok := RateLimitWindowPercent(rl, w, now); ok {
-			level = max(level, RateLimitLevel(pct))
-		}
-	}
-	return level
-}
-
-// RateLimitMaxPercent is the highest known usage among windows.
-func RateLimitMaxPercent(rl protocol.ProviderRateLimits, windows []protocol.RateLimitWindow, now time.Time) (float64, bool) {
-	best, known := 0.0, false
-	for _, w := range windows {
-		if pct, ok := RateLimitWindowPercent(rl, w, now); ok && (!known || pct > best) {
-			best, known = pct, true
-		}
-	}
-	return best, known
 }
 
 func formatPercent(pct float64) string {

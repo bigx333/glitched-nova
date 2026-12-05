@@ -85,104 +85,10 @@ func claudeLimits(session, weekly float64, mutate func(*protocol.ProviderRateLim
 	return []protocol.ProviderRateLimits{rl}
 }
 
-func TestLimitsChipEmptyShowsNoZero(t *testing.T) {
-	_, tt, _, _ := limitsFixture(t, "claude", nil)
-	if !tt.HasText("Limits —") {
-		t.Fatalf("expected empty chip; texts=%q", tt.Texts())
-	}
-	if err := tt.Click("Usage limits Limits —"); err != nil {
-		t.Fatalf("open popover: %v", err)
-	}
-	if !tt.HasText("Claude Code usage") || !tt.HasText("Claude Max") {
-		t.Fatalf("popover header/plan missing; texts=%q", tt.Texts())
-	}
-	if !tt.HasText("No usage seen yet. It appears after the next turn.") {
-		t.Fatalf("expected empty-state line; texts=%q", tt.Texts())
-	}
-	for _, txt := range tt.Texts() {
-		if strings.Contains(txt, "0%") && !strings.Contains(txt, "200") {
-			t.Fatalf("empty state must never show 0%%: %q", txt)
-		}
-	}
-	if tt.HasText("Session (5h) limit reached") {
-		t.Fatal("no banner without data")
-	}
-}
-
-func TestLimitsChipNormalAndPopover(t *testing.T) {
-	_, tt, _, _ := limitsFixture(t, "claude", claudeLimits(42, 18, nil))
-	if !tt.HasText("5h 42% · 7d 18%") {
-		t.Fatalf("expected chip text; texts=%q", tt.Texts())
-	}
-	if err := tt.Click("Usage limits 5h 42% · 7d 18%"); err != nil {
-		t.Fatalf("open popover: %v", err)
-	}
-	for _, want := range []string{"Session (5h)", "Weekly", "42%", "18%", "Claude Max", "Updated 1 min ago"} {
-		if !tt.HasText(want) {
-			t.Fatalf("popover missing %q; texts=%q", want, tt.Texts())
-		}
-	}
-	found := false
-	for _, txt := range tt.Texts() {
-		if strings.HasPrefix(txt, "Resets in 2 hr 13 min · ") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("expected 'Resets in 2 hr 13 min · <clock>'; texts=%q", tt.Texts())
-	}
-}
-
-func TestLimitsChipWarningLevels(t *testing.T) {
-	for _, tc := range []struct {
-		session float64
-		text    string
-		level   int
-	}{
-		{82, "5h 82% · 7d 18%", 1},
-		{96, "5h 96% · 7d 18%", 2},
-	} {
-		st, tt, _, _ := limitsFixture(t, "claude", claudeLimits(tc.session, 18, nil))
-		if !tt.HasText(tc.text) {
-			t.Fatalf("expected %q; texts=%q", tc.text, tt.Texts())
-		}
-		rl, _ := st.RateLimitsFor("local", "claude")
-		if got := state.RateLimitMaxLevel(rl, state.RateLimitChipWindows(rl), limitsNow); got != tc.level {
-			t.Fatalf("%v%%: level %d want %d", tc.session, got, tc.level)
-		}
-		if tt.HasText("Limit reached") {
-			t.Fatalf("%v%% is a warning, not a limit hit", tc.session)
-		}
-	}
-}
-
-func TestLimitsChipStaleShowsLastSeen(t *testing.T) {
-	_, tt, _, _ := limitsFixture(t, "claude", claudeLimits(37, 18, func(rl *protocol.ProviderRateLimits) {
-		seen := limitsNow.Add(-3 * time.Hour)
-		rl.UpdatedAt = &seen
-		rl.Stale = true
-	}))
-	if !tt.HasText("5h — · 7d —") {
-		t.Fatalf("stale values must be hidden; texts=%q", tt.Texts())
-	}
-	if err := tt.Click("Usage limits 5h — · 7d —"); err != nil {
-		t.Fatalf("open popover: %v", err)
-	}
-	if !tt.HasText("Last seen 3 hr ago — waiting for a turn or refresh") {
-		t.Fatalf("expected last seen; texts=%q", tt.Texts())
-	}
-	if tt.HasText("37%") || tt.HasText("18%") {
-		t.Fatal("stale percentage must not be shown as current")
-	}
-}
-
-func TestLimitHitChipAndBanner(t *testing.T) {
+func TestLimitHitBanner(t *testing.T) {
 	_, tt, _, _ := limitsFixture(t, "claude", claudeLimits(100, 60, func(rl *protocol.ProviderRateLimits) {
 		rl.Windows[0].Status = protocol.RateLimitStatusRejected
 	}))
-	if !tt.HasText("Limit reached") {
-		t.Fatalf("expected limit-hit chip; texts=%q", tt.Texts())
-	}
 	found := false
 	for _, txt := range tt.Texts() {
 		if strings.HasPrefix(txt, "Claude Code: Session (5h) limit reached · resets in 2 hr 13 min (") {
@@ -191,13 +97,6 @@ func TestLimitHitChipAndBanner(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected inline limit banner; texts=%q", tt.Texts())
-	}
-}
-
-func TestLimitsChipHiddenForProvidersWithoutLimits(t *testing.T) {
-	_, tt, _, _ := limitsFixture(t, "antigravity", nil)
-	if tt.HasText("Limits —") {
-		t.Fatalf("no chip for a provider without subscription limits; texts=%q", tt.Texts())
 	}
 }
 
@@ -254,22 +153,19 @@ func opusRejected(rl *protocol.ProviderRateLimits) {
 
 func TestLimitBannerRespectsModelScope(t *testing.T) {
 	_, tt, _, _ := limitsFixture(t, "claude", claudeLimits(20, 30, opusRejected), withModel("claude-sonnet-5-5"))
-	if txt, ok := hasTextPrefix(tt, "Claude Code: "); ok || tt.HasText("Limit reached") {
+	if txt, ok := hasTextPrefix(tt, "Claude Code: "); ok {
 		t.Fatalf("an Opus-only limit must not flag a Sonnet thread: %q", txt)
 	}
 	_, tt, _, _ = limitsFixture(t, "claude", claudeLimits(20, 30, opusRejected), withModel("claude-opus-5-5"))
-	if _, ok := hasTextPrefix(tt, "Claude Code: Weekly (Opus) limit reached"); !ok || !tt.HasText("Limit reached") {
+	if _, ok := hasTextPrefix(tt, "Claude Code: Weekly (Opus) limit reached"); !ok {
 		t.Fatalf("expected the Opus banner on an Opus thread; texts=%q", tt.Texts())
 	}
 }
 
-func TestLimitsChipFullButAllowedIsRedNotReached(t *testing.T) {
+func TestLimitBannerHiddenWhileFullButAllowed(t *testing.T) {
 	_, tt, _, _ := limitsFixture(t, "claude", claudeLimits(100, 30, func(rl *protocol.ProviderRateLimits) {
 		rl.Windows[0].Status = protocol.RateLimitStatusAllowed // extra usage in use
 	}))
-	if !tt.HasText("5h 100% · 7d 30%") || tt.HasText("Limit reached") {
-		t.Fatalf("100%% while allowed must show the percentage, not a limit hit; texts=%q", tt.Texts())
-	}
 	if _, ok := hasTextPrefix(tt, "Claude Code: "); ok {
 		t.Fatal("no banner while requests still succeed")
 	}
@@ -339,21 +235,6 @@ func countingLimitsView(t *testing.T, providerID string, limits []protocol.Provi
 	return tt, &frames
 }
 
-func TestLimitsChipSchedulesRedraw(t *testing.T) {
-	tt, frames := countingLimitsView(t, "claude", claudeLimits(42, 18, nil))
-	before := *frames
-	tt.Advance(61 * time.Second)
-	if *frames == before {
-		t.Fatal("a visible limits chip must schedule a redraw for its countdown and poll")
-	}
-	// Not per frame: a few redraws a minute at most.
-	before = *frames
-	tt.Advance(60 * time.Second)
-	if n := *frames - before; n > 5 {
-		t.Fatalf("limits chip redrew %d times in a minute; it must not tick per frame", n)
-	}
-}
-
 func TestNoLimitsRedrawWhenNothingShown(t *testing.T) {
 	tt, frames := countingLimitsView(t, "antigravity", nil)
 	before := *frames
@@ -363,49 +244,62 @@ func TestNoLimitsRedrawWhenNothingShown(t *testing.T) {
 	}
 }
 
-func TestLimitsChipCompactWhenNarrow(t *testing.T) {
-	_, tt, _, _ := limitsFixture(t, "claude", claudeLimits(37, 18, nil))
-	tt.SetSize(560, 800)
-	tt.Frame()
-	tt.Frame()
-	if hasExactText(tt, "5h 37% · 7d 18%") || !hasExactText(tt, "37%") {
-		t.Fatalf("narrow composer should show the compact chip; texts=%q", tt.Texts())
-	}
-	if _, ok := tt.Access("Usage limits 5h 37% · 7d 18%"); !ok {
-		t.Fatal("compact chip keeps the full text in its label")
-	}
-
-	_, tt, _, _ = limitsFixture(t, "claude", claudeLimits(100, 18, func(rl *protocol.ProviderRateLimits) {
-		rl.Windows[0].Status = protocol.RateLimitStatusRejected
-	}))
-	tt.SetSize(560, 800)
-	tt.Frame()
-	tt.Frame()
-	if hasExactText(tt, "Limit reached") {
-		t.Fatalf("narrow limit-hit chip is icon-only; texts=%q", tt.Texts())
-	}
-	if _, ok := tt.Access("Usage limits Limit reached"); !ok {
-		t.Fatal("compact limit-hit chip keeps its label")
+// Usage limits live in the sidebar gauge and Settings, not the composer:
+// the right toolbar is context meter, then attach.
+func TestComposerHasNoUsageChip(t *testing.T) {
+	for _, width := range []int{1100, 560} {
+		_, tt, _, _ := limitsFixture(t, "claude", claudeLimits(42, 18, nil))
+		tt.SetSize(width, 800)
+		tt.Frame()
+		tt.Frame()
+		for _, a := range tt.AccessAll() {
+			if strings.HasPrefix(a.Name, "Usage limits") {
+				t.Fatalf("width %d: composer must not show a usage chip: %+v", width, a)
+			}
+		}
+		if hasExactText(tt, "5h 42% · 7d 18%") || hasExactText(tt, "Limits —") {
+			t.Fatalf("width %d: usage chip text in the composer; texts=%q", width, tt.Texts())
+		}
+		var meter ui.Rect
+		ok := false
+		for _, a := range tt.AccessAll() {
+			if strings.HasPrefix(a.Name, "Context ") && strings.HasSuffix(a.Name, "(42%)") {
+				meter, ok = a.Bounds, true
+			}
+		}
+		if !ok {
+			t.Fatalf("width %d: context meter missing", width)
+		}
+		att, ok := tt.AccessByRole(ui.RoleButton, "Attach files")
+		attach := att.Bounds
+		if !ok {
+			t.Fatalf("width %d: attach button missing", width)
+		}
+		if gap := attach.X - (meter.X + meter.W); gap != 6 {
+			t.Fatalf("width %d: attach must sit right after the meter (6px gap), got %.1f", width, gap)
+		}
 	}
 }
 
-func TestLimitsPopoverLimitHitRespectsModelScope(t *testing.T) {
-	_, tt, _, _ := limitsFixture(t, "claude", claudeLimits(20, 30, opusRejected), withModel("claude-opus-5-5"))
-	if err := tt.Click("Usage limits Limit reached"); err != nil {
-		t.Fatalf("open popover: %v", err)
+// The banner schedules its own redraw: it clears when the window resets
+// with no other event, and a thread under its limits schedules none.
+func TestLimitBannerRedrawsAtReset(t *testing.T) {
+	tt, frames := countingLimitsView(t, "claude", claudeLimits(100, 30, func(rl *protocol.ProviderRateLimits) {
+		rl.Windows[0].Status = protocol.RateLimitStatusRejected
+	}))
+	if _, ok := hasTextPrefix(tt, "Claude Code: Session (5h) limit reached"); !ok {
+		t.Fatalf("expected banner; texts=%q", tt.Texts())
 	}
-	if _, ok := hasTextPrefix(tt, "Weekly (Opus) limit reached · resets in 3 days ("); !ok {
-		t.Fatalf("popover must name the Opus limit on an Opus thread; texts=%q", tt.Texts())
+	t.Cleanup(thread.SetNowForTest(limitsNow.Add(3 * time.Hour)))
+	tt.Advance(61 * time.Second)
+	if txt, ok := hasTextPrefix(tt, "Claude Code: "); ok {
+		t.Fatalf("banner must clear at reset without another event: %q", txt)
 	}
 
-	_, tt, _, _ = limitsFixture(t, "claude", claudeLimits(20, 30, opusRejected), withModel("claude-sonnet-5-5"))
-	if err := tt.Click("Usage limits 5h 20% · 7d 30%"); err != nil {
-		t.Fatalf("open popover: %v", err)
-	}
-	if txt, ok := hasTextPrefix(tt, "Weekly (Opus) limit reached"); ok {
-		t.Fatalf("an Opus-only limit must not be the Sonnet thread's limit hit: %q", txt)
-	}
-	if !tt.HasText("Weekly (Opus)") {
-		t.Fatalf("the Opus window still lists; texts=%q", tt.Texts())
+	tt, frames = countingLimitsView(t, "claude", claudeLimits(42, 18, nil))
+	before := *frames
+	tt.Advance(10 * time.Minute)
+	if *frames != before {
+		t.Fatalf("thread under its limits redrew %d times", *frames-before)
 	}
 }

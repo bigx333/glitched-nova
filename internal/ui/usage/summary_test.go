@@ -90,6 +90,7 @@ func TestHighest(t *testing.T) {
 		{"normal", []protocol.ProviderRateLimits{limits("local", "claude", 42, 54)}, 0, "Usage: Claude Code 7d 54%"},
 		{"highest across providers", []protocol.ProviderRateLimits{limits("local", "claude", 42, 54), limits("local", "codex", 82, 3)}, 1, "Usage: Codex 5h 82%"},
 		{"critical", []protocol.ProviderRateLimits{limits("local", "claude", 96, 54)}, 2, "Usage: Claude Code 5h 96%"},
+		{"full but allowed is red, not reached", []protocol.ProviderRateLimits{limits("local", "claude", 100, 54, func(rl *protocol.ProviderRateLimits) { rl.Windows[0].Status = protocol.RateLimitStatusAllowed })}, 2, "Usage: Claude Code 5h 100%"},
 		{"stale ignored", []protocol.ProviderRateLimits{limits("local", "claude", 99, 99, stale), limits("local", "codex", 10, 20)}, 0, "Usage: Codex 7d 20%"},
 		{"rejected wins", []protocol.ProviderRateLimits{limits("local", "codex", 90, 3), limits("local", "claude", 100, 30, rejected)}, 2, "Usage: Claude Code 5h limit reached"},
 		{"unlabelled rejection", []protocol.ProviderRateLimits{limits("local", "claude", 100, 30, unlabelled)}, 2, "Usage: Claude Code limit reached"},

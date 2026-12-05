@@ -35,7 +35,7 @@ func TestRateLimitLevelThresholds(t *testing.T) {
 	}
 }
 
-func TestRateLimitChipText(t *testing.T) {
+func TestRateLimitAccountWindowsAndPercent(t *testing.T) {
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	later := now.Add(2 * time.Hour)
 	past := now.Add(-time.Minute)
@@ -44,35 +44,26 @@ func TestRateLimitChipText(t *testing.T) {
 		{ID: "seven_day", Kind: protocol.RateLimitWeekly, WindowDurationMins: 10080, UsedPercent: fp(18)},
 		{ID: "seven_day_opus", Kind: protocol.RateLimitWeekly, Scope: "Opus", UsedPercent: fp(99)},
 	}}
-	if got := RateLimitChipText(rl, now); got != "5h 42% · 7d 18%" {
-		t.Fatalf("chip=%q", got)
+	ws := RateLimitAccountWindows(rl)
+	if len(ws) != 2 || ws[0].ID != "five_hour" || ws[1].ID != "seven_day" {
+		t.Fatalf("a scoped window is not account-wide: %+v", ws)
 	}
-	if lvl := RateLimitMaxLevel(rl, RateLimitChipWindows(rl), now); lvl != 0 {
-		t.Fatalf("scoped window must not colour the chip, level=%d", lvl)
+	if pct, ok := RateLimitWindowPercent(rl, ws[0], now); !ok || FormatRateLimitPercent(pct) != "42%" {
+		t.Fatalf("session=%v %v", pct, ok)
 	}
 
-	// Unknown percent and a window past its reset render "—", never 0%.
+	// Unknown percent and a window past its reset are unknown, never 0%.
 	rl.Windows[0].ResetsAt = &past
 	rl.Windows[1].UsedPercent = nil
-	if got := RateLimitChipText(rl, now); got != "5h — · 7d —" {
-		t.Fatalf("chip=%q", got)
+	for _, w := range rl.Windows[:2] {
+		if _, ok := RateLimitWindowPercent(rl, w, now); ok {
+			t.Fatalf("%s must be unknown", w.ID)
+		}
 	}
 	// Stale (restored after a hub restart) hides values.
 	stale := protocol.ProviderRateLimits{Stale: true, Windows: []protocol.RateLimitWindow{{ID: "primary", Kind: protocol.RateLimitSession, WindowDurationMins: 300, UsedPercent: fp(50)}}}
-	if got := RateLimitChipText(stale, now); got != "5h —" {
-		t.Fatalf("stale chip=%q", got)
-	}
-	if got := RateLimitChipText(protocol.ProviderRateLimits{}, now); got != "Limits —" {
-		t.Fatalf("empty chip=%q", got)
-	}
-
-	warn := protocol.ProviderRateLimits{Windows: []protocol.RateLimitWindow{{ID: "a", Kind: protocol.RateLimitSession, UsedPercent: fp(81)}}}
-	if lvl := RateLimitMaxLevel(warn, warn.Windows, now); lvl != 1 {
-		t.Fatalf("81%% level=%d", lvl)
-	}
-	warn.Windows[0].UsedPercent = fp(96)
-	if lvl := RateLimitMaxLevel(warn, warn.Windows, now); lvl != 2 {
-		t.Fatalf("96%% level=%d", lvl)
+	if _, ok := RateLimitWindowPercent(stale, stale.Windows[0], now); ok {
+		t.Fatal("stale value must be unknown")
 	}
 }
 
