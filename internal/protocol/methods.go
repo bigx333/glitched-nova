@@ -148,6 +148,7 @@ const (
 	MethodProviderPrewarm       = "provider.prewarm"
 	MethodProviderCheckUpdates  = "provider.checkUpdates"
 	MethodProviderUpdateCLI     = "provider.updateCLI"
+	MethodProviderRateLimits    = "provider.rateLimits"
 
 	// import.*
 	MethodImportScan = "import.scan"

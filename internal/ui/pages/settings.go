@@ -118,6 +118,7 @@ type settingsPageState struct {
 	SelectedDayIdx int
 	UsageFetched   bool
 	UsageLoading   bool
+	UsageFetchedAt time.Time
 
 	// Machines & Sandboxes ("devices")
 	HubsFetched               bool
@@ -602,6 +603,21 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 			func() {
 				sugPtr := ensureBoolPref(&st.Preferences.PromptSuggestions, true)
 				if ui.Switch(c.Key("set-prompt-suggestions"), sugPtr).Label("Toggle Suggest next prompt").Changed() {
+					persistPrefs(st)
+				}
+			},
+		)
+
+		settingRowItem(
+			c,
+			"gen-auto-resume-limit",
+			"Resume after usage limit resets",
+			"When a run stops because a Claude or Codex subscription limit was reached, send \"continue\" to that thread once the limit resets. Skipped if you have sent anything since. Only while the hub keeps running: a restart drops pending resumes. Off by default.",
+			"usage limit rate limit resume continue retry reset subscription",
+			q,
+			func() {
+				resumePtr := ensureBoolPref(&st.Preferences.AutoResumeAfterLimit, false)
+				if ui.Switch(c.Key("set-auto-resume-limit"), resumePtr).Label("Toggle Resume after usage limit resets").Changed() {
 					persistPrefs(st)
 				}
 			},
@@ -1724,6 +1740,9 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 							meta := nonEmpty(prov.BinaryPath, prov.ID)
 							if prov.AccountLabel != "" {
 								meta += " · " + prov.AccountLabel
+							}
+							if plan := providerPlan(st, prov); plan != "" {
+								meta += " · " + plan
 							}
 							ui.Text(c, meta).FontSize(11.5).Font("monospace").TextColor(pal.TextMuted).SingleLine()
 						})
@@ -3040,6 +3059,7 @@ func fetchUsageSummary(st *state.AppState, ss *settingsPageState, refresh bool) 
 	}, func(err error) {
 		ss.UsageLoading = false
 		ss.UsageFetched = true
+		ss.UsageFetchedAt = time.Now()
 		if err != nil {
 			return
 		}
@@ -3055,6 +3075,22 @@ func (p *Pages) renderSettingsUsage(c *ui.Context, st *state.AppState, q string)
 	if st.Usage == nil && !ss.UsageFetched && !ss.UsageLoading {
 		fetchUsageSummary(st, ss, false)
 	}
+	// Auto-refresh the charts while the page is in front.
+	now := time.Now()
+	if c.WindowActive() && ss.UsageFetched && !ss.UsageLoading && now.Sub(ss.UsageFetchedAt) >= state.RateLimitPollInterval {
+		fetchUsageSummary(st, ss, true)
+	}
+	// Come back when the charts are next due; the poll above runs then.
+	// Overdue only while the window is inactive; activating it redraws anyway.
+	if ss.UsageFetched {
+		wait := ss.UsageFetchedAt.Add(state.RateLimitPollInterval).Sub(now)
+		if wait <= 0 {
+			wait = state.RateLimitPollInterval
+		}
+		c.After(wait)
+	}
+	st.PollRateLimits(now, c.WindowActive(), false)
+	renderSubscriptionLimits(c, st, now)
 
 	usage := st.Usage
 	if usage == nil || (usage.TotalRuns == 0 && usage.TotalTokens == 0 && len(usage.ByDay) == 0) {

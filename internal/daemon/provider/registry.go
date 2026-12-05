@@ -45,6 +45,12 @@ type Registry struct {
 	inFlight    *refreshFlight
 	cachePath   string
 	cacheLoaded bool
+
+	rateLimits *RateLimitStore
+	rlMu       sync.Mutex
+	rlSpawned  map[string]time.Time // providerID -> last spawned usage probe
+	rlInFlight map[string]bool
+	rlRefresh  map[string]time.Time // providerID -> last refresh probe
 }
 
 // NewRegistry creates a Registry initialized with the given adapters.
@@ -53,13 +59,25 @@ func NewRegistry(adapters ...ProviderAdapter) *Registry {
 		adapters: make(map[string]ProviderAdapter, len(adapters)),
 		probes:   make(map[string]protocol.ProviderInfo, len(adapters)),
 		flags:    make(map[string]modelFlagOverride),
+
+		rateLimits: NewRateLimitStore(),
+		rlSpawned:  make(map[string]time.Time),
+		rlInFlight: make(map[string]bool),
+		rlRefresh:  make(map[string]time.Time),
 	}
 	for _, a := range adapters {
 		if a != nil {
 			r.adapters[a.DriverID()] = a
+			r.attachRateLimits(a)
 		}
 	}
 	return r
+}
+
+func (r *Registry) attachRateLimits(a ProviderAdapter) {
+	if rep, ok := a.(RateLimitReporter); ok {
+		rep.SetRateLimitStore(r.rateLimits)
+	}
 }
 
 // NewDefaultRegistry registers the built-in native CLI adapters (Claude Code, Codex, and Antigravity ACP).
@@ -155,6 +173,7 @@ func (r *Registry) Register(adapter ProviderAdapter) {
 		return
 	}
 	id := adapter.DriverID()
+	r.attachRateLimits(adapter)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.adapters[id] = adapter
@@ -239,6 +258,9 @@ func (r *Registry) runRefresh(ctx context.Context, adapters []ProviderAdapter) (
 		go func(idx int, ad ProviderAdapter) {
 			defer wg.Done()
 			info, err := ad.Probe(ctx)
+			if err == nil && info.Authenticated {
+				r.noteRateLimitSpawn(ad.DriverID())
+			}
 			if err != nil {
 				info = protocol.ProviderInfo{
 					ID:           ad.DriverID(),
@@ -326,6 +348,9 @@ func (r *Registry) ProbeOne(ctx context.Context, driverID string) (protocol.Prov
 		return protocol.ProviderInfo{}, err
 	}
 	info, probeErr := adapter.Probe(ctx)
+	if probeErr == nil && info.Authenticated {
+		r.noteRateLimitSpawn(adapter.DriverID())
+	}
 	if probeErr != nil {
 		info = protocol.ProviderInfo{
 			ID:           adapter.DriverID(),
@@ -554,4 +579,103 @@ func (r *Registry) applyFlagsToModelLocked(m protocol.ModelInfo) protocol.ModelI
 		m.Favorite = *ov.favorite
 	}
 	return m
+}
+
+// rateLimitSpawnMinInterval throttles usage probes that must start a CLI
+// process because no session is live. Live-session probes are just a frame on
+// an open pipe and are not throttled here.
+const rateLimitSpawnMinInterval = 10 * time.Minute
+
+// rateLimitRefreshMinInterval bounds refresh probes per provider across all
+// clients: every open window polls, but the values move slowly and streamed
+// events and turn-end probes cover the gaps.
+const rateLimitRefreshMinInterval = 30 * time.Second
+
+// RateLimits returns the store holding the latest subscription usage.
+func (r *Registry) RateLimits() *RateLimitStore {
+	return r.rateLimits
+}
+
+// RateLimitSnapshot returns the latest usage per provider, filling a missing
+// plan from the provider's auth probe.
+func (r *Registry) RateLimitSnapshot(providerID string) []protocol.ProviderRateLimits {
+	all := r.rateLimits.Snapshot()
+	out := all[:0]
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, rl := range all {
+		if providerID != "" && rl.ProviderID != providerID {
+			continue
+		}
+		if rl.PlanLabel == "" {
+			rl.PlanLabel = r.probes[rl.ProviderID].PlanLabel
+		}
+		out = append(out, rl)
+	}
+	return out
+}
+
+// RefreshRateLimits asks providers (all when providerID is empty) for their
+// current usage. It reuses a live session when one is open; otherwise, when
+// allowSpawn is set, it starts a short-lived CLI at most once per
+// rateLimitSpawnMinInterval per provider. Results arrive through the store.
+func (r *Registry) RefreshRateLimits(ctx context.Context, providerID string, allowSpawn bool) {
+	r.mu.RLock()
+	type target struct {
+		id     string
+		prober RateLimitProber
+		ready  bool
+	}
+	var targets []target
+	for id, a := range r.adapters {
+		if providerID != "" && id != providerID {
+			continue
+		}
+		p, ok := a.(RateLimitProber)
+		if !ok {
+			continue
+		}
+		info, probed := r.probes[id]
+		// Only spawn for a CLI we know is installed and signed in.
+		targets = append(targets, target{id: id, prober: p, ready: probed && info.Available && info.Authenticated})
+	}
+	r.mu.RUnlock()
+
+	var wg sync.WaitGroup
+	for _, t := range targets {
+		r.rlMu.Lock()
+		if r.rlInFlight[t.id] || time.Since(r.rlRefresh[t.id]) < rateLimitRefreshMinInterval {
+			r.rlMu.Unlock()
+			continue
+		}
+		r.rlRefresh[t.id] = time.Now()
+		spawn := allowSpawn && t.ready && time.Since(r.rlSpawned[t.id]) >= rateLimitSpawnMinInterval
+		if spawn {
+			// Claimed up front: a spawn that fails is not retried until the
+			// interval passes either.
+			r.rlSpawned[t.id] = time.Now()
+		}
+		r.rlInFlight[t.id] = true
+		r.rlMu.Unlock()
+
+		wg.Add(1)
+		go func(t target, spawn bool) {
+			defer wg.Done()
+			defer func() {
+				r.rlMu.Lock()
+				delete(r.rlInFlight, t.id)
+				r.rlMu.Unlock()
+			}()
+			_ = t.prober.ProbeRateLimits(ctx, spawn)
+		}(t, spawn)
+	}
+	wg.Wait()
+}
+
+// noteRateLimitSpawn records that a discovery probe (which also reads usage)
+// just ran for providerID, so RefreshRateLimits doesn't spawn another soon.
+func (r *Registry) noteRateLimitSpawn(providerID string) {
+	r.rlMu.Lock()
+	r.rlSpawned[providerID] = time.Now()
+	r.rlMu.Unlock()
 }

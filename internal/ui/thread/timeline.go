@@ -383,6 +383,9 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 					if th != nil && th.Status == protocol.ThreadStatusError && pl == nil {
 						renderThreadErrorBanner(c, st, cs, th, threadID)
 					}
+					if pl == nil {
+						renderRateLimitBanner(c, st, threadID)
+					}
 					renderTakeoverStack(c, st, threadID)
 					renderMessageQueue(c, st, threadID)
 					composerDisabled := pl != nil

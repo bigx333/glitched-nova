@@ -37,6 +37,8 @@ type CodexConfig struct {
 type CodexAdapter struct {
 	cfg CodexConfig
 
+	rateLimits rateLimitTracker[*codexSession]
+
 	mu           sync.RWMutex
 	cachedModels []protocol.ModelInfo
 	defaultModel string
@@ -263,7 +265,7 @@ func (a *CodexAdapter) discoverModels(ctx context.Context, bin string) ([]protoc
 	discCtx, cancel := context.WithTimeout(ctx, a.discoveryTimeout())
 	defer cancel()
 
-	liveModels, liveDefault, err := a.discoverModelsLive(discCtx, bin)
+	liveModels, liveDefault, err := a.discoverModelsLive(discCtx, bin, false)
 	if err == nil && len(liveModels) > 0 {
 		for i := range liveModels {
 			if liveModels[i].ContextWindow == 0 {
@@ -311,7 +313,11 @@ func (a *CodexAdapter) discoverModels(ctx context.Context, bin string) ([]protoc
 	return models, cfgDefault
 }
 
-func (a *CodexAdapter) discoverModelsLive(ctx context.Context, bin string) ([]protocol.ModelInfo, string, error) {
+// discoverModelsLive runs the short-lived discovery app-server. When a
+// rate-limit store is attached it also reads usage after model/list;
+// waitUsage holds the return until that answer (bounded by
+// codexUsageProbeGrace), otherwise it finishes in the background.
+func (a *CodexAdapter) discoverModelsLive(ctx context.Context, bin string, waitUsage bool) ([]protocol.ModelInfo, string, error) {
 	args := make([]string, 0, len(a.cfg.ExtraArgs)+1)
 	args = append(args, a.cfg.ExtraArgs...)
 	args = append(args, "app-server")
@@ -351,9 +357,18 @@ func (a *CodexAdapter) discoverModelsLive(ctx context.Context, bin string) ([]pr
 		err      error
 	}
 	resCh := make(chan rpcResult, 1)
+	var usageDone chan struct{}
+	if a.rateLimits.store() != nil {
+		usageDone = make(chan struct{})
+	}
 
 	go func() {
 		defer close(resCh)
+		defer func() {
+			if usageDone != nil {
+				close(usageDone)
+			}
+		}()
 		reader := bufio.NewReaderSize(stdout, 64*1024)
 		var nextID int64
 
@@ -479,6 +494,15 @@ func (a *CodexAdapter) discoverModelsLive(ctx context.Context, bin string) ([]pr
 			models = markCodexDefaultModel(models, defaultModel)
 		}
 		resCh <- rpcResult{models: models, defModel: defaultModel}
+		if usageDone == nil {
+			return
+		}
+		// Same app-server, no extra spawn: read subscription usage.
+		if raw, err := call("account/rateLimits/read", nil); err == nil {
+			a.rateLimits.apply(parseCodexRateLimitsRead(raw))
+		} else {
+			a.rateLimits.apply(codexUsageFailed())
+		}
 	}()
 
 	select {
@@ -486,10 +510,33 @@ func (a *CodexAdapter) discoverModelsLive(ctx context.Context, bin string) ([]pr
 		cleanup()
 		return nil, "", ctx.Err()
 	case res := <-resCh:
+		if res.err == nil && usageDone != nil {
+			wait := func(cancel <-chan struct{}) {
+				timer := time.NewTimer(codexUsageProbeGrace)
+				defer timer.Stop()
+				select {
+				case <-usageDone:
+				case <-timer.C:
+				case <-cancel:
+				}
+				cleanup()
+			}
+			if !waitUsage {
+				// Usage is best-effort: never hold the model catalog for it.
+				go wait(nil)
+				return res.models, res.defModel, res.err
+			}
+			wait(ctx.Done())
+			return res.models, res.defModel, res.err
+		}
 		cleanup()
 		return res.models, res.defModel, res.err
 	}
 }
+
+// codexUsageProbeGrace bounds how long discovery waits for
+// account/rateLimits/read after the model catalog arrived.
+const codexUsageProbeGrace = 8 * time.Second
 
 func parseCodexModelListPage(raw json.RawMessage) ([]protocol.ModelInfo, string, string, error) {
 	var payload struct {
@@ -915,6 +962,7 @@ func (a *CodexAdapter) StartSession(ctx context.Context, req SessionRequest, ctr
 		_ = s.Close()
 		return nil, err
 	}
+	a.rateLimits.addSession(s, s.done)
 
 	return s, nil
 }
@@ -1718,6 +1766,9 @@ func (s *codexSession) readLoop(stdout io.Reader, stderrDone <-chan struct{}) {
 		waitErr := s.cmd.Wait()
 		<-stderrDone
 		s.ctrl.MarkProcessExited()
+		if s.adapter != nil {
+			s.adapter.rateLimits.removeSession(s)
+		}
 		s.failPendingRPCs(ErrSessionClosed)
 		s.settleOnExit(waitErr)
 		close(s.done)
@@ -2288,6 +2339,11 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 	case "thread/tokenUsage/updated", "turn/usage":
 		s.handleUsageNotification(params, rawLine)
 
+	case "account/rateLimits/updated":
+		if u, ok := parseCodexRateLimitsUpdated(params); ok && s.adapter != nil {
+			s.adapter.rateLimits.apply(u)
+		}
+
 	case "turn/completed":
 		s.handleTurnCompleted(params, rawLine)
 
@@ -2722,6 +2778,9 @@ func (s *codexSession) handleTurnCompleted(params json.RawMessage, rawLine []byt
 		},
 	})
 	s.ctrl.EndTurn()
+	if s.adapter != nil {
+		s.adapter.rateLimits.probeAfterTurn(s)
+	}
 
 	if outcome == "settled" && s.promptSuggestionsEnabled.Load() && nativeThreadID != "" && turnID != "" {
 		s.launchPromptSuggestionSample(nativeThreadID, turnID, runID, turnSeq)
@@ -2842,4 +2901,52 @@ func formatCodexCommand(raw any) string {
 	default:
 		return ""
 	}
+}
+
+// SetRateLimitStore implements RateLimitReporter.
+func (a *CodexAdapter) SetRateLimitStore(store *RateLimitStore) {
+	a.rateLimits.setStore(store)
+}
+
+// ProbeRateLimits implements RateLimitProber. It calls
+// `account/rateLimits/read` on a live app-server session; with none open and
+// spawn set, it runs the short-lived discovery app-server, which reads usage
+// after model/list.
+func (a *CodexAdapter) ProbeRateLimits(ctx context.Context, spawn bool) error {
+	if ok, err := a.rateLimits.probeLive(ctx); ok {
+		return err
+	}
+	if !spawn || a.rateLimits.store() == nil {
+		return nil
+	}
+	bin, err := resolveBinary(a.cfg.BinaryPath, "codex")
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, a.discoveryTimeout())
+	defer cancel()
+	_, _, err = a.discoverModelsLive(ctx, bin, true)
+	return err
+}
+
+func codexUsageFailed() RateLimitUpdate {
+	return RateLimitUpdate{ProviderID: CodexDriverID, Probe: true, Unavailable: "Codex did not report usage."}
+}
+
+func (s *codexSession) idleForProbe() bool {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.activeTurnID == ""
+}
+
+func (s *codexSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, error) {
+	raw, err := s.call(ctx, "account/rateLimits/read", nil)
+	if err != nil {
+		var rpcErr *codexRPCError
+		if errors.As(err, &rpcErr) {
+			return codexUsageFailed(), nil
+		}
+		return RateLimitUpdate{}, err
+	}
+	return parseCodexRateLimitsRead(raw), nil
 }

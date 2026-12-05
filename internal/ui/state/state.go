@@ -330,6 +330,15 @@ type AppState struct {
 	Preferences      protocol.AppPreferences
 	DaemonInfo       *protocol.DaemonInfo
 	Usage           *protocol.UsageSummary
+	// RateLimits holds the latest subscription usage per provider account,
+	// keyed by RateLimitKey(hostID, providerID).
+	RateLimits          map[string]protocol.ProviderRateLimits
+	rateLimitsFetchedAt time.Time
+	rateLimitsLoading   bool
+	threadUsage         map[string]protocol.UsageThreadResult
+	threadUsageLoading  map[string]bool
+	threadUsageAt       map[string]time.Time
+	rateLimitGen        int
 	Notifications   []protocol.NotificationItem
 	toastedNotifIDs map[string]bool
 
@@ -1598,6 +1607,7 @@ func (s *AppState) RemoveThread(id string) {
 	delete(s.DismissedPromptSuggestions, id)
 	delete(s.Layouts, id)
 	delete(s.pendingChatQuotes, id)
+	s.forgetThreadUsage(id)
 
 	s.ClosedTabs = slices.DeleteFunc(s.ClosedTabs, func(tab Tab) bool {
 		return tab.Route.Kind == RouteThread && tab.Route.ID == id
@@ -3073,6 +3083,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		}
 
 	case protocol.DeltaRunEnd:
+		delete(s.threadUsageAt, tid)
 		endedRunID := d.RunID
 		if d.RunEnd != nil && d.RunEnd.RunID != "" {
 			endedRunID = d.RunEnd.RunID
@@ -3356,6 +3367,25 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			if err := json.Unmarshal(d.Payload, &sp); err == nil {
 				s.ApplySetupProgress(sp.LaunchID, sp.Step, sp.Label, sp.Detail, sp.Phase, sp.Error)
 			}
+		}
+
+	case protocol.DeltaProviderRateLimits:
+		var rl *protocol.ProviderRateLimits
+		if d.RateLimits != nil {
+			cp := *d.RateLimits
+			rl = &cp
+		} else if len(d.Payload) > 0 {
+			var decoded protocol.ProviderRateLimits
+			if err := json.Unmarshal(d.Payload, &decoded); err == nil {
+				rl = &decoded
+			}
+		}
+		if rl != nil {
+			// Remote hubs' events arrive stamped with their host ID.
+			if h := strings.TrimSpace(d.HostID); h != "" {
+				rl.HostID = h
+			}
+			s.UpsertRateLimits(*rl)
 		}
 
 	case protocol.DeltaPromptSuggestion:

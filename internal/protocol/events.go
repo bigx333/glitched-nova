@@ -112,6 +112,9 @@ const (
 	EventCLIUpdatesAvailable DeltaKind = "cli.updates"
 	DeltaSetupProgress       DeltaKind = "setup_progress"
 	DeltaPromptSuggestion    DeltaKind = "prompt_suggestion"
+	// DeltaProviderRateLimits pushes the latest subscription usage of one
+	// provider; ThreadID is empty.
+	DeltaProviderRateLimits DeltaKind = "provider_rate_limits"
 )
 
 // DeltaEvent carries a live streaming update over a subscription stream.
@@ -145,6 +148,7 @@ type DeltaEvent struct {
 	CLIUpdates       *ProviderCheckUpdatesResult `json:"cliUpdates,omitempty"`
 	SetupProgress    *SetupProgressDelta         `json:"setupProgress,omitempty"`
 	PromptSuggestion *PromptSuggestionDelta      `json:"promptSuggestion,omitempty"`
+	RateLimits       *ProviderRateLimits         `json:"rateLimits,omitempty"`
 }
 
 // RealtimeEventKind discriminates top-level messages pushed on subscription streams.
