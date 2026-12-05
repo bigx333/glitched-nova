@@ -246,6 +246,9 @@ type AppState struct {
 	// Left Sidebar
 	Sidebar SidebarState
 
+	// Inline thread rename in progress (sidebar row or thread header)
+	Rename ThreadRenameState
+
 	// Per-Thread Tiling Tree Layouts
 	Layouts map[string]*ThreadLayout
 

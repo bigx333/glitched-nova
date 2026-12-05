@@ -1048,6 +1048,11 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thre
 		if m.Item("Open in New Tab").Chosen() {
 			st.NewTab(state.Route{Kind: state.RouteThread, ID: captainID})
 		}
+		if !isPending {
+			if m.Item("Rename…").Chosen() {
+				st.BeginThreadRename(captainID, state.RenameSurfaceSidebar)
+			}
+		}
 		if isError {
 			if m.Item("Retry").Chosen() {
 				retryCaptainThread(st, capThread)
@@ -1090,18 +1095,25 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thre
 		}
 	})
 
+	renaming := st.Rename.Editing(captainID, state.RenameSurfaceSidebar)
 	row.Children(func() {
-		openBtn := ui.ButtonBase(c.Key("crow-cap-open-"+captainID)).
-			Grow(1).
+		// While renaming, a plain row hosts the field so its clicks don't open the thread.
+		var openBtn ui.Element
+		if renaming {
+			openBtn = ui.Row(c.Key("crow-cap-edit-" + captainID))
+		} else {
+			openBtn = ui.ButtonBase(c.Key("crow-cap-open-"+captainID)).
+				Cursor(ui.CursorPointer).
+				Label(title).
+				OnClick(func() {
+					st.OpenOrFocusThread(captainID)
+				})
+		}
+		openBtn.Grow(1).
 			Shrink(1).
 			FillHeight().
 			AlignItems(ui.Center).
-			Gap(8).
-			Cursor(ui.CursorPointer).
-			Label(title)
-		openBtn.OnClick(func() {
-			st.OpenOrFocusThread(captainID)
-		})
+			Gap(8)
 
 		openBtn.Children(func() {
 			// 28x28 rounded Captain avatar face
@@ -1123,7 +1135,18 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thre
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 				// Line 1: Title + status spinner/dot
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-					ui.Text(c, title).FontSize(13.5).FontWeight(weight).TextColor(fg).SingleLine().Grow(1)
+					if renaming {
+						theme.InlineEdit(c.Key("crow-cap-rename-"+captainID), &st.Rename.Draft, theme.InlineEditOptions{
+							Label:      "Captain name",
+							MaxLength:  state.MaxThreadTitleLen,
+							FontSize:   13.5,
+							FontWeight: weight,
+							OnCommit:   st.CommitThreadRename,
+							OnCancel:   st.CancelThreadRename,
+						})
+					} else {
+						ui.Text(c, title).FontSize(13.5).FontWeight(weight).TextColor(fg).SingleLine().Grow(1)
+					}
 					switch {
 					case capThread.Status == protocol.ThreadStatusWorking:
 						theme.Spinner(c, 12, p.AccentInk)

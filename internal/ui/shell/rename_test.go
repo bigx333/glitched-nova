@@ -1,0 +1,161 @@
+package shell_test
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/shell"
+	"glitched-nova/internal/ui/state"
+)
+
+type renameBackend struct {
+	state.BaseBackend
+	mu    sync.Mutex
+	fail  error
+	calls []protocol.ThreadUpdateParams
+}
+
+func (b *renameBackend) UpdateThread(_ context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.calls = append(b.calls, p)
+	if b.fail != nil {
+		return protocol.Thread{}, b.fail
+	}
+	return protocol.Thread{ID: p.ID, Title: *p.Title, TitleCustom: true}, nil
+}
+
+func (b *renameBackend) Calls() []protocol.ThreadUpdateParams {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]protocol.ThreadUpdateParams(nil), b.calls...)
+}
+
+func renameSidebarTester(t *testing.T, be *renameBackend) (*ui.Tester, *state.AppState) {
+	t.Helper()
+	st := state.NewAppState(be)
+	st.Sound.SetMuted(true)
+	st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Old Captain", Status: protocol.ThreadStatusIdle})
+	st.UpsertThread(protocol.Thread{ID: "thr-1", Title: "Plain thread", Status: protocol.ThreadStatusIdle})
+	tt := ui.NewTester(func(c *ui.Context) { shell.RootView(c, st, shell.RouteRenderer{}) }, 1280, 800)
+	tt.SetDark(true)
+	tt.Frame()
+	return tt, st
+}
+
+func openSidebarRename(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if err := tt.RightClick("Old Captain"); err != nil {
+		t.Fatalf("right-click captain: %v", err)
+	}
+	if err := tt.ChooseMenuItem("Rename…"); err != nil {
+		t.Fatalf("choose Rename…: %v; menu=%q", err, tt.Menu())
+	}
+	tt.Frame()
+	if !tt.Focused("Captain name") {
+		t.Fatalf("expected focused rename field; texts=%q", tt.Texts())
+	}
+}
+
+func TestSidebarCaptainRenameEnterSaves(t *testing.T) {
+	be := &renameBackend{}
+	tt, st := renameSidebarTester(t, be)
+	openSidebarRename(t, tt)
+
+	tt.Type("Release Captain") // the prefilled name is selected, so typing replaces it
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+
+	calls := be.Calls()
+	if len(calls) != 1 || calls[0].ID != "cap-1" || calls[0].Title == nil || *calls[0].Title != "Release Captain" || calls[0].TitleCustom == nil || !*calls[0].TitleCustom {
+		t.Fatalf("expected thread.update{cap-1, Release Captain, titleCustom}, got %+v", calls)
+	}
+	if st.Rename.ThreadID != "" || tt.Focused("Captain name") {
+		t.Fatalf("expected rename field closed, rename=%+v", st.Rename)
+	}
+	if !tt.HasText("Release Captain") || tt.HasText("Old Captain") {
+		t.Fatalf("expected sidebar to show new name; texts=%q", tt.Texts())
+	}
+}
+
+func TestSidebarCaptainRenameEscapeCancels(t *testing.T) {
+	be := &renameBackend{}
+	tt, st := renameSidebarTester(t, be)
+	openSidebarRename(t, tt)
+	tt.Type("Discarded")
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if len(be.Calls()) != 0 || st.Rename.ThreadID != "" {
+		t.Fatalf("escape must close without saving, calls=%+v rename=%+v", be.Calls(), st.Rename)
+	}
+	if !tt.HasText("Old Captain") || tt.HasText("Discarded") {
+		t.Fatalf("expected original name; texts=%q", tt.Texts())
+	}
+}
+
+func TestSidebarCaptainRenameBlurSaves(t *testing.T) {
+	be := &renameBackend{}
+	tt, _ := renameSidebarTester(t, be)
+	openSidebarRename(t, tt)
+	tt.Type("Blurred Captain")
+	if r, ok := tt.Find("Plain thread"); ok {
+		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	} else {
+		t.Fatalf("plain thread row not found; texts=%q", tt.Texts())
+	}
+	tt.Frame()
+	calls := be.Calls()
+	if len(calls) != 1 || *calls[0].Title != "Blurred Captain" {
+		t.Fatalf("expected blur to save, got %+v", calls)
+	}
+}
+
+func TestSidebarCaptainRenameEmptyCancels(t *testing.T) {
+	be := &renameBackend{}
+	tt, st := renameSidebarTester(t, be)
+	openSidebarRename(t, tt)
+	tt.Key(0, ui.KeyBackspace)
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if len(be.Calls()) != 0 || st.Rename.ThreadID != "" {
+		t.Fatalf("empty name must cancel, calls=%+v rename=%+v", be.Calls(), st.Rename)
+	}
+	if !tt.HasText("Old Captain") {
+		t.Fatalf("expected original name; texts=%q", tt.Texts())
+	}
+}
+
+func TestSidebarCaptainRenameFailureRollsBack(t *testing.T) {
+	be := &renameBackend{fail: errors.New("hub offline")}
+	tt, _ := renameSidebarTester(t, be)
+	openSidebarRename(t, tt)
+	tt.Type("Doomed Captain")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if len(be.Calls()) != 1 {
+		t.Fatalf("expected one thread.update, got %+v", be.Calls())
+	}
+	if !tt.HasText("Old Captain") || tt.HasText("Doomed Captain") {
+		t.Fatalf("expected rollback to original name; texts=%q", tt.Texts())
+	}
+	if !tt.HasText("Couldn't rename Captain") {
+		t.Fatalf("expected error toast; texts=%q", tt.Texts())
+	}
+}
+
+func TestSidebarRenameOnlyOfferedForCaptains(t *testing.T) {
+	tt, _ := renameSidebarTester(t, &renameBackend{})
+	if err := tt.RightClick("Plain thread"); err != nil {
+		t.Fatalf("right-click thread: %v", err)
+	}
+	for _, item := range tt.Menu() {
+		if item == "Rename…" {
+			t.Fatalf("regular thread menu must not offer Rename…; menu=%q", tt.Menu())
+		}
+	}
+}
