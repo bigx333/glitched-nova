@@ -46,6 +46,7 @@ type mockBackend struct {
 	searchFiles     []string
 	searchErr       error
 	branchesRes     protocol.GitBranchesResult
+	branchesFor     map[string]protocol.GitBranchesResult // by HostID+"|"+WorktreePath; falls back to branchesRes
 	branchesErr     error
 	checkpoints     []protocol.Checkpoint
 	forkedThread    protocol.Thread
@@ -90,6 +91,11 @@ func (m *mockBackend) Call(_ context.Context, method string, params any, result 
 		}
 		if out, ok := result.(*protocol.GitBranchesResult); ok {
 			*out = m.branchesRes
+			if p, ok := params.(protocol.GitStatusParams); ok {
+				if res, ok := m.branchesFor[p.HostID+"|"+p.WorktreePath]; ok {
+					*out = res
+				}
+			}
 		}
 	case protocol.MethodGitCheckout:
 		if p, ok := params.(protocol.GitCheckoutParams); ok {
@@ -1416,7 +1422,7 @@ func TestHomeViewScratchHidesRunOnBranchExistingWorktreesAndCreateError(t *testi
 	tt := ui.NewTester(view, 1280, 840)
 
 	// 1. Scratch mode (ProjectID == "") hides RunOn and Branch pickers and shows Scratch label.
-	if tt.HasText("Local Worktree") || tt.HasText("Current Checkout") {
+	if tt.HasText("New Worktree") || tt.HasText("Current Checkout") {
 		t.Fatalf("expected RunOn picker hidden in Scratch mode; texts=%q", tt.Texts())
 	}
 	if _, ok := tt.Find("Base branch: main"); ok {
@@ -1447,20 +1453,20 @@ func TestHomeViewScratchHidesRunOnBranchExistingWorktreesAndCreateError(t *testi
 	if len(st.Projects) != 1 || st.Projects[0].ID != "proj-created" {
 		t.Fatalf("expected project upserted into st.Projects, got %+v", st.Projects)
 	}
-	if !tt.HasText("Local Worktree") || !tt.HasText("main") {
+	if !tt.HasText("New Worktree") || !tt.HasText("from main") {
 		t.Fatalf("expected RunOn and Branch pickers revealed after selecting project; texts=%q", tt.Texts())
 	}
 
-	// 3. Existing Worktree mode: empty state first, then real st.WorktreesForProject dropdown.
-	if err := tt.Click("Run on: Local Worktree"); err != nil {
+	// 3. The one Worktree menu lists existing worktrees: empty state first,
+	// then st.WorktreesForProject picked in one click.
+	if err := tt.Click("Run on: New Worktree"); err != nil {
 		t.Fatalf("click RunOnSelect failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Existing Worktree"); err != nil {
-		t.Fatalf("choose Existing Worktree failed: %v", err)
+	if !slices.Contains(tt.Menu(), "No existing worktrees yet") {
+		t.Fatalf("expected empty existing-worktree item; menu=%q", tt.Menu())
 	}
-	if !tt.HasText("No worktrees for this project yet — choose Local Worktree to create one") {
-		t.Fatalf("expected empty worktree state message; texts=%q", tt.Texts())
-	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
 
 	st.Worktrees = []protocol.Worktree{
 		{
@@ -1480,14 +1486,15 @@ func TestHomeViewScratchHidesRunOnBranchExistingWorktreesAndCreateError(t *testi
 		},
 	}
 	tt.Frame()
-	if err := tt.Click("Existing worktree: Select worktree…"); err != nil {
-		t.Fatalf("click existing worktree dropdown failed: %v", err)
+	if err := tt.Click("Run on: New Worktree"); err != nil {
+		t.Fatalf("re-open RunOnSelect failed: %v", err)
 	}
 	if err := tt.ChooseMenuItem("payments-wt (feat/payments) · dirty"); err != nil {
 		t.Fatalf("choose dirty worktree item failed: %v", err)
 	}
+	tt.Frame()
 	if !tt.HasText("dirty") || !tt.HasText("feat/payments") {
-		t.Fatalf("expected dirty badge and branch updated from selected worktree; texts=%q", tt.Texts())
+		t.Fatalf("expected dirty badge and branch from selected worktree; texts=%q", tt.Texts())
 	}
 
 	// 4. Switching back to Scratch hides RunOn/Branch and stays hidden on subsequent frames.
@@ -1498,7 +1505,7 @@ func TestHomeViewScratchHidesRunOnBranchExistingWorktreesAndCreateError(t *testi
 		t.Fatalf("choose No project (Scratch) failed: %v", err)
 	}
 	tt.Frame()
-	if tt.HasText("Existing Worktree") || tt.HasText("Local Worktree") || tt.HasText("feat/payments") {
+	if tt.HasText("payments-wt") || tt.HasText("New Worktree") || tt.HasText("feat/payments") {
 		t.Fatalf("expected RunOn/Branch/worktree controls hidden in Scratch mode; texts=%q", tt.Texts())
 	}
 
@@ -3205,8 +3212,8 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		if len(mb.sandboxParams) != 1 || mb.sandboxParams[0].ProviderID != protocol.SandboxProviderBoat || !mb.sandboxParams[0].Ephemeral || mb.sandboxParams[0].RepoURL != "https://github.com/org/repo.git" {
 			t.Fatalf("expected 1 ephemeral boat sandbox.create call with RepoURL, got %+v", mb.sandboxParams)
 		}
-		if len(mb.cloneParams) != 1 || mb.cloneParams[0].HostID != "host-cloud-boat-1" || mb.cloneParams[0].RemoteURL != "https://github.com/org/repo.git" {
-			t.Fatalf("expected 1 project.clone on new sandbox host, got %+v", mb.cloneParams)
+		if len(mb.cloneParams) != 1 || mb.cloneParams[0].HostID != "host-cloud-boat-1" || mb.cloneParams[0].RemoteURL != "https://github.com/org/repo.git" || mb.cloneParams[0].Branch != "main" {
+			t.Fatalf("expected 1 project.clone on new sandbox host with branch main, got %+v", mb.cloneParams)
 		}
 		if len(mb.projectParams) != 1 || mb.projectParams[0].HostID != "host-cloud-boat-1" || mb.projectParams[0].RootPath != "/workspace/repo" {
 			t.Fatalf("expected remote project.create binding cloned repo on sandbox host, got %+v", mb.projectParams)
