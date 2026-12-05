@@ -3374,14 +3374,28 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 		// The runtime drops a steer on Stop (cancel_queued), session end or
 		// refusal; none of these should restart work, so it always waits in
-		// the queue. A run held for its follow-up turn ends first, so its
-		// queue drain cannot send the steer right away.
+		// the queue. A run held for its follow-up turn ends first, and the
+		// steer is queued only once that run's drain has dequeued, so the
+		// drain cannot send it right away.
 		mode := steerQueueMode(as.takeLedgerNotification(st.ID))
-		e.disarmSteer(as, st.ID)
+		dequeued := e.disarmSteer(as, st.ID)
 		e.clearSteerMessage(ctx, st.ID)
-		if err := e.enqueueSteerRedispatch(ctx, as.threadID, st.ID, st.Text, attIDs, mode); err != nil && as.ctrl != nil {
-			// Keep it in the ledger: the session-end drain re-dispatches it.
-			as.ctrl.RecordSteer(st.ID, st.Text, st.Attachments)
+		ctrl := as.ctrl
+		requeue := func() {
+			if err := e.enqueueSteerRedispatch(context.Background(), as.threadID, st.ID, st.Text, attIDs, mode); err != nil && ctrl != nil {
+				// Keep it in the ledger: the session-end drain re-dispatches it.
+				ctrl.RecordSteer(st.ID, st.Text, st.Attachments)
+			}
+		}
+		select {
+		case <-dequeued:
+			requeue()
+		default:
+			// The drain waits on the thread lock; the pump must not.
+			go func() {
+				<-dequeued
+				requeue()
+			}()
 		}
 
 	case provider.EventUsageUpdate:
@@ -3891,7 +3905,14 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 			if th, err := e.store.GetThread(ctx, as.threadID); err == nil {
 				thread = th
 			}
-			e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain)
+			e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain, func() {
+				as.mu.Lock()
+				dequeued := fu.dequeued
+				as.mu.Unlock()
+				if dequeued != nil {
+					close(dequeued)
+				}
+			})
 		}
 		if e.beforeFollowUpFinishSet != nil {
 			e.beforeFollowUpFinishSet()
@@ -3911,12 +3932,14 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		}
 		return
 	}
-	e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain)
+	e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain, nil)
 }
 
 // finishSettledRun runs the work that follows a run's end: run-end hooks, the
 // idle-compaction check, and, with drain, draining the next queued message.
-func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread protocol.Thread, runID string, runStatus protocol.RunStatus, errMsg string, needsAttention, drain bool) {
+// dequeued, if set, runs once that drain has taken the message, or right away
+// when there is no drain.
+func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread protocol.Thread, runID string, runStatus protocol.RunStatus, errMsg string, needsAttention, drain bool, dequeued func()) {
 	// Notify automation scheduler and registered run-end hooks.
 	e.notifyThreadRunEnd(as.threadID, runID, runStatus, errMsg)
 
@@ -3927,6 +3950,9 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 	// fallback prompt prediction for non-native providers (e.g. Antigravity ACP).
 	if drain && runStatus == protocol.RunStatusCompleted && !e.closed.Load() {
 		e.drainNextQueued(as.threadID, thread.ProjectID, func(drained bool) {
+			if dequeued != nil {
+				dequeued()
+			}
 			if !drained && !needsAttention && e.promptSuggestionsEnabled.Load() && isPromptSuggestionEligible(thread) {
 				if adapter, aerr := e.registry.Get(as.providerID); aerr == nil && adapter != nil && !adapter.Capabilities().PromptSuggestions {
 					e.predictPromptSuggestionFallback(thread, runID, as.providerID, as.modelID, as.cwd)
@@ -3935,6 +3961,9 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 			e.runFinished()
 		})
 		return
+	}
+	if dequeued != nil {
+		dequeued()
 	}
 	e.runFinished()
 }
@@ -4044,7 +4073,9 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 	}
 	e.armSteer(as, p.SteerID, p.Notification)
 	if err := sess.Steer(ctx, p.SteerID, p.Text, turnAtts); err != nil {
-		e.disarmSteer(as, p.SteerID)
+		// Queue the steer only behind what a held run's drain takes, so the
+		// drain cannot send it.
+		<-e.disarmSteer(as, p.SteerID)
 		// If adapter doesn't support in-flight steering, leave it in steer ledger
 		// or queue it for the next turn.
 		if errors.Is(err, provider.ErrUnsupported) {

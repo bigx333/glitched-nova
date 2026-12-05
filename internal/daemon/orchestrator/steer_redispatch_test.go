@@ -478,3 +478,103 @@ func TestEngine_DrainSeparatesNotificationSteers(t *testing.T) {
 		t.Fatalf("notification queued as %q", items[0].Mode)
 	}
 }
+
+// assertSteerStaysQueued checks that a dropped or rejected steer waits in the
+// queue instead of starting a turn of its own.
+func assertSteerStaysQueued(t *testing.T, eng *Engine, mock *provider.MockAdapter, threadID string) {
+	t.Helper()
+	waitUntil(t, 2*time.Second, func() bool { return len(queuedSteerRedispatches(t, eng, threadID)) == 1 }, "steer was not queued")
+	for deadline := time.Now().Add(400 * time.Millisecond); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if n := len(queuedSteerRedispatches(t, eng, threadID)); n != 1 {
+			t.Fatalf("queued steers = %d, want the steer still queued", n)
+		}
+		if n := len(mock.Sessions()[0].SentTurns()); n != 1 {
+			t.Fatalf("sent turns = %d, want the steer not sent", n)
+		}
+	}
+}
+
+// settleHoldingSteer ends the running turn while steerID is unconfirmed, so
+// the run is held for the steer's follow-up turn.
+func settleHoldingSteer(t *testing.T, eng *Engine, as *activeSession, threadID string) {
+	t.Helper()
+	eng.handleProviderEvent(context.Background(), as, turnEndEvent(nil))
+	if !eng.followUpPending(threadID) {
+		t.Fatal("the run was not held for the steer's follow-up")
+	}
+}
+
+// A steer dropped while it holds a settled run for its follow-up ends that
+// run, whose queue drain must not send the steer: it waits in the queue.
+func TestEngine_DroppedSteerHoldingRunStaysQueued(t *testing.T) {
+	noAck := false
+	mock := provider.NewMockAdapter(longScript(func(s *provider.MockTurnScript) { s.AckSteers = &noAck }))
+	eng, th, as := startSteerTurn(t, mock, mock)
+	ctx := context.Background()
+	if _, err := eng.SteerMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: redispatchSteerText}); err != nil {
+		t.Fatalf("SteerMessage: %v", err)
+	}
+	var steerID string
+	waitUntil(t, 2*time.Second, func() bool {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		steerID = as.pendingSteerID
+		return steerID != ""
+	}, "steer was not written to the provider")
+	settleHoldingSteer(t, eng, as, th.ID)
+
+	eng.handleProviderEvent(ctx, as, provider.AgentEvent{
+		Kind:         provider.EventSteerDropped,
+		SteerDropped: &provider.SteerDroppedEvent{Steer: provider.RoutedSteer{ID: steerID, Text: redispatchSteerText}, State: "cancelled"},
+	})
+	assertSteerStaysQueued(t, eng, mock, th.ID)
+}
+
+// gatedRejectingSteerAdapter wraps the mock so an in-flight steer blocks until
+// gate closes, then fails with ErrUnsupported.
+type gatedRejectingSteerAdapter struct {
+	*provider.MockAdapter
+	entered chan struct{}
+	gate    chan struct{}
+}
+
+func (a gatedRejectingSteerAdapter) StartSession(ctx context.Context, req provider.SessionRequest, ctrl *provider.TurnControl) (provider.Session, error) {
+	s, err := a.MockAdapter.StartSession(ctx, req, ctrl)
+	if err != nil {
+		return nil, err
+	}
+	return gatedRejectingSteerSession{s, a.entered, a.gate}, nil
+}
+
+type gatedRejectingSteerSession struct {
+	provider.Session
+	entered chan struct{}
+	gate    chan struct{}
+}
+
+func (s gatedRejectingSteerSession) Steer(context.Context, string, string, []provider.TurnAttachment) error {
+	close(s.entered)
+	<-s.gate
+	return provider.ErrUnsupported
+}
+
+// A steer rejected with ErrUnsupported after its run settled and was held for
+// its follow-up ends that run, whose queue drain must not send the steer: it
+// waits in the queue.
+func TestEngine_UnsupportedSteerHoldingRunStaysQueued(t *testing.T) {
+	mock := provider.NewMockAdapter(longScript(nil))
+	adapter := gatedRejectingSteerAdapter{mock, make(chan struct{}), make(chan struct{})}
+	eng, th, as := startSteerTurn(t, mock, adapter)
+	if _, err := eng.SteerMessage(context.Background(), "", protocol.MessageSendParams{ThreadID: th.ID, Text: redispatchSteerText}); err != nil {
+		t.Fatalf("SteerMessage: %v", err)
+	}
+	select {
+	case <-adapter.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("steer was not written to the provider")
+	}
+	settleHoldingSteer(t, eng, as, th.ID)
+
+	close(adapter.gate)
+	assertSteerStaysQueued(t, eng, mock, th.ID)
+}
