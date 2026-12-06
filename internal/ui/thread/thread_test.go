@@ -5635,7 +5635,9 @@ func TestAssistantSelectionMenuAddsSelectionToChat(t *testing.T) {
 	tt := ui.NewTester(func(c *ui.Context) {
 		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
 		thread.ChatView(c, st, tid)
-		quoted = append(quoted, st.TakeChatQuotes(tid)...)
+		for _, q := range st.TakeChatQuotes(tid) {
+			quoted = append(quoted, q.Text)
+		}
 	}, 980, 900)
 
 	// Nothing selected: the menu has no Add to chat.

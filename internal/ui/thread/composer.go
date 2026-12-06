@@ -2983,15 +2983,27 @@ func formatCompactTokens(n int64) string {
 }
 
 // applyChatQuotes drains the "Add to chat" quotes queued for threadID ("" for
-// Home) into the composer draft and asks for the caret at the end. It reports
-// whether anything was added.
+// Home) into the composer draft, attaching their images as pasted ones, and
+// asks for the caret at the end. It reports whether anything was added.
 func applyChatQuotes(st *state.AppState, cs *composerState, threadID string) bool {
 	quotes := st.TakeChatQuotes(threadID)
 	if len(quotes) == 0 {
 		return false
 	}
 	for _, q := range quotes {
-		cs.Draft = state.AppendQuoteToDraft(cs.Draft, q)
+		if q.Verbatim {
+			cs.Draft = state.AppendBlockToDraft(cs.Draft, q.Text)
+		} else {
+			cs.Draft = state.AppendQuoteToDraft(cs.Draft, q.Text)
+		}
+		for _, png := range q.Images {
+			path, err := savePastedImage(png)
+			if err != nil {
+				st.PushToast(state.ToastError, "Image not attached", err.Error())
+				continue
+			}
+			attachLocalFile(st, cs, threadID, path)
+		}
 	}
 	cs.PendingCaretEnd = true
 	return true

@@ -47,13 +47,13 @@ func TestAddToChatQueuesPerThread(t *testing.T) {
 	st.AddToChat("t1", "two")
 	st.AddToChat("t1", "   ")
 
-	if got := st.TakeChatQuotes("t1"); !slices.Equal(got, []string{"one", "two"}) {
+	if got := quoteTexts(st.TakeChatQuotes("t1")); !slices.Equal(got, []string{"one", "two"}) {
 		t.Fatalf("TakeChatQuotes(t1) = %q", got)
 	}
 	if got := st.TakeChatQuotes("t1"); len(got) != 0 {
-		t.Fatalf("second TakeChatQuotes(t1) = %q, want empty", got)
+		t.Fatalf("second TakeChatQuotes(t1) = %+v, want empty", got)
 	}
-	if got := st.TakeChatQuotes("t2"); !slices.Equal(got, []string{"other"}) {
+	if got := quoteTexts(st.TakeChatQuotes("t2")); !slices.Equal(got, []string{"other"}) {
 		t.Fatalf("TakeChatQuotes(t2) = %q", got)
 	}
 	if r := st.ActiveRoute(); r.Kind != RouteThread || r.ID != "t1" {
@@ -70,7 +70,7 @@ func TestAddToChatWithoutThreadTargetsHome(t *testing.T) {
 	if r := st.ActiveRoute(); r.Kind != RouteNew {
 		t.Fatalf("route = %+v, want Home", r)
 	}
-	if got := st.TakeChatQuotes(""); !slices.Equal(got, []string{"quoted"}) {
+	if got := quoteTexts(st.TakeChatQuotes("")); !slices.Equal(got, []string{"quoted"}) {
 		t.Fatalf("TakeChatQuotes(home) = %q", got)
 	}
 }
@@ -103,7 +103,7 @@ func TestRemoveThreadDropsQueuedQuotes(t *testing.T) {
 	st.AddToChat("t1", "quoted")
 	st.RemoveThread("t1")
 	if got := st.TakeChatQuotes("t1"); len(got) != 0 {
-		t.Fatalf("quotes left after RemoveThread: %q", got)
+		t.Fatalf("quotes left after RemoveThread: %+v", got)
 	}
 }
 
@@ -114,6 +114,61 @@ func TestAddToChatDoesNotCreateLayout(t *testing.T) {
 		t.Fatal("AddToChat created a layout for a thread without one")
 	}
 	if got := st.TakeChatQuotes("nested"); len(got) != 1 {
-		t.Fatalf("quote not queued: %q", got)
+		t.Fatalf("quote not queued: %+v", got)
+	}
+}
+
+func quoteTexts(qs []ChatQuote) []string {
+	var out []string
+	for _, q := range qs {
+		out = append(out, q.Text)
+	}
+	return out
+}
+
+func TestAddBlockToChatKeepsOrderTextAndImages(t *testing.T) {
+	st := NewAppState(nil)
+	png := []byte("\x89PNG fake")
+
+	st.AddToChat("t1", "quoted")
+	st.AddBlockToChat("t1", "```annotation\n{}\n```", png)
+	st.AddBlockToChat("t1", "  \n ")
+
+	got := st.TakeChatQuotes("t1")
+	if len(got) != 2 {
+		t.Fatalf("queued %d, want 2: %+v", len(got), got)
+	}
+	if got[0].Text != "quoted" || got[0].Verbatim || len(got[0].Images) != 0 {
+		t.Fatalf("first = %+v, want the plain quote", got[0])
+	}
+	if got[1].Text != "```annotation\n{}\n```" || !got[1].Verbatim {
+		t.Fatalf("second = %+v, want the verbatim block", got[1])
+	}
+	if len(got[1].Images) != 1 || string(got[1].Images[0]) != string(png) {
+		t.Fatalf("block images = %q", got[1].Images)
+	}
+}
+
+func TestAddBlockToChatRevealsThreadChat(t *testing.T) {
+	st := NewAppState(nil)
+	st.Navigate(Route{Kind: RouteThread, ID: "t1"})
+	l := st.LayoutForThread("t1")
+	main, side := l.Root.FirstLeaf(), l.Root.LastLeaf()
+	st.FocusPaneTab("t1", side.ID, "tab-diffs")
+
+	st.AddBlockToChat("t1", "block")
+
+	if main.ActiveTabID != "tab-chat" || l.ActivePaneID != main.ID {
+		t.Fatalf("chat not revealed: main active=%q, active pane=%q", main.ActiveTabID, l.ActivePaneID)
+	}
+}
+
+func TestResetForHubSwitchDropsQueuedQuotes(t *testing.T) {
+	st := NewAppState(nil)
+	st.AddToChat("t1", "quoted")
+	st.AddBlockToChat("t1", "block", []byte("png"))
+	st.ResetForHubSwitch()
+	if got := st.TakeChatQuotes("t1"); len(got) != 0 {
+		t.Fatalf("quotes left after a hub switch: %+v", got)
 	}
 }
