@@ -3,6 +3,8 @@ package markdown
 import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
+
+	"glitched-nova/internal/ui/theme"
 )
 
 // tableState keeps a table's column widths, which only grow while the
@@ -46,7 +48,7 @@ func (st *viewState) table(c *ui.Context, i int, base spanStyle) ui.Element {
 			}
 			s := base
 			if row.Header {
-				s.weight = th.StrongWeight
+				s = th.tableHeader(s)
 			}
 			p := st.para(cell, s)
 			if !p.measured {
@@ -63,19 +65,19 @@ func (st *viewState) table(c *ui.Context, i int, base spanStyle) ui.Element {
 	ts.widths = append(ts.widths[:0], widths...)
 	scroll := ui.ScrollHorizontal(c).AlignSelf(ui.Stretch)
 	return scroll.Children(func() {
-		grid := ui.Column(c).Border(1, th.TableBorder).Radius(th.em(0.3)).Clip().Shrink(0).Role(ui.RoleTable)
+		// No outer box: a hairline under each row, numbers in tabular
+		// figures, the header in the caption style.
+		grid := ui.Column(c).Shrink(0).Role(ui.RoleTable).FontFeatures("tnum")
 		grid.Children(func() {
 			n := 0
 			for r := i + 1; r < d.Block(i).Next; r = d.Block(r).Next {
 				row := d.Block(r)
 				rowEl := ui.Row(c).Role(ui.RoleRow).AlignItems(ui.Stretch)
-				if row.Header {
-					rowEl.Background(th.TableHeader)
-				} else if n%2 == 1 && th.TableStripe.A > 0 {
+				if n%2 == 1 && th.TableStripe.A > 0 {
 					rowEl.Background(th.TableStripe)
 				}
 				if n > 0 {
-					rowEl.BorderWidth(1, 0, 0, 0).BorderColor(th.TableBorder)
+					rowEl.BorderWidth(theme.HairlineWidth, 0, 0, 0).BorderColor(th.TableBorder)
 				}
 				if st.fade != nil && b.Open {
 					if a := st.fade(row.Start); a < 1 {
@@ -92,12 +94,12 @@ func (st *viewState) table(c *ui.Context, i int, base spanStyle) ui.Element {
 						s := base
 						role := ui.RoleCell
 						if header {
-							s.weight = th.StrongWeight
+							s = th.tableHeader(s)
 							role = ui.RoleColumnHeader
 						}
 						box := ui.Column(c).Width(widths[k]).Padding(padY, padX).Role(role)
-						if k > 0 {
-							box.BorderWidth(0, 0, 0, 1).BorderColor(th.TableBorder)
+						if k == 0 {
+							box.PaddingStart(0)
 						}
 						align := ui.Start
 						switch b.Align[k] {
@@ -106,7 +108,12 @@ func (st *viewState) table(c *ui.Context, i int, base spanStyle) ui.Element {
 						case parser.AlignRight:
 							align = ui.End
 						}
-						box.Children(func() { st.paragraph(c, cell, s).TextAlign(align) })
+						box.Children(func() {
+							el := st.paragraph(c, cell, s).TextAlign(align)
+							if header {
+								el.LetterSpacing(theme.Caption.Spec().Tracking)
+							}
+						})
 						k++
 					}
 				})
@@ -114,4 +121,12 @@ func (st *viewState) table(c *ui.Context, i int, base spanStyle) ui.Element {
 			}
 		})
 	})
+}
+
+// tableHeader is the style of a table's header cells: the caption step of
+// the type scale, in the muted color.
+func (th *Theme) tableHeader(s spanStyle) spanStyle {
+	cap := theme.Caption.Spec()
+	s.weight, s.size, s.color = cap.Weight, cap.Size, th.Muted
+	return s
 }

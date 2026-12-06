@@ -19,7 +19,7 @@ const (
 	tocMinUserMessages = 3
 	tocMaxRailTicks    = 20
 	// tocMinPaneWidth hides the rail when the chat pane can't fit it beside
-	// the 768pt message column without crowding it.
+	// the reading column without crowding it.
 	tocMinPaneWidth float32 = 600
 
 	tocRailWidth       float32 = 28
@@ -277,7 +277,6 @@ func renderChatTOC(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 		return
 	}
 	p := theme.Current(c)
-	tk := novaStyle(p)
 
 	visFirst, visLast := ts.ListState.Visible()
 	atEnd := ts.ListState.AtEnd()
@@ -307,15 +306,12 @@ func renderChatTOC(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 				for _, it := range selectTocRailItems(items, active) {
 					it := it
 					isActive := it.MessageID == activeID
-					w, col := tocTickWidth, p.Text.Alpha(0.10)
+					w, col := tocTickWidth, p.TextFaint.Alpha(0.55)
 					if hot {
-						col = p.Text.Alpha(0.24)
+						col = p.TextFaint
 					}
 					if isActive {
-						w, col = tocActiveTickWidth, p.Text.Alpha(0.38)
-						if hot {
-							col = p.Accent
-						}
+						w, col = tocActiveTickWidth, p.Accent
 					}
 					name := tocTickName(it)
 					slot := ui.ButtonBase(c.Key("chat-toc-tick-" + threadID + "-" + it.MessageID)).
@@ -326,7 +322,7 @@ func renderChatTOC(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 						Cursor(ui.CursorPointer).
 						Label(name)
 					if slot.Hovered() && !isActive {
-						col = p.Text.Alpha(0.5)
+						col = p.TextMuted
 					}
 					slot.OnClick(func() {
 						ts.TocOpen = true
@@ -351,7 +347,7 @@ func renderChatTOC(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 					Width(tocPanelWidth).
 					Padding(0, 4, 0, 0)
 				panelHover = panel.Hovered()
-				renderTOCPanel(c, st, ts, threadID, items, active, p, tk, jump)
+				renderTOCPanel(c, st, ts, threadID, items, active, p, jump)
 			})
 			if ts.TocOpen && !railHover && !panelHover {
 				ts.TocOpen = false
@@ -363,7 +359,7 @@ func renderChatTOC(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 		})
 }
 
-func renderTOCPanel(c *ui.Context, st *state.AppState, ts *chatViewState, threadID string, items []tocItem, active int, p theme.Palette, tk novaTokens, jump func(tocItem)) {
+func renderTOCPanel(c *ui.Context, st *state.AppState, ts *chatViewState, threadID string, items []tocItem, active int, p theme.Palette, jump func(tocItem)) {
 	tab := tocPanelTab(ts.TocTab, items, active)
 	shown := tocItemsByRole(items, tab)
 	activeID := ""
@@ -382,22 +378,19 @@ func renderTOCPanel(c *ui.Context, st *state.AppState, ts *chatViewState, thread
 	}
 	hasAgent := len(shown) < len(items) || tab == tocRoleAgent
 
-	card := ui.Column(c.Key("chat-toc-card-"+threadID)).
+	card := ui.Column(c.Key("chat-toc-card-" + threadID)).
 		FillWidth().
-		Padding(4).
-		Radius(10).
-		Background(p.Popover).
-		Border(0.5, tk.Border2).
-		Shadow(0, 8, 24, 0, popoverShadowColor(p))
+		Padding(theme.Space4)
+	theme.PopoverSurface(card, p).Transition(theme.Enter(c, theme.EnterPop))
 	card.Children(func() {
-		ui.Row(c).FillWidth().Gap(4).Padding(0, 0, 4, 0).Children(func() {
+		ui.Row(c).FillWidth().Gap(theme.Space2).Padding(theme.Space2, theme.Space2, theme.Space4, theme.Space2).Radius(theme.ControlRadius).Background(p.Hover).Children(func() {
 			tabButton := func(key, label string, role tocRole, value string) {
 				on := tab == role
 				b := ui.ButtonBase(c.Key("chat-toc-tab-" + key + "-" + threadID)).
 					Grow(1).
 					Basis(0).
-					Height(28).
-					Radius(6).
+					Height(theme.SizeCompact.Height()).
+					Radius(theme.ControlRadius - theme.Space2).
 					AlignItems(ui.Center).
 					Justify(ui.Center).
 					Cursor(ui.CursorPointer).
@@ -407,17 +400,17 @@ func renderTOCPanel(c *ui.Context, st *state.AppState, ts *chatViewState, thread
 					AccessSelected(on)
 				fg := p.TextMuted
 				if on {
-					b.Background(tk.Secondary)
+					b.Background(p.Thumb).Border(theme.HairlineWidth, p.Hairline)
 					fg = p.Text
 				} else if b.Hovered() {
-					b.Background(tk.Secondary.Alpha(0.6))
+					fg = p.TextSecondary
 				}
 				b.OnClick(func() {
 					ts.TocTab = value
 					ts.TocScrolledTo = ""
 				})
 				b.Children(func() {
-					ui.Text(c, label).FontSize(12).TextColor(fg).SingleLine()
+					theme.Label(c, theme.SmallStrong, label, fg).SingleLine()
 				})
 			}
 			if hasAgent {
@@ -438,16 +431,16 @@ func renderTOCPanel(c *ui.Context, st *state.AppState, ts *chatViewState, thread
 						}
 						more := ui.ButtonBase(c.Key("chat-toc-more-"+threadID)).
 							FillWidth().
-							Padding(6, 8).
-							Radius(6).
+							Padding(theme.Space6, theme.Space8).
+							Radius(theme.RowRadius).
 							Cursor(ui.CursorPointer).
 							Label(label)
 						if more.Hovered() {
-							more.Background(tk.Secondary)
+							more.Background(p.Hover)
 						}
 						more.OnClick(func() { loadOlderThreadHistory(st, ts, threadID) })
 						more.Children(func() {
-							ui.Text(c, label).FontSize(12).TextColor(p.Accent).SingleLine()
+							theme.Label(c, theme.Small, label, p.TextLink).SingleLine()
 						})
 					}
 					for _, it := range shown {
@@ -455,18 +448,18 @@ func renderTOCPanel(c *ui.Context, st *state.AppState, ts *chatViewState, thread
 						on := it.MessageID == activeID
 						row := ui.ButtonBase(c.Key("chat-toc-item-"+threadID+"-"+it.MessageID)).
 							FillWidth().
-							Padding(6, 8).
-							Radius(6).
+							Padding(theme.Space6, theme.Space8).
+							Radius(theme.RowRadius).
 							Cursor(ui.CursorPointer).
 							Label(it.Label).
 							Role(ui.RoleOption).
 							AccessSelected(on)
-						fg := p.TextMuted
+						fg := p.TextSecondary
 						if on {
-							row.Background(tk.Secondary)
+							row.Background(p.Active)
 							fg = p.Text
 						} else if row.Hovered() {
-							row.Background(tk.Secondary.Alpha(0.6))
+							row.Background(p.Hover)
 						}
 						if on && ts.TocScrolledTo != it.MessageID {
 							ts.TocScrolledTo = it.MessageID
@@ -474,7 +467,7 @@ func renderTOCPanel(c *ui.Context, st *state.AppState, ts *chatViewState, thread
 						}
 						row.OnClick(func() { jump(it) })
 						row.Children(func() {
-							ui.Text(c, it.Label).FontSize(12).LineHeight(1.35).TextColor(fg).MaxLines(2).FillWidth()
+							theme.Label(c, theme.Small, it.Label, fg).LineHeight(1.35).MaxLines(2).FillWidth()
 						})
 					}
 				})

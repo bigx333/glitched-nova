@@ -155,7 +155,7 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 		canvasBg = ui.Color{}
 	}
 
-	root := ui.Column(c.Key("chat-view-"+threadID)).
+	root := ui.Column(c.Key("chat-view-" + threadID)).
 		Grow(1).
 		Fill().
 		Background(canvasBg).
@@ -174,10 +174,9 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 	if ts.MarkdownOpts == nil || ts.MarkdownDark != p.Dark {
 		ts.MarkdownDark = p.Dark
 		ts.MarkdownOpts = buildMarkdownOptions(c, st, threadID, p, services)
-		// User bubbles are filled with tk.Secondary, the color inline code uses,
-		// so their inline code takes the card color to stay visible.
+		// User bubbles sit on the card, so their prose reads at Text rank.
 		ts.UserMarkdownOpts = buildMarkdownOptions(c, st, threadID, p, services)
-		ts.UserMarkdownOpts.Theme.CodeBackground = novaStyle(p).Card
+		ts.UserMarkdownOpts.Theme.Text = p.Text
 	}
 
 	// Lazily load persisted thread history (messages, turn items, pending requests,
@@ -261,8 +260,7 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 	}
 
 	root.Children(func() {
-		// Top ambient accent wash behind the thread header and timeline.
-		theme.AmbientGlow(c, p.Accent)
+		// The thread header sits on the panel; the timeline scrolls under it.
 
 		// 0. Compact thread action header (title, plan mode badge, Fork & Rollback actions)
 		renderThreadActionHeader(c, st, cs, th, threadID, forkCurrentThread, func() {
@@ -270,13 +268,13 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 		})
 
 		// 1. Timeline area (virtualized List + scroll-edge fade + right-edge message TOC rail + floating Jump to latest pill)
-		timelineWrap := ui.Row(c.Key("chat-tl-wrap-"+threadID)).
+		timelineWrap := ui.Row(c.Key("chat-tl-wrap-" + threadID)).
 			Grow(1).
 			FillWidth().
 			Clip()
 
 		timelineWrap.Children(func() {
-			listBox := ui.Column(c.Key("chat-tl-col-"+threadID)).
+			listBox := ui.Column(c.Key("chat-tl-col-" + threadID)).
 				Grow(1).
 				FillHeight().
 				Clip()
@@ -295,8 +293,8 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 						}).
 						Grow(1).
 						FillWidth().
-						Padding(12, 16, 48, 16).
-						Gap(12).
+						Padding(theme.Space16, theme.Space24, 48, theme.Space24).
+						Gap(theme.Space16).
 						Rows(func(row ui.ListRow) {
 							entry := entries[row.Index]
 							ui.Column(row.Context).
@@ -305,7 +303,7 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 								Children(func() {
 									ui.Column(row.Context).
 										FillWidth().
-										MaxWidth(768).
+										MaxWidth(theme.ReadingWidth).
 										Children(func() {
 											renderTimelineRow(row.Context, st, ts, threadID, entry, stopActiveRun, services)
 										})
@@ -315,7 +313,7 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 					// Smooth Glitched scroll-edge fade directly above the floating composer
 					// (omitted when a canvas background effect is active so it shines through).
 					if !st.HasCanvasBackground() {
-						ui.Box(c.Key("chat-scroll-edge-"+threadID)).
+						ui.Box(c.Key("chat-scroll-edge-" + threadID)).
 							Absolute().
 							Bottom(0).
 							Left(0).
@@ -327,7 +325,7 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 
 					// Floating frosted Jump to latest pill when scrolled up from the end.
 					if !ts.ListState.AtEnd() {
-						pillWrap := ui.Row(c.Key("scroll-end-wrap-"+threadID)).
+						pillWrap := ui.Row(c.Key("scroll-end-wrap-" + threadID)).
 							Absolute().
 							Bottom(14).
 							Left(0).
@@ -336,26 +334,24 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 							PassThrough()
 						pillWrap.Children(func() {
 							pill := ui.ButtonBase(c.Key("scroll-end-pill-"+threadID)).
-								Height(28).
-								Padding(0, 12).
-								Radius(theme.PillRadius).
+								Height(theme.SizeDefault.Height()).
+								Padding(0, theme.Space12).
 								AlignItems(ui.Center).
-								Gap(6).
+								Gap(theme.Space6).
 								Cursor(ui.CursorPointer).
-								Transition(theme.HoverFade).
 								Label("Scroll to latest")
-							theme.Frosted(c, pill, p).
-								Shadow(0, 6, 18, 0, popoverShadowColor(p))
+							theme.PopoverSurface(pill, p).Radius(theme.PillRadius)
 							if pill.Hovered() {
-								pill.Background(p.SurfaceHover)
+								pill.Background(theme.Over(p.Hover, p.Popover))
 							}
+							pill.Transition(theme.Enter(c, theme.EnterPop))
 							pill.OnClick(func() {
 								ts.ListState.FollowEnd = true
 								ts.ListState.ScrollToEnd()
 							})
 							pill.Children(func() {
-								theme.Icon(c, "chevron.down", 11, p.TextMuted)
-								ui.Text(c, "Jump to latest").FontSize(12).FontWeight(500).TextColor(p.Text).SingleLine()
+								theme.Icon(c, "arrow.down", 12, p.TextSecondary)
+								theme.Label(c, theme.SmallStrong, "Jump to latest", p.Text).SingleLine()
 							})
 						})
 					}
@@ -366,19 +362,19 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 			renderChatTOC(c, st, ts, threadID, entries, timelineWrap.Bounds().W)
 		})
 
-		// 2. Bottom dock: centered max-w-[768px] Takeovers + MessageQueue + Floating Composer + env-row
+		// 2. Bottom dock in the reading column: takeovers, message queue, composer, env row.
 		dock := ui.Column(c.Key("chat-dock-"+threadID)).
 			FillWidth().
 			AlignItems(ui.Center).
-			Padding(4, 16, 12, 16).
+			Padding(theme.Space4, theme.Space24, theme.Space12, theme.Space24).
 			Background(canvasBg).
 			Shrink(0)
 
 		dock.Children(func() {
-			ui.Column(c.Key("chat-dock-inner-"+threadID)).
+			ui.Column(c.Key("chat-dock-inner-" + threadID)).
 				FillWidth().
-				MaxWidth(768).
-				Gap(6).
+				MaxWidth(theme.ReadingWidth).
+				Gap(theme.Space8).
 				Children(func() {
 					if th != nil && th.Status == protocol.ThreadStatusError && pl == nil {
 						renderThreadErrorBanner(c, st, cs, th, threadID)
@@ -448,71 +444,68 @@ func renderThreadActionHeader(
 
 	ui.Row(c.Key("chat-hdr-"+threadID)).
 		FillWidth().
-		MinHeight(36).
-		Padding(4, 14).
+		Height(theme.HeaderHeight).
+		Padding(0, theme.Space8, 0, theme.Space16).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
-		Gap(8).
-		Background(ui.Transparent).
+		Gap(theme.Space8).
 		Shrink(0).
 		Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(7).Grow(1).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Grow(1).MinWidth(0).Children(func() {
 				renderThreadHeaderTitle(c, st, th, threadID, title)
 				if inPlanMode {
-					theme.Badge(c, "Plan mode", tk.Info, p.InfoSoft)
+					theme.TonalChip(c, theme.ToneInfo, "Plan mode")
 				}
 			})
 			if !state.IsPendingLaunchID(threadID) {
-				ui.Row(c).AlignItems(ui.Center).Gap(4).Shrink(0).Children(func() {
-					forkBtn := ui.ButtonBase(c.Key("chat-hdr-fork-"+threadID)).
-						Height(24).
-						Padding(0, 8).
-						Radius(novaRadiusControl).
-						AlignItems(ui.Center).
-						Gap(4).
-						Tooltip("Fork thread into a new conversation (/fork)").
-						Label("Fork thread")
-					forkFg := tk.Muted1
-					if forkBtn.Hovered() {
-						forkBtn.Background(tk.Secondary)
-						forkFg = p.Text
-					}
-					forkBtn.OnClick(func() {
-						if onFork != nil {
-							onFork()
-						}
-					})
-					forkBtn.Children(func() {
-						theme.Icon(c, "arrow.triangle.branch", 11.5, forkFg)
-						ui.Text(c, "Fork").FontSize(12).FontWeight(500).TextColor(forkFg).SingleLine()
-					})
-
-					rbBtn := ui.ButtonBase(c.Key("chat-hdr-rollback-"+threadID)).
-						Height(24).
-						Padding(0, 8).
-						Radius(novaRadiusControl).
-						AlignItems(ui.Center).
-						Gap(4).
-						Tooltip("Rollback workspace to latest checkpoint (/rollback)").
-						Label("Rollback")
-					rbFg := tk.Muted1
-					if rbBtn.Hovered() {
-						rbBtn.Background(tk.Secondary)
-						rbFg = p.Text
-					}
-					rbBtn.OnClick(func() {
-						if onRollback != nil {
-							onRollback()
-						}
-					})
-					rbBtn.Children(func() {
-						theme.Icon(c, "arrow.uturn.backward", 11.5, rbFg)
-						ui.Text(c, "Rollback").FontSize(12).FontWeight(500).TextColor(rbFg).SingleLine()
-					})
+				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space2).Shrink(0).Children(func() {
+					ghostAction(c, "chat-hdr-fork-"+threadID, "Fork thread", "Fork", "arrow.triangle.branch", ui.Color{}, onFork).
+						Tooltip("Fork thread into a new conversation (/fork)")
+					ghostAction(c, "chat-hdr-rollback-"+threadID, "Rollback", "Rollback", "arrow.uturn.backward", ui.Color{}, onRollback).
+						Tooltip("Rollback workspace to latest checkpoint (/rollback)")
 				})
 			}
 		})
 	hairlineDivider(c, tk)
+}
+
+// ghostAction builds a compact ghost button showing text beside an optional
+// icon, named label for assistive technology and tests. A non-zero ink
+// replaces the ghost text color, as for a "Copied" confirmation.
+func ghostAction(c *ui.Context, key, label, text, icon string, ink ui.Color, onClick func()) ui.Element {
+	p := theme.Current(c)
+	b := theme.ButtonFrame(c, key, theme.ButtonGhost, theme.SizeCompact, false).Label(label)
+	fg := p.TextSecondary
+	if b.Hovered() || b.Pressed() {
+		fg = p.Text
+	}
+	if ink != (ui.Color{}) {
+		fg = ink
+		b.TextColor(ink)
+	}
+	b.OnClick(func() {
+		if onClick != nil {
+			onClick()
+		}
+	})
+	b.Children(func() {
+		if icon != "" {
+			theme.Icon(c, icon, 12, fg)
+		}
+		ui.Text(c, text).SingleLine()
+	})
+	return b
+}
+
+// hoverReveal fades el out while reveal is false. It stays built and
+// focusable, so the keyboard and tests reach it; the caller reveals it while
+// its message is hovered or holds the focus.
+func hoverReveal(el ui.Element, reveal bool) ui.Element {
+	fade := float32(1)
+	if reveal {
+		fade = 0
+	}
+	return el.AnimatePose(ui.Pose{Fade: fade}, ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut})
 }
 
 // renderThreadHeaderTitle renders the header title. A Captain's title is
@@ -520,7 +513,7 @@ func renderThreadActionHeader(
 func renderThreadHeaderTitle(c *ui.Context, st *state.AppState, th *protocol.Thread, threadID, title string) {
 	p := theme.Current(c)
 	if th == nil || th.Kind != protocol.ThreadKindCaptain || state.IsPendingLaunchID(threadID) {
-		ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
+		theme.Label(c, theme.Title, title, p.Text).SingleLine()
 		return
 	}
 	if st.Rename.Editing(threadID, state.RenameSurfaceHeader) {
@@ -533,13 +526,13 @@ func renderThreadHeaderTitle(c *ui.Context, st *state.AppState, th *protocol.Thr
 		return
 	}
 	rename := func() { st.BeginThreadRename(threadID, state.RenameSurfaceHeader) }
-	el := ui.Row(c.Key("chat-hdr-title-"+threadID)).
+	el := ui.Row(c.Key("chat-hdr-title-" + threadID)).
 		AlignItems(ui.Center).
 		Shrink(1).
 		MinWidth(0).
 		Tooltip("Double-click to rename").
 		Children(func() {
-			ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
+			theme.Label(c, theme.Title, title, p.Text).SingleLine()
 		})
 	el.PopoverMenu(func(m *ui.Menu) {
 		if m.Item("Rename…").Chosen() {
@@ -558,22 +551,41 @@ func buildMarkdownOptions(
 	p theme.Palette,
 	services ui.Services,
 ) *markdown.Options {
-	tk := novaStyle(p)
+	// Chat prose: the Prose step of the type scale, headings on the scale
+	// above it, quiet inline code, code one step below the panel, and
+	// tables and quotes drawn with hairlines and tone bars.
+	prose := theme.Prose.Spec()
 	def := markdown.DefaultTheme(c.Theme())
-	def.FontSize = 13.5
-	def.Text = p.Text
-	def.Muted = tk.Muted1
-	def.Link = tk.PrimaryInk
+	def.FontSize = prose.Size
+	def.LineHeight = prose.LineHeight
+	def.Text = p.TextSecondary
+	def.Muted = p.TextMuted
+	def.Link = p.TextLink
 	def.Strong = p.Text
 	def.Code = p.Text
-	def.CodeBackground = tk.Secondary
-	def.CodeBlockBackground = p.Panel
-	def.CodeBlockBorder = tk.Border1
-	def.QuoteBar = tk.Border3
-	def.QuoteText = tk.Muted1
-	def.TableBorder = tk.Border1
-	def.TableHeader = tk.Section
+	def.CodeBackground = p.Hover
+	def.CodeSize = theme.Mono.Spec().Size / prose.Size
+	def.CodeBlockBackground = p.CodeBg
+	def.CodeBlockBorder = p.Hairline
+	if p.Dark {
+		def.CodeBlockBorder = p.CodeBg
+	}
+	def.CodeBlockRadius = theme.CardRadius
+	def.ItemSpacing = 0.4
+	def.ListIndent = 1.5
+	def.QuoteBar = p.BorderStrong
+	def.QuoteText = p.TextSecondary
+	def.QuoteBarWidth = 2
+	def.Alerts = [5]ui.Color{p.InfoInk, p.SuccessInk, p.AccentInk, p.WarningInk, p.DangerInk}
+	def.Rule = p.Hairline
+	def.TableBorder = p.Hairline
 	def.Checkbox = p.Accent
+	for i, style := range [6]theme.TextStyle{theme.Heading, theme.Title, theme.Prose, theme.Prose, theme.Prose, theme.Prose} {
+		h := style.Spec()
+		def.Headings[i] = markdown.HeadingStyle{Size: h.Size / prose.Size, Weight: 600, Color: p.Text, Top: 1.4, Bottom: 0.4}
+	}
+	def.Headings[3].Weight, def.Headings[4].Weight, def.Headings[5].Weight = 500, 500, 500
+	def.Headings[5].Color = p.TextMuted
 
 	return &markdown.Options{
 		Theme: def,
@@ -1065,20 +1077,12 @@ func renderSetupProgressCard(c *ui.Context, st *state.AppState, threadID string)
 		return
 	}
 	p := threadPalette(c, st)
-	tk := novaStyle(p)
 
 	title := "Setting up workspace…"
 	if pl.Failed {
 		title = "Setup failed"
 	} else if strings.TrimSpace(pl.HostLabel) != "" {
 		title = "Setting up " + strings.TrimSpace(pl.HostLabel) + "…"
-	}
-
-	cardBG := tk.Card
-	cardBorder := tk.Border1
-	if pl.Failed {
-		cardBG = p.DangerSoft
-		cardBorder = tk.Destructive.Alpha(0.45)
 	}
 
 	var elapsedText string
@@ -1100,39 +1104,32 @@ func renderSetupProgressCard(c *ui.Context, st *state.AppState, threadID string)
 
 	card := ui.Column(c.Key("setup-progress-card-"+threadID)).
 		FillWidth().
-		Padding(14, 16).
-		Gap(10).
-		Radius(novaRadiusCard).
-		Background(cardBG).
-		Border(0.5, cardBorder)
-	if !pl.Failed {
-		theme.Frosted(c, card, p)
+		Padding(theme.Space12, theme.Space16).
+		Gap(theme.Space12)
+	if pl.Failed {
+		card.Radius(theme.CardRadius).Background(p.DangerSoft)
+	} else {
+		theme.CardSurface(card, p)
 	}
 
 	card.Children(func() {
-		// Header row: spinner/warning + title + elapsed time
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Children(func() {
+		// Header row: spinner or warning, title, elapsed time.
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Grow(1).MinWidth(0).Children(func() {
 				if pl.Failed {
-					theme.Icon(c, "exclamationmark.triangle", 15, tk.Destructive).Shrink(0)
-					ui.Text(c, title).FontSize(13.5).FontWeight(600).TextColor(tk.Destructive).SingleLine()
+					theme.Icon(c, "exclamationmark.triangle", theme.IconRow, p.DangerInk).Shrink(0)
+					theme.Label(c, theme.Title, title, p.DangerInk).SingleLine()
 				} else {
-					theme.Spinner(c, 14, p.AccentInk)
-					ui.Text(c, title).FontSize(13.5).FontWeight(600).TextColor(p.Text).SingleLine()
+					theme.Spinner(c, theme.IconControl, p.AccentInk)
+					theme.Label(c, theme.Title, title, p.Text).SingleLine()
 				}
 			})
 			if elapsedText != "" {
-				ui.Text(c, elapsedText).
-					FontSize(11.5).
-					TextColor(p.TextMuted).
-					Font("monospace").
-					FontFeatures("tnum").
-					SingleLine().
-					Shrink(0)
+				theme.Tabular(theme.Label(c, theme.Small, elapsedText, p.TextMuted)).SingleLine().Shrink(0)
 			}
 		})
 
-		// Subtle metadata chips (host, project, branch, model)
+		// Target properties: host, project, branch, model.
 		var chips []string
 		if h := strings.TrimSpace(pl.HostLabel); h != "" {
 			chips = append(chips, h)
@@ -1149,83 +1146,57 @@ func renderSetupProgressCard(c *ui.Context, st *state.AppState, threadID string)
 			}
 		}
 		if len(chips) > 0 {
-			ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(6).Children(func() {
+			ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
 				for idx, chip := range chips {
-					ui.Row(c.Key(fmt.Sprintf("setup-chip-%s-%d", threadID, idx))).
-						Padding(2, 8).
-						Radius(theme.PillRadius).
-						Background(tk.Secondary).
-						Border(0.5, tk.Border1).
-						AlignItems(ui.Center).
-						Children(func() {
-							ui.Text(c, chip).FontSize(11).FontWeight(500).TextColor(p.TextMuted).SingleLine()
-						})
+					ui.Row(c.Key(fmt.Sprintf("setup-chip-%s-%d", threadID, idx))).Children(func() {
+						theme.NeutralChip(c, chip)
+					})
 				}
 			})
 		}
 
-		// Ordered setup steps
+		// Ordered setup steps.
 		if len(pl.Steps) > 0 {
-			ui.Column(c.Key("setup-steps-"+threadID)).FillWidth().Gap(8).Children(func() {
+			ui.Column(c.Key("setup-steps-" + threadID)).FillWidth().Gap(theme.Space8).Children(func() {
 				for _, step := range pl.Steps {
 					s := step
-					ui.Row(c.Key("setup-step-"+threadID+"-"+s.Key)).
+					ui.Row(c.Key("setup-step-" + threadID + "-" + s.Key)).
 						FillWidth().
 						AlignItems(ui.Start).
-						Gap(9).
+						Gap(theme.Space8).
 						Children(func() {
-							// Status icon column (fixed 18x18 aligned to first line of text)
-							ui.Row(c).Size(18, 18).Center().Shrink(0).Children(func() {
+							ui.Row(c).Size(theme.IconRow+2, theme.IconRow+2).Center().Shrink(0).Children(func() {
 								switch s.Status {
 								case state.LaunchStepRunning:
-									theme.Spinner(c, 13, p.AccentInk)
+									theme.Spinner(c, 12, p.AccentInk)
 								case state.LaunchStepDone:
-									ui.Row(c).
-										Size(16, 16).
-										Center().
-										Radius(8).
-										Background(p.SuccessSoft).
-										Children(func() {
-											theme.Icon(c, "checkmark", 10, p.Success)
-										})
+									theme.Icon(c, "checkmark.circle.fill", theme.IconControl, p.Success)
 								case state.LaunchStepError:
-									theme.Icon(c, "exclamationmark.triangle", 13.5, tk.Destructive)
+									theme.Icon(c, "exclamationmark.triangle", theme.IconControl, p.DangerInk)
 								default:
-									ui.Box(c).Size(8, 8).Radius(4).Border(1.2, p.TextFaint)
+									ui.Box(c).Size(theme.Space8, theme.Space8).Radius(theme.Space4).Border(theme.HairlineWidth, p.TextFaint)
 								}
 							})
 
-							// Label + muted detail underneath
-							lblColor := p.TextFaint
-							lblWeight := 450
+							style, lblColor := theme.Body, p.TextFaint
 							switch s.Status {
 							case state.LaunchStepRunning:
-								lblColor = p.Text
-								lblWeight = 550
+								style, lblColor = theme.BodyStrong, p.Text
 							case state.LaunchStepDone:
 								lblColor = p.TextSecondary
 							case state.LaunchStepError:
-								lblColor = tk.Destructive
-								lblWeight = 550
+								style, lblColor = theme.BodyStrong, p.DangerInk
 							}
-							ui.Column(c).Grow(1).Gap(2).Children(func() {
-								ui.Text(c, s.Label).FontSize(12.5).FontWeight(lblWeight).TextColor(lblColor)
+							ui.Column(c).Grow(1).Gap(theme.Space2).Children(func() {
+								theme.Label(c, style, s.Label, lblColor)
 								if detail := strings.TrimSpace(s.Detail); detail != "" {
-									ui.Text(c, detail).FontSize(11.5).TextColor(p.TextMuted)
+									theme.Label(c, theme.Small, detail, p.TextMuted)
 								}
 							})
 
-							// Optional step duration when completed
 							if s.Status == state.LaunchStepDone && !s.StartedAt.IsZero() && !s.EndedAt.IsZero() {
-								ms := s.EndedAt.Sub(s.StartedAt).Milliseconds()
-								if ms > 0 {
-									ui.Text(c, formatDurationMs(ms)).
-										FontSize(11).
-										TextColor(p.TextFaint).
-										Font("monospace").
-										FontFeatures("tnum").
-										SingleLine().
-										Shrink(0)
+								if ms := s.EndedAt.Sub(s.StartedAt).Milliseconds(); ms > 0 {
+									theme.Tabular(theme.Label(c, theme.Small, formatDurationMs(ms), p.TextFaint)).SingleLine().Shrink(0)
 								}
 							}
 						})
@@ -1233,62 +1204,28 @@ func renderSetupProgressCard(c *ui.Context, st *state.AppState, threadID string)
 			})
 		}
 
-		// Failure error details + recovery hint + Retry/Dismiss buttons
+		// Failure details, recovery hint, and Retry or Dismiss.
 		if pl.Failed {
-			hairlineDivider(c, tk)
 			errText := strings.TrimSpace(pl.Error)
 			if errText == "" {
 				errText = "Setup could not be completed."
 			}
-			ui.Text(c, errText).FontSize(12.5).TextColor(p.Text)
-			ui.Text(c, state.ErrorRecoveryHint(errText)).FontSize(12).TextColor(p.TextSecondary)
+			ui.Column(c).FillWidth().Gap(theme.Space2).Children(func() {
+				theme.Label(c, theme.Body, errText, p.Text)
+				theme.Label(c, theme.Small, state.ErrorRecoveryHint(errText), p.TextSecondary)
+			})
 
 			pendingID := pl.ID
 			retryFn := pl.RetryFn
-			ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(theme.Space4).Children(func() {
 				if retryFn != nil {
-					retryBtn := ui.ButtonBase(c.Key("setup-retry-"+pendingID)).
-						Height(28).
-						Padding(0, 12).
-						Radius(novaRadiusControl).
-						Background(tk.Card).
-						Border(0.5, tk.Border2).
-						AlignItems(ui.Center).
-						Gap(5).
-						Cursor(ui.CursorPointer).
-						Label("Retry")
-					if retryBtn.Hovered() {
-						retryBtn.Background(tk.CardHover)
-					}
-					retryBtn.OnClick(func() {
+					if theme.Button(c, "setup-retry-"+pendingID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.clockwise", Label: "Retry"}).Clicked() {
 						retryFn()
-					})
-					retryBtn.Children(func() {
-						refreshIcon(c, 12, p.Text)
-						ui.Text(c, "Retry").FontSize(12).FontWeight(500).TextColor(p.Text).SingleLine()
-					})
+					}
 				}
-
-				dismissBtn := ui.ButtonBase(c.Key("setup-dismiss-"+pendingID)).
-					Height(28).
-					Padding(0, 12).
-					Radius(novaRadiusControl).
-					Background(tk.Destructive.Alpha(0.14)).
-					Border(0.5, tk.Destructive.Alpha(0.45)).
-					AlignItems(ui.Center).
-					Gap(5).
-					Cursor(ui.CursorPointer).
-					Label("Dismiss")
-				if dismissBtn.Hovered() {
-					dismissBtn.Background(tk.Destructive.Alpha(0.24))
-				}
-				dismissBtn.OnClick(func() {
+				if theme.Button(c, "setup-dismiss-"+pendingID, theme.ButtonSpec{Variant: theme.ButtonDanger, Size: theme.SizeCompact, Icon: "xmark", Label: "Dismiss"}).Clicked() {
 					st.DismissPendingLaunch(pendingID)
-				})
-				dismissBtn.Children(func() {
-					theme.Icon(c, "xmark", 11.5, tk.Destructive)
-					ui.Text(c, "Dismiss").FontSize(12).FontWeight(500).TextColor(tk.Destructive).SingleLine()
-				})
+				}
 			})
 		}
 	})
@@ -1296,7 +1233,6 @@ func renderSetupProgressCard(c *ui.Context, st *state.AppState, threadID string)
 
 func renderCaptainBootstrapMessage(c *ui.Context, ts *chatViewState, msg protocol.Message) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
 	key := msg.ID
 	if key == "" {
 		key = "bootstrap"
@@ -1308,26 +1244,24 @@ func renderCaptainBootstrapMessage(c *ui.Context, ts *chatViewState, msg protoco
 		toggleText = "✦ Captain initialized · Hide instructions ▾"
 	}
 
-	ui.Column(c.Key("cap-boot-"+key)).
+	ui.Column(c.Key("cap-boot-" + key)).
 		FillWidth().
-		Gap(6).
+		Gap(theme.Space8).
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 				pill := ui.ButtonBase(c.Key("cap-boot-toggle-"+key)).
-					Height(26).
-					Padding(0, 10).
-					Radius(theme.PillRadius).
-					Background(tk.Section).
-					Border(0.5, tk.Border1).
+					Height(theme.SizeCompact.Height()).
+					Padding(0, theme.Space8).
+					Radius(theme.ControlRadius).
 					AlignItems(ui.Center).
-					Gap(6).
 					Cursor(ui.CursorPointer).
 					Transition(theme.HoverFade).
-					Label(toggleText)
-				fg := tk.Muted2
+					Label(toggleText).
+					Expanded(open)
+				fg := p.TextMuted
 				if pill.Hovered() {
-					pill.Background(tk.Secondary)
-					fg = p.Text
+					pill.Background(p.Hover)
+					fg = p.TextSecondary
 				}
 				pill.OnClick(func() {
 					if ts != nil {
@@ -1338,11 +1272,7 @@ func renderCaptainBootstrapMessage(c *ui.Context, ts *chatViewState, msg protoco
 					}
 				})
 				pill.Children(func() {
-					ui.Text(c, toggleText).
-						FontSize(11.5).
-						FontWeight(500).
-						TextColor(fg).
-						SingleLine()
+					theme.Label(c, theme.Small, toggleText, fg).SingleLine()
 				})
 			})
 
@@ -1357,17 +1287,11 @@ func renderCaptainBootstrapMessage(c *ui.Context, ts *chatViewState, msg protoco
 					}
 				}
 				if body != "" {
-					ui.Column(c.Key("cap-boot-body-"+key)).
+					theme.CardSurface(ui.Column(c.Key("cap-boot-body-"+key)), p).
 						FillWidth().
-						Padding(10, 12).
-						Radius(novaRadiusCard).
-						Background(tk.Section).
-						Border(0.5, tk.Border1).
+						Padding(theme.Space12).
 						Children(func() {
-							ui.Text(c, body).
-								FontSize(12).
-								LineHeight(1.45).
-								TextColor(tk.Muted1)
+							theme.Label(c, theme.Small, body, p.TextSecondary).LineHeight(1.5)
 						})
 				}
 			}
@@ -1390,56 +1314,50 @@ func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 		}
 	}
 
-	// Nova 0.10.0 User Message: RIGHT-ALIGNED inside max-w-3xl, max-w-[77%],
-	// bg-secondary fill, 8px radius, NO border, 13.5px text, subtle actions below.
-	ui.Column(c.Key("umsg-"+msg.ID)).
+	// Right-aligned card bubble, its actions below. The time stays; the
+	// actions show while the message is hovered or holds the focus.
+	msgCol := ui.Column(c.Key("umsg-" + msg.ID))
+	reveal := msgCol.Hovered() || msgCol.FocusWithin()
+	msgCol.
 		FillWidth().
 		AlignItems(ui.End).
-		Gap(4).
+		Gap(theme.Space4).
 		Children(func() {
 			if isEditing {
-				applyCardChrome(
+				theme.CardSurface(
 					ui.Column(c.Key("umsg-edit-card-"+msg.ID)).
 						FillWidth().
-						Padding(10, 12).
-						Gap(8),
-					tk,
-				).Children(func() {
-					ui.TextArea(c.Key("umsg-editor-"+msg.ID), &ts.EditDraft).
+						Padding(theme.Space12).
+						Gap(theme.Space8),
+					p,
+				).Radius(theme.ModalRadius).Children(func() {
+					theme.Prose.Apply(ui.TextArea(c.Key("umsg-editor-"+msg.ID), &ts.EditDraft).
 						FillWidth().
-						Lines(2, 6).
-						FontSize(13.5)
-					ui.Row(c).FillWidth().Justify(ui.End).Gap(6).Children(func() {
-						ui.Button(c.Key("umsg-edit-cancel-"+msg.ID), "Cancel").
-							Height(28).
-							Radius(novaRadiusControl).
-							FontSize(12).
-							OnClick(func() {
-								ts.EditingMsgID = ""
-								ts.EditDraft = ""
-							})
-						ui.PrimaryButton(c.Key("umsg-edit-save-"+msg.ID), "Save & Branch").
-							Height(28).
-							Padding(0, 12).
-							Radius(novaRadiusControl).
-							FontSize(12).
-							OnClick(func() {
-								saveEditedMessage(st, threadID, msgIdx, strings.TrimSpace(ts.EditDraft))
-								ts.EditingMsgID = ""
-								ts.EditDraft = ""
-							})
+						Lines(2, 6))
+					ui.Row(c).FillWidth().Justify(ui.End).Gap(theme.Space6).Children(func() {
+						if theme.Button(c, "umsg-edit-cancel-"+msg.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Cancel"}).Clicked() {
+							ts.EditingMsgID = ""
+							ts.EditDraft = ""
+						}
+						if theme.Button(c, "umsg-edit-save-"+msg.ID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Save & Branch"}).Clicked() {
+							saveEditedMessage(st, threadID, msgIdx, strings.TrimSpace(ts.EditDraft))
+							ts.EditingMsgID = ""
+							ts.EditDraft = ""
+						}
 					})
 				})
 				return
 			}
 
-			// Right-aligned borderless bg-secondary user bubble capped at 77% width.
+			// Card bubble capped at 77% width, its bottom-right corner tucked
+			// toward the speaker's side.
 			ui.Column(c.Key("umsg-bubble-"+msg.ID)).
 				MaxWidthPercent(77).
-				Padding(8, 12).
-				Gap(6).
-				Radius(novaRadiusCard).
-				Background(tk.Secondary).
+				Padding(theme.Space8, theme.Space16).
+				Gap(theme.Space6).
+				Radius(theme.ModalRadius, theme.ModalRadius, theme.Space6, theme.ModalRadius).
+				Background(p.Card).
+				Border(theme.HairlineWidth, p.Border).
 				Children(func() {
 					if strings.TrimSpace(msg.Text) != "" {
 						markdown.View(c.Key("umsg-md-"+msg.ID), ts.UserMarkdown.Text(msg.ID, msg.Text), ts.UserMarkdownOpts)
@@ -1456,7 +1374,7 @@ func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 						}
 					}
 					if len(thumbs) > 0 {
-						ui.Row(c).Wrap().Gap(6).Children(func() {
+						ui.Row(c).Wrap().Gap(theme.Space6).Children(func() {
 							for _, att := range msg.Attachments {
 								if thumb := thumbs[att.ID]; thumb != nil {
 									renderSentAttachmentThumb(c, st, threadID, "umsg-thumb-"+msg.ID+"-"+att.ID, att, thumb, tk)
@@ -1465,24 +1383,15 @@ func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 						})
 					}
 					if len(chips) > 0 {
-						ui.Row(c).Wrap().Gap(6).Children(func() {
+						ui.Row(c).Wrap().Gap(theme.Space6).Children(func() {
 							for _, att := range chips {
 								a := att
-								chip := ui.ButtonBase(c.Key("umsg-att-"+msg.ID+"-"+a.ID)).
-									Padding(2, 7).
-									Radius(novaRadiusControl).
-									Background(tk.Card).
-									Border(0.5, tk.Border1).
-									AlignItems(ui.Center).
-									Gap(4).
+								chip := theme.ButtonFrame(c, "umsg-att-"+msg.ID+"-"+a.ID, theme.ButtonSecondary, theme.SizeCompact, false).
 									Label(a.Filename)
-								if chip.Hovered() {
-									chip.Background(tk.CardHover)
-								}
 								chip.OnClick(func() { openAttachmentPane(st, threadID, a) })
 								chip.Children(func() {
-									theme.Icon(c, "doc.text", 11, tk.Muted1)
-									ui.Text(c, a.Filename).FontSize(11.5).TextColor(p.Text).SingleLine()
+									theme.Icon(c, "doc.text", 12, p.TextMuted)
+									ui.Text(c, a.Filename).SingleLine()
 								})
 							}
 						})
@@ -1493,145 +1402,53 @@ func renderUserMessage(c *ui.Context, st *state.AppState, ts *chatViewState, thr
 				renderPendingSteer(c, st, threadID, msg.ID)
 			}
 
-			// Subtle right-aligned action strip below the bubble
-			ui.Row(c.Key("umsg-actions-"+msg.ID)).
+			// Right-aligned strip below the bubble: actions, versions, time.
+			ui.Row(c.Key("umsg-actions-" + msg.ID)).
 				AlignItems(ui.Center).
-				Gap(4).
-				Padding(0, 2).
+				Gap(theme.Space2).
 				Children(func() {
-					if !msg.CreatedAt.IsZero() {
-						ui.Text(c, msg.CreatedAt.Format("15:04")).
-							FontSize(11).
-							TextColor(tk.Muted3).
-							FontFeatures("tnum").
-							SingleLine()
+					if strings.TrimSpace(msg.Text) != "" {
+						copyLbl, ink := "Copy", ui.Color{}
+						if ts.CopiedMsgID == msg.ID {
+							copyLbl, ink = "Copied", p.SuccessInk
+						}
+						hoverReveal(ghostAction(c, "umsg-copy-"+msg.ID, "Copy your message", copyLbl, "", ink, func() {
+							c.Services().WriteClipboard(msg.Text)
+							ts.CopiedMsgID = msg.ID
+							st.PushToast(state.ToastSuccess, "Copied", "Message copied to clipboard.")
+						}), reveal)
+					}
+
+					if !state.IsPendingLaunchID(threadID) {
+						hoverReveal(ghostAction(c, "umsg-edit-"+msg.ID, "Edit", "Edit", "", ui.Color{}, func() {
+							ts.EditingMsgID = msg.ID
+							ts.EditDraft = msg.Text
+						}), reveal)
+						hoverReveal(ghostAction(c, "umsg-retry-"+msg.ID, "Retry", "Retry", "", ui.Color{}, func() {
+							retryMessage(st, threadID, msg.ID)
+						}), reveal)
+						hoverReveal(ghostAction(c, "umsg-fork-"+msg.ID, "Fork from "+msg.ID, "Fork here", "", ui.Color{}, func() {
+							forkThread(st, threadID, msg.ID)
+						}), reveal).Tooltip("Fork thread from this message")
 					}
 
 					// Branch version switcher < 1/2 >
 					if totalVersions > 1 {
-						prevBtn := ui.ButtonBase(c.Key("ver-prev-"+msg.ID)).
-							Size(20, 20).
-							Center().
-							Radius(4).
-							Disabled(activeVer <= 1).
-							Label("Previous version")
-						if prevBtn.Hovered() && activeVer > 1 {
-							prevBtn.Background(tk.Secondary)
+						versionStep := func(key, label, icon string, enabled bool, to int) {
+							b := theme.Button(c, key+msg.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: icon, Tooltip: label, Disabled: !enabled})
+							if b.Clicked() {
+								switchMessageVersion(st, threadID, msgIdx, to)
+							}
 						}
-						prevBtn.OnClick(func() {
-							switchMessageVersion(st, threadID, msgIdx, activeVer-1)
-						})
-						prevBtn.Children(func() {
-							theme.Icon(c, "chevron.left", 10, tk.Muted2)
-						})
+						versionStep("ver-prev-", "Previous version", "chevron.left", activeVer > 1, activeVer-1)
+						theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("%d/%d", activeVer, totalVersions), p.TextMuted)).SingleLine()
+						versionStep("ver-next-", "Next version", "chevron.right", activeVer < totalVersions, activeVer+1)
+					}
 
-						ui.Text(c, fmt.Sprintf("%d/%d", activeVer, totalVersions)).
-							FontSize(11).
-							FontWeight(500).
-							TextColor(tk.Muted1).
-							FontFeatures("tnum").
+					if !msg.CreatedAt.IsZero() {
+						theme.Tabular(theme.Label(c, theme.Small, msg.CreatedAt.Format("15:04"), p.TextFaint)).
+							Padding(0, theme.Space6).
 							SingleLine()
-
-						nextBtn := ui.ButtonBase(c.Key("ver-next-"+msg.ID)).
-							Size(20, 20).
-							Center().
-							Radius(4).
-							Disabled(activeVer >= totalVersions).
-							Label("Next version")
-						if nextBtn.Hovered() && activeVer < totalVersions {
-							nextBtn.Background(tk.Secondary)
-						}
-						nextBtn.OnClick(func() {
-							switchMessageVersion(st, threadID, msgIdx, activeVer+1)
-						})
-						nextBtn.Children(func() {
-							theme.Icon(c, "chevron.right", 10, tk.Muted2)
-						})
-					}
-
-					if strings.TrimSpace(msg.Text) != "" {
-						copied := ts.CopiedMsgID == msg.ID
-						copyBtn := ui.ButtonBase(c.Key("umsg-copy-"+msg.ID)).
-							Height(20).
-							Padding(0, 6).
-							Radius(4).
-							AlignItems(ui.Center).
-							Label("Copy your message")
-						copyFg := tk.Muted2
-						copyLbl := "Copy"
-						if copied {
-							copyFg = tk.Success
-							copyLbl = "Copied"
-						} else if copyBtn.Hovered() {
-							copyBtn.Background(tk.Secondary)
-							copyFg = p.Text
-						}
-						copyBtn.OnClick(func() {
-							c.Services().WriteClipboard(msg.Text)
-							ts.CopiedMsgID = msg.ID
-							st.PushToast(state.ToastSuccess, "Copied", "Message copied to clipboard.")
-						})
-						copyBtn.Children(func() {
-							ui.Text(c, copyLbl).FontSize(11).TextColor(copyFg).SingleLine()
-						})
-					}
-
-					if !state.IsPendingLaunchID(threadID) {
-						editBtn := ui.ButtonBase(c.Key("umsg-edit-"+msg.ID)).
-							Height(20).
-							Padding(0, 6).
-							Radius(4).
-							AlignItems(ui.Center).
-							Label("Edit")
-						editFg := tk.Muted2
-						if editBtn.Hovered() {
-							editBtn.Background(tk.Secondary)
-							editFg = p.Text
-						}
-						editBtn.OnClick(func() {
-							ts.EditingMsgID = msg.ID
-							ts.EditDraft = msg.Text
-						})
-						editBtn.Children(func() {
-							ui.Text(c, "Edit").FontSize(11).TextColor(editFg).SingleLine()
-						})
-
-						retryBtn := ui.ButtonBase(c.Key("umsg-retry-"+msg.ID)).
-							Height(20).
-							Padding(0, 6).
-							Radius(4).
-							AlignItems(ui.Center).
-							Label("Retry")
-						retryFg := tk.Muted2
-						if retryBtn.Hovered() {
-							retryBtn.Background(tk.Secondary)
-							retryFg = p.Text
-						}
-						retryBtn.OnClick(func() {
-							retryMessage(st, threadID, msg.ID)
-						})
-						retryBtn.Children(func() {
-							ui.Text(c, "Retry").FontSize(11).TextColor(retryFg).SingleLine()
-						})
-
-						forkMsgBtn := ui.ButtonBase(c.Key("umsg-fork-"+msg.ID)).
-							Height(20).
-							Padding(0, 6).
-							Radius(4).
-							AlignItems(ui.Center).
-							Tooltip("Fork thread from this message").
-							Label("Fork from " + msg.ID)
-						forkFg := tk.Muted2
-						if forkMsgBtn.Hovered() {
-							forkMsgBtn.Background(tk.Secondary)
-							forkFg = p.Text
-						}
-						forkMsgBtn.OnClick(func() {
-							forkThread(st, threadID, msg.ID)
-						})
-						forkMsgBtn.Children(func() {
-							ui.Text(c, "Fork here").FontSize(11).TextColor(forkFg).SingleLine()
-						})
 					}
 				})
 		})
@@ -1786,7 +1603,6 @@ func renderThreadErrorBanner(
 	threadID string,
 ) {
 	p := threadPalette(c, st)
-	tk := novaStyle(p)
 	isCaptain := th != nil && th.Kind == protocol.ThreadKindCaptain
 
 	title := "Thread error"
@@ -1807,88 +1623,35 @@ func renderThreadErrorBanner(
 	hint := state.ErrorRecoveryHint(errMsg)
 	needsModels := state.ErrorNeedsModelsSettings(errMsg)
 
-	ui.Column(c.Key("chat-err-banner-"+threadID)).
+	ui.Column(c.Key("chat-err-banner-" + threadID)).
 		FillWidth().
-		Padding(12, 14).
-		Gap(8).
-		Radius(novaRadiusCard).
+		Padding(theme.Space12).
+		Gap(theme.Space6).
+		Radius(theme.CardRadius).
 		Background(p.DangerSoft).
-		Border(0.5, tk.Destructive.Alpha(0.45)).
 		Shrink(0).
 		Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(7).Children(func() {
-				theme.Icon(c, "exclamationmark.triangle", 15, tk.Destructive).Shrink(0)
-				ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(tk.Destructive).SingleLine()
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
+				theme.Icon(c, "exclamationmark.triangle", theme.IconControl, p.DangerInk).Shrink(0)
+				theme.Label(c, theme.BodyStrong, title, p.DangerInk).SingleLine()
+			})
+			ui.Column(c).FillWidth().Gap(theme.Space2).Padding(0, 0, 0, theme.IconControl+theme.Space8).Children(func() {
+				theme.Label(c, theme.Body, detail, p.Text)
+				theme.Label(c, theme.Small, hint, p.TextSecondary)
 			})
 
-			ui.Text(c, detail).FontSize(12.5).TextColor(p.Text)
-			ui.Text(c, hint).FontSize(12).TextColor(p.TextSecondary)
-
-			ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(8).Children(func() {
-				retryBtn := ui.ButtonBase(c.Key("chat-err-retry-"+threadID)).
-					Height(28).
-					Padding(0, 10).
-					Radius(novaRadiusControl).
-					Background(tk.Card).
-					Border(0.5, tk.Border2).
-					AlignItems(ui.Center).
-					Gap(5).
-					Cursor(ui.CursorPointer).
-					Label("Retry")
-				if retryBtn.Hovered() {
-					retryBtn.Background(tk.CardHover)
-				}
-				retryBtn.OnClick(func() {
+			ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(theme.Space4).Padding(theme.Space2, 0, 0, theme.IconControl).Children(func() {
+				if theme.Button(c, "chat-err-retry-"+threadID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.clockwise", Label: "Retry"}).Clicked() {
 					retryFailedThread(st, cs, th, threadID)
-				})
-				retryBtn.Children(func() {
-					refreshIcon(c, 12, p.Text)
-					ui.Text(c, "Retry").FontSize(12).FontWeight(500).TextColor(p.Text).SingleLine()
-				})
-
+				}
 				if needsModels {
-					modelsBtn := ui.ButtonBase(c.Key("chat-err-models-"+threadID)).
-						Height(28).
-						Padding(0, 10).
-						Radius(novaRadiusControl).
-						Background(tk.Card).
-						Border(0.5, tk.Border2).
-						AlignItems(ui.Center).
-						Gap(5).
-						Cursor(ui.CursorPointer).
-						Label("Models & Providers")
-					if modelsBtn.Hovered() {
-						modelsBtn.Background(tk.CardHover)
-					}
-					modelsBtn.OnClick(func() {
+					if theme.Button(c, "chat-err-models-"+threadID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "gearshape", Label: "Models & Providers"}).Clicked() {
 						st.Navigate(state.Route{Kind: state.RouteSettings, Section: "models"})
-					})
-					modelsBtn.Children(func() {
-						theme.Icon(c, "gearshape", 12, p.Text)
-						ui.Text(c, "Models & Providers").FontSize(12).FontWeight(500).TextColor(p.Text).SingleLine()
-					})
+					}
 				}
-
-				delBtn := ui.ButtonBase(c.Key("chat-err-delete-"+threadID)).
-					Height(28).
-					Padding(0, 10).
-					Radius(novaRadiusControl).
-					Background(tk.Destructive.Alpha(0.14)).
-					Border(0.5, tk.Destructive.Alpha(0.45)).
-					AlignItems(ui.Center).
-					Gap(5).
-					Cursor(ui.CursorPointer).
-					Label(deleteLabel)
-				if delBtn.Hovered() {
-					delBtn.Background(tk.Destructive.Alpha(0.24))
-				}
-				delBtn.OnClick(func() {
+				if theme.Button(c, "chat-err-delete-"+threadID, theme.ButtonSpec{Variant: theme.ButtonDanger, Size: theme.SizeCompact, Icon: "trash", Label: deleteLabel}).Clicked() {
 					deleteFailedThread(st, th, threadID)
-				})
-				delBtn.Children(func() {
-					theme.Icon(c, "trash", 12, tk.Destructive)
-					ui.Text(c, deleteLabel).FontSize(12).FontWeight(500).TextColor(tk.Destructive).SingleLine()
-				})
+				}
 			})
 		})
 }
@@ -1902,38 +1665,26 @@ func renderAgentMessage(
 	services ui.Services,
 ) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
 	streaming := msg.Status == "streaming"
 
-	// Nova 0.10.0 Assistant Message: LEFT-ALIGNED, flat unboxed markdown with
-	// quiet copy/metadata actions below (no card wrapper or border).
+	// Flat, unboxed markdown with a quiet footer. The model and token count
+	// stay; the actions show while the message is hovered or holds the focus.
 	row := ui.Column(c.Key("amsg-" + msg.ID))
+	reveal := row.Hovered() || row.FocusWithin()
 	// A row mounted fresh (thread opened, switched back to, or scrolled into
 	// view) shows the text a streaming message already has at once; only text
 	// arriving while the row stays mounted is revealed.
 	live := ui.Local(row, liveRevealKey{}, func() bool { return false })
 	row.
 		FillWidth().
-		Padding(6, 0).
-		Gap(8).
+		Gap(theme.Space8).
 		Children(func() {
-			// Optional collapsible Reasoning / Thinking block
 			if strings.TrimSpace(msg.Reasoning) != "" {
 				reasonKey := msg.ID
 				if reasonKey == "" {
 					reasonKey = "reasoning"
 				}
-				ui.Collapsible(c.Key("amsg-reason-"+reasonKey), "Thinking", ts.reasonOpenPtr(reasonKey), func() {
-					ui.Column(c).
-						FillWidth().
-						Padding(8, 12).
-						Radius(novaRadiusCard).
-						Background(tk.Card).
-						Border(0.5, tk.Border1).
-						Children(func() {
-							ui.Text(c, msg.Reasoning).FontSize(12.5).TextColor(tk.Muted1)
-						})
-				})
+				renderThinking(c, "amsg-reason-"+reasonKey, msg.Reasoning, ts.reasonOpenPtr(reasonKey))
 			}
 
 			// Flat unboxed Markdown body. Stream and View share one key so a
@@ -1959,7 +1710,7 @@ func renderAgentMessage(
 				}
 			}
 			if len(refChips) > 0 {
-				ui.Row(c.Key("amsg-chips-"+msg.ID)).FillWidth().Wrap().Gap(6).Children(func() {
+				ui.Row(c.Key("amsg-chips-" + msg.ID)).FillWidth().Wrap().Gap(theme.Space6).Children(func() {
 					for i, pt := range refChips {
 						part := pt
 						lbl := part.Path
@@ -1975,18 +1726,8 @@ func renderAgentMessage(
 						} else if part.Type == "diff_ref" {
 							icon = "doc.on.doc"
 						}
-						chip := ui.ButtonBase(c.Key(fmt.Sprintf("amsg-chip-%s-%d", msg.ID, i))).
-							Height(24).
-							Padding(0, 8).
-							Radius(novaRadiusControl).
-							Background(tk.Card).
-							Border(0.5, tk.Border1).
-							AlignItems(ui.Center).
-							Gap(5).
+						chip := theme.ButtonFrame(c, fmt.Sprintf("amsg-chip-%s-%d", msg.ID, i), theme.ButtonSecondary, theme.SizeCompact, false).
 							Label(lbl)
-						if chip.Hovered() {
-							chip.Background(tk.Secondary).Border(0.5, tk.Border2)
-						}
 						chip.OnClick(func() {
 							switch part.Type {
 							case "diff_ref":
@@ -1998,92 +1739,88 @@ func renderAgentMessage(
 							}
 						})
 						chip.Children(func() {
-							theme.Icon(c, icon, 11.5, tk.Muted1)
-							ui.Text(c, lbl).Font("monospace").FontSize(11.5).TextColor(p.Text).SingleLine()
+							theme.Icon(c, icon, 12, p.TextMuted)
+							theme.Label(c, theme.Mono, lbl, p.TextSecondary).SingleLine()
 						})
 					}
 				})
 			}
 
-			// Quiet footer strip below assistant response: Copy / streaming / model & tokens
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			// Footer: live state, the model and tokens, then the actions,
+			// which show while the message is hovered or holds the focus.
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space2).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Padding(0, theme.Space6, 0, 0).Children(func() {
+					if streaming {
+						theme.ThinkingDots(c, 8, p.AccentInk)
+					}
+					if msg.Status == "aborted" {
+						theme.TonalChip(c, theme.ToneWarning, "Stopped")
+					}
+					if msg.ModelID != "" {
+						theme.Label(c, theme.Small, modelDisplayName(st, "", msg.ModelID), p.TextFaint).SingleLine()
+					}
+					if msg.Usage != nil && msg.Usage.TotalTokens > 0 {
+						theme.Tabular(theme.Label(c, theme.Small, formatCompactTokens(msg.Usage.TotalTokens)+" tok", p.TextFaint)).SingleLine()
+					}
+				})
+
 				if strings.TrimSpace(msg.Text) != "" {
-					copied := ts.CopiedMsgID == msg.ID
-					copyLbl := "Copy"
-					if copied {
-						copyLbl = "Copied"
+					copyLbl, icon, ink := "Copy", "doc.on.doc", ui.Color{}
+					if ts.CopiedMsgID == msg.ID {
+						copyLbl, icon, ink = "Copied", "checkmark", p.SuccessInk
 					}
-					copyBtn := ui.ButtonBase(c.Key("amsg-copy-"+msg.ID)).
-						Height(24).
-						Padding(0, 7).
-						Radius(novaRadiusControl).
-						AlignItems(ui.Center).
-						Gap(4).
-						Label("Copy message")
-					fg := tk.Muted2
-					if copied {
-						fg = tk.Success
-					} else if copyBtn.Hovered() {
-						copyBtn.Background(tk.Secondary)
-						fg = p.Text
-					}
-					copyBtn.OnClick(func() {
+					hoverReveal(ghostAction(c, "amsg-copy-"+msg.ID, "Copy message", copyLbl, icon, ink, func() {
 						services.WriteClipboard(msg.Text)
 						ts.CopiedMsgID = msg.ID
 						st.PushToast(state.ToastSuccess, "Copied", "Message copied to clipboard.")
-					})
-					copyBtn.Children(func() {
-						icon := "doc.on.doc"
-						if copied {
-							icon = "checkmark"
-						}
-						theme.Icon(c, icon, 11.5, fg)
-						ui.Text(c, copyLbl).FontSize(11.5).TextColor(fg).SingleLine()
-					})
-
-					quoteBtn := ui.ButtonBase(c.Key("amsg-quote-"+msg.ID)).
-						Height(24).
-						Padding(0, 7).
-						Radius(novaRadiusControl).
-						AlignItems(ui.Center).
-						Gap(4).
-						Label("Add message to chat")
-					quoteFg := tk.Muted2
-					if quoteBtn.Hovered() {
-						quoteBtn.Background(tk.Secondary)
-						quoteFg = p.Text
-					}
-					quoteBtn.OnClick(func() {
+					}), reveal)
+					hoverReveal(ghostAction(c, "amsg-quote-"+msg.ID, "Add message to chat", "Add to chat", "text.quote", ui.Color{}, func() {
 						st.AddToChat(threadID, msg.Text)
-					})
-					quoteBtn.Children(func() {
-						theme.Icon(c, "text.quote", 11.5, quoteFg)
-						ui.Text(c, "Add to chat").FontSize(11.5).TextColor(quoteFg).SingleLine()
-					})
-				}
-
-				if streaming {
-					theme.ThinkingDots(c, 8, tk.PrimaryInk)
-				}
-				if msg.Status == "aborted" {
-					theme.Badge(c, "Stopped", tk.WarningFg, p.WarningSoft)
-				}
-
-				if msg.ModelID != "" {
-					ui.Text(c, modelDisplayName(st, "", msg.ModelID)).
-						FontSize(11.5).
-						TextColor(tk.Muted3).
-						SingleLine()
-				}
-				if msg.Usage != nil && msg.Usage.TotalTokens > 0 {
-					ui.Text(c, formatCompactTokens(msg.Usage.TotalTokens)+" tok").
-						FontSize(11).
-						TextColor(tk.Muted3).
-						FontFeatures("tnum").
-						SingleLine()
+					}), reveal)
 				}
 			})
 		})
+}
+
+// renderThinking is the reasoning disclosure: one quiet row that opens to the
+// text beside a hairline.
+func renderThinking(c *ui.Context, key, text string, open *bool) {
+	p := theme.Current(c)
+	ui.Column(c.Key(key)).FillWidth().Gap(theme.Space6).Children(func() {
+		hdr := ui.ButtonBase(c.Key(key+"-toggle")).
+			AlignSelf(ui.Start).
+			Height(theme.SizeCompact.Height()).
+			Padding(0, theme.Space6, 0, 0).
+			Gap(theme.Space4).
+			AlignItems(ui.Center).
+			Radius(theme.ControlRadius).
+			Cursor(ui.CursorPointer).
+			Label("Thinking").
+			Expanded(*open)
+		fg := p.TextMuted
+		if hdr.Hovered() {
+			fg = p.TextSecondary
+		}
+		hdr.OnClick(func() { *open = !*open })
+		hdr.Children(func() {
+			chev := "chevron.right"
+			if *open {
+				chev = "chevron.down"
+			}
+			theme.Icon(c, chev, 10, fg)
+			theme.Label(c, theme.Small, "Thinking", fg).SingleLine()
+		})
+		if *open {
+			ui.Column(c).
+				FillWidth().
+				Padding(theme.Space2, 0, theme.Space2, theme.Space12).
+				BorderStartWidth(theme.HairlineWidth).
+				BorderColor(p.Border).
+				Children(func() {
+					theme.Label(c, theme.Body, text, p.TextSecondary).LineHeight(1.5)
+				})
+		}
+	})
 }
 
 func renderActivityCluster(
@@ -2094,7 +1831,6 @@ func renderActivityCluster(
 	items []protocol.TurnItem,
 ) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
 	runningCount, failedCount := 0, 0
 	var totalMs int64
 	for _, it := range items {
@@ -2125,28 +1861,27 @@ func renderActivityCluster(
 
 	ui.Column(c.Key(clusterKey)).
 		FillWidth().
-		Gap(4).
+		Gap(theme.Space8).
 		Children(func() {
-			// Nova ActivityLine: full-width centered rule-flanked disclosure row.
-			ui.Row(c.Key(clusterKey+"-line")).
+			// A quiet centered summary that discloses the actions.
+			ui.Row(c.Key(clusterKey + "-line")).
 				FillWidth().
-				AlignItems(ui.Center).
-				Gap(12).
+				Justify(ui.Center).
 				Children(func() {
-					ui.Box(c).Grow(1).Height(0.5).Background(tk.Border2)
-
 					hdr := ui.ButtonBase(c.Key(clusterKey+"-hdr")).
-						Height(24).
-						Padding(0, 8).
-						Radius(novaRadiusControl).
+						Height(theme.SizeCompact.Height()).
+						Padding(0, theme.Space8).
+						Radius(theme.ControlRadius).
 						AlignItems(ui.Center).
-						Gap(6).
-						Shrink(0).
-						Label(summary)
-					fg := tk.Muted2
+						Gap(theme.Space6).
+						Cursor(ui.CursorPointer).
+						Transition(theme.HoverFade).
+						Label(summary).
+						Expanded(expanded)
+					fg := p.TextMuted
 					if hdr.Hovered() {
-						hdr.Background(tk.Secondary)
-						fg = p.Text
+						hdr.Background(p.Hover)
+						fg = p.TextSecondary
 					}
 					hdr.OnClick(func() {
 						if ts != nil {
@@ -2159,40 +1894,51 @@ func renderActivityCluster(
 					hdr.Children(func() {
 						switch {
 						case runningCount > 0:
-							theme.Spinner(c, 12, tk.PrimaryInk)
+							theme.Spinner(c, 12, p.AccentInk)
 						case failedCount > 0:
-							theme.Icon(c, "exclamationmark.triangle", 12, tk.Destructive)
+							theme.Icon(c, "exclamationmark.triangle", 12, p.DangerInk)
 						default:
-							theme.Icon(c, "checkmark", 11.5, tk.Muted2)
+							theme.Icon(c, "checkmark", 12, fg)
 						}
-						ui.Text(c, summary).FontSize(12).TextColor(fg).FontFeatures("tnum").SingleLine()
+						theme.Tabular(theme.Label(c, theme.Small, summary, fg)).SingleLine()
 						chev := "chevron.right"
 						if expanded {
 							chev = "chevron.down"
 						}
-						theme.Icon(c, chev, 10, tk.Muted3)
+						theme.Icon(c, chev, 10, p.TextFaint)
 					})
-
-					ui.Box(c).Grow(1).Height(0.5).Background(tk.Border2)
 				})
 
 			if expanded {
-				ui.Column(c.Key(clusterKey+"-items")).
+				ui.Column(c.Key(clusterKey + "-items")).
 					FillWidth().
-					Padding(2, 0).
-					Gap(2).
 					Children(func() {
-						for _, item := range items {
-							renderToolRow(c, st, ts, threadID, item)
+						// The rail runs from the first node to the last; each node
+						// covers it with the panel color.
+						if len(items) > 1 {
+							half := theme.SizeDefault.Height() / 2
+							ui.Box(c).
+								Absolute().
+								Left((toolRailWidth - theme.HairlineWidth) / 2).
+								Top(half).
+								Bottom(half).
+								Width(theme.HairlineWidth).
+								Background(p.Border)
+						}
+						for i, item := range items {
+							renderToolRow(c, st, ts, threadID, item, i == len(items)-1)
 						}
 					})
 			}
 		})
 }
 
-func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadID string, item protocol.TurnItem) {
+// toolRailWidth is the gutter of an expanded tool cluster: a node per action
+// on a vertical hairline.
+const toolRailWidth float32 = 20
+
+func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadID string, item protocol.TurnItem, last bool) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
 	title := item.Title
 	if title == "" {
 		title = item.ToolName
@@ -2207,172 +1953,164 @@ func renderToolRow(c *ui.Context, st *state.AppState, ts *chatViewState, threadI
 	}
 	hasOutput := liveOut != "" || item.Error != "" || item.JournalLength > 0
 	showOut := ts != nil && ts.ExpandedToolOut[item.ID]
+	lineH := theme.SizeDefault.Height()
+	// A touched path that is also the argument opens from the argument
+	// itself rather than from a second chip below it.
+	argPath := slices.Index(item.TouchedPaths, item.InputSummary)
+	openPath := func(path string) {
+		st.OpenPaneTab(threadID, "", state.PaneTab{
+			Kind:     state.PaneFile,
+			Title:    filepath.Base(path),
+			Path:     path,
+			Closable: true,
+		})
+	}
 
-	// Nova TimelineRow: compact 28px unboxed row with expandable Card 8px mono output panel.
-	ui.Column(c.Key("trow-"+item.ID)).
+	ui.Row(c.Key("trow-" + item.ID)).
 		FillWidth().
-		Gap(4).
+		AlignItems(ui.Stretch).
+		Gap(theme.Space8).
 		Children(func() {
-			row := ui.Row(c).
-				FillWidth().
-				MinHeight(28).
-				Padding(2, 6).
-				Radius(novaRadiusControl).
-				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Gap(8)
-			titleFg := tk.Muted1
-			if row.Hovered() {
-				row.Background(tk.Secondary)
-				titleFg = p.Text
-			}
-			row.Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).Children(func() {
+			// The action's node on the rail.
+			ui.Column(c).Width(toolRailWidth).AlignItems(ui.Center).Shrink(0).Children(func() {
+				ui.Row(c).Size(theme.IconRow, theme.IconRow).Margin((lineH-theme.IconRow)/2, 0).Center().Radius(theme.PillRadius).Background(p.Canvas).Children(func() {
 					if item.Phase == protocol.TurnPhaseForming || item.Phase == protocol.TurnPhaseRunning {
-						theme.Spinner(c, 13, tk.PrimaryInk)
+						theme.Spinner(c, 12, p.AccentInk)
 					} else {
 						icon, col := toolKindMeta(item.Kind, item.Phase, p)
-						theme.Icon(c, icon, 13, col)
-					}
-					ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(titleFg).SingleLine()
-					if item.InputSummary != "" {
-						ui.Text(c, item.InputSummary).Font("monospace").FontSize(11.5).TextColor(tk.Muted2).SingleLine()
-					}
-				})
-
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-					if item.DurationMs > 0 {
-						ui.Text(c, formatDurationMs(item.DurationMs)).
-							FontSize(11.5).
-							TextColor(tk.Muted2).
-							FontFeatures("tnum").
-							SingleLine()
-					}
-					if item.ExitCode != nil {
-						ecFg, ecBg := tk.Success, p.SuccessSoft
-						if *item.ExitCode != 0 {
-							ecFg, ecBg = tk.Destructive, p.DangerSoft
-						}
-						theme.Badge(c, "exit "+strconv.Itoa(*item.ExitCode), ecFg, ecBg)
-					} else if item.Phase == protocol.TurnPhaseFailed || item.Phase == protocol.TurnPhaseRunning {
-						phaseFg, phaseBg := toolPhaseColors(item.Phase, p)
-						theme.Badge(c, string(item.Phase), phaseFg, phaseBg)
-					}
-					if hasOutput {
-						lbl := "Output"
-						if showOut {
-							lbl = "Hide"
-						}
-						btn := ui.ButtonBase(c.Key("trow-out-btn-"+item.ID)).
-							Height(22).
-							Padding(0, 6).
-							Radius(novaRadiusControl).
-							AlignItems(ui.Center).
-							Gap(3).
-							Label(lbl + " " + title)
-						btnFg := tk.Muted2
-						if btn.Hovered() {
-							btn.Background(tk.Secondary)
-							btnFg = p.Text
-						}
-						btn.OnClick(func() {
-							if ts != nil {
-								if ts.ExpandedToolOut == nil {
-									ts.ExpandedToolOut = make(map[string]bool)
-								}
-								ts.ExpandedToolOut[item.ID] = !showOut
-							}
-						})
-						btn.Children(func() {
-							ui.Text(c, lbl).FontSize(11).FontWeight(500).TextColor(btnFg).SingleLine()
-							chev := "chevron.right"
-							if showOut {
-								chev = "chevron.down"
-							}
-							theme.Icon(c, chev, 9.5, btnFg)
-						})
+						theme.Icon(c, icon, theme.IconControl, col)
 					}
 				})
 			})
 
-			// Touched file chips
-			if len(item.TouchedPaths) > 0 {
-				ui.Row(c).FillWidth().Padding(0, 6).Wrap().Gap(5).Children(func() {
-					for i, tp := range item.TouchedPaths {
-						path := tp
-						chip := ui.ButtonBase(c.Key(fmt.Sprintf("trow-fp-%s-%d", item.ID, i))).
-							Height(22).
-							Padding(0, 6).
-							Radius(novaRadiusControl).
-							Background(tk.Card).
-							Border(0.5, tk.Border1).
-							AlignItems(ui.Center).
-							Gap(4).
-							Label("Open " + path)
-						if chip.Hovered() {
-							chip.Background(tk.Secondary)
-						}
-						chip.OnClick(func() {
-							st.OpenPaneTab(threadID, "", state.PaneTab{
-								Kind:     state.PaneFile,
-								Title:    filepath.Base(path),
-								Path:     path,
-								Closable: true,
-							})
-						})
-						chip.Children(func() {
-							theme.Icon(c, "doc.text", 10.5, tk.Muted1)
-							ui.Text(c, path).Font("monospace").FontSize(11).TextColor(p.Text).SingleLine()
-						})
-					}
-				})
+			body := ui.Column(c).Grow(1).MinWidth(0).Gap(theme.Space4)
+			if !last {
+				body.Padding(0, 0, theme.Space2, 0)
 			}
-
-			// Expandable live command output tail in Nova's Card 8px-radius mono panel
-			if showOut {
-				ui.Column(c.Key("trow-out-box-"+item.ID)).
-					FillWidth().
-					Padding(8, 12).
-					Gap(6).
-					Radius(novaRadiusCard).
-					Background(tk.Card).
-					Border(0.5, tk.Border1).
-					Children(func() {
-						displayOut := liveOut
-						if displayOut == "" && item.Error != "" {
-							displayOut = item.Error
-						}
-						if displayOut == "" {
-							displayOut = "(no preview captured yet)"
-						}
-						outCol := tk.Muted1
-						if liveOut == "" && item.Error != "" {
-							outCol = tk.Destructive
-						}
-						ui.Text(c, displayOut).Font("monospace").FontSize(12.5).TextColor(outCol)
-
-						if item.Error != "" && liveOut != "" {
-							ui.Text(c, "Error: "+item.Error).Font("monospace").FontSize(12).TextColor(tk.Destructive)
-						}
-
-						if !ts.LoadedFullOut[item.ID] {
-							loadLbl := "Load full output"
-							if ts.LoadingFullOut[item.ID] {
-								loadLbl = "Loading..."
+			body.Children(func() {
+				ui.Row(c).FillWidth().MinHeight(lineH).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Grow(1).MinWidth(0).Children(func() {
+						theme.Label(c, theme.BodyStrong, title, p.Text).SingleLine().Shrink(0)
+						switch {
+						case argPath >= 0:
+							path := item.InputSummary
+							arg := ui.ButtonBase(c.Key(fmt.Sprintf("trow-fp-%s-%d", item.ID, argPath))).
+								Shrink(1).
+								MinWidth(0).
+								Padding(theme.Space2, theme.Space4).
+								Radius(theme.KbdRadius).
+								Cursor(ui.CursorPointer).
+								Transition(theme.HoverFade).
+								Label("Open " + path)
+							fg := p.TextMuted
+							if arg.Hovered() {
+								arg.Background(p.Hover)
+								fg = p.TextSecondary
 							}
-							ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-								ui.Button(c.Key("trow-loadfull-"+item.ID), loadLbl).
-									Height(24).
-									Radius(novaRadiusControl).
-									FontSize(11.5).
-									Disabled(ts.LoadingFullOut[item.ID]).
-									OnClick(func() {
-										loadFullToolOutput(st, ts, threadID, item.ID)
-									})
+							arg.OnClick(func() { openPath(path) })
+							arg.Children(func() {
+								theme.Label(c, theme.Mono, path, fg).SingleLine()
+							})
+						case item.InputSummary != "" && item.InputSummary != title:
+							theme.Label(c, theme.Mono, item.InputSummary, p.TextMuted).SingleLine().Shrink(1).MinWidth(0)
+						}
+					})
+					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Shrink(0).Children(func() {
+						if item.ExitCode != nil && *item.ExitCode != 0 {
+							theme.TonalChip(c, theme.ToneDanger, "exit "+strconv.Itoa(*item.ExitCode))
+						} else if item.ExitCode == nil && item.Phase == protocol.TurnPhaseFailed {
+							theme.TonalChip(c, theme.ToneDanger, string(item.Phase))
+						}
+						if item.DurationMs > 0 {
+							theme.Tabular(theme.Label(c, theme.Small, formatDurationMs(item.DurationMs), p.TextMuted)).
+								TextAlign(ui.End).
+								MinWidth(44).
+								SingleLine()
+						}
+						if hasOutput {
+							lbl, chev := "Output", "chevron.right"
+							if showOut {
+								lbl, chev = "Hide", "chevron.down"
+							}
+							ghostAction(c, "trow-out-btn-"+item.ID, lbl+" "+title, lbl, chev, ui.Color{}, func() {
+								if ts != nil {
+									if ts.ExpandedToolOut == nil {
+										ts.ExpandedToolOut = make(map[string]bool)
+									}
+									ts.ExpandedToolOut[item.ID] = !showOut
+								}
 							})
 						}
 					})
-			}
+				})
+
+				// Touched files, each opening in a file pane.
+				if len(item.TouchedPaths) > 0 && (argPath < 0 || len(item.TouchedPaths) > 1) {
+					ui.Row(c).FillWidth().Wrap().Gap(theme.Space4).Children(func() {
+						for i, tp := range item.TouchedPaths {
+							if i == argPath {
+								continue
+							}
+							path := tp
+							chip := theme.ButtonFrame(c, fmt.Sprintf("trow-fp-%s-%d", item.ID, i), theme.ButtonGhost, theme.SizeCompact, false).
+								Background(p.Hover).
+								Label("Open " + path)
+							chip.OnClick(func() { openPath(path) })
+							chip.Children(func() {
+								theme.Icon(c, "doc.text", 12, p.TextMuted)
+								theme.Label(c, theme.Mono, path, p.TextSecondary).SingleLine()
+							})
+						}
+					})
+				}
+
+				// Expandable live command output tail on the code surface.
+				if showOut {
+					ui.Column(c.Key("trow-out-box-"+item.ID)).
+						FillWidth().
+						Padding(theme.Space8, theme.Space12).
+						Gap(theme.Space6).
+						Radius(theme.CardRadius).
+						Background(p.CodeBg).
+						Children(func() {
+							displayOut := liveOut
+							if displayOut == "" && item.Error != "" {
+								displayOut = item.Error
+							}
+							if displayOut == "" {
+								displayOut = "(no preview captured yet)"
+							}
+							outCol := p.TextSecondary
+							if liveOut == "" && item.Error != "" {
+								outCol = p.DangerInk
+							}
+							theme.Label(c, theme.Mono, displayOut, outCol)
+
+							if item.Error != "" && liveOut != "" {
+								theme.Label(c, theme.Mono, "Error: "+item.Error, p.DangerInk)
+							}
+
+							if !ts.LoadedFullOut[item.ID] {
+								loadLbl := "Load full output"
+								if ts.LoadingFullOut[item.ID] {
+									loadLbl = "Loading..."
+								}
+								ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+									b := theme.Button(c, "trow-loadfull-"+item.ID, theme.ButtonSpec{
+										Variant:  theme.ButtonGhost,
+										Size:     theme.SizeCompact,
+										Label:    loadLbl,
+										Loading:  ts.LoadingFullOut[item.ID],
+										Disabled: ts.LoadingFullOut[item.ID],
+									})
+									if b.Clicked() {
+										loadFullToolOutput(st, ts, threadID, item.ID)
+									}
+								})
+							}
+						})
+				}
+			})
 		})
 }
 
@@ -2397,8 +2135,6 @@ func toolKindMeta(kind protocol.TurnItemKind, phase protocol.TurnItemPhase, p th
 	col := p.TextMuted
 	if phase == protocol.TurnPhaseFailed {
 		col = p.Danger
-	} else if phase == protocol.TurnPhaseDone {
-		col = p.Success
 	}
 	switch kind {
 	case protocol.TurnItemCommand:
@@ -2416,21 +2152,6 @@ func toolKindMeta(kind protocol.TurnItemKind, phase protocol.TurnItemPhase, p th
 	}
 }
 
-func toolPhaseColors(phase protocol.TurnItemPhase, p theme.Palette) (fg, bg ui.Color) {
-	switch phase {
-	case protocol.TurnPhaseForming:
-		return p.Info, p.InfoSoft
-	case protocol.TurnPhaseRunning:
-		return p.Accent, p.AccentSoft
-	case protocol.TurnPhaseDone:
-		return p.Success, p.SuccessSoft
-	case protocol.TurnPhaseFailed:
-		return p.Danger, p.DangerSoft
-	default:
-		return p.TextMuted, p.Surface
-	}
-}
-
 var notifBellSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6a4 4 0 0 0-8 0c0 3.5-1.5 5-1.5 5h11S12 9.5 12 6z"/><path d="M6.7 13a1.5 1.5 0 0 0 2.6 0"/></svg>`))
 
 // renderNotificationCard renders a dedicated collapsible Crew / Agent
@@ -2443,7 +2164,6 @@ func renderNotificationCard(
 	item protocol.TurnItem,
 ) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
 	data := state.ParseNotificationTurnItem(item)
 
 	expandKey := item.ID
@@ -2452,47 +2172,30 @@ func renderNotificationCard(
 	}
 	expanded := ts != nil && ts.ExpandedToolOut[expandKey]
 
-	badgeFg, badgeBg := tk.Success, p.SuccessSoft
-	tintBg := tk.Card
-	borderCol := tk.Border2
-	iconCol := tk.PrimaryInk
+	tone := theme.ToneSuccess
 	switch data.StatusKind {
 	case "failed":
-		badgeFg, badgeBg = tk.Destructive, p.DangerSoft
-		tintBg = p.DangerSoft.Alpha(0.45)
-		borderCol = tk.Destructive.Alpha(0.35)
-		iconCol = tk.Destructive
+		tone = theme.ToneDanger
 	case "needs_you":
-		badgeFg, badgeBg = tk.PrimaryInk, p.AccentSoft
-		tintBg = p.AccentSoft.Alpha(0.42)
-		borderCol = p.Accent.Alpha(0.35)
-		iconCol = tk.PrimaryInk
+		tone = theme.ToneWarning
 	case "working":
-		badgeFg, badgeBg = tk.Info, p.InfoSoft
-		tintBg = p.InfoSoft.Alpha(0.38)
-		borderCol = tk.Info.Alpha(0.35)
-		iconCol = tk.Info
-	default:
-		tintBg = p.AccentSoft.Alpha(0.22)
-		borderCol = p.Accent.Alpha(0.28)
-		iconCol = tk.PrimaryInk
+		tone = theme.ToneInfo
 	}
+	tc := p.Tone(tone)
 
-	ui.Column(c.Key(key)).
+	theme.CardSurface(ui.Column(c.Key(key)), p).
 		FillWidth().
-		Padding(10, 12).
-		Gap(6).
-		Radius(novaRadiusCard).
-		Background(tintBg).
-		Border(0.5, borderCol).
+		Padding(theme.Space12).
+		Gap(theme.Space6).
 		Children(func() {
-			hdr := ui.ButtonBase(c.Key(key+"-toggle")).
+			hdr := ui.ButtonBase(c.Key(key + "-toggle")).
 				FillWidth().
 				AlignItems(ui.Center).
 				Justify(ui.SpaceBetween).
-				Gap(8).
+				Gap(theme.Space8).
 				Cursor(ui.CursorPointer).
-				Label(data.Title)
+				Label(data.Title).
+				Expanded(expanded)
 			hdr.OnClick(func() {
 				if ts != nil {
 					if ts.ExpandedToolOut == nil {
@@ -2502,31 +2205,25 @@ func renderNotificationCard(
 				}
 			})
 			hdr.Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).MinWidth(0).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Grow(1).MinWidth(0).Children(func() {
 					ui.Row(c).
-						Size(22, 22).
+						Size(theme.SizeCompact.Height(), theme.SizeCompact.Height()).
 						Center().
-						Radius(6).
-						Background(badgeBg).
+						Radius(theme.ControlRadius).
+						Background(tc.Soft).
 						Shrink(0).
 						Children(func() {
-							ui.Icon(c, notifBellSVG).Size(12, 12).TextColor(iconCol)
+							ui.Icon(c, notifBellSVG).Size(theme.IconControl, theme.IconControl).TextColor(tc.Ink)
 						})
-					ui.Text(c, data.Title).
-						FontSize(13).
-						FontWeight(600).
-						TextColor(p.Text).
-						SingleLine().
-						Grow(1)
+					theme.Label(c, theme.BodyStrong, data.Title, p.Text).SingleLine().Grow(1)
 				})
-
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-					theme.Badge(c, data.StatusLabel, badgeFg, badgeBg)
+				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Shrink(0).Children(func() {
+					theme.TonalChip(c, tone, data.StatusLabel)
 					chev := "chevron.right"
 					if expanded {
 						chev = "chevron.down"
 					}
-					theme.Icon(c, chev, 10.5, tk.Muted2)
+					theme.Icon(c, chev, 10, p.TextFaint)
 				})
 			})
 
@@ -2536,9 +2233,8 @@ func renderNotificationCard(
 					if ts != nil {
 						previews = &ts.NotifPreviews
 					}
-					ui.Text(c, previews.Text(expandKey, data.Preview)).
-						FontSize(12).
-						TextColor(tk.Muted1).
+					theme.Label(c, theme.Small, previews.Text(expandKey, data.Preview), p.TextSecondary).
+						Padding(0, 0, 0, theme.SizeCompact.Height()+theme.Space8).
 						SingleLine()
 				}
 			} else {
@@ -2548,46 +2244,26 @@ func renderNotificationCard(
 				}
 				ui.Column(c.Key(key+"-body")).
 					FillWidth().
-					Padding(4, 2, 2, 30).
-					Gap(8).
+					Padding(theme.Space4, 0, 0, theme.SizeCompact.Height()+theme.Space8).
+					Gap(theme.Space8).
 					Children(func() {
 						markdown.View(c.Key(key+"-md"), data.FullBody, mdOpts).FillWidth()
 
 						if data.Branch != "" || data.FromThreadID != "" {
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Wrap().Gap(8).Children(func() {
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Wrap().Gap(theme.Space8).Children(func() {
 								if data.Branch != "" {
-									ui.Text(c, "Branch: "+data.Branch).
-										Font("monospace").
-										FontSize(11).
-										TextColor(tk.Muted2).
-										SingleLine()
+									theme.Label(c, theme.Mono, "Branch: "+data.Branch, p.TextMuted).SingleLine()
 								}
 								if data.FromThreadID != "" {
 									targetID := data.FromThreadID
-									linkBtn := ui.ButtonBase(c.Key(key+"-open-crew")).
-										Height(24).
-										Padding(0, 8).
-										Radius(novaRadiusControl).
-										Background(p.AccentSoft).
-										Border(0.5, p.Accent.Alpha(0.35)).
-										AlignItems(ui.Center).
-										Gap(4).
-										Cursor(ui.CursorPointer).
-										Label("Open crew thread")
-									if linkBtn.Hovered() {
-										linkBtn.Background(p.Accent.Alpha(0.22))
-									}
-									linkBtn.OnClick(func() {
+									if theme.Button(c, key+"-open-crew", theme.ButtonSpec{
+										Variant: theme.ButtonSecondary,
+										Size:    theme.SizeCompact,
+										Icon:    "bubble.left.and.bubble.right",
+										Label:   "Open crew thread",
+									}).Clicked() {
 										st.OpenOrFocusThread(targetID)
-									})
-									linkBtn.Children(func() {
-										theme.Icon(c, "bubble.left.and.bubble.right", 11, tk.PrimaryInk)
-										ui.Text(c, "Open crew thread").
-											FontSize(11.5).
-											FontWeight(500).
-											TextColor(tk.PrimaryInk).
-											SingleLine()
-									})
+									}
 								}
 							})
 						}
@@ -2607,7 +2283,6 @@ func renderHTMLVisualCard(
 	item protocol.TurnItem,
 ) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
 	liveOut := ""
 	if st != nil {
 		liveOut = st.CommandOutputs[item.ID]
@@ -2615,104 +2290,68 @@ func renderHTMLVisualCard(
 	vis, _ := state.ParseHTMLVisualTurnItem(item, liveOut)
 	hasURL := strings.TrimSpace(vis.FileURL) != ""
 
-	card := applyCardChrome(
-		ui.Row(c.Key(key)).
-			FillWidth().
-			Padding(12, 14).
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Gap(12),
-		tk,
-	).Radius(novaRadiusCard).Border(0.5, p.Accent.Alpha(0.35))
+	card := theme.CardSurface(ui.Row(c.Key(key)), p).
+		FillWidth().
+		Padding(theme.Space12).
+		AlignItems(ui.Center).
+		Justify(ui.SpaceBetween).
+		Gap(theme.Space12)
 
 	card.Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(10).Grow(1).MinWidth(0).Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(theme.Space12).Grow(1).MinWidth(0).Children(func() {
 			ui.Row(c).
-				Size(32, 32).
+				Size(theme.SizeLarge.Height(), theme.SizeLarge.Height()).
 				Center().
-				Radius(8).
+				Radius(theme.RowRadius).
 				Background(p.AccentSoft).
-				Border(0.5, p.Accent.Alpha(0.32)).
 				Shrink(0).
 				Children(func() {
-					theme.Icon(c, "sparkles", 15, tk.PrimaryInk)
+					theme.Icon(c, "sparkles", theme.IconRow, p.AccentInk)
 				})
 
-			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Wrap().Gap(6).Children(func() {
-					theme.Badge(c, "Interactive Visual", tk.PrimaryInk, p.AccentSoft)
-					ui.Text(c, vis.Title).
-						FontSize(13.5).
-						FontWeight(600).
-						TextColor(p.Text).
-						SingleLine()
+			ui.Column(c).Grow(1).MinWidth(0).Gap(theme.Space2).Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Wrap().Gap(theme.Space6).Children(func() {
+					theme.Label(c, theme.BodyStrong, vis.Title, p.Text).SingleLine()
+					theme.TonalChip(c, theme.ToneAccent, "Interactive Visual")
 				})
 				if vis.Description != "" {
-					ui.Text(c, vis.Description).
-						FontSize(12).
-						TextColor(tk.Muted1)
+					theme.Label(c, theme.Small, vis.Description, p.TextSecondary)
 				}
 			})
 		})
 
-		openBtn := ui.ButtonBase(c.Key(key+"-open-visual")).
-			Height(30).
-			Padding(0, 14).
-			Radius(theme.PillRadius).
-			Background(p.Accent).
-			Border(0.5, tk.PrimarySolidBorder).
-			InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.14)).
-			AlignItems(ui.Center).
-			Gap(5).
-			Cursor(ui.CursorPointer).
-			Shrink(0).
-			Label("Open Visual")
+		b := theme.Button(c, key+"-open-visual", theme.ButtonSpec{
+			Variant:  theme.ButtonPrimary,
+			Icon:     "sparkles",
+			Label:    "Open Visual",
+			Disabled: !hasURL,
+		})
 		if !hasURL {
-			openBtn.Disabled(true).Opacity(0.45)
-		} else if openBtn.Hovered() {
-			openBtn.Background(tk.PrimarySolidHover)
+			b.Opacity(0.45)
 		}
-		openBtn.OnClick(func() {
-			if hasURL {
-				st.OpenVisualArtifact(threadID, vis.FileURL, vis.Title)
-			}
-		})
-		openBtn.Children(func() {
-			theme.Icon(c, "sparkles", 11.5, p.AccentText)
-			ui.Text(c, "Open Visual").
-				FontSize(12).
-				FontWeight(600).
-				TextColor(p.AccentText).
-				SingleLine()
-		})
+		if b.Clicked() && hasURL {
+			st.OpenVisualArtifact(threadID, vis.FileURL, vis.Title)
+		}
 	})
 }
 
 // renderDiffCard renders an inline DiffCard that jumps to the Diffs pane when clicked.
 func renderDiffCard(c *ui.Context, st *state.AppState, threadID, key string, paths []string) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
 	primary := ""
 	if len(paths) > 0 {
 		primary = paths[0]
 	}
 	title := primary
-	if len(paths) > 1 {
-		title = fmt.Sprintf("%s +%d more", filepath.Base(primary), len(paths)-1)
-	}
 
-	card := applyCardChrome(
-		ui.ButtonBase(c.Key(key)).
-			FillWidth().
-			Padding(10, 12).
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Gap(8).
-			Label("Open diff for "+title),
-		tk,
-	)
+	card := theme.CardButton(c, key).
+		FillWidth().
+		Padding(theme.Space6, theme.Space6, theme.Space6, theme.Space12).
+		Gap(theme.Space4).
+		Label("Open diff for " + title)
+	viewFg := p.TextSecondary
 	if card.Hovered() {
-		card.Background(tk.CardHover).Border(0.5, tk.Border2)
+		viewFg = p.Text
 	}
 	card.OnClick(func() {
 		st.OpenPaneTab(threadID, "", state.PaneTab{
@@ -2723,20 +2362,40 @@ func renderDiffCard(c *ui.Context, st *state.AppState, threadID, key string, pat
 		})
 	})
 	card.Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Children(func() {
-			ui.Row(c).Size(24, 24).Center().Radius(novaRadiusControl).Background(tk.DiffAddWash).Shrink(0).Children(func() {
-				theme.Icon(c, "doc.on.doc", 12, tk.DiffAdd)
+		ui.Column(c).FillWidth().Gap(theme.Space2).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
+				theme.Icon(c, "doc.on.doc", theme.IconControl, p.TextMuted).Shrink(0)
+				theme.Label(c, theme.Mono, title, p.Text).SingleLine().Grow(1).MinWidth(0)
+				ui.Row(c).
+					Height(theme.SizeCompact.Height()).
+					Padding(0, theme.Space8).
+					Radius(theme.ControlRadius).
+					AlignItems(ui.Center).
+					Gap(theme.Space4).
+					Shrink(0).
+					Background(hoverFill(card.Hovered(), p)).
+					Children(func() {
+						theme.Label(c, theme.SmallStrong, "View diff", viewFg).SingleLine()
+						theme.Icon(c, "chevron.right", 10, viewFg)
+					})
 			})
-			ui.Column(c).Grow(1).Gap(2).Children(func() {
-				ui.Text(c, "Edited "+title).FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
-				ui.Text(c, "Inspect changes in Diffs pane").FontSize(11.5).TextColor(tk.Muted2).SingleLine()
-			})
-		})
-		ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-			ui.Text(c, "View diff").FontSize(12).FontWeight(500).TextColor(tk.Muted1).SingleLine()
-			theme.Icon(c, "chevron.right", 10.5, tk.Muted3)
+			if len(paths) > 1 {
+				ui.Column(c).FillWidth().Gap(theme.Space2).Padding(0, 0, theme.Space6, theme.IconControl+theme.Space8).Children(func() {
+					for _, path := range paths[1:] {
+						theme.Label(c, theme.Mono, path, p.TextMuted).SingleLine()
+					}
+				})
+			}
 		})
 	})
+}
+
+// hoverFill is the ghost-control fill of a part that lights with its parent.
+func hoverFill(hovered bool, p theme.Palette) ui.Color {
+	if hovered {
+		return p.Hover
+	}
+	return ui.Transparent
 }
 
 func renderWaitingMarker(c *ui.Context, st *state.AppState, key, title, detail string, onCancel func()) {
@@ -2746,67 +2405,54 @@ func renderWaitingMarker(c *ui.Context, st *state.AppState, key, title, detail s
 	}
 	ui.Row(c.Key(key)).
 		FillWidth().
-		Padding(4, 10).
+		Padding(theme.Space4, 0).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
-		Gap(8).
+		Gap(theme.Space8).
 		Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).MinWidth(0).Children(func() {
-				dot := ui.Box(c.Key(key+"-dot")).
-					Size(7, 7).
-					Radius(4).
-					Background(p.Accent).
-					Shrink(0)
+			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Grow(1).MinWidth(0).Children(func() {
+				dot := theme.Dot(c.Key(key+"-dot"), p.Accent)
 				if !c.Preferences().ReduceMotion {
 					pulse := dot.Loop("thinking-dot", 1400*time.Millisecond, ui.Bounce(theme.EaseInOut))
 					dot.Opacity(0.45 + 0.55*pulse)
 				}
-				theme.ShimmerText(c, title, 12, p.TextMuted, p.Text)
+				theme.ShimmerText(c, title, theme.Small.Spec().Size, p.TextMuted, p.Text)
 				if detail != "" {
-					ui.Text(c, detail).
-						FontSize(11.5).
-						TextColor(p.TextFaint).
-						SingleLine().
-						Shrink(0)
+					theme.Label(c, theme.Small, detail, p.TextFaint).SingleLine().Shrink(0)
 				}
 			})
 			if onCancel != nil {
-				cancelBtn := theme.GhostButton(c, key+"-cancel", p, false).
-					Height(24).
-					Padding(0, 8).
-					Label("Cancel active run")
-				cancelBtn.OnClick(onCancel)
-				cancelBtn.Children(func() {
-					ui.Text(c, "Cancel").FontSize(11.5).TextColor(p.TextMuted).SingleLine()
-				})
+				ghostAction(c, key+"-cancel", "Cancel active run", "Cancel", "", ui.Color{}, onCancel)
 			}
 		})
 }
 
 func renderSummaryCard(c *ui.Context, ts *chatViewState, key, title, detail string) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
 	open := ts != nil && ts.ExpandedSummary[key]
 
-	// Nova ActivityLine style: centered rule-flanked compaction divider
+	// A quiet centered divider that discloses the summary.
 	ui.Column(c.Key(key)).
 		FillWidth().
-		Gap(6).
+		Gap(theme.Space8).
 		Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
-				ui.Box(c).Grow(1).Height(0.5).Background(tk.Border2)
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space12).Children(func() {
+				ui.Box(c).Grow(1).Height(theme.HairlineWidth).Background(p.Hairline)
 				row := ui.ButtonBase(c.Key(key+"-toggle")).
-					Height(24).
-					Padding(0, 8).
-					Radius(novaRadiusControl).
+					Height(theme.SizeCompact.Height()).
+					Padding(0, theme.Space8).
+					Radius(theme.ControlRadius).
 					AlignItems(ui.Center).
-					Gap(6).
+					Gap(theme.Space6).
 					Shrink(0).
-					Label(title)
-				fg := tk.Muted2
+					Cursor(ui.CursorPointer).
+					Transition(theme.HoverFade).
+					Label(title).
+					Expanded(open)
+				fg := p.TextMuted
 				if row.Hovered() {
-					row.Background(tk.Secondary)
-					fg = p.Text
+					row.Background(p.Hover)
+					fg = p.TextSecondary
 				}
 				row.OnClick(func() {
 					if ts != nil {
@@ -2817,25 +2463,24 @@ func renderSummaryCard(c *ui.Context, ts *chatViewState, key, title, detail stri
 					}
 				})
 				row.Children(func() {
-					theme.Icon(c, "arrow.down.right.and.arrow.up.left", 11, tk.Muted2)
-					ui.Text(c, title).FontSize(12).TextColor(fg).SingleLine()
+					theme.Icon(c, "arrow.down.right.and.arrow.up.left", 11, fg)
+					theme.Label(c, theme.Small, title, fg).SingleLine()
 					chev := "chevron.right"
 					if open {
 						chev = "chevron.down"
 					}
-					theme.Icon(c, chev, 10, tk.Muted3)
+					theme.Icon(c, chev, 10, p.TextFaint)
 				})
-				ui.Box(c).Grow(1).Height(0.5).Background(tk.Border2)
+				ui.Box(c).Grow(1).Height(theme.HairlineWidth).Background(p.Hairline)
 			})
 			if open && detail != "" {
 				ui.Column(c).
 					FillWidth().
-					Padding(8, 12).
-					Radius(novaRadiusCard).
-					Background(tk.Card).
-					Border(0.5, tk.Border1).
+					Padding(theme.Space2, 0, theme.Space2, theme.Space12).
+					BorderStartWidth(theme.HairlineWidth).
+					BorderColor(p.Border).
 					Children(func() {
-						ui.Text(c, detail).FontSize(12).TextColor(tk.Muted1)
+						theme.Label(c, theme.Body, detail, p.TextSecondary)
 					})
 			}
 		})
@@ -2843,34 +2488,27 @@ func renderSummaryCard(c *ui.Context, ts *chatViewState, key, title, detail stri
 
 func renderErrorRow(c *ui.Context, st *state.AppState, threadID, key, msgID, detail string) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
 	detail = strings.TrimSpace(detail)
 	if detail == "" {
 		detail = "An unexpected error occurred during this run."
 	}
 	ui.Row(c.Key(key)).
 		FillWidth().
-		Padding(10, 12).
-		Radius(novaRadiusCard).
+		Padding(theme.Space8, theme.Space8, theme.Space8, theme.Space12).
+		Radius(theme.CardRadius).
 		Background(p.DangerSoft).
-		Border(0.5, tk.Destructive.Alpha(0.35)).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
-		Gap(10).
+		Gap(theme.Space12).
 		Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).MinWidth(0).Children(func() {
-				theme.Icon(c, "exclamationmark.triangle", 14, tk.Destructive).Shrink(0)
-				ui.Text(c, detail).FontSize(12.5).TextColor(tk.Destructive).Grow(1).Basis(0)
+			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Grow(1).MinWidth(0).Children(func() {
+				theme.Icon(c, "exclamationmark.triangle", theme.IconControl, p.DangerInk).Shrink(0)
+				theme.Label(c, theme.Body, detail, p.DangerInk).Grow(1).Basis(0)
 			})
 			if msgID != "" {
-				ui.Button(c.Key(key+"-retry"), "Retry").
-					Height(26).
-					Radius(novaRadiusControl).
-					FontSize(12).
-					Shrink(0).
-					OnClick(func() {
-						retryMessage(st, threadID, msgID)
-					})
+				if theme.Button(c, key+"-retry", theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: "Retry"}).Clicked() {
+					retryMessage(st, threadID, msgID)
+				}
 			}
 		})
 }
@@ -2962,35 +2600,20 @@ const pendingSteerNote = "Waiting for the agent's current step to finish"
 // and offers to interrupt the running turn to deliver it now.
 func renderPendingSteer(c *ui.Context, st *state.AppState, threadID, msgID string) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
-	ui.Row(c.Key("umsg-steer-pending-"+msgID)).
+	ui.Row(c.Key("umsg-steer-pending-" + msgID)).
 		AlignItems(ui.Center).
-		Gap(6).
-		Padding(0, 2).
+		Gap(theme.Space6).
 		Children(func() {
-			theme.Icon(c, "clock", 11, tk.Muted2)
-			ui.Text(c, pendingSteerNote).
-				FontSize(11.5).
-				TextColor(tk.Muted2).
-				SingleLine()
-			btn := ui.ButtonBase(c.Key("umsg-steer-interrupt-"+msgID)).
-				Height(22).
-				Padding(0, 8).
-				Radius(novaRadiusControl).
-				Background(p.AccentSoft).
-				AlignItems(ui.Center).
-				Gap(4).
-				Label("Interrupt now")
-			if btn.Hovered() {
-				btn.Background(p.Accent.Alpha(0.22))
-			}
-			btn.OnClick(func() {
+			theme.Icon(c, "clock", 12, p.TextMuted)
+			theme.Label(c, theme.Small, pendingSteerNote, p.TextMuted).SingleLine()
+			if theme.Button(c, "umsg-steer-interrupt-"+msgID, theme.ButtonSpec{
+				Variant: theme.ButtonSecondary,
+				Size:    theme.SizeCompact,
+				Icon:    "bolt",
+				Label:   "Interrupt now",
+			}).Clicked() {
 				interruptPendingSteer(st, threadID, msgID)
-			})
-			btn.Children(func() {
-				theme.Icon(c, "bolt", 10, tk.PrimaryInk)
-				ui.Text(c, "Interrupt now").FontSize(11.5).FontWeight(500).TextColor(tk.PrimaryInk).SingleLine()
-			})
+			}
 		})
 }
 

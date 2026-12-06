@@ -6,6 +6,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
+
+	"glitched-nova/internal/ui/theme"
 )
 
 // A paragraph is the spans of its text, cut into pieces at its links,
@@ -224,7 +226,8 @@ func (sb *spanBuilder) addSpan(text string, src, end int, exact bool, s spanStyl
 			sp.Size = s.size * th.CodeSize
 		}
 		sp.Background = th.CodeBackground
-		sp.Radius = max(3, sp.Size/4)
+		sp.Radius = theme.KbdRadius
+		sp.PaddingX = theme.Space4
 		if !s.inLink {
 			sp.Color = th.Code
 		}

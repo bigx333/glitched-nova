@@ -14,5 +14,9 @@
 //     and view.go call the shims instead.
 //   - view_test.go reads testdata/extras.md, copied from MyGo's
 //     ui/markdown/parser/testdata, instead of parser/testdata.
+//   - code.go, spans.go and table.go draw with Nova's theme tokens: a
+//     header strip on code blocks, inline code as a padded chip, and
+//     tables with a caption header, hairline rows, no outer box, and
+//     tabular figures.
 //   - doc.go, mygo_shims.go and view_selectionmenu_test.go are ours.
 package markdown
