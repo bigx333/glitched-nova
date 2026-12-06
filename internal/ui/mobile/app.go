@@ -16,7 +16,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
-	umobile "github.com/egoist/mygo/ui/mobile"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
@@ -144,13 +143,12 @@ type Shell struct {
 	EnvRevealed      map[string]bool
 	EnvScopes        map[string]protocol.EnvVarScope
 
-	// Inbox search, activity bucket, snooze target, scroll, pull-to-refresh, and swipe states.
+	// Inbox search, activity bucket, snooze target, scroll, and pull-to-refresh.
 	SearchQuery          string
 	ActivityBucket       string // "" / "inbox" | "working" | "snoozed" | "settled"
 	SnoozeTargetThreadID string
 	InboxScroll          ui.ScrollState
 	Refresh              ui.RefreshState
-	SwipeStates          map[string]*umobile.SwipeState
 
 	// Agents & Machines state.
 	AgentsScroll    ui.ScrollState
@@ -214,7 +212,6 @@ func NewShell() *Shell {
 		EnvDrafts:        make(map[string]*string),
 		EnvRevealed:        make(map[string]bool),
 		EnvScopes:          make(map[string]protocol.EnvVarScope),
-		SwipeStates:          make(map[string]*umobile.SwipeState),
 		SandboxBusy:          make(map[string]bool),
 		NewSandboxProvider:   protocol.SandboxProviderBoat,
 		NewSandboxSize:       "default",
@@ -270,9 +267,6 @@ func (s *Shell) ensureMaps() {
 	}
 	if s.EnvScopes == nil {
 		s.EnvScopes = make(map[string]protocol.EnvVarScope)
-	}
-	if s.SwipeStates == nil {
-		s.SwipeStates = make(map[string]*umobile.SwipeState)
 	}
 	if s.SandboxBusy == nil {
 		s.SandboxBusy = make(map[string]bool)
