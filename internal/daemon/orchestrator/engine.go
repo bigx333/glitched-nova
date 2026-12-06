@@ -1435,8 +1435,8 @@ func (e *Engine) RespondRequest(ctx context.Context, commandID string, p protoco
 	resCopy := p.Resolution
 
 	// If env_request provides env values, validate names & optional git-ignored
-	// envFile BEFORE marking resolved, persist into the private 0600 Vault and
-	// env_vars store, and strip raw values before writing SQLite/events/effects.
+	// envFile BEFORE marking resolved, persist into the private 0600 Vault, and
+	// strip raw values before writing SQLite/events/effects.
 	if existing.Kind == protocol.RequestKindEnvRequest {
 		if len(p.Resolution.EnvValues) > 0 {
 			savedKeys := make([]string, 0, len(p.Resolution.EnvValues))
@@ -1448,47 +1448,55 @@ func (e *Engine) RespondRequest(ctx context.Context, commandID string, p protoco
 			}
 			sort.Strings(savedKeys)
 
-			var dotenvPath string
+			var dotenvCwd string
 			if existing.EnvFile != "" {
-				cwd := e.resolveThreadCwd(ctx, thread)
-				resolvedPath, ferr := secrets.EnvFile(cwd, existing.EnvFile)
-				if ferr != nil {
+				dotenvCwd = e.resolveThreadCwd(ctx, thread)
+				if _, ferr := secrets.EnvFile(dotenvCwd, existing.EnvFile); ferr != nil {
 					return protocol.RuntimeRequest{}, fmt.Errorf("%w: %v", store.ErrInvalidInput, ferr)
-				}
-				dotenvPath = resolvedPath
-			}
-
-			if e.vault != nil {
-				if verr := e.vault.Put(existing.ThreadID, p.Resolution.EnvValues); verr != nil {
-					return protocol.RuntimeRequest{}, fmt.Errorf("save thread secrets: %w", verr)
 				}
 			}
 
 			scope := p.Resolution.EnvScope
-			scopeID := existing.ThreadID
 			if scope == "" {
 				scope = protocol.EnvScopeThread
 			}
+			scopeID := existing.ThreadID
 			if scope == protocol.EnvScopeProject && thread.ProjectID != "" {
 				scopeID = thread.ProjectID
 			} else if scope == protocol.EnvScopeGlobal {
 				scopeID = ""
 			}
-			for _, k := range savedKeys {
-				_, _ = e.store.SetEnvVar(ctx, protocol.ProjectEnvSetParams{
-					Scope:   scope,
-					ScopeID: scopeID,
-					Key:     k,
-					Value:   p.Resolution.EnvValues[k],
-					Secret:  true,
-				})
+			if e.vault != nil {
+				if verr := e.vault.Put(existing.ThreadID, p.Resolution.EnvValues); verr != nil {
+					return protocol.RuntimeRequest{}, fmt.Errorf("save thread secrets: %w", verr)
+				}
+				if scope == protocol.EnvScopeProject && thread.ProjectID != "" {
+					if verr := e.vault.PutProject(thread.ProjectID, p.Resolution.EnvValues); verr != nil {
+						return protocol.RuntimeRequest{}, fmt.Errorf("save project secrets: %w", verr)
+					}
+				} else if scope == protocol.EnvScopeGlobal {
+					if verr := e.vault.PutGlobal(p.Resolution.EnvValues); verr != nil {
+						return protocol.RuntimeRequest{}, fmt.Errorf("save global secrets: %w", verr)
+					}
+				}
+			} else {
+				for _, k := range savedKeys {
+					_, _ = e.store.SetEnvVar(ctx, protocol.ProjectEnvSetParams{
+						Scope:   scope,
+						ScopeID: scopeID,
+						Key:     k,
+						Value:   p.Resolution.EnvValues[k],
+						Secret:  true,
+					})
+				}
 			}
 
-			if dotenvPath != "" {
-				if werr := secrets.WriteDotenv(dotenvPath, p.Resolution.EnvValues); werr != nil {
+			if existing.EnvFile != "" {
+				writtenPath, werr := secrets.WriteDotenvInWorkspace(dotenvCwd, existing.EnvFile, p.Resolution.EnvValues)
+				if werr != nil {
 					return protocol.RuntimeRequest{}, fmt.Errorf("write env file %q: %w", existing.EnvFile, werr)
 				}
-				resCopy.EnvFilePath = dotenvPath
+				resCopy.EnvFilePath = writtenPath
 			}
 
 			resCopy.SavedKeys = savedKeys
@@ -2720,7 +2728,11 @@ func (e *Engine) ensureSession(
 
 	envVars, _ := e.store.ResolveEnvVars(ctx, thread.ProjectID, thread.ID)
 	if e.vault != nil {
+		_ = e.vault.SeedThread(thread.ID, thread.ProjectID)
 		if _, verr := e.vault.Prepare(thread.ID); verr == nil {
+			for k := range e.vault.RedactValues(thread.ID) {
+				delete(envVars, k)
+			}
 			if envVars == nil {
 				envVars = make(map[string]string, 2)
 			}
