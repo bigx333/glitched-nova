@@ -133,15 +133,9 @@ func popoverShadowColor(p theme.Palette) ui.Color {
 }
 
 func applyCardChrome(el ui.Element, tk novaTokens) ui.Element {
-	el.Radius(novaRadiusCard).
+	return el.Radius(novaRadiusCard).
 		Background(tk.Card).
-		Border(0.5, tk.CardBorder)
-	if tk.Dark {
-		el.Shadow(0, 0, 0, 1, ui.RGBA(0, 0, 0, 0.30))
-	} else {
-		el.Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, 0.04))
-	}
-	return el
+		Border(theme.HairlineWidth, tk.CardBorder)
 }
 
 func applyComposerElevation(el ui.Element, tk novaTokens) ui.Element {
@@ -152,7 +146,7 @@ func applyComposerElevation(el ui.Element, tk novaTokens) ui.Element {
 }
 
 func hairlineDivider(c *ui.Context, tk novaTokens) ui.Element {
-	return ui.Box(c).FillWidth().Height(0.5).Background(tk.Border1).Shrink(0)
+	return ui.Box(c).FillWidth().Height(theme.HairlineWidth).Background(tk.Border1).Shrink(0)
 }
 
 var (
