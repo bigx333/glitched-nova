@@ -647,11 +647,15 @@ func TestSearchDataDirIsolation(t *testing.T) {
 
 			if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 				upperDataDir := filepath.Join(filepath.Dir(dataDir), strings.ToUpper(filepath.Base(dataDir)))
-				if _, err := svc.SearchFiles(ctx, protocol.SearchFilesParams{RootPath: upperDataDir}); !errors.Is(err, ErrForbiddenPath) {
-					t.Fatalf("SearchFiles(%q) case-variant err = %v, want ErrForbiddenPath", upperDataDir, err)
-				}
-				if _, err := svc.SearchContent(ctx, protocol.SearchContentParams{RootPath: upperDataDir, Query: tokenSentinel}); !errors.Is(err, ErrForbiddenPath) {
-					t.Fatalf("SearchContent(%q) case-variant err = %v, want ErrForbiddenPath", upperDataDir, err)
+				if fi1, err1 := os.Stat(dataDir); err1 == nil {
+					if fi2, err2 := os.Stat(upperDataDir); err2 == nil && os.SameFile(fi1, fi2) {
+						if _, err := svc.SearchFiles(ctx, protocol.SearchFilesParams{RootPath: upperDataDir}); !errors.Is(err, ErrForbiddenPath) {
+							t.Fatalf("SearchFiles(%q) case-variant err = %v, want ErrForbiddenPath", upperDataDir, err)
+						}
+						if _, err := svc.SearchContent(ctx, protocol.SearchContentParams{RootPath: upperDataDir, Query: tokenSentinel}); !errors.Is(err, ErrForbiddenPath) {
+							t.Fatalf("SearchContent(%q) case-variant err = %v, want ErrForbiddenPath", upperDataDir, err)
+						}
+					}
 				}
 			}
 		})
