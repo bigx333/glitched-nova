@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,6 +57,14 @@ type ClaudeAdapter struct {
 	cachedModels []protocol.ModelInfo
 	defaultModel string
 	cachedLoaded bool
+	// contextWindows holds each model's window, keyed by claudeWindowKey, as
+	// last reported by a result's modelUsage. CachedModels publishes them as
+	// ModelInfo.ContextWindow so the registry's provider cache persists them
+	// across restarts; SeedContextWindows reads them back.
+	contextWindows map[string]int64
+	// onContextWindow is called when a newly learned window changes
+	// contextWindows, so the registry can rewrite its cache.
+	onContextWindow func()
 }
 
 // NewClaudeAdapter creates a ClaudeAdapter with the given config.
@@ -105,9 +114,31 @@ func (a *ClaudeAdapter) CachedModels() ([]protocol.ModelInfo, string) {
 	if len(a.cachedModels) == 0 {
 		return nil, a.defaultModel
 	}
-	out := make([]protocol.ModelInfo, len(a.cachedModels))
-	copy(out, a.cachedModels)
-	return out, a.defaultModel
+	return a.modelsWithWindowsLocked(), a.defaultModel
+}
+
+// modelsWithWindowsLocked copies cachedModels with each learned context
+// window filled in. Callers hold a.mu.
+func (a *ClaudeAdapter) modelsWithWindowsLocked() []protocol.ModelInfo {
+	return a.applyContextWindowsLocked(a.cachedModels)
+}
+
+func (a *ClaudeAdapter) applyContextWindowsLocked(models []protocol.ModelInfo) []protocol.ModelInfo {
+	out := make([]protocol.ModelInfo, len(models))
+	copy(out, models)
+	for i := range out {
+		if w := a.contextWindows[claudeWindowKey(out[i].ID)]; w > 0 {
+			out[i].ContextWindow = w
+		}
+	}
+	return out
+}
+
+// ApplyContextWindows returns a copy of models with learned windows set.
+func (a *ClaudeAdapter) ApplyContextWindows(models []protocol.ModelInfo) []protocol.ModelInfo {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.applyContextWindowsLocked(models)
 }
 
 func (a *ClaudeAdapter) setCachedModels(models []protocol.ModelInfo, defaultModel string) {
@@ -177,8 +208,7 @@ func (a *ClaudeAdapter) observeSessionModel(modelID string) {
 func (a *ClaudeAdapter) Models(ctx context.Context) ([]protocol.ModelInfo, error) {
 	a.mu.RLock()
 	if a.cachedLoaded {
-		out := make([]protocol.ModelInfo, len(a.cachedModels))
-		copy(out, a.cachedModels)
+		out := a.modelsWithWindowsLocked()
 		a.mu.RUnlock()
 		return out, nil
 	}
@@ -191,9 +221,7 @@ func (a *ClaudeAdapter) Models(ctx context.Context) ([]protocol.ModelInfo, error
 	}
 	models, defModel := a.discoverModels(ctx, bin)
 	a.setCachedModels(models, defModel)
-	out := make([]protocol.ModelInfo, len(models))
-	copy(out, models)
-	return out, nil
+	return a.ApplyContextWindows(models), nil
 }
 
 // Probe checks the local Claude Code CLI: resolves the binary, checks
@@ -255,7 +283,7 @@ func (a *ClaudeAdapter) Probe(ctx context.Context) (protocol.ProviderInfo, error
 	if info.Authenticated {
 		models, defModel := a.discoverModels(ctx, bin)
 		a.setCachedModels(models, defModel)
-		info.Models = models
+		info.Models = a.ApplyContextWindows(models)
 		info.DefaultModel = defModel
 	} else {
 		a.setCachedModels(nil, "")
@@ -1075,6 +1103,11 @@ type claudeSession struct {
 	cache             *claudeCacheState
 	lastPromptTokens  int64
 	cacheExpires      time.Time
+	// model is the session's main model as reported by system/init.
+	model string
+	// contextWindow is the main model's window from a result's modelUsage;
+	// 0 until the first result reports it.
+	contextWindow int64
 
 	emitMu       sync.RWMutex
 	eventsClosed bool
@@ -1816,6 +1849,8 @@ func (s *claudeSession) handleLine(line []byte) {
 		Error     string          `json:"error"`
 		CostUSD   float64         `json:"total_cost_usd"`
 		Usage     json.RawMessage `json:"usage"`
+		// ParentToolUseID is set on frames from a subagent's conversation.
+		ParentToolUseID string `json:"parent_tool_use_id"`
 	}
 	if err := json.Unmarshal(line, &env); err != nil {
 		// Ignore non-JSON diagnostic lines written to stdout.
@@ -1832,9 +1867,9 @@ func (s *claudeSession) handleLine(line []byte) {
 	case "system":
 		s.handleSystem(env.Subtype, env.SessionID, env.Model, env.Cwd, env.Tools, env.SteerID, env.Text, line)
 	case "stream_event":
-		s.handleStreamEvent(env.Event, line)
+		s.handleStreamEvent(env.Event, env.ParentToolUseID != "", line)
 	case "assistant":
-		s.handleAssistant(env.Message, line)
+		s.handleAssistant(env.Message, env.ParentToolUseID != "", line)
 	case "user":
 		s.handleUser(env.Message, env.SteerID, line)
 	case "control_request":
@@ -2037,6 +2072,15 @@ func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tool
 				s.adapter.observeSessionModel(model)
 			}
 		}
+		if model != "" {
+			s.stateMu.Lock()
+			// Raw IDs: X and X[1m] have different windows.
+			if model != s.model {
+				s.contextWindow = 0
+			}
+			s.model = model
+			s.stateMu.Unlock()
+		}
 		if sessionID == "" {
 			s.stateMu.Lock()
 			sessionID = s.providerSessionID
@@ -2076,7 +2120,7 @@ func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tool
 	}
 }
 
-func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, rawLine []byte) {
+func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent bool, rawLine []byte) {
 	if len(rawEvent) == 0 {
 		return
 	}
@@ -2119,7 +2163,7 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, rawLine []by
 		}
 		if len(ev.Message.Usage) > 0 {
 			if meta, ok := parseClaudeUsageMeta(ev.Message.Usage, 0); ok {
-				s.mergeAndEmitUsageMeta(meta)
+				s.mergeAndEmitUsageMeta(subagentUsage(meta, subagent))
 			}
 		}
 	case "content_block_start":
@@ -2258,13 +2302,13 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, rawLine []by
 	case "message_delta":
 		if len(ev.Usage) > 0 {
 			if meta, ok := parseClaudeUsageMeta(ev.Usage, 0); ok {
-				s.mergeAndEmitUsageMeta(meta)
+				s.mergeAndEmitUsageMeta(subagentUsage(meta, subagent))
 			}
 		}
 	}
 }
 
-func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, rawLine []byte) {
+func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, subagent bool, rawLine []byte) {
 	if len(rawMsg) == 0 {
 		return
 	}
@@ -2371,7 +2415,7 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, rawLine []byte) 
 
 	if len(msg.Usage) > 0 {
 		if meta, ok := parseClaudeUsageMeta(msg.Usage, 0); ok {
-			s.mergeAndEmitUsageMeta(meta)
+			s.mergeAndEmitUsageMeta(subagentUsage(meta, subagent))
 		}
 	}
 }
@@ -2727,8 +2771,12 @@ func parseClarifyQuestions(rawQuestions []json.RawMessage) []protocol.ClarifyQue
 }
 
 func (s *claudeSession) handleResult(subtype string, isError bool, resultText, errField string, costUSD float64, rawUsage json.RawMessage, rawLine []byte) {
+	s.observeModelUsage(rawLine)
 	var finalUsage *protocol.TokenUsage
 	if meta, ok := parseClaudeUsageMeta(rawUsage, costUSD); ok {
+		if meta.PromptTokens > 0 {
+			meta.PromptTokens = s.resultPromptTokens(rawUsage)
+		}
 		merged := s.mergeAndEmitUsageMeta(meta)
 		finalUsage = &merged
 	} else if costUSD > 0 {
@@ -2839,8 +2887,202 @@ func (s *claudeSession) clock() time.Time {
 	return time.Now()
 }
 
+// canonicalClaudeModel folds a model ID for comparison, dropping the [1m]
+// context suffix the CLI accepts on --model but omits from modelUsage keys.
+func canonicalClaudeModel(id string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(id)), "[1m]")
+}
+
+// observeModelUsage records the main model's context window from a result's
+// modelUsage map. The map also lists subagent models, so only the entry
+// matching the session's model counts; a lone entry is the main model when
+// the session's model is unknown or an alias.
+func (s *claudeSession) observeModelUsage(rawLine []byte) {
+	var frame struct {
+		ModelUsage map[string]struct {
+			ContextWindow int64 `json:"contextWindow"`
+		} `json:"modelUsage"`
+	}
+	if json.Unmarshal(rawLine, &frame) != nil || len(frame.ModelUsage) == 0 {
+		return
+	}
+	s.stateMu.Lock()
+	model := s.model
+	if model == "" {
+		model = s.req.Model
+	}
+	model = normalizeWireModel(model)
+	want := canonicalClaudeModel(model)
+	mainKey := ""
+	if want != "" && !isClaudeAlias(want) {
+		if _, ok := frame.ModelUsage[model]; ok {
+			mainKey = model
+		} else {
+			ids := make([]string, 0, len(frame.ModelUsage))
+			for id := range frame.ModelUsage {
+				ids = append(ids, id)
+			}
+			sort.Strings(ids)
+			for _, id := range ids {
+				if canonicalClaudeModel(id) == want {
+					mainKey = id
+					break
+				}
+			}
+		}
+	} else if len(frame.ModelUsage) == 1 {
+		for id := range frame.ModelUsage {
+			mainKey = id
+		}
+	}
+	window := frame.ModelUsage[mainKey].ContextWindow
+	if mainKey == "" || window <= 0 {
+		s.stateMu.Unlock()
+		return
+	}
+	s.contextWindow = window
+	s.stateMu.Unlock()
+
+	if s.adapter == nil {
+		return
+	}
+	// Only the main model's window is kept: a subagent's modelUsage key
+	// drops [1m] and may not match the ID it was launched with. Key drops
+	// [1m] too, so file it under the session's own ID.
+	key := mainKey
+	if model != "" && !isClaudeAlias(model) {
+		key = model
+	}
+	s.adapter.recordContextWindows(map[string]int64{key: window})
+}
+
+// resultPromptTokens returns the context size at the end of a turn. A
+// result's top-level usage sums every API call in the turn, so it is far
+// larger than the context; the last entry of usage.iterations is the final
+// call's prompt. Without iterations the last assistant message's prompt
+// tokens stand.
+func (s *claudeSession) resultPromptTokens(rawUsage json.RawMessage) int64 {
+	var u struct {
+		Iterations []json.RawMessage `json:"iterations"`
+	}
+	if json.Unmarshal(rawUsage, &u) == nil && len(u.Iterations) > 0 {
+		if meta, ok := parseClaudeUsageMeta(u.Iterations[len(u.Iterations)-1], 0); ok && meta.PromptTokens > 0 {
+			return meta.PromptTokens
+		}
+	}
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.lastPromptTokens
+}
+
+// subagentUsage drops the context size from a subagent's usage: its prompt
+// is the subagent's own conversation, not this session's context.
+func subagentUsage(meta claudeUsageMeta, subagent bool) claudeUsageMeta {
+	if subagent {
+		meta.PromptTokens = 0
+	}
+	return meta
+}
+
+// claudeWindowKey keys a model's context window. Unlike canonicalClaudeModel
+// it keeps the [1m] suffix: a 1M variant and the plain model differ.
+func claudeWindowKey(id string) string {
+	return strings.ToLower(strings.TrimSpace(id))
+}
+
+// recordContextWindows stores learned windows and reports a change through
+// onContextWindow.
+func (a *ClaudeAdapter) recordContextWindows(windows map[string]int64) {
+	a.mu.Lock()
+	changed := a.storeContextWindowsLocked(windows)
+	hook := a.onContextWindow
+	a.mu.Unlock()
+	if changed && hook != nil {
+		hook()
+	}
+}
+
+func (a *ClaudeAdapter) storeContextWindowsLocked(windows map[string]int64) bool {
+	changed := false
+	for id, w := range windows {
+		key := claudeWindowKey(id)
+		if key == "" || w <= 0 || a.contextWindows[key] == w {
+			continue
+		}
+		if a.contextWindows == nil {
+			a.contextWindows = make(map[string]int64)
+		}
+		a.contextWindows[key] = w
+		changed = true
+	}
+	return changed
+}
+
+// SeedContextWindows restores windows persisted as ModelInfo.ContextWindow in
+// the provider cache.
+func (a *ClaudeAdapter) SeedContextWindows(models []protocol.ModelInfo) {
+	windows := make(map[string]int64, len(models))
+	for _, m := range models {
+		windows[m.ID] = m.ContextWindow
+	}
+	a.mu.Lock()
+	a.storeContextWindowsLocked(windows)
+	a.mu.Unlock()
+}
+
+// SetContextWindowHook registers fn to run when a learned window changes.
+func (a *ClaudeAdapter) SetContextWindowHook(fn func()) {
+	a.mu.Lock()
+	a.onContextWindow = fn
+	a.mu.Unlock()
+}
+
+// knownContextWindow returns the window learned for modelID, else the
+// discovered ModelInfo window, else 0.
+func (a *ClaudeAdapter) knownContextWindow(modelID string) int64 {
+	key := claudeWindowKey(modelID)
+	if key == "" {
+		return 0
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if w := a.contextWindows[key]; w > 0 {
+		return w
+	}
+	for _, m := range a.cachedModels {
+		if claudeWindowKey(m.ID) == key && m.ContextWindow > 0 {
+			return m.ContextWindow
+		}
+	}
+	return 0
+}
+
+// contextLimit returns the main model's context window: the one the CLI
+// reported this session, else 1M for a [1m] model, else the adapter's known
+// window. It returns 0 when the window is unknown rather than guess one.
+func (s *claudeSession) contextLimit() int64 {
+	s.stateMu.Lock()
+	window := s.contextWindow
+	model := s.model
+	s.stateMu.Unlock()
+	if window > 0 {
+		return window
+	}
+	if model == "" {
+		model = s.req.Model
+	}
+	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(model)), "[1m]") {
+		return 1_000_000
+	}
+	if s.adapter != nil {
+		return s.adapter.knownContextWindow(model)
+	}
+	return 0
+}
+
 func (s *claudeSession) mergeAndEmitUsageMeta(meta claudeUsageMeta) protocol.TokenUsage {
 	u := meta.Usage
+	limit := s.contextLimit()
 	s.stateMu.Lock()
 	if u.InputTokens > 0 {
 		s.lastUsage.InputTokens = u.InputTokens
@@ -2884,8 +3126,10 @@ func (s *claudeSession) mergeAndEmitUsageMeta(meta claudeUsageMeta) protocol.Tok
 		if s.cache != nil {
 			compactExpires = s.cache.compactable(s.lastPromptTokens, s.cacheExpires)
 		}
-		ctxUsage = &protocol.ContextUsage{
-			UsedTokens: s.lastPromptTokens,
+		ctxUsage = &protocol.ContextUsage{UsedTokens: s.lastPromptTokens}
+		if limit > 0 {
+			ctxUsage.LimitTokens = limit
+			ctxUsage.PercentUsed = min(float64(s.lastPromptTokens)/float64(limit)*100, 100)
 		}
 	}
 	s.stateMu.Unlock()

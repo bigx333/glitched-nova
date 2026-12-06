@@ -118,6 +118,14 @@ func TestParseClaudeUsageResponse(t *testing.T) {
 			t.Fatalf("ids=%v want %v", ids, want)
 		}
 	}
+	for i, want := range []time.Time{
+		time.Date(2026, 12, 5, 14, 39, 0, 0, time.UTC),
+		time.Date(2026, 12, 11, 8, 59, 0, 0, time.UTC),
+	} {
+		if got := u.Windows[i].ResetsAt; got == nil || !got.Equal(want) {
+			t.Fatalf("%s resetsAt=%v want %v", u.Windows[i].ID, got, want)
+		}
+	}
 	if pct(t, u.Windows[0]) != 54 {
 		t.Fatalf("five_hour=%v", pct(t, u.Windows[0]))
 	}

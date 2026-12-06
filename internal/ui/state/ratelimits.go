@@ -17,6 +17,10 @@ import (
 // streamed events plus turn-end probes keep values current between polls.
 const RateLimitPollInterval = 60 * time.Second
 
+// RateLimitRetryInterval is how long polls wait after a failed fetch, so a
+// view polling on every render does not retry in a loop.
+const RateLimitRetryInterval = 10 * time.Second
+
 // ThreadUsageMaxAge is how long a fetched usage.thread result is reused.
 const ThreadUsageMaxAge = 30 * time.Second
 
@@ -97,25 +101,58 @@ func (s *AppState) RateLimitsFetchedAt() time.Time {
 
 // PollRateLimits fetches usage from the hub when it was never fetched, or
 // (with active set, meaning the window is in front) when the last fetch is
-// older than RateLimitPollInterval. force always fetches.
+// older than RateLimitPollInterval. force always fetches. After a failed
+// fetch, polls other than forced ones wait RateLimitRetryInterval.
 func (s *AppState) PollRateLimits(now time.Time, active, force bool) {
-	if s == nil || s.Backend == nil || s.rateLimitsLoading {
-		return
-	}
-	if s.Connection != "" && s.Connection != ConnConnected {
+	if !s.canFetchRateLimits() {
 		return
 	}
 	never := s.rateLimitsFetchedAt.IsZero()
 	due := active && now.Sub(s.rateLimitsFetchedAt) >= RateLimitPollInterval
-	if !force && !never && !due {
+	if !force && ((!never && !due) || now.Sub(s.rateLimitsFailedAt) < RateLimitRetryInterval) {
 		return
 	}
-	s.rateLimitsLoading = true
 	// The first fetch answers from the store immediately; later ones ask the
 	// hub to refresh first.
-	params := protocol.ProviderRateLimitsParams{Refresh: !never || force}
+	s.fetchRateLimits(now, !never || force)
+}
+
+// RateLimitRetryIn reports, while no load has succeeded and the last one
+// failed, how long until a poll may retry. It is false while a poll could not
+// run (a call in flight, disconnected): the reconnect's hydration reloads.
+func (s *AppState) RateLimitRetryIn(now time.Time) (time.Duration, bool) {
+	if !s.canFetchRateLimits() || !s.rateLimitsFetchedAt.IsZero() || s.rateLimitsFailedAt.IsZero() {
+		return 0, false
+	}
+	return max(s.rateLimitsFailedAt.Add(RateLimitRetryInterval).Sub(now), time.Second), true
+}
+
+// ReloadRateLimits fetches usage from the hub's store, whenever it was last
+// fetched: hydration calls it on every connect, so a reconnect picks up the
+// deltas missed while offline and a failed load is retried.
+func (s *AppState) ReloadRateLimits(now time.Time) {
+	if s.canFetchRateLimits() {
+		s.fetchRateLimits(now, false)
+	}
+}
+
+func (s *AppState) canFetchRateLimits() bool {
+	if s == nil || s.Backend == nil || s.rateLimitsLoading {
+		return false
+	}
+	return s.Connection == "" || s.Connection == ConnConnected
+}
+
+func (s *AppState) fetchRateLimits(now time.Time, refresh bool) {
+	s.rateLimitsLoading = true
+	params := protocol.ProviderRateLimitsParams{Refresh: refresh}
 	var res protocol.ProviderRateLimitsResult
 	gen := s.rateLimitGen
+	clock := s.rateLimitClock
+	if clock == nil {
+		clock = time.Now
+	}
+	started := clock()
 	s.runAsync(20*time.Second, func(ctx context.Context) error {
 		return s.Backend.Call(ctx, protocol.MethodProviderRateLimits, params, &res)
 	}, func(err error) {
@@ -124,14 +161,36 @@ func (s *AppState) PollRateLimits(now time.Time, active, force bool) {
 			return
 		}
 		s.rateLimitsLoading = false
-		if errors.Is(err, ErrBackendUnavailable) {
-			return
-		}
-		s.rateLimitsFetchedAt = now
-		if err == nil {
+		// Timed when applied, however long the call took.
+		applied := now.Add(clock().Sub(started))
+		switch {
+		case errors.Is(err, ErrBackendUnavailable) || isPermanentRateLimitError(err):
+			// No client or permanent RPC error: nothing to retry until reconnect or manual refresh.
+			s.rateLimitsFailedAt = time.Time{}
+		case err != nil:
+			// Not fetched: the next reload retries, polls after a back-off.
+			s.rateLimitsFailedAt = applied
+		default:
+			s.rateLimitsFetchedAt = applied
+			s.rateLimitsFailedAt = time.Time{}
 			s.SetRateLimits(res.Providers)
 		}
 	})
+}
+
+func isPermanentRateLimitError(err error) bool {
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Retryable {
+		return false
+	}
+	switch rpcErr.Code {
+	case protocol.ErrCodeNotFound,
+		protocol.ErrCodeUnsupported,
+		protocol.ErrCodeForbidden,
+		protocol.ErrCodeUnauthorized:
+		return true
+	}
+	return false
 }
 
 // ThreadUsage returns the cached usage.thread result for threadID.
@@ -179,12 +238,13 @@ func (s *AppState) FetchThreadUsage(threadID string, now time.Time) {
 }
 
 // resetRateLimits forgets the previous hub's usage on a hub switch. Bumping
-// rateLimitGen drops the answers of calls still in flight to the old hub, and
-// the cleared fetch time makes the next render load the new hub's values.
+// rateLimitGen drops the answers of calls still in flight to the old hub; the
+// new hub's hydration reloads its values.
 func (s *AppState) resetRateLimits() {
 	s.rateLimitGen++
 	s.RateLimits = make(map[string]protocol.ProviderRateLimits)
 	s.rateLimitsFetchedAt = time.Time{}
+	s.rateLimitsFailedAt = time.Time{}
 	s.rateLimitsLoading = false
 	s.resetThreadUsage()
 }
@@ -203,19 +263,30 @@ func (s *AppState) forgetThreadUsage(threadID string) {
 }
 
 // RateLimitRefreshIn is how long until usage shown now changes on its own:
-// the next minute of a "Resets in" countdown, the nearest reset or
-// no-reset rejection expiry among the shown limits, or the next poll.
-// Views showing usage pass it to Context.After so they redraw then rather
-// than every frame.
+// the next minute of a "Resets in" countdown, the next poll, or
+// RateLimitNextChange. Views showing usage pass it to Context.After so they
+// redraw then rather than every frame.
 func (s *AppState) RateLimitRefreshIn(now time.Time, shown ...protocol.ProviderRateLimits) time.Duration {
 	d := time.Minute
-	consider := func(at time.Time) {
-		if wait := at.Sub(now); wait > 0 && wait < d {
+	if s != nil && !s.rateLimitsFetchedAt.IsZero() {
+		if wait := s.rateLimitsFetchedAt.Add(RateLimitPollInterval).Sub(now); wait > 0 && wait < d {
 			d = wait
 		}
 	}
-	if s != nil && !s.rateLimitsFetchedAt.IsZero() {
-		consider(s.rateLimitsFetchedAt.Add(RateLimitPollInterval))
+	if wait, ok := RateLimitNextChange(now, shown...); ok && wait < d {
+		d = wait
+	}
+	return max(d, time.Second)
+}
+
+// RateLimitNextChange is how long until the shown limits change by
+// themselves, with no countdown: the nearest window reset or expiry of a
+// rejection without a reset. ok is false when none is ahead.
+func RateLimitNextChange(now time.Time, shown ...protocol.ProviderRateLimits) (d time.Duration, ok bool) {
+	consider := func(at time.Time) {
+		if wait := at.Sub(now); wait > 0 && (!ok || wait < d) {
+			d, ok = wait, true
+		}
 	}
 	for _, rl := range shown {
 		for _, w := range rl.Windows {
@@ -226,7 +297,7 @@ func (s *AppState) RateLimitRefreshIn(now time.Time, shown ...protocol.ProviderR
 			}
 		}
 	}
-	return max(d, time.Second)
+	return d, ok
 }
 
 // runAsync runs work off the UI thread when a window is attached and applies
@@ -271,9 +342,9 @@ func RateLimitWindowPercent(rl protocol.ProviderRateLimits, w protocol.RateLimit
 	return *w.UsedPercent, true
 }
 
-// RateLimitChipWindows returns the account-wide session and weekly windows
-// shown in the composer chip.
-func RateLimitChipWindows(rl protocol.ProviderRateLimits) []protocol.RateLimitWindow {
+// RateLimitAccountWindows returns the account-wide session and weekly
+// windows, which grade an account's overall usage.
+func RateLimitAccountWindows(rl protocol.ProviderRateLimits) []protocol.RateLimitWindow {
 	var out []protocol.RateLimitWindow
 	for _, w := range rl.Windows {
 		if w.Scope != "" {
@@ -286,51 +357,10 @@ func RateLimitChipWindows(rl protocol.ProviderRateLimits) []protocol.RateLimitWi
 	return out
 }
 
-// RateLimitChipText renders "5h 42% · 7d 18%". Unknown values show "—".
-func RateLimitChipText(rl protocol.ProviderRateLimits, now time.Time) string {
-	ws := RateLimitChipWindows(rl)
-	if len(ws) == 0 {
-		return "Limits —"
-	}
-	parts := make([]string, 0, len(ws))
-	for _, w := range ws {
-		if pct, ok := RateLimitWindowPercent(rl, w, now); ok {
-			parts = append(parts, w.ShortLabel()+" "+formatPercent(pct))
-		} else {
-			parts = append(parts, w.ShortLabel()+" —")
-		}
-	}
-	return strings.Join(parts, " · ")
-}
-
-// RateLimitMaxLevel is the highest RateLimitLevel among the known windows.
-func RateLimitMaxLevel(rl protocol.ProviderRateLimits, windows []protocol.RateLimitWindow, now time.Time) int {
-	level := 0
-	for _, w := range windows {
-		if pct, ok := RateLimitWindowPercent(rl, w, now); ok {
-			level = max(level, RateLimitLevel(pct))
-		}
-	}
-	return level
-}
-
-// RateLimitMaxPercent is the highest known usage among windows.
-func RateLimitMaxPercent(rl protocol.ProviderRateLimits, windows []protocol.RateLimitWindow, now time.Time) (float64, bool) {
-	best, known := 0.0, false
-	for _, w := range windows {
-		if pct, ok := RateLimitWindowPercent(rl, w, now); ok && (!known || pct > best) {
-			best, known = pct, true
-		}
-	}
-	return best, known
-}
-
-func formatPercent(pct float64) string {
+// FormatRateLimitPercent renders a known percentage as "42%".
+func FormatRateLimitPercent(pct float64) string {
 	return strconv.Itoa(int(pct+0.5)) + "%"
 }
-
-// FormatRateLimitPercent renders a known percentage as "42%".
-func FormatRateLimitPercent(pct float64) string { return formatPercent(pct) }
 
 // FormatDurationShort renders d as "2 hr 13 min", "3 days 4 hr" or "45 min".
 func FormatDurationShort(d time.Duration) string {

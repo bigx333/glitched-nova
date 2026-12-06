@@ -107,7 +107,6 @@ type composerState struct {
 	NewEnvVal         string
 	NewEnvSecret      bool
 	ShowContextPop    bool
-	ShowLimitsPop     bool
 	ShowBranchMenu    bool
 	ShowModelPop      bool
 	ActiveModelFamily string
@@ -136,7 +135,6 @@ type composerState struct {
 	InputHandle   ui.Handle
 	AttachHandle  ui.Handle
 	ContextHandle ui.Handle
-	LimitsHandle  ui.Handle
 }
 
 type composerStateKey struct{}
@@ -1130,7 +1128,6 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 							cs.ShowAttachBar = false
 							cs.ShowEnvPanel = false
 							cs.ShowContextPop = false
-							cs.ShowLimitsPop = false
 							cs.ShowModelPop = false
 							cs.ShowAccessPop = false
 							return true
@@ -1174,10 +1171,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 				}
 
 				// Bottom controls row INSIDE the floating card.
-				toolbar := ui.Row(c.Key(opts.KeyPrefix + "-toolbar"))
-				// Last frame's width: narrow composers get the compact limits chip.
-				toolbarW := toolbar.Bounds().W
-				toolbar.
+				ui.Row(c.Key(opts.KeyPrefix + "-toolbar")).
 					FillWidth().
 					Padding(6, 10, 8, 10).
 					AlignItems(ui.Center).
@@ -1198,7 +1192,6 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 						// Right controls: ContextMeter (thread only) + Paperclip attach + Queue pill + Circular 30x30 Send/Stop
 						ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
 							if !opts.IsHome && opts.ThreadID != "" {
-								renderRateLimitsChip(c, st, cs, opts.ThreadID, toolbarW > 0 && toolbarW < limitsChipCompactWidth)
 								renderContextMeter(c, st, cs, opts.ThreadID, opts.OnCompact)
 							}
 
@@ -1353,7 +1346,7 @@ func composerPopupOpen(cs *composerState) bool {
 	if cs == nil {
 		return false
 	}
-	return cs.ShowAttachBar || cs.ShowEnvPanel || cs.ShowContextPop || cs.ShowLimitsPop || cs.ShowModelPop || cs.ShowAccessPop
+	return cs.ShowAttachBar || cs.ShowEnvPanel || cs.ShowContextPop || cs.ShowModelPop || cs.ShowAccessPop
 }
 
 func promptSuggestionHydrationKey(st *state.AppState, th *protocol.Thread, threadID string) string {
@@ -1559,18 +1552,13 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 	}
 
 	tk := novaStyle(p)
-	pct := usage.PercentUsed
-	if pct <= 0 && usage.LimitTokens > 0 {
-		pct = float64(usage.UsedTokens) / float64(usage.LimitTokens) * 100
-	}
+	label, pct, limitKnown := contextMeterLabel(usage)
 	fg := tk.Muted2
 	if pct >= 85 {
 		fg = tk.Destructive
 	} else if pct >= 65 {
 		fg = tk.WarningFg
 	}
-
-	label := fmt.Sprintf("%s / %s (%.0f%%)", formatCompactTokens(usage.UsedTokens), formatCompactTokens(usage.LimitTokens), pct)
 
 	anchor := ui.ButtonBase(c.Key("ctx-meter-"+threadID)).
 		Bind(&cs.ContextHandle).
@@ -1589,7 +1577,11 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 	})
 	anchor.Children(func() {
 		ui.Box(c).Size(6, 6).Radius(3).Background(fg)
-		ui.Text(c, fmt.Sprintf("%.0f%%", pct)).
+		short := formatCompactTokens(usage.UsedTokens)
+		if limitKnown {
+			short = fmt.Sprintf("%.0f%%", pct)
+		}
+		ui.Text(c, short).
 			FontSize(12).
 			FontWeight(500).
 			TextColor(fg).
@@ -1604,17 +1596,19 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 				ui.Text(c, label).FontSize(11).TextColor(fg).FontFeatures("tnum")
 			})
 
-			// Progress track
-			barPct := float32(pct)
-			if barPct > 100 {
-				barPct = 100
+			if limitKnown {
+				barPct := float32(pct)
+				if barPct > 100 {
+					barPct = 100
+				}
+				if barPct < 2 && usage.UsedTokens > 0 {
+					barPct = 2
+				}
+				ui.Row(c).FillWidth().Height(6).Radius(3).Background(p.Surface).Clip().
+					Role(ui.RoleMeter).Label("Context used").Value(fmt.Sprintf("%.0f%%", pct)).Children(func() {
+					ui.Box(c).Width(236 * barPct / 100).FillHeight().Background(fg)
+				})
 			}
-			if barPct < 2 && usage.UsedTokens > 0 {
-				barPct = 2
-			}
-			ui.Row(c).FillWidth().Height(6).Radius(3).Background(p.Surface).Clip().Children(func() {
-				ui.Box(c).Width(236 * barPct / 100).FillHeight().Background(fg)
-			})
 
 			// Segment breakdown
 			if len(usage.Segments) > 0 {
@@ -1649,6 +1643,20 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 			})
 		})
 	})
+}
+
+// contextMeterLabel formats usage for the context meter. With no known limit
+// it shows the token count alone rather than "/ 0 (0%)".
+func contextMeterLabel(usage *protocol.ContextUsage) (label string, pct float64, limitKnown bool) {
+	used := formatCompactTokens(usage.UsedTokens)
+	if usage.LimitTokens <= 0 {
+		return used, 0, false
+	}
+	pct = usage.PercentUsed
+	if pct <= 0 {
+		pct = float64(usage.UsedTokens) / float64(usage.LimitTokens) * 100
+	}
+	return fmt.Sprintf("%s / %s (%.0f%%)", used, formatCompactTokens(usage.LimitTokens), pct), pct, true
 }
 
 func composerWorkspaceRoot(st *state.AppState, cs *composerState, threadID string) string {
