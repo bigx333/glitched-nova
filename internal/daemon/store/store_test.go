@@ -2093,3 +2093,83 @@ func TestPairingCodeStoredHashedInSQLite(t *testing.T) {
 		t.Fatalf("re-redeem legacy err = %v, want ErrPairingCodeRedeemed", err)
 	}
 }
+
+func TestUpdateRunStatusDoesNotClobberSupersedingRun(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	thr, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Superseded Run"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	now := time.Now().UTC()
+	runA, err := s.CreateRun(ctx, protocol.Run{
+		ThreadID:   thr.ID,
+		Ordinal:    1,
+		ProviderID: "mock",
+		ModelID:    "mock-fast",
+		Status:     protocol.RunStatusRunning,
+		StartedAt:  now,
+	})
+	if err != nil {
+		t.Fatalf("CreateRun runA: %v", err)
+	}
+	runB, err := s.CreateRun(ctx, protocol.Run{
+		ThreadID:   thr.ID,
+		Ordinal:    2,
+		ProviderID: "mock",
+		ModelID:    "mock-fast",
+		Status:     protocol.RunStatusRunning,
+		StartedAt:  now.Add(time.Second),
+	})
+	if err != nil {
+		t.Fatalf("CreateRun runB: %v", err)
+	}
+	if err := s.UpdateThreadRuntimeState(ctx, thr.ID, protocol.ThreadStatusWorking, runB.ID, false); err != nil {
+		t.Fatalf("UpdateThreadRuntimeState: %v", err)
+	}
+
+	completedAt := now.Add(2 * time.Second)
+	if err := s.UpdateRunStatus(ctx, runA.ID, protocol.RunStatusCompleted, "", "", nil, &completedAt); err != nil {
+		t.Fatalf("UpdateRunStatus(runA): %v", err)
+	}
+	if err := s.UpdateThreadRuntimeStateIfRun(ctx, thr.ID, runA.ID, protocol.ThreadStatusWaiting, "", true); err != nil {
+		t.Fatalf("UpdateThreadRuntimeStateIfRun(runA): %v", err)
+	}
+
+	got, err := s.GetThread(ctx, thr.ID)
+	if err != nil {
+		t.Fatalf("GetThread after runA complete: %v", err)
+	}
+	if got.Status != protocol.ThreadStatusWorking || got.ActiveRunID != runB.ID || got.NeedsAttention {
+		t.Fatalf("thread after superseded runA updates = (status=%q, activeRunID=%q, needsAttention=%v), want (status=%q, activeRunID=%q, needsAttention=false)",
+			got.Status, got.ActiveRunID, got.NeedsAttention, protocol.ThreadStatusWorking, runB.ID)
+	}
+
+	completedAtB := now.Add(3 * time.Second)
+	if err := s.UpdateRunStatus(ctx, runB.ID, protocol.RunStatusCompleted, "", "", nil, &completedAtB); err != nil {
+		t.Fatalf("UpdateRunStatus(runB): %v", err)
+	}
+	if err := s.UpdateThreadRuntimeStateIfRun(ctx, thr.ID, runB.ID, protocol.ThreadStatusWaiting, "", true); err != nil {
+		t.Fatalf("UpdateThreadRuntimeStateIfRun(runB waiting): %v", err)
+	}
+	got, err = s.GetThread(ctx, thr.ID)
+	if err != nil {
+		t.Fatalf("GetThread after runB waiting: %v", err)
+	}
+	if got.Status != protocol.ThreadStatusWaiting || got.ActiveRunID != "" || !got.NeedsAttention {
+		t.Fatalf("thread after active runB waiting update = (status=%q, activeRunID=%q, needsAttention=%v), want (status=%q, activeRunID=\"\", needsAttention=true)",
+			got.Status, got.ActiveRunID, got.NeedsAttention, protocol.ThreadStatusWaiting)
+	}
+	if err := s.UpdateThreadRuntimeStateIfRun(ctx, thr.ID, runB.ID, protocol.ThreadStatusIdle, "", false); err != nil {
+		t.Fatalf("UpdateThreadRuntimeStateIfRun(runB idle): %v", err)
+	}
+	got, err = s.GetThread(ctx, thr.ID)
+	if err != nil {
+		t.Fatalf("GetThread after runB complete: %v", err)
+	}
+	if got.Status != protocol.ThreadStatusIdle || got.ActiveRunID != "" || got.NeedsAttention {
+		t.Fatalf("thread after active runB updates = (status=%q, activeRunID=%q, needsAttention=%v), want (status=%q, activeRunID=\"\", needsAttention=false)",
+			got.Status, got.ActiveRunID, got.NeedsAttention, protocol.ThreadStatusIdle)
+	}
+}
