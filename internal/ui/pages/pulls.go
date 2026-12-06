@@ -482,7 +482,11 @@ func renderPullRow(c *ui.Context, st *state.AppState, ps *pullsPageState, item p
 			dotChips(c, item.Labels, hues)
 		})
 		ui.Box(c).Grow(1)
-		cell(c, theme.Small, fmt.Sprintf("%s · %s → %s", item.RepoFullName, item.HeadBranch, item.BaseBranch), pal.TextMuted, colWhere)
+		// The head branch gives way first, so the target always shows.
+		ui.Row(c).Width(colWhere).Justify(ui.End).AlignItems(ui.Center).Gap(theme.Space4).Shrink(0).Children(func() {
+			theme.Small.Apply(ui.Text(c, item.RepoFullName+" · "+item.HeadBranch)).TextColor(pal.TextMuted).SingleLine().Shrink(1)
+			theme.Small.Apply(ui.Text(c, "→ "+item.BaseBranch)).TextColor(pal.TextMuted).SingleLine().Shrink(0)
+		})
 		ui.Row(c).Width(colPriority).AlignItems(ui.Center).Justify(ui.End).Gap(theme.Space6).Shrink(0).Children(func() {
 			if len(item.Checks) == 0 {
 				return
