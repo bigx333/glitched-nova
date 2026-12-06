@@ -998,3 +998,35 @@ func TestMCPHostStdioAndHTTPSSE(t *testing.T) {
 		t.Fatalf("unexpected HTTP/SSE CallTool: %+v err=%v", httpCall, err)
 	}
 }
+
+func TestMCPStdioEnvScrubsDaemonTokens(t *testing.T) {
+	t.Setenv("NOVA_REMOTE_TOKEN", "dummy")
+	t.Setenv("NOVA_HUB_TOKEN", "dummy")
+	t.Setenv("NOVA_MCP_KEEP", "base-ok")
+
+	env := buildStdioMCPEnv(os.Environ(), map[string]string{
+		"EXPLICIT_VAR":     "server-val",
+		"NOVA_AGENT_TOKEN": "scoped-agent",
+	})
+	got := make(map[string]string, len(env))
+	for _, entry := range env {
+		k, v, ok := strings.Cut(entry, "=")
+		if ok {
+			got[k] = v
+		}
+	}
+	for _, blocked := range []string{"NOVA_REMOTE_TOKEN", "NOVA_HUB_TOKEN"} {
+		if _, present := got[blocked]; present {
+			t.Fatalf("expected %s to be scrubbed from stdio MCP env", blocked)
+		}
+	}
+	if got["NOVA_MCP_KEEP"] != "base-ok" {
+		t.Fatalf("expected NOVA_MCP_KEEP=base-ok, got %q", got["NOVA_MCP_KEEP"])
+	}
+	if got["EXPLICIT_VAR"] != "server-val" {
+		t.Fatalf("expected EXPLICIT_VAR=server-val, got %q", got["EXPLICIT_VAR"])
+	}
+	if got["NOVA_AGENT_TOKEN"] != "scoped-agent" {
+		t.Fatalf("expected NOVA_AGENT_TOKEN=scoped-agent, got %q", got["NOVA_AGENT_TOKEN"])
+	}
+}

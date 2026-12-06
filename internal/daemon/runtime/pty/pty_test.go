@@ -324,3 +324,31 @@ func TestPTYSlowSubscriberOverflowResyncAndExitFlush(t *testing.T) {
 	}
 	t.Fatalf("expected exited session %s to be reaped after ExitedTTL", sess.ID)
 }
+
+func TestBuildCleanEnvScrubsDaemonTokens(t *testing.T) {
+	clean := BuildCleanEnv([]string{
+		"PATH=/usr/bin",
+		"NOVA_REMOTE_TOKEN=dummy",
+		"NOVA_HUB_TOKEN=dummy",
+		"KEEP=1",
+	}, nil)
+
+	envMap := make(map[string]string, len(clean))
+	for _, entry := range clean {
+		k, v, ok := strings.Cut(entry, "=")
+		if ok {
+			envMap[k] = v
+		}
+	}
+	for _, blocked := range []string{"NOVA_REMOTE_TOKEN", "NOVA_HUB_TOKEN"} {
+		if _, present := envMap[blocked]; present {
+			t.Fatalf("expected %s to be stripped by BuildCleanEnv", blocked)
+		}
+	}
+	if envMap["KEEP"] != "1" {
+		t.Fatalf("expected KEEP=1 to be preserved, got %q", envMap["KEEP"])
+	}
+	if envMap["PATH"] != "/usr/bin" {
+		t.Fatalf("expected PATH=/usr/bin to be preserved, got %q", envMap["PATH"])
+	}
+}

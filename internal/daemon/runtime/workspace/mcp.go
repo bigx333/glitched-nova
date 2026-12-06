@@ -363,6 +363,23 @@ type stdioMCPConn struct {
 	readDone  chan struct{}
 }
 
+func buildStdioMCPEnv(baseEnv []string, serverEnv map[string]string) []string {
+	env := make([]string, 0, len(baseEnv)+len(serverEnv))
+	for _, entry := range baseEnv {
+		k, _, ok := strings.Cut(entry, "=")
+		if !ok || k == "" || k == "NOVA_REMOTE_TOKEN" || k == "NOVA_HUB_TOKEN" {
+			continue
+		}
+		env = append(env, entry)
+	}
+	for k, v := range serverEnv {
+		if k != "" {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
+}
+
 func newStdioMCPConn(server protocol.MCPServer) (*stdioMCPConn, error) {
 	if strings.TrimSpace(server.Command) == "" {
 		return nil, errors.New("mcp stdio: command is required")
@@ -371,13 +388,7 @@ func newStdioMCPConn(server protocol.MCPServer) (*stdioMCPConn, error) {
 	if strings.TrimSpace(server.Cwd) != "" {
 		cmd.Dir = server.Cwd
 	}
-	env := append([]string(nil), os.Environ()...)
-	for k, v := range server.Env {
-		if k != "" {
-			env = append(env, k+"="+v)
-		}
-	}
-	cmd.Env = env
+	cmd.Env = buildStdioMCPEnv(os.Environ(), server.Env)
 	setProcessGroup(cmd)
 
 	stdin, err := cmd.StdinPipe()

@@ -836,6 +836,11 @@ func lookupEnvLayer(key string, layers ...map[string]string) string {
 	return os.Getenv(key)
 }
 
+var scrubbedBaseEnv = map[string]bool{
+	"NOVA_REMOTE_TOKEN": true,
+	"NOVA_HUB_TOKEN":    true,
+}
+
 // buildCommandEnv merges base OS environment variables with per-adapter and
 // per-session overrides without duplicating keys, and enriches PATH so GUI-launched
 // daemons with minimal macOS launchd PATHs can still run Node/Bun/Homebrew CLIs.
@@ -843,7 +848,7 @@ func buildCommandEnv(layers ...map[string]string) []string {
 	merged := make(map[string]string)
 	for _, entry := range os.Environ() {
 		k, v, ok := strings.Cut(entry, "=")
-		if !ok || k == "" {
+		if !ok || k == "" || scrubbedBaseEnv[k] {
 			continue
 		}
 		merged[k] = v
@@ -895,6 +900,16 @@ func loginShellPATH() []string {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, shell, "-lc", `printf '%s' "$PATH"`)
+		base := os.Environ()
+		env := make([]string, 0, len(base))
+		for _, entry := range base {
+			k, _, ok := strings.Cut(entry, "=")
+			if !ok || k == "" || scrubbedBaseEnv[k] {
+				continue
+			}
+			env = append(env, entry)
+		}
+		cmd.Env = env
 		out, err := cmd.Output()
 		if err != nil {
 			return

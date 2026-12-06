@@ -171,6 +171,10 @@ func runDaemonCLI(args []string, stdout, stderr io.Writer) error {
 	if !lifecycle.IsLoopbackListenAddr(listenAddr) && remoteTok == "" {
 		return fmt.Errorf("refusing to bind non-loopback listen address %q without remote auth (provide --remote-token-file or %s)", listenAddr, remoteTokenEnv)
 	}
+	if envName := strings.TrimSpace(remoteTokenEnv); envName != "" {
+		_ = os.Unsetenv(envName)
+	}
+	_ = os.Unsetenv(lifecycle.EnvRemoteToken)
 
 	if err := lifecycle.EnsureDataDir(paths); err != nil {
 		return err
