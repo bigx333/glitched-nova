@@ -42,8 +42,8 @@ func renderMachinesTab(c *ui.Context, st *state.AppState, s *Shell, p theme.Pale
 		Children(func() {
 			ui.Column(c).
 				FillWidth().
-				Padding(12, 0, 36, 0).
-				Gap(20).
+				Padding(12, ScreenMargin, 36, ScreenMargin).
+				Gap(GroupGap).
 				Children(func() {
 					renderActiveHubSection(c, st, s, p)
 					renderRemoteMachinesSection(c, st, p)
@@ -89,6 +89,19 @@ func fetchMobileMachines(st *state.AppState, s *Shell) {
 	})
 }
 
+// machineSection draws a titled Group of the Machines tab.
+func machineSection(c *ui.Context, key, title string, rows func()) {
+	ui.Column(c.Key(key)).FillWidth().Children(func() {
+		SectionLabel(c, theme.SectionLabelSpec{Title: title})
+		Group(c, rows)
+	})
+}
+
+// statusDot is the leading status of a host row, centered in the leading slot.
+func statusDot(c *ui.Context, col ui.Color) {
+	ui.Box(c).Size(8, 8).Radius(4).Background(col).Shrink(0)
+}
+
 func renderActiveHubSection(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
 	active := st.ActiveHub
 	if active.ID == "" {
@@ -106,30 +119,27 @@ func renderActiveHubSection(c *ui.Context, st *state.AppState, s *Shell, p theme
 		meta = append(meta, active.Version)
 	}
 
-	connDot := p.Green
+	connDot, connInk := p.Success, p.Tone(theme.ToneSuccess).Ink
 	connText := "Connected"
 	switch {
 	case st.HubSwitching:
-		connDot = p.Accent
+		connDot, connInk = p.Accent, p.TextMuted
 		connText = "Switching…"
 	case st.Connection == state.ConnReconnecting:
-		connDot = p.Amber
+		connDot, connInk = p.Warning, p.Tone(theme.ToneWarning).Ink
 		connText = "Reconnecting"
 	case st.Connection != state.ConnConnected:
-		connDot = p.Red
+		connDot, connInk = p.TextFaint, p.TextFaint
 		connText = "Offline"
 	}
 
-	umobile.Section(c.Key("mach-sec-hub"), "Active hub", func() {
-		umobile.ListRow(c.Key("mach-active-hub"), umobile.RowOptions{
+	machineSection(c, "mach-sec-hub", "Active hub", func() {
+		GroupRow(c, "mach-active-hub", GroupRowSpec{
+			Leading:  func() { statusDot(c, connDot) },
 			Title:    hubTitle,
 			Subtitle: strings.Join(meta, " · "),
-			Leading: func() {
-				ui.Box(c).Size(10, 10).Radius(5).Background(connDot).Shrink(0)
-			},
-			Trailing: func() {
-				ui.Text(c, connText).FontSize(12).FontWeight(500).TextColor(connDot).SingleLine()
-			},
+			Trailing: func() { Label(c, Meta, connText, connInk).SingleLine().Shrink(0) },
+			Static:   true,
 		})
 
 		for _, h := range st.SavedHubs {
@@ -137,24 +147,30 @@ func renderActiveHubSection(c *ui.Context, st *state.AppState, s *Shell, p theme
 			if hub.ID == active.ID {
 				continue
 			}
-			sub := nonEmpty(hub.Address, hub.Hostname)
-			if umobile.ListRow(c.Key("mach-saved-hub-"+hub.ID), umobile.RowOptions{
-				Title:      nonEmpty(hub.Name, hub.ID),
-				Subtitle:   sub,
-				Disclosure: true,
-				Trailing: func() {
-					ui.Text(c, "Switch").FontSize(13).FontWeight(500).TextColor(p.Accent)
-				},
-			}).Clicked() {
+			switchTo := func() {
 				mygo.Haptics.Selection()
 				switchHub(st, s, hub.ID)
 			}
+			GroupRow(c, "mach-saved-hub-"+hub.ID, GroupRowSpec{
+				Leading:  func() { IconTile(c, "externaldrive", nil) },
+				Title:    nonEmpty(hub.Name, hub.ID),
+				Subtitle: nonEmpty(hub.Address, hub.Hostname),
+				Trailing: func() {
+					Button(c, "mach-switch-hub-"+hub.ID, ButtonSpec{
+						Variant:     ButtonTonal,
+						Compact:     true,
+						Label:       "Switch",
+						AccessLabel: "Switch to " + nonEmpty(hub.Name, hub.ID),
+					}).OnClick(switchTo)
+				},
+			}).OnClick(switchTo)
 		}
 
-		if umobile.ListRow(c.Key("mach-connect-new-hub"), umobile.RowOptions{
-			Title:      "Connect new hub",
-			Subtitle:   "Pair with NOVA-XXXX-XXXX code or URL + Token",
-			Disclosure: true,
+		if GroupRow(c, "mach-connect-new-hub", GroupRowSpec{
+			Leading:  func() { IconTile(c, "plus", nil) },
+			Title:    "Connect new hub",
+			Subtitle: "Pair with NOVA-XXXX-XXXX code or URL + Token",
+			Chevron:  true,
 		}).Clicked() {
 			mygo.Haptics.Selection()
 			s.HubStatusMsg = ""
@@ -165,20 +181,19 @@ func renderActiveHubSection(c *ui.Context, st *state.AppState, s *Shell, p theme
 }
 
 func renderRemoteMachinesSection(c *ui.Context, st *state.AppState, p theme.Palette) {
-	umobile.Section(c.Key("mach-sec-hosts"), "Remote machines", func() {
+	machineSection(c, "mach-sec-hosts", "Remote machines", func() {
 		if len(st.Hosts) == 0 {
-			umobile.ListRow(c.Key("mach-hosts-empty"), umobile.RowOptions{
+			GroupRow(c, "mach-hosts-empty", GroupRowSpec{
+				Leading:  func() { statusDot(c, p.Success) },
 				Title:    st.ActiveHubLabel(),
 				Subtitle: "Primary hub host",
-				Leading: func() {
-					ui.Box(c).Size(10, 10).Radius(5).Background(p.Green).Shrink(0)
-				},
+				Static:   true,
 			})
 			return
 		}
 		for _, host := range st.Hosts {
 			h := host
-			dotCol := hostStatusColor(p, h.Status)
+			dotCol, ink := hostStatusColor(p, h.Status)
 			var parts []string
 			if h.Platform != "" || h.Arch != "" {
 				parts = append(parts, strings.Trim(h.Platform+"/"+h.Arch, "/"))
@@ -192,15 +207,12 @@ func renderRemoteMachinesSection(c *ui.Context, st *state.AppState, p theme.Pale
 			if len(parts) == 0 && h.Address != "" {
 				parts = append(parts, h.Address)
 			}
-			umobile.ListRow(c.Key("mach-host-"+h.ID), umobile.RowOptions{
+			GroupRow(c, "mach-host-"+h.ID, GroupRowSpec{
+				Leading:  func() { statusDot(c, dotCol) },
 				Title:    nonEmpty(h.Name, nonEmpty(h.Hostname, h.ID)),
 				Subtitle: strings.Join(parts, " · "),
-				Leading: func() {
-					ui.Box(c).Size(10, 10).Radius(5).Background(dotCol).Shrink(0)
-				},
-				Trailing: func() {
-					ui.Text(c, string(h.Status)).FontSize(12).TextColor(p.TextMuted).SingleLine()
-				},
+				Trailing: func() { Label(c, Meta, hostStatusLabel(h.Status), ink).SingleLine().Shrink(0) },
+				Static:   true,
 			})
 		}
 	})
@@ -225,18 +237,19 @@ func mobileLinkedCaptainForSandbox(st *state.AppState, sb protocol.SandboxInstan
 }
 
 func renderSandboxesSection(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
-	umobile.Section(c.Key("mach-sec-sandboxes"), "Sandboxes (BYOA/K)", func() {
+	machineSection(c, "mach-sec-sandboxes", "Sandboxes (BYOA/K)", func() {
 		for _, sandbox := range st.Sandboxes {
 			sb := sandbox
 			running := sb.State == "running" || sb.State == "starting"
 			busy := s.SandboxBusy[sb.ID]
-			dotCol := p.TextMuted
-			if sb.State == "running" {
-				dotCol = p.Green
-			} else if sb.State == "starting" || sb.State == "stopping" {
-				dotCol = p.Amber
-			} else if sb.State == "error" {
-				dotCol = p.Red
+			dotCol := p.TextFaint
+			switch sb.State {
+			case "running":
+				dotCol = p.Success
+			case "starting", "stopping":
+				dotCol = p.Warning
+			case "error":
+				dotCol = p.Danger
 			}
 
 			var parts []string
@@ -247,73 +260,64 @@ func renderSandboxesSection(c *ui.Context, st *state.AppState, s *Shell, p theme
 			if sb.State != "" {
 				parts = append(parts, sb.State)
 			}
+			name := nonEmpty(sb.Name, sb.ID)
 
 			linkedCap, isLinked := mobileLinkedCaptainForSandbox(st, sb)
 			if isLinked {
 				capTitle := nonEmpty(strings.TrimSpace(linkedCap.Title), linkedCap.ID)
 				parts = append(parts, "Linked to Captain "+capTitle)
 				capID := linkedCap.ID
-				if umobile.ListRow(c.Key("mach-sb-"+sb.ID), umobile.RowOptions{
-					Title:      nonEmpty(sb.Name, sb.ID),
-					Subtitle:   strings.Join(parts, " · "),
-					Disclosure: true,
-					Leading: func() {
-						ui.Box(c).Size(10, 10).Radius(5).Background(dotCol).Shrink(0)
-					},
-					Trailing: func() {
-						ui.Text(c, "Open Captain").FontSize(13).FontWeight(500).TextColor(p.Accent).SingleLine()
-					},
-				}).Clicked() {
+				openCaptain := func() {
 					mygo.Haptics.Selection()
 					s.openThread(st, capID)
 				}
+				GroupRow(c, "mach-sb-"+sb.ID, GroupRowSpec{
+					Leading:  func() { statusDot(c, dotCol) },
+					Title:    name,
+					Subtitle: strings.Join(parts, " · "),
+					Trailing: func() {
+						Button(c, "mach-sb-open-"+sb.ID, ButtonSpec{
+							Variant:     ButtonGhost,
+							Compact:     true,
+							Label:       "Open Captain",
+							AccessLabel: "Open Captain " + capTitle,
+						}).OnClick(openCaptain)
+					},
+				}).OnClick(openCaptain)
 				continue
 			}
 
-			actionLabel := "Start"
-			actionBG := p.AccentSoft
-			actionFG := p.AccentInk
+			actionLabel, tone := "Start", theme.ToneAccent
 			if running {
-				actionLabel = "Stop"
-				actionBG = p.DangerSoft
-				actionFG = p.Red
+				actionLabel, tone = "Stop", theme.ToneDanger
 			}
-			if busy {
-				actionLabel = "…"
-			}
-
-			umobile.ListRow(c.Key("mach-sb-"+sb.ID), umobile.RowOptions{
-				Title:    nonEmpty(sb.Name, sb.ID),
+			GroupRow(c, "mach-sb-"+sb.ID, GroupRowSpec{
+				Leading:  func() { statusDot(c, dotCol) },
+				Title:    name,
 				Subtitle: strings.Join(parts, " · "),
-				Leading: func() {
-					ui.Box(c).Size(10, 10).Radius(5).Background(dotCol).Shrink(0)
-				},
+				Static:   true,
 				Trailing: func() {
-					btn := ui.Row(c.Key("sb-toggle-"+sb.ID)).
-						MinHeight(36).
-						MinWidth(68).
-						Padding(6, 12).
-						Center().
-						Radius(10).
-						Background(actionBG).
-						Role(ui.RoleButton).
-						Label(actionLabel + " " + nonEmpty(sb.Name, sb.ID)).
-						Disabled(busy).
-						OnClick(func() {
-							mygo.Haptics.Light()
-							toggleSandboxState(st, s, sb, !running)
-						})
-					btn.Children(func() {
-						ui.Text(c, actionLabel).FontSize(13).FontWeight(600).TextColor(actionFG).SingleLine()
+					Button(c, "sb-toggle-"+sb.ID, ButtonSpec{
+						Variant:     ButtonTonal,
+						Compact:     true,
+						Tone:        tone,
+						Label:       actionLabel,
+						AccessLabel: actionLabel + " " + name,
+						Loading:     busy,
+						Disabled:    busy,
+					}).OnClick(func() {
+						mygo.Haptics.Light()
+						toggleSandboxState(st, s, sb, !running)
 					})
 				},
 			})
 		}
 
-		if umobile.ListRow(c.Key("mach-new-sandbox"), umobile.RowOptions{
-			Title:      "New sandbox",
-			Subtitle:   "Launch on boat.dev, Docker, Daytona, Sprites, or E2B",
-			Disclosure: true,
+		if GroupRow(c, "mach-new-sandbox", GroupRowSpec{
+			Leading:  func() { IconTile(c, "plus", nil) },
+			Title:    "New sandbox",
+			Subtitle: "Launch on boat.dev, Docker, Daytona, Sprites, or E2B",
+			Chevron:  true,
 		}).Clicked() {
 			mygo.Haptics.Selection()
 			s.NewSandboxError = ""
@@ -357,22 +361,39 @@ func toggleSandboxState(st *state.AppState, s *Shell, sb protocol.SandboxInstanc
 	})
 }
 
+// settingRow is a custom row in a Group: a title over its control.
+func settingRow(c *ui.Context, key, title string, control func()) {
+	RowSeparator(c, ScreenMargin)
+	ui.Column(c.Key(key)).FillWidth().Padding(14, 0, 12, 0).Gap(10).Children(func() {
+		Label(c, RowTitle, title, theme.Current(c).Text).Padding(0, ScreenMargin)
+		control()
+	})
+}
+
+// edgeScroll lays items in one row that scrolls sideways from edge to edge
+// of its group or sheet. The trailing edge fades, so an item that does not
+// fit reads as more to scroll to, not as a cut label.
+func edgeScroll(c *ui.Context, key string, items func()) {
+	black := ui.RGB(0, 0, 0)
+	ui.ScrollHorizontal(c.Key(key)).
+		FillWidth().
+		MaskLinearGradient(ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{{Color: black, At: 0}, {Color: black, At: 0.86}, {Color: ui.Transparent, At: 1}}}).
+		Children(func() {
+			ui.Row(c).Padding(0, ScreenMargin).Gap(8).Children(items)
+		})
+}
+
 func renderAppearanceSection(c *ui.Context, st *state.AppState, p theme.Palette) {
-	umobile.Section(c.Key("mach-sec-appearance"), "Appearance", func() {
-		// Theme mode segmented selector (System / Light / Dark)
-		ui.Column(c.Key("mach-theme-row")).
-			FillWidth().
-			Padding(12, 16).
-			Gap(10).
-			Children(func() {
-				ui.Text(c, "Theme").FontSize(14).FontWeight(500).TextColor(p.Text)
-				modeIdx := 0
-				switch st.ThemeMode {
-				case "light":
-					modeIdx = 1
-				case "dark":
-					modeIdx = 2
-				}
+	machineSection(c, "mach-sec-appearance", "Appearance", func() {
+		settingRow(c, "mach-theme-row", "Theme", func() {
+			modeIdx := 0
+			switch st.ThemeMode {
+			case "light":
+				modeIdx = 1
+			case "dark":
+				modeIdx = 2
+			}
+			ui.Row(c).FillWidth().Padding(0, ScreenMargin).Children(func() {
 				renderSegmentedControl(c, "mobile-theme-mode", p, modeIdx, []string{"System", "Light", "Dark"}, func(idx int) {
 					switch idx {
 					case 0:
@@ -385,42 +406,35 @@ func renderAppearanceSection(c *ui.Context, st *state.AppState, p theme.Palette)
 					persistPreferences(st)
 				})
 			})
+		})
 
 		// Coordinated Theme presets (Glitched is the implicit built-in default)
 		activePresetID := st.ActiveThemePresetID()
-		ui.Column(c.Key("mach-themes-row")).
-			FillWidth().
-			Padding(12, 16).
-			Gap(10).
-			Children(func() {
-				ui.Text(c, "Themes").FontSize(14).FontWeight(500).TextColor(p.Text)
-				ui.ScrollHorizontal(c.Key("mobile-theme-presets")).
-					FillWidth().
-					Gap(8).
-					Children(func() {
-						for _, tp := range theme.BuiltInPresets {
-							preset := tp
-							selected := strings.EqualFold(activePresetID, preset.ID)
-							bgCol, _ := theme.ParseHex(preset.BgHex)
-							if bgCol == (ui.Color{}) {
-								bgCol = p.Canvas
-							}
-							surfCol, _ := theme.ParseHex(preset.SurfaceHex)
-							if surfCol == (ui.Color{}) {
-								surfCol = p.Surface
-							}
-							accCol, _ := theme.ParseHex(preset.AccentHex)
-							if accCol == (ui.Color{}) {
-								accCol = p.Accent
-							}
-							renderMobileThemeChip(c, preset.ID, preset.Name, bgCol, surfCol, accCol, selected, p, func() {
-								mygo.Haptics.Selection()
-								st.ApplyThemePreset(preset)
-								persistPreferences(st)
-							})
-						}
+		settingRow(c, "mach-themes-row", "Themes", func() {
+			edgeScroll(c, "mobile-theme-presets", func() {
+				for _, tp := range theme.BuiltInPresets {
+					preset := tp
+					selected := strings.EqualFold(activePresetID, preset.ID)
+					bgCol, _ := theme.ParseHex(preset.BgHex)
+					if bgCol == (ui.Color{}) {
+						bgCol = p.Canvas
+					}
+					surfCol, _ := theme.ParseHex(preset.SurfaceHex)
+					if surfCol == (ui.Color{}) {
+						surfCol = p.Surface
+					}
+					accCol, _ := theme.ParseHex(preset.AccentHex)
+					if accCol == (ui.Color{}) {
+						accCol = p.Accent
+					}
+					renderMobileThemeChip(c, preset.ID, preset.Name, bgCol, surfCol, accCol, selected, p, func() {
+						mygo.Haptics.Selection()
+						st.ApplyThemePreset(preset)
+						persistPreferences(st)
 					})
+				}
 			})
+		})
 
 		// Unified Background mode selector
 		bgOptions := []struct {
@@ -435,51 +449,29 @@ func renderAppearanceSection(c *ui.Context, st *state.AppState, p theme.Palette)
 			{theme.BgEffectImage, "Image"},
 		}
 		activeBg := st.ActiveBackgroundMode()
-		ui.Column(c.Key("pref-bg-mode")).
-			FillWidth().
-			Padding(12, 16).
-			Gap(10).
-			Children(func() {
-				ui.Text(c, "Background").FontSize(14).FontWeight(500).TextColor(p.Text)
-				ui.ScrollHorizontal(c.Key("mobile-bg-modes")).
-					FillWidth().
-					Gap(8).
-					Children(func() {
-						for _, opt := range bgOptions {
-							mode := opt
-							selected := activeBg == mode.ID
-							pill := ui.Row(c.Key("bg-chip-"+mode.ID)).
-								MinHeight(36).
-								Padding(6, 12).
-								AlignItems(ui.Center).
-								Radius(10).
-								Role(ui.RoleButton).
-								Label("Background " + mode.Label).
-								Checked(selected).
-								Shrink(0).
-								OnClick(func() {
-									mygo.Haptics.Selection()
-									st.Preferences.BackgroundMode = mode.ID
-									st.Preferences.WindBackground = (mode.ID == theme.BgEffectWind)
-									persistPreferences(st)
-								})
-							if selected {
-								pill.Background(p.AccentSoft).Border(1.5, p.Accent)
-							} else {
-								pill.Background(p.Canvas).Border(1, p.Border)
-							}
-							pill.Children(func() {
-								col := p.TextMuted
-								if selected {
-									col = p.AccentInk
-								}
-								ui.Text(c, mode.Label).FontSize(12.5).FontWeight(500).TextColor(col).SingleLine()
-							})
-						}
+		settingRow(c, "pref-bg-mode", "Background", func() {
+			edgeScroll(c, "mobile-bg-modes", func() {
+				for _, opt := range bgOptions {
+					mode := opt
+					ChoiceChip(c, "bg-chip-"+mode.ID, ChoiceChipSpec{
+						Label:       mode.Label,
+						Selected:    activeBg == mode.ID,
+						AccessLabel: "Background " + mode.Label,
+					}).OnClick(func() {
+						mygo.Haptics.Selection()
+						st.Preferences.BackgroundMode = mode.ID
+						st.Preferences.WindBackground = (mode.ID == theme.BgEffectWind)
+						persistPreferences(st)
 					})
+				}
 			})
+		})
 	})
 }
+
+// themeCardWidth leaves a clear part of the third preset showing at 390
+// points, so the row reads as one that scrolls.
+const themeCardWidth float32 = 132
 
 func renderMobileThemeChip(
 	c *ui.Context,
@@ -489,42 +481,41 @@ func renderMobileThemeChip(
 	p theme.Palette,
 	onClick func(),
 ) {
-	card := ui.Column(c.Key("theme-chip-"+id)).
-		Width(116).
+	card := ui.Column(c.Key("theme-chip-" + id)).
+		Width(themeCardWidth).
 		Padding(8).
-		Gap(6).
-		Radius(12).
-		Background(p.Canvas).
+		Gap(8).
+		Radius(RadiusControl).
+		Background(p.Hover).
 		Role(ui.RoleButton).
 		Label("Theme " + name).
 		Checked(selected).
 		Shrink(0).
 		OnClick(onClick)
+	PressFill(card, p)
 	if selected {
-		card.Border(2, p.Accent)
-	} else {
-		card.Border(1, p.Border)
+		card.Background(p.Accent.Alpha(tonalAlpha)).Border(1.5, p.Accent)
 	}
 	card.Children(func() {
+		// The miniature: the preset's screen with its card and accent.
 		ui.Row(c).
 			FillWidth().
-			Height(32).
-			Padding(5).
+			Height(40).
+			Padding(6).
 			Gap(4).
-			Radius(7).
+			Radius(RadiusChip-2).
 			Background(bgCol).
-			Border(0.5, p.Border).
-			AlignItems(ui.Center).
+			Border(theme.HairlineWidth, p.Hairline).
+			AlignItems(ui.End).
 			Children(func() {
-				ui.Box(c).Size(14, 14).Radius(4).Background(accCol)
-				ui.Box(c).Size(14, 14).Radius(4).Background(surfCol).Border(0.5, p.Border)
-				ui.Box(c).Size(14, 14).Radius(4).Background(bgCol).Border(0.5, p.Border)
+				ui.Box(c).Size(28, 12).Radius(3).Background(accCol)
+				ui.Box(c).Grow(1).Height(18).Radius(4).Background(surfCol)
 			})
-		lblCol := p.TextMuted
+		ink := p.TextSecondary
 		if selected {
-			lblCol = p.Text
+			ink = p.Text
 		}
-		ui.Text(c, name).FontSize(11.5).FontWeight(500).TextColor(lblCol).SingleLine()
+		Label(c, MetaStrong, name, ink).SingleLine().Padding(0, 2)
 	})
 }
 
@@ -536,45 +527,49 @@ func ensureMobileBoolPref(ptr **bool, defaultVal bool) *bool {
 	return *ptr
 }
 
+// prefRow is a preference in a Group: the title over a description that
+// wraps, and the switch trailing.
+func prefRow(c *ui.Context, key, title, desc string, control func()) {
+	p := theme.Current(c)
+	RowSeparator(c, ScreenMargin)
+	ui.Row(c.Key(key)).
+		FillWidth().
+		MinHeight(RowHeightTwoLine).
+		Padding(12, ScreenMargin).
+		Gap(rowGap).
+		AlignItems(ui.Center).
+		Children(func() {
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
+				Label(c, RowTitle, title, p.Text)
+				Label(c, Meta, desc, p.TextSecondary)
+			})
+			ui.Row(c).Shrink(0).Children(control)
+		})
+}
+
 func renderMobilePreferencesSection(c *ui.Context, st *state.AppState, p theme.Palette) {
-	umobile.Section(c.Key("mach-sec-prefs"), "Preferences", func() {
-		umobile.ListRow(c.Key("pref-notifs"), umobile.RowOptions{
-			Title:    "Notifications",
-			Subtitle: "Alert when an agent finishes or needs approval",
-			Trailing: func() {
-				if umobile.Switch(c.Key("sw-notifs"), &st.Preferences.SystemNotifications).Changed() {
-					persistPreferences(st)
-				}
-			},
+	machineSection(c, "mach-sec-prefs", "Preferences", func() {
+		prefRow(c, "pref-notifs", "Notifications", "Alert when an agent finishes or needs approval", func() {
+			if umobile.Switch(c.Key("sw-notifs"), &st.Preferences.SystemNotifications).Changed() {
+				persistPreferences(st)
+			}
 		})
-		umobile.ListRow(c.Key("pref-awake"), umobile.RowOptions{
-			Title:    "Keep hub awake",
-			Subtitle: "Prevent host idle sleep while runs are active",
-			Trailing: func() {
-				if umobile.Switch(c.Key("sw-awake"), &st.Preferences.KeepAwake).Changed() {
-					persistPreferences(st)
-				}
-			},
+		prefRow(c, "pref-awake", "Keep hub awake", "Prevent host idle sleep while runs are active", func() {
+			if umobile.Switch(c.Key("sw-awake"), &st.Preferences.KeepAwake).Changed() {
+				persistPreferences(st)
+			}
 		})
-		umobile.ListRow(c.Key("pref-compact-expire"), umobile.RowOptions{
-			Title:    "Compact before cache expires",
-			Subtitle: "Auto-compact idle threads over 200k tokens before their 1-hour cache expires (Claude Code, and Gemini on Antigravity).",
-			Trailing: func() {
-				compactPtr := ensureMobileBoolPref(&st.Preferences.CompactBeforeExpire, true)
-				if umobile.Switch(c.Key("sw-compact-expire"), compactPtr).Label("Toggle Compact before cache expires").Changed() {
-					persistPreferences(st)
-				}
-			},
+		prefRow(c, "pref-compact-expire", "Compact before cache expires", "Auto-compact idle threads over 200k tokens before their 1-hour cache expires (Claude Code, and Gemini on Antigravity).", func() {
+			compactPtr := ensureMobileBoolPref(&st.Preferences.CompactBeforeExpire, true)
+			if umobile.Switch(c.Key("sw-compact-expire"), compactPtr).Label("Toggle Compact before cache expires").Changed() {
+				persistPreferences(st)
+			}
 		})
-		umobile.ListRow(c.Key("pref-cli-updates"), umobile.RowOptions{
-			Title:    "Check for CLI updates",
-			Subtitle: "Check connected servers periodically for newer CLI versions",
-			Trailing: func() {
-				cliPtr := ensureMobileBoolPref(&st.Preferences.CheckCLIUpdates, true)
-				if umobile.Switch(c.Key("sw-cli-updates"), cliPtr).Label("Toggle Check for CLI updates").Changed() {
-					persistPreferences(st)
-				}
-			},
+		prefRow(c, "pref-cli-updates", "Check for CLI updates", "Check connected servers periodically for newer CLI versions", func() {
+			cliPtr := ensureMobileBoolPref(&st.Preferences.CheckCLIUpdates, true)
+			if umobile.Switch(c.Key("sw-cli-updates"), cliPtr).Label("Toggle Check for CLI updates").Changed() {
+				persistPreferences(st)
+			}
 		})
 		checkTitle := "Check now"
 		checkSub := "Check connected machines for CLI updates"
@@ -584,19 +579,27 @@ func renderMobilePreferencesSection(c *ui.Context, st *state.AppState, p theme.P
 		} else if n := len(st.OutdatedCLIUpdates()); n > 0 {
 			checkSub = fmt.Sprintf("%d update(s) available", n)
 		}
-		if umobile.ListRow(c.Key("pref-cli-check-now"), umobile.RowOptions{
-			Title:      checkTitle,
-			Subtitle:   checkSub,
-			Disclosure: true,
-			Trailing: func() {
-				ui.Text(c, "Check now").FontSize(13).FontWeight(500).TextColor(p.Accent).SingleLine()
-			},
-		}).Clicked() {
+		checkNow := func() {
 			if !st.CLIUpdatesLoading {
 				mygo.Haptics.Selection()
 				checkMobileCLIUpdatesNow(st)
 			}
 		}
+		GroupRow(c, "pref-cli-check-now", GroupRowSpec{
+			Title:       "CLI updates",
+			Subtitle:    checkSub,
+			AccessLabel: checkTitle + ", " + checkSub,
+			Trailing: func() {
+				Button(c, "pref-cli-check-now-btn", ButtonSpec{
+					Variant:     ButtonTonal,
+					Compact:     true,
+					Label:       checkTitle,
+					AccessLabel: "Check for CLI updates now",
+					Loading:     st.CLIUpdatesLoading,
+					Disabled:    st.CLIUpdatesLoading,
+				}).OnClick(checkNow)
+			},
+		}).OnClick(checkNow)
 	})
 }
 
@@ -618,122 +621,74 @@ func renderHubPairSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Pal
 // --- New Sandbox Sheet ---
 
 func renderNewSandboxSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
-	bg := p.Surface
-	umobile.Sheet(c, &s.NewSandboxSheetOpen, umobile.SheetOptions{
-		Detents:    []float32{0.72, 0.92},
-		Background: &bg,
-		Label:      "New sandbox",
+	Sheet(c, &s.NewSandboxSheetOpen, SheetSpec{
+		Detents: []float32{0.72, 0.92},
+		Title:   "New sandbox",
 	}, func() {
 		ui.Scroll(c.Key("mobile-sandbox-sheet-scroll")).Fill().Children(func() {
-			ui.Column(c).FillWidth().Padding(8, 16, 24, 16).Gap(14).Children(func() {
-				ui.Text(c, "New sandbox").FontSize(18).FontWeight(600).TextColor(p.Text)
-
-				// Provider selector pills
-				ui.Column(c).FillWidth().Gap(6).Children(func() {
-					ui.Text(c, "Provider").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
-					ui.Row(c.Key("sb-prov-pills")).FillWidth().Wrap().Gap(8).Children(func() {
-						for _, sp := range mobileSandboxProviders {
-							prov := sp
-							active := s.NewSandboxProvider == prov.ID
-							pill := ui.Row(c.Key("sb-prov-"+string(prov.ID))).
-								MinHeight(40).
-								Padding(8, 14).
-								AlignItems(ui.Center).
-								Radius(12).
-								Role(ui.RoleButton).
-								Label(prov.Name).
-								Checked(active).
-								OnClick(func() {
+			ui.Column(c).FillWidth().Padding(4, 0, 24, 0).Gap(GroupGap).Children(func() {
+				ui.Column(c).FillWidth().Children(func() {
+					sheetSectionLabel(c, "Provider")
+					edgeScroll(c, "sb-prov-scroll", func() {
+						ui.Row(c.Key("sb-prov-pills")).Gap(8).Children(func() {
+							for _, sp := range mobileSandboxProviders {
+								prov := sp
+								ChoiceChip(c, "sb-prov-"+string(prov.ID), ChoiceChipSpec{
+									Label:    prov.Name,
+									Selected: s.NewSandboxProvider == prov.ID,
+								}).OnClick(func() {
 									mygo.Haptics.Selection()
 									s.NewSandboxProvider = prov.ID
 								})
-							if active {
-								pill.Background(p.AccentSoft).Border(1, p.Accent)
-							} else {
-								pill.Background(p.Canvas).Border(1, p.Border)
 							}
-							pill.Children(func() {
-								col := p.TextMuted
-								if active {
-									col = p.AccentInk
-								}
-								ui.Text(c, prov.Name).FontSize(13).FontWeight(500).TextColor(col).SingleLine()
-							})
+						})
+					})
+				})
+
+				ui.Column(c).FillWidth().Padding(0, ScreenMargin).Gap(GroupGap).Children(func() {
+					sizes := []string{"small", "default", "large"}
+					sizeIdx := 1
+					for i, sz := range sizes {
+						if sz == s.NewSandboxSize {
+							sizeIdx = i
 						}
-					})
-				})
-
-				// Size selector
-				sizes := []string{"small", "default", "large"}
-				sizeIdx := 1
-				for i, sz := range sizes {
-					if sz == s.NewSandboxSize {
-						sizeIdx = i
 					}
-				}
-				ui.Column(c).FillWidth().Gap(6).Children(func() {
-					ui.Text(c, "Size").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
-					renderSegmentedControl(c, "sb-size-seg", p, sizeIdx, []string{"Small", "Default", "Large"}, func(idx int) {
-						s.NewSandboxSize = sizes[idx]
+					ui.Column(c).FillWidth().Children(func() {
+						SectionLabel(c, theme.SectionLabelSpec{Title: "Size"})
+						renderSegmentedControl(c, "sb-size-seg", p, sizeIdx, []string{"Small", "Default", "Large"}, func(idx int) {
+							s.NewSandboxSize = sizes[idx]
+						})
 					})
-				})
 
-				ui.Column(c).FillWidth().Gap(6).Children(func() {
-					ui.Text(c, "Name (optional)").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
-					ui.TextInput(c.Key("sb-name-in"), &s.NewSandboxName).
-						FillWidth().
-						MinHeight(48).
-						Padding(12, 14).
-						Radius(12).
-						Background(p.Canvas).
-						Border(1, p.Border).
-						FontSize(15).
+					Field(c, "sb-name-in", &s.NewSandboxName, FieldSpec{Label: "Name (optional)"}).
 						Placeholder("agent-worker-1").
 						Label("Sandbox name")
-				})
 
-				ui.Column(c).FillWidth().Gap(6).Children(func() {
-					ui.Text(c, "Repository URL (optional)").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
-					ui.TextInput(c.Key("sb-repo-in"), &s.NewSandboxRepoURL).
-						FillWidth().
-						MinHeight(48).
-						Padding(12, 14).
-						Radius(12).
-						Background(p.Canvas).
-						Border(1, p.Border).
-						FontSize(15).
+					Field(c, "sb-repo-in", &s.NewSandboxRepoURL, FieldSpec{Label: "Repository URL (optional)"}).
 						Placeholder("https://github.com/org/repo.git").
 						Keyboard(ui.KeyboardURL).
 						Capitalize(ui.CapitalizeNone).
 						Autocorrect(false).
 						Label("Sandbox repository URL")
-				})
 
-				if s.NewSandboxError != "" {
-					ui.Text(c, s.NewSandboxError).FontSize(13).TextColor(p.Red)
-				}
+					if s.NewSandboxError != "" {
+						Notice(c, theme.ToneDanger, s.NewSandboxError)
+					}
 
-				btnLbl := "Create sandbox"
-				if s.NewSandboxBusy {
-					btnLbl = "Creating…"
-				}
-				btn := ui.Row(c.Key("sb-create-btn")).
-					FillWidth().
-					MinHeight(48).
-					Center().
-					Radius(12).
-					Background(p.Accent).
-					Role(ui.RoleButton).
-					Label(btnLbl).
-					Disabled(s.NewSandboxBusy).
-					OnClick(func() {
-						createMobileSandbox(st, s)
+					btnLbl := "Create sandbox"
+					if s.NewSandboxBusy {
+						btnLbl = "Creating…"
+					}
+					ui.Row(c).FillWidth().Children(func() {
+						Button(c, "sb-create-btn", ButtonSpec{
+							Variant:  ButtonPrimary,
+							Label:    btnLbl,
+							Loading:  s.NewSandboxBusy,
+							Disabled: s.NewSandboxBusy,
+						}).Grow(1).OnClick(func() {
+							createMobileSandbox(st, s)
+						})
 					})
-				if s.NewSandboxBusy {
-					btn.Opacity(0.55)
-				}
-				btn.Children(func() {
-					ui.Text(c, btnLbl).FontSize(15).FontWeight(600).TextColor(p.AccentText)
 				})
 			})
 		})
@@ -775,15 +730,26 @@ func createMobileSandbox(st *state.AppState, s *Shell) {
 	})
 }
 
-func hostStatusColor(p theme.Palette, status protocol.HostStatus) ui.Color {
+// hostStatusColor is the dot and the state ink of a host row: success for
+// online, amber while it connects, danger on error, faint when offline.
+func hostStatusColor(p theme.Palette, status protocol.HostStatus) (dot, ink ui.Color) {
 	switch status {
 	case protocol.HostStatusOnline:
-		return p.Green
+		return p.Success, p.Tone(theme.ToneSuccess).Ink
 	case protocol.HostStatusConnecting, protocol.HostStatusProvisioning:
-		return p.Amber
+		return p.Warning, p.Tone(theme.ToneWarning).Ink
 	case protocol.HostStatusError:
-		return p.Red
+		return p.Danger, p.Tone(theme.ToneDanger).Ink
 	default:
-		return p.TextMuted
+		return p.TextFaint, p.TextFaint
 	}
+}
+
+// hostStatusLabel is the trailing state word of a host row.
+func hostStatusLabel(status protocol.HostStatus) string {
+	s := string(status)
+	if s == "" {
+		return "Offline"
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
