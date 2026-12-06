@@ -350,8 +350,8 @@ func (m *Manager) renderOverviewTodos(c *ui.Context, st *state.AppState, threadI
 				checked := td.Status == "completed"
 				row := ui.Row(c.Key(fmt.Sprintf("ov-todo-%s-%d-%s", key, idx, td.ID))).
 					FillWidth().
-					Height(theme.RowHeight).
-					Padding(0, theme.Space4, 0, theme.Space8).
+					MinHeight(theme.RowHeight).
+					Padding(theme.Space4, theme.Space4, theme.Space4, theme.Space8).
 					AlignItems(ui.Center).
 					Gap(theme.Space8).
 					Radius(theme.RowRadius).
@@ -377,7 +377,7 @@ func (m *Manager) renderOverviewTodos(c *ui.Context, st *state.AppState, threadI
 					if checked {
 						textColor = p.TextMuted
 					}
-					theme.Label(c, theme.Body, td.Title, textColor).Grow(1).Shrink(1).SingleLine()
+					theme.Label(c, theme.Body, td.Title, textColor).Grow(1).Shrink(1)
 					if td.Status == "in_progress" {
 						theme.TonalChip(c, theme.ToneAccent, "active")
 					}

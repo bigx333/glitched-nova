@@ -1327,7 +1327,7 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 						AlignItems(ui.Center).
 						Children(func() {
 							theme.Icon(ac, "bubble.left.and.bubble.right", theme.IconControl, ap.TextMuted)
-							theme.Label(ac, theme.Body, cm.Body, ap.Text).Grow(1).Shrink(1).SingleLine()
+							theme.Label(ac, theme.Body, cm.Body, ap.Text).Grow(1).Shrink(1)
 							theme.NeutralChip(ac, cm.lineBadge())
 						})
 					return
@@ -1347,7 +1347,7 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 						AlignItems(ui.Center).
 						Children(func() {
 							theme.TonalChip(ac, theme.ToneWarning, "Queued")
-							theme.Label(ac, theme.Body, item.Body, ap.Text).Grow(1).Shrink(1).SingleLine()
+							theme.Label(ac, theme.Body, item.Body, ap.Text).Grow(1).Shrink(1)
 							theme.NeutralChip(ac, item.lineBadge())
 							paneIconButton(ac,
 								"ann-queued-rm-"+item.ID,
