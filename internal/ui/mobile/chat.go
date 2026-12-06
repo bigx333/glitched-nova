@@ -91,6 +91,8 @@ func ensurePromptSuggestion(st *state.AppState, s *Shell, threadID string, th *p
 
 func renderChatView(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, threadID string, bottomBarVisible bool) {
 	s.ensureMarkdownLinks(c, st)
+	s.MarkdownOpts.Theme = mobileMarkdownTheme(p)
+	s.MarkdownOpts.CodeBlock = mobileCodeBlock
 	if threadID != "" {
 		ensureThreadMessages(st, s, threadID, false)
 	}
@@ -124,7 +126,6 @@ func renderChatView(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette
 					theme.DrawBackgroundEffect(painter, r, theme.BgEffectAurora, pal, reduceMotion, -1, -1)
 				})
 		} else {
-			// Glitched ambient accent wash pinned to the top of the chat canvas.
 			theme.AmbientGlow(c, p.Accent)
 		}
 
@@ -139,8 +140,8 @@ func renderChatView(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette
 			scroll.Children(func() {
 				ui.Column(c).
 					FillWidth().
-					Padding(16, 14, 16, 14).
-					Gap(14).
+					Padding(ScreenMargin).
+					Gap(16).
 					Children(func() {
 						if pl == nil && len(msgs) == 0 && len(items) == 0 && !isWorking {
 							renderChatEmpty(c, st, s, p, th)
@@ -194,9 +195,84 @@ func renderChatView(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette
 					})
 			}
 
-			// Glitched floating frosted touch composer + host/project bar.
 			renderTouchComposer(c, st, s, p, threadID, th, isWorking, bottomBarVisible)
 		})
+	})
+}
+
+// mobileMarkdownTheme is chat prose on the phone: the Prose step, headings on
+// the phone scale, quiet inline code, code one step below the screen, and
+// tables and quotes drawn with hairlines.
+func mobileMarkdownTheme(p theme.Palette) *markdown.Theme {
+	prose := typeScale[Prose]
+	th := &markdown.Theme{
+		FontSize:            prose.Size,
+		LineHeight:          prose.LineHeight,
+		Text:                p.TextSecondary,
+		Muted:               p.TextMuted,
+		Link:                p.TextLink,
+		Strong:              p.Text,
+		Code:                p.Text,
+		CodeBackground:      p.Hover,
+		CodeSize:            typeScale[Mono].Size / prose.Size,
+		CodeBlockBackground: p.CodeBg,
+		CodeBlockBorder:     p.CodeBg,
+		CodeBlockRadius:     RadiusControl,
+		ItemSpacing:         0.4,
+		ListIndent:          1.5,
+		QuoteBar:            p.BorderStrong,
+		QuoteText:           p.TextSecondary,
+		QuoteBarWidth:       2,
+		Alerts:              [5]ui.Color{p.InfoInk, p.SuccessInk, p.AccentInk, p.WarningInk, p.DangerInk},
+		Rule:                p.Hairline,
+		TableBorder:         p.Hairline,
+		TableHeader:         p.Hover,
+		Checkbox:            p.Accent,
+	}
+	for i, style := range [6]TextStyle{SheetTitle, NavTitle, RowTitle, RowTitle, RowTitle, RowTitle} {
+		h := typeScale[style]
+		th.Headings[i] = markdown.HeadingStyle{Size: h.Size / prose.Size, Weight: 600, Color: p.Text, Top: 1.2, Bottom: 0.4}
+	}
+	th.Headings[3].Weight, th.Headings[4].Weight, th.Headings[5].Weight = 500, 500, 500
+	th.Headings[5].Color = p.TextMuted
+	return th
+}
+
+// mobileCodeBlock draws a fenced code block: a header strip with the
+// language and a ghost Copy button in a 44-point hit area, over code on the
+// code surface.
+func mobileCodeBlock(c *ui.Context, b *markdown.CodeBlockView) {
+	p := theme.Current(c)
+	box := ui.Column(c).AlignSelf(ui.Stretch).Radius(RadiusControl).Background(p.CodeBg).Clip()
+	if !p.Dark {
+		box.Border(theme.HairlineWidth, p.Hairline)
+	}
+	copiedAt := ui.Local(box, "copied", func() time.Time { return time.Time{} })
+	lang := strings.TrimSpace(b.Language)
+	box.Role(ui.RoleGroup).Label(nonEmpty(strings.TrimSpace("Code "+lang), "Code"))
+	box.Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(0, 4, 0, 14).Children(func() {
+			Label(c, Caption, lang, p.TextMuted).SingleLine().Grow(1).Basis(0).MinWidth(0)
+			copied := !copiedAt.IsZero() && c.Now().Sub(*copiedAt) < 2*time.Second
+			icon, label := "doc.on.doc", "Copy"
+			if copied {
+				icon, label = "checkmark", "Copied"
+			}
+			Button(c, nil, ButtonSpec{
+				Variant:     ButtonGhost,
+				Compact:     true,
+				Icon:        icon,
+				Label:       label,
+				AccessLabel: "Copy code",
+				Disabled:    b.Open,
+			}).OnClick(func() {
+				mygo.Haptics.Selection()
+				c.WriteClipboard(b.Code())
+				*copiedAt = c.Now()
+				c.After(2 * time.Second)
+			})
+		})
+		b.Body(c)
 	})
 }
 
@@ -237,125 +313,76 @@ func renderMobileSetupProgressCard(c *ui.Context, st *state.AppState, s *Shell, 
 		elapsed = formatMobileElapsedSetup(end.Sub(pl.StartedAt))
 	}
 
-	cardBG := p.Surface
-	cardBorder := p.Border
-	if pl.Failed {
-		cardBG = p.DangerSoft
-		cardBorder = p.Red.Alpha(0.45)
+	var chips []string
+	if h := strings.TrimSpace(pl.HostLabel); h != "" {
+		chips = append(chips, h)
+	}
+	if pn := strings.TrimSpace(pl.ProjectName); pn != "" {
+		chips = append(chips, pn)
+	}
+	if br := strings.TrimSpace(pl.Branch); br != "" {
+		chips = append(chips, br)
+	}
+	if pl.ModelID != "" {
+		if ml := strings.TrimSpace(shortModelLabel(st, pl.HostID, pl.ModelID)); ml != "" {
+			chips = append(chips, ml)
+		}
 	}
 
-	card := ui.Column(c.Key("mobile-setup-card-"+pl.ID)).
-		FillWidth().
-		Padding(14, 14).
-		Gap(10).
-		Radius(16).
-		Background(cardBG).
-		Border(1, cardBorder)
-	if !pl.Failed {
-		theme.Frosted(c, card, p)
-	}
-
-	card.Children(func() {
-		// Header: status icon + title + elapsed
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Children(func() {
+	const stepInset = ScreenMargin + IconRow + rowGap
+	Group(c.Key("mobile-setup-card-"+pl.ID), func() {
+		// Header: status, title, elapsed, then the launch's properties.
+		RowSeparator(c, 0)
+		ui.Column(c).FillWidth().Padding(14, ScreenMargin).Gap(10).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(rowGap).Children(func() {
+				status, ink := StatusRunning, p.Text
 				if pl.Failed {
-					theme.Icon(c, "exclamationmark.triangle", 15, p.Red).Shrink(0)
-					ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(p.Red).MaxLines(1)
-				} else {
-					theme.Spinner(c, 14, p.AccentInk)
-					ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(p.Text).MaxLines(1)
+					status, ink = StatusFailed, p.DangerInk
+				}
+				StatusGlyph(c, status)
+				Label(c, RowTitle, title, ink).SingleLine().Grow(1).Basis(0).MinWidth(0)
+				if elapsed != "" {
+					theme.Tabular(Label(c, Meta, elapsed, p.TextFaint)).SingleLine().Shrink(0)
 				}
 			})
-			if elapsed != "" {
-				ui.Text(c, elapsed).
-					FontSize(11.5).
-					TextColor(p.TextMuted).
-					Font("monospace").
-					FontFeatures("tnum").
-					SingleLine().
-					Shrink(0)
+			if len(chips) > 0 {
+				ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(6).Padding(0, 0, 0, IconRow+rowGap).Children(func() {
+					for idx, chip := range chips {
+						ui.Box(c.Key(fmt.Sprintf("mobile-setup-chip-%s-%d", pl.ID, idx))).Children(func() {
+							Chip(c, theme.ChipSpec{Kind: theme.ChipNeutral, Label: chip})
+						})
+					}
+				})
 			}
 		})
 
-		// Compact metadata chips
-		var chips []string
-		if h := strings.TrimSpace(pl.HostLabel); h != "" {
-			chips = append(chips, h)
-		}
-		if pn := strings.TrimSpace(pl.ProjectName); pn != "" {
-			chips = append(chips, pn)
-		}
-		if br := strings.TrimSpace(pl.Branch); br != "" {
-			chips = append(chips, br)
-		}
-		if pl.ModelID != "" {
-			if ml := strings.TrimSpace(shortModelLabel(st, pl.HostID, pl.ModelID)); ml != "" {
-				chips = append(chips, ml)
-			}
-		}
-		if len(chips) > 0 {
-			ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(6).Children(func() {
-				for idx, chip := range chips {
-					ui.Row(c.Key(fmt.Sprintf("mobile-setup-chip-%s-%d", pl.ID, idx))).
-						Padding(2, 8).
-						Radius(theme.PillRadius).
-						Background(p.SurfaceHover).
-						Border(1, p.BorderSubtle).
-						AlignItems(ui.Center).
-						Children(func() {
-							ui.Text(c, chip).FontSize(11).FontWeight(500).TextColor(p.TextMuted).SingleLine()
-						})
-				}
-			})
-		}
-
 		// Step rows
 		if len(pl.Steps) > 0 {
-			ui.Column(c.Key("mobile-setup-steps-"+pl.ID)).FillWidth().Gap(8).Children(func() {
+			ui.Column(c.Key("mobile-setup-steps-"+pl.ID)).FillWidth().Children(func() {
 				for _, step := range pl.Steps {
 					stItem := step
+					RowSeparator(c, stepInset)
 					ui.Row(c.Key("mobile-setup-step-"+pl.ID+"-"+stItem.Key)).
 						FillWidth().
-						AlignItems(ui.Start).
-						Gap(8).
+						MinHeight(44).
+						Padding(10, ScreenMargin).
+						AlignItems(ui.Center).
+						Gap(rowGap).
 						Children(func() {
-							ui.Row(c).Size(18, 18).Center().Shrink(0).Children(func() {
-								switch stItem.Status {
-								case state.LaunchStepRunning:
-									theme.Spinner(c, 13, p.AccentInk)
-								case state.LaunchStepDone:
-									ui.Row(c).
-										Size(16, 16).
-										Center().
-										Radius(8).
-										Background(p.SuccessSoft).
-										Children(func() {
-											theme.Icon(c, "checkmark", 10, p.Success)
-										})
-								case state.LaunchStepError:
-									theme.Icon(c, "exclamationmark.triangle", 13.5, p.Red)
-								default:
-									ui.Box(c).Size(8, 8).Radius(4).Border(1.2, p.TextFaint)
-								}
-							})
-
-							lblColor := p.TextFaint
-							lblWeight := 450
+							status, ink := StatusIdle, p.TextFaint
 							switch stItem.Status {
 							case state.LaunchStepRunning:
-								lblColor = p.Text
-								lblWeight = 600
+								status, ink = StatusRunning, p.Text
 							case state.LaunchStepDone:
-								lblColor = p.TextSecondary
+								status, ink = StatusSettled, p.TextSecondary
 							case state.LaunchStepError:
-								lblColor = p.Red
-								lblWeight = 600
+								status, ink = StatusFailed, p.DangerInk
 							}
-							ui.Column(c).Grow(1).Gap(2).Children(func() {
-								ui.Text(c, stItem.Label).FontSize(13).FontWeight(lblWeight).TextColor(lblColor)
+							StatusGlyph(c, status)
+							ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
+								Label(c, Body, stItem.Label, ink)
 								if detail := strings.TrimSpace(stItem.Detail); detail != "" {
-									ui.Text(c, detail).FontSize(11.5).TextColor(p.TextMuted)
+									Label(c, Meta, detail, p.TextMuted)
 								}
 							})
 						})
@@ -369,64 +396,47 @@ func renderMobileSetupProgressCard(c *ui.Context, st *state.AppState, s *Shell, 
 			if errText == "" {
 				errText = "Setup could not be completed."
 			}
-			ui.Text(c, errText).FontSize(13).TextColor(p.Text)
-			ui.Text(c, state.ErrorRecoveryHint(errText)).FontSize(12).TextColor(p.TextSecondary)
-
 			pendingID := pl.ID
 			isCaptain := pl.Kind == protocol.ThreadKindCaptain
 			retryFn := pl.RetryFn
-			ui.Row(c).FillWidth().Wrap().AlignItems(ui.Center).Gap(8).Children(func() {
-				if retryFn != nil {
-					ui.Row(c.Key("mobile-setup-retry-"+pendingID)).
-						MinHeight(38).
-						Padding(8, 14).
-						Radius(10).
-						Background(p.Surface).
-						Border(1, p.BorderStrong).
-						AlignItems(ui.Center).
-						Gap(6).
-						Role(ui.RoleButton).
-						Label("Retry").
+			RowSeparator(c, 0)
+			ui.Column(c).FillWidth().Padding(14, ScreenMargin).Gap(12).Children(func() {
+				ui.Column(c).FillWidth().Gap(4).Children(func() {
+					Label(c, Body, errText, p.Text)
+					Label(c, Meta, state.ErrorRecoveryHint(errText), p.TextSecondary)
+				})
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+					if retryFn != nil {
+						Button(c, "mobile-setup-retry-"+pendingID, ButtonSpec{Label: "Retry"}).
+							Grow(1).
+							Basis(0).
+							OnClick(func() {
+								mygo.Haptics.Selection()
+								retryFn()
+							})
+					}
+					Button(c, "mobile-setup-dismiss-"+pendingID, ButtonSpec{Variant: ButtonDanger, Label: "Dismiss"}).
+						Grow(1).
+						Basis(0).
 						OnClick(func() {
-							mygo.Haptics.Selection()
-							retryFn()
-						}).
-						Children(func() {
-							ui.Text(c, "Retry").FontSize(13).FontWeight(600).TextColor(p.Text).SingleLine()
+							mygo.Haptics.Medium()
+							st.DismissPendingLaunch(pendingID)
+							if s != nil {
+								if s.ActiveThreadID == pendingID {
+									s.ActiveThreadID = ""
+								}
+								if s.LastThreadID == pendingID {
+									s.LastThreadID = ""
+								}
+								s.ComposingNew = false
+								if isCaptain {
+									s.ActiveTab = TabAgents
+								} else {
+									s.ActiveTab = TabInbox
+								}
+							}
 						})
-				}
-
-				ui.Row(c.Key("mobile-setup-dismiss-"+pendingID)).
-					MinHeight(38).
-					Padding(8, 14).
-					Radius(10).
-					Background(p.Red.Alpha(0.14)).
-					Border(1, p.Red.Alpha(0.45)).
-					AlignItems(ui.Center).
-					Gap(6).
-					Role(ui.RoleButton).
-					Label("Dismiss").
-					OnClick(func() {
-						mygo.Haptics.Medium()
-						st.DismissPendingLaunch(pendingID)
-						if s != nil {
-							if s.ActiveThreadID == pendingID {
-								s.ActiveThreadID = ""
-							}
-							if s.LastThreadID == pendingID {
-								s.LastThreadID = ""
-							}
-							s.ComposingNew = false
-							if isCaptain {
-								s.ActiveTab = TabAgents
-							} else {
-								s.ActiveTab = TabInbox
-							}
-						}
-					}).
-					Children(func() {
-						ui.Text(c, "Dismiss").FontSize(13).FontWeight(600).TextColor(p.Red).SingleLine()
-					})
+				})
 			})
 		}
 	})
@@ -452,18 +462,11 @@ func renderChatEmpty(c *ui.Context, st *state.AppState, s *Shell, p theme.Palett
 	ui.Column(c.Key("mobile-chat-empty")).
 		FillWidth().
 		AlignItems(ui.Center).
-		Padding(56, 20, 24, 20).
+		Padding(72, 16, 24, 16).
 		Gap(8).
 		Children(func() {
-			ui.Text(c, "What should we build?").
-				FontSize(20).
-				FontWeight(600).
-				TextColor(p.Text).
-				TextAlign(ui.Center)
-			ui.Text(c, subtitle).
-				FontSize(13).
-				TextColor(p.TextMuted).
-				TextAlign(ui.Center)
+			Label(c, LargeTitle, "What should we build?", p.Text).TextAlign(ui.Center).Balance()
+			Label(c, Body, subtitle, p.TextMuted).TextAlign(ui.Center).MaxLines(2)
 		})
 }
 
@@ -482,15 +485,13 @@ func renderMessageItem(c *ui.Context, s *Shell, p theme.Palette, idx int, msg pr
 			FillWidth().
 			Justify(ui.End).
 			Children(func() {
-				ui.Column(c).
-					MaxWidth(310).
+				bubble := ui.Column(c).
+					MaxWidthPercent(82).
 					Padding(10, 14).
-					Radius(18, 18, 4, 18).
-					Background(p.AccentSoft).
-					Border(1, p.Accent.Alpha(0.22)).
-					Children(func() {
-						markdown.View(c.Key("u-md-"+key), s.UserMarkdown.Text(key, msg.Text), &s.MarkdownOpts)
-					})
+					Radius(18, 18, 6, 18)
+				CardFill(bubble, p).Children(func() {
+					markdown.View(c.Key("u-md-"+key), s.UserMarkdown.Text(key, msg.Text), &s.MarkdownOpts)
+				})
 			})
 
 	case protocol.RoleSystem:
@@ -503,10 +504,7 @@ func renderMessageItem(c *ui.Context, s *Shell, p theme.Palette, idx int, msg pr
 			Justify(ui.Center).
 			Padding(2, 12).
 			Children(func() {
-				ui.Text(c, msg.Text).
-					FontSize(12).
-					TextColor(p.TextMuted).
-					TextAlign(ui.Center)
+				Label(c, Meta, msg.Text, p.TextMuted).TextAlign(ui.Center)
 			})
 
 	default:
@@ -526,7 +524,7 @@ func renderMessageItem(c *ui.Context, s *Shell, p theme.Palette, idx int, msg pr
 					}
 				}
 				if msg.Status == "aborted" {
-					ui.Text(c, "Stopped.").FontSize(12).TextColor(p.TextMuted)
+					Label(c, Meta, "Stopped.", p.TextMuted)
 				}
 			})
 	}
@@ -540,8 +538,10 @@ func renderMobileCaptainBootstrap(c *ui.Context, s *Shell, p theme.Palette, key 
 	open := s != nil && s.ExpandedItems[stateKey]
 
 	toggleText := "✦ Captain initialized · Show instructions ▸"
+	action, chevron := "Show instructions", "chevron.right"
 	if open {
 		toggleText = "✦ Captain initialized · Hide instructions ▾"
+		action, chevron = "Hide instructions", "chevron.down"
 	}
 
 	ui.Column(c.Key("mob-cap-boot-"+key)).
@@ -549,28 +549,17 @@ func renderMobileCaptainBootstrap(c *ui.Context, s *Shell, p theme.Palette, key 
 		AlignItems(ui.Center).
 		Gap(8).
 		Children(func() {
-			pill := ui.Row(c.Key("mob-cap-boot-toggle-"+key)).
-				MinHeight(30).
-				Padding(5, 12).
-				Radius(15).
-				Background(p.Surface).
-				Border(1, p.Border).
-				AlignItems(ui.Center).
-				Role(ui.RoleButton).
-				Label(toggleText).
-				OnClick(func() {
-					mygo.Haptics.Selection()
-					if s != nil {
-						s.ensureMaps()
-						s.ExpandedItems[stateKey] = !open
-					}
-				})
-			pill.Children(func() {
-				ui.Text(c, toggleText).
-					FontSize(12).
-					FontWeight(500).
-					TextColor(p.TextMuted).
-					SingleLine()
+			ButtonFrame(c, "mob-cap-boot-toggle-"+key, ButtonSpec{Variant: ButtonGhost, Compact: true, AccessLabel: toggleText}, func(ui.Color) {
+				theme.Icon(c, "sparkles", 14, p.AccentInk)
+				Label(c, MetaStrong, "Captain initialized", p.TextSecondary).SingleLine()
+				Label(c, Meta, action, p.TextMuted).SingleLine()
+				theme.Icon(c, chevron, 11, p.TextFaint)
+			}).OnClick(func() {
+				mygo.Haptics.Selection()
+				if s != nil {
+					s.ensureMaps()
+					s.ExpandedItems[stateKey] = !open
+				}
 			})
 
 			if open {
@@ -584,18 +573,13 @@ func renderMobileCaptainBootstrap(c *ui.Context, s *Shell, p theme.Palette, key 
 					}
 				}
 				if body != "" {
-					ui.Column(c.Key("mob-cap-boot-body-"+key)).
+					well := ui.Column(c.Key("mob-cap-boot-body-"+key)).
 						FillWidth().
-						Padding(10, 12).
-						Radius(12).
-						Background(p.Surface).
-						Border(1, p.Border).
-						Children(func() {
-							ui.Text(c, body).
-								FontSize(12.5).
-								LineHeight(1.45).
-								TextColor(p.TextMuted)
-						})
+						Padding(12, 14).
+						Radius(RadiusGroup)
+					CardFill(well, p).Children(func() {
+						Label(c, Meta, body, p.TextSecondary).LineHeight(1.45)
+					})
 				}
 			}
 		})
@@ -630,21 +614,24 @@ func mobileErrorMessageDetail(msg protocol.Message) string {
 	return "An unexpected error occurred during this run."
 }
 
+// dangerWell styles el as the danger message surface: danger at 10% behind
+// danger-ink titles and secondary body text, no border.
+func dangerWell(el ui.Element, p theme.Palette) ui.Element {
+	return el.Radius(RadiusGroup).Background(p.Danger.Alpha(0.10))
+}
+
 func renderMobileErrorBubble(c *ui.Context, p theme.Palette, key string, msg protocol.Message) {
 	detail := mobileErrorMessageDetail(msg)
-	ui.Column(c.Key("err-"+key)).
+	dangerWell(ui.Column(c.Key("err-"+key)), p).
 		FillWidth().
-		Padding(10, 12).
+		Padding(12, 14).
 		Gap(6).
-		Radius(12).
-		Background(p.DangerSoft).
-		Border(1, p.Red.Alpha(0.40)).
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-				theme.Icon(c, "exclamationmark.triangle", 13, p.Red).Shrink(0)
-				ui.Text(c, "Run ended with an error.").FontSize(12.5).FontWeight(600).TextColor(p.Red)
+				theme.Icon(c, "exclamationmark.triangle", 14, p.DangerInk).Shrink(0)
+				Label(c, MetaStrong, "Run ended with an error.", p.DangerInk)
 			})
-			ui.Text(c, detail).FontSize(13.5).TextColor(p.Red)
+			Label(c, Body, detail, p.TextSecondary)
 		})
 }
 
@@ -679,57 +666,34 @@ func renderMobileErrorBanner(
 		Padding(4, 12, 6, 12).
 		Shrink(0).
 		Children(func() {
-			ui.Column(c).
+			dangerWell(ui.Column(c), p).
 				FillWidth().
-				Padding(12, 14).
-				Gap(8).
-				Radius(16).
-				Background(p.DangerSoft).
-				Border(1, p.Red.Alpha(0.45)).
+				Padding(14, 14, 10, 14).
+				Gap(10).
 				Children(func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-						theme.Icon(c, "exclamationmark.triangle", 14, p.Red).Shrink(0)
-						ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(p.Red).SingleLine()
+					ui.Column(c).FillWidth().Gap(4).Children(func() {
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+							theme.Icon(c, "exclamationmark.triangle", 16, p.DangerInk).Shrink(0)
+							Label(c, RowTitle, title, p.DangerInk).SingleLine()
+						})
+						Label(c, Body, detail, p.TextSecondary)
+						Label(c, Meta, hint, p.TextMuted)
 					})
 
-					ui.Text(c, detail).FontSize(13).TextColor(p.Text)
-					ui.Text(c, hint).FontSize(12).TextColor(p.TextSecondary)
-
 					ui.Row(c).FillWidth().Gap(8).Children(func() {
-						ui.Row(c.Key("mobile-err-retry-"+threadID)).
+						Button(c, "mobile-err-retry-"+threadID, ButtonSpec{Label: "Retry"}).
 							Grow(1).
 							Basis(0).
-							MinHeight(44).
-							Center().
-							Radius(10).
-							Background(p.Surface).
-							Border(1, p.Border).
-							Role(ui.RoleButton).
-							Label("Retry").
 							OnClick(func() {
 								mygo.Haptics.Selection()
 								retryMobileThread(st, s, th, threadID)
-							}).
-							Children(func() {
-								ui.Text(c, "Retry").FontSize(13).FontWeight(600).TextColor(p.Text).SingleLine()
 							})
-
-						ui.Row(c.Key("mobile-err-delete-"+threadID)).
+						Button(c, "mobile-err-delete-"+threadID, ButtonSpec{Variant: ButtonDanger, Label: deleteLabel}).
 							Grow(1).
 							Basis(0).
-							MinHeight(44).
-							Center().
-							Radius(10).
-							Background(p.Red.Alpha(0.14)).
-							Border(1, p.Red.Alpha(0.45)).
-							Role(ui.RoleButton).
-							Label(deleteLabel).
 							OnClick(func() {
 								mygo.Haptics.Warning()
 								deleteMobileThread(st, s, th, threadID)
-							}).
-							Children(func() {
-								ui.Text(c, deleteLabel).FontSize(13).FontWeight(600).TextColor(p.Red).SingleLine()
 							})
 					})
 				})
@@ -845,58 +809,90 @@ var (
 )
 
 func renderToolActivityList(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, threadID string, items []protocol.TurnItem) {
+	itemKey := func(i int) string {
+		if items[i].ID != "" {
+			return items[i].ID
+		}
+		return fmt.Sprintf("ti-%d", i)
+	}
+	visual := func(it protocol.TurnItem) (state.HTMLVisualData, bool) {
+		liveOut := ""
+		if st != nil {
+			liveOut = st.CommandOutputs[it.ID]
+		}
+		return state.ParseHTMLVisualTurnItem(it, liveOut)
+	}
+	isCard := func(it protocol.TurnItem) bool {
+		if it.Kind == protocol.TurnItemKindNotification {
+			return true
+		}
+		_, ok := visual(it)
+		return ok
+	}
+
 	ui.Column(c.Key("mobile-tool-items")).
 		FillWidth().
-		Gap(8).
+		Gap(12).
 		Children(func() {
-			for i, it := range items {
-				key := it.ID
-				if key == "" {
-					key = fmt.Sprintf("ti-%d", i)
-				}
+			for i := 0; i < len(items); {
+				it := items[i]
 				if it.Kind == protocol.TurnItemKindNotification {
-					renderMobileNotificationCard(c, st, s, p, key, it)
+					renderMobileNotificationCard(c, st, s, p, itemKey(i), it)
+					i++
 					continue
 				}
-				liveOut := ""
-				if st != nil {
-					liveOut = st.CommandOutputs[it.ID]
-				}
-				if vis, ok := state.ParseHTMLVisualTurnItem(it, liveOut); ok {
-					renderMobileHTMLVisualCard(c, st, p, threadID, key, vis)
+				if vis, ok := visual(it); ok {
+					renderMobileHTMLVisualCard(c, st, p, threadID, itemKey(i), vis)
+					i++
 					continue
 				}
-
-				dotColor := p.TextMuted
-				switch it.Phase {
-				case protocol.TurnPhaseRunning, protocol.TurnPhaseForming:
-					dotColor = p.Accent
-				case protocol.TurnPhaseDone:
-					dotColor = p.Green
-				case protocol.TurnPhaseFailed:
-					dotColor = p.Red
+				// A run of tool calls shares one group.
+				end := i + 1
+				for end < len(items) && !isCard(items[end]) {
+					end++
 				}
-				title := nonEmpty(it.Title, nonEmpty(it.ToolName, string(it.Kind)))
-				detail := nonEmpty(it.InputSummary, it.Error)
-
-				ui.Row(c.Key("ti-"+key)).
-					FillWidth().
-					Padding(8, 12).
-					Gap(8).
-					AlignItems(ui.Center).
-					Radius(10).
-					Background(p.Surface).
-					Border(1, p.Border).
-					Children(func() {
-						ui.Box(c).Size(7, 7).Radius(3.5).Background(dotColor).Shrink(0)
-						ui.Column(c).Grow(1).Basis(0).Gap(1).Children(func() {
-							ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(p.Text).MaxLines(1)
-							if detail != "" {
-								ui.Text(c, detail).FontSize(12).TextColor(p.TextMuted).MaxLines(1)
-							}
-						})
-					})
+				start := i
+				Group(c, func() {
+					for k := start; k < end; k++ {
+						renderToolActivityRow(c, p, itemKey(k), items[k])
+					}
+				})
+				i = end
 			}
+		})
+}
+
+// renderToolActivityRow is one tool call in its group: a status glyph, the
+// title, and the argument in mono on a second line.
+func renderToolActivityRow(c *ui.Context, p theme.Palette, key string, it protocol.TurnItem) {
+	title := nonEmpty(it.Title, nonEmpty(it.ToolName, string(it.Kind)))
+	detail := nonEmpty(it.InputSummary, it.Error)
+	RowSeparator(c, ScreenMargin+IconRow+rowGap)
+	ui.Row(c.Key("ti-"+key)).
+		FillWidth().
+		MinHeight(RowHeight).
+		Padding(10, ScreenMargin).
+		Gap(rowGap).
+		AlignItems(ui.Center).
+		Children(func() {
+			switch it.Phase {
+			case protocol.TurnPhaseRunning, protocol.TurnPhaseForming:
+				StatusGlyph(c, StatusRunning)
+			case protocol.TurnPhaseDone:
+				StatusGlyph(c, StatusSettled)
+			case protocol.TurnPhaseFailed:
+				ui.Row(c).Size(IconRow, IconRow).Center().Shrink(0).Children(func() {
+					theme.Icon(c, "xmark", 13, p.DangerInk)
+				})
+			default:
+				StatusGlyph(c, StatusIdle)
+			}
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(func() {
+				Label(c, MetaStrong, title, p.Text).SingleLine()
+				if detail != "" {
+					Label(c, Mono, detail, p.TextMuted).SingleLine()
+				}
+			})
 		})
 }
 
@@ -907,186 +903,129 @@ func renderMobileNotificationCard(c *ui.Context, st *state.AppState, s *Shell, p
 	data := state.ParseNotificationTurnItem(it)
 	expanded := s != nil && s.ExpandedItems[key]
 
-	badgeFg, badgeBg := p.Success, p.SuccessSoft
-	cardBg := p.AccentSoft.Alpha(0.28)
-	borderCol := p.Accent.Alpha(0.32)
-	iconCol := p.AccentInk
+	tone := theme.ToneSuccess
 	switch data.StatusKind {
 	case "failed":
-		badgeFg, badgeBg = p.Red, p.DangerSoft
-		cardBg = p.DangerSoft.Alpha(0.55)
-		borderCol = p.Red.Alpha(0.38)
-		iconCol = p.Red
+		tone = theme.ToneDanger
 	case "needs_you":
-		badgeFg, badgeBg = p.AccentInk, p.AccentSoft
-		cardBg = p.AccentSoft.Alpha(0.45)
-		borderCol = p.Accent.Alpha(0.42)
-		iconCol = p.AccentInk
+		tone = theme.ToneWarning
 	case "working":
-		badgeFg, badgeBg = p.Info, p.InfoSoft
-		cardBg = p.InfoSoft.Alpha(0.40)
-		borderCol = p.Info.Alpha(0.38)
-		iconCol = p.Info
+		tone = theme.ToneInfo
 	}
+	tc := p.Tone(tone)
 
-	ui.Column(c.Key("m-ntf-"+key)).
-		FillWidth().
-		Padding(10, 12).
-		Gap(6).
-		Radius(12).
-		Background(cardBg).
-		Border(1, borderCol).
-		Children(func() {
-			ui.Row(c.Key("m-ntf-hdr-"+key)).
-				FillWidth().
-				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Gap(8).
-				Role(ui.RoleButton).
-				Label(data.Title).
-				OnClick(func() {
-					mygo.Haptics.Selection()
-					if s != nil {
-						s.ensureMaps()
-						s.ExpandedItems[key] = !expanded
-					}
-				}).
-				Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Basis(0).Children(func() {
-						ui.Row(c).
-							Size(24, 24).
-							Center().
-							Radius(6).
-							Background(badgeBg).
-							Shrink(0).
-							Children(func() {
-								ui.Icon(c, mobileNotifBellSVG).Size(13, 13).TextColor(iconCol)
-							})
-						ui.Text(c, data.Title).FontSize(13.5).FontWeight(600).TextColor(p.Text).MaxLines(1)
-					})
-					ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-						ui.Row(c).
-							Padding(2, 7).
-							Radius(theme.PillRadius).
-							Background(badgeBg).
-							AlignItems(ui.Center).
-							Children(func() {
-								ui.Text(c, data.StatusLabel).FontSize(11).FontWeight(600).TextColor(badgeFg).SingleLine()
-							})
-						chev := "chevron.right"
-						if expanded {
-							chev = "chevron.down"
-						}
-						theme.Icon(c, chev, 11, p.TextMuted)
-					})
-				})
-
-			if !expanded {
-				if data.Preview != "" {
-					var previews *state.PlainPreviewCache
-					if s != nil {
-						previews = &s.NotifPreviews
-					}
-					ui.Text(c, previews.Text(key, data.Preview)).FontSize(12.5).TextColor(p.TextMuted).MaxLines(1)
-				}
-			} else {
-				var mdOpts *markdown.Options
+	card := ui.Column(c.Key("m-ntf-"+key)).FillWidth().Radius(RadiusGroup).Clip()
+	CardFill(card, p).Children(func() {
+		hdr := ui.Row(c.Key("m-ntf-hdr-"+key)).
+			FillWidth().
+			MinHeight(RowHeight).
+			Padding(10, 12, 10, 14).
+			AlignItems(ui.Center).
+			Gap(rowGap).
+			Role(ui.RoleButton).
+			Label(data.Title).
+			OnClick(func() {
+				mygo.Haptics.Selection()
 				if s != nil {
-					mdOpts = &s.MarkdownOpts
+					s.ensureMaps()
+					s.ExpandedItems[key] = !expanded
 				}
-				ui.Column(c.Key("m-ntf-body-"+key)).FillWidth().Gap(8).Padding(2, 0, 0, 0).Children(func() {
-					markdown.View(c.Key("m-ntf-md-"+key), data.FullBody, mdOpts).FillWidth()
-					if data.FromThreadID != "" {
-						targetID := data.FromThreadID
-						ui.Row(c.Key("m-ntf-open-"+key)).
-							MinHeight(36).
-							Padding(6, 12).
-							Radius(10).
-							Background(p.AccentSoft).
-							Border(1, p.Accent.Alpha(0.35)).
-							AlignItems(ui.Center).
-							Gap(6).
-							Role(ui.RoleButton).
-							Label("Open crew thread").
-							OnClick(func() {
-								mygo.Haptics.Selection()
-								s.openThread(st, targetID)
-							}).
-							Children(func() {
-								theme.Icon(c, "bubble.left.and.bubble.right", 12, p.AccentInk)
-								ui.Text(c, "Open crew thread").FontSize(12.5).FontWeight(600).TextColor(p.AccentInk).SingleLine()
-							})
-					}
+			})
+		PressFill(hdr, p).Children(func() {
+			ui.Row(c).Size(leadingSlot, leadingSlot).Center().Radius(8).Background(tc.Solid.Alpha(tonalAlpha)).Shrink(0).Children(func() {
+				ui.Icon(c, mobileNotifBellSVG).Size(16, 16).TextColor(tc.Ink)
+			})
+			Label(c, RowTitle, data.Title, p.Text).SingleLine().Grow(1).Basis(0).MinWidth(0)
+			Chip(c, theme.ChipSpec{Kind: theme.ChipTonal, Tone: tone, Label: data.StatusLabel})
+			chev := "chevron.right"
+			if expanded {
+				chev = "chevron.down"
+			}
+			theme.Icon(c, chev, 12, p.TextFaint).Shrink(0)
+		})
+
+		bodyInset := float32(14 + leadingSlot + rowGap)
+		if !expanded {
+			if data.Preview != "" {
+				var previews *state.PlainPreviewCache
+				if s != nil {
+					previews = &s.NotifPreviews
+				}
+				ui.Row(c).FillWidth().Padding(0, 14, 12, bodyInset).Children(func() {
+					Label(c, Meta, previews.Text(key, data.Preview), p.TextMuted).SingleLine().Grow(1).Basis(0).MinWidth(0)
+				})
+			}
+			return
+		}
+		var mdOpts *markdown.Options
+		if s != nil {
+			mdOpts = &s.MarkdownOpts
+		}
+		ui.Column(c.Key("m-ntf-body-"+key)).FillWidth().Gap(10).Padding(0, 14, 14, 14).Children(func() {
+			markdown.View(c.Key("m-ntf-md-"+key), data.FullBody, mdOpts).FillWidth()
+			if data.FromThreadID != "" {
+				targetID := data.FromThreadID
+				Button(c, "m-ntf-open-"+key, ButtonSpec{
+					Variant: ButtonTonal,
+					Compact: true,
+					Icon:    "bubble.left.and.bubble.right",
+					Label:   "Open crew thread",
+				}).AlignSelf(ui.Start).OnClick(func() {
+					mygo.Haptics.Selection()
+					s.openThread(st, targetID)
 				})
 			}
 		})
+	})
 }
 
 func renderMobileHTMLVisualCard(c *ui.Context, st *state.AppState, p theme.Palette, threadID, key string, vis state.HTMLVisualData) {
 	services := c.Services()
 	hasURL := strings.TrimSpace(vis.FileURL) != ""
 
-	ui.Column(c.Key("m-vis-"+key)).
+	card := ui.Column(c.Key("m-vis-"+key)).
 		FillWidth().
-		Padding(12, 14).
-		Gap(10).
-		Radius(14).
-		Background(p.Surface).
-		Border(1, p.Accent.Alpha(0.42)).
-		Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-				ui.Row(c).
-					Size(32, 32).
-					Center().
-					Radius(8).
-					Background(p.AccentSoft).
-					Shrink(0).
-					Children(func() {
-						theme.Icon(c, "sparkles", 15, p.AccentInk)
-					})
-				ui.Column(c).Grow(1).Basis(0).Gap(3).Children(func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Wrap().Gap(6).Children(func() {
-						ui.Row(c).
-							Padding(2, 7).
-							Radius(theme.PillRadius).
-							Background(p.AccentSoft).
-							AlignItems(ui.Center).
-							Children(func() {
-								ui.Text(c, "Interactive Visual").FontSize(10.5).FontWeight(600).TextColor(p.AccentInk).SingleLine()
-							})
-						ui.Text(c, vis.Title).FontSize(14).FontWeight(600).TextColor(p.Text).MaxLines(1)
-					})
-					if vis.Description != "" {
-						ui.Text(c, vis.Description).FontSize(12.5).TextColor(p.TextMuted).MaxLines(2)
-					}
-				})
-			})
-
-			openBtn := ui.Row(c.Key("m-vis-open-"+key)).
-				FillWidth().
-				MinHeight(40).
+		Padding(14).
+		Gap(12).
+		Radius(RadiusGroup)
+	CardFill(card, p).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Start).Gap(rowGap).Children(func() {
+			ui.Row(c).
+				Size(36, 36).
 				Center().
-				Radius(theme.PillRadius).
-				Background(p.Accent).
-				Gap(6).
-				Role(ui.RoleButton).
-				Label("Open Visual")
-			if !hasURL {
-				openBtn.Disabled(true).Opacity(0.45)
-			}
-			openBtn.OnClick(func() {
-				if !hasURL {
-					return
+				Radius(10).
+				Background(p.Accent.Alpha(tonalAlpha)).
+				Shrink(0).
+				Children(func() {
+					theme.Icon(c, "sparkles", 18, p.AccentInk)
+				})
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(4).Children(func() {
+				Label(c, Caption, "Interactive Visual", p.AccentInk).SingleLine()
+				Label(c, RowTitle, vis.Title, p.Text).MaxLines(2)
+				if vis.Description != "" {
+					Label(c, Meta, vis.Description, p.TextMuted).MaxLines(2)
 				}
-				mygo.Haptics.Selection()
-				st.OpenVisualArtifact(threadID, vis.FileURL, vis.Title)
-				services.OpenURL(vis.FileURL)
-			})
-			openBtn.Children(func() {
-				theme.Icon(c, "sparkles", 12.5, p.AccentText)
-				ui.Text(c, "Open Visual").FontSize(13).FontWeight(600).TextColor(p.AccentText).SingleLine()
 			})
 		})
+
+		openBtn := Button(c, "m-vis-open-"+key, ButtonSpec{
+			Variant:  ButtonTonal,
+			Icon:     "sparkles",
+			Label:    "Open Visual",
+			Disabled: !hasURL,
+		}).FillWidth()
+		if !hasURL {
+			openBtn.Opacity(0.45)
+		}
+		openBtn.OnClick(func() {
+			if !hasURL {
+				return
+			}
+			mygo.Haptics.Selection()
+			st.OpenVisualArtifact(threadID, vis.FileURL, vis.Title)
+			services.OpenURL(vis.FileURL)
+		})
+	})
 }
 
 func renderThinkingRow(c *ui.Context, p theme.Palette) {
@@ -1094,13 +1033,13 @@ func renderThinkingRow(c *ui.Context, p theme.Palette) {
 		FillWidth().
 		AlignItems(ui.Center).
 		Gap(8).
-		Padding(2, 2).
+		Padding(2, 0).
 		Children(func() {
 			ui.Box(c).Size(7, 7).Radius(3.5).Background(p.Accent).Shrink(0)
 			if c.Preferences().ReduceMotion {
-				ui.Text(c, "Thinking…").FontSize(12).TextColor(p.TextMuted)
+				Label(c, Meta, "Thinking…", p.TextMuted)
 			} else {
-				theme.ShimmerText(c, "Thinking…", 12, p.TextMuted, p.Text)
+				theme.ShimmerText(c, "Thinking…", typeScale[Meta].Size, p.TextMuted, p.Text)
 			}
 		})
 }
