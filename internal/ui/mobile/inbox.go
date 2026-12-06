@@ -146,7 +146,7 @@ func renderInboxTab(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette
 		})
 
 		// Floating "+" button in bottom-right opens New Thread composer.
-		fab := umobile.FloatingButton(c.Key("mobile-inbox-fab"), "New thread", strokeIcon(func(path *ui.Path, r ui.Rect) {
+		fab := FloatingButton(c.Key("mobile-inbox-fab"), "New thread", strokeIcon(func(path *ui.Path, r ui.Rect) {
 			cx, cy := r.X+r.W/2, r.Y+r.H/2
 			path.MoveTo(cx-7, cy).LineTo(cx+7, cy)
 			path.MoveTo(cx, cy-7).LineTo(cx, cy+7)

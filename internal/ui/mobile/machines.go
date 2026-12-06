@@ -603,15 +603,12 @@ func renderMobilePreferencesSection(c *ui.Context, st *state.AppState, p theme.P
 // --- Connect New Hub Sheet ---
 
 func renderHubPairSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
-	bg := p.Surface
-	umobile.Sheet(c, &s.HubPairSheetOpen, umobile.SheetOptions{
-		Detents:    []float32{0.72, 0.92},
-		Background: &bg,
-		Label:      "Connect new hub",
+	Sheet(c, &s.HubPairSheetOpen, SheetSpec{
+		Detents: []float32{0.72, 0.92},
+		Title:   "Connect new hub",
 	}, func() {
 		ui.Scroll(c.Key("mobile-hub-sheet-scroll")).Fill().Children(func() {
-			ui.Column(c).FillWidth().Padding(8, 16, 24, 16).Gap(14).Children(func() {
-				ui.Text(c, "Connect new hub").FontSize(18).FontWeight(600).TextColor(p.Text)
+			ui.Column(c).FillWidth().Padding(0, ScreenMargin, 24, ScreenMargin).Children(func() {
 				renderHubConnectForm(c, st, s, p, "sheet", true)
 			})
 		})
