@@ -10,7 +10,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	umobile "github.com/egoist/mygo/ui/mobile"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
@@ -40,47 +39,35 @@ func renderInboxTab(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette
 
 	ui.Box(c.Key("mobile-inbox-wrap")).Fill().Children(func() {
 		ui.Column(c).Fill().Children(func() {
-			// Search bar
-			ui.Row(c.Key("mobile-inbox-search-bar")).
+			ui.Column(c.Key("mobile-inbox-search-bar")).
 				FillWidth().
-				Padding(10, 14, 6, 14).
-				Gap(8).
-				AlignItems(ui.Center).
+				Padding(8, ScreenMargin, 4, ScreenMargin).
+				Gap(4).
 				Shrink(0).
 				Children(func() {
-					ui.TextInput(c.Key("mobile-inbox-search"), &s.SearchQuery).
-						Grow(1).
-						Basis(0).
-						MinHeight(44).
-						Padding(10, 14).
-						Radius(12).
-						Background(p.Surface).
-						Border(1, p.Border).
-						FontSize(14).
+					Field(c, "mobile-inbox-search", &s.SearchQuery, FieldSpec{
+						Leading: func() { theme.Icon(c, "magnifyingglass", IconRow, p.TextMuted).Shrink(0) },
+						Trailing: func() {
+							if strings.TrimSpace(s.SearchQuery) == "" {
+								ui.Box(c).Width(10)
+								return
+							}
+							Button(c, "mobile-inbox-search-clear", ButtonSpec{
+								Variant:     ButtonGhost,
+								Compact:     true,
+								Label:       "Clear",
+								AccessLabel: "Clear search",
+							}).OnClick(func() { s.SearchQuery = "" })
+						},
+					}).
 						Placeholder("Search threads…").
 						Keyboard(ui.KeyboardDefault).
 						ReturnKey(ui.ReturnSearch).
 						Label("Search threads")
 
-					if strings.TrimSpace(s.SearchQuery) != "" {
-						ui.Row(c.Key("mobile-inbox-search-clear")).
-							MinHeight(44).
-							PaddingX(10).
-							Center().
-							Radius(10).
-							Role(ui.RoleButton).
-							Label("Clear search").
-							OnClick(func() {
-								s.SearchQuery = ""
-							}).
-							Children(func() {
-								ui.Text(c, "Clear").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
-							})
-					}
+					// Activity filter buckets (normal threads only; Captains stay untouched on Agents tab)
+					renderActivityBucketBar(c, s, bucket, counts)
 				})
-
-			// Activity filter buckets (normal threads only; Captains stay untouched on Agents tab)
-			renderActivityBucketBar(c, s, p, bucket, counts)
 
 			// Scrollable threads list with pull-to-refresh.
 			list := ui.Scroll(c.Key("mobile-inbox-scroll")).
@@ -97,50 +84,47 @@ func renderInboxTab(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette
 			list.Children(func() {
 				ui.Column(c).
 					FillWidth().
-					Padding(4, 0, 96, 0).
-					Gap(16).
+					Padding(12, ScreenMargin, 96, ScreenMargin).
+					Gap(GroupGap).
 					Children(func() {
 						if len(items) == 0 {
-							renderInboxEmpty(c, st, s, p, bucket)
+							renderInboxEmpty(c, st, s, bucket)
 							return
+						}
+
+						section := func(key, title string, threads []protocol.Thread) {
+							ui.Column(c.Key(key)).FillWidth().Shrink(0).Children(func() {
+								SectionLabel(c, theme.SectionLabelSpec{Title: title, Count: fmt.Sprint(len(threads))})
+								Group(c, func() {
+									for _, th := range threads {
+										renderThreadSwipeRow(c, st, s, p, th, bucket)
+									}
+								})
+							})
 						}
 
 						if bucket == bucketInbox {
 							var needsInput, ready []protocol.Thread
 							for _, th := range items {
-								if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || len(st.PendingRequestsFor(th.ID)) > 0 {
+								if threadNeedsYou(st, th) {
 									needsInput = append(needsInput, th)
 								} else {
 									ready = append(ready, th)
 								}
 							}
 							if len(needsInput) > 0 {
-								umobile.Section(c.Key("inbox-sec-active"), "Needs your input", func() {
-									for _, th := range needsInput {
-										renderThreadSwipeRow(c, st, s, p, th, bucket)
-									}
-								})
+								section("inbox-sec-active", "Needs your input", needsInput)
 							}
 							if len(ready) > 0 {
 								title := "Inbox"
 								if len(needsInput) > 0 {
 									title = "Ready"
 								}
-								umobile.Section(c.Key("inbox-sec-recent"), title, func() {
-									for _, th := range ready {
-										renderThreadSwipeRow(c, st, s, p, th, bucket)
-									}
-								})
+								section("inbox-sec-recent", title, ready)
 							}
 							return
 						}
-
-						secTitle := bucketDisplayTitle(bucket)
-						umobile.Section(c.Key("inbox-sec-"+bucket), secTitle, func() {
-							for _, th := range items {
-								renderThreadSwipeRow(c, st, s, p, th, bucket)
-							}
-						})
+						section("inbox-sec-"+bucket, bucketDisplayTitle(bucket), items)
 					})
 			})
 		})
@@ -162,66 +146,31 @@ type activityBucketCounts struct {
 	inbox, working, snoozed, settled int
 }
 
-func renderActivityBucketBar(c *ui.Context, s *Shell, p theme.Palette, active string, counts activityBucketCounts) {
+func renderActivityBucketBar(c *ui.Context, s *Shell, active string, counts activityBucketCounts) {
 	tabs := []struct {
 		id    string
 		label string
-		icon  string
 		count int
 	}{
-		{bucketInbox, "Inbox", "inbox", counts.inbox},
-		{bucketWorking, "Working", "sparkles", counts.working},
-		{bucketSnoozed, "Snoozed", "clock", counts.snoozed},
-		{bucketSettled, "Settled", "check-circle", counts.settled},
+		{bucketInbox, "Inbox", counts.inbox},
+		{bucketWorking, "Working", counts.working},
+		{bucketSnoozed, "Snoozed", counts.snoozed},
+		{bucketSettled, "Settled", counts.settled},
 	}
-
-	ui.Row(c.Key("mobile-activity-buckets")).
-		FillWidth().
-		Padding(2, 14, 8, 14).
-		Gap(6).
-		Shrink(0).
-		Children(func() {
-			for _, tab := range tabs {
-				t := tab
-				isActive := active == t.id
-				pill := ui.Row(c.Key("mobile-bucket-"+t.id)).
-					Grow(1).
-					Basis(0).
-					MinHeight(36).
-					Padding(6, 6).
-					Gap(4).
-					Center().
-					Radius(10).
-					Role(ui.RoleTab).
-					Label("Filter " + t.label).
-					Checked(isActive).
-					OnClick(func() {
-						if s.ActivityBucket != t.id {
-							mygo.Haptics.Selection()
-							s.ActivityBucket = t.id
-						}
-					})
-				if isActive {
-					pill.Background(p.AccentSoft).Border(1, p.Accent.Alpha(0.6))
-				} else {
-					pill.Background(p.Surface).Border(1, p.Border)
-				}
-				pill.Children(func() {
-					fg := p.TextMuted
-					if isActive {
-						fg = p.AccentInk
-					}
-					if svg := theme.GlitchedSVG(t.icon); svg != nil {
-						ui.Icon(c, svg).FontSize(12).TextColor(fg)
-					}
-					lbl := t.label
-					if t.count > 0 {
-						lbl = fmt.Sprintf("%s %d", t.label, t.count)
-					}
-					ui.Text(c, lbl).FontSize(11.5).FontWeight(600).TextColor(fg).SingleLine()
-				})
-			}
-		})
+	selected := 0
+	segments := make([]Segment, len(tabs))
+	for i, t := range tabs {
+		if t.id == active {
+			selected = i
+		}
+		segments[i] = Segment{Label: t.label, AccessLabel: "Filter " + t.label, Key: "mobile-bucket-" + t.id}
+		if t.count > 0 {
+			segments[i].Count = fmt.Sprint(t.count)
+		}
+	}
+	Segmented(c, "mobile-activity-buckets", selected, segments, func(i int) {
+		s.ActivityBucket = tabs[i].id
+	})
 }
 
 func bucketDisplayTitle(bucket string) string {
@@ -237,276 +186,273 @@ func bucketDisplayTitle(bucket string) string {
 	}
 }
 
-func renderInboxEmpty(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, bucket string) {
-	msg := "Inbox zero. Nothing needs you."
-	sub := "Start a thread to run an agent on your hub."
-	showCTA := bucket == bucketInbox
+func renderInboxEmpty(c *ui.Context, st *state.AppState, s *Shell, bucket string) {
+	spec := theme.EmptyStateSpec{
+		Icon:  "checkmark",
+		Title: "Inbox zero. Nothing needs you.",
+		Body:  "Start a thread to run an agent on your hub.",
+		Action: func() {
+			Button(c, "mobile-inbox-empty-cta", ButtonSpec{Variant: ButtonPrimary, Icon: "plus", Label: "Start a thread"}).
+				OnClick(func() {
+					mygo.Haptics.Selection()
+					s.startNewThread(st)
+				})
+		},
+	}
 	if strings.TrimSpace(s.SearchQuery) != "" {
-		msg = "No matching threads."
-		sub = "Try another keyword or clear your search."
-		showCTA = false
+		spec = theme.EmptyStateSpec{Icon: "magnifyingglass", Title: "No matching threads.", Body: "Try another keyword or clear your search."}
 	} else {
 		switch bucket {
 		case bucketWorking:
-			msg = "No working threads."
-			sub = "Active agent runs will appear here."
+			spec = theme.EmptyStateSpec{Icon: "sparkles", Title: "No working threads.", Body: "Active agent runs will appear here."}
 		case bucketSnoozed:
-			msg = "No snoozed threads."
-			sub = "Snooze any thread to revisit it later today, tomorrow, or next week."
+			spec = theme.EmptyStateSpec{Icon: "clock", Title: "No snoozed threads.", Body: "Snooze any thread to revisit it later today, tomorrow, or next week."}
 		case bucketSettled:
-			msg = "No settled threads."
-			sub = "Mark finished threads as settled to keep your inbox clear."
+			spec = theme.EmptyStateSpec{Icon: "checkmark", Title: "No settled threads.", Body: "Mark finished threads as settled to keep your inbox clear."}
 		}
 	}
-	ui.Column(c.Key("mobile-inbox-empty")).
-		FillWidth().
-		AlignItems(ui.Center).
-		Padding(48, 24).
-		Gap(10).
-		Children(func() {
-			if bucket == bucketInbox && strings.TrimSpace(s.SearchQuery) == "" {
-				if svg := theme.GlitchedSVG("inbox"); svg != nil {
-					ui.Icon(c, svg).FontSize(28).TextColor(p.Accent)
-				}
-			}
-			ui.Text(c, msg).FontSize(16).FontWeight(600).TextColor(p.Text).TextAlign(ui.Center)
-			ui.Text(c, sub).FontSize(14).TextColor(p.TextMuted).TextAlign(ui.Center)
-			if showCTA {
-				ui.Row(c.Key("mobile-inbox-empty-cta")).
-					MinHeight(48).
-					Padding(12, 20).
-					Margin(8, 0, 0, 0).
-					Center().
-					Radius(12).
-					Background(p.Accent).
-					Role(ui.RoleButton).
-					Label("Start a thread").
-					OnClick(func() {
-						mygo.Haptics.Selection()
-						s.startNewThread(st)
-					}).
-					Children(func() {
-						ui.Text(c, "Start a thread").FontSize(14).FontWeight(600).TextColor(p.AccentText)
-					})
-			}
-		})
+	ui.Column(c.Key("mobile-inbox-empty")).FillWidth().Children(func() { EmptyState(c, spec) })
 }
 
-func renderThreadSwipeRow(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, th protocol.Thread, bucket string) {
-	sw, ok := s.SwipeStates[th.ID]
-	if !ok {
-		sw = &umobile.SwipeState{}
-		s.SwipeStates[th.ID] = sw
-	}
+// swipeOffset keys a thread row's swipe offset on the root, so an open row
+// stays open while the list rebuilds.
+type swipeOffset struct{ threadID string }
 
+// swipePanelWidth is the width of one swipe action, as umobile.SwipeRow.
+const swipePanelWidth float32 = 80
+
+// swipePanel is one action behind a thread row.
+type swipePanel struct {
+	label string
+	svg   *ui.SVG
+	tone  theme.Tone
+	onTap func()
+}
+
+// archiveSVG is the archive box, drawn in the stroke style of the Glitched
+// icons so it renders the same on every platform.
+var archiveSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v8a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3V9"/><path d="M10 13h4"/></svg>`))
+
+// renderThreadSwipeRow draws a thread row in a Group, over the actions a
+// finger swipes it aside to reveal: Settle (or Back to inbox) to the right,
+// Snooze and Archive (or Archive) to the left.
+func renderThreadSwipeRow(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, th protocol.Thread, bucket string) {
 	threadID := th.ID
 	title := threadDisplayTitle(th)
-	sub := threadMetaLine(c, st, th)
-	dotColor, hasPulse := threadStatusColor(st, p, th)
+	needsYou := threadNeedsYou(st, th)
 	isSnoozedOrSettled := bucket == bucketSnoozed || bucket == bucketSettled
 
-	var leading []umobile.SwipeAction
-	var trailing []umobile.SwipeAction
+	reopen := func() {
+		mygo.Haptics.Selection()
+		reopenMobileThread(st, threadID)
+	}
+	settle := func() {
+		mygo.Haptics.Success()
+		settleMobileThread(st, threadID)
+	}
+	snooze := func() {
+		mygo.Haptics.Selection()
+		s.SnoozeTargetThreadID = threadID
+		s.SnoozeSheetOpen = true
+	}
+	archive := swipePanel{"Archive", archiveSVG, theme.ToneDanger, func() {
+		mygo.Haptics.Medium()
+		archiveThread(st, threadID)
+	}}
+	leading := []swipePanel{{"Settle", theme.GlitchedSVG("check-circle"), theme.ToneSuccess, settle}}
+	trailing := []swipePanel{{"Snooze", theme.GlitchedSVG("clock"), theme.ToneWarning, snooze}, archive}
 	if isSnoozedOrSettled {
-		leading = []umobile.SwipeAction{
-			{
-				Label: "Back to inbox",
-				OnTap: func() {
-					mygo.Haptics.Selection()
-					reopenMobileThread(st, threadID)
-				},
-			},
-		}
-		trailing = []umobile.SwipeAction{
-			{
-				Label:       "Archive",
-				Destructive: true,
-				OnTap: func() {
-					mygo.Haptics.Medium()
-					archiveThread(st, threadID)
-				},
-			},
-		}
-	} else {
-		leading = []umobile.SwipeAction{
-			{
-				Label: "Settle",
-				OnTap: func() {
-					mygo.Haptics.Success()
-					settleMobileThread(st, threadID)
-				},
-			},
-		}
-		trailing = []umobile.SwipeAction{
-			{
-				Label: "Snooze",
-				OnTap: func() {
-					mygo.Haptics.Selection()
-					s.SnoozeTargetThreadID = threadID
-					s.SnoozeSheetOpen = true
-				},
-			},
-			{
-				Label:       "Archive",
-				Destructive: true,
-				OnTap: func() {
-					mygo.Haptics.Medium()
-					archiveThread(st, threadID)
-				},
-			},
+		leading = []swipePanel{{"Back to inbox", theme.GlitchedSVG("undo"), theme.ToneAccent, reopen}}
+		trailing = []swipePanel{archive}
+	}
+
+	// The inline actions a row keeps: tests and screen readers find them.
+	var actions []rowAction
+	switch {
+	case isSnoozedOrSettled:
+		actions = []rowAction{{"reopen-btn-" + threadID, "undo", "Back to inbox " + title, reopen}}
+	case bucket == bucketInbox:
+		actions = []rowAction{
+			{"snooze-btn-" + threadID, "clock", "Snooze " + title, snooze},
+			{"settle-btn-" + threadID, "check-circle", "Settle " + title, settle},
 		}
 	}
 
-	umobile.SwipeRow(c.Key("swipe-"+threadID), sw, umobile.SwipeOptions{
-		Leading:  leading,
-		Trailing: trailing,
-	}, func() {
-		row := umobile.ListRow(c.Key("row-"+threadID), umobile.RowOptions{
-			Title:      title,
-			Subtitle:   sub,
-			Disclosure: true,
-			Leading: func() {
-				ui.Box(c).Size(10, 10).Radius(5).Background(dotColor).Shrink(0)
-			},
-			Trailing: func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-					if hasPulse {
-						statusLabel := "Working"
-						statusCol := p.Accent
-						if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || len(st.PendingRequestsFor(th.ID)) > 0 {
-							statusLabel = "Needs input"
-							statusCol = p.Amber
-						}
-						ui.Text(c, statusLabel).FontSize(11.5).FontWeight(500).TextColor(statusCol).SingleLine()
-					}
-					if isSnoozedOrSettled {
-						ui.Row(c.Key("reopen-btn-"+threadID)).
-							Size(32, 32).
-							Center().
-							Radius(8).
-							Background(p.SurfaceHover).
-							Role(ui.RoleButton).
-							Label("Back to inbox " + title).
-							OnClick(func() {
-								mygo.Haptics.Selection()
-								reopenMobileThread(st, threadID)
-							}).
-							Children(func() {
-								if svg := theme.GlitchedSVG("undo"); svg != nil {
-									ui.Icon(c, svg).FontSize(15).TextColor(p.Accent)
-								}
-							})
-					} else {
-						ui.Row(c.Key("snooze-btn-"+threadID)).
-							Size(32, 32).
-							Center().
-							Radius(8).
-							Background(p.SurfaceHover).
-							Role(ui.RoleButton).
-							Label("Snooze " + title).
-							OnClick(func() {
-								mygo.Haptics.Selection()
-								s.SnoozeTargetThreadID = threadID
-								s.SnoozeSheetOpen = true
-							}).
-							Children(func() {
-								if svg := theme.GlitchedSVG("clock"); svg != nil {
-									ui.Icon(c, svg).FontSize(15).TextColor(p.TextMuted)
-								}
-							})
-						ui.Row(c.Key("settle-btn-"+threadID)).
-							Size(32, 32).
-							Center().
-							Radius(8).
-							Background(p.SurfaceHover).
-							Role(ui.RoleButton).
-							Label("Settle " + title).
-							OnClick(func() {
-								mygo.Haptics.Success()
-								settleMobileThread(st, threadID)
-							}).
-							Children(func() {
-								if svg := theme.GlitchedSVG("check-circle"); svg != nil {
-									ui.Icon(c, svg).FontSize(15).TextColor(p.Green)
-								}
-							})
-					}
-				})
-			},
-		})
-		if row.Clicked() {
-			mygo.Haptics.Selection()
-			s.openThread(st, threadID)
+	// The hairline starts at the title, past the status column.
+	RowSeparator(c, ScreenMargin+IconRow+rowGap)
+	offset := ui.Local(c.Root(), swipeOffset{threadID}, func() ui.Point { return ui.Point{} })
+	box := ui.Grid(c.Key("swipe-" + threadID)).Columns(1).Clip().FillWidth()
+	box.Children(func() {
+		panels := func(list []swipePanel, end bool) {
+			row := ui.Row(c).ColumnStart(1).RowStart(1).AlignSelf(ui.Stretch).AlignItems(ui.Stretch)
+			if end {
+				row.JustifySelf(ui.End)
+			} else {
+				row.JustifySelf(ui.Start)
+			}
+			row.Children(func() {
+				for i, a := range list {
+					t := p.Tone(a.tone)
+					ui.Column(c.Key(i)).
+						Width(swipePanelWidth).
+						Center().
+						Gap(4).
+						Background(theme.Over(t.Solid.Alpha(0.22), p.Card)).
+						Role(ui.RoleButton).
+						Label(a.label).
+						OnClick(func() {
+							*offset = ui.Point{}
+							a.onTap()
+						}).
+						Children(func() {
+							icon(c, "", a.svg, IconRow, t.Ink)
+							Label(c, MetaStrong, a.label, t.Ink).TextAlign(ui.Center).MaxLines(2)
+						})
+				}
+			})
 		}
+		panels(leading, false)
+		panels(trailing, true)
+
+		lead := float32(len(leading)) * swipePanelWidth
+		trail := float32(len(trailing)) * swipePanelWidth
+		ui.Box(c).ColumnStart(1).RowStart(1).Background(p.Card).Draggable(offset, ui.DraggableOptions{
+			Axis:   ui.Horizontal,
+			Bounds: &ui.Rect{X: -trail, W: trail + lead},
+			Snap:   ui.Nearest(ui.Point{}, ui.Point{X: -trail}, ui.Point{X: lead}),
+		}).Children(func() {
+			renderThreadRow(c, st, s, p, th, title, needsYou, actions)
+		})
 	})
 }
 
+// rowAction is an inline action of a thread row: a ghost icon button.
+type rowAction struct {
+	key, icon, label string
+	onTap            func()
+}
+
+// renderThreadRow draws a thread row: the status column, the title on up to
+// two lines with the time on its first line, and the meta line or the amber
+// reason. actions, when set, sits at the trailing end of the meta line, so
+// the title keeps the full width.
+func renderThreadRow(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, th protocol.Thread, title string, needsYou bool, actions []rowAction) {
+	threadID := th.ID
+	meta, metaCol := threadMetaLine(st, th), p.TextMuted
+	if needsYou {
+		meta, metaCol = st.AttentionLabel(th), p.WarningInk
+	}
+	titleCol := p.TextSecondary
+	if needsYou || th.UnreadCount > 0 {
+		titleCol = p.Text
+	}
+	label := title
+	if meta != "" {
+		label += ", " + meta
+	}
+	const actionsInset = 4 // the ghost icons carry their own padding
+	metaEnd := float32(0)
+	if len(actions) > 0 {
+		metaEnd = float32(len(actions))*HitMin + actionsInset - ScreenMargin
+	}
+	row := ui.Column(c.Key("row-"+threadID)).
+		FillWidth().
+		MinHeight(RowHeightTwoLine).
+		Padding(12, ScreenMargin, 12, ScreenMargin).
+		Gap(2).
+		Justify(ui.Center).
+		Role(ui.RoleButton).
+		Label(label)
+	PressFill(row, p).Children(func() {
+		ui.Row(c).FillWidth().Gap(rowGap).AlignItems(ui.Start).Children(func() {
+			// The glyph centers on the title's first line.
+			StatusGlyph(c, threadStatus(st, th)).Margin(1, 0, 0, 0)
+			Label(c, RowTitle, title, titleCol).MaxLines(2).Grow(1).Basis(0).MinWidth(0)
+			if ago := shortAgo(c.Now(), threadActivityTime(th)); ago != "" {
+				theme.Tabular(Label(c, Meta, ago, p.TextFaint)).SingleLine().Shrink(0).Margin(2, 0, 0, 0)
+			}
+		})
+		ui.Row(c).FillWidth().MinHeight(18).Padding(0, metaEnd, 0, IconRow+rowGap).Children(func() {
+			if meta != "" {
+				Label(c, Meta, meta, metaCol).SingleLine().MinWidth(0)
+			}
+		})
+		if len(actions) > 0 {
+			// Centered on the meta line: its center is 21 above the bottom.
+			ui.Row(c).Absolute().Right(actionsInset).Bottom(0).AlignItems(ui.Center).Children(func() {
+				for _, a := range actions {
+					Button(c, a.key, ButtonSpec{Variant: ButtonGhost, Compact: true, SVG: theme.GlitchedSVG(a.icon), AccessLabel: a.label}).OnClick(a.onTap)
+				}
+			})
+		}
+	})
+	if row.Clicked() {
+		mygo.Haptics.Selection()
+		s.openThread(st, threadID)
+	}
+}
+
 func renderSnoozeSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
-	bg := p.Surface
-	umobile.Sheet(c, &s.SnoozeSheetOpen, umobile.SheetOptions{
-		Detents:    []float32{0.52},
-		Background: &bg,
-		Label:      "Snooze thread",
+	tid := s.SnoozeTargetThreadID
+	var th *protocol.Thread
+	if tid != "" {
+		if found, ok := st.FindThread(tid); ok {
+			th = found
+		}
+	}
+	subtitle := ""
+	if th != nil {
+		subtitle = threadDisplayTitle(*th)
+	}
+	Sheet(c, &s.SnoozeSheetOpen, SheetSpec{
+		Detents:  []float32{0.52},
+		Title:    "Snooze thread",
+		Subtitle: subtitle,
 	}, func() {
 		now := c.Now()
-		tid := s.SnoozeTargetThreadID
-		var th *protocol.Thread
-		if tid != "" {
-			if found, ok := st.FindThread(tid); ok {
-				th = found
-			}
+		presets := []struct {
+			key, title, toast string
+			at                time.Time
+			format            string
+		}{
+			{"snooze-later", "☕ Later today", "Later today", computeMobileSnoozeUntil(now, "later"), "3:04 PM"},
+			{"snooze-tomorrow", "🌙 Tomorrow", "Tomorrow", computeMobileSnoozeUntil(now, "tomorrow"), "Mon, 3:04 PM"},
+			{"snooze-nextweek", "🏝 Next week", "Next week", computeMobileSnoozeUntil(now, "next_week"), "Mon Jan 2, 3:04 PM"},
 		}
-
-		laterAt := computeMobileSnoozeUntil(now, "later")
-		tomorrowAt := computeMobileSnoozeUntil(now, "tomorrow")
-		nextWeekAt := computeMobileSnoozeUntil(now, "next_week")
-
-		ui.Column(c).Fill().Padding(6, 16, 16, 16).Gap(10).Children(func() {
-			ui.Text(c, "Snooze thread").FontSize(18).FontWeight(600).TextColor(p.Text)
-			ui.Column(c).FillWidth().Dividers(0.5, p.Border).Children(func() {
-				if umobile.ListRow(c.Key("snooze-later"), umobile.RowOptions{
-					Title:    "☕ Later today",
-					Subtitle: laterAt.Format("3:04 PM"),
-				}).Clicked() {
-					mygo.Haptics.Selection()
-					snoozeMobileThread(st, tid, laterAt, "Later today")
-					s.SnoozeSheetOpen = false
+		ui.Column(c).FillWidth().Padding(0, ScreenMargin, ScreenMargin, ScreenMargin).Gap(GroupGap).Children(func() {
+			Group(c, func() {
+				for _, pr := range presets {
+					when := pr.at.Format(pr.format)
+					GroupRow(c, pr.key, GroupRowSpec{Title: pr.title, Value: when, AccessLabel: pr.title + ", " + when}).
+						OnClick(func() {
+							mygo.Haptics.Selection()
+							snoozeMobileThread(st, tid, pr.at, pr.toast)
+							s.SnoozeSheetOpen = false
+						})
 				}
-				if umobile.ListRow(c.Key("snooze-tomorrow"), umobile.RowOptions{
-					Title:    "🌙 Tomorrow",
-					Subtitle: tomorrowAt.Format("Mon, 3:04 PM"),
-				}).Clicked() {
-					mygo.Haptics.Selection()
-					snoozeMobileThread(st, tid, tomorrowAt, "Tomorrow")
-					s.SnoozeSheetOpen = false
-				}
-				if umobile.ListRow(c.Key("snooze-nextweek"), umobile.RowOptions{
-					Title:    "🏝 Next week",
-					Subtitle: nextWeekAt.Format("Mon Jan 2, 3:04 PM"),
-				}).Clicked() {
-					mygo.Haptics.Selection()
-					snoozeMobileThread(st, tid, nextWeekAt, "Next week")
-					s.SnoozeSheetOpen = false
-				}
+			})
+			Group(c, func() {
 				if th != nil && (th.Disposition == protocol.DispositionSnoozed || th.Disposition == protocol.DispositionSettled || th.Settled) {
-					if umobile.ListRow(c.Key("snooze-back-inbox"), umobile.RowOptions{
+					GroupRow(c, "snooze-back-inbox", GroupRowSpec{
+						Leading:  func() { IconTile(c, "", theme.GlitchedSVG("undo")) },
 						Title:    "Back to inbox",
 						Subtitle: "Return this thread to your inbox now",
-					}).Clicked() {
+					}).OnClick(func() {
 						mygo.Haptics.Selection()
 						reopenMobileThread(st, tid)
 						s.SnoozeSheetOpen = false
-					}
-				} else {
-					if umobile.ListRow(c.Key("snooze-settle"), umobile.RowOptions{
-						Title:    "Settle",
-						Subtitle: "Mark done and move out of your inbox",
-					}).Clicked() {
-						mygo.Haptics.Success()
-						settleMobileThread(st, tid)
-						s.SnoozeSheetOpen = false
-					}
+					})
+					return
 				}
+				GroupRow(c, "snooze-settle", GroupRowSpec{
+					Leading:  func() { IconTile(c, "", theme.GlitchedSVG("check-circle")) },
+					Title:    "Settle",
+					Subtitle: "Mark done and move out of your inbox",
+				}).OnClick(func() {
+					mygo.Haptics.Success()
+					settleMobileThread(st, tid)
+					s.SnoozeSheetOpen = false
+				})
 			})
 		})
 	})
@@ -632,10 +578,10 @@ func classifyMobileThreadBucket(st *state.AppState, th protocol.Thread, now time
 	if th.Kind == protocol.ThreadKindCaptain {
 		return "", false
 	}
-	if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0) {
+	if threadNeedsYou(st, th) {
 		return bucketInbox, true
 	}
-	if th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "" {
+	if threadRunning(th) {
 		return bucketWorking, true
 	}
 	if th.Disposition == protocol.DispositionSnoozed && (th.SnoozedUntil == nil || th.SnoozedUntil.After(now)) {
@@ -732,7 +678,9 @@ func threadMatchesQuery(st *state.AppState, th protocol.Thread, q string) bool {
 	return false
 }
 
-func threadMetaLine(c *ui.Context, st *state.AppState, th protocol.Thread) string {
+// threadMetaLine is the meta line of a thread row: the launch step while a
+// thread sets up, else project and host, and when it is snoozed, until when.
+func threadMetaLine(st *state.AppState, th protocol.Thread) string {
 	if pl := st.PendingLaunch(th.ID); pl != nil && !pl.Failed {
 		if stepLbl := st.ActivePendingStepLabel(th.ID); stepLbl != "" {
 			return stepLbl
@@ -747,23 +695,57 @@ func threadMetaLine(c *ui.Context, st *state.AppState, th protocol.Thread) strin
 	}
 	if th.Disposition == protocol.DispositionSnoozed && th.SnoozedUntil != nil && !th.SnoozedUntil.IsZero() {
 		parts = append(parts, "until "+th.SnoozedUntil.Local().Format("Mon 3:04 PM"))
-	} else {
-		ts := th.UpdatedAt
-		if th.LastMessageAt != nil && !th.LastMessageAt.IsZero() {
-			ts = *th.LastMessageAt
-		}
-		if ago := relativeTime(c.Now(), ts); ago != "" {
-			parts = append(parts, ago)
-		}
 	}
 	return strings.Join(parts, " · ")
 }
 
+// threadActivityTime is when a thread last changed.
+func threadActivityTime(th protocol.Thread) time.Time {
+	if th.LastMessageAt != nil && th.LastMessageAt.After(th.UpdatedAt) {
+		return *th.LastMessageAt
+	}
+	return th.UpdatedAt
+}
+
+// shortAgo is relativeTime without "ago", for the time column of a row.
+func shortAgo(now, ts time.Time) string {
+	ago := relativeTime(now, ts)
+	if ago == "just now" {
+		return "now"
+	}
+	return strings.TrimSuffix(ago, " ago")
+}
+
+func threadNeedsYou(st *state.AppState, th protocol.Thread) bool {
+	return th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0)
+}
+
+func threadRunning(th protocol.Thread) bool {
+	return th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""
+}
+
+// threadStatus is what the leading glyph of a thread row shows.
+func threadStatus(st *state.AppState, th protocol.Thread) Status {
+	switch {
+	case threadNeedsYou(st, th):
+		return StatusNeedsYou
+	case threadRunning(th):
+		return StatusRunning
+	case th.Status == protocol.ThreadStatusError:
+		return StatusFailed
+	case th.Disposition == protocol.DispositionSettled || th.Settled:
+		return StatusSettled
+	case th.UnreadCount > 0:
+		return StatusUnread
+	}
+	return StatusIdle
+}
+
 func threadStatusColor(st *state.AppState, p theme.Palette, th protocol.Thread) (ui.Color, bool) {
-	if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || len(st.PendingRequestsFor(th.ID)) > 0 {
+	if threadNeedsYou(st, th) {
 		return p.Amber, true
 	}
-	if th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "" {
+	if threadRunning(th) {
 		return p.Accent, true
 	}
 	if th.Status == protocol.ThreadStatusError {
