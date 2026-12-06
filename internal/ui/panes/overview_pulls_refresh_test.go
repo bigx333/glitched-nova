@@ -69,7 +69,14 @@ type overviewRefreshHarness struct {
 // given, adjusts the backend before the first frame fetches.
 func newOverviewRefreshHarness(t *testing.T, setup ...func(b *scriptedPullsBackend)) *overviewRefreshHarness {
 	t.Helper()
-	h := &overviewRefreshHarness{t: t, visible: []string{"t1"}}
+	return newOverviewRefreshHarnessShowing(t, []string{"t1"}, setup...)
+}
+
+// newOverviewRefreshHarnessShowing is newOverviewRefreshHarness with the
+// given threads' Overviews visible at the first frame.
+func newOverviewRefreshHarnessShowing(t *testing.T, visible []string, setup ...func(b *scriptedPullsBackend)) *overviewRefreshHarness {
+	t.Helper()
+	h := &overviewRefreshHarness{t: t, visible: visible}
 	h.st = state.NewAppState(nil)
 	h.st.Threads = testThreads()
 	h.backend = &scriptedPullsBackend{pulls: []protocol.PullRequest{testPull(protocol.PullStateOpen)}}
@@ -324,6 +331,31 @@ func TestOverviewLinkedPRsReshowWhileInactiveRefreshesOnActivation(t *testing.T)
 	h.tt.SetWindowActive(true)
 	h.waitFor("re-show refresh on activation", func() bool { return h.pullState() == protocol.PullStateMerged })
 	h.wantCalls(2, "after activation")
+}
+
+// An Overview opened while the window is inactive (launched in the
+// background, a second window) still loads once, says it is loading rather
+// than empty meanwhile, and schedules nothing more until activation.
+func TestOverviewLinkedPRsInitialLoadWhileInactive(t *testing.T) {
+	gate := make(chan struct{})
+	h := newOverviewRefreshHarnessShowing(t, nil, func(b *scriptedPullsBackend) { b.gate = gate })
+	h.tt.SetWindowActive(false)
+	h.show("t1")
+	h.waitFor("initial fetch while inactive", func() bool { return h.backend.count() == 1 })
+	if h.tt.HasText("No pull requests linked to this branch.") {
+		t.Fatal("card claims no linked PRs while the first fetch is in flight")
+	}
+	if !h.tt.HasText(overviewPullsLoadingText) {
+		t.Fatalf("card does not say it is loading; texts=%q", h.tt.Texts())
+	}
+
+	close(gate)
+	h.waitFor("linked PR without activation", func() bool { return h.tt.HasText("#7 Feature") })
+	if h.tt.FramePending() {
+		t.Fatal("inactive window scheduled a refresh after the initial load")
+	}
+	h.tt.Advance(10 * time.Minute)
+	h.wantCalls(1, "inactive after the initial load")
 }
 
 func TestOverviewLinkedPRsRefreshBacksOffOnError(t *testing.T) {

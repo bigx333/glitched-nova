@@ -786,7 +786,13 @@ func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID
 	if len(open) > 0 {
 		count = fmt.Sprintf("%d", len(open))
 	}
-	overviewSection(c, "ov-prs-"+key, theme.SectionLabelSpec{Title: "Linked pull requests", Count: count}, "No pull requests linked to this branch.", rows)
+	empty := "No pull requests linked to this branch."
+	if th != nil && th.ProjectID != "" {
+		if ps := st.ProjectPullsSync(th.ProjectID); ps.Loading && ps.FetchedAt.IsZero() {
+			empty = overviewPullsLoadingText
+		}
+	}
+	overviewSection(c, "ov-prs-"+key, theme.SectionLabelSpec{Title: "Linked pull requests", Count: count}, empty, rows)
 }
 
 func renderOverviewDriveSection(c *ui.Context, st *state.AppState, threadID, leafID string, th *protocol.Thread, key string) {
@@ -897,6 +903,9 @@ const (
 	// showing a pane anew to refetch, so clicking through threads does not
 	// run gh for each.
 	overviewPullsReshowMinAge = 15 * time.Second
+	// overviewPullsLoadingText stands in for the empty state until a
+	// project's first fetch lands.
+	overviewPullsLoadingText = "Loading pull requests…"
 )
 
 type overviewShownKey struct{}
@@ -910,19 +919,22 @@ type overviewShownKey struct{}
 // overviewPullsRefreshInterval. Failures back off from when they land, and
 // a permanent RPC error stops the poll until a hub switch. Activation
 // redraws a frame that read WindowActive, so no timer is kept while the
-// window is in the background. It reports false while the window is
-// inactive, so a re-show waits for activation instead of being used up.
+// window is in the background; only a project's first load runs while it is
+// inactive. It reports false when a refresh waits for activation, so a
+// re-show is not used up meanwhile.
 func (m *Manager) pollOverviewPulls(c *ui.Context, st *state.AppState, threadID string, th *protocol.Thread, reshown bool) bool {
 	if th == nil || th.ProjectID == "" || st.Backend == nil || st.IsRemoteHost(resolveThreadHostID(st, threadID)) {
 		return true
-	}
-	if !c.WindowActive() {
-		return false
 	}
 	projectID := th.ProjectID
 	ps := st.ProjectPullsSync(projectID)
 	if ps.Loading || ps.Stopped {
 		return true
+	}
+	// The first load runs whatever the window's state, since the card has
+	// nothing to show until it lands; refreshes wait for an active window.
+	if initial := ps.FetchedAt.IsZero() && ps.Failures == 0; !initial && !c.WindowActive() {
+		return false
 	}
 	now := c.Now()
 	if now.Before(ps.RetryAt) {
