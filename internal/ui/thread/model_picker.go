@@ -189,7 +189,7 @@ func twoPaneModelsHeight(groups []providerModelGroup) float32 {
 	return min(max(h, minHeight), maxHeight)
 }
 
-// renderModelPickerButton renders the composer's ghost model control and
+// renderModelPickerButton renders the composer's model control and
 // opens its two-pane family+model popover with an integrated effort
 // and Fast/Superfast speed bar.
 func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix, threadID string) {
@@ -212,11 +212,8 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 		Gap(theme.Space6).
 		Tooltip("Select provider, model, and reasoning effort").
 		Label("Model: " + label)
-	// The effort glow and speed border are lit only while the control is
-	// in use; at rest the trigger is a plain ghost control.
-	lit := cs.ShowModelPop || btn.Hovered()
 	fg := p.TextSecondary
-	if lit {
+	if cs.ShowModelPop || btn.Hovered() {
 		fg = p.Text
 	}
 
@@ -233,8 +230,8 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 	})
 
 	btn.Children(func() {
-		renderPickerEffortGlow(c, btn, activeEffort, hasSpeed || !lit)
-		if hasSpeed && lit {
+		renderPickerEffortGlow(c, btn, activeEffort, hasSpeed)
+		if hasSpeed {
 			theme.ElectricBorder(c, string(cs.Speed), cs.SpeedChangedAt, 10)
 		}
 		theme.ProviderTile(c, activeProv, 18)

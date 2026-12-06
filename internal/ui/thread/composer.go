@@ -1125,7 +1125,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 				// Bottom controls row INSIDE the floating card.
 				ui.Row(c.Key(opts.KeyPrefix + "-toolbar")).
 					FillWidth().
-					Padding(theme.Space6, theme.Space8, theme.Space8, theme.Space8).
+					Padding(theme.Space6, theme.Space8, theme.Space8, 0).
 					AlignItems(ui.Center).
 					Justify(ui.SpaceBetween).
 					Gap(theme.Space8).
@@ -1133,7 +1133,9 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 						// Left controls: Two-Pane Model Picker | optional 1x16 divider | optional Access Picker (hidden on Captains)
 						// Shrinks before the right controls: on a narrow composer the
 						// access picker's label ellipsizes instead of running under them.
-						ui.Row(c).AlignItems(ui.Center).Gap(theme.Space2).Shrink(1).MinWidth(0).ClipX().Children(func() {
+						// The bar's left inset is this row's padding, so the clip
+						// leaves room for the model picker's effort glow.
+						ui.Row(c).AlignItems(ui.Center).Gap(theme.Space2).Padding(0, 0, 0, theme.Space8).Shrink(1).MinWidth(0).ClipX().Children(func() {
 							renderModelPickerButton(c, st, cs, opts.KeyPrefix, opts.ThreadID)
 							if !isCaptain {
 								renderPermissionModeButton(c, st, cs, opts.KeyPrefix, opts.ThreadID)
