@@ -68,16 +68,30 @@ func NewRegistry(adapters ...ProviderAdapter) *Registry {
 	for _, a := range adapters {
 		if a != nil {
 			r.adapters[a.DriverID()] = a
-			r.attachRateLimits(a)
+			r.attachAdapterHooks(a)
 		}
 	}
 	return r
 }
 
-func (r *Registry) attachRateLimits(a ProviderAdapter) {
+func (r *Registry) attachAdapterHooks(a ProviderAdapter) {
 	if rep, ok := a.(RateLimitReporter); ok {
 		rep.SetRateLimitStore(r.rateLimits)
 	}
+	if cw, ok := a.(contextWindowLearner); ok {
+		// Synchronous: a window is learned once per model, the write is
+		// small, and nothing is left running at shutdown.
+		cw.SetContextWindowHook(func() { _ = r.saveCache() })
+	}
+}
+
+// contextWindowLearner is an adapter that learns model context windows at run
+// time and keeps them in the provider cache across restarts.
+type contextWindowLearner interface {
+	SetContextWindowHook(fn func())
+	SeedContextWindows(models []protocol.ModelInfo)
+	// ApplyContextWindows returns a copy of models with learned windows set.
+	ApplyContextWindows(models []protocol.ModelInfo) []protocol.ModelInfo
 }
 
 // NewDefaultRegistry registers the built-in native CLI adapters (Claude Code, Codex, and Antigravity ACP).
@@ -137,6 +151,9 @@ func (r *Registry) LoadCache() bool {
 		}
 		p.ID = id
 		r.probes[id] = cloneProviderInfo(p)
+		if cw, ok := r.adapters[id].(contextWindowLearner); ok {
+			cw.SeedContextWindows(p.Models)
+		}
 		loaded++
 	}
 	if loaded > 0 {
@@ -173,7 +190,7 @@ func (r *Registry) Register(adapter ProviderAdapter) {
 		return
 	}
 	id := adapter.DriverID()
-	r.attachRateLimits(adapter)
+	r.attachAdapterHooks(adapter)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.adapters[id] = adapter
@@ -481,15 +498,48 @@ func (r *Registry) rawProbesSnapshotLocked() []protocol.ProviderInfo {
 	out := make([]protocol.ProviderInfo, 0, len(ids))
 	for _, id := range ids {
 		if info, ok := r.probes[id]; ok {
+			cw, learner := r.adapters[id].(contextWindowLearner)
 			if cmp, ok := r.adapters[id].(cachedModelProvider); ok {
-				if models, defModel := cmp.CachedModels(); len(models) > 0 {
+				models, defModel := cmp.CachedModels()
+				switch {
+				case len(models) == 0:
+				case learner:
+					// After a cache load a learner only holds stub entries
+					// for the models sessions have reported since, so merge
+					// them in rather than replace the probed list.
+					info.Models = mergeModelsByID(info.Models, models)
+					if info.DefaultModel == "" {
+						info.DefaultModel = defModel
+					}
+				default:
 					info.Models = models
 					if defModel != "" {
 						info.DefaultModel = defModel
 					}
 				}
 			}
+			if learner {
+				info.Models = cw.ApplyContextWindows(info.Models)
+			}
 			out = append(out, cloneProviderInfo(info))
+		}
+	}
+	return out
+}
+
+// mergeModelsByID returns base followed by the extra models whose IDs base
+// lacks. Entries in base keep their metadata.
+func mergeModelsByID(base, extra []protocol.ModelInfo) []protocol.ModelInfo {
+	out := make([]protocol.ModelInfo, 0, len(base)+len(extra))
+	seen := make(map[string]bool, len(base))
+	for _, m := range base {
+		seen[m.ID] = true
+		out = append(out, m)
+	}
+	for _, m := range extra {
+		if !seen[m.ID] {
+			seen[m.ID] = true
+			out = append(out, m)
 		}
 	}
 	return out
