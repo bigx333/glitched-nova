@@ -164,6 +164,7 @@ func sinkButtons(c *ui.Context) {
 			Button(c, "ks-ghost", ButtonSpec{Variant: ButtonGhost, Icon: "arrow.triangle.branch", Label: "Fork"})
 			Button(c, "ks-danger", ButtonSpec{Variant: ButtonDanger, Label: "Deny"})
 			Button(c, "ks-danger-filled", ButtonSpec{Variant: ButtonDangerFilled, Label: "Delete project"})
+			Button(c, "ks-danger-charged", ButtonSpec{Variant: ButtonDangerCharged, Icon: "bolt", Label: "Interrupt now"})
 		})
 		sinkRow(c, func() {
 			Button(c, "ks-keys", ButtonSpec{Variant: ButtonPrimary, Label: "Allow", Keys: []string{"⌘", "↵"}})

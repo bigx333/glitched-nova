@@ -2698,7 +2698,7 @@ func renderPendingSteer(c *ui.Context, st *state.AppState, threadID, msgID strin
 			theme.Icon(c, "clock", 12, p.TextMuted)
 			theme.Label(c, theme.Small, pendingSteerNote, p.TextMuted).SingleLine()
 			if theme.Button(c, "umsg-steer-interrupt-"+msgID, theme.ButtonSpec{
-				Variant: theme.ButtonSecondary,
+				Variant: theme.ButtonDangerCharged,
 				Size:    theme.SizeCompact,
 				Icon:    "bolt",
 				Label:   "Interrupt now",
