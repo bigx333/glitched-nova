@@ -177,6 +177,9 @@ func (s *AppState) ResetForHubSwitch() {
 	s.DirtyTables = make(map[string]int64)
 	s.LastEventSeq = 0
 	s.Layouts = make(map[string]*ThreadLayout)
+	if s.OnThreadGone != nil {
+		s.OnThreadGone("")
+	}
 
 	s.ClosedTabs = nil
 	s.Tabs = nil

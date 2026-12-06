@@ -64,6 +64,9 @@ type Manager struct {
 	nextBrowserTabID int
 	browserOrder     []*browserTab
 	activeBrowserID  int
+	// keeper holds browser pages past their pane tabs: the agent browser's
+	// leases. Nil keeps none.
+	keeper pageKeeper
 
 	// Thread-safe queue for marshaling background updates onto the UI goroutine
 	// when running headless (st.Window() == nil, e.g. ui.NewTester).
@@ -123,17 +126,50 @@ func (m *Manager) scrollFor(key string) *ui.ScrollState {
 	return s
 }
 
-// ClosePane releases all persistent state and native resources (terminals,
-// webviews) held for a closed pane tab.
-func (m *Manager) ClosePane(threadID, tabID string) {
-	key := paneKey(threadID, tabID)
-	m.closeKey(key)
+// pageKeeper holds browser pages past their pane tabs. Its methods but
+// keeps run on the view's thread.
+type pageKeeper interface {
+	// keeps reports whether a lease holds tab id's page.
+	keeps(id int) bool
+	// threadTab is the tab threadID used last of those it leases, or nil.
+	threadTab(threadID string) *browserTab
+	// detached hears that a kept page lost its pane tab.
+	detached()
+	// closed hears that tab id is gone for good.
+	closed(id int)
 }
 
-func (m *Manager) closeKey(key string) {
+func (m *Manager) setKeeper(k pageKeeper) {
+	m.mu.Lock()
+	m.keeper = k
+	m.mu.Unlock()
+}
+
+func (m *Manager) getKeeper() pageKeeper {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.keeper
+}
+
+// ClosePane releases all persistent state and native resources (terminals,
+// webviews) held for a closed pane tab. A browser page an agent leases is
+// detached instead, and lives on until the lease ends.
+func (m *Manager) ClosePane(threadID, tabID string) {
+	key := paneKey(threadID, tabID)
+	m.closeKey(key, false)
+}
+
+// closeKey releases key's pane state. Unless force, a browser page the
+// keeper keeps is detached from its pane tab rather than destroyed.
+func (m *Manager) closeKey(key string, force bool) {
+	m.mu.Lock()
+	br := m.browsers[key]
+	keeper := m.keeper
+	m.mu.Unlock()
+	keep := br != nil && !force && keeper != nil && keeper.keeps(br.id)
+
 	m.mu.Lock()
 	sh := m.shells[key]
-	br := m.browsers[key]
 	pr := m.previews[key]
 	delete(m.scrolls, key)
 	delete(m.overviews, key)
@@ -141,8 +177,8 @@ func (m *Manager) closeKey(key string) {
 	delete(m.files, key)
 	delete(m.diffs, key)
 	delete(m.shells, key)
-	delete(m.browsers, key)
-	if br != nil {
+	if br != nil && !keep {
+		delete(m.browsers, key)
 		for i, t := range m.browserOrder {
 			if t == br {
 				m.browserOrder = append(m.browserOrder[:i], m.browserOrder[i+1:]...)
@@ -165,8 +201,17 @@ func (m *Manager) closeKey(key string) {
 	if sh != nil {
 		sh.closeTerminal()
 	}
-	if br != nil {
+	switch {
+	case keep:
+		if !br.detached {
+			br.detached = true
+			keeper.detached()
+		}
+	case br != nil:
 		br.closePage()
+		if keeper != nil {
+			keeper.closed(br.id)
+		}
 	}
 	if pr != nil && pr.webView != nil && !pr.webView.IsDestroyed() {
 		pr.webView.Destroy()
@@ -226,7 +271,7 @@ func (m *Manager) PruneThread(threadID string, layout *state.ThreadLayout) {
 	for _, k := range stale {
 		if !seen[k] {
 			seen[k] = true
-			m.closeKey(k)
+			m.closeKey(k, false)
 		}
 	}
 }
@@ -289,7 +334,7 @@ func (m *Manager) Close() {
 	m.mu.Unlock()
 
 	for _, k := range keys {
-		m.closeKey(k)
+		m.closeKey(k, true)
 	}
 }
 

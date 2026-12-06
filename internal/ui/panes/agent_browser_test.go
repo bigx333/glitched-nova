@@ -38,6 +38,11 @@ type fakeBrowsePage struct {
 	waitReadyAt  int
 	pngBytes     []byte
 	openPopupURL string
+	// notLaidOut makes CapturePage fail as a page never shown does, until
+	// Show places it once.
+	notLaidOut bool
+	shows      int
+	captures   int
 }
 
 func newFakeBrowsePage(initialURL string, events browse.Events) *fakeBrowsePage {
@@ -136,6 +141,8 @@ func (f *fakeBrowsePage) IsLoading() bool {
 func (f *fakeBrowsePage) Show(c *ui.Context) ui.Element {
 	f.mu.Lock()
 	u := f.url
+	f.shows++
+	f.notLaidOut = false
 	f.mu.Unlock()
 	return ui.Column(c).Children(func() {
 		ui.Text(c, "FakePage: "+u)
@@ -151,6 +158,10 @@ func (f *fakeBrowsePage) Close() {
 func (f *fakeBrowsePage) CapturePage(context.Context) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.captures++
+	if f.notLaidOut {
+		return nil, browse.ErrNotLaidOut
+	}
 	return append([]byte(nil), f.pngBytes...), nil
 }
 

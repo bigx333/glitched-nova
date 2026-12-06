@@ -606,6 +606,21 @@ func (p *Pages) renderSettingsGeneral(c *ui.Context, st *state.AppState, q strin
 
 		settingRowItem(
 			c,
+			"gen-floating-browser",
+			"Auto-show floating browser",
+			"While an agent uses the browser and its pane is closed or hidden, show the page in a floating browser over the thread, with buttons to dock it back to a pane or close it.",
+			"browser floating popover picture agent preview pane dock",
+			q,
+			func() {
+				floatPtr := ensureBoolPref(&st.Preferences.AutoShowFloatingBrowser, true)
+				if ui.Switch(c.Key("set-floating-browser"), floatPtr).Label("Toggle Auto-show floating browser").Changed() {
+					persistPrefs(st)
+				}
+			},
+		)
+
+		settingRowItem(
+			c,
 			"gen-auto-resume-limit",
 			"Resume after usage limit resets",
 			"When a run stops because a Claude or Codex subscription limit was reached, send \"continue\" to that thread once the limit resets. Skipped if you have sent anything since. Only while the hub keeps running: a restart drops pending resumes. Off by default.",

@@ -337,6 +337,10 @@ type AppState struct {
 	Sandboxes        []protocol.SandboxInstance
 	CustomThemes     []protocol.CustomTheme
 	Preferences      protocol.AppPreferences
+	// OnThreadGone, when set, hears that a thread's client-side resources
+	// (its browser pages) can go: its id as RemoveThread drops it, or ""
+	// for every thread on a hub switch. Wiring, kept across hub switches.
+	OnThreadGone func(threadID string)
 	DaemonInfo       *protocol.DaemonInfo
 	Usage           *protocol.UsageSummary
 	// RateLimits holds the latest subscription usage per provider account,
@@ -1630,6 +1634,9 @@ func (s *AppState) RemoveThread(id string) {
 	delete(s.Layouts, id)
 	delete(s.pendingChatQuotes, id)
 	s.forgetThreadUsage(id)
+	if s.OnThreadGone != nil {
+		s.OnThreadGone(id)
+	}
 
 	s.ClosedTabs = slices.DeleteFunc(s.ClosedTabs, func(tab Tab) bool {
 		return tab.Route.Kind == RouteThread && tab.Route.ID == id

@@ -41,11 +41,17 @@ type AgentBrowser struct {
 	load     time.Duration
 	leaseTTL time.Duration
 	clock    func() time.Time
+	// paint is how long a screenshot waits for a page placed unseen to lay
+	// out before it captures again.
+	paint time.Duration
 
 	mu     sync.Mutex
 	snaps  map[int]webtarget.Snapshot
 	pages  map[int]chan struct{}
 	leases map[int]tabLease
+	// reap fires as the first lease ends while a page is detached, to
+	// destroy pages no lease holds any more; nil while none is detached.
+	reap *time.Timer
 }
 
 type tabLease struct {
@@ -58,9 +64,10 @@ const agentBrowserToolTime = 60 * time.Second
 
 // NewAgentBrowser constructs an AgentBrowser backed by mgr and st.
 // If onView is nil, view work dispatches via st.Dispatch when a live window is
-// attached, or runs serialized under headlessMu when headless.
+// attached, or runs serialized under headlessMu when headless. Its leases
+// keep mgr's pages past their pane tabs.
 func NewAgentBrowser(mgr *Manager, st *state.AppState, onView func(func())) *AgentBrowser {
-	return &AgentBrowser{
+	ab := &AgentBrowser{
 		mgr:      mgr,
 		st:       st,
 		onView:   onView,
@@ -68,9 +75,68 @@ func NewAgentBrowser(mgr *Manager, st *state.AppState, onView func(func())) *Age
 		load:     15 * time.Second,
 		leaseTTL: 5 * time.Minute,
 		clock:    time.Now,
+		paint:    300 * time.Millisecond,
 		snaps:    map[int]webtarget.Snapshot{},
 		pages:    map[int]chan struct{}{},
 		leases:   map[int]tabLease{},
+	}
+	mgr.setKeeper(ab)
+	return ab
+}
+
+// keeps implements pageKeeper: a lease holds the page.
+func (ab *AgentBrowser) keeps(id int) bool { return ab.leaseOwner(id) != "" }
+
+// detached implements pageKeeper: a page outlives its pane until its lease
+// ends, which the reap timer waits for.
+func (ab *AgentBrowser) detached() { ab.armReap() }
+
+// closed implements pageKeeper: tab id is gone, and all it held with it.
+func (ab *AgentBrowser) closed(id int) {
+	ab.mu.Lock()
+	delete(ab.leases, id)
+	delete(ab.snaps, id)
+	delete(ab.pages, id)
+	ab.mu.Unlock()
+}
+
+// armReap sets the reap timer for the first lease to end. It is one shot:
+// reapDue arms it again only while a detached page is still kept.
+func (ab *AgentBrowser) armReap() {
+	ab.mu.Lock()
+	defer ab.mu.Unlock()
+	now := ab.nowLocked()
+	ab.pruneLeasesLocked(now)
+	var next time.Time
+	for _, l := range ab.leases {
+		if next.IsZero() || l.expires.Before(next) {
+			next = l.expires
+		}
+	}
+	if ab.reap != nil {
+		ab.reap.Stop()
+		ab.reap = nil
+	}
+	if next.IsZero() {
+		return
+	}
+	ab.reap = time.AfterFunc(max(next.Sub(now), 0), ab.reapDue)
+}
+
+// reapDue destroys the detached pages whose leases ended, and waits on for
+// those still held.
+func (ab *AgentBrowser) reapDue() {
+	ctx, cancel := context.WithTimeout(context.Background(), agentBrowserToolTime)
+	defer cancel()
+	left := false
+	if err := ab.view(ctx, func() error { left = ab.mgr.reapDetached(); return nil }); err != nil {
+		left = true
+	}
+	ab.mu.Lock()
+	ab.reap = nil
+	ab.mu.Unlock()
+	if left {
+		ab.armReap()
 	}
 }
 
@@ -254,29 +320,46 @@ func (ab *AgentBrowser) threadTab(thread string) *browserTab {
 	return last
 }
 
-// callerTab is the tab a call of thread naming none uses: shown, unless
-// another thread leases it, then thread's own tab, or nil for none.
+// callerTab is the tab a call of thread naming none uses, or nil for none.
+// It never looks past thread's own tabs: the one thread used last of those
+// it leases, else the one shown if it is thread's, else thread's newest
+// that no other thread leases. A call naming no thread uses the one shown.
 // On the view's thread.
-func (ab *AgentBrowser) callerTab(shown *browserTab, thread string) *browserTab {
-	if shown != nil {
-		if owner := ab.leaseOwner(shown.id); owner == "" || owner == thread {
-			return shown
+func (ab *AgentBrowser) callerTab(thread string) *browserTab {
+	ab.forget()
+	if thread == "" {
+		return ab.mgr.activeBrowserTab()
+	}
+	if own := ab.threadTab(thread); own != nil {
+		return own
+	}
+	free := func(t *browserTab) bool {
+		owner := ab.leaseOwner(t.id)
+		return t.threadID == thread && (owner == "" || owner == thread)
+	}
+	if shown := ab.mgr.activeBrowserTab(); shown != nil && free(shown) {
+		return shown
+	}
+	tabs, _ := ab.mgr.browserTabsSnapshot()
+	for i := len(tabs) - 1; i >= 0; i-- {
+		if free(tabs[i]) {
+			return tabs[i]
 		}
 	}
-	return ab.threadTab(thread)
+	return nil
 }
 
-// leasedTab is the tab of id, or for none callerTab's, else the one shown;
-// leased to thread, or why it can't be. On the view's thread.
+// leasedTab is the tab of id, or for none callerTab's, leased to thread,
+// or why it can't be. On the view's thread.
 func (ab *AgentBrowser) leasedTab(id *int, thread string) (*browserTab, error) {
-	t, err := ab.tab(id)
-	if err != nil {
-		return nil, err
-	}
-	if id == nil {
-		if own := ab.callerTab(t, thread); own != nil {
-			t = own
+	var t *browserTab
+	if id != nil {
+		var err error
+		if t, err = ab.tab(id); err != nil {
+			return nil, err
 		}
+	} else if t = ab.callerTab(thread); t == nil {
+		return nil, errors.New("This thread has no browser tab: open one with browser_navigate or browser_tabs new.")
 	}
 	if err := ab.claimLease(t.id, thread); err != nil {
 		return nil, err
@@ -348,19 +431,10 @@ func browserWait(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// tab is the tab of id, or the active one for nil. On the view's thread.
+// tab is the open tab of id. On the view's thread.
 func (ab *AgentBrowser) tab(id *int) (*browserTab, error) {
 	ab.forget()
 	tabs, _ := ab.mgr.browserTabsSnapshot()
-	if id == nil {
-		if len(tabs) == 0 {
-			return nil, errors.New("The browser has no tabs: open one with browser_tabs or browser_navigate.")
-		}
-		if active := ab.mgr.activeBrowserTab(); active != nil {
-			return active, nil
-		}
-		return tabs[len(tabs)-1], nil
-	}
 	for _, t := range tabs {
 		if t.id == *id {
 			return t, nil
@@ -437,17 +511,16 @@ func (ab *AgentBrowser) tabs(ctx context.Context, args browserToolArgs) (string,
 				return err
 			}
 			ab.mgr.closeBrowserTab(ab.st, t)
-			ab.mu.Lock()
-			delete(ab.snaps, t.id)
-			delete(ab.leases, t.id)
-			ab.mu.Unlock()
 		case "release":
 			if args.Tab != nil {
 				if _, err := ab.tab(args.Tab); err != nil {
 					return err
 				}
 			}
-			return ab.releaseLeases(args.Tab, thread)
+			if err := ab.releaseLeases(args.Tab, thread); err != nil {
+				return err
+			}
+			ab.mgr.reapDetached()
 		default:
 			return fmt.Errorf("browser_tabs takes list, new, select, close or release, not %q.", args.Action)
 		}
@@ -532,8 +605,7 @@ func (ab *AgentBrowser) navigate(ctx context.Context, args browserToolArgs) (str
 				return err
 			}
 		case u != "":
-			ab.forget()
-			if t = ab.callerTab(ab.mgr.activeBrowserTab(), thread); t == nil {
+			if t = ab.callerTab(thread); t == nil {
 				t = ab.mgr.openBrowserTab(ab.st, ab.targetThreadID(thread), u)
 				openedFresh = true
 			}
@@ -545,6 +617,7 @@ func (ab *AgentBrowser) navigate(ctx context.Context, args browserToolArgs) (str
 		if err := ab.claimLease(t.id, thread); err != nil {
 			return err
 		}
+		t.floatClosed = false
 		switch {
 		case u != "" && !openedFresh:
 			ab.mgr.navigateBrowserTab(ab.st, t, u)
@@ -610,6 +683,9 @@ func (ab *AgentBrowser) screenshot(ctx context.Context, args browserToolArgs) (b
 		return browsermcp.Reply{}, errors.New("Screenshots are not supported by this browser engine.")
 	}
 	png, err := capturer.CapturePage(ctx)
+	if errors.Is(err, browse.ErrNotLaidOut) {
+		png, err = ab.captureWarmed(ctx, t, capturer)
+	}
 	if err != nil {
 		return browsermcp.Reply{}, fmt.Errorf("Tab %d's screenshot failed: %w", t.id, agentBrowserError(err))
 	}
@@ -618,6 +694,40 @@ func (ab *AgentBrowser) screenshot(ctx context.Context, args browserToolArgs) (b
 		Image:    png,
 		MimeType: "image/png",
 	}, nil
+}
+
+// captureWarmed captures t's page, which has never been shown, once the
+// browser host has placed it unseen for a frame to give it a size. It
+// tries once: a page the host can't place stays unable to be captured.
+func (ab *AgentBrowser) captureWarmed(ctx context.Context, t *browserTab, capturer browse.Capturer) ([]byte, error) {
+	err := ab.view(ctx, func() error {
+		if !ab.mgr.isBrowserTabOpen(t) {
+			return fmt.Errorf("Tab %d was closed.", t.id)
+		}
+		t.warm = true
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		// The warm-up ends even if the call gave up, or the host would keep
+		// placing the page.
+		done, cancel := context.WithTimeout(context.Background(), agentBrowserToolTime)
+		defer cancel()
+		_ = ab.view(done, func() error { t.warm = false; return nil })
+	}()
+	ab.mu.Lock()
+	paint := ab.paint
+	ab.mu.Unlock()
+	if err := browserWait(ctx, paint); err != nil {
+		return nil, err
+	}
+	png, err := capturer.CapturePage(ctx)
+	if errors.Is(err, browse.ErrNotLaidOut) {
+		return nil, errors.New("the page has never been on screen, so it has no size to capture yet. Open the browser pane or the floating browser for this thread and try again.")
+	}
+	return png, err
 }
 
 func (ab *AgentBrowser) snapForRef(ref string) (int, webtarget.Snapshot, error) {

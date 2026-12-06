@@ -31,7 +31,6 @@ import (
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
-	"glitched-nova/internal/ui/tile"
 	"glitched-nova/internal/ui/thread"
 )
 
@@ -232,12 +231,15 @@ func buildRouteRenderer(paneMgr *panes.Manager, pg *pages.Pages) shell.RouteRend
 	}
 	routes.RenderHome = thread.HomeView
 	routes.RenderThread = func(c *ui.Context, st *state.AppState, threadID string) ui.Element {
-		var paneRenderer tile.PaneRenderer
-		if paneMgr != nil {
-			paneMgr.PruneThread(threadID, st.LayoutForThread(threadID))
-			paneRenderer = paneMgr.RendererForThread(st, threadID, nil)
+		if paneMgr == nil {
+			return thread.ThreadWorkspaceView(c, st, threadID, nil)
 		}
-		return thread.ThreadWorkspaceView(c, st, threadID, paneRenderer)
+		paneMgr.PruneThread(threadID, st.LayoutForThread(threadID))
+		paneRenderer := paneMgr.RendererForThread(st, threadID, nil)
+		return ui.Column(c.Key("thread-workspace-" + threadID)).Grow(1).Fill().Children(func() {
+			thread.ThreadWorkspaceView(c, st, threadID, paneRenderer)
+			paneMgr.FloatingBrowser(c, st, threadID)
+		})
 	}
 	return routes
 }
@@ -599,11 +601,13 @@ func runGUI(args []string) error {
 			Content: ui.View(func(c *ui.Context) {
 				c.SetMenuPresentation(ui.PopoverMenus)
 				shell.RootView(c, st, routes)
+				paneMgr.RenderBrowserHost(c, st)
 			}),
 		})
 
 		st.AttachWindow(win)
 		paneMgr.SetBrowserOpener(sysweb.Opener(win))
+		st.OnThreadGone = paneMgr.ForgetBrowserThread
 		win.OnReadyToShow(win.Show)
 
 		// Start the local browsermcp Unix socket bridge so live agent runs can
