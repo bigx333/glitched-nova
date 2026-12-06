@@ -84,9 +84,14 @@
 // when the desktop asks for reduced motion, read from
 // c.Preferences().ReduceMotion as the rest of the app does.
 //
+// ButtonDangerCharged is the one button that animates past a color fade: on
+// hover it glows red with a glitch flicker while the glow fades in, and on
+// press a red strike fires. Each lasts at most MotionBase and asks for no
+// frames once settled. Under reduced motion only the glow fades.
+//
 // # Primitives
 //
-//	Button, ButtonFrame   Primary, Secondary, Ghost, Danger, DangerFilled in three sizes
+//	Button, ButtonFrame   Primary, Secondary, Ghost, Danger, DangerFilled, DangerCharged in three sizes
 //	IconButton            square ghost icon button with tooltip and active state
 //	Chip, TonalChip, NeutralChip, DotChip, CountChip, Dot
 //	Segmented, SegmentedItems

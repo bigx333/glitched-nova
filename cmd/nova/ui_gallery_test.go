@@ -39,6 +39,7 @@ type galleryScene struct {
 	empty bool                // start from an empty AppState instead of the fixture
 	view  func(c *ui.Context) // renders in place of the app shell
 	setup func(g *gallery)    // runs after the first frame
+	still bool                // setup leaves a frame mid-animation; skip the final settle
 }
 
 func nav(r state.Route) func(*gallery) {
@@ -132,6 +133,34 @@ func galleryScenes() []galleryScene {
 		{name: "automations-empty", empty: true, setup: nav(state.Route{Kind: state.RouteAutomations})},
 		{name: "drive-empty", empty: true, setup: nav(state.Route{Kind: state.RouteDrive})},
 		kitchenSinkScene(),
+		dangerChargedScene("danger-charged-hover", false),
+		dangerChargedScene("danger-charged-press", true),
+	}
+}
+
+// dangerChargedScene rests the pointer on the kitchen sink's charged danger
+// button, settled. With press it holds the button down and captures the
+// strike 40ms in.
+func dangerChargedScene(name string, press bool) galleryScene {
+	sink := theme.NewKitchenSinkState()
+	return galleryScene{
+		name:  name,
+		view:  func(c *ui.Context) { theme.KitchenSink(c, sink) },
+		still: press,
+		setup: func(g *gallery) {
+			r, ok := g.tt.Find("Interrupt now")
+			if !ok {
+				g.t.Fatal("kitchen sink has no Interrupt now button")
+			}
+			x, y := r.X+r.W/2, r.Y+r.H/2
+			g.tt.Move(x, y)
+			g.settle()
+			if press {
+				g.tt.Press(x, y)
+				g.tt.Advance(40 * time.Millisecond)
+				g.tt.Frame()
+			}
+		},
 	}
 }
 
@@ -184,7 +213,9 @@ func TestUIGallery(t *testing.T) {
 				if sc.setup != nil {
 					sc.setup(g)
 				}
-				g.settle()
+				if !sc.still {
+					g.settle()
+				}
 				g.write(filepath.Join(outDir, name))
 			})
 		}
