@@ -892,6 +892,8 @@ func claudePermissionMode(mode protocol.PermissionMode) string {
 func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl *TurnControl) (Session, error) {
 	cacheSt := claudeIdleSettings(req.Cwd, a.cfg.Env, req.Env)
 	cacheSt.limited = &a.rateLimited
+	cacheSt.applyAutoCompactArgs(a.cfg.ExtraArgs)
+	cacheSt.applyAutoCompactArgs(req.ExtraArgs)
 
 	if req.ResumeOnly {
 		if strings.TrimSpace(req.ProviderSessionID) == "" {
@@ -2098,6 +2100,8 @@ func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tool
 				Resumed:           s.req.ProviderSessionID != "",
 			},
 		})
+	case "compact_boundary":
+		s.handleCompactBoundary(raw)
 	case "steered", "steer_ack":
 		acked, ok := s.ctrl.AckSteer(steerID)
 		id := steerID
@@ -3126,11 +3130,7 @@ func (s *claudeSession) mergeAndEmitUsageMeta(meta claudeUsageMeta) protocol.Tok
 		if s.cache != nil {
 			compactExpires = s.cache.compactable(s.lastPromptTokens, s.cacheExpires)
 		}
-		ctxUsage = &protocol.ContextUsage{UsedTokens: s.lastPromptTokens}
-		if limit > 0 {
-			ctxUsage.LimitTokens = limit
-			ctxUsage.PercentUsed = min(float64(s.lastPromptTokens)/float64(limit)*100, 100)
-		}
+		ctxUsage = s.contextUsageLocked(limit)
 	}
 	s.stateMu.Unlock()
 
@@ -3143,6 +3143,52 @@ func (s *claudeSession) mergeAndEmitUsageMeta(meta claudeUsageMeta) protocol.Tok
 		},
 	})
 	return merged
+}
+
+// contextUsageLocked reports lastPromptTokens against the context window
+// limit and Claude Code's auto-compact threshold for the session's model.
+// Callers hold stateMu.
+func (s *claudeSession) contextUsageLocked(limit int64) *protocol.ContextUsage {
+	cu := &protocol.ContextUsage{UsedTokens: s.lastPromptTokens}
+	if limit > 0 {
+		model := s.model
+		if model == "" {
+			model = s.req.Model
+		}
+		cu.LimitTokens = limit
+		cu.PercentUsed = min(float64(s.lastPromptTokens)/float64(limit)*100, 100)
+		cu.CompactAtTokens = s.cache.compactAt(limit, model)
+	}
+	return cu
+}
+
+// handleCompactBoundary drops the context size to the compacted prompt as
+// soon as Claude Code reports a compaction, instead of at the next turn.
+func (s *claudeSession) handleCompactBoundary(raw []byte) {
+	var frame struct {
+		ParentToolUseID string `json:"parent_tool_use_id"`
+		Meta            struct {
+			PostTokens int64 `json:"post_tokens"`
+		} `json:"compact_metadata"`
+	}
+	if json.Unmarshal(raw, &frame) != nil || frame.ParentToolUseID != "" || frame.Meta.PostTokens <= 0 {
+		return
+	}
+	limit := s.contextLimit()
+	s.stateMu.Lock()
+	s.lastPromptTokens = frame.Meta.PostTokens
+	ctxUsage := s.contextUsageLocked(limit)
+	compactExpires := s.cache.compactable(s.lastPromptTokens, s.cacheExpires)
+	usage := s.lastUsage
+	s.stateMu.Unlock()
+	s.emit(AgentEvent{
+		Kind: EventUsageUpdate,
+		UsageUpdate: &UsageUpdateEvent{
+			Usage:        usage,
+			ContextUsage: ctxUsage,
+			CacheExpires: compactExpires,
+		},
+	})
 }
 
 func (s *claudeSession) mergeAndEmitUsage(u protocol.TokenUsage) protocol.TokenUsage {

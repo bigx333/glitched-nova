@@ -501,3 +501,104 @@ type discardWriteCloser struct{}
 
 func (discardWriteCloser) Write(p []byte) (int, error) { return len(p), nil }
 func (discardWriteCloser) Close() error                { return nil }
+
+func drainUsageUpdates(sess *claudeSession) []*UsageUpdateEvent {
+	var out []*UsageUpdateEvent
+	for len(sess.events) > 0 {
+		if ev := <-sess.events; ev.UsageUpdate != nil {
+			out = append(out, ev.UsageUpdate)
+		}
+	}
+	return out
+}
+
+// Assistant and result updates report Claude Code's auto-compact threshold
+// next to the window; none when auto-compact is off or the window unknown.
+func TestClaudeContextUsageReportsCompactAt(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		disabled bool
+		want     int64
+	}{
+		{"enabled", false, 967_000},
+		{"disabled", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := newContextTestClaudeSession(SessionRequest{})
+			sess.cache.auto.disabled = tc.disabled
+			claudeInit(sess, "claude-opus-5-5")
+			sess.handleLine([]byte(`{"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":10,"cache_read_input_tokens":80000,"output_tokens":5}}}`))
+			if cu := lastContextUsage(t, sess); cu.LimitTokens != 0 || cu.CompactAtTokens != 0 {
+				t.Fatalf("unknown window: ContextUsage = %+v, want no limit and no threshold", cu)
+			}
+			sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s",
+				"usage":{"input_tokens":10,"cache_read_input_tokens":90000,"output_tokens":5,
+					"iterations":[{"input_tokens":10,"cache_read_input_tokens":90000,"output_tokens":5}]},
+				"modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}}`))
+			if cu := lastContextUsage(t, sess); cu.LimitTokens != 1_000_000 || cu.CompactAtTokens != tc.want {
+				t.Fatalf("result: ContextUsage = %+v, want limit 1000000 compactAt %d", cu, tc.want)
+			}
+			sess.handleLine([]byte(`{"type":"assistant","message":{"id":"m2","content":[],"usage":{"input_tokens":10,"cache_read_input_tokens":95000,"output_tokens":5}}}`))
+			if cu := lastContextUsage(t, sess); cu.LimitTokens != 1_000_000 || cu.CompactAtTokens != tc.want {
+				t.Fatalf("assistant: ContextUsage = %+v, want limit 1000000 compactAt %d", cu, tc.want)
+			}
+		})
+	}
+}
+
+// A compact_boundary drops the context to post_tokens at once and clears the
+// idle-compaction expiry once the context falls below the minimum.
+func TestClaudeCompactBoundaryDropsContext(t *testing.T) {
+	sess := newContextTestClaudeSession(SessionRequest{})
+	sess.cache.idle, sess.cache.min = true, claudeDefaultIdleCompactMinTokens
+	claudeInit(sess, "claude-opus-5-5")
+	sess.handleLine([]byte(`{"type":"result","subtype":"success","session_id":"s",
+		"usage":{"input_tokens":10,"cache_read_input_tokens":250000,"cache_creation_input_tokens":100,"output_tokens":5,
+			"cache_creation":{"ephemeral_1h_input_tokens":100},
+			"iterations":[{"input_tokens":10,"cache_read_input_tokens":250000,"cache_creation_input_tokens":100,"output_tokens":5}]},
+		"modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}}`))
+	before := drainUsageUpdates(sess)
+	if len(before) == 0 || before[len(before)-1].CacheExpires.IsZero() {
+		t.Fatalf("setup: want idle compaction expiry before the boundary, got %+v", before)
+	}
+
+	sess.handleLine([]byte(`{"type":"system","subtype":"compact_boundary","session_id":"s","compact_metadata":{"trigger":"auto","pre_tokens":250110,"post_tokens":40000}}`))
+	got := drainUsageUpdates(sess)
+	if len(got) != 1 || got[0].ContextUsage == nil {
+		t.Fatalf("compact_boundary updates = %+v, want one with ContextUsage", got)
+	}
+	u := got[0]
+	cu := u.ContextUsage
+	if cu.UsedTokens != 40_000 || cu.LimitTokens != 1_000_000 || cu.PercentUsed != 4 || cu.CompactAtTokens != 967_000 {
+		t.Fatalf("ContextUsage = %+v, want used 40000 limit 1000000 pct 4 compactAt 967000", cu)
+	}
+	if !u.CacheExpires.IsZero() {
+		t.Fatalf("CacheExpires = %v, want cleared below the idle minimum", u.CacheExpires)
+	}
+	if u.Usage != before[len(before)-1].Usage {
+		t.Fatalf("Usage = %+v, want unchanged %+v", u.Usage, before[len(before)-1].Usage)
+	}
+}
+
+// A compact_boundary without post_tokens, or from a subagent, changes nothing.
+func TestClaudeCompactBoundaryIgnoredWithoutMainPostTokens(t *testing.T) {
+	for name, line := range map[string]string{
+		"no metadata":    `{"type":"system","subtype":"compact_boundary","session_id":"s"}`,
+		"no post_tokens": `{"type":"system","subtype":"compact_boundary","session_id":"s","compact_metadata":{"trigger":"manual","pre_tokens":90000}}`,
+		"subagent":       `{"type":"system","subtype":"compact_boundary","session_id":"s","parent_tool_use_id":"toolu_1","compact_metadata":{"post_tokens":4000}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			sess := newContextTestClaudeSession(SessionRequest{})
+			claudeInit(sess, "claude-opus-5-5")
+			sess.handleLine([]byte(`{"type":"assistant","message":{"id":"m1","content":[],"usage":{"input_tokens":10,"cache_read_input_tokens":90000,"output_tokens":5}}}`))
+			drainUsageUpdates(sess)
+			sess.handleLine([]byte(line))
+			if got := drainUsageUpdates(sess); len(got) != 0 {
+				t.Fatalf("compact_boundary emitted %+v", got[0])
+			}
+			if got := sess.lastPromptTokens; got != 90010 {
+				t.Fatalf("context = %d, want 90010", got)
+			}
+		})
+	}
+}

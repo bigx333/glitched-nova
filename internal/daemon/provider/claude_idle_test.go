@@ -414,3 +414,156 @@ func TestAntigravityACPResumeOnlyAndGeminiGate(t *testing.T) {
 		t.Fatalf("SendTurn /compact: %v", err)
 	}
 }
+
+// compactable must see the context size (the last iterations entry), not the
+// result's top-level usage, which sums every API call in the turn.
+func TestClaudeResultIdleCompactUsesLastIteration(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name        string
+		lastPrompt  int64
+		wantExpires bool
+	}{
+		{"last iteration below min", 132_000, false},
+		{"last iteration at min", 210_000, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := newContextTestClaudeSession(SessionRequest{})
+			sess.adapter = NewClaudeAdapter(ClaudeConfig{Now: func() time.Time { return now }})
+			sess.cache = &claudeCacheState{idle: true, min: claudeDefaultIdleCompactMinTokens}
+			claudeInit(sess, "claude-opus-5-5")
+			drainContextUsage(sess)
+			sess.handleLine([]byte(fmt.Sprintf(`{"type":"result","subtype":"success","session_id":"s",
+				"usage":{"input_tokens":20,"cache_read_input_tokens":360000,"cache_creation_input_tokens":2000,"output_tokens":600,
+					"cache_creation":{"ephemeral_1h_input_tokens":2000},
+					"iterations":[
+						{"input_tokens":10,"cache_read_input_tokens":100000,"cache_creation_input_tokens":1000,"output_tokens":300},
+						{"input_tokens":10,"cache_read_input_tokens":%d,"cache_creation_input_tokens":1000,"output_tokens":300}]},
+				"modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}}`, tc.lastPrompt-1010)))
+			var last *UsageUpdateEvent
+			for len(sess.events) > 0 {
+				if ev := <-sess.events; ev.UsageUpdate != nil && ev.UsageUpdate.ContextUsage != nil {
+					last = ev.UsageUpdate
+				}
+			}
+			if last == nil || last.ContextUsage.UsedTokens != tc.lastPrompt {
+				t.Fatalf("usage update = %+v, want context %d", last, tc.lastPrompt)
+			}
+			if got := !last.CacheExpires.IsZero(); got != tc.wantExpires {
+				t.Fatalf("CacheExpires = %v, want set %v", last.CacheExpires, tc.wantExpires)
+			}
+		})
+	}
+}
+
+func TestParseClaudeAutoCompactWindow(t *testing.T) {
+	for _, tc := range []struct {
+		raw          any
+		want         int64
+		isAuto, okay bool
+	}{
+		{" Auto ", 0, true, true},
+		{float64(400_000), 400_000, false, true},
+		{json.Number("250000"), 250_000, false, true},
+		{"400000", 400_000, false, true},
+		{"400k", 400_000, false, true},
+		{"400K", 400_000, false, true},
+		{"1m", 1_000_000, false, true},
+		{"1M", 1_000_000, false, true},
+		{"0.5m", 500_000, false, true},
+		{"1.5k", 100_000, false, true},
+		{float64(50_000), 100_000, false, true},
+		{float64(0), 0, false, false},
+		{float64(-5), 0, false, false},
+		{"-400k", 0, false, false},
+		{"abc", 0, false, false},
+		{"", 0, false, false},
+		{nil, 0, false, false},
+		{true, 0, false, false},
+	} {
+		w, isAuto, ok := parseClaudeAutoCompactWindow(tc.raw)
+		if w != tc.want || isAuto != tc.isAuto || ok != tc.okay {
+			t.Errorf("parse(%#v) = (%d, %v, %v), want (%d, %v, %v)", tc.raw, w, isAuto, ok, tc.want, tc.isAuto, tc.okay)
+		}
+	}
+}
+
+func TestClaudeCompactAtPolicy(t *testing.T) {
+	const model = "claude-opus-5-5[1m]"
+	for _, tc := range []struct {
+		name        string
+		user, local string // ~/.claude/settings.json, <ws>/.claude/settings.local.json
+		env         map[string]string
+		args        []string
+		limit       int64
+		model       string
+		want        int64
+	}{
+		{name: "default 1M", limit: 1_000_000, want: 967_000},
+		{name: "default 200k", limit: 200_000, want: 167_000},
+		{name: "unknown limit", limit: 0, want: 0},
+		{name: "autoCompactWindow", user: `{"autoCompactWindow":400000}`, limit: 1_000_000, want: 367_000},
+		{name: "autoCompactWindow string", user: `{"autoCompactWindow":"400k"}`, limit: 1_000_000, want: 367_000},
+		{name: "autoCompactWindow above limit", user: `{"autoCompactWindow":400000}`, limit: 200_000, want: 167_000},
+		{name: "later file wins", user: `{"autoCompactWindow":400000}`, local: `{"autoCompactWindow":600000}`, limit: 1_000_000, want: 567_000},
+		{name: "later top-level auto ignored", user: `{"autoCompactWindow":400000}`, local: `{"autoCompactWindow":"auto"}`, limit: 1_000_000, want: 367_000},
+		{name: "later top-level beats earlier modelSettings", user: `{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":450000}}}`, local: `{"autoCompactWindow":400000}`, limit: 1_000_000, want: 367_000},
+		{name: "later modelSettings auto clears earlier", user: `{"autoCompactWindow":400000}`, local: `{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"auto"}}}`, limit: 1_000_000, want: 967_000},
+		{name: "env 400k", env: map[string]string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400k"}, limit: 1_000_000, want: 367_000},
+		{name: "env 1m", env: map[string]string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "1m"}, limit: 1_000_000, want: 967_000},
+		{name: "env 50k clamps to 100k", env: map[string]string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "50k"}, limit: 1_000_000, want: 67_000},
+		{name: "settings env", user: `{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"400000"}}`, limit: 1_000_000, want: 367_000},
+		{name: "modelSettings beats top level", user: `{"autoCompactWindow":400000,"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":300000}}}`, limit: 1_000_000, want: 267_000},
+		{name: "modelSettings auto resets", user: `{"autoCompactWindow":400000,"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"auto"}}}`, limit: 1_000_000, want: 967_000},
+		{name: "modelSettings other model", user: `{"autoCompactWindow":400000,"modelSettings":{"claude-sonnet-5-5":{"autoCompactWindow":300000}}}`, limit: 1_000_000, want: 367_000},
+		{name: "env beats settings and arg", user: `{"autoCompactWindow":600000,"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":300000}}}`, env: map[string]string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400k"}, args: []string{"--autocompact", "auto"}, limit: 1_000_000, want: 367_000},
+		{name: "arg 400k", args: []string{"--autocompact", "400k"}, limit: 1_000_000, want: 367_000},
+		{name: "arg auto beats settings", user: `{"autoCompactWindow":400000,"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":300000}}}`, args: []string{"--autocompact=auto"}, limit: 1_000_000, want: 967_000},
+		{name: "autoCompactEnabled false", user: `{"autoCompactEnabled":false}`, limit: 1_000_000, want: 0},
+		{name: "DISABLE_AUTO_COMPACT", env: map[string]string{"DISABLE_AUTO_COMPACT": "1"}, limit: 1_000_000, want: 0},
+		{name: "DISABLE_COMPACT", env: map[string]string{"DISABLE_COMPACT": "1"}, limit: 1_000_000, want: 0},
+		{name: "DISABLE_COMPACT yes", env: map[string]string{"DISABLE_COMPACT": "yes"}, limit: 1_000_000, want: 0},
+		{name: "invalid values ignored", user: `{"autoCompactWindow":400000,"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":"abc"}}}`, local: `{"autoCompactWindow":-5}`, env: map[string]string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "-1"}, args: []string{"--autocompact", "bogus"}, limit: 1_000_000, want: 367_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			home := filepath.Join(tmp, "home")
+			ws := filepath.Join(tmp, "ws")
+			for _, d := range []string{filepath.Join(home, ".claude"), filepath.Join(ws, ".claude")} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.user != "" {
+				_ = os.WriteFile(filepath.Join(home, ".claude", "settings.json"), []byte(tc.user), 0o600)
+			}
+			if tc.local != "" {
+				_ = os.WriteFile(filepath.Join(ws, ".claude", "settings.local.json"), []byte(tc.local), 0o600)
+			}
+			env := map[string]string{
+				"HOME":                            home,
+				"CLAUDE_CONFIG_DIR":               "",
+				"DISABLE_AUTO_COMPACT":            "",
+				"DISABLE_COMPACT":                 "",
+				"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "",
+			}
+			st := claudeIdleSettings(ws, env, tc.env)
+			st.applyAutoCompactArgs(tc.args)
+			m := tc.model
+			if m == "" {
+				m = model
+			}
+			if got := st.compactAt(tc.limit, m); got != tc.want {
+				t.Fatalf("compactAt(%d, %q) = %d, want %d", tc.limit, m, got, tc.want)
+			}
+		})
+	}
+
+	var nilState *claudeCacheState
+	if got := nilState.compactAt(200_000, ""); got != 167_000 {
+		t.Fatalf("nil compactAt = %d, want 167000", got)
+	}
+	if got := (&claudeCacheState{}).compactAt(1_000_000, ""); got != 967_000 {
+		t.Fatalf("zero-value compactAt = %d, want 967000", got)
+	}
+}
