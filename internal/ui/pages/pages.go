@@ -254,7 +254,7 @@ func toolbarFilters(c *ui.Context, build func()) ui.Element {
 // field inside one field frame. The key names the input.
 func pageSearch(c *ui.Context, key string, value *string, handle *ui.Handle, placeholder string, width float32) ui.Element {
 	p := theme.Current(c)
-	box := ui.Row(c).Width(width).AlignItems(ui.Center).Gap(theme.Space6).Shrink(1)
+	box := ui.Row(c).Width(width).MinWidth(0).AlignItems(ui.Center).Gap(theme.Space6).Shrink(1)
 	theme.FieldFrame(box, p, theme.SizeDefault, box.FocusWithin())
 	return box.Children(func() {
 		theme.Icon(c, "magnifyingglass", theme.IconControl, p.TextMuted)

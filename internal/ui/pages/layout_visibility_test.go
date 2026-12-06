@@ -28,6 +28,10 @@ func TestPageToolbarsFitMinimumWindow(t *testing.T) {
 			[]string{"Automation status", "Search automations...", "Project", "New Automation"}},
 		{"Drive", state.Route{Kind: state.RouteDrive, ID: "vol-user-1"},
 			[]string{"User", "Thread", "New Volume", "Refresh", "History", "Upload"}},
+		{"Drive skills", state.Route{Kind: state.RouteDrive, Section: "skills"},
+			[]string{"Files", "Memory (1)", "Skills (1)", "MCP Servers (1)", "Search skills..."}},
+		{"Drive MCP", state.Route{Kind: state.RouteDrive, Section: "mcp"},
+			[]string{"Files", "Memory (1)", "Skills (1)", "MCP Servers (1)", "Search MCP servers & templates..."}},
 	}
 	for _, pg := range pagesUnderTest {
 		t.Run(pg.name, func(t *testing.T) {

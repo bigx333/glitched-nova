@@ -291,7 +291,7 @@ func (p *Pages) RenderDrive(c *ui.Context, st *state.AppState, route state.Route
 			}
 			if placeholder != "" {
 				ui.Box(c).Grow(1)
-				ui.Row(c).AlignItems(ui.Center).Padding(0, theme.Space8, 0, 0).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Padding(0, theme.Space8, 0, 0).Shrink(1).MinWidth(0).Children(func() {
 					pageSearch(c, "exp-search", &p.Explore.Search, &p.Explore.SearchHandle, placeholder, 260)
 				})
 			}
