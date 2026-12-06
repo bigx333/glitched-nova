@@ -169,35 +169,27 @@ func renderMainPanel(c *ui.Context, st *state.AppState, routes RouteRenderer, si
 	p := theme.Current(c)
 	route := st.ActiveRoute()
 
-	leftMargin := float32(8)
+	leftMargin := theme.Space8
 	if sidebarOpen {
 		leftMargin = 0
 	}
 
-	// Floating inset MainPanel: bg-panel, 12px radius, 0 top margin under 40px tab strip,
-	// 8px right & bottom (and 8px left when sidebar closed), 0.5px hairline + subtle shadow.
-	panel := ui.Column(c.Key("nova-main-panel")).
+	// The content panel sits one step above the chrome, inset 8 from the
+	// window edges and flush under the tab strip, whose active tab joins it.
+	panel := theme.PanelSurface(ui.Column(c.Key("nova-main-panel")), p).
 		Grow(1).
 		FillHeight().
-		Margin(0, 8, 8, leftMargin).
-		Radius(theme.PanelRadius).
-		Background(p.Panel).
-		Border(theme.HairlineWidth, p.CardHairline).
+		Margin(0, theme.Space8, theme.Space8, leftMargin).
 		Clip()
-	if p.Dark {
-		panel.Shadow(0, 0, 0, 1, p.CardShadow)
-	} else {
-		panel.Shadow(0, 1, 3, 0, p.CardShadow)
-	}
 
 	panel.Children(func() {
 		// Optional global connection / status banner
 		renderGlobalBanner(c, st)
 
-		// Sticky 44px AppTopBar on non-thread routes (threads use per-tile 44px PaneTabStrip)
+		// Slim page header on non-thread routes (threads use per-tile PaneTabStrip).
+		// No divider: a page toolbar directly below reads as one block with it.
 		if route.Kind != state.RouteThread {
 			AppTopBar(c, st, route)
-			theme.Divider(c)
 		}
 
 		// Active route outlet
@@ -331,13 +323,13 @@ func syncWindLayer(c *ui.Context, st *state.AppState, host, workspace ui.Element
 
 func renderGlobalBanner(c *ui.Context, st *state.AppState) {
 	p := theme.Current(c)
-	var bg, fg ui.Color
+	var tone theme.ToneColors
 	var icon, text string
 	var spinning bool
 
 	switch {
 	case st.Connection == state.ConnDisconnected:
-		bg, fg = p.DangerSoft, p.Danger
+		tone = p.Tone(theme.ToneDanger)
 		icon = "exclamationmark.triangle"
 		if st.IsRemoteHub() {
 			text = "Remote VPS hub disconnected (" + st.ActiveHubLabel() + ")"
@@ -348,7 +340,7 @@ func renderGlobalBanner(c *ui.Context, st *state.AppState) {
 			text += " — " + st.ConnectionError
 		}
 	case st.Connection == state.ConnReconnecting:
-		bg, fg = p.WarningSoft, p.Warning
+		tone = p.Tone(theme.ToneWarning)
 		spinning = true
 		if st.IsRemoteHub() {
 			text = "Reconnecting to remote VPS hub (" + st.ActiveHubLabel() + ")..."
@@ -360,16 +352,16 @@ func renderGlobalBanner(c *ui.Context, st *state.AppState) {
 		text = st.BannerMessage
 		switch st.BannerKind {
 		case state.ToastError:
-			bg, fg = p.DangerSoft, p.Danger
+			tone = p.Tone(theme.ToneDanger)
 			icon = "exclamationmark.triangle"
 		case state.ToastWarning:
-			bg, fg = p.WarningSoft, p.Warning
+			tone = p.Tone(theme.ToneWarning)
 			icon = "exclamationmark.triangle"
 		case state.ToastSuccess:
-			bg, fg = p.SuccessSoft, p.Success
+			tone = p.Tone(theme.ToneSuccess)
 			icon = "checkmark"
 		default:
-			bg, fg = p.InfoSoft, p.Info
+			tone = p.Tone(theme.ToneInfo)
 		}
 	default:
 		return
@@ -377,26 +369,23 @@ func renderGlobalBanner(c *ui.Context, st *state.AppState) {
 
 	ui.Row(c.Key("nova-global-banner")).
 		FillWidth().
-		Padding(6, 12).
+		Padding(theme.Space6, theme.Space12).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
-		Gap(8).
-		Background(bg).
+		Gap(theme.Space8).
+		Background(tone.Soft).
 		Shrink(0).
 		Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Grow(1).Children(func() {
 				if spinning {
-					theme.Spinner(c, 13, fg)
+					theme.Spinner(c, 13, tone.Solid)
 				} else if icon != "" {
-					theme.Icon(c, icon, 13, fg)
+					theme.Icon(c, icon, 13, tone.Solid)
 				}
-				ui.Text(c, text).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
+				theme.Label(c, theme.SmallStrong, text, tone.Ink).SingleLine()
 			})
 			if st.Connection != state.ConnConnected && st.IsRemoteHub() {
-				ui.Button(c.Key("banner-manage-hubs"), "Manage hubs").
-					Height(22).
-					Padding(0, 8).
-					FontSize(11).
+				theme.Button(c, "banner-manage-hubs", theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Manage hubs"}).
 					OnClick(func() {
 						st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
 					})
@@ -407,7 +396,6 @@ func renderGlobalBanner(c *ui.Context, st *state.AppState) {
 					})
 			}
 		})
-	theme.Divider(c)
 }
 
 // AppTopBar renders Nova's sticky 44px page header bar with leading context,
@@ -421,48 +409,41 @@ func AppTopBar(c *ui.Context, st *state.AppState, route state.Route) ui.Element 
 
 	return ui.Row(c.Key("nova-app-topbar")).
 		FillWidth().
-		Height(theme.HeaderHeight).
-		Padding(0, 12).
+		Height(appTopBarHeight).
+		Padding(0, theme.Space12, 0, theme.Space16).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
 		Gap(10).
-		Background(p.Panel).
 		Shrink(0).
 		Children(func() {
-			// Leading: route icon + medium 13px title + optional subtitle badge
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				theme.Icon(c, route.IconName(), 14, p.TextMuted)
-				ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
+			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
+				theme.Icon(c, route.IconName(), theme.IconControl, p.TextMuted)
+				theme.Label(c, theme.BodyStrong, title, p.Text).SingleLine()
 				if route.Kind == state.RouteSettings && route.SubPath != "" {
-					theme.Badge(c, "#"+route.SubPath, p.AccentInk, p.AccentSoft)
+					theme.TonalChip(c, theme.ToneAccent, "#"+route.SubPath)
 				}
 			})
 
-			// Trailing: quick search pill
-			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-				searchBtn := ui.ButtonBase(c.Key("topbar-cmdk")).
-					Height(28).
-					Padding(0, 8).
-					Radius(theme.ControlRadius).
-					Background(p.Surface).
-					Border(theme.HairlineWidth, p.Border).
-					AlignItems(ui.Center).
-					Gap(8).
-					Label("Command Palette")
-				if searchBtn.Hovered() {
-					searchBtn.Background(p.CardHover)
-				}
-				searchBtn.OnClick(func() {
-					st.ToggleCommandPalette(state.CmdModeSearch)
-				})
-				searchBtn.Children(func() {
-					theme.Icon(c, "magnifyingglass", 12, p.TextMuted)
-					ui.Text(c, "Jump to...").FontSize(12).FontWeight(450).TextColor(p.TextMuted).SingleLine()
-					theme.Keycap(c, "⌘K")
-				})
+			searchBtn := theme.FieldFrame(ui.ButtonBase(c.Key("topbar-cmdk")), p, theme.SizeCompact, false).
+				Padding(0, theme.Space4, 0, theme.Space8).
+				AlignItems(ui.Center).
+				Gap(theme.Space6).
+				Cursor(ui.CursorPointer).
+				Label("Command Palette")
+			searchBtn.OnClick(func() {
+				st.ToggleCommandPalette(state.CmdModeSearch)
+			})
+			searchBtn.Children(func() {
+				theme.Icon(c, "magnifyingglass", 12, p.TextMuted)
+				theme.Label(c, theme.Small, "Jump to...", p.TextMuted).SingleLine().Margin(0, theme.Space12, 0, 0)
+				theme.Keycap(c, "⌘K")
 			})
 		})
 }
+
+// appTopBarHeight is the slim page header: title and "Jump to" on one quiet
+// row inside the panel, so the page toolbar under it reads as the same block.
+const appTopBarHeight float32 = 40
 
 func renderRouteContent(c *ui.Context, st *state.AppState, route state.Route, routes RouteRenderer) ui.Element {
 	switch route.Kind {
@@ -540,7 +521,7 @@ func renderRouteContent(c *ui.Context, st *state.AppState, route state.Route, ro
 
 func defaultRoutePlaceholder(c *ui.Context, st *state.AppState, icon, title, subtitle string) ui.Element {
 	return theme.EmptyState(c, icon, title, subtitle, func() {
-		ui.PrimaryButton(c.Key("placeholder-new-thread"), "New Thread").
+		theme.Button(c, "placeholder-new-thread", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "New Thread"}).
 			OnClick(func() {
 				st.Navigate(state.Route{Kind: state.RouteNew})
 			})

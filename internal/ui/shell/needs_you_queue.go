@@ -151,41 +151,30 @@ func NeedsYouPill(c *ui.Context, st *state.AppState) ui.Element {
 	}
 
 	p := theme.Current(c)
+	tone := p.Tone(theme.ToneWarning)
 	label := fmt.Sprintf("%d Needs you", len(queue))
 	tooltip := fmt.Sprintf("%s — click to jump or press ⇧⌘U", needsYouCountSubtitle(len(queue)))
 
-	bg := p.WarningSoft
-	hoverBg := p.Warning.Alpha(0.22)
-	borderColor := p.Warning.Alpha(0.32)
-	dotColor := p.Warning
-	textColor := p.Warning
-
 	pill := ui.ButtonBase(c.Key("needs-you-pill")).
-		Height(24).
-		Padding(0, 8).
+		Height(theme.SizeCompact.Height()).
+		Padding(0, theme.Space6, 0, theme.Space8).
 		AlignItems(ui.Center).
-		Gap(5).
+		Gap(theme.Space4).
 		Radius(theme.PillRadius).
-		Background(bg).
-		Border(theme.HairlineWidth, borderColor).
+		Background(tone.Soft).
 		Cursor(ui.CursorPointer).
+		Transition(theme.HoverFade).
 		Tooltip(tooltip).
 		Label(label).
 		Shrink(0)
 
-	if pill.Hovered() {
-		pill.Background(hoverBg)
+	if pill.Hovered() || pill.Pressed() {
+		pill.Background(tone.Solid.Alpha(0.2))
 	}
 
 	pill.Children(func() {
-		ui.Box(c).Size(6, 6).Radius(3).Background(dotColor).Shrink(0)
-		ui.Text(c, label).
-			FontSize(11.5).
-			FontWeight(600).
-			FontFeatures("tnum").
-			TextColor(textColor).
-			SingleLine()
-		theme.Icon(c, "chevron.down", 9.5, textColor.Alpha(0.8))
+		theme.Tabular(theme.Label(c, theme.SmallStrong, label, tone.Ink)).SingleLine()
+		theme.Icon(c, "chevron.down", 9, tone.Ink)
 	})
 
 	nextMods, nextKey, hasShortcut := ResolveShortcut(st, "thread.nextNeedsYou")
