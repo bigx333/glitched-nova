@@ -1788,7 +1788,7 @@ func renderEnvTakeover(c *ui.Context, st *state.AppState, s *Shell, p theme.Pale
 							Capitalize(ui.CapitalizeNone).
 							Autocorrect(false).
 							Label(f.Key)
-						if !revealed {
+						if f.Secret && !revealed {
 							in.Password()
 						}
 
