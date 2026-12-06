@@ -181,18 +181,23 @@ func renderChatView(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette
 					activeIdx = 0
 					s.ClarifyActiveIdx[threadID] = 0
 				}
-				ui.Column(c.Key("mobile-takeovers-"+threadID)).
-					FillWidth().
-					Padding(4, 12, 6, 12).
-					Gap(10).
-					Shrink(0).
-					Children(func() {
-						if s.TakeoverMinimized[threadID] {
-							renderMobileTakeoverBar(c, s, p, threadID, pendingReqs[activeIdx], activeIdx, len(pendingReqs))
-							return
-						}
-						renderTakeoverCard(c, st, s, p, threadID, pendingReqs[activeIdx], activeIdx, len(pendingReqs))
-					})
+				// It shrinks and scrolls when the card does not fit above
+				// the composer, so the composer stays whole on a short phone.
+				// It reaches 24 under the dock, which draws over it, so the
+				// card's shadow is not cut where the dock starts.
+				ui.Scroll(c.Key("mobile-takeovers-scroll-"+threadID)).FillWidth().MinHeight(0).Margin(0, 0, -24, 0).Children(func() {
+					ui.Column(c.Key("mobile-takeovers-"+threadID)).
+						FillWidth().
+						Padding(4, 12, 30, 12).
+						Gap(10).
+						Children(func() {
+							if s.TakeoverMinimized[threadID] {
+								renderMobileTakeoverBar(c, s, p, threadID, pendingReqs[activeIdx], activeIdx, len(pendingReqs))
+								return
+							}
+							renderTakeoverCard(c, st, s, p, threadID, pendingReqs[activeIdx], activeIdx, len(pendingReqs))
+						})
+				})
 			}
 
 			renderTouchComposer(c, st, s, p, threadID, th, isWorking, bottomBarVisible)

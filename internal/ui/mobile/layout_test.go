@@ -52,3 +52,40 @@ func TestInboxRowActionsClearTitleAndTime(t *testing.T) {
 		t.Fatalf("long title at %+v should wrap to two lines", title)
 	}
 }
+
+// TestTakeoverKeepsStopOnShortScreen opens a four-option clarify card on a
+// 640-point phone while the run works: the composer's Stop button stays
+// whole inside the window.
+func TestTakeoverKeepsStopOnShortScreen(t *testing.T) {
+	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	st.Threads[0].Status = protocol.ThreadStatusWorking
+	st.Threads[0].ActiveRunID = "run-1"
+	st.ActiveRequests["th-1"] = []protocol.RuntimeRequest{{
+		ID: "req-clarify-1", ThreadID: "th-1", RunID: "run-1", Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending,
+		Title:       "Which index strategy?",
+		Description: "The threads table has 2.1M rows. Both options are safe online.",
+		Questions: []protocol.ClarifyQuestion{{
+			ID: "q1", Prompt: "Which index should the migration add?", AllowOther: true,
+			Options: []protocol.ClarifyOption{
+				{ID: "composite", Label: "Composite (project_id, updated_at)", Recommended: true},
+				{ID: "single", Label: "Single column (project_id)"},
+				{ID: "partial", Label: "Partial index on open threads"},
+			},
+		}, {
+			ID: "q2", Prompt: "When should it run?",
+			Options: []protocol.ClarifyOption{{ID: "now", Label: "Now"}, {ID: "window", Label: "Next maintenance window"}},
+		}},
+	}}
+	sh := NewShell()
+	sh.ActiveThreadID, sh.LastThreadID = "th-1", "th-1"
+	sh.MessagesLoaded["th-1"] = true
+	tt := newPhoneTester(st, sh)
+	tt.SetSize(375, 640)
+	tt.Frame()
+	tt.Frame()
+
+	stop := findRect(t, tt, "Stop run")
+	if stop.W < HitMin || stop.H < HitMin || stop.Y < 0 || stop.Y+stop.H > 640 {
+		t.Fatalf("Stop run at %+v is not whole inside the 375x640 window", stop)
+	}
+}
