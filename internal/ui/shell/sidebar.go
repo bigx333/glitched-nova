@@ -1570,7 +1570,8 @@ func renderThreadRow(c *ui.Context, st *state.AppState, act *sidebarActivityStat
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
 				theme.Label(c, theme.BodyStrong, title, titleColor).SingleLine().Grow(1).Shrink(1)
 				// Hover swaps the time for the row's actions. The button stays
-				// built so its menu survives the pointer leaving the row.
+				// built so its menu survives the pointer leaving the row, and
+				// takes no input at rest so a click there opens the thread.
 				more := theme.Button(c, "trow-more-"+groupKey+"-"+th.ID, theme.ButtonSpec{
 					Variant: theme.ButtonGhost,
 					Size:    theme.SizeCompact,
@@ -1580,9 +1581,9 @@ func renderThreadRow(c *ui.Context, st *state.AppState, act *sidebarActivityStat
 				more.PopoverMenuButton(func(m *ui.Menu) {
 					buildThreadContextMenu(c, m, st, act, th, curCat)
 				}, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
-				showMore := hovered || more.Focused()
+				showMore := hovered
 				if !showMore {
-					more.Opacity(0)
+					more.Opacity(0).IgnoreInput(true)
 				}
 				if relTime != "" {
 					age := theme.Tabular(theme.Label(c, theme.Small, relTime, p.TextFaint)).SingleLine().Shrink(0)
