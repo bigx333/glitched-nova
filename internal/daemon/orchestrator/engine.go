@@ -1479,22 +1479,6 @@ func (e *Engine) RespondRequest(ctx context.Context, commandID string, p protoco
 						return protocol.RuntimeRequest{}, fmt.Errorf("save global secrets: %w", verr)
 					}
 				}
-				// Remove any legacy pre-upgrade plaintext SQLite env_vars rows for rotated keys
-				// so ResolveEnvVars does not inject stale credentials into SessionRequest.Env.
-				for _, k := range savedKeys {
-					_ = e.store.DeleteEnvVar(ctx, protocol.ProjectEnvDeleteParams{
-						Scope:   protocol.EnvScopeThread,
-						ScopeID: existing.ThreadID,
-						Key:     k,
-					})
-					if scope != protocol.EnvScopeThread {
-						_ = e.store.DeleteEnvVar(ctx, protocol.ProjectEnvDeleteParams{
-							Scope:   scope,
-							ScopeID: scopeID,
-							Key:     k,
-						})
-					}
-				}
 			} else {
 				for _, k := range savedKeys {
 					_, _ = e.store.SetEnvVar(ctx, protocol.ProjectEnvSetParams{
@@ -2746,6 +2730,9 @@ func (e *Engine) ensureSession(
 	if e.vault != nil {
 		_ = e.vault.SeedThread(thread.ID, thread.ProjectID)
 		if _, verr := e.vault.Prepare(thread.ID); verr == nil {
+			for k := range e.vault.RedactValues(thread.ID) {
+				delete(envVars, k)
+			}
 			if envVars == nil {
 				envVars = make(map[string]string, 2)
 			}
