@@ -1,17 +1,14 @@
 package pages
 
 import (
-	"fmt"
-
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/ui/theme"
 )
 
 const (
-	novaRadiusControl float32 = 6
-	novaRadiusCard    float32 = 8
-	novaRadiusPanel   float32 = 12
+	novaRadiusControl = theme.ControlRadius
+	novaRadiusCard    = theme.CardRadius
 )
 
 type novaTokens struct {
@@ -84,87 +81,37 @@ func novaStyle(p theme.Palette) novaTokens {
 	}
 }
 
-func hairlineH(c *ui.Context, tk novaTokens) ui.Element {
-	return ui.Box(c).FillWidth().Height(0.5).Background(tk.Border1).Shrink(0)
-}
+// hairlineH builds a horizontal separator inside a surface.
+func hairlineH(c *ui.Context) ui.Element { return theme.Divider(c) }
 
-func hairlineV(c *ui.Context, tk novaTokens) ui.Element {
-	return ui.Box(c).Width(0.5).FillHeight().Background(tk.Border1).Shrink(0)
-}
+// hairlineV builds a vertical separator inside a surface.
+func hairlineV(c *ui.Context) ui.Element { return theme.VerticalDivider(c) }
 
-func applyCardChrome(el ui.Element, tk novaTokens) ui.Element {
-	el.Radius(novaRadiusCard).
-		Background(tk.Card).
-		Border(0.5, tk.CardBorder)
-	if tk.Dark {
-		el.Shadow(0, 0, 0, 1, ui.RGBA(0, 0, 0, 0.30))
-	} else {
-		el.Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, 0.04))
-	}
-	return el
-}
-
-// sectionGroupBar renders Nova's 36px bg-section 8px-radius group header bar
-// used in Threads, Pull Requests, and Issues list groups.
-func sectionGroupBar(c *ui.Context, key, title string, count int, dotColor ui.Color, trailing func()) ui.Element {
-	pal := theme.Current(c)
-	tk := novaStyle(pal)
-	return ui.Row(c.Key(key)).
-		FillWidth().
-		Height(36).
-		Padding(0, 10).
-		Radius(novaRadiusCard).
-		Background(tk.Section).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Gap(8).
-		Shrink(0).
-		Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				if dotColor != (ui.Color{}) {
-					ui.Box(c).Size(8, 8).Radius(4).Background(dotColor).Shrink(0)
-				}
-				ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine()
-				if count >= 0 {
-					ui.Text(c, fmt.Sprintf("%d", count)).
-						FontSize(12).
-						TextColor(tk.Muted2).
-						FontFeatures("tnum").
-						SingleLine()
-				}
-			})
-			if trailing != nil {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(trailing)
-			}
-		})
-}
-
-// novaSectionHeading renders a sentence-case 14px section heading with optional trailing actions.
+// novaSectionHeading builds a section title with optional trailing actions.
 func novaSectionHeading(c *ui.Context, title string, trailing func()) ui.Element {
 	pal := theme.Current(c)
 	return ui.Row(c).
 		FillWidth().
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
-		Padding(4, 2, 2, 2).
-		Gap(8).
+		Padding(theme.Space4, 0, theme.Space2, 0).
+		Gap(theme.Space8).
 		Children(func() {
-			ui.Text(c, title).FontSize(14).FontWeight(500).TextColor(pal.Text).SingleLine()
+			theme.Title.Apply(ui.Text(c, title)).TextColor(pal.Text).SingleLine()
 			if trailing != nil {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(trailing)
+				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(trailing)
 			}
 		})
 }
 
-// dividedSettingsCard renders Nova's Card (bg-card, 8px radius, 0.5px border,
-// --sh-card shadow, internal 0.5px row dividers) for Settings sections.
+// dividedSettingsCard builds a card whose rows are separated by hairlines.
 func dividedSettingsCard(c *ui.Context, key string, children func()) ui.Element {
-	tk := novaStyle(theme.Current(c))
-	return applyCardChrome(
+	p := theme.Current(c)
+	return theme.CardSurface(
 		ui.Column(c.Key(key)).
 			FillWidth().
-			Dividers(0.5, tk.Border1).
+			Dividers(theme.HairlineWidth, p.Hairline).
 			Clip(),
-		tk,
+		p,
 	).Children(children)
 }
