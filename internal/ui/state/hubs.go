@@ -138,6 +138,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.IssueStates = nil
 	s.IssueLabels = nil
 	s.Pulls = nil
+	s.pullsGen++
 	s.Automations = nil
 	s.AutomationRuns = make(map[string][]protocol.AutomationRun)
 	s.DriveVolumes = nil

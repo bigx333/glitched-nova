@@ -2,6 +2,10 @@ package state
 
 import "glitched-nova/internal/protocol"
 
+// PullsGen changes on every hub switch. A pr.list call started under one
+// generation must not be applied under another.
+func (s *AppState) PullsGen() uint64 { return s.pullsGen }
+
 // MergePulls upserts pulls into s.Pulls by ID. Pulls from other repos stay, and
 // a known LinkedThreadID or ProjectID survives when the incoming copy has none.
 func (s *AppState) MergePulls(in []protocol.PullRequest) {

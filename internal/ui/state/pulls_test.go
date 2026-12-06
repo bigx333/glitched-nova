@@ -32,3 +32,16 @@ func TestReplaceRepoPulls(t *testing.T) {
 		t.Errorf("other repo's entry changed: %+v", s.Pulls[2])
 	}
 }
+
+func TestPullsGenChangesOnHubSwitch(t *testing.T) {
+	s := NewAppState(nil)
+	s.Pulls = []protocol.PullRequest{{ID: "a#1"}}
+	before := s.PullsGen()
+	s.ResetForHubSwitch()
+	if s.PullsGen() == before {
+		t.Fatal("PullsGen unchanged by a hub switch")
+	}
+	if s.Pulls != nil {
+		t.Fatalf("pulls kept across a hub switch: %+v", s.Pulls)
+	}
+}

@@ -24,10 +24,21 @@ type ThreadTodosUpdateParams struct {
 type overviewPaneState struct {
 	loadedChildren bool
 	loading        bool
+	// pullsRequested is set while a pr.list call is in flight.
 	pullsRequested bool
+	// pullsGen is the st.PullsGen the fields below belong to; a hub switch
+	// starts them over.
+	pullsGen uint64
+	// pullsFetchedAt is when the last fetch succeeded, on the UI clock.
+	pullsFetchedAt time.Time
 	// pullsFailures and pullsRetryAt back off PR fetch retries after errors.
 	pullsFailures int
 	pullsRetryAt  time.Time
+	// pullsStamp is set when a fetch has landed and its time is still to be
+	// recorded by the next frame.
+	pullsStamp bool
+	// pullsStopped is set after a permanent RPC error: no fetch until a hub switch.
+	pullsStopped bool
 	// showClosedPRs expands merged/closed rows in the Linked pull requests card.
 	showClosedPRs  bool
 	remoteChildren []protocol.Thread
@@ -102,34 +113,15 @@ func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID str
 		}()
 	}
 
-	// Load the project's PRs once for local threads; the hub links each to its owning thread.
-	// A failed fetch is retried on a later render, with backoff.
-	if !os.pullsRequested && th != nil && th.ProjectID != "" && st.Backend != nil && !st.IsRemoteHost(resolveThreadHostID(st, threadID)) && !time.Now().Before(os.pullsRetryAt) {
-		os.pullsRequested = true
-		backend := st.Backend
-		params := protocol.PRListParams{ProjectID: th.ProjectID}
-		go func() {
-			// Bounded so a hung gh still reaches the retry path below.
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			res, err := backend.ListPulls(ctx, params)
-			cancel()
-			m.postUI(st, func() {
-				if err != nil {
-					os.pullsFailures++
-					os.pullsRetryAt = time.Now().Add(pullsRetryDelay(os.pullsFailures))
-					os.pullsRequested = false
-					return
-				}
-				os.pullsFailures = 0
-				st.MergePulls(res.Pulls)
-			})
-		}()
-	}
-
 	root := ui.Column(c.Key("pane-overview-" + key)).
 		Grow(1).
 		Fill().
 		Background(p.Panel)
+	// The flag lives on the pane's root, so it starts over each time the
+	// pane is shown again (tab re-selected, thread switched back to).
+	shown := ui.Local(root, overviewShownKey{}, func() bool { return false })
+	m.pollOverviewPulls(c, st, threadID, th, os, !*shown)
+	*shown = true
 
 	open := func(kind state.PaneKind, title string) func() {
 		return func() {
@@ -908,4 +900,76 @@ func crewLabel(t *protocol.Thread) string {
 		return t.Title
 	}
 	return t.ID
+}
+
+// overviewPullsRefreshInterval is how often a visible Overview in the active
+// window refetches its project's PRs, so merges made elsewhere show up.
+const overviewPullsRefreshInterval = 60 * time.Second
+
+type overviewShownKey struct{}
+
+// pollOverviewPulls keeps the Linked pull requests card current for local
+// threads; the hub links each PR to its owning thread. It runs only while the
+// pane renders and the window is active: it fetches when the pane is shown
+// anew and every overviewPullsRefreshInterval, backs off failures, and stops
+// after a permanent RPC error. Activation redraws a frame that read
+// WindowActive, so no timer is kept while the window is in the background.
+func (m *Manager) pollOverviewPulls(c *ui.Context, st *state.AppState, threadID string, th *protocol.Thread, os *overviewPaneState, reshown bool) {
+	if gen := st.PullsGen(); os.pullsGen != gen {
+		os.pullsGen = gen
+		os.pullsRequested, os.pullsStamp, os.pullsStopped = false, false, false
+		os.pullsFetchedAt, os.pullsRetryAt, os.pullsFailures = time.Time{}, time.Time{}, 0
+		reshown = true
+	}
+	now := c.Now()
+	if os.pullsStamp {
+		os.pullsStamp = false
+		if os.pullsFailures > 0 {
+			os.pullsRetryAt = now.Add(pullsRetryDelay(os.pullsFailures))
+		} else {
+			os.pullsFetchedAt = now
+		}
+	}
+	if os.pullsRequested || os.pullsStopped || th == nil || th.ProjectID == "" || st.Backend == nil || st.IsRemoteHost(resolveThreadHostID(st, threadID)) {
+		return
+	}
+	if !c.WindowActive() {
+		return
+	}
+	if now.Before(os.pullsRetryAt) {
+		c.After(os.pullsRetryAt.Sub(now))
+		return
+	}
+	if due := os.pullsFetchedAt.Add(overviewPullsRefreshInterval); !reshown && os.pullsFailures == 0 && !os.pullsFetchedAt.IsZero() && now.Before(due) {
+		c.After(due.Sub(now))
+		return
+	}
+
+	os.pullsRequested = true
+	backend := st.Backend
+	gen := os.pullsGen
+	params := protocol.PRListParams{ProjectID: th.ProjectID}
+	go func() {
+		// Bounded so a hung gh still reaches the retry path below.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		res, err := backend.ListPulls(ctx, params)
+		cancel()
+		m.postUI(st, func() {
+			// A hub switch since the call: the answer belongs to the old hub.
+			if gen != st.PullsGen() {
+				return
+			}
+			os.pullsRequested = false
+			os.pullsStamp = true
+			switch {
+			case state.IsPermanentRPCError(err):
+				os.pullsStopped = true
+			case err != nil:
+				os.pullsFailures++
+			default:
+				os.pullsFailures = 0
+				st.MergePulls(res.Pulls)
+			}
+		})
+	}()
 }
