@@ -342,3 +342,38 @@ func TestNormalizeThreadTitleStripsFormatOnly(t *testing.T) {
 		t.Fatalf("title changed to %q", th.Title)
 	}
 }
+
+func TestResetForHubSwitchClearsRenameAndDropsStaleCallbacks(t *testing.T) {
+	st, be, ui := asyncRenameState(t)
+	st.BeginThreadRename("cap-1", state.RenameSurfaceSidebar)
+	if !st.Rename.Editing("cap-1", state.RenameSurfaceSidebar) {
+		t.Fatal("setup: expected active sidebar rename")
+	}
+	st.Rename.Draft = "Hub A Rename"
+	st.CommitThreadRename()
+	<-be.started
+
+	st.BeginThreadRename("cap-1", state.RenameSurfaceHeader)
+	if !st.Rename.Editing("cap-1", state.RenameSurfaceHeader) {
+		t.Fatal("setup: expected active header rename")
+	}
+
+	st.ResetForHubSwitch()
+	if st.Rename != (state.ThreadRenameState{}) {
+		t.Fatalf("ResetForHubSwitch must clear active rename session, got %+v", st.Rename)
+	}
+
+	// Simulate Hub B having a Captain with the same thread ID.
+	st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Hub B Captain"})
+
+	// Hub A's in-flight rename fails after switching to Hub B.
+	be.results <- errors.New("hub A closed")
+	(<-ui)()
+
+	if got := title(st); got != "Hub B Captain" {
+		t.Fatalf("stale Hub A callback touched Hub B thread title: %q", got)
+	}
+	if len(st.Toasts) != 0 {
+		t.Fatalf("stale Hub A callback pushed toast on Hub B: %+v", st.Toasts)
+	}
+}

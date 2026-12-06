@@ -138,9 +138,13 @@ func (s *AppState) RenameThread(threadID, title string) bool {
 	isCaptain := th.Kind == protocol.ThreadKindCaptain
 	s.setThreadTitle(threadID, title, true)
 
+	gen := s.renameGen
 	custom := true
 	params := protocol.ThreadUpdateParams{ID: threadID, Title: &title, TitleCustom: &custom}
 	apply := func(err error) {
+		if gen != s.renameGen {
+			return
+		}
 		flight.pending--
 		if flight.pending == 0 {
 			delete(s.renames, threadID)
@@ -200,4 +204,10 @@ func (s *AppState) setThreadTitle(threadID, title string, custom bool) {
 			s.Tabs[i].Title = title
 		}
 	}
+}
+
+func (s *AppState) resetRenames() {
+	s.renameGen++
+	s.Rename = ThreadRenameState{}
+	s.renames = nil
 }

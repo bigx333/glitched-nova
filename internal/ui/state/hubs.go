@@ -155,6 +155,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.Models = nil
 	s.HostProviders = make(map[string][]protocol.ProviderInfo)
 	s.resetRateLimits()
+	s.resetRenames()
 	s.ProvidersLoaded = false
 	s.ProvidersLoading = false
 	s.CLIUpdates = nil
