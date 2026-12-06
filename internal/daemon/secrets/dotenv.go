@@ -2,8 +2,11 @@ package secrets
 
 import (
 	"bufio"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -102,9 +105,90 @@ func WriteDotenv(path string, values map[string]string) error {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	content, err := formatDotenv(b, values)
+	if err != nil {
+		return err
+	}
+	return replace(path, content)
+}
+
+// WriteDotenvInWorkspace validates rel against workspace and gitignore, then
+// reads and atomically replaces rel strictly through an os.Root handle bound to
+// the canonical workspace directory so parent-directory symlink swaps cannot
+// escape workspace during the write.
+func WriteDotenvInWorkspace(workspace, rel string, values map[string]string) (string, error) {
+	resolved, err := EnvFile(workspace, rel)
+	if err != nil {
+		return "", err
+	}
+	canonWorkspace, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		return "", fmt.Errorf("env_file: resolve workspace: %w", err)
+	}
+	canonWorkspace = filepath.Clean(canonWorkspace)
+	cleanRel := filepath.Clean(rel)
+
+	root, err := os.OpenRoot(canonWorkspace)
+	if err != nil {
+		return "", fmt.Errorf("env_file: open workspace root: %w", err)
+	}
+	defer root.Close()
+
+	var existing []byte
+	if f, err := root.Open(cleanRel); err == nil {
+		fi, statErr := f.Stat()
+		if statErr != nil {
+			_ = f.Close()
+			return "", statErr
+		}
+		if !fi.Mode().IsRegular() {
+			_ = f.Close()
+			return "", fmt.Errorf("env_file %q is not a regular file", rel)
+		}
+		existing, err = io.ReadAll(f)
+		_ = f.Close()
+		if err != nil {
+			return "", err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+
+	content, err := formatDotenv(existing, values)
+	if err != nil {
+		return "", err
+	}
+
+	parentRel := filepath.Dir(cleanRel)
+	if parentRel != "." {
+		if err := root.MkdirAll(parentRel, 0o755); err != nil {
+			return "", err
+		}
+	}
+	var rnd [8]byte
+	_, _ = rand.Read(rnd[:])
+	tmpRel := cleanRel + ".tmp-" + hex.EncodeToString(rnd[:])
+	tf, err := root.OpenFile(tmpRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	_, writeErr := tf.WriteString(content)
+	closeErr := tf.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		_ = root.Remove(tmpRel)
+		return "", err
+	}
+	if err := root.Rename(tmpRel, cleanRel); err != nil {
+		_ = root.Remove(tmpRel)
+		return "", err
+	}
+	return resolved, nil
+}
+
+func formatDotenv(existing []byte, values map[string]string) (string, error) {
 	left := maps.Clone(values)
 	var out strings.Builder
-	sc := bufio.NewScanner(strings.NewReader(string(b)))
+	sc := bufio.NewScanner(strings.NewReader(string(existing)))
 	sc.Buffer(nil, 1<<20)
 	for sc.Scan() {
 		line := sc.Text()
@@ -120,12 +204,12 @@ func WriteDotenv(path string, values map[string]string) error {
 		out.WriteString(line + "\n")
 	}
 	if err := sc.Err(); err != nil {
-		return err
+		return "", err
 	}
 	for _, name := range slices.Sorted(maps.Keys(left)) {
 		out.WriteString(name + "=" + dotenvQuote(left[name]) + "\n")
 	}
-	return replace(path, out.String())
+	return out.String(), nil
 }
 
 // dotenvQuote formats v so dotenv parsers read it back verbatim: single quotes

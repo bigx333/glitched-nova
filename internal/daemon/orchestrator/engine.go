@@ -1448,19 +1448,23 @@ func (e *Engine) RespondRequest(ctx context.Context, commandID string, p protoco
 			}
 			sort.Strings(savedKeys)
 
-			var dotenvPath string
+			var dotenvCwd string
 			if existing.EnvFile != "" {
-				cwd := e.resolveThreadCwd(ctx, thread)
-				resolvedPath, ferr := secrets.EnvFile(cwd, existing.EnvFile)
-				if ferr != nil {
+				dotenvCwd = e.resolveThreadCwd(ctx, thread)
+				if _, ferr := secrets.EnvFile(dotenvCwd, existing.EnvFile); ferr != nil {
 					return protocol.RuntimeRequest{}, fmt.Errorf("%w: %v", store.ErrInvalidInput, ferr)
 				}
-				dotenvPath = resolvedPath
 			}
 
 			scope := p.Resolution.EnvScope
 			if scope == "" {
 				scope = protocol.EnvScopeThread
+			}
+			scopeID := existing.ThreadID
+			if scope == protocol.EnvScopeProject && thread.ProjectID != "" {
+				scopeID = thread.ProjectID
+			} else if scope == protocol.EnvScopeGlobal {
+				scopeID = ""
 			}
 			if e.vault != nil {
 				if verr := e.vault.Put(existing.ThreadID, p.Resolution.EnvValues); verr != nil {
@@ -1475,13 +1479,23 @@ func (e *Engine) RespondRequest(ctx context.Context, commandID string, p protoco
 						return protocol.RuntimeRequest{}, fmt.Errorf("save global secrets: %w", verr)
 					}
 				}
-			} else {
-				scopeID := existing.ThreadID
-				if scope == protocol.EnvScopeProject && thread.ProjectID != "" {
-					scopeID = thread.ProjectID
-				} else if scope == protocol.EnvScopeGlobal {
-					scopeID = ""
+				// Remove any legacy pre-upgrade plaintext SQLite env_vars rows for rotated keys
+				// so ResolveEnvVars does not inject stale credentials into SessionRequest.Env.
+				for _, k := range savedKeys {
+					_ = e.store.DeleteEnvVar(ctx, protocol.ProjectEnvDeleteParams{
+						Scope:   protocol.EnvScopeThread,
+						ScopeID: existing.ThreadID,
+						Key:     k,
+					})
+					if scope != protocol.EnvScopeThread {
+						_ = e.store.DeleteEnvVar(ctx, protocol.ProjectEnvDeleteParams{
+							Scope:   scope,
+							ScopeID: scopeID,
+							Key:     k,
+						})
+					}
 				}
+			} else {
 				for _, k := range savedKeys {
 					_, _ = e.store.SetEnvVar(ctx, protocol.ProjectEnvSetParams{
 						Scope:   scope,
@@ -1493,11 +1507,12 @@ func (e *Engine) RespondRequest(ctx context.Context, commandID string, p protoco
 				}
 			}
 
-			if dotenvPath != "" {
-				if werr := secrets.WriteDotenv(dotenvPath, p.Resolution.EnvValues); werr != nil {
+			if existing.EnvFile != "" {
+				writtenPath, werr := secrets.WriteDotenvInWorkspace(dotenvCwd, existing.EnvFile, p.Resolution.EnvValues)
+				if werr != nil {
 					return protocol.RuntimeRequest{}, fmt.Errorf("write env file %q: %w", existing.EnvFile, werr)
 				}
-				resCopy.EnvFilePath = dotenvPath
+				resCopy.EnvFilePath = writtenPath
 			}
 
 			resCopy.SavedKeys = savedKeys
