@@ -1844,10 +1844,10 @@ func renderComposerChips(
 		theme.ProviderTile(c, provID, 20)
 		Label(c, MetaStrong, name, p.Text).SingleLine()
 		if effort != "" {
-			Chip(c, theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneAccent, Label: effortShortLabel(effort)}).Height(22)
+			Chip(c, theme.ChipSpec{Kind: theme.ChipTonal, Hue: theme.EffortColor(string(effort), p.Dark), Label: effortShortLabel(effort)}).Height(22)
 		}
 		if hasSpeed {
-			ui.Icon(c, theme.ZapSVG(true)).Size(14, 14).TextColor(p.Tint(spFG).Ink).Label("Speed " + spLabel)
+			theme.ZapIcon(c, "mobile-model-zap", 14, speed == protocol.ModelSpeedUltrafast, true, spFG, s.SpeedChangedAt, true).Label("Speed " + spLabel)
 		}
 	}).OnClick(openModel)
 

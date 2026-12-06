@@ -191,56 +191,26 @@ func capitalizeEffortLabel(raw string) string {
 
 func effortInfoFor(id protocol.ReasoningEffort, dark bool) effortInfo {
 	norm := protocol.ReasoningEffort(strings.ToLower(strings.TrimSpace(string(id))))
+	info := effortInfo{id: norm, color: theme.EffortColor(string(norm), dark), glow: theme.EffortGlowStrength(string(norm))}
 	switch norm {
 	case protocol.EffortInstant:
-		col := ui.Hex("#0284c7")
-		if dark {
-			col = ui.Hex("#38bdf8")
-		}
-		return effortInfo{id: protocol.EffortInstant, label: "Instant", color: col}
+		info.label = "Instant"
 	case protocol.EffortMinimal:
-		col := ui.Hex("#2563eb")
-		if dark {
-			col = ui.Hex("#60a5fa")
-		}
-		return effortInfo{id: protocol.EffortMinimal, label: "Minimal", color: col}
+		info.label = "Minimal"
 	case protocol.EffortLow:
-		col := ui.Hex("#2563eb")
-		if dark {
-			col = ui.Hex("#60a5fa")
-		}
-		return effortInfo{id: protocol.EffortLow, label: "Low", color: col}
+		info.label = "Low"
 	case protocol.EffortMedium:
-		col := ui.Hex("#7c3aed")
-		if dark {
-			col = ui.Hex("#a78bfa")
-		}
-		return effortInfo{id: protocol.EffortMedium, label: "Medium", color: col}
+		info.label = "Medium"
 	case protocol.EffortHigh:
-		col := ui.Hex("#db2777")
-		if dark {
-			col = ui.Hex("#f472b6")
-		}
-		return effortInfo{id: protocol.EffortHigh, label: "High", color: col, glow: theme.EffortGlowStrength(string(protocol.EffortHigh))}
+		info.label = "High"
 	case protocol.EffortXHigh:
-		col := ui.Hex("#e11d48")
-		if dark {
-			col = ui.Hex("#fb7185")
-		}
-		return effortInfo{id: protocol.EffortXHigh, label: "Extra high", color: col, glow: theme.EffortGlowStrength(string(protocol.EffortXHigh))}
+		info.label = "Extra high"
 	case protocol.EffortMax:
-		col := ui.Hex("#dc2626")
-		if dark {
-			col = ui.Hex("#f87171")
-		}
-		return effortInfo{id: protocol.EffortMax, label: "Max", color: col, glow: theme.EffortGlowStrength(string(protocol.EffortMax))}
+		info.label = "Max"
 	default:
-		col := ui.Hex("#7c3aed")
-		if dark {
-			col = ui.Hex("#a78bfa")
-		}
-		return effortInfo{id: norm, label: capitalizeEffortLabel(string(norm)), color: col}
+		info.label = capitalizeEffortLabel(string(norm))
 	}
+	return info
 }
 
 // effortsForSelection resolves the ordered effort levels for the active

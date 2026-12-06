@@ -15,6 +15,28 @@ var EffortSpectrum = []ui.GradientStop{
 	{Color: ui.Hex("#ef4444"), At: 1},
 }
 
+// EffortColor is the tint of a reasoning effort level, for its chip and its
+// slider stop. An unknown level takes the Medium violet.
+func EffortColor(effort string, dark bool) ui.Color {
+	light, night := "#7c3aed", "#a78bfa"
+	switch effort {
+	case "instant":
+		light, night = "#0284c7", "#38bdf8"
+	case "minimal", "low":
+		light, night = "#2563eb", "#60a5fa"
+	case "high":
+		light, night = "#db2777", "#f472b6"
+	case "xhigh":
+		light, night = "#e11d48", "#fb7185"
+	case "max":
+		light, night = "#dc2626", "#f87171"
+	}
+	if dark {
+		return ui.Hex(night)
+	}
+	return ui.Hex(light)
+}
+
 // EffortGlowStrength is how strongly a model control glows at a reasoning
 // effort: nothing below High, full at Max.
 func EffortGlowStrength(effort string) float32 {
@@ -71,4 +93,29 @@ func EffortGlow(c *ui.Context, host ui.Element, strength float32, spin, blurred 
 			Blur(l.blur).
 			Opacity(k * l.alpha)
 	}
+}
+
+const zapStrikeTime = 450 * time.Millisecond
+
+// ZapIcon draws the speed bolt. With strike, a filled bolt flashes a
+// lightning strike for a moment after changedAt, unless reduce motion is on.
+func ZapIcon(c *ui.Context, key string, size float32, ultra, filled bool, col ui.Color, changedAt time.Time, strike bool) ui.Element {
+	box := ui.Box(c.Key(key)).
+		Size(size+1, size+1).
+		Center().
+		Shrink(0).
+		Children(func() {
+			ui.Icon(c, ZapSVG(filled)).Size(size, size).TextColor(col)
+		})
+	if strike && filled && !c.Preferences().ReduceMotion && !changedAt.IsZero() && c.Now().Sub(changedAt) < zapStrikeTime {
+		box.DrawOver(func(p *ui.Painter, r ui.Rect) {
+			since := p.Now().Sub(changedAt)
+			if since < 0 || since >= zapStrikeTime {
+				return
+			}
+			DrawBoltStrike(p, r.X+r.W/2, r.Y+r.H/2, size, float32(since)/float32(zapStrikeTime), ultra)
+			p.AnimationFrame()
+		})
+	}
+	return box
 }

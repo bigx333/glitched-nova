@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -13,8 +12,6 @@ import (
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
-
-const speedStrikeTime = 450 * time.Millisecond
 
 // effortPillMeta returns the compact pill label and Glitched semantic tint for
 // a reasoning effort level, adapting contrast for both Dark and Light themes.
@@ -133,30 +130,6 @@ func supportedSpeeds(st *state.AppState, cs *composerState, hostID string) []pro
 	return supportedSpeedsForModel(groupedProvidersForHost(st, hostID), cs.ProviderID, cs.ModelID)
 }
 
-func renderZapIcon(c *ui.Context, key string, size float32, speed protocol.ModelSpeed, filled bool, iconColor ui.Color, changedAt time.Time, strike bool) {
-	isUltra := speed == protocol.ModelSpeedUltrafast
-	reduce := c.Preferences().ReduceMotion
-	at := changedAt
-	box := ui.Box(c.Key(key)).
-		Size(size+1, size+1).
-		Center().
-		Shrink(0).
-		Children(func() {
-			ui.Icon(c, theme.ZapSVG(filled)).Size(size, size).TextColor(iconColor)
-		})
-	if strike && filled && !reduce && !at.IsZero() && c.Now().Sub(at) < speedStrikeTime {
-		box.DrawOver(func(p *ui.Painter, r ui.Rect) {
-			since := p.Now().Sub(at)
-			if since < 0 || since >= speedStrikeTime {
-				return
-			}
-			k := float32(since) / float32(speedStrikeTime)
-			theme.DrawBoltStrike(p, r.X+r.W/2, r.Y+r.H/2, size, k, isUltra)
-			p.AnimationFrame()
-		})
-	}
-}
-
 func modelRowSubtitle(g providerModelGroup, m protocol.ModelInfo) string {
 	if isDefaultProviderModel(g, m) {
 		return "Default"
@@ -244,7 +217,7 @@ func renderModelPickerButton(c *ui.Context, st *state.AppState, cs *composerStat
 			if cs.Speed == protocol.ModelSpeedUltrafast {
 				zapCol = theme.UltrafastColor
 			}
-			renderZapIcon(c, keyPrefix+"-trigger-zap", 12, cs.Speed, true, zapCol, cs.SpeedChangedAt, true)
+			theme.ZapIcon(c, keyPrefix+"-trigger-zap", 12, cs.Speed == protocol.ModelSpeedUltrafast, true, zapCol, cs.SpeedChangedAt, true)
 		}
 		theme.Icon(c, "chevron.down", 10, p.TextFaint)
 	})
@@ -558,7 +531,7 @@ func renderSpeedToggle(c *ui.Context, p theme.Palette, keyPrefix string, cs *com
 		}
 	})
 	b.Children(func() {
-		renderZapIcon(c, zapKey, 12, speed, on, iconCol, cs.SpeedChangedAt, on)
+		theme.ZapIcon(c, zapKey, 12, speed == protocol.ModelSpeedUltrafast, on, iconCol, cs.SpeedChangedAt, on)
 		theme.Label(c, theme.SmallStrong, label, ink).SingleLine()
 	})
 }
