@@ -164,7 +164,7 @@ func (s *AppState) fetchRateLimits(now time.Time, refresh bool) {
 		// Timed when applied, however long the call took.
 		applied := now.Add(clock().Sub(started))
 		switch {
-		case errors.Is(err, ErrBackendUnavailable) || isPermanentRateLimitError(err):
+		case errors.Is(err, ErrBackendUnavailable) || IsPermanentRPCError(err):
 			// No client or permanent RPC error: nothing to retry until reconnect or manual refresh.
 			s.rateLimitsFailedAt = time.Time{}
 		case err != nil:
@@ -178,7 +178,9 @@ func (s *AppState) fetchRateLimits(now time.Time, refresh bool) {
 	})
 }
 
-func isPermanentRateLimitError(err error) bool {
+// IsPermanentRPCError reports an RPC error that retrying cannot fix: not
+// found, unsupported, forbidden or unauthorized, unless marked retryable.
+func IsPermanentRPCError(err error) bool {
 	var rpcErr *protocol.RPCError
 	if !errors.As(err, &rpcErr) || rpcErr.Retryable {
 		return false

@@ -14,6 +14,7 @@ import (
 	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/runtime/pty"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -686,8 +687,18 @@ func (s *Server) handlePRRPC(ctx context.Context, req protocol.Request) (any, er
 			return nil, err
 		}
 		if p.RepoPath == "" && p.ProjectID != "" {
-			if proj, perr := s.store.GetProject(ctx, p.ProjectID); perr == nil {
-				p.RepoPath = proj.RootPath
+			// Without the project's path gh would run in the daemon's own
+			// directory and list some other repository, or none.
+			proj, perr := s.store.GetProject(ctx, p.ProjectID)
+			switch {
+			case errors.Is(perr, store.ErrNotFound):
+				return nil, perr
+			case perr != nil:
+				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "load project: "+perr.Error(), true)
+			}
+			p.RepoPath = proj.RootPath
+			if strings.TrimSpace(p.RepoPath) == "" {
+				return nil, git.ErrGHNoGitHubRepo
 			}
 		}
 		pulls, err := s.pulls.List(ctx, p)

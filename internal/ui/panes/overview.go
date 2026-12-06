@@ -24,10 +24,6 @@ type ThreadTodosUpdateParams struct {
 type overviewPaneState struct {
 	loadedChildren bool
 	loading        bool
-	pullsRequested bool
-	// pullsFailures and pullsRetryAt back off PR fetch retries after errors.
-	pullsFailures int
-	pullsRetryAt  time.Time
 	// showClosedPRs expands merged/closed rows in the Linked pull requests card.
 	showClosedPRs  bool
 	remoteChildren []protocol.Thread
@@ -102,34 +98,16 @@ func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID str
 		}()
 	}
 
-	// Load the project's PRs once for local threads; the hub links each to its owning thread.
-	// A failed fetch is retried on a later render, with backoff.
-	if !os.pullsRequested && th != nil && th.ProjectID != "" && st.Backend != nil && !st.IsRemoteHost(resolveThreadHostID(st, threadID)) && !time.Now().Before(os.pullsRetryAt) {
-		os.pullsRequested = true
-		backend := st.Backend
-		params := protocol.PRListParams{ProjectID: th.ProjectID}
-		go func() {
-			// Bounded so a hung gh still reaches the retry path below.
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			res, err := backend.ListPulls(ctx, params)
-			cancel()
-			m.postUI(st, func() {
-				if err != nil {
-					os.pullsFailures++
-					os.pullsRetryAt = time.Now().Add(pullsRetryDelay(os.pullsFailures))
-					os.pullsRequested = false
-					return
-				}
-				os.pullsFailures = 0
-				st.MergePulls(res.Pulls)
-			})
-		}()
-	}
-
 	root := ui.Column(c.Key("pane-overview-" + key)).
 		Grow(1).
 		Fill().
 		Background(p.Panel)
+	// The flag lives on the pane's root, so it starts over each time the
+	// pane is shown again (tab re-selected, thread switched back to).
+	shown := ui.Local(root, overviewShownKey{}, func() bool { return false })
+	if m.pollOverviewPulls(c, st, threadID, th, !*shown) {
+		*shown = true
+	}
 
 	open := func(kind state.PaneKind, title string) func() {
 		return func() {
@@ -808,7 +786,18 @@ func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID
 	if len(open) > 0 {
 		count = fmt.Sprintf("%d", len(open))
 	}
-	overviewSection(c, "ov-prs-"+key, theme.SectionLabelSpec{Title: "Linked pull requests", Count: count}, "No pull requests linked to this branch.", rows)
+	empty := "No pull requests linked to this branch."
+	if th != nil && th.ProjectID != "" {
+		if ps := st.ProjectPullsSync(th.ProjectID); ps.FetchedAt.IsZero() {
+			switch {
+			case ps.Loading:
+				empty = overviewPullsLoadingText
+			case ps.Failures > 0:
+				empty = overviewPullsFailedText
+			}
+		}
+	}
+	overviewSection(c, "ov-prs-"+key, theme.SectionLabelSpec{Title: "Linked pull requests", Count: count}, empty, rows)
 }
 
 func renderOverviewDriveSection(c *ui.Context, st *state.AppState, threadID, leafID string, th *protocol.Thread, key string) {
@@ -908,4 +897,116 @@ func crewLabel(t *protocol.Thread) string {
 		return t.Title
 	}
 	return t.ID
+}
+
+const (
+	// overviewPullsRefreshInterval is how often a visible Overview in the
+	// active window refetches its project's PRs, so merges made elsewhere
+	// show up.
+	overviewPullsRefreshInterval = 60 * time.Second
+	// overviewPullsReshowMinAge is how old a project's last fetch must be for
+	// showing a pane anew to refetch, so clicking through threads does not
+	// run gh for each.
+	overviewPullsReshowMinAge = 15 * time.Second
+	// overviewPullsLoadingText stands in for the empty state until a
+	// project's first fetch lands.
+	overviewPullsLoadingText = "Loading pull requests…"
+	// overviewPullsFailedText stands in for the empty state while a
+	// project's first fetch has failed and its retry waits.
+	overviewPullsFailedText = "Couldn't load pull requests."
+)
+
+type overviewShownKey struct{}
+
+// pollOverviewPulls keeps the Linked pull requests card current for local
+// threads; the hub links each PR to its owning thread. The poll is the
+// project's (st.ProjectPullsSync), shared by every pane showing one of its
+// threads, so they join one fetch. It runs only while a pane renders in the
+// active window: a pane shown anew fetches once the last fetch is
+// overviewPullsReshowMinAge old, and a visible one every
+// overviewPullsRefreshInterval. Failures back off from when they land, and
+// a permanent RPC error stops the poll until a hub switch. Activation
+// redraws a frame that read WindowActive, so no timer is kept while the
+// window is in the background; only a project's first load runs while it is
+// inactive. It reports false when a refresh waits for activation, so a
+// re-show is not used up meanwhile.
+func (m *Manager) pollOverviewPulls(c *ui.Context, st *state.AppState, threadID string, th *protocol.Thread, reshown bool) bool {
+	if th == nil || th.ProjectID == "" || st.Backend == nil || st.IsRemoteHost(resolveThreadHostID(st, threadID)) {
+		return true
+	}
+	projectID := th.ProjectID
+	ps := st.ProjectPullsSync(projectID)
+	if ps.Loading || ps.Stopped {
+		return true
+	}
+	// The first load runs whatever the window's state, since the card has
+	// nothing to show until it lands; refreshes wait for an active window.
+	if initial := ps.FetchedAt.IsZero() && ps.Failures == 0; !initial && !c.WindowActive() {
+		return false
+	}
+	now := c.Now()
+	if now.Before(ps.RetryAt) {
+		c.After(ps.RetryAt.Sub(now))
+		return true
+	}
+	if ps.Failures == 0 && !ps.FetchedAt.IsZero() {
+		minAge := overviewPullsRefreshInterval
+		if reshown {
+			minAge = overviewPullsReshowMinAge
+		}
+		if now.Sub(ps.FetchedAt) < minAge {
+			c.After(ps.FetchedAt.Add(overviewPullsRefreshInterval).Sub(now))
+			return true
+		}
+	}
+
+	ps.Loading = true
+	backend := st.Backend
+	gen, created := st.PullsGen(), st.PullsCreated()
+	params := protocol.PRListParams{ProjectID: projectID}
+	started := time.Now()
+	go func() {
+		// Bounded so a hung gh still reaches the retry path below.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		res, err := backend.ListPulls(ctx, params)
+		cancel()
+		m.postUI(st, func() {
+			// A hub switch since the call: the answer belongs to the old hub.
+			if gen != st.PullsGen() {
+				return
+			}
+			// On the UI clock, when the answer lands, however long the call took.
+			applied := now.Add(time.Since(started))
+			ps.Loading = false
+			switch {
+			case isPermanentPullsError(err):
+				ps.Failures = 0
+				ps.Stopped = true
+			case err != nil:
+				ps.Failures++
+				ps.RetryAt = applied.Add(pullsRetryDelay(ps.Failures))
+			case created != st.PullsCreated():
+				// A PR created meanwhile may be missing from this list: merge
+				// to keep it, and leave FetchedAt at the last full list so the
+				// next due poll replaces.
+				ps.Failures = 0
+				st.MergePulls(res.Pulls)
+			default:
+				ps.Failures = 0
+				ps.FetchedAt = applied
+				st.ReplaceRepoPulls(projectID, res.Pulls)
+			}
+		})
+	}()
+	return true
+}
+
+// isPermanentPullsError reports a pr.list failure retrying cannot fix: a
+// permanent RPC error, or the hub's non-retryable unavailable for gh missing,
+// signed out or without a GitHub repository. Other gh failures arrive as
+// git_error and are retried.
+func isPermanentPullsError(err error) bool {
+	var rpcErr *protocol.RPCError
+	return state.IsPermanentRPCError(err) ||
+		errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeUnavailable && !rpcErr.Retryable
 }

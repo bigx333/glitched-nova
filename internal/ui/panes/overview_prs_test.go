@@ -160,6 +160,7 @@ func TestOverviewLinkedPRsCaptainSeesRosterAndChildrenCrew(t *testing.T) {
 	}
 	st.Threads = keep
 	st.Backend = &pullsBackend{
+		pulls: st.Pulls,
 		children: []protocol.Thread{
 			{ID: "child", ParentThreadID: "cap", Kind: protocol.ThreadKindSubagent, ProjectID: "proj", Title: "Child task", Branch: "glitched-nova/61-child"},
 		},
@@ -168,7 +169,7 @@ func TestOverviewLinkedPRsCaptainSeesRosterAndChildrenCrew(t *testing.T) {
 			{ID: "crew-listed", Kind: protocol.ThreadKindSubagent, ProjectID: "proj", Title: "Listed crew", Branch: "glitched-nova/60-listed"},
 		},
 	}
-	// ListPulls returns nothing, so st.Pulls stays as the fixture set it.
+	// ListPulls answers the fixture's pulls; the Overview replaces the project's pulls with them.
 	tt, _ := renderOverviewFor(t, st, "cap")
 
 	// #60 is merged, so it only shows up as the collapsed toggle's count.

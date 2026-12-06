@@ -44,7 +44,7 @@ func TestOverviewPullsFetchRetriesAfterError(t *testing.T) {
 	defer m.Close()
 	tab := state.PaneTab{ID: "ov", Kind: state.PaneOverview, Title: "Overview"}
 	tt := ui.NewTester(func(c *ui.Context) { m.RenderPane(c, st, "t1", tab, "side", true) }, 900, 900)
-	os := m.overviewStateFor(paneKey("t1", tab.ID))
+	ps := st.ProjectPullsSync("proj")
 
 	waitFor := func(what string, cond func() bool) {
 		t.Helper()
@@ -58,19 +58,19 @@ func TestOverviewPullsFetchRetriesAfterError(t *testing.T) {
 		}
 	}
 
-	waitFor("failed fetch to be recorded", func() bool { return os.pullsFailures == 1 && !os.pullsRequested })
-	if !os.pullsRetryAt.After(time.Now()) {
-		t.Fatalf("retry should be backed off, retryAt=%v", os.pullsRetryAt)
+	waitFor("failed fetch to be recorded", func() bool { return ps.Failures == 1 && !ps.Loading })
+	if !ps.RetryAt.After(time.Now()) {
+		t.Fatalf("retry should be backed off, retryAt=%v", ps.RetryAt)
 	}
 	tt.Frame()
 	if n := backend.count(); n != 1 {
 		t.Fatalf("refetched during backoff: %d calls", n)
 	}
 
-	os.pullsRetryAt = time.Now().Add(-time.Second)
+	ps.RetryAt = time.Now().Add(-time.Second)
 	waitFor("retried fetch to land", func() bool { return tt.HasText("#1 Recovered") })
-	if n := backend.count(); n != 2 || os.pullsFailures != 0 {
-		t.Fatalf("want 2 calls and reset failures, got calls=%d failures=%d", n, os.pullsFailures)
+	if n := backend.count(); n != 2 || ps.Failures != 0 {
+		t.Fatalf("want 2 calls and reset failures, got calls=%d failures=%d", n, ps.Failures)
 	}
 }
 
