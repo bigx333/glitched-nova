@@ -1163,13 +1163,16 @@ func renderPermissionTakeover(c *ui.Context, st *state.AppState, s *Shell, p the
 		})
 
 		if summary != "" {
-			ui.Box(c).
+			// About 13 lines: a 320-character command shows whole at 390
+			// points, and a longer one scrolls.
+			ui.Scroll(c).
 				FillWidth().
+				MaxHeight(240).
 				Padding(10, 12).
 				Radius(RadiusChip).
 				Background(p.CodeBg).
 				Children(func() {
-					Label(c, Mono, summary, p.Text).MaxLines(4)
+					Label(c, Mono, summary, p.Text)
 				})
 		}
 
