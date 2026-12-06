@@ -1604,9 +1604,17 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 				if barPct < 2 && usage.UsedTokens > 0 {
 					barPct = 2
 				}
-				ui.Row(c).FillWidth().Height(6).Radius(3).Background(p.Surface).Clip().
-					Role(ui.RoleMeter).Label("Context used").Value(fmt.Sprintf("%.0f%%", pct)).Children(func() {
-					ui.Box(c).Width(236 * barPct / 100).FillHeight().Background(fg)
+				ui.Column(c).FillWidth().Height(10).Justify(ui.Center).Children(func() {
+					ui.Row(c).FillWidth().Height(6).Radius(3).Background(p.Surface).Clip().
+						Role(ui.RoleMeter).Label("Context used").Value(fmt.Sprintf("%.0f%%", pct)).Children(func() {
+						ui.Box(c).Width(236 * barPct / 100).FillHeight().Background(fg)
+					})
+					if tickFrac, ok := contextMeterCompactTickFraction(usage); ok {
+						ui.Box(c).Key("ctx-compact-tick-"+threadID).Absolute().
+							Left(min(max(236*tickFrac-0.75, 0), 234.5)).Top(0).Size(1.5, 10).Radius(0.75).
+							Background(p.Text.Alpha(0.7)).PassThrough().
+							Role(ui.RoleImage).Label("Auto-compact threshold")
+					}
 				})
 			}
 
@@ -1643,6 +1651,16 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 			})
 		})
 	})
+}
+
+// contextMeterCompactTickFraction places the auto-compact marker along a
+// bar scaled to the full context window. ok is false when there is no
+// threshold inside the window to mark.
+func contextMeterCompactTickFraction(usage *protocol.ContextUsage) (float32, bool) {
+	if usage == nil || usage.LimitTokens <= 0 || usage.CompactAtTokens <= 0 || usage.CompactAtTokens >= usage.LimitTokens {
+		return 0, false
+	}
+	return float32(usage.CompactAtTokens) / float32(usage.LimitTokens), true
 }
 
 // contextMeterLabel formats usage for the context meter. With no known limit

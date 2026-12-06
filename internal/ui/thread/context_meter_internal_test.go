@@ -84,3 +84,81 @@ func TestContextMeterLabelPrefersReportedPercent(t *testing.T) {
 		t.Fatalf("contextMeterLabel = (%q, %v, %v), want reported 40%%", label, pct, known)
 	}
 }
+
+func TestContextMeterCompactTickFraction(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		usage  *protocol.ContextUsage
+		want   float32
+		wantOK bool
+	}{
+		{"valid threshold", &protocol.ContextUsage{LimitTokens: 1_000_000, CompactAtTokens: 967_000}, 0.967, true},
+		{"threshold at limit", &protocol.ContextUsage{LimitTokens: 200_000, CompactAtTokens: 200_000}, 0, false},
+		{"threshold above limit", &protocol.ContextUsage{LimitTokens: 200_000, CompactAtTokens: 300_000}, 0, false},
+		{"no threshold", &protocol.ContextUsage{LimitTokens: 200_000}, 0, false},
+		{"negative threshold", &protocol.ContextUsage{LimitTokens: 200_000, CompactAtTokens: -1}, 0, false},
+		{"unknown limit", &protocol.ContextUsage{CompactAtTokens: 167_000}, 0, false},
+		{"nil usage", nil, 0, false},
+	} {
+		got, ok := contextMeterCompactTickFraction(tc.usage)
+		if ok != tc.wantOK || got != tc.want {
+			t.Errorf("%s: contextMeterCompactTickFraction = (%v, %v), want (%v, %v)", tc.name, got, ok, tc.want, tc.wantOK)
+		}
+	}
+}
+
+// renderMeterTick renders the meter with its popover open and returns the
+// popover texts, the meter and the auto-compact tick as assistive
+// technology sees them.
+func renderMeterTick(t *testing.T, usage *protocol.ContextUsage) (texts []string, meter, tick ui.AccessInfo, hasTick bool) {
+	t.Helper()
+	st := state.NewAppState(nil)
+	st.UpsertThread(protocol.Thread{ID: "thr_meter", ProviderID: "claude", ContextUsage: usage})
+	cs := &composerState{ShowContextPop: true}
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		renderContextMeter(c, st, cs, "thr_meter", nil)
+	}, 400, 400)
+	tt.Frame()
+	meter, ok := tt.AccessByRole(ui.RoleMeter, "Context used")
+	if !ok {
+		t.Fatal("progress bar missing with a known limit")
+	}
+	tick, hasTick = tt.AccessByRole(ui.RoleImage, "Auto-compact threshold")
+	return tt.Texts(), meter, tick, hasTick
+}
+
+// The tick marks the threshold on a bar still scaled to the full window.
+func TestContextMeterRendersCompactTick(t *testing.T) {
+	texts, meter, tick, ok := renderMeterTick(t, &protocol.ContextUsage{UsedTokens: 500_000, LimitTokens: 1_000_000, PercentUsed: 50, CompactAtTokens: 967_000})
+	if !ok {
+		t.Fatal("auto-compact tick missing")
+	}
+	if meter.Value != "50%" {
+		t.Fatalf("meter value = %q, want 50%% of the full window", meter.Value)
+	}
+	if !slices.Contains(texts, "500.0k / 1.0M (50%)") || !slices.Contains(texts, "Auto-compact at 967.0k") {
+		t.Fatalf("popover texts = %q, want the full-window label and the threshold", texts)
+	}
+	wantX := meter.Bounds.X + meter.Bounds.W*0.967
+	if d := tick.Bounds.X - wantX; d < -1.5 || d > 1.5 {
+		t.Fatalf("tick x = %v, want about %v (meter %+v)", tick.Bounds.X, wantX, meter.Bounds)
+	}
+	if tick.Bounds.H <= meter.Bounds.H {
+		t.Fatalf("tick height = %v, want taller than the %v track", tick.Bounds.H, meter.Bounds.H)
+	}
+}
+
+func TestContextMeterOmitsCompactTickOutsideWindow(t *testing.T) {
+	for name, compactAt := range map[string]int64{"none": 0, "at limit": 200_000, "above limit": 250_000} {
+		t.Run(name, func(t *testing.T) {
+			_, meter, _, ok := renderMeterTick(t, &protocol.ContextUsage{UsedTokens: 50_000, LimitTokens: 200_000, PercentUsed: 25, CompactAtTokens: compactAt})
+			if ok {
+				t.Fatal("auto-compact tick rendered without a threshold inside the window")
+			}
+			if meter.Value != "25%" {
+				t.Fatalf("meter value = %q, want 25%%", meter.Value)
+			}
+		})
+	}
+}
