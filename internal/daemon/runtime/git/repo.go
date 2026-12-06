@@ -20,6 +20,19 @@ import (
 
 var ErrInvalidGitArg = errors.New("git: invalid argument")
 
+func validateGitPath(kind, val string) (string, error) {
+	if strings.ContainsAny(val, "\r\n\x00") {
+		return "", fmt.Errorf("%w: %s contains control characters", ErrInvalidGitArg, kind)
+	}
+	if strings.TrimSpace(val) == "" {
+		return "", fmt.Errorf("%w: %s is required", ErrInvalidGitArg, kind)
+	}
+	if strings.HasPrefix(val, "-") {
+		return "", fmt.Errorf("%w: %s must not start with '-'", ErrInvalidGitArg, kind)
+	}
+	return val, nil
+}
+
 func validateGitArg(kind, val string) (string, error) {
 	if strings.ContainsAny(val, "\r\n\x00") {
 		return "", fmt.Errorf("%w: %s contains control characters", ErrInvalidGitArg, kind)
@@ -32,6 +45,13 @@ func validateGitArg(kind, val string) (string, error) {
 		return "", fmt.Errorf("%w: %s must not start with '-'", ErrInvalidGitArg, kind)
 	}
 	return val, nil
+}
+
+func validateGitArgOrDefault(kind, val, fallback string) (string, error) {
+	if strings.TrimSpace(val) == "" && !strings.ContainsAny(val, "\r\n\x00") {
+		val = fallback
+	}
+	return validateGitArg(kind, val)
 }
 
 func validateGitRef(kind, val string) (string, error) {
@@ -367,7 +387,7 @@ func (r *Runner) Commit(ctx context.Context, dir, message string, paths []string
 
 // Push pushes the current or specified branch to remote.
 func (r *Runner) Push(ctx context.Context, dir, remote, branch string, setUpstream bool) error {
-	remote, err := validateGitRefOrDefault("remote", remote, "origin")
+	remote, err := validateGitArgOrDefault("remote", remote, "origin")
 	if err != nil {
 		return err
 	}
@@ -389,7 +409,7 @@ func (r *Runner) Push(ctx context.Context, dir, remote, branch string, setUpstre
 
 // ResolveRev resolves a git revision string to its full object SHA.
 func (r *Runner) ResolveRev(ctx context.Context, dir, rev string) (string, error) {
-	rev, err := validateGitRef("rev", rev)
+	rev, err := validateGitArg("rev", rev)
 	if err != nil {
 		return "", err
 	}
@@ -398,11 +418,11 @@ func (r *Runner) ResolveRev(ctx context.Context, dir, rev string) (string, error
 
 // MergeBase computes the best common ancestor commit SHA between a and b.
 func (r *Runner) MergeBase(ctx context.Context, dir, a, b string) (string, error) {
-	a, err := validateGitRef("rev", a)
+	a, err := validateGitArg("rev", a)
 	if err != nil {
 		return "", err
 	}
-	b, err = validateGitRef("rev", b)
+	b, err = validateGitArg("rev", b)
 	if err != nil {
 		return "", err
 	}

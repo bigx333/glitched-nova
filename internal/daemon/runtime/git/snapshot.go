@@ -349,18 +349,18 @@ func (m *SnapshotManager) resolveCleanHead(ctx context.Context, repoPath string,
 // between any two tree or commit SHAs (including trees living in isolated
 // shadow object directories listed in objectDirs).
 func (m *SnapshotManager) DiffTrees(ctx context.Context, worktreePath string, objectDirs []string, fromSHA, toSHA, pathFilter string) (TreeDiffBundle, error) {
-	fromSHA, err := validateGitRefOrDefault("fromSHA", fromSHA, EmptyTreeSHA)
+	fromSHA, err := validateGitArgOrDefault("fromSHA", fromSHA, EmptyTreeSHA)
 	if err != nil {
 		return TreeDiffBundle{}, err
 	}
-	toSHA, err = validateGitRefOrDefault("toSHA", toSHA, EmptyTreeSHA)
+	toSHA, err = validateGitArgOrDefault("toSHA", toSHA, EmptyTreeSHA)
 	if err != nil {
 		return TreeDiffBundle{}, err
 	}
 	if strings.ContainsRune(pathFilter, 0) {
 		return TreeDiffBundle{}, fmt.Errorf("%w: pathFilter contains NUL byte", ErrInvalidGitArg)
 	}
-	pathFilter = strings.TrimSpace(pathFilter)
+	hasPathFilter := strings.TrimSpace(pathFilter) != ""
 	ident, err := m.runner.CheckoutIdentity(ctx, worktreePath)
 	if err != nil {
 		return TreeDiffBundle{}, err
@@ -370,7 +370,7 @@ func (m *SnapshotManager) DiffTrees(ctx context.Context, worktreePath string, ob
 
 	// 1. Raw manifest (modes, OIDs, status).
 	rawArgs := append(DeterministicDiffTreePrefix(), "-r", "--raw", "-z", fromSHA, toSHA, "--")
-	if pathFilter != "" {
+	if hasPathFilter {
 		rawArgs = append(rawArgs, pathFilter)
 	}
 	rawOut, _, err := m.runner.Run(ctx, ident.Path, PriorityInteractive, env, rawArgs...)
@@ -381,7 +381,7 @@ func (m *SnapshotManager) DiffTrees(ctx context.Context, worktreePath string, ob
 
 	// 2. Numstat to populate per-entry additions/deletions/binary flags.
 	numArgs := append(DeterministicDiffTreePrefix(), "-r", "--numstat", "-z", fromSHA, toSHA, "--")
-	if pathFilter != "" {
+	if hasPathFilter {
 		numArgs = append(numArgs, pathFilter)
 	}
 	if numOut, _, numErr := m.runner.Run(ctx, ident.Path, PriorityInteractive, env, numArgs...); numErr == nil {
@@ -390,7 +390,7 @@ func (m *SnapshotManager) DiffTrees(ctx context.Context, worktreePath string, ob
 
 	// 3. Deterministic unified patches bounded by MaxDiffTotalBytes & MaxDiffFileBytes.
 	diffArgs := append(DeterministicDiffPrefix(), "--unified=3", fromSHA, toSHA, "--")
-	if pathFilter != "" {
+	if hasPathFilter {
 		diffArgs = append(diffArgs, pathFilter)
 	}
 	patchOut, _, err := m.runner.Run(ctx, ident.Path, PriorityInteractive, env, diffArgs...)

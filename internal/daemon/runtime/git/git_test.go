@@ -996,7 +996,6 @@ func TestGitArgumentInjectionRejected(t *testing.T) {
 	}{
 		{"leading-dash-from", outputOpt, headSHA, ""},
 		{"leading-dash-to", headSHA, outputOpt, ""},
-		{"whitespace-from", "HEAD --stat", headSHA, ""},
 		{"newline-to", headSHA, "HEAD\n", ""},
 		{"nul-pathfilter", headSHA, headSHA, "a\x00b"},
 	} {
@@ -1008,8 +1007,14 @@ func TestGitArgumentInjectionRejected(t *testing.T) {
 		t.Fatalf("DiffTrees invoked git with injected --output flag; marker exists: %v", err)
 	}
 
-	if _, err := sm.DiffTrees(ctx, repoDir, nil, headSHA, "HEAD", ""); err != nil {
-		t.Fatalf("DiffTrees valid refs: %v", err)
+	if _, err := sm.DiffTrees(ctx, repoDir, nil, headSHA, "HEAD@{0 minutes ago}", ""); err != nil {
+		t.Fatalf("DiffTrees valid reflog rev: %v", err)
+	}
+	if _, err := r.ResolveRev(ctx, repoDir, "HEAD@{0 minutes ago}"); err != nil {
+		t.Fatalf("ResolveRev valid reflog rev: %v", err)
+	}
+	if _, err := r.MergeBase(ctx, repoDir, "HEAD@{0 minutes ago}", "HEAD"); err != nil {
+		t.Fatalf("MergeBase valid reflog rev: %v", err)
 	}
 
 	for _, bad := range []string{"-b", "--orphan", "bad branch", "main\n", "main\x00"} {
@@ -1019,6 +1024,8 @@ func TestGitArgumentInjectionRejected(t *testing.T) {
 		if err := r.Checkout(ctx, repoDir, bad, true); !errors.Is(err, ErrInvalidGitArg) {
 			t.Errorf("Checkout(%q, true): expected ErrInvalidGitArg, got %v", bad, err)
 		}
+	}
+	for _, bad := range []string{"-b", "--orphan", "main\n", "main\x00"} {
 		if _, err := r.ResolveRev(ctx, repoDir, bad); !errors.Is(err, ErrInvalidGitArg) {
 			t.Errorf("ResolveRev(%q): expected ErrInvalidGitArg, got %v", bad, err)
 		}

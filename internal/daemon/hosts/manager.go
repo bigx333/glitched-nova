@@ -463,7 +463,7 @@ func (m *Manager) UpdateHost(ctx context.Context, params protocol.HostUpdatePara
 	if params.Enabled != nil {
 		existing.Enabled = *params.Enabled
 	}
-	if existing.Transport == protocol.HostTransportSSH {
+	if existing.Transport == protocol.HostTransportSSH && (params.SSH != nil || existing.Enabled) {
 		if existing.SSH == nil {
 			return protocol.Host{}, errors.New("hosts: ssh.target is required for ssh transport")
 		}

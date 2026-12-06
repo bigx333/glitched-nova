@@ -346,11 +346,11 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	if err != nil {
 		return err
 	}
-	worktreePath, err = validateGitArg("worktree path", worktreePath)
+	worktreePath, err = validateGitPath("worktree path", worktreePath)
 	if err != nil {
 		return err
 	}
-	canonWT, err := validateGitArg("worktree path", canonicalPath(worktreePath))
+	canonWT, err := validateGitPath("worktree path", canonicalPath(worktreePath))
 	if err != nil {
 		return err
 	}
