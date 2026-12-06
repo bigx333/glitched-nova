@@ -1,0 +1,249 @@
+//go:build !android && !ios
+
+package main
+
+import (
+	"fmt"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/plugins/permissionflow"
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/ui/pages"
+	"glitched-nova/internal/ui/panes"
+	"glitched-nova/internal/ui/shell"
+	"glitched-nova/internal/ui/state"
+)
+
+// galleryEnv names the output directory. The gallery test skips without it.
+const galleryEnv = "NOVA_UI_GALLERY"
+
+// gallery is one mounted window: the real RouteRenderer and RootView over a
+// fixture AppState, inside a headless tester.
+type gallery struct {
+	t     *testing.T
+	st    *state.AppState
+	pg    *pages.Pages
+	panes *panes.Manager
+	tt    *ui.Tester
+}
+
+type galleryScene struct {
+	name  string
+	empty bool             // start from an empty AppState instead of the fixture
+	setup func(g *gallery) // runs after the first frame
+}
+
+func nav(r state.Route) func(*gallery) {
+	return func(g *gallery) { g.st.Navigate(r) }
+}
+
+func openThread(id string) func(*gallery) {
+	return func(g *gallery) { g.st.OpenOrFocusThread(id) }
+}
+
+func openThreadWithPane(id string, kind state.PaneKind, title string) func(*gallery) {
+	return func(g *gallery) {
+		g.st.OpenOrFocusThread(id)
+		g.settle()
+		g.st.OpenPaneTab(id, "", state.PaneTab{Kind: kind, Title: title, Closable: true})
+	}
+}
+
+// chatScrolledUp opens the long chat and wheels up `steps` times by 300pt
+// from the bottom. A downward wheel snaps the chat back to the latest
+// message, so scenes only ever scroll up.
+func chatScrolledUp(steps int) func(*gallery) {
+	return func(g *gallery) {
+		g.st.OpenOrFocusThread(galleryChatThread)
+		g.settle()
+		for range steps {
+			g.tt.Wheel(550, 400, 0, -300)
+			g.tt.Frame()
+		}
+	}
+}
+
+func galleryScenes() []galleryScene {
+	return []galleryScene{
+		{name: "home-empty", empty: true, setup: nav(state.Route{Kind: state.RouteNew})},
+		{name: "home", setup: nav(state.Route{Kind: state.RouteNew})},
+		{name: "chat", setup: openThread(galleryChatThread)},
+		{name: "chat-top", setup: chatScrolledUp(80)},
+		{name: "chat-code", setup: chatScrolledUp(3)},
+		{name: "chat-table", setup: chatScrolledUp(4)},
+		{name: "chat-tools-expanded", setup: func(g *gallery) {
+			chatScrolledUp(80)(g)
+			g.clickPrefix("4 tool actions")
+			g.clickPrefix("Thinking")
+		}},
+		{name: "chat-streaming", setup: openThread(galleryStreamThread)},
+		{name: "threads", setup: nav(state.Route{Kind: state.RouteThreads})},
+		{name: "issues-list", setup: nav(state.Route{Kind: state.RouteIssues})},
+		{name: "issues-board", setup: func(g *gallery) {
+			g.pg.Issues.ViewMode = 1
+			g.st.Navigate(state.Route{Kind: state.RouteIssues})
+		}},
+		{name: "issue-detail", setup: nav(state.Route{Kind: state.RouteIssueDetail, ID: galleryIssueID})},
+		{name: "pulls", setup: nav(state.Route{Kind: state.RoutePulls})},
+		{name: "pull-detail", setup: nav(state.Route{Kind: state.RoutePullDetail, ID: galleryPullID})},
+		{name: "automations", setup: nav(state.Route{Kind: state.RouteAutomations})},
+		{name: "automation-detail", setup: nav(state.Route{Kind: state.RouteAutomationDetail, ID: galleryAutomationID})},
+		{name: "drive-files", setup: nav(state.Route{Kind: state.RouteDrive, ID: galleryVolumeID, SubPath: "notes/roadmap.md"})},
+		{name: "drive-memory", setup: nav(state.Route{Kind: state.RouteDrive, Section: "memory"})},
+		{name: "drive-skills", setup: nav(state.Route{Kind: state.RouteDrive, Section: "skills"})},
+		{name: "drive-mcp", setup: nav(state.Route{Kind: state.RouteDrive, Section: "mcp"})},
+		{name: "memory", setup: nav(state.Route{Kind: state.RouteMemory})},
+		{name: "explore", setup: nav(state.Route{Kind: state.RouteExplore})},
+		{name: "settings-general", setup: nav(state.Route{Kind: state.RouteSettings, Section: "general"})},
+		{name: "settings-appearance", setup: nav(state.Route{Kind: state.RouteSettings, Section: "appearance"})},
+		{name: "settings-models", setup: nav(state.Route{Kind: state.RouteSettings, Section: "models"})},
+		{name: "settings-usage", setup: nav(state.Route{Kind: state.RouteSettings, Section: "usage"})},
+		{name: "command-palette", setup: func(g *gallery) {
+			g.st.Navigate(state.Route{Kind: state.RouteNew})
+			g.st.ToggleCommandPalette(state.CmdModeSearch)
+		}},
+		{name: "model-picker", setup: func(g *gallery) {
+			g.st.Navigate(state.Route{Kind: state.RouteNew})
+			g.settle()
+			g.clickAccessPrefix("Model: ")
+		}},
+		{name: "add-project", setup: func(g *gallery) {
+			g.st.Navigate(state.Route{Kind: state.RouteNew})
+			g.st.OpenAddProjectModal("", "", nil)
+		}},
+		{name: "new-captain", setup: func(g *gallery) {
+			g.st.Navigate(state.Route{Kind: state.RouteNew})
+			g.st.OpenNewCaptainModal()
+		}},
+		{name: "chat-diffs-pane", setup: openThreadWithPane(galleryChatThread, state.PaneDiffs, "Diffs")},
+		{name: "chat-files-pane", setup: openThreadWithPane(galleryChatThread, state.PaneFiles, "Files")},
+		{name: "chat-overview-pane", setup: openThreadWithPane(galleryStreamThread, state.PaneOverview, "Overview")},
+		{name: "threads-empty", empty: true, setup: nav(state.Route{Kind: state.RouteThreads})},
+		{name: "issues-empty", empty: true, setup: nav(state.Route{Kind: state.RouteIssues})},
+		{name: "pulls-empty", empty: true, setup: nav(state.Route{Kind: state.RoutePulls})},
+		{name: "automations-empty", empty: true, setup: nav(state.Route{Kind: state.RouteAutomations})},
+		{name: "drive-empty", empty: true, setup: nav(state.Route{Kind: state.RouteDrive})},
+	}
+}
+
+// TestUIGallery renders every scene in dark and light to
+// $NOVA_UI_GALLERY/<nn>-<scene>-<dark|light>.png. Run it through
+// scripts/ui-gallery.sh.
+func TestUIGallery(t *testing.T) {
+	outDir := os.Getenv(galleryEnv)
+	if outDir == "" {
+		t.Skip("set " + galleryEnv + "=<dir> to render the UI gallery")
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Absolute timestamps print in local time. Pin it so output does not
+	// depend on the machine's zone.
+	time.Local = time.UTC
+
+	only := os.Getenv(galleryEnv + "_ONLY")
+	for i, sc := range galleryScenes() {
+		if only != "" && !strings.Contains(sc.name, only) {
+			continue
+		}
+		for _, mode := range []string{"dark", "light"} {
+			name := fmt.Sprintf("%02d-%s-%s.png", i+1, sc.name, mode)
+			t.Run(strings.TrimSuffix(name, ".png"), func(t *testing.T) {
+				g := newGallery(t, sc.empty, mode == "dark")
+				defer g.panes.Close()
+				if sc.setup != nil {
+					sc.setup(g)
+				}
+				g.settle()
+				g.write(filepath.Join(outDir, name))
+			})
+		}
+	}
+}
+
+func newGallery(t *testing.T, empty, dark bool) *gallery {
+	st := state.NewAppState(galleryBackend{})
+	st.Sound.SetMuted(true)
+	st.DarkMode = dark
+	st.ThemeMode = map[bool]string{true: "dark", false: "light"}[dark]
+	if !empty {
+		seedGalleryState(st)
+	} else {
+		st.SetProviders(galleryProviders())
+	}
+
+	pg := pages.NewPages()
+	pg.EditorEnv = galleryEditorEnv
+	pg.CheckPermission = func(permissionflow.Permission) (permissionflow.Status, error) {
+		return permissionflow.Granted, nil
+	}
+	paneMgr := panes.NewManager()
+	routes := buildRouteRenderer(paneMgr, pg)
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.SetMenuPresentation(ui.PopoverMenus)
+		shell.RootView(c, st, routes)
+	}, 1440, 900)
+	tt.SetScale(2)
+	tt.SetDark(dark)
+	g := &gallery{t: t, st: st, pg: pg, panes: paneMgr, tt: tt}
+	g.settle()
+	return g
+}
+
+// settle runs frames until async pane loads land and animations finish.
+// Pane loaders post results from goroutines, so give them real time too.
+func (g *gallery) settle() {
+	for range 6 {
+		g.tt.Frame()
+		time.Sleep(5 * time.Millisecond)
+		g.tt.Advance(250 * time.Millisecond)
+	}
+	g.tt.Frame()
+}
+
+func (g *gallery) clickPrefix(prefix string) {
+	g.t.Helper()
+	g.settle()
+	for _, s := range g.tt.Texts() {
+		if strings.HasPrefix(s, prefix) {
+			if err := g.tt.Click(s); err != nil {
+				g.t.Fatalf("click %q: %v", s, err)
+			}
+			return
+		}
+	}
+	g.t.Fatalf("no text with prefix %q; texts=%q", prefix, g.tt.Texts())
+}
+
+func (g *gallery) clickAccessPrefix(prefix string) {
+	g.t.Helper()
+	for _, a := range g.tt.AccessAll() {
+		if strings.HasPrefix(a.Name, prefix) {
+			if err := g.tt.Click(a.Name); err != nil {
+				g.t.Fatalf("click %q: %v", a.Name, err)
+			}
+			return
+		}
+	}
+	g.t.Fatalf("no accessible element named %q*", prefix)
+}
+
+func (g *gallery) write(path string) {
+	g.t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	defer f.Close()
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := enc.Encode(f, g.tt.Image()); err != nil {
+		g.t.Fatal(err)
+	}
+}
