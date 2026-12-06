@@ -204,10 +204,11 @@ func renderHomeJumpBackIn(c *ui.Context, st *state.AppState, threads []protocol.
 						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
 							homeStatusGlyph(c, th)
 							theme.Label(c, theme.BodyStrong, homeThreadTitle(th), p.Text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+						})
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space8).Padding(0, 0, 0, theme.IconRow+theme.Space8).Children(func() {
+							theme.Label(c, theme.Small, homeThreadMeta(st, th), p.TextMuted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 							theme.Tabular(theme.Label(c, theme.Small, state.FormatRelativeAgo(now, homeThreadActivity(th)), p.TextFaint)).SingleLine().Shrink(0)
 						})
-						meta := homeThreadMeta(st, th)
-						theme.Label(c, theme.Small, meta, p.TextMuted).SingleLine().Padding(0, 0, 0, theme.IconRow+theme.Space8)
 					})
 				})
 			}
