@@ -17,6 +17,10 @@ const (
 	ButtonDanger
 	// ButtonDangerFilled is the final confirm of a destructive action.
 	ButtonDangerFilled
+	// ButtonDangerCharged is a secondary button for an action that stops
+	// something live, such as interrupting a running agent. It charges red
+	// with a glitch flicker on hover and fires a strike on press.
+	ButtonDangerCharged
 )
 
 // ButtonSpec describes a standard button: an optional icon, a label, and an
@@ -52,6 +56,8 @@ func buttonFaceOf(p Palette, v ButtonVariant) buttonFace {
 	case ButtonDangerFilled:
 		white := ui.Hex("#ffffff")
 		return buttonFace{bg: p.DangerDeep, hover: p.DangerDeep.Mix(white, 0.10), pressed: p.DangerDeep.Mix(ui.Hex("#000000"), 0.12), fg: white, fgHover: white, raised: true}
+	case ButtonDangerCharged:
+		return buttonFace{bg: p.Card, hover: Over(p.DangerSoft, p.Card), pressed: Over(p.Danger.Alpha(0.22), p.Card), fg: p.Text, fgHover: p.DangerInk, border: p.Border}
 	}
 	return buttonFace{bg: p.Card, hover: p.CardHover, pressed: Over(p.SurfacePressed, p.Card), fg: p.Text, fgHover: p.Text, border: p.Border}
 }
@@ -103,6 +109,9 @@ func buttonFrame(c *ui.Context, key any, variant ButtonVariant, size Size, activ
 			b.Shadow(0, 4, 14, 0, p.AccentGlow)
 		}
 		pressScale(c, b, pressed)
+	}
+	if variant == ButtonDangerCharged {
+		dangerCharge(c, b, p, face, hovered, pressed)
 	}
 	b.Transition(PressFade)
 	return b, fg

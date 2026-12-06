@@ -130,15 +130,20 @@ func DrawBoltStrike(p *ui.Painter, cx, cy, size, k float32, ultrafast bool) {
 	if p == nil || size <= 0 || k <= 0 || k >= 1 {
 		return
 	}
-	lit := fxStrobe(k)
-	if lit <= 0.01 {
-		return
-	}
 	glow, core := BoltGlow, BoltCore
 	bolts := 4
 	if ultrafast {
 		glow, core = UltrafastColor, UltraHot
 		bolts = 6
+	}
+	drawStrike(p, cx, cy, size, k, bolts, glow, core)
+}
+
+// drawStrike is DrawBoltStrike in any colors, with bolts bolts.
+func drawStrike(p *ui.Painter, cx, cy, size, k float32, bolts int, glow, core ui.Color) {
+	lit := fxStrobe(k)
+	if lit <= 0.01 {
+		return
 	}
 	DrawGlowDot(p, cx, cy, size*2.2, glow, 0.7*lit)
 	flicker := int(k * 10)
