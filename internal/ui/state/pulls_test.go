@@ -45,3 +45,30 @@ func TestPullsGenChangesOnHubSwitch(t *testing.T) {
 		t.Fatalf("pulls kept across a hub switch: %+v", s.Pulls)
 	}
 }
+
+func TestProjectPullsSyncSharedPerProjectAndResetOnHubSwitch(t *testing.T) {
+	s := NewAppState(nil)
+	a := s.ProjectPullsSync("pa")
+	if s.ProjectPullsSync("pa") != a || s.ProjectPullsSync("pb") == a {
+		t.Fatal("want one poll state per project")
+	}
+	a.Stopped, a.Failures = true, 3
+	s.ResetForHubSwitch()
+	if got := s.ProjectPullsSync("pa"); got == a || *got != (ProjectPullsSync{}) {
+		t.Fatalf("poll state kept across a hub switch: %+v", *got)
+	}
+}
+
+func TestAddCreatedPull(t *testing.T) {
+	s := NewAppState(nil)
+	s.Pulls = []protocol.PullRequest{{ID: "a#1"}}
+	n := s.PullsCreated()
+	s.AddCreatedPull(protocol.PullRequest{ID: "a#2"})
+	s.AddCreatedPull(protocol.PullRequest{ID: "a#2"})
+	if got := len(s.Pulls); got != 2 || s.Pulls[0].ID != "a#2" {
+		t.Fatalf("pulls = %+v, want a#2 prepended once", s.Pulls)
+	}
+	if s.PullsCreated() != n+2 {
+		t.Fatalf("PullsCreated = %d, want %d", s.PullsCreated(), n+2)
+	}
+}

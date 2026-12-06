@@ -24,21 +24,6 @@ type ThreadTodosUpdateParams struct {
 type overviewPaneState struct {
 	loadedChildren bool
 	loading        bool
-	// pullsRequested is set while a pr.list call is in flight.
-	pullsRequested bool
-	// pullsGen is the st.PullsGen the fields below belong to; a hub switch
-	// starts them over.
-	pullsGen uint64
-	// pullsFetchedAt is when the last fetch succeeded, on the UI clock.
-	pullsFetchedAt time.Time
-	// pullsFailures and pullsRetryAt back off PR fetch retries after errors.
-	pullsFailures int
-	pullsRetryAt  time.Time
-	// pullsStamp is set when a fetch has landed and its time is still to be
-	// recorded by the next frame.
-	pullsStamp bool
-	// pullsStopped is set after a permanent RPC error: no fetch until a hub switch.
-	pullsStopped bool
 	// showClosedPRs expands merged/closed rows in the Linked pull requests card.
 	showClosedPRs  bool
 	remoteChildren []protocol.Thread
@@ -120,7 +105,7 @@ func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID str
 	// The flag lives on the pane's root, so it starts over each time the
 	// pane is shown again (tab re-selected, thread switched back to).
 	shown := ui.Local(root, overviewShownKey{}, func() bool { return false })
-	m.pollOverviewPulls(c, st, threadID, th, os, !*shown)
+	m.pollOverviewPulls(c, st, threadID, th, !*shown)
 	*shown = true
 
 	open := func(kind state.PaneKind, title string) func() {
@@ -902,53 +887,59 @@ func crewLabel(t *protocol.Thread) string {
 	return t.ID
 }
 
-// overviewPullsRefreshInterval is how often a visible Overview in the active
-// window refetches its project's PRs, so merges made elsewhere show up.
-const overviewPullsRefreshInterval = 60 * time.Second
+const (
+	// overviewPullsRefreshInterval is how often a visible Overview in the
+	// active window refetches its project's PRs, so merges made elsewhere
+	// show up.
+	overviewPullsRefreshInterval = 60 * time.Second
+	// overviewPullsReshowMinAge is how old a project's last fetch must be for
+	// showing a pane anew to refetch, so clicking through threads does not
+	// run gh for each.
+	overviewPullsReshowMinAge = 15 * time.Second
+)
 
 type overviewShownKey struct{}
 
 // pollOverviewPulls keeps the Linked pull requests card current for local
-// threads; the hub links each PR to its owning thread. It runs only while the
-// pane renders and the window is active: it fetches when the pane is shown
-// anew and every overviewPullsRefreshInterval, backs off failures, and stops
-// after a permanent RPC error. Activation redraws a frame that read
-// WindowActive, so no timer is kept while the window is in the background.
-func (m *Manager) pollOverviewPulls(c *ui.Context, st *state.AppState, threadID string, th *protocol.Thread, os *overviewPaneState, reshown bool) {
-	if gen := st.PullsGen(); os.pullsGen != gen {
-		os.pullsGen = gen
-		os.pullsRequested, os.pullsStamp, os.pullsStopped = false, false, false
-		os.pullsFetchedAt, os.pullsRetryAt, os.pullsFailures = time.Time{}, time.Time{}, 0
-		reshown = true
+// threads; the hub links each PR to its owning thread. The poll is the
+// project's (st.ProjectPullsSync), shared by every pane showing one of its
+// threads, so they join one fetch. It runs only while a pane renders in the
+// active window: a pane shown anew fetches once the last fetch is
+// overviewPullsReshowMinAge old, and a visible one every
+// overviewPullsRefreshInterval. Failures back off from when they land, and
+// a permanent RPC error stops the poll until a hub switch. Activation
+// redraws a frame that read WindowActive, so no timer is kept while the
+// window is in the background.
+func (m *Manager) pollOverviewPulls(c *ui.Context, st *state.AppState, threadID string, th *protocol.Thread, reshown bool) {
+	if th == nil || th.ProjectID == "" || st.Backend == nil || st.IsRemoteHost(resolveThreadHostID(st, threadID)) {
+		return
+	}
+	projectID := th.ProjectID
+	ps := st.ProjectPullsSync(projectID)
+	if ps.Loading || ps.Stopped || !c.WindowActive() {
+		return
 	}
 	now := c.Now()
-	if os.pullsStamp {
-		os.pullsStamp = false
-		if os.pullsFailures > 0 {
-			os.pullsRetryAt = now.Add(pullsRetryDelay(os.pullsFailures))
-		} else {
-			os.pullsFetchedAt = now
+	if now.Before(ps.RetryAt) {
+		c.After(ps.RetryAt.Sub(now))
+		return
+	}
+	if ps.Failures == 0 && !ps.FetchedAt.IsZero() {
+		minAge := overviewPullsRefreshInterval
+		if reshown {
+			minAge = overviewPullsReshowMinAge
+		}
+		if now.Sub(ps.FetchedAt) < minAge {
+			c.After(ps.FetchedAt.Add(overviewPullsRefreshInterval).Sub(now))
+			return
 		}
 	}
-	if os.pullsRequested || os.pullsStopped || th == nil || th.ProjectID == "" || st.Backend == nil || st.IsRemoteHost(resolveThreadHostID(st, threadID)) {
-		return
-	}
-	if !c.WindowActive() {
-		return
-	}
-	if now.Before(os.pullsRetryAt) {
-		c.After(os.pullsRetryAt.Sub(now))
-		return
-	}
-	if due := os.pullsFetchedAt.Add(overviewPullsRefreshInterval); !reshown && os.pullsFailures == 0 && !os.pullsFetchedAt.IsZero() && now.Before(due) {
-		c.After(due.Sub(now))
-		return
-	}
 
-	os.pullsRequested = true
+	ps.Loading = true
 	backend := st.Backend
-	gen := os.pullsGen
-	params := protocol.PRListParams{ProjectID: th.ProjectID}
+	gen, created := st.PullsGen(), st.PullsCreated()
+	params := protocol.PRListParams{ProjectID: projectID}
+	started := time.Now()
 	go func() {
 		// Bounded so a hung gh still reaches the retry path below.
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -959,16 +950,24 @@ func (m *Manager) pollOverviewPulls(c *ui.Context, st *state.AppState, threadID 
 			if gen != st.PullsGen() {
 				return
 			}
-			os.pullsRequested = false
-			os.pullsStamp = true
+			// On the UI clock, when the answer lands, however long the call took.
+			applied := now.Add(time.Since(started))
+			ps.Loading = false
 			switch {
 			case state.IsPermanentRPCError(err):
-				os.pullsStopped = true
+				ps.Stopped = true
 			case err != nil:
-				os.pullsFailures++
-			default:
-				os.pullsFailures = 0
+				ps.Failures++
+				ps.RetryAt = applied.Add(pullsRetryDelay(ps.Failures))
+			case created != st.PullsCreated():
+				// A PR created meanwhile may be missing from this list: keep
+				// it, and leave FetchedAt so the next frame lists again.
+				ps.Failures = 0
 				st.MergePulls(res.Pulls)
+			default:
+				ps.Failures = 0
+				ps.FetchedAt = applied
+				st.ReplaceRepoPulls(projectID, res.Pulls)
 			}
 		})
 	}()

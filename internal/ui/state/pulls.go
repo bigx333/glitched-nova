@@ -1,10 +1,54 @@
 package state
 
-import "glitched-nova/internal/protocol"
+import (
+	"time"
+
+	"glitched-nova/internal/protocol"
+)
 
 // PullsGen changes on every hub switch. A pr.list call started under one
 // generation must not be applied under another.
 func (s *AppState) PullsGen() uint64 { return s.pullsGen }
+
+// ProjectPullsSync is one project's pr.list poll, shared by every Overview
+// pane showing a thread of that project. Times are on the UI clock.
+type ProjectPullsSync struct {
+	Loading   bool
+	FetchedAt time.Time // last success
+	Failures  int       // consecutive transient failures
+	RetryAt   time.Time // no fetch before this after a failure
+	Stopped   bool      // a permanent RPC error: no fetch until a hub switch
+}
+
+// ProjectPullsSync returns projectID's poll state, creating it on first use.
+// A hub switch forgets them all.
+func (s *AppState) ProjectPullsSync(projectID string) *ProjectPullsSync {
+	if s.projectPulls == nil {
+		s.projectPulls = make(map[string]*ProjectPullsSync)
+	}
+	p, ok := s.projectPulls[projectID]
+	if !ok {
+		p = &ProjectPullsSync{}
+		s.projectPulls[projectID] = p
+	}
+	return p
+}
+
+// AddCreatedPull records a PR this client just created. A pr.list started
+// before it may not list it yet, so PullsCreated tells such a list to merge
+// rather than replace.
+func (s *AppState) AddCreatedPull(pr protocol.PullRequest) {
+	s.pullsCreated++
+	for _, existing := range s.Pulls {
+		if existing.ID == pr.ID {
+			return
+		}
+	}
+	s.Pulls = append([]protocol.PullRequest{pr}, s.Pulls...)
+}
+
+// PullsCreated counts AddCreatedPull calls.
+func (s *AppState) PullsCreated() uint64 { return s.pullsCreated }
 
 // MergePulls upserts pulls into s.Pulls by ID. Pulls from other repos stay, and
 // a known LinkedThreadID or ProjectID survives when the incoming copy has none.

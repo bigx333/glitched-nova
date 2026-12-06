@@ -2,6 +2,7 @@ package panes
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -12,13 +13,13 @@ import (
 	"glitched-nova/internal/ui/state"
 )
 
-// scriptedPullsBackend answers pr.list with the current pull state or error,
-// and can hold calls until released.
+// scriptedPullsBackend answers pr.list with the current pulls or error, and
+// can hold calls until released.
 type scriptedPullsBackend struct {
 	state.BaseBackend
 	mu    sync.Mutex
 	calls int
-	pull  protocol.PullRequest
+	pulls []protocol.PullRequest
 	err   error
 	gate  chan struct{}
 }
@@ -26,7 +27,7 @@ type scriptedPullsBackend struct {
 func (b *scriptedPullsBackend) ListPulls(context.Context, protocol.PRListParams) (protocol.PRListResult, error) {
 	b.mu.Lock()
 	b.calls++
-	gate, pull, err := b.gate, b.pull, b.err
+	gate, pulls, err := b.gate, slices.Clone(b.pulls), b.err
 	b.mu.Unlock()
 	if gate != nil {
 		<-gate
@@ -34,7 +35,7 @@ func (b *scriptedPullsBackend) ListPulls(context.Context, protocol.PRListParams)
 	if err != nil {
 		return protocol.PRListResult{}, err
 	}
-	return protocol.PRListResult{Pulls: []protocol.PullRequest{pull}}, nil
+	return protocol.PRListResult{Pulls: pulls}, nil
 }
 
 func (b *scriptedPullsBackend) set(fn func(b *scriptedPullsBackend)) {
@@ -49,36 +50,56 @@ func (b *scriptedPullsBackend) count() int {
 	return b.calls
 }
 
+func testPull(state protocol.PullState) protocol.PullRequest {
+	return protocol.PullRequest{ID: "r#7", RepoFullName: "o/r", Number: 7, Title: "Feature", State: state, LinkedThreadID: "t1"}
+}
+
 type overviewRefreshHarness struct {
 	t       *testing.T
 	st      *state.AppState
 	backend *scriptedPullsBackend
 	m       *Manager
 	tt      *ui.Tester
-	show    bool
+	// visible lists the threads whose Overview renders, side by side.
+	visible []string
 }
 
-// newOverviewRefreshHarness renders t1's Overview over a backend whose
-// first answers fail with firstErr (nil: an open PR #7).
-func newOverviewRefreshHarness(t *testing.T, firstErr ...error) *overviewRefreshHarness {
+// newOverviewRefreshHarness renders t1's Overview (t1 and t2 share project
+// "proj") over a backend answering an open PR #7 linked to t1. setup, when
+// given, adjusts the backend before the first frame fetches.
+func newOverviewRefreshHarness(t *testing.T, setup ...func(b *scriptedPullsBackend)) *overviewRefreshHarness {
 	t.Helper()
-	h := &overviewRefreshHarness{t: t, show: true}
+	h := &overviewRefreshHarness{t: t, visible: []string{"t1"}}
 	h.st = state.NewAppState(nil)
-	h.st.Threads = []protocol.Thread{{ID: "t1", ProjectID: "proj", Title: "Thread"}}
-	h.backend = &scriptedPullsBackend{pull: protocol.PullRequest{ID: "r#7", Number: 7, Title: "Feature", State: protocol.PullStateOpen, LinkedThreadID: "t1"}}
-	if len(firstErr) > 0 {
-		h.backend.err = firstErr[0]
+	h.st.Threads = testThreads()
+	h.backend = &scriptedPullsBackend{pulls: []protocol.PullRequest{testPull(protocol.PullStateOpen)}}
+	for _, fn := range setup {
+		fn(h.backend)
 	}
 	h.st.Backend = h.backend
 	h.m = NewManager()
 	t.Cleanup(h.m.Close)
 	tab := state.PaneTab{ID: "ov", Kind: state.PaneOverview, Title: "Overview"}
 	h.tt = ui.NewTester(func(c *ui.Context) {
-		if h.show {
-			h.m.RenderPane(c, h.st, "t1", tab, "side", true)
-		}
-	}, 900, 900)
+		ui.Row(c.Key("panes")).Fill().Children(func() {
+			for _, id := range h.visible {
+				h.m.RenderPane(c.Key(id), h.st, id, tab, "side", true)
+			}
+		})
+	}, 1800, 900)
 	return h
+}
+
+func testThreads() []protocol.Thread {
+	return []protocol.Thread{
+		{ID: "t1", ProjectID: "proj", Title: "Thread"},
+		{ID: "t2", ProjectID: "proj", Title: "Other"},
+	}
+}
+
+func (h *overviewRefreshHarness) show(ids ...string) {
+	h.visible = ids
+	h.tt.Frame()
 }
 
 func (h *overviewRefreshHarness) waitFor(what string, cond func() bool) {
@@ -101,6 +122,25 @@ func (h *overviewRefreshHarness) settle() {
 	}
 }
 
+func (h *overviewRefreshHarness) wantCalls(n int, what string) {
+	h.t.Helper()
+	h.settle()
+	if got := h.backend.count(); got != n {
+		h.t.Fatalf("%s: %d pr.list calls, want %d", what, got, n)
+	}
+}
+
+// advanceTo moves the clock to off past at; negative off stops short of it.
+// Answers are stamped when they land, so tests time from those stamps.
+func (h *overviewRefreshHarness) advanceTo(at time.Time, off time.Duration) {
+	h.tt.Advance(at.Add(off).Sub(h.tt.Now()))
+}
+
+// sinceFetch moves the clock to d (plus off) after the project's last success.
+func (h *overviewRefreshHarness) sinceFetch(d, off time.Duration) {
+	h.advanceTo(h.st.ProjectPullsSync("proj").FetchedAt.Add(d), off)
+}
+
 func (h *overviewRefreshHarness) pullState() protocol.PullState {
 	for _, pr := range h.st.Pulls {
 		if pr.ID == "r#7" {
@@ -113,14 +153,11 @@ func (h *overviewRefreshHarness) pullState() protocol.PullState {
 func (h *overviewRefreshHarness) loadOpen() {
 	h.t.Helper()
 	h.waitFor("first load", func() bool { return h.tt.HasText("#7 Feature") })
-	h.settle()
-	if n := h.backend.count(); n != 1 {
-		h.t.Fatalf("first load: %d calls, want 1", n)
-	}
+	h.wantCalls(1, "first load")
 }
 
-func (h *overviewRefreshHarness) merge() {
-	h.backend.set(func(b *scriptedPullsBackend) { b.pull.State = protocol.PullStateMerged })
+func (h *overviewRefreshHarness) setPull(state protocol.PullState) {
+	h.backend.set(func(b *scriptedPullsBackend) { b.pulls = []protocol.PullRequest{testPull(state)} })
 }
 
 func TestOverviewLinkedPRsRefreshMovesMergedPR(t *testing.T) {
@@ -130,14 +167,11 @@ func TestOverviewLinkedPRsRefreshMovesMergedPR(t *testing.T) {
 		t.Fatal("open PR rendered in the merged/closed group")
 	}
 
-	h.merge()
-	h.tt.Advance(overviewPullsRefreshInterval - time.Second)
-	h.settle()
-	if n := h.backend.count(); n != 1 {
-		t.Fatalf("refetched before the interval: %d calls", n)
-	}
+	h.setPull(protocol.PullStateMerged)
+	h.sinceFetch(overviewPullsRefreshInterval, -time.Second)
+	h.wantCalls(1, "before the interval")
 	// The pane asked for its own frame at the interval: no other input comes.
-	h.tt.Advance(time.Second)
+	h.sinceFetch(overviewPullsRefreshInterval, time.Second)
 	deadline := time.Now().Add(5 * time.Second)
 	for h.backend.count() < 2 {
 		if time.Now().After(deadline) {
@@ -149,40 +183,114 @@ func TestOverviewLinkedPRsRefreshMovesMergedPR(t *testing.T) {
 	if got := h.pullState(); got != protocol.PullStateMerged {
 		t.Fatalf("pull state = %q, want merged", got)
 	}
-	if n := h.backend.count(); n != 2 {
-		t.Fatalf("calls = %d, want 2", n)
-	}
+	h.wantCalls(2, "after the interval")
 }
 
 func TestOverviewLinkedPRsRefreshOnReshow(t *testing.T) {
 	h := newOverviewRefreshHarness(t)
 	h.loadOpen()
 
-	h.show = false
-	h.tt.Frame()
-	h.merge()
+	h.show()
+	h.setPull(protocol.PullStateMerged)
 	h.tt.Advance(10 * time.Minute)
-	h.settle()
-	if n := h.backend.count(); n != 1 {
-		t.Fatalf("fetched while the pane was hidden: %d calls", n)
-	}
-	h.show = true
-	h.tt.Frame()
+	h.wantCalls(1, "pane hidden")
+	h.show("t1")
 	h.waitFor("re-show refresh", func() bool { return h.pullState() == protocol.PullStateMerged })
-	h.settle()
+	h.wantCalls(2, "after re-show")
 
-	// Re-showing well inside the interval still refreshes.
-	h.show = false
-	h.tt.Frame()
-	h.backend.set(func(b *scriptedPullsBackend) { b.pull.State = protocol.PullStateClosed })
-	h.tt.Advance(5 * time.Second)
-	h.show = true
-	h.tt.Frame()
+	// Re-showing inside the refresh interval, once the last fetch is not fresh, still refreshes.
+	h.show()
+	h.setPull(protocol.PullStateClosed)
+	h.sinceFetch(overviewPullsReshowMinAge, time.Second)
+	h.show("t1")
 	h.waitFor("re-show refresh inside the interval", func() bool { return h.pullState() == protocol.PullStateClosed })
-	h.settle()
-	if n := h.backend.count(); n != 3 {
-		t.Fatalf("calls = %d, want 3", n)
+	h.wantCalls(3, "second re-show")
+}
+
+func TestOverviewLinkedPRsRapidSwitchFetchesOnce(t *testing.T) {
+	h := newOverviewRefreshHarness(t)
+	h.loadOpen()
+
+	h.show("t2")
+	h.tt.Advance(2 * time.Second)
+	h.show("t1")
+	h.tt.Advance(2 * time.Second)
+	h.show("t2")
+	h.show("t1")
+	h.wantCalls(1, "switching threads of one project inside the re-show window")
+}
+
+func TestOverviewLinkedPRsTwoPanesShareOneFetch(t *testing.T) {
+	h := newOverviewRefreshHarness(t)
+	h.show("t1", "t2")
+	h.waitFor("first load", func() bool { return h.tt.HasText("#7 Feature") })
+	h.wantCalls(1, "two panes, first load")
+
+	h.sinceFetch(overviewPullsRefreshInterval, time.Second)
+	h.wantCalls(2, "two panes, one interval")
+}
+
+func TestOverviewLinkedPRsReshowJoinsInFlightFetch(t *testing.T) {
+	gate := make(chan struct{})
+	h := newOverviewRefreshHarness(t, func(b *scriptedPullsBackend) { b.gate = gate })
+	h.waitFor("first fetch to start", func() bool { return h.backend.count() == 1 })
+
+	h.show()
+	h.show("t1")
+	h.show("t2")
+	h.wantCalls(1, "re-show during the fetch")
+	close(gate)
+	h.show("t1")
+	h.waitFor("first load", func() bool { return h.tt.HasText("#7 Feature") })
+	h.wantCalls(1, "after the fetch")
+}
+
+func TestOverviewLinkedPRsDropsPRMissingFromList(t *testing.T) {
+	h := newOverviewRefreshHarness(t)
+	h.loadOpen()
+
+	h.backend.set(func(b *scriptedPullsBackend) { b.pulls = nil })
+	h.sinceFetch(overviewPullsRefreshInterval, time.Second)
+	h.waitFor("PR missing from the list to leave the card", func() bool { return !h.tt.HasText("#7 Feature") })
+	if h.pullState() != "" {
+		t.Fatalf("PR missing from pr.list kept in state: %+v", h.st.Pulls)
 	}
+}
+
+func TestOverviewLinkedPRsDroppedLinkLeavesCard(t *testing.T) {
+	h := newOverviewRefreshHarness(t)
+	h.loadOpen()
+
+	h.backend.set(func(b *scriptedPullsBackend) {
+		pr := testPull(protocol.PullStateOpen)
+		pr.LinkedThreadID = ""
+		b.pulls = []protocol.PullRequest{pr}
+	})
+	h.sinceFetch(overviewPullsRefreshInterval, time.Second)
+	h.waitFor("unlinked PR to leave t1's card", func() bool { return !h.tt.HasText("#7 Feature") })
+}
+
+func TestOverviewLinkedPRsKeepsPRCreatedDuringFetch(t *testing.T) {
+	h := newOverviewRefreshHarness(t)
+	h.loadOpen()
+
+	gate := make(chan struct{})
+	h.backend.set(func(b *scriptedPullsBackend) { b.gate = gate })
+	h.sinceFetch(overviewPullsRefreshInterval, time.Second)
+	h.waitFor("refresh to start", func() bool { return h.backend.count() == 2 })
+
+	// Created while that list was in flight; the list predates it. The
+	// lists after it include the new PR.
+	created := protocol.PullRequest{ID: "r#8", RepoFullName: "o/r", Number: 8, Title: "Fresh", State: protocol.PullStateOpen, LinkedThreadID: "t1"}
+	h.st.AddCreatedPull(created)
+	h.backend.set(func(b *scriptedPullsBackend) { b.gate = nil; b.pulls = []protocol.PullRequest{created} })
+	close(gate)
+	// The stale answer keeps #8, and a fresh list follows at once and replaces.
+	h.waitFor("fresh list to replace", func() bool { return !h.tt.HasText("#7 Feature") })
+	if !h.tt.HasText("#8 Fresh") {
+		t.Fatal("PR created during a pr.list fetch was dropped")
+	}
+	h.wantCalls(3, "stale list, then one fresh list")
 }
 
 func TestOverviewLinkedPRsNoRefreshWhileWindowInactive(t *testing.T) {
@@ -190,12 +298,9 @@ func TestOverviewLinkedPRsNoRefreshWhileWindowInactive(t *testing.T) {
 	h.loadOpen()
 
 	h.tt.SetWindowActive(false)
-	h.merge()
+	h.setPull(protocol.PullStateMerged)
 	h.tt.Advance(10 * time.Minute)
-	h.settle()
-	if n := h.backend.count(); n != 1 {
-		t.Fatalf("fetched while the window was inactive: %d calls", n)
-	}
+	h.wantCalls(1, "window inactive")
 	if h.tt.FramePending() {
 		t.Fatal("inactive window still has a frame scheduled")
 	}
@@ -211,48 +316,60 @@ func TestOverviewLinkedPRsRefreshBacksOffOnError(t *testing.T) {
 	h.backend.set(func(b *scriptedPullsBackend) {
 		b.err = protocol.NewRPCError(protocol.ErrCodeUnavailable, "gh down", true)
 	})
-	h.tt.Advance(overviewPullsRefreshInterval)
+	h.sinceFetch(overviewPullsRefreshInterval, time.Second)
 	h.waitFor("failed refresh", func() bool { return h.backend.count() == 2 })
 	h.settle()
 
-	h.tt.Advance(pullsRetryDelay(1) - time.Second)
-	h.settle()
-	if n := h.backend.count(); n != 2 {
-		t.Fatalf("retried during backoff: %d calls", n)
-	}
+	h.advanceTo(h.st.ProjectPullsSync("proj").RetryAt, -time.Second)
+	h.wantCalls(2, "during backoff")
 
-	h.backend.set(func(b *scriptedPullsBackend) { b.err = nil; b.pull.State = protocol.PullStateClosed })
-	h.tt.Advance(time.Second)
+	h.backend.set(func(b *scriptedPullsBackend) {
+		b.err = nil
+		b.pulls = []protocol.PullRequest{testPull(protocol.PullStateClosed)}
+	})
+	h.advanceTo(h.st.ProjectPullsSync("proj").RetryAt, time.Second)
 	h.waitFor("retry after backoff", func() bool { return h.pullState() == protocol.PullStateClosed })
-	if n := h.backend.count(); n != 3 {
-		t.Fatalf("calls = %d, want 3", n)
-	}
+	h.wantCalls(3, "after backoff")
+}
+
+func TestOverviewLinkedPRsHiddenFailureDoesNotDelayReshow(t *testing.T) {
+	gate := make(chan struct{})
+	h := newOverviewRefreshHarness(t, func(b *scriptedPullsBackend) {
+		b.gate = gate
+		b.err = protocol.NewRPCError(protocol.ErrCodeUnavailable, "gh down", true)
+	})
+	h.waitFor("first fetch to start", func() bool { return h.backend.count() == 1 })
+
+	// The fetch fails while the pane is hidden; its backoff runs from then.
+	h.show()
+	close(gate)
+	h.settle()
+	h.backend.set(func(b *scriptedPullsBackend) { b.gate = nil; b.err = nil })
+	h.tt.Advance(pullsRetryDelay(1) + 25*time.Second)
+	h.show("t1")
+	h.waitFor("re-show fetch", func() bool { return h.tt.HasText("#7 Feature") })
+	h.wantCalls(2, "re-show after a hidden failure")
 }
 
 func TestOverviewLinkedPRsPermanentErrorStopsRetrying(t *testing.T) {
-	h := newOverviewRefreshHarness(t, protocol.NewRPCError(protocol.ErrCodeUnauthorized, "no", false))
+	h := newOverviewRefreshHarness(t, func(b *scriptedPullsBackend) { b.err = protocol.NewRPCError(protocol.ErrCodeUnauthorized, "no", false) })
 	h.waitFor("failed load", func() bool { return h.backend.count() == 1 })
 	h.settle()
 
 	h.tt.Advance(time.Hour)
-	h.show = false
-	h.tt.Frame()
-	h.show = true
-	h.tt.Frame()
-	h.settle()
-	if n := h.backend.count(); n != 1 {
-		t.Fatalf("retried a permanent error: %d calls", n)
-	}
+	h.show()
+	h.show("t1")
+	h.wantCalls(1, "permanent error")
 }
 
 func TestOverviewLinkedPRsResetOnHubSwitch(t *testing.T) {
-	h := newOverviewRefreshHarness(t, protocol.NewRPCError(protocol.ErrCodeForbidden, "no", false))
+	h := newOverviewRefreshHarness(t, func(b *scriptedPullsBackend) { b.err = protocol.NewRPCError(protocol.ErrCodeForbidden, "no", false) })
 	h.waitFor("failed load", func() bool { return h.backend.count() == 1 })
 	h.settle()
 
 	// A new hub may answer: the stopped state does not carry over.
 	h.st.ResetForHubSwitch()
-	h.st.Threads = []protocol.Thread{{ID: "t1", ProjectID: "proj", Title: "Thread"}}
+	h.st.Threads = testThreads()
 	gate := make(chan struct{})
 	h.backend.set(func(b *scriptedPullsBackend) { b.err = nil; b.gate = gate })
 	h.tt.Frame()

@@ -669,16 +669,7 @@ func (m *Manager) runCreatePR(st *state.AppState, ds *diffsPaneState, threadID s
 			ds.prBody = ""
 			ds.gitPanel = ""
 			if created.ID != "" {
-				exists := false
-				for _, existing := range st.Pulls {
-					if existing.ID == created.ID {
-						exists = true
-						break
-					}
-				}
-				if !exists {
-					st.Pulls = append([]protocol.PullRequest{created}, st.Pulls...)
-				}
+				st.AddCreatedPull(created)
 			}
 			toastTitle := "PR created"
 			if created.Number > 0 {

@@ -352,7 +352,9 @@ type AppState struct {
 	threadUsageAt       map[string]time.Time
 	rateLimitGen        int
 	// pullsGen counts hub switches, so pr.list answers from the old hub are dropped.
-	pullsGen uint64
+	pullsGen     uint64
+	projectPulls map[string]*ProjectPullsSync
+	pullsCreated uint64
 	Notifications   []protocol.NotificationItem
 	toastedNotifIDs map[string]bool
 
