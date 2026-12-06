@@ -56,25 +56,25 @@ type Shell struct {
 	CLIUpdateSheetOpen  bool
 
 	// Composer & thread chat state.
-	DraftText           string
-	ComposerHandle      ui.Handle
-	DraftProviderID     string
-	DraftModelID        string
-	DraftEffort         protocol.ReasoningEffort
-	DraftSpeed          protocol.ModelSpeed
-	SpeedChangedAt      time.Time
-	DraftPermission     protocol.PermissionMode
-	DraftHostID         string
-	DraftProjectID      string
-	ModelProviderFilter string
-	Sending             bool
-	MessagesLoaded      map[string]bool
-	MessagesLoading     map[string]bool
+	DraftText               string
+	ComposerHandle          ui.Handle
+	DraftProviderID         string
+	DraftModelID            string
+	DraftEffort             protocol.ReasoningEffort
+	DraftSpeed              protocol.ModelSpeed
+	SpeedChangedAt          time.Time
+	DraftPermission         protocol.PermissionMode
+	DraftHostID             string
+	DraftProjectID          string
+	ModelProviderFilter     string
+	Sending                 bool
+	MessagesLoaded          map[string]bool
+	MessagesLoading         map[string]bool
 	PromptSuggestionLoaded  map[string]bool
 	PromptSuggestionLoading map[string]bool
-	ChatScroll         ui.ScrollState
-	MarkdownOpts       markdown.Options
-	markdownBoundState *state.AppState
+	ChatScroll              ui.ScrollState
+	MarkdownOpts            markdown.Options
+	markdownBoundState      *state.AppState
 
 	// Project & host bottom sheet inputs and cached discovery state.
 	ProjectSheetMode    int // 0=Projects, 1=GitHub, 2=Browse / Path, 3=Clone URL
@@ -136,12 +136,12 @@ type Shell struct {
 	// TakeoverMinimized collapses a thread's takeover card to a one-line
 	// bar (threadID -> minimized). Cleared once the thread has no pending request.
 	TakeoverMinimized map[string]bool
-	ExpandedItems    map[string]bool
-	NotifPreviews    state.PlainPreviewCache
-	UserMarkdown     state.UserMarkdownCache
-	EnvDrafts        map[string]*string
-	EnvRevealed      map[string]bool
-	EnvScopes        map[string]protocol.EnvVarScope
+	ExpandedItems     map[string]bool
+	NotifPreviews     state.PlainPreviewCache
+	UserMarkdown      state.UserMarkdownCache
+	EnvDrafts         map[string]*string
+	EnvRevealed       map[string]bool
+	EnvScopes         map[string]protocol.EnvVarScope
 
 	// Inbox search, activity bucket, snooze target, scroll, and pull-to-refresh.
 	SearchQuery          string
@@ -196,29 +196,29 @@ type Shell struct {
 // NewShell returns an initialized mobile Shell with Glitched Nova defaults.
 func NewShell() *Shell {
 	return &Shell{
-		ActiveTab:          TabInbox,
-		DraftPermission:    protocol.PermissionSupervised,
-		MessagesLoaded:     make(map[string]bool),
-		MessagesLoading:    make(map[string]bool),
+		ActiveTab:               TabInbox,
+		DraftPermission:         protocol.PermissionSupervised,
+		MessagesLoaded:          make(map[string]bool),
+		MessagesLoading:         make(map[string]bool),
 		PromptSuggestionLoaded:  make(map[string]bool),
 		PromptSuggestionLoading: make(map[string]bool),
-		ClarifySelected:  make(map[string]map[string]bool),
-		ClarifyOther:     make(map[string]*string),
-		ClarifyUseOther:  make(map[string]bool),
-		ClarifyStep:      make(map[string]int),
-		ClarifyActiveIdx: make(map[string]int),
-		TakeoverMinimized: make(map[string]bool),
-		ExpandedItems:    make(map[string]bool),
-		EnvDrafts:        make(map[string]*string),
-		EnvRevealed:        make(map[string]bool),
-		EnvScopes:          make(map[string]protocol.EnvVarScope),
-		SandboxBusy:          make(map[string]bool),
-		NewSandboxProvider:   protocol.SandboxProviderBoat,
-		NewSandboxSize:       "default",
-		NewCaptainPermission: protocol.PermissionSupervised,
-		NewCaptainEffort:     protocol.EffortMedium,
-		NewCaptainSpeed:      protocol.ModelSpeedStandard,
-		NewCaptainHostProvs:  make(map[string]bool),
+		ClarifySelected:         make(map[string]map[string]bool),
+		ClarifyOther:            make(map[string]*string),
+		ClarifyUseOther:         make(map[string]bool),
+		ClarifyStep:             make(map[string]int),
+		ClarifyActiveIdx:        make(map[string]int),
+		TakeoverMinimized:       make(map[string]bool),
+		ExpandedItems:           make(map[string]bool),
+		EnvDrafts:               make(map[string]*string),
+		EnvRevealed:             make(map[string]bool),
+		EnvScopes:               make(map[string]protocol.EnvVarScope),
+		SandboxBusy:             make(map[string]bool),
+		NewSandboxProvider:      protocol.SandboxProviderBoat,
+		NewSandboxSize:          "default",
+		NewCaptainPermission:    protocol.PermissionSupervised,
+		NewCaptainEffort:        protocol.EffortMedium,
+		NewCaptainSpeed:         protocol.ModelSpeedStandard,
+		NewCaptainHostProvs:     make(map[string]bool),
 		MarkdownOpts: markdown.Options{
 			WrapCode: true,
 		},

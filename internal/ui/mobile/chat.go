@@ -115,7 +115,7 @@ func renderChatView(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette
 
 	bgMode := st.ActiveBackgroundMode()
 	reduceMotion := c.Preferences().ReduceMotion
-	ui.Box(c.Key("mobile-chat-root-"+threadID)).Fill().Children(func() {
+	ui.Box(c.Key("mobile-chat-root-" + threadID)).Fill().Children(func() {
 		if bgMode == theme.BgEffectAurora {
 			pal := p
 			ui.Box(c.Key("mobile-chat-aurora-bg")).
@@ -131,7 +131,7 @@ func renderChatView(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette
 
 		ui.Column(c).Fill().Children(func() {
 			// Scrollable conversation timeline
-			scroll := ui.Scroll(c.Key("mobile-chat-scroll-"+threadID)).
+			scroll := ui.Scroll(c.Key("mobile-chat-scroll-" + threadID)).
 				TrackScroll(&s.ChatScroll).
 				Grow(1).
 				Basis(0).
@@ -358,7 +358,7 @@ func renderMobileSetupProgressCard(c *ui.Context, st *state.AppState, s *Shell, 
 
 		// Step rows
 		if len(pl.Steps) > 0 {
-			ui.Column(c.Key("mobile-setup-steps-"+pl.ID)).FillWidth().Children(func() {
+			ui.Column(c.Key("mobile-setup-steps-" + pl.ID)).FillWidth().Children(func() {
 				for _, step := range pl.Steps {
 					stItem := step
 					RowSeparator(c, stepInset)
@@ -481,7 +481,7 @@ func renderMessageItem(c *ui.Context, s *Shell, p theme.Palette, idx int, msg pr
 			renderMobileCaptainBootstrap(c, s, p, key, msg)
 			return
 		}
-		ui.Row(c.Key("u-"+key)).
+		ui.Row(c.Key("u-" + key)).
 			FillWidth().
 			Justify(ui.End).
 			Children(func() {
@@ -512,7 +512,7 @@ func renderMessageItem(c *ui.Context, s *Shell, p theme.Palette, idx int, msg pr
 			renderMobileErrorBubble(c, p, key, msg)
 			return
 		}
-		ui.Column(c.Key("a-"+key)).
+		ui.Column(c.Key("a-" + key)).
 			FillWidth().
 			Gap(6).
 			Children(func() {
@@ -544,7 +544,7 @@ func renderMobileCaptainBootstrap(c *ui.Context, s *Shell, p theme.Palette, key 
 		action, chevron = "Hide instructions", "chevron.down"
 	}
 
-	ui.Column(c.Key("mob-cap-boot-"+key)).
+	ui.Column(c.Key("mob-cap-boot-" + key)).
 		FillWidth().
 		AlignItems(ui.Center).
 		Gap(8).
@@ -914,7 +914,7 @@ func renderMobileNotificationCard(c *ui.Context, st *state.AppState, s *Shell, p
 	}
 	tc := p.Tone(tone)
 
-	card := ui.Column(c.Key("m-ntf-"+key)).FillWidth().Radius(RadiusGroup).Clip()
+	card := ui.Column(c.Key("m-ntf-" + key)).FillWidth().Radius(RadiusGroup).Clip()
 	CardFill(card, p).Children(func() {
 		hdr := ui.Row(c.Key("m-ntf-hdr-"+key)).
 			FillWidth().
@@ -983,7 +983,7 @@ func renderMobileHTMLVisualCard(c *ui.Context, st *state.AppState, p theme.Palet
 	services := c.Services()
 	hasURL := strings.TrimSpace(vis.FileURL) != ""
 
-	card := ui.Column(c.Key("m-vis-"+key)).
+	card := ui.Column(c.Key("m-vis-" + key)).
 		FillWidth().
 		Padding(14).
 		Gap(12).
@@ -1086,7 +1086,7 @@ func renderMobileTakeoverBar(c *ui.Context, s *Shell, p theme.Palette, threadID 
 		AlignItems(ui.Center).
 		Gap(6)
 	theme.PopoverSurface(bar, p).Radius(theme.PillRadius).Children(func() {
-		ui.Row(c.Key("m-takeover-bar-open-"+threadID)).
+		ui.Row(c.Key("m-takeover-bar-open-" + threadID)).
 			Grow(1).
 			Shrink(1).
 			MinWidth(0).
@@ -1413,7 +1413,7 @@ func renderClarifyTakeover(c *ui.Context, st *state.AppState, s *Shell, p theme.
 		})
 
 		// 3. Lettered option rows ([A], [B], ..., [E] Other)
-		ui.Column(c.Key("clarify-q-"+draftKey)).FillWidth().Gap(8).Children(func() {
+		ui.Column(c.Key("clarify-q-" + draftKey)).FillWidth().Gap(8).Children(func() {
 			Group(c, func() {
 				for idx, opt := range q.Options {
 					o := opt
@@ -1503,7 +1503,7 @@ func renderEnvTakeover(c *ui.Context, st *state.AppState, s *Shell, p theme.Pale
 			valPtr := s.envDraftPtr(dKey, f.DefaultVal)
 			revealed := s.EnvRevealed[dKey]
 
-			ui.Column(c.Key("env-field-"+dKey)).FillWidth().Gap(6).Children(func() {
+			ui.Column(c.Key("env-field-" + dKey)).FillWidth().Gap(6).Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Padding(0, 0, 0, 4).Children(func() {
 					Label(c, Mono, f.Key, p.Text).SingleLine().Grow(1).Basis(0).MinWidth(0)
 					if f.URL != "" {
