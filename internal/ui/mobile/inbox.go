@@ -412,39 +412,41 @@ func renderSnoozeSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Pale
 			{"snooze-tomorrow", "🌙 Tomorrow", "Tomorrow", computeMobileSnoozeUntil(now, "tomorrow"), "Mon, 3:04 PM"},
 			{"snooze-nextweek", "🏝 Next week", "Next week", computeMobileSnoozeUntil(now, "next_week"), "Mon Jan 2, 3:04 PM"},
 		}
-		ui.Column(c).FillWidth().Padding(0, ScreenMargin, ScreenMargin, ScreenMargin).Gap(GroupGap).Children(func() {
-			Group(c, func() {
-				for _, pr := range presets {
-					when := pr.at.Format(pr.format)
-					GroupRow(c, pr.key, GroupRowSpec{Title: pr.title, Value: when, AccessLabel: pr.title + ", " + when}).
-						OnClick(func() {
+		ui.Scroll(c.Key("mobile-snooze-scroll")).Fill().Children(func() {
+			ui.Column(c).FillWidth().Padding(0, ScreenMargin, ScreenMargin, ScreenMargin).Gap(GroupGap).Children(func() {
+				Group(c, func() {
+					for _, pr := range presets {
+						when := pr.at.Format(pr.format)
+						GroupRow(c, pr.key, GroupRowSpec{Title: pr.title, Value: when, AccessLabel: pr.title + ", " + when}).
+							OnClick(func() {
+								mygo.Haptics.Selection()
+								snoozeMobileThread(st, tid, pr.at, pr.toast)
+								s.SnoozeSheetOpen = false
+							})
+					}
+				})
+				Group(c, func() {
+					if th != nil && (th.Disposition == protocol.DispositionSnoozed || th.Disposition == protocol.DispositionSettled || th.Settled) {
+						GroupRow(c, "snooze-back-inbox", GroupRowSpec{
+							Leading:  func() { IconTile(c, "", theme.GlitchedSVG("undo")) },
+							Title:    "Back to inbox",
+							Subtitle: "Return this thread to your inbox now",
+						}).OnClick(func() {
 							mygo.Haptics.Selection()
-							snoozeMobileThread(st, tid, pr.at, pr.toast)
+							reopenMobileThread(st, tid)
 							s.SnoozeSheetOpen = false
 						})
-				}
-			})
-			Group(c, func() {
-				if th != nil && (th.Disposition == protocol.DispositionSnoozed || th.Disposition == protocol.DispositionSettled || th.Settled) {
-					GroupRow(c, "snooze-back-inbox", GroupRowSpec{
-						Leading:  func() { IconTile(c, "", theme.GlitchedSVG("undo")) },
-						Title:    "Back to inbox",
-						Subtitle: "Return this thread to your inbox now",
+						return
+					}
+					GroupRow(c, "snooze-settle", GroupRowSpec{
+						Leading:  func() { IconTile(c, "", theme.GlitchedSVG("check-circle")) },
+						Title:    "Settle",
+						Subtitle: "Mark done and move out of your inbox",
 					}).OnClick(func() {
-						mygo.Haptics.Selection()
-						reopenMobileThread(st, tid)
+						mygo.Haptics.Success()
+						settleMobileThread(st, tid)
 						s.SnoozeSheetOpen = false
 					})
-					return
-				}
-				GroupRow(c, "snooze-settle", GroupRowSpec{
-					Leading:  func() { IconTile(c, "", theme.GlitchedSVG("check-circle")) },
-					Title:    "Settle",
-					Subtitle: "Mark done and move out of your inbox",
-				}).OnClick(func() {
-					mygo.Haptics.Success()
-					settleMobileThread(st, tid)
-					s.SnoozeSheetOpen = false
 				})
 			})
 		})
