@@ -443,6 +443,60 @@ func TestClaudeContextWindowKeepsOneMVariantApart(t *testing.T) {
 	}
 }
 
+func TestClaudeInitModelChangeAwayFromOneMSuffixDropsOneMLimit(t *testing.T) {
+	sess := newContextTestClaudeSession(SessionRequest{Model: "claude-opus-5-5[1m]"})
+	sess.adapter.SeedContextWindows([]protocol.ModelInfo{{ID: "claude-opus-5-5", ContextWindow: 200_000}})
+
+	// Switching to plain model on system/init must use the plain model's window,
+	// never resurrecting 1M from s.req.Model.
+	claudeInit(sess, "claude-opus-5-5")
+	if got := sess.contextLimit(); got != 200_000 {
+		t.Fatalf("switched to plain model: contextLimit = %d, want 200000", got)
+	}
+
+	// Switching to an unknown plain model returns 0 rather than 1M.
+	claudeInit(sess, "claude-haiku-5-5")
+	if got := sess.contextLimit(); got != 0 {
+		t.Fatalf("switched to unknown plain model: contextLimit = %d, want 0", got)
+	}
+}
+
+func TestClaudeUncachedModelsAndProbeApplySeededContextWindows(t *testing.T) {
+	ctx := context.Background()
+
+	adapterModels := helperClaudeAdapter(t)
+	adapterModels.SeedContextWindows([]protocol.ModelInfo{{ID: "claude-sonnet-5-5", ContextWindow: 200_000}})
+	models, err := adapterModels.Models(ctx)
+	if err != nil {
+		t.Fatalf("Models: %v", err)
+	}
+	var gotModelsWindow int64
+	for _, m := range models {
+		if m.ID == "claude-sonnet-5-5" {
+			gotModelsWindow = m.ContextWindow
+		}
+	}
+	if gotModelsWindow != 200_000 {
+		t.Fatalf("uncached Models() ContextWindow = %d, want 200000 (models=%+v)", gotModelsWindow, models)
+	}
+
+	adapterProbe := helperClaudeAdapter(t)
+	adapterProbe.SeedContextWindows([]protocol.ModelInfo{{ID: "claude-sonnet-5-5", ContextWindow: 200_000}})
+	info, err := adapterProbe.Probe(ctx)
+	if err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	var gotProbeWindow int64
+	for _, m := range info.Models {
+		if m.ID == "claude-sonnet-5-5" {
+			gotProbeWindow = m.ContextWindow
+		}
+	}
+	if gotProbeWindow != 200_000 {
+		t.Fatalf("uncached Probe() ContextWindow = %d, want 200000 (models=%+v)", gotProbeWindow, info.Models)
+	}
+}
+
 type discardWriteCloser struct{}
 
 func (discardWriteCloser) Write(p []byte) (int, error) { return len(p), nil }

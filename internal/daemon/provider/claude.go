@@ -221,9 +221,7 @@ func (a *ClaudeAdapter) Models(ctx context.Context) ([]protocol.ModelInfo, error
 	}
 	models, defModel := a.discoverModels(ctx, bin)
 	a.setCachedModels(models, defModel)
-	out := make([]protocol.ModelInfo, len(models))
-	copy(out, models)
-	return out, nil
+	return a.ApplyContextWindows(models), nil
 }
 
 // Probe checks the local Claude Code CLI: resolves the binary, checks
@@ -285,7 +283,7 @@ func (a *ClaudeAdapter) Probe(ctx context.Context) (protocol.ProviderInfo, error
 	if info.Authenticated {
 		models, defModel := a.discoverModels(ctx, bin)
 		a.setCachedModels(models, defModel)
-		info.Models = models
+		info.Models = a.ApplyContextWindows(models)
 		info.DefaultModel = defModel
 	} else {
 		a.setCachedModels(nil, "")
@@ -3070,13 +3068,11 @@ func (s *claudeSession) contextLimit() int64 {
 	if window > 0 {
 		return window
 	}
-	for _, id := range []string{model, s.req.Model} {
-		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(id)), "[1m]") {
-			return 1_000_000
-		}
-	}
 	if model == "" {
 		model = s.req.Model
+	}
+	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(model)), "[1m]") {
+		return 1_000_000
 	}
 	if s.adapter != nil {
 		return s.adapter.knownContextWindow(model)
