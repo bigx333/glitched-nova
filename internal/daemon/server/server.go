@@ -333,7 +333,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	searchSvc := cfg.Search
 	if searchSvc == nil {
-		searchSvc = workspace.NewSearchService()
+		searchSvc = workspace.NewSearchService(workspace.WithSearchDataDir(cfg.DataDir))
 	}
 	portScanner := cfg.Ports
 	if portScanner == nil {

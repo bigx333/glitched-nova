@@ -163,10 +163,14 @@ func (f *FS) ResolvePath(rootPath, relPath string, allowMissingLeaf bool) (strin
 }
 
 func (f *FS) isInsideDataDir(absPath string) bool {
-	if f.dataDir == "" || !isContained(f.dataDir, absPath) {
+	return isBlockedDataDir(f.dataDir, absPath)
+}
+
+func isBlockedDataDir(dataDir, absPath string) bool {
+	if dataDir == "" || !isContained(dataDir, absPath) {
 		return false
 	}
-	rel, err := filepath.Rel(f.dataDir, absPath)
+	rel, err := filepath.Rel(dataDir, absPath)
 	if err != nil {
 		return true
 	}
