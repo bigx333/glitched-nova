@@ -252,10 +252,6 @@ func renderAutomationRow(c *ui.Context, st *state.AppState, as *automationsPageS
 		theme.ListRowSpec{Height: theme.RowHeightPage, Selected: isSel, AccentBar: isSel},
 	)
 	showActions := row.Hovered()
-	rowFill := pal.Hover
-	if isSel {
-		rowFill = pal.Active
-	}
 	row.Children(func() {
 		openBtn := ui.ButtonBase(c.Key("auto-sel-" + item.ID)).Grow(1).FillHeight().AlignItems(ui.Center).Gap(theme.Space8).Cursor(ui.CursorPointer).Label(item.Name)
 		openBtn.OnClick(func() {
@@ -278,9 +274,15 @@ func renderAutomationRow(c *ui.Context, st *state.AppState, as *automationsPageS
 				theme.Small.Apply(ui.Text(c, item.Description)).TextColor(pal.TextMuted).SingleLine().Shrink(1)
 			}
 			ui.Box(c).Grow(1)
-			cell(c, theme.Mono, item.CronExpr, pal.TextMuted, colModel)
+			cron := cell(c, theme.Mono, item.CronExpr, pal.TextMuted, colModel)
+			if showActions {
+				cron.Opacity(0)
+			}
 			if as.EditingID == "" {
-				cell(c, theme.Small, projectName(st, item.ProjectID), pal.TextMuted, colAssignee)
+				proj := cell(c, theme.Small, projectName(st, item.ProjectID), pal.TextMuted, colAssignee)
+				if showActions {
+					proj.Opacity(0)
+				}
 			}
 			ui.Row(c).Width(colPriority).AlignItems(ui.Center).Justify(ui.End).Gap(theme.Space6).Shrink(0).Children(func() {
 				if item.LastRunStatus != "" {
@@ -288,15 +290,12 @@ func renderAutomationRow(c *ui.Context, st *state.AppState, as *automationsPageS
 				}
 			})
 		})
-		// Row actions float over the trailing columns while the row is
-		// hovered, and stay built at rest for keyboard and tests.
+		// Row actions take the schedule and project cells' place while the
+		// row is hovered, and stay built at rest for keyboard and tests.
 		actions := ui.Row(c).
-			Absolute().Right(theme.Space4).Top(0).Bottom(0).
+			Absolute().Right(theme.Space8+colPriority+theme.Space8).Top(0).Bottom(0).
 			AlignItems(ui.Center).
-			Gap(theme.Space4).
-			Padding(0, 0, 0, theme.Space8).
-			Radius(theme.RowRadius).
-			Background(theme.Over(rowFill, pal.Panel))
+			Gap(theme.Space4)
 		if !showActions {
 			actions.Opacity(0)
 		}
