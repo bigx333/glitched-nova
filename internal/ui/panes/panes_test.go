@@ -125,7 +125,10 @@ func renderInBothModes(t *testing.T, view func(c *ui.Context)) (*ui.Tester, *ima
 	darkImg := tt.Image()
 	assertValidRGBA(t, darkImg)
 
-	if lightImg.RGBAAt(12, 12) == darkImg.RGBAAt(12, 12) {
+	// Probe the pane surface at the bottom-right corner: toolbar controls fade
+	// their fill on a theme change, so the first dark frame catches them mid-fade.
+	x, y := lightImg.Bounds().Dx()-4, lightImg.Bounds().Dy()-4
+	if lightImg.RGBAAt(x, y) == darkImg.RGBAAt(x, y) {
 		t.Fatal("expected distinct pixel colors between Light and Dark modes")
 	}
 	return tt, lightImg, darkImg

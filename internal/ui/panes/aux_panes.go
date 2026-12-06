@@ -143,21 +143,19 @@ func (m *Manager) renderSetup(c *ui.Context, st *state.AppState, threadID string
 		Background(p.Panel)
 
 	root.Children(func() {
-		tk := novaStyle(p)
 		paneToolbar(c, "setup-bar-"+key, func() {
-			theme.Icon(c, "wrench.and.screwdriver", 13, tk.Muted1)
-			ui.Text(c, "Project Setup").FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
+			theme.Icon(c, "wrench.and.screwdriver", theme.IconControl, p.TextMuted)
+			theme.Label(c, theme.BodyStrong, "Project Setup", p.Text).SingleLine()
 
 			status := ss.setup.LastStatus
 			if status == "" {
 				status = "idle"
 			}
-			sfg, sbg := setupStatusColors(p, status)
-			theme.Badge(c, status, sfg, sbg)
+			theme.TonalChip(c, setupStatusTone(status), status)
 
 			ui.Spacer(c)
 
-			runBtn := compactButton(c, "setup-run-"+key, "play", "Run Setup again", true)
+			runBtn := paneButton(c, "setup-run-"+key, theme.ButtonPrimary, "play", "Run Setup again", false)
 			if ss.running {
 				runBtn.Disabled(true)
 			}
@@ -165,88 +163,73 @@ func (m *Manager) renderSetup(c *ui.Context, st *state.AppState, threadID string
 				m.runSetupAgain(st, ss, threadID)
 			})
 		})
-		hairlineH(c, tk)
+		theme.Divider(c)
 
 		if ss.errMsg != "" {
-			ui.Row(c).FillWidth().Padding(6, 12).Background(p.DangerSoft).Children(func() {
-				ui.Text(c, ss.errMsg).FontSize(12).TextColor(tk.Destructive)
+			ui.Row(c).FillWidth().Padding(theme.Space6, theme.Space12).Background(p.DangerSoft).Children(func() {
+				theme.Label(c, theme.Small, ss.errMsg, p.DangerInk)
 			})
 		}
 
-		ui.Scroll(c.Key("setup-scroll-" + key)).
+		ui.Scroll(c.Key("setup-scroll-"+key)).
 			TrackScroll(scroll).
 			Grow(1).
 			FillWidth().
-			Padding(12).
-			Gap(12).
+			Padding(theme.Space12, theme.Space8).
+			Gap(theme.Space12).
 			Children(func() {
 				// Setup scripts & hooks card
-				novaCard(c, "setup-scripts-"+key, tk).
-					Padding(4, 0, 10, 0).
+				ui.Column(c.Key("setup-scripts-" + key)).FillWidth().
+					Gap(theme.Space2).
 					Children(func() {
-						novaSectionHeader(c, "Setup scripts", tk, func() {
-							if ss.setup.Version > 0 {
-								theme.Badge(c, fmt.Sprintf("v%d", ss.setup.Version), tk.Muted2, tk.Secondary)
-							}
-						})
+						version := ""
+						if ss.setup.Version > 0 {
+							version = fmt.Sprintf("v%d", ss.setup.Version)
+						}
+						theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Setup scripts", Count: version})
 						if len(ss.setup.Hooks) == 0 && ss.setup.InstallScript == "" && ss.setup.RunScript == "" {
-							ui.Row(c).Padding(6, 12).Children(func() {
-								ui.Text(c, "No setup scripts configured for this project.").FontSize(12).TextColor(tk.Muted2)
-							})
+							theme.Label(c, theme.Small, "No setup scripts configured for this project.", p.TextMuted).Padding(0, theme.Space8)
 						}
 						for i, hook := range ss.setup.Hooks {
 							ui.Column(c.Key(fmt.Sprintf("setup-hook-%s-%d", key, i))).
 								FillWidth().
-								Padding(6, 12).
-								Gap(3).
+								Padding(theme.Space4, theme.Space8).
+								Gap(theme.Space4).
 								Children(func() {
-									ui.Text(c, hook.Name).FontSize(12.5).FontWeight(500).TextColor(p.Text)
-									ui.Row(c).FillWidth().Padding(6, 8).Radius(novaRadiusControl).Background(p.Panel).Border(0.5, tk.Border1).Children(func() {
-										ui.Text(c, hook.Command).Font("monospace").FontSize(12).TextColor(tk.Muted1)
-									})
+									theme.Label(c, theme.BodyStrong, hook.Name, p.Text)
+									commandWell(c, hook.Command)
 								})
 						}
 						if ss.setup.InstallScript != "" {
-							ui.Column(c).FillWidth().Padding(6, 12).Gap(3).Children(func() {
-								ui.Text(c, "Install script").FontSize(12.5).FontWeight(500).TextColor(p.Text)
-								ui.Row(c).FillWidth().Padding(6, 8).Radius(novaRadiusControl).Background(p.Panel).Border(0.5, tk.Border1).Children(func() {
-									ui.Text(c, ss.setup.InstallScript).Font("monospace").FontSize(12).TextColor(tk.Muted1)
-								})
+							ui.Column(c).FillWidth().Padding(theme.Space4, theme.Space8).Gap(theme.Space4).Children(func() {
+								theme.Label(c, theme.BodyStrong, "Install script", p.Text)
+								commandWell(c, ss.setup.InstallScript)
 							})
 						}
 						if ss.setup.RunScript != "" {
-							ui.Column(c).FillWidth().Padding(6, 12).Gap(3).Children(func() {
-								ui.Text(c, "Dev run script").FontSize(12.5).FontWeight(500).TextColor(p.Text)
-								ui.Row(c).FillWidth().Padding(6, 8).Radius(novaRadiusControl).Background(p.Panel).Border(0.5, tk.Border1).Children(func() {
-									ui.Text(c, ss.setup.RunScript).Font("monospace").FontSize(12).TextColor(tk.Muted1)
-								})
+							ui.Column(c).FillWidth().Padding(theme.Space4, theme.Space8).Gap(theme.Space4).Children(func() {
+								theme.Label(c, theme.BodyStrong, "Dev run script", p.Text)
+								commandWell(c, ss.setup.RunScript)
 							})
 						}
 					})
 
-				// Live execution log output card
-				novaCard(c, "setup-log-"+key, tk).
-					Padding(4, 0, 10, 0).
+				theme.Divider(c)
+				ui.Column(c.Key("setup-log-" + key)).FillWidth().
+					Gap(theme.Space2).
 					Children(func() {
-						novaSectionHeader(c, "Execution log", tk, func() {
+						theme.SectionHeader(c, "Execution log", func() {
 							if ss.running {
-								theme.Spinner(c, 12, tk.PrimaryInk)
+								theme.Spinner(c, 12, p.Accent)
 							}
 						})
 						logText := ss.setup.LastLog
 						if strings.TrimSpace(logText) == "" {
 							logText = "No setup execution output recorded yet."
 						}
-						ui.Column(c).
-							FillWidth().
-							Padding(8, 12).
-							Margin(4, 10, 0, 10).
-							Radius(novaRadiusControl).
-							Background(p.Panel).
-							Border(0.5, tk.Border1).
-							Children(func() {
-								ui.Text(c, logText).Font("monospace").FontSize(12).TextColor(p.Text)
-							})
+						ui.Box(c).FillWidth().Padding(0, theme.Space8).Children(func() {
+							commandWell(c, logText)
+						})
 					})
 			})
 	})
@@ -254,17 +237,24 @@ func (m *Manager) renderSetup(c *ui.Context, st *state.AppState, threadID string
 	return root
 }
 
-func setupStatusColors(p theme.Palette, status string) (fg, bg ui.Color) {
+func setupStatusTone(status string) theme.Tone {
 	switch status {
 	case "succeeded":
-		return p.Success, p.SuccessSoft
+		return theme.ToneSuccess
 	case "running":
-		return p.Accent, p.AccentSoft
+		return theme.ToneAccent
 	case "failed":
-		return p.Danger, p.DangerSoft
-	default:
-		return p.TextMuted, p.SurfaceHover
+		return theme.ToneDanger
 	}
+	return theme.ToneNeutral
+}
+
+// commandWell shows a command or log in monospace on the code surface.
+func commandWell(c *ui.Context, text string) ui.Element {
+	p := theme.Current(c)
+	return ui.Column(c).FillWidth().Padding(theme.Space6, theme.Space8).Radius(theme.ControlRadius).Background(p.CodeBg).Children(func() {
+		theme.Label(c, theme.Mono, text, p.TextSecondary)
+	})
 }
 
 // --- Shared state for aux panes (Task, SideThread, PR, Issue, CaptainIssues) ---
@@ -331,13 +321,11 @@ func (m *Manager) renderNestedThreadPane(c *ui.Context, st *state.AppState, pare
 		Background(p.Panel)
 
 	root.Children(func() {
-		tk := novaStyle(p)
 		paneToolbar(c, "nested-bar-"+key, func() {
-			theme.Icon(c, iconName, 13, tk.Muted1)
-			ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(p.Text).Grow(1).SingleLine()
+			theme.Icon(c, iconName, theme.IconControl, p.TextMuted)
+			theme.Label(c, theme.BodyStrong, title, p.Text).Grow(1).SingleLine()
 			if th != nil {
-				fg, bg := threadStatusColors(p, th.Status)
-				theme.Badge(c, string(th.Status), fg, bg)
+				theme.TonalChip(c, threadStatusTone(th.Status), string(th.Status))
 			}
 			if targetID != "" {
 				compactButton(c, "nested-open-full-"+key, "arrow.up.right.square", "Open as Tab", false).
@@ -346,7 +334,7 @@ func (m *Manager) renderNestedThreadPane(c *ui.Context, st *state.AppState, pare
 					})
 			}
 		})
-		hairlineH(c, tk)
+		theme.Divider(c)
 
 		if targetID == "" {
 			theme.EmptyState(c, iconName, defaultLabel, "No nested thread selected yet.", nil)
@@ -356,11 +344,11 @@ func (m *Manager) renderNestedThreadPane(c *ui.Context, st *state.AppState, pare
 		msgs := st.MessagesFor(targetID)
 		items := st.TurnItemsFor(targetID)
 
-		ui.Scroll(c.Key("nested-scroll-" + key)).
+		ui.Scroll(c.Key("nested-scroll-"+key)).
 			TrackScroll(scroll).
 			Grow(1).
 			FillWidth().
-			Padding(12, 14).
+			Padding(theme.Space12, theme.Space16).
 			Gap(10).
 			Children(func() {
 				if len(msgs) == 0 && len(items) == 0 {
@@ -375,17 +363,17 @@ func (m *Manager) renderNestedThreadPane(c *ui.Context, st *state.AppState, pare
 							Children(func() {
 								ui.Column(c).
 									MaxWidthPercent(80).
-									Padding(8, 12).
-									Radius(novaRadiusCard).
-									Background(tk.Secondary).
+									Padding(theme.Space8, theme.Space12).
+									Radius(theme.CardRadius).
+									Background(p.Card).
 									Children(func() {
-										ui.Text(c, msg.Text).FontSize(13).FontWeight(450).TextColor(p.Text)
+										theme.Label(c, theme.Body, msg.Text, p.Text)
 									})
 							})
 					} else {
-						ui.Column(c.Key("nmsg-" + key + "-" + msg.ID)).
+						ui.Column(c.Key("nmsg-"+key+"-"+msg.ID)).
 							FillWidth().
-							Padding(4, 0).
+							Padding(theme.Space4, 0).
 							Children(func() {
 								markdown.View(c.Key("nmsg-md-"+key+"-"+msg.ID), msg.Text, &m.mdOpts).FillWidth()
 							})
@@ -396,25 +384,22 @@ func (m *Manager) renderNestedThreadPane(c *ui.Context, st *state.AppState, pare
 						FillWidth().
 						Gap(4).
 						Children(func() {
-							ui.Text(c, "Tool activity").FontSize(12).FontWeight(500).TextColor(tk.Muted2)
+							theme.Label(c, theme.SmallStrong, "Tool activity", p.TextMuted)
 							for _, it := range items {
 								ui.Row(c.Key("nit-"+key+"-"+it.ID)).
 									FillWidth().
-									MinHeight(28).
-									Padding(4, 8).
-									Radius(novaRadiusControl).
-									Background(tk.Card).
-									Border(0.5, tk.Border1).
+									Height(theme.RowHeight).
+									Padding(0, theme.Space8).
 									AlignItems(ui.Center).
-									Gap(6).
+									Gap(theme.Space8).
 									Children(func() {
-										theme.Icon(c, "bolt", 11.5, tk.Muted1)
+										theme.Icon(c, "bolt", theme.IconControl, p.TextMuted)
 										lbl := it.Title
 										if lbl == "" {
 											lbl = it.ToolName
 										}
-										ui.Text(c, lbl).FontSize(12).FontWeight(500).TextColor(p.Text).Grow(1).SingleLine()
-										theme.Badge(c, string(it.Phase), tk.Muted2, tk.Secondary)
+										theme.Label(c, theme.SmallStrong, lbl, p.Text).Grow(1).SingleLine()
+										theme.NeutralChip(c, string(it.Phase))
 									})
 							}
 						})
@@ -422,20 +407,16 @@ func (m *Manager) renderNestedThreadPane(c *ui.Context, st *state.AppState, pare
 			})
 
 		// Compact follow-up composer footer
-		hairlineH(c, tk)
+		theme.Divider(c)
 		ui.Row(c.Key("nested-comp-" + key)).
 			FillWidth().
-			Padding(8, 10).
-			Gap(6).
+			Padding(theme.Space8).
+			Gap(theme.Space6).
 			AlignItems(ui.Center).
-			Background(p.Panel).
 			Shrink(0).
 			Children(func() {
-				inp := ui.TextInput(c.Key("nested-in-"+key), &aux.draftMessage).
+				inp := theme.Field(c.Key("nested-in-"+key), &aux.draftMessage, theme.FieldSpec{}).
 					Bind(&aux.draftInput).
-					Height(30).
-					Padding(0, 10).
-					Radius(novaRadiusControl).
 					Placeholder("Message " + title + "...").
 					Grow(1)
 				sendFn := func() {
@@ -447,7 +428,7 @@ func (m *Manager) renderNestedThreadPane(c *ui.Context, st *state.AppState, pare
 					m.sendReviewComment(st, targetID, txt)
 				}
 				inp.OnSubmit(sendFn)
-				compactButton(c, "nested-send-"+key, "paperplane", "Send", true).OnClick(sendFn)
+				paneButton(c, "nested-send-"+key, theme.ButtonPrimary, "paperplane", "Send", false).OnClick(sendFn)
 			})
 	})
 
@@ -486,34 +467,33 @@ func (m *Manager) renderPR(c *ui.Context, st *state.AppState, threadID string, t
 		Background(p.Panel)
 
 	root.Children(func() {
-		tk := novaStyle(p)
 		paneToolbar(c, "pr-bar-"+key, func() {
-			theme.Icon(c, "arrow.triangle.pull", 13, tk.Muted1)
+			theme.Icon(c, "arrow.triangle.pull", theme.IconControl, p.TextMuted)
 			hdr := "Pull Request"
 			if pr != nil {
 				hdr = fmt.Sprintf("#%d · %s", pr.Number, pr.Title)
 			}
-			ui.Text(c, hdr).FontSize(13).FontWeight(500).TextColor(p.Text).Grow(1).SingleLine()
+			theme.Label(c, theme.BodyStrong, hdr, p.Text).Grow(1).SingleLine()
 
 			if pr != nil {
 				if pr.URL != "" {
-					theme.IconButton(c.Key("pr-gh-"+key), "arrow.up.right.square", "Open on GitHub", false).
+					paneIconButton(c, "pr-gh-"+key, "arrow.up.right.square", "Open on GitHub", false).
 						OnClick(func() {
 							c.OpenURL(pr.URL)
 						})
 				}
 				prID := pr.ID
-				compactButton(c, "pr-full-"+key, "arrow.up.left.and.arrow.down.right", "Open Full Page", true).
+				paneButton(c, "pr-full-"+key, theme.ButtonSecondary, "arrow.up.left.and.arrow.down.right", "Open Full Page", false).
 					OnClick(func() {
 						st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: prID})
 					})
 			}
 		})
-		hairlineH(c, tk)
+		theme.Divider(c)
 
 		if pr == nil {
 			theme.EmptyState(c, "arrow.triangle.pull", "No Pull Request linked", "Create or link a pull request for this thread to inspect it inline.", func() {
-				compactButton(c, "pr-open-list-"+key, "arrow.triangle.pull", "View All Pull Requests", false).
+				paneButton(c, "pr-open-list-"+key, theme.ButtonSecondary, "arrow.triangle.pull", "View All Pull Requests", false).
 					OnClick(func() {
 						st.Navigate(state.Route{Kind: state.RoutePulls})
 					})
@@ -521,58 +501,57 @@ func (m *Manager) renderPR(c *ui.Context, st *state.AppState, threadID string, t
 			return
 		}
 
-		ui.Scroll(c.Key("pr-scroll-" + key)).
+		ui.Scroll(c.Key("pr-scroll-"+key)).
 			TrackScroll(scroll).
 			Grow(1).
 			FillWidth().
-			Padding(14).
-			Gap(12).
+			Padding(theme.Space12, theme.Space16).
+			Gap(theme.Space12).
 			Children(func() {
 				// Metadata strip
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-					theme.Pill(c, "arrow.triangle.pull", string(pr.State), pullStateColor(p, pr.State), pullStateBg(p, pr.State))
+					pullStateChip(c, pr.State)
 					if pr.HeadBranch != "" && pr.BaseBranch != "" {
-						theme.Pill(c, "", pr.HeadBranch+" → "+pr.BaseBranch, tk.Muted1, tk.Secondary)
+						theme.Chip(c, theme.ChipSpec{Kind: theme.ChipNeutral, Icon: "arrow.triangle.branch", Label: pr.HeadBranch + " → " + pr.BaseBranch})
 					}
-					theme.Badge(c, fmt.Sprintf("+%d", pr.Additions), tk.DiffAdd, tk.DiffAddWash)
-					theme.Badge(c, fmt.Sprintf("-%d", pr.Deletions), tk.DiffDel, tk.DiffDelWash)
 					if pr.Author != "" {
-						theme.Pill(c, "person.crop.circle", pr.Author, tk.Muted1, tk.Secondary)
+						theme.Chip(c, theme.ChipSpec{Kind: theme.ChipNeutral, Icon: "person.crop.circle", Label: pr.Author})
 					}
+					diffStat(c, pr.Additions, pr.Deletions)
 				})
 
 				// CI Checks compact rows
 				if len(pr.Checks) > 0 {
-					novaCard(c, "pr-checks-"+key, tk).
-						Padding(4, 0, 8, 0).
+					theme.Divider(c)
+					ui.Column(c.Key("pr-checks-" + key)).FillWidth().
+						Gap(theme.Space2).
 						Children(func() {
-							novaSectionHeader(c, "CI checks", tk, func() {
-								theme.Badge(c, fmt.Sprintf("%d", len(pr.Checks)), tk.Muted2, tk.Secondary)
-							})
+							theme.SectionLabel(c, theme.SectionLabelSpec{Title: "CI checks", Count: fmt.Sprintf("%d", len(pr.Checks))})
 							for i, chk := range pr.Checks {
-								fg, bg := tk.Muted2, tk.Secondary
+								tone := theme.ToneNeutral
 								switch chk.Conclusion {
 								case "success":
-									fg, bg = tk.Success, p.SuccessSoft
+									tone = theme.ToneSuccess
 								case "failure":
-									fg, bg = tk.Destructive, p.DangerSoft
+									tone = theme.ToneDanger
 								default:
 									if chk.Status == "in_progress" {
-										fg, bg = tk.WarningFg, p.WarningSoft
+										tone = theme.ToneWarning
 									}
 								}
 								ui.Row(c.Key(fmt.Sprintf("pr-chk-%s-%d", key, i))).
 									FillWidth().
-									Padding(5, 12).
+									Height(theme.RowHeight).
+									Padding(0, theme.Space8).
 									AlignItems(ui.Center).
-									Gap(8).
+									Gap(theme.Space8).
 									Children(func() {
-										ui.Text(c, chk.Name).FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
+										theme.Label(c, theme.Body, chk.Name, p.Text).Grow(1).SingleLine()
 										val := chk.Conclusion
 										if val == "" {
 											val = chk.Status
 										}
-										theme.Badge(c, val, fg, bg)
+										theme.TonalChip(c, tone, val)
 									})
 							}
 						})
@@ -584,8 +563,9 @@ func (m *Manager) renderPR(c *ui.Context, st *state.AppState, threadID string, t
 					body = pr.GuideSummary
 				}
 				if body != "" {
-					novaCard(c, "pr-body-"+key, tk).
-						Padding(12, 14).
+					theme.Divider(c)
+					ui.Column(c.Key("pr-body-"+key)).FillWidth().
+						Padding(0, theme.Space4).
 						Children(func() {
 							markdown.View(c.Key("pr-md-"+key), body, &m.mdOpts).FillWidth()
 						})
@@ -633,28 +613,27 @@ func (m *Manager) renderIssue(c *ui.Context, st *state.AppState, threadID string
 		Background(p.Panel)
 
 	root.Children(func() {
-		tk := novaStyle(p)
 		paneToolbar(c, "issue-bar-"+key, func() {
-			theme.Icon(c, "circle.inset.filled", 13, tk.Muted1)
+			theme.Icon(c, "circle.inset.filled", theme.IconControl, p.TextMuted)
 			hdr := "Issue"
 			if issue != nil {
 				hdr = issue.Code + " · " + issue.Title
 			}
-			ui.Text(c, hdr).FontSize(13).FontWeight(500).TextColor(p.Text).Grow(1).SingleLine()
+			theme.Label(c, theme.BodyStrong, hdr, p.Text).Grow(1).SingleLine()
 
 			if issue != nil {
 				issueID := issue.ID
-				compactButton(c, "issue-full-"+key, "arrow.up.left.and.arrow.down.right", "Open Full Page", true).
+				paneButton(c, "issue-full-"+key, theme.ButtonSecondary, "arrow.up.left.and.arrow.down.right", "Open Full Page", false).
 					OnClick(func() {
 						st.Navigate(state.Route{Kind: state.RouteIssueDetail, ID: issueID})
 					})
 			}
 		})
-		hairlineH(c, tk)
+		theme.Divider(c)
 
 		if issue == nil {
 			theme.EmptyState(c, "circle.inset.filled", "No Issue linked", "Link an issue to this thread to view and track it inline.", func() {
-				compactButton(c, "issue-open-all-"+key, "circle.inset.filled", "Open Issues", false).
+				paneButton(c, "issue-open-all-"+key, theme.ButtonSecondary, "circle.inset.filled", "Open Issues", false).
 					OnClick(func() {
 						st.Navigate(state.Route{Kind: state.RouteIssues})
 					})
@@ -664,29 +643,29 @@ func (m *Manager) renderIssue(c *ui.Context, st *state.AppState, threadID string
 
 		stateName := issueStateName(st, issue.StateID)
 
-		ui.Scroll(c.Key("issue-scroll-" + key)).
+		ui.Scroll(c.Key("issue-scroll-"+key)).
 			TrackScroll(scroll).
 			Grow(1).
 			FillWidth().
-			Padding(14).
-			Gap(12).
+			Padding(theme.Space12, theme.Space16).
+			Gap(theme.Space12).
 			Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-					theme.Pill(c, "circle.inset.filled", stateName, tk.PrimaryInk, p.AccentSoft)
-					theme.Pill(c, "", priorityLabel(issue.Priority), tk.Muted1, tk.Secondary)
+					theme.TonalChip(c, theme.ToneInfo, stateName)
+					theme.NeutralChip(c, priorityLabel(issue.Priority))
 					if issue.Assignee != "" {
-						theme.Pill(c, "person.crop.circle", issue.Assignee, tk.Muted1, tk.Secondary)
+						theme.Chip(c, theme.ChipSpec{Kind: theme.ChipNeutral, Icon: "person.crop.circle", Label: issue.Assignee})
 					}
 				})
 
 				if issue.Description != "" {
-					novaCard(c, "issue-desc-"+key, tk).
-						Padding(12, 14).
+					ui.Column(c.Key("issue-desc-"+key)).FillWidth().
+						Padding(0, theme.Space4).
 						Children(func() {
 							markdown.View(c.Key("issue-md-"+key), issue.Description, &m.mdOpts).FillWidth()
 						})
 				} else {
-					ui.Text(c, "No description provided.").FontSize(12).TextColor(tk.Muted2)
+					theme.Label(c, theme.Small, "No description provided.", p.TextMuted)
 				}
 			})
 	})
@@ -698,7 +677,6 @@ func (m *Manager) renderIssue(c *ui.Context, st *state.AppState, threadID string
 
 func (m *Manager) renderCaptainIssues(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, leafID string, _ bool) ui.Element {
 	p := theme.Current(c)
-	tk := novaStyle(p)
 	key := paneKey(threadID, tab.ID)
 	scroll := m.scrollFor(key)
 
@@ -724,16 +702,16 @@ func (m *Manager) renderCaptainIssues(c *ui.Context, st *state.AppState, threadI
 
 	root.Children(func() {
 		paneToolbar(c, "cap-iss-bar-"+key, func() {
-			theme.Icon(c, "circle.inset.filled", 13, tk.Muted1)
-			ui.Text(c, "Captain Issues").FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
-			theme.Badge(c, fmt.Sprintf("%d", len(list)), tk.Muted2, tk.Secondary)
+			theme.Icon(c, "circle.inset.filled", theme.IconControl, p.TextMuted)
+			theme.Label(c, theme.BodyStrong, "Captain Issues", p.Text).SingleLine()
+			theme.CountChip(c, len(list))
 			ui.Spacer(c)
-			compactButton(c, "cap-iss-full-"+key, "arrow.up.left.and.arrow.down.right", "Open Full Page", true).
+			paneButton(c, "cap-iss-full-"+key, theme.ButtonSecondary, "arrow.up.left.and.arrow.down.right", "Open Full Page", false).
 				OnClick(func() {
 					st.Navigate(state.Route{Kind: state.RouteIssues})
 				})
 		})
-		hairlineH(c, tk)
+		theme.Divider(c)
 
 		if len(list) == 0 {
 			theme.EmptyState(c, "circle.inset.filled", "No Captain issues", "Issues assigned to this Captain appear here.", nil)
@@ -744,23 +722,12 @@ func (m *Manager) renderCaptainIssues(c *ui.Context, st *state.AppState, threadI
 			TrackScroll(scroll).
 			Grow(1).
 			FillWidth().
-			Padding(8).
-			Gap(4).
+			Padding(theme.Space8).
+			Gap(1).
 			Children(func() {
 				for _, item := range list {
 					is := item
-					row := ui.Row(c.Key("cap-is-" + key + "-" + is.ID)).
-						FillWidth().
-						MinHeight(40).
-						Padding(7, 10).
-						AlignItems(ui.Center).
-						Gap(8).
-						Radius(novaRadiusCard).
-						Background(tk.Card).
-						Border(0.5, tk.CardBorder)
-					if row.Hovered() {
-						row.Background(tk.CardHover)
-					}
+					row := theme.ListRow(c, "cap-is-"+key+"-"+is.ID, theme.ListRowSpec{Height: theme.RowHeightPage})
 					row.OnClick(func() {
 						st.OpenPaneTab(threadID, leafID, state.PaneTab{
 							Kind:       state.PaneIssue,
@@ -770,10 +737,10 @@ func (m *Manager) renderCaptainIssues(c *ui.Context, st *state.AppState, threadI
 						})
 					})
 					row.Children(func() {
-						theme.Icon(c, "circle.inset.filled", 12, tk.PrimaryInk)
-						ui.Text(c, is.Code).Font("monospace").FontSize(12).TextColor(tk.Muted2).SingleLine()
-						ui.Text(c, is.Title).FontSize(13).FontWeight(500).TextColor(p.Text).Grow(1).SingleLine()
-						theme.Badge(c, issueStateName(st, is.StateID), tk.Muted1, tk.Secondary)
+						theme.Icon(c, "circle.inset.filled", theme.IconControl, p.TextMuted)
+						theme.Label(c, theme.Mono, is.Code, p.TextMuted).SingleLine()
+						theme.Label(c, theme.BodyStrong, is.Title, p.Text).Grow(1).SingleLine()
+						theme.NeutralChip(c, issueStateName(st, is.StateID))
 					})
 				}
 			})

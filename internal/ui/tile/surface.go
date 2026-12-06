@@ -43,7 +43,7 @@ func Surface(c *ui.Context, st *state.AppState, threadID string, render PaneRend
 	p := theme.Current(c)
 	layout := st.LayoutForThread(threadID)
 
-	root := ui.Column(c.Key("tile-surface-"+threadID)).
+	root := ui.Column(c.Key("tile-surface-" + threadID)).
 		Grow(1).
 		Fill().
 		Background(p.Panel).
@@ -105,9 +105,9 @@ func renderNode(
 
 	var splitEl ui.Element
 	if vertical {
-		splitEl = ui.Column(c.Key("split-"+node.ID)).Grow(1).Fill().AlignItems(ui.Stretch)
+		splitEl = ui.Column(c.Key("split-" + node.ID)).Grow(1).Fill().AlignItems(ui.Stretch)
 	} else {
-		splitEl = ui.Row(c.Key("split-"+node.ID)).Grow(1).Fill().AlignItems(ui.Stretch)
+		splitEl = ui.Row(c.Key("split-" + node.ID)).Grow(1).Fill().AlignItems(ui.Stretch)
 	}
 
 	splitSt := ui.Local(splitEl, tileSplitKey{}, func() tileSplitState { return tileSplitState{} })
@@ -115,13 +115,13 @@ func renderNode(
 	bounds := splitSt.containerHandle.Bounds(c)
 
 	var dragging bool
-	hairlineColor := p.BorderSubtle
-	ringColor := p.FocusRing
+	hairlineColor := p.Hairline
+	ringColor := p.Accent
 	highlightDivider := splitSt.hoveredOrHeld
 
 	splitEl.Children(func() {
 		// First pane
-		firstBox := ui.Box(c.Key("split-a-"+node.ID)).Grow(ratio).Shrink(1).Clip()
+		firstBox := ui.Box(c.Key("split-a-" + node.ID)).Grow(ratio).Shrink(1).Clip()
 		if vertical {
 			firstBox.MinHeight(60).FillWidth()
 		} else {
@@ -133,8 +133,8 @@ func renderNode(
 			}
 		})
 
-		// 0.5px Nova TileDivider hairline (BorderSubtle); highlights cleanly on hover/drag
-		div := ui.Box(c.Key("split-div-"+node.ID)).Shrink(0)
+		// A hairline that the grip below thickens to accent on hover and drag.
+		div := ui.Box(c.Key("split-div-" + node.ID)).Shrink(0)
 		if vertical {
 			div.FillWidth().Height(1)
 		} else {
@@ -154,7 +154,7 @@ func renderNode(
 		})
 
 		// Second pane
-		secondBox := ui.Box(c.Key("split-b-"+node.ID)).Grow(1 - ratio).Shrink(1).Clip()
+		secondBox := ui.Box(c.Key("split-b-" + node.ID)).Grow(1 - ratio).Shrink(1).Clip()
 		if vertical {
 			secondBox.MinHeight(60).FillWidth()
 		} else {
@@ -166,9 +166,9 @@ func renderNode(
 			}
 		})
 
-		// 8px interactive hit overlay straddling the divider seam, showing 3px rounded --ring bar on hover/drag
+		// 8px hit area straddling the divider, drawing a 3px accent bar on hover and drag.
 		if (vertical && bounds.H > 1) || (!vertical && bounds.W > 1) {
-			handle := ui.Box(c.Key("split-grip-"+node.ID)).
+			handle := ui.Box(c.Key("split-grip-" + node.ID)).
 				Absolute().
 				Focusable().
 				Role(ui.RoleSplitter).
@@ -241,7 +241,7 @@ func renderLeaf(
 	var dragging bool
 	var pendingAction func()
 
-	leafBox := ui.Column(c.Key("leaf-"+leaf.ID)).
+	leafBox := ui.Column(c.Key("leaf-" + leaf.ID)).
 		Grow(1).
 		Fill().
 		Background(p.Panel).
@@ -252,9 +252,9 @@ func renderLeaf(
 		header := ui.Row(c.Key("hdr-"+leaf.ID)).
 			FillWidth().
 			Height(theme.HeaderHeight).
-			Padding(0, 8, 0, 8).
+			Padding(0, theme.Space8).
 			AlignItems(ui.Center).
-			Gap(4).
+			Gap(theme.Space2).
 			Background(p.Panel).
 			Shrink(0)
 
@@ -269,8 +269,10 @@ func renderLeaf(
 		}
 
 		header.Children(func() {
-			// Draggable 28px 6px-radius pill tabs (active = Secondary fill, NO bottom underline)
-			tabRow := ui.ScrollHorizontal(c.Key("tabs-"+leaf.ID)).
+			// Draggable tabs in the window tab strip's language: the selected
+			// tab of the active pane is raised and in Text, the rest are flat
+			// and muted, and close shows on hover and on the selected tab.
+			tabRow := ui.ScrollHorizontal(c.Key("tabs-" + leaf.ID)).
 				Grow(1).
 				FillHeight().
 				AlignItems(ui.Center).
@@ -281,12 +283,13 @@ func renderLeaf(
 					t := tab
 					isSelected := leaf.ActiveTabID == t.ID
 					tabEl := ui.Row(c.Key("ptab-"+leaf.ID+"-"+t.ID)).
-						Height(28).
-						Padding(0, 6, 0, 8).
+						Height(theme.SizeDefault.Height()).
+						Padding(0, theme.Space4, 0, theme.Space8).
 						AlignItems(ui.Center).
-						Gap(6).
+						Gap(theme.Space6).
 						Radius(theme.ControlRadius).
 						Shrink(0).
+						Transition(theme.HoverFade).
 						Drag(DragTab{ThreadID: threadID, LeafID: leaf.ID, TabID: t.ID})
 
 					hovered := tabEl.Hovered()
@@ -294,13 +297,17 @@ func renderLeaf(
 						tabEl.Opacity(0.42)
 						dragging = true
 					}
+					fg := p.TextMuted
 					switch {
 					case isSelected && active:
-						tabEl.Background(p.SurfaceHover)
+						tabEl.Background(p.SurfaceElevated).Border(theme.HairlineWidth, p.Hairline)
+						fg = p.Text
 					case isSelected:
-						tabEl.Background(p.SurfaceHover.Alpha(0.55))
+						tabEl.Background(p.Hover)
+						fg = p.TextSecondary
 					case hovered:
-						tabEl.Background(p.SurfaceHover)
+						tabEl.Background(p.Hover)
+						fg = p.TextSecondary
 					}
 
 					tabEl.OnClick(func() {
@@ -337,40 +344,30 @@ func renderLeaf(
 						if iconName == "" {
 							_, iconName = state.PaneKindMeta(t.Kind)
 						}
-						iconColor := p.TextMuted
-						textColor := p.TextSecondary
-						if isSelected && active {
-							iconColor = p.Text
-							textColor = p.Text
-						} else if hovered {
-							iconColor = p.TextSecondary
-							textColor = p.Text
-						}
-						theme.Icon(c, iconName, 13, iconColor)
-						ui.Text(c, t.Title).
-							FontSize(12).
-							FontWeight(500).
-							TextColor(textColor).
-							SingleLine()
+						theme.Icon(c, iconName, theme.IconControl, fg)
+						theme.Label(c, theme.SmallStrong, t.Title, fg).SingleLine()
 						if t.Dirty {
-							ui.Box(c).Size(6, 6).Radius(3).Background(p.Accent).Shrink(0)
+							theme.Dot(c, p.Accent)
 						}
 						if t.Closable {
 							closeBtn := ui.ButtonBase(c.Key("close-"+leaf.ID+"-"+t.ID)).
-								Size(20, 20).
+								Size(18, 18).
 								Center().
-								Radius(theme.ControlRadius).
-								Label("Close " + t.Title)
-							closeFg := p.IconMuted
-							if closeBtn.Hovered() {
-								closeBtn.Background(p.SurfacePressed)
+								Radius(theme.KbdRadius).
+								Label("Close " + t.Title).
+								Transition(theme.HoverFade)
+							closeFg := p.TextMuted
+							switch {
+							case closeBtn.Hovered():
+								closeBtn.Background(p.Hover)
 								closeFg = p.Text
-							} else if !isSelected && !hovered {
-								closeBtn.Opacity(0.55)
+							case !isSelected && !hovered:
+								// Kept in the layout so tabs do not shift on hover.
+								closeBtn.Opacity(0)
 							}
 							closeBtn.OnClick(closeTab)
 							closeBtn.Children(func() {
-								theme.Icon(c, "xmark", 10.5, closeFg)
+								theme.Icon(c, "xmark", 10, closeFg)
 							})
 						}
 					})
@@ -422,7 +419,7 @@ func renderLeaf(
 		theme.Divider(c)
 
 		// Active pane content container
-		body := ui.Column(c.Key("body-"+leaf.ID)).
+		body := ui.Column(c.Key("body-" + leaf.ID)).
 			Grow(1).
 			FillWidth().
 			Background(p.Panel).
@@ -473,23 +470,23 @@ func renderDropZoneOverlay(c *ui.Context, st *state.AppState, threadID, leafID s
 	p := theme.Current(c)
 	var action func()
 
-	overlay := ui.Column(c.Key("drop-overlay-"+leafID)).
+	overlay := ui.Column(c.Key("drop-overlay-" + leafID)).
 		Absolute().
 		Top(0).Right(0).Bottom(0).Left(0).
 		Padding(8).
 		Gap(6)
 
 	zoneBox := func(zone state.DropZone, label string, grow float32) ui.Element {
-		z := ui.Row(c.Key("dz-"+leafID+"-"+string(zone))).
+		z := ui.Row(c.Key("dz-" + leafID + "-" + string(zone))).
 			Center().
 			Radius(theme.CardRadius)
 		if grow > 0 {
 			z.Grow(grow)
 		}
 		if _, over := ui.DragOver[DragTab](z); over {
-			z.Background(p.Accent.Alpha(0.20)).Border(1.5, p.Accent)
+			z.Background(p.AccentSoft).Border(1.5, p.Accent)
 			z.Children(func() {
-				theme.Pill(c, "", label, p.AccentText, p.Accent)
+				theme.TonalChip(c, theme.ToneAccent, label)
 			})
 		} else {
 			z.Background(p.Accent.Alpha(0.04)).Border(theme.HairlineWidth, p.Border)
@@ -506,7 +503,7 @@ func renderDropZoneOverlay(c *ui.Context, st *state.AppState, threadID, leafID s
 
 	overlay.Children(func() {
 		zoneBox(state.DropTop, "Split Top", 0).FillWidth().Height(54)
-		ui.Row(c.Key("dz-mid-"+leafID)).Grow(1).FillWidth().Gap(6).Children(func() {
+		ui.Row(c.Key("dz-mid-" + leafID)).Grow(1).FillWidth().Gap(6).Children(func() {
 			zoneBox(state.DropLeft, "Split Left", 0).Width(72).FillHeight()
 			zoneBox(state.DropCenter, "Add Tab Here", 1).FillHeight()
 			zoneBox(state.DropRight, "Split Right", 0).Width(72).FillHeight()

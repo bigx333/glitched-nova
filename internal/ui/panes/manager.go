@@ -8,6 +8,7 @@ package panes
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"path/filepath"
 	"strings"
@@ -495,58 +496,33 @@ func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string
 	}
 }
 
-// paneToolbar renders a consistent 40px Nova sub-toolbar on bg-panel.
+// paneToolbar renders a pane's 40px toolbar on the pane surface.
 func paneToolbar(c *ui.Context, key string, children func()) ui.Element {
-	p := theme.Current(c)
 	return ui.Row(c.Key(key)).
 		FillWidth().
 		MinHeight(40).
-		Padding(6, 10).
+		Padding(theme.Space6, theme.Space8).
 		AlignItems(ui.Center).
-		Gap(6).
-		Background(p.Panel).
+		Gap(theme.Space4).
 		Shrink(0).
 		Children(children)
 }
 
-// compactButton renders a 28px 6px-radius Nova toolbar button with 0.5px hairlines.
+// compactButton renders a compact ghost button with an icon and a label.
+// Active marks a toggle that is on.
 func compactButton(c *ui.Context, key, iconName, label string, active bool) ui.Element {
-	p := theme.Current(c)
-	tk := novaStyle(p)
-	btn := ui.ButtonBase(c.Key(key)).
-		Height(28).
-		Padding(0, 8).
-		AlignItems(ui.Center).
-		Gap(5).
-		Radius(novaRadiusControl).
-		Shrink(0)
-	if label != "" {
-		btn.Label(label)
-	}
-	fg := tk.Muted1
-	switch {
-	case active:
-		btn.Background(tk.Secondary).Border(0.5, tk.Border2)
-		fg = p.Text
-	case btn.Pressed():
-		btn.Background(tk.SecondaryHover).Border(0.5, tk.Border2)
-		fg = p.Text
-	case btn.Hovered():
-		btn.Background(tk.Secondary).Border(0.5, tk.Border1)
-		fg = p.Text
-	default:
-		btn.Background(tk.Card).Border(0.5, tk.Border2)
-		fg = p.Text
-	}
-	btn.Children(func() {
-		if iconName != "" {
-			theme.Icon(c, iconName, 12.5, fg)
-		}
-		if label != "" {
-			ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
-		}
-	})
-	return btn
+	return paneButton(c, key, theme.ButtonGhost, iconName, label, active)
+}
+
+// paneButton renders a compact button of the given variant.
+func paneButton(c *ui.Context, key any, variant theme.ButtonVariant, iconName, label string, active bool) ui.Element {
+	return theme.Button(c, key, theme.ButtonSpec{Variant: variant, Size: theme.SizeCompact, Icon: iconName, Label: label, Active: active})
+}
+
+// paneIconButton renders a compact square ghost button whose tooltip is its
+// accessible name.
+func paneIconButton(c *ui.Context, key any, iconName, tooltip string, active bool) ui.Element {
+	return theme.Button(c, key, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: iconName, Tooltip: tooltip, Active: active})
 }
 
 // Ensure compile-time reference to mygo.WebView and terminal.Terminal in manager.go.
@@ -554,3 +530,42 @@ var (
 	_ *mygo.WebView
 	_ *terminal.Terminal
 )
+
+// diffStat renders "+n −n" in tabular figures, leaving out a zero side.
+func diffStat(c *ui.Context, additions, deletions int) ui.Element {
+	p := theme.Current(c)
+	return ui.Row(c).AlignItems(ui.Center).Gap(theme.Space4).Shrink(0).Children(func() {
+		if additions > 0 {
+			theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("+%d", additions), p.DiffAdd)).SingleLine()
+		}
+		if deletions > 0 {
+			theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("−%d", deletions), p.DiffDel)).SingleLine()
+		}
+	})
+}
+
+// paneFileHeader renders the 36px header over a file or a diff: file icon,
+// name, directory, then trailing chips and actions, over a hairline.
+func paneFileHeader(c *ui.Context, key, path string, trailing func()) {
+	p := theme.Current(c)
+	ui.Row(c.Key(key)).
+		FillWidth().
+		Height(36).
+		Padding(0, theme.Space6, 0, theme.Space12).
+		AlignItems(ui.Center).
+		Gap(theme.Space8).
+		Shrink(0).
+		Children(func() {
+			theme.Icon(c, fileIconName(path, false), theme.IconControl, p.TextMuted)
+			ui.Row(c).Grow(1).Shrink(1).AlignItems(ui.Baseline).Gap(theme.Space6).Label(path).Children(func() {
+				theme.Label(c, theme.BodyStrong, filepath.Base(path), p.Text).SingleLine().Shrink(0)
+				if dir := filepath.Dir(path); dir != "." && dir != "" && dir != "/" {
+					theme.Label(c, theme.Small, dir, p.TextMuted).SingleLine().Shrink(1)
+				}
+			})
+			if trailing != nil {
+				trailing()
+			}
+		})
+	theme.Divider(c)
+}

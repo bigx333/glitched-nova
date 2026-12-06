@@ -491,7 +491,7 @@ func (m *Manager) renderBrowser(c *ui.Context, st *state.AppState, threadID stri
 	root.Children(func() {
 		// Omnibox toolbar: Back, Forward, Reload/Stop, URL input, Go, Open External
 		paneToolbar(c, "browser-bar-"+key, func() {
-			backBtn := theme.IconButton(c.Key("br-back-"+key), "chevron.left", "Back", false)
+			backBtn := paneIconButton(c, "br-back-"+key, "chevron.left", "Back", false)
 			if !canBack {
 				backBtn.Disabled(true)
 			}
@@ -499,7 +499,7 @@ func (m *Manager) renderBrowser(c *ui.Context, st *state.AppState, threadID stri
 				br.goBack()
 			})
 
-			fwdBtn := theme.IconButton(c.Key("br-fwd-"+key), "chevron.right", "Forward", false)
+			fwdBtn := paneIconButton(c, "br-fwd-"+key, "chevron.right", "Forward", false)
 			if !canFwd {
 				fwdBtn.Disabled(true)
 			}
@@ -508,18 +508,18 @@ func (m *Manager) renderBrowser(c *ui.Context, st *state.AppState, threadID stri
 			})
 
 			if loading {
-				theme.IconButton(c.Key("br-stop-"+key), "xmark", "Stop", false).
+				paneIconButton(c, "br-stop-"+key, "xmark", "Stop", false).
 					OnClick(func() {
 						br.stop()
 					})
 			} else {
-				theme.IconButton(c.Key("br-reload-"+key), "arrow.clockwise", "Reload", false).
+				paneIconButton(c, "br-reload-"+key, "arrow.clockwise", "Reload", false).
 					OnClick(func() {
 						m.reloadBrowserTab(st, br)
 					})
 			}
 
-			inp := ui.TextInput(c.Key("br-omni-"+key), &br.urlInput).
+			inp := theme.Field(c.Key("br-omni-"+key), &br.urlInput, theme.FieldSpec{Size: theme.SizeCompact}).
 				Bind(&br.omniboxInput).
 				Placeholder("Enter URL (https://...)").
 				Grow(1)
@@ -527,18 +527,18 @@ func (m *Manager) renderBrowser(c *ui.Context, st *state.AppState, threadID stri
 				m.navigateBrowserTab(st, br, br.urlInput)
 			})
 
-			compactButton(c, "br-go-"+key, "arrow.right", "Go", false).OnClick(func() {
+			paneIconButton(c, "br-go-"+key, "arrow.right", "Go", false).OnClick(func() {
 				m.navigateBrowserTab(st, br, br.urlInput)
 			})
 
-			theme.IconButton(c.Key("br-ext-"+key), "arrow.up.right.square", "Open in System Browser", false).
+			paneIconButton(c, "br-ext-"+key, "arrow.up.right.square", "Open in System Browser", false).
 				OnClick(func() {
 					if br.url != "" {
 						c.OpenURL(br.url)
 					}
 				})
 		})
-		hairlineH(c, novaStyle(p))
+		theme.Divider(c)
 
 		if br.page != nil {
 			ui.Column(c.Key("br-page-" + key)).
@@ -553,7 +553,7 @@ func (m *Manager) renderBrowser(c *ui.Context, st *state.AppState, threadID stri
 				subtitle = br.errMsg
 			}
 			theme.EmptyState(c, "safari", "Embedded Browser", subtitle, func() {
-				compactButton(c, "br-empty-ext-"+key, "arrow.up.right.square", "Open External", true).
+				paneButton(c, "br-empty-ext-"+key, theme.ButtonSecondary, "arrow.up.right.square", "Open External", false).
 					OnClick(func() {
 						c.OpenURL(br.url)
 					})
@@ -733,7 +733,7 @@ func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, thread
 		// Toolbar: visual artifact header OR localhost port input + Refresh/Reload + Open in Browser
 		paneToolbar(c, "prev-bar-"+key, func() {
 			if isFilePreview {
-				theme.Icon(c, "sparkles", 13, p.Accent)
+				theme.Icon(c, "sparkles", theme.IconControl, p.TextMuted)
 				titleLabel := strings.TrimSpace(tab.Title)
 				if titleLabel == "" || titleLabel == "Preview" {
 					titleLabel = ps.activeURL
@@ -741,23 +741,23 @@ func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, thread
 				if titleLabel == "" {
 					titleLabel = "Interactive Visual"
 				}
-				ui.Text(c, titleLabel).FontSize(12).Bold().TextColor(p.Text).Grow(1).SingleLine()
+				theme.Label(c, theme.BodyStrong, titleLabel, p.Text).Grow(1).Shrink(1).SingleLine()
 
-				theme.IconButton(c.Key("prev-refresh-"+key), "arrow.clockwise", "Reload visual", false).
+				paneIconButton(c, "prev-refresh-"+key, "arrow.clockwise", "Reload visual", false).
 					OnClick(func() {
 						if ps.webView != nil && !ps.webView.IsDestroyed() {
 							ps.webView.Page().Reload()
 						}
 					})
 			} else {
-				theme.Icon(c, "globe", 13, p.Accent)
+				theme.Icon(c, "globe", theme.IconControl, p.TextMuted)
 				urlLabel := ps.activeURL
 				if urlLabel == "" {
 					urlLabel = "Localhost Preview"
 				}
-				ui.Text(c, urlLabel).FontSize(12).Bold().TextColor(p.Text).Grow(1).SingleLine()
+				theme.Label(c, theme.Mono, urlLabel, p.Text).Grow(1).Shrink(1).SingleLine()
 
-				inp := ui.TextInput(c.Key("prev-port-in-"+key), &ps.manualPort).
+				inp := theme.Field(c.Key("prev-port-in-"+key), &ps.manualPort, theme.FieldSpec{Size: theme.SizeCompact, Mono: true}).
 					Bind(&ps.portInput).
 					Placeholder("Port (e.g. 3000)").
 					Width(120)
@@ -769,9 +769,9 @@ func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, thread
 					}
 				}
 				inp.OnSubmit(connectManual)
-				compactButton(c, "prev-port-go-"+key, "play", "Open", false).OnClick(connectManual)
+				paneIconButton(c, "prev-port-go-"+key, "play", "Open", false).OnClick(connectManual)
 
-				theme.IconButton(c.Key("prev-refresh-"+key), "arrow.clockwise", "Refresh listening ports", false).
+				paneIconButton(c, "prev-refresh-"+key, "arrow.clockwise", "Refresh listening ports", false).
 					OnClick(func() {
 						m.loadListeningPorts(st, ps, threadID)
 						if ps.webView != nil && !ps.webView.IsDestroyed() {
@@ -780,7 +780,7 @@ func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, thread
 					})
 			}
 
-			extBtn := theme.IconButton(c.Key("prev-ext-"+key), "arrow.up.right.square", "Open in Browser", false)
+			extBtn := paneIconButton(c, "prev-ext-"+key, "arrow.up.right.square", "Open in Browser", false)
 			if ps.activeURL == "" {
 				extBtn.Disabled(true)
 			}
@@ -790,24 +790,21 @@ func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, thread
 				}
 			})
 		})
-		tk := novaStyle(p)
-		hairlineH(c, tk)
+		theme.Divider(c)
 
 		if !isFilePreview {
 			// Discovered listening ports strip
-			ui.Row(c.Key("prev-ports-strip-" + key)).
+			ui.Row(c.Key("prev-ports-strip-"+key)).
 				FillWidth().
-				Padding(6, 10).
+				Padding(theme.Space4, theme.Space8).
 				AlignItems(ui.Center).
-				Gap(6).
+				Gap(theme.Space4).
 				Wrap().
-				Background(tk.Section).
 				Shrink(0).
 				Children(func() {
-					ui.Text(c, "Ports").FontSize(12).FontWeight(500).TextColor(tk.Muted2)
+					theme.Label(c, theme.Caption, "Ports", p.TextMuted).Padding(0, theme.Space4)
 					if len(ps.ports) == 0 {
-						ui.Text(c, "No listening dev servers detected — enter a port above.").
-							FontSize(12).TextColor(tk.Muted2)
+						theme.Label(c, theme.Small, "No listening dev servers detected — enter a port above.", p.TextMuted)
 					} else {
 						for _, lp := range ps.ports {
 							item := lp
@@ -816,19 +813,19 @@ func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, thread
 								label = fmt.Sprintf(":%d %s", item.Port, item.Command)
 							}
 							isSel := ps.activePort == item.Port
-							compactButton(c, fmt.Sprintf("prev-port-%s-%d", key, item.Port), "circle.inset.filled", label, isSel).
+							compactButton(c, fmt.Sprintf("prev-port-%s-%d", key, item.Port), "", label, isSel).
 								OnClick(func() {
 									ps.selectPort(item.Port, item.URL)
 								})
 						}
 					}
 				})
-			hairlineH(c, tk)
+			theme.Divider(c)
 		}
 
 		if ps.errMsg != "" {
-			ui.Row(c).FillWidth().Padding(6, 12).Background(p.DangerSoft).Children(func() {
-				ui.Text(c, ps.errMsg).FontSize(12).TextColor(p.Danger)
+			ui.Row(c).FillWidth().Padding(theme.Space6, theme.Space12).Background(p.DangerSoft).Children(func() {
+				theme.Label(c, theme.Small, ps.errMsg, p.DangerInk)
 			})
 		}
 
@@ -845,7 +842,7 @@ func (m *Manager) renderServicePreview(c *ui.Context, st *state.AppState, thread
 				sub = ps.webViewErr
 			}
 			theme.EmptyState(c, "globe", ps.activeURL, sub, func() {
-				compactButton(c, "prev-open-browser-"+key, "arrow.up.right.square", "Open in Browser", true).
+				paneButton(c, "prev-open-browser-"+key, theme.ButtonSecondary, "arrow.up.right.square", "Open in Browser", false).
 					OnClick(func() {
 						c.OpenURL(ps.activeURL)
 					})
