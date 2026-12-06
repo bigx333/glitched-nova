@@ -2264,7 +2264,7 @@ func TestSettleSupersededRunPreservesNewActiveRunState(t *testing.T) {
 	resB, err := eng.startTurnLocked(ctx, "cmd-run-b", thread, protocol.MessageSendParams{
 		ThreadID: th.ID,
 		Text:     "prompt B",
-	}, thread.ProviderID, thread.ModelID, thread.Effort, thread.Speed, thread.PermissionMode)
+	}, thread.ProviderID, thread.ModelID, thread.Effort, thread.Speed, thread.PermissionMode, nil)
 	if err != nil {
 		t.Fatalf("startTurnLocked runB: %v", err)
 	}

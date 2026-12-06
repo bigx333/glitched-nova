@@ -368,7 +368,7 @@ func TestDispatchSettlesSupersededFollowUp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetThread: %v", err)
 	}
-	res, err := eng.startTurnLocked(ctx, "cmd-new", thread, protocol.MessageSendParams{ThreadID: th.ID, Text: "New turn"}, thread.ProviderID, thread.ModelID, thread.Effort, thread.Speed, thread.PermissionMode)
+	res, err := eng.startTurnLocked(ctx, "cmd-new", thread, protocol.MessageSendParams{ThreadID: th.ID, Text: "New turn"}, thread.ProviderID, thread.ModelID, thread.Effort, thread.Speed, thread.PermissionMode, nil)
 	if err != nil {
 		t.Fatalf("startTurnLocked: %v", err)
 	}
@@ -635,7 +635,7 @@ func TestDispatchOverArmedFollowUpDoesNotDrainQueue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetThread: %v", err)
 	}
-	res, err := eng.startTurnLocked(ctx, "cmd-new", thread, protocol.MessageSendParams{ThreadID: th.ID, Text: "New turn"}, thread.ProviderID, thread.ModelID, thread.Effort, thread.Speed, thread.PermissionMode)
+	res, err := eng.startTurnLocked(ctx, "cmd-new", thread, protocol.MessageSendParams{ThreadID: th.ID, Text: "New turn"}, thread.ProviderID, thread.ModelID, thread.Effort, thread.Speed, thread.PermissionMode, nil)
 	if err != nil {
 		t.Fatalf("startTurnLocked: %v", err)
 	}
