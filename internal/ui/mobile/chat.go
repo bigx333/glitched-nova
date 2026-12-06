@@ -1164,11 +1164,9 @@ func renderPermissionTakeover(c *ui.Context, st *state.AppState, s *Shell, p the
 		})
 
 		if summary != "" {
-			// About 13 lines: a 320-character command shows whole at 390
-			// points, and a longer one scrolls.
-			ui.Scroll(c).
+			// The whole command shows: the takeover area scrolls a tall card.
+			ui.Box(c).
 				FillWidth().
-				MaxHeight(240).
 				Padding(10, 12).
 				Radius(RadiusChip).
 				Background(p.CodeBg).
@@ -1513,14 +1511,15 @@ func renderEnvTakeover(c *ui.Context, st *state.AppState, s *Shell, p theme.Pale
 			revealed := s.EnvRevealed[dKey]
 
 			ui.Column(c.Key("env-field-" + dKey)).FillWidth().Gap(6).Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Padding(0, 0, 0, 4).Children(func() {
-					Label(c, Mono, f.Key, p.Text).SingleLine().Grow(1).Basis(0).MinWidthPercent(45)
-					if f.URL != "" {
-						urlStr := f.URL
-						dest := urlStr
-						if u, err := url.Parse(urlStr); err == nil && u.Host != "" {
-							dest = u.Host
-						}
+				Label(c, Mono, f.Key, p.Text).SingleLine().Padding(0, 4)
+				if f.URL != "" {
+					// The link has its own line, so the destination host shows whole.
+					urlStr := f.URL
+					dest := urlStr
+					if u, err := url.Parse(urlStr); err == nil && u.Host != "" {
+						dest = u.Host
+					}
+					ui.Row(c).FillWidth().Children(func() {
 						ButtonFrame(c, "env-url-"+dKey, ButtonSpec{
 							Variant:     ButtonGhost,
 							Compact:     true,
@@ -1528,11 +1527,11 @@ func renderEnvTakeover(c *ui.Context, st *state.AppState, s *Shell, p theme.Pale
 						}, func(ui.Color) {
 							ui.Text(c, "Get key").SingleLine().Shrink(0)
 							Label(c, Meta, "· "+dest, p.TextMuted).SingleLine().MinWidth(0)
-						}).Role(ui.RoleLink).Margin(-4, 0, -4, 0).Shrink(1).OnClick(func() {
+						}).Role(ui.RoleLink).Margin(-10, 0, -10, -8).Shrink(1).OnClick(func() {
 							services.OpenURL(urlStr)
 						})
-					}
-				})
+					})
+				}
 				if f.Description != "" {
 					Label(c, Meta, f.Description, p.TextMuted).Padding(0, 4)
 				}
