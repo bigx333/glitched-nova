@@ -52,9 +52,15 @@ type mockBackend struct {
 	forkedThread    protocol.Thread
 	probedProviders []protocol.ProviderInfo
 	worktrees       []protocol.Worktree
-	createThreadErr error
-	updateThreadErr error
-	updateThreadFn  func(protocol.ThreadUpdateParams) (protocol.Thread, error)
+	createThreadErr   error
+	updateThreadErr   error
+	updateThreadFn    func(protocol.ThreadUpdateParams) (protocol.Thread, error)
+	listMessagesCalls int
+	listMessagesErr   error
+	sendMessageErr    error
+	retryMessageErr   error
+	editMessageErr    error
+	switchVersionErr  error
 }
 
 func (m *mockBackend) Call(_ context.Context, method string, params any, result any) error {
@@ -149,6 +155,18 @@ func (m *mockBackend) Call(_ context.Context, method string, params any, result 
 		}
 		if out, ok := result.(*protocol.ThreadMoveHostResult); ok {
 			*out = m.moveHostResult
+		}
+	case protocol.MethodMessageRetry:
+		if m.retryMessageErr != nil {
+			return m.retryMessageErr
+		}
+	case protocol.MethodMessageEdit:
+		if m.editMessageErr != nil {
+			return m.editMessageErr
+		}
+	case protocol.MethodMessageSwitchVer:
+		if m.switchVersionErr != nil {
+			return m.switchVersionErr
 		}
 	}
 	return nil
@@ -264,10 +282,24 @@ func (m *mockBackend) CreateThread(_ context.Context, p protocol.ThreadCreatePar
 	}, nil
 }
 
+func (m *mockBackend) ListMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+	m.mu.Lock()
+	m.listMessagesCalls++
+	err := m.listMessagesErr
+	m.mu.Unlock()
+	if err != nil {
+		return protocol.MessageListResult{}, err
+	}
+	return m.BaseBackend.ListMessages(ctx, p)
+}
+
 func (m *mockBackend) SendMessage(_ context.Context, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.sentMessages = append(m.sentMessages, p)
+	if m.sendMessageErr != nil {
+		return protocol.MessageSendResult{}, m.sendMessageErr
+	}
 	return protocol.MessageSendResult{}, nil
 }
 
@@ -5670,4 +5702,247 @@ func TestAssistantSelectionMenuAddsSelectionToChat(t *testing.T) {
 	if !slices.Equal(quoted, want) {
 		t.Fatalf("queued quotes %q, want the selection's Markdown %q", quoted, want)
 	}
+}
+
+func TestListMessagesErrorDoesNotStorm(t *testing.T) {
+	mb := &mockBackend{
+		listMessagesErr: errors.New("thread not found"),
+	}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	const tid = "th-list-err-storm"
+	now := time.Now()
+	st.UpsertThread(protocol.Thread{
+		ID:        tid,
+		Title:     "Missing thread",
+		Status:    protocol.ThreadStatusIdle,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	st.Navigate(state.Route{Kind: state.RouteThread, ID: tid})
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+		thread.ChatView(c, st, tid)
+	}, 980, 760)
+
+	for range 10 {
+		tt.Frame()
+	}
+
+	mb.mu.Lock()
+	calls := mb.listMessagesCalls
+	mb.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("expected ListMessages called exactly 1 time across 10 frames on error, got %d", calls)
+	}
+
+	// Reconnecting clears failure/backoff state and allows one new attempt.
+	st.Connection = state.ConnReconnecting
+	tt.Frame()
+	st.Connection = state.ConnConnected
+	for range 5 {
+		tt.Frame()
+	}
+
+	mb.mu.Lock()
+	callsAfterReconnect := mb.listMessagesCalls
+	mb.mu.Unlock()
+	if callsAfterReconnect != 2 {
+		t.Fatalf("expected 1 retry after reconnect (total 2 calls), got %d", callsAfterReconnect)
+	}
+}
+
+func TestSendAndRetryFailureRollback(t *testing.T) {
+	t.Run("send failure rolls back status and removes optimistic message", func(t *testing.T) {
+		mb := &mockBackend{
+			sendMessageErr: errors.New("daemon rejected send"),
+		}
+		st := state.NewAppState(mb)
+		st.Sound.SetMuted(true)
+		const tid = "th-send-fail"
+		now := time.Now()
+		st.UpsertThread(protocol.Thread{
+			ID:        tid,
+			Title:     "Send rollback",
+			Status:    protocol.ThreadStatusIdle,
+			CreatedAt: now,
+			UpdatedAt: now,
+		})
+		st.Navigate(state.Route{Kind: state.RouteThread, ID: tid})
+
+		tt := ui.NewTester(func(c *ui.Context) {
+			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+			thread.ChatView(c, st, tid)
+		}, 1024, 760)
+
+		if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
+			t.Fatalf("focus composer: %v", err)
+		}
+		tt.Type("Trigger failed send")
+		tt.Frame()
+		if err := tt.Click("Send"); err != nil {
+			t.Fatalf("click Send: %v", err)
+		}
+		tt.Frame()
+
+		if len(mb.sentMessages) != 1 {
+			t.Fatalf("expected 1 SendMessage call, got %d", len(mb.sentMessages))
+		}
+		th, ok := st.FindThread(tid)
+		if !ok {
+			t.Fatal("thread missing from state")
+		}
+		if th.Status != protocol.ThreadStatusIdle {
+			t.Fatalf("expected thread status rolled back to idle, got %q", th.Status)
+		}
+		if len(st.ActiveMessages[tid]) != 0 {
+			t.Fatalf("expected failed optimistic message removed, got %+v", st.ActiveMessages[tid])
+		}
+		if st.ThreadErrors[tid] != "daemon rejected send" {
+			t.Fatalf("expected ThreadErrors populated with send error, got %q", st.ThreadErrors[tid])
+		}
+		hasErrToast := slices.ContainsFunc(st.Toasts, func(toast state.Toast) bool {
+			return toast.Kind == state.ToastError && strings.Contains(toast.Body, "daemon rejected send")
+		})
+		if !hasErrToast {
+			t.Fatalf("expected error toast for failed send, got %+v", st.Toasts)
+		}
+	})
+
+	t.Run("retry failure rolls back status and records error", func(t *testing.T) {
+		mb := &mockBackend{
+			retryMessageErr: errors.New("retry RPC failed"),
+		}
+		st := state.NewAppState(mb)
+		st.Sound.SetMuted(true)
+		const tid = "th-retry-fail"
+		now := time.Now()
+		st.UpsertThread(protocol.Thread{
+			ID:        tid,
+			Title:     "Retry rollback",
+			Status:    protocol.ThreadStatusIdle,
+			CreatedAt: now,
+			UpdatedAt: now,
+		})
+		st.ActiveMessages[tid] = []protocol.Message{
+			{
+				ID:        "u-retry-1",
+				ThreadID:  tid,
+				Role:      protocol.RoleUser,
+				Status:    "complete",
+				Text:      "Retry this prompt",
+				CreatedAt: now,
+				UpdatedAt: now,
+			},
+		}
+		st.Navigate(state.Route{Kind: state.RouteThread, ID: tid})
+
+		tt := ui.NewTester(func(c *ui.Context) {
+			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+			thread.ChatView(c, st, tid)
+		}, 1024, 760)
+		tt.Frame()
+
+		if err := tt.Click("Retry"); err != nil {
+			t.Fatalf("click Retry: %v", err)
+		}
+		tt.Frame()
+
+		if !slices.Contains(mb.calledMethods, protocol.MethodMessageRetry) {
+			t.Fatalf("expected MethodMessageRetry called, got %v", mb.calledMethods)
+		}
+		th, ok := st.FindThread(tid)
+		if !ok {
+			t.Fatal("thread missing from state")
+		}
+		if th.Status != protocol.ThreadStatusIdle {
+			t.Fatalf("expected thread status rolled back to idle after failed retry, got %q", th.Status)
+		}
+		if st.ThreadErrors[tid] != "retry RPC failed" {
+			t.Fatalf("expected ThreadErrors populated with retry error, got %q", st.ThreadErrors[tid])
+		}
+		hasErrToast := slices.ContainsFunc(st.Toasts, func(toast state.Toast) bool {
+			return toast.Kind == state.ToastError && strings.Contains(toast.Body, "retry RPC failed")
+		})
+		if !hasErrToast {
+			t.Fatalf("expected error toast for failed retry, got %+v", st.Toasts)
+		}
+	})
+
+	t.Run("edit and version switch failure roll back message state", func(t *testing.T) {
+		mb := &mockBackend{
+			editMessageErr:   errors.New("edit rejected"),
+			switchVersionErr: errors.New("version switch rejected"),
+		}
+		st := state.NewAppState(mb)
+		st.Sound.SetMuted(true)
+		const tid = "th-edit-ver-fail"
+		now := time.Now()
+		st.UpsertThread(protocol.Thread{
+			ID:        tid,
+			Title:     "Edit and version rollback",
+			Status:    protocol.ThreadStatusIdle,
+			CreatedAt: now,
+			UpdatedAt: now,
+		})
+		st.ActiveMessages[tid] = []protocol.Message{
+			{
+				ID:            "u-ver-1",
+				ThreadID:      tid,
+				Role:          protocol.RoleUser,
+				Status:        "complete",
+				Text:          "Version one text",
+				ActiveVersion: 1,
+				VersionCount:  2,
+				Versions: []protocol.MessageVersion{
+					{VersionID: "v1", Index: 1, Text: "Version one text", CreatedAt: now},
+					{VersionID: "v2", Index: 2, Text: "Version two text", CreatedAt: now},
+				},
+				CreatedAt: now,
+				UpdatedAt: now,
+			},
+		}
+		st.Navigate(state.Route{Kind: state.RouteThread, ID: tid})
+
+		tt := ui.NewTester(func(c *ui.Context) {
+			theme.ApplyTheme(c, c.Theme().Dark, ui.Color{})
+			thread.ChatView(c, st, tid)
+		}, 1024, 760)
+		tt.Frame()
+
+		if err := tt.Click("Next version"); err != nil {
+			t.Fatalf("click Next version: %v", err)
+		}
+		tt.Frame()
+		msg := st.ActiveMessages[tid][0]
+		if msg.ActiveVersion != 1 || msg.Text != "Version one text" {
+			t.Fatalf("expected failed version switch rolled back to v1, got active=%d text=%q", msg.ActiveVersion, msg.Text)
+		}
+		hasSwitchToast := slices.ContainsFunc(st.Toasts, func(toast state.Toast) bool {
+			return toast.Kind == state.ToastError && strings.Contains(toast.Body, "version switch rejected")
+		})
+		if !hasSwitchToast {
+			t.Fatalf("expected error toast for failed version switch, got %+v", st.Toasts)
+		}
+
+		st.Toasts = nil
+		if err := tt.Click("Edit"); err != nil {
+			t.Fatalf("click Edit: %v", err)
+		}
+		if err := tt.Click("Save & Branch"); err != nil {
+			t.Fatalf("click Save & Branch: %v", err)
+		}
+		tt.Frame()
+		msg = st.ActiveMessages[tid][0]
+		if msg.VersionCount != 2 || len(msg.Versions) != 2 || msg.ActiveVersion != 1 || msg.Text != "Version one text" {
+			t.Fatalf("expected failed edit rolled back to original 2 versions, got count=%d len=%d active=%d text=%q", msg.VersionCount, len(msg.Versions), msg.ActiveVersion, msg.Text)
+		}
+		hasEditToast := slices.ContainsFunc(st.Toasts, func(toast state.Toast) bool {
+			return toast.Kind == state.ToastError && strings.Contains(toast.Body, "edit rejected")
+		})
+		if !hasEditToast {
+			t.Fatalf("expected error toast for failed edit, got %+v", st.Toasts)
+		}
+	})
 }
