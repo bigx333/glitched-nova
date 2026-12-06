@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/annotate"
 	"glitched-nova/internal/browse"
 	"glitched-nova/internal/webtarget"
 )
@@ -121,11 +122,18 @@ func (c *crashes) gone(reason, url string) (reload, fail bool) {
 	return true, false
 }
 
+// PreloadScript is what every page runs at document start: webtarget's
+// script for agents, then annotate's overlay, dormant until the user
+// annotates.
+func PreloadScript() string {
+	return webtarget.PreloadScript() + "\n" + annotate.PreloadScript()
+}
+
 func open(win *mygo.Window, url string, ev browse.Events) (browse.Page, error) {
 	v, err := win.NewWebView(mygo.WebViewOptions{
 		URL:             url,
 		BackgroundColor: Background,
-		Page:            mygo.PageOptions{PreloadScript: webtarget.PreloadScript()},
+		Page:            mygo.PageOptions{PreloadScript: PreloadScript()},
 	})
 	if err != nil {
 		return nil, err

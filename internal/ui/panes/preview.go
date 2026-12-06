@@ -39,9 +39,12 @@ type browserTab struct {
 	historyIdx int
 
 	omniboxInput ui.Handle
+
+	annotation
 }
 
 func (b *browserTab) closePage() {
+	b.stopAnnotating(false)
 	if b.page != nil {
 		b.page.Close()
 		b.page = nil
@@ -383,6 +386,7 @@ func (m *Manager) ensureBrowserPage(st *state.AppState, bt *browserTab) browse.P
 			if !m.isBrowserTabOpen(bt) {
 				return
 			}
+			bt.stopAnnotating(true)
 			m.browserTabNavigated(st, bt, u)
 		},
 		Titled: func(title string) {
@@ -530,6 +534,8 @@ func (m *Manager) renderBrowser(c *ui.Context, st *state.AppState, threadID stri
 			paneIconButton(c, "br-go-"+key, "arrow.right", "Go", false).OnClick(func() {
 				m.navigateBrowserTab(st, br, br.urlInput)
 			})
+
+			m.annotateButton(c, st, br, key, p)
 
 			paneIconButton(c, "br-ext-"+key, "arrow.up.right.square", "Open in System Browser", false).
 				OnClick(func() {
