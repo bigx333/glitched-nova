@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -350,5 +351,103 @@ func TestBuildCleanEnvScrubsDaemonTokens(t *testing.T) {
 	}
 	if envMap["PATH"] != "/usr/bin" {
 		t.Fatalf("expected PATH=/usr/bin to be preserved, got %q", envMap["PATH"])
+	}
+}
+
+func TestPTYConcurrentWriteResizeDuringExit(t *testing.T) {
+	mgr := NewManager()
+	defer mgr.CloseAll()
+
+	cwd := t.TempDir()
+	for iter := 0; iter < 20; iter++ {
+		args := []string{"-c", "sleep 0.015"}
+		useKill := iter%2 == 1
+		if useKill {
+			args = []string{"-c", "cat"}
+		}
+
+		sess, err := mgr.Create(context.Background(), CreateParams{
+			ThreadID: "race-thread",
+			Cwd:      cwd,
+			Shell:    "/bin/sh",
+			Args:     args,
+			Cols:     80,
+			Rows:     24,
+		})
+		if err != nil {
+			t.Fatalf("iter %d: Create: %v", iter, err)
+		}
+
+		stop := make(chan struct{})
+		var wg sync.WaitGroup
+		errCh := make(chan error, 64)
+
+		checkErr := func(err error) {
+			if err == nil || errors.Is(err, ErrSessionClosed) || errors.Is(err, ErrSessionNotFound) {
+				return
+			}
+			msg := err.Error()
+			if strings.Contains(msg, "pty: write failed:") || strings.Contains(msg, "pty: resize:") {
+				return
+			}
+			select {
+			case errCh <- err:
+			default:
+			}
+		}
+
+		for g := 0; g < 4; g++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+						checkErr(mgr.Write(sess.ID, []byte("a")))
+					}
+				}
+			}()
+		}
+
+		for g := 0; g < 4; g++ {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				for i := 0; ; i++ {
+					select {
+					case <-stop:
+						return
+					default:
+						checkErr(mgr.Resize(sess.ID, "viewer-race", 80+(id+i)%20, 24+(id+i)%10))
+					}
+				}
+			}(g)
+		}
+
+		if useKill {
+			time.Sleep(5 * time.Millisecond)
+			_ = mgr.Kill(sess.ID)
+		} else {
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				snap, ok := mgr.Get(sess.ID)
+				if !ok || !snap.Running {
+					break
+				}
+				time.Sleep(2 * time.Millisecond)
+			}
+		}
+
+		close(stop)
+		wg.Wait()
+		_ = mgr.Kill(sess.ID)
+
+		select {
+		case err := <-errCh:
+			t.Fatalf("iter %d: unexpected error during concurrent write/resize/exit: %v", iter, err)
+		default:
+		}
 	}
 }

@@ -880,3 +880,131 @@ func TestClientTokenHeaderAndExtraHeaders(t *testing.T) {
 		}
 	}
 }
+
+func TestClientCloseConcurrentWithActiveStream(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+
+		ctx := r.Context()
+		for {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			for _, line := range bytes.Split(data, []byte("\n")) {
+				line = bytes.TrimSpace(line)
+				if len(line) == 0 {
+					continue
+				}
+				var req protocol.Request
+				if err := json.Unmarshal(line, &req); err != nil || req.Cancel || req.Ack > 0 {
+					continue
+				}
+				if req.Method == protocol.MethodSubscribeEvents {
+					go func(id uint64) {
+						var seq int64
+						for {
+							var batch bytes.Buffer
+							for i := 0; i < 64; i++ {
+								seq++
+								frame, _ := protocol.NewStreamItem(id, protocol.RealtimeEvent{
+									Type: protocol.RealtimeHint,
+									Hint: &protocol.HintEvent{
+										Seq:   seq,
+										Table: protocol.TableThreads,
+										Op:    protocol.HintUpdate,
+									},
+								})
+								raw, _ := json.Marshal(frame)
+								batch.Write(raw)
+								batch.WriteByte('\n')
+							}
+							if err := conn.Write(ctx, websocket.MessageText, batch.Bytes()); err != nil {
+								return
+							}
+						}
+					}(req.ID)
+				}
+			}
+		}
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
+
+	for iter := 0; iter < 20; iter++ {
+		c, err := New(Options{
+			StaticConfig: &protocol.BootstrapConfig{
+				HTTPURL: srv.URL,
+				WSURL:   wsURL,
+			},
+		})
+		if err != nil {
+			t.Fatalf("iter %d: New: %v", iter, err)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := c.Connect(ctx); err != nil {
+			cancel()
+			t.Fatalf("iter %d: Connect: %v", iter, err)
+		}
+
+		stream, err := c.Subscribe(ctx, protocol.MethodSubscribeEvents, nil)
+		if err != nil {
+			cancel()
+			_ = c.Close()
+			t.Fatalf("iter %d: Subscribe: %v", iter, err)
+		}
+
+		firstItem := make(chan struct{})
+		readerDone := make(chan struct{})
+		go func() {
+			defer close(readerDone)
+			var once sync.Once
+			for {
+				var ev protocol.RealtimeEvent
+				ok, _ := stream.Next(&ev)
+				if !ok {
+					return
+				}
+				once.Do(func() { close(firstItem) })
+			}
+		}()
+
+		select {
+		case <-firstItem:
+		case <-ctx.Done():
+			cancel()
+			_ = c.Close()
+			t.Fatalf("iter %d: timed out waiting for first stream item", iter)
+		}
+
+		closeDone := make(chan error, 1)
+		go func() {
+			closeDone <- c.Close()
+		}()
+
+		select {
+		case err := <-closeDone:
+			if err != nil {
+				cancel()
+				t.Fatalf("iter %d: Close returned %v", iter, err)
+			}
+		case <-time.After(5 * time.Second):
+			cancel()
+			t.Fatalf("iter %d: Client.Close timed out (possible deadlock)", iter)
+		}
+
+		select {
+		case <-readerDone:
+		case <-time.After(5 * time.Second):
+			cancel()
+			t.Fatalf("iter %d: stream reader did not exit after Client.Close", iter)
+		}
+		cancel()
+	}
+}
