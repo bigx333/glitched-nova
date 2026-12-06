@@ -242,6 +242,7 @@ type Server struct {
 	pairingMu        sync.Mutex
 	pairingExpiresAt *time.Time
 
+	pairRedeemMu       sync.Mutex
 	pairRateMu         sync.Mutex
 	pairAttempts       map[string][]time.Time
 	pairConsecFailures int
@@ -1061,14 +1062,17 @@ func (s *Server) recordPairRedeemFailure(ctx context.Context) {
 	s.pairRateMu.Lock()
 	s.pairConsecFailures++
 	revoke := s.pairConsecFailures >= pairMaxConsecFailures
-	if revoke {
-		s.pairConsecFailures = 0
-	}
 	s.pairRateMu.Unlock()
 
 	if revoke {
-		_, _ = s.store.RevokeActivePairingCodes(ctx, time.Now().UTC())
-		s.clearPairingExpiry()
+		revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, err := s.store.RevokeActivePairingCodes(revokeCtx, time.Now().UTC()); err == nil {
+			s.pairRateMu.Lock()
+			s.pairConsecFailures = 0
+			s.pairRateMu.Unlock()
+			s.clearPairingExpiry()
+		}
 	}
 }
 
@@ -1150,6 +1154,8 @@ func (s *Server) handlePairRedeem(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("invalid json body: %v", err), http.StatusBadRequest)
 		return
 	}
+	s.pairRedeemMu.Lock()
+	defer s.pairRedeemMu.Unlock()
 	res, err := s.redeemPairingCode(r.Context(), p)
 	if err != nil {
 		switch {
@@ -1284,6 +1290,8 @@ var safeInlineAttachmentTypes = map[string]bool{
 }
 
 func (s *Server) handleAttachmentDownload(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	if _, ok := s.authenticateBearer(r); !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -1322,14 +1330,14 @@ func (s *Server) handleAttachmentDownload(w http.ResponseWriter, r *http.Request
 	if ct == "" {
 		ct = "application/octet-stream"
 	}
-	mediaType, _, _ := mime.ParseMediaType(ct)
+	mediaType, _, parseErr := mime.ParseMediaType(ct)
 	disposition := "attachment"
-	if safeInlineAttachmentTypes[strings.ToLower(mediaType)] {
+	if parseErr != nil {
+		ct = "application/octet-stream"
+	} else if safeInlineAttachmentTypes[strings.ToLower(mediaType)] {
 		disposition = "inline"
 	}
 
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	if att.Filename != "" {
