@@ -206,8 +206,8 @@ func renderAccessIcon(c *ui.Context, mode protocol.PermissionMode, col ui.Color,
 	}
 }
 
-// renderPermissionModeButton renders Glitched's tactile access picker trigger
-// button and frosted 3-mode popover inside the composer bottom bar.
+// renderPermissionModeButton renders the composer's ghost access picker and
+// its three-mode popover.
 func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix, threadID string) {
 	p := threadPalette(c, st)
 	curMode := normalizePermissionMode(cs.PermissionMode)
@@ -215,25 +215,22 @@ func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerS
 	modeColor := accessModeColor(curMode, p)
 	isFull := curMode == protocol.PermissionFullAccess
 
-	btn := theme.GhostButton(c, keyPrefix+"-perm-picker", p, cs.ShowAccessPop).
-		Height(28).
-		Padding(0, 8).
-		Gap(5).
-		AlignItems(ui.Center).
-		TextColor(modeColor).
+	btn := theme.ButtonFrame(c, keyPrefix+"-perm-picker", theme.ButtonGhost, theme.SizeDefault, cs.ShowAccessPop).
+		Padding(0, theme.Space8).
+		Gap(theme.Space6).
 		Tooltip("How freely the agent acts: " + label).
 		Label("Permissions: " + label).
 		Shrink(1).
 		MinWidth(0)
-
+	// The icon carries the mode; the label stays quiet. Full access keeps
+	// a still danger tint with its warning stripes so it never reads as calm.
+	fg := p.TextSecondary
+	if btn.Hovered() || cs.ShowAccessPop {
+		fg = p.Text
+	}
 	if isFull {
-		pulse := float32(0.4)
-		if !c.Preferences().ReduceMotion {
-			pulse = btn.Loop("access-full-warn", 1600*time.Millisecond, ui.Bounce(theme.EaseInOut))
-		}
-		btn.Background(p.DangerDeep.Alpha(0.10+0.08*pulse)).
-			Stripes(p.Danger.Alpha(0.14), 5, 5, 45).
-			Shadow(0, 0, 0, 1, p.Danger.Alpha(0.32+0.22*pulse))
+		fg = p.DangerInk
+		btn.Background(p.DangerSoft).Stripes(p.Danger.Alpha(0.10), 5, 5, 45)
 	}
 
 	btn.OnClick(func() {
@@ -245,14 +242,8 @@ func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerS
 
 	btn.Children(func() {
 		renderAccessIcon(c, curMode, modeColor, cs.AccessChangedAt, cs.AccessChangedMode)
-		ui.Text(c, label).
-			FontSize(12).
-			FontWeight(500).
-			TextColor(modeColor).
-			SingleLine().
-			Shrink(1).
-			MinWidth(0)
-		theme.Icon(c, "chevron.down", 10, modeColor.Alpha(0.75))
+		theme.Label(c, theme.BodyStrong, label, fg).SingleLine().Shrink(1).MinWidth(0)
+		theme.Icon(c, "chevron.down", 10, p.TextFaint)
 	})
 
 	selectMode := func(next protocol.PermissionMode) {
@@ -291,41 +282,25 @@ func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerS
 
 	ui.PopoverBase(c.Key(keyPrefix+"-access-pop"), btn, &cs.ShowAccessPop, func(panel ui.Element) {
 		panel.AttachTo(btn, ui.AnchorTopStart, ui.AnchorBottomStart).
-			Margin(0, 0, 10, -4).
-			Width(404).
-			Radius(popoverRadius).
-			Clip()
+			Margin(0, 0, theme.Space8, -theme.Space4).
+			Width(420)
 
-		theme.Frosted(c, panel, p).
-			Shadow(0, 16, 40, 0, popoverShadowColor(p)).
+		popoverPanel(c, panel, p).
 			Children(func() {
-				ui.Column(c).FillWidth().Padding(6).Gap(2).Children(func() {
+				ui.Column(c).FillWidth().Padding(theme.Space6).Gap(theme.Space2).Children(func() {
+					theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Permissions"})
 					for _, spec := range accessModeSpecs {
 						item := spec
 						selected := curMode == item.mode
 						col := accessModeColor(item.mode, p)
 						isFullItem := item.mode == protocol.PermissionFullAccess
 
-						row := ui.ButtonBase(c.Key(keyPrefix+"-access-opt-"+string(item.mode))).
-							FillWidth().
-							Padding(8, 10).
-							Gap(11).
-							Radius(theme.SidebarRowRadius).
-							AlignItems(ui.Center).
-							Justify(ui.Start).
-							Cursor(ui.CursorPointer).
-							Transition(theme.HoverFade).
+						row := theme.ListRow(c, keyPrefix+"-access-opt-"+string(item.mode), theme.ListRowSpec{Height: accessRowHeight, Selected: selected}).
+							Padding(0, theme.Space8, 0, theme.Space8).
+							Gap(theme.Space12).
 							Label(item.name)
-
-						switch {
-						case isFullItem && (selected || row.Hovered()):
-							row.Background(p.DangerDeep.Alpha(0.12))
-						case selected:
-							row.Background(p.SurfaceActive)
-						case row.Hovered():
-							row.Background(p.SurfaceHover)
-						default:
-							row.Background(ui.Transparent)
+						if isFullItem && (selected || row.Hovered()) {
+							row.Background(p.DangerSoft)
 						}
 
 						row.OnClick(func() {
@@ -333,30 +308,22 @@ func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerS
 						})
 
 						titleColor := p.Text
-						descColor := p.TextMuted
 						if isFullItem {
-							titleColor = p.Danger
-							descColor = p.Danger.Alpha(0.85)
+							titleColor = p.DangerInk
 						}
 
 						row.Children(func() {
-							ui.Icon(c, theme.GlitchedSVG(item.icon)).Size(16, 16).TextColor(col)
-							ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-								ui.Text(c, item.name).
-									FontSize(13).
-									FontWeight(500).
-									TextColor(titleColor).
-									SingleLine()
-								ui.Text(c, item.desc).
-									FontSize(11.5).
-									TextColor(descColor)
+							ui.Icon(c, theme.GlitchedSVG(item.icon)).Size(theme.IconRow, theme.IconRow).TextColor(col)
+							ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(theme.Space2).Children(func() {
+								theme.Label(c, theme.BodyStrong, item.name, titleColor).SingleLine()
+								theme.Label(c, theme.Small, item.desc, p.TextMuted)
 							})
 							if selected {
 								checkCol := p.Accent
 								if isFullItem {
-									checkCol = p.Danger
+									checkCol = p.DangerInk
 								}
-								theme.Icon(c, "checkmark", 14, checkCol)
+								theme.Icon(c, "checkmark", theme.IconControl, checkCol)
 							}
 						})
 					}
@@ -364,3 +331,6 @@ func renderPermissionModeButton(c *ui.Context, st *state.AppState, cs *composerS
 			})
 	})
 }
+
+// accessRowHeight fits a title and a description that wraps once.
+const accessRowHeight float32 = 52

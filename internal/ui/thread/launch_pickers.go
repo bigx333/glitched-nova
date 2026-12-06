@@ -8,6 +8,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 // LaunchConfig holds launch configuration edited by RenderLaunchPickers and
@@ -44,7 +45,6 @@ func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cf
 	}
 
 	p := threadPalette(c, st)
-	tk := novaStyle(p)
 	reduceMotion := c.Preferences().ReduceMotion
 
 	root := ui.Column(c.Key(keyPrefix + "-launch-pickers")).
@@ -153,15 +153,12 @@ func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cf
 
 	root.Children(func() {
 		// Row 1: Exact reused Model Picker (2-pane Lab+Model + Effort Slider + Speed) | optional Access Picker
-		bar := ui.Row(c.Key(keyPrefix + "-launch-bar")).
+		bar := theme.CardSurface(ui.Row(c.Key(keyPrefix+"-launch-bar")), p).
 			FillWidth().
-			Padding(5, 8).
-			Radius(novaRadiusCard).
-			Background(tk.Section).
-			Border(0.5, tk.Border1).
+			Padding(theme.Space4, theme.Space6).
 			AlignItems(ui.Center).
 			Wrap().
-			Gap(4)
+			Gap(theme.Space2)
 
 		if !hidePerm {
 			fxMode := cs.AccessChangedMode
@@ -174,7 +171,6 @@ func RenderLaunchPickers(c *ui.Context, st *state.AppState, keyPrefix string, cf
 		bar.Children(func() {
 			renderModelPickerButton(c, st, cs, keyPrefix, "")
 			if !hidePerm {
-				ui.Box(c).Size(1, 16).Background(p.Border).Margin(0, 4).Shrink(0)
 				renderPermissionModeButton(c, st, cs, keyPrefix, "")
 			}
 		})

@@ -2814,6 +2814,9 @@ func TestGlitchedEffortSliderClickDragKeyboardMaxBurstAndDynamicLevels(t *testin
 	if err := tt.Click("Model: Claude Opus 4.6"); err != nil {
 		t.Fatalf("open model picker: %v", err)
 	}
+	// Let the popover finish its entrance (it scales up from 0.97).
+	tt.Advance(theme.MotionBase)
+	tt.Frame()
 	for _, want := range []string{"Effort", "Medium", "Faster", "Smarter", "Fast"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected %q in effort slider section; texts=%q", want, tt.Texts())
