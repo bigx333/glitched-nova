@@ -18,6 +18,40 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
+var ErrInvalidGitArg = errors.New("git: invalid argument")
+
+func validateGitArg(kind, val string) (string, error) {
+	if strings.ContainsAny(val, "\r\n\x00") {
+		return "", fmt.Errorf("%w: %s contains control characters", ErrInvalidGitArg, kind)
+	}
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return "", fmt.Errorf("%w: %s is required", ErrInvalidGitArg, kind)
+	}
+	if strings.HasPrefix(val, "-") {
+		return "", fmt.Errorf("%w: %s must not start with '-'", ErrInvalidGitArg, kind)
+	}
+	return val, nil
+}
+
+func validateGitRef(kind, val string) (string, error) {
+	val, err := validateGitArg(kind, val)
+	if err != nil {
+		return "", err
+	}
+	if strings.ContainsAny(val, " \t") {
+		return "", fmt.Errorf("%w: %s must not contain whitespace", ErrInvalidGitArg, kind)
+	}
+	return val, nil
+}
+
+func validateGitRefOrDefault(kind, val, fallback string) (string, error) {
+	if strings.TrimSpace(val) == "" && !strings.ContainsAny(val, "\r\n\x00") {
+		val = fallback
+	}
+	return validateGitRef(kind, val)
+}
+
 // CheckoutIdentity resolves canonical checkout metadata via
 // `git rev-parse --show-toplevel --git-dir --git-common-dir` plus remote,
 // branch, HEAD, dirty state, and canonical repo identity.
@@ -259,15 +293,15 @@ func (r *Runner) Branches(ctx context.Context, dir string) (protocol.GitBranches
 
 // Checkout switches to branch (creating it when create is true).
 func (r *Runner) Checkout(ctx context.Context, dir, branch string, create bool) error {
-	branch = strings.TrimSpace(branch)
-	if branch == "" {
-		return errors.New("git: branch name is required")
+	branch, err := validateGitRef("branch", branch)
+	if err != nil {
+		return err
 	}
 	if create {
 		_, _, err := r.Run(ctx, dir, PriorityInteractive, nil, "checkout", "-b", branch)
 		return err
 	}
-	_, _, err := r.Run(ctx, dir, PriorityInteractive, nil, "checkout", branch)
+	_, _, err = r.Run(ctx, dir, PriorityInteractive, nil, "checkout", branch, "--")
 	return err
 }
 
@@ -333,29 +367,46 @@ func (r *Runner) Commit(ctx context.Context, dir, message string, paths []string
 
 // Push pushes the current or specified branch to remote.
 func (r *Runner) Push(ctx context.Context, dir, remote, branch string, setUpstream bool) error {
-	if strings.TrimSpace(remote) == "" {
-		remote = "origin"
+	remote, err := validateGitRefOrDefault("remote", remote, "origin")
+	if err != nil {
+		return err
 	}
 	args := []string{"push"}
 	if setUpstream {
 		args = append(args, "-u")
 	}
-	args = append(args, remote)
-	if strings.TrimSpace(branch) != "" {
+	args = append(args, "--", remote)
+	if strings.TrimSpace(branch) != "" || strings.ContainsAny(branch, "\r\n\x00") {
+		branch, err = validateGitRef("branch", branch)
+		if err != nil {
+			return err
+		}
 		args = append(args, branch)
 	}
-	_, _, err := r.Run(ctx, dir, PriorityInteractive, nil, args...)
+	_, _, err = r.Run(ctx, dir, PriorityInteractive, nil, args...)
 	return err
 }
 
 // ResolveRev resolves a git revision string to its full object SHA.
 func (r *Runner) ResolveRev(ctx context.Context, dir, rev string) (string, error) {
-	return r.RunText(ctx, dir, PriorityInteractive, nil, "rev-parse", "--verify", rev)
+	rev, err := validateGitRef("rev", rev)
+	if err != nil {
+		return "", err
+	}
+	return r.RunText(ctx, dir, PriorityInteractive, nil, "rev-parse", "--verify", "--end-of-options", rev)
 }
 
 // MergeBase computes the best common ancestor commit SHA between a and b.
 func (r *Runner) MergeBase(ctx context.Context, dir, a, b string) (string, error) {
-	return r.RunText(ctx, dir, PriorityInteractive, nil, "merge-base", a, b)
+	a, err := validateGitRef("rev", a)
+	if err != nil {
+		return "", err
+	}
+	b, err = validateGitRef("rev", b)
+	if err != nil {
+		return "", err
+	}
+	return r.RunText(ctx, dir, PriorityInteractive, nil, "merge-base", "--", a, b)
 }
 
 // DiffUncommitted computes deterministic unified diffs for uncommitted working
@@ -382,6 +433,9 @@ func (r *Runner) DiffUncommitted(ctx context.Context, dir, pathFilter string) (p
 		args = append(args, headSHA)
 	} else {
 		args = append(args, "--cached")
+	}
+	if strings.ContainsRune(pathFilter, 0) {
+		return protocol.GitDiffResult{}, fmt.Errorf("%w: pathFilter contains NUL byte", ErrInvalidGitArg)
 	}
 	pathFilter = strings.TrimSpace(pathFilter)
 	if pathFilter != "" {

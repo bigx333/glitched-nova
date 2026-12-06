@@ -126,6 +126,10 @@ func (m *WorktreeManager) ensureRift(
 	params EnsureWorktreeParams,
 	repoSlug, slug, branch, baseBranch string,
 ) (protocol.Worktree, error) {
+	branch, err := validateGitRef("branch", branch)
+	if err != nil {
+		return protocol.Worktree{}, err
+	}
 	bin, ok := m.resolveRift()
 	if !ok {
 		return protocol.Worktree{}, ErrRiftNotFound
@@ -247,6 +251,10 @@ func (m *WorktreeManager) listRiftWorktrees(ctx context.Context, ident protocol.
 }
 
 func (m *WorktreeManager) deleteRiftWorkspace(ctx context.Context, repoPath, canonWT string, force bool) error {
+	canonWT, err := validateGitArg("worktree path", canonWT)
+	if err != nil {
+		return err
+	}
 	bin, ok := m.resolveRift()
 	if !ok {
 		if force {
