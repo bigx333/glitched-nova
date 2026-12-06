@@ -3293,3 +3293,17 @@ func TestMobileUserMessageRendersMarkdown(t *testing.T) {
 		t.Fatalf("expected a single newline to render as a line break in the mobile bubble; texts=%q", tt.Texts())
 	}
 }
+
+func TestShortModelLabelFallsBackToHubModels(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Providers = []protocol.ProviderInfo{{
+		ID: "claude", Available: true,
+		Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+	}}
+	// A remote host that has not reported its models yet.
+	st.Hosts = []protocol.Host{{ID: "host-vps", Name: "Nova VPS"}}
+
+	if got := shortModelLabel(st, "host-vps", "claude-opus-4-6"); got != "Claude Opus 4.6" {
+		t.Fatalf("shortModelLabel on a remote host without models = %q, want the hub's name %q", got, "Claude Opus 4.6")
+	}
+}

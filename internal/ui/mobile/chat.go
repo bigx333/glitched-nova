@@ -4134,9 +4134,12 @@ func shortModelLabel(st *state.AppState, hostID, modelID string) string {
 	if modelID == "" {
 		return "Model"
 	}
-	for _, m := range availableModels(st, hostID, "") {
-		if m.ID == modelID && strings.TrimSpace(m.Name) != "" {
-			return shortName(m.Name)
+	// A remote host that has not reported its models falls back to the hub's.
+	for _, host := range []string{hostID, ""} {
+		for _, m := range availableModels(st, host, "") {
+			if m.ID == modelID && strings.TrimSpace(m.Name) != "" {
+				return shortName(m.Name)
+			}
 		}
 	}
 	return shortName(modelID)

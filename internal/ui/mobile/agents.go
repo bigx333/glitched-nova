@@ -147,7 +147,7 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, s *Shell, p theme.Palet
 	if th.CaptainMeta != nil && strings.TrimSpace(th.CaptainMeta.Description) != "" {
 		parts = append(parts, strings.TrimSpace(th.CaptainMeta.Description))
 	} else if th.ModelID != "" {
-		parts = append(parts, agentModelLabel(st, th.HostID, th.ModelID))
+		parts = append(parts, shortModelLabel(st, th.HostID, th.ModelID))
 	}
 	if th.CaptainMeta != nil && len(th.CaptainMeta.CrewIDs) > 0 {
 		parts = append(parts, fmt.Sprintf("%d crew", len(th.CaptainMeta.CrewIDs)))
@@ -207,7 +207,7 @@ func renderAgentRow(c *ui.Context, st *state.AppState, s *Shell, prefix string, 
 		parts = append(parts, host)
 	}
 	if th.ModelID != "" {
-		parts = append(parts, agentModelLabel(st, th.HostID, th.ModelID))
+		parts = append(parts, shortModelLabel(st, th.HostID, th.ModelID))
 	}
 	if th.Kind == protocol.ThreadKindSubagent {
 		parts = append(parts, "Subagent")
@@ -900,15 +900,6 @@ func agentStatus(st *state.AppState, th protocol.Thread) (Status, string) {
 		return StatusUnread, "Idle"
 	}
 	return StatusIdle, "Idle"
-}
-
-// agentModelLabel names a thread's model. A remote host that has not reported
-// its models yet falls back to the hub's names before the raw model ID.
-func agentModelLabel(st *state.AppState, hostID, modelID string) string {
-	if _, ok := findMobileModelInfo(st, hostID, "", modelID); !ok {
-		hostID = ""
-	}
-	return shortModelLabel(st, hostID, modelID)
 }
 
 func initialGlyph(s string) string {
