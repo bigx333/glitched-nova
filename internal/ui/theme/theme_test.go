@@ -42,38 +42,39 @@ func TestPalettesAccentsAndParseHex(t *testing.T) {
 	if light.Panel == dark.Panel || light.Chrome == dark.Chrome {
 		t.Fatal("expected distinct light and dark panel/chrome colors")
 	}
-	// Glitched Light palette
-	if light.Canvas != ui.Hex("#ffffff") || light.Sidebar != ui.Hex("#f6f6f7") || light.Surface != ui.Hex("#ffffff") {
-		t.Fatalf("unexpected light surface tokens: canvas=%v sidebar=%v surface=%v", light.Canvas, light.Sidebar, light.Surface)
+	// Light surface ladder: chrome under the panel, card and popover on it.
+	wantLight := [5]ui.Color{ui.Hex("#f3f3f5"), ui.Hex("#ffffff"), ui.Hex("#fafafb"), ui.Hex("#ffffff"), ui.Hex("#ffffff")}
+	if got := [5]ui.Color{light.Chrome, light.Panel, light.Card, light.SurfaceElevated, light.Popover}; got != wantLight {
+		t.Fatalf("light ladder = %v, want %v", got, wantLight)
 	}
-	if light.Chrome != ui.Hex("#f6f6f7") || light.Panel != ui.Hex("#ffffff") {
-		t.Fatalf("unexpected light chrome/panel tokens: chrome=%v panel=%v", light.Chrome, light.Panel)
-	}
-	if light.Text != ui.Hex("#18181b") || light.TextMuted != ui.Hex("#64646d") || light.TextFaint != ui.Hex("#6f6f78") {
-		t.Fatalf("unexpected light text tokens: text=%v muted=%v faint=%v", light.Text, light.TextMuted, light.TextFaint)
+	if light.Text != ui.Hex("#18181b") || light.TextSecondary != ui.Hex("#4b4b55") || light.TextMuted != ui.Hex("#686872") || light.TextFaint != ui.Hex("#878791") {
+		t.Fatalf("unexpected light text ranks: text=%v secondary=%v muted=%v faint=%v", light.Text, light.TextSecondary, light.TextMuted, light.TextFaint)
 	}
 	if light.Green != ui.Hex("#16a34a") || light.Red != ui.Hex("#dc2626") || light.Amber != ui.Hex("#d97706") || light.Blue != ui.Hex("#2563eb") {
 		t.Fatalf("unexpected light semantic tokens")
 	}
-	if light.Danger != ui.Hex("#f97316") || light.DangerDeep != ui.Hex("#dc2626") {
+	if light.Danger != light.Red || light.DangerDeep != ui.Hex("#dc2626") {
 		t.Fatalf("unexpected light danger tokens: danger=%v deep=%v", light.Danger, light.DangerDeep)
 	}
 
-	// Glitched Dark palette
-	if dark.Canvas != ui.Hex("#0c0c0e") || dark.Sidebar != ui.Hex("#111113") || dark.Surface != ui.Hex("#18181b") {
-		t.Fatalf("unexpected dark surface tokens: canvas=%v sidebar=%v surface=%v", dark.Canvas, dark.Sidebar, dark.Surface)
+	// Dark surface ladder: each step is lighter than the one below it.
+	wantDark := [5]ui.Color{ui.Hex("#0a0a0c"), ui.Hex("#111114"), ui.Hex("#17171b"), ui.Hex("#1d1d22"), ui.Hex("#202026")}
+	if got := [5]ui.Color{dark.Chrome, dark.Panel, dark.Card, dark.SurfaceElevated, dark.Popover}; got != wantDark {
+		t.Fatalf("dark ladder = %v, want %v", got, wantDark)
 	}
-	if dark.Chrome != ui.Hex("#111113") || dark.Panel != ui.Hex("#0c0c0e") {
-		t.Fatalf("unexpected dark chrome/panel tokens: chrome=%v panel=%v", dark.Chrome, dark.Panel)
-	}
-	if dark.Text != ui.Hex("#ececf0") || dark.TextMuted != ui.Hex("#8e8e98") || dark.TextFaint != ui.Hex("#85858d") {
-		t.Fatalf("unexpected dark text tokens: text=%v muted=%v faint=%v", dark.Text, dark.TextMuted, dark.TextFaint)
+	if dark.Text != ui.Hex("#ededf0") || dark.TextSecondary != ui.Hex("#adadb8") || dark.TextMuted != ui.Hex("#878792") || dark.TextFaint != ui.Hex("#6c6c76") {
+		t.Fatalf("unexpected dark text ranks: text=%v secondary=%v muted=%v faint=%v", dark.Text, dark.TextSecondary, dark.TextMuted, dark.TextFaint)
 	}
 	if dark.Green != ui.Hex("#4ade80") || dark.Red != ui.Hex("#f87171") || dark.Amber != ui.Hex("#fbbf24") || dark.Blue != ui.Hex("#60a5fa") {
 		t.Fatalf("unexpected dark semantic tokens")
 	}
-	if dark.Danger != ui.Hex("#f97316") || dark.DangerDeep != ui.Hex("#dc2626") {
+	if dark.Danger != dark.Red || dark.DangerDeep != ui.Hex("#dc2626") {
 		t.Fatalf("unexpected dark danger tokens: danger=%v deep=%v", dark.Danger, dark.DangerDeep)
+	}
+	for _, p := range []theme.Palette{light, dark} {
+		if p.Canvas != p.Panel || p.Sidebar != p.Chrome || p.Surface != p.Card {
+			t.Fatalf("alias tokens drifted: canvas=%v panel=%v sidebar=%v chrome=%v surface=%v card=%v", p.Canvas, p.Panel, p.Sidebar, p.Chrome, p.Surface, p.Card)
+		}
 	}
 
 	// Default Violet accent
@@ -95,12 +96,12 @@ func TestPalettesAccentsAndParseHex(t *testing.T) {
 	}
 
 	tinted := theme.WithAccent(dark, "Orange")
-	if tinted.Accent != ui.Hex("#f97316") || tinted.Selection != ui.Hex("#f97316").Alpha(0.35) || tinted.FocusRing != ui.Hex("#f97316").Alpha(0.6) {
+	if tinted.Accent != ui.Hex("#f97316") || tinted.Selection != ui.Hex("#f97316").Alpha(0.35) || tinted.FocusRing != ui.Hex("#f97316").Alpha(0.7) {
 		t.Fatalf("WithAccent(dark, Orange) did not recompute accent tokens: accent=%v sel=%v focus=%v", tinted.Accent, tinted.Selection, tinted.FocusRing)
 	}
 
-	if theme.ControlRadius != 6 || theme.SidebarRowRadius != 7 || theme.CardRadius != 8 || theme.PanelRadius != 12 {
-		t.Fatalf("unexpected radii: control=%v row=%v card=%v panel=%v", theme.ControlRadius, theme.SidebarRowRadius, theme.CardRadius, theme.PanelRadius)
+	if theme.KbdRadius != 4 || theme.ControlRadius != 7 || theme.RowRadius != 8 || theme.CardRadius != 10 || theme.PanelRadius != 12 || theme.ModalRadius != 14 {
+		t.Fatalf("unexpected radii: kbd=%v control=%v row=%v card=%v panel=%v modal=%v", theme.KbdRadius, theme.ControlRadius, theme.RowRadius, theme.CardRadius, theme.PanelRadius, theme.ModalRadius)
 	}
 
 	c, ok := theme.ParseHex("#8b7cf6")
@@ -202,7 +203,7 @@ func TestBuiltInPresetsAndThemeOverridesPropagation(t *testing.T) {
 		t.Fatal("missing default glitched preset")
 	}
 	if defPreset.Name != "Glitched" || defPreset.Appearance != "dark" ||
-		defPreset.AccentHex != "#8B7CF6" || defPreset.SurfaceHex != "#141418" || defPreset.BgHex != "#0C0C0E" {
+		defPreset.AccentHex != "#8B7CF6" || defPreset.SurfaceHex != "#17171B" || defPreset.BgHex != "#111114" {
 		t.Fatalf("unexpected default glitched preset: %+v", defPreset)
 	}
 
@@ -407,13 +408,13 @@ func TestAppLogoAndPureBlackAmbientGlow(t *testing.T) {
 			lightBg.R, lightBg.G, lightBg.B, wantLight.R, wantLight.G, wantLight.B)
 	}
 
-	// Dark mode: pure dark canvas (#0c0c0e) with no gradient wash, plus visible app logo.
+	// Dark mode: flat panel canvas with no gradient wash, plus visible app logo.
 	tt.SetDark(true)
 	tt.Frame()
 	darkImg := tt.Image()
 	assertNonEmptyRGBA(t, darkImg)
 	darkBg := darkImg.RGBAAt(150, 12)
-	wantDark := ui.Hex("#0c0c0e")
+	wantDark := theme.DarkPalette(ui.Color{}).Canvas
 	if darkBg.R != wantDark.R || darkBg.G != wantDark.G || darkBg.B != wantDark.B {
 		t.Fatalf("dark top canvas pixel = (%d,%d,%d), want pure dark (%d,%d,%d) without gradient wash",
 			darkBg.R, darkBg.G, darkBg.B, wantDark.R, wantDark.G, wantDark.B)

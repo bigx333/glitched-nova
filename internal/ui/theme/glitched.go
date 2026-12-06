@@ -12,18 +12,6 @@ import (
 	"github.com/egoist/mygo/ui/shader"
 )
 
-// Glitched motion curves and hover transition tokens.
-var (
-	// Ease is Glitched's standard easing curve for hover fades and glow transitions.
-	Ease = ui.CubicBezier(0.25, 0.1, 0.25, 1)
-	// EaseOut is Glitched's enter/leave easing curve.
-	EaseOut = ui.CubicBezier(0.23, 1, 0.32, 1)
-	// EaseInOut is Glitched's glide curve for moving indicators.
-	EaseInOut = ui.CubicBezier(0.77, 0, 0.175, 1)
-	// HoverFade smoothly fades hover background and text color transitions.
-	HoverFade = ui.ElementTransition{Colors: true, Duration: 150 * time.Millisecond, Ease: Ease}
-)
-
 //go:embed shimmer.kage
 var shimmerSource string
 

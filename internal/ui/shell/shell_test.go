@@ -889,16 +889,16 @@ func TestNovaChromeSurfaceLadderAndFooterFitAt240(t *testing.T) {
 	}
 	tt := ui.NewTester(view, 1280, 800)
 
-	// Verify exact Glitched Light sidebar/chrome (#f6f6f7) in outer frame.
+	// Verify exact Glitched Light sidebar/chrome (#f3f3f5) in outer frame.
 	lightImg := tt.Image()
 	chromePx := lightImg.RGBAAt(2, 2)
-	if chromePx.R != 0xF6 || chromePx.G != 0xF6 || chromePx.B != 0xF7 {
-		t.Fatalf("expected Light bg-chrome #F6F6F7 at (2,2), got #%02X%02X%02X", chromePx.R, chromePx.G, chromePx.B)
+	if chromePx.R != 0xF3 || chromePx.G != 0xF3 || chromePx.B != 0xF5 {
+		t.Fatalf("expected Light bg-chrome #F3F3F5 at (2,2), got #%02X%02X%02X", chromePx.R, chromePx.G, chromePx.B)
 	}
 	// Right 8px margin outside MainPanel must also be bg-chrome.
 	rightMarginPx := lightImg.RGBAAt(1277, 400)
-	if rightMarginPx.R != 0xF6 || rightMarginPx.G != 0xF6 || rightMarginPx.B != 0xF7 {
-		t.Fatalf("expected Light bg-chrome #F6F6F7 in right margin, got #%02X%02X%02X", rightMarginPx.R, rightMarginPx.G, rightMarginPx.B)
+	if rightMarginPx.R != 0xF3 || rightMarginPx.G != 0xF3 || rightMarginPx.B != 0xF5 {
+		t.Fatalf("expected Light bg-chrome #F3F3F5 in right margin, got #%02X%02X%02X", rightMarginPx.R, rightMarginPx.G, rightMarginPx.B)
 	}
 	// Sidebar footer Settings button must fit completely within 240px width.
 	settingsRect, ok := tt.Find("Settings (⌘,)")
@@ -909,13 +909,13 @@ func TestNovaChromeSurfaceLadderAndFooterFitAt240(t *testing.T) {
 		t.Fatalf("sidebar footer Settings button clips past 240px: right=%.1f", settingsRect.X+settingsRect.W)
 	}
 
-	// Verify exact Glitched Dark sidebar/chrome (#111113) in outer frame.
+	// Verify exact Glitched Dark sidebar/chrome (#0a0a0c) in outer frame.
 	tt.SetDark(true)
 	tt.Frame()
 	darkImg := tt.Image()
 	darkChromePx := darkImg.RGBAAt(2, 2)
-	if darkChromePx.R != 0x11 || darkChromePx.G != 0x11 || darkChromePx.B != 0x13 {
-		t.Fatalf("expected Dark bg-chrome #111113 at (2,2), got #%02X%02X%02X", darkChromePx.R, darkChromePx.G, darkChromePx.B)
+	if darkChromePx.R != 0x0A || darkChromePx.G != 0x0A || darkChromePx.B != 0x0C {
+		t.Fatalf("expected Dark bg-chrome #0A0A0C at (2,2), got #%02X%02X%02X", darkChromePx.R, darkChromePx.G, darkChromePx.B)
 	}
 
 	// Verify st.Accent updates active theme accent on every frame.

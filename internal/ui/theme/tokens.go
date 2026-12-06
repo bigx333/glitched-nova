@@ -1,0 +1,168 @@
+package theme
+
+import "github.com/egoist/mygo/ui"
+
+// Shell and layout geometry (DIPs).
+const (
+	TabStripHeight        float32 = 40
+	TrafficLightInset     float32 = 76
+	HeaderHeight          float32 = 44
+	PageBarHeight         float32 = 48
+	SidebarDefaultWidth   float32 = 240
+	SidebarMinWidth       float32 = 224
+	SidebarMaxWidth       float32 = 330
+	SidebarSnapCloseWidth float32 = 112
+	ReadingWidth          float32 = 760
+)
+
+// Radii. Views use these, never a literal.
+const (
+	KbdRadius        float32 = 4
+	ControlRadius    float32 = 7
+	RowRadius        float32 = 8
+	CardRadius       float32 = 10
+	PanelRadius      float32 = 12
+	ModalRadius      float32 = 14
+	PillRadius       float32 = 999
+	InnerRadius      float32 = 2
+	SidebarRowRadius float32 = RowRadius
+)
+
+// HairlineWidth is the width of every separator and surface edge. The border
+// tokens carry the weight through alpha, so the line stays one DIP.
+const HairlineWidth float32 = 1
+
+// Spacing steps. Paddings and gaps come from this set.
+const (
+	Space2  float32 = 2
+	Space4  float32 = 4
+	Space6  float32 = 6
+	Space8  float32 = 8
+	Space12 float32 = 12
+	Space16 float32 = 16
+	Space20 float32 = 20
+	Space24 float32 = 24
+	Space32 float32 = 32
+)
+
+// Row heights and icon sizes.
+const (
+	RowHeight        float32 = 32 // single-line list row
+	RowHeightTwoLine float32 = 44
+	RowHeightPage    float32 = 40 // rows on full pages
+	RowHeightTree    float32 = 26
+
+	IconControl float32 = 14 // inside buttons, chips, fields
+	IconRow     float32 = 16 // rows and navigation
+	IconEmpty   float32 = 20 // empty states
+)
+
+// Size is the closed set of control heights.
+type Size uint8
+
+const (
+	SizeDefault Size = iota // 28
+	SizeCompact             // 24
+	SizeLarge               // 32
+)
+
+// Height returns the control height of s in DIPs.
+func (s Size) Height() float32 { return sizeTable[s].height }
+
+type sizeSpec struct {
+	height float32
+	padX   float32
+	gap    float32
+	icon   float32
+	text   TextStyle
+}
+
+var sizeTable = [...]sizeSpec{
+	SizeDefault: {height: 28, padX: 10, gap: 6, icon: IconControl, text: BodyStrong},
+	SizeCompact: {height: 24, padX: 8, gap: 5, icon: 12, text: SmallStrong},
+	SizeLarge:   {height: 32, padX: 14, gap: 7, icon: IconControl, text: BodyStrong},
+}
+
+// TextStyle is the closed type scale. Views pick a token and never pass a
+// literal size or weight.
+//
+// The system font draws only its named faces: MyGo renders 550 as semibold
+// and 650 as bold. The strong styles are therefore medium (500), which keeps
+// 600 for Title, Heading and Display alone.
+type TextStyle uint8
+
+const (
+	Body        TextStyle = iota // 13 / 400: running text and descriptions
+	BodyStrong                   // 13 / 500: row titles, button labels
+	Small                        // 12 / 400: meta lines, secondary rows
+	SmallStrong                  // 12 / 500: chips, tab labels, compact buttons
+	Caption                      // 11 / 500 / +0.3: section labels, column headers, keycaps
+	Title                        // 15 / 600 / -0.1: card, empty-state and thread titles
+	Heading                      // 18 / 600 / -0.25: page, settings and modal titles
+	Display                      // 28 / 600 / -0.6: Home hero only
+	Mono                         // 12.5 / 400 monospace: code, paths, branches, commands
+	Prose                        // 14 / 400 / line height 1.55: chat message prose
+)
+
+// TypeSpec is one row of the type scale.
+type TypeSpec struct {
+	Size       float32
+	Weight     int
+	Tracking   float32
+	LineHeight float32 // multiple of the font size; 0 keeps the toolkit default
+	Mono       bool
+}
+
+var typeScale = [...]TypeSpec{
+	Body:        {Size: 13, Weight: 400},
+	BodyStrong:  {Size: 13, Weight: 500},
+	Small:       {Size: 12, Weight: 400},
+	SmallStrong: {Size: 12, Weight: 500},
+	Caption:     {Size: 11, Weight: 500, Tracking: 0.3},
+	Title:       {Size: 15, Weight: 600, Tracking: -0.1},
+	Heading:     {Size: 18, Weight: 600, Tracking: -0.25},
+	Display:     {Size: 28, Weight: 600, Tracking: -0.6},
+	Mono:        {Size: 12.5, Weight: 400, Mono: true},
+	Prose:       {Size: 14, Weight: 400, LineHeight: 1.55},
+}
+
+// Spec returns the size, weight and tracking of s.
+func (s TextStyle) Spec() TypeSpec { return typeScale[s] }
+
+// Apply sets the size, weight, tracking and family of s on el, which is a
+// text element or a container whose texts inherit them.
+func (s TextStyle) Apply(el ui.Element) ui.Element {
+	t := typeScale[s]
+	el.FontSize(t.Size).FontWeight(t.Weight).LetterSpacing(t.Tracking)
+	if t.LineHeight > 0 {
+		el.LineHeight(t.LineHeight)
+	}
+	if t.Mono {
+		el.Font("monospace")
+	}
+	return el
+}
+
+// Label builds a text in style s and color col. A zero col takes the rank
+// the style reads at by default: Text for strong styles and titles,
+// TextSecondary for running text, TextMuted for small and caption text.
+func Label(c *ui.Context, s TextStyle, text string, col ui.Color) ui.Element {
+	if col == (ui.Color{}) {
+		col = s.defaultColor(Current(c))
+	}
+	return s.Apply(ui.Text(c, text)).TextColor(col)
+}
+
+func (s TextStyle) defaultColor(p Palette) ui.Color {
+	switch s {
+	case Body, Prose:
+		return p.TextSecondary
+	case Small, SmallStrong, Caption, Mono:
+		return p.TextMuted
+	}
+	return p.Text
+}
+
+// Tabular gives el digits of one width, for numbers that line up in a column
+// or change in place.
+func Tabular(el ui.Element) ui.Element { return el.FontFeatures("tnum") }

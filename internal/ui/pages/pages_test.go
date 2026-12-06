@@ -2522,7 +2522,7 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 		t.Fatal("expected settings.theme.upsert RPC call for custom theme")
 	}
 
-	// Clicking Glitched default theme card restores pure black #0C0C0E + #8B7CF6 and collapses Custom panel.
+	// Clicking Glitched default theme card restores the default panel #111114 + #8B7CF6 and collapses Custom panel.
 	if err := tt.Click("Glitched"); err != nil {
 		t.Fatalf("click Glitched theme card: %v", err)
 	}
@@ -2530,8 +2530,8 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 	if st.Preferences.ActiveThemeID != theme.DefaultThemePresetID || st.HasCustomThemeColors() {
 		t.Fatalf("expected Glitched default restored without custom overrides, got id=%q bg=%v surf=%v", st.Preferences.ActiveThemeID, st.BackgroundColor, st.SurfaceColor)
 	}
-	if capturedThemeBg != ui.Hex("#0c0c0e") || capturedPal.Canvas != ui.Hex("#0c0c0e") || capturedPal.Accent != ui.Hex("#8b7cf6") {
-		t.Fatalf("expected pure black #0c0c0e + #8b7cf6 after clicking Glitched, got themeBg=%v canvas=%v accent=%v", capturedThemeBg, capturedPal.Canvas, capturedPal.Accent)
+	if capturedThemeBg != ui.Hex("#111114") || capturedPal.Canvas != ui.Hex("#111114") || capturedPal.Accent != ui.Hex("#8b7cf6") {
+		t.Fatalf("expected default panel #111114 + #8b7cf6 after clicking Glitched, got themeBg=%v canvas=%v accent=%v", capturedThemeBg, capturedPal.Canvas, capturedPal.Accent)
 	}
 	if pg.Settings.CustomThemeOpen {
 		t.Fatal("expected CustomThemeOpen collapsed after selecting Glitched preset")
@@ -2552,8 +2552,8 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 	if st.HasCustomThemeColors() {
 		t.Fatalf("expected custom colors cleared after Reset to default, got bg=%v surf=%v", st.BackgroundColor, st.SurfaceColor)
 	}
-	if capturedThemeBg != ui.Hex("#0c0c0e") || capturedPal.Canvas != ui.Hex("#0c0c0e") {
-		t.Fatalf("expected default dark canvas (#0c0c0e) after Reset to default, got themeBg=%v canvas=%v", capturedThemeBg, capturedPal.Canvas)
+	if capturedThemeBg != ui.Hex("#111114") || capturedPal.Canvas != ui.Hex("#111114") {
+		t.Fatalf("expected default dark canvas (#111114) after Reset to default, got themeBg=%v canvas=%v", capturedThemeBg, capturedPal.Canvas)
 	}
 
 	// 4. Restoring saved custom theme via ApplyPreferences on a fresh AppState restores bg & surface.
