@@ -3585,3 +3585,146 @@ func TestScopeAgentCannotEscalatePermissionModeOrEscapeWorkspace(t *testing.T) {
 	})
 	assertForbidden("CaptainCreate(worktreePath=outsideDir by agent)", err)
 }
+
+func TestServerShutdownConcurrentWithRequestResolveAndCaptainCreate(t *testing.T) {
+	for iter := 0; iter < 12; iter++ {
+		ctx := context.Background()
+		srv, err := server.New(server.Config{
+			DataDir:    t.TempDir(),
+			ListenAddr: "127.0.0.1:0",
+			Version:    "0.1.0-test",
+			BuildID:    "test-build-race",
+			Registry:   provider.NewRegistry(provider.NewMockAdapter()),
+		})
+		if err != nil {
+			t.Fatalf("iter %d: server.New: %v", iter, err)
+		}
+		if err := srv.Start(ctx); err != nil {
+			t.Fatalf("iter %d: server.Start: %v", iter, err)
+		}
+
+		setupCli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+		agentCli := newConnectedClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
+
+		proj, err := setupCli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+			Name:     "ShutdownRaceProj",
+			RootPath: t.TempDir(),
+		})
+		if err != nil {
+			t.Fatalf("iter %d: ProjectCreate: %v", iter, err)
+		}
+
+		var reqIDs []string
+		for r := 0; r < 6; r++ {
+			captain, err := setupCli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+				Title:      "Base Captain",
+				ProjectID:  proj.ID,
+				ProviderID: provider.MockDriverID,
+				ModelID:    "mock-fast",
+			})
+			if err != nil {
+				t.Fatalf("iter %d: CaptainCreate %d: %v", iter, r, err)
+			}
+			req, err := agentCli.RequestCreate(ctx, protocol.RequestCreateParams{
+				ThreadID: captain.ID,
+				Kind:     protocol.RequestKindClarify,
+				Title:    "Pick option",
+				Questions: []protocol.ClarifyQuestion{{
+					ID:     "q-1",
+					Prompt: "Pick option",
+					Options: []protocol.ClarifyOption{
+						{ID: "a", Label: "Option A", Recommended: true},
+					},
+				}},
+			})
+			if err != nil {
+				t.Fatalf("iter %d: RequestCreate %d: %v", iter, r, err)
+			}
+			reqIDs = append(reqIDs, req.ID)
+		}
+
+		const workerClients = 4
+		clients := make([]*client.Client, workerClients)
+		for i := range clients {
+			clients[i] = newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+		}
+
+		startCh := make(chan struct{})
+		firstReturned := make(chan struct{}, 1)
+		var rpcWG sync.WaitGroup
+
+		for idx, reqID := range reqIDs {
+			rpcWG.Add(1)
+			cli := clients[idx%len(clients)]
+			go func(id string, c *client.Client) {
+				defer rpcWG.Done()
+				<-startCh
+				callCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_, _ = c.RequestResolve(callCtx, protocol.RequestResolveParams{
+					ID: id,
+					Resolution: protocol.RuntimeRequestResolution{
+						Decision: "submit",
+						Answers:  map[string][]string{"q-1": {"a"}},
+					},
+				})
+				select {
+				case firstReturned <- struct{}{}:
+				default:
+				}
+			}(reqID, cli)
+		}
+
+		for idx := 0; idx < 8; idx++ {
+			rpcWG.Add(1)
+			cli := clients[idx%len(clients)]
+			go func(c *client.Client) {
+				defer rpcWG.Done()
+				<-startCh
+				callCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_, _ = c.CaptainCreate(callCtx, protocol.CaptainCreateParams{
+					Title:      "AutoStart Race Captain",
+					ProjectID:  proj.ID,
+					ProviderID: provider.MockDriverID,
+					ModelID:    "mock-fast",
+					AutoStart:  true,
+				})
+				select {
+				case firstReturned <- struct{}{}:
+				default:
+				}
+			}(cli)
+		}
+
+		shutdownDone := make(chan error, 1)
+		go func() {
+			<-startCh
+			select {
+			case <-firstReturned:
+			case <-time.After(15 * time.Millisecond):
+			}
+			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			shutdownDone <- srv.Shutdown(shutCtx)
+		}()
+
+		close(startCh)
+
+		select {
+		case err := <-shutdownDone:
+			if err != nil {
+				t.Fatalf("iter %d: Shutdown: %v", iter, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("iter %d: Shutdown timed out", iter)
+		}
+
+		rpcWG.Wait()
+		for _, c := range clients {
+			_ = c.Close()
+		}
+		_ = setupCli.Close()
+		_ = agentCli.Close()
+	}
+}

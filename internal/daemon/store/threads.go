@@ -434,6 +434,20 @@ func (s *Store) UpdateThreadRuntimeState(ctx context.Context, threadID string, s
 	return nil
 }
 
+// UpdateThreadRuntimeStateIfRun updates execution status, active run ID, and
+// attention flag only when the thread's active_run_id matches expectedRunID or
+// is empty.
+func (s *Store) UpdateThreadRuntimeStateIfRun(ctx context.Context, threadID, expectedRunID string, status protocol.ThreadStatus, activeRunID string, needsAttention bool) error {
+	nowNS := timeToInt64(nowUTC())
+	_, err := s.WriteTx(ctx, []sqlite.Statement{
+		{
+			SQL:  `UPDATE threads SET status = ?, active_run_id = ?, needs_attention = ?, updated_at = ? WHERE id = ? AND (active_run_id = ? OR active_run_id = '')`,
+			Args: []any{string(status), activeRunID, boolToInt(needsAttention), nowNS, threadID, expectedRunID},
+		},
+	})
+	return err
+}
+
 // UpdateThreadWorktree updates a thread's worktree path, mode, and branch.
 func (s *Store) UpdateThreadWorktree(ctx context.Context, threadID, worktreePath, worktreeMode, branch string) error {
 	nowNS := timeToInt64(nowUTC())
@@ -1546,8 +1560,12 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.
 				thrStatus = protocol.ThreadStatusError
 			}
 			stmts = append(stmts, sqlite.Statement{
-				SQL:  `UPDATE threads SET status = ?, active_run_id = CASE WHEN active_run_id = ? THEN '' ELSE active_run_id END, updated_at = ? WHERE id = ?`,
-				Args: []any{string(thrStatus), id, timeToInt64(nowUTC()), threadID},
+				SQL: `UPDATE threads
+					SET status = CASE WHEN active_run_id = ? OR active_run_id = '' THEN ? ELSE status END,
+					    active_run_id = CASE WHEN active_run_id = ? THEN '' ELSE active_run_id END,
+					    updated_at = ?
+					WHERE id = ?`,
+				Args: []any{id, string(thrStatus), id, timeToInt64(nowUTC()), threadID},
 			})
 		}
 

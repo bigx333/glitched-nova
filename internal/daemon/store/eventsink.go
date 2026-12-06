@@ -443,8 +443,9 @@ func (e *EventSink) PruneEvents(ctx context.Context, keepLast int, olderThan tim
 }
 
 // ClaimOutboxEffects atomically claims up to limit pending effects whose
-// available_at <= now (optionally scoped to threadID), incrementing attempts
-// and transitioning them to OutboxStatusClaimed.
+// available_at <= now for the exact threadID (pass "" to claim only global
+// effects with thread_id = ''), incrementing attempts and transitioning them
+// to OutboxStatusClaimed.
 func (e *EventSink) ClaimOutboxEffects(ctx context.Context, threadID string, limit int, now time.Time) ([]OutboxEffect, error) {
 	if limit <= 0 {
 		limit = 16
@@ -456,23 +457,12 @@ func (e *EventSink) ClaimOutboxEffects(ctx context.Context, threadID string, lim
 
 	var claimed []OutboxEffect
 	err := e.store.WithWriteLock(ctx, func(writer *sqlite.DB) error {
-		var query string
-		var args []any
-		if threadID != "" {
-			query = `SELECT id, thread_id, kind, payload_json, replay_safe, attempts, max_attempts, status, last_error, created_at, available_at, updated_at
-			         FROM effect_outbox
-			         WHERE status = 'pending' AND available_at <= ? AND thread_id = ?
-			         ORDER BY id ASC
-			         LIMIT ?`
-			args = []any{nowNS, threadID, limit}
-		} else {
-			query = `SELECT id, thread_id, kind, payload_json, replay_safe, attempts, max_attempts, status, last_error, created_at, available_at, updated_at
-			         FROM effect_outbox
-			         WHERE status = 'pending' AND available_at <= ?
-			         ORDER BY id ASC
-			         LIMIT ?`
-			args = []any{nowNS, limit}
-		}
+		query := `SELECT id, thread_id, kind, payload_json, replay_safe, attempts, max_attempts, status, last_error, created_at, available_at, updated_at
+		          FROM effect_outbox
+		          WHERE status = 'pending' AND available_at <= ? AND thread_id = ?
+		          ORDER BY id ASC
+		          LIMIT ?`
+		args := []any{nowNS, threadID, limit}
 
 		rows, err := writer.Query(ctx, query, args...)
 		if err != nil {

@@ -71,6 +71,8 @@ type Shell struct {
 	Sending             bool
 	MessagesLoaded      map[string]bool
 	MessagesLoading     map[string]bool
+	MessagesRetryAfter  map[string]time.Time
+	MessagesFailures    map[string]int
 	PromptSuggestionLoaded  map[string]bool
 	PromptSuggestionLoading map[string]bool
 	ChatScroll         ui.ScrollState
@@ -202,6 +204,8 @@ func NewShell() *Shell {
 		DraftPermission:    protocol.PermissionSupervised,
 		MessagesLoaded:     make(map[string]bool),
 		MessagesLoading:    make(map[string]bool),
+		MessagesRetryAfter: make(map[string]time.Time),
+		MessagesFailures:   make(map[string]int),
 		PromptSuggestionLoaded:  make(map[string]bool),
 		PromptSuggestionLoading: make(map[string]bool),
 		ClarifySelected:  make(map[string]map[string]bool),
@@ -234,6 +238,12 @@ func (s *Shell) ensureMaps() {
 	}
 	if s.MessagesLoading == nil {
 		s.MessagesLoading = make(map[string]bool)
+	}
+	if s.MessagesRetryAfter == nil {
+		s.MessagesRetryAfter = make(map[string]time.Time)
+	}
+	if s.MessagesFailures == nil {
+		s.MessagesFailures = make(map[string]int)
 	}
 	if s.PromptSuggestionLoaded == nil {
 		s.PromptSuggestionLoaded = make(map[string]bool)
@@ -1070,6 +1080,8 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 		s.LastThreadID = ""
 		s.MachinesFetched = false
 		s.MessagesLoaded = make(map[string]bool)
+		s.MessagesRetryAfter = make(map[string]time.Time)
+		s.MessagesFailures = make(map[string]int)
 		s.PromptSuggestionLoaded = make(map[string]bool)
 		s.PromptSuggestionLoading = make(map[string]bool)
 		s.resetProjectSheetCache()

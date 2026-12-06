@@ -226,6 +226,9 @@ func (h *EventPubSub) PublishDelta(delta protocol.DeltaEvent) {
 // Subscribe creates a live subscription starting from now (no snapshot).
 func (h *EventPubSub) Subscribe(filter EventFilter) *EventSubscription {
 	sub := h.registerSubscriber(filter)
+	if sub.closed.Load() {
+		return sub
+	}
 	go sub.runCoalescer(0, nil, h.coalesceWindow)
 	return sub
 }
@@ -244,6 +247,9 @@ func (h *EventPubSub) SubscribeBeforeSnapshot(ctx context.Context, filter EventF
 	// Step 1: Subscribe BEFORE reading SQLite so no committed event can slip
 	// between the snapshot read and live tail registration.
 	sub := h.registerSubscriber(filter)
+	if sub.closed.Load() {
+		return sub, nil
+	}
 
 	// Step 2: Load snapshot / replay from SQLite reader pool.
 	var highWater int64
@@ -305,9 +311,11 @@ func (h *EventPubSub) registerSubscriber(filter EventFilter) *EventSubscription 
 		doneCh: make(chan struct{}),
 	}
 	if h.closed {
-		sub.closed.Store(true)
-		close(sub.doneCh)
-		close(sub.outCh)
+		sub.closeOnce.Do(func() {
+			sub.closed.Store(true)
+			close(sub.doneCh)
+			close(sub.outCh)
+		})
 		return sub
 	}
 	h.subs[sub.id] = sub
@@ -817,9 +825,11 @@ func (h *CommandOutputHub) Subscribe(threadID, itemID string) *CommandOutputSubs
 	}
 
 	if h.closed {
-		sub.closed.Store(true)
-		close(sub.doneCh)
-		close(sub.outCh)
+		sub.closeOnce.Do(func() {
+			sub.closed.Store(true)
+			close(sub.doneCh)
+			close(sub.outCh)
+		})
 		h.mu.Unlock()
 		return sub
 	}

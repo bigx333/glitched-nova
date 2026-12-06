@@ -317,6 +317,7 @@ func (m *Manager) Create(ctx context.Context, params CreateParams) (protocol.Ter
 		viewers:         make(map[string]*viewerState),
 		clientInputSeq:  make(map[string]uint64),
 		lane:            make(chan laneOp, 256),
+		laneStop:        make(chan struct{}),
 		laneDone:        make(chan struct{}),
 		readerDone:      make(chan struct{}),
 		maxQueuedOutput: m.maxQueuedOutput,
@@ -592,6 +593,7 @@ type session struct {
 	clientInputOrder []string
 
 	lane          chan laneOp
+	laneStop      chan struct{}
 	laneClosed    bool
 	laneDone      chan struct{}
 	readerDone    chan struct{}
@@ -742,10 +744,17 @@ func (s *session) enqueueWrite(clientID string, inputSeq uint64, data []byte) er
 
 	select {
 	case lane <- op:
+	case <-s.laneStop:
+		return ErrSessionClosed
 	case <-s.laneDone:
 		return ErrSessionClosed
 	}
-	return <-done
+	select {
+	case err := <-done:
+		return err
+	case <-s.laneDone:
+		return ErrSessionClosed
+	}
 }
 
 func (s *session) enqueueResize(viewerID string, cols, rows int) error {
@@ -767,21 +776,33 @@ func (s *session) enqueueResize(viewerID string, cols, rows int) error {
 
 	select {
 	case lane <- op:
+	case <-s.laneStop:
+		return ErrSessionClosed
 	case <-s.laneDone:
 		return ErrSessionClosed
 	}
-	return <-done
+	select {
+	case err := <-done:
+		return err
+	case <-s.laneDone:
+		return ErrSessionClosed
+	}
 }
 
 // runLane serializes writes and resizes in strict FIFO order for this terminal.
 func (s *session) runLane() {
 	defer close(s.laneDone)
-	for op := range s.lane {
-		switch op.kind {
-		case laneWrite:
-			op.done <- s.applyWrite(op.clientID, op.inputSeq, op.data)
-		case laneResize:
-			op.done <- s.applyResize(op.viewerID, op.cols, op.rows)
+	for {
+		select {
+		case <-s.laneStop:
+			return
+		case op := <-s.lane:
+			switch op.kind {
+			case laneWrite:
+				op.done <- s.applyWrite(op.clientID, op.inputSeq, op.data)
+			case laneResize:
+				op.done <- s.applyResize(op.viewerID, op.cols, op.rows)
+			}
 		}
 	}
 }
@@ -985,7 +1006,7 @@ exited:
 	s.exitedAt = &now
 	if !s.laneClosed {
 		s.laneClosed = true
-		close(s.lane)
+		close(s.laneStop)
 	}
 	ev := s.ring.appendExit(s.id, exitCode, now)
 	subs := make([]*subscriber, 0, len(s.viewers))
@@ -1057,16 +1078,21 @@ func (s *session) kill() {
 		pid := s.pid
 		ptmx := s.ptmx
 		running := s.running
+		s.running = false
+		if !s.laneClosed {
+			s.laneClosed = true
+			close(s.laneStop)
+		}
 		s.mu.Unlock()
 
 		if running && pid > 0 {
 			_ = terminateProcessGroup(pid)
 		}
+		<-s.laneDone
 		if ptmx != nil {
 			_ = ptmx.Close()
 		}
 		<-s.readerDone
-		<-s.laneDone
 	})
 }
 

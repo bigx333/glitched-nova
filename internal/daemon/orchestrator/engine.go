@@ -795,6 +795,10 @@ type titleGenerateEffectPayload struct {
 // commandID idempotence), and schedules either a fresh turn, an in-flight
 // steer, an interrupt-and-send, or a queued follow-up message.
 func (e *Engine) SendMessage(ctx context.Context, commandID string, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
+	return e.sendMessageWithExistingUser(ctx, commandID, p, nil)
+}
+
+func (e *Engine) sendMessageWithExistingUser(ctx context.Context, commandID string, p protocol.MessageSendParams, existingUserMsg *protocol.Message) (protocol.MessageSendResult, error) {
 	if strings.TrimSpace(p.ThreadID) == "" {
 		return protocol.MessageSendResult{}, fmt.Errorf("%w: threadId is required", store.ErrInvalidInput)
 	}
@@ -889,6 +893,9 @@ func (e *Engine) SendMessage(ctx context.Context, commandID string, p protocol.M
 	if delivery == "" {
 		delivery = "auto"
 	}
+	if existingUserMsg != nil {
+		delivery = "interrupt"
+	}
 
 	if e.threadBusy(thread) {
 		switch delivery {
@@ -906,7 +913,7 @@ func (e *Engine) SendMessage(ctx context.Context, commandID string, p protocol.M
 		}
 	}
 
-	return e.startTurnLocked(ctx, commandID, thread, p, providerID, modelID, effort, speed, permMode)
+	return e.startTurnLocked(ctx, commandID, thread, p, providerID, modelID, effort, speed, permMode, existingUserMsg)
 }
 
 // canSteer reports whether a message can be steered into the thread's live
@@ -1103,27 +1110,52 @@ func (e *Engine) startTurnLocked(
 	effort protocol.ReasoningEffort,
 	speed protocol.ModelSpeed,
 	permMode protocol.PermissionMode,
+	existingUserMsg *protocol.Message,
 ) (protocol.MessageSendResult, error) {
 	now := e.nowFn()
 	existingRuns, _ := e.store.ListRuns(ctx, thread.ID)
 	ordinal := len(existingRuns) + 1
 
 	runID := uuid.NewString()
-	msgID := uuid.NewString()
-	attachments := e.resolveAttachments(ctx, p.AttachmentIDs)
-	attJSON, _ := json.Marshal(attachments)
-
-	userMsg := protocol.Message{
-		ID:          msgID,
-		ThreadID:    thread.ID,
-		RunID:       runID,
-		Role:        protocol.RoleUser,
-		Status:      "complete",
-		Text:        p.Text,
-		Attachments: attachments,
-		ModelID:     modelID,
-		CreatedAt:   now,
-		UpdatedAt:   now,
+	var userMsg protocol.Message
+	var msgStmt sqlite.Statement
+	msgHintOp := protocol.HintInsert
+	if existingUserMsg != nil {
+		userMsg = *existingUserMsg
+		userMsg.RunID = runID
+		userMsg.UpdatedAt = now
+		msgHintOp = protocol.HintUpdate
+		msgStmt = sqlite.Statement{
+			SQL:  `UPDATE messages SET run_id = ?, updated_at = ? WHERE id = ?`,
+			Args: []any{runID, now.UnixNano(), userMsg.ID},
+		}
+	} else {
+		msgID := uuid.NewString()
+		attachments := e.resolveAttachments(ctx, p.AttachmentIDs)
+		attJSON, _ := json.Marshal(attachments)
+		userMsg = protocol.Message{
+			ID:          msgID,
+			ThreadID:    thread.ID,
+			RunID:       runID,
+			Role:        protocol.RoleUser,
+			Status:      "complete",
+			Text:        p.Text,
+			Attachments: attachments,
+			ModelID:     modelID,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}
+		msgStmt = sqlite.Statement{
+			SQL: `INSERT INTO messages (
+				id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
+				parent_id, edit_of_message_id, version_group_id, version_index, is_active,
+				branch_id, model_id, usage_json, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, '', NULL, ?, '', '', ?, 1, 1, '', ?, NULL, ?, ?)`,
+			Args: []any{
+				userMsg.ID, userMsg.ThreadID, userMsg.RunID, string(userMsg.Role), userMsg.Status,
+				userMsg.Text, nullableJSON(attJSON), userMsg.ID, userMsg.ModelID, now.UnixNano(), now.UnixNano(),
+			},
+		}
 	}
 
 	run := protocol.Run{
@@ -1180,7 +1212,7 @@ func (e *Engine) startTurnLocked(
 
 	msgHint := protocol.HintEvent{
 		Table:     protocol.TableMessages,
-		Op:        protocol.HintInsert,
+		Op:        msgHintOp,
 		EntityID:  userMsg.ID,
 		Scopes:    protocol.HintScopes{ProjectID: thread.ProjectID, ThreadID: thread.ID, RunID: run.ID},
 		Timestamp: now,
@@ -1224,17 +1256,7 @@ func (e *Engine) startTurnLocked(
 					string(run.Status), now.UnixNano(),
 				},
 			},
-			{
-				SQL: `INSERT INTO messages (
-					id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
-					parent_id, edit_of_message_id, version_group_id, version_index, is_active,
-					branch_id, model_id, usage_json, created_at, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, '', NULL, ?, '', '', ?, 1, 1, '', ?, NULL, ?, ?)`,
-				Args: []any{
-					userMsg.ID, userMsg.ThreadID, userMsg.RunID, string(userMsg.Role), userMsg.Status,
-					userMsg.Text, nullableJSON(attJSON), userMsg.ID, userMsg.ModelID, now.UnixNano(), now.UnixNano(),
-				},
-			},
+			msgStmt,
 			{
 				SQL: `UPDATE threads
 				        SET status = ?, active_run_id = ?, needs_attention = 0,
@@ -1832,15 +1854,17 @@ func (e *Engine) EditMessage(ctx context.Context, commandID string, p protocol.M
 
 	// Trigger a fresh turn using the edited text if the message was a user prompt.
 	if edited.Role == protocol.RoleUser {
-		res, err := e.SendMessage(ctx, commandID, protocol.MessageSendParams{
+		res, err := e.sendMessageWithExistingUser(ctx, commandID, protocol.MessageSendParams{
 			ThreadID: p.ThreadID,
 			Text:     p.Text,
 			Delivery: "interrupt",
-		})
+		}, &edited)
 		if err != nil {
 			return protocol.MessageSendResult{Message: &edited}, err
 		}
-		res.Message = &edited
+		if res.Message == nil || res.Message.ID != edited.ID {
+			res.Message = &edited
+		}
 		return res, nil
 	}
 	return protocol.MessageSendResult{Message: &edited}, nil
@@ -3749,7 +3773,8 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	// Reopen a snoozed thread before UpdateRunStatus publishes it idle, so
 	// observers never see an idle thread that is still snoozed.
 	thread, _ := e.store.GetThread(ctx, as.threadID)
-	if thread.Disposition == protocol.DispositionSnoozed || thread.SnoozedUntil != nil {
+	superseded := thread.ActiveRunID != "" && thread.ActiveRunID != runID
+	if !superseded && (thread.Disposition == protocol.DispositionSnoozed || thread.SnoozedUntil != nil) {
 		open := protocol.DispositionOpen
 		if updated, uerr := e.store.UpdateThread(ctx, protocol.ThreadUpdateParams{
 			ID:          as.threadID,
@@ -3760,13 +3785,15 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		}
 	}
 	_ = e.store.UpdateRunStatus(ctx, runID, runStatus, providerSessionID, errMsg, runUsage, &now)
-	_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, threadStatus, "", needsAttention)
-	_ = e.store.UpdateThreadLastTurnEndedAt(ctx, as.threadID, now)
-	if runStatus == protocol.RunStatusCompleted && !cacheExpires.IsZero() {
-		ce := cacheExpires.UTC()
-		_ = e.store.UpdateThreadCacheExpires(ctx, as.threadID, &ce)
-	} else {
-		_ = e.store.UpdateThreadCacheExpires(ctx, as.threadID, nil)
+	_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, runID, threadStatus, "", needsAttention)
+	if !superseded {
+		_ = e.store.UpdateThreadLastTurnEndedAt(ctx, as.threadID, now)
+		if runStatus == protocol.RunStatusCompleted && !cacheExpires.IsZero() {
+			ce := cacheExpires.UTC()
+			_ = e.store.UpdateThreadCacheExpires(ctx, as.threadID, &ce)
+		} else {
+			_ = e.store.UpdateThreadCacheExpires(ctx, as.threadID, nil)
+		}
 	}
 
 	// 5. Record UsageLedger if token usage was reported.
@@ -4566,7 +4593,7 @@ func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread,
 	}
 
 	_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusFailed, "", errMsg, nil, &now)
-	_ = e.store.UpdateThreadRuntimeState(ctx, thread.ID, protocol.ThreadStatusError, "", false)
+	_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, thread.ID, runID, protocol.ThreadStatusError, "", false)
 	e.syncKeepAwake()
 
 	errMsgID, errText, hintOp := e.ensureRunErrorMessage(ctx, thread.ID, thread.ModelID, runID, errMsg, now)
