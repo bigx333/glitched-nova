@@ -1281,3 +1281,105 @@ printf '%s\n' '{"BackendState":"Running","Self":{"ID":"self","HostName":"hub","D
 		t.Fatalf("expected PairingMode=false after redemption, got %+v", hs)
 	}
 }
+
+func TestBuildSSHArgsIncludesDoubleDashAndRejectsLeadingDash(t *testing.T) {
+	args := hosts.BuildSSHArgs(34567, protocol.HostSSHConfig{
+		Target:       "user@host.example.com",
+		Port:         2222,
+		IdentityFile: "/tmp/id_ed25519",
+		RemotePort:   28480,
+	})
+	if len(args) < 2 || args[len(args)-2] != "--" || args[len(args)-1] != "user@host.example.com" {
+		t.Fatalf("expected BuildSSHArgs to terminate options with '--' immediately before target, got %q", args)
+	}
+
+	for _, valid := range []protocol.HostSSHConfig{
+		{Target: "user@host.example.com"},
+		{Target: "my-vps", Port: 2222, RemotePort: 28480, IdentityFile: "/Users/alice/.ssh/id_ed25519"},
+	} {
+		if err := hosts.ValidateSSHConfig(valid); err != nil {
+			t.Errorf("ValidateSSHConfig(%+v) unexpected error: %v", valid, err)
+		}
+	}
+
+	invalidConfigs := []struct {
+		name string
+		cfg  protocol.HostSSHConfig
+	}{
+		{"empty-target", protocol.HostSSHConfig{Target: "   "}},
+		{"leading-dash-target", protocol.HostSSHConfig{Target: "-oProxyCommand=id"}},
+		{"padded-leading-dash-target", protocol.HostSSHConfig{Target: "  -Jjump"}},
+		{"space-in-target", protocol.HostSSHConfig{Target: "user@host -oProxyCommand=id"}},
+		{"newline-in-target", protocol.HostSSHConfig{Target: "user@host\n"}},
+		{"nul-in-target", protocol.HostSSHConfig{Target: "user@host\x00"}},
+		{"leading-dash-identity", protocol.HostSSHConfig{Target: "my-vps", IdentityFile: "-oProxyCommand=id"}},
+		{"newline-in-identity", protocol.HostSSHConfig{Target: "my-vps", IdentityFile: "/tmp/key\n"}},
+		{"negative-port", protocol.HostSSHConfig{Target: "my-vps", Port: -1}},
+		{"oversized-port", protocol.HostSSHConfig{Target: "my-vps", Port: 65536}},
+		{"negative-remote-port", protocol.HostSSHConfig{Target: "my-vps", RemotePort: -1}},
+		{"oversized-remote-port", protocol.HostSSHConfig{Target: "my-vps", RemotePort: 70000}},
+	}
+
+	marker := filepath.Join(t.TempDir(), "ssh-should-not-run")
+	fakeSSH := filepath.Join(t.TempDir(), "fake-ssh")
+	script := fmt.Sprintf("#!/bin/sh\ntouch %q\nexit 1\n", marker)
+	if err := os.WriteFile(fakeSSH, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tunnelMgr := hosts.NewSSHTunnelManager(
+		hosts.WithSSHBinary(fakeSSH),
+		hosts.WithSkipTCPReadyCheck(true),
+	)
+	t.Cleanup(func() { _ = tunnelMgr.Close() })
+
+	hostMgr, err := hosts.NewManager(hosts.Config{
+		LocalHostID: "hub-ssh-validation",
+		SSHTunnels:  tunnelMgr,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	t.Cleanup(func() { _ = hostMgr.Close() })
+
+	ctx := context.Background()
+	for _, tc := range invalidConfigs {
+		if err := hosts.ValidateSSHConfig(tc.cfg); !errors.Is(err, hosts.ErrInvalidSSHConfig) {
+			t.Errorf("ValidateSSHConfig(%s): expected ErrInvalidSSHConfig, got %v", tc.name, err)
+		}
+		if _, err := tunnelMgr.Open(ctx, "host-"+tc.name, tc.cfg); !errors.Is(err, hosts.ErrInvalidSSHConfig) {
+			t.Errorf("SSHTunnelManager.Open(%s): expected ErrInvalidSSHConfig, got %v", tc.name, err)
+		}
+		if _, err := hostMgr.AddHost(ctx, protocol.HostAddParams{
+			Name:      "bad-" + tc.name,
+			Transport: protocol.HostTransportSSH,
+			SSH:       &tc.cfg,
+		}); !errors.Is(err, hosts.ErrInvalidSSHConfig) {
+			t.Errorf("Manager.AddHost(%s): expected ErrInvalidSSHConfig, got %v", tc.name, err)
+		}
+		if _, err := hostMgr.TestHost(ctx, protocol.HostTestParams{
+			Transport: protocol.HostTransportSSH,
+			SSH:       &tc.cfg,
+		}); !errors.Is(err, hosts.ErrInvalidSSHConfig) {
+			t.Errorf("Manager.TestHost(%s): expected ErrInvalidSSHConfig, got %v", tc.name, err)
+		}
+	}
+
+	validHost, err := hostMgr.AddHost(ctx, protocol.HostAddParams{
+		Name:      "valid-ssh-host",
+		Transport: protocol.HostTransportSSH,
+		SSH:       &protocol.HostSSHConfig{Target: "my-vps"},
+	})
+	if err != nil {
+		t.Fatalf("AddHost valid SSH: %v", err)
+	}
+	if _, err := hostMgr.UpdateHost(ctx, protocol.HostUpdateParams{
+		ID:  validHost.ID,
+		SSH: &protocol.HostSSHConfig{Target: "-oProxyCommand=id"},
+	}); !errors.Is(err, hosts.ErrInvalidSSHConfig) {
+		t.Errorf("Manager.UpdateHost invalid SSH: expected ErrInvalidSSHConfig, got %v", err)
+	}
+
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("invalid SSH config spawned ssh subprocess; marker file exists: %v", err)
+	}
+}

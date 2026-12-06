@@ -349,12 +349,18 @@ func (m *SnapshotManager) resolveCleanHead(ctx context.Context, repoPath string,
 // between any two tree or commit SHAs (including trees living in isolated
 // shadow object directories listed in objectDirs).
 func (m *SnapshotManager) DiffTrees(ctx context.Context, worktreePath string, objectDirs []string, fromSHA, toSHA, pathFilter string) (TreeDiffBundle, error) {
-	if strings.TrimSpace(fromSHA) == "" {
-		fromSHA = EmptyTreeSHA
+	fromSHA, err := validateGitArgOrDefault("fromSHA", fromSHA, EmptyTreeSHA)
+	if err != nil {
+		return TreeDiffBundle{}, err
 	}
-	if strings.TrimSpace(toSHA) == "" {
-		toSHA = EmptyTreeSHA
+	toSHA, err = validateGitArgOrDefault("toSHA", toSHA, EmptyTreeSHA)
+	if err != nil {
+		return TreeDiffBundle{}, err
 	}
+	if strings.ContainsRune(pathFilter, 0) {
+		return TreeDiffBundle{}, fmt.Errorf("%w: pathFilter contains NUL byte", ErrInvalidGitArg)
+	}
+	hasPathFilter := strings.TrimSpace(pathFilter) != ""
 	ident, err := m.runner.CheckoutIdentity(ctx, worktreePath)
 	if err != nil {
 		return TreeDiffBundle{}, err
@@ -363,9 +369,9 @@ func (m *SnapshotManager) DiffTrees(ctx context.Context, worktreePath string, ob
 	env := buildAlternateObjectEnv(ident.CommonGitDir, objectDirs)
 
 	// 1. Raw manifest (modes, OIDs, status).
-	rawArgs := append(DeterministicDiffTreePrefix(), "-r", "--raw", "-z", fromSHA, toSHA)
-	if strings.TrimSpace(pathFilter) != "" {
-		rawArgs = append(rawArgs, "--", pathFilter)
+	rawArgs := append(DeterministicDiffTreePrefix(), "-r", "--raw", "-z", fromSHA, toSHA, "--")
+	if hasPathFilter {
+		rawArgs = append(rawArgs, pathFilter)
 	}
 	rawOut, _, err := m.runner.Run(ctx, ident.Path, PriorityInteractive, env, rawArgs...)
 	if err != nil {
@@ -374,18 +380,18 @@ func (m *SnapshotManager) DiffTrees(ctx context.Context, worktreePath string, ob
 	manifest := parseRawDiffTreeZ(rawOut)
 
 	// 2. Numstat to populate per-entry additions/deletions/binary flags.
-	numArgs := append(DeterministicDiffTreePrefix(), "-r", "--numstat", "-z", fromSHA, toSHA)
-	if strings.TrimSpace(pathFilter) != "" {
-		numArgs = append(numArgs, "--", pathFilter)
+	numArgs := append(DeterministicDiffTreePrefix(), "-r", "--numstat", "-z", fromSHA, toSHA, "--")
+	if hasPathFilter {
+		numArgs = append(numArgs, pathFilter)
 	}
 	if numOut, _, numErr := m.runner.Run(ctx, ident.Path, PriorityInteractive, env, numArgs...); numErr == nil {
 		applyNumstatToManifest(manifest, numOut)
 	}
 
 	// 3. Deterministic unified patches bounded by MaxDiffTotalBytes & MaxDiffFileBytes.
-	diffArgs := append(DeterministicDiffPrefix(), "--unified=3", fromSHA, toSHA)
-	if strings.TrimSpace(pathFilter) != "" {
-		diffArgs = append(diffArgs, "--", pathFilter)
+	diffArgs := append(DeterministicDiffPrefix(), "--unified=3", fromSHA, toSHA, "--")
+	if hasPathFilter {
+		diffArgs = append(diffArgs, pathFilter)
 	}
 	patchOut, _, err := m.runner.Run(ctx, ident.Path, PriorityInteractive, env, diffArgs...)
 	if err != nil {

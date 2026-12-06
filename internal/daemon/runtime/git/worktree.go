@@ -130,17 +130,21 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 		slug = "wt-" + uuid.NewString()[:8]
 	}
 
-	targetPath := filepath.Join(m.worktreesDir, repoSlug, slug)
-	branch := strings.TrimSpace(params.Branch)
-	if branch == "" {
-		branch = "glitched-nova/" + slug
+	targetPath, err := validateGitArg("worktree path", filepath.Join(m.worktreesDir, repoSlug, slug))
+	if err != nil {
+		return protocol.Worktree{}, err
 	}
-	baseBranch := strings.TrimSpace(params.BaseBranch)
-	if baseBranch == "" {
-		baseBranch = ident.DefaultBranch
-		if baseBranch == "" {
-			baseBranch = "HEAD"
-		}
+	branch, err := validateGitRefOrDefault("branch", params.Branch, "glitched-nova/"+slug)
+	if err != nil {
+		return protocol.Worktree{}, err
+	}
+	defaultBase := ident.DefaultBranch
+	if defaultBase == "" {
+		defaultBase = "HEAD"
+	}
+	baseBranch, err := validateGitRefOrDefault("baseBranch", params.BaseBranch, defaultBase)
+	if err != nil {
+		return protocol.Worktree{}, err
 	}
 
 	// Reuse if already exists as a valid git worktree.
@@ -176,11 +180,11 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 	// If branch already exists locally, attach to it; otherwise create `-b <branch> <baseBranch>`.
 	_, branchExistsErr := m.runner.RunText(ctx, ident.Path, PriorityInteractive, nil, "rev-parse", "--verify", "refs/heads/"+branch)
 	if branchExistsErr == nil {
-		if _, _, err := m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, "worktree", "add", targetPath, branch); err != nil {
+		if _, _, err := m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, "worktree", "add", "--", targetPath, branch); err != nil {
 			return protocol.Worktree{}, err
 		}
 	} else {
-		if _, _, err := m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, "worktree", "add", "-b", branch, targetPath, baseBranch); err != nil {
+		if _, _, err := m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, "worktree", "add", "-b", branch, "--", targetPath, baseBranch); err != nil {
 			return protocol.Worktree{}, err
 		}
 	}
@@ -342,7 +346,14 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	if err != nil {
 		return err
 	}
-	canonWT := canonicalPath(worktreePath)
+	worktreePath, err = validateGitPath("worktree path", worktreePath)
+	if err != nil {
+		return err
+	}
+	canonWT, err := validateGitPath("worktree path", canonicalPath(worktreePath))
+	if err != nil {
+		return err
+	}
 	if canonWT == ident.Path {
 		return errors.New("git worktree: refusing to delete primary repository checkout")
 	}
@@ -366,7 +377,7 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	if force {
 		args = append(args, "--force")
 	}
-	args = append(args, canonWT)
+	args = append(args, "--", canonWT)
 
 	if _, _, err := m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, args...); err != nil {
 		if force || !m.legacyMarkerOnlyObstruction(ctx, canonWT) {
@@ -399,11 +410,15 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 	_, _, _ = m.runner.Run(ctx, ident.Path, PriorityBackground, nil, "worktree", "prune")
 
 	if deleteBranch && branchToDelete != "" {
+		validBranch, berr := validateGitRef("branch", branchToDelete)
+		if berr != nil {
+			return berr
+		}
 		flag := "-d"
 		if force {
 			flag = "-D"
 		}
-		_, _, _ = m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, "branch", flag, branchToDelete)
+		_, _, _ = m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, "branch", flag, "--", validBranch)
 	}
 	return nil
 }

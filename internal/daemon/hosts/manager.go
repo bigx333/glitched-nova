@@ -347,9 +347,14 @@ func (m *Manager) AddHost(ctx context.Context, params protocol.HostAddParams) (p
 
 	switch transport {
 	case protocol.HostTransportSSH:
-		if h.SSH == nil || strings.TrimSpace(h.SSH.Target) == "" {
+		if h.SSH == nil {
 			return protocol.Host{}, errors.New("hosts: ssh.target is required for ssh transport")
 		}
+		if err := ValidateSSHConfig(*h.SSH); err != nil {
+			return protocol.Host{}, err
+		}
+		h.SSH.Target = strings.TrimSpace(h.SSH.Target)
+		h.SSH.IdentityFile = strings.TrimSpace(h.SSH.IdentityFile)
 		if h.SSH.RemotePort <= 0 {
 			h.SSH.RemotePort = DefaultRemoteNovadPort
 		}
@@ -457,6 +462,16 @@ func (m *Manager) UpdateHost(ctx context.Context, params protocol.HostUpdatePara
 	}
 	if params.Enabled != nil {
 		existing.Enabled = *params.Enabled
+	}
+	if existing.Transport == protocol.HostTransportSSH && (params.SSH != nil || existing.Enabled) {
+		if existing.SSH == nil {
+			return protocol.Host{}, errors.New("hosts: ssh.target is required for ssh transport")
+		}
+		if err := ValidateSSHConfig(*existing.SSH); err != nil {
+			return protocol.Host{}, err
+		}
+		existing.SSH.Target = strings.TrimSpace(existing.SSH.Target)
+		existing.SSH.IdentityFile = strings.TrimSpace(existing.SSH.IdentityFile)
 	}
 	if existing.Transport != protocol.HostTransportSSH && (existing.HTTPURL != "" || existing.Address != "") {
 		httpURL, wsURL, err := resolveEndpoints(existing)
@@ -586,8 +601,11 @@ func (m *Manager) TestHost(ctx context.Context, params protocol.HostTestParams) 
 	var httpURL, wsURL string
 	var tempTunnelID string
 	if host.Transport == protocol.HostTransportSSH {
-		if host.SSH == nil || strings.TrimSpace(host.SSH.Target) == "" {
+		if host.SSH == nil {
 			err := errors.New("hosts: ssh.target is required for ssh test")
+			return protocol.HostTestResult{OK: false, Error: err.Error()}, err
+		}
+		if err := ValidateSSHConfig(*host.SSH); err != nil {
 			return protocol.HostTestResult{OK: false, Error: err.Error()}, err
 		}
 		if host.ID != "" {

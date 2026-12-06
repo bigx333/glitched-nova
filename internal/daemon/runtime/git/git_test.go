@@ -963,3 +963,127 @@ exit 2
 		t.Fatalf("SearchGitHubRepos hyphenated query: res=%+v err=%v", hyphenRes, err)
 	}
 }
+
+func TestGitArgumentInjectionRejected(t *testing.T) {
+	r := NewRunner()
+	ctx := context.Background()
+	repoDir := initTestRepo(t, r)
+	dataDir := t.TempDir()
+
+	headSHA, err := r.ResolveRev(ctx, repoDir, "HEAD")
+	if err != nil || headSHA == "" {
+		t.Fatalf("ResolveRev(HEAD): sha=%q err=%v", headSHA, err)
+	}
+	if _, err := r.ResolveRev(ctx, repoDir, "HEAD~0"); err != nil {
+		t.Fatalf("ResolveRev(HEAD~0): %v", err)
+	}
+	if _, err := r.ResolveRev(ctx, repoDir, headSHA[:7]); err != nil {
+		t.Fatalf("ResolveRev(short SHA): %v", err)
+	}
+	if _, err := r.MergeBase(ctx, repoDir, "main", "HEAD"); err != nil {
+		t.Fatalf("MergeBase(main, HEAD): %v", err)
+	}
+
+	sm := NewSnapshotManager(r, dataDir)
+	marker := filepath.Join(t.TempDir(), "should-not-exist")
+	outputOpt := "--output=" + marker
+
+	for _, tc := range []struct {
+		name       string
+		fromSHA    string
+		toSHA      string
+		pathFilter string
+	}{
+		{"leading-dash-from", outputOpt, headSHA, ""},
+		{"leading-dash-to", headSHA, outputOpt, ""},
+		{"newline-to", headSHA, "HEAD\n", ""},
+		{"nul-pathfilter", headSHA, headSHA, "a\x00b"},
+	} {
+		if _, err := sm.DiffTrees(ctx, repoDir, nil, tc.fromSHA, tc.toSHA, tc.pathFilter); !errors.Is(err, ErrInvalidGitArg) {
+			t.Errorf("DiffTrees(%s): expected ErrInvalidGitArg, got %v", tc.name, err)
+		}
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("DiffTrees invoked git with injected --output flag; marker exists: %v", err)
+	}
+
+	if _, err := sm.DiffTrees(ctx, repoDir, nil, headSHA, "HEAD@{0 minutes ago}", ""); err != nil {
+		t.Fatalf("DiffTrees valid reflog rev: %v", err)
+	}
+	if _, err := r.ResolveRev(ctx, repoDir, "HEAD@{0 minutes ago}"); err != nil {
+		t.Fatalf("ResolveRev valid reflog rev: %v", err)
+	}
+	if _, err := r.MergeBase(ctx, repoDir, "HEAD@{0 minutes ago}", "HEAD"); err != nil {
+		t.Fatalf("MergeBase valid reflog rev: %v", err)
+	}
+
+	for _, bad := range []string{"-b", "--orphan", "bad branch", "main\n", "main\x00"} {
+		if err := r.Checkout(ctx, repoDir, bad, false); !errors.Is(err, ErrInvalidGitArg) {
+			t.Errorf("Checkout(%q, false): expected ErrInvalidGitArg, got %v", bad, err)
+		}
+		if err := r.Checkout(ctx, repoDir, bad, true); !errors.Is(err, ErrInvalidGitArg) {
+			t.Errorf("Checkout(%q, true): expected ErrInvalidGitArg, got %v", bad, err)
+		}
+	}
+	for _, bad := range []string{"-b", "--orphan", "main\n", "main\x00"} {
+		if _, err := r.ResolveRev(ctx, repoDir, bad); !errors.Is(err, ErrInvalidGitArg) {
+			t.Errorf("ResolveRev(%q): expected ErrInvalidGitArg, got %v", bad, err)
+		}
+		if _, err := r.MergeBase(ctx, repoDir, bad, "HEAD"); !errors.Is(err, ErrInvalidGitArg) {
+			t.Errorf("MergeBase(%q, HEAD): expected ErrInvalidGitArg, got %v", bad, err)
+		}
+		if _, err := r.MergeBase(ctx, repoDir, "HEAD", bad); !errors.Is(err, ErrInvalidGitArg) {
+			t.Errorf("MergeBase(HEAD, %q): expected ErrInvalidGitArg, got %v", bad, err)
+		}
+	}
+
+	if err := r.Checkout(ctx, repoDir, "valid-branch", true); err != nil {
+		t.Fatalf("Checkout valid create: %v", err)
+	}
+	if err := r.Checkout(ctx, repoDir, "main", false); err != nil {
+		t.Fatalf("Checkout valid switch: %v", err)
+	}
+
+	for _, tc := range []struct {
+		remote string
+		branch string
+	}{
+		{"--upload-pack=touch " + marker, "main"},
+		{"--exec=id", ""},
+		{"origin", "--delete"},
+		{"origin", "main\n"},
+		{"\n", "main"},
+	} {
+		if err := r.Push(ctx, repoDir, tc.remote, tc.branch, false); !errors.Is(err, ErrInvalidGitArg) {
+			t.Errorf("Push(%q, %q): expected ErrInvalidGitArg, got %v", tc.remote, tc.branch, err)
+		}
+	}
+
+	wm := NewWorktreeManager(r, dataDir, "")
+	for _, params := range []EnsureWorktreeParams{
+		{RepoPath: repoDir, Name: "bad-branch", Branch: "--detach", BaseBranch: "main"},
+		{RepoPath: repoDir, Name: "bad-base", Branch: "feat/ok", BaseBranch: "--orphan"},
+		{RepoPath: repoDir, Name: "ws-branch", Branch: "feat bad", BaseBranch: "main"},
+		{RepoPath: repoDir, Name: "nl-branch", Branch: "feat/ok\n", BaseBranch: "main"},
+	} {
+		if _, err := wm.Ensure(ctx, params); !errors.Is(err, ErrInvalidGitArg) {
+			t.Errorf("WorktreeManager.Ensure(%+v): expected ErrInvalidGitArg, got %v", params, err)
+		}
+	}
+	if err := wm.Delete(ctx, repoDir, "--force", false, false); !errors.Is(err, ErrInvalidGitArg) {
+		t.Errorf("WorktreeManager.Delete(--force): expected ErrInvalidGitArg, got %v", err)
+	}
+
+	wt, err := wm.Ensure(ctx, EnsureWorktreeParams{
+		RepoPath:   repoDir,
+		Name:       "safe-wt",
+		Branch:     "feat/safe-wt",
+		BaseBranch: "main",
+	})
+	if err != nil {
+		t.Fatalf("WorktreeManager.Ensure valid: %v", err)
+	}
+	if err := wm.Delete(ctx, repoDir, wt.Path, false, true); err != nil {
+		t.Fatalf("WorktreeManager.Delete valid: %v", err)
+	}
+}

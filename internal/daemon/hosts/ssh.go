@@ -161,6 +161,39 @@ func NewSSHTunnelManager(opts ...SSHTunnelOption) *SSHTunnelManager {
 	return m
 }
 
+var ErrInvalidSSHConfig = errors.New("hosts: invalid ssh config")
+
+// ValidateSSHConfig validates OpenSSH connection parameters against option
+// injection, control characters, and out-of-range TCP ports.
+func ValidateSSHConfig(cfg protocol.HostSSHConfig) error {
+	if strings.ContainsAny(cfg.Target, "\r\n\x00") {
+		return fmt.Errorf("%w: target contains control characters", ErrInvalidSSHConfig)
+	}
+	target := strings.TrimSpace(cfg.Target)
+	if target == "" {
+		return fmt.Errorf("%w: target is required", ErrInvalidSSHConfig)
+	}
+	if strings.HasPrefix(target, "-") {
+		return fmt.Errorf("%w: target must not start with '-'", ErrInvalidSSHConfig)
+	}
+	if strings.ContainsAny(target, " \t") {
+		return fmt.Errorf("%w: target must not contain whitespace", ErrInvalidSSHConfig)
+	}
+	if strings.ContainsAny(cfg.IdentityFile, "\r\n\x00") {
+		return fmt.Errorf("%w: identityFile contains control characters", ErrInvalidSSHConfig)
+	}
+	if idFile := strings.TrimSpace(cfg.IdentityFile); idFile != "" && strings.HasPrefix(idFile, "-") {
+		return fmt.Errorf("%w: identityFile must not start with '-'", ErrInvalidSSHConfig)
+	}
+	if cfg.Port < 0 || cfg.Port > 65535 {
+		return fmt.Errorf("%w: port %d out of range", ErrInvalidSSHConfig, cfg.Port)
+	}
+	if cfg.RemotePort < 0 || cfg.RemotePort > 65535 {
+		return fmt.Errorf("%w: remotePort %d out of range", ErrInvalidSSHConfig, cfg.RemotePort)
+	}
+	return nil
+}
+
 // BuildSSHArgs constructs the standard OpenSSH arguments for forwarding
 // 127.0.0.1:<localPort> -> 127.0.0.1:<remotePort> on cfg.Target.
 func BuildSSHArgs(localPort int, cfg protocol.HostSSHConfig) []string {
@@ -184,6 +217,7 @@ func BuildSSHArgs(localPort int, cfg protocol.HostSSHConfig) []string {
 	}
 	args = append(args,
 		"-L", fmt.Sprintf("127.0.0.1:%d:127.0.0.1:%d", localPort, remotePort),
+		"--",
 		strings.TrimSpace(cfg.Target),
 	)
 	return args
@@ -197,13 +231,14 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 		ctx = context.Background()
 	}
 	hostID = strings.TrimSpace(hostID)
-	cfg.Target = strings.TrimSpace(cfg.Target)
 	if hostID == "" {
 		return TunnelInfo{}, errors.New("ssh tunnel: hostID is required")
 	}
-	if cfg.Target == "" {
-		return TunnelInfo{}, errors.New("ssh tunnel: ssh target is required")
+	if err := ValidateSSHConfig(cfg); err != nil {
+		return TunnelInfo{}, err
 	}
+	cfg.Target = strings.TrimSpace(cfg.Target)
+	cfg.IdentityFile = strings.TrimSpace(cfg.IdentityFile)
 	if cfg.RemotePort <= 0 {
 		cfg.RemotePort = DefaultRemoteNovadPort
 	}
