@@ -2564,11 +2564,10 @@ func stopMobileThread(st *state.AppState, threadID string) {
 // --- Model & Effort Bottom Sheet ---
 
 func renderModelSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
-	bg := p.Surface
-	umobile.Sheet(c, &s.ModelSheetOpen, umobile.SheetOptions{
-		Detents:    []float32{0.62, 0.9},
-		Background: &bg,
-		Label:      "Model and effort",
+	Sheet(c, &s.ModelSheetOpen, SheetSpec{
+		Detents: []float32{0.62, 0.9},
+		Title:   "Model & effort",
+		Label:   "Model and effort",
 	}, func() {
 		threadID := s.currentChatThreadID(st)
 		var th *protocol.Thread
@@ -2579,85 +2578,68 @@ func renderModelSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palet
 		}
 		curProv, curModel, curEffort, curSpeed, _, hostID, _ := activeComposerConfig(st, s, th)
 
-		ui.Column(c).Fill().Padding(6, 16, 16, 16).Gap(14).Children(func() {
-			ui.Text(c, "Model & effort").FontSize(18).FontWeight(600).TextColor(p.Text)
-
-			// Effort selector
-			ui.Column(c).FillWidth().Gap(6).Children(func() {
-				ui.Text(c, "Reasoning effort").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
-				efforts := []struct {
-					val   protocol.ReasoningEffort
-					label string
-				}{
-					{protocol.EffortLow, "Low"},
-					{protocol.EffortMedium, "Medium"},
-					{protocol.EffortHigh, "High"},
-					{protocol.EffortMax, "Max"},
-				}
-				selIdx := 1
-				for i, ef := range efforts {
-					if ef.val == curEffort {
-						selIdx = i
-					}
-				}
-				labels := []string{"Low", "Medium", "High", "Max"}
-				renderSegmentedControl(c, "mobile-effort-seg", p, selIdx, labels, func(idx int) {
-					chosen := efforts[idx].val
-					s.DraftEffort = chosen
-					if th != nil {
-						th.Effort = chosen
-						persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, Effort: &chosen})
-					}
-				})
-			})
-
-			// Fast & Superfast speed selector (shown ONLY when selected model supports them)
-			if curMod, ok := findMobileModelInfo(st, hostID, curProv, curModel); ok && modelHasAnySpeed(curMod) {
-				hasFast := slices.Contains(curMod.Speeds, protocol.ModelSpeedFast)
-				hasUltra := slices.Contains(curMod.Speeds, protocol.ModelSpeedUltrafast)
-				ui.Column(c.Key("mobile-speed-section")).FillWidth().Gap(6).Children(func() {
-					ui.Text(c, "Speed").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
-					ui.Row(c.Key("mobile-speed-toggles")).FillWidth().Gap(8).Children(func() {
-						renderSpeedChoiceButton(c, p, s, st, th, curSpeed, protocol.ModelSpeedStandard, "Standard")
-						if hasFast {
-							renderSpeedChoiceButton(c, p, s, st, th, curSpeed, protocol.ModelSpeedFast, "Fast")
+		ui.Column(c).Fill().Children(func() {
+			sheetInset(c).Gap(16).Children(func() {
+				ui.Column(c).FillWidth().Children(func() {
+					SectionLabel(c, theme.SectionLabelSpec{Title: "Reasoning effort"})
+					efforts := []protocol.ReasoningEffort{protocol.EffortLow, protocol.EffortMedium, protocol.EffortHigh, protocol.EffortMax}
+					selIdx := 1
+					for i, ef := range efforts {
+						if ef == curEffort {
+							selIdx = i
 						}
-						if hasUltra {
-							renderSpeedChoiceButton(c, p, s, st, th, curSpeed, protocol.ModelSpeedUltrafast, "Superfast")
+					}
+					renderSegmentedControl(c, "mobile-effort-seg", p, selIdx, []string{"Low", "Medium", "High", "Max"}, func(idx int) {
+						chosen := efforts[idx]
+						s.DraftEffort = chosen
+						if th != nil {
+							th.Effort = chosen
+							persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, Effort: &chosen})
 						}
 					})
 				})
-			}
 
-			// Provider filter row (Anthropic, OpenAI, Google)
-			provs := availableProviders(st, hostID)
-			ui.Row(c.Key("mobile-model-prov-tabs")).FillWidth().Gap(6).Wrap().Children(func() {
+				// Fast and Superfast show only when the selected model supports them.
+				if curMod, ok := findMobileModelInfo(st, hostID, curProv, curModel); ok && modelHasAnySpeed(curMod) {
+					ui.Column(c.Key("mobile-speed-section")).FillWidth().Children(func() {
+						SectionLabel(c, theme.SectionLabelSpec{Title: "Speed"})
+						ui.Row(c.Key("mobile-speed-toggles")).FillWidth().Gap(8).Children(func() {
+							renderSpeedChoiceButton(c, p, s, st, th, curSpeed, protocol.ModelSpeedStandard, "Standard")
+							if slices.Contains(curMod.Speeds, protocol.ModelSpeedFast) {
+								renderSpeedChoiceButton(c, p, s, st, th, curSpeed, protocol.ModelSpeedFast, "Fast")
+							}
+							if slices.Contains(curMod.Speeds, protocol.ModelSpeedUltrafast) {
+								renderSpeedChoiceButton(c, p, s, st, th, curSpeed, protocol.ModelSpeedUltrafast, "Superfast")
+							}
+						})
+					})
+				}
+
+				SectionLabel(c, theme.SectionLabelSpec{Title: "Model"}).Margin(0, 0, -4, 0)
+			})
+
+			ui.ScrollHorizontal(c.Key("mobile-model-prov-tabs")).FillWidth().Shrink(0).Gap(8).Padding(0, ScreenMargin).Children(func() {
 				renderProviderFilterPill(c, p, s, "", "All")
-				for _, pr := range provs {
+				for _, pr := range availableProviders(st, hostID) {
 					renderProviderFilterPill(c, p, s, pr.ID, theme.LabName(pr.ID))
 				}
 			})
 
-			// Scrollable models list
 			models := availableModels(st, hostID, s.ModelProviderFilter)
 			ui.Scroll(c.Key("mobile-models-scroll")).Grow(1).Basis(0).FillWidth().Children(func() {
-				ui.Column(c).FillWidth().Dividers(0.5, p.Border).Children(func() {
-					for _, m := range models {
-						mod := m
-						selected := mod.ID == curModel && (curProv == "" || mod.ProviderID == curProv)
-						row := umobile.ListRow(c.Key("mod-"+mod.ProviderID+"-"+mod.ID), umobile.RowOptions{
-							Title:    nonEmpty(mod.Name, mod.ID),
-							Subtitle: mobileModelRowSubtitle(st, hostID, mod),
-							Leading: func() {
-								theme.ProviderTile(c, mod.ProviderID, 24)
-							},
-							Trailing: func() {
-								if selected {
-									ui.Text(c, "✓").FontSize(16).FontWeight(700).TextColor(p.Accent)
-								}
-							},
-						})
-						if row.Clicked() {
+				sheetInset(c).Padding(8, ScreenMargin, sheetScrollBottom, ScreenMargin).Children(func() {
+					Group(c, func() {
+						for _, m := range models {
+							mod := m
+							row := GroupRow(c, "mod-"+mod.ProviderID+"-"+mod.ID, GroupRowSpec{
+								Leading:  func() { theme.ProviderTile(c, mod.ProviderID, leadingSlot) },
+								Title:    nonEmpty(mod.Name, mod.ID),
+								Subtitle: mobileModelRowSubtitle(st, hostID, mod),
+								Checked:  mod.ID == curModel && (curProv == "" || mod.ProviderID == curProv),
+							})
+							if !row.Clicked() {
+								continue
+							}
 							mygo.Haptics.Selection()
 							s.DraftProviderID = mod.ProviderID
 							s.DraftModelID = mod.ID
@@ -2680,13 +2662,25 @@ func renderModelSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palet
 							}
 							s.ModelSheetOpen = false
 						}
-					}
+					})
 				})
 			})
 		})
 	})
 }
 
+// sheetScrollBottom is the space under the last item of a scrolling sheet,
+// so it clears the sheet's bottom edge when scrolled to the end.
+const sheetScrollBottom float32 = 32
+
+// sheetInset builds a column that holds sheet content at the screen margin.
+// Rows that scroll sideways sit outside it, so they run to the sheet's edges.
+func sheetInset(c *ui.Context) ui.Element {
+	return ui.Column(c).FillWidth().Padding(0, ScreenMargin).Shrink(0)
+}
+
+// renderSpeedChoiceButton draws one speed choice. Fast and Superfast keep
+// their electric hue as a tonal fill when selected; Standard is neutral.
 func renderSpeedChoiceButton(
 	c *ui.Context,
 	p theme.Palette,
@@ -2697,98 +2691,63 @@ func renderSpeedChoiceButton(
 	label string,
 ) {
 	active := curSpeed == speed
-	_, spFG, spBG := speedModeVisuals(speed)
-	if speed == protocol.ModelSpeedStandard {
-		spFG = p.Text
-		spBG = p.SurfaceHover
+	electric := speed != protocol.ModelSpeedStandard
+	fill, ink, iconInk := p.Hover, p.TextSecondary, p.TextMuted
+	if active {
+		fill, ink = p.Active, p.Text
+		if electric {
+			_, hue, _ := speedModeVisuals(speed)
+			fill, ink = hue.Alpha(tonalAlpha), p.Tint(hue).Ink
+		}
+		iconInk = ink
 	}
 	now := c.Now()
-	ui.Box(c.Key("speed-opt-wrap-"+label)).Grow(1).Basis(0).Children(func() {
-		btn := ui.Row(c.Key("speed-opt-"+label)).
-			FillWidth().
-			MinHeight(42).
-			Padding(8, 10).
-			Gap(5).
-			Center().
-			Radius(10).
-			Role(ui.RoleButton).
-			Label(label).
-			Checked(active).
-			OnClick(func() {
-				mygo.Haptics.Selection()
-				s.DraftSpeed = speed
-				s.SpeedChangedAt = now
-				if th != nil {
-					th.Speed = speed
-					sp := speed
-					persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, Speed: &sp})
-				}
-			})
-		if active {
-			btn.Background(spBG).Border(1, spFG.Alpha(0.65))
-		} else {
-			btn.Background(p.Canvas).Border(1, p.Border)
+	tappable(c, "speed-opt-"+label, CompactHeight, func(face ui.Element, pressed bool) {
+		if pressed && !active {
+			fill = p.Active
 		}
-		btn.Children(func() {
-			if speed != protocol.ModelSpeedStandard {
-				iconCol := p.TextMuted
-				if active {
-					iconCol = spFG
-				}
-				ui.Icon(c, theme.ZapSVG(active)).FontSize(14).TextColor(iconCol)
+		MetaStrong.Apply(face).Padding(0, 10).Gap(6).Radius(RadiusChip).Background(fill).TextColor(ink)
+		face.Children(func() {
+			if electric {
+				ui.Icon(c, theme.ZapSVG(active)).Size(14, 14).TextColor(iconInk).Shrink(0)
 			}
-			txtCol := p.TextMuted
-			if active {
-				txtCol = spFG
-			}
-			ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(txtCol).SingleLine()
+			ui.Text(c, label).SingleLine()
 		})
-		if active && speed != protocol.ModelSpeedStandard {
-			theme.ElectricBorder(c, string(speed), s.SpeedChangedAt, 10)
-		}
-	})
-}
-
-func renderProviderFilterPill(c *ui.Context, p theme.Palette, s *Shell, provID, label string) {
-	active := s.ModelProviderFilter == provID
-	pill := ui.Row(c.Key("prov-filter-"+provID)).
-		MinHeight(36).
-		Padding(6, 12).
-		Gap(6).
-		AlignItems(ui.Center).
-		Radius(18).
-		Role(ui.RoleTab).
+	}).
+		Grow(1).
+		Basis(0).
+		MinWidth(0).
 		Label(label).
 		Checked(active).
 		OnClick(func() {
 			mygo.Haptics.Selection()
-			s.ModelProviderFilter = provID
+			s.DraftSpeed = speed
+			s.SpeedChangedAt = now
+			if th != nil {
+				th.Speed = speed
+				sp := speed
+				persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, Speed: &sp})
+			}
 		})
-	if active {
-		pill.Background(p.AccentSoft).Border(1, p.Accent)
-	} else {
-		pill.Background(p.Canvas).Border(1, p.Border)
+}
+
+func renderProviderFilterPill(c *ui.Context, p theme.Palette, s *Shell, provID, label string) {
+	spec := ChoiceChipSpec{Label: label, Selected: s.ModelProviderFilter == provID}
+	if provID != "" {
+		spec.Leading = func() { theme.ProviderTile(c, provID, 18) }
 	}
-	pill.Children(func() {
-		if provID != "" {
-			theme.ProviderTile(c, provID, 16)
-		}
-		col := p.TextMuted
-		if active {
-			col = p.AccentInk
-		}
-		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(col).SingleLine()
+	ChoiceChip(c, "prov-filter-"+provID, spec).OnClick(func() {
+		mygo.Haptics.Selection()
+		s.ModelProviderFilter = provID
 	})
 }
 
 // --- Access Permission Bottom Sheet ---
 
 func renderAccessSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
-	bg := p.Surface
-	umobile.Sheet(c, &s.AccessSheetOpen, umobile.SheetOptions{
-		Detents:    []float32{0.5},
-		Background: &bg,
-		Label:      "Access mode",
+	Sheet(c, &s.AccessSheetOpen, SheetSpec{
+		Detents: []float32{0.5},
+		Title:   "Access mode",
 	}, func() {
 		threadID := s.currentChatThreadID(st)
 		var th *protocol.Thread
@@ -2809,40 +2768,34 @@ func renderAccessSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Pale
 			{protocol.PermissionFullAccess, "Full access", "Run commands and edit files without asking"},
 		}
 
-		ui.Column(c).Fill().Padding(6, 16, 16, 16).Gap(10).Children(func() {
-			ui.Text(c, "Access mode").FontSize(18).FontWeight(600).TextColor(p.Text)
-			ui.Column(c).FillWidth().Dividers(0.5, p.Border).Children(func() {
-				for _, opt := range options {
-					o := opt
-					selected := curPerm == o.mode
-					_, icon, fg, _ := accessModeVisuals(p, o.mode)
-					row := umobile.ListRow(c.Key("access-"+string(o.mode)), umobile.RowOptions{
-						Title:    o.name,
-						Subtitle: o.desc,
-						Leading: func() {
-							if icon != nil {
-								ui.Icon(c, icon).FontSize(18).TextColor(fg)
-							} else {
-								ui.Box(c).Size(10, 10).Radius(5).Background(fg).Shrink(0)
+		ui.Scroll(c).Grow(1).Basis(0).FillWidth().Children(func() {
+			sheetInset(c).Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin).Children(func() {
+				Group(c, func() {
+					for _, opt := range options {
+						o := opt
+						_, icon, fg, bg := accessModeVisuals(p, o.mode)
+						row := GroupRow(c, "access-"+string(o.mode), GroupRowSpec{
+							Leading: func() {
+								ui.Row(c).Size(leadingSlot, leadingSlot).Center().Radius(8).Background(bg).Shrink(0).Children(func() {
+									ui.Icon(c, icon).Size(16, 16).TextColor(fg)
+								})
+							},
+							Title:    o.name,
+							Subtitle: o.desc,
+							Checked:  curPerm == o.mode,
+						})
+						if row.Clicked() {
+							mygo.Haptics.Selection()
+							s.DraftPermission = o.mode
+							if th != nil {
+								th.PermissionMode = o.mode
+								pm := o.mode
+								persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &pm})
 							}
-						},
-						Trailing: func() {
-							if selected {
-								ui.Text(c, "✓").FontSize(16).FontWeight(700).TextColor(p.Accent)
-							}
-						},
-					})
-					if row.Clicked() {
-						mygo.Haptics.Selection()
-						s.DraftPermission = o.mode
-						if th != nil {
-							th.PermissionMode = o.mode
-							pm := o.mode
-							persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &pm})
+							s.AccessSheetOpen = false
 						}
-						s.AccessSheetOpen = false
 					}
-				}
+				})
 			})
 		})
 	})
@@ -2850,7 +2803,7 @@ func renderAccessSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Pale
 
 // --- Project & Host Bottom Sheet ---
 
-var mobileLockSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>`))
+var mobileArrowUpSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3"/><path d="M3.5 7.5 8 3l4.5 4.5"/></svg>`))
 
 func (s *Shell) resetProjectSheetCache() {
 	if s == nil {
@@ -2894,11 +2847,10 @@ func (s *Shell) resetProjectSheetCache() {
 }
 
 func renderProjectHostSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
-	bg := p.Surface
-	umobile.Sheet(c, &s.ProjectSheetOpen, umobile.SheetOptions{
-		Detents:    []float32{0.92},
-		Background: &bg,
-		Label:      "Project and host",
+	Sheet(c, &s.ProjectSheetOpen, SheetSpec{
+		Detents: []float32{0.92},
+		Title:   "Project & host",
+		Label:   "Project and host",
 	}, func() {
 		threadID := s.currentChatThreadID(st)
 		var th *protocol.Thread
@@ -2913,39 +2865,36 @@ func renderProjectHostSheet(c *ui.Context, st *state.AppState, s *Shell, p theme
 			curHostID = s.DraftHostID
 		}
 
-		ui.Column(c).Fill().Padding(6, 16, 16, 16).Gap(12).Children(func() {
-			ui.Text(c, "Project & host").FontSize(18).FontWeight(600).TextColor(p.Text)
-
-			// Host selector pills
-			ui.Column(c).FillWidth().Gap(6).Children(func() {
-				ui.Text(c, "Target host").FontSize(13).FontWeight(500).TextColor(p.TextMuted)
-				ui.Row(c.Key("mobile-host-pills")).FillWidth().Wrap().Gap(8).Children(func() {
-					renderHostChoicePill(c, st, p, s, "", st.ActiveHubLabel(), curHostID == "" || curHostID == "local")
-					if th == nil {
-						for _, sp := range st.ConfiguredSandboxProviders() {
-							cloudID := state.CloudProviderHostID(sp.ID)
-							lbl := st.HostDisplayName(cloudID)
-							renderHostChoicePill(c, st, p, s, cloudID, lbl, curHostID == cloudID)
-						}
+		ui.Column(c).Fill().Children(func() {
+			sheetInset(c).Children(func() {
+				SectionLabel(c, theme.SectionLabelSpec{Title: "Target host"})
+			})
+			ui.ScrollHorizontal(c.Key("mobile-host-pills")).FillWidth().Shrink(0).Gap(8).Padding(0, ScreenMargin).Children(func() {
+				renderHostChoicePill(c, st, p, s, "", st.ActiveHubLabel(), curHostID == "" || curHostID == "local")
+				if th == nil {
+					for _, sp := range st.ConfiguredSandboxProviders() {
+						cloudID := state.CloudProviderHostID(sp.ID)
+						renderHostChoicePill(c, st, p, s, cloudID, st.HostDisplayName(cloudID), curHostID == cloudID)
 					}
-					for _, h := range st.Hosts {
-						if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
-							continue
-						}
-						renderHostChoicePill(c, st, p, s, h.ID, nonEmpty(h.Name, h.ID), curHostID == h.ID)
+				}
+				for _, h := range st.Hosts {
+					if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
+						continue
 					}
-				})
+					renderHostChoicePill(c, st, p, s, h.ID, nonEmpty(h.Name, h.ID), curHostID == h.ID)
+				}
 			})
 
 			if s.ProjectSheetMode < 0 || s.ProjectSheetMode > 3 {
 				s.ProjectSheetMode = 0
 			}
 
-			// Mode toggle: Projects | GitHub | Browse | Clone URL
-			renderSegmentedControl(c, "mobile-proj-mode", p, s.ProjectSheetMode, []string{"Projects", "GitHub", "Browse", "Clone URL"}, func(idx int) {
-				s.ProjectSheetMode = idx
-				s.ProjectActionStatus = ""
-				s.ProjectActionIsErr = false
+			sheetInset(c).Margin(12, 0, 4, 0).Children(func() {
+				renderSegmentedControl(c, "mobile-proj-mode", p, s.ProjectSheetMode, []string{"Projects", "GitHub", "Browse", "Clone URL"}, func(idx int) {
+					s.ProjectSheetMode = idx
+					s.ProjectActionStatus = ""
+					s.ProjectActionIsErr = false
+				})
 			})
 
 			switch s.ProjectSheetMode {
@@ -2965,37 +2914,31 @@ func renderProjectHostSheet(c *ui.Context, st *state.AppState, s *Shell, p theme
 func renderProjectListTab(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, th *protocol.Thread, curHostID, curProjID string) {
 	projects := st.ProjectsForHost(curHostID)
 	ui.Scroll(c.Key("mobile-proj-list")).Grow(1).Basis(0).FillWidth().Children(func() {
-		ui.Column(c).FillWidth().Dividers(0.5, p.Border).Children(func() {
-			if umobile.ListRow(c.Key("proj-scratch"), umobile.RowOptions{
-				Title:    "Scratch workspace",
-				Subtitle: "Run without attaching a project directory",
-				Trailing: func() {
-					if curProjID == "" {
-						ui.Text(c, "✓").FontSize(16).FontWeight(700).TextColor(p.Accent)
-					}
-				},
-			}).Clicked() {
-				mygo.Haptics.Selection()
-				s.DraftProjectID = ""
-				s.ProjectSheetOpen = false
-			}
-			for _, proj := range projects {
-				pr := proj
-				selected := pr.ID == curProjID
-				subtitle := firstNonEmptyStr(pr.RootPath, state.ProjectCloneURL(pr), pr.RepoIdentity)
-				if umobile.ListRow(c.Key("proj-"+pr.ID), umobile.RowOptions{
-					Title:    firstNonEmptyStr(pr.Name, pr.RootPath, pr.RepoIdentity),
-					Subtitle: subtitle,
-					Trailing: func() {
-						if selected {
-							ui.Text(c, "✓").FontSize(16).FontWeight(700).TextColor(p.Accent)
-						}
-					},
+		sheetInset(c).Padding(8, ScreenMargin, sheetScrollBottom, ScreenMargin).Children(func() {
+			Group(c, func() {
+				if GroupRow(c, "proj-scratch", GroupRowSpec{
+					Leading:  func() { IconTile(c, "sparkles", nil) },
+					Title:    "Scratch workspace",
+					Subtitle: "Run without attaching a project directory",
+					Checked:  curProjID == "",
 				}).Clicked() {
 					mygo.Haptics.Selection()
-					selectProjectFromSheet(st, s, th, pr)
+					s.DraftProjectID = ""
+					s.ProjectSheetOpen = false
 				}
-			}
+				for _, proj := range projects {
+					pr := proj
+					if GroupRow(c, "proj-"+pr.ID, GroupRowSpec{
+						Leading:  func() { IconTile(c, "folder", nil) },
+						Title:    firstNonEmptyStr(pr.Name, pr.RootPath, pr.RepoIdentity),
+						Subtitle: firstNonEmptyStr(pr.RootPath, state.ProjectCloneURL(pr), pr.RepoIdentity),
+						Checked:  pr.ID == curProjID,
+					}).Clicked() {
+						mygo.Haptics.Selection()
+						selectProjectFromSheet(st, s, th, pr)
+					}
+				}
+			})
 		})
 	})
 }
@@ -3007,164 +2950,103 @@ func renderProjectGitHubTab(c *ui.Context, st *state.AppState, s *Shell, p theme
 	if s.ProjectSheetOpen && (!s.ProjectGHLoaded || s.ProjectGHHostID != ghHostID) && !s.ProjectGHLoading {
 		searchGitHubRepos(st, s, ghHostID, strings.TrimSpace(s.ProjectGHQuery))
 	}
+	search := func() {
+		mygo.Haptics.Selection()
+		searchGitHubRepos(st, s, ghHostID, strings.TrimSpace(s.ProjectGHQuery))
+	}
 
-	ui.Column(c.Key("mobile-gh-tab")).Grow(1).Basis(0).FillWidth().Gap(10).Children(func() {
-		// Search bar row
-		ui.Row(c.Key("mobile-gh-search-row")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key("mobile-gh-search-in"), &s.ProjectGHQuery).
-				Grow(1).
-				Basis(0).
-				MinHeight(48).
-				Padding(12, 14).
-				Radius(12).
-				Background(p.Canvas).
-				Border(1, p.Border).
-				FontSize(15).
+	ui.Column(c.Key("mobile-gh-tab")).Grow(1).Basis(0).FillWidth().Children(func() {
+		sheetInset(c).Padding(8, ScreenMargin, 0, ScreenMargin).Gap(12).Children(func() {
+			Field(c, "mobile-gh-search-in", &s.ProjectGHQuery, FieldSpec{
+				Leading: func() { theme.Icon(c, "magnifyingglass", IconRow, p.TextMuted) },
+				Trailing: func() {
+					Button(c, "mobile-gh-search-btn", ButtonSpec{
+						Variant:  ButtonTonal,
+						Compact:  true,
+						Label:    "Search",
+						Loading:  s.ProjectGHLoading,
+						Disabled: s.ProjectGHLoading,
+					}).OnClick(search)
+				},
+			}).
 				Placeholder("Search GitHub or owner/repo…").
 				Capitalize(ui.CapitalizeNone).
 				Autocorrect(false).
 				Label("Search GitHub repositories").
-				OnSubmit(func() {
-					searchGitHubRepos(st, s, ghHostID, strings.TrimSpace(s.ProjectGHQuery))
-				})
+				OnSubmit(func() { searchGitHubRepos(st, s, ghHostID, strings.TrimSpace(s.ProjectGHQuery)) })
 
-			searchLbl := "Search"
-			if s.ProjectGHLoading {
-				searchLbl = "…"
+			if s.ProjectGHLoaded && s.ProjectGHAuthenticated && s.ProjectGHAccount != "" {
+				Label(c, Meta, "Signed in as @"+s.ProjectGHAccount, p.TextMuted).Padding(0, 4)
 			}
-			ui.Row(c.Key("mobile-gh-search-btn")).
-				MinHeight(48).
-				Padding(0, 14).
-				Center().
-				Radius(12).
-				Background(p.Accent).
-				Role(ui.RoleButton).
-				Label("Search").
-				Disabled(s.ProjectGHLoading).
-				OnClick(func() {
-					mygo.Haptics.Selection()
-					searchGitHubRepos(st, s, ghHostID, strings.TrimSpace(s.ProjectGHQuery))
-				}).
-				Children(func() {
-					ui.Text(c, searchLbl).FontSize(14).FontWeight(600).TextColor(p.AccentText).SingleLine()
-				})
+
+			if !isCloud {
+				Field(c, "mobile-gh-basedir-in", &s.ProjectGHCloneBaseDir, FieldSpec{}).
+					Placeholder(cloneBaseDirPlaceholder(st)).
+					Capitalize(ui.CapitalizeNone).
+					Autocorrect(false).
+					Label("Clone folder (optional)")
+			}
+
+			renderProjectActionStatus(c, s, p)
 		})
 
-		if s.ProjectGHLoaded && s.ProjectGHAuthenticated && s.ProjectGHAccount != "" {
-			ui.Text(c, "Signed in as @"+s.ProjectGHAccount).FontSize(12).TextColor(p.TextMuted)
-		}
-
-		if !isCloud {
-			ui.TextInput(c.Key("mobile-gh-basedir-in"), &s.ProjectGHCloneBaseDir).
-				FillWidth().
-				MinHeight(48).
-				Padding(12, 14).
-				Radius(12).
-				Background(p.Canvas).
-				Border(1, p.Border).
-				FontSize(14).
-				Placeholder(cloneBaseDirPlaceholder(st)).
-				Capitalize(ui.CapitalizeNone).
-				Autocorrect(false).
-				Label("Clone folder (optional)")
-		}
-
-		renderProjectActionStatus(c, s, p)
-
-		ui.Scroll(c.Key("mobile-gh-list")).TrackScroll(&s.ProjectGHScroll).Grow(1).Basis(0).FillWidth().Children(func() {
-			ui.Column(c).FillWidth().Gap(8).Children(func() {
+		ui.Scroll(c.Key("mobile-gh-list")).TrackScroll(&s.ProjectGHScroll).Grow(1).Basis(0).FillWidth().Margin(12, 0, 0, 0).Children(func() {
+			sheetInset(c).Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin).Children(func() {
 				if s.ProjectGHLoading {
-					ui.Text(c, "Searching GitHub repositories…").FontSize(13).TextColor(p.TextMuted)
+					ui.Row(c).Gap(8).Padding(0, 4).AlignItems(ui.Center).Children(func() {
+						theme.Spinner(c, 14, p.TextMuted)
+						Label(c, Meta, "Searching GitHub repositories…", p.TextMuted)
+					})
 					return
 				}
 				if s.ProjectGHLoaded && (!s.ProjectGHAvailable || !s.ProjectGHAuthenticated) {
 					hint := nonEmpty(s.ProjectGHError, "GitHub CLI (gh) is not signed in on this host. Run gh auth login or paste a Git URL.")
-					ui.Column(c.Key("mobile-gh-unauth-card")).
-						FillWidth().
-						Padding(14).
-						Gap(10).
-						Radius(12).
-						Background(p.Canvas).
-						Border(1, p.Border).
-						Children(func() {
-							ui.Text(c, "GitHub CLI not connected").FontSize(15).FontWeight(600).TextColor(p.Text)
-							ui.Text(c, hint).FontSize(13).TextColor(p.TextMuted)
-							ui.Row(c.Key("mobile-gh-jump-clone")).
-								FillWidth().
-								MinHeight(48).
-								Center().
-								Radius(12).
-								Background(p.Accent).
-								Role(ui.RoleButton).
-								Label("Use Clone URL").
-								OnClick(func() {
-									mygo.Haptics.Selection()
-									s.ProjectSheetMode = 3
-									s.ProjectActionStatus = ""
-									s.ProjectActionIsErr = false
-								}).
-								Children(func() {
-									ui.Text(c, "Use Clone URL").FontSize(14).FontWeight(600).TextColor(p.AccentText)
-								})
-						})
+					renderSheetCard(c, "mobile-gh-unauth-card", "GitHub CLI not connected", hint, func() {
+						Button(c, "mobile-gh-jump-clone", ButtonSpec{Variant: ButtonTonal, Label: "Use Clone URL"}).
+							FillWidth().
+							OnClick(func() {
+								mygo.Haptics.Selection()
+								s.ProjectSheetMode = 3
+								s.ProjectActionStatus = ""
+								s.ProjectActionIsErr = false
+							})
+					})
 					return
 				}
 				if s.ProjectGHError != "" {
-					ui.Column(c.Key("mobile-gh-err-card")).
-						FillWidth().
-						Padding(14).
-						Gap(10).
-						Radius(12).
-						Background(p.Canvas).
-						Border(1, p.Border).
-						Children(func() {
-							ui.Text(c, s.ProjectGHError).FontSize(13).TextColor(p.Red)
-							ui.Row(c.Key("mobile-gh-retry-btn")).
+					Group(c, func() {
+						ui.Column(c.Key("mobile-gh-err-card")).FillWidth().Padding(16).Gap(12).Children(func() {
+							Notice(c, theme.ToneDanger, s.ProjectGHError)
+							Button(c, "mobile-gh-retry-btn", ButtonSpec{Label: "Retry", AccessLabel: "Retry search"}).
 								FillWidth().
-								MinHeight(48).
-								Center().
-								Radius(12).
-								Background(p.AccentSoft).
-								Border(1, p.Accent).
-								Role(ui.RoleButton).
-								Label("Retry search").
-								OnClick(func() {
-									mygo.Haptics.Selection()
-									searchGitHubRepos(st, s, ghHostID, strings.TrimSpace(s.ProjectGHQuery))
-								}).
-								Children(func() {
-									ui.Text(c, "Retry").FontSize(14).FontWeight(600).TextColor(p.AccentInk)
-								})
+								OnClick(search)
 						})
+					})
 					return
 				}
 				if len(s.ProjectGHRepos) == 0 {
-					ui.Text(c, "No matching GitHub repositories.").FontSize(13).TextColor(p.TextMuted)
+					Label(c, Meta, "No matching GitHub repositories.", p.TextMuted).Padding(0, 4)
 					return
 				}
-				for _, r := range s.ProjectGHRepos {
-					repo := r
-					dupProj, isAdded := findDuplicateProjectForGitHubRepo(st, curHostID, repo)
-					actionText := "Clone"
-					if isAdded {
-						actionText = "Added"
-					} else if isCloud {
-						actionText = "Add"
-					}
-					rowLabel := actionText + " " + nonEmpty(repo.FullName, repo.Name)
-					ui.Row(c.Key("gh-repo-"+nonEmpty(repo.FullName, repo.Name))).
-						FillWidth().
-						MinHeight(60).
-						Padding(10, 12).
-						Gap(10).
-						AlignItems(ui.Center).
-						Radius(12).
-						Background(p.Canvas).
-						Border(1, p.Border).
-						Role(ui.RoleButton).
-						Label(rowLabel).
-						Disabled(s.ProjectActionBusy).
-						OnClick(func() {
+				Group(c, func() {
+					for _, r := range s.ProjectGHRepos {
+						repo := r
+						name := nonEmpty(repo.FullName, repo.Name)
+						dupProj, isAdded := findDuplicateProjectForGitHubRepo(st, curHostID, repo)
+						actionText := "Clone"
+						if isAdded {
+							actionText = "Added"
+						} else if isCloud {
+							actionText = "Add"
+						}
+						var meta []string
+						if repo.Language != "" {
+							meta = append(meta, repo.Language)
+						}
+						if repo.Stars > 0 {
+							meta = append(meta, "★ "+formatStarCount(repo.Stars))
+						}
+						renderSheetActionRow(c, "gh-repo-"+name, actionText+" "+name, s.ProjectActionBusy, func() {
 							mygo.Haptics.Selection()
 							if isAdded {
 								selectProjectFromSheet(st, s, th, dupProj)
@@ -3175,66 +3057,100 @@ func renderProjectGitHubTab(c *ui.Context, st *state.AppState, s *Shell, p theme
 								return
 							}
 							cloneGitHubRepo(st, s, th, curHostID, repo)
-						}).
-						Children(func() {
-							ui.Column(c).Grow(1).Basis(0).Gap(3).Children(func() {
-								ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-									ui.Text(c, nonEmpty(repo.FullName, repo.Name)).
-										FontSize(14).
-										FontWeight(600).
-										TextColor(p.Text).
-										MaxLines(1).
-										SingleLine()
-									if repo.Private {
-										ui.Row(c).
-											Padding(2, 6).
-											Gap(3).
-											AlignItems(ui.Center).
-											Radius(999).
-											Background(p.Surface).
-											Border(1, p.Border).
-											Shrink(0).
-											Children(func() {
-												ui.Icon(c, mobileLockSVG).Size(11, 11).TextColor(p.TextMuted)
-												ui.Text(c, "Private").FontSize(11).FontWeight(500).TextColor(p.TextMuted).SingleLine()
-											})
-									}
-								})
-								if desc := strings.TrimSpace(repo.Description); desc != "" {
-									ui.Text(c, desc).FontSize(12).TextColor(p.TextMuted).MaxLines(2)
-								}
-								if repo.Language != "" || repo.Stars > 0 {
-									ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-										if repo.Language != "" {
-											ui.Text(c, repo.Language).FontSize(11).FontWeight(500).TextColor(p.TextMuted).SingleLine()
-										}
-										if repo.Stars > 0 {
-											ui.Text(c, "★ "+formatStarCount(repo.Stars)).FontSize(11).TextColor(p.TextMuted).SingleLine()
-										}
-									})
+						}, func() {
+							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+								Label(c, RowTitle, name, p.Text).SingleLine().Shrink(1).MinWidth(0)
+								if repo.Private {
+									Chip(c, theme.ChipSpec{Kind: theme.ChipNeutral, Label: "Private"})
 								}
 							})
-
-							pillBg := p.Accent
-							pillFg := p.AccentText
-							if isAdded {
-								pillBg = p.AccentSoft
-								pillFg = p.Green
+							if desc := strings.TrimSpace(repo.Description); desc != "" {
+								Label(c, Meta, desc, p.TextMuted).MaxLines(2)
 							}
-							ui.Row(c).
-								MinHeight(34).
-								Padding(0, 12).
-								Center().
-								Radius(999).
-								Background(pillBg).
-								Shrink(0).
-								Children(func() {
-									ui.Text(c, actionText).FontSize(12).FontWeight(600).TextColor(pillFg).SingleLine()
-								})
+							if len(meta) > 0 {
+								theme.Tabular(Label(c, Meta, strings.Join(meta, " · "), p.TextFaint)).SingleLine()
+							}
+						}, func() {
+							if isAdded {
+								Chip(c, theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneSuccess, Icon: "checkmark", Label: actionText})
+							} else {
+								renderRowActionFace(c, p, actionText)
+							}
 						})
-				}
+					}
+				})
 			})
 		})
+	})
+}
+
+// renderSheetCard draws a message card in a sheet: a title, one line of
+// body and an action under it.
+func renderSheetCard(c *ui.Context, key, title, body string, action func()) {
+	p := theme.Current(c)
+	Group(c, func() {
+		ui.Column(c.Key(key)).FillWidth().Padding(16).Gap(6).Children(func() {
+			Label(c, RowTitle, title, p.Text)
+			Label(c, Meta, body, p.TextSecondary)
+			ui.Row(c).FillWidth().Gap(8).Margin(10, 0, 0, 0).Children(action)
+		})
+	})
+}
+
+// renderSheetActionRow draws a tappable row in a Group whose trailing edge
+// names what a tap does. The whole row is the button, so the trailing face
+// is drawn, not tappable on its own.
+func renderSheetActionRow(c *ui.Context, key, label string, disabled bool, onClick, body, trailing func()) {
+	p := theme.Current(c)
+	RowSeparator(c, ScreenMargin)
+	row := ui.Row(c.Key(key)).
+		FillWidth().
+		MinHeight(RowHeightTwoLine).
+		Padding(10, ScreenMargin).
+		Gap(rowGap).
+		AlignItems(ui.Center).
+		Role(ui.RoleButton).
+		Label(label).
+		Disabled(disabled).
+		OnClick(onClick)
+	PressFill(row, p).Children(func() {
+		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(2).Children(body)
+		ui.Row(c).Shrink(0).Children(trailing)
+	})
+}
+
+// renderRowActionFace draws the face of a compact tonal button for a row
+// that is itself the button.
+func renderRowActionFace(c *ui.Context, p theme.Palette, label string) {
+	MetaStrong.Apply(ui.Row(c)).
+		Height(CompactHeight).
+		Padding(0, 12).
+		Center().
+		Radius(RadiusChip).
+		Background(p.Accent.Alpha(tonalAlpha)).
+		TextColor(p.AccentInk).
+		Shrink(0).
+		Children(func() { ui.Text(c, label).SingleLine() })
+}
+
+// renderShowAllRow draws the last row of a capped Group, which shows or
+// hides the rest.
+func renderShowAllRow(c *ui.Context, key, label string, onClick func()) {
+	p := theme.Current(c)
+	RowSeparator(c, ScreenMargin)
+	row := ui.Row(c.Key(key)).
+		FillWidth().
+		MinHeight(RowHeight).
+		Padding(0, ScreenMargin).
+		Center().
+		Role(ui.RoleButton).
+		Label(label).
+		OnClick(func() {
+			mygo.Haptics.Selection()
+			onClick()
+		})
+	PressFill(row, p).Children(func() {
+		Label(c, MetaStrong, label, p.TextSecondary).SingleLine()
 	})
 }
 
@@ -3246,52 +3162,24 @@ func renderProjectBrowseTab(c *ui.Context, st *state.AppState, s *Shell, p theme
 			hintTitle = "Docker sandboxes clone repositories on launch"
 			hintBody = "Select a repository from GitHub or paste a Git URL to attach it to Docker."
 		}
-		ui.Column(c.Key("mobile-browse-cloud-hint")).
-			FillWidth().
-			Padding(14).
-			Gap(10).
-			Radius(12).
-			Background(p.Canvas).
-			Border(1, p.Border).
-			Children(func() {
-				ui.Text(c, hintTitle).FontSize(15).FontWeight(600).TextColor(p.Text)
-				ui.Text(c, hintBody).FontSize(13).TextColor(p.TextMuted)
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
-					ui.Row(c.Key("mobile-cloud-to-gh")).
-						Grow(1).
-						Basis(0).
-						MinHeight(48).
-						Center().
-						Radius(12).
-						Background(p.Accent).
-						Role(ui.RoleButton).
-						Label("Open GitHub").
-						OnClick(func() {
-							mygo.Haptics.Selection()
-							s.ProjectSheetMode = 1
-						}).
-						Children(func() {
-							ui.Text(c, "GitHub").FontSize(14).FontWeight(600).TextColor(p.AccentText)
-						})
-					ui.Row(c.Key("mobile-cloud-to-clone")).
-						Grow(1).
-						Basis(0).
-						MinHeight(48).
-						Center().
-						Radius(12).
-						Background(p.Surface).
-						Border(1, p.Border).
-						Role(ui.RoleButton).
-						Label("Open Clone URL").
-						OnClick(func() {
-							mygo.Haptics.Selection()
-							s.ProjectSheetMode = 3
-						}).
-						Children(func() {
-							ui.Text(c, "Clone URL").FontSize(14).FontWeight(600).TextColor(p.Text)
-						})
-				})
+		sheetInset(c).Padding(8, ScreenMargin, 0, ScreenMargin).Children(func() {
+			renderSheetCard(c, "mobile-browse-cloud-hint", hintTitle, hintBody, func() {
+				Button(c, "mobile-cloud-to-gh", ButtonSpec{Variant: ButtonTonal, Label: "GitHub", AccessLabel: "Open GitHub"}).
+					Grow(1).
+					Basis(0).
+					OnClick(func() {
+						mygo.Haptics.Selection()
+						s.ProjectSheetMode = 1
+					})
+				Button(c, "mobile-cloud-to-clone", ButtonSpec{Label: "Clone URL", AccessLabel: "Open Clone URL"}).
+					Grow(1).
+					Basis(0).
+					OnClick(func() {
+						mygo.Haptics.Selection()
+						s.ProjectSheetMode = 3
+					})
 			})
+		})
 		return
 	}
 
@@ -3314,366 +3202,229 @@ func renderProjectBrowseTab(c *ui.Context, st *state.AppState, s *Shell, p theme
 	)
 
 	ui.Scroll(c.Key("mobile-browse-scroll")).TrackScroll(&s.ProjectBrowseScroll).Grow(1).Basis(0).FillWidth().Children(func() {
-		ui.Column(c).FillWidth().Gap(12).Padding(0, 0, 12, 0).Children(func() {
-			// 1. Interactive Folder Browser (capped to 6 entries with Show all / Show less toggle)
+		ui.Column(c).FillWidth().Gap(GroupGap).Padding(12, 0, sheetScrollBottom, 0).Children(func() {
+			// 1. Folder browser, capped to six entries with Show all / Show less.
 			if s.ProjectBrowseLoading || s.ProjectBrowsePath != "" || len(s.ProjectBrowseQuickRoots) > 0 || s.ProjectBrowseError != "" {
-				ui.Column(c.Key("mobile-browse-sec")).FillWidth().Gap(8).Children(func() {
-					ui.Text(c, "Browse folders").FontSize(13).FontWeight(600).TextColor(p.TextMuted)
+				ui.Column(c.Key("mobile-browse-sec")).FillWidth().Children(func() {
+					sheetInset(c).Children(func() {
+						SectionLabel(c, theme.SectionLabelSpec{Title: "Browse folders"})
+					})
 
 					if len(s.ProjectBrowseQuickRoots) > 0 {
-						ui.Row(c.Key("mobile-browse-roots")).FillWidth().Wrap().Gap(6).Children(func() {
+						ui.ScrollHorizontal(c.Key("mobile-browse-roots")).FillWidth().Shrink(0).Gap(8).Padding(0, ScreenMargin).Children(func() {
 							for _, root := range s.ProjectBrowseQuickRoots {
 								r := root
-								lbl := formatQuickRootLabel(r, s.ProjectBrowseHomePath)
-								active := cleanProjectPath(r) == cleanProjectPath(s.ProjectBrowsePath)
-								chip := ui.Row(c.Key("browse-root-"+r)).
-									MinHeight(48).
-									Padding(0, 12).
-									Center().
-									Radius(24).
-									Role(ui.RoleButton).
-									Label(lbl).
-									Checked(active).
-									OnClick(func() {
-										mygo.Haptics.Selection()
-										browseProjectDirs(st, s, rpcHostID, r)
-									})
-								if active {
-									chip.Background(p.AccentSoft).Border(1, p.Accent)
-								} else {
-									chip.Background(p.Canvas).Border(1, p.Border)
-								}
-								chip.Children(func() {
-									fg := p.TextMuted
-									if active {
-										fg = p.AccentInk
-									}
-									ui.Text(c, lbl).FontSize(13).FontWeight(500).TextColor(fg).SingleLine()
+								ChoiceChip(c, "browse-root-"+r, ChoiceChipSpec{
+									Label:    formatQuickRootLabel(r, s.ProjectBrowseHomePath),
+									Selected: cleanProjectPath(r) == cleanProjectPath(s.ProjectBrowsePath),
+								}).OnClick(func() {
+									mygo.Haptics.Selection()
+									browseProjectDirs(st, s, rpcHostID, r)
 								})
 							}
 						})
 					}
 
-					if s.ProjectBrowsePath != "" {
-						ui.Text(c, s.ProjectBrowsePath).FontSize(12).TextColor(p.TextMuted).MaxLines(2)
-						ui.Row(c.Key("mobile-browse-nav")).FillWidth().Gap(8).Children(func() {
-							upDisabled := s.ProjectBrowseParentPath == "" || s.ProjectBrowseLoading
-							ui.Row(c.Key("mobile-browse-up")).
-								MinHeight(48).
-								Padding(0, 14).
-								Center().
-								Radius(12).
-								Background(p.Canvas).
-								Border(1, p.Border).
-								Role(ui.RoleButton).
-								Label("Up").
-								Disabled(upDisabled).
-								OnClick(func() {
+					sheetInset(c).Margin(8, 0, 0, 0).Gap(12).Children(func() {
+						if s.ProjectBrowsePath != "" {
+							ui.Row(c.Key("mobile-browse-nav")).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+								Button(c, "mobile-browse-up", ButtonSpec{
+									Compact:  true,
+									SVG:      mobileArrowUpSVG,
+									Label:    "Up",
+									Disabled: s.ProjectBrowseParentPath == "" || s.ProjectBrowseLoading,
+								}).OnClick(func() {
 									mygo.Haptics.Selection()
 									browseProjectDirs(st, s, rpcHostID, s.ProjectBrowseParentPath)
-								}).
-								Children(func() {
-									fg := p.Text
-									if upDisabled {
-										fg = p.TextMuted
-									}
-									ui.Text(c, "↑ Up").FontSize(14).FontWeight(600).TextColor(fg).SingleLine()
 								})
+								Label(c, Mono, s.ProjectBrowsePath, p.TextMuted).Grow(1).Basis(0).MinWidth(0).MaxLines(2)
+							})
+						}
 
-							ui.Row(c.Key("mobile-browse-use")).
-								Grow(1).
-								Basis(0).
-								MinHeight(48).
-								Padding(0, 14).
-								Center().
-								Radius(12).
-								Background(p.AccentSoft).
-								Border(1, p.Accent).
-								Role(ui.RoleButton).
-								Label("Use this folder").
+						switch {
+						case s.ProjectBrowseLoading:
+							Label(c, Meta, "Loading folders…", p.TextMuted).Padding(0, 4)
+						case s.ProjectBrowseError != "":
+							Notice(c, theme.ToneDanger, s.ProjectBrowseError)
+						case len(s.ProjectBrowseEntries) > 0:
+							visibleEntries := s.ProjectBrowseEntries
+							hasMoreEntries := len(visibleEntries) > mobileBrowseDefaultLimit
+							if hasMoreEntries && !s.ProjectBrowseShowAll {
+								visibleEntries = visibleEntries[:mobileBrowseDefaultLimit]
+							}
+							ui.Column(c.Key("mobile-browse-entries")).FillWidth().Children(func() {
+								Group(c, func() {
+									for _, de := range visibleEntries {
+										entry := de
+										GroupRow(c, "browse-dir-"+entry.Path, GroupRowSpec{
+											Leading: func() { IconTile(c, "folder", nil) },
+											Title:   entry.Name,
+											Trailing: func() {
+												if entry.IsGitRepo {
+													Chip(c, theme.ChipSpec{Kind: theme.ChipNeutral, Icon: "arrow.triangle.branch", Label: "Git"})
+												}
+											},
+											Chevron:     true,
+											AccessLabel: "Folder " + entry.Name,
+										}).OnClick(func() {
+											mygo.Haptics.Selection()
+											browseProjectDirs(st, s, rpcHostID, entry.Path)
+										})
+									}
+									if hasMoreEntries {
+										toggleLbl := fmt.Sprintf("Show all (%d)", len(s.ProjectBrowseEntries))
+										if s.ProjectBrowseShowAll {
+											toggleLbl = "Show less"
+										}
+										renderShowAllRow(c, "mobile-browse-toggle-all", toggleLbl, func() {
+											s.ProjectBrowseShowAll = !s.ProjectBrowseShowAll
+										})
+									}
+								})
+							})
+						}
+
+						if s.ProjectBrowsePath != "" {
+							Button(c, "mobile-browse-use", ButtonSpec{Variant: ButtonPrimary, Label: "Use this folder"}).
+								FillWidth().
 								OnClick(func() {
 									mygo.Haptics.Selection()
 									s.RemotePathInput = s.ProjectBrowsePath
 									s.ProjectActionStatus = ""
 									s.ProjectActionIsErr = false
 									inspectProjectDir(st, s, rpcHostID, s.ProjectBrowsePath)
-								}).
-								Children(func() {
-									ui.Text(c, "Use this folder").FontSize(14).FontWeight(600).TextColor(p.AccentInk).SingleLine()
 								})
-						})
-					}
-
-					if s.ProjectBrowseLoading {
-						ui.Text(c, "Loading folders…").FontSize(13).TextColor(p.TextMuted)
-					} else if s.ProjectBrowseError != "" {
-						ui.Text(c, s.ProjectBrowseError).FontSize(13).TextColor(p.Red)
-					} else if len(s.ProjectBrowseEntries) > 0 {
-						visibleEntries := s.ProjectBrowseEntries
-						hasMoreEntries := len(visibleEntries) > mobileBrowseDefaultLimit
-						if hasMoreEntries && !s.ProjectBrowseShowAll {
-							visibleEntries = visibleEntries[:mobileBrowseDefaultLimit]
 						}
-						ui.Column(c.Key("mobile-browse-entries")).
-							FillWidth().
-							Radius(12).
-							Background(p.Canvas).
-							Border(1, p.Border).
-							Dividers(0.5, p.Border).
-							Children(func() {
-								for _, de := range visibleEntries {
-									entry := de
-									ui.Row(c.Key("browse-dir-"+entry.Path)).
-										FillWidth().
-										MinHeight(48).
-										Padding(10, 12).
-										Gap(8).
-										AlignItems(ui.Center).
-										Role(ui.RoleButton).
-										Label("Folder " + entry.Name).
-										OnClick(func() {
-											mygo.Haptics.Selection()
-											browseProjectDirs(st, s, rpcHostID, entry.Path)
-										}).
-										Children(func() {
-											theme.Icon(c, "folder", 16, p.TextMuted)
-											ui.Text(c, entry.Name).
-												Grow(1).
-												Basis(0).
-												FontSize(14).
-												TextColor(p.Text).
-												MaxLines(1).
-												SingleLine()
-											if entry.IsGitRepo {
-												ui.Row(c).
-													Padding(2, 6).
-													Radius(999).
-													Background(p.AccentSoft).
-													Shrink(0).
-													Children(func() {
-														ui.Text(c, "Git").FontSize(11).FontWeight(600).TextColor(p.AccentInk).SingleLine()
-													})
-											}
-											theme.Icon(c, "chevron.right", 14, p.TextMuted)
-										})
-								}
-								if hasMoreEntries {
-									toggleLbl := fmt.Sprintf("Show all (%d)", len(s.ProjectBrowseEntries))
-									if s.ProjectBrowseShowAll {
-										toggleLbl = "Show less"
-									}
-									ui.Row(c.Key("mobile-browse-toggle-all")).
-										FillWidth().
-										MinHeight(44).
-										Center().
-										Role(ui.RoleButton).
-										Label(toggleLbl).
-										OnClick(func() {
-											mygo.Haptics.Selection()
-											s.ProjectBrowseShowAll = !s.ProjectBrowseShowAll
-										}).
-										Children(func() {
-											ui.Text(c, toggleLbl).FontSize(13).FontWeight(600).TextColor(p.AccentInk).SingleLine()
-										})
-								}
-							})
-					}
+					})
 				})
 			}
 
-			// 2. Manual path, inspection preview, git init toggle, and attach button
-			ui.Column(c.Key("mobile-remote-path-form")).FillWidth().Gap(10).Children(func() {
-				ui.Text(c, "Path & options").FontSize(13).FontWeight(600).TextColor(p.TextMuted)
+			// 2. Manual path, inspection preview, git init toggle and attach.
+			sheetInset(c.Key("mobile-remote-path-form")).Children(func() {
+				SectionLabel(c, theme.SectionLabelSpec{Title: "Path & options"})
+				ui.Column(c).FillWidth().Gap(12).Children(func() {
+					Field(c, "mobile-remote-path-in", &s.RemotePathInput, FieldSpec{Mono: true}).
+						Placeholder("/srv/repos/my-app").
+						Capitalize(ui.CapitalizeNone).
+						Autocorrect(false).
+						Label("Remote path")
 
-				ui.TextInput(c.Key("mobile-remote-path-in"), &s.RemotePathInput).
-					FillWidth().
-					MinHeight(48).
-					Padding(12, 14).
-					Radius(12).
-					Background(p.Canvas).
-					Border(1, p.Border).
-					FontSize(15).
-					Placeholder("/srv/repos/my-app").
-					Capitalize(ui.CapitalizeNone).
-					Autocorrect(false).
-					Label("Remote path")
-
-				if s.ProjectInspectResult != nil &&
-					cleanProjectPath(s.ProjectInspectResult.Path) != "" &&
-					cleanProjectPath(s.ProjectInspectResult.Path) == cleanProjectPath(s.RemotePathInput) {
-					insp := s.ProjectInspectResult
-					ui.Row(c.Key("mobile-inspect-badges")).FillWidth().Wrap().Gap(6).Children(func() {
-						if insp.IsGitRepo {
-							lbl := "Git repo"
-							if insp.Branch != "" {
-								lbl += " · " + insp.Branch
+					inspected := s.ProjectInspectResult != nil &&
+						cleanProjectPath(s.ProjectInspectResult.Path) == cleanProjectPath(s.RemotePathInput)
+					if inspected && cleanProjectPath(s.ProjectInspectResult.Path) != "" {
+						insp := s.ProjectInspectResult
+						ui.Row(c.Key("mobile-inspect-badges")).FillWidth().Wrap().Gap(6).Padding(0, 4).Children(func() {
+							if insp.IsGitRepo {
+								lbl := "Git repo"
+								if insp.Branch != "" {
+									lbl += " · " + insp.Branch
+								}
+								Chip(c, theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneSuccess, Icon: "arrow.triangle.branch", Label: lbl})
+							} else if insp.Exists && insp.IsDir {
+								Chip(c, theme.ChipSpec{Kind: theme.ChipNeutral, Label: "Not a Git repo"})
 							}
-							ui.Row(c).Padding(3, 8).Radius(999).Background(p.AccentSoft).Children(func() {
-								ui.Text(c, lbl).FontSize(11).FontWeight(600).TextColor(p.AccentInk).SingleLine()
-							})
-						} else if insp.Exists && insp.IsDir {
-							ui.Row(c).Padding(3, 8).Radius(999).Background(p.Canvas).Border(1, p.Border).Children(func() {
-								ui.Text(c, "Not a Git repo").FontSize(11).TextColor(p.TextMuted).SingleLine()
-							})
-						}
-						for _, tech := range insp.DetectedStack {
-							ui.Row(c).Padding(3, 8).Radius(999).Background(p.Canvas).Border(1, p.Border).Children(func() {
-								ui.Text(c, tech).FontSize(11).TextColor(p.TextMuted).SingleLine()
-							})
-						}
-					})
-				}
-
-				namePlaceholder := "Project name (optional)"
-				if s.ProjectInspectResult != nil &&
-					cleanProjectPath(s.ProjectInspectResult.Path) == cleanProjectPath(s.RemotePathInput) &&
-					s.ProjectInspectResult.SuggestedName != "" {
-					namePlaceholder = "Project name (default: " + s.ProjectInspectResult.SuggestedName + ")"
-				}
-				ui.TextInput(c.Key("mobile-remote-name-in"), &s.RemoteProjectName).
-					FillWidth().
-					MinHeight(48).
-					Padding(12, 14).
-					Radius(12).
-					Background(p.Canvas).
-					Border(1, p.Border).
-					FontSize(15).
-					Placeholder(namePlaceholder).
-					Label("Project name")
-
-				// Initialize Git repository toggle
-				ui.Row(c.Key("mobile-init-git-row")).
-					FillWidth().
-					MinHeight(48).
-					Padding(10, 12).
-					Gap(10).
-					AlignItems(ui.Center).
-					Radius(12).
-					Background(p.Canvas).
-					Border(1, p.Border).
-					Children(func() {
-						ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
-							ui.Text(c, "Initialize Git repository").FontSize(14).FontWeight(500).TextColor(p.Text)
-							ui.Text(c, "Run git init if this folder is not a repo yet").FontSize(12).TextColor(p.TextMuted)
+							for _, tech := range insp.DetectedStack {
+								Chip(c, theme.ChipSpec{Kind: theme.ChipNeutral, Label: tech})
+							}
 						})
-						if umobile.Switch(c.Key("mobile-init-git-sw"), &s.ProjectInitGit).Label("Toggle Initialize Git repository").Changed() {
-							mygo.Haptics.Selection()
-						}
+					}
+
+					namePlaceholder := "Project name (optional)"
+					if inspected && s.ProjectInspectResult.SuggestedName != "" {
+						namePlaceholder = "Project name (default: " + s.ProjectInspectResult.SuggestedName + ")"
+					}
+					Field(c, "mobile-remote-name-in", &s.RemoteProjectName, FieldSpec{}).
+						Placeholder(namePlaceholder).
+						Label("Project name")
+
+					Group(c, func() {
+						GroupRow(c, "mobile-init-git-row", GroupRowSpec{
+							Title:    "Initialize Git repository",
+							Subtitle: "Run git init if this folder is not a repo yet",
+							Static:   true,
+							Trailing: func() {
+								if umobile.Switch(c.Key("mobile-init-git-sw"), &s.ProjectInitGit).Label("Toggle Initialize Git repository").Changed() {
+									mygo.Haptics.Selection()
+								}
+							},
+						})
 					})
 
-				if hasDup {
-					ui.Text(c, "Already linked as "+nonEmpty(dupProj.Name, dupProj.RootPath)).FontSize(13).TextColor(p.AccentInk)
-				}
+					if hasDup {
+						Notice(c, theme.ToneWarning, "Already linked as "+nonEmpty(dupProj.Name, dupProj.RootPath))
+					}
 
-				renderProjectActionStatus(c, s, p)
+					renderProjectActionStatus(c, s, p)
 
-				btnLbl := "Attach project"
-				if s.ProjectActionBusy {
-					btnLbl = "Attaching…"
-				} else if hasDup {
-					btnLbl = "Select existing project"
-				}
-				ui.Row(c.Key("mobile-attach-path-btn")).
-					FillWidth().
-					MinHeight(48).
-					Center().
-					Radius(12).
-					Background(p.Accent).
-					Role(ui.RoleButton).
-					Label(btnLbl).
-					Disabled(s.ProjectActionBusy).
-					OnClick(func() {
-						mygo.Haptics.Selection()
-						attachRemotePath(st, s, th, curHostID)
+					btnLbl := "Attach project"
+					if s.ProjectActionBusy {
+						btnLbl = "Attaching…"
+					} else if hasDup {
+						btnLbl = "Select existing project"
+					}
+					Button(c, "mobile-attach-path-btn", ButtonSpec{
+						Variant:  ButtonTonal,
+						Label:    btnLbl,
+						Loading:  s.ProjectActionBusy,
+						Disabled: s.ProjectActionBusy,
 					}).
-					Children(func() {
-						ui.Text(c, btnLbl).FontSize(15).FontWeight(600).TextColor(p.AccentText)
-					})
+						FillWidth().
+						OnClick(func() {
+							mygo.Haptics.Selection()
+							attachRemotePath(st, s, th, curHostID)
+						})
+				})
 			})
 
-			// 3. Discovered unlinked git repositories on host (capped to 5 items with Show all / Show less toggle)
+			// 3. Unlinked Git repositories found on the host, capped to five
+			// with Show all / Show less.
 			if s.ProjectCheckoutsLoading || len(unlinked) > 0 {
 				visibleUnlinked := unlinked
 				hasMoreCheckouts := len(visibleUnlinked) > mobileDiscoveredDefaultLimit
 				if hasMoreCheckouts && !s.ProjectCheckoutsShowAll {
 					visibleUnlinked = visibleUnlinked[:mobileDiscoveredDefaultLimit]
 				}
-				ui.Column(c.Key("mobile-discovered-sec")).FillWidth().Gap(8).Children(func() {
-					ui.Text(c, "Discovered repositories").FontSize(13).FontWeight(600).TextColor(p.TextMuted)
-					if s.ProjectCheckoutsLoading {
-						ui.Text(c, "Scanning host for Git repos…").FontSize(13).TextColor(p.TextMuted)
+				sheetInset(c.Key("mobile-discovered-sec")).Children(func() {
+					count := ""
+					if len(unlinked) > 0 {
+						count = fmt.Sprint(len(unlinked))
 					}
-					for _, co := range visibleUnlinked {
-						checkout := co
-						displayName := firstNonEmptyStr(checkout.RepoFullName, path.Base(strings.TrimRight(checkout.Path, "/")), checkout.Path)
-						ui.Row(c.Key("disc-co-"+checkout.Path)).
-							FillWidth().
-							MinHeight(56).
-							Padding(10, 12).
-							Gap(10).
-							AlignItems(ui.Center).
-							Radius(12).
-							Background(p.Canvas).
-							Border(1, p.Border).
-							Role(ui.RoleButton).
-							Label("Attach " + displayName).
-							Disabled(s.ProjectActionBusy).
-							OnClick(func() {
+					SectionLabel(c, theme.SectionLabelSpec{Title: "Discovered repositories", Count: count})
+					if s.ProjectCheckoutsLoading {
+						Label(c, Meta, "Scanning host for Git repos…", p.TextMuted).Padding(0, 4, 8, 4)
+					}
+					if len(visibleUnlinked) == 0 {
+						return
+					}
+					Group(c, func() {
+						for _, co := range visibleUnlinked {
+							checkout := co
+							displayName := firstNonEmptyStr(checkout.RepoFullName, path.Base(strings.TrimRight(checkout.Path, "/")), checkout.Path)
+							renderSheetActionRow(c, "disc-co-"+checkout.Path, "Attach "+displayName, s.ProjectActionBusy, func() {
 								mygo.Haptics.Selection()
 								attachDiscoveredCheckout(st, s, th, curHostID, checkout)
-							}).
-							Children(func() {
-								ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
-									ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-										ui.Text(c, displayName).FontSize(14).FontWeight(600).TextColor(p.Text).MaxLines(1).SingleLine()
-										if checkout.Branch != "" {
-											ui.Row(c).
-												Padding(1, 6).
-												Radius(999).
-												Background(p.Surface).
-												Border(1, p.Border).
-												Shrink(0).
-												Children(func() {
-													ui.Text(c, checkout.Branch).FontSize(11).TextColor(p.TextMuted).SingleLine()
-												})
-										}
-									})
-									ui.Text(c, checkout.Path).FontSize(12).TextColor(p.TextMuted).MaxLines(1).SingleLine()
+							}, func() {
+								ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+									Label(c, RowTitle, displayName, p.Text).SingleLine().Shrink(1).MinWidth(0)
+									if checkout.Branch != "" {
+										Chip(c, theme.ChipSpec{Kind: theme.ChipNeutral, Label: checkout.Branch})
+									}
 								})
-								ui.Row(c).
-									MinHeight(34).
-									Padding(0, 12).
-									Center().
-									Radius(999).
-									Background(p.AccentSoft).
-									Shrink(0).
-									Children(func() {
-										ui.Text(c, "Attach").FontSize(12).FontWeight(600).TextColor(p.AccentInk).SingleLine()
-									})
+								Label(c, Meta, checkout.Path, p.TextMuted).SingleLine()
+							}, func() {
+								renderRowActionFace(c, p, "Attach")
 							})
-					}
-					if hasMoreCheckouts {
-						toggleLbl := fmt.Sprintf("Show all (%d)", len(unlinked))
-						if s.ProjectCheckoutsShowAll {
-							toggleLbl = "Show less"
 						}
-						ui.Row(c.Key("mobile-discovered-toggle-all")).
-							FillWidth().
-							MinHeight(44).
-							Center().
-							Radius(12).
-							Background(p.Canvas).
-							Border(1, p.Border).
-							Role(ui.RoleButton).
-							Label(toggleLbl).
-							OnClick(func() {
-								mygo.Haptics.Selection()
+						if hasMoreCheckouts {
+							toggleLbl := fmt.Sprintf("Show all (%d)", len(unlinked))
+							if s.ProjectCheckoutsShowAll {
+								toggleLbl = "Show less"
+							}
+							renderShowAllRow(c, "mobile-discovered-toggle-all", toggleLbl, func() {
 								s.ProjectCheckoutsShowAll = !s.ProjectCheckoutsShowAll
-							}).
-							Children(func() {
-								ui.Text(c, toggleLbl).FontSize(13).FontWeight(600).TextColor(p.AccentInk).SingleLine()
 							})
-					}
+						}
+					})
 				})
 			}
 		})
@@ -3685,38 +3436,22 @@ func renderProjectCloneURLTab(c *ui.Context, st *state.AppState, s *Shell, p the
 	dupProj, hasDup := findDuplicateProjectByRemoteURL(st, curHostID, s.CloneURLInput)
 
 	ui.Scroll(c.Key("mobile-clone-scroll")).Grow(1).Basis(0).FillWidth().Children(func() {
-		ui.Column(c.Key("mobile-clone-url-form")).FillWidth().Gap(10).Children(func() {
-			ui.TextInput(c.Key("mobile-clone-url-in"), &s.CloneURLInput).
-				FillWidth().
-				MinHeight(48).
-				Padding(12, 14).
-				Radius(12).
-				Background(p.Canvas).
-				Border(1, p.Border).
-				FontSize(15).
+		sheetInset(c.Key("mobile-clone-url-form")).Padding(12, ScreenMargin, sheetScrollBottom, ScreenMargin).Gap(16).Children(func() {
+			Field(c, "mobile-clone-url-in", &s.CloneURLInput, FieldSpec{Label: "Git repository URL"}).
 				Placeholder("owner/repo or https://github.com/org/repo.git").
 				Keyboard(ui.KeyboardURL).
 				Capitalize(ui.CapitalizeNone).
-				Autocorrect(false).
-				Label("Git repository URL")
+				Autocorrect(false)
 
 			if !isCloud {
-				ui.TextInput(c.Key("mobile-clone-basedir-in"), &s.CloneBaseDirInput).
-					FillWidth().
-					MinHeight(48).
-					Padding(12, 14).
-					Radius(12).
-					Background(p.Canvas).
-					Border(1, p.Border).
-					FontSize(14).
+				Field(c, "mobile-clone-basedir-in", &s.CloneBaseDirInput, FieldSpec{Label: "Clone destination folder"}).
 					Placeholder(cloneBaseDirPlaceholder(st)).
 					Capitalize(ui.CapitalizeNone).
-					Autocorrect(false).
-					Label("Clone destination folder")
+					Autocorrect(false)
 			}
 
 			if hasDup {
-				ui.Text(c, "Already linked as "+nonEmpty(dupProj.Name, dupProj.RootPath)).FontSize(13).TextColor(p.AccentInk)
+				Notice(c, theme.ToneWarning, "Already linked as "+nonEmpty(dupProj.Name, dupProj.RootPath))
 			}
 
 			renderProjectActionStatus(c, s, p)
@@ -3737,15 +3472,13 @@ func renderProjectCloneURLTab(c *ui.Context, st *state.AppState, s *Shell, p the
 					btnLbl = "Add to Cloud"
 				}
 			}
-			ui.Row(c.Key("mobile-clone-url-btn")).
+			Button(c, "mobile-clone-url-btn", ButtonSpec{
+				Variant:  ButtonPrimary,
+				Label:    btnLbl,
+				Loading:  s.ProjectActionBusy,
+				Disabled: s.ProjectActionBusy,
+			}).
 				FillWidth().
-				MinHeight(48).
-				Center().
-				Radius(12).
-				Background(p.Accent).
-				Role(ui.RoleButton).
-				Label(btnLbl).
-				Disabled(s.ProjectActionBusy).
 				OnClick(func() {
 					mygo.Haptics.Selection()
 					if isCloud {
@@ -3753,64 +3486,45 @@ func renderProjectCloneURLTab(c *ui.Context, st *state.AppState, s *Shell, p the
 						return
 					}
 					cloneRemoteRepo(st, s, th, curHostID)
-				}).
-				Children(func() {
-					ui.Text(c, btnLbl).FontSize(15).FontWeight(600).TextColor(p.AccentText)
 				})
 		})
 	})
 }
 
-func renderProjectActionStatus(c *ui.Context, s *Shell, p theme.Palette) {
+func renderProjectActionStatus(c *ui.Context, s *Shell, _ theme.Palette) {
 	if s.ProjectActionStatus == "" {
 		return
 	}
-	col := p.Green
+	tone := theme.ToneSuccess
 	if s.ProjectActionIsErr {
-		col = p.Red
+		tone = theme.ToneDanger
 	}
-	ui.Text(c, s.ProjectActionStatus).FontSize(13).TextColor(col)
+	Notice(c, tone, s.ProjectActionStatus)
 }
 
-func renderHostChoicePill(c *ui.Context, st *state.AppState, p theme.Palette, s *Shell, hostID, label string, active bool) {
-	pill := ui.Row(c.Key("host-choice-"+hostID)).
-		MinHeight(38).
-		Padding(6, 12).
-		AlignItems(ui.Center).
-		Radius(18).
-		Role(ui.RoleButton).
-		Label("Host " + label).
-		Checked(active).
-		OnClick(func() {
-			mygo.Haptics.Selection()
-			s.DraftHostID = hostID
-			s.ProjectActionStatus = ""
-			s.ProjectActionIsErr = false
-			if models := availableModels(st, hostID, ""); len(models) > 0 {
-				found := false
-				for _, m := range models {
-					if m.ID == s.DraftModelID && (s.DraftProviderID == "" || m.ProviderID == s.DraftProviderID) {
-						found = true
-						break
-					}
-				}
-				if !found {
-					s.DraftProviderID = models[0].ProviderID
-					s.DraftModelID = models[0].ID
+func renderHostChoicePill(c *ui.Context, st *state.AppState, _ theme.Palette, s *Shell, hostID, label string, active bool) {
+	ChoiceChip(c, "host-choice-"+hostID, ChoiceChipSpec{
+		Label:       label,
+		Selected:    active,
+		AccessLabel: "Host " + label,
+	}).OnClick(func() {
+		mygo.Haptics.Selection()
+		s.DraftHostID = hostID
+		s.ProjectActionStatus = ""
+		s.ProjectActionIsErr = false
+		if models := availableModels(st, hostID, ""); len(models) > 0 {
+			found := false
+			for _, m := range models {
+				if m.ID == s.DraftModelID && (s.DraftProviderID == "" || m.ProviderID == s.DraftProviderID) {
+					found = true
+					break
 				}
 			}
-		})
-	if active {
-		pill.Background(p.AccentSoft).Border(1, p.Accent)
-	} else {
-		pill.Background(p.Canvas).Border(1, p.Border)
-	}
-	pill.Children(func() {
-		col := p.TextMuted
-		if active {
-			col = p.AccentInk
+			if !found {
+				s.DraftProviderID = models[0].ProviderID
+				s.DraftModelID = models[0].ID
+			}
 		}
-		ui.Text(c, label).FontSize(13).FontWeight(500).TextColor(col).SingleLine()
 	})
 }
 
@@ -4756,10 +4470,12 @@ func effortShortLabel(e protocol.ReasoningEffort) string {
 func accessModeVisuals(p theme.Palette, mode protocol.PermissionMode) (label string, icon *ui.SVG, fg, bg ui.Color) {
 	switch mode {
 	case protocol.PermissionAutoEdit:
-		return "Approve for me", theme.GlitchedSVG("shield-check"), p.Blue, p.InfoSoft
+		t := p.Tone(theme.ToneInfo)
+		return "Approve for me", theme.GlitchedSVG("shield-check"), t.Ink, t.Soft
 	case protocol.PermissionFullAccess:
-		return "Full access", theme.GlitchedSVG("shield-warning"), p.Danger, p.DangerSoft
+		t := p.Tone(theme.ToneDanger)
+		return "Full access", theme.GlitchedSVG("shield-warning"), t.Ink, t.Soft
 	default:
-		return "Ask for approval", theme.GlitchedSVG("hand"), p.TextMuted, p.SurfaceHover
+		return "Ask for approval", theme.GlitchedSVG("hand"), p.TextMuted, p.Hover
 	}
 }
