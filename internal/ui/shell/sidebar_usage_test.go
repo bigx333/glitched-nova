@@ -105,15 +105,35 @@ func usageButtonLabel(t *testing.T, tt *ui.Tester) (string, ui.Rect) {
 	return a.Description, r
 }
 
-// iconHas reports whether the button paints a pixel close to want.
+// iconHas reports whether the button paints a pixel tinted with want
+// (accounting for antialiased alpha blending over the button's background).
 func iconHas(tt *ui.Tester, r ui.Rect, want ui.Color) bool {
 	img := tt.Image()
 	scale := float32(img.Bounds().Dx()) / 1280
-	wr, wg, wb := want.R, want.G, want.B
-	for y := int(r.Y * scale); y < int((r.Y+r.H)*scale); y++ {
-		for x := int(r.X * scale); x < int((r.X+r.W)*scale); x++ {
+	x0, y0 := int(r.X*scale), int(r.Y*scale)
+	x1, y1 := int((r.X+r.W)*scale), int((r.Y+r.H)*scale)
+	bg := img.RGBAAt(x0, y0)
+	dr := float64(want.R) - float64(bg.R)
+	dg := float64(want.G) - float64(bg.G)
+	db := float64(want.B) - float64(bg.B)
+	denom := dr*dr + dg*dg + db*db
+	if denom < 1 {
+		return false
+	}
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
 			px := img.RGBAAt(x, y)
-			if near(px, wr, wg, wb) {
+			pr := float64(px.R) - float64(bg.R)
+			pg := float64(px.G) - float64(bg.G)
+			pb := float64(px.B) - float64(bg.B)
+			t := (pr*dr + pg*dg + pb*db) / denom
+			if t < 0.35 || t > 1.15 {
+				continue
+			}
+			er := uint8(max(0, min(255, int(float64(bg.R)+t*dr+0.5))))
+			eg := uint8(max(0, min(255, int(float64(bg.G)+t*dg+0.5))))
+			eb := uint8(max(0, min(255, int(float64(bg.B)+t*db+0.5))))
+			if near(px, er, eg, eb) {
 				return true
 			}
 		}

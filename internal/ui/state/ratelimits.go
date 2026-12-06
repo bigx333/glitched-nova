@@ -164,8 +164,8 @@ func (s *AppState) fetchRateLimits(now time.Time, refresh bool) {
 		// Timed when applied, however long the call took.
 		applied := now.Add(clock().Sub(started))
 		switch {
-		case errors.Is(err, ErrBackendUnavailable):
-			// No client: nothing to retry against until hydration.
+		case errors.Is(err, ErrBackendUnavailable) || isPermanentRateLimitError(err):
+			// No client or permanent RPC error: nothing to retry until reconnect or manual refresh.
 			s.rateLimitsFailedAt = time.Time{}
 		case err != nil:
 			// Not fetched: the next reload retries, polls after a back-off.
@@ -176,6 +176,21 @@ func (s *AppState) fetchRateLimits(now time.Time, refresh bool) {
 			s.SetRateLimits(res.Providers)
 		}
 	})
+}
+
+func isPermanentRateLimitError(err error) bool {
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Retryable {
+		return false
+	}
+	switch rpcErr.Code {
+	case protocol.ErrCodeNotFound,
+		protocol.ErrCodeUnsupported,
+		protocol.ErrCodeForbidden,
+		protocol.ErrCodeUnauthorized:
+		return true
+	}
+	return false
 }
 
 // ThreadUsage returns the cached usage.thread result for threadID.

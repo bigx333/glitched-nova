@@ -36,7 +36,7 @@ func renderSidebarUsageButton(c *ui.Context, st *state.AppState) {
 	// Hydration loads usage. If that load failed and none has succeeded,
 	// nothing else may fetch until a reconnect: retry here (polls back off
 	// failures) and wake for the next attempt.
-	if _, failed := st.RateLimitRetryIn(now); failed {
+	if _, failed := st.RateLimitRetryIn(now); failed && c.WindowActive() {
 		st.PollRateLimits(now, false, false)
 		if wait, failed := st.RateLimitRetryIn(now); failed {
 			c.After(wait)

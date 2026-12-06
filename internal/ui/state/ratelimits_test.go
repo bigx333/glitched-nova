@@ -441,4 +441,18 @@ func TestRateLimitRetryInOnlyWhenFetchable(t *testing.T) {
 	if _, due := s.RateLimitRetryIn(now); due {
 		t.Fatal("no retry is due once the backend is unavailable")
 	}
+
+	// Permanent non-retryable RPC errors must stop auto-retries too.
+	for _, code := range []protocol.ErrorCode{
+		protocol.ErrCodeNotFound,
+		protocol.ErrCodeUnsupported,
+		protocol.ErrCodeForbidden,
+		protocol.ErrCodeUnauthorized,
+	} {
+		b.err = protocol.NewRPCError(code, "unsupported", false)
+		s.ReloadRateLimits(now)
+		if _, due := s.RateLimitRetryIn(now); due {
+			t.Fatalf("no retry is due on permanent RPC error %s", code)
+		}
+	}
 }
