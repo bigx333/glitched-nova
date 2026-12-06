@@ -1880,7 +1880,8 @@ func renderComposerSendButton(c *ui.Context, st *state.AppState, s *Shell, p the
 		return
 	}
 	canSend := !isPending && strings.TrimSpace(s.DraftText) != "" && !s.Sending
-	fill, ink := p.SurfaceElevated, p.TextFaint
+	off := disabledFace(p)
+	fill, ink := off.fill, off.ink
 	if canSend {
 		fill, ink = p.Accent, p.AccentText
 	}
@@ -1889,6 +1890,7 @@ func renderComposerSendButton(c *ui.Context, st *state.AppState, s *Shell, p the
 		Shrink(0).
 		Label("Send message").
 		Disabled(!canSend).
+		DimDisabled(false).
 		OnClick(func() {
 			if canSend {
 				mygo.Haptics.Light()

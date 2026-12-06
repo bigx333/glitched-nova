@@ -263,6 +263,13 @@ func buttonFaceOf(p theme.Palette, v ButtonVariant, tone theme.Tone) buttonFace 
 	return buttonFace{p.Active, p.SurfacePressed, p.Text}
 }
 
+// disabledFace is the face of every disabled button: neutral, whatever the
+// variant. TextFaint alone falls under 3:1 on the Hover fill in dark, so the
+// ink leans a third toward TextMuted.
+func disabledFace(p theme.Palette) buttonFace {
+	return buttonFace{p.Hover, p.Hover, p.TextFaint.Mix(p.TextMuted, 0.35)}
+}
+
 // ButtonFrame builds a button of spec's variant and size around content the
 // caller lays out, as a model chip with a provider tile. content gets the
 // ink color; texts inside inherit the label style and ink. Icon, Label and
@@ -295,9 +302,7 @@ func button(c *ui.Context, key any, spec ButtonSpec, square bool, content func(i
 	p := theme.Current(c)
 	f := buttonFaceOf(p, spec.Variant, spec.Tone)
 	if spec.Disabled {
-		// Every variant goes neutral. TextFaint alone falls under 3:1 on the
-		// Hover fill in dark, so the ink leans a third toward TextMuted.
-		f = buttonFace{p.Hover, p.Hover, p.TextFaint.Mix(p.TextMuted, 0.35)}
+		f = disabledFace(p)
 	}
 	h, radius, padX, gap, style := ButtonHeight, RadiusControl, float32(18), float32(8), RowTitle
 	if spec.Compact {
