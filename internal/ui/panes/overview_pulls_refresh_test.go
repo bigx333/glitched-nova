@@ -358,6 +358,31 @@ func TestOverviewLinkedPRsInitialLoadWhileInactive(t *testing.T) {
 	h.wantCalls(1, "inactive after the initial load")
 }
 
+// A first load that fails while the window is inactive says so, and is not
+// retried until activation: only the first attempt skips the window check.
+func TestOverviewLinkedPRsFailedInitialLoadWhileInactive(t *testing.T) {
+	h := newOverviewRefreshHarnessShowing(t, nil, func(b *scriptedPullsBackend) {
+		b.err = protocol.NewRPCError(protocol.ErrCodeUnavailable, "gh down", true)
+	})
+	h.tt.SetWindowActive(false)
+	h.show("t1")
+	h.waitFor("failed first load", func() bool { return h.st.ProjectPullsSync("proj").Failures == 1 })
+	h.settle()
+	if h.tt.HasText("No pull requests linked to this branch.") || !h.tt.HasText(overviewPullsFailedText) {
+		t.Fatalf("failed first load not reported; texts=%q", h.tt.Texts())
+	}
+
+	h.advanceTo(h.st.ProjectPullsSync("proj").RetryAt, 10*time.Second)
+	h.wantCalls(1, "retry while inactive")
+	if h.tt.FramePending() {
+		t.Fatal("inactive window scheduled a retry")
+	}
+
+	h.backend.set(func(b *scriptedPullsBackend) { b.err = nil })
+	h.tt.SetWindowActive(true)
+	h.waitFor("retry on activation", func() bool { return h.tt.HasText("#7 Feature") })
+}
+
 func TestOverviewLinkedPRsRefreshBacksOffOnError(t *testing.T) {
 	h := newOverviewRefreshHarness(t)
 	h.loadOpen()

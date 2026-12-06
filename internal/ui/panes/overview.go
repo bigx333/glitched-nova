@@ -788,8 +788,13 @@ func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID
 	}
 	empty := "No pull requests linked to this branch."
 	if th != nil && th.ProjectID != "" {
-		if ps := st.ProjectPullsSync(th.ProjectID); ps.Loading && ps.FetchedAt.IsZero() {
-			empty = overviewPullsLoadingText
+		if ps := st.ProjectPullsSync(th.ProjectID); ps.FetchedAt.IsZero() {
+			switch {
+			case ps.Loading:
+				empty = overviewPullsLoadingText
+			case ps.Failures > 0:
+				empty = overviewPullsFailedText
+			}
 		}
 	}
 	overviewSection(c, "ov-prs-"+key, theme.SectionLabelSpec{Title: "Linked pull requests", Count: count}, empty, rows)
@@ -906,6 +911,9 @@ const (
 	// overviewPullsLoadingText stands in for the empty state until a
 	// project's first fetch lands.
 	overviewPullsLoadingText = "Loading pull requests…"
+	// overviewPullsFailedText stands in for the empty state while a
+	// project's first fetch has failed and its retry waits.
+	overviewPullsFailedText = "Couldn't load pull requests."
 )
 
 type overviewShownKey struct{}
