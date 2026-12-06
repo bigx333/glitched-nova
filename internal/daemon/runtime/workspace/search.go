@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -175,12 +176,13 @@ func (s *SearchService) resolveAllowedRoot(rootPath string) (string, error) {
 }
 
 func (s *SearchService) isAllowedSearchMatch(canonRoot, rel string) bool {
+	excludeAllDataDir := s.dataDir != "" && isContained(canonRoot, s.dataDir) && !isContained(s.dataDir, canonRoot)
 	abs := filepath.Join(canonRoot, filepath.FromSlash(rel))
-	if !isContained(canonRoot, abs) || isBlockedDataDir(s.dataDir, abs) {
+	if !isContained(canonRoot, abs) || isBlockedDataDir(s.dataDir, abs) || (excludeAllDataDir && isContained(s.dataDir, abs)) {
 		return false
 	}
 	resolved, err := filepath.EvalSymlinks(abs)
-	if err != nil || !isContained(canonRoot, resolved) || isBlockedDataDir(s.dataDir, resolved) {
+	if err != nil || !isContained(canonRoot, resolved) || isBlockedDataDir(s.dataDir, resolved) || (excludeAllDataDir && isContained(s.dataDir, resolved)) {
 		return false
 	}
 	return true
@@ -402,10 +404,14 @@ func (s *SearchService) searchContentRipgrep(ctx context.Context, rgPath, canonR
 			args = append(args, "--glob", g)
 		}
 	}
-	if s.dataDir != "" && isContained(canonRoot, s.dataDir) && canonRoot != s.dataDir {
-		if rel, err := filepath.Rel(canonRoot, s.dataDir); err == nil {
+	if s.dataDir != "" && isContained(canonRoot, s.dataDir) && !isContained(s.dataDir, canonRoot) {
+		if rel, err := filepath.Rel(normalizeForCompare(canonRoot), normalizeForCompare(s.dataDir)); err == nil {
 			escaped := ripgrepGlobEscaper.Replace(filepath.ToSlash(rel))
-			args = append(args, "--glob", "!/"+escaped, "--glob", "!/"+escaped+"/**")
+			globFlag := "--glob"
+			if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+				globFlag = "--iglob"
+			}
+			args = append(args, globFlag, "!/"+escaped, globFlag, "!/"+escaped+"/**")
 		}
 	}
 	args = append(args, "--", params.Query, ".")
@@ -658,6 +664,7 @@ func indexViaGit(ctx context.Context, canonRoot, dataDir string, capLimit int) (
 	if err != nil {
 		return nil, false
 	}
+	excludeAllDataDir := dataDir != "" && isContained(canonRoot, dataDir) && !isContained(dataDir, canonRoot)
 	parts := bytes.Split(out, []byte{0})
 	files := make([]string, 0, min(len(parts), capLimit))
 	for _, raw := range parts {
@@ -666,10 +673,10 @@ func indexViaGit(ctx context.Context, canonRoot, dataDir string, capLimit int) (
 		}
 		rel := string(raw)
 		abs := filepath.Join(canonRoot, filepath.FromSlash(rel))
-		if !isContained(canonRoot, abs) || isBlockedDataDir(dataDir, abs) {
+		if !isContained(canonRoot, abs) || isBlockedDataDir(dataDir, abs) || (excludeAllDataDir && isContained(dataDir, abs)) {
 			continue
 		}
-		if resolved, err := filepath.EvalSymlinks(abs); err == nil && (!isContained(canonRoot, resolved) || isBlockedDataDir(dataDir, resolved)) {
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil && (!isContained(canonRoot, resolved) || isBlockedDataDir(dataDir, resolved) || (excludeAllDataDir && isContained(dataDir, resolved))) {
 			continue
 		}
 		files = append(files, rel)

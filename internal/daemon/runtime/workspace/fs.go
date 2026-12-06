@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -170,7 +171,7 @@ func isBlockedDataDir(dataDir, absPath string) bool {
 	if dataDir == "" || !isContained(dataDir, absPath) {
 		return false
 	}
-	rel, err := filepath.Rel(dataDir, absPath)
+	rel, err := filepath.Rel(normalizeForCompare(dataDir), normalizeForCompare(absPath))
 	if err != nil {
 		return true
 	}
@@ -228,9 +229,17 @@ func isAllDigits(s string) bool {
 	return true
 }
 
+func normalizeForCompare(p string) string {
+	p = filepath.Clean(p)
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		return strings.ToLower(p)
+	}
+	return p
+}
+
 func isContained(root, target string) bool {
-	root = filepath.Clean(root)
-	target = filepath.Clean(target)
+	root = normalizeForCompare(root)
+	target = normalizeForCompare(target)
 	if target == root {
 		return true
 	}
