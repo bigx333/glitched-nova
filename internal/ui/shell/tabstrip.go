@@ -254,8 +254,8 @@ func renderWindowTab(c *ui.Context, st *state.AppState, tab state.Tab, stripHeig
 			Size(20, 20).
 			Padding(0).
 			Label("Close " + title)
-		if !active && !hovered {
-			closeBtn.Opacity(0).IgnoreInput(true)
+		if !active && !hovered && !closeBtn.Focused() {
+			closeBtn.Opacity(0)
 		}
 		closeBtn.OnClick(func() {
 			st.CloseTab(tab.ID)

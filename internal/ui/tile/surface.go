@@ -361,7 +361,7 @@ func renderLeaf(
 							case closeBtn.Hovered():
 								closeBtn.Background(p.Hover)
 								closeFg = p.Text
-							case !isSelected && !hovered:
+							case !isSelected && !hovered && !closeBtn.Focused():
 								// Kept in the layout so tabs do not shift on hover.
 								closeBtn.Opacity(0)
 							}
