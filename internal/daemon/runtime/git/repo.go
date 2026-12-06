@@ -387,7 +387,10 @@ func (r *Runner) Commit(ctx context.Context, dir, message string, paths []string
 
 // Push pushes the current or specified branch to remote.
 func (r *Runner) Push(ctx context.Context, dir, remote, branch string, setUpstream bool) error {
-	remote, err := validateGitArgOrDefault("remote", remote, "origin")
+	if strings.TrimSpace(remote) == "" && !strings.ContainsAny(remote, "\r\n\x00") {
+		remote = "origin"
+	}
+	remote, err := validateGitPath("remote", remote)
 	if err != nil {
 		return err
 	}
