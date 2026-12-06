@@ -3054,7 +3054,7 @@ func isPathWithin(target, base string) bool {
 	if target == "" || base == "" {
 		return false
 	}
-	rel, err := filepath.Rel(normalizeServerPathForCompare(base), normalizeServerPathForCompare(target))
+	rel, err := filepath.Rel(filepath.Clean(base), filepath.Clean(target))
 	if err != nil {
 		return false
 	}
@@ -3062,6 +3062,13 @@ func isPathWithin(target, base string) bool {
 		return true
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func isPathWithinCaseFolded(target, base string) bool {
+	if target == "" || base == "" {
+		return false
+	}
+	return isPathWithin(normalizeServerPathForCompare(target), normalizeServerPathForCompare(base))
 }
 
 func isAllowedDataDirWorkspace(dataDir, target string) bool {
@@ -3081,7 +3088,7 @@ func isAllowedDataDirWorkspace(dataDir, target string) bool {
 
 func (s *Server) validateAgentWorktreePath(ctx context.Context, rawPath, parentWorktreePath string) (string, error) {
 	target, err := canonicalWorkspacePath(rawPath)
-	if err != nil {
+	if err != nil || strings.TrimSpace(target) != target {
 		return "", protocol.NewRPCError(protocol.ErrCodeForbidden, fmt.Sprintf("worktreePath %q is not an allowed workspace", rawPath), false)
 	}
 	if dataDirRaw := strings.TrimSpace(s.cfg.DataDir); dataDirRaw != "" {
@@ -3089,7 +3096,7 @@ func (s *Server) validateAgentWorktreePath(ctx context.Context, rawPath, parentW
 		if derr != nil {
 			dataDir, derr = filepath.Abs(filepath.Clean(dataDirRaw))
 		}
-		if derr == nil && isPathWithin(target, dataDir) && !isAllowedDataDirWorkspace(dataDir, target) {
+		if derr == nil && isPathWithinCaseFolded(target, dataDir) && !isAllowedDataDirWorkspace(dataDir, target) {
 			return "", protocol.NewRPCError(protocol.ErrCodeForbidden, "worktreePath inside daemon data directory is forbidden", false)
 		}
 	}
