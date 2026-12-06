@@ -12,9 +12,9 @@ const (
 )
 
 var (
-	// dangerChargeAnim fades the glow. It moves nothing, so it still fades
-	// under reduced motion.
-	dangerChargeAnim = ui.Animation{Duration: MotionFast, Ease: EaseOut, NonMotion: true}
+	// dangerChargeAnim drives the hover glitch flicker. PressFade handles
+	// the border and glow color transition on its own, including reduced motion.
+	dangerChargeAnim = ui.Animation{Duration: MotionFast, Ease: EaseOut}
 	// dangerBurstAnim runs the strike. It is linear because fxStrobe reads
 	// it as time; under reduced motion it lands at once and draws nothing.
 	dangerBurstAnim = ui.Animation{Duration: MotionBase, Ease: ui.Linear}
@@ -39,9 +39,9 @@ func dangerCharge(c *ui.Context, b ui.Element, p Palette, face buttonFace, hover
 		b.Jump(dangerBurstKey, 0)
 	}
 
-	if charge > 0 {
-		b.Border(HairlineWidth, face.border.Mix(p.Danger, charge))
-		b.Shadow(0, 0, 12*charge, 0, p.Danger.Alpha(0.45*charge))
+	if hovered || pressed {
+		b.Border(HairlineWidth, p.Danger)
+		b.Shadow(0, 0, 12, 0, p.Danger.Alpha(0.45))
 	}
 	pressScale(c, b, pressed)
 	flicker := hovered && charge > 0 && charge < 1

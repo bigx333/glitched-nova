@@ -127,3 +127,16 @@ func TestDangerChargedReduceMotionSkipsStrike(t *testing.T) {
 		t.Fatal("reduced motion: held button still asks for frames")
 	}
 }
+
+func TestDangerChargedHoverSettlesWithinSingleFade(t *testing.T) {
+	clicks := 0
+	tt := chargedButtonTester(&clicks)
+	tt.SetDark(true)
+	tt.Advance(time.Second)
+	r, _ := tt.Find("Interrupt now")
+	tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	tt.Advance(theme.MotionFast + 40*time.Millisecond)
+	if tt.FramePending() {
+		t.Fatal("hover did not settle within single MotionFast pass (double-animation reset)")
+	}
+}
