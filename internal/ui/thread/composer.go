@@ -95,6 +95,8 @@ type composerState struct {
 
 	// Live Markdown styling of Draft, cached by text.
 	markdown composerMarkdownCache
+	// Code-block cards of Draft (composer_code_cards.go).
+	code composerCodeCards
 
 	// Inline drawers / popovers
 	ShowAttachBar     bool
@@ -1034,25 +1036,35 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 					placeholderColor = p.TextMuted
 				}
 
-				ta := ui.TextArea(c.Key(opts.KeyPrefix+"-textarea"), &cs.Draft).
-					Bind(&cs.InputHandle).
-					FillWidth().
-					MinHeight(64).
-					Lines(2, 10).
-					Placeholder(placeholder).
-					PlaceholderColor(placeholderColor).
-					Background(ui.Transparent).
-					Border(0, ui.Transparent).
-					FocusRing(false).
-					Padding(theme.Space12, theme.Space16, theme.Space4, theme.Space16).
-					Label(placeholder)
-				theme.Prose.Apply(ta).TextColor(p.Text)
+				// The text area sits in a box of its own, which holds the
+				// language buttons of its code cards over it.
+				var ta ui.Element
+				taBox := ui.Column(c.Key(opts.KeyPrefix + "-textarea-box")).FillWidth().Clip()
 				if opts.IsHome {
-					ta.Grow(1)
+					taBox.Grow(1)
 				}
-				if !ta.Composing() {
-					ta.TextRanges(cs.markdown.rangesFor(cs.Draft, composerMarkdownPaletteFor(p))...)
-				}
+				taBox.Children(func() {
+					ta = ui.TextArea(c.Key(opts.KeyPrefix+"-textarea"), &cs.Draft).
+						Bind(&cs.InputHandle).
+						FillWidth().
+						MinHeight(64).
+						Lines(2, 10).
+						Placeholder(placeholder).
+						PlaceholderColor(placeholderColor).
+						Background(ui.Transparent).
+						Border(0, ui.Transparent).
+						FocusRing(false).
+						Padding(composerTextPadTop, composerTextPadX, theme.Space4, composerTextPadX).
+						Label(placeholder)
+					theme.Prose.Apply(ta).TextColor(p.Text)
+					if opts.IsHome {
+						ta.Grow(1)
+					}
+					if !ta.Composing() {
+						ta.TextRanges(cs.markdown.rangesFor(cs.Draft, composerMarkdownPaletteFor(p))...)
+					}
+					renderComposerCodeCards(c, cs, ta, p, opts.KeyPrefix)
+				})
 				if cs.PendingCaretEnd {
 					cs.PendingCaretEnd = false
 					n := utf8.RuneCountInString(cs.Draft)
@@ -1073,6 +1085,10 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 						k.SetText(offeredSuggestion)
 						cs.Draft = offeredSuggestion
 						cs.PendingCaretEnd = true
+						return true
+					}
+					// Enter and Tab in a code block edit the code, as in T3 Code.
+					if (k.Key == ui.KeyEnter || k.Key == ui.KeyTab) && cs.code.takeKey(k.Key, k.Mods, k.Text()) {
 						return true
 					}
 					if k.Key == ui.KeyEscape {
