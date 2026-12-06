@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"path"
 	"slices"
 	"strings"
@@ -1513,15 +1514,21 @@ func renderEnvTakeover(c *ui.Context, st *state.AppState, s *Shell, p theme.Pale
 
 			ui.Column(c.Key("env-field-" + dKey)).FillWidth().Gap(6).Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Padding(0, 0, 0, 4).Children(func() {
-					Label(c, Mono, f.Key, p.Text).SingleLine().Grow(1).Basis(0).MinWidth(0)
+					Label(c, Mono, f.Key, p.Text).SingleLine().Grow(1).Basis(0).MinWidthPercent(45)
 					if f.URL != "" {
 						urlStr := f.URL
-						Button(c, "env-url-"+dKey, ButtonSpec{
+						dest := urlStr
+						if u, err := url.Parse(urlStr); err == nil && u.Host != "" {
+							dest = u.Host
+						}
+						ButtonFrame(c, "env-url-"+dKey, ButtonSpec{
 							Variant:     ButtonGhost,
 							Compact:     true,
-							Label:       "Get key",
 							AccessLabel: "Get key " + urlStr,
-						}).Role(ui.RoleLink).Margin(-4, 0, -4, 0).OnClick(func() {
+						}, func(ui.Color) {
+							ui.Text(c, "Get key").SingleLine().Shrink(0)
+							Label(c, Meta, "· "+dest, p.TextMuted).SingleLine().MinWidth(0)
+						}).Role(ui.RoleLink).Margin(-4, 0, -4, 0).Shrink(1).OnClick(func() {
 							services.OpenURL(urlStr)
 						})
 					}

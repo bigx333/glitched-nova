@@ -319,6 +319,9 @@ func button(c *ui.Context, key any, spec ButtonSpec, square bool, content func(i
 		}
 		if square {
 			face.Padding(0).Width(h).Grow(0)
+		} else {
+			// A caller that lets the button shrink cuts its content.
+			face.MinWidth(0)
 		}
 		face.Children(func() { content(f.ink) })
 	})
