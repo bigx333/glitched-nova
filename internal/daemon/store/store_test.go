@@ -453,6 +453,70 @@ func TestEventSinkIdempotenceReplayPruneAndOutboxRecovery(t *testing.T) {
 	}
 }
 
+func TestClaimOutboxEffectsGlobalLaneDoesNotStealThreadEffects(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	sink := s.EventSink()
+
+	thr, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Thread Lane"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	threadCommit, err := sink.Commit(ctx, CommitRequest{
+		ThreadID: thr.ID,
+		Effects: []EffectInput{
+			{ThreadID: thr.ID, Kind: "provider-turn.start", Payload: json.RawMessage(`{"runId":"r1"}`), ReplaySafe: false, MaxAttempts: 2},
+		},
+	})
+	if err != nil || len(threadCommit.EffectIDs) != 1 {
+		t.Fatalf("Commit thread effect = (%+v, %v)", threadCommit, err)
+	}
+	threadEffectID := threadCommit.EffectIDs[0]
+
+	globalCommit, err := sink.Commit(ctx, CommitRequest{
+		Effects: []EffectInput{
+			{ThreadID: "", Kind: "maintenance.sweep", Payload: json.RawMessage(`{"scope":"global"}`), ReplaySafe: true, MaxAttempts: 2},
+		},
+	})
+	if err != nil || len(globalCommit.EffectIDs) != 1 {
+		t.Fatalf("Commit global effect = (%+v, %v)", globalCommit, err)
+	}
+	globalEffectID := globalCommit.EffectIDs[0]
+
+	globalClaimed, err := sink.ClaimOutboxEffects(ctx, "", 10, nowUTC())
+	if err != nil {
+		t.Fatalf("ClaimOutboxEffects global: %v", err)
+	}
+	if len(globalClaimed) != 1 || globalClaimed[0].ID != globalEffectID || globalClaimed[0].ThreadID != "" {
+		t.Fatalf("global claim = %+v, want single global effect id=%d with empty thread_id", globalClaimed, globalEffectID)
+	}
+
+	pendingThread, err := sink.ListOutboxEffects(ctx, thr.ID, OutboxStatusPending)
+	if err != nil {
+		t.Fatalf("ListOutboxEffects pending: %v", err)
+	}
+	if len(pendingThread) != 1 || pendingThread[0].ID != threadEffectID {
+		t.Fatalf("pending thread effects = %+v, want thread effect id=%d still pending", pendingThread, threadEffectID)
+	}
+
+	globalClaimedAgain, err := sink.ClaimOutboxEffects(ctx, "", 10, nowUTC())
+	if err != nil {
+		t.Fatalf("ClaimOutboxEffects global second call: %v", err)
+	}
+	if len(globalClaimedAgain) != 0 {
+		t.Fatalf("second global claim = %+v, want 0 effects", globalClaimedAgain)
+	}
+
+	threadClaimed, err := sink.ClaimOutboxEffects(ctx, thr.ID, 10, nowUTC())
+	if err != nil {
+		t.Fatalf("ClaimOutboxEffects thread: %v", err)
+	}
+	if len(threadClaimed) != 1 || threadClaimed[0].ID != threadEffectID || threadClaimed[0].ThreadID != thr.ID {
+		t.Fatalf("thread claim = %+v, want thread effect id=%d thread_id=%q", threadClaimed, threadEffectID, thr.ID)
+	}
+}
+
 func TestRunJournalBatchingTornTailShutdownAndLazyRead(t *testing.T) {
 	dir := t.TempDir()
 	j, err := NewRunJournal(dir, JournalOptions{
