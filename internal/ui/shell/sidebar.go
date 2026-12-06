@@ -1569,19 +1569,26 @@ func renderThreadRow(c *ui.Context, st *state.AppState, act *sidebarActivityStat
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
 				theme.Label(c, theme.BodyStrong, title, titleColor).SingleLine().Grow(1).Shrink(1)
-				// Hover swaps the time for the row's actions.
-				if hovered {
-					more := theme.Button(c, "trow-more-"+groupKey+"-"+th.ID, theme.ButtonSpec{
-						Variant: theme.ButtonGhost,
-						Size:    theme.SizeCompact,
-						Icon:    "ellipsis",
-						Tooltip: "Thread actions",
-					}).Size(20, 16)
-					more.PopoverMenuButton(func(m *ui.Menu) {
-						buildThreadContextMenu(c, m, st, act, th, curCat)
-					}, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
-				} else if relTime != "" {
-					theme.Tabular(theme.Label(c, theme.Small, relTime, p.TextFaint)).SingleLine().Shrink(0)
+				// Hover swaps the time for the row's actions. The button stays
+				// built so its menu survives the pointer leaving the row.
+				more := theme.Button(c, "trow-more-"+groupKey+"-"+th.ID, theme.ButtonSpec{
+					Variant: theme.ButtonGhost,
+					Size:    theme.SizeCompact,
+					Icon:    "ellipsis",
+					Tooltip: "Thread actions",
+				}).Size(20, 16).Absolute().Right(0).Top(0)
+				more.PopoverMenuButton(func(m *ui.Menu) {
+					buildThreadContextMenu(c, m, st, act, th, curCat)
+				}, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
+				showMore := hovered || more.Focused()
+				if !showMore {
+					more.Opacity(0)
+				}
+				if relTime != "" {
+					age := theme.Tabular(theme.Label(c, theme.Small, relTime, p.TextFaint)).SingleLine().Shrink(0)
+					if showMore {
+						age.Opacity(0)
+					}
 				}
 			})
 
