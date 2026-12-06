@@ -457,7 +457,7 @@ func renderThreadActionHeader(
 		Shrink(0).
 		Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(7).Grow(1).Children(func() {
-				ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
+				renderThreadHeaderTitle(c, st, th, threadID, title)
 				if inPlanMode {
 					theme.Badge(c, "Plan mode", tk.Info, p.InfoSoft)
 				}
@@ -513,6 +513,42 @@ func renderThreadActionHeader(
 			}
 		})
 	hairlineDivider(c, tk)
+}
+
+// renderThreadHeaderTitle renders the header title. A Captain's title is
+// renamed in place by double-click or its context menu's Rename….
+func renderThreadHeaderTitle(c *ui.Context, st *state.AppState, th *protocol.Thread, threadID, title string) {
+	p := theme.Current(c)
+	if th == nil || th.Kind != protocol.ThreadKindCaptain || state.IsPendingLaunchID(threadID) {
+		ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
+		return
+	}
+	if st.Rename.Editing(threadID, state.RenameSurfaceHeader) {
+		theme.InlineEdit(c.Key("chat-hdr-rename-"+threadID), &st.Rename.Draft, theme.InlineEditOptions{
+			Label:     "Captain name",
+			MaxLength: state.MaxThreadTitleLen,
+			OnCommit:  st.CommitThreadRename,
+			OnCancel:  func() { st.CancelThreadRenameFor(threadID, state.RenameSurfaceHeader) },
+		}).MaxWidth(420)
+		return
+	}
+	rename := func() { st.BeginThreadRename(threadID, state.RenameSurfaceHeader) }
+	el := ui.Row(c.Key("chat-hdr-title-"+threadID)).
+		AlignItems(ui.Center).
+		Shrink(1).
+		MinWidth(0).
+		Tooltip("Double-click to rename").
+		Children(func() {
+			ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
+		})
+	el.PopoverMenu(func(m *ui.Menu) {
+		if m.Item("Rename…").Chosen() {
+			rename()
+		}
+	})
+	if el.DoubleClicked() {
+		rename()
+	}
 }
 
 func buildMarkdownOptions(
