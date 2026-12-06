@@ -754,19 +754,10 @@ func (m *MobileHubManager) applyMobileHubViewsOnUI(views []state.HubProfileView,
 	m.state.ActiveHub = state.HubProfileView{}
 }
 
-func (m *MobileHubManager) findSavedRemoteLocked(hostID, httpBase string) *client.HubProfile {
+func (m *MobileHubManager) findSavedRemoteLocked(_ string, httpBase string) *client.HubProfile {
 	profiles, _, err := m.store.List()
 	if err != nil {
 		return nil
-	}
-	hostID = strings.TrimSpace(hostID)
-	if hostID != "" {
-		for i := range profiles {
-			if profiles[i].Kind == client.HubKindRemote && profiles[i].HostID == hostID {
-				cp := profiles[i]
-				return &cp
-			}
-		}
 	}
 	for i := range profiles {
 		if profiles[i].Kind == client.HubKindRemote && strings.EqualFold(strings.TrimRight(profiles[i].Address, "/"), strings.TrimRight(httpBase, "/")) {
