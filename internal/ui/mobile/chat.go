@@ -1014,9 +1014,6 @@ func renderMobileHTMLVisualCard(c *ui.Context, st *state.AppState, p theme.Palet
 			Label:    "Open Visual",
 			Disabled: !hasURL,
 		}).FillWidth()
-		if !hasURL {
-			openBtn.Opacity(0.45)
-		}
 		openBtn.OnClick(func() {
 			if !hasURL {
 				return
@@ -1465,9 +1462,6 @@ func renderClarifyTakeover(c *ui.Context, st *state.AppState, s *Shell, p theme.
 					AccessLabel: "Next question",
 					Disabled:    !canConfirm,
 				}).MinWidth(112)
-				if !canConfirm {
-					next.Opacity(0.45)
-				}
 				next.OnClick(func() {
 					if canConfirm {
 						mygo.Haptics.Selection()
@@ -1480,9 +1474,6 @@ func renderClarifyTakeover(c *ui.Context, st *state.AppState, s *Shell, p theme.
 					Label:    "Confirm",
 					Disabled: !canConfirm,
 				}).MinWidth(112)
-				if !canConfirm {
-					confirm.Opacity(0.45)
-				}
 				confirm.OnClick(confirmClarify)
 			}
 		})

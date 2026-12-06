@@ -480,7 +480,7 @@ func renderNewCaptainSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.
 			launchLbl = "Launching…"
 		}
 		ui.Row(c).FillWidth().Padding(12, ScreenMargin, 8, ScreenMargin).Shrink(0).Children(func() {
-			btn := Button(c, "mobile-cap-launch-btn", ButtonSpec{
+			Button(c, "mobile-cap-launch-btn", ButtonSpec{
 				Variant:     ButtonPrimary,
 				Label:       launchLbl,
 				AccessLabel: "Launch Captain",
@@ -492,9 +492,6 @@ func renderNewCaptainSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.
 					launchMobileCaptain(st, s)
 				}
 			})
-			if launchDisabled {
-				btn.Opacity(0.5)
-			}
 		})
 	})
 }

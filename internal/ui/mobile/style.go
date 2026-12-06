@@ -294,6 +294,11 @@ func Button(c *ui.Context, key any, spec ButtonSpec) ui.Element {
 func button(c *ui.Context, key any, spec ButtonSpec, square bool, content func(ink ui.Color)) ui.Element {
 	p := theme.Current(c)
 	f := buttonFaceOf(p, spec.Variant, spec.Tone)
+	if spec.Disabled {
+		// Every variant goes neutral. TextFaint alone falls under 3:1 on the
+		// Hover fill in dark, so the ink leans a third toward TextMuted.
+		f = buttonFace{p.Hover, p.Hover, p.TextFaint.Mix(p.TextMuted, 0.35)}
+	}
 	h, radius, padX, gap, style := ButtonHeight, RadiusControl, float32(18), float32(8), RowTitle
 	if spec.Compact {
 		h, radius, padX, gap, style = CompactHeight, RadiusChip, 12, 6, MetaStrong
@@ -304,7 +309,7 @@ func button(c *ui.Context, key any, spec ButtonSpec, square bool, content func(i
 			fill = f.pressed
 		}
 		style.Apply(face).Padding(0, padX).Gap(gap).Radius(radius).Background(fill).TextColor(f.ink)
-		if spec.Variant == ButtonPrimary || spec.Variant == ButtonDangerFilled {
+		if !spec.Disabled && (spec.Variant == ButtonPrimary || spec.Variant == ButtonDangerFilled) {
 			face.InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.18))
 		}
 		if square {
@@ -315,7 +320,8 @@ func button(c *ui.Context, key any, spec ButtonSpec, square bool, content func(i
 	if name := nonEmpty(spec.AccessLabel, spec.Label); name != "" {
 		b.Label(name)
 	}
-	return b.Disabled(spec.Disabled)
+	// The disabled face above replaces MyGo's half-opacity dimming.
+	return b.Disabled(spec.Disabled).DimDisabled(false)
 }
 
 // FloatingButton builds the 56-point accent circle of a screen's one
