@@ -1669,7 +1669,6 @@ func renderTouchComposer(
 	bottomBarVisible bool,
 ) {
 	_ = bottomBarVisible
-	padBottom := float32(10)
 
 	isCaptain := th != nil && th.Kind == protocol.ThreadKindCaptain
 	provID, modelID, effort, speed, perm, hostID, projID := activeComposerConfig(st, s, th)
@@ -1690,213 +1689,238 @@ func renderTouchComposer(
 
 	ui.Column(c.Key("mobile-composer-dock")).
 		FillWidth().
-		Padding(6, 12, padBottom, 12).
-		Gap(6).
+		Padding(6, 12, 4, 12).
+		Gap(8).
 		Shrink(0).
 		Children(func() {
-			// 1-tap ghost prompt suggestion pill directly above the composer input card.
+			// 1-tap prompt suggestion pill directly above the composer card.
 			if threadID != "" && !isPending && !isWorking && !s.Sending && strings.TrimSpace(s.DraftText) == "" {
 				if suggestedText, _, ok := st.ActivePromptSuggestion(threadID); ok {
 					renderMobilePromptSuggestionPill(c, st, s, p, threadID, suggestedText)
 				}
 			}
 
-			// Floating Radius(20) frosted card with Glitched WorkingGlow.
+			// The composer card: Card surface, accent ring and glow on focus,
+			// the working glow while an agent runs.
 			card := ui.Column(c.Key("mobile-composer-card")).
 				FillWidth().
-				Radius(20).
-				Padding(10, 12, 10, 12).
-				Gap(8)
-			theme.Frosted(c, card, p)
-			theme.WorkingGlow(c, card, isWorking && !isPending, 20, p.Accent)
+				Radius(RadiusComposer).
+				Padding(8, 8, 8, 14).
+				Gap(4)
+			CardFill(card, p)
+			focus := float32(0)
+			if card.FocusWithin() || s.ComposerHandle.Focused(c) {
+				focus = 1
+			}
+			if k := card.AnimateTo("composer-focus", focus, ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut}); k > 0.01 {
+				card.Shadow(0, 0, 0, 1, p.Accent.Alpha(0.6*k)).Shadow(0, 8, 30, 0, p.Accent.Alpha(0.14*k))
+			}
+			theme.WorkingGlow(c, card, isWorking && !isPending, RadiusComposer, p.Accent)
 
 			card.Children(func() {
-				// Multiline text input
-				ui.TextArea(c.Key("mobile-composer-input"), &s.DraftText).
+				input := ui.TextArea(c.Key("mobile-composer-input"), &s.DraftText).
 					Bind(&s.ComposerHandle).
 					FillWidth().
-					MinHeight(44).
-					MaxHeight(120).
-					Padding(4, 2).
+					Lines(1, 5).
+					MinHeight(0).
+					Padding(13, 6, 13, 0).
 					Background(ui.Transparent).
-					Border(0, ui.Transparent).
-					FontSize(15).
-					TextColor(p.Text).
+					Border(0, ui.Transparent)
+				RowTitle.Apply(input).FontWeight(typeScale[Body].Weight)
+				input.TextColor(p.Text).
+					PlaceholderColor(p.TextFaint).
 					Placeholder(composerPlaceholder).
 					Label("Message")
 
-				// Bottom control strip: Model pill, optional Speed pill, Access pill, circular 36x36 Send/Stop button
+				// Control row: model, speed and access chips in one row that
+				// scrolls sideways, then the send or stop button.
 				ui.Row(c.Key("mobile-composer-controls")).
 					FillWidth().
 					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
 					Gap(8).
 					Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Wrap().Gap(6).Grow(1).Basis(0).Children(func() {
-							// Model & effort trigger pill
-							modelLabel := shortModelLabel(st, hostID, modelID)
-							if effort != "" {
-								modelLabel += " · " + effortShortLabel(effort)
-							}
-							ui.Row(c.Key("mobile-model-pill")).
-								MinHeight(36).
-								Padding(6, 10).
-								Gap(6).
-								AlignItems(ui.Center).
-								Radius(18).
-								Background(p.SurfaceHover).
-								Border(1, p.Border).
-								Role(ui.RoleButton).
-								Label("Model " + modelLabel).
-								OnClick(func() {
-									mygo.Haptics.Selection()
-									s.ModelSheetOpen = true
-								}).
-								Children(func() {
-									theme.ProviderTile(c, provID, 18)
-									ui.Text(c, modelLabel).
-										FontSize(12).
-										FontWeight(500).
-										TextColor(p.Text).
-										MaxLines(1).
-										SingleLine()
+						ui.ScrollHorizontal(c.Key("mobile-composer-chips")).
+							Grow(1).
+							Basis(0).
+							MinWidth(0).
+							Margin(0, 0, 0, -6).
+							Children(func() {
+								ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+									renderComposerChips(c, st, s, p, provID, modelID, hostID, effort, speed, perm, isCaptain)
 								})
-
-							// Active electric lightning speed pill (Fast / Superfast)
-							if speed == protocol.ModelSpeedFast || speed == protocol.ModelSpeedUltrafast {
-								spLabel, spFG, spBG := speedModeVisuals(speed)
-								ui.Box(c.Key("mobile-speed-pill-wrap")).Shrink(0).Children(func() {
-									ui.Row(c.Key("mobile-speed-pill")).
-										MinHeight(36).
-										Padding(6, 10).
-										Gap(5).
-										AlignItems(ui.Center).
-										Radius(18).
-										Background(spBG).
-										Border(1, spFG.Alpha(0.45)).
-										Role(ui.RoleButton).
-										Label("Speed " + spLabel).
-										OnClick(func() {
-											mygo.Haptics.Selection()
-											s.ModelSheetOpen = true
-										}).
-										Children(func() {
-											ui.Icon(c, theme.ZapSVG(true)).FontSize(13).TextColor(spFG)
-											ui.Text(c, spLabel).
-												FontSize(12).
-												FontWeight(600).
-												TextColor(spFG).
-												SingleLine()
-										})
-									theme.ElectricBorder(c, string(speed), s.SpeedChangedAt, 18)
-								})
-							}
-
-							// Access permission trigger pill (strictly 3 levels; hidden for Captains which always run Full access)
-							if !isCaptain {
-								accLabel, accIcon, accFG, accBG := accessModeVisuals(p, perm)
-								ui.Row(c.Key("mobile-access-pill")).
-									MinHeight(36).
-									Padding(6, 10).
-									Gap(5).
-									AlignItems(ui.Center).
-									Radius(18).
-									Background(accBG).
-									Border(1, accFG.Alpha(0.28)).
-									Role(ui.RoleButton).
-									Label("Access " + accLabel).
-									OnClick(func() {
-										mygo.Haptics.Selection()
-										s.AccessSheetOpen = true
-									}).
-									Children(func() {
-										if accIcon != nil {
-											ui.Icon(c, accIcon).FontSize(13).TextColor(accFG)
-										}
-										ui.Text(c, accLabel).
-											FontSize(12).
-											FontWeight(600).
-											TextColor(accFG).
-											SingleLine()
-									})
-							}
+							})
+						renderComposerSendButton(c, st, s, p, threadID, isWorking, isPending, func() {
+							sendMobileMessage(st, s, threadID, provID, modelID, effort, speed, perm, hostID, projID)
 						})
-
-						// Circular 36x36 Radius(18) Send / Stop button
-						if isWorking && !isPending {
-							stopBtn := ui.Row(c.Key("mobile-stop-btn")).
-								Size(36, 36).
-								Center().
-								Radius(18).
-								Background(p.Red).
-								Role(ui.RoleButton).
-								Label("Stop run").
-								OnClick(func() {
-									mygo.Haptics.Medium()
-									stopMobileThread(st, threadID)
-								})
-							stopBtn.Draw(func(pt *ui.Painter, r ui.Rect) {
-								sq := ui.Rect{X: r.X + 12, Y: r.Y + 12, W: 12, H: 12}
-								pt.Fill(sq, ui.Hex("#ffffff"), 2.5)
-							})
-						} else {
-							canSend := !isPending && strings.TrimSpace(s.DraftText) != "" && !s.Sending
-							sendBG := p.Accent
-							if !canSend {
-								sendBG = p.BorderStrong
-							}
-							sendBtn := ui.Row(c.Key("mobile-send-btn")).
-								Size(36, 36).
-								Center().
-								Radius(18).
-								Background(sendBG).
-								Role(ui.RoleButton).
-								Label("Send message").
-								Disabled(!canSend).
-								OnClick(func() {
-									if canSend {
-										mygo.Haptics.Light()
-										sendMobileMessage(st, s, threadID, provID, modelID, effort, speed, perm, hostID, projID)
-									}
-								})
-							sendBtn.Draw(func(pt *ui.Painter, r ui.Rect) {
-								cx, cy := r.X+r.W/2, r.Y+r.H/2
-								var path ui.Path
-								path.MoveTo(cx, cy+6).LineTo(cx, cy-6)
-								path.MoveTo(cx-5, cy-1).LineTo(cx, cy-6).LineTo(cx+5, cy-1)
-								pt.StrokePath(&path, 2, ui.Hex("#ffffff"))
-							})
-						}
 					})
 			})
 
-			// Subtle host & project bar below composer -> opens Project & Host Sheet
+			// Target line under the composer -> opens the Project & Host sheet.
 			hostName := st.HostDisplayName(hostID)
-			projName := projectNameByID(st, projID)
-			ctxText := hostName
-			if projName != "" {
+			ctxText := hostName + " · Scratch workspace"
+			if projName := projectNameByID(st, projID); projName != "" {
 				ctxText = hostName + " · " + projName
-			} else {
-				ctxText = hostName + " · Scratch workspace"
 			}
-			ui.Row(c.Key("mobile-project-host-bar")).
+			bar := ui.Row(c.Key("mobile-project-host-bar")).
 				FillWidth().
-				MinHeight(32).
-				Padding(4, 10).
+				MinHeight(HitMin).
+				Padding(0, 10).
+				Gap(6).
 				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Radius(10).
+				Radius(RadiusControl).
 				Role(ui.RoleButton).
 				Label("Project and host " + ctxText).
 				OnClick(func() {
 					mygo.Haptics.Selection()
 					s.ProjectSheetOpen = true
-				}).
-				Children(func() {
-					ui.Text(c, ctxText).FontSize(12).TextColor(p.TextMuted).MaxLines(1).SingleLine()
-					ui.Text(c, "Change ›").FontSize(12).FontWeight(500).TextColor(p.TextMuted).SingleLine()
 				})
+			PressFill(bar, p).Children(func() {
+				Label(c, Meta, ctxText, p.TextMuted).SingleLine().Grow(1).Basis(0).MinWidth(0)
+				Label(c, Meta, "Change", p.TextSecondary).SingleLine().Shrink(0)
+				theme.Icon(c, "chevron.right", 11, p.TextFaint).Shrink(0)
+			})
 		})
+}
+
+// composerChip is a control in the composer's chip row: a 36-point face on
+// the quiet hover fill, in a 44-point hit area, with no outline. fill
+// replaces the hover fill when it is set, as for a speed or access tint.
+func composerChip(c *ui.Context, key, label string, fill ui.Color, content func()) ui.Element {
+	p := theme.Current(c)
+	if fill == (ui.Color{}) {
+		fill = p.Hover
+	}
+	hit := ui.ButtonBase(c.Key(key)).Height(HitMin).AlignItems(ui.Center).Shrink(0).Label(label)
+	if hit.Pressed() {
+		fill = theme.Over(p.Active, fill)
+	}
+	return hit.Children(func() {
+		face := ui.Row(c).
+			Height(CompactHeight).
+			Padding(0, 10).
+			Gap(6).
+			AlignItems(ui.Center).
+			Radius(RadiusChip).
+			Background(fill).
+			Transition(theme.PressFade)
+		face.Children(content)
+	})
+}
+
+func renderComposerChips(
+	c *ui.Context,
+	st *state.AppState,
+	s *Shell,
+	p theme.Palette,
+	provID, modelID, hostID string,
+	effort protocol.ReasoningEffort,
+	speed protocol.ModelSpeed,
+	perm protocol.PermissionMode,
+	isCaptain bool,
+) {
+	openModel := func() {
+		mygo.Haptics.Selection()
+		s.ModelSheetOpen = true
+	}
+
+	// Model: provider tile, short name, effort as a tonal chip.
+	name := shortModelLabel(st, hostID, modelID)
+	label := name
+	if effort != "" {
+		label += " · " + effortShortLabel(effort)
+	}
+	composerChip(c, "mobile-model-pill", "Model "+label, ui.Color{}, func() {
+		theme.ProviderTile(c, provID, 20)
+		Label(c, MetaStrong, name, p.Text).SingleLine()
+		if effort != "" {
+			Chip(c, theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneAccent, Label: effortShortLabel(effort)}).Height(22)
+		}
+	}).OnClick(openModel)
+
+	// Speed: Fast / Superfast keep their electric tint and border.
+	if speed == protocol.ModelSpeedFast || speed == protocol.ModelSpeedUltrafast {
+		spLabel, spFG, spBG := speedModeVisuals(speed)
+		ui.Box(c.Key("mobile-speed-pill-wrap")).Shrink(0).Children(func() {
+			composerChip(c, "mobile-speed-pill", "Speed "+spLabel, spBG, func() {
+				ui.Icon(c, theme.ZapSVG(true)).Size(14, 14).TextColor(spFG)
+				Label(c, MetaStrong, spLabel, spFG).SingleLine()
+				theme.ElectricBorder(c, string(speed), s.SpeedChangedAt, RadiusChip)
+			}).OnClick(openModel)
+		})
+	}
+
+	// Access: strictly 3 levels; hidden for Captains, which always run Full access.
+	if !isCaptain {
+		accLabel, accIcon, accFG, accBG := accessModeVisuals(p, perm)
+		if perm != protocol.PermissionAutoEdit && perm != protocol.PermissionFullAccess {
+			// The default level is a quiet ghost chip, not a muted one.
+			accFG, accBG = p.TextSecondary, ui.Color{}
+		}
+		composerChip(c, "mobile-access-pill", "Access "+accLabel, accBG, func() {
+			if accIcon != nil {
+				ui.Icon(c, accIcon).Size(16, 16).TextColor(accFG)
+			}
+			Label(c, MetaStrong, accLabel, accFG).SingleLine()
+		}).OnClick(func() {
+			mygo.Haptics.Selection()
+			s.AccessSheetOpen = true
+		})
+	}
+}
+
+// renderComposerSendButton is the 36-point send or stop circle in a 44-point
+// hit area: accent with text to send, raised and faint when empty, a danger
+// tint to stop a run.
+func renderComposerSendButton(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, threadID string, isWorking, isPending bool, send func()) {
+	const size = CompactHeight
+	if isWorking && !isPending {
+		stop := ui.ButtonBase(c.Key("mobile-stop-btn")).
+			Size(HitMin, HitMin).
+			Shrink(0).
+			Label("Stop run").
+			OnClick(func() {
+				mygo.Haptics.Medium()
+				stopMobileThread(st, threadID)
+			})
+		fill := p.Danger.Alpha(0.16)
+		if stop.Pressed() {
+			fill = p.Danger.Alpha(0.26)
+		}
+		ink := p.DangerInk
+		stop.Draw(func(pt *ui.Painter, r ui.Rect) {
+			cx, cy := r.X+r.W/2, r.Y+r.H/2
+			pt.Fill(ui.Rect{X: cx - size/2, Y: cy - size/2, W: size, H: size}, fill, size/2)
+			pt.Fill(ui.Rect{X: cx - 6, Y: cy - 6, W: 12, H: 12}, ink, 3)
+		})
+		return
+	}
+	canSend := !isPending && strings.TrimSpace(s.DraftText) != "" && !s.Sending
+	fill, ink := p.SurfaceElevated, p.TextFaint
+	if canSend {
+		fill, ink = p.Accent, p.AccentText
+	}
+	btn := ui.ButtonBase(c.Key("mobile-send-btn")).
+		Size(HitMin, HitMin).
+		Shrink(0).
+		Label("Send message").
+		Disabled(!canSend).
+		OnClick(func() {
+			if canSend {
+				mygo.Haptics.Light()
+				send()
+			}
+		})
+	if canSend && btn.Pressed() {
+		fill = p.AccentPressed
+	}
+	btn.Draw(func(pt *ui.Painter, r ui.Rect) {
+		cx, cy := r.X+r.W/2, r.Y+r.H/2
+		pt.Fill(ui.Rect{X: cx - size/2, Y: cy - size/2, W: size, H: size}, fill, size/2)
+		var path ui.Path
+		path.MoveTo(cx, cy+6).LineTo(cx, cy-6)
+		path.MoveTo(cx-5, cy-1).LineTo(cx, cy-6).LineTo(cx+5, cy-1)
+		pt.StrokePath(&path, 2, ink)
+	})
 }
 
 func renderMobilePromptSuggestionPill(
@@ -1909,20 +1933,17 @@ func renderMobilePromptSuggestionPill(
 ) {
 	pill := ui.Row(c.Key("mobile-prompt-suggestion-" + threadID)).
 		FillWidth().
-		MinHeight(44).
-		Radius(16).
+		MinHeight(ButtonHeight).
 		AlignItems(ui.Center).
 		Shrink(0)
-	theme.Frosted(c, pill, p)
-	pill.Border(1, p.Accent.Alpha(0.32))
-
-	pill.Children(func() {
-		ui.Row(c.Key("mobile-prompt-suggestion-accept-"+threadID)).
+	theme.PopoverSurface(pill, p).Radius(24).Clip().Children(func() {
+		accept := ui.Row(c.Key("mobile-prompt-suggestion-accept-"+threadID)).
 			Grow(1).
 			Basis(0).
-			MinHeight(44).
-			Padding(8, 6, 8, 12).
-			Gap(8).
+			MinWidth(0).
+			MinHeight(ButtonHeight).
+			Padding(8, 4, 8, 16).
+			Gap(10).
 			AlignItems(ui.Center).
 			Role(ui.RoleButton).
 			Label("Use suggested prompt: " + suggestedText).
@@ -1930,32 +1951,20 @@ func renderMobilePromptSuggestionPill(
 				mygo.Haptics.Selection()
 				s.DraftText = suggestedText
 				s.ComposerHandle.Focus(c)
-			}).
-			Children(func() {
-				theme.Icon(c, "sparkles", 14, p.AccentInk).Shrink(0)
-				ui.Column(c).Grow(1).Basis(0).Children(func() {
-					ui.Text(c, suggestedText).
-						FontSize(13.5).
-						FontWeight(500).
-						TextColor(p.Text).
-						MaxLines(2)
-				})
 			})
-
-		ui.Row(c.Key("mobile-prompt-suggestion-dismiss-"+threadID)).
-			Size(44, 44).
-			Center().
-			Radius(16).
-			Shrink(0).
-			Role(ui.RoleButton).
-			Label("Dismiss suggested prompt").
-			OnClick(func() {
-				mygo.Haptics.Selection()
-				st.DismissPromptSuggestion(threadID)
-			}).
-			Children(func() {
-				theme.Icon(c, "xmark", 12, p.TextMuted)
-			})
+		PressFill(accept, p).Children(func() {
+			theme.Icon(c, "sparkles", 16, p.AccentInk).Shrink(0)
+			Label(c, Body, suggestedText, p.Text).MaxLines(2).Grow(1).Basis(0).MinWidth(0)
+		})
+		Button(c, "mobile-prompt-suggestion-dismiss-"+threadID, ButtonSpec{
+			Variant:     ButtonGhost,
+			Compact:     true,
+			Icon:        "xmark",
+			AccessLabel: "Dismiss suggested prompt",
+		}).Margin(0, 4, 0, 0).OnClick(func() {
+			mygo.Haptics.Selection()
+			st.DismissPromptSuggestion(threadID)
+		})
 	})
 }
 
