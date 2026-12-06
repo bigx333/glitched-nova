@@ -41,24 +41,17 @@ func CommandPalette(c *ui.Context, st *state.AppState) ui.Element {
 	var toExecute func()
 
 	dlg := ui.DialogBase(c.Key("cmdk-dialog"), &st.CommandPalette.Open, func(backdrop, panel ui.Element) {
-		scrim := ui.RGBA(0, 0, 0, 0.40)
-		if p.Dark {
-			scrim = ui.RGBA(0, 0, 0, 0.55)
-		}
 		backdrop.
-			Background(scrim).
+			Background(p.Scrim).
 			Justify(ui.Start).
 			AlignItems(ui.Center).
-			Padding(72, 16, 16, 16)
+			Padding(72, theme.Space16, theme.Space16, theme.Space16)
 
-		panel.
+		theme.ModalSurface(panel, p).
 			Width(620).
 			MaxHeight(460).
-			Radius(theme.PanelRadius).
-			Background(p.Popover).
-			Border(theme.HairlineWidth, p.Border).
-			Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.18)).
-			Clip()
+			Clip().
+			Transition(theme.Enter(c, theme.EnterPop))
 
 		// Keyboard navigation inside Command Palette
 		if panel.OverlayShortcut(0, ui.KeyDown) && len(items) > 0 {
@@ -71,11 +64,11 @@ func CommandPalette(c *ui.Context, st *state.AppState) ui.Element {
 			toExecute = items[st.CommandPalette.SelectedIndex].Run
 		}
 
-		// Search input header
+		// Search field: the palette's own edge is its border.
 		ui.Row(c.Key("cmdk-header")).
 			FillWidth().
 			Height(48).
-			Padding(0, 14).
+			Padding(0, theme.Space16).
 			AlignItems(ui.Center).
 			Gap(10).
 			Shrink(0).
@@ -84,9 +77,9 @@ func CommandPalette(c *ui.Context, st *state.AppState) ui.Element {
 				if strings.HasPrefix(strings.TrimSpace(st.CommandPalette.Query), ">") {
 					icon = "chevron.right"
 				}
-				theme.Icon(c, icon, 15, p.Accent)
+				theme.Icon(c, icon, theme.IconRow, p.TextMuted)
 
-				inp := ui.TextInput(c.Key("cmdk-input"), &st.CommandPalette.Query).
+				inp := theme.Field(c.Key("cmdk-input"), &st.CommandPalette.Query, theme.FieldSpec{Bare: true, Size: theme.SizeLarge}).
 					Bind(&st.CommandPalette.InputHandle).
 					Placeholder("Search threads, issues, PRs, settings, or type > for actions...").
 					AutoFocus().
@@ -114,41 +107,39 @@ func CommandPalette(c *ui.Context, st *state.AppState) ui.Element {
 			ui.Scroll(c.Key("cmdk-results")).
 				Grow(1).
 				FillWidth().
-				Padding(6).
-				Gap(2).
+				Padding(theme.Space6).
+				Gap(1).
 				Children(func() {
 					lastCat := ""
 					for idx, item := range items {
 						it := item
 						i := idx
 						if it.Category != lastCat {
+							if lastCat != "" {
+								ui.Box(c).Height(theme.Space4).Shrink(0)
+							}
 							lastCat = it.Category
-							ui.Text(c, it.Category).
-								FontSize(12).
-								FontWeight(500).
-								TextColor(p.TextMuted).
-								Padding(6, 10, 2, 10)
+							theme.Label(c, theme.Caption, it.Category, p.TextMuted).
+								Padding(theme.Space6, 10, theme.Space4, 10)
 						}
 						selected := i == st.CommandPalette.SelectedIndex
 						row := ui.ButtonBase(c.Key("cmdk-row-"+it.ID)).
 							FillWidth().
-							Height(38).
+							Height(36).
 							Padding(0, 10).
-							Radius(theme.ControlRadius).
+							Radius(theme.RowRadius).
 							AlignItems(ui.Center).
-							Justify(ui.SpaceBetween).
-							Gap(8).
+							Gap(10).
+							Shrink(0).
 							Label(it.Title)
 
 						fg := p.TextSecondary
-						ic := p.TextMuted
-						if selected {
-							row.Background(p.SurfaceActive)
+						switch {
+						case selected:
+							row.Background(p.SurfaceElevated)
 							fg = p.Text
-							ic = p.Text
-						} else if row.Hovered() {
-							row.Background(p.SurfaceHover)
-							fg = p.Text
+						case row.Hovered():
+							row.Background(p.Hover)
 						}
 
 						row.OnClick(func() {
@@ -159,13 +150,12 @@ func CommandPalette(c *ui.Context, st *state.AppState) ui.Element {
 						})
 
 						row.Children(func() {
-							ui.Row(c).AlignItems(ui.Center).Gap(9).Grow(1).Children(func() {
-								theme.Icon(c, it.Icon, 14, ic)
-								ui.Text(c, it.Title).FontSize(13).TextColor(fg).SingleLine()
-								if it.Subtitle != "" {
-									ui.Text(c, it.Subtitle).FontSize(11.5).TextColor(p.TextMuted).SingleLine()
-								}
-							})
+							theme.Icon(c, it.Icon, theme.IconRow, fg)
+							theme.Label(c, theme.Body, it.Title, fg).SingleLine().Shrink(1)
+							if it.Subtitle != "" {
+								theme.Label(c, theme.Small, it.Subtitle, p.TextMuted).SingleLine().Shrink(1)
+							}
+							ui.Box(c).Grow(1)
 							if it.Shortcut != "" {
 								theme.Keycap(c, it.Shortcut)
 							}
@@ -179,20 +169,24 @@ func CommandPalette(c *ui.Context, st *state.AppState) ui.Element {
 		// Footer hint bar
 		ui.Row(c.Key("cmdk-footer")).
 			FillWidth().
-			Height(32).
-			Padding(0, 14).
+			Height(36).
+			Padding(0, theme.Space16).
 			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Background(p.Surface).
+			Gap(theme.Space12).
 			Shrink(0).
 			Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
-					ui.Text(c, "↑↓ Navigate").FontSize(11).TextColor(p.TextMuted)
-					ui.Text(c, "↵ Open").FontSize(11).TextColor(p.TextMuted)
-					ui.Text(c, "> Actions").FontSize(11).TextColor(p.TextMuted)
-					ui.Text(c, "kind: status: project:").FontSize(11).TextColor(p.TextFaint)
-				})
-				ui.Textf(c, "%d results", len(items)).FontSize(11).TextColor(p.TextFaint).FontFeatures("tnum")
+				hint := func(key, label string) {
+					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
+						theme.Keycap(c, key)
+						theme.Label(c, theme.Small, label, p.TextMuted).SingleLine()
+					})
+				}
+				hint("↑↓", "Navigate")
+				hint("↵", "Open")
+				hint(">", "Actions")
+				theme.Label(c, theme.Small, "kind: status: project:", p.TextFaint).SingleLine()
+				ui.Box(c).Grow(1)
+				theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("%d results", len(items)), p.TextFaint)).SingleLine()
 			})
 	})
 

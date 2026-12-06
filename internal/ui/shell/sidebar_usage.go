@@ -81,11 +81,10 @@ func renderSidebarUsageButton(c *ui.Context, st *state.AppState) {
 			Margin(0, 0, sidebarUsagePopGap, 0).
 			Width(280).
 			MaxHeight(maxH).
-			Radius(theme.PanelRadius).
-			Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.24)).
-			Padding(12).
-			Gap(10)
-		theme.Frosted(c, panel, p)
+			Padding(theme.Space12).
+			Gap(10).
+			Transition(theme.Enter(c, theme.EnterPop))
+		theme.PopoverSurface(panel, p)
 		panel.Children(func() {
 			ui.Scroll(c.Key("sb-usage-list")).FillWidth().Shrink(1).MinHeight(0).Gap(10).Children(func() {
 				for i, rl := range accounts {
@@ -113,20 +112,14 @@ func renderSidebarUsageButton(c *ui.Context, st *state.AppState) {
 }
 
 func sidebarUsagePopButton(c *ui.Context, p theme.Palette, key, icon, text, label string, onClick func()) {
-	btn := ui.ButtonBase(c.Key(key)).
-		Height(24).
-		Padding(0, 8).
-		Radius(theme.ControlRadius).
-		AlignItems(ui.Center).
-		Gap(5).
-		Cursor(ui.CursorPointer).
-		Label(label)
-	if btn.Hovered() {
-		btn.Background(p.SurfaceHover)
-	}
+	btn := theme.ButtonFrame(c, key, theme.ButtonGhost, theme.SizeCompact, false).Label(label)
 	btn.OnClick(onClick)
+	fg := p.TextSecondary
+	if btn.Hovered() {
+		fg = p.Text
+	}
 	btn.Children(func() {
-		theme.Icon(c, icon, 10, p.TextSecondary)
-		ui.Text(c, text).FontSize(12).TextColor(p.TextSecondary).SingleLine()
+		theme.Icon(c, icon, 12, fg)
+		ui.Text(c, text).SingleLine()
 	})
 }

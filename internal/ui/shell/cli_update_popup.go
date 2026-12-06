@@ -53,25 +53,11 @@ func renderCLIUpdateIndicator(c *ui.Context, st *state.AppState) {
 	descParts = append(descParts, footerHint)
 	descText := strings.Join(descParts, "\n")
 
-	btn := ui.ButtonBase(c.Key("cli-upd-indicator")).
-		Size(26, 26).
-		Center().
-		Radius(theme.ControlRadius).
-		Cursor(ui.CursorPointer).
+	btn := theme.ButtonFrame(c, "cli-upd-indicator", theme.ButtonGhost, theme.SizeCompact, st.ShowCLIUpdatePopup).
+		Size(theme.SizeCompact.Height(), theme.SizeCompact.Height()).
+		Padding(0).
 		Label("CLI updates available").
-		Description(descText).
-		Shrink(0)
-
-	switch {
-	case st.ShowCLIUpdatePopup:
-		btn.Background(p.AccentSoft)
-	case btn.Pressed():
-		btn.Background(p.SurfacePressed)
-	case btn.Hovered():
-		btn.Background(p.SurfaceHover).Transition(theme.HoverFade)
-	default:
-		btn.Background(ui.Transparent).Transition(theme.HoverFade)
-	}
+		Description(descText)
 
 	btn.OnClick(func() {
 		if len(st.OutdatedCLIUpdates()) == 0 {
@@ -83,9 +69,9 @@ func renderCLIUpdateIndicator(c *ui.Context, st *state.AppState) {
 
 	btn.Children(func() {
 		if anyBusy {
-			theme.Spinner(c, 13, p.Accent)
+			theme.Spinner(c, 13, p.AccentInk)
 		} else {
-			theme.Icon(c, "arrow.down.circle", 14, p.Accent)
+			theme.Icon(c, "arrow.down.circle", theme.IconControl, p.AccentInk)
 			ui.Box(c.Key("cli-upd-dot")).
 				Absolute().
 				Top(3).
@@ -93,8 +79,7 @@ func renderCLIUpdateIndicator(c *ui.Context, st *state.AppState) {
 				Size(6, 6).
 				Radius(3).
 				Background(p.Accent).
-				Border(1, p.Chrome).
-				Shadow(0, 0, 4, 0, p.Accent.Alpha(0.75)).
+				Border(theme.HairlineWidth, p.Chrome).
 				PassThrough()
 		}
 	})
@@ -106,29 +91,15 @@ func renderCLIUpdateIndicator(c *ui.Context, st *state.AppState) {
 			Margin(6, 0, 0, 0).
 			MinWidth(240).
 			MaxWidth(380).
-			Padding(8, 10).
-			Radius(theme.CardRadius).
-			Shadow(0, 8, 22, 0, ui.RGBA(0, 0, 0, 0.22)).
-			Gap(4)
-		theme.Frosted(c, tip, p)
+			Padding(theme.Space8, 10).
+			Gap(theme.Space4)
+		theme.PopoverSurface(tip, p)
 		tip.Children(func() {
-			ui.Text(c, "CLI updates available").
-				FontSize(11.5).
-				FontWeight(650).
-				TextColor(p.Text).
-				SingleLine()
+			theme.Label(c, theme.BodyStrong, "CLI updates available", p.Text).SingleLine()
 			for i, line := range summaryLines {
-				ui.Text(c.Key(fmt.Sprintf("cli-upd-tip-line-%d", i)), line).
-					FontSize(11.5).
-					Font("monospace").
-					FontFeatures("tnum").
-					TextColor(p.TextSecondary).
-					SingleLine()
+				theme.Tabular(theme.Label(c.Key(fmt.Sprintf("cli-upd-tip-line-%d", i)), theme.Mono, line, p.TextSecondary)).SingleLine()
 			}
-			ui.Text(c, footerHint).
-				FontSize(10.5).
-				TextColor(p.TextMuted).
-				SingleLine()
+			theme.Label(c, theme.Small, footerHint, p.TextMuted).SingleLine()
 		})
 	})
 
@@ -157,11 +128,10 @@ func renderCLIUpdateIndicator(c *ui.Context, st *state.AppState) {
 			Margin(6, 0, 0, 0).
 			Width(420).
 			MaxHeight(460).
-			Radius(theme.PanelRadius).
-			Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.24)).
-			Padding(14).
-			Gap(10)
-		theme.Frosted(c, panel, p)
+			Padding(theme.Space16).
+			Gap(theme.Space12).
+			Transition(theme.Enter(c, theme.EnterPop))
+		theme.PopoverSurface(panel, p)
 
 		// Header
 		ui.Column(c.Key("cli-upd-header")).
@@ -169,15 +139,8 @@ func renderCLIUpdateIndicator(c *ui.Context, st *state.AppState) {
 			Gap(2).
 			Shrink(0).
 			Children(func() {
-				ui.Text(c, "CLI updates available").
-					FontSize(14).
-					FontWeight(650).
-					TextColor(p.Text).
-					SingleLine()
-				ui.Text(c, subtitle).
-					FontSize(11.5).
-					TextColor(p.TextMuted).
-					SingleLine()
+				theme.Label(c, theme.Title, "CLI updates available", p.Text).SingleLine()
+				theme.Label(c, theme.Small, subtitle, p.TextSecondary).SingleLine()
 			})
 
 		theme.Divider(c)
@@ -205,9 +168,7 @@ func renderCLIUpdateIndicator(c *ui.Context, st *state.AppState) {
 				Gap(8).
 				Shrink(0).
 				Children(func() {
-					ui.PrimaryButton(c.Key("cli-upd-all"), "Update all").
-						Height(28).
-						Padding(0, 12).
+					theme.Button(c, "cli-upd-all", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Update all"}).
 						OnClick(func() {
 							for _, item := range batch {
 								k := st.CLIUpdateKey(item.HostID, item.Provider)
@@ -249,11 +210,11 @@ func renderCLIUpdateRow(c *ui.Context, st *state.AppState, svc ui.Services, u pr
 
 	ui.Column(c.Key("cli-upd-row-"+key)).
 		FillWidth().
-		Padding(8, 10).
+		Padding(10, theme.Space12).
 		Radius(theme.CardRadius).
 		Background(p.Card).
-		Border(theme.HairlineWidth, p.BorderSubtle).
-		Gap(6).
+		Border(theme.HairlineWidth, p.Border).
+		Gap(theme.Space6).
 		Shrink(0).
 		Children(func() {
 			ui.Row(c).
@@ -266,33 +227,11 @@ func renderCLIUpdateRow(c *ui.Context, st *state.AppState, svc ui.Services, u pr
 					ui.Row(c).AlignItems(ui.Center).Gap(8).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 						theme.ProviderTile(c, u.Provider, 22)
 						ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-							ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-								ui.Text(c, labName).
-									FontSize(12.5).
-									FontWeight(600).
-									TextColor(p.Text).
-									SingleLine()
-								ui.Row(c).
-									Padding(1, 6).
-									Radius(theme.PillRadius).
-									Background(p.SurfaceHover).
-									Border(theme.HairlineWidth, p.BorderSubtle).
-									AlignItems(ui.Center).
-									Shrink(0).
-									Children(func() {
-										ui.Text(c, hostLabel).
-											FontSize(10).
-											FontWeight(500).
-											TextColor(p.TextMuted).
-											SingleLine()
-									})
+							ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
+								theme.Label(c, theme.BodyStrong, labName, p.Text).SingleLine()
+								theme.NeutralChip(c, hostLabel)
 							})
-							ui.Text(c, versionDiff).
-								FontSize(11).
-								Font("monospace").
-								FontFeatures("tnum").
-								TextColor(p.TextMuted).
-								SingleLine()
+							theme.Tabular(theme.Label(c, theme.Mono, versionDiff, p.TextMuted)).SingleLine()
 						})
 					})
 
@@ -301,11 +240,7 @@ func renderCLIUpdateRow(c *ui.Context, st *state.AppState, svc ui.Services, u pr
 					switch {
 					case item.Manual != "":
 						cmdText := manualCLICommand(item)
-						ui.Button(c.Key("cli-upd-copy-"+key), "Copy command").
-							Height(26).
-							Padding(0, 9).
-							FontSize(11.5).
-							Shrink(0).
+						theme.Button(c, "cli-upd-copy-"+key, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Copy command"}).
 							OnClick(func() {
 								svc.WriteClipboard(cmdText)
 								st.PushToast(state.ToastSuccess, "Command copied", cmdText)
@@ -313,39 +248,26 @@ func renderCLIUpdateRow(c *ui.Context, st *state.AppState, svc ui.Services, u pr
 
 					case busy:
 						ui.Row(c.Key("cli-upd-busy-"+key)).
-							Height(26).
-							Padding(0, 9).
+							Height(theme.SizeCompact.Height()).
+							Padding(0, theme.Space8).
 							Radius(theme.ControlRadius).
-							Background(p.SurfaceHover).
-							Border(theme.HairlineWidth, p.BorderSubtle).
+							Background(p.Hover).
 							AlignItems(ui.Center).
-							Gap(6).
+							Gap(theme.Space6).
 							Shrink(0).
 							Children(func() {
 								theme.Spinner(c, 12, p.TextMuted)
-								ui.Text(c, "Updating…").
-									FontSize(11.5).
-									FontWeight(500).
-									TextColor(p.TextMuted).
-									SingleLine()
+								theme.Label(c, theme.SmallStrong, "Updating…", p.TextMuted).SingleLine()
 							})
 
 					case needsIdle:
-						ui.Button(c.Key("cli-upd-when-idle-"+key), "Update when idle").
-							Height(26).
-							Padding(0, 9).
-							FontSize(11.5).
-							Shrink(0).
+						theme.Button(c, "cli-upd-when-idle-"+key, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Update when idle"}).
 							OnClick(func() {
 								runCLIUpdate(st, item, true)
 							})
 
 					default:
-						ui.PrimaryButton(c.Key("cli-upd-btn-"+key), "Update").
-							Height(26).
-							Padding(0, 11).
-							FontSize(11.5).
-							Shrink(0).
+						theme.Button(c, "cli-upd-btn-"+key, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Update"}).
 							OnClick(func() {
 								runCLIUpdate(st, item, false)
 							})
@@ -359,31 +281,14 @@ func renderCLIUpdateRow(c *ui.Context, st *state.AppState, svc ui.Services, u pr
 					AlignItems(ui.Center).
 					Gap(6).
 					Children(func() {
-						ui.Row(c).
-							Padding(1, 6).
-							Radius(theme.PillRadius).
-							Background(p.WarningSoft).
-							AlignItems(ui.Center).
-							Shrink(0).
-							Children(func() {
-								ui.Text(c, "Turn running").
-									FontSize(10.5).
-									FontWeight(560).
-									TextColor(p.Warning).
-									SingleLine()
-							})
+						theme.TonalChip(c, theme.ToneWarning, "Turn running")
 						if errMsg != "" {
-							ui.Text(c, errMsg).
-								FontSize(11).
-								TextColor(p.TextMuted).
-								SingleLine()
+							theme.Label(c, theme.Small, errMsg, p.TextMuted).SingleLine()
 						}
 					})
 			} else if errMsg != "" {
 				// Inline error notice
-				ui.Text(c.Key("cli-upd-err-"+key), errMsg).
-					FontSize(11).
-					TextColor(p.Danger).
+				theme.Label(c.Key("cli-upd-err-"+key), theme.Small, errMsg, p.DangerInk).
 					Padding(0, 0, 0, 30)
 			}
 
@@ -397,35 +302,23 @@ func renderCLIUpdateRow(c *ui.Context, st *state.AppState, svc ui.Services, u pr
 					Padding(2, 0, 0, 30).
 					Children(func() {
 						if cmdText != "" && cmdText != manualText {
-							ui.Text(c, manualText).
-								FontSize(11).
-								TextColor(p.TextMuted)
+							theme.Label(c, theme.Small, manualText, p.TextMuted)
 							ui.Box(c).
 								FillWidth().
-								Padding(4, 8).
+								Padding(theme.Space4, theme.Space8).
 								Radius(theme.ControlRadius).
-								Background(p.Surface).
-								Border(theme.HairlineWidth, p.BorderSubtle).
+								Background(p.CodeBg).
 								Children(func() {
-									ui.Text(c, cmdText).
-										FontSize(11).
-										Font("monospace").
-										TextColor(p.Text).
-										Selectable()
+									theme.Label(c, theme.Mono, cmdText, p.Text).Selectable()
 								})
 						} else if cmdText != "" {
 							ui.Box(c).
 								FillWidth().
-								Padding(4, 8).
+								Padding(theme.Space4, theme.Space8).
 								Radius(theme.ControlRadius).
-								Background(p.Surface).
-								Border(theme.HairlineWidth, p.BorderSubtle).
+								Background(p.CodeBg).
 								Children(func() {
-									ui.Text(c, cmdText).
-										FontSize(11).
-										Font("monospace").
-										TextColor(p.Text).
-										Selectable()
+									theme.Label(c, theme.Mono, cmdText, p.Text).Selectable()
 								})
 						}
 					})

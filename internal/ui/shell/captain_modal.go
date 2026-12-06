@@ -34,14 +34,12 @@ func NewCaptainDialog(c *ui.Context, st *state.AppState) ui.Element {
 	pal := theme.Current(c)
 
 	return ui.DialogBase(c.Key("captain-modal"), &st.ShowNewCaptainModal, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.48)).Center().Padding(24)
-		panel.
+		backdrop.Background(pal.Scrim).Center().Padding(theme.Space24)
+		theme.ModalSurface(panel, pal).
 			Width(480).
-			Radius(theme.PanelRadius).
-			Padding(18).
-			Gap(12).
-			Shadow(0, 16, 40, 0, ui.RGBA(0, 0, 0, 0.28))
-		theme.Frosted(c, panel, pal)
+			Padding(theme.Space20).
+			Gap(theme.Space12).
+			Transition(theme.Enter(c, theme.EnterPop))
 
 		ms := ui.Local(panel, captainModalStateKey{}, func() captainModalState {
 			return captainModalState{}
@@ -49,19 +47,16 @@ func NewCaptainDialog(c *ui.Context, st *state.AppState) ui.Element {
 
 		// Header: New Captain + quiet 1-line subtitle + close button
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-			ui.Column(c).Gap(2).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(7).Children(func() {
+			ui.Column(c).Gap(theme.Space4).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
 					if svg := theme.GlitchedSVG("sparkles"); svg != nil {
-						ui.Icon(c, svg).Size(15, 15).TextColor(pal.Accent)
+						ui.Icon(c, svg).Size(theme.IconRow, theme.IconRow).TextColor(pal.AccentInk)
 					} else {
-						theme.IconFilled(c, "sparkles", 14, pal.Accent)
+						theme.IconFilled(c, "sparkles", theme.IconRow, pal.AccentInk)
 					}
-					ui.Text(c, "New Captain").FontSize(15).FontWeight(600).TextColor(pal.Text).SingleLine()
+					theme.Label(c, theme.Heading, "New Captain", pal.Text).SingleLine()
 				})
-				ui.Text(c, "Starts automatically with your Captain prompt.").
-					FontSize(12).
-					TextColor(pal.TextMuted).
-					SingleLine()
+				theme.Label(c, theme.Body, "Starts automatically with your Captain prompt.", pal.TextSecondary).SingleLine()
 			})
 			theme.IconButton(c.Key("cap-mod-close"), "xmark", "Close New Captain", false).
 				OnClick(func() {
@@ -70,10 +65,8 @@ func NewCaptainDialog(c *ui.Context, st *state.AppState) ui.Element {
 		})
 
 		// Compact optional name field
-		ui.TextInput(c.Key("cap-new-title"), &ms.Title).
+		theme.Field(c.Key("cap-new-title"), &ms.Title, theme.FieldSpec{Size: theme.SizeLarge}).
 			FillWidth().
-			Height(32).
-			Padding(0, 10).
 			Placeholder("Captain name (optional)").
 			Label("Captain name")
 
@@ -87,17 +80,14 @@ func NewCaptainDialog(c *ui.Context, st *state.AppState) ui.Element {
 		if isLocalCaptainHost(st, ms.Launch.HostID) {
 			ui.Row(c.Key("cap-local-sandbox-note")).
 				FillWidth().
-				Padding(8, 10).
-				Radius(8).
-				Background(pal.Amber.Alpha(0.10)).
-				Border(theme.HairlineWidth, pal.Amber.Alpha(0.32)).
+				Padding(theme.Space8, 10).
+				Radius(theme.RowRadius).
+				Background(pal.WarningSoft).
 				AlignItems(ui.Center).
-				Gap(8).
+				Gap(theme.Space8).
 				Children(func() {
-					theme.Icon(c, "shield", 13, pal.Amber).Shrink(0)
-					ui.Text(c, "Captains run with full autonomous access. We recommend a sandbox.").
-						FontSize(12).
-						TextColor(pal.TextSecondary).
+					theme.Icon(c, "shield", theme.IconControl, pal.Warning).Shrink(0)
+					theme.Label(c, theme.Small, "Captains run with full autonomous access. We recommend a sandbox.", pal.TextSecondary).
 						Grow(1)
 				})
 		}
@@ -106,7 +96,7 @@ func NewCaptainDialog(c *ui.Context, st *state.AppState) ui.Element {
 
 		// Footer: Cancel + Launch Captain
 		ui.Row(c).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Button(c.Key("cap-mod-cancel"), "Cancel").OnClick(func() {
+			theme.Button(c, "cap-mod-cancel", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Cancel"}).OnClick(func() {
 				st.CloseNewCaptainModal()
 			})
 			launchLbl := "Launch Captain"
@@ -114,51 +104,26 @@ func NewCaptainDialog(c *ui.Context, st *state.AppState) ui.Element {
 				launchLbl = "Launching…"
 			}
 			launchDisabled := ms.Launching || missingProject
-			launchBtn := captainPrimaryButton(c, "cap-mod-submit", "sparkles", launchLbl, func() {
+			launchBtn := theme.Button(c, "cap-mod-submit", theme.ButtonSpec{
+				Variant:  theme.ButtonPrimary,
+				Icon:     "sparkles",
+				Label:    launchLbl,
+				Loading:  ms.Launching,
+				Disabled: launchDisabled,
+			}).OnClick(func() {
 				if launchDisabled {
 					return
 				}
 				submitNewCaptain(st, ms)
 			})
 			if launchDisabled {
-				launchBtn.Disabled(true).Opacity(0.55)
+				launchBtn.Opacity(0.55)
 			}
 			if missingProject {
 				launchBtn.Tooltip("Select or add a project to launch a Captain")
 			}
 		})
 	})
-}
-
-func captainPrimaryButton(c *ui.Context, key, icon, label string, onClick func()) ui.Element {
-	pal := theme.Current(c)
-	btn := ui.ButtonBase(c.Key(key)).
-		Height(28).
-		Padding(0, 10).
-		Radius(theme.ControlRadius).
-		AlignItems(ui.Center).
-		Gap(6).
-		Shrink(0).
-		Background(pal.Accent).
-		Border(theme.HairlineWidth, pal.Accent.Alpha(0.35)).
-		InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.14)).
-		Cursor(ui.CursorPointer).
-		Label(label)
-	if btn.Pressed() {
-		btn.Background(pal.AccentPressed)
-	} else if btn.Hovered() {
-		btn.Background(pal.AccentHover)
-	}
-	if onClick != nil {
-		btn.OnClick(onClick)
-	}
-	btn.Children(func() {
-		if icon != "" {
-			theme.Icon(c, icon, 12.5, pal.AccentText)
-		}
-		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(pal.AccentText).SingleLine()
-	})
-	return btn
 }
 
 func isLocalCaptainHost(st *state.AppState, hostID string) bool {
