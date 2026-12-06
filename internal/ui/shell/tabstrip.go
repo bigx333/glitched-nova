@@ -1,8 +1,6 @@
 package shell
 
 import (
-	"fmt"
-
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/ui/state"
@@ -51,6 +49,7 @@ func DesktopTabStrip(c *ui.Context, st *state.AppState) ui.Element {
 		AlignItems(ui.Center).
 		Background(p.Chrome).
 		DragWindow().
+		ZIndex(1).
 		Shrink(0)
 
 	strip.Children(func() {
@@ -84,21 +83,25 @@ func DesktopTabStrip(c *ui.Context, st *state.AppState) ui.Element {
 				}
 			})
 
-		// Tab list container (pinned tabs on left, normal tabs following, 6px gap)
+		// Tabs stand on the strip's bottom edge and reach into the panel below.
+		// The left padding keeps the first tab clear of the panel's corner.
 		tabList := ui.ScrollHorizontal(c.Key("tabstrip-tabs")).
 			Grow(1).
-			FillHeight().
-			AlignItems(ui.Center).
-			Gap(6)
+			Height(height+tabPanelOverlap).
+			AlignSelf(ui.Start).
+			Padding(0, 0, 0, theme.Space12).
+			AlignItems(ui.End).
+			Gap(theme.Space4)
 
 		tabList.Children(func() {
 			for i := range st.Tabs {
 				tab := st.Tabs[i]
-				renderWindowTab(c, st, tab)
+				renderWindowTab(c, st, tab, height)
 			}
 
 			// "+" New Tab button directly after last tab
-			newTabBtn := theme.IconButton(c.Key("btn-new-tab"), "plus", "New Tab (⌘T)", false)
+			newTabBtn := theme.IconButton(c.Key("btn-new-tab"), "plus", "New Tab (⌘T)", false).
+				Margin(0, 0, tabInactiveLift(height), 0)
 			if st.HasNewThreadTab() {
 				newTabBtn.Disabled(true).Opacity(0.35)
 			} else {
@@ -123,44 +126,67 @@ func DesktopTabStrip(c *ui.Context, st *state.AppState) ui.Element {
 	return strip
 }
 
-func renderWindowTab(c *ui.Context, st *state.AppState, tab state.Tab) {
+// Window tabs sit on the bottom edge of the strip. The active tab takes the
+// panel fill and reaches tabPanelOverlap DIPs into the panel, over its top
+// edge and highlight, so the two read as one surface.
+const (
+	tabPanelOverlap float32 = 2
+	tabActiveTop    float32 = 8
+	tabHeight       float32 = 28
+)
+
+// tabInactiveLift centers an inactive tab on the visible part of the active one.
+func tabInactiveLift(stripHeight float32) float32 {
+	return tabPanelOverlap + (stripHeight-tabActiveTop-tabHeight)/2
+}
+
+func renderWindowTab(c *ui.Context, st *state.AppState, tab state.Tab, stripHeight float32) {
 	p := theme.Current(c)
 	active := tab.ID == st.ActiveTabID
 
 	el := ui.Row(c.Key("wtab-"+tab.ID)).
-		Height(28).
 		AlignItems(ui.Center).
-		Gap(6).
-		Radius(theme.CardRadius).
+		Gap(theme.Space6).
 		Cursor(ui.CursorPointer).
 		Shrink(0).
+		Transition(theme.HoverFade).
 		Drag(DragWindowTab{TabID: tab.ID})
 
+	padL, padR := float32(10), theme.Space4
 	if tab.Pinned {
-		el.Width(36).Padding(0, 5).Justify(ui.Center)
+		padL, padR = 5, 5
+		el.Width(36).Justify(ui.Center)
 	} else {
-		el.MinWidth(120).MaxWidth(224).Padding(0, 4, 0, 10)
+		el.MinWidth(120).MaxWidth(224)
 	}
 
 	hovered := el.Hovered()
+	if active {
+		el.Height(stripHeight-tabActiveTop+tabPanelOverlap).
+			Padding(0, padR, tabPanelOverlap, padL).
+			Radius(theme.CardRadius, theme.CardRadius, 0, 0).
+			Background(p.Panel).
+			BorderWidth(theme.HairlineWidth, theme.HairlineWidth, 0, theme.HairlineWidth).
+			BorderColor(p.PanelBorder)
+		if p.PanelHighlight.A > 0 {
+			el.InsetShadow(0, 1, 0, 0, p.PanelHighlight)
+		}
+	} else {
+		el.Height(tabHeight).
+			Padding(0, padR, 0, padL).
+			Margin(0, 0, tabInactiveLift(stripHeight), 0).
+			Radius(theme.ControlRadius)
+		if hovered {
+			el.Background(p.Hover)
+		}
+	}
 	if el.Dragging() {
 		el.Opacity(0.42)
 	}
 	if _, over := ui.DragOver[DragWindowTab](el); over {
-		el.Border(1, p.Accent).Background(p.AccentSoft)
-	} else {
-		switch {
-		case active:
-			el.Background(p.Surface).Border(1, p.Border)
-			if p.Dark {
-				el.Shadow(0, 0, 0, 1, p.CardShadow)
-			} else {
-				el.Shadow(0, 0.5, 1.5, 0, p.CardShadow)
-			}
-		case hovered:
-			el.Background(p.SurfaceHover).Transition(theme.HoverFade)
-		default:
-			el.Background(ui.Transparent).Transition(theme.HoverFade)
+		el.Background(p.AccentSoft).BorderColor(p.Accent)
+		if !active {
+			el.Border(theme.HairlineWidth, p.Accent)
 		}
 	}
 
@@ -198,56 +224,49 @@ func renderWindowTab(c *ui.Context, st *state.AppState, tab state.Tab) {
 	})
 
 	el.Children(func() {
-		iconColor := p.TabInactiveText
-		textColor := p.TabInactiveText
-		if active {
-			iconColor = p.Text
-			textColor = p.Text
-		} else if hovered {
-			iconColor = p.TabHoverText
-			textColor = p.TabHoverText
+		fg := p.TextMuted
+		switch {
+		case active:
+			fg = p.Text
+		case hovered:
+			fg = p.TextSecondary
 		}
 		iconName := tab.Icon
 		if iconName == "" {
 			iconName = tab.Route.IconName()
 		}
-		theme.Icon(c, iconName, 13.5, iconColor)
+		theme.Icon(c, iconName, theme.IconControl, fg)
 
-		if !tab.Pinned {
-			title := tab.Title
-			if title == "" {
-				title = tab.Route.DefaultTitle()
-			}
-			ui.Text(c, title).
-				FontSize(13).
-				FontWeight(500).
-				TextColor(textColor).
-				SingleLine().
-				Grow(1)
-
-			if tab.BadgeCount > 0 {
-				theme.Badge(c, fmt.Sprintf("%d", tab.BadgeCount), p.AccentInk, p.AccentSoft)
-			}
-
-			closeBtn := ui.ButtonBase(c.Key("wtab-close-"+tab.ID)).
-				Size(20, 20).
-				Center().
-				Radius(theme.ControlRadius).
-				Label("Close " + title)
-			closeIconColor := p.IconMuted
-			if closeBtn.Hovered() {
-				closeBtn.Background(p.SurfaceHover)
-				closeIconColor = p.Text
-			} else if !active && !hovered {
-				closeBtn.Opacity(0.55)
-			}
-			closeBtn.OnClick(func() {
-				st.CloseTab(tab.ID)
-			})
-			closeBtn.Children(func() {
-				theme.Icon(c, "xmark", 10.5, closeIconColor)
-			})
+		if tab.Pinned {
+			return
 		}
+		title := tab.Title
+		if title == "" {
+			title = tab.Route.DefaultTitle()
+		}
+		theme.Label(c, theme.SmallStrong, title, fg).SingleLine().Grow(1)
+
+		if tab.BadgeCount > 0 {
+			theme.CountChip(c, tab.BadgeCount)
+		}
+
+		closeBtn := theme.ButtonFrame(c, "wtab-close-"+tab.ID, theme.ButtonGhost, theme.SizeCompact, false).
+			Size(20, 20).
+			Padding(0).
+			Label("Close " + title)
+		if !active && !hovered {
+			closeBtn.Opacity(0).IgnoreInput(true)
+		}
+		closeBtn.OnClick(func() {
+			st.CloseTab(tab.ID)
+		})
+		closeFg := p.TextMuted
+		if closeBtn.Hovered() {
+			closeFg = p.Text
+		}
+		closeBtn.Children(func() {
+			theme.Icon(c, "xmark", 10, closeFg)
+		})
 	})
 }
 
@@ -255,14 +274,11 @@ func renderConnectionBadge(c *ui.Context, st *state.AppState) {
 	p := theme.Current(c)
 
 	var (
-		bg          ui.Color
-		hoverBg     ui.Color
-		borderColor ui.Color
-		dotColor    ui.Color
-		textColor   ui.Color
-		text        string
-		tooltip     string
-		spinning    bool
+		tone     theme.ToneColors
+		quiet    bool // the healthy local state: no fill until hovered
+		text     string
+		tooltip  string
+		spinning bool
 	)
 
 	remote := st.IsRemoteHub()
@@ -270,21 +286,13 @@ func renderConnectionBadge(c *ui.Context, st *state.AppState) {
 
 	switch {
 	case st.HubSwitching:
-		bg = p.AccentSoft
-		hoverBg = p.AccentSoft
-		borderColor = p.Accent.Alpha(0.28)
-		dotColor = p.Accent
-		textColor = p.AccentInk
+		tone = p.Tone(theme.ToneAccent)
 		text = "Switching…"
 		tooltip = "Switching active Nova hub"
 		spinning = true
 
 	case remote && st.Connection == state.ConnConnected:
-		bg = p.AccentSoft
-		hoverBg = p.Accent.Alpha(0.18)
-		borderColor = p.Accent.Alpha(0.28)
-		dotColor = p.Success
-		textColor = p.AccentInk
+		tone = p.Tone(theme.ToneAccent)
 		text = "VPS · " + hubLabel
 		tooltip = "Connected to remote VPS hub " + hubLabel
 		if st.ActiveHub.Address != "" {
@@ -293,76 +301,62 @@ func renderConnectionBadge(c *ui.Context, st *state.AppState) {
 		tooltip += " — click to manage hubs"
 
 	case remote && st.Connection == state.ConnReconnecting:
-		bg = p.WarningSoft
-		hoverBg = p.WarningSoft
-		borderColor = p.Warning.Alpha(0.25)
-		dotColor = p.Warning
-		textColor = p.Warning
+		tone = p.Tone(theme.ToneWarning)
 		text = "Reconnecting · " + hubLabel
 		tooltip = "Reconnecting to remote VPS hub " + hubLabel + " — click to switch or manage hubs"
 		spinning = true
 
 	case remote:
-		bg = p.DangerSoft
-		hoverBg = p.DangerSoft
-		borderColor = p.Danger.Alpha(0.25)
-		dotColor = p.Danger
-		textColor = p.Danger
+		tone = p.Tone(theme.ToneDanger)
 		text = "VPS Offline · " + hubLabel
 		tooltip = "Remote VPS hub offline — click to switch back to Local or reconnect"
 
 	case st.Connection == state.ConnConnected:
-		bg = p.Panel
-		hoverBg = p.CardHover
-		borderColor = p.BorderSubtle
-		dotColor = p.Success
-		textColor = p.TextMuted
+		tone = theme.ToneColors{Solid: p.Success, Ink: p.TextMuted}
+		quiet = true
 		text = "Local"
 		tooltip = "Connected to local novad daemon — click to manage hubs"
 
 	case st.Connection == state.ConnReconnecting:
-		bg = p.WarningSoft
-		hoverBg = p.WarningSoft
-		borderColor = p.Warning.Alpha(0.25)
-		dotColor = p.Warning
-		textColor = p.Warning
+		tone = p.Tone(theme.ToneWarning)
 		text = "Reconnecting"
 		tooltip = "Reconnecting to local novad daemon — click to manage hubs"
 		spinning = true
 
 	default:
-		bg = p.DangerSoft
-		hoverBg = p.DangerSoft
-		borderColor = p.Danger.Alpha(0.25)
-		dotColor = p.Danger
-		textColor = p.Danger
+		tone = p.Tone(theme.ToneDanger)
 		text = "Offline"
 		tooltip = "Local daemon offline — click to manage hubs"
 	}
 
 	badge := ui.ButtonBase(c.Key("conn-badge")).
-		Height(24).
-		Padding(0, 8).
+		Height(theme.SizeCompact.Height()).
+		Padding(0, theme.Space8).
 		AlignItems(ui.Center).
-		Gap(5).
+		Gap(theme.Space6).
 		Radius(theme.PillRadius).
-		Background(bg).
-		Border(theme.HairlineWidth, borderColor).
+		Background(tone.Soft).
+		Cursor(ui.CursorPointer).
+		Transition(theme.HoverFade).
 		Tooltip(tooltip).
 		Label(text).
 		Shrink(0)
 	if badge.Hovered() {
-		badge.Background(hoverBg)
+		if quiet {
+			badge.Background(p.Hover)
+		} else {
+			badge.Background(tone.Solid.Alpha(0.2))
+		}
 	}
 	badge.OnClick(func() {
 		st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
 	})
 	badge.Children(func() {
 		if spinning {
-			theme.Spinner(c, 11, dotColor)
+			theme.Spinner(c, 11, tone.Solid)
 		} else {
-			ui.Box(c).Size(6, 6).Radius(3).Background(dotColor).Shrink(0)
+			theme.Dot(c, tone.Solid)
 		}
-		ui.Text(c, text).FontSize(11).FontWeight(500).TextColor(textColor).SingleLine()
+		theme.Label(c, theme.SmallStrong, text, tone.Ink).SingleLine()
 	})
 }
