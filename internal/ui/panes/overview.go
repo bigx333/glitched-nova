@@ -105,8 +105,9 @@ func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID str
 	// The flag lives on the pane's root, so it starts over each time the
 	// pane is shown again (tab re-selected, thread switched back to).
 	shown := ui.Local(root, overviewShownKey{}, func() bool { return false })
-	m.pollOverviewPulls(c, st, threadID, th, !*shown)
-	*shown = true
+	if m.pollOverviewPulls(c, st, threadID, th, !*shown) {
+		*shown = true
+	}
 
 	open := func(kind state.PaneKind, title string) func() {
 		return func() {
@@ -909,20 +910,24 @@ type overviewShownKey struct{}
 // overviewPullsRefreshInterval. Failures back off from when they land, and
 // a permanent RPC error stops the poll until a hub switch. Activation
 // redraws a frame that read WindowActive, so no timer is kept while the
-// window is in the background.
-func (m *Manager) pollOverviewPulls(c *ui.Context, st *state.AppState, threadID string, th *protocol.Thread, reshown bool) {
+// window is in the background. It reports false while the window is
+// inactive, so a re-show waits for activation instead of being used up.
+func (m *Manager) pollOverviewPulls(c *ui.Context, st *state.AppState, threadID string, th *protocol.Thread, reshown bool) bool {
 	if th == nil || th.ProjectID == "" || st.Backend == nil || st.IsRemoteHost(resolveThreadHostID(st, threadID)) {
-		return
+		return true
+	}
+	if !c.WindowActive() {
+		return false
 	}
 	projectID := th.ProjectID
 	ps := st.ProjectPullsSync(projectID)
-	if ps.Loading || ps.Stopped || !c.WindowActive() {
-		return
+	if ps.Loading || ps.Stopped {
+		return true
 	}
 	now := c.Now()
 	if now.Before(ps.RetryAt) {
 		c.After(ps.RetryAt.Sub(now))
-		return
+		return true
 	}
 	if ps.Failures == 0 && !ps.FetchedAt.IsZero() {
 		minAge := overviewPullsRefreshInterval
@@ -931,7 +936,7 @@ func (m *Manager) pollOverviewPulls(c *ui.Context, st *state.AppState, threadID 
 		}
 		if now.Sub(ps.FetchedAt) < minAge {
 			c.After(ps.FetchedAt.Add(overviewPullsRefreshInterval).Sub(now))
-			return
+			return true
 		}
 	}
 
@@ -960,8 +965,9 @@ func (m *Manager) pollOverviewPulls(c *ui.Context, st *state.AppState, threadID 
 				ps.Failures++
 				ps.RetryAt = applied.Add(pullsRetryDelay(ps.Failures))
 			case created != st.PullsCreated():
-				// A PR created meanwhile may be missing from this list: keep
-				// it, and leave FetchedAt so the next frame lists again.
+				// A PR created meanwhile may be missing from this list: merge
+				// to keep it, and leave FetchedAt at the last full list so the
+				// next due poll replaces.
 				ps.Failures = 0
 				st.MergePulls(res.Pulls)
 			default:
@@ -971,6 +977,7 @@ func (m *Manager) pollOverviewPulls(c *ui.Context, st *state.AppState, threadID 
 			}
 		})
 	}()
+	return true
 }
 
 // isPermanentPullsError reports a pr.list failure retrying cannot fix: a

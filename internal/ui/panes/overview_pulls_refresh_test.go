@@ -309,6 +309,23 @@ func TestOverviewLinkedPRsNoRefreshWhileWindowInactive(t *testing.T) {
 	h.waitFor("refresh on activation", func() bool { return h.pullState() == protocol.PullStateMerged })
 }
 
+// A pane shown while the window is inactive still counts as shown anew once
+// the window is activated.
+func TestOverviewLinkedPRsReshowWhileInactiveRefreshesOnActivation(t *testing.T) {
+	h := newOverviewRefreshHarness(t)
+	h.loadOpen()
+
+	h.show()
+	h.setPull(protocol.PullStateMerged)
+	h.sinceFetch(overviewPullsReshowMinAge, 5*time.Second)
+	h.tt.SetWindowActive(false)
+	h.show("t1")
+	h.wantCalls(1, "shown while inactive")
+	h.tt.SetWindowActive(true)
+	h.waitFor("re-show refresh on activation", func() bool { return h.pullState() == protocol.PullStateMerged })
+	h.wantCalls(2, "after activation")
+}
+
 func TestOverviewLinkedPRsRefreshBacksOffOnError(t *testing.T) {
 	h := newOverviewRefreshHarness(t)
 	h.loadOpen()
