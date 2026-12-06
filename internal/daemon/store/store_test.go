@@ -1962,3 +1962,70 @@ func TestThreadLastErrorHydration(t *testing.T) {
 		t.Fatalf("expected empty LastError on ListCaptains when idle, got %+v err=%v", capsIdle, err)
 	}
 }
+
+func TestPairingCodeStoredHashedInSQLite(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	pc, err := s.CreatePairingCode(ctx, protocol.HostPairCode{
+		Code:      "nova-h4sh-1234",
+		HostID:    "host-local",
+		Label:     "Hashed Box",
+		HTTPURL:   "http://127.0.0.1:27480",
+		ExpiresAt: time.Now().UTC().Add(5 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("CreatePairingCode: %v", err)
+	}
+	if pc.Code != "NOVA-H4SH-1234" {
+		t.Fatalf("CreatePairingCode returned code %q, want NOVA-H4SH-1234", pc.Code)
+	}
+
+	var storedCodes []string
+	if err := s.WithWriteLock(ctx, func(w *sqlite.DB) error {
+		rows, err := w.Query(ctx, `SELECT code FROM pairing_codes`)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows.Values {
+			storedCodes = append(storedCodes, asString(r[0]))
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("query pairing_codes: %v", err)
+	}
+	if len(storedCodes) != 1 {
+		t.Fatalf("expected 1 row in pairing_codes, got %d", len(storedCodes))
+	}
+	if !strings.HasPrefix(storedCodes[0], "sha256:") {
+		t.Fatalf("expected hashed code with sha256: prefix, got %q", storedCodes[0])
+	}
+	if storedCodes[0] == pc.Code || storedCodes[0] == "nova-h4sh-1234" {
+		t.Fatalf("pairing code stored in plaintext: %q", storedCodes[0])
+	}
+
+	redeemed, err := s.RedeemPairingCode(ctx, "nova-h4sh-1234")
+	if err != nil || redeemed.RedeemedAt == nil {
+		t.Fatalf("RedeemPairingCode(plaintext) = (%+v, %v), want redeemed", redeemed, err)
+	}
+	if _, err := s.RedeemPairingCode(ctx, "NOVA-H4SH-1234"); !errors.Is(err, ErrPairingCodeRedeemed) {
+		t.Fatalf("re-redeem err = %v, want ErrPairingCodeRedeemed", err)
+	}
+
+	now := time.Now().UTC()
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{
+		{
+			SQL: `INSERT INTO pairing_codes (code, host_id, label, http_url, ws_url, expires_at, redeemed_at, created_at)
+			      VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`,
+			Args: []any{"NOVA-LEGC-0001", "host-local", "Legacy", "", "", timeToInt64(now.Add(5 * time.Minute)), timeToInt64(now)},
+		},
+	}); err != nil {
+		t.Fatalf("insert legacy unhashed row: %v", err)
+	}
+	if legacy, err := s.RedeemPairingCode(ctx, "nova-legc-0001"); err != nil || legacy.RedeemedAt == nil {
+		t.Fatalf("RedeemPairingCode(legacy unhashed) = (%+v, %v), want redeemed", legacy, err)
+	}
+	if _, err := s.RedeemPairingCode(ctx, "NOVA-LEGC-0001"); !errors.Is(err, ErrPairingCodeRedeemed) {
+		t.Fatalf("re-redeem legacy err = %v, want ErrPairingCodeRedeemed", err)
+	}
+}

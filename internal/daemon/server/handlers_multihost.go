@@ -20,7 +20,10 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-const hostSecretsFileName = "host-secrets.json"
+const (
+	hostSecretsFileName = "host-secrets.json"
+	maxPairingCodeTTL   = 15 * time.Minute
+)
 
 var sandboxWaitPollInterval = 1500 * time.Millisecond
 
@@ -289,6 +292,10 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		}
 		ttl := lifecycle.DefaultPairingCodeTTL
 		if p.TTLSeconds > 0 {
+			maxTTLSeconds := int(maxPairingCodeTTL / time.Second)
+			if p.TTLSeconds > maxTTLSeconds {
+				return nil, fmt.Errorf("%w: ttlSeconds must not exceed %d", store.ErrInvalidInput, maxTTLSeconds)
+			}
 			ttl = time.Duration(p.TTLSeconds) * time.Second
 		}
 		gen, err := lifecycle.GeneratePairingCode(ttl)
@@ -378,6 +385,7 @@ func (s *Server) redeemPairingCode(ctx context.Context, p protocol.HostPairRedee
 		return protocol.HostPairRedeemResult{}, err
 	}
 	s.refreshPairingStatus(ctx)
+	s.resetPairConsecFailures()
 	s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, "local", protocol.HintScopes{HostID: "local"})
 	rawTok, err := lifecycle.GenerateToken()
 	if err != nil {
