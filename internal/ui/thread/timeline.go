@@ -69,6 +69,9 @@ type chatViewState struct {
 	HistoryLoaded     bool
 	HistoryLoading    bool
 	HistoryHasMore    bool
+	HistoryError      string
+	HistoryRetryAfter time.Time
+	HistoryFailures   int
 	OlderLoading      bool
 	TocOpen           bool
 	TocTab            string
@@ -186,9 +189,14 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 	pl := st.PendingLaunch(threadID)
 	if st.Connection == state.ConnConnected && ts.LastConn != state.ConnConnected {
 		ts.HistoryLoaded = false
+		ts.HistoryError = ""
+		ts.HistoryFailures = 0
+		ts.HistoryRetryAfter = time.Time{}
 	}
 	ts.LastConn = st.Connection
-	if threadID != "" && !isPending && st.Backend != nil && st.Connection == state.ConnConnected && !ts.HistoryLoaded && !ts.HistoryLoading {
+	if threadID != "" && !isPending && st.Backend != nil && st.Connection == state.ConnConnected &&
+		!ts.HistoryLoaded && !ts.HistoryLoading && ts.HistoryFailures < 3 &&
+		(ts.HistoryRetryAfter.IsZero() || !time.Now().Before(ts.HistoryRetryAfter)) {
 		ts.HistoryLoading = true
 		tid := threadID
 		var loaded protocol.MessageListResult
@@ -206,10 +214,21 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 			ts.HistoryLoading = false
 			if err == nil {
 				ts.HistoryLoaded = true
+				ts.HistoryError = ""
+				ts.HistoryFailures = 0
+				ts.HistoryRetryAfter = time.Time{}
 				ts.HistoryHasMore = loaded.HasMore
 				st.ApplyMessageList(tid, loaded)
 			} else if errors.Is(err, state.ErrBackendUnavailable) {
 				ts.HistoryLoaded = true
+			} else {
+				ts.HistoryFailures++
+				ts.HistoryError = err.Error()
+				backoff := min(2*time.Second<<min(ts.HistoryFailures-1, 4), 30*time.Second)
+				ts.HistoryRetryAfter = time.Now().Add(backoff)
+				if ts.HistoryFailures >= 3 {
+					ts.HistoryLoaded = true
+				}
 			}
 		})
 	}
@@ -256,6 +275,9 @@ func ChatView(c *ui.Context, st *state.AppState, threadID string) ui.Element {
 	rollbackCurrentThread := func(checkpointID string) {
 		rollbackThread(st, threadID, checkpointID, func() {
 			ts.HistoryLoaded = false
+			ts.HistoryError = ""
+			ts.HistoryFailures = 0
+			ts.HistoryRetryAfter = time.Time{}
 		})
 	}
 
@@ -1464,6 +1486,7 @@ func switchMessageVersion(st *state.AppState, threadID string, msgIdx, newVersio
 	if newVersion < 1 || newVersion > total {
 		return
 	}
+	prevMsg := *msg
 	msg.ActiveVersion = newVersion
 	for _, v := range msg.Versions {
 		if v.Index == newVersion || v.Index == newVersion-1 {
@@ -1497,7 +1520,17 @@ func switchMessageVersion(st *state.AppState, threadID string, msgIdx, newVersio
 			MessageID: msgID,
 			Version:   newVersion,
 		}, nil)
-	}, nil)
+	}, func(err error) {
+		if err == nil || errors.Is(err, state.ErrBackendUnavailable) {
+			return
+		}
+		cur := st.ActiveMessages[threadID]
+		if msgIdx < len(cur) && cur[msgIdx].ID == msgID {
+			cur[msgIdx] = prevMsg
+			st.ActiveMessages[threadID] = cur
+		}
+		st.PushToast(state.ToastError, "Failed to switch version", err.Error())
+	})
 }
 
 func saveEditedMessage(st *state.AppState, threadID string, msgIdx int, newText string) {
@@ -1509,6 +1542,8 @@ func saveEditedMessage(st *state.AppState, threadID string, msgIdx int, newText 
 		return
 	}
 	msg := &msgs[msgIdx]
+	prevMsg := *msg
+	prevMsg.Versions = slices.Clone(msg.Versions)
 	now := time.Now()
 	if len(msg.Versions) == 0 {
 		msg.Versions = []protocol.MessageVersion{
@@ -1535,10 +1570,24 @@ func saveEditedMessage(st *state.AppState, threadID string, msgIdx int, newText 
 			MessageID: msgID,
 			Text:      newText,
 		}, nil)
-	}, nil)
+	}, func(err error) {
+		if err == nil || errors.Is(err, state.ErrBackendUnavailable) {
+			return
+		}
+		cur := st.ActiveMessages[threadID]
+		if msgIdx < len(cur) && cur[msgIdx].ID == msgID {
+			cur[msgIdx] = prevMsg
+			st.ActiveMessages[threadID] = cur
+		}
+		st.PushToast(state.ToastError, "Failed to edit message", err.Error())
+	})
 }
 
 func retryMessage(st *state.AppState, threadID, msgID string) {
+	prevStatus := protocol.ThreadStatusIdle
+	if th, ok := st.FindThread(threadID); ok && th != nil {
+		prevStatus = th.Status
+	}
 	delete(st.ThreadErrors, threadID)
 	st.SetThreadStatus(threadID, protocol.ThreadStatusWorking)
 	st.PushToast(state.ToastInfo, "Retrying turn", "Regenerating assistant response.")
@@ -1547,7 +1596,19 @@ func retryMessage(st *state.AppState, threadID, msgID string) {
 			ThreadID:  threadID,
 			MessageID: msgID,
 		}, nil)
-	}, nil)
+	}, func(err error) {
+		if err == nil || errors.Is(err, state.ErrBackendUnavailable) {
+			return
+		}
+		if cur, ok := st.FindThread(threadID); ok && cur.Status == protocol.ThreadStatusWorking && cur.ActiveRunID == "" {
+			st.SetThreadStatus(threadID, prevStatus)
+		}
+		if st.ThreadErrors == nil {
+			st.ThreadErrors = make(map[string]string)
+		}
+		st.ThreadErrors[threadID] = err.Error()
+		st.PushToast(state.ToastError, "Retry failed", err.Error())
+	})
 }
 
 func retryFailedThread(st *state.AppState, cs *composerState, th *protocol.Thread, threadID string) {
@@ -2536,8 +2597,14 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 		})
 	}
 
+	prevStatus := protocol.ThreadStatusIdle
+	if th, ok := st.FindThread(threadID); ok && th != nil {
+		prevStatus = th.Status
+	}
+
 	delivery := "auto"
 	steer := isRunning && busyDeliveryFor(st, cs, threadID) == "steer"
+	var optimisticID string
 	if isRunning && !steer {
 		delivery = "queue"
 		qm := protocol.QueuedMessage{
@@ -2565,6 +2632,7 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 		}
 		st.ActiveMessages[threadID] = append(st.ActiveMessages[threadID], msg)
 		if !steer {
+			optimisticID = msg.ID
 			delete(st.ThreadErrors, threadID)
 			st.SetThreadStatus(threadID, protocol.ThreadStatusWorking)
 		}
@@ -2589,7 +2657,30 @@ func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 	runBackend(st, func(ctx context.Context) error {
 		_, err := st.Backend.SendMessage(ctx, params)
 		return err
-	}, nil)
+	}, func(err error) {
+		if err == nil || errors.Is(err, state.ErrBackendUnavailable) {
+			return
+		}
+		if !steer {
+			if cur, ok := st.FindThread(threadID); ok && cur.Status == protocol.ThreadStatusWorking && cur.ActiveRunID == "" {
+				st.SetThreadStatus(threadID, prevStatus)
+			}
+			if optimisticID != "" {
+				msgs := st.ActiveMessages[threadID]
+				for i := len(msgs) - 1; i >= 0; i-- {
+					if msgs[i].ID == optimisticID {
+						st.ActiveMessages[threadID] = slices.Delete(msgs, i, i+1)
+						break
+					}
+				}
+			}
+			if st.ThreadErrors == nil {
+				st.ThreadErrors = make(map[string]string)
+			}
+			st.ThreadErrors[threadID] = err.Error()
+		}
+		st.PushToast(state.ToastError, "Failed to send message", err.Error())
+	})
 }
 
 // pendingSteerNote is shown under a steered message the agent has not taken

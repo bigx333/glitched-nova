@@ -23,12 +23,25 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 	if st == nil || st.Backend == nil || s == nil || threadID == "" || state.IsPendingLaunchID(threadID) {
 		return
 	}
-	if !force && (s.MessagesLoaded[threadID] || s.MessagesLoading[threadID]) {
-		return
-	}
-	if !force && len(st.MessagesFor(threadID)) > 0 {
-		s.MessagesLoaded[threadID] = true
-		return
+	s.ensureMaps()
+	if force {
+		delete(s.MessagesLoaded, threadID)
+		delete(s.MessagesFailures, threadID)
+		delete(s.MessagesRetryAfter, threadID)
+	} else {
+		if s.MessagesLoaded[threadID] || s.MessagesLoading[threadID] {
+			return
+		}
+		if s.MessagesFailures[threadID] >= 3 {
+			return
+		}
+		if retryAt := s.MessagesRetryAfter[threadID]; !retryAt.IsZero() && time.Now().Before(retryAt) {
+			return
+		}
+		if len(st.MessagesFor(threadID)) > 0 {
+			s.MessagesLoaded[threadID] = true
+			return
+		}
 	}
 	s.MessagesLoading[threadID] = true
 	var res protocol.MessageListResult
@@ -39,8 +52,20 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 	}, func(err error) {
 		s.MessagesLoading[threadID] = false
 		if err == nil {
+			delete(s.MessagesFailures, threadID)
+			delete(s.MessagesRetryAfter, threadID)
 			s.MessagesLoaded[threadID] = true
 			st.ApplyMessageList(threadID, res)
+		} else if errors.Is(err, state.ErrBackendUnavailable) {
+			s.MessagesLoaded[threadID] = true
+		} else {
+			failures := s.MessagesFailures[threadID] + 1
+			s.MessagesFailures[threadID] = failures
+			backoff := min(2*time.Second<<min(failures-1, 4), 30*time.Second)
+			s.MessagesRetryAfter[threadID] = time.Now().Add(backoff)
+			if failures >= 3 {
+				s.MessagesLoaded[threadID] = true
+			}
 		}
 	})
 }
