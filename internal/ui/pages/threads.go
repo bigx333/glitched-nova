@@ -650,7 +650,13 @@ func renderThreadDirectoryRow(c *ui.Context, st *state.AppState, ts *threadsPage
 			if th.Branch != "" {
 				where += " · " + th.Branch
 			}
-			cell(c, theme.Small, where, pal.TextMuted, colWhere)
+			// The branch gives way first, so the folder always shows.
+			ui.Row(c).Width(colWhere).Justify(ui.End).AlignItems(ui.Center).Gap(theme.Space4).Shrink(0).Children(func() {
+				theme.Small.Apply(ui.Text(c, where)).TextColor(pal.TextMuted).SingleLine().Shrink(1)
+				if th.FolderID != "" {
+					theme.Small.Apply(ui.Text(c, "· "+folderName(st, th.FolderID))).TextColor(pal.TextMuted).SingleLine().MaxWidth(colWhere / 2).Shrink(0)
+				}
+			})
 			ui.Row(c).Width(colDiff).Justify(ui.End).Shrink(0).Children(func() {
 				if th.DiffStat != nil && (th.DiffStat.Additions > 0 || th.DiffStat.Deletions > 0) {
 					diffStat(c, th.DiffStat.Additions, th.DiffStat.Deletions)
