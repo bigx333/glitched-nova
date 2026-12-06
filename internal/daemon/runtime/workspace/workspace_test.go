@@ -479,6 +479,189 @@ func TestSearchFilesLRUAndContentSearch(t *testing.T) {
 	}
 }
 
+func TestSearchDataDirIsolation(t *testing.T) {
+	parentDir := t.TempDir()
+	dataDir := filepath.Join(parentDir, "nova-data")
+	secretsDir := filepath.Join(dataDir, "secrets", "t1")
+	scratchRoot := filepath.Join(dataDir, "scratch", "demo")
+	worktreeRoot := filepath.Join(dataDir, "worktrees", "repo", "wt1")
+	workspaceDir := filepath.Join(parentDir, "workspace")
+
+	for _, dir := range []string{secretsDir, scratchRoot, worktreeRoot, workspaceDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const (
+		tokenSentinel  = "NOVA_SENTINEL_IPC_TOKEN_VALUE"
+		secretSentinel = "NOVA_SENTINEL_THREAD_SECRET"
+		sharedSentinel = "NOVA_SENTINEL_SHARED_QUERY"
+	)
+
+	files := map[string]string{
+		filepath.Join(dataDir, "ipc-token"):        tokenSentinel + "\n" + sharedSentinel + "\n",
+		filepath.Join(secretsDir, "env.sh"):        secretSentinel + "\n" + sharedSentinel + "\n",
+		filepath.Join(scratchRoot, "hello.txt"):    "hello from scratch demo\n",
+		filepath.Join(worktreeRoot, "main.go"):     "package main\n// worktree marker\n",
+		filepath.Join(workspaceDir, "sibling.txt"): sharedSentinel + "\n",
+	}
+	for p, content := range files {
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.Symlink(filepath.Join(dataDir, "ipc-token"), filepath.Join(workspaceDir, "leak-token.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dataDir, "ipc-token"), filepath.Join(scratchRoot, "leak-token.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	modes := []struct {
+		name string
+		opts []SearchOption
+	}{
+		{name: "pure-go", opts: []SearchOption{WithSearchDataDir(dataDir), WithRipgrepBinary("")}},
+		{name: "default", opts: []SearchOption{WithSearchDataDir(dataDir)}},
+	}
+
+	ctx := context.Background()
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			svc := NewSearchService(mode.opts...)
+
+			forbiddenRoots := []string{
+				dataDir,
+				filepath.Join(dataDir, "secrets"),
+				filepath.Join(dataDir, "scratch"),
+				filepath.Join(dataDir, "worktrees"),
+				filepath.Join(dataDir, "worktrees", "repo"),
+				"",
+				"//evil-host/share",
+			}
+			for _, badRoot := range forbiddenRoots {
+				if _, err := svc.SearchFiles(ctx, protocol.SearchFilesParams{RootPath: badRoot, Query: "ipc"}); !errors.Is(err, ErrForbiddenPath) {
+					t.Errorf("SearchFiles(%q): expected ErrForbiddenPath, got %v", badRoot, err)
+				}
+				if _, err := svc.SearchContent(ctx, protocol.SearchContentParams{RootPath: badRoot, Query: tokenSentinel}); !errors.Is(err, ErrForbiddenPath) {
+					t.Errorf("SearchContent(%q): expected ErrForbiddenPath, got %v", badRoot, err)
+				}
+				if _, err := svc.SearchContent(ctx, protocol.SearchContentParams{RootPath: badRoot, Query: ""}); !errors.Is(err, ErrForbiddenPath) {
+					t.Errorf("SearchContent(%q, empty query): expected ErrForbiddenPath, got %v", badRoot, err)
+				}
+			}
+
+			sf, err := svc.SearchFiles(ctx, protocol.SearchFilesParams{RootPath: scratchRoot, Query: "hello"})
+			if err != nil {
+				t.Fatalf("SearchFiles(scratchRoot): %v", err)
+			}
+			if len(sf.Files) != 1 || sf.Files[0] != "hello.txt" {
+				t.Fatalf("unexpected scratch SearchFiles result: %+v", sf.Files)
+			}
+			sc, err := svc.SearchContent(ctx, protocol.SearchContentParams{RootPath: scratchRoot, Query: "hello from scratch"})
+			if err != nil || len(sc.Matches) != 1 || sc.Matches[0].Path != "hello.txt" {
+				t.Fatalf("unexpected scratch SearchContent result: %+v err=%v", sc.Matches, err)
+			}
+
+			wf, err := svc.SearchFiles(ctx, protocol.SearchFilesParams{RootPath: worktreeRoot, Query: "main"})
+			if err != nil {
+				t.Fatalf("SearchFiles(worktreeRoot): %v", err)
+			}
+			if len(wf.Files) != 1 || wf.Files[0] != "main.go" {
+				t.Fatalf("unexpected worktree SearchFiles result: %+v", wf.Files)
+			}
+			wc, err := svc.SearchContent(ctx, protocol.SearchContentParams{RootPath: worktreeRoot, Query: "worktree marker"})
+			if err != nil || len(wc.Matches) != 1 || wc.Matches[0].Path != "main.go" {
+				t.Fatalf("unexpected worktree SearchContent result: %+v err=%v", wc.Matches, err)
+			}
+
+			pf, err := svc.SearchFiles(ctx, protocol.SearchFilesParams{RootPath: parentDir, Query: ""})
+			if err != nil {
+				t.Fatalf("SearchFiles(parentDir): %v", err)
+			}
+			sawSibling := false
+			for _, f := range pf.Files {
+				if f == "workspace/sibling.txt" {
+					sawSibling = true
+				}
+				if strings.HasPrefix(f, "nova-data/") || f == "nova-data" {
+					t.Fatalf("SearchFiles(parentDir) leaked dataDir file: %q", f)
+				}
+			}
+			if !sawSibling {
+				t.Fatalf("SearchFiles(parentDir) missed workspace/sibling.txt: %+v", pf.Files)
+			}
+
+			for _, globs := range [][]string{nil, {"**/*"}, {"nova-data/**"}} {
+				res, err := svc.SearchContent(ctx, protocol.SearchContentParams{
+					RootPath: parentDir,
+					Query:    tokenSentinel,
+					Globs:    globs,
+				})
+				if err != nil {
+					t.Fatalf("SearchContent(parentDir, tokenSentinel, globs=%v): %v", globs, err)
+				}
+				if len(res.Matches) != 0 {
+					t.Fatalf("SearchContent(parentDir, globs=%v) leaked dataDir matches: %+v", globs, res.Matches)
+				}
+
+				resSec, err := svc.SearchContent(ctx, protocol.SearchContentParams{
+					RootPath: parentDir,
+					Query:    secretSentinel,
+					Globs:    globs,
+				})
+				if err != nil {
+					t.Fatalf("SearchContent(parentDir, secretSentinel, globs=%v): %v", globs, err)
+				}
+				if len(resSec.Matches) != 0 {
+					t.Fatalf("SearchContent(parentDir, globs=%v) leaked secrets matches: %+v", globs, resSec.Matches)
+				}
+			}
+
+			parentShared, err := svc.SearchContent(ctx, protocol.SearchContentParams{
+				RootPath: parentDir,
+				Query:    sharedSentinel,
+				Globs:    []string{"**/*"},
+			})
+			if err != nil {
+				t.Fatalf("SearchContent(parentDir, sharedSentinel): %v", err)
+			}
+			if len(parentShared.Matches) != 1 || parentShared.Matches[0].Path != "workspace/sibling.txt" {
+				t.Fatalf("expected only workspace/sibling.txt match, got %+v", parentShared.Matches)
+			}
+
+			for _, ws := range []string{workspaceDir, scratchRoot} {
+				leakRes, err := svc.SearchContent(ctx, protocol.SearchContentParams{
+					RootPath: ws,
+					Query:    tokenSentinel,
+				})
+				if err != nil {
+					t.Fatalf("SearchContent(%q, symlink check): %v", ws, err)
+				}
+				if len(leakRes.Matches) != 0 {
+					t.Fatalf("SearchContent(%q) leaked dataDir content via symlink: %+v", ws, leakRes.Matches)
+				}
+			}
+
+			if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+				upperDataDir := filepath.Join(filepath.Dir(dataDir), strings.ToUpper(filepath.Base(dataDir)))
+				if fi1, err1 := os.Stat(dataDir); err1 == nil {
+					if fi2, err2 := os.Stat(upperDataDir); err2 == nil && os.SameFile(fi1, fi2) {
+						if _, err := svc.SearchFiles(ctx, protocol.SearchFilesParams{RootPath: upperDataDir}); !errors.Is(err, ErrForbiddenPath) {
+							t.Fatalf("SearchFiles(%q) case-variant err = %v, want ErrForbiddenPath", upperDataDir, err)
+						}
+						if _, err := svc.SearchContent(ctx, protocol.SearchContentParams{RootPath: upperDataDir, Query: tokenSentinel}); !errors.Is(err, ErrForbiddenPath) {
+							t.Fatalf("SearchContent(%q) case-variant err = %v, want ErrForbiddenPath", upperDataDir, err)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestPortsParseLsofAndProbe(t *testing.T) {
 	sample := strings.Join([]string{
 		"p1234",

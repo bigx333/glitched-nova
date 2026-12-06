@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -76,6 +77,25 @@ func WithRipgrepBinary(bin string) SearchOption {
 	}
 }
 
+// WithSearchDataDir configures the daemon data directory so search operations
+// refuse roots inside daemon internals and exclude dataDir when searching a parent directory.
+func WithSearchDataDir(dir string) SearchOption {
+	return func(s *SearchService) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return
+		}
+		if abs, err := filepath.Abs(dir); err == nil {
+			dir = abs
+		}
+		if resolved, err := evalSymlinksAllowMissing(dir, true); err == nil {
+			s.dataDir = filepath.Clean(resolved)
+		} else {
+			s.dataDir = filepath.Clean(dir)
+		}
+	}
+}
+
 type indexEntry struct {
 	rootPath  string
 	files     []string
@@ -92,6 +112,7 @@ type SearchService struct {
 	contentBudget time.Duration
 	rgBin         string
 	rgExplicit    bool
+	dataDir       string
 
 	lru   *list.List
 	byKey map[string]*list.Element
@@ -134,12 +155,44 @@ func (s *SearchService) LiveIndexCount() int {
 	return s.lru.Len()
 }
 
+func (s *SearchService) resolveAllowedRoot(rootPath string) (string, error) {
+	rootPath = strings.TrimSpace(rootPath)
+	if rootPath == "" || isUNCOrInvalid(rootPath) {
+		return "", ErrForbiddenPath
+	}
+	absRoot, err := filepath.Abs(rootPath)
+	if err != nil {
+		return "", err
+	}
+	canon, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return "", err
+	}
+	canon = filepath.Clean(canon)
+	if isBlockedDataDir(s.dataDir, canon) {
+		return "", ErrForbiddenPath
+	}
+	return canon, nil
+}
+
+func (s *SearchService) isAllowedSearchMatch(canonRoot, rel string) bool {
+	excludeAllDataDir := s.dataDir != "" && isContained(canonRoot, s.dataDir) && !isContained(s.dataDir, canonRoot)
+	abs := filepath.Join(canonRoot, filepath.FromSlash(rel))
+	if !isContained(canonRoot, abs) || isBlockedDataDir(s.dataDir, abs) || (excludeAllDataDir && isContained(s.dataDir, abs)) {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil || !isContained(canonRoot, resolved) || isBlockedDataDir(s.dataDir, resolved) || (excludeAllDataDir && isContained(s.dataDir, resolved)) {
+		return false
+	}
+	return true
+}
+
 func (s *SearchService) getOrBuildIndex(ctx context.Context, rootPath string) ([]string, error) {
-	canon, err := filepath.EvalSymlinks(rootPath)
+	canon, err := s.resolveAllowedRoot(rootPath)
 	if err != nil {
 		return nil, err
 	}
-	canon = filepath.Clean(canon)
 	now := time.Now()
 
 	s.mu.Lock()
@@ -154,7 +207,7 @@ func (s *SearchService) getOrBuildIndex(ctx context.Context, rootPath string) ([
 	}
 	s.mu.Unlock()
 
-	files, err := indexWorkspaceFiles(ctx, canon, MaxIndexedFiles)
+	files, err := indexWorkspaceFiles(ctx, canon, s.dataDir, MaxIndexedFiles)
 	if err != nil {
 		return nil, err
 	}
@@ -273,17 +326,16 @@ func (s *SearchService) SearchFiles(ctx context.Context, params protocol.SearchF
 // SearchContent searches workspace file contents via `rg --json` when available,
 // falling back to a pure-Go scanner, enforcing interactive 250ms–2s budgets.
 func (s *SearchService) SearchContent(ctx context.Context, params protocol.SearchContentParams) (protocol.SearchResult, error) {
-	if strings.TrimSpace(params.Query) == "" {
-		return protocol.SearchResult{Query: params.Query}, nil
-	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	canon, err := filepath.EvalSymlinks(params.RootPath)
+	canon, err := s.resolveAllowedRoot(params.RootPath)
 	if err != nil {
 		return protocol.SearchResult{}, err
 	}
-	canon = filepath.Clean(canon)
+	if strings.TrimSpace(params.Query) == "" {
+		return protocol.SearchResult{Query: params.Query}, nil
+	}
 
 	budget := s.contentBudget
 	if deadline, ok := ctx.Deadline(); ok {
@@ -352,6 +404,16 @@ func (s *SearchService) searchContentRipgrep(ctx context.Context, rgPath, canonR
 			args = append(args, "--glob", g)
 		}
 	}
+	if s.dataDir != "" && isContained(canonRoot, s.dataDir) && !isContained(s.dataDir, canonRoot) {
+		if rel, err := filepath.Rel(normalizeForCompare(canonRoot), normalizeForCompare(s.dataDir)); err == nil {
+			escaped := ripgrepGlobEscaper.Replace(filepath.ToSlash(rel))
+			globFlag := "--glob"
+			if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+				globFlag = "--iglob"
+			}
+			args = append(args, globFlag, "!/"+escaped, globFlag, "!/"+escaped+"/**")
+		}
+	}
 	args = append(args, "--", params.Query, ".")
 
 	cmd := exec.CommandContext(ctx, rgPath, args...)
@@ -373,10 +435,14 @@ func (s *SearchService) searchContentRipgrep(ctx context.Context, rgPath, canonR
 	type rgMessage struct {
 		Type string `json:"type"`
 		Data struct {
-			Path       struct{ Text string `json:"text"` } `json:"path"`
-			Lines      struct{ Text string `json:"text"` } `json:"lines"`
-			LineNumber int                                 `json:"line_number"`
-			Submatches []rgSubmatch                        `json:"submatches"`
+			Path struct {
+				Text string `json:"text"`
+			} `json:"path"`
+			Lines struct {
+				Text string `json:"text"`
+			} `json:"lines"`
+			LineNumber int          `json:"line_number"`
+			Submatches []rgSubmatch `json:"submatches"`
 		} `json:"data"`
 	}
 
@@ -393,12 +459,15 @@ func (s *SearchService) searchContentRipgrep(ctx context.Context, rgPath, canonR
 		if msg.Type != "match" {
 			continue
 		}
+		rel := filepath.ToSlash(strings.TrimPrefix(msg.Data.Path.Text, "./"))
+		if !s.isAllowedSearchMatch(canonRoot, rel) {
+			continue
+		}
 		if len(matches) >= limit {
 			truncated = true
 			_ = cmd.Process.Kill()
 			break
 		}
-		rel := filepath.ToSlash(strings.TrimPrefix(msg.Data.Path.Text, "./"))
 		lineText := strings.TrimRight(msg.Data.Lines.Text, "\r\n")
 		if len(lineText) > MaxLinePreviewBytes {
 			lineText = lineText[:MaxLinePreviewBytes]
@@ -472,6 +541,9 @@ func (s *SearchService) searchContentPureGo(ctx context.Context, canonRoot strin
 			break
 		}
 		if len(params.Globs) > 0 && !matchesAnyGlob(rel, params.Globs) {
+			continue
+		}
+		if !s.isAllowedSearchMatch(canonRoot, rel) {
 			continue
 		}
 		abs := filepath.Join(canonRoot, filepath.FromSlash(rel))
@@ -563,15 +635,25 @@ func matchesAnyGlob(rel string, globs []string) bool {
 	return false
 }
 
-func indexWorkspaceFiles(ctx context.Context, canonRoot string, capLimit int) ([]string, error) {
+var ripgrepGlobEscaper = strings.NewReplacer(
+	`\`, `\\`,
+	`*`, `\*`,
+	`?`, `\?`,
+	`[`, `\[`,
+	`]`, `\]`,
+	`{`, `\{`,
+	`}`, `\}`,
+)
+
+func indexWorkspaceFiles(ctx context.Context, canonRoot, dataDir string, capLimit int) ([]string, error) {
 	// Fast path: git ls-files respects .gitignore automatically.
-	if files, ok := indexViaGit(ctx, canonRoot, capLimit); ok {
+	if files, ok := indexViaGit(ctx, canonRoot, dataDir, capLimit); ok {
 		return files, nil
 	}
-	return indexViaWalk(ctx, canonRoot, capLimit)
+	return indexViaWalk(ctx, canonRoot, dataDir, capLimit)
 }
 
-func indexViaGit(ctx context.Context, canonRoot string, capLimit int) ([]string, bool) {
+func indexViaGit(ctx context.Context, canonRoot, dataDir string, capLimit int) ([]string, bool) {
 	if _, err := os.Stat(filepath.Join(canonRoot, ".git")); err != nil {
 		return nil, false
 	}
@@ -582,13 +664,22 @@ func indexViaGit(ctx context.Context, canonRoot string, capLimit int) ([]string,
 	if err != nil {
 		return nil, false
 	}
+	excludeAllDataDir := dataDir != "" && isContained(canonRoot, dataDir) && !isContained(dataDir, canonRoot)
 	parts := bytes.Split(out, []byte{0})
 	files := make([]string, 0, min(len(parts), capLimit))
 	for _, raw := range parts {
 		if len(raw) == 0 {
 			continue
 		}
-		files = append(files, string(raw))
+		rel := string(raw)
+		abs := filepath.Join(canonRoot, filepath.FromSlash(rel))
+		if !isContained(canonRoot, abs) || isBlockedDataDir(dataDir, abs) || (excludeAllDataDir && isContained(dataDir, abs)) {
+			continue
+		}
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil && (!isContained(canonRoot, resolved) || isBlockedDataDir(dataDir, resolved) || (excludeAllDataDir && isContained(dataDir, resolved))) {
+			continue
+		}
+		files = append(files, rel)
 		if len(files) >= capLimit {
 			break
 		}
@@ -597,7 +688,7 @@ func indexViaGit(ctx context.Context, canonRoot string, capLimit int) ([]string,
 	return files, true
 }
 
-func indexViaWalk(ctx context.Context, canonRoot string, capLimit int) ([]string, error) {
+func indexViaWalk(ctx context.Context, canonRoot, dataDir string, capLimit int) ([]string, error) {
 	skipDirs := map[string]bool{
 		".git":         true,
 		"node_modules": true,
@@ -623,13 +714,18 @@ func indexViaWalk(ctx context.Context, canonRoot string, capLimit int) ([]string
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if skipDirs[name] || isForbiddenSegment(name) {
+			if skipDirs[name] || isForbiddenSegment(name) || isBlockedDataDir(dataDir, p) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if name == ".DS_Store" {
+		if name == ".DS_Store" || isBlockedDataDir(dataDir, p) {
 			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			if resolved, err := filepath.EvalSymlinks(p); err != nil || !isContained(canonRoot, resolved) || isBlockedDataDir(dataDir, resolved) {
+				return nil
+			}
 		}
 		rel, relErr := filepath.Rel(canonRoot, p)
 		if relErr != nil {

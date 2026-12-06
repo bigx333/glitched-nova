@@ -66,7 +66,9 @@ func mapRPCError(err error) *protocol.RPCError {
 	if errors.Is(err, sandbox.ErrUnauthorized) || errors.Is(err, sandbox.ErrMissingCredentials) {
 		return protocol.NewRPCError(protocol.ErrCodeUnauthorized, err.Error(), false)
 	}
-	if errors.Is(err, hosts.ErrHostIdentityMismatch) || errors.Is(err, hosts.ErrTLSDowngrade) {
+	if errors.Is(err, hosts.ErrHostIdentityMismatch) ||
+		errors.Is(err, hosts.ErrTLSDowngrade) ||
+		errors.Is(err, workspace.ErrForbiddenPath) {
 		return protocol.NewRPCError(protocol.ErrCodeForbidden, err.Error(), false)
 	}
 	if errors.Is(err, provider.ErrUnsupported) || errors.Is(err, sandbox.ErrNotSupported) {

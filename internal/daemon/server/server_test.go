@@ -3192,3 +3192,99 @@ func TestServer_CaptainCreateAndPromoteAutoCreateDriveVolume(t *testing.T) {
 		t.Fatalf("unexpected agent-created Drive volume: %+v", agentVol)
 	}
 }
+
+func TestScopeAgentSearchCannotReadDataDir(t *testing.T) {
+	ctx := context.Background()
+	parentDir := t.TempDir()
+	dataDir := filepath.Join(parentDir, "nova-data")
+	siblingDir := filepath.Join(parentDir, "project")
+	if err := os.MkdirAll(siblingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := server.New(server.Config{
+		DataDir:    dataDir,
+		ListenAddr: "127.0.0.1:0",
+		Version:    "0.1.0-test",
+		BuildID:    "test-build-1",
+		Registry:   provider.NewRegistry(provider.NewMockAdapter()),
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("server.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	})
+
+	const (
+		dataDirSentinel = "NOVA_TEST_DATADIR_SENTINEL_ONLY"
+		sharedSentinel  = "NOVA_TEST_PARENT_SEARCH_SHARED"
+	)
+	if err := os.WriteFile(filepath.Join(dataDir, "dummy-sentinel.txt"), []byte(dataDirSentinel+"\n"+sharedSentinel+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(siblingDir, "app.txt"), []byte(sharedSentinel+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	agentCli := newConnectedClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
+
+	assertForbidden := func(op string, err error) {
+		t.Helper()
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeForbidden {
+			t.Fatalf("%s: expected ErrCodeForbidden, got %v", op, err)
+		}
+	}
+
+	_, err = agentCli.SearchFiles(ctx, protocol.SearchFilesParams{
+		RootPath: dataDir,
+		Query:    "dummy-sentinel",
+	})
+	assertForbidden("SearchFiles(dataDir)", err)
+
+	_, err = agentCli.SearchContent(ctx, protocol.SearchContentParams{
+		RootPath: dataDir,
+		Query:    dataDirSentinel,
+	})
+	assertForbidden("SearchContent(dataDir)", err)
+
+	parentFiles, err := agentCli.SearchFiles(ctx, protocol.SearchFilesParams{
+		RootPath: parentDir,
+		Query:    "dummy-sentinel",
+	})
+	if err != nil {
+		t.Fatalf("SearchFiles(parentDir): %v", err)
+	}
+	if len(parentFiles.Files) != 0 {
+		t.Fatalf("SearchFiles(parentDir) leaked dataDir files: %+v", parentFiles.Files)
+	}
+
+	parentContent, err := agentCli.SearchContent(ctx, protocol.SearchContentParams{
+		RootPath: parentDir,
+		Query:    dataDirSentinel,
+		Globs:    []string{"**/*", "nova-data/**"},
+	})
+	if err != nil {
+		t.Fatalf("SearchContent(parentDir, dataDirSentinel): %v", err)
+	}
+	if len(parentContent.Matches) != 0 {
+		t.Fatalf("SearchContent(parentDir) leaked dataDir content: %+v", parentContent.Matches)
+	}
+
+	siblingContent, err := agentCli.SearchContent(ctx, protocol.SearchContentParams{
+		RootPath: parentDir,
+		Query:    sharedSentinel,
+	})
+	if err != nil {
+		t.Fatalf("SearchContent(parentDir, sharedSentinel): %v", err)
+	}
+	if len(siblingContent.Matches) != 1 || siblingContent.Matches[0].Path != "project/app.txt" {
+		t.Fatalf("expected only project/app.txt match, got %+v", siblingContent.Matches)
+	}
+}
