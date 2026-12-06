@@ -403,11 +403,16 @@ func (p *Pages) renderDriveFilesTab(c *ui.Context, st *state.AppState, ds *drive
 					ds.NewFileBody = ""
 					ds.NewFileModal = true
 				})
-				primaryActionButton(c, "drv-new-file-btn", "plus", "New File", func() {
+				newFile := func() {
 					ds.NewFilePath = "notes/untitled.md"
 					ds.NewFileBody = "# New Drive File\n\n"
 					ds.NewFileModal = true
-				})
+				}
+				if ds.SelectedPath != "" {
+					subtleActionButton(c, "drv-new-file-btn", "plus", "New File", false, newFile)
+				} else {
+					primaryActionButton(c, "drv-new-file-btn", "plus", "New File", newFile)
+				}
 			}
 		})
 	})
@@ -674,7 +679,11 @@ func (p *Pages) renderDriveEditorPane(c *ui.Context, st *state.AppState, ds *dri
 						st.PushToast(state.ToastInfo, "File deleted", curPath)
 					})
 				})
-				primaryActionButton(c, "drv-save-file", "checkmark", "Save Version", func() {
+				saveVariant := theme.ButtonSecondary
+				if ds.EditorState.Buffer.Modified() {
+					saveVariant = theme.ButtonPrimary
+				}
+				theme.Button(c, "drv-save-file", theme.ButtonSpec{Variant: saveVariant, Icon: "checkmark", Label: "Save Version"}).OnClick(func() {
 					text := ds.EditorState.Buffer.String()
 					writeDriveFile(st, ds, vid, curPath, text, "Updated "+curPath, func() {
 						if ds.EditorState != nil {
