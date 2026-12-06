@@ -26,15 +26,27 @@ func TestQuoteMarkdown(t *testing.T) {
 
 func TestAppendQuoteToDraft(t *testing.T) {
 	cases := []struct{ name, draft, text, want string }{
-		{"empty draft", "", "hi\nthere", "> hi\n> there\n"},
-		{"existing draft", "look:", "hi", "look:\n> hi\n"},
+		{"empty draft", "", "hi\nthere", "> hi\n> there\n\n"},
+		{"existing draft", "look:", "hi", "look:\n\n> hi\n\n"},
+		{"draft ending in newline", "look:\n", "hi", "look:\n\n> hi\n\n"},
+		{"draft ending in blank lines", "look:\n \n\t\n\n", "hi", "look:\n\n> hi\n\n"},
+		{"whitespace-only draft", " \n\n", "hi", "> hi\n\n"},
 		{"empty text", "keep", "  \n", "keep"},
-		{"stacked", "> a\n", "b", "> a\n\n> b\n"},
+		{"stacked", "> a\n\n", "b", "> a\n\n> b\n\n"},
 	}
 	for _, tc := range cases {
 		if got := AppendQuoteToDraft(tc.draft, tc.text); got != tc.want {
 			t.Errorf("%s: AppendQuoteToDraft(%q, %q) = %q, want %q", tc.name, tc.draft, tc.text, got, tc.want)
 		}
+	}
+}
+
+func TestAppendQuoteToDraftTwiceKeepsQuotesApart(t *testing.T) {
+	draft := AppendQuoteToDraft("", "one")
+	draft = AppendQuoteToDraft(draft, "two")
+	draft = AppendQuoteToDraft(draft, "three")
+	if want := "> one\n\n> two\n\n> three\n\n"; draft != want {
+		t.Fatalf("draft = %q, want %q", draft, want)
 	}
 }
 

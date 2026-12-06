@@ -23,17 +23,22 @@ func QuoteMarkdown(text string) string {
 	return strings.Join(lines, "\n")
 }
 
-// AppendQuoteToDraft quotes text and appends it to draft, leaving a fresh
-// line after the block for the reply. Empty text leaves draft unchanged.
+// AppendQuoteToDraft quotes text and appends it to draft. The block is
+// followed by a blank line, and set off from a non-blank draft by one, so the
+// caret lands on a fresh paragraph: a line typed straight after a "> " line
+// would be a lazy continuation of the quote. The draft's trailing whitespace
+// is dropped first so repeated adds don't pile up blank lines. Empty text
+// leaves draft unchanged.
 func AppendQuoteToDraft(draft, text string) string {
 	block := QuoteMarkdown(text)
 	if block == "" {
 		return draft
 	}
+	draft = strings.TrimRight(draft, " \t\r\n")
 	if draft == "" {
-		return block + "\n"
+		return block + "\n\n"
 	}
-	return draft + "\n" + block + "\n"
+	return draft + "\n\n" + block + "\n\n"
 }
 
 // AddToChat queues text to be quoted into threadID's composer the next time

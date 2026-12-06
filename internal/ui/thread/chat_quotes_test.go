@@ -1,7 +1,10 @@
 package thread
 
 import (
+	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/ui/markdown/parser"
 
 	"glitched-nova/internal/ui/state"
 )
@@ -21,7 +24,7 @@ func TestApplyChatQuotesDrainsIntoDraft(t *testing.T) {
 	if !applyChatQuotes(st, cs, "t1") {
 		t.Fatal("applyChatQuotes reported no change")
 	}
-	want := "see below\n> first\n>\n> second\n\n> third\n"
+	want := "see below\n\n> first\n>\n> second\n\n> third\n\n"
 	if cs.Draft != want {
 		t.Fatalf("Draft = %q, want %q", cs.Draft, want)
 	}
@@ -33,5 +36,56 @@ func TestApplyChatQuotesDrainsIntoDraft(t *testing.T) {
 	}
 	if got := st.TakeChatQuotes("t2"); len(got) != 1 {
 		t.Fatalf("t2 queue = %q, want untouched", got)
+	}
+}
+
+// TestChatQuoteReplyRendersOutsideQuote types a reply after Add to chat
+// quotes and parses the sent text the way the timeline renders a user
+// message: the reply must be a top-level paragraph, not part of a quote.
+func TestChatQuoteReplyRendersOutsideQuote(t *testing.T) {
+	cases := []struct {
+		name, draft string
+		quotes      []string
+		wantQuotes  int
+	}{
+		{"empty draft", "", []string{"quoted text"}, 1},
+		{"existing draft", "context first", []string{"quoted text"}, 1},
+		{"draft ending in newline", "context first\n", []string{"quoted text"}, 1},
+		{"two quotes", "", []string{"first\nmore", "second"}, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := state.NewAppState(nil)
+			cs := &composerState{Draft: tc.draft}
+			for _, q := range tc.quotes {
+				st.AddToChat("t1", q)
+			}
+			applyChatQuotes(st, cs, "t1")
+			sent := state.UserMessageMarkdown(cs.Draft + "my reply")
+
+			doc := parser.New(parser.Default)
+			doc.Set(sent)
+			reply := strings.Index(sent, "my reply")
+			quotes := 0
+			for i := range doc.Children(0) {
+				b := doc.Block(i)
+				if b.Kind == parser.Quote {
+					quotes++
+					if b.Start <= reply && reply < b.End {
+						t.Fatalf("reply is inside a quote:\n%s", sent)
+					}
+				}
+			}
+			if quotes != tc.wantQuotes {
+				t.Fatalf("top-level quotes = %d, want %d:\n%s", quotes, tc.wantQuotes, sent)
+			}
+			last := -1
+			for i := range doc.Children(0) {
+				last = i
+			}
+			if b := doc.Block(last); b.Kind != parser.Paragraph || sent[b.Start:b.End] != "my reply" {
+				t.Fatalf("last block = %v %q, want paragraph \"my reply\":\n%s", b.Kind, sent[b.Start:b.End], sent)
+			}
+		})
 	}
 }
