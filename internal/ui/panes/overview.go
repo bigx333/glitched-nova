@@ -954,7 +954,7 @@ func (m *Manager) pollOverviewPulls(c *ui.Context, st *state.AppState, threadID 
 			applied := now.Add(time.Since(started))
 			ps.Loading = false
 			switch {
-			case state.IsPermanentRPCError(err):
+			case isPermanentPullsError(err):
 				ps.Stopped = true
 			case err != nil:
 				ps.Failures++
@@ -971,4 +971,14 @@ func (m *Manager) pollOverviewPulls(c *ui.Context, st *state.AppState, threadID 
 			}
 		})
 	}()
+}
+
+// isPermanentPullsError reports a pr.list failure retrying cannot fix: a
+// permanent RPC error, or the hub's non-retryable unavailable for gh missing,
+// signed out or without a GitHub repository. Other gh failures arrive as
+// git_error and are retried.
+func isPermanentPullsError(err error) bool {
+	var rpcErr *protocol.RPCError
+	return state.IsPermanentRPCError(err) ||
+		errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeUnavailable && !rpcErr.Retryable
 }

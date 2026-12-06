@@ -1087,3 +1087,32 @@ func TestGitArgumentInjectionRejected(t *testing.T) {
 		t.Fatalf("WorktreeManager.Delete valid: %v", err)
 	}
 }
+
+func TestPullsClientNoGitHubRepo(t *testing.T) {
+	r := NewRunner()
+	repoDir := initTestRepo(t, r)
+	for name, stderr := range map[string]string{
+		"no remotes": "no git remotes found",
+		"not a repo": "failed to run git: fatal: not a git repository (or any of the parent directories): .git",
+	} {
+		script := filepath.Join(t.TempDir(), "gh")
+		if err := os.WriteFile(script, []byte("#!/bin/sh\necho '"+stderr+"' >&2\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_, err := NewPullsClient(r, WithGHBinary(script)).List(context.Background(), protocol.PRListParams{RepoPath: repoDir})
+		if !errors.Is(err, ErrGHNoGitHubRepo) {
+			t.Errorf("%s: got %v, want ErrGHNoGitHubRepo", name, err)
+		}
+	}
+
+	// Other gh failures, such as the network, stay GHError.
+	script := filepath.Join(t.TempDir(), "gh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'error connecting to api.github.com' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := NewPullsClient(r, WithGHBinary(script)).List(context.Background(), protocol.PRListParams{RepoPath: repoDir})
+	var ghErr *GHError
+	if !errors.As(err, &ghErr) || errors.Is(err, ErrGHNoGitHubRepo) {
+		t.Errorf("network failure: got %v, want a plain GHError", err)
+	}
+}

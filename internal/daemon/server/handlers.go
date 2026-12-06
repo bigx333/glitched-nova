@@ -77,6 +77,7 @@ func mapRPCError(err error) *protocol.RPCError {
 	if errors.Is(err, provider.ErrNotAvailable) ||
 		errors.Is(err, git.ErrGHNotFound) ||
 		errors.Is(err, git.ErrGHNotAuthenticated) ||
+		errors.Is(err, git.ErrGHNoGitHubRepo) ||
 		errors.Is(err, git.ErrRiftNotFound) ||
 		errors.Is(err, hosts.ErrHostDisabled) ||
 		errors.Is(err, hosts.ErrManagerClosed) {

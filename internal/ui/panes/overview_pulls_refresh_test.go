@@ -362,6 +362,35 @@ func TestOverviewLinkedPRsPermanentErrorStopsRetrying(t *testing.T) {
 	h.wantCalls(1, "permanent error")
 }
 
+// gh missing, signed out or without a GitHub remote reaches the client as
+// non-retryable unavailable: the poll stops rather than retrying every 2m.
+func TestOverviewLinkedPRsGHSetupErrorStopsRetrying(t *testing.T) {
+	h := newOverviewRefreshHarness(t, func(b *scriptedPullsBackend) {
+		b.err = protocol.NewRPCError(protocol.ErrCodeUnavailable, "gh: GitHub CLI (gh) is not installed", false)
+	})
+	h.waitFor("failed load", func() bool { return h.backend.count() == 1 })
+	h.settle()
+
+	h.tt.Advance(time.Hour)
+	h.show()
+	h.show("t1")
+	h.wantCalls(1, "gh setup error")
+}
+
+// Other gh failures (network, a killed timeout) arrive as non-retryable
+// git_error and must still be retried.
+func TestOverviewLinkedPRsGitErrorKeepsRetrying(t *testing.T) {
+	h := newOverviewRefreshHarness(t, func(b *scriptedPullsBackend) {
+		b.err = protocol.NewRPCError(protocol.ErrCodeGitError, "gh: error connecting to api.github.com", false)
+	})
+	h.waitFor("failed load", func() bool { return h.backend.count() == 1 })
+	h.settle()
+	h.backend.set(func(b *scriptedPullsBackend) { b.err = nil })
+	h.advanceTo(h.st.ProjectPullsSync("proj").RetryAt, time.Second)
+	h.waitFor("retry after a gh failure", func() bool { return h.tt.HasText("#7 Feature") })
+	h.wantCalls(2, "git_error retry")
+}
+
 func TestOverviewLinkedPRsResetOnHubSwitch(t *testing.T) {
 	h := newOverviewRefreshHarness(t, func(b *scriptedPullsBackend) { b.err = protocol.NewRPCError(protocol.ErrCodeForbidden, "no", false) })
 	h.waitFor("failed load", func() bool { return h.backend.count() == 1 })

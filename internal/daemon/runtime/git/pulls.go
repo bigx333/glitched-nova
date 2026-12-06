@@ -21,6 +21,9 @@ var (
 	ErrGHNotFound = errors.New("gh: GitHub CLI (gh) is not installed")
 	// ErrGHNotAuthenticated is returned when `gh` is present but the user is not logged in.
 	ErrGHNotAuthenticated = errors.New("gh: GitHub CLI is not authenticated (run `gh auth login`)")
+	// ErrGHNoGitHubRepo is returned when the directory is not a git repository
+	// or has no git remote for gh to use.
+	ErrGHNoGitHubRepo = errors.New("gh: no GitHub repository here")
 )
 
 // GHError captures a failed `gh` CLI invocation with normalized error kind.
@@ -116,6 +119,9 @@ func (c *PullsClient) runGH(ctx context.Context, repoPath string, args ...string
 		if isGHAuthError(stderrStr) {
 			return nil, fmt.Errorf("%w: %s", ErrGHNotAuthenticated, strings.TrimSpace(stderrStr))
 		}
+		if isGHNoRepoError(stderrStr) {
+			return nil, fmt.Errorf("%w: %s", ErrGHNoGitHubRepo, strings.TrimSpace(stderrStr))
+		}
 		exitCode := -1
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
@@ -137,6 +143,15 @@ func isGHAuthError(stderr string) bool {
 		strings.Contains(lower, "not logged into any github") ||
 		strings.Contains(lower, "authentication failed") ||
 		strings.Contains(lower, "to get started with github cli")
+}
+
+// isGHNoRepoError reports gh failing because the directory is not a git
+// repository or has no remote. A remote on no known GitHub host tells the
+// user to run `gh auth login`, so isGHAuthError takes that one.
+func isGHNoRepoError(stderr string) bool {
+	lower := strings.ToLower(stderr)
+	return strings.Contains(lower, "no git remotes found") ||
+		strings.Contains(lower, "not a git repository")
 }
 
 // CheckAuth verifies that `gh` is installed and logged in.
