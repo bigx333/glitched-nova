@@ -1167,6 +1167,9 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		} else {
 			st.ProvidersLoading = false
 		}
+		// Reload subscription usage on every connect: deltas keep it current
+		// while connected, and this catches the ones missed while offline.
+		st.ReloadRateLimits(time.Now())
 		if snap.hasThemes {
 			st.CustomThemes = snap.customThemes
 		}
