@@ -288,8 +288,8 @@ func (p *Pages) renderActiveHubCard(c *ui.Context, st *state.AppState, q string)
 		toggleLbl = "Close form"
 		toggleIcon = "xmark"
 	}
-	novaSectionHeading(c, "Active Hub (Control Server)", func() {
-		primaryActionButton(c, "hub-connect-toggle", toggleIcon, toggleLbl, func() {
+	setGroupTitle(c, "Active Hub (Control Server)", func() {
+		setPrimaryButton(c, "hub-connect-toggle", toggleIcon, toggleLbl, func() {
 			ss.ShowConnectHub = !ss.ShowConnectHub
 			if !ss.ShowConnectHub {
 				ss.HubStatusMessage = ""
@@ -298,7 +298,7 @@ func (p *Pages) renderActiveHubCard(c *ui.Context, st *state.AppState, q string)
 		})
 	})
 
-	dividedSettingsCard(c, "set-hub-card", func() {
+	setCard(c, "set-hub-card", func() {
 		// Current active hub summary row
 		activeHub := st.ActiveHub
 		if activeHub.ID == "" {
@@ -307,24 +307,22 @@ func (p *Pages) renderActiveHubCard(c *ui.Context, st *state.AppState, q string)
 		isRemote := st.IsRemoteHub()
 		activeName := nonEmpty(activeHub.Name, st.ActiveHubLabel())
 		kindLabel := "Local daemon"
-		kindFG, kindBG := tk.Muted1, tk.Secondary
 		if isRemote {
 			kindLabel = "Remote VPS"
-			kindFG, kindBG = tk.PrimaryInk, pal.AccentSoft
 		}
 
 		connLabel := "Connected"
-		connFG, connBG := tk.Success, pal.SuccessSoft
+		connTone := theme.ToneSuccess
 		switch {
 		case st.HubSwitching:
 			connLabel = "Switching…"
-			connFG, connBG = tk.PrimaryInk, pal.AccentSoft
+			connTone = theme.ToneAccent
 		case st.Connection == state.ConnReconnecting:
 			connLabel = "Reconnecting"
-			connFG, connBG = tk.WarningFg, pal.WarningSoft
+			connTone = theme.ToneWarning
 		case st.Connection != state.ConnConnected:
 			connLabel = "Offline"
-			connFG, connBG = tk.Destructive, pal.DangerSoft
+			connTone = theme.ToneDanger
 		}
 
 		matched := q != "" && matchesQuery(q, activeName, activeHub.Address, activeHub.Hostname, kindLabel, "hub vps remote control server local daemon")
@@ -340,20 +338,19 @@ func (p *Pages) renderActiveHubCard(c *ui.Context, st *state.AppState, q string)
 		summaryRow.Children(func() {
 			ui.Column(c).Grow(1).Gap(3).Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(7).Wrap().Children(func() {
-					ui.Box(c).Size(8, 8).Radius(4).Background(connFG).Shrink(0)
-					ui.Text(c, activeName).FontSize(13).FontWeight(500).TextColor(pal.Text)
-					theme.Badge(c, kindLabel, kindFG, kindBG)
-					theme.Badge(c, connLabel, connFG, connBG)
+					theme.BodyStrong.Apply(ui.Text(c, activeName)).TextColor(pal.Text)
+					theme.NeutralChip(c, kindLabel)
+					theme.TonalChip(c, connTone, connLabel)
 					if activeHub.Platform != "" || activeHub.Arch != "" {
 						plat := strings.Trim(activeHub.Platform+"/"+activeHub.Arch, "/")
-						theme.Badge(c, plat, tk.Muted1, tk.Secondary)
+						theme.NeutralChip(c, plat)
 					}
 					if activeHub.Version != "" {
-						theme.Badge(c, activeHub.Version, tk.Muted2, tk.Secondary)
+						theme.NeutralChip(c, activeHub.Version)
 					}
 				})
 				if isRemote && strings.TrimSpace(activeHub.Address) != "" {
-					ui.Text(c, activeHub.Address).Font("monospace").FontSize(11.5).TextColor(tk.Muted2).SingleLine()
+					theme.Mono.Apply(ui.Text(c, activeHub.Address)).TextColor(tk.Muted2).SingleLine()
 				}
 			})
 		})
@@ -383,28 +380,28 @@ func (p *Pages) renderActiveHubCard(c *ui.Context, st *state.AppState, q string)
 				row.Children(func() {
 					ui.Column(c).Grow(1).Gap(2).Children(func() {
 						ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-							ui.Text(c, hubName).FontSize(12.5).FontWeight(500).TextColor(pal.Text)
+							theme.BodyStrong.Apply(ui.Text(c, hubName)).TextColor(pal.Text)
 							if isLocalHub {
-								theme.Badge(c, "Local", tk.Muted1, tk.Secondary)
+								theme.NeutralChip(c, "Local")
 							} else {
-								theme.Badge(c, "VPS", tk.PrimaryInk, pal.AccentSoft)
+								theme.TonalChip(c, theme.ToneAccent, "VPS")
 							}
 							if isCurrent {
-								theme.Badge(c, "Active", tk.Success, pal.SuccessSoft)
+								theme.TonalChip(c, theme.ToneSuccess, "Active")
 							}
 							if hub.Platform != "" || hub.Arch != "" {
 								plat := strings.Trim(hub.Platform+"/"+hub.Arch, "/")
-								theme.Badge(c, plat, tk.Muted2, tk.Secondary)
+								theme.NeutralChip(c, plat)
 							}
 						})
 						if !isLocalHub && strings.TrimSpace(hub.Address) != "" {
-							ui.Text(c, hub.Address).Font("monospace").FontSize(11).TextColor(tk.Muted2).SingleLine()
+							theme.Mono.Apply(ui.Text(c, hub.Address)).TextColor(tk.Muted2).SingleLine()
 						}
 					})
 					ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
 						hid := hub.ID
 						hname := hubName
-						switchBtn := subtleActionButton(c, "hub-switch-"+hid, "arrow.left.arrow.right", "Switch", false, func() {
+						switchBtn := setButton(c, "hub-switch-"+hid, "arrow.left.arrow.right", "Switch", false, func() {
 							if isCurrent || st.HubSwitching || ss.HubActionBusy || st.Hubs == nil {
 								return
 							}
@@ -433,7 +430,7 @@ func (p *Pages) renderActiveHubCard(c *ui.Context, st *state.AppState, q string)
 						}
 
 						if !isLocalHub {
-							remBtn := subtleActionButton(c, "hub-rem-"+hid, "trash", "Remove", true, func() {
+							remBtn := setButton(c, "hub-rem-"+hid, "trash", "Remove", true, func() {
 								if ss.HubActionBusy || st.HubSwitching || st.Hubs == nil {
 									return
 								}
@@ -483,23 +480,23 @@ func (p *Pages) renderConnectHubForm(c *ui.Context, st *state.AppState) {
 
 	ui.Column(c.Key("hub-connect-form")).FillWidth().Padding(14, 16).Background(tk.Section).Gap(10).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-			ui.Text(c, "Connect to VPS / Remote Hub").FontSize(13).FontWeight(500).TextColor(pal.Text)
-			ui.Segmented(c.Key("hub-connect-mode"), &ss.ConnectHubMode, "Pair with code", "URL + Token").Label("Hub auth mode")
+			theme.BodyStrong.Apply(ui.Text(c, "Connect to VPS / Remote Hub")).TextColor(pal.Text)
+			theme.Segmented(c.Key("hub-connect-mode"), &ss.ConnectHubMode, "Pair with code", "URL + Token").Label("Hub auth mode")
 		})
 
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key("hub-addr"), &ss.HubDraftAddress).Grow(1).Height(30).Padding(0, 10).Placeholder("https://vps.tailnet:3773").Label("Hub URL")
-			ui.TextInput(c.Key("hub-name"), &ss.HubDraftName).Width(170).Height(30).Padding(0, 10).Placeholder("my-vps (optional)").Label("Hub display name")
+			setField(c.Key("hub-addr"), &ss.HubDraftAddress).Grow(1).Placeholder("https://vps.tailnet:3773").Label("Hub URL")
+			setField(c.Key("hub-name"), &ss.HubDraftName).Width(170).Placeholder("my-vps (optional)").Label("Hub display name")
 		})
 
 		if ss.ConnectHubMode == 0 {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.TextInput(c.Key("hub-pair-code"), &ss.HubDraftPairingCode).Grow(1).Height(30).Padding(0, 10).Placeholder("NOVA-XXXX-XXXX").Label("Hub pairing code")
+				setField(c.Key("hub-pair-code"), &ss.HubDraftPairingCode).Grow(1).Placeholder("NOVA-XXXX-XXXX").Label("Hub pairing code")
 			})
 		} else {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.TextInput(c.Key("hub-token"), &ss.HubDraftToken).Grow(1).Height(30).Padding(0, 10).Password().Placeholder("Bearer token").Label("Hub bearer token")
-				ui.TextInput(c.Key("hub-token-header"), &ss.HubDraftTokenHeader).Width(190).Height(30).Padding(0, 10).Placeholder("Token header (optional)").Label("Hub token header")
+				setField(c.Key("hub-token"), &ss.HubDraftToken).Grow(1).Password().Placeholder("Bearer token").Label("Hub bearer token")
+				setField(c.Key("hub-token-header"), &ss.HubDraftTokenHeader).Width(190).Placeholder("Token header (optional)").Label("Hub token header")
 			})
 		}
 
@@ -510,12 +507,12 @@ func (p *Pages) renderConnectHubForm(c *ui.Context, st *state.AppState) {
 					if ss.HubStatusIsError {
 						msgColor = tk.Destructive
 					}
-					ui.Text(c, ss.HubStatusMessage).FontSize(12).TextColor(msgColor)
+					theme.Small.Apply(ui.Text(c, ss.HubStatusMessage)).TextColor(msgColor)
 				}
 			})
 
 			ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-				testBtn := subtleActionButton(c, "hub-test-btn", "checkmark", "Test", false, func() {
+				testBtn := setButton(c, "hub-test-btn", "checkmark", "Test", false, func() {
 					if ss.HubActionBusy || st.HubSwitching {
 						return
 					}
@@ -566,7 +563,7 @@ func (p *Pages) renderConnectHubForm(c *ui.Context, st *state.AppState) {
 				if st.HubSwitching {
 					connectLbl = "Connecting…"
 				}
-				connBtn := primaryActionButton(c, "hub-connect-btn", "bolt", connectLbl, func() {
+				connBtn := setPrimaryButton(c, "hub-connect-btn", "bolt", connectLbl, func() {
 					if ss.HubActionBusy || st.HubSwitching {
 						return
 					}
@@ -643,14 +640,13 @@ func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q stri
 		sectionTitle = fmt.Sprintf("Hub server (%s)", hostName)
 	}
 
-	novaSectionHeading(c, sectionTitle, nil)
+	setGroupTitle(c, sectionTitle, nil)
 	if isRemoteHub {
-		ui.Text(c, "Threads created on this host run directly on your connected VPS hub.").
-			FontSize(12).
+		theme.Small.Apply(ui.Text(c, "Threads created on this host run directly on your connected VPS hub.")).
 			TextColor(tk.Muted1).
 			Padding(0, 0, 4, 0)
 	}
-	dividedSettingsCard(c, "set-dev-card", func() {
+	setCard(c, "set-dev-card", func() {
 		awakeTitle := "Keep awake while running"
 		awakeSub := "Prevent macOS idle sleep while local agent runs are active."
 		clonePlaceholder := "~/Projects"
@@ -687,7 +683,7 @@ func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q stri
 			"docker auto sleep idle sandbox container captain wake",
 			q,
 			func() {
-				if ui.Segmented(c.Key("set-docker-auto-sleep"), &dockerSleepIdx, "Off", "5 min", "15 min", "30 min", "60 min").Label("Docker auto-sleep").Changed() {
+				if theme.Segmented(c.Key("set-docker-auto-sleep"), &dockerSleepIdx, "Off", "5 min", "15 min", "30 min", "60 min").Label("Docker auto-sleep").Changed() {
 					if dockerSleepIdx >= 0 && dockerSleepIdx < len(dockerSleepPresets) {
 						mins := dockerSleepPresets[dockerSleepIdx]
 						st.Preferences.DockerAutoSleepMinutes = &mins
@@ -697,11 +693,11 @@ func (p *Pages) renderLocalMachineCard(c *ui.Context, st *state.AppState, q stri
 			},
 		)
 		settingRowItem(c, "dev-clone", "Clone folder", "Default folder for cloned repositories.", "clone folder directory", q, func() {
-			ui.TextInput(c.Key("set-clone-dir"), &st.Preferences.CloneFolder).Width(240).Height(30).Padding(0, 10).Placeholder(clonePlaceholder)
+			setField(c.Key("set-clone-dir"), &st.Preferences.CloneFolder).Width(240).Placeholder(clonePlaceholder)
 		})
 		settingRowItem(c, "dev-wt", "Worktree folder", wtTitle, "worktree folder directory", q, func() {
-			ui.TextInput(c.Key("set-dev-wt"), &st.Preferences.WorktreeFolder).Width(220).Height(30).Padding(0, 10).Placeholder(wtPlaceholder)
-			primaryActionButton(c, "set-dev-save", "checkmark", "Save", func() {
+			setField(c.Key("set-dev-wt"), &st.Preferences.WorktreeFolder).Width(220).Placeholder(wtPlaceholder)
+			setPrimaryButton(c, "set-dev-save", "checkmark", "Save", func() {
 				persistPrefs(st)
 				st.PushToast(state.ToastSuccess, "Saved", savedToast)
 			})
@@ -761,13 +757,13 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 		})
 	}
 
-	novaSectionHeading(c, "Remote computers", func() {
+	setGroupTitle(c, "Remote computers", func() {
 		if st.IsRemoteHub() && st.Hubs != nil {
 			peerLbl := "Pair this MacBook as a peer"
 			if ss.PeerJoinBusy {
 				peerLbl = "Pairing MacBook…"
 			}
-			peerBtn := subtleActionButton(c, "mach-join-peer", "laptopcomputer", peerLbl, false, func() {
+			peerBtn := setButton(c, "mach-join-peer", "laptopcomputer", peerLbl, false, func() {
 				if ss.PeerJoinBusy || st.Hubs == nil {
 					return
 				}
@@ -797,7 +793,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 		if ss.TailscaleScanning {
 			discoverLbl = "Scanning…"
 		}
-		subtleActionButton(c, "mach-discover-ts", "globe", discoverLbl, false, func() {
+		setButton(c, "mach-discover-ts", "globe", discoverLbl, false, func() {
 			runTailscaleDiscovery()
 		})
 		addLbl := "Add machine"
@@ -806,12 +802,12 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 			addLbl = "Close form"
 			addIcon = "xmark"
 		}
-		primaryActionButton(c, "mach-add-toggle", addIcon, addLbl, func() {
+		setPrimaryButton(c, "mach-add-toggle", addIcon, addLbl, func() {
 			ss.ShowAddMachine = !ss.ShowAddMachine
 		})
 	})
 
-	dividedSettingsCard(c, "set-machines-card", func() {
+	setCard(c, "set-machines-card", func() {
 		// Inline Add Machine drawer/form
 		if ss.ShowAddMachine {
 			p.renderAddMachineForm(c, st)
@@ -825,19 +821,19 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 					if ss.TailscaleSelfDNS != "" {
 						title += " · " + ss.TailscaleSelfDNS
 					}
-					ui.Text(c, title).FontSize(12.5).FontWeight(500).TextColor(pal.Text)
+					theme.BodyStrong.Apply(ui.Text(c, title)).TextColor(pal.Text)
 					ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
 						toggleLbl := "Show all peers"
 						if ss.TailscaleShowAll {
 							toggleLbl = "Pairing mode only"
 						}
-						subtleActionButton(c, "mach-ts-filter-toggle", "line.3.horizontal.decrease.circle", toggleLbl, false, func() {
+						setButton(c, "mach-ts-filter-toggle", "line.3.horizontal.decrease.circle", toggleLbl, false, func() {
 							ss.TailscaleShowAll = !ss.TailscaleShowAll
 							ss.TailscalePairTargetID = ""
 							ss.TailscalePairCodeDraft = ""
 							runTailscaleDiscovery()
 						})
-						subtleActionButton(c, "mach-ts-dismiss", "xmark", "Hide", false, func() {
+						setButton(c, "mach-ts-dismiss", "xmark", "Hide", false, func() {
 							ss.TailscaleScanned = false
 							ss.TailscalePairTargetID = ""
 							ss.TailscalePairCodeDraft = ""
@@ -845,7 +841,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 					})
 				})
 				if ss.TailscaleWarning != "" {
-					ui.Text(c, ss.TailscaleWarning).FontSize(12).TextColor(tk.WarningFg)
+					theme.Small.Apply(ui.Text(c, ss.TailscaleWarning)).TextColor(tk.WarningFg)
 				}
 				if len(ss.TailscalePeers) == 0 {
 					emptyMsg := "No online Tailscale peers detected."
@@ -856,7 +852,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 							emptyMsg = fmt.Sprintf("No Tailscale machines in pairing mode (checked %d online peer(s)). Run novad pair on the remote machine to enable pairing mode.", ss.TailscaleTotalOnline)
 						}
 					}
-					ui.Text(c, emptyMsg).FontSize(12).TextColor(tk.Muted1)
+					theme.Small.Apply(ui.Text(c, emptyMsg)).TextColor(tk.Muted1)
 				}
 				for _, peer := range ss.TailscalePeers {
 					pr := peer
@@ -890,22 +886,22 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 												dotColor = tk.Success
 											}
 											ui.Box(c).Size(7, 7).Radius(3.5).Background(dotColor).Shrink(0)
-											ui.Text(c, peerName).FontSize(12.5).FontWeight(500).TextColor(pal.Text)
+											theme.BodyStrong.Apply(ui.Text(c, peerName)).TextColor(pal.Text)
 											if pr.PairingMode {
-												theme.Badge(c, "Pairing mode", tk.Success, pal.SuccessSoft)
+												theme.TonalChip(c, theme.ToneSuccess, "Pairing mode")
 											}
 											if pr.NovaDetected {
-												theme.Badge(c, "novad", tk.PrimaryInk, pal.AccentSoft)
+												theme.TonalChip(c, theme.ToneAccent, "novad")
 											}
 											if pr.OS != "" {
-												theme.Badge(c, pr.OS, tk.Muted1, tk.Secondary)
+												theme.NeutralChip(c, pr.OS)
 											}
 											if pr.Version != "" {
-												theme.Badge(c, pr.Version, tk.Muted2, tk.Secondary)
+												theme.NeutralChip(c, pr.Version)
 											}
 										})
 										if addr != "" {
-											ui.Text(c, addr).Font("monospace").FontSize(11).TextColor(tk.Muted2).SingleLine()
+											theme.Mono.Apply(ui.Text(c, addr)).TextColor(tk.Muted2).SingleLine()
 										}
 									})
 									if pr.PairingMode {
@@ -913,7 +909,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 										if isPairingOpen {
 											pairBtnLbl = "Close"
 										}
-										primaryActionButton(c, "ts-pair-"+peerKey, "link", pairBtnLbl, func() {
+										setPrimaryButton(c, "ts-pair-"+peerKey, "link", pairBtnLbl, func() {
 											if ss.TailscalePairTargetID == peerKey {
 												ss.TailscalePairTargetID = ""
 												ss.TailscalePairCodeDraft = ""
@@ -923,7 +919,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 											}
 										}).Label("Pair " + peerName)
 									} else {
-										subtleActionButton(c, "ts-add-"+peerKey, "plus", "Add", false, func() {
+										setButton(c, "ts-add-"+peerKey, "plus", "Add", false, func() {
 											var added protocol.Host
 											runRPC(st, func(ctx context.Context) error {
 												return st.Backend.Call(ctx, protocol.MethodHostAdd, protocol.HostAddParams{
@@ -953,11 +949,9 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 									}
 								})
 							if isPairingOpen {
-								ui.Row(c.Key("ts-pair-inline-"+peerKey)).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-									ui.TextInput(c.Key("ts-pair-code-"+peerKey), &ss.TailscalePairCodeDraft).
+								ui.Row(c.Key("ts-pair-inline-" + peerKey)).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+									setField(c.Key("ts-pair-code-"+peerKey), &ss.TailscalePairCodeDraft).
 										Grow(1).
-										Height(28).
-										Padding(0, 8).
 										Placeholder("NOVA-XXXX-XXXX").
 										Label("Pairing code for " + peerName)
 									connLbl := "Connect"
@@ -965,7 +959,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 									if busy {
 										connLbl = "Connecting…"
 									}
-									connBtn := primaryActionButton(c, "ts-pair-connect-"+peerKey, "bolt", connLbl, func() {
+									connBtn := setPrimaryButton(c, "ts-pair-connect-"+peerKey, "bolt", connLbl, func() {
 										if ss.TailscalePairingBusyID == peerKey {
 											return
 										}
@@ -1019,8 +1013,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 		// Paired remote machines list
 		if len(machines) == 0 {
 			ui.Row(c.Key("mach-empty")).FillWidth().Padding(16).Children(func() {
-				ui.Text(c, "No remote computers configured yet. Add a machine over SSH, direct URL, or Tailscale.").
-					FontSize(12.5).TextColor(tk.Muted1)
+				theme.Small.Apply(ui.Text(c, "No remote computers configured yet. Add a machine over SSH, direct URL, or Tailscale.")).TextColor(tk.Muted1)
 			})
 			return
 		}
@@ -1040,16 +1033,15 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 			row.Children(func() {
 				ui.Column(c).Grow(1).Gap(3).Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(7).Wrap().Children(func() {
-						stLabel, stFG, stBG := hostStatusDisplay(pal, tk, host.Status)
-						ui.Box(c).Size(8, 8).Radius(4).Background(stFG).Shrink(0)
-						ui.Text(c, nonEmpty(host.Name, host.ID)).FontSize(13).FontWeight(500).TextColor(pal.Text)
-						theme.Badge(c, stLabel, stFG, stBG)
+						stLabel, stTone := hostStatusDisplay(host.Status)
+						theme.BodyStrong.Apply(ui.Text(c, nonEmpty(host.Name, host.ID))).TextColor(pal.Text)
+						theme.TonalChip(c, stTone, stLabel)
 						if host.Platform != "" || host.Arch != "" {
 							plat := strings.Trim(host.Platform+"/"+host.Arch, "/")
-							theme.Badge(c, plat, tk.Muted1, tk.Secondary)
+							theme.NeutralChip(c, plat)
 						}
 						if host.Transport != "" {
-							theme.Badge(c, strings.ToUpper(string(host.Transport)), tk.Muted2, tk.Secondary)
+							theme.NeutralChip(c, strings.ToUpper(string(host.Transport)))
 						}
 					})
 					detail := hostEndpointSummary(host)
@@ -1059,17 +1051,17 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 						detail += fmt.Sprintf(" · %dms", host.LatencyMs)
 					}
 					if detail != "" {
-						ui.Text(c, detail).Font("monospace").FontSize(11.5).TextColor(tk.Muted2).SingleLine()
+						theme.Mono.Apply(ui.Text(c, detail)).TextColor(tk.Muted2).SingleLine()
 					}
 					if host.LastError != "" {
-						ui.Text(c, host.LastError).FontSize(11.5).TextColor(tk.Destructive)
+						theme.Small.Apply(ui.Text(c, host.LastError)).TextColor(tk.Destructive)
 					}
 				})
 
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
 					hid := host.ID
 					hname := nonEmpty(host.Name, host.ID)
-					subtleActionButton(c, "mach-test-"+hid, "checkmark", "Test", false, func() {
+					setButton(c, "mach-test-"+hid, "checkmark", "Test", false, func() {
 						var res protocol.HostTestResult
 						runRPC(st, func(ctx context.Context) error {
 							return st.Backend.Call(ctx, protocol.MethodHostTest, protocol.HostTestParams{ID: hid}, &res)
@@ -1104,7 +1096,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 					}).Label("Test " + hname)
 
 					if host.Status == protocol.HostStatusOnline || host.Status == protocol.HostStatusConnecting {
-						subtleActionButton(c, "mach-disc-"+hid, "xmark", "Disconnect", false, func() {
+						setButton(c, "mach-disc-"+hid, "xmark", "Disconnect", false, func() {
 							var updated protocol.Host
 							runRPC(st, func(ctx context.Context) error {
 								return st.Backend.Call(ctx, protocol.MethodHostDisconnect, protocol.IDParams{ID: hid}, &updated)
@@ -1122,7 +1114,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 							})
 						}).Label("Disconnect " + hname)
 					} else {
-						subtleActionButton(c, "mach-conn-"+hid, "bolt", "Connect", false, func() {
+						setButton(c, "mach-conn-"+hid, "bolt", "Connect", false, func() {
 							var updated protocol.Host
 							runRPC(st, func(ctx context.Context) error {
 								return st.Backend.Call(ctx, protocol.MethodHostConnect, protocol.IDParams{ID: hid}, &updated)
@@ -1145,7 +1137,7 @@ func (p *Pages) renderRemoteMachinesCard(c *ui.Context, st *state.AppState, q st
 					if host.Kind == protocol.HostKindSandbox || host.Sandbox != nil {
 						linkedHostCaps = linkedCaptainsForHost(st, hid)
 					}
-					remBtn := subtleActionButton(c, "mach-rem-"+hid, "trash", "Remove", true, func() {
+					remBtn := setButton(c, "mach-rem-"+hid, "trash", "Remove", true, func() {
 						if len(linkedHostCaps) > 0 {
 							return
 						}
@@ -1177,21 +1169,21 @@ func (p *Pages) renderAddMachineForm(c *ui.Context, st *state.AppState) {
 
 	ui.Column(c.Key("mach-add-form")).FillWidth().Padding(14, 16).Background(tk.Section).Gap(10).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-			ui.Text(c, "Add remote computer").FontSize(13).FontWeight(500).TextColor(pal.Text)
-			ui.Segmented(c.Key("mach-add-mode"), &ss.AddMachineMode, "SSH", "Direct / Tailscale").Label("Connection mode")
+			theme.BodyStrong.Apply(ui.Text(c, "Add remote computer")).TextColor(pal.Text)
+			theme.Segmented(c.Key("mach-add-mode"), &ss.AddMachineMode, "SSH", "Direct / Tailscale").Label("Connection mode")
 		})
 
 		if ss.AddMachineMode == 0 {
 			// SSH transport form
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.TextInput(c.Key("mach-ssh-name"), &ss.MachineDraftName).Width(180).Height(30).Padding(0, 10).Placeholder("Name (e.g. linux-box)").Label("Machine name")
-				ui.TextInput(c.Key("mach-ssh-target"), &ss.MachineDraftSSHTarget).Grow(1).Height(30).Padding(0, 10).Placeholder("user@host").Label("SSH target")
+				setField(c.Key("mach-ssh-name"), &ss.MachineDraftName).Width(180).Placeholder("Name (e.g. linux-box)").Label("Machine name")
+				setField(c.Key("mach-ssh-target"), &ss.MachineDraftSSHTarget).Grow(1).Placeholder("user@host").Label("SSH target")
 			})
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.TextInput(c.Key("mach-ssh-port"), &ss.MachineDraftSSHPort).Width(120).Height(30).Padding(0, 10).Placeholder("SSH port (22)").Label("SSH port")
-				ui.TextInput(c.Key("mach-ssh-rport"), &ss.MachineDraftRemotePort).Width(160).Height(30).Padding(0, 10).Placeholder("Remote port (47831)").Label("Remote port")
+				setField(c.Key("mach-ssh-port"), &ss.MachineDraftSSHPort).Width(120).Placeholder("SSH port (22)").Label("SSH port")
+				setField(c.Key("mach-ssh-rport"), &ss.MachineDraftRemotePort).Width(160).Placeholder("Remote port (47831)").Label("Remote port")
 				ui.Spacer(c)
-				primaryActionButton(c, "mach-save-ssh", "plus", "Save machine", func() {
+				setPrimaryButton(c, "mach-save-ssh", "plus", "Save machine", func() {
 					target := strings.TrimSpace(ss.MachineDraftSSHTarget)
 					name := strings.TrimSpace(ss.MachineDraftName)
 					if target == "" {
@@ -1246,13 +1238,13 @@ func (p *Pages) renderAddMachineForm(c *ui.Context, st *state.AppState) {
 		} else {
 			// Direct / Tailscale transport form (supports token or pairing code)
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.TextInput(c.Key("mach-dir-name"), &ss.MachineDraftName).Width(180).Height(30).Padding(0, 10).Placeholder("Name (e.g. mac-studio)").Label("Machine name")
-				ui.TextInput(c.Key("mach-dir-addr"), &ss.MachineDraftAddress).Grow(1).Height(30).Padding(0, 10).Placeholder("https://mac-studio.ts.net:47831").Label("Machine address")
+				setField(c.Key("mach-dir-name"), &ss.MachineDraftName).Width(180).Placeholder("Name (e.g. mac-studio)").Label("Machine name")
+				setField(c.Key("mach-dir-addr"), &ss.MachineDraftAddress).Grow(1).Placeholder("https://mac-studio.ts.net:47831").Label("Machine address")
 			})
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.TextInput(c.Key("mach-dir-token"), &ss.MachineDraftToken).Grow(1).Height(30).Padding(0, 10).Password().Placeholder("Remote token (optional with pair code)").Label("Remote token")
-				ui.TextInput(c.Key("mach-dir-pair"), &ss.MachineDraftPairCode).Width(190).Height(30).Padding(0, 10).Placeholder("Pair code (NOVA-XXXX-XXXX)").Label("Pairing code")
-				primaryActionButton(c, "mach-save-direct", "plus", "Save machine", func() {
+				setField(c.Key("mach-dir-token"), &ss.MachineDraftToken).Grow(1).Password().Placeholder("Remote token (optional with pair code)").Label("Remote token")
+				setField(c.Key("mach-dir-pair"), &ss.MachineDraftPairCode).Width(190).Placeholder("Pair code (NOVA-XXXX-XXXX)").Label("Pairing code")
+				setPrimaryButton(c, "mach-save-direct", "plus", "Save machine", func() {
 					name := strings.TrimSpace(ss.MachineDraftName)
 					addr := strings.TrimSpace(ss.MachineDraftAddress)
 					tok := strings.TrimSpace(ss.MachineDraftToken)
@@ -1352,8 +1344,8 @@ func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q 
 
 	providers := mergedSandboxProviders(st)
 
-	novaSectionHeading(c, "Sandbox providers (BYOA/K)", nil)
-	dividedSettingsCard(c, "set-sb-providers-card", func() {
+	setGroupTitle(c, "Sandbox providers (BYOA/K)", nil)
+	setCard(c, "set-sb-providers-card", func() {
 		for _, sp := range providers {
 			prov := sp
 			dispName := sandboxProviderDisplayName(prov.ID, prov.Name)
@@ -1374,27 +1366,27 @@ func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q 
 					Children(func() {
 						ui.Column(c).Grow(1).Gap(3).Children(func() {
 							ui.Row(c).AlignItems(ui.Center).Gap(7).Wrap().Children(func() {
-								ui.Text(c, dispName).FontSize(13).FontWeight(500).TextColor(pal.Text)
+								theme.BodyStrong.Apply(ui.Text(c, dispName)).TextColor(pal.Text)
 								if prov.ID == protocol.SandboxProviderBoat {
-									theme.Badge(c, "Featured", tk.PrimaryInk, pal.AccentSoft)
+									theme.TonalChip(c, theme.ToneAccent, "Featured")
 								}
 								if prov.Credentials.Configured {
-									theme.Badge(c, "Configured", tk.Success, pal.SuccessSoft)
+									theme.TonalChip(c, theme.ToneSuccess, "Configured")
 								} else {
-									theme.Badge(c, "Not configured", tk.Muted2, tk.Secondary)
+									theme.NeutralChip(c, "Not configured")
 								}
 								if prov.Credentials.Source != "" && prov.Credentials.Source != "none" {
-									theme.Badge(c, prov.Credentials.Source, tk.Muted1, tk.Secondary)
+									theme.NeutralChip(c, prov.Credentials.Source)
 								}
 								if prov.Credentials.MaskedHint != "" {
-									ui.Text(c, prov.Credentials.MaskedHint).Font("monospace").FontSize(11).TextColor(tk.Muted2).SingleLine()
+									theme.Mono.Apply(ui.Text(c, prov.Credentials.MaskedHint)).TextColor(tk.Muted2).SingleLine()
 								}
 							})
 							if prov.Description != "" {
-								ui.Text(c, prov.Description).FontSize(12).TextColor(tk.Muted1)
+								theme.Small.Apply(ui.Text(c, prov.Description)).TextColor(tk.Muted1)
 							}
 							if prov.Credentials.Error != "" {
-								ui.Text(c, prov.Credentials.Error).FontSize(11.5).TextColor(tk.Destructive)
+								theme.Small.Apply(ui.Text(c, prov.Credentials.Error)).TextColor(tk.Destructive)
 							}
 						})
 
@@ -1402,7 +1394,7 @@ func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q 
 						if expanded {
 							toggleLbl = "Hide"
 						}
-						subtleActionButton(c, "sb-prov-cfg-"+string(prov.ID), "key", toggleLbl, false, func() {
+						setButton(c, "sb-prov-cfg-"+string(prov.ID), "key", toggleLbl, false, func() {
 							if ss.ExpandedSandboxProvider == prov.ID {
 								ss.ExpandedSandboxProvider = ""
 							} else {
@@ -1424,20 +1416,16 @@ func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q 
 								if prov.ID == protocol.SandboxProviderBoat {
 									keyPlaceholder = "boat.dev API key (BOAT_API_KEY)"
 								}
-								ui.TextInput(c.Key("sb-key-"+string(prov.ID)), &draft.APIKey).
+								setField(c.Key("sb-key-"+string(prov.ID)), &draft.APIKey).
 									FillWidth().
-									Height(30).
-									Padding(0, 10).
 									Password().
 									Placeholder(keyPlaceholder).
 									Label(dispName + " API key")
 							}
 							ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 								if prov.ID == protocol.SandboxProviderBoat {
-									ui.TextInput(c.Key("sb-org-"+string(prov.ID)), &draft.Org).
+									setField(c.Key("sb-org-"+string(prov.ID)), &draft.Org).
 										Width(200).
-										Height(30).
-										Padding(0, 10).
 										Placeholder("Organization (optional)").
 										Label(dispName + " organization")
 								}
@@ -1446,10 +1434,8 @@ func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q 
 									if prov.ID == protocol.SandboxProviderDocker {
 										urlPH = "Docker socket path (auto-detected if blank)"
 									}
-									ui.TextInput(c.Key("sb-url-"+string(prov.ID)), &draft.BaseURL).
+									setField(c.Key("sb-url-"+string(prov.ID)), &draft.BaseURL).
 										Grow(1).
-										Height(30).
-										Padding(0, 10).
 										Placeholder(urlPH).
 										Label(dispName + " base URL")
 								}
@@ -1465,7 +1451,7 @@ func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q 
 								}
 
 								if prov.Credentials.Configured {
-									subtleActionButton(c, "sb-del-key-"+string(pid), "trash", "Remove Key", true, func() {
+									setButton(c, "sb-del-key-"+string(pid), "trash", "Remove Key", true, func() {
 										runRPC(st, func(ctx context.Context) error {
 											return st.Backend.Call(ctx, protocol.MethodSandboxDeleteCredentials, protocol.SandboxDeleteCredentialsParams{
 												ProviderID: pid,
@@ -1484,7 +1470,7 @@ func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q 
 									}).Label("Remove Key " + dispName)
 								}
 
-								subtleActionButton(c, "sb-test-key-"+string(pid), "checkmark", "Test", false, func() {
+								setButton(c, "sb-test-key-"+string(pid), "checkmark", "Test", false, func() {
 									var status protocol.SandboxCredentialStatus
 									runRPC(st, func(ctx context.Context) error {
 										return st.Backend.Call(ctx, protocol.MethodSandboxTestCredentials, protocol.SandboxTestCredentialsParams{
@@ -1507,7 +1493,7 @@ func (p *Pages) renderSandboxProvidersCard(c *ui.Context, st *state.AppState, q 
 									})
 								}).Label("Test " + dispName)
 
-								primaryActionButton(c, "sb-save-key-"+string(pid), "checkmark", "Save Key", func() {
+								setPrimaryButton(c, "sb-save-key-"+string(pid), "checkmark", "Save Key", func() {
 									var status protocol.SandboxCredentialStatus
 									runRPC(st, func(ctx context.Context) error {
 										return st.Backend.Call(ctx, protocol.MethodSandboxSetCredentials, protocol.SandboxSetCredentialsParams{
@@ -1624,17 +1610,17 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 		visibleSandboxes = st.Sandboxes
 	}
 
-	novaSectionHeading(c, "Managed sandboxes", func() {
+	setGroupTitle(c, "Managed sandboxes", func() {
 		if stoppedCount > 0 {
 			toggleStoppedLbl := fmt.Sprintf("Show stopped (%d)", stoppedCount)
 			if ss.ShowStoppedSandboxes {
 				toggleStoppedLbl = fmt.Sprintf("Hide stopped (%d)", stoppedCount)
 			}
-			subtleActionButton(c, "sb-toggle-stopped", "eye", toggleStoppedLbl, false, func() {
+			setButton(c, "sb-toggle-stopped", "eye", toggleStoppedLbl, false, func() {
 				ss.ShowStoppedSandboxes = !ss.ShowStoppedSandboxes
 			})
 		}
-		subtleActionButton(c, "sb-refresh", "arrow.clockwise", "Refresh", false, func() {
+		setButton(c, "sb-refresh", "arrow.clockwise", "Refresh", false, func() {
 			fetchMachinesAndSandboxes(st, ss, true)
 		})
 		newLbl := "New sandbox"
@@ -1643,28 +1629,26 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 			newLbl = "Close"
 			newIcon = "xmark"
 		}
-		primaryActionButton(c, "sb-new-toggle", newIcon, newLbl, func() {
+		setPrimaryButton(c, "sb-new-toggle", newIcon, newLbl, func() {
 			ss.ShowNewSandbox = !ss.ShowNewSandbox
 		})
 	})
 
-	dividedSettingsCard(c, "set-sandboxes-card", func() {
+	setCard(c, "set-sandboxes-card", func() {
 		if ss.ShowNewSandbox {
 			p.renderNewSandboxForm(c, st)
 		}
 
 		if len(st.Sandboxes) == 0 {
 			ui.Row(c.Key("sb-empty")).FillWidth().Padding(16).Children(func() {
-				ui.Text(c, "No managed sandboxes yet. Configure a sandbox provider above and click New sandbox.").
-					FontSize(12.5).TextColor(tk.Muted1)
+				theme.Small.Apply(ui.Text(c, "No managed sandboxes yet. Configure a sandbox provider above and click New sandbox.")).TextColor(tk.Muted1)
 			})
 			return
 		}
 
 		if len(visibleSandboxes) == 0 {
 			ui.Row(c.Key("sb-no-running")).FillWidth().Padding(16).Children(func() {
-				ui.Text(c, "No running sandboxes right now.").
-					FontSize(12.5).TextColor(tk.Muted1)
+				theme.Small.Apply(ui.Text(c, "No running sandboxes right now.")).TextColor(tk.Muted1)
 			})
 			return
 		}
@@ -1695,20 +1679,18 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 				isSleepingDocker := sb.ProviderID == protocol.SandboxProviderDocker && strings.EqualFold(strings.TrimSpace(sb.State), "stopped")
 				ui.Column(c).Grow(1).Gap(3).Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(7).Wrap().Children(func() {
-						stFG, stBG := sandboxStateColors(pal, tk, sb.State)
-						ui.Box(c).Size(8, 8).Radius(4).Background(stFG).Shrink(0)
-						ui.Text(c, sbName).FontSize(13).FontWeight(500).TextColor(pal.Text)
-						theme.Badge(c, provLabel, tk.PrimaryInk, pal.AccentSoft)
+						theme.BodyStrong.Apply(ui.Text(c, sbName)).TextColor(pal.Text)
+						theme.TonalChip(c, theme.ToneAccent, provLabel)
 						stateLabel := nonEmpty(sb.State, "unknown")
 						if isSleepingDocker {
 							stateLabel = "Sleeping"
 						}
-						stateBadge := theme.Badge(c, stateLabel, stFG, stBG)
+						stateBadge := theme.TonalChip(c, sandboxStateTone(sb.State), stateLabel)
 						if isSleepingDocker {
 							stateBadge.Tooltip("Wakes automatically on message")
 						}
 						if sb.Size != "" {
-							theme.Badge(c, sb.Size, tk.Muted1, tk.Secondary)
+							theme.NeutralChip(c, sb.Size)
 						}
 						if len(linkedCaps) > 0 {
 							pillText := "✦ Captain: " + linkedCapTitle
@@ -1732,7 +1714,7 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 								st.OpenOrFocusThread(capID)
 							})
 							capPill.Children(func() {
-								ui.Text(c, pillText).FontSize(11).FontWeight(550).TextColor(tk.PrimaryInk).SingleLine()
+								theme.Caption.Apply(ui.Text(c, pillText)).TextColor(tk.PrimaryInk).SingleLine()
 							})
 						}
 					})
@@ -1753,7 +1735,7 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 						ui.Text(c, strings.Join(metaParts, " · ")).Font("monospace").FontSize(11).TextColor(tk.Muted2).SingleLine()
 					}
 					if sb.LastError != "" {
-						ui.Text(c, sb.LastError).FontSize(11.5).TextColor(tk.Destructive)
+						theme.Small.Apply(ui.Text(c, sb.LastError)).TextColor(tk.Destructive)
 					}
 				})
 
@@ -1772,7 +1754,7 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 						if isSleepingDocker {
 							startBtnLbl = "Wake"
 						}
-						subtleActionButton(c, "sb-start-"+sbID, "play.fill", startBtnLbl, false, func() {
+						setButton(c, "sb-start-"+sbID, "play.fill", startBtnLbl, false, func() {
 							var updated protocol.SandboxInstance
 							runRPCWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
 								return st.Backend.Call(ctx, protocol.MethodSandboxStart, actionParams, &updated)
@@ -1793,7 +1775,7 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 							})
 						}).Label("Start " + sbName)
 					} else {
-						subtleActionButton(c, "sb-stop-"+sbID, "stop.fill", "Stop", false, func() {
+						setButton(c, "sb-stop-"+sbID, "stop.fill", "Stop", false, func() {
 							runRPC(st, func(ctx context.Context) error {
 								return st.Backend.Call(ctx, protocol.MethodSandboxStop, actionParams, nil)
 							}, func(err error) {
@@ -1812,7 +1794,7 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 						}).Label("Stop " + sbName)
 					}
 
-					subtleActionButton(c, "sb-fork-"+sbID, "arrow.triangle.branch", "Fork", false, func() {
+					setButton(c, "sb-fork-"+sbID, "arrow.triangle.branch", "Fork", false, func() {
 						var res protocol.SandboxCreateResult
 						runRPCWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
 							return st.Backend.Call(ctx, protocol.MethodSandboxFork, protocol.SandboxForkParams{
@@ -1836,7 +1818,7 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 						})
 					}).Label("Fork " + sbName)
 
-					subtleActionButton(c, "sb-snap-"+sbID, "camera", "Snapshot", false, func() {
+					setButton(c, "sb-snap-"+sbID, "camera", "Snapshot", false, func() {
 						snapName := sanitizeSnapshotName(sbName) + "-" + time.Now().Format("0102-1504")
 						var snap protocol.SandboxSnapshot
 						runRPCWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
@@ -1857,17 +1839,17 @@ func (p *Pages) renderManagedSandboxesCard(c *ui.Context, st *state.AppState, q 
 
 					if len(linkedCaps) > 0 {
 						capID := linkedCapID
-						subtleActionButton(c, "sb-open-cap-"+sbID, "sparkles", "Open Captain", false, func() {
+						setButton(c, "sb-open-cap-"+sbID, "sparkles", "Open Captain", false, func() {
 							st.OpenOrFocusThread(capID)
 						}).Label("Open Captain " + linkedCapTitle)
 					} else {
-						subtleActionButton(c, "sb-thread-"+sbID, "square.and.pencil", "Open Thread", false, func() {
+						setButton(c, "sb-thread-"+sbID, "square.and.pencil", "Open Thread", false, func() {
 							targetHost := nonEmpty(sbHostID, sbID)
 							st.Navigate(state.Route{Kind: state.RouteNew, ID: targetHost})
 						}).Label("Open Thread " + sbName)
 					}
 
-					delBtn := subtleActionButton(c, "sb-del-"+sbID, "trash", "Delete", true, func() {
+					delBtn := setButton(c, "sb-del-"+sbID, "trash", "Delete", true, func() {
 						if len(linkedCaps) > 0 {
 							return
 						}
@@ -1908,8 +1890,8 @@ func (p *Pages) renderNewSandboxForm(c *ui.Context, st *state.AppState) {
 
 	if len(configuredProviders) == 0 {
 		ui.Column(c.Key("sb-new-form")).FillWidth().Padding(14, 16).Background(tk.Section).Gap(8).Children(func() {
-			ui.Text(c, "Create new sandbox").FontSize(13).FontWeight(500).TextColor(pal.Text)
-			ui.Text(c, "Configure a sandbox provider above first.").FontSize(12.5).TextColor(tk.Muted1)
+			theme.BodyStrong.Apply(ui.Text(c, "Create new sandbox")).TextColor(pal.Text)
+			theme.Small.Apply(ui.Text(c, "Configure a sandbox provider above first.")).TextColor(tk.Muted1)
 		})
 		return
 	}
@@ -1928,32 +1910,26 @@ func (p *Pages) renderNewSandboxForm(c *ui.Context, st *state.AppState) {
 
 	ui.Column(c.Key("sb-new-form")).FillWidth().Padding(14, 16).Background(tk.Section).Gap(10).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
-			ui.Text(c, "Create new sandbox").FontSize(13).FontWeight(500).TextColor(pal.Text)
-			ui.Segmented(c.Key("sb-new-prov"), &ss.NewSandboxProviderIdx, provLabels...).
+			theme.BodyStrong.Apply(ui.Text(c, "Create new sandbox")).TextColor(pal.Text)
+			theme.Segmented(c.Key("sb-new-prov"), &ss.NewSandboxProviderIdx, provLabels...).
 				Label("Sandbox provider")
 		})
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-			ui.TextInput(c.Key("sb-new-name"), &ss.NewSandboxName).
+			setField(c.Key("sb-new-name"), &ss.NewSandboxName).
 				Grow(1).
 				MinWidth(180).
-				Height(30).
-				Padding(0, 10).
 				Placeholder("Sandbox name (e.g. api-dev)").
 				Label("Sandbox name")
-			ui.Segmented(c.Key("sb-new-size"), &ss.NewSandboxSizeIdx, "small", "default", "large", "xlarge").
+			theme.Segmented(c.Key("sb-new-size"), &ss.NewSandboxSizeIdx, "small", "default", "large", "xlarge").
 				Label("Sandbox size")
 		})
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key("sb-new-image"), &ss.NewSandboxImage).
+			setField(c.Key("sb-new-image"), &ss.NewSandboxImage).
 				Width(220).
-				Height(30).
-				Padding(0, 10).
 				Placeholder("Snapshot or image (optional)").
 				Label("Snapshot or image")
-			ui.TextInput(c.Key("sb-new-repo"), &ss.NewSandboxRepoURL).
+			setField(c.Key("sb-new-repo"), &ss.NewSandboxRepoURL).
 				Grow(1).
-				Height(30).
-				Padding(0, 10).
 				Placeholder("Git repo URL to clone (optional)").
 				Label("Sandbox repo URL")
 		})
@@ -1962,7 +1938,7 @@ func (p *Pages) renderNewSandboxForm(c *ui.Context, st *state.AppState) {
 			if ss.SandboxCreating {
 				btnLbl = "Creating…"
 			}
-			primaryActionButton(c, "sb-create-submit", "plus", btnLbl, func() {
+			setPrimaryButton(c, "sb-create-submit", "plus", btnLbl, func() {
 				if ss.SandboxCreating {
 					return
 				}
@@ -2008,31 +1984,31 @@ func (p *Pages) renderNewSandboxForm(c *ui.Context, st *state.AppState) {
 	})
 }
 
-func hostStatusDisplay(pal theme.Palette, tk novaTokens, status protocol.HostStatus) (string, ui.Color, ui.Color) {
+func hostStatusDisplay(status protocol.HostStatus) (string, theme.Tone) {
 	switch status {
 	case protocol.HostStatusOnline:
-		return "Online", tk.Success, pal.SuccessSoft
+		return "Online", theme.ToneSuccess
 	case protocol.HostStatusConnecting, protocol.HostStatusProvisioning:
-		return "Connecting", tk.WarningFg, pal.WarningSoft
+		return "Connecting", theme.ToneWarning
 	case protocol.HostStatusError:
-		return "Error", tk.Destructive, pal.DangerSoft
+		return "Error", theme.ToneDanger
 	case protocol.HostStatusStopped:
-		return "Stopped", tk.Muted2, tk.Secondary
+		return "Stopped", theme.ToneNeutral
 	default:
-		return "Offline", tk.Muted2, tk.Secondary
+		return "Offline", theme.ToneNeutral
 	}
 }
 
-func sandboxStateColors(pal theme.Palette, tk novaTokens, stateStr string) (ui.Color, ui.Color) {
+func sandboxStateTone(stateStr string) theme.Tone {
 	switch strings.ToLower(strings.TrimSpace(stateStr)) {
 	case "running":
-		return tk.Success, pal.SuccessSoft
+		return theme.ToneSuccess
 	case "starting", "stopping":
-		return tk.WarningFg, pal.WarningSoft
+		return theme.ToneWarning
 	case "error":
-		return tk.Destructive, pal.DangerSoft
+		return theme.ToneDanger
 	default:
-		return tk.Muted2, tk.Secondary
+		return theme.ToneNeutral
 	}
 }
 

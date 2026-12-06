@@ -31,13 +31,14 @@ func SupportsLimits(providerID string) bool {
 	return providerID == "claude" || providerID == "codex"
 }
 
-// LevelColor maps a state.RateLimitLevel to a colour.
+// LevelColor maps a state.RateLimitLevel to a colour: normal below the
+// warning threshold, amber above it, and danger near the limit.
 func LevelColor(p theme.Palette, level int, normal ui.Color) ui.Color {
 	switch level {
 	case 2:
-		return p.Red
+		return p.Tone(theme.ToneDanger).Solid
 	case 1:
-		return p.Amber
+		return p.Tone(theme.ToneWarning).Solid
 	}
 	return normal
 }
@@ -59,8 +60,9 @@ func StatusLine(rl protocol.ProviderRateLimits, ok bool, now time.Time) string {
 	return "Updated " + state.FormatLastSeen(rl.UpdatedAt, now)
 }
 
-// WindowRows renders each window as a label, a usage bar and its reset time.
-// Unknown or stale percentages render as "—" with an empty bar, never 0%.
+// WindowRows renders each window as a label and value, a thin usage bar,
+// and its reset time. Unknown or stale percentages render as "—" with an
+// empty bar, never 0%.
 func WindowRows(c *ui.Context, key string, p theme.Palette, rl protocol.ProviderRateLimits, now time.Time) {
 	for _, w := range rl.Windows {
 		pct, known := state.RateLimitWindowPercent(rl, w, now)
@@ -68,27 +70,27 @@ func WindowRows(c *ui.Context, key string, p theme.Palette, rl protocol.Provider
 		if known {
 			level = state.RateLimitLevel(pct)
 		}
-		fg := LevelColor(p, level, p.Accent)
+		fill := LevelColor(p, level, p.Accent)
 		valueText := "—"
+		valCol := p.TextMuted
 		if known {
 			valueText = state.FormatRateLimitPercent(pct)
+			valCol = p.Text
 		}
 		rejected := rl.WindowRejected(w, now)
 		if rejected {
 			valueText = "Limit reached"
-			fg = p.Red
+			fill = p.Tone(theme.ToneDanger).Solid
+			valCol = p.Tone(theme.ToneDanger).Ink
+		} else if level == 1 {
+			valCol = p.Tone(theme.ToneWarning).Ink
+		} else if level == 2 {
+			valCol = p.Tone(theme.ToneDanger).Ink
 		}
-		ui.Column(c.Key(key + "-w-" + w.ID)).FillWidth().Gap(4).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				ui.Text(c, w.Label).FontSize(11.5).TextColor(p.TextSecondary).SingleLine()
-				valCol := p.TextMuted
-				if known || rejected {
-					valCol = LevelColor(p, level, p.Text)
-					if rejected {
-						valCol = p.Red
-					}
-				}
-				ui.Text(c, valueText).FontSize(11.5).FontWeight(550).TextColor(valCol).FontFeatures("tnum").SingleLine()
+		ui.Column(c.Key(key + "-w-" + w.ID)).FillWidth().Gap(theme.Space6).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
+				theme.Label(c, theme.Small, w.Label, p.TextSecondary).SingleLine()
+				theme.Tabular(theme.Label(c, theme.SmallStrong, valueText, valCol)).SingleLine()
 			})
 			bar := float32(0)
 			if known {
@@ -100,13 +102,13 @@ func WindowRows(c *ui.Context, key string, p theme.Palette, rl protocol.Provider
 			if rejected {
 				bar = 100
 			}
-			ui.Row(c).FillWidth().Height(6).Radius(3).Background(p.Text.Alpha(0.08)).Clip().Children(func() {
+			ui.Row(c).FillWidth().Height(4).Radius(theme.PillRadius).Background(p.Hover).Clip().Children(func() {
 				if bar > 0 {
-					ui.Box(c).WidthPercent(bar).FillHeight().Background(fg)
+					ui.Box(c).WidthPercent(min(bar, 100)).FillHeight().Radius(theme.PillRadius).Background(fill)
 				}
 			})
 			if reset := state.FormatResetsIn(w.ResetsAt, now); reset != "" {
-				ui.Text(c, reset+resetClock(w.ResetsAt, now)).FontSize(10.5).TextColor(p.TextMuted).SingleLine()
+				theme.Tabular(theme.Label(c, theme.Small, reset+resetClock(w.ResetsAt, now), p.TextFaint)).SingleLine()
 			}
 		})
 	}
