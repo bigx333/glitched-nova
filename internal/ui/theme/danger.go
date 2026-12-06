@@ -24,8 +24,8 @@ var (
 var dangerStrikeCore = ui.Hex("#fff1f1")
 
 // dangerCharge animates b, a ButtonDangerCharged frame, for this frame's
-// hover and press.
-func dangerCharge(c *ui.Context, b ui.Element, p Palette, face buttonFace, hovered, pressed bool) {
+// hover and press, and returns the charge in [0, 1].
+func dangerCharge(c *ui.Context, b ui.Element, p Palette, face buttonFace, hovered, pressed bool) float32 {
 	still := ReduceMotion(c)
 	target := float32(0)
 	if hovered || pressed {
@@ -44,13 +44,10 @@ func dangerCharge(c *ui.Context, b ui.Element, p Palette, face buttonFace, hover
 		b.Shadow(0, 0, 12*charge, 0, p.Danger.Alpha(0.45*charge))
 	}
 	pressScale(c, b, pressed)
-	if still {
-		return
-	}
 	flicker := hovered && charge > 0 && charge < 1
 	strike := pressed && burst < 1
-	if !flicker && !strike {
-		return
+	if still || !flicker && !strike {
+		return charge
 	}
 	b.DrawOver(func(pt *ui.Painter, r ui.Rect) {
 		if flicker {
@@ -60,6 +57,7 @@ func dangerCharge(c *ui.Context, b ui.Element, p Palette, face buttonFace, hover
 			drawDangerStrike(pt, r, p, burst)
 		}
 	})
+	return charge
 }
 
 // drawDangerGlitch draws the flicker of a charge at k in (0, 1): the edge

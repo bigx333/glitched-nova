@@ -92,6 +92,25 @@ func TestDangerChargedSettlesAndStopsFrames(t *testing.T) {
 	}
 }
 
+// Leaving the button mid-charge stops asking for frames once the button
+// settles back to rest.
+func TestDangerChargedSettlesWhenPointerLeavesMidCharge(t *testing.T) {
+	clicks := 0
+	tt := chargedButtonTester(&clicks)
+	tt.Advance(time.Second)
+	r, _ := tt.Find("Interrupt now")
+	tt.Move(r.X+r.W/2, r.Y+r.H/2)
+	tt.Advance(40 * time.Millisecond)
+	if !tt.FramePending() {
+		t.Fatal("hover charge is not animating")
+	}
+	tt.Move(300, 130)
+	tt.Advance(time.Second)
+	if tt.FramePending() {
+		t.Fatal("button still asks for frames after the charge faded out")
+	}
+}
+
 // Under reduced motion the press strike does not run: holding the button
 // asks for no frames beyond the color fade.
 func TestDangerChargedReduceMotionSkipsStrike(t *testing.T) {
