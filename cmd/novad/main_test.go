@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -82,5 +83,31 @@ func TestResolveDaemonStartupFailClosedAndRemoteTokens(t *testing.T) {
 	}
 	if listenAddr != "127.0.0.1:0" || tokens != nil {
 		t.Fatalf("unexpected local startup: listen=%q tokens=%+v", listenAddr, tokens)
+	}
+}
+
+func TestRunDaemonUnsetsRemoteTokenEnv(t *testing.T) {
+	t.Setenv("CUSTOM_NOVA_TOKEN", "dummy-tok")
+	t.Setenv(lifecycle.EnvRemoteToken, "dummy-default-tok")
+
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	err := runDaemon([]string{
+		"--data-dir", filepath.Join(blocker, "data"),
+		"--listen", "0.0.0.0:27480",
+		"--remote-token-env", "CUSTOM_NOVA_TOKEN",
+	}, &stdout, &stderr)
+	if err == nil {
+		t.Fatalf("expected EnsureDataDir error when data-dir parent is a file")
+	}
+	if _, ok := os.LookupEnv("CUSTOM_NOVA_TOKEN"); ok {
+		t.Fatalf("expected CUSTOM_NOVA_TOKEN to be unset after runDaemon startup")
+	}
+	if _, ok := os.LookupEnv(lifecycle.EnvRemoteToken); ok {
+		t.Fatalf("expected %s to be unset after runDaemon startup", lifecycle.EnvRemoteToken)
 	}
 }

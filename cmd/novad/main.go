@@ -203,6 +203,10 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if envName := strings.TrimSpace(df.remoteTokenEnv); envName != "" {
+		_ = os.Unsetenv(envName)
+	}
+	_ = os.Unsetenv(lifecycle.EnvRemoteToken)
 	if err := lifecycle.EnsureDataDir(paths); err != nil {
 		return err
 	}

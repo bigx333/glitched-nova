@@ -3638,3 +3638,33 @@ func TestCodexAdapterSteerCarriesImages(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildCommandEnvScrubsDaemonTokens(t *testing.T) {
+	t.Setenv("NOVA_REMOTE_TOKEN", "dummy-remote-val")
+	t.Setenv("NOVA_HUB_TOKEN", "dummy-hub-val")
+	t.Setenv("NOVA_SKIP_SHELL_PATH", "1")
+	t.Setenv("NOVA_TEST_KEEP", "keep-val")
+
+	env := buildCommandEnv(map[string]string{"NOVA_AGENT_TOKEN": "scoped-agent-tok"})
+	got := make(map[string]string, len(env))
+	for _, entry := range env {
+		k, v, ok := strings.Cut(entry, "=")
+		if ok {
+			got[k] = v
+		}
+	}
+	for _, blocked := range []string{"NOVA_REMOTE_TOKEN", "NOVA_HUB_TOKEN"} {
+		if _, present := got[blocked]; present {
+			t.Fatalf("expected %s to be scrubbed from buildCommandEnv", blocked)
+		}
+	}
+	if got["PATH"] == "" {
+		t.Fatalf("expected PATH to remain in buildCommandEnv")
+	}
+	if got["NOVA_TEST_KEEP"] != "keep-val" {
+		t.Fatalf("expected NOVA_TEST_KEEP=keep-val, got %q", got["NOVA_TEST_KEEP"])
+	}
+	if got["NOVA_AGENT_TOKEN"] != "scoped-agent-tok" {
+		t.Fatalf("expected explicit layer NOVA_AGENT_TOKEN to be preserved, got %q", got["NOVA_AGENT_TOKEN"])
+	}
+}

@@ -1242,11 +1242,13 @@ func (sub *subscriber) close() {
 // --- Environment hygiene & helpers ---
 
 var blockedEnvExact = map[string]bool{
-	"TMUX":      true,
-	"TMUX_PANE": true,
-	"STY":       true,
-	"WINDOW":    true,
-	"PORT":      true,
+	"TMUX":              true,
+	"TMUX_PANE":         true,
+	"STY":               true,
+	"WINDOW":            true,
+	"PORT":              true,
+	"NOVA_REMOTE_TOKEN": true,
+	"NOVA_HUB_TOKEN":    true,
 }
 
 var blockedEnvPrefixes = []string{

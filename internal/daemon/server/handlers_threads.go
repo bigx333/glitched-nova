@@ -525,6 +525,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 				defer cancel()
 			}
 			cmd := exec.CommandContext(runCtx, "/bin/sh", "-c", command)
+			cmd.Env = scrubbedProcessEnv(os.Environ())
 			if dir != "" {
 				cmd.Dir = dir
 			}
@@ -3209,4 +3210,16 @@ func (s *Server) cleanupFailedNewbornCaptain(watched newbornCaptainWatch, errMsg
 		ProjectID: th.ProjectID,
 		ThreadID:  watched.id,
 	})
+}
+
+func scrubbedProcessEnv(base []string) []string {
+	env := make([]string, 0, len(base))
+	for _, entry := range base {
+		k, _, ok := strings.Cut(entry, "=")
+		if !ok || k == "" || k == "NOVA_REMOTE_TOKEN" || k == "NOVA_HUB_TOKEN" {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return env
 }
