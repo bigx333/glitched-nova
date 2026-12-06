@@ -345,7 +345,7 @@ func sinkEmpty(c *ui.Context) {
 					Button(c, "ks-empty-action", ButtonSpec{Variant: ButtonPrimary, Icon: "plus", Label: "New issue"})
 				},
 				Hints: []EmptyHint{
-					{Keys: []string{"C"}, Text: "Create an issue from anywhere"},
+					{Keys: []string{"⌘", "N"}, Text: "Start a thread for the work right away"},
 					{Keys: []string{"⌘", "K"}, Text: "Jump to a thread, issue or pull request"},
 				},
 			})

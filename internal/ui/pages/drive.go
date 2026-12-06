@@ -429,9 +429,6 @@ func (p *Pages) renderDriveFilesTab(c *ui.Context, st *state.AppState, ds *drive
 					ds.NewVolModal = true
 				})
 			},
-			Hints: []theme.EmptyHint{
-				{Keys: []string{"⌘", "K"}, Text: "Jump to a volume or file by name"},
-			},
 		})
 		if ds.NewVolModal {
 			renderNewDriveVolumeModal(c, st, ds)
