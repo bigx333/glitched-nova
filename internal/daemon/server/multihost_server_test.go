@@ -3018,3 +3018,82 @@ func TestServer_PairingModeHealthzAndRevoke(t *testing.T) {
 		t.Fatalf("DaemonHealth after restart = (%+v, %v), want PairingMode=true rehydrated from store", h3, err)
 	}
 }
+
+func TestPairingRedeemHardening(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	srv, err := server.New(server.Config{
+		DataDir:                 t.TempDir(),
+		ListenAddr:              "127.0.0.1:0",
+		Version:                 "0.3.0-pair-hardening",
+		SkipLock:                true,
+		SkipWriteFiles:          true,
+		DisableCLIUpdateChecker: true,
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("server.Start: %v", err)
+	}
+	defer func() { _ = srv.Shutdown(context.Background()) }()
+
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+
+	_, err = cli.HostPairCreate(ctx, protocol.HostPairCreateParams{Label: "Too Long", TTLSeconds: 86400})
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeInvalidRequest {
+		t.Fatalf("HostPairCreate(TTLSeconds=86400) err = %v, want ErrCodeInvalidRequest", err)
+	}
+
+	pc, err := cli.HostPairCreate(ctx, protocol.HostPairCreateParams{Label: "Hardening", TTLSeconds: 300})
+	if err != nil {
+		t.Fatalf("HostPairCreate: %v", err)
+	}
+
+	validBody, _ := json.Marshal(protocol.HostPairRedeemParams{Code: pc.Code})
+	plainResp, err := http.Post(srv.URL()+"/api/pair/redeem", "text/plain", bytes.NewReader(validBody))
+	if err != nil {
+		t.Fatalf("POST /api/pair/redeem text/plain: %v", err)
+	}
+	plainResp.Body.Close()
+	if plainResp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("POST /api/pair/redeem text/plain status = %d, want 415", plainResp.StatusCode)
+	}
+
+	for i := range 10 {
+		badBody, _ := json.Marshal(protocol.HostPairRedeemParams{Code: fmt.Sprintf("NOVA-0000-%04d", i)})
+		resp, err := http.Post(srv.URL()+"/api/pair/redeem", "application/json", bytes.NewReader(badBody))
+		if err != nil {
+			t.Fatalf("failed redeem attempt %d: %v", i+1, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("failed redeem attempt %d status = %d, want 404", i+1, resp.StatusCode)
+		}
+	}
+
+	rateResp, err := http.Post(srv.URL()+"/api/pair/redeem", "application/json", bytes.NewReader(validBody))
+	if err != nil {
+		t.Fatalf("11th POST /api/pair/redeem: %v", err)
+	}
+	rateResp.Body.Close()
+	if rateResp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("11th POST /api/pair/redeem status = %d, want 429", rateResp.StatusCode)
+	}
+	if got := rateResp.Header.Get("Retry-After"); got != "60" {
+		t.Fatalf("429 Retry-After = %q, want \"60\"", got)
+	}
+
+	h, err := cli.DaemonHealth(ctx)
+	if err != nil || h.PairingMode || h.PairingExpiresAt != nil {
+		t.Fatalf("DaemonHealth after 10 failures = (%+v, %v), want PairingMode=false", h, err)
+	}
+
+	_, err = cli.HostPairRedeem(ctx, protocol.HostPairRedeemParams{Code: pc.Code})
+	var redeemErr *protocol.RPCError
+	if !errors.As(err, &redeemErr) || redeemErr.Code != protocol.ErrCodeConflict {
+		t.Fatalf("HostPairRedeem(real code after auto-revoke) err = %v, want ErrCodeConflict", err)
+	}
+}

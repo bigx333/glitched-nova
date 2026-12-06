@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -3190,6 +3192,107 @@ func TestServer_CaptainCreateAndPromoteAutoCreateDriveVolume(t *testing.T) {
 	}
 	if agentVol.ID == "" || agentVol.Name != "Agent Created Drive" {
 		t.Fatalf("unexpected agent-created Drive volume: %+v", agentVol)
+	}
+}
+
+func TestAttachmentDownloadSecurityHeaders(t *testing.T) {
+	srv := startTestServer(t)
+	token := srv.Tokens().Full
+
+	upload := func(filename, contentType string, content []byte) protocol.Attachment {
+		t.Helper()
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		hdr := make(textproto.MIMEHeader)
+		hdr.Set("Content-Disposition", `form-data; name="file"; filename="`+filename+`"`)
+		hdr.Set("Content-Type", contentType)
+		part, err := mw.CreatePart(hdr)
+		if err != nil {
+			t.Fatalf("CreatePart(%s): %v", filename, err)
+		}
+		if _, err := part.Write(content); err != nil {
+			t.Fatalf("Write(%s): %v", filename, err)
+		}
+		if err := mw.Close(); err != nil {
+			t.Fatalf("Close multipart(%s): %v", filename, err)
+		}
+
+		req, err := http.NewRequest(http.MethodPost, srv.URL()+"/api/attachments", &buf)
+		if err != nil {
+			t.Fatalf("NewRequest upload(%s): %v", filename, err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST /api/attachments(%s): %v", filename, err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusCreated {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("POST /api/attachments(%s) status = %d, body = %s", filename, resp.StatusCode, string(body))
+		}
+		var att protocol.Attachment
+		if err := json.NewDecoder(resp.Body).Decode(&att); err != nil {
+			t.Fatalf("decode attachment(%s): %v", filename, err)
+		}
+		return att
+	}
+
+	cases := []struct {
+		filename       string
+		contentType    string
+		content        []byte
+		wantDispPrefix string
+	}{
+		{
+			filename:       "pixel.png",
+			contentType:    "image/png",
+			content:        []byte("\x89PNG\r\n\x1a\n"),
+			wantDispPrefix: "inline",
+		},
+		{
+			filename:       "evil.html",
+			contentType:    "text/html; charset=utf-8",
+			content:        []byte("<html><script>alert(1)</script></html>"),
+			wantDispPrefix: "attachment",
+		},
+		{
+			filename:       "vector.svg",
+			contentType:    "image/svg+xml",
+			content:        []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>`),
+			wantDispPrefix: "attachment",
+		},
+	}
+
+	for _, tc := range cases {
+		att := upload(tc.filename, tc.contentType, tc.content)
+		req, err := http.NewRequest(http.MethodGet, srv.URL()+att.URL, nil)
+		if err != nil {
+			t.Fatalf("NewRequest download(%s): %v", tc.filename, err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", att.URL, err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s download status = %d, want 200", tc.filename, resp.StatusCode)
+		}
+		if got := resp.Header.Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Fatalf("%s X-Content-Type-Options = %q, want nosniff", tc.filename, got)
+		}
+		if got := resp.Header.Get("Content-Security-Policy"); got != "default-src 'none'; sandbox" {
+			t.Fatalf("%s Content-Security-Policy = %q, want \"default-src 'none'; sandbox\"", tc.filename, got)
+		}
+		if got := resp.Header.Get("Content-Disposition"); !strings.HasPrefix(got, tc.wantDispPrefix) {
+			t.Fatalf("%s Content-Disposition = %q, want prefix %q", tc.filename, got, tc.wantDispPrefix)
+		}
 	}
 }
 

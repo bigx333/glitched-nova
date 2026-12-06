@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -60,6 +61,11 @@ const (
 	// decideThreadResume replay thresholds (T3 Code ThreadStream).
 	ResumeMaxEvents = 128
 	ResumeMaxBytes  = 1 << 20
+
+	pairRateWindow        = 60 * time.Second
+	pairRateLimitPerIP    = 10
+	pairRateMaxIPs        = 1024
+	pairMaxConsecFailures = 10
 )
 
 // Config configures a standalone or embedded Nova daemon Server.
@@ -235,6 +241,10 @@ type Server struct {
 
 	pairingMu        sync.Mutex
 	pairingExpiresAt *time.Time
+
+	pairRateMu         sync.Mutex
+	pairAttempts       map[string][]time.Time
+	pairConsecFailures int
 
 	cleanupMu     sync.Mutex
 	cleanupClosed bool
@@ -449,6 +459,7 @@ func New(cfg Config) (*Server, error) {
 		ephemeralTeardowns:       make(map[string]chan struct{}),
 		sandboxSleeps:            make(map[string]*sandboxSleepInFlight),
 		sandboxLastActivity:      make(map[string]time.Time),
+		pairAttempts:             make(map[string][]time.Time),
 	}
 
 	engine.AddOnThreadRunEnd(s.handleEngineThreadRunEnd)
@@ -991,6 +1002,74 @@ func (s *Server) setPairingExpiry(exp time.Time) {
 		s.pairingExpiresAt = &t
 	}
 	s.pairingMu.Unlock()
+	s.resetPairConsecFailures()
+}
+
+func remoteIP(remoteAddr string) string {
+	if host, _, err := net.SplitHostPort(remoteAddr); err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(remoteAddr)
+}
+
+func pruneTimestamps(times []time.Time, cutoff time.Time) []time.Time {
+	kept := times[:0]
+	for _, ts := range times {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	return kept
+}
+
+func (s *Server) allowPairRedeemAttempt(ip string, now time.Time) bool {
+	cutoff := now.Add(-pairRateWindow)
+
+	s.pairRateMu.Lock()
+	defer s.pairRateMu.Unlock()
+
+	if _, exists := s.pairAttempts[ip]; !exists && len(s.pairAttempts) >= pairRateMaxIPs {
+		for k, times := range s.pairAttempts {
+			pruned := pruneTimestamps(times, cutoff)
+			if len(pruned) == 0 {
+				delete(s.pairAttempts, k)
+			} else {
+				s.pairAttempts[k] = pruned
+			}
+		}
+		if len(s.pairAttempts) >= pairRateMaxIPs {
+			return false
+		}
+	}
+
+	recent := pruneTimestamps(s.pairAttempts[ip], cutoff)
+	if len(recent) >= pairRateLimitPerIP {
+		s.pairAttempts[ip] = recent
+		return false
+	}
+	s.pairAttempts[ip] = append(recent, now)
+	return true
+}
+
+func (s *Server) resetPairConsecFailures() {
+	s.pairRateMu.Lock()
+	s.pairConsecFailures = 0
+	s.pairRateMu.Unlock()
+}
+
+func (s *Server) recordPairRedeemFailure(ctx context.Context) {
+	s.pairRateMu.Lock()
+	s.pairConsecFailures++
+	revoke := s.pairConsecFailures >= pairMaxConsecFailures
+	if revoke {
+		s.pairConsecFailures = 0
+	}
+	s.pairRateMu.Unlock()
+
+	if revoke {
+		_, _ = s.store.RevokeActivePairingCodes(ctx, time.Now().UTC())
+		s.clearPairingExpiry()
+	}
 }
 
 func (s *Server) clearPairingExpiry() {
@@ -1056,6 +1135,16 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePairRedeem(w http.ResponseWriter, r *http.Request) {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		http.Error(w, "Content-Type must be application/json", http.StatusUnsupportedMediaType)
+		return
+	}
+	if !s.allowPairRedeemAttempt(remoteIP(r.RemoteAddr), time.Now().UTC()) {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "too many pairing attempts", http.StatusTooManyRequests)
+		return
+	}
 	var p protocol.HostPairRedeemParams
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&p); err != nil {
 		http.Error(w, fmt.Sprintf("invalid json body: %v", err), http.StatusBadRequest)
@@ -1065,12 +1154,15 @@ func (s *Server) handlePairRedeem(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrNotFound):
+			s.recordPairRedeemFailure(r.Context())
 			http.Error(w, "pairing code not found", http.StatusNotFound)
 		case errors.Is(err, store.ErrPairingCodeExpired):
+			s.recordPairRedeemFailure(r.Context())
 			http.Error(w, "pairing code expired", http.StatusGone)
 		case errors.Is(err, store.ErrPairingCodeRedeemed):
 			http.Error(w, "pairing code already redeemed", http.StatusConflict)
 		case errors.Is(err, store.ErrInvalidInput):
+			s.recordPairRedeemFailure(r.Context())
 			http.Error(w, err.Error(), http.StatusBadRequest)
 		default:
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -1182,6 +1274,15 @@ func (s *Server) handleAttachmentUpload(w http.ResponseWriter, r *http.Request) 
 	_ = json.NewEncoder(w).Encode(persisted)
 }
 
+var safeInlineAttachmentTypes = map[string]bool{
+	"image/png":       true,
+	"image/jpeg":      true,
+	"image/webp":      true,
+	"image/gif":       true,
+	"text/plain":      true,
+	"application/pdf": true,
+}
+
 func (s *Server) handleAttachmentDownload(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.authenticateBearer(r); !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -1221,10 +1322,20 @@ func (s *Server) handleAttachmentDownload(w http.ResponseWriter, r *http.Request
 	if ct == "" {
 		ct = "application/octet-stream"
 	}
+	mediaType, _, _ := mime.ParseMediaType(ct)
+	disposition := "attachment"
+	if safeInlineAttachmentTypes[strings.ToLower(mediaType)] {
+		disposition = "inline"
+	}
+
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	if att.Filename != "" {
-		w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", filepath.Base(att.Filename)))
+		w.Header().Set("Content-Disposition", fmt.Sprintf("%s; filename=%q", disposition, filepath.Base(att.Filename)))
+	} else {
+		w.Header().Set("Content-Disposition", disposition)
 	}
 	_, _ = w.Write(data)
 }

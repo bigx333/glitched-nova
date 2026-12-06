@@ -423,6 +423,11 @@ func (s *Store) ListRemoteTokens(ctx context.Context, includeRevoked bool) ([]Re
 
 // --- Pairing Codes ---
 
+func hashPairingCode(norm string) string {
+	sum := sha256.Sum256([]byte(norm))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
 // CreatePairingCode persists a short-lived single-use pairing code.
 func (s *Store) CreatePairingCode(ctx context.Context, pc protocol.HostPairCode) (protocol.HostPairCode, error) {
 	pc.Code = strings.ToUpper(strings.TrimSpace(pc.Code))
@@ -442,7 +447,7 @@ func (s *Store) CreatePairingCode(ctx context.Context, pc protocol.HostPairCode)
 			SQL: `INSERT INTO pairing_codes (code, host_id, label, http_url, ws_url, expires_at, redeemed_at, created_at)
 			      VALUES (?, ?, ?, ?, ?, ?, NULL, ?)`,
 			Args: []any{
-				pc.Code, pc.HostID, pc.Label, pc.HTTPURL, pc.WSURL,
+				hashPairingCode(pc.Code), pc.HostID, pc.Label, pc.HTTPURL, pc.WSURL,
 				timeToInt64(pc.ExpiresAt), timeToInt64(pc.CreatedAt),
 			},
 		},
@@ -463,13 +468,14 @@ func (s *Store) RedeemPairingCode(ctx context.Context, code string) (protocol.Ho
 		return protocol.HostPairCode{}, fmt.Errorf("%w: pairing code is required", ErrInvalidInput)
 	}
 
+	hashed := hashPairingCode(norm)
 	now := nowUTC()
 	nowNS := timeToInt64(now)
 	var out protocol.HostPairCode
 
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
 		rows, err := writer.Query(ctx, `SELECT code, host_id, label, http_url, ws_url, expires_at, redeemed_at, created_at
-			FROM pairing_codes WHERE code = ?`, norm)
+			FROM pairing_codes WHERE code = ? OR code = ?`, hashed, norm)
 		if err != nil {
 			return err
 		}
@@ -477,8 +483,9 @@ func (s *Store) RedeemPairingCode(ctx context.Context, code string) (protocol.Ho
 			return ErrNotFound
 		}
 		r := rows.Values[0]
+		storedCode := asString(r[0])
 		pc := protocol.HostPairCode{
-			Code:       asString(r[0]),
+			Code:       norm,
 			HostID:     asString(r[1]),
 			Label:      asString(r[2]),
 			HTTPURL:    asString(r[3]),
@@ -497,7 +504,7 @@ func (s *Store) RedeemPairingCode(ctx context.Context, code string) (protocol.Ho
 		res, err := writer.Transaction(ctx, []sqlite.Statement{
 			{
 				SQL:  `UPDATE pairing_codes SET redeemed_at = ? WHERE code = ? AND redeemed_at IS NULL`,
-				Args: []any{nowNS, norm},
+				Args: []any{nowNS, storedCode},
 			},
 		})
 		if err != nil {
