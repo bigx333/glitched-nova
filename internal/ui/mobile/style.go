@@ -859,3 +859,46 @@ func Sheet(c *ui.Context, open *bool, spec SheetSpec, content func()) {
 			})
 	})
 }
+
+// edgeFade is how much of a sideways row's width fades at an edge that has
+// more to scroll.
+const edgeFade float32 = 0.12
+
+type edgeScrollKey struct{}
+
+// edgeScrollState keeps a row's offset and the MaxX its last build used.
+type edgeScrollState struct {
+	scroll ui.ScrollState
+	maxX   float32
+}
+
+// edgeScroll fills scroll, a ui.ScrollHorizontal, with items in one row
+// inset by inset and spaced by gap. It fades an edge only while there is
+// more to scroll that way, so a cut chip reads as "scroll for more".
+func edgeScroll(c *ui.Context, scroll ui.Element, inset, gap float32, items func()) {
+	es := ui.Local(scroll, edgeScrollKey{}, func() edgeScrollState { return edgeScrollState{maxX: -1} })
+	sc := &es.scroll
+	// Layout writes MaxX after the build that read it: build once more
+	// whenever it changed, so the fade matches the content.
+	if sc.MaxX != es.maxX {
+		es.maxX = sc.MaxX
+		c.Invalidate()
+	}
+	scroll.TrackScroll(sc)
+	if sc.MaxX > 0.5 {
+		black := ui.RGB(0, 0, 0)
+		lead, trail := black, black
+		if sc.X > 0.5 {
+			lead = ui.Transparent
+		}
+		if sc.X < sc.MaxX-0.5 {
+			trail = ui.Transparent
+		}
+		scroll.MaskLinearGradient(ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{
+			{Color: lead, At: 0}, {Color: black, At: edgeFade}, {Color: black, At: 1 - edgeFade}, {Color: trail, At: 1},
+		}})
+	}
+	scroll.Children(func() {
+		ui.Row(c).Padding(0, inset).Gap(gap).AlignItems(ui.Center).Children(items)
+	})
+}

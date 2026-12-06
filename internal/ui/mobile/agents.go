@@ -371,7 +371,7 @@ func renderNewCaptainSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.
 				// 1. Where it runs (Host)
 				ui.Column(c.Key("mobile-cap-host-sec")).FillWidth().Children(func() {
 					sheetSectionLabel(c, "Where it runs")
-					edgeScroll(c, "mobile-cap-host-scroll", func() {
+					edgeScroll(c, ui.ScrollHorizontal(c.Key("mobile-cap-host-scroll")).FillWidth(), ScreenMargin, 8, func() {
 						localLabel := st.ActiveHubLabel()
 						renderMobileCaptainPill(c, "cap-host-local", "Host "+localLabel, localLabel, !st.IsRemoteHost(s.NewCaptainHostID), func() {
 							selectMobileCaptainHost(st, s, "")
@@ -405,7 +405,7 @@ func renderNewCaptainSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.
 						Label(c, Body, "Add a project first to launch a Captain.", p.TextSecondary).Padding(0, ScreenMargin+4)
 						return
 					}
-					edgeScroll(c, "mobile-cap-proj-scroll", func() {
+					edgeScroll(c, ui.ScrollHorizontal(c.Key("mobile-cap-proj-scroll")).FillWidth(), ScreenMargin, 8, func() {
 						for _, pr := range projects {
 							proj := pr
 							lbl := nonEmpty(proj.Name, proj.RootPath)

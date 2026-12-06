@@ -1739,16 +1739,10 @@ func renderTouchComposer(
 					AlignItems(ui.Center).
 					Gap(8).
 					Children(func() {
-						ui.ScrollHorizontal(c.Key("mobile-composer-chips")).
-							Grow(1).
-							Basis(0).
-							MinWidth(0).
-							Margin(0, 0, 0, -6).
-							Children(func() {
-								ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-									renderComposerChips(c, st, s, p, provID, modelID, hostID, effort, speed, perm, isCaptain)
-								})
-							})
+						chips := ui.ScrollHorizontal(c.Key("mobile-composer-chips")).Grow(1).Basis(0).MinWidth(0).Margin(0, 0, 0, -6)
+						edgeScroll(c, chips, 0, 6, func() {
+							renderComposerChips(c, st, s, p, provID, modelID, hostID, effort, speed, perm, isCaptain)
+						})
 						renderComposerSendButton(c, st, s, p, threadID, isWorking, isPending, func() {
 							sendMobileMessage(st, s, threadID, provID, modelID, effort, speed, perm, hostID, projID)
 						})
@@ -2349,7 +2343,7 @@ func renderModelSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palet
 				SectionLabel(c, theme.SectionLabelSpec{Title: "Model"}).Margin(0, 0, -4, 0)
 			})
 
-			ui.ScrollHorizontal(c.Key("mobile-model-prov-tabs")).FillWidth().Shrink(0).Gap(8).Padding(0, ScreenMargin).Children(func() {
+			edgeScroll(c, ui.ScrollHorizontal(c.Key("mobile-model-prov-tabs")).FillWidth().Shrink(0), ScreenMargin, 8, func() {
 				renderProviderFilterPill(c, p, s, "", "All")
 				for _, pr := range availableProviders(st, hostID) {
 					renderProviderFilterPill(c, p, s, pr.ID, theme.LabName(pr.ID))
@@ -2600,7 +2594,7 @@ func renderProjectHostSheet(c *ui.Context, st *state.AppState, s *Shell, p theme
 			sheetInset(c).Children(func() {
 				SectionLabel(c, theme.SectionLabelSpec{Title: "Target host"})
 			})
-			ui.ScrollHorizontal(c.Key("mobile-host-pills")).FillWidth().Shrink(0).Gap(8).Padding(0, ScreenMargin).Children(func() {
+			edgeScroll(c, ui.ScrollHorizontal(c.Key("mobile-host-pills")).FillWidth().Shrink(0), ScreenMargin, 8, func() {
 				renderHostChoicePill(c, st, p, s, "", st.ActiveHubLabel(), curHostID == "" || curHostID == "local")
 				if th == nil {
 					for _, sp := range st.ConfiguredSandboxProviders() {
@@ -2942,7 +2936,7 @@ func renderProjectBrowseTab(c *ui.Context, st *state.AppState, s *Shell, p theme
 					})
 
 					if len(s.ProjectBrowseQuickRoots) > 0 {
-						ui.ScrollHorizontal(c.Key("mobile-browse-roots")).FillWidth().Shrink(0).Gap(8).Padding(0, ScreenMargin).Children(func() {
+						edgeScroll(c, ui.ScrollHorizontal(c.Key("mobile-browse-roots")).FillWidth().Shrink(0), ScreenMargin, 8, func() {
 							for _, root := range s.ProjectBrowseQuickRoots {
 								r := root
 								ChoiceChip(c, "browse-root-"+r, ChoiceChipSpec{

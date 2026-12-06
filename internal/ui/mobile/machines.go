@@ -370,19 +370,6 @@ func settingRow(c *ui.Context, key, title string, control func()) {
 	})
 }
 
-// edgeScroll lays items in one row that scrolls sideways from edge to edge
-// of its group or sheet. The trailing edge fades, so an item that does not
-// fit reads as more to scroll to, not as a cut label.
-func edgeScroll(c *ui.Context, key string, items func()) {
-	black := ui.RGB(0, 0, 0)
-	ui.ScrollHorizontal(c.Key(key)).
-		FillWidth().
-		MaskLinearGradient(ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{{Color: black, At: 0}, {Color: black, At: 0.86}, {Color: ui.Transparent, At: 1}}}).
-		Children(func() {
-			ui.Row(c).Padding(0, ScreenMargin).Gap(8).Children(items)
-		})
-}
-
 func renderAppearanceSection(c *ui.Context, st *state.AppState, p theme.Palette) {
 	machineSection(c, "mach-sec-appearance", "Appearance", func() {
 		settingRow(c, "mach-theme-row", "Theme", func() {
@@ -411,7 +398,7 @@ func renderAppearanceSection(c *ui.Context, st *state.AppState, p theme.Palette)
 		// Coordinated Theme presets (Glitched is the implicit built-in default)
 		activePresetID := st.ActiveThemePresetID()
 		settingRow(c, "mach-themes-row", "Themes", func() {
-			edgeScroll(c, "mobile-theme-presets", func() {
+			edgeScroll(c, ui.ScrollHorizontal(c.Key("mobile-theme-presets")).FillWidth(), ScreenMargin, 8, func() {
 				for _, tp := range theme.BuiltInPresets {
 					preset := tp
 					selected := strings.EqualFold(activePresetID, preset.ID)
@@ -450,7 +437,7 @@ func renderAppearanceSection(c *ui.Context, st *state.AppState, p theme.Palette)
 		}
 		activeBg := st.ActiveBackgroundMode()
 		settingRow(c, "pref-bg-mode", "Background", func() {
-			edgeScroll(c, "mobile-bg-modes", func() {
+			edgeScroll(c, ui.ScrollHorizontal(c.Key("mobile-bg-modes")).FillWidth(), ScreenMargin, 8, func() {
 				for _, opt := range bgOptions {
 					mode := opt
 					ChoiceChip(c, "bg-chip-"+mode.ID, ChoiceChipSpec{
@@ -629,7 +616,7 @@ func renderNewSandboxSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.
 			ui.Column(c).FillWidth().Padding(4, 0, 24, 0).Gap(GroupGap).Children(func() {
 				ui.Column(c).FillWidth().Children(func() {
 					sheetSectionLabel(c, "Provider")
-					edgeScroll(c, "sb-prov-scroll", func() {
+					edgeScroll(c, ui.ScrollHorizontal(c.Key("sb-prov-scroll")).FillWidth(), ScreenMargin, 8, func() {
 						ui.Row(c.Key("sb-prov-pills")).Gap(8).Children(func() {
 							for _, sp := range mobileSandboxProviders {
 								prov := sp
