@@ -980,6 +980,7 @@ func (m *Manager) pollOverviewPulls(c *ui.Context, st *state.AppState, threadID 
 			ps.Loading = false
 			switch {
 			case isPermanentPullsError(err):
+				ps.Failures = 0
 				ps.Stopped = true
 			case err != nil:
 				ps.Failures++

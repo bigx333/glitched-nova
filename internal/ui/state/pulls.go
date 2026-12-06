@@ -39,12 +39,28 @@ func (s *AppState) ProjectPullsSync(projectID string) *ProjectPullsSync {
 // rather than replace.
 func (s *AppState) AddCreatedPull(pr protocol.PullRequest) {
 	s.pullsCreated++
+	s.clearStoppedPullsSync(pr.ProjectID)
+	if pr.ProjectID == "" && pr.LinkedThreadID != "" {
+		if th, ok := s.FindThread(pr.LinkedThreadID); ok && th != nil {
+			s.clearStoppedPullsSync(th.ProjectID)
+		}
+	}
 	for _, existing := range s.Pulls {
 		if existing.ID == pr.ID {
 			return
 		}
 	}
 	s.Pulls = append([]protocol.PullRequest{pr}, s.Pulls...)
+}
+
+func (s *AppState) clearStoppedPullsSync(projectID string) {
+	if projectID == "" || s.projectPulls == nil {
+		return
+	}
+	if ps := s.projectPulls[projectID]; ps != nil {
+		ps.Stopped = false
+		ps.Failures = 0
+	}
 }
 
 // PullsCreated counts AddCreatedPull calls.
@@ -80,14 +96,27 @@ func (s *AppState) MergePulls(in []protocol.PullRequest) {
 // links the hub no longer reports go away. Other repos' pulls stay. Incoming
 // pulls without a ProjectID are tagged with projectID.
 func (s *AppState) ReplaceRepoPulls(projectID string, in []protocol.PullRequest) {
+	s.clearStoppedPullsSync(projectID)
 	repos := map[string]bool{}
 	for _, pr := range in {
 		if pr.RepoFullName != "" {
 			repos[pr.RepoFullName] = true
 		}
 	}
+	prevByID := make(map[string]protocol.PullRequest, len(s.Pulls))
+	for _, pr := range s.Pulls {
+		prevByID[pr.ID] = pr
+	}
 	out := make([]protocol.PullRequest, 0, len(in)+len(s.Pulls))
 	for _, pr := range in {
+		// Preserve another local project's link when two projects share the
+		// same GitHub repository; same-project unlinked PRs clear normally.
+		if pr.LinkedThreadID == "" {
+			if prev, ok := prevByID[pr.ID]; ok && prev.ProjectID != "" && prev.ProjectID != projectID && prev.LinkedThreadID != "" {
+				pr.LinkedThreadID = prev.LinkedThreadID
+				pr.ProjectID = prev.ProjectID
+			}
+		}
 		if pr.ProjectID == "" {
 			pr.ProjectID = projectID
 		}

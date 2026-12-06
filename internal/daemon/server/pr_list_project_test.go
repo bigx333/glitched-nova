@@ -49,4 +49,20 @@ func TestPRListUnknownProjectFailsWithoutRunningGH(t *testing.T) {
 	if _, statErr := os.Stat(ran); statErr == nil {
 		t.Fatal("gh ran without the project's repository path")
 	}
+
+	cloudProj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:    "Cloud Only",
+		RepoURL: "https://github.com/acme/cloud-only",
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate: %v", err)
+	}
+	_, err = cli.PRList(ctx, protocol.PRListParams{ProjectID: cloudProj.ID})
+	rpcErr = nil
+	if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeUnavailable || rpcErr.Retryable {
+		t.Fatalf("pr.list for cloud-only project (empty RootPath): err = %v, want non-retryable unavailable", err)
+	}
+	if _, statErr := os.Stat(ran); statErr == nil {
+		t.Fatal("gh ran for a cloud-only project with empty RootPath")
+	}
 }

@@ -72,3 +72,37 @@ func TestAddCreatedPull(t *testing.T) {
 		t.Fatalf("PullsCreated = %d, want %d", s.PullsCreated(), n+2)
 	}
 }
+
+func TestReplaceRepoPullsPreservesOtherProjectLinkAndClearsStopped(t *testing.T) {
+	s := NewAppState(nil)
+	s.UpsertThread(protocol.Thread{ID: "tb", ProjectID: "pb"})
+	psA := s.ProjectPullsSync("pa")
+	psA.Stopped, psA.Failures = true, 2
+	psB := s.ProjectPullsSync("pb")
+	psB.Stopped, psB.Failures = true, 1
+
+	s.Pulls = []protocol.PullRequest{
+		{ID: "shared#1", RepoFullName: "o/shared", ProjectID: "pb", LinkedThreadID: "tb"},
+		{ID: "shared#2", RepoFullName: "o/shared", ProjectID: "pa", LinkedThreadID: "ta"},
+	}
+	// Polling pa on the same repo returns shared#1 unlinked (hub links per
+	// project) and drops ta's link on shared#2.
+	s.ReplaceRepoPulls("pa", []protocol.PullRequest{
+		{ID: "shared#1", RepoFullName: "o/shared", ProjectID: "pa"},
+		{ID: "shared#2", RepoFullName: "o/shared", ProjectID: "pa"},
+	})
+	if got := s.Pulls[0]; got.ProjectID != "pb" || got.LinkedThreadID != "tb" {
+		t.Fatalf("other project's link clobbered: %+v", got)
+	}
+	if got := s.Pulls[1]; got.ProjectID != "pa" || got.LinkedThreadID != "" {
+		t.Fatalf("same project's unlinked PR should clear: %+v", got)
+	}
+	if psA.Stopped || psA.Failures != 0 {
+		t.Fatalf("ReplaceRepoPulls must clear Stopped/Failures for pa: %+v", *psA)
+	}
+
+	s.AddCreatedPull(protocol.PullRequest{ID: "shared#3", LinkedThreadID: "tb"})
+	if psB.Stopped || psB.Failures != 0 {
+		t.Fatalf("AddCreatedPull must clear Stopped/Failures via LinkedThreadID project: %+v", *psB)
+	}
+}
