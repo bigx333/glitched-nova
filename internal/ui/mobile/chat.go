@@ -1784,7 +1784,7 @@ func renderTouchComposer(
 // composerChip is a control in the composer's chip row: a 36-point face on
 // the quiet hover fill, in a 44-point hit area, with no outline. fill
 // replaces the hover fill when it is set, as for a speed or access tint.
-func composerChip(c *ui.Context, key, label string, fill ui.Color, content func()) ui.Element {
+func composerChip(c *ui.Context, key, label string, fill ui.Color, content func(face ui.Element)) ui.Element {
 	p := theme.Current(c)
 	if fill == (ui.Color{}) {
 		fill = p.Hover
@@ -1802,7 +1802,7 @@ func composerChip(c *ui.Context, key, label string, fill ui.Color, content func(
 			Radius(RadiusChip).
 			Background(fill).
 			Transition(theme.PressFade)
-		face.Children(content)
+		face.Children(func() { content(face) })
 	})
 }
 
@@ -1822,31 +1822,34 @@ func renderComposerChips(
 		s.ModelSheetOpen = true
 	}
 
-	// Model: provider tile, short name, effort as a tonal chip.
+	// Model: provider tile, short name, effort as a tonal chip. As on the
+	// desktop, the chip itself carries the speed: an electric border and a
+	// bolt for Fast and Superfast, the effort border otherwise.
 	name := shortModelLabel(st, hostID, modelID)
 	label := name
 	if effort != "" {
 		label += " · " + effortShortLabel(effort)
 	}
-	composerChip(c, "mobile-model-pill", "Model "+label, ui.Color{}, func() {
+	hasSpeed := speed == protocol.ModelSpeedFast || speed == protocol.ModelSpeedUltrafast
+	spLabel, spFG, _ := speedModeVisuals(speed)
+	composerChip(c, "mobile-model-pill", "Model "+label, ui.Color{}, func(face ui.Element) {
+		glow := theme.EffortGlowStrength(string(effort))
+		if hasSpeed {
+			glow = 0
+		}
+		theme.EffortGlow(c, face, glow, effort == protocol.EffortMax, false, RadiusChip)
+		if hasSpeed {
+			theme.ElectricBorder(c, string(speed), s.SpeedChangedAt, RadiusChip)
+		}
 		theme.ProviderTile(c, provID, 20)
 		Label(c, MetaStrong, name, p.Text).SingleLine()
 		if effort != "" {
 			Chip(c, theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneAccent, Label: effortShortLabel(effort)}).Height(22)
 		}
+		if hasSpeed {
+			ui.Icon(c, theme.ZapSVG(true)).Size(14, 14).TextColor(p.Tint(spFG).Ink).Label("Speed " + spLabel)
+		}
 	}).OnClick(openModel)
-
-	// Speed: Fast / Superfast keep their electric tint and border.
-	if speed == protocol.ModelSpeedFast || speed == protocol.ModelSpeedUltrafast {
-		spLabel, spFG, spBG := speedModeVisuals(speed)
-		ui.Box(c.Key("mobile-speed-pill-wrap")).Shrink(0).Children(func() {
-			composerChip(c, "mobile-speed-pill", "Speed "+spLabel, spBG, func() {
-				ui.Icon(c, theme.ZapSVG(true)).Size(14, 14).TextColor(spFG)
-				Label(c, MetaStrong, spLabel, spFG).SingleLine()
-				theme.ElectricBorder(c, string(speed), s.SpeedChangedAt, RadiusChip)
-			}).OnClick(openModel)
-		})
-	}
 
 	// Access: strictly 3 levels; hidden for Captains, which always run Full access.
 	if !isCaptain {
@@ -1855,7 +1858,7 @@ func renderComposerChips(
 			// The default level is a quiet ghost chip, not a muted one.
 			accFG, accBG = p.TextSecondary, ui.Color{}
 		}
-		composerChip(c, "mobile-access-pill", "Access "+accLabel, accBG, func() {
+		composerChip(c, "mobile-access-pill", "Access "+accLabel, accBG, func(ui.Element) {
 			if accIcon != nil {
 				ui.Icon(c, accIcon).Size(16, 16).TextColor(accFG)
 			}
