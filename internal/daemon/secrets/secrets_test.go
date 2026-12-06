@@ -493,12 +493,16 @@ func TestEnvFileGitIgnoreEnforcement(t *testing.T) {
 	}
 
 	// Ignored file succeeds.
+	canonRepo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
 	got, err := EnvFile(repo, ".env.local")
 	if err != nil {
 		t.Fatalf("EnvFile(.env.local) unexpected error: %v", err)
 	}
-	if got != filepath.Join(repo, ".env.local") {
-		t.Fatalf("EnvFile(.env.local) = %q, want %q", got, filepath.Join(repo, ".env.local"))
+	if got != filepath.Join(canonRepo, ".env.local") {
+		t.Fatalf("EnvFile(.env.local) = %q, want %q", got, filepath.Join(canonRepo, ".env.local"))
 	}
 
 	// Unignored file is rejected.
@@ -528,6 +532,171 @@ func TestEnvFileGitIgnoreEnforcement(t *testing.T) {
 	}
 	if _, err := EnvFile(repo, ".env.local"); err == nil || !strings.Contains(err.Error(), "regular file") {
 		t.Fatalf("EnvFile on symlink = %v, want regular file error", err)
+	}
+}
+
+func TestEnvFileRejectsParentDirectorySymlinkEscape(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+
+	repo := t.TempDir()
+	if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init failed: %v (%s)", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("ignored_link/\nignored.env\nsub/.env.local\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	externalDir := t.TempDir()
+	outsideFile := filepath.Join(externalDir, "outside.env")
+	const original = "KEEP=original\n"
+	if err := os.WriteFile(outsideFile, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(externalDir, filepath.Join(repo, "ignored_link")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnvFile(repo, "ignored_link/outside.env"); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("EnvFile(ignored_link/outside.env) = %v, want symlink error", err)
+	}
+	if _, err := EnvFile(repo, "ignored_link/new.env"); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("EnvFile(ignored_link/new.env) = %v, want symlink error", err)
+	}
+
+	leafLink := filepath.Join(repo, "ignored.env")
+	if err := os.Symlink(outsideFile, leafLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnvFile(repo, "ignored.env"); err == nil || !strings.Contains(err.Error(), "regular file") {
+		t.Fatalf("EnvFile(ignored.env) = %v, want regular file error", err)
+	}
+	if err := WriteDotenv(leafLink, map[string]string{"KEEP": "overwritten"}); err == nil {
+		t.Fatal("WriteDotenv accepted symlink path, want error")
+	}
+
+	gotOutside, err := os.ReadFile(outsideFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotOutside) != original {
+		t.Fatalf("outside.env modified: got %q, want %q", string(gotOutside), original)
+	}
+
+	subDir := filepath.Join(repo, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	canonRepo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := EnvFile(repo, "sub/.env.local")
+	if err != nil {
+		t.Fatalf("EnvFile(sub/.env.local) unexpected error: %v", err)
+	}
+	if want := filepath.Join(canonRepo, "sub", ".env.local"); got != want {
+		t.Fatalf("EnvFile(sub/.env.local) = %q, want %q", got, want)
+	}
+	if err := WriteDotenv(got, map[string]string{"API_KEY": "secret-123"}); err != nil {
+		t.Fatalf("WriteDotenv(sub/.env.local): %v", err)
+	}
+	written, err := os.ReadFile(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(written) != "API_KEY='secret-123'\n" {
+		t.Fatalf("sub/.env.local = %q", string(written))
+	}
+}
+
+func TestVaultProjectAndGlobalSeeding(t *testing.T) {
+	v := New(t.TempDir())
+	projID := "proj_seed-1"
+
+	if err := v.SeedThread("thr_empty", projID); err != nil {
+		t.Fatalf("SeedThread on empty scopes: %v", err)
+	}
+	if _, err := os.Stat(v.Dir("thr_empty")); !os.IsNotExist(err) {
+		t.Fatalf("SeedThread with empty scopes created thread dir: %v", err)
+	}
+
+	for _, bad := range []string{"", "..", "../escape", ".hidden", strings.Repeat("a", 252)} {
+		if err := v.PutProject(bad, map[string]string{"KEY": "val"}); !errors.Is(err, ErrInvalidThreadID) {
+			t.Errorf("PutProject(%q) = %v, want ErrInvalidThreadID", bad, err)
+		}
+		if bad != "" {
+			if err := v.SeedThread("thr_ok", bad); !errors.Is(err, ErrInvalidThreadID) {
+				t.Errorf("SeedThread(thr_ok, %q) = %v, want ErrInvalidThreadID", bad, err)
+			}
+		}
+	}
+
+	if err := v.PutGlobal(map[string]string{
+		"GLOBAL_ONLY": "global-secret",
+		"SHARED":      "global-shared",
+		"OVERRIDDEN":  "global-overridden",
+	}); err != nil {
+		t.Fatalf("PutGlobal: %v", err)
+	}
+	if err := v.PutProject(projID, map[string]string{
+		"PROJ_ONLY":  "project-secret",
+		"SHARED":     "project-shared",
+		"OVERRIDDEN": "project-overridden",
+	}); err != nil {
+		t.Fatalf("PutProject: %v", err)
+	}
+
+	th := "thr_seeded"
+	if err := v.Put(th, map[string]string{"OVERRIDDEN": "thread-secret"}); err != nil {
+		t.Fatalf("Put(thread): %v", err)
+	}
+	if err := v.SeedThread(th, projID); err != nil {
+		t.Fatalf("SeedThread: %v", err)
+	}
+
+	want := map[string]string{
+		"GLOBAL_ONLY": "global-secret",
+		"PROJ_ONLY":   "project-secret",
+		"SHARED":      "project-shared",
+		"OVERRIDDEN":  "thread-secret",
+	}
+	got := v.Values(th)
+	if len(got) != len(want) {
+		t.Fatalf("Values(%s) = %v, want %v", th, got, want)
+	}
+	for k, w := range want {
+		if got[k] != w {
+			t.Errorf("Values[%q] = %q, want %q", k, got[k], w)
+		}
+		fi, err := os.Stat(v.FilePath(th, k))
+		if err != nil {
+			t.Fatalf("stat %s: %v", k, err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s perm = %#o, want 0600", k, fi.Mode().Perm())
+		}
+	}
+	for _, scriptPath := range []string{v.EnvScriptPath(th), v.ClaudeEnvPath(th)} {
+		fi, err := os.Stat(scriptPath)
+		if err != nil {
+			t.Fatalf("stat %s: %v", scriptPath, err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s perm = %#o, want 0600", scriptPath, fi.Mode().Perm())
+		}
+	}
+
+	rv := v.RedactValues(th)
+	for k, w := range want {
+		if rv[k] != w {
+			t.Errorf("RedactValues[%q] = %q, want %q", k, rv[k], w)
+		}
+	}
+
+	if h := scanned(t, New(v.dir)); !h.Complete {
+		t.Fatalf("reopened vault Held.Complete = false, want true (%+v)", h)
 	}
 }
 

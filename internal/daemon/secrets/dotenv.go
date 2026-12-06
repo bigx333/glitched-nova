@@ -14,23 +14,69 @@ import (
 	"strings"
 )
 
-// EnvFile resolves the dotenv file rel inside workspace and verifies that git
-// ignores it, so secret values written there can never be accidentally committed.
+// EnvFile resolves the dotenv file rel inside workspace and verifies that it
+// stays within workspace without traversing symlinks and that git ignores it,
+// so secret values written there can never be accidentally committed.
 func EnvFile(workspace, rel string) (string, error) {
 	if strings.TrimSpace(workspace) == "" {
 		return "", errors.New("env_file requires a non-empty workspace path")
 	}
-	if rel == "" || rel == "." || filepath.IsAbs(rel) || !filepath.IsLocal(rel) {
+	canonWorkspace, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		return "", fmt.Errorf("env_file: resolve workspace: %w", err)
+	}
+	canonWorkspace = filepath.Clean(canonWorkspace)
+
+	if rel == "" || rel == "." || strings.ContainsRune(rel, 0) || filepath.IsAbs(rel) || !filepath.IsLocal(rel) {
 		return "", fmt.Errorf("env_file %q must be a relative path inside the thread's workspace", rel)
 	}
-	path := filepath.Join(workspace, rel)
-	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("env_file %q is not a regular file", rel)
+	cleanRel := filepath.Clean(rel)
+	if cleanRel == "." {
+		return "", fmt.Errorf("env_file %q must be a relative path inside the thread's workspace", rel)
 	}
-	cmd := exec.Command("git", "-C", workspace, "check-ignore", "-q", "--", rel)
+
+	parts := strings.Split(filepath.ToSlash(cleanRel), "/")
+	cur := canonWorkspace
+	deepestExisting := canonWorkspace
+	remainingIdx := 0
+	for i, part := range parts {
+		cur = filepath.Join(cur, part)
+		isLeaf := i == len(parts)-1
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				break
+			}
+			return "", fmt.Errorf("env_file %q: %w", rel, err)
+		}
+		if isLeaf {
+			if !fi.Mode().IsRegular() {
+				return "", fmt.Errorf("env_file %q is not a regular file", rel)
+			}
+		} else if fi.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("env_file %q traverses a symlink", rel)
+		} else if !fi.IsDir() {
+			return "", fmt.Errorf("env_file %q has non-directory parent component", rel)
+		}
+		deepestExisting = cur
+		remainingIdx = i + 1
+	}
+
+	resolvedAncestor, err := filepath.EvalSymlinks(deepestExisting)
+	if err != nil {
+		return "", fmt.Errorf("env_file %q: resolve path: %w", rel, err)
+	}
+	resolvedParts := append([]string{resolvedAncestor}, parts[remainingIdx:]...)
+	resolved := filepath.Clean(filepath.Join(resolvedParts...))
+	relCheck, err := filepath.Rel(canonWorkspace, resolved)
+	if err != nil || relCheck == "." || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("env_file %q escapes workspace", rel)
+	}
+
+	cmd := exec.Command("git", "-C", canonWorkspace, "check-ignore", "-q", "--", cleanRel)
 	switch err := cmd.Run(); {
 	case err == nil:
-		return path, nil
+		return resolved, nil
 	case cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 1:
 		return "", fmt.Errorf("env_file %q is not ignored by git, so its values could be committed; add it to .gitignore first", rel)
 	default:
@@ -45,6 +91,13 @@ var assignment = regexp.MustCompile(`^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\
 // occurrences of updated keys), and new names are appended in sorted order.
 // Comments and unrelated lines stay untouched.
 func WriteDotenv(path string, values map[string]string) error {
+	if fi, err := os.Lstat(path); err == nil {
+		if !fi.Mode().IsRegular() {
+			return fmt.Errorf("env_file %q is not a regular file", path)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	b, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err

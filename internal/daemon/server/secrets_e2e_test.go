@@ -396,6 +396,19 @@ func TestSecrets_ZeroExposureEndToEnd(t *testing.T) {
 		t.Fatalf("SECURITY FAILURE: raw secret stored in SQLite runtime_requests.resolution_json: %s", resJSONStr)
 	}
 
+	// Verify SQLite env_vars table contains ZERO raw secret values from env_request.
+	envRows, err := srv.Store().ReadQuery(ctx, `SELECT key, value FROM env_vars`)
+	if err != nil {
+		t.Fatalf("query env_vars: %v", err)
+	}
+	for _, row := range envRows.Values {
+		k, _ := row[0].(string)
+		val, _ := row[1].(string)
+		if strings.Contains(val, secretAPI) || strings.Contains(val, secretDB) {
+			t.Fatalf("SECURITY FAILURE: raw secret persisted in SQLite env_vars key=%q", k)
+		}
+	}
+
 	// 3. Run a turn on parent thread: verify CLAUDE_ENV_FILE + NOVA_SECRETS_ENV
 	//    injection and verify ALL streamed assistant/reasoning/tool/command output
 	//    containing raw secrets is redacted to [KEY_NAME]!
@@ -428,6 +441,11 @@ func TestSecrets_ZeroExposureEndToEnd(t *testing.T) {
 	}
 	if sessEnv["NOVA_SECRETS_ENV"] != vault.EnvScriptPath(parent.ID) {
 		t.Fatalf("NOVA_SECRETS_ENV = %q, want %q", sessEnv["NOVA_SECRETS_ENV"], vault.EnvScriptPath(parent.ID))
+	}
+	for _, forbidden := range []string{"OPENAI_API_KEY", "DATABASE_URL"} {
+		if _, leaked := sessEnv[forbidden]; leaked {
+			t.Fatalf("SECURITY FAILURE: raw secret %s injected directly into SessionRequest.Env", forbidden)
+		}
 	}
 
 	// Verify persisted messages and turn items have redacted secrets.
@@ -493,6 +511,135 @@ func TestSecrets_ZeroExposureEndToEnd(t *testing.T) {
 	<-streamDone
 	if _, statErr := os.Stat(vault.Dir(parent.ID)); !os.IsNotExist(statErr) {
 		t.Fatalf("expected thread vault folder deleted after ThreadDelete, statErr=%v", statErr)
+	}
+}
+
+func TestSecrets_ProjectScopeSeedsSiblingThreadWithoutSQLite(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	const projSecret = "sk-proj-zero-exposure-secret-424242"
+
+	mockAdapter := provider.NewMockAdapter(provider.MockTurnScript{
+		TextChunks: []string{"echo " + projSecret},
+	})
+
+	dataDir := t.TempDir()
+	srv, err := server.New(server.Config{
+		DataDir:    dataDir,
+		ListenAddr: "127.0.0.1:0",
+		Version:    "0.1.0-secrets-proj",
+		BuildID:    "secrets-proj",
+		Registry:   provider.NewRegistry(mockAdapter),
+		SkipLock:   true,
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("server.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		sCtx, sCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer sCancel()
+		_ = srv.Shutdown(sCtx)
+	})
+
+	fullClient := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	repoDir := initTempGitRepo(t)
+	proj, err := fullClient.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Project Scope Secrets",
+		Code:     "PSC",
+		RootPath: repoDir,
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate: %v", err)
+	}
+	t1, err := fullClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID:  proj.ID,
+		Title:      "Thread 1",
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-sonnet",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate(t1): %v", err)
+	}
+	t2, err := fullClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID:  proj.ID,
+		Title:      "Thread 2",
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-sonnet",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate(t2): %v", err)
+	}
+
+	req, err := callRequestCreate(ctx, fullClient, protocol.RequestCreateParams{
+		ThreadID: t1.ID,
+		Kind:     protocol.RequestKindEnvRequest,
+		Title:    "Project API key",
+		EnvFields: []protocol.EnvRequestField{
+			{Key: "PROJ_API_KEY", Secret: true, Required: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RequestCreate: %v", err)
+	}
+	if _, err := fullClient.RequestResolve(ctx, protocol.RequestResolveParams{
+		ID: req.ID,
+		Resolution: protocol.RuntimeRequestResolution{
+			Decision:  "submit",
+			EnvScope:  protocol.EnvScopeProject,
+			EnvValues: map[string]string{"PROJ_API_KEY": projSecret},
+		},
+	}); err != nil {
+		t.Fatalf("RequestResolve: %v", err)
+	}
+
+	envRows, err := srv.Store().ReadQuery(ctx, `SELECT key, value FROM env_vars`)
+	if err != nil {
+		t.Fatalf("query env_vars: %v", err)
+	}
+	if len(envRows.Values) != 0 {
+		t.Fatalf("expected 0 env_vars rows for project-scoped env_request, got %d", len(envRows.Values))
+	}
+
+	if _, err := fullClient.MessageSend(ctx, protocol.MessageSendParams{
+		ThreadID: t2.ID,
+		Text:     "Check seeded project secret",
+	}); err != nil {
+		t.Fatalf("MessageSend(t2): %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		th, err := fullClient.ThreadGet(ctx, t2.ID)
+		if err == nil && th.Status == protocol.ThreadStatusIdle && th.ActiveRunID == "" {
+			msgs, merr := fullClient.MessageList(ctx, protocol.MessageListParams{ThreadID: t2.ID})
+			if merr == nil && len(msgs.Messages) >= 2 && msgs.Messages[len(msgs.Messages)-1].Status == "complete" {
+				break
+			}
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+
+	vault := secrets.New(secrets.Under(dataDir))
+	if got := vault.Values(t2.ID)["PROJ_API_KEY"]; got != projSecret {
+		t.Fatalf("sibling thread vault PROJ_API_KEY = %q, want %q", got, projSecret)
+	}
+	sessions := mockAdapter.Sessions()
+	if len(sessions) == 0 {
+		t.Fatal("expected mock session for sibling thread")
+	}
+	if _, leaked := sessions[0].Request().Env["PROJ_API_KEY"]; leaked {
+		t.Fatal("SECURITY FAILURE: PROJ_API_KEY injected directly into sibling SessionRequest.Env")
+	}
+	msgs, err := fullClient.MessageList(ctx, protocol.MessageListParams{ThreadID: t2.ID})
+	if err != nil || len(msgs.Messages) < 2 {
+		t.Fatalf("MessageList(t2): %v", err)
+	}
+	lastText := msgs.Messages[len(msgs.Messages)-1].Text
+	if strings.Contains(lastText, projSecret) || !strings.Contains(lastText, "[PROJ_API_KEY]") {
+		t.Fatalf("expected sibling thread output redacted to [PROJ_API_KEY], got %q", lastText)
 	}
 }
 

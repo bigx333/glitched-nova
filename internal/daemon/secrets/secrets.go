@@ -186,14 +186,97 @@ func (v *Vault) prepareLocked(threadID string) (string, error) {
 	return dir, nil
 }
 
+const (
+	globalVaultID      = "_global"
+	projectVaultPrefix = "_proj_"
+)
+
+func projectVaultID(projectID string) (string, error) {
+	id := projectVaultPrefix + projectID
+	if !ValidThreadID(projectID) || !ValidThreadID(id) {
+		return "", fmt.Errorf("%w: %q", ErrInvalidThreadID, projectID)
+	}
+	return id, nil
+}
+
 // Put keeps values for threadID, each replacing what the thread held under
 // its name, and rewrites EnvScript with all of them.
-func (v *Vault) Put(threadID string, values map[string]string) (err error) {
+func (v *Vault) Put(threadID string, values map[string]string) error {
 	if !ValidThreadID(threadID) {
 		return fmt.Errorf("%w: %q", ErrInvalidThreadID, threadID)
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	return v.putLocked(threadID, values)
+}
+
+// PutProject stores project-scoped credentials in the vault under _proj_<projectID>.
+func (v *Vault) PutProject(projectID string, values map[string]string) error {
+	id, err := projectVaultID(projectID)
+	if err != nil {
+		return err
+	}
+	return v.Put(id, values)
+}
+
+// PutGlobal stores global credentials in the vault under _global.
+func (v *Vault) PutGlobal(values map[string]string) error {
+	return v.Put(globalVaultID, values)
+}
+
+// SeedThread copies any existing global then project credentials into threadID's
+// vault without overwriting keys already set on threadID.
+func (v *Vault) SeedThread(threadID, projectID string) error {
+	if !ValidThreadID(threadID) {
+		return fmt.Errorf("%w: %q", ErrInvalidThreadID, threadID)
+	}
+	var projID string
+	if projectID != "" {
+		var err error
+		projID, err = projectVaultID(projectID)
+		if err != nil {
+			return err
+		}
+	}
+
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.deleted[threadID] {
+		return ErrDeleted
+	}
+	existing, err := v.valuesLocked(threadID)
+	if err != nil {
+		return err
+	}
+
+	merged := map[string]string{}
+	for _, scopeID := range []string{globalVaultID, projID} {
+		if scopeID == "" {
+			continue
+		}
+		vals, err := v.valuesLocked(scopeID)
+		if err != nil {
+			if errors.Is(err, ErrDeleted) {
+				continue
+			}
+			return err
+		}
+		for k, val := range vals {
+			if ValidEnvName(k) {
+				merged[k] = val
+			}
+		}
+	}
+	for k := range existing {
+		delete(merged, k)
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	return v.putLocked(threadID, merged)
+}
+
+func (v *Vault) putLocked(threadID string, values map[string]string) (err error) {
 	if v.deleted[threadID] {
 		return ErrDeleted
 	}
