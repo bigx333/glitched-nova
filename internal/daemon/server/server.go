@@ -1668,8 +1668,21 @@ func (c *wsConn) handleFrame(req protocol.Request) {
 	}()
 }
 
+type rpcScopeContextKey struct{}
+
+func withRPCScope(ctx context.Context, scope protocol.Scope) context.Context {
+	return context.WithValue(ctx, rpcScopeContextKey{}, scope)
+}
+
+func rpcScopeFromContext(ctx context.Context) protocol.Scope {
+	if v, ok := ctx.Value(rpcScopeContextKey{}).(protocol.Scope); ok && v != "" {
+		return v
+	}
+	return protocol.ScopeFull
+}
+
 func (c *wsConn) dispatchUnary(req protocol.Request) {
-	reqCtx, cancel := context.WithCancel(c.ctx)
+	reqCtx, cancel := context.WithCancel(withRPCScope(c.ctx, c.scope))
 	c.streamsMu.Lock()
 	c.streams[req.ID] = &activeStream{cancel: cancel}
 	c.streamsMu.Unlock()
@@ -1695,7 +1708,7 @@ func (c *wsConn) dispatchUnary(req protocol.Request) {
 }
 
 func (c *wsConn) startStream(req protocol.Request) {
-	streamCtx, cancel := context.WithCancel(c.ctx)
+	streamCtx, cancel := context.WithCancel(withRPCScope(c.ctx, c.scope))
 	var win *outputWindow
 	if req.Method == protocol.MethodTerminalAttach {
 		win = newOutputWindow(PTYWindowMaxChunks, PTYWindowMaxBytes)

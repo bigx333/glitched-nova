@@ -1163,6 +1163,33 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
+		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
+		parentWorktreePath := ""
+		if isAgent {
+			ceiling := protocol.PermissionSupervised
+			if parentID := strings.TrimSpace(firstString(p.ParentThreadID, p.CaptainID)); parentID != "" {
+				parent, perr := s.store.GetThread(ctx, parentID)
+				if perr != nil {
+					if parentHost := s.resolveThreadHost(ctx, parentID); parentHost != "" {
+						perr = s.proxyTypedRPC(ctx, parentHost, protocol.MethodThreadGet, protocol.IDParams{ID: parentID}, &parent)
+					}
+					if perr != nil {
+						return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, fmt.Sprintf("parent thread %q not found", parentID), false)
+					}
+				} else {
+					parentWorktreePath = parent.WorktreePath
+				}
+				if strings.TrimSpace(string(parent.PermissionMode)) != "" {
+					ceiling = parent.PermissionMode
+				}
+			}
+			if strings.TrimSpace(string(p.PermissionMode)) == "" {
+				p.PermissionMode = ceiling
+			}
+			if cerr := enforceServerPermissionCeiling(ceiling, p.PermissionMode); cerr != nil {
+				return nil, cerr
+			}
+		}
 		targetHost := ""
 		if s.isRemoteHost(p.HostID) {
 			targetHost = p.HostID
@@ -1173,6 +1200,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			targetHost = s.resolveThreadHost(ctx, p.CaptainID)
 		}
 		if targetHost != "" {
+			if isAgent && strings.TrimSpace(p.WorktreePath) != "" {
+				return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "agent cannot set arbitrary worktreePath on remote host", false)
+			}
 			rp := p
 			rp.HostID = ""
 			var remote protocol.Thread
@@ -1187,6 +1217,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		p.WorktreeMode = strings.TrimSpace(p.WorktreeMode)
 		p.WorktreePath = strings.TrimSpace(p.WorktreePath)
 		p.BaseBranch = strings.TrimSpace(p.BaseBranch)
+		if isAgent && p.WorktreePath != "" {
+			if verr := s.validateAgentWorktreePath(ctx, p.WorktreePath, parentWorktreePath); verr != nil {
+				return nil, verr
+			}
+		}
 
 		// Resolve worktree or scratch path without swallowing failures.
 		var createdWT *protocol.Worktree
@@ -1344,7 +1379,22 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
+		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
 		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
+			if isAgent && (p.PermissionMode != nil || (p.WorktreePath != nil && strings.TrimSpace(*p.WorktreePath) != "")) {
+				var cur protocol.Thread
+				if gerr := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: p.ID}, &cur); gerr != nil {
+					return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "cannot verify remote thread ceiling", false)
+				}
+				if p.PermissionMode != nil {
+					if cerr := enforceServerPermissionCeiling(cur.PermissionMode, *p.PermissionMode); cerr != nil {
+						return nil, cerr
+					}
+				}
+				if p.WorktreePath != nil && strings.TrimSpace(*p.WorktreePath) != "" && strings.TrimSpace(*p.WorktreePath) != strings.TrimSpace(cur.WorktreePath) {
+					return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "agent cannot set arbitrary worktreePath on remote host", false)
+				}
+			}
 			var remote protocol.Thread
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadUpdate, p, &remote); err != nil {
 				return nil, err
@@ -1358,12 +1408,18 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			existing  protocol.Thread
 			createdWT *protocol.Worktree
 		)
-		if workspaceChangeRequested {
+		if workspaceChangeRequested || (isAgent && p.PermissionMode != nil) {
 			existing, err = s.store.GetThread(ctx, p.ID)
 			if err != nil {
 				return nil, err
 			}
-
+		}
+		if isAgent && p.PermissionMode != nil {
+			if cerr := enforceServerPermissionCeiling(existing.PermissionMode, *p.PermissionMode); cerr != nil {
+				return nil, cerr
+			}
+		}
+		if workspaceChangeRequested {
 			targetProjectID := existing.ProjectID
 			projectChanged := false
 			if p.ProjectID != nil {
@@ -1391,6 +1447,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if p.WorktreePath != nil {
 				explicitPath = strings.TrimSpace(*p.WorktreePath)
 				hasExplicitPath = explicitPath != ""
+			}
+			if isAgent && hasExplicitPath && explicitPath != strings.TrimSpace(existing.WorktreePath) {
+				if verr := s.validateAgentWorktreePath(ctx, explicitPath, existing.WorktreePath); verr != nil {
+					return nil, verr
+				}
 			}
 
 			baseBranch := ""
@@ -1998,8 +2059,27 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			if isAgent && strings.TrimSpace(string(p.PermissionMode)) != "" {
+				var cur protocol.Thread
+				if gerr := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: p.ThreadID}, &cur); gerr != nil {
+					return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "cannot verify remote thread ceiling", false)
+				}
+				if cerr := enforceServerPermissionCeiling(cur.PermissionMode, p.PermissionMode); cerr != nil {
+					return nil, cerr
+				}
+			}
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageSend, p)
+		}
+		if isAgent && strings.TrimSpace(string(p.PermissionMode)) != "" {
+			th, terr := s.store.GetThread(ctx, p.ThreadID)
+			if terr != nil {
+				return nil, terr
+			}
+			if cerr := enforceServerPermissionCeiling(th.PermissionMode, p.PermissionMode); cerr != nil {
+				return nil, cerr
+			}
 		}
 		return s.engine.SendMessage(ctx, req.CommandID, p)
 
@@ -2490,6 +2570,14 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
+		if isAgent {
+			if strings.TrimSpace(string(p.PermissionMode)) == "" {
+				p.PermissionMode = protocol.PermissionSupervised
+			} else if cerr := enforceServerPermissionCeiling(protocol.PermissionSupervised, p.PermissionMode); cerr != nil {
+				return nil, cerr
+			}
+		}
 		p.ProjectID = strings.TrimSpace(p.ProjectID)
 		p.WorktreeMode = strings.TrimSpace(p.WorktreeMode)
 		p.WorktreePath = strings.TrimSpace(p.WorktreePath)
@@ -2508,6 +2596,9 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			targetHost = s.resolveProjectHost(ctx, p.ProjectID)
 		}
 		if targetHost != "" {
+			if isAgent && p.WorktreePath != "" {
+				return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "agent cannot set arbitrary worktreePath on remote host", false)
+			}
 			rp := p
 			rp.HostID = ""
 			var remote protocol.Thread
@@ -2520,6 +2611,11 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			}
 			s.rememberRemoteThreadInfo(remote, targetHost)
 			return remote, nil
+		}
+		if isAgent && p.WorktreePath != "" {
+			if verr := s.validateAgentWorktreePath(ctx, p.WorktreePath, ""); verr != nil {
+				return nil, verr
+			}
 		}
 
 		var (
@@ -2863,6 +2959,112 @@ func validateExistingWorktreeDir(wtPath string) (string, error) {
 		return "", protocol.NewRPCError(protocol.ErrCodeInvalidRequest, fmt.Sprintf("worktree path does not exist or is not a directory: %s", wtPath), false)
 	}
 	return filepath.Clean(wtPath), nil
+}
+
+func serverPermissionModeRank(mode protocol.PermissionMode) (int, protocol.PermissionMode, bool) {
+	switch strings.ToLower(strings.TrimSpace(string(mode))) {
+	case string(protocol.PermissionPlan):
+		return 0, protocol.PermissionPlan, true
+	case "", string(protocol.PermissionSupervised), "ask":
+		return 1, protocol.PermissionSupervised, true
+	case string(protocol.PermissionAutoEdit):
+		return 2, protocol.PermissionAutoEdit, true
+	case string(protocol.PermissionFullAccess):
+		return 3, protocol.PermissionFullAccess, true
+	default:
+		return 0, mode, false
+	}
+}
+
+func enforceServerPermissionCeiling(ceiling, requested protocol.PermissionMode) error {
+	ceilingRank, normCeiling, ceilingOK := serverPermissionModeRank(ceiling)
+	if !ceilingOK {
+		return protocol.NewRPCError(protocol.ErrCodeForbidden, fmt.Sprintf("unrecognized permission ceiling %q", ceiling), false)
+	}
+	reqRank, normReq, reqOK := serverPermissionModeRank(requested)
+	if !reqOK {
+		return protocol.NewRPCError(protocol.ErrCodeForbidden, fmt.Sprintf("invalid permissionMode %q", requested), false)
+	}
+	if reqRank > ceilingRank {
+		return protocol.NewRPCError(protocol.ErrCodeForbidden, fmt.Sprintf("permissionMode %q exceeds ceiling %q", normReq, normCeiling), false)
+	}
+	return nil
+}
+
+func canonicalWorkspacePath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("empty path")
+	}
+	abs, err := filepath.Abs(filepath.Clean(trimmed))
+	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Clean(resolved), nil
+}
+
+func isPathWithin(target, base string) bool {
+	if target == "" || base == "" {
+		return false
+	}
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func isAllowedDataDirWorkspace(dataDir, target string) bool {
+	rel, err := filepath.Rel(dataDir, target)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) >= 2 && parts[0] == "scratch" && parts[1] != "" {
+		return true
+	}
+	if len(parts) >= 3 && parts[0] == "worktrees" && parts[1] != "" && parts[2] != "" {
+		return true
+	}
+	return false
+}
+
+func (s *Server) validateAgentWorktreePath(ctx context.Context, rawPath, parentWorktreePath string) error {
+	target, err := canonicalWorkspacePath(rawPath)
+	if err != nil {
+		return protocol.NewRPCError(protocol.ErrCodeForbidden, fmt.Sprintf("worktreePath %q is not an allowed workspace", rawPath), false)
+	}
+	if dataDirRaw := strings.TrimSpace(s.cfg.DataDir); dataDirRaw != "" {
+		dataDir, derr := canonicalWorkspacePath(dataDirRaw)
+		if derr != nil {
+			dataDir, derr = filepath.Abs(filepath.Clean(dataDirRaw))
+		}
+		if derr == nil && isPathWithin(target, dataDir) && !isAllowedDataDirWorkspace(dataDir, target) {
+			return protocol.NewRPCError(protocol.ErrCodeForbidden, "worktreePath inside daemon data directory is forbidden", false)
+		}
+	}
+	if strings.TrimSpace(parentWorktreePath) != "" {
+		if canonParent, perr := canonicalWorkspacePath(parentWorktreePath); perr == nil && isPathWithin(target, canonParent) {
+			return nil
+		}
+	}
+	if s.store != nil {
+		if projects, perr := s.store.ListProjects(ctx, false); perr == nil {
+			for _, proj := range projects {
+				if canonRoot, rerr := canonicalWorkspacePath(proj.RootPath); rerr == nil && isPathWithin(target, canonRoot) {
+					return nil
+				}
+			}
+		}
+	}
+	return protocol.NewRPCError(protocol.ErrCodeForbidden, fmt.Sprintf("worktreePath %q is outside registered project and parent workspaces", rawPath), false)
 }
 
 func firstString(vals ...string) string {

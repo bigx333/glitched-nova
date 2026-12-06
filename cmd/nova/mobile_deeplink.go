@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net"
 	"net/url"
 	"strings"
 
@@ -22,6 +23,36 @@ func isTruthyDeepLinkFlag(v string) bool {
 	default:
 		return false
 	}
+}
+
+func parseAllowedHubURL(raw string) (*url.URL, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, false
+	}
+	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return nil, false
+	}
+	if strings.TrimSpace(u.Hostname()) == "" {
+		return nil, false
+	}
+	return u, true
+}
+
+func isLoopbackHubURL(raw string) bool {
+	u, ok := parseAllowedHubURL(raw)
+	if !ok {
+		return false
+	}
+	host := strings.TrimSpace(u.Hostname())
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	return ip.Equal(net.IPv4(127, 0, 0, 1)) || ip.Equal(net.IPv6loopback) || ip.Equal(net.IPv4(10, 0, 2, 2))
 }
 
 // applyMobileDeepLink handles nova:// and glitched-nova:// URLs on mobile.
@@ -101,6 +132,12 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 		autoConnect := isTruthyDeepLinkFlag(q.Get("connect")) || isTruthyDeepLinkFlag(q.Get("auto"))
 
 		if hubURL != "" {
+			if _, ok := parseAllowedHubURL(hubURL); !ok {
+				sh.HubStatusMsg = "Unsupported hub URL scheme (expected http or https)."
+				sh.HubStatusIsErr = true
+				sh.HubPairSheetOpen = true
+				return true
+			}
 			sh.HubURL = hubURL
 		}
 		if code != "" {
@@ -111,17 +148,24 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 			sh.HubName = name
 		}
 
-		if autoConnect && hubURL != "" && code != "" && st != nil && st.Hubs != nil {
-			triggerMobileAutoPair(ctx, st, sh, state.HubConnectParams{
-				Name:        name,
-				Address:     hubURL,
-				PairingCode: code,
-				Activate:    true,
-			})
+		alreadyConnected := st != nil && (st.Connection == state.ConnConnected || st.IsRemoteHub())
+		if autoConnect && hubURL != "" && code != "" {
+			if isLoopbackHubURL(hubURL) && !alreadyConnected && st != nil && st.Hubs != nil {
+				triggerMobileAutoPair(ctx, st, sh, state.HubConnectParams{
+					Name:        name,
+					Address:     hubURL,
+					PairingCode: code,
+					Activate:    true,
+				})
+				return true
+			}
+			sh.HubPairSheetOpen = true
+			sh.HubStatusMsg = "Review hub address and tap Connect to pair."
+			sh.HubStatusIsErr = false
 			return true
 		}
 
-		if st != nil && (st.IsRemoteHub() || st.Connection == state.ConnConnected) {
+		if alreadyConnected {
 			sh.HubPairSheetOpen = true
 		}
 		return true
