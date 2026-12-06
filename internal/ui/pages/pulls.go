@@ -478,7 +478,7 @@ func renderPullRow(c *ui.Context, st *state.AppState, ps *pullsPageState, item p
 		for i := range hues {
 			hues[i] = pal.Info
 		}
-		ui.Row(c).AlignItems(ui.Center).Gap(theme.Space4).Shrink(0).Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Shrink(0).Children(func() {
 			dotChips(c, item.Labels, hues)
 		})
 		ui.Box(c).Grow(1)

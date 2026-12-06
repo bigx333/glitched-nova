@@ -554,7 +554,7 @@ func renderIssueListRow(c *ui.Context, st *state.AppState, is *issuesPageState, 
 				linkedThreadsMark(c, n)
 			}
 			ui.Box(c).Grow(1)
-			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space4).Shrink(0).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Shrink(0).Children(func() {
 				issueLabelChips(c, st, iss.LabelIDs)
 			})
 			priorityCell(c, iss.Priority)
@@ -749,7 +749,7 @@ func renderKanbanCard(c *ui.Context, st *state.AppState, is *issuesPageState, is
 			})
 			theme.BodyStrong.Apply(ui.Text(c, iss.Title)).TextColor(pal.Text).LineHeight(1.35).FillWidth()
 			if len(iss.LabelIDs) > 0 || iss.Assignee != "" || len(iss.LinkedThreadIDs) > 0 {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Margin(theme.Space2, 0, 0, 0).Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space8).Margin(theme.Space2, 0, 0, 0).Children(func() {
 					issueLabelChips(c, st, iss.LabelIDs)
 					ui.Box(c).Grow(1)
 					if n := len(iss.LinkedThreadIDs); n > 0 {
