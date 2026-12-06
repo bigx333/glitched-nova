@@ -1,0 +1,343 @@
+package thread
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+// homeStarter is one prompt card under the Home composer. Clicking it only
+// fills the composer with Prompt.
+type homeStarter struct {
+	Key, Icon, Title, Hint, Prompt string
+}
+
+// homeStarters derives up to four starters from real state. A starter whose
+// data does not exist is left out.
+func homeStarters(st *state.AppState, proj *protocol.Project) []homeStarter {
+	var out []homeStarter
+	if recent := homeRecentThreads(st, 1); len(recent) > 0 {
+		th := recent[0]
+		where := ""
+		if b := strings.TrimSpace(th.Branch); b != "" {
+			where = " on " + b
+		}
+		out = append(out, homeStarter{
+			Key:    "continue",
+			Icon:   "arrow.uturn.forward",
+			Title:  "Continue last thread",
+			Hint:   homeThreadTitle(th),
+			Prompt: fmt.Sprintf("Continue %q%s: check what is done, then finish what is left.", homeThreadTitle(th), where),
+		})
+	}
+	if proj == nil {
+		return out
+	}
+	if pulls := homeOpenPulls(st, proj.ID); len(pulls) > 0 {
+		refs := make([]string, 0, len(pulls))
+		for _, pr := range pulls {
+			refs = append(refs, fmt.Sprintf("#%d %s", pr.Number, pr.Title))
+		}
+		hint := "1 open in " + proj.Name
+		if len(pulls) > 1 {
+			hint = fmt.Sprintf("%d open in %s", len(pulls), proj.Name)
+		}
+		out = append(out, homeStarter{
+			Key:    "review-pulls",
+			Icon:   "arrow.triangle.pull",
+			Title:  "Review pull requests",
+			Hint:   hint,
+			Prompt: "Review the open pull requests in " + proj.Name + ":\n- " + strings.Join(refs, "\n- ") + "\n\nFor each one, list the risks and what to fix before merging.",
+		})
+	}
+	if is, ok := homeTopIssue(st, proj.ID); ok {
+		ref := cmp.Or(is.Code, fmt.Sprintf("#%d", is.Number))
+		out = append(out, homeStarter{
+			Key:    "top-issue",
+			Icon:   "circle.dashed",
+			Title:  "Pick up " + ref,
+			Hint:   is.Title,
+			Prompt: fmt.Sprintf("Pick up %s: %s. Read the issue, propose a plan, then implement it.", ref, is.Title),
+		})
+	}
+	out = append(out, homeStarter{
+		Key:    "explain",
+		Icon:   "book",
+		Title:  "Explain this codebase",
+		Hint:   proj.Name,
+		Prompt: "Explain how " + proj.Name + " is structured: the main parts, how they fit together, and where to start reading.",
+	})
+	return out
+}
+
+func homeThreadTitle(th protocol.Thread) string {
+	return cmp.Or(strings.TrimSpace(th.Title), "Untitled thread")
+}
+
+func homeThreadActivity(th protocol.Thread) time.Time {
+	if th.LastMessageAt != nil && th.LastMessageAt.After(th.UpdatedAt) {
+		return *th.LastMessageAt
+	}
+	return th.UpdatedAt
+}
+
+// homeRecentThreads returns up to n live threads, most recent activity first.
+func homeRecentThreads(st *state.AppState, n int) []protocol.Thread {
+	if st == nil {
+		return nil
+	}
+	out := make([]protocol.Thread, 0, len(st.Threads))
+	for _, th := range st.Threads {
+		if th.Archived || (th.Kind != "" && th.Kind != protocol.ThreadKindThread) {
+			continue
+		}
+		out = append(out, th)
+	}
+	slices.SortStableFunc(out, func(a, b protocol.Thread) int {
+		return homeThreadActivity(b).Compare(homeThreadActivity(a))
+	})
+	return out[:min(n, len(out))]
+}
+
+func homeOpenPulls(st *state.AppState, projectID string) []protocol.PullRequest {
+	var out []protocol.PullRequest
+	for _, pr := range st.Pulls {
+		if pr.ProjectID == projectID && pr.State == protocol.PullStateOpen {
+			out = append(out, pr)
+		}
+	}
+	return out
+}
+
+// homeTopIssue is the project's most urgent open issue: by priority, with no
+// priority last, then by board position.
+func homeTopIssue(st *state.AppState, projectID string) (protocol.Issue, bool) {
+	closed := map[string]bool{}
+	for _, s := range st.IssueStates {
+		if s.Category == protocol.IssueCategoryCompleted || s.Category == protocol.IssueCategoryCanceled {
+			closed[s.ID] = true
+		}
+	}
+	rank := func(p protocol.IssuePriority) int {
+		if p == protocol.IssuePriorityNone {
+			return 99
+		}
+		return int(p)
+	}
+	var best protocol.Issue
+	found := false
+	for _, is := range st.Issues {
+		if is.ProjectID != projectID || is.ArchivedAt != nil || closed[is.StateID] {
+			continue
+		}
+		if !found || rank(is.Priority) < rank(best.Priority) || (rank(is.Priority) == rank(best.Priority) && is.Position < best.Position) {
+			best, found = is, true
+		}
+	}
+	return best, found
+}
+
+func renderHomeStarters(c *ui.Context, cs *composerState, starters []homeStarter) {
+	if len(starters) == 0 {
+		return
+	}
+	p := theme.Current(c)
+	ui.Grid(c.Key("home-starters")).
+		FillWidth().
+		Columns(len(starters)).
+		Gap(theme.Space8).
+		Children(func() {
+			for _, s := range starters {
+				card := theme.CardButton(c, "home-starter-"+s.Key).
+					Padding(theme.Space12).
+					MinWidth(0).
+					Label(s.Title).
+					Tooltip(s.Hint)
+				// Ghost card: only a hairline until the pointer finds it.
+				if !card.Hovered() && !card.Pressed() {
+					card.Background(ui.Transparent).BorderColor(p.Hairline)
+				}
+				if card.Clicked() {
+					cs.Draft = s.Prompt
+					cs.PendingCaretEnd = true
+					cs.InputHandle.Focus(c)
+				}
+				card.Children(func() {
+					ui.Column(c).FillWidth().MinWidth(0).Gap(theme.Space4).Children(func() {
+						theme.Icon(c, s.Icon, theme.IconRow, p.TextMuted).Margin(0, 0, theme.Space4, 0)
+						theme.Label(c, theme.BodyStrong, s.Title, p.Text).SingleLine()
+						theme.Label(c, theme.Small, s.Hint, p.TextMuted).SingleLine()
+					})
+				})
+			}
+		})
+}
+
+func renderHomeJumpBackIn(c *ui.Context, st *state.AppState, threads []protocol.Thread) {
+	if len(threads) == 0 {
+		return
+	}
+	p := theme.Current(c)
+	now := c.Now()
+	ui.Column(c.Key("home-recent")).FillWidth().Gap(theme.Space4).Children(func() {
+		theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Jump back in"}).Padding(0, theme.Space4)
+		ui.Grid(c).FillWidth().Columns(3).Gap(theme.Space8).Children(func() {
+			for _, th := range threads {
+				id := th.ID
+				card := theme.CardButton(c, "home-recent-"+id).
+					Padding(theme.Space8, theme.Space12, theme.Space8, theme.Space8).
+					MinWidth(0).
+					Label("Open " + homeThreadTitle(th))
+				if card.Clicked() {
+					st.OpenOrFocusThread(id)
+				}
+				card.Children(func() {
+					ui.Column(c).FillWidth().MinWidth(0).Gap(theme.Space2).Children(func() {
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
+							homeStatusGlyph(c, th)
+							theme.Label(c, theme.BodyStrong, homeThreadTitle(th), p.Text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+							theme.Tabular(theme.Label(c, theme.Small, state.FormatRelativeAgo(now, homeThreadActivity(th)), p.TextFaint)).SingleLine().Shrink(0)
+						})
+						meta := homeThreadMeta(st, th)
+						theme.Label(c, theme.Small, meta, p.TextMuted).SingleLine().Padding(0, 0, 0, theme.IconRow+theme.Space8)
+					})
+				})
+			}
+		})
+	})
+}
+
+func homeThreadMeta(st *state.AppState, th protocol.Thread) string {
+	var parts []string
+	for _, pr := range st.Projects {
+		if pr.ID == th.ProjectID {
+			parts = append(parts, pr.Name)
+			break
+		}
+	}
+	if b := strings.TrimSpace(th.Branch); b != "" {
+		parts = append(parts, b)
+	}
+	if len(parts) == 0 {
+		return "Scratch"
+	}
+	return strings.Join(parts, " · ")
+}
+
+// homeStatusGlyph draws the 16px status column the sidebar uses: a spinner
+// while running, amber when it needs you, danger when failed, a check when
+// settled, and a hollow dot otherwise.
+func homeStatusGlyph(c *ui.Context, th protocol.Thread) {
+	p := theme.Current(c)
+	ui.Box(c).Size(theme.IconRow, theme.IconRow).Center().Shrink(0).Children(func() {
+		switch {
+		case th.Status == protocol.ThreadStatusWorking:
+			theme.Spinner(c, 12, p.Accent)
+		case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting:
+			theme.Dot(c, p.Tone(theme.ToneWarning).Solid)
+		case th.Status == protocol.ThreadStatusError:
+			theme.Dot(c, p.Tone(theme.ToneDanger).Solid)
+		case th.Settled:
+			theme.Icon(c, "checkmark", 12, p.TextMuted)
+		default:
+			ui.Box(c).Size(7, 7).Radius(theme.PillRadius).Border(theme.HairlineWidth, p.TextMuted)
+		}
+	})
+}
+
+// homeSetupStep is one row of the first-run checklist.
+type homeSetupStep struct {
+	Key, Icon, Title, Hint string
+	Done                   bool
+	Do                     func()
+}
+
+func homeSetupSteps(c *ui.Context, st *state.AppState, cs *composerState) []homeSetupStep {
+	providerReady := slices.ContainsFunc(groupedProvidersForHost(st, cs.HostID), func(g providerModelGroup) bool {
+		return g.Available && g.Authenticated
+	})
+	return []homeSetupStep{
+		{
+			Key: "project", Icon: "folder.badge.plus",
+			Title: "Add a project", Hint: "Point Nova at a folder or a git repository",
+			Done: len(st.ProjectsForHost(cs.HostID)) > 0,
+			Do: func() {
+				st.OpenAddProjectModal(cs.HostID, "", func(proj protocol.Project) {
+					if proj.ID == "" {
+						return
+					}
+					cs.ProjectID = proj.ID
+					cs.SkipProjectSetup = false
+					cs.UserPickedBranch = false
+					cs.WorktreePath = ""
+					if cs.RunOn == "" || cs.RunOn == "scratch" || cs.RunOn == "existing_worktree" {
+						cs.RunOn = "worktree"
+					}
+				})
+			},
+		},
+		{
+			Key: "provider", Icon: "cpu",
+			Title: "Connect a provider", Hint: "Sign in to a coding agent CLI",
+			Done: providerReady,
+			Do:   func() { st.Navigate(state.Route{Kind: state.RouteSettings, Section: "models"}) },
+		},
+		{
+			Key: "thread", Icon: "bubble.left.and.bubble.right",
+			Title: "Start a thread", Hint: "Describe a task in the composer above",
+			Done: len(st.Threads) > 0,
+			Do:   func() { cs.InputHandle.Focus(c) },
+		},
+	}
+}
+
+func renderHomeSetup(c *ui.Context, steps []homeSetupStep) {
+	p := theme.Current(c)
+	ui.Column(c.Key("home-setup")).FillWidth().Gap(theme.Space4).Children(func() {
+		done := 0
+		for _, s := range steps {
+			if s.Done {
+				done++
+			}
+		}
+		theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Get started", Count: fmt.Sprintf("%d of %d", done, len(steps))}).Padding(0, theme.Space4)
+		theme.Card(c).FillWidth().Padding(theme.Space4).Gap(theme.Space2).Children(func() {
+			for _, s := range steps {
+				row := theme.ListRow(c, "home-setup-"+s.Key, theme.ListRowSpec{Height: theme.RowHeightTwoLine}).
+					Padding(0, theme.Space12, 0, theme.Space8).
+					Gap(theme.Space12).
+					Label(s.Title)
+				if row.Clicked() && s.Do != nil {
+					s.Do()
+				}
+				row.Children(func() {
+					icon, ink, fill, titleCol := s.Icon, p.TextMuted, p.Hover, p.Text
+					if s.Done {
+						done := p.Tone(theme.ToneSuccess)
+						icon, ink, fill, titleCol = "checkmark", done.Ink, done.Soft, p.TextMuted
+					}
+					ui.Box(c).Size(theme.SizeCompact.Height(), theme.SizeCompact.Height()).Radius(theme.PillRadius).Center().Shrink(0).
+						Background(fill).
+						Children(func() { theme.Icon(c, icon, 12, ink) })
+					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(theme.Space2).Children(func() {
+						theme.Label(c, theme.BodyStrong, s.Title, titleCol).SingleLine()
+						theme.Label(c, theme.Small, s.Hint, p.TextMuted).SingleLine()
+					})
+					if s.Done {
+						theme.Label(c, theme.Small, "Done", p.TextFaint).SingleLine().Shrink(0)
+					} else {
+						theme.Icon(c, "chevron.right", 12, p.TextFaint)
+					}
+				})
+			}
+		})
+	})
+}
