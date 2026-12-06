@@ -48,7 +48,7 @@ func (p *Pages) renderDriveMemoryTab(c *ui.Context, st *state.AppState) {
 	ms := &p.Memory
 
 	pageToolbar(c, "memory-toolbar", func() {
-		ui.Row(c).FillHeight().AlignItems(ui.Stretch).Gap(theme.Space4).Margin(0, 0, 0, -theme.Space8).Children(func() {
+		ui.Row(c).Height(theme.PageBarHeight).AlignItems(ui.Stretch).Gap(theme.Space4).Margin(0, 0, 0, -theme.Space8).Children(func() {
 			for _, sc := range []struct{ key, label, scope string }{
 				{"mem-scope-all", "All", ""},
 				{"mem-scope-user", "User", string(protocol.MemoryScopeUser)},

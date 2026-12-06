@@ -140,7 +140,7 @@ func (p *Pages) RenderAutomations(c *ui.Context, st *state.AppState, route state
 	root.Children(func() {
 		// Top toolbar
 		pageToolbar(c, "auto-toolbar", func() {
-			toolbarGroup(c, func() {
+			toolbarLead(c, func() {
 				theme.Segmented(c.Key("auto-status-flt"), &as.StatusFilter, "All", "Enabled", "Paused").Label("Automation status")
 				pageSearch(c, "auto-search", &as.Search, &as.SearchHandle, "Search automations...", 240)
 				renderThreadFilterMenu(c, "auto-proj-flt", "Project", as.ProjectFilter, func(m *ui.Menu) {

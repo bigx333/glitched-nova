@@ -60,79 +60,81 @@ func (p *Pages) RenderThreads(c *ui.Context, st *state.AppState) ui.Element {
 	root.Children(func() {
 		// Toolbar: grouping, search, filters, and the New Thread action.
 		pageToolbar(c, "threads-toolbar", func() {
-			toolbarGroup(c, func() {
+			toolbarLead(c, func() {
 				theme.Segmented(c.Key("th-grouping"), &ts.Grouping, "Flat", "Projects", "Folders").
 					Label("Group threads")
 				pageSearch(c, "th-search", &ts.Search, &ts.SearchHandle, "Search threads by title, code, branch...", 300)
 
-				renderThreadFilterMenu(c, "th-flt-proj", "Project", ts.ProjectFilter, func(m *ui.Menu) {
-					if m.Item("All projects").Radio(ts.ProjectFilter == "").Chosen() {
-						ts.ProjectFilter = ""
-					}
-					for _, pr := range st.Projects {
-						id := pr.ID
-						if m.Item(pr.Name).Radio(ts.ProjectFilter == id).Chosen() {
-							ts.ProjectFilter = id
+				toolbarFilters(c, func() {
+					renderThreadFilterMenu(c, "th-flt-proj", "Project", ts.ProjectFilter, func(m *ui.Menu) {
+						if m.Item("All projects").Radio(ts.ProjectFilter == "").Chosen() {
+							ts.ProjectFilter = ""
 						}
-					}
-				}, projectNameOrAll(st, ts.ProjectFilter))
+						for _, pr := range st.Projects {
+							id := pr.ID
+							if m.Item(pr.Name).Radio(ts.ProjectFilter == id).Chosen() {
+								ts.ProjectFilter = id
+							}
+						}
+					}, projectNameOrAll(st, ts.ProjectFilter))
 
-				renderThreadFilterMenu(c, "th-flt-prov", "Provider", ts.Provider, func(m *ui.Menu) {
-					if m.Item("All providers").Radio(ts.Provider == "").Chosen() {
-						ts.Provider = ""
-					}
-					seen := make(map[string]bool)
-					for _, pr := range st.Providers {
-						seen[pr.ID] = true
-						id := pr.ID
-						if m.Item(pr.Name).Radio(ts.Provider == id).Chosen() {
-							ts.Provider = id
+					renderThreadFilterMenu(c, "th-flt-prov", "Provider", ts.Provider, func(m *ui.Menu) {
+						if m.Item("All providers").Radio(ts.Provider == "").Chosen() {
+							ts.Provider = ""
 						}
-					}
-					for _, th := range st.Threads {
-						if th.ProviderID != "" && !seen[th.ProviderID] {
-							seen[th.ProviderID] = true
-							id := th.ProviderID
-							if m.Item(id).Radio(ts.Provider == id).Chosen() {
+						seen := make(map[string]bool)
+						for _, pr := range st.Providers {
+							seen[pr.ID] = true
+							id := pr.ID
+							if m.Item(pr.Name).Radio(ts.Provider == id).Chosen() {
 								ts.Provider = id
 							}
 						}
-					}
-				}, ts.Provider)
-
-				renderThreadFilterMenu(c, "th-flt-tag", "Tag", ts.TagFilter, func(m *ui.Menu) {
-					if m.Item("All tags").Radio(ts.TagFilter == "").Chosen() {
-						ts.TagFilter = ""
-					}
-					for _, tg := range st.Tags {
-						name := tg.Name
-						if m.Item(name).Radio(ts.TagFilter == name).Chosen() {
-							ts.TagFilter = name
+						for _, th := range st.Threads {
+							if th.ProviderID != "" && !seen[th.ProviderID] {
+								seen[th.ProviderID] = true
+								id := th.ProviderID
+								if m.Item(id).Radio(ts.Provider == id).Chosen() {
+									ts.Provider = id
+								}
+							}
 						}
-					}
-				}, ts.TagFilter)
+					}, ts.Provider)
 
-				renderThreadFilterMenu(c, "th-flt-folder", "Folder", ts.FolderFilter, func(m *ui.Menu) {
-					if m.Item("All folders").Radio(ts.FolderFilter == "").Chosen() {
-						ts.FolderFilter = ""
-					}
-					for _, fld := range st.Folders {
-						id := fld.ID
-						if m.Item(fld.Name).Radio(ts.FolderFilter == id).Chosen() {
-							ts.FolderFilter = id
+					renderThreadFilterMenu(c, "th-flt-tag", "Tag", ts.TagFilter, func(m *ui.Menu) {
+						if m.Item("All tags").Radio(ts.TagFilter == "").Chosen() {
+							ts.TagFilter = ""
 						}
-					}
-				}, folderNameOrAll(st, ts.FolderFilter))
+						for _, tg := range st.Tags {
+							name := tg.Name
+							if m.Item(name).Radio(ts.TagFilter == name).Chosen() {
+								ts.TagFilter = name
+							}
+						}
+					}, ts.TagFilter)
 
-				if ts.Search != "" || ts.ProjectFilter != "" || ts.Provider != "" || ts.TagFilter != "" || ts.FolderFilter != "" {
-					ghostActionButton(c, "th-flt-clear", "xmark", "Reset", func() {
-						ts.Search = ""
-						ts.ProjectFilter = ""
-						ts.Provider = ""
-						ts.TagFilter = ""
-						ts.FolderFilter = ""
-					})
-				}
+					renderThreadFilterMenu(c, "th-flt-folder", "Folder", ts.FolderFilter, func(m *ui.Menu) {
+						if m.Item("All folders").Radio(ts.FolderFilter == "").Chosen() {
+							ts.FolderFilter = ""
+						}
+						for _, fld := range st.Folders {
+							id := fld.ID
+							if m.Item(fld.Name).Radio(ts.FolderFilter == id).Chosen() {
+								ts.FolderFilter = id
+							}
+						}
+					}, folderNameOrAll(st, ts.FolderFilter))
+
+					if ts.Search != "" || ts.ProjectFilter != "" || ts.Provider != "" || ts.TagFilter != "" || ts.FolderFilter != "" {
+						ghostActionButton(c, "th-flt-clear", "xmark", "Reset", func() {
+							ts.Search = ""
+							ts.ProjectFilter = ""
+							ts.Provider = ""
+							ts.TagFilter = ""
+							ts.FolderFilter = ""
+						})
+					}
+				})
 			})
 			pageAction(c, "th-new-btn", "square.and.pencil", "New Thread", len(filtered) > 0, func() {
 				st.Navigate(state.Route{Kind: state.RouteNew})

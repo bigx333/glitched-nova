@@ -212,23 +212,41 @@ func pageShell(c *ui.Context, key string) ui.Element {
 // pageToolbar builds the page's one bar under the shell's title row: view
 // switch, search and filters on the left, the primary action on the right.
 // It has no edges, so the title row and the bar read as one block; the page
-// closes the block with a hairline.
+// closes the block with a hairline. When the window is too narrow for one
+// line, the trailing group wraps under the first.
 func pageToolbar(c *ui.Context, key string, build func()) {
 	p := theme.Current(c)
 	ui.Row(c.Key(key)).
 		FillWidth().
-		Height(theme.PageBarHeight).
+		MinHeight(theme.PageBarHeight).
 		Padding(0, theme.Space16).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
+		Wrap().
 		Gap(theme.Space8).
+		GapY(0).
 		Background(p.Panel).
 		Shrink(0).
 		Children(build)
 }
 
-// toolbarGroup lays out a run of toolbar controls.
+// toolbarInset puts a default-size control in the middle of a one-line bar.
+var toolbarInset = (theme.PageBarHeight - theme.SizeDefault.Height()) / 2
+
+// toolbarGroup lays out a run of toolbar controls as tall as the bar.
 func toolbarGroup(c *ui.Context, build func()) ui.Element {
+	return ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).PaddingY(toolbarInset).Children(build)
+}
+
+// toolbarLead lays out the controls before a page's action. It takes the
+// width the action leaves and wraps its last group, the filters, onto a
+// second line when they do not fit.
+func toolbarLead(c *ui.Context, build func()) ui.Element {
+	return toolbarGroup(c, build).Wrap().Grow(1).Basis(0)
+}
+
+// toolbarFilters keeps a page's filter menus together on one line.
+func toolbarFilters(c *ui.Context, build func()) ui.Element {
 	return ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(build)
 }
 
@@ -525,12 +543,16 @@ func ghostActionButton(c *ui.Context, key, icon, label string, onClick func()) u
 }
 
 // pageAction builds a page's main action: primary, or secondary while an
-// empty state below holds the one primary button.
+// empty state below holds the one primary button. It stays on the bar's
+// first line when the controls before it wrap.
 func pageAction(c *ui.Context, key, icon, label string, primary bool, onClick func()) ui.Element {
+	var btn ui.Element
 	if primary {
-		return primaryActionButton(c, key, icon, label, onClick)
+		btn = primaryActionButton(c, key, icon, label, onClick)
+	} else {
+		btn = subtleActionButton(c, key, icon, label, false, onClick)
 	}
-	return subtleActionButton(c, key, icon, label, false, onClick)
+	return btn.AlignSelf(ui.Start).Margin(toolbarInset, 0, 0, 0)
 }
 
 // primaryActionButton builds the view's one primary button.

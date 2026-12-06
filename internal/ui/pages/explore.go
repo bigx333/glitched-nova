@@ -100,7 +100,7 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 
 	// Skills sub-toolbar: Installed / skills.sh Directory + Auto-update + Check updates + Update all
 	pageToolbar(c, "exp-skills-subbar", func() {
-		ui.Row(c).FillHeight().AlignItems(ui.Stretch).Gap(theme.Space4).Margin(0, 0, 0, -theme.Space8).Shrink(0).Children(func() {
+		ui.Row(c).Height(theme.PageBarHeight).AlignItems(ui.Stretch).Gap(theme.Space4).Margin(0, 0, 0, -theme.Space8).Shrink(0).Children(func() {
 			pageTab(c, pageTabSpec{Key: "exp-sk-sub-installed", Group: "skills-sub", Label: "Installed", Count: fmt.Sprintf("%d", len(st.Skills)), Active: es.SkillsSubTab == 0, OnClick: func() {
 				es.SkillsSubTab = 0
 			}})

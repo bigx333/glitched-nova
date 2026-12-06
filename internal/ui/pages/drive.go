@@ -339,7 +339,7 @@ func (p *Pages) renderDriveFilesTab(c *ui.Context, st *state.AppState, ds *drive
 
 	// Scope switcher toolbar
 	pageToolbar(c, "drive-toolbar", func() {
-		ui.Row(c).FillHeight().AlignItems(ui.Stretch).Gap(theme.Space4).Margin(0, 0, 0, -theme.Space8).Children(func() {
+		ui.Row(c).Height(theme.PageBarHeight).AlignItems(ui.Stretch).Gap(theme.Space4).Margin(0, 0, 0, -theme.Space8).Children(func() {
 			scopes := []struct {
 				scope protocol.DriveVolumeScope
 				label string

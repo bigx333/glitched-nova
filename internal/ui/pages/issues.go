@@ -184,54 +184,56 @@ func (p *Pages) RenderIssues(c *ui.Context, st *state.AppState, route state.Rout
 	root.Children(func() {
 		// Toolbar: List / Board switch, filters, New Issue button
 		pageToolbar(c, "issues-toolbar", func() {
-			toolbarGroup(c, func() {
+			toolbarLead(c, func() {
 				theme.Segmented(c.Key("issues-view-mode"), &is.ViewMode, "List", "Board").Label("Issues view mode")
 				pageSearch(c, "issues-search", &is.Search, &is.SearchHandle, "Search issues (code, title, assignee)...", 280)
 
-				// Priority filter popover
-				renderThreadFilterMenu(c, "iss-flt-prio", "Priority", priorityFilterKey(is.PriorityFilter), func(m *ui.Menu) {
-					if m.Item("All priorities").Radio(is.PriorityFilter == -1).Chosen() {
-						is.PriorityFilter = -1
-					}
-					for _, pr := range []protocol.IssuePriority{
-						protocol.IssuePriorityUrgent,
-						protocol.IssuePriorityHigh,
-						protocol.IssuePriorityMedium,
-						protocol.IssuePriorityLow,
-						protocol.IssuePriorityNone,
-					} {
-						pv := int(pr)
-						if m.Item(issuePriorityLabel(pr)).Radio(is.PriorityFilter == pv).Chosen() {
-							is.PriorityFilter = pv
+				toolbarFilters(c, func() {
+					// Priority filter popover
+					renderThreadFilterMenu(c, "iss-flt-prio", "Priority", priorityFilterKey(is.PriorityFilter), func(m *ui.Menu) {
+						if m.Item("All priorities").Radio(is.PriorityFilter == -1).Chosen() {
+							is.PriorityFilter = -1
 						}
-					}
-				}, priorityFilterLabel(is.PriorityFilter))
+						for _, pr := range []protocol.IssuePriority{
+							protocol.IssuePriorityUrgent,
+							protocol.IssuePriorityHigh,
+							protocol.IssuePriorityMedium,
+							protocol.IssuePriorityLow,
+							protocol.IssuePriorityNone,
+						} {
+							pv := int(pr)
+							if m.Item(issuePriorityLabel(pr)).Radio(is.PriorityFilter == pv).Chosen() {
+								is.PriorityFilter = pv
+							}
+						}
+					}, priorityFilterLabel(is.PriorityFilter))
 
-				// State filter popover
-				renderThreadFilterMenu(c, "iss-flt-state", "State", is.StateFilter, func(m *ui.Menu) {
-					if m.Item("All states").Radio(is.StateFilter == "").Chosen() {
-						is.StateFilter = ""
-					}
-					for _, s := range states {
-						sid := s.ID
-						if m.Item(s.Name).Radio(is.StateFilter == sid).Chosen() {
-							is.StateFilter = sid
+					// State filter popover
+					renderThreadFilterMenu(c, "iss-flt-state", "State", is.StateFilter, func(m *ui.Menu) {
+						if m.Item("All states").Radio(is.StateFilter == "").Chosen() {
+							is.StateFilter = ""
 						}
-					}
-				}, stateNameByID(states, is.StateFilter))
+						for _, s := range states {
+							sid := s.ID
+							if m.Item(s.Name).Radio(is.StateFilter == sid).Chosen() {
+								is.StateFilter = sid
+							}
+						}
+					}, stateNameByID(states, is.StateFilter))
 
-				// Label filter popover
-				renderThreadFilterMenu(c, "iss-flt-label", "Label", is.LabelFilter, func(m *ui.Menu) {
-					if m.Item("All labels").Radio(is.LabelFilter == "").Chosen() {
-						is.LabelFilter = ""
-					}
-					for _, lb := range st.IssueLabels {
-						lid := lb.ID
-						if m.Item(lb.Name).Radio(is.LabelFilter == lid).Chosen() {
-							is.LabelFilter = lid
+					// Label filter popover
+					renderThreadFilterMenu(c, "iss-flt-label", "Label", is.LabelFilter, func(m *ui.Menu) {
+						if m.Item("All labels").Radio(is.LabelFilter == "").Chosen() {
+							is.LabelFilter = ""
 						}
-					}
-				}, labelNameByID(st.IssueLabels, is.LabelFilter))
+						for _, lb := range st.IssueLabels {
+							lid := lb.ID
+							if m.Item(lb.Name).Radio(is.LabelFilter == lid).Chosen() {
+								is.LabelFilter = lid
+							}
+						}
+					}, labelNameByID(st.IssueLabels, is.LabelFilter))
+				})
 			})
 
 			pageAction(c, "issues-new-btn", "plus", "New Issue", len(filtered) > 0 || is.ViewMode == 1, func() {
