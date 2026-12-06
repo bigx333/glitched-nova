@@ -331,8 +331,8 @@ type rowAction struct {
 
 // renderThreadRow draws a thread row: the status column, the title on up to
 // two lines with the time on its first line, and the meta line or the amber
-// reason. actions, when set, sits at the trailing end of the meta line, so
-// the title keeps the full width.
+// reason. actions, when set, sits at the trailing end of the meta line, below
+// the title and the time, so no hit area covers them.
 func renderThreadRow(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette, th protocol.Thread, title string, needsYou bool, actions []rowAction) {
 	threadID := th.ID
 	meta, metaCol := threadMetaLine(st, th), p.TextMuted
@@ -346,11 +346,6 @@ func renderThreadRow(c *ui.Context, st *state.AppState, s *Shell, p theme.Palett
 	label := title
 	if meta != "" {
 		label += ", " + meta
-	}
-	const actionsInset = 4 // the ghost icons carry their own padding
-	metaEnd := float32(0)
-	if len(actions) > 0 {
-		metaEnd = float32(len(actions))*HitMin + actionsInset - ScreenMargin
 	}
 	row := ui.Column(c.Key("row-"+threadID)).
 		FillWidth().
@@ -369,19 +364,20 @@ func renderThreadRow(c *ui.Context, st *state.AppState, s *Shell, p theme.Palett
 				theme.Tabular(Label(c, Meta, ago, p.TextFaint)).SingleLine().Shrink(0).Margin(2, 0, 0, 0)
 			}
 		})
-		ui.Row(c).FillWidth().MinHeight(18).Padding(0, metaEnd, 0, IconRow+rowGap).Children(func() {
+		metaLine := ui.Row(c).MinHeight(18).Padding(0, 0, 0, IconRow+rowGap).AlignItems(ui.Center).Justify(ui.End)
+		if len(actions) > 0 {
+			// The ghost icons carry their own padding: their hit areas
+			// reach 4 from the trailing edge and down to the row's bottom.
+			metaLine.Margin(0, 4-ScreenMargin, -12, 0)
+		}
+		metaLine.Children(func() {
 			if meta != "" {
-				Label(c, Meta, meta, metaCol).SingleLine().MinWidth(0)
+				Label(c, Meta, meta, metaCol).SingleLine().Grow(1).Basis(0).MinWidth(0)
+			}
+			for _, a := range actions {
+				Button(c, a.key, ButtonSpec{Variant: ButtonGhost, Compact: true, SVG: theme.GlitchedSVG(a.icon), AccessLabel: a.label}).OnClick(a.onTap)
 			}
 		})
-		if len(actions) > 0 {
-			// Centered on the meta line: its center is 21 above the bottom.
-			ui.Row(c).Absolute().Right(actionsInset).Bottom(0).AlignItems(ui.Center).Children(func() {
-				for _, a := range actions {
-					Button(c, a.key, ButtonSpec{Variant: ButtonGhost, Compact: true, SVG: theme.GlitchedSVG(a.icon), AccessLabel: a.label}).OnClick(a.onTap)
-				}
-			})
-		}
 	})
 	if row.Clicked() {
 		mygo.Haptics.Selection()
