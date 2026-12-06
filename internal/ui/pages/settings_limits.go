@@ -87,7 +87,7 @@ func renderSubscriptionLimits(c *ui.Context, st *state.AppState, now time.Time) 
 			st.PollRateLimits(time.Now(), true, true)
 		})
 	})
-	ui.Row(c.Key("usage-limits-card")).FillWidth().Gap(theme.Space12).Wrap().Children(func() {
+	ui.Row(c.Key("usage-limits-card")).FillWidth().Gap(theme.Space12).Wrap().AlignItems(ui.Start).Children(func() {
 		for _, card := range cards {
 			key := "usage-limits-" + state.RateLimitKey(card.hostID, card.providerID)
 			rl, ok := st.RateLimitsFor(card.hostID, card.providerID)
