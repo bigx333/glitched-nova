@@ -344,8 +344,8 @@ func (c *Client) Close() error {
 		_ = conn.Close(websocket.StatusNormalClosure, "client closing")
 	}
 
-	c.failAllPending(ErrClientClosed)
 	c.wg.Wait()
+	c.failAllPending(ErrClientClosed)
 	c.setState(StateDisconnected)
 	return nil
 }
@@ -723,6 +723,14 @@ func (c *Client) installConn(conn *websocket.Conn, cfg protocol.BootstrapConfig)
 	connCtx, connCancel := context.WithCancel(context.Background())
 
 	c.connMu.Lock()
+	if c.closed {
+		c.connMu.Unlock()
+		connCancel()
+		_ = conn.CloseNow()
+		errCh := make(chan error, 1)
+		close(errCh)
+		return errCh
+	}
 	c.conn = conn
 	c.connCtx = connCtx
 	c.connCancel = connCancel
@@ -744,7 +752,10 @@ func (c *Client) readLoop(conn *websocket.Conn, connCtx context.Context, errCh c
 	for {
 		_, data, err := conn.Read(connCtx)
 		if err != nil {
-			errCh <- err
+			select {
+			case errCh <- err:
+			case <-c.closeCh:
+			}
 			close(errCh)
 			return
 		}
