@@ -17,6 +17,10 @@ import (
 // URL and box drawing before it waits for input.
 const burstCommand = "for i in $(seq 1 40); do echo BURST_$i; sleep 0.02; done; echo END_$((900+1))\n"
 
+// floodCommand writes output fast enough that the PTY reader flushes full
+// 64 KiB batches, whose frames alone exceed server.PTYWindowMaxBytes.
+const floodCommand = "head -c 400000 /dev/zero | tr '\\0' x; echo; echo END_$((900+2))\n"
+
 // readTerminalUntil reads conn (the GUI's TerminalConn, which ACKs credits as
 // it consumes chunks) until marker shows up in the decoded PTY output.
 func readTerminalUntil(t *testing.T, conn io.ReadWriteCloser, marker string, timeout time.Duration) string {
@@ -56,10 +60,10 @@ func readTerminalUntil(t *testing.T, conn io.ReadWriteCloser, marker string, tim
 	}
 }
 
-// TestRemoteTerminalAttach_OutputBurstDoesNotStall drives a remote-host PTY
-// through the hub exactly like the shell pane does (TerminalCreate with the
-// remote HostID, then client.TerminalConn) and checks that output beyond one
-// credit window still reaches the viewer. The local PTY path is the control.
+// TestRemoteTerminalAttach_OutputBurstDoesNotStall drives PTYs through the hub
+// exactly like the shell pane does (TerminalCreate, then client.TerminalConn)
+// and checks that output beyond one credit window, by chunk count or by bytes,
+// still reaches the viewer on both the local and the remote-host path.
 func TestRemoteTerminalAttach_OutputBurstDoesNotStall(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -93,13 +97,24 @@ func TestRemoteTerminalAttach_OutputBurstDoesNotStall(t *testing.T) {
 		{name: "local", hostID: ""},
 		{name: "remote", hostID: host.ID},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			runBurstThroughHub(ctx, t, hub, hubClient, tc.hostID)
+		t.Run(tc.name+"/many-chunks", func(t *testing.T) {
+			conn := openHubTerminal(ctx, t, hubClient, tc.hostID)
+			out := runUntilThenEcho(t, conn, burstCommand, "END_901")
+			if n := strings.Count(out, "BURST_"); n <= server.PTYWindowMaxChunks {
+				t.Fatalf("expected more than %d output lines, got %d", server.PTYWindowMaxChunks, n)
+			}
+		})
+		t.Run(tc.name+"/large-chunks", func(t *testing.T) {
+			conn := openHubTerminal(ctx, t, hubClient, tc.hostID)
+			out := runUntilThenEcho(t, conn, floodCommand, "END_902")
+			if n := strings.Count(out, "x"); n < 400000 {
+				t.Fatalf("expected 400000 bytes of flood output, got %d", n)
+			}
 		})
 	}
 }
 
-func runBurstThroughHub(ctx context.Context, t *testing.T, hub *server.Server, hubClient *client.Client, hostID string) {
+func openHubTerminal(ctx context.Context, t *testing.T, hubClient *client.Client, hostID string) *client.TerminalConn {
 	t.Helper()
 	sess, err := hubClient.TerminalCreate(ctx, protocol.TerminalCreateParams{
 		HostID: hostID,
@@ -121,20 +136,21 @@ func runBurstThroughHub(ctx context.Context, t *testing.T, hub *server.Server, h
 	if err != nil {
 		t.Fatalf("OpenTerminalConn: %v", err)
 	}
-	defer conn.Close()
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
 
-	if _, err := conn.Write([]byte(burstCommand)); err != nil {
-		t.Fatalf("write burst command: %v", err)
+// runUntilThenEcho runs command, waits for marker, then checks the shell
+// still answers a keystroke: the input that froze once the window filled.
+func runUntilThenEcho(t *testing.T, conn *client.TerminalConn, command, marker string) string {
+	t.Helper()
+	if _, err := conn.Write([]byte(command)); err != nil {
+		t.Fatalf("write command: %v", err)
 	}
-	out := readTerminalUntil(t, conn, "END_901", 15*time.Second)
-	if n := strings.Count(out, "BURST_"); n <= server.PTYWindowMaxChunks {
-		t.Fatalf("expected more than %d output lines, got %d", server.PTYWindowMaxChunks, n)
-	}
-
-	// The shell must still answer after the burst: this is the keystroke that
-	// froze for the user once the window filled.
+	out := readTerminalUntil(t, conn, marker, 15*time.Second)
 	if _, err := conn.Write([]byte("echo AFTER_$((40+2))\n")); err != nil {
 		t.Fatalf("write follow-up: %v", err)
 	}
 	readTerminalUntil(t, conn, "AFTER_42", 10*time.Second)
+	return out
 }
