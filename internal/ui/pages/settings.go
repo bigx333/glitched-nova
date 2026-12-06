@@ -1753,7 +1753,7 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 	setGroupTitle(c, "Defaults", nil)
 	setCard(c, "set-mod-defaults-card", func() {
 		settingRowItem(c, "mod-def-prov", "Default provider", "CLI adapter selected for new local threads.", "provider default claude codex", q, func() {
-			renderThreadFilterMenu(c, "set-def-prov", "Provider", effectiveProv, func(m *ui.Menu) {
+			ui.PopoverMenuButton(c.Key("set-def-prov"), "Provider: "+providerDisplayName(st, effectiveProv), func(m *ui.Menu) {
 				groups := groupedPageProviders(st)
 				if len(groups) == 0 {
 					m.Item("No CLI providers discovered yet").Disabled(true)
@@ -1768,17 +1768,17 @@ func (p *Pages) renderSettingsProvidersModels(c *ui.Context, st *state.AppState,
 						persistPrefs(st)
 					}
 				}
-			}, providerDisplayName(st, effectiveProv))
+			}, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomStart, Self: ui.AnchorTopStart}).Justify(ui.SpaceBetween)
 		})
 
 		settingRowItem(c, "mod-def-model", "Default model", "Live CLI model selected for new threads across Anthropic, OpenAI, and Google.", "model default anthropic openai google claude codex", q, func() {
-			renderThreadFilterMenu(c, "set-def-model", "Model", effectiveModel, func(m *ui.Menu) {
+			ui.PopoverMenuButton(c.Key("set-def-model"), "Model: "+modelLabelOrFallback(st, effectiveProv, effectiveModel), func(m *ui.Menu) {
 				buildGroupedModelMenu(m, st, effectiveProv, effectiveModel, "", func(provID, modelID string) {
 					st.Preferences.DefaultProviderID = provID
 					st.Preferences.DefaultModelID = modelID
 					persistPrefs(st)
 				})
-			}, modelLabelOrFallback(st, effectiveProv, effectiveModel))
+			}, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomStart, Self: ui.AnchorTopStart}).Justify(ui.SpaceBetween)
 		})
 
 		effortOpts := []string{"low", "medium", "high", "xhigh", "max"}
