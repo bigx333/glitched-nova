@@ -174,6 +174,8 @@ func TestSidebarActivityInboxZeroEmptyMessage(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.Sound.SetMuted(true)
 	st.Sidebar.Mode = state.SidebarModeActivity
+	// The geometry below assumes the pages sit in the bottom bar.
+	st.Sidebar.NavPosition = state.NavBottom
 	st.Captains = []protocol.Thread{
 		{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Ops Captain", Status: protocol.ThreadStatusIdle},
 	}

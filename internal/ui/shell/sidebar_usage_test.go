@@ -64,8 +64,16 @@ func usageFooterSized(t *testing.T, height int, hosts []protocol.Host, nav state
 		*pal = theme.Current(c)
 	}, 1280, height)
 	tt.SetDark(true)
-	tt.Frame()
+	settleFrame(tt)
 	return st, tt, pal, frames
+}
+
+// settleFrame builds a frame and lets the color fades it started finish (a
+// control's fill fades in as it mounts or changes state), so a frame count
+// taken next measures only timer wakeups.
+func settleFrame(tt *ui.Tester) {
+	tt.Frame()
+	tt.Advance(theme.MotionSlow)
 }
 
 // advanceBounded advances the tester's clock by d and fails if that does not
@@ -286,6 +294,7 @@ func TestSidebarUsagePopoverRedrawsEachMinute(t *testing.T) {
 	if err := tt.Click("Usage limits"); err != nil {
 		t.Fatal(err)
 	}
+	settleFrame(tt)
 	before := *frames
 	advanceBounded(t, tt, 61*time.Second)
 	if n := *frames - before; n == 0 || n > 5 {
@@ -425,7 +434,7 @@ func TestSidebarUsageRetriesFailedLoad(t *testing.T) {
 	b = &usageBackend{}
 	st.Backend = b
 	st.ReloadRateLimits(usageNow)
-	tt.Frame()
+	settleFrame(tt)
 	calls, before := b.calls, *frames
 	advanceBounded(t, tt, 10*time.Minute)
 	if b.calls != calls || *frames != before {
@@ -441,7 +450,7 @@ func TestSidebarUsageNoRetryWhileDisconnected(t *testing.T) {
 	st.Backend = b
 	st.ReloadRateLimits(usageNow)
 	st.Connection = state.ConnDisconnected
-	tt.Frame()
+	settleFrame(tt)
 	calls, before := b.calls, *frames
 	advanceBounded(t, tt, 10*time.Minute)
 	if b.calls != calls || *frames != before {
