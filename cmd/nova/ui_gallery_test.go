@@ -18,6 +18,7 @@ import (
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 // galleryEnv names the output directory. The gallery test skips without it.
@@ -35,8 +36,9 @@ type gallery struct {
 
 type galleryScene struct {
 	name  string
-	empty bool             // start from an empty AppState instead of the fixture
-	setup func(g *gallery) // runs after the first frame
+	empty bool                // start from an empty AppState instead of the fixture
+	view  func(c *ui.Context) // renders in place of the app shell
+	setup func(g *gallery)    // runs after the first frame
 }
 
 func nav(r state.Route) func(*gallery) {
@@ -129,6 +131,28 @@ func galleryScenes() []galleryScene {
 		{name: "pulls-empty", empty: true, setup: nav(state.Route{Kind: state.RoutePulls})},
 		{name: "automations-empty", empty: true, setup: nav(state.Route{Kind: state.RouteAutomations})},
 		{name: "drive-empty", empty: true, setup: nav(state.Route{Kind: state.RouteDrive})},
+		kitchenSinkScene(),
+	}
+}
+
+// kitchenSinkScene shows every theme primitive in its states. It focuses a
+// field and rests the pointer on the primary button, so the focus and hover
+// looks are in the picture too.
+func kitchenSinkScene() galleryScene {
+	sink := theme.NewKitchenSinkState()
+	return galleryScene{
+		name: "kitchen-sink",
+		view: func(c *ui.Context) { theme.KitchenSink(c, sink) },
+		setup: func(g *gallery) {
+			if err := g.tt.Click("Search issues"); err != nil {
+				g.t.Fatalf("focus field: %v", err)
+			}
+			r, ok := g.tt.Find("New thread")
+			if !ok {
+				g.t.Fatal("kitchen sink has no primary button")
+			}
+			g.tt.Move(r.X+r.W/2, r.Y+r.H/2)
+		},
 	}
 }
 
@@ -155,7 +179,7 @@ func TestUIGallery(t *testing.T) {
 		for _, mode := range []string{"dark", "light"} {
 			name := fmt.Sprintf("%02d-%s-%s.png", i+1, sc.name, mode)
 			t.Run(strings.TrimSuffix(name, ".png"), func(t *testing.T) {
-				g := newGallery(t, sc.empty, mode == "dark")
+				g := newGallery(t, sc, mode == "dark")
 				defer g.panes.Close()
 				if sc.setup != nil {
 					sc.setup(g)
@@ -167,12 +191,12 @@ func TestUIGallery(t *testing.T) {
 	}
 }
 
-func newGallery(t *testing.T, empty, dark bool) *gallery {
+func newGallery(t *testing.T, sc galleryScene, dark bool) *gallery {
 	st := state.NewAppState(galleryBackend{})
 	st.Sound.SetMuted(true)
 	st.DarkMode = dark
 	st.ThemeMode = map[bool]string{true: "dark", false: "light"}[dark]
-	if !empty {
+	if !sc.empty {
 		seedGalleryState(st)
 	} else {
 		st.SetProviders(galleryProviders())
@@ -186,10 +210,14 @@ func newGallery(t *testing.T, empty, dark bool) *gallery {
 	paneMgr := panes.NewManager()
 	routes := buildRouteRenderer(paneMgr, pg)
 
-	tt := ui.NewTester(func(c *ui.Context) {
+	view := func(c *ui.Context) {
 		c.SetMenuPresentation(ui.PopoverMenus)
 		shell.RootView(c, st, routes)
-	}, 1440, 900)
+	}
+	if sc.view != nil {
+		view = sc.view
+	}
+	tt := ui.NewTester(view, 1440, 900)
 	tt.SetScale(2)
 	tt.SetDark(dark)
 	g := &gallery{t: t, st: st, pg: pg, panes: paneMgr, tt: tt}
