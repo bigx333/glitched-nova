@@ -449,12 +449,12 @@ func dotChips(c *ui.Context, names []string, hues []ui.Color) {
 	}
 }
 
-// rowCheck builds a row's selection box, shown while the row is hovered or
-// any row is selected. Hidden, it stays built so assistive technology and
-// tests still find it.
+// rowCheck builds a row's selection box, shown while the row is hovered,
+// any row is selected, or the box has the focus. Hidden, it stays built so
+// assistive technology and tests still find it.
 func rowCheck(c *ui.Context, key string, checked, show bool, onToggle func()) {
 	box := checkToggle(c, key, checked, onToggle)
-	if !show && !checked {
+	if !show && !checked && !box.Focused() {
 		box.Opacity(0)
 	}
 }

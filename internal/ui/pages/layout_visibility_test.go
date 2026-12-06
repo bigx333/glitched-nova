@@ -73,3 +73,65 @@ func toolbarBoxes(t *testing.T, tt *ui.Tester, names []string) []ui.Rect {
 	}
 	return boxes
 }
+
+// TestRowCheckShowsUnderKeyboardFocus tabs to a row's selection box while
+// no row is selected or hovered: the box and its ring are drawn.
+func TestRowCheckShowsUnderKeyboardFocus(t *testing.T) {
+	for _, route := range []state.Route{{Kind: state.RouteThreads}, {Kind: state.RouteIssues}} {
+		t.Run(string(route.Kind), func(t *testing.T) {
+			st := seedPagesTestStateWithBackend(newRecordingBackend())
+			routes := newTestPages().RouteRenderer()
+			tt := ui.NewTester(func(c *ui.Context) { shell.RootView(c, st, routes) }, 1440, 900)
+			st.Navigate(route)
+			tt.Frame()
+
+			var header, box ui.Rect
+			for range 80 {
+				tt.Key(0, ui.KeyTab)
+				r, ok := focusedNamed(tt, "Toggle selection")
+				if !ok {
+					continue
+				}
+				if header.W == 0 {
+					header = r // the list header's select-all comes first
+					continue
+				}
+				box = r
+				break
+			}
+			if box.W == 0 {
+				t.Fatal("Tab never reached a row's selection box")
+			}
+			if n := colorsIn(tt, box); n < 2 {
+				t.Errorf("focused row box at %+v is not drawn (%d colors)", box, n)
+			}
+			tt.Key(0, ui.KeyTab)
+			if n := colorsIn(tt, box); n != 1 {
+				t.Errorf("row box at %+v still drawn after focus left (%d colors)", box, n)
+			}
+		})
+	}
+}
+
+func focusedNamed(tt *ui.Tester, name string) (ui.Rect, bool) {
+	for _, a := range tt.AccessAll() {
+		if a.Focused && a.Name == name {
+			return a.Bounds, true
+		}
+	}
+	return ui.Rect{}, false
+}
+
+// colorsIn counts the distinct pixel colors inside r.
+func colorsIn(tt *ui.Tester, r ui.Rect) int {
+	img := tt.Image()
+	scale := float32(img.Bounds().Dx()) / 1440
+	seen := map[[4]uint8]bool{}
+	for y := int(r.Y * scale); y < int((r.Y+r.H)*scale); y++ {
+		for x := int(r.X * scale); x < int((r.X+r.W)*scale); x++ {
+			p := img.RGBAAt(x, y)
+			seen[[4]uint8{p.R, p.G, p.B, p.A}] = true
+		}
+	}
+	return len(seen)
+}
