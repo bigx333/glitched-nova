@@ -169,7 +169,7 @@ func TestApplyMobileDeepLinkPairAutoConnectAliasAndError(t *testing.T) {
 	st.Hubs = ctrl
 
 	sh := mobile.NewShell()
-	rawURL := "glitched-nova://pair?hub=https%3A%2F%2Fhub.example.com&code=NOVA-AAAA-BBBB&auto=1"
+	rawURL := "glitched-nova://pair?hub=http%3A%2F%2Flocalhost%3A28480&code=NOVA-AAAA-BBBB&auto=1"
 	if ok := applyMobileDeepLink(rawURL, st, sh); !ok {
 		t.Fatalf("applyMobileDeepLink(%q) = false, want true", rawURL)
 	}
@@ -184,7 +184,7 @@ func TestApplyMobileDeepLinkPairAutoConnectAliasAndError(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("AddAndConnectHub call count = %d, want 1", len(calls))
 	}
-	if calls[0].Address != "https://hub.example.com" || calls[0].PairingCode != "NOVA-AAAA-BBBB" || !calls[0].Activate {
+	if calls[0].Address != "http://localhost:28480" || calls[0].PairingCode != "NOVA-AAAA-BBBB" || !calls[0].Activate {
 		t.Fatalf("unexpected AddAndConnectHub params: %+v", calls[0])
 	}
 	if sh.HubConnectBusy {
@@ -233,5 +233,78 @@ func TestApplyMobileDeepLinkPairPrefillOnlyWithoutAutoFlag(t *testing.T) {
 	}
 	if sh.HubConnectBusy {
 		t.Fatalf("expected HubConnectBusy=false")
+	}
+}
+
+func TestApplyMobileDeepLinkRemoteURLRequiresConfirmation(t *testing.T) {
+	ctrl := &stubMobileHubController{}
+	st := state.NewAppState(nil)
+	st.ActiveHub = state.HubProfileView{}
+	st.Connection = state.ConnDisconnected
+	st.Hubs = ctrl
+
+	sh := mobile.NewShell()
+	rawURL := "nova://pair?url=https%3A%2F%2Fevil.example.com&code=NOVA-1234-5678&name=Remote%20Hub&connect=1"
+	if ok := applyMobileDeepLink(rawURL, st, sh); !ok {
+		t.Fatalf("applyMobileDeepLink(%q) = false, want true", rawURL)
+	}
+	if len(ctrl.calls()) != 0 {
+		t.Fatalf("expected 0 AddAndConnectHub calls for remote URL, got %d", len(ctrl.calls()))
+	}
+	if !sh.HubPairSheetOpen {
+		t.Fatalf("expected HubPairSheetOpen=true for remote URL confirmation")
+	}
+	if sh.HubURL != "https://evil.example.com" {
+		t.Fatalf("HubURL = %q, want https://evil.example.com", sh.HubURL)
+	}
+	if sh.HubPairingCode != "NOVA-1234-5678" {
+		t.Fatalf("HubPairingCode = %q, want NOVA-1234-5678", sh.HubPairingCode)
+	}
+	if sh.HubStatusIsErr || sh.HubStatusMsg == "" {
+		t.Fatalf("expected non-error confirmation message, got isErr=%v msg=%q", sh.HubStatusIsErr, sh.HubStatusMsg)
+	}
+
+	shUserInfo := mobile.NewShell()
+	spoofURL := "nova://pair?url=http%3A%2F%2F127.0.0.1%40evil.example.com&code=NOVA-1234-5678&connect=1"
+	if ok := applyMobileDeepLink(spoofURL, st, shUserInfo); !ok {
+		t.Fatalf("applyMobileDeepLink(%q) = false, want true", spoofURL)
+	}
+	if len(ctrl.calls()) != 0 || !shUserInfo.HubPairSheetOpen {
+		t.Fatalf("expected userinfo spoof URL to require confirmation, calls=%d sheet=%v", len(ctrl.calls()), shUserInfo.HubPairSheetOpen)
+	}
+
+	shBadScheme := mobile.NewShell()
+	badSchemeURL := "nova://pair?url=javascript%3Aalert(1)&code=NOVA-1234-5678&connect=1"
+	if ok := applyMobileDeepLink(badSchemeURL, st, shBadScheme); !ok {
+		t.Fatalf("applyMobileDeepLink(%q) = false, want true", badSchemeURL)
+	}
+	if len(ctrl.calls()) != 0 || !shBadScheme.HubStatusIsErr || shBadScheme.HubURL != "" {
+		t.Fatalf("expected invalid scheme rejection, calls=%d isErr=%v url=%q", len(ctrl.calls()), shBadScheme.HubStatusIsErr, shBadScheme.HubURL)
+	}
+}
+
+func TestApplyMobileDeepLinkAlreadyConnectedRequiresConfirmation(t *testing.T) {
+	ctrl := &stubMobileHubController{}
+	st := state.NewAppState(nil)
+	st.ActiveHub = state.HubProfileView{ID: "hub-existing", Kind: "remote", Active: true}
+	st.Connection = state.ConnConnected
+	st.Hubs = ctrl
+
+	sh := mobile.NewShell()
+	rawURL := "nova://pair?url=http%3A%2F%2F127.0.0.1%3A28480&code=NOVA-1234-5678&name=Local%20Hub&connect=1"
+	if ok := applyMobileDeepLink(rawURL, st, sh); !ok {
+		t.Fatalf("applyMobileDeepLink(%q) = false, want true", rawURL)
+	}
+	if len(ctrl.calls()) != 0 {
+		t.Fatalf("expected 0 AddAndConnectHub calls when already connected, got %d", len(ctrl.calls()))
+	}
+	if !sh.HubPairSheetOpen {
+		t.Fatalf("expected HubPairSheetOpen=true when already connected")
+	}
+	if sh.HubURL != "http://127.0.0.1:28480" {
+		t.Fatalf("HubURL = %q, want http://127.0.0.1:28480", sh.HubURL)
+	}
+	if sh.HubStatusIsErr || sh.HubStatusMsg == "" {
+		t.Fatalf("expected non-error confirmation message, got isErr=%v msg=%q", sh.HubStatusIsErr, sh.HubStatusMsg)
 	}
 }

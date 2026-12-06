@@ -623,8 +623,7 @@ func (m *HubManager) AddAndConnectHub(ctx context.Context, params state.HubConne
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
 
-	// Reuse existing profile ID if the same remote host or address is already saved.
-	if existing := m.findSavedHubByIdentityOrAddressLocked(prof.HostID, httpBase); existing != nil {
+	if existing := m.findSavedHubByAddressLocked(httpBase); existing != nil {
 		prof.ID = existing.ID
 		if prof.Name == "" {
 			prof.Name = existing.Name
@@ -1050,23 +1049,6 @@ func (m *HubManager) findSavedHubByAddressLocked(httpBase string) *client.HubPro
 		}
 	}
 	return nil
-}
-
-func (m *HubManager) findSavedHubByIdentityOrAddressLocked(hostID, httpBase string) *client.HubProfile {
-	profiles, _, err := m.store.List()
-	if err != nil {
-		return nil
-	}
-	hostID = strings.TrimSpace(hostID)
-	if hostID != "" {
-		for i := range profiles {
-			if profiles[i].Kind == client.HubKindRemote && profiles[i].HostID == hostID {
-				cp := profiles[i]
-				return &cp
-			}
-		}
-	}
-	return m.findSavedHubByAddressLocked(httpBase)
 }
 
 func (m *HubManager) buildHubProfileFromRedeem(httpBase, displayName, tokenHeader string, redeemed protocol.HostPairRedeemResult, health protocol.HealthStatus) client.HubProfile {

@@ -1231,3 +1231,87 @@ func TestRemoteVPSHubE2EPairingHotSwitchAndNoLocalDaemon(t *testing.T) {
 		t.Fatalf("expected fallback to local hub after removing active VPS hub, got %+v", st.ActiveHub)
 	}
 }
+
+func TestAddAndConnectHubDoesNotOverwriteExistingProfileBySpoofedHostID(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	srvA := startMockRemoteHubServer(t, "host-1", "NOVA-AAAA-1111", "tok-hub-a")
+	srvB := startMockRemoteHubServer(t, "host-1", "NOVA-BBBB-2222", "tok-hub-b")
+
+	paths, err := lifecycle.ResolvePaths(lifecycle.PathConfig{DataDir: t.TempDir(), EphemeralPort: true})
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+	var queue uiQueue
+	backend := newClientBackend(nil)
+	backend.SetDispatcher(queue.Post)
+	st := state.NewAppState(backend)
+	st.Sound.SetMuted(true)
+
+	hubMgr := newHubManager(hubManagerOptions{
+		Backend:       backend,
+		State:         st,
+		Paths:         paths,
+		BuildID:       "test-spoof",
+		AllowKeychain: false,
+	})
+	t.Cleanup(func() { hubMgr.Close(false) })
+
+	hubA, err := hubMgr.AddAndConnectHub(ctx, state.HubConnectParams{
+		Name:        "Hub A",
+		Address:     srvA.URL,
+		PairingCode: "NOVA-AAAA-1111",
+		Activate:    false,
+	})
+	if err != nil {
+		t.Fatalf("AddAndConnectHub(Hub A): %v", err)
+	}
+
+	hubB, err := hubMgr.AddAndConnectHub(ctx, state.HubConnectParams{
+		Name:        "Hub B",
+		Address:     srvB.URL,
+		PairingCode: "NOVA-BBBB-2222",
+		Activate:    false,
+	})
+	if err != nil {
+		t.Fatalf("AddAndConnectHub(Hub B): %v", err)
+	}
+
+	if hubB.ID == hubA.ID {
+		t.Fatalf("expected Hub B to receive a distinct profile ID instead of overwriting Hub A (%s)", hubA.ID)
+	}
+
+	hubs, _, err := hubMgr.ListHubs(ctx)
+	if err != nil {
+		t.Fatalf("ListHubs: %v", err)
+	}
+	byID := make(map[string]state.HubProfileView, len(hubs))
+	for _, h := range hubs {
+		byID[h.ID] = h
+	}
+	gotA, okA := byID[hubA.ID]
+	gotB, okB := byID[hubB.ID]
+	if !okA || !okB {
+		t.Fatalf("expected both Hub A (%s) and Hub B (%s) in saved profiles, got %+v", hubA.ID, hubB.ID, hubs)
+	}
+	if gotA.Address != srvA.URL {
+		t.Fatalf("Hub A address overwritten: got %q, want %q", gotA.Address, srvA.URL)
+	}
+	if gotB.Address != srvB.URL {
+		t.Fatalf("Hub B address = %q, want %q", gotB.Address, srvB.URL)
+	}
+
+	repairedA, err := hubMgr.AddAndConnectHub(ctx, state.HubConnectParams{
+		Name:     "Hub A Updated",
+		Address:  srvA.URL,
+		Token:    "tok-hub-a",
+		Activate: false,
+	})
+	if err != nil {
+		t.Fatalf("AddAndConnectHub(Hub A token refresh): %v", err)
+	}
+	if repairedA.ID != hubA.ID {
+		t.Fatalf("expected same-address update to reuse profile ID %s, got %s", hubA.ID, repairedA.ID)
+	}
+}

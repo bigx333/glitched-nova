@@ -3391,3 +3391,197 @@ func TestScopeAgentSearchCannotReadDataDir(t *testing.T) {
 		t.Fatalf("expected only project/app.txt match, got %+v", siblingContent.Matches)
 	}
 }
+
+func TestScopeAgentCannotEscalatePermissionModeOrEscapeWorkspace(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	srv, err := server.New(server.Config{
+		DataDir:    dataDir,
+		ListenAddr: "127.0.0.1:0",
+		Version:    "0.1.0-test",
+		BuildID:    "test-build-1",
+		Registry:   provider.NewRegistry(provider.NewMockAdapter()),
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatalf("server.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	})
+
+	assertForbidden := func(label string, err error) {
+		t.Helper()
+		var rpcErr *protocol.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeForbidden {
+			t.Fatalf("%s: expected ErrCodeForbidden, got %v", label, err)
+		}
+	}
+
+	fullClient := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	agentClient := newConnectedClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
+
+	projRoot := initTempGitRepo(t)
+	outsideDir := t.TempDir()
+	escapeLink := filepath.Join(projRoot, "escape-link")
+	if err := os.Symlink(outsideDir, escapeLink); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	proj, err := fullClient.ProjectCreate(ctx, protocol.ProjectCreateParams{
+		Name:     "Ceiling Project",
+		RootPath: projRoot,
+	})
+	if err != nil {
+		t.Fatalf("ProjectCreate: %v", err)
+	}
+
+	parent, err := fullClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID:      proj.ID,
+		Title:          "Supervised Parent",
+		PermissionMode: protocol.PermissionSupervised,
+		WorktreeMode:   "checkout",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate(parent): %v", err)
+	}
+
+	captain, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		ProjectID:      proj.ID,
+		Title:          "Full Access Captain",
+		PermissionMode: protocol.PermissionFullAccess,
+		WorktreeMode:   "checkout",
+	})
+	if err != nil {
+		t.Fatalf("CaptainCreate: %v", err)
+	}
+
+	_, err = agentClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID:      proj.ID,
+		ParentThreadID: parent.ID,
+		Title:          "Escalated Child",
+		PermissionMode: protocol.PermissionFullAccess,
+	})
+	assertForbidden("ThreadCreate(full_access under supervised parent)", err)
+
+	_, err = agentClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID:      proj.ID,
+		Title:          "Escalated Unparented",
+		PermissionMode: protocol.PermissionFullAccess,
+	})
+	assertForbidden("ThreadCreate(full_access unparented)", err)
+
+	_, err = agentClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID:      proj.ID,
+		ParentThreadID: "thr_nonexistent",
+		Title:          "Missing Parent",
+		PermissionMode: protocol.PermissionSupervised,
+	})
+	assertForbidden("ThreadCreate(missing parent)", err)
+
+	child, err := agentClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID:      proj.ID,
+		ParentThreadID: parent.ID,
+		Title:          "Supervised Child",
+		PermissionMode: protocol.PermissionSupervised,
+		WorktreePath:   projRoot,
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate(supervised under supervised parent): %v", err)
+	}
+	if child.PermissionMode != protocol.PermissionSupervised {
+		t.Fatalf("child permissionMode = %q, want %q", child.PermissionMode, protocol.PermissionSupervised)
+	}
+
+	unparented, err := agentClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID: proj.ID,
+		Title:     "Default Supervised Unparented",
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate(default unparented): %v", err)
+	}
+	if unparented.PermissionMode != protocol.PermissionSupervised {
+		t.Fatalf("unparented default permissionMode = %q, want %q", unparented.PermissionMode, protocol.PermissionSupervised)
+	}
+
+	crew, err := agentClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID:      proj.ID,
+		CaptainID:      captain.ID,
+		Title:          "Captain Full Access Crew",
+		PermissionMode: protocol.PermissionFullAccess,
+	})
+	if err != nil {
+		t.Fatalf("ThreadCreate(full_access under full_access captain): %v", err)
+	}
+	if crew.PermissionMode != protocol.PermissionFullAccess {
+		t.Fatalf("crew permissionMode = %q, want %q", crew.PermissionMode, protocol.PermissionFullAccess)
+	}
+
+	fullMode := protocol.PermissionFullAccess
+	_, err = agentClient.ThreadUpdate(ctx, protocol.ThreadUpdateParams{
+		ID:             child.ID,
+		PermissionMode: &fullMode,
+	})
+	assertForbidden("ThreadUpdate(escalate to full_access)", err)
+
+	_, err = agentClient.ThreadUpdate(ctx, protocol.ThreadUpdateParams{
+		ID:           child.ID,
+		WorktreePath: &dataDir,
+	})
+	assertForbidden("ThreadUpdate(worktreePath=dataDir)", err)
+
+	_, err = agentClient.ThreadUpdate(ctx, protocol.ThreadUpdateParams{
+		ID:           child.ID,
+		WorktreePath: &outsideDir,
+	})
+	assertForbidden("ThreadUpdate(worktreePath=outsideDir)", err)
+
+	_, err = agentClient.MessageSend(ctx, protocol.MessageSendParams{
+		ThreadID:       child.ID,
+		Text:           "attempt escalation",
+		PermissionMode: protocol.PermissionFullAccess,
+	})
+	assertForbidden("MessageSend(full_access on supervised thread)", err)
+
+	_, err = agentClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID:      proj.ID,
+		ParentThreadID: parent.ID,
+		Title:          "DataDir Escape",
+		WorktreePath:   dataDir,
+	})
+	assertForbidden("ThreadCreate(worktreePath=dataDir)", err)
+
+	_, err = agentClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID:      proj.ID,
+		ParentThreadID: parent.ID,
+		Title:          "Unregistered Dir Escape",
+		WorktreePath:   outsideDir,
+	})
+	assertForbidden("ThreadCreate(worktreePath=outsideDir)", err)
+
+	_, err = agentClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		ProjectID:      proj.ID,
+		ParentThreadID: parent.ID,
+		Title:          "Symlink Escape",
+		WorktreePath:   escapeLink,
+	})
+	assertForbidden("ThreadCreate(worktreePath=symlink escape)", err)
+
+	_, err = agentClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		ProjectID:      proj.ID,
+		Title:          "Agent Escalated Captain",
+		PermissionMode: protocol.PermissionFullAccess,
+	})
+	assertForbidden("CaptainCreate(full_access by agent)", err)
+
+	_, err = agentClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		ProjectID:    proj.ID,
+		Title:        "Agent Escaped Captain",
+		WorktreePath: outsideDir,
+	})
+	assertForbidden("CaptainCreate(worktreePath=outsideDir by agent)", err)
+}
