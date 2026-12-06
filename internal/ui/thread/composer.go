@@ -1005,8 +1005,8 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 									for _, tag := range st.Tags {
 										if tag.ID == tid {
 											hue := p.Accent
-											if strings.TrimSpace(tag.Color) != "" {
-												hue = ui.Hex(tag.Color)
+											if parsed, ok := theme.ParseHex(tag.Color); ok {
+												hue = parsed
 											}
 											theme.DotChip(c, hue, tag.Name)
 											break
@@ -1425,7 +1425,7 @@ func renderPromptSuggestionBar(
 				Tooltip("Press Tab or click to insert suggested prompt").
 				Label("Accept suggested prompt")
 			if acceptBtn.Hovered() {
-				acceptBtn.Background(theme.Over(p.Hover, p.AccentSoft))
+				acceptBtn.Background(p.Accent.Alpha(0.20))
 			}
 			acceptBtn.OnClick(func() {
 				cs.Draft = suggestion
