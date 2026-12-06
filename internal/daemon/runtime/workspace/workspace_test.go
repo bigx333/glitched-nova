@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1029,4 +1031,72 @@ func TestMCPStdioEnvScrubsDaemonTokens(t *testing.T) {
 	if got["NOVA_AGENT_TOKEN"] != "scoped-agent" {
 		t.Fatalf("expected NOVA_AGENT_TOKEN=scoped-agent, got %q", got["NOVA_AGENT_TOKEN"])
 	}
+}
+
+func TestFsWatchHubConcurrentUnwatchDuringDelivery(t *testing.T) {
+	dir := t.TempDir()
+	hub := NewFsWatchHub(
+		WithWatchScanInterval(10*time.Millisecond),
+		WithWatchDebounce(1*time.Millisecond),
+		WithWatchMaxBurst(5*time.Millisecond),
+	)
+
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+
+	// Rapidly mutate files and inject Notify bursts so flushDue delivers continuously.
+	for w := 0; w < 2; w++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			p := filepath.Join(dir, fmt.Sprintf("f-%d.txt", id))
+			for i := 0; !stop.Load(); i++ {
+				_ = os.WriteFile(p, []byte(fmt.Sprintf("%d", i)), 0o644)
+				hub.Notify(dir, fmt.Sprintf("f-%d.txt", id))
+			}
+		}(w)
+	}
+
+	// Concurrently subscribe, drain, and close subscriptions while deliveries are in flight.
+	for g := 0; g < 16; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; !stop.Load(); i++ {
+				sub, err := hub.Watch(dir)
+				if err != nil {
+					t.Errorf("Watch: %v", err)
+					return
+				}
+				time.Sleep(time.Duration((id+i)%6) * time.Millisecond)
+				select {
+				case <-sub.Events():
+				default:
+				}
+				sub.Close()
+				sub.Close()
+			}
+		}(g)
+	}
+
+	time.Sleep(250 * time.Millisecond)
+	stop.Store(true)
+	wg.Wait()
+	hub.Close()
+
+	// Watch on a closed hub returns a closed subscription that tolerates Close().
+	subAfter, err := hub.Watch(dir)
+	if err != nil {
+		t.Fatalf("Watch after Close: %v", err)
+	}
+	select {
+	case _, ok := <-subAfter.Events():
+		if ok {
+			t.Fatal("expected closed channel from Watch after hub.Close")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for closed channel from Watch after hub.Close")
+	}
+	subAfter.Close()
+	subAfter.Close()
 }

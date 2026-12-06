@@ -98,6 +98,37 @@ type WatchSubscription struct {
 	rootPath string
 	ch       chan protocol.FSChangeDelta
 	once     sync.Once
+	sendMu   sync.Mutex
+	closed   bool
+}
+
+func (s *WatchSubscription) closeCh() {
+	s.sendMu.Lock()
+	if !s.closed {
+		s.closed = true
+		close(s.ch)
+	}
+	s.sendMu.Unlock()
+}
+
+func (s *WatchSubscription) deliver(delta protocol.FSChangeDelta) {
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	if s.closed {
+		return
+	}
+	select {
+	case s.ch <- delta:
+	default:
+		select {
+		case <-s.ch:
+		default:
+		}
+		select {
+		case s.ch <- delta:
+		default:
+		}
+	}
 }
 
 // Events returns the debounced change stream for this watch subscription.
@@ -178,7 +209,7 @@ func (h *FsWatchHub) Watch(rootPath string) (*WatchSubscription, error) {
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
-		close(sub.ch)
+		sub.closeCh()
 		return sub, nil
 	}
 	wr, ok := h.roots[canon]
@@ -243,7 +274,7 @@ func (h *FsWatchHub) unwatch(sub *WatchSubscription) {
 		}
 	}
 	h.mu.Unlock()
-	close(sub.ch)
+	sub.closeCh()
 }
 
 // Close shuts down the FsWatchHub and closes all active subscriptions.
@@ -266,7 +297,7 @@ func (h *FsWatchHub) Close() {
 	close(h.stop)
 	<-h.done
 	for _, s := range subs {
-		s.once.Do(func() { close(s.ch) })
+		s.closeCh()
 	}
 }
 
@@ -393,19 +424,7 @@ func (h *FsWatchHub) flushDue(now time.Time) {
 
 	for _, d := range deliveries {
 		for _, sub := range d.subs {
-			select {
-			case sub.ch <- d.delta:
-			default:
-				// Subscriber channel full: drop oldest and enqueue latest coalesced delta.
-				select {
-				case <-sub.ch:
-				default:
-				}
-				select {
-				case sub.ch <- d.delta:
-				default:
-				}
-			}
+			sub.deliver(d.delta)
 		}
 	}
 }

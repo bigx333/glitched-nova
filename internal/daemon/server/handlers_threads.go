@@ -2309,9 +2309,7 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 				if th, terr := s.store.GetThread(ctx, resolved.ThreadID); terr == nil && !th.Archived && th.ArchivedAt == nil && th.ActiveRunID == "" {
 					wakeText := formatClarifyDecisionMessage(resolved, p.Resolution)
 					threadID := resolved.ThreadID
-					s.serveWG.Add(1)
-					go func() {
-						defer s.serveWG.Done()
+					s.goCleanup(func() {
 						if s.shutting.Load() || s.engine == nil || s.store == nil {
 							return
 						}
@@ -2326,7 +2324,7 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 							Text:     wakeText,
 							Delivery: "auto",
 						})
-					}()
+					})
 				}
 			}
 		}
@@ -2755,15 +2753,12 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 
 		if p.AutoStart && s.engine != nil && !s.shutting.Load() {
 			captain := c
-			s.trackNewbornCaptain(captain)
 			bootstrapPrompt := captainBootstrapPrompt(captain, projectName, driveVol.ID)
-			s.serveWG.Add(1)
-			go func() {
-				defer s.serveWG.Done()
+			s.goCleanup(func() {
 				if s.shutting.Load() {
-					s.untrackNewbornCaptain(captain.ID)
 					return
 				}
+				s.trackNewbornCaptain(captain)
 				startCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
 				_, sendErr := s.engine.SendMessage(startCtx, "", protocol.MessageSendParams{
@@ -2780,7 +2775,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 						s.cleanupFailedNewbornCaptain(watched, sendErr.Error())
 					}
 				}
-			}()
+			})
 		}
 		return c, nil
 
