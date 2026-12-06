@@ -96,12 +96,9 @@ func renderTakeoverStack(c *ui.Context, st *state.AppState, threadID string) ui.
 	if len(pending) == 0 {
 		return ui.Element{}
 	}
-	p := theme.Current(c)
-	tk := novaStyle(p)
-
-	container := ui.Column(c.Key("takeover-stack-"+threadID)).
+	container := ui.Column(c.Key("takeover-stack-" + threadID)).
 		FillWidth().
-		Gap(6).
+		Gap(theme.Space6).
 		Shrink(0)
 
 	ts := ui.Local(container, takeoverStateKey{}, newTakeoverUIState)
@@ -123,40 +120,24 @@ func renderTakeoverStack(c *ui.Context, st *state.AppState, threadID string) ui.
 		// Multi-request switcher pills for non-Clarify cards when >1 pending request is queued.
 		// Clarify cards carry their own built-in Devin-style "Needs you 1/N" header with ^ / v cyclers.
 		if len(pending) > 1 && activeReq.Kind != protocol.RequestKindClarify {
-			ui.Row(c.Key("takeover-tabs-"+threadID)).
+			ui.Row(c.Key("takeover-tabs-" + threadID)).
 				FillWidth().
 				AlignItems(ui.Center).
 				Gap(6).
 				Wrap().
 				Children(func() {
-					theme.Badge(c, fmt.Sprintf("%d pending", len(pending)), tk.WarningFg, p.WarningSoft)
+					theme.TonalChip(c, theme.ToneWarning, fmt.Sprintf("%d pending", len(pending)))
 					for i, req := range pending {
 						idx := i
 						r := req
-						active := idx == ts.ActiveIndex
-						pill := ui.ButtonBase(c.Key("tk-tab-"+r.ID)).
-							Height(24).
-							Padding(0, 8).
-							Radius(novaRadiusControl).
-							AlignItems(ui.Center).
-							Gap(5).
-							Label(takeoverShortLabel(r, idx))
-						if active {
-							pill.Background(tk.Secondary).Border(0.5, tk.Border2)
-						} else if pill.Hovered() {
-							pill.Background(tk.Secondary)
-						} else {
-							pill.Background(ui.Transparent).Border(0.5, tk.Border1)
-						}
+						label := takeoverShortLabel(r, idx)
+						pill := theme.ButtonFrame(c, "tk-tab-"+r.ID, theme.ButtonGhost, theme.SizeCompact, idx == ts.ActiveIndex).
+							Label(label)
 						pill.OnClick(func() {
 							ts.ActiveIndex = idx
 						})
 						pill.Children(func() {
-							fg := tk.Muted1
-							if active {
-								fg = p.Text
-							}
-							ui.Text(c, takeoverShortLabel(r, idx)).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
+							ui.Text(c, label).SingleLine()
 						})
 					}
 				})
@@ -181,46 +162,34 @@ func renderTakeoverStack(c *ui.Context, st *state.AppState, threadID string) ui.
 // "● Needs you i/N · <title>". Clicking it or Expand restores the card.
 func renderTakeoverBar(c *ui.Context, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest, idx, total int) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
 	expand := func() { ts.Minimized = false }
 
-	bar := applyCardChrome(
-		ui.Row(c.Key("takeover-bar-"+threadID)).
-			FillWidth().
-			Height(36).
-			Padding(0, 6, 0, 12).
-			AlignItems(ui.Center).
-			Gap(6),
-		tk,
-	).Radius(novaRadiusPanel).Border(0.5, tk.Border2)
+	bar := ui.Row(c.Key("takeover-bar-"+threadID)).
+		FillWidth().
+		Height(theme.SizeLarge.Height()+theme.Space4).
+		Padding(0, theme.Space6, 0, theme.Space12).
+		AlignItems(ui.Center).
+		Gap(theme.Space6)
+	theme.PopoverSurface(bar, p)
 
 	bar.Children(func() {
 		title := takeoverBarTitle(req, idx)
-		body := ui.ButtonBase(c.Key("takeover-bar-open-"+threadID)).
+		body := ui.ButtonBase(c.Key("takeover-bar-open-" + threadID)).
 			Grow(1).
 			Shrink(1).
 			MinWidth(0).
-			Height(28).
+			Height(theme.SizeDefault.Height()).
 			AlignItems(ui.Center).
-			Gap(6).
+			Gap(theme.Space6).
 			Cursor(ui.CursorPointer).
 			Label("Needs you: " + title)
 		body.OnClick(expand)
 		body.Children(func() {
-			ui.Box(c).Size(6, 6).Radius(3).Background(p.Accent).Shrink(0)
-			ui.Text(c, "Needs you").FontSize(12).FontWeight(500).TextColor(p.TextMuted).SingleLine().Shrink(0)
-			ui.Text(c, fmt.Sprintf("%d/%d", idx+1, total)).
-				FontSize(12).
-				FontWeight(500).
-				TextColor(p.TextFaint).
-				FontFeatures("tnum").
-				SingleLine().
-				Shrink(0)
-			ui.Text(c, "·").FontSize(12).TextColor(p.TextFaint).SingleLine().Shrink(0)
-			ui.Text(c, title).
-				FontSize(12.5).
-				FontWeight(500).
-				TextColor(p.Text).
+			theme.Dot(c, p.Warning)
+			theme.Label(c, theme.SmallStrong, "Needs you", p.WarningInk).SingleLine().Shrink(0)
+			theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("%d/%d", idx+1, total), p.TextFaint)).SingleLine().Shrink(0)
+			theme.Label(c, theme.Small, "·", p.TextFaint).SingleLine().Shrink(0)
+			theme.Label(c, theme.BodyStrong, title, p.Text).
 				SingleLine().
 				Grow(1).
 				Shrink(1).
@@ -249,21 +218,37 @@ func takeoverBarTitle(req protocol.RuntimeRequest, idx int) string {
 // takeoverHeaderButton is the 24x24 icon button used in takeover headers.
 func takeoverHeaderButton(c *ui.Context, key, label, tooltip string, icon func(fg ui.Color), onClick func()) {
 	p := theme.Current(c)
-	btn := ui.ButtonBase(c.Key(key)).
-		Size(24, 24).
-		Center().
-		Radius(5).
-		Shrink(0).
-		Cursor(ui.CursorPointer).
+	btn := theme.ButtonFrame(c, key, theme.ButtonGhost, theme.SizeCompact, false).
+		Width(theme.SizeCompact.Height()).
+		Padding(0).
 		Tooltip(tooltip).
 		Label(label)
 	fg := p.TextMuted
 	if btn.Hovered() {
-		btn.Background(p.SurfaceHover)
 		fg = p.Text
 	}
 	btn.OnClick(onClick)
 	btn.Children(func() { icon(fg) })
+}
+
+// takeoverAccentWidth is the amber edge of a card that needs you.
+const takeoverAccentWidth float32 = 3
+
+// takeoverCard builds a request card: the popover surface with an amber edge
+// along its start, and body padded inside it.
+func takeoverCard(c *ui.Context, key string, body func()) ui.Element {
+	p := theme.Current(c)
+	card := ui.Row(c.Key(key)).FillWidth().AlignItems(ui.Stretch).Clip()
+	theme.PopoverSurface(card, p)
+	return card.Children(func() {
+		ui.Box(c).Width(takeoverAccentWidth).Background(p.Warning).Shrink(0)
+		ui.Column(c).
+			Grow(1).
+			MinWidth(0).
+			Padding(theme.Space12, theme.Space16, theme.Space12, theme.Space12+theme.Space2).
+			Gap(theme.Space8).
+			Children(body)
+	})
 }
 
 func takeoverMinimizeButton(c *ui.Context, ts *takeoverUIState, reqID string) {
@@ -301,7 +286,6 @@ func renderClarifyTakeover(
 	pendingCount int,
 ) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
 	questions := req.Questions
 	if len(questions) == 0 {
 		questions = []protocol.ClarifyQuestion{
@@ -478,285 +462,139 @@ func renderClarifyTakeover(
 	}
 	relTime := state.FormatRelativeAgo(c.Now(), req.CreatedAt)
 
-	card := applyCardChrome(
-		ui.Column(c.Key("clarify-card-"+req.ID)).
+	optionRow := func(key, label, letter string, chosen bool, onClick func(), detail func()) {
+		row := ui.ButtonBase(c.Key(key)).
 			FillWidth().
-			Padding(14, 16).
-			Gap(12),
-		tk,
-	).Radius(novaRadiusPanel).Border(0.5, tk.Border2)
+			Padding(theme.Space8, theme.Space8).
+			Radius(theme.RowRadius).
+			AlignItems(ui.Start).
+			Gap(theme.Space12).
+			Cursor(ui.CursorPointer).
+			Transition(theme.HoverFade).
+			Label(label)
+		switch {
+		case chosen:
+			row.Background(p.AccentSoft)
+		case row.Hovered():
+			row.Background(p.Hover)
+		}
+		row.OnClick(onClick)
+		row.Children(func() {
+			kc := ui.Row(c).
+				Size(theme.SizeCompact.Height()-2, theme.SizeCompact.Height()-2).
+				Center().
+				Radius(theme.KbdRadius).
+				Shrink(0)
+			kcFg := p.TextMuted
+			if chosen {
+				kc.Background(p.Accent)
+				kcFg = p.AccentText
+			} else {
+				kc.Background(p.Hover).Border(theme.HairlineWidth, p.Border)
+			}
+			kc.Children(func() {
+				theme.Label(c, theme.Caption, letter, kcFg).SingleLine()
+			})
+			// Grow so the label stays at the start (ButtonBase centers).
+			ui.Column(c).Grow(1).Gap(theme.Space2).Children(detail)
+		})
+	}
 
-	card.Children(func() {
-		// 1. Top header bar: "Needs you" + "1/N" counter | right-aligned ^ / v cyclers + x dismiss
-		ui.Row(c.Key("clarify-hdr-"+req.ID)).
+	takeoverCard(c, "clarify-card-"+req.ID, func() {
+		// 1. Header: "Needs you" and the 1/N counter, then the cyclers,
+		// minimize and dismiss.
+		ui.Row(c.Key("clarify-hdr-" + req.ID)).
 			FillWidth().
 			AlignItems(ui.Center).
 			Justify(ui.SpaceBetween).
-			Gap(8).
+			Gap(theme.Space8).
 			Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					ui.Box(c).Size(6, 6).Radius(3).Background(p.Accent).Shrink(0)
-					ui.Text(c, "Needs you").
-						FontSize(12).
-						FontWeight(500).
-						TextColor(p.TextMuted).
-						SingleLine()
-					ui.Text(c, fmt.Sprintf("%d/%d", counterIdx, counterTotal)).
-						FontSize(12).
-						FontWeight(500).
-						TextColor(p.TextFaint).
-						FontFeatures("tnum").
-						SingleLine()
+				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
+					theme.Dot(c, p.Warning)
+					theme.Label(c, theme.SmallStrong, "Needs you", p.WarningInk).SingleLine()
+					theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("%d/%d", counterIdx, counterTotal), p.TextFaint)).SingleLine()
 				})
 
-				ui.Row(c).AlignItems(ui.Center).Gap(2).Shrink(0).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space2).Shrink(0).Children(func() {
 					if counterTotal > 1 {
-						prevBtn := ui.ButtonBase(c.Key("clarify-cyc-prev-"+req.ID)).
-							Size(24, 24).
-							Center().
-							Radius(5).
-							Cursor(ui.CursorPointer).
-							Tooltip("Previous").
-							Label("Previous")
-						prevFg := p.TextMuted
-						if prevBtn.Hovered() {
-							prevBtn.Background(p.SurfaceHover)
-							prevFg = p.Text
-						}
-						prevBtn.OnClick(onPrev)
-						prevBtn.Children(func() {
-							ui.Icon(c, takeoverChevronUpSVG).Size(12, 12).TextColor(prevFg)
-						})
-
-						nextBtn := ui.ButtonBase(c.Key("clarify-cyc-next-"+req.ID)).
-							Size(24, 24).
-							Center().
-							Radius(5).
-							Cursor(ui.CursorPointer).
-							Tooltip("Next").
-							Label("Next")
-						nextFg := p.TextMuted
-						if nextBtn.Hovered() {
-							nextBtn.Background(p.SurfaceHover)
-							nextFg = p.Text
-						}
-						nextBtn.OnClick(onNext)
-						nextBtn.Children(func() {
-							ui.Icon(c, takeoverChevronDnSVG).Size(12, 12).TextColor(nextFg)
-						})
+						takeoverHeaderButton(c, "clarify-cyc-prev-"+req.ID, "Previous", "Previous", func(fg ui.Color) {
+							ui.Icon(c, takeoverChevronUpSVG).Size(12, 12).TextColor(fg)
+						}, onPrev)
+						takeoverHeaderButton(c, "clarify-cyc-next-"+req.ID, "Next", "Next", func(fg ui.Color) {
+							ui.Icon(c, takeoverChevronDnSVG).Size(12, 12).TextColor(fg)
+						}, onNext)
 					}
-
 					takeoverMinimizeButton(c, ts, req.ID)
-
-					closeBtn := ui.ButtonBase(c.Key("clarify-close-"+req.ID)).
-						Size(24, 24).
-						Center().
-						Radius(5).
-						Cursor(ui.CursorPointer).
-						Tooltip("Dismiss").
-						Label("Close")
-					closeFg := p.TextMuted
-					if closeBtn.Hovered() {
-						closeBtn.Background(p.SurfaceHover)
-						closeFg = p.Text
-					}
-					closeBtn.OnClick(dismissClarify)
-					closeBtn.Children(func() {
-						theme.Icon(c, "xmark", 11, closeFg)
-					})
+					takeoverHeaderButton(c, "clarify-close-"+req.ID, "Close", "Dismiss", func(fg ui.Color) {
+						theme.Icon(c, "xmark", 11, fg)
+					}, dismissClarify)
 				})
 			})
 
-		// 2. Bold title + relative timestamp directly underneath
-		ui.Column(c.Key("clarify-title-blk-"+req.ID)).FillWidth().Gap(2).Children(func() {
-			ui.Text(c, cardTitle).
-				FontSize(16).
-				FontWeight(600).
-				TextColor(p.Text)
-			ui.Text(c, relTime).
-				FontSize(12).
-				TextColor(p.TextMuted).
-				SingleLine()
+		// 2. Title and its age.
+		ui.Column(c.Key("clarify-title-blk-" + req.ID)).FillWidth().Gap(theme.Space2).Children(func() {
+			theme.Label(c, theme.Title, cardTitle, p.Text)
+			theme.Label(c, theme.Small, relTime, p.TextMuted).SingleLine()
 		})
 
-		// 3. Context body: wrapped description + distinct question prompt
+		// 3. Context: the description and a distinct question prompt.
 		desc := strings.TrimSpace(req.Description)
 		prompt := strings.TrimSpace(q.Prompt)
 		if desc != "" || (prompt != "" && prompt != cardTitle) || q.MultiSelect {
-			ui.Column(c.Key("clarify-body-"+req.ID)).FillWidth().Gap(5).Children(func() {
+			ui.Column(c.Key("clarify-body-" + req.ID)).FillWidth().Gap(theme.Space4).Children(func() {
 				if desc != "" && desc != cardTitle {
-					ui.Text(c, desc).
-						FontSize(13).
-						TextColor(tk.Muted1)
+					theme.Label(c, theme.Body, desc, p.TextSecondary)
 				}
 				if prompt != "" && prompt != cardTitle && prompt != desc {
-					ui.Text(c, prompt).
-						FontSize(13).
-						FontWeight(500).
-						TextColor(p.Text)
+					theme.Label(c, theme.BodyStrong, prompt, p.Text)
 				}
 				if q.MultiSelect {
-					ui.Text(c, "Select one or more options").
-						FontSize(11.5).
-						TextColor(p.TextMuted)
+					theme.Label(c, theme.Small, "Select one or more options", p.TextMuted)
 				}
 			})
 		}
 
-		// 4. Lettered option rows (A, B, C, D, ...) + dynamic Other row
-		ui.Column(c.Key("clarify-opts-"+req.ID+"-"+q.ID)).FillWidth().Gap(4).Children(func() {
+		// 4. Lettered options (A, B, C, ...) and the Other row.
+		ui.Column(c.Key("clarify-opts-" + req.ID + "-" + q.ID)).FillWidth().Gap(theme.Space2).Children(func() {
 			for i, opt := range q.Options {
 				o := opt
-				idx := i
 				optID := o.ID
 				if optID == "" {
 					optID = o.Label
 				}
-				letter := string(rune('A' + idx%26))
-				isChosen := slices.Contains(ts.ClarifySelected[req.ID][q.ID], optID)
-
-				row := ui.ButtonBase(c.Key(fmt.Sprintf("clarify-opt-%s-%s-%d", req.ID, q.ID, idx))).
-					FillWidth().
-					Padding(8, 10).
-					Radius(8).
-					AlignItems(ui.Start).
-					Gap(10).
-					Cursor(ui.CursorPointer).
-					Label(o.Label)
-
-				switch {
-				case isChosen:
-					row.Background(p.AccentSoft).Border(0.5, p.Accent.Alpha(0.45))
-				case row.Hovered():
-					row.Background(p.SurfaceHover).Border(0.5, tk.Border1)
-				default:
-					row.Background(ui.Transparent).Border(0.5, ui.Transparent)
-				}
-
-				row.OnClick(func() {
-					toggleOption(optID)
-				})
-
-				row.Children(func() {
-					// Crisp 22x22 rounded (5px) letter keycap
-					kcBg := p.SurfaceHover
-					kcFg := p.TextMuted
-					kcBorder := tk.Border1
-					if isChosen {
-						kcBg = p.Accent
-						kcFg = p.AccentText
-						kcBorder = p.Accent
-					}
-					ui.Row(c).
-						Size(22, 22).
-						Center().
-						Radius(5).
-						Background(kcBg).
-						Border(0.5, kcBorder).
-						Shrink(0).
-						Children(func() {
-							ui.Text(c, letter).
-								FontSize(11.5).
-								FontWeight(600).
-								TextColor(kcFg).
-								SingleLine()
-						})
-
-					ui.Column(c).Grow(1).Gap(2).Children(func() {
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Wrap().Gap(6).Children(func() {
-							ui.Text(c, o.Label).
-								FontSize(13.5).
-								FontWeight(500).
-								TextColor(p.Text)
+				optionRow(fmt.Sprintf("clarify-opt-%s-%s-%d", req.ID, q.ID, i), o.Label, string(rune('A'+i%26)),
+					slices.Contains(ts.ClarifySelected[req.ID][q.ID], optID),
+					func() { toggleOption(optID) },
+					func() {
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Wrap().Gap(theme.Space6).Children(func() {
+							theme.Label(c, theme.BodyStrong, o.Label, p.Text)
 							if o.Recommended {
-								ui.Text(c, "· Recommended").
-									FontSize(12).
-									FontWeight(500).
-									TextColor(p.TextMuted).
-									SingleLine()
+								theme.Label(c, theme.Small, "· Recommended", p.TextMuted).SingleLine()
 							}
 						})
 						if o.Description != "" {
-							ui.Text(c, o.Description).
-								FontSize(12).
-								TextColor(p.TextMuted)
+							theme.Label(c, theme.Small, o.Description, p.TextSecondary)
 						}
 					})
-				})
 			}
 
-			// Final lettered row: [E] Other (when AllowOther is true or no options exist)
 			if allowOther {
-				otherLetter := string(rune('A' + len(q.Options)%26))
-				otherRow := ui.ButtonBase(c.Key("clarify-other-opt-"+req.ID+"-"+q.ID)).
-					FillWidth().
-					Padding(8, 10).
-					Radius(8).
-					AlignItems(ui.Center).
-					Gap(10).
-					Cursor(ui.CursorPointer).
-					Label("Other")
-
-				switch {
-				case useOther:
-					otherRow.Background(p.AccentSoft).Border(0.5, p.Accent.Alpha(0.45))
-				case otherRow.Hovered():
-					otherRow.Background(p.SurfaceHover).Border(0.5, tk.Border1)
-				default:
-					otherRow.Background(ui.Transparent).Border(0.5, ui.Transparent)
-				}
-
-				otherRow.OnClick(selectOther)
-
-				otherRow.Children(func() {
-					kcBg := p.SurfaceHover
-					kcFg := p.TextMuted
-					kcBorder := tk.Border1
-					if useOther {
-						kcBg = p.Accent
-						kcFg = p.AccentText
-						kcBorder = p.Accent
-					}
-					ui.Row(c).
-						Size(22, 22).
-						Center().
-						Radius(5).
-						Background(kcBg).
-						Border(0.5, kcBorder).
-						Shrink(0).
-						Children(func() {
-							ui.Text(c, otherLetter).
-								FontSize(11.5).
-								FontWeight(600).
-								TextColor(kcFg).
-								SingleLine()
-						})
-					// Grow like the option rows' label column so the label
-					// stays left-aligned (ButtonBase centers its children).
-					ui.Column(c).Grow(1).Children(func() {
-						ui.Text(c, "Other").
-							FontSize(13.5).
-							FontWeight(500).
-							TextColor(p.Text)
-					})
+				optionRow("clarify-other-opt-"+req.ID+"-"+q.ID, "Other", string(rune('A'+len(q.Options)%26)), useOther, selectOther, func() {
+					theme.Label(c, theme.BodyStrong, "Other", p.Text)
 				})
 
 				if useOther {
 					ui.Row(c.Key("clarify-other-in-wrap-"+req.ID+"-"+q.ID)).
 						FillWidth().
-						Padding(2, 0, 2, 32).
+						Padding(theme.Space2, 0, theme.Space2, theme.SizeCompact.Height()+theme.Space12+theme.Space8-2).
 						Children(func() {
 							inp := ui.TextInput(c.Key("clarify-other-input-"+req.ID+"-"+q.ID), otherPtr).
 								Bind(&ts.OtherInputHandle).
 								Grow(1).
-								Height(32).
-								Padding(0, 10).
-								Radius(novaRadiusControl).
-								Background(p.Panel).
-								Border(0.5, tk.Border2).
 								Placeholder("Type a custom answer...").
-								Label("Type a custom answer...").
-								FontSize(13)
+								Label("Type a custom answer...")
+							theme.Body.Apply(inp).TextColor(p.Text).PlaceholderColor(p.TextMuted)
+							theme.FieldFrame(inp, p, theme.SizeLarge, inp.Focused())
 							if inp.Changed() {
 								ts.ClarifyOther[req.ID][q.ID] = *otherPtr
 								if !q.MultiSelect && strings.TrimSpace(*otherPtr) != "" {
@@ -779,74 +617,39 @@ func renderClarifyTakeover(
 			}
 		})
 
-		// 5. Right-aligned footer bar: subtle "Dismiss" + high-contrast primary pill "Confirm"
-		ui.Row(c.Key("clarify-footer-"+req.ID)).
+		// 5. Footer: Dismiss, then Next or Confirm as the one primary action.
+		ui.Row(c.Key("clarify-footer-" + req.ID)).
 			FillWidth().
 			AlignItems(ui.Center).
 			Justify(ui.End).
-			Gap(8).
+			Gap(theme.Space6).
 			Children(func() {
-				dismissBtn := ui.ButtonBase(c.Key("clarify-dismiss-"+req.ID)).
-					Height(30).
-					Padding(0, 12).
-					Radius(theme.PillRadius).
-					AlignItems(ui.Center).
-					Cursor(ui.CursorPointer).
-					Label("Dismiss")
-				dismissFg := p.TextMuted
-				if dismissBtn.Hovered() {
-					dismissBtn.Background(p.SurfaceHover)
-					dismissFg = p.Text
+				if theme.Button(c, "clarify-dismiss-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Dismiss"}).Clicked() {
+					dismissClarify()
 				}
-				dismissBtn.OnClick(dismissClarify)
-				dismissBtn.Children(func() {
-					ui.Text(c, "Dismiss").FontSize(12.5).FontWeight(500).TextColor(dismissFg).SingleLine()
+				key, label, text := "clarify-confirm-"+req.ID, "Confirm", "Confirm"
+				next := step < len(questions)-1
+				if next {
+					key, label, text = "clarify-step-next-"+req.ID, "Next question", "Next"
+				}
+				b := theme.ButtonFrame(c, key, theme.ButtonPrimary, theme.SizeDefault, false).
+					Label(label).
+					Disabled(!canConfirm)
+				if !canConfirm {
+					b.Opacity(0.45)
+				}
+				b.OnClick(func() {
+					switch {
+					case !canConfirm:
+					case next:
+						ts.ClarifyStep[req.ID] = step + 1
+					default:
+						confirmClarify()
+					}
 				})
-
-				if step < len(questions)-1 {
-					nextBtn := ui.ButtonBase(c.Key("clarify-step-next-"+req.ID)).
-						Height(30).
-						Padding(0, 16).
-						Radius(theme.PillRadius).
-						Background(p.Accent).
-						Border(0.5, tk.PrimarySolidBorder).
-						AlignItems(ui.Center).
-						Cursor(ui.CursorPointer).
-						Label("Next question")
-					if !canConfirm {
-						nextBtn.Disabled(true).Opacity(0.45)
-					} else if nextBtn.Hovered() {
-						nextBtn.Background(tk.PrimarySolidHover)
-					}
-					nextBtn.OnClick(func() {
-						if canConfirm {
-							ts.ClarifyStep[req.ID] = step + 1
-						}
-					})
-					nextBtn.Children(func() {
-						ui.Text(c, "Next").FontSize(12.5).FontWeight(600).TextColor(p.AccentText).SingleLine()
-					})
-				} else {
-					confirmBtn := ui.ButtonBase(c.Key("clarify-confirm-"+req.ID)).
-						Height(30).
-						Padding(0, 16).
-						Radius(theme.PillRadius).
-						Background(p.Accent).
-						Border(0.5, tk.PrimarySolidBorder).
-						InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.14)).
-						AlignItems(ui.Center).
-						Cursor(ui.CursorPointer).
-						Label("Confirm")
-					if !canConfirm {
-						confirmBtn.Disabled(true).Opacity(0.45)
-					} else if confirmBtn.Hovered() {
-						confirmBtn.Background(tk.PrimarySolidHover)
-					}
-					confirmBtn.OnClick(confirmClarify)
-					confirmBtn.Children(func() {
-						ui.Text(c, "Confirm").FontSize(12.5).FontWeight(600).TextColor(p.AccentText).SingleLine()
-					})
-				}
+				b.Children(func() {
+					ui.Text(c, text).SingleLine()
+				})
 			})
 	})
 }
@@ -885,115 +688,82 @@ func renderPermissionTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 	// Cmd+Enter approves the active permission request.
 	c.OnWindowShortcut(ui.Cmd, ui.KeyEnter, allowNow)
 
-	tk := novaStyle(p)
-	card := applyCardChrome(
-		ui.Column(c.Key("perm-card-"+req.ID)).
-			FillWidth().
-			Padding(12, 14).
-			Gap(10),
-		tk,
-	).Border(0.5, tk.Border2)
-
-	card.Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(7).Children(func() {
-				theme.Icon(c, "shield", 14, tk.WarningFg)
-				title := req.Title
-				if title == "" {
-					title = "Permission requested"
-				}
-				ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
-			})
-			ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-				if req.ToolName != "" {
-					theme.Badge(c, req.ToolName, tk.WarningFg, p.WarningSoft)
-				}
-				takeoverMinimizeButton(c, ts, req.ID)
-			})
+	takeoverCard(c, "perm-card-"+req.ID, func() {
+		title := req.Title
+		if title == "" {
+			title = "Permission requested"
+		}
+		takeoverHeader(c, ts, req.ID, "shield", title, func() {
+			if req.ToolName != "" {
+				theme.NeutralChip(c, req.ToolName)
+			}
 		})
 
 		if req.Description != "" {
-			ui.Text(c, req.Description).FontSize(12.5).TextColor(tk.Muted1)
+			theme.Label(c, theme.Body, req.Description, p.TextSecondary)
 		}
 
-		// Command / TargetPath summary box
+		// The command or target in a mono well.
 		if req.Command != "" || req.TargetPath != "" {
 			ui.Column(c.Key("perm-cmd-"+req.ID)).
 				FillWidth().
-				Padding(8, 10).
-				Gap(4).
-				Radius(novaRadiusControl).
-				Background(p.Panel).
-				Border(0.5, tk.Border1).
+				Padding(theme.Space8, theme.Space12).
+				Gap(theme.Space4).
+				Radius(theme.ControlRadius).
+				Background(p.CodeBg).
 				Children(func() {
 					if req.Command != "" {
-						ui.Text(c, "$ "+req.Command).Font("monospace").FontSize(12.5).TextColor(p.Text)
+						theme.Label(c, theme.Mono, "$ "+req.Command, p.Text)
 					}
 					if req.TargetPath != "" {
-						ui.Text(c, "Target: "+req.TargetPath).Font("monospace").FontSize(11.5).TextColor(tk.Muted1)
+						theme.Label(c, theme.Mono, "Target: "+req.TargetPath, p.TextMuted)
 					}
 				})
 		}
 
-		// Action buttons: Allow (Cmd+Enter), Always allow, Deny, Later
-		ui.Row(c.Key("perm-actions-"+req.ID)).
+		// Deny and Later on the start; Always allow and Allow (Cmd+Enter) on the end.
+		ui.Row(c.Key("perm-actions-" + req.ID)).
 			FillWidth().
 			AlignItems(ui.Center).
 			Justify(ui.SpaceBetween).
 			Wrap().
-			Gap(8).
+			Gap(theme.Space8).
 			Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					denyBtn := ui.ButtonBase(c.Key("perm-deny-"+req.ID)).
-						Height(28).
-						Padding(0, 10).
-						Radius(novaRadiusControl).
-						Background(p.DangerSoft).
-						Border(0.5, tk.Destructive.Alpha(0.32)).
-						AlignItems(ui.Center).
-						Label("Deny")
-					if denyBtn.Hovered() {
-						denyBtn.Background(tk.Destructive.Alpha(0.24))
+				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space4).Children(func() {
+					if theme.Button(c, "perm-deny-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonDanger, Label: "Deny"}).Clicked() {
+						denyNow()
 					}
-					denyBtn.OnClick(denyNow)
-					denyBtn.Children(func() {
-						ui.Text(c, "Deny").FontSize(12).FontWeight(500).TextColor(tk.Destructive).SingleLine()
-					})
-
-					ui.Button(c.Key("perm-later-"+req.ID), "Later").
-						Height(28).
-						Radius(novaRadiusControl).
-						FontSize(12).
-						OnClick(deferLater)
+					if theme.Button(c, "perm-later-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Later"}).Clicked() {
+						deferLater()
+					}
 				})
-
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					ui.Button(c.Key("perm-always-"+req.ID), "Always allow").
-						Height(28).
-						Radius(novaRadiusControl).
-						FontSize(12).
-						OnClick(alwaysAllow)
-
-					allowBtn := ui.ButtonBase(c.Key("perm-allow-"+req.ID)).
-						Height(28).
-						Padding(0, 12).
-						Radius(novaRadiusControl).
-						Background(p.Accent).
-						Border(0.5, tk.PrimarySolidBorder).
-						InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.14)).
-						AlignItems(ui.Center).
-						Gap(6).
-						Label("Allow")
-					if allowBtn.Hovered() {
-						allowBtn.Background(tk.PrimarySolidHover)
+				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
+					if theme.Button(c, "perm-always-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Always allow"}).Clicked() {
+						alwaysAllow()
 					}
-					allowBtn.OnClick(allowNow)
-					allowBtn.Children(func() {
-						ui.Text(c, "Allow").FontSize(12).FontWeight(500).TextColor(p.AccentText).SingleLine()
-						ui.Text(c, "⌘↵").Font("monospace").FontSize(10.5).TextColor(p.AccentText.Alpha(0.82)).SingleLine()
-					})
+					if theme.Button(c, "perm-allow-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Allow", Keys: []string{"⌘", "↵"}}).Clicked() {
+						allowNow()
+					}
 				})
 			})
+	})
+}
+
+// takeoverHeader is a request card's top row: an amber icon, the title, then
+// trailing chips and the minimize button.
+func takeoverHeader(c *ui.Context, ts *takeoverUIState, reqID, icon, title string, trailing func()) {
+	p := theme.Current(c)
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Grow(1).MinWidth(0).Children(func() {
+			theme.Icon(c, icon, theme.IconRow, p.Warning).Shrink(0)
+			theme.Label(c, theme.Title, title, p.Text).SingleLine()
+		})
+		ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Shrink(0).Children(func() {
+			if trailing != nil {
+				trailing()
+			}
+			takeoverMinimizeButton(c, ts, reqID)
+		})
 	})
 }
 
@@ -1023,48 +793,29 @@ func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 		})
 	}
 
-	tk := novaStyle(p)
-	card := applyCardChrome(
-		ui.Column(c.Key("env-card-"+req.ID)).
-			FillWidth().
-			Padding(12, 14).
-			Gap(10),
-		tk,
-	).Border(0.5, tk.Border2)
-
-	card.Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(7).Children(func() {
-				theme.Icon(c, "bolt", 14, tk.Info)
-				title := req.Title
-				if title == "" {
-					title = "Environment variables required"
-				}
-				ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
-			})
-			ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-				theme.Badge(c, fmt.Sprintf("%d vars", len(req.EnvFields)), tk.Info, p.InfoSoft)
-				takeoverMinimizeButton(c, ts, req.ID)
-			})
+	takeoverCard(c, "env-card-"+req.ID, func() {
+		title := req.Title
+		if title == "" {
+			title = "Environment variables required"
+		}
+		takeoverHeader(c, ts, req.ID, "key", title, func() {
+			theme.NeutralChip(c, fmt.Sprintf("%d vars", len(req.EnvFields)))
 		})
 
 		if req.Description != "" {
-			ui.Text(c, req.Description).FontSize(12.5).TextColor(tk.Muted1)
+			theme.Label(c, theme.Body, req.Description, p.TextSecondary)
 		}
 		if req.EnvFile != "" {
 			ui.Row(c.Key("env-file-note-"+req.ID)).
 				FillWidth().
-				Padding(6, 8).
-				Radius(novaRadiusControl).
+				Padding(theme.Space6, theme.Space8).
+				Radius(theme.ControlRadius).
 				Background(p.InfoSoft).
 				AlignItems(ui.Center).
-				Gap(6).
+				Gap(theme.Space6).
 				Children(func() {
-					theme.Icon(c, "doc.text", 12, tk.Info)
-					ui.Text(c, fmt.Sprintf("Also writes to git-ignored %s", req.EnvFile)).
-						FontSize(11.5).
-						FontWeight(500).
-						TextColor(tk.Info)
+					theme.Icon(c, "doc.text", 12, p.InfoInk)
+					theme.Label(c, theme.Small, fmt.Sprintf("Also writes to git-ignored %s", req.EnvFile), p.InfoInk)
 				})
 		}
 
@@ -1073,14 +824,14 @@ func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 			val := ts.EnvValues[req.ID][f.Key]
 			revealed := ts.EnvReveals[req.ID][f.Key]
 
-			ui.Column(c.Key("env-field-"+req.ID+"-"+f.Key)).FillWidth().Gap(3).Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+			ui.Column(c.Key("env-field-" + req.ID + "-" + f.Key)).FillWidth().Gap(theme.Space4).Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
 					label := f.Key
 					if f.Required {
 						label += " *"
 					}
-					ui.Text(c, label).Font("monospace").FontSize(12).FontWeight(500).TextColor(p.Text).Shrink(0)
-					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+					theme.Label(c, theme.Mono, label, p.Text).Shrink(0)
+					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
 						desc := f.Description
 						if f.URL != "" {
 							desc = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(desc), "("+f.URL+")"))
@@ -1089,38 +840,28 @@ func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 							}
 						}
 						if desc != "" {
-							ui.Text(c, desc).FontSize(11.5).TextColor(tk.Muted2)
+							theme.Label(c, theme.Small, desc, p.TextMuted)
 						}
 						if f.URL != "" {
 							urlTarget := f.URL
-							linkBtn := ui.ButtonBase(c.Key("env-url-"+req.ID+"-"+f.Key)).
-								Height(20).
-								Padding(0, 6).
-								Radius(novaRadiusControl).
-								AlignItems(ui.Center).
-								Gap(3).
+							linkBtn := theme.ButtonFrame(c, "env-url-"+req.ID+"-"+f.Key, theme.ButtonGhost, theme.SizeCompact, false).
 								Label(urlTarget)
-							if linkBtn.Hovered() {
-								linkBtn.Background(p.AccentSoft)
-							}
 							linkBtn.OnClick(func() {
 								c.OpenURL(urlTarget)
 							})
 							linkBtn.Children(func() {
-								ui.Text(c, urlTarget).FontSize(11).TextColor(p.Accent).SingleLine()
-								theme.Icon(c, "arrow.up.right.square", 10, p.Accent)
+								theme.Label(c, theme.Small, urlTarget, p.TextLink).SingleLine()
+								theme.Icon(c, "arrow.up.right.square", 10, p.TextLink)
 							})
 						}
 					})
 				})
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
 					inp := ui.TextInput(c.Key("env-in-"+req.ID+"-"+f.Key), &val).
 						Grow(1).
-						Height(30).
-						Padding(0, 10).
-						Radius(novaRadiusControl).
-						Placeholder("Enter " + f.Key).
-						FontSize(12.5)
+						Placeholder("Enter " + f.Key)
+					theme.Mono.Apply(inp).TextColor(p.Text).PlaceholderColor(p.TextMuted)
+					theme.FieldFrame(inp, p, theme.SizeDefault, inp.Focused())
 					if f.Secret && !revealed {
 						inp.Password()
 					}
@@ -1132,52 +873,33 @@ func renderEnvRequestTakeover(c *ui.Context, st *state.AppState, ts *takeoverUIS
 						if revealed {
 							lbl = "Hide"
 						}
-						ui.Button(c.Key("env-rev-"+req.ID+"-"+f.Key), lbl).
-							Height(28).
-							Radius(novaRadiusControl).
-							FontSize(11.5).
-							OnClick(func() {
-								ts.EnvReveals[req.ID][f.Key] = !revealed
-							})
+						if theme.Button(c, "env-rev-"+req.ID+"-"+f.Key, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: lbl}).Clicked() {
+							ts.EnvReveals[req.ID][f.Key] = !revealed
+						}
 					}
 				})
 			})
 		}
 
-		ui.Row(c.Key("env-actions-"+req.ID)).
+		ui.Row(c.Key("env-actions-" + req.ID)).
 			FillWidth().
 			AlignItems(ui.Center).
 			Justify(ui.SpaceBetween).
 			Wrap().
-			Gap(8).
+			Gap(theme.Space8).
 			Children(func() {
-				ui.Button(c.Key("env-later-"+req.ID), "Later").
-					Height(28).
-					Radius(novaRadiusControl).
-					FontSize(12).
-					OnClick(func() {
-						resolveRuntimeRequest(st, threadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
-							Decision: "later",
-						})
+				if theme.Button(c, "env-later-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Later"}).Clicked() {
+					resolveRuntimeRequest(st, threadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
+						Decision: "later",
 					})
-
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					ui.Button(c.Key("env-save-project-"+req.ID), "Save to Project").
-						Height(28).
-						Radius(novaRadiusControl).
-						FontSize(12).
-						OnClick(func() {
-							saveEnv(protocol.EnvScopeProject)
-						})
-
-					ui.PrimaryButton(c.Key("env-save-thread-"+req.ID), "Save to Thread").
-						Height(28).
-						Padding(0, 12).
-						Radius(novaRadiusControl).
-						FontSize(12).
-						OnClick(func() {
-							saveEnv(protocol.EnvScopeThread)
-						})
+				}
+				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
+					if theme.Button(c, "env-save-project-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Save to Project"}).Clicked() {
+						saveEnv(protocol.EnvScopeProject)
+					}
+					if theme.Button(c, "env-save-thread-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Save to Thread"}).Clicked() {
+						saveEnv(protocol.EnvScopeThread)
+					}
 				})
 			})
 	})
