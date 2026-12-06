@@ -664,31 +664,19 @@ func renderMessageQueue(c *ui.Context, st *state.AppState, threadID string) ui.E
 		return ui.Element{}
 	}
 	p := theme.Current(c)
-	tk := novaStyle(p)
 
-	box := ui.Column(c.Key("msg-queue-"+threadID)).
+	box := theme.CardSurface(ui.Column(c.Key("msg-queue-"+threadID)), p).
 		FillWidth().
-		Padding(8, 10).
-		Gap(6).
-		Radius(novaRadiusCard).
-		Background(tk.Section).
-		Border(0.5, tk.Border1).
+		Padding(theme.Space8, theme.Space8).
+		Gap(theme.Space4).
 		Shrink(0)
 
 	box.Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-				theme.Icon(c, "tray.full", 12, tk.PrimaryInk)
-				ui.Text(c, fmt.Sprintf("Queued follow-ups (%d)", len(queued))).
-					FontSize(12).
-					FontWeight(500).
-					TextColor(p.Text).
-					SingleLine()
-			})
-			ui.Text(c, "Runs next when current turn settles").
-				FontSize(11.5).
-				TextColor(tk.Muted2).
-				SingleLine()
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Padding(0, theme.Space4).Children(func() {
+			theme.Icon(c, "tray.full", 12, p.TextMuted)
+			theme.Label(c, theme.SmallStrong, fmt.Sprintf("Queued follow-ups (%d)", len(queued)), p.Text).SingleLine()
+			ui.Spacer(c)
+			theme.Label(c, theme.Small, "Runs next when current turn settles", p.TextMuted).SingleLine()
 		})
 
 		for i, item := range queued {
@@ -696,60 +684,20 @@ func renderMessageQueue(c *ui.Context, st *state.AppState, threadID string) ui.E
 			idx := i
 			ui.Row(c.Key("qrow-"+qm.ID)).
 				FillWidth().
-				Padding(6, 8).
-				Radius(novaRadiusControl).
-				Background(tk.Card).
-				Border(0.5, tk.Border1).
+				Height(theme.RowHeight).
+				Padding(0, theme.Space4).
+				Radius(theme.RowRadius).
 				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Gap(8).
+				Gap(theme.Space8).
 				Children(func() {
-					ui.Row(c).Grow(1).AlignItems(ui.Center).Gap(6).Children(func() {
-						theme.Badge(c, fmt.Sprintf("#%d", idx+1), tk.Muted2, tk.Secondary)
-						ui.Text(c, strings.TrimSpace(qm.Text)).
-							FontSize(12.5).
-							TextColor(p.Text).
-							SingleLine()
-					})
-
-					ui.Row(c).AlignItems(ui.Center).Gap(4).Shrink(0).Children(func() {
-						sendNowBtn := ui.ButtonBase(c.Key("qsend-"+qm.ID)).
-							Height(24).
-							Padding(0, 8).
-							Radius(novaRadiusControl).
-							Background(p.AccentSoft).
-							AlignItems(ui.Center).
-							Gap(4).
-							Label("Send now")
-						if sendNowBtn.Hovered() {
-							sendNowBtn.Background(p.Accent.Alpha(0.22))
-						}
-						sendNowBtn.OnClick(func() {
-							steerQueuedMessage(st, threadID, qm)
-						})
-						sendNowBtn.Children(func() {
-							theme.Icon(c, "bolt", 11, tk.PrimaryInk)
-							ui.Text(c, "Send now").FontSize(11.5).FontWeight(500).TextColor(tk.PrimaryInk).SingleLine()
-						})
-
-						cancelBtn := ui.ButtonBase(c.Key("qcancel-"+qm.ID)).
-							Height(24).
-							Padding(0, 7).
-							Radius(novaRadiusControl).
-							Background(tk.Card).
-							Border(0.5, tk.Border2).
-							AlignItems(ui.Center).
-							Label("Cancel queued message")
-						if cancelBtn.Hovered() {
-							cancelBtn.Background(p.DangerSoft)
-						}
-						cancelBtn.OnClick(func() {
-							cancelQueuedMessage(st, threadID, qm.ID)
-						})
-						cancelBtn.Children(func() {
-							ui.Text(c, "Cancel").FontSize(11.5).TextColor(tk.Muted1).SingleLine()
-						})
-					})
+					theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("%d", idx+1), p.TextFaint)).SingleLine().Width(14).Shrink(0)
+					theme.Label(c, theme.Body, strings.TrimSpace(qm.Text), p.Text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					theme.Button(c, "qsend-"+qm.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "bolt", Label: "Send now"}).
+						OnClick(func() { steerQueuedMessage(st, threadID, qm) })
+					cancelBtn := theme.ButtonFrame(c, "qcancel-"+qm.ID, theme.ButtonGhost, theme.SizeCompact, false).
+						Label("Cancel queued message")
+					cancelBtn.OnClick(func() { cancelQueuedMessage(st, threadID, qm.ID) })
+					cancelBtn.Children(func() { ui.Text(c, "Cancel").SingleLine() })
 				})
 		}
 	})
@@ -843,8 +791,7 @@ func cancelQueuedMessage(st *state.AppState, threadID, itemID string) {
 	}, nil)
 }
 
-// renderComposer builds Glitched Nova's floating Radius(20) frosted composer card
-// (shared by HomeView and ChatView).
+// renderComposer builds the composer card shared by HomeView and ChatView.
 func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts composerOptions) ui.Element {
 	p := threadPalette(c, st)
 	tk := novaStyle(p)
@@ -963,23 +910,24 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 			renderEnvDraftPanel(c, st, cs, opts.KeyPrefix, opts.ThreadID)
 		}
 
-		// Glitched floating Radius(20) frosted composer card.
+		// The composer card: card surface and edge, accent ring and glow on focus.
 		card := ui.Column(c.Key(opts.KeyPrefix + "-composer-card")).
-			FillWidth().
-			Radius(composerRadius)
+			FillWidth()
 		if opts.IsHome {
 			card.MinHeight(heroComposerMinH)
 		}
 
+		focus := float32(0)
 		if card.FocusWithin() || cs.InputHandle.Focused(c) {
-			card.Shadow(0, 0, 0, 3, p.Accent.Alpha(0.22))
+			focus = 1
 		}
+		styleComposerCard(card, p, card.AnimateTo("composer-focus", focus, ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut}))
 		if !opts.Disabled {
 			if dropped := card.DroppedFiles(); len(dropped) > 0 {
 				attachLocalFiles(st, cs, opts.ThreadID, dropped)
 			}
 			if card.FileDragOver() {
-				card.Shadow(0, 0, 0, 3, p.Accent.Alpha(0.5))
+				card.Shadow(0, 0, 0, 2, p.Accent.Alpha(0.5))
 			}
 		}
 
@@ -991,11 +939,10 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 			ApplyAccessEffects(card, fxMode, cs.AccessChangedAt, reduceMotion)
 		}
 
-		theme.Frosted(c, card, p).
-			Shadow(0, 12, 32, 0, composerShadowColor(p)).
+		card.
 			Clip().
 			Children(func() {
-				theme.WorkingGlow(c, card, opts.IsRunning, composerRadius, p.Accent)
+				theme.WorkingGlow(c, card, opts.IsRunning, composerCardRadius, p.Accent)
 
 				renderAttachmentThumbs(c, cs, opts.KeyPrefix, tk)
 
@@ -1004,9 +951,9 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 				if hasChipAttachments || len(cs.EnvVars) > 0 || cs.FolderID != "" || len(cs.TagIDs) > 0 {
 					ui.Row(c.Key(opts.KeyPrefix+"-chips")).
 						FillWidth().
-						Padding(12, 14, 0, 14).
+						Padding(theme.Space12, theme.Space12, 0, theme.Space12).
 						Wrap().
-						Gap(6).
+						Gap(theme.Space6).
 						AlignItems(ui.Center).
 						Children(func() {
 							for _, att := range cs.Attachments {
@@ -1014,39 +961,41 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 									continue
 								}
 								a := att
+								// A neutral chip with a remove button at its end.
 								ui.Row(c.Key(opts.KeyPrefix+"-att-"+a.ID)).
 									AlignItems(ui.Center).
-									Gap(5).
-									Padding(2, 7).
-									Radius(novaRadiusControl).
-									Background(tk.Secondary).
-									Border(0.5, tk.Border1).
+									Gap(theme.Space4).
+									Height(theme.SizeCompact.Height()).
+									Padding(0, theme.Space4, 0, theme.Space8).
+									Radius(theme.PillRadius).
+									Background(p.Hover).
 									Children(func() {
-										theme.Icon(c, "doc.text", 11, tk.PrimaryInk)
-										ui.Text(c, a.Filename).FontSize(12).TextColor(p.Text).SingleLine()
+										theme.Icon(c, "doc.text", 12, p.TextMuted)
+										theme.Label(c, theme.SmallStrong, a.Filename, p.TextSecondary).SingleLine()
 										rm := ui.ButtonBase(c.Key(opts.KeyPrefix+"-rmatt-"+a.ID)).
 											Size(16, 16).
 											Center().
-											Radius(4).
+											Radius(theme.PillRadius).
+											Transition(theme.HoverFade).
 											Label("Remove " + a.Filename)
 										if rm.Hovered() {
-											rm.Background(tk.SecondaryHover)
+											rm.Background(p.Active)
 										}
 										rm.OnClick(func() {
 											cs.Attachments = slices.DeleteFunc(cs.Attachments, func(x composerAttachment) bool { return x.ID == a.ID })
 										})
 										rm.Children(func() {
-											theme.Icon(c, "xmark", 9, tk.Muted2)
+											theme.Icon(c, "xmark", 9, p.TextMuted)
 										})
 									})
 							}
 							if len(cs.EnvVars) > 0 {
-								theme.Pill(c, "bolt", fmt.Sprintf("%d env", len(cs.EnvVars)), tk.Info, p.InfoSoft)
+								theme.Chip(c, theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneInfo, Icon: "bolt", Label: fmt.Sprintf("%d env", len(cs.EnvVars))})
 							}
 							if cs.FolderID != "" && st != nil {
 								for _, f := range st.Folders {
 									if f.ID == cs.FolderID {
-										theme.Pill(c, "folder", f.Name, tk.Muted1, tk.Secondary)
+										theme.Chip(c, theme.ChipSpec{Kind: theme.ChipNeutral, Icon: "folder", Label: f.Name})
 										break
 									}
 								}
@@ -1055,7 +1004,11 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 								for _, tid := range cs.TagIDs {
 									for _, tag := range st.Tags {
 										if tag.ID == tid {
-											theme.Pill(c, "pin", tag.Name, tk.PrimaryInk, p.AccentSoft)
+											hue := p.Accent
+											if strings.TrimSpace(tag.Color) != "" {
+												hue = ui.Hex(tag.Color)
+											}
+											theme.DotChip(c, hue, tag.Name)
 											break
 										}
 									}
@@ -1064,7 +1017,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 						})
 				}
 
-				// Multiline TextArea inside the frosted card.
+				// Multiline TextArea inside the card.
 				placeholder := opts.Placeholder
 				if placeholder == "" {
 					if opts.IsRunning && busyDeliveryFor(st, cs, opts.ThreadID) == "steer" {
@@ -1091,10 +1044,9 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 					Background(ui.Transparent).
 					Border(0, ui.Transparent).
 					FocusRing(false).
-					Padding(14, 16, 4, 16).
-					FontSize(14).
-					FontWeight(450).
+					Padding(theme.Space12, theme.Space16, theme.Space4, theme.Space16).
 					Label(placeholder)
+				theme.Prose.Apply(ta).TextColor(p.Text)
 				if opts.IsHome {
 					ta.Grow(1)
 				}
@@ -1173,24 +1125,23 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 				// Bottom controls row INSIDE the floating card.
 				ui.Row(c.Key(opts.KeyPrefix + "-toolbar")).
 					FillWidth().
-					Padding(6, 10, 8, 10).
+					Padding(theme.Space6, theme.Space8, theme.Space8, theme.Space8).
 					AlignItems(ui.Center).
 					Justify(ui.SpaceBetween).
-					Gap(8).
+					Gap(theme.Space8).
 					Children(func() {
 						// Left controls: Two-Pane Model Picker | optional 1x16 divider | optional Access Picker (hidden on Captains)
 						// Shrinks before the right controls: on a narrow composer the
 						// access picker's label ellipsizes instead of running under them.
-						ui.Row(c).AlignItems(ui.Center).Gap(2).Shrink(1).MinWidth(0).ClipX().Children(func() {
+						ui.Row(c).AlignItems(ui.Center).Gap(theme.Space2).Shrink(1).MinWidth(0).ClipX().Children(func() {
 							renderModelPickerButton(c, st, cs, opts.KeyPrefix, opts.ThreadID)
 							if !isCaptain {
-								ui.Box(c).Size(1, 16).Background(p.Border).Margin(0, 4).Shrink(0)
 								renderPermissionModeButton(c, st, cs, opts.KeyPrefix, opts.ThreadID)
 							}
 						})
 
-						// Right controls: ContextMeter (thread only) + Paperclip attach + Queue pill + Circular 30x30 Send/Stop
-						ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
+						// Right controls: context meter (thread only), attach, queue pill, and the send or stop button
+						ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Shrink(0).Children(func() {
 							if !opts.IsHome && opts.ThreadID != "" {
 								renderContextMeter(c, st, cs, opts.ThreadID, opts.OnCompact)
 							}
@@ -1199,11 +1150,9 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 							if reason := composerImagesUnsupported(st, cs, opts.ThreadID); reason != "" {
 								attachTip = "Attach files (images disabled: " + reason + ")"
 							}
-							attachBtn := theme.GhostButton(c, opts.KeyPrefix+"-attach-btn", p, cs.ShowAttachBar).
-								Size(28, 28).
+							attachBtn := theme.ButtonFrame(c, opts.KeyPrefix+"-attach-btn", theme.ButtonGhost, theme.SizeDefault, cs.ShowAttachBar).
+								Width(theme.SizeDefault.Height()).
 								Padding(0).
-								Center().
-								Shrink(0).
 								Tooltip(attachTip).
 								Label("Attach files")
 							attachColor := p.TextMuted
@@ -1232,22 +1181,11 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 									if steer {
 										label, tip = "Steer", "Send into the running turn"
 									}
-									busyBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-busy-send-btn")).
-										Height(30).
-										Padding(0, 12).
-										Radius(15).
-										Border(1, p.Border).
-										Background(ui.Transparent).
-										AlignItems(ui.Center).
-										Gap(6).
-										Shrink(0).
-										Cursor(ui.CursorPointer).
-										Transition(theme.HoverFade).
+									busyBtn := theme.ButtonFrame(c, opts.KeyPrefix+"-busy-send-btn", theme.ButtonSecondary, theme.SizeDefault, false).
+										Height(composerSendSize).
+										Radius(theme.PillRadius).
 										Tooltip(tip).
 										Label(label)
-									if busyBtn.Hovered() {
-										busyBtn.Background(p.SurfaceHover)
-									}
 									busyBtn.OnClick(func() {
 										submitNow(cs.Draft)
 									})
@@ -1257,14 +1195,14 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 										} else {
 											clockIcon(c, 12, p.TextMuted)
 										}
-										ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(p.Text).SingleLine()
+										ui.Text(c, label).SingleLine()
 									})
 								}
 
 								stopBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-stop-btn")).
-									Size(30, 30).
+									Size(composerSendSize, composerSendSize).
 									Center().
-									Radius(15).
+									Radius(theme.PillRadius).
 									Shrink(0).
 									Cursor(ui.CursorPointer).
 									Tooltip("Stop run (⌘.)").
@@ -1275,13 +1213,14 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 								} else if stopBtn.Hovered() {
 									stopBg = p.AccentHover
 								}
-								stopBtn.Background(stopBtn.AnimateColor("stop-bg", stopBg, ui.Animation{Duration: 150 * time.Millisecond, Ease: theme.Ease}))
+								stopBtn.Background(stopBtn.AnimateColor("stop-bg", stopBg, composerSendAnim)).
+									InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.18))
 								if !reduceMotion {
 									pose := ui.Pose{}
 									if stopBtn.Pressed() {
 										pose.Scale = 0.97
 									}
-									stopBtn.AnimatePose(pose, ui.Animation{Duration: 140 * time.Millisecond, Ease: theme.EaseOut})
+									stopBtn.AnimatePose(pose, composerSendAnim)
 								}
 								stopBtn.OnClick(func() {
 									if opts.OnStop != nil {
@@ -1289,7 +1228,7 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 									}
 								})
 								stopBtn.Children(func() {
-									ui.Box(c).Size(10, 10).Radius(2).Background(p.AccentText)
+									ui.Box(c).Size(10, 10).Radius(theme.InnerRadius).Background(p.AccentText)
 								})
 							} else {
 								submitLabel := opts.SubmitLabel
@@ -1297,35 +1236,38 @@ func renderComposer(c *ui.Context, st *state.AppState, cs *composerState, opts c
 									submitLabel = "Send"
 								}
 								sendBtn := ui.ButtonBase(c.Key(opts.KeyPrefix+"-send-btn")).
-									Size(30, 30).
+									Size(composerSendSize, composerSendSize).
 									Center().
-									Radius(15).
+									Radius(theme.PillRadius).
 									Shrink(0).
 									Cursor(ui.CursorPointer).
 									Tooltip(submitLabel).
 									Label(submitLabel).
 									Disabled(!hasContent)
+								// The one primary control: accent when there is
+								// something to send, a quiet well otherwise.
 								sendBg := p.Accent
 								arrowCol := p.AccentText
-								if !hasContent {
-									if p.Dark {
-										sendBg = p.Text.Alpha(0.14)
-									} else {
-										sendBg = p.Text.Alpha(0.09)
-									}
-									arrowCol = p.TextMuted
-								} else if sendBtn.Pressed() {
+								switch {
+								case !hasContent:
+									sendBg = p.Active
+									arrowCol = p.TextFaint
+								case sendBtn.Pressed():
 									sendBg = p.AccentPressed
-								} else if sendBtn.Hovered() {
+								case sendBtn.Hovered():
 									sendBg = p.AccentHover
+									sendBtn.Shadow(0, 4, 14, 0, p.AccentGlow)
 								}
-								sendBtn.Background(sendBtn.AnimateColor("send-bg", sendBg, ui.Animation{Duration: 150 * time.Millisecond, Ease: theme.Ease}))
+								sendBtn.Background(sendBtn.AnimateColor("send-bg", sendBg, composerSendAnim))
+								if hasContent {
+									sendBtn.InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.18))
+								}
 								if !reduceMotion {
 									pose := ui.Pose{}
 									if sendBtn.Pressed() && hasContent {
 										pose.Scale = 0.97
 									}
-									sendBtn.AnimatePose(pose, ui.Animation{Duration: 140 * time.Millisecond, Ease: theme.EaseOut})
+									sendBtn.AnimatePose(pose, composerSendAnim)
 								}
 								sendBtn.OnClick(func() {
 									submitNow(cs.Draft)
@@ -1465,26 +1407,25 @@ func renderPromptSuggestionBar(
 ) {
 	ui.Row(c.Key(keyPrefix+"-prompt-sug-bar")).
 		FillWidth().
-		Padding(0, 14, 2, 14).
+		Padding(0, theme.Space12, theme.Space2, theme.Space12).
 		AlignItems(ui.Center).
-		Gap(6).
+		Gap(theme.Space6).
 		Shrink(0).
 		Children(func() {
 			acceptBtn := ui.ButtonBase(c.Key(keyPrefix+"-prompt-sug-accept")).
-				Height(22).
-				Padding(0, 8).
+				Height(theme.SizeCompact.Height()).
+				Padding(0, theme.Space8).
 				Radius(theme.PillRadius).
 				Background(p.AccentSoft).
-				Border(0.5, p.Accent.Alpha(0.28)).
 				AlignItems(ui.Center).
-				Gap(5).
+				Gap(theme.Space4).
 				Shrink(0).
 				Cursor(ui.CursorPointer).
 				Transition(theme.HoverFade).
 				Tooltip("Press Tab or click to insert suggested prompt").
 				Label("Accept suggested prompt")
 			if acceptBtn.Hovered() {
-				acceptBtn.Background(p.Accent.Alpha(0.20))
+				acceptBtn.Background(theme.Over(p.Hover, p.AccentSoft))
 			}
 			acceptBtn.OnClick(func() {
 				cs.Draft = suggestion
@@ -1492,12 +1433,12 @@ func renderPromptSuggestionBar(
 				cs.InputHandle.Focus(c)
 			})
 			acceptBtn.Children(func() {
-				theme.Icon(c, "sparkles", 11, tk.PrimaryInk)
-				ui.Text(c, "⇥ Tab").FontSize(11).FontWeight(550).TextColor(tk.PrimaryInk).SingleLine()
+				theme.Icon(c, "sparkles", 11, p.AccentInk)
+				theme.Label(c, theme.SmallStrong, "⇥ Tab", p.AccentInk).SingleLine()
 			})
 
 			dismissBtn := ui.ButtonBase(c.Key(keyPrefix+"-prompt-sug-dismiss")).
-				Size(22, 22).
+				Size(theme.SizeCompact.Height(), theme.SizeCompact.Height()).
 				Center().
 				Radius(theme.PillRadius).
 				Shrink(0).
@@ -1507,7 +1448,7 @@ func renderPromptSuggestionBar(
 				Label("Dismiss suggested prompt")
 			dismissCol := p.TextMuted
 			if dismissBtn.Hovered() {
-				dismissBtn.Background(p.SurfaceHover)
+				dismissBtn.Background(p.Hover)
 				dismissCol = p.Text
 			}
 			dismissBtn.OnClick(func() {
@@ -1551,49 +1492,39 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 		}
 	}
 
-	tk := novaStyle(p)
 	label, pct, limitKnown := contextMeterLabel(usage)
-	fg := tk.Muted2
+	dot, fg := p.TextFaint, p.TextMuted
 	if pct >= 85 {
-		fg = tk.Destructive
+		t := p.Tone(theme.ToneDanger)
+		dot, fg = t.Solid, t.Ink
 	} else if pct >= 65 {
-		fg = tk.WarningFg
+		t := p.Tone(theme.ToneWarning)
+		dot, fg = t.Solid, t.Ink
 	}
 
-	anchor := ui.ButtonBase(c.Key("ctx-meter-"+threadID)).
+	anchor := theme.ButtonFrame(c, "ctx-meter-"+threadID, theme.ButtonGhost, theme.SizeDefault, cs.ShowContextPop).
 		Bind(&cs.ContextHandle).
-		Height(28).
-		Padding(0, 7).
-		Radius(novaRadiusControl).
-		AlignItems(ui.Center).
-		Gap(5).
+		Padding(0, theme.Space8).
+		Gap(theme.Space6).
 		Tooltip("Context window usage").
 		Label("Context " + label)
-	if anchor.Hovered() {
-		anchor.Background(tk.Secondary)
-	}
 	anchor.OnClick(func() {
 		cs.ShowContextPop = !cs.ShowContextPop
 	})
 	anchor.Children(func() {
-		ui.Box(c).Size(6, 6).Radius(3).Background(fg)
+		theme.Dot(c, dot)
 		short := formatCompactTokens(usage.UsedTokens)
 		if limitKnown {
 			short = fmt.Sprintf("%.0f%%", pct)
 		}
-		ui.Text(c, short).
-			FontSize(12).
-			FontWeight(500).
-			TextColor(fg).
-			FontFeatures("tnum").
-			SingleLine()
+		theme.Tabular(theme.Label(c, theme.SmallStrong, short, fg)).SingleLine()
 	})
 
 	ui.Popover(c.Key("ctx-pop-"+threadID), anchor, &cs.ShowContextPop, func() {
-		ui.Column(c).Width(260).Padding(12).Gap(8).Children(func() {
+		ui.Column(c).Width(260).Padding(theme.Space12).Gap(theme.Space8).Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				ui.Text(c, "Context Window").FontSize(12.5).Bold().TextColor(p.Text)
-				ui.Text(c, label).FontSize(11).TextColor(fg).FontFeatures("tnum")
+				theme.Label(c, theme.BodyStrong, "Context Window", p.Text)
+				theme.Tabular(theme.Label(c, theme.Small, label, fg))
 			})
 
 			if limitKnown {
@@ -1605,9 +1536,9 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 					barPct = 2
 				}
 				ui.Column(c).FillWidth().Height(10).Justify(ui.Center).Children(func() {
-					ui.Row(c).FillWidth().Height(6).Radius(3).Background(p.Surface).Clip().
+					ui.Row(c).FillWidth().Height(6).Radius(theme.PillRadius).Background(p.Hover).Clip().
 						Role(ui.RoleMeter).Label("Context used").Value(fmt.Sprintf("%.0f%%", pct)).Children(func() {
-						ui.Box(c).Width(236 * barPct / 100).FillHeight().Background(fg)
+						ui.Box(c).Width(236 * barPct / 100).FillHeight().Background(dot)
 					})
 					if tickFrac, ok := contextMeterCompactTickFraction(usage); ok {
 						ui.Box(c).Key("ctx-compact-tick-"+threadID).Absolute().
@@ -1623,25 +1554,20 @@ func renderContextMeter(c *ui.Context, st *state.AppState, cs *composerState, th
 				theme.Divider(c)
 				for _, seg := range usage.Segments {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-						ui.Text(c, seg.Label).FontSize(11.5).TextColor(p.TextSecondary)
-						ui.Text(c, formatCompactTokens(seg.Tokens)).FontSize(11.5).TextColor(p.TextMuted).FontFeatures("tnum")
+						theme.Label(c, theme.Small, seg.Label, p.TextSecondary)
+						theme.Tabular(theme.Label(c, theme.Small, formatCompactTokens(seg.Tokens), p.TextMuted))
 					})
 				}
 			}
 			if usage.CompactAtTokens > 0 {
-				ui.Text(c, "Auto-compact at "+formatCompactTokens(usage.CompactAtTokens)).
-					FontSize(11).
-					TextColor(p.TextMuted)
+				theme.Label(c, theme.Small, "Auto-compact at "+formatCompactTokens(usage.CompactAtTokens), p.TextMuted)
 			}
 
 			renderThreadUsageSection(c, st, threadID)
 
 			theme.Divider(c)
 			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-				ui.PrimaryButton(c.Key("ctx-compact-"+threadID), "Compact").
-					Height(26).
-					Padding(0, 10).
-					FontSize(12).
+				theme.Button(c, "ctx-compact-"+threadID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Compact"}).
 					OnClick(func() {
 						cs.ShowContextPop = false
 						if onCompact != nil {
@@ -1920,39 +1846,28 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 
 func renderAttachBar(c *ui.Context, st *state.AppState, cs *composerState, opts composerOptions) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
 	keyPrefix := opts.KeyPrefix
 	submitAttach := func() {
 		attachLocalFile(st, cs, opts.ThreadID, cs.AttachPathText)
 	}
-	ui.Row(c.Key(keyPrefix+"-attach-bar")).
+	theme.CardSurface(ui.Row(c.Key(keyPrefix+"-attach-bar")), p).
 		FillWidth().
-		Padding(8, 10).
-		Radius(novaRadiusCard).
-		Background(tk.Card).
-		Border(0.5, tk.Border2).
+		Padding(theme.Space8).
 		AlignItems(ui.Center).
-		Gap(8).
+		Gap(theme.Space8).
 		Children(func() {
-			theme.Icon(c, "doc.text", 13, tk.Muted1)
-			inp := ui.TextInput(c.Key(keyPrefix+"-attach-input"), &cs.AttachPathText).
+			theme.Icon(c, "doc.text", theme.IconControl, p.TextMuted)
+			inp := theme.Field(c.Key(keyPrefix+"-attach-input"), &cs.AttachPathText, theme.FieldSpec{Mono: true}).
 				Bind(&cs.AttachHandle).
 				Grow(1).
-				Height(30).
-				Padding(0, 10).
-				Placeholder("Enter file path to attach (e.g. internal/app/main.go)").
-				FontSize(12)
+				Placeholder("Enter file path to attach (e.g. internal/app/main.go)")
 			inp.OnSubmit(submitAttach)
 
 			addLbl := "Attach"
 			if cs.PendingUploads > 0 {
 				addLbl = "Uploading..."
 			}
-			addBtn := ui.Button(c.Key(keyPrefix+"-attach-add"), addLbl).
-				Height(28).
-				Radius(novaRadiusControl).
-				FontSize(12).
-				Disabled(cs.PendingUploads > 0)
+			addBtn := theme.Button(c, keyPrefix+"-attach-add", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: addLbl, Disabled: cs.PendingUploads > 0})
 			addBtn.OnClick(submitAttach)
 			theme.IconButton(c.Key(keyPrefix+"-attach-close"), "xmark", "Close", false).
 				OnClick(func() { cs.ShowAttachBar = false })
@@ -1961,17 +1876,13 @@ func renderAttachBar(c *ui.Context, st *state.AppState, cs *composerState, opts 
 
 func renderEnvDraftPanel(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix, threadID string) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
-	ui.Column(c.Key(keyPrefix+"-env-panel")).
+	theme.CardSurface(ui.Column(c.Key(keyPrefix+"-env-panel")), p).
 		FillWidth().
-		Padding(10, 12).
-		Gap(6).
-		Radius(novaRadiusCard).
-		Background(tk.Card).
-		Border(0.5, tk.Border2).
+		Padding(theme.Space8, theme.Space12).
+		Gap(theme.Space6).
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				ui.Text(c, "Environment variables").FontSize(12).Bold().TextColor(p.Text)
+				theme.Label(c, theme.BodyStrong, "Environment variables", p.Text)
 				theme.IconButton(c.Key(keyPrefix+"-env-close"), "xmark", "Close", false).
 					OnClick(func() { cs.ShowEnvPanel = false })
 			})
@@ -1985,11 +1896,11 @@ func renderEnvDraftPanel(c *ui.Context, st *state.AppState, cs *composerState, k
 					FillWidth().
 					AlignItems(ui.Center).
 					Justify(ui.SpaceBetween).
-					Padding(4, 6).
-					Radius(5).
-					Background(p.Panel).
+					Padding(theme.Space2, theme.Space6).
+					Radius(theme.ControlRadius).
+					Background(p.Hover).
 					Children(func() {
-						ui.Text(c, ev.Key+"="+valText).Font("monospace").FontSize(11.5).TextColor(p.Text)
+						theme.Label(c, theme.Mono, ev.Key+"="+valText, p.Text)
 						theme.IconButton(c.Key(fmt.Sprintf("%s-rmenv-%d", keyPrefix, idx)), "xmark", "Remove", false).
 							OnClick(func() {
 								if idx >= 0 && idx < len(cs.EnvVars) {
@@ -1999,13 +1910,13 @@ func renderEnvDraftPanel(c *ui.Context, st *state.AppState, cs *composerState, k
 					})
 			}
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-				ui.TextInput(c.Key(keyPrefix+"-env-key"), &cs.NewEnvKey).Width(140).Placeholder("KEY").FontSize(12)
-				valInput := ui.TextInput(c.Key(keyPrefix+"-env-val"), &cs.NewEnvVal).Grow(1).Placeholder("VALUE").FontSize(12)
+				theme.Field(c.Key(keyPrefix+"-env-key"), &cs.NewEnvKey, theme.FieldSpec{Mono: true}).Width(140).Placeholder("KEY")
+				valInput := theme.Field(c.Key(keyPrefix+"-env-val"), &cs.NewEnvVal, theme.FieldSpec{Mono: true}).Grow(1).Placeholder("VALUE")
 				if cs.NewEnvSecret {
 					valInput.Password()
 				}
 				ui.Checkbox(c.Key(keyPrefix+"-env-sec"), &cs.NewEnvSecret, "Secret")
-				ui.Button(c.Key(keyPrefix+"-env-add"), "Add").Height(26).FontSize(12).OnClick(func() {
+				theme.Button(c, keyPrefix+"-env-add", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Add"}).OnClick(func() {
 					k := strings.TrimSpace(cs.NewEnvKey)
 					if k == "" {
 						return
@@ -2174,44 +2085,26 @@ func renderMentionPopup(c *ui.Context, st *state.AppState, cs *composerState, ke
 		return
 	}
 	p := theme.Current(c)
-	tk := novaStyle(p)
-	ui.Column(c.Key(keyPrefix+"-mention-pop")).
+	theme.PopoverSurface(ui.Column(c.Key(keyPrefix+"-mention-pop")), p).
 		FillWidth().
-		Padding(6).
-		Gap(2).
-		Radius(novaRadiusCard).
-		Background(tk.Card).
-		Border(0.5, tk.Border2).
-		Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.08)).
+		Padding(theme.Space4).
+		Transition(theme.Enter(c, theme.EnterPop)).
 		Children(func() {
-			ui.Row(c).Padding(2, 6, 4, 6).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				ui.Text(c, "Mention file or symbol").FontSize(11.5).FontWeight(500).TextColor(tk.Muted2)
-				ui.Text(c, "@"+query).Font("monospace").FontSize(11.5).TextColor(tk.PrimaryInk)
-			})
+			theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Mention file or symbol", Trailing: func() {
+				theme.Label(c, theme.Mono, "@"+query, p.AccentInk).SingleLine()
+			}})
 			for i, item := range items {
 				cand := item
-				row := ui.ButtonBase(c.Key(fmt.Sprintf("%s-ment-%d", keyPrefix, i))).
-					FillWidth().
-					Height(28).
-					Padding(0, 8).
-					Radius(novaRadiusControl).
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					Gap(8).
+				row := theme.ListRow(c, fmt.Sprintf("%s-ment-%d", keyPrefix, i), theme.ListRowSpec{}).
 					Label("Mention " + cand.Label)
-				if row.Hovered() {
-					row.Background(tk.Secondary)
-				}
 				row.OnClick(func() {
 					replaceTrailingToken(&cs.Draft, "@"+cand.Value+" ")
 					cs.InputHandle.Focus(c)
 				})
 				row.Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(6).Grow(1).Children(func() {
-						theme.Icon(c, cand.Icon, 12, tk.Muted1)
-						ui.Text(c, cand.Label).FontSize(12.5).TextColor(p.Text).SingleLine()
-					})
-					theme.Badge(c, cand.Kind, tk.Muted2, tk.Secondary)
+					theme.Icon(c, cand.Icon, theme.IconControl, p.TextMuted)
+					theme.Label(c, theme.Body, cand.Label, p.Text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					theme.NeutralChip(c, cand.Kind)
 				})
 			}
 		})
@@ -2286,31 +2179,16 @@ func renderSlashPopup(c *ui.Context, st *state.AppState, cs *composerState, opts
 		return
 	}
 	p := theme.Current(c)
-	tk := novaStyle(p)
-	ui.Column(c.Key(opts.KeyPrefix+"-slash-pop")).
+	theme.PopoverSurface(ui.Column(c.Key(opts.KeyPrefix+"-slash-pop")), p).
 		FillWidth().
-		Padding(6).
-		Gap(2).
-		Radius(novaRadiusCard).
-		Background(tk.Card).
-		Border(0.5, tk.Border2).
-		Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.08)).
+		Padding(theme.Space4).
+		Transition(theme.Enter(c, theme.EnterPop)).
 		Children(func() {
-			ui.Text(c, "Slash commands").FontSize(11.5).FontWeight(500).TextColor(tk.Muted2).Padding(2, 6, 4, 6)
+			theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Slash commands"})
 			for _, cmd := range matches {
 				sc := cmd
-				row := ui.ButtonBase(c.Key(opts.KeyPrefix+"-slash-"+sc.Command)).
-					FillWidth().
-					Height(28).
-					Padding(0, 8).
-					Radius(novaRadiusControl).
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					Gap(8).
+				row := theme.ListRow(c, opts.KeyPrefix+"-slash-"+sc.Command, theme.ListRowSpec{}).
 					Label(sc.Command + " " + sc.Label)
-				if row.Hovered() {
-					row.Background(tk.Secondary)
-				}
 				row.OnClick(func() {
 					if sc.Command == "/review" {
 						cs.Draft = "Please review the current git diff for bugs, edge cases, and regressions."
@@ -2327,13 +2205,11 @@ func renderSlashPopup(c *ui.Context, st *state.AppState, cs *composerState, opts
 					}
 				})
 				row.Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(7).Grow(1).Children(func() {
-						theme.Icon(c, sc.Icon, 12, tk.Muted1)
-						ui.Text(c, sc.Command).Font("monospace").FontSize(12).FontWeight(500).TextColor(p.Text).SingleLine()
-						ui.Text(c, sc.Description).FontSize(12).TextColor(tk.Muted2).SingleLine()
-					})
+					theme.Icon(c, sc.Icon, theme.IconControl, p.TextMuted)
+					theme.Label(c, theme.Mono, sc.Command, p.Text).SingleLine().Shrink(0)
+					theme.Label(c, theme.Small, sc.Description, p.TextMuted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 					if sc.IsSkill {
-						theme.Badge(c, "skill", tk.PrimaryInk, p.AccentSoft)
+						theme.TonalChip(c, theme.ToneAccent, "skill")
 					}
 				})
 			}
@@ -2901,18 +2777,17 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 	wsDisplay := truncateLabel(wsLabel, 24)
 	branchDisplay := truncateLabel(branch, 22)
 
-	tk := novaStyle(p)
 	return ui.Row(c.Key("composer-footer-"+threadID)).
 		FillWidth().
-		MinHeight(28).
-		Padding(8, 6, 0, 6).
+		MinHeight(theme.SizeDefault.Height()).
+		Padding(theme.Space8, theme.Space6, 0, theme.Space6).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
-		Gap(8).
+		Gap(theme.Space8).
 		Shrink(0).
 		Children(func() {
-			// Left: Subtle ghost strip for host, workspace/project/worktree, and branch switcher
-			ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(6).Children(func() {
+			// Left: quiet ghost controls for host, workspace and branch.
+			ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Clip().AlignItems(ui.Center).Gap(theme.Space2).Children(func() {
 				if th != nil && st != nil && st.IsRemoteHost(th.HostID) {
 					hostIcon := "laptopcomputer"
 					if pid, ok := state.ParseCloudProviderHostID(th.HostID); ok {
@@ -2925,44 +2800,10 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 						}
 					}
 					hostName := st.HostDisplayName(th.HostID)
-					ui.Row(c.Key("footer-host-badge-"+threadID)).
-						Height(22).
-						Padding(0, 6).
-						Radius(novaRadiusControl).
-						Background(p.SurfaceHover).
-						AlignItems(ui.Center).
-						Gap(4).
-						Shrink(0).
-						Children(func() {
-							theme.Icon(c, hostIcon, 11, p.TextMuted)
-							ui.Text(c, hostName).FontSize(11.5).FontWeight(500).TextColor(p.TextMuted).SingleLine()
-						})
+					envControl(c.Key("footer-host-badge-"+threadID), hostIcon, hostName, "Host: "+hostName, "", false)
 				}
 
-				wsBtn := ui.ButtonBase(c.Key("footer-workspace-"+threadID)).
-					Height(24).
-					Padding(0, 6).
-					Radius(novaRadiusControl).
-					AlignItems(ui.Center).
-					Gap(4).
-					Shrink(1).
-					MinWidth(0).
-					Cursor(ui.CursorPointer).
-					Transition(theme.HoverFade).
-					Tooltip("Workspace: " + wsLabel).
-					Label("Workspace " + wsLabel)
-				wfg := p.TextMuted
-				if wsBtn.Hovered() {
-					wsBtn.Background(p.SurfaceHover)
-					wfg = p.Text
-				} else {
-					wsBtn.Background(ui.Transparent)
-				}
-				wsBtn.Children(func() {
-					theme.Icon(c, wsIcon, 12, wfg)
-					ui.Text(c, wsDisplay).FontSize(12).FontWeight(500).TextColor(wfg).SingleLine()
-					theme.Icon(c, "chevron.down", 9.5, p.TextFaint)
-				})
+				wsBtn := envControl(c.Key("footer-workspace-"+threadID), wsIcon, wsDisplay, "Workspace "+wsLabel, "Workspace: "+wsLabel, true)
 				wsBtn.PopoverMenuButton(func(m *ui.Menu) {
 					if st != nil && len(st.Projects) > 0 {
 						for _, pr := range st.Projects {
@@ -3052,30 +2893,7 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 					Self: ui.AnchorBottomStart,
 				})
 
-				branchBtn := ui.ButtonBase(c.Key("footer-branch-"+threadID)).
-					Height(24).
-					Padding(0, 6).
-					Radius(novaRadiusControl).
-					AlignItems(ui.Center).
-					Gap(4).
-					Shrink(1).
-					MinWidth(0).
-					Cursor(ui.CursorPointer).
-					Transition(theme.HoverFade).
-					Tooltip("Branch: " + branch).
-					Label("Branch " + branch)
-				bfg := p.TextMuted
-				if branchBtn.Hovered() {
-					branchBtn.Background(p.SurfaceHover)
-					bfg = p.Text
-				} else {
-					branchBtn.Background(ui.Transparent)
-				}
-				branchBtn.Children(func() {
-					theme.Icon(c, "arrow.triangle.pull", 11.5, bfg)
-					ui.Text(c, branchDisplay).Font("monospace").FontSize(12).FontWeight(500).TextColor(bfg).SingleLine()
-					theme.Icon(c, "chevron.down", 9.5, p.TextFaint)
-				})
+				branchBtn := envControl(c.Key("footer-branch-"+threadID), "arrow.triangle.pull", branchDisplay, "Branch "+branch, "Branch: "+branch, true)
 				branchBtn.PopoverMenuButton(func(m *ui.Menu) {
 					for _, b := range branchChoices {
 						br := b
@@ -3119,18 +2937,10 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 				deletions = diffStat.Deletions
 				files = diffStat.FilesChanged
 			}
-			diffChip := ui.ButtonBase(c.Key("footer-diffstat-"+threadID)).
-				Height(24).
-				Padding(0, 7).
-				Radius(novaRadiusControl).
-				AlignItems(ui.Center).
-				Gap(5).
-				Shrink(0).
+			diffChip := theme.ButtonFrame(c, "footer-diffstat-"+threadID, theme.ButtonGhost, theme.SizeCompact, false).
+				Padding(0, theme.Space6).
 				Tooltip("Open Diffs pane (⌘D)").
 				Label(fmt.Sprintf("Diff stat +%d -%d", additions, deletions))
-			if diffChip.Hovered() {
-				diffChip.Background(tk.Secondary)
-			}
 			diffChip.OnClick(func() {
 				if st != nil {
 					st.OpenPaneTab(threadID, "", state.PaneTab{
@@ -3141,30 +2951,14 @@ func renderComposerFooter(c *ui.Context, st *state.AppState, cs *composerState, 
 				}
 			})
 			diffChip.Children(func() {
-				theme.Icon(c, "doc.on.doc", 11.5, tk.Muted2)
-				ui.Text(c, fmt.Sprintf("+%d", additions)).
-					Font("monospace").
-					FontSize(12).
-					FontWeight(500).
-					TextColor(tk.DiffAdd).
-					FontFeatures("tnum").
-					SingleLine()
-				ui.Text(c, fmt.Sprintf("-%d", deletions)).
-					Font("monospace").
-					FontSize(12).
-					FontWeight(500).
-					TextColor(tk.DiffDel).
-					FontFeatures("tnum").
-					SingleLine()
+				theme.Icon(c, "doc.on.doc", 12, p.TextMuted)
+				theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("+%d", additions), p.DiffAdd)).SingleLine()
+				theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("−%d", deletions), p.DiffDel)).SingleLine()
 				if files > 0 {
-					ui.Text(c, fmt.Sprintf("(%d)", files)).
-						FontSize(11).
-						TextColor(tk.Muted2).
-						FontFeatures("tnum").
-						SingleLine()
+					theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("%d files", files), p.TextMuted)).SingleLine()
 				}
 			})
-		})
+			})
 }
 
 func truncateLabel(s string, maxRunes int) string {

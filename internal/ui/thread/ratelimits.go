@@ -63,18 +63,18 @@ func renderRateLimitBanner(c *ui.Context, st *state.AppState, threadID string) {
 	if willAutoResume(st, target.thread, w) {
 		text += " · will resume automatically"
 	}
+	danger := p.Tone(theme.ToneDanger)
 	ui.Row(c.Key("limit-banner-"+threadID)).
 		FillWidth().
-		Padding(8, 12).
-		Gap(8).
-		Radius(10).
+		Padding(theme.Space8, theme.Space12).
+		Gap(theme.Space8).
+		Radius(theme.CardRadius).
 		AlignItems(ui.Center).
-		Background(p.Red.Alpha(0.10)).
-		Border(1, p.Red.Alpha(0.35)).
+		Background(danger.Soft).
 		Label(text).
 		Children(func() {
-			theme.Icon(c, "exclamationmark.octagon", 13, p.Red)
-			ui.Text(c, text).FontSize(12).TextColor(p.Text).Grow(1)
+			theme.Icon(c, "exclamationmark.octagon", theme.IconControl, danger.Solid)
+			theme.Label(c, theme.Body, text, danger.Ink).Grow(1)
 		})
 }
 
@@ -100,9 +100,9 @@ func renderThreadUsageSection(c *ui.Context, st *state.AppState, threadID string
 	p := threadPalette(c, st)
 	theme.Divider(c)
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-		ui.Text(c, "This thread").FontSize(12).Bold().TextColor(p.Text)
+		theme.Label(c, theme.BodyStrong, "This thread", p.Text)
 		if res, ok := st.ThreadUsage(threadID); ok {
-			ui.Text(c, fmt.Sprintf("%d %s", len(res.Runs), pluralRuns(len(res.Runs)))).FontSize(11).TextColor(p.TextMuted)
+			theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("%d %s", len(res.Runs), pluralRuns(len(res.Runs))), p.TextMuted))
 		}
 	})
 	res, ok := st.ThreadUsage(threadID)
@@ -111,14 +111,14 @@ func renderThreadUsageSection(c *ui.Context, st *state.AppState, threadID string
 		if !st.ThreadUsageLoading(threadID) {
 			msg = "Usage unavailable"
 		}
-		ui.Text(c, msg).FontSize(11).TextColor(p.TextMuted)
+		theme.Label(c, theme.Small, msg, p.TextMuted)
 		return
 	}
 	u := res.Usage
 	row := func(label, value string) {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			ui.Text(c, label).FontSize(11.5).TextColor(p.TextSecondary)
-			ui.Text(c, value).FontSize(11.5).TextColor(p.TextMuted).FontFeatures("tnum")
+			theme.Label(c, theme.Small, label, p.TextSecondary)
+			theme.Tabular(theme.Label(c, theme.Small, value, p.TextMuted))
 		})
 	}
 	row("Input", formatCompactTokens(u.InputTokens))

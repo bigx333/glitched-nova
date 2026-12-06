@@ -250,9 +250,9 @@ func renderAttachmentThumbs(c *ui.Context, cs *composerState, keyPrefix string, 
 	}
 	ui.Row(c.Key(keyPrefix+"-thumbs")).
 		FillWidth().
-		Padding(12, 14, 0, 14).
+		Padding(theme.Space12, theme.Space12, 0, theme.Space12).
 		Wrap().
-		Gap(8).
+		Gap(theme.Space8).
 		Children(func() {
 			for _, att := range cs.Attachments {
 				if att.Thumb == nil {
@@ -264,11 +264,11 @@ func renderAttachmentThumbs(c *ui.Context, cs *composerState, keyPrefix string, 
 						attachmentThumbImage(c, a.Thumb, "Preview of "+a.Filename)
 						rm := ui.ButtonBase(c.Key(keyPrefix+"-rmatt-"+a.ID)).
 							Absolute().
-							Top(3).
-							Right(3).
+							Top(theme.Space4).
+							Right(theme.Space4).
 							Size(18, 18).
 							Center().
-							Radius(9).
+							Radius(theme.PillRadius).
 							Background(ui.RGBA(0, 0, 0, 0.6)).
 							Label("Remove " + a.Filename)
 						if rm.Hovered() {
@@ -291,10 +291,10 @@ func attachmentThumbFrame(el ui.Element, filename string, tk novaTokens) ui.Elem
 	return el.
 		Size(attachmentThumbSize, attachmentThumbSize).
 		Shrink(0).
-		Radius(8).
+		Radius(theme.RowRadius).
 		Clip().
 		Background(tk.Secondary).
-		Border(0.5, tk.Border1).
+		Border(theme.HairlineWidth, tk.Border2).
 		Tooltip(filename)
 }
 
