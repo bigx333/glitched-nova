@@ -68,9 +68,10 @@ func usageFooterSized(t *testing.T, height int, hosts []protocol.Host, nav state
 	return st, tt, pal, frames
 }
 
-// settleFrame builds a frame and lets the color fades it started finish (a
-// control's fill fades in as it mounts or changes state), so a frame count
-// taken next measures only timer wakeups.
+// settleFrame builds a frame and lets the color fades it started finish
+// (controls fade their fills when the appearance or their state changes, as
+// the tester's switch to dark does), so a frame count taken next measures
+// only timer wakeups.
 func settleFrame(tt *ui.Tester) {
 	tt.Frame()
 	tt.Advance(theme.MotionSlow)
