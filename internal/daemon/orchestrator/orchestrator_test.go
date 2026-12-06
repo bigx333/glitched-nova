@@ -2119,3 +2119,170 @@ func TestEngine_PromptSuggestionsFallbackPredictorForNonNativeProvider(t *testin
 		t.Fatalf("expected PromptSuggestionCaptainPrompt in Captain fallback turn, got %q", capFBTurn.Text)
 	}
 }
+
+func TestEditMessageDoesNotDuplicateUserMessage(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	mock := provider.NewMockAdapter(
+		provider.MockTurnScript{TextChunks: []string{"Reply 1"}, Outcome: "settled"},
+		provider.MockTurnScript{TextChunks: []string{"Reply 2"}, Outcome: "settled"},
+	)
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           provider.NewRegistry(mock),
+		EffectPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	eng.StartEffectWorkers(ctx)
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Title:      "Edit Thread",
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-fast",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	first, err := eng.SendMessage(ctx, "cmd-edit-1", protocol.MessageSendParams{
+		ThreadID: th.ID,
+		Text:     "original prompt",
+	})
+	if err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		got, err := st.GetThread(ctx, th.ID)
+		return err == nil && got.Status == protocol.ThreadStatusIdle && got.ActiveRunID == ""
+	}, "turn 1 did not settle")
+
+	edited, err := eng.EditMessage(ctx, "cmd-edit-2", protocol.MessageEditParams{
+		ThreadID:  th.ID,
+		MessageID: first.Message.ID,
+		Text:      "edited prompt",
+	})
+	if err != nil {
+		t.Fatalf("EditMessage: %v", err)
+	}
+	if edited.Run == nil {
+		t.Fatalf("EditMessage returned nil run")
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		run, err := st.GetRun(ctx, edited.Run.ID)
+		if err != nil || run.Status != protocol.RunStatusCompleted {
+			return false
+		}
+		got, err := st.GetThread(ctx, th.ID)
+		return err == nil && got.Status == protocol.ThreadStatusIdle && got.ActiveRunID == ""
+	}, "turn 2 after EditMessage did not settle")
+
+	msgs, err := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 50})
+	if err != nil {
+		t.Fatalf("ListMessages: %v", err)
+	}
+	var activeUsers []protocol.Message
+	for _, m := range msgs.Messages {
+		if m.Role == protocol.RoleUser {
+			activeUsers = append(activeUsers, m)
+		}
+	}
+	if len(activeUsers) != 1 {
+		t.Fatalf("expected 1 active user message after EditMessage, got %d: %+v", len(activeUsers), activeUsers)
+	}
+	if activeUsers[0].Text != "edited prompt" || activeUsers[0].ActiveVersion != 2 {
+		t.Fatalf("active user message = (text=%q, activeVersion=%d), want (text=%q, activeVersion=2)",
+			activeUsers[0].Text, activeUsers[0].ActiveVersion, "edited prompt")
+	}
+	if activeUsers[0].RunID != edited.Run.ID {
+		t.Fatalf("active user message runID = %q, want %q", activeUsers[0].RunID, edited.Run.ID)
+	}
+}
+
+func TestSettleSupersededRunPreservesNewActiveRunState(t *testing.T) {
+	noAck := false
+	ctx := context.Background()
+	st := openTestStore(t)
+	mock := provider.NewMockAdapter(
+		provider.MockTurnScript{
+			TextChunks: []string{"Before steer.", " Done."},
+			StepDelay:  50 * time.Millisecond,
+			AckSteers:  &noAck,
+		},
+		provider.MockTurnScript{
+			TextChunks:       []string{"Run B streaming"},
+			WaitUntilStopped: true,
+		},
+	)
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           provider.NewRegistry(mock),
+		EffectPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	eng.StartEffectWorkers(ctx)
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Title:      "Superseded Active Run",
+		ProviderID: provider.MockDriverID,
+		ModelID:    "mock-fast",
+	})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+
+	resA, err := eng.SendMessage(ctx, "cmd-run-a", protocol.MessageSendParams{
+		ThreadID: th.ID,
+		Text:     "prompt A",
+	})
+	if err != nil {
+		t.Fatalf("SendMessage runA: %v", err)
+	}
+	runAID := resA.Run.ID
+	waitUntil(t, 3*time.Second, func() bool {
+		return streamedText(eng, th.ID) == "Before steer."
+	}, "pre-steer text did not stream")
+	as := sessionFor(t, eng, th.ID)
+	steerAndAwaitWrite(t, ctx, eng, as, th.ID, "Follow up")
+	waitUntil(t, 3*time.Second, func() bool {
+		return eng.followUpPending(th.ID)
+	}, "follow-up was not armed at provider turn end")
+	eng.handleProviderEvent(ctx, as, textEvent("api-msg-superseded", "Partial follow-up."))
+	if !eng.hasActiveRun(th.ID) {
+		t.Fatal("follow-up output did not reopen runA")
+	}
+
+	thread, err := st.GetThread(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("GetThread: %v", err)
+	}
+	resB, err := eng.startTurnLocked(ctx, "cmd-run-b", thread, protocol.MessageSendParams{
+		ThreadID: th.ID,
+		Text:     "prompt B",
+	}, thread.ProviderID, thread.ModelID, thread.Effort, thread.Speed, thread.PermissionMode)
+	if err != nil {
+		t.Fatalf("startTurnLocked runB: %v", err)
+	}
+	runBID := resB.Run.ID
+
+	waitUntil(t, 3*time.Second, func() bool {
+		runA, errA := st.GetRun(ctx, runAID)
+		runB, errB := st.GetRun(ctx, runBID)
+		return errA == nil && runA.Status == protocol.RunStatusCompleted &&
+			errB == nil && runB.Status == protocol.RunStatusRunning
+	}, "runB did not supersede runA")
+
+	got, err := st.GetThread(ctx, th.ID)
+	if err != nil {
+		t.Fatalf("GetThread while runB in flight: %v", err)
+	}
+	if got.Status != protocol.ThreadStatusWorking || got.ActiveRunID != runBID {
+		t.Fatalf("thread while runB in flight = (status=%q, activeRunID=%q), want (status=%q, activeRunID=%q)",
+			got.Status, got.ActiveRunID, protocol.ThreadStatusWorking, runBID)
+	}
+}
