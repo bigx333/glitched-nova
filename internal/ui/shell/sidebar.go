@@ -419,8 +419,7 @@ func AppSidebar(c *ui.Context, st *state.AppState) ui.Element {
 					ui.Row(c.Key("sb-split-toggle")).
 						Padding(2).
 						Radius(theme.CardRadius).
-						Background(p.SurfaceHover).
-						Border(theme.HairlineWidth, p.Border).
+						Background(p.Hover).
 						Gap(2).
 						Children(func() {
 							renderMiniSegment(c, "sb-seg-threads", "Threads", st.Sidebar.ActiveSplitTab == state.SplitTabThreads, func() {
@@ -433,23 +432,23 @@ func AppSidebar(c *ui.Context, st *state.AppState) ui.Element {
 				} else {
 					// Hybrid mode: Nova home logo button
 					brand := ui.ButtonBase(c.Key("sb-brand")).
-						Height(28).
-						Padding(0, 6).
-						Radius(theme.SidebarRowRadius).
+						Height(theme.SizeDefault.Height()).
+						Padding(0, theme.Space6).
+						Radius(theme.RowRadius).
 						AlignItems(ui.Center).
 						Gap(6).
 						Cursor(ui.CursorPointer).
 						Transition(theme.HoverFade).
 						Label("Nova Home")
 					if brand.Hovered() {
-						brand.Background(p.SurfaceHover)
+						brand.Background(p.Hover)
 					}
 					brand.OnClick(func() {
 						st.Navigate(state.Route{Kind: state.RouteNew})
 					})
 					brand.Children(func() {
 						theme.AppLogo(c, 22)
-						ui.Text(c, "Glitched Nova").FontSize(13.5).FontWeight(560).TextColor(p.Text).SingleLine()
+						theme.Label(c, theme.BodyStrong, "Glitched Nova", p.Text).SingleLine()
 					})
 				}
 
@@ -468,23 +467,20 @@ func AppSidebar(c *ui.Context, st *state.AppState) ui.Element {
 		// Optional Top Nav Pages mode
 		if st.Sidebar.NavPosition == state.NavTop {
 			renderTopNavPages(c, st)
-			theme.Divider(c)
 		}
 
 		// Filter & View Controls row (filter input + grouping/layout popover)
 		ui.Row(c.Key("sb-filter-row")).
 			FillWidth().
 			AlignItems(ui.Center).
-			Gap(4).
-			Padding(2, 2, 4, 2).
+			Gap(theme.Space4).
+			Padding(0, 0, theme.Space4, 0).
 			Shrink(0).
 			Children(func() {
-				ui.TextInput(c.Key("sb-thread-filter"), &st.Sidebar.ThreadFilter).
+				theme.Field(c.Key("sb-thread-filter"), &st.Sidebar.ThreadFilter, theme.FieldSpec{}).
 					Bind(&st.Sidebar.FilterInputHandle).
 					Placeholder("Filter threads...").
-					Grow(1).
-					Height(28).
-					Padding(0, 10)
+					Grow(1)
 
 				optsBtn := theme.IconButton(c.Key("sb-view-opts"), "ellipsis", "Sidebar display options", false)
 				optsBtn.PopoverMenuButton(func(m *ui.Menu) {
@@ -599,26 +595,22 @@ func AppSidebar(c *ui.Context, st *state.AppState) ui.Element {
 func renderMiniSegment(c *ui.Context, key, label string, active bool, onClick func()) {
 	p := theme.Current(c)
 	btn := ui.ButtonBase(c.Key(key)).
-		Height(24).
-		Padding(0, 8).
+		Height(theme.SizeCompact.Height()).
+		Padding(0, theme.Space8).
 		Radius(theme.ControlRadius).
 		Center().
+		Transition(theme.PressFade).
 		Label(label)
 	fg := p.TextSecondary
 	if active {
-		btn.Background(p.Card).Border(theme.HairlineWidth, p.CardHairline)
-		if p.Dark {
-			btn.Shadow(0, 0, 0, 1, p.CardShadow)
-		} else {
-			btn.Shadow(0, 0.5, 1.5, 0, p.CardShadow)
-		}
+		btn.Background(p.Thumb).Border(theme.HairlineWidth, p.Border).Shadow(0, 1, 2, 0, p.ShadowKey)
 		fg = p.Text
 	} else if btn.Hovered() {
 		fg = p.Text
 	}
 	btn.OnClick(onClick)
 	btn.Children(func() {
-		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
+		theme.Label(c, theme.SmallStrong, label, fg).SingleLine()
 	})
 }
 
@@ -629,50 +621,55 @@ func navPageMatchesRoute(pageRoute, activeKind state.RouteKind) bool {
 	return pageRoute == state.RouteDrive && (activeKind == state.RouteMemory || activeKind == state.RouteExplore)
 }
 
+// navPageCount is the count badge a top-nav page shows: open issues, open
+// pull requests, and the threads that need you.
+func navPageCount(st *state.AppState, route state.RouteKind) int {
+	switch route {
+	case state.RouteIssues:
+		return st.OpenIssuesCount()
+	case state.RoutePulls:
+		n := 0
+		for _, pr := range st.Pulls {
+			if pr.State == protocol.PullStateOpen || pr.State == protocol.PullStateDraft {
+				n++
+			}
+		}
+		return n
+	case state.RouteThreads:
+		return len(AttentionThreads(st))
+	}
+	return 0
+}
+
 func renderTopNavPages(c *ui.Context, st *state.AppState) {
 	p := theme.Current(c)
 	activeRoute := st.ActiveRoute()
-	openIssues := st.OpenIssuesCount()
 
-	ui.Column(c.Key("sb-top-nav")).FillWidth().Gap(1).Shrink(0).Children(func() {
+	ui.Column(c.Key("sb-top-nav")).FillWidth().Gap(1).Padding(0, 0, theme.Space6, 0).Shrink(0).Children(func() {
 		for _, page := range st.Sidebar.NavPages {
 			if !page.Visible {
 				continue
 			}
 			pg := page
 			isCurrent := navPageMatchesRoute(pg.Route, activeRoute.Kind)
-			row := ui.ButtonBase(c.Key("topnav-"+pg.ID)).
-				FillWidth().
-				Height(30).
-				Padding(0, 8).
-				Radius(theme.SidebarRowRadius).
-				AlignItems(ui.Center).
-				Justify(ui.SpaceBetween).
-				Cursor(ui.CursorPointer).
-				Label(pg.Label)
-			fg := p.TextMuted
-			ic := p.TextMuted
+			row := theme.ListRow(c, "topnav-"+pg.ID, theme.ListRowSpec{Height: 30, Selected: isCurrent}).Label(pg.Label)
+			fg := p.TextSecondary
 			if isCurrent {
-				row.Background(p.SurfaceActive)
 				fg = p.Text
-				ic = p.Text
-			} else if row.Hovered() {
-				row.Background(p.SurfaceHover).Transition(theme.HoverFade)
-				fg = p.Text
-				ic = p.Text
-			} else {
-				row.Background(ui.Transparent).Transition(theme.HoverFade)
 			}
 			row.OnClick(func() {
 				st.Navigate(state.Route{Kind: pg.Route})
 			})
 			row.Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-					theme.Icon(c, pg.Icon, 14, ic)
-					ui.Text(c, pg.Label).FontSize(13).FontWeight(500).TextColor(fg).SingleLine()
-				})
-				if pg.Route == state.RouteIssues && openIssues > 0 {
-					theme.Badge(c, fmt.Sprintf("%d", openIssues), p.TextMuted, p.SurfaceHover)
+				theme.Icon(c, pg.Icon, theme.IconRow, fg)
+				theme.Label(c, theme.Body, pg.Label, fg).SingleLine().Grow(1)
+				n := navPageCount(st, pg.Route)
+				switch {
+				case n == 0:
+				case pg.Route == state.RouteThreads:
+					theme.TonalChip(c, theme.ToneWarning, fmt.Sprintf("%d", n))
+				default:
+					theme.CountChip(c, n)
 				}
 			})
 		}
@@ -705,6 +702,43 @@ func captainCrewStats(st *state.AppState, capThread protocol.Thread) (crewCount,
 	return crewCount, activeCrew
 }
 
+// sidebarGroupHeader builds a collapsible group heading in the SectionLabel
+// language: caption title, faint tabular count, and a chevron that shows only
+// while the heading is hovered or the group is collapsed. Ask Clicked on it.
+func sidebarGroupHeader(c *ui.Context, key, title string, count int, showCount, collapsed bool) ui.Element {
+	p := theme.Current(c)
+	hdr := ui.ButtonBase(c.Key(key)).
+		Height(theme.SizeDefault.Height()).
+		Padding(0, theme.Space8).
+		Radius(theme.RowRadius).
+		AlignItems(ui.Center).
+		Gap(theme.Space6).
+		Cursor(ui.CursorPointer).
+		Transition(theme.HoverFade).
+		Label(title)
+	hovered := hdr.Hovered()
+	titleColor := p.TextMuted
+	if hovered {
+		hdr.Background(p.Hover)
+		titleColor = p.TextSecondary
+	}
+	hdr.Children(func() {
+		theme.Label(c, theme.Caption, title, titleColor).SingleLine()
+		if showCount {
+			theme.Tabular(theme.Label(c, theme.Caption, fmt.Sprintf("%d", count), p.TextFaint)).SingleLine()
+		}
+		ui.Box(c).Grow(1)
+		if hovered || collapsed {
+			chev := "chevron.down"
+			if collapsed {
+				chev = "chevron.right"
+			}
+			theme.Icon(c, chev, 10, p.TextFaint)
+		}
+	})
+	return hdr
+}
+
 func renderSidebarCaptains(c *ui.Context, st *state.AppState, collapsible bool) {
 	p := theme.Current(c)
 	filter := strings.ToLower(strings.TrimSpace(st.Sidebar.ThreadFilter))
@@ -734,78 +768,34 @@ func renderSidebarCaptains(c *ui.Context, st *state.AppState, collapsible bool) 
 	if collapsible {
 		ui.Row(c.Key("sb-captains-hdr")).
 			FillWidth().
-			Height(28).
-			Padding(0, 2).
+			Padding(theme.Space4, 0, 0, 0).
 			AlignItems(ui.Center).
 			Justify(ui.SpaceBetween).
 			Gap(4).
 			Children(func() {
-				toggle := ui.ButtonBase(c.Key("tgrp-"+groupKey)).
-					Grow(1).
-					Height(26).
-					Padding(0, 6).
-					Radius(theme.SidebarRowRadius).
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					Cursor(ui.CursorPointer).
-					Transition(theme.HoverFade).
-					Label("Captains")
-				hdrColor := p.TextFaint
-				if toggle.Hovered() {
-					toggle.Background(p.SurfaceHover)
-					hdrColor = p.TextMuted
-				}
+				toggle := sidebarGroupHeader(c, "tgrp-"+groupKey, "Captains", len(visible), totalCaptains > 0, collapsed).Grow(1)
 				toggle.OnClick(func() {
 					if st.Sidebar.CollapsedGroups == nil {
 						st.Sidebar.CollapsedGroups = make(map[string]bool)
 					}
 					st.Sidebar.CollapsedGroups[groupKey] = !collapsed
 				})
-				toggle.Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
-						chev := "chevron.down"
-						if collapsed {
-							chev = "chevron.right"
-						}
-						theme.Icon(c, chev, 10, p.TextFaint)
-						ui.Text(c, "Captains").FontSize(11).FontWeight(600).LetterSpacing(0.4).TextColor(hdrColor).SingleLine()
-					})
-					if totalCaptains > 0 {
-						ui.Text(c, fmt.Sprintf("%d", len(visible))).FontSize(10.5).TextColor(p.TextFaint).FontFeatures("tnum")
-					}
-				})
 
-				addBtn := ui.ButtonBase(c.Key("sb-new-captain")).
-					Size(24, 24).
-					Center().
-					Radius(theme.ControlRadius).
-					Tooltip("New Captain").
-					Label("New Captain").
-					Shrink(0)
-				addFg := p.TextMuted
-				switch {
-				case st.ShowNewCaptainModal:
-					addBtn.Background(p.SurfaceActive)
-					addFg = p.Text
-				case addBtn.Pressed():
-					addBtn.Background(p.SurfacePressed)
-					addFg = p.Text
-				case addBtn.Hovered():
-					addBtn.Background(p.SurfaceHover)
-					addFg = p.Text
-				}
-				addBtn.OnClick(func() {
+				theme.Button(c, "sb-new-captain", theme.ButtonSpec{
+					Variant: theme.ButtonGhost,
+					Size:    theme.SizeCompact,
+					Icon:    "plus",
+					Tooltip: "New Captain",
+					Active:  st.ShowNewCaptainModal,
+				}).OnClick(func() {
 					st.OpenNewCaptainModal()
-				})
-				addBtn.Children(func() {
-					theme.Icon(c, "plus", 12, addFg)
 				})
 			})
 	} else {
-		theme.SectionHeader(c, "Captains", func() {
-			theme.IconButton(c.Key("sb-new-captain"), "plus", "New Captain", st.ShowNewCaptainModal).
+		theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Captains", Trailing: func() {
+			theme.Button(c, "sb-new-captain", theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "plus", Tooltip: "New Captain", Active: st.ShowNewCaptainModal}).
 				OnClick(func() { st.OpenNewCaptainModal() })
-		})
+		}})
 	}
 
 	if collapsed {
@@ -818,7 +808,7 @@ func renderSidebarCaptains(c *ui.Context, st *state.AppState, collapsible bool) 
 	}
 
 	if len(visible) == 0 {
-		ui.Text(c, "No captains match filter").FontSize(12).TextColor(p.TextFaint).Padding(4, 10)
+		theme.Label(c, theme.Small, "No captains match filter", p.TextFaint).Padding(theme.Space4, 10)
 		return
 	}
 
@@ -829,35 +819,18 @@ func renderSidebarCaptains(c *ui.Context, st *state.AppState, collapsible bool) 
 
 func renderCreateCaptainRow(c *ui.Context, st *state.AppState) {
 	p := theme.Current(c)
-
-	row := ui.ButtonBase(c.Key("sb-create-captain-row")).
-		FillWidth().
-		Height(32).
-		Padding(0, 8).
-		Radius(theme.SidebarRowRadius).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Gap(6).
-		Cursor(ui.CursorPointer).
+	row := theme.ListRow(c, "sb-create-captain-row", theme.ListRowSpec{Selected: st.ShowNewCaptainModal}).
 		Label("Create a Captain…")
 	fg := p.TextMuted
-	if st.ShowNewCaptainModal {
-		row.Background(p.SurfaceActive)
-		fg = p.Text
-	} else if row.Hovered() {
-		row.Background(p.SurfaceHover).Transition(theme.HoverFade)
-		fg = p.Text
-	} else {
-		row.Background(ui.Transparent).Transition(theme.HoverFade)
+	if st.ShowNewCaptainModal || row.Hovered() {
+		fg = p.TextSecondary
 	}
 	row.OnClick(func() {
 		st.OpenNewCaptainModal()
 	})
 	row.Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(7).Grow(1).Children(func() {
-			theme.Icon(c, "sparkles", 13, p.AccentInk)
-			ui.Text(c, "Create a Captain…").FontSize(12.5).FontWeight(450).TextColor(fg).SingleLine().Grow(1)
-		})
+		theme.Icon(c, "sparkles", theme.IconControl, p.AccentInk)
+		theme.Label(c, theme.Body, "Create a Captain…", fg).SingleLine().Grow(1)
 	})
 }
 
@@ -1005,12 +978,12 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thre
 
 	row := ui.Row(c.Key("crow-cap-"+capThread.ID)).
 		FillWidth().
-		Height(48).
-		Padding(4, 6, 4, 8).
-		Radius(theme.SidebarRowRadius).
+		Padding(0, theme.Space6, 0, theme.Space8).
 		AlignItems(ui.Center).
-		Gap(4).
-		Cursor(ui.CursorPointer)
+		Gap(theme.Space4).
+		Cursor(ui.CursorPointer).
+		Shrink(0)
+	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
 
 	needsAttention := capThread.NeedsAttention || capThread.Status == protocol.ThreadStatusWaiting || len(st.PendingRequestsFor(capThread.ID)) > 0
 	if isError {
@@ -1023,22 +996,9 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thre
 		row.Tooltip(st.AttentionTooltip(capThread))
 	}
 
-	hovered := row.Hovered()
-	fg := p.TextMuted
-	weight := 450
-	if capThread.UnreadCount > 0 {
+	fg := p.TextSecondary
+	if capThread.UnreadCount > 0 || isSelected {
 		fg = p.Text
-		weight = 560
-	}
-	if isSelected {
-		row.Background(p.SurfaceActive)
-		fg = p.Text
-		weight = 500
-	} else if hovered {
-		row.Background(p.SurfaceHover).Transition(theme.HoverFade)
-		fg = p.Text
-	} else {
-		row.Background(ui.Transparent).Transition(theme.HoverFade)
 	}
 
 	captainID := capThread.ID
@@ -1116,17 +1076,16 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thre
 			Gap(8)
 
 		openBtn.Children(func() {
-			// 28x28 rounded Captain avatar face
+			// Captain avatar face
 			ui.Row(c).
-				Size(28, 28).
+				Size(24, 24).
 				Center().
 				Radius(theme.ControlRadius).
-				Background(p.SurfaceHover).
-				Border(theme.HairlineWidth, p.BorderSubtle).
+				Background(p.Hover).
 				Shrink(0).
 				Children(func() {
 					if capThread.CaptainMeta != nil && capThread.CaptainMeta.AvatarEmoji != "" {
-						ui.Text(c, capThread.CaptainMeta.AvatarEmoji).FontSize(14).SingleLine()
+						theme.Label(c, theme.Body, capThread.CaptainMeta.AvatarEmoji, p.Text).SingleLine()
 					} else {
 						theme.Icon(c, "sparkles", 13, p.AccentInk)
 					}
@@ -1134,86 +1093,76 @@ func renderCaptainRow(c *ui.Context, st *state.AppState, capThread protocol.Thre
 
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 				// Line 1: Title + status spinner/dot
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
 					if renaming {
+						spec := theme.BodyStrong.Spec()
 						theme.InlineEdit(c.Key("crow-cap-rename-"+captainID), &st.Rename.Draft, theme.InlineEditOptions{
 							Label:      "Captain name",
 							MaxLength:  state.MaxThreadTitleLen,
-							FontSize:   13.5,
-							FontWeight: weight,
+							FontSize:   spec.Size,
+							FontWeight: spec.Weight,
 							OnCommit:   st.CommitThreadRename,
 							OnCancel:   func() { st.CancelThreadRenameFor(captainID, state.RenameSurfaceSidebar) },
 						})
 					} else {
-						ui.Text(c, title).FontSize(13.5).FontWeight(weight).TextColor(fg).SingleLine().Grow(1)
+						theme.Label(c, theme.BodyStrong, title, fg).SingleLine().Grow(1).Shrink(1)
 					}
 					switch {
 					case capThread.Status == protocol.ThreadStatusWorking:
 						theme.Spinner(c, 12, p.AccentInk)
 					case isError:
-						ui.Box(c).Size(6, 6).Radius(3).Background(p.Danger).Shrink(0)
-					case needsAttention || capThread.UnreadCount > 0:
-						ui.Box(c).Size(6, 6).Radius(3).Background(p.Accent).Shrink(0)
+						theme.Dot(c, p.Danger)
+					case needsAttention:
+						theme.Dot(c, p.Warning)
+					case capThread.UnreadCount > 0:
+						ui.Box(c).Size(7, 7).Radius(3.5).Border(1.5, p.Accent).Shrink(0)
 					}
 				})
 
-				// Line 2: Status/crew subtitle or quiet badge
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+				// Line 2: Status/crew subtitle
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
 					switch {
 					case pendingLaunch != nil && !pendingLaunch.Failed:
 						stepLbl := st.ActivePendingStepLabel(captainID)
 						if stepLbl == "" {
 							stepLbl = "Setting up…"
 						}
-						ui.Text(c, stepLbl).FontSize(11.5).FontWeight(500).TextColor(p.AccentInk).SingleLine()
+						theme.Label(c, theme.Small, stepLbl, p.AccentInk).SingleLine()
 					case needsAttention:
-						ui.Text(c, st.AttentionLabel(capThread)).FontSize(11.5).FontWeight(500).TextColor(p.AccentInk).SingleLine()
+						theme.Label(c, theme.Small, st.AttentionLabel(capThread), p.WarningInk).SingleLine()
 					case isError:
 						sub := "Error · Click for options"
 						if summary := state.CompactErrorSummary(errMsg, 44); summary != "" {
 							sub = "Error · " + summary
 						}
-						ui.Text(c, sub).FontSize(11.5).FontWeight(500).TextColor(p.Danger).SingleLine()
+						theme.Label(c, theme.Small, sub, p.DangerInk).SingleLine()
 					case crewCount > 0 && (activeCrew > 0 || capThread.Status == protocol.ThreadStatusWorking):
-						ui.Text(c, fmt.Sprintf("%d crew", crewCount)).FontSize(11.5).TextColor(p.TextMuted).SingleLine()
-						ui.Box(c).Size(5, 5).Radius(3).Background(p.Success).Shrink(0)
+						theme.Label(c, theme.Small, fmt.Sprintf("%d crew", crewCount), p.TextMuted).SingleLine()
+						theme.Dot(c, p.Success)
 					case crewCount > 0:
-						ui.Text(c, fmt.Sprintf("%d crew", crewCount)).FontSize(11.5).TextColor(p.TextFaint).SingleLine()
+						theme.Label(c, theme.Small, fmt.Sprintf("%d crew", crewCount), p.TextMuted).SingleLine()
 					case capThread.Status == protocol.ThreadStatusWorking:
-						ui.Text(c, "Active").FontSize(11.5).TextColor(p.AccentInk).SingleLine()
+						theme.Label(c, theme.Small, "Active", p.AccentInk).SingleLine()
 					default:
 						sub := "Captain"
 						if capThread.CaptainMeta != nil && capThread.CaptainMeta.Alias != "" {
 							sub = "@" + capThread.CaptainMeta.Alias
 						}
-						ui.Text(c, sub).FontSize(11.5).TextColor(p.TextFaint).SingleLine()
+						theme.Label(c, theme.Small, sub, p.TextMuted).SingleLine()
 					}
 				})
 			})
 		})
 
 		if isError {
-			delBtn := ui.ButtonBase(c.Key("crow-cap-del-"+captainID)).
-				Size(24, 24).
-				Center().
-				Radius(theme.ControlRadius).
-				Cursor(ui.CursorPointer).
-				Transition(theme.HoverFade).
-				Tooltip("Delete " + title).
-				Label("Delete " + title).
-				Shrink(0)
-			delFg := p.Danger.Alpha(0.75)
-			if delBtn.Pressed() || delBtn.Hovered() {
-				delBtn.Background(p.DangerSoft)
-				delFg = p.Danger
-			} else if hovered {
-				delFg = p.Danger
-			}
+			delBtn := theme.Button(c, "crow-cap-del-"+captainID, theme.ButtonSpec{
+				Variant: theme.ButtonDanger,
+				Size:    theme.SizeCompact,
+				Icon:    "trash",
+				Tooltip: "Delete " + title,
+			})
 			delBtn.OnClick(func() {
 				deleteCaptainThread(st, captainID, title)
-			})
-			delBtn.Children(func() {
-				theme.Icon(c, "trash", 12, delFg)
 			})
 		}
 	})
@@ -1245,8 +1194,11 @@ func renderSidebarThreads(c *ui.Context, st *state.AppState, act *sidebarActivit
 			msg = "No threads match filter"
 		}
 		ui.Column(c).FillWidth().Padding(16, 10).Gap(6).Children(func() {
-			ui.Text(c, msg).FontSize(12).TextColor(p.TextMuted)
-			ui.Text(c, "Press ⌘N to start a conversation.").FontSize(11.5).TextColor(p.TextFaint)
+			theme.Label(c, theme.Small, msg, p.TextSecondary)
+			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
+				theme.Keycap(c, "⌘N")
+				theme.Label(c, theme.Small, "Start a conversation", p.TextMuted)
+			})
 			if st.Sidebar.ThreadGrouping == state.GroupProjects && filter == "" {
 				renderSidebarAddProjectButton(c, st)
 			}
@@ -1323,28 +1275,19 @@ func renderThreadsByProject(c *ui.Context, st *state.AppState, act *sidebarActiv
 
 func renderSidebarAddProjectButton(c *ui.Context, st *state.AppState) {
 	p := theme.Current(c)
-	addBtn := ui.ButtonBase(c.Key("sb-add-project-btn")).
-		FillWidth().
-		Height(26).
-		Padding(0, 8).
-		Margin(4, 0, 0, 0).
-		Radius(theme.SidebarRowRadius).
-		AlignItems(ui.Center).
-		Gap(6).
-		Cursor(ui.CursorPointer).
-		Transition(theme.HoverFade).
+	addBtn := theme.ListRow(c, "sb-add-project-btn", theme.ListRowSpec{Height: theme.SizeDefault.Height()}).
+		Margin(theme.Space4, 0, 0, 0).
 		Label("+ Add project")
-	fg := p.TextMuted
-	if addBtn.Hovered() {
-		addBtn.Background(p.SurfaceHover)
-		fg = p.Text
-	}
 	addBtn.OnClick(func() {
 		st.OpenAddProjectModal("", "", nil)
 	})
+	fg := p.TextMuted
+	if addBtn.Hovered() {
+		fg = p.TextSecondary
+	}
 	addBtn.Children(func() {
-		theme.Icon(c, "folder.badge.plus", 12, fg)
-		ui.Text(c, "+ Add project").FontSize(12).FontWeight(450).TextColor(fg).SingleLine()
+		theme.Icon(c, "folder.badge.plus", theme.IconControl, fg)
+		theme.Label(c, theme.Small, "+ Add project", fg).SingleLine()
 	})
 }
 
@@ -1421,55 +1364,30 @@ func renderFolderDropSection(c *ui.Context, st *state.AppState, act *sidebarActi
 
 	sec := ui.Column(c.Key("fld-drop-" + groupKey)).
 		FillWidth().
-		Radius(theme.ControlRadius).
+		Radius(theme.RowRadius).
 		Gap(1)
 
 	if _, over := ui.DragOver[DragSidebarThread](sec); over {
-		sec.Background(p.AccentSoft).Border(1, p.Accent)
+		sec.Background(p.AccentSoft).Border(theme.HairlineWidth, p.Accent)
 	}
 	if dropped, ok := ui.Drop[DragSidebarThread](sec); ok && dropped.ThreadID != "" {
 		moveThreadToFolder(st, dropped.ThreadID, folderID)
 	}
 
 	sec.Children(func() {
-		hdr := ui.ButtonBase(c.Key("tgrp-"+groupKey)).
-			FillWidth().
-			Height(26).
-			Padding(0, 8).
-			Radius(theme.SidebarRowRadius).
-			AlignItems(ui.Center).
-			Justify(ui.SpaceBetween).
-			Cursor(ui.CursorPointer).
-			Transition(theme.HoverFade).
-			Label(title)
-		hdrColor := p.TextFaint
-		if hdr.Hovered() {
-			hdr.Background(p.SurfaceHover)
-			hdrColor = p.TextMuted
-		}
+		hdr := sidebarGroupHeader(c, "tgrp-"+groupKey, title, len(items), true, collapsed).FillWidth()
 		hdr.OnClick(func() {
 			if st.Sidebar.CollapsedGroups == nil {
 				st.Sidebar.CollapsedGroups = make(map[string]bool)
 			}
 			st.Sidebar.CollapsedGroups[groupKey] = !collapsed
 		})
-		hdr.Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
-				chev := "chevron.down"
-				if collapsed {
-					chev = "chevron.right"
-				}
-				theme.Icon(c, chev, 10, p.TextFaint)
-				ui.Text(c, title).FontSize(11).FontWeight(600).LetterSpacing(0.4).TextColor(hdrColor).SingleLine()
-			})
-			ui.Text(c, fmt.Sprintf("%d", len(items))).FontSize(10.5).TextColor(p.TextFaint).FontFeatures("tnum")
-		})
 
 		if collapsed {
 			return
 		}
 		if len(items) == 0 {
-			ui.Text(c, "Drop threads here").FontSize(11.5).TextColor(p.TextFaint).Padding(4, 10, 6, 18)
+			theme.Label(c, theme.Small, "Drop threads here", p.TextFaint).Padding(theme.Space4, 10, theme.Space6, 30)
 			return
 		}
 		for _, th := range items {
@@ -1497,24 +1415,11 @@ func renderThreadGroupWithMenu(c *ui.Context, st *state.AppState, act *sidebarAc
 	if len(items) == 0 {
 		return
 	}
-	p := theme.Current(c)
 	collapsed := st.Sidebar.CollapsedGroups[groupKey]
 
-	hdr := ui.ButtonBase(c.Key("tgrp-"+groupKey)).
+	hdr := sidebarGroupHeader(c, "tgrp-"+groupKey, title, len(items), true, collapsed).
 		FillWidth().
-		Height(26).
-		Padding(0, 8).
-		Radius(theme.SidebarRowRadius).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Cursor(ui.CursorPointer).
-		Transition(theme.HoverFade).
-		Label(title)
-	hdrColor := p.TextFaint
-	if hdr.Hovered() {
-		hdr.Background(p.SurfaceHover)
-		hdrColor = p.TextMuted
-	}
+		Margin(theme.Space6, 0, 0, 0)
 	hdr.OnClick(func() {
 		if st.Sidebar.CollapsedGroups == nil {
 			st.Sidebar.CollapsedGroups = make(map[string]bool)
@@ -1524,17 +1429,6 @@ func renderThreadGroupWithMenu(c *ui.Context, st *state.AppState, act *sidebarAc
 	if menu != nil {
 		hdr.PopoverMenu(menu)
 	}
-	hdr.Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
-			chev := "chevron.down"
-			if collapsed {
-				chev = "chevron.right"
-			}
-			theme.Icon(c, chev, 10, p.TextFaint)
-			ui.Text(c, title).FontSize(11).FontWeight(600).LetterSpacing(0.4).TextColor(hdrColor).SingleLine()
-		})
-		ui.Text(c, fmt.Sprintf("%d", len(items))).FontSize(10.5).TextColor(p.TextFaint).FontFeatures("tnum")
-	})
 
 	if collapsed {
 		return
@@ -1578,6 +1472,43 @@ func formatRelativeTime(now, ts time.Time) string {
 	}
 }
 
+// sidebarStatusGlyph draws the fixed 16px leading status column of a thread
+// row: spinner while running, amber dot when it needs you, danger dot when it
+// failed, check when settled, hollow dot when idle and unread.
+func sidebarStatusGlyph(c *ui.Context, th protocol.Thread, needsAttention bool) {
+	p := theme.Current(c)
+	ui.Row(c).Size(theme.IconRow, theme.IconRow).Center().Shrink(0).Children(func() {
+		switch {
+		case th.Status == protocol.ThreadStatusError:
+			theme.Dot(c, p.Danger)
+		case needsAttention:
+			theme.Dot(c, p.Warning)
+		case th.Status == protocol.ThreadStatusWorking:
+			theme.Spinner(c, 12, p.AccentInk)
+		case th.Settled || th.Disposition == protocol.DispositionSettled:
+			theme.Icon(c, "checkmark", 10, p.TextFaint)
+		case th.UnreadCount > 0:
+			ui.Box(c).Size(7, 7).Radius(3.5).Border(1.5, p.Accent).Shrink(0)
+		}
+	})
+}
+
+// sidebarDiffStat draws "+n -n" in tabular small figures.
+func sidebarDiffStat(c *ui.Context, ds *protocol.DiffStat) {
+	if ds == nil || (ds.Additions == 0 && ds.Deletions == 0) {
+		return
+	}
+	p := theme.Current(c)
+	ui.Row(c).AlignItems(ui.Center).Gap(3).Shrink(0).Children(func() {
+		if ds.Additions > 0 {
+			theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("+%d", ds.Additions), p.DiffAdd)).SingleLine()
+		}
+		if ds.Deletions > 0 {
+			theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("-%d", ds.Deletions), p.DiffDel)).SingleLine()
+		}
+	})
+}
+
 func renderThreadRow(c *ui.Context, st *state.AppState, act *sidebarActivityState, th protocol.Thread, groupKey string) {
 	p := theme.Current(c)
 	activeRoute := st.ActiveRoute()
@@ -1591,13 +1522,14 @@ func renderThreadRow(c *ui.Context, st *state.AppState, act *sidebarActivityStat
 
 	row := ui.ButtonBase(c.Key("trow-"+groupKey+"-"+th.ID)).
 		FillWidth().
-		Height(48).
-		Padding(6, 8).
-		Radius(theme.SidebarRowRadius).
-		AlignItems(ui.Stretch).
+		Padding(0, theme.Space8, 0, theme.Space4).
+		AlignItems(ui.Center).
+		Gap(theme.Space6).
 		Cursor(ui.CursorPointer).
+		Shrink(0).
 		Label(title).
 		Drag(DragSidebarThread{ThreadID: th.ID})
+	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
 
 	needsAttention := th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0)
 	if needsAttention {
@@ -1608,23 +1540,11 @@ func renderThreadRow(c *ui.Context, st *state.AppState, act *sidebarActivityStat
 		row.Opacity(0.45)
 	}
 
+	titleColor := p.TextSecondary
+	if unread || isSelected {
+		titleColor = p.Text
+	}
 	hovered := row.Hovered()
-	titleColor := p.TextMuted
-	titleWeight := 450
-	if unread {
-		titleColor = p.Text
-		titleWeight = 560
-	}
-	if isSelected {
-		row.Background(p.SurfaceActive)
-		titleColor = p.Text
-		titleWeight = 500
-	} else if hovered {
-		row.Background(p.SurfaceHover).Transition(theme.HoverFade)
-		titleColor = p.Text
-	} else {
-		row.Background(ui.Transparent).Transition(theme.HoverFade)
-	}
 
 	threadID := th.ID
 	row.OnClick(func() {
@@ -1641,53 +1561,48 @@ func renderThreadRow(c *ui.Context, st *state.AppState, act *sidebarActivityStat
 	if th.LastMessageAt != nil && !th.LastMessageAt.IsZero() {
 		ts = *th.LastMessageAt
 	}
-	relTime := formatRelativeTime(c.Now(), ts)
+	relTime := formatRelativeTime(now, ts)
 	projName := sidebarProjectName(st, th.ProjectID)
 
 	row.Children(func() {
-		ui.Column(c).Grow(1).FillWidth().Gap(3).Children(func() {
-			// Line 1: Title + right-aligned status (working spinner / 6px blue unread dot) + relative timestamp
-			ui.Row(c).FillWidth().Height(18).AlignItems(ui.Center).Gap(6).Children(func() {
-				ui.Text(c, title).
-					FontSize(13.5).
-					FontWeight(titleWeight).
-					TextColor(titleColor).
-					SingleLine().
-					Grow(1)
-
-				switch {
-				case th.Status == protocol.ThreadStatusWorking:
-					theme.Spinner(c, 12, p.AccentInk)
-				case th.Status == protocol.ThreadStatusError:
-					ui.Box(c).Size(6, 6).Radius(3).Background(p.Danger).Shrink(0)
-				case unread || needsAttention:
-					ui.Box(c).Size(6, 6).Radius(3).Background(p.Accent).Shrink(0)
+		sidebarStatusGlyph(c, th, needsAttention)
+		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
+				theme.Label(c, theme.BodyStrong, title, titleColor).SingleLine().Grow(1).Shrink(1)
+				// Hover swaps the time for the row's actions. The button stays
+				// built so its menu survives the pointer leaving the row, and
+				// takes no input at rest so a click there opens the thread.
+				more := theme.Button(c, "trow-more-"+groupKey+"-"+th.ID, theme.ButtonSpec{
+					Variant: theme.ButtonGhost,
+					Size:    theme.SizeCompact,
+					Icon:    "ellipsis",
+					Tooltip: "Thread actions",
+				}).Size(20, 16).Absolute().Right(0).Top(0)
+				more.PopoverMenuButton(func(m *ui.Menu) {
+					buildThreadContextMenu(c, m, st, act, th, curCat)
+				}, ui.PopoverMenuButtonOptions{At: ui.AnchorBottomEnd, Self: ui.AnchorTopEnd})
+				showMore := hovered
+				if !showMore {
+					more.Opacity(0).IgnoreInput(true)
 				}
-
 				if relTime != "" {
-					timeColor := p.TextMuted
-					if unread {
-						timeColor = p.Text
+					age := theme.Tabular(theme.Label(c, theme.Small, relTime, p.TextFaint)).SingleLine().Shrink(0)
+					if showMore {
+						age.Opacity(0)
 					}
-					ui.Text(c, relTime).
-						FontSize(11.5).
-						TextColor(timeColor).
-						FontFeatures("tnum").
-						SingleLine().
-						Shrink(0)
 				}
 			})
 
-			// Line 2: Subtitle (needs-you / project / branch) + diff stats
-			ui.Row(c).FillWidth().Height(15).AlignItems(ui.Center).Gap(5).Children(func() {
+			// The meta line: project and branch, or the reason the thread needs you.
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space4).Children(func() {
 				if th.Pinned {
-					theme.Icon(c, "pin", 10.5, p.TextFaint)
+					theme.Icon(c, "pin", 10, p.TextFaint)
 				} else if th.Kind == protocol.ThreadKindAutomation {
-					theme.Icon(c, "bolt", 10.5, p.TextFaint)
+					theme.Icon(c, "bolt", 10, p.TextFaint)
 				}
 
 				subText := ""
-				subColor := p.TextFaint
+				subColor := p.TextMuted
 				pendingLaunch := st.PendingLaunch(th.ID)
 				switch {
 				case pendingLaunch != nil && !pendingLaunch.Failed:
@@ -1698,7 +1613,7 @@ func renderThreadRow(c *ui.Context, st *state.AppState, act *sidebarActivityStat
 					subColor = p.AccentInk
 				case needsAttention:
 					subText = st.AttentionLabel(th)
-					subColor = p.AccentInk
+					subColor = p.WarningInk
 				case th.Status == protocol.ThreadStatusError:
 					subText = "Failed"
 					if pendingLaunch != nil {
@@ -1706,7 +1621,7 @@ func renderThreadRow(c *ui.Context, st *state.AppState, act *sidebarActivityStat
 							subText = "Failed · " + stepLbl
 						}
 					}
-					subColor = p.Danger
+					subColor = p.DangerInk
 				case th.Branch != "" && projName != "":
 					subText = projName + " · " + th.Branch
 				case th.Branch != "":
@@ -1718,54 +1633,22 @@ func renderThreadRow(c *ui.Context, st *state.AppState, act *sidebarActivityStat
 				default:
 					subText = "Local"
 				}
-				ui.Text(c, subText).
-					FontSize(11.5).
-					FontWeight(450).
-					TextColor(subColor).
-					SingleLine().
-					Grow(1)
+				theme.Label(c, theme.Small, subText, subColor).SingleLine().Grow(1).Shrink(1)
 
 				if th.HostID != "" && st.IsRemoteHost(th.HostID) {
-					hostName := st.HostDisplayName(th.HostID)
 					ui.Row(c.Key("trow-host-"+th.ID)).
 						Padding(0, 5).
-						Height(15).
+						Height(16).
 						Radius(theme.PillRadius).
-						Background(p.Surface).
-						Border(theme.HairlineWidth, p.BorderSubtle).
+						Background(p.Hover).
 						AlignItems(ui.Center).
 						Shrink(0).
 						Children(func() {
-							ui.Text(c, hostName).
-								FontSize(10).
-								FontWeight(500).
-								TextColor(p.TextMuted).
-								SingleLine()
+							theme.Label(c, theme.Caption, st.HostDisplayName(th.HostID), p.TextMuted).SingleLine()
 						})
 				}
 
-				if th.DiffStat != nil && (th.DiffStat.Additions > 0 || th.DiffStat.Deletions > 0) {
-					ui.Row(c).AlignItems(ui.Center).Gap(3).Shrink(0).Children(func() {
-						if th.DiffStat.Additions > 0 {
-							ui.Textf(c, "+%d", th.DiffStat.Additions).
-								FontSize(11).
-								FontWeight(500).
-								TextColor(p.DiffAdd).
-								Font("monospace").
-								FontFeatures("tnum").
-								SingleLine()
-						}
-						if th.DiffStat.Deletions > 0 {
-							ui.Textf(c, "-%d", th.DiffStat.Deletions).
-								FontSize(11).
-								FontWeight(500).
-								TextColor(p.DiffDel).
-								Font("monospace").
-								FontFeatures("tnum").
-								SingleLine()
-						}
-					})
-				}
+				sidebarDiffStat(c, th.DiffStat)
 			})
 		})
 	})
@@ -2233,16 +2116,16 @@ func renderActivitySection(c *ui.Context, st *state.AppState, act *sidebarActivi
 		if spec.collapsible {
 			hdr = ui.ButtonBase(c.Key("act-hdr-"+spec.key)).
 				FillWidth().
-				Height(28).
-				Padding(0, 8).
-				Radius(theme.SidebarRowRadius).
+				Height(theme.SizeDefault.Height()).
+				Padding(0, theme.Space8).
+				Radius(theme.RowRadius).
 				AlignItems(ui.Center).
 				Justify(ui.SpaceBetween).
 				Cursor(ui.CursorPointer).
 				Transition(theme.HoverFade).
 				Label(spec.title)
 			if hdr.Hovered() {
-				hdr.Background(p.SurfaceHover)
+				hdr.Background(p.Hover)
 			}
 			hdr.OnClick(func() {
 				if st.Sidebar.CollapsedGroups == nil {
@@ -2253,18 +2136,18 @@ func renderActivitySection(c *ui.Context, st *state.AppState, act *sidebarActivi
 		} else {
 			hdr = ui.Row(c.Key("act-hdr-"+spec.key)).
 				FillWidth().
-				Height(28).
-				Padding(0, 8).
+				Height(theme.SizeDefault.Height()).
+				Padding(0, theme.Space8).
 				AlignItems(ui.Center).
 				Justify(ui.SpaceBetween)
 		}
 
 		hdr.Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(7).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
 				if spec.pulsingDot {
 					dot := ui.Box(c.Key("act-working-dot")).
-						Size(7, 7).
-						Radius(4).
+						Size(6, 6).
+						Radius(3).
 						Background(spec.color).
 						Shrink(0)
 					if !c.Preferences().ReduceMotion {
@@ -2278,29 +2161,11 @@ func renderActivitySection(c *ui.Context, st *state.AppState, act *sidebarActivi
 						dot.Opacity(op)
 					}
 				} else if svg := theme.GlitchedSVG(spec.svgName); svg != nil {
-					ui.Icon(c, svg).FontSize(13.5).TextColor(spec.color)
+					ui.Icon(c, svg).FontSize(12).TextColor(spec.color)
 				}
-				ui.Text(c, spec.title).
-					FontSize(12).
-					FontWeight(600).
-					TextColor(p.Text).
-					SingleLine()
+				theme.Label(c, theme.Caption, spec.title, p.TextMuted).SingleLine()
 				if len(items) > 0 {
-					badgeBg := p.SurfaceHover
-					badgeFg := p.TextMuted
-					if spec.cat == actCatInbox {
-						badgeBg = spec.color.Alpha(0.18)
-						badgeFg = spec.color
-					}
-					ui.Textf(c, "%d", len(items)).
-						FontSize(10.5).
-						FontWeight(600).
-						FontFeatures("tnum").
-						TextColor(badgeFg).
-						Padding(1, 6).
-						Radius(theme.PillRadius).
-						Background(badgeBg).
-						SingleLine()
+					theme.Tabular(theme.Label(c, theme.Caption, fmt.Sprintf("%d", len(items)), p.TextFaint)).SingleLine()
 				}
 			})
 
@@ -2318,11 +2183,8 @@ func renderActivitySection(c *ui.Context, st *state.AppState, act *sidebarActivi
 		}
 
 		if len(items) == 0 && spec.emptyText != "" {
-			ui.Text(c.Key("act-empty-"+spec.key), spec.emptyText).
-				FontSize(12).
-				Italic().
-				TextColor(p.TextFaint).
-				Padding(4, 10, 6, 10)
+			theme.Label(c.Key("act-empty-"+spec.key), theme.Small, spec.emptyText, p.TextFaint).
+				Padding(theme.Space4, 10, theme.Space6, 10)
 			return
 		}
 
@@ -2359,15 +2221,21 @@ func renderActivityRow(c *ui.Context, st *state.AppState, act *sidebarActivitySt
 
 	fx, playing := activeGag(act, th.ID, now)
 
+	hovered := false
+	snoozeOpen := act != nil && act.snoozeFor == th.ID
 	row := ui.Row(c.Key("act-row-"+spec.key+"-"+th.ID)).
 		FillWidth().
-		Height(40).
-		Padding(0, 6, 0, 8).
-		Radius(theme.SidebarRowRadius).
+		Padding(0, theme.Space6, 0, theme.Space8).
 		AlignItems(ui.Center).
-		Gap(6).
+		Gap(theme.Space6).
 		Cursor(ui.CursorPointer).
+		Shrink(0).
 		Drag(DragSidebarThread{ThreadID: th.ID})
+	hovered = row.Hovered()
+	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
+	if snoozeOpen && !isSelected {
+		row.Background(p.Hover)
+	}
 
 	needsAttention := th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0)
 	if needsAttention {
@@ -2381,23 +2249,9 @@ func renderActivityRow(c *ui.Context, st *state.AppState, act *sidebarActivitySt
 		applyRowGag(row, fx)
 	}
 
-	hovered := row.Hovered()
-	snoozeOpen := act != nil && act.snoozeFor == th.ID
-	titleColor := p.TextMuted
-	titleWeight := 450
-	if unread {
+	titleColor := p.TextSecondary
+	if unread || isSelected {
 		titleColor = p.Text
-		titleWeight = 560
-	}
-	if isSelected {
-		row.Background(p.SurfaceActive)
-		titleColor = p.Text
-		titleWeight = 500
-	} else if hovered || snoozeOpen {
-		row.Background(p.SurfaceHover).Transition(theme.HoverFade)
-		titleColor = p.Text
-	} else {
-		row.Background(ui.Transparent).Transition(theme.HoverFade)
 	}
 
 	row.PopoverMenu(func(m *ui.Menu) {
@@ -2426,28 +2280,16 @@ func renderActivityRow(c *ui.Context, st *state.AppState, act *sidebarActivitySt
 		})
 		openBtn.Children(func() {
 			renderActivityRowTile(c, st, th, fx, playing)
-			ui.Column(c).Grow(1).Shrink(1).Gap(1).Children(func() {
-				ui.Text(c, title).
-					FontSize(13).
-					FontWeight(titleWeight).
-					TextColor(titleColor).
-					SingleLine()
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+				theme.Label(c, theme.BodyStrong, title, titleColor).SingleLine()
 				if pl := st.PendingLaunch(th.ID); pl != nil && !pl.Failed {
 					stepLbl := st.ActivePendingStepLabel(th.ID)
 					if stepLbl == "" {
 						stepLbl = "Setting up…"
 					}
-					ui.Text(c, stepLbl).
-						FontSize(10.5).
-						FontWeight(500).
-						TextColor(p.AccentInk).
-						SingleLine()
+					theme.Label(c, theme.Small, stepLbl, p.AccentInk).SingleLine()
 				} else if needsAttention {
-					ui.Text(c, st.AttentionLabel(th)).
-						FontSize(10.5).
-						FontWeight(500).
-						TextColor(p.AccentInk).
-						SingleLine()
+					theme.Label(c, theme.Small, st.AttentionLabel(th), p.WarningInk).SingleLine()
 				} else if projName != "" || th.Branch != "" {
 					sub := projName
 					if th.Branch != "" {
@@ -2457,10 +2299,7 @@ func renderActivityRow(c *ui.Context, st *state.AppState, act *sidebarActivitySt
 							sub = th.Branch
 						}
 					}
-					ui.Text(c, sub).
-						FontSize(10.5).
-						TextColor(p.TextFaint).
-						SingleLine()
+					theme.Label(c, theme.Small, sub, p.TextMuted).SingleLine()
 				}
 			})
 		})
@@ -2489,7 +2328,7 @@ func renderActivityRowTile(c *ui.Context, st *state.AppState, th protocol.Thread
 			tile = ui.Row(c).
 				Size(20, 20).
 				Center().
-				Radius(6).
+				Radius(theme.ControlRadius).
 				LinearGradient(ui.LinearGradient{
 					From:  tileColor.Mix(ui.Hex("#ffffff"), 0.12),
 					To:    tileColor.Mix(ui.Hex("#000000"), 0.16),
@@ -2499,7 +2338,7 @@ func renderActivityRowTile(c *ui.Context, st *state.AppState, th protocol.Thread
 				Shrink(0).
 				Children(func() {
 					if svg := theme.GlitchedSVG("sparkles"); svg != nil {
-						ui.Icon(c, svg).FontSize(12).TextColor(ui.Hex("#ffffff"))
+						ui.Icon(c, svg).FontSize(12).TextColor(p.AccentText)
 					}
 				})
 		}
@@ -2544,34 +2383,25 @@ func renderActivityRowMark(c *ui.Context, st *state.AppState, th protocol.Thread
 	}
 	switch {
 	case th.Status == protocol.ThreadStatusError:
-		ui.Box(c).Size(7, 7).Radius(4).Background(p.Danger).Shrink(0)
+		theme.Dot(c, p.Danger)
 	case cat == actCatSnoozed:
 		ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if svg := theme.GlitchedSVG("clock"); svg != nil {
 				ui.Icon(c, svg).FontSize(10.5).TextColor(activityTintSnooze)
 			}
-			ui.Text(c, formatSnoozeRemaining(th.SnoozedUntil, now)).
-				FontSize(10.5).
-				FontFeatures("tnum").
-				TextColor(dim).
-				SingleLine()
+			theme.Tabular(theme.Label(c, theme.Small, formatSnoozeRemaining(th.SnoozedUntil, now), dim)).SingleLine()
 		})
 	case cat == actCatWorking:
 		if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0) {
-			ui.Text(c, "Needs you").FontSize(10.5).FontWeight(560).TextColor(p.Warning).SingleLine().Shrink(0)
+			theme.Label(c, theme.SmallStrong, "Needs you", p.WarningInk).SingleLine().Shrink(0)
 		} else {
 			theme.Spinner(c, 11, activityTintWorking)
 		}
 	case th.UnreadCount > 0:
-		ui.Box(c).Size(6, 6).Radius(3).Background(p.Accent).Shrink(0)
+		ui.Box(c).Size(7, 7).Radius(3.5).Border(1.5, p.Accent).Shrink(0)
 	default:
 		if rel := formatRelativeTime(now, ts); rel != "" {
-			ui.Text(c, rel).
-				FontSize(11).
-				FontFeatures("tnum").
-				TextColor(dim).
-				SingleLine().
-				Shrink(0)
+			theme.Tabular(theme.Label(c, theme.Small, rel, dim)).SingleLine().Shrink(0)
 		}
 	}
 }
@@ -2586,7 +2416,7 @@ func renderActivityRowQuickActions(c *ui.Context, st *state.AppState, act *sideb
 	ui.Row(c.Key("act-qa-"+threadID)).AlignItems(ui.Center).Gap(2).Shrink(0).Children(func() {
 		if cat == actCatSnoozed || cat == actCatSettled {
 			backBtn := ui.ButtonBase(c.Key("act-qa-undo-"+threadID)).
-				Size(24, 24).
+				Size(theme.SizeCompact.Height(), theme.SizeCompact.Height()).
 				Center().
 				Radius(theme.ControlRadius).
 				Cursor(ui.CursorPointer).
@@ -2611,7 +2441,7 @@ func renderActivityRowQuickActions(c *ui.Context, st *state.AppState, act *sideb
 		if cat == actCatInbox || cat == actCatWorking {
 			snoozeOpen := act != nil && act.snoozeFor == threadID
 			snoozeBtn := ui.ButtonBase(c.Key("act-qa-snooze-"+threadID)).
-				Size(24, 24).
+				Size(theme.SizeCompact.Height(), theme.SizeCompact.Height()).
 				Center().
 				Radius(theme.ControlRadius).
 				Cursor(ui.CursorPointer).
@@ -2646,7 +2476,7 @@ func renderActivityRowQuickActions(c *ui.Context, st *state.AppState, act *sideb
 
 		if cat != actCatSettled {
 			settleBtn := ui.ButtonBase(c.Key("act-qa-settle-"+threadID)).
-				Size(24, 24).
+				Size(theme.SizeCompact.Height(), theme.SizeCompact.Height()).
 				Center().
 				Radius(theme.ControlRadius).
 				Cursor(ui.CursorPointer).
@@ -2678,42 +2508,26 @@ func renderSnoozePopover(c *ui.Context, st *state.AppState, act *sidebarActivity
 	open := true
 
 	ui.PopoverBase(c.Key("act-snooze-pop-"+threadID), anchor, &open, func(panel ui.Element) {
-		panel.
+		theme.PopoverSurface(panel, p).
 			Width(210).
-			Padding(6).
-			Radius(theme.CardRadius).
-			Shadow(0, 8, 22, 0, ui.RGBA(0, 0, 0, 0.22)).
-			Gap(2)
-		theme.Frosted(c, panel, p)
+			Padding(theme.Space6).
+			Gap(2).
+			Transition(theme.Enter(c, theme.EnterPop))
 
-		ui.Text(c, "Snooze until").
-			FontSize(11).
-			FontWeight(600).
-			TextColor(p.TextFaint).
-			Padding(4, 8, 4, 8)
+		theme.Label(c, theme.Caption, "Snooze until", p.TextMuted).Padding(theme.Space4, theme.Space8)
 
 		for _, opt := range snoozeOptions {
 			o := opt
-			item := ui.ButtonBase(c.Key("snooze-opt-"+o.label)).
-				FillWidth().
-				Padding(6, 8).
-				Radius(theme.ControlRadius).
-				AlignItems(ui.Center).
-				Gap(8).
-				Cursor(ui.CursorPointer).
-				Transition(theme.HoverFade).
+			item := theme.ListRow(c, "snooze-opt-"+o.label, theme.ListRowSpec{Height: theme.RowHeightTwoLine - 4}).
 				Label(o.emoji + " " + o.label)
-			if item.Hovered() {
-				item.Background(p.SurfaceHover)
-			}
 			item.OnClick(func() {
 				snoozeThread(st, act, svc, threadID, o, from, now, reduceMotion)
 			})
 			item.Children(func() {
-				ui.Text(c, o.emoji).FontSize(14).SingleLine().Shrink(0)
+				theme.Label(c, theme.Body, o.emoji, p.Text).SingleLine().Shrink(0)
 				ui.Column(c).Grow(1).Gap(1).Children(func() {
-					ui.Text(c, o.label).FontSize(12.5).FontWeight(500).TextColor(p.Text).SingleLine()
-					ui.Text(c, o.joke).FontSize(11).TextColor(p.TextMuted).SingleLine()
+					theme.Label(c, theme.BodyStrong, o.label, p.Text).SingleLine()
+					theme.Label(c, theme.Small, o.joke, p.TextMuted).SingleLine()
 				})
 			})
 		}
@@ -2733,35 +2547,35 @@ func renderSidebarFooterIconButton(c *ui.Context, key, icon, label string, activ
 		btn.OnClick(onClick)
 	}
 	btn.Children(func() {
-		theme.Icon(c, icon, 14, fg)
+		theme.Icon(c, icon, theme.IconRow, fg)
 	})
 	return btn
 }
 
 // sidebarFooterButtonBase styles a footer icon button for its state and
-// returns the icon colour that goes with it.
+// returns the icon colour that goes with it. The current page keeps a fill
+// and full text color so it reads at a glance.
 func sidebarFooterButtonBase(c *ui.Context, key string, active bool, width float32) (ui.Element, ui.Color) {
 	p := theme.Current(c)
 	btn := ui.ButtonBase(c.Key(key)).
-		Size(width, 28).
+		Size(width, theme.SizeDefault.Height()).
 		Radius(theme.ControlRadius).
 		AlignItems(ui.Center).
 		Justify(ui.Center).
 		Cursor(ui.CursorPointer).
+		Transition(theme.HoverFade).
 		Shrink(0)
 	fg := p.TextMuted
 	switch {
 	case active:
-		btn.Background(p.SurfaceActive)
+		btn.Background(p.Active)
 		fg = p.Text
 	case btn.Pressed():
 		btn.Background(p.SurfacePressed)
 		fg = p.Text
 	case btn.Hovered():
-		btn.Background(p.SurfaceHover).Transition(theme.HoverFade)
-		fg = p.Text
-	default:
-		btn.Background(ui.Transparent).Transition(theme.HoverFade)
+		btn.Background(p.Hover)
+		fg = p.TextSecondary
 	}
 	return btn, fg
 }
@@ -2806,12 +2620,12 @@ func renderSidebarFooter(c *ui.Context, st *state.AppState) {
 					Children(func() {
 						for _, page := range primary {
 							pg := page
-							renderSidebarFooterIconButton(c, "bnav-"+pg.ID, pg.Icon, pg.Label, navPageMatchesRoute(pg.Route, activeRoute.Kind), 24, func() {
+							renderSidebarFooterIconButton(c, "bnav-"+pg.ID, pg.Icon, pg.Label, navPageMatchesRoute(pg.Route, activeRoute.Kind), theme.SizeDefault.Height(), func() {
 								st.Navigate(state.Route{Kind: pg.Route})
 							})
 						}
 						if len(overflow) > 0 {
-							moreBtn := renderSidebarFooterIconButton(c, "bnav-more", "ellipsis", "More pages", overflowActive, 24, nil)
+							moreBtn := renderSidebarFooterIconButton(c, "bnav-more", "ellipsis", "More pages", overflowActive, theme.SizeDefault.Height(), nil)
 							moreBtn.PopoverMenuButton(func(m *ui.Menu) {
 								for _, page := range overflow {
 									pg := page
@@ -2827,14 +2641,14 @@ func renderSidebarFooter(c *ui.Context, st *state.AppState) {
 						renderSidebarUsageButton(c, st)
 					})
 			} else {
-				ui.Text(c, "Local Workspace").FontSize(12).TextColor(p.TextMuted).Padding(0, 6)
+				theme.Label(c, theme.Small, "Local Workspace", p.TextMuted).Padding(0, theme.Space6)
 			}
 
 			ui.Row(c).AlignItems(ui.Center).Gap(2).Shrink(0).Children(func() {
 				if st.Sidebar.NavPosition != state.NavBottom {
 					renderSidebarUsageButton(c, st)
 				}
-				renderSidebarFooterIconButton(c, "sb-settings-btn", "gearshape", "Settings (⌘,)", activeRoute.IsSettings(), 26, func() {
+				renderSidebarFooterIconButton(c, "sb-settings-btn", "gearshape", "Settings (⌘,)", activeRoute.IsSettings(), theme.SizeDefault.Height(), func() {
 					st.Navigate(state.Route{Kind: state.RouteSettings, Section: st.Sidebar.ActiveSettingsSection})
 				})
 			})
@@ -2853,9 +2667,9 @@ func SettingsSidebar(c *ui.Context, st *state.AppState) ui.Element {
 	catalog := SettingsCatalog()
 
 	sb := ui.Column(c.Key("settings-sidebar")).
-		Fill().
-		Padding(0, 8, 8, 8).
-		Gap(4).
+	Fill().
+	Padding(0, theme.Space8, theme.Space8, theme.Space8).
+	Gap(theme.Space4).
 		Background(p.Chrome)
 
 	sb.Children(func() {
@@ -2868,17 +2682,12 @@ func SettingsSidebar(c *ui.Context, st *state.AppState) ui.Element {
 			Gap(4).
 			Shrink(0).
 			Children(func() {
-				backBtn := ui.ButtonBase(c.Key("ssb-back")).
-					Height(28).
-					Padding(0, 6).
-					Radius(theme.ControlRadius).
-					AlignItems(ui.Center).
-					Gap(6).
+				backBtn := theme.ButtonFrame(c, "ssb-back", theme.ButtonGhost, theme.SizeDefault, false).
+					Padding(0, theme.Space6).
 					Tooltip("Back to Workspace").
 					Label("Settings")
-				backFg := p.TextSecondary
+				backFg := p.TextMuted
 				if backBtn.Hovered() {
-					backBtn.Background(p.SurfaceHover)
 					backFg = p.Text
 				}
 				backBtn.OnClick(func() {
@@ -2887,18 +2696,16 @@ func SettingsSidebar(c *ui.Context, st *state.AppState) ui.Element {
 					}
 				})
 				backBtn.Children(func() {
-					theme.Icon(c, "chevron.left", 13, backFg)
-					ui.Text(c, "Settings").FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
+					theme.Icon(c, "chevron.left", theme.IconControl, backFg)
+					theme.Label(c, theme.BodyStrong, "Settings", p.Text).SingleLine()
 				})
 			})
 
 		// Crisp live row-level settings search input
-		ui.TextInput(c.Key("ssb-search"), &st.Sidebar.SettingsSearch).
+		theme.Field(c.Key("ssb-search"), &st.Sidebar.SettingsSearch, theme.FieldSpec{}).
 			Bind(&st.Sidebar.SettingsSearchHand).
 			Placeholder("Search settings...").
-			FillWidth().
-			Height(28).
-			Padding(0, 10)
+			FillWidth()
 
 		ui.Scroll(c.Key("ssb-list")).
 			Grow(1).
@@ -2913,43 +2720,25 @@ func SettingsSidebar(c *ui.Context, st *state.AppState) ui.Element {
 				for _, sec := range catalog {
 					if sec.Group != lastGroup {
 						if lastGroup != "" {
-							ui.Box(c).Height(6).Shrink(0)
+							ui.Box(c).Height(theme.Space6).Shrink(0)
 						}
 						lastGroup = sec.Group
-						theme.SectionHeader(c, sec.Group, nil)
+						theme.SectionLabel(c, theme.SectionLabelSpec{Title: sec.Group})
 					}
 					s := sec
 					isActive := activeSection == s.Slug
-					btn := ui.ButtonBase(c.Key("ssec-"+s.Slug)).
-						FillWidth().
-						Height(30).
-						Padding(0, 8).
-						Radius(theme.SidebarRowRadius).
-						AlignItems(ui.Center).
-						Justify(ui.Start).
-						Gap(8).
-						Cursor(ui.CursorPointer).
-						Label(s.Title)
-					fg := p.TextMuted
-					ic := p.TextMuted
+					btn := theme.ListRow(c, "ssec-"+s.Slug, theme.ListRowSpec{Height: 30, Selected: isActive}).Label(s.Title)
+					fg := p.TextSecondary
 					if isActive {
-						btn.Background(p.SurfaceActive)
 						fg = p.Text
-						ic = p.Text
-					} else if btn.Hovered() {
-						btn.Background(p.SurfaceHover).Transition(theme.HoverFade)
-						fg = p.Text
-						ic = p.Text
-					} else {
-						btn.Background(ui.Transparent).Transition(theme.HoverFade)
 					}
 					btn.OnClick(func() {
 						st.Sidebar.ActiveSettingsSection = s.Slug
 						st.Navigate(state.Route{Kind: state.RouteSettings, Section: s.Slug})
 					})
 					btn.Children(func() {
-						theme.Icon(c, s.Icon, 14, ic)
-						ui.Text(c, s.Title).FontSize(13).FontWeight(500).TextColor(fg).SingleLine()
+						theme.Icon(c, s.Icon, theme.IconRow, fg)
+						theme.Label(c, theme.Body, s.Title, fg).SingleLine()
 					})
 				}
 			})
@@ -2970,17 +2759,7 @@ func renderSettingsSearchResults(c *ui.Context, st *state.AppState, catalog []Se
 			matches++
 			r := row
 			secTitle := sec.Title
-			btn := ui.ButtonBase(c.Key("srow-"+r.Section+"-"+r.RowID)).
-				FillWidth().
-				Padding(6, 8).
-				Radius(theme.SidebarRowRadius).
-				AlignItems(ui.Start).
-				Cursor(ui.CursorPointer).
-				Transition(theme.HoverFade).
-				Label(r.Title)
-			if btn.Hovered() {
-				btn.Background(p.SurfaceHover)
-			}
+			btn := theme.ListRow(c, "srow-"+r.Section+"-"+r.RowID, theme.ListRowSpec{Height: theme.RowHeightTwoLine}).Label(r.Title)
 			btn.OnClick(func() {
 				st.Sidebar.ActiveSettingsSection = r.Section
 				st.Navigate(state.Route{
@@ -2991,13 +2770,13 @@ func renderSettingsSearchResults(c *ui.Context, st *state.AppState, catalog []Se
 			})
 			btn.Children(func() {
 				ui.Column(c).Gap(2).Children(func() {
-					ui.Text(c, r.Title).FontSize(12.5).TextColor(p.Text).SingleLine()
-					ui.Text(c, secTitle).FontSize(11).TextColor(p.TextMuted).SingleLine()
+					theme.Label(c, theme.Body, r.Title, p.Text).SingleLine()
+					theme.Label(c, theme.Small, secTitle, p.TextMuted).SingleLine()
 				})
 			})
 		}
 	}
 	if matches == 0 {
-		ui.Text(c, "No matching settings").FontSize(12).TextColor(p.TextMuted).Padding(12, 8)
+		theme.Label(c, theme.Small, "No matching settings", p.TextMuted).Padding(theme.Space12, theme.Space8)
 	}
 }

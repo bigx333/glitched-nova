@@ -397,7 +397,7 @@ func TestRenderBackgroundImageScrimAndFallback(t *testing.T) {
 
 	// Missing/empty path must degrade safely to pure canvas without crashing.
 	missingDark := renderWithOpacity(true, filepath.Join(dir, "nope.png"), 0.5)
-	wantCanvas := ui.Hex("#0c0c0e")
+	wantCanvas := theme.DarkPalette(ui.Color{}).Canvas
 	gotCanvas := missingDark.RGBAAt(80, 60)
 	if gotCanvas.R != wantCanvas.R || gotCanvas.G != wantCanvas.G || gotCanvas.B != wantCanvas.B {
 		t.Fatalf("missing wallpaper pixel = %+v, want pure dark canvas %+v", gotCanvas, wantCanvas)

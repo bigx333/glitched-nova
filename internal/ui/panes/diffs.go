@@ -144,6 +144,7 @@ type diffsPaneState struct {
 	selectedPath string
 
 	layout      editor.DiffLayout
+	layoutSeg   int // the Split/Unified segment, mirrored from layout
 	wrap        bool
 	collapsed   bool
 	showSidebar bool
@@ -696,41 +697,31 @@ func (m *Manager) runCreatePR(st *state.AppState, ds *diffsPaneState, threadID s
 }
 
 func diffPrimaryButton(c *ui.Context, key, iconName, text, accessLabel string, disabled bool) ui.Element {
-	p := theme.Current(c)
-	tk := novaStyle(p)
-	btn := ui.ButtonBase(c.Key(key)).
-		Height(28).
-		Padding(0, 10).
-		AlignItems(ui.Center).
-		Gap(5).
-		Radius(novaRadiusControl).
-		Shrink(0)
+	btn := theme.Button(c, key, theme.ButtonSpec{Variant: theme.ButtonPrimary, Size: theme.SizeCompact, Icon: iconName, Label: text, Disabled: disabled})
 	if accessLabel != "" {
 		btn.Label(accessLabel)
-	} else if text != "" {
-		btn.Label(text)
 	}
-	fg := p.AccentText
-	switch {
-	case disabled:
-		btn.Disabled(true).Background(tk.Secondary).Border(0.5, tk.Border1)
-		fg = tk.Muted2
-	case btn.Pressed():
-		btn.Background(p.AccentPressed).Border(0.5, tk.PrimarySolidBorder)
-	case btn.Hovered():
-		btn.Background(p.AccentHover).Border(0.5, tk.PrimarySolidBorder)
-	default:
-		btn.Background(p.Accent).Border(0.5, tk.PrimarySolidBorder)
-	}
-	btn.Children(func() {
-		if iconName != "" {
-			theme.Icon(c, iconName, 12.5, fg)
-		}
-		if text != "" {
-			ui.Text(c, text).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
-		}
-	})
 	return btn
+}
+
+// diffTheme tints changed lines at low saturation, so the inline word
+// highlight reads stronger than the line, and dims the gutter.
+func diffTheme(p theme.Palette) *editor.Theme {
+	// The viewer tints a changed line with 20% (dark) or 12% (light) of the
+	// change color, and its changed words and bar with the color itself:
+	// k keeps the line tint near DiffAddBg while the words read stronger.
+	k := float32(0.65)
+	if !p.Dark {
+		k = 0.85
+	}
+	return &editor.Theme{
+		Background: p.Panel,
+		Text:       p.Text,
+		LineNumber: p.TextFaint,
+		Added:      p.Panel.Mix(p.Green, k),
+		Deleted:    p.Panel.Mix(p.Red, k),
+		Modified:   p.Accent,
+	}
 }
 
 func (m *Manager) renderDiffs(c *ui.Context, st *state.AppState, threadID string, tab state.PaneTab, leafID string, _ bool) ui.Element {
@@ -751,35 +742,32 @@ func (m *Manager) renderDiffs(c *ui.Context, st *state.AppState, threadID string
 		Background(p.Panel)
 
 	root.Children(func() {
-		tk := novaStyle(p)
-		// Top toolbar: TurnPicker, layout controls, Refresh, and Quick Git Commit/Push/Open PR actions
 		paneToolbar(c, "diffs-bar-"+key, func() {
 			renderTurnPicker(c, m, st, ds, threadID, key)
 
 			ui.Spacer(c)
 
-			// Split vs Unified toggle
-			compactButton(c, "diff-split-"+key, "rectangle.split.2x1", "Split", ds.layout == editor.DiffSplit).
-				OnClick(func() {
-					ds.layout = editor.DiffSplit
-					for _, d := range ds.fileDiffs {
-						d.Layout = editor.DiffSplit
-					}
-				})
-			compactButton(c, "diff-unified-"+key, "doc.text", "Unified", ds.layout == editor.DiffUnified).
-				OnClick(func() {
-					ds.layout = editor.DiffUnified
-					for _, d := range ds.fileDiffs {
-						d.Layout = editor.DiffUnified
-					}
-				})
-
-			// Collapse/Expand unchanged context
-			colLabel := "Expand"
-			if !ds.collapsed {
-				colLabel = "Collapse"
+			ds.layoutSeg = 0
+			if ds.layout == editor.DiffUnified {
+				ds.layoutSeg = 1
 			}
-			compactButton(c, "diff-collapse-"+key, "chevron.down", colLabel, ds.collapsed).
+			seg := theme.SegmentedItems(c.Key("diff-layout-"+key), &ds.layoutSeg, theme.SizeCompact,
+				theme.SegmentedItem{Label: "Split"}, theme.SegmentedItem{Label: "Unified"})
+			if seg.Changed() {
+				ds.layout = editor.DiffSplit
+				if ds.layoutSeg == 1 {
+					ds.layout = editor.DiffUnified
+				}
+				for _, d := range ds.fileDiffs {
+					d.Layout = ds.layout
+				}
+			}
+
+			colLabel, colIcon := "Expand", "rectangle.expand.vertical"
+			if !ds.collapsed {
+				colLabel, colIcon = "Collapse", "rectangle.compress.vertical"
+			}
+			paneIconButton(c, "diff-collapse-"+key, colIcon, colLabel, false).
 				OnClick(func() {
 					ds.collapsed = !ds.collapsed
 					for _, d := range ds.fileDiffs {
@@ -791,8 +779,7 @@ func (m *Manager) renderDiffs(c *ui.Context, st *state.AppState, threadID string
 					}
 				})
 
-			// Wrap lines toggle
-			compactButton(c, "diff-wrap-"+key, "text.alignleft", "Wrap", ds.wrap).
+			paneIconButton(c, "diff-wrap-"+key, "text.alignleft", "Wrap", ds.wrap).
 				OnClick(func() {
 					ds.wrap = !ds.wrap
 					for _, d := range ds.fileDiffs {
@@ -800,20 +787,19 @@ func (m *Manager) renderDiffs(c *ui.Context, st *state.AppState, threadID string
 					}
 				})
 
-			theme.IconButton(c.Key("diff-sidebar-tog-"+key), "sidebar.left", "Toggle file list", ds.showSidebar).
+			paneIconButton(c, "diff-sidebar-tog-"+key, "sidebar.left", "Toggle file list", ds.showSidebar).
 				OnClick(func() {
 					ds.showSidebar = !ds.showSidebar
 				})
 
-			theme.IconButton(c.Key("diff-refresh-"+key), "arrow.clockwise", "Refresh diffs", false).
+			paneIconButton(c, "diff-refresh-"+key, "arrow.clockwise", "Refresh diffs", false).
 				OnClick(func() {
 					m.loadDiffs(st, ds, threadID)
 				})
 
-			ui.Box(c).Width(0.5).Height(18).Background(tk.Border2).Shrink(0)
+			ui.Box(c).Width(theme.HairlineWidth).Height(16).Background(p.Hairline).Shrink(0).Margin(0, theme.Space2)
 
-			// Quick Git shipping controls (usable even when uncommitted diff is empty)
-			commitBtn := compactButton(c, "diff-git-commit-"+key, "checkmark", "Commit", ds.gitPanel == "commit")
+			commitBtn := paneIconButton(c, "diff-git-commit-"+key, "checkmark.circle", "Commit", ds.gitPanel == "commit")
 			if ds.gitBusy {
 				commitBtn.Disabled(true)
 			}
@@ -826,11 +812,12 @@ func (m *Manager) renderDiffs(c *ui.Context, st *state.AppState, threadID string
 				}
 			})
 
+			pushing := ds.gitBusy && ds.gitBusyLabel == "Pushing…"
 			pushLabel := "Push"
-			if ds.gitBusy && ds.gitBusyLabel == "Pushing…" {
+			if pushing {
 				pushLabel = "Pushing…"
 			}
-			pushBtn := compactButton(c, "diff-git-push-"+key, "arrow.up", pushLabel, false)
+			pushBtn := theme.Button(c, "diff-git-push-"+key, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.up.circle", Tooltip: pushLabel, Loading: pushing})
 			if ds.gitBusy {
 				pushBtn.Disabled(true)
 			}
@@ -838,7 +825,7 @@ func (m *Manager) renderDiffs(c *ui.Context, st *state.AppState, threadID string
 				m.runGitPush(st, ds, threadID)
 			})
 
-			prBtn := compactButton(c, "diff-git-pr-"+key, "arrow.triangle.pull", "Open PR", ds.gitPanel == "pr")
+			prBtn := paneIconButton(c, "diff-git-pr-"+key, "arrow.triangle.pull", "Open PR", ds.gitPanel == "pr")
 			if ds.gitBusy {
 				prBtn.Disabled(true)
 			}
@@ -859,7 +846,7 @@ func (m *Manager) renderDiffs(c *ui.Context, st *state.AppState, threadID string
 				}
 			})
 		})
-		hairlineH(c, tk)
+		theme.Divider(c)
 
 		// Contextual batch review strip when queued comments are pending
 		if len(ds.queuedComments) > 0 {
@@ -882,33 +869,33 @@ func (m *Manager) renderDiffs(c *ui.Context, st *state.AppState, threadID string
 					Background(p.DangerSoft).
 					Shrink(0).
 					Children(func() {
-						theme.Icon(c, "exclamationmark.triangle", 12.5, p.Danger)
-						ui.Text(c, ds.gitActionErr).FontSize(12).TextColor(p.Danger).Grow(1)
-						theme.IconButton(c.Key("diff-git-err-dismiss-"+key), "xmark", "Dismiss error", false).
+						theme.Icon(c, "exclamationmark.triangle", theme.IconControl, p.DangerInk)
+						theme.Label(c, theme.Small, ds.gitActionErr, p.DangerInk).Grow(1)
+						paneIconButton(c, "diff-git-err-dismiss-"+key, "xmark", "Dismiss error", false).
 							OnClick(func() {
 								ds.gitActionErr = ""
 							})
 					})
-				hairlineH(c, tk)
+				theme.Divider(c)
 			}
 		}
 
 		if ds.errMsg != "" {
-			ui.Row(c).FillWidth().Padding(6, 12).Background(p.DangerSoft).Children(func() {
-				ui.Text(c, ds.errMsg).FontSize(12).TextColor(p.Danger)
+			ui.Row(c).FillWidth().Padding(theme.Space6, theme.Space12).Background(p.DangerSoft).Children(func() {
+				theme.Label(c, theme.Small, ds.errMsg, p.DangerInk)
 			})
 		}
 
 		if len(ds.files) == 0 {
 			if ds.loading {
-				ui.Column(c).Grow(1).Fill().Center().Gap(8).Children(func() {
-					theme.Spinner(c, 18, p.Accent)
-					ui.Text(c, "Computing diffs...").FontSize(12.5).TextColor(p.TextMuted)
+				ui.Column(c).Grow(1).Fill().Center().Gap(theme.Space8).Children(func() {
+					theme.Spinner(c, theme.IconEmpty, p.Accent)
+					theme.Label(c, theme.Small, "Computing diffs...", p.TextMuted)
 				})
 				return
 			}
 			theme.EmptyState(c, "doc.on.doc", "No changes", "Working tree is clean for the selected scope.", func() {
-				compactButton(c, "diff-empty-ref-"+key, "arrow.clockwise", "Refresh", false).OnClick(func() {
+				paneButton(c, "diff-empty-ref-"+key, theme.ButtonSecondary, "arrow.clockwise", "Refresh", false).OnClick(func() {
 					m.loadDiffs(st, ds, threadID)
 				})
 			})
@@ -941,7 +928,6 @@ func (m *Manager) renderDiffs(c *ui.Context, st *state.AppState, threadID string
 
 func renderQueuedReviewStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
 	n := len(ds.queuedComments)
 	files := make(map[string]struct{}, n)
 	for _, cm := range ds.queuedComments {
@@ -957,14 +943,13 @@ func renderQueuedReviewStrip(c *ui.Context, m *Manager, st *state.AppState, ds *
 
 	ui.Row(c.Key("diff-review-strip-"+key)).
 		FillWidth().
-		Padding(6, 10).
+		Padding(theme.Space6, theme.Space8).
 		AlignItems(ui.Center).
-		Gap(8).
-		Background(p.WarningSoft).
+		Gap(theme.Space8).
 		Shrink(0).
 		Children(func() {
-			theme.Badge(c, "Review", p.Warning, p.WarningSoft)
-			ui.Text(c, summary).FontSize(12).FontWeight(500).TextColor(p.Text).SingleLine()
+			theme.TonalChip(c, theme.ToneWarning, "Review")
+			theme.Label(c, theme.BodyStrong, summary, p.Text).SingleLine()
 			ui.Spacer(c)
 			compactButton(c, "diff-review-clear-"+key, "xmark", "Clear", false).
 				OnClick(func() {
@@ -987,12 +972,11 @@ func renderQueuedReviewStrip(c *ui.Context, m *Manager, st *state.AppState, ds *
 					st.PushToast(state.ToastSuccess, "Review sent", toastBody)
 				})
 		})
-	hairlineH(c, tk)
+	theme.Divider(c)
 }
 
 func renderGitCommitStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
 	canCommit := !ds.gitBusy && strings.TrimSpace(ds.commitMsg) != ""
 
 	commitOnly := func() {
@@ -1004,13 +988,12 @@ func renderGitCommitStrip(c *ui.Context, m *Manager, st *state.AppState, ds *dif
 
 	ui.Column(c.Key("diff-commit-strip-"+key)).
 		FillWidth().
-		Padding(8, 10).
-		Gap(6).
-		Background(tk.Section).
+		Padding(theme.Space8, theme.Space8).
+		Gap(theme.Space6).
 		Shrink(0).
 		Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-				inp := ui.TextInput(c.Key("diff-commit-msg-"+key), &ds.commitMsg).
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
+				inp := theme.Field(c.Key("diff-commit-msg-"+key), &ds.commitMsg, theme.FieldSpec{Size: theme.SizeCompact}).
 					Bind(&ds.commitInput).
 					Label("Commit message").
 					Placeholder("Commit message (e.g. feat: add diff review bar)").
@@ -1031,7 +1014,7 @@ func renderGitCommitStrip(c *ui.Context, m *Manager, st *state.AppState, ds *dif
 				if ds.gitBusy && ds.gitBusyLabel == "Committing & pushing…" {
 					pushLabel = "Pushing…"
 				}
-				cpBtn := compactButton(c, "diff-commit-push-"+key, "arrow.up", pushLabel, false)
+				cpBtn := paneButton(c, "diff-commit-push-"+key, theme.ButtonSecondary, "arrow.up", pushLabel, false)
 				if !canCommit {
 					cpBtn.Disabled(true)
 				}
@@ -1047,18 +1030,17 @@ func renderGitCommitStrip(c *ui.Context, m *Manager, st *state.AppState, ds *dif
 				})
 			})
 			if ds.gitActionErr != "" {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Padding(4, 8).Radius(novaRadiusControl).Background(p.DangerSoft).Children(func() {
-					theme.Icon(c, "exclamationmark.triangle", 12, p.Danger)
-					ui.Text(c, ds.gitActionErr).FontSize(12).TextColor(p.Danger).Grow(1)
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Padding(theme.Space4, theme.Space8).Radius(theme.ControlRadius).Background(p.DangerSoft).Children(func() {
+					theme.Icon(c, "exclamationmark.triangle", theme.IconControl, p.DangerInk)
+					theme.Label(c, theme.Small, ds.gitActionErr, p.DangerInk).Grow(1)
 				})
 			}
 		})
-	hairlineH(c, tk)
+	theme.Divider(c)
 }
 
 func renderGitPRStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
 	canCreate := !ds.gitBusy && strings.TrimSpace(ds.prTitle) != ""
 
 	createPR := func() {
@@ -1067,13 +1049,12 @@ func renderGitPRStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 
 	ui.Column(c.Key("diff-pr-strip-"+key)).
 		FillWidth().
-		Padding(8, 10).
-		Gap(6).
-		Background(tk.Section).
+		Padding(theme.Space8, theme.Space8).
+		Gap(theme.Space6).
 		Shrink(0).
 		Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-				titleInp := ui.TextInput(c.Key("diff-pr-title-"+key), &ds.prTitle).
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
+				titleInp := theme.Field(c.Key("diff-pr-title-"+key), &ds.prTitle, theme.FieldSpec{Size: theme.SizeCompact}).
 					Bind(&ds.prTitleInput).
 					Label("PR title").
 					Placeholder("Pull request title...").
@@ -1104,7 +1085,7 @@ func renderGitPRStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 					ds.gitActionErr = ""
 				})
 			})
-			bodyInp := ui.TextInput(c.Key("diff-pr-body-"+key), &ds.prBody).
+			bodyInp := theme.Field(c.Key("diff-pr-body-"+key), &ds.prBody, theme.FieldSpec{Size: theme.SizeCompact}).
 				Bind(&ds.prBodyInput).
 				Label("PR description").
 				Placeholder("Optional description / summary...").
@@ -1113,13 +1094,13 @@ func renderGitPRStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 				bodyInp.Disabled(true)
 			}
 			if ds.gitActionErr != "" {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Padding(4, 8).Radius(novaRadiusControl).Background(p.DangerSoft).Children(func() {
-					theme.Icon(c, "exclamationmark.triangle", 12, p.Danger)
-					ui.Text(c, ds.gitActionErr).FontSize(12).TextColor(p.Danger).Grow(1)
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Padding(theme.Space4, theme.Space8).Radius(theme.ControlRadius).Background(p.DangerSoft).Children(func() {
+					theme.Icon(c, "exclamationmark.triangle", theme.IconControl, p.DangerInk)
+					theme.Label(c, theme.Small, ds.gitActionErr, p.DangerInk).Grow(1)
 				})
 			}
 		})
-	hairlineH(c, tk)
+	theme.Divider(c)
 }
 
 func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
@@ -1141,7 +1122,7 @@ func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 	canNext := len(ds.turns) > 0 && ds.scope == protocol.DiffScopeTurn
 
 	// Previous turn button
-	prevBtn := theme.IconButton(c.Key("diff-turn-prev-"+key), "chevron.left", "Previous turn", false)
+	prevBtn := paneIconButton(c, "diff-turn-prev-"+key, "chevron.left", "Previous turn", false)
 	if !canPrev {
 		prevBtn.Disabled(true)
 	}
@@ -1160,6 +1141,9 @@ func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 
 	// Scope & Turn dropdown button
 	picker := compactButton(c, "diff-turn-menu-"+key, "clock.arrow.circlepath", scopeLabel, false)
+	picker.Children(func() {
+		theme.Icon(c, "chevron.down", 10, p.TextMuted)
+	})
 	picker.PopoverMenuButton(func(menu *ui.Menu) {
 		if menu.Item("Uncommitted changes").Checked(ds.scope == protocol.DiffScopeUncommitted).Chosen() {
 			ds.scope = protocol.DiffScopeUncommitted
@@ -1189,7 +1173,7 @@ func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 	})
 
 	// Next turn button
-	nextBtn := theme.IconButton(c.Key("diff-turn-next-"+key), "chevron.right", "Next turn", false)
+	nextBtn := paneIconButton(c, "diff-turn-next-"+key, "chevron.right", "Next turn", false)
 	if !canNext {
 		nextBtn.Disabled(true)
 	}
@@ -1206,81 +1190,48 @@ func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 		m.loadDiffs(st, ds, threadID)
 	})
 
-	// Aggregate diff stats pill (exact Nova diff colors)
-	tk := novaStyle(p)
-	totalAdd, totalDel := 0, 0
-	for _, f := range ds.files {
-		totalAdd += f.Additions
-		totalDel += f.Deletions
-	}
-	if len(ds.files) > 0 {
-		ui.Row(c).AlignItems(ui.Center).Gap(5).Padding(0, 4).Children(func() {
-			ui.Text(c, fmt.Sprintf("%d files", len(ds.files))).FontSize(12).TextColor(tk.Muted2).FontFeatures("tnum").SingleLine()
-			ui.Text(c, fmt.Sprintf("+%d", totalAdd)).Font("monospace").FontSize(12).FontWeight(500).TextColor(tk.DiffAdd).FontFeatures("tnum").SingleLine()
-			ui.Text(c, fmt.Sprintf("-%d", totalDel)).Font("monospace").FontSize(12).FontWeight(500).TextColor(tk.DiffDel).FontFeatures("tnum").SingleLine()
-		})
-	}
 }
 
 func renderDiffFileSidebar(c *ui.Context, ds *diffsPaneState, key string) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
 	ui.Column(c.Key("diff-sidebar-" + key)).
 		Grow(1).
 		Fill().
-		Background(p.Panel).
 		Children(func() {
-			novaSectionHeader(c, "Changed files", tk, func() {
-				theme.Badge(c, fmt.Sprintf("%d", len(ds.files)), tk.Muted2, tk.Secondary)
+			ui.Box(c).Padding(theme.Space4, theme.Space4, 0, theme.Space4).FillWidth().Shrink(0).Children(func() {
+				totalAdd, totalDel := 0, 0
+				for _, f := range ds.files {
+					totalAdd += f.Additions
+					totalDel += f.Deletions
+				}
+				theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Changed files", Count: fmt.Sprintf("%d", len(ds.files)), Trailing: func() {
+					diffStat(c, totalAdd, totalDel)
+				}})
 			})
 			ui.Scroll(c.Key("diff-flist-"+key)).
 				TrackScroll(&ds.fileListScroll).
 				Grow(1).
 				FillWidth().
-				Padding(4, 6).
-				Gap(2).
+				Padding(0, theme.Space4, theme.Space4, theme.Space4).
+				Gap(1).
 				Children(func() {
 					for _, f := range ds.files {
 						file := f
-						selected := file.Path == ds.selectedPath
-						row := ui.Row(c.Key("df-"+key+"-"+file.Path)).
-							FillWidth().
-							Padding(5, 8).
-							AlignItems(ui.Center).
-							Gap(6).
-							Radius(novaRadiusControl)
-						switch {
-						case selected:
-							row.Background(tk.Secondary)
-						case row.Hovered():
-							row.Background(tk.Secondary)
-						}
+						row := theme.ListRow(c, "df-"+key+"-"+file.Path, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: file.Path == ds.selectedPath})
 						row.OnClick(func() {
 							ds.selectedPath = file.Path
 						})
 						row.Children(func() {
-							ui.Column(c).Grow(1).Gap(1).Children(func() {
-								ui.Text(c, filepath.Base(file.Path)).
-									FontSize(12.5).
-									FontWeight(500).
-									TextColor(p.Text).
-									SingleLine()
+							ui.Column(c).Grow(1).Shrink(1).Gap(1).Children(func() {
+								theme.Label(c, theme.BodyStrong, filepath.Base(file.Path), p.Text).SingleLine()
 								if dir := filepath.Dir(file.Path); dir != "." && dir != "" {
-									ui.Text(c, dir).
-										FontSize(11).
-										TextColor(tk.Muted3).
-										SingleLine()
+									theme.Label(c, theme.Small, dir, p.TextMuted).SingleLine()
 								}
 							})
 							if qCount := ds.queuedCountForFile(file.Path); qCount > 0 {
-								theme.Badge(c, fmt.Sprintf("%d", qCount), p.Warning, p.WarningSoft)
+								theme.TonalChip(c, theme.ToneWarning, fmt.Sprintf("%d", qCount))
 							}
-							if file.Additions > 0 {
-								ui.Text(c, fmt.Sprintf("+%d", file.Additions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffAdd).FontFeatures("tnum").SingleLine()
-							}
-							if file.Deletions > 0 {
-								ui.Text(c, fmt.Sprintf("-%d", file.Deletions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffDel).FontFeatures("tnum").SingleLine()
-							}
+							diffStat(c, file.Additions, file.Deletions)
 						})
 					}
 				})
@@ -1317,6 +1268,7 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 		fontSize = 13
 	}
 	diffSt.Font = ui.Font{Family: "monospace", Size: fontSize}
+	diffSt.Theme = diffTheme(p)
 
 	filePath := activeFile.Path
 	startComment := func(r editor.DiffLineRange) {
@@ -1365,22 +1317,18 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 		ap := theme.Current(ac)
 		k, _ := a.Key.(string)
 		if strings.HasPrefix(k, "posted:") {
-			atk := novaStyle(ap)
 			id := strings.TrimPrefix(k, "posted:")
 			for _, cm := range ds.postedComments {
 				if cm.ID == id {
-					ui.Row(ac.Key("ann-posted-"+id)).
+					theme.CardSurface(ui.Row(ac.Key("ann-posted-"+id)), ap).
 						FillWidth().
-						Padding(8, 12).
-						Gap(8).
+						Padding(theme.Space8, theme.Space12).
+						Gap(theme.Space8).
 						AlignItems(ui.Center).
-						Background(atk.Card).
-						Border(0.5, atk.Border2).
-						Radius(novaRadiusCard).
 						Children(func() {
-							theme.Icon(ac, "bubble.left.and.bubble.right", 12, atk.PrimaryInk)
-							ui.Text(ac, cm.Body).FontSize(12.5).TextColor(ap.Text).Grow(1)
-							theme.Badge(ac, cm.lineBadge(), atk.Muted2, atk.Secondary)
+							theme.Icon(ac, "bubble.left.and.bubble.right", theme.IconControl, ap.TextMuted)
+							theme.Label(ac, theme.Body, cm.Body, ap.Text).Grow(1).Shrink(1)
+							theme.NeutralChip(ac, cm.lineBadge())
 						})
 					return
 				}
@@ -1388,25 +1336,21 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 			return
 		}
 		if strings.HasPrefix(k, "queued:") {
-			atk := novaStyle(ap)
 			id := strings.TrimPrefix(k, "queued:")
 			for _, cm := range ds.queuedComments {
 				if cm.ID == id {
 					item := cm
-					ui.Row(ac.Key("ann-queued-"+id)).
+					theme.CardSurface(ui.Row(ac.Key("ann-queued-"+id)), ap).
 						FillWidth().
-						Padding(8, 12).
-						Gap(8).
+						Padding(theme.Space8, theme.Space8, theme.Space8, theme.Space12).
+						Gap(theme.Space8).
 						AlignItems(ui.Center).
-						Background(atk.Card.Mix(ap.Warning, 0.06)).
-						Border(0.5, ap.Warning.Alpha(0.42)).
-						Radius(novaRadiusCard).
 						Children(func() {
-							theme.Badge(ac, "Queued", ap.Warning, ap.WarningSoft)
-							ui.Text(ac, item.Body).FontSize(12.5).TextColor(ap.Text).Grow(1)
-							theme.Badge(ac, item.lineBadge(), atk.Muted2, atk.Secondary)
-							theme.IconButton(
-								ac.Key("ann-queued-rm-"+item.ID),
+							theme.TonalChip(ac, theme.ToneWarning, "Queued")
+							theme.Label(ac, theme.Body, item.Body, ap.Text).Grow(1).Shrink(1)
+							theme.NeutralChip(ac, item.lineBadge())
+							paneIconButton(ac,
+								"ann-queued-rm-"+item.ID,
 								"xmark",
 								fmt.Sprintf("Remove queued comment %s", item.lineBadge()),
 								false,
@@ -1420,29 +1364,26 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 			return
 		}
 		if strings.HasPrefix(k, "draft:") {
-			atk := novaStyle(ap)
 			startLine, endLine := normalizeDiffRange(ds.commentRange.Start, ds.commentRange.End)
 			spans := ds.selectionSpans(filePath, ds.commentRange)
 			fileLines := spanRanges(spans, ds.commentRange)
-			ui.Column(ac.Key("ann-draft-"+key)).
+			theme.CardSurface(ui.Column(ac.Key("ann-draft-"+key)), ap).
 				FillWidth().
-				Padding(8, 10).
-				Gap(6).
-				Background(atk.Card).
-				Border(0.5, atk.Border2).
-				Radius(novaRadiusCard).
+				Padding(theme.Space8, theme.Space8).
+				Gap(theme.Space6).
 				Children(func() {
-					ui.Row(ac).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-						theme.Icon(ac, "text.bubble", 12, ap.Accent)
+					ui.Row(ac).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Padding(0, theme.Space2).Children(func() {
+						theme.Icon(ac, "text.bubble", 12, ap.TextMuted)
 						rangeText := "Comment on " + filePath + ":" + formatLineRanges(fileLines)
-						ui.Text(ac, rangeText).FontSize(11.5).Bold().TextColor(ap.Text).Grow(1).SingleLine()
+						theme.Label(ac, theme.Small, rangeText, ap.TextSecondary).Grow(1).SingleLine()
 					})
-					ui.Row(ac).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-						inp := ui.TextInput(ac.Key("ann-draft-in-"+key), &ds.commentDraft).
+					ui.Row(ac).FillWidth().AlignItems(ui.Center).Gap(theme.Space4).Children(func() {
+						inp := theme.Field(ac.Key("ann-draft-in-"+key), &ds.commentDraft, theme.FieldSpec{Size: theme.SizeCompact}).
 							Bind(&ds.commentInput).
 							Label("Review comment").
 							Placeholder("Write a review comment for the agent...").
-							Grow(1)
+							Grow(1).
+							MinWidth(120)
 						queueFn := func() {
 							body := strings.TrimSpace(ds.commentDraft)
 							if body == "" {
@@ -1481,18 +1422,18 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 							m.sendReviewComment(st, threadID, formatted)
 						}
 						inp.OnSubmit(sendFn)
-						compactButton(ac, "ann-queue-"+key, "plus", "Queue", false).OnClick(queueFn)
-						compactButton(ac, "ann-send-"+key, "paperplane", "Send", true).OnClick(sendFn)
+						paneButton(ac, "ann-queue-"+key, theme.ButtonSecondary, "plus", "Queue", false).OnClick(queueFn)
+						paneButton(ac, "ann-send-"+key, theme.ButtonPrimary, "paperplane", "Send", false).OnClick(sendFn)
 						// Only offered when the selection has lines to quote.
 						if quote := diffSelectionQuote(filePath, spans); quote != "" {
-							compactButton(ac, "ann-quote-"+key, "text.quote", "Add to chat", false).OnClick(func() {
+							paneIconButton(ac, "ann-quote-"+key, "text.quote", "Add to chat", false).OnClick(func() {
 								st.AddToChat(threadID, quote)
 								if strings.TrimSpace(ds.commentDraft) == "" {
 									ds.commenting = false
 								}
 							})
 						}
-						compactButton(ac, "ann-cancel-"+key, "xmark", "Cancel", false).OnClick(func() {
+						paneIconButton(ac, "ann-cancel-"+key, "xmark", "Cancel", false).OnClick(func() {
 							ds.commenting = false
 							ds.commentDraft = ""
 						})
@@ -1500,37 +1441,22 @@ func renderActiveDiffSurface(c *ui.Context, m *Manager, st *state.AppState, ds *
 				})
 		}
 	}
-
-	tk := novaStyle(p)
 	ui.Column(c.Key("diff-body-" + key + "-" + filePath)).
 		Grow(1).
 		Fill().
 		Children(func() {
-			// File header strip inside diff pane
-			ui.Row(c.Key("diff-fhdr-"+key)).
-				FillWidth().
-				Height(36).
-				Padding(0, 10).
-				AlignItems(ui.Center).
-				Gap(8).
-				Background(tk.Section).
-				Shrink(0).
-				Children(func() {
-					theme.Icon(c, fileIconName(filePath, false), 12.5, tk.Muted1)
-					ui.Text(c, filePath).FontSize(12.5).FontWeight(500).TextColor(p.Text).Grow(1).SingleLine()
-					theme.Badge(c, activeFile.Status, tk.Muted1, tk.Secondary)
-					ui.Text(c, fmt.Sprintf("+%d", activeFile.Additions)).Font("monospace").FontSize(12).FontWeight(500).TextColor(tk.DiffAdd).FontFeatures("tnum")
-					ui.Text(c, fmt.Sprintf("-%d", activeFile.Deletions)).Font("monospace").FontSize(12).FontWeight(500).TextColor(tk.DiffDel).FontFeatures("tnum")
-					compactButton(c, "diff-open-file-"+key, "doc.text", "Open", false).OnClick(func() {
-						m.openFileTab(st, threadID, leafID, filePath, 0)
-					})
-					compactButton(c, "diff-comment-btn-"+key, "plus", "Comment", ds.commenting && ds.commentPath == filePath).OnClick(func() {
-						ds.commenting = !ds.commenting
-						ds.commentPath = filePath
-						ds.commentRange = ds.headerCommentRange(filePath)
-					})
+			paneFileHeader(c, "diff-fhdr-"+key, filePath, func() {
+				theme.NeutralChip(c, activeFile.Status)
+				diffStat(c, activeFile.Additions, activeFile.Deletions)
+				paneIconButton(c, "diff-open-file-"+key, "arrow.up.forward.square", "Open", false).OnClick(func() {
+					m.openFileTab(st, threadID, leafID, filePath, 0)
 				})
-			hairlineH(c, tk)
+				paneIconButton(c, "diff-comment-btn-"+key, "plus.bubble", "Comment", ds.commenting && ds.commentPath == filePath).OnClick(func() {
+					ds.commenting = !ds.commenting
+					ds.commentPath = filePath
+					ds.commentRange = ds.headerCommentRange(filePath)
+				})
+			})
 
 			if activeFile.Binary {
 				theme.EmptyState(c, "doc", "Binary file changed", filePath, nil)

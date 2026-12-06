@@ -23,12 +23,12 @@ import (
 // path to cb on the UI thread.
 var OnAddProjectFolder func(cb func(path string))
 
-// HomeView renders Glitched Nova's centered hero New Thread (/new) screen with:
-//   - Top ambient accent glow wash
-//   - Quiet centered sentence-case greeting ("What should we build?")
-//   - Spacious floating Radius(20) frosted hero composer (MinHeight 156)
-//   - Subtle Project / Host / Worktree / Branch env-row directly below the card
-//   - Compact inline Add project panel toggled from the Project picker
+// HomeView renders the New Thread (/new) screen:
+//   - a Display greeting and one line that states where the thread will run
+//   - the hero composer (MinHeight 156)
+//   - the Host / Project / Worktree / Branch row under the card
+//   - with a project: up to four starters and "Jump back in"; without one:
+//     the setup checklist
 func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 	if st == nil {
 		st = state.NewAppState(nil)
@@ -82,66 +82,96 @@ func HomeView(c *ui.Context, st *state.AppState) ui.Element {
 	}
 
 	root.Children(func() {
-		// Glitched ambient accent wash pinned to the top edge of the canvas.
-		theme.AmbientGlow(c, p.Accent)
-
 		_, winH := c.Size()
 		heroMinH := max(winH-86, 0)
 
 		ui.Scroll(c.Key("nova-home-scroll")).
 			Fill().
 			Children(func() {
-				// Centered airy hero column lifted slightly above vertical center.
+				// Centered hero column lifted slightly above vertical center.
 				centerCol := ui.Column(c.Key("nova-home-center")).
 					FillWidth().
 					AlignItems(ui.Center).
 					Justify(ui.Center).
-					Padding(32, 24, 96, 24)
+					Padding(theme.Space32, theme.Space24, 96, theme.Space24)
 				if heroMinH > 0 {
 					centerCol.MinHeight(heroMinH)
 				} else {
 					centerCol.MinHeightPercent(100)
 				}
 				centerCol.Children(func() {
-						ui.Column(c.Key("nova-home-hero")).
-							FillWidth().
-							MaxWidth(712).
-							Gap(0).
-							Children(func() {
-								// Quiet, centered sentence-case greeting with zero decorative eyebrow or chips.
-								ui.Column(c.Key("nova-home-greeting")).
-									FillWidth().
-									AlignItems(ui.Center).
-									Padding(0, 0, 24, 0).
-									Children(func() {
-										ui.Text(c, "What should we build?").
-											FontSize(24).
-											FontWeight(500).
-											LetterSpacing(-0.4).
-											TextColor(p.Text).
-											SingleLine()
-									})
-
-								// Spacious floating Radius(20) Glitched hero composer card.
-								renderComposer(c, st, cs, composerOptions{
-									KeyPrefix:         "home",
-									IsHome:            true,
-									KeepDraftOnSubmit: false,
-									SubmitLabel:       "Start",
-									Placeholder:       "Ask anything, / for commands, @ for context",
-									OnSubmit: func(prompt string) {
-										launchNewThread(st, cs, prompt)
-									},
+					ui.Column(c.Key("nova-home-hero")).
+						FillWidth().
+						MaxWidth(712).
+						Children(func() {
+							ui.Column(c.Key("nova-home-greeting")).
+								FillWidth().
+								AlignItems(ui.Center).
+								Gap(theme.Space8).
+								Padding(0, 0, theme.Space24, 0).
+								Children(func() {
+									theme.Label(c, theme.Display, "What should we build?", p.Text).SingleLine()
+									theme.Label(c, theme.Body, homeTargetLine(st, cs), p.TextSecondary).SingleLine()
 								})
 
-								// Subtle env-row directly below the floating card: Project, Host, Worktree, Branch.
-								renderHomeControlBar(c, st, cs, "home")
+							renderComposer(c, st, cs, composerOptions{
+								KeyPrefix:         "home",
+								IsHome:            true,
+								KeepDraftOnSubmit: false,
+								SubmitLabel:       "Start",
+								Placeholder:       "Ask anything, / for commands, @ for context",
+								OnSubmit: func(prompt string) {
+									launchNewThread(st, cs, prompt)
+								},
 							})
-					})
+
+							// Env row under the card: Host, Project, Worktree, Branch.
+							renderHomeControlBar(c, st, cs, "home")
+
+							ui.Column(c.Key("nova-home-below")).
+								FillWidth().
+								Gap(theme.Space24).
+								Padding(theme.Space24, 0, 0, 0).
+								Children(func() {
+									if len(hostProjects) == 0 {
+										renderHomeSetup(c, homeSetupSteps(c, st, cs))
+										return
+									}
+									renderHomeStarters(c, cs, homeStarters(st, homeActiveProject(st, cs)))
+									renderHomeJumpBackIn(c, st, homeRecentThreads(st, 3))
+								})
+						})
+				})
 			})
 	})
 
 	return root
+}
+
+// homeTargetLine states in plain words where a new thread will run.
+func homeTargetLine(st *state.AppState, cs *composerState) string {
+	where := "on " + st.HostDisplayName(cs.HostID)
+	switch {
+	case st.IsCloudProviderHost(cs.HostID):
+		where = "in a cloud sandbox"
+		if pid, ok := state.ParseCloudProviderHostID(cs.HostID); ok && state.SandboxProviderIsLocal(pid) {
+			where = "in a local Docker sandbox"
+		}
+	case st.IsLocalMacHost(cs.HostID):
+		where = "on this Mac"
+	}
+	proj := homeActiveProject(st, cs)
+	if proj == nil {
+		return "Runs in a scratch workspace " + where + "."
+	}
+	bs := currentHomeBranchState(st, cs)
+	switch {
+	case bs.Base && !st.IsCloudProviderHost(cs.HostID):
+		return "Runs in " + proj.Name + " on a new worktree from " + bs.Branch + ", " + where + "."
+	case bs.Branch != "":
+		return "Runs in " + proj.Name + " on " + bs.Branch + ", " + where + "."
+	}
+	return "Runs in " + proj.Name + ", " + where + "."
 }
 
 func consumeHomeComposeDraft(st *state.AppState) string {
@@ -435,7 +465,6 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 		keyPrefix = "home"
 	}
 	p := threadPalette(c, st)
-	tk := novaStyle(p)
 
 	hostProjects := st.ProjectsForHost(cs.HostID)
 	activeProject := homeActiveProject(st, cs)
@@ -469,16 +498,16 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 	// 712px Home column on one row.
 	bar := ui.Row(c.Key(keyPrefix+"-control-bar")).
 		FillWidth().
-		MinHeight(28).
+		MinHeight(theme.SizeDefault.Height()).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
 		Wrap().
-		Gap(8)
+		Gap(theme.Space8)
 	if keyPrefix == "home" {
-		bar.Padding(8, 6, 0, 6)
+		bar.Padding(theme.Space8, theme.Space6, 0, theme.Space6)
 	}
 	bar.Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space2).Wrap().Children(func() {
 				// 0. Host selector pill (shown when multiple hosts, remote hub, or configured sandbox providers exist)
 				if showHostSelector {
 					hostLabel := st.HostDisplayName(cs.HostID)
@@ -494,7 +523,7 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 					} else if st.IsRemoteHub() && !st.IsRemoteHost(cs.HostID) {
 						hostIcon = "server.rack"
 					}
-					hostBtn := controlChipButton(c.Key(keyPrefix+"-host-select"), hostIcon, truncateLabel(hostLabel, 18), "Host: "+hostLabel, "Host: "+hostLabel)
+					hostBtn := envControl(c.Key(keyPrefix+"-host-select"), hostIcon, truncateLabel(hostLabel, 18), "Host: "+hostLabel, "Host: "+hostLabel, true)
 					hostBtn.PopoverMenuButton(func(m *ui.Menu) {
 						localName := st.HostDisplayName("")
 						localSub := "This computer"
@@ -572,7 +601,7 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 				}
 
 				// 1. ProjectSelect (bare Nova selector, scoped to selected HostID)
-				projBtn := controlChipButton(c.Key(keyPrefix+"-project-select"), "folder", truncateLabel(projLabel, 22), "Project: "+projLabel, "Project: "+projLabel)
+				projBtn := envControl(c.Key(keyPrefix+"-project-select"), "folder", truncateLabel(projLabel, 22), "Project: "+projLabel, "Project: "+projLabel, true)
 				projBtn.PopoverMenuButton(func(m *ui.Menu) {
 					if !cs.RequireProject {
 						if m.Item("No project (Scratch)").Radio(cs.ProjectID == "").Chosen() {
@@ -636,20 +665,14 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 
 				if !hasProject {
 					if !cs.RequireProject {
-						ui.Text(c, "Scratch workspace").
-							FontSize(12).
-							TextColor(tk.Muted2).
-							SingleLine()
+						theme.Label(c, theme.Small, "Scratch workspace", p.TextFaint).SingleLine().Padding(0, theme.Space6)
 					}
 				} else if pid, ok := state.ParseCloudProviderHostID(cs.HostID); ok {
 					sbLabel := "Cloud sandbox"
 					if state.SandboxProviderIsLocal(pid) {
 						sbLabel = "Local Docker sandbox"
 					}
-					ui.Text(c, sbLabel).
-						FontSize(12).
-						TextColor(tk.Muted2).
-						SingleLine()
+					theme.Label(c, theme.Small, sbLabel, p.TextFaint).SingleLine().Padding(0, theme.Space6)
 				} else {
 					renderHomeWorkspaceSelect(c, st, cs, keyPrefix, activeProject, selectedWT)
 				}
@@ -663,20 +686,13 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 		})
 
 	if hasProject && !isCloud && cs.RunOn == "existing_worktree" && cs.ShowCustomWorktreeInput {
-		ui.Row(c.Key(keyPrefix+"-wt-custom-row")).FillWidth().AlignItems(ui.Center).Gap(8).Padding(6, 6, 0, 6).Children(func() {
-			ui.Text(c, "Path:").FontSize(11.5).TextColor(tk.Muted2).SingleLine()
-			ui.TextInput(c.Key(keyPrefix+"-wt-path-input"), &cs.WorktreePath).
+		ui.Row(c.Key(keyPrefix+"-wt-custom-row")).FillWidth().AlignItems(ui.Center).Gap(theme.Space8).Padding(theme.Space6, theme.Space6, 0, theme.Space6).Children(func() {
+			theme.Label(c, theme.Small, "Path:", p.TextMuted).SingleLine()
+			theme.Field(c.Key(keyPrefix+"-wt-path-input"), &cs.WorktreePath, theme.FieldSpec{Mono: true}).
 				Grow(1).
-				Height(28).
-				Padding(0, 10).
-				Placeholder("/path/to/existing/worktree").
-				FontSize(12)
+				Placeholder("/path/to/existing/worktree")
 			if OnAddProjectFolder != nil && st.IsLocalMacHost(cs.HostID) {
-				ui.Button(c.Key(keyPrefix+"-wt-browse"), "Browse…").
-					Height(24).
-					Padding(0, 8).
-					Radius(novaRadiusControl).
-					FontSize(11.5).
+				theme.Button(c, keyPrefix+"-wt-browse", theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Browse…"}).
 					OnClick(func() {
 						OnAddProjectFolder(func(picked string) {
 							if picked = strings.TrimSpace(picked); picked != "" {
@@ -692,7 +708,6 @@ func renderHomeControlBar(c *ui.Context, st *state.AppState, cs *composerState, 
 // renderHomeWorkspaceSelect renders the one Worktree menu: a new worktree,
 // the current checkout, or any existing worktree of the project.
 func renderHomeWorkspaceSelect(c *ui.Context, st *state.AppState, cs *composerState, keyPrefix string, proj *protocol.Project, selectedWT *protocol.Worktree) {
-	p := theme.Current(c)
 	icon, text, name, tooltip := "arrow.triangle.branch", "New Worktree", "New Worktree", "New Worktree: isolated git worktree on a new branch"
 	switch cs.RunOn {
 	case "checkout":
@@ -713,7 +728,7 @@ func renderHomeWorkspaceSelect(c *ui.Context, st *state.AppState, cs *composerSt
 		text = truncateLabel(name, 22)
 	}
 
-	btn := controlChipButton(c.Key(keyPrefix+"-runon-select"), icon, text, "Run on: "+name, tooltip)
+	btn := envControl(c.Key(keyPrefix+"-runon-select"), icon, text, "Run on: "+name, tooltip, true)
 	btn.PopoverMenuButton(func(m *ui.Menu) {
 		if m.Item("New Worktree").Subtitle("Isolated git worktree on a new branch").Radio(cs.RunOn == "worktree").Chosen() {
 			selectHomeRunOn(cs, "worktree", "")
@@ -756,7 +771,7 @@ func renderHomeWorkspaceSelect(c *ui.Context, st *state.AppState, cs *composerSt
 	})
 
 	if selectedWT != nil && selectedWT.Dirty {
-		theme.Badge(c, "dirty", p.Warning, p.WarningSoft)
+		theme.TonalChip(c, theme.ToneWarning, "dirty")
 	}
 }
 
@@ -769,7 +784,7 @@ func renderHomeBranchControl(c *ui.Context, cs *composerState, keyPrefix string,
 		if cs.RunOn == "existing_worktree" {
 			tooltip = "Worktree branch: " + bs.Branch
 		}
-		controlChipDisplay(c.Key(keyPrefix+"-branch-display"), "arrow.triangle.pull", truncateLabel(bs.Branch, 22), "Branch: "+bs.Branch, tooltip)
+		envControl(c.Key(keyPrefix+"-branch-display"), "arrow.triangle.pull", truncateLabel(bs.Branch, 22), "Branch: "+bs.Branch, tooltip, false)
 		return
 	}
 
@@ -778,7 +793,7 @@ func renderHomeBranchControl(c *ui.Context, cs *composerState, keyPrefix string,
 	if isCloud {
 		tooltip = label + " (sandbox clones this ref)"
 	}
-	btn := controlChipButton(c.Key(keyPrefix+"-branch-select"), "arrow.triangle.pull", "from "+truncateLabel(bs.Branch, 20), label, tooltip)
+	btn := envControl(c.Key(keyPrefix+"-branch-select"), "arrow.triangle.pull", "from "+truncateLabel(bs.Branch, 20), label, tooltip, true)
 	primary, worktree := baseBranchMenuGroups(proj, fetched, bs.Branch)
 	btn.PopoverMenuButton(func(m *ui.Menu) {
 		item := func(b string) {
@@ -809,58 +824,6 @@ func renderHomeBranchControl(c *ui.Context, cs *composerState, keyPrefix string,
 		At:   ui.AnchorBottomEnd,
 		Self: ui.AnchorTopEnd,
 	})
-}
-
-func controlChipButton(c *ui.Context, iconName, text, label, tooltip string) ui.Element {
-	p := theme.Current(c)
-	btn := ui.ButtonBase(c).
-		Height(26).
-		Padding(0, 7).
-		Radius(novaRadiusControl).
-		AlignItems(ui.Center).
-		Gap(5).
-		Shrink(0).
-		Cursor(ui.CursorPointer).
-		Transition(theme.HoverFade).
-		Label(label)
-	if tooltip != "" {
-		btn.Tooltip(tooltip)
-	}
-	fg := p.TextMuted
-	if btn.Hovered() {
-		btn.Background(p.SurfaceHover)
-		fg = p.Text
-	} else {
-		btn.Background(ui.Transparent)
-	}
-	btn.Children(func() {
-		theme.Icon(c, iconName, 12.5, fg)
-		ui.Text(c, text).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
-		theme.Icon(c, "chevron.down", 9.5, p.TextFaint)
-	})
-	return btn
-}
-
-// controlChipDisplay is a read-only controlChipButton: same metrics, no
-// chevron, no menu.
-func controlChipDisplay(c *ui.Context, iconName, text, label, tooltip string) ui.Element {
-	p := theme.Current(c)
-	chip := ui.Row(c).
-		Height(26).
-		Padding(0, 7).
-		AlignItems(ui.Center).
-		Gap(5).
-		Shrink(0).
-		Role(ui.RoleGroup).
-		Label(label)
-	if tooltip != "" {
-		chip.Tooltip(tooltip)
-	}
-	chip.Children(func() {
-		theme.Icon(c, iconName, 12.5, p.TextMuted)
-		ui.Text(c, text).FontSize(12).FontWeight(500).TextColor(p.TextMuted).SingleLine()
-	})
-	return chip
 }
 
 type homeLaunchSnapshot struct {

@@ -1,8 +1,3 @@
-// Package theme provides Glitched Nova's native macOS light and dark palettes,
-// Glitched visual primitives (ambient glow, frosted surfaces, working conic
-// glow, shimmer shader text, keycaps, ghost buttons, provider tiles),
-// typography and geometry tokens, SF Symbol and loading-spinner helpers,
-// reusable pure-Go UI primitives, and procedural completion audio cues.
 package theme
 
 import (
@@ -11,25 +6,6 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
-)
-
-// Exact shell & layout geometry constants (DIPs).
-const (
-	TabStripHeight        float32 = 40
-	TrafficLightInset     float32 = 76
-	HeaderHeight          float32 = 44
-	SidebarDefaultWidth   float32 = 240
-	SidebarMinWidth       float32 = 224
-	SidebarMaxWidth       float32 = 330
-	SidebarSnapCloseWidth float32 = 112
-	PanelRadius           float32 = 12
-	CardRadius            float32 = 8
-	SidebarRowRadius      float32 = 7
-	ControlRadius         float32 = 6
-	KbdRadius             float32 = 4
-	InnerRadius           float32 = 2
-	PillRadius            float32 = 999
-	HairlineWidth         float32 = 0.5
 )
 
 // AccentOption describes one of Glitched's curated accent swatches.
@@ -73,9 +49,9 @@ const DefaultThemePresetID = "glitched"
 
 // BuiltInPresets lists Glitched Nova's curated built-in color theme presets.
 var BuiltInPresets = []Preset{
-	{ID: DefaultThemePresetID, Name: "Glitched", Appearance: "dark", AccentHex: "#8B7CF6", SurfaceHex: "#141418", BgHex: "#0C0C0E", Tagline: "Pure obsidian dark with Glitched violet accent"},
-	{ID: "glitched-dark", Name: "Glitched Dark", Appearance: "dark", AccentHex: "#8b7cf6", SurfaceHex: "#18181b", BgHex: "#0c0c0e", Tagline: "Glitched's default graphite canvas with signature violet accent"},
-	{ID: "glitched-light", Name: "Glitched Light", Appearance: "light", AccentHex: "#8b7cf6", SurfaceHex: "#f6f6f7", BgHex: "#ffffff", Tagline: "Glitched's crisp daylight canvas with signature violet accent"},
+	{ID: DefaultThemePresetID, Name: "Glitched", Appearance: "dark", AccentHex: "#8B7CF6", SurfaceHex: "#17171B", BgHex: "#111114", Tagline: "Pure obsidian dark with Glitched violet accent"},
+	{ID: "glitched-dark", Name: "Glitched Dark", Appearance: "dark", AccentHex: "#8b7cf6", SurfaceHex: "#17171b", BgHex: "#111114", Tagline: "Glitched's default graphite canvas with signature violet accent"},
+	{ID: "glitched-light", Name: "Glitched Light", Appearance: "light", AccentHex: "#8b7cf6", SurfaceHex: "#fafafb", BgHex: "#ffffff", Tagline: "Glitched's crisp daylight canvas with signature violet accent"},
 	{ID: "emerald-pine", Name: "Forest Pine", Appearance: "dark", AccentHex: "#10B981", SurfaceHex: "#18221F", BgHex: "#111917", Tagline: "Calm emerald focus for long coding sessions"},
 	{ID: "amber-studio", Name: "Ember Studio", Appearance: "dark", AccentHex: "#F59E0B", SurfaceHex: "#24201A", BgHex: "#1B1814", Tagline: "Warm amber contrast with muted graphite"},
 	{ID: "rose-quartz", Name: "Rose Quartz", Appearance: "light", AccentHex: "#E11D48", SurfaceHex: "#FFF5F7", BgHex: "#FFFFFF", Tagline: "Vibrant crimson highlight on clean ivory"},
@@ -156,86 +132,364 @@ func NormalizeAccentName(name string) string {
 	return ""
 }
 
-// Palette defines Glitched Nova's semantic color tokens for both Light and Dark modes.
+// Palette is the set of semantic color tokens every view draws from. Views
+// take it from Current and never hard-code a hex.
 type Palette struct {
 	Dark bool
 
-	// Glitched core surfaces & states.
-	Canvas ui.Color
-	Hover  ui.Color
-	Active ui.Color
+	// Surface ladder, lowest to highest. Each step sits above the one before.
+	Chrome          ui.Color // 0: window background, sidebar, tab strip
+	Sidebar         ui.Color // 0: same as Chrome
+	Panel           ui.Color // 1: the content panel
+	Canvas          ui.Color // 1: same as Panel
+	Card            ui.Color // 2: cards, inputs, the user bubble
+	Surface         ui.Color // 2: same as Card
+	SurfaceElevated ui.Color // 3: segmented thumb, raised controls
+	CardHover       ui.Color // 3: a hovered card
+	Popover         ui.Color // 4: menus, palette, modals
 
-	// Window chrome, sidebar, inset panel, and elevated surfaces.
-	Chrome          ui.Color
-	Sidebar         ui.Color
-	Panel           ui.Color
-	Surface         ui.Color
-	SurfaceElevated ui.Color
-	SurfaceHover    ui.Color
-	SurfacePressed  ui.Color
-	SurfaceActive   ui.Color
-	Card            ui.Color
-	CardHover       ui.Color
-	Popover         ui.Color
-	Section         ui.Color
+	// Translucent state fills. They read on any step of the ladder.
+	Hover          ui.Color // hovered row or ghost control; also the segmented track
+	Active         ui.Color // selected row, active ghost control
+	SurfaceHover   ui.Color // same as Hover
+	SurfaceActive  ui.Color // same as Active
+	SurfacePressed ui.Color
+	Thumb          ui.Color // segmented thumb, lifted above the track it sits on
+	Section        ui.Color // legacy filled group bar; new code uses SectionLabel
+	Scrim          ui.Color // behind a modal
 
-	// Borders, hairlines, and subtle elevation rings.
-	Border       ui.Color
-	BorderSubtle ui.Color
-	BorderStrong ui.Color
-	Hairline     ui.Color
-	CardHairline ui.Color
-	CardShadow   ui.Color
+	// Borders. One token per job; never stack a border and a filled bar.
+	Hairline       ui.Color // separators inside a surface
+	BorderSubtle   ui.Color // same as Hairline
+	Border         ui.Color // surface edges: cards, inputs, secondary buttons
+	CardHairline   ui.Color // same as Border
+	BorderStrong   ui.Color // hovered or focused input edge, before the ring
+	PanelBorder    ui.Color // edge of the content panel
+	PanelHighlight ui.Color // top inner edge of the panel (dark only)
+	PopoverBorder  ui.Color // edge of menus, palette and modals
 
-	// Typography hierarchy.
-	Text            ui.Color
-	TextSecondary   ui.Color
-	TextMuted       ui.Color
-	TextFaint       ui.Color
+	// Shadows. PopoverSurface, ModalSurface and PanelSurface apply them.
+	CardShadow    ui.Color
+	PanelShadow   ui.Color
+	ShadowKey     ui.Color // tight contact shadow under a floating surface
+	ShadowAmbient ui.Color // wide soft shadow under a floating surface
+
+	// Text ranks. A row has one Text string; the rest step down.
+	Text            ui.Color // the one thing a row is about
+	TextSecondary   ui.Color // body copy and descriptions
+	TextMuted       ui.Color // meta
+	TextFaint       ui.Color // timestamps, disabled, placeholders in dense rows
 	TabInactiveText ui.Color
 	TabHoverText    ui.Color
 	IconMuted       ui.Color
 
-	// Accent and focus colors.
+	// Accent: the primary action, the selection, live agent activity.
 	Accent        ui.Color
 	AccentHover   ui.Color
 	AccentPressed ui.Color
-	AccentSoft    ui.Color
-	AccentInk     ui.Color
-	AccentText    ui.Color
+	AccentSoft    ui.Color // tonal fill
+	AccentInk     ui.Color // accent-colored text that meets AA on a surface
+	AccentText    ui.Color // text on an accent fill
+	AccentGlow    ui.Color // soft shadow under a hovered primary button
 	FocusRing     ui.Color
 	TextLink      ui.Color
 
-	// Glitched semantic color tokens.
-	Green      ui.Color
-	Red        ui.Color
-	Amber      ui.Color
-	Blue       ui.Color
-	DangerDeep ui.Color
-
-	// Semantic status colors.
+	// Status hues. Solid is for dots, icons and bars; Ink is for text; Soft
+	// is the tonal fill behind Ink.
 	Success     ui.Color
+	SuccessInk  ui.Color
 	SuccessSoft ui.Color
 	Warning     ui.Color
+	WarningInk  ui.Color
 	WarningSoft ui.Color
 	Danger      ui.Color
+	DangerInk   ui.Color
 	DangerSoft  ui.Color
+	DangerDeep  ui.Color // fill of a final destructive confirm
 	Info        ui.Color
+	InfoInk     ui.Color
 	InfoSoft    ui.Color
 	Complete    ui.Color
 	Progress    ui.Color
 
-	// Code & diff tokens.
-	CodeBg    ui.Color
-	DiffAdd   ui.Color
-	DiffAddBg ui.Color
-	DiffDel   ui.Color
-	DiffDelBg ui.Color
+	// Raw hues, kept for charts and existing callers.
+	Green ui.Color
+	Red   ui.Color
+	Amber ui.Color
+	Blue  ui.Color
 
-	// Selection & inverse overlays.
+	// Code and diff.
+	CodeBg      ui.Color // one step below the panel
+	DiffAdd     ui.Color
+	DiffAddBg   ui.Color
+	DiffAddWord ui.Color // inline word highlight on an added line
+	DiffDel     ui.Color
+	DiffDelBg   ui.Color
+	DiffDelWord ui.Color
+
+	// Selection and tooltip surfaces.
 	Selection   ui.Color
 	Inverse     ui.Color
 	InverseText ui.Color
+}
+
+// Tone is the closed set of meanings a chip, dot or banner can carry.
+type Tone uint8
+
+const (
+	ToneNeutral Tone = iota
+	ToneAccent
+	ToneSuccess
+	ToneWarning
+	ToneDanger
+	ToneInfo
+)
+
+// ToneColors are the three colors of one tone: Solid for dots, icons and
+// bars, Ink for text, Soft for the tonal fill behind Ink.
+type ToneColors struct {
+	Solid, Ink, Soft ui.Color
+}
+
+// softAlpha is the strength of every tonal fill.
+const softAlpha = 0.12
+
+// Tone returns the colors of t in this palette.
+func (p Palette) Tone(t Tone) ToneColors {
+	switch t {
+	case ToneAccent:
+		return ToneColors{p.Accent, p.AccentInk, p.AccentSoft}
+	case ToneSuccess:
+		return ToneColors{p.Success, p.SuccessInk, p.SuccessSoft}
+	case ToneWarning:
+		return ToneColors{p.Warning, p.WarningInk, p.WarningSoft}
+	case ToneDanger:
+		return ToneColors{p.Danger, p.DangerInk, p.DangerSoft}
+	case ToneInfo:
+		return ToneColors{p.Info, p.InfoInk, p.InfoSoft}
+	}
+	return ToneColors{p.TextMuted, p.TextSecondary, p.Hover}
+}
+
+// Tint returns tone colors for an arbitrary hue, as a user-chosen label
+// color: the hue as Solid, a 12% fill, and an ink that meets AA on it.
+func (p Palette) Tint(hue ui.Color) ToneColors {
+	hue = opaque(hue)
+	soft := hue.Alpha(softAlpha)
+	return ToneColors{Solid: hue, Ink: ensureContrast(hue, Over(soft, p.inkSurface()), ContrastText), Soft: soft}
+}
+
+// inkSurface is the surface on which text contrast is hardest to reach: the
+// lightest of the ladder in dark mode, the darkest in light mode.
+func (p Palette) inkSurface() ui.Color {
+	worst := p.Panel
+	for _, s := range []ui.Color{p.Card, p.Chrome} {
+		if (Luminance(s) > Luminance(worst)) == p.Dark {
+			worst = s
+		}
+	}
+	return worst
+}
+
+// ladder is the five-step surface stack a palette is built from.
+type ladder struct {
+	chrome, panel, card, elevated, cardHover, popover, code ui.Color
+}
+
+var (
+	darkLadder = ladder{
+		chrome:    ui.Hex("#0a0a0c"),
+		panel:     ui.Hex("#111114"),
+		card:      ui.Hex("#17171b"),
+		elevated:  ui.Hex("#1d1d22"),
+		cardHover: ui.Hex("#1d1d22"),
+		popover:   ui.Hex("#202026"),
+		code:      ui.Hex("#0c0c0f"),
+	}
+	lightLadder = ladder{
+		chrome:    ui.Hex("#f3f3f5"),
+		panel:     ui.Hex("#ffffff"),
+		card:      ui.Hex("#fafafb"),
+		elevated:  ui.Hex("#ffffff"),
+		cardHover: ui.Hex("#f4f4f6"),
+		popover:   ui.Hex("#ffffff"),
+		code:      ui.Hex("#f6f6f8"),
+	}
+)
+
+func defaultLadder(dark bool) ladder {
+	if dark {
+		return darkLadder
+	}
+	return lightLadder
+}
+
+// deriveLadder builds the whole stack from a custom panel and card color,
+// keeping the built-in proportions: chrome below the panel, elevated and
+// popover above the card.
+func deriveLadder(dark bool, panel, card ui.Color) ladder {
+	def := defaultLadder(dark)
+	if panel == def.panel && card == def.card {
+		return def
+	}
+	white, black := ui.Hex("#ffffff"), ui.Hex("#000000")
+	if dark {
+		return ladder{
+			chrome:    panel.Mix(black, 0.40),
+			panel:     panel,
+			card:      card,
+			elevated:  card.Mix(white, 0.03),
+			cardHover: card.Mix(white, 0.03),
+			popover:   card.Mix(white, 0.045),
+			code:      panel.Mix(black, 0.28),
+		}
+	}
+	top := panel
+	if Luminance(card) > Luminance(panel) {
+		top = card
+	}
+	return ladder{
+		chrome:    panel.Mix(card, 0.5).Mix(black, 0.045),
+		panel:     panel,
+		card:      card,
+		elevated:  top,
+		cardHover: card.Mix(black, 0.025),
+		popover:   top,
+		code:      panel.Mix(black, 0.035),
+	}
+}
+
+// cardFor derives a card color for a custom panel when a theme sets only its
+// background.
+func cardFor(dark bool, panel ui.Color) ui.Color {
+	if dark {
+		return panel.Mix(ui.Hex("#ffffff"), 0.026)
+	}
+	return panel.Mix(ui.Hex("#000000"), 0.02)
+}
+
+// newPalette builds every token from a surface ladder and an accent, so the
+// built-in themes and custom ones share one derivation.
+func newPalette(dark bool, l ladder, accent ui.Color) Palette {
+	p := Palette{
+		Dark: dark,
+
+		Chrome:          l.chrome,
+		Sidebar:         l.chrome,
+		Panel:           l.panel,
+		Canvas:          l.panel,
+		Card:            l.card,
+		Surface:         l.card,
+		SurfaceElevated: l.elevated,
+		CardHover:       l.cardHover,
+		Popover:         l.popover,
+		CodeBg:          l.code,
+	}
+
+	var ink ui.Color // the pole borders and state fills are tinted with
+	if dark {
+		ink = ui.Hex("#ffffff")
+		p.Hover = ink.Alpha(0.05)
+		p.Active = ink.Alpha(0.085)
+		p.SurfacePressed = ink.Alpha(0.12)
+		p.Thumb = ink.Alpha(0.09)
+		p.Section = ink.Alpha(0.03)
+		p.Scrim = ui.RGBA(0, 0, 0, 0.55)
+
+		p.Hairline = ink.Alpha(0.06)
+		p.Border = ink.Alpha(0.09)
+		p.BorderStrong = ink.Alpha(0.15)
+		p.PanelBorder = ink.Alpha(0.07)
+		p.PanelHighlight = ink.Alpha(0.09)
+		p.PopoverBorder = ink.Alpha(0.10)
+
+		p.CardShadow = ui.RGBA(0, 0, 0, 0.30)
+		p.PanelShadow = ui.Color{}
+		p.ShadowKey = ui.RGBA(0, 0, 0, 0.35)
+		p.ShadowAmbient = ui.RGBA(0, 0, 0, 0.55)
+
+		p.Text = ui.Hex("#ededf0")
+		p.TextSecondary = ui.Hex("#adadb8")
+		p.TextMuted = ui.Hex("#878792")
+		p.TextFaint = ui.Hex("#6c6c76")
+
+		p.Green = ui.Hex("#4ade80")
+		p.Red = ui.Hex("#f87171")
+		p.Amber = ui.Hex("#fbbf24")
+		p.Blue = ui.Hex("#60a5fa")
+
+		p.Inverse = ui.Hex("#2b2b33")
+		p.InverseText = p.Text
+	} else {
+		ink = ui.Hex("#000000")
+		p.Hover = ink.Alpha(0.04)
+		p.Active = ink.Alpha(0.07)
+		p.SurfacePressed = ink.Alpha(0.10)
+		p.Thumb = l.elevated
+		p.Section = ink.Alpha(0.03)
+		p.Scrim = ui.RGBA(0, 0, 0, 0.28)
+
+		p.Hairline = ink.Alpha(0.06)
+		p.Border = ink.Alpha(0.09)
+		p.BorderStrong = ink.Alpha(0.16)
+		p.PanelBorder = ink.Alpha(0.08)
+		p.PanelHighlight = ui.Color{}
+		p.PopoverBorder = ink.Alpha(0.10)
+
+		p.CardShadow = ui.RGBA(0, 0, 0, 0.05)
+		p.PanelShadow = ui.RGBA(0, 0, 0, 0.05)
+		p.ShadowKey = ui.RGBA(0, 0, 0, 0.06)
+		p.ShadowAmbient = ui.RGBA(0, 0, 0, 0.14)
+
+		p.Text = ui.Hex("#18181b")
+		p.TextSecondary = ui.Hex("#4b4b55")
+		p.TextMuted = ui.Hex("#686872")
+		p.TextFaint = ui.Hex("#878791")
+
+		p.Green = ui.Hex("#16a34a")
+		p.Red = ui.Hex("#dc2626")
+		p.Amber = ui.Hex("#d97706")
+		p.Blue = ui.Hex("#2563eb")
+
+		p.Inverse = ui.Hex("#232329")
+		p.InverseText = ui.Hex("#f4f4f6")
+	}
+	p.SurfaceHover = p.Hover
+	p.SurfaceActive = p.Active
+	p.BorderSubtle = p.Hairline
+	p.CardHairline = p.Border
+
+	// A custom surface can be lighter (dark) or darker (light) than the
+	// built-in one, so the ranks are lifted until they hold on it.
+	worst := p.inkSurface()
+	p.Text = ensureContrast(p.Text, worst, 7)
+	p.TextSecondary = ensureContrast(p.TextSecondary, worst, ContrastText)
+	p.TextMuted = ensureContrast(p.TextMuted, worst, ContrastText)
+	p.TextFaint = ensureContrast(p.TextFaint, worst, ContrastFaint)
+	p.TabInactiveText = p.TextMuted
+	p.TabHoverText = p.Text
+	p.IconMuted = p.TextMuted
+
+	tone := func(hue ui.Color) (solid, inkCol, soft ui.Color) {
+		t := p.Tint(hue)
+		return t.Solid, t.Ink, t.Soft
+	}
+	p.Success, p.SuccessInk, p.SuccessSoft = tone(p.Green)
+	p.Warning, p.WarningInk, p.WarningSoft = tone(p.Amber)
+	p.Danger, p.DangerInk, p.DangerSoft = tone(p.Red)
+	p.Info, p.InfoInk, p.InfoSoft = tone(p.Blue)
+	p.DangerDeep = ui.Hex("#dc2626")
+	p.Complete = ui.Hex("#8b7cf6")
+	p.Progress = p.Amber
+
+	p.DiffAdd = p.SuccessInk
+	p.DiffDel = p.DangerInk
+	p.DiffAddBg = p.Panel.Mix(p.Green, 0.09)
+	p.DiffDelBg = p.Panel.Mix(p.Red, 0.09)
+	p.DiffAddWord = p.Green.Alpha(0.26)
+	p.DiffDelWord = p.Red.Alpha(0.26)
+
+	return applyPaletteAccent(p, accent)
 }
 
 func applyPaletteAccent(p Palette, accent ui.Color) Palette {
@@ -246,21 +500,21 @@ func applyPaletteAccent(p Palette, accent ui.Color) Palette {
 			accent = DefaultLightAccent
 		}
 	}
+	white, black := ui.Hex("#ffffff"), ui.Hex("#000000")
 	p.Accent = accent
-	p.AccentHover = accent.Mix(ui.Hex("#ffffff"), 0.12)
-	p.AccentPressed = accent.Mix(ui.Hex("#000000"), 0.12)
-	p.AccentText = ui.Hex("#ffffff")
-	p.Selection = accent.Alpha(0.35)
-	p.FocusRing = accent.Alpha(0.6)
-	if p.Dark {
-		p.AccentSoft = accent.Alpha(0.16)
-		p.AccentInk = accent.Mix(ui.Hex("#ffffff"), 0.22)
-		p.TextLink = p.AccentInk
-	} else {
-		p.AccentSoft = accent.Alpha(0.10)
-		p.AccentInk = accent
-		p.TextLink = accent.Mix(ui.Hex("#000000"), 0.14)
+	p.AccentHover = accent.Mix(white, 0.10)
+	p.AccentPressed = accent.Mix(black, 0.12)
+	p.AccentText = white
+	if ContrastRatio(white, accent) < 2 {
+		p.AccentText = ui.Hex("#111114")
 	}
+	p.AccentGlow = accent.Alpha(0.30)
+	p.Selection = accent.Alpha(0.35)
+	p.FocusRing = accent.Alpha(0.7)
+	t := p.Tint(accent)
+	p.AccentSoft = t.Soft
+	p.AccentInk = t.Ink
+	p.TextLink = t.Ink
 	return p
 }
 
@@ -270,209 +524,48 @@ func WithAccent(p Palette, name string) Palette {
 	return applyPaletteAccent(p, AccentByName(name))
 }
 
-// LightPalette builds Glitched's exact Light sRGB palette with an optional accent override.
+// LightPalette builds the built-in light palette with an optional accent.
 func LightPalette(accent ui.Color) Palette {
-	canvas := ui.Hex("#ffffff")
-	sidebar := ui.Hex("#f6f6f7")
-	surface := ui.Hex("#ffffff")
-	hover := ui.RGBA(0, 0, 0, 0.04)
-	active := ui.RGBA(0, 0, 0, 0.07)
-	border := ui.RGBA(0, 0, 0, 0.09)
-	text := ui.Hex("#18181b")
-	muted := ui.Hex("#64646d")
-	faint := ui.Hex("#6f6f78")
-	green := ui.Hex("#16a34a")
-	red := ui.Hex("#dc2626")
-	amber := ui.Hex("#d97706")
-	blue := ui.Hex("#2563eb")
-	danger := ui.Hex("#f97316")
-	dangerDeep := ui.Hex("#dc2626")
-
-	p := Palette{
-		Dark: false,
-
-		Canvas: canvas,
-		Hover:  hover,
-		Active: active,
-
-		Chrome:          sidebar,
-		Sidebar:         sidebar,
-		Panel:           canvas,
-		Surface:         surface,
-		SurfaceElevated: surface,
-		SurfaceHover:    hover,
-		SurfacePressed:  ui.RGBA(0, 0, 0, 0.10),
-		SurfaceActive:   active,
-		Card:            surface,
-		CardHover:       ui.Hex("#f6f6f7"),
-		Popover:         surface,
-		Section:         ui.RGBA(0, 0, 0, 0.035),
-
-		Border:       border,
-		BorderSubtle: border,
-		BorderStrong: ui.RGBA(0, 0, 0, 0.15),
-		Hairline:     border,
-		CardHairline: border,
-		CardShadow:   ui.RGBA(0, 0, 0, 0.05),
-
-		Text:            text,
-		TextSecondary:   ui.Hex("#4a4a52"),
-		TextMuted:       muted,
-		TextFaint:       faint,
-		TabInactiveText: muted,
-		TabHoverText:    text,
-		IconMuted:       faint,
-
-		Green:      green,
-		Red:        red,
-		Amber:      amber,
-		Blue:       blue,
-		DangerDeep: dangerDeep,
-
-		Success:     green,
-		SuccessSoft: green.Alpha(0.12),
-		Warning:     amber,
-		WarningSoft: amber.Alpha(0.14),
-		Danger:      danger,
-		DangerSoft:  danger.Alpha(0.14),
-		Info:        blue,
-		InfoSoft:    blue.Alpha(0.12),
-		Complete:    ui.Hex("#8b7cf6"),
-		Progress:    amber,
-
-		CodeBg:    ui.Hex("#f6f6f7"),
-		DiffAdd:   green,
-		DiffAddBg: ui.Hex("#f0fdf4"),
-		DiffDel:   red,
-		DiffDelBg: ui.Hex("#fef2f2"),
-
-		Inverse:     surface.Mix(text, 0.1),
-		InverseText: text,
-	}
-	return applyPaletteAccent(p, accent)
+	return newPalette(false, lightLadder, accent)
 }
 
-// DarkPalette builds Glitched's exact Dark sRGB palette with an optional accent override.
+// DarkPalette builds the built-in dark palette with an optional accent.
 func DarkPalette(accent ui.Color) Palette {
-	canvas := ui.Hex("#0c0c0e")
-	sidebar := ui.Hex("#111113")
-	surface := ui.Hex("#18181b")
-	hover := ui.RGBA(255, 255, 255, 0.05)
-	active := ui.RGBA(255, 255, 255, 0.09)
-	border := ui.RGBA(255, 255, 255, 0.08)
-	text := ui.Hex("#ececf0")
-	muted := ui.Hex("#8e8e98")
-	faint := ui.Hex("#85858d")
-	green := ui.Hex("#4ade80")
-	red := ui.Hex("#f87171")
-	amber := ui.Hex("#fbbf24")
-	blue := ui.Hex("#60a5fa")
-	danger := ui.Hex("#f97316")
-	dangerDeep := ui.Hex("#dc2626")
-
-	p := Palette{
-		Dark: true,
-
-		Canvas: canvas,
-		Hover:  hover,
-		Active: active,
-
-		Chrome:          sidebar,
-		Sidebar:         sidebar,
-		Panel:           canvas,
-		Surface:         surface,
-		SurfaceElevated: ui.Hex("#1f1f24"),
-		SurfaceHover:    hover,
-		SurfacePressed:  ui.RGBA(255, 255, 255, 0.12),
-		SurfaceActive:   active,
-		Card:            surface,
-		CardHover:       surface.Mix(text, 0.04),
-		Popover:         ui.Hex("#1e1e23"),
-		Section:         ui.RGBA(255, 255, 255, 0.035),
-
-		Border:       border,
-		BorderSubtle: border,
-		BorderStrong: ui.RGBA(255, 255, 255, 0.14),
-		Hairline:     border,
-		CardHairline: border,
-		CardShadow:   ui.RGBA(0, 0, 0, 0.36),
-
-		Text:            text,
-		TextSecondary:   ui.Hex("#b4b4be"),
-		TextMuted:       muted,
-		TextFaint:       faint,
-		TabInactiveText: muted,
-		TabHoverText:    text,
-		IconMuted:       faint,
-
-		Green:      green,
-		Red:        red,
-		Amber:      amber,
-		Blue:       blue,
-		DangerDeep: dangerDeep,
-
-		Success:     green,
-		SuccessSoft: green.Alpha(0.16),
-		Warning:     amber,
-		WarningSoft: amber.Alpha(0.16),
-		Danger:      danger,
-		DangerSoft:  danger.Alpha(0.18),
-		Info:        blue,
-		InfoSoft:    blue.Alpha(0.16),
-		Complete:    ui.Hex("#8b7cf6"),
-		Progress:    amber,
-
-		CodeBg:    ui.Hex("#111113"),
-		DiffAdd:   green,
-		DiffAddBg: ui.Hex("#132318"),
-		DiffDel:   red,
-		DiffDelBg: ui.Hex("#2a1618"),
-
-		Inverse:     surface.Mix(text, 0.1),
-		InverseText: text,
-	}
-	return applyPaletteAccent(p, accent)
+	return newPalette(true, darkLadder, accent)
 }
 
-// ApplyPaletteOverrides applies optional background, surface, and accent color
-// overrides onto p, deriving harmonious chrome, sidebar, elevated surface,
-// hover, popover, and code block tokens.
+// ApplyPaletteOverrides rebuilds p around a custom background, surface or
+// accent. The background becomes the panel and the surface becomes the card;
+// chrome, elevated, popover, code, text ranks and tone inks are derived from
+// them, so a custom theme keeps the same depth order and contrast as the
+// built-in ones. Applying the same overrides twice changes nothing.
 func ApplyPaletteOverrides(p Palette, ov Overrides) Palette {
-	bgOverride := ov.Background != (ui.Color{}) && ov.Background != p.Canvas
-	surfOverride := ov.Surface != (ui.Color{}) && ov.Surface != p.Surface
-	if bgOverride {
-		p.Canvas = ov.Background
-		p.Panel = ov.Background
-		var chrome ui.Color
-		if surfOverride && ov.Surface != ov.Background {
-			chrome = ov.Background.Mix(ov.Surface, 0.40)
-		} else {
-			chrome = ov.Background.Mix(p.Text, 0.03)
-		}
-		p.Sidebar = chrome
-		p.Chrome = chrome
-		p.CodeBg = ov.Background.Mix(p.Text, 0.04)
-	} else if surfOverride {
-		chrome := p.Canvas.Mix(ov.Surface, 0.40)
-		p.Sidebar = chrome
-		p.Chrome = chrome
+	panel, card := p.Panel, p.Card
+	rebuilt := false
+	if ov.Background != (ui.Color{}) && ov.Background != p.Panel {
+		panel = ov.Background
+		card = cardFor(p.Dark, panel)
+		rebuilt = true
 	}
-	if surfOverride {
-		p.Surface = ov.Surface
-		p.Card = ov.Surface
-		p.SurfaceElevated = ov.Surface.Mix(p.Text, 0.04)
-		p.CardHover = ov.Surface.Mix(p.Text, 0.04)
-		p.Popover = ov.Surface.Mix(p.Text, 0.05)
-		p.Inverse = ov.Surface.Mix(p.Text, 0.10)
+	if ov.Surface != (ui.Color{}) && ov.Surface != card {
+		card = ov.Surface
+		rebuilt = true
 	}
+	accent := p.Accent
 	if ov.Accent != (ui.Color{}) {
-		p = applyPaletteAccent(p, ov.Accent)
+		accent = ov.Accent
+	}
+	if rebuilt {
+		return newPalette(p.Dark, deriveLadder(p.Dark, panel, card), accent)
+	}
+	if accent != p.Accent {
+		return applyPaletteAccent(p, accent)
 	}
 	return p
 }
 
-// Current derives Glitched Nova's Palette from the active ui.Context theme,
-// preserving any active background and surface overrides stored on c.Theme().
+// Current returns the palette of the active theme on c, including a custom
+// background, surface or accent applied with ApplyThemeWithOverrides.
 func Current(c *ui.Context) Palette {
 	if c == nil {
 		return LightPalette(ui.Color{})
@@ -487,17 +580,15 @@ func Current(c *ui.Context) Palette {
 	} else {
 		base = LightPalette(t.Accent)
 	}
+	// The theme carries the panel as Background and the card as Surface, so
+	// the two are enough to rebuild a custom ladder.
 	var ov Overrides
-	if t.Background != (ui.Color{}) && t.Background != base.Canvas {
-		ov.Background = t.Background
-	}
-	if t.Surface != (ui.Color{}) && t.Surface != base.Surface {
+	if t.Background != (ui.Color{}) && t.Background != base.Panel {
+		ov.Background, ov.Surface = t.Background, t.Surface
+	} else if t.Surface != (ui.Color{}) && t.Surface != base.Card {
 		ov.Surface = t.Surface
 	}
-	if ov.Background != (ui.Color{}) || ov.Surface != (ui.Color{}) {
-		return ApplyPaletteOverrides(base, ov)
-	}
-	return base
+	return ApplyPaletteOverrides(base, ov)
 }
 
 // ApplyTheme configures MyGo v0.10.0's ui.Theme on c for the requested mode and
@@ -527,8 +618,8 @@ func ApplyThemeWithOverrides(c *ui.Context, dark bool, ov Overrides) Palette {
 	base.Dark = p.Dark
 	base.Background = p.Canvas
 	base.Surface = p.Surface
-	base.SurfaceHover = p.Surface.Mix(p.Text, 0.06)
-	base.SurfacePressed = p.Surface.Mix(p.Text, 0.10)
+	base.SurfaceHover = p.CardHover
+	base.SurfacePressed = Over(p.SurfacePressed, p.Card)
 	base.Border = p.Border
 	base.Text = p.Text
 	base.TextMuted = p.TextMuted
@@ -546,9 +637,9 @@ func ApplyThemeWithOverrides(c *ui.Context, dark bool, ov Overrides) Palette {
 	base.FocusRingOffset = 1
 	base.Inverse = p.Inverse
 	base.InverseText = p.InverseText
-	base.Scrollbar = p.Text.Alpha(0.18)
+	base.Scrollbar = p.Text.Alpha(0.16)
 	base.ScrollbarWidth = 6
-	base.Radius = CardRadius
+	base.Radius = ControlRadius
 	base.Spacing = 4
 	if base.FontSize <= 0 {
 		base.FontSize = 13

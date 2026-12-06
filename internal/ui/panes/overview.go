@@ -39,9 +39,9 @@ type overviewPaneState struct {
 	crew        []protocol.Thread
 	crewLoaded  bool
 	crewErr     string
-	newTodoText    string
-	showNewTodo    bool
-	todoInput      ui.Handle
+	newTodoText string
+	showNewTodo bool
+	todoInput   ui.Handle
 }
 
 func (m *Manager) overviewStateFor(key string) *overviewPaneState {
@@ -131,57 +131,44 @@ func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID str
 		Fill().
 		Background(p.Panel)
 
+	open := func(kind state.PaneKind, title string) func() {
+		return func() {
+			st.OpenPaneTab(threadID, leafID, state.PaneTab{Kind: kind, Title: title, Closable: true})
+		}
+	}
 	root.Children(func() {
-		tk := novaStyle(p)
-		// Quick actions toolbar
 		paneToolbar(c, "ov-bar-"+key, func() {
-			ui.Text(c, "Workspace Overview").FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
+			theme.Label(c, theme.SmallStrong, "Workspace Overview", p.TextMuted).Padding(0, theme.Space4).SingleLine()
 			ui.Spacer(c)
-			compactButton(c, "ov-act-files-"+key, "folder", "Files", false).OnClick(func() {
-				st.OpenPaneTab(threadID, leafID, state.PaneTab{Kind: state.PaneFiles, Title: "Files", Closable: true})
-			})
-			compactButton(c, "ov-act-diffs-"+key, "doc.on.doc", "Diffs", false).OnClick(func() {
-				st.OpenPaneTab(threadID, leafID, state.PaneTab{Kind: state.PaneDiffs, Title: "Diffs", Closable: true})
-			})
-			compactButton(c, "ov-act-shell-"+key, "terminal", "Shell", false).OnClick(func() {
-				st.OpenPaneTab(threadID, leafID, state.PaneTab{Kind: state.PaneShell, Title: "Shell", Closable: true})
-			})
-			compactButton(c, "ov-act-preview-"+key, "globe", "Preview", false).OnClick(func() {
-				st.OpenPaneTab(threadID, leafID, state.PaneTab{Kind: state.PaneServicePreview, Title: "Preview", Closable: true})
-			})
-			compactButton(c, "ov-act-setup-"+key, "wrench.and.screwdriver", "Setup", false).OnClick(func() {
-				st.OpenPaneTab(threadID, leafID, state.PaneTab{Kind: state.PaneSetup, Title: "Setup", Closable: true})
-			})
+			paneIconButton(c, "ov-act-files-"+key, "folder", "Files", false).OnClick(open(state.PaneFiles, "Files"))
+			paneIconButton(c, "ov-act-diffs-"+key, "doc.on.doc", "Diffs", false).OnClick(open(state.PaneDiffs, "Diffs"))
+			paneIconButton(c, "ov-act-shell-"+key, "terminal", "Shell", false).OnClick(open(state.PaneShell, "Shell"))
+			paneIconButton(c, "ov-act-preview-"+key, "globe", "Preview", false).OnClick(open(state.PaneServicePreview, "Preview"))
+			paneIconButton(c, "ov-act-setup-"+key, "wrench.and.screwdriver", "Setup", false).OnClick(open(state.PaneSetup, "Setup"))
 		})
-		hairlineH(c, tk)
+		theme.Divider(c)
 
-		ui.Scroll(c.Key("ov-scroll-" + key)).
+		ui.Scroll(c.Key("ov-scroll-"+key)).
 			TrackScroll(scroll).
 			Grow(1).
 			FillWidth().
-			Padding(12).
-			Gap(14).
+			Padding(theme.Space12, theme.Space8).
+			Gap(theme.Space12).
 			Children(func() {
-				// Thread summary header card
 				if th != nil {
 					renderOverviewSummaryCard(c, st, th, key)
+					theme.Divider(c)
 				}
-
-				// 1. Thread Todos (interactive check/uncheck/add/delete, persisted via thread.update)
 				m.renderOverviewTodos(c, st, threadID, th, os, key)
-
-				// 2. Subagents & Tasks Hierarchy Tree (nested up to depth 3)
+				theme.Divider(c)
 				renderOverviewSubagents(c, st, threadID, leafID, os, key)
-
-				// 3. Captain Crew (when Captain thread)
-				if th != nil && (th.Kind == protocol.ThreadKindCaptain || th.CaptainMeta != nil) {
+				if isCaptainThread(th) {
+					theme.Divider(c)
 					renderOverviewCaptainCrew(c, st, threadID, leafID, th, os, key)
 				}
-
-				// 4. Linked Pull Requests
+				theme.Divider(c)
 				renderOverviewLinkedPRs(c, st, threadID, leafID, th, os, key)
-
-				// 5. Recent Drive Files & Volumes
+				theme.Divider(c)
 				renderOverviewDriveSection(c, st, threadID, leafID, th, key)
 			})
 	})
@@ -189,23 +176,45 @@ func (m *Manager) renderOverview(c *ui.Context, st *state.AppState, threadID str
 	return root
 }
 
+// overviewSection lays out one Overview section: a quiet label, then its
+// rows, or one muted line when it is empty.
+func overviewSection(c *ui.Context, key string, label theme.SectionLabelSpec, empty string, rows func()) {
+	p := theme.Current(c)
+	ui.Column(c.Key(key)).FillWidth().Gap(theme.Space2).Children(func() {
+		theme.SectionLabel(c, label)
+		if rows == nil {
+			theme.Label(c, theme.Small, empty, p.TextMuted).Padding(0, theme.Space8)
+			return
+		}
+		rows()
+	})
+}
+
+// overviewRow is a clickable Overview row: hover fill, title and trailing
+// meta laid out by the caller.
+func overviewRow(c *ui.Context, key string, indent float32) ui.Element {
+	return theme.ListRow(c, key, theme.ListRowSpec{}).Padding(0, theme.Space8, 0, theme.Space8+indent)
+}
+
 func renderOverviewSummaryCard(c *ui.Context, st *state.AppState, th *protocol.Thread, key string) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
-	novaCard(c, "ov-summary-"+key, tk).
-		Padding(12, 14).
-		Gap(8).
+	ui.Column(c.Key("ov-summary-"+key)).
+		FillWidth().
+		Padding(theme.Space4, theme.Space8).
+		Gap(theme.Space8).
 		Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
 				title := th.Title
 				if title == "" {
 					title = "Untitled Thread"
 				}
-				ui.Text(c, title).FontSize(14).FontWeight(500).TextColor(p.Text).Grow(1).SingleLine()
-				statusFG, statusBG := threadStatusColors(p, th.Status)
-				theme.Pill(c, "", string(th.Status), statusFG, statusBG)
+				theme.Label(c, theme.Title, title, p.Text).Grow(1).Shrink(1).SingleLine()
+				theme.TonalChip(c, threadStatusTone(th.Status), string(th.Status))
 			})
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Wrap().Children(func() {
+				prop := func(icon, label string) {
+					theme.Chip(c, theme.ChipSpec{Kind: theme.ChipNeutral, Icon: icon, Label: label})
+				}
 				hostID := resolveThreadHostID(st, th.ID)
 				if st.IsRemoteHost(hostID) {
 					hostIcon := "laptopcomputer"
@@ -216,24 +225,22 @@ func renderOverviewSummaryCard(c *ui.Context, st *state.AppState, th *protocol.T
 							hostIcon = "cloud"
 						}
 					}
-					theme.Pill(c, hostIcon, st.HostDisplayName(hostID), tk.Muted1, tk.Secondary)
+					prop(hostIcon, st.HostDisplayName(hostID))
 				}
 				if th.Branch != "" {
-					theme.Pill(c, "arrow.triangle.branch", th.Branch, tk.Muted1, tk.Secondary)
+					prop("arrow.triangle.branch", th.Branch)
 				}
 				if th.ModelID != "" {
-					theme.Pill(c, "sparkles", th.ModelID, tk.Muted1, tk.Secondary)
-				}
-				if th.DiffStat != nil && (th.DiffStat.FilesChanged > 0 || th.DiffStat.Additions > 0 || th.DiffStat.Deletions > 0) {
-					ui.Row(c).AlignItems(ui.Center).Gap(4).Padding(3, 8).Radius(theme.PillRadius).Background(tk.Secondary).Children(func() {
-						theme.Icon(c, "doc.on.doc", 11, tk.Muted2)
-						ui.Text(c, fmt.Sprintf("%d files", th.DiffStat.FilesChanged)).FontSize(11.5).TextColor(tk.Muted1).SingleLine()
-						ui.Text(c, fmt.Sprintf("+%d", th.DiffStat.Additions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffAdd).SingleLine()
-						ui.Text(c, fmt.Sprintf("-%d", th.DiffStat.Deletions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffDel).SingleLine()
-					})
+					prop("sparkles", th.ModelID)
 				}
 				if pr := projectForThread(st, th.ID); pr != nil {
-					theme.Pill(c, "folder", pr.Name, tk.Muted1, tk.Secondary)
+					prop("folder", pr.Name)
+				}
+				if ds := th.DiffStat; ds != nil && (ds.FilesChanged > 0 || ds.Additions > 0 || ds.Deletions > 0) {
+					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Height(20).Padding(0, theme.Space8).Radius(theme.PillRadius).Background(p.Hover).Shrink(0).Children(func() {
+						theme.Tabular(theme.Label(c, theme.SmallStrong, fmt.Sprintf("%d files", ds.FilesChanged), p.TextSecondary)).SingleLine()
+						diffStat(c, ds.Additions, ds.Deletions)
+					})
 				}
 			})
 		})
@@ -292,31 +299,29 @@ func (m *Manager) renderOverviewTodos(c *ui.Context, st *state.AppState, threadI
 			doneCount++
 		}
 	}
-
-	tk := novaStyle(p)
-	novaCard(c, "ov-todos-"+key, tk).
-		Padding(4, 0, 8, 0).
-		Children(func() {
-			novaSectionHeader(c, "Todos", tk, func() {
-				if len(todos) > 0 {
-					theme.Badge(c, fmt.Sprintf("%d/%d", doneCount, len(todos)), tk.Muted2, tk.Secondary)
-				}
-				compactButton(c, "ov-add-todo-"+key, "plus", "Add", os.showNewTodo).OnClick(func() {
-					os.showNewTodo = !os.showNewTodo
-					if os.showNewTodo {
-						os.todoInput.Focus(c)
-					}
-				})
-			})
-
+	count := ""
+	if len(todos) > 0 {
+		count = fmt.Sprintf("%d/%d", doneCount, len(todos))
+	}
+	label := theme.SectionLabelSpec{Title: "Todos", Count: count, Trailing: func() {
+		paneIconButton(c, "ov-add-todo-"+key, "plus", "Add", os.showNewTodo).OnClick(func() {
+			os.showNewTodo = !os.showNewTodo
 			if os.showNewTodo {
-				ui.Row(c.Key("ov-todo-new-row-" + key)).
+				os.todoInput.Focus(c)
+			}
+		})
+	}}
+	var rows func()
+	if len(todos) > 0 || os.showNewTodo {
+		rows = func() {
+			if os.showNewTodo {
+				ui.Row(c.Key("ov-todo-new-row-"+key)).
 					FillWidth().
-					Padding(4, 10).
-					Gap(6).
+					Padding(theme.Space2, theme.Space8).
+					Gap(theme.Space6).
 					AlignItems(ui.Center).
 					Children(func() {
-						inp := ui.TextInput(c.Key("ov-todo-input-"+key), &os.newTodoText).
+						inp := theme.Field(c.Key("ov-todo-input-"+key), &os.newTodoText, theme.FieldSpec{Size: theme.SizeCompact}).
 							Bind(&os.todoInput).
 							Placeholder("Add thread todo...").
 							Label("Add thread todo...").
@@ -336,28 +341,23 @@ func (m *Manager) renderOverviewTodos(c *ui.Context, st *state.AppState, threadI
 							m.persistThreadTodos(st, threadID, th.Todos)
 						}
 						inp.OnSubmit(addFn)
-						compactButton(c, "ov-todo-save-"+key, "checkmark", "Save", true).OnClick(addFn)
+						paneButton(c, "ov-todo-save-"+key, theme.ButtonPrimary, "checkmark", "Save", false).OnClick(addFn)
 					})
 			}
-
-			if len(todos) == 0 {
-				ui.Row(c).Padding(4, 12).Children(func() {
-					ui.Text(c, "No todos tracked for this thread yet.").FontSize(12).TextColor(p.TextMuted)
-				})
-				return
-			}
-
 			for i := range todos {
 				idx := i
 				td := todos[i]
 				checked := td.Status == "completed"
 				row := ui.Row(c.Key(fmt.Sprintf("ov-todo-%s-%d-%s", key, idx, td.ID))).
 					FillWidth().
-					Padding(4, 10).
+					MinHeight(theme.RowHeight).
+					Padding(theme.Space4, theme.Space4, theme.Space4, theme.Space8).
 					AlignItems(ui.Center).
-					Gap(8)
+					Gap(theme.Space8).
+					Radius(theme.RowRadius).
+					Transition(theme.HoverFade)
 				if row.Hovered() {
-					row.Background(p.SurfaceHover)
+					row.Background(p.Hover)
 				}
 				row.Children(func() {
 					cb := ui.Checkbox(c.Key(fmt.Sprintf("ov-todo-cb-%s-%d", key, idx)), &checked, "").
@@ -377,12 +377,11 @@ func (m *Manager) renderOverviewTodos(c *ui.Context, st *state.AppState, threadI
 					if checked {
 						textColor = p.TextMuted
 					}
-					ui.Text(c, td.Title).FontSize(12.5).TextColor(textColor).Grow(1)
+					theme.Label(c, theme.Body, td.Title, textColor).Grow(1).Shrink(1)
 					if td.Status == "in_progress" {
-						theme.Badge(c, "active", p.Accent, p.AccentSoft)
+						theme.TonalChip(c, theme.ToneAccent, "active")
 					}
-					delBtn := theme.IconButton(c.Key(fmt.Sprintf("ov-todo-del-%s-%d-%s", key, idx, td.ID)), "xmark", "Delete "+td.Title, false)
-					delBtn.OnClick(func() {
+					paneIconButton(c, fmt.Sprintf("ov-todo-del-%s-%d-%s", key, idx, td.ID), "xmark", "Delete "+td.Title, false).OnClick(func() {
 						if th == nil || idx < 0 || idx >= len(th.Todos) {
 							return
 						}
@@ -391,7 +390,9 @@ func (m *Manager) renderOverviewTodos(c *ui.Context, st *state.AppState, threadI
 					})
 				})
 			}
-		})
+		}
+	}
+	overviewSection(c, "ov-todos-"+key, label, "No todos tracked for this thread yet.", rows)
 }
 
 func renderOverviewSubagents(c *ui.Context, st *state.AppState, threadID, leafID string, os *overviewPaneState, key string) {
@@ -402,23 +403,13 @@ func renderOverviewSubagents(c *ui.Context, st *state.AppState, threadID, leafID
 		crewIDs = th.CaptainMeta.CrewIDs
 	}
 	roots, childrenOf := overviewSubagents(threadID, crewIDs, os.crew, st.Threads, os.remoteChildren)
-
-	tk := novaStyle(p)
-	novaCard(c, "ov-subagents-"+key, tk).
-		Padding(4, 0, 8, 0).
-		Children(func() {
-			novaSectionHeader(c, "Subagents & tasks", tk, func() {
-				if len(roots) > 0 {
-					theme.Badge(c, fmt.Sprintf("%d", len(roots)), tk.Muted2, tk.Secondary)
-				}
-			})
-			if len(roots) == 0 {
-				ui.Row(c).Padding(4, 12).Children(func() {
-					ui.Text(c, "No nested subagents or side threads spawned.").FontSize(12).TextColor(p.TextMuted)
-				})
-				return
-			}
-
+	count := ""
+	if len(roots) > 0 {
+		count = fmt.Sprintf("%d", len(roots))
+	}
+	var rows func()
+	if len(roots) > 0 {
+		rows = func() {
 			var walk func(items []protocol.Thread, depth int)
 			walk = func(items []protocol.Thread, depth int) {
 				if depth > 3 {
@@ -426,15 +417,7 @@ func renderOverviewSubagents(c *ui.Context, st *state.AppState, threadID, leafID
 				}
 				for _, child := range items {
 					ch := child
-					indent := float32(10 + depth*16)
-					row := ui.Row(c.Key(fmt.Sprintf("ov-sub-%s-%s", key, ch.ID))).
-						FillWidth().
-						Padding(5, 10, 5, indent).
-						AlignItems(ui.Center).
-						Gap(8)
-					if row.Hovered() {
-						row.Background(p.SurfaceHover)
-					}
+					row := overviewRow(c, fmt.Sprintf("ov-sub-%s-%s", key, ch.ID), float32(depth)*theme.Space16)
 					row.OnClick(func() {
 						kind := state.PaneTask
 						if ch.Kind == protocol.ThreadKindSideThread {
@@ -456,17 +439,20 @@ func renderOverviewSubagents(c *ui.Context, st *state.AppState, threadID, leafID
 						if ch.Kind == protocol.ThreadKindSideThread {
 							icon = "bubble.left.and.bubble.right"
 						}
-						theme.Icon(c, icon, 13, p.Accent)
+						if isCrewActive(ch) {
+							theme.Spinner(c, theme.IconControl, p.Accent)
+						} else {
+							theme.Icon(c, icon, theme.IconControl, p.TextMuted)
+						}
 						title := ch.Title
 						if title == "" {
 							title = ch.ID
 						}
-						ui.Text(c, title).FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
+						theme.Label(c, theme.Body, title, p.Text).Grow(1).Shrink(1).SingleLine()
 						if st.IsRemoteHost(ch.HostID) {
-							theme.Badge(c, st.HostDisplayName(ch.HostID), tk.Muted1, tk.Secondary)
+							theme.NeutralChip(c, st.HostDisplayName(ch.HostID))
 						}
-						fg, bg := threadStatusColors(p, ch.Status)
-						theme.Badge(c, string(ch.Status), fg, bg)
+						theme.TonalChip(c, threadStatusTone(ch.Status), string(ch.Status))
 					})
 					if depth < 3 {
 						if grand := childrenOf(ch.ID); len(grand) > 0 {
@@ -476,7 +462,9 @@ func renderOverviewSubagents(c *ui.Context, st *state.AppState, threadID, leafID
 				}
 			}
 			walk(roots, 0)
-		})
+		}
+	}
+	overviewSection(c, "ov-subagents-"+key, theme.SectionLabelSpec{Title: "Subagents & tasks", Count: count}, "No nested subagents or side threads spawned.", rows)
 }
 
 // overviewSubagents returns the direct children listed in a thread's
@@ -577,7 +565,6 @@ func renderOverviewCaptainCrew(c *ui.Context, st *state.AppState, threadID, leaf
 		crewIDs = th.CaptainMeta.CrewIDs
 	}
 	crew := mergeCaptainCrew(threadID, crewIDs, os.crew, st.Threads)
-	tk := novaStyle(p)
 	active := 0
 	for _, t := range crew {
 		if isCrewActive(t) {
@@ -591,57 +578,16 @@ func renderOverviewCaptainCrew(c *ui.Context, st *state.AppState, threadID, leaf
 		os.crewErr = ""
 		os.loadedChildren = false
 	}
-	renderCrewErr := func() {
-		ui.Row(c).FillWidth().Padding(4, 12).AlignItems(ui.Center).Gap(8).Children(func() {
-			theme.Icon(c, "exclamationmark.triangle", 12, tk.Destructive)
-			ui.Text(c, "Couldn't load crew: "+os.crewErr).FontSize(12).TextColor(tk.Destructive).Grow(1).SingleLine()
-			compactButton(c, "ov-crew-retry-"+key, "arrow.clockwise", "Retry", false).OnClick(retry)
-		})
-	}
-	renderCrewLoading := func() {
-		ui.Row(c).Padding(4, 12).AlignItems(ui.Center).Gap(8).Children(func() {
-			theme.Spinner(c, 12, p.TextMuted)
-			ui.Text(c, "Loading crew…").FontSize(12).TextColor(p.TextMuted)
-		})
-	}
-
-	novaCard(c, "ov-crew-"+key, tk).
-		Padding(4, 0, 8, 0).
-		Children(func() {
-			novaSectionHeader(c, "Captain crew", tk, func() {
-				if active > 0 {
-					fg, bg := threadStatusColors(p, protocol.ThreadStatusWorking)
-					theme.Badge(c, fmt.Sprintf("%d working", active), fg, bg)
-				}
-				if !pending {
-					theme.Badge(c, fmt.Sprintf("%d", len(crew)), tk.Muted2, tk.Secondary)
-				}
-				compactButton(c, "ov-cap-issues-"+key, "circle.inset.filled", "Issues", false).OnClick(func() {
-					st.OpenPaneTab(threadID, leafID, state.PaneTab{
-						Kind:       state.PaneCaptainIssues,
-						Title:      "Captain issues",
-						ResourceID: threadID,
-						Closable:   true,
-					})
-				})
-			})
+	var rows func()
+	if os.crewErr != "" || len(crew) > 0 || pending {
+		rows = func() {
 			// Errors are surfaced even when (possibly stale) rows exist.
 			if os.crewErr != "" {
-				renderCrewErr()
-			}
-			if len(crew) == 0 {
-				switch {
-				case pending:
-					renderCrewLoading()
-				case os.crewErr == "":
-					ui.Row(c).Padding(4, 12).Children(func() {
-						ui.Text(c, "No crew threads assigned to this Captain yet.").FontSize(12).TextColor(p.TextMuted)
-					})
-				}
-				return
-			}
-			if pending {
-				defer renderCrewLoading()
+				ui.Row(c).FillWidth().Padding(0, theme.Space4, 0, theme.Space8).Height(theme.RowHeight).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
+					theme.Icon(c, "exclamationmark.triangle", theme.IconControl, p.DangerInk)
+					theme.Label(c, theme.Small, "Couldn't load crew: "+os.crewErr, p.DangerInk).Grow(1).Shrink(1).SingleLine()
+					compactButton(c, "ov-crew-retry-"+key, "arrow.clockwise", "Retry", false).OnClick(retry)
+				})
 			}
 			for _, member := range crew {
 				mb := member
@@ -649,14 +595,7 @@ func renderOverviewCaptainCrew(c *ui.Context, st *state.AppState, threadID, leaf
 				if title == "" {
 					title = mb.ID
 				}
-				row := ui.Row(c.Key("ov-crew-row-" + key + "-" + mb.ID)).
-					FillWidth().
-					Padding(5, 10).
-					AlignItems(ui.Center).
-					Gap(8)
-				if row.Hovered() {
-					row.Background(p.SurfaceHover)
-				}
+				row := overviewRow(c, "ov-crew-row-"+key+"-"+mb.ID, 0)
 				row.OnClick(func() {
 					kind := state.PaneTask
 					if mb.Kind == protocol.ThreadKindSideThread {
@@ -671,19 +610,43 @@ func renderOverviewCaptainCrew(c *ui.Context, st *state.AppState, threadID, leaf
 				})
 				row.Children(func() {
 					if isCrewActive(mb) {
-						theme.Spinner(c, 13, p.Accent)
+						theme.Spinner(c, theme.IconControl, p.Accent)
 					} else {
-						theme.Icon(c, "person.crop.circle", 13, p.Info)
+						theme.Icon(c, "person.crop.circle", theme.IconControl, p.TextMuted)
 					}
-					ui.Text(c, title).FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
+					theme.Label(c, theme.Body, title, p.Text).Grow(1).Shrink(1).SingleLine()
 					if st.IsRemoteHost(mb.HostID) {
-						theme.Badge(c, st.HostDisplayName(mb.HostID), tk.Muted1, tk.Secondary)
+						theme.NeutralChip(c, st.HostDisplayName(mb.HostID))
 					}
-					fg, bg := threadStatusColors(p, mb.Status)
-					theme.Badge(c, string(mb.Status), fg, bg)
+					theme.TonalChip(c, threadStatusTone(mb.Status), string(mb.Status))
 				})
 			}
+			if pending {
+				ui.Row(c).Padding(0, theme.Space8).Height(theme.RowHeight).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
+					theme.Spinner(c, 12, p.TextMuted)
+					theme.Label(c, theme.Small, "Loading crew…", p.TextMuted)
+				})
+			}
+		}
+	}
+	count := ""
+	if !pending {
+		count = fmt.Sprintf("%d", len(crew))
+	}
+	label := theme.SectionLabelSpec{Title: "Captain crew", Count: count, Trailing: func() {
+		if active > 0 {
+			theme.TonalChip(c, theme.ToneAccent, fmt.Sprintf("%d working", active))
+		}
+		paneIconButton(c, "ov-cap-issues-"+key, "circle.inset.filled", "Issues", false).OnClick(func() {
+			st.OpenPaneTab(threadID, leafID, state.PaneTab{
+				Kind:       state.PaneCaptainIssues,
+				Title:      "Captain issues",
+				ResourceID: threadID,
+				Closable:   true,
+			})
 		})
+	}}
+	overviewSection(c, "ov-crew-"+key, label, "No crew threads assigned to this Captain yet.", rows)
 }
 
 func isCaptainThread(th *protocol.Thread) bool {
@@ -791,19 +754,10 @@ func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID
 		nOpen = len(linked)
 	}
 	open, closed := linked[:nOpen], linked[nOpen:]
-
-	tk := novaStyle(p)
 	renderRow := func(lp linkedPull) {
 		item := lp.PR
 		source := lp.Source
-		row := ui.Row(c.Key("ov-pr-" + key + "-" + item.ID)).
-			FillWidth().
-			Padding(5, 12).
-			AlignItems(ui.Center).
-			Gap(8)
-		if row.Hovered() {
-			row.Background(tk.CardHover)
-		}
+		row := overviewRow(c, "ov-pr-"+key+"-"+item.ID, 0)
 		row.OnClick(func() {
 			st.OpenPaneTab(threadID, leafID, state.PaneTab{
 				Kind:       state.PanePR,
@@ -813,35 +767,19 @@ func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID
 			})
 		})
 		row.Children(func() {
-			theme.Icon(c, "arrow.triangle.pull", 13, pullStateColor(p, item.State))
-			ui.Text(c, fmt.Sprintf("#%d %s", item.Number, item.Title)).
-				FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
+			theme.Icon(c, "arrow.triangle.pull", theme.IconControl, pullStateTone(p, item.State).Solid)
+			theme.Label(c, theme.Body, fmt.Sprintf("#%d %s", item.Number, item.Title), p.Text).Grow(1).Shrink(1).SingleLine()
 			if source != nil {
-				ui.Text(c, crewLabel(source)).FontSize(11.5).TextColor(tk.Muted2).SingleLine().MaxWidth(160)
+				theme.Label(c, theme.Small, crewLabel(source), p.TextMuted).SingleLine().MaxWidth(160)
 			}
-			ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-				ui.Text(c, fmt.Sprintf("+%d", item.Additions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffAdd).SingleLine()
-				ui.Text(c, fmt.Sprintf("-%d", item.Deletions)).Font("monospace").FontSize(11.5).FontWeight(500).TextColor(tk.DiffDel).SingleLine()
-			})
-			theme.Badge(c, string(item.State), pullStateColor(p, item.State), pullStateBg(p, item.State))
+			diffStat(c, item.Additions, item.Deletions)
+			pullStateChip(c, item.State)
 		})
 	}
 
-	novaCard(c, "ov-prs-"+key, tk).
-		Padding(4, 0, 8, 0).
-		Children(func() {
-			// The badge counts open/draft PRs only; merged/closed are counted on the toggle row.
-			novaSectionHeader(c, "Linked pull requests", tk, func() {
-				if len(open) > 0 {
-					theme.Badge(c, fmt.Sprintf("%d", len(open)), tk.Muted2, tk.Secondary)
-				}
-			})
-			if len(linked) == 0 {
-				ui.Row(c).Padding(4, 12).Children(func() {
-					ui.Text(c, "No pull requests linked to this branch.").FontSize(12).TextColor(tk.Muted2)
-				})
-				return
-			}
+	var rows func()
+	if len(linked) > 0 {
+		rows = func() {
 			for _, lp := range open {
 				renderRow(lp)
 			}
@@ -852,30 +790,29 @@ func renderOverviewLinkedPRs(c *ui.Context, st *state.AppState, threadID, leafID
 			if os.showClosedPRs {
 				label, icon = "Hide merged/closed", "chevron.down"
 			}
-			toggle := ui.Row(c.Key("ov-pr-toggle-"+key)).
-				FillWidth().
-				Padding(5, 12).
-				AlignItems(ui.Center).
-				Gap(6)
-			if toggle.Hovered() {
-				toggle.Background(tk.CardHover)
-			}
+			toggle := overviewRow(c, "ov-pr-toggle-"+key, 0).Gap(theme.Space6)
 			toggle.OnClick(func() { os.showClosedPRs = !os.showClosedPRs })
 			toggle.Children(func() {
-				theme.Icon(c, icon, 11, tk.Muted2)
-				ui.Text(c, label).FontSize(12).TextColor(tk.Muted2).SingleLine()
+				theme.Icon(c, icon, 11, p.TextMuted)
+				theme.Label(c, theme.Small, label, p.TextMuted).SingleLine()
 			})
 			if os.showClosedPRs {
 				for _, lp := range closed {
 					renderRow(lp)
 				}
 			}
-		})
+		}
+	}
+	// The count is of open and draft PRs; merged and closed are counted on the toggle row.
+	count := ""
+	if len(open) > 0 {
+		count = fmt.Sprintf("%d", len(open))
+	}
+	overviewSection(c, "ov-prs-"+key, theme.SectionLabelSpec{Title: "Linked pull requests", Count: count}, "No pull requests linked to this branch.", rows)
 }
 
 func renderOverviewDriveSection(c *ui.Context, st *state.AppState, threadID, leafID string, th *protocol.Thread, key string) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
 	var vols []protocol.DriveVolume
 	for _, v := range st.DriveVolumes {
 		if v.ScopeID == threadID || (th != nil && th.ProjectID != "" && v.ScopeID == th.ProjectID) || v.Scope == protocol.DriveScopeUser {
@@ -883,30 +820,16 @@ func renderOverviewDriveSection(c *ui.Context, st *state.AppState, threadID, lea
 		}
 	}
 
-	novaCard(c, "ov-drive-"+key, tk).
-		Padding(4, 0, 8, 0).
-		Children(func() {
-			novaSectionHeader(c, "Recent Drive volumes", tk, func() {
-				if len(vols) > 0 {
-					theme.Badge(c, fmt.Sprintf("%d", len(vols)), tk.Muted2, tk.Secondary)
-				}
-			})
-			if len(vols) == 0 {
-				ui.Row(c).Padding(4, 12).Children(func() {
-					ui.Text(c, "No Drive volumes attached.").FontSize(12).TextColor(tk.Muted2)
-				})
-				return
-			}
+	count := ""
+	if len(vols) > 0 {
+		count = fmt.Sprintf("%d", len(vols))
+	}
+	var rows func()
+	if len(vols) > 0 {
+		rows = func() {
 			for _, vol := range vols {
 				v := vol
-				row := ui.Row(c.Key("ov-drv-" + key + "-" + v.ID)).
-					FillWidth().
-					Padding(5, 12).
-					AlignItems(ui.Center).
-					Gap(8)
-				if row.Hovered() {
-					row.Background(tk.CardHover)
-				}
+				row := overviewRow(c, "ov-drv-"+key+"-"+v.ID, 0)
 				row.OnClick(func() {
 					st.OpenPaneTab(threadID, leafID, state.PaneTab{
 						Kind:       state.PaneFiles,
@@ -916,54 +839,55 @@ func renderOverviewDriveSection(c *ui.Context, st *state.AppState, threadID, lea
 					})
 				})
 				row.Children(func() {
-					theme.Icon(c, "externaldrive", 13, tk.Muted2)
-					ui.Text(c, v.Name).FontSize(12.5).TextColor(p.Text).Grow(1).SingleLine()
-					theme.Badge(c, fmt.Sprintf("v%d · %d files", v.CurrentVersion, v.FileCount), tk.Muted2, tk.Secondary)
+					theme.Icon(c, "externaldrive", theme.IconControl, p.TextMuted)
+					theme.Label(c, theme.Body, v.Name, p.Text).Grow(1).Shrink(1).SingleLine()
+					theme.Tabular(theme.Label(c, theme.Small, fmt.Sprintf("v%d · %d files", v.CurrentVersion, v.FileCount), p.TextMuted)).SingleLine()
 				})
 			}
-		})
+		}
+	}
+	overviewSection(c, "ov-drive-"+key, theme.SectionLabelSpec{Title: "Recent Drive volumes", Count: count}, "No Drive volumes attached.", rows)
 }
 
-func threadStatusColors(p theme.Palette, s protocol.ThreadStatus) (fg, bg ui.Color) {
-	tk := novaStyle(p)
+func threadStatusTone(s protocol.ThreadStatus) theme.Tone {
 	switch s {
 	case protocol.ThreadStatusWorking:
-		return tk.PrimaryInk, p.AccentSoft
+		return theme.ToneAccent
 	case protocol.ThreadStatusWaiting:
-		return tk.WarningFg, p.WarningSoft
+		return theme.ToneWarning
 	case protocol.ThreadStatusError:
-		return tk.Destructive, p.DangerSoft
-	default:
-		return tk.Muted2, tk.Secondary
+		return theme.ToneDanger
 	}
+	return theme.ToneNeutral
 }
 
-func pullStateColor(p theme.Palette, s protocol.PullState) ui.Color {
-	tk := novaStyle(p)
+// pullStateTone is the tone of a pull request state: merged takes the
+// palette's Complete hue.
+func pullStateTone(p theme.Palette, s protocol.PullState) theme.ToneColors {
 	switch s {
 	case protocol.PullStateOpen:
-		return tk.Success
+		return p.Tone(theme.ToneSuccess)
 	case protocol.PullStateMerged:
-		return tk.Complete
+		return p.Tint(p.Complete)
 	case protocol.PullStateClosed:
-		return tk.Destructive
-	default:
-		return tk.Muted2
+		return p.Tone(theme.ToneDanger)
 	}
+	return p.Tone(theme.ToneNeutral)
 }
 
-func pullStateBg(p theme.Palette, s protocol.PullState) ui.Color {
-	tk := novaStyle(p)
+// pullStateChip is a tonal chip naming a pull request state.
+func pullStateChip(c *ui.Context, s protocol.PullState) ui.Element {
+	p := theme.Current(c)
+	spec := theme.ChipSpec{Kind: theme.ChipTonal, Label: string(s)}
 	switch s {
 	case protocol.PullStateOpen:
-		return p.SuccessSoft
+		spec.Tone = theme.ToneSuccess
 	case protocol.PullStateMerged:
-		return tk.Complete.Alpha(0.14)
+		spec.Hue = p.Complete
 	case protocol.PullStateClosed:
-		return p.DangerSoft
-	default:
-		return tk.Secondary
+		spec.Tone = theme.ToneDanger
 	}
+	return theme.Chip(c, spec)
 }
 
 // pullsRetryDelay is 5s doubling per consecutive failure, capped at 2m.

@@ -24,14 +24,13 @@ type composerMarkdownPalette struct {
 const composerMarkdownBold = 700
 
 func composerMarkdownPaletteFor(p theme.Palette) composerMarkdownPalette {
-	tk := novaStyle(p)
 	return composerMarkdownPalette{
-		Marker:   tk.Muted3,
-		Emphasis: tk.Muted1,
-		Code:     tk.WarningFg,
-		Link:     tk.PrimaryInk,
-		LinkURL:  tk.Muted2,
-		List:     tk.PrimaryInk,
+		Marker:   p.TextFaint,
+		Emphasis: p.TextSecondary,
+		Code:     p.WarningInk,
+		Link:     p.AccentInk,
+		LinkURL:  p.TextMuted,
+		List:     p.AccentInk,
 	}
 }
 

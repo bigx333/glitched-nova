@@ -44,26 +44,22 @@ func ToastStack(c *ui.Context, st *state.AppState) {
 					t := toast
 					fg, icon := toastVisuals(p, t.Kind)
 
-					card := ui.Row(c.Key("toast-"+t.ID)).
+					card := theme.PopoverSurface(ui.Row(c.Key("toast-"+t.ID)), p).
 						FillWidth().
-						Padding(10, 12).
-						Radius(theme.CardRadius).
-						Background(p.Popover).
-						Border(theme.HairlineWidth, p.Border).
-						Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.14)).
+						Padding(10, theme.Space12).
 						AlignItems(ui.Start).
 						Gap(10)
 
 					if !reduceMotion {
 						card.Transition(ui.ElementTransition{
 							Position:     true,
-							Duration:     220 * time.Millisecond,
+							Duration:     theme.MotionBase,
 							Ease:         theme.EaseOut,
-							ExitDuration: 160 * time.Millisecond,
-							ExitEase:     theme.Ease,
+							ExitDuration: theme.MotionFast,
+							ExitEase:     theme.EaseOut,
 							Enter: &ui.Motion{
-								Y:       16,
-								Scale:   0.95,
+								Y:       theme.Space8,
+								Scale:   0.97,
 								Opacity: 0,
 							},
 							Exit: &ui.Motion{
@@ -76,16 +72,18 @@ func ToastStack(c *ui.Context, st *state.AppState) {
 
 					card.Children(func() {
 						ui.Row(c).Padding(2, 0, 0, 0).Shrink(0).Children(func() {
-							theme.Icon(c, icon, 15, fg)
+							theme.Icon(c, icon, theme.IconRow, fg)
 						})
 
 						ui.Column(c).Grow(1).Gap(2).Children(func() {
-							ui.Text(c, t.Title).FontSize(12.5).Bold().TextColor(p.Text)
+							theme.Label(c, theme.BodyStrong, t.Title, p.Text)
 							if t.Body != "" {
-								ui.Text(c, t.Body).FontSize(12).TextColor(p.TextMuted)
+								theme.Label(c, theme.Small, t.Body, p.TextSecondary)
 							}
 							if t.ActionLabel != "" && t.OnAction != nil {
-								actBtn := ui.Button(c.Key("toast-act-"+t.ID), t.ActionLabel)
+								actBtn := theme.Button(c, "toast-act-"+t.ID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: t.ActionLabel}).
+									AlignSelf(ui.Start).
+									Margin(theme.Space6, 0, 0, 0)
 								actBtn.OnClick(func() {
 									t.OnAction()
 									st.DismissToast(t.ID)
@@ -126,31 +124,24 @@ func GlobalModal(c *ui.Context, st *state.AppState) ui.Element {
 	open := true
 
 	el := ui.DialogBase(c.Key("nova-global-modal"), &open, func(backdrop, panel ui.Element) {
-		scrim := ui.RGBA(0, 0, 0, 0.40)
-		if p.Dark {
-			scrim = ui.RGBA(0, 0, 0, 0.55)
-		}
-		backdrop.Background(scrim).Center().Padding(24)
-		panel.
+		backdrop.Background(p.Scrim).Center().Padding(theme.Space24)
+		theme.ModalSurface(panel, p).
 			Width(420).
-			Radius(theme.PanelRadius).
-			Background(p.Popover).
-			Border(theme.HairlineWidth, p.Border).
-			Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.16)).
-			Padding(20).
-			Gap(12)
+			Padding(theme.Space20).
+			Gap(theme.Space8).
+			Transition(theme.Enter(c, theme.EnterPop))
 
-		ui.Text(c, m.Title).FontSize(15).Bold().TextColor(p.Text)
+		theme.Label(c, theme.Heading, m.Title, p.Text)
 		if m.Body != "" {
-			ui.Text(c, m.Body).FontSize(13).TextColor(p.TextSecondary)
+			theme.Label(c, theme.Body, m.Body, p.TextSecondary)
 		}
 
-		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Margin(8, 0, 0, 0).Children(func() {
+		ui.Row(c).FillWidth().Justify(ui.End).Gap(theme.Space8).Margin(theme.Space16, 0, 0, 0).Children(func() {
 			cancelLbl := m.CancelLabel
 			if cancelLbl == "" {
 				cancelLbl = "Cancel"
 			}
-			ui.Button(c.Key("modal-cancel"), cancelLbl).OnClick(func() {
+			theme.Button(c, "modal-cancel", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: cancelLbl}).OnClick(func() {
 				st.Modal = nil
 			})
 
@@ -158,10 +149,11 @@ func GlobalModal(c *ui.Context, st *state.AppState) ui.Element {
 			if confirmLbl == "" {
 				confirmLbl = "Confirm"
 			}
-			confirmBtn := ui.PrimaryButton(c.Key("modal-confirm"), confirmLbl)
+			variant := theme.ButtonPrimary
 			if m.Danger {
-				confirmBtn.Background(p.Danger)
+				variant = theme.ButtonDangerFilled
 			}
+			confirmBtn := theme.Button(c, "modal-confirm", theme.ButtonSpec{Variant: variant, Label: confirmLbl})
 			confirmBtn.OnClick(func() {
 				fn := m.OnConfirm
 				st.Modal = nil

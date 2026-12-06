@@ -76,6 +76,7 @@ func DefaultPreferences() protocol.AppPreferences {
 		SidebarWidth:        240,
 		SidebarLayout:       "hybrid",
 		SidebarGroup:        "flat",
+		PagesAtTop:          true,
 		ThemeMode:           "system",
 		CodeFontSize:        13,
 		DiffLayout:          "split",

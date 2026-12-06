@@ -102,16 +102,14 @@ func AddProjectDialog(c *ui.Context, st *state.AppState) ui.Element {
 	isRemoteVPS := !isCloud && !isLocalMac
 
 	dlg := ui.DialogBase(c.Key("add-project-modal"), &st.AddProjectModal.Open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.48)).Center().Padding(24)
-		panel.
+		backdrop.Background(pal.Scrim).Center().Padding(theme.Space24)
+		theme.ModalSurface(panel, pal).
 			Width(580).
 			MaxHeight(640).
-			Radius(theme.PanelRadius).
-			Padding(18).
-			Gap(12).
-			Shadow(0, 16, 40, 0, ui.RGBA(0, 0, 0, 0.28)).
-			Clip()
-		theme.Frosted(c, panel, pal)
+			Padding(theme.Space20).
+			Gap(theme.Space12).
+			Clip().
+			Transition(theme.Enter(c, theme.EnterPop))
 
 		ms := ui.Local(panel, addProjectModalStateKey{}, func() addProjectModalState {
 			return addProjectModalState{
@@ -134,8 +132,8 @@ func AddProjectDialog(c *ui.Context, st *state.AppState) ui.Element {
 			Shrink(0).
 			Children(func() {
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-					theme.Icon(c, "folder.badge.plus", 15, pal.Accent)
-					ui.Text(c, "Add Project").FontSize(15).FontWeight(600).TextColor(pal.Text).SingleLine()
+					theme.Icon(c, "folder.badge.plus", theme.IconRow, pal.AccentInk)
+					theme.Label(c, theme.Heading, "Add Project", pal.Text).SingleLine()
 
 					hostIcon := "laptopcomputer"
 					if pid, ok := state.ParseCloudProviderHostID(hostID); ok {
@@ -153,7 +151,7 @@ func AddProjectDialog(c *ui.Context, st *state.AppState) ui.Element {
 					if hostLabel == "" {
 						hostLabel = "Local Mac"
 					}
-					theme.Pill(c, hostIcon, hostLabel, pal.TextSecondary, pal.Surface)
+					theme.Chip(c, theme.ChipSpec{Kind: theme.ChipNeutral, Icon: hostIcon, Label: hostLabel})
 				})
 
 				theme.IconButton(c.Key("add-proj-close"), "xmark", "Close Add Project", false).
@@ -168,13 +166,13 @@ func AddProjectDialog(c *ui.Context, st *state.AppState) ui.Element {
 				if ms.TabIdx < 0 || ms.TabIdx > 1 {
 					ms.TabIdx = 0
 				}
-				ui.Segmented(c.Key("add-proj-tabs-cloud"), &ms.TabIdx, "GitHub", "Git URL").
+				theme.Segmented(c.Key("add-proj-tabs-cloud"), &ms.TabIdx, "GitHub", "Git URL").
 					Label("Add project source")
 			} else {
 				if ms.TabIdx < 0 || ms.TabIdx > 2 {
 					ms.TabIdx = 1
 				}
-				ui.Segmented(c.Key("add-proj-tabs"), &ms.TabIdx, "GitHub", "Folder", "Git URL").
+				theme.Segmented(c.Key("add-proj-tabs"), &ms.TabIdx, "GitHub", "Folder", "Git URL").
 					Label("Add project source")
 			}
 		})
@@ -206,15 +204,14 @@ func AddProjectDialog(c *ui.Context, st *state.AppState) ui.Element {
 			ui.Row(c.Key("add-proj-action-err")).
 				FillWidth().
 				Padding(8, 10).
-				Radius(8).
+				Radius(theme.RowRadius).
 				Background(pal.DangerSoft).
-				Border(theme.HairlineWidth, pal.Danger.Alpha(0.35)).
 				AlignItems(ui.Center).
 				Gap(8).
 				Shrink(0).
 				Children(func() {
 					theme.Icon(c, "exclamationmark.triangle", 13, pal.Danger).Shrink(0)
-					ui.Text(c, ms.ActionError).FontSize(12).TextColor(pal.Danger).Grow(1)
+					theme.Label(c, theme.Small, ms.ActionError, pal.DangerInk).Grow(1)
 				})
 		}
 	})
@@ -324,10 +321,8 @@ func renderAddProjectGitHubTab(c *ui.Context, st *state.AppState, ms *addProject
 
 	// Search bar
 	ui.Row(c.Key("add-proj-gh-search-row")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-		inp := ui.TextInput(c.Key("add-proj-gh-query"), &ms.GHQuery).
+		inp := theme.Field(c.Key("add-proj-gh-query"), &ms.GHQuery, theme.FieldSpec{Size: theme.SizeLarge}).
 			Grow(1).
-			Height(32).
-			Padding(0, 10).
 			Placeholder("Search GitHub repositories or paste owner/repo…").
 			Label("Search GitHub repositories")
 		if inp.Changed() {
@@ -341,11 +336,7 @@ func renderAddProjectGitHubTab(c *ui.Context, st *state.AppState, ms *addProject
 		if strings.TrimSpace(ms.GHQuery) == "" {
 			searchLbl = "Refresh"
 		}
-		btn := ui.Button(c.Key("add-proj-gh-search-btn"), searchLbl).
-			Height(30).
-			Padding(0, 10).
-			FontSize(12).
-			Label("Search GitHub")
+		btn := theme.Button(c, "add-proj-gh-search-btn", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: searchLbl}).Label("Search GitHub")
 		if ms.GHLoading {
 			btn.Disabled(true)
 		}
@@ -357,7 +348,7 @@ func renderAddProjectGitHubTab(c *ui.Context, st *state.AppState, ms *addProject
 	if ms.GHAccount != "" && ms.GHAuthenticated {
 		ui.Row(c.Key("add-proj-gh-acct")).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 			theme.Icon(c, "person.crop.circle", 12, pal.TextMuted)
-			ui.Text(c, "GitHub account: @"+ms.GHAccount).FontSize(11.5).TextColor(pal.TextMuted).SingleLine()
+			theme.Label(c, theme.Small, "GitHub account: @"+ms.GHAccount, pal.TextMuted).SingleLine()
 		})
 	}
 
@@ -380,19 +371,15 @@ func renderAddProjectGitHubTab(c *ui.Context, st *state.AppState, ms *addProject
 			FillWidth().
 			Padding(10, 12).
 			Radius(theme.CardRadius).
-			Background(pal.Amber.Alpha(0.10)).
-			Border(theme.HairlineWidth, pal.Amber.Alpha(0.32)).
+			Background(pal.WarningSoft).
 			Gap(8).
 			Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-					theme.Icon(c, "exclamationmark.triangle", 14, pal.Amber).Shrink(0)
-					ui.Text(c, errMsg).FontSize(12).TextColor(pal.Text).Grow(1)
+					theme.Icon(c, "exclamationmark.triangle", theme.IconControl, pal.Warning).Shrink(0)
+					theme.Label(c, theme.Small, errMsg, pal.Text).Grow(1)
 				})
 				ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-					ui.Button(c.Key("add-proj-gh-use-url"), "Use Git URL instead").
-						Height(26).
-						Padding(0, 10).
-						FontSize(12).
+					theme.Button(c, "add-proj-gh-use-url", theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Use Git URL instead"}).
 						OnClick(func() {
 							q := strings.TrimSpace(ms.GHQuery)
 							if looksLikeGitRepoRef(q) {
@@ -409,14 +396,14 @@ func renderAddProjectGitHubTab(c *ui.Context, st *state.AppState, ms *addProject
 	} else if ms.GHError != "" && len(ms.GHRepos) == 0 {
 		ui.Row(c.Key("add-proj-gh-err")).
 			FillWidth().
-			Padding(8, 10).
-			Radius(8).
+			Padding(theme.Space8, 10).
+			Radius(theme.RowRadius).
 			Background(pal.DangerSoft).
 			AlignItems(ui.Center).
 			Gap(8).
 			Children(func() {
 				theme.Icon(c, "exclamationmark.triangle", 13, pal.Danger).Shrink(0)
-				ui.Text(c, ms.GHError).FontSize(12).TextColor(pal.Danger).Grow(1)
+				theme.Label(c, theme.Small, ms.GHError, pal.DangerInk).Grow(1)
 			})
 	}
 
@@ -437,7 +424,7 @@ func renderAddProjectGitHubTab(c *ui.Context, st *state.AppState, ms *addProject
 			Gap(8).
 			Children(func() {
 				theme.Spinner(c, 14, pal.Accent)
-				ui.Text(c, "Loading GitHub repositories…").FontSize(12.5).TextColor(pal.TextMuted)
+				theme.Label(c, theme.Body, "Loading GitHub repositories…", pal.TextMuted)
 			})
 		return
 	}
@@ -450,8 +437,8 @@ func renderAddProjectGitHubTab(c *ui.Context, st *state.AppState, ms *addProject
 				Center().
 				Gap(4).
 				Children(func() {
-					ui.Text(c, "No matching repositories").FontSize(13).FontWeight(500).TextColor(pal.Text)
-					ui.Text(c, "Try another search query or paste owner/repo directly.").FontSize(12).TextColor(pal.TextMuted)
+					theme.Label(c, theme.BodyStrong, "No matching repositories", pal.Text)
+					theme.Label(c, theme.Small, "Try another search query or paste owner/repo directly.", pal.TextMuted)
 				})
 		}
 		return
@@ -475,13 +462,12 @@ func renderSmartPasteRepoRow(c *ui.Context, st *state.AppState, ms *addProjectMo
 		Padding(10, 12).
 		Radius(theme.CardRadius).
 		Background(pal.AccentSoft).
-		Border(theme.HairlineWidth, pal.Accent.Alpha(0.35)).
 		AlignItems(ui.Center).
 		Justify(ui.SpaceBetween).
 		Gap(10).
 		Children(func() {
 			ui.Column(c).Grow(1).Gap(2).Children(func() {
-				ui.Text(c, query).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine()
+				theme.Label(c, theme.BodyStrong, query, pal.Text).SingleLine()
 				sub := "Direct repository reference"
 				if pid, ok := state.ParseCloudProviderHostID(hostID); ok {
 					if state.SandboxProviderIsLocal(pid) {
@@ -492,16 +478,13 @@ func renderSmartPasteRepoRow(c *ui.Context, st *state.AppState, ms *addProjectMo
 				} else if ms.CloneBaseDir != "" {
 					sub = "Clone into " + ms.CloneBaseDir
 				}
-				ui.Text(c, sub).FontSize(11.5).TextColor(pal.TextMuted).SingleLine()
+				theme.Label(c, theme.Small, sub, pal.TextMuted).SingleLine()
 			})
 
 			if isDup {
 				ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
 					theme.Badge(c, "Added", pal.Success, pal.SuccessSoft)
-					ui.Button(c.Key("add-proj-paste-select"), "Select").
-						Height(26).
-						Padding(0, 10).
-						FontSize(12).
+					theme.Button(c, "add-proj-paste-select", theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Select"}).
 						OnClick(func() {
 							finishAddProjectSelection(st, existing)
 						})
@@ -514,10 +497,7 @@ func renderSmartPasteRepoRow(c *ui.Context, st *state.AppState, ms *addProjectMo
 				if busy {
 					lbl = "Working…"
 				}
-				btn := ui.PrimaryButton(c.Key("add-proj-paste-go"), lbl).
-					Height(26).
-					Padding(0, 10).
-					FontSize(12)
+				btn := theme.Button(c, "add-proj-paste-go", theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: lbl})
 				if busy || ms.GHBusyKey != "" {
 					btn.Disabled(true)
 				}
@@ -558,7 +538,7 @@ func renderGitHubRepoRow(c *ui.Context, st *state.AppState, ms *addProjectModalS
 			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 				// Name + Private/Archived/Fork badges
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
-					ui.Text(c, repo.FullName).FontSize(13).FontWeight(550).TextColor(pal.Text).SingleLine()
+					theme.Label(c, theme.BodyStrong, repo.FullName, pal.Text).SingleLine()
 					if repo.Private {
 						theme.Pill(c, "lock", "Private", pal.TextMuted, pal.Card)
 					}
@@ -571,7 +551,7 @@ func renderGitHubRepoRow(c *ui.Context, st *state.AppState, ms *addProjectModalS
 				})
 
 				if desc := strings.TrimSpace(repo.Description); desc != "" {
-					ui.Text(c, desc).FontSize(12).TextColor(pal.TextSecondary).SingleLine()
+					theme.Label(c, theme.Small, desc, pal.TextSecondary).SingleLine()
 				}
 
 				// Language, stars, relative updated time
@@ -586,10 +566,7 @@ func renderGitHubRepoRow(c *ui.Context, st *state.AppState, ms *addProjectModalS
 					metaParts = append(metaParts, state.FormatRelativeAgo(c.Now(), repo.UpdatedAt))
 				}
 				if len(metaParts) > 0 {
-					ui.Text(c, strings.Join(metaParts, " · ")).
-						FontSize(11).
-						TextColor(pal.TextMuted).
-						SingleLine()
+					theme.Label(c, theme.Small, strings.Join(metaParts, " · "), pal.TextMuted).SingleLine()
 				}
 			})
 
@@ -597,10 +574,7 @@ func renderGitHubRepoRow(c *ui.Context, st *state.AppState, ms *addProjectModalS
 			ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
 				if isDup {
 					theme.Badge(c, "Added", pal.Success, pal.SuccessSoft)
-					ui.Button(c.Key("add-proj-gh-select-"+repo.FullName), "Select").
-						Height(26).
-						Padding(0, 10).
-						FontSize(12).
+					theme.Button(c, "add-proj-gh-select-"+repo.FullName, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Select"}).
 						Tooltip("Select " + repo.FullName).
 						OnClick(func() {
 							finishAddProjectSelection(st, existing)
@@ -622,11 +596,7 @@ func renderGitHubRepoRow(c *ui.Context, st *state.AppState, ms *addProjectModalS
 					if rowBusy {
 						lbl = "Adding…"
 					}
-					btn := ui.PrimaryButton(c.Key("add-proj-gh-add-"+repo.FullName), lbl).
-						Height(26).
-						Padding(0, 10).
-						FontSize(12).
-						Tooltip("Add " + repo.FullName)
+					btn := theme.Button(c, "add-proj-gh-add-"+repo.FullName, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: lbl}).Tooltip("Add " + repo.FullName)
 					if ms.GHBusyKey != "" {
 						btn.Disabled(true)
 					}
@@ -641,11 +611,7 @@ func renderGitHubRepoRow(c *ui.Context, st *state.AppState, ms *addProjectModalS
 					if rowBusy {
 						lbl = "Cloning…"
 					}
-					btn := ui.PrimaryButton(c.Key("add-proj-gh-clone-"+repo.FullName), lbl).
-						Height(26).
-						Padding(0, 10).
-						FontSize(12).
-						Tooltip("Clone & Add " + repo.FullName)
+					btn := theme.Button(c, "add-proj-gh-clone-"+repo.FullName, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: lbl}).Tooltip("Clone & Add " + repo.FullName)
 					if ms.GHBusyKey != "" {
 						btn.Disabled(true)
 					}
@@ -678,14 +644,11 @@ func renderCloneDestinationBar(c *ui.Context, st *state.AppState, ms *addProject
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 				ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(6).Children(func() {
 					theme.Icon(c, "folder", 12.5, pal.TextMuted).Shrink(0)
-					ui.Text(c, "Clone into:").FontSize(12).TextColor(pal.TextMuted).Shrink(0).SingleLine()
-					ui.Text(c, destLabel).Font("monospace").FontSize(11.5).TextColor(pal.Text).SingleLine()
+					theme.Label(c, theme.Small, "Clone into:", pal.TextMuted).Shrink(0).SingleLine()
+					theme.Label(c, theme.Mono, destLabel, pal.Text).SingleLine()
 				})
 
-				ui.Button(c.Key("add-proj-clone-change-"+scope), "Change folder…").
-					Height(24).
-					Padding(0, 8).
-					FontSize(11.5).
+				theme.Button(c, "add-proj-clone-change-"+scope, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Change folder…"}).
 					OnClick(func() {
 						if isLocalMac && st.OnBrowseFolder != nil {
 							st.OnBrowseFolder(func(picked string) {
@@ -708,22 +671,13 @@ func renderCloneDestinationBar(c *ui.Context, st *state.AppState, ms *addProject
 					placeholder = "/srv/repos"
 				}
 				ui.Row(c.Key("add-proj-clone-edit-"+scope)).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-					ui.TextInput(c.Key("add-proj-clone-input-"+scope), &ms.CloneBaseDir).
-						Grow(1).
-						Height(28).
-						Padding(0, 8).
-						Placeholder(placeholder).
-						Label("Clone destination folder").
-						FontSize(12)
+					theme.Field(c.Key("add-proj-clone-input-"+scope), &ms.CloneBaseDir, theme.FieldSpec{}).Grow(1).Placeholder(placeholder).Label("Clone destination folder")
 					if !isLocalMac {
 						browseLbl := "Browse"
 						if ms.BrowsingRemoteCloneTo {
 							browseLbl = "Hide"
 						}
-						ui.Button(c.Key("add-proj-clone-remote-browse-"+scope), browseLbl).
-							Height(26).
-							Padding(0, 8).
-							FontSize(11.5).
+						theme.Button(c, "add-proj-clone-remote-browse-"+scope, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: browseLbl}).
 							OnClick(func() {
 								ms.BrowsingRemoteCloneTo = !ms.BrowsingRemoteCloneTo
 								if ms.BrowsingRemoteCloneTo && !ms.BrowseLoaded && !ms.BrowseLoading {
@@ -731,10 +685,7 @@ func renderCloneDestinationBar(c *ui.Context, st *state.AppState, ms *addProject
 								}
 							})
 					}
-					ui.Button(c.Key("add-proj-clone-done-"+scope), "Done").
-						Height(26).
-						Padding(0, 8).
-						FontSize(11.5).
+					theme.Button(c, "add-proj-clone-done-"+scope, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Done"}).
 						OnClick(func() {
 							ms.EditingCloneBaseDir = false
 							ms.BrowsingRemoteCloneTo = false
@@ -766,10 +717,7 @@ func renderCompactRemoteDirPicker(c *ui.Context, st *state.AppState, ms *addProj
 				ui.Row(c).FillWidth().Wrap().Gap(4).Children(func() {
 					for _, root := range ms.BrowseQuickRoots {
 						r := root
-						ui.Button(c.Key("add-proj-rcb-root-"+scope+"-"+r), filepath.Base(r)).
-							Height(22).
-							Padding(0, 8).
-							FontSize(11).
+						theme.Button(c, "add-proj-rcb-root-"+scope+"-"+r, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: filepath.Base(r)}).
 							Tooltip(r).
 							OnClick(func() {
 								fetchRemoteDirsForModal(st, ms, hostID, r)
@@ -779,10 +727,7 @@ func renderCompactRemoteDirPicker(c *ui.Context, st *state.AppState, ms *addProj
 			}
 
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
-				upBtn := ui.Button(c.Key("add-proj-rcb-up-"+scope), "↑ Up").
-					Height(22).
-					Padding(0, 8).
-					FontSize(11)
+				upBtn := theme.Button(c, "add-proj-rcb-up-"+scope, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "↑ Up"})
 				if ms.BrowseParentPath == "" || ms.BrowseLoading {
 					upBtn.Disabled(true)
 				}
@@ -791,11 +736,8 @@ func renderCompactRemoteDirPicker(c *ui.Context, st *state.AppState, ms *addProj
 						fetchRemoteDirsForModal(st, ms, hostID, ms.BrowseParentPath)
 					}
 				})
-				ui.Text(c, ms.BrowsePath).Font("monospace").FontSize(11).TextColor(pal.TextSecondary).Grow(1).SingleLine()
-				useBtn := ui.PrimaryButton(c.Key("add-proj-rcb-use-"+scope), "Use").
-					Height(22).
-					Padding(0, 8).
-					FontSize(11)
+				theme.Label(c, theme.Mono, ms.BrowsePath, pal.TextSecondary).Grow(1).SingleLine()
+				useBtn := theme.Button(c, "add-proj-rcb-use-"+scope, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Use"})
 				if strings.TrimSpace(ms.BrowsePath) == "" {
 					useBtn.Disabled(true)
 				}
@@ -828,7 +770,7 @@ func renderCompactRemoteDirPicker(c *ui.Context, st *state.AppState, ms *addProj
 										Gap(6).
 										Label(e.Name)
 									if row.Hovered() {
-										row.Background(pal.SurfaceHover)
+										row.Background(pal.Hover)
 									}
 									row.OnClick(func() {
 										fetchRemoteDirsForModal(st, ms, hostID, e.Path)
@@ -836,7 +778,7 @@ func renderCompactRemoteDirPicker(c *ui.Context, st *state.AppState, ms *addProj
 									row.Children(func() {
 										ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 											theme.Icon(c, "folder", 12, pal.TextMuted)
-											ui.Text(c, e.Name).FontSize(12).TextColor(pal.Text).SingleLine()
+											theme.Label(c, theme.Small, e.Name, pal.Text).SingleLine()
 										})
 										if e.IsGitRepo {
 											theme.Badge(c, ".git", pal.Success, pal.SuccessSoft)
@@ -874,22 +816,13 @@ func renderAddProjectFolderTab(c *ui.Context, st *state.AppState, ms *addProject
 
 	// Optional Display Name + Primary Add Project submit row
 	ui.Row(c.Key("add-proj-folder-submit-row")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-		ui.TextInput(c.Key("add-proj-folder-name"), &ms.FolderName).
-			Grow(1).
-			Height(32).
-			Padding(0, 10).
-			Placeholder("Display name (optional)").
-			Label("Display name")
+		theme.Field(c.Key("add-proj-folder-name"), &ms.FolderName, theme.FieldSpec{Size: theme.SizeLarge}).Grow(1).Placeholder("Display name (optional)").Label("Display name")
 
 		addLbl := "Add Project"
 		if ms.FolderSubmitting {
 			addLbl = "Adding…"
 		}
-		addBtn := ui.PrimaryButton(c.Key("add-proj-folder-submit"), addLbl).
-			Height(30).
-			Padding(0, 14).
-			FontSize(12).
-			Label("Confirm Add Project")
+		addBtn := theme.Button(c, "add-proj-folder-submit", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: addLbl}).Label("Confirm Add Project")
 		if ms.FolderSubmitting || strings.TrimSpace(ms.FolderPath) == "" {
 			addBtn.Disabled(true)
 		}
@@ -902,7 +835,7 @@ func renderAddProjectFolderTab(c *ui.Context, st *state.AppState, ms *addProject
 	})
 
 	if ms.FolderError != "" {
-		ui.Text(c, ms.FolderError).FontSize(12).TextColor(pal.Danger)
+		theme.Label(c, theme.Small, ms.FolderError, pal.DangerInk)
 	}
 
 	// Auto-discovered repos section
@@ -911,12 +844,7 @@ func renderAddProjectFolderTab(c *ui.Context, st *state.AppState, ms *addProject
 
 func renderLocalFolderPickerSection(c *ui.Context, st *state.AppState, ms *addProjectModalState, hostID string) {
 	ui.Row(c.Key("add-proj-local-path-row")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-		inp := ui.TextInput(c.Key("add-proj-folder-path"), &ms.FolderPath).
-			Grow(1).
-			Height(32).
-			Padding(0, 10).
-			Placeholder("/Users/you/Projects/my-app").
-			Label("Folder path")
+		inp := theme.Field(c.Key("add-proj-folder-path"), &ms.FolderPath, theme.FieldSpec{Size: theme.SizeLarge}).Grow(1).Placeholder("/Users/you/Projects/my-app").Label("Folder path")
 		if inp.Changed() {
 			ms.FolderError = ""
 			scheduleFolderInspect(st, ms, hostID)
@@ -925,10 +853,7 @@ func renderLocalFolderPickerSection(c *ui.Context, st *state.AppState, ms *addPr
 			inspectFolderForModal(st, ms, hostID, strings.TrimSpace(ms.FolderPath))
 		}
 
-		chooseBtn := ui.Button(c.Key("add-proj-choose-folder"), "Choose Folder…").
-			Height(30).
-			Padding(0, 12).
-			FontSize(12)
+		chooseBtn := theme.Button(c, "add-proj-choose-folder", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Choose Folder…"})
 		if st.OnBrowseFolder == nil {
 			chooseBtn.Disabled(true)
 		}
@@ -954,10 +879,7 @@ func renderRemoteFolderBrowserSection(c *ui.Context, st *state.AppState, ms *add
 
 	// Path bar + Use this folder
 	ui.Row(c.Key("add-proj-remote-path-row")).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-		upBtn := ui.Button(c.Key("add-proj-browse-up"), "↑ Up").
-			Height(30).
-			Padding(0, 10).
-			FontSize(12)
+		upBtn := theme.Button(c, "add-proj-browse-up", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "↑ Up"})
 		if ms.BrowseParentPath == "" || ms.BrowseLoading {
 			upBtn.Disabled(true)
 		}
@@ -967,12 +889,7 @@ func renderRemoteFolderBrowserSection(c *ui.Context, st *state.AppState, ms *add
 			}
 		})
 
-		inp := ui.TextInput(c.Key("add-proj-remote-path"), &ms.FolderPath).
-			Grow(1).
-			Height(30).
-			Padding(0, 10).
-			Placeholder("/srv/repos/myapp").
-			Label("Remote folder path")
+		inp := theme.Field(c.Key("add-proj-remote-path"), &ms.FolderPath, theme.FieldSpec{Size: theme.SizeLarge}).Grow(1).Placeholder("/srv/repos/myapp").Label("Remote folder path")
 		if inp.Submitted() {
 			target := strings.TrimSpace(ms.FolderPath)
 			if target != "" {
@@ -981,10 +898,7 @@ func renderRemoteFolderBrowserSection(c *ui.Context, st *state.AppState, ms *add
 			}
 		}
 
-		useBtn := ui.Button(c.Key("add-proj-use-folder"), "Use this folder").
-			Height(30).
-			Padding(0, 10).
-			FontSize(12)
+		useBtn := theme.Button(c, "add-proj-use-folder", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Use this folder"})
 		if strings.TrimSpace(ms.BrowsePath) == "" && strings.TrimSpace(ms.FolderPath) == "" {
 			useBtn.Disabled(true)
 		}
@@ -1011,27 +925,28 @@ func renderRemoteFolderBrowserSection(c *ui.Context, st *state.AppState, ms *add
 				}
 				active := filepath.Clean(ms.BrowsePath) == filepath.Clean(r)
 				chip := ui.ButtonBase(c.Key("add-proj-qroot-"+r)).
-					Height(24).
-					Padding(0, 8).
+					Height(theme.SizeCompact.Height()).
+					Padding(0, theme.Space8).
 					Radius(theme.PillRadius).
 					AlignItems(ui.Center).
-					Gap(4).
-					Border(theme.HairlineWidth, pal.Border).
+					Gap(theme.Space4).
+					Transition(theme.HoverFade).
 					Tooltip(r).
 					Label(r)
-				if active {
-					chip.Background(pal.AccentSoft).Border(theme.HairlineWidth, pal.Accent.Alpha(0.45))
-				} else if chip.Hovered() {
-					chip.Background(pal.SurfaceHover)
-				} else {
-					chip.Background(pal.Surface)
+				switch {
+				case active:
+					chip.Background(pal.AccentSoft)
+				case chip.Hovered():
+					chip.Background(pal.Active)
+				default:
+					chip.Background(pal.Hover)
 				}
 				chip.OnClick(func() {
 					fetchRemoteDirsForModal(st, ms, hostID, r)
 				})
 				chip.Children(func() {
 					theme.Icon(c, "folder", 11, pal.TextMuted)
-					ui.Text(c, label).FontSize(11.5).TextColor(pal.Text).SingleLine()
+					theme.Label(c, theme.Small, label, pal.Text).SingleLine()
 				})
 			}
 		})
@@ -1047,17 +962,17 @@ func renderRemoteFolderBrowserSection(c *ui.Context, st *state.AppState, ms *add
 		Gap(4).
 		Children(func() {
 			if ms.BrowsePath != "" {
-				ui.Text(c, ms.BrowsePath).Font("monospace").FontSize(11).TextColor(pal.TextMuted).SingleLine()
+				theme.Label(c, theme.Mono, ms.BrowsePath, pal.TextMuted).SingleLine()
 			}
 			if ms.BrowseError != "" {
-				ui.Text(c, ms.BrowseError).FontSize(12).TextColor(pal.Danger)
+				theme.Label(c, theme.Small, ms.BrowseError, pal.DangerInk)
 			} else if ms.BrowseLoading && len(ms.BrowseEntries) == 0 {
 				ui.Row(c).Padding(8, 0).AlignItems(ui.Center).Gap(6).Children(func() {
 					theme.Spinner(c, 13, pal.Accent)
-					ui.Text(c, "Browsing remote folders…").FontSize(12).TextColor(pal.TextMuted)
+					theme.Label(c, theme.Small, "Browsing remote folders…", pal.TextMuted)
 				})
 			} else if len(ms.BrowseEntries) == 0 {
-				ui.Text(c, "No subdirectories in this folder.").FontSize(12).TextColor(pal.TextMuted).Padding(4, 0)
+				theme.Label(c, theme.Small, "No subdirectories in this folder.", pal.TextMuted).Padding(4, 0)
 			} else {
 				ui.Scroll(c.Key("add-proj-remote-browser-scroll")).
 					FillWidth().
@@ -1080,7 +995,7 @@ func renderRemoteFolderBrowserSection(c *ui.Context, st *state.AppState, ms *add
 										Gap(8).
 										Label(e.Name)
 									if row.Hovered() {
-										row.Background(pal.SurfaceHover)
+										row.Background(pal.Hover)
 									}
 									row.OnClick(func() {
 										ms.FolderPath = e.Path
@@ -1094,7 +1009,7 @@ func renderRemoteFolderBrowserSection(c *ui.Context, st *state.AppState, ms *add
 												ic = pal.Success
 											}
 											theme.Icon(c, "folder", 12.5, ic)
-											ui.Text(c, e.Name).FontSize(12.5).TextColor(pal.Text).SingleLine()
+											theme.Label(c, theme.Body, e.Name, pal.Text).SingleLine()
 										})
 										if e.IsGitRepo {
 											theme.Badge(c, ".git", pal.Success, pal.SuccessSoft)
@@ -1125,7 +1040,7 @@ func renderFolderInspectPreview(c *ui.Context, st *state.AppState, ms *addProjec
 			Gap(8).
 			Children(func() {
 				theme.Spinner(c, 13, pal.Accent)
-				ui.Text(c, "Inspecting folder…").FontSize(12).TextColor(pal.TextMuted)
+				theme.Label(c, theme.Small, "Inspecting folder…", pal.TextMuted)
 			})
 		return
 	}
@@ -1137,7 +1052,7 @@ func renderFolderInspectPreview(c *ui.Context, st *state.AppState, ms *addProjec
 			Radius(theme.CardRadius).
 			Background(pal.DangerSoft).
 			Children(func() {
-				ui.Text(c, ms.FolderInspErr).FontSize(12).TextColor(pal.Danger)
+				theme.Label(c, theme.Small, ms.FolderInspErr, pal.DangerInk)
 			})
 		return
 	}
@@ -1165,12 +1080,9 @@ func renderFolderInspectPreview(c *ui.Context, st *state.AppState, ms *addProjec
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 						theme.Badge(c, "Already added", pal.Success, pal.SuccessSoft)
-						ui.Text(c, existing.Name).FontSize(12.5).FontWeight(500).TextColor(pal.Text).SingleLine()
+						theme.Label(c, theme.BodyStrong, existing.Name, pal.Text).SingleLine()
 					})
-					ui.Button(c.Key("add-proj-insp-select-existing"), "Select existing").
-						Height(26).
-						Padding(0, 10).
-						FontSize(12).
+					theme.Button(c, "add-proj-insp-select-existing", theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Select existing"}).
 						OnClick(func() {
 							finishAddProjectSelection(st, existing)
 						})
@@ -1182,7 +1094,7 @@ func renderFolderInspectPreview(c *ui.Context, st *state.AppState, ms *addProjec
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
 					theme.Badge(c, "Git repository", pal.Success, pal.SuccessSoft)
 					if insp.RepoFullName != "" {
-						ui.Text(c, insp.RepoFullName).FontSize(12).FontWeight(500).TextColor(pal.Text).SingleLine()
+						theme.Label(c, theme.SmallStrong, insp.RepoFullName, pal.Text).SingleLine()
 					}
 					br := insp.Branch
 					if br == "" {
@@ -1199,7 +1111,7 @@ func renderFolderInspectPreview(c *ui.Context, st *state.AppState, ms *addProjec
 				}
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
 					theme.Icon(c, "info.circle", 13, pal.Warning)
-					ui.Text(c, note).FontSize(12).TextColor(pal.TextSecondary)
+					theme.Label(c, theme.Small, note, pal.TextSecondary)
 				})
 				ui.Checkbox(c.Key("add-proj-init-git"), &ms.FolderInitGit, "Initialize Git repository (git init)")
 			}
@@ -1207,7 +1119,7 @@ func renderFolderInspectPreview(c *ui.Context, st *state.AppState, ms *addProjec
 			if len(insp.DetectedStack) > 0 {
 				ui.Row(c.Key("add-proj-insp-stack")).FillWidth().AlignItems(ui.Center).Gap(6).Wrap().Children(func() {
 					for _, tech := range insp.DetectedStack {
-						theme.Badge(c, tech, pal.AccentInk, pal.AccentSoft)
+						theme.NeutralChip(c, tech)
 					}
 				})
 			}
@@ -1223,7 +1135,7 @@ func renderFolderInspectPreview(c *ui.Context, st *state.AppState, ms *addProjec
 					Children(func() {
 						ui.Checkbox(c.Key("add-proj-apply-setup"), &ms.ApplySuggestedSetup, "Auto-configure worktree setup")
 						if note := strings.TrimSpace(insp.SuggestedSetupNote); note != "" {
-							ui.Text(c, note).FontSize(11).TextColor(pal.TextMuted)
+							theme.Label(c, theme.Small, note, pal.TextMuted)
 						}
 						if inst := strings.TrimSpace(insp.SuggestedInstallScript); inst != "" {
 							ui.Row(c.Key("add-proj-insp-setup-install")).
@@ -1231,8 +1143,8 @@ func renderFolderInspectPreview(c *ui.Context, st *state.AppState, ms *addProjec
 								AlignItems(ui.Center).
 								Gap(6).
 								Children(func() {
-									ui.Text(c, "Install").FontSize(11).TextColor(pal.TextMuted).Shrink(0).SingleLine()
-									ui.Text(c, inst).Font("monospace").FontSize(11).TextColor(pal.TextSecondary).Grow(1).SingleLine()
+									theme.Label(c, theme.Small, "Install", pal.TextMuted).Shrink(0).SingleLine()
+									theme.Label(c, theme.Mono, inst, pal.TextSecondary).Grow(1).SingleLine()
 								})
 						}
 						if run := strings.TrimSpace(insp.SuggestedRunScript); run != "" {
@@ -1241,8 +1153,8 @@ func renderFolderInspectPreview(c *ui.Context, st *state.AppState, ms *addProjec
 								AlignItems(ui.Center).
 								Gap(6).
 								Children(func() {
-									ui.Text(c, "Run").FontSize(11).TextColor(pal.TextMuted).Shrink(0).SingleLine()
-									ui.Text(c, run).Font("monospace").FontSize(11).TextColor(pal.TextSecondary).Grow(1).SingleLine()
+									theme.Label(c, theme.Small, "Run", pal.TextMuted).Shrink(0).SingleLine()
+									theme.Label(c, theme.Mono, run, pal.TextSecondary).Grow(1).SingleLine()
 								})
 						}
 					})
@@ -1267,22 +1179,16 @@ func renderDiscoveredCheckoutsSection(c *ui.Context, st *state.AppState, ms *add
 	theme.Divider(c)
 
 	ui.Row(c.Key("add-proj-disc-hdr")).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-		ui.Text(c, title).FontSize(12.5).FontWeight(550).TextColor(pal.TextSecondary).SingleLine()
+		theme.Label(c, theme.BodyStrong, title, pal.TextSecondary).SingleLine()
 		if len(ms.Checkouts) > 0 {
-			ui.TextInput(c.Key("add-proj-disc-filter"), &ms.CheckoutsFilter).
-				Width(180).
-				Height(26).
-				Padding(0, 8).
-				Placeholder("Filter discovered…").
-				Label("Filter discovered repositories").
-				FontSize(11.5)
+			theme.Field(c.Key("add-proj-disc-filter"), &ms.CheckoutsFilter, theme.FieldSpec{Size: theme.SizeCompact}).Width(180).Placeholder("Filter discovered…").Label("Filter discovered repositories")
 		}
 	})
 
 	if ms.CheckoutsLoading && len(ms.Checkouts) == 0 {
 		ui.Row(c.Key("add-proj-disc-loading")).Padding(8, 0).AlignItems(ui.Center).Gap(6).Children(func() {
 			theme.Spinner(c, 13, pal.Accent)
-			ui.Text(c, "Scanning default developer folders…").FontSize(12).TextColor(pal.TextMuted)
+			theme.Label(c, theme.Small, "Scanning default developer folders…", pal.TextMuted)
 		})
 		return
 	}
@@ -1304,7 +1210,7 @@ func renderDiscoveredCheckoutsSection(c *ui.Context, st *state.AppState, ms *add
 		if filterQ != "" {
 			msg = "No discovered repositories match your filter."
 		}
-		ui.Text(c, msg).FontSize(12).TextColor(pal.TextMuted)
+		theme.Label(c, theme.Small, msg, pal.TextMuted)
 		return
 	}
 
@@ -1330,21 +1236,18 @@ func renderDiscoveredCheckoutsSection(c *ui.Context, st *state.AppState, ms *add
 				Children(func() {
 					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 						ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-							ui.Text(c, name).FontSize(12.5).FontWeight(550).TextColor(pal.Text).SingleLine()
+							theme.Label(c, theme.BodyStrong, name, pal.Text).SingleLine()
 							if item.Branch != "" {
 								theme.Badge(c, item.Branch, pal.TextSecondary, pal.Card)
 							}
 						})
-						ui.Text(c, item.Path).Font("monospace").FontSize(11).TextColor(pal.TextMuted).SingleLine()
+						theme.Label(c, theme.Mono, item.Path, pal.TextMuted).SingleLine()
 					})
 
 					ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
 						if isDup {
 							theme.Badge(c, "Added", pal.Success, pal.SuccessSoft)
-							ui.Button(c.Key("add-proj-disc-sel-"+item.Path), "Select").
-								Height(24).
-								Padding(0, 8).
-								FontSize(11.5).
+							theme.Button(c, "add-proj-disc-sel-"+item.Path, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Select"}).
 								OnClick(func() {
 									finishAddProjectSelection(st, existing)
 								})
@@ -1354,11 +1257,7 @@ func renderDiscoveredCheckoutsSection(c *ui.Context, st *state.AppState, ms *add
 						if busy {
 							lbl = "Adding…"
 						}
-						btn := ui.Button(c.Key("add-proj-disc-add-"+item.Path), lbl).
-							Height(24).
-							Padding(0, 10).
-							FontSize(11.5).
-							Tooltip("Add " + name)
+						btn := theme.Button(c, "add-proj-disc-add-"+item.Path, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: lbl}).Tooltip("Add " + name)
 						if ms.CheckoutBusyPath != "" {
 							btn.Disabled(true)
 						}
@@ -1380,26 +1279,14 @@ func renderAddProjectURLTab(c *ui.Context, st *state.AppState, ms *addProjectMod
 	pal := theme.Current(c)
 
 	ui.Column(c.Key("add-proj-url-form")).FillWidth().Gap(8).Children(func() {
-		ui.TextInput(c.Key("add-proj-url-input"), &ms.URLInput).
+		theme.Field(c.Key("add-proj-url-input"), &ms.URLInput, theme.FieldSpec{Size: theme.SizeLarge}).
 			FillWidth().
-			Height(32).
-			Padding(0, 10).
 			Placeholder("https://github.com/owner/repo.git or owner/repo").
 			Label("Git URL or owner/repo")
 
 		ui.Row(c.Key("add-proj-url-opt-row")).FillWidth().Gap(8).Children(func() {
-			ui.TextInput(c.Key("add-proj-url-name"), &ms.URLName).
-				Grow(1).
-				Height(32).
-				Padding(0, 10).
-				Placeholder("Project name (optional)").
-				Label("Project name")
-			ui.TextInput(c.Key("add-proj-url-branch"), &ms.URLBranch).
-				Width(180).
-				Height(32).
-				Padding(0, 10).
-				Placeholder("Branch (optional)").
-				Label("Branch")
+			theme.Field(c.Key("add-proj-url-name"), &ms.URLName, theme.FieldSpec{Size: theme.SizeLarge}).Grow(1).Placeholder("Project name (optional)").Label("Project name")
+			theme.Field(c.Key("add-proj-url-branch"), &ms.URLBranch, theme.FieldSpec{Size: theme.SizeLarge}).Width(180).Placeholder("Branch (optional)").Label("Branch")
 		})
 	})
 
@@ -1419,12 +1306,9 @@ func renderAddProjectURLTab(c *ui.Context, st *state.AppState, ms *addProjectMod
 				Children(func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
 						theme.Badge(c, "Added", pal.Success, pal.Card)
-						ui.Text(c, existing.Name+" is already added.").FontSize(12).TextColor(pal.Text).SingleLine()
+						theme.Label(c, theme.Small, existing.Name+" is already added.", pal.Text).SingleLine()
 					})
-					ui.Button(c.Key("add-proj-url-select-dup"), "Select existing").
-						Height(26).
-						Padding(0, 10).
-						FontSize(12).
+					theme.Button(c, "add-proj-url-select-dup", theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Select existing"}).
 						OnClick(func() {
 							finishAddProjectSelection(st, existing)
 						})
@@ -1437,7 +1321,7 @@ func renderAddProjectURLTab(c *ui.Context, st *state.AppState, ms *addProjectMod
 	}
 
 	if ms.URLError != "" {
-		ui.Text(c, ms.URLError).FontSize(12).TextColor(pal.Danger)
+		theme.Label(c, theme.Small, ms.URLError, pal.DangerInk)
 	}
 
 	ui.Row(c.Key("add-proj-url-actions")).FillWidth().Justify(ui.End).AlignItems(ui.Center).Gap(8).Children(func() {
@@ -1456,10 +1340,7 @@ func renderAddProjectURLTab(c *ui.Context, st *state.AppState, ms *addProjectMod
 				submitLbl = "Cloning…"
 			}
 		}
-		btn := ui.PrimaryButton(c.Key("add-proj-url-submit"), submitLbl).
-			Height(30).
-			Padding(0, 14).
-			FontSize(12)
+		btn := theme.Button(c, "add-proj-url-submit", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: submitLbl})
 		if ms.URLBusy || trimmedURL == "" {
 			btn.Disabled(true)
 		}

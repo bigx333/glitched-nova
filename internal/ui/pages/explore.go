@@ -91,7 +91,6 @@ func (p *Pages) RenderExplore(c *ui.Context, st *state.AppState) ui.Element {
 
 func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *explorePageState) {
 	pal := theme.Current(c)
-	tk := novaStyle(pal)
 
 	if es.RegistryScope == "" {
 		es.RegistryScope = "global"
@@ -100,67 +99,58 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 	outdatedNames := outdatedSkillNames(st.SkillUpdates)
 
 	// Skills sub-toolbar: Installed / skills.sh Directory + Auto-update + Check updates + Update all
-	ui.Row(c.Key("exp-skills-subbar")).
-		FillWidth().
-		Padding(8, 16).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Gap(10).
-		Wrap().
-		Background(pal.Panel).
-		Shrink(0).
-		Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-				filterChip(c, "exp-sk-sub-installed", "Installed", len(st.Skills), es.SkillsSubTab == 0, func() {
-					es.SkillsSubTab = 0
-				})
-				dirCount := -1
-				if len(st.SkillRegistryResults) > 0 {
-					dirCount = len(st.SkillRegistryResults)
+	pageToolbar(c, "exp-skills-subbar", func() {
+		ui.Row(c).Height(theme.PageBarHeight).AlignItems(ui.Stretch).Gap(theme.Space4).Margin(0, 0, 0, -theme.Space8).Shrink(0).Children(func() {
+			pageTab(c, pageTabSpec{Key: "exp-sk-sub-installed", Group: "skills-sub", Label: "Installed", Count: fmt.Sprintf("%d", len(st.Skills)), Active: es.SkillsSubTab == 0, OnClick: func() {
+				es.SkillsSubTab = 0
+			}})
+			dirCount := ""
+			if len(st.SkillRegistryResults) > 0 {
+				dirCount = fmt.Sprintf("%d", len(st.SkillRegistryResults))
+			}
+			pageTab(c, pageTabSpec{Key: "exp-sk-sub-directory", Group: "skills-sub", Label: "skills.sh Directory", Count: dirCount, Active: es.SkillsSubTab == 1, OnClick: func() {
+				es.SkillsSubTab = 1
+				if !es.RegistryAutoLoaded && !st.SkillSearchLoading && len(st.SkillRegistryResults) == 0 {
+					es.RegistryAutoLoaded = true
+					searchSkillsRegistry(st, es.RegistryQuery)
 				}
-				filterChip(c, "exp-sk-sub-directory", "skills.sh Directory", dirCount, es.SkillsSubTab == 1, func() {
-					es.SkillsSubTab = 1
-					if !es.RegistryAutoLoaded && !st.SkillSearchLoading && len(st.SkillRegistryResults) == 0 {
-						es.RegistryAutoLoaded = true
-						searchSkillsRegistry(st, es.RegistryQuery)
-					}
-				})
-			})
-
-			ui.Row(c).AlignItems(ui.Center).Gap(10).Shrink(0).Wrap().Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-					ui.Text(c, "Auto-update skills").FontSize(12).TextColor(tk.Muted1).SingleLine()
-					if ui.Switch(c.Key("exp-skills-autoupdate"), &st.Preferences.AutoUpdateSkills).Label("Toggle Auto-update skills").Changed() {
-						persistPrefs(st)
-					}
-				})
-
-				checkLbl := "Check updates"
-				if st.SkillUpdateCheckLoading {
-					checkLbl = "Checking…"
-				}
-				checkBtn := subtleActionButton(c, "exp-skills-check-updates", "arrow.clockwise", checkLbl, false, func() {
-					checkSkillUpdates(st)
-				})
-				if st.SkillUpdateCheckLoading {
-					checkBtn.Disabled(true)
-				}
-
-				if len(outdatedNames) > 0 {
-					updAllLbl := fmt.Sprintf("Update all (%d)", len(outdatedNames))
-					if st.SkillUpdateBusy["__all__"] {
-						updAllLbl = "Updating…"
-					}
-					updAllBtn := primaryActionButton(c, "exp-skills-update-all", "arrow.down.circle", updAllLbl, func() {
-						updateInstalledSkills(st, outdatedNames, "", "")
-					}).Label("Update all")
-					if st.SkillUpdateBusy["__all__"] {
-						updAllBtn.Disabled(true)
-					}
-				}
-			})
+			}})
 		})
-	hairlineH(c, tk)
+
+		toolbarGroup(c, func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Shrink(0).Padding(0, theme.Space4).Children(func() {
+				theme.Small.Apply(ui.Text(c, "Auto-update skills")).TextColor(pal.TextSecondary).SingleLine()
+				if ui.Switch(c.Key("exp-skills-autoupdate"), &st.Preferences.AutoUpdateSkills).Label("Toggle Auto-update skills").Changed() {
+					persistPrefs(st)
+				}
+			})
+
+			checkLbl := "Check updates"
+			if st.SkillUpdateCheckLoading {
+				checkLbl = "Checking…"
+			}
+			checkBtn := ghostActionButton(c, "exp-skills-check-updates", "arrow.clockwise", checkLbl, func() {
+				checkSkillUpdates(st)
+			})
+			if st.SkillUpdateCheckLoading {
+				checkBtn.Disabled(true)
+			}
+
+			if len(outdatedNames) > 0 {
+				updAllLbl := fmt.Sprintf("Update all (%d)", len(outdatedNames))
+				if st.SkillUpdateBusy["__all__"] {
+					updAllLbl = "Updating…"
+				}
+				updAllBtn := primaryActionButton(c, "exp-skills-update-all", "arrow.down.circle", updAllLbl, func() {
+					updateInstalledSkills(st, outdatedNames, "", "")
+				}).Label("Update all")
+				if st.SkillUpdateBusy["__all__"] {
+					updAllBtn.Disabled(true)
+				}
+			}
+		})
+	})
+	hairlineH(c)
 
 	if es.SkillsSubTab == 1 {
 		renderExploreSkillsDirectory(c, st, es)
@@ -178,7 +168,7 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 	}
 
 	if len(filtered) == 0 {
-		theme.EmptyState(c, "sparkles", "No local skills discovered", "Add SKILL.md folders under .agents/skills, .claude/skills, or browse skills.sh Directory.", func() {
+		theme.EmptyStateWith(c, theme.EmptyStateSpec{Icon: "sparkles", Title: "No local skills discovered", Body: "Add SKILL.md folders under .agents/skills, .claude/skills, or browse skills.sh Directory.", Action: func() {
 			primaryActionButton(c, "exp-sk-empty-browse", "compass", "Browse skills.sh", func() {
 				es.SkillsSubTab = 1
 				if !es.RegistryAutoLoaded && !st.SkillSearchLoading && len(st.SkillRegistryResults) == 0 {
@@ -186,67 +176,52 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 					searchSkillsRegistry(st, es.RegistryQuery)
 				}
 			})
-		})
+		}})
 		return
 	}
 
 	ui.Row(c.Key("exp-skills-body")).Grow(1).FillWidth().Clip().Children(func() {
 		ui.Scroll(c.Key("exp-skills-list")).
 			TrackScroll(&es.ListScroll).
-			Width(340).
+			Width(320).
 			FillHeight().
-			Background(tk.Section).
-			Padding(12).
-			Gap(8).
+			Background(pal.Panel).
+			Padding(theme.Space8).
 			Shrink(0).
 			Children(func() {
 				for _, s := range filtered {
 					sk := s
 					isSel := es.SelectedSkillID == sk.ID
 					_, hasUpdate := findSkillUpdate(st.SkillUpdates, sk)
-					row := applyCardChrome(
-						ui.ButtonBase(c.Key("exp-sk-"+sk.ID)).
-							FillWidth().
-							Padding(10, 12).
-							Label(sk.Name),
-						tk,
-					)
-					if isSel {
-						row.Border(1, pal.Accent.Alpha(0.55))
-					} else if row.Hovered() {
-						row.Background(tk.CardHover)
-					}
+					row := theme.ListRow(c, "exp-sk-"+sk.ID, theme.ListRowSpec{Height: 56, Selected: isSel, AccentBar: isSel}).
+						Padding(0, theme.Space12).
+						Label(sk.Name)
 					row.OnClick(func() {
 						es.SelectedSkillID = sk.ID
 					})
 					row.Children(func() {
-						ui.Column(c).FillWidth().Gap(4).Children(func() {
-							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
-								ui.Text(c, sk.Name).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-								theme.Badge(c, formatScopeLabel(sk.Scope), tk.Info, pal.InfoSoft)
-							})
-							if sk.Description != "" {
-								ui.Text(c, sk.Description).FontSize(11.5).TextColor(tk.Muted1).SingleLine()
-							}
-							ui.Row(c).AlignItems(ui.Center).Wrap().Gap(6).Children(func() {
-								if sk.Enabled {
-									theme.Badge(c, "Enabled", tk.Success, pal.SuccessSoft)
-								} else {
-									theme.Badge(c, "Disabled", tk.Muted1, tk.Secondary)
-								}
-								if sk.AlwaysApply {
-									theme.Badge(c, "Always apply", tk.PrimaryInk, pal.AccentSoft)
-								}
+						ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(theme.Space2).Children(func() {
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
+								rowTitle(c, sk.Name).Grow(1).MinWidth(0)
 								if hasUpdate {
-									theme.Badge(c, "Update available", pal.Warning, pal.WarningSoft)
+									theme.TonalChip(c, theme.ToneWarning, "Update available")
 								}
+								if !sk.Enabled {
+									theme.NeutralChip(c, "Disabled")
+								}
+								theme.Small.Apply(ui.Text(c, formatScopeLabel(sk.Scope))).TextColor(pal.TextFaint).SingleLine()
 							})
+							desc := sk.Description
+							if sk.AlwaysApply {
+								desc = "Always apply · " + desc
+							}
+							theme.Small.Apply(ui.Text(c, desc)).TextColor(pal.TextMuted).SingleLine()
 						})
 					})
 				}
 			})
 
-		hairlineV(c, tk)
+		hairlineV(c)
 
 		// Right frontmatter & content viewer
 		var active *protocol.Skill
@@ -257,22 +232,22 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 			}
 		}
 		if active == nil {
-			theme.EmptyState(c, "sparkles", "Select a skill", "Inspect SKILL.md frontmatter, scope, and prompt instructions.", nil)
+			theme.EmptyStateWith(c, theme.EmptyStateSpec{Icon: "sparkles", Title: "Select a skill", Body: "Inspect SKILL.md frontmatter, scope, and prompt instructions."})
 			return
 		}
 		skID := active.ID
 		activeScope := nonEmpty(active.Scope, "project")
 		updInfo, hasUpd := findSkillUpdate(st.SkillUpdates, *active)
 
-		ui.Scroll(c.Key("exp-skill-detail")).TrackScroll(&es.DetailScroll).Grow(1).Shrink(1).MinWidth(0).FillHeight().Padding(16, 20, 16, 16).Gap(12).Children(func() {
-			ui.Row(c.Key("exp-sk-detail-hdr")).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Wrap().Children(func() {
-				ui.Column(c).Grow(1).Shrink(1).MinWidth(180).Gap(3).Children(func() {
-					ui.Text(c, active.Name).FontSize(16).Bold().TextColor(pal.Text).SingleLine()
+		ui.Scroll(c.Key("exp-skill-detail")).TrackScroll(&es.DetailScroll).Grow(1).Shrink(1).MinWidth(0).FillHeight().Padding(theme.Space16, theme.Space24, theme.Space24, theme.Space24).Gap(theme.Space20).Children(func() {
+			ui.Row(c.Key("exp-sk-detail-hdr")).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space12).Wrap().Children(func() {
+				ui.Column(c).Grow(1).Shrink(1).MinWidth(180).Gap(theme.Space4).Children(func() {
+					theme.Heading.Apply(ui.Text(c, active.Name)).TextColor(pal.Text).SingleLine()
 					if active.SourcePath != "" {
-						ui.Text(c, active.SourcePath).FontSize(11.5).Font("monospace").TextColor(pal.TextMuted).SingleLine()
+						theme.Mono.Apply(ui.Text(c, active.SourcePath)).TextColor(pal.TextMuted).SingleLine()
 					}
 				})
-				ui.Row(c.Key("exp-sk-detail-actions")).AlignItems(ui.Center).Gap(8).Shrink(0).Wrap().Children(func() {
+				ui.Row(c.Key("exp-sk-detail-actions")).AlignItems(ui.Center).Gap(theme.Space8).Shrink(0).Wrap().Children(func() {
 					if hasUpd {
 						updName := nonEmpty(updInfo.Name, active.Name)
 						updLbl := "Update"
@@ -341,28 +316,41 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 			})
 
 			// Frontmatter metadata card
-			cardBox(c, "exp-sk-frontmatter").Children(func() {
-				ui.Text(c, "Frontmatter").FontSize(12).Bold().TextColor(pal.TextMuted)
-				ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
-					theme.Badge(c, "Scope: "+formatScopeLabel(activeScope), pal.TextSecondary, pal.Panel)
-					if active.AlwaysApply {
-						theme.Badge(c, "alwaysApply: true", pal.Accent, pal.AccentSoft)
+			detailSection(c, "exp-sk-frontmatter", "Frontmatter", -1, nil, func() {
+				ui.Column(c).FillWidth().Children(func() {
+					propRow(c, "Scope", func() {
+						theme.Body.Apply(ui.Text(c, formatScopeLabel(activeScope))).TextColor(pal.TextSecondary)
+					})
+					propRow(c, "Status", func() {
+						if active.Enabled {
+							theme.Body.Apply(ui.Text(c, "Enabled")).TextColor(pal.TextSecondary)
+						} else {
+							theme.NeutralChip(c, "Disabled")
+						}
+						if hasUpd {
+							theme.TonalChip(c, theme.ToneWarning, "Update available")
+						}
+					})
+					propRow(c, "Always apply", func() {
+						theme.Tabular(theme.Mono.Apply(ui.Text(c, fmt.Sprintf("%t", active.AlwaysApply)))).TextColor(pal.TextSecondary)
+					})
+					if len(active.Globs) > 0 {
+						propRow(c, "Globs", func() {
+							for _, g := range active.Globs {
+								theme.Mono.Apply(ui.Text(c, g)).TextColor(pal.TextSecondary)
+							}
+						})
 					}
-					if hasUpd {
-						theme.Badge(c, "Update available", pal.Warning, pal.WarningSoft)
-					}
-					for _, g := range active.Globs {
-						theme.Badge(c, "glob: "+g, pal.Info, pal.InfoSoft)
+					if active.Description != "" {
+						propRow(c, "Description", func() {
+							theme.Body.Apply(ui.Text(c, active.Description)).TextColor(pal.TextSecondary)
+						})
 					}
 				})
-				if active.Description != "" {
-					ui.Text(c, active.Description).FontSize(12.5).TextColor(pal.TextSecondary)
-				}
 			})
 
 			// Body Markdown viewer
-			cardBox(c, "exp-sk-body").Children(func() {
-				ui.Text(c, "SKILL.md Instructions").FontSize(12).Bold().TextColor(pal.TextMuted)
+			detailSection(c, "exp-sk-body", "SKILL.md Instructions", -1, nil, func() {
 				body := active.Content
 				if strings.TrimSpace(body) == "" {
 					body = "_No markdown body loaded for this skill._"
@@ -375,7 +363,6 @@ func (p *Pages) renderExploreSkillsTab(c *ui.Context, st *state.AppState, es *ex
 
 func renderExploreSkillsDirectory(c *ui.Context, st *state.AppState, es *explorePageState) {
 	pal := theme.Current(c)
-	tk := novaStyle(pal)
 
 	if !es.RegistryAutoLoaded && !st.SkillSearchLoading && len(st.SkillRegistryResults) == 0 {
 		es.RegistryAutoLoaded = true
@@ -386,15 +373,15 @@ func renderExploreSkillsDirectory(c *ui.Context, st *state.AppState, es *explore
 		TrackScroll(&es.RegistryScroll).
 		Grow(1).
 		FillWidth().
-		Padding(16).
-		Gap(14).
+		Padding(theme.Space16, theme.Space24, theme.Space24, theme.Space24).
+		Gap(theme.Space16).
 		Children(func() {
 			// Search + direct install + target scope bar
-			cardBox(c, "exp-reg-bar").Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Wrap().Children(func() {
-					ui.Column(c).Grow(1).Shrink(1).MinWidth(200).Gap(2).Children(func() {
-						ui.Text(c, "skills.sh Directory").FontSize(14).FontWeight(600).TextColor(pal.Text)
-						ui.Text(c, "Search community skills or paste an owner/repo or https://skills.sh/... URL to install directly.").FontSize(12).TextColor(tk.Muted1)
+			ui.Column(c.Key("exp-reg-bar")).FillWidth().Gap(theme.Space12).Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Wrap().Children(func() {
+					ui.Column(c).Grow(1).Shrink(1).MinWidth(200).Gap(theme.Space4).Children(func() {
+						theme.Title.Apply(ui.Text(c, "skills.sh Directory")).TextColor(pal.Text)
+						theme.Body.Apply(ui.Text(c, "Search community skills or paste an owner/repo or https://skills.sh/... URL to install directly.")).TextColor(pal.TextSecondary)
 					})
 					renderThreadFilterMenu(c, "exp-reg-scope", "Scope", es.RegistryScope, func(m *ui.Menu) {
 						for _, sc := range []string{"global", "project", "drive"} {
@@ -406,13 +393,11 @@ func renderExploreSkillsDirectory(c *ui.Context, st *state.AppState, es *explore
 					}, formatScopeLabel(es.RegistryScope))
 				})
 
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
-					in := ui.TextInput(c.Key("exp-reg-query"), &es.RegistryQuery).
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space8).Wrap().Children(func() {
+					in := theme.Field(c.Key("exp-reg-query"), &es.RegistryQuery, theme.FieldSpec{}).
 						Bind(&es.RegistryHandle).
 						Grow(1).
 						MinWidth(240).
-						Height(30).
-						Padding(0, 10).
 						Placeholder("Search skills.sh or paste owner/repo or https://skills.sh/...").
 						Label("Search skills.sh")
 					if in.Submitted() {
@@ -449,8 +434,9 @@ func renderExploreSkillsDirectory(c *ui.Context, st *state.AppState, es *explore
 			})
 
 			if st.SkillSearchLoading && len(st.SkillRegistryResults) == 0 {
-				cardBox(c, "exp-reg-loading").Children(func() {
-					ui.Text(c, "Loading skills from skills.sh…").FontSize(12.5).TextColor(tk.Muted1)
+				ui.Row(c.Key("exp-reg-loading")).FillWidth().Padding(theme.Space12, 0).Gap(theme.Space8).AlignItems(ui.Center).Children(func() {
+					theme.Spinner(c, theme.IconControl, pal.TextMuted)
+					theme.Body.Apply(ui.Text(c, "Loading skills from skills.sh…")).TextColor(pal.TextSecondary)
 				})
 				return
 			}
@@ -460,7 +446,7 @@ func renderExploreSkillsDirectory(c *ui.Context, st *state.AppState, es *explore
 				return
 			}
 
-			ui.Row(c.Key("exp-reg-grid")).FillWidth().Wrap().Gap(12).Children(func() {
+			ui.Row(c.Key("exp-reg-grid")).FillWidth().Wrap().Gap(theme.Space12).AlignItems(ui.Stretch).Children(func() {
 				for i, item := range st.SkillRegistryResults {
 					it := item
 					itemKey := nonEmpty(it.ID, nonEmpty(it.SkillID, fmt.Sprintf("reg-%d", i)))
@@ -468,47 +454,46 @@ func renderExploreSkillsDirectory(c *ui.Context, st *state.AppState, es *explore
 					installed := it.Installed || isRegistrySkillInstalled(st.Skills, it)
 					busy := st.SkillInstallBusy[busyKey]
 
-					applyCardChrome(
-						ui.Column(c.Key("exp-reg-card-"+itemKey)).
-							Width(300).
-							Padding(14).
-							Gap(8),
-						tk,
-					).Children(func() {
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-							ui.Text(c, nonEmpty(it.Name, it.SkillID)).FontSize(13.5).FontWeight(600).TextColor(pal.Text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-							if it.Installs > 0 {
-								theme.Badge(c, formatCompactNumber(int64(it.Installs))+" installs", tk.Muted1, tk.Secondary)
+					theme.Card(c.Key("exp-reg-card-"+itemKey)).
+						Width(300).
+						Padding(theme.Space12, theme.Space16).
+						Gap(theme.Space6).
+						Children(func() {
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Children(func() {
+								rowTitle(c, nonEmpty(it.Name, it.SkillID)).Grow(1).MinWidth(0)
+								if it.Installs > 0 {
+									theme.Tabular(theme.Small.Apply(ui.Text(c, formatCompactNumber(int64(it.Installs))+" installs"))).TextColor(pal.TextMuted).SingleLine()
+								}
+							})
+							if it.Source != "" {
+								theme.Mono.Apply(ui.Text(c, it.Source)).TextColor(pal.TextMuted).SingleLine()
 							}
-						})
-						if it.Source != "" {
-							ui.Text(c, it.Source).FontSize(11.5).Font("monospace").TextColor(tk.Muted2).SingleLine()
-						}
-						if it.Description != "" {
-							ui.Text(c, it.Description).FontSize(12).TextColor(tk.Muted1).MaxLines(2)
-						}
-						ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-							if installed {
-								ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-									theme.Badge(c, "Installed", tk.Success, pal.SuccessSoft)
-									if it.InstalledScope != "" {
-										theme.Badge(c, formatScopeLabel(it.InstalledScope), tk.Info, pal.InfoSoft)
+							if it.Description != "" {
+								theme.Small.Apply(ui.Text(c, it.Description)).TextColor(pal.TextSecondary).LineHeight(1.4).MaxLines(2)
+							}
+							ui.Box(c).Grow(1)
+							ui.Row(c).FillWidth().MinHeight(theme.SizeCompact.Height()).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space8).Margin(theme.Space4, 0, 0, 0).Children(func() {
+								if installed {
+									ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
+										theme.TonalChip(c, theme.ToneSuccess, "Installed")
+										if it.InstalledScope != "" {
+											theme.NeutralChip(c, formatScopeLabel(it.InstalledScope))
+										}
+									})
+								} else {
+									instLbl := "Install"
+									if busy {
+										instLbl = "Installing…"
 									}
-								})
-							} else {
-								instLbl := "Install"
-								if busy {
-									instLbl = "Installing…"
+									btn := theme.Button(c, "exp-reg-install-"+itemKey, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Icon: "arrow.down.circle", Label: instLbl}).OnClick(func() {
+										installRegistrySkill(st, it, es.RegistryScope, busyKey)
+									}).Label("Install " + nonEmpty(it.Name, it.SkillID))
+									if busy {
+										btn.Disabled(true)
+									}
 								}
-								btn := primaryActionButton(c, "exp-reg-install-"+itemKey, "arrow.down.circle", instLbl, func() {
-									installRegistrySkill(st, it, es.RegistryScope, busyKey)
-								}).Label("Install " + nonEmpty(it.Name, it.SkillID))
-								if busy {
-									btn.Disabled(true)
-								}
-							}
+							})
 						})
-					})
 				}
 			})
 		})
@@ -829,22 +814,21 @@ func outdatedSkillNames(updates []protocol.SkillUpdateInfo) []string {
 
 func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState) {
 	pal := theme.Current(c)
-	tk := novaStyle(pal)
-	ui.Scroll(c.Key("exp-mcp-scroll")).TrackScroll(&es.ListScroll).Grow(1).FillWidth().Padding(16).Gap(16).Children(func() {
+	ui.Scroll(c.Key("exp-mcp-scroll")).TrackScroll(&es.ListScroll).Grow(1).FillWidth().Padding(theme.Space16, theme.Space24, theme.Space24, theme.Space24).Gap(theme.Space24).Children(func() {
 		// 1. Custom "Add Local MCP Server" card
 		cardBox(c, "mcp-add-card").Children(func() {
-			ui.Text(c, "Add Local MCP Server").FontSize(13.5).Bold().TextColor(pal.Text)
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-				ui.TextInput(c.Key("mcp-d-name"), &es.MCPDraftName).Width(200).Height(30).Padding(0, 10).Placeholder("Server name").Label("MCP Server name")
-				ui.Segmented(c.Key("mcp-d-trans"), &es.MCPDraftTransport, "stdio", "HTTP", "SSE").Label("MCP Transport")
+			theme.Title.Apply(ui.Text(c, "Add Local MCP Server")).TextColor(pal.Text)
+			ui.Row(c).FillWidth().Gap(theme.Space8).AlignItems(ui.Center).Wrap().Children(func() {
+				theme.Field(c.Key("mcp-d-name"), &es.MCPDraftName, theme.FieldSpec{}).Width(220).Placeholder("Server name").Label("MCP Server name")
+				theme.Segmented(c.Key("mcp-d-trans"), &es.MCPDraftTransport, "stdio", "HTTP", "SSE").Label("MCP Transport")
 			})
 			if es.MCPDraftTransport == 0 {
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
-					ui.TextInput(c.Key("mcp-d-cmd"), &es.MCPDraftCommand).Width(160).Height(30).Padding(0, 10).Placeholder("npx").Label("MCP Command")
-					ui.TextInput(c.Key("mcp-d-args"), &es.MCPDraftArgs).Grow(1).Height(30).Padding(0, 10).Placeholder("-y @modelcontextprotocol/server-filesystem .").Label("MCP Arguments")
+				ui.Row(c).FillWidth().Gap(theme.Space8).Children(func() {
+					theme.Field(c.Key("mcp-d-cmd"), &es.MCPDraftCommand, theme.FieldSpec{Mono: true}).Width(160).Placeholder("npx").Label("MCP Command")
+					theme.Field(c.Key("mcp-d-args"), &es.MCPDraftArgs, theme.FieldSpec{Mono: true}).Grow(1).Placeholder("-y @modelcontextprotocol/server-filesystem .").Label("MCP Arguments")
 				})
 			} else {
-				ui.TextInput(c.Key("mcp-d-url"), &es.MCPDraftURL).FillWidth().Height(30).Padding(0, 10).Placeholder("http://127.0.0.1:8080/mcp").Label("MCP Server URL")
+				theme.Field(c.Key("mcp-d-url"), &es.MCPDraftURL, theme.FieldSpec{Mono: true}).FillWidth().Placeholder("http://127.0.0.1:8080/mcp").Label("MCP Server URL")
 			}
 			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
 				primaryActionButton(c, "mcp-add-btn", "plus", "Add MCP Server", func() {
@@ -891,153 +875,154 @@ func renderExploreMCPTab(c *ui.Context, st *state.AppState, es *explorePageState
 		})
 
 		// 2. Configured local MCP servers list
-		sectionGroupBar(c, "exp-mcp-configured-hdr", "Configured local MCP servers", len(st.MCPServers), pal.Accent, nil)
+		ui.Column(c.Key("exp-mcp-configured")).FillWidth().Gap(theme.Space4).Children(func() {
+			theme.SectionLabel(c.Key("exp-mcp-configured-hdr"), theme.SectionLabelSpec{Title: "Configured local MCP servers", Count: fmt.Sprintf("%d", len(st.MCPServers))}).Padding(0)
 
-		if len(st.MCPServers) == 0 {
-			cardBox(c, "exp-mcp-empty").Children(func() {
-				ui.Text(c, "No MCP servers configured yet. Add a custom server above or pick from the local starter templates below.").FontSize(12.5).TextColor(tk.Muted1)
-			})
-		} else {
-			matched := 0
-			for i := range st.MCPServers {
-				srv := &st.MCPServers[i]
-				toolNames := make([]string, 0, len(srv.Tools))
-				for _, t := range srv.Tools {
-					toolNames = append(toolNames, t.Name)
-				}
-				if !matchesQuery(es.Search, srv.Name, srv.Command, strings.Join(srv.Args, " "), srv.URL, string(srv.Transport), strings.Join(toolNames, " ")) {
-					continue
-				}
-				matched++
-				sid := srv.ID
-				applyCardChrome(
-					ui.Column(c.Key("exp-mcp-row-"+sid)).
-						FillWidth().
-						Padding(12, 14).
-						Gap(8),
-					tk,
-				).Children(func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).Children(func() {
-						ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
-							ui.Row(c).AlignItems(ui.Center).Wrap().Gap(6).Children(func() {
-								ui.Text(c, srv.Name).FontSize(13.5).FontWeight(500).TextColor(pal.Text)
-								theme.Badge(c, string(srv.Transport), tk.Info, pal.InfoSoft)
-								stFg, stBg := mcpStatusColors(pal, srv.Status)
-								theme.Badge(c, nonEmpty(srv.Status, "disconnected"), stFg, stBg)
-								theme.Badge(c, fmt.Sprintf("%d tools", len(srv.Tools)), tk.Muted1, tk.Secondary)
+			if len(st.MCPServers) == 0 {
+				ui.Row(c.Key("exp-mcp-empty")).FillWidth().Padding(theme.Space8, 0).Children(func() {
+					theme.Small.Apply(ui.Text(c, "No MCP servers configured yet. Add a custom server above or pick from the local starter templates below.")).TextColor(pal.TextMuted)
+				})
+			} else {
+				theme.CardSurface(ui.Column(c), pal).FillWidth().Dividers(theme.HairlineWidth, pal.Hairline).Children(func() {
+					matched := 0
+					for i := range st.MCPServers {
+						srv := &st.MCPServers[i]
+						toolNames := make([]string, 0, len(srv.Tools))
+						for _, t := range srv.Tools {
+							toolNames = append(toolNames, t.Name)
+						}
+						if !matchesQuery(es.Search, srv.Name, srv.Command, strings.Join(srv.Args, " "), srv.URL, string(srv.Transport), strings.Join(toolNames, " ")) {
+							continue
+						}
+						matched++
+						sid := srv.ID
+						ui.Column(c.Key("exp-mcp-row-"+sid)).
+							FillWidth().
+							Padding(theme.Space12, theme.Space12, theme.Space12, theme.Space16).
+							Gap(theme.Space8).Children(func() {
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space12).Children(func() {
+								ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(theme.Space4).Children(func() {
+									ui.Row(c).AlignItems(ui.Center).Wrap().Gap(theme.Space8).Children(func() {
+										rowTitle(c, srv.Name)
+										mcpStatusMark(c, nonEmpty(srv.Status, "disconnected"))
+										theme.NeutralChip(c, string(srv.Transport))
+										theme.Tabular(theme.Small.Apply(ui.Text(c, fmt.Sprintf("%d tools", len(srv.Tools))))).TextColor(pal.TextMuted)
+									})
+									cmdLine := srv.URL
+									if srv.Command != "" {
+										cmdLine = strings.TrimSpace(srv.Command + " " + strings.Join(srv.Args, " "))
+									}
+									if cmdLine != "" {
+										theme.Mono.Apply(ui.Text(c, cmdLine)).TextColor(pal.TextMuted).SingleLine()
+									}
+								})
+
+								ui.Row(c).AlignItems(ui.Center).Gap(theme.Space4).Shrink(0).Children(func() {
+									ghostActionButton(c, "exp-mcp-probe-"+sid, "bolt", "Probe", func() {
+										probeMCPServer(st, sid)
+									})
+									subtleActionButton(c, "exp-mcp-del-"+sid, "trash", "Delete", true, func() {
+										st.MCPServers = slices.DeleteFunc(st.MCPServers, func(x protocol.MCPServer) bool { return x.ID == sid })
+										runRPC(st, func(ctx context.Context) error {
+											return st.Backend.Call(ctx, protocol.MethodMCPDelete, protocol.IDParams{ID: sid}, nil)
+										}, nil)
+									})
+								})
 							})
-							cmdLine := srv.URL
-							if srv.Command != "" {
-								cmdLine = strings.TrimSpace(srv.Command + " " + strings.Join(srv.Args, " "))
+
+							if srv.LastError != "" {
+								theme.Small.Apply(ui.Text(c, srv.LastError)).TextColor(pal.DangerInk)
 							}
-							if cmdLine != "" {
-								ui.Text(c, cmdLine).FontSize(11.5).Font("monospace").TextColor(tk.Muted1).SingleLine()
+							if len(srv.Tools) > 0 {
+								ui.Row(c).FillWidth().Wrap().Gap(theme.Space4).Children(func() {
+									for _, tool := range srv.Tools {
+										theme.NeutralChip(c, tool.Name)
+									}
+								})
 							}
 						})
-
-						ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-							subtleActionButton(c, "exp-mcp-probe-"+sid, "bolt", "Probe", false, func() {
-								probeMCPServer(st, sid)
-							})
-							subtleActionButton(c, "exp-mcp-del-"+sid, "trash", "Delete", true, func() {
-								st.MCPServers = slices.DeleteFunc(st.MCPServers, func(x protocol.MCPServer) bool { return x.ID == sid })
-								runRPC(st, func(ctx context.Context) error {
-									return st.Backend.Call(ctx, protocol.MethodMCPDelete, protocol.IDParams{ID: sid}, nil)
-								}, nil)
-							})
-						})
-					})
-
-					if srv.LastError != "" {
-						ui.Text(c, srv.LastError).FontSize(11.5).TextColor(tk.Destructive)
 					}
-					if len(srv.Tools) > 0 {
-						ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
-							for _, tool := range srv.Tools {
-								theme.Badge(c, tool.Name, pal.TextSecondary, pal.Panel)
-							}
+					if matched == 0 {
+						ui.Row(c.Key("exp-mcp-no-match")).FillWidth().Height(theme.RowHeightPage).Padding(0, theme.Space16).AlignItems(ui.Center).Children(func() {
+							theme.Small.Apply(ui.Text(c, "No configured MCP servers match your search.")).TextColor(pal.TextMuted)
 						})
 					}
 				})
 			}
-			if matched == 0 {
-				cardBox(c, "exp-mcp-no-match").Children(func() {
-					ui.Text(c, "No configured MCP servers match your search.").FontSize(12.5).TextColor(tk.Muted1)
-				})
-			}
-		}
+		})
 
 		// 3. Starter local MCP templates
-		novaSectionHeading(c, "Starter local MCP templates", nil)
-		ui.Row(c.Key("exp-mcp-templates")).FillWidth().Wrap().Gap(10).Children(func() {
-			for i, tmpl := range starterMCPTemplates {
-				if !matchesQuery(es.Search, tmpl.Name, tmpl.Description, tmpl.Command, strings.Join(tmpl.Args, " ")) {
-					continue
-				}
-				t := tmpl
-				applyCardChrome(
-					ui.Column(c.Key(fmt.Sprintf("exp-mcpt-%d", i))).
+		ui.Column(c.Key("exp-mcp-templates-sec")).FillWidth().Gap(theme.Space4).Children(func() {
+			theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Starter local MCP templates"}).Padding(0)
+			ui.Row(c.Key("exp-mcp-templates")).FillWidth().Wrap().Gap(theme.Space12).AlignItems(ui.Stretch).Children(func() {
+				for i, tmpl := range starterMCPTemplates {
+					if !matchesQuery(es.Search, tmpl.Name, tmpl.Description, tmpl.Command, strings.Join(tmpl.Args, " ")) {
+						continue
+					}
+					t := tmpl
+					theme.Card(c.Key(fmt.Sprintf("exp-mcpt-%d", i))).
 						Width(260).
-						Padding(14).
-						Gap(8),
-					tk,
-				).Children(func() {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-						ui.Text(c, t.Name).FontSize(13.5).FontWeight(500).TextColor(pal.Text)
-						theme.Badge(c, string(t.Transport), tk.Muted1, tk.Secondary)
-					})
-					ui.Text(c, t.Description).FontSize(12).TextColor(tk.Muted1)
-					ui.Text(c, t.Command+" "+strings.Join(t.Args, " ")).FontSize(11).Font("monospace").TextColor(tk.Muted2).SingleLine()
-					primaryActionButton(c, fmt.Sprintf("exp-mcpt-add-%d", i), "plus", "Add & Probe", func() {
-						req := protocol.MCPServer{
-							Name:      t.Name,
-							Scope:     "global",
-							Transport: t.Transport,
-							Command:   t.Command,
-							Args:      t.Args,
-							URL:       t.URL,
-							Enabled:   true,
-						}
-						var saved protocol.MCPServer
-						var probed protocol.MCPServer
-						var probeErr error
-						runRPC(st, func(ctx context.Context) error {
-							if err := st.Backend.Call(ctx, protocol.MethodMCPUpsert, req, &saved); err != nil {
-								return err
-							}
-							if saved.ID == "" {
-								return fmt.Errorf("daemon returned empty MCP server ID")
-							}
-							probeErr = st.Backend.Call(ctx, protocol.MethodMCPProbe, protocol.IDParams{ID: saved.ID}, &probed)
-							return nil
-						}, func(err error) {
-							if err != nil {
-								st.PushToast(state.ToastError, "Add MCP server failed", err.Error())
-								return
-							}
-							result := saved
-							if probeErr != nil {
-								result.Status = "error"
-								result.LastError = probeErr.Error()
-							} else if probed.ID != "" || probed.Status != "" || probed.LastError != "" || len(probed.Tools) > 0 {
-								if probed.ID == "" {
-									probed.ID = saved.ID
+						Padding(theme.Space12).
+						Gap(theme.Space6).
+						Children(func() {
+							ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+								rowTitle(c, t.Name)
+								theme.NeutralChip(c, string(t.Transport))
+							})
+							theme.Small.Apply(ui.Text(c, t.Description)).TextColor(pal.TextSecondary).LineHeight(1.4)
+							theme.Mono.Apply(ui.Text(c, t.Command+" "+strings.Join(t.Args, " "))).TextColor(pal.TextMuted).SingleLine()
+							ui.Box(c).Grow(1)
+							theme.Button(c, fmt.Sprintf("exp-mcpt-add-%d", i), theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Icon: "plus", Label: "Add & Probe"}).AlignSelf(ui.Start).Margin(theme.Space4, 0, 0, 0).OnClick(func() {
+								req := protocol.MCPServer{
+									Name:      t.Name,
+									Scope:     "global",
+									Transport: t.Transport,
+									Command:   t.Command,
+									Args:      t.Args,
+									URL:       t.URL,
+									Enabled:   true,
 								}
-								if probed.Name == "" {
-									probed.Name = saved.Name
-								}
-								result = probed
-							}
-							upsertMCPServerCache(st, result)
-							if result.Status == "error" || result.LastError != "" {
-								st.PushToast(state.ToastError, "MCP probe failed", nonEmpty(result.LastError, result.Name))
-							} else {
-								st.PushToast(state.ToastSuccess, "MCP server ready", fmt.Sprintf("%s (%d tools)", result.Name, len(result.Tools)))
-							}
+								var saved protocol.MCPServer
+								var probed protocol.MCPServer
+								var probeErr error
+								runRPC(st, func(ctx context.Context) error {
+									if err := st.Backend.Call(ctx, protocol.MethodMCPUpsert, req, &saved); err != nil {
+										return err
+									}
+									if saved.ID == "" {
+										return fmt.Errorf("daemon returned empty MCP server ID")
+									}
+									probeErr = st.Backend.Call(ctx, protocol.MethodMCPProbe, protocol.IDParams{ID: saved.ID}, &probed)
+									return nil
+								}, func(err error) {
+									if err != nil {
+										st.PushToast(state.ToastError, "Add MCP server failed", err.Error())
+										return
+									}
+									result := saved
+									if probeErr != nil {
+										result.Status = "error"
+										result.LastError = probeErr.Error()
+									} else if probed.ID != "" || probed.Status != "" || probed.LastError != "" || len(probed.Tools) > 0 {
+										if probed.ID == "" {
+											probed.ID = saved.ID
+										}
+										if probed.Name == "" {
+											probed.Name = saved.Name
+										}
+										result = probed
+									}
+									upsertMCPServerCache(st, result)
+									if result.Status == "error" || result.LastError != "" {
+										st.PushToast(state.ToastError, "MCP probe failed", nonEmpty(result.LastError, result.Name))
+									} else {
+										st.PushToast(state.ToastSuccess, "MCP server ready", fmt.Sprintf("%s (%d tools)", result.Name, len(result.Tools)))
+									}
+								})
+							})
 						})
-					})
-				})
-			}
+				}
+			})
 		})
 	})
 }
@@ -1115,15 +1100,22 @@ func probeMCPServer(st *state.AppState, sid string) {
 	})
 }
 
-func mcpStatusColors(pal theme.Palette, status string) (ui.Color, ui.Color) {
+// mcpStatusMark shows an MCP server status: a tonal chip on error, a dot and
+// Small text otherwise.
+func mcpStatusMark(c *ui.Context, status string) {
+	pal := theme.Current(c)
+	tone := theme.ToneNeutral
 	switch status {
 	case "ready":
-		return pal.Success, pal.SuccessSoft
+		tone = theme.ToneSuccess
 	case "error":
-		return pal.Danger, pal.DangerSoft
+		theme.TonalChip(c, theme.ToneDanger, status)
+		return
 	case "connecting":
-		return pal.Warning, pal.WarningSoft
-	default:
-		return pal.TextMuted, pal.Panel
+		tone = theme.ToneWarning
 	}
+	ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
+		theme.Dot(c, pal.Tone(tone).Solid)
+		theme.Small.Apply(ui.Text(c, status)).TextColor(pal.TextSecondary)
+	})
 }

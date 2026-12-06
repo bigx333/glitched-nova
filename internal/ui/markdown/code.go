@@ -5,6 +5,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+
+	"glitched-nova/internal/ui/theme"
 )
 
 // CodeBlockView is a code block as Options.CodeBlock and Options.Code build
@@ -92,15 +94,16 @@ func (st *viewState) codeBlock(c *ui.Context, i int) ui.Element {
 }
 
 // DefaultCodeBlock builds a code block as views do without hooks: a box
-// with the language and a copy button above the highlighted code.
+// with a header strip, the language and a copy button, above the
+// highlighted code.
 func DefaultCodeBlock(c *ui.Context, b *CodeBlockView) ui.Element {
 	th := &b.st.th
-	box := ui.Column(c).Direction(ui.LeftToRight).Background(th.CodeBlockBackground).Border(1, th.CodeBlockBorder).Radius(th.CodeBlockRadius).AlignSelf(ui.Stretch).Clip()
+	box := ui.Column(c).Direction(ui.LeftToRight).Background(th.CodeBlockBackground).Border(theme.HairlineWidth, th.CodeBlockBorder).Radius(th.CodeBlockRadius).AlignSelf(ui.Stretch).Clip()
 	box.Role(ui.RoleGroup).Label(codeLabel(b.Language))
 	return box.Children(func() {
-		head := ui.Row(c).AlignItems(ui.Center).Padding(th.em(0.35), th.em(0.4), 0, th.em(th.CodeBlockPadding))
+		head := ui.Row(c).AlignItems(ui.Center).Height(theme.SizeLarge.Height()).Padding(0, theme.Space4, 0, th.em(th.CodeBlockPadding)).BorderWidth(0, 0, theme.HairlineWidth, 0).BorderColor(th.Rule)
 		head.Children(func() {
-			ui.Text(c, b.Language).FontSize(th.em(0.8)).TextColor(th.Muted).Unselectable()
+			theme.Caption.Apply(ui.Text(c, b.Language)).TextColor(th.Muted).Unselectable()
 			ui.Spacer(c)
 			b.CopyButton(c)
 		})
@@ -128,18 +131,19 @@ func (b *CodeBlockView) CopyButton(c *ui.Context) ui.Element {
 	cs := st.codeState(b.Index)
 	copied := !cs.copiedAt.IsZero() && c.Now().Sub(cs.copiedAt) < 2*time.Second
 	tx := l10nIn(c.Locale())
-	btn := ui.ButtonBase(c).Padding(th.em(0.2), th.em(0.45)).Radius(5).Gap(th.em(0.3)).Label(tx.CopyCode()).Disabled(b.Open)
+	btn := ui.ButtonBase(c).Height(theme.SizeCompact.Height()).Padding(0, theme.Space8).Radius(theme.ControlRadius).Gap(theme.Space4).AlignItems(ui.Center).Label(tx.CopyCode()).Disabled(b.Open).Transition(theme.HoverFade)
+	fg := th.Muted
 	if btn.Hovered() && !b.Open {
-		btn.Background(th.Text.Alpha(0.08))
+		btn.Background(theme.Current(c).Hover)
+		fg = th.Text
 	}
 	btn.Children(func() {
 		icon, label := copyIcon, tx.Copy()
 		if copied {
 			icon, label = checkIcon, tx.Copied()
 		}
-		size := th.em(0.95)
-		ui.Icon(c, icon).Size(size, size).TextColor(th.Muted)
-		ui.Text(c, label).FontSize(th.em(0.8)).TextColor(th.Muted)
+		ui.Icon(c, icon).Size(theme.IconControl, theme.IconControl).TextColor(fg)
+		theme.Small.Apply(ui.Text(c, label)).TextColor(fg)
 	})
 	if btn.Clicked() {
 		c.WriteClipboard(b.Code())
@@ -167,7 +171,7 @@ func (b *CodeBlockView) Body(c *ui.Context) ui.Element {
 	// editors.
 	outer.Direction(ui.LeftToRight).AlignSelf(ui.Stretch).Font(th.CodeFont).FontSize(th.em(th.CodeSize)).LineHeight(th.CodeLineHeight)
 	return outer.Children(func() {
-		col := ui.Column(c).Padding(th.em(0.25), pad, pad, pad)
+		col := ui.Column(c).Padding(th.em(0.6), pad, pad, pad)
 		if !st.o.WrapCode {
 			col.Shrink(0)
 		}

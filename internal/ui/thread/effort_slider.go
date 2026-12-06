@@ -503,8 +503,8 @@ func renderEffortSlider(
 
 	box := ui.Column(c.Key(keyPrefix+"-effort-slider")).
 		FillWidth().
-		Padding(12, 14, 14).
-		Gap(10)
+		Padding(theme.Space12, theme.Space12, theme.Space12).
+		Gap(theme.Space8)
 
 	s := ui.Local(box, "effort-slider-state", func() effortSliderState {
 		return effortSliderState{lock: -1}
@@ -527,17 +527,11 @@ func renderEffortSlider(
 		// Header row: "Effort" + animated colored level label on the left,
 		// Spacer + conditional Fast/Superfast speed buttons on the right.
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "Effort").
-				FontSize(12.5).
-				FontWeight(500).
-				TextColor(p.Text).
-				SingleLine()
+			theme.Label(c, theme.Caption, "Effort", p.TextMuted).SingleLine()
 			active := es[level]
-			lvlTxt := ui.Text(c.Key(keyPrefix+"-effort-lvl-"+string(active.id)), active.label).
-				FontSize(12.5).
-				FontWeight(600).
-				TextColor(active.color).
-				Margin(0, 0, 0, 8).
+			lvlTxt := theme.SmallStrong.Apply(ui.Text(c.Key(keyPrefix+"-effort-lvl-"+string(active.id)), active.label)).
+				TextColor(p.Tint(active.color).Ink).
+				Margin(0, 0, 0, theme.Space8).
 				SingleLine()
 			if !reduceMotion {
 				lvlTxt.Transition(effortRiseIn)
@@ -627,8 +621,8 @@ func renderEffortSlider(
 
 		// Footer labels: "Faster" left-aligned, "Smarter" right-aligned.
 		ui.Row(c).FillWidth().Children(func() {
-			ui.Text(c, "Faster").FontSize(11).TextColor(p.TextFaint).Grow(1).SingleLine()
-			ui.Text(c, "Smarter").FontSize(11).TextColor(p.TextFaint).SingleLine()
+			theme.Label(c, theme.Caption, "Faster", p.TextFaint).Grow(1).SingleLine()
+			theme.Label(c, theme.Caption, "Smarter", p.TextFaint).SingleLine()
 		})
 	})
 }

@@ -12,7 +12,7 @@ Issues Tracker lets a user create local issues, inspect them in List or Kanban B
 
 ## How to get to it (user POV)
 
-- Click `Issues` (`key=bnav-issues`) in the left sidebar bottom bar.
+- Click `Issues` (`key=topnav-issues`) in the left sidebar navigation list.
 - Open Command Palette (`Cmd+K`) and choose `Issues` (`key=cmdk-row-nav-issues`).
 - Open deep link `nova://issues` or `nova://issue/<id>`.
 
@@ -23,7 +23,7 @@ Preconditions:
 - Isolated Glitched Nova GUI and daemon are running (`"$CONTROL" doctor` reports `"ok": true`).
 - The disposable database contains no issue titled `Verify parser crash`.
 
-- **Open Issues page.** Navigate from the sidebar. Run `"$CONTROL" ui press key=bnav-issues --settle`. The Issues toolbar appears with `key=issues-new-btn`, `key=issues-search`, and `key=issues-view-mode` (`List` checked).
+- **Open Issues page.** Navigate from the sidebar. Run `"$CONTROL" ui press key=topnav-issues --settle`. The Issues toolbar appears with `key=issues-new-btn`, `key=issues-search`, and `key=issues-view-mode` (`List` checked).
 - **Open New Issue modal.** Click `New Issue`. Run `"$CONTROL" ui press key=issues-new-btn --settle`. A dialog opens with focused `key=new-iss-title`, `key=new-iss-desc`, `key=new-iss-assignee`, and `key=new-iss-submit`.
 - **Fill and submit issue.** Enter issue fields and submit. Run:
   `"$CONTROL" ui fill key=new-iss-title "Verify parser crash" --settle`

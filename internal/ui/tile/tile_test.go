@@ -227,3 +227,43 @@ func TestTileMiddleClickClosesPaneTab(t *testing.T) {
 		t.Fatalf("expected primary click to select Files without closing; tabs = %v", got)
 	}
 }
+
+// TestInactivePaneTabCloseShowsUnderKeyboardFocus tabs to the close button
+// of an inactive pane tab: it is drawn while focused.
+func TestInactivePaneTabCloseShowsUnderKeyboardFocus(t *testing.T) {
+	st := state.NewAppState(nil)
+	view := func(c *ui.Context) {
+		theme.ApplyTheme(c, false, ui.Color{})
+		tile.Surface(c, st, "thread-close-focus", nil)
+	}
+	tt := ui.NewTester(view, 1200, 600)
+	tt.Frame()
+
+	var box ui.Rect
+	for range 60 {
+		tt.Key(0, ui.KeyTab)
+		for _, a := range tt.AccessAll() {
+			if a.Focused && a.Name == "Close Diffs" {
+				box = a.Bounds
+			}
+		}
+		if box.W > 0 {
+			break
+		}
+	}
+	if box.W == 0 {
+		t.Fatal("Tab never reached the inactive pane tab's close button")
+	}
+	img := tt.Image()
+	scale := float32(img.Bounds().Dx()) / 1200
+	seen := map[[4]uint8]bool{}
+	for y := int(box.Y * scale); y < int((box.Y+box.H)*scale); y++ {
+		for x := int(box.X * scale); x < int((box.X+box.W)*scale); x++ {
+			p := img.RGBAAt(x, y)
+			seen[[4]uint8{p.R, p.G, p.B, p.A}] = true
+		}
+	}
+	if len(seen) < 2 {
+		t.Errorf("focused close button at %+v is not drawn", box)
+	}
+}

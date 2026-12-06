@@ -68,13 +68,13 @@ Use `.agents/skills/verify-nova/scripts/control-nova` for all interactions. The 
 - **UI commands (`control-nova ui ...`)** wrap `mygo-automation` for this run's session:
   - Inspect controls: `"$CONTROL" ui snapshot -i` (or `snapshot --full` for bounds and full text).
   - Prefer stable `key=<key>` selectors over `@eN` refs or coordinates. Real Glitched Nova keys include:
-    - Top bar & sidebar: `topbar-cmdk`, `sb-search-btn`, `sb-new-thread-btn`, `sb-settings-btn`, `bnav-threads`, `bnav-issues`, `bnav-pulls`, `bnav-automations`, `bnav-drive`, `conn-badge`.
+    - Top bar & sidebar: `topbar-cmdk`, `sb-search-btn`, `sb-new-thread-btn`, `sb-settings-btn`, `topnav-threads`, `topnav-issues`, `topnav-pulls`, `topnav-automations`, `topnav-drive` (the default labeled list; the same pages are `bnav-<page>` when "Pages at top" is off), `conn-badge`.
     - Home composer: `home-textarea`, `home-send-btn`, `home-project-select`, `home-model-picker`, `home-perm-picker`.
     - Command Palette: `cmdk-input`, `cmdk-results`, `cmdk-row-<id>`.
     - Issues: `issues-new-btn`, `issues-view-mode`, `issues-search`, `new-iss-title`, `new-iss-desc`, `new-iss-submit`, `iss-cm-draft`, `iss-cm-post`, `iss-det-close`.
     - Drive & Memory: `drv-tab-files`, `drv-tab-memory`, `mem-new-btn`, `mem-ed-title`, `mem-ed-desc`, `mem-ed-body`, `mem-save-btn`, `mem-forget-btn`, `mem-restore-btn`, `mem-show-forgotten`.
     - Add Project & Settings: `add-proj-folder-path`, `add-proj-folder-name`, `add-proj-folder-submit`, `ssec-projects`, `ssec-appearance`, `ssec-general`, `ssb-search`.
-  - Act and settle: `"$CONTROL" ui press key=bnav-issues --settle`, `"$CONTROL" ui fill key=new-iss-title "Fix parser" --settle`, `"$CONTROL" ui key Escape --settle`.
+  - Act and settle: `"$CONTROL" ui press key=topnav-issues --settle`, `"$CONTROL" ui fill key=new-iss-title "Fix parser" --settle`, `"$CONTROL" ui key Escape --settle`.
   - Wait for async RPC updates instead of sleeping: `"$CONTROL" ui wait --text "Fix parser" --timeout 5000`.
   - Capture screenshot: `"$CONTROL" ui screenshot "$EVIDENCE_DIR/step.png"`.
 - **CLI commands (`control-nova cli ...`)** run the built `nova` against the isolated `--data-dir`:

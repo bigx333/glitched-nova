@@ -236,33 +236,33 @@ func (m *Manager) renderShell(c *ui.Context, st *state.AppState, threadID string
 	root.Children(func() {
 		// Shell toolbar: cwd/session indicator, Find toggle, Reconnect/Restart, Clear
 		paneToolbar(c, "shell-bar-"+key, func() {
-			theme.Icon(c, "terminal", 13, p.Accent)
+			theme.Icon(c, "terminal", theme.IconControl, p.TextMuted)
 			title := "Shell"
 			if term != nil && term.Title() != "" {
 				title = term.Title()
 			} else if workspaceRoot != "" {
 				title = filepath.Base(workspaceRoot)
 			}
-			ui.Text(c, title).FontSize(12).Bold().TextColor(p.Text).SingleLine()
+			theme.Label(c, theme.BodyStrong, title, p.Text).Shrink(1).SingleLine()
 
 			if sessionID != "" {
-				theme.Badge(c, sessionID, p.TextMuted, p.Panel)
+				theme.Label(c, theme.Mono, sessionID, p.TextMuted).Shrink(1).SingleLine()
 			}
 			switch {
 			case connecting:
 				theme.Spinner(c, 12, p.Accent)
-				ui.Text(c, "Connecting...").FontSize(11).TextColor(p.TextMuted).SingleLine()
+				theme.Label(c, theme.Small, "Connecting...", p.TextMuted).SingleLine()
 			case exited:
-				theme.Badge(c, fmt.Sprintf("Exited (%d)", exitCode), p.Warning, p.WarningSoft)
+				theme.TonalChip(c, theme.ToneWarning, fmt.Sprintf("Exited (%d)", exitCode))
 			case term != nil:
-				theme.Badge(c, "Connected", p.Success, p.SuccessSoft)
+				theme.Chip(c, theme.ChipSpec{Kind: theme.ChipDot, Tone: theme.ToneSuccess, Label: "Connected"})
 			default:
-				theme.Badge(c, "Offline", p.TextMuted, p.SurfaceHover)
+				theme.Chip(c, theme.ChipSpec{Kind: theme.ChipDot, Label: "Offline"})
 			}
 
 			ui.Spacer(c)
 
-			compactButton(c, "shell-find-btn-"+key, "magnifyingglass", "Find", sh.findOpen).
+			paneIconButton(c, "shell-find-btn-"+key, "magnifyingglass", "Find", sh.findOpen).
 				OnClick(func() {
 					sh.findOpen = !sh.findOpen
 					if sh.findOpen {
@@ -273,7 +273,7 @@ func (m *Manager) renderShell(c *ui.Context, st *state.AppState, threadID string
 				})
 
 			if term != nil {
-				compactButton(c, "shell-clear-"+key, "trash", "Clear", false).OnClick(func() {
+				paneIconButton(c, "shell-clear-"+key, "eraser", "Clear", false).OnClick(func() {
 					term.ClearScreen()
 				})
 			}
@@ -282,7 +282,7 @@ func (m *Manager) renderShell(c *ui.Context, st *state.AppState, threadID string
 			if term != nil && !exited {
 				reconnectLabel = "Restart"
 			}
-			compactButton(c, "shell-restart-"+key, "arrow.clockwise", reconnectLabel, false).
+			paneIconButton(c, "shell-restart-"+key, "arrow.clockwise", reconnectLabel, false).
 				OnClick(func() {
 					sh.closeTerminal()
 					sh.mu.Lock()
@@ -292,12 +292,12 @@ func (m *Manager) renderShell(c *ui.Context, st *state.AppState, threadID string
 					m.attachShell(st, sh, threadID, leafID, workspaceRoot, "")
 				})
 		})
-		hairlineH(c, novaStyle(p))
+		theme.Divider(c)
 
 		// Built-in ShellFindBar (MyGo v0.10.0 Search / SearchNext / SearchPrevious / EndSearch / SearchStatus)
 		if sh.findOpen {
 			renderShellFindBar(c, sh, term, key)
-			hairlineH(c, novaStyle(p))
+			theme.Divider(c)
 		}
 
 		// Terminal viewport or headless-safe fallback
@@ -314,7 +314,7 @@ func (m *Manager) renderShell(c *ui.Context, st *state.AppState, threadID string
 				subtitle = "Workspace: " + workspaceRoot
 			}
 			theme.EmptyState(c, "terminal", "Interactive Shell", subtitle, func() {
-				compactButton(c, "shell-connect-"+key, "arrow.clockwise", "Connect Shell", true).
+				paneButton(c, "shell-connect-"+key, theme.ButtonPrimary, "arrow.clockwise", "Connect Shell", false).
 					OnClick(func() {
 						sh.mu.Lock()
 						sh.attempted = false
@@ -330,18 +330,15 @@ func (m *Manager) renderShell(c *ui.Context, st *state.AppState, threadID string
 
 func renderShellFindBar(c *ui.Context, sh *shellPaneState, term *terminal.Terminal, key string) {
 	p := theme.Current(c)
-	tk := novaStyle(p)
-	ui.Row(c.Key("shell-find-bar-" + key)).
+	ui.Row(c.Key("shell-find-bar-"+key)).
 		FillWidth().
-		Height(36).
-		Padding(4, 10).
+		Height(40).
+		Padding(theme.Space6, theme.Space8).
 		AlignItems(ui.Center).
-		Gap(6).
-		Background(tk.Card).
+		Gap(theme.Space4).
 		Shrink(0).
 		Children(func() {
-			theme.Icon(c, "magnifyingglass", 12, p.TextMuted)
-			inp := ui.TextInput(c.Key("shell-find-in-"+key), &sh.findQuery).
+			inp := theme.Field(c.Key("shell-find-in-"+key), &sh.findQuery, theme.FieldSpec{Size: theme.SizeCompact}).
 				Bind(&sh.findInput).
 				Placeholder("Find in terminal scrollback...").
 				Grow(1)
@@ -368,21 +365,21 @@ func renderShellFindBar(c *ui.Context, sh *shellPaneState, term *terminal.Termin
 			} else if sh.findQuery != "" {
 				statusText = "No matches"
 			}
-			ui.Text(c, statusText).FontSize(11).TextColor(p.TextMuted).FontFeatures("tnum").SingleLine()
+			theme.Tabular(theme.Label(c, theme.Small, statusText, p.TextMuted)).SingleLine().Padding(0, theme.Space4)
 
-			theme.IconButton(c.Key("shell-find-prev-"+key), "chevron.left", "Previous match", false).
+			paneIconButton(c, "shell-find-prev-"+key, "chevron.left", "Previous match", false).
 				OnClick(func() {
 					if term != nil {
 						term.SearchPrevious()
 					}
 				})
-			theme.IconButton(c.Key("shell-find-next-"+key), "chevron.right", "Next match", false).
+			paneIconButton(c, "shell-find-next-"+key, "chevron.right", "Next match", false).
 				OnClick(func() {
 					if term != nil {
 						term.SearchNext()
 					}
 				})
-			theme.IconButton(c.Key("shell-find-close-"+key), "xmark", "Close find bar", false).
+			paneIconButton(c, "shell-find-close-"+key, "xmark", "Close find bar", false).
 				OnClick(func() {
 					sh.findOpen = false
 					sh.findQuery = ""

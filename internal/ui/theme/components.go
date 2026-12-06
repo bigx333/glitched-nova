@@ -129,201 +129,49 @@ func ThinkingDots(c *ui.Context, size float32, color ui.Color) ui.Element {
 	})
 }
 
-// Badge renders a compact tabular-number badge (counts, unread indicators, tags).
-func Badge(c *ui.Context, text string, fg, bg ui.Color) ui.Element {
-	p := Current(c)
-	if fg == (ui.Color{}) {
-		fg = p.TextSecondary
-	}
-	if bg == (ui.Color{}) {
-		bg = p.SurfaceHover
-	}
-	return ui.Row(c).
-		AlignItems(ui.Center).
-		Justify(ui.Center).
-		Padding(1, 6).
-		MinHeight(18).
-		Radius(PillRadius).
-		Background(bg).
-		Shrink(0).
-		Children(func() {
-			ui.Text(c, text).
-				FontSize(11).
-				FontWeight(700).
-				TextColor(fg).
-				FontFeatures("tnum").
-				SingleLine()
-		})
-}
-
-// Pill renders a capsule status chip with an optional SF Symbol icon.
-func Pill(c *ui.Context, iconName, text string, fg, bg ui.Color) ui.Element {
-	p := Current(c)
-	if fg == (ui.Color{}) {
-		fg = p.TextSecondary
-	}
-	if bg == (ui.Color{}) {
-		bg = p.Surface
-	}
-	return ui.Row(c).
-		AlignItems(ui.Center).
-		Gap(5).
-		Padding(2, 8).
-		MinHeight(20).
-		Radius(PillRadius).
-		Background(bg).
-		Border(HairlineWidth, p.Border).
-		Shrink(0).
-		Children(func() {
-			if iconName != "" {
-				Icon(c, iconName, 12, fg)
-			}
-			ui.Text(c, text).
-				FontSize(12).
-				FontWeight(450).
-				TextColor(fg).
-				SingleLine()
-		})
-}
-
-// Divider renders a crisp 0.5px horizontal hairline divider (border-border-1).
+// Divider builds a horizontal hairline separator inside a surface.
 func Divider(c *ui.Context) ui.Element {
 	return ui.Box(c).
 		FillWidth().
-		Height(1).
-		BorderWidth(0, 0, HairlineWidth, 0).
-		BorderColor(Current(c).Hairline).
+		Height(HairlineWidth).
+		Background(Current(c).Hairline).
 		Shrink(0)
 }
 
-// VerticalDivider renders a crisp 0.5px vertical hairline divider (border-border-1).
+// VerticalDivider builds a vertical hairline separator inside a surface.
 func VerticalDivider(c *ui.Context) ui.Element {
 	return ui.Box(c).
-		Width(1).
+		Width(HairlineWidth).
 		FillHeight().
-		BorderWidth(0, HairlineWidth, 0, 0).
-		BorderColor(Current(c).Hairline).
+		Background(Current(c).Hairline).
 		Shrink(0)
 }
 
-// EmptyState renders a centered placeholder with icon badge, heading, subtitle,
-// and an optional action widget builder.
-func EmptyState(c *ui.Context, iconName, title, subtitle string, action func()) ui.Element {
-	p := Current(c)
-	return ui.Column(c).
-		Grow(1).
-		FillWidth().
-		Center().
-		Padding(28).
-		Gap(10).
-		Children(func() {
-			if iconName != "" {
-				ui.Row(c).
-					Size(44, 44).
-					Center().
-					Radius(PanelRadius).
-					Background(p.Card).
-					Border(HairlineWidth, p.CardHairline).
-					Children(func() {
-						Icon(c, iconName, 18, p.TextMuted)
-					})
-			}
-			if title != "" {
-				ui.Text(c, title).
-					FontSize(14).
-					FontWeight(500).
-					TextColor(p.Text)
-			}
-			if subtitle != "" {
-				ui.Text(c, subtitle).
-					FontSize(13).
-					FontWeight(450).
-					TextColor(p.TextSecondary).
-					MaxWidth(380)
-			}
-			if action != nil {
-				ui.Row(c).Margin(6, 0, 0, 0).Children(action)
-			}
-		})
-}
-
-// SectionHeader renders Glitched Nova's quiet muted section heading with an
-// optional right-side slot.
-func SectionHeader(c *ui.Context, title string, trailing func()) ui.Element {
-	p := Current(c)
-	return ui.Row(c).
-		FillWidth().
-		Height(26).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		Padding(0, 8).
-		Gap(6).
-		Shrink(0).
-		Children(func() {
-			ui.Text(c, title).
-				FontSize(11).
-				FontWeight(600).
-				LetterSpacing(0.4).
-				TextColor(p.TextFaint).
-				SingleLine()
-			if trailing != nil {
-				ui.Row(c).AlignItems(ui.Center).Gap(4).Children(trailing)
-			}
-		})
-}
-
-// Keycap renders a subtle macOS keyboard shortcut cap (e.g. "⌘K").
+// Keycap builds one keyboard key cap, as "⌘K".
 func Keycap(c *ui.Context, label string) ui.Element {
 	p := Current(c)
 	return ui.Row(c).
 		AlignItems(ui.Center).
 		Justify(ui.Center).
-		Padding(1, 5).
-		MinHeight(18).
+		Padding(0, 5).
+		Height(18).
+		MinWidth(18).
 		Radius(KbdRadius).
-		Background(p.SurfaceHover).
-		Border(1, p.Border).
+		Background(p.Hover).
+		Border(HairlineWidth, p.Border).
 		Shrink(0).
 		Children(func() {
-			ui.Text(c, label).
-				FontSize(10.5).
-				FontWeight(450).
-				TextColor(p.TextMuted).
-				Font("monospace").
-				SingleLine()
+			Caption.Apply(ui.Text(c, label)).TextColor(p.TextMuted).SingleLine()
 		})
 }
 
-// IconButton creates a 28x28 ghost icon button with smooth hover fade and active state.
-func IconButton(c *ui.Context, sfName, tooltip string, active bool) ui.Element {
-	p := Current(c)
-	btn := ui.ButtonBase(c).
-		Size(28, 28).
-		Center().
-		Radius(ControlRadius).
-		Cursor(ui.CursorPointer).
-		Shrink(0)
-	if tooltip != "" {
-		btn.Tooltip(tooltip).Label(tooltip)
-	}
-	iconColor := p.TextMuted
-	switch {
-	case active:
-		btn.Background(p.SurfaceActive)
-		iconColor = p.Text
-	case btn.Pressed():
-		btn.Background(p.SurfacePressed)
-		iconColor = p.Text
-	case btn.Hovered():
-		btn.Background(p.SurfaceHover).Transition(HoverFade)
-		iconColor = p.Text
-	default:
-		btn.Background(ui.Transparent).Transition(HoverFade)
-	}
-	btn.Children(func() {
-		Icon(c, sfName, 14, iconColor)
+// Kbd builds a row of key caps, one per key, as "⌘" and "K".
+func Kbd(c *ui.Context, _ Palette, keys ...string) ui.Element {
+	return ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Children(func() {
+		for _, k := range keys {
+			Keycap(c, k)
+		}
 	})
-	return btn
 }
 
 // GlassPanel builds a Liquid Glass container using plugins/glass with a subtle hairline border.

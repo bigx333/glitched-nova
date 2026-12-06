@@ -11,7 +11,7 @@ Drive & Memory lets a user create, inspect, edit, live-preview, save, forget, an
 
 ## How to get to it (user POV)
 
-- Click `Drive` (`key=bnav-drive`) in the left sidebar bottom bar, then click the `Memory` tab (`key=drv-tab-memory`).
+- Click `Drive` (`key=topnav-drive`) in the left sidebar navigation list, then click the `Memory` tab (`key=drv-tab-memory`).
 - Open Command Palette (`Cmd+K`) and select `Drive · Memory` (`key=cmdk-row-nav-drive-memory`).
 - Open deep link `nova://memory`.
 
@@ -23,7 +23,7 @@ Preconditions:
 - `<data-dir>/memory/` contains no topic named `Deployment rules`.
 
 - **Open Drive -> Memory.** Navigate to Drive and select the Memory tab. Run:
-  `"$CONTROL" ui press key=bnav-drive --settle`
+  `"$CONTROL" ui press key=topnav-drive --settle`
   `"$CONTROL" ui press key=drv-tab-memory --settle`
   The Memory toolbar appears with `key=mem-new-btn`, scope chips (`key=mem-scope-all`, `key=mem-scope-user`), `key=mem-search`, and `key=mem-show-forgotten`.
 - **Create a topic.** Click `New Topic`. Run `"$CONTROL" ui press key=mem-new-btn --settle`. A new item (`Untitled Memory Topic`) appears in the list, the tab label updates to `Memory (1)`, and editor fields `key=mem-ed-title`, `key=mem-ed-desc`, and `key=mem-ed-body` appear.

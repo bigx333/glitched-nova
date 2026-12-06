@@ -57,16 +57,16 @@ func ProviderSummary(c *ui.Context, key string, st *state.AppState, p theme.Pale
 		title += " · " + st.HostDisplayName(rl.HostID)
 	}
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-		ui.Text(c, title).FontSize(12.5).Bold().TextColor(p.Text).SingleLine()
+		theme.Label(c, theme.BodyStrong, title, p.Text).SingleLine()
 		if plan := planLabel(st, rl); plan != "" {
-			ui.Text(c, plan).FontSize(11).TextColor(p.TextMuted).SingleLine()
+			theme.Label(c, theme.Small, plan, p.TextMuted).SingleLine()
 		}
 	})
 	if w, rejected := rl.RejectedWindow(now, ""); rejected {
-		ui.Text(c, LimitHitText(w, now)).FontSize(11.5).TextColor(p.Red)
+		theme.Label(c, theme.Small, LimitHitText(w, now), p.Tone(theme.ToneDanger).Ink)
 	}
 	WindowRows(c, key, p, rl, now)
-	ui.Text(c, StatusLine(rl, true, now)).FontSize(10.5).TextColor(p.TextMuted)
+	theme.Label(c, theme.Small, StatusLine(rl, true, now), p.TextMuted)
 }
 
 // Reporting returns every provider account with at least one usage window,

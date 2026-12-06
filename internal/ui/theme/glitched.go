@@ -12,18 +12,6 @@ import (
 	"github.com/egoist/mygo/ui/shader"
 )
 
-// Glitched motion curves and hover transition tokens.
-var (
-	// Ease is Glitched's standard easing curve for hover fades and glow transitions.
-	Ease = ui.CubicBezier(0.25, 0.1, 0.25, 1)
-	// EaseOut is Glitched's enter/leave easing curve.
-	EaseOut = ui.CubicBezier(0.23, 1, 0.32, 1)
-	// EaseInOut is Glitched's glide curve for moving indicators.
-	EaseInOut = ui.CubicBezier(0.77, 0, 0.175, 1)
-	// HoverFade smoothly fades hover background and text color transitions.
-	HoverFade = ui.ElementTransition{Colors: true, Duration: 150 * time.Millisecond, Ease: Ease}
-)
-
 //go:embed shimmer.kage
 var shimmerSource string
 
@@ -81,7 +69,7 @@ func Frosted(c *ui.Context, el ui.Element, p Palette) ui.Element {
 	if p.Dark && gpuAccelerated.Load() {
 		return el.Material(glass.Blur{Radius: 18}).Shadow(0, 0, 0, 1, p.Border)
 	}
-	el.Background(p.Surface).Border(1, p.Border)
+	el.Background(p.Surface).Border(HairlineWidth, p.Border)
 	if !p.Dark {
 		el.Shadow(0, 1, 3, 0, p.CardShadow)
 	}
@@ -255,51 +243,6 @@ func fitShimmer(p *ui.Painter, text string, size, maxW float32) string {
 		return "…"
 	}
 	return string(rs[:lo]) + "…"
-}
-
-// Kbd renders one or more crisp 10.5px Glitched keycap badges (e.g. "⌘", "K").
-func Kbd(c *ui.Context, p Palette, keys ...string) ui.Element {
-	if p.Border == (ui.Color{}) {
-		p = Current(c)
-	}
-	return ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Children(func() {
-		for _, k := range keys {
-			ui.Text(c, k).
-				FontSize(10.5).
-				TextColor(p.TextMuted).
-				MinWidth(18).
-				TextAlign(ui.Center).
-				Padding(1, 4).
-				Radius(KbdRadius).
-				Border(1, p.Border).
-				Background(p.SurfaceHover).
-				SingleLine()
-		}
-	})
-}
-
-// GhostButton builds Glitched's borderless hover-fade button (Radius 6, Padding 5/8).
-func GhostButton(c *ui.Context, key any, p Palette, active bool) ui.Element {
-	if p.Text == (ui.Color{}) {
-		p = Current(c)
-	}
-	b := ui.ButtonBase(c.Key(key)).
-		Gap(6).
-		AlignItems(ui.Center).
-		Justify(ui.Start).
-		Padding(5, 8).
-		Radius(ControlRadius).
-		TextColor(p.TextMuted).
-		Background(ui.Transparent).
-		Cursor(ui.CursorPointer).
-		Transition(HoverFade)
-	switch {
-	case active:
-		b.Background(p.SurfaceActive).TextColor(p.Text)
-	case b.Hovered():
-		b.Background(p.SurfaceHover).TextColor(p.Text)
-	}
-	return b
 }
 
 // ProviderTile renders a crisp rounded colored provider badge tile with the
