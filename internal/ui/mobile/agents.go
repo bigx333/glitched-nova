@@ -52,34 +52,29 @@ func renderAgentsTab(c *ui.Context, st *state.AppState, s *Shell, p theme.Palett
 						return
 					}
 
-					agentSection(c, "agents-sec-active", "Active runs", len(activeRuns), func() {
-						for _, th := range activeRuns {
-							renderAgentRow(c, st, s, "run", th)
-						}
-					})
-					agentSection(c, "agents-sec-captains", "Captains", len(captains), func() {
-						for _, capThread := range captains {
-							renderCaptainRow(c, st, s, p, capThread)
-						}
-					})
-					agentSection(c, "agents-sec-crew", "Crew & subagents", len(crew), func() {
-						for _, sub := range crew {
-							renderAgentRow(c, st, s, "crew", sub)
-						}
-					})
+					if len(activeRuns) > 0 {
+						groupSection(c, "agents-sec-active", "Active runs", fmt.Sprint(len(activeRuns)), func() {
+							for _, th := range activeRuns {
+								renderAgentRow(c, st, s, "run", th)
+							}
+						})
+					}
+					if len(captains) > 0 {
+						groupSection(c, "agents-sec-captains", "Captains", fmt.Sprint(len(captains)), func() {
+							for _, capThread := range captains {
+								renderCaptainRow(c, st, s, p, capThread)
+							}
+						})
+					}
+					if len(crew) > 0 {
+						groupSection(c, "agents-sec-crew", "Crew & subagents", fmt.Sprint(len(crew)), func() {
+							for _, sub := range crew {
+								renderAgentRow(c, st, s, "crew", sub)
+							}
+						})
+					}
 				})
 		})
-}
-
-// agentSection draws a titled Group of agent rows, or nothing when it has none.
-func agentSection(c *ui.Context, key, title string, n int, rows func()) {
-	if n == 0 {
-		return
-	}
-	ui.Column(c.Key(key)).FillWidth().Children(func() {
-		SectionLabel(c, theme.SectionLabelSpec{Title: title, Count: fmt.Sprint(n)})
-		Group(c, rows)
-	})
 }
 
 // agentRowSpec is one row of the Agents tab.
@@ -370,7 +365,7 @@ func renderNewCaptainSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.
 			ui.Column(c).FillWidth().Gap(GroupGap).Padding(4, 0, 16, 0).Children(func() {
 				// 1. Where it runs (Host)
 				ui.Column(c.Key("mobile-cap-host-sec")).FillWidth().Children(func() {
-					sheetSectionLabel(c, "Where it runs")
+					sheetInset(c).Children(func() { SectionLabel(c, theme.SectionLabelSpec{Title: "Where it runs"}) })
 					edgeScroll(c, ui.ScrollHorizontal(c.Key("mobile-cap-host-scroll")).FillWidth(), ScreenMargin, 8, func() {
 						localLabel := st.ActiveHubLabel()
 						renderMobileCaptainPill(c, "cap-host-local", "Host "+localLabel, localLabel, !st.IsRemoteHost(s.NewCaptainHostID), func() {
@@ -399,7 +394,7 @@ func renderNewCaptainSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.
 
 				// 2. Project (scoped to selected Host; required for Captains)
 				ui.Column(c.Key("mobile-cap-proj-sec")).FillWidth().Children(func() {
-					sheetSectionLabel(c, "Project")
+					sheetInset(c).Children(func() { SectionLabel(c, theme.SectionLabelSpec{Title: "Project"}) })
 					projects := st.ProjectsForHost(s.NewCaptainHostID)
 					if len(projects) == 0 {
 						Label(c, Body, "Add a project first to launch a Captain.", p.TextSecondary).Padding(0, ScreenMargin+4)
@@ -493,14 +488,6 @@ func renderNewCaptainSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.
 				}
 			})
 		})
-	})
-}
-
-// sheetSectionLabel is a SectionLabel aligned with sheet content whose row
-// runs edge to edge, as a row of choice chips.
-func sheetSectionLabel(c *ui.Context, title string) {
-	ui.Row(c).FillWidth().Padding(0, ScreenMargin).Children(func() {
-		SectionLabel(c, theme.SectionLabelSpec{Title: title})
 	})
 }
 

@@ -89,14 +89,6 @@ func fetchMobileMachines(st *state.AppState, s *Shell) {
 	})
 }
 
-// machineSection draws a titled Group of the Machines tab.
-func machineSection(c *ui.Context, key, title string, rows func()) {
-	ui.Column(c.Key(key)).FillWidth().Children(func() {
-		SectionLabel(c, theme.SectionLabelSpec{Title: title})
-		Group(c, rows)
-	})
-}
-
 // statusDot is the leading status of a host row, centered in the leading slot.
 func statusDot(c *ui.Context, col ui.Color) {
 	ui.Box(c).Size(8, 8).Radius(4).Background(col).Shrink(0)
@@ -133,7 +125,7 @@ func renderActiveHubSection(c *ui.Context, st *state.AppState, s *Shell, p theme
 		connText = "Offline"
 	}
 
-	machineSection(c, "mach-sec-hub", "Active hub", func() {
+	groupSection(c, "mach-sec-hub", "Active hub", "", func() {
 		GroupRow(c, "mach-active-hub", GroupRowSpec{
 			Leading:  func() { statusDot(c, connDot) },
 			Title:    hubTitle,
@@ -181,7 +173,7 @@ func renderActiveHubSection(c *ui.Context, st *state.AppState, s *Shell, p theme
 }
 
 func renderRemoteMachinesSection(c *ui.Context, st *state.AppState, p theme.Palette) {
-	machineSection(c, "mach-sec-hosts", "Remote machines", func() {
+	groupSection(c, "mach-sec-hosts", "Remote machines", "", func() {
 		if len(st.Hosts) == 0 {
 			GroupRow(c, "mach-hosts-empty", GroupRowSpec{
 				Leading:  func() { statusDot(c, p.Success) },
@@ -237,7 +229,7 @@ func mobileLinkedCaptainForSandbox(st *state.AppState, sb protocol.SandboxInstan
 }
 
 func renderSandboxesSection(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette) {
-	machineSection(c, "mach-sec-sandboxes", "Sandboxes (BYOA/K)", func() {
+	groupSection(c, "mach-sec-sandboxes", "Sandboxes (BYOA/K)", "", func() {
 		for _, sandbox := range st.Sandboxes {
 			sb := sandbox
 			running := sb.State == "running" || sb.State == "starting"
@@ -371,7 +363,7 @@ func settingRow(c *ui.Context, key, title string, control func()) {
 }
 
 func renderAppearanceSection(c *ui.Context, st *state.AppState, p theme.Palette) {
-	machineSection(c, "mach-sec-appearance", "Appearance", func() {
+	groupSection(c, "mach-sec-appearance", "Appearance", "", func() {
 		settingRow(c, "mach-theme-row", "Theme", func() {
 			modeIdx := 0
 			switch st.ThemeMode {
@@ -535,7 +527,7 @@ func prefRow(c *ui.Context, key, title, desc string, control func()) {
 }
 
 func renderMobilePreferencesSection(c *ui.Context, st *state.AppState, p theme.Palette) {
-	machineSection(c, "mach-sec-prefs", "Preferences", func() {
+	groupSection(c, "mach-sec-prefs", "Preferences", "", func() {
 		prefRow(c, "pref-notifs", "Notifications", "Alert when an agent finishes or needs approval", func() {
 			if umobile.Switch(c.Key("sw-notifs"), &st.Preferences.SystemNotifications).Changed() {
 				persistPreferences(st)
@@ -615,7 +607,7 @@ func renderNewSandboxSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.
 		ui.Scroll(c.Key("mobile-sandbox-sheet-scroll")).Fill().Children(func() {
 			ui.Column(c).FillWidth().Padding(4, 0, 24, 0).Gap(GroupGap).Children(func() {
 				ui.Column(c).FillWidth().Children(func() {
-					sheetSectionLabel(c, "Provider")
+					sheetInset(c).Children(func() { SectionLabel(c, theme.SectionLabelSpec{Title: "Provider"}) })
 					edgeScroll(c, ui.ScrollHorizontal(c.Key("sb-prov-scroll")).FillWidth(), ScreenMargin, 8, func() {
 						ui.Row(c.Key("sb-prov-pills")).Gap(8).Children(func() {
 							for _, sp := range mobileSandboxProviders {

@@ -2389,12 +2389,6 @@ func renderModelSheet(c *ui.Context, st *state.AppState, s *Shell, p theme.Palet
 // so it clears the sheet's bottom edge when scrolled to the end.
 const sheetScrollBottom float32 = 32
 
-// sheetInset builds a column that holds sheet content at the screen margin.
-// Rows that scroll sideways sit outside it, so they run to the sheet's edges.
-func sheetInset(c *ui.Context) ui.Element {
-	return ui.Column(c).FillWidth().Padding(0, ScreenMargin).Shrink(0)
-}
-
 // renderSpeedChoiceButton draws one speed choice. Fast and Superfast keep
 // their electric hue as a tonal fill when selected; Standard is neutral.
 func renderSpeedChoiceButton(

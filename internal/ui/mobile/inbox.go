@@ -93,13 +93,10 @@ func renderInboxTab(c *ui.Context, st *state.AppState, s *Shell, p theme.Palette
 						}
 
 						section := func(key, title string, threads []protocol.Thread) {
-							ui.Column(c.Key(key)).FillWidth().Shrink(0).Children(func() {
-								SectionLabel(c, theme.SectionLabelSpec{Title: title, Count: fmt.Sprint(len(threads))})
-								Group(c, func() {
-									for _, th := range threads {
-										renderThreadSwipeRow(c, st, s, p, th, bucket)
-									}
-								})
+							groupSection(c, key, title, fmt.Sprint(len(threads)), func() {
+								for _, th := range threads {
+									renderThreadSwipeRow(c, st, s, p, th, bucket)
+								}
 							})
 						}
 

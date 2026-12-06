@@ -908,3 +908,18 @@ func edgeScroll(c *ui.Context, scroll ui.Element, inset, gap float32, items func
 		ui.Row(c).Padding(0, inset).Gap(gap).AlignItems(ui.Center).Children(items)
 	})
 }
+
+// groupSection draws a SectionLabel over a Group, keyed by key. count is the
+// label's faint count, or "" for none.
+func groupSection(c *ui.Context, key, title, count string, rows func()) {
+	ui.Column(c.Key(key)).FillWidth().Shrink(0).Children(func() {
+		SectionLabel(c, theme.SectionLabelSpec{Title: title, Count: count})
+		Group(c, rows)
+	})
+}
+
+// sheetInset builds a column that holds sheet content at the screen margin.
+// Rows that scroll sideways sit outside it, so they run to the sheet's edges.
+func sheetInset(c *ui.Context) ui.Element {
+	return ui.Column(c).FillWidth().Padding(0, ScreenMargin).Shrink(0)
+}
