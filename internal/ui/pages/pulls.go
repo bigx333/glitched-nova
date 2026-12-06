@@ -330,32 +330,12 @@ func (p *Pages) RenderPulls(c *ui.Context, st *state.AppState, route state.Route
 func (p *Pages) renderPullListView(c *ui.Context, st *state.AppState) {
 	pal := theme.Current(c)
 	ps := &p.Pulls
+	filtered := filterPulls(st.Pulls, ps)
 
 	pageToolbar(c, "pulls-toolbar", func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-			counts := countPulls(st.Pulls)
-			filterChip(c, "pr-tab-open", "Open", counts.open, ps.FilterTab == pullFilterOpen, func() {
-				ps.FilterTab = pullFilterOpen
-			})
-			filterChip(c, "pr-tab-draft", "Draft", counts.draft, ps.FilterTab == pullFilterDraft, func() {
-				ps.FilterTab = pullFilterDraft
-			})
-			filterChip(c, "pr-tab-merged", "Merged", counts.merged, ps.FilterTab == pullFilterMerged, func() {
-				ps.FilterTab = pullFilterMerged
-			})
-			filterChip(c, "pr-tab-all", "All", counts.all, ps.FilterTab == pullFilterAll, func() {
-				ps.FilterTab = pullFilterAll
-			})
-		})
-
-		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.TextInput(c.Key("pr-search"), &ps.Search).
-				Bind(&ps.SearchHandle).
-				Placeholder("Filter PRs by title, branch, repo...").
-				Width(220).
-				Height(30).
-				Padding(0, 10)
-			subtleActionButton(c, "pr-refresh", "arrow.clockwise", "Refresh", false, func() {
+		toolbarGroup(c, func() {
+			pageSearch(c, "pr-search", &ps.Search, &ps.SearchHandle, "Filter PRs by title, branch, repo...", 280)
+			ghostActionButton(c, "pr-refresh", "arrow.clockwise", "Refresh", func() {
 				repoPath := defaultRepoPath(st)
 				var res protocol.PRListResult
 				runRPC(st, func(ctx context.Context) error {
@@ -372,23 +352,56 @@ func (p *Pages) renderPullListView(c *ui.Context, st *state.AppState) {
 					st.PushToast(state.ToastSuccess, "Pull requests synced", "Updated from gh CLI")
 				})
 			})
-			primaryActionButton(c, "pr-new-btn", "plus", "New PR", func() {
-				ps.NewModalOpen = true
-			})
+		})
+		pageAction(c, "pr-new-btn", "plus", "New PR", len(filtered) > 0, func() {
+			ps.NewModalOpen = true
 		})
 	})
 
-	filtered := filterPulls(st.Pulls, ps)
-	if len(filtered) == 0 {
-		theme.EmptyState(c, "arrow.triangle.pull", "No pull requests", "Refresh from local gh CLI or create a new pull request from a branch.", func() {
-			primaryActionButton(c, "pr-empty-new", "plus", "New PR", func() {
-				ps.NewModalOpen = true
+	counts := countPulls(st.Pulls)
+	pageTabRow(c, "pulls-tabs", func() {
+		for _, t := range []struct {
+			key, label string
+			tab        pullFilterTab
+			n          int
+		}{
+			{"pr-tab-open", "Open", pullFilterOpen, counts.open},
+			{"pr-tab-draft", "Draft", pullFilterDraft, counts.draft},
+			{"pr-tab-merged", "Merged", pullFilterMerged, counts.merged},
+			{"pr-tab-all", "All", pullFilterAll, counts.all},
+		} {
+			tab := t.tab
+			pageTab(c, pageTabSpec{
+				Key: t.key, Group: "pulls", Label: t.label, Count: fmt.Sprintf("%d", t.n),
+				Active: ps.FilterTab == tab, OnClick: func() { ps.FilterTab = tab },
 			})
-		})
+		}
+	})
+
+	if len(filtered) == 0 {
+		spec := theme.EmptyStateSpec{
+			Icon:  "arrow.triangle.pull",
+			Title: "No pull requests",
+			Body:  "Pull requests for this project come from the local gh CLI. Refresh to sync them, or open one from a branch.",
+			Action: func() {
+				primaryActionButton(c, "pr-empty-new", "plus", "New PR", func() {
+					ps.NewModalOpen = true
+				})
+			},
+			Hints: []theme.EmptyHint{
+				{Keys: []string{"⌘", "K"}, Text: "Jump to a pull request by number or title"},
+				{Keys: []string{"⌘", "N"}, Text: "Start a thread that opens a pull request"},
+			},
+		}
+		if len(st.Pulls) > 0 {
+			spec.Title = "No pull requests here"
+			spec.Body = "Nothing in this view matches. Try another tab or clear the filter."
+			spec.Hints = nil
+		}
+		theme.EmptyStateWith(c, spec)
 		return
 	}
 
-	tk := novaStyle(pal)
 	type prGroup struct {
 		key   string
 		title string
@@ -400,10 +413,10 @@ func (p *Pages) renderPullListView(c *ui.Context, st *state.AppState) {
 		title string
 		dot   ui.Color
 	}{
-		{"open", "Open", tk.Success},
-		{"draft", "Draft", tk.Muted2},
-		{"merged", "Merged", tk.Complete},
-		{"closed", "Closed", tk.Destructive},
+		{"open", "Open", pal.Tone(theme.ToneSuccess).Solid},
+		{"draft", "Draft", pal.TextFaint},
+		{"merged", "Merged", pal.Complete},
+		{"closed", "Closed", pal.Tone(theme.ToneDanger).Solid},
 	}
 	byGroup := make(map[string][]protocol.PullRequest, 4)
 	for _, pr := range filtered {
@@ -425,82 +438,75 @@ func (p *Pages) renderPullListView(c *ui.Context, st *state.AppState) {
 		}
 	}
 
-	ui.Scroll(c.Key("pr-list-scroll")).
-		TrackScroll(&ps.ListScroll).
-		Grow(1).
-		FillWidth().
-		Padding(12, 16, 20, 16).
-		Gap(14).
-		Children(func() {
-			for _, grp := range groups {
-				g := grp
-				ui.Column(c.Key("pr-grp-"+g.key)).FillWidth().Gap(4).Children(func() {
-					sectionGroupBar(c, "pr-grp-hdr-"+g.key, g.title, len(g.items), g.dot, nil)
-					ui.Column(c.Key("pr-grp-rows-"+g.key)).FillWidth().Dividers(0.5, tk.Border1).Children(func() {
-						for _, pr := range g.items {
-							item := pr
-							row := ui.ButtonBase(c.Key("pr-row-"+item.ID)).
-								FillWidth().
-								MinHeight(44).
-								Padding(6, 10).
-								Radius(novaRadiusControl).
-								AlignItems(ui.Center).
-								Justify(ui.SpaceBetween).
-								Gap(10).
-								Label(item.Title)
-							if row.Hovered() {
-								row.Background(tk.Secondary)
-							}
-							row.OnClick(func() {
-								ps.SelectedPullID = item.ID
-								ps.DetailTab = pullTabOverview
-								ps.SelectedFileIdx = 0
-								fetchPullDetailAndChecks(st, ps, item, false)
-							})
+	listHeader(c, "pr-list-hdr", "", fmt.Sprintf("%d pull requests", len(filtered)), nil, false, func() {
+		columnTitle(c, "Repository / Branch", colWhere)
+		columnTitle(c, "Checks", colPriority)
+		columnTitle(c, "Changes", colDiff)
+		columnTitle(c, "Author", colAssignee)
+		columnTitle(c, "Updated", colDate)
+	})
 
-							row.Children(func() {
-								ui.Row(c).AlignItems(ui.Center).Gap(10).Grow(1).Children(func() {
-									sfg, _, _ := pullStateVisuals(pal, item)
-									theme.Icon(c, "arrow.triangle.pull", 13, sfg)
-									ui.Textf(c, "#%d", item.Number).FontSize(13).Font("monospace").TextColor(tk.Muted2).FontFeatures("tnum").Shrink(0)
-									ui.Column(c).Grow(1).Gap(2).Children(func() {
-										ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-											ui.Text(c, item.Title).FontSize(13).FontWeight(500).TextColor(pal.Text).SingleLine()
-											for _, lb := range item.Labels {
-												theme.Badge(c, lb, tk.Info, pal.InfoSoft)
-											}
-										})
-										meta := fmt.Sprintf("%s · %s → %s", item.RepoFullName, item.HeadBranch, item.BaseBranch)
-										if item.Author != "" {
-											meta += " · @" + item.Author
-										}
-										ui.Text(c, meta).FontSize(11.5).TextColor(tk.Muted2).SingleLine()
-									})
-								})
-
-								ui.Row(c).AlignItems(ui.Center).Gap(10).Shrink(0).Children(func() {
-									if len(item.Checks) > 0 {
-										passed, failed := summarizeChecks(item.Checks)
-										if failed > 0 {
-											theme.Badge(c, fmt.Sprintf("%d failed", failed), tk.Destructive, pal.DangerSoft)
-										} else {
-											theme.Badge(c, fmt.Sprintf("%d/%d checks", passed, len(item.Checks)), tk.Success, pal.SuccessSoft)
-										}
-									}
-									if item.Additions > 0 || item.Deletions > 0 {
-										ui.Row(c).Gap(4).Children(func() {
-											ui.Textf(c, "+%d", item.Additions).FontSize(12).Font("monospace").FontWeight(500).TextColor(tk.DiffAdd).FontFeatures("tnum")
-											ui.Textf(c, "-%d", item.Deletions).FontSize(12).Font("monospace").FontWeight(500).TextColor(tk.DiffDel).FontFeatures("tnum")
-										})
-									}
-									ui.Text(c, formatRelTime(item.UpdatedAt)).FontSize(12).TextColor(tk.Muted2).FontFeatures("tnum")
-								})
-							})
-						}
-					})
+	pageList(c, "pr-list-scroll", &ps.ListScroll).Children(func() {
+		for _, grp := range groups {
+			g := grp
+			ui.Column(c.Key("pr-grp-" + g.key)).FillWidth().Children(func() {
+				groupLabel(c, "pr-grp-hdr-"+g.key, g.title, len(g.items), g.dot)
+				ui.Column(c.Key("pr-grp-rows-" + g.key)).FillWidth().Children(func() {
+					for _, pr := range g.items {
+						renderPullRow(c, st, ps, pr)
+					}
 				})
+			})
+		}
+	})
+}
+
+func renderPullRow(c *ui.Context, st *state.AppState, ps *pullsPageState, item protocol.PullRequest) {
+	pal := theme.Current(c)
+	row := theme.ListRow(c, "pr-row-"+item.ID, theme.ListRowSpec{Height: theme.RowHeightPage}).Label(item.Title)
+	row.OnClick(func() {
+		ps.SelectedPullID = item.ID
+		ps.DetailTab = pullTabOverview
+		ps.SelectedFileIdx = 0
+		fetchPullDetailAndChecks(st, ps, item, false)
+	})
+	row.Children(func() {
+		theme.Icon(c, "arrow.triangle.pull", theme.IconRow, pullStateTone(pal, item).Solid)
+		codeCell(c, fmt.Sprintf("#%d", item.Number))
+		rowTitle(c, item.Title)
+		hues := make([]ui.Color, len(item.Labels))
+		for i := range hues {
+			hues[i] = pal.Info
+		}
+		ui.Row(c).AlignItems(ui.Center).Gap(theme.Space4).Shrink(0).Children(func() {
+			dotChips(c, item.Labels, hues)
+		})
+		ui.Box(c).Grow(1)
+		cell(c, theme.Small, fmt.Sprintf("%s · %s → %s", item.RepoFullName, item.HeadBranch, item.BaseBranch), pal.TextMuted, colWhere)
+		ui.Row(c).Width(colPriority).AlignItems(ui.Center).Justify(ui.End).Gap(theme.Space6).Shrink(0).Children(func() {
+			if len(item.Checks) == 0 {
+				return
+			}
+			passed, failed := summarizeChecks(item.Checks)
+			if failed > 0 {
+				theme.TonalChip(c, theme.ToneDanger, fmt.Sprintf("%d failed", failed))
+				return
+			}
+			theme.Icon(c, "checkmark", 12, pal.Tone(theme.ToneSuccess).Solid)
+			theme.Tabular(theme.Small.Apply(ui.Text(c, fmt.Sprintf("%d/%d", passed, len(item.Checks))))).TextColor(pal.TextSecondary)
+		})
+		ui.Row(c).Width(colDiff).Justify(ui.End).Shrink(0).Children(func() {
+			if item.Additions > 0 || item.Deletions > 0 {
+				diffStat(c, item.Additions, item.Deletions)
 			}
 		})
+		author := ""
+		if item.Author != "" {
+			author = "@" + item.Author
+		}
+		cell(c, theme.Small, author, pal.TextMuted, colAssignee)
+		dateCell(c, item.UpdatedAt)
+	})
 }
 
 func (p *Pages) renderPullDetailView(c *ui.Context, st *state.AppState, pr *protocol.PullRequest) {
@@ -508,35 +514,35 @@ func (p *Pages) renderPullDetailView(c *ui.Context, st *state.AppState, pr *prot
 	ps := &p.Pulls
 	prID := pr.ID
 
-	// Header bar with Back, PR title/branch, tabs, and ChatWithNova toggle
+	// Bar: back, state, number and branches; Chat with Nova on the right.
 	pageToolbar(c, "pr-detail-toolbar", func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			theme.IconButton(c.Key("pr-det-back"), "chevron.left", "Back to Pull requests", false).OnClick(func() {
+		toolbarGroup(c, func() {
+			theme.Button(c, "pr-det-back", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: "chevron.left", Tooltip: "Back to Pull requests"}).OnClick(func() {
 				ps.SelectedPullID = ""
 				if st.ActiveRoute().Kind == state.RoutePullDetail {
 					st.Navigate(state.Route{Kind: state.RoutePulls})
 				}
 			})
-			sfg, sbg, sLbl := pullStateVisuals(pal, *pr)
-			theme.Pill(c, "arrow.triangle.pull", sLbl, sfg, sbg)
-			ui.Textf(c, "#%d %s", pr.Number, pr.Title).FontSize(13.5).Bold().TextColor(pal.Text).SingleLine()
+			theme.Chip(c, theme.ChipSpec{Kind: theme.ChipTonal, Hue: pullStateTone(pal, *pr).Solid, Icon: "arrow.triangle.pull", Label: pullStateLabel(*pr)})
+			theme.Tabular(theme.Mono.Apply(ui.Text(c, fmt.Sprintf("#%d", pr.Number)))).TextColor(pal.TextMuted).SingleLine()
+			theme.Mono.Apply(ui.Text(c, pr.HeadBranch+" → "+pr.BaseBranch)).TextColor(pal.TextMuted).SingleLine().Shrink(1)
 		})
-
-		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-			tabButton(c, "pr-sub-overview", "doc.text", "Overview", ps.DetailTab == pullTabOverview, func() {
-				ps.DetailTab = pullTabOverview
-			})
-			tabButton(c, "pr-sub-guide", "sparkles", "Guide", ps.DetailTab == pullTabGuide, func() {
-				ps.DetailTab = pullTabGuide
-			})
-			tabButton(c, "pr-sub-diff", "rectangle.split.2x1", fmt.Sprintf("Diff (%d)", max(pr.ChangedFiles, len(ps.DiffFiles[prID]))), ps.DetailTab == pullTabDiff, func() {
-				ps.DetailTab = pullTabDiff
-				fetchPullDiff(st, ps, *pr, false)
-			})
-			primaryActionButton(c, "pr-chat-nova", "sparkles", "Chat with Nova", func() {
-				ps.ChatPanelOpen = !ps.ChatPanelOpen
-			})
+		theme.Button(c, "pr-chat-nova", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: "sparkles", Label: "Chat with Nova", Active: ps.ChatPanelOpen}).OnClick(func() {
+			ps.ChatPanelOpen = !ps.ChatPanelOpen
 		})
+	})
+	pageTabRow(c, "pr-detail-tabs", func() {
+		pageTab(c, pageTabSpec{Key: "pr-sub-overview", Group: "pr-detail", Icon: "doc.text", Label: "Overview", Active: ps.DetailTab == pullTabOverview, OnClick: func() {
+			ps.DetailTab = pullTabOverview
+		}})
+		pageTab(c, pageTabSpec{Key: "pr-sub-guide", Group: "pr-detail", Icon: "sparkles", Label: "Guide", Active: ps.DetailTab == pullTabGuide, OnClick: func() {
+			ps.DetailTab = pullTabGuide
+		}})
+		n := max(pr.ChangedFiles, len(ps.DiffFiles[prID]))
+		pageTab(c, pageTabSpec{Key: "pr-sub-diff", Group: "pr-detail", Icon: "rectangle.split.2x1", Label: "Diff", Name: fmt.Sprintf("Diff (%d)", n), Count: fmt.Sprintf("%d", n), Active: ps.DetailTab == pullTabDiff, OnClick: func() {
+			ps.DetailTab = pullTabDiff
+			fetchPullDiff(st, ps, *pr, false)
+		}})
 	})
 
 	ui.Row(c.Key("pr-detail-body")).Grow(1).FillWidth().Clip().Children(func() {
@@ -566,255 +572,267 @@ func (p *Pages) renderPullOverviewTab(c *ui.Context, st *state.AppState, pr *pro
 		TrackScroll(&ps.DetailScroll).
 		Grow(1).
 		FillWidth().
-		Padding(16).
-		Gap(14).
+		Padding(theme.Space20, theme.Space24, theme.Space32, theme.Space24).
+		AlignItems(ui.Center).
 		Children(func() {
-			// Branch + stats metadata bar
-			ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-				theme.Badge(c, pr.RepoFullName, pal.TextSecondary, pal.Surface)
-				theme.Badge(c, pr.HeadBranch+" → "+pr.BaseBranch, pal.Accent, pal.AccentSoft)
-				if pr.Author != "" {
-					theme.Badge(c, "Author: @"+pr.Author, pal.TextMuted, pal.Surface)
-				}
-				if pr.Mergeable != "" {
-					theme.Badge(c, pr.Mergeable, pal.Info, pal.InfoSoft)
-				}
-				for _, rev := range pr.Reviewers {
-					theme.Badge(c, "Reviewer: @"+rev, pal.TextSecondary, pal.Surface)
-				}
-				for _, lb := range pr.Labels {
-					theme.Badge(c, lb, pal.Info, pal.InfoSoft)
-				}
-			})
+			ui.Column(c).FillWidth().MaxWidth(theme.ReadingWidth).Gap(theme.Space24).Children(func() {
+				theme.Heading.Apply(ui.Text(c, pr.Title)).TextColor(pal.Text).LineHeight(1.3).FillWidth()
 
-			// Description card
-			cardBox(c, "pr-desc-card").Children(func() {
-				ui.Text(c, "Description").FontSize(12).Bold().TextColor(pal.TextMuted)
-				if strings.TrimSpace(pr.Body) == "" {
-					ui.Text(c, "No pull request description provided.").FontSize(12.5).TextColor(pal.TextFaint)
-				} else {
-					markdown.View(c.Key("pr-body-md-"+pr.ID), pr.Body, &p.MarkdownOpts).FillWidth()
-				}
-			})
-
-			// CI ChecksRows card
-			cardBox(c, "pr-checks-card").Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-					ui.Text(c, "CI Checks").FontSize(12).Bold().TextColor(pal.TextMuted)
-					theme.Badge(c, fmt.Sprintf("%d checks", len(pr.Checks)), pal.TextMuted, pal.Panel)
-				})
-				if len(pr.Checks) == 0 {
-					ui.Text(c, "No CI checks reported for this pull request.").FontSize(12).TextColor(pal.TextFaint)
-				} else {
-					for i, chk := range pr.Checks {
-						fg, bg, icon := checkVisuals(pal, chk)
-						ui.Row(c.Key(fmt.Sprintf("pr-chk-%d", i))).
-							FillWidth().
-							Padding(8, 10).
-							Radius(7).
-							Background(pal.Panel).
-							Border(1, pal.BorderSubtle).
-							AlignItems(ui.Center).
-							Justify(ui.SpaceBetween).
-							Children(func() {
-								ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-									theme.Icon(c, icon, 13, fg)
-									ui.Text(c, chk.Name).FontSize(12.5).TextColor(pal.Text)
-								})
-								statusText := chk.Conclusion
-								if statusText == "" {
-									statusText = chk.Status
-								}
-								theme.Badge(c, statusText, fg, bg)
-							})
-					}
-				}
-			})
-
-			// MergeControls card (Merge / Draft / Ready / Close / Reopen)
-			repoPath := repoPathForPull(st, pr)
-			prID := pr.ID
-			cardBox(c, "pr-merge-controls").Children(func() {
-				ui.Text(c, "Merge & Lifecycle Controls").FontSize(12).Bold().TextColor(pal.TextMuted)
-				ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-					if pr.State == protocol.PullStateOpen || pr.State == protocol.PullStateDraft {
-						primaryActionButton(c, "pr-ctrl-merge", "checkmark", "Squash & Merge", func() {
-							num := pr.Number
-							runRPC(st, func(ctx context.Context) error {
-								return st.Backend.Call(ctx, protocol.MethodPRMerge, protocol.PRMergeParams{
-									RepoPath: repoPath,
-									Number:   num,
-									Method:   "squash",
-								}, nil)
-							}, func(err error) {
-								if err != nil {
-									st.PushToast(state.ToastError, "Merge failed", err.Error())
-									return
-								}
-								if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 {
-									st.Pulls[idx].State = protocol.PullStateMerged
-									st.Pulls[idx].Draft = false
-									st.Pulls[idx].UpdatedAt = time.Now()
-								}
-								st.PushToast(state.ToastSuccess, "Pull request merged", fmt.Sprintf("#%d merged", num))
-							})
+				// Properties
+				ui.Column(c).FillWidth().Children(func() {
+					propRow(c, "Repository", func() {
+						theme.Mono.Apply(ui.Text(c, pr.RepoFullName)).TextColor(pal.TextSecondary)
+					})
+					propRow(c, "Branch", func() {
+						theme.Mono.Apply(ui.Text(c, pr.HeadBranch+" → "+pr.BaseBranch)).TextColor(pal.TextSecondary)
+					})
+					if pr.Author != "" {
+						propRow(c, "Author", func() {
+							theme.Body.Apply(ui.Text(c, "@"+pr.Author)).TextColor(pal.TextSecondary)
 						})
-						if pr.Draft {
-							subtleActionButton(c, "pr-ctrl-ready", "checkmark", "Mark Ready for Review", false, func() {
+					}
+					if len(pr.Reviewers) > 0 {
+						propRow(c, "Reviewers", func() {
+							for _, rev := range pr.Reviewers {
+								theme.NeutralChip(c, "@"+rev)
+							}
+						})
+					}
+					if pr.Mergeable != "" {
+						propRow(c, "Mergeable", func() {
+							theme.Body.Apply(ui.Text(c, pr.Mergeable)).TextColor(pal.TextSecondary)
+						})
+					}
+					propRow(c, "Changes", func() {
+						diffStat(c, pr.Additions, pr.Deletions)
+						theme.Tabular(theme.Small.Apply(ui.Text(c, fmt.Sprintf("in %d files", pr.ChangedFiles)))).TextColor(pal.TextMuted)
+					})
+					if len(pr.Labels) > 0 {
+						propRow(c, "Labels", func() {
+							for _, lb := range pr.Labels {
+								theme.DotChip(c, pal.Info, lb)
+							}
+						})
+					}
+				})
+
+				// Description
+				detailSection(c, "pr-desc-card", "Description", -1, nil, func() {
+					if strings.TrimSpace(pr.Body) == "" {
+						theme.Body.Apply(ui.Text(c, "No pull request description provided.")).TextColor(pal.TextFaint)
+					} else {
+						markdown.View(c.Key("pr-body-md-"+pr.ID), pr.Body, &p.MarkdownOpts).FillWidth()
+					}
+				})
+
+				// CI checks
+				detailSection(c, "pr-checks-card", "CI Checks", len(pr.Checks), nil, func() {
+					if len(pr.Checks) == 0 {
+						theme.Small.Apply(ui.Text(c, "No CI checks reported for this pull request.")).TextColor(pal.TextFaint)
+						return
+					}
+					theme.CardSurface(ui.Column(c), pal).FillWidth().Dividers(theme.HairlineWidth, pal.Hairline).Children(func() {
+						for i, chk := range pr.Checks {
+							tone, icon := checkTone(chk)
+							ui.Row(c.Key(fmt.Sprintf("pr-chk-%d", i))).
+								FillWidth().
+								Height(theme.RowHeightPage).
+								Padding(0, theme.Space12).
+								AlignItems(ui.Center).
+								Gap(theme.Space8).
+								Children(func() {
+									theme.Icon(c, icon, theme.IconControl, pal.Tone(tone).Solid)
+									theme.Body.Apply(ui.Text(c, chk.Name)).TextColor(pal.Text).SingleLine().Grow(1)
+									statusText := chk.Conclusion
+									if statusText == "" {
+										statusText = chk.Status
+									}
+									if tone == theme.ToneDanger {
+										theme.TonalChip(c, tone, statusText)
+									} else {
+										theme.Small.Apply(ui.Text(c, statusText)).TextColor(pal.TextMuted)
+									}
+								})
+						}
+					})
+				})
+
+				// MergeControls card (Merge / Draft / Ready / Close / Reopen)
+				repoPath := repoPathForPull(st, pr)
+				prID := pr.ID
+				detailSection(c, "pr-merge-controls", "Merge & Lifecycle Controls", -1, nil, func() {
+					ui.Row(c).FillWidth().Wrap().Gap(theme.Space8).AlignItems(ui.Center).Children(func() {
+						if pr.State == protocol.PullStateOpen || pr.State == protocol.PullStateDraft {
+							primaryActionButton(c, "pr-ctrl-merge", "checkmark", "Squash & Merge", func() {
+								num := pr.Number
+								runRPC(st, func(ctx context.Context) error {
+									return st.Backend.Call(ctx, protocol.MethodPRMerge, protocol.PRMergeParams{
+										RepoPath: repoPath,
+										Number:   num,
+										Method:   "squash",
+									}, nil)
+								}, func(err error) {
+									if err != nil {
+										st.PushToast(state.ToastError, "Merge failed", err.Error())
+										return
+									}
+									if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 {
+										st.Pulls[idx].State = protocol.PullStateMerged
+										st.Pulls[idx].Draft = false
+										st.Pulls[idx].UpdatedAt = time.Now()
+									}
+									st.PushToast(state.ToastSuccess, "Pull request merged", fmt.Sprintf("#%d merged", num))
+								})
+							})
+							if pr.Draft {
+								subtleActionButton(c, "pr-ctrl-ready", "checkmark", "Mark Ready for Review", false, func() {
+									num := pr.Number
+									var updated protocol.PullRequest
+									runRPC(st, func(ctx context.Context) error {
+										return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
+											RepoPath: repoPath,
+											Number:   num,
+											Action:   "ready",
+										}, &updated)
+									}, func(err error) {
+										if err != nil {
+											st.PushToast(state.ToastError, "Action failed", err.Error())
+											return
+										}
+										if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 {
+											if updated.ID != "" {
+												mergePullUpdate(&st.Pulls[idx], updated)
+											} else {
+												st.Pulls[idx].Draft = false
+												st.Pulls[idx].State = protocol.PullStateOpen
+											}
+										}
+									})
+								})
+							} else {
+								subtleActionButton(c, "pr-ctrl-draft", "doc.text", "Convert to Draft", false, func() {
+									num := pr.Number
+									var updated protocol.PullRequest
+									runRPC(st, func(ctx context.Context) error {
+										return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
+											RepoPath: repoPath,
+											Number:   num,
+											Action:   "draft",
+										}, &updated)
+									}, func(err error) {
+										if err != nil {
+											st.PushToast(state.ToastError, "Action failed", err.Error())
+											return
+										}
+										if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 {
+											if updated.ID != "" {
+												mergePullUpdate(&st.Pulls[idx], updated)
+											} else {
+												st.Pulls[idx].Draft = true
+												st.Pulls[idx].State = protocol.PullStateDraft
+											}
+										}
+									})
+								})
+							}
+							subtleActionButton(c, "pr-ctrl-close", "xmark", "Close PR", true, func() {
 								num := pr.Number
 								var updated protocol.PullRequest
 								runRPC(st, func(ctx context.Context) error {
 									return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
 										RepoPath: repoPath,
 										Number:   num,
-										Action:   "ready",
+										Action:   "close",
 									}, &updated)
 								}, func(err error) {
 									if err != nil {
-										st.PushToast(state.ToastError, "Action failed", err.Error())
+										st.PushToast(state.ToastError, "Close failed", err.Error())
 										return
 									}
 									if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 {
 										if updated.ID != "" {
 											mergePullUpdate(&st.Pulls[idx], updated)
 										} else {
-											st.Pulls[idx].Draft = false
+											st.Pulls[idx].State = protocol.PullStateClosed
+										}
+									}
+								})
+							})
+						} else if pr.State == protocol.PullStateClosed {
+							primaryActionButton(c, "pr-ctrl-reopen", "arrow.clockwise", "Reopen PR", func() {
+								num := pr.Number
+								var updated protocol.PullRequest
+								runRPC(st, func(ctx context.Context) error {
+									return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
+										RepoPath: repoPath,
+										Number:   num,
+										Action:   "reopen",
+									}, &updated)
+								}, func(err error) {
+									if err != nil {
+										st.PushToast(state.ToastError, "Reopen failed", err.Error())
+										return
+									}
+									if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 {
+										if updated.ID != "" {
+											mergePullUpdate(&st.Pulls[idx], updated)
+										} else {
 											st.Pulls[idx].State = protocol.PullStateOpen
 										}
 									}
 								})
 							})
 						} else {
-							subtleActionButton(c, "pr-ctrl-draft", "doc.text", "Convert to Draft", false, func() {
-								num := pr.Number
-								var updated protocol.PullRequest
-								runRPC(st, func(ctx context.Context) error {
-									return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
-										RepoPath: repoPath,
-										Number:   num,
-										Action:   "draft",
-									}, &updated)
-								}, func(err error) {
-									if err != nil {
-										st.PushToast(state.ToastError, "Action failed", err.Error())
-										return
-									}
-									if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 {
-										if updated.ID != "" {
-											mergePullUpdate(&st.Pulls[idx], updated)
-										} else {
-											st.Pulls[idx].Draft = true
-											st.Pulls[idx].State = protocol.PullStateDraft
-										}
-									}
-								})
-							})
+							theme.Chip(c, theme.ChipSpec{Kind: theme.ChipTonal, Hue: pal.Complete, Icon: "checkmark", Label: "Merged"})
 						}
-						subtleActionButton(c, "pr-ctrl-close", "xmark", "Close PR", true, func() {
-							num := pr.Number
-							var updated protocol.PullRequest
-							runRPC(st, func(ctx context.Context) error {
-								return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
-									RepoPath: repoPath,
-									Number:   num,
-									Action:   "close",
-								}, &updated)
-							}, func(err error) {
-								if err != nil {
-									st.PushToast(state.ToastError, "Close failed", err.Error())
-									return
-								}
-								if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 {
-									if updated.ID != "" {
-										mergePullUpdate(&st.Pulls[idx], updated)
-									} else {
-										st.Pulls[idx].State = protocol.PullStateClosed
-									}
-								}
-							})
-						})
-					} else if pr.State == protocol.PullStateClosed {
-						primaryActionButton(c, "pr-ctrl-reopen", "arrow.clockwise", "Reopen PR", func() {
-							num := pr.Number
-							var updated protocol.PullRequest
-							runRPC(st, func(ctx context.Context) error {
-								return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
-									RepoPath: repoPath,
-									Number:   num,
-									Action:   "reopen",
-								}, &updated)
-							}, func(err error) {
-								if err != nil {
-									st.PushToast(state.ToastError, "Reopen failed", err.Error())
-									return
-								}
-								if idx := slices.IndexFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == prID }); idx >= 0 {
-									if updated.ID != "" {
-										mergePullUpdate(&st.Pulls[idx], updated)
-									} else {
-										st.Pulls[idx].State = protocol.PullStateOpen
-									}
-								}
-							})
-						})
-					} else {
-						theme.Pill(c, "checkmark", "Merged", pal.Success, pal.SuccessSoft)
-					}
+					})
 				})
-			})
 
-			// PR Comments card (wired to pr.comments & pr.comment with RepoPath)
-			cardBox(c, "pr-comments-card").Children(func() {
+				// PR Comments card (wired to pr.comments & pr.comment with RepoPath)
 				comments := ps.Comments[prID]
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-					ui.Text(c, "Comments").FontSize(12).Bold().TextColor(pal.TextMuted)
-					theme.Badge(c, fmt.Sprintf("%d", len(comments)), pal.TextMuted, pal.Panel)
-				})
-				if len(comments) == 0 {
-					ui.Text(c, "No comments yet.").FontSize(12).TextColor(pal.TextFaint)
-				} else {
-					for _, cm := range comments {
-						ui.Column(c.Key("pr-cm-"+cm.ID)).FillWidth().Padding(8).Radius(6).Background(pal.Panel).Border(1, pal.BorderSubtle).Gap(4).Children(func() {
-							ui.Row(c).FillWidth().Justify(ui.SpaceBetween).Children(func() {
-								ui.Text(c, nonEmpty(cm.Author, "reviewer")).FontSize(11.5).Bold().TextColor(pal.Text)
-								ui.Text(c, formatRelTime(cm.CreatedAt)).FontSize(11).TextColor(pal.TextFaint)
+				detailSection(c, "pr-comments-card", "Comments", len(comments), nil, func() {
+					if len(comments) == 0 {
+						theme.Small.Apply(ui.Text(c, "No comments yet.")).TextColor(pal.TextFaint)
+					} else {
+						for _, cm := range comments {
+							commentCard(c, "pr-cm-"+cm.ID, nonEmpty(cm.Author, "reviewer"), cm.CreatedAt, func() {
+								markdown.View(c.Key("pr-cm-md-"+cm.ID), cm.Body, &p.MarkdownOpts).FillWidth()
 							})
-							markdown.View(c.Key("pr-cm-md-"+cm.ID), cm.Body, &p.MarkdownOpts).FillWidth()
-						})
-					}
-				}
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.TextInput(c.Key("pr-cm-draft"), &ps.CommentDraft).Grow(1).Height(30).Padding(0, 10).Placeholder("Add a comment on #" + fmt.Sprintf("%d", pr.Number) + "...")
-					primaryActionButton(c, "pr-cm-post", "checkmark", "Comment", func() {
-						body := strings.TrimSpace(ps.CommentDraft)
-						if body == "" {
-							return
 						}
-						num := pr.Number
-						var created protocol.PullComment
-						runRPC(st, func(ctx context.Context) error {
-							return st.Backend.Call(ctx, protocol.MethodPRComment, protocol.PRCommentParams{
-								RepoPath: repoPath,
-								Number:   num,
-								Body:     body,
-							}, &created)
-						}, func(err error) {
-							if err != nil {
-								st.PushToast(state.ToastError, "Comment failed", err.Error())
+					}
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
+						theme.Field(c.Key("pr-cm-draft"), &ps.CommentDraft, theme.FieldSpec{}).Grow(1).Placeholder("Add a comment on #" + fmt.Sprintf("%d", pr.Number) + "...")
+						subtleActionButton(c, "pr-cm-post", "checkmark", "Comment", false, func() {
+							body := strings.TrimSpace(ps.CommentDraft)
+							if body == "" {
 								return
 							}
-							if created.ID == "" {
-								created = protocol.PullComment{
-									ID:        nextLocalID("prc"),
-									Author:    nonEmpty(st.Preferences.UserName, "local"),
-									Body:      body,
-									CreatedAt: time.Now(),
-									UpdatedAt: time.Now(),
+							num := pr.Number
+							var created protocol.PullComment
+							runRPC(st, func(ctx context.Context) error {
+								return st.Backend.Call(ctx, protocol.MethodPRComment, protocol.PRCommentParams{
+									RepoPath: repoPath,
+									Number:   num,
+									Body:     body,
+								}, &created)
+							}, func(err error) {
+								if err != nil {
+									st.PushToast(state.ToastError, "Comment failed", err.Error())
+									return
 								}
-							}
-							ps.Comments[prID] = append(ps.Comments[prID], created)
-							ps.CommentDraft = ""
-							st.PushToast(state.ToastSuccess, "Comment posted", fmt.Sprintf("#%d", num))
+								if created.ID == "" {
+									created = protocol.PullComment{
+										ID:        nextLocalID("prc"),
+										Author:    nonEmpty(st.Preferences.UserName, "local"),
+										Body:      body,
+										CreatedAt: time.Now(),
+										UpdatedAt: time.Now(),
+									}
+								}
+								ps.Comments[prID] = append(ps.Comments[prID], created)
+								ps.CommentDraft = ""
+								st.PushToast(state.ToastSuccess, "Comment posted", fmt.Sprintf("#%d", num))
+							})
 						})
 					})
 				})
@@ -844,13 +862,13 @@ func (p *Pages) renderPullGuideTab(c *ui.Context, pr *protocol.PullRequest) {
 		TrackScroll(&ps.DetailScroll).
 		Grow(1).
 		FillWidth().
-		Padding(16).
-		Gap(12).
+		Padding(theme.Space20, theme.Space24, theme.Space32, theme.Space24).
+		AlignItems(ui.Center).
 		Children(func() {
-			cardBox(c, "pr-guide-card").Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-					theme.Icon(c, "sparkles", 14, pal.Accent)
-					ui.Text(c, "Structured PR Walkthrough").FontSize(13.5).Bold().TextColor(pal.Text)
+			cardBox(c, "pr-guide-card").MaxWidth(theme.ReadingWidth).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
+					theme.Icon(c, "sparkles", theme.IconRow, pal.TextMuted)
+					theme.Title.Apply(ui.Text(c, "Structured PR Walkthrough")).TextColor(pal.Text)
 				})
 				markdown.View(c.Key("pr-guide-md-"+pr.ID), guide, &p.MarkdownOpts).FillWidth()
 			})
@@ -870,13 +888,12 @@ func (p *Pages) renderPullDiffTab(c *ui.Context, st *state.AppState, pr *protoco
 	repoPath := repoPathForPull(st, pr)
 
 	if len(files) == 0 {
-		ui.Column(c.Key("pr-diff-empty")).Grow(1).FillWidth().Padding(16).Gap(10).Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				ui.Text(c, "Changed Files").FontSize(12.5).Bold().TextColor(pal.TextMuted)
-				subtleActionButton(c, "pr-diff-refresh-empty", "arrow.clockwise", "Refresh Diff", false, func() {
+		ui.Column(c.Key("pr-diff-empty")).Grow(1).FillWidth().Padding(theme.Space12, theme.Space16).Gap(theme.Space8).Children(func() {
+			theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Changed Files", Trailing: func() {
+				ghostActionButton(c, "pr-diff-refresh-empty", "arrow.clockwise", "Refresh Diff", func() {
 					fetchPullDiff(st, ps, *pr, true)
 				})
-			})
+			}})
 			switch {
 			case ps.DiffLoading[pr.ID]:
 				theme.EmptyState(c, "rectangle.split.2x1", "Loading pull request diff...", "Fetching real patch from gh CLI.", nil)
@@ -888,7 +905,7 @@ func (p *Pages) renderPullDiffTab(c *ui.Context, st *state.AppState, pr *protoco
 				})
 			default:
 				theme.EmptyState(c, "rectangle.split.2x1", "No changed files", "No diff files were returned for this pull request.", func() {
-					subtleActionButton(c, "pr-diff-reload", "arrow.clockwise", "Refresh Diff", false, func() {
+					primaryActionButton(c, "pr-diff-reload", "arrow.clockwise", "Refresh Diff", func() {
 						fetchPullDiff(st, ps, *pr, true)
 					})
 				})
@@ -943,11 +960,11 @@ func (p *Pages) renderPullDiffTab(c *ui.Context, st *state.AppState, pr *protoco
 	ui.Row(c.Key("pr-diff-layout")).Grow(1).FillWidth().Clip().Children(func() {
 		// Left file list with per-file Viewed checkboxes
 		ui.Column(c.Key("pr-diff-files")).
-			Width(250).
+			Width(272).
 			FillHeight().
-			Background(pal.Surface).
-			Padding(10).
-			Gap(6).
+			Background(pal.Panel).
+			Padding(theme.Space8).
+			Gap(theme.Space6).
 			Shrink(0).
 			Children(func() {
 				viewedCount := 0
@@ -956,31 +973,24 @@ func (p *Pages) renderPullDiffTab(c *ui.Context, st *state.AppState, pr *protoco
 						viewedCount++
 					}
 				}
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-					ui.Text(c, "Changed Files").FontSize(11.5).Bold().TextColor(pal.TextMuted)
-					theme.Badge(c, fmt.Sprintf("%d/%d viewed", viewedCount, len(files)), pal.Accent, pal.AccentSoft)
-				})
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
-					ui.Segmented(c.Key("pr-diff-mode"), &ps.DiffLayout, "Split", "Unified").Label("Diff view layout")
-					theme.IconButton(c.Key("pr-diff-refresh"), "arrow.clockwise", "Refresh diff", false).OnClick(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(theme.Space6).Padding(0, 0, 0, theme.Space4).Children(func() {
+					theme.Segmented(c.Key("pr-diff-mode"), &ps.DiffLayout, "Split", "Unified").Label("Diff view layout")
+					theme.Button(c, "pr-diff-refresh", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: "arrow.clockwise", Tooltip: "Refresh diff"}).OnClick(func() {
 						fetchPullDiff(st, ps, *pr, true)
 					})
 				})
 
-				ui.Scroll(c.Key("pr-diff-files-scroll")).Grow(1).FillWidth().Gap(4).Children(func() {
+				theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Changed Files", Count: fmt.Sprintf("%d/%d viewed", viewedCount, len(files))})
+				ui.Scroll(c.Key("pr-diff-files-scroll")).Grow(1).FillWidth().Children(func() {
 					for i := range files {
 						idx := i
 						f := files[idx]
 						isSel := idx == ps.SelectedFileIdx
-						row := ui.Row(c.Key(fmt.Sprintf("pr-df-%d", idx))).
-							FillWidth().
-							Padding(6, 8).
-							Radius(6).
-							AlignItems(ui.Center).
-							Gap(6)
-						if isSel {
-							row.Background(pal.SurfaceActive)
-						}
+						row := theme.StyleListRow(
+							ui.Row(c.Key(fmt.Sprintf("pr-df-%d", idx))).FillWidth().Padding(0, theme.Space8).AlignItems(ui.Center).Gap(theme.Space8),
+							pal,
+							theme.ListRowSpec{Selected: isSel},
+						)
 						row.Children(func() {
 							renderCheckToggle(c, fmt.Sprintf("pr-df-viewed-%d", idx), f.Viewed, func() {
 								files[idx].Viewed = !files[idx].Viewed
@@ -996,16 +1006,22 @@ func (p *Pages) renderPullDiffTab(c *ui.Context, st *state.AppState, pr *protoco
 							})
 							selBtn := ui.ButtonBase(c.Key(fmt.Sprintf("pr-df-sel-%d", idx))).
 								Grow(1).
+								FillHeight().
 								AlignItems(ui.Center).
 								Justify(ui.SpaceBetween).
-								Gap(4).
+								Gap(theme.Space6).
+								Cursor(ui.CursorPointer).
 								Label(f.Path)
 							selBtn.OnClick(func() {
 								ps.SelectedFileIdx = idx
 							})
 							selBtn.Children(func() {
-								ui.Text(c, f.Path).FontSize(12).TextColor(pal.Text).SingleLine().Grow(1)
-								ui.Textf(c, "+%d/-%d", f.Additions, f.Deletions).FontSize(10.5).Font("monospace").TextColor(pal.TextMuted).Shrink(0)
+								fg := pal.TextSecondary
+								if isSel {
+									fg = pal.Text
+								}
+								theme.Small.Apply(ui.Text(c, f.Path)).TextColor(fg).SingleLine().Shrink(1)
+								diffStat(c, f.Additions, f.Deletions)
 							})
 						})
 					}
@@ -1016,11 +1032,10 @@ func (p *Pages) renderPullDiffTab(c *ui.Context, st *state.AppState, pr *protoco
 
 		// Right DiffView + Review Comment Composer
 		ui.Column(c.Key("pr-diff-viewer-col")).Grow(1).FillHeight().Clip().Children(func() {
-			ui.Row(c).FillWidth().Height(36).Padding(0, 12).AlignItems(ui.Center).Justify(ui.SpaceBetween).Background(pal.Surface).Shrink(0).Children(func() {
-				ui.Text(c, cur.Path).FontSize(12).Font("monospace").Bold().TextColor(pal.Text)
-				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.Textf(c, "+%d", cur.Additions).FontSize(11.5).Font("monospace").TextColor(pal.DiffAdd)
-					ui.Textf(c, "-%d", cur.Deletions).FontSize(11.5).Font("monospace").TextColor(pal.DiffDel)
+			ui.Row(c).FillWidth().Height(theme.RowHeightPage).Padding(0, theme.Space16).AlignItems(ui.Center).Justify(ui.SpaceBetween).Background(pal.Panel).Shrink(0).Children(func() {
+				theme.Mono.Apply(ui.Text(c, cur.Path)).TextColor(pal.Text).SingleLine().Shrink(1)
+				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Shrink(0).Children(func() {
+					diffStat(c, cur.Additions, cur.Deletions)
 					renderCheckToggle(c, "pr-cur-viewed", cur.Viewed, func() {
 						cur.Viewed = !cur.Viewed
 						viewed := cur.Viewed
@@ -1033,7 +1048,7 @@ func (p *Pages) renderPullDiffTab(c *ui.Context, st *state.AppState, pr *protoco
 							}, nil)
 						}, nil)
 					})
-					ui.Text(c, "Viewed").FontSize(11.5).TextColor(pal.TextMuted)
+					theme.Small.Apply(ui.Text(c, "Viewed")).TextColor(pal.TextMuted)
 				})
 			})
 			theme.Divider(c)
@@ -1042,13 +1057,13 @@ func (p *Pages) renderPullDiffTab(c *ui.Context, st *state.AppState, pr *protoco
 
 			theme.Divider(c)
 			// Review comment composer
-			ui.Column(c.Key("pr-review-composer")).FillWidth().Padding(10, 12).Gap(8).Background(pal.Surface).Shrink(0).Children(func() {
+			ui.Column(c.Key("pr-review-composer")).FillWidth().Padding(theme.Space12, theme.Space16).Gap(theme.Space8).Background(pal.Panel).Shrink(0).Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-					ui.Text(c, "Review & Comment").FontSize(12).Bold().TextColor(pal.TextMuted)
-					ui.Segmented(c.Key("pr-rev-event"), &ps.ReviewEvent, "Comment", "Approve", "Request Changes").Label("Review action")
+					theme.Caption.Apply(ui.Text(c, "Review & Comment")).TextColor(pal.TextMuted)
+					theme.Segmented(c.Key("pr-rev-event"), &ps.ReviewEvent, "Comment", "Approve", "Request Changes").Label("Review action")
 				})
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.TextInput(c.Key("pr-rev-draft"), &ps.ReviewDraft).Grow(1).Height(30).Padding(0, 10).Placeholder("Leave a review comment on " + cur.Path + "...")
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
+					theme.Field(c.Key("pr-rev-draft"), &ps.ReviewDraft, theme.FieldSpec{}).Grow(1).Placeholder("Leave a review comment on " + cur.Path + "...")
 					primaryActionButton(c, "pr-rev-submit", "checkmark", "Submit Review", func() {
 						body := strings.TrimSpace(ps.ReviewDraft)
 						events := []string{"COMMENT", "APPROVE", "REQUEST_CHANGES"}
@@ -1121,21 +1136,21 @@ func renderPullChatWithNovaPanel(c *ui.Context, st *state.AppState, ps *pullsPag
 		Width(340).
 		FillHeight().
 		Background(pal.Panel).
-		Padding(14).
-		Gap(10).
+		Padding(theme.Space12, theme.Space16).
+		Gap(theme.Space12).
 		Shrink(0).
 		Children(func() {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					theme.IconFilled(c, "sparkles", 14, pal.Accent)
-					ui.Text(c, "Chat with Nova").FontSize(13).Bold().TextColor(pal.Text)
+				ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Children(func() {
+					theme.Icon(c, "sparkles", theme.IconRow, pal.TextMuted)
+					theme.Title.Apply(ui.Text(c, "Chat with Nova")).TextColor(pal.Text)
 				})
-				theme.IconButton(c.Key("pr-nova-close"), "xmark", "Close panel", false).OnClick(func() {
+				theme.Button(c, "pr-nova-close", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: "xmark", Tooltip: "Close panel"}).OnClick(func() {
 					ps.ChatPanelOpen = false
 				})
 			})
 			ui.Textf(c, "Context attached: #%d %s (%s → %s)", pr.Number, pr.Title, pr.HeadBranch, pr.BaseBranch).
-				FontSize(11.5).TextColor(pal.TextMuted)
+				FontSize(theme.Small.Spec().Size).TextColor(pal.TextMuted)
 
 			if pr.LinkedThreadID != "" {
 				subtleActionButton(c, "pr-open-linked-thread", "bubble.left.and.bubble.right", "Open Linked Thread", false, func() {
@@ -1191,27 +1206,24 @@ func renderNewPRModal(c *ui.Context, st *state.AppState, ps *pullsPageState) {
 	pal := theme.Current(c)
 	open := true
 	ui.DialogBase(c.Key("new-pr-modal"), &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.45)).Center().Padding(24)
-		panel.
-			Width(500).
-			Radius(12).
-			Background(pal.SurfaceElevated).
-			Border(1, pal.Border).
-			Shadow(0, 16, 40, 0, ui.RGBA(0, 0, 0, 0.35)).
-			Padding(20).
-			Gap(12)
+		backdrop.Background(pal.Scrim).Center().Padding(theme.Space24)
+		theme.ModalSurface(panel, pal).
+			Width(520).
+			Padding(theme.Space20).
+			Gap(theme.Space12).
+			Transition(theme.Enter(c, theme.EnterPop))
 
-		ui.Text(c, "New Pull Request").FontSize(15).Bold().TextColor(pal.Text)
-		ui.TextInput(c.Key("new-pr-title"), &ps.NewTitle).FillWidth().Placeholder("Pull request title...")
-		ui.Row(c).FillWidth().Gap(8).Children(func() {
-			ui.TextInput(c.Key("new-pr-head"), &ps.NewHead).Grow(1).Placeholder("Head branch (e.g. feat/ui)")
-			ui.TextInput(c.Key("new-pr-base"), &ps.NewBase).Grow(1).Placeholder("Base branch (e.g. main)")
+		theme.Heading.Apply(ui.Text(c, "New Pull Request")).TextColor(pal.Text)
+		theme.Field(c.Key("new-pr-title"), &ps.NewTitle, theme.FieldSpec{}).FillWidth().Placeholder("Pull request title...")
+		ui.Row(c).FillWidth().Gap(theme.Space8).Children(func() {
+			theme.Field(c.Key("new-pr-head"), &ps.NewHead, theme.FieldSpec{Mono: true}).Grow(1).Placeholder("Head branch (e.g. feat/ui)")
+			theme.Field(c.Key("new-pr-base"), &ps.NewBase, theme.FieldSpec{Mono: true}).Grow(1).Placeholder("Base branch (e.g. main)")
 		})
 		ui.TextArea(c.Key("new-pr-body"), &ps.NewBody).FillWidth().Height(100).Placeholder("Summary & test plan...")
 		ui.Checkbox(c.Key("new-pr-draft"), &ps.NewDraft, "Open as Draft PR")
 
-		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-			ui.Button(c.Key("new-pr-cancel"), "Cancel").OnClick(func() {
+		ui.Row(c).FillWidth().Justify(ui.End).Gap(theme.Space8).Children(func() {
+			ghostActionButton(c, "new-pr-cancel", "", "Cancel", func() {
 				ps.NewModalOpen = false
 			})
 			primaryActionButton(c, "new-pr-submit", "arrow.triangle.pull", "Create PR", func() {
@@ -1312,18 +1324,30 @@ func filterPulls(pulls []protocol.PullRequest, ps *pullsPageState) []protocol.Pu
 	return out
 }
 
-func pullStateVisuals(pal theme.Palette, pr protocol.PullRequest) (ui.Color, ui.Color, string) {
-	tk := novaStyle(pal)
+// pullStateTone returns the tone of a pull request's state: success while
+// open, the complete hue once merged, danger once closed, neutral as draft.
+func pullStateTone(pal theme.Palette, pr protocol.PullRequest) theme.ToneColors {
 	switch {
 	case pr.State == protocol.PullStateMerged:
-		return tk.Complete, tk.Complete.Alpha(0.14), "Merged"
+		return pal.Tint(pal.Complete)
 	case pr.State == protocol.PullStateClosed:
-		return tk.Destructive, pal.DangerSoft, "Closed"
+		return pal.Tone(theme.ToneDanger)
 	case pr.Draft || pr.State == protocol.PullStateDraft:
-		return tk.Muted2, tk.Secondary, "Draft"
-	default:
-		return tk.Success, pal.SuccessSoft, "Open"
+		return pal.Tone(theme.ToneNeutral)
 	}
+	return pal.Tone(theme.ToneSuccess)
+}
+
+func pullStateLabel(pr protocol.PullRequest) string {
+	switch {
+	case pr.State == protocol.PullStateMerged:
+		return "Merged"
+	case pr.State == protocol.PullStateClosed:
+		return "Closed"
+	case pr.Draft || pr.State == protocol.PullStateDraft:
+		return "Draft"
+	}
+	return "Open"
 }
 
 func summarizeChecks(checks []protocol.PullCheck) (passed, failed int) {
@@ -1338,16 +1362,15 @@ func summarizeChecks(checks []protocol.PullCheck) (passed, failed int) {
 	return passed, failed
 }
 
-func checkVisuals(pal theme.Palette, chk protocol.PullCheck) (ui.Color, ui.Color, string) {
-	tk := novaStyle(pal)
+// checkTone returns the tone and icon of a CI check.
+func checkTone(chk protocol.PullCheck) (theme.Tone, string) {
 	switch strings.ToLower(chk.Conclusion) {
 	case "success":
-		return tk.Success, pal.SuccessSoft, "checkmark"
+		return theme.ToneSuccess, "checkmark"
 	case "failure":
-		return tk.Destructive, pal.DangerSoft, "exclamationmark.triangle"
-	default:
-		return tk.WarningFg, pal.WarningSoft, "bolt"
+		return theme.ToneDanger, "xmark"
 	}
+	return theme.ToneWarning, "clock"
 }
 
 func nonEmpty(v, fallback string) string {

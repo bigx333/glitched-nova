@@ -140,14 +140,9 @@ func (p *Pages) RenderAutomations(c *ui.Context, st *state.AppState, route state
 	root.Children(func() {
 		// Top toolbar
 		pageToolbar(c, "auto-toolbar", func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Segmented(c.Key("auto-status-flt"), &as.StatusFilter, "All", "Enabled", "Paused").Label("Automation status")
-				ui.TextInput(c.Key("auto-search"), &as.Search).
-					Bind(&as.SearchHandle).
-					Placeholder("Search automations...").
-					Width(210).
-					Height(30).
-					Padding(0, 10)
+			toolbarGroup(c, func() {
+				theme.Segmented(c.Key("auto-status-flt"), &as.StatusFilter, "All", "Enabled", "Paused").Label("Automation status")
+				pageSearch(c, "auto-search", &as.Search, &as.SearchHandle, "Search automations...", 240)
 				renderThreadFilterMenu(c, "auto-proj-flt", "Project", as.ProjectFilter, func(m *ui.Menu) {
 					if m.Item("All projects").Radio(as.ProjectFilter == "").Chosen() {
 						as.ProjectFilter = ""
@@ -161,20 +156,20 @@ func (p *Pages) RenderAutomations(c *ui.Context, st *state.AppState, route state
 				}, projectNameOrAll(st, as.ProjectFilter))
 			})
 
-			primaryActionButton(c, "auto-new-btn", "plus", "New Automation", func() {
+			pageAction(c, "auto-new-btn", "plus", "New Automation", len(st.Automations) > 0, func() {
 				startNewAutomationDraft(as, st, automationTemplate{CronExpr: "0 9 * * 1-5"})
 			})
 		})
 
+		hairlineH(c)
 		ui.Row(c.Key("auto-split-body")).Grow(1).FillWidth().Clip().Children(func() {
-			tk := novaStyle(theme.Current(c))
 			// Left column: Automations list + Starter Templates
 			ui.Scroll(c.Key("auto-list-scroll")).
 				TrackScroll(&as.ListScroll).
 				Grow(1).
 				FillHeight().
-				Padding(16).
-				Gap(14).
+				Padding(theme.Space8, theme.Space8, theme.Space24, theme.Space8).
+				Gap(theme.Space24).
 				Children(func() {
 					renderAutomationsListSection(c, st, as)
 					renderStarterTemplatesSection(c, st, as)
@@ -182,7 +177,7 @@ func (p *Pages) RenderAutomations(c *ui.Context, st *state.AppState, route state
 
 			// Right drawer: AutomationEditor + Run History
 			if as.EditingID != "" {
-				hairlineV(c, tk)
+				hairlineV(c)
 				renderAutomationEditorPanel(c, st, as)
 			}
 		})
@@ -193,9 +188,42 @@ func (p *Pages) RenderAutomations(c *ui.Context, st *state.AppState, route state
 
 func renderAutomationsListSection(c *ui.Context, st *state.AppState, as *automationsPageState) {
 	pal := theme.Current(c)
-	tk := novaStyle(pal)
-	filtered := make([]protocol.Automation, 0, len(st.Automations))
-	for _, a := range st.Automations {
+	filtered := filterAutomations(st.Automations, as)
+
+	if len(st.Automations) == 0 {
+		theme.EmptyStateWith(c, theme.EmptyStateSpec{
+			Icon:  "bolt",
+			Title: "No automations yet",
+			Body:  "An automation runs an agent prompt on a schedule. Start from a template below or write your own.",
+			Action: func() {
+				primaryActionButton(c, "auto-empty-new", "plus", "New Automation", func() {
+					startNewAutomationDraft(as, st, automationTemplate{CronExpr: "0 9 * * 1-5"})
+				})
+			},
+			Hints: []theme.EmptyHint{
+				{Keys: []string{"⌘", "N"}, Text: "Try the prompt in a thread before you schedule it"},
+			},
+		}).Grow(0)
+		return
+	}
+
+	ui.Column(c.Key("auto-sec")).FillWidth().Children(func() {
+		groupLabel(c, "auto-sec-hdr", "Automations", len(filtered), ui.Color{})
+		if len(filtered) == 0 {
+			ui.Row(c.Key("auto-empty-card")).FillWidth().Height(theme.RowHeightPage).Padding(0, theme.Space8).AlignItems(ui.Center).Children(func() {
+				theme.Small.Apply(ui.Text(c, "No automations match the search and filters.")).TextColor(pal.TextMuted)
+			})
+			return
+		}
+		for _, auto := range filtered {
+			renderAutomationRow(c, st, as, auto)
+		}
+	})
+}
+
+func filterAutomations(all []protocol.Automation, as *automationsPageState) []protocol.Automation {
+	filtered := make([]protocol.Automation, 0, len(all))
+	for _, a := range all {
 		if as.StatusFilter == 1 && !a.Enabled {
 			continue
 		}
@@ -210,125 +238,130 @@ func renderAutomationsListSection(c *ui.Context, st *state.AppState, as *automat
 		}
 		filtered = append(filtered, a)
 	}
+	return filtered
+}
 
-	sectionGroupBar(c, "auto-sec-hdr", "Automations", len(filtered), pal.Accent, nil)
-
-	if len(filtered) == 0 {
-		cardBox(c, "auto-empty-card").Children(func() {
-			ui.Text(c, "No automations configured yet.").FontSize(13).FontWeight(500).TextColor(pal.Text)
-			ui.Text(c, "Pick a starter template below or create a custom cron workflow.").FontSize(12).TextColor(tk.Muted1)
+// renderAutomationRow builds one automation: state dot, name, description,
+// schedule, project and last run, with Run Now and Pause shown on hover.
+func renderAutomationRow(c *ui.Context, st *state.AppState, as *automationsPageState, item protocol.Automation) {
+	pal := theme.Current(c)
+	isSel := as.EditingID == item.ID
+	row := theme.StyleListRow(
+		ui.Row(c.Key("auto-card-"+item.ID)).FillWidth().Padding(0, theme.Space8).Gap(theme.Space8).AlignItems(ui.Center).Shrink(0),
+		pal,
+		theme.ListRowSpec{Height: theme.RowHeightPage, Selected: isSel, AccentBar: isSel},
+	)
+	showActions := row.Hovered()
+	rowFill := pal.Hover
+	if isSel {
+		rowFill = pal.Active
+	}
+	row.Children(func() {
+		openBtn := ui.ButtonBase(c.Key("auto-sel-" + item.ID)).Grow(1).FillHeight().AlignItems(ui.Center).Gap(theme.Space8).Cursor(ui.CursorPointer).Label(item.Name)
+		openBtn.OnClick(func() {
+			loadAutomationDraft(as, item)
+			fetchAutomationRuns(st, as, item.ID, false)
 		})
+		openBtn.Children(func() {
+			ui.Row(c).Size(theme.IconRow, theme.IconRow).Center().Shrink(0).Children(func() {
+				if item.Enabled {
+					theme.Dot(c, pal.Tone(theme.ToneSuccess).Solid)
+				} else {
+					hollowDot(c, pal.TextFaint)
+				}
+			})
+			rowTitle(c, item.Name).Shrink(0).MaxWidth(320)
+			if !item.Enabled {
+				theme.NeutralChip(c, "Paused")
+			}
+			if item.Description != "" {
+				theme.Small.Apply(ui.Text(c, item.Description)).TextColor(pal.TextMuted).SingleLine().Shrink(1)
+			}
+			ui.Box(c).Grow(1)
+			cell(c, theme.Mono, item.CronExpr, pal.TextMuted, colModel)
+			if as.EditingID == "" {
+				cell(c, theme.Small, projectName(st, item.ProjectID), pal.TextMuted, colAssignee)
+			}
+			ui.Row(c).Width(colPriority).AlignItems(ui.Center).Justify(ui.End).Gap(theme.Space6).Shrink(0).Children(func() {
+				if item.LastRunStatus != "" {
+					runStatusMark(c, protocol.AutomationRunStatus(item.LastRunStatus))
+				}
+			})
+		})
+		// Row actions float over the trailing columns while the row is
+		// hovered, and stay built at rest for keyboard and tests.
+		actions := ui.Row(c).
+			Absolute().Right(theme.Space4).Top(0).Bottom(0).
+			AlignItems(ui.Center).
+			Gap(theme.Space4).
+			Padding(0, 0, 0, theme.Space8).
+			Radius(theme.RowRadius).
+			Background(theme.Over(rowFill, pal.Panel))
+		if !showActions {
+			actions.Opacity(0)
+		}
+		actions.Children(func() {
+			theme.Button(c, "auto-run-"+item.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "bolt", Label: "Run Now"}).OnClick(func() {
+				triggerAutomationRun(st, item)
+			})
+			toggleLabel := "Pause"
+			if !item.Enabled {
+				toggleLabel = "Enable"
+			}
+			theme.Button(c, "auto-tog-"+item.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: toggleLabel}).OnClick(func() {
+				toggleAutomation(st, item.ID, !item.Enabled)
+			})
+		})
+	})
+}
+
+// runStatusMark shows a run status: a tonal chip when it failed, a dot and
+// Small text otherwise.
+func runStatusMark(c *ui.Context, s protocol.AutomationRunStatus) {
+	pal := theme.Current(c)
+	tone := runStatusTone(s)
+	if tone == theme.ToneDanger {
+		theme.TonalChip(c, tone, string(s))
 		return
 	}
-
-	for _, auto := range filtered {
-		item := auto
-		isSel := as.EditingID == item.ID
-		card := applyCardChrome(
-			ui.Column(c.Key("auto-card-"+item.ID)).
-				FillWidth().
-				Padding(12, 14).
-				Gap(8),
-			tk,
-		)
-		if isSel {
-			card.Border(1, pal.Accent.Alpha(0.55))
-		}
-
-		card.Children(func() {
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-				openBtn := ui.ButtonBase(c.Key("auto-sel-"+item.ID)).Grow(1).AlignItems(ui.Center).Gap(8).Label(item.Name)
-				openBtn.OnClick(func() {
-					loadAutomationDraft(as, item)
-					fetchAutomationRuns(st, as, item.ID, false)
-				})
-				openBtn.Children(func() {
-					ic := tk.Muted2
-					if item.Enabled {
-						ic = tk.PrimaryInk
-					}
-					theme.Icon(c, "bolt", 14, ic)
-					ui.Column(c).Grow(1).Gap(2).Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-							ui.Text(c, item.Name).FontSize(13.5).FontWeight(500).TextColor(pal.Text).SingleLine()
-							if item.CronExpr != "" {
-								theme.Badge(c, item.CronExpr, pal.TextSecondary, tk.Secondary)
-							}
-							if item.Enabled {
-								theme.Badge(c, "Enabled", tk.Success, pal.SuccessSoft)
-							} else {
-								theme.Badge(c, "Paused", tk.Muted1, tk.Secondary)
-							}
-						})
-						if item.Description != "" {
-							ui.Text(c, item.Description).FontSize(12).TextColor(tk.Muted1).SingleLine()
-						}
-					})
-				})
-
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-					subtleActionButton(c, "auto-run-"+item.ID, "bolt", "Run Now", false, func() {
-						triggerAutomationRun(st, item)
-					})
-					toggleLabel := "Pause"
-					if !item.Enabled {
-						toggleLabel = "Enable"
-					}
-					subtleActionButton(c, "auto-tog-"+item.ID, "", toggleLabel, false, func() {
-						toggleAutomation(st, item.ID, !item.Enabled)
-					})
-				})
-			})
-
-			// Footer metadata
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
-				ui.Text(c, "Project: "+projectName(st, item.ProjectID)).FontSize(11.5).TextColor(tk.Muted1)
-				if item.ModelID != "" {
-					ui.Text(c, "Model: "+item.ModelID).FontSize(11.5).TextColor(tk.Muted1)
-				}
-				if item.LastRunStatus != "" {
-					fg, bg := runStatusColors(pal, protocol.AutomationRunStatus(item.LastRunStatus))
-					theme.Badge(c, "Last: "+item.LastRunStatus, fg, bg)
-				}
-			})
-		})
-	}
+	ui.Row(c).AlignItems(ui.Center).Gap(theme.Space6).Shrink(0).Children(func() {
+		theme.Dot(c, pal.Tone(tone).Solid)
+		theme.Small.Apply(ui.Text(c, string(s))).TextColor(pal.TextSecondary).SingleLine()
+	})
 }
 
 func renderStarterTemplatesSection(c *ui.Context, st *state.AppState, as *automationsPageState) {
 	pal := theme.Current(c)
-	tk := novaStyle(pal)
-	novaSectionHeading(c, "Starter templates", nil)
-
-	ui.Row(c.Key("auto-templates-row")).FillWidth().Wrap().Gap(10).Children(func() {
-		for i, tmpl := range starterAutomationTemplates {
-			t := tmpl
-			applyCardChrome(
-				ui.Column(c.Key(fmt.Sprintf("auto-tmpl-%d", i))).
-					Width(250).
-					Padding(12).
-					Gap(8),
-				tk,
-			).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(7).Children(func() {
-					theme.Icon(c, t.Icon, 14, tk.PrimaryInk)
-					ui.Text(c, t.Name).FontSize(13).FontWeight(500).TextColor(pal.Text)
-				})
-				ui.Text(c, t.Description).FontSize(11.5).TextColor(tk.Muted1)
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-					theme.Badge(c, t.CronExpr, pal.TextSecondary, tk.Secondary)
-					subtleActionButton(c, fmt.Sprintf("auto-use-tmpl-%d", i), "plus", "Use", false, func() {
-						startNewAutomationDraft(as, st, t)
+	ui.Column(c.Key("auto-templates")).FillWidth().Gap(theme.Space4).Children(func() {
+		groupLabel(c, "auto-templates-hdr", "Starter templates", -1, ui.Color{})
+		ui.Row(c.Key("auto-templates-row")).FillWidth().Wrap().Gap(theme.Space12).Padding(0, theme.Space8).AlignItems(ui.Stretch).Children(func() {
+			for i, tmpl := range starterAutomationTemplates {
+				t := tmpl
+				theme.Card(c.Key(fmt.Sprintf("auto-tmpl-%d", i))).
+					Width(260).
+					Padding(theme.Space12).
+					Gap(theme.Space6).
+					Children(func() {
+						ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
+							theme.Icon(c, t.Icon, theme.IconRow, pal.TextMuted)
+							theme.BodyStrong.Apply(ui.Text(c, t.Name)).TextColor(pal.Text).SingleLine()
+						})
+						theme.Small.Apply(ui.Text(c, t.Description)).TextColor(pal.TextSecondary).LineHeight(1.4)
+						ui.Box(c).Grow(1)
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Margin(theme.Space4, 0, 0, 0).Children(func() {
+							theme.Mono.Apply(ui.Text(c, t.CronExpr)).TextColor(pal.TextMuted)
+							theme.Button(c, fmt.Sprintf("auto-use-tmpl-%d", i), theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Icon: "plus", Label: "Use"}).OnClick(func() {
+								startNewAutomationDraft(as, st, t)
+							})
+						})
 					})
-				})
-			})
-		}
+			}
+		})
 	})
 }
 
 func renderAutomationEditorPanel(c *ui.Context, st *state.AppState, as *automationsPageState) {
 	pal := theme.Current(c)
-	tk := novaStyle(pal)
 	isNew := as.EditingID == "new"
 
 	ui.Column(c.Key("auto-editor-panel")).
@@ -338,37 +371,38 @@ func renderAutomationEditorPanel(c *ui.Context, st *state.AppState, as *automati
 		Shrink(0).
 		Clip().
 		Children(func() {
-			ui.Row(c).FillWidth().Height(44).Padding(0, 14).AlignItems(ui.Center).Justify(ui.SpaceBetween).Shrink(0).Children(func() {
+			ui.Row(c).FillWidth().Height(theme.PageBarHeight).Padding(0, theme.Space8, 0, theme.Space20).AlignItems(ui.Center).Justify(ui.SpaceBetween).Shrink(0).Children(func() {
 				title := "Edit Automation"
 				if isNew {
 					title = "New Automation"
 				}
-				ui.Text(c, title).FontSize(13.5).FontWeight(500).TextColor(pal.Text)
-				theme.IconButton(c.Key("auto-ed-close"), "xmark", "Close editor", false).OnClick(func() {
+				theme.Caption.Apply(ui.Text(c, title)).TextColor(pal.TextMuted)
+				theme.Button(c, "auto-ed-close", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: "xmark", Tooltip: "Close editor"}).OnClick(func() {
 					as.EditingID = ""
 				})
 			})
-			hairlineH(c, tk)
 
 			ui.Scroll(c.Key("auto-ed-scroll")).
 				TrackScroll(&as.EditorScroll).
 				Grow(1).
 				FillWidth().
-				Padding(16).
-				Gap(12).
+				Padding(theme.Space4, theme.Space20, theme.Space24, theme.Space20).
+				Gap(theme.Space8).
 				Children(func() {
-					ui.Text(c, "Name").FontSize(11.5).Bold().TextColor(pal.TextMuted)
-					ui.TextInput(c.Key("auto-ed-name"), &as.DraftName).FillWidth().Placeholder("Daily PR Digest")
+					theme.Heading.Apply(ui.Text(c, nonEmpty(as.DraftName, "Untitled automation"))).TextColor(pal.Text).SingleLine().Margin(0, 0, theme.Space8, 0)
 
-					ui.Text(c, "Description").FontSize(11.5).Bold().TextColor(pal.TextMuted)
-					ui.TextInput(c.Key("auto-ed-desc"), &as.DraftDesc).FillWidth().Placeholder("Short summary of what this automation does...")
+					formLabel(c, "Name")
+					theme.Field(c.Key("auto-ed-name"), &as.DraftName, theme.FieldSpec{}).FillWidth().Placeholder("Daily PR Digest")
 
-					ui.Text(c, "Prompt").FontSize(11.5).Bold().TextColor(pal.TextMuted)
+					formLabel(c, "Description")
+					theme.Field(c.Key("auto-ed-desc"), &as.DraftDesc, theme.FieldSpec{}).FillWidth().Placeholder("Short summary of what this automation does...")
+
+					formLabel(c, "Prompt")
 					ui.TextArea(c.Key("auto-ed-prompt"), &as.DraftPrompt).FillWidth().Height(110).Placeholder("Instructions for the agent run...")
 
-					ui.Text(c, "Cron Schedule").FontSize(11.5).Bold().TextColor(pal.TextMuted)
-					ui.TextInput(c.Key("auto-ed-cron"), &as.DraftCron).FillWidth().Placeholder("0 9 * * 1-5")
-					ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
+					formLabel(c, "Cron Schedule")
+					theme.Field(c.Key("auto-ed-cron"), &as.DraftCron, theme.FieldSpec{Mono: true}).FillWidth().Placeholder("0 9 * * 1-5")
+					ui.Row(c).FillWidth().Wrap().Gap(theme.Space4).Children(func() {
 						presets := []struct{ label, expr string }{
 							{"Hourly", "0 * * * *"},
 							{"Daily 9am", "0 9 * * *"},
@@ -384,59 +418,62 @@ func renderAutomationEditorPanel(c *ui.Context, st *state.AppState, as *automati
 					})
 
 					// Target Project / Provider / Model
-					ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
-						renderThreadFilterMenu(c, "auto-ed-proj", "Project", as.DraftProjID, func(m *ui.Menu) {
-							if m.Item("Scratch (no project)").Radio(as.DraftProjID == "").Chosen() {
-								as.DraftProjID = ""
-							}
-							for _, pr := range st.Projects {
-								id := pr.ID
-								if m.Item(pr.Name).Radio(as.DraftProjID == id).Chosen() {
-									as.DraftProjID = id
+					ui.Column(c).FillWidth().Margin(theme.Space8, 0, 0, 0).Children(func() {
+						propRow(c, "Project", func() {
+							propMenu(c, "auto-ed-proj", "Project", projectName(st, as.DraftProjID), func(m *ui.Menu) {
+								if m.Item("Scratch (no project)").Radio(as.DraftProjID == "").Chosen() {
+									as.DraftProjID = ""
 								}
-							}
-						}, projectName(st, as.DraftProjID))
-
-						renderThreadFilterMenu(c, "auto-ed-prov", "Provider", as.DraftProvID, func(m *ui.Menu) {
-							groups := groupedPageProviders(st)
-							if len(groups) == 0 {
-								m.Item("No CLI providers discovered yet").Disabled(true)
-								return
-							}
-							for _, grp := range groups {
-								g := grp
-								if m.Item(g.ProviderName).Radio(as.DraftProvID == g.ProviderID).Chosen() {
-									as.DraftProvID = g.ProviderID
-									_, nextModel := resolvePageDefaultModel(st, g.ProviderID)
-									as.DraftModel = nextModel
+								for _, pr := range st.Projects {
+									id := pr.ID
+									if m.Item(pr.Name).Radio(as.DraftProjID == id).Chosen() {
+										as.DraftProjID = id
+									}
 								}
-							}
-						}, providerDisplayName(st, as.DraftProvID))
-
-						renderThreadFilterMenu(c, "auto-ed-model", "Model", as.DraftModel, func(m *ui.Menu) {
-							buildGroupedModelMenu(m, st, as.DraftProvID, as.DraftModel, "", func(provID, modelID string) {
-								as.DraftProvID = provID
-								as.DraftModel = modelID
 							})
-						}, modelLabelOrFallback(st, as.DraftProvID, as.DraftModel))
-
-						renderThreadFilterMenu(c, "auto-ed-perm", "Access", string(as.DraftPerm), func(m *ui.Menu) {
-							for _, opt := range automationPermissionOptions {
-								mode := opt.mode
-								if m.Item(opt.label).Radio(as.DraftPerm == mode).Chosen() {
-									as.DraftPerm = mode
+						})
+						propRow(c, "Provider", func() {
+							propMenu(c, "auto-ed-prov", "Provider", nonEmpty(providerDisplayName(st, as.DraftProvID), "Default"), func(m *ui.Menu) {
+								groups := groupedPageProviders(st)
+								if len(groups) == 0 {
+									m.Item("No CLI providers discovered yet").Disabled(true)
+									return
 								}
-							}
-						}, automationPermissionLabel(as.DraftPerm))
-					})
-
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Padding(4, 0).Children(func() {
-						ui.Text(c, "Schedule Enabled").FontSize(12.5).TextColor(pal.Text)
-						ui.Switch(c.Key("auto-ed-enabled"), &as.DraftEnable)
+								for _, grp := range groups {
+									g := grp
+									if m.Item(g.ProviderName).Radio(as.DraftProvID == g.ProviderID).Chosen() {
+										as.DraftProvID = g.ProviderID
+										_, nextModel := resolvePageDefaultModel(st, g.ProviderID)
+										as.DraftModel = nextModel
+									}
+								}
+							})
+						})
+						propRow(c, "Model", func() {
+							propMenu(c, "auto-ed-model", "Model", nonEmpty(modelLabelOrFallback(st, as.DraftProvID, as.DraftModel), "Default"), func(m *ui.Menu) {
+								buildGroupedModelMenu(m, st, as.DraftProvID, as.DraftModel, "", func(provID, modelID string) {
+									as.DraftProvID = provID
+									as.DraftModel = modelID
+								})
+							})
+						})
+						propRow(c, "Access", func() {
+							propMenu(c, "auto-ed-perm", "Access", automationPermissionLabel(as.DraftPerm), func(m *ui.Menu) {
+								for _, opt := range automationPermissionOptions {
+									mode := opt.mode
+									if m.Item(opt.label).Radio(as.DraftPerm == mode).Chosen() {
+										as.DraftPerm = mode
+									}
+								}
+							})
+						})
+						propRow(c, "Schedule Enabled", func() {
+							ui.Switch(c.Key("auto-ed-enabled"), &as.DraftEnable)
+						})
 					})
 
 					// Save / Run / Delete bar
-					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).Gap(8).Children(func() {
+					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).Gap(theme.Space8).Margin(theme.Space12, 0, 0, 0).Children(func() {
 						if !isNew {
 							subtleActionButton(c, "auto-ed-delete", "trash", "Delete", true, func() {
 								delID := as.EditingID
@@ -449,7 +486,7 @@ func renderAutomationEditorPanel(c *ui.Context, st *state.AppState, as *automati
 						} else {
 							ui.Box(c)
 						}
-						ui.Row(c).Gap(8).Children(func() {
+						ui.Row(c).Gap(theme.Space8).Children(func() {
 							if !isNew {
 								subtleActionButton(c, "auto-ed-run-now", "bolt", "Run Now", false, func() {
 									for _, a := range st.Automations {
@@ -468,7 +505,7 @@ func renderAutomationEditorPanel(c *ui.Context, st *state.AppState, as *automati
 
 					// Run History Table
 					if !isNew {
-						hairlineH(c, tk)
+						ui.Box(c).Height(theme.Space16)
 						renderAutomationRunHistory(c, st, as, as.EditingID)
 					}
 				})
@@ -477,59 +514,53 @@ func renderAutomationEditorPanel(c *ui.Context, st *state.AppState, as *automati
 
 func renderAutomationRunHistory(c *ui.Context, st *state.AppState, as *automationsPageState, autoID string) {
 	pal := theme.Current(c)
-	tk := novaStyle(pal)
 	ensureAutomationMaps(as)
 	if !as.RunsFetched[autoID] && !as.RunsLoading[autoID] {
 		fetchAutomationRuns(st, as, autoID, false)
 	}
 	runs := st.AutomationRuns[autoID]
-	ui.Column(c.Key("auto-runs-"+autoID)).FillWidth().Gap(8).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			ui.Text(c, "Run History").FontSize(12.5).FontWeight(500).TextColor(pal.Text)
-			ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-				theme.Badge(c, fmt.Sprintf("%d runs", len(runs)), tk.Muted1, tk.Secondary)
-				theme.IconButton(c.Key("auto-runs-refresh-"+autoID), "arrow.clockwise", "Refresh runs", false).OnClick(func() {
-					fetchAutomationRuns(st, as, autoID, true)
-				})
+	ui.Column(c.Key("auto-runs-" + autoID)).FillWidth().Gap(theme.Space4).Children(func() {
+		theme.SectionLabel(c, theme.SectionLabelSpec{Title: "Run History", Count: fmt.Sprintf("%d", len(runs)), Trailing: func() {
+			theme.Button(c, "auto-runs-refresh-"+autoID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.clockwise", Tooltip: "Refresh runs"}).OnClick(func() {
+				fetchAutomationRuns(st, as, autoID, true)
 			})
-		})
+		}}).Padding(0)
 		if len(runs) == 0 {
-			ui.Text(c, "No runs recorded yet. Click Run Now to test.").FontSize(12).TextColor(tk.Muted2)
+			theme.Small.Apply(ui.Text(c, "No runs recorded yet. Click Run Now to test.")).TextColor(pal.TextMuted)
 			return
 		}
-		for _, r := range runs {
-			run := r
-			fg, bg := runStatusColors(pal, run.Status)
-			applyCardChrome(
+		theme.CardSurface(ui.Column(c), pal).FillWidth().Dividers(theme.HairlineWidth, pal.Hairline).Children(func() {
+			for _, r := range runs {
+				run := r
 				ui.Row(c.Key("auto-run-row-"+run.ID)).
 					FillWidth().
-					Padding(8, 10).
+					MinHeight(theme.RowHeightPage).
+					Padding(theme.Space4, theme.Space8, theme.Space4, theme.Space12).
 					AlignItems(ui.Center).
 					Justify(ui.SpaceBetween).
-					Gap(8),
-				tk,
-			).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-					theme.Badge(c, string(run.Status), fg, bg)
-					ui.Text(c, run.Trigger).FontSize(11.5).TextColor(tk.Muted1)
-					ui.Text(c, formatRelTime(run.StartedAt)).FontSize(11.5).TextColor(tk.Muted2)
+					Gap(theme.Space8).Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space8).Children(func() {
+						runStatusMark(c, run.Status)
+						theme.Small.Apply(ui.Text(c, run.Trigger)).TextColor(pal.TextMuted)
+						theme.Tabular(theme.Small.Apply(ui.Text(c, formatRelTime(run.StartedAt)))).TextColor(pal.TextFaint)
+					})
+					ui.Row(c).AlignItems(ui.Center).Gap(theme.Space4).Shrink(0).Children(func() {
+						if run.Status == protocol.AutomationRunRunning || run.Status == protocol.AutomationRunPending {
+							runID := run.ID
+							subtleActionButton(c, "auto-run-cancel-"+runID, "xmark", "Cancel Run", true, func() {
+								cancelAutomationRun(st, as, autoID, runID)
+							})
+						}
+						if run.ThreadID != "" {
+							tid := run.ThreadID
+							subtleActionButton(c, "auto-run-open-"+run.ID, "bubble.left.and.bubble.right", "Open Thread", false, func() {
+								st.OpenOrFocusThread(tid)
+							})
+						}
+					})
 				})
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-					if run.Status == protocol.AutomationRunRunning || run.Status == protocol.AutomationRunPending {
-						runID := run.ID
-						subtleActionButton(c, "auto-run-cancel-"+runID, "xmark", "Cancel Run", true, func() {
-							cancelAutomationRun(st, as, autoID, runID)
-						})
-					}
-					if run.ThreadID != "" {
-						tid := run.ThreadID
-						subtleActionButton(c, "auto-run-open-"+run.ID, "bubble.left.and.bubble.right", "Open Thread", false, func() {
-							st.OpenOrFocusThread(tid)
-						})
-					}
-				})
-			})
-		}
+			}
+		})
 	})
 }
 
@@ -750,15 +781,20 @@ func cancelAutomationRun(st *state.AppState, as *automationsPageState, autoID, r
 	})
 }
 
-func runStatusColors(pal theme.Palette, s protocol.AutomationRunStatus) (ui.Color, ui.Color) {
+func runStatusTone(s protocol.AutomationRunStatus) theme.Tone {
 	switch s {
 	case protocol.AutomationRunSucceeded:
-		return pal.Success, pal.SuccessSoft
+		return theme.ToneSuccess
 	case protocol.AutomationRunFailed:
-		return pal.Danger, pal.DangerSoft
+		return theme.ToneDanger
 	case protocol.AutomationRunRunning:
-		return pal.Accent, pal.AccentSoft
+		return theme.ToneAccent
 	default:
-		return pal.Warning, pal.WarningSoft
+		return theme.ToneWarning
 	}
+}
+
+// formLabel builds the caption over a form field.
+func formLabel(c *ui.Context, text string) {
+	theme.Caption.Apply(ui.Text(c, text)).TextColor(theme.Current(c).TextMuted).Margin(theme.Space8, 0, 0, 0)
 }
