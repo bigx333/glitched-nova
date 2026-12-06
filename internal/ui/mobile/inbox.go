@@ -679,7 +679,7 @@ func threadMatchesQuery(st *state.AppState, th protocol.Thread, q string) bool {
 }
 
 // threadMetaLine is the meta line of a thread row: the launch step while a
-// thread sets up, else project and host, and when it is snoozed, until when.
+// thread sets up, else, when it is snoozed, until when, then project and host.
 func threadMetaLine(st *state.AppState, th protocol.Thread) string {
 	if pl := st.PendingLaunch(th.ID); pl != nil && !pl.Failed {
 		if stepLbl := st.ActivePendingStepLabel(th.ID); stepLbl != "" {
@@ -687,14 +687,15 @@ func threadMetaLine(st *state.AppState, th protocol.Thread) string {
 		}
 	}
 	var parts []string
+	// The wake time leads so that only project and host ellipsize.
+	if th.Disposition == protocol.DispositionSnoozed && th.SnoozedUntil != nil && !th.SnoozedUntil.IsZero() {
+		parts = append(parts, "Until "+th.SnoozedUntil.Local().Format("Mon 3:04 PM"))
+	}
 	if proj := projectNameByID(st, th.ProjectID); proj != "" {
 		parts = append(parts, proj)
 	}
 	if host := st.HostDisplayName(th.HostID); host != "" {
 		parts = append(parts, host)
-	}
-	if th.Disposition == protocol.DispositionSnoozed && th.SnoozedUntil != nil && !th.SnoozedUntil.IsZero() {
-		parts = append(parts, "until "+th.SnoozedUntil.Local().Format("Mon 3:04 PM"))
 	}
 	return strings.Join(parts, " · ")
 }
