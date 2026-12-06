@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -50,6 +51,8 @@ type mockMobileBackend struct {
 	cloneFunc        func(p protocol.ProjectCloneParams) (protocol.ProjectCloneResult, error)
 	promptSuggestions map[string]*protocol.PromptSuggestionDelta
 	promptSugErr      error
+	listMessagesCalls int
+	listMessagesErr   error
 }
 
 type rpcCallRecord struct {
@@ -236,6 +239,12 @@ func (m *mockMobileBackend) ListProviders(_ context.Context) (protocol.ProviderL
 }
 
 func (m *mockMobileBackend) ListMessages(_ context.Context, _ protocol.MessageListParams) (protocol.MessageListResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.listMessagesCalls++
+	if m.listMessagesErr != nil {
+		return protocol.MessageListResult{}, m.listMessagesErr
+	}
 	return protocol.MessageListResult{}, nil
 }
 
@@ -3291,5 +3300,78 @@ func TestMobileUserMessageRendersMarkdown(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("first line\nsecond line") {
 		t.Fatalf("expected a single newline to render as a line break in the mobile bubble; texts=%q", tt.Texts())
+	}
+}
+
+func TestMobileEnsureThreadMessagesErrorBackoff(t *testing.T) {
+	be := &mockMobileBackend{
+		listMessagesErr: errors.New("thread not found"),
+	}
+	st := seededAppState(be, &mockMobileHubs{})
+	now := time.Now()
+	const tid = "th-mob-list-err"
+	st.UpsertThread(protocol.Thread{
+		ID:        tid,
+		Title:     "Missing mobile thread",
+		Status:    protocol.ThreadStatusIdle,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	delete(st.ActiveMessages, tid)
+
+	sh := NewShell()
+	sh.ActiveThreadID = tid
+	tt := newPhoneTester(st, sh)
+
+	for range 10 {
+		tt.Frame()
+	}
+
+	be.mu.Lock()
+	calls := be.listMessagesCalls
+	be.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("expected ListMessages called exactly 1 time across 10 frames on error, got %d", calls)
+	}
+
+	// Explicit force=true resets backoff and invokes ListMessages once more.
+	ensureThreadMessages(st, sh, tid, true)
+	for range 5 {
+		tt.Frame()
+	}
+
+	be.mu.Lock()
+	callsAfterForce := be.listMessagesCalls
+	be.mu.Unlock()
+	if callsAfterForce != 2 {
+		t.Fatalf("expected force=true to trigger 1 additional ListMessages call (total 2), got %d", callsAfterForce)
+	}
+
+	// ErrBackendUnavailable marks the thread loaded immediately without storming.
+	const tidUnavail = "th-mob-unavail"
+	st.UpsertThread(protocol.Thread{
+		ID:        tidUnavail,
+		Title:     "Unavailable thread",
+		Status:    protocol.ThreadStatusIdle,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	be.mu.Lock()
+	be.listMessagesErr = state.ErrBackendUnavailable
+	be.listMessagesCalls = 0
+	be.mu.Unlock()
+
+	sh.ActiveThreadID = tidUnavail
+	for range 10 {
+		tt.Frame()
+	}
+	be.mu.Lock()
+	unavailCalls := be.listMessagesCalls
+	be.mu.Unlock()
+	if unavailCalls != 1 {
+		t.Fatalf("expected ErrBackendUnavailable to call ListMessages 1 time, got %d", unavailCalls)
+	}
+	if !sh.MessagesLoaded[tidUnavail] {
+		t.Fatalf("expected MessagesLoaded[%q] = true on ErrBackendUnavailable", tidUnavail)
 	}
 }
