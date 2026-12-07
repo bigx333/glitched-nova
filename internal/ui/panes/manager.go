@@ -307,6 +307,21 @@ func (m *Manager) RendererForThread(st *state.AppState, threadID string, chatRen
 	}
 }
 
+// activePaneMemo follows whether leafID is threadID's active pane. A thread
+// with no layout (a pane rendered on its own) keeps active as given.
+func activePaneMemo(st *state.AppState, threadID, leafID string, active bool) *ui.Memo[bool] {
+	return ui.NewMemo(func() bool {
+		if st == nil || threadID == "" || leafID == "" {
+			return active
+		}
+		_ = st.Track(state.DomainTiles)
+		if l, ok := st.Layouts[threadID]; ok && l != nil {
+			return l.ActivePaneID == leafID
+		}
+		return active
+	})
+}
+
 // postUI marshals background goroutine state updates onto the UI thread via
 // st.Dispatch (win.Update) when a live MyGo window is attached, or queues them
 // for drainPending at the start of the next RenderPane pass in headless mode.

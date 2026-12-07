@@ -234,7 +234,10 @@ func buildRouteRenderer(paneMgr *panes.Manager, pg *pages.Pages) shell.RouteRend
 	routes.RenderThread = func(st *state.AppState, threadID string) ui.Element {
 		var paneRenderer tile.PaneRenderer
 		if paneMgr != nil {
-			paneMgr.PruneThread(threadID, st.LayoutForThread(threadID))
+			// The route mounts once per thread; prune as tabs and leaves close.
+			ui.Watch(func() uint64 { return st.Track(state.DomainTiles) }, func(_, _ uint64) {
+				paneMgr.PruneThread(threadID, st.LayoutForThread(threadID))
+			})
 			paneRenderer = paneMgr.RendererForThread(st, threadID, nil)
 		}
 		return thread.ThreadWorkspaceView(st, threadID, paneRenderer)

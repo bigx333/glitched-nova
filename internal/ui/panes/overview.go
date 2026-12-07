@@ -373,6 +373,7 @@ func (m *Manager) renderOverviewTodos(st *state.AppState, threadID string, os *o
 						next := !os.showNewTodo.Peek()
 						os.showNewTodo.Set(next)
 						if next {
+							ui.Flush()
 							os.todoInput.Focus()
 						}
 					})

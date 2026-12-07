@@ -206,18 +206,19 @@ func (m *Manager) renderShell(st *state.AppState, threadID string, tab state.Pan
 
 	targetChanged := (workspaceRoot != "" && workspaceRoot != prevCwd) || (hostID != "" && hostID != prevHostID)
 	if sh.term.Peek() == nil && !sh.connecting.Peek() && (!attempted || targetChanged) && m.TerminalOpener != nil {
-		m.attachShell(c, st, sh, threadID, leafID, workspaceRoot, sessionID)
+		c.Post(func() { m.attachShell(c, st, sh, threadID, leafID, workspaceRoot, sessionID) })
 	}
 
 	root := ui.Column().Key("pane-shell-"+key).
 		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), panelBg())
 
 	// Scoped Cmd+F toggles ShellFindBar; Esc closes it while open.
-	if active {
+	ui.Show(activePaneMemo(st, threadID, leafID, active), func() {
 		ui.Shortcut(ui.Cmd, ui.KeyF, func() {
 			open := !sh.findOpen.Peek()
 			sh.findOpen.Set(open)
 			if open {
+				ui.Flush()
 				sh.findInput.Focus()
 			} else if t := sh.term.Peek(); t != nil {
 				t.EndSearch()
@@ -231,7 +232,7 @@ func (m *Manager) renderShell(st *state.AppState, threadID string, tab state.Pan
 				}
 			})
 		})
-	}
+	})
 
 	root.Children(func() {
 		// Shell toolbar: cwd/session indicator, Find toggle, Reconnect/Restart, Clear
@@ -295,6 +296,7 @@ func (m *Manager) renderShell(st *state.AppState, threadID string, tab state.Pan
 						next := !sh.findOpen.Peek()
 						sh.findOpen.Set(next)
 						if next {
+							ui.Flush()
 							sh.findInput.Focus()
 						} else if t := sh.term.Peek(); t != nil {
 							t.EndSearch()

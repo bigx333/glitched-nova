@@ -300,6 +300,7 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 					next := !fs.showNewFile.Peek()
 					fs.showNewFile.Set(next)
 					if next {
+						ui.Flush()
 						fs.newFileHandle.Focus()
 					}
 				})
@@ -1121,8 +1122,9 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), panelBg())
 
 	// Scoped Cmd+S save shortcut when this file pane is active.
-	if active && tab.Kind != state.PaneAttachment {
-		ui.Show(func() bool { return fs.fileKind.Get() != "binary" }, func() {
+	if tab.Kind != state.PaneAttachment {
+		activePane := activePaneMemo(st, threadID, leafID, active)
+		ui.Show(func() bool { return activePane.Get() && fs.fileKind.Get() != "binary" }, func() {
 			ui.Shortcut(ui.Cmd, ui.KeyS, func() {
 				m.saveFileContent(c, st, threadID, leafID, tab.ID, fs)
 			})

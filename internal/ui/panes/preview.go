@@ -504,14 +504,17 @@ func (m *Manager) reloadBrowserTab(st *state.AppState, bt *browserTab) {
 	bt.bumpNav()
 }
 
-func (m *Manager) renderBrowser(st *state.AppState, threadID string, tab state.PaneTab, _ string, active bool) ui.Element {
+func (m *Manager) renderBrowser(st *state.AppState, threadID string, tab state.PaneTab, leafID string, active bool) ui.Element {
 	c := ui.Current()
 	key := paneKey(threadID, tab.ID)
 	br := m.browserTabForPane(threadID, tab.ID, tab.Path)
-	if active {
-		m.setActiveBrowserID(br.id)
-	}
-	m.ensureBrowserPage(st, br)
+	ui.Watch(activePaneMemo(st, threadID, leafID, active).Get, func(on, _ bool) {
+		if on {
+			m.setActiveBrowserID(br.id)
+		}
+	})
+	// ensureBrowserPage writes signals, which a view body may not do.
+	c.Post(func() { m.ensureBrowserPage(st, br) })
 
 	root := ui.Column().Key("pane-browser-"+key).
 		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), panelBg())
@@ -769,19 +772,21 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 		}
 	}
 
-	applyTabPath(tab.Path)
 	isFilePreview := ui.NewMemo(func() bool {
 		return strings.HasPrefix(strings.ToLower(ps.activeURL.Get()), "file://") || tab.ResourceID == "visual"
 	})
 
-	if !ps.loaded && !ps.loading {
-		if isFilePreview.Peek() {
-			ps.loaded = true
-		} else {
-			m.loadListeningPorts(c, st, ps, threadID)
+	// Both write signals, which a view body may not do.
+	c.Post(func() {
+		applyTabPath(tab.Path)
+		if !ps.loaded && !ps.loading {
+			if isFilePreview.Peek() {
+				ps.loaded = true
+			} else {
+				m.loadListeningPorts(c, st, ps, threadID)
+			}
 		}
-	}
-	ps.ensureWebView(st)
+	})
 	ui.Watch(ps.activeURL.Get, func(_, _ string) {
 		ps.ensureWebView(st)
 	})

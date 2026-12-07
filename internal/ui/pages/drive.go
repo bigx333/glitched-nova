@@ -916,11 +916,14 @@ func (p *Pages) renderDriveEditorPane(st *state.AppState, ds *drivePageState, ac
 						if ds.Contents[vid] != nil {
 							content = ds.Contents[vid][curPath]
 						}
-						if ds.LoadedVolID != vid || ds.LoadedPath != curPath || ds.EditorState == nil {
-							ds.LoadedVolID = vid
-							ds.LoadedPath = curPath
-							ds.EditorState = editorStateFor(content, curPath, false, st.Preferences.CodeFontSize)
+						// A State per mount: DynamicOn makes this view before the
+						// old one's cleanup clears the State it was given. The
+						// open file keeps its buffer and unsaved edits.
+						ed := editorStateFor(content, curPath, false, st.Preferences.CodeFontSize)
+						if ds.LoadedVolID == vid && ds.LoadedPath == curPath && ds.EditorState != nil {
+							ed.Buffer = ds.EditorState.Buffer
 						}
+						ds.LoadedVolID, ds.LoadedPath, ds.EditorState = vid, curPath, ed
 						editor.View(ds.EditorState).Key("drv-code-editor-"+vid).Style(style.Grow(1), style.Width(style.Fill))
 					})
 				})

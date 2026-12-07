@@ -487,3 +487,42 @@ func TestTileMenusAndTrailingControls(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestTileRemountsOnPathChangeExceptBrowser(t *testing.T) {
+	st := state.NewAppState(nil)
+	tid := "thread-path-key"
+	mounts := map[string]int{}
+	renderer := func(tab state.PaneTab, leafID string, active bool) ui.Element {
+		mounts[tab.ID]++
+		return ui.Text(tab.Title)
+	}
+	brID := st.OpenPaneTab(tid, "side", state.PaneTab{Kind: state.PaneBrowser, Title: "Browser", Path: "https://a.example"})
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(false, s.Color{})
+		tile.Surface(st, tid, renderer)
+	}, 1200, 700)
+
+	setPath := func(tabID, path string) {
+		side := st.LayoutForThread(tid).Root.FindNode("side")
+		for i := range side.Tabs {
+			if side.Tabs[i].ID == tabID {
+				side.Tabs[i].Path = path
+			}
+		}
+		st.Touch(state.DomainTiles)
+		tt.Frame()
+	}
+
+	setPath(brID, "https://b.example")
+	if got := mounts[brID]; got != 1 {
+		t.Fatalf("browser pane mounted %d times after its URL changed, want 1", got)
+	}
+
+	fileID := st.OpenPaneTab(tid, "side", state.PaneTab{Kind: state.PaneFile, Title: "File", Path: "a.go"})
+	tt.Frame()
+	setPath(fileID, "b.go")
+	if got := mounts[fileID]; got != 2 {
+		t.Fatalf("file pane mounted %d times after its path changed, want 2", got)
+	}
+	assertReactiveClean(t, tt)
+}

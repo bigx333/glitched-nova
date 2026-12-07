@@ -579,13 +579,19 @@ func renderLeaf(
 				if tab == nil {
 					return activeTabKey{}
 				}
-				return activeTabKey{
+				k := activeTabKey{
 					hasTab:     true,
 					tabID:      tab.ID,
 					kind:       tab.Kind,
 					resourceID: tab.ResourceID,
 					path:       tab.Path,
 				}
+				// A browser pane writes its own URL into Path as it
+				// navigates; remounting on that would drop its omnibox.
+				if tab.Kind == state.PaneBrowser {
+					k.path = ""
+				}
+				return k
 			}, func(k activeTabKey) {
 				if !k.hasTab {
 					theme.EmptyState("square.dashed", "Empty pane", "Use + to open Diffs, Files, Shell, Overview, or Preview.", nil)

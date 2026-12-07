@@ -57,9 +57,6 @@ type pullsPageState struct {
 	CommentDraft  *ui.Signal[string]
 	ReviewDraft   *ui.Signal[string]
 	ReviewEvent   *ui.Signal[int] // 0=Comment, 1=Approve, 2=Request Changes
-	LoadedDiffID  string
-	LoadedFile    string
-	DiffState     editor.DiffState
 
 	// New PR dialog
 	NewModalOpen *ui.Signal[bool]
@@ -374,8 +371,6 @@ func fetchPullDiff(st *state.AppState, ps *pullsPageState, pr protocol.PullReque
 			return
 		}
 		ps.DiffFiles[prID] = res.Files
-		ps.LoadedDiffID = ""
-		ps.LoadedFile = ""
 		ps.diffRev.Set(ps.diffRev.Peek() + 1)
 	})
 }
@@ -1360,43 +1355,41 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 							idx = 0
 						}
 						cur := files[idx]
-						if ps.LoadedDiffID != prID || ps.LoadedFile != cur.Path {
-							ps.LoadedDiffID = prID
-							ps.LoadedFile = cur.Path
-							ps.DiffState = editor.DiffState{
-								Old:        editor.NewBuffer(cur.OldContent),
-								New:        editor.NewBuffer(cur.NewContent),
-								Font:       editor.Font{Family: "monospace", Size: max(st.Preferences.CodeFontSize, 12)},
-								LineHeight: 1.45,
-								Wrap:       true,
+						// A DiffState per mount: DynamicOn makes this view before
+						// the old one's cleanup clears the DiffState it was given.
+						d := &editor.DiffState{
+							Old:        editor.NewBuffer(cur.OldContent),
+							New:        editor.NewBuffer(cur.NewContent),
+							Font:       editor.Font{Family: "monospace", Size: max(st.Preferences.CodeFontSize, 12)},
+							LineHeight: 1.45,
+							Wrap:       true,
+						}
+						if lang := editor.LanguageFor(cur.Path); lang != nil {
+							d.Old.SetLanguage(lang)
+							d.New.SetLanguage(lang)
+						}
+						if cur.Patch != "" {
+							parsed, err := editor.ParsePatch(cur.Patch)
+							if err != nil || len(parsed) == 0 {
+								wrapped := fmt.Sprintf("--- a/%s\n+++ b/%s\n%s", cur.Path, cur.Path, cur.Patch)
+								parsed, err = editor.ParsePatch(wrapped)
 							}
-							if lang := editor.LanguageFor(cur.Path); lang != nil {
-								ps.DiffState.Old.SetLanguage(lang)
-								ps.DiffState.New.SetLanguage(lang)
-							}
-							if cur.Patch != "" {
-								parsed, err := editor.ParsePatch(cur.Patch)
-								if err != nil || len(parsed) == 0 {
-									wrapped := fmt.Sprintf("--- a/%s\n+++ b/%s\n%s", cur.Path, cur.Path, cur.Patch)
-									parsed, err = editor.ParsePatch(wrapped)
+							if err == nil && len(parsed) > 0 {
+								if cur.OldContent != "" || cur.NewContent != "" {
+									_ = d.SetPatchFiles(parsed[0], cur.OldContent, cur.NewContent)
+								} else {
+									d.SetPatch(parsed[0])
 								}
-								if err == nil && len(parsed) > 0 {
-									if cur.OldContent != "" || cur.NewContent != "" {
-										_ = ps.DiffState.SetPatchFiles(parsed[0], cur.OldContent, cur.NewContent)
-									} else {
-										ps.DiffState.SetPatch(parsed[0])
-									}
-								} else if cur.OldContent == "" && cur.NewContent == "" {
-									ps.DiffState.New = editor.NewBuffer(cur.Patch)
-								}
+							} else if cur.OldContent == "" && cur.NewContent == "" {
+								d.New = editor.NewBuffer(cur.Patch)
 							}
 						}
 						if k.layout == 1 {
-							ps.DiffState.Layout = editor.DiffUnified
+							d.Layout = editor.DiffUnified
 						} else {
-							ps.DiffState.Layout = editor.DiffSplit
+							d.Layout = editor.DiffSplit
 						}
-						editor.DiffView(&ps.DiffState).Key("pr-diff-view-" + prID).Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill))
+						editor.DiffView(d).Key("pr-diff-view-" + prID).Style(s.Grow(1), s.Width(s.Fill), s.Height(s.Fill))
 					})
 				})
 

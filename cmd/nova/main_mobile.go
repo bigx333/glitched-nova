@@ -14,67 +14,9 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/mobile"
 	"glitched-nova/internal/ui/state"
 )
-
-// mobileKeepState holds only non-secret navigation and composer draft fields
-// persisted across mobile OS background suspension via mygo.KeepState.
-// Sensitive form fields (HubToken, HubPairingCode, EnvDrafts) and runtime UI
-// handles/maps are intentionally excluded.
-type mobileKeepState struct {
-	ActiveTab       int
-	ActiveThreadID  string
-	ComposingNew    bool
-	LastThreadID    string
-	DraftText       string
-	DraftProviderID string
-	DraftModelID    string
-	DraftEffort     protocol.ReasoningEffort
-	DraftPermission protocol.PermissionMode
-	DraftHostID     string
-	DraftProjectID  string
-}
-
-func applyKeptMobileState(sh *mobile.Shell, saved *mobileKeepState) {
-	if sh == nil || saved == nil {
-		return
-	}
-	if saved.ActiveTab >= mobile.TabInbox && saved.ActiveTab <= mobile.TabMachines {
-		sh.ActiveTab = saved.ActiveTab
-	}
-	sh.ActiveThreadID = saved.ActiveThreadID
-	sh.ComposingNew = saved.ComposingNew
-	sh.LastThreadID = saved.LastThreadID
-	sh.DraftText = saved.DraftText
-	sh.DraftProviderID = saved.DraftProviderID
-	sh.DraftModelID = saved.DraftModelID
-	sh.DraftEffort = saved.DraftEffort
-	if saved.DraftPermission != "" {
-		sh.DraftPermission = saved.DraftPermission
-	}
-	sh.DraftHostID = saved.DraftHostID
-	sh.DraftProjectID = saved.DraftProjectID
-	sh.Sync()
-}
-
-func snapshotKeptMobileState(saved *mobileKeepState, sh *mobile.Shell) {
-	if saved == nil || sh == nil {
-		return
-	}
-	saved.ActiveTab = sh.ActiveTab
-	saved.ActiveThreadID = sh.ActiveThreadID
-	saved.ComposingNew = sh.ComposingNew
-	saved.LastThreadID = sh.LastThreadID
-	saved.DraftText = sh.DraftText
-	saved.DraftProviderID = sh.DraftProviderID
-	saved.DraftModelID = sh.DraftModelID
-	saved.DraftEffort = sh.DraftEffort
-	saved.DraftPermission = sh.DraftPermission
-	saved.DraftHostID = sh.DraftHostID
-	saved.DraftProjectID = sh.DraftProjectID
-}
 
 func resolveMobileDataDir() string {
 	if dir, err := mygo.App.Path(mygo.PathUserData); err == nil && strings.TrimSpace(dir) != "" {
@@ -87,13 +29,10 @@ func main() {
 	mygo.App.SetName("Glitched Nova")
 	mygo.App.SetVersion("0.1.0")
 
-	// Register state preservation before WhenReady opens the window so
-	// restored navigation and draft state is already populated in WhenReady.
-	kept := &mobileKeepState{
-		ActiveTab:       mobile.TabInbox,
-		DraftPermission: protocol.PermissionSupervised,
-	}
-	mygo.KeepState(kept)
+	// The shell is read as the OS suspends the app (on the main thread), so
+	// what is saved is what the shell holds then.
+	var keptShell *mobile.Shell
+	mygo.App.OnSaveState(func() []byte { return encodeKeptMobileState(keptShell) })
 
 	var (
 		appMu       sync.Mutex
@@ -137,7 +76,8 @@ func main() {
 
 		sh := mobile.NewShell()
 		sh.DataDir = dataDir
-		applyKeptMobileState(sh, kept)
+		applyKeptMobileState(sh, decodeKeptMobileState(mygo.App.RestoredState()))
+		keptShell = sh
 
 		hubMgr := NewMobileHubManager(MobileHubManagerOptions{
 			DataDir:       dataDir,
@@ -152,7 +92,6 @@ func main() {
 			Title: "Glitched Nova",
 			Content: ui.View(func() {
 				mobile.RootView(st, sh)
-				snapshotKeptMobileState(kept, sh)
 			}),
 		})
 		st.AttachWindow(win)
@@ -161,7 +100,6 @@ func main() {
 		var closeOnce sync.Once
 		cleanup := func() {
 			closeOnce.Do(func() {
-				snapshotKeptMobileState(kept, sh)
 				bgCancel()
 				hubMgr.Close()
 			})
@@ -181,13 +119,9 @@ func main() {
 			}()
 		}
 		mygo.App.OnActivate(func(active bool) {
-			if !active {
-				st.Dispatch(func() {
-					snapshotKeptMobileState(kept, sh)
-				})
-				return
+			if active {
+				reconnect()
 			}
-			reconnect()
 		})
 		mygo.App.OnDidBecomeActive(func() {
 			reconnect()
