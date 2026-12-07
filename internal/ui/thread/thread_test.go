@@ -5800,8 +5800,9 @@ func TestAssistantSelectionMenuAddsSelectionToChat(t *testing.T) {
 	}
 	tt.Frame()
 
-	// The mounted composer takes the selection's Markdown at once.
-	if !composerHolds(tt, "> Run `go vet` on **this** package.") {
+	// The mounted composer takes the selection's Markdown at once, as a
+	// quote paragraph (its ">" is the paragraph's style, not its text).
+	if !composerHolds(tt, "Run `go vet` on **this** package.") {
 		t.Fatalf("composer lacks the quoted selection; access=%+v", tt.AccessAll())
 	}
 	if q := st.TakeChatQuotes(tid); len(q) != 0 {

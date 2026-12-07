@@ -209,19 +209,18 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		cs.Draft = ui.NewSignal(d)
 		cs.PendingCaretEnd = true
 		c.Post(func() {
-			if cs.TextArea != nil {
-				cs.TextArea.Focus()
+			if cs.Editor.Valid() {
+				cs.Editor.Focus()
 			}
 		})
 	}
 	ui.Watch(func() uint64 {
 		return st.Track(state.DomainData, state.DomainNav, state.DomainMessages)
 	}, func(_, _ uint64) {
-		if applyChatQuotes(st, cs, threadID) && cs.TextArea != nil {
+		if applyChatQuotes(st, cs, threadID) && cs.Editor.Valid() {
 			ui.Flush()
-			n := len([]rune(cs.Draft.Peek()))
-			cs.TextArea.SetTextSelection(n, n)
-			cs.TextArea.Focus()
+			cs.editor.caretToEnd()
+			cs.Editor.Focus()
 		}
 	})
 
