@@ -242,7 +242,6 @@ func drawElectricity(p *ui.Painter, u *electricUniforms, r ui.Rect, radius float
 // blue) and "ultrafast" (violet-magenta plasma). It honors ReduceMotion and
 // draws a crisp static colored hairline glow when not GPU-accelerated.
 func ElectricBorder(speed string, since time.Time, radius float32) ui.Element {
-	c := ui.Current()
 	mode := strings.ToLower(strings.TrimSpace(speed))
 	if mode != "fast" && mode != "ultrafast" {
 		return ui.Element{}
@@ -251,19 +250,18 @@ func ElectricBorder(speed string, since time.Time, radius float32) ui.Element {
 	if radius <= 0 {
 		radius = 7
 	}
-	reduce := c.Preferences().ReduceMotion
-	dark := Current().Dark
 	m := float32(elMargin - 1)
 	return ui.Box().
 		Style(s.Position(s.Absolute), s.Top(-m), s.Left(-m), s.Right(-m), s.Bottom(-m)).
 		PassThrough(true).
 		Draw(func(p *ui.Painter, r ui.Rect) {
+			still := p.Preferences().ReduceMotion
+			dark := p.Theme().Dark
 			u := loadElectricShader()
 			if !p.Accelerated() || u == nil {
 				drawStaticElectricBorder(p, r, m, radius, dark, ultra)
 				return
 			}
-			still := reduce
 			elapsed := p.Now().Sub(since)
 			if since.IsZero() {
 				elapsed = p.Now().Sub(electricStart)

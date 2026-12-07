@@ -2,6 +2,7 @@ package theme_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -149,46 +150,48 @@ func TestTypeScaleKeepsHeadingWeightsForHeadings(t *testing.T) {
 
 func TestPrimitivesRespondToInput(t *testing.T) {
 	var (
-		view     int
+		view     = ui.NewSignal(0)
 		changed  int
 		clicks   int
 		rowClick int
-		query    string
+		query    = ui.NewSignal("")
 		disabled int
 	)
 	tt := ui.NewTester(func() {
-		c := ui.Current()
-		p := theme.ApplyTheme(c.Theme().Dark, style.Color{})
-		// TODO(mygo 1.0): .Background(p.Panel) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.Panel), style.Padding(16), style.Gap(12), style.Align(style.Start)).Children(func() {
-			// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-			if theme.Segmented(c.Key("view"), &view, "List", "Board").Label("View").Changed() {
+		p := theme.ApplyTheme(ui.Current().Theme().Dark, style.Color{})
+		ui.Watch(view.Get, func(_, prev int) {
+			if prev != view.Peek() {
 				changed++
 			}
-			if theme.Button("create", theme.ButtonSpec{Variant: theme.ButtonPrimary, Icon: "plus", Label: "Create"}).Clicked() {
+		})
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.Panel), style.Padding(16), style.Gap(12), style.Align(style.Start)).Children(func() {
+			theme.Segmented(view, "List", "Board").Key("view").Label("View")
+			theme.Button("create", theme.ButtonSpec{Variant: theme.ButtonPrimary, Icon: "plus", Label: "Create"}).OnClick(func() {
 				clicks++
-			}
-			if theme.Button("off", theme.ButtonSpec{Label: "Unavailable", Disabled: true}).Clicked() {
+			})
+			theme.Button("off", theme.ButtonSpec{Label: "Unavailable", Disabled: true}).OnClick(func() {
 				disabled++
-			}
-			if theme.Button("icon-only", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: "gearshape", Tooltip: "Preferences"}).Clicked() {
+			})
+			theme.Button("icon-only", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: "gearshape", Tooltip: "Preferences"}).OnClick(func() {
 				clicks += 10
-			}
-			theme.Field(c.Key("query"), &query, theme.FieldSpec{}).Width(240).Placeholder("Search").Label("Search")
-			if theme.ListRow("row", theme.ListRowSpec{Selected: true, AccentBar: true}).Children(func() {
-				theme.Label(theme.BodyStrong, "Relay reconnect backoff", p.Text)
-			}).Clicked() {
+			})
+			theme.Field(query, theme.FieldSpec{}).Placeholder("Search").Key("query").Style(style.Width(240)).Label("Search")
+			theme.ListRow("row", theme.ListRowSpec{Selected: true, AccentBar: true}).OnClick(func() {
 				rowClick++
-			}
+			}).Children(func() {
+				theme.Label(theme.BodyStrong, "Relay reconnect backoff", p.Text)
+			})
 		})
 	}, 480, 320)
+	// Skip initial Watch firing count if any.
+	changed = 0
 
 	if err := tt.Click("Board"); err != nil {
 		t.Fatalf("click Board segment: %v", err)
 	}
 	tt.Frame()
-	if view != 1 || changed != 1 {
-		t.Fatalf("after clicking Board: view=%d changed=%d, want 1 and 1", view, changed)
+	if view.Peek() != 1 || changed != 1 {
+		t.Fatalf("after clicking Board: view=%d changed=%d, want 1 and 1", view.Peek(), changed)
 	}
 	if err := tt.Click("Create"); err != nil {
 		t.Fatalf("click Create: %v", err)
@@ -215,8 +218,8 @@ func TestPrimitivesRespondToInput(t *testing.T) {
 	}
 	tt.Type("relay")
 	tt.Frame()
-	if query != "relay" {
-		t.Fatalf("field value = %q, want %q", query, "relay")
+	if query.Peek() != "relay" {
+		t.Fatalf("field value = %q, want %q", query.Peek(), "relay")
 	}
 	if err := tt.Click("Relay reconnect backoff"); err != nil {
 		t.Fatalf("click list row: %v", err)
@@ -276,27 +279,37 @@ func TestKitchenSinkRendersInBothModes(t *testing.T) {
 }
 
 func TestEnterOnlyFadesUnderReducedMotion(t *testing.T) {
-	// TODO(mygo 1.0): an element's transition is the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…) in 1.0: as the old one, name Position, Size, Colors and Shadow where it named nothing, and give it Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut} where it had no Duration (see docs/ui/migration.md#animation)
-	var pop, reduced ui.ElementTransition
-	view := func(dst *ui.ElementTransition) func(c *ui.Context) {
-		return func() {
-			*dst = theme.Enter(theme.EnterPop)
-			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill))
-		}
-	}
-	ui.NewTester(view(&pop), 80, 60)
-	tt := ui.NewTester(view(&reduced), 80, 60)
-	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	tt.Frame()
+	show := ui.NewSignal(false)
+	var midNormal, midReduced ui.Rect
+	ttNormal := ui.NewTester(func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Show(show.Get, func() {
+				ui.Box().Label("pop").Style(style.Width(60), style.Height(40), style.Background(style.Hex("#8b7cf6")), theme.Enter(theme.EnterPop))
+			})
+		})
+	}, 120, 100)
+	show.Set(true)
+	ttNormal.Advance(30 * time.Millisecond)
+	midNormal, _ = ttNormal.Find("pop")
 
-	if pop.Enter == nil || pop.Enter.Scale != 0.97 || pop.Enter.Y != 4 || pop.Enter.Opacity != 0 {
-		t.Fatalf("EnterPop enter motion = %+v, want fade in from scale 0.97 and 4 below", pop.Enter)
+	showRed := ui.NewSignal(false)
+	ttReduced := ui.NewTesterWith(func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Show(showRed.Get, func() {
+				ui.Box().Label("pop").Style(style.Width(60), style.Height(40), style.Background(style.Hex("#8b7cf6")), theme.Enter(theme.EnterPop))
+			})
+		})
+	}, 120, 100, ui.TesterOptions{ReduceMotion: true})
+	showRed.Set(true)
+	ttReduced.Advance(30 * time.Millisecond)
+	midReduced, _ = ttReduced.Find("pop")
+
+	// Normal EnterPop translates/scales in before settling at (0, 0, 60, 40);
+	// reduced motion stays at full scale at (0, 0, 60, 40) while fading.
+	if midNormal.Y <= 0 {
+		t.Fatalf("EnterPop mid-entrance bounds = %+v, want positive Y offset while rising in", midNormal)
 	}
-	if pop.Duration != theme.MotionBase || pop.ExitDuration != theme.MotionFast {
-		t.Fatalf("EnterPop durations = %v in, %v out; want %v and %v", pop.Duration, pop.ExitDuration, theme.MotionBase, theme.MotionFast)
-	}
-	// TODO(mygo 1.0): ui.Motion is gone: an element enters and exits with the attributes s.Enter(…) and s.Exit(…), animated by ui.Animate(…) (see docs/ui/migration.md#animation)
-	if reduced.Enter == nil || *reduced.Enter != (ui.Motion{}) || *reduced.Exit != (ui.Motion{}) {
-		t.Fatalf("EnterPop under reduced motion = enter %+v exit %+v, want a plain fade", reduced.Enter, reduced.Exit)
+	if midReduced.Y != 0 || midReduced.W != 60 || midReduced.H != 40 {
+		t.Fatalf("EnterPop under reduced motion bounds = %+v, want plain fade at (0,0,60,40)", midReduced)
 	}
 }

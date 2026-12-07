@@ -22,7 +22,7 @@ var engine = os.Getenv("NOVA_ENGINE_TESTS") == "1"
 // shows.
 var (
 	win   *mygo.Window
-	shown browse.Page
+	shown = ui.NewSignalFunc[browse.Page](nil, nil)
 )
 
 func init() {
@@ -39,9 +39,11 @@ func TestMain(m *testing.M) {
 	mygo.App.WhenReady(func() {
 		win = mygo.NewWindow(mygo.WindowOptions{Title: "Nova engine conformance", Width: 900, Height: 640,
 			Content: ui.View(func() {
-				if shown != nil {
-					shown.Show().Style(s.Width(s.Fill), s.Height(s.Fill))
-				}
+				ui.Dynamic(func() {
+					if p := shown.Get(); p != nil {
+						p.Show().Style(s.Width(s.Fill), s.Height(s.Fill))
+					}
+				})
 			})})
 		go func() {
 			code = m.Run()
@@ -72,9 +74,7 @@ func TestConformance(t *testing.T) {
 		Open: Opener(win),
 		Do:   do,
 		Show: func(p browse.Page) {
-			shown = p
-			// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
-			win.Invalidate()
+			shown.Set(p)
 		},
 	})
 }

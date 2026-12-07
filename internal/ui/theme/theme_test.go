@@ -133,10 +133,14 @@ func TestSoundPlayer(t *testing.T) {
 
 func TestThemeComponentsAndGlitchedPrimitivesRenderHeadless(t *testing.T) {
 	render := func() {
-		c := ui.Current()
-		p := theme.ApplyTheme(c.Theme().Dark, theme.AccentByName("Violet"))
-		// TODO(mygo 1.0): .Background(p.Canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		root := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Canvas), s.Padding(16), s.Gap(10))
+		p := theme.ApplySystemTheme(theme.Overrides{Accent: theme.AccentByName("Violet")})
+		root := ui.Column().Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Background(func() s.Color { return theme.Current().Canvas }),
+			s.Padding(16),
+			s.Gap(10),
+		)
 		theme.NoteGPU(root)
 		root.Children(func() {
 			theme.AmbientGlow(p.Accent)
@@ -162,16 +166,14 @@ func TestThemeComponentsAndGlitchedPrimitivesRenderHeadless(t *testing.T) {
 			theme.Divider()
 			card := theme.Frosted(ui.Column().Style(s.Width(s.Fill), s.Radius(14), s.Padding(12), s.Gap(6)), p)
 			card.Children(func() {
-				theme.WorkingGlow(card, true, 14, p.Accent)
-				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text("Glitched Frosted Surface").Style(s.TextColor(p.Text))
+				theme.WorkingGlow(card, func() bool { return true }, 14, p.Accent)
+				ui.Text("Glitched Frosted Surface").Style(s.TextColor(func() s.Color { return theme.Current().Text }))
 				ui.Row().Style(s.Width(s.Fill)).Children(func() {
 					theme.ShimmerText("Working on Glitched Nova…", 13, p.TextMuted, p.Text)
 				})
 			})
-			theme.GlassPanel(10).Padding(12).Children(func() {
-				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text("Native Liquid Glass Surface").Style(s.TextColor(p.Text))
+			theme.GlassPanel(10).Style(s.Padding(12)).Children(func() {
+				ui.Text("Native Liquid Glass Surface").Style(s.TextColor(func() s.Color { return theme.Current().Text }))
 			})
 			theme.EmptyState("folder", "No files open", "Select a file from the workspace tree.", nil)
 		})
@@ -248,10 +250,10 @@ func TestBuiltInPresetsAndThemeOverridesPropagation(t *testing.T) {
 			Background: wantBg,
 			Surface:    wantSurf,
 		})
-		ctxBg = s.Palette.Background
-		ctxSurf = s.Palette.Surface
+		th := ui.Current().Theme()
+		ctxBg = th.Background
+		ctxSurf = th.Surface
 		fromCurrent = theme.Current()
-		// TODO(mygo 1.0): .Background(fromCurrent.Canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(fromCurrent.Canvas))
 	}, 200, 120)
 
@@ -348,29 +350,44 @@ func TestElectricBorderAndFXHelpersHeadless(t *testing.T) {
 
 	since := time.Now().Add(-50 * time.Millisecond)
 	render := func() {
-		c := ui.Current()
-		p := theme.ApplyTheme(c.Theme().Dark, s.Color{})
-		// TODO(mygo 1.0): .Background(p.Canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Canvas), s.Padding(24), s.Gap(16)).Children(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Background(func() s.Color { return theme.Current().Canvas }),
+			s.Padding(24),
+			s.Gap(16),
+		).Children(func() {
 			ui.Row().Style(s.Gap(20), s.Align(s.Center)).Children(func() {
-				// TODO(mygo 1.0): .Background(p.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Box().Size(120, 32).Style(s.Radius(7), s.Background(p.Surface), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Box().Style(
+					s.Width(120), s.Height(32), s.Radius(7),
+					s.Background(func() s.Color { return theme.Current().Surface }),
+					s.Align(s.Center), s.Justify(s.Center),
+				).Children(func() {
 					theme.ElectricBorder("fast", since, 7)
-					ui.Icon(theme.ZapSVG(true)).Style(s.FontSize(14), s.TextColor(theme.ElectricBlue))
+					ui.Icon(theme.ZapSVG(true)).Style(s.Width(14), s.Height(14), s.TextColor(theme.ElectricBlue))
 				})
-				// TODO(mygo 1.0): .Background(p.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Box().Size(120, 32).Style(s.Radius(7), s.Background(p.Surface), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Box().Style(
+					s.Width(120), s.Height(32), s.Radius(7),
+					s.Background(func() s.Color { return theme.Current().Surface }),
+					s.Align(s.Center), s.Justify(s.Center),
+				).Children(func() {
 					theme.ElectricBorder("ultrafast", since, 7)
-					ui.Icon(theme.ZapSVG(true)).Style(s.FontSize(14), s.TextColor(theme.UltrafastColor))
+					ui.Icon(theme.ZapSVG(true)).Style(s.Width(14), s.Height(14), s.TextColor(theme.UltrafastColor))
 				})
-				// TODO(mygo 1.0): .Background(p.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Box().Size(80, 32).Style(s.Radius(7), s.Background(p.Surface), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Box().Style(
+					s.Width(80), s.Height(32), s.Radius(7),
+					s.Background(func() s.Color { return theme.Current().Surface }),
+					s.Align(s.Center), s.Justify(s.Center),
+				).Children(func() {
 					theme.ElectricBorder("standard", since, 7)
 					theme.ProviderTile("grok", 22)
 				})
 			})
-			// TODO(mygo 1.0): .Background(p.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Box().Size(240, 140).Style(s.Background(p.Surface)).Draw(func(p *ui.Painter, r ui.Rect) {
+			ui.Box().Style(
+				s.Width(240), s.Height(140),
+				s.Background(func() s.Color { return theme.Current().Surface }),
+			).Draw(func(p *ui.Painter, r ui.Rect) {
 				theme.DrawGlowDot(p, r.X+40, r.Y+70, 24, theme.BoltGlow, 0.7)
 				theme.DrawBoltStrike(p, r.X+90, r.Y+70, 16, 0.05, false)
 				theme.DrawBoltStrike(p, r.X+140, r.Y+70, 16, 0.05, true)
@@ -402,10 +419,12 @@ func TestAppLogoAndPureBlackAmbientGlow(t *testing.T) {
 	}
 
 	render := func() {
-		c := ui.Current()
-		p := theme.ApplyTheme(c.Theme().Dark, theme.AccentByName("Violet"))
-		// TODO(mygo 1.0): .Background(p.Canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(p.Canvas), s.Padding(24), s.Gap(12)).Children(func() {
+		p := theme.ApplySystemTheme(theme.Overrides{Accent: theme.AccentByName("Violet")})
+		ui.Column().Style(
+			s.Width(s.Fill), s.Height(s.Fill),
+			s.Background(func() s.Color { return theme.Current().Canvas }),
+			s.Padding(24), s.Gap(12),
+		).Children(func() {
 			theme.AmbientGlow(p.Accent)
 			theme.AppLogo(48)
 		})

@@ -51,6 +51,7 @@ func (s *AppState) AddCreatedPull(pr protocol.PullRequest) {
 		}
 	}
 	s.Pulls = append([]protocol.PullRequest{pr}, s.Pulls...)
+	s.Touch(DomainData)
 }
 
 func (s *AppState) clearStoppedPullsSync(projectID string) {
@@ -88,6 +89,7 @@ func (s *AppState) MergePulls(in []protocol.PullRequest) {
 		}
 		s.Pulls[i] = pr
 	}
+	s.Touch(DomainData)
 }
 
 // ReplaceRepoPulls installs a fresh pr.list result for one repo. That repo's
@@ -129,4 +131,5 @@ func (s *AppState) ReplaceRepoPulls(projectID string, in []protocol.PullRequest)
 		out = append(out, pr)
 	}
 	s.Pulls = out
+	s.Touch(DomainData)
 }

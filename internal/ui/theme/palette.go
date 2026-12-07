@@ -565,8 +565,9 @@ func ApplyPaletteOverrides(p Palette, ov Overrides) Palette {
 	return p
 }
 
-// Current returns the palette of the active theme on c, including a custom
-// background, surface or accent applied with ApplyThemeWithOverrides.
+// Current returns the palette of the active theme on the current context,
+// including a custom background, surface or accent applied with
+// ApplyThemeWithOverrides or ApplySystemTheme.
 func Current() Palette {
 	c := ui.Current()
 	if c == nil {
@@ -578,32 +579,22 @@ func Current() Palette {
 	}
 	var base Palette
 	if t.Dark {
-		base = DarkPalette(style.Palette.Accent)
+		base = DarkPalette(t.Accent)
 	} else {
-		base = LightPalette(style.Palette.Accent)
+		base = LightPalette(t.Accent)
 	}
 	// The theme carries the panel as Background and the card as Surface, so
 	// the two are enough to rebuild a custom ladder.
 	var ov Overrides
-	if style.Palette.Background != (style.Color{}) && style.Palette.Background != base.Panel {
-		ov.Background, ov.Surface = style.Palette.Background, style.Palette.Surface
-	} else if style.Palette.Surface != (style.Color{}) && style.Palette.Surface != base.Card {
-		ov.Surface = style.Palette.Surface
+	if t.Background != (style.Color{}) && t.Background != base.Panel {
+		ov.Background, ov.Surface = t.Background, t.Surface
+	} else if t.Surface != (style.Color{}) && t.Surface != base.Card {
+		ov.Surface = t.Surface
 	}
 	return ApplyPaletteOverrides(base, ov)
 }
 
-// ApplyTheme configures MyGo v0.10.0's ui.Theme on c for the requested mode and
-// accent, enables themed popover menus, and returns the resulting Palette.
-func ApplyTheme(dark bool, accent style.Color) Palette {
-	return ApplyThemeWithOverrides(dark, Overrides{Accent: accent})
-}
-
-// ApplyThemeWithOverrides configures MyGo v0.10.0's ui.Theme on c for the
-// requested mode and color overrides (accent, background, surface), enables
-// themed popover menus, and returns the resulting Palette.
-func ApplyThemeWithOverrides(dark bool, ov Overrides) Palette {
-	c := ui.Current()
+func buildMyGoTheme(dark bool, ov Overrides, existing *ui.Theme) (ui.Theme, Palette) {
 	var p Palette
 	if dark {
 		p = DarkPalette(ov.Accent)
@@ -611,11 +602,8 @@ func ApplyThemeWithOverrides(dark bool, ov Overrides) Palette {
 		p = LightPalette(ov.Accent)
 	}
 	p = ApplyPaletteOverrides(p, ov)
-	if c == nil {
-		return p
-	}
 	var base ui.Theme
-	if existing := c.Theme(); existing != nil {
+	if existing != nil {
 		base = *existing
 	}
 	base.Dark = p.Dark
@@ -647,9 +635,57 @@ func ApplyThemeWithOverrides(dark bool, ov Overrides) Palette {
 	if base.FontSize <= 0 {
 		base.FontSize = 13
 	}
+	return base, p
+}
+
+// ApplyTheme configures MyGo 1.0's ui.Theme on the current context for the
+// requested mode and accent, enables themed popover menus, and returns the
+// resulting Palette.
+func ApplyTheme(dark bool, accent style.Color) Palette {
+	return ApplyThemeWithOverrides(dark, Overrides{Accent: accent})
+}
+
+// ApplyThemeWithOverrides configures MyGo 1.0's ui.Theme on the current context
+// for the requested mode and color overrides (accent, background, surface),
+// enables themed popover menus, and returns the resulting Palette.
+func ApplyThemeWithOverrides(dark bool, ov Overrides) Palette {
+	c := ui.Current()
+	var existing *ui.Theme
+	if c != nil {
+		existing = c.Theme()
+	}
+	base, p := buildMyGoTheme(dark, ov, existing)
+	if c == nil {
+		return p
+	}
 	c.SetTheme(&base)
 	c.SetMenuPresentation(ui.PopoverMenus)
 	return p
+}
+
+// ApplySystemTheme configures the current context to follow the system light/dark
+// appearance using Glitched's light and dark palettes with ov applied, and
+// returns the palette for the current appearance.
+func ApplySystemTheme(ov Overrides) Palette {
+	c := ui.Current()
+	var existing *ui.Theme
+	dark := false
+	if c != nil {
+		existing = c.Theme()
+		if existing != nil {
+			dark = existing.Dark
+		}
+	}
+	lightT, lightP := buildMyGoTheme(false, ov, existing)
+	darkT, darkP := buildMyGoTheme(true, ov, existing)
+	if c != nil {
+		c.SetThemes(&lightT, &darkT)
+		c.SetMenuPresentation(ui.PopoverMenus)
+	}
+	if dark {
+		return darkP
+	}
+	return lightP
 }
 
 // ParseHex parses a #RGB, #RRGGBB, or #RRGGBBAA hex string into a ui.Color.

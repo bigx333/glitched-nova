@@ -11,28 +11,39 @@ type KitchenSinkState struct {
 	// the zero value is the built-in theme.
 	Theme Overrides
 
-	View    int
-	Layout  int
-	Mode    int
-	Query   string
-	Branch  string
-	Search  string
-	Command string
+	View    *ui.Signal[int]
+	Layout  *ui.Signal[int]
+	Mode    *ui.Signal[int]
+	Query   *ui.Signal[string]
+	Branch  *ui.Signal[string]
+	Search  *ui.Signal[string]
+	Command *ui.Signal[string]
 }
 
 // NewKitchenSinkState returns the state the gallery scene starts from.
 func NewKitchenSinkState() *KitchenSinkState {
-	return &KitchenSinkState{Branch: "feat/polish-project-ui", Layout: 1}
+	return &KitchenSinkState{
+		View:    ui.NewSignal(0),
+		Layout:  ui.NewSignal(1),
+		Mode:    ui.NewSignal(0),
+		Query:   ui.NewSignal(""),
+		Branch:  ui.NewSignal("feat/polish-project-ui"),
+		Search:  ui.NewSignal(""),
+		Command: ui.NewSignal(""),
+	}
 }
 
 // KitchenSink renders every token and primitive of the package in its
 // states, in the active theme. It is the reference the UI gallery shows as
 // the kitchen-sink scene; nothing in the app navigates to it.
 func KitchenSink(st *KitchenSinkState) ui.Element {
-	c := ui.Current()
-	p := ApplyThemeWithOverrides(c.Theme().Dark, st.Theme)
-	// TODO(mygo 1.0): .Background(p.Chrome) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	root := ui.Column().Key("kitchen-sink").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Background(p.Chrome), mygostyle.Padding(Space8))
+	p := ApplySystemTheme(st.Theme)
+	root := ui.Column().Key("kitchen-sink").Style(
+		mygostyle.Width(mygostyle.Fill),
+		mygostyle.Height(mygostyle.Fill),
+		mygostyle.Background(func() mygostyle.Color { return Current().Chrome }),
+		mygostyle.Padding(Space8),
+	)
 	root.Children(func() {
 		panel := PanelSurface(ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Padding(Space24), mygostyle.Gap(Space32), mygostyle.Align(mygostyle.Stretch)), p)
 		panel.Children(func() {
@@ -87,12 +98,20 @@ func sinkSurfaces(p Palette) {
 			{"4 Popover", p.Popover, p.PopoverBorder},
 		}
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(Space8)).Children(func() {
-			for _, s := range steps {
-				// TODO(mygo 1.0): .Background(s.fill) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Border(s.edge) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Padding(Space8, 10), mygostyle.Gap(Space2), mygostyle.Radius(CardRadius), mygostyle.Background(s.fill), mygostyle.BorderWidth(HairlineWidth), mygostyle.BorderColor(s.edge)).
+			for _, step := range steps {
+				ui.Column().Style(
+					mygostyle.Grow(1),
+					mygostyle.Basis(0),
+					mygostyle.MinWidth(0),
+					mygostyle.Padding(Space8, 10),
+					mygostyle.Gap(Space2),
+					mygostyle.Radius(CardRadius),
+					mygostyle.Background(step.fill),
+					mygostyle.BorderWidth(HairlineWidth),
+					mygostyle.BorderColor(step.edge),
+				).
 					Children(func() {
-						Label(Caption, s.name, p.TextMuted).Style(mygostyle.SingleLine(true))
+						Label(Caption, step.name, p.TextMuted).Style(mygostyle.SingleLine(true))
 						Label(BodyStrong, "Text", p.Text).Style(mygostyle.SingleLine(true))
 						Label(Body, "Secondary", p.TextSecondary).Style(mygostyle.SingleLine(true))
 						Label(Small, "Muted", p.TextMuted).Style(mygostyle.SingleLine(true))
@@ -121,7 +140,6 @@ func sinkType(p Palette) {
 			{Mono, "Mono", "git push -u origin feat/markdown-polish"},
 			{Prose, "Prose", "Chat prose is one size up, with room between lines."},
 		}
-		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		for _, r := range rows {
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(Space12)).Children(func() {
 				Label(Caption, r.name, p.TextFaint).Style(mygostyle.Width(84), mygostyle.NoShrink(true), mygostyle.SingleLine(true))
@@ -142,7 +160,6 @@ func sinkKeys(p Palette) {
 				name string
 				col  mygostyle.Color
 			}{{"Hairline", p.Hairline}, {"Border", p.Border}, {"BorderStrong", p.BorderStrong}} {
-				// TODO(mygo 1.0): .Border(b.col) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Row().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Height(RowHeight), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Radius(ControlRadius), mygostyle.BorderWidth(HairlineWidth), mygostyle.BorderColor(b.col)).Children(func() {
 					Label(Small, b.name, p.TextMuted)
 				})
@@ -228,15 +245,12 @@ func sinkChips(p Palette) {
 func sinkSegmented(st *KitchenSinkState) {
 	sinkSection("Segmented", func() {
 		sinkRow(func() {
-			// TODO(mygo 1.0): Segmented no longer takes a context: give the key to the element it makes with .Key
-			Segmented(&st.View, "List", "Board").Label("View")
-			// TODO(mygo 1.0): Segmented no longer takes a context: give the key to the element it makes with .Key
-			Segmented(&st.Layout, "Flat", "Projects", "Folders").Label("Grouping")
-			// TODO(mygo 1.0): SegmentedItems no longer takes a context: give the key to the element it makes with .Key
-			SegmentedItems(&st.Mode, SizeCompact,
+			Segmented(st.View, "List", "Board").Key("ks-seg-view").Label("View")
+			Segmented(st.Layout, "Flat", "Projects", "Folders").Key("ks-seg-layout").Label("Grouping")
+			SegmentedItems(st.Mode, SizeCompact,
 				SegmentedItem{Icon: "rectangle.split.2x1", Tooltip: "Split"},
 				SegmentedItem{Icon: "rectangle.split.1x2", Tooltip: "Unified"},
-			).Label("Diff layout")
+			).Key("ks-seg-mode").Label("Diff layout")
 		})
 	})
 }
@@ -244,19 +258,16 @@ func sinkSegmented(st *KitchenSinkState) {
 func sinkFields(p Palette, st *KitchenSinkState) {
 	sinkSection("Field", func() {
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(Space8), mygostyle.Align(mygostyle.Center)).Children(func() {
-			// TODO(mygo 1.0): Field no longer takes a context: give the key to the element it makes with .Key
-			Field(&st.Query, FieldSpec{}).Style(mygostyle.Grow(1), mygostyle.Basis(0)).
-				Placeholder("Search issues").Label("Search issues")
-			// TODO(mygo 1.0): Field no longer takes a context: give the key to the element it makes with .Key
-			Field(&st.Branch, FieldSpec{Mono: true}).Style(mygostyle.Grow(1), mygostyle.Basis(0)).
+			Field(st.Query, FieldSpec{}).Placeholder("Search issues").Key("ks-field-query").Style(mygostyle.Grow(1), mygostyle.Basis(0)).
+				Label("Search issues")
+			Field(st.Branch, FieldSpec{Mono: true}).Key("ks-field-branch").Style(mygostyle.Grow(1), mygostyle.Basis(0)).
 				Label("Branch")
 		})
 		frame := ui.Row().Key("ks-field-frame").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(Space8))
-		FieldFrame(frame, p, SizeLarge, frame.FocusWithin()).Children(func() {
+		FieldFrame(frame, p, SizeLarge).Children(func() {
 			Icon("magnifyingglass", IconControl, p.TextMuted)
-			// TODO(mygo 1.0): Field no longer takes a context: give the key to the element it makes with .Key
-			Field(&st.Search, FieldSpec{Bare: true}).Style(mygostyle.Grow(1)).
-				Placeholder("Jump to…").Label("Jump to")
+			Field(st.Search, FieldSpec{Bare: true}).Placeholder("Jump to…").Key("ks-field-search").Style(mygostyle.Grow(1)).
+				Label("Jump to")
 			Keycap("⌘K")
 		})
 	})
@@ -324,7 +335,6 @@ func sinkCards(p Palette) {
 
 func sinkFloating(p Palette) {
 	sinkSection("Popover and modal surfaces", func() {
-		// TODO(mygo 1.0): .Background(p.Scrim) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(Space16), mygostyle.Padding(Space16), mygostyle.Radius(CardRadius), mygostyle.Background(p.Scrim), mygostyle.Align(mygostyle.Start)).Children(func() {
 			PopoverSurface(ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Padding(Space4)), p).Children(func() {
 				for i, item := range []string{"Rename", "Duplicate", "Move to project"} {

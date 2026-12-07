@@ -8,20 +8,50 @@ import (
 	// light.
 )
 
+// PanelSurface styles el as the content panel: one step above the chrome,
+// radius 12, a quiet edge, and a top highlight in dark or a soft shadow in
+// light.
 func PanelSurface(el ui.Element, p Palette) ui.Element {
-	el.Background(p.Panel).Radius(PanelRadius).Border(HairlineWidth, p.PanelBorder)
-	if p.PanelHighlight.A > 0 {
-		el.InsetShadow(0, 1, 0, 0, p.PanelHighlight)
+	live := p == (Palette{}) || p == ui.Untrack(Current)
+	panelShadows := func(pal Palette) []s.BoxShadow {
+		var sh []s.BoxShadow
+		if pal.PanelHighlight.A > 0 {
+			sh = append(sh, s.BoxShadow{X: 0, Y: 1, Blur: 0, Spread: 0, Color: pal.PanelHighlight, Inset: true})
+		}
+		if pal.PanelShadow.A > 0 {
+			sh = append(sh, s.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: pal.PanelShadow})
+		}
+		return sh
 	}
-	if p.PanelShadow.A > 0 {
-		el.Shadow(0, 1, 2, 0, p.PanelShadow)
+	if live {
+		return el.Style(
+			s.Background(func() s.Color { return Current().Panel }),
+			s.Radius(PanelRadius),
+			s.BorderWidth(HairlineWidth),
+			s.BorderColor(func() s.Color { return Current().PanelBorder }),
+			s.Shadow(func() []s.BoxShadow { return panelShadows(Current()) }),
+		)
 	}
-	return el
+	return el.Style(
+		s.Background(p.Panel),
+		s.Radius(PanelRadius),
+		s.BorderWidth(HairlineWidth),
+		s.BorderColor(p.PanelBorder),
+		s.Shadow(panelShadows(p)),
+	)
 }
 
 // CardSurface styles el as a card: card fill, radius 10, surface edge.
 func CardSurface(el ui.Element, p Palette) ui.Element {
-	return el.Background(p.Card).Radius(CardRadius).Border(HairlineWidth, p.Border)
+	if p == (Palette{}) || p == ui.Untrack(Current) {
+		return el.Style(
+			s.Background(func() s.Color { return Current().Card }),
+			s.Radius(CardRadius),
+			s.BorderWidth(HairlineWidth),
+			s.BorderColor(func() s.Color { return Current().Border }),
+		)
+	}
+	return el.Style(s.Background(p.Card), s.Radius(CardRadius), s.BorderWidth(HairlineWidth), s.BorderColor(p.Border))
 }
 
 // Card builds a column styled as a card. Add padding and children.
@@ -30,50 +60,66 @@ func Card() ui.Element {
 }
 
 // CardButton builds a clickable card that lifts to CardHover under the
-// pointer. Ask Clicked on the result. A nil key keeps the positional identity.
+// pointer. Use OnClick on the result. A nil key keeps the positional identity.
 func CardButton(key any) ui.Element {
-	c := ui.Current()
 	p := Current()
+	b := ui.ButtonBase()
 	if key != nil {
-		// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-		c = c.Key(key)
+		b.Key(key)
 	}
-	b := ui.ButtonBase().
-		Style(s.Align(s.Stretch), s.Justify(s.Start), s.Cursor(s.CursorPointer))
-	CardSurface(b, p)
-	// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	switch {
-	case b.Pressed():
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		b.Background(Over(p.SurfacePressed, p.Card))
-	case b.Hovered():
-		// TODO(mygo 1.0): .BorderColor is an attribute now: put s.BorderColor(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		b.Background(p.CardHover).BorderColor(p.BorderStrong)
-	}
-	// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
-	return b.Transition(HoverFade)
+	return b.Style(
+		s.Align(s.Stretch),
+		s.Justify(s.Start),
+		s.Cursor(s.CursorPointer),
+		s.Background(p.Card),
+		s.Radius(CardRadius),
+		s.BorderWidth(HairlineWidth),
+		s.BorderColor(p.Border),
+		s.Hover(s.Background(p.CardHover), s.BorderColor(p.BorderStrong)),
+		s.Pressed(s.Background(Over(p.SurfacePressed, p.Card))),
+		HoverFade,
+	)
 }
 
 // PopoverSurface styles el as a floating surface: menus, pickers, the
-// "jump to latest" pill. Pair it with Enter(c, EnterPop).
+// "jump to latest" pill. Pair it with Enter(EnterPop).
 func PopoverSurface(el ui.Element, p Palette) ui.Element {
 	return floating(el, p, CardRadius)
 }
 
 // ModalSurface styles el as a modal or the command palette. Put p.Scrim
-// behind it and pair it with Enter(c, EnterPop).
+// behind it and pair it with Enter(EnterPop).
 func ModalSurface(el ui.Element, p Palette) ui.Element {
 	return floating(el, p, ModalRadius)
 }
 
 func floating(el ui.Element, p Palette, radius float32) ui.Element {
-	el.Background(p.Popover).Radius(radius).Border(HairlineWidth, p.PopoverBorder)
-	if p.Dark {
-		return el.Shadow(0, 18, 50, 0, p.ShadowAmbient).Shadow(0, 2, 6, 0, p.ShadowKey)
+	floatingShadows := func(pal Palette) []s.BoxShadow {
+		ambientBlur := float32(40)
+		if pal.Dark {
+			ambientBlur = 50
+		}
+		return []s.BoxShadow{
+			{X: 0, Y: 18, Blur: ambientBlur, Spread: 0, Color: pal.ShadowAmbient},
+			{X: 0, Y: 2, Blur: 6, Spread: 0, Color: pal.ShadowKey},
+		}
 	}
-	return el.Shadow(0, 16, 40, 0, p.ShadowAmbient).Shadow(0, 2, 6, 0, p.ShadowKey)
+	if p == (Palette{}) || p == ui.Untrack(Current) {
+		return el.Style(
+			s.Background(func() s.Color { return Current().Popover }),
+			s.Radius(radius),
+			s.BorderWidth(HairlineWidth),
+			s.BorderColor(func() s.Color { return Current().PopoverBorder }),
+			s.Shadow(func() []s.BoxShadow { return floatingShadows(Current()) }),
+		)
+	}
+	return el.Style(
+		s.Background(p.Popover),
+		s.Radius(radius),
+		s.BorderWidth(HairlineWidth),
+		s.BorderColor(p.PopoverBorder),
+		s.Shadow(floatingShadows(p)),
+	)
 }
 
 // FocusRing gives a focusable element the accent ring: 1.5 wide, 70% accent,

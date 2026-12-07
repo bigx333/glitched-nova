@@ -12,46 +12,55 @@ type FieldSpec struct {
 	Mono bool
 }
 
-// Field builds a single-line text input, a drop-in for ui.TextInput: the key
-// on c names it, and Placeholder, Label, Changed and Submitted work on the
-// result. It has a card fill, a surface edge, and an accent edge plus a soft
-// ring while focused. A bare field is only the text, for the command palette
-// and other surfaces that are the field themselves.
-func Field(value *string, spec FieldSpec) ui.Element {
+// Field builds a single-line text input, a drop-in for ui.TextInput. It has
+// a card fill, a surface edge, and an accent edge plus a soft ring while
+// focused. A bare field is only the text, for the command palette and other
+// surfaces that are the field themselves.
+func Field(value *ui.Signal[string], spec FieldSpec) *ui.TextInputElement {
 	p := Current()
 	sz := sizeTable[spec.Size]
-	style := Body
+	ts := Body
 	if spec.Mono {
-		style = Mono
+		ts = Mono
 	}
 	if spec.Bare {
-		// TODO(mygo 1.0): .Height(sz.height) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		in := ui.TextInputBase(value).Style(s.Height(sz.height))
-		// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .PlaceholderColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.PlaceholderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		return style.Apply(in).Style(s.TextColor(p.Text), s.PlaceholderColor(p.TextMuted))
+		in := ui.TextInputBase(value)
+		in.Style(
+			ts.StyleAttr(),
+			s.Height(sz.height),
+			s.TextColor(func() s.Color { return Current().Text }),
+			s.PlaceholderColor(func() s.Color { return Current().TextMuted }),
+		)
+		return in
 	}
 	in := ui.TextInput(value)
-	// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .PlaceholderColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.PlaceholderColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	style.Apply(in).Style(s.TextColor(p.Text), s.PlaceholderColor(p.TextMuted))
-	return FieldFrame(in, p, spec.Size, in.Focused())
+	in.Style(
+		ts.StyleAttr(),
+		s.TextColor(func() s.Color { return Current().Text }),
+		s.PlaceholderColor(func() s.Color { return Current().TextMuted }),
+	)
+	FieldFrame(in.Element, p, spec.Size)
+	return in
 }
 
 // FieldFrame gives the field look to a container that holds a bare Field
-// beside an icon or a keycap. Pass FocusWithin of the container as focused.
-func FieldFrame(el ui.Element, p Palette, size Size, focused bool) ui.Element {
+// beside an icon or a keycap.
+func FieldFrame(el ui.Element, p Palette, size Size) ui.Element {
 	sz := sizeTable[size]
-	el.Height(sz.height).
-		Padding(0, sz.padX).
-		Radius(ControlRadius).
-		Background(p.Card).
-		Border(HairlineWidth, p.Border)
-	switch {
-	case focused:
-		el.BorderColor(p.FocusRing).Shadow(0, 0, 0, 3, p.Accent.Alpha(0.16))
-	case el.Hovered():
-		el.BorderColor(p.BorderStrong)
+	focusAttrs := []s.Attr{
+		s.BorderColor(p.FocusRing),
+		s.Shadow(s.BoxShadow{Spread: 3, Color: p.Accent.Alpha(0.16)}),
 	}
-	return el.Transition(PressFade)
+	return el.Style(
+		s.Height(sz.height),
+		s.Padding(0, sz.padX),
+		s.Radius(ControlRadius),
+		s.Background(p.Card),
+		s.BorderWidth(HairlineWidth),
+		s.BorderColor(p.Border),
+		s.Hover(s.BorderColor(p.BorderStrong)),
+		s.Focused(focusAttrs...),
+		s.FocusWithin(focusAttrs...),
+		PressFade,
+	)
 }

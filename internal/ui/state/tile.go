@@ -322,6 +322,7 @@ func (s *AppState) OpenPaneTab(threadID, leafID string, tab PaneTab) string {
 			existingLeaf.ActiveTabID = existingTab.ID
 			l.ActivePaneID = existingLeaf.ID
 			l.ExpandedPaneID = ""
+			s.Touch(DomainTiles)
 			return existingTab.ID
 		}
 	}
@@ -359,6 +360,7 @@ func (s *AppState) OpenPaneTab(threadID, leafID string, tab PaneTab) string {
 			}
 			l.ActivePaneID = newLeaf.ID
 			l.ExpandedPaneID = ""
+			s.Touch(DomainTiles)
 			return tab.ID
 		}
 	}
@@ -369,6 +371,7 @@ func (s *AppState) OpenPaneTab(threadID, leafID string, tab PaneTab) string {
 	if l.ExpandedPaneID != "" && l.ExpandedPaneID != target.ID {
 		l.ExpandedPaneID = ""
 	}
+	s.Touch(DomainTiles)
 	return tab.ID
 }
 
@@ -400,6 +403,7 @@ func (s *AppState) ClosePaneTab(threadID, leafID, tabID string) bool {
 			nextIdx := min(idx, len(leaf.Tabs)-1)
 			leaf.ActiveTabID = leaf.Tabs[nextIdx].ID
 		}
+		s.Touch(DomainTiles)
 		return true
 	}
 
@@ -416,6 +420,7 @@ func (s *AppState) ClosePaneTab(threadID, leafID, tabID string) bool {
 		}}
 		leaf.ActiveTabID = "tab-chat"
 		l.ExpandedPaneID = ""
+		s.Touch(DomainTiles)
 		return true
 	}
 	l.Root = removeEmptyLeaf(l.Root, leafID)
@@ -427,6 +432,7 @@ func (s *AppState) ClosePaneTab(threadID, leafID, tabID string) bool {
 			l.ActivePaneID = first.ID
 		}
 	}
+	s.Touch(DomainTiles)
 	return true
 }
 
@@ -451,6 +457,7 @@ func (s *AppState) CloseLeaf(threadID, leafID string) bool {
 			l.ActivePaneID = first.ID
 		}
 	}
+	s.Touch(DomainTiles)
 	return true
 }
 
@@ -475,6 +482,7 @@ func (s *AppState) FocusPaneTab(threadID, leafID, tabID string) bool {
 		leaf.ActiveTabID = tabID
 	}
 	l.ActivePaneID = leafID
+	s.Touch(DomainTiles)
 	return true
 }
 
@@ -554,6 +562,7 @@ func (s *AppState) MovePaneTab(threadID, fromLeafID, tabID, toLeafID string, zon
 		}
 	}
 	l.ExpandedPaneID = ""
+	s.Touch(DomainTiles)
 	return true
 }
 
@@ -565,6 +574,7 @@ func (s *AppState) SetSplitRatio(threadID, splitID string, ratio float32) bool {
 		return false
 	}
 	node.SetRatio(ratio)
+	s.Touch(DomainTiles)
 	return true
 }
 
@@ -608,6 +618,7 @@ func (s *AppState) ToggleRightPane(threadID string) {
 	}
 	l.ActivePaneID = sideLeaf.ID
 	l.ExpandedPaneID = ""
+	s.Touch(DomainTiles)
 }
 
 // ToggleExpandPane maximizes a leaf pane to fill the TileSurface, or restores all tiles.
@@ -615,11 +626,13 @@ func (s *AppState) ToggleExpandPane(threadID, leafID string) {
 	l := s.LayoutForThread(threadID)
 	if l.ExpandedPaneID == leafID {
 		l.ExpandedPaneID = ""
+		s.Touch(DomainTiles)
 		return
 	}
 	if n := l.Root.FindNode(leafID); n != nil && !n.IsSplit {
 		l.ExpandedPaneID = leafID
 		l.ActivePaneID = leafID
+		s.Touch(DomainTiles)
 	}
 }
 

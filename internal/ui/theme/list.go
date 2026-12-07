@@ -13,16 +13,14 @@ type ListRowSpec struct {
 }
 
 // ListRow builds a clickable row: hover fill with radius 8, selected fill,
-// and an optional accent bar. Lay out its children and ask Clicked on the
+// and an optional accent bar. Lay out its children and attach OnClick on the
 // result. A nil key keeps the positional identity.
 func ListRow(key any, spec ListRowSpec) ui.Element {
-	c := ui.Current()
+	row := ui.ButtonBase()
 	if key != nil {
-		// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-		c = c.Key(key)
+		row.Key(key)
 	}
-	row := ui.ButtonBase().
-		Style(s.Width(s.Fill), s.Padding(0, Space8), s.Gap(Space8), s.Align(s.Center), s.Justify(s.Start), s.Cursor(s.CursorPointer), s.NoShrink(true))
+	row.Style(s.Width(s.Fill), s.Padding(0, Space8), s.Gap(Space8), s.Align(s.Center), s.Justify(s.Start), s.Cursor(s.CursorPointer), s.NoShrink(true))
 	return StyleListRow(row, Current(), spec)
 }
 
@@ -33,17 +31,21 @@ func StyleListRow(el ui.Element, p Palette, spec ListRowSpec) ui.Element {
 	if h <= 0 {
 		h = RowHeight
 	}
-	el.Height(h).Radius(RowRadius).Transition(HoverFade)
-	switch {
-	case spec.Selected:
-		el.Background(p.Active)
-	case el.Pressed():
-		el.Background(p.Active)
-	case el.Hovered():
-		el.Background(p.Hover)
-	default:
-		el.Background(s.Transparent)
+	attrs := []s.Attr{
+		s.Height(h),
+		s.Radius(RowRadius),
+		HoverFade,
 	}
+	if spec.Selected {
+		attrs = append(attrs, s.Background(p.Active))
+	} else {
+		attrs = append(attrs,
+			s.Background(s.Transparent),
+			s.Hover(s.Background(p.Hover)),
+			s.Pressed(s.Background(p.Active)),
+		)
+	}
+	el.Style(attrs...)
 	if spec.Selected && spec.AccentBar {
 		accent := p.Accent
 		el.Draw(func(pt *ui.Painter, r ui.Rect) {
@@ -65,18 +67,15 @@ type SectionLabelSpec struct {
 // SectionLabel builds a quiet heading for a group of rows: caption text on
 // the surface it sits on, with no filled bar.
 func SectionLabel(spec SectionLabelSpec) ui.Element {
-	p := Current()
 	return ui.Row().
 		Style(s.Width(s.Fill), s.Height(28), s.Align(s.Center), s.Padding(0, Space8), s.Gap(Space6), s.NoShrink(true)).
 		Children(func() {
 			if spec.Dot.A > 0 {
 				Dot(spec.Dot)
 			}
-			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			Caption.Apply(ui.Text(spec.Title)).Style(s.TextColor(p.TextMuted), s.SingleLine(true))
+			Caption.Apply(ui.Text(spec.Title)).Style(s.TextColor(func() s.Color { return Current().TextMuted }), s.SingleLine(true))
 			if spec.Count != "" {
-				// TODO(mygo 1.0): .TextColor(p.TextFaint) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				Tabular(Caption.Apply(ui.Text(spec.Count))).Style(s.TextColor(p.TextFaint), s.SingleLine(true))
+				Tabular(Caption.Apply(ui.Text(spec.Count))).Style(s.TextColor(func() s.Color { return Current().TextFaint }), s.SingleLine(true))
 			}
 			if spec.Trailing != nil {
 				ui.Box().Style(s.Grow(1))

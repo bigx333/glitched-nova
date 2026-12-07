@@ -53,26 +53,23 @@ func EffortGlowStrength(effort string) float32 {
 }
 
 // EffortGlow paints the conic effort border around the control being built:
-// call it inside the control's children. host carries the fade and the turn;
-// strength 0 fades the border out. spin turns the gradient (Max effort) unless
-// reduce motion is on. blurred adds the soft glow layers, for GPU painters.
-func EffortGlow(host ui.Element, strength float32, spin, blurred bool, radius float32) {
-	c := ui.Current()
-	k := host.AnimateTo("effort-glow", strength, ui.Animation{Duration: 250 * time.Millisecond, Ease: EaseOut})
-	if k < 0.01 {
-		return
-	}
+// call it inside the control's children. strength returns the target glow in
+// [0, 1] (0 fades out). spin turns the gradient (Max effort) unless reduce
+// motion is on. blurred adds the soft glow layers, for GPU painters.
+func EffortGlow(_ ui.Element, strength func() float32, spin func() bool, blurred bool, radius float32) {
+	k := ui.AnimateTo(func() float32 {
+		if strength == nil {
+			return 0
+		}
+		return strength()
+	}, ui.Animation{Duration: 250 * time.Millisecond, Ease: EaseOut})
 	s := EffortSpectrum
-	angle := float32(0)
-	if spin && !c.Preferences().ReduceMotion {
-		angle = host.Loop("effort-turn", 4*time.Second, ui.Linear) * 360
-	}
-	g := ui.ConicGradient{Stops: []ui.GradientStop{
+	stops := []ui.GradientStop{
 		{Color: s[1].Color, At: 0},
 		{Color: s[2].Color, At: 0.35},
 		{Color: s[3].Color, At: 0.65},
 		{Color: s[1].Color, At: 1},
-	}, Angle: angle, Oklab: true}
+	}
 	layers := []struct{ width, blur, alpha float32 }{
 		{1, 0, 0.9},
 		{2.5, 3, 0.6},
@@ -81,16 +78,34 @@ func EffortGlow(host ui.Element, strength float32, spin, blurred bool, radius fl
 	if !blurred {
 		layers = layers[:1]
 	}
-	for _, l := range layers {
-		// TODO(mygo 1.0): .Border(l.width) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Opacity(k * l.alpha) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Opacity(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): a border's gradient is an attribute in 1.0 (ui.BorderGradient(ui.ConicGradient{…}))
-		ui.Box().
-			Style(style.Position(style.Absolute), style.Top(-1), style.Left(-1), style.Right(-1), style.Bottom(-1), style.Radius(radius+1), style.BorderWidth(l.width), style.BorderColor(style.Transparent), style.Opacity(k*l.alpha)).PassThrough(true).
-			BorderConicGradient(g).
-			Blur(l.blur)
-
-	}
+	ui.Show(func() bool { return k.Get() >= 0.01 }, func() {
+		for _, l := range layers {
+			layer := l
+			ui.Box().
+				Style(
+					style.Position(style.Absolute),
+					style.Top(-1),
+					style.Left(-1),
+					style.Right(-1),
+					style.Bottom(-1),
+					style.Blur(layer.blur),
+					style.Opacity(func() float32 { return k.Get() * layer.alpha }),
+				).
+				PassThrough(true).
+				Draw(func(p *ui.Painter, r ui.Rect) {
+					if r.W <= layer.width || r.H <= layer.width {
+						return
+					}
+					angle := float32(0)
+					if spin != nil && spin() && !p.Preferences().ReduceMotion {
+						angle = glowAngle(p.Now()) * (float32(glowTurn.Seconds()) / 4.0)
+						p.AnimationFrame()
+					}
+					g := ui.ConicGradient{Stops: stops, Angle: angle, Oklab: true}
+					p.StrokePathConicGradient(roundedRectPath(r, radius+1, layer.width/2), layer.width, g)
+				})
+		}
+	})
 }
 
 const zapStrikeTime = 450 * time.Millisecond
@@ -100,12 +115,17 @@ const zapStrikeTime = 450 * time.Millisecond
 func ZapIcon(key string, size float32, ultra, filled bool, col style.Color, changedAt time.Time, strike bool) ui.Element {
 	c := ui.Current()
 	box := ui.Box().Key(key).
-		Size(size+1, size+1).
-		Style(style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).
+		Style(
+			style.Width(size+1),
+			style.Height(size+1),
+			style.Align(style.Center),
+			style.Justify(style.Center),
+			style.NoShrink(true),
+		).
 		Children(func() {
-			ui.Icon(ZapSVG(filled)).Size(size, size).Style(style.TextColor(col))
+			ui.Icon(ZapSVG(filled)).Style(style.Width(size), style.Height(size), style.TextColor(col))
 		})
-	if strike && filled && !c.Preferences().ReduceMotion && !changedAt.IsZero() && c.Now().Sub(changedAt) < zapStrikeTime {
+	if strike && filled && (c == nil || !c.Preferences().ReduceMotion) && !changedAt.IsZero() && c != nil && c.Now().Sub(changedAt) < zapStrikeTime {
 		box.DrawOver(func(p *ui.Painter, r ui.Rect) {
 			since := p.Now().Sub(changedAt)
 			if since < 0 || since >= zapStrikeTime {

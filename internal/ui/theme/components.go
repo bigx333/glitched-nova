@@ -76,7 +76,7 @@ func Icon(sfName string, size float32, color s.Color) ui.Element {
 		size = 14
 	}
 	if color == (s.Color{}) {
-		color = Current().TextMuted
+		color = s.Palette.TextMuted
 	}
 	return sfsymbols.Symbol(sfName).
 		Size(size).
@@ -91,7 +91,7 @@ func IconFilled(sfName string, size float32, color s.Color) ui.Element {
 		size = 14
 	}
 	if color == (s.Color{}) {
-		color = Current().Accent
+		color = s.Palette.Accent
 	}
 	return sfsymbols.Symbol(sfName).
 		Size(size).
@@ -107,7 +107,7 @@ func Spinner(size float32, color s.Color) ui.Element {
 		size = 14
 	}
 	if color == (s.Color{}) {
-		color = Current().Accent
+		color = s.Palette.Accent
 	}
 	return loading.Arc(loading.Options{
 		Size:   size,
@@ -122,7 +122,7 @@ func ThinkingDots(size float32, color s.Color) ui.Element {
 		size = 10
 	}
 	if color == (s.Color{}) {
-		color = Current().Accent
+		color = s.Palette.Accent
 	}
 	return loading.BouncingDots(loading.Options{
 		Size:  size,
@@ -132,28 +132,33 @@ func ThinkingDots(size float32, color s.Color) ui.Element {
 
 // Divider builds a horizontal hairline separator inside a surface.
 func Divider() ui.Element {
-	// TODO(mygo 1.0): .Background(Current().Hairline) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	return ui.Box().
-		Style(s.Width(s.Fill), s.Height(HairlineWidth), s.Background(Current().Hairline), s.NoShrink(true))
+		Style(s.Width(s.Fill), s.Height(HairlineWidth), s.Background(func() s.Color { return Current().Hairline }), s.NoShrink(true))
 }
 
 // VerticalDivider builds a vertical hairline separator inside a surface.
 func VerticalDivider() ui.Element {
-	// TODO(mygo 1.0): .Background(Current().Hairline) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	return ui.Box().
-		Style(s.Width(HairlineWidth), s.Height(s.Fill), s.Background(Current().Hairline), s.NoShrink(true))
+		Style(s.Width(HairlineWidth), s.Height(s.Fill), s.Background(func() s.Color { return Current().Hairline }), s.NoShrink(true))
 }
 
 // Keycap builds one keyboard key cap, as "⌘K".
 func Keycap(label string) ui.Element {
-	p := Current()
-	// TODO(mygo 1.0): .Background(p.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	return ui.Row().
-		Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(0, 5), s.Height(18), s.MinWidth(18), s.Radius(KbdRadius), s.Background(p.Hover), s.BorderWidth(HairlineWidth), s.BorderColor(p.Border), s.NoShrink(true)).
+		Style(
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Padding(0, 5),
+			s.Height(18),
+			s.MinWidth(18),
+			s.Radius(KbdRadius),
+			s.Background(func() s.Color { return Current().Hover }),
+			s.BorderWidth(HairlineWidth),
+			s.BorderColor(func() s.Color { return Current().Border }),
+			s.NoShrink(true),
+		).
 		Children(func() {
-			// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			Caption.Apply(ui.Text(label)).Style(s.TextColor(p.TextMuted), s.SingleLine(true))
+			Caption.Apply(ui.Text(label)).Style(s.TextColor(func() s.Color { return Current().TextMuted }), s.SingleLine(true))
 		})
 }
 
@@ -168,12 +173,10 @@ func Kbd(_ Palette, keys ...string) ui.Element {
 
 // GlassPanel builds a Liquid Glass container using plugins/glass with a subtle hairline border.
 func GlassPanel(radius float32) ui.Element {
-	p := Current()
 	if radius <= 0 {
 		radius = PanelRadius
 	}
-	// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	return ui.Column().
-		Style(s.Radius(radius), s.BorderWidth(HairlineWidth), s.BorderColor(p.Border), s.Overflow(s.Clip)).Material(glass.Glass{Style: glass.Regular, Clarity: 0.35})
-
+		Style(s.Radius(radius), s.BorderWidth(HairlineWidth), s.BorderColor(func() s.Color { return Current().Border }), s.Overflow(s.Clip)).
+		Material(glass.Glass{Style: glass.Regular, Clarity: 0.35})
 }

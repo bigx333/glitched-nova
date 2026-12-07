@@ -48,14 +48,12 @@ func EmptyStateWith(spec EmptyStateSpec) ui.Element {
 				emptyBadgeIcon(p, spec.Icon).Style(s.Margin(0, 0, Space16, 0))
 			}
 			if spec.Title != "" {
-				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				Title.Apply(ui.Text(spec.Title)).
-					Style(s.TextColor(p.Text), s.TextAlign(s.Center), s.MaxWidth(emptyBodyWidth))
+					Style(s.TextColor(func() s.Color { return Current().Text }), s.TextAlign(s.Center), s.MaxWidth(emptyBodyWidth))
 			}
 			if spec.Body != "" {
-				// TODO(mygo 1.0): .TextColor(p.TextSecondary) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				Body.Apply(ui.Text(spec.Body)).
-					Style(s.TextColor(p.TextSecondary), s.TextAlign(s.Center), s.LineHeight(1.45), s.MaxWidth(emptyBodyWidth), s.Balance(true), s.Margin(Space6, 0, 0, 0))
+					Style(s.TextColor(func() s.Color { return Current().TextSecondary }), s.TextAlign(s.Center), s.LineHeight(1.45), s.MaxWidth(emptyBodyWidth), s.Balance(true), s.Margin(Space6, 0, 0, 0))
 			}
 			if spec.Action != nil {
 				ui.Row().Style(s.Align(s.Center), s.Gap(Space8), s.Margin(Space16, 0, 0, 0)).Children(spec.Action)
@@ -65,8 +63,7 @@ func EmptyStateWith(spec EmptyStateSpec) ui.Element {
 					for _, h := range hints {
 						ui.Row().Style(s.Align(s.Center), s.Gap(Space8)).Children(func() {
 							Kbd(p, h.Keys...)
-							// TODO(mygo 1.0): .TextColor(p.TextMuted) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-							Small.Apply(ui.Text(h.Text)).Style(s.TextColor(p.TextMuted), s.SingleLine(true))
+							Small.Apply(ui.Text(h.Text)).Style(s.TextColor(func() s.Color { return Current().TextMuted }), s.SingleLine(true))
 						})
 					}
 				})
@@ -82,17 +79,22 @@ func emptyBadgeIcon(p Palette, icon string) ui.Element {
 	}
 	accent := p.Accent
 	return ui.Box().
-		Size(emptyBadge, emptyBadge).
-		Style(s.NoShrink(true)).
+		Style(s.Width(emptyBadge), s.Height(emptyBadge), s.NoShrink(true)).
 		Draw(func(pt *ui.Painter, r ui.Rect) {
 			DrawGlowDot(pt, r.X+r.W/2, r.Y+r.H/2, emptyBadge*1.15, accent, glow)
 		}).
 		Children(func() {
-			// TODO(mygo 1.0): .Background(p.Card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Border(p.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Row().
-				Size(emptyBadge, emptyBadge).
-				Style(s.Align(s.Center), s.Justify(s.Center), s.Radius(emptyBadge/2), s.Background(p.Card), s.BorderWidth(HairlineWidth), s.BorderColor(p.Border)).
+				Style(
+					s.Width(emptyBadge),
+					s.Height(emptyBadge),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Radius(emptyBadge/2),
+					s.Background(func() s.Color { return Current().Card }),
+					s.BorderWidth(HairlineWidth),
+					s.BorderColor(func() s.Color { return Current().Border }),
+				).
 				Children(func() {
 					Icon(icon, IconEmpty, p.TextSecondary)
 				})

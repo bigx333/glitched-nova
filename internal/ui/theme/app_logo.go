@@ -37,11 +37,9 @@ func AppLogo(size float32) ui.Element {
 		size = 24
 	}
 	bmp := AppLogoBitmap()
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if bmp == nil {
-		return ui.Box().Size(size, size).Style(s.Radius(size*0.22), s.NoShrink(true))
+		return ui.Box().Style(s.Width(size), s.Height(size), s.Radius(size*0.22), s.NoShrink(true))
 	}
 	return ui.Image(bmp).
-		Size(size, size).
-		Style(s.Radius(size*0.22), s.Overflow(s.Clip), s.NoShrink(true))
+		Style(s.Width(size), s.Height(size), s.Radius(size*0.22), s.Overflow(s.Clip), s.NoShrink(true))
 }

@@ -132,28 +132,39 @@ var typeScale = [...]TypeSpec{
 // Spec returns the size, weight and tracking of s.
 func (s TextStyle) Spec() TypeSpec { return typeScale[s] }
 
+// StyleAttr returns the style attributes for s.
+func (s TextStyle) StyleAttr() style.Attr {
+	t := typeScale[s]
+	attrs := make([]style.Attr, 0, 5)
+	attrs = append(attrs,
+		style.FontSize(t.Size),
+		style.FontWeight(style.Weight(t.Weight)),
+		style.LetterSpacing(t.Tracking),
+	)
+	if t.LineHeight > 0 {
+		attrs = append(attrs, style.LineHeight(t.LineHeight))
+	}
+	if t.Mono {
+		attrs = append(attrs, style.Font("monospace"))
+	}
+	return style.Of(attrs...)
+}
+
 // Apply sets the size, weight, tracking and family of s on el, which is a
 // text element or a container whose texts inherit them.
 func (s TextStyle) Apply(el ui.Element) ui.Element {
-	t := typeScale[s]
-	el.FontSize(t.Size).FontWeight(t.Weight).LetterSpacing(t.Tracking)
-	if t.LineHeight > 0 {
-		el.LineHeight(t.LineHeight)
-	}
-	if t.Mono {
-		el.Font("monospace")
-	}
-	return el
+	return el.Style(s.StyleAttr())
 }
 
 // Label builds a text in style s and color col. A zero col takes the rank
 // the style reads at by default: Text for strong styles and titles,
 // TextSecondary for running text, TextMuted for small and caption text.
 func Label(s TextStyle, text string, col style.Color) ui.Element {
+	colorAttr := style.TextColor(col)
 	if col == (style.Color{}) {
-		col = s.defaultColor(Current())
+		colorAttr = style.TextColor(func() style.Color { return s.defaultColor(Current()) })
 	}
-	return s.Apply(ui.Text(text)).Style(style.TextColor(col))
+	return ui.Text(text).Style(s.StyleAttr(), colorAttr)
 }
 
 func (s TextStyle) defaultColor(p Palette) style.Color {
@@ -168,4 +179,4 @@ func (s TextStyle) defaultColor(p Palette) style.Color {
 
 // Tabular gives el digits of one width, for numbers that line up in a column
 // or change in place.
-func Tabular(el ui.Element) ui.Element { return el.FontFeatures("tnum") }
+func Tabular(el ui.Element) ui.Element { return el.Style(style.FontFeatures("tnum")) }

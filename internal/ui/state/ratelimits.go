@@ -53,6 +53,7 @@ func (s *AppState) UpsertRateLimits(rl protocol.ProviderRateLimits) {
 	}
 	rl.HostID = rateLimitHostKey(rl.HostID)
 	s.RateLimits[RateLimitKey(rl.HostID, rl.ProviderID)] = rl
+	s.Touch(DomainData)
 }
 
 // SetRateLimits replaces the usage of every host listed in list.
@@ -63,6 +64,7 @@ func (s *AppState) SetRateLimits(list []protocol.ProviderRateLimits) {
 	for _, rl := range list {
 		s.UpsertRateLimits(rl)
 	}
+	s.Touch(DomainData)
 }
 
 // RateLimitsFor returns the latest usage for providerID on hostID.
@@ -145,6 +147,7 @@ func (s *AppState) canFetchRateLimits() bool {
 
 func (s *AppState) fetchRateLimits(now time.Time, refresh bool) {
 	s.rateLimitsLoading = true
+	s.Touch(DomainData)
 	params := protocol.ProviderRateLimitsParams{Refresh: refresh}
 	var res protocol.ProviderRateLimitsResult
 	gen := s.rateLimitGen
@@ -175,6 +178,7 @@ func (s *AppState) fetchRateLimits(now time.Time, refresh bool) {
 			s.rateLimitsFailedAt = time.Time{}
 			s.SetRateLimits(res.Providers)
 		}
+		s.Touch(DomainData)
 	})
 }
 
@@ -223,6 +227,7 @@ func (s *AppState) FetchThreadUsage(threadID string, now time.Time) {
 		s.resetThreadUsage()
 	}
 	s.threadUsageLoading[tid] = true
+	s.Touch(DomainData)
 	var res protocol.UsageThreadResult
 	gen := s.rateLimitGen
 	s.runAsync(20*time.Second, func(ctx context.Context) error {
@@ -236,6 +241,7 @@ func (s *AppState) FetchThreadUsage(threadID string, now time.Time) {
 		if err == nil {
 			s.threadUsage[tid] = res
 		}
+		s.Touch(DomainData)
 	})
 }
 

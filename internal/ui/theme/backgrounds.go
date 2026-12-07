@@ -516,17 +516,12 @@ func clampBgOpacity(opacity float32) float32 {
 // the composer remain legible. If path is empty or unreadable, it returns a
 // zero-size non-interactive no-op element.
 func RenderBackgroundImage(path string, opacity float32, pal Palette) ui.Element {
-	c := ui.Current()
-	if c == nil {
-		return ui.Element{}
-	}
 	if pal.Canvas == (s.Color{}) {
 		pal = Current()
 	}
 	bmp, err := LoadBackgroundImage(path)
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if err != nil || bmp == nil {
-		return ui.Box().Style(s.Position(s.Absolute)).Size(0, 0).PassThrough(true)
+		return ui.Box().Style(s.Position(s.Absolute), s.Width(0), s.Height(0)).PassThrough(true)
 	}
 	clamped := clampBgOpacity(opacity)
 	scrim := pal.Canvas.Alpha(1 - clamped)

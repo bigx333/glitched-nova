@@ -18,7 +18,7 @@ func TestWorkingGlowTurnsWithoutRebuildingView(t *testing.T) {
 	builds := 0
 	tester := ui.NewTester(func() {
 		builds++
-		card := ui.Box().Size(200, 80)
+		card := ui.Box().Style(s.Width(200), s.Height(80))
 		card.Children(func() {
 			WorkingGlow(card, true, 12, s.Color{})
 		})
@@ -28,7 +28,7 @@ func TestWorkingGlowTurnsWithoutRebuildingView(t *testing.T) {
 	before := builds
 	tester.Advance(500 * time.Millisecond)
 
-	if !tester.FramePending() {
+	if !tester.FrameRequested() {
 		t.Fatal("working glow stopped asking for frames; it should keep turning")
 	}
 	if got := builds - before; got != 0 {

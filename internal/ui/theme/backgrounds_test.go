@@ -157,7 +157,6 @@ func TestDrawBackgroundEffectsAndReduceMotion(t *testing.T) {
 		var animating bool
 		tt := ui.NewTester(func() {
 			pal := theme.ApplyTheme(dark, theme.AccentByName("Violet"))
-			// TODO(mygo 1.0): .Background(pal.Canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.Canvas)).Draw(func(p *ui.Painter, r ui.Rect) {
 				animating = theme.DrawBackgroundEffect(p, r, effect, pal, reduceMotion, px, py)
 			})
@@ -362,7 +361,6 @@ func TestRenderBackgroundImageScrimAndFallback(t *testing.T) {
 	renderWithOpacity := func(dark bool, path string, opacity float32) *image.RGBA {
 		tt := ui.NewTester(func() {
 			pal := theme.ApplyTheme(dark, theme.AccentByName("Violet"))
-			// TODO(mygo 1.0): .Background(pal.Canvas) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(pal.Canvas)).Children(func() {
 				theme.RenderBackgroundImage(path, opacity, pal)
 			})
@@ -404,10 +402,5 @@ func TestRenderBackgroundImageScrimAndFallback(t *testing.T) {
 	gotCanvas := missingDark.RGBAAt(80, 60)
 	if gotCanvas.R != wantCanvas.R || gotCanvas.G != wantCanvas.G || gotCanvas.B != wantCanvas.B {
 		t.Fatalf("missing wallpaper pixel = %+v, want pure dark canvas %+v", gotCanvas, wantCanvas)
-	}
-
-	// Nil context must be a safe zero-element no-op.
-	if el := theme.RenderBackgroundImage(nil, pngPath, 0.5, theme.DarkPalette(style.Color{})); el.Valid() {
-		t.Fatal("expected invalid zero element when context is nil")
 	}
 }

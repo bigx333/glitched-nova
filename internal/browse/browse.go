@@ -45,7 +45,7 @@ type Page interface {
 	EvalContext(ctx context.Context, js string) (any, error)
 	// Show places the page in the view: the element fills what it is
 	// given. A page that isn't shown keeps its state.
-	Show(c *ui.Context) ui.Element
+	Show() ui.Element
 	// Close closes the page for good: no event is delivered after it, not
 	// even one the engine sent before.
 	Close()

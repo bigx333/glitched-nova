@@ -73,30 +73,37 @@ func CountChip(n int) ui.Element {
 
 // Dot builds a 6px status dot.
 func Dot(col style.Color) ui.Element {
-	return ui.Box().Size(dotSize, dotSize).Style(style.Radius(dotSize/2), style.Background(col), style.NoShrink(true))
+	return ui.Box().Style(style.Width(dotSize), style.Height(dotSize), style.Radius(dotSize/2), style.Background(col), style.NoShrink(true))
 }
 
 // chip is the one chip layout. A zero fill draws no background and takes no
 // side padding; a non-zero dot draws a leading dot.
 func chip(icon, label string, ink, fill, dot style.Color) ui.Element {
-	row := ui.Row().
-		Style(style.Align(style.Center), style.Justify(style.Center), style.Gap(5), style.Height(chipHeight), style.MinWidth(chipHeight), style.Radius(PillRadius), style.NoShrink(true))
-	if fill.A > 0 {
-		// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		row.Background(fill).Padding(0, Space8)
+	attrs := []style.Attr{
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.Gap(5),
+		style.Height(chipHeight),
+		style.MinWidth(chipHeight),
+		style.Radius(PillRadius),
+		style.NoShrink(true),
 	}
-	return row.Children(func() {
-		if dot.A > 0 {
-			Dot(dot)
-		}
-		if icon != "" {
-			Icon(icon, 12, ink)
-		}
-		if label != "" {
-			Tabular(SmallStrong.Apply(ui.Text(label))).Style(style.TextColor(ink), style.SingleLine(true))
-		}
-	})
+	if fill.A > 0 {
+		attrs = append(attrs, style.Background(fill), style.Padding(0, Space8))
+	}
+	return ui.Row().
+		Style(attrs...).
+		Children(func() {
+			if dot.A > 0 {
+				Dot(dot)
+			}
+			if icon != "" {
+				Icon(icon, 12, ink)
+			}
+			if label != "" {
+				Tabular(SmallStrong.Apply(ui.Text(label))).Style(style.TextColor(ink), style.SingleLine(true))
+			}
+		})
 }
 
 // isSurface reports whether col is one of the palette's own surface or state

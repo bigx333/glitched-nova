@@ -26,38 +26,66 @@ var (
 // dangerStrikeCore is the white-hot center of the strike on dark themes.
 var dangerStrikeCore = s.Hex("#fff1f1")
 
-// dangerCharge animates b, a ButtonDangerCharged frame, for this frame's
-// hover and press, and returns the charge in [0, 1].
-func dangerCharge(b ui.Element, p Palette, face buttonFace, hovered, pressed bool) float32 {
+// dangerCharge wires ButtonDangerCharged's hover glitch flicker and press
+// lightning strike on b and returns the charge animation in [0, 1].
+func dangerCharge(b ui.Element, p Palette) *ui.Animated {
 	still := ReduceMotion()
-	target := float32(0)
-	if hovered || pressed {
-		target = 1
-	}
-	charge := b.AnimateTo(dangerChargeKey, target, dangerChargeAnim)
-	burst := float32(1)
-	if pressed {
-		burst = b.AnimateTo(dangerBurstKey, 1, dangerBurstAnim)
-	} else {
-		b.Jump(dangerBurstKey, 0)
-	}
+	hovered := ui.NewSignal(false)
+	pressed := ui.NewSignal(false)
 
-	if hovered || pressed {
-		b.Border(HairlineWidth, p.Danger)
-		b.Shadow(0, 0, 12, 0, p.Danger.Alpha(0.45))
-	}
-	pressScale(b, pressed)
-	flicker := hovered && charge > 0 && charge < 1
-	strike := pressed && burst < 1
-	if still || !flicker && !strike {
-		return charge
-	}
-	b.DrawOver(func(pt *ui.Painter, r ui.Rect) {
-		if flicker {
-			drawDangerGlitch(pt, r, p, charge)
+	charge := ui.AnimateTo(func() float32 {
+		if hovered.Get() || pressed.Get() {
+			return 1
 		}
-		if strike {
-			drawDangerStrike(pt, r, p, burst)
+		return 0
+	}, dangerChargeAnim)
+
+	burst := ui.NewAnimated(1, dangerBurstAnim)
+
+	b.OnHover(func(in bool) {
+		hovered.Set(in)
+	})
+	b.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				pressed.Set(true)
+				burst.Jump(0)
+				burst.Set(1)
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			pressed.Set(false)
+		}
+	})
+
+	b.Style(
+		s.Hover(
+			s.BorderColor(p.Danger),
+			s.Shadow(s.BoxShadow{Blur: 12, Color: p.Danger.Alpha(0.45)}),
+		),
+		s.Pressed(
+			s.BorderColor(p.Danger),
+			s.Shadow(s.BoxShadow{Blur: 12, Color: p.Danger.Alpha(0.45)}),
+		),
+	)
+
+	ui.Effect(func() {
+		_ = charge.Get()
+		_ = burst.Get()
+		b.Repaint()
+	})
+
+	b.DrawOver(func(pt *ui.Painter, r ui.Rect) {
+		if still {
+			return
+		}
+		ch := charge.Peek()
+		bu := burst.Peek()
+		if hovered.Peek() && ch > 0 && ch < 1 {
+			drawDangerGlitch(pt, r, p, ch)
+		}
+		if pressed.Peek() && bu < 1 {
+			drawDangerStrike(pt, r, p, bu)
 		}
 	})
 	return charge

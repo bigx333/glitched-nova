@@ -1,0 +1,123 @@
+package state
+
+import "github.com/egoist/mygo/ui"
+
+// Domain identifies a reactive slice of AppState so retained UI views only
+// re-run bindings, memos, Show/For blocks, or Dynamic sections that depend on
+// the slice that actually changed.
+type Domain uint8
+
+const (
+	DomainNav Domain = iota
+	DomainSidebar
+	DomainTheme
+	DomainThreads
+	DomainMessages
+	DomainToasts
+	DomainModal
+	DomainPalette
+	DomainConnection
+	DomainData
+	DomainTiles
+	domainCount
+)
+
+func (s *AppState) ensureDomainSig(d Domain) *ui.Signal[uint64] {
+	if int(d) >= int(domainCount) {
+		return s.ensureRevSig()
+	}
+	s.sigMu.Lock()
+	sig := s.domainSigs[d]
+	if sig == nil {
+		sig = ui.NewSignal(uint64(0))
+		s.domainSigs[d] = sig
+	}
+	s.sigMu.Unlock()
+	return sig
+}
+
+func (s *AppState) ensureRevSig() *ui.Signal[uint64] {
+	s.sigMu.Lock()
+	sig := s.revSig
+	if sig == nil {
+		sig = ui.NewSignal(uint64(0))
+		s.revSig = sig
+	}
+	s.sigMu.Unlock()
+	return sig
+}
+
+// Track reads and subscribes the active MyGo reactive scope to each listed
+// AppState domain and returns a monotonic revision token suitable for ui.DynamicOn.
+func (s *AppState) Track(domains ...Domain) uint64 {
+	if s == nil {
+		return 0
+	}
+	if len(domains) == 0 {
+		return s.TrackAll()
+	}
+	var sum uint64
+	for _, d := range domains {
+		sum += s.ensureDomainSig(d).Get()
+	}
+	return sum
+}
+
+// TrackAll subscribes the active MyGo reactive scope to any Touch or Notify call
+// on AppState.
+func (s *AppState) TrackAll() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.ensureRevSig().Get()
+}
+
+// Touch bumps any live subscribers of the named domains (and TrackAll listeners).
+// Must be called from event handlers, Watch apply callbacks, Dispatch, or tests,
+// never from a view body, Effect, memo, or style binding.
+func (s *AppState) Touch(domains ...Domain) {
+	if s == nil {
+		return
+	}
+	s.sigMu.Lock()
+	rev := s.revSig
+	var targets [domainCount]*ui.Signal[uint64]
+	n := 0
+	for _, d := range domains {
+		if int(d) < int(domainCount) {
+			if sig := s.domainSigs[d]; sig != nil {
+				targets[n] = sig
+				n++
+			}
+		}
+	}
+	s.sigMu.Unlock()
+
+	for i := range n {
+		targets[i].Set(targets[i].Peek() + 1)
+	}
+	if rev != nil {
+		rev.Set(rev.Peek() + 1)
+	}
+}
+
+// Notify wakes all active domain subscribers and TrackAll listeners on AppState.
+// Must be called from event handlers, Dispatch, Watch apply, or tests.
+func (s *AppState) Notify() {
+	if s == nil {
+		return
+	}
+	s.sigMu.Lock()
+	rev := s.revSig
+	sigs := s.domainSigs
+	s.sigMu.Unlock()
+
+	for _, sig := range sigs {
+		if sig != nil {
+			sig.Set(sig.Peek() + 1)
+		}
+	}
+	if rev != nil {
+		rev.Set(rev.Peek() + 1)
+	}
+}
