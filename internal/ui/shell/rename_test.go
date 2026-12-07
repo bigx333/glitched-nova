@@ -55,8 +55,8 @@ func openSidebarRename(t *testing.T, tt *ui.Tester) {
 	if err := tt.RightClick("Old Captain"); err != nil {
 		t.Fatalf("right-click captain: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Rename…"); err != nil {
-		t.Fatalf("choose Rename…: %v; menu=%q", err, tt.Menu())
+	if err := choosePopoverMenuItem(tt, "Rename…"); err != nil {
+		t.Fatalf("choose Rename…: %v; texts=%q", err, tt.Texts())
 	}
 	tt.Frame()
 	if !tt.Focused("Captain name") {
@@ -106,7 +106,7 @@ func TestSidebarCaptainRenameBlurSaves(t *testing.T) {
 	openSidebarRename(t, tt)
 	tt.Type("Blurred Captain")
 	if r, ok := tt.Find("Plain thread"); ok {
-		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	} else {
 		t.Fatalf("plain thread row not found; texts=%q", tt.Texts())
 	}
@@ -155,10 +155,8 @@ func TestSidebarRenameOnlyOfferedForCaptains(t *testing.T) {
 	if err := tt.RightClick("Plain thread"); err != nil {
 		t.Fatalf("right-click thread: %v", err)
 	}
-	for _, item := range tt.Menu() {
-		if item == "Rename…" {
-			t.Fatalf("regular thread menu must not offer Rename…; menu=%q", tt.Menu())
-		}
+	if tt.HasText("Rename…") {
+		t.Fatalf("regular thread menu must not offer Rename…; texts=%q", tt.Texts())
 	}
 }
 
@@ -192,12 +190,14 @@ func TestSidebarCaptainRenameCancelsWhenSidebarCollapses(t *testing.T) {
 	openSidebarRename(t, tt)
 	tt.Type("Half typed")
 	st.Sidebar.Open = false
+	st.Touch(state.DomainSidebar)
 	tt.Frame()
 	tt.Frame()
 	if len(be.Calls()) != 0 || st.Rename.ThreadID != "" {
 		t.Fatalf("collapsing the sidebar must cancel, calls=%+v rename=%+v", be.Calls(), st.Rename)
 	}
 	st.Sidebar.Open = true
+	st.Touch(state.DomainSidebar)
 	tt.Frame()
 	if tt.Focused("Captain name") || !tt.HasText("Old Captain") {
 		t.Fatalf("field must not come back with a stale draft; texts=%q", tt.Texts())

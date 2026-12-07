@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo/style"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -16,22 +16,22 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-type addProjectModalStateKey struct{}
-
-// addProjectModalState holds per-open modal state in ui.Local on the DialogBase
-// panel. Strictly plain Go data (zero transient MyGo ui.* build values).
+// addProjectModalState holds per-open modal state inside the DialogBase scope.
 type addProjectModalState struct {
+	ctx     *ui.Context
+	pal     *ui.Signal[theme.Palette]
+	rev     *ui.Signal[uint64]
 	OpenSeq uint64
 	HostID  string
-	TabIdx  int
+	TabIdx  *ui.Signal[int]
 
 	// Clone destination directory (Local Mac & Remote VPS)
-	CloneBaseDir          string
+	CloneBaseDir          *ui.Signal[string]
 	EditingCloneBaseDir   bool
 	BrowsingRemoteCloneTo bool
 
 	// GitHub tab
-	GHQuery         string
+	GHQuery         *ui.Signal[string]
 	GHLastFetchedQ  string
 	GHHasFetched    bool
 	GHLoading       bool
@@ -43,12 +43,13 @@ type addProjectModalState struct {
 	GHAccount       string
 	GHError         string
 	GHBusyKey       string
+	ghTimerCancel   func()
 
 	// Folder tab
-	FolderPath          string
-	FolderName          string
-	FolderInitGit       bool
-	ApplySuggestedSetup bool
+	FolderPath          *ui.Signal[string]
+	FolderName          *ui.Signal[string]
+	FolderInitGit       *ui.Signal[bool]
+	ApplySuggestedSetup *ui.Signal[bool]
 	FolderLastInsp      string
 	FolderInspectSeq    uint64
 	FolderDebounce      uint64
@@ -57,13 +58,14 @@ type addProjectModalState struct {
 	FolderInspErr       string
 	FolderSubmitting    bool
 	FolderError         string
+	folderTimerCancel   func()
 
 	// Auto-discovered checkouts (Folder tab)
 	CheckoutsLoaded  bool
 	CheckoutsLoading bool
 	CheckoutsSeq     uint64
 	Checkouts        []protocol.CheckoutInfo
-	CheckoutsFilter  string
+	CheckoutsFilter  *ui.Signal[string]
 	CheckoutBusyPath string
 
 	// Remote folder browser (Folder tab & clone-folder picker on Remote VPS)
@@ -78,62 +80,93 @@ type addProjectModalState struct {
 	BrowseError      string
 
 	// Git URL tab
-	URLInput  string
-	URLName   string
-	URLBranch string
+	URLInput  *ui.Signal[string]
+	URLName   *ui.Signal[string]
+	URLBranch *ui.Signal[string]
 	URLBusy   bool
 	URLError  string
 
 	ActionError string
 }
 
+func (ms *addProjectModalState) touch() {
+	if ms != nil && ms.rev != nil {
+		ms.rev.Update(func(n uint64) uint64 { return n + 1 })
+	}
+}
+
+func (ms *addProjectModalState) cancelTimers() {
+	if ms == nil {
+		return
+	}
+	if ms.ghTimerCancel != nil {
+		ms.ghTimerCancel()
+		ms.ghTimerCancel = nil
+	}
+	if ms.folderTimerCancel != nil {
+		ms.folderTimerCancel()
+		ms.folderTimerCancel = nil
+	}
+}
+
 // AddProjectDialog renders Nova's unified frosted Add Project modal whenever
 // st.AddProjectModal.Open is true. Mounted right after NewCaptainDialog in
 // RootView so opening "+ Add project…" from inside New Captain floats cleanly
 // on top of it.
-func AddProjectDialog(st *state.AppState) ui.Element {
-	c := ui.Current()
-	if st == nil || !st.AddProjectModal.Open {
-		return ui.Element{}
-	}
-
-	pal := theme.Current()
-	hostID := st.AddProjectModal.HostID
-	isCloud := st.IsCloudProviderHost(hostID)
-	isLocalMac := st.IsLocalMacHost(hostID)
-	isRemoteVPS := !isCloud && !isLocalMac
-
-	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep st.AddProjectModal.Open in a *ui.Signal and pass it
-	dlg := ui.DialogBase(&st.AddProjectModal.Open, func(backdrop, panel ui.Element) {
-		backdrop.Background(pal.Scrim).Center().Padding(theme.Space24)
-		theme.ModalSurface(panel, pal).
-			Width(580).
-			MaxHeight(640).
-			Padding(theme.Space20).
-			Gap(theme.Space12).
-			Clip().
-			Transition(theme.Enter(theme.EnterPop))
-
-		// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
-		ms := ui.Local(panel, addProjectModalStateKey{}, func() addProjectModalState {
-			return addProjectModalState{
-				GHAvailable:     true,
-				GHAuthenticated: true,
-			}
-		})
-
-		// Reset cleanly whenever OpenAddProjectModal opens a fresh session.
-		if ms.OpenSeq != st.AddProjectModal.OpenSeq {
-			resetAddProjectModalState(ms, st, hostID, isCloud)
+func AddProjectDialog(st *state.AppState) {
+	open := ui.NewSignal(st != nil && st.AddProjectModal.Open)
+	ui.Watch(func() bool {
+		_ = st.Track(state.DomainModal)
+		return st != nil && st.AddProjectModal.Open
+	}, func(v, _ bool) {
+		open.Set(v)
+	})
+	ui.Watch(open.Get, func(isOpen, wasOpen bool) {
+		if !isOpen && wasOpen && st != nil && st.AddProjectModal.Open {
+			st.CloseAddProjectModal()
 		}
+	})
+
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		if st == nil {
+			return
+		}
+		c := ui.Current()
+		pal := theme.Current()
+		palSig := watchPalette(st)
+		hostID := st.AddProjectModal.HostID
+		isCloud := st.IsCloudProviderHost(hostID)
+		isLocalMac := st.IsLocalMacHost(hostID)
+		isRemoteVPS := !isCloud && !isLocalMac
+
+		ms := newAddProjectModalState(c, st, hostID, isCloud)
+		ms.pal = palSig
+		ui.OnCleanup(ms.cancelTimers)
+
+		backdrop.Style(
+			s.Background(func() s.Color { return palSig.Get().Scrim }),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Padding(theme.Space24),
+		)
+		theme.ModalSurface(panel, theme.Palette{}).
+			Key("add-project-modal").
+			Style(
+				s.Width(580),
+				s.MaxHeight(640),
+				s.Padding(theme.Space20),
+				s.Gap(theme.Space12),
+				s.Overflow(s.Clip),
+				theme.Enter(theme.EnterPop),
+			)
 
 		// Header: Title + Host pill + close button
 		ui.Row().Key("add-proj-header").
-			Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.NoShrink(true)).
+			Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true)).
 			Children(func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 					theme.Icon("folder.badge.plus", theme.IconRow, pal.AccentInk)
-					theme.Label(theme.Heading, "Add Project", pal.Text).SingleLine()
+					theme.Label(theme.Heading, "Add Project", s.Color{}).Style(s.SingleLine(true))
 
 					hostIcon := "laptopcomputer"
 					if pid, ok := state.ParseCloudProviderHostID(hostID); ok {
@@ -154,70 +187,94 @@ func AddProjectDialog(st *state.AppState) ui.Element {
 					theme.Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Icon: hostIcon, Label: hostLabel})
 				})
 
-				// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-				theme.IconButton(c.Key("add-proj-close"), "xmark", "Close Add Project", false).
+				theme.IconButton("xmark", "Close Add Project", false).
+					Key("add-proj-close").
 					OnClick(func() {
 						st.CloseAddProjectModal()
 					})
 			})
 
 		// Segmented tabs
-		ui.Row().Key("add-proj-tab-row").Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
+		ui.Row().Key("add-proj-tab-row").Style(s.Width(s.Fill), s.NoShrink(true)).Children(func() {
 			if isCloud {
-				if ms.TabIdx < 0 || ms.TabIdx > 1 {
-					ms.TabIdx = 0
-				}
-				theme.Segmented(c.Key("add-proj-tabs-cloud"), &ms.TabIdx, "GitHub", "Git URL").
+				theme.Segmented(ms.TabIdx, "GitHub", "Git URL").
+					Key("add-proj-tabs-cloud").
 					Label("Add project source")
 			} else {
-				if ms.TabIdx < 0 || ms.TabIdx > 2 {
-					ms.TabIdx = 1
-				}
-				theme.Segmented(c.Key("add-proj-tabs"), &ms.TabIdx, "GitHub", "Folder", "Git URL").
+				theme.Segmented(ms.TabIdx, "GitHub", "Folder", "Git URL").
+					Key("add-proj-tabs").
 					Label("Add project source")
 			}
 		})
 
-		tab := activeAddProjectTab(isCloud, ms.TabIdx)
+		tabMemo := ui.NewMemo(func() string {
+			return activeAddProjectTab(isCloud, ms.TabIdx.Get())
+		})
+
+		// Trigger initial auto-fetches when entering a tab (inside Watch apply, never view body).
+		ui.Watch(tabMemo.Get, func(tab, _ string) {
+			switch tab {
+			case "github":
+				if !ms.GHHasFetched && !ms.GHLoading {
+					fetchGitHubReposForModal(st, ms, hostID, "")
+				}
+			case "folder":
+				if !ms.CheckoutsLoaded && !ms.CheckoutsLoading {
+					fetchCheckoutsForModal(st, ms, hostID)
+				}
+				if !isLocalMac && !ms.BrowseLoaded && !ms.BrowseLoading {
+					fetchRemoteDirsForModal(st, ms, hostID, "")
+				}
+			}
+		})
 
 		// Scrollable body with right gutter so vertical scrollbar never overlaps buttons
-		ui.ScrollView().Key("add-proj-body-"+tab).
-			Style(style.Grow(1), style.Width(style.Fill)).
-			Children(func() {
-				ui.Column().Key("add-proj-body-inner-"+tab).
-					Style(style.Width(style.Fill), style.Padding(0, 14, 0, 0), style.Gap(10)).
-					Children(func() {
-						switch tab {
-						case "github":
-							renderAddProjectGitHubTab(st, ms, hostID, isCloud, isLocalMac)
-						case "folder":
-							renderAddProjectFolderTab(st, ms, hostID, isLocalMac)
-						case "url":
-							renderAddProjectURLTab(st, ms, hostID, isCloud, isLocalMac)
-						}
-					})
-			})
-
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if ms.ActionError != "" {
-			// TODO(mygo 1.0): .Background(pal.DangerSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Row().Key("add-proj-action-err").
-				Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(theme.RowRadius), style.Background(pal.DangerSoft), style.Align(style.Center), style.Gap(8), style.NoShrink(true)).
+		ui.DynamicOn(tabMemo.Get, func(tab string) {
+			ui.ScrollView().Key("add-proj-body-"+tab).
+				Style(s.Grow(1), s.Width(s.Fill)).
 				Children(func() {
-					theme.Icon("exclamationmark.triangle", 13, pal.Danger).Shrink(0)
-					theme.Label(theme.Small, ms.ActionError, pal.DangerInk).Grow(1)
+					ui.Column().Key("add-proj-body-inner-"+tab).
+						Style(s.Width(s.Fill), s.Padding(0, 14, 0, 0), s.Gap(10)).
+						Children(func() {
+							switch tab {
+							case "github":
+								renderAddProjectGitHubTab(st, ms, hostID, isCloud, isLocalMac)
+							case "folder":
+								renderAddProjectFolderTab(st, ms, hostID, isLocalMac)
+							case "url":
+								renderAddProjectURLTab(st, ms, hostID, isCloud, isLocalMac)
+							}
+						})
 				})
-		}
-	}).Key("add-project-modal")
+		})
 
-	// If DialogBase dismissed on Escape or backdrop click, clear modal callback state.
-	if !st.AddProjectModal.Open {
-		st.CloseAddProjectModal()
-	}
-	return dlg
+		hasActionErr := ui.NewMemo(func() bool {
+			_ = ms.rev.Get()
+			return ms.ActionError != ""
+		})
+		ui.Show(hasActionErr, func() {
+			ui.Row().Key("add-proj-action-err").
+				Style(
+					s.Width(s.Fill),
+					s.Padding(8, 10),
+					s.Radius(theme.RowRadius),
+					s.Background(func() s.Color { return ms.pal.Get().DangerSoft }),
+					s.Align(s.Center),
+					s.Gap(8),
+					s.NoShrink(true),
+				).
+				Children(func() {
+					theme.Icon("exclamationmark.triangle", 13, s.Palette.Danger).Style(s.NoShrink(true))
+					theme.Small.Apply(ui.Text(func() string {
+						_ = ms.rev.Get()
+						return ms.ActionError
+					})).Style(s.TextColor(func() s.Color { return ms.pal.Get().DangerInk }), s.Grow(1))
+				})
+		})
+	})
 }
 
-func resetAddProjectModalState(ms *addProjectModalState, st *state.AppState, hostID string, isCloud bool) {
+func newAddProjectModalState(c *ui.Context, st *state.AppState, hostID string, isCloud bool) *addProjectModalState {
 	tabIdx := 1 // Default to Folder on Local Mac / Remote VPS
 	initial := strings.ToLower(strings.TrimSpace(st.AddProjectModal.InitialTab))
 	if isCloud {
@@ -235,13 +292,24 @@ func resetAddProjectModalState(ms *addProjectModalState, st *state.AppState, hos
 			tabIdx = 2
 		}
 	}
-	*ms = addProjectModalState{
-		OpenSeq:         st.AddProjectModal.OpenSeq,
-		HostID:          hostID,
-		TabIdx:          tabIdx,
-		CloneBaseDir:    strings.TrimSpace(st.Preferences.CloneFolder),
-		GHAvailable:     true,
-		GHAuthenticated: true,
+	return &addProjectModalState{
+		ctx:                 c,
+		rev:                 ui.NewSignal(uint64(0)),
+		OpenSeq:             st.AddProjectModal.OpenSeq,
+		HostID:              hostID,
+		TabIdx:              ui.NewSignal(tabIdx),
+		CloneBaseDir:        ui.NewSignal(strings.TrimSpace(st.Preferences.CloneFolder)),
+		GHQuery:             ui.NewSignal(""),
+		GHAvailable:         true,
+		GHAuthenticated:     true,
+		FolderPath:          ui.NewSignal(""),
+		FolderName:          ui.NewSignal(""),
+		FolderInitGit:       ui.NewSignal(false),
+		ApplySuggestedSetup: ui.NewSignal(false),
+		CheckoutsFilter:     ui.NewSignal(""),
+		URLInput:            ui.NewSignal(""),
+		URLName:             ui.NewSignal(""),
+		URLBranch:           ui.NewSignal(""),
 	}
 }
 
@@ -306,136 +374,139 @@ func finishAddProjectSelection(st *state.AppState, proj protocol.Project) {
 // --- GitHub Tab ---
 
 func renderAddProjectGitHubTab(st *state.AppState, ms *addProjectModalState, hostID string, isCloud, isLocalMac bool) {
-	c := ui.Current()
-	pal := theme.Current()
-
-	// Auto-fetch recent repos once when opening the GitHub tab.
-	if !ms.GHHasFetched && !ms.GHLoading {
-		fetchGitHubReposForModal(st, ms, hostID, "")
-	}
-
-	// Search bar
-	ui.Row().Key("add-proj-gh-search-row").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
-		// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-		inp := theme.Field(c.Key("add-proj-gh-query"), &ms.GHQuery, theme.FieldSpec{Size: theme.SizeLarge}).
-			Grow(1).
-			Placeholder("Search GitHub repositories or paste owner/repo…").
-			Label("Search GitHub repositories")
-		if inp.Changed() {
+	// Debounced search when GHQuery changes
+	ui.Watch(ms.GHQuery.Get, func(q, prev string) {
+		if q != prev {
 			scheduleGitHubSearch(st, ms, hostID)
 		}
-		if inp.Submitted() {
-			fetchGitHubReposForModal(st, ms, hostID, strings.TrimSpace(ms.GHQuery))
-		}
+	})
 
-		searchLbl := "Search"
-		if strings.TrimSpace(ms.GHQuery) == "" {
-			searchLbl = "Refresh"
-		}
-		btn := theme.Button("add-proj-gh-search-btn", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: searchLbl}).Label("Search GitHub")
-		if ms.GHLoading {
-			btn.Disabled(true)
-		}
-		btn.OnClick(func() {
-			fetchGitHubReposForModal(st, ms, hostID, strings.TrimSpace(ms.GHQuery))
+	// Search bar (mounted once so typing keeps focus & caret)
+	ui.Row().Key("add-proj-gh-search-row").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+		theme.Field(ms.GHQuery, theme.FieldSpec{Size: theme.SizeLarge}).
+			Placeholder("Search GitHub repositories or paste owner/repo…").
+			OnSubmit(func() {
+				fetchGitHubReposForModal(st, ms, hostID, strings.TrimSpace(ms.GHQuery.Peek()))
+			}).
+			Style(s.Grow(1)).
+			Key("add-proj-gh-query").
+			Label("Search GitHub repositories")
+
+		hasQuery := ui.NewMemo(func() bool { return strings.TrimSpace(ms.GHQuery.Get()) != "" })
+		ui.DynamicOn(hasQuery.Get, func(hq bool) {
+			searchLbl := "Refresh"
+			if hq {
+				searchLbl = "Search"
+			}
+			theme.Button("add-proj-gh-search-btn", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: searchLbl}).
+				Disabled(func() bool { _ = ms.rev.Get(); return ms.GHLoading }).
+				Label("Search GitHub").
+				OnClick(func() {
+					fetchGitHubReposForModal(st, ms, hostID, strings.TrimSpace(ms.GHQuery.Peek()))
+				})
 		})
 	})
 
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if ms.GHAccount != "" && ms.GHAuthenticated {
-		ui.Row().Key("add-proj-gh-acct").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
-			theme.Icon("person.crop.circle", 12, pal.TextMuted)
-			theme.Label(theme.Small, "GitHub account: @"+ms.GHAccount, pal.TextMuted).SingleLine()
-		})
-	}
+	ui.Dynamic(func() {
+		_ = ms.rev.Get()
+		_ = st.Track(state.DomainTheme)
+		pal := theme.Current()
+		if ms.GHAccount != "" && ms.GHAuthenticated {
+			ui.Row().Key("add-proj-gh-acct").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+				theme.Icon("person.crop.circle", 12, pal.TextMuted)
+				theme.Label(theme.Small, "GitHub account: @"+ms.GHAccount, pal.TextMuted).Style(s.SingleLine(true))
+			})
+		}
+	})
 
 	// Clone destination bar (Local Mac & Remote VPS, NOT Cloud)
 	if !isCloud {
 		renderCloneDestinationBar(st, ms, hostID, isLocalMac, "gh")
 	}
 
-	// Inline banner if gh CLI is unavailable or unauthenticated
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if ms.GHHasFetched && (!ms.GHAvailable || !ms.GHAuthenticated) {
-		errMsg := strings.TrimSpace(ms.GHError)
-		if errMsg == "" {
-			if !ms.GHAvailable {
-				errMsg = "GitHub CLI (gh) is not installed on this host."
-			} else {
-				errMsg = "GitHub CLI (gh) is not authenticated. Run `gh auth login` or add by Git URL."
+	ui.Dynamic(func() {
+		_ = ms.rev.Get()
+		_ = st.Track(state.DomainData, state.DomainTheme)
+		pal := theme.Current()
+		trimmedQ := strings.TrimSpace(ms.GHQuery.Get())
+
+		// Inline banner if gh CLI is unavailable or unauthenticated
+		if ms.GHHasFetched && (!ms.GHAvailable || !ms.GHAuthenticated) {
+			errMsg := strings.TrimSpace(ms.GHError)
+			if errMsg == "" {
+				if !ms.GHAvailable {
+					errMsg = "GitHub CLI (gh) is not installed on this host."
+				} else {
+					errMsg = "GitHub CLI (gh) is not authenticated. Run `gh auth login` or add by Git URL."
+				}
 			}
-		}
-		// TODO(mygo 1.0): .Background(pal.WarningSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Column().Key("add-proj-gh-auth-banner").
-			Style(style.Width(style.Fill), style.Padding(10, 12), style.Radius(theme.CardRadius), style.Background(pal.WarningSoft), style.Gap(8)).
-			Children(func() {
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
-					theme.Icon("exclamationmark.triangle", theme.IconControl, pal.Warning).Shrink(0)
-					theme.Label(theme.Small, errMsg, pal.Text).Grow(1)
-				})
-				ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
-					theme.Button("add-proj-gh-use-url", theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Use Git URL instead"}).
-						OnClick(func() {
-							q := strings.TrimSpace(ms.GHQuery)
-							if looksLikeGitRepoRef(q) {
-								ms.URLInput = q
-							}
-							if isCloud {
-								ms.TabIdx = 1
-							} else {
-								ms.TabIdx = 2
-							}
-						})
-				})
-			})
-	} else if ms.GHError != "" && len(ms.GHRepos) == 0 {
-		// TODO(mygo 1.0): .Background(pal.DangerSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Row().Key("add-proj-gh-err").
-			Style(style.Width(style.Fill), style.Padding(theme.Space8, 10), style.Radius(theme.RowRadius), style.Background(pal.DangerSoft), style.Align(style.Center), style.Gap(8)).
-			Children(func() {
-				theme.Icon("exclamationmark.triangle", 13, pal.Danger).Shrink(0)
-				theme.Label(theme.Small, ms.GHError, pal.DangerInk).Grow(1)
-			})
-	}
-
-	// Filter already-loaded repos immediately while typing
-	trimmedQ := strings.TrimSpace(ms.GHQuery)
-	filtered := filterGitHubRepos(ms.GHRepos, trimmedQ, ms.GHLastFetchedQ)
-
-	// Smart paste fallback when query looks like a Git URL or owner/repo and isn't already listed
-	if looksLikeGitRepoRef(trimmedQ) && !hasMatchingGitHubRepo(filtered, trimmedQ) {
-		renderSmartPasteRepoRow(st, ms, hostID, trimmedQ, isCloud)
-	}
-
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if ms.GHLoading && len(filtered) == 0 {
-		ui.Row().Key("add-proj-gh-loading").
-			Style(style.Width(style.Fill), style.Padding(20, 12), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).
-			Children(func() {
-				theme.Spinner(14, pal.Accent)
-				theme.Label(theme.Body, "Loading GitHub repositories…", pal.TextMuted)
-			})
-		return
-	}
-
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if len(filtered) == 0 {
-		if ms.GHHasFetched && ms.GHAvailable && ms.GHAuthenticated {
-			ui.Column().Key("add-proj-gh-empty").
-				Style(style.Width(style.Fill), style.Padding(20, 12), style.Align(style.Center), style.Justify(style.Center), style.Gap(4)).
+			ui.Column().Key("add-proj-gh-auth-banner").
+				Style(s.Width(s.Fill), s.Padding(10, 12), s.Radius(theme.CardRadius), s.Background(pal.WarningSoft), s.Gap(8)).
 				Children(func() {
-					theme.Label(theme.BodyStrong, "No matching repositories", pal.Text)
-					theme.Label(theme.Small, "Try another search query or paste owner/repo directly.", pal.TextMuted)
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+						theme.Icon("exclamationmark.triangle", theme.IconControl, pal.Warning).Style(s.NoShrink(true))
+						theme.Label(theme.Small, errMsg, pal.Text).Style(s.Grow(1))
+					})
+					ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+						theme.Button("add-proj-gh-use-url", theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Use Git URL instead"}).
+							OnClick(func() {
+								q := strings.TrimSpace(ms.GHQuery.Peek())
+								if looksLikeGitRepoRef(q) {
+									ms.URLInput.Set(q)
+								}
+								if isCloud {
+									ms.TabIdx.Set(1)
+								} else {
+									ms.TabIdx.Set(2)
+								}
+							})
+					})
+				})
+		} else if ms.GHError != "" && len(ms.GHRepos) == 0 {
+			ui.Row().Key("add-proj-gh-err").
+				Style(s.Width(s.Fill), s.Padding(theme.Space8, 10), s.Radius(theme.RowRadius), s.Background(pal.DangerSoft), s.Align(s.Center), s.Gap(8)).
+				Children(func() {
+					theme.Icon("exclamationmark.triangle", 13, pal.Danger).Style(s.NoShrink(true))
+					theme.Label(theme.Small, ms.GHError, pal.DangerInk).Style(s.Grow(1))
 				})
 		}
-		return
-	}
 
-	ui.Column().Key("add-proj-gh-list").Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
-		for _, repo := range filtered {
-			r := repo
-			renderGitHubRepoRow(st, ms, hostID, r, isCloud)
+		// Filter already-loaded repos immediately while typing
+		filtered := filterGitHubRepos(ms.GHRepos, trimmedQ, ms.GHLastFetchedQ)
+
+		// Smart paste fallback when query looks like a Git URL or owner/repo and isn't already listed
+		if looksLikeGitRepoRef(trimmedQ) && !hasMatchingGitHubRepo(filtered, trimmedQ) {
+			renderSmartPasteRepoRow(st, ms, hostID, trimmedQ, isCloud)
 		}
+
+		if ms.GHLoading && len(filtered) == 0 {
+			ui.Row().Key("add-proj-gh-loading").
+				Style(s.Width(s.Fill), s.Padding(20, 12), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).
+				Children(func() {
+					theme.Spinner(14, pal.Accent)
+					theme.Label(theme.Body, "Loading GitHub repositories…", pal.TextMuted)
+				})
+			return
+		}
+
+		if len(filtered) == 0 {
+			if ms.GHHasFetched && ms.GHAvailable && ms.GHAuthenticated {
+				ui.Column().Key("add-proj-gh-empty").
+					Style(s.Width(s.Fill), s.Padding(20, 12), s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).
+					Children(func() {
+						theme.Label(theme.BodyStrong, "No matching repositories", pal.Text)
+						theme.Label(theme.Small, "Try another search query or paste owner/repo directly.", pal.TextMuted)
+					})
+			}
+			return
+		}
+
+		ui.Column().Key("add-proj-gh-list").Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+			for _, repo := range filtered {
+				r := repo
+				renderGitHubRepoRow(st, ms, hostID, r, isCloud)
+			}
+		})
 	})
 }
 
@@ -444,28 +515,27 @@ func renderSmartPasteRepoRow(st *state.AppState, ms *addProjectModalState, hostI
 	existing, isDup := findExistingProjectForModal(st, hostID, "", query)
 	busy := ms.GHBusyKey == "paste:"+query
 
-	// TODO(mygo 1.0): .Background(pal.AccentSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Row().Key("add-proj-gh-smart-paste").
-		Style(style.Width(style.Fill), style.Padding(10, 12), style.Radius(theme.CardRadius), style.Background(pal.AccentSoft), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(10)).
+		Style(s.Width(s.Fill), s.Padding(10, 12), s.Radius(theme.CardRadius), s.Background(pal.AccentSoft), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).
 		Children(func() {
-			ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
-				theme.Label(theme.BodyStrong, query, pal.Text).SingleLine()
-				sub := "Direct repository reference"
-				if pid, ok := state.ParseCloudProviderHostID(hostID); ok {
-					if state.SandboxProviderIsLocal(pid) {
-						sub = "Add directly for Docker sandboxes"
-					} else {
-						sub = "Add directly for Cloud sandboxes"
+			ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+				theme.Label(theme.BodyStrong, query, pal.Text).Style(s.SingleLine(true))
+				theme.Small.Apply(ui.Text(func() string {
+					if pid, ok := state.ParseCloudProviderHostID(hostID); ok {
+						if state.SandboxProviderIsLocal(pid) {
+							return "Add directly for Docker sandboxes"
+						}
+						return "Add directly for Cloud sandboxes"
 					}
-				} else if ms.CloneBaseDir != "" {
-					sub = "Clone into " + ms.CloneBaseDir
-				}
-				theme.Label(theme.Small, sub, pal.TextMuted).SingleLine()
+					if baseDir := strings.TrimSpace(ms.CloneBaseDir.Get()); baseDir != "" {
+						return "Clone into " + baseDir
+					}
+					return "Direct repository reference"
+				})).Style(s.TextColor(pal.TextMuted), s.SingleLine(true))
 			})
 
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if isDup {
-				ui.Row().Style(style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 					theme.Badge("Added", pal.Success, pal.SuccessSoft)
 					theme.Button("add-proj-paste-select", theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Select"}).
 						OnClick(func() {
@@ -492,7 +562,7 @@ func renderSmartPasteRepoRow(st *state.AppState, ms *addProjectModalState, hostI
 					if isCloud {
 						addCloudProjectFromModal(st, ms, "paste:"+query, repoName, normalizeDirectCloneURL(query), "")
 					} else {
-						cloneAndAddProjectFromModal(st, ms, hostID, "paste:"+query, query, repoName, ms.CloneBaseDir, "")
+						cloneAndAddProjectFromModal(st, ms, hostID, "paste:"+query, query, repoName, ms.CloneBaseDir.Peek(), "")
 					}
 				})
 			}
@@ -509,15 +579,13 @@ func renderGitHubRepoRow(st *state.AppState, ms *addProjectModalState, hostID st
 	rowKey := "gh:" + repo.FullName
 	rowBusy := ms.GHBusyKey == rowKey
 
-	// TODO(mygo 1.0): .Background(pal.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Border(pal.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Row().Key("add-proj-gh-row-"+repo.FullName).
-		Style(style.Width(style.Fill), style.Padding(9, 12), style.Radius(theme.CardRadius), style.Background(pal.Surface), style.BorderWidth(theme.HairlineWidth), style.BorderColor(pal.Border), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(10)).
+		Style(s.Width(s.Fill), s.Padding(9, 12), s.Radius(theme.CardRadius), s.Background(pal.Surface), s.BorderWidth(theme.HairlineWidth), s.BorderColor(pal.Border), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).
 		Children(func() {
-			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
 				// Name + Private/Archived/Fork badges
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
-					theme.Label(theme.BodyStrong, repo.FullName, pal.Text).SingleLine()
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+					theme.Label(theme.BodyStrong, repo.FullName, pal.Text).Style(s.SingleLine(true))
 					if repo.Private {
 						theme.Pill("lock", "Private", pal.TextMuted, pal.Card)
 					}
@@ -530,7 +598,7 @@ func renderGitHubRepoRow(st *state.AppState, ms *addProjectModalState, hostID st
 				})
 
 				if desc := strings.TrimSpace(repo.Description); desc != "" {
-					theme.Label(theme.Small, desc, pal.TextSecondary).SingleLine()
+					theme.Label(theme.Small, desc, pal.TextSecondary).Style(s.SingleLine(true))
 				}
 
 				// Language, stars, relative updated time
@@ -545,12 +613,12 @@ func renderGitHubRepoRow(st *state.AppState, ms *addProjectModalState, hostID st
 					metaParts = append(metaParts, state.FormatRelativeAgo(c.Now(), repo.UpdatedAt))
 				}
 				if len(metaParts) > 0 {
-					theme.Label(theme.Small, strings.Join(metaParts, " · "), pal.TextMuted).SingleLine()
+					theme.Label(theme.Small, strings.Join(metaParts, " · "), pal.TextMuted).Style(s.SingleLine(true))
 				}
 			})
 
 			// Right action area
-			ui.Row().Style(style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 				if isDup {
 					theme.Badge("Added", pal.Success, pal.SuccessSoft)
 					theme.Button("add-proj-gh-select-"+repo.FullName, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Select"}).
@@ -598,7 +666,7 @@ func renderGitHubRepoRow(st *state.AppState, ms *addProjectModalState, hostID st
 						if ms.GHBusyKey != "" {
 							return
 						}
-						cloneAndAddProjectFromModal(st, ms, hostID, rowKey, cloneURL, repoName, ms.CloneBaseDir, repo.DefaultBranch)
+						cloneAndAddProjectFromModal(st, ms, hostID, rowKey, cloneURL, repoName, ms.CloneBaseDir.Peek(), repo.DefaultBranch)
 					})
 				}
 			})
@@ -606,23 +674,27 @@ func renderGitHubRepoRow(st *state.AppState, ms *addProjectModalState, hostID st
 }
 
 func renderCloneDestinationBar(st *state.AppState, ms *addProjectModalState, hostID string, isLocalMac bool, scope string) {
-	c := ui.Current()
-	pal := theme.Current()
-	destLabel := strings.TrimSpace(ms.CloneBaseDir)
-	if destLabel == "" {
-		destLabel = "Default clone folder"
-	}
-
-	// TODO(mygo 1.0): .Background(pal.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Border(pal.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Column().Key("add-proj-clone-dest-"+scope).
-		Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(theme.CardRadius), style.Background(pal.Surface), style.BorderWidth(theme.HairlineWidth), style.BorderColor(pal.Border), style.Gap(6)).
+		Style(
+			s.Width(s.Fill),
+			s.Padding(8, 10),
+			s.Radius(theme.CardRadius),
+			s.Background(func() s.Color { return ms.pal.Get().Surface }),
+			s.BorderWidth(theme.HairlineWidth),
+			s.BorderColor(func() s.Color { return ms.pal.Get().Border }),
+			s.Gap(6),
+		).
 		Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
-				ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Align(style.Center), style.Gap(6)).Children(func() {
-					theme.Icon("folder", 12.5, pal.TextMuted).Shrink(0)
-					theme.Label(theme.Small, "Clone into:", pal.TextMuted).Shrink(0).SingleLine()
-					theme.Label(theme.Mono, destLabel, pal.Text).SingleLine()
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
+					theme.Icon("folder", 12.5, s.Palette.TextMuted).Style(s.NoShrink(true))
+					theme.Label(theme.Small, "Clone into:", s.Palette.TextMuted).Style(s.NoShrink(true), s.SingleLine(true))
+					theme.Mono.Apply(ui.Text(func() string {
+						if destLabel := strings.TrimSpace(ms.CloneBaseDir.Get()); destLabel != "" {
+							return destLabel
+						}
+						return "Default clone folder"
+					})).Style(s.TextColor(func() s.Color { return ms.pal.Get().Text }), s.SingleLine(true))
 				})
 
 				theme.Button("add-proj-clone-change-"+scope, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Change folder…"}).
@@ -630,7 +702,7 @@ func renderCloneDestinationBar(st *state.AppState, ms *addProjectModalState, hos
 						if isLocalMac && st.OnBrowseFolder != nil {
 							st.OnBrowseFolder(func(picked string) {
 								if p := strings.TrimSpace(picked); p != "" {
-									ms.CloneBaseDir = p
+									ms.CloneBaseDir.Set(p)
 								}
 							})
 							return
@@ -639,59 +711,81 @@ func renderCloneDestinationBar(st *state.AppState, ms *addProjectModalState, hos
 						if !ms.EditingCloneBaseDir {
 							ms.BrowsingRemoteCloneTo = false
 						}
+						ms.touch()
 					})
 			})
 
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if ms.EditingCloneBaseDir {
+			editingMemo := ui.NewMemo(func() bool {
+				_ = ms.rev.Get()
+				return ms.EditingCloneBaseDir
+			})
+			ui.Show(editingMemo, func() {
 				placeholder := "~/Projects"
 				if !isLocalMac {
 					placeholder = "/srv/repos"
 				}
-				ui.Row().Key("add-proj-clone-edit-"+scope).Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
-					// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-					theme.Field(c.Key("add-proj-clone-input-"+scope), &ms.CloneBaseDir, theme.FieldSpec{}).Grow(1).Placeholder(placeholder).Label("Clone destination folder")
+				ui.Row().Key("add-proj-clone-edit-"+scope).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+					theme.Field(ms.CloneBaseDir, theme.FieldSpec{}).
+						Placeholder(placeholder).
+						Style(s.Grow(1)).
+						Key("add-proj-clone-input-"+scope).
+						Label("Clone destination folder")
+
 					if !isLocalMac {
-						browseLbl := "Browse"
-						if ms.BrowsingRemoteCloneTo {
-							browseLbl = "Hide"
-						}
-						theme.Button("add-proj-clone-remote-browse-"+scope, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: browseLbl}).
-							OnClick(func() {
-								ms.BrowsingRemoteCloneTo = !ms.BrowsingRemoteCloneTo
-								if ms.BrowsingRemoteCloneTo && !ms.BrowseLoaded && !ms.BrowseLoading {
-									fetchRemoteDirsForModal(st, ms, hostID, ms.CloneBaseDir)
-								}
-							})
+						ui.Dynamic(func() {
+							_ = ms.rev.Get()
+							browseLbl := "Browse"
+							if ms.BrowsingRemoteCloneTo {
+								browseLbl = "Hide"
+							}
+							theme.Button("add-proj-clone-remote-browse-"+scope, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: browseLbl}).
+								OnClick(func() {
+									ms.BrowsingRemoteCloneTo = !ms.BrowsingRemoteCloneTo
+									if ms.BrowsingRemoteCloneTo && !ms.BrowseLoaded && !ms.BrowseLoading {
+										fetchRemoteDirsForModal(st, ms, hostID, ms.CloneBaseDir.Peek())
+									} else {
+										ms.touch()
+									}
+								})
+						})
 					}
 					theme.Button("add-proj-clone-done-"+scope, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Done"}).
 						OnClick(func() {
 							ms.EditingCloneBaseDir = false
 							ms.BrowsingRemoteCloneTo = false
+							ms.touch()
 						})
 				})
 
-				if !isLocalMac && ms.BrowsingRemoteCloneTo {
-					renderCompactRemoteDirPicker(st, ms, hostID, scope, func(chosenPath string) {
-						ms.CloneBaseDir = chosenPath
-						ms.EditingCloneBaseDir = false
-						ms.BrowsingRemoteCloneTo = false
+				if !isLocalMac {
+					browsingMemo := ui.NewMemo(func() bool {
+						_ = ms.rev.Get()
+						return ms.BrowsingRemoteCloneTo
+					})
+					ui.Show(browsingMemo, func() {
+						ui.Dynamic(func() {
+							_ = ms.rev.Get()
+							_ = st.Track(state.DomainTheme)
+							renderCompactRemoteDirPicker(st, ms, hostID, scope, func(chosenPath string) {
+								ms.CloneBaseDir.Set(chosenPath)
+								ms.EditingCloneBaseDir = false
+								ms.BrowsingRemoteCloneTo = false
+								ms.touch()
+							})
+						})
 					})
 				}
-			}
+			})
 		})
 }
 
 func renderCompactRemoteDirPicker(st *state.AppState, ms *addProjectModalState, hostID, scope string, onPick func(path string)) {
 	pal := theme.Current()
-	// TODO(mygo 1.0): .Background(pal.Card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Border(pal.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Column().Key("add-proj-remote-clone-browser-"+scope).
-		Style(style.Width(style.Fill), style.Padding(8), style.Radius(theme.ControlRadius), style.Background(pal.Card), style.BorderWidth(theme.HairlineWidth), style.BorderColor(pal.Border), style.Gap(6)).
+		Style(s.Width(s.Fill), s.Padding(8), s.Radius(theme.ControlRadius), s.Background(pal.Card), s.BorderWidth(theme.HairlineWidth), s.BorderColor(pal.Border), s.Gap(6)).
 		Children(func() {
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if len(ms.BrowseQuickRoots) > 0 {
-				ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(4)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(4)).Children(func() {
 					for _, root := range ms.BrowseQuickRoots {
 						r := root
 						theme.Button("add-proj-rcb-root-"+scope+"-"+r, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: filepath.Base(r)}).
@@ -703,7 +797,7 @@ func renderCompactRemoteDirPicker(st *state.AppState, ms *addProjectModalState, 
 				})
 			}
 
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(6)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
 				upBtn := theme.Button("add-proj-rcb-up-"+scope, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "↑ Up"})
 				if ms.BrowseParentPath == "" || ms.BrowseLoading {
 					upBtn.Disabled(true)
@@ -713,7 +807,7 @@ func renderCompactRemoteDirPicker(st *state.AppState, ms *addProjectModalState, 
 						fetchRemoteDirsForModal(st, ms, hostID, ms.BrowseParentPath)
 					}
 				})
-				theme.Label(theme.Mono, ms.BrowsePath, pal.TextSecondary).Grow(1).SingleLine()
+				theme.Label(theme.Mono, ms.BrowsePath, pal.TextSecondary).Style(s.Grow(1), s.SingleLine(true))
 				useBtn := theme.Button("add-proj-rcb-use-"+scope, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Use"})
 				if strings.TrimSpace(ms.BrowsePath) == "" {
 					useBtn.Disabled(true)
@@ -725,31 +819,35 @@ func renderCompactRemoteDirPicker(st *state.AppState, ms *addProjectModalState, 
 				})
 			})
 
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if len(ms.BrowseEntries) > 0 {
 				ui.ScrollView().Key("add-proj-rcb-scroll-"+scope).
-					Style(style.Width(style.Fill), style.MaxHeight(160)).
+					Style(s.Width(s.Fill), s.MaxHeight(160)).
 					Children(func() {
 						ui.Column().Key("add-proj-rcb-list-"+scope).
-							Style(style.Width(style.Fill), style.Padding(0, 12, 0, 0), style.Gap(2)).
+							Style(s.Width(s.Fill), s.Padding(0, 12, 0, 0), s.Gap(2)).
 							Children(func() {
 								for _, entry := range ms.BrowseEntries {
 									e := entry
 									row := ui.ButtonBase().Key("add-proj-rcb-ent-"+scope+"-"+e.Path).
-										Style(style.Width(style.Fill), style.Height(26), style.Padding(0, 8), style.Radius(theme.ControlRadius), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(6)).
+										Style(
+											s.Width(s.Fill),
+											s.Height(26),
+											s.Padding(0, 8),
+											s.Radius(theme.ControlRadius),
+											s.Align(s.Center),
+											s.Justify(s.SpaceBetween),
+											s.Gap(6),
+											s.Background(s.Transparent),
+											s.Hover(s.Background(pal.Hover)),
+										).
 										Label(e.Name)
-									// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-									if row.Hovered() {
-										// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-										row.Background(pal.Hover)
-									}
 									row.OnClick(func() {
 										fetchRemoteDirsForModal(st, ms, hostID, e.Path)
 									})
 									row.Children(func() {
-										ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+										ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 											theme.Icon("folder", 12, pal.TextMuted)
-											theme.Label(theme.Small, e.Name, pal.Text).SingleLine()
+											theme.Label(theme.Small, e.Name, pal.Text).Style(s.SingleLine(true))
 										})
 										if e.IsGitRepo {
 											theme.Badge(".git", pal.Success, pal.SuccessSoft)
@@ -765,68 +863,85 @@ func renderCompactRemoteDirPicker(st *state.AppState, ms *addProjectModalState, 
 // --- Folder Tab ---
 
 func renderAddProjectFolderTab(st *state.AppState, ms *addProjectModalState, hostID string, isLocalMac bool) {
-	c := ui.Current()
-	pal := theme.Current()
-
-	// Auto-discover git checkouts on this host once per modal open.
-	if !ms.CheckoutsLoaded && !ms.CheckoutsLoading {
-		fetchCheckoutsForModal(st, ms, hostID)
-	}
+	ui.Watch(ms.FolderPath.Get, func(p, prev string) {
+		if p != prev {
+			ms.FolderError = ""
+			ms.touch()
+			scheduleFolderInspect(st, ms, hostID)
+		}
+	})
 
 	if isLocalMac {
 		renderLocalFolderPickerSection(st, ms, hostID)
 	} else {
-		// Remote VPS: auto-load remote directory browser once.
-		if !ms.BrowseLoaded && !ms.BrowseLoading {
-			fetchRemoteDirsForModal(st, ms, hostID, "")
-		}
 		renderRemoteFolderBrowserSection(st, ms, hostID)
 	}
 
 	// Live project.inspectDir preview strip
-	renderFolderInspectPreview(st, ms, hostID)
+	ui.Dynamic(func() {
+		_ = ms.rev.Get()
+		_ = ms.FolderPath.Get()
+		_ = st.Track(state.DomainData, state.DomainTheme)
+		renderFolderInspectPreview(st, ms, hostID)
+	})
 
-	// Optional Display Name + Primary Add Project submit row
-	ui.Row().Key("add-proj-folder-submit-row").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
-		// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-		theme.Field(c.Key("add-proj-folder-name"), &ms.FolderName, theme.FieldSpec{Size: theme.SizeLarge}).Grow(1).Placeholder("Display name (optional)").Label("Display name")
+	// Optional Display Name + Primary Add Project submit row (Name field mounted once!)
+	ui.Row().Key("add-proj-folder-submit-row").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+		theme.Field(ms.FolderName, theme.FieldSpec{Size: theme.SizeLarge}).
+			Placeholder("Display name (optional)").
+			Style(s.Grow(1)).
+			Key("add-proj-folder-name").
+			Label("Display name")
 
-		addLbl := "Add Project"
-		if ms.FolderSubmitting {
-			addLbl = "Adding…"
-		}
-		addBtn := theme.Button("add-proj-folder-submit", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: addLbl}).Label("Confirm Add Project")
-		if ms.FolderSubmitting || strings.TrimSpace(ms.FolderPath) == "" {
-			addBtn.Disabled(true)
-		}
-		addBtn.OnClick(func() {
-			if ms.FolderSubmitting {
-				return
+		submittingMemo := ui.NewMemo(func() bool {
+			_ = ms.rev.Get()
+			return ms.FolderSubmitting
+		})
+		ui.DynamicOn(submittingMemo.Get, func(submitting bool) {
+			addLbl := "Add Project"
+			if submitting {
+				addLbl = "Adding…"
 			}
-			submitFolderProjectFromModal(st, ms, hostID)
+			theme.Button("add-proj-folder-submit", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: addLbl}).
+				Disabled(func() bool {
+					_ = ms.rev.Get()
+					return ms.FolderSubmitting || strings.TrimSpace(ms.FolderPath.Get()) == ""
+				}).
+				Label("Confirm Add Project").
+				OnClick(func() {
+					if ms.FolderSubmitting {
+						return
+					}
+					submitFolderProjectFromModal(st, ms, hostID)
+				})
 		})
 	})
 
-	if ms.FolderError != "" {
-		theme.Label(theme.Small, ms.FolderError, pal.DangerInk)
-	}
+	hasFolderErr := ui.NewMemo(func() bool {
+		_ = ms.rev.Get()
+		return ms.FolderError != ""
+	})
+	ui.Show(hasFolderErr, func() {
+		theme.Small.Apply(ui.Text(func() string {
+			_ = ms.rev.Get()
+			return ms.FolderError
+		})).Style(s.TextColor(func() s.Color { return ms.pal.Get().DangerInk }))
+	})
 
 	// Auto-discovered repos section
 	renderDiscoveredCheckoutsSection(st, ms, hostID, isLocalMac)
 }
 
 func renderLocalFolderPickerSection(st *state.AppState, ms *addProjectModalState, hostID string) {
-	c := ui.Current()
-	ui.Row().Key("add-proj-local-path-row").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
-		// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-		inp := theme.Field(c.Key("add-proj-folder-path"), &ms.FolderPath, theme.FieldSpec{Size: theme.SizeLarge}).Grow(1).Placeholder("/Users/you/Projects/my-app").Label("Folder path")
-		if inp.Changed() {
-			ms.FolderError = ""
-			scheduleFolderInspect(st, ms, hostID)
-		}
-		if inp.Submitted() {
-			inspectFolderForModal(st, ms, hostID, strings.TrimSpace(ms.FolderPath))
-		}
+	ui.Row().Key("add-proj-local-path-row").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+		theme.Field(ms.FolderPath, theme.FieldSpec{Size: theme.SizeLarge}).
+			Placeholder("/Users/you/Projects/my-app").
+			OnSubmit(func() {
+				inspectFolderForModal(st, ms, hostID, strings.TrimSpace(ms.FolderPath.Peek()))
+			}).
+			Style(s.Grow(1)).
+			Key("add-proj-folder-path").
+			Label("Folder path")
 
 		chooseBtn := theme.Button("add-proj-choose-folder", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Choose Folder…"})
 		if st.OnBrowseFolder == nil {
@@ -841,7 +956,7 @@ func renderLocalFolderPickerSection(st *state.AppState, ms *addProjectModalState
 				if p == "" {
 					return
 				}
-				ms.FolderPath = p
+				ms.FolderPath.Set(p)
 				ms.FolderError = ""
 				inspectFolderForModal(st, ms, hostID, p)
 			})
@@ -850,162 +965,168 @@ func renderLocalFolderPickerSection(st *state.AppState, ms *addProjectModalState
 }
 
 func renderRemoteFolderBrowserSection(st *state.AppState, ms *addProjectModalState, hostID string) {
-	c := ui.Current()
-	pal := theme.Current()
-
 	// Path bar + Use this folder
-	ui.Row().Key("add-proj-remote-path-row").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
-		upBtn := theme.Button("add-proj-browse-up", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "↑ Up"})
-		if ms.BrowseParentPath == "" || ms.BrowseLoading {
-			upBtn.Disabled(true)
-		}
-		upBtn.OnClick(func() {
-			if ms.BrowseParentPath != "" {
-				fetchRemoteDirsForModal(st, ms, hostID, ms.BrowseParentPath)
-			}
-		})
+	ui.Row().Key("add-proj-remote-path-row").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+		theme.Button("add-proj-browse-up", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "↑ Up"}).
+			Disabled(func() bool {
+				_ = ms.rev.Get()
+				return ms.BrowseParentPath == "" || ms.BrowseLoading
+			}).
+			OnClick(func() {
+				if ms.BrowseParentPath != "" {
+					fetchRemoteDirsForModal(st, ms, hostID, ms.BrowseParentPath)
+				}
+			})
 
-		// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-		inp := theme.Field(c.Key("add-proj-remote-path"), &ms.FolderPath, theme.FieldSpec{Size: theme.SizeLarge}).Grow(1).Placeholder("/srv/repos/myapp").Label("Remote folder path")
-		if inp.Submitted() {
-			target := strings.TrimSpace(ms.FolderPath)
-			if target != "" {
-				fetchRemoteDirsForModal(st, ms, hostID, target)
-				inspectFolderForModal(st, ms, hostID, target)
-			}
-		}
+		theme.Field(ms.FolderPath, theme.FieldSpec{Size: theme.SizeLarge}).
+			Placeholder("/srv/repos/myapp").
+			OnSubmit(func() {
+				target := strings.TrimSpace(ms.FolderPath.Peek())
+				if target != "" {
+					fetchRemoteDirsForModal(st, ms, hostID, target)
+					inspectFolderForModal(st, ms, hostID, target)
+				}
+			}).
+			Style(s.Grow(1)).
+			Key("add-proj-remote-path").
+			Label("Remote folder path")
 
-		useBtn := theme.Button("add-proj-use-folder", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Use this folder"})
-		if strings.TrimSpace(ms.BrowsePath) == "" && strings.TrimSpace(ms.FolderPath) == "" {
-			useBtn.Disabled(true)
-		}
-		useBtn.OnClick(func() {
-			target := strings.TrimSpace(ms.BrowsePath)
-			if target == "" {
-				target = strings.TrimSpace(ms.FolderPath)
-			}
-			if target != "" {
-				ms.FolderPath = target
-				inspectFolderForModal(st, ms, hostID, target)
-			}
-		})
+		theme.Button("add-proj-use-folder", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Use this folder"}).
+			Disabled(func() bool {
+				_ = ms.rev.Get()
+				return strings.TrimSpace(ms.BrowsePath) == "" && strings.TrimSpace(ms.FolderPath.Get()) == ""
+			}).
+			OnClick(func() {
+				target := strings.TrimSpace(ms.BrowsePath)
+				if target == "" {
+					target = strings.TrimSpace(ms.FolderPath.Peek())
+				}
+				if target != "" {
+					ms.FolderPath.Set(target)
+					inspectFolderForModal(st, ms, hostID, target)
+				}
+			})
 	})
 
-	// Quick root chips
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if len(ms.BrowseQuickRoots) > 0 {
-		ui.Row().Key("add-proj-quick-roots").Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6)).Children(func() {
-			for _, root := range ms.BrowseQuickRoots {
-				r := root
-				label := filepath.Base(r)
-				if label == "" || label == "/" || label == "." {
-					label = r
-				}
-				active := filepath.Clean(ms.BrowsePath) == filepath.Clean(r)
-				// TODO(mygo 1.0): .Height(theme.SizeCompact.Height()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
-				chip := ui.ButtonBase().Key("add-proj-qroot-"+r).
-					Style(style.Height(theme.SizeCompact.Height()), style.Padding(0, theme.Space8), style.Radius(theme.PillRadius), style.Align(style.Center), style.Gap(theme.Space4)).
-					Transition(theme.HoverFade).
-					Tooltip(r).
-					Label(r)
-				// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-				switch {
-				case active:
-					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-					chip.Background(pal.AccentSoft)
-				case chip.Hovered():
-					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-					chip.Background(pal.Active)
-				default:
-					// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-					chip.Background(pal.Hover)
-				}
-				chip.OnClick(func() {
-					fetchRemoteDirsForModal(st, ms, hostID, r)
-				})
-				chip.Children(func() {
-					theme.Icon("folder", 11, pal.TextMuted)
-					theme.Label(theme.Small, label, pal.Text).SingleLine()
-				})
-			}
-		})
-	}
+	ui.Dynamic(func() {
+		_ = ms.rev.Get()
+		_ = st.Track(state.DomainTheme)
+		pal := theme.Current()
 
-	// Browser directory list box
-	// TODO(mygo 1.0): .Background(pal.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Border(pal.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	ui.Column().Key("add-proj-remote-browser").
-		Style(style.Width(style.Fill), style.Padding(8), style.Radius(theme.CardRadius), style.Background(pal.Surface), style.BorderWidth(theme.HairlineWidth), style.BorderColor(pal.Border), style.Gap(4)).
-		Children(func() {
-			if ms.BrowsePath != "" {
-				theme.Label(theme.Mono, ms.BrowsePath, pal.TextMuted).SingleLine()
-			}
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if ms.BrowseError != "" {
-				theme.Label(theme.Small, ms.BrowseError, pal.DangerInk)
-			} else if ms.BrowseLoading && len(ms.BrowseEntries) == 0 {
-				ui.Row().Style(style.Padding(8, 0), style.Align(style.Center), style.Gap(6)).Children(func() {
-					theme.Spinner(13, pal.Accent)
-					theme.Label(theme.Small, "Browsing remote folders…", pal.TextMuted)
-				})
-			} else if len(ms.BrowseEntries) == 0 {
-				theme.Label(theme.Small, "No subdirectories in this folder.", pal.TextMuted).Padding(4, 0)
-			} else {
-				ui.ScrollView().Key("add-proj-remote-browser-scroll").
-					Style(style.Width(style.Fill), style.MaxHeight(220)).
-					Children(func() {
-						ui.Column().Key("add-proj-remote-browser-list").
-							Style(style.Width(style.Fill), style.Padding(0, 12, 0, 0), style.Gap(2)).
-							Children(func() {
-								for _, entry := range ms.BrowseEntries {
-									e := entry
-									row := ui.ButtonBase().Key("add-proj-browse-ent-"+e.Path).
-										Style(style.Width(style.Fill), style.Height(28), style.Padding(0, 8), style.Radius(theme.ControlRadius), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).
-										Label(e.Name)
-									// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-									if row.Hovered() {
-										// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-										row.Background(pal.Hover)
-									}
-									row.OnClick(func() {
-										ms.FolderPath = e.Path
-										fetchRemoteDirsForModal(st, ms, hostID, e.Path)
-										inspectFolderForModal(st, ms, hostID, e.Path)
-									})
-									row.Children(func() {
-										ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-											ic := pal.TextMuted
-											if e.IsGitRepo {
-												ic = pal.Success
-											}
-											theme.Icon("folder", 12.5, ic)
-											theme.Label(theme.Body, e.Name, pal.Text).SingleLine()
-										})
-										if e.IsGitRepo {
-											theme.Badge(".git", pal.Success, pal.SuccessSoft)
-										}
-									})
-								}
-							})
+		// Quick root chips
+		if len(ms.BrowseQuickRoots) > 0 {
+			ui.Row().Key("add-proj-quick-roots").Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
+				for _, root := range ms.BrowseQuickRoots {
+					r := root
+					label := filepath.Base(r)
+					if label == "" || label == "/" || label == "." {
+						label = r
+					}
+					active := filepath.Clean(ms.BrowsePath) == filepath.Clean(r)
+					bg := pal.Hover
+					hoverBg := pal.Active
+					if active {
+						bg = pal.AccentSoft
+						hoverBg = pal.AccentSoft
+					}
+					chip := ui.ButtonBase().Key("add-proj-qroot-"+r).
+						Style(
+							s.Height(theme.SizeCompact.Height()),
+							s.Padding(0, theme.Space8),
+							s.Radius(theme.PillRadius),
+							s.Align(s.Center),
+							s.Gap(theme.Space4),
+							s.Background(bg),
+							s.Hover(s.Background(hoverBg)),
+							theme.HoverFade,
+						).
+						Tooltip(r).
+						Label(r)
+					chip.OnClick(func() {
+						fetchRemoteDirsForModal(st, ms, hostID, r)
 					})
-			}
-		})
+					chip.Children(func() {
+						theme.Icon("folder", 11, pal.TextMuted)
+						theme.Label(theme.Small, label, pal.Text).Style(s.SingleLine(true))
+					})
+				}
+			})
+		}
+
+		// Browser directory list box
+		ui.Column().Key("add-proj-remote-browser").
+			Style(s.Width(s.Fill), s.Padding(8), s.Radius(theme.CardRadius), s.Background(pal.Surface), s.BorderWidth(theme.HairlineWidth), s.BorderColor(pal.Border), s.Gap(4)).
+			Children(func() {
+				if ms.BrowsePath != "" {
+					theme.Label(theme.Mono, ms.BrowsePath, pal.TextMuted).Style(s.SingleLine(true))
+				}
+				if ms.BrowseError != "" {
+					theme.Label(theme.Small, ms.BrowseError, pal.DangerInk)
+				} else if ms.BrowseLoading && len(ms.BrowseEntries) == 0 {
+					ui.Row().Style(s.Padding(8, 0), s.Align(s.Center), s.Gap(6)).Children(func() {
+						theme.Spinner(13, pal.Accent)
+						theme.Label(theme.Small, "Browsing remote folders…", pal.TextMuted)
+					})
+				} else if len(ms.BrowseEntries) == 0 {
+					theme.Label(theme.Small, "No subdirectories in this folder.", pal.TextMuted).Style(s.Padding(4, 0))
+				} else {
+					ui.ScrollView().Key("add-proj-remote-browser-scroll").
+						Style(s.Width(s.Fill), s.MaxHeight(220)).
+						Children(func() {
+							ui.Column().Key("add-proj-remote-browser-list").
+								Style(s.Width(s.Fill), s.Padding(0, 12, 0, 0), s.Gap(2)).
+								Children(func() {
+									for _, entry := range ms.BrowseEntries {
+										e := entry
+										row := ui.ButtonBase().Key("add-proj-browse-ent-"+e.Path).
+											Style(
+												s.Width(s.Fill),
+												s.Height(28),
+												s.Padding(0, 8),
+												s.Radius(theme.ControlRadius),
+												s.Align(s.Center),
+												s.Justify(s.SpaceBetween),
+												s.Gap(8),
+												s.Background(s.Transparent),
+												s.Hover(s.Background(pal.Hover)),
+											).
+											Label(e.Name)
+										row.OnClick(func() {
+											ms.FolderPath.Set(e.Path)
+											fetchRemoteDirsForModal(st, ms, hostID, e.Path)
+											inspectFolderForModal(st, ms, hostID, e.Path)
+										})
+										row.Children(func() {
+											ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+												ic := pal.TextMuted
+												if e.IsGitRepo {
+													ic = pal.Success
+												}
+												theme.Icon("folder", 12.5, ic)
+												theme.Label(theme.Body, e.Name, pal.Text).Style(s.SingleLine(true))
+											})
+											if e.IsGitRepo {
+												theme.Badge(".git", pal.Success, pal.SuccessSoft)
+											}
+										})
+									}
+								})
+						})
+				}
+			})
+	})
 }
 
 func renderFolderInspectPreview(st *state.AppState, ms *addProjectModalState, hostID string) {
 	pal := theme.Current()
-	trimmed := strings.TrimSpace(ms.FolderPath)
+	trimmed := strings.TrimSpace(ms.FolderPath.Get())
 	if trimmed == "" {
 		return
 	}
 
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if ms.FolderInspecting && ms.FolderInsp == nil {
-		// TODO(mygo 1.0): .Background(pal.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		// TODO(mygo 1.0): .Border(pal.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Row().Key("add-proj-insp-loading").
-			Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(theme.CardRadius), style.Background(pal.Surface), style.BorderWidth(theme.HairlineWidth), style.BorderColor(pal.Border), style.Align(style.Center), style.Gap(8)).
+			Style(s.Width(s.Fill), s.Padding(8, 10), s.Radius(theme.CardRadius), s.Background(pal.Surface), s.BorderWidth(theme.HairlineWidth), s.BorderColor(pal.Border), s.Align(s.Center), s.Gap(8)).
 			Children(func() {
 				theme.Spinner(13, pal.Accent)
 				theme.Label(theme.Small, "Inspecting folder…", pal.TextMuted)
@@ -1013,11 +1134,9 @@ func renderFolderInspectPreview(st *state.AppState, ms *addProjectModalState, ho
 		return
 	}
 
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if ms.FolderInspErr != "" {
-		// TODO(mygo 1.0): .Background(pal.DangerSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Row().Key("add-proj-insp-err").
-			Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(theme.CardRadius), style.Background(pal.DangerSoft)).
+			Style(s.Width(s.Fill), s.Padding(8, 10), s.Radius(theme.CardRadius), s.Background(pal.DangerSoft)).
 			Children(func() {
 				theme.Label(theme.Small, ms.FolderInspErr, pal.DangerInk)
 			})
@@ -1035,17 +1154,14 @@ func renderFolderInspectPreview(st *state.AppState, ms *addProjectModalState, ho
 	}
 	existing, isDup := findExistingProjectForModal(st, hostID, checkPath, insp.RepoFullName)
 
-	// TODO(mygo 1.0): .Background(pal.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Border(pal.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	ui.Column().Key("add-proj-insp-card").
-		Style(style.Width(style.Fill), style.Padding(10, 12), style.Radius(theme.CardRadius), style.Background(pal.Surface), style.BorderWidth(theme.HairlineWidth), style.BorderColor(pal.Border), style.Gap(6)).
+		Style(s.Width(s.Fill), s.Padding(10, 12), s.Radius(theme.CardRadius), s.Background(pal.Surface), s.BorderWidth(theme.HairlineWidth), s.BorderColor(pal.Border), s.Gap(6)).
 		Children(func() {
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if isDup {
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
-					ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 						theme.Badge("Already added", pal.Success, pal.SuccessSoft)
-						theme.Label(theme.BodyStrong, existing.Name, pal.Text).SingleLine()
+						theme.Label(theme.BodyStrong, existing.Name, pal.Text).Style(s.SingleLine(true))
 					})
 					theme.Button("add-proj-insp-select-existing", theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Select existing"}).
 						OnClick(func() {
@@ -1055,12 +1171,11 @@ func renderFolderInspectPreview(st *state.AppState, ms *addProjectModalState, ho
 				return
 			}
 
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if insp.IsGitRepo {
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
 					theme.Badge("Git repository", pal.Success, pal.SuccessSoft)
 					if insp.RepoFullName != "" {
-						theme.Label(theme.SmallStrong, insp.RepoFullName, pal.Text).SingleLine()
+						theme.Label(theme.SmallStrong, insp.RepoFullName, pal.Text).Style(s.SingleLine(true))
 					}
 					br := insp.Branch
 					if br == "" {
@@ -1075,49 +1190,43 @@ func renderFolderInspectPreview(st *state.AppState, ms *addProjectModalState, ho
 				if !insp.Exists {
 					note = "Not a Git repository — folder will be created if Git is initialized"
 				}
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 					theme.Icon("info.circle", 13, pal.Warning)
 					theme.Label(theme.Small, note, pal.TextSecondary)
 				})
-				// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep ms.FolderInitGit in a *ui.Signal and pass it
-				ui.Checkbox(&ms.FolderInitGit, "Initialize Git repository (git init)").Key("add-proj-init-git")
+				ui.Checkbox(ms.FolderInitGit, "Initialize Git repository (git init)").Key("add-proj-init-git")
 			}
 
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if len(insp.DetectedStack) > 0 {
-				ui.Row().Key("add-proj-insp-stack").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+				ui.Row().Key("add-proj-insp-stack").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
 					for _, tech := range insp.DetectedStack {
 						theme.NeutralChip(tech)
 					}
 				})
 			}
 
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 			if hasSuggestedSetup(insp) {
-				// TODO(mygo 1.0): .Background(pal.Card) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				// TODO(mygo 1.0): .Border(pal.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 				ui.Column().Key("add-proj-insp-setup").
-					Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(theme.ControlRadius), style.Background(pal.Card), style.BorderWidth(theme.HairlineWidth), style.BorderColor(pal.Border), style.Gap(4)).
+					Style(s.Width(s.Fill), s.Padding(8, 10), s.Radius(theme.ControlRadius), s.Background(pal.Card), s.BorderWidth(theme.HairlineWidth), s.BorderColor(pal.Border), s.Gap(4)).
 					Children(func() {
-						// TODO(mygo 1.0): ui.Checkbox takes a signal in 1.0, not a pointer: keep ms.ApplySuggestedSetup in a *ui.Signal and pass it
-						ui.Checkbox(&ms.ApplySuggestedSetup, "Auto-configure worktree setup").Key("add-proj-apply-setup")
+						ui.Checkbox(ms.ApplySuggestedSetup, "Auto-configure worktree setup").Key("add-proj-apply-setup")
 						if note := strings.TrimSpace(insp.SuggestedSetupNote); note != "" {
 							theme.Label(theme.Small, note, pal.TextMuted)
 						}
 						if inst := strings.TrimSpace(insp.SuggestedInstallScript); inst != "" {
 							ui.Row().Key("add-proj-insp-setup-install").
-								Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).
+								Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).
 								Children(func() {
-									theme.Label(theme.Small, "Install", pal.TextMuted).Shrink(0).SingleLine()
-									theme.Label(theme.Mono, inst, pal.TextSecondary).Grow(1).SingleLine()
+									theme.Label(theme.Small, "Install", pal.TextMuted).Style(s.NoShrink(true), s.SingleLine(true))
+									theme.Label(theme.Mono, inst, pal.TextSecondary).Style(s.Grow(1), s.SingleLine(true))
 								})
 						}
 						if run := strings.TrimSpace(insp.SuggestedRunScript); run != "" {
 							ui.Row().Key("add-proj-insp-setup-run").
-								Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).
+								Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).
 								Children(func() {
-									theme.Label(theme.Small, "Run", pal.TextMuted).Shrink(0).SingleLine()
-									theme.Label(theme.Mono, run, pal.TextSecondary).Grow(1).SingleLine()
+									theme.Label(theme.Small, "Run", pal.TextMuted).Style(s.NoShrink(true), s.SingleLine(true))
+									theme.Label(theme.Mono, run, pal.TextSecondary).Style(s.Grow(1), s.SingleLine(true))
 								})
 						}
 					})
@@ -1133,8 +1242,6 @@ func hasSuggestedSetup(insp *protocol.ProjectInspectDirResult) bool {
 }
 
 func renderDiscoveredCheckoutsSection(st *state.AppState, ms *addProjectModalState, hostID string, isLocalMac bool) {
-	c := ui.Current()
-	pal := theme.Current()
 	title := "Discovered repositories"
 	if !isLocalMac {
 		title = "Discovered repos on host"
@@ -1142,131 +1249,147 @@ func renderDiscoveredCheckoutsSection(st *state.AppState, ms *addProjectModalSta
 
 	theme.Divider()
 
-	ui.Row().Key("add-proj-disc-hdr").Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
-		theme.Label(theme.BodyStrong, title, pal.TextSecondary).SingleLine()
-		if len(ms.Checkouts) > 0 {
-			// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-			theme.Field(c.Key("add-proj-disc-filter"), &ms.CheckoutsFilter, theme.FieldSpec{Size: theme.SizeCompact}).Width(180).Placeholder("Filter discovered…").Label("Filter discovered repositories")
-		}
+	ui.Row().Key("add-proj-disc-hdr").Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+		theme.SmallStrong.Apply(ui.Text(title)).Style(s.TextColor(func() s.Color { return ms.pal.Get().TextSecondary }), s.SingleLine(true))
+		hasCheckouts := ui.NewMemo(func() bool {
+			_ = ms.rev.Get()
+			return len(ms.Checkouts) > 0
+		})
+		ui.Show(hasCheckouts, func() {
+			theme.Field(ms.CheckoutsFilter, theme.FieldSpec{Size: theme.SizeCompact}).
+				Placeholder("Filter discovered…").
+				Style(s.Width(180)).
+				Key("add-proj-disc-filter").
+				Label("Filter discovered repositories")
+		})
 	})
 
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if ms.CheckoutsLoading && len(ms.Checkouts) == 0 {
-		ui.Row().Key("add-proj-disc-loading").Style(style.Padding(8, 0), style.Align(style.Center), style.Gap(6)).Children(func() {
-			theme.Spinner(13, pal.Accent)
-			theme.Label(theme.Small, "Scanning default developer folders…", pal.TextMuted)
-		})
-		return
-	}
+	ui.Dynamic(func() {
+		_ = ms.rev.Get()
+		_ = st.Track(state.DomainData, state.DomainTheme)
+		pal := theme.Current()
 
-	filterQ := strings.ToLower(strings.TrimSpace(ms.CheckoutsFilter))
-	visible := make([]protocol.CheckoutInfo, 0, len(ms.Checkouts))
-	for _, co := range ms.Checkouts {
-		if filterQ != "" {
-			hay := strings.ToLower(co.Path + " " + co.RepoFullName + " " + co.Branch)
-			if !strings.Contains(hay, filterQ) {
-				continue
-			}
+		if ms.CheckoutsLoading && len(ms.Checkouts) == 0 {
+			ui.Row().Key("add-proj-disc-loading").Style(s.Padding(8, 0), s.Align(s.Center), s.Gap(6)).Children(func() {
+				theme.Spinner(13, pal.Accent)
+				theme.Label(theme.Small, "Scanning default developer folders…", pal.TextMuted)
+			})
+			return
 		}
-		visible = append(visible, co)
-	}
 
-	if len(visible) == 0 {
-		msg := "No additional Git repositories discovered."
-		if filterQ != "" {
-			msg = "No discovered repositories match your filter."
-		}
-		theme.Label(theme.Small, msg, pal.TextMuted)
-		return
-	}
-
-	ui.Column().Key("add-proj-disc-list").Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
-		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		for _, co := range visible {
-			item := co
-			existing, isDup := findExistingProjectForModal(st, hostID, item.Path, "")
-			name := strings.TrimSpace(item.RepoFullName)
-			if name == "" {
-				name = filepath.Base(item.Path)
+		filterQ := strings.ToLower(strings.TrimSpace(ms.CheckoutsFilter.Get()))
+		visible := make([]protocol.CheckoutInfo, 0, len(ms.Checkouts))
+		for _, co := range ms.Checkouts {
+			if filterQ != "" {
+				hay := strings.ToLower(co.Path + " " + co.RepoFullName + " " + co.Branch)
+				if !strings.Contains(hay, filterQ) {
+					continue
+				}
 			}
-			busy := ms.CheckoutBusyPath == item.Path
+			visible = append(visible, co)
+		}
 
-			// TODO(mygo 1.0): .Background(pal.Surface) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Border(pal.Border) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Row().Key("add-proj-disc-row-"+item.Path).
-				Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(theme.CardRadius), style.Background(pal.Surface), style.BorderWidth(theme.HairlineWidth), style.BorderColor(pal.Border), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).
-				Children(func() {
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-							theme.Label(theme.BodyStrong, name, pal.Text).SingleLine()
-							if item.Branch != "" {
-								theme.Badge(item.Branch, pal.TextSecondary, pal.Card)
-							}
+		if len(visible) == 0 {
+			msg := "No additional Git repositories discovered."
+			if filterQ != "" {
+				msg = "No discovered repositories match your filter."
+			}
+			theme.Label(theme.Small, msg, pal.TextMuted)
+			return
+		}
+
+		ui.Column().Key("add-proj-disc-list").Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+			for _, co := range visible {
+				item := co
+				existing, isDup := findExistingProjectForModal(st, hostID, item.Path, "")
+				name := strings.TrimSpace(item.RepoFullName)
+				if name == "" {
+					name = filepath.Base(item.Path)
+				}
+				busy := ms.CheckoutBusyPath == item.Path
+
+				ui.Row().Key("add-proj-disc-row-"+item.Path).
+					Style(s.Width(s.Fill), s.Padding(8, 10), s.Radius(theme.CardRadius), s.Background(pal.Surface), s.BorderWidth(theme.HairlineWidth), s.BorderColor(pal.Border), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).
+					Children(func() {
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+								theme.Label(theme.BodyStrong, name, pal.Text).Style(s.SingleLine(true))
+								if item.Branch != "" {
+									theme.Badge(item.Branch, pal.TextSecondary, pal.Card)
+								}
+							})
+							theme.Label(theme.Mono, item.Path, pal.TextMuted).Style(s.SingleLine(true))
 						})
-						theme.Label(theme.Mono, item.Path, pal.TextMuted).SingleLine()
-					})
 
-					ui.Row().Style(style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
-						if isDup {
-							theme.Badge("Added", pal.Success, pal.SuccessSoft)
-							theme.Button("add-proj-disc-sel-"+item.Path, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Select"}).
-								OnClick(func() {
-									finishAddProjectSelection(st, existing)
-								})
-							return
-						}
-						lbl := "Add"
-						if busy {
-							lbl = "Adding…"
-						}
-						btn := theme.Button("add-proj-disc-add-"+item.Path, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: lbl}).Tooltip("Add " + name)
-						if ms.CheckoutBusyPath != "" {
-							btn.Disabled(true)
-						}
-						btn.OnClick(func() {
-							if ms.CheckoutBusyPath != "" {
+						ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+							if isDup {
+								theme.Badge("Added", pal.Success, pal.SuccessSoft)
+								theme.Button("add-proj-disc-sel-"+item.Path, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Select"}).
+									OnClick(func() {
+										finishAddProjectSelection(st, existing)
+									})
 								return
 							}
-							addDiscoveredCheckoutFromModal(st, ms, hostID, item)
+							lbl := "Add"
+							if busy {
+								lbl = "Adding…"
+							}
+							btn := theme.Button("add-proj-disc-add-"+item.Path, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: lbl}).Tooltip("Add " + name)
+							if ms.CheckoutBusyPath != "" {
+								btn.Disabled(true)
+							}
+							btn.OnClick(func() {
+								if ms.CheckoutBusyPath != "" {
+									return
+								}
+								addDiscoveredCheckoutFromModal(st, ms, hostID, item)
+							})
 						})
 					})
-				})
-		}
+			}
+		})
 	})
 }
 
 // --- Git URL Tab ---
 
 func renderAddProjectURLTab(st *state.AppState, ms *addProjectModalState, hostID string, isCloud, isLocalMac bool) {
-	c := ui.Current()
-	pal := theme.Current()
-
-	ui.Column().Key("add-proj-url-form").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-		// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-		theme.Field(c.Key("add-proj-url-input"), &ms.URLInput, theme.FieldSpec{Size: theme.SizeLarge}).
-			FillWidth().
+	ui.Column().Key("add-proj-url-form").Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		theme.Field(ms.URLInput, theme.FieldSpec{Size: theme.SizeLarge}).
 			Placeholder("https://github.com/owner/repo.git or owner/repo").
+			Style(s.Width(s.Fill)).
+			Key("add-proj-url-input").
 			Label("Git URL or owner/repo")
 
-		ui.Row().Key("add-proj-url-opt-row").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-			theme.Field(c.Key("add-proj-url-name"), &ms.URLName, theme.FieldSpec{Size: theme.SizeLarge}).Grow(1).Placeholder("Project name (optional)").Label("Project name")
-			theme.Field(c.Key("add-proj-url-branch"), &ms.URLBranch, theme.FieldSpec{Size: theme.SizeLarge}).Width(180).Placeholder("Branch (optional)").Label("Branch")
+		ui.Row().Key("add-proj-url-opt-row").Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			theme.Field(ms.URLName, theme.FieldSpec{Size: theme.SizeLarge}).
+				Placeholder("Project name (optional)").
+				Style(s.Grow(1)).
+				Key("add-proj-url-name").
+				Label("Project name")
+			theme.Field(ms.URLBranch, theme.FieldSpec{Size: theme.SizeLarge}).
+				Placeholder("Branch (optional)").
+				Style(s.Width(180)).
+				Key("add-proj-url-branch").
+				Label("Branch")
 		})
 	})
 
 	// Duplicate guard
-	trimmedURL := strings.TrimSpace(ms.URLInput)
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if trimmedURL != "" {
+	ui.Dynamic(func() {
+		_ = st.Track(state.DomainData, state.DomainTheme)
+		pal := theme.Current()
+		trimmedURL := strings.TrimSpace(ms.URLInput.Get())
+		if trimmedURL == "" {
+			return
+		}
 		if existing, isDup := findExistingProjectForModal(st, hostID, "", trimmedURL); isDup {
-			// TODO(mygo 1.0): .Background(pal.SuccessSoft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Border(pal.Success.Alpha(0.35)) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Row().Key("add-proj-url-dup").
-				Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(theme.CardRadius), style.Background(pal.SuccessSoft), style.BorderWidth(theme.HairlineWidth), style.BorderColor(pal.Success.Alpha(0.35)), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8)).
+				Style(s.Width(s.Fill), s.Padding(8, 10), s.Radius(theme.CardRadius), s.Background(pal.SuccessSoft), s.BorderWidth(theme.HairlineWidth), s.BorderColor(pal.Success.Alpha(0.35)), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).
 				Children(func() {
-					ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 						theme.Badge("Added", pal.Success, pal.Card)
-						theme.Label(theme.Small, existing.Name+" is already added.", pal.Text).SingleLine()
+						theme.Label(theme.Small, existing.Name+" is already added.", pal.Text).Style(s.SingleLine(true))
 					})
 					theme.Button("add-proj-url-select-dup", theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Select existing"}).
 						OnClick(func() {
@@ -1274,41 +1397,55 @@ func renderAddProjectURLTab(st *state.AppState, ms *addProjectModalState, hostID
 						})
 				})
 		}
-	}
+	})
 
 	if !isCloud {
 		renderCloneDestinationBar(st, ms, hostID, isLocalMac, "url")
 	}
 
-	if ms.URLError != "" {
-		theme.Label(theme.Small, ms.URLError, pal.DangerInk)
-	}
+	hasURLErr := ui.NewMemo(func() bool {
+		_ = ms.rev.Get()
+		return ms.URLError != ""
+	})
+	ui.Show(hasURLErr, func() {
+		theme.Small.Apply(ui.Text(func() string {
+			_ = ms.rev.Get()
+			return ms.URLError
+		})).Style(s.TextColor(func() s.Color { return ms.pal.Get().DangerInk }))
+	})
 
-	ui.Row().Key("add-proj-url-actions").Style(style.Width(style.Fill), style.Justify(style.End), style.Align(style.Center), style.Gap(8)).Children(func() {
-		submitLbl := "Clone & Add"
-		if pid, ok := state.ParseCloudProviderHostID(hostID); ok {
-			if state.SandboxProviderIsLocal(pid) {
-				submitLbl = "Add for Docker"
-			} else {
-				submitLbl = "Add for Cloud"
+	ui.Row().Key("add-proj-url-actions").Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(8)).Children(func() {
+		urlBusyMemo := ui.NewMemo(func() bool {
+			_ = ms.rev.Get()
+			return ms.URLBusy
+		})
+		ui.DynamicOn(urlBusyMemo.Get, func(busy bool) {
+			submitLbl := "Clone & Add"
+			if pid, ok := state.ParseCloudProviderHostID(hostID); ok {
+				if state.SandboxProviderIsLocal(pid) {
+					submitLbl = "Add for Docker"
+				} else {
+					submitLbl = "Add for Cloud"
+				}
 			}
-		}
-		if ms.URLBusy {
-			if isCloud {
-				submitLbl = "Adding…"
-			} else {
-				submitLbl = "Cloning…"
+			if busy {
+				if isCloud {
+					submitLbl = "Adding…"
+				} else {
+					submitLbl = "Cloning…"
+				}
 			}
-		}
-		btn := theme.Button("add-proj-url-submit", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: submitLbl})
-		if ms.URLBusy || trimmedURL == "" {
-			btn.Disabled(true)
-		}
-		btn.OnClick(func() {
-			if ms.URLBusy {
-				return
-			}
-			submitURLProjectFromModal(st, ms, hostID, isCloud)
+			theme.Button("add-proj-url-submit", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: submitLbl}).
+				Disabled(func() bool {
+					_ = ms.rev.Get()
+					return ms.URLBusy || strings.TrimSpace(ms.URLInput.Get()) == ""
+				}).
+				OnClick(func() {
+					if ms.URLBusy {
+						return
+					}
+					submitURLProjectFromModal(st, ms, hostID, isCloud)
+				})
 		})
 	})
 }
@@ -1322,19 +1459,22 @@ func scheduleGitHubSearch(st *state.AppState, ms *addProjectModalState, hostID s
 	ms.GHDebounceGen++
 	gen := ms.GHDebounceGen
 	openSeq := ms.OpenSeq
-	q := strings.TrimSpace(ms.GHQuery)
+	q := strings.TrimSpace(ms.GHQuery.Peek())
+	if ms.ghTimerCancel != nil {
+		ms.ghTimerCancel()
+		ms.ghTimerCancel = nil
+	}
 
-	if st.Window() == nil {
+	if st.Window() == nil || ms.ctx == nil {
 		fetchGitHubReposForModal(st, ms, hostID, q)
 		return
 	}
-	time.AfterFunc(280*time.Millisecond, func() {
-		st.Dispatch(func() {
-			if !st.AddProjectModal.Open || ms.OpenSeq != openSeq || ms.GHDebounceGen != gen {
-				return
-			}
-			fetchGitHubReposForModal(st, ms, hostID, q)
-		})
+	ms.ghTimerCancel = ms.ctx.After(280*time.Millisecond, func() {
+		ms.ghTimerCancel = nil
+		if !st.AddProjectModal.Open || ms.OpenSeq != openSeq || ms.GHDebounceGen != gen {
+			return
+		}
+		fetchGitHubReposForModal(st, ms, hostID, q)
 	})
 }
 
@@ -1347,6 +1487,7 @@ func fetchGitHubReposForModal(st *state.AppState, ms *addProjectModalState, host
 	openSeq := ms.OpenSeq
 	ms.GHLoading = true
 	ms.GHError = ""
+	ms.touch()
 
 	params := protocol.ProjectSearchGitHubParams{
 		HostID: addProjectRPCHostID(st, hostID),
@@ -1365,6 +1506,7 @@ func fetchGitHubReposForModal(st *state.AppState, ms *addProjectModalState, host
 		ms.GHLastFetchedQ = params.Query
 		if err != nil {
 			ms.GHError = err.Error()
+			ms.touch()
 			return
 		}
 		ms.GHRepos = res.Repos
@@ -1372,6 +1514,7 @@ func fetchGitHubReposForModal(st *state.AppState, ms *addProjectModalState, host
 		ms.GHAuthenticated = res.GHAuthenticated
 		ms.GHAccount = strings.TrimSpace(res.Account)
 		ms.GHError = strings.TrimSpace(res.Error)
+		ms.touch()
 	})
 }
 
@@ -1379,34 +1522,39 @@ func scheduleFolderInspect(st *state.AppState, ms *addProjectModalState, hostID 
 	if st == nil || ms == nil {
 		return
 	}
-	trimmed := strings.TrimSpace(ms.FolderPath)
+	if ms.folderTimerCancel != nil {
+		ms.folderTimerCancel()
+		ms.folderTimerCancel = nil
+	}
+	trimmed := strings.TrimSpace(ms.FolderPath.Peek())
 	if trimmed == "" {
 		ms.FolderInsp = nil
 		ms.FolderInspErr = ""
 		ms.FolderLastInsp = ""
-		ms.ApplySuggestedSetup = false
+		ms.ApplySuggestedSetup.Set(false)
+		ms.touch()
 		return
 	}
 	if trimmed == ms.FolderLastInsp {
 		return
 	}
 	ms.FolderInsp = nil
-	ms.ApplySuggestedSetup = false
+	ms.ApplySuggestedSetup.Set(false)
 	ms.FolderDebounce++
 	gen := ms.FolderDebounce
 	openSeq := ms.OpenSeq
+	ms.touch()
 
-	if st.Window() == nil {
+	if st.Window() == nil || ms.ctx == nil {
 		inspectFolderForModal(st, ms, hostID, trimmed)
 		return
 	}
-	time.AfterFunc(220*time.Millisecond, func() {
-		st.Dispatch(func() {
-			if !st.AddProjectModal.Open || ms.OpenSeq != openSeq || ms.FolderDebounce != gen {
-				return
-			}
-			inspectFolderForModal(st, ms, hostID, trimmed)
-		})
+	ms.folderTimerCancel = ms.ctx.After(220*time.Millisecond, func() {
+		ms.folderTimerCancel = nil
+		if !st.AddProjectModal.Open || ms.OpenSeq != openSeq || ms.FolderDebounce != gen {
+			return
+		}
+		inspectFolderForModal(st, ms, hostID, trimmed)
 	})
 }
 
@@ -1419,12 +1567,13 @@ func inspectFolderForModal(st *state.AppState, ms *addProjectModalState, hostID,
 		ms.FolderInsp = nil
 		ms.FolderInspErr = ""
 		ms.FolderLastInsp = ""
-		ms.ApplySuggestedSetup = false
+		ms.ApplySuggestedSetup.Set(false)
+		ms.touch()
 		return
 	}
 	isFreshPath := trimmed != ms.FolderLastInsp || ms.FolderInsp == nil
 	if isFreshPath {
-		ms.ApplySuggestedSetup = false
+		ms.ApplySuggestedSetup.Set(false)
 	}
 	ms.FolderInspectSeq++
 	seq := ms.FolderInspectSeq
@@ -1432,6 +1581,7 @@ func inspectFolderForModal(st *state.AppState, ms *addProjectModalState, hostID,
 	ms.FolderInspecting = true
 	ms.FolderInspErr = ""
 	ms.FolderLastInsp = trimmed
+	ms.touch()
 
 	params := protocol.ProjectInspectDirParams{
 		HostID: addProjectRPCHostID(st, hostID),
@@ -1450,19 +1600,21 @@ func inspectFolderForModal(st *state.AppState, ms *addProjectModalState, hostID,
 				ms.FolderInspErr = err.Error()
 			}
 			ms.FolderInsp = nil
-			ms.ApplySuggestedSetup = false
+			ms.ApplySuggestedSetup.Set(false)
+			ms.touch()
 			return
 		}
 		copyRes := res
 		ms.FolderInsp = &copyRes
 		if copyRes.IsGitRepo {
-			ms.FolderInitGit = false
+			ms.FolderInitGit.Set(false)
 		}
 		if isFreshPath {
-			ms.ApplySuggestedSetup = hasSuggestedSetup(&copyRes)
+			ms.ApplySuggestedSetup.Set(hasSuggestedSetup(&copyRes))
 		} else if !hasSuggestedSetup(&copyRes) {
-			ms.ApplySuggestedSetup = false
+			ms.ApplySuggestedSetup.Set(false)
 		}
+		ms.touch()
 	})
 }
 
@@ -1474,6 +1626,7 @@ func fetchCheckoutsForModal(st *state.AppState, ms *addProjectModalState, hostID
 	seq := ms.CheckoutsSeq
 	openSeq := ms.OpenSeq
 	ms.CheckoutsLoading = true
+	ms.touch()
 
 	params := protocol.ProjectFindCheckoutsParams{
 		HostID: addProjectRPCHostID(st, hostID),
@@ -1490,6 +1643,7 @@ func fetchCheckoutsForModal(st *state.AppState, ms *addProjectModalState, hostID
 		if err == nil {
 			ms.Checkouts = res.Checkouts
 		}
+		ms.touch()
 	})
 }
 
@@ -1502,6 +1656,7 @@ func fetchRemoteDirsForModal(st *state.AppState, ms *addProjectModalState, hostI
 	openSeq := ms.OpenSeq
 	ms.BrowseLoading = true
 	ms.BrowseError = ""
+	ms.touch()
 
 	params := protocol.ProjectBrowseDirsParams{
 		HostID: addProjectRPCHostID(st, hostID),
@@ -1518,6 +1673,7 @@ func fetchRemoteDirsForModal(st *state.AppState, ms *addProjectModalState, hostI
 		ms.BrowseLoaded = true
 		if err != nil {
 			ms.BrowseError = err.Error()
+			ms.touch()
 			return
 		}
 		ms.BrowsePath = res.Path
@@ -1525,6 +1681,7 @@ func fetchRemoteDirsForModal(st *state.AppState, ms *addProjectModalState, hostI
 		ms.BrowseHomePath = res.HomePath
 		ms.BrowseQuickRoots = res.QuickRoots
 		ms.BrowseEntries = res.Entries
+		ms.touch()
 	})
 }
 
@@ -1615,6 +1772,7 @@ func addCloudProjectFromModal(st *state.AppState, ms *addProjectModalState, busy
 			if ms.OpenSeq == openSeq {
 				ms.ActionError = err.Error()
 			}
+			ms.touch()
 			st.PushToast(state.ToastError, "Failed to add project", err.Error())
 			return
 		}
@@ -1622,8 +1780,10 @@ func addCloudProjectFromModal(st *state.AppState, ms *addProjectModalState, busy
 			if ms.OpenSeq == openSeq {
 				ms.ActionError = "daemon returned empty project ID"
 			}
+			ms.touch()
 			return
 		}
+		ms.touch()
 		if strings.TrimSpace(created.RepoIdentity) == "" {
 			created.RepoIdentity = params.RepoURL
 		}
@@ -1639,6 +1799,7 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 	openSeq := ms.OpenSeq
 	ms.GHBusyKey = busyKey
 	ms.ActionError = ""
+	ms.touch()
 	rpcHostID := addProjectRPCHostID(st, hostID)
 
 	var (
@@ -1695,6 +1856,7 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 			if ms.OpenSeq == openSeq {
 				ms.ActionError = err.Error()
 			}
+			ms.touch()
 			st.PushToast(state.ToastError, "Clone failed", err.Error())
 			return
 		}
@@ -1702,8 +1864,10 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 			if ms.OpenSeq == openSeq {
 				ms.ActionError = "daemon returned empty project ID"
 			}
+			ms.touch()
 			return
 		}
+		ms.touch()
 		if created.HostID == "" && rpcHostID != "" {
 			created.HostID = rpcHostID
 		}
@@ -1720,12 +1884,13 @@ func submitFolderProjectFromModal(st *state.AppState, ms *addProjectModalState, 
 	if st == nil || st.Backend == nil || ms == nil {
 		return
 	}
-	rootPath := strings.TrimSpace(ms.FolderPath)
+	rootPath := strings.TrimSpace(ms.FolderPath.Peek())
 	if rootPath == "" {
 		ms.FolderError = "Enter or choose a folder path."
+		ms.touch()
 		return
 	}
-	name := strings.TrimSpace(ms.FolderName)
+	name := strings.TrimSpace(ms.FolderName.Peek())
 	if name == "" && ms.FolderInsp != nil && strings.TrimSpace(ms.FolderInsp.SuggestedName) != "" {
 		name = strings.TrimSpace(ms.FolderInsp.SuggestedName)
 	}
@@ -1735,7 +1900,7 @@ func submitFolderProjectFromModal(st *state.AppState, ms *addProjectModalState, 
 
 	defBranch := ""
 	repoURL := ""
-	initGit := ms.FolderInitGit
+	initGit := ms.FolderInitGit.Peek()
 	setupInstall := ""
 	setupRun := ""
 	if ms.FolderInsp != nil {
@@ -1747,7 +1912,7 @@ func submitFolderProjectFromModal(st *state.AppState, ms *addProjectModalState, 
 			defBranch = strings.TrimSpace(ms.FolderInsp.Branch)
 		}
 		repoURL = strings.TrimSpace(ms.FolderInsp.RemoteURL)
-		if ms.ApplySuggestedSetup {
+		if ms.ApplySuggestedSetup.Peek() {
 			setupInstall = strings.TrimSpace(ms.FolderInsp.SuggestedInstallScript)
 			setupRun = strings.TrimSpace(ms.FolderInsp.SuggestedRunScript)
 		}
@@ -1757,6 +1922,7 @@ func submitFolderProjectFromModal(st *state.AppState, ms *addProjectModalState, 
 	ms.FolderSubmitting = true
 	ms.FolderError = ""
 	ms.ActionError = ""
+	ms.touch()
 	rpcHostID := addProjectRPCHostID(st, hostID)
 
 	params := protocol.ProjectCreateParams{
@@ -1789,6 +1955,7 @@ func submitFolderProjectFromModal(st *state.AppState, ms *addProjectModalState, 
 			if ms.OpenSeq == openSeq {
 				ms.FolderError = err.Error()
 			}
+			ms.touch()
 			st.PushToast(state.ToastError, "Failed to add project", err.Error())
 			return
 		}
@@ -1796,8 +1963,10 @@ func submitFolderProjectFromModal(st *state.AppState, ms *addProjectModalState, 
 			if ms.OpenSeq == openSeq {
 				ms.FolderError = "daemon returned empty project ID"
 			}
+			ms.touch()
 			return
 		}
+		ms.touch()
 		if created.HostID == "" && rpcHostID != "" {
 			created.HostID = rpcHostID
 		}
@@ -1819,6 +1988,7 @@ func addDiscoveredCheckoutFromModal(st *state.AppState, ms *addProjectModalState
 	openSeq := ms.OpenSeq
 	ms.CheckoutBusyPath = co.Path
 	ms.ActionError = ""
+	ms.touch()
 	rpcHostID := addProjectRPCHostID(st, hostID)
 
 	name := deriveModalRepoName(co.RepoFullName, co.Path)
@@ -1850,6 +2020,7 @@ func addDiscoveredCheckoutFromModal(st *state.AppState, ms *addProjectModalState
 			if ms.OpenSeq == openSeq {
 				ms.ActionError = err.Error()
 			}
+			ms.touch()
 			st.PushToast(state.ToastError, "Failed to add project", err.Error())
 			return
 		}
@@ -1857,8 +2028,10 @@ func addDiscoveredCheckoutFromModal(st *state.AppState, ms *addProjectModalState
 			if ms.OpenSeq == openSeq {
 				ms.ActionError = "daemon returned empty project ID"
 			}
+			ms.touch()
 			return
 		}
+		ms.touch()
 		if created.HostID == "" && rpcHostID != "" {
 			created.HostID = rpcHostID
 		}
@@ -1871,17 +2044,19 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 	if st == nil || st.Backend == nil || ms == nil {
 		return
 	}
-	rawURL := strings.TrimSpace(ms.URLInput)
+	rawURL := strings.TrimSpace(ms.URLInput.Peek())
 	if rawURL == "" {
 		ms.URLError = "Enter a Git URL or owner/repo."
+		ms.touch()
 		return
 	}
-	name := strings.TrimSpace(ms.URLName)
-	branch := strings.TrimSpace(ms.URLBranch)
+	name := strings.TrimSpace(ms.URLName.Peek())
+	branch := strings.TrimSpace(ms.URLBranch.Peek())
 	openSeq := ms.OpenSeq
 	ms.URLBusy = true
 	ms.URLError = ""
 	ms.ActionError = ""
+	ms.touch()
 
 	if isCloud {
 		if name == "" {
@@ -1908,6 +2083,7 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 				if ms.OpenSeq == openSeq {
 					ms.URLError = err.Error()
 				}
+				ms.touch()
 				st.PushToast(state.ToastError, "Failed to add project", err.Error())
 				return
 			}
@@ -1915,8 +2091,10 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 				if ms.OpenSeq == openSeq {
 					ms.URLError = "daemon returned empty project ID"
 				}
+				ms.touch()
 				return
 			}
+			ms.touch()
 			if strings.TrimSpace(created.RepoIdentity) == "" {
 				created.RepoIdentity = repoURL
 			}
@@ -1927,7 +2105,7 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 	}
 
 	rpcHostID := addProjectRPCHostID(st, hostID)
-	baseDir := strings.TrimSpace(ms.CloneBaseDir)
+	baseDir := strings.TrimSpace(ms.CloneBaseDir.Peek())
 	var (
 		cloneRes        protocol.ProjectCloneResult
 		created         protocol.Project
@@ -1982,6 +2160,7 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 			if ms.OpenSeq == openSeq {
 				ms.URLError = err.Error()
 			}
+			ms.touch()
 			st.PushToast(state.ToastError, "Clone failed", err.Error())
 			return
 		}
@@ -1989,8 +2168,10 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 			if ms.OpenSeq == openSeq {
 				ms.URLError = "daemon returned empty project ID"
 			}
+			ms.touch()
 			return
 		}
+		ms.touch()
 		if created.HostID == "" && rpcHostID != "" {
 			created.HostID = rpcHostID
 		}

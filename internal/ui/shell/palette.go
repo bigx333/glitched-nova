@@ -24,139 +24,263 @@ type paletteItem struct {
 // CommandPalette renders Nova's Cmd+K modal overlay with fuzzy search across
 // threads, captains, issues, PRs, automations, settings rows, navigation, and
 // ">" action mode, plus structured key:value filter tokens and quick New Thread.
-func CommandPalette(st *state.AppState) ui.Element {
-	c := ui.Current()
-	if !st.CommandPalette.Open {
-		return ui.Element{}
-	}
-
-	p := theme.Current()
-	items := buildPaletteItems(st)
-
-	if st.CommandPalette.SelectedIndex >= len(items) {
-		st.CommandPalette.SelectedIndex = max(len(items)-1, 0)
-	}
-	if st.CommandPalette.SelectedIndex < 0 {
-		st.CommandPalette.SelectedIndex = 0
-	}
-
-	var toExecute func()
-
-	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep st.CommandPalette.Open in a *ui.Signal and pass it
-	dlg := ui.DialogBase(&st.CommandPalette.Open, func(backdrop, panel ui.Element) {
-		backdrop.
-			Background(p.Scrim).
-			Justify(s.Start).
-			AlignItems(s.Center).
-			Padding(72, theme.Space16, theme.Space16, theme.Space16)
-
-		theme.ModalSurface(panel, p).
-			Width(620).
-			MaxHeight(460).
-			Clip().
-			Transition(theme.Enter(theme.EnterPop))
-
-		// Keyboard navigation inside Command Palette
-		if panel.OverlayShortcut(0, ui.KeyDown) && len(items) > 0 {
-			st.CommandPalette.SelectedIndex = (st.CommandPalette.SelectedIndex + 1) % len(items)
+func CommandPalette(st *state.AppState) {
+	open := ui.NewSignal(st != nil && st.CommandPalette.Open)
+	ui.Watch(func() bool {
+		_ = st.Track(state.DomainPalette)
+		return st != nil && st.CommandPalette.Open
+	}, func(v, _ bool) {
+		open.Set(v)
+	})
+	ui.Watch(open.Get, func(isOpen, wasOpen bool) {
+		if !isOpen && wasOpen && st != nil && st.CommandPalette.Open {
+			st.CloseCommandPalette()
 		}
-		if panel.OverlayShortcut(0, ui.KeyUp) && len(items) > 0 {
-			st.CommandPalette.SelectedIndex = (st.CommandPalette.SelectedIndex - 1 + len(items)) % len(items)
+	})
+
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		if st == nil {
+			return
 		}
-		if panel.OverlayShortcut(0, ui.KeyEnter) && len(items) > 0 {
-			toExecute = items[st.CommandPalette.SelectedIndex].Run
+		querySig := ui.NewSignal(st.CommandPalette.Query)
+		selectedIdx := ui.NewSignal(st.CommandPalette.SelectedIndex)
+
+		ui.Watch(func() string {
+			_ = st.Track(state.DomainPalette)
+			return st.CommandPalette.Query
+		}, func(q, _ string) {
+			if querySig.Peek() != q {
+				querySig.Set(q)
+			}
+		})
+		ui.Watch(func() int {
+			_ = st.Track(state.DomainPalette)
+			return st.CommandPalette.SelectedIndex
+		}, func(idx, _ int) {
+			if selectedIdx.Peek() != idx {
+				selectedIdx.Set(idx)
+			}
+		})
+		ui.Watch(querySig.Get, func(q, prev string) {
+			if st.CommandPalette.Query != q {
+				st.CommandPalette.Query = q
+				selectedIdx.Set(0)
+				st.CommandPalette.SelectedIndex = 0
+				if strings.HasPrefix(strings.TrimSpace(q), ">") {
+					st.CommandPalette.Mode = state.CmdModeActions
+				} else {
+					st.CommandPalette.Mode = state.CmdModeSearch
+				}
+			}
+		})
+
+		itemsMemo := ui.NewMemoFunc(func() []paletteItem {
+			_ = st.Track(state.DomainData, state.DomainThreads, state.DomainNav, state.DomainPalette)
+			return buildPaletteItemsForQuery(st, querySig.Get())
+		}, func(a, b []paletteItem) bool {
+			if len(a) != len(b) {
+				return false
+			}
+			for i := range a {
+				if a[i].ID != b[i].ID ||
+					a[i].Category != b[i].Category ||
+					a[i].Title != b[i].Title ||
+					a[i].Subtitle != b[i].Subtitle ||
+					a[i].Icon != b[i].Icon ||
+					a[i].Shortcut != b[i].Shortcut {
+					return false
+				}
+			}
+			return true
+		})
+
+		clampedIdx := ui.NewMemo(func() int {
+			n := len(itemsMemo.Get())
+			if n == 0 {
+				return 0
+			}
+			idx := selectedIdx.Get()
+			if idx < 0 {
+				return 0
+			}
+			if idx >= n {
+				return n - 1
+			}
+			return idx
+		})
+
+		runSelected := func() {
+			if !st.CommandPalette.Open {
+				return
+			}
+			items := itemsMemo.Peek()
+			if len(items) == 0 {
+				return
+			}
+			idx := clampedIdx.Peek()
+			if idx < 0 || idx >= len(items) {
+				return
+			}
+			fn := items[idx].Run
+			st.CloseCommandPalette()
+			if fn != nil {
+				fn()
+			}
 		}
+
+		moveSelection := func(delta int) {
+			items := itemsMemo.Peek()
+			if len(items) == 0 {
+				return
+			}
+			n := len(items)
+			next := (clampedIdx.Peek() + delta%n + n) % n
+			selectedIdx.Set(next)
+			st.CommandPalette.SelectedIndex = next
+		}
+
+		pal := watchPalette(st)
+		backdrop.Style(
+			s.Background(func() s.Color { return pal.Get().Scrim }),
+			s.Justify(s.Start),
+			s.Align(s.Center),
+			s.Padding(72, theme.Space16, theme.Space16, theme.Space16),
+		)
+
+		theme.ModalSurface(panel, theme.Palette{}).
+			Key("cmdk-dialog").
+			Style(
+				s.Width(620),
+				s.MaxHeight(460),
+				s.Overflow(s.Clip),
+				theme.Enter(theme.EnterPop),
+			).
+			OverlayShortcut(0, ui.KeyDown, func() { moveSelection(1) }).
+			OverlayShortcut(0, ui.KeyUp, func() { moveSelection(-1) }).
+			OverlayShortcut(0, ui.KeyEnter, runSelected)
 
 		// Search field: the palette's own edge is its border.
 		ui.Row().Key("cmdk-header").
 			Style(s.Width(s.Fill), s.Height(48), s.Padding(0, theme.Space16), s.Align(s.Center), s.Gap(10), s.NoShrink(true)).
 			Children(func() {
-				icon := "magnifyingglass"
-				if strings.HasPrefix(strings.TrimSpace(st.CommandPalette.Query), ">") {
-					icon = "chevron.right"
+				isActionMode := func() bool {
+					return strings.HasPrefix(strings.TrimSpace(querySig.Get()), ">")
 				}
-				theme.Icon(icon, theme.IconRow, p.TextMuted)
-
-				// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-				inp := theme.Field(c.Key("cmdk-input"), &st.CommandPalette.Query, theme.FieldSpec{Bare: true, Size: theme.SizeLarge}).
-					Bind(&st.CommandPalette.InputHandle).
-					Placeholder("Search threads, issues, PRs, settings, or type > for actions...").
-					AutoFocus().
-					Grow(1)
-				if inp.Changed() {
-					st.CommandPalette.SelectedIndex = 0
-					if strings.HasPrefix(strings.TrimSpace(st.CommandPalette.Query), ">") {
-						st.CommandPalette.Mode = state.CmdModeActions
-					} else {
-						st.CommandPalette.Mode = state.CmdModeSearch
+				ui.DynamicOn(func() string {
+					if isActionMode() {
+						return "chevron.right"
 					}
-				}
-				if inp.Submitted() && len(items) > 0 {
-					toExecute = items[st.CommandPalette.SelectedIndex].Run
-				}
+					return "magnifyingglass"
+				}, func(icon string) {
+					theme.Icon(icon, theme.IconRow, s.Palette.TextMuted)
+				})
+
+				inp := theme.Field(querySig, theme.FieldSpec{Bare: true, Size: theme.SizeLarge}).
+					Placeholder("Search threads, issues, PRs, settings, or type > for actions...").
+					OnSubmit(runSelected).
+					OnTextKey(func(k ui.TextKey) bool {
+						switch k.Key {
+						case ui.KeyDown:
+							moveSelection(1)
+							return true
+						case ui.KeyUp:
+							moveSelection(-1)
+							return true
+						}
+						return false
+					})
+				inp.Style(s.Grow(1)).Key("cmdk-input").AutoFocus()
+				st.CommandPalette.InputHandle = inp.Element
+
 				theme.Keycap("ESC")
 			})
 
 		theme.Divider()
 
 		// Results list
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if len(items) == 0 {
-			theme.EmptyState("magnifyingglass", "No matches", "Try another search term, key:value filter (status:, kind:), or > for actions.", nil)
-		} else {
+		hasItems := ui.NewMemo(func() bool { return len(itemsMemo.Get()) > 0 })
+		ui.Show(hasItems, func() {
 			ui.ScrollView().Key("cmdk-results").
 				Style(s.Grow(1), s.Width(s.Fill), s.Padding(theme.Space6), s.Gap(1)).
 				Children(func() {
-					lastCat := ""
-					for idx, item := range items {
-						it := item
-						i := idx
-						if it.Category != lastCat {
-							if lastCat != "" {
-								ui.Box().Style(s.Height(theme.Space4), s.NoShrink(true))
+					ui.Dynamic(func() {
+						_ = st.Track(state.DomainTheme)
+						items := itemsMemo.Get()
+						p := theme.Current()
+						lastCat := ""
+						for idx, item := range items {
+							it := item
+							i := idx
+							if it.Category != lastCat {
+								if lastCat != "" {
+									ui.Box().Style(s.Height(theme.Space4), s.NoShrink(true))
+								}
+								lastCat = it.Category
+								theme.Label(theme.Caption, it.Category, p.TextMuted).
+									Style(s.Padding(theme.Space6, 10, theme.Space4, 10))
 							}
-							lastCat = it.Category
-							theme.Label(theme.Caption, it.Category, p.TextMuted).
-								Padding(theme.Space6, 10, theme.Space4, 10)
+							isSel := func() bool { return clampedIdx.Get() == i }
+							fgFn := func() s.Color {
+								cur := theme.Current()
+								if isSel() {
+									return cur.Text
+								}
+								return cur.TextSecondary
+							}
+							hovered := ui.NewSignal(false)
+							row := ui.ButtonBase().Key("cmdk-row-"+it.ID).
+								Style(
+									s.Width(s.Fill),
+									s.Height(36),
+									s.Padding(0, 10),
+									s.Radius(theme.RowRadius),
+									s.Align(s.Center),
+									s.Gap(10),
+									s.NoShrink(true),
+									s.Background(func() s.Color {
+										cur := theme.Current()
+										if isSel() {
+											return cur.SurfaceElevated
+										}
+										if hovered.Get() {
+											return cur.Hover
+										}
+										return s.Transparent
+									}),
+								).
+								Label(it.Title).
+								OnHover(func(in bool) { hovered.Set(in) })
+
+							row.OnClick(func() {
+								st.CloseCommandPalette()
+								if it.Run != nil {
+									it.Run()
+								}
+							})
+
+							row.Children(func() {
+								ui.DynamicOn(isSel, func(sel bool) {
+									fg := p.TextSecondary
+									if sel {
+										fg = p.Text
+									}
+									theme.Icon(it.Icon, theme.IconRow, fg)
+								})
+								theme.Body.Apply(ui.Text(it.Title)).Style(s.TextColor(fgFn), s.SingleLine(true), s.Shrink(1))
+								if it.Subtitle != "" {
+									theme.Label(theme.Small, it.Subtitle, p.TextMuted).Style(s.SingleLine(true), s.Shrink(1))
+								}
+								ui.Box().Style(s.Grow(1))
+								if it.Shortcut != "" {
+									theme.Keycap(it.Shortcut)
+								}
+							})
 						}
-						selected := i == st.CommandPalette.SelectedIndex
-						row := ui.ButtonBase().Key("cmdk-row-"+it.ID).
-							Style(s.Width(s.Fill), s.Height(36), s.Padding(0, 10), s.Radius(theme.RowRadius), s.Align(s.Center), s.Gap(10), s.NoShrink(true)).
-							Label(it.Title)
-
-						fg := p.TextSecondary
-						// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-						switch {
-						case selected:
-							// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-							row.Background(p.SurfaceElevated)
-							fg = p.Text
-						case row.Hovered():
-							// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-							row.Background(p.Hover)
-						}
-
-						row.OnClick(func() {
-							st.CloseCommandPalette()
-							if it.Run != nil {
-								it.Run()
-							}
-						})
-
-						row.Children(func() {
-							theme.Icon(it.Icon, theme.IconRow, fg)
-							theme.Label(theme.Body, it.Title, fg).SingleLine().Shrink(1)
-							if it.Subtitle != "" {
-								theme.Label(theme.Small, it.Subtitle, p.TextMuted).SingleLine().Shrink(1)
-							}
-							ui.Box().Style(s.Grow(1))
-							if it.Shortcut != "" {
-								theme.Keycap(it.Shortcut)
-							}
-						})
-					}
+					})
 				})
-		}
+		}, func() {
+			theme.EmptyState("magnifyingglass", "No matches", "Try another search term, key:value filter (status:, kind:), or > for actions.", nil)
+		})
 
 		theme.Divider()
 
@@ -167,23 +291,19 @@ func CommandPalette(st *state.AppState) ui.Element {
 				hint := func(key, label string) {
 					ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
 						theme.Keycap(key)
-						theme.Label(theme.Small, label, p.TextMuted).SingleLine()
+						theme.Label(theme.Small, label, s.Color{}).Style(s.SingleLine(true))
 					})
 				}
 				hint("↑↓", "Navigate")
 				hint("↵", "Open")
 				hint(">", "Actions")
-				theme.Label(theme.Small, "kind: status: project:", p.TextFaint).SingleLine()
+				theme.Label(theme.Small, "kind: status: project:", s.Palette.TextMuted).Style(s.SingleLine(true))
 				ui.Box().Style(s.Grow(1))
-				theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("%d results", len(items)), p.TextFaint)).SingleLine()
+				theme.Tabular(theme.Small.Apply(ui.Text(func() string {
+					return fmt.Sprintf("%d results", len(itemsMemo.Get()))
+				}))).Style(s.TextColor(func() s.Color { return pal.Get().TextFaint }), s.SingleLine(true))
 			})
-	}).Key("cmdk-dialog")
-
-	if toExecute != nil {
-		st.CloseCommandPalette()
-		toExecute()
-	}
-	return dlg
+	})
 }
 
 type parsedQuery struct {
@@ -242,8 +362,8 @@ func subsequenceMatch(hay, needle string) bool {
 	return ni == len(needle)
 }
 
-func buildPaletteItems(st *state.AppState) []paletteItem {
-	pq := parsePaletteQuery(st.CommandPalette.Query)
+func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
+	pq := parsePaletteQuery(query)
 	kindFilter := pq.filters["kind"]
 	statusFilter := pq.filters["status"]
 	projectFilter := pq.filters["project"]
@@ -358,6 +478,7 @@ func buildPaletteItems(st *state.AppState) []paletteItem {
 					} else {
 						st.Sidebar.Mode = state.SidebarSplit
 					}
+					st.Touch(state.DomainSidebar)
 					persistShellLayoutPrefs(st)
 				},
 			},
@@ -369,6 +490,7 @@ func buildPaletteItems(st *state.AppState) []paletteItem {
 					} else {
 						st.Sidebar.NavPosition = state.NavTop
 					}
+					st.Touch(state.DomainSidebar)
 					persistShellLayoutPrefs(st)
 				},
 			},

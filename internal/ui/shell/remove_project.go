@@ -42,6 +42,7 @@ func ConfirmRemoveProject(st *state.AppState, projectID string) {
 			removeProject(st, projectID, name)
 		},
 	}
+	st.Touch(state.DomainModal)
 }
 
 func removeProject(st *state.AppState, projectID, name string) {

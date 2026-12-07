@@ -125,6 +125,7 @@ func moveThreadToProject(st *state.AppState, threadID, projectID, mode, baseBran
 		st.UpsertThread(updated)
 		if refreshed {
 			st.Worktrees = refreshedWTs
+			st.Touch(state.DomainData)
 		}
 		dest := "Scratch"
 		if updated.ProjectID != "" {
@@ -214,6 +215,7 @@ func moveThreadToHost(st *state.AppState, threadID, targetHostID string) {
 		}
 		if src, ok := st.FindThread(threadID); ok {
 			src.Archived = true
+			st.Touch(state.DomainThreads)
 		}
 		if res.TargetThread.ID != "" {
 			if res.TargetThread.HostID == "" && st.IsRemoteHost(targetHostID) {
@@ -381,10 +383,19 @@ func SettingsCatalog() []SettingsSectionDef {
 // LeftSidebar renders Nova's resizable left sidebar, automatically swapping
 // between AppSidebar on normal routes and SettingsSidebar on settings routes.
 func LeftSidebar(st *state.AppState) ui.Element {
-	if st.ActiveRoute().IsSettings() {
-		return SettingsSidebar(st)
-	}
-	return AppSidebar(st)
+	isSettings := ui.NewMemo(func() bool {
+		st.Track(state.DomainNav)
+		return st.ActiveRoute().IsSettings()
+	})
+	return ui.Column().Key("nova-sidebar-panel").
+		Style(style.Width(style.Fill), style.Height(style.Fill)).
+		Children(func() {
+			ui.Show(isSettings.Get, func() {
+				SettingsSidebar(st)
+			}, func() {
+				AppSidebar(st)
+			})
+		})
 }
 
 // AppSidebar renders Nova's primary workspace sidebar: 44px header with
@@ -393,15 +404,71 @@ func LeftSidebar(st *state.AppState) ui.Element {
 // (Flat / Projects / Folders), and Bottom icon nav footer.
 func AppSidebar(st *state.AppState) ui.Element {
 	c := ui.Current()
-	p := theme.Current()
+	act := newSidebarActivityState()
+	var snoozeCancel func()
+	ui.OnCleanup(func() {
+		act.stopTimer()
+		if snoozeCancel != nil {
+			snoozeCancel()
+			snoozeCancel = nil
+		}
+	})
 
-	// TODO(mygo 1.0): .Background(p.Chrome) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	ui.Watch(func() uint64 {
+		st.Track(state.DomainSidebar)
+		_ = act.version.Get()
+		if st.Sidebar.Mode != state.SidebarModeActivity {
+			return 0
+		}
+		return st.Track(state.DomainThreads) + 1
+	}, func(v, _ uint64) {
+		if snoozeCancel != nil {
+			snoozeCancel()
+			snoozeCancel = nil
+		}
+		if v == 0 {
+			return
+		}
+		now := c.Now()
+		var nextWake time.Time
+		for _, th := range filteredSidebarThreads(st) {
+			if th.Disposition == protocol.DispositionSnoozed && th.SnoozedUntil != nil && now.Before(*th.SnoozedUntil) {
+				if nextWake.IsZero() || th.SnoozedUntil.Before(nextWake) {
+					nextWake = *th.SnoozedUntil
+				}
+			}
+		}
+		if !nextWake.IsZero() {
+			if d := nextWake.Sub(now); d > 0 {
+				snoozeCancel = c.After(d, func() {
+					snoozeCancel = nil
+					act.bump()
+				})
+			}
+		}
+	})
+
+	pal := watchPalette(st)
 	sb := ui.Column().Key("app-sidebar").
-		Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, 8, 0, 8), style.Gap(2), style.Background(p.Chrome))
+		Style(
+			style.Width(style.Fill),
+			style.Height(style.Fill),
+			style.Padding(0, 8, 0, 8),
+			style.Gap(2),
+			style.Background(func() style.Color { return pal.Get().Chrome }),
+		)
 
-	// TODO(mygo 1.0): ui.Local is gone: make the state in the component with ui.NewSignal, and clean up with ui.OnCleanup
-	act := ui.Local(sb, sidebarActivityStateKey{}, func() sidebarActivityState {
-		return sidebarActivityState{rowFx: make(map[string]rowGagFx)}
+	isSplit := ui.NewMemo(func() bool {
+		st.Track(state.DomainSidebar)
+		return st.Sidebar.Mode == state.SidebarSplit
+	})
+	showTopNav := ui.NewMemo(func() bool {
+		st.Track(state.DomainSidebar)
+		return st.Sidebar.NavPosition == state.NavTop
+	})
+	showBottomNav := ui.NewMemo(func() bool {
+		st.Track(state.DomainSidebar)
+		return st.Sidebar.NavPosition == state.NavBottom
 	})
 
 	sb.Children(func() {
@@ -409,170 +476,218 @@ func AppSidebar(st *state.AppState) ui.Element {
 		ui.Row().Key("sb-header").
 			Style(style.Width(style.Fill), style.Height(theme.HeaderHeight), style.Padding(0, 2), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(4), style.NoShrink(true)).
 			Children(func() {
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-				if st.Sidebar.Mode == state.SidebarSplit {
-					// Split mode: Nova segmented Threads | Captains toggle (bg-secondary track + bg-card thumb)
-					// TODO(mygo 1.0): .Background(p.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Row().Key("sb-split-toggle").
-						Style(style.Padding(2), style.Radius(theme.CardRadius), style.Background(p.Hover), style.Gap(2)).
-						Children(func() {
-							renderMiniSegment("sb-seg-threads", "Threads", st.Sidebar.ActiveSplitTab == state.SplitTabThreads, func() {
-								st.Sidebar.ActiveSplitTab = state.SplitTabThreads
+				ui.Show(isSplit.Get, func() {
+					ui.Dynamic(func() {
+						st.Track(state.DomainSidebar, state.DomainTheme)
+						p := theme.Current()
+						// Split mode: Nova segmented Threads | Captains toggle (bg-secondary track + bg-card thumb)
+						ui.Row().Key("sb-split-toggle").
+							Style(style.Padding(2), style.Radius(theme.CardRadius), style.Background(p.Hover), style.Gap(2)).
+							Children(func() {
+								renderMiniSegment("sb-seg-threads", "Threads", st.Sidebar.ActiveSplitTab == state.SplitTabThreads, func() {
+									st.Sidebar.ActiveSplitTab = state.SplitTabThreads
+									st.Touch(state.DomainSidebar)
+								})
+								renderMiniSegment("sb-seg-captains", "Captains", st.Sidebar.ActiveSplitTab == state.SplitTabCaptains, func() {
+									st.Sidebar.ActiveSplitTab = state.SplitTabCaptains
+									st.Touch(state.DomainSidebar)
+								})
 							})
-							renderMiniSegment("sb-seg-captains", "Captains", st.Sidebar.ActiveSplitTab == state.SplitTabCaptains, func() {
-								st.Sidebar.ActiveSplitTab = state.SplitTabCaptains
-							})
-						})
-				} else {
-					// Hybrid mode: Nova home logo button
-					// TODO(mygo 1.0): .Height(theme.SizeDefault.Height()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
-					brand := ui.ButtonBase().Key("sb-brand").
-						Style(style.Height(theme.SizeDefault.Height()), style.Padding(0, theme.Space6), style.Radius(theme.RowRadius), style.Align(style.Center), style.Gap(6), style.Cursor(style.CursorPointer)).
-						Transition(theme.HoverFade).
-						Label("Nova Home")
-					// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-					if brand.Hovered() {
-						// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-						brand.Background(p.Hover)
-					}
-					brand.OnClick(func() {
-						st.Navigate(state.Route{Kind: state.RouteNew})
 					})
-					brand.Children(func() {
-						theme.AppLogo(22)
-						theme.Label(theme.BodyStrong, "Glitched Nova", p.Text).SingleLine()
-					})
-				}
-
-				ui.Row().Style(style.Align(style.Center), style.Gap(2)).Children(func() {
-					// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-					theme.IconButton(c.Key("sb-search-btn"), "magnifyingglass", "Search (⌘K)", false).
-						OnClick(func() {
-							st.ToggleCommandPalette(state.CmdModeSearch)
-						})
-					theme.IconButton(c.Key("sb-new-thread-btn"), "square.and.pencil", "New Thread (⌘N)", false).
-						OnClick(func() {
+				}, func() {
+					ui.Dynamic(func() {
+						st.Track(state.DomainTheme)
+						p := theme.Current()
+						// Hybrid mode: Nova home logo button
+						brand := ui.ButtonBase().Key("sb-brand").
+							Style(
+								style.Height(theme.SizeDefault.Height()),
+								style.Padding(0, theme.Space6),
+								style.Radius(theme.RowRadius),
+								style.Align(style.Center),
+								style.Gap(6),
+								style.Cursor(style.CursorPointer),
+								style.Background(style.Transparent),
+								style.Hover(style.Background(p.Hover)),
+								theme.HoverFade,
+							).
+							Label("Nova Home")
+						brand.OnClick(func() {
 							st.Navigate(state.Route{Kind: state.RouteNew})
 						})
+						brand.Children(func() {
+							theme.AppLogo(22)
+							theme.Label(theme.BodyStrong, "Glitched Nova", p.Text).Style(style.SingleLine(true))
+						})
+					})
+				})
+
+				ui.Dynamic(func() {
+					st.Track(state.DomainTheme)
+					ui.Row().Style(style.Align(style.Center), style.Gap(2)).Children(func() {
+						theme.IconButton("magnifyingglass", "Search (⌘K)", false).
+							Key("sb-search-btn").
+							OnClick(func() {
+								st.ToggleCommandPalette(state.CmdModeSearch)
+							})
+						theme.IconButton("square.and.pencil", "New Thread (⌘N)", false).
+							Key("sb-new-thread-btn").
+							OnClick(func() {
+								st.Navigate(state.Route{Kind: state.RouteNew})
+							})
+					})
 				})
 			})
 
 		// Optional Top Nav Pages mode
-		if st.Sidebar.NavPosition == state.NavTop {
+		ui.Show(showTopNav.Get, func() {
 			renderTopNavPages(st)
-		}
+		})
 
 		// Filter & View Controls row (filter input + grouping/layout popover)
+		filterSig := ui.NewSignal(st.Sidebar.ThreadFilter)
+		ui.Watch(func() string {
+			st.Track(state.DomainSidebar)
+			return st.Sidebar.ThreadFilter
+		}, func(v, _ string) {
+			if filterSig.Peek() != v {
+				filterSig.Set(v)
+			}
+		})
+		ui.Watch(filterSig.Get, func(v, prev string) {
+			if v != prev && st.Sidebar.ThreadFilter != v {
+				st.Sidebar.ThreadFilter = v
+				st.Touch(state.DomainSidebar)
+			}
+		})
+
 		ui.Row().Key("sb-filter-row").
 			Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space4), style.Padding(0, 0, theme.Space4, 0), style.NoShrink(true)).
 			Children(func() {
-				theme.Field(c.Key("sb-thread-filter"), &st.Sidebar.ThreadFilter, theme.FieldSpec{}).
-					Bind(&st.Sidebar.FilterInputHandle).
-					Placeholder("Filter threads...").
-					Grow(1)
+				filterField := theme.Field(filterSig, theme.FieldSpec{}).
+					Placeholder("Filter threads...")
+				filterField.Key("sb-thread-filter").Style(style.Grow(1))
+				st.Sidebar.FilterInputHandle = filterField.Element
 
-				optsBtn := theme.IconButton(c.Key("sb-view-opts"), "ellipsis", "Sidebar display options", false)
-				optsBtn.PopoverMenuButton(func(m *ui.Menu) {
-					if m.Item("Activity").Radio(st.Sidebar.Mode == state.SidebarModeActivity).Chosen() {
-						st.Sidebar.Mode = state.SidebarModeActivity
-						persistShellLayoutPrefs(st)
-					}
-					if m.Item("Hybrid").Radio(st.Sidebar.Mode == state.SidebarHybrid).Chosen() {
-						st.Sidebar.Mode = state.SidebarHybrid
-						persistShellLayoutPrefs(st)
-					}
-					if m.Item("Split Threads / Captains").Radio(st.Sidebar.Mode == state.SidebarSplit).Chosen() {
-						st.Sidebar.Mode = state.SidebarSplit
-						persistShellLayoutPrefs(st)
-					}
-					m.Separator()
-					m.Submenu("Group threads by", func(m *ui.Menu) {
-						if m.Item("Flat").Radio(st.Sidebar.Mode != state.SidebarModeActivity && st.Sidebar.ThreadGrouping == state.GroupFlat).Chosen() {
-							st.Sidebar.ThreadGrouping = state.GroupFlat
-							if st.Sidebar.Mode == state.SidebarModeActivity {
-								st.Sidebar.Mode = state.SidebarHybrid
+				ui.Dynamic(func() {
+					st.Track(state.DomainTheme)
+					optsBtn := theme.IconButton("ellipsis", "Sidebar display options", false).Key("sb-view-opts")
+					optsBtn.PopoverMenuButton(func(m *ui.Menu) {
+						m.Item("Activity").Radio(st.Sidebar.Mode == state.SidebarModeActivity).OnClick(func() {
+							st.Sidebar.Mode = state.SidebarModeActivity
+							persistShellLayoutPrefs(st)
+							st.Touch(state.DomainSidebar)
+						})
+						m.Item("Hybrid").Radio(st.Sidebar.Mode == state.SidebarHybrid).OnClick(func() {
+							st.Sidebar.Mode = state.SidebarHybrid
+							persistShellLayoutPrefs(st)
+							st.Touch(state.DomainSidebar)
+						})
+						m.Item("Split Threads / Captains").Radio(st.Sidebar.Mode == state.SidebarSplit).OnClick(func() {
+							st.Sidebar.Mode = state.SidebarSplit
+							persistShellLayoutPrefs(st)
+							st.Touch(state.DomainSidebar)
+						})
+						m.Separator()
+						m.Submenu("Group threads by", func(m *ui.Menu) {
+							m.Item("Flat").Radio(st.Sidebar.Mode != state.SidebarModeActivity && st.Sidebar.ThreadGrouping == state.GroupFlat).OnClick(func() {
+								st.Sidebar.ThreadGrouping = state.GroupFlat
+								if st.Sidebar.Mode == state.SidebarModeActivity {
+									st.Sidebar.Mode = state.SidebarHybrid
+								}
+								persistShellLayoutPrefs(st)
+								st.Touch(state.DomainSidebar)
+							})
+							m.Item("Projects").Radio(st.Sidebar.Mode != state.SidebarModeActivity && st.Sidebar.ThreadGrouping == state.GroupProjects).OnClick(func() {
+								st.Sidebar.ThreadGrouping = state.GroupProjects
+								if st.Sidebar.Mode == state.SidebarModeActivity {
+									st.Sidebar.Mode = state.SidebarHybrid
+								}
+								persistShellLayoutPrefs(st)
+								st.Touch(state.DomainSidebar)
+							})
+							m.Item("Folders").Radio(st.Sidebar.Mode != state.SidebarModeActivity && st.Sidebar.ThreadGrouping == state.GroupFolders).OnClick(func() {
+								st.Sidebar.ThreadGrouping = state.GroupFolders
+								if st.Sidebar.Mode == state.SidebarModeActivity {
+									st.Sidebar.Mode = state.SidebarHybrid
+								}
+								persistShellLayoutPrefs(st)
+								st.Touch(state.DomainSidebar)
+							})
+						})
+						m.Separator()
+						m.Item("Pages at top").Checked(st.Sidebar.NavPosition == state.NavTop).OnClick(func() {
+							if st.Sidebar.NavPosition == state.NavTop {
+								st.Sidebar.NavPosition = state.NavBottom
+							} else {
+								st.Sidebar.NavPosition = state.NavTop
 							}
 							persistShellLayoutPrefs(st)
-						}
-						if m.Item("Projects").Radio(st.Sidebar.Mode != state.SidebarModeActivity && st.Sidebar.ThreadGrouping == state.GroupProjects).Chosen() {
-							st.Sidebar.ThreadGrouping = state.GroupProjects
-							if st.Sidebar.Mode == state.SidebarModeActivity {
-								st.Sidebar.Mode = state.SidebarHybrid
-							}
-							persistShellLayoutPrefs(st)
-						}
-						if m.Item("Folders").Radio(st.Sidebar.Mode != state.SidebarModeActivity && st.Sidebar.ThreadGrouping == state.GroupFolders).Chosen() {
-							st.Sidebar.ThreadGrouping = state.GroupFolders
-							if st.Sidebar.Mode == state.SidebarModeActivity {
-								st.Sidebar.Mode = state.SidebarHybrid
-							}
-							persistShellLayoutPrefs(st)
-						}
+							st.Touch(state.DomainSidebar)
+						})
+						m.Separator()
+						m.Item("Add project…").OnClick(func() {
+							st.OpenAddProjectModal("", "", nil)
+						})
+					}, ui.PopoverMenuButtonOptions{
+						Placement: ui.Placement{Side: ui.SideBottom, Align: style.End},
 					})
-					m.Separator()
-					if m.Item("Pages at top").Checked(st.Sidebar.NavPosition == state.NavTop).Chosen() {
-						if st.Sidebar.NavPosition == state.NavTop {
-							st.Sidebar.NavPosition = state.NavBottom
-						} else {
-							st.Sidebar.NavPosition = state.NavTop
-						}
-						persistShellLayoutPrefs(st)
-					}
-					m.Separator()
-					if m.Item("Add project…").Chosen() {
-						st.OpenAddProjectModal("", "", nil)
-					}
-				}, ui.PopoverMenuButtonOptions{
-					At:   style.AnchorBottomEnd,
-					Self: style.AnchorTopEnd,
 				})
 			})
 
-		var activityBuckets [4][]protocol.Thread
-		if st.Sidebar.Mode == state.SidebarModeActivity {
-			activityBuckets = collectActivityBuckets(st, act, filteredSidebarThreads(st))
-		}
-
 		// Scrollable Threads / Captains list
 		ui.ScrollView().Key("sb-threads-scroll").
-			TrackScroll(&st.Sidebar.ScrollState).
+			TrackScroll(st.Sidebar.EnsureScrollState()).
 			Style(style.Grow(1), style.Basis(0), style.Width(style.Fill), style.Gap(2)).
 			Children(func() {
-				switch st.Sidebar.Mode {
-				case state.SidebarSplit:
-					if st.Sidebar.ActiveSplitTab == state.SplitTabCaptains {
-						renderSidebarCaptains(st, false)
-					} else {
+				ui.Dynamic(func() {
+					st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
+					switch st.Sidebar.Mode {
+					case state.SidebarSplit:
+						if st.Sidebar.ActiveSplitTab == state.SplitTabCaptains {
+							renderSidebarCaptains(st, false)
+						} else {
+							renderSidebarThreads(st, act)
+						}
+					case state.SidebarModeActivity:
+						_ = act.version.Get()
+						pruneAndScheduleGags(c, act, c.Now())
+						activityBuckets := collectActivityBuckets(st, act, filteredSidebarThreads(st))
+						// Activity mode keeps Captains at the top and Inbox / Working / Snoozed
+						// inside the top scroll area, while Settled is pinned below.
+						renderSidebarCaptains(st, true)
+						renderSidebarActivity(st, act, activityBuckets)
+					default:
+						// Hybrid mode keeps Captains completely separate at the top.
+						renderSidebarCaptains(st, true)
 						renderSidebarThreads(st, act)
 					}
-				case state.SidebarModeActivity:
-					// Activity mode keeps Captains at the top and Inbox / Working / Snoozed
-					// inside the top scroll area, while Settled is pinned below.
-					renderSidebarCaptains(st, true)
-					renderSidebarActivity(st, act, activityBuckets)
-				default:
-					// Hybrid mode keeps Captains completely separate at the top.
-					renderSidebarCaptains(st, true)
-					renderSidebarThreads(st, act)
-				}
+				})
 			})
 
 		// Pin Settled to the bottom of the Activity sidebar above the footer divider.
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		if st.Sidebar.Mode == state.SidebarModeActivity && len(activityBuckets[actCatSettled]) > 0 {
+		ui.Dynamic(func() {
+			st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
+			if st.Sidebar.Mode != state.SidebarModeActivity {
+				return
+			}
+			_ = act.version.Get()
+			activityBuckets := collectActivityBuckets(st, act, filteredSidebarThreads(st))
+			if len(activityBuckets[actCatSettled]) == 0 {
+				return
+			}
 			theme.Divider()
 			ui.Column().Key("sb-activity-settled-bottom").
 				Style(style.Width(style.Fill), style.Padding(4, 0, 2, 0), style.NoShrink(true)).
 				Children(func() {
 					renderActivitySection(st, act, activitySettledSection, activityBuckets[actCatSettled])
 				})
-		}
+		})
 
 		theme.Divider()
 
 		// Sidebar Footer (Bottom Icon Nav bar + Settings)
-		renderSidebarFooter(st)
+		renderSidebarFooter(st, showBottomNav.Get)
 	})
 
 	return sb
@@ -580,26 +695,44 @@ func AppSidebar(st *state.AppState) ui.Element {
 
 func renderMiniSegment(key, label string, active bool, onClick func()) {
 	p := theme.Current()
-	// TODO(mygo 1.0): .Height(theme.SizeCompact.Height()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
-	btn := ui.ButtonBase().Key(key).
-		Style(style.Height(theme.SizeCompact.Height()), style.Padding(0, theme.Space8), style.Radius(theme.ControlRadius), style.Align(style.Center), style.Justify(style.Center)).
-		Transition(theme.PressFade).
-		Label(label)
-	fg := p.TextSecondary
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if active {
-		// TODO(mygo 1.0): .Shadow is an attribute now: put s.Shadow(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Border is an attribute now: put s.Border(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		btn.Background(p.Thumb).Border(theme.HairlineWidth, p.Border).Shadow(0, 1, 2, 0, p.ShadowKey)
-		fg = p.Text
-	} else if btn.Hovered() {
-		fg = p.Text
+	hovered := ui.NewSignal(false)
+	attrs := []style.Attr{
+		style.Height(theme.SizeCompact.Height()),
+		style.Padding(0, theme.Space8),
+		style.Radius(theme.ControlRadius),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		theme.PressFade,
 	}
+	if active {
+		attrs = append(attrs,
+			style.Background(p.Thumb),
+			style.BorderWidth(theme.HairlineWidth),
+			style.BorderColor(p.Border),
+			style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 2, Spread: 0, Color: p.ShadowKey}),
+		)
+	} else {
+		attrs = append(attrs, style.Background(style.Transparent))
+	}
+	btn := ui.ButtonBase().Key(key).
+		Style(attrs...).
+		Label(label).
+		OnHover(func(in bool) { hovered.Set(in) })
 	btn.OnClick(onClick)
 	btn.Children(func() {
-		theme.Label(theme.SmallStrong, label, fg).SingleLine()
+		fg := p.TextSecondary
+		if active {
+			fg = p.Text
+		}
+		theme.Label(theme.SmallStrong, label, fg).Style(
+			style.SingleLine(true),
+			style.TextColor(func() style.Color {
+				if active || hovered.Get() {
+					return p.Text
+				}
+				return p.TextSecondary
+			}),
+		)
 	})
 }
 
@@ -631,37 +764,39 @@ func navPageCount(st *state.AppState, route state.RouteKind) int {
 }
 
 func renderTopNavPages(st *state.AppState) {
-	p := theme.Current()
-	activeRoute := st.ActiveRoute()
-
 	ui.Column().Key("sb-top-nav").Style(style.Width(style.Fill), style.Gap(1), style.Padding(0, 0, theme.Space6, 0), style.NoShrink(true)).Children(func() {
-		for _, page := range st.Sidebar.NavPages {
-			if !page.Visible {
-				continue
-			}
-			pg := page
-			isCurrent := navPageMatchesRoute(pg.Route, activeRoute.Kind)
-			row := theme.ListRow("topnav-"+pg.ID, theme.ListRowSpec{Height: 30, Selected: isCurrent}).Label(pg.Label)
-			fg := p.TextSecondary
-			if isCurrent {
-				fg = p.Text
-			}
-			row.OnClick(func() {
-				st.Navigate(state.Route{Kind: pg.Route})
-			})
-			row.Children(func() {
-				theme.Icon(pg.Icon, theme.IconRow, fg)
-				theme.Label(theme.Body, pg.Label, fg).SingleLine().Grow(1)
-				n := navPageCount(st, pg.Route)
-				switch {
-				case n == 0:
-				case pg.Route == state.RouteThreads:
-					theme.TonalChip(theme.ToneWarning, fmt.Sprintf("%d", n))
-				default:
-					theme.CountChip(n)
+		ui.Dynamic(func() {
+			st.Track(state.DomainNav, state.DomainData, state.DomainThreads, state.DomainSidebar, state.DomainTheme)
+			p := theme.Current()
+			activeRoute := st.ActiveRoute()
+			for _, page := range st.Sidebar.NavPages {
+				if !page.Visible {
+					continue
 				}
-			})
-		}
+				pg := page
+				isCurrent := navPageMatchesRoute(pg.Route, activeRoute.Kind)
+				row := theme.ListRow("topnav-"+pg.ID, theme.ListRowSpec{Height: 30, Selected: isCurrent}).Label(pg.Label)
+				fg := p.TextSecondary
+				if isCurrent {
+					fg = p.Text
+				}
+				row.OnClick(func() {
+					st.Navigate(state.Route{Kind: pg.Route})
+				})
+				row.Children(func() {
+					theme.Icon(pg.Icon, theme.IconRow, fg)
+					theme.Label(theme.Body, pg.Label, fg).Style(style.SingleLine(true), style.Grow(1))
+					n := navPageCount(st, pg.Route)
+					switch {
+					case n == 0:
+					case pg.Route == state.RouteThreads:
+						theme.TonalChip(theme.ToneWarning, fmt.Sprintf("%d", n))
+					default:
+						theme.CountChip(n)
+					}
+				})
+			}
+		})
 	})
 }
 
@@ -696,33 +831,42 @@ func captainCrewStats(st *state.AppState, capThread protocol.Thread) (crewCount,
 // while the heading is hovered or the group is collapsed. Ask Clicked on it.
 func sidebarGroupHeader(key, title string, count int, showCount, collapsed bool) ui.Element {
 	p := theme.Current()
-	// TODO(mygo 1.0): .Height(theme.SizeDefault.Height()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
+	hovered := ui.NewSignal(false)
 	hdr := ui.ButtonBase().Key(key).
-		Style(style.Height(theme.SizeDefault.Height()), style.Padding(0, theme.Space8), style.Radius(theme.RowRadius), style.Align(style.Center), style.Gap(theme.Space6), style.Cursor(style.CursorPointer)).
-		Transition(theme.HoverFade).
-		Label(title)
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	hovered := hdr.Hovered()
-	titleColor := p.TextMuted
-	if hovered {
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		hdr.Background(p.Hover)
-		titleColor = p.TextSecondary
-	}
+		Style(
+			style.Height(theme.SizeDefault.Height()),
+			style.Padding(0, theme.Space8),
+			style.Radius(theme.RowRadius),
+			style.Align(style.Center),
+			style.Gap(theme.Space6),
+			style.Cursor(style.CursorPointer),
+			style.Background(style.Transparent),
+			style.Hover(style.Background(p.Hover)),
+			theme.HoverFade,
+		).
+		Label(title).
+		OnHover(func(in bool) { hovered.Set(in) })
 	hdr.Children(func() {
-		theme.Label(theme.Caption, title, titleColor).SingleLine()
+		theme.Label(theme.Caption, title, p.TextMuted).Style(
+			style.SingleLine(true),
+			style.TextColor(func() style.Color {
+				if hovered.Get() {
+					return p.TextSecondary
+				}
+				return p.TextMuted
+			}),
+		)
 		if showCount {
-			theme.Tabular(theme.Label(theme.Caption, fmt.Sprintf("%d", count), p.TextFaint)).SingleLine()
+			theme.Tabular(theme.Label(theme.Caption, fmt.Sprintf("%d", count), p.TextFaint)).Style(style.SingleLine(true))
 		}
 		ui.Box().Style(style.Grow(1))
-		if hovered || collapsed {
+		ui.Show(func() bool { return hovered.Get() || collapsed }, func() {
 			chev := "chevron.down"
 			if collapsed {
 				chev = "chevron.right"
 			}
 			theme.Icon(chev, 10, p.TextFaint)
-		}
+		})
 	})
 	return hdr
 }
@@ -763,6 +907,7 @@ func renderSidebarCaptains(st *state.AppState, collapsible bool) {
 						st.Sidebar.CollapsedGroups = make(map[string]bool)
 					}
 					st.Sidebar.CollapsedGroups[groupKey] = !collapsed
+					st.Touch(state.DomainSidebar)
 				})
 
 				theme.Button("sb-new-captain", theme.ButtonSpec{
@@ -792,7 +937,7 @@ func renderSidebarCaptains(st *state.AppState, collapsible bool) {
 	}
 
 	if len(visible) == 0 {
-		theme.Label(theme.Small, "No captains match filter", p.TextFaint).Padding(theme.Space4, 10)
+		theme.Label(theme.Small, "No captains match filter", p.TextFaint).Style(style.Padding(theme.Space4, 10))
 		return
 	}
 
@@ -803,18 +948,25 @@ func renderSidebarCaptains(st *state.AppState, collapsible bool) {
 
 func renderCreateCaptainRow(st *state.AppState) {
 	p := theme.Current()
+	hovered := ui.NewSignal(false)
 	row := theme.ListRow("sb-create-captain-row", theme.ListRowSpec{Selected: st.ShowNewCaptainModal}).
-		Label("Create a Captain…")
-	fg := p.TextMuted
-	if st.ShowNewCaptainModal || row.Hovered() {
-		fg = p.TextSecondary
-	}
+		Label("Create a Captain…").
+		OnHover(func(in bool) { hovered.Set(in) })
 	row.OnClick(func() {
 		st.OpenNewCaptainModal()
 	})
 	row.Children(func() {
 		theme.Icon("sparkles", theme.IconControl, p.AccentInk)
-		theme.Label(theme.Body, "Create a Captain…", fg).SingleLine().Grow(1)
+		theme.Label(theme.Body, "Create a Captain…", p.TextMuted).Style(
+			style.SingleLine(true),
+			style.Grow(1),
+			style.TextColor(func() style.Color {
+				if st.ShowNewCaptainModal || hovered.Get() {
+					return p.TextSecondary
+				}
+				return p.TextMuted
+			}),
+		)
 	})
 }
 
@@ -944,7 +1096,6 @@ func retryCaptainThread(st *state.AppState, capThread protocol.Thread) {
 }
 
 func renderCaptainRow(st *state.AppState, capThread protocol.Thread) {
-	c := ui.Current()
 	p := theme.Current()
 	activeRoute := st.ActiveRoute()
 	isSelected := activeRoute.Kind == state.RouteThread && activeRoute.ID == capThread.ID
@@ -985,34 +1136,35 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread) {
 	pendingLaunch := st.PendingLaunch(captainID)
 	isPending := state.IsPendingLaunchID(captainID)
 	row.PopoverMenu(func(m *ui.Menu) {
-		if m.Item("Open in New Tab").Chosen() {
+		m.Item("Open in New Tab").OnClick(func() {
 			st.NewTab(state.Route{Kind: state.RouteThread, ID: captainID})
-		}
+		})
 		if !isPending {
-			if m.Item("Rename…").Chosen() {
+			m.Item("Rename…").OnClick(func() {
 				st.BeginThreadRename(captainID, state.RenameSurfaceSidebar)
-			}
+			})
 		}
 		if isError {
-			if m.Item("Retry").Chosen() {
+			m.Item("Retry").OnClick(func() {
 				retryCaptainThread(st, capThread)
 				st.OpenOrFocusThread(captainID)
-			}
+			})
 		}
 		if !isPending {
-			if m.Item("Demote to Thread").Chosen() {
+			m.Item("Demote to Thread").OnClick(func() {
 				st.Captains = slices.DeleteFunc(st.Captains, func(t protocol.Thread) bool { return t.ID == captainID })
 				if th, ok := st.FindThread(captainID); ok {
 					th.Kind = protocol.ThreadKindThread
 					th.CaptainMeta = nil
 				}
+				st.Touch(state.DomainThreads)
 				runShellBackend(st, func(ctx context.Context) error {
 					return st.Backend.Call(ctx, protocol.MethodCaptainDemote, protocol.IDParams{ID: captainID}, nil)
 				})
 				st.PushToast(state.ToastInfo, "Captain demoted", "Converted back to a standard thread")
-			}
+			})
 			m.Separator()
-			if m.Item("Archive").Danger().Chosen() {
+			m.Item("Archive").Danger().OnClick(func() {
 				for i := range st.Captains {
 					if st.Captains[i].ID == captainID {
 						st.Captains[i].Archived = true
@@ -1023,23 +1175,23 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread) {
 						st.Threads[i].Archived = true
 					}
 				}
+				st.Touch(state.DomainThreads)
 				runShellBackend(st, func(ctx context.Context) error {
 					return st.Backend.ArchiveThread(ctx, captainID, true)
 				})
-			}
+			})
 		} else {
 			m.Separator()
 		}
-		if m.Item("Delete").Danger().Chosen() {
+		m.Item("Delete").Danger().OnClick(func() {
 			deleteCaptainThread(st, captainID, title)
-		}
+		})
 	})
 
 	renaming := st.Rename.Editing(captainID, state.RenameSurfaceSidebar)
 	row.Children(func() {
 		// While renaming, a plain row hosts the field so its clicks don't open the thread.
 		var openBtn ui.Element
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if renaming {
 			openBtn = ui.Row().Key("crow-cap-edit-" + captainID)
 		} else {
@@ -1050,21 +1202,15 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread) {
 					st.OpenOrFocusThread(captainID)
 				})
 		}
-		openBtn.Grow(1).
-			Shrink(1).
-			FillHeight().
-			AlignItems(style.Center).
-			Gap(8)
+		openBtn.Style(style.Grow(1), style.Shrink(1), style.Height(style.Fill), style.Align(style.Center), style.Gap(8))
 
 		openBtn.Children(func() {
 			// Captain avatar face
-			// TODO(mygo 1.0): .Background(p.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Row().
-				Size(24, 24).
-				Style(style.Align(style.Center), style.Justify(style.Center), style.Radius(theme.ControlRadius), style.Background(p.Hover), style.NoShrink(true)).
+				Style(style.Width(24), style.Height(24), style.Align(style.Center), style.Justify(style.Center), style.Radius(theme.ControlRadius), style.Background(p.Hover), style.NoShrink(true)).
 				Children(func() {
 					if capThread.CaptainMeta != nil && capThread.CaptainMeta.AvatarEmoji != "" {
-						theme.Label(theme.Body, capThread.CaptainMeta.AvatarEmoji, p.Text).SingleLine()
+						theme.Label(theme.Body, capThread.CaptainMeta.AvatarEmoji, p.Text).Style(style.SingleLine(true))
 					} else {
 						theme.Icon("sparkles", 13, p.AccentInk)
 					}
@@ -1075,19 +1221,23 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread) {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
 					if renaming {
 						spec := theme.BodyStrong.Spec()
-						// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-						theme.InlineEdit(c.Key("crow-cap-rename-"+captainID), &st.Rename.Draft, theme.InlineEditOptions{
+						draftSig := ui.NewSignal(st.Rename.Draft)
+						ui.Watch(draftSig.Get, func(v, prev string) {
+							if v != prev {
+								st.Rename.Draft = v
+							}
+						})
+						theme.InlineEdit(draftSig, theme.InlineEditOptions{
 							Label:      "Captain name",
 							MaxLength:  state.MaxThreadTitleLen,
 							FontSize:   spec.Size,
 							FontWeight: spec.Weight,
 							OnCommit:   st.CommitThreadRename,
 							OnCancel:   func() { st.CancelThreadRenameFor(captainID, state.RenameSurfaceSidebar) },
-						})
+						}).Key("crow-cap-rename-" + captainID)
 					} else {
-						theme.Label(theme.BodyStrong, title, fg).SingleLine().Grow(1).Shrink(1)
+						theme.Label(theme.BodyStrong, title, fg).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1))
 					}
-					// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 					switch {
 					case capThread.Status == protocol.ThreadStatusWorking:
 						theme.Spinner(12, p.AccentInk)
@@ -1096,8 +1246,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread) {
 					case needsAttention:
 						theme.Dot(p.Warning)
 					case capThread.UnreadCount > 0:
-						// TODO(mygo 1.0): .Border(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-						ui.Box().Size(7, 7).Style(style.Radius(3.5), style.BorderWidth(1.5), style.BorderColor(p.Accent), style.NoShrink(true))
+						ui.Box().Style(style.Width(7), style.Height(7), style.Radius(3.5), style.BorderWidth(1.5), style.BorderColor(p.Accent), style.NoShrink(true))
 					}
 				})
 
@@ -1109,28 +1258,28 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread) {
 						if stepLbl == "" {
 							stepLbl = "Setting up…"
 						}
-						theme.Label(theme.Small, stepLbl, p.AccentInk).SingleLine()
+						theme.Label(theme.Small, stepLbl, p.AccentInk).Style(style.SingleLine(true))
 					case needsAttention:
-						theme.Label(theme.Small, st.AttentionLabel(capThread), p.WarningInk).SingleLine()
+						theme.Label(theme.Small, st.AttentionLabel(capThread), p.WarningInk).Style(style.SingleLine(true))
 					case isError:
 						sub := "Error · Click for options"
 						if summary := state.CompactErrorSummary(errMsg, 44); summary != "" {
 							sub = "Error · " + summary
 						}
-						theme.Label(theme.Small, sub, p.DangerInk).SingleLine()
+						theme.Label(theme.Small, sub, p.DangerInk).Style(style.SingleLine(true))
 					case crewCount > 0 && (activeCrew > 0 || capThread.Status == protocol.ThreadStatusWorking):
-						theme.Label(theme.Small, fmt.Sprintf("%d crew", crewCount), p.TextMuted).SingleLine()
+						theme.Label(theme.Small, fmt.Sprintf("%d crew", crewCount), p.TextMuted).Style(style.SingleLine(true))
 						theme.Dot(p.Success)
 					case crewCount > 0:
-						theme.Label(theme.Small, fmt.Sprintf("%d crew", crewCount), p.TextMuted).SingleLine()
+						theme.Label(theme.Small, fmt.Sprintf("%d crew", crewCount), p.TextMuted).Style(style.SingleLine(true))
 					case capThread.Status == protocol.ThreadStatusWorking:
-						theme.Label(theme.Small, "Active", p.AccentInk).SingleLine()
+						theme.Label(theme.Small, "Active", p.AccentInk).Style(style.SingleLine(true))
 					default:
 						sub := "Captain"
 						if capThread.CaptainMeta != nil && capThread.CaptainMeta.Alias != "" {
 							sub = "@" + capThread.CaptainMeta.Alias
 						}
-						theme.Label(theme.Small, sub, p.TextMuted).SingleLine()
+						theme.Label(theme.Small, sub, p.TextMuted).Style(style.SingleLine(true))
 					}
 				})
 			})
@@ -1170,7 +1319,6 @@ func renderSidebarThreads(st *state.AppState, act *sidebarActivityState) {
 	filter := strings.ToLower(strings.TrimSpace(st.Sidebar.ThreadFilter))
 	filtered := filteredSidebarThreads(st)
 
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if len(filtered) == 0 {
 		msg := "No threads yet"
 		if filter != "" {
@@ -1258,19 +1406,31 @@ func renderThreadsByProject(st *state.AppState, act *sidebarActivityState, threa
 
 func renderSidebarAddProjectButton(st *state.AppState) {
 	p := theme.Current()
+	hovered := ui.NewSignal(false)
 	addBtn := theme.ListRow("sb-add-project-btn", theme.ListRowSpec{Height: theme.SizeDefault.Height()}).
-		Margin(theme.Space4, 0, 0, 0).
-		Label("+ Add project")
+		Style(style.Margin(theme.Space4, 0, 0, 0)).
+		Label("+ Add project").
+		OnHover(func(in bool) { hovered.Set(in) })
 	addBtn.OnClick(func() {
 		st.OpenAddProjectModal("", "", nil)
 	})
-	fg := p.TextMuted
-	if addBtn.Hovered() {
-		fg = p.TextSecondary
-	}
 	addBtn.Children(func() {
-		theme.Icon("folder.badge.plus", theme.IconControl, fg)
-		theme.Label(theme.Small, "+ Add project", fg).SingleLine()
+		ui.Dynamic(func() {
+			fg := p.TextMuted
+			if hovered.Get() {
+				fg = p.TextSecondary
+			}
+			theme.Icon("folder.badge.plus", theme.IconControl, fg)
+		})
+		theme.Label(theme.Small, "+ Add project", p.TextMuted).Style(
+			style.SingleLine(true),
+			style.TextColor(func() style.Color {
+				if hovered.Get() {
+					return p.TextSecondary
+				}
+				return p.TextMuted
+			}),
+		)
 	})
 }
 
@@ -1304,6 +1464,7 @@ func moveThreadToFolder(st *state.AppState, threadID, targetFolderID string) {
 			st.Captains[i].FolderID = targetFolderID
 		}
 	}
+	st.Touch(state.DomainThreads)
 
 	if targetFolderID != "" {
 		runShellBackend(st, func(ctx context.Context) error {
@@ -1344,22 +1505,36 @@ func renderThreadsByFolder(st *state.AppState, act *sidebarActivityState, thread
 func renderFolderDropSection(st *state.AppState, act *sidebarActivityState, folderID, groupKey, title string, items []protocol.Thread) {
 	p := theme.Current()
 	collapsed := st.Sidebar.CollapsedGroups[groupKey]
+	dragOver := ui.NewSignal(false)
 
 	sec := ui.Column().Key("fld-drop-"+groupKey).
-		Style(style.Width(style.Fill), style.Radius(theme.RowRadius), style.Gap(1))
-
-	// TODO(mygo 1.0): ui.DragOver is gone: use el.OnDragOver(func(v T, over bool) { … })
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if _, over := ui.DragOver[DragSidebarThread](sec); over {
-		// TODO(mygo 1.0): .Border is an attribute now: put s.Border(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		sec.Background(p.AccentSoft).Border(theme.HairlineWidth, p.Accent)
-	}
-	// TODO(mygo 1.0): ui.Drop is gone: use el.OnDrop(func(v T, at ui.Point) { … })
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if dropped, ok := ui.Drop[DragSidebarThread](sec); ok && dropped.ThreadID != "" {
-		moveThreadToFolder(st, dropped.ThreadID, folderID)
-	}
+		Style(
+			style.Width(style.Fill),
+			style.Radius(theme.RowRadius),
+			style.Gap(1),
+			style.Background(func() style.Color {
+				if dragOver.Get() {
+					return p.AccentSoft
+				}
+				return style.Transparent
+			}),
+			style.BorderWidth(func() float32 {
+				if dragOver.Get() {
+					return theme.HairlineWidth
+				}
+				return 0
+			}),
+			style.BorderColor(p.Accent),
+		).
+		OnDragOver(func(_ DragSidebarThread, over bool) {
+			dragOver.Set(over)
+		}).
+		OnDrop(func(dropped DragSidebarThread, _ ui.Point) {
+			dragOver.Set(false)
+			if dropped.ThreadID != "" {
+				moveThreadToFolder(st, dropped.ThreadID, folderID)
+			}
+		})
 
 	sec.Children(func() {
 		hdr := sidebarGroupHeader("tgrp-"+groupKey, title, len(items), true, collapsed).Style(style.Width(style.Fill))
@@ -1368,13 +1543,14 @@ func renderFolderDropSection(st *state.AppState, act *sidebarActivityState, fold
 				st.Sidebar.CollapsedGroups = make(map[string]bool)
 			}
 			st.Sidebar.CollapsedGroups[groupKey] = !collapsed
+			st.Touch(state.DomainSidebar)
 		})
 
 		if collapsed {
 			return
 		}
 		if len(items) == 0 {
-			theme.Label(theme.Small, "Drop threads here", p.TextFaint).Padding(theme.Space4, 10, theme.Space6, 30)
+			theme.Label(theme.Small, "Drop threads here", p.TextFaint).Style(style.Padding(theme.Space4, 10, theme.Space6, 30))
 			return
 		}
 		for _, th := range items {
@@ -1384,14 +1560,15 @@ func renderFolderDropSection(st *state.AppState, act *sidebarActivityState, fold
 }
 
 func buildProjectGroupMenu(m *ui.Menu, st *state.AppState, projectID string) {
-	if m.Item("Project settings…").Chosen() {
+	m.Item("Project settings…").OnClick(func() {
 		st.Sidebar.SettingsProjectID = projectID
+		st.Touch(state.DomainSidebar)
 		st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
-	}
+	})
 	m.Separator()
-	if m.Item("Remove project…").Chosen() {
+	m.Item("Remove project…").OnClick(func() {
 		ConfirmRemoveProject(st, projectID)
-	}
+	})
 }
 
 func renderThreadGroup(st *state.AppState, act *sidebarActivityState, groupKey, title string, items []protocol.Thread) {
@@ -1411,6 +1588,7 @@ func renderThreadGroupWithMenu(st *state.AppState, act *sidebarActivityState, gr
 			st.Sidebar.CollapsedGroups = make(map[string]bool)
 		}
 		st.Sidebar.CollapsedGroups[groupKey] = !collapsed
+		st.Touch(state.DomainSidebar)
 	})
 	if menu != nil {
 		hdr.PopoverMenu(menu)
@@ -1463,7 +1641,7 @@ func formatRelativeTime(now, ts time.Time) string {
 // failed, check when settled, hollow dot when idle and unread.
 func sidebarStatusGlyph(th protocol.Thread, needsAttention bool) {
 	p := theme.Current()
-	ui.Row().Size(theme.IconRow, theme.IconRow).Style(style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+	ui.Row().Style(style.Width(theme.IconRow), style.Height(theme.IconRow), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
 		switch {
 		case th.Status == protocol.ThreadStatusError:
 			theme.Dot(p.Danger)
@@ -1474,8 +1652,7 @@ func sidebarStatusGlyph(th protocol.Thread, needsAttention bool) {
 		case th.Settled || th.Disposition == protocol.DispositionSettled:
 			theme.Icon("checkmark", 10, p.TextFaint)
 		case th.UnreadCount > 0:
-			// TODO(mygo 1.0): .Border(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			ui.Box().Size(7, 7).Style(style.Radius(3.5), style.BorderWidth(1.5), style.BorderColor(p.Accent), style.NoShrink(true))
+			ui.Box().Style(style.Width(7), style.Height(7), style.Radius(3.5), style.BorderWidth(1.5), style.BorderColor(p.Accent), style.NoShrink(true))
 		}
 	})
 }
@@ -1488,10 +1665,10 @@ func sidebarDiffStat(ds *protocol.DiffStat) {
 	p := theme.Current()
 	ui.Row().Style(style.Align(style.Center), style.Gap(3), style.NoShrink(true)).Children(func() {
 		if ds.Additions > 0 {
-			theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("+%d", ds.Additions), p.DiffAdd)).SingleLine()
+			theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("+%d", ds.Additions), p.DiffAdd)).Style(style.SingleLine(true))
 		}
 		if ds.Deletions > 0 {
-			theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("-%d", ds.Deletions), p.DiffDel)).SingleLine()
+			theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("-%d", ds.Deletions), p.DiffDel)).Style(style.SingleLine(true))
 		}
 	})
 }
@@ -1508,10 +1685,28 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 		title = "Untitled thread"
 	}
 
+	hovered := ui.NewSignal(false)
+	dragging := ui.NewSignal(false)
+
 	row := ui.ButtonBase().Key("trow-"+groupKey+"-"+th.ID).
-		Style(style.Width(style.Fill), style.Padding(0, theme.Space8, 0, theme.Space4), style.Align(style.Center), style.Gap(theme.Space6), style.Cursor(style.CursorPointer), style.NoShrink(true)).
+		Style(
+			style.Width(style.Fill),
+			style.Padding(0, theme.Space8, 0, theme.Space4),
+			style.Align(style.Center),
+			style.Gap(theme.Space6),
+			style.Cursor(style.CursorPointer),
+			style.NoShrink(true),
+			style.Opacity(func() float32 {
+				if dragging.Get() {
+					return 0.45
+				}
+				return 1
+			}),
+		).
 		Label(title).
-		Drag(DragSidebarThread{ThreadID: th.ID})
+		Drag(DragSidebarThread{ThreadID: th.ID}).
+		OnHover(func(in bool) { hovered.Set(in) }).
+		OnDragging(func(d bool) { dragging.Set(d) })
 	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
 
 	needsAttention := th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0)
@@ -1519,18 +1714,10 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 		row.Tooltip(st.AttentionTooltip(th))
 	}
 
-	// TODO(mygo 1.0): Dragging() is gone: use .OnDragging(func(bool) { … })
-	if row.Dragging() {
-		// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
-		row.Style(ui.LiveOpacity(0.45))
-	}
-
 	titleColor := p.TextSecondary
 	if unread || isSelected {
 		titleColor = p.Text
 	}
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	hovered := row.Hovered()
 
 	threadID := th.ID
 	row.OnClick(func() {
@@ -1554,28 +1741,42 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 		sidebarStatusGlyph(th, needsAttention)
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
-				theme.Label(theme.BodyStrong, title, titleColor).SingleLine().Grow(1).Shrink(1)
+				theme.Label(theme.BodyStrong, title, titleColor).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1))
 				// Hover swaps the time for the row's actions. The button stays
-				// built so its menu survives the pointer leaving the row, and
+				// mounted so its menu survives the pointer leaving the row, and
 				// takes no input at rest so a click there opens the thread.
 				more := theme.Button("trow-more-"+groupKey+"-"+th.ID, theme.ButtonSpec{
 					Variant: theme.ButtonGhost,
 					Size:    theme.SizeCompact,
 					Icon:    "ellipsis",
 					Tooltip: "Thread actions",
-				}).Size(20, 16).Absolute().Right(0).Top(0)
+				}).Style(
+					style.Width(20),
+					style.Height(16),
+					style.Position(style.Absolute),
+					style.Right(0),
+					style.Top(0),
+					style.Opacity(func() float32 {
+						if hovered.Get() {
+							return 1
+						}
+						return 0
+					}),
+				).IgnoreInput(func() bool { return !hovered.Get() })
 				more.PopoverMenuButton(func(m *ui.Menu) {
 					buildThreadContextMenu(m, st, act, th, curCat)
-				}, ui.PopoverMenuButtonOptions{At: style.AnchorBottomEnd, Self: style.AnchorTopEnd})
-				showMore := hovered
-				if !showMore {
-					more.Style(ui.LiveOpacity(0)).IgnoreInput(true)
-				}
+				}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideBottom, Align: style.End}})
 				if relTime != "" {
-					age := theme.Tabular(theme.Label(theme.Small, relTime, p.TextFaint)).SingleLine().Shrink(0)
-					if showMore {
-						age.Style(ui.LiveOpacity(0))
-					}
+					theme.Tabular(theme.Label(theme.Small, relTime, p.TextFaint)).Style(
+						style.SingleLine(true),
+						style.Shrink(0),
+						style.Opacity(func() float32 {
+							if hovered.Get() {
+								return 0
+							}
+							return 1
+						}),
+					)
 				}
 			})
 
@@ -1619,15 +1820,13 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 				default:
 					subText = "Local"
 				}
-				theme.Label(theme.Small, subText, subColor).SingleLine().Grow(1).Shrink(1)
+				theme.Label(theme.Small, subText, subColor).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1))
 
-				// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 				if th.HostID != "" && st.IsRemoteHost(th.HostID) {
-					// TODO(mygo 1.0): .Background(p.Hover) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Row().Key("trow-host-"+th.ID).
 						Style(style.Padding(0, 5), style.Height(16), style.Radius(theme.PillRadius), style.Background(p.Hover), style.Align(style.Center), style.NoShrink(true)).
 						Children(func() {
-							theme.Label(theme.Caption, st.HostDisplayName(th.HostID), p.TextMuted).SingleLine()
+							theme.Label(theme.Caption, st.HostDisplayName(th.HostID), p.TextMuted).Style(style.SingleLine(true))
 						})
 				}
 
@@ -1637,8 +1836,7 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 	})
 }
 
-// TODO(mygo 1.0): ui.Services is gone: take c := ui.Current() before a goroutine starts and change signals in c.Post
-func snoozeThread(st *state.AppState, act *sidebarActivityState, svc ui.Services, threadID string, opt snoozeOption, from activityCategory, now time.Time, reduceMotion bool) {
+func snoozeThread(st *state.AppState, act *sidebarActivityState, threadID string, opt snoozeOption, from activityCategory, now time.Time) {
 	if st == nil || threadID == "" {
 		return
 	}
@@ -1659,15 +1857,10 @@ func snoozeThread(st *state.AppState, act *sidebarActivityState, svc ui.Services
 			st.Threads[i].Settled = false
 		}
 	}
+	st.Touch(state.DomainThreads)
 	if act != nil {
-		act.snoozeFor = ""
-		if !reduceMotion {
-			if act.rowFx == nil {
-				act.rowFx = make(map[string]rowGagFx)
-			}
-			act.rowFx[threadID] = newRowGag(gagSnooze, now, from)
-			svc.Invalidate()
-		}
+		act.snoozeFor.Set("")
+		playGag(act, threadID, gagSnooze, from)
 	}
 	st.PushToast(state.ToastInfo, "Sleeping until "+lowerSnoozeWhen(opt.label)+" 💤", title)
 
@@ -1720,8 +1913,7 @@ func snoozeThread(st *state.AppState, act *sidebarActivityState, svc ui.Services
 	})
 }
 
-// TODO(mygo 1.0): ui.Services is gone: take c := ui.Current() before a goroutine starts and change signals in c.Post
-func settleThread(st *state.AppState, act *sidebarActivityState, svc ui.Services, threadID string, from activityCategory, now time.Time, reduceMotion bool) {
+func settleThread(st *state.AppState, act *sidebarActivityState, threadID string, from activityCategory) {
 	if st == nil || threadID == "" {
 		return
 	}
@@ -1739,17 +1931,12 @@ func settleThread(st *state.AppState, act *sidebarActivityState, svc ui.Services
 			st.Threads[i].SnoozedUntil = nil
 		}
 	}
+	st.Touch(state.DomainThreads)
 	if act != nil {
-		if act.snoozeFor == threadID {
-			act.snoozeFor = ""
+		if act.snoozeFor.Peek() == threadID {
+			act.snoozeFor.Set("")
 		}
-		if !reduceMotion {
-			if act.rowFx == nil {
-				act.rowFx = make(map[string]rowGagFx)
-			}
-			act.rowFx[threadID] = newRowGag(gagSettle, now, from)
-			svc.Invalidate()
-		}
+		playGag(act, threadID, gagSettle, from)
 	}
 	st.PushToast(state.ToastSuccess, "Settled. Phew.", title)
 
@@ -1799,8 +1986,7 @@ func settleThread(st *state.AppState, act *sidebarActivityState, svc ui.Services
 	})
 }
 
-// TODO(mygo 1.0): ui.Services is gone: take c := ui.Current() before a goroutine starts and change signals in c.Post
-func reopenThread(st *state.AppState, act *sidebarActivityState, svc ui.Services, threadID string, from activityCategory, now time.Time, reduceMotion bool) {
+func reopenThread(st *state.AppState, act *sidebarActivityState, threadID string, from activityCategory) {
 	if st == nil || threadID == "" {
 		return
 	}
@@ -1816,17 +2002,12 @@ func reopenThread(st *state.AppState, act *sidebarActivityState, svc ui.Services
 			st.Threads[i].SnoozedUntil = nil
 		}
 	}
+	st.Touch(state.DomainThreads)
 	if act != nil {
-		if act.snoozeFor == threadID {
-			act.snoozeFor = ""
+		if act.snoozeFor.Peek() == threadID {
+			act.snoozeFor.Set("")
 		}
-		if !reduceMotion {
-			if act.rowFx == nil {
-				act.rowFx = make(map[string]rowGagFx)
-			}
-			act.rowFx[threadID] = newRowGag(gagUndo, now, from)
-			svc.Invalidate()
-		}
+		playGag(act, threadID, gagUndo, from)
 	}
 
 	disp := protocol.DispositionOpen
@@ -1879,24 +2060,21 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 	c := ui.Current()
 	threadID := th.ID
 	now := c.Now()
-	reduceMotion := c.Preferences().ReduceMotion
-	// TODO(mygo 1.0): c.Services is gone: take c := ui.Current() before a goroutine starts and change signals in c.Post
-	svc := c.Services()
 
-	if m.Item("Open in New Tab").Chosen() {
+	m.Item("Open in New Tab").OnClick(func() {
 		st.NewTab(state.Route{Kind: state.RouteThread, ID: threadID})
-	}
+	})
 	if state.IsPendingLaunchID(threadID) {
 		if pl := st.PendingLaunch(threadID); pl != nil && pl.Failed && pl.RetryFn != nil {
-			if m.Item("Retry").Chosen() {
+			m.Item("Retry").OnClick(func() {
 				pl.RetryFn()
 				st.OpenOrFocusThread(threadID)
-			}
+			})
 		}
 		m.Separator()
-		if m.Item("Delete").Danger().Chosen() {
+		m.Item("Delete").Danger().OnClick(func() {
 			st.DismissPendingLaunch(threadID)
-		}
+		})
 		return
 	}
 	m.Separator()
@@ -1905,20 +2083,20 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 	m.Submenu("Snooze", func(sub *ui.Menu) {
 		for _, opt := range snoozeOptions {
 			o := opt
-			if sub.Item(o.emoji + " " + o.label).Subtitle(o.joke).Chosen() {
-				snoozeThread(st, act, svc, threadID, o, curCat, now, reduceMotion)
-			}
+			sub.Item(o.emoji + " " + o.label).Subtitle(o.joke).OnClick(func() {
+				snoozeThread(st, act, threadID, o, curCat, now)
+			})
 		}
 	})
 	if curCat == actCatSnoozed || curCat == actCatSettled {
-		if m.Item("Back to inbox").Chosen() {
-			reopenThread(st, act, svc, threadID, curCat, now, reduceMotion)
-		}
+		m.Item("Back to inbox").OnClick(func() {
+			reopenThread(st, act, threadID, curCat)
+		})
 	}
 	if curCat != actCatSettled {
-		if m.Item("Mark settled").Chosen() {
-			settleThread(st, act, svc, threadID, curCat, now, reduceMotion)
-		}
+		m.Item("Mark settled").OnClick(func() {
+			settleThread(st, act, threadID, curCat)
+		})
 	}
 
 	m.Separator()
@@ -1926,25 +2104,25 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 		for _, pr := range st.Projects {
 			proj := pr
 			m.Submenu(proj.Name, func(sub *ui.Menu) {
-				if sub.Item("New worktree").
+				sub.Item("New worktree").
 					Radio(th.ProjectID == proj.ID && th.WorktreeMode == "worktree").
-					Chosen() {
-					moveThreadToProject(st, threadID, proj.ID, "worktree", proj.DefaultBranch)
-				}
-				if sub.Item("Current checkout").
+					OnClick(func() {
+						moveThreadToProject(st, threadID, proj.ID, "worktree", proj.DefaultBranch)
+					})
+				sub.Item("Current checkout").
 					Radio(th.ProjectID == proj.ID && th.WorktreeMode == "checkout").
-					Chosen() {
-					moveThreadToProject(st, threadID, proj.ID, "checkout", proj.DefaultBranch)
-				}
+					OnClick(func() {
+						moveThreadToProject(st, threadID, proj.ID, "checkout", proj.DefaultBranch)
+					})
 			})
 		}
 		if th.Kind != protocol.ThreadKindCaptain {
 			if len(st.Projects) > 0 {
 				m.Separator()
 			}
-			if m.Item("Scratch (no project)").Radio(th.ProjectID == "").Chosen() {
+			m.Item("Scratch (no project)").Radio(th.ProjectID == "").OnClick(func() {
 				moveThreadToProject(st, threadID, "", "scratch", "")
-			}
+			})
 		} else if len(st.Projects) == 0 {
 			m.Item("No projects").Disabled(true)
 		}
@@ -1957,9 +2135,9 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 				if name == "" {
 					name = st.HostDisplayName(dst.ID)
 				}
-				if sub.Item(name).Subtitle(sidebarHostSubtitle(dst)).Chosen() {
+				sub.Item(name).Subtitle(sidebarHostSubtitle(dst)).OnClick(func() {
 					moveThreadToHost(st, threadID, dst.ID)
-				}
+				})
 			}
 		})
 	}
@@ -1967,38 +2145,40 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 		m.Submenu("Move to Folder", func(m *ui.Menu) {
 			for _, fld := range st.Folders {
 				fid := fld.ID
-				if m.Item(fld.Name).Radio(th.FolderID == fid).Chosen() {
+				m.Item(fld.Name).Radio(th.FolderID == fid).OnClick(func() {
 					moveThreadToFolder(st, threadID, fid)
-				}
+				})
 			}
 			m.Separator()
-			if m.Item("Unfiled").Radio(th.FolderID == "").Chosen() {
+			m.Item("Unfiled").Radio(th.FolderID == "").OnClick(func() {
 				moveThreadToFolder(st, threadID, "")
-			}
+			})
 		})
 	}
 	pinLabel := "Pin Thread"
 	if th.Pinned {
 		pinLabel = "Unpin Thread"
 	}
-	if m.Item(pinLabel).Chosen() {
+	m.Item(pinLabel).OnClick(func() {
 		if cur, ok := st.FindThread(threadID); ok {
 			pinned := !cur.Pinned
 			cur.Pinned = pinned
+			st.Touch(state.DomainThreads)
 			runShellBackend(st, func(ctx context.Context) error {
 				return st.Backend.PinThread(ctx, threadID, pinned)
 			})
 		}
-	}
+	})
 	m.Separator()
-	if m.Item("Archive").Danger().Chosen() {
+	m.Item("Archive").Danger().OnClick(func() {
 		if cur, ok := st.FindThread(threadID); ok {
 			cur.Archived = true
+			st.Touch(state.DomainThreads)
 			runShellBackend(st, func(ctx context.Context) error {
 				return st.Backend.ArchiveThread(ctx, threadID, true)
 			})
 		}
-	}
+	})
 }
 
 type activitySectionSpec struct {
@@ -2056,24 +2236,11 @@ var activitySettledSection = activitySectionSpec{
 func collectActivityBuckets(st *state.AppState, act *sidebarActivityState, threads []protocol.Thread) [4][]protocol.Thread {
 	c := ui.Current()
 	now := c.Now()
-	pruneAndScheduleGags(act, now)
 
 	var buckets [4][]protocol.Thread
-	var nextWake time.Time
 	for _, th := range threads {
-		if th.Disposition == protocol.DispositionSnoozed && th.SnoozedUntil != nil && now.Before(*th.SnoozedUntil) {
-			if nextWake.IsZero() || th.SnoozedUntil.Before(nextWake) {
-				nextWake = *th.SnoozedUntil
-			}
-		}
 		cat := shownActivityCategory(st, act, th, now)
 		buckets[cat] = append(buckets[cat], th)
-	}
-	if !nextWake.IsZero() {
-		if d := nextWake.Sub(now); d > 0 {
-			// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-			c.After(d)
-		}
 	}
 	return buckets
 }
@@ -2105,23 +2272,28 @@ func renderActivitySection(st *state.AppState, act *sidebarActivityState, spec a
 	ui.Column().Key("act-sec-"+spec.key).Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 		var hdr ui.Element
 		if spec.collapsible {
-			// TODO(mygo 1.0): .Height(theme.SizeDefault.Height()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
 			hdr = ui.ButtonBase().Key("act-hdr-"+spec.key).
-				Style(style.Width(style.Fill), style.Height(theme.SizeDefault.Height()), style.Padding(0, theme.Space8), style.Radius(theme.RowRadius), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Cursor(style.CursorPointer)).
-				Transition(theme.HoverFade).
+				Style(
+					style.Width(style.Fill),
+					style.Height(theme.SizeDefault.Height()),
+					style.Padding(0, theme.Space8),
+					style.Radius(theme.RowRadius),
+					style.Align(style.Center),
+					style.Justify(style.SpaceBetween),
+					style.Cursor(style.CursorPointer),
+					style.Background(style.Transparent),
+					style.Hover(style.Background(p.Hover)),
+					theme.HoverFade,
+				).
 				Label(spec.title)
-			if hdr.Hovered() {
-				hdr.Background(p.Hover)
-			}
 			hdr.OnClick(func() {
 				if st.Sidebar.CollapsedGroups == nil {
 					st.Sidebar.CollapsedGroups = make(map[string]bool)
 				}
 				st.Sidebar.CollapsedGroups[spec.key] = !collapsed
+				st.Touch(state.DomainSidebar)
 			})
 		} else {
-			// TODO(mygo 1.0): .Height(theme.SizeDefault.Height()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			hdr = ui.Row().Key("act-hdr-"+spec.key).
 				Style(style.Width(style.Fill), style.Height(theme.SizeDefault.Height()), style.Padding(0, theme.Space8), style.Align(style.Center), style.Justify(style.SpaceBetween))
 		}
@@ -2129,29 +2301,30 @@ func renderActivitySection(st *state.AppState, act *sidebarActivityState, spec a
 		hdr.Children(func() {
 			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
 				if spec.pulsingDot {
-					// TODO(mygo 1.0): .Background(spec.color) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					dot := ui.Box().Key("act-working-dot").
-						Size(6, 6).
-						Style(style.Radius(3), style.Background(spec.color), style.NoShrink(true))
+					dotAttrs := []style.Attr{
+						style.Width(6),
+						style.Height(6),
+						style.Radius(3),
+						style.Background(spec.color),
+						style.NoShrink(true),
+					}
 					if !c.Preferences().ReduceMotion {
-						// TODO(mygo 1.0): animations keyed on an element are gone: ui.Keyframes(frames, options…), made once; play again with its Play (see docs/ui/migration.md#animation)
-						op := dot.Keyframes("working-pulse", []ui.Keyframe{
+						op := ui.Keyframes([]ui.Keyframe{
 							{Value: 1},
 							{At: 900 * time.Millisecond, Value: 0.35, Ease: theme.EaseInOut},
 						}, ui.KeyframeOptions{
 							Repeat:    ui.RepeatForever,
 							Alternate: true,
 						})
-						// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
-						dot.Style(ui.LiveOpacity(op))
+						dotAttrs = append(dotAttrs, ui.LiveOpacity(op))
 					}
+					ui.Box().Key("act-working-dot").Style(dotAttrs...)
 				} else if svg := theme.GlitchedSVG(spec.svgName); svg != nil {
-					// TODO(mygo 1.0): .TextColor(spec.color) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 					ui.Icon(svg).Style(style.FontSize(12), style.TextColor(spec.color))
 				}
-				theme.Label(theme.Caption, spec.title, p.TextMuted).SingleLine()
+				theme.Label(theme.Caption, spec.title, p.TextMuted).Style(style.SingleLine(true))
 				if len(items) > 0 {
-					theme.Tabular(theme.Label(theme.Caption, fmt.Sprintf("%d", len(items)), p.TextFaint)).SingleLine()
+					theme.Tabular(theme.Label(theme.Caption, fmt.Sprintf("%d", len(items)), p.TextFaint)).Style(style.SingleLine(true))
 				}
 			})
 
@@ -2169,13 +2342,12 @@ func renderActivitySection(st *state.AppState, act *sidebarActivityState, spec a
 		}
 
 		if len(items) == 0 && spec.emptyText != "" {
-			// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-			theme.Label(c.Key("act-empty-"+spec.key), theme.Small, spec.emptyText, p.TextFaint).
-				Padding(theme.Space4, 10, theme.Space6, 10)
+			theme.Label(theme.Small, spec.emptyText, p.TextFaint).
+				Key("act-empty-" + spec.key).
+				Style(style.Padding(theme.Space4, 10, theme.Space6, 10))
 			return
 		}
 
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if spec.cat == actCatSettled {
 			ui.ScrollView().Key("act-settled-scroll").
 				Style(style.Width(style.Fill), style.MaxHeight(220), style.Gap(2)).
@@ -2208,29 +2380,48 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 
 	fx, playing := activeGag(act, th.ID, now)
 
-	hovered := false
-	snoozeOpen := act != nil && act.snoozeFor == th.ID
-	row := ui.Row().Key("act-row-"+spec.key+"-"+th.ID).
-		Style(style.Width(style.Fill), style.Padding(0, theme.Space6, 0, theme.Space8), style.Align(style.Center), style.Gap(theme.Space6), style.Cursor(style.CursorPointer), style.NoShrink(true)).
-		Drag(DragSidebarThread{ThreadID: th.ID})
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	hovered = row.Hovered()
-	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
-	if snoozeOpen && !isSelected {
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		row.Background(p.Hover)
+	hovered := ui.NewSignal(false)
+	dragging := ui.NewSignal(false)
+	threadID := th.ID
+	snoozeOpen := func() bool {
+		return act != nil && act.snoozeFor.Get() == threadID
 	}
+
+	row := ui.Row().Key("act-row-"+spec.key+"-"+th.ID).
+		Style(
+			style.Width(style.Fill),
+			style.Padding(0, theme.Space6, 0, theme.Space8),
+			style.Align(style.Center),
+			style.Gap(theme.Space6),
+			style.Cursor(style.CursorPointer),
+			style.NoShrink(true),
+		).
+		Drag(DragSidebarThread{ThreadID: th.ID}).
+		OnHover(func(in bool) { hovered.Set(in) }).
+		OnDragging(func(d bool) { dragging.Set(d) })
+	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
+	if !isSelected {
+		row.Style(
+			style.Background(func() style.Color {
+				if snoozeOpen() || hovered.Get() {
+					return p.Hover
+				}
+				return style.Transparent
+			}),
+		)
+	}
+	row.Style(style.Opacity(func() float32 {
+		if dragging.Get() {
+			return 0.45
+		}
+		return 1
+	}))
 
 	needsAttention := th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0)
 	if needsAttention {
 		row.Tooltip(st.AttentionTooltip(th))
 	}
 
-	// TODO(mygo 1.0): Dragging() is gone: use .OnDragging(func(bool) { … })
-	if row.Dragging() {
-		// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
-		row.Style(ui.LiveOpacity(0.45))
-	}
 	if playing {
 		applyRowGag(row, fx)
 	}
@@ -2244,7 +2435,6 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 		buildThreadContextMenu(m, st, act, th, spec.cat)
 	})
 
-	threadID := th.ID
 	projName := sidebarProjectName(st, th.ProjectID)
 	ts := th.UpdatedAt
 	if th.LastMessageAt != nil && !th.LastMessageAt.IsZero() {
@@ -2262,15 +2452,15 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 		openBtn.Children(func() {
 			renderActivityRowTile(st, th, fx, playing)
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-				theme.Label(theme.BodyStrong, title, titleColor).SingleLine()
+				theme.Label(theme.BodyStrong, title, titleColor).Style(style.SingleLine(true))
 				if pl := st.PendingLaunch(th.ID); pl != nil && !pl.Failed {
 					stepLbl := st.ActivePendingStepLabel(th.ID)
 					if stepLbl == "" {
 						stepLbl = "Setting up…"
 					}
-					theme.Label(theme.Small, stepLbl, p.AccentInk).SingleLine()
+					theme.Label(theme.Small, stepLbl, p.AccentInk).Style(style.SingleLine(true))
 				} else if needsAttention {
-					theme.Label(theme.Small, st.AttentionLabel(th), p.WarningInk).SingleLine()
+					theme.Label(theme.Small, st.AttentionLabel(th), p.WarningInk).Style(style.SingleLine(true))
 				} else if projName != "" || th.Branch != "" {
 					sub := projName
 					if th.Branch != "" {
@@ -2280,17 +2470,19 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 							sub = th.Branch
 						}
 					}
-					theme.Label(theme.Small, sub, p.TextMuted).SingleLine()
+					theme.Label(theme.Small, sub, p.TextMuted).Style(style.SingleLine(true))
 				}
 			})
 		})
 
 		// Right side: hover quick actions OR snooze/status/time mark
-		if hovered || snoozeOpen {
+		ui.Show(func() bool {
+			return hovered.Get() || snoozeOpen()
+		}, func() {
 			renderActivityRowQuickActions(st, act, th, spec.cat)
-		} else {
+		}, func() {
 			renderActivityRowMark(st, th, spec.cat, isSelected, now, ts)
-		}
+		})
 	})
 }
 
@@ -2306,18 +2498,23 @@ func renderActivityRowTile(st *state.AppState, th protocol.Thread, fx rowGagFx, 
 			if th.Kind == protocol.ThreadKindAutomation {
 				tileColor = activityTintWorking
 			}
-			// TODO(mygo 1.0): .LinearGradient(ui.LinearGradient{From: tileColor.Mix(style.Hex("#ffffff"), 0.12), To: tileColor.Mix(style.Hex("#000000"), 0.16), Angle: 135, Oklab: true}) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.LinearGradient(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			tile = ui.Row().
-				Size(20, 20).
-				Style(style.Align(style.Center), style.Justify(style.Center), style.Radius(theme.ControlRadius), ui.GradientFill(ui.LinearGradient{
-					From:  tileColor.Mix(style.Hex("#ffffff"), 0.12),
-					To:    tileColor.Mix(style.Hex("#000000"), 0.16),
-					Angle: 135,
-					Oklab: true,
-				}), style.NoShrink(true)).
+				Style(
+					style.Width(20),
+					style.Height(20),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Radius(theme.ControlRadius),
+					ui.GradientFill(ui.LinearGradient{
+						From:  tileColor.Mix(style.Hex("#ffffff"), 0.12),
+						To:    tileColor.Mix(style.Hex("#000000"), 0.16),
+						Angle: 135,
+						Oklab: true,
+					}),
+					style.NoShrink(true),
+				).
 				Children(func() {
 					if svg := theme.GlitchedSVG("sparkles"); svg != nil {
-						// TODO(mygo 1.0): .TextColor(p.AccentText) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 						ui.Icon(svg).Style(style.FontSize(12), style.TextColor(p.AccentText))
 					}
 				})
@@ -2326,19 +2523,13 @@ func renderActivityRowTile(st *state.AppState, th protocol.Thread, fx rowGagFx, 
 			applyTileGag(tile, fx)
 		}
 		// Subtle status badge on corner of tile
-		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		switch {
 		case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0):
-			// TODO(mygo 1.0): .Background(p.Warning) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-			// TODO(mygo 1.0): .Border(p.Chrome) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().
-				Size(8, 8).
-				Style(style.Radius(4), style.Background(p.Warning), style.BorderWidth(1.5), style.BorderColor(p.Chrome), style.Position(style.Absolute), style.Right(-2), style.Bottom(-2))
+				Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(p.Warning), style.BorderWidth(1.5), style.BorderColor(p.Chrome), style.Position(style.Absolute), style.Right(-2), style.Bottom(-2))
 		case th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "":
-			// TODO(mygo 1.0): .Border(p.Chrome) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 			ui.Box().
-				Size(8, 8).
-				Style(style.Radius(4), style.Background(activityTintWorking), style.BorderWidth(1.5), style.BorderColor(p.Chrome), style.Position(style.Absolute), style.Right(-2), style.Bottom(-2))
+				Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(activityTintWorking), style.BorderWidth(1.5), style.BorderColor(p.Chrome), style.Position(style.Absolute), style.Right(-2), style.Bottom(-2))
 		}
 		if playing {
 			renderFloatGag(fx)
@@ -2355,7 +2546,6 @@ func renderActivityRowMark(st *state.AppState, th protocol.Thread, cat activityC
 	if selected {
 		dim = p.TextMuted
 	}
-	// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	switch {
 	case th.Status == protocol.ThreadStatusError:
 		theme.Dot(p.Danger)
@@ -2364,167 +2554,192 @@ func renderActivityRowMark(st *state.AppState, th protocol.Thread, cat activityC
 			if svg := theme.GlitchedSVG("clock"); svg != nil {
 				ui.Icon(svg).Style(style.FontSize(10.5), style.TextColor(activityTintSnooze))
 			}
-			theme.Tabular(theme.Label(theme.Small, formatSnoozeRemaining(th.SnoozedUntil, now), dim)).SingleLine()
+			theme.Tabular(theme.Label(theme.Small, formatSnoozeRemaining(th.SnoozedUntil, now), dim)).Style(style.SingleLine(true))
 		})
 	case cat == actCatWorking:
 		if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0) {
-			theme.Label(theme.SmallStrong, "Needs you", p.WarningInk).SingleLine().Shrink(0)
+			theme.Label(theme.SmallStrong, "Needs you", p.WarningInk).Style(style.SingleLine(true), style.Shrink(0))
 		} else {
 			theme.Spinner(11, activityTintWorking)
 		}
 	case th.UnreadCount > 0:
-		// TODO(mygo 1.0): .Border(p.Accent) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Border(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		ui.Box().Size(7, 7).Style(style.Radius(3.5), style.BorderWidth(1.5), style.BorderColor(p.Accent), style.NoShrink(true))
+		ui.Box().Style(style.Width(7), style.Height(7), style.Radius(3.5), style.BorderWidth(1.5), style.BorderColor(p.Accent), style.NoShrink(true))
 	default:
 		if rel := formatRelativeTime(now, ts); rel != "" {
-			theme.Tabular(theme.Label(theme.Small, rel, dim)).SingleLine().Shrink(0)
+			theme.Tabular(theme.Label(theme.Small, rel, dim)).Style(style.SingleLine(true), style.Shrink(0))
 		}
 	}
 }
 
 func renderActivityRowQuickActions(st *state.AppState, act *sidebarActivityState, th protocol.Thread, cat activityCategory) {
-	c := ui.Current()
 	p := theme.Current()
-	now := c.Now()
-	reduceMotion := c.Preferences().ReduceMotion
-	// TODO(mygo 1.0): c.Services is gone: take c := ui.Current() before a goroutine starts and change signals in c.Post
-	svc := c.Services()
 	threadID := th.ID
 
 	ui.Row().Key("act-qa-"+threadID).Style(style.Align(style.Center), style.Gap(2), style.NoShrink(true)).Children(func() {
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if cat == actCatSnoozed || cat == actCatSettled {
-			// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
+			backHover := ui.NewSignal(false)
 			backBtn := ui.ButtonBase().Key("act-qa-undo-"+threadID).
-				Size(theme.SizeCompact.Height(), theme.SizeCompact.Height()).
-				Style(style.Align(style.Center), style.Justify(style.Center), style.Radius(theme.ControlRadius), style.Cursor(style.CursorPointer)).
+				Style(
+					style.Width(theme.SizeCompact.Height()),
+					style.Height(theme.SizeCompact.Height()),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Radius(theme.ControlRadius),
+					style.Cursor(style.CursorPointer),
+					style.Background(func() style.Color {
+						if backHover.Get() {
+							return activityTintBack.Alpha(0.16)
+						}
+						return style.Transparent
+					}),
+					theme.HoverFade,
+				).
 				Tooltip("Back to inbox").
 				Label("Back to inbox").
-				Transition(theme.HoverFade)
-			fg := p.TextMuted
-			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-			if backBtn.Hovered() {
-				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-				backBtn.Background(activityTintBack.Alpha(0.16))
-				fg = activityTintBack
-			}
+				OnHover(func(in bool) { backHover.Set(in) })
 			backBtn.OnClick(func() {
-				reopenThread(st, act, svc, threadID, cat, now, reduceMotion)
+				reopenThread(st, act, threadID, cat)
 			})
 			backBtn.Children(func() {
 				if svg := theme.GlitchedSVG("undo"); svg != nil {
-					// TODO(mygo 1.0): .TextColor(fg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Icon(svg).Style(style.FontSize(13), style.TextColor(fg))
+					ui.Icon(svg).Style(style.FontSize(13), style.TextColor(func() style.Color {
+						if backHover.Get() {
+							return activityTintBack
+						}
+						return p.TextMuted
+					}))
 				}
 			})
 		}
 
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if cat == actCatInbox || cat == actCatWorking {
-			snoozeOpen := act != nil && act.snoozeFor == threadID
-			snoozeBtn := ui.ButtonBase().Key("act-qa-snooze-"+threadID).
-				Size(theme.SizeCompact.Height(), theme.SizeCompact.Height()).
-				Style(style.Align(style.Center), style.Justify(style.Center), style.Radius(theme.ControlRadius), style.Cursor(style.CursorPointer)).
-				Tooltip("Snooze").
-				Label("Snooze").
-				Transition(theme.HoverFade)
-			fg := p.TextMuted
-			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-			if snoozeOpen || snoozeBtn.Hovered() {
-				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-				snoozeBtn.Background(activityTintSnooze.Alpha(0.16))
-				fg = activityTintSnooze
-			}
-			snoozeBtn.OnClick(func() {
-				if act == nil {
+			snoozeHover := ui.NewSignal(false)
+			openSig := ui.NewSignal(act != nil && act.snoozeFor.Peek() == threadID)
+			ui.Watch(func() bool {
+				return act != nil && act.snoozeFor.Get() == threadID
+			}, func(v, _ bool) {
+				if openSig.Peek() != v {
+					openSig.Set(v)
+				}
+			})
+			ui.Watch(openSig.Get, func(v, prev bool) {
+				if act == nil || v == prev {
 					return
 				}
-				if act.snoozeFor == threadID {
-					act.snoozeFor = ""
-				} else {
-					act.snoozeFor = threadID
+				if v {
+					act.snoozeFor.Set(threadID)
+				} else if act.snoozeFor.Peek() == threadID {
+					act.snoozeFor.Set("")
 				}
+			})
+
+			snoozeBtn := ui.ButtonBase().Key("act-qa-snooze-"+threadID).
+				Style(
+					style.Width(theme.SizeCompact.Height()),
+					style.Height(theme.SizeCompact.Height()),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Radius(theme.ControlRadius),
+					style.Cursor(style.CursorPointer),
+					style.Background(func() style.Color {
+						if openSig.Get() || snoozeHover.Get() {
+							return activityTintSnooze.Alpha(0.16)
+						}
+						return style.Transparent
+					}),
+					theme.HoverFade,
+				).
+				Tooltip("Snooze").
+				Label("Snooze").
+				OnHover(func(in bool) { snoozeHover.Set(in) })
+			snoozeBtn.OnClick(func() {
+				openSig.Update(func(v bool) bool { return !v })
 			})
 			snoozeBtn.Children(func() {
 				if svg := theme.GlitchedSVG("clock"); svg != nil {
-					// TODO(mygo 1.0): .TextColor(fg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Icon(svg).Style(style.FontSize(13), style.TextColor(fg))
+					ui.Icon(svg).Style(style.FontSize(13), style.TextColor(func() style.Color {
+						if openSig.Get() || snoozeHover.Get() {
+							return activityTintSnooze
+						}
+						return p.TextMuted
+					}))
 				}
 			})
-
-			if snoozeOpen {
-				renderSnoozePopover(st, act, snoozeBtn, threadID, cat)
-			}
+			renderSnoozePopover(st, act, snoozeBtn, openSig, threadID, cat)
 		}
 
-		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 		if cat != actCatSettled {
+			settleHover := ui.NewSignal(false)
 			settleBtn := ui.ButtonBase().Key("act-qa-settle-"+threadID).
-				Size(theme.SizeCompact.Height(), theme.SizeCompact.Height()).
-				Style(style.Align(style.Center), style.Justify(style.Center), style.Radius(theme.ControlRadius), style.Cursor(style.CursorPointer)).
+				Style(
+					style.Width(theme.SizeCompact.Height()),
+					style.Height(theme.SizeCompact.Height()),
+					style.Align(style.Center),
+					style.Justify(style.Center),
+					style.Radius(theme.ControlRadius),
+					style.Cursor(style.CursorPointer),
+					style.Background(func() style.Color {
+						if settleHover.Get() {
+							return activityTintSettle.Alpha(0.16)
+						}
+						return style.Transparent
+					}),
+					theme.HoverFade,
+				).
 				Tooltip("Mark settled").
 				Label("Mark settled").
-				Transition(theme.HoverFade)
-			fg := p.TextMuted
-			// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-			if settleBtn.Hovered() {
-				// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-				settleBtn.Background(activityTintSettle.Alpha(0.16))
-				fg = activityTintSettle
-			}
+				OnHover(func(in bool) { settleHover.Set(in) })
 			settleBtn.OnClick(func() {
-				settleThread(st, act, svc, threadID, cat, now, reduceMotion)
+				settleThread(st, act, threadID, cat)
 			})
 			settleBtn.Children(func() {
 				if svg := theme.GlitchedSVG("check-circle"); svg != nil {
-					// TODO(mygo 1.0): .TextColor(fg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-					ui.Icon(svg).Style(style.FontSize(13), style.TextColor(fg))
+					ui.Icon(svg).Style(style.FontSize(13), style.TextColor(func() style.Color {
+						if settleHover.Get() {
+							return activityTintSettle
+						}
+						return p.TextMuted
+					}))
 				}
 			})
 		}
 	})
 }
 
-func renderSnoozePopover(st *state.AppState, act *sidebarActivityState, anchor ui.Element, threadID string, from activityCategory) {
+func renderSnoozePopover(st *state.AppState, act *sidebarActivityState, anchor ui.Element, openSig *ui.Signal[bool], threadID string, from activityCategory) {
 	c := ui.Current()
 	p := theme.Current()
-	now := c.Now()
-	reduceMotion := c.Preferences().ReduceMotion
-	// TODO(mygo 1.0): c.Services is gone: take c := ui.Current() before a goroutine starts and change signals in c.Post
-	svc := c.Services()
-	open := true
 
-	// TODO(mygo 1.0): ui.PopoverBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	ui.PopoverBase(anchor, &open, func(panel ui.Element) {
-		theme.PopoverSurface(panel, p).
-			Width(210).
-			Padding(theme.Space6).
-			Gap(2).
-			Transition(theme.Enter(theme.EnterPop))
+	ui.PopoverBase(anchor, openSig, func(panel ui.Element) {
+		panel.Key("act-snooze-pop-" + threadID).Style(
+			style.Width(210),
+			style.Padding(theme.Space6),
+			style.Gap(2),
+			theme.Enter(theme.EnterPop),
+		)
+		theme.PopoverSurface(panel, theme.Palette{})
 
-		theme.Label(theme.Caption, "Snooze until", p.TextMuted).Padding(theme.Space4, theme.Space8)
+		panel.Children(func() {
+			theme.Label(theme.Caption, "Snooze until", p.TextMuted).Style(style.Padding(theme.Space4, theme.Space8))
 
-		// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-		for _, opt := range snoozeOptions {
-			o := opt
-			item := theme.ListRow("snooze-opt-"+o.label, theme.ListRowSpec{Height: theme.RowHeightTwoLine - 4}).
-				Label(o.emoji + " " + o.label)
-			item.OnClick(func() {
-				snoozeThread(st, act, svc, threadID, o, from, now, reduceMotion)
-			})
-			item.Children(func() {
-				theme.Label(theme.Body, o.emoji, p.Text).SingleLine().Shrink(0)
-				ui.Column().Style(style.Grow(1), style.Gap(1)).Children(func() {
-					theme.Label(theme.BodyStrong, o.label, p.Text).SingleLine()
-					theme.Label(theme.Small, o.joke, p.TextMuted).SingleLine()
+			for _, opt := range snoozeOptions {
+				o := opt
+				item := theme.ListRow("snooze-opt-"+o.label, theme.ListRowSpec{Height: theme.RowHeightTwoLine - 4}).
+					Label(o.emoji + " " + o.label)
+				item.OnClick(func() {
+					openSig.Set(false)
+					snoozeThread(st, act, threadID, o, from, c.Now())
 				})
-			})
-		}
-	}).Key("act-snooze-pop-" + threadID)
-
-	if !open && act != nil && act.snoozeFor == threadID {
-		act.snoozeFor = ""
-	}
+				item.Children(func() {
+					theme.Label(theme.Body, o.emoji, p.Text).Style(style.SingleLine(true), style.Shrink(0))
+					ui.Column().Style(style.Grow(1), style.Gap(1)).Children(func() {
+						theme.Label(theme.BodyStrong, o.label, p.Text).Style(style.SingleLine(true))
+						theme.Label(theme.Small, o.joke, p.TextMuted).Style(style.SingleLine(true))
+					})
+				})
+			}
+		})
+	})
 }
 
 func renderSidebarFooterIconButton(key, icon, label string, active bool, width float32, onClick func()) ui.Element {
@@ -2546,94 +2761,100 @@ func renderSidebarFooterIconButton(key, icon, label string, active bool, width f
 // and full text color so it reads at a glance.
 func sidebarFooterButtonBase(key string, active bool, width float32) (ui.Element, style.Color) {
 	p := theme.Current()
-	// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
-	btn := ui.ButtonBase().Key(key).
-		Size(width, theme.SizeDefault.Height()).
-		Style(style.Radius(theme.ControlRadius), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), style.NoShrink(true)).Transition(theme.HoverFade)
-
-	fg := p.TextMuted
-	// TODO(mygo 1.0): Pressed() is gone: style the press with s.Pressed(…), or use .OnPointer
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	switch {
-	case active:
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		btn.Background(p.Active)
-		fg = p.Text
-	case btn.Pressed():
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		btn.Background(p.SurfacePressed)
-		fg = p.Text
-	case btn.Hovered():
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		btn.Background(p.Hover)
-		fg = p.TextSecondary
+	attrs := []style.Attr{
+		style.Width(width),
+		style.Height(theme.SizeDefault.Height()),
+		style.Radius(theme.ControlRadius),
+		style.Align(style.Center),
+		style.Justify(style.Center),
+		style.Cursor(style.CursorPointer),
+		style.NoShrink(true),
+		theme.HoverFade,
 	}
+	fg := p.TextMuted
+	if active {
+		attrs = append(attrs, style.Background(p.Active))
+		fg = p.Text
+	} else {
+		attrs = append(attrs,
+			style.Background(style.Transparent),
+			style.Hover(style.Background(p.Hover)),
+			style.Pressed(style.Background(p.SurfacePressed)),
+		)
+	}
+	btn := ui.ButtonBase().Key(key).Style(attrs...)
 	return btn, fg
 }
 
-func renderSidebarFooter(st *state.AppState) {
-	p := theme.Current()
-	activeRoute := st.ActiveRoute()
-
+func renderSidebarFooter(st *state.AppState, showBottomNav func() bool) {
 	ui.Row().Key("sb-footer").
 		Style(style.Width(style.Fill), style.Height(40), style.Padding(6, 0, 6, 0), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(4), style.NoShrink(true)).
 		Children(func() {
-			// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-			if st.Sidebar.NavPosition == state.NavBottom {
-				var primary, overflow []state.NavPage
-				for _, page := range st.Sidebar.NavPages {
-					if !page.Visible || page.Route == state.RouteNew {
-						continue
-					}
-					if len(primary) < 5 {
-						primary = append(primary, page)
-					} else {
-						overflow = append(overflow, page)
-					}
-				}
-				overflowActive := false
-				for _, pg := range overflow {
-					if navPageMatchesRoute(pg.Route, activeRoute.Kind) {
-						overflowActive = true
-						break
-					}
-				}
-
+			ui.Show(showBottomNav, func() {
 				ui.Row().Key("sb-bottom-nav").
 					Style(style.Align(style.Center), style.Gap(2), style.NoShrink(true)).
 					Children(func() {
-						for _, page := range primary {
-							pg := page
-							renderSidebarFooterIconButton("bnav-"+pg.ID, pg.Icon, pg.Label, navPageMatchesRoute(pg.Route, activeRoute.Kind), theme.SizeDefault.Height(), func() {
-								st.Navigate(state.Route{Kind: pg.Route})
-							})
-						}
-						if len(overflow) > 0 {
-							moreBtn := renderSidebarFooterIconButton("bnav-more", "ellipsis", "More pages", overflowActive, theme.SizeDefault.Height(), nil)
-							moreBtn.PopoverMenuButton(func(m *ui.Menu) {
-								for _, page := range overflow {
-									pg := page
-									if m.Item(pg.Label).Checked(navPageMatchesRoute(pg.Route, activeRoute.Kind)).Chosen() {
-										st.Navigate(state.Route{Kind: pg.Route})
-									}
+						ui.Dynamic(func() {
+							st.Track(state.DomainNav, state.DomainSidebar, state.DomainTheme)
+							activeRoute := st.ActiveRoute()
+							var primary, overflow []state.NavPage
+							for _, page := range st.Sidebar.NavPages {
+								if !page.Visible || page.Route == state.RouteNew {
+									continue
 								}
-							}, ui.PopoverMenuButtonOptions{
-								At:   style.AnchorTopStart,
-								Self: style.AnchorBottomStart,
-							})
-						}
+								if len(primary) < 5 {
+									primary = append(primary, page)
+								} else {
+									overflow = append(overflow, page)
+								}
+							}
+							overflowActive := false
+							for _, pg := range overflow {
+								if navPageMatchesRoute(pg.Route, activeRoute.Kind) {
+									overflowActive = true
+									break
+								}
+							}
+							for _, page := range primary {
+								pg := page
+								renderSidebarFooterIconButton("bnav-"+pg.ID, pg.Icon, pg.Label, navPageMatchesRoute(pg.Route, activeRoute.Kind), theme.SizeDefault.Height(), func() {
+									st.Navigate(state.Route{Kind: pg.Route})
+								})
+							}
+							if len(overflow) > 0 {
+								moreBtn := renderSidebarFooterIconButton("bnav-more", "ellipsis", "More pages", overflowActive, theme.SizeDefault.Height(), nil)
+								moreBtn.PopoverMenuButton(func(m *ui.Menu) {
+									for _, page := range overflow {
+										pg := page
+										m.Item(pg.Label).Checked(navPageMatchesRoute(pg.Route, activeRoute.Kind)).OnClick(func() {
+											st.Navigate(state.Route{Kind: pg.Route})
+										})
+									}
+								}, ui.PopoverMenuButtonOptions{
+									Placement: ui.Placement{Side: ui.SideTop, Align: style.Start},
+								})
+							}
+						})
 						renderSidebarUsageButton(st)
 					})
-			} else {
-				theme.Label(theme.Small, "Local Workspace", p.TextMuted).Padding(0, theme.Space6)
-			}
+			}, func() {
+				ui.Dynamic(func() {
+					st.Track(state.DomainTheme)
+					p := theme.Current()
+					theme.Label(theme.Small, "Local Workspace", p.TextMuted).Style(style.Padding(0, theme.Space6))
+				})
+			})
 
 			ui.Row().Style(style.Align(style.Center), style.Gap(2), style.NoShrink(true)).Children(func() {
-				if st.Sidebar.NavPosition != state.NavBottom {
+				ui.Show(func() bool { return !showBottomNav() }, func() {
 					renderSidebarUsageButton(st)
-				}
-				renderSidebarFooterIconButton("sb-settings-btn", "gearshape", "Settings (⌘,)", activeRoute.IsSettings(), theme.SizeDefault.Height(), func() {
-					st.Navigate(state.Route{Kind: state.RouteSettings, Section: st.Sidebar.ActiveSettingsSection})
+				})
+				ui.Dynamic(func() {
+					st.Track(state.DomainNav, state.DomainSidebar, state.DomainTheme)
+					activeRoute := st.ActiveRoute()
+					renderSidebarFooterIconButton("sb-settings-btn", "gearshape", "Settings (⌘,)", activeRoute.IsSettings(), theme.SizeDefault.Height(), func() {
+						st.Navigate(state.Route{Kind: state.RouteSettings, Section: st.Sidebar.ActiveSettingsSection})
+					})
 				})
 			})
 		})
@@ -2642,83 +2863,114 @@ func renderSidebarFooter(st *state.AppState) {
 // SettingsSidebar replaces AppSidebar on settings routes and provides live
 // row-level search across every local Nova setting section.
 func SettingsSidebar(st *state.AppState) ui.Element {
-	c := ui.Current()
-	p := theme.Current()
-	activeSection := st.Sidebar.ActiveSettingsSection
-	if activeSection == "" {
-		activeSection = "general"
-	}
-	query := strings.ToLower(strings.TrimSpace(st.Sidebar.SettingsSearch))
 	catalog := SettingsCatalog()
 
-	// TODO(mygo 1.0): .Background(p.Chrome) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+	pal := watchPalette(st)
 	sb := ui.Column().Key("settings-sidebar").
-		Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, theme.Space8, theme.Space8, theme.Space8), style.Gap(theme.Space4), style.Background(p.Chrome))
+		Style(
+			style.Width(style.Fill),
+			style.Height(style.Fill),
+			style.Padding(0, theme.Space8, theme.Space8, theme.Space8),
+			style.Gap(theme.Space4),
+			style.Background(func() style.Color { return pal.Get().Chrome }),
+		)
+
+	searchSig := ui.NewSignal(st.Sidebar.SettingsSearch)
+	ui.Watch(func() string {
+		st.Track(state.DomainSidebar)
+		return st.Sidebar.SettingsSearch
+	}, func(v, _ string) {
+		if searchSig.Peek() != v {
+			searchSig.Set(v)
+		}
+	})
+	ui.Watch(searchSig.Get, func(v, prev string) {
+		if v != prev && st.Sidebar.SettingsSearch != v {
+			st.Sidebar.SettingsSearch = v
+			st.Touch(state.DomainSidebar)
+		}
+	})
 
 	sb.Children(func() {
 		// 44px header with back-to-workspace button
 		ui.Row().Key("ssb-header").
 			Style(style.Width(style.Fill), style.Height(theme.HeaderHeight), style.Padding(0, 2), style.Align(style.Center), style.Gap(4), style.NoShrink(true)).
 			Children(func() {
-				backBtn := theme.ButtonFrame("ssb-back", theme.ButtonGhost, theme.SizeDefault, false).
-					Padding(0, theme.Space6).
-					Tooltip("Back to Workspace").
-					Label("Settings")
-				backFg := p.TextMuted
-				if backBtn.Hovered() {
-					backFg = p.Text
-				}
-				backBtn.OnClick(func() {
-					if !st.Back() || st.ActiveRoute().IsSettings() {
-						st.Navigate(state.Route{Kind: state.RouteNew})
-					}
-				})
-				backBtn.Children(func() {
-					theme.Icon("chevron.left", theme.IconControl, backFg)
-					theme.Label(theme.BodyStrong, "Settings", p.Text).SingleLine()
+				ui.Dynamic(func() {
+					st.Track(state.DomainTheme)
+					p := theme.Current()
+					backHovered := ui.NewSignal(false)
+					backBtn := theme.ButtonFrame("ssb-back", theme.ButtonGhost, theme.SizeDefault, false).
+						Style(style.Padding(0, theme.Space6)).
+						Tooltip("Back to Workspace").
+						Label("Settings").
+						OnHover(func(in bool) { backHovered.Set(in) })
+					backBtn.OnClick(func() {
+						if !st.Back() || st.ActiveRoute().IsSettings() {
+							st.Navigate(state.Route{Kind: state.RouteNew})
+						}
+					})
+					backBtn.Children(func() {
+						ui.Dynamic(func() {
+							backFg := p.TextMuted
+							if backHovered.Get() {
+								backFg = p.Text
+							}
+							theme.Icon("chevron.left", theme.IconControl, backFg)
+						})
+						theme.Label(theme.BodyStrong, "Settings", p.Text).Style(style.SingleLine(true))
+					})
 				})
 			})
 
 		// Crisp live row-level settings search input
-		// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-		theme.Field(c.Key("ssb-search"), &st.Sidebar.SettingsSearch, theme.FieldSpec{}).
-			Bind(&st.Sidebar.SettingsSearchHand).
-			Placeholder("Search settings...").
-			FillWidth()
+		searchField := theme.Field(searchSig, theme.FieldSpec{}).
+			Placeholder("Search settings...")
+		searchField.Key("ssb-search").Style(style.Width(style.Fill))
+		st.Sidebar.SettingsSearchHand = searchField.Element
 
 		ui.ScrollView().Key("ssb-list").
 			Style(style.Grow(1), style.Width(style.Fill), style.Gap(2)).
 			Children(func() {
-				if query != "" {
-					renderSettingsSearchResults(st, catalog, query)
-					return
-				}
-				lastGroup := ""
-				// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-				for _, sec := range catalog {
-					if sec.Group != lastGroup {
-						if lastGroup != "" {
-							ui.Box().Style(style.Height(theme.Space6), style.NoShrink(true))
+				ui.Dynamic(func() {
+					st.Track(state.DomainSidebar, state.DomainNav, state.DomainTheme)
+					p := theme.Current()
+					activeSection := st.Sidebar.ActiveSettingsSection
+					if activeSection == "" {
+						activeSection = "general"
+					}
+					query := strings.ToLower(strings.TrimSpace(st.Sidebar.SettingsSearch))
+					if query != "" {
+						renderSettingsSearchResults(st, catalog, query)
+						return
+					}
+					lastGroup := ""
+					for _, sec := range catalog {
+						if sec.Group != lastGroup {
+							if lastGroup != "" {
+								ui.Box().Style(style.Height(theme.Space6), style.NoShrink(true))
+							}
+							lastGroup = sec.Group
+							theme.SectionLabel(theme.SectionLabelSpec{Title: sec.Group})
 						}
-						lastGroup = sec.Group
-						theme.SectionLabel(theme.SectionLabelSpec{Title: sec.Group})
+						secDef := sec
+						isActive := activeSection == secDef.Slug
+						btn := theme.ListRow("ssec-"+secDef.Slug, theme.ListRowSpec{Height: 30, Selected: isActive}).Label(secDef.Title)
+						fg := p.TextSecondary
+						if isActive {
+							fg = p.Text
+						}
+						btn.OnClick(func() {
+							st.Sidebar.ActiveSettingsSection = secDef.Slug
+							st.Touch(state.DomainSidebar)
+							st.Navigate(state.Route{Kind: state.RouteSettings, Section: secDef.Slug})
+						})
+						btn.Children(func() {
+							theme.Icon(secDef.Icon, theme.IconRow, fg)
+							theme.Label(theme.Body, secDef.Title, fg).Style(style.SingleLine(true))
+						})
 					}
-					s := sec
-					isActive := activeSection == s.Slug
-					btn := theme.ListRow("ssec-"+s.Slug, theme.ListRowSpec{Height: 30, Selected: isActive}).Label(s.Title)
-					fg := p.TextSecondary
-					if isActive {
-						fg = p.Text
-					}
-					btn.OnClick(func() {
-						st.Sidebar.ActiveSettingsSection = s.Slug
-						st.Navigate(state.Route{Kind: state.RouteSettings, Section: s.Slug})
-					})
-					btn.Children(func() {
-						theme.Icon(s.Icon, theme.IconRow, fg)
-						theme.Label(theme.Body, s.Title, fg).SingleLine()
-					})
-				}
+				})
 			})
 	})
 
@@ -2740,6 +2992,7 @@ func renderSettingsSearchResults(st *state.AppState, catalog []SettingsSectionDe
 			btn := theme.ListRow("srow-"+r.Section+"-"+r.RowID, theme.ListRowSpec{Height: theme.RowHeightTwoLine}).Label(r.Title)
 			btn.OnClick(func() {
 				st.Sidebar.ActiveSettingsSection = r.Section
+				st.Touch(state.DomainSidebar)
 				st.Navigate(state.Route{
 					Kind:    state.RouteSettings,
 					Section: r.Section,
@@ -2748,13 +3001,13 @@ func renderSettingsSearchResults(st *state.AppState, catalog []SettingsSectionDe
 			})
 			btn.Children(func() {
 				ui.Column().Style(style.Gap(2)).Children(func() {
-					theme.Label(theme.Body, r.Title, p.Text).SingleLine()
-					theme.Label(theme.Small, secTitle, p.TextMuted).SingleLine()
+					theme.Label(theme.Body, r.Title, p.Text).Style(style.SingleLine(true))
+					theme.Label(theme.Small, secTitle, p.TextMuted).Style(style.SingleLine(true))
 				})
 			})
 		}
 	}
 	if matches == 0 {
-		theme.Label(theme.Small, "No matching settings", p.TextMuted).Padding(theme.Space12, theme.Space8)
+		theme.Label(theme.Small, "No matching settings", p.TextMuted).Style(style.Padding(theme.Space12, theme.Space8))
 	}
 }

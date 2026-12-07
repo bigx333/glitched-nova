@@ -13,92 +13,191 @@ type DragWindowTab struct {
 	TabID string
 }
 
-// DesktopTabStrip renders Nova 0.10.0's 40px top window chrome bar with the 76px
+type tabRowItem struct {
+	id         string
+	title      string
+	icon       string
+	routeKind  state.RouteKind
+	pinned     bool
+	badgeCount int
+}
+
+// DesktopTabStrip renders Nova's 40px top window chrome bar with the 76px
 // macOS traffic-light inset, sidebar-aligned right-justified Sidebar/Back/Forward
-// controls, 28px 8px-radius tabs (active = Popover/Card fill + subtle shadow,
-// inactive = Panel fill, pinned = 36px icon-only), "+", and subtle daemon status.
+// controls, 28px 8px-radius tabs (active = Panel fill, inactive = Hover fill,
+// pinned = 36px icon-only), "+", and subtle daemon status.
 func DesktopTabStrip(st *state.AppState) ui.Element {
 	c := ui.Current()
-	p := theme.Current()
-	// TODO(mygo 1.0): c.TitleBar() returns a ui.Reader[ui.TitleBar] in 1.0: read it with Get in a binding to follow it
+	pal := watchPalette(st)
 	bar := c.TitleBar()
-	height := max(bar.Height, theme.TabStripHeight)
-	leftInset := max(bar.Left+10, theme.TrafficLightInset)
-	rightPad := max(bar.Right+8, 8)
+	heightFn := func() float32 { return max(bar.Get().Height, theme.TabStripHeight) }
+	leftInsetFn := func() float32 { return max(bar.Get().Left+10, theme.TrafficLightInset) }
+	rightPadFn := func() float32 { return max(bar.Get().Right+8, 8) }
 
-	controlsWidth := float32(182)
-	controlsRightPad := float32(12)
-	if st.Sidebar.Open {
-		sbWidth := st.Sidebar.Width
-		if sbWidth <= 0 {
-			sbWidth = theme.SidebarDefaultWidth
+	controlsWidthFn := func() float32 {
+		_ = st.Track(state.DomainSidebar)
+		leftInset := leftInsetFn()
+		controlsWidth := float32(182)
+		controlsRightPad := float32(12)
+		if st.Sidebar.Open {
+			sbWidth := st.Sidebar.Width
+			if sbWidth <= 0 {
+				sbWidth = theme.SidebarDefaultWidth
+			}
+			if sbWidth < theme.SidebarMinWidth {
+				sbWidth = theme.SidebarMinWidth
+			} else if sbWidth > theme.SidebarMaxWidth {
+				sbWidth = theme.SidebarMaxWidth
+			}
+			controlsWidth = sbWidth
+			controlsRightPad = 8
 		}
-		if sbWidth < theme.SidebarMinWidth {
-			sbWidth = theme.SidebarMinWidth
-		} else if sbWidth > theme.SidebarMaxWidth {
-			sbWidth = theme.SidebarMaxWidth
+		if minNeeded := leftInset + 28*3 + controlsRightPad; controlsWidth < minNeeded {
+			controlsWidth = minNeeded
 		}
-		controlsWidth = sbWidth
-		controlsRightPad = 8
+		return controlsWidth
 	}
-	if minNeeded := leftInset + 28*3 + controlsRightPad; controlsWidth < minNeeded {
-		controlsWidth = minNeeded
+	controlsPaddingFn := func() s.Edges {
+		_ = st.Track(state.DomainSidebar)
+		controlsRightPad := float32(12)
+		if st.Sidebar.Open {
+			controlsRightPad = 8
+		}
+		return s.Edges{Right: controlsRightPad, Left: leftInsetFn()}
 	}
 
-	// TODO(mygo 1.0): .Height(height) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Padding(rightPad) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Background(p.Chrome) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 	strip := ui.Row().Key("desktop-tab-strip").
-		Style(s.Width(s.Fill), s.Height(height), s.Padding(0, rightPad, 0, 0), s.Align(s.Center), s.Background(p.Chrome), s.ZIndex(1), s.NoShrink(true)).DragWindow()
+		Style(
+			s.Width(s.Fill),
+			s.Height(heightFn),
+			s.Padding(func() s.Edges { return s.Edges{Right: rightPadFn()} }),
+			s.Align(s.Center),
+			s.Background(func() s.Color { return pal.Get().Chrome }),
+			s.ZIndex(1),
+			s.NoShrink(true),
+		).
+		DragWindow()
 
 	strip.Children(func() {
 		// Left tab-controls slot aligned to sidebar width: traffic-light inset + right-aligned Sidebar / ← / →
-		// TODO(mygo 1.0): .Padding(leftInset) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Padding(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
 		ui.Row().Key("tabstrip-controls").
-			Style(s.Width(controlsWidth), s.Height(s.Fill), s.Padding(0, controlsRightPad, 0, leftInset), s.Align(s.Center), s.Justify(s.End), s.Gap(0), s.NoShrink(true)).
+			Style(
+				s.Width(controlsWidthFn),
+				s.Height(s.Fill),
+				s.Padding(controlsPaddingFn),
+				s.Align(s.Center),
+				s.Justify(s.End),
+				s.Gap(0),
+				s.NoShrink(true),
+			).
 			Children(func() {
-				// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-				theme.IconButton(c.Key("btn-sidebar-toggle"), "sidebar.left", "Toggle Sidebar (⌘B)", false).
-					OnClick(func() {
-						st.ToggleSidebar()
-					})
+				ui.Dynamic(func() {
+					_ = st.Track(state.DomainTheme)
+					theme.IconButton("sidebar.left", "Toggle Sidebar (⌘B)", false).
+						Key("btn-sidebar-toggle").
+						OnClick(func() {
+							st.ToggleSidebar()
+						})
 
-				backBtn := theme.IconButton(c.Key("btn-hist-back"), "chevron.left", "Back (⌘[)", false)
-				if !st.CanBack() {
-					backBtn.Disabled(true).Style(ui.LiveOpacity(0.35))
-				} else {
-					backBtn.OnClick(func() { st.Back() })
-				}
+					canBack := func() bool { _ = st.Track(state.DomainNav); return st.CanBack() }
+					theme.IconButton("chevron.left", "Back (⌘[)", false).
+						Key("btn-hist-back").
+						Disabled(func() bool { return !canBack() }).
+						Style(s.Opacity(func() float32 {
+							if !canBack() {
+								return 0.35
+							}
+							return 1
+						})).
+						OnClick(func() { st.Back() })
 
-				fwdBtn := theme.IconButton(c.Key("btn-hist-fwd"), "chevron.right", "Forward (⌘])", false)
-				if !st.CanForward() {
-					fwdBtn.Disabled(true).Style(ui.LiveOpacity(0.35))
-				} else {
-					fwdBtn.OnClick(func() { st.Forward() })
-				}
+					canForward := func() bool { _ = st.Track(state.DomainNav); return st.CanForward() }
+					theme.IconButton("chevron.right", "Forward (⌘])", false).
+						Key("btn-hist-fwd").
+						Disabled(func() bool { return !canForward() }).
+						Style(s.Opacity(func() float32 {
+							if !canForward() {
+								return 0.35
+							}
+							return 1
+						})).
+						OnClick(func() { st.Forward() })
+				})
 			})
 
 		// Tabs stand on the strip's bottom edge and reach into the panel below.
 		// The left padding keeps the first tab clear of the panel's corner.
-		// TODO(mygo 1.0): .Height(height + tabPanelOverlap) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-		tabList := ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Grow(1), s.Height(height+tabPanelOverlap), s.AlignSelf(s.Start), s.Padding(0, 0, 0, theme.Space12), s.Align(s.End), s.Gap(theme.Space4)).Key("tabstrip-tabs")
+		tabsMemo := ui.NewMemoFunc(func() []tabRowItem {
+			_ = st.Track(state.DomainNav)
+			out := make([]tabRowItem, len(st.Tabs))
+			for i, tab := range st.Tabs {
+				iconName := tab.Icon
+				if iconName == "" {
+					iconName = tab.Route.IconName()
+				}
+				title := tab.Title
+				if title == "" {
+					title = tab.Route.DefaultTitle()
+				}
+				out[i] = tabRowItem{
+					id:         tab.ID,
+					title:      title,
+					icon:       iconName,
+					routeKind:  tab.Route.Kind,
+					pinned:     tab.Pinned,
+					badgeCount: tab.BadgeCount,
+				}
+			}
+			return out
+		}, func(a, b []tabRowItem) bool {
+			if len(a) != len(b) {
+				return false
+			}
+			for i := range a {
+				if a[i] != b[i] {
+					return false
+				}
+			}
+			return true
+		})
+
+		tabList := ui.ScrollView().Key("tabstrip-tabs").
+			Style(
+				s.Direction(s.Horizontal),
+				s.Overflow(s.ScrollX),
+				s.Grow(1),
+				s.Height(func() s.Length { return s.Px(heightFn() + tabPanelOverlap) }),
+				s.AlignSelf(s.Start),
+				s.Padding(0, 0, 0, theme.Space12),
+				s.Align(s.End),
+				s.Gap(theme.Space4),
+			)
 
 		tabList.Children(func() {
-			for i := range st.Tabs {
-				tab := st.Tabs[i]
-				renderWindowTab(st, tab, height)
-			}
+			ui.For(tabsMemo, func(it tabRowItem) string { return it.id }, func(it tabRowItem) {
+				renderWindowTab(st, it, heightFn, pal)
+			})
 
 			// "+" New Tab button directly after last tab
-			newTabBtn := theme.IconButton(c.Key("btn-new-tab"), "plus", "New Tab (⌘T)", false).
-				Margin(0, 0, tabInactiveLift(height), 0)
-			if st.HasNewThreadTab() {
-				newTabBtn.Disabled(true).Style(ui.LiveOpacity(0.35))
-			} else {
-				newTabBtn.OnClick(func() {
-					st.NewTab(state.Route{Kind: state.RouteNew})
-				})
-			}
+			ui.Dynamic(func() {
+				_ = st.Track(state.DomainTheme)
+				hasNewTab := func() bool { _ = st.Track(state.DomainNav); return st.HasNewThreadTab() }
+				theme.IconButton("plus", "New Tab (⌘T)", false).
+					Key("btn-new-tab").
+					Disabled(hasNewTab).
+					Style(
+						s.Margin(func() s.Edges { return s.Edges{Bottom: tabInactiveLift(heightFn())} }),
+						s.Opacity(func() float32 {
+							if hasNewTab() {
+								return 0.35
+							}
+							return 1
+						}),
+					).
+					OnClick(func() {
+						st.NewTab(state.Route{Kind: state.RouteNew})
+					})
+			})
 		})
 
 		// Right side: global Needs you queue pill + quiet CLI update icon + daemon connection indicator
@@ -128,246 +227,283 @@ func tabInactiveLift(stripHeight float32) float32 {
 	return tabPanelOverlap + (stripHeight-tabActiveTop-tabHeight)/2
 }
 
-func renderWindowTab(st *state.AppState, tab state.Tab, stripHeight float32) {
-	p := theme.Current()
-	active := tab.ID == st.ActiveTabID
-
-	// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
-	el := ui.Row().Key("wtab-"+tab.ID).
-		Style(s.Align(s.Center), s.Gap(theme.Space6), s.Cursor(s.CursorPointer), s.NoShrink(true)).
-		Transition(theme.HoverFade).
-		Drag(DragWindowTab{TabID: tab.ID})
+func renderWindowTab(st *state.AppState, it tabRowItem, heightFn func() float32, pal *ui.Signal[theme.Palette]) {
+	active := ui.NewMemo(func() bool {
+		_ = st.Track(state.DomainNav)
+		return it.id == st.ActiveTabID
+	})
+	hovered := ui.NewSignal(false)
+	dragging := ui.NewSignal(false)
+	dragOver := ui.NewSignal(false)
 
 	padL, padR := float32(10), theme.Space4
-	if tab.Pinned {
+	if it.pinned {
 		padL, padR = 5, 5
-		// TODO(mygo 1.0): .Justify is an attribute now: put s.Justify(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Width is an attribute now: put s.Width(…) in the element's Style, given a signal or a function of the state
-		el.Width(36).Justify(s.Center)
-	} else {
-		// TODO(mygo 1.0): .MaxWidth is an attribute now: put s.MaxWidth(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .MinWidth is an attribute now: put s.MinWidth(…) in the element's Style, given a signal or a function of the state
-		el.MinWidth(120).MaxWidth(224)
 	}
 
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	hovered := el.Hovered()
-	if active {
-		// TODO(mygo 1.0): .BorderColor is an attribute now: put s.BorderColor(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .BorderWidth is an attribute now: put s.BorderWidth(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Radius is an attribute now: put s.Radius(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
-		el.Height(stripHeight-tabActiveTop+tabPanelOverlap).
-			Padding(0, padR, tabPanelOverlap, padL).
-			Radius(theme.CardRadius, theme.CardRadius, 0, 0).
-			Background(p.Panel).
-			BorderWidth(theme.HairlineWidth, theme.HairlineWidth, 0, theme.HairlineWidth).
-			BorderColor(p.PanelBorder)
-		if p.PanelHighlight.A > 0 {
-			// TODO(mygo 1.0): .InsetShadow is an attribute now: put s.InsetShadow(…) in the element's Style, given a signal or a function of the state
-			el.InsetShadow(0, 1, 0, 0, p.PanelHighlight)
-		}
-	} else {
-		// TODO(mygo 1.0): .Radius is an attribute now: put s.Radius(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Margin is an attribute now: put s.Margin(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Padding is an attribute now: put s.Padding(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Height is an attribute now: put s.Height(…) in the element's Style, given a signal or a function of the state
-		el.Height(tabHeight).
-			Padding(0, padR, 0, padL).
-			Margin(0, 0, tabInactiveLift(stripHeight), 0).
-			Radius(theme.ControlRadius)
-		if hovered {
-			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-			el.Background(p.Hover)
-		}
-	}
-	// TODO(mygo 1.0): Dragging() is gone: use .OnDragging(func(bool) { … })
-	if el.Dragging() {
-		// TODO(mygo 1.0): .Opacity is an attribute now: put s.Opacity(…) in the element's Style, given a signal or a function of the state
-		el.Style(ui.LiveOpacity(0.42))
-	}
-	// TODO(mygo 1.0): ui.DragOver is gone: use el.OnDragOver(func(v T, over bool) { … })
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if _, over := ui.DragOver[DragWindowTab](el); over {
-		// TODO(mygo 1.0): .BorderColor is an attribute now: put s.BorderColor(…) in the element's Style, given a signal or a function of the state
-		// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-		el.Background(p.AccentSoft).BorderColor(p.Accent)
-		if !active {
-			// TODO(mygo 1.0): .Border is an attribute now: put s.Border(…) in the element's Style, given a signal or a function of the state
-			el.Border(theme.HairlineWidth, p.Accent)
-		}
-	}
+	el := ui.Row().Key("wtab-"+it.id).
+		Style(
+			s.Align(s.Center),
+			s.Gap(theme.Space6),
+			s.Cursor(s.CursorPointer),
+			s.NoShrink(true),
+			theme.HoverFade,
+			s.Dynamic(func() s.Attr {
+				p := pal.Get()
+				sh := heightFn()
+				isAct := active.Get()
+				isHov := hovered.Get()
+				isOver := dragOver.Get()
 
-	// TODO(mygo 1.0): ui.Drop is gone: use el.OnDrop(func(v T, at ui.Point) { … })
-	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-	if dt, ok := ui.Drop[DragWindowTab](el); ok {
-		fromID := dt.TabID
-		toID := tab.ID
-		st.MoveTab(fromID, toID)
-	}
+				var attrs []s.Attr
+				if it.pinned {
+					attrs = append(attrs, s.Width(36), s.Justify(s.Center))
+				} else {
+					attrs = append(attrs, s.MinWidth(120), s.MaxWidth(224))
+				}
 
-	el.OnClick(func() {
-		st.SelectTab(tab.ID)
-	})
+				if isAct {
+					attrs = append(attrs,
+						s.Height(sh-tabActiveTop+tabPanelOverlap),
+						s.Padding(0, padR, tabPanelOverlap, padL),
+						s.Radius(theme.CardRadius, theme.CardRadius, 0, 0),
+						s.Background(p.Panel),
+						s.BorderWidth(theme.HairlineWidth, theme.HairlineWidth, 0, theme.HairlineWidth),
+						s.BorderColor(p.PanelBorder),
+					)
+					if p.PanelHighlight.A > 0 {
+						attrs = append(attrs, s.Shadow(s.BoxShadow{X: 0, Y: 1, Color: p.PanelHighlight, Inset: true}))
+					}
+				} else {
+					attrs = append(attrs,
+						s.Height(tabHeight),
+						s.Padding(0, padR, 0, padL),
+						s.Margin(0, 0, tabInactiveLift(sh), 0),
+						s.Radius(theme.ControlRadius),
+					)
+					if isHov {
+						attrs = append(attrs, s.Background(p.Hover))
+					} else {
+						attrs = append(attrs, s.Background(s.Transparent))
+					}
+				}
+
+				if dragging.Get() {
+					attrs = append(attrs, s.Opacity(0.42))
+				}
+				if isOver {
+					attrs = append(attrs, s.Background(p.AccentSoft), s.BorderColor(p.Accent))
+					if !isAct {
+						attrs = append(attrs, s.BorderWidth(theme.HairlineWidth))
+					}
+				}
+				return s.Of(attrs...)
+			}),
+		).
+		OnHover(func(in bool) { hovered.Set(in) }).
+		Drag(DragWindowTab{TabID: it.id}).
+		OnDragging(func(d bool) { dragging.Set(d) }).
+		OnDragOver(func(_ DragWindowTab, over bool) { dragOver.Set(over) }).
+		OnDrop(func(dt DragWindowTab, _ ui.Point) { st.MoveTab(dt.TabID, it.id) }).
+		OnClick(func() { st.SelectTab(it.id) })
 
 	el.PopoverMenu(func(m *ui.Menu) {
+		var curTab *state.Tab
+		for i := range st.Tabs {
+			if st.Tabs[i].ID == it.id {
+				curTab = &st.Tabs[i]
+				break
+			}
+		}
+		pinned := it.pinned
+		route := state.Route{Kind: it.routeKind}
+		if curTab != nil {
+			pinned = curTab.Pinned
+			route = curTab.Route
+		}
 		pinLabel := "Pin Tab"
-		if tab.Pinned {
+		if pinned {
 			pinLabel = "Unpin Tab"
 		}
-		if m.Item(pinLabel).Chosen() {
-			st.TogglePinTab(tab.ID)
-		}
-		if m.Item("Duplicate Tab").Disabled(tab.Route.Kind == state.RouteNew).Chosen() {
-			st.NewTab(tab.Route)
-		}
+		m.Item(pinLabel).OnClick(func() {
+			st.TogglePinTab(it.id)
+		})
+		m.Item("Duplicate Tab").Disabled(route.Kind == state.RouteNew).OnClick(func() {
+			st.NewTab(route)
+		})
 		m.Separator()
-		if m.Item("Close Tab").Shortcut(ui.Cmd, ui.KeyW).Chosen() {
-			st.CloseTab(tab.ID)
-		}
-		if m.Item("Close Other Tabs").Disabled(len(st.Tabs) <= 1).Chosen() {
-			st.CloseOtherTabs(tab.ID)
-		}
-		if m.Item("Reopen Closed Tab").Shortcut(ui.Cmd|ui.Shift, ui.KeyT).Disabled(len(st.ClosedTabs) == 0).Chosen() {
+		m.Item("Close Tab").Shortcut(ui.Cmd, ui.KeyW).OnClick(func() {
+			st.CloseTab(it.id)
+		})
+		m.Item("Close Other Tabs").Disabled(len(st.Tabs) <= 1).OnClick(func() {
+			st.CloseOtherTabs(it.id)
+		})
+		m.Item("Reopen Closed Tab").Shortcut(ui.Cmd|ui.Shift, ui.KeyT).Disabled(len(st.ClosedTabs) == 0).OnClick(func() {
 			st.ReopenClosedTab()
-		}
+		})
 	})
 
-	el.Children(func() {
-		fg := p.TextMuted
+	fgFn := func() s.Color {
+		p := pal.Get()
 		switch {
-		case active:
-			fg = p.Text
-		case hovered:
-			fg = p.TextSecondary
+		case active.Get():
+			return p.Text
+		case hovered.Get():
+			return p.TextSecondary
+		default:
+			return p.TextMuted
 		}
-		iconName := tab.Icon
-		if iconName == "" {
-			iconName = tab.Route.IconName()
-		}
-		theme.Icon(iconName, theme.IconControl, fg)
+	}
 
-		if tab.Pinned {
+	el.Children(func() {
+		ui.Dynamic(func() {
+			_ = st.Track(state.DomainTheme)
+			theme.Icon(it.icon, theme.IconControl, fgFn())
+		})
+
+		if it.pinned {
 			return
 		}
-		title := tab.Title
-		if title == "" {
-			title = tab.Route.DefaultTitle()
-		}
-		theme.Label(theme.SmallStrong, title, fg).SingleLine().Grow(1)
 
-		if tab.BadgeCount > 0 {
-			theme.CountChip(tab.BadgeCount)
+		theme.SmallStrong.Apply(ui.Text(it.title)).Style(
+			s.TextColor(fgFn),
+			s.SingleLine(true),
+			s.Grow(1),
+		)
+
+		if it.badgeCount > 0 {
+			ui.Dynamic(func() {
+				_ = st.Track(state.DomainTheme)
+				theme.CountChip(it.badgeCount)
+			})
 		}
 
-		closeBtn := theme.ButtonFrame("wtab-close-"+tab.ID, theme.ButtonGhost, theme.SizeCompact, false).
-			Size(20, 20).
-			Padding(0).
-			Label("Close " + title)
-		if !active && !hovered && !closeBtn.Focused() {
-			closeBtn.Style(ui.LiveOpacity(0))
-		}
-		closeBtn.OnClick(func() {
-			st.CloseTab(tab.ID)
-		})
-		closeFg := p.TextMuted
-		if closeBtn.Hovered() {
-			closeFg = p.Text
+		closeHovered := ui.NewSignal(false)
+		closeBtn := theme.ButtonFrame("wtab-close-"+it.id, theme.ButtonGhost, theme.SizeCompact, false).
+			Label("Close " + it.title)
+		closeBtn.Style(
+			s.Width(20),
+			s.Height(20),
+			s.Padding(0),
+			s.Opacity(func() float32 {
+				if active.Get() || hovered.Get() || closeBtn.Focused() {
+					return 1
+				}
+				return 0
+			}),
+		).
+			OnHover(func(in bool) { closeHovered.Set(in) }).
+			OnClick(func() {
+				st.CloseTab(it.id)
+			})
+		closeFgFn := func() s.Color {
+			p := pal.Get()
+			if closeHovered.Get() {
+				return p.Text
+			}
+			return p.TextMuted
 		}
 		closeBtn.Children(func() {
-			theme.Icon("xmark", 10, closeFg)
+			ui.Dynamic(func() {
+				_ = st.Track(state.DomainTheme)
+				theme.Icon("xmark", 10, closeFgFn())
+			})
 		})
 	})
 }
 
 func renderConnectionBadge(st *state.AppState) {
-	p := theme.Current()
+	ui.Dynamic(func() {
+		_ = st.Track(state.DomainConnection, state.DomainData, state.DomainTheme)
+		p := theme.Current()
 
-	var (
-		tone     theme.ToneColors
-		quiet    bool // the healthy local state: no fill until hovered
-		text     string
-		tooltip  string
-		spinning bool
-	)
+		var (
+			tone     theme.ToneColors
+			quiet    bool // the healthy local state: no fill until hovered
+			text     string
+			tooltip  string
+			spinning bool
+		)
 
-	remote := st.IsRemoteHub()
-	hubLabel := st.ActiveHubLabel()
+		remote := st.IsRemoteHub()
+		hubLabel := st.ActiveHubLabel()
 
-	switch {
-	case st.HubSwitching:
-		tone = p.Tone(theme.ToneAccent)
-		text = "Switching…"
-		tooltip = "Switching active Nova hub"
-		spinning = true
+		switch {
+		case st.HubSwitching:
+			tone = p.Tone(theme.ToneAccent)
+			text = "Switching…"
+			tooltip = "Switching active Nova hub"
+			spinning = true
 
-	case remote && st.Connection == state.ConnConnected:
-		tone = p.Tone(theme.ToneAccent)
-		text = "VPS · " + hubLabel
-		tooltip = "Connected to remote VPS hub " + hubLabel
-		if st.ActiveHub.Address != "" {
-			tooltip += " (" + st.ActiveHub.Address + ")"
+		case remote && st.Connection == state.ConnConnected:
+			tone = p.Tone(theme.ToneAccent)
+			text = "VPS · " + hubLabel
+			tooltip = "Connected to remote VPS hub " + hubLabel
+			if st.ActiveHub.Address != "" {
+				tooltip += " (" + st.ActiveHub.Address + ")"
+			}
+			tooltip += " — click to manage hubs"
+
+		case remote && st.Connection == state.ConnReconnecting:
+			tone = p.Tone(theme.ToneWarning)
+			text = "Reconnecting · " + hubLabel
+			tooltip = "Reconnecting to remote VPS hub " + hubLabel + " — click to switch or manage hubs"
+			spinning = true
+
+		case remote:
+			tone = p.Tone(theme.ToneDanger)
+			text = "VPS Offline · " + hubLabel
+			tooltip = "Remote VPS hub offline — click to switch back to Local or reconnect"
+
+		case st.Connection == state.ConnConnected:
+			tone = theme.ToneColors{Solid: p.Success, Ink: p.TextMuted}
+			quiet = true
+			text = "Local"
+			tooltip = "Connected to local novad daemon — click to manage hubs"
+
+		case st.Connection == state.ConnReconnecting:
+			tone = p.Tone(theme.ToneWarning)
+			text = "Reconnecting"
+			tooltip = "Reconnecting to local novad daemon — click to manage hubs"
+			spinning = true
+
+		default:
+			tone = p.Tone(theme.ToneDanger)
+			text = "Offline"
+			tooltip = "Local daemon offline — click to manage hubs"
 		}
-		tooltip += " — click to manage hubs"
 
-	case remote && st.Connection == state.ConnReconnecting:
-		tone = p.Tone(theme.ToneWarning)
-		text = "Reconnecting · " + hubLabel
-		tooltip = "Reconnecting to remote VPS hub " + hubLabel + " — click to switch or manage hubs"
-		spinning = true
-
-	case remote:
-		tone = p.Tone(theme.ToneDanger)
-		text = "VPS Offline · " + hubLabel
-		tooltip = "Remote VPS hub offline — click to switch back to Local or reconnect"
-
-	case st.Connection == state.ConnConnected:
-		tone = theme.ToneColors{Solid: p.Success, Ink: p.TextMuted}
-		quiet = true
-		text = "Local"
-		tooltip = "Connected to local novad daemon — click to manage hubs"
-
-	case st.Connection == state.ConnReconnecting:
-		tone = p.Tone(theme.ToneWarning)
-		text = "Reconnecting"
-		tooltip = "Reconnecting to local novad daemon — click to manage hubs"
-		spinning = true
-
-	default:
-		tone = p.Tone(theme.ToneDanger)
-		text = "Offline"
-		tooltip = "Local daemon offline — click to manage hubs"
-	}
-
-	// TODO(mygo 1.0): .Height(theme.SizeCompact.Height()) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Height(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): .Background(tone.Soft) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-	// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
-	badge := ui.ButtonBase().Key("conn-badge").
-		Style(s.Height(theme.SizeCompact.Height()), s.Padding(0, theme.Space8), s.Align(s.Center), s.Gap(theme.Space6), s.Radius(theme.PillRadius), s.Background(tone.Soft), s.Cursor(s.CursorPointer), s.NoShrink(true)).Transition(theme.HoverFade).
-		Tooltip(tooltip).
-		Label(text)
-
-	// TODO(mygo 1.0): Hovered() is gone: style the hover with s.Hover(…), or follow it with .OnHover(func(in bool) { … })
-	if badge.Hovered() {
+		hoverBg := tone.Solid.Alpha(0.2)
 		if quiet {
-			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-			badge.Background(p.Hover)
-		} else {
-			// TODO(mygo 1.0): .Background is an attribute now: put s.Background(…) in the element's Style, given a signal or a function of the state
-			badge.Background(tone.Solid.Alpha(0.2))
+			hoverBg = p.Hover
 		}
-	}
-	badge.OnClick(func() {
-		st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
-	})
-	badge.Children(func() {
-		if spinning {
-			theme.Spinner(11, tone.Solid)
-		} else {
-			theme.Dot(tone.Solid)
-		}
-		theme.Label(theme.SmallStrong, text, tone.Ink).SingleLine()
+
+		badge := ui.ButtonBase().Key("conn-badge").
+			Style(
+				s.Height(theme.SizeCompact.Height()),
+				s.Padding(0, theme.Space8),
+				s.Align(s.Center),
+				s.Gap(theme.Space6),
+				s.Radius(theme.PillRadius),
+				s.Background(tone.Soft),
+				s.Hover(s.Background(hoverBg)),
+				s.Cursor(s.CursorPointer),
+				s.NoShrink(true),
+				theme.HoverFade,
+			).
+			Tooltip(tooltip).
+			Label(text)
+
+		badge.OnClick(func() {
+			st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+		})
+		badge.Children(func() {
+			if spinning {
+				theme.Spinner(11, tone.Solid)
+			} else {
+				theme.Dot(tone.Solid)
+			}
+			theme.Label(theme.SmallStrong, text, tone.Ink).Style(s.SingleLine(true))
+		})
 	})
 }

@@ -231,6 +231,7 @@ func TestNeedsYouPillVisibilityPopoverAndClickJump(t *testing.T) {
 	st.ActiveRequests["th-mig"] = []protocol.RuntimeRequest{
 		{ID: "req-mig", ThreadID: "th-mig", Title: "Approve prod schema drop", Status: protocol.RequestStatusPending},
 	}
+	st.Touch(state.DomainThreads, state.DomainData)
 	st.OpenOrFocusThread("th-idle")
 	tt.Frame()
 
@@ -275,6 +276,7 @@ func TestNeedsYouPillVisibilityPopoverAndClickJump(t *testing.T) {
 	st.Threads[1].NeedsAttention = false
 	st.Threads[1].Status = protocol.ThreadStatusIdle
 	delete(st.ActiveRequests, "th-mig")
+	st.Touch(state.DomainThreads, state.DomainData)
 	tt.Frame()
 	if tt.HasText("Needs you") {
 		t.Fatalf("expected NeedsYouPill to disappear when queue empties; texts=%q", tt.Texts())
@@ -282,6 +284,7 @@ func TestNeedsYouPillVisibilityPopoverAndClickJump(t *testing.T) {
 
 	st.Captains[0].NeedsAttention = true
 	st.Captains[0].Status = protocol.ThreadStatusWaiting
+	st.Touch(state.DomainThreads, state.DomainData)
 	tt.Frame()
 	if !tt.HasText("1 Needs you") {
 		t.Fatalf("expected '1 Needs you' pill after queue reappears; texts=%q", tt.Texts())
@@ -399,6 +402,7 @@ func TestCommandPaletteNeedsYouSectionAndJumpAction(t *testing.T) {
 	// 2. Filter to the action in ">" mode and execute via Enter -> jumps to cap-ops (first in ring).
 	st.CommandPalette.Query = ">Jump to Next Needs You"
 	st.CommandPalette.SelectedIndex = 0
+	st.Touch(state.DomainPalette)
 	tt.Frame()
 	if err := tt.Click("Jump to Next Needs You"); err != nil {
 		t.Fatalf("failed to execute 'Jump to Next Needs You' palette action: %v", err)
@@ -413,6 +417,7 @@ func TestCommandPaletteNeedsYouSectionAndJumpAction(t *testing.T) {
 	// 3. Reopen palette and execute action again -> cycles to th-sec.
 	st.ToggleCommandPalette(state.CmdModeActions)
 	st.CommandPalette.Query = ">Jump to Next Needs You"
+	st.Touch(state.DomainPalette)
 	tt.Frame()
 	if err := tt.Click("Jump to Next Needs You"); err != nil {
 		t.Fatalf("failed to execute second 'Jump to Next Needs You' action: %v", err)
@@ -424,6 +429,7 @@ func TestCommandPaletteNeedsYouSectionAndJumpAction(t *testing.T) {
 	// 4. Open palette in search mode and click waiting Captain directly from "Needs you" category.
 	st.ToggleCommandPalette(state.CmdModeSearch)
 	st.CommandPalette.Query = "cluster scale-up"
+	st.Touch(state.DomainPalette)
 	tt.Frame()
 	if err := tt.Click("Ops Captain"); err != nil {
 		t.Fatalf("failed to click waiting Captain from Needs you palette category: %v", err)
@@ -438,8 +444,10 @@ func TestCommandPaletteNeedsYouSectionAndJumpAction(t *testing.T) {
 	st.Threads[0].NeedsAttention = false
 	st.Threads[0].Status = protocol.ThreadStatusIdle
 	delete(st.ActiveRequests, "th-sec")
+	st.Touch(state.DomainThreads, state.DomainData)
 	st.ToggleCommandPalette(state.CmdModeActions)
 	st.CommandPalette.Query = ">Jump to Next Needs You"
+	st.Touch(state.DomainPalette)
 	tt.Frame()
 	if !tt.HasText("No pending requests") {
 		t.Fatalf("expected 'No pending requests' subtitle when queue empty; texts=%q", tt.Texts())

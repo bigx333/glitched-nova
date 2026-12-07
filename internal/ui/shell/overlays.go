@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"slices"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -10,27 +11,59 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
+func toastItemsEqual(a, b []state.Toast) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID ||
+			a[i].Kind != b[i].Kind ||
+			a[i].Title != b[i].Title ||
+			a[i].Body != b[i].Body ||
+			a[i].ActionLabel != b[i].ActionLabel ||
+			!a[i].ExpiresAt.Equal(b[i].ExpiresAt) {
+			return false
+		}
+	}
+	return true
+}
+
 // ToastStack renders Nova's bottom-right notification toast viewport with
 // smooth enter, exit, and stack-reposition transitions (honoring ReduceMotion).
 func ToastStack(st *state.AppState) {
 	c := ui.Current()
-	p := theme.Current()
-	reduceMotion := c.Preferences().ReduceMotion
-	now := c.Now()
+	toasts := ui.NewMemoFunc(func() []state.Toast {
+		_ = st.Track(state.DomainToasts)
+		if st == nil {
+			return nil
+		}
+		return slices.Clone(st.Toasts)
+	}, toastItemsEqual)
 
 	// Schedule next expiration wake while any toast has a pending ExpiresAt.
-	var nextWake time.Duration
-	for _, t := range st.Toasts {
-		if !t.ExpiresAt.IsZero() {
-			if rem := t.ExpiresAt.Sub(now); rem > 0 && (nextWake == 0 || rem < nextWake) {
-				nextWake = rem
+	ui.WatchFunc(toasts.Get, func(list, _ []state.Toast) {
+		if st == nil || len(list) == 0 {
+			return
+		}
+		now := c.Now()
+		var nextWake time.Duration
+		for _, t := range list {
+			if !t.ExpiresAt.IsZero() {
+				if rem := t.ExpiresAt.Sub(now); rem <= 0 {
+					nextWake = time.Millisecond
+					break
+				} else if nextWake == 0 || rem < nextWake {
+					nextWake = rem
+				}
 			}
 		}
-	}
-	if nextWake > 0 {
-		// TODO(mygo 1.0): c.After(d) asked for a frame later; c.After(d, fn) runs fn then (returning a cancel func): change state in fn
-		c.After(nextWake)
-	}
+		if nextWake > 0 {
+			cancel := c.After(nextWake, func() {
+				st.PruneExpiredToasts(c.Now())
+			})
+			ui.OnCleanup(cancel)
+		}
+	}, toastItemsEqual)
 
 	// Keep the pass-through toast viewport mounted even when empty so the first
 	// toast animates in and the last toast animates out cleanly.
@@ -39,102 +72,114 @@ func ToastStack(st *state.AppState) {
 			Style(s.Position(s.Absolute), s.Right(18), s.Bottom(18), s.Width(340), s.Gap(8)).
 			PassThrough(true).
 			Children(func() {
-				// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
-				for _, toast := range st.Toasts {
-					t := toast
-					fg, icon := toastVisuals(p, t.Kind)
-
-					card := theme.PopoverSurface(ui.Row().Key("toast-"+t.ID), p).
-						FillWidth().
-						Padding(10, theme.Space12).
-						AlignItems(s.Start).
-						Gap(10)
-
-					if !reduceMotion {
-						// TODO(mygo 1.0): an element's transition is the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…) in 1.0: as the old one, name Position, Size, Colors and Shadow where it named nothing, and give it Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut} where it had no Duration (see docs/ui/migration.md#animation)
-						// TODO(mygo 1.0): ui.Motion is gone: an element enters and exits with the attributes s.Enter(…) and s.Exit(…), animated by ui.Animate(…) (see docs/ui/migration.md#animation)
-						card.Transition(ui.ElementTransition{
-							Position:     true,
-							Duration:     theme.MotionBase,
-							Ease:         theme.EaseOut,
-							ExitDuration: theme.MotionFast,
-							ExitEase:     theme.EaseOut,
-							Enter: &ui.Motion{
-								Y:       theme.Space8,
-								Scale:   0.97,
-								Opacity: 0,
-							},
-							Exit: &ui.Motion{
-								X:       24,
-								Scale:   0.96,
-								Opacity: 0,
-							},
-						})
-					}
-
-					card.Children(func() {
-						ui.Row().Style(s.Padding(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
-							theme.Icon(icon, theme.IconRow, fg)
-						})
-
-						ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
-							theme.Label(theme.BodyStrong, t.Title, p.Text)
-							if t.Body != "" {
-								theme.Label(theme.Small, t.Body, p.TextSecondary)
-							}
-							if t.ActionLabel != "" && t.OnAction != nil {
-								actBtn := theme.Button("toast-act-"+t.ID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: t.ActionLabel}).
-									AlignSelf(s.Start).
-									Margin(theme.Space6, 0, 0, 0)
-								actBtn.OnClick(func() {
-									t.OnAction()
-									st.DismissToast(t.ID)
-								})
-							}
-						})
-
-						// TODO(mygo 1.0): c.Key is gone: give an element its key with .Key(k), and keyed rows with ui.For
-						theme.IconButton(c.Key("toast-close-"+t.ID), "xmark", "Dismiss", false).
-							OnClick(func() {
-								st.DismissToast(t.ID)
-							})
-					})
-				}
+				ui.For(toasts, func(t state.Toast) string { return t.ID }, func(t state.Toast) {
+					renderToastCard(st, t)
+				})
 			})
-	}).Key("nova-toast-overlay")
-
+	})
 }
 
-func toastVisuals(p theme.Palette, kind state.ToastKind) (s.Color, string) {
+func renderToastCard(st *state.AppState, t state.Toast) {
+	c := ui.Current()
+	p := theme.Current()
+	reduceMotion := c != nil && c.Preferences().ReduceMotion
+	fg, icon := toastVisuals(p, t.Kind)
+
+	card := theme.PopoverSurface(ui.Row().Key("toast-"+t.ID), theme.Palette{}).
+		Style(s.Width(s.Fill), s.Padding(10, theme.Space12), s.Align(s.Start), s.Gap(10))
+
+	if !reduceMotion {
+		card.Style(
+			ui.Animate(&ui.Transition{
+				Position:     true,
+				Opacity:      true,
+				Pose:         true,
+				Animation:    ui.Animation{Duration: theme.MotionBase, Ease: theme.EaseOut},
+				ExitDuration: theme.MotionFast,
+				ExitEase:     theme.EaseOut,
+			}),
+			s.Enter(s.Y(theme.Space8), s.Scale(0.97), s.Opacity(0)),
+			s.Exit(s.X(24), s.Scale(0.96), s.Opacity(0)),
+		)
+	}
+
+	card.Children(func() {
+		ui.Row().Style(s.Padding(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
+			theme.Icon(icon, theme.IconRow, fg)
+		})
+
+		ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+			theme.Label(theme.BodyStrong, t.Title, s.Color{})
+			if t.Body != "" {
+				theme.Label(theme.Small, t.Body, s.Palette.TextMuted)
+			}
+			if t.ActionLabel != "" && t.OnAction != nil {
+				actBtn := theme.Button("toast-act-"+t.ID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: t.ActionLabel}).
+					Style(s.AlignSelf(s.Start), s.Margin(theme.Space6, 0, 0, 0))
+				actBtn.OnClick(func() {
+					t.OnAction()
+					st.DismissToast(t.ID)
+				})
+			}
+		})
+
+		theme.IconButton("xmark", "Dismiss", false).
+			Key("toast-close-" + t.ID).
+			OnClick(func() {
+				st.DismissToast(t.ID)
+			})
+	})
+}
+
+func toastVisuals(_ theme.Palette, kind state.ToastKind) (s.Color, string) {
 	switch kind {
 	case state.ToastSuccess:
-		return p.Success, "checkmark"
+		return s.Palette.Success, "checkmark"
 	case state.ToastWarning:
-		return p.Warning, "exclamationmark.triangle"
+		return s.Palette.Warning, "exclamationmark.triangle"
 	case state.ToastError:
-		return p.Danger, "exclamationmark.triangle"
+		return s.Palette.Danger, "exclamationmark.triangle"
 	default:
-		return p.Accent, "sparkles"
+		return s.Palette.Accent, "sparkles"
 	}
 }
 
 // GlobalModal renders an active confirmation/prompt modal when st.Modal != nil.
-func GlobalModal(st *state.AppState) ui.Element {
-	if st.Modal == nil {
-		return ui.Element{}
-	}
-	p := theme.Current()
-	m := st.Modal
-	open := true
+func GlobalModal(st *state.AppState) {
+	open := ui.NewSignal(st != nil && st.Modal != nil)
+	ui.Watch(func() *state.ModalState {
+		_ = st.Track(state.DomainModal)
+		if st == nil {
+			return nil
+		}
+		return st.Modal
+	}, func(m, _ *state.ModalState) {
+		open.Set(m != nil)
+	})
+	ui.Watch(open.Get, func(isOpen, wasOpen bool) {
+		if !isOpen && wasOpen && st != nil && st.Modal != nil {
+			st.Modal = nil
+			st.Touch(state.DomainModal)
+		}
+	})
 
-	// TODO(mygo 1.0): ui.DialogBase takes a signal in 1.0, not a pointer: keep open in a *ui.Signal and pass it
-	el := ui.DialogBase(&open, func(backdrop, panel ui.Element) {
-		backdrop.Background(p.Scrim).Center().Padding(theme.Space24)
-		theme.ModalSurface(panel, p).
-			Width(420).
-			Padding(theme.Space20).
-			Gap(theme.Space8).
-			Transition(theme.Enter(theme.EnterPop))
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		if st == nil || st.Modal == nil {
+			return
+		}
+		p := theme.Current()
+		pal := watchPalette(st)
+		m := st.Modal
+
+		backdrop.Style(s.Background(func() s.Color { return pal.Get().Scrim }), s.Align(s.Center), s.Justify(s.Center), s.Padding(theme.Space24))
+		theme.ModalSurface(panel, theme.Palette{}).
+			Key("nova-global-modal").
+			Style(
+				s.Width(420),
+				s.Padding(theme.Space20),
+				s.Gap(theme.Space8),
+				theme.Enter(theme.EnterPop),
+			)
 
 		theme.Label(theme.Heading, m.Title, p.Text)
 		if m.Body != "" {
@@ -148,6 +193,7 @@ func GlobalModal(st *state.AppState) ui.Element {
 			}
 			theme.Button("modal-cancel", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: cancelLbl}).OnClick(func() {
 				st.Modal = nil
+				st.Touch(state.DomainModal)
 			})
 
 			confirmLbl := m.ConfirmLabel
@@ -162,15 +208,11 @@ func GlobalModal(st *state.AppState) ui.Element {
 			confirmBtn.OnClick(func() {
 				fn := m.OnConfirm
 				st.Modal = nil
+				st.Touch(state.DomainModal)
 				if fn != nil {
 					fn()
 				}
 			})
 		})
-	}).Key("nova-global-modal")
-
-	if !open {
-		st.Modal = nil
-	}
-	return el
+	})
 }

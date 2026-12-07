@@ -78,10 +78,8 @@ func TestRootViewLightDarkSidebarPaletteTabsAndTiles(t *testing.T) {
 	st := seedTestState()
 	routes := shell.RouteRenderer{
 		RenderPane: func(tab state.PaneTab, leafID string, active bool) ui.Element {
-			p := theme.Current()
 			return ui.Column().Key("test-pane-"+leafID+"-"+tab.ID).Style(s.Grow(1), s.Padding(16)).Children(func() {
-				// TODO(mygo 1.0): .TextColor(p.Text) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.TextColor(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
-				ui.Text("PaneBody:"+tab.Title).Style(s.FontWeight(s.Bold), s.TextColor(p.Text))
+				ui.Text("PaneBody:"+tab.Title).Style(s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
 			})
 		},
 	}
@@ -120,6 +118,7 @@ func TestRootViewLightDarkSidebarPaletteTabsAndTiles(t *testing.T) {
 		t.Fatalf("expected actions inside Cmd+K palette; texts=%q", tt.Texts())
 	}
 	st.CommandPalette.Query = ">toggle light"
+	st.Touch(state.DomainPalette)
 	tt.Frame()
 	if !tt.HasText("Toggle Light / Dark Mode") {
 		t.Fatalf("expected filtered action in palette; texts=%q", tt.Texts())
@@ -177,28 +176,33 @@ func TestRootViewLightDarkSidebarPaletteTabsAndTiles(t *testing.T) {
 		t.Fatalf("expected SettingsSidebar sections; texts=%q", tt.Texts())
 	}
 	st.Sidebar.SettingsSearch = "compaction"
+	st.Touch(state.DomainSidebar)
 	tt.Frame()
 	if !tt.HasText("Auto-compaction thresholds") {
 		t.Fatalf("expected live row-level settings search match; texts=%q", tt.Texts())
 	}
 	st.Sidebar.SettingsSearch = ""
+	st.Touch(state.DomainSidebar)
 
 	// 7. Test sidebar modes (Split Captains, Top Nav, Projects/Folders grouping), Toasts, Banner, Modal
 	st.Navigate(state.Route{Kind: state.RouteNew})
 	st.Sidebar.Mode = state.SidebarSplit
 	st.Sidebar.ActiveSplitTab = state.SplitTabCaptains
 	st.Sidebar.NavPosition = state.NavTop
+	st.Touch(state.DomainSidebar)
 	tt.Frame()
 	if !tt.HasText("Release Captain") {
 		t.Fatalf("expected Captains list in Split sidebar mode; texts=%q", tt.Texts())
 	}
 	st.Sidebar.ActiveSplitTab = state.SplitTabThreads
 	st.Sidebar.ThreadGrouping = state.GroupProjects
+	st.Touch(state.DomainSidebar)
 	tt.Frame()
 	if !tt.HasText("glitched-nova") {
 		t.Fatalf("expected Projects grouping header; texts=%q", tt.Texts())
 	}
 	st.Sidebar.ThreadGrouping = state.GroupFolders
+	st.Touch(state.DomainSidebar)
 	tt.Frame()
 	if !tt.HasText("Core UI") {
 		t.Fatalf("expected Folders grouping header; texts=%q", tt.Texts())
@@ -206,6 +210,7 @@ func TestRootViewLightDarkSidebarPaletteTabsAndTiles(t *testing.T) {
 
 	// Offline banner + bottom-right toast + modal overlay
 	st.Connection = state.ConnReconnecting
+	st.Touch(state.DomainConnection)
 	st.PushToast(state.ToastSuccess, "Saved layout", "All tiles synced locally.")
 	tt.Frame()
 	if !tt.HasText("Reconnecting to local Nova daemon...") || !tt.HasText("Saved layout") {
@@ -220,6 +225,20 @@ func TestRootViewLightDarkSidebarPaletteTabsAndTiles(t *testing.T) {
 
 	if lightImg.RGBAAt(4, 4) == darkImg.RGBAAt(4, 4) {
 		t.Fatal("expected distinct chrome pixels between Light and Dark modes")
+	}
+	assertReactiveClean(t, tt)
+}
+
+func assertReactiveClean(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("unexpected untracked reads: %v", u)
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("unexpected owned writes: %v", w)
+	}
+	if se := tt.StaticEffects(); len(se) > 0 {
+		t.Fatalf("unexpected static effects: %v", se)
 	}
 }
 
@@ -626,15 +645,28 @@ func TestConfirmQuitIfActiveRuns(t *testing.T) {
 	}
 }
 
+func choosePopoverMenuItem(tt *ui.Tester, path ...string) error {
+	for i, label := range path {
+		if i < len(path)-1 {
+			if err := tt.Hover(label); err != nil {
+				return err
+			}
+			continue
+		}
+		return tt.Click(label)
+	}
+	return nil
+}
+
 func dragBetween(tt *ui.Tester, from, to ui.Rect) {
 	fx, fy := from.X+from.W/2, from.Y+from.H/2
 	tx, ty := to.X+to.W/2, to.Y+to.H/2
-	tt.Press(fx, fy)
+	tt.Press(ui.Point{X: fx, Y: fy}, 0)
 	for step := 1; step <= 4; step++ {
 		f := float32(step) / 4
-		tt.Move(fx+(tx-fx)*f, fy+(ty-fy)*f)
+		tt.MoveTo(ui.Point{X: fx + (tx-fx)*f, Y: fy + (ty-fy)*f})
 	}
-	tt.Release(tx, ty)
+	tt.Release(ui.Point{X: tx, Y: ty})
 }
 
 func TestSidebarFolderDragAndDropPersistence(t *testing.T) {
@@ -775,6 +807,7 @@ func TestSidebarCaptainsHybridAndSplitModes(t *testing.T) {
 		cap1, // Mirrors AppState.UpsertThread storing captains in both slices
 	}
 	st.Captains = []protocol.Thread{cap1, cap2}
+	st.Touch(state.DomainThreads)
 	tt.Frame()
 
 	if !tt.HasText("Release Captain") || !tt.HasText("Security Captain") {
@@ -852,6 +885,7 @@ func TestSidebarCaptainsHybridAndSplitModes(t *testing.T) {
 	st.Navigate(state.Route{Kind: state.RouteNew})
 	st.Sidebar.Mode = state.SidebarSplit
 	st.Sidebar.ActiveSplitTab = state.SplitTabThreads
+	st.Touch(state.DomainSidebar)
 	tt.Frame()
 	if tt.HasText("Release Captain") {
 		t.Fatal("did not expect captains in Split mode Threads tab")
@@ -872,6 +906,7 @@ func TestSidebarCaptainsHybridAndSplitModes(t *testing.T) {
 
 	// Switching back to Hybrid restores both Captains and Threads together.
 	st.Sidebar.Mode = state.SidebarHybrid
+	st.Touch(state.DomainSidebar)
 	tt.Frame()
 	if !tt.HasText("Captains") || !tt.HasText("Release Captain") || !tt.HasText("Pinned workstream") {
 		t.Fatalf("expected both captains and threads after switching back to Hybrid; texts=%q", tt.Texts())
@@ -923,9 +958,13 @@ func TestNovaChromeSurfaceLadderAndFooterFitAt240(t *testing.T) {
 	// Verify st.Accent updates active theme accent on every frame.
 	var seenAccent s.Color
 	st.Accent = "Teal"
+	st.Touch(state.DomainTheme)
 	ttAccent := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
-		seenAccent = s.Palette.Accent
+		ui.Dynamic(func() {
+			_ = st.Track(state.DomainTheme)
+			seenAccent = theme.Current().Accent
+		})
 	}, 1280, 800)
 	ttAccent.Frame()
 	if seenAccent != theme.AccentByName("Teal") {
@@ -981,7 +1020,7 @@ func TestSidebarThreadContextMenuMoveToProject(t *testing.T) {
 	if err := tt.RightClick("Native shell foundation"); err != nil {
 		t.Fatalf("right-click sidebar thread failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Move to Project", "backend-api", "New worktree"); err != nil {
+	if err := choosePopoverMenuItem(tt, "Move to Project", "backend-api", "New worktree"); err != nil {
 		t.Fatalf("choose Move to Project -> backend-api -> New worktree failed: %v", err)
 	}
 	if len(mb.updates) != 1 {
@@ -1000,7 +1039,7 @@ func TestSidebarThreadContextMenuMoveToProject(t *testing.T) {
 	if err := tt.RightClick("Native shell foundation"); err != nil {
 		t.Fatalf("second right-click sidebar thread failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Move to Project", "Scratch (no project)"); err != nil {
+	if err := choosePopoverMenuItem(tt, "Move to Project", "Scratch (no project)"); err != nil {
 		t.Fatalf("choose Move to Project -> Scratch (no project) failed: %v", err)
 	}
 	if len(mb.updates) != 2 {
@@ -1099,7 +1138,7 @@ func TestSidebarMachinesSettingsHostBadgeAndMoveHost(t *testing.T) {
 	if err := tt.RightClick("Native shell foundation"); err != nil {
 		t.Fatalf("right-click sidebar thread failed: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Move to Machine / Sandbox", "boat-api"); err != nil {
+	if err := choosePopoverMenuItem(tt, "Move to Machine / Sandbox", "boat-api"); err != nil {
 		t.Fatalf("choose Move to Machine / Sandbox -> boat-api failed: %v", err)
 	}
 	if len(mb.moveCalls) != 1 {
@@ -1155,6 +1194,7 @@ func TestTopBarHubPillLocalAndRemoteVPS(t *testing.T) {
 		Active:   true,
 	}
 	st.Connection = state.ConnConnected
+	st.Touch(state.DomainConnection)
 	tt.Frame()
 	if !tt.HasText("VPS · prod-vps") {
 		t.Fatalf("expected 'VPS · prod-vps' pill; texts=%q", tt.Texts())
@@ -1169,6 +1209,7 @@ func TestTopBarHubPillLocalAndRemoteVPS(t *testing.T) {
 
 	// 3. HubSwitching state: displays "Switching…".
 	st.HubSwitching = true
+	st.Touch(state.DomainConnection)
 	tt.Frame()
 	if !tt.HasText("Switching…") {
 		t.Fatalf("expected 'Switching…' pill during hub switch; texts=%q", tt.Texts())
@@ -1179,6 +1220,7 @@ func TestTopBarHubPillLocalAndRemoteVPS(t *testing.T) {
 	st.Navigate(state.Route{Kind: state.RouteNew})
 	st.Connection = state.ConnDisconnected
 	st.ConnectionError = "dial tcp timeout"
+	st.Touch(state.DomainConnection)
 	tt.Frame()
 	if !tt.HasText("VPS Offline · prod-vps") {
 		t.Fatalf("expected 'VPS Offline · prod-vps' pill; texts=%q", tt.Texts())
@@ -1387,7 +1429,7 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 	if !tt.HasText("Prod VPS") || !tt.HasText("Manage Sandboxes") {
 		t.Fatalf("expected Prod VPS and Manage Sandboxes in Captain modal host picker; texts=%q", tt.Texts())
 	}
-	if err := tt.ChooseMenuItem("Prod VPS"); err != nil {
+	if err := choosePopoverMenuItem(tt, "Prod VPS"); err != nil {
 		t.Fatalf("choose Prod VPS host: %v", err)
 	}
 	tt.Frame()
@@ -1397,7 +1439,7 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 	if err := tt.Click("Host: Prod VPS"); err != nil {
 		t.Fatalf("re-open Host picker pill: %v", err)
 	}
-	if err := tt.ChooseMenuItem("This machine"); err != nil {
+	if err := choosePopoverMenuItem(tt, "This machine"); err != nil {
 		t.Fatalf("choose This machine host: %v", err)
 	}
 	tt.Frame()
@@ -1443,7 +1485,7 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 		t.Fatalf("expected Glitched Effort slider inside Model Picker popover; texts=%q", tt.Texts())
 	}
 	sr := sliderInfo.Bounds
-	tt.ClickAt(sr.X+10+(sr.W-20)*2/3, sr.Y+sr.H/2)
+	tt.ClickAt(ui.Point{X: sr.X + 10 + (sr.W-20)*2/3, Y: sr.Y + sr.H/2})
 	tt.Frame()
 	// Escape dismisses Model Picker popover while keeping New Captain dialog open.
 	tt.Key(0, ui.KeyEscape)
@@ -1461,7 +1503,7 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 		t.Fatalf("click Current Checkout: %v", err)
 	}
 	tt.Frame()
-	if _, ok := tt.Access("Branch: main"); !ok {
+	if _, ok := tt.AccessNamed("Branch: main"); !ok {
 		t.Fatalf("expected read-only checkout branch chip; texts=%q", tt.Texts())
 	}
 	if _, ok := tt.Find("Base branch: main"); ok {
@@ -1519,6 +1561,7 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 	// 5. Command Palette ">new captain" opens the global New Captain modal directly.
 	tt.Key(ui.Cmd, ui.KeyK)
 	st.CommandPalette.Query = ">new captain"
+	st.Touch(state.DomainPalette)
 	tt.Frame()
 	if !tt.HasText("New Captain") {
 		t.Fatalf("expected New Captain action in Command Palette; texts=%q", tt.Texts())
@@ -1573,7 +1616,7 @@ func TestNewCaptainModalCloudAutoSandboxLaunch(t *testing.T) {
 	if !tt.HasText("Cloud") || !tt.HasText("New boat.dev sandbox") || !tt.HasText("Manage Sandboxes") {
 		t.Fatalf("expected Cloud and Manage Sandboxes in Captain modal Host menu; texts=%q", tt.Texts())
 	}
-	if err := tt.ChooseMenuItem("Cloud"); err != nil {
+	if err := choosePopoverMenuItem(tt, "Cloud"); err != nil {
 		t.Fatalf("choose Cloud host in Captain modal: %v", err)
 	}
 	tt.Frame()
@@ -1647,7 +1690,7 @@ func TestNewCaptainModalCloudFailureCleansUpOrphanSandbox(t *testing.T) {
 	if err := tt.Click("Host: This machine"); err != nil {
 		t.Fatalf("open Host menu: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Cloud"); err != nil {
+	if err := choosePopoverMenuItem(tt, "Cloud"); err != nil {
 		t.Fatalf("choose Cloud: %v", err)
 	}
 	tt.Frame()
@@ -1730,7 +1773,7 @@ func TestNewCaptainModalCloudSupportsGeminiClaudeAndCodex(t *testing.T) {
 	if err := tt.Click("Host: This machine"); err != nil {
 		t.Fatalf("open Host menu: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Docker"); err != nil {
+	if err := choosePopoverMenuItem(tt, "Docker"); err != nil {
 		t.Fatalf("choose Docker: %v", err)
 	}
 	tt.Frame()
@@ -1823,7 +1866,7 @@ func TestNewCaptainModalRequiresProjectAndHidesScratch(t *testing.T) {
 	if tt.HasText("No project (Scratch)") {
 		t.Fatalf("expected 'No project (Scratch)' omitted from New Captain Project menu; texts=%q", tt.Texts())
 	}
-	if err := tt.ChooseMenuItem("+ Add project…"); err != nil {
+	if err := choosePopoverMenuItem(tt, "+ Add project…"); err != nil {
 		t.Fatalf("choose + Add project… from Project menu: %v", err)
 	}
 	tt.Frame()
@@ -1851,7 +1894,7 @@ func TestNewCaptainModalRequiresProjectAndHidesScratch(t *testing.T) {
 	if err := tt.Click("Host: This machine"); err != nil {
 		t.Fatalf("open Host menu: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Docker"); err != nil {
+	if err := choosePopoverMenuItem(tt, "Docker"); err != nil {
 		t.Fatalf("choose Docker host: %v", err)
 	}
 	tt.Frame()
@@ -1890,7 +1933,7 @@ func TestNewCaptainModalRequiresProjectAndHidesScratch(t *testing.T) {
 		t.Fatalf("right-click Captain in sidebar: %v", err)
 	}
 	tt.Frame()
-	if err := tt.ChooseMenuItem("Move to Project", "Scratch (no project)"); err == nil {
+	if err := choosePopoverMenuItem(tt, "Move to Project", "Scratch (no project)"); err == nil {
 		t.Fatalf("expected 'Scratch (no project)' hidden in Captain sidebar Move to Project submenu")
 	}
 }
@@ -1941,7 +1984,7 @@ func TestSidebarErroredCaptainShowsDetailMenuRetryAndDelete(t *testing.T) {
 	if !tt.HasText("Retry") || !tt.HasText("Delete") {
 		t.Fatalf("expected Retry and Delete in errored Captain context menu; texts=%q", tt.Texts())
 	}
-	if err := tt.ChooseMenuItem("Retry"); err != nil {
+	if err := choosePopoverMenuItem(tt, "Retry"); err != nil {
 		t.Fatalf("choose Retry menu item: %v", err)
 	}
 	tt.Frame()
@@ -1991,7 +2034,7 @@ func TestSidebarErroredCaptainShowsDetailMenuRetryAndDelete(t *testing.T) {
 	if err := tt.RightClick("Broken Captain"); err != nil {
 		t.Fatalf("right click Broken Captain for Delete: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Delete"); err != nil {
+	if err := choosePopoverMenuItem(tt, "Delete"); err != nil {
 		t.Fatalf("choose Delete menu item: %v", err)
 	}
 	tt.Frame()
@@ -2123,7 +2166,7 @@ func TestNewCaptainImmediatePendingChatAndSidebarStepLabel(t *testing.T) {
 	if err := tt.RightClick("Sandbox Captain"); err != nil {
 		t.Fatalf("right click pending Captain: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Delete"); err != nil {
+	if err := choosePopoverMenuItem(tt, "Delete"); err != nil {
 		t.Fatalf("choose Delete on pending Captain: %v", err)
 	}
 	tt.Frame()
@@ -2270,7 +2313,7 @@ func TestSidebarDeleteCaptainPrunesLinkedSandbox(t *testing.T) {
 	if err := tt.RightClick("Atlas Sandbox Captain"); err != nil {
 		t.Fatalf("right-click Captain row: %v", err)
 	}
-	if err := tt.ChooseMenuItem("Delete"); err != nil {
+	if err := choosePopoverMenuItem(tt, "Delete"); err != nil {
 		t.Fatalf("choose Delete in Captain context menu: %v", err)
 	}
 	tt.Frame()
@@ -2357,6 +2400,7 @@ func TestSettingsCatalogAndCommandPaletteDriveConsolidation(t *testing.T) {
 	for _, tc := range cases {
 		st.CommandPalette.Open = true
 		st.CommandPalette.Query = tc.query
+		st.Touch(state.DomainPalette)
 		tt.Frame()
 		if err := tt.Click(tc.click); err != nil {
 			t.Fatalf("click Command Palette entry %q (query %q): %v; texts=%q", tc.click, tc.query, err, tt.Texts())
