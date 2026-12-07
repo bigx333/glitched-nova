@@ -650,9 +650,10 @@ type CaptainReactorConfig struct {
 }
 
 type captainPendingBatch struct {
-	captainID string
-	items     []CrewCompletionSummary
-	timer     *time.Timer
+	captainID     string
+	isCaptainWake bool
+	items         []CrewCompletionSummary
+	timer         *time.Timer
 }
 
 // CaptainReactor watches thread run completions via Engine.AddOnThreadRunEnd,
@@ -810,14 +811,14 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 		return
 	}
 
-	captain, ok := r.resolveCaptainThread(ctx, crew)
+	parent, isCaptainWake, ok := r.resolveCaptainThread(ctx, crew)
 	if !ok {
 		return
 	}
 
 	// Atomically deduplicate by run end before scheduling a wake. A run a
 	// steer's follow-up turn reopened ends again with a later completion
-	// time, and that answer must still reach the Captain.
+	// time, and that answer must still reach the parent.
 	dedupKey := runID
 	if runID != "" {
 		if run, rerr := r.store.GetRun(ctx, runID); rerr == nil && run.CompletedAt != nil {
@@ -839,34 +840,28 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	r.mu.Unlock()
 
 	summary := r.buildCrewCompletionSummary(ctx, crew, runID, status, errMsg)
-	r.enqueueForCaptain(captain.ID, summary)
+	r.enqueueForCaptain(parent.ID, isCaptainWake, summary)
 }
 
-func (r *CaptainReactor) resolveCaptainThread(ctx context.Context, crew protocol.Thread) (protocol.Thread, bool) {
+func (r *CaptainReactor) resolveCaptainThread(ctx context.Context, crew protocol.Thread) (protocol.Thread, bool, bool) {
 	candidate := strings.TrimSpace(crew.CaptainID)
-	requireCaptainKind := false
-	if candidate == "" {
+	viaCaptainID := candidate != ""
+	if !viaCaptainID {
 		candidate = strings.TrimSpace(crew.ParentThreadID)
-		requireCaptainKind = true
 	}
 	if candidate == "" || candidate == crew.ID {
-		return protocol.Thread{}, false
+		return protocol.Thread{}, false, false
 	}
 
-	captain, err := r.store.GetThread(ctx, candidate)
-	if err != nil {
-		return protocol.Thread{}, false
+	parent, err := r.store.GetThread(ctx, candidate)
+	if err != nil || parent.ID == "" || parent.ID == crew.ID {
+		return protocol.Thread{}, false, false
 	}
-	if captain.ID == "" || captain.ID == crew.ID {
-		return protocol.Thread{}, false
+	if parent.Archived || parent.ArchivedAt != nil {
+		return protocol.Thread{}, false, false
 	}
-	if requireCaptainKind && captain.Kind != protocol.ThreadKindCaptain {
-		return protocol.Thread{}, false
-	}
-	if captain.Archived || captain.ArchivedAt != nil {
-		return protocol.Thread{}, false
-	}
-	return captain, true
+	isCaptainWake := viaCaptainID || parent.Kind == protocol.ThreadKindCaptain
+	return parent, isCaptainWake, true
 }
 
 func (r *CaptainReactor) recordNotifiedRunLocked(runID string) {
@@ -935,36 +930,39 @@ func (r *CaptainReactor) latestAssistantSnippet(ctx context.Context, threadID, r
 	return truncateRunes(fallback, maxChars)
 }
 
-func (r *CaptainReactor) enqueueForCaptain(captainID string, summary CrewCompletionSummary) {
+func (r *CaptainReactor) enqueueForCaptain(parentID string, isCaptainWake bool, summary CrewCompletionSummary) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.active || r.stopped {
 		return
 	}
-	if existing, ok := r.pending[captainID]; ok {
+	if existing, ok := r.pending[parentID]; ok {
+		existing.isCaptainWake = existing.isCaptainWake || isCaptainWake
 		existing.items = append(existing.items, summary)
 		return
 	}
 	batch := &captainPendingBatch{
-		captainID: captainID,
-		items:     []CrewCompletionSummary{summary},
+		captainID:     parentID,
+		isCaptainWake: isCaptainWake,
+		items:         []CrewCompletionSummary{summary},
 	}
 	window := r.coalesceWindow
-	r.pending[captainID] = batch
+	r.pending[parentID] = batch
 	batch.timer = time.AfterFunc(window, func() {
-		r.flushCaptain(captainID, batch)
+		r.flushCaptain(parentID, batch)
 	})
 }
 
-func (r *CaptainReactor) flushCaptain(captainID string, batch *captainPendingBatch) {
+func (r *CaptainReactor) flushCaptain(parentID string, batch *captainPendingBatch) {
 	r.mu.Lock()
 	if !r.active || r.stopped {
 		r.mu.Unlock()
 		return
 	}
-	if r.pending[captainID] == batch {
-		delete(r.pending, captainID)
+	if r.pending[parentID] == batch {
+		delete(r.pending, parentID)
 	}
+	isCaptainWake := batch.isCaptainWake
 	items := append([]CrewCompletionSummary(nil), batch.items...)
 	r.inflight++
 	r.mu.Unlock()
@@ -983,24 +981,32 @@ func (r *CaptainReactor) flushCaptain(captainID string, batch *captainPendingBat
 	}
 
 	ctx := context.Background()
-	// Re-verify the Captain thread still exists and was not archived during coalescing.
-	captain, err := r.store.GetThread(ctx, captainID)
-	if err != nil || captain.Archived || captain.ArchivedAt != nil {
+	// Re-verify the parent thread still exists and was not archived during coalescing.
+	parent, err := r.store.GetThread(ctx, parentID)
+	if err != nil || parent.Archived || parent.ArchivedAt != nil {
 		return
 	}
 
-	params := buildCrewBatchNotificationParams(captainID, items)
+	isCaptain := isCaptainWake || parent.Kind == protocol.ThreadKindCaptain
+	params := buildCrewBatchNotificationParams(parentID, isCaptain, items)
 	_, _ = r.engine.DeliverAgentNotification(ctx, params)
 }
 
-func buildCrewBatchNotificationParams(captainID string, items []CrewCompletionSummary) AgentNotificationParams {
+func buildCrewBatchNotificationParams(targetID string, isCaptain bool, items []CrewCompletionSummary) AgentNotificationParams {
+	nounUpper, nounLower := "Subagent", "subagent"
+	wakePrompt := formatSubagentWakePrompt(items)
+	if isCaptain {
+		nounUpper, nounLower = "Crew", "crew"
+		wakePrompt = formatCrewWakePrompt(items)
+	}
+
 	if len(items) == 1 {
 		it := items[0]
 		state := "final"
 		if it.Status == string(protocol.RunStatusFailed) {
 			state = "failed"
 		}
-		title := fmt.Sprintf("Crew %s: %s", it.Status, it.Title)
+		title := fmt.Sprintf("%s %s: %s", nounUpper, it.Status, it.Title)
 		preview := it.Summary
 		if it.Status == string(protocol.RunStatusFailed) && it.Error != "" {
 			if preview != "" && !strings.Contains(preview, it.Error) {
@@ -1010,10 +1016,10 @@ func buildCrewBatchNotificationParams(captainID string, items []CrewCompletionSu
 			}
 		}
 		if preview == "" {
-			preview = fmt.Sprintf("Crew thread %s (%s) finished with status %s.", it.Title, it.CrewThreadID, it.Status)
+			preview = fmt.Sprintf("%s thread %s (%s) finished with status %s.", nounUpper, it.Title, it.CrewThreadID, it.Status)
 		}
 		return AgentNotificationParams{
-			TargetThreadID: captainID,
+			TargetThreadID: targetID,
 			FromThreadID:   it.CrewThreadID,
 			FromTitle:      it.Title,
 			State:          state,
@@ -1021,7 +1027,7 @@ func buildCrewBatchNotificationParams(captainID string, items []CrewCompletionSu
 			Title:          title,
 			Preview:        truncateRunes(preview, maxCrewSummaryChars),
 			Summary:        truncateRunes(preview, maxCrewSummaryChars),
-			WakePrompt:     formatCrewWakePrompt(items),
+			WakePrompt:     wakePrompt,
 			Delivery:       "queue",
 			Branch:         it.Branch,
 			WorktreePath:   it.WorktreePath,
@@ -1048,30 +1054,30 @@ func buildCrewBatchNotificationParams(captainID string, items []CrewCompletionSu
 		previewLines = append(previewLines, fmt.Sprintf("- %s (%s) [%s]: %s", it.Title, it.CrewThreadID, it.Status, truncateRunes(oneLine(detail), 160)))
 	}
 
-	title := fmt.Sprintf("%d crew runs completed", len(items))
+	title := fmt.Sprintf("%d %s runs completed", len(items), nounLower)
 	status := string(protocol.RunStatusCompleted)
 	state := "final"
 	if failedCount > 0 {
 		status = string(protocol.RunStatusFailed)
 		state = "failed"
 		if completedCount > 0 {
-			title = fmt.Sprintf("%d crew runs finished (%d completed, %d failed)", len(items), completedCount, failedCount)
+			title = fmt.Sprintf("%d %s runs finished (%d completed, %d failed)", len(items), nounLower, completedCount, failedCount)
 		} else {
-			title = fmt.Sprintf("%d crew runs failed", failedCount)
+			title = fmt.Sprintf("%d %s runs failed", failedCount, nounLower)
 		}
 	}
 
 	preview := truncateRunes(strings.Join(previewLines, "\n"), maxToolPreviewBytes)
 	return AgentNotificationParams{
-		TargetThreadID: captainID,
+		TargetThreadID: targetID,
 		FromThreadID:   items[0].CrewThreadID,
-		FromTitle:      fmt.Sprintf("%d crew threads", len(items)),
+		FromTitle:      fmt.Sprintf("%d %s threads", len(items), nounLower),
 		State:          state,
 		Status:         status,
 		Title:          title,
 		Preview:        preview,
 		Summary:        preview,
-		WakePrompt:     formatCrewWakePrompt(items),
+		WakePrompt:     wakePrompt,
 		Delivery:       "queue",
 		Error:          firstErr,
 		Reports:        items,
@@ -1086,32 +1092,48 @@ func formatCrewWakePrompt(items []CrewCompletionSummary) string {
 	} else {
 		fmt.Fprintf(&b, "%d crew threads finished their runs:\n", len(items))
 	}
-	for _, it := range items {
-		b.WriteString("\n- Crew: ")
-		b.WriteString(it.Title)
-		if it.Code != "" && it.Code != it.Title {
-			fmt.Fprintf(&b, " [%s]", it.Code)
-		}
-		fmt.Fprintf(&b, " (%s)\n", it.CrewThreadID)
-		fmt.Fprintf(&b, "  Status: %s\n", it.Status)
-		if it.RunID != "" {
-			fmt.Fprintf(&b, "  Run: %s\n", it.RunID)
-		}
-		if it.Branch != "" {
-			fmt.Fprintf(&b, "  Branch: %s\n", it.Branch)
-		}
-		if it.WorktreePath != "" {
-			fmt.Fprintf(&b, "  Worktree: %s\n", it.WorktreePath)
-		}
-		if it.Error != "" {
-			fmt.Fprintf(&b, "  Error: %s\n", it.Error)
-		}
-		if it.Summary != "" {
-			fmt.Fprintf(&b, "  Summary: %s\n", it.Summary)
-		}
-	}
+	writeCompletionItemDetails(&b, "Crew", items)
 	b.WriteString("\nVerify claims against PR checks, overview/comments, or crew_read before reporting; update affected issues and NOTES.md, then decide next steps.")
 	return b.String()
+}
+
+func formatSubagentWakePrompt(items []CrewCompletionSummary) string {
+	var b strings.Builder
+	b.WriteString("[Subagent completion notification]\n")
+	if len(items) == 1 {
+		b.WriteString("A subagent thread finished its run:\n")
+	} else {
+		fmt.Fprintf(&b, "%d subagent threads finished their runs:\n", len(items))
+	}
+	writeCompletionItemDetails(&b, "Subagent", items)
+	b.WriteString("\nReview the subagent result and decide next steps.")
+	return b.String()
+}
+
+func writeCompletionItemDetails(b *strings.Builder, label string, items []CrewCompletionSummary) {
+	for _, it := range items {
+		fmt.Fprintf(b, "\n- %s: %s", label, it.Title)
+		if it.Code != "" && it.Code != it.Title {
+			fmt.Fprintf(b, " [%s]", it.Code)
+		}
+		fmt.Fprintf(b, " (%s)\n", it.CrewThreadID)
+		fmt.Fprintf(b, "  Status: %s\n", it.Status)
+		if it.RunID != "" {
+			fmt.Fprintf(b, "  Run: %s\n", it.RunID)
+		}
+		if it.Branch != "" {
+			fmt.Fprintf(b, "  Branch: %s\n", it.Branch)
+		}
+		if it.WorktreePath != "" {
+			fmt.Fprintf(b, "  Worktree: %s\n", it.WorktreePath)
+		}
+		if it.Error != "" {
+			fmt.Fprintf(b, "  Error: %s\n", it.Error)
+		}
+		if it.Summary != "" {
+			fmt.Fprintf(b, "  Summary: %s\n", it.Summary)
+		}
+	}
 }
 
 func truncateRunes(s string, maxChars int) string {

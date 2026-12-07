@@ -156,7 +156,7 @@ func TestCaptainReactor_CrewCompletedWakesCaptainWithNotificationTurnItem(t *tes
 			}
 		}
 	}
-	for _, want := range []string{crew.ID, "Auth Refresh Worker", "completed", "feat/jwt-refresh", "/tmp/wt-jwt-refresh", "Implemented JWT refresh rotation"} {
+	for _, want := range []string{"[Crew completion notification]", "NOTES.md", crew.ID, "Auth Refresh Worker", "completed", "feat/jwt-refresh", "/tmp/wt-jwt-refresh", "Implemented JWT refresh rotation"} {
 		if !strings.Contains(captainPrompt, want) {
 			t.Fatalf("expected captain wake prompt to contain %q, got:\n%s", want, captainPrompt)
 		}
@@ -588,7 +588,7 @@ func TestCaptainReactor_BusyCaptainQueuesWakeWithoutInterrupting(t *testing.T) {
 	}
 }
 
-func TestCaptainReactor_SkipsArchivedCaptainAndNonCaptainParent(t *testing.T) {
+func TestCaptainReactor_SkipsArchivedParents(t *testing.T) {
 	ctx := context.Background()
 	st := openTestStore(t)
 
@@ -616,9 +616,8 @@ func TestCaptainReactor_SkipsArchivedCaptainAndNonCaptainParent(t *testing.T) {
 		ModelID:    "mock-sonnet",
 	})
 	if _, err := st.SetThreadArchived(ctx, archivedCap.ID, true); err != nil {
-		t.Fatalf("SetThreadArchived: %v", err)
+		t.Fatalf("SetThreadArchived captain: %v", err)
 	}
-
 	crewUnderArchived, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
 		Kind:       protocol.ThreadKindThread,
 		CaptainID:  archivedCap.ID,
@@ -627,27 +626,30 @@ func TestCaptainReactor_SkipsArchivedCaptainAndNonCaptainParent(t *testing.T) {
 		ModelID:    "mock-sonnet",
 	})
 
-	// Non-Captain parent thread must not be woken by ParentThreadID subagent completion.
-	normalParent, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
+	// Archived regular parent thread must never be woken.
+	archivedParent, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
 		Kind:       protocol.ThreadKindThread,
-		Title:      "Normal Thread",
+		Title:      "Archived Parent Thread",
 		ProviderID: provider.MockDriverID,
 		ModelID:    "mock-sonnet",
 	})
-	subagent, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
+	if _, err := st.SetThreadArchived(ctx, archivedParent.ID, true); err != nil {
+		t.Fatalf("SetThreadArchived parent: %v", err)
+	}
+	subUnderArchived, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
 		Kind:           protocol.ThreadKindSubagent,
-		ParentThreadID: normalParent.ID,
-		Title:          "Regular Subagent",
+		ParentThreadID: archivedParent.ID,
+		Title:          "Orphan Subagent",
 		ProviderID:     provider.MockDriverID,
 		ModelID:        "mock-sonnet",
 	})
 
 	_, _ = eng.SendMessage(ctx, "arch-1", protocol.MessageSendParams{ThreadID: crewUnderArchived.ID, Text: "Work"})
-	_, _ = eng.SendMessage(ctx, "sub-1", protocol.MessageSendParams{ThreadID: subagent.ID, Text: "Work"})
+	_, _ = eng.SendMessage(ctx, "arch-2", protocol.MessageSendParams{ThreadID: subUnderArchived.ID, Text: "Work"})
 
 	waitUntil(t, 3*time.Second, func() bool {
 		r1, _ := st.ListRuns(ctx, crewUnderArchived.ID)
-		r2, _ := st.ListRuns(ctx, subagent.ID)
+		r2, _ := st.ListRuns(ctx, subUnderArchived.ID)
 		return len(r1) == 1 && r1[0].Status == protocol.RunStatusCompleted &&
 			len(r2) == 1 && r2[0].Status == protocol.RunStatusCompleted
 	}, "crew/subagent runs did not complete")
@@ -656,8 +658,260 @@ func TestCaptainReactor_SkipsArchivedCaptainAndNonCaptainParent(t *testing.T) {
 	if r, _ := st.ListRuns(ctx, archivedCap.ID); len(r) != 0 {
 		t.Fatalf("archived captain should never wake, got %d runs", len(r))
 	}
-	if r, _ := st.ListRuns(ctx, normalParent.ID); len(r) != 0 {
-		t.Fatalf("non-captain parent should not be woken by CaptainReactor, got %d runs", len(r))
+	if r, _ := st.ListRuns(ctx, archivedParent.ID); len(r) != 0 {
+		t.Fatalf("archived regular parent should never wake, got %d runs", len(r))
+	}
+}
+
+func TestCaptainReactor_SubagentCompletedWakesRegularParentWithSubagentPrompt(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	reg := provider.NewRegistry()
+	subMock := provider.NewMockAdapter(provider.MockTurnScript{
+		TextChunks: []string{"Implemented parser fix and verified unit tests."},
+		Outcome:    "settled",
+	})
+	subMock.SetDriverID("mock-sub")
+	parentMock := provider.NewMockAdapter(provider.MockTurnScript{
+		TextChunks: []string{"Reviewed subagent output; continuing."},
+		Outcome:    "settled",
+	})
+	parentMock.SetDriverID("mock-parent")
+	reg.Register(subMock)
+	reg.Register(parentMock)
+
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           reg,
+		EffectPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	reactor := eng.EnableCaptainReactor()
+	reactor.SetCoalesceWindow(20 * time.Millisecond)
+	eng.StartEffectWorkers(ctx)
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	parent, err := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:       protocol.ThreadKindThread,
+		Title:      "Main Feature Thread",
+		ProviderID: "mock-parent",
+		ModelID:    "mock-sonnet",
+	})
+	if err != nil {
+		t.Fatalf("create parent: %v", err)
+	}
+	subagent, err := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:           protocol.ThreadKindSubagent,
+		ParentThreadID: parent.ID,
+		Title:          "Parser Subagent",
+		ProviderID:     "mock-sub",
+		ModelID:        "mock-sonnet",
+		BaseBranch:     "feat/parser-fix",
+		WorktreePath:   "/tmp/wt-parser-fix",
+	})
+	if err != nil {
+		t.Fatalf("create subagent: %v", err)
+	}
+
+	if _, err := eng.SendMessage(ctx, "sub-done-1", protocol.MessageSendParams{
+		ThreadID: subagent.ID,
+		Text:     "Fix parser edge case",
+	}); err != nil {
+		t.Fatalf("subagent SendMessage: %v", err)
+	}
+
+	waitUntil(t, 4*time.Second, func() bool {
+		runs, _ := st.ListRuns(ctx, parent.ID)
+		return len(runs) >= 1 && runs[0].Status == protocol.RunStatusCompleted
+	}, "regular parent thread did not wake after subagent finished")
+
+	items, err := st.ListTurnItems(ctx, parent.ID, "")
+	if err != nil {
+		t.Fatalf("ListTurnItems: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("expected 1 notification TurnItem on parent, got %d", len(items))
+	}
+	if items[0].Kind != TurnItemKindNotification || items[0].Phase != protocol.TurnPhaseDone {
+		t.Fatalf("unexpected notification item: kind=%q phase=%q", items[0].Kind, items[0].Phase)
+	}
+	if !strings.Contains(items[0].Title, "Subagent completed") || !strings.Contains(items[0].Title, "Parser Subagent") {
+		t.Fatalf("unexpected notification title: %q", items[0].Title)
+	}
+
+	subRuns, _ := st.ListRuns(ctx, subagent.ID)
+	if len(subRuns) != 1 {
+		t.Fatalf("expected 1 subagent run, got %d", len(subRuns))
+	}
+
+	parentSessions := parentMock.Sessions()
+	if len(parentSessions) == 0 || len(parentSessions[0].SentTurns()) == 0 {
+		t.Fatalf("expected parent session to receive subagent wake prompt")
+	}
+	prompt := parentSessions[0].SentTurns()[0].Text
+	for _, want := range []string{
+		"[Subagent completion notification]",
+		subagent.ID,
+		"Parser Subagent",
+		"completed",
+		subRuns[0].ID,
+		"feat/parser-fix",
+		"/tmp/wt-parser-fix",
+		"Implemented parser fix and verified unit tests.",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("expected regular parent wake prompt to contain %q, got:\n%s", want, prompt)
+		}
+	}
+	for _, forbid := range []string{"[Crew completion notification]", "NOTES.md", "crew_read"} {
+		if strings.Contains(prompt, forbid) {
+			t.Fatalf("regular parent wake prompt must not contain Captain instruction %q, got:\n%s", forbid, prompt)
+		}
+	}
+}
+
+func TestCaptainReactor_SubagentFailedWakesRegularParentWithError(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	reg := provider.NewRegistry()
+	subMock := provider.NewMockAdapter(provider.MockTurnScript{
+		Outcome: "error",
+		Error:   "compile error in parser.go",
+	})
+	subMock.SetDriverID("mock-sub")
+	parentMock := provider.NewMockAdapter(provider.MockTurnScript{
+		TextChunks: []string{"Will retry with fix."},
+		Outcome:    "settled",
+	})
+	parentMock.SetDriverID("mock-parent")
+	reg.Register(subMock)
+	reg.Register(parentMock)
+
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           reg,
+		EffectPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	reactor := eng.EnableCaptainReactor()
+	reactor.SetCoalesceWindow(20 * time.Millisecond)
+	eng.StartEffectWorkers(ctx)
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	parent, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:       protocol.ThreadKindThread,
+		Title:      "Main Thread",
+		ProviderID: "mock-parent",
+		ModelID:    "mock-sonnet",
+	})
+	subagent, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:           protocol.ThreadKindSubagent,
+		ParentThreadID: parent.ID,
+		Title:          "Failing Subagent",
+		ProviderID:     "mock-sub",
+		ModelID:        "mock-sonnet",
+	})
+
+	if _, err := eng.SendMessage(ctx, "sub-fail-1", protocol.MessageSendParams{
+		ThreadID: subagent.ID,
+		Text:     "Run build",
+	}); err != nil {
+		t.Fatalf("subagent SendMessage: %v", err)
+	}
+
+	waitUntil(t, 4*time.Second, func() bool {
+		runs, _ := st.ListRuns(ctx, parent.ID)
+		return len(runs) >= 1 && runs[0].Status == protocol.RunStatusCompleted
+	}, "regular parent did not wake on subagent failure")
+
+	items, _ := st.ListTurnItems(ctx, parent.ID, "")
+	if len(items) != 1 || items[0].Kind != TurnItemKindNotification || items[0].Phase != protocol.TurnPhaseFailed {
+		t.Fatalf("expected 1 failed notification item on parent, got %+v", items)
+	}
+	if !strings.Contains(items[0].Error, "compile error in parser.go") {
+		t.Fatalf("expected error detail in TurnItem.Error, got %q", items[0].Error)
+	}
+
+	prompt := parentMock.Sessions()[0].SentTurns()[0].Text
+	if !strings.Contains(prompt, "[Subagent completion notification]") ||
+		!strings.Contains(prompt, "failed") ||
+		!strings.Contains(prompt, "compile error in parser.go") {
+		t.Fatalf("unexpected regular parent failure prompt:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "NOTES.md") {
+		t.Fatalf("regular parent failure prompt must not mention NOTES.md:\n%s", prompt)
+	}
+}
+
+func TestCaptainReactor_SubagentAbortedDoesNotWakeRegularParent(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	reg := provider.NewRegistry()
+	subMock := provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true})
+	subMock.SetDriverID("mock-sub")
+	parentMock := provider.NewMockAdapter()
+	parentMock.SetDriverID("mock-parent")
+	reg.Register(subMock)
+	reg.Register(parentMock)
+
+	eng, err := NewEngine(Config{
+		Store:              st,
+		Registry:           reg,
+		EffectPollInterval: 15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	reactor := eng.EnableCaptainReactor()
+	reactor.SetCoalesceWindow(20 * time.Millisecond)
+	eng.StartEffectWorkers(ctx)
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	parent, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:       protocol.ThreadKindThread,
+		Title:      "Quiet Parent Thread",
+		ProviderID: "mock-parent",
+		ModelID:    "mock-sonnet",
+	})
+	subagent, _ := st.CreateThread(ctx, protocol.ThreadCreateParams{
+		Kind:           protocol.ThreadKindSubagent,
+		ParentThreadID: parent.ID,
+		Title:          "Stopped Subagent",
+		ProviderID:     "mock-sub",
+		ModelID:        "mock-sonnet",
+	})
+
+	if _, err := eng.SendMessage(ctx, "sub-abort-1", protocol.MessageSendParams{
+		ThreadID: subagent.ID,
+		Text:     "Long task",
+	}); err != nil {
+		t.Fatalf("subagent SendMessage: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		return eng.hasActiveRun(subagent.ID)
+	}, "subagent run did not start")
+
+	if err := eng.StopThread(ctx, "stop-sub", protocol.ThreadStopParams{ThreadID: subagent.ID}); err != nil {
+		t.Fatalf("StopThread: %v", err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		runs, _ := st.ListRuns(ctx, subagent.ID)
+		return len(runs) == 1 && (runs[0].Status == protocol.RunStatusInterrupted || runs[0].Status == protocol.RunStatusAborted)
+	}, "subagent run did not settle as aborted/interrupted")
+
+	time.Sleep(100 * time.Millisecond)
+	if runs, _ := st.ListRuns(ctx, parent.ID); len(runs) != 0 {
+		t.Fatalf("expected 0 parent runs after subagent abort, got %d", len(runs))
+	}
+	if items, _ := st.ListTurnItems(ctx, parent.ID, ""); len(items) != 0 {
+		t.Fatalf("expected 0 notification items after subagent abort, got %d", len(items))
 	}
 }
 

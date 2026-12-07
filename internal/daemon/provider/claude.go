@@ -887,6 +887,23 @@ func claudePermissionMode(mode protocol.PermissionMode) string {
 	}
 }
 
+func claudeEffortLevel(e protocol.ReasoningEffort) string {
+	switch protocol.ReasoningEffort(strings.ToLower(strings.TrimSpace(string(e)))) {
+	case protocol.EffortLow:
+		return string(protocol.EffortLow)
+	case protocol.EffortMedium:
+		return string(protocol.EffortMedium)
+	case protocol.EffortHigh:
+		return string(protocol.EffortHigh)
+	case protocol.EffortXHigh:
+		return string(protocol.EffortXHigh)
+	case protocol.EffortMax:
+		return string(protocol.EffortMax)
+	default:
+		return ""
+	}
+}
+
 // StartSession launches a persistent Claude Code CLI subprocess speaking
 // stream-json NDJSON over stdin/stdout with stdio permission prompts enabled.
 func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl *TurnControl) (Session, error) {
@@ -912,7 +929,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 		ctrl = NewTurnControl(ctx)
 	}
 
-	args := make([]string, 0, len(a.cfg.ExtraArgs)+20+len(req.ExtraArgs))
+	args := make([]string, 0, len(a.cfg.ExtraArgs)+22+len(req.ExtraArgs))
 	args = append(args, a.cfg.ExtraArgs...)
 	args = append(args,
 		"--print",
@@ -927,6 +944,9 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 	}
 	if model := normalizeWireModel(req.Model); model != "" {
 		args = append(args, "--model", model)
+	}
+	if eff := claudeEffortLevel(req.Effort); eff != "" {
+		args = append(args, "--effort", eff)
 	}
 	fastMode := req.Speed == protocol.ModelSpeedFast || req.Speed == protocol.ModelSpeedUltrafast
 	args = append(args, "--settings", fmt.Sprintf(`{"fastMode":%t}`, fastMode))
