@@ -77,6 +77,10 @@ type Shell struct {
 	ChatScroll              *ui.ScrollState
 	MarkdownOpts            markdown.Options
 	markdownBoundState      *state.AppState
+	// markdownColors are the custom colors MarkdownOpts.Theme was made
+	// with, and markdownRev counts their changes, which remake the views.
+	markdownColors theme.Overrides
+	markdownRev    *ui.Signal[int]
 
 	// Project & host bottom sheet inputs and cached discovery state.
 	ProjectSheetMode    int // 0=Projects, 1=GitHub, 2=Browse / Path, 3=Clone URL
@@ -382,6 +386,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s.revSig == nil {
 		s.revSig = ui.NewSignal(uint64(0))
 	}
+	if s.markdownRev == nil {
+		s.markdownRev = ui.NewSignal(0)
+	}
 	if s.activeTabSig == nil {
 		s.activeTabSig = ui.NewSignal(s.ActiveTab)
 	}
@@ -488,6 +495,9 @@ func (s *Shell) track() uint64 {
 	}
 	if s.revSig == nil {
 		s.revSig = ui.NewSignal(uint64(0))
+	}
+	if s.markdownRev == nil {
+		s.markdownRev = ui.NewSignal(0)
 	}
 	return s.revSig.Get()
 }

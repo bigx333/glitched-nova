@@ -144,7 +144,7 @@ func renderTakeoverStack(st *state.AppState, threadID string) ui.Element {
 		return ui.Element{}
 	}
 	pendingFn := func() []protocol.RuntimeRequest {
-		st.Track(state.DomainData)
+		st.Track(state.DomainMessages, state.DomainThreads, state.DomainData)
 		return st.PendingRequestsFor(threadID)
 	}
 

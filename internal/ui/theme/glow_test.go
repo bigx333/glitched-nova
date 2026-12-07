@@ -36,6 +36,33 @@ func TestWorkingGlowTurnsWithoutRebuildingView(t *testing.T) {
 	}
 }
 
+// A constant working flag has nothing to follow: the glow must make no
+// Watch or animation for it, and still show while true.
+func TestWorkingGlowWithPlainBoolMakesNoStaticWatch(t *testing.T) {
+	was := gpuAccelerated.Load()
+	gpuAccelerated.Store(true)
+	t.Cleanup(func() { gpuAccelerated.Store(was) })
+
+	for _, working := range []bool{true, false} {
+		tester := ui.NewTester(func() {
+			card := ui.Box().Style(s.Width(200), s.Height(80))
+			card.Children(func() {
+				WorkingGlow(card, working, 12, s.Color{})
+			})
+		}, 300, 200)
+		tester.Advance(500 * time.Millisecond)
+		if se := tester.StaticEffects(); len(se) > 0 {
+			t.Fatalf("working=%v: static watches %v", working, se)
+		}
+		if u := tester.Untracked(); len(u) > 0 {
+			t.Fatalf("working=%v: untracked reads %v", working, u)
+		}
+		if tester.FrameRequested() != working {
+			t.Fatalf("working=%v: frame requested = %v, want the glow turning only while working", working, !working)
+		}
+	}
+}
+
 func TestRoundedRectPathInsetsAndClampsRadius(t *testing.T) {
 	b := roundedRectPath(ui.Rect{X: 10, Y: 20, W: 100, H: 40}, 50, 2).Bounds()
 	if b.X != 12 || b.Y != 22 || b.W != 96 || b.H != 36 {

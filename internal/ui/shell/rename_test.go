@@ -203,3 +203,26 @@ func TestSidebarCaptainRenameCancelsWhenSidebarCollapses(t *testing.T) {
 		t.Fatalf("field must not come back with a stale draft; texts=%q", tt.Texts())
 	}
 }
+
+func TestSidebarCaptainRenameSurvivesBackgroundUpdates(t *testing.T) {
+	be := &renameBackend{}
+	tt, st := renameSidebarTester(t, be)
+	openSidebarRename(t, tt)
+	tt.Type("New")
+	// A daemon update to another thread, then a full Notify, while editing.
+	st.UpsertThread(protocol.Thread{ID: "thr-1", Title: "Plain thread", Status: protocol.ThreadStatusWorking})
+	st.Touch(state.DomainThreads, state.DomainData)
+	tt.Frame()
+	st.Notify()
+	tt.Frame()
+	if st.Rename.ThreadID != "cap-1" || !tt.Focused("Captain name") {
+		t.Fatalf("background update ended the rename: rename=%+v texts=%q", st.Rename, tt.Texts())
+	}
+	tt.Type(" Name")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	calls := be.Calls()
+	if len(calls) != 1 || calls[0].Title == nil || *calls[0].Title != "New Name" {
+		t.Fatalf("rename calls = %+v, want one with title %q", calls, "New Name")
+	}
+}

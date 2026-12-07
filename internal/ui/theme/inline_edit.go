@@ -26,7 +26,6 @@ type inlineEditSelectedKey struct{}
 // label, with its text selected as it opens. Enter or clicking away commits;
 // Escape, or the field leaving the view without committing, cancels.
 func InlineEdit(draft *ui.Signal[string], o InlineEditOptions) *ui.TextInputElement {
-	p := Current()
 	if o.FontSize == 0 {
 		o.FontSize = 13
 	}
@@ -73,12 +72,12 @@ func InlineEdit(draft *ui.Signal[string], o InlineEditOptions) *ui.TextInputElem
 		s.Height(26),
 		s.Padding(0, 6),
 		s.Radius(ControlRadius),
-		s.Background(p.Surface),
+		s.Background(func() s.Color { return Current().Surface }),
 		s.BorderWidth(1),
-		s.BorderColor(p.Accent),
+		s.BorderColor(func() s.Color { return Current().Accent }),
 		s.FontSize(o.FontSize),
 		s.FontWeight(s.Weight(o.FontWeight)),
-		s.TextColor(p.Text),
+		s.TextColor(func() s.Color { return Current().Text }),
 	).Label(o.Label).AutoFocus().OnFocusLeave(commit)
 
 	ui.OnCleanup(cancel)

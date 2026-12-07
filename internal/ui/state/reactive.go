@@ -47,6 +47,26 @@ func (s *AppState) ensureRevSig() *ui.Signal[uint64] {
 	return sig
 }
 
+func (s *AppState) ensureWindWakeSig() *ui.Signal[uint64] {
+	s.sigMu.Lock()
+	sig := s.windWakeSig
+	if sig == nil {
+		sig = ui.NewSignal(s.WindWakeSeq)
+		s.windWakeSig = sig
+	}
+	s.sigMu.Unlock()
+	return sig
+}
+
+// TrackWindWake subscribes the active MyGo reactive scope to WakeWind and
+// returns WindWakeSeq.
+func (s *AppState) TrackWindWake() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.ensureWindWakeSig().Get()
+}
+
 // Track reads and subscribes the active MyGo reactive scope to each listed
 // AppState domain and returns a monotonic revision token suitable for ui.DynamicOn.
 func (s *AppState) Track(domains ...Domain) uint64 {

@@ -123,11 +123,21 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 	s.ensureMarkdownLinks(st)
 	s.MarkdownOpts.CodeBlock = mobileCodeBlock
 
-	ui.Watch(func() theme.Palette {
+	// Markdown views take their theme as they mount. Its colors follow Light
+	// and Dark by themselves; new custom colors remake the views.
+	ui.Watch(func() theme.Overrides {
 		_ = st.Track(state.DomainTheme)
-		return theme.Current()
-	}, func(p, _ theme.Palette) {
-		s.MarkdownOpts.Theme = mobileMarkdownTheme(p)
+		return st.ThemeColors()
+	}, func(ov, _ theme.Overrides) {
+		if s.MarkdownOpts.Theme != nil && ov == s.markdownColors {
+			return
+		}
+		remake := s.MarkdownOpts.Theme != nil
+		s.markdownColors = ov
+		s.MarkdownOpts.Theme = mobileMarkdownTheme(theme.PaletteFor(false, ov), theme.PaletteFor(true, ov))
+		if remake {
+			s.markdownRev.Set(s.markdownRev.Peek() + 1)
+		}
 	})
 
 	ui.Watch(func() bool {
@@ -331,41 +341,68 @@ func findMessageByKey(st *state.AppState, threadID, key string) (protocol.Messag
 	return protocol.Message{}, false
 }
 
+// markdownView makes a Markdown view with s's options, anew whenever new
+// custom colors remake them; with no Shell, with the defaults.
+func (s *Shell) markdownView(view func(*markdown.Options)) {
+	if s == nil {
+		view(nil)
+		return
+	}
+	ui.DynamicOn(s.markdownRev.Get, func(int) { view(&s.MarkdownOpts) })
+}
+
 // mobileMarkdownTheme is chat prose on the phone: the Prose step, headings on
 // the phone scale, quiet inline code, code one step below the screen, and
 // tables and quotes drawn with hairlines.
-func mobileMarkdownTheme(p theme.Palette) *markdown.Theme {
+func mobileMarkdownTheme(light, dark theme.Palette) *markdown.Theme {
+	// Each color is a Light/Dark pair, so a mounted view follows the
+	// appearance.
+	ld := func(pick func(theme.Palette) mygostyle.Color) mygostyle.Color {
+		return mygostyle.LightDark(pick(light), pick(dark))
+	}
+	text := ld(func(p theme.Palette) mygostyle.Color { return p.TextSecondary })
+	strong := ld(func(p theme.Palette) mygostyle.Color { return p.Text })
+	muted := ld(func(p theme.Palette) mygostyle.Color { return p.TextMuted })
+	hover := ld(func(p theme.Palette) mygostyle.Color { return p.Hover })
+	codeBg := ld(func(p theme.Palette) mygostyle.Color { return p.CodeBg })
+	hairline := ld(func(p theme.Palette) mygostyle.Color { return p.Hairline })
 	prose := typeScale[Prose]
 	th := &markdown.Theme{
 		FontSize:            prose.Size,
 		LineHeight:          prose.LineHeight,
-		Text:                p.TextSecondary,
-		Muted:               p.TextMuted,
-		Link:                p.TextLink,
-		Strong:              p.Text,
-		Code:                p.Text,
-		CodeBackground:      p.Hover,
+		Text:                text,
+		Muted:               muted,
+		Link:                ld(func(p theme.Palette) mygostyle.Color { return p.TextLink }),
+		Strong:              strong,
+		Code:                strong,
+		CodeBackground:      hover,
 		CodeSize:            typeScale[Mono].Size / prose.Size,
-		CodeBlockBackground: p.CodeBg,
-		CodeBlockBorder:     p.CodeBg,
+		CodeBlockBackground: codeBg,
+		CodeBlockBorder:     codeBg,
 		CodeBlockRadius:     RadiusControl,
 		ItemSpacing:         0.4,
 		ListIndent:          1.5,
-		QuoteBar:            p.BorderStrong,
-		QuoteText:           p.TextSecondary,
+		QuoteBar:            ld(func(p theme.Palette) mygostyle.Color { return p.BorderStrong }),
+		QuoteText:           text,
 		QuoteBarWidth:       2,
-		Alerts:              [5]mygostyle.Color{p.InfoInk, p.SuccessInk, p.AccentInk, p.WarningInk, p.DangerInk},
-		Rule:                p.Hairline,
-		TableBorder:         p.Hairline,
-		TableHeader:         p.Hover,
-		Checkbox:            p.Accent,
+		Alerts: [5]mygostyle.Color{
+			ld(func(p theme.Palette) mygostyle.Color { return p.InfoInk }),
+			ld(func(p theme.Palette) mygostyle.Color { return p.SuccessInk }),
+			ld(func(p theme.Palette) mygostyle.Color { return p.AccentInk }),
+			ld(func(p theme.Palette) mygostyle.Color { return p.WarningInk }),
+			ld(func(p theme.Palette) mygostyle.Color { return p.DangerInk }),
+		},
+		Rule:        hairline,
+		TableBorder: hairline,
+		TableHeader: hover,
+		Checkbox:    ld(func(p theme.Palette) mygostyle.Color { return p.Accent }),
 	}
 	for i, ts := range [6]TextStyle{SheetTitle, NavTitle, RowTitle, RowTitle, RowTitle, RowTitle} {
 		h := typeScale[ts]
-		th.Headings[i] = markdown.HeadingStyle{Size: h.Size / prose.Size, Weight: mygostyle.Weight(600), Color: p.Text, Top: 1.2, Bottom: 0.4}
+		th.Headings[i] = markdown.HeadingStyle{Size: h.Size / prose.Size, Weight: mygostyle.Weight(600), Color: strong, Top: 1.2, Bottom: 0.4}
 	}
 	th.Headings[3].Weight, th.Headings[4].Weight, th.Headings[5].Weight = 500, 500, 500
-	th.Headings[5].Color = p.TextMuted
+	th.Headings[5].Color = muted
 	return th
 }
 
@@ -633,11 +670,13 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 				bubble := ui.Column().
 					Style(mygostyle.MaxWidth(mygostyle.Percent(82)), mygostyle.Padding(10, 14), mygostyle.Radius(18, 18, 6, 18))
 				CardFill(bubble, p).Children(func() {
-					markdown.View(func() string {
-						_ = st.Track(state.DomainMessages)
-						m, _ := findMessageByKey(st, threadID, key)
-						return s.UserMarkdown.Text(key, m.Text)
-					}, &s.MarkdownOpts).Key("u-md-" + key)
+					s.markdownView(func(o *markdown.Options) {
+						markdown.View(func() string {
+							_ = st.Track(state.DomainMessages)
+							m, _ := findMessageByKey(st, threadID, key)
+							return s.UserMarkdown.Text(key, m.Text)
+						}, o).Key("u-md-" + key)
+					})
 				})
 			})
 
@@ -686,7 +725,9 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 					ui.Show(func() bool {
 						return strings.TrimSpace(src()) != ""
 					}, func() {
-						markdown.Stream(src, done, &s.MarkdownOpts).Key("md-" + key)
+						s.markdownView(func(o *markdown.Options) {
+							markdown.Stream(src, done, o).Key("md-" + key)
+						})
 					})
 					ui.Show(func() bool {
 						_ = st.Track(state.DomainMessages)
@@ -1132,12 +1173,10 @@ func renderMobileNotificationCard(st *state.AppState, s *Shell, p theme.Palette,
 			}
 			return
 		}
-		var mdOpts *markdown.Options
-		if s != nil {
-			mdOpts = &s.MarkdownOpts
-		}
 		ui.Column().Key("m-ntf-body-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(10), mygostyle.Padding(0, 14, 14, 14)).Children(func() {
-			markdown.View(data.FullBody, mdOpts).Key("m-ntf-md-" + key).Style(mygostyle.Width(mygostyle.Fill))
+			s.markdownView(func(o *markdown.Options) {
+				markdown.View(data.FullBody, o).Key("m-ntf-md-" + key).Style(mygostyle.Width(mygostyle.Fill))
+			})
 			if data.FromThreadID != "" {
 				targetID := data.FromThreadID
 				Button("m-ntf-open-"+key, ButtonSpec{

@@ -640,28 +640,38 @@ func AppSidebar(st *state.AppState) ui.Element {
 			TrackScroll(st.Sidebar.EnsureScrollState()).
 			Style(style.Grow(1), style.Basis(0), style.Width(style.Fill), style.Gap(2)).
 			Children(func() {
-				ui.Dynamic(func() {
-					st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
-					switch st.Sidebar.Mode {
-					case state.SidebarSplit:
-						if st.Sidebar.ActiveSplitTab == state.SplitTabCaptains {
-							renderSidebarCaptains(st, false)
-						} else {
+				// Only the mode and split tab remake the list's sections, so
+				// background updates leave the Captains rows, and a rename
+				// field in one, in place.
+				type listLayout struct {
+					mode state.SidebarMode
+					tab  state.SplitSidebarTab
+				}
+				ui.DynamicOn(func() listLayout {
+					st.Track(state.DomainSidebar)
+					return listLayout{mode: st.Sidebar.Mode, tab: st.Sidebar.ActiveSplitTab}
+				}, func(l listLayout) {
+					split := l.mode == state.SidebarSplit
+					if split && l.tab == state.SplitTabCaptains {
+						renderSidebarCaptains(st, false)
+						return
+					}
+					if !split {
+						// Hybrid and Activity modes keep Captains at the top.
+						renderSidebarCaptains(st, true)
+					}
+					ui.Dynamic(func() {
+						st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
+						if l.mode != state.SidebarModeActivity {
 							renderSidebarThreads(st, act)
+							return
 						}
-					case state.SidebarModeActivity:
+						// Inbox / Working / Snoozed stay in the top scroll area;
+						// Settled is pinned below.
 						_ = act.version.Get()
 						pruneAndScheduleGags(c, act, c.Now())
-						activityBuckets := collectActivityBuckets(st, act, filteredSidebarThreads(st))
-						// Activity mode keeps Captains at the top and Inbox / Working / Snoozed
-						// inside the top scroll area, while Settled is pinned below.
-						renderSidebarCaptains(st, true)
-						renderSidebarActivity(st, act, activityBuckets)
-					default:
-						// Hybrid mode keeps Captains completely separate at the top.
-						renderSidebarCaptains(st, true)
-						renderSidebarThreads(st, act)
-					}
+						renderSidebarActivity(st, act, collectActivityBuckets(st, act, filteredSidebarThreads(st)))
+					})
 				})
 			})
 
@@ -871,17 +881,16 @@ func sidebarGroupHeader(key, title string, count int, showCount, collapsed bool)
 	return hdr
 }
 
-func renderSidebarCaptains(st *state.AppState, collapsible bool) {
-	p := theme.Current()
+// sidebarCaptains returns the unarchived Captains matching the sidebar
+// filter, and how many are unarchived.
+func sidebarCaptains(st *state.AppState) (visible []protocol.Thread, total int) {
 	filter := strings.ToLower(strings.TrimSpace(st.Sidebar.ThreadFilter))
-
-	totalCaptains := 0
-	visible := make([]protocol.Thread, 0, len(st.Captains))
+	visible = make([]protocol.Thread, 0, len(st.Captains))
 	for _, capThread := range st.Captains {
 		if capThread.Archived {
 			continue
 		}
-		totalCaptains++
+		total++
 		if filter != "" {
 			hay := capThread.Title + " " + capThread.Code + " " + capThread.Branch
 			if capThread.CaptainMeta != nil {
@@ -893,20 +902,79 @@ func renderSidebarCaptains(st *state.AppState, collapsible bool) {
 		}
 		visible = append(visible, capThread)
 	}
+	return visible, total
+}
 
-	const groupKey = "captains"
-	collapsed := collapsible && st.Sidebar.CollapsedGroups[groupKey]
+const captainsGroupKey = "captains"
+
+func renderSidebarCaptains(st *state.AppState, collapsible bool) {
+	ui.Dynamic(func() {
+		st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
+		renderSidebarCaptainsHeader(st, collapsible)
+	})
+	// Rows are keyed by Captain ID so an update keeps every row, and a
+	// row being renamed keeps its field and focus.
+	ui.For(func() []string {
+		st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData)
+		if collapsible && st.Sidebar.CollapsedGroups[captainsGroupKey] {
+			return nil
+		}
+		visible, _ := sidebarCaptains(st)
+		ids := make([]string, len(visible))
+		for i, capThread := range visible {
+			ids[i] = capThread.ID
+		}
+		return ids
+	}, func(id string) string { return id }, func(id string) {
+		ui.Show(func() bool {
+			st.Track(state.DomainThreads)
+			return st.Rename.Editing(id, state.RenameSurfaceSidebar)
+		}, func() {
+			// Made once: updates while renaming must not remake the field.
+			ui.Untrack(func() struct{} {
+				if capThread, ok := findCaptain(st, id); ok {
+					renderCaptainRow(st, capThread)
+				}
+				return struct{}{}
+			})
+		}, func() {
+			ui.Dynamic(func() {
+				st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
+				if capThread, ok := findCaptain(st, id); ok {
+					renderCaptainRow(st, capThread)
+				}
+			})
+		})
+	})
+}
+
+func findCaptain(st *state.AppState, id string) (protocol.Thread, bool) {
+	for _, capThread := range st.Captains {
+		if capThread.ID == id {
+			return capThread, true
+		}
+	}
+	return protocol.Thread{}, false
+}
+
+// renderSidebarCaptainsHeader renders the Captains header, and in place of
+// rows the create row or the no-match note.
+func renderSidebarCaptainsHeader(st *state.AppState, collapsible bool) {
+	p := theme.Current()
+	visible, totalCaptains := sidebarCaptains(st)
+
+	collapsed := collapsible && st.Sidebar.CollapsedGroups[captainsGroupKey]
 
 	if collapsible {
 		ui.Row().Key("sb-captains-hdr").
 			Style(style.Width(style.Fill), style.Padding(theme.Space4, 0, 0, 0), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(4)).
 			Children(func() {
-				toggle := sidebarGroupHeader("tgrp-"+groupKey, "Captains", len(visible), totalCaptains > 0, collapsed).Style(style.Grow(1))
+				toggle := sidebarGroupHeader("tgrp-"+captainsGroupKey, "Captains", len(visible), totalCaptains > 0, collapsed).Style(style.Grow(1))
 				toggle.OnClick(func() {
 					if st.Sidebar.CollapsedGroups == nil {
 						st.Sidebar.CollapsedGroups = make(map[string]bool)
 					}
-					st.Sidebar.CollapsedGroups[groupKey] = !collapsed
+					st.Sidebar.CollapsedGroups[captainsGroupKey] = !collapsed
 					st.Touch(state.DomainSidebar)
 				})
 
@@ -927,22 +995,12 @@ func renderSidebarCaptains(st *state.AppState, collapsible bool) {
 		}})
 	}
 
-	if collapsed {
-		return
-	}
-
-	if totalCaptains == 0 {
+	switch {
+	case collapsed:
+	case totalCaptains == 0:
 		renderCreateCaptainRow(st)
-		return
-	}
-
-	if len(visible) == 0 {
+	case len(visible) == 0:
 		theme.Label(theme.Small, "No captains match filter", p.TextFaint).Style(style.Padding(theme.Space4, 10))
-		return
-	}
-
-	for _, capThread := range visible {
-		renderCaptainRow(st, capThread)
 	}
 }
 

@@ -232,9 +232,10 @@ type AppState struct {
 	winMu sync.RWMutex
 	win   *mygo.Window
 
-	sigMu      sync.Mutex
-	revSig     *ui.Signal[uint64]
-	domainSigs [domainCount]*ui.Signal[uint64]
+	sigMu       sync.Mutex
+	revSig      *ui.Signal[uint64]
+	domainSigs  [domainCount]*ui.Signal[uint64]
+	windWakeSig *ui.Signal[uint64]
 
 	idSeq atomic.Int64
 
@@ -2770,13 +2771,14 @@ func (s *AppState) ReseedWind() {
 }
 
 // WakeWind increments WindWakeSeq so composer keystrokes gently wake the
-// animated wind background texture.
+// animated wind background texture. It wakes only TrackWindWake readers, and
+// does nothing while the wind background is off.
 func (s *AppState) WakeWind() {
-	if s == nil {
+	if s == nil || s.ActiveBackgroundMode() != theme.BgEffectWind {
 		return
 	}
 	s.WindWakeSeq++
-	s.Touch(DomainTheme)
+	s.ensureWindWakeSig().Set(s.WindWakeSeq)
 }
 
 // CLIUpdateKey returns the canonical map key ("hostId|provider") used by
@@ -2914,6 +2916,15 @@ func (s *AppState) ResolvedThemeOverrides() theme.Overrides {
 		ov.Surface = s.SurfaceColor
 	}
 	return ov
+}
+
+// ThemeColors returns the accent and the custom background and surface as
+// set, for either appearance: theme.PaletteFor keeps those that suit it.
+func (s *AppState) ThemeColors() theme.Overrides {
+	if s == nil {
+		return theme.Overrides{Accent: theme.AccentByName(theme.DefaultAccentName)}
+	}
+	return theme.Overrides{Accent: s.ResolvedAccentColor(), Background: s.BackgroundColor, Surface: s.SurfaceColor}
 }
 
 // HasCustomThemeColors reports whether a custom or preset background or

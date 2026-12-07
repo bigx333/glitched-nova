@@ -330,6 +330,18 @@ func renderMainPanel(st *state.AppState, routes RouteRenderer, sidebarOpen func(
 								tex.Draw(painter, r, isDark)
 							})
 						hasWindBox = true
+						// Composer keystrokes wake the wind through their own
+						// signal, without rebuilding this layer.
+						ui.Watch(st.TrackWindWake, func(seq, _ uint64) {
+							if seq == wl.lastWakeSeq {
+								return
+							}
+							wl.lastWakeSeq = seq
+							tex.Wake()
+							if hasWindBox {
+								windBox.Repaint()
+							}
+						})
 					}
 				case theme.BgEffectImage:
 					theme.RenderBackgroundImage(st.Preferences.BackgroundImage, st.Preferences.EffectiveBackgroundImageOpacity(), p)
@@ -407,11 +419,6 @@ func syncWindLayer(c *ui.Context, st *state.AppState, wl *windLayerState, getBox
 		wl.tex.Reseed(seed)
 		wl.lastSeed = st.WindSeed
 	}
-	if st.WindWakeSeq != wl.lastWakeSeq {
-		wl.tex.Wake()
-		wl.lastWakeSeq = st.WindWakeSeq
-	}
-
 	return wl.tex
 }
 

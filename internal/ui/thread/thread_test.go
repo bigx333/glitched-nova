@@ -5765,8 +5765,6 @@ func TestAssistantSelectionMenuAddsSelectionToChat(t *testing.T) {
 		{ID: "a1", ThreadID: tid, Role: protocol.RoleAssistant, Text: raw, CreatedAt: now, UpdatedAt: now},
 	}
 
-	// Take what the frame queued before the composer drains it in the next.
-	var quoted []string
 	tt := ui.NewTester(func() {
 		c := ui.Current()
 		theme.ApplyTheme(c.Theme().Dark, style.Color{})
@@ -5800,11 +5798,14 @@ func TestAssistantSelectionMenuAddsSelectionToChat(t *testing.T) {
 	if err := chooseMenuItem(tt, "Add to chat"); err != nil {
 		t.Fatalf("choose Add to chat: %v", err)
 	}
-	quoted = append(quoted, st.TakeChatQuotes(tid)...)
+	tt.Frame()
 
-	want := []string{"Run `go vet` on **this** package."}
-	if !slices.Equal(quoted, want) {
-		t.Fatalf("queued quotes %q, want the selection's Markdown %q", quoted, want)
+	// The mounted composer takes the selection's Markdown at once.
+	if !composerHolds(tt, "> Run `go vet` on **this** package.") {
+		t.Fatalf("composer lacks the quoted selection; access=%+v", tt.AccessAll())
+	}
+	if q := st.TakeChatQuotes(tid); len(q) != 0 {
+		t.Fatalf("quote left queued: %q", q)
 	}
 }
 

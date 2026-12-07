@@ -54,6 +54,8 @@ func (s *AppState) AddToChat(threadID, text string) {
 		s.pendingChatQuotes = make(map[string][]string)
 	}
 	s.pendingChatQuotes[threadID] = append(s.pendingChatQuotes[threadID], text)
+	// Wake the chat and Home views already showing, so they drain the quote.
+	s.Touch(DomainMessages, DomainData)
 	if threadID == "" {
 		if s.ActiveRoute().Kind != RouteNew {
 			s.Navigate(Route{Kind: RouteNew})

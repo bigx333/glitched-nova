@@ -66,7 +66,10 @@ type chatViewState struct {
 	MarkdownOpts      *markdown.Options
 	UserMarkdownOpts  *markdown.Options
 	UserMarkdown      state.UserMarkdownCache
-	MarkdownDark      bool
+	// MarkdownColors are the custom colors MarkdownOpts were made with, and
+	// MarkdownRev counts their changes, which remake the Markdown views.
+	MarkdownColors    theme.Overrides
+	MarkdownRev       *ui.Signal[int]
 	NotifPreviews     state.PlainPreviewCache
 	HistoryLoaded     bool
 	HistoryLoading    bool
@@ -94,6 +97,7 @@ func newChatViewState() *chatViewState {
 		LoadedFullOut:     make(map[string]*ui.Signal[bool]),
 		LoadingFullOut:    make(map[string]*ui.Signal[bool]),
 		EditingMsgID:      ui.NewSignal(""),
+		MarkdownRev:       ui.NewSignal(0),
 		EditDraft:         ui.NewSignal(""),
 		CopiedMsgID:       ui.NewSignal(""),
 		HistoryHasMore:    ui.NewSignal(false),
@@ -220,21 +224,25 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		}
 	})
 
-	// Maintain theme-synced markdown.Options for streaming & settled messages.
-	syncMarkdownOpts := func(p theme.Palette) {
-		if ts.MarkdownOpts == nil || ts.MarkdownDark != p.Dark {
-			ts.MarkdownDark = p.Dark
-			ts.MarkdownOpts = buildMarkdownOptions(st, threadID, p, c)
-			// User bubbles sit on the card, so their prose reads at Text rank.
-			ts.UserMarkdownOpts = buildMarkdownOptions(st, threadID, p, c)
-			ts.UserMarkdownOpts.Theme.Text = p.Text
+	// Markdown views take their theme as they mount. Its colors follow Light
+	// and Dark by themselves; new custom colors remake the views.
+	ui.Watch(func() theme.Overrides {
+		st.Track(state.DomainTheme)
+		return st.ThemeColors()
+	}, func(ov, _ theme.Overrides) {
+		if ts.MarkdownOpts != nil && ov == ts.MarkdownColors {
+			return
 		}
-	}
-	syncMarkdownOpts(ui.Untrack(pFn))
-	ui.Watch(func() bool {
-		return pFn().Dark
-	}, func(_, _ bool) {
-		syncMarkdownOpts(ui.Untrack(pFn))
+		remake := ts.MarkdownOpts != nil
+		ts.MarkdownColors = ov
+		light, dark := theme.PaletteFor(false, ov), theme.PaletteFor(true, ov)
+		ts.MarkdownOpts = buildMarkdownOptions(st, threadID, light, dark, c)
+		// User bubbles sit on the card, so their prose reads at Text rank.
+		ts.UserMarkdownOpts = buildMarkdownOptions(st, threadID, light, dark, c)
+		ts.UserMarkdownOpts.Theme.Text = mygostyle.LightDark(light.Text, dark.Text)
+		if remake {
+			ts.MarkdownRev.Set(ts.MarkdownRev.Peek() + 1)
+		}
 	})
 
 	// Lazily load persisted thread history (messages, turn items, pending requests,
@@ -705,47 +713,72 @@ func renderThreadHeaderTitle(st *state.AppState, threadID string, titleFn func()
 	})
 }
 
+// chatMarkdown makes a Markdown view with ts's options, the user bubble's
+// when user is set, anew whenever new custom colors remake the options.
+func chatMarkdown(ts *chatViewState, user bool, view func(*markdown.Options)) {
+	if ts == nil {
+		view(nil)
+		return
+	}
+	ui.DynamicOn(ts.MarkdownRev.Get, func(int) {
+		if user {
+			view(ts.UserMarkdownOpts)
+		} else {
+			view(ts.MarkdownOpts)
+		}
+	})
+}
+
 func buildMarkdownOptions(
 	st *state.AppState,
 	threadID string,
-	p theme.Palette,
+	light, dark theme.Palette,
 	c *ui.Context,
 ) *markdown.Options {
 	// Chat prose: the Prose step of the type scale, headings on the scale
 	// above it, quiet inline code, code one step below the panel, and
-	// tables and quotes drawn with hairlines and tone bars.
+	// tables and quotes drawn with hairlines and tone bars. Each color is
+	// a Light/Dark pair, so a mounted view follows the appearance.
+	ld := func(pick func(theme.Palette) mygostyle.Color) mygostyle.Color {
+		return mygostyle.LightDark(pick(light), pick(dark))
+	}
 	prose := theme.Prose.Spec()
 	def := markdown.DefaultTheme(c.Theme())
 	def.FontSize = prose.Size
 	def.LineHeight = prose.LineHeight
-	def.Text = p.TextSecondary
-	def.Muted = p.TextMuted
-	def.Link = p.TextLink
-	def.Strong = p.Text
-	def.Code = p.Text
-	def.CodeBackground = p.Hover
+	def.Text = ld(func(p theme.Palette) mygostyle.Color { return p.TextSecondary })
+	def.Muted = ld(func(p theme.Palette) mygostyle.Color { return p.TextMuted })
+	def.Link = ld(func(p theme.Palette) mygostyle.Color { return p.TextLink })
+	def.Strong = ld(func(p theme.Palette) mygostyle.Color { return p.Text })
+	def.Code = def.Strong
+	def.CodeBackground = ld(func(p theme.Palette) mygostyle.Color { return p.Hover })
 	def.CodeSize = theme.Mono.Spec().Size / prose.Size
-	def.CodeBlockBackground = p.CodeBg
-	def.CodeBlockBorder = p.Hairline
-	if p.Dark {
-		def.CodeBlockBorder = p.CodeBg
-	}
+	def.CodeBlockBackground = ld(func(p theme.Palette) mygostyle.Color { return p.CodeBg })
+	def.CodeBlockBorder = mygostyle.LightDark(light.Hairline, dark.CodeBg)
 	def.CodeBlockRadius = theme.CardRadius
 	def.ItemSpacing = 0.4
 	def.ListIndent = 1.5
-	def.QuoteBar = p.BorderStrong
-	def.QuoteText = p.TextSecondary
+	def.QuoteBar = ld(func(p theme.Palette) mygostyle.Color { return p.BorderStrong })
+	def.QuoteText = def.Text
 	def.QuoteBarWidth = 2
-	def.Alerts = [5]mygostyle.Color{p.InfoInk, p.SuccessInk, p.AccentInk, p.WarningInk, p.DangerInk}
-	def.Rule = p.Hairline
-	def.TableBorder = p.Hairline
-	def.Checkbox = p.Accent
+	for i, pick := range [5]func(theme.Palette) mygostyle.Color{
+		func(p theme.Palette) mygostyle.Color { return p.InfoInk },
+		func(p theme.Palette) mygostyle.Color { return p.SuccessInk },
+		func(p theme.Palette) mygostyle.Color { return p.AccentInk },
+		func(p theme.Palette) mygostyle.Color { return p.WarningInk },
+		func(p theme.Palette) mygostyle.Color { return p.DangerInk },
+	} {
+		def.Alerts[i] = ld(pick)
+	}
+	def.Rule = ld(func(p theme.Palette) mygostyle.Color { return p.Hairline })
+	def.TableBorder = def.Rule
+	def.Checkbox = ld(func(p theme.Palette) mygostyle.Color { return p.Accent })
 	for i, style := range [6]theme.TextStyle{theme.Heading, theme.Title, theme.Prose, theme.Prose, theme.Prose, theme.Prose} {
 		h := style.Spec()
-		def.Headings[i] = markdown.HeadingStyle{Size: h.Size / prose.Size, Weight: 600, Color: p.Text, Top: 1.4, Bottom: 0.4}
+		def.Headings[i] = markdown.HeadingStyle{Size: h.Size / prose.Size, Weight: 600, Color: def.Strong, Top: 1.4, Bottom: 0.4}
 	}
 	def.Headings[3].Weight, def.Headings[4].Weight, def.Headings[5].Weight = 500, 500, 500
-	def.Headings[5].Color = p.TextMuted
+	def.Headings[5].Color = def.Muted
 
 	return &markdown.Options{
 		Theme: def,
@@ -1632,20 +1665,18 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 							m := msgFn()
 							return m != nil && strings.TrimSpace(m.Text) != ""
 						}, func() {
-							var mdOpts *markdown.Options
-							if ts != nil {
-								mdOpts = ts.UserMarkdownOpts
-							}
-							markdown.View(func() string {
-								m := msgFn()
-								if m == nil {
-									return ""
-								}
-								if ts != nil {
-									return ts.UserMarkdown.Text(msgID, m.Text)
-								}
-								return m.Text
-							}, mdOpts).Key("umsg-md-" + msgID).Style(mygostyle.Width(mygostyle.Fill))
+							chatMarkdown(ts, true, func(mdOpts *markdown.Options) {
+								markdown.View(func() string {
+									m := msgFn()
+									if m == nil {
+										return ""
+									}
+									if ts != nil {
+										return ts.UserMarkdown.Text(msgID, m.Text)
+									}
+									return m.Text
+								}, mdOpts).Key("umsg-md-" + msgID).Style(mygostyle.Width(mygostyle.Fill))
+							})
 						})
 
 						// Image thumbnails, then chips for the other attachments
@@ -2120,26 +2151,24 @@ func renderAgentMessage(
 				m := msgFn()
 				return m != nil && m.Text != ""
 			}, func() {
-				var mdOpts *markdown.Options
-				if ts != nil {
-					mdOpts = ts.MarkdownOpts
-				}
-				markdown.Stream(
-					func() string {
-						if m := msgFn(); m != nil {
-							return m.Text
-						}
-						return ""
-					},
-					func() bool {
-						m := msgFn()
-						if m == nil || m.Status != "streaming" {
-							return true
-						}
-						return m.Text == mountedText
-					},
-					mdOpts,
-				).Key("md-" + msgID).Style(mygostyle.Width(mygostyle.Fill))
+				chatMarkdown(ts, false, func(mdOpts *markdown.Options) {
+					markdown.Stream(
+						func() string {
+							if m := msgFn(); m != nil {
+								return m.Text
+							}
+							return ""
+						},
+						func() bool {
+							m := msgFn()
+							if m == nil || m.Status != "streaming" {
+								return true
+							}
+							return m.Text == mountedText
+						},
+						mdOpts,
+					).Key("md-" + msgID).Style(mygostyle.Width(mygostyle.Fill))
+				})
 			})
 
 			// Clickable file & PR chips extracted from message Parts
@@ -2800,14 +2829,12 @@ func renderNotificationCard(
 			})
 
 			ui.Show(isExpanded, func() {
-				var mdOpts *markdown.Options
-				if ts != nil {
-					mdOpts = ts.MarkdownOpts
-				}
 				ui.Column().Key(key+"-body").
 					Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space4, 0, 0, theme.SizeCompact.Height()+theme.Space8), mygostyle.Gap(theme.Space8)).
 					Children(func() {
-						markdown.View(data.FullBody, mdOpts).Key(key + "-md").Style(mygostyle.Width(mygostyle.Fill))
+						chatMarkdown(ts, false, func(mdOpts *markdown.Options) {
+							markdown.View(data.FullBody, mdOpts).Key(key + "-md").Style(mygostyle.Width(mygostyle.Fill))
+						})
 
 						if data.Branch != "" || data.FromThreadID != "" {
 							ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.SpaceBetween), mygostyle.Wrap(true), mygostyle.Gap(theme.Space8)).Children(func() {

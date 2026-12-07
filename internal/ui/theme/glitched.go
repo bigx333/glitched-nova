@@ -82,7 +82,9 @@ func Frosted(el ui.Element, p Palette) ui.Element {
 }
 
 // glowLayers defines Glitched's 3-layer Apple Intelligence-inspired border glow.
-var glowLayers = []struct{ width, blur, alpha float32 }{
+type glowLayerSpec struct{ width, blur, alpha float32 }
+
+var glowLayers = []glowLayerSpec{
 	{1.5, 0, 0.9},
 	{3, 4, 0.6},
 	{7, 12, 0.5},
@@ -118,10 +120,17 @@ func WorkingGlow[V ui.BoolValue](_ ui.Element, working V, radius float32, accent
 	if !gpuAccelerated.Load() {
 		return
 	}
+	stops := glowStopsForAccent(accent)
 	var isWorking func() bool
 	switch v := any(working).(type) {
 	case bool:
-		isWorking = func() bool { return v }
+		// A constant needs no fade: show the glow at rest, or nothing.
+		if v {
+			for _, l := range glowLayers {
+				glowLayer(l, stops, radius, l.alpha)
+			}
+		}
+		return
 	case func() bool:
 		isWorking = v
 	case *ui.Signal[bool]:
@@ -137,37 +146,41 @@ func WorkingGlow[V ui.BoolValue](_ ui.Element, working V, radius float32, accent
 		}
 		return 0
 	}, ui.Animation{Duration: 400 * time.Millisecond, Ease: Ease})
-	stops := glowStopsForAccent(accent)
 	ui.Show(func() bool { return k.Get() >= 0.01 }, func() {
 		for _, l := range glowLayers {
 			layer := l
-			ui.Box().
-				Style(
-					s.Position(s.Absolute),
-					s.Top(-1),
-					s.Left(-1),
-					s.Right(-1),
-					s.Bottom(-1),
-					s.Blur(layer.blur),
-					s.Opacity(func() float32 { return k.Get() * layer.alpha }),
-				).
-				PassThrough(true).
-				// The glow turns at paint time: Painter.AnimationFrame repaints
-				// without rebuilding the view or re-running bindings.
-				Draw(func(p *ui.Painter, r ui.Rect) {
-					if r.W <= layer.width || r.H <= layer.width {
-						return
-					}
-					angle := float32(0)
-					if !p.Preferences().ReduceMotion {
-						angle = glowAngle(p.Now())
-						p.AnimationFrame()
-					}
-					g := ui.ConicGradient{Stops: stops, Angle: angle, Oklab: true}
-					p.StrokePathConicGradient(roundedRectPath(r, radius+1, layer.width/2), layer.width, g)
-				})
+			glowLayer(layer, stops, radius, func() float32 { return k.Get() * layer.alpha })
 		}
 	})
+}
+
+// glowLayer draws one blurred band of the working glow at opacity.
+func glowLayer[O float32 | func() float32](layer glowLayerSpec, stops []ui.GradientStop, radius float32, opacity O) {
+	ui.Box().
+		Style(
+			s.Position(s.Absolute),
+			s.Top(-1),
+			s.Left(-1),
+			s.Right(-1),
+			s.Bottom(-1),
+			s.Blur(layer.blur),
+			s.Opacity(opacity),
+		).
+		PassThrough(true).
+		// The glow turns at paint time: Painter.AnimationFrame repaints
+		// without rebuilding the view or re-running bindings.
+		Draw(func(p *ui.Painter, r ui.Rect) {
+			if r.W <= layer.width || r.H <= layer.width {
+				return
+			}
+			angle := float32(0)
+			if !p.Preferences().ReduceMotion {
+				angle = glowAngle(p.Now())
+				p.AnimationFrame()
+			}
+			g := ui.ConicGradient{Stops: stops, Angle: angle, Oklab: true}
+			p.StrokePathConicGradient(roundedRectPath(r, radius+1, layer.width/2), layer.width, g)
+		})
 }
 
 func glowAngle(now time.Time) float32 {

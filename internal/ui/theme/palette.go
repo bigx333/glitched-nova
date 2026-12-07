@@ -565,6 +565,23 @@ func ApplyPaletteOverrides(p Palette, ov Overrides) Palette {
 	return p
 }
 
+// PaletteFor returns the Light or Dark palette with ov's accent, and with
+// its custom background and surface where they are as dark as that
+// appearance: a dark background is no Light canvas.
+func PaletteFor(dark bool, ov Overrides) Palette {
+	base := LightPalette(ov.Accent)
+	if dark {
+		base = DarkPalette(ov.Accent)
+	}
+	if ov.Background != (style.Color{}) && IsColorDark(ov.Background) != dark {
+		ov.Background = style.Color{}
+	}
+	if ov.Surface != (style.Color{}) && IsColorDark(ov.Surface) != dark {
+		ov.Surface = style.Color{}
+	}
+	return ApplyPaletteOverrides(base, ov)
+}
+
 // Current returns the palette of the active theme on the current context,
 // including a custom background, surface or accent applied with
 // ApplyThemeWithOverrides or ApplySystemTheme.
@@ -612,6 +629,7 @@ func buildMyGoTheme(dark bool, ov Overrides, existing *ui.Theme) (ui.Theme, Pale
 	base.SurfaceHover = p.CardHover
 	base.SurfacePressed = Over(p.SurfacePressed, p.Card)
 	base.Border = p.Border
+	base.BorderStrong = p.BorderStrong
 	base.Text = p.Text
 	base.TextMuted = p.TextMuted
 	base.Accent = p.Accent
@@ -669,20 +687,19 @@ func ApplyThemeWithOverrides(dark bool, ov Overrides) Palette {
 func ApplySystemTheme(ov Overrides) Palette {
 	c := ui.Current()
 	var existing *ui.Theme
-	dark := false
 	if c != nil {
 		existing = c.Theme()
-		if existing != nil {
-			dark = existing.Dark
-		}
 	}
 	lightT, lightP := buildMyGoTheme(false, ov, existing)
 	darkT, darkP := buildMyGoTheme(true, ov, existing)
-	if c != nil {
-		c.SetThemes(&lightT, &darkT)
-		c.SetMenuPresentation(ui.PopoverMenus)
+	if c == nil {
+		return lightP
 	}
-	if dark {
+	// SetThemes picks the theme for the system's appearance, which may
+	// differ from the explicit mode set before it.
+	c.SetThemes(&lightT, &darkT)
+	c.SetMenuPresentation(ui.PopoverMenus)
+	if c.Theme().Dark {
 		return darkP
 	}
 	return lightP
