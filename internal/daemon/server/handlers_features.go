@@ -649,6 +649,9 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 				}
 			}
 		}
+		if p.Scope == "" || p.Scope == "pstack" {
+			dbSkills = s.appendPstackSkills(ctx, p, projectRoot, dbSkills, seen)
+		}
 		return protocol.SkillListResult{Skills: dbSkills}, nil
 
 	case protocol.MethodSkillGet:
