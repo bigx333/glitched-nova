@@ -810,30 +810,25 @@ func renderTopNavPages(st *state.AppState) {
 	})
 }
 
-func captainCrewStats(st *state.AppState, capThread protocol.Thread) (crewCount, activeCrew int) {
-	seen := make(map[string]struct{})
-	for _, th := range st.Threads {
-		if th.Archived || th.ID == capThread.ID || th.CaptainID != capThread.ID {
-			continue
-		}
-		seen[th.ID] = struct{}{}
-		crewCount++
-		if th.Status == protocol.ThreadStatusWorking || th.Status == protocol.ThreadStatusWaiting || th.NeedsAttention {
-			activeCrew++
+// captainCrewStats counts a Captain's crew and how many of them are working,
+// using the same resolution as the Overview "Captain crew" card.
+func captainCrewStats(st *state.AppState, capThread protocol.Thread) (crewCount, workingCrew int) {
+	crew, unresolved := st.CaptainCrew(capThread)
+	for _, th := range crew {
+		if state.CrewWorking(th) {
+			workingCrew++
 		}
 	}
-	if capThread.CaptainMeta != nil {
-		for _, cid := range capThread.CaptainMeta.CrewIDs {
-			if cid == "" || cid == capThread.ID {
-				continue
-			}
-			if _, ok := seen[cid]; !ok {
-				seen[cid] = struct{}{}
-				crewCount++
-			}
-		}
+	return len(crew) + unresolved, workingCrew
+}
+
+// captainCrewSubtitle is the Captain row's crew line: "3 crew", or
+// "3 crew · 1 working" while any crew member is working.
+func captainCrewSubtitle(crewCount, workingCrew int) string {
+	if workingCrew > 0 {
+		return fmt.Sprintf("%d crew · %d working", crewCount, workingCrew)
 	}
-	return crewCount, activeCrew
+	return fmt.Sprintf("%d crew", crewCount)
 }
 
 // sidebarGroupHeader builds a collapsible group heading in the SectionLabel
@@ -1157,7 +1152,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread) {
 	p := theme.Current()
 	activeRoute := st.ActiveRoute()
 	isSelected := activeRoute.Kind == state.RouteThread && activeRoute.ID == capThread.ID
-	crewCount, activeCrew := captainCrewStats(st, capThread)
+	crewCount, workingCrew := captainCrewStats(st, capThread)
 
 	title := capThread.Title
 	if title == "" {
@@ -1325,11 +1320,8 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread) {
 							sub = "Error · " + summary
 						}
 						theme.Label(theme.Small, sub, p.DangerInk).Style(style.SingleLine(true))
-					case crewCount > 0 && (activeCrew > 0 || capThread.Status == protocol.ThreadStatusWorking):
-						theme.Label(theme.Small, fmt.Sprintf("%d crew", crewCount), p.TextMuted).Style(style.SingleLine(true))
-						theme.Dot(p.Success)
 					case crewCount > 0:
-						theme.Label(theme.Small, fmt.Sprintf("%d crew", crewCount), p.TextMuted).Style(style.SingleLine(true))
+						theme.Label(theme.Small, captainCrewSubtitle(crewCount, workingCrew), p.TextMuted).Style(style.SingleLine(true))
 					case capThread.Status == protocol.ThreadStatusWorking:
 						theme.Label(theme.Small, "Active", p.AccentInk).Style(style.SingleLine(true))
 					default:

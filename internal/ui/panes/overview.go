@@ -601,51 +601,13 @@ func overviewSubagents(threadID string, crewIDs []string, crew, cached, fetched 
 	return roots, func(parentID string) []protocol.Thread { return byParent[parentID] }
 }
 
-// mergeCaptainCrew combines the fetched crew roster with any crew present in
-// the synced thread cache. Cache entries win (they refresh on every hint);
-// fetched-only entries (kind=subagent) keep their fetched data. Order follows
-// the fetched roster, then cache-only crew.
+// mergeCaptainCrew resolves the crew listed on a Captain's Overview from the
+// fetched roster and the synced thread cache, the same way the sidebar
+// Captain row does (state.ResolveCaptainCrew).
 func mergeCaptainCrew(captainID string, crewIDs []string, fetched, cached []protocol.Thread) []protocol.Thread {
-	crewSet := make(map[string]bool, len(crewIDs))
-	for _, cid := range crewIDs {
-		crewSet[cid] = true
-	}
-	cacheByID := make(map[string]protocol.Thread)
-	var cacheOrder []string
-	for _, t := range cached {
-		if t.ID == captainID || t.Archived || !(t.CaptainID == captainID || crewSet[t.ID]) {
-			continue
-		}
-		if _, dup := cacheByID[t.ID]; !dup {
-			cacheOrder = append(cacheOrder, t.ID)
-		}
-		cacheByID[t.ID] = t
-	}
-	seen := make(map[string]bool)
-	var out []protocol.Thread
-	archived := make(map[string]bool)
-	for _, t := range cached {
-		if t.Archived {
-			archived[t.ID] = true
-		}
-	}
-	for _, t := range fetched {
-		if t.ID == "" || t.ID == captainID || seen[t.ID] || t.Archived || archived[t.ID] {
-			continue
-		}
-		seen[t.ID] = true
-		if ct, ok := cacheByID[t.ID]; ok {
-			t = ct
-		}
-		out = append(out, t)
-	}
-	for _, id := range cacheOrder {
-		if !seen[id] {
-			seen[id] = true
-			out = append(out, cacheByID[id])
-		}
-	}
-	return out
+	captain := protocol.Thread{ID: captainID, CaptainMeta: &protocol.CaptainMeta{CrewIDs: crewIDs}}
+	crew, _ := state.ResolveCaptainCrew(captain, fetched, cached)
+	return crew
 }
 
 func isCrewActive(t protocol.Thread) bool {
@@ -664,10 +626,15 @@ func renderOverviewCaptainCrew(st *state.AppState, threadID, leafID string, os *
 		if th.CaptainMeta != nil {
 			crewIDs = th.CaptainMeta.CrewIDs
 		}
-		crew := mergeCaptainCrew(threadID, crewIDs, os.crew, st.Threads)
+		// Until the pane's own roster fetch lands, use the shared one the sidebar reads.
+		roster := os.crew
+		if !os.crewLoaded {
+			roster = st.CaptainRosters[threadID]
+		}
+		crew := mergeCaptainCrew(threadID, crewIDs, roster, st.Threads)
 		active := 0
 		for _, t := range crew {
-			if isCrewActive(t) {
+			if state.CrewWorking(t) {
 				active++
 			}
 		}
@@ -710,7 +677,7 @@ func renderOverviewCaptainCrew(st *state.AppState, threadID, leafID string, os *
 						})
 					})
 					row.Children(func() {
-						if isCrewActive(mb) {
+						if state.CrewWorking(mb) {
 							theme.Spinner(theme.IconControl, style.Palette.Accent)
 						} else {
 							theme.Icon("person.crop.circle", theme.IconControl, style.Palette.TextMuted)

@@ -135,6 +135,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.Folders = nil
 	s.Tags = nil
 	s.Captains = nil
+	s.CaptainRosters = nil
 	s.Issues = nil
 	s.IssueStates = nil
 	s.IssueLabels = nil

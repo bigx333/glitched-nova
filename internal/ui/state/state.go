@@ -296,6 +296,9 @@ type AppState struct {
 	// panes holding side-fetched thread data (e.g. Captain crew, which may be
 	// kind=subagent and absent from Threads) know when to refetch.
 	ThreadsSeq      uint64
+	// CaptainRosters holds each Captain's captain.crewList result, refetched
+	// alongside Captains on every thread hint. Read it via CaptainCrew.
+	CaptainRosters  map[string][]protocol.Thread
 	PendingLaunches map[string]*PendingLaunch
 	ThreadErrors    map[string]string
 	ActiveMessages  map[string][]protocol.Message

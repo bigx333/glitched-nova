@@ -749,6 +749,7 @@ type hydrateSnapshot struct {
 	hasTags       bool
 	captains      []protocol.Thread
 	hasCaptains   bool
+	rosters       map[string][]protocol.Thread
 	issues        []protocol.Issue
 	hasIssues     bool
 	issueStates   []protocol.IssueState
@@ -885,8 +886,10 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		if err != nil {
 			return err
 		}
+		rosters := fetchCaptainRosters(c, cli, res.Captains)
 		mu.Lock()
 		snap.captains = res.Captains
+		snap.rosters = rosters
 		snap.hasCaptains = true
 		mu.Unlock()
 		return nil
@@ -1137,6 +1140,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		}
 		if snap.hasCaptains {
 			st.Captains = snap.captains
+			st.ApplyCaptainRosters(snap.captains, snap.rosters)
 		}
 		if snap.hasIssues {
 			st.Issues = snap.issues
@@ -1215,6 +1219,24 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	})
 
 	return nil
+}
+
+// fetchCaptainRosters loads each Captain's crew roster (captain.crewList),
+// which carries kind=subagent crew that thread.list leaves out, so the
+// sidebar can show every crew member's status. A Captain whose fetch fails
+// is left out of the result and keeps its previous roster.
+func fetchCaptainRosters(ctx context.Context, cli *client.Client, captains []protocol.Thread) map[string][]protocol.Thread {
+	out := make(map[string][]protocol.Thread, len(captains))
+	for _, c := range captains {
+		if c.Archived || c.CaptainMeta == nil || len(c.CaptainMeta.CrewIDs) == 0 {
+			out[c.ID] = nil
+			continue
+		}
+		if res, err := cli.CaptainCrewList(ctx, c.ID); err == nil && res != nil {
+			out[c.ID] = res.Threads
+		}
+	}
+	return out
 }
 
 // --- Realtime event stream + CDC targeted refresher ---
@@ -1599,8 +1621,10 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) {
 			})
 		}
 		if caps, err := cli.CaptainList(ctx); err == nil && caps != nil {
+			rosters := fetchCaptainRosters(ctx, cli, caps.Captains)
 			r.backend.dispatchUI(r.state, func() {
 				r.state.Captains = caps.Captains
+				r.state.ApplyCaptainRosters(caps.Captains, rosters)
 				r.state.SyncPendingThreadFlags()
 				r.backend.syncTray()
 			})
