@@ -51,6 +51,20 @@ type explorePageState struct {
 
 	autoUpdateSkills *ui.Signal[bool]
 
+	// Managed pstack bundle state (rendered inside Drive -> Skills -> pstack)
+	PstackEnabled    *ui.Signal[bool]
+	PstackAutoUpdate *ui.Signal[bool]
+	PstackRepo       *ui.Signal[string]
+	PstackSource     *ui.Signal[string]
+	PstackModels     *ui.Signal[string]
+	PstackScroll     *ui.ScrollState
+
+	pstackAutoLoadedHub string
+	pstackLastRepo      string
+	pstackRepoSynced    bool
+	pstackLastModels    string
+	pstackModelsSynced  bool
+
 	ListScroll     *ui.ScrollState
 	DetailScroll   *ui.ScrollState
 	RegistryScroll *ui.ScrollState
@@ -71,6 +85,12 @@ func newExplorePageState() explorePageState {
 		MCPDraftArgs:      ui.NewSignal(""),
 		MCPDraftURL:       ui.NewSignal(""),
 		autoUpdateSkills:  ui.NewSignal(false),
+		PstackEnabled:     ui.NewSignal(false),
+		PstackAutoUpdate:  ui.NewSignal(false),
+		PstackRepo:        ui.NewSignal(""),
+		PstackSource:      ui.NewSignal(""),
+		PstackModels:      ui.NewSignal(""),
+		PstackScroll:      ui.NewScrollState(),
 		ListScroll:        ui.NewScrollState(),
 		DetailScroll:      ui.NewScrollState(),
 		RegistryScroll:    ui.NewScrollState(),
@@ -105,6 +125,20 @@ func (p *Pages) RenderExplore(st *state.AppState) ui.Element {
 	return p.RenderDrive(st, state.Route{Kind: state.RouteDrive, Section: sec})
 }
 
+func isPstackSkill(sk protocol.Skill) bool {
+	return strings.EqualFold(strings.TrimSpace(sk.Scope), "pstack")
+}
+
+func countInstalledNonPstackSkills(skills []protocol.Skill) int {
+	n := 0
+	for _, sk := range skills {
+		if !isPstackSkill(sk) {
+			n++
+		}
+	}
+	return n
+}
+
 func skillByID(st *state.AppState, id string) (protocol.Skill, bool) {
 	for _, sk := range st.Skills {
 		if sk.ID == id {
@@ -133,6 +167,43 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 		}
 	})
 
+	type pstackHydrateKey struct {
+		hubID     string
+		subTab    int
+		skillsSeq int64
+		prefsSeq  int64
+	}
+	ui.Watch(func() pstackHydrateKey {
+		st.Track(state.DomainData, state.DomainConnection)
+		return pstackHydrateKey{
+			hubID:     st.ActiveHub.ID,
+			subTab:    es.SkillsSubTab.Get(),
+			skillsSeq: st.DirtyTables[protocol.TableSkills],
+			prefsSeq:  st.DirtyTables[protocol.TablePreferences],
+		}
+	}, func(cur, prev pstackHydrateKey) {
+		hubChanged := es.pstackAutoLoadedHub != cur.hubID
+		if hubChanged {
+			es.pstackAutoLoadedHub = cur.hubID
+			es.pstackRepoSynced = false
+			es.pstackModelsSynced = false
+			if !st.Pstack.Loaded && !st.Pstack.Loading {
+				fetchPstackStatus(st, false)
+			}
+			return
+		}
+		if cur.subTab == 2 && !st.Pstack.Loaded && !st.Pstack.Loading {
+			fetchPstackStatus(st, false)
+			return
+		}
+		if (cur.skillsSeq != prev.skillsSeq || cur.prefsSeq != prev.prefsSeq) &&
+			(cur.skillsSeq > 0 || cur.prefsSeq > 0) &&
+			st.Pstack.Loaded && !st.Pstack.Loading &&
+			!st.Pstack.ActionBusy && !st.Pstack.CheckBusy && !st.Pstack.SaveModelsBusy {
+			fetchPstackStatus(st, false)
+		}
+	})
+
 	outdatedNames := ui.NewMemoFunc(func() []string {
 		st.Track(state.DomainData)
 		return outdatedSkillNames(st.SkillUpdates)
@@ -142,10 +213,13 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 	pageToolbar("exp-skills-subbar", pal, func() {
 		ui.Row().Style(style.Height(theme.PageBarHeight), style.Align(style.Stretch), style.Gap(theme.Space4), style.Margin(0, 0, 0, -theme.Space8), style.NoShrink(true)).Children(func() {
 			pageTab(pageTabSpec{
-				Key:     "exp-sk-sub-installed",
-				Group:   "skills-sub",
-				Label:   "Installed",
-				Count:   func() string { st.Track(state.DomainData); return fmt.Sprintf("%d", len(st.Skills)) },
+				Key:   "exp-sk-sub-installed",
+				Group: "skills-sub",
+				Label: "Installed",
+				Count: func() string {
+					st.Track(state.DomainData)
+					return fmt.Sprintf("%d", countInstalledNonPstackSkills(st.Skills))
+				},
 				Active:  func() bool { return es.SkillsSubTab.Get() == 0 },
 				OnClick: func() { es.SkillsSubTab.Set(0) },
 			}, pal)
@@ -169,56 +243,74 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 					}
 				},
 			}, pal)
+			pageTab(pageTabSpec{
+				Key:   "exp-sk-sub-pstack",
+				Group: "skills-sub",
+				Label: "pstack",
+				Count: func() string {
+					st.Track(state.DomainData)
+					return pstackTabBadge(st.Pstack.Status)
+				},
+				Active: func() bool { return es.SkillsSubTab.Get() == 2 },
+				OnClick: func() {
+					es.SkillsSubTab.Set(2)
+					if !st.Pstack.Loaded && !st.Pstack.Loading {
+						fetchPstackStatus(st, false)
+					}
+				},
+			}, pal)
 		})
 
-		toolbarGroup(func() {
-			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true), style.Padding(0, theme.Space4)).Children(func() {
-				theme.Small.Apply(ui.Text("Auto-update skills")).
-					Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.SingleLine(true))
-				ui.Switch(es.autoUpdateSkills, "").
-					Key("exp-skills-autoupdate").
-					Label("Toggle Auto-update skills").
-					OnChange(func() {
-						st.Preferences.AutoUpdateSkills = es.autoUpdateSkills.Peek()
-						st.Touch(state.DomainData)
-						persistPrefs(st)
-					})
-			})
-
-			ui.DynamicOn(func() bool {
-				st.Track(state.DomainData)
-				return st.SkillUpdateCheckLoading
-			}, func(loading bool) {
-				checkLbl := "Check updates"
-				if loading {
-					checkLbl = "Checking…"
-				}
-				checkBtn := ghostActionButton("exp-skills-check-updates", "arrow.clockwise", checkLbl, func() {
-					checkSkillUpdates(st)
+		ui.Show(func() bool { return es.SkillsSubTab.Get() != 2 }, func() {
+			toolbarGroup(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true), style.Padding(0, theme.Space4)).Children(func() {
+					theme.Small.Apply(ui.Text("Auto-update skills")).
+						Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.SingleLine(true))
+					ui.Switch(es.autoUpdateSkills, "").
+						Key("exp-skills-autoupdate").
+						Label("Toggle Auto-update skills").
+						OnChange(func() {
+							st.Preferences.AutoUpdateSkills = es.autoUpdateSkills.Peek()
+							st.Touch(state.DomainData)
+							persistPrefs(st)
+						})
 				})
-				if loading {
-					checkBtn.Disabled(true)
-				}
-			})
 
-			ui.Show(func() bool { return len(outdatedNames.Get()) > 0 }, func() {
-				ui.DynamicOn(func() string {
+				ui.DynamicOn(func() bool {
 					st.Track(state.DomainData)
-					names := outdatedNames.Get()
-					busy := st.SkillUpdateBusy["__all__"]
-					return fmt.Sprintf("%d:%t", len(names), busy)
-				}, func(_ string) {
-					names := outdatedNames.Peek()
-					updAllLbl := fmt.Sprintf("Update all (%d)", len(names))
-					if st.SkillUpdateBusy["__all__"] {
-						updAllLbl = "Updating…"
+					return st.SkillUpdateCheckLoading
+				}, func(loading bool) {
+					checkLbl := "Check updates"
+					if loading {
+						checkLbl = "Checking…"
 					}
-					updAllBtn := primaryActionButton("exp-skills-update-all", "arrow.down.circle", updAllLbl, func() {
-						updateInstalledSkills(st, outdatedNames.Peek(), "", "")
-					}).Label("Update all")
-					if st.SkillUpdateBusy["__all__"] {
-						updAllBtn.Disabled(true)
+					checkBtn := ghostActionButton("exp-skills-check-updates", "arrow.clockwise", checkLbl, func() {
+						checkSkillUpdates(st)
+					})
+					if loading {
+						checkBtn.Disabled(true)
 					}
+				})
+
+				ui.Show(func() bool { return len(outdatedNames.Get()) > 0 }, func() {
+					ui.DynamicOn(func() string {
+						st.Track(state.DomainData)
+						names := outdatedNames.Get()
+						busy := st.SkillUpdateBusy["__all__"]
+						return fmt.Sprintf("%d:%t", len(names), busy)
+					}, func(_ string) {
+						names := outdatedNames.Peek()
+						updAllLbl := fmt.Sprintf("Update all (%d)", len(names))
+						if st.SkillUpdateBusy["__all__"] {
+							updAllLbl = "Updating…"
+						}
+						updAllBtn := primaryActionButton("exp-skills-update-all", "arrow.down.circle", updAllLbl, func() {
+							updateInstalledSkills(st, outdatedNames.Peek(), "", "")
+						}).Label("Update all")
+						if st.SkillUpdateBusy["__all__"] {
+							updAllBtn.Disabled(true)
+						}
+					})
 				})
 			})
 		})
@@ -230,12 +322,19 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 			renderExploreSkillsDirectory(st, es, pal)
 			return
 		}
+		if sub == 2 {
+			renderExplorePstackTab(st, es, pal)
+			return
+		}
 
 		filtered := ui.NewMemoFunc(func() []protocol.Skill {
 			st.Track(state.DomainData)
 			q := es.Search.Get()
 			out := make([]protocol.Skill, 0, len(st.Skills))
 			for _, sk := range st.Skills {
+				if isPstackSkill(sk) {
+					continue
+				}
 				if matchesQuery(q, sk.Name, sk.Description, sk.Scope, formatScopeLabel(sk.Scope), sk.SourcePath) {
 					out = append(out, sk)
 				}
@@ -255,12 +354,19 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 
 		ui.Watch(func() string {
 			list := filtered.Get()
-			if es.SelectedSkillID.Get() == "" && len(list) > 0 {
+			sel := es.SelectedSkillID.Get()
+			if len(list) == 0 {
+				return ""
+			}
+			if sel == "" {
+				return list[0].ID
+			}
+			if sk, ok := skillByID(st, sel); !ok || isPstackSkill(sk) {
 				return list[0].ID
 			}
 			return ""
 		}, func(pick, _ string) {
-			if pick != "" && es.SelectedSkillID.Peek() == "" {
+			if pick != "" && es.SelectedSkillID.Peek() != pick {
 				es.SelectedSkillID.Set(pick)
 			}
 		})
@@ -366,7 +472,7 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 				ui.DynamicOn(func() string {
 					st.Track(state.DomainData)
 					sel := es.SelectedSkillID.Get()
-					if _, ok := skillByID(st, sel); ok {
+					if sk, ok := skillByID(st, sel); ok && !isPstackSkill(sk) {
 						return sel
 					}
 					return ""
@@ -675,7 +781,7 @@ func renderExploreSkillsDirectory(st *state.AppState, es *explorePageState, pal 
 									ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
 										rowTitle(nonEmpty(it.Name, it.SkillID)).Style(style.Grow(1), style.MinWidth(0))
 										if it.Installs > 0 {
-											theme.Tabular(theme.Small.Apply(ui.Text(formatCompactNumber(int64(it.Installs)) + " installs"))).
+											theme.Tabular(theme.Small.Apply(ui.Text(formatCompactNumber(int64(it.Installs))+" installs"))).
 												Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 										}
 									})
@@ -1322,7 +1428,7 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 							})
 							theme.Small.Apply(ui.Text(t.Description)).
 								Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.LineHeight(1.4))
-							theme.Mono.Apply(ui.Text(t.Command + " " + strings.Join(t.Args, " "))).
+							theme.Mono.Apply(ui.Text(t.Command+" "+strings.Join(t.Args, " "))).
 								Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 							ui.Box().Style(style.Grow(1))
 							theme.Button(fmt.Sprintf("exp-mcpt-add-%d", idx), theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Icon: "plus", Label: "Add & Probe"}).

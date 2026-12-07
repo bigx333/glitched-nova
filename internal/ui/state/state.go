@@ -223,6 +223,17 @@ type PendingLaunch struct {
 	RetryFn       func()
 }
 
+// PstackState tracks Nova's managed pstack bundle status and in-flight RPC actions.
+type PstackState struct {
+	Status         protocol.PstackStatus
+	Loaded         bool
+	Loading        bool
+	CheckBusy      bool
+	ActionBusy     bool
+	SaveModelsBusy bool
+	Error          string
+}
+
 // AppState is the central UI state store shared across shell, tile, and Stage 3 views.
 // Every field is persistent data or non-transient MyGo widget state (strictly mygo vet safe).
 type AppState struct {
@@ -331,6 +342,7 @@ type AppState struct {
 	SkillUpdates            []protocol.SkillUpdateInfo
 	SkillUpdateCheckLoading bool
 	SkillUpdateBusy         map[string]bool
+	Pstack                  PstackState
 	MCPServers              []protocol.MCPServer
 	Providers               []protocol.ProviderInfo
 	Models                  []protocol.ModelInfo

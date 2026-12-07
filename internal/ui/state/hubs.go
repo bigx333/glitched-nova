@@ -153,6 +153,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.SkillUpdates = nil
 	s.SkillUpdateCheckLoading = false
 	s.SkillUpdateBusy = make(map[string]bool)
+	s.Pstack = PstackState{}
 	s.MCPServers = nil
 	s.Providers = nil
 	s.Models = nil
